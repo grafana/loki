@@ -22,6 +22,7 @@ import (
 	"github.com/grafana/loki/v3/pkg/compactor/deletionmode"
 	"github.com/grafana/loki/v3/pkg/compression"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/streams"
+	"github.com/grafana/loki/v3/pkg/distributor/pipelines"
 	"github.com/grafana/loki/v3/pkg/distributor/shardstreams"
 	"github.com/grafana/loki/v3/pkg/loghttp/push"
 	"github.com/grafana/loki/v3/pkg/logql"
@@ -263,6 +264,8 @@ type Limits struct {
 	PatternPersistenceEnabled                   bool                         `yaml:"pattern_persistence_enabled"                      json:"pattern_persistence_enabled"`
 	PatternPersistenceGranularity               model.Duration               `yaml:"pattern_persistence_granularity"                  json:"pattern_persistence_granularity"`
 	PatternRateThreshold                        float64                      `yaml:"pattern_rate_threshold"                           json:"pattern_rate_threshold"`
+
+	IngestPipelines pipelines.IngestPipelineConfig `yaml:"ingest_pipelines" json:"ingest_pipelines" doc:"nocli|hidden"`
 
 	// This config doesn't have a CLI flag registered here because they're registered in
 	// their own original config struct.
@@ -1463,6 +1466,10 @@ func (o *Overrides) DataObjQueryStartTime(userID string) time.Time {
 // stream-first sample order.
 func (o *Overrides) StreamFirstExecutionEnabled(userID string) bool {
 	return o.getOverridesForUser(userID).StreamFirstExecutionEnabled
+}
+
+func (o *Overrides) GetIngestPipelines(userID string) pipelines.IngestPipelineConfig {
+	return o.getOverridesForUser(userID).IngestPipelines
 }
 
 func (o *Overrides) getOverridesForUser(userID string) *Limits {
