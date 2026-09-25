@@ -1,6 +1,6 @@
 module github.com/grafana/loki/v3
 
-go 1.26.10
+go 1.27.1
 
 require (
 	cloud.google.com/go/bigtable v1.42.0
