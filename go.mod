@@ -1,6 +1,6 @@
 module github.com/grafana/loki/v3
 
-go 1.27.1
+go 1.27.2
 
 ignore ./tools/dev
 
