@@ -70,6 +70,10 @@ The following changes affect rolling back to Loki 3.x:
 
 ## Main / Unreleased
 
+### Experimental shard planning across tables
+
+Fingerprint-aware clients plan single-table requests across the relevant owners. Multi-table requests gather plans from every table and ownership shard, then coalesce overlapping ranges into a complete, non-overlapping plan. Coalescing can produce ranges larger than the target shard size. Cross-table estimates can count streams and boundary chunks more than once. Multi-table plans omit precomputed chunk groups so execution retrieves complete chunk references through the normal query path.
+
 ### Experimental per-push stream packing
 
 The new `distributor.pack_streams` setting defaults to `false`. Enabling it changes rate-shard assignments and packs each push toward the byte value of `shard_streams.desired_rate`. See [automatic stream sharding](../../operations/automatic-stream-sharding/#limit-the-number-of-shards-used-by-each-push) for sizing and ordering considerations.

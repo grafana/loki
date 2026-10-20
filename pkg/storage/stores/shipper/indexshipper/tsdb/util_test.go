@@ -18,6 +18,12 @@ type LoadableSeries struct {
 }
 
 func BuildIndex(t testing.TB, dir string, cases []LoadableSeries) *TSDBFile {
+	t.Helper()
+	return buildTestIndex(t, dir, cases, index.ShardAnnotation{})
+}
+
+func buildTestIndex(t testing.TB, dir string, cases []LoadableSeries, shard index.ShardAnnotation) *TSDBFile {
+	t.Helper()
 	b := NewBuilder(index.FormatV3)
 
 	for _, s := range cases {
@@ -30,6 +36,7 @@ func BuildIndex(t testing.TB, dir string, cases []LoadableSeries) *TSDBFile {
 			From:     from,
 			Through:  through,
 			Checksum: checksum,
+			Shard:    shard,
 		}
 		return NewPrefixedIdentifier(id, dir, dir)
 	})
