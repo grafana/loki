@@ -155,6 +155,13 @@ func (s *GatewayClient) doOnIndexOwners(
 	return s.tryAddrs(tenantID, addrs, maxRetries, callback)
 }
 
+// fanOutRequest is the range and fingerprint filter of a request to fan out.
+type fanOutRequest struct {
+	op            string
+	from, through model.Time
+	filter        index.FingerprintFilter
+}
+
 // fanOut splits a request by table and fingerprint shard and returns results
 // in that order. A failed request part cancels the remaining parts.
 //
@@ -164,17 +171,16 @@ func (s *GatewayClient) doOnIndexOwners(
 func fanOut[T any](
 	ctx context.Context,
 	s *GatewayClient,
-	op string,
-	from, through model.Time,
-	filter index.FingerprintFilter,
+	req fanOutRequest,
 	call func(ctx context.Context, client logproto.IndexGatewayClient, part requestPart) (T, error),
 ) ([]T, bool, error) {
 	tenantID, err := tenant.TenantID(ctx)
 	if err != nil {
 		return nil, true, errors.Wrap(err, "index gateway client get tenant ID")
 	}
+	op, from, through := req.op, req.from, req.through
 
-	tables, parts := s.splitByTableAndShard(tenantID, from, through, filter)
+	tables, parts := s.splitByTableAndShard(tenantID, from, through, req.filter)
 	if len(parts) == 0 {
 		return nil, false, nil
 	}
@@ -250,12 +256,14 @@ func narrowMatchers(matchers string, filter index.FingerprintFilter, shard index
 	narrowed := shard.String()
 	if filter != nil {
 		from, through := filter.GetFromThrough()
-		if from <= shardFrom && through >= shardThrough {
+		p, isShard := filter.(*logql.Shard)
+		switch {
+		case from <= shardFrom && through >= shardThrough:
 			// the filter covers the shard: the shard is the narrower range
-		} else if p, ok := filter.(*logql.Shard); ok && p.PowerOfTwo != nil {
+		case isShard && p.PowerOfTwo != nil:
 			// a finer power-of-two shard lies within one shard: keep it
 			narrowed = p.PowerOfTwo.String()
-		} else {
+		default:
 			// a bounded range crossing a shard boundary: clip it to the shard.
 			// Both [from, through) ends are exclusive at the top, except that
 			// the maximum fingerprint stands for "no upper bound".
