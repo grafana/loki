@@ -126,8 +126,7 @@ func TestSplitByTable(t *testing.T) {
 type fanoutCall struct {
 	addr, op      string
 	from, through model.Time
-	// matchers is the request's matchers, or its query for GetShards.
-	matchers string
+	matchers      string
 }
 
 // recordingGateways fakes index gateways: it records every call and answers
@@ -188,12 +187,12 @@ func (c *recordingConn) GetChunkRef(_ context.Context, in *logproto.GetChunkRefR
 	if err := c.g.record(c.addr, "GetChunkRef", in.From, in.Through, in.Matchers); err != nil {
 		return nil, err
 	}
-	resp := &logproto.GetChunkRefResponse{
-		Refs: []*logproto.ChunkRef{
-			{Fingerprint: uint64(in.From), UserID: "tenant", From: in.From, Through: in.Through},
-		},
+	filter := requestShard(in.Matchers)
+	resp := &logproto.GetChunkRefResponse{}
+	if filter == nil || filter.Match(model.Fingerprint(in.From)) {
+		resp.Refs = append(resp.Refs, &logproto.ChunkRef{Fingerprint: uint64(in.From), UserID: "tenant", From: in.From, Through: in.Through})
 	}
-	if ref := c.g.sharedChunk; ref != nil && ref.From <= in.Through && ref.Through >= in.From {
+	if ref := c.g.sharedChunk; ref != nil && ref.From <= in.Through && ref.Through >= in.From && (filter == nil || filter.Match(model.Fingerprint(ref.Fingerprint))) {
 		resp.Refs = append(resp.Refs, ref)
 	}
 	count := int64(len(resp.Refs))
@@ -676,6 +675,7 @@ func TestPerIndexShards_FanOutByShard(t *testing.T) {
 		n = 20000
 	)
 	f := newShardedFanoutFixture(t, nil, k)
+	f.gateways.sharedChunk = &logproto.ChunkRef{Fingerprint: 1, UserID: "tenant", From: dayStart(n+1) - 1000, Through: dayStart(n + 1)}
 	ctx := user.InjectOrgID(context.Background(), "tenant")
 	tables := []string{"index_20000", "index_20001"}
 	from, through := dayStart(n), dayStart(n+2)-1
@@ -698,9 +698,10 @@ func TestPerIndexShards_FanOutByShard(t *testing.T) {
 				require.Contains(t, f.shardOwnerAddrs(t, table, shard), c.addr, "%s %s sent to %s, which does not own it", table, shard, c.addr)
 			}
 		}
-		// Every part of a table returns the same refs, so one ref per table
-		// plus the one shared by every part.
+		// The fake data falls in the first shard. The chunk that crosses
+		// the table boundary is returned once.
 		require.Len(t, resp.Refs, len(tables)+1)
+		require.Contains(t, resp.Refs, f.gateways.sharedChunk)
 
 		parts := findMetric(t, f.reg, "loki_index_gateway_client_request_parts", map[string]string{"operation": "GetChunkRef"})
 		require.NotNil(t, parts)
