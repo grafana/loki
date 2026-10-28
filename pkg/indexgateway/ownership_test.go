@@ -566,3 +566,7 @@ func TestIndexOwnershipFilter_FilesOfReplacedOwnerAreKept(t *testing.T) {
 	}
 	require.Greater(t, checked, 0, "the joining instance should take over at least one shard")
 }
+
+func TestMaximumFingerprintOverlapsLastShard(t *testing.T) {
+	require.Equal(t, []index.ShardAnnotation{index.NewShard(3, 4)}, ShardsOverlapping(4, math.MaxUint64, math.MaxUint64))
+}
