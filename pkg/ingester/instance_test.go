@@ -694,6 +694,10 @@ func (t *testFilter) ShouldFilter(lbs labels.Labels) bool {
 	return lbs.Get("log_stream") == "dispatcher"
 }
 
+func (t *testFilter) ShouldFilterReadingLines(lbs labels.Labels) bool {
+	return t.ShouldFilter(lbs)
+}
+
 func (t *testFilter) RequiredLabelNames() []string {
 	return []string{"log_stream"}
 }
@@ -728,6 +732,91 @@ func Test_ChunkFilter(t *testing.T) {
 		require.NoError(t, err)
 		require.NotEqual(t, "dispatcher", lbs.Get("log_stream"))
 	}
+}
+
+// readingLinesFilter filters aggregated metric streams in ShouldFilter but not in
+// ShouldFilterReadingLines, like labelaccess.ChunkFilterer does under a negative policy.
+type readingLinesFilter struct{}
+
+func (f readingLinesFilter) ForRequest(_ context.Context) chunk.Filterer { return f }
+
+func (f readingLinesFilter) ShouldFilter(lbs labels.Labels) bool {
+	return lbs.Get(constants.AggregatedMetricLabel) != ""
+}
+
+func (f readingLinesFilter) ShouldFilterReadingLines(labels.Labels) bool { return false }
+
+func (f readingLinesFilter) RequiredLabelNames() []string {
+	return []string{constants.AggregatedMetricLabel}
+}
+
+func (f readingLinesFilter) PushableLabelMatchers() []*labels.Matcher { return nil }
+
+// Test_ChunkFilter_ReadingLines tests that only the paths that read log lines use
+// ShouldFilterReadingLines, and that every other path uses ShouldFilter.
+func Test_ChunkFilter_ReadingLines(t *testing.T) {
+	const selector = `{service_name="svc"}`
+	instance := instanceWithStreams(t, []logproto.Stream{{
+		Labels:  `{__aggregated_metric__="svc", service_name="svc"}`,
+		Entries: []logproto.Entry{{Timestamp: time.Unix(0, 1e6), Line: `count=1`}},
+	}})
+	instance.chunkFilter = readingLinesFilter{}
+	ctx := user.InjectOrgID(context.Background(), "test-user")
+	start, end := time.Unix(0, 0), time.Unix(1, 0)
+
+	t.Run("query reads the stream", func(t *testing.T) {
+		it, err := instance.Query(ctx, logql.SelectLogParams{QueryRequest: &logproto.QueryRequest{
+			Selector:  selector,
+			Limit:     10,
+			Start:     start,
+			End:       end,
+			Direction: logproto.FORWARD,
+			Plan:      testutil.MustPlan(selector),
+		}})
+		require.NoError(t, err)
+		defer it.Close()
+		require.True(t, it.Next(), "expected the aggregated metric stream")
+	})
+
+	t.Run("sample query reads the stream", func(t *testing.T) {
+		query := `count_over_time(` + selector + `[1m])`
+		it, err := instance.QuerySample(ctx, logql.SelectSampleParams{SampleQueryRequest: &logproto.SampleQueryRequest{
+			Selector: query,
+			Start:    start,
+			End:      end,
+			Plan:     testutil.MustPlan(query),
+		}})
+		require.NoError(t, err)
+		defer it.Close()
+		require.True(t, it.Next(), "expected the aggregated metric stream")
+	})
+
+	matchers, err := syntax.ParseMatchers(selector, true)
+	require.NoError(t, err)
+
+	t.Run("series filters the stream", func(t *testing.T) {
+		resp, err := instance.Series(ctx, &logproto.SeriesRequest{Start: start, End: end, Groups: []string{selector}})
+		require.NoError(t, err)
+		require.Empty(t, resp.Series)
+	})
+
+	t.Run("label values filter the stream", func(t *testing.T) {
+		resp, err := instance.Label(ctx, &logproto.LabelRequest{Name: "service_name", Values: true, Start: &start, End: &end}, matchers...)
+		require.NoError(t, err)
+		require.Empty(t, resp.Values)
+	})
+
+	t.Run("stats filter the stream", func(t *testing.T) {
+		resp, err := instance.GetStats(ctx, &logproto.IndexStatsRequest{From: 0, Through: 1000, Matchers: selector})
+		require.NoError(t, err)
+		require.Zero(t, resp.Streams)
+	})
+
+	t.Run("volume filters the stream", func(t *testing.T) {
+		resp, err := instance.GetVolume(ctx, &logproto.VolumeRequest{From: 0, Through: 1000, Matchers: selector, Limit: 5, AggregateBy: seriesvolume.Series})
+		require.NoError(t, err)
+		require.Empty(t, resp.Volumes)
+	})
 }
 
 func Test_PipelineWrapper(t *testing.T) {

@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/grafana/loki/v3/pkg/labelaccess/types"
+	"github.com/grafana/loki/v3/pkg/util/constants"
 )
 
 func TestChunkFiltererShouldFilter(t *testing.T) {
@@ -254,6 +255,53 @@ func BenchmarkShouldFilter(b *testing.B) {
 	}
 }
 
+// TestChunkFilterer_PatternIngesterStreams tests that the default mode filters aggregated
+// metric and pattern streams whenever a policy applies, and that the line mode filters only
+// pattern streams. Their labels don't carry the labels of the streams they were derived from,
+// so a negative policy would otherwise let them through.
+func TestChunkFilterer_PatternIngesterStreams(t *testing.T) {
+	negative := []*types.LabelPolicy{{Selector: []*types.LabelMatcher{
+		{Type: types.LABEL_MATCHER_TYPE_NEQ, Name: "env", Value: "dev"},
+	}}}
+	positive := []*types.LabelPolicy{{Selector: []*types.LabelMatcher{
+		{Type: types.LABEL_MATCHER_TYPE_EQ, Name: "env", Value: "prod"},
+	}}}
+
+	plain := labels.FromStrings("env", "prod", "service_name", "svc")
+	aggMetric := labels.FromStrings(constants.AggregatedMetricLabel, "svc", "service_name", "svc")
+	aggMetricMatchingPositive := labels.FromStrings(constants.AggregatedMetricLabel, "svc", "env", "prod")
+	pattern := labels.FromStrings(constants.PatternLabel, "svc", "service_name", "svc")
+	patternMatchingPositive := labels.FromStrings(constants.PatternLabel, "svc", "env", "prod")
+
+	for _, tc := range []struct {
+		name             string
+		policies         []*types.LabelPolicy
+		metric           labels.Labels
+		wantDefault      bool
+		wantReadingLines bool
+	}{
+		{"no policy, plain", nil, plain, false, false},
+		{"no policy, aggregated metric", nil, aggMetric, false, false},
+		{"no policy, pattern", nil, pattern, false, false},
+
+		{"negative policy, plain", negative, plain, false, false},
+		{"negative policy, aggregated metric", negative, aggMetric, true, false},
+		{"negative policy, pattern", negative, pattern, true, true},
+
+		{"positive policy, plain", positive, plain, false, false},
+		{"positive policy, aggregated metric", positive, aggMetric, true, true},
+		{"positive policy, aggregated metric matching", positive, aggMetricMatchingPositive, true, false},
+		{"positive policy, pattern", positive, pattern, true, true},
+		{"positive policy, pattern matching", positive, patternMatchingPositive, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := &ChunkFilterer{policies: tc.policies}
+			require.Equal(t, tc.wantDefault, c.ShouldFilter(tc.metric), "ShouldFilter")
+			require.Equal(t, tc.wantReadingLines, c.ShouldFilterReadingLines(tc.metric), "ShouldFilterReadingLines")
+		})
+	}
+}
+
 func TestChunkFilterer_RequiredLabelNames(t *testing.T) {
 	tests := []struct {
 		name     string
@@ -281,7 +329,7 @@ func TestChunkFilterer_RequiredLabelNames(t *testing.T) {
 				},
 			},
 			labels.FromStrings("host", "host1", "env", "dev"),
-			[]string{"env"},
+			[]string{"env", constants.AggregatedMetricLabel, constants.PatternLabel},
 		},
 		{
 			"policy with multiple selectors",
@@ -302,7 +350,7 @@ func TestChunkFilterer_RequiredLabelNames(t *testing.T) {
 				},
 			},
 			labels.FromStrings("host", "host1", "env", "dev"),
-			[]string{"env", "host"},
+			[]string{"env", "host", constants.AggregatedMetricLabel, constants.PatternLabel},
 		},
 		{
 			"multiple policies",
@@ -332,7 +380,7 @@ func TestChunkFilterer_RequiredLabelNames(t *testing.T) {
 				},
 			},
 			labels.FromStrings("host", "host3", "env", "dev"),
-			[]string{"env", "host"},
+			[]string{"env", "host", constants.AggregatedMetricLabel, constants.PatternLabel},
 		},
 		{
 			"invalid label matcher type",
@@ -348,7 +396,7 @@ func TestChunkFilterer_RequiredLabelNames(t *testing.T) {
 				},
 			},
 			labels.FromStrings("host", "host1", "env", "prod"),
-			[]string{"env"},
+			[]string{"env", constants.AggregatedMetricLabel, constants.PatternLabel},
 		},
 	}
 	for _, tt := range tests {

@@ -273,14 +273,18 @@ func (i *TSDBIndex) getChunkFilter() chunk.RequestChunkFilterer {
 // Accepts a userID argument in order to implement `Index` interface, but since this is a single tenant index,
 // it is ignored (it's enforced elsewhere in index selection)
 func (i *TSDBIndex) ForSeries(ctx context.Context, _ string, fpFilter index.FingerprintFilter, from model.Time, through model.Time, fn func(labels.Labels, model.Fingerprint, []index.ChunkMeta) (stop bool), matchers ...*labels.Matcher) error {
-	var filterer chunk.Filterer
+	var shouldFilter func(labels.Labels) bool
 	if f := i.getChunkFilter(); f != nil {
-		filterer = f.ForRequest(ctx)
+		if filterer := f.ForRequest(ctx); filterer != nil {
+			shouldFilter = filterer.ShouldFilter
+		}
 	}
-	return i.forSeriesAndLabels(ctx, fpFilter, filterer, from, through, fn, matchers...)
+	return i.forSeriesAndLabels(ctx, fpFilter, shouldFilter, from, through, fn, matchers...)
 }
 
-func (i *TSDBIndex) forSeriesAndLabels(ctx context.Context, fpFilter index.FingerprintFilter, filterer chunk.Filterer, from model.Time, through model.Time, fn func(labels.Labels, model.Fingerprint, []index.ChunkMeta) (stop bool), matchers ...*labels.Matcher) error {
+// forSeriesAndLabels calls fn for each matching series. It skips the series for which
+// shouldFilter, if not nil, returns true.
+func (i *TSDBIndex) forSeriesAndLabels(ctx context.Context, fpFilter index.FingerprintFilter, shouldFilter func(labels.Labels) bool, from model.Time, through model.Time, fn func(labels.Labels, model.Fingerprint, []index.ChunkMeta) (stop bool), matchers ...*labels.Matcher) error {
 	// TODO(owen-d): use pool
 
 	var ls labels.Labels
@@ -302,7 +306,7 @@ func (i *TSDBIndex) forSeriesAndLabels(ctx context.Context, fpFilter index.Finge
 				continue
 			}
 
-			if filterer != nil && filterer.ShouldFilter(ls) {
+			if shouldFilter != nil && shouldFilter(ls) {
 				continue
 			}
 

@@ -1064,6 +1064,10 @@ func (f *filterAllFilterer) ShouldFilter(_ labels.Labels) bool {
 	return true
 }
 
+func (f *filterAllFilterer) ShouldFilterReadingLines(_ labels.Labels) bool {
+	return true
+}
+
 func (f *filterAllFilterer) RequiredLabelNames() []string {
 	return nil
 }
@@ -1089,6 +1093,10 @@ func (f *policyFilterer) ShouldFilter(ls labels.Labels) bool {
 		f.seen = append(f.seen, ls)
 	}
 	return !f.matches(ls)
+}
+
+func (f *policyFilterer) ShouldFilterReadingLines(ls labels.Labels) bool {
+	return f.ShouldFilter(ls)
 }
 
 func (f *policyFilterer) matches(ls labels.Labels) bool {

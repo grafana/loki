@@ -147,3 +147,7 @@ func (f onlySecondInstance) ForRequest(context.Context) chunk.Filterer { return 
 func (onlySecondInstance) ShouldFilter(ls labels.Labels) bool          { return ls.Get("instance") != "two" }
 func (onlySecondInstance) RequiredLabelNames() []string                { return []string{"instance"} }
 func (onlySecondInstance) PushableLabelMatchers() []*labels.Matcher    { return nil }
+
+func (f onlySecondInstance) ShouldFilterReadingLines(ls labels.Labels) bool {
+	return f.ShouldFilter(ls)
+}
