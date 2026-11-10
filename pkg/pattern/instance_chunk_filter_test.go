@@ -42,7 +42,8 @@ func (f envFilter) ShouldFilter(lbs labels.Labels) bool { return lbs.Get("env") 
 func (f envFilter) ShouldFilterReadingLines(lbs labels.Labels) bool {
 	return f.ShouldFilter(lbs)
 }
-func (f envFilter) RequiredLabelNames() []string { return []string{"env"} }
+func (f envFilter) LineFilterForStream(labels.Labels) func([]byte) bool { return nil }
+func (f envFilter) RequiredLabelNames() []string                        { return []string{"env"} }
 
 func TestInstanceIteratorAppliesChunkFilterer(t *testing.T) {
 	tests := []struct {

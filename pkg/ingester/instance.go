@@ -498,6 +498,11 @@ func (i *instance) query(ctx context.Context, req logql.SelectLogParams) (iter.E
 		return nil, err
 	}
 
+	// Before the pipeline wrapper, which a request header can disable.
+	if i.chunkFilter != nil {
+		pipeline = chunk.SetupLineFilterPipeline(i.chunkFilter.ForRequest(ctx), pipeline)
+	}
+
 	if i.pipelineWrapper != nil && httpreq.ExtractHeader(ctx, httpreq.LokiDisablePipelineWrappersHeader) != "true" {
 		userID, err := tenant.TenantID(ctx)
 		if err != nil {
@@ -553,11 +558,19 @@ func (i *instance) querySample(ctx context.Context, req logql.SelectSampleParams
 		return nil, err
 	}
 
+	var chunkFilterer chunk.Filterer
+	if i.chunkFilter != nil {
+		chunkFilterer = i.chunkFilter.ForRequest(ctx)
+	}
+
 	for j, extractor := range extractors {
 		extractor, err = deletion.SetupExtractor(req, extractor)
 		if err != nil {
 			return nil, err
 		}
+
+		// Before the extractor wrapper, which a request header can disable.
+		extractor = chunk.SetupLineFilterExtractor(chunkFilterer, extractor)
 
 		if i.extractorWrapper != nil &&
 			httpreq.ExtractHeader(ctx, httpreq.LokiDisablePipelineWrappersHeader) != "true" {
