@@ -625,6 +625,40 @@ func (c *Client) RunQuery(ctx context.Context, query string, extraHeaders ...Hea
 
 }
 
+// RunRangeQueryPost is RunRangeQuery with the parameters in a form-encoded POST body rather
+// than the URL.
+func (c *Client) RunRangeQueryPost(ctx context.Context, query string, extraHeaders ...Header) (*Response, error) {
+	ctx, cancelFunc := context.WithTimeout(ctx, requestTimeout)
+	defer cancelFunc()
+
+	u, err := url.Parse(c.baseURL)
+	if err != nil {
+		return nil, err
+	}
+	u.Path = "/loki/api/v1/query_range"
+
+	req, err := c.request(ctx, "POST", u.String(), extraHeaders...)
+	if err != nil {
+		return nil, err
+	}
+	body := c.lastWeek(query).Encode()
+	req.Body = io.NopCloser(strings.NewReader(body))
+	req.ContentLength = int64(len(body))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+
+	res, err := c.httpClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer res.Body.Close()
+
+	buf, err := io.ReadAll(res.Body)
+	if err != nil {
+		return nil, fmt.Errorf("request failed with status code %v: %w", res.StatusCode, err)
+	}
+	return c.parseResponse(buf, res.StatusCode)
+}
+
 // GetRules returns the loki ruler rules
 func (c *Client) GetRules(ctx context.Context) (*RulesResponse, error) {
 	ctx, cancelFunc := context.WithTimeout(ctx, requestTimeout)

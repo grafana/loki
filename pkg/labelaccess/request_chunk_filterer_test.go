@@ -564,3 +564,93 @@ func TestRequestChunkFilterer_ForRequest(t *testing.T) {
 		})
 	}
 }
+
+func TestChunkFilterer_LineFilterForStream(t *testing.T) {
+	policy := func(matchers ...*types.LabelMatcher) *types.LabelPolicy {
+		return &types.LabelPolicy{Selector: matchers}
+	}
+	neq := func(name, value string) *types.LabelMatcher {
+		return &types.LabelMatcher{Type: types.LABEL_MATCHER_TYPE_NEQ, Name: name, Value: value}
+	}
+	eq := func(name, value string) *types.LabelMatcher {
+		return &types.LabelMatcher{Type: types.LABEL_MATCHER_TYPE_EQ, Name: name, Value: value}
+	}
+	notOut := []*types.LabelPolicy{policy(neq("namespace", "out"))}
+
+	aggStream := labels.FromStrings(constants.AggregatedMetricLabel, "svc")
+
+	tests := []struct {
+		name     string
+		policies []*types.LabelPolicy
+		line     string
+		wantDrop bool
+	}{
+		// Old format: every value quoted, nothing escaped.
+		{"old format, allowed", notOut, `ts=1 bytes=1.2kB count=3 namespace="in" service_name="svc"`, false},
+		{"old format, denied", notOut, `ts=1 bytes=1.2kB count=3 namespace="out" service_name="svc"`, true},
+		// New format: logfmt encoded.
+		{"new format, allowed", notOut, `ts=1 bytes=1.2kB count=3 namespace=in service_name=svc`, false},
+		{"new format, denied", notOut, `ts=1 bytes=1.2kB count=3 namespace=out service_name=svc`, true},
+		{"new format, escaped value hides no field", notOut, `ts=1 bytes=1B count=3 pod="a\" namespace=\"out" namespace=in`, false},
+		{"new format, escaped value and denied namespace", notOut, `ts=1 bytes=1B count=3 pod="a\" namespace=\"in" namespace=out`, true},
+
+		// Only the first ts, bytes and count are fixed fields.
+		{"later count is a label, denied", []*types.LabelPolicy{policy(neq("count", "secret"))}, `ts=1 bytes=1B count=3 count="secret"`, true},
+		{"first count is not a label", []*types.LabelPolicy{policy(neq("count", "secret"))}, `ts=1 bytes=1B count=secret`, false},
+		{"later ts is a label, denied", []*types.LabelPolicy{policy(neq("ts", "secret"))}, `ts=1 bytes=1B count=3 ts=secret`, true},
+
+		// A missing or empty label reads as "", as in ShouldFilter.
+		{"empty value, negative policy", notOut, `ts=1 bytes=1B count=3 namespace=""`, false},
+		{"bare key, negative policy", notOut, `ts=1 bytes=1B count=3 namespace`, false},
+		{"missing label, negative policy", notOut, `ts=1 bytes=1B count=3 service_name=svc`, false},
+		{"missing label, positive policy", []*types.LabelPolicy{policy(eq("namespace", "in"))}, `ts=1 bytes=1B count=3 service_name=svc`, true},
+		{"empty value, positive policy", []*types.LabelPolicy{policy(eq("namespace", "in"))}, `ts=1 bytes=1B count=3 namespace=""`, true},
+
+		// OR of policies, AND within one.
+		{"second policy matches", []*types.LabelPolicy{policy(eq("namespace", "a")), policy(eq("namespace", "b"), eq("cluster", "c"))}, `ts=1 bytes=1B count=3 namespace=b cluster=c`, false},
+		{"second policy matches only in part", []*types.LabelPolicy{policy(eq("namespace", "a")), policy(eq("namespace", "b"), eq("cluster", "c"))}, `ts=1 bytes=1B count=3 namespace=b cluster=d`, true},
+
+		// Old-format lines with a quote or backslash in a value may not be valid logfmt, and
+		// then a value can hide or forge the fields after it. They are dropped whatever the
+		// fields that do parse say.
+		{"old format, stray quote, denied namespace", notOut, `ts=1 bytes=1B count=3 pod="a"b" namespace="out"`, true},
+		{"old format, stray quote, allowed namespace", notOut, `ts=1 bytes=1B count=3 pod="a"b" namespace="in"`, true},
+		{"old format, trailing backslash, denied namespace after it", notOut, `ts=1 bytes=1B count=3 pod="a\" x="y" namespace="out"`, true},
+		{"old format, trailing backslash hides namespace", notOut, `ts=1 bytes=1B count=3 pod="a\" namespace="out"`, true},
+		{"garbage line", notOut, `this is "not logfmt at all`, true},
+		{"garbage line with denied field", notOut, `"" == namespace=out`, true},
+		// A quote or backslash that still leaves valid logfmt is checked as normal.
+		{"old format, valid escape, allowed", notOut, `ts=1 bytes=1B count=3 pod="a\"b" namespace="in"`, false},
+		{"empty line", notOut, ``, false},
+		{"trailing whitespace", notOut, "ts=1 bytes=1B count=3 namespace=in  ", false},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			c := &ChunkFilterer{policies: tc.policies}
+			drop := c.LineFilterForStream(aggStream)
+			require.NotNil(t, drop)
+			require.Equal(t, tc.wantDrop, drop([]byte(tc.line)))
+		})
+	}
+
+	t.Run("reused across lines", func(t *testing.T) {
+		c := &ChunkFilterer{policies: notOut}
+		drop := c.LineFilterForStream(aggStream)
+		require.True(t, drop([]byte(`ts=1 bytes=1B count=3 namespace=out`)))
+		require.False(t, drop([]byte(`ts=1 bytes=1B count=3 namespace=in`)))
+		require.True(t, drop([]byte(`ts=1 bytes=1B count=3 namespace=out`)))
+		require.False(t, drop([]byte(`ts=1 bytes=1B count=3 service_name=svc`)))
+	})
+
+	t.Run("no check for other streams", func(t *testing.T) {
+		c := &ChunkFilterer{policies: notOut}
+		require.Nil(t, c.LineFilterForStream(labels.FromStrings("namespace", "in")))
+		require.Nil(t, c.LineFilterForStream(labels.FromStrings(constants.PatternLabel, "svc")))
+	})
+
+	t.Run("no check without policies", func(t *testing.T) {
+		c := &ChunkFilterer{}
+		require.Nil(t, c.LineFilterForStream(aggStream))
+	})
+}
