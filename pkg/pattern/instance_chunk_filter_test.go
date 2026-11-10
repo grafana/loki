@@ -39,7 +39,10 @@ func (envFilterer) ForRequest(ctx context.Context) chunk.Filterer {
 type envFilter struct{ env string }
 
 func (f envFilter) ShouldFilter(lbs labels.Labels) bool { return lbs.Get("env") == f.env }
-func (f envFilter) RequiredLabelNames() []string        { return []string{"env"} }
+func (f envFilter) ShouldFilterReadingLines(lbs labels.Labels) bool {
+	return f.ShouldFilter(lbs)
+}
+func (f envFilter) RequiredLabelNames() []string { return []string{"env"} }
 
 func TestInstanceIteratorAppliesChunkFilterer(t *testing.T) {
 	tests := []struct {
