@@ -1,4 +1,4 @@
-ARG GO_VERSION=1.27.3
+ARG GO_VERSION=1.27.4
 
 # Go build stage
 FROM golang:${GO_VERSION} AS build
