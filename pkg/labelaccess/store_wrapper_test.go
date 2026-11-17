@@ -95,7 +95,7 @@ func TestWrapperLabelValuesForMetricName(t *testing.T) {
 			name: "dev-only",
 			labelPolicies: []*types.LabelPolicy{
 				{
-					Selector: []*types.LabelMatcher{
+					Selector: []*labels.Matcher{
 						eq("env", "dev"),
 					},
 				},
@@ -109,7 +109,7 @@ func TestWrapperLabelValuesForMetricName(t *testing.T) {
 			name: "not-confidential-not-secret",
 			labelPolicies: []*types.LabelPolicy{
 				{
-					Selector: []*types.LabelMatcher{
+					Selector: []*labels.Matcher{
 						neq("classification", "confidential"),
 						neq("classification", "secret"),
 					},
@@ -124,7 +124,7 @@ func TestWrapperLabelValuesForMetricName(t *testing.T) {
 			name: "use all matchers",
 			labelPolicies: []*types.LabelPolicy{
 				{
-					Selector: []*types.LabelMatcher{
+					Selector: []*labels.Matcher{
 						re("env", ".*"),
 					},
 				},
@@ -194,14 +194,14 @@ func TestWrapperLabelNamesForMetricName(t *testing.T) {
 		{
 			name: "single policy",
 			policySet: LabelPolicySet{tenantName: {
-				{Selector: []*types.LabelMatcher{eq("env", "dev")}},
+				{Selector: []*labels.Matcher{eq("env", "dev")}},
 			}},
 			expected: []string{"env", "app", "team"},
 		},
 		{
 			name: "negative policy",
 			policySet: LabelPolicySet{tenantName: {
-				{Selector: []*types.LabelMatcher{
+				{Selector: []*labels.Matcher{
 					neq("env", "restricted"),
 					nre("app", "web"),
 				}},
@@ -211,15 +211,15 @@ func TestWrapperLabelNamesForMetricName(t *testing.T) {
 		{
 			name: "multiple policies are ORed",
 			policySet: LabelPolicySet{tenantName: {
-				{Selector: []*types.LabelMatcher{eq("env", "prod")}},
-				{Selector: []*types.LabelMatcher{eq("team", "frontend")}},
+				{Selector: []*labels.Matcher{eq("env", "prod")}},
+				{Selector: []*labels.Matcher{eq("team", "frontend")}},
 			}},
 			expected: []string{"env", "app", "zone", "team"},
 		},
 		{
 			name: "request matchers are ANDed with the policy",
 			policySet: LabelPolicySet{tenantName: {
-				{Selector: []*types.LabelMatcher{eq("env", "dev")}},
+				{Selector: []*labels.Matcher{eq("env", "dev")}},
 			}},
 			extraMatchers: []*labels.Matcher{
 				labels.MustNewMatcher(labels.MatchEqual, "app", "api"),
@@ -229,7 +229,7 @@ func TestWrapperLabelNamesForMetricName(t *testing.T) {
 		{
 			name: "no policy for tenant",
 			policySet: LabelPolicySet{"other-tenant": {
-				{Selector: []*types.LabelMatcher{eq("env", "dev")}},
+				{Selector: []*labels.Matcher{eq("env", "dev")}},
 			}},
 			expected: allNames,
 		},
@@ -312,7 +312,7 @@ func TestWrapperExcludesInternalStreams(t *testing.T) {
 		{
 			name: "no policy for tenant",
 			policySet: LabelPolicySet{"other-tenant": {
-				{Selector: []*types.LabelMatcher{eq("env", "dev")}},
+				{Selector: []*labels.Matcher{eq("env", "dev")}},
 			}},
 			extraMatchers: []*labels.Matcher{labels.MustNewMatcher(labels.MatchEqual, "app", "api")},
 			expected:      [][]string{{`app="api"`}},
@@ -320,7 +320,7 @@ func TestWrapperExcludesInternalStreams(t *testing.T) {
 		{
 			name: "one policy",
 			policySet: LabelPolicySet{tenantName: {
-				{Selector: []*types.LabelMatcher{neq("env", "prod")}},
+				{Selector: []*labels.Matcher{neq("env", "prod")}},
 			}},
 			expected: [][]string{
 				{`env!="prod"`, excludeAggregated, excludePattern},
@@ -329,7 +329,7 @@ func TestWrapperExcludesInternalStreams(t *testing.T) {
 		{
 			name: "one policy and request matchers",
 			policySet: LabelPolicySet{tenantName: {
-				{Selector: []*types.LabelMatcher{neq("env", "prod"), eq("team", "a")}},
+				{Selector: []*labels.Matcher{neq("env", "prod"), eq("team", "a")}},
 			}},
 			extraMatchers: []*labels.Matcher{labels.MustNewMatcher(labels.MatchEqual, "app", "api")},
 			expected: [][]string{
@@ -339,8 +339,8 @@ func TestWrapperExcludesInternalStreams(t *testing.T) {
 		{
 			name: "two policies",
 			policySet: LabelPolicySet{tenantName: {
-				{Selector: []*types.LabelMatcher{neq("env", "prod")}},
-				{Selector: []*types.LabelMatcher{eq("team", "a")}},
+				{Selector: []*labels.Matcher{neq("env", "prod")}},
+				{Selector: []*labels.Matcher{eq("team", "a")}},
 			}},
 			extraMatchers: []*labels.Matcher{labels.MustNewMatcher(labels.MatchEqual, "app", "api")},
 			expected: [][]string{
@@ -351,7 +351,7 @@ func TestWrapperExcludesInternalStreams(t *testing.T) {
 		{
 			name: "request already excludes aggregated metrics",
 			policySet: LabelPolicySet{tenantName: {
-				{Selector: []*types.LabelMatcher{neq("env", "prod")}},
+				{Selector: []*labels.Matcher{neq("env", "prod")}},
 			}},
 			extraMatchers: []*labels.Matcher{labels.MustNewMatcher(labels.MatchEqual, "__aggregated_metric__", "")},
 			expected: [][]string{
@@ -361,7 +361,7 @@ func TestWrapperExcludesInternalStreams(t *testing.T) {
 		{
 			name: "request selects aggregated metrics",
 			policySet: LabelPolicySet{tenantName: {
-				{Selector: []*types.LabelMatcher{neq("env", "prod")}},
+				{Selector: []*labels.Matcher{neq("env", "prod")}},
 			}},
 			extraMatchers: []*labels.Matcher{labels.MustNewMatcher(labels.MatchEqual, "__aggregated_metric__", "svc")},
 			expected: [][]string{
@@ -410,14 +410,14 @@ func TestWrapperInternalLabelValues(t *testing.T) {
 		{
 			name: "no policy for tenant",
 			policySet: LabelPolicySet{"other-tenant": {
-				{Selector: []*types.LabelMatcher{neq("env", "prod")}},
+				{Selector: []*labels.Matcher{neq("env", "prod")}},
 			}},
 			expected: [][]string{{}},
 		},
 		{
 			name: "one policy",
 			policySet: LabelPolicySet{tenantName: {
-				{Selector: []*types.LabelMatcher{neq("env", "prod")}},
+				{Selector: []*labels.Matcher{neq("env", "prod")}},
 			}},
 			expected: [][]string{
 				{`env!="prod"`, `__aggregated_metric__=""`, `__pattern__=""`},
@@ -441,20 +441,20 @@ func TestWrapperInternalLabelValues(t *testing.T) {
 	}
 }
 
-func eq(name, value string) *types.LabelMatcher {
-	return &types.LabelMatcher{Type: types.LABEL_MATCHER_TYPE_EQ, Name: name, Value: value}
+func eq(name, value string) *labels.Matcher {
+	return labels.MustNewMatcher(labels.MatchEqual, name, value)
 }
 
-func neq(name, value string) *types.LabelMatcher {
-	return &types.LabelMatcher{Type: types.LABEL_MATCHER_TYPE_NEQ, Name: name, Value: value}
+func neq(name, value string) *labels.Matcher {
+	return labels.MustNewMatcher(labels.MatchNotEqual, name, value)
 }
 
-func re(name, value string) *types.LabelMatcher {
-	return &types.LabelMatcher{Type: types.LABEL_MATCHER_TYPE_RE, Name: name, Value: value}
+func re(name, value string) *labels.Matcher {
+	return labels.MustNewMatcher(labels.MatchRegexp, name, value)
 }
 
-func nre(name, value string) *types.LabelMatcher {
-	return &types.LabelMatcher{Type: types.LABEL_MATCHER_TYPE_NRE, Name: name, Value: value}
+func nre(name, value string) *labels.Matcher {
+	return labels.MustNewMatcher(labels.MatchNotRegexp, name, value)
 }
 
 // helper methods from loki/pkg/storage

@@ -28,9 +28,9 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func CreateLabelMatchers(input *types.LabelPolicy) error {
-	policyMatchers := make([]*labels.Matcher, len(input.Selector))
-	for i, lm := range input.Selector {
+func CreateLabelMatchers(selector []*types.LabelMatcher) error {
+	policyMatchers := make([]*labels.Matcher, len(selector))
+	for i, lm := range selector {
 		matcher, err := types.LabelMatcherToPromLabel(lm)
 		policyMatchers[i] = matcher
 		if err != nil {
@@ -46,14 +46,12 @@ func BenchmarkTwoLabelMatchersNoRegex(b *testing.B) {
 
 	m1, _ := labels.NewMatcher(labels.MatchNotEqual, "risk_profile", "CRITICAL")
 	m2, _ := labels.NewMatcher(labels.MatchNotEqual, "risk_profile", "critical")
-	policy := &types.LabelPolicy{
-		Selector: make([]*types.LabelMatcher, 2),
-	}
-	policy.Selector[0], _ = types.LabelMatcherFromPromLabel(m1)
-	policy.Selector[1], _ = types.LabelMatcherFromPromLabel(m2)
+	selector := make([]*types.LabelMatcher, 2)
+	selector[0], _ = types.LabelMatcherFromPromLabel(m1)
+	selector[1], _ = types.LabelMatcherFromPromLabel(m2)
 
 	for i := 0; i < b.N; i++ {
-		err := CreateLabelMatchers(policy)
+		err := CreateLabelMatchers(selector)
 		if err != nil {
 			b.Errorf("Unexpected error in benchmark: %v", err)
 		}
@@ -64,13 +62,11 @@ func BenchmarkOneLabelMatcherWithRegex(b *testing.B) {
 	b.ReportAllocs()
 
 	m1, _ := labels.NewMatcher(labels.MatchRegexp, "risk_profile", "CRITICAL|critical")
-	policy := &types.LabelPolicy{
-		Selector: make([]*types.LabelMatcher, 1),
-	}
-	policy.Selector[0], _ = types.LabelMatcherFromPromLabel(m1)
+	selector := make([]*types.LabelMatcher, 1)
+	selector[0], _ = types.LabelMatcherFromPromLabel(m1)
 
 	for i := 0; i < b.N; i++ {
-		err := CreateLabelMatchers(policy)
+		err := CreateLabelMatchers(selector)
 		if err != nil {
 			b.Errorf("Unexpected error in benchmark: %v", err)
 		}
@@ -126,13 +122,7 @@ func TestLabel(t *testing.T) {
 	// A policy with multiple label matchers: must match env="dev" or level="info"
 	m1 := labels.MustNewMatcher(labels.MatchEqual, "env", "dev")
 	m2 := labels.MustNewMatcher(labels.MatchNotEqual, "level", "info")
-	policy := &types.LabelPolicy{
-		Selector: make([]*types.LabelMatcher, 2),
-	}
-	policy.Selector[0], err = types.LabelMatcherFromPromLabel(m1)
-	require.Nil(t, err)
-	policy.Selector[1], err = types.LabelMatcherFromPromLabel(m2)
-	require.Nil(t, err)
+	policy := &types.LabelPolicy{Selector: []*labels.Matcher{m1, m2}}
 	instancePolicyMap["tenant1"] = []*types.LabelPolicy{policy}
 
 	ctx := context.Background()
@@ -241,13 +231,7 @@ func TestGetDetectedLabels(t *testing.T) {
 	require.NoError(t, err)
 
 	policy := func(ms ...*labels.Matcher) *types.LabelPolicy {
-		p := &types.LabelPolicy{}
-		for _, m := range ms {
-			lm, err := types.LabelMatcherFromPromLabel(m)
-			require.NoError(t, err)
-			p.Selector = append(p.Selector, lm)
-		}
-		return p
+		return &types.LabelPolicy{Selector: ms}
 	}
 	eq := func(name, value string) *labels.Matcher {
 		return labels.MustNewMatcher(labels.MatchEqual, name, value)
@@ -386,9 +370,8 @@ func TestInternalStreamsExcluded(t *testing.T) {
 	_, err = i.Push(user.InjectOrgID(context.Background(), "tenant1"), &req)
 	require.NoError(t, err)
 
-	notProd, err := types.LabelMatcherFromPromLabel(labels.MustNewMatcher(labels.MatchNotEqual, "env", "prod"))
-	require.NoError(t, err)
-	negativePolicy := LabelPolicySet{"tenant1": {{Selector: []*types.LabelMatcher{notProd}}}}
+	notProd := labels.MustNewMatcher(labels.MatchNotEqual, "env", "prod")
+	negativePolicy := LabelPolicySet{"tenant1": {{Selector: []*labels.Matcher{notProd}}}}
 
 	start := time.Unix(0, 0)
 
