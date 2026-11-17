@@ -457,7 +457,7 @@ func scanKeyvals(t *testing.T, line string) [][2]string {
 }
 
 func Test_EntriesSkipInternalLabels(t *testing.T) {
-	internal := []string{"__aggregated_metric__", "__pattern__", "detected_level"}
+	internal := []string{"__aggregated_metric__", "__pattern__"}
 
 	for _, w := range entryWriters {
 		for _, name := range internal {
@@ -563,7 +563,7 @@ func Test_EntriesRoundTripLabelValues(t *testing.T) {
 }
 
 func Test_EntriesSkipInvalidLabelNames(t *testing.T) {
-	lbls := labelSet("app", "x", "bad name", "v", "ünïcode", "v", "name=space", "v", "namespace", "ns")
+	lbls := labelSet("app", "x", "bad name", "v", "ünïcode", "v", "name=space", "v", "detected_level", "warn", "namespace", "ns")
 
 	for _, w := range entryWriters {
 		t.Run(w.name, func(t *testing.T) {
@@ -571,7 +571,7 @@ func Test_EntriesSkipInvalidLabelNames(t *testing.T) {
 			require.NotContains(t, line, "bad")
 			require.NotContains(t, line, "ünïcode")
 			require.NotContains(t, line, "name=space")
-			require.True(t, strings.HasSuffix(line, " app=x namespace=ns"), line)
+			require.True(t, strings.HasSuffix(line, " app=x detected_level=warn namespace=ns"), line)
 		})
 	}
 }

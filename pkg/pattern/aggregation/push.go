@@ -430,7 +430,7 @@ func internalEntry(
 		// Labels named like a base field are kept, so LBAC policies on them still apply. They are
 		// written after the base fields, so the first occurrence of a key is always the base field.
 		switch l.Name {
-		case constants.AggregatedMetricLabel, constants.PatternLabel, constants.LevelLabel:
+		case constants.AggregatedMetricLabel, constants.PatternLabel:
 			return
 		}
 
