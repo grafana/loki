@@ -1237,3 +1237,58 @@ eval instant at 60s sort_desc(max_over_time({app="a"} | logfmt | unwrap v [1m]))
   {app="a", k="fin"} 2
   {app="a", k="ninf"} -Inf
   {app="a", k="nan"} NaN
+
+# sum() by() the unwrapped label over sum_over_time() / rate():
+# - unwrap uses `v` as the sample value, so the sample has no `v` label.
+# - sum by (v) finds no `v` to group on, so it returns one series.
+# - Pushing the grouping into the range function must not change that.
+# - A `* 1` rewrite stops the push, so it shows the expected value.
+clear
+load
+  {app="x"}     `{"v":100,"other":"z"}` @ 0s    # outside (0s,60s]
+  {app="x"}     `{"v":1,"other":"a"}`   @ 10s
+  {app="x"}     `{"v":2,"other":"a"}`   @ 20s
+  {app="x"}     `{"v":2,"other":"b"}`   @ 60s   # inside (0s,60s]
+  {app="noise"} `{"v":9,"other":"a"}`   @ 30s
+
+eval instant at 60s sum by (v) (sum_over_time({app="x"} | json | unwrap v [1m]) * 1)
+  {} 5   # 1 + 2 + 2; the sample at 0s is outside (0s,60s]
+eval range from 60s to 90s step 30s sum by (v) (sum_over_time({app="x"} | json | unwrap v [1m]) * 1)    # overlapping
+  {} 5 2   # (0s,60s]={1,2,2}→5, (30s,90s]={2}→2
+eval instant at 60s sum by (v) (sum_over_time({app="x"} | json | unwrap v [1m]))
+  {} 5
+eval range from 60s to 90s step 30s sum by (v) (sum_over_time({app="x"} | json | unwrap v [1m]))        # overlapping
+  {} 5 2
+eval range from 60s to 120s step 60s sum by (v) (sum_over_time({app="x"} | json | unwrap v [1m]))       # non-overlapping
+  {} 5 _   # (60s,120s] is empty
+eval instant at 60s sum by (v) (max_over_time({app="x"} | json | unwrap v [1m]))
+  {} 4   # max(1,2) + max(2) over the two `other` values
+eval range from 60s to 90s step 30s sum by (v) (max_over_time({app="x"} | json | unwrap v [1m]))        # overlapping
+  {} 4 2
+eval instant at 60s sum by (v, other) (sum_over_time({app="x"} | json | unwrap v [1m]))
+  {other="a"} 3
+  {other="b"} 2
+eval range from 60s to 90s step 30s sum by (v, other) (sum_over_time({app="x"} | json | unwrap v [1m])) # overlapping
+  {other="a"} 3 _
+  {other="b"} 2 2
+eval instant at 60s sum by (v) (rate({app="x"} | json | unwrap v [1m]))
+  {} 0.08333333333333333   # 5 / 60s
+eval range from 60s to 90s step 30s sum by (v) (rate({app="x"} | json | unwrap v [1m]))                 # overlapping
+  {} 0.08333333333333333 0.03333333333333333   # 5 / 60s, 2 / 60s
+eval instant at 60s sum by (v) (rate({app="x"} | json | unwrap v [1m]) * 1)
+  {} 0.08333333333333333
+eval range from 60s to 90s step 30s sum by (v) (rate({app="x"} | json | unwrap v [1m]) * 1)             # overlapping
+  {} 0.08333333333333333 0.03333333333333333
+# sum() without (v) and sum by (other) do not name the unwrapped label, so they already agree.
+eval instant at 60s sum without (v) (sum_over_time({app="x"} | json | unwrap v [1m]))
+  {app="x", other="a"} 3
+  {app="x", other="b"} 2
+eval range from 60s to 90s step 30s sum without (v) (sum_over_time({app="x"} | json | unwrap v [1m]))   # overlapping
+  {app="x", other="a"} 3 _
+  {app="x", other="b"} 2 2
+eval instant at 60s sum by (other) (sum_over_time({app="x"} | json | unwrap v [1m]))
+  {other="a"} 3
+  {other="b"} 2
+eval range from 60s to 90s step 30s sum by (other) (sum_over_time({app="x"} | json | unwrap v [1m]))    # overlapping
+  {other="a"} 3 _
+  {other="b"} 2 2
