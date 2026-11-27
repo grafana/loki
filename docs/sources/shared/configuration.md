@@ -4664,24 +4664,15 @@ shard_streams:
   # CLI flag: -shard-streams.max-shard-count
   [max_shard_count: <int> | default = 0]
 
-  # Experimental. Whether the ingest-limits service is asked for a shard count
-  # for this tenant, and whether its answer is used. One of 'disabled' (default,
-  # unchanged behavior), 'shadow' (ask the limits service and compare its answer
-  # against the local rate store's; the local rate store still decides how
-  # streams are sharded) or 'live' (shard streams with the count the limits
-  # service returns; a stream it gives no usable count for is written
-  # unsharded). Both 'shadow' and 'live' have no effect unless the ingest-limits
-  # service is enabled.
+  # Deprecated: Has no effect: the distributor no longer asks the ingest-limits
+  # service for shard counts, so the local rate store always decides how streams
+  # are sharded. Still one of 'disabled', 'shadow' or 'live'.
   # CLI flag: -shard-streams.limits-service-stream-sharding-mode
   [limits_service_stream_sharding_mode: <string> | default = "disabled"]
 
-  # Experimental. The window the ingest-limits service averages this tenant's
-  # stream rates over when deciding shard counts. A shorter window reacts to
-  # shorter bursts, closer to the distributor's local rate store, which measures
-  # a one second window. 0 (default) uses the ingest-limits service's own
-  # rate_window. Clamped to the service's [bucket_size, rate_window], so raise
-  # the service-wide rate_window to allow a longer window here. The local rate
-  # store ignores this.
+  # Deprecated: Has no effect: the ingest-limits service only uses it to decide
+  # shard counts, which the distributor no longer asks for. Must not be
+  # negative.
   # CLI flag: -shard-streams.limits-service-stream-sharding-rate-window
   [limits_service_stream_sharding_rate_window: <duration> | default = 0s]
 

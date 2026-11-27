@@ -1,6 +1,7 @@
 package distributor
 
 import (
+	"math"
 	"time"
 
 	"github.com/go-kit/log"
@@ -14,148 +15,150 @@ import (
 	lokiring "github.com/grafana/loki/v3/pkg/util/ring"
 )
 
-// shardedStreams is the result of shardStreams. streams are written once enforceStreamLimits has
-// checked them.
-//
-// When a tenant asks the limits service for shard counts (see
-// shardstreams.Config.LimitsServiceStreamShardingMode), its streams are also collected as
-// candidates for one call to the service, after the rate limit. Shadow-mode streams are in streams
-// too, sharded by the local rate store, and the service's answer is only compared. Live-mode
-// streams are only time-sharded and are not in streams: the service decides their shard count. The
-// mode is per tenant, so a push has candidates of one mode at most.
-type shardedStreams struct {
-	streams                          []KeyedStream
-	shadowCandidates, liveCandidates []limitsServiceShardCandidate
-}
-
-// shardStreams shards the accepted streams, each with its policy's shard-streams config. Side
-// effects: rate sharding a stream into more than one shard advances its shard rotation, a warning is
-// logged when the push's policies disagree on whether sharding is enabled, and time sharding sorts
-// each scope's entries by timestamp in place, even when it then does not time-shard.
-func (d *Distributor) shardStreams(tenantID string, now time.Time, accepted []acceptedStream) shardedStreams {
-	sharder := newStreamSharder(d, tenantID, now, len(accepted))
+// shardStreams shards the accepted streams, each with its policy's shard-streams config: time
+// sharding first, where it applies, then sharding by the rate the local rate store measures. Side
+// effects: rate sharding a stream into more than one shard advances its shard rotation, and time
+// sharding sorts each scope's entries by timestamp in place, even when it then does not time-shard.
+func (d *Distributor) shardStreams(tenantID string, now time.Time, accepted []acceptedStream) []KeyedStream {
+	streams := make([]KeyedStream, 0, len(accepted))
 	for _, a := range accepted {
-		shardCfg, _ := d.validator.PolicyShardStreams(tenantID, a.policy)
-		sharder.shard(a.stream, a.lbs, a.stats.expandedSize, a.policy, shardCfg)
-	}
-	if sharder.shardStreamsEnabledSeen && sharder.shardStreamsDisabledSeen {
-		level.Warn(d.logger).Log(
-			"msg", "tenant has shard_streams.enabled true for one policy and false for another in the same push; this is not expected and splits max_global_streams_per_user enforcement between the limits service and EnforceLimits",
-			"tenant", tenantID,
-			"enabled_policy", sharder.shardStreamsEnabledPolicy,
-			"disabled_policy", sharder.shardStreamsDisabledPolicy,
-		)
-	}
-	return shardedStreams{
-		streams:          sharder.streams,
-		shadowCandidates: sharder.shadowCandidates,
-		liveCandidates:   sharder.liveCandidates,
-	}
-}
+		shardStreamsCfg, _ := d.validator.PolicyShardStreams(tenantID, a.policy)
 
-type streamSharder struct {
-	d        *Distributor
-	tenantID string
-	now      time.Time
-
-	streams                          []KeyedStream
-	shadowCandidates, liveCandidates []limitsServiceShardCandidate
-
-	// The policies seen with sharding enabled and disabled, the first of each, for the warning in
-	// shardStreams. A tenant's policies are expected to agree: in live mode, a stream with
-	// sharding disabled is limited by EnforceLimits instead of CheckLimitsAndShard, splitting
-	// max_global_streams_per_user between two trackers. The warning is logged whenever the ingest
-	// limits are enabled, in every mode.
-	shardStreamsEnabledSeen, shardStreamsDisabledSeen     bool
-	shardStreamsEnabledPolicy, shardStreamsDisabledPolicy string
-}
-
-func newStreamSharder(d *Distributor, tenantID string, now time.Time, numStreams int) streamSharder {
-	return streamSharder{d: d, tenantID: tenantID, now: now, streams: make([]KeyedStream, 0, numStreams)}
-}
-
-// shard time-shards stream if time sharding applies to it, then shards it by rate.
-func (s *streamSharder) shard(stream logproto.InternalStreamAdapter, lbls labels.Labels, pushSize int, policy string, shardStreamsCfg shardstreams.Config) {
-	// Backfill streams implement time sharding on the client side (via the
-	// constants.BackfillShardLabel), so Loki's own time sharding is disabled for them to avoid
-	// exploding stream cardinality. Rate-based sharding still applies.
-	if !shardStreamsCfg.TimeShardingEnabled || lbls.Has(constants.BackfillLabel) {
-		s.shardByRate(stream, lbls, pushSize, policy, shardStreamsCfg)
-		return
-	}
-
-	ignoreRecentFrom := s.now.Add(-shardStreamsCfg.TimeShardingIgnoreRecent)
-	timeShards, sharded := timeShardNested(stream, lbls, s.d.ingesterCfg.MaxChunkAge/2, ignoreRecentFrom)
-	if !sharded {
-		s.shardByRate(stream, lbls, pushSize, policy, shardStreamsCfg)
-		return
-	}
-
-	for _, ts := range timeShards {
-		s.shardByRate(ts.stream, ts.lbls, ts.expandedSize, policy, shardStreamsCfg)
-	}
-}
-
-// shardByRate shards stream with the local rate store's count, or collects it as a candidate for
-// the limits service, or both in shadow mode. See shardedStreams.
-func (s *streamSharder) shardByRate(stream logproto.InternalStreamAdapter, lbls labels.Labels, pushSize int, policy string, shardStreamsCfg shardstreams.Config) {
-	d, tenantID := s.d, s.tenantID
-
-	if d.cfg.IngestLimitsEnabled {
-		if shardStreamsCfg.Enabled {
-			if !s.shardStreamsEnabledSeen {
-				s.shardStreamsEnabledSeen = true
-				s.shardStreamsEnabledPolicy = policy
+		// Backfill streams implement time sharding on the client side (via the
+		// constants.BackfillShardLabel), so Loki's own time sharding is disabled for them to avoid
+		// exploding stream cardinality. Rate-based sharding still applies.
+		if shardStreamsCfg.TimeShardingEnabled && !a.lbs.Has(constants.BackfillLabel) {
+			ignoreRecentFrom := now.Add(-shardStreamsCfg.TimeShardingIgnoreRecent)
+			if timeShards, sharded := timeShardNested(a.stream, a.lbs, d.ingesterCfg.MaxChunkAge/2, ignoreRecentFrom); sharded {
+				for _, ts := range timeShards {
+					streams = d.appendRateShards(streams, ts.stream, ts.lbls, ts.expandedSize, tenantID, a.policy, shardStreamsCfg)
+				}
+				continue
 			}
-		} else if !s.shardStreamsDisabledSeen {
-			s.shardStreamsDisabledSeen = true
-			s.shardStreamsDisabledPolicy = policy
+		}
+
+		streams = d.appendRateShards(streams, a.stream, a.lbs, a.stats.expandedSize, tenantID, a.policy, shardStreamsCfg)
+	}
+	return streams
+}
+
+// appendRateShards appends stream to streams, sharded by its rate if sharding is enabled for it.
+func (d *Distributor) appendRateShards(streams []KeyedStream, stream logproto.InternalStreamAdapter, lbls labels.Labels, pushSize int, tenantID string, policy string, shardStreamsCfg shardstreams.Config) []KeyedStream {
+	if !shardStreamsCfg.Enabled {
+		return append(streams, unshardedStream(stream, tenantID, policy))
+	}
+	return append(streams, d.shardStream(stream, lbls, pushSize, tenantID, policy, shardStreamsCfg)...)
+}
+
+// shardStream shards (divides) the given stream into N smaller streams, where
+// N is the sharding size for the given stream. shardSteam returns the smaller
+// streams and their associated keys for hashing to ingesters. Entry count and
+// packing can leave fewer streams than N.
+func (d *Distributor) shardStream(stream logproto.InternalStreamAdapter, lbls labels.Labels, pushSize int, tenantID string, policy string, shardStreamsCfg shardstreams.Config) []KeyedStream {
+	logger := log.With(util_log.WithUserID(tenantID, d.logger), "stream", stream.Labels)
+	shardCount := d.shardCountFor(logger, stream, pushSize, tenantID, shardStreamsCfg)
+	if shardCount <= 1 {
+		return []KeyedStream{unshardedStream(stream, tenantID, policy)}
+	}
+
+	d.m.streamShardCount.Inc()
+	if shardStreamsCfg.LoggingEnabled {
+		level.Info(logger).Log("msg", "sharding request", "shard_count", shardCount)
+	}
+
+	return d.divideEntriesBetweenShards(tenantID, lbls, shardCount, shardStreamsCfg, stream, policy, pushSize)
+}
+
+// unshardedStream returns stream as a single KeyedStream, keyed by its own labels.
+func unshardedStream(stream logproto.InternalStreamAdapter, tenantID string, policy string) KeyedStream {
+	return KeyedStream{
+		HashKey:        lokiring.TokenFor(tenantID, stream.Labels),
+		HashKeyNoShard: stream.Hash,
+		Stream:         stream,
+		Policy:         policy,
+	}
+}
+
+func (d *Distributor) divideEntriesBetweenShards(tenantID string, lbls labels.Labels, totalShards int, shardStreamsCfg shardstreams.Config, stream logproto.InternalStreamAdapter, policy string, pushSize int) []KeyedStream {
+	if totalShards <= 0 {
+		level.Error(d.logger).Log("msg", "attempt to create shard with zeroed total shards", "org_id", tenantID, "stream", stream.Labels, "entries_len", stream.EntryCount())
+		return nil
+	}
+
+	var shards []logproto.InternalStreamAdapter
+	packing := d.cfg.PackStreams && shardStreamsCfg.DesiredRate > 0
+	if packing {
+		shards = packNested(stream, totalShards, pushSize, uint64(shardStreamsCfg.DesiredRate))
+	} else {
+		shards = shardNested(stream, totalShards)
+	}
+	if len(shards) == 0 {
+		return nil
+	}
+	start := d.shardTracker.Reserve(tenantID, stream.Hash, totalShards, len(shards), packing)
+	labelShards(shards, lbls, totalShards, start)
+
+	derivedStreams := make([]KeyedStream, 0, len(shards))
+	for i := range shards {
+		derivedStreams = append(derivedStreams, KeyedStream{
+			HashKey:        lokiring.TokenFor(tenantID, shards[i].Labels),
+			HashKeyNoShard: stream.Hash,
+			Stream:         shards[i],
+			Policy:         policy,
+		})
+
+		if shardStreamsCfg.LoggingEnabled {
+			level.Info(d.logger).Log("msg", "stream derived from sharding", "src-stream", stream.Labels, "derived-stream", shards[i].Labels)
 		}
 	}
 
-	if !shardStreamsCfg.Enabled {
-		s.streams = append(s.streams, KeyedStream{
-			HashKey:        lokiring.TokenFor(tenantID, stream.Labels),
-			HashKeyNoShard: stream.Hash,
-			Stream:         stream,
-			Policy:         policy,
-		})
-		return
+	return derivedStreams
+}
+
+// shardCountFor returns the right number of shards to be used by the given stream.
+//
+// It first checks if the number of shards is present in the shard store. If it isn't it will calculate it
+// based on the rate stored in the rate store and will store the new evaluated number of shards.
+//
+// desiredRate is expected to be given in bytes.
+func (d *Distributor) shardCountFor(logger log.Logger, stream logproto.InternalStreamAdapter, pushSize int, tenantID string, streamShardcfg shardstreams.Config) int {
+	if streamShardcfg.DesiredRate.Val() <= 0 {
+		if streamShardcfg.LoggingEnabled {
+			level.Error(logger).Log("msg", "invalid desired rate", "desired_rate", streamShardcfg.DesiredRate.String())
+		}
+		return 1
 	}
 
-	// The limits service only decides shard counts while the ingest limits
-	// are enabled. An unset mode means disabled.
-	mode := shardStreamsCfg.LimitsServiceStreamShardingMode
-	if !d.cfg.IngestLimitsEnabled || mode == shardstreams.LimitsServiceStreamShardingModeDisabled || mode == "" {
-		sharded, _ := d.shardStream(stream, lbls, pushSize, tenantID, policy, shardStreamsCfg)
-		s.streams = append(s.streams, sharded...)
-		return
+	rate, pushRate := d.rateStore.RateFor(tenantID, stream.Hash)
+	if pushRate == 0 {
+		// first push, don't shard until the rate is understood
+		return 1
 	}
 
-	// rateStoreShards is shardCountFor's recommendation rather than the
-	// number of streams sharding produces, which shardNested limits to the
-	// number of entries and which would look like a difference of opinion
-	// for a small push on a hot stream. pushSize is passed on as it is, so
-	// that the limits service sees the same size the rate store used.
-	logger := log.With(util_log.WithUserID(tenantID, d.logger), "stream", stream.Labels)
-	rateStoreRate, _ := d.rateStore.RateFor(tenantID, stream.Hash)
-	candidate := limitsServiceShardCandidate{
-		stream:          stream,
-		labels:          lbls,
-		policy:          policy,
-		shardStreamsCfg: shardStreamsCfg,
-		rateStoreShards: d.shardCountFor(logger, stream, pushSize, tenantID, shardStreamsCfg),
-		rateStoreRate:   rateStoreRate,
-		totalSize:       uint64(pushSize),
+	if pushRate > 1 {
+		// High throughput. Let stream sharding do its job and
+		// don't attempt to amortize the push size over the
+		// real rate
+		pushRate = 1
 	}
 
-	// No default: shardstreams.Config.Validate only allows the modes handled
-	// here and above.
-	switch mode {
-	case shardstreams.LimitsServiceStreamShardingModeLive:
-		s.liveCandidates = append(s.liveCandidates, candidate)
-	case shardstreams.LimitsServiceStreamShardingModeShadow:
-		s.streams = append(s.streams, d.shardStreamToCount(stream, lbls, tenantID, policy, shardStreamsCfg, candidate.rateStoreShards, pushSize)...)
-		s.shadowCandidates = append(s.shadowCandidates, candidate)
+	n, capped := calculateShards(rate, int(float64(pushSize)*pushRate), streamShardcfg.DesiredRate.Val(), streamShardcfg.MaxShardCount)
+	if capped {
+		d.m.rateStoreMaxShardsLimited.WithLabelValues(tenantID).Inc()
 	}
+	return n
+}
+
+func calculateShards(rate int64, pushSize, desiredRate, maxShardCount int) (n int, capped bool) {
+	shards := float64(rate+int64(pushSize)) / float64(desiredRate)
+	if shards <= 1 {
+		return 1, false
+	}
+	n = int(math.Ceil(shards))
+	if maxShardCount > 0 && n > maxShardCount {
+		n = maxShardCount
+		capped = true
+	}
+	n = max(n, 1) // minimum number of shards is 1
+	return
 }
