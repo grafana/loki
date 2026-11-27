@@ -150,9 +150,20 @@ func (df *FileDecbufFactory) NewRawDecbuf(_ context.Context) Decbuf {
 	return Decbuf{r: r}
 }
 
+// AcquireFile returns the factory's file handle, for callers that read it
+// directly with positioned reads rather than through a Decbuf.
+// The caller must not close the file handle, and must call the returned
+// release func once it is done with it.
+func (df *FileDecbufFactory) AcquireFile() (*os.File, func(), error) {
+	if err := df.acquire(); err != nil {
+		return nil, nil, err
+	}
+	return df.file, df.releaseFn, nil
+}
+
 // Close prevents new Decbufs from being created. The file handle is closed
-// immediately if no Decbufs are open, or otherwise when the last one is
-// closed.
+// immediately if no Decbufs (or AcquireFile handles) are open, or otherwise
+// when the last one is closed.
 func (df *FileDecbufFactory) Close() error {
 	if df.refs.Or(fileDecbufFactoryClosedFlag) == 0 {
 		df.closeFile()

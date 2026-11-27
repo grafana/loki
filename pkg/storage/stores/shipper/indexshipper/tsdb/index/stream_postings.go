@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"hash/crc32"
 	"sort"
+	"sync"
 
 	"github.com/prometheus/prometheus/storage"
 	"github.com/prometheus/prometheus/util/pool"
@@ -59,6 +60,10 @@ type streamPostings struct {
 	off int
 	// postings maps a label name to its retained sparse postings offset table entries.
 	postings map[string][]streamPostingOffset
+
+	// verifiedCRCs holds the offsets of the windowed postings lists whose CRC32
+	// has been checked.
+	verifiedCRCs sync.Map // map[uint64]struct{}
 }
 
 type streamPostingOffset struct {
@@ -162,7 +167,7 @@ func (p *streamPostings) postingsFor(labelName string, labelValues ...string) (_
 		return EmptyPostings(), nil
 	}
 
-	// Postings lists are read through one decbuf ranging over the whole file
+	// Small postings lists are read through one decbuf ranging over the whole file
 	// so that it can benefit from the FileReader's read-ahead.
 	// Opening it is deferred to the point that we need it, so that a lookup
 	// which matches nothing doesn't pay the cost of opening a decbuf.
@@ -316,10 +321,17 @@ func (p *streamPostings) labelNames() []string {
 	return labelNames
 }
 
-// readPostingsList reads the postings list stored at absolute file offset
-// postingsOffset into memory and wraps it in a BigEndianPostings.
-// decbuf is a raw Decbuf over the whole file, which is left positioned after
-// the list.
+// maxWholePostingsListBytes is the size of the longest postings list that readPostingsList reads whole into memory.
+// Longer lists are read through a windowedPostings.
+const maxWholePostingsListBytes = postingsWindowBytes
+
+// readPostingsList returns the postings list stored at absolute file offset
+// postingsOffset.
+// Small postings lists are read through one decbuf ranging over the whole file
+// so that it can benefit from the FileReader's read-ahead.
+// Longer postings lists are read through a windowedPostings in order to avoid
+// loading the full list into memory at once.
+// decbuf is a raw Decbuf over the whole file.
 // On disk, the list is a 4-byte big-endian content length, then the content:
 // a 4-byte big-endian count N followed by N contiguous 4-byte big-endian series
 // refs. Then comes a CRC32 of the content, which is checked here.
@@ -334,6 +346,10 @@ func (p *streamPostings) readPostingsList(decbuf *streamenc.Decbuf, postingsOffs
 	// the length and fits in the file before allocating for it.
 	if uint64(contentLen) != 4+4*uint64(n) || 4*uint64(n)+crc32.Size > uint64(decbuf.Len()) {
 		return nil, fmt.Errorf("postings list at %d: length %d for %d refs: %w", postingsOffset, contentLen, n, streamenc.ErrInvalidSize)
+	}
+
+	if 4*uint64(n) > maxWholePostingsListBytes {
+		return p.readWindowedPostingsList(postingsOffset, int(n))
 	}
 
 	buf := getPostingsListBuffer(4 * int(n))
@@ -352,6 +368,25 @@ func (p *streamPostings) readPostingsList(decbuf *streamenc.Decbuf, postingsOffs
 		return nil, fmt.Errorf("postings list at %d: %w", postingsOffset, streamenc.ErrInvalidChecksum)
 	}
 	return newPostingsListPostings(buf), nil
+}
+
+// readWindowedPostingsList returns an iterator over the n refs of the postings
+// list at postingsOffset, reading it through a window.
+// The first time a list is read, it is read whole through the window to check
+// its CRC32 first.
+func (p *streamPostings) readWindowedPostingsList(postingsOffset uint64, n int) (Postings, error) {
+	it, err := newWindowedPostings(p.factory, int64(postingsOffset)+8, n)
+	if err != nil {
+		return nil, err
+	}
+	if _, ok := p.verifiedCRCs.Load(postingsOffset); !ok {
+		if err := it.verify(); err != nil {
+			it.Close()
+			return nil, err
+		}
+		p.verifiedCRCs.Store(postingsOffset, struct{}{})
+	}
+	return it, nil
 }
 
 // pooledBigEndianPostings wraps BigEndianPostings so the backing []byte
