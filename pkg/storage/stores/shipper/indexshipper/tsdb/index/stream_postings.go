@@ -54,7 +54,7 @@ func newPostingsListPostings(buf []byte) Postings {
 // A postings lookup then binary-searches the sparse table and walks forward
 // from there through the offset table to the target value(s).
 type streamPostings struct {
-	factory *streamenc.FilePoolDecbufFactory
+	factory *streamenc.FileDecbufFactory
 	// off is the absolute file offset of the postings offset table.
 	off int
 	// postings maps a label name to its retained sparse postings offset table entries.
@@ -68,7 +68,7 @@ type streamPostingOffset struct {
 
 // newStreamPostings scans the postings-offset table once, validating its CRC
 // and capturing the sparse offset table.
-func newStreamPostings(ctx context.Context, factory *streamenc.FilePoolDecbufFactory, off int) (*streamPostings, error) {
+func newStreamPostings(ctx context.Context, factory *streamenc.FileDecbufFactory, off int) (*streamPostings, error) {
 	p := &streamPostings{
 		factory:  factory,
 		off:      off,
@@ -411,7 +411,7 @@ func (p *pooledBigEndianPostings) release() {
 // a significant saving on allocations.
 func streamPostingsOffsetTable(
 	ctx context.Context,
-	factory *streamenc.FilePoolDecbufFactory,
+	factory *streamenc.FileDecbufFactory,
 	postingsOffsetTableOffset int,
 	perEntryFn func(
 		labelName, labelValue []byte,

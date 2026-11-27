@@ -11,8 +11,6 @@ import (
 	"io"
 	"os"
 	"sync"
-
-	"github.com/grafana/loki/v3/pkg/storage/stores/shipper/indexshipper/tsdb/index/streamenc/filepool"
 )
 
 // ReaderBufferSize is the size of the buffer used for reading index-header files. This
@@ -21,11 +19,12 @@ const ReaderBufferSize = 4096
 
 // FileReader reads a file through a fixed-size read-ahead window.
 // The window is filled with positioned reads (pread, via os.File.ReadAt).
+// It never moves the file offset, so many FileReaders can share one handle.
 // Every method maintains an invariant:
 // - buf[0:n] holds the bytes [off-r, off-r+n) of the underlying file
 type FileReader struct {
-	file   *os.File
-	closer filepool.FilePoolCloser
+	file   io.ReaderAt
+	closer func()  // called once by Close, if not nil
 	buf    []byte  // read-ahead window
 	bufRef *[]byte // pointer to buf so putting it back in the pool doesn't allocate a slice header
 	r      int     // read cursor within buf
@@ -43,8 +42,12 @@ var bufferPool = sync.Pool{
 }
 
 // NewFileReader creates a new FileReader for the segment of file beginning at base bytes,
-// extending length bytes, and closing the handle with closer.
-func NewFileReader(file *os.File, base, length int, closer filepool.FilePoolCloser) (*FileReader, error) {
+// extending length bytes.
+func NewFileReader(file *os.File, base, length int) (*FileReader, error) {
+	return newFileReader(file, base, length, nil)
+}
+
+func newFileReader(file io.ReaderAt, base, length int, closer func()) (*FileReader, error) {
 	bufRef := bufferPool.Get().(*[]byte)
 	f := &FileReader{
 		file:   file,
@@ -249,6 +252,9 @@ func (f *FileReader) Close() error {
 		bufferPool.Put(f.bufRef)
 		f.bufRef, f.buf = nil, nil
 	}
-	// File handles are pooled, so we don't actually close the handle here, just return it.
-	return f.closer.Put(f.file)
+	if f.closer != nil {
+		f.closer()
+		f.closer = nil
+	}
+	return nil
 }

@@ -10,82 +10,106 @@ import (
 	"encoding/binary"
 	"fmt"
 	"hash/crc32"
+	"io"
 	"os"
+	"sync"
+	"sync/atomic"
 
 	"github.com/pkg/errors"
-
-	"github.com/grafana/loki/v3/pkg/storage/stores/shipper/indexshipper/tsdb/index/streamenc/filepool"
 )
 
-// FilePoolDecbufFactory creates new file-backed Decbuf instances
-// for a specific index-header file on local disk.
-type FilePoolDecbufFactory struct {
-	files *filepool.FilePool
+var ErrFileDecbufFactoryClosed = errors.New("file decbuf factory is closed")
+
+const fileDecbufFactoryClosedFlag = int64(1) << 62
+
+// FileDecbufFactory creates Decbufs for an index file on local disk.
+// All Decbufs read through one file handle with positioned reads.
+type FileDecbufFactory struct {
+	file *os.File
 	// fileSize is the size of the file at path in bytes, cached here
 	// to avoid repeated stat calls.
 	// Index files are immutable once written, so this cannot go stale.
 	fileSize int64
+
+	// refs is the number of open Decbufs, with fileDecbufFactoryClosedFlag
+	// set once Close is called.
+	refs      atomic.Int64
+	closeOnce sync.Once
+	closeErr  error
+	releaseFn func()
 }
 
-func NewFilePoolDecbufFactory(
-	path string,
-	maxIdleFileHandles uint,
-	metrics *filepool.FilePoolMetrics,
-) (*FilePoolDecbufFactory, error) {
-	fileInfo, err := os.Stat(path)
+func NewFileDecbufFactory(path string) (*FileDecbufFactory, error) {
+	f, err := os.Open(path)
 	if err != nil {
+		return nil, errors.Wrap(err, "open file for decbuf factory")
+	}
+
+	stat, err := f.Stat()
+	if err != nil {
+		_ = f.Close()
 		return nil, errors.Wrap(err, "stat file for decbuf factory")
 	}
 
-	return &FilePoolDecbufFactory{
-		files: filepool.NewFilePool(
-			path,
-			maxIdleFileHandles,
-			metrics,
-		),
-		fileSize: fileInfo.Size(),
-	}, nil
+	df := &FileDecbufFactory{
+		file:     f,
+		fileSize: stat.Size(),
+	}
+	// Bind once: passing df.release to each FileReader would allocate a new
+	// func value per Decbuf.
+	df.releaseFn = df.release
+	return df, nil
 }
 
-func (df *FilePoolDecbufFactory) FileSize() int64 {
+func (df *FileDecbufFactory) FileSize() int64 {
 	return df.fileSize
 }
 
-func (df *FilePoolDecbufFactory) NewDecbufAtChecked(_ context.Context, offset int, table *crc32.Table) Decbuf {
-	f, err := df.files.Get()
-	if err != nil {
-		return Decbuf{E: errors.Wrap(err, "open file for decbuf")}
+func (df *FileDecbufFactory) acquire() error {
+	if df.refs.Add(1)&fileDecbufFactoryClosedFlag != 0 {
+		df.release()
+		return ErrFileDecbufFactoryClosed
 	}
+	return nil
+}
 
-	// If we return early without handing the file to a FileReader for our Decbuf, we are
-	// responsible for putting the file handle back in the pool.
-	closeFile := true
-	defer func() {
-		if closeFile {
-			_ = df.files.Put(f)
-		}
-	}()
+func (df *FileDecbufFactory) release() {
+	if df.refs.Add(-1) == fileDecbufFactoryClosedFlag {
+		df.closeFile()
+	}
+}
+
+func (df *FileDecbufFactory) closeFile() {
+	df.closeOnce.Do(func() {
+		df.closeErr = df.file.Close()
+	})
+}
+
+func (df *FileDecbufFactory) NewDecbufAtChecked(_ context.Context, offset int, table *crc32.Table) Decbuf {
+	if err := df.acquire(); err != nil {
+		return Decbuf{E: err}
+	}
 
 	// TODO: A particular index-header only has symbols and posting offsets. We should only need to read
 	//  the length of each of those a single time per index-header (DecbufFactory). Should the factory
 	//  cache the length? Should the table of contents be passed to the factory?
-	lengthBytes := make([]byte, numLenBytes)
-	n, err := f.ReadAt(lengthBytes, int64(offset))
-	if err != nil {
+	var lenBuf [numLenBytes]byte
+	n, err := df.file.ReadAt(lenBuf[:], int64(offset))
+	if n != numLenBytes {
+		df.release()
+		if err == nil || errors.Is(err, io.EOF) {
+			err = errors.Wrapf(ErrInvalidSize, "insufficient bytes read for size (got %d, wanted %d)", n, numLenBytes)
+		}
 		return Decbuf{E: err}
 	}
-	if n != numLenBytes {
-		return Decbuf{E: errors.Wrapf(ErrInvalidSize, "insufficient bytes read for size (got %d, wanted %d)", n, numLenBytes)}
-	}
 
-	contentLength := int(binary.BigEndian.Uint32(lengthBytes))
-	bufferLength := len(lengthBytes) + contentLength + crc32.Size
-	r, err := NewFileReader(f, offset, bufferLength, df.files)
+	contentLength := int(binary.BigEndian.Uint32(lenBuf[:]))
+	r, err := newFileReader(df.file, offset, numLenBytes+contentLength+crc32.Size, df.releaseFn)
 	if err != nil {
+		df.release()
 		return Decbuf{E: errors.Wrap(err, "create file reader")}
 	}
 
-	closeFile = false
 	d := Decbuf{r: r}
 
 	if d.ResetAt(numLenBytes); d.Err() != nil {
@@ -104,40 +128,35 @@ func (df *FilePoolDecbufFactory) NewDecbufAtChecked(_ context.Context, offset in
 	return d
 }
 
-func (df *FilePoolDecbufFactory) NewDecbufAtUnchecked(ctx context.Context, offset int) Decbuf {
+func (df *FileDecbufFactory) NewDecbufAtUnchecked(ctx context.Context, offset int) Decbuf {
 	return df.NewDecbufAtChecked(ctx, offset, nil)
 }
 
-func (df *FilePoolDecbufFactory) NewDecbufInSection(_ context.Context, _, _, _ int) Decbuf {
-	return Decbuf{E: fmt.Errorf("NewDecbufInSection not implemented for FilePoolDecbufFactory")}
+func (df *FileDecbufFactory) NewDecbufInSection(_ context.Context, _, _, _ int) Decbuf {
+	return Decbuf{E: fmt.Errorf("NewDecbufInSection not implemented for FileDecbufFactory")}
 }
 
-func (df *FilePoolDecbufFactory) NewRawDecbuf(_ context.Context) Decbuf {
-	f, err := df.files.Get()
-	if err != nil {
-		return Decbuf{E: errors.Wrap(err, "open file for decbuf")}
+func (df *FileDecbufFactory) NewRawDecbuf(_ context.Context) Decbuf {
+	if err := df.acquire(); err != nil {
+		return Decbuf{E: err}
 	}
 
-	// If we return early without handing the file to a FileReader for our Decbuf, we are
-	// responsible for putting the file handle back in the pool.
-	closeFile := true
-	defer func() {
-		if closeFile {
-			_ = df.files.Put(f)
-		}
-	}()
-
-	reader, err := NewFileReader(f, 0, int(df.fileSize), df.files)
+	r, err := newFileReader(df.file, 0, int(df.fileSize), df.releaseFn)
 	if err != nil {
-		return Decbuf{E: errors.Wrap(err, "file reader for decbuf")}
+		df.release()
+		return Decbuf{E: errors.Wrap(err, "create file reader")}
 	}
 
-	closeFile = false
-	return Decbuf{r: reader}
+	return Decbuf{r: r}
 }
 
-// Close cleans up resources associated with this DecbufFactory
-func (df *FilePoolDecbufFactory) Close() error {
-	df.files.Stop()
+// Close prevents new Decbufs from being created. The file handle is closed
+// immediately if no Decbufs are open, or otherwise when the last one is
+// closed.
+func (df *FileDecbufFactory) Close() error {
+	if df.refs.Or(fileDecbufFactoryClosedFlag) == 0 {
+		df.closeFile()
+		return df.closeErr
+	}
 	return nil
 }
