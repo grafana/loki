@@ -477,4 +477,38 @@ func TestInitChunkBuilder(t *testing.T) {
 		_, err := l.initChunkBuilder()
 		require.EqualError(t, err, "the chunk-builder target needs -chunk-builder.enabled")
 	})
+
+	t.Run("creates a chunk client for every schema period", func(t *testing.T) {
+		// The chunk-builder registers its metrics with the default registerer.
+		defaultRegisterer := prometheus.DefaultRegisterer
+		prometheus.DefaultRegisterer = prometheus.NewRegistry()
+		t.Cleanup(func() { prometheus.DefaultRegisterer = defaultRegisterer })
+
+		var cfg Config
+		cfg.RegisterFlags(flag.NewFlagSet("test", flag.PanicOnError))
+		cfg.ChunkBuilder.Enabled = true
+		cfg.ChunkBuilder.Topic = "replay"
+		cfg.ChunkBuilder.PartitionID = 0
+		cfg.StorageConfig.FSConfig.Directory = t.TempDir()
+		period := func(from, schema string) config.PeriodConfig {
+			var day config.DayTime
+			require.NoError(t, day.Set(from))
+			return config.PeriodConfig{
+				From:       day,
+				IndexType:  types.IndexTypeTSDB,
+				ObjectType: types.StorageTypeFileSystem,
+				Schema:     schema,
+				IndexTables: config.IndexPeriodicTableConfig{
+					PeriodicTableConfig: config.PeriodicTableConfig{Prefix: "index_", Period: 24 * time.Hour},
+				},
+			}
+		}
+		cfg.SchemaConfig.Configs = []config.PeriodConfig{period("2020-10-24", "v12"), period("2024-01-01", "v13")}
+
+		l := &Loki{Cfg: cfg, ClientMetrics: storage.NewClientMetrics()}
+		// The chunk-builder fails to build without a client for every period.
+		chunkBuilder, err := l.initChunkBuilder()
+		require.NoError(t, err)
+		require.NotNil(t, chunkBuilder)
+	})
 }

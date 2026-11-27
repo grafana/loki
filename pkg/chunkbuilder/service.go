@@ -3,7 +3,7 @@
 // in object storage. Unlike an ingester, it keeps no WAL, enforces no limits
 // and serves no reads.
 //
-// So far the chunk-builder only consumes and decodes records.
+// So far the chunk-builder builds and uploads chunks, but does not index them.
 package chunkbuilder
 
 import (
@@ -25,6 +25,8 @@ import (
 	"github.com/grafana/loki/v3/pkg/kafka"
 	"github.com/grafana/loki/v3/pkg/kafka/client"
 	"github.com/grafana/loki/v3/pkg/kafkav2"
+	chunkclient "github.com/grafana/loki/v3/pkg/storage/chunk/client"
+	"github.com/grafana/loki/v3/pkg/storage/config"
 )
 
 const componentName = "chunk-builder"
@@ -44,8 +46,8 @@ type resumeOffsetReader interface {
 	EndOffsets(ctx context.Context) (map[int32]int64, error)
 }
 
-// Service is the chunk-builder. It consumes one partition of a Kafka topic and
-// processes each record.
+// Service is the chunk-builder. It consumes one partition of a Kafka topic,
+// builds chunks from its records and uploads them.
 type Service struct {
 	services.Service
 
@@ -61,11 +63,16 @@ type Service struct {
 	// closeClient closes the Kafka client of the consumer after the consumer
 	// stops. It can be nil.
 	closeClient func()
+	// stopChunkClients stops the chunk clients after the last upload. It can
+	// be nil.
+	stopChunkClients func()
 }
 
 // New returns the chunk-builder for the partition that cfg names, or that the
-// hostname implies. It consumes cfg.Topic with the rest of kafkaCfg.
-func New(kafkaCfg kafka.Config, cfg Config, reg prometheus.Registerer, logger log.Logger) (*Service, error) {
+// hostname implies. It consumes cfg.Topic with the rest of kafkaCfg, and
+// uploads each chunk with the client in chunkClients of its schema period in
+// schemaCfg. Every period needs a client. The service stops the clients.
+func New(kafkaCfg kafka.Config, cfg Config, schemaCfg config.SchemaConfig, chunkClients map[config.DayTime]chunkclient.Client, reg prometheus.Registerer, logger log.Logger) (*Service, error) {
 	logger = log.With(logger, "component", componentName)
 
 	if err := cfg.Validate(); err != nil {
@@ -82,6 +89,11 @@ func New(kafkaCfg kafka.Config, cfg Config, reg prometheus.Registerer, logger lo
 	readerCfg.AutoCreateTopicEnabled = false
 	if err := readerCfg.Validate(); err != nil {
 		return nil, fmt.Errorf("invalid kafka config: %w", err)
+	}
+
+	writer, err := newPeriodWriter(schemaCfg, chunkClients)
+	if err != nil {
+		return nil, err
 	}
 
 	partition, err := resolvePartitionID(cfg.PartitionID, os.Hostname)
@@ -110,16 +122,23 @@ func New(kafkaCfg kafka.Config, cfg Config, reg prometheus.Registerer, logger lo
 	// returns, since other services use the kafkav2 package too.
 	consumer.WithName("chunk-builder-consumer")
 
+	metrics := newMetrics(reg)
 	s := newService(
 		consumer,
 		kafkav2.NewOffsetReader(readerClient, cfg.Topic),
 		records,
-		newProcessor(newMetrics(reg), partitionLogger),
+		newProcessor(
+			newBuilder(cfg, schemaCfg, metrics, partitionLogger),
+			newUploader(writer, metrics, partitionLogger),
+			metrics,
+			partitionLogger,
+		),
 		partition,
 		cfg.ConsumerGroup,
 		partitionLogger,
 	)
 	s.closeClient = readerClient.Close
+	s.stopChunkClients = writer.stop
 	return s, nil
 }
 
@@ -208,7 +227,13 @@ func (s *Service) running(ctx context.Context) error {
 			if !ok {
 				return s.consumerStopped(ctx)
 			}
-			s.processor.process(rec, time.Now())
+			if err := s.processor.process(ctx, rec, time.Now()); err != nil {
+				if ctx.Err() != nil {
+					// The service is stopping during an upload.
+					return nil
+				}
+				return err
+			}
 		}
 	}
 }
@@ -247,7 +272,11 @@ func (s *Service) stopping(failureCase error) error {
 	}
 	s.closeWatcher()
 	s.close()
-	level.Info(s.logger).Log("msg", "stopped")
+	// Nothing commits offsets yet, so the next start consumes the entries of
+	// the open chunks again. Uploading the chunks now would add objects that
+	// a run to the end never produces.
+	discarded := s.processor.builder.discard()
+	level.Info(s.logger).Log("msg", "stopped", "discarded_open_chunks", discarded)
 	return failureCase
 }
 
@@ -262,10 +291,14 @@ func (s *Service) closeWatcher() {
 	s.watcher.Close()
 }
 
-// close closes the Kafka client, if the service owns one.
+// close closes the Kafka client and stops the chunk clients, if the service
+// owns them.
 func (s *Service) close() {
 	if s.closeClient != nil {
 		s.closeClient()
+	}
+	if s.stopChunkClients != nil {
+		s.stopChunkClients()
 	}
 }
 

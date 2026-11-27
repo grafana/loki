@@ -6,8 +6,11 @@ import (
 	"math"
 	"strconv"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/grafana/loki/v3/pkg/compression"
 )
 
 func TestConfig_RegisterFlags(t *testing.T) {
@@ -18,6 +21,11 @@ func TestConfig_RegisterFlags(t *testing.T) {
 	require.Empty(t, cfg.Topic)
 	require.Equal(t, -1, cfg.PartitionID, "a partition ID from the hostname is the default")
 	require.Equal(t, DefaultConsumerGroup, cfg.ConsumerGroup)
+	// The chunk settings match the ingester defaults.
+	require.Equal(t, 256<<10, cfg.BlockSize)
+	require.Equal(t, 1572864, cfg.TargetChunkSize)
+	require.Equal(t, "gzip", cfg.ChunkEncoding)
+	require.Equal(t, 2*time.Hour, cfg.MaxChunkAge)
 }
 
 // tooLargePartitionID is a variable, so that converting it to int compiles on
@@ -53,6 +61,31 @@ func TestConfig_Validate(t *testing.T) {
 			name:   "invalid without a consumer group",
 			modify: func(cfg *Config) { cfg.ConsumerGroup = "" },
 			err:    "the consumer group is required",
+		},
+		{
+			name:   "invalid with a chunk block size of 0",
+			modify: func(cfg *Config) { cfg.BlockSize = 0 },
+			err:    "the chunk block size must be positive",
+		},
+		{
+			name:   "invalid with a chunk target size of 0",
+			modify: func(cfg *Config) { cfg.TargetChunkSize = 0 },
+			err:    "the chunk target size must be positive",
+		},
+		{
+			name:   "invalid with a max chunk age of 0",
+			modify: func(cfg *Config) { cfg.MaxChunkAge = 0 },
+			err:    "the max chunk age must be positive",
+		},
+		{
+			name:   "invalid with idle bytes of 0",
+			modify: func(cfg *Config) { cfg.IdleBytes = 0 },
+			err:    "the idle bytes must be positive",
+		},
+		{
+			name:   "invalid with an unknown chunk encoding",
+			modify: func(cfg *Config) { cfg.ChunkEncoding = "nope" },
+			err:    "invalid chunk encoding: invalid encoding: nope, supported: " + compression.SupportedCodecs(),
 		},
 		{
 			name:   "invalid with a partition ID that does not fit in 32 bits",

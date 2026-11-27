@@ -2220,8 +2220,37 @@ func (t *Loki) initChunkBuilder() (services.Service, error) {
 		return nil, errors.New("the chunk-builder target needs -chunk-builder.enabled")
 	}
 	level.Info(util_log.Logger).Log("msg", "initializing chunk-builder")
-	chunkBuilder, err := chunkbuilder.New(t.Cfg.KafkaConfig, t.Cfg.ChunkBuilder, prometheus.DefaultRegisterer, util_log.Logger)
+
+	// The chunk-builder uploads chunks with a chunk client per schema period,
+	// as compactor workers do. It does not depend on the Store module, which
+	// would bring an index it does not write and a TSDB head it does not need.
+	chunkClients := make(map[config.DayTime]client.Client, len(t.Cfg.SchemaConfig.Configs))
+	stopClients := func() {
+		for _, c := range chunkClients {
+			c.Stop()
+		}
+	}
+	for _, periodConfig := range t.Cfg.SchemaConfig.Configs {
+		chunkClient, err := storage.NewChunkClient(
+			periodConfig.ObjectType,
+			ChunkBuilder,
+			t.Cfg.StorageConfig,
+			t.Cfg.SchemaConfig,
+			periodConfig,
+			prometheus.DefaultRegisterer,
+			t.ClientMetrics,
+			util_log.Logger,
+		)
+		if err != nil {
+			stopClients()
+			return nil, fmt.Errorf("failed to create the chunk client of the schema period from %s: %w", periodConfig.From, err)
+		}
+		chunkClients[periodConfig.From] = chunkClient
+	}
+
+	chunkBuilder, err := chunkbuilder.New(t.Cfg.KafkaConfig, t.Cfg.ChunkBuilder, t.Cfg.SchemaConfig, chunkClients, prometheus.DefaultRegisterer, util_log.Logger)
 	if err != nil {
+		stopClients()
 		return nil, err
 	}
 	return chunkBuilder, nil

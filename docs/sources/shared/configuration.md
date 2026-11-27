@@ -2494,8 +2494,8 @@ The `chunk_builder` block configures the experimental chunk-builder, which is un
 
 ```yaml
 # Experimental: Enable the chunk-builder target. Each chunk-builder consumes one
-# partition of a Kafka topic. It is under development and does not build chunks
-# yet.
+# partition of a Kafka topic and uploads chunks of its streams. It is under
+# development and does not index the chunks yet.
 # CLI flag: -chunk-builder.enabled
 [enabled: <boolean> | default = false]
 
@@ -2513,6 +2513,34 @@ The `chunk_builder` block configures the experimental chunk-builder, which is un
 # from.
 # CLI flag: -chunk-builder.consumer-group
 [consumer_group: <string> | default = "chunk-builder"]
+
+# The uncompressed size in bytes of a block of a chunk, as
+# -ingester.chunks-block-size.
+# CLI flag: -chunk-builder.chunk-block-size
+[chunk_block_size: <int> | default = 262144]
+
+# The compressed size in bytes at which a chunk is full and the chunk-builder
+# finalizes it, as -ingester.chunk-target-size.
+# CLI flag: -chunk-builder.chunk-target-size
+[chunk_target_size: <int> | default = 1572864]
+
+# The compression of chunks, as -ingester.chunk-encoding. Available options:
+# none, gzip, lz4-64k, snappy, lz4-256k, lz4-1M, lz4, flate, zstd.
+# CLI flag: -chunk-builder.chunk-encoding
+[chunk_encoding: <string> | default = "gzip"]
+
+# The longest span of log timestamps that a chunk can hold. The chunk-builder
+# finalizes a chunk before an entry would make it longer. An entry older than
+# the newest entry of its stream minus half of this is counted as late, but
+# kept.
+# CLI flag: -chunk-builder.max-chunk-age
+[max_chunk_age: <duration> | default = 2h]
+
+# How many bytes of record values the partition consumes after the last entry of
+# a stream before the chunk-builder finalizes the stream's chunk. It is measured
+# in data rather than time, so a restart finalizes the same chunks.
+# CLI flag: -chunk-builder.idle-bytes
+[idle_bytes: <int> | default = 1GiB]
 ```
 
 ### chunk_store_config

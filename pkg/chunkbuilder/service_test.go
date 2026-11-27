@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"flag"
+	"strings"
 	"testing"
 	"time"
 
@@ -11,6 +12,7 @@ import (
 	"github.com/grafana/dskit/services"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
+	"github.com/prometheus/common/model"
 	"github.com/stretchr/testify/require"
 	"github.com/twmb/franz-go/pkg/kadm"
 	"github.com/twmb/franz-go/pkg/kgo"
@@ -19,6 +21,10 @@ import (
 	"github.com/grafana/loki/v3/pkg/kafka/testkafka"
 	"github.com/grafana/loki/v3/pkg/kafkav2"
 	"github.com/grafana/loki/v3/pkg/logproto"
+	"github.com/grafana/loki/v3/pkg/storage/chunk"
+	chunkclient "github.com/grafana/loki/v3/pkg/storage/chunk/client"
+	"github.com/grafana/loki/v3/pkg/storage/chunk/client/testutils"
+	"github.com/grafana/loki/v3/pkg/storage/config"
 
 	"github.com/grafana/loki/pkg/push"
 )
@@ -26,17 +32,28 @@ import (
 const testTopic = "replay"
 
 func TestNew(t *testing.T) {
+	schemaCfg := testSchemaConfig("2020-10-24:v13")
+	clients, _ := newInMemoryChunkClients(schemaCfg)
+
 	t.Run("returns an error when the config is not valid", func(t *testing.T) {
 		cfg := testConfig(0)
 		cfg.Topic = ""
 
-		_, err := New(kafka.Config{}, cfg, prometheus.NewRegistry(), log.NewNopLogger())
+		_, err := New(kafka.Config{}, cfg, schemaCfg, clients, prometheus.NewRegistry(), log.NewNopLogger())
 		require.EqualError(t, err, "invalid chunk-builder config: the topic is required")
 	})
 
 	t.Run("returns an error when the kafka config is not valid", func(t *testing.T) {
-		_, err := New(kafka.Config{}, testConfig(0), prometheus.NewRegistry(), log.NewNopLogger())
+		_, err := New(kafka.Config{}, testConfig(0), schemaCfg, clients, prometheus.NewRegistry(), log.NewNopLogger())
 		require.ErrorIs(t, err, kafka.ErrMissingKafkaAddress)
+	})
+
+	t.Run("returns an error when a schema period has no chunk client", func(t *testing.T) {
+		_, kafkaCfg := testkafka.CreateCluster(t, 1, testTopic)
+		twoPeriods := testSchemaConfig("2020-10-24:v13", "2024-01-01:v13")
+
+		_, err := New(kafkaCfg, testConfig(0), twoPeriods, clients, prometheus.NewRegistry(), log.NewNopLogger())
+		require.EqualError(t, err, "no chunk client for the schema period from 2024-01-01")
 	})
 }
 
@@ -49,15 +66,15 @@ func TestService_ConsumesAndDecodesRecords(t *testing.T) {
 
 	// The chunk-builder consumes partition 1, so it must skip the record in
 	// partition 0.
-	other := flatRecord(t, 0, "tenant-a", `{app="other"}`, "skipped")
-	flat := flatRecord(t, 1, "tenant-a", `{app="flat"}`, "a flat line")
-	nested := nestedRecord(t, 1, "tenant-b", `{app="nested"}`, "a nested line")
+	other := flatRecord(t, 0, "tenant-a", `{app="other"}`, base, "skipped")
+	flat := flatRecord(t, 1, "tenant-a", `{app="flat"}`, base, "a flat line")
+	nested := nestedRecord(t, 1, "tenant-b", `{app="nested"}`, base, "a nested line")
 	garbage := &kgo.Record{Topic: testTopic, Partition: 1, Key: []byte("tenant-a"), Value: []byte("invalid data")}
-	noTenant := flatRecord(t, 1, "", `{app="flat"}`, "a line without a tenant")
+	noTenant := flatRecord(t, 1, "", `{app="flat"}`, base, "a line without a tenant")
 	produce(t, producer, other, flat, nested, garbage, noTenant)
 
 	reg := prometheus.NewRegistry()
-	s, err := New(kafkaCfg, testConfig(1), reg, log.NewNopLogger())
+	s, err := newTestKafkaService(kafkaCfg, testConfig(1), reg)
 	require.NoError(t, err)
 	require.NoError(t, services.StartAndAwaitRunning(ctx, s))
 	t.Cleanup(func() {
@@ -73,6 +90,7 @@ func TestService_ConsumesAndDecodesRecords(t *testing.T) {
 	require.Equal(t, float64(noTenant.Offset), testutil.ToFloat64(m.lastOffset))
 	require.Equal(t, float64(len(flat.Value)+len(nested.Value)+len(garbage.Value)+len(noTenant.Value)), testutil.ToFloat64(m.receivedBytes))
 	require.GreaterOrEqual(t, testutil.ToFloat64(m.consumptionLag), float64(0))
+	require.Equal(t, float64(2), testutil.ToFloat64(m.openEntries), "the flat and the nested entries")
 
 	// TODO(chunk-builders): Expect a commit once checkpoints commit offsets.
 	committed, err := kafkav2.NewOffsetReader(producer, testTopic).LastCommittedOffset(ctx, DefaultConsumerGroup, 1)
@@ -106,7 +124,7 @@ func TestService_FailsToStartWithoutThePartition(t *testing.T) {
 
 			cfg := testConfig(tc.partition)
 			cfg.Topic = tc.topic
-			s, err := New(kafkaCfg, cfg, prometheus.NewRegistry(), log.NewNopLogger())
+			s, err := newTestKafkaService(kafkaCfg, cfg, prometheus.NewRegistry())
 			require.NoError(t, err)
 
 			require.Error(t, services.StartAndAwaitRunning(ctx, s))
@@ -127,7 +145,7 @@ func TestService_ResumesFromTheCommittedOffset(t *testing.T) {
 
 	recs := make([]*kgo.Record, 0, 5)
 	for range 5 {
-		recs = append(recs, flatRecord(t, 0, "tenant-a", `{app="test"}`, "line"))
+		recs = append(recs, flatRecord(t, 0, "tenant-a", `{app="test"}`, base, "line"))
 	}
 	produce(t, producer, recs...)
 
@@ -138,7 +156,7 @@ func TestService_ResumesFromTheCommittedOffset(t *testing.T) {
 
 	cfg := testConfig(0)
 	cfg.ConsumerGroup = group
-	s, err := New(kafkaCfg, cfg, prometheus.NewRegistry(), log.NewNopLogger())
+	s, err := newTestKafkaService(kafkaCfg, cfg, prometheus.NewRegistry())
 	require.NoError(t, err)
 	require.NoError(t, services.StartAndAwaitRunning(ctx, s))
 	t.Cleanup(func() {
@@ -150,6 +168,55 @@ func TestService_ResumesFromTheCommittedOffset(t *testing.T) {
 		return testutil.ToFloat64(m.lastOffset) == float64(recs[4].Offset)
 	}, 10*time.Second, 10*time.Millisecond)
 	require.Equal(t, float64(2), testutil.ToFloat64(m.records))
+}
+
+func TestService_UploadsChunks(t *testing.T) {
+	ctx := testContext(t)
+	_, kafkaCfg := testkafka.CreateCluster(t, 1, testTopic)
+	producer := newTestProducer(t, kafkaCfg)
+
+	// With idle bytes of 1, each record makes the stream before it idle, so
+	// the records of a and b are finalized and the last record stays open.
+	a1 := flatRecord(t, 0, "tenant-a", `{app="a"}`, base, "a1")
+	b := nestedRecord(t, 0, "tenant-b", `{app="b"}`, base.Add(time.Minute), "b")
+	a2 := flatRecord(t, 0, "tenant-a", `{app="a"}`, base.Add(2*time.Minute), "a2")
+	produce(t, producer, a1, b, a2)
+
+	schemaCfg := testSchemaConfig("2020-10-24:v13")
+	clients, objects := newInMemoryChunkClients(schemaCfg)
+	cfg := testConfig(0)
+	cfg.IdleBytes = 1
+	s, err := New(kafkaCfg, cfg, schemaCfg, clients, prometheus.NewRegistry(), log.NewNopLogger())
+	require.NoError(t, err)
+	require.NoError(t, services.StartAndAwaitRunning(ctx, s))
+	t.Cleanup(func() {
+		require.NoError(t, services.StopAndAwaitTerminated(context.Background(), s))
+	})
+
+	m := s.processor.metrics
+	require.Eventually(t, func() bool {
+		return testutil.ToFloat64(m.chunksUploaded) == 2
+	}, 10*time.Second, 10*time.Millisecond)
+	require.Equal(t, float64(1), testutil.ToFloat64(m.openEntries), "the last record stays in its open chunk")
+
+	// Read the chunks back from their objects, as queriers will.
+	stored, _, err := objects.List(ctx, "", "")
+	require.NoError(t, err)
+	require.Len(t, stored, 2)
+	got := map[string][]string{}
+	for _, obj := range stored {
+		tenant, _, _ := strings.Cut(obj.Key, "/")
+		ref, err := chunk.ParseExternalKey(tenant, obj.Key)
+		require.NoError(t, err)
+		require.Equal(t, obj.Key, schemaCfg.ExternalKey(ref.ChunkRef))
+
+		fetched, err := clients[schemaCfg.Configs[0].From].GetChunks(ctx, []chunk.Chunk{ref})
+		require.NoError(t, err)
+		require.Len(t, fetched, 1)
+		require.Equal(t, "logs", fetched[0].Metric.Get(model.MetricNameLabel))
+		got[fetched[0].Metric.Get("app")] = lines(chunkEntries(t, fetched[0]))
+	}
+	require.Equal(t, map[string][]string{"a": {"a1"}, "b": {"b"}}, got)
 }
 
 func TestService(t *testing.T) {
@@ -241,25 +308,26 @@ func produce(t *testing.T, producer *kgo.Client, recs ...*kgo.Record) {
 	}
 }
 
-// flatRecord returns a record in the flat encoding that holds one entry.
-func flatRecord(t *testing.T, partition int32, tenant, labels, line string) *kgo.Record {
+// flatRecord returns a record in the flat encoding that holds one entry at ts.
+func flatRecord(t *testing.T, partition int32, tenant, labels string, ts time.Time, line string) *kgo.Record {
 	recs, err := kafka.EncodeWithTopic(testTopic, partition, tenant, logproto.Stream{
 		Labels:  labels,
-		Entries: []push.Entry{{Timestamp: time.Unix(0, 1), Line: line}},
+		Entries: []push.Entry{{Timestamp: ts, Line: line}},
 	}, 1<<20)
 	require.NoError(t, err)
 	require.Len(t, recs, 1)
 	return recs[0]
 }
 
-// nestedRecord returns a record in the nested encoding that holds one entry.
-func nestedRecord(t *testing.T, partition int32, tenant, labels, line string) *kgo.Record {
+// nestedRecord returns a record in the nested encoding that holds one entry at
+// ts.
+func nestedRecord(t *testing.T, partition int32, tenant, labels string, ts time.Time, line string) *kgo.Record {
 	recs, err := kafka.EncodeInternalWithTopic(testTopic, partition, tenant, logproto.InternalStreamAdapter{
 		Labels: labels,
 		ResourceLogs: []logproto.ResourceLogs{{
 			Attrs: []push.LabelAdapter{{Name: "host", Value: "host-1"}},
 			ScopeLogs: []logproto.ScopeLogs{{
-				Entries: []push.Entry{{Timestamp: time.Unix(0, 1), Line: line}},
+				Entries: []push.Entry{{Timestamp: ts, Line: line}},
 			}},
 		}},
 	}, 1<<20)
@@ -268,12 +336,43 @@ func nestedRecord(t *testing.T, partition int32, tenant, labels, line string) *k
 	return recs[0]
 }
 
+// newTestKafkaService returns a chunk-builder with a v13 schema that uploads to
+// an in-memory object store.
+func newTestKafkaService(kafkaCfg kafka.Config, cfg Config, reg prometheus.Registerer) (*Service, error) {
+	schemaCfg := testSchemaConfig("2020-10-24:v13")
+	clients, _ := newInMemoryChunkClients(schemaCfg)
+	return New(kafkaCfg, cfg, schemaCfg, clients, reg, log.NewNopLogger())
+}
+
+// newInMemoryChunkClients returns a chunk client for every period of
+// schemaCfg, all on one in-memory object store.
+func newInMemoryChunkClients(schemaCfg config.SchemaConfig) (map[config.DayTime]chunkclient.Client, *testutils.InMemoryObjectClient) {
+	objects := testutils.NewInMemoryObjectClient()
+	clients := map[config.DayTime]chunkclient.Client{}
+	for _, p := range schemaCfg.Configs {
+		clients[p.From] = chunkclient.NewClient(objects, nil, schemaCfg)
+	}
+	return clients, objects
+}
+
 func newTestService(consumer *fakeConsumer, offsetReader resumeOffsetReader) *Service {
+	var cfg Config
+	cfg.RegisterFlags(flag.NewFlagSet("test", flag.PanicOnError))
+	cfg.Topic = testTopic
+	if err := cfg.Validate(); err != nil {
+		panic(err)
+	}
+	m := newMetrics(prometheus.NewRegistry())
 	return newService(
 		consumer,
 		offsetReader,
 		consumer.records,
-		newProcessor(newMetrics(prometheus.NewRegistry()), log.NewNopLogger()),
+		newProcessor(
+			newBuilder(cfg, testSchemaConfig("2020-10-24:v13"), m, log.NewNopLogger()),
+			newUploader(&fakeWriter{}, m, log.NewNopLogger()),
+			m,
+			log.NewNopLogger(),
+		),
 		0,
 		DefaultConsumerGroup,
 		log.NewNopLogger(),
