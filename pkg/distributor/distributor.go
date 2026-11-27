@@ -49,7 +49,6 @@ import (
 	"github.com/grafana/loki/v3/pkg/loghttp/push/otlpattrs"
 	"github.com/grafana/loki/v3/pkg/logproto"
 	"github.com/grafana/loki/v3/pkg/logql/syntax"
-	"github.com/grafana/loki/v3/pkg/runtime"
 	"github.com/grafana/loki/v3/pkg/util"
 	"github.com/grafana/loki/v3/pkg/util/constants"
 	"github.com/grafana/loki/v3/pkg/validation"
@@ -206,7 +205,7 @@ type Distributor struct {
 	logger           log.Logger
 	m                *metrics
 	clientCfg        ingester_client.Config
-	tenantConfigs    *runtime.TenantConfigs
+	tenantConfigs    validation.TenantConfigs
 	tenantsRetention *retention.TenantsRetention
 	ingestersRing    ring.ReadRing
 	validator        *Validator
@@ -262,7 +261,7 @@ func New(
 	cfg Config,
 	ingesterCfg ingester.Config,
 	clientCfg ingester_client.Config,
-	configs *runtime.TenantConfigs,
+	configs validation.TenantConfigs,
 	ingestersRing ring.ReadRing,
 	partitionRing ring.PartitionRingReader,
 	overrides Limits,
