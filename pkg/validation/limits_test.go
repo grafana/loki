@@ -20,7 +20,7 @@ import (
 	"github.com/grafana/loki/v3/pkg/compression"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/streams"
 	"github.com/grafana/loki/v3/pkg/distributor/shardstreams"
-	"github.com/grafana/loki/v3/pkg/loghttp/push"
+	"github.com/grafana/loki/v3/pkg/loghttp/push/otlplabels"
 	"github.com/grafana/loki/v3/pkg/logql"
 	"github.com/grafana/loki/v3/pkg/util/flagext"
 )
@@ -178,12 +178,12 @@ func TestLimitsDoesNotMutate(t *testing.T) {
 		defaultLimits.Store(initialDefault)
 	}()
 
-	defaultOTLPConfig := push.OTLPConfig{
-		ResourceAttributes: push.ResourceAttributesConfig{
+	defaultOTLPConfig := otlplabels.OTLPConfig{
+		ResourceAttributes: otlplabels.ResourceAttributesConfig{
 			IgnoreDefaults: true,
-			AttributesConfig: []push.AttributesConfig{
+			AttributesConfig: []otlplabels.AttributesConfig{
 				{
-					Action:     push.IndexLabel,
+					Action:     otlplabels.IndexLabel,
 					Attributes: []string{"pod"},
 				},
 			},
@@ -381,23 +381,23 @@ func TestLimitsValidation(t *testing.T) {
 		expected error
 	}{
 		{
-			limits:   Limits{DeletionMode: "disabled", BloomBlockEncoding: "none", OTLPConfig: &push.OTLPConfig{}},
+			limits:   Limits{DeletionMode: "disabled", BloomBlockEncoding: "none", OTLPConfig: &otlplabels.OTLPConfig{}},
 			expected: nil,
 		},
 		{
-			limits:   Limits{DeletionMode: "filter-only", BloomBlockEncoding: "none", OTLPConfig: &push.OTLPConfig{}},
+			limits:   Limits{DeletionMode: "filter-only", BloomBlockEncoding: "none", OTLPConfig: &otlplabels.OTLPConfig{}},
 			expected: nil,
 		},
 		{
-			limits:   Limits{DeletionMode: "filter-and-delete", BloomBlockEncoding: "none", OTLPConfig: &push.OTLPConfig{}},
+			limits:   Limits{DeletionMode: "filter-and-delete", BloomBlockEncoding: "none", OTLPConfig: &otlplabels.OTLPConfig{}},
 			expected: nil,
 		},
 		{
-			limits:   Limits{DeletionMode: "something-else", BloomBlockEncoding: "none", OTLPConfig: &push.OTLPConfig{}},
+			limits:   Limits{DeletionMode: "something-else", BloomBlockEncoding: "none", OTLPConfig: &otlplabels.OTLPConfig{}},
 			expected: deletionmode.ErrUnknownMode,
 		},
 		{
-			limits:   Limits{DeletionMode: "disabled", BloomBlockEncoding: "unknown", OTLPConfig: &push.OTLPConfig{}},
+			limits:   Limits{DeletionMode: "disabled", BloomBlockEncoding: "unknown", OTLPConfig: &otlplabels.OTLPConfig{}},
 			expected: fmt.Errorf("invalid encoding: unknown, supported: %s", compression.SupportedCodecs()),
 		},
 	} {
@@ -916,8 +916,8 @@ func TestOTLPConfig(t *testing.T) {
 
 	for _, tc := range []struct {
 		name              string
-		defaultOTLPConfig push.OTLPConfig
-		globalOTLPConfig  push.GlobalOTLPConfig
+		defaultOTLPConfig otlplabels.OTLPConfig
+		globalOTLPConfig  otlplabels.GlobalOTLPConfig
 		yaml              string
 		exp               Limits
 	}{
@@ -928,7 +928,7 @@ reject_old_samples: true
 `,
 			exp: Limits{
 				RejectOldSamples: true,
-				OTLPConfig:       &push.OTLPConfig{},
+				OTLPConfig:       &otlplabels.OTLPConfig{},
 
 				// set all the values which can't be nil
 				DiscoverServiceName:       []string{},
@@ -942,18 +942,18 @@ reject_old_samples: true
 		},
 		{
 			name: "only default otlp config set",
-			defaultOTLPConfig: push.OTLPConfig{
-				ResourceAttributes: push.ResourceAttributesConfig{
-					AttributesConfig: []push.AttributesConfig{
+			defaultOTLPConfig: otlplabels.OTLPConfig{
+				ResourceAttributes: otlplabels.ResourceAttributesConfig{
+					AttributesConfig: []otlplabels.AttributesConfig{
 						{
-							Action:     push.IndexLabel,
+							Action:     otlplabels.IndexLabel,
 							Attributes: []string{"foo"},
 						},
 					},
 				},
-				ScopeAttributes: []push.AttributesConfig{
+				ScopeAttributes: []otlplabels.AttributesConfig{
 					{
-						Action:     push.Drop,
+						Action:     otlplabels.Drop,
 						Attributes: []string{"scope1"},
 					},
 				},
@@ -963,18 +963,18 @@ reject_old_samples: true
 `,
 			exp: Limits{
 				RejectOldSamples: true,
-				OTLPConfig: &push.OTLPConfig{
-					ResourceAttributes: push.ResourceAttributesConfig{
-						AttributesConfig: []push.AttributesConfig{
+				OTLPConfig: &otlplabels.OTLPConfig{
+					ResourceAttributes: otlplabels.ResourceAttributesConfig{
+						AttributesConfig: []otlplabels.AttributesConfig{
 							{
-								Action:     push.IndexLabel,
+								Action:     otlplabels.IndexLabel,
 								Attributes: []string{"foo"},
 							},
 						},
 					},
-					ScopeAttributes: []push.AttributesConfig{
+					ScopeAttributes: []otlplabels.AttributesConfig{
 						{
-							Action:     push.Drop,
+							Action:     otlplabels.Drop,
 							Attributes: []string{"scope1"},
 						},
 					},
@@ -992,7 +992,7 @@ reject_old_samples: true
 		},
 		{
 			name: "only global otlp config set",
-			globalOTLPConfig: push.GlobalOTLPConfig{
+			globalOTLPConfig: otlplabels.GlobalOTLPConfig{
 				DefaultOTLPResourceAttributesAsIndexLabels: []string{"bar"},
 			},
 			yaml: `
@@ -1000,11 +1000,11 @@ reject_old_samples: true
 `,
 			exp: Limits{
 				RejectOldSamples: true,
-				OTLPConfig: &push.OTLPConfig{
-					ResourceAttributes: push.ResourceAttributesConfig{
-						AttributesConfig: []push.AttributesConfig{
+				OTLPConfig: &otlplabels.OTLPConfig{
+					ResourceAttributes: otlplabels.ResourceAttributesConfig{
+						AttributesConfig: []otlplabels.AttributesConfig{
 							{
-								Action:     push.IndexLabel,
+								Action:     otlplabels.IndexLabel,
 								Attributes: []string{"bar"},
 							},
 						},
@@ -1023,21 +1023,21 @@ reject_old_samples: true
 		},
 		{
 			name: "both global and default otlp config set with no otlp config change in yaml override",
-			globalOTLPConfig: push.GlobalOTLPConfig{
+			globalOTLPConfig: otlplabels.GlobalOTLPConfig{
 				DefaultOTLPResourceAttributesAsIndexLabels: []string{"foo"},
 			},
-			defaultOTLPConfig: push.OTLPConfig{
-				ResourceAttributes: push.ResourceAttributesConfig{
-					AttributesConfig: []push.AttributesConfig{
+			defaultOTLPConfig: otlplabels.OTLPConfig{
+				ResourceAttributes: otlplabels.ResourceAttributesConfig{
+					AttributesConfig: []otlplabels.AttributesConfig{
 						{
-							Action:     push.IndexLabel,
+							Action:     otlplabels.IndexLabel,
 							Attributes: []string{"bar"},
 						},
 					},
 				},
-				ScopeAttributes: []push.AttributesConfig{
+				ScopeAttributes: []otlplabels.AttributesConfig{
 					{
-						Action:     push.Drop,
+						Action:     otlplabels.Drop,
 						Attributes: []string{"scope1"},
 					},
 				},
@@ -1047,22 +1047,22 @@ reject_old_samples: true
 `,
 			exp: Limits{
 				RejectOldSamples: true,
-				OTLPConfig: &push.OTLPConfig{
-					ResourceAttributes: push.ResourceAttributesConfig{
-						AttributesConfig: []push.AttributesConfig{
+				OTLPConfig: &otlplabels.OTLPConfig{
+					ResourceAttributes: otlplabels.ResourceAttributesConfig{
+						AttributesConfig: []otlplabels.AttributesConfig{
 							{
-								Action:     push.IndexLabel,
+								Action:     otlplabels.IndexLabel,
 								Attributes: []string{"foo"},
 							},
 							{
-								Action:     push.IndexLabel,
+								Action:     otlplabels.IndexLabel,
 								Attributes: []string{"bar"},
 							},
 						},
 					},
-					ScopeAttributes: []push.AttributesConfig{
+					ScopeAttributes: []otlplabels.AttributesConfig{
 						{
-							Action:     push.Drop,
+							Action:     otlplabels.Drop,
 							Attributes: []string{"scope1"},
 						},
 					},
@@ -1080,21 +1080,21 @@ reject_old_samples: true
 		},
 		{
 			name: "global and default otlp config set with additional attribute added by yaml override",
-			globalOTLPConfig: push.GlobalOTLPConfig{
+			globalOTLPConfig: otlplabels.GlobalOTLPConfig{
 				DefaultOTLPResourceAttributesAsIndexLabels: []string{"foo"},
 			},
-			defaultOTLPConfig: push.OTLPConfig{
-				ResourceAttributes: push.ResourceAttributesConfig{
-					AttributesConfig: []push.AttributesConfig{
+			defaultOTLPConfig: otlplabels.OTLPConfig{
+				ResourceAttributes: otlplabels.ResourceAttributesConfig{
+					AttributesConfig: []otlplabels.AttributesConfig{
 						{
-							Action:     push.IndexLabel,
+							Action:     otlplabels.IndexLabel,
 							Attributes: []string{"bar"},
 						},
 					},
 				},
-				ScopeAttributes: []push.AttributesConfig{
+				ScopeAttributes: []otlplabels.AttributesConfig{
 					{
-						Action:     push.Drop,
+						Action:     otlplabels.Drop,
 						Attributes: []string{"scope1"},
 					},
 				},
@@ -1108,15 +1108,15 @@ otlp_config:
           - fizz
 `,
 			exp: Limits{
-				OTLPConfig: &push.OTLPConfig{
-					ResourceAttributes: push.ResourceAttributesConfig{
-						AttributesConfig: []push.AttributesConfig{
+				OTLPConfig: &otlplabels.OTLPConfig{
+					ResourceAttributes: otlplabels.ResourceAttributesConfig{
+						AttributesConfig: []otlplabels.AttributesConfig{
 							{
-								Action:     push.IndexLabel,
+								Action:     otlplabels.IndexLabel,
 								Attributes: []string{"foo"},
 							},
 							{
-								Action:     push.IndexLabel,
+								Action:     otlplabels.IndexLabel,
 								Attributes: []string{"fizz"},
 							},
 						},
@@ -1135,21 +1135,21 @@ otlp_config:
 		},
 		{
 			name: "global config ignored by yaml override",
-			globalOTLPConfig: push.GlobalOTLPConfig{
+			globalOTLPConfig: otlplabels.GlobalOTLPConfig{
 				DefaultOTLPResourceAttributesAsIndexLabels: []string{"foo"},
 			},
-			defaultOTLPConfig: push.OTLPConfig{
-				ResourceAttributes: push.ResourceAttributesConfig{
-					AttributesConfig: []push.AttributesConfig{
+			defaultOTLPConfig: otlplabels.OTLPConfig{
+				ResourceAttributes: otlplabels.ResourceAttributesConfig{
+					AttributesConfig: []otlplabels.AttributesConfig{
 						{
-							Action:     push.IndexLabel,
+							Action:     otlplabels.IndexLabel,
 							Attributes: []string{"bar"},
 						},
 					},
 				},
-				ScopeAttributes: []push.AttributesConfig{
+				ScopeAttributes: []otlplabels.AttributesConfig{
 					{
-						Action:     push.Drop,
+						Action:     otlplabels.Drop,
 						Attributes: []string{"scope1"},
 					},
 				},
@@ -1164,12 +1164,12 @@ otlp_config:
           - fizz
 `,
 			exp: Limits{
-				OTLPConfig: &push.OTLPConfig{
-					ResourceAttributes: push.ResourceAttributesConfig{
+				OTLPConfig: &otlplabels.OTLPConfig{
+					ResourceAttributes: otlplabels.ResourceAttributesConfig{
 						IgnoreDefaults: true,
-						AttributesConfig: []push.AttributesConfig{
+						AttributesConfig: []otlplabels.AttributesConfig{
 							{
-								Action:     push.IndexLabel,
+								Action:     otlplabels.IndexLabel,
 								Attributes: []string{"fizz"},
 							},
 						},

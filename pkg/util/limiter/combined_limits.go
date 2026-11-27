@@ -46,4 +46,15 @@ type CombinedLimits interface {
 	DeletionSweepEnabled(userID string) bool
 	MaxLogsRunSizeUncompressedBytes(userID string) uint64
 	PolicyLimitsServiceStreamsExpiry(userID, policy string) (time.Duration, bool)
+
+	LogStreamCreation(userID string) bool
+	LogPushRequest(userID string) bool
+	LogHashOfLabels(userID string) bool
+	LogPushRequestStreams(userID string) bool
+	FilterPushRequestStreamsIPs(userID string) []string
+	LogServiceNameDiscovery(userID string) bool
+	LogDuplicateMetrics(userID string) bool
+	LogDuplicateStreamInfo(userID string) bool
+	LogOTLPAttributeExpansion(userID string) bool
+	LimitedLogPushErrors(userID string) bool
 }

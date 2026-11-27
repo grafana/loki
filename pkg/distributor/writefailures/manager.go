@@ -8,17 +8,17 @@ import (
 	"github.com/grafana/dskit/limiter"
 	"github.com/prometheus/client_golang/prometheus"
 
-	"github.com/grafana/loki/v3/pkg/runtime"
+	"github.com/grafana/loki/v3/pkg/validation"
 )
 
 type Manager struct {
 	limiter    *limiter.RateLimiter
 	logger     log.Logger
-	tenantCfgs *runtime.TenantConfigs
+	tenantCfgs validation.TenantConfigs
 	metrics    *metrics
 }
 
-func NewManager(logger log.Logger, reg prometheus.Registerer, cfg Cfg, tenants *runtime.TenantConfigs, subsystem string) *Manager {
+func NewManager(logger log.Logger, reg prometheus.Registerer, cfg Cfg, tenants validation.TenantConfigs, subsystem string) *Manager {
 	logger = log.With(logger, "path", "write")
 	if cfg.AddInsightsLabel {
 		logger = log.With(logger, "insight", "true")

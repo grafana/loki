@@ -27,8 +27,8 @@ import (
 	"github.com/grafana/loki/pkg/push"
 
 	"github.com/grafana/loki/v3/pkg/logproto"
-	"github.com/grafana/loki/v3/pkg/runtime"
 	loki_util "github.com/grafana/loki/v3/pkg/util"
+	runtime "github.com/grafana/loki/v3/pkg/validation"
 )
 
 const (
@@ -48,7 +48,7 @@ const (
 // internal push requests and collects ingestion statistics. If deferAttributeExpansion
 // is true, resource and scope attributes remain on their groups.
 func NewOTLPRequestParser(deferAttributeExpansion bool) RequestParser {
-	return func(userID string, r *http.Request, limits Limits, tenantConfigs *runtime.TenantConfigs, maxRecvMsgSize int, maxDecompressedSize int64, tracker UsageTracker, streamResolver StreamResolver, logger log.Logger) (*logproto.InternalPushRequest, *Stats, error) {
+	return func(userID string, r *http.Request, limits Limits, tenantConfigs runtime.TenantConfigs, maxRecvMsgSize int, maxDecompressedSize int64, tracker UsageTracker, streamResolver StreamResolver, logger log.Logger) (*logproto.InternalPushRequest, *Stats, error) {
 		stats := NewPushStats()
 		otlpLogs, err := extractLogs(r, maxRecvMsgSize, maxDecompressedSize, stats)
 		if err != nil {
@@ -148,7 +148,7 @@ func extractLogs(r *http.Request, maxRecvMsgSize int, maxDecompressedSize int64,
 	return req.Logs(), nil
 }
 
-func otlpToLokiPushRequest(ctx context.Context, ld plog.Logs, userID string, otlpConfig OTLPConfig, tenantConfigs *runtime.TenantConfigs, discoverServiceName []string, tracker UsageTracker, stats *Stats, logger log.Logger, streamResolver StreamResolver, format string, deferAttributeExpansion bool) (*logproto.InternalPushRequest, error) {
+func otlpToLokiPushRequest(ctx context.Context, ld plog.Logs, userID string, otlpConfig OTLPConfig, tenantConfigs runtime.TenantConfigs, discoverServiceName []string, tracker UsageTracker, stats *Stats, logger log.Logger, streamResolver StreamResolver, format string, deferAttributeExpansion bool) (*logproto.InternalPushRequest, error) {
 	if ld.LogRecordCount() == 0 {
 		return &logproto.InternalPushRequest{}, nil
 	}
