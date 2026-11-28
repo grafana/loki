@@ -9,7 +9,7 @@ import (
 	"github.com/go-kit/log/level"
 	"github.com/grafana/dskit/limiter"
 
-	"github.com/grafana/loki/v3/pkg/validation"
+	"github.com/grafana/loki/v3/pkg/loghttp/push/limits"
 )
 
 // Cfg shapes the attribute expansion reports for the tenants that have
@@ -28,14 +28,14 @@ func (cfg *Cfg) RegisterFlagsWithPrefix(prefix string, f *flag.FlagSet) {
 // Reporter emits rate limited reports of OTLP attribute expansion.
 type Reporter struct {
 	limiter       *limiter.RateLimiter
-	tenantCfgs    validation.TenantConfigs
+	tenantCfgs    limits.TenantsPushConfig
 	maxAttributes int
 }
 
 // NewReporter returns a Reporter that emits at most cfg.Rate reports per second,
 // for each tenant that has log_otlp_attribute_expansion set in its runtime
 // config.
-func NewReporter(cfg Cfg, tenants validation.TenantConfigs) *Reporter {
+func NewReporter(cfg Cfg, tenants limits.TenantsPushConfig) *Reporter {
 	burst := max(1, int(cfg.Rate))
 	return &Reporter{
 		limiter:       limiter.NewRateLimiter(newStrategy(burst, cfg.Rate), time.Hour),

@@ -242,7 +242,7 @@ func TestPushHandlerNegativeSizeHandling(t *testing.T) {
 
 	// A custom parser that reports negative sizes, to exercise the guard clause in recordPush
 	// that prevents a panic when incrementing Prometheus counters.
-	var mockParser push.RequestParser = func(_ string, _ *http.Request, _ push.Limits, _ *runtime.TenantConfigs, _ int, _ int64, _ push.UsageTracker, _ push.StreamResolver, _ log.Logger) (*logproto.InternalPushRequest, *push.Stats, error) {
+	var mockParser push.RequestParser = func(_ string, _ *http.Request, _ push.Limits, _ push.TenantsPushConfig, _ int, _ int64, _ push.UsageTracker, _ push.StreamResolver, _ log.Logger) (*logproto.InternalPushRequest, *push.Stats, error) {
 		req := &logproto.PushRequest{
 			Streams: []logproto.Stream{
 				{

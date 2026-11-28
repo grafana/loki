@@ -25,6 +25,7 @@ import (
 	"github.com/prometheus/prometheus/model/labels"
 
 	"github.com/grafana/loki/v3/pkg/loghttp"
+	"github.com/grafana/loki/v3/pkg/loghttp/push/limits"
 	"github.com/grafana/loki/v3/pkg/loghttp/push/otlpattrs"
 	"github.com/grafana/loki/v3/pkg/logproto"
 	"github.com/grafana/loki/v3/pkg/logql/syntax"
@@ -32,7 +33,6 @@ import (
 	"github.com/grafana/loki/v3/pkg/util/constants"
 	"github.com/grafana/loki/v3/pkg/util/unmarshal"
 	unmarshal2 "github.com/grafana/loki/v3/pkg/util/unmarshal/legacy"
-	runtime "github.com/grafana/loki/v3/pkg/validation"
 )
 
 var (
@@ -63,17 +63,9 @@ var (
 	ErrRequestBodyTooLarge = errors.New("request body too large")
 )
 
-type TenantsRetention interface {
-	RetentionPeriodFor(userID string, lbs labels.Labels) time.Duration
-}
-
-type Limits interface {
-	OTLPConfig(userID string) OTLPConfig
-	DiscoverServiceName(userID string) []string
-	MaxPushSize(userID string) int
-}
-
 type EmptyLimits struct{}
+
+var _ limits.OTLPLimits = (*EmptyLimits)(nil)
 
 func (EmptyLimits) OTLPConfig(string) OTLPConfig {
 	return DefaultOTLPConfig(GlobalOTLPConfig{})
@@ -83,8 +75,12 @@ func (EmptyLimits) DiscoverServiceName(string) []string {
 	return nil
 }
 
-func (EmptyLimits) PolicyFor(_ string, _ labels.Labels) string {
-	return ""
+// func (EmptyLimits) PolicyFor(_ string, _ labels.Labels) string {
+// 	return ""
+// }
+
+func (EmptyLimits) MaxPushSize(_ string) int {
+	return 0
 }
 
 // StreamResolver is a request-scoped interface that provides retention period and policy for a given stream.
@@ -96,7 +92,7 @@ type StreamResolver interface {
 }
 
 type (
-	RequestParser func(userID string, r *http.Request, limits Limits, tenantConfigs runtime.TenantConfigs, maxRecvMsgSize int, maxDecompressedSize int64, tracker UsageTracker, streamResolver StreamResolver, logger log.Logger) (*logproto.InternalPushRequest, *Stats, error)
+	RequestParser func(userID string, r *http.Request, limits limits.OTLPLimits, tenantConfigs limits.TenantsPushConfig, maxRecvMsgSize int, maxDecompressedSize int64, tracker UsageTracker, streamResolver StreamResolver, logger log.Logger) (*logproto.InternalPushRequest, *Stats, error)
 	ErrorWriter   func(w http.ResponseWriter, errorStr string, code int, logger log.Logger)
 )
 
@@ -275,7 +271,7 @@ func checkSizeLimits(bodySizeReader, decompressedSizeReader util.SizeReader, max
 	return nil
 }
 
-func ParseLokiRequest(userID string, r *http.Request, limits Limits, tenantConfigs runtime.TenantConfigs, maxRecvMsgSize int, maxDecompressedSize int64, tracker UsageTracker, streamResolver StreamResolver, logger log.Logger) (*logproto.InternalPushRequest, *Stats, error) {
+func ParseLokiRequest(userID string, r *http.Request, limits limits.OTLPLimits, tenantConfigs limits.TenantsPushConfig, maxRecvMsgSize int, maxDecompressedSize int64, tracker UsageTracker, streamResolver StreamResolver, logger log.Logger) (*logproto.InternalPushRequest, *Stats, error) {
 	pushStats := NewPushStats()
 
 	req, err := parsePushRequestBody(r, maxRecvMsgSize, maxDecompressedSize, pushStats)
