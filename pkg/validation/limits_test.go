@@ -228,9 +228,10 @@ policy_enforced_labels:
     - baz
 `,
 			exp: Limits{
-				DiscoverGenericFields: FieldDetectorConfig{},
-				DiscoverServiceName:   []string{},
-				LogLevelFields:        []string{},
+				DiscoverGenericFields:       FieldDetectorConfig{},
+				DiscoverServiceName:         []string{},
+				LogLevelFields:              []string{},
+				FilterPushRequestStreamsIPs: []string{},
 
 				// Rest from new defaults
 				StreamRetention: []StreamRetention{
@@ -258,9 +259,10 @@ policy_enforced_labels:
 policy_enforced_labels: {}
 `,
 			exp: Limits{
-				DiscoverGenericFields: FieldDetectorConfig{},
-				DiscoverServiceName:   []string{},
-				LogLevelFields:        []string{},
+				DiscoverGenericFields:       FieldDetectorConfig{},
+				DiscoverServiceName:         []string{},
+				LogLevelFields:              []string{},
+				FilterPushRequestStreamsIPs: []string{},
 				// Rest from new defaults
 				StreamRetention: []StreamRetention{
 					{
@@ -286,9 +288,10 @@ retention_stream:
     selector: '{foo="bar"}'
 `,
 			exp: Limits{
-				DiscoverGenericFields: FieldDetectorConfig{},
-				DiscoverServiceName:   []string{},
-				LogLevelFields:        []string{},
+				DiscoverGenericFields:       FieldDetectorConfig{},
+				DiscoverServiceName:         []string{},
+				LogLevelFields:              []string{},
+				FilterPushRequestStreamsIPs: []string{},
 				StreamRetention: []StreamRetention{
 					{
 						Period:   model.Duration(24 * time.Hour),
@@ -311,10 +314,11 @@ retention_stream:
 reject_old_samples: true
 `,
 			exp: Limits{
-				RejectOldSamples:      true,
-				DiscoverGenericFields: FieldDetectorConfig{},
-				DiscoverServiceName:   []string{},
-				LogLevelFields:        []string{},
+				RejectOldSamples:            true,
+				DiscoverGenericFields:       FieldDetectorConfig{},
+				DiscoverServiceName:         []string{},
+				LogLevelFields:              []string{},
+				FilterPushRequestStreamsIPs: []string{},
 
 				// Rest from new defaults
 				StreamRetention: []StreamRetention{
@@ -337,9 +341,10 @@ reject_old_samples: true
 query_timeout: 5m
 `,
 			exp: Limits{
-				DiscoverGenericFields: FieldDetectorConfig{},
-				DiscoverServiceName:   []string{},
-				LogLevelFields:        []string{},
+				DiscoverGenericFields:       FieldDetectorConfig{},
+				DiscoverServiceName:         []string{},
+				LogLevelFields:              []string{},
+				FilterPushRequestStreamsIPs: []string{},
 
 				QueryTimeout: model.Duration(5 * time.Minute),
 
@@ -931,13 +936,14 @@ reject_old_samples: true
 				OTLPConfig:       &otlplabels.OTLPConfig{},
 
 				// set all the values which can't be nil
-				DiscoverServiceName:       []string{},
-				LogLevelFields:            []string{},
-				EnforcedLabels:            []string{},
-				PolicyEnforcedLabels:      map[string][]string{},
-				PolicyStreamMapping:       PolicyStreamMapping{},
-				PolicyOverrideLimits:      map[string]PolicyOverridableLimits{},
-				BlockIngestionPolicyUntil: map[string]dskit_flagext.Time{},
+				DiscoverServiceName:         []string{},
+				LogLevelFields:              []string{},
+				FilterPushRequestStreamsIPs: []string{},
+				EnforcedLabels:              []string{},
+				PolicyEnforcedLabels:        map[string][]string{},
+				PolicyStreamMapping:         PolicyStreamMapping{},
+				PolicyOverrideLimits:        map[string]PolicyOverridableLimits{},
+				BlockIngestionPolicyUntil:   map[string]dskit_flagext.Time{},
 			},
 		},
 		{
@@ -981,13 +987,14 @@ reject_old_samples: true
 				},
 
 				// set all the values which can't be nil
-				DiscoverServiceName:       []string{},
-				LogLevelFields:            []string{},
-				EnforcedLabels:            []string{},
-				PolicyEnforcedLabels:      map[string][]string{},
-				PolicyStreamMapping:       PolicyStreamMapping{},
-				PolicyOverrideLimits:      map[string]PolicyOverridableLimits{},
-				BlockIngestionPolicyUntil: map[string]dskit_flagext.Time{},
+				DiscoverServiceName:         []string{},
+				LogLevelFields:              []string{},
+				FilterPushRequestStreamsIPs: []string{},
+				EnforcedLabels:              []string{},
+				PolicyEnforcedLabels:        map[string][]string{},
+				PolicyStreamMapping:         PolicyStreamMapping{},
+				PolicyOverrideLimits:        map[string]PolicyOverridableLimits{},
+				BlockIngestionPolicyUntil:   map[string]dskit_flagext.Time{},
 			},
 		},
 		{
@@ -1012,13 +1019,14 @@ reject_old_samples: true
 				},
 
 				// set all the values which can't be nil
-				DiscoverServiceName:       []string{},
-				LogLevelFields:            []string{},
-				EnforcedLabels:            []string{},
-				PolicyEnforcedLabels:      map[string][]string{},
-				PolicyStreamMapping:       PolicyStreamMapping{},
-				PolicyOverrideLimits:      map[string]PolicyOverridableLimits{},
-				BlockIngestionPolicyUntil: map[string]dskit_flagext.Time{},
+				DiscoverServiceName:         []string{},
+				LogLevelFields:              []string{},
+				FilterPushRequestStreamsIPs: []string{},
+				EnforcedLabels:              []string{},
+				PolicyEnforcedLabels:        map[string][]string{},
+				PolicyStreamMapping:         PolicyStreamMapping{},
+				PolicyOverrideLimits:        map[string]PolicyOverridableLimits{},
+				BlockIngestionPolicyUntil:   map[string]dskit_flagext.Time{},
 			},
 		},
 		{
@@ -1069,13 +1077,14 @@ reject_old_samples: true
 				},
 
 				// set all the values which can't be nil
-				DiscoverServiceName:       []string{},
-				LogLevelFields:            []string{},
-				EnforcedLabels:            []string{},
-				PolicyEnforcedLabels:      map[string][]string{},
-				PolicyStreamMapping:       PolicyStreamMapping{},
-				PolicyOverrideLimits:      map[string]PolicyOverridableLimits{},
-				BlockIngestionPolicyUntil: map[string]dskit_flagext.Time{},
+				DiscoverServiceName:         []string{},
+				LogLevelFields:              []string{},
+				FilterPushRequestStreamsIPs: []string{},
+				EnforcedLabels:              []string{},
+				PolicyEnforcedLabels:        map[string][]string{},
+				PolicyStreamMapping:         PolicyStreamMapping{},
+				PolicyOverrideLimits:        map[string]PolicyOverridableLimits{},
+				BlockIngestionPolicyUntil:   map[string]dskit_flagext.Time{},
 			},
 		},
 		{
@@ -1124,13 +1133,14 @@ otlp_config:
 				},
 
 				// set all the values which can't be nil
-				DiscoverServiceName:       []string{},
-				LogLevelFields:            []string{},
-				EnforcedLabels:            []string{},
-				PolicyEnforcedLabels:      map[string][]string{},
-				PolicyStreamMapping:       PolicyStreamMapping{},
-				PolicyOverrideLimits:      map[string]PolicyOverridableLimits{},
-				BlockIngestionPolicyUntil: map[string]dskit_flagext.Time{},
+				DiscoverServiceName:         []string{},
+				LogLevelFields:              []string{},
+				FilterPushRequestStreamsIPs: []string{},
+				EnforcedLabels:              []string{},
+				PolicyEnforcedLabels:        map[string][]string{},
+				PolicyStreamMapping:         PolicyStreamMapping{},
+				PolicyOverrideLimits:        map[string]PolicyOverridableLimits{},
+				BlockIngestionPolicyUntil:   map[string]dskit_flagext.Time{},
 			},
 		},
 		{
@@ -1177,13 +1187,14 @@ otlp_config:
 				},
 
 				// set all the values which can't be nil
-				DiscoverServiceName:       []string{},
-				LogLevelFields:            []string{},
-				EnforcedLabels:            []string{},
-				PolicyEnforcedLabels:      map[string][]string{},
-				PolicyStreamMapping:       PolicyStreamMapping{},
-				PolicyOverrideLimits:      map[string]PolicyOverridableLimits{},
-				BlockIngestionPolicyUntil: map[string]dskit_flagext.Time{},
+				DiscoverServiceName:         []string{},
+				LogLevelFields:              []string{},
+				FilterPushRequestStreamsIPs: []string{},
+				EnforcedLabels:              []string{},
+				PolicyEnforcedLabels:        map[string][]string{},
+				PolicyStreamMapping:         PolicyStreamMapping{},
+				PolicyOverrideLimits:        map[string]PolicyOverridableLimits{},
+				BlockIngestionPolicyUntil:   map[string]dskit_flagext.Time{},
 			},
 		},
 	} {

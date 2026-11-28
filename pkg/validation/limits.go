@@ -11,6 +11,7 @@ import (
 
 	"github.com/go-kit/log/level"
 	dskit_flagext "github.com/grafana/dskit/flagext"
+	dskitflagext "github.com/grafana/dskit/flagext"
 	"github.com/pkg/errors"
 	"github.com/prometheus/common/model"
 	"github.com/prometheus/prometheus/model/labels"
@@ -294,16 +295,16 @@ type Limits struct {
 
 	// Config previously located in pkg/runtime/config.go
 
-	LogStreamCreation           bool     `yaml:"log_stream_creation"`
-	LogPushRequest              bool     `yaml:"log_push_request"`
-	LogHashOfLabels             bool     `yaml:"log_hash_of_labels"`
-	LogPushRequestStreams       bool     `yaml:"log_push_request_streams"`
-	FilterPushRequestStreamsIPs []string `yaml:"filter_push_request_streams_ips"`
-	LogServiceNameDiscovery     bool     `yaml:"log_service_name_discovery"`
-	LogDuplicateMetrics         bool     `yaml:"log_duplicate_metrics"`
-	LogDuplicateStreamInfo      bool     `yaml:"log_duplicate_stream_info"`
-	LogOTLPAttributeExpansion   bool     `yaml:"log_otlp_attribute_expansion"`
-	LimitedLogPushErrors        bool     `yaml:"limited_log_push_errors"`
+	LogStreamCreation           bool     `yaml:"log_stream_creation" json:"log_stream_creation"`
+	LogPushRequest              bool     `yaml:"log_push_request" json:"log_push_request"`
+	LogHashOfLabels             bool     `yaml:"log_hash_of_labels" json:"log_hash_of_labels"`
+	LogPushRequestStreams       bool     `yaml:"log_push_request_streams" json:"log_push_request_streams"`
+	FilterPushRequestStreamsIPs []string `yaml:"filter_push_request_streams_ips" json:"filter_push_request_streams_ips"`
+	LogServiceNameDiscovery     bool     `yaml:"log_service_name_discovery" json:"log_service_name_discovery"`
+	LogDuplicateMetrics         bool     `yaml:"log_duplicate_metrics" json:"log_duplicate_metrics"`
+	LogDuplicateStreamInfo      bool     `yaml:"log_duplicate_stream_info" json:"log_duplicate_stream_info"`
+	LogOTLPAttributeExpansion   bool     `yaml:"log_otlp_attribute_expansion" json:"log_otlp_attribute_expansion"`
+	LimitedLogPushErrors        bool     `yaml:"limited_log_push_errors" json:"limited_log_push_errors"`
 }
 
 // ShardFactor is the number of shard buckets that data objects divide a
@@ -849,6 +850,13 @@ var defaultLimits atomic.Pointer[Limits]
 // those values.
 func SetDefaultLimitsForYAMLUnmarshalling(defaults Limits) {
 	defaultLimits.Store(&defaults)
+}
+
+func DefaultLimits() *Overrides {
+	l := Limits{}
+	dskitflagext.DefaultValues(&l)
+	o, _ := NewOverrides(l, nil)
+	return o
 }
 
 type TenantLimits interface {
