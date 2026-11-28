@@ -14,7 +14,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/grafana/loki/v3/pkg/compactor/retention"
-	"github.com/grafana/loki/v3/pkg/runtime"
 	lokiring "github.com/grafana/loki/v3/pkg/util/ring"
 	"github.com/grafana/loki/v3/pkg/validation"
 )
@@ -79,7 +78,7 @@ func Test_recalculateOwnedStreams_recalculateWithIngesterStrategy(t *testing.T) 
 				defaultPeriodConfigs,
 				tenantName,
 				limiter,
-				runtime.DefaultTenantConfigs(),
+				validation.DefaultLimits(),
 				noopWAL{},
 				NilMetrics,
 				nil,

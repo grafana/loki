@@ -47,7 +47,7 @@ func (d *Distributor) pushHandler(w http.ResponseWriter, r *http.Request, pushRe
 	}
 
 	recordFail := func(code int, errStr string) {
-		if d.tenantConfigs.LogPushRequest(tenantID) {
+		if d.tenantsPushConfig.LogPushRequest(tenantID) {
 			level.Debug(logger).Log(
 				"msg", "push request failed",
 				"code", code,
@@ -58,7 +58,7 @@ func (d *Distributor) pushHandler(w http.ResponseWriter, r *http.Request, pushRe
 	}
 
 	recordSuccess := func(msg string) {
-		if d.tenantConfigs.LogPushRequest(tenantID) {
+		if d.tenantsPushConfig.LogPushRequest(tenantID) {
 			level.Debug(logger).Log(
 				"msg", msg,
 			)
@@ -128,7 +128,7 @@ func (d *Distributor) pushHandler(w http.ResponseWriter, r *http.Request, pushRe
 	presumedAgentIP := extractPresumedAgentIP(r)
 	maxPushSize := d.validator.MaxPushSize(tenantID)
 
-	req, pushStats, err := pushRequestParser(tenantID, r, d.validator.Limits, d.tenantConfigs, maxPushSize, int64(maxPushSize), d.usageTracker, streamResolver, logger)
+	req, pushStats, err := pushRequestParser(tenantID, r, d.validator.Limits, d.tenantsPushConfig, maxPushSize, int64(maxPushSize), d.usageTracker, streamResolver, logger)
 	if err != nil {
 		switch {
 		case errors.Is(err, util.ErrMessageSizeTooLarge):
@@ -302,7 +302,7 @@ func (d *Distributor) recordParsedRequest(
 		d.m.distributorLagByUserAgent.WithLabelValues(tenantID, userAgent, format).Add(float64(mostRecentLagMs))
 	}
 
-	if d.tenantConfigs != nil && d.tenantConfigs.LogHashOfLabels(tenantID) {
+	if d.tenantsPushConfig != nil && d.tenantsPushConfig.LogHashOfLabels(tenantID) {
 		resultHash := uint64(0)
 		for _, stream := range req.Streams {
 			// I don't believe a hash will be set, but if it is, use it.
@@ -336,10 +336,10 @@ func (d *Distributor) recordParsedRequest(
 // shouldLogPushRequestStreams returns true if streams from the request should
 // be logged, otherwise false.
 func (d *Distributor) shouldLogPushRequestStreams(tenantID, presumedAgentIP string) bool {
-	if !d.tenantConfigs.LogPushRequestStreams(tenantID) {
+	if !d.tenantsPushConfig.LogPushRequestStreams(tenantID) {
 		return false
 	}
-	filterPushRequestStreamsIPs := d.tenantConfigs.FilterPushRequestStreamsIPs(tenantID)
+	filterPushRequestStreamsIPs := d.tenantsPushConfig.FilterPushRequestStreamsIPs(tenantID)
 	if len(filterPushRequestStreamsIPs) > 0 {
 		// If there are filter IPs, we want to log if the presumed agent IP is in the list,
 		// this would also then exclude any requests that don't have a presumed agent IP.

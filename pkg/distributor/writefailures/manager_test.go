@@ -11,8 +11,8 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/stretchr/testify/require"
 
-	"github.com/grafana/loki/v3/pkg/runtime"
 	"github.com/grafana/loki/v3/pkg/util/flagext"
+	"github.com/grafana/loki/v3/pkg/validation"
 )
 
 func TestWriteFailuresLogging(t *testing.T) {
@@ -20,24 +20,24 @@ func TestWriteFailuresLogging(t *testing.T) {
 		buf := bytes.NewBuffer(nil)
 		logger := log.NewLogfmtLogger(buf)
 
-		f := &providerMock{
-			tenantConfig: func(tenantID string) *runtime.Config {
-				if tenantID == "good-tenant" {
-					return &runtime.Config{
+		tl := mockTenantLimits{
+			providerFunc: func(userID string) *validation.Limits {
+				switch userID {
+				case "good-tenant":
+					return &validation.Limits{
 						LimitedLogPushErrors: true,
 					}
-				}
-				if tenantID == "bad-tenant" {
-					return &runtime.Config{
+				case "bad-tenant":
+					return &validation.Limits{
 						LimitedLogPushErrors: false,
 					}
+				default:
+					return nil
 				}
-				return &runtime.Config{}
 			},
 		}
 
-		runtimeCfg, err := runtime.NewTenantConfigs(f)
-		require.NoError(t, err)
+		runtimeCfg, _ := validation.NewOverrides(validation.Limits{}, &tl)
 
 		manager := NewManager(logger, prometheus.NewRegistry(), Cfg{LogRate: flagext.ByteSize(1000)}, runtimeCfg, "ingester")
 
@@ -57,15 +57,14 @@ func TestWriteFailuresRateLimiting(t *testing.T) {
 	buf := bytes.NewBuffer(nil)
 	logger := log.NewLogfmtLogger(buf)
 
-	provider := &providerMock{
-		tenantConfig: func(_ string) *runtime.Config {
-			return &runtime.Config{
+	tl := &mockTenantLimits{
+		providerFunc: func(_ string) *validation.Limits {
+			return &validation.Limits{
 				LimitedLogPushErrors: true,
 			}
 		},
 	}
-	runtimeCfg, err := runtime.NewTenantConfigs(provider)
-	require.NoError(t, err)
+	runtimeCfg, _ := validation.NewOverrides(validation.Limits{}, tl)
 
 	t.Run("with zero rate limiting", func(t *testing.T) {
 		manager := NewManager(logger, prometheus.NewRegistry(), Cfg{LogRate: flagext.ByteSize(0)}, runtimeCfg, "distributor")
@@ -130,8 +129,7 @@ func TestWriteFailuresRateLimiting(t *testing.T) {
 	})
 
 	t.Run("limit is per-tenant", func(t *testing.T) {
-		runtimeCfg, err := runtime.NewTenantConfigs(provider)
-		require.NoError(t, err)
+
 		manager := NewManager(logger, prometheus.NewRegistry(), Cfg{LogRate: flagext.ByteSize(1000)}, runtimeCfg, "ingester")
 
 		errorStr1 := strings.Builder{}
@@ -166,10 +164,18 @@ func TestWriteFailuresRateLimiting(t *testing.T) {
 	})
 }
 
-type providerMock struct {
-	tenantConfig func(string) *runtime.Config
+type mockTenantLimits struct {
+	providerFunc func(userID string) *validation.Limits
 }
 
-func (m *providerMock) TenantConfig(userID string) *runtime.Config {
-	return m.tenantConfig(userID)
+// AllByUserID implements validation.TenantLimits.
+func (*mockTenantLimits) AllByUserID() map[string]*validation.Limits {
+	panic("unimplemented")
 }
+
+// TenantLimits implements validation.TenantLimits.
+func (l *mockTenantLimits) TenantLimits(userID string) *validation.Limits {
+	return l.providerFunc(userID)
+}
+
+var _ validation.TenantLimits = (*mockTenantLimits)(nil)

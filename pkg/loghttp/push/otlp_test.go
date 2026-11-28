@@ -1,6 +1,7 @@
 package push
 
 import (
+	"bytes"
 	"compress/gzip"
 	"context"
 	"fmt"
@@ -12,29 +13,25 @@ import (
 
 	"github.com/go-kit/log"
 	"github.com/grafana/dskit/flagext"
+	"github.com/grafana/loki/pkg/push"
+	"github.com/klauspost/compress/zstd"
+	"github.com/pierrec/lz4/v4"
 	"github.com/prometheus/prometheus/model/labels"
 	"github.com/prometheus/prometheus/model/relabel"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/collector/pdata/pcommon"
 	"go.opentelemetry.io/collector/pdata/plog"
+	"go.opentelemetry.io/collector/pdata/plog/plogotlp"
 	"go.uber.org/goleak"
 	"google.golang.org/genproto/googleapis/rpc/status"
 	"google.golang.org/protobuf/proto"
 
+	"github.com/grafana/loki/v3/pkg/loghttp/push/limits"
 	"github.com/grafana/loki/v3/pkg/loghttp/push/otlpattrs"
-	"github.com/grafana/loki/v3/pkg/runtime"
+	"github.com/grafana/loki/v3/pkg/logproto"
 	"github.com/grafana/loki/v3/pkg/util"
 	"github.com/grafana/loki/v3/pkg/util/constants"
-
-	"github.com/grafana/loki/pkg/push"
-
-	"github.com/grafana/loki/v3/pkg/logproto"
-
-	"bytes"
-
-	"github.com/klauspost/compress/zstd"
-	"github.com/pierrec/lz4/v4"
-	"go.opentelemetry.io/collector/pdata/plog/plogotlp"
+	"github.com/grafana/loki/v3/pkg/validation"
 )
 
 var defaultGlobalOTLPConfig = GlobalOTLPConfig{}
@@ -43,10 +40,12 @@ func init() {
 	flagext.DefaultValues(&defaultGlobalOTLPConfig)
 }
 
-type otlpAttributeExpansionTenantConfigs struct{}
-
-func (otlpAttributeExpansionTenantConfigs) TenantConfig(_ string) *runtime.Config {
-	return &runtime.Config{LogOTLPAttributeExpansion: true}
+func logOtlpAttributeExpansion() limits.TenantsPushConfig {
+	l := validation.Limits{}
+	flagext.DefaultValues(&l)
+	l.LogOTLPAttributeExpansion = true
+	o, _ := validation.NewOverrides(l, nil)
+	return o
 }
 
 func TestOTLPToLokiPushRequest(t *testing.T) {
@@ -703,8 +702,6 @@ func TestOTLPToLokiPushRequestAttributeExpansionReport(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			tenantConfigs, err := runtime.NewTenantConfigs(otlpAttributeExpansionTenantConfigs{})
-			require.NoError(t, err)
 
 			stats := NewPushStats()
 			streamResolver := newMockStreamResolver("fake", &fakeLimits{})
@@ -712,12 +709,12 @@ func TestOTLPToLokiPushRequestAttributeExpansionReport(t *testing.T) {
 				return "test-policy"
 			}
 
-			_, err = otlpToLokiPushRequest(
+			_, err := otlpToLokiPushRequest(
 				context.Background(),
 				generateLogs(),
 				"test-user",
 				otlpConfig,
-				tenantConfigs,
+				logOtlpAttributeExpansion(),
 				[]string{},
 				NewMockTracker(),
 				stats,
@@ -734,10 +731,13 @@ func TestOTLPToLokiPushRequestAttributeExpansionReport(t *testing.T) {
 	}
 }
 
-type otlpStreamLoggingConfig struct{}
-
-func (otlpStreamLoggingConfig) TenantConfig(string) *runtime.Config {
-	return &runtime.Config{LogPushRequestStreams: true, LogOTLPAttributeExpansion: true}
+func logPushRequestStreams() limits.TenantsPushConfig {
+	l := validation.Limits{}
+	flagext.DefaultValues(&l)
+	l.LogPushRequestStreams = true
+	l.LogOTLPAttributeExpansion = true
+	o, _ := validation.NewOverrides(l, nil)
+	return o
 }
 
 func TestOTLPAttributeExpansion(t *testing.T) {
@@ -793,15 +793,13 @@ func TestOTLPAttributeExpansion(t *testing.T) {
 			if tc.backfill {
 				ctx = InjectBackfillShardContext(ctx, testBackfillShard)
 			}
-			configs, err := runtime.NewTenantConfigs(otlpStreamLoggingConfig{})
-			require.NoError(t, err)
 			resolver := newMockStreamResolver("test", &fakeLimits{})
 			resolver.policyForOverride = func(_ context.Context, lbs labels.Labels) string {
 				return lbs.Get("service_name") + "/" + lbs.Get("route")
 			}
 			parse := func(deferExpansion bool) (*logproto.InternalPushRequest, *Stats, float64) {
 				stats, tracker := NewPushStats(), NewMockTracker()
-				req, err := otlpToLokiPushRequest(ctx, logs, "test", cfg, configs, nil, tracker, stats, log.NewNopLogger(), resolver, constants.OTLP, deferExpansion)
+				req, err := otlpToLokiPushRequest(ctx, logs, "test", cfg, logPushRequestStreams(), nil, tracker, stats, log.NewNopLogger(), resolver, constants.OTLP, deferExpansion)
 				require.NoError(t, err)
 				return req, stats, tracker.Total()
 			}
