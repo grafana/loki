@@ -46,6 +46,7 @@ import (
 	limits_frontend "github.com/grafana/loki/v3/pkg/limits/frontend"
 	limits_frontend_client "github.com/grafana/loki/v3/pkg/limits/frontend/client"
 	"github.com/grafana/loki/v3/pkg/loghttp/push"
+	pushlimits "github.com/grafana/loki/v3/pkg/loghttp/push/limits"
 	"github.com/grafana/loki/v3/pkg/loghttp/push/otlpattrs"
 	"github.com/grafana/loki/v3/pkg/logproto"
 	"github.com/grafana/loki/v3/pkg/logql/syntax"
@@ -205,7 +206,7 @@ type Distributor struct {
 	logger           log.Logger
 	m                *metrics
 	clientCfg        ingester_client.Config
-	tenantConfigs    validation.TenantConfigs
+	tenantConfigs    pushlimits.TenantsPushConfig
 	tenantsRetention *retention.TenantsRetention
 	ingestersRing    ring.ReadRing
 	validator        *Validator
@@ -261,7 +262,7 @@ func New(
 	cfg Config,
 	ingesterCfg ingester.Config,
 	clientCfg ingester_client.Config,
-	configs validation.TenantConfigs,
+	configs pushlimits.TenantsPushConfig,
 	ingestersRing ring.ReadRing,
 	partitionRing ring.PartitionRingReader,
 	overrides Limits,

@@ -21,6 +21,7 @@ import (
 	"github.com/grafana/loki/v3/pkg/ingester/wal"
 	"github.com/grafana/loki/v3/pkg/iter"
 	"github.com/grafana/loki/v3/pkg/loghttp/push"
+	"github.com/grafana/loki/v3/pkg/loghttp/push/limits"
 	"github.com/grafana/loki/v3/pkg/logproto"
 	"github.com/grafana/loki/v3/pkg/logql/log"
 	"github.com/grafana/loki/v3/pkg/logql/model/stats"
@@ -84,7 +85,7 @@ type stream struct {
 	chunkFormat          byte
 	chunkHeadBlockFormat chunkenc.HeadBlockFmt
 
-	configs validation.TenantConfigs
+	configs limits.TenantsPushConfig
 
 	retentionHours string
 	policy         string
@@ -127,7 +128,7 @@ func newStream(
 	streamRateCalculator *StreamRateCalculator,
 	metrics *ingesterMetrics,
 	writeFailures *writefailures.Manager,
-	configs validation.TenantConfigs,
+	configs limits.TenantsPushConfig,
 	retentionHours string,
 	policy string,
 ) *stream {

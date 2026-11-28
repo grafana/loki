@@ -6,19 +6,18 @@ import (
 	"github.com/go-kit/log"
 	"github.com/go-kit/log/level"
 	"github.com/grafana/dskit/limiter"
+	"github.com/grafana/loki/v3/pkg/loghttp/push/limits"
 	"github.com/prometheus/client_golang/prometheus"
-
-	"github.com/grafana/loki/v3/pkg/validation"
 )
 
 type Manager struct {
 	limiter    *limiter.RateLimiter
 	logger     log.Logger
-	tenantCfgs validation.TenantConfigs
+	tenantCfgs limits.TenantsPushConfig
 	metrics    *metrics
 }
 
-func NewManager(logger log.Logger, reg prometheus.Registerer, cfg Cfg, tenants validation.TenantConfigs, subsystem string) *Manager {
+func NewManager(logger log.Logger, reg prometheus.Registerer, cfg Cfg, tenants limits.TenantsPushConfig, subsystem string) *Manager {
 	logger = log.With(logger, "path", "write")
 	if cfg.AddInsightsLabel {
 		logger = log.With(logger, "insight", "true")

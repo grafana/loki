@@ -36,6 +36,7 @@ import (
 	"github.com/grafana/loki/v3/pkg/ingester/wal"
 	"github.com/grafana/loki/v3/pkg/iter"
 	"github.com/grafana/loki/v3/pkg/loghttp/push"
+	"github.com/grafana/loki/v3/pkg/loghttp/push/limits"
 	"github.com/grafana/loki/v3/pkg/logproto"
 	"github.com/grafana/loki/v3/pkg/logql"
 	"github.com/grafana/loki/v3/pkg/logql/log"
@@ -134,7 +135,7 @@ type instance struct {
 	// memoryPolicyStreams counts all in-memory streams per policy, regardless of ownership.
 	memoryPolicyStreams *policyStreamCounts
 
-	configs validation.TenantConfigs
+	configs limits.TenantsPushConfig
 
 	wal WAL
 
@@ -161,7 +162,7 @@ func newInstance(
 	periodConfigs []config.PeriodConfig,
 	instanceID string,
 	limiter *Limiter,
-	configs validation.TenantConfigs,
+	configs limits.TenantsPushConfig,
 	wal WAL,
 	metrics *ingesterMetrics,
 	flushOnShutdownSwitch *OnceSwitch,

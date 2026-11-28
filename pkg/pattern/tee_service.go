@@ -18,11 +18,11 @@ import (
 	"github.com/grafana/dskit/user"
 
 	"github.com/grafana/loki/v3/pkg/distributor"
+	"github.com/grafana/loki/v3/pkg/loghttp/push/limits"
 	"github.com/grafana/loki/v3/pkg/logproto"
 	"github.com/grafana/loki/v3/pkg/logql/syntax"
 	"github.com/grafana/loki/v3/pkg/util/constants"
 	"github.com/grafana/loki/v3/pkg/util/spanlogger"
-	"github.com/grafana/loki/v3/pkg/validation"
 
 	ring_client "github.com/grafana/dskit/ring/client"
 )
@@ -78,7 +78,7 @@ func newTeeMetrics(reg prometheus.Registerer) *teeMetrics {
 type TeeService struct {
 	cfg        Config
 	limits     Limits
-	tenantCfgs validation.TenantConfigs
+	tenantCfgs limits.TenantsPushConfig
 	logger     log.Logger
 	ringClient RingClient
 	wg         *sync.WaitGroup
@@ -100,7 +100,7 @@ func NewTeeService(
 	cfg Config,
 	limits Limits,
 	ringClient RingClient,
-	tenantCfgs validation.TenantConfigs,
+	tenantCfgs limits.TenantsPushConfig,
 	metricsNamespace string,
 	reg prometheus.Registerer,
 	logger log.Logger,
