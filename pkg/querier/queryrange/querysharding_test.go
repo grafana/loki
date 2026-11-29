@@ -209,6 +209,7 @@ func Test_astMapper_QuerySizeLimits(t *testing.T) {
 		desc                string
 		query               string
 		maxQuerierBytesSize int
+		orgID               string // defaults to "1"
 
 		err                      string
 		expectedStatsHandlerHits int
@@ -268,8 +269,31 @@ func Test_astMapper_QuerySizeLimits(t *testing.T) {
 			err:                      fmt.Sprintf(limErrQuerierTooManyBytesShardableTmpl, "500 B", "100 B"),
 			expectedStatsHandlerHits: 2,
 		},
+		{
+			desc:                "Federated shardable query",
+			query:               `count_over_time({app="foo"} |= "foo" [1h])`,
+			maxQuerierBytesSize: 100,
+			orgID:               "1|2",
+
+			err:                      noErr,
+			expectedStatsHandlerHits: 1,
+		},
+		{
+			desc:                "Federated shardable query too big",
+			query:               `count_over_time({app="foo"} |= "foo" [1h])`,
+			maxQuerierBytesSize: 10,
+			orgID:               "1|2",
+
+			err:                      fmt.Sprintf(limErrQuerierTooManyBytesShardableTmpl, "100 B", "10 B"),
+			expectedStatsHandlerHits: 1,
+		},
 	} {
 		t.Run(tc.desc, func(t *testing.T) {
+			orgID := tc.orgID
+			if orgID == "" {
+				orgID = "1"
+			}
+
 			statsCalled := 0
 			handler := queryrangebase.HandlerFunc(func(_ context.Context, req queryrangebase.Request) (queryrangebase.Response, error) {
 				if casted, ok := req.(*logproto.IndexStatsRequest); ok {
@@ -334,7 +358,7 @@ func Test_astMapper_QuerySizeLimits(t *testing.T) {
 			req := defaultReq()
 			req.Query = tc.query
 			req.Plan = testutil.MustPlan(tc.query)
-			_, err := mware.Do(user.InjectOrgID(context.Background(), "1"), req)
+			_, err := mware.Do(user.InjectOrgID(context.Background(), orgID), req)
 
 			// findLine returns the logged line containing marker, or "" if none.
 			// Both the rejection and accepted lines use a context-aware logger, but
@@ -355,7 +379,8 @@ func Test_astMapper_QuerySizeLimits(t *testing.T) {
 				// The accepted line must carry the tenant (uses the context logger).
 				acceptedLine := findLine("Query is within limits")
 				require.NotEmpty(t, acceptedLine, "no accepted line logged")
-				require.Contains(t, acceptedLine, "org_id=1")
+				require.Contains(t, acceptedLine, "org_id="+orgID)
+				require.Equal(t, 1, strings.Count(acceptedLine, "org_id="))
 			} else {
 				require.Error(t, err)
 				require.ErrorContains(t, err, tc.err)
@@ -364,7 +389,8 @@ func Test_astMapper_QuerySizeLimits(t *testing.T) {
 				// its hash, and the tenant so the rejection can be correlated with the query.
 				rejectionLine := findLine("Query exceeds limits")
 				require.NotEmpty(t, rejectionLine, "no rejection line logged")
-				require.Contains(t, rejectionLine, "org_id=1")
+				require.Contains(t, rejectionLine, "org_id="+orgID)
+				require.Equal(t, 1, strings.Count(rejectionLine, "org_id="))
 				require.Contains(t, rejectionLine, fmt.Sprintf("query=%q", tc.query))
 				require.Contains(t, rejectionLine, fmt.Sprintf("query_hash=%d", util.HashedQuery(tc.query)))
 			}

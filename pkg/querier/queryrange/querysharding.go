@@ -111,6 +111,10 @@ func (ast *astMapperware) checkQuerySizeLimit(ctx context.Context, bytesPerShard
 	}
 
 	logger := util_log.WithContext(ctx, ast.logger)
+	if len(tenantIDs) > 1 {
+		// WithContext adds org_id only for a single tenant.
+		logger = util_log.WithUserID(tenant.JoinTenantIDs(tenantIDs), logger)
+	}
 
 	maxQuerierBytesReadCapture := func(id string) int { return ast.limits.MaxQuerierBytesRead(ctx, id) }
 	if maxBytesRead := validation.SmallestPositiveNonZeroIntPerTenant(tenantIDs, maxQuerierBytesReadCapture); maxBytesRead > 0 {
