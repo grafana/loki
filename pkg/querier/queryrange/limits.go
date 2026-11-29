@@ -529,7 +529,7 @@ func (q *querySizeLimiter) getBytesForQueryAndRange(ctx context.Context, query s
 }
 
 func (q *querySizeLimiter) Do(ctx context.Context, r queryrangebase.Request) (queryrangebase.Response, error) {
-	log := spanlogger.FromContext(ctx, q.logger)
+	spanLog := spanlogger.FromContext(ctx, q.logger)
 
 	tenantIDs, err := tenant.TenantIDs(ctx)
 	if err != nil {
@@ -547,7 +547,12 @@ func (q *querySizeLimiter) Do(ctx context.Context, r queryrangebase.Request) (qu
 		maxBytesReadStr := humanize.IBytes(uint64(maxBytesRead))
 
 		if bytesRead > uint64(maxBytesRead) {
-			level.Warn(log).Log("msg", "Query exceeds limits", "status", "rejected", "limit_name", q.spec.limitName, "limit_bytes", maxBytesReadStr, "resolved_bytes", statsBytesStr, "query", r.GetQuery(), "query_hash", util.HashedQuery(r.GetQuery()))
+			var logger log.Logger = spanLog
+			if len(tenantIDs) > 1 {
+				// spanlogger adds user only for a single tenant.
+				logger = log.With(logger, "user", tenant.JoinTenantIDs(tenantIDs))
+			}
+			level.Warn(logger).Log("msg", "Query exceeds limits", "status", "rejected", "limit_name", q.spec.limitName, "limit_bytes", maxBytesReadStr, "resolved_bytes", statsBytesStr, "query", r.GetQuery(), "query_hash", util.HashedQuery(r.GetQuery()))
 			return nil, q.spec.exceededErr(statsBytesStr, maxBytesReadStr)
 		}
 	}
