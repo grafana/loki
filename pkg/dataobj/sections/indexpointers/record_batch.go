@@ -3,6 +3,7 @@ package indexpointers
 import (
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/grafana/loki/v3/pkg/columnar"
 )
@@ -119,6 +120,113 @@ func newRecordBatch(columns []*Column, rb *columnar.RecordBatch) (*RecordBatch, 
 		}
 	}
 	return batch, nil
+}
+
+// DecodePointers decodes every row of the batch into buf. A pointer gets Path,
+// StartTs, EndTs, RunID, RunLength, ShardBuckets and PostingKeys. A column that
+// the batch does not hold, and a null element, leave the field at its zero
+// value.
+//
+// It returns an error when a row does not decode. Then the content of
+// buf[:b.Rows] is undefined. It panics when buf holds fewer than b.Rows
+// pointers.
+//
+// The pointers own their strings, so they stay valid after the caller reclaims
+// the allocator of the batch. The caller can reuse buf for the next batch.
+func (b *RecordBatch) DecodePointers(buf []IndexPointer) error {
+	numRows := b.Rows
+
+	// A null value of an optional column leaves its field unset, so
+	// clear the rows of the previous batch first.
+	clear(buf[:numRows])
+
+	if values := b.Path; values != nil {
+		for rIdx := range numRows {
+			if values.IsNull(rIdx) {
+				continue
+			}
+			buf[rIdx].Path = string(values.Get(rIdx))
+		}
+	}
+	if values := b.MinTimestamp; values != nil {
+		for rIdx := range numRows {
+			if values.IsNull(rIdx) {
+				continue
+			}
+			buf[rIdx].StartTs = time.Unix(0, values.Get(rIdx))
+		}
+	}
+	if values := b.MaxTimestamp; values != nil {
+		for rIdx := range numRows {
+			if values.IsNull(rIdx) {
+				continue
+			}
+			buf[rIdx].EndTs = time.Unix(0, values.Get(rIdx))
+		}
+	}
+	if values := b.ShardBuckets; values != nil {
+		for rIdx := range numRows {
+			if values.IsNull(rIdx) {
+				continue
+			}
+			buckets, err := ShardBucketsFromCount(values.Get(rIdx))
+			if err != nil {
+				return fmt.Errorf("decoding index pointer %d: %w", rIdx, err)
+			}
+			buf[rIdx].ShardBuckets = buckets
+		}
+	}
+	if values := b.RunID; values != nil {
+		for rIdx := range numRows {
+			if values.IsNull(rIdx) {
+				continue
+			}
+			runID, err := RunIDFromValue(values.Get(rIdx))
+			if err != nil {
+				return fmt.Errorf("decoding index pointer %d: %w", rIdx, err)
+			}
+			buf[rIdx].RunID = runID
+		}
+	}
+	if values := b.RunLength; values != nil {
+		for rIdx := range numRows {
+			if values.IsNull(rIdx) {
+				continue
+			}
+			runLength, err := RunLengthFromValue(values.Get(rIdx))
+			if err != nil {
+				return fmt.Errorf("decoding index pointer %d: %w", rIdx, err)
+			}
+			buf[rIdx].RunLength = runLength
+		}
+	}
+
+	// A posting key range needs both bounds, so decode them together.
+	for rIdx := range numRows {
+		keys, err := PostingKeysFromBounds(binaryValue(b.MinPostingKey, rIdx), binaryValue(b.MaxPostingKey, rIdx))
+		if err != nil {
+			return fmt.Errorf("decoding index pointer %d: %w", rIdx, err)
+		}
+		buf[rIdx].PostingKeys = keys
+	}
+	return nil
+}
+
+// binaryValue returns element i of values. It returns nil when values is nil or
+// the element is null. The result points into the memory of values, so it is
+// valid until the caller reclaims the allocator.
+//
+// A non-null empty element returns an empty slice that is not nil. Then
+// [PostingKeysFromBounds] reports the empty bound as not valid, and it does not
+// read it as a null bound.
+func binaryValue(values *columnar.UTF8, i int) []byte {
+	if values == nil || values.IsNull(i) {
+		return nil
+	}
+	if value := values.Get(i); value != nil {
+		return value
+	}
+	return []byte{}
 }
 
 // fillNumber fills dst with arr. It returns an error when arr is not an int64
