@@ -2,7 +2,9 @@ package logql
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"runtime"
 	"sync"
 	"testing"
 	"time"
@@ -74,7 +76,11 @@ func TestIntermediateSeriesCounter_ShouldBeSafeForConcurrentUse(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			for range each {
-				require.NoError(t, c.Reserve(1))
+				if err := c.Reserve(1); err != nil {
+					t.Error(err)
+					return
+				}
+				runtime.Gosched()
 			}
 		}()
 	}
@@ -97,14 +103,19 @@ func TestIntermediateSeriesCounter_ShouldNotRejectAReservationThatFitsUnderConte
 		go func() {
 			defer wg.Done()
 			for range each {
-				require.ErrorIs(t, c.Reserve(2), errIntermediateSeriesLimit)
+				if err := c.Reserve(2); !errors.Is(err, errIntermediateSeriesLimit) {
+					t.Errorf("expected errIntermediateSeriesLimit, got %v", err)
+					return
+				}
 			}
 		}()
 	}
 
 	// Only this goroutine ever holds a reservation, so there is always room for it.
 	for range each {
-		require.NoError(t, c.Reserve(1))
+		if err := c.Reserve(1); err != nil {
+			require.NoError(t, err)
+		}
 		c.Release(1)
 	}
 	wg.Wait()
@@ -146,7 +157,7 @@ func drain(it RangeVectorIterator) error {
 	return it.Error()
 }
 
-func TestBatchRangeVectorIterator_ShouldCountEachNewLabelSetOnce(t *testing.T) {
+func TestBatchRangeVectorIterator_ShouldCountEachNewSeriesOnce(t *testing.T) {
 	var (
 		start    = time.Unix(10, 0)
 		end      = time.Unix(30, 0)
@@ -189,11 +200,11 @@ func TestBatchRangeVectorIterator_ShouldCountEachNewLabelSetOnce(t *testing.T) {
 				it   iter.PeekingSampleIterator
 				want int64
 			}{
-				"repeated label sets count once": {
+				"repeated series count once": {
 					it:   repeatedSeriesIterator(3, start.Add(time.Second), start.Add(6*time.Second), start.Add(11*time.Second), start.Add(16*time.Second)),
 					want: 3,
 				},
-				"churning label sets count each new one": {
+				"churning series count each new one": {
 					it:   distinctSeriesIterator(7, start.Add(time.Second)),
 					want: 7,
 				},
@@ -209,7 +220,7 @@ func TestBatchRangeVectorIterator_ShouldCountEachNewLabelSetOnce(t *testing.T) {
 
 					require.NoError(t, drain(rangeIt))
 					require.Equal(t, c.want, counter.Peak())
-					require.Equal(t, c.want, counter.Current(), "the batch iterator never prunes its label sets")
+					require.Equal(t, c.want, counter.Current(), "the batch iterator never prunes its series")
 				})
 			}
 		})
@@ -275,7 +286,7 @@ func TestDefaultEvaluator_ShouldCountBothLegsOfABinaryOperationAgainstOneCounter
 	require.Equal(t, int64(2*numSeries), counter.Peak())
 }
 
-func TestRangeVectorIterator_ShouldNotRaiseThePeakForALabelSetThatFailsToParse(t *testing.T) {
+func TestRangeVectorIterator_ShouldNotRaiseThePeakForASeriesThatFailsToParse(t *testing.T) {
 	var (
 		start = time.Unix(10, 0)
 		end   = time.Unix(30, 0)
@@ -303,8 +314,8 @@ func TestRangeVectorIterator_ShouldNotRaiseThePeakForALabelSetThatFailsToParse(t
 			badFirst bool
 			wantPeak int64
 		}{
-			"as the first label":  {badFirst: true, wantPeak: 0},
-			"after a valid label": {badFirst: false, wantPeak: 1},
+			"as the first series":  {badFirst: true, wantPeak: 0},
+			"after a valid series": {badFirst: false, wantPeak: 1},
 		} {
 			t.Run(name+"/"+caseName, func(t *testing.T) {
 				series := []iter.SampleIterator{newSeries("not a label set", 2, kind.firstTS)}
@@ -332,7 +343,7 @@ func TestRangeVectorIterator_ShouldNotRaiseThePeakForALabelSetThatFailsToParse(t
 	}
 }
 
-func TestBatchRangeVectorIterator_ShouldReleaseItsLabelSetsOnClose(t *testing.T) {
+func TestBatchRangeVectorIterator_ShouldReleaseItsSeriesOnClose(t *testing.T) {
 	var (
 		start = time.Unix(10, 0)
 		end   = time.Unix(30, 0)
@@ -365,6 +376,21 @@ func TestBatchRangeVectorIterator_ShouldReleaseItsLabelSetsOnClose(t *testing.T)
 	require.NoError(t, drain(other))
 	_ = third.Close()
 	require.Equal(t, int64(1), counter.Current())
+
+	// Closing part way through must drop the buffered samples too, without disturbing the
+	// vector the last At returned.
+	partial := newIterator(2).(*batchRangeVectorIterator)
+	require.True(t, partial.Next())
+	require.True(t, partial.Next())
+	_, vector := partial.At()
+	require.NotEmpty(t, partial.window)
+	require.NotNil(t, partial.at)
+	require.NoError(t, partial.Close())
+	require.Empty(t, partial.window)
+	require.Nil(t, partial.at)
+	require.Len(t, vector, 2)
+	require.NotZero(t, vector.(SampleVector)[0].F)
+	require.NoError(t, partial.Close())
 }
 
 func TestStreamRangeVectorIterator_ShouldNotReleaseAReservationItNeverMade(t *testing.T) {
@@ -392,7 +418,7 @@ func TestStreamRangeVectorIterator_ShouldNotReleaseAReservationItNeverMade(t *te
 	require.Equal(t, int64(1), counter.Current(), "the reservation belongs to another iterator")
 }
 
-func TestStreamRangeVectorIterator_ShouldCountLabelSetsPerStep(t *testing.T) {
+func TestStreamRangeVectorIterator_ShouldCountSeriesPerStep(t *testing.T) {
 	const numSeries = 4
 	var (
 		start = time.Unix(10, 0)
@@ -406,7 +432,7 @@ func TestStreamRangeVectorIterator_ShouldCountLabelSetsPerStep(t *testing.T) {
 		it       func() iter.PeekingSampleIterator
 		wantPeak int64
 	}{
-		"a stable label set does not grow across steps": {
+		"a stable series does not grow across steps": {
 			selRange: 2 * time.Second, step: 5 * time.Second, end: time.Unix(30, 0),
 			it: func() iter.PeekingSampleIterator {
 				return repeatedSeriesIterator(numSeries, time.Unix(10, 0).Add(-time.Second), time.Unix(15, 0).Add(-time.Second), time.Unix(20, 0).Add(-time.Second), time.Unix(25, 0).Add(-time.Second))
@@ -448,7 +474,7 @@ func TestStreamRangeVectorIterator_ShouldCountLabelSetsPerStep(t *testing.T) {
 func TestStreamRangeVectorIterator_ShouldReleaseTheStepBeforeTheNext(t *testing.T) {
 	start := time.Unix(10, 0)
 	count := &syntax.RangeAggregationExpr{Operation: syntax.OpRangeTypeCount}
-	// 3 label sets in the first step, 1 in the second.
+	// 3 series in the first step, 1 in the second.
 	series := []iter.SampleIterator{}
 	for i, ts := range []time.Time{start.Add(-time.Second), start.Add(-time.Second), start.Add(-time.Second), start.Add(4 * time.Second)} {
 		lbs := labels.FromStrings("app", "a", "id", fmt.Sprint(i))

@@ -122,11 +122,13 @@ func (r *batchRangeVectorIterator) Next() bool {
 	return r.err == nil
 }
 
-// Close releases the label sets the iterator reserved, so the job counter reflects what is held now.
-// Clearing r.metrics makes a repeated Close release nothing.
+// Close releases the series the iterator reserved, so the job counter reflects what is held now,
+// and drops the samples it buffered. Calling it again releases nothing more.
 func (r *batchRangeVectorIterator) Close() error {
 	r.limits.counter.Release(len(r.metrics))
 	clear(r.metrics)
+	clear(r.window)
+	r.at = nil
 	return r.iter.Close()
 }
 
@@ -497,7 +499,7 @@ type streamRangeVectorIterator struct {
 	metrics                              map[string]labels.Labels
 	at                                   []promql.Sample
 	limits                               iteratorLimits
-	counterReserved                      int // number of label sets reserved from the limits counter for the current step; the limit applies per step, not to the whole operation
+	counterReserved                      int // number of series reserved from the limits counter for the current step; the limit applies per step, not to the whole operation
 	err                                  error
 }
 
@@ -526,7 +528,7 @@ func (r *streamRangeVectorIterator) Close() error {
 	return r.iter.Close()
 }
 
-// releaseReserved releases the label sets the iterator has reserved from the counter and forgets them, so
+// releaseReserved releases the series the iterator has reserved from the counter and forgets them, so
 // the count remains per step.
 func (r *streamRangeVectorIterator) releaseReserved() {
 	r.limits.counter.Release(r.counterReserved)

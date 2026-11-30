@@ -11,7 +11,7 @@ import (
 // over its limit.
 var errIntermediateSeriesLimit = errors.New("intermediate series limit exceeded")
 
-// intermediateSeriesCounter counts the label sets the range iterators of one job hold while
+// intermediateSeriesCounter counts the series the range iterators of one job hold while
 // they evaluate. Every iterator in the job's evaluator tree shares the same counter, so both
 // legs of a binary operation add up. A nil counter counts nothing and never fails.
 type intermediateSeriesCounter struct {
@@ -27,10 +27,11 @@ func newIntermediateSeriesCounter(limit int) *intermediateSeriesCounter {
 	return &intermediateSeriesCounter{limit: int64(limit)}
 }
 
-// Reserve adds n label sets to the count and returns errIntermediateSeriesLimit, leaving the
-// count unchanged, when that would take it over the limit. The limit is checked before the count
-// moves, so a failed reservation is never visible to other goroutines. Callers reserve only once
-// the label set is built, so a failed parse never raises the peak.
+// Reserve adds n to the current count and returns nil when the new count would fit
+// within the limit, or leaves the count unchanged and returns errIntermediateSeriesLimit.
+// A limit of zero or a nil counter never fails.
+// Updates peak if necessary.
+// Safe to call concurrently from multiple goroutines.
 func (c *intermediateSeriesCounter) Reserve(n int) error {
 	if c == nil {
 		return nil
@@ -54,7 +55,7 @@ func (c *intermediateSeriesCounter) Reserve(n int) error {
 	}
 }
 
-// Release removes n label sets from the count, because the iterator that reserved them has now discarded them.
+// Release removes n series from the count, because the iterator that held them discarded them.
 func (c *intermediateSeriesCounter) Release(n int) {
 	if c == nil {
 		return
@@ -62,7 +63,7 @@ func (c *intermediateSeriesCounter) Release(n int) {
 	c.current.Add(-int64(n))
 }
 
-// Current returns the number of label sets reserved now.
+// Current returns the number of series held now.
 func (c *intermediateSeriesCounter) Current() int64 {
 	if c == nil {
 		return 0
