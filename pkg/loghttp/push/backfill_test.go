@@ -18,6 +18,7 @@ import (
 	"github.com/grafana/loki/v3/pkg/logql/syntax"
 	"github.com/grafana/loki/v3/pkg/util/constants"
 	util_log "github.com/grafana/loki/v3/pkg/util/log"
+	"github.com/grafana/loki/v3/pkg/validation"
 )
 
 const testBackfillShard = "3f8b1c9a-uuid"
@@ -155,9 +156,10 @@ func TestParseRequest_BackfillShard(t *testing.T) {
 		cfg := DefaultOTLPConfig(GlobalOTLPConfig{DefaultOTLPResourceAttributesAsIndexLabels: []string{"service.name"}})
 		cfg.LogAttributes = []AttributesConfig{{Action: IndexLabel, Attributes: []string{constants.BackfillLabel}}}
 
+		limits := validation.DefaultLimits()
 		stats := NewPushStats()
 		streamResolver := newMockStreamResolver("fake", &fakeLimits{})
-		_, err := otlpToLokiPushRequest(context.Background(), ld, "fake", cfg, nil, []string{}, NewMockTracker(), stats, gokitlog.NewNopLogger(), streamResolver, constants.OTLP, false)
+		_, err := otlpToLokiPushRequest(context.Background(), ld, "fake", cfg, limits, NewMockTracker(), stats, gokitlog.NewNopLogger(), streamResolver, constants.OTLP, false)
 		require.Error(t, err)
 		require.Contains(t, err.Error(), "reserved")
 	})
@@ -193,7 +195,8 @@ func TestOTLPBackfillLabelsOnCombinedStreams(t *testing.T) {
 	streamResolver := newMockStreamResolver("fake", &fakeLimits{})
 	ctx := InjectBackfillShardContext(context.Background(), testBackfillShard)
 
-	pushReq, err := otlpToLokiPushRequest(ctx, ld, "fake", cfg, nil, []string{}, NewMockTracker(), stats, gokitlog.NewNopLogger(), streamResolver, constants.OTLP, false)
+	limits := validation.DefaultLimits()
+	pushReq, err := otlpToLokiPushRequest(ctx, ld, "fake", cfg, limits, NewMockTracker(), stats, gokitlog.NewNopLogger(), streamResolver, constants.OTLP, false)
 	require.NoError(t, err)
 
 	nonEmpty := 0

@@ -40,7 +40,7 @@ func init() {
 	flagext.DefaultValues(&defaultGlobalOTLPConfig)
 }
 
-func logOtlpAttributeExpansion() limits.TenantsPushConfig {
+func logOtlpAttributeExpansion() limits.PushLimits {
 	l := validation.Limits{}
 	flagext.DefaultValues(&l)
 	l.LogOTLPAttributeExpansion = true
@@ -50,20 +50,6 @@ func logOtlpAttributeExpansion() limits.TenantsPushConfig {
 
 func TestOTLPToLokiPushRequest(t *testing.T) {
 	now := time.Unix(0, time.Now().UnixNano())
-	defaultServiceDetection := []string{
-		"service",
-		"app",
-		"application",
-		"name",
-		"app_kubernetes_io_name",
-		"container",
-		"container_name",
-		"k8s_container_name",
-		"component",
-		"workload",
-		"job",
-		"k8s_job_name",
-	}
 
 	for _, tc := range []struct {
 		name                string
@@ -71,7 +57,6 @@ func TestOTLPToLokiPushRequest(t *testing.T) {
 		expectedPushRequest logproto.PushRequest
 		expectedStats       Stats
 		otlpConfig          OTLPConfig
-		discoverServiceName []string
 	}{
 		{
 			name: "no logs",
@@ -228,9 +213,6 @@ func TestOTLPToLokiPushRequest(t *testing.T) {
 		{
 			name:       "service.name not defined and discovery candidate is empty",
 			otlpConfig: DefaultOTLPConfig(defaultGlobalOTLPConfig),
-			discoverServiceName: []string{
-				"container_name",
-			},
 			generateLogs: func() plog.Logs {
 				ld := plog.NewLogs()
 				ld.ResourceLogs().AppendEmpty().Resource().Attributes().PutStr("container.name", "")
@@ -601,11 +583,7 @@ func TestOTLPToLokiPushRequest(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			discoverServiceName := defaultServiceDetection
-			if tc.discoverServiceName != nil {
-				discoverServiceName = tc.discoverServiceName
-			}
-
+			limits := validation.DefaultLimits()
 			stats := NewPushStats()
 			tracker := NewMockTracker()
 			streamResolver := newMockStreamResolver("fake", &fakeLimits{})
@@ -621,8 +599,7 @@ func TestOTLPToLokiPushRequest(t *testing.T) {
 				tc.generateLogs(),
 				"foo",
 				tc.otlpConfig,
-				nil,
-				discoverServiceName,
+				limits,
 				tracker,
 				stats,
 				log.NewNopLogger(),
@@ -715,7 +692,6 @@ func TestOTLPToLokiPushRequestAttributeExpansionReport(t *testing.T) {
 				"test-user",
 				otlpConfig,
 				logOtlpAttributeExpansion(),
-				[]string{},
 				NewMockTracker(),
 				stats,
 				log.NewNopLogger(),
@@ -731,7 +707,7 @@ func TestOTLPToLokiPushRequestAttributeExpansionReport(t *testing.T) {
 	}
 }
 
-func logPushRequestStreams() limits.TenantsPushConfig {
+func logPushRequestStreams() limits.PushLimits {
 	l := validation.Limits{}
 	flagext.DefaultValues(&l)
 	l.LogPushRequestStreams = true
@@ -799,7 +775,7 @@ func TestOTLPAttributeExpansion(t *testing.T) {
 			}
 			parse := func(deferExpansion bool) (*logproto.InternalPushRequest, *Stats, float64) {
 				stats, tracker := NewPushStats(), NewMockTracker()
-				req, err := otlpToLokiPushRequest(ctx, logs, "test", cfg, logPushRequestStreams(), nil, tracker, stats, log.NewNopLogger(), resolver, constants.OTLP, deferExpansion)
+				req, err := otlpToLokiPushRequest(ctx, logs, "test", cfg, logPushRequestStreams(), tracker, stats, log.NewNopLogger(), resolver, constants.OTLP, deferExpansion)
 				require.NoError(t, err)
 				return req, stats, tracker.Total()
 			}
@@ -919,8 +895,9 @@ func TestOTLPStreamCreation(t *testing.T) {
 					}
 				}
 
+				limits := validation.DefaultLimits()
 				stats := NewPushStats()
-				req, err := otlpToLokiPushRequest(t.Context(), logs, "test", cfg, nil, nil, nil, stats, log.NewNopLogger(), newMockStreamResolver("test", &fakeLimits{}), constants.OTLP, deferExpansion)
+				req, err := otlpToLokiPushRequest(t.Context(), logs, "test", cfg, limits, nil, stats, log.NewNopLogger(), newMockStreamResolver("test", &fakeLimits{}), constants.OTLP, deferExpansion)
 				require.NoError(t, err)
 				require.Len(t, stats.Errs, tc.wantErrors)
 				for _, err := range stats.Errs {
@@ -958,7 +935,8 @@ func TestOTLPUnexpandedAttributePrecedence(t *testing.T) {
 			record.Attributes().PutStr("key", "entry")
 		}
 	}
-	req, err := otlpToLokiPushRequest(context.Background(), logs, "test", DefaultOTLPConfig(defaultGlobalOTLPConfig), nil, nil, nil, NewPushStats(), log.NewNopLogger(), newMockStreamResolver("test", &fakeLimits{}), constants.OTLP, true)
+	limits := validation.DefaultLimits()
+	req, err := otlpToLokiPushRequest(context.Background(), logs, "test", DefaultOTLPConfig(defaultGlobalOTLPConfig), limits, nil, NewPushStats(), log.NewNopLogger(), newMockStreamResolver("test", &fakeLimits{}), constants.OTLP, true)
 	require.NoError(t, err)
 	require.Len(t, req.Streams, 1)
 	res := req.Streams[0].ResourceLogs[0]
@@ -988,11 +966,12 @@ func BenchmarkOTLPAttributeExpansion(b *testing.B) {
 	}
 	cfg := DefaultOTLPConfig(defaultGlobalOTLPConfig)
 	resolver := newMockStreamResolver("test", &fakeLimits{})
+	limits := validation.DefaultLimits()
 	for _, deferExpansion := range []bool{false, true} {
 		b.Run(fmt.Sprintf("deferExpansion=%t", deferExpansion), func(b *testing.B) {
 			b.ReportAllocs()
 			for b.Loop() {
-				_, err := otlpToLokiPushRequest(context.Background(), logs, "test", cfg, nil, nil, nil, NewPushStats(), log.NewNopLogger(), resolver, constants.OTLP, deferExpansion)
+				_, err := otlpToLokiPushRequest(context.Background(), logs, "test", cfg, limits, nil, NewPushStats(), log.NewNopLogger(), resolver, constants.OTLP, deferExpansion)
 				if err != nil {
 					b.Fatal(err)
 				}
@@ -1247,8 +1226,7 @@ func TestOTLPLogAttributesAsIndexLabels(t *testing.T) {
 		generateLogs(),
 		"test-user",
 		customOTLPConfig,
-		nil,
-		[]string{}, // No service name discovery needed
+		validation.DefaultLimits(),
 		tracker,
 		stats,
 		log.NewNopLogger(),
@@ -1343,8 +1321,7 @@ func TestOTLPStructuredMetadataCalculation(t *testing.T) {
 		generateLogs(),
 		"test-user",
 		DefaultOTLPConfig(defaultGlobalOTLPConfig),
-		nil,        // tenantConfigs
-		[]string{}, // discoverServiceName
+		validation.DefaultLimits(),
 		tracker,
 		stats,
 		log.NewNopLogger(),
@@ -1530,8 +1507,7 @@ func TestOTLPSeverityTextAsLabel(t *testing.T) {
 		generateLogs(),
 		"test-user",
 		customOTLPConfig,
-		nil,
-		[]string{}, // No service name discovery needed
+		validation.DefaultLimits(),
 		tracker,
 		stats,
 		log.NewNopLogger(),

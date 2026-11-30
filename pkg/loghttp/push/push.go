@@ -75,10 +75,6 @@ func (EmptyLimits) DiscoverServiceName(string) []string {
 	return nil
 }
 
-// func (EmptyLimits) PolicyFor(_ string, _ labels.Labels) string {
-// 	return ""
-// }
-
 func (EmptyLimits) MaxPushSize(_ string) int {
 	return 0
 }
