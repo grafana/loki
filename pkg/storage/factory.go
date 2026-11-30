@@ -420,6 +420,8 @@ func NewObjectClient(name, component string, cfg Config, clientMetrics ClientMet
 			var blankConfig bucket.ConfigWithNamedStores
 			blankConfig.RegisterFlags(&flag.FlagSet{}) // Get defaults
 			blankConfig.NamedStores.Validate()         // Set `storeType` to empty map.
+			// common.storage.filesystem sets the filesystem dir, so it doesn't show the admin set up object_store.
+			blankConfig.Filesystem = cfg.ObjectStore.Filesystem
 			if reflect.DeepEqual(&cfg.ObjectStore, &blankConfig) {
 				return nil, fmt.Errorf("when use_thanos_objstore is true, config must be specified in the object_store section: %w", err)
 			}

@@ -190,6 +190,8 @@ The default value of `storage_config.use_thanos_objstore` changed from `false` t
 
 Please refer to [Migrate to Thanos storage clients](https://grafana.com/docs/loki/<LOKI_VERSION>/setup/migrate/migrate-storage-clients/) for how to migrate your configuration.
 
+If you configure `common.storage.filesystem`, the Thanos filesystem client now uses its `chunks_directory` as `storage_config.object_store.filesystem.dir`. Earlier versions, including the 4.0 release candidates, left `dir` empty, so with `use_thanos_objstore: true` Loki wrote chunks relative to its working directory. If you ran that setup without setting `storage_config.object_store.filesystem.dir`, set it to the working directory of the Loki process before you upgrade, so that Loki keeps reading the chunks it wrote there.
+
 #### Breaking change: Removal of various deprecated configuration options
 
 - The per-tenant ruler remote write settings have been removed in favor of `limits_config.ruler_remote_write_config`:

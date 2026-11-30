@@ -87,8 +87,7 @@ storage_config:
     filesystem:
       store-1:
         directory: {{.sharedDataPath}}/fs-store-1
-  # Thanos default store. use_thanos_objstore defaults to true and does not
-  # inherit common.storage.filesystem.chunks_directory.
+  # Thanos default store. use_thanos_objstore defaults to true.
   object_store:
     filesystem:
       dir: {{.sharedDataPath}}/chunks
