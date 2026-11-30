@@ -72,4 +72,5 @@ go run ./pkg/logql/internal/logqlbench/report bench.out
 ```
 
 It also reads from stdin if given no argument. Values average across any duplicate
-(query, scenario, latency) lines, so a `-count>1` run reports correctly too.
+(query, scenario, latency) lines, so a `-count>1` run reports correctly too. The two peak metrics,
+`store_max_parallel` and `intermediate_series_peak`, take the maximum instead.

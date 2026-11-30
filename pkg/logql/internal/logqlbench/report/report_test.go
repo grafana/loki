@@ -47,7 +47,7 @@ const wantReport = "## Benchmark results\n" +
 	"\n" +
 	"| Query (shape) | Type | Store ops | Bytes fetched from storage | Max parallel reads | Memory allocations | Memory operations (bytes) | Intermediate series peak |\n" +
 	"|---|---|---|---|---|---|---|---|\n" +
-	"| `sum(count over time({cluster=\"x\"}[5m]))`<br>high input, low output | range | 10<br>10<br>5 | 1.0MB<br>1.0MB<br>0.2MB | 8<br>16<br>32 | 0.50M<br>0.25M<br>0.05M | 2.0MB<br>1.0MB<br>0.3MB | 4000<br>n/a<br>n/a |\n" +
+	"| `sum(count over time({cluster=\"x\"}[5m]))`<br>high input, low output | range | 10<br>10<br>5 | 1.0MB<br>1.0MB<br>0.2MB | 8<br>16<br>32 | 0.50M<br>0.25M<br>0.05M | 2.0MB<br>1.0MB<br>0.3MB | 5000<br>n/a<br>n/a |\n" +
 	"| `count over time({service=\"y\"}[24h])`<br>medium input, medium output | instant | 20<br>n/a<br>n/a | 5.0MB<br>n/a<br>n/a | 4<br>n/a<br>n/a | 1.00M<br>n/a<br>n/a | 4.0MB<br>n/a<br>n/a | n/a<br>n/a<br>n/a |\n"
 
 // gomaxprocs1RE strips a GOMAXPROCS suffix ("-11") from a benchmark line, matching the output of
