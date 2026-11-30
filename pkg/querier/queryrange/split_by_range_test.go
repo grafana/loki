@@ -24,18 +24,20 @@ func Test_RangeVectorSplitAlign(t *testing.T) {
 		eleven   = twelve.Add(-1 * time.Hour)                    // 1970 11:00:00 UTC
 		ten      = eleven.Add(-1 * time.Hour)                    // 1970 10:00:00 UTC
 
-		sixAM      = time.Date(2026, 10, 9, 6, 0, 0, 0, time.UTC) // inside the data-object range
-		midnight   = sixAM.Add(-6 * time.Hour)
-		noonBefore = midnight.Add(-12 * time.Hour)
+		sixAM       = time.Date(2026, 10, 9, 6, 0, 0, 0, time.UTC) // inside the data-object range
+		midnight    = sixAM.Add(-6 * time.Hour)
+		noonBefore  = midnight.Add(-12 * time.Hour)
+		sixPMBefore = midnight.Add(-6 * time.Hour)
 	)
 
 	for _, tc := range []struct {
-		name            string
-		in              queryrangebase.Request
-		subQueries      []queryrangebase.RequestResponse
-		expected        queryrangebase.Response
-		splitByInterval time.Duration
-		dataObjEnabled  bool
+		name             string
+		in               queryrangebase.Request
+		subQueries       []queryrangebase.RequestResponse
+		expected         queryrangebase.Response
+		splitByInterval  time.Duration
+		dataObjEnabled   bool
+		minSplitInterval time.Duration
 	}{
 		{
 			name:            "splits a sum of bytes_over_time into whole pieces when the query time is a multiple of the split interval",
@@ -236,7 +238,7 @@ func Test_RangeVectorSplitAlign(t *testing.T) {
 			expected: expectedMergedResponseWithTime(1+2+3+4, twelve34),
 		},
 		{
-			name:            "splits a sum of count_over_time over the data-object range at the metastore window boundaries",
+			name:            "splits a sum of count_over_time over the data-object range at the minimum split interval boundaries",
 			splitByInterval: 1 * time.Hour,
 			dataObjEnabled:  true,
 			in: &LokiInstantRequest{
@@ -253,7 +255,26 @@ func Test_RangeVectorSplitAlign(t *testing.T) {
 			expected: expectedMergedResponseWithTime(1+1+1, sixAM),
 		},
 		{
-			name:            "splits a sum of rate over the data-object range into count_over_time pieces at the metastore window boundaries and divides the total by the range in seconds",
+			name:             "splits a sum of count_over_time over the data-object range at the boundaries of a configured minimum split interval of 6 hours",
+			splitByInterval:  1 * time.Hour,
+			dataObjEnabled:   true,
+			minSplitInterval: 6 * time.Hour,
+			in: &LokiInstantRequest{
+				Query:  `sum(count_over_time({app="foo"}[24h]))`,
+				TimeTs: sixAM,
+				Path:   "/loki/api/v1/query",
+				Plan:   testutil.MustPlan(`sum(count_over_time({app="foo"}[24h]))`),
+			},
+			subQueries: []queryrangebase.RequestResponse{
+				subQueryRequestResponseWithQueryTime(`sum(count_over_time({app="foo"}[6h]))`, 1, sixAM),
+				subQueryRequestResponseWithQueryTime(`sum(count_over_time({app="foo"}[6h]))`, 1, midnight),
+				subQueryRequestResponseWithQueryTime(`sum(count_over_time({app="foo"}[6h]))`, 1, sixPMBefore),
+				subQueryRequestResponseWithQueryTime(`sum(count_over_time({app="foo"}[6h]))`, 1, noonBefore),
+			},
+			expected: expectedMergedResponseWithTime(1+1+1+1, sixAM),
+		},
+		{
+			name:            "splits a sum of rate over the data-object range into count_over_time pieces at the minimum split interval boundaries and divides the total by the range in seconds",
 			splitByInterval: 1 * time.Hour,
 			dataObjEnabled:  true,
 			in: &LokiInstantRequest{
@@ -284,7 +305,11 @@ func Test_RangeVectorSplitAlign(t *testing.T) {
 				byTimeTs[key] = v
 			}
 
-			cfg := Config{DataObjEnabled: tc.dataObjEnabled, DataObjStorageLag: dataObjRoutingLag, now: func() time.Time { return dataObjRoutingNow }}
+			cfg := dataObjTestConfig
+			cfg.DataObjEnabled = tc.dataObjEnabled
+			if tc.minSplitInterval != 0 {
+				cfg.DataObjMinSplitInterval = tc.minSplitInterval
+			}
 			srm := NewSplitByRangeMiddleware(log.NewNopLogger(), cfg, testEngineOpts, limits, true, nilShardingMetrics) // enable splitAlign
 
 			resp, err := srm.Wrap(queryrangebase.HandlerFunc(
@@ -423,7 +448,8 @@ func Test_RangeVectorSplit(t *testing.T) {
 		},
 	} {
 		t.Run(tc.in.GetQuery(), func(t *testing.T) {
-			cfg := Config{DataObjEnabled: tc.dataObjEnabled, DataObjStorageLag: dataObjRoutingLag, now: func() time.Time { return dataObjRoutingNow }}
+			cfg := dataObjTestConfig
+			cfg.DataObjEnabled = tc.dataObjEnabled
 			srm := NewSplitByRangeMiddleware(log.NewNopLogger(), cfg, testEngineOpts, limits, false, nilShardingMetrics)
 
 			resp, err := srm.Wrap(queryrangebase.HandlerFunc(
