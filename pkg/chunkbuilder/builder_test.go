@@ -257,6 +257,27 @@ func TestBuilder_SkipsEntriesThatFailToAppend(t *testing.T) {
 	require.Equal(t, [][]string{{"kept"}, {"kept too"}}, got, "the entries before and after the failure are kept")
 }
 
+func TestBuilder_ReleasesFlushedChunks(t *testing.T) {
+	b, _ := newTestBuilder(t, testBuilderConfig(t), testSchemaConfig("2020-10-24:v14"))
+	ls := labels.FromStrings("app", "a")
+
+	// The max chunk age finalizes two chunks, which wait for their flush.
+	for i := range 3 {
+		pushEntries(t, b, "tenant", ls, base, entry(base.Add(time.Duration(i)*3*time.Hour), "line"))
+	}
+	var s *stream
+	for _, st := range b.tenants["tenant"].streams {
+		s = st
+	}
+	require.Len(t, s.chunks, 3)
+	require.Len(t, b.takeFinalized(t), 2)
+
+	require.Len(t, s.chunks, 1, "the open chunk")
+	for i, c := range s.chunks[len(s.chunks):cap(s.chunks)] {
+		require.Nil(t, c, "slot %d past the end still holds a flushed chunk", len(s.chunks)+i)
+	}
+}
+
 func TestBuilder_DiscardsOpenAndUnflushedChunks(t *testing.T) {
 	forEachSchema(t, func(t *testing.T, schemaCfg config.SchemaConfig) {
 		b, m := newTestBuilder(t, testBuilderConfig(t), schemaCfg)

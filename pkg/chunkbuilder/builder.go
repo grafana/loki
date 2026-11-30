@@ -1,6 +1,7 @@
 package chunkbuilder
 
 import (
+	"slices"
 	"sync"
 	"time"
 
@@ -315,11 +316,10 @@ func (b *builder) flushed(s *stream, c *chunkDesc) {
 	s.chunkMtx.Lock()
 	defer s.chunkMtx.Unlock()
 	c.flushed = true
-	for i, other := range s.chunks {
-		if other == c {
-			s.chunks = append(s.chunks[:i], s.chunks[i+1:]...)
-			break
-		}
+	if i := slices.Index(s.chunks, c); i >= 0 {
+		// Delete zeroes the slot it vacates, so the backing array of the slice
+		// does not keep a flushed chunk in memory.
+		s.chunks = slices.Delete(s.chunks, i, i+1)
 	}
 	b.metrics.unflushedChunks.Dec()
 	b.metrics.unflushedBytes.Sub(float64(c.bytes))
