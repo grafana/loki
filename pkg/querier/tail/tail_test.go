@@ -89,6 +89,12 @@ func TestTailer(t *testing.T) {
 				assert.Equal(t, maxEntriesPerTailResponse, countEntriesInStreams(responses[0].Streams))
 				assert.Equal(t, 1, countEntriesInStreams(responses[1].Streams))
 				assert.Equal(t, 0, len(responses[1].DroppedEntries))
+				// Consecutive entries from the same stream are grouped in one stream,
+				// so labels are not repeated for every entry.
+				require.Len(t, responses[0].Streams, 1)
+				require.Len(t, responses[0].Streams[0].Entries, maxEntriesPerTailResponse)
+				require.Len(t, responses[1].Streams, 1)
+				require.Len(t, responses[1].Streams[0].Entries, 1)
 			},
 		},
 		"honor max buffered tail responses": {
