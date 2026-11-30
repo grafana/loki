@@ -19,6 +19,10 @@ import (
 )
 
 type multiBuilder interface {
+	// Append appends the lines of a record. After an error that does not wrap
+	// errUnrecoverable, the caller skips the record and treats it as processed,
+	// also if Append added part of it. After an error that wraps errUnrecoverable,
+	// the caller must stop and read the record again.
 	Append(ctx context.Context, tenant string, stream logproto.Stream, recTime time.Time, offset int64) (AppendResult, error)
 	GetEstimatedSize() int
 	IsFull() bool
@@ -26,7 +30,7 @@ type multiBuilder interface {
 	// still use the builders that getBuilders returned. flushOffset is the offset
 	// that the flush of these builders raises the ToC watermarks to.
 	Reset(flushOffset int64)
-	getBuilders() []builder
+	getBuilders() []*tocScopedBuilders
 }
 
 // A logsBuilder allows mocking of [logsobj.Builder] in tests.
@@ -39,18 +43,9 @@ type logsBuilder interface {
 	GetEarliestRecordTime() time.Time
 }
 
-// A builder is a logsBuilder that knows the ToC watermark its first record was
-// checked against.
-type builder interface {
-	logsBuilder
-	// InitialWatermark returns the ToC watermark that the first record of the
-	// builder was checked against. Nil means the ToC held no watermark.
-	InitialWatermark() *int64
-}
-
 // A flushCommitter allows mocking of flushes in tests.
 type flushCommitter interface {
-	Flush(ctx context.Context, builder []builder, reason string, offset int64) error
+	Flush(ctx context.Context, scopedBuilders []*tocScopedBuilders, reason string, offset int64) error
 }
 
 // A processor receives records and builds data objects from them.
@@ -108,7 +103,7 @@ type processor struct {
 
 // A flushRequest asks the flush loop to flush builders and commit offset.
 type flushRequest struct {
-	builders []builder
+	builders []*tocScopedBuilders
 	reason   string
 	// offset is the offset of the last record that the processor processed. The
 	// flush commits it and raises the ToC watermarks to it. The builders can be
@@ -260,6 +255,7 @@ func (p *processor) processRecord(ctx context.Context, rec *kgo.Record) error {
 	stream, err := p.decoder.DecodeWithoutLabels(rec.Value)
 	if err != nil {
 		// Retries cannot fix a decode failure, so the processor skips the record.
+		p.markProcessed(rec, now)
 		return fmt.Errorf("failed to decode stream: %w", err)
 	}
 
@@ -278,17 +274,30 @@ func (p *processor) processRecord(ctx context.Context, rec *kgo.Record) error {
 	res, err := p.builder.Append(ctx, tenant, stream, rec.Timestamp, rec.Offset)
 	p.metrics.droppedRecords.Add(float64(res.Dropped))
 	if err != nil {
+		// The processor skips a failed record, so the record counts as processed. If
+		// part of it is in the builders already, the next flush raises the ToC
+		// watermark over these lines, so a restart does not append them again. An
+		// unrecoverable error stops the processor, and a restart reads the record
+		// again.
+		if !errors.Is(err, errUnrecoverable) {
+			p.markProcessed(rec, now)
+		}
 		return fmt.Errorf("failed to append stream: %w", err)
 	}
 	p.metrics.sizeEstimate.Set(float64(p.builder.GetEstimatedSize()))
+	p.markProcessed(rec, now)
 
+	return nil
+}
+
+// markProcessed counts rec as processed. The processor also counts a skipped
+// record, so that a flush can raise the ToC watermark over it.
+func (p *processor) markProcessed(rec *kgo.Record, now time.Time) {
 	if p.firstRecordProcessedAt.IsZero() {
 		p.firstRecordProcessedAt = now
 	}
 	p.lastRecordProcessedAt = now
 	p.lastOffset = rec.Offset
-
-	return nil
 }
 
 func (p *processor) shouldFlushDueToMaxAge() bool {

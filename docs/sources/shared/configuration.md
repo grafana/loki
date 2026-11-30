@@ -1082,11 +1082,13 @@ dataobj:
     # CLI flag: -dataobj.builder.max-builder-age
     [max_builder_age: <duration> | default = 1h]
 
-    # The maximum number of data objects that one flush builds, uploads and
-    # indexes at the same time. Each extra object in progress adds the memory to
-    # sort, upload and index it. If one object fails, the flush cancels the
-    # others. The builder commits the Kafka offset only after every object
-    # succeeds.
+    # The maximum number of ToCs (a tenant and a time window) that one flush
+    # builds, uploads and indexes at the same time. The in-time and the late
+    # data object of one ToC run one after the other, so a value above the
+    # number of ToCs in a flush gives no speed-up. Each extra ToC in progress
+    # adds the memory to sort, upload and index one object. If one ToC fails,
+    # the flush cancels the others. The builder commits the Kafka offset only
+    # after every ToC succeeds.
     # CLI flag: -dataobj.builder.flush-concurrency
     [flush_concurrency: <int> | default = 1]
 
@@ -4941,6 +4943,12 @@ otlp_config:
 # bloom filter in the data object index. An empty value denies no column.
 # CLI flag: -limits.dataobj-bloom-deny-list
 [dataobj_bloom_deny_list: <string> | default = "observed_timestamp"]
+
+# Experimental: Age of a log line, measured at the time its Kafka record was
+# written, above which the dataobj-builder writes the line to a separate data
+# object. 0 turns the separation off.
+# CLI flag: -limits.dataobj-late-logs-threshold
+[dataobj_late_logs_threshold: <duration> | default = 0s]
 ```
 
 ### local_storage_config
