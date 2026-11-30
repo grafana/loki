@@ -432,8 +432,8 @@ type Summary struct {
 	StreamFirstQueries int64 `protobuf:"varint,14,opt,name=streamFirstQueries,proto3" json:"streamFirstQueries"`
 	// Total number of queries the querier ran in timestamp-first order.
 	TimestampFirstQueries int64 `protobuf:"varint,15,opt,name=timestampFirstQueries,proto3" json:"timestampFirstQueries"`
-	// Peak number of label sets the range iterators of a single querier job held while evaluating,
-	// for the worst job of the query.
+	// Peak number of series held at once by the range iterators of the query.
+	// Merged across splits and shards by taking the maximum.
 	IntermediateSeriesPeak int64 `protobuf:"varint,16,opt,name=intermediateSeriesPeak,proto3" json:"intermediateSeriesPeak,omitempty"`
 }
 
