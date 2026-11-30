@@ -89,7 +89,8 @@ func newHead(schemaCfg config.SchemaConfig, metrics *metrics, logger log.Logger)
 
 // append implements indexFunc. It adds the chunk to the table of every day it
 // spans, as ingesters do, so a chunk across midnight is in two tables. ls are
-// the stream labels, without __name__, which TSDB does not need.
+// the stream labels. It drops __name__, as the ingester's HeadManager.Append
+// does even when a stream carries it, since TSDB does not need it.
 func (h *head) append(tenant string, ls labels.Labels, fp model.Fingerprint, meta index.ChunkMeta) {
 	tables := h.ranges.IndexTablesFor(meta.From(), meta.Through())
 	if len(tables) == 0 {
@@ -98,6 +99,7 @@ func (h *head) append(tenant string, ls labels.Labels, fp model.Fingerprint, met
 		return
 	}
 	lb := labels.NewBuilder(ls)
+	lb.Del(model.MetricNameLabel)
 	lb.Set(index.TenantLabel, tenant)
 	withTenant := lb.Labels()
 	chks := []index.ChunkMeta{meta}

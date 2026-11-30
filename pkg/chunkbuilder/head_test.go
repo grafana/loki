@@ -271,3 +271,16 @@ func stagedObjects(t *testing.T, s *Service) *testutils.InMemoryObjectClient {
 	t.Fatal("the indexer has no clients")
 	return nil
 }
+
+func TestHead_DropsTheMetricName(t *testing.T) {
+	ix, objects, _ := newTestIndexer(t, testSchemaConfig("2020-10-24:v13"))
+	ix.head.reset(headStart)
+	// A stream may carry __name__, which ingesters drop from the index.
+	ix.head.append("tenant", labels.FromStrings("__name__", "foo", "app", "a"), 1, testMeta(1, base, base))
+
+	_, err := ix.rotate(context.Background(), headStart.Add(time.Minute), true)
+	require.NoError(t, err)
+	require.Equal(t, map[string][]stagedSeries{
+		stagedObjectKey(table0, headStart, "chunk-builder-3"): {{labels: `{__loki_tenant__="tenant", app="a"}`, fp: 1, chunks: []index.ChunkMeta{testMeta(1, base, base)}}},
+	}, readStaged(t, objects))
+}

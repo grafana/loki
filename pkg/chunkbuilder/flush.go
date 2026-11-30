@@ -285,7 +285,7 @@ func (f *flusher) flushChunk(ctx context.Context, tenant string, s *stream, c *c
 	}
 	// Index the chunk only once it is uploaded, as the ingester's store writes
 	// the index after the chunk, so the index never points at a missing chunk.
-	// The stream labels have no __name__, which TSDB does not need.
+	// head.append drops __name__, as ingesters do, since TSDB does not need it.
 	f.index(tenant, s.labels, s.fp, chunkMeta(c.encoded))
 	f.observe(c.encoded)
 	return nil
