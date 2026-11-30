@@ -2501,8 +2501,9 @@ The `chunk_builder` block configures the experimental chunk-builder, which is un
 
 ```yaml
 # Experimental: Enable the chunk-builder target. Each chunk-builder consumes one
-# partition of a Kafka topic and uploads chunks of its streams. It is under
-# development and does not index the chunks yet.
+# partition of a Kafka topic, uploads chunks of its streams and stages a TSDB
+# index of them. It is under development and does not publish the index yet, so
+# queries cannot see the chunks.
 # CLI flag: -chunk-builder.enabled
 [enabled: <boolean> | default = false]
 
@@ -2581,6 +2582,7 @@ flush_op_backoff:
   [max_retries: <int> | default = 10]
 
 # The timeout of one attempt to flush a stream, as -ingester.flush-op-timeout.
+# It also bounds the build and upload of each staged TSDB file.
 # CLI flag: -chunk-builder.flush-op-timeout
 [flush_op_timeout: <duration> | default = 10m]
 
@@ -2663,6 +2665,20 @@ partition_ring:
 # to common.path_prefix.
 # CLI flag: -chunk-builder.shutdown-marker-path
 [shutdown_marker_path: <string> | default = ""]
+
+# How often the in-memory TSDB index of the uploaded chunks rotates into one
+# multi-tenant file per daily table in the staging prefix, as ingesters rotate
+# their TSDB head. Rotations align to the wall clock and are checked every
+# minute, or every period if it is shorter. It must be at least 1s.
+# CLI flag: -chunk-builder.tsdb-rotation-period
+[tsdb_rotation_period: <duration> | default = 15m]
+
+# The object storage path prefix of the staged TSDB files, in the object store
+# of each file's schema period. It must end with a '/' and must not overlap the
+# index path prefix of any schema period, since queriers must not see the files
+# until they are published.
+# CLI flag: -chunk-builder.tsdb-staging-path-prefix
+[tsdb_staging_path_prefix: <string> | default = "chunk-builder-staging/"]
 ```
 
 ### chunk_store_config

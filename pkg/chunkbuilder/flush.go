@@ -11,10 +11,12 @@ import (
 	"github.com/go-kit/log/level"
 	"github.com/grafana/dskit/backoff"
 	"github.com/prometheus/common/model"
+	"github.com/prometheus/prometheus/model/labels"
 	"go.uber.org/atomic"
 	"golang.org/x/time/rate"
 
 	"github.com/grafana/loki/v3/pkg/storage/chunk"
+	"github.com/grafana/loki/v3/pkg/storage/stores/shipper/indexshipper/tsdb/index"
 	"github.com/grafana/loki/v3/pkg/util"
 )
 
@@ -56,6 +58,9 @@ type flusher struct {
 	cfg     Config
 	builder *builder
 	writer  chunkWriter
+	// index adds the ref of each uploaded chunk to the TSDB head. The service
+	// sets it to the head's.
+	index   indexFunc
 	metrics *metrics
 	logger  log.Logger
 
@@ -77,6 +82,7 @@ func newFlusher(cfg Config, b *builder, writer chunkWriter, metrics *metrics, lo
 		cfg:     cfg,
 		builder: b,
 		writer:  writer,
+		index:   func(string, labels.Labels, model.Fingerprint, index.ChunkMeta) {},
 		metrics: metrics,
 		logger:  logger,
 		queues:  make([]*util.PriorityQueue, cfg.ConcurrentFlushes),
@@ -277,6 +283,10 @@ func (f *flusher) flushChunk(ctx context.Context, tenant string, s *stream, c *c
 	if err := f.writer.PutChunks(ctx, []chunk.Chunk{*c.encoded}); err != nil {
 		return err
 	}
+	// Index the chunk only once it is uploaded, as the ingester's store writes
+	// the index after the chunk, so the index never points at a missing chunk.
+	// head.append drops __name__, as ingesters do, since TSDB does not need it.
+	f.index(tenant, s.labels, s.fp, chunkMeta(c.encoded))
 	f.observe(c.encoded)
 	return nil
 }

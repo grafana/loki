@@ -65,6 +65,15 @@ type metrics struct {
 	flushFailures    prometheus.Counter
 	flushRetries     prometheus.Counter
 	flushOpsDropped  prometheus.Counter
+
+	// TSDB head and staging.
+	tsdbHeadChunks      prometheus.Gauge
+	tsdbPendingChunks   prometheus.Gauge
+	tsdbHeadRotations   prometheus.Counter
+	tsdbStagedFiles     prometheus.Counter
+	tsdbStagedBytes     prometheus.Counter
+	tsdbStagingFailures prometheus.Counter
+	tsdbLastStaged      prometheus.Gauge
 }
 
 func newMetrics(reg prometheus.Registerer) *metrics {
@@ -194,6 +203,35 @@ func newMetrics(reg prometheus.Registerer) *metrics {
 		shutdownMarker: promauto.With(reg).NewGauge(prometheus.GaugeOpts{
 			Name: "loki_chunk_builder_shutdown_marker",
 			Help: "1 if prepare shutdown has been called, 0 otherwise, as loki_ingester_shutdown_marker.",
+		}),
+
+		tsdbHeadChunks: promauto.With(reg).NewGauge(prometheus.GaugeOpts{
+			Name: "loki_chunk_builder_tsdb_head_chunks",
+			Help: "The number of uploaded chunks in the TSDB head, which the next rotation stages.",
+		}),
+		tsdbPendingChunks: promauto.With(reg).NewGauge(prometheus.GaugeOpts{
+			Name: "loki_chunk_builder_tsdb_pending_chunks",
+			Help: "The number of chunks of a rotated TSDB head whose files are not all staged. The next rotation check stages them again before it rotates.",
+		}),
+		tsdbHeadRotations: promauto.With(reg).NewCounter(prometheus.CounterOpts{
+			Name: "loki_chunk_builder_tsdb_head_rotations_total",
+			Help: "Total number of rotations of the TSDB head.",
+		}),
+		tsdbStagedFiles: promauto.With(reg).NewCounter(prometheus.CounterOpts{
+			Name: "loki_chunk_builder_tsdb_staged_files_total",
+			Help: "Total number of TSDB files that the chunk-builder uploaded to the staging prefix.",
+		}),
+		tsdbStagedBytes: promauto.With(reg).NewCounter(prometheus.CounterOpts{
+			Name: "loki_chunk_builder_tsdb_staged_bytes_total",
+			Help: "Total size in bytes of the compressed TSDB files that the chunk-builder uploaded to the staging prefix.",
+		}),
+		tsdbStagingFailures: promauto.With(reg).NewCounter(prometheus.CounterOpts{
+			Name: "loki_chunk_builder_tsdb_staging_failures_total",
+			Help: "Total number of failed attempts to build or upload the TSDB files of a rotated head.",
+		}),
+		tsdbLastStaged: promauto.With(reg).NewGauge(prometheus.GaugeOpts{
+			Name: "loki_chunk_builder_tsdb_last_staged_timestamp_seconds",
+			Help: "The time at which the files of a rotated TSDB head were last all staged, as the ingester's loki_tsdb_build_last_success_timestamp_seconds.",
 		}),
 	}
 	// Export every reason from the start, so rates work before the first one.

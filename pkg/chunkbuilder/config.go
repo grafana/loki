@@ -12,6 +12,7 @@ import (
 
 	"github.com/grafana/loki/v3/pkg/compression"
 	"github.com/grafana/loki/v3/pkg/kafka/partitionring"
+	"github.com/grafana/loki/v3/pkg/storage/config"
 	util_log "github.com/grafana/loki/v3/pkg/util/log"
 )
 
@@ -20,8 +21,16 @@ import (
 // partition to it.
 const DefaultConsumerGroup = "chunk-builder"
 
+// DefaultTSDBStagingPathPrefix is the default object storage prefix of the
+// staged TSDB files.
+const DefaultTSDBStagingPathPrefix = "chunk-builder-staging/"
+
 // minFlushCheckPeriod is the shortest flush check period.
 const minFlushCheckPeriod = time.Millisecond
+
+// minTSDBRotationPeriod is the shortest TSDB rotation period. File names hold
+// the start of their head in seconds.
+const minTSDBRotationPeriod = time.Second
 
 // Config configures the chunk-builder.
 type Config struct {
@@ -77,7 +86,8 @@ type Config struct {
 	FlushOpBackoff backoff.Config `yaml:"flush_op_backoff"`
 
 	// FlushOpTimeout is the timeout of one attempt to flush the finalized
-	// chunks of a stream. It matches -ingester.flush-op-timeout.
+	// chunks of a stream, and of the build and upload of each staged TSDB
+	// file. It matches -ingester.flush-op-timeout.
 	FlushOpTimeout time.Duration `yaml:"flush_op_timeout"`
 
 	// PartitionRing is the partition ring that the chunk-builders register
@@ -100,6 +110,15 @@ type Config struct {
 	// partitionring.Config's.
 	lifecyclerPollingInterval time.Duration
 
+	// TSDBRotationPeriod is how often the TSDB head of the uploaded chunks
+	// rotates into staged files, on the wall clock. It matches the ingester's
+	// 15m.
+	TSDBRotationPeriod time.Duration `yaml:"tsdb_rotation_period"`
+
+	// TSDBStagingPathPrefix is the object storage prefix of the staged TSDB
+	// files, in the object store of each file's schema period.
+	TSDBStagingPathPrefix string `yaml:"tsdb_staging_path_prefix"`
+
 	// codec is ChunkEncoding, parsed by Validate.
 	codec compression.Codec
 }
@@ -116,7 +135,7 @@ func (cfg *Config) RegisterFlagsWithPrefix(prefix string, f *flag.FlagSet) {
 		&cfg.Enabled,
 		prefix+"enabled",
 		false,
-		"Experimental: Enable the chunk-builder target. Each chunk-builder consumes one partition of a Kafka topic and uploads chunks of its streams. It is under development and does not index the chunks yet.",
+		"Experimental: Enable the chunk-builder target. Each chunk-builder consumes one partition of a Kafka topic, uploads chunks of its streams and stages a TSDB index of them. It is under development and does not publish the index yet, so queries cannot see the chunks.",
 	)
 	f.StringVar(
 		&cfg.Topic,
@@ -205,7 +224,7 @@ func (cfg *Config) RegisterFlagsWithPrefix(prefix string, f *flag.FlagSet) {
 		&cfg.FlushOpTimeout,
 		prefix+"flush-op-timeout",
 		10*time.Minute,
-		"The timeout of one attempt to flush a stream, as -ingester.flush-op-timeout.",
+		"The timeout of one attempt to flush a stream, as -ingester.flush-op-timeout. It also bounds the build and upload of each staged TSDB file.",
 	)
 	cfg.PartitionRing.RegisterFlagsWithPrefix(prefix, f)
 	f.DurationVar(
@@ -219,6 +238,18 @@ func (cfg *Config) RegisterFlagsWithPrefix(prefix string, f *flag.FlagSet) {
 		prefix+"shutdown-marker-path",
 		"",
 		"The directory of the marker file that the prepare-shutdown endpoint writes, so a restart keeps the preparation, as -ingester.shutdown-marker-path. Defaults to common.path_prefix.",
+	)
+	f.DurationVar(
+		&cfg.TSDBRotationPeriod,
+		prefix+"tsdb-rotation-period",
+		15*time.Minute,
+		"How often the in-memory TSDB index of the uploaded chunks rotates into one multi-tenant file per daily table in the staging prefix, as ingesters rotate their TSDB head. Rotations align to the wall clock and are checked every minute, or every period if it is shorter. It must be at least 1s.",
+	)
+	f.StringVar(
+		&cfg.TSDBStagingPathPrefix,
+		prefix+"tsdb-staging-path-prefix",
+		DefaultTSDBStagingPathPrefix,
+		"The object storage path prefix of the staged TSDB files, in the object store of each file's schema period. It must end with a '/' and must not overlap the index path prefix of any schema period, since queriers must not see the files until they are published.",
 	)
 }
 
@@ -273,6 +304,12 @@ func (cfg *Config) Validate() error {
 	}
 	if cfg.FlushOpTimeout <= 0 {
 		return errors.New("the flush op timeout must be positive")
+	}
+	if cfg.TSDBRotationPeriod < minTSDBRotationPeriod {
+		return fmt.Errorf("the TSDB rotation period must be at least %s", minTSDBRotationPeriod)
+	}
+	if err := config.ValidatePathPrefix(cfg.TSDBStagingPathPrefix); err != nil {
+		return fmt.Errorf("invalid TSDB staging path prefix: %w", err)
 	}
 	codec, err := compression.ParseCodec(cfg.ChunkEncoding)
 	if err != nil {
