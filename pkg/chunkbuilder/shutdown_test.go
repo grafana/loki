@@ -3,6 +3,7 @@ package chunkbuilder
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -16,6 +17,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/prometheus/prometheus/model/labels"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/atomic"
 
 	"github.com/grafana/loki/v3/pkg/util/shutdownmarker"
 
@@ -39,7 +41,7 @@ func TestService_PrepareShutdownHandler(t *testing.T) {
 		cfg := testConfig(t, 0)
 		cfg.ShutdownMarkerPath = t.TempDir()
 		s, _ := newTestServiceWithConfig(t, cfg, newFakeReader(), nil)
-		marker := shutdownmarker.GetPath(cfg.ShutdownMarkerPath)
+		marker := shutdownMarkerFile(cfg.ShutdownMarkerPath)
 		ctx := testContext(t)
 		require.NoError(t, services.StartAndAwaitRunning(ctx, s))
 
@@ -140,13 +142,13 @@ func TestService_FlushesOnAPreparedShutdown(t *testing.T) {
 	require.Zero(t, testutil.ToFloat64(m.unflushedChunks))
 	require.Zero(t, s.flusher.queued.Load(), "the immediate flushes queued again are counted")
 	require.Empty(t, ownersOf(partitionRing(t, cfg.PartitionRing.KVStore.Mock), 0), "the owner is removed")
-	requireMarker(t, shutdownmarker.GetPath(cfg.ShutdownMarkerPath), false)
+	requireMarker(t, shutdownMarkerFile(cfg.ShutdownMarkerPath), false)
 }
 
 func TestService_KeepsThePreparationAcrossARestart(t *testing.T) {
 	cfg := testConfig(t, 0)
 	cfg.ShutdownMarkerPath = t.TempDir()
-	require.NoError(t, shutdownmarker.Create(shutdownmarker.GetPath(cfg.ShutdownMarkerPath)))
+	require.NoError(t, shutdownmarker.Create(shutdownMarkerFile(cfg.ShutdownMarkerPath)))
 
 	t.Run("registers in a partition that exists, without creating it", func(t *testing.T) {
 		require.NoError(t, cfg.PartitionRing.KVStore.Mock.CAS(t.Context(), PartitionRingKey, func(in any) (any, bool, error) {
@@ -164,7 +166,7 @@ func TestService_KeepsThePreparationAcrossARestart(t *testing.T) {
 
 		s.StopAsync()
 		require.ErrorIs(t, s.AwaitTerminated(context.Background()), modules.ErrStopProcess)
-		requireMarker(t, shutdownmarker.GetPath(cfg.ShutdownMarkerPath), false)
+		requireMarker(t, shutdownMarkerFile(cfg.ShutdownMarkerPath), false)
 	})
 }
 
@@ -174,7 +176,7 @@ func TestService_StopFailsWithTheLifecyclerFailure(t *testing.T) {
 			cfg := testConfig(t, 0)
 			cfg.ShutdownMarkerPath = t.TempDir()
 			s, _ := newTestServiceWithConfig(t, cfg, newFakeReader(), nil)
-			marker := shutdownmarker.GetPath(cfg.ShutdownMarkerPath)
+			marker := shutdownMarkerFile(cfg.ShutdownMarkerPath)
 			if prepared {
 				require.NoError(t, shutdownmarker.Create(marker))
 				s.setPrepareShutdown()
@@ -201,6 +203,65 @@ func TestService_StopFailsWithTheLifecyclerFailure(t *testing.T) {
 			requireMarker(t, marker, prepared)
 		})
 	}
+}
+
+func TestService_PreparedStopFailsWhenTheOwnerStays(t *testing.T) {
+	cfg := testConfig(t, 0)
+	cfg.ShutdownMarkerPath = t.TempDir()
+	store := &failingCASKV{Client: cfg.PartitionRing.KVStore.Mock}
+	cfg.PartitionRing.KVStore.Mock = store
+	s, _ := newTestServiceWithConfig(t, cfg, newFakeReader(), nil)
+	ctx := testContext(t)
+	require.NoError(t, services.StartAndAwaitRunning(ctx, s))
+	code, _ := request(s.PrepareShutdownHandler, http.MethodPost)
+	require.Equal(t, http.StatusNoContent, code)
+
+	// The KV store fails the update that removes the owner. The lifecycler
+	// logs it and stops cleanly.
+	store.fail.Store(true)
+	s.StopAsync()
+	err := s.AwaitTerminated(context.Background())
+	require.ErrorContains(t, err, "the owner chunk-builder-0 of partition 0 is still in the partition ring")
+	require.NotErrorIs(t, err, modules.ErrStopProcess, "a stop that left the owner in the ring does not stop Loki")
+	requireMarker(t, shutdownMarkerFile(cfg.ShutdownMarkerPath), true)
+	require.Equal(t, []string{"chunk-builder-0"}, ownersOf(partitionRing(t, store), 0))
+}
+
+func TestService_KeepsItsShutdownMarkerApartFromTheIngesters(t *testing.T) {
+	// Both default to common.path_prefix.
+	cfg := testConfig(t, 0)
+	cfg.ShutdownMarkerPath = t.TempDir()
+	ingesterMarker := shutdownmarker.GetPath(cfg.ShutdownMarkerPath)
+	require.NoError(t, shutdownmarker.Create(ingesterMarker))
+
+	s, _ := newTestServiceWithConfig(t, cfg, newFakeReader(), nil)
+	ctx := testContext(t)
+	require.NoError(t, services.StartAndAwaitRunning(ctx, s))
+	require.False(t, s.shutdownPrepared.Load(), "the ingester's marker does not prepare the chunk-builder")
+	code, body := request(s.PrepareShutdownHandler, http.MethodGet)
+	require.Equal(t, http.StatusOK, code)
+	require.Equal(t, "unset", body)
+
+	for _, method := range []string{http.MethodPost, http.MethodDelete} {
+		code, _ = request(s.PrepareShutdownHandler, method)
+		require.Equal(t, http.StatusNoContent, code)
+		requireMarker(t, ingesterMarker, true)
+	}
+	require.NoError(t, services.StopAndAwaitTerminated(ctx, s))
+	requireMarker(t, ingesterMarker, true)
+}
+
+// A failingCASKV fails every CAS once fail is set.
+type failingCASKV struct {
+	kv.Client
+	fail atomic.Bool
+}
+
+func (f *failingCASKV) CAS(ctx context.Context, key string, fn func(in any) (out any, retry bool, err error)) error {
+	if f.fail.Load() {
+		return errors.New("injected CAS failure")
+	}
+	return f.Client.CAS(ctx, key, fn)
 }
 
 // request sends a request with method to handler, and returns the status code

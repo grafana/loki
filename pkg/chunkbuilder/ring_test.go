@@ -128,7 +128,7 @@ func TestNew_TakesThePartitionFromTheInstanceID(t *testing.T) {
 
 func TestNewPartitionLifecycler_UsesItsOwnRingKey(t *testing.T) {
 	cfg := testConfig(t, 0)
-	l, err := newPartitionLifecycler(cfg, 2, prometheus.NewRegistry(), log.NewNopLogger())
+	l, _, err := newPartitionLifecycler(cfg, 2, prometheus.NewRegistry(), log.NewNopLogger())
 	require.NoError(t, err)
 	ctx := testContext(t)
 	require.NoError(t, services.StartAndAwaitRunning(ctx, l))

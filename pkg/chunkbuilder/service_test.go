@@ -470,11 +470,12 @@ func newTestServiceWithConfig(t *testing.T, cfg Config, reader *fakeReader, chec
 	}
 	offsets := &fakeOffsets{checkErr: checkErr}
 	newOffsets := func() (partitionOffsets, error) { return offsets, nil }
-	lifecycler, err := newPartitionLifecycler(cfg, 0, prometheus.NewRegistry(), log.NewNopLogger())
+	lifecycler, ringKV, err := newPartitionLifecycler(cfg, 0, prometheus.NewRegistry(), log.NewNopLogger())
 	require.NoError(t, err)
 	ownership := newOwnershipService(0, newFakePartitionRing(nil), b, cfg.OwnedStreamsCheckInterval, log.NewNopLogger())
 	s = newService(newReader, newOffsets, b, f, lifecycler, ownership, newNext(), cfg.FlushCheckPeriod, log.NewNopLogger())
 	s.shutdownMarkerPath = cfg.ShutdownMarkerPath
+	s.ringKV, s.instanceID, s.partitionID = ringKV, cfg.InstanceID, 0
 	t.Cleanup(func() {
 		require.True(t, offsets.isClosed(), "the service closes the Kafka client of its offsets")
 	})

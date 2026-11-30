@@ -18,6 +18,7 @@ import (
 
 	"github.com/go-kit/log"
 	"github.com/go-kit/log/level"
+	"github.com/grafana/dskit/kv"
 	"github.com/grafana/dskit/modules"
 	"github.com/grafana/dskit/ring"
 	"github.com/grafana/dskit/services"
@@ -79,6 +80,12 @@ type Service struct {
 	// everything and stops Loki, as the ingester's flush and terminate on
 	// shutdown.
 	shutdownPrepared atomic.Bool
+	// ringKV is the KV store of the partition ring, where a prepared stop
+	// checks that the lifecycler removed instanceID, the owner of
+	// partitionID.
+	ringKV      kv.Client
+	instanceID  string
+	partitionID int32
 }
 
 // New returns the chunk-builder of the partition that the ordinal suffix of
@@ -120,7 +127,7 @@ func New(kafkaCfg kafka.Config, cfg Config, schemaCfg config.SchemaConfig, chunk
 		return nil, err
 	}
 	partitionLogger := log.With(logger, "topic", cfg.Topic, "partition", partitionID)
-	lifecycler, err := newPartitionLifecycler(cfg, partitionID, reg, partitionLogger)
+	lifecycler, ringKV, err := newPartitionLifecycler(cfg, partitionID, reg, partitionLogger)
 	if err != nil {
 		return nil, err
 	}
@@ -166,6 +173,7 @@ func New(kafkaCfg kafka.Config, cfg Config, schemaCfg config.SchemaConfig, chunk
 	s := newService(newReader, newOffsets, b, f, lifecycler, ownership, next, cfg.FlushCheckPeriod, partitionLogger)
 	s.closers = []func(){writer.stop}
 	s.shutdownMarkerPath = cfg.ShutdownMarkerPath
+	s.ringKV, s.instanceID, s.partitionID = ringKV, cfg.InstanceID, partitionID
 	return s, nil
 }
 
@@ -337,8 +345,16 @@ func (s *Service) stopping(failureCase error) error {
 	_ = s.stopService(s.reader, "partition reader")
 	_ = s.stopService(s.ownership, "owned streams checks")
 	// The lifecycler removes the owner of the partition only after
-	// prepare-shutdown, as the partition ingester's.
+	// prepare-shutdown, as the partition ingester's. It logs a failure to
+	// remove it but stops cleanly, so the stop checks the ring itself.
 	lifecyclerErr := s.stopService(s.lifecycler, "partition ring lifecycler")
+	if lifecyclerErr != nil {
+		lifecyclerErr = fmt.Errorf("the partition ring lifecycler failed: %w", lifecyclerErr)
+	} else if s.lifecycler.RemoveOwnerOnShutdown() {
+		ctx, cancel := context.WithTimeout(context.Background(), ownerCheckTimeout)
+		lifecyclerErr = checkOwnerRemoved(ctx, s.ringKV, s.instanceID, s.partitionID)
+		cancel()
+	}
 	// Every watched service is terminated, so the watcher has nothing left to
 	// report.
 	s.closeWatcher()
@@ -362,11 +378,12 @@ func (s *Service) stopping(failureCase error) error {
 		s.removeShutdownMarker()
 		return modules.ErrStopProcess
 	}
-	// A failed lifecycler may have left the owner of the partition in the
-	// ring, so the stop fails rather than look clean, and the marker stays for
-	// the next start, as the ingester fails with the errors of what it stops.
+	// A failed lifecycler, or an owner that it failed to remove, leaves the
+	// owner of the partition in the ring, so the stop fails rather than look
+	// clean, and the marker stays for the next start, as the ingester fails
+	// with the errors of what it stops.
 	if failureCase == nil && lifecyclerErr != nil {
-		return fmt.Errorf("the partition ring lifecycler failed: %w", lifecyclerErr)
+		return lifecyclerErr
 	}
 	return failureCase
 }

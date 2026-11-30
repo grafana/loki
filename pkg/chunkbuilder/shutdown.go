@@ -2,6 +2,7 @@ package chunkbuilder
 
 import (
 	"net/http"
+	"path"
 
 	"github.com/go-kit/log/level"
 	"github.com/grafana/dskit/services"
@@ -10,6 +11,18 @@ import (
 	"github.com/grafana/loki/v3/pkg/util"
 	"github.com/grafana/loki/v3/pkg/util/shutdownmarker"
 )
+
+// shutdownMarkerFileName is the name of the chunk-builder's shutdown marker.
+// It differs from the ingester's, since both default to common.path_prefix,
+// and preparing the shutdown of one must not prepare the other when they run
+// in one process.
+const shutdownMarkerFileName = "chunk-builder-" + shutdownmarker.FileName
+
+// shutdownMarkerFile returns the path of the chunk-builder's shutdown marker in
+// dir.
+func shutdownMarkerFile(dir string) string {
+	return path.Join(dir, shutdownMarkerFileName)
+}
 
 // PrepareShutdownHandler handles the /chunk-builder/prepare_shutdown endpoint,
 // as the ingester's PrepareShutdown. Once prepared, the chunk-builder releases
@@ -26,7 +39,7 @@ func (s *Service) PrepareShutdownHandler(w http.ResponseWriter, r *http.Request)
 		w.WriteHeader(http.StatusInternalServerError)
 		return
 	}
-	p := shutdownmarker.GetPath(s.shutdownMarkerPath)
+	p := shutdownMarkerFile(s.shutdownMarkerPath)
 
 	switch r.Method {
 	case http.MethodGet:
@@ -108,7 +121,7 @@ func (s *Service) applyShutdownMarker() error {
 	if s.shutdownMarkerPath == "" {
 		return nil
 	}
-	p := shutdownmarker.GetPath(s.shutdownMarkerPath)
+	p := shutdownMarkerFile(s.shutdownMarkerPath)
 	exists, err := shutdownmarker.Exists(p)
 	if err != nil {
 		return err
@@ -123,7 +136,7 @@ func (s *Service) applyShutdownMarker() error {
 // removeShutdownMarker removes the shutdown marker if it exists, as the
 // ingester does once it released its resources. Errors are logged.
 func (s *Service) removeShutdownMarker() {
-	p := shutdownmarker.GetPath(s.shutdownMarkerPath)
+	p := shutdownMarkerFile(s.shutdownMarkerPath)
 	if err := shutdownmarker.Remove(p); err != nil {
 		level.Error(s.logger).Log("msg", "error removing shutdown marker file", "path", p, "err", err)
 	}
