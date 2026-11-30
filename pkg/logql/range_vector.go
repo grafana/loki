@@ -122,11 +122,13 @@ func (r *batchRangeVectorIterator) Next() bool {
 	return r.err == nil
 }
 
-// Close releases the series the iterator reserved, so the job counter reflects what is held now.
-// Clearing r.metrics makes a repeated Close release nothing.
+// Close releases the series the iterator reserved, so the job counter reflects what is held now,
+// and drops the samples it buffered. Calling it again releases nothing more.
 func (r *batchRangeVectorIterator) Close() error {
 	r.limits.counter.Release(len(r.metrics))
 	clear(r.metrics)
+	clear(r.window)
+	r.at = nil
 	return r.iter.Close()
 }
 

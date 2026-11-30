@@ -367,6 +367,21 @@ func TestBatchRangeVectorIterator_ShouldReleaseItsSeriesOnClose(t *testing.T) {
 	require.NoError(t, drain(other))
 	_ = third.Close()
 	require.Equal(t, int64(1), counter.Current())
+
+	// Closing part way through must drop the buffered samples too, without disturbing the
+	// vector the last At returned.
+	partial := newIterator(2).(*batchRangeVectorIterator)
+	require.True(t, partial.Next())
+	require.True(t, partial.Next())
+	_, vector := partial.At()
+	require.NotEmpty(t, partial.window)
+	require.NotNil(t, partial.at)
+	require.NoError(t, partial.Close())
+	require.Empty(t, partial.window)
+	require.Nil(t, partial.at)
+	require.Len(t, vector, 2)
+	require.NotZero(t, vector.(SampleVector)[0].F)
+	require.NoError(t, partial.Close())
 }
 
 func TestStreamRangeVectorIterator_ShouldNotReleaseAReservationItNeverMade(t *testing.T) {
