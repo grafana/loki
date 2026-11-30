@@ -212,62 +212,63 @@ func TestService_ResumesFromTheCommittedOffset(t *testing.T) {
 }
 
 func TestService_UploadsChunks(t *testing.T) {
-	ctx := testContext(t)
-	kafkaCfg := testKafkaConfig(t, 1)
-	producer := newTestProducer(t, kafkaCfg)
+	forEachSchema(t, func(t *testing.T, schemaCfg config.SchemaConfig) {
+		ctx := testContext(t)
+		kafkaCfg := testKafkaConfig(t, 1)
+		producer := newTestProducer(t, kafkaCfg)
 
-	a1 := flatRecord(t, 0, "tenant-a", `{app="a"}`, base, "a1")
-	b := nestedRecord(t, 0, "tenant-b", `{app="b"}`, base.Add(time.Minute), "b")
-	a2 := flatRecord(t, 0, "tenant-a", `{app="a"}`, base.Add(2*time.Minute), "a2")
-	produce(t, producer, a1, b, a2)
+		a1 := flatRecord(t, 0, "tenant-a", `{app="a"}`, base, "a1")
+		b := nestedRecord(t, 0, "tenant-b", `{app="b"}`, base.Add(time.Minute), "b")
+		a2 := flatRecord(t, 0, "tenant-a", `{app="a"}`, base.Add(2*time.Minute), "a2")
+		produce(t, producer, a1, b, a2)
 
-	schemaCfg := testSchemaConfig("2020-10-24:v13")
-	clients, objects := newInMemoryChunkClients(schemaCfg)
-	cfg := testConfig(0)
-	// The sweep soon finds both chunks idle.
-	cfg.ChunkIdlePeriod = 100 * time.Millisecond
-	cfg.FlushCheckPeriod = 20 * time.Millisecond
-	s, err := New(kafkaCfg, cfg, schemaCfg, clients, prometheus.NewRegistry(), log.NewNopLogger())
-	require.NoError(t, err)
-	require.NoError(t, services.StartAndAwaitRunning(ctx, s))
-	t.Cleanup(func() {
-		require.NoError(t, services.StopAndAwaitTerminated(context.Background(), s))
+		clients, objects := newInMemoryChunkClients(schemaCfg)
+		cfg := testConfig(0)
+		// The sweep soon finds both chunks idle.
+		cfg.ChunkIdlePeriod = 100 * time.Millisecond
+		cfg.FlushCheckPeriod = 20 * time.Millisecond
+		s, err := New(kafkaCfg, cfg, schemaCfg, clients, prometheus.NewRegistry(), log.NewNopLogger())
+		require.NoError(t, err)
+		require.NoError(t, services.StartAndAwaitRunning(ctx, s))
+		t.Cleanup(func() {
+			require.NoError(t, services.StopAndAwaitTerminated(context.Background(), s))
+		})
+
+		// Whether a1 and a2 share a chunk depends on how far apart in wall time
+		// they are applied, so wait for every chunk instead of a number of them.
+		m := s.builder.metrics
+		require.Eventually(t, func() bool {
+			return testutil.ToFloat64(m.records) == 3 &&
+				testutil.ToFloat64(m.openChunks) == 0 &&
+				testutil.ToFloat64(m.unflushedChunks) == 0
+		}, 10*time.Second, 10*time.Millisecond)
+		uploaded := testutil.ToFloat64(m.chunksUploaded)
+		require.GreaterOrEqual(t, uploaded, float64(2), "a chunk per stream at least")
+		require.Equal(t, uploaded, testutil.ToFloat64(m.chunksFinalized.WithLabelValues(finalizeIdle)))
+
+		// Read the chunks back from their objects, as queriers will.
+		stored, _, err := objects.List(ctx, "", "")
+		require.NoError(t, err)
+		require.Len(t, stored, int(uploaded))
+		got := map[string][]string{}
+		for _, obj := range stored {
+			tenant, _, _ := strings.Cut(obj.Key, "/")
+			ref, err := chunk.ParseExternalKey(tenant, obj.Key)
+			require.NoError(t, err)
+			require.Equal(t, obj.Key, schemaCfg.ExternalKey(ref.ChunkRef))
+
+			fetched, err := clients[schemaCfg.Configs[0].From].GetChunks(ctx, []chunk.Chunk{ref})
+			require.NoError(t, err)
+			require.Len(t, fetched, 1)
+			require.Equal(t, "logs", fetched[0].Metric.Get(model.MetricNameLabel))
+			app := fetched[0].Metric.Get("app")
+			got[app] = append(got[app], lines(chunkEntries(t, fetched[0]))...)
+		}
+		for _, l := range got {
+			slices.Sort(l)
+		}
+		require.Equal(t, map[string][]string{"a": {"a1", "a2"}, "b": {"b"}}, got)
 	})
-
-	// Whether a1 and a2 share a chunk depends on how far apart in wall time
-	// they are applied, so wait for every chunk instead of a number of them.
-	m := s.builder.metrics
-	require.Eventually(t, func() bool {
-		return testutil.ToFloat64(m.records) == 3 &&
-			testutil.ToFloat64(m.openChunks) == 0 &&
-			testutil.ToFloat64(m.unflushedChunks) == 0
-	}, 10*time.Second, 10*time.Millisecond)
-	uploaded := testutil.ToFloat64(m.chunksUploaded)
-	require.GreaterOrEqual(t, uploaded, float64(2), "a chunk per stream at least")
-	require.Equal(t, uploaded, testutil.ToFloat64(m.chunksFinalized.WithLabelValues(finalizeIdle)))
-
-	// Read the chunks back from their objects, as queriers will.
-	stored, _, err := objects.List(ctx, "", "")
-	require.NoError(t, err)
-	require.Len(t, stored, int(uploaded))
-	got := map[string][]string{}
-	for _, obj := range stored {
-		tenant, _, _ := strings.Cut(obj.Key, "/")
-		ref, err := chunk.ParseExternalKey(tenant, obj.Key)
-		require.NoError(t, err)
-		require.Equal(t, obj.Key, schemaCfg.ExternalKey(ref.ChunkRef))
-
-		fetched, err := clients[schemaCfg.Configs[0].From].GetChunks(ctx, []chunk.Chunk{ref})
-		require.NoError(t, err)
-		require.Len(t, fetched, 1)
-		require.Equal(t, "logs", fetched[0].Metric.Get(model.MetricNameLabel))
-		app := fetched[0].Metric.Get("app")
-		got[app] = append(got[app], lines(chunkEntries(t, fetched[0]))...)
-	}
-	for _, l := range got {
-		slices.Sort(l)
-	}
-	require.Equal(t, map[string][]string{"a": {"a1", "a2"}, "b": {"b"}}, got)
 }
 
 func TestService(t *testing.T) {

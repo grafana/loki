@@ -32,74 +32,80 @@ import (
 var base = time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
 
 func TestBuilder_FinalizesFullChunks(t *testing.T) {
-	cfg := testBuilderConfig(t)
-	cfg.BlockSize = 1 << 10
-	cfg.TargetChunkSize = 4 << 10
-	b, m := newTestBuilder(t, cfg, testSchemaConfig("2020-10-24:v13"))
+	forEachSchema(t, func(t *testing.T, schemaCfg config.SchemaConfig) {
+		cfg := testBuilderConfig(t)
+		cfg.BlockSize = 1 << 10
+		cfg.TargetChunkSize = 4 << 10
+		b, m := newTestBuilder(t, cfg, schemaCfg)
 
-	ls := labels.FromStrings("app", "a")
-	rng := rand.New(rand.NewPCG(1, 2))
-	const n = 500
-	for i := range n {
-		// Random lines compress badly, so few fit in a chunk.
-		pushEntries(t, b, "tenant", ls, base, entry(base.Add(time.Duration(i)*time.Second), randomLine(rng, 100)))
-	}
+		ls := labels.FromStrings("app", "a")
+		rng := rand.New(rand.NewPCG(1, 2))
+		const n = 500
+		for i := range n {
+			// Random lines compress badly, so few fit in a chunk.
+			pushEntries(t, b, "tenant", ls, base, entry(base.Add(time.Duration(i)*time.Second), randomLine(rng, 100)))
+		}
 
-	chunks := b.takeFinalized(t)
-	require.Greater(t, len(chunks), 1)
-	require.Equal(t, float64(len(chunks)), testutil.ToFloat64(m.chunksFinalized.WithLabelValues(finalizeFull)))
-	total := 0
-	for _, ch := range chunks {
-		entries := chunkEntries(t, ch)
-		total += len(entries)
-		encoded, err := ch.Encoded()
-		require.NoError(t, err)
-		require.LessOrEqual(t, len(encoded), cfg.TargetChunkSize+1<<10, "a full chunk stays close to the target size")
-	}
-	require.Equal(t, n, total+int(testutil.ToFloat64(m.openEntries)), "every entry is in a finalized chunk or the open one")
-	require.Equal(t, float64(1), testutil.ToFloat64(m.openChunks))
+		chunks := b.takeFinalized(t)
+		require.Greater(t, len(chunks), 1)
+		require.Equal(t, float64(len(chunks)), testutil.ToFloat64(m.chunksFinalized.WithLabelValues(finalizeFull)))
+		total := 0
+		for _, ch := range chunks {
+			entries := chunkEntries(t, ch)
+			total += len(entries)
+			encoded, err := ch.Encoded()
+			require.NoError(t, err)
+			require.LessOrEqual(t, len(encoded), cfg.TargetChunkSize+1<<10, "a full chunk stays close to the target size")
+		}
+		require.Equal(t, n, total+int(testutil.ToFloat64(m.openEntries)), "every entry is in a finalized chunk or the open one")
+		require.Equal(t, float64(1), testutil.ToFloat64(m.openChunks))
+	})
 }
 
 func TestBuilder_KeepsOutOfOrderEntriesInTheOpenChunk(t *testing.T) {
-	b, m := newTestBuilder(t, testBuilderConfig(t), testSchemaConfig("2020-10-24:v13"))
-	ls := labels.FromStrings("app", "a")
+	forEachSchema(t, func(t *testing.T, schemaCfg config.SchemaConfig) {
+		b, m := newTestBuilder(t, testBuilderConfig(t), schemaCfg)
+		ls := labels.FromStrings("app", "a")
 
-	// Every entry is within an hour of the newest one.
-	offsets := []time.Duration{0, 50 * time.Minute, 10 * time.Minute, 59 * time.Minute, 5 * time.Minute, 30 * time.Minute}
-	for _, o := range offsets {
-		pushEntries(t, b, "tenant", ls, base, entry(base.Add(o), fmt.Sprintf("line at %s", o)))
-	}
-	require.Empty(t, b.takeFinalized(t))
-	require.Equal(t, float64(1), testutil.ToFloat64(m.openChunks))
-	require.Equal(t, float64(len(offsets)), testutil.ToFloat64(m.openEntries))
-	require.Zero(t, testutil.ToFloat64(m.lateEntries))
+		// Every entry is within an hour of the newest one.
+		offsets := []time.Duration{0, 50 * time.Minute, 10 * time.Minute, 59 * time.Minute, 5 * time.Minute, 30 * time.Minute}
+		for _, o := range offsets {
+			pushEntries(t, b, "tenant", ls, base, entry(base.Add(o), fmt.Sprintf("line at %s", o)))
+		}
+		require.Empty(t, b.takeFinalized(t))
+		require.Equal(t, float64(1), testutil.ToFloat64(m.openChunks))
+		require.Equal(t, float64(len(offsets)), testutil.ToFloat64(m.openEntries))
+		require.Zero(t, testutil.ToFloat64(m.lateEntries))
 
-	ch := finalizeAll(t, b)[0]
-	entries := chunkEntries(t, ch)
-	require.Len(t, entries, len(offsets))
-	for i := 1; i < len(entries); i++ {
-		require.True(t, entries[i-1].Timestamp.Before(entries[i].Timestamp), "Close orders the entries")
-	}
-	require.Equal(t, model.TimeFromUnixNano(base.UnixNano()), ch.From)
-	require.Equal(t, model.TimeFromUnixNano(base.Add(59*time.Minute).UnixNano()), ch.Through)
+		ch := finalizeAll(t, b)[0]
+		entries := chunkEntries(t, ch)
+		require.Len(t, entries, len(offsets))
+		for i := 1; i < len(entries); i++ {
+			require.True(t, entries[i-1].Timestamp.Before(entries[i].Timestamp), "Close orders the entries")
+		}
+		require.Equal(t, model.TimeFromUnixNano(base.UnixNano()), ch.From)
+		require.Equal(t, model.TimeFromUnixNano(base.Add(59*time.Minute).UnixNano()), ch.Through)
+	})
 }
 
 func TestBuilder_FinalizesBeforeTheMaxChunkAge(t *testing.T) {
-	b, m := newTestBuilder(t, testBuilderConfig(t), testSchemaConfig("2020-10-24:v13"))
-	ls := labels.FromStrings("app", "a")
+	forEachSchema(t, func(t *testing.T, schemaCfg config.SchemaConfig) {
+		b, m := newTestBuilder(t, testBuilderConfig(t), schemaCfg)
+		ls := labels.FromStrings("app", "a")
 
-	pushEntries(t, b, "tenant", ls, base, entry(base, "a"), entry(base.Add(time.Hour), "b"))
-	// Exactly the max chunk age fits.
-	pushEntries(t, b, "tenant", ls, base, entry(base.Add(2*time.Hour), "c"))
-	require.Empty(t, b.takeFinalized(t))
+		pushEntries(t, b, "tenant", ls, base, entry(base, "a"), entry(base.Add(time.Hour), "b"))
+		// Exactly the max chunk age fits.
+		pushEntries(t, b, "tenant", ls, base, entry(base.Add(2*time.Hour), "c"))
+		require.Empty(t, b.takeFinalized(t))
 
-	// One nanosecond more does not.
-	pushEntries(t, b, "tenant", ls, base, entry(base.Add(2*time.Hour+time.Nanosecond), "d"))
-	chunks := b.takeFinalized(t)
-	require.Len(t, chunks, 1)
-	require.Equal(t, float64(1), testutil.ToFloat64(m.chunksFinalized.WithLabelValues(finalizeMaxAge)))
-	require.Equal(t, []string{"a", "b", "c"}, lines(chunkEntries(t, chunks[0])))
-	require.Equal(t, float64(1), testutil.ToFloat64(m.openEntries), "the entry that did not fit starts the next chunk")
+		// One nanosecond more does not.
+		pushEntries(t, b, "tenant", ls, base, entry(base.Add(2*time.Hour+time.Nanosecond), "d"))
+		chunks := b.takeFinalized(t)
+		require.Len(t, chunks, 1)
+		require.Equal(t, float64(1), testutil.ToFloat64(m.chunksFinalized.WithLabelValues(finalizeMaxAge)))
+		require.Equal(t, []string{"a", "b", "c"}, lines(chunkEntries(t, chunks[0])))
+		require.Equal(t, float64(1), testutil.ToFloat64(m.openEntries), "the entry that did not fit starts the next chunk")
+	})
 }
 
 func TestBuilder_FinalizesAtASchemaBoundary(t *testing.T) {
@@ -133,97 +139,105 @@ func TestBuilder_FinalizesAtASchemaBoundary(t *testing.T) {
 }
 
 func TestBuilder_SweepFinalizesIdleChunks(t *testing.T) {
-	cfg := testBuilderConfig(t)
-	b, m := newTestBuilder(t, cfg, testSchemaConfig("2020-10-24:v13"))
-	quiet, busy := labels.FromStrings("app", "quiet"), labels.FromStrings("app", "busy")
+	forEachSchema(t, func(t *testing.T, schemaCfg config.SchemaConfig) {
+		cfg := testBuilderConfig(t)
+		b, m := newTestBuilder(t, cfg, schemaCfg)
+		quiet, busy := labels.FromStrings("app", "quiet"), labels.FromStrings("app", "busy")
 
-	pushEntriesAt(t, b, testNow, "tenant", quiet, base, entry(base, "quiet"))
-	pushEntriesAt(t, b, testNow.Add(20*time.Minute), "tenant", busy, base, entry(base, "busy"))
+		pushEntriesAt(t, b, testNow, "tenant", quiet, base, entry(base, "quiet"))
+		pushEntriesAt(t, b, testNow.Add(20*time.Minute), "tenant", busy, base, entry(base, "busy"))
 
-	b.sweep(testNow.Add(cfg.ChunkIdlePeriod))
-	require.Empty(t, b.takeFinalized(t), "a chunk exactly the idle period old is not idle yet, as in ingesters")
+		b.sweep(testNow.Add(cfg.ChunkIdlePeriod))
+		require.Empty(t, b.takeFinalized(t), "a chunk exactly the idle period old is not idle yet, as in ingesters")
 
-	b.sweep(testNow.Add(cfg.ChunkIdlePeriod + time.Second))
-	chunks := b.takeFinalized(t)
-	require.Len(t, chunks, 1)
-	require.Equal(t, []string{"quiet"}, lines(chunkEntries(t, chunks[0])))
-	require.Equal(t, float64(1), testutil.ToFloat64(m.chunksFinalized.WithLabelValues(finalizeIdle)))
-	require.Zero(t, testutil.ToFloat64(m.unflushedChunks))
-	require.Len(t, b.tenants["tenant"].streams, 2, "the next sweep removes the flushed stream")
+		b.sweep(testNow.Add(cfg.ChunkIdlePeriod + time.Second))
+		chunks := b.takeFinalized(t)
+		require.Len(t, chunks, 1)
+		require.Equal(t, []string{"quiet"}, lines(chunkEntries(t, chunks[0])))
+		require.Equal(t, float64(1), testutil.ToFloat64(m.chunksFinalized.WithLabelValues(finalizeIdle)))
+		require.Zero(t, testutil.ToFloat64(m.unflushedChunks))
+		require.Len(t, b.tenants["tenant"].streams, 2, "the next sweep removes the flushed stream")
 
-	b.sweep(testNow.Add(cfg.ChunkIdlePeriod + 2*time.Second))
-	require.Len(t, b.tenants["tenant"].streams, 1, "a stream without chunks is removed")
-	require.Equal(t, float64(1), testutil.ToFloat64(m.openChunks), "the busy stream keeps its open chunk")
+		b.sweep(testNow.Add(cfg.ChunkIdlePeriod + 2*time.Second))
+		require.Len(t, b.tenants["tenant"].streams, 1, "a stream without chunks is removed")
+		require.Equal(t, float64(1), testutil.ToFloat64(m.openChunks), "the busy stream keeps its open chunk")
 
-	// The removed stream keeps its fingerprint when it comes back.
-	pushEntriesAt(t, b, testNow.Add(time.Hour), "tenant", quiet, base, entry(base.Add(time.Minute), "quiet again"))
-	again := finalizeAll(t, b)
-	require.Len(t, again, 2)
-	for _, ch := range again {
-		if ch.Metric.Get("app") == "quiet" {
-			require.Equal(t, chunks[0].Fingerprint, ch.Fingerprint)
+		// The removed stream keeps its fingerprint when it comes back.
+		pushEntriesAt(t, b, testNow.Add(time.Hour), "tenant", quiet, base, entry(base.Add(time.Minute), "quiet again"))
+		again := finalizeAll(t, b)
+		require.Len(t, again, 2)
+		for _, ch := range again {
+			if ch.Metric.Get("app") == "quiet" {
+				require.Equal(t, chunks[0].Fingerprint, ch.Fingerprint)
+			}
 		}
-	}
+	})
 }
 
 func TestBuilder_HasOneOpenChunkPerStream(t *testing.T) {
-	cfg := testBuilderConfig(t)
-	cfg.BlockSize = 1 << 10
-	cfg.TargetChunkSize = 4 << 10
-	b, m := newTestBuilder(t, cfg, testSchemaConfig("2020-10-24:v13"))
+	forEachSchema(t, func(t *testing.T, schemaCfg config.SchemaConfig) {
+		cfg := testBuilderConfig(t)
+		cfg.BlockSize = 1 << 10
+		cfg.TargetChunkSize = 4 << 10
+		b, m := newTestBuilder(t, cfg, schemaCfg)
 
-	rng := rand.New(rand.NewPCG(3, 4))
-	for i := range 2000 {
-		ls := labels.FromStrings("app", fmt.Sprintf("app-%d", rng.IntN(5)))
-		// Out of order by up to 3h, so some entries are late and cut chunks.
-		ts := base.Add(time.Duration(i)*time.Second - time.Duration(rng.IntN(3*3600))*time.Second)
-		pushEntries(t, b, "tenant", ls, base, entry(ts, randomLine(rng, 50)))
-		if i%100 == 0 {
-			b.takeFinalized(t)
-		}
+		rng := rand.New(rand.NewPCG(3, 4))
+		for i := range 2000 {
+			ls := labels.FromStrings("app", fmt.Sprintf("app-%d", rng.IntN(5)))
+			// Out of order by up to 3h, so some entries are late and cut chunks.
+			ts := base.Add(time.Duration(i)*time.Second - time.Duration(rng.IntN(3*3600))*time.Second)
+			pushEntries(t, b, "tenant", ls, base, entry(ts, randomLine(rng, 50)))
+			if i%100 == 0 {
+				b.takeFinalized(t)
+			}
 
-		heads := 0
-		for _, s := range b.tenants["tenant"].streams {
-			for j, c := range s.chunks {
-				if !c.closed {
-					require.Equal(t, len(s.chunks)-1, j, "the open chunk comes after the finalized ones")
-					heads++
+			heads := 0
+			for _, s := range b.tenants["tenant"].streams {
+				for j, c := range s.chunks {
+					if !c.closed {
+						require.Equal(t, len(s.chunks)-1, j, "the open chunk comes after the finalized ones")
+						heads++
+					}
 				}
 			}
+			require.Equal(t, float64(heads), testutil.ToFloat64(m.openChunks))
+			require.Equal(t, len(b.tenants["tenant"].streams), heads, "every stream has its open chunk")
 		}
-		require.Equal(t, float64(heads), testutil.ToFloat64(m.openChunks))
-		require.Equal(t, len(b.tenants["tenant"].streams), heads, "every stream has its open chunk")
-	}
-	require.Positive(t, testutil.ToFloat64(m.lateEntries))
+		require.Positive(t, testutil.ToFloat64(m.lateEntries))
+	})
 }
 
 func TestBuilder_KeepsLateEntries(t *testing.T) {
-	b, m := newTestBuilder(t, testBuilderConfig(t), testSchemaConfig("2020-10-24:v13"))
-	ls := labels.FromStrings("app", "a")
+	forEachSchema(t, func(t *testing.T, schemaCfg config.SchemaConfig) {
+		b, m := newTestBuilder(t, testBuilderConfig(t), schemaCfg)
+		ls := labels.FromStrings("app", "a")
 
-	pushEntries(t, b, "tenant", ls, base, entry(base.Add(90*time.Minute), "newest"))
-	// More than half of the max chunk age behind the newest entry.
-	pushEntries(t, b, "tenant", ls, base, entry(base.Add(29*time.Minute), "late"))
-	require.Equal(t, float64(1), testutil.ToFloat64(m.lateEntries))
+		pushEntries(t, b, "tenant", ls, base, entry(base.Add(90*time.Minute), "newest"))
+		// More than half of the max chunk age behind the newest entry.
+		pushEntries(t, b, "tenant", ls, base, entry(base.Add(29*time.Minute), "late"))
+		require.Equal(t, float64(1), testutil.ToFloat64(m.lateEntries))
 
-	chunks := finalizeAll(t, b)
-	require.Len(t, chunks, 1)
-	require.Equal(t, []string{"late", "newest"}, lines(chunkEntries(t, chunks[0])))
+		chunks := finalizeAll(t, b)
+		require.Len(t, chunks, 1)
+		require.Equal(t, []string{"late", "newest"}, lines(chunkEntries(t, chunks[0])))
+	})
 }
 
 func TestBuilder_CountsLateEntriesOnlyWhenStored(t *testing.T) {
-	b, m := newTestBuilder(t, testBuilderConfig(t), testSchemaConfig("2020-10-24:v13"))
-	ls := labels.FromStrings("app", "a")
+	forEachSchema(t, func(t *testing.T, schemaCfg config.SchemaConfig) {
+		b, m := newTestBuilder(t, testBuilderConfig(t), schemaCfg)
+		ls := labels.FromStrings("app", "a")
 
-	late := entry(base.Add(29*time.Minute), "late")
-	pushEntries(t, b, "tenant", ls, base, entry(base.Add(90*time.Minute), "newest"), late, entry(base.Add(91*time.Minute), "newer"))
-	// The stream's last entry is not the late one, so only the head block
-	// recognizes this copy as a duplicate.
-	pushEntries(t, b, "tenant", ls, base, late)
+		late := entry(base.Add(29*time.Minute), "late")
+		pushEntries(t, b, "tenant", ls, base, entry(base.Add(90*time.Minute), "newest"), late, entry(base.Add(91*time.Minute), "newer"))
+		// The stream's last entry is not the late one, so only the head block
+		// recognizes this copy as a duplicate.
+		pushEntries(t, b, "tenant", ls, base, late)
 
-	require.Equal(t, float64(1), testutil.ToFloat64(m.lateEntries), "the discarded copy is not late")
-	require.Equal(t, float64(1), testutil.ToFloat64(m.discardedEntries.WithLabelValues(discardDuplicate)))
-	require.Equal(t, float64(3), testutil.ToFloat64(m.openEntries))
+		require.Equal(t, float64(1), testutil.ToFloat64(m.lateEntries), "the discarded copy is not late")
+		require.Equal(t, float64(1), testutil.ToFloat64(m.discardedEntries.WithLabelValues(discardDuplicate)))
+		require.Equal(t, float64(3), testutil.ToFloat64(m.openEntries))
+	})
 }
 
 func TestBuilder_SkipsEntriesThatFailToAppend(t *testing.T) {
@@ -244,55 +258,61 @@ func TestBuilder_SkipsEntriesThatFailToAppend(t *testing.T) {
 }
 
 func TestBuilder_DiscardsOpenAndUnflushedChunks(t *testing.T) {
-	b, m := newTestBuilder(t, testBuilderConfig(t), testSchemaConfig("2020-10-24:v13"))
+	forEachSchema(t, func(t *testing.T, schemaCfg config.SchemaConfig) {
+		b, m := newTestBuilder(t, testBuilderConfig(t), schemaCfg)
 
-	pushEntries(t, b, "tenant", labels.FromStrings("app", "a"), base, entry(base, "a"))
-	pushEntries(t, b, "tenant", labels.FromStrings("app", "b"), base, entry(base, "b"), entry(base.Add(3*time.Hour), "b"))
-	open, unflushed := b.discard()
-	require.Equal(t, 2, open)
-	require.Equal(t, 1, unflushed, "max_age finalized the first chunk of b")
-	for _, g := range []prometheus.Gauge{m.openChunks, m.openEntries, m.openBytes, m.unflushedChunks, m.unflushedBytes} {
-		require.Zero(t, testutil.ToFloat64(g))
-	}
-	require.Empty(t, b.tenants)
+		pushEntries(t, b, "tenant", labels.FromStrings("app", "a"), base, entry(base, "a"))
+		pushEntries(t, b, "tenant", labels.FromStrings("app", "b"), base, entry(base, "b"), entry(base.Add(3*time.Hour), "b"))
+		open, unflushed := b.discard()
+		require.Equal(t, 2, open)
+		require.Equal(t, 1, unflushed, "max_age finalized the first chunk of b")
+		for _, g := range []prometheus.Gauge{m.openChunks, m.openEntries, m.openBytes, m.unflushedChunks, m.unflushedBytes} {
+			require.Zero(t, testutil.ToFloat64(g))
+		}
+		require.Empty(t, b.tenants)
+	})
 }
 
 func TestBuilder_DiscardsEntries(t *testing.T) {
-	t.Run("before the first schema period", func(t *testing.T) {
-		b, m := newTestBuilder(t, testBuilderConfig(t), testSchemaConfig("2020-10-24:v13"))
-		ls := labels.FromStrings("app", "a")
+	forEachSchema(t, func(t *testing.T, schemaCfg config.SchemaConfig) {
+		t.Run("before the first schema period", func(t *testing.T) {
+			b, m := newTestBuilder(t, testBuilderConfig(t), schemaCfg)
+			ls := labels.FromStrings("app", "a")
 
-		pushEntries(t, b, "tenant", ls, base, entry(time.Date(2020, 10, 23, 23, 0, 0, 0, time.UTC), "too old"))
-		require.Equal(t, float64(1), testutil.ToFloat64(m.discardedEntries.WithLabelValues(discardBeforeFirstPeriod)))
-		require.Empty(t, b.tenants["tenant"].streams, "no stream without an entry")
-		require.Zero(t, testutil.ToFloat64(m.openChunks))
-	})
+			pushEntries(t, b, "tenant", ls, base, entry(time.Date(2020, 10, 23, 23, 0, 0, 0, time.UTC), "too old"))
+			require.Equal(t, float64(1), testutil.ToFloat64(m.discardedEntries.WithLabelValues(discardBeforeFirstPeriod)))
+			require.Empty(t, b.tenants["tenant"].streams, "no stream without an entry")
+			require.Zero(t, testutil.ToFloat64(m.openChunks))
+		})
 
-	t.Run("equal to the entry before it", func(t *testing.T) {
-		b, m := newTestBuilder(t, testBuilderConfig(t), testSchemaConfig("2020-10-24:v13"))
-		ls := labels.FromStrings("app", "a")
+		t.Run("equal to the entry before it", func(t *testing.T) {
+			b, m := newTestBuilder(t, testBuilderConfig(t), schemaCfg)
+			ls := labels.FromStrings("app", "a")
 
-		e := entry(base, "same")
-		pushEntries(t, b, "tenant", ls, base, e, e)
-		pushEntries(t, b, "tenant", ls, base, e)
-		require.Equal(t, float64(2), testutil.ToFloat64(m.discardedEntries.WithLabelValues(discardDuplicate)))
-		require.Equal(t, float64(1), testutil.ToFloat64(m.openEntries))
+			e := entry(base, "same")
+			pushEntries(t, b, "tenant", ls, base, e, e)
+			pushEntries(t, b, "tenant", ls, base, e)
+			require.Equal(t, float64(2), testutil.ToFloat64(m.discardedEntries.WithLabelValues(discardDuplicate)))
+			require.Equal(t, float64(1), testutil.ToFloat64(m.openEntries))
+		})
 	})
 }
 
 func TestBuilder_ChunkContents(t *testing.T) {
-	b, _ := newTestBuilder(t, testBuilderConfig(t), testSchemaConfig("2020-10-24:v13"))
-	ls := labels.FromStrings("app", "a", "env", "prod")
+	forEachSchema(t, func(t *testing.T, schemaCfg config.SchemaConfig) {
+		b, _ := newTestBuilder(t, testBuilderConfig(t), schemaCfg)
+		ls := labels.FromStrings("app", "a", "env", "prod")
 
-	pushEntries(t, b, "tenant", ls, base, entry(base, "line"))
-	ch := finalizeAll(t, b)[0]
+		pushEntries(t, b, "tenant", ls, base, entry(base, "line"))
+		ch := finalizeAll(t, b)[0]
 
-	require.Equal(t, "tenant", ch.UserID)
-	require.Equal(t, "logs", ch.Metric.Get(model.MetricNameLabel))
-	require.True(t, labels.Equal(ls, labels.NewBuilder(ch.Metric).Del(model.MetricNameLabel).Labels()), "the stream labels plus the metric name")
-	fp, _ := ls.HashWithoutLabels(nil)
-	require.Equal(t, fp, ch.Fingerprint, "no collision, so the fingerprint is the hash of the labels, as in ingesters")
-	require.Zero(t, ch.IngestedAt)
+		require.Equal(t, "tenant", ch.UserID)
+		require.Equal(t, "logs", ch.Metric.Get(model.MetricNameLabel))
+		require.True(t, labels.Equal(ls, labels.NewBuilder(ch.Metric).Del(model.MetricNameLabel).Labels()), "the stream labels plus the metric name")
+		fp, _ := ls.HashWithoutLabels(nil)
+		require.Equal(t, fp, ch.Fingerprint, "no collision, so the fingerprint is the hash of the labels, as in ingesters")
+		require.Zero(t, ch.IngestedAt)
+	})
 }
 
 func TestBuilder_IngestedAt(t *testing.T) {
@@ -367,6 +387,20 @@ func TestBuilder_IsDeterministic(t *testing.T) {
 	require.Greater(t, len(first), 8)
 	require.Equal(t, first, build(t, 50), "the same records")
 	require.Equal(t, first, build(t, 7), "the same entries in other records")
+}
+
+// testSchemas are the schema versions that the chunk-builders run with.
+var testSchemas = []string{"v13", "v14"}
+
+// forEachSchema runs test as a subtest for each of testSchemas, with a schema
+// config of one period of that version.
+func forEachSchema(t *testing.T, test func(t *testing.T, schemaCfg config.SchemaConfig)) {
+	t.Helper()
+	for _, version := range testSchemas {
+		t.Run(version, func(t *testing.T) {
+			test(t, testSchemaConfig("2020-10-24:"+version))
+		})
+	}
 }
 
 // testBuilderConfig returns a valid config with the default chunk settings.
