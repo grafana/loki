@@ -3,13 +3,22 @@ package chunkbuilder
 import (
 	"errors"
 	"flag"
+	"fmt"
 	"math"
+	"time"
+
+	"github.com/grafana/dskit/backoff"
+
+	"github.com/grafana/loki/v3/pkg/compression"
 )
 
 // DefaultConsumerGroup is the default Kafka consumer group of the
 // chunk-builders. Each chunk-builder commits only the offset of its own
 // partition to it.
 const DefaultConsumerGroup = "chunk-builder"
+
+// minFlushCheckPeriod is the shortest flush check period.
+const minFlushCheckPeriod = time.Millisecond
 
 // Config configures the chunk-builder.
 type Config struct {
@@ -29,6 +38,46 @@ type Config struct {
 	// ConsumerGroup is the Kafka consumer group that the chunk-builder resumes
 	// from.
 	ConsumerGroup string `yaml:"consumer_group"`
+
+	// BlockSize is the uncompressed size of a block of a chunk. It matches
+	// -ingester.chunks-block-size.
+	BlockSize int `yaml:"chunk_block_size"`
+
+	// TargetChunkSize is the compressed size at which a chunk is full. It
+	// matches -ingester.chunk-target-size.
+	TargetChunkSize int `yaml:"chunk_target_size"`
+
+	// ChunkEncoding is the compression of chunks. It matches
+	// -ingester.chunk-encoding.
+	ChunkEncoding string `yaml:"chunk_encoding"`
+
+	// MaxChunkAge is the longest span of data time that a chunk can hold.
+	// Entries older than the newest entry of their stream minus half of it are
+	// late, as in ingesters.
+	MaxChunkAge time.Duration `yaml:"max_chunk_age"`
+
+	// ChunkIdlePeriod is how long a chunk can go without an append before the
+	// sweep finalizes it. It matches -ingester.chunks-idle-period.
+	ChunkIdlePeriod time.Duration `yaml:"chunk_idle_period"`
+
+	// FlushCheckPeriod is how often the sweep looks for idle chunks and for
+	// finalized chunks to flush again. It matches -ingester.flush-check-period.
+	FlushCheckPeriod time.Duration `yaml:"flush_check_period"`
+
+	// ConcurrentFlushes is the number of flush queues, each with one worker
+	// that uploads finalized chunks. It matches -ingester.concurrent-flushes.
+	ConcurrentFlushes int `yaml:"concurrent_flushes"`
+
+	// FlushOpBackoff is the backoff of a flush that fails. It matches
+	// -ingester.flush-op-backoff-*.
+	FlushOpBackoff backoff.Config `yaml:"flush_op_backoff"`
+
+	// FlushOpTimeout is the timeout of one attempt to flush the finalized
+	// chunks of a stream. It matches -ingester.flush-op-timeout.
+	FlushOpTimeout time.Duration `yaml:"flush_op_timeout"`
+
+	// codec is ChunkEncoding, parsed by Validate.
+	codec compression.Codec
 }
 
 // RegisterFlags registers the flags of the chunk-builder.
@@ -43,7 +92,7 @@ func (cfg *Config) RegisterFlagsWithPrefix(prefix string, f *flag.FlagSet) {
 		&cfg.Enabled,
 		prefix+"enabled",
 		false,
-		"Experimental: Enable the chunk-builder target. Each chunk-builder consumes one partition of a Kafka topic. It is under development and does not build chunks yet.",
+		"Experimental: Enable the chunk-builder target. Each chunk-builder consumes one partition of a Kafka topic and uploads chunks of its streams. It is under development and does not index the chunks yet.",
 	)
 	f.StringVar(
 		&cfg.Topic,
@@ -63,6 +112,72 @@ func (cfg *Config) RegisterFlagsWithPrefix(prefix string, f *flag.FlagSet) {
 		DefaultConsumerGroup,
 		"The Kafka consumer group whose committed offset the chunk-builder resumes from.",
 	)
+	f.IntVar(
+		&cfg.BlockSize,
+		prefix+"chunk-block-size",
+		1<<18,
+		"The uncompressed size in bytes of a block of a chunk, as -ingester.chunks-block-size.",
+	)
+	f.IntVar(
+		&cfg.TargetChunkSize,
+		prefix+"chunk-target-size",
+		1572864,
+		"The compressed size in bytes at which a chunk is full and the chunk-builder finalizes it, as -ingester.chunk-target-size.",
+	)
+	f.StringVar(
+		&cfg.ChunkEncoding,
+		prefix+"chunk-encoding",
+		compression.GZIP.String(),
+		fmt.Sprintf("The compression of chunks, as -ingester.chunk-encoding. Available options: %s.", compression.SupportedCodecs()),
+	)
+	f.DurationVar(
+		&cfg.MaxChunkAge,
+		prefix+"max-chunk-age",
+		2*time.Hour,
+		"The longest span of log timestamps that a chunk can hold. The chunk-builder finalizes a chunk before an entry would make it longer. An entry older than the newest entry of its stream minus half of this is counted as late, but kept.",
+	)
+	f.DurationVar(
+		&cfg.ChunkIdlePeriod,
+		prefix+"chunk-idle-period",
+		30*time.Minute,
+		"How long a chunk can go without an entry before the chunk-builder finalizes it, as -ingester.chunks-idle-period.",
+	)
+	f.DurationVar(
+		&cfg.FlushCheckPeriod,
+		prefix+"flush-check-period",
+		30*time.Second,
+		"How often the chunk-builder looks for idle chunks and for finalized chunks to flush again, as -ingester.flush-check-period. The first check is delayed by a random time up to 0.8x the period, and each period has +/- 20% of jitter. It must be at least 1ms.",
+	)
+	f.IntVar(
+		&cfg.ConcurrentFlushes,
+		prefix+"concurrent-flushes",
+		32,
+		"How many flushes can run at the same time, as -ingester.concurrent-flushes.",
+	)
+	f.DurationVar(
+		&cfg.FlushOpBackoff.MinBackoff,
+		prefix+"flush-op-backoff-min-period",
+		10*time.Second,
+		"The minimum backoff period when a flush fails, as -ingester.flush-op-backoff-min-period.",
+	)
+	f.DurationVar(
+		&cfg.FlushOpBackoff.MaxBackoff,
+		prefix+"flush-op-backoff-max-period",
+		time.Minute,
+		"The maximum backoff period when a flush fails, as -ingester.flush-op-backoff-max-period.",
+	)
+	f.IntVar(
+		&cfg.FlushOpBackoff.MaxRetries,
+		prefix+"flush-op-backoff-retries",
+		10,
+		"The maximum retries of a failed flush, as -ingester.flush-op-backoff-retries. After them, the next flush check tries again.",
+	)
+	f.DurationVar(
+		&cfg.FlushOpTimeout,
+		prefix+"flush-op-timeout",
+		10*time.Minute,
+		"The timeout of one attempt to flush a stream, as -ingester.flush-op-timeout.",
+	)
 }
 
 // Validate returns an error if the config is not valid. Loki calls it only
@@ -77,5 +192,42 @@ func (cfg *Config) Validate() error {
 	if cfg.PartitionID > math.MaxInt32 {
 		return errors.New("the partition ID must fit in 32 bits")
 	}
+	if cfg.BlockSize <= 0 {
+		return errors.New("the chunk block size must be positive")
+	}
+	if cfg.TargetChunkSize <= 0 {
+		return errors.New("the chunk target size must be positive")
+	}
+	if cfg.MaxChunkAge <= 0 {
+		return errors.New("the max chunk age must be positive")
+	}
+	if cfg.ChunkIdlePeriod <= 0 {
+		return errors.New("the chunk idle period must be positive")
+	}
+	// The jitter of the sweep draws a random duration below a fraction of the
+	// period, which must not round down to 0.
+	if cfg.FlushCheckPeriod < minFlushCheckPeriod {
+		return fmt.Errorf("the flush check period must be at least %s", minFlushCheckPeriod)
+	}
+	if cfg.ConcurrentFlushes <= 0 {
+		return errors.New("the concurrent flushes must be positive")
+	}
+	if cfg.FlushOpBackoff.MinBackoff <= 0 || cfg.FlushOpBackoff.MaxBackoff <= 0 {
+		return errors.New("the flush op backoff periods must be positive")
+	}
+	if cfg.FlushOpBackoff.MinBackoff > cfg.FlushOpBackoff.MaxBackoff {
+		return errors.New("the flush op backoff min period must not exceed its max period")
+	}
+	if cfg.FlushOpBackoff.MaxRetries <= 0 {
+		return errors.New("the flush op backoff retries must be positive")
+	}
+	if cfg.FlushOpTimeout <= 0 {
+		return errors.New("the flush op timeout must be positive")
+	}
+	codec, err := compression.ParseCodec(cfg.ChunkEncoding)
+	if err != nil {
+		return fmt.Errorf("invalid chunk encoding: %w", err)
+	}
+	cfg.codec = codec
 	return nil
 }

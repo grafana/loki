@@ -1,0 +1,473 @@
+package chunkbuilder
+
+import (
+	"slices"
+	"sync"
+	"time"
+
+	"github.com/go-kit/log"
+	"github.com/go-kit/log/level"
+	dslog "github.com/grafana/dskit/log"
+	"github.com/prometheus/common/model"
+	"github.com/prometheus/prometheus/model/labels"
+
+	"github.com/grafana/loki/v3/pkg/chunkenc"
+	"github.com/grafana/loki/v3/pkg/ingester"
+	"github.com/grafana/loki/v3/pkg/logproto"
+	"github.com/grafana/loki/v3/pkg/storage/config"
+	"github.com/grafana/loki/v3/pkg/util/constants"
+
+	"github.com/grafana/loki/pkg/push"
+)
+
+// The rate of logs of failures that repeat for every entry or record, such as
+// a topic in another format. The metrics count them all.
+const (
+	failureLogsPerSecond = 1
+	failureLogsBurst     = 5
+)
+
+// An enqueueFunc queues a flush of the finalized chunks of the stream with fp,
+// whose oldest finalized chunk starts at from.
+type enqueueFunc func(tenant string, fp model.Fingerprint, from model.Time)
+
+// A builder groups the entries of a partition into one open chunk per stream.
+// It finalizes a chunk when an entry does not fit, would make it span more than
+// the max chunk age or belongs to another schema period, and when the sweep
+// finds it idle. It queues finalized chunks for the flush workers. It is safe
+// for concurrent use, with the locks of the ingester's instance and stream:
+// tenantsMtx, then a tenant's consistencyMtx, then a stream's chunkMtx.
+//
+// It is a slimmed-down version of the ingester's instance and stream: no
+// limits, no tailers and no reads.
+type builder struct {
+	cfg       Config
+	schemaCfg config.SchemaConfig
+
+	tenantsMtx sync.RWMutex
+	tenants    map[string]*tenant
+
+	// enqueue queues the flush of a stream. The service sets it to the
+	// flusher's.
+	enqueue enqueueFunc
+
+	metrics *metrics
+	logger  log.Logger
+	// failureLogger logs append failures at a limited rate.
+	failureLogger log.Logger
+}
+
+// A tenant holds the streams of one tenant.
+type tenant struct {
+	id string
+
+	// consistencyMtx guards streams and labelsByFP, and so the mapper, which
+	// reads labelsByFP. It is read-locked to look a stream up and write-locked
+	// to create or remove one, as the ingester's streamsMap.
+	consistencyMtx sync.RWMutex
+	streams        map[model.Fingerprint]*stream
+	// labelsByFP holds the labels of every stream the tenant had, by
+	// fingerprint. It outlives the streams, so that the mapper keeps giving a
+	// stream the same fingerprint after the stream was removed.
+	//
+	// TODO(chunk-builders 05): Snapshot it with the mapper, so a restart gives
+	// colliding streams the same fingerprints.
+	labelsByFP map[model.Fingerprint]labels.Labels
+	mapper     *ingester.FpMapper
+}
+
+// A stream holds the chunks of one stream and the state that decides what the
+// next entry does.
+type stream struct {
+	fp     model.Fingerprint
+	labels labels.Labels
+	// metric is the stream labels plus the metric name of chunks.
+	metric   labels.Labels
+	backfill bool
+	tenant   *tenant
+
+	// chunkMtx guards the fields below. Pushes hold it for a whole record, as
+	// the ingester's chunkMtx.
+	chunkMtx sync.Mutex
+	// chunks holds the finalized chunks that wait to be flushed, oldest first,
+	// then at most one open chunk.
+	chunks []*chunkDesc
+	// last is the last entry appended to the stream, to skip an equal entry.
+	last lastEntry
+	// highest is the newest timestamp of the stream's entries.
+	highest time.Time
+}
+
+// head returns the open chunk of s, or nil.
+func (s *stream) head() *chunkDesc {
+	if n := len(s.chunks); n > 0 && !s.chunks[n-1].closed {
+		return s.chunks[n-1]
+	}
+	return nil
+}
+
+// oldestFrom returns the start of the oldest chunk of s, which has one.
+func (s *stream) oldestFrom() model.Time {
+	return model.TimeFromUnixNano(s.chunks[0].from.UnixNano())
+}
+
+// hasUnflushed reports whether s has a finalized chunk that is not flushed.
+func (s *stream) hasUnflushed() bool {
+	return len(s.chunks) > 0 && s.chunks[0].closed
+}
+
+// lastEntry is a copy of an entry, since the decoder reuses its entries.
+type lastEntry struct {
+	ts       time.Time
+	line     string
+	metadata push.LabelsAdapter
+}
+
+func (l *lastEntry) equal(e *logproto.Entry) bool {
+	if !e.Timestamp.Equal(l.ts) || e.Line != l.line || len(e.StructuredMetadata) != len(l.metadata) {
+		return false
+	}
+	for i := range l.metadata {
+		if e.StructuredMetadata[i] != l.metadata[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func (l *lastEntry) set(e *logproto.Entry) {
+	l.ts, l.line = e.Timestamp, e.Line
+	l.metadata = append(l.metadata[:0], e.StructuredMetadata...)
+}
+
+func newBuilder(cfg Config, schemaCfg config.SchemaConfig, metrics *metrics, logger log.Logger) *builder {
+	return &builder{
+		cfg:           cfg,
+		schemaCfg:     schemaCfg,
+		tenants:       map[string]*tenant{},
+		enqueue:       func(string, model.Fingerprint, model.Time) {},
+		metrics:       metrics,
+		logger:        logger,
+		failureLogger: dslog.NewRateLimitedLogger(logger, failureLogsPerSecond, failureLogsBurst, nil),
+	}
+}
+
+// push appends the entries of a decoded stream of tenantID. recordTime is the
+// Kafka timestamp of the record, and now the time it is applied. buf is the
+// hash buffer of the caller. It must be called before the record's decoder
+// decodes again, since the decoder reuses its entries.
+func (b *builder) push(tenantID string, entries []push.Entry, ls labels.Labels, recordTime, now time.Time, buf *[]byte) {
+	t := b.tenant(tenantID)
+	var s *stream
+	defer func() {
+		if s != nil {
+			s.chunkMtx.Unlock()
+		}
+	}()
+	for i := range entries {
+		e := &entries[i]
+		period, err := b.schemaCfg.SchemaForTime(model.TimeFromUnixNano(e.Timestamp.UnixNano()))
+		if err != nil {
+			// The entry is older than the first schema period, so no store can
+			// hold it.
+			b.metrics.discardedEntries.WithLabelValues(discardBeforeFirstPeriod).Inc()
+			continue
+		}
+		if s == nil {
+			s = b.lockStream(t, ls, buf)
+		}
+		// Skip an entry equal to the one before it, as ingesters do.
+		if s.last.equal(e) {
+			b.metrics.discardedEntries.WithLabelValues(discardDuplicate).Inc()
+			continue
+		}
+		// Ingesters reject an entry this far behind. The chunk-builder enforces
+		// no limits, so it keeps the entry and counts it.
+		late := !s.highest.IsZero() && e.Timestamp.Before(s.highest.Add(-b.cfg.MaxChunkAge/2))
+		if b.append(s, period, e, recordTime, now) && late {
+			b.metrics.lateEntries.Inc()
+		}
+	}
+}
+
+// append appends e to the open chunk of s, which must be locked. It first
+// finalizes the chunk if e belongs to another schema period, would make the
+// chunk span more than the max chunk age, or does not fit. It returns false if
+// e was not stored: the chunk already held an equal entry, or the append
+// failed.
+func (b *builder) append(s *stream, period config.PeriodConfig, e *logproto.Entry, recordTime, now time.Time) bool {
+	c := s.head()
+	if c != nil {
+		reason := ""
+		switch {
+		case c.period != period.From:
+			reason = finalizeSchemaPeriod
+		case c.spanWith(e.Timestamp) > b.cfg.MaxChunkAge:
+			reason = finalizeMaxAge
+		case !c.mc.SpaceFor(e):
+			reason = finalizeFull
+		}
+		if reason != "" {
+			b.finalize(s, c, reason)
+			c = nil
+		}
+	}
+	created := c == nil
+	if created {
+		var err error
+		if c, err = newChunkDesc(period, b.cfg); err != nil {
+			b.appendFailed(s, e, err)
+			return false
+		}
+	}
+
+	// Append drops the structured metadata of chunks before V4, so check first.
+	dropsMetadata := c.format < chunkenc.ChunkFormatV4 && len(e.StructuredMetadata) > 0
+	entries, bytes := c.entries, c.bytes
+	dup, err := c.append(e, recordTime)
+	if err != nil {
+		// A new chunk joins the stream only with an entry, so the sweep never
+		// finalizes an empty chunk.
+		b.appendFailed(s, e, err)
+		return false
+	}
+	if dup {
+		b.metrics.discardedEntries.WithLabelValues(discardDuplicate).Inc()
+		return false
+	}
+	if created {
+		s.chunks = append(s.chunks, c)
+		b.metrics.openChunks.Inc()
+	}
+	if dropsMetadata {
+		b.metrics.structuredMetadataDropped.Inc()
+	}
+	b.metrics.openEntries.Add(float64(c.entries - entries))
+	b.metrics.openBytes.Add(float64(c.bytes - bytes))
+	c.lastUpdated = now
+
+	s.last.set(e)
+	if e.Timestamp.After(s.highest) {
+		s.highest = e.Timestamp
+	}
+	return true
+}
+
+// appendFailed logs and counts an entry that failed to append. The entry is
+// skipped, as ingesters skip a push that fails.
+func (b *builder) appendFailed(s *stream, e *logproto.Entry, err error) {
+	b.metrics.appendFailures.Inc()
+	level.Warn(b.failureLogger).Log("msg", "skipping an entry that failed to append", "tenant", s.tenant.id, "stream", s.labels.String(), "timestamp", e.Timestamp, "err", err)
+}
+
+// finalize closes c, the open chunk of s, which must be locked, and queues the
+// flush of s. No append touches c again.
+func (b *builder) finalize(s *stream, c *chunkDesc, reason string) {
+	c.closed = true
+	c.reason = reason
+	b.metrics.openChunks.Dec()
+	b.metrics.openEntries.Sub(float64(c.entries))
+	b.metrics.openBytes.Sub(float64(c.bytes))
+	b.metrics.unflushedChunks.Inc()
+	b.metrics.unflushedBytes.Add(float64(c.bytes))
+	b.metrics.chunksFinalized.WithLabelValues(reason).Inc()
+	b.enqueue(s.tenant.id, s.fp, s.oldestFrom())
+}
+
+// sweep finalizes the open chunks that had no append for the chunk idle period
+// at now, queues the flush of the streams that still hold finalized chunks,
+// and removes the streams without chunks, as the ingester's sweepUsers.
+func (b *builder) sweep(now time.Time) {
+	for _, t := range b.tenantList() {
+		for _, s := range t.streamList() {
+			s.chunkMtx.Lock()
+			if c := s.head(); c != nil && now.Sub(c.lastUpdated) > b.cfg.ChunkIdlePeriod {
+				b.finalize(s, c, finalizeIdle)
+			} else if s.hasUnflushed() {
+				// A flush that failed after all its retries left its chunks
+				// here.
+				b.enqueue(t.id, s.fp, s.oldestFrom())
+			}
+			empty := len(s.chunks) == 0
+			s.chunkMtx.Unlock()
+			if empty {
+				t.removeIfEmpty(s)
+			}
+		}
+	}
+}
+
+// unflushed returns the finalized chunks of s that are not flushed.
+func (b *builder) unflushed(s *stream) []*chunkDesc {
+	s.chunkMtx.Lock()
+	defer s.chunkMtx.Unlock()
+	var out []*chunkDesc
+	for _, c := range s.chunks {
+		if c.closed && !c.flushed {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+// flushed drops c, a finalized chunk of s, once it is uploaded. Nothing reads
+// chunks, so a flushed chunk is dropped at once.
+func (b *builder) flushed(s *stream, c *chunkDesc) {
+	s.chunkMtx.Lock()
+	defer s.chunkMtx.Unlock()
+	c.flushed = true
+	if i := slices.Index(s.chunks, c); i >= 0 {
+		// Delete zeroes the slot it vacates, so the backing array of the slice
+		// does not keep a flushed chunk in memory.
+		s.chunks = slices.Delete(s.chunks, i, i+1)
+	}
+	b.metrics.unflushedChunks.Dec()
+	b.metrics.unflushedBytes.Sub(float64(c.bytes))
+}
+
+// discard drops every open and unflushed chunk. Nothing commits the consumed
+// offsets yet, so the next start consumes their entries again. It must be
+// called after the consumer, the sweep and the flush workers stopped.
+func (b *builder) discard() (open, unflushed int) {
+	b.tenantsMtx.Lock()
+	defer b.tenantsMtx.Unlock()
+	for _, t := range b.tenants {
+		for _, s := range t.streams {
+			for _, c := range s.chunks {
+				if c.closed {
+					unflushed++
+				} else {
+					open++
+				}
+			}
+		}
+	}
+	b.tenants = map[string]*tenant{}
+	b.metrics.openChunks.Set(0)
+	b.metrics.openEntries.Set(0)
+	b.metrics.openBytes.Set(0)
+	b.metrics.unflushedChunks.Set(0)
+	b.metrics.unflushedBytes.Set(0)
+	return open, unflushed
+}
+
+// tenant returns the tenant with id, and creates it if needed. Tenants are
+// never removed, as ingester instances.
+func (b *builder) tenant(id string) *tenant {
+	b.tenantsMtx.RLock()
+	t, ok := b.tenants[id]
+	b.tenantsMtx.RUnlock()
+	if ok {
+		return t
+	}
+
+	b.tenantsMtx.Lock()
+	defer b.tenantsMtx.Unlock()
+	if t, ok := b.tenants[id]; ok {
+		return t
+	}
+	t = &tenant{
+		id:         id,
+		streams:    map[model.Fingerprint]*stream{},
+		labelsByFP: map[model.Fingerprint]labels.Labels{},
+	}
+	t.mapper = ingester.NewFPMapper(t.labelsForFP)
+	b.tenants[id] = t
+	return t
+}
+
+// tenantList returns the tenants.
+func (b *builder) tenantList() []*tenant {
+	b.tenantsMtx.RLock()
+	defer b.tenantsMtx.RUnlock()
+	out := make([]*tenant, 0, len(b.tenants))
+	for _, t := range b.tenants {
+		out = append(out, t)
+	}
+	return out
+}
+
+// streamFor returns the stream of tenantID with fp, or nil.
+func (b *builder) streamFor(tenantID string, fp model.Fingerprint) *stream {
+	b.tenantsMtx.RLock()
+	t, ok := b.tenants[tenantID]
+	b.tenantsMtx.RUnlock()
+	if !ok {
+		return nil
+	}
+	t.consistencyMtx.RLock()
+	defer t.consistencyMtx.RUnlock()
+	return t.streams[fp]
+}
+
+// streamList returns the streams of t.
+func (t *tenant) streamList() []*stream {
+	t.consistencyMtx.RLock()
+	defer t.consistencyMtx.RUnlock()
+	out := make([]*stream, 0, len(t.streams))
+	for _, s := range t.streams {
+		out = append(out, s)
+	}
+	return out
+}
+
+// removeIfEmpty removes s if it has no chunks. A push that found s holds its
+// lock, so s is checked again under both locks.
+func (t *tenant) removeIfEmpty(s *stream) {
+	t.consistencyMtx.Lock()
+	defer t.consistencyMtx.Unlock()
+	s.chunkMtx.Lock()
+	defer s.chunkMtx.Unlock()
+	if len(s.chunks) == 0 && t.streams[s.fp] == s {
+		delete(t.streams, s.fp)
+	}
+}
+
+// labelsForFP returns the labels of the stream with the fingerprint, or empty
+// labels. The mapper uses it to detect collisions, under the write lock of
+// consistencyMtx, so it takes no lock.
+func (t *tenant) labelsForFP(fp model.Fingerprint) labels.Labels {
+	if ls, ok := t.labelsByFP[fp]; ok {
+		return ls
+	}
+	return labels.EmptyLabels()
+}
+
+// lockStream returns the stream of ls, locked, and creates it if needed, as
+// the ingester's streamsMap.LoadOrStoreNew. buf is the hash buffer of the
+// caller. Streams are keyed by fingerprint rather than by the label string of
+// the record, so that two spellings of the same labels never open two chunks.
+func (b *builder) lockStream(t *tenant, ls labels.Labels, buf *[]byte) *stream {
+	var raw uint64
+	raw, *buf = ls.HashWithoutLabels(*buf)
+
+	// The stream at the raw fingerprint with the same labels is the one the
+	// mapper would return.
+	t.consistencyMtx.RLock()
+	if s, ok := t.streams[model.Fingerprint(raw)]; ok && labels.Equal(s.labels, ls) {
+		s.chunkMtx.Lock()
+		t.consistencyMtx.RUnlock()
+		return s
+	}
+	t.consistencyMtx.RUnlock()
+
+	t.consistencyMtx.Lock()
+	defer t.consistencyMtx.Unlock()
+	fp := t.mapper.MapFP(model.Fingerprint(raw), ls)
+	s, ok := t.streams[fp]
+	if !ok {
+		t.labelsByFP[fp] = ls
+		metric := labels.NewBuilder(ls)
+		metric.Set(nameLabel, logsValue)
+		s = &stream{
+			fp:       fp,
+			labels:   ls,
+			metric:   metric.Labels(),
+			backfill: ls.Get(constants.BackfillLabel) == "true",
+			tenant:   t,
+		}
+		t.streams[fp] = s
+	}
+	s.chunkMtx.Lock()
+	return s
+}

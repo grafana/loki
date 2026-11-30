@@ -1,15 +1,12 @@
 package ingester
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"math"
-	"slices"
 	"sync"
 	"time"
 
-	"github.com/cespare/xxhash/v2"
 	"github.com/go-kit/log"
 	"github.com/go-kit/log/level"
 	"github.com/grafana/dskit/backoff"
@@ -136,7 +133,7 @@ func (kc *kafkaConsumer) consume(ctx context.Context, records []partition.Record
 	// entries arrive in decides which of them share a chunk, so replicas of the partition only
 	// build identical chunks, which the chunk store can then dedupe, if they apply its records
 	// in the same order. Different streams are still applied in parallel.
-	groups := groupByStream(records)
+	groups := partition.GroupByStream(records)
 	// success keeps track of the records that were processed. It is expected to
 	// be sorted in ascending order of offset since the records themselves are
 	// ordered.
@@ -146,7 +143,7 @@ func (kc *kafkaConsumer) consume(ctx context.Context, records []partition.Record
 	// context.WithoutCancel() is used to mimic prior behavior. every record is tried at least once
 	// on shutdown
 	_ = concurrency.ForEachJob(context.WithoutCancel(ctx), len(groups), limitWorkers, func(_ context.Context, idx int) error {
-		for _, index := range groups[idx].indexes {
+		for _, index := range groups[idx].Indexes {
 			record := records[index]
 			stream, err := kc.decoder.DecodeWithoutLabels(record.Content)
 			if err != nil {
@@ -201,47 +198,6 @@ func (kc *kafkaConsumer) consume(ctx context.Context, records []partition.Record
 
 	kc.metrics.consumeLatency.Observe(time.Since(consumeStart).Seconds())
 	kc.metrics.currentOffset.Set(float64(maxOffset))
-}
-
-// streamGroup is the records of a batch that belong to one stream.
-type streamGroup struct {
-	indexes []int // indexes of the records in the batch, in offset order.
-	size    int   // total size of the records.
-}
-
-// groupByStream groups the records of a batch by their tenant and stream labels, largest group
-// first so the workers start on the longest streams. A record whose labels can't be read still
-// joins a group, and fails to decode when it is applied.
-//
-// Groups are keyed on a hash of the tenant and labels. Two streams that collide share a group,
-// which only means they are applied one after the other.
-func groupByStream(records []partition.Record) []streamGroup {
-	var (
-		digest = xxhash.New()
-		byKey  = make(map[uint64]int, len(records))
-		groups []streamGroup
-	)
-	for i, record := range records {
-		labels, _ := kafka.StreamLabels(record.Content)
-		digest.Reset()
-		_, _ = digest.WriteString(record.TenantID)
-		_, _ = digest.Write([]byte{0})
-		_, _ = digest.Write(labels)
-		key := digest.Sum64()
-
-		g, ok := byKey[key]
-		if !ok {
-			g = len(groups)
-			byKey[key] = g
-			groups = append(groups, streamGroup{})
-		}
-		groups[g].indexes = append(groups[g].indexes, i)
-		groups[g].size += len(record.Content)
-	}
-	slices.SortStableFunc(groups, func(a, b streamGroup) int {
-		return cmp.Compare(b.size, a.size)
-	})
-	return groups
 }
 
 // canRetry reports whether a push that failed with err is retried with backoff until it succeeds

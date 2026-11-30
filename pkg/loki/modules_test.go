@@ -1,7 +1,9 @@
 package loki
 
 import (
+	"context"
 	"flag"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -476,5 +478,89 @@ func TestInitChunkBuilder(t *testing.T) {
 		l := &Loki{}
 		_, err := l.initChunkBuilder()
 		require.EqualError(t, err, "the chunk-builder target needs -chunk-builder.enabled")
+	})
+
+	// newConfig returns the config of an enabled chunk-builder that stores
+	// chunks on the filesystem, after parsing args. Topic auto-creation is
+	// off, since a Kafka client with it sets the default partition count of
+	// whatever broker listens on the default address.
+	newConfig := func(t *testing.T, args ...string) Config {
+		var cfg Config
+		fs := flag.NewFlagSet("test", flag.PanicOnError)
+		cfg.RegisterFlags(fs)
+		require.NoError(t, fs.Parse(args))
+		cfg.KafkaConfig.AutoCreateTopicEnabled = false
+		cfg.ChunkBuilder.Enabled = true
+		cfg.ChunkBuilder.Topic = "replay"
+		cfg.ChunkBuilder.PartitionID = 0
+		cfg.StorageConfig.FSConfig.Directory = t.TempDir()
+		return cfg
+	}
+
+	// initChunkBuilder builds the chunk-builder, which fails without a client
+	// for every schema period. Then it starts the chunk-builder with a
+	// canceled context, which fails at once and stops the chunk clients that
+	// initChunkBuilder created.
+	initChunkBuilder := func(t *testing.T, cfg Config) *Loki {
+		// The chunk-builder registers its metrics with the default registerer.
+		defaultRegisterer := prometheus.DefaultRegisterer
+		prometheus.DefaultRegisterer = prometheus.NewRegistry()
+		t.Cleanup(func() { prometheus.DefaultRegisterer = defaultRegisterer })
+
+		l := &Loki{Cfg: cfg, ClientMetrics: storage.NewClientMetrics()}
+		chunkBuilder, err := l.initChunkBuilder()
+		require.NoError(t, err)
+		require.NotNil(t, chunkBuilder)
+
+		canceled, cancel := context.WithCancel(context.Background())
+		cancel()
+		require.NoError(t, chunkBuilder.StartAsync(canceled))
+		require.Error(t, chunkBuilder.AwaitTerminated(context.Background()))
+		return l
+	}
+
+	t.Run("creates a chunk client for every schema period", func(t *testing.T) {
+		cfg := newConfig(t)
+		period := func(from, schema string) config.PeriodConfig {
+			var day config.DayTime
+			require.NoError(t, day.Set(from))
+			return config.PeriodConfig{
+				From:       day,
+				IndexType:  types.IndexTypeTSDB,
+				ObjectType: types.StorageTypeFileSystem,
+				Schema:     schema,
+				IndexTables: config.IndexPeriodicTableConfig{
+					PeriodicTableConfig: config.PeriodicTableConfig{Prefix: "index_", Period: 24 * time.Hour},
+				},
+			}
+		}
+		cfg.SchemaConfig.Configs = []config.PeriodConfig{period("2020-10-24", "v13"), period("2024-01-01", "v14")}
+
+		initChunkBuilder(t, cfg)
+	})
+
+	t.Run("loads the schema periods from the schema config file", func(t *testing.T) {
+		// Without the Store module, nothing else loads the file.
+		path := filepath.Join(t.TempDir(), "schema.yaml")
+		require.NoError(t, os.WriteFile(path, []byte(`
+configs:
+  - from: "2020-10-24"
+    store: tsdb
+    object_store: filesystem
+    schema: v13
+    index:
+      prefix: index_
+      period: 24h
+  - from: "2024-01-01"
+    store: tsdb
+    object_store: filesystem
+    schema: v14
+    index:
+      prefix: index_
+      period: 24h
+`), 0o600))
+
+		l := initChunkBuilder(t, newConfig(t, "-schema-config-file="+path))
+		require.Len(t, l.Cfg.SchemaConfig.Configs, 2)
 	})
 }

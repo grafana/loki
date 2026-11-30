@@ -2501,8 +2501,8 @@ The `chunk_builder` block configures the experimental chunk-builder, which is un
 
 ```yaml
 # Experimental: Enable the chunk-builder target. Each chunk-builder consumes one
-# partition of a Kafka topic. It is under development and does not build chunks
-# yet.
+# partition of a Kafka topic and uploads chunks of its streams. It is under
+# development and does not index the chunks yet.
 # CLI flag: -chunk-builder.enabled
 [enabled: <boolean> | default = false]
 
@@ -2520,6 +2520,65 @@ The `chunk_builder` block configures the experimental chunk-builder, which is un
 # from.
 # CLI flag: -chunk-builder.consumer-group
 [consumer_group: <string> | default = "chunk-builder"]
+
+# The uncompressed size in bytes of a block of a chunk, as
+# -ingester.chunks-block-size.
+# CLI flag: -chunk-builder.chunk-block-size
+[chunk_block_size: <int> | default = 262144]
+
+# The compressed size in bytes at which a chunk is full and the chunk-builder
+# finalizes it, as -ingester.chunk-target-size.
+# CLI flag: -chunk-builder.chunk-target-size
+[chunk_target_size: <int> | default = 1572864]
+
+# The compression of chunks, as -ingester.chunk-encoding. Available options:
+# none, gzip, lz4-64k, snappy, lz4-256k, lz4-1M, lz4, flate, zstd.
+# CLI flag: -chunk-builder.chunk-encoding
+[chunk_encoding: <string> | default = "gzip"]
+
+# The longest span of log timestamps that a chunk can hold. The chunk-builder
+# finalizes a chunk before an entry would make it longer. An entry older than
+# the newest entry of its stream minus half of this is counted as late, but
+# kept.
+# CLI flag: -chunk-builder.max-chunk-age
+[max_chunk_age: <duration> | default = 2h]
+
+# How long a chunk can go without an entry before the chunk-builder finalizes
+# it, as -ingester.chunks-idle-period.
+# CLI flag: -chunk-builder.chunk-idle-period
+[chunk_idle_period: <duration> | default = 30m]
+
+# How often the chunk-builder looks for idle chunks and for finalized chunks to
+# flush again, as -ingester.flush-check-period. The first check is delayed by a
+# random time up to 0.8x the period, and each period has +/- 20% of jitter. It
+# must be at least 1ms.
+# CLI flag: -chunk-builder.flush-check-period
+[flush_check_period: <duration> | default = 30s]
+
+# How many flushes can run at the same time, as -ingester.concurrent-flushes.
+# CLI flag: -chunk-builder.concurrent-flushes
+[concurrent_flushes: <int> | default = 32]
+
+flush_op_backoff:
+  # The minimum backoff period when a flush fails, as
+  # -ingester.flush-op-backoff-min-period.
+  # CLI flag: -chunk-builder.flush-op-backoff-min-period
+  [min_period: <duration> | default = 10s]
+
+  # The maximum backoff period when a flush fails, as
+  # -ingester.flush-op-backoff-max-period.
+  # CLI flag: -chunk-builder.flush-op-backoff-max-period
+  [max_period: <duration> | default = 1m]
+
+  # The maximum retries of a failed flush, as
+  # -ingester.flush-op-backoff-retries. After them, the next flush check tries
+  # again.
+  # CLI flag: -chunk-builder.flush-op-backoff-retries
+  [max_retries: <int> | default = 10]
+
+# The timeout of one attempt to flush a stream, as -ingester.flush-op-timeout.
+# CLI flag: -chunk-builder.flush-op-timeout
+[flush_op_timeout: <duration> | default = 10m]
 ```
 
 ### chunk_store_config
