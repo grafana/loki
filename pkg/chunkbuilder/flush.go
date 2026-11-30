@@ -3,7 +3,7 @@ package chunkbuilder
 import (
 	"context"
 	"fmt"
-	"math/rand"
+	"math/rand" //#nosec G404 -- The sweep's jitter is not security-sensitive. -- nosemgrep: math-random-used
 	"sync"
 	"time"
 
