@@ -186,6 +186,16 @@ func (s *checkpointStore) create(ctx context.Context, cp *checkpoint) error {
 	return s.createIfAbsent(ctx, s.checkpointKey(cp.Seq), data)
 }
 
+// exists reports whether the checkpoint with seq exists.
+func (s *checkpointStore) exists(ctx context.Context, seq uint64) (bool, error) {
+	key := s.checkpointKey(seq)
+	ok, err := s.bucket.Exists(ctx, key)
+	if err != nil {
+		return false, fmt.Errorf("failed to check whether checkpoint %s exists: %w", key, err)
+	}
+	return ok, nil
+}
+
 // read returns the checkpoint with seq. It returns an error that wraps
 // errCheckpointNotFound if there is none.
 func (s *checkpointStore) read(ctx context.Context, seq uint64) (*checkpoint, error) {

@@ -181,7 +181,7 @@ func (cp *checkpointer) claim(ctx context.Context, latest *checkpoint, startOffs
 		return nil, err
 	}
 	// The start commits the offset of the claim, once it checked it.
-	cp.committed(ctx, c, nil, 0, false)
+	cp.committed(ctx, c, nil, 0)
 	return c, nil
 }
 
@@ -301,8 +301,11 @@ func (cp *checkpointer) checkpoint(ctx context.Context, now time.Time) (err erro
 	cp.hook(stepPendingStaged)
 	if cp.pos.next.Load() == cp.last.NextOffset && cp.indexer.head.chunkCount() == 0 && len(cp.unlisted) == 0 {
 		// Nothing was consumed or indexed since the last checkpoint, so a
-		// restart from it rebuilds the same state.
-		return nil
+		// restart from it rebuilds the same state. The offset commit still
+		// checks that no other chunk-builder took over, which an idle one
+		// learns from nothing else, and commits again if the last commit
+		// failed.
+		return cp.commitOffset(ctx)
 	}
 
 	c, next, consumed, err := cp.cut(now)
@@ -377,16 +380,15 @@ func (cp *checkpointer) resolve(ctx context.Context) error {
 		return fmt.Errorf("failed to write checkpoint %d, the next attempt writes it again: %w", p.Seq, err)
 	}
 	cp.pending = nil
-	cp.committed(ctx, p, p.Staged, cp.pendingConsumed, true)
-	return nil
+	cp.committed(ctx, p, p.Staged, cp.pendingConsumed)
+	return cp.commitOffset(ctx)
 }
 
 // committed records c, which this process wrote, as the latest checkpoint. The
 // staged files it lists are no longer unlisted, and consumed is the consumed
 // bytes at its cut. It then deletes the snapshots that no later checkpoint
-// can use, and, with commitOffset, commits the offset of c to the consumer
-// group.
-func (cp *checkpointer) committed(ctx context.Context, c *checkpoint, listed []stagedFile, consumed int64, commitOffset bool) {
+// can use.
+func (cp *checkpointer) committed(ctx context.Context, c *checkpoint, listed []stagedFile, consumed int64) {
 	cp.last = c
 	// Nothing is staged while a checkpoint is pending, so it lists every
 	// unlisted file.
@@ -408,16 +410,43 @@ func (cp *checkpointer) committed(ctx context.Context, c *checkpoint, listed []s
 	if n, err := cp.store.deleteSnapshots(ctx, c.Seq, c.Snapshot); err != nil {
 		level.Warn(cp.logger).Log("msg", "failed to delete the snapshots of earlier checkpoints, the next checkpoint tries again", "deleted", n, "err", err)
 	}
+}
+
+// commitOffset commits the offset of the last checkpoint to the consumer
+// group, unless it is committed, once it checked that the checkpoint after the
+// last one does not exist. Only another chunk-builder writes that one, since
+// this one resolves its pending checkpoint first. So a chunk-builder that
+// resolves a lost response after another took over does not move the group's
+// offset, and an idle one, which writes no checkpoint, learns that it is
+// fenced. It returns an error that wraps errFenced if another chunk-builder
+// took over, and logs other failures, which the next checkpoint retries.
+func (cp *checkpointer) commitOffset(ctx context.Context) error {
 	// The consumer group's offset is the last offset a checkpoint holds, as
 	// the partition reader resumes after it. It only serves the lag and the
 	// tools that read it: a start resumes from the checkpoint.
-	if offset := c.NextOffset - 1; commitOffset && offset >= 0 && offset != cp.kafkaCommitted {
-		if err := cp.offsets.commit(ctx, offset); err != nil {
+	offset := cp.last.NextOffset - 1
+	due := offset >= 0 && offset != cp.kafkaCommitted
+	next := cp.last.Seq + 1
+	taken, err := cp.store.exists(ctx, next)
+	switch {
+	case err != nil:
+		if due {
 			cp.metrics.offsetCommitFailures.Inc()
-			level.Warn(cp.logger).Log("msg", "failed to commit the offset of a checkpoint, the next checkpoint commits again", "offset", offset, "err", err)
-		} else {
-			cp.kafkaCommitted = offset
 		}
-		cp.hook(stepOffsetCommit)
+		level.Warn(cp.logger).Log("msg", "failed to check that no other chunk-builder took over the checkpoints, the next checkpoint checks again before it commits the offset", "offset", offset, "err", err)
+		return nil
+	case taken:
+		cp.fenced = fmt.Errorf("%w: checkpoint %d exists", errFenced, next)
+		return cp.fenced
+	case !due:
+		return nil
 	}
+	if err := cp.offsets.commit(ctx, offset); err != nil {
+		cp.metrics.offsetCommitFailures.Inc()
+		level.Warn(cp.logger).Log("msg", "failed to commit the offset of a checkpoint, the next checkpoint commits again", "offset", offset, "err", err)
+	} else {
+		cp.kafkaCommitted = offset
+	}
+	cp.hook(stepOffsetCommit)
+	return nil
 }

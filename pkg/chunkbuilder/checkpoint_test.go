@@ -456,17 +456,105 @@ func TestCheckpointer_ClaimsANewLineageAtTheStartOfThePartition(t *testing.T) {
 func TestCheckpointer_CommitsTheOffsetAfterTheCheckpoint(t *testing.T) {
 	n, records := newCheckpointTestNode(t, testConfig(t, 0), nil)
 	ctx := testContext(t)
+	cp := n.s.checkpointer
 	n.feed(records, 40, 10, func() {})
 	n.offsets.commitErr = errors.New("brokers unreachable")
-	require.NoError(t, n.s.checkpointer.checkpointOnce(ctx), "the commit is not the commit point")
+	require.NoError(t, cp.checkpointOnce(ctx), "the commit is not the commit point")
 	require.Equal(t, float64(1), testutil.ToFloat64(n.s.builder.metrics.offsetCommitFailures))
 	require.Empty(t, n.offsets.commitsSoFar())
 
+	// The next checkpoint commits again, although nothing came since.
 	n.offsets.commitErr = nil
+	seq := cp.last.Seq
+	require.NoError(t, cp.checkpointOnce(ctx))
+	require.Equal(t, seq, cp.last.Seq, "nothing came since, so there is no new checkpoint")
+	require.Equal(t, []int64{39}, n.offsets.commitsSoFar())
+	require.NoError(t, cp.checkpointOnce(ctx))
+	require.Equal(t, []int64{39}, n.offsets.commitsSoFar(), "a committed offset is not committed again")
+
 	n.feed(records, 50, 10, func() {})
-	require.NoError(t, n.s.checkpointer.checkpointOnce(ctx))
-	require.Equal(t, []int64{49}, n.offsets.commitsSoFar())
+	require.NoError(t, cp.checkpointOnce(ctx))
+	require.Equal(t, []int64{39, 49}, n.offsets.commitsSoFar())
 	require.Equal(t, float64(50), testutil.ToFloat64(n.s.builder.metrics.lastCheckpointOffset))
+}
+
+func TestCheckpointer_AnIdleChunkBuilderLearnsThatAnotherTookOver(t *testing.T) {
+	ctx := testContext(t)
+	records := testRecords(t, 480)
+	// Its chunks do not fill, so no flush indexes a chunk between the
+	// checkpoints.
+	cfg := testConfig(t, 0)
+	cfg.ShutdownMarkerPath = t.TempDir()
+	storage := newTestStorage(testSchemaConfig("2020-10-24:v13"))
+	kafka := newFakeOffsets(nil)
+	kafka.end = int64(len(records))
+
+	first := newTestNode(t, cfg, storage, kafka)
+	require.NoError(t, services.StartAndAwaitRunning(context.Background(), first.s))
+	first.s.stopCheckpoints()
+	first.feed(records, 48, 16, func() {})
+	require.NoError(t, first.s.checkpointer.checkpointOnce(ctx))
+	seq := first.s.checkpointer.last.Seq
+	require.NoError(t, first.s.checkpointer.checkpointOnce(ctx), "nothing came since, and no other chunk-builder took over")
+	require.Equal(t, seq, first.s.checkpointer.last.Seq)
+
+	second := newTestNode(t, cfg, storage, kafka)
+	require.NoError(t, services.StartAndAwaitRunning(context.Background(), second.s))
+	second.s.stopCheckpoints()
+
+	// The first one consumes nothing, so it writes no checkpoint, but it
+	// finds the claim of the second one.
+	require.ErrorIs(t, first.s.checkpointer.checkpointOnce(ctx), errFenced)
+	require.Equal(t, seq, first.s.checkpointer.last.Seq)
+	first.s.fail(first.s.checkpointer.fenced)
+	require.ErrorIs(t, first.s.AwaitTerminated(ctx), errFenced)
+
+	second.feed(records, len(records), 16, func() {})
+	second.stopPrepared()
+	requireIndexedExactlyOnce(t, storage, records)
+}
+
+func TestCheckpointer_AWriteResolvedAfterATakeoverCommitsNoOffset(t *testing.T) {
+	ctx := testContext(t)
+	records := testRecords(t, 480)
+	cfg := crashConfig(t)
+	storage := newTestStorage(testSchemaConfig("2020-10-24:v13"))
+	bkt := &failingBucket{Bucket: storage.checkpoints}
+	storage.checkpoints = bkt
+	kafka := newFakeOffsets(nil)
+	kafka.end = int64(len(records))
+
+	first := newTestNode(t, cfg, storage, kafka)
+	require.NoError(t, services.StartAndAwaitRunning(context.Background(), first.s))
+	first.s.stopCheckpoints()
+	first.feed(records, 48, 16, func() {})
+	// The write lands, but its outcome is unknown, so it stays pending.
+	bkt.unknownOutcome = 1
+	require.ErrorIs(t, first.s.checkpointer.checkpointOnce(ctx), context.DeadlineExceeded)
+	require.NotNil(t, first.s.checkpointer.pending)
+
+	// The second one claims the checkpoint after the pending one, and
+	// checkpoints further.
+	second := newTestNode(t, cfg, storage, kafka)
+	require.NoError(t, services.StartAndAwaitRunning(context.Background(), second.s))
+	second.s.stopCheckpoints()
+	require.Equal(t, int64(48), second.s.pos.next.Load())
+	second.feed(records, 96, 16, func() {})
+	require.NoError(t, second.s.checkpointer.checkpointOnce(ctx))
+	commits := kafka.commitsSoFar()
+	require.Equal(t, int64(95), commits[len(commits)-1])
+
+	// The first one learns that its write landed, then that it is fenced,
+	// so it does not move the consumer group's offset back to 47.
+	require.ErrorIs(t, first.s.checkpointer.checkpointOnce(ctx), errFenced)
+	require.Nil(t, first.s.checkpointer.pending)
+	require.Equal(t, commits, kafka.commitsSoFar(), "a fenced chunk-builder never commits")
+	first.s.fail(first.s.checkpointer.fenced)
+	require.ErrorIs(t, first.s.AwaitTerminated(ctx), errFenced)
+
+	second.feed(records, len(records), 16, func() {})
+	second.stopPrepared()
+	requireIndexedExactlyOnce(t, storage, records)
 }
 
 func TestCheckpointer_SkipsACheckpointThatWouldChangeNothing(t *testing.T) {
