@@ -378,7 +378,7 @@
             "repeatIteration": null,
             "repeatRowId": null,
             "showTitle": true,
-            "title": "Query-frontend",
+            "title": "Query Frontend",
             "titleSize": "h6"
          },
          {
@@ -737,7 +737,7 @@
             "repeatIteration": null,
             "repeatRowId": null,
             "showTitle": true,
-            "title": "Query-scheduler",
+            "title": "Query Scheduler",
             "titleSize": "h6"
          },
          {
@@ -1737,7 +1737,7 @@
             "repeatIteration": null,
             "repeatRowId": null,
             "showTitle": true,
-            "title": "Index gateway",
+            "title": "Index Gateway",
             "titleSize": "h6"
          },
          {
@@ -2237,7 +2237,7 @@
             "repeatIteration": null,
             "repeatRowId": null,
             "showTitle": true,
-            "title": "Bloom gateway",
+            "title": "Bloom Gateway",
             "titleSize": "h6"
          },
          {

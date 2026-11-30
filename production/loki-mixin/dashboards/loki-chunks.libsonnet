@@ -17,7 +17,7 @@ local utils = import 'mixin-utils/utils.libsonnet';
                         .addNamespace()
                         .addTag()
                         .addRow(
-                          $.row('In-memory chunks')
+                          $.row('In-memory chunks and streams')
                           .addPanel(
                             $.newQueryPanel('Chunks') +
                             $.queryPanel('sum(loki_ingester_memory_chunks{%s})' % dashboards['loki-chunks.json'].labelsSelector, 'series'),

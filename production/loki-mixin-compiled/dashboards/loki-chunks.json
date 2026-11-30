@@ -125,7 +125,7 @@
             "repeatIteration": null,
             "repeatRowId": null,
             "showTitle": true,
-            "title": "In-memory chunks",
+            "title": "In-memory chunks and streams",
             "titleSize": "h6"
          },
          {

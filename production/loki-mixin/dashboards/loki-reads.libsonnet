@@ -247,7 +247,7 @@ local utils = import 'mixin-utils/utils.libsonnet';
                          )
                        )
                        .addRow(
-                         $.row('Query-frontend')
+                         $.row('Query Frontend')
                          .addPanel(
                            $.newQueryPanel('Requests / sec') +
                            $.newQpsPanel('loki_request_duration_seconds_count{%s route=~"%s"}' % [dashboards['loki-reads.json'].queryFrontendSelector, http_routes])
@@ -351,7 +351,7 @@ local utils = import 'mixin-utils/utils.libsonnet';
                          )
                        )
                        .addRow(
-                         $.row('Index gateway')
+                         $.row('Index Gateway')
                          .addPanel(
                            $.newQueryPanel('Requests / sec') +
                            $.newQpsPanel('loki_request_duration_seconds_count{%s route=~"%s"}' % [dashboards['loki-reads.json'].indexGatewaySelector, grpc_routes])
@@ -376,7 +376,7 @@ local utils = import 'mixin-utils/utils.libsonnet';
                          )
                        )
                        .addRow(
-                         $.row('Bloom gateway')
+                         $.row('Bloom Gateway')
                          .addPanel(
                            $.newQueryPanel('Requests / sec') +
                            $.newQpsPanel('loki_request_duration_seconds_count{%s route=~"%s"}' % [dashboards['loki-reads.json'].bloomGatewaySelector, grpc_routes])
@@ -401,7 +401,7 @@ local utils = import 'mixin-utils/utils.libsonnet';
                          )
                        )
                        .addRow(
-                         $.row('TSDB index')
+                         $.row('TSDB Index')
                          .addPanel(
                            $.newQueryPanel('Index read rate') +
                            $.newQpsPanel('loki_index_request_duration_seconds_count{%s operation!="index_chunk"}' % dashboards['loki-reads.json'].querierSelector)

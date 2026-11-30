@@ -36,7 +36,7 @@
 
       // --- Query Frontend ---
       .addRow($.componentRow(
-        'Query-frontend',
+        'Query Frontend',
         $.containerCPUUsagePanel('CPU', 'query-frontend'),
         $.containerMemoryWorkingSetPanel('Memory (working set)', 'query-frontend'),
         $.goHeapAllocPanel('Memory (Go heap allocated)', 'query-frontend'),
@@ -47,7 +47,7 @@
 
       // --- Query Scheduler ---
       .addRow($.componentRow(
-        'Query-scheduler',
+        'Query Scheduler',
         $.containerCPUUsagePanel('CPU', 'query-scheduler'),
         $.containerMemoryWorkingSetPanel('Memory (working set)', 'query-scheduler'),
         $.goHeapAllocPanel('Memory (Go heap allocated)', 'query-scheduler'),
@@ -75,7 +75,7 @@
 
       // --- Index Gateway ---
       .addRow($.componentRow(
-        'Index gateway',
+        'Index Gateway',
         $.CPUUsagePanel('CPU', index_gateway_pod_matcher),
         $.memoryWorkingSetPanel('Memory (working set)', index_gateway_pod_matcher),
         $.goHeapAllocPanel('Memory (Go heap allocated)', index_gateway_job_matcher),
@@ -92,7 +92,7 @@
 
       // --- Bloom Gateway ---
       .addRow($.componentRow(
-        'Bloom gateway',
+        'Bloom Gateway',
         $.containerCPUUsagePanel('CPU', 'bloom-gateway'),
         $.containerMemoryWorkingSetPanel('Memory (working set)', 'bloom-gateway'),
         $.goHeapAllocPanel('Memory (Go heap allocated)', 'bloom-gateway'),

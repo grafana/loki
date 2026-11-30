@@ -158,7 +158,7 @@
           "refId": "B"
         }
       ],
-      "title": "Bloom gateway filter ratio (server)",
+      "title": "Bloom Gateway filter ratio (server)",
       "type": "timeseries"
     },
     {
@@ -252,7 +252,7 @@
           "refId": "B"
         }
       ],
-      "title": "Selected range: Bloom gateway filter ratio (server)",
+      "title": "Selected range: Bloom Gateway filter ratio (server)",
       "type": "gauge"
     },
     {
@@ -523,7 +523,7 @@
           "refId": "B"
         }
       ],
-      "title": "Index gateway filter ratio (client)",
+      "title": "Index Gateway filter ratio (client)",
       "type": "timeseries"
     },
     {
@@ -617,7 +617,7 @@
           "refId": "B"
         }
       ],
-      "title": "Selected range: Index gateway filter ratio (client)",
+      "title": "Selected range: Index Gateway filter ratio (client)",
       "type": "gauge"
     },
     {
@@ -835,7 +835,7 @@
           "refId": "A"
         }
       ],
-      "title": "By route index gateway filter ratio (client)",
+      "title": "By route Index Gateway filter ratio (client)",
       "type": "timeseries"
     },
     {
@@ -1393,7 +1393,7 @@
           "type": "timeseries"
         }
       ],
-      "title": "Bloom recorder",
+      "title": "Bloom Recorder",
       "type": "row"
     },
     {

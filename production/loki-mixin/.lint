@@ -105,9 +105,9 @@ exclusions:
       - dashboard: "Loki / Logs"
         panel: "Log Rate"
       - dashboard: "Loki / Bloom Gateway"
-        panel: "Selected range: Index gateway filter ratio (client)"
+        panel: "Selected range: Index Gateway filter ratio (client)"
       - dashboard: "Loki / Bloom Gateway"
-        panel: "Selected range: Bloom gateway filter ratio (server)"
+        panel: "Selected range: Bloom Gateway filter ratio (server)"
   target-rate-interval-rule:
     reason: "This query is using an offset, the lint failure here is not for a rate interval"
     entries:
