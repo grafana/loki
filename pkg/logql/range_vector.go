@@ -499,8 +499,11 @@ type streamRangeVectorIterator struct {
 	metrics                              map[string]labels.Labels
 	at                                   []promql.Sample
 	limits                               iteratorLimits
-	counterReserved                      int // number of series reserved from the limits counter for the current step; the limit applies per step, not to the whole operation
-	err                                  error
+	// counterReserved is the number of series held for the current step, to be released before the next step.
+	// It contributed to the queries intermediate series counter limits.counter. That counter is shared by all iterators
+	// in the query evaluator tree
+	counterReserved int
+	err             error
 }
 
 func (r *streamRangeVectorIterator) Next() bool {
