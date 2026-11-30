@@ -88,7 +88,7 @@ func (s threadState) String() string {
 
 // thread represents a worker thread that executes one task at a time.
 type thread struct {
-	Bucket          objstore.Bucket
+	IndexBucket     objstore.Bucket
 	DataBucket      objstore.Bucket
 	Logger          log.Logger
 	ScratchStore    scratch.Store
@@ -193,6 +193,12 @@ func (t *thread) runJob(ctx context.Context, job *threadJob) {
 		slotOutcome = t.sendTaskResult(ctx, job, taskType, result, slotPhase, logger)
 		return
 	}
+	// A root without a task name gets no task key, because node_type on the
+	// "starting task" line identifies it.
+	if name, ok := physical.TaskName(root); ok {
+		logger = log.With(logger, "task", name)
+	}
+
 	defer pprof.SetGoroutineLabels(ctx)
 	ctx = pprof.WithLabels(ctx, pprof.Labels("node_type", root.Type().String()))
 	pprof.SetGoroutineLabels(ctx)
@@ -217,7 +223,7 @@ func (t *thread) runJob(ctx context.Context, job *threadJob) {
 	level.Info(logger).Log(startFields...)
 
 	cfg := executor.Config{
-		Bucket:          t.Bucket,
+		IndexBucket:     t.IndexBucket,
 		DataBucket:      t.DataBucket,
 		ScratchStore:    t.ScratchStore,
 		IndexobjCfg:     t.IndexobjCfg,
