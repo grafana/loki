@@ -47,6 +47,12 @@ const (
 	fallbackOwnersFailed    = "owners_failed"
 )
 
+// healthCheckTimeout bounds one health check of a resolver instance. The check runs in the client
+// process. When that process is busy, a check can take seconds although the instance answers in
+// milliseconds. A shorter timeout drops a healthy instance from the pool, and the next call opens a
+// new connection.
+const healthCheckTimeout = 10 * time.Second
+
 // maxRequestEntries caps the index objects that one call names. The gRPC server limits the size of a
 // request message, and each index object takes about 100 bytes. A larger set of runs goes in several
 // calls. A single run that exceeds the cap goes in no call, and the metastore reads it.
@@ -129,7 +135,7 @@ func NewClient(cfg ClientConfig, r ring.ReadRing, logger log.Logger, reg prometh
 	poolCfg := ring_client.PoolConfig{
 		CheckInterval:      15 * time.Second,
 		HealthCheckEnabled: true,
-		HealthCheckTimeout: 2 * time.Second,
+		HealthCheckTimeout: healthCheckTimeout,
 	}
 	clients := promauto.With(reg).NewGauge(prometheus.GaugeOpts{
 		Namespace: constants.Loki,
