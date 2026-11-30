@@ -5893,6 +5893,18 @@ label_results_cache:
   # compression. Supported values are: 'snappy' and ''.
   # CLI flag: -frontend.label-results-cache.compression
   [compression: <string> | default = ""]
+
+# Experimental: The over-read factor of a query that prefers data objects. It
+# sets the maximum number of shards to this value times the number of shard
+# buckets of the tenant. Must be a power of two from 1 to 256.
+# CLI flag: -querier.dataobj-max-over-read-factor
+[dataobj_max_over_read_factor: <int> | default = 8]
+
+# Experimental: The minimum split interval of a query that prefers data objects.
+# A longer interval is rounded up to a multiple of this value. Must be greater
+# than 0.
+# CLI flag: -querier.dataobj-min-split-interval
+[dataobj_min_split_interval: <duration> | default = 12h]
 ```
 
 ### query_scheduler
