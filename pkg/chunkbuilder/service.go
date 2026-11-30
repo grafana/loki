@@ -362,6 +362,12 @@ func (s *Service) stopping(failureCase error) error {
 		s.removeShutdownMarker()
 		return modules.ErrStopProcess
 	}
+	// A failed lifecycler may have left the owner of the partition in the
+	// ring, so the stop fails rather than look clean, and the marker stays for
+	// the next start, as the ingester fails with the errors of what it stops.
+	if failureCase == nil && lifecyclerErr != nil {
+		return fmt.Errorf("the partition ring lifecycler failed: %w", lifecyclerErr)
+	}
 	return failureCase
 }
 

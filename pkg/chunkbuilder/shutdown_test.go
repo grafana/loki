@@ -3,6 +3,7 @@ package chunkbuilder
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -165,6 +166,41 @@ func TestService_KeepsThePreparationAcrossARestart(t *testing.T) {
 		require.ErrorIs(t, s.AwaitTerminated(context.Background()), modules.ErrStopProcess)
 		requireMarker(t, shutdownmarker.GetPath(cfg.ShutdownMarkerPath), false)
 	})
+}
+
+func TestService_StopFailsWithTheLifecyclerFailure(t *testing.T) {
+	for _, prepared := range []bool{true, false} {
+		t.Run(fmt.Sprintf("prepared=%t", prepared), func(t *testing.T) {
+			cfg := testConfig(t, 0)
+			cfg.ShutdownMarkerPath = t.TempDir()
+			s, _ := newTestServiceWithConfig(t, cfg, newFakeReader(), nil)
+			marker := shutdownmarker.GetPath(cfg.ShutdownMarkerPath)
+			if prepared {
+				require.NoError(t, shutdownmarker.Create(marker))
+				s.setPrepareShutdown()
+			}
+			// What starting sets before it starts the lifecycler.
+			offsets, err := s.newOffsets()
+			require.NoError(t, err)
+			s.offsets = offsets
+			s.reader, err = s.newReader()
+			require.NoError(t, err)
+
+			// The lifecycler fails, while running did not see it: without
+			// its partition, it waits for it until its start times out.
+			s.lifecycler.SetCreatePartitionOnStartup(false)
+			ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+			defer cancel()
+			require.NoError(t, s.lifecycler.StartAsync(ctx))
+			require.Error(t, s.lifecycler.AwaitTerminated(context.Background()))
+			require.Equal(t, services.Failed, s.lifecycler.State())
+
+			err = s.stopping(nil)
+			require.ErrorContains(t, err, "the partition ring lifecycler failed")
+			require.NotErrorIs(t, err, modules.ErrStopProcess, "a stop whose lifecycler failed does not look clean")
+			requireMarker(t, marker, prepared)
+		})
+	}
 }
 
 // request sends a request with method to handler, and returns the status code
