@@ -66,8 +66,8 @@ type pairWindowPlan struct {
 }
 
 // legacyPolicy decides what planning does with a legacy index run: an index
-// run whose log objects form more than one log run. The phased planner
-// writes such index runs, and the coupled planner never does.
+// run whose log objects form more than one log run. Planner version 1 wrote
+// such index runs, and the coupled planner never does.
 type legacyPolicy int
 
 const (
@@ -109,10 +109,6 @@ type pairPlanner struct {
 	// uncompressed log size of the pairs in one merge for a tenant, in bytes.
 	// 0 means no maximum.
 	maxLogsRunUncompressedBytes func(tenant string) uint64
-
-	// minCompactionSize is the smallest total log size of a layout group
-	// that planning merges, in uncompressed bytes.
-	minCompactionSize uint64
 
 	// maxLogTaskSize is the largest uncompressed input of one LogMerge task.
 	// 0 disables the split.
@@ -407,9 +403,8 @@ func (c pairCandidate) logObjects() []string {
 // never merge.
 //
 // In each layout group, the size-leveled strategy takes groups of exactly K
-// pairs from one level. planMerges skips a layout group whose pairs together
-// are below minCompactionSize, a merge whose pairs together reach the
-// maximum run size of the tenant, and a merge with a sort prefix above
+// pairs from one level. planMerges skips a merge whose pairs together reach
+// the maximum run size of the tenant, and a merge with a sort prefix above
 // maxKeySize. The pairs of a skipped merge stay as they are.
 func (p *pairPlanner) planMerges(logger log.Logger, tenant string, window time.Time, pairs []pair) []*pairMerge {
 	groups := make(map[layoutKey][]pair)
@@ -446,11 +441,6 @@ func (p *pairPlanner) planLayoutGroupMerges(logger log.Logger, tenant string, wi
 			indexRunOfObject[section.Ref.ObjectPath] = source.indexRun
 		}
 	}
-	if v2.BelowMinCompactionSize(logRuns, p.minCompactionSize) {
-		level.Debug(logger).Log("msg", "pair-compaction: layout group below the minimum compaction size, skipping", "pairs", len(pairs))
-		return nil
-	}
-
 	maxLogsRunUncompressedBytes := p.maxLogsRunUncompressedBytes(tenant)
 	strategy := v2.NewCappedSizeLeveledStrategy(p.strategy, maxLogsRunUncompressedBytes)
 	if capped := strategy.CappedRuns(logRuns); capped > 0 {

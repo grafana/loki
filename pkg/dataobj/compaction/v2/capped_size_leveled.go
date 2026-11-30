@@ -27,12 +27,6 @@ func NewCappedSizeLeveledStrategy(inner *SizeLeveledStrategy, maxLogsRunUncompre
 	return &CappedSizeLeveledStrategy{inner: inner, maxLogsRunUncompressedBytes: maxLogsRunUncompressedBytes}
 }
 
-// NeedsCompaction reports whether Plan returns at least one merge task.
-func (s *CappedSizeLeveledStrategy) NeedsCompaction(runs []Run) bool {
-	merges, _, _ := s.plan(runs, "")
-	return len(merges) > 0
-}
-
 // CappedRuns returns the number of runs that Plan does not merge, because
 // their group sums to the maximum run size or above.
 func (s *CappedSizeLeveledStrategy) CappedRuns(runs []Run) int {

@@ -78,20 +78,29 @@ type planRun struct {
 	retryCtx context.Context
 }
 
-// RunToCompletion executes every plan and returns the artifacts of each plan,
-// in plan order. Each plan runs under the actor of its root node.
+// admitFunc blocks until a plan may start, or until ctx is done. The plan
+// calls release when it finishes, after its last attempt.
+type admitFunc func(ctx context.Context) (release func(), err error)
+
+// RunAdmitted executes every plan and returns the artifacts of each plan, in
+// plan order. Each plan runs under the actor of its root node. A nil admit
+// adds no wait.
+//
+// Each plan waits for admit before its first attempt. Cancelling ctx does not
+// stop the wait, so every plan of the call still runs. A failed plan stops the
+// waits of the plans that did not start.
 //
 // A failed plan runs again up to maxRetries times, after an exponential
 // backoff. Failures often come in bursts, for example while the scheduler or
 // a worker restarts, and the backoff lets a later attempt outlast the burst.
 //
-// RunToCompletion returns an error if any plan fails with no retry left, and
-// then returns no artifacts. The first such failure cancels the running
-// plans, and the plans that did not start yet do not run.
+// RunAdmitted returns an error if any plan fails with no retry left, and then
+// returns no artifacts. The first such failure cancels the running plans, and
+// the plans that did not start yet do not run.
 //
 // Cancelling ctx, at shutdown or when the tenant stops, does not stop the
 // plans. Compaction needs this, because a cancelled plan wastes the work of
-// a long merge. Plans that did not start yet still start, so RunToCompletion
+// a long merge. Plans that did not start yet still start, so RunAdmitted
 // returns only after every plan finishes. Cancelling ctx stops only the
 // retries: a plan that fails after ctx is done fails the run at once.
 //
@@ -105,25 +114,13 @@ type planRun struct {
 //     fails the attempt.
 //
 // No-work decisions belong to planning, before dispatch.
-func (d *planDispatcher) RunToCompletion(ctx context.Context, tenant string, plans []*physical.Plan) ([][]v2.ResultArtifact, error) {
-	return d.run(ctx, context.WithoutCancel(ctx), tenant, plans, nil)
-}
-
-// admitFunc blocks until a plan may start, or until ctx is done. The plan
-// calls release when it finishes, after its last attempt.
-type admitFunc func(ctx context.Context) (release func(), err error)
-
-// RunAdmitted is like RunToCompletion, but each plan waits for admit before
-// its first attempt. Cancelling ctx does not stop the wait, so every plan of
-// the call still runs. A failed plan stops the waits of the plans that did not
-// start.
 func (d *planDispatcher) RunAdmitted(ctx context.Context, tenant string, plans []*physical.Plan, admit admitFunc) ([][]v2.ResultArtifact, error) {
 	return d.run(ctx, context.WithoutCancel(ctx), tenant, plans, admit)
 }
 
-// RunCancellable is like RunToCompletion, but cancelling ctx also stops the
-// plans. A running plan fails, and the plans that did not start yet do not
-// run. RunCancellable then returns an error and no artifacts.
+// RunCancellable is like RunAdmitted with no admit, but cancelling ctx also
+// stops the plans. A running plan fails, and the plans that did not start yet
+// do not run. RunCancellable then returns an error and no artifacts.
 //
 // Use RunCancellable for plans that are safe to stop at any time and cheap
 // to run again.

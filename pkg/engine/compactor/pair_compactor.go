@@ -81,9 +81,8 @@ func (c *coordinator) newPairPlanner(cache *logSectionsCache) *pairPlanner {
 		metrics:                     c.metrics,
 		strategy:                    c.logMergePlanningStrategy,
 		maxLogsRunUncompressedBytes: c.limits.MaxLogsRunSizeUncompressedBytes,
-		minCompactionSize:           uint64(c.cfg.LogMinCompactionSize),
-		maxLogTaskSize:              uint64(c.cfg.LogMaxTaskSize),
-		maxKeySize:                  uint64(c.cfg.LogMaxKeySize),
+		maxLogTaskSize:              uint64(c.cfg.MaxLogTaskSize),
+		maxKeySize:                  uint64(c.cfg.MaxKeySize),
 		cache:                       cache,
 	}
 }
@@ -104,15 +103,15 @@ func (c *coordinator) newPairCompactor(tenant string) *pairCompactor {
 		clock:            c.clock,
 		sleep:            c.sleep,
 		rescanInterval:   c.cfg.RescanInterval,
-		maxIndexTaskSize: uint64(c.cfg.MaxTaskSize),
+		maxIndexTaskSize: uint64(c.cfg.MaxIndexTaskSize),
 		slots:            newTaskSlots(c.cfg.MaxRunningCompactionTasks),
 		leases:           newRunLeases(),
 	}
 }
 
 // run plans and starts jobs for the tenant every rescanInterval, until ctx is
-// cancelled or log compaction of the tenant is disabled. The supervisor starts
-// run again if log compaction comes back on.
+// cancelled or compaction of the tenant is disabled. The supervisor starts run
+// again if compaction comes back on.
 //
 // Jobs that did not start stop when run returns. A job that started runs its
 // tasks to completion and swaps the ToC. run returns after every job ends.
@@ -124,8 +123,8 @@ func (p *pairCompactor) run(ctx context.Context) {
 	}()
 
 	for jobsCtx.Err() == nil {
-		if _, runLog := p.limits.CompactionPhases(p.tenant); !runLog {
-			level.Info(p.logger).Log("msg", "pair-compaction: stopping, because log compaction is disabled for the tenant")
+		if !p.limits.CompactionEnabled(p.tenant) {
+			level.Info(p.logger).Log("msg", "pair-compaction: stopping, because compaction is disabled for the tenant")
 			return
 		}
 		p.planAndStart(jobsCtx)

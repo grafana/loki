@@ -238,24 +238,12 @@ func TestPlanPairWindow(t *testing.T) {
 		require.Equal(t, float64(1), testutil.ToFloat64(c.metrics.pairSkippedIndexesTotal.WithLabelValues("acme", pairSkipReasonNoStats)))
 	})
 
-	t.Run("skips a layout group below the minimum compaction size", func(t *testing.T) {
-		bucket := objstore.NewInMemBucket()
-		seedPairIndex(ctx, t, bucket, "indexes/a", schema, testLogObject{"logs/a", "a", "z"})
-		seedPairIndex(ctx, t, bucket, "indexes/b", schema, testLogObject{"logs/b", "a", "z"})
-		c := newCoordinator(t, bucket)
-		c.cfg.LogMinCompactionSize = flagext.Bytes(401)
-
-		plan, err := c.newPairPlanner(newLogSectionsCache("acme", c.metrics)).planWindow(ctx, "acme", imWindow(), leaseSnapshot{}, splitLegacy)
-		require.NoError(t, err)
-		require.Empty(t, plan.jobs)
-	})
-
 	t.Run("skips a merge with a sort prefix above the maximum key size", func(t *testing.T) {
 		bucket := objstore.NewInMemBucket()
 		seedPairIndex(ctx, t, bucket, "indexes/a", schema, testLogObject{"logs/a", "a", "z"})
 		seedPairIndex(ctx, t, bucket, "indexes/b", schema, testLogObject{"logs/b", "a", "z"})
 		c := newCoordinator(t, bucket)
-		c.cfg.LogMaxKeySize = flagext.Bytes(199)
+		c.cfg.MaxKeySize = flagext.Bytes(199)
 
 		plan, err := c.newPairPlanner(newLogSectionsCache("acme", c.metrics)).planWindow(ctx, "acme", imWindow(), leaseSnapshot{}, splitLegacy)
 		require.NoError(t, err)
@@ -314,7 +302,7 @@ func TestPlanPairWindow(t *testing.T) {
 		seedPairIndex(ctx, t, bucket, "indexes/a", schema, testLogObject{"logs/a", "a", "z"})
 		seedPairIndex(ctx, t, bucket, "indexes/b", schema, testLogObject{"logs/b", "a", "z"})
 		c := newCoordinator(t, bucket)
-		c.cfg.LogMaxTaskSize = flagext.Bytes(200)
+		c.cfg.MaxLogTaskSize = flagext.Bytes(200)
 
 		plan, err := c.newPairPlanner(newLogSectionsCache("acme", c.metrics)).planWindow(ctx, "acme", imWindow(), leaseSnapshot{}, splitLegacy)
 		require.NoError(t, err)

@@ -16,23 +16,17 @@ import (
 // PairPlanConfig holds the settings of PlanPairs. Each field matches a flag
 // of the compactor.
 type PairPlanConfig struct {
-	// LogMaxRunsPerTask is the number of pairs in each merge (K). Same as
-	// -dataobj.compaction.logs.max-runs-per-task. It must be at least 2.
-	LogMaxRunsPerTask int
+	// MaxRunsPerTask is the number of pairs in each merge (K). Same as
+	// -dataobj.compaction.max-runs-per-task. It must be at least 2.
+	MaxRunsPerTask int
 
-	// LogMinCompactionSize is the smallest total log size of a layout group
-	// that planning merges, in uncompressed bytes. Same as
-	// -dataobj.compaction.logs.min-compaction-size.
-	LogMinCompactionSize uint64
+	// MaxLogTaskSize is the largest uncompressed input of one LogMerge task.
+	// Same as -dataobj.compaction.max-log-task-size. 0 disables the split.
+	MaxLogTaskSize uint64
 
-	// LogMaxTaskSize is the largest uncompressed input of one LogMerge task.
-	// Same as -dataobj.compaction.logs.max-task-size. 0 disables the split.
-	LogMaxTaskSize uint64
-
-	// LogMaxKeySize is the largest uncompressed input of one sort prefix in
-	// a merge. Same as -dataobj.compaction.logs.max-key-size. 0 disables the
-	// check.
-	LogMaxKeySize uint64
+	// MaxKeySize is the largest uncompressed input of one sort prefix in a
+	// merge. Same as -dataobj.compaction.max-key-size. 0 disables the check.
+	MaxKeySize uint64
 
 	// LogsMaxRunUncompressedBytes is the exclusive upper bound of the summed
 	// uncompressed log size of the pairs in one merge. Same as the per-tenant
@@ -54,8 +48,8 @@ type PairPlanConfig struct {
 	Now time.Time
 }
 
-// PairPlan is the work that the coupled planner (planner version 2) would start
-// in one window of a tenant.
+// PairPlan is the work that the coupled planner would start in one window of a
+// tenant.
 type PairPlan struct {
 	// IndexRuns is the number of index runs in the ToC of the window.
 	IndexRuns int
@@ -181,7 +175,7 @@ func PlanPairs(ctx context.Context, logger log.Logger, bucket objstore.Bucket, t
 	if ratio == 0 {
 		ratio = v2.DefaultSizeLevelRatio
 	}
-	strategy, err := v2.NewSizeLeveledStrategy(base, ratio, cfg.LogMaxRunsPerTask)
+	strategy, err := v2.NewSizeLeveledStrategy(base, ratio, cfg.MaxRunsPerTask)
 	if err != nil {
 		return PairPlan{}, fmt.Errorf("size levels: %w", err)
 	}
@@ -192,9 +186,8 @@ func PlanPairs(ctx context.Context, logger log.Logger, bucket objstore.Bucket, t
 		metrics:                     metrics,
 		strategy:                    strategy,
 		maxLogsRunUncompressedBytes: func(string) uint64 { return cfg.LogsMaxRunUncompressedBytes },
-		minCompactionSize:           cfg.LogMinCompactionSize,
-		maxLogTaskSize:              cfg.LogMaxTaskSize,
-		maxKeySize:                  cfg.LogMaxKeySize,
+		maxLogTaskSize:              cfg.MaxLogTaskSize,
+		maxKeySize:                  cfg.MaxKeySize,
 		cache:                       newLogSectionsCache(tenant, metrics),
 	}
 	now := cfg.Now

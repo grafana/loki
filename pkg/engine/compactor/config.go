@@ -26,16 +26,10 @@ type Config struct {
 	// even if their target is selected.
 	Enabled bool `yaml:"enabled"`
 
-	// MaxRunningCompactionTasks caps how many IndexMerge tasks the coordinator
-	// runs concurrently per tenant. Zero means unlimited (one goroutine per task
-	// with no admission throttle). Negative values are rejected at config
-	// validation.
+	// MaxRunningCompactionTasks caps how many compaction tasks of every kind
+	// the coordinator runs concurrently per tenant. Zero means unlimited.
+	// Negative values are rejected at config validation.
 	MaxRunningCompactionTasks int `yaml:"max_running_compaction_tasks"`
-
-	// LogMaxRunningCompactionTasks caps how many LogMerge tasks the coordinator
-	// runs concurrently per tenant. Zero means unlimited. Negative values are
-	// rejected at config validation.
-	LogMaxRunningCompactionTasks int `yaml:"logs_max_running_compaction_tasks"`
 
 	// TaskMaxRetries is how many times the coordinator runs a failed
 	// compaction task again. The coordinator does not retry after shutdown
@@ -53,19 +47,9 @@ type Config struct {
 	TaskRetryMaxBackoff time.Duration `yaml:"task_retry_max_backoff"`
 
 	// PollingInterval is the cadence of the coordinator's main loop. Each
-	// tick reads the most-recent ToC and plans compaction per tenant.
+	// tick lists the tenants with a ToC and starts or stops the worker of
+	// each tenant. The workers plan every RescanInterval.
 	PollingInterval time.Duration `yaml:"polling_interval"`
-
-	// MinBackoff is the minimum wait a per-tenant worker applies between
-	// compaction phases. It is both the floor between productive phases and the
-	// starting point of the exponential backoff that idle or failing tenants
-	// grow toward MaxBackoff.
-	MinBackoff time.Duration `yaml:"min_backoff"`
-
-	// MaxBackoff caps the exponential backoff a per-tenant worker applies after
-	// consecutive no-work (converged or empty) or failing phases, so a worker
-	// with nothing to do stops hammering object storage.
-	MaxBackoff time.Duration `yaml:"max_backoff"`
 
 	// Lookback is how far before the current metastore window the
 	// coordinator compacts. The coordinator compacts the current window and
@@ -74,65 +58,44 @@ type Config struct {
 	// through the preceding window while the current window has no ToC yet.
 	Lookback time.Duration `yaml:"lookback"`
 
-	// MaxRunsPerTask (K in the K-way merge) is the maximum number of runs a
-	// single IndexMerge task may consume. Memory grows linearly with K.
+	// MaxRunsPerTask (K in the K-way merge) is the number of log and index
+	// pairs in each planned merge. The planner merges only groups of K pairs
+	// from one size level, and keeps the other pairs unmerged.
+	//
+	// MaxLogTaskSize can split a planned LogMerge into tasks by key range. A
+	// split task holds only the runs with data in its range, so it can hold
+	// fewer than K runs.
 	MaxRunsPerTask int `yaml:"max_runs_per_task"`
 
-	// MaxTaskSize is the maximum uncompressed postings size of one IndexMerge
-	// task. The planner splits a larger merge into tasks by posting key span,
-	// which run in parallel and together write one index run. 0 disables the
-	// split.
-	MaxTaskSize flagext.Bytes `yaml:"max_task_size"`
+	// MaxIndexTaskSize is the maximum uncompressed postings size of one
+	// IndexMerge task. The planner splits a larger merge into tasks by posting
+	// key span, which run in parallel and together write one index run. 0
+	// disables the split.
+	MaxIndexTaskSize flagext.Bytes `yaml:"max_index_task_size"`
 
-	// LogMaxRunsPerTask (K for log compaction) is the number of runs in each
-	// planned log merge. Log compaction merges only groups of K runs from one
-	// size level, and keeps the other runs unmerged.
-	//
-	// LogMaxTaskSize can split a planned merge into tasks by key range. A
-	// split task holds only the runs with data in its range, so it can hold
-	// fewer than K runs. Kept separate from index max runs.
-	LogMaxRunsPerTask int `yaml:"logs_max_runs_per_task"`
-
-	// LogMinCompactionSize is the minimum total compactable data (sum of all
-	// runs' uncompressed size) that justifies log compaction. Windows below
-	// this floor are skipped.
-	LogMinCompactionSize flagext.Bytes `yaml:"logs_min_compaction_size"`
-
-	// LogMaxTaskSize is the maximum uncompressed input size of one LogMerge
+	// MaxLogTaskSize is the maximum uncompressed input size of one LogMerge
 	// task. The planner splits a larger merge into tasks by stream sort
 	// prefix. 0 disables the split.
-	LogMaxTaskSize flagext.Bytes `yaml:"logs_max_task_size"`
+	MaxLogTaskSize flagext.Bytes `yaml:"max_log_task_size"`
 
-	// LogMaxKeySize is the maximum uncompressed input of one stream sort
-	// prefix in a planned log merge. The planner skips a merge with a larger
-	// sort prefix and keeps its runs unmerged. 0 disables the check.
-	LogMaxKeySize flagext.Bytes `yaml:"logs_max_key_size"`
+	// MaxKeySize is the maximum uncompressed input of one stream sort prefix
+	// in a planned merge. The planner skips a merge with a larger sort prefix
+	// and keeps its runs unmerged. 0 disables the check.
+	MaxKeySize flagext.Bytes `yaml:"max_key_size"`
 
 	// ToCConsolidateTimeout bounds the coordinator's inline ReplaceIndexPointers
 	// call. NOT a task TTL — applied as context.WithTimeout around the metastore
-	// RPC; on expiry the cycle aborts inline and the next polling tick re-plans.
+	// RPC; on expiry the job fails and the next rescan plans again.
 	ToCConsolidateTimeout time.Duration `yaml:"toc_consolidate_timeout"`
 
 	// DryRun, when true, skips the post-compaction ReplaceIndexPointers ToC
-	// swap. Planning and IndexMerge task execution still run and the
-	// per-output audit log is still emitted, but the ToC is never mutated.
-	// Intended for testing index compaction.
+	// swap. Planning and task execution still run and the per-output audit
+	// log is still emitted, but the ToC is never mutated. Intended for
+	// testing compaction.
 	DryRun bool `yaml:"dry_run"`
 
-	// PlannerVersion selects the planner version of each tenant. Stored as
-	// uint because the standard library's flag package does not provide
-	// Uint32Var.
-	//
-	//   - plannerVersionPhased, planner version 1, alternates IndexMerge and
-	//     LogMerge phases.
-	//   - plannerVersionCoupled, planner version 2, merges log and index pairs. Each merge rewrites
-	//     LogMaxRunsPerTask pairs of one size level into one pair. A LogMerge
-	//     runs first. An IndexMerge of its outputs follows only if the
-	//     LogMerge wrote more than one index.
-	PlannerVersion uint `yaml:"planner_version"`
-
-	// RescanInterval is how often the coupled planner scans the windows of
-	// a tenant and plans new merges. Only plannerVersionCoupled uses it.
+	// RescanInterval is how often the planner scans the windows of a tenant
+	// and plans new merges.
 	RescanInterval time.Duration `yaml:"rescan_interval"`
 
 	// Scheduler holds the scheduler-side knobs: advertise_addr and
@@ -249,30 +212,25 @@ func (cfg *Config) taskRetryBackoff() backoff.Config {
 	return backoff.Config{MinBackoff: cfg.TaskRetryMinBackoff, MaxBackoff: cfg.TaskRetryMaxBackoff}
 }
 
-// Values of Config.PlannerVersion.
-const (
-	plannerVersionPhased  uint = 1
-	plannerVersionCoupled uint = 2
-)
+// plannerVersion is the version of the planner, which merges log and index
+// pairs. Each merge rewrites MaxRunsPerTask pairs of one size level into one
+// pair. A LogMerge runs first. An IndexMerge of its outputs follows only if
+// the LogMerge wrote more than one index.
+const plannerVersion = 2
 
 // Default values intentionally chosen conservative for the scaffold; the
 // real values get tuned alongside the coordinator in a follow-up change.
 const (
-	defaultMaxRunningCompactionTasks    = 16
-	defaultLogMaxRunningCompactionTasks = 16
-	defaultTaskMaxRetries               = 3
-	defaultTaskRetryMinBackoff          = 10 * time.Second
-	defaultTaskRetryMaxBackoff          = time.Minute
-	defaultEndpoint                     = "/api/v2/compaction-frame"
+	defaultMaxRunningCompactionTasks = 16
+	defaultTaskMaxRetries            = 3
+	defaultTaskRetryMinBackoff       = 10 * time.Second
+	defaultTaskRetryMaxBackoff       = time.Minute
+	defaultEndpoint                  = "/api/v2/compaction-frame"
 
 	defaultPollingInterval       = 5 * time.Minute
-	defaultMinBackoff            = 1 * time.Minute
-	defaultMaxBackoff            = 15 * time.Minute
 	defaultLookback              = 12 * time.Hour
 	defaultMaxRunsPerTask        = 8
-	defaultLogMaxRunsPerTask     = 8
 	defaultToCConsolidateTimeout = 30 * time.Second
-	defaultPlannerVersion        = plannerVersionPhased
 	defaultRescanInterval        = 5 * time.Minute
 
 	defaultMaxConcurrentSweeps = 4
@@ -291,10 +249,7 @@ func (cfg *Config) RegisterFlagsWithPrefix(prefix string, f *flag.FlagSet) {
 		"Experimental: Enable dataobj compaction modules (planner and worker targets when selected via -target).")
 	f.IntVar(&cfg.MaxRunningCompactionTasks, prefix+"max-running-compaction-tasks",
 		defaultMaxRunningCompactionTasks,
-		"Experimental: Per-tenant-cycle cap on concurrent IndexMerge tasks dispatched by the coordinator. With planner version 2, the per-tenant cap on concurrent compaction tasks of every kind. 0 means unlimited (one goroutine per task with no admission throttle).")
-	f.IntVar(&cfg.LogMaxRunningCompactionTasks, prefix+"logs.max-running-compaction-tasks",
-		defaultLogMaxRunningCompactionTasks,
-		"Experimental: Per-tenant-cycle cap on concurrent LogMerge tasks dispatched by the coordinator. 0 means unlimited. Planner version 2 ignores this flag.")
+		"Experimental: Per-tenant cap on concurrent compaction tasks of every kind. 0 means unlimited.")
 	f.IntVar(&cfg.TaskMaxRetries, prefix+"task-max-retries", defaultTaskMaxRetries,
 		"Experimental: Number of times the coordinator runs a failed compaction task again. 0 disables retries.")
 	f.DurationVar(&cfg.TaskRetryMinBackoff, prefix+"task-retry-min-backoff", defaultTaskRetryMinBackoff,
@@ -302,35 +257,24 @@ func (cfg *Config) RegisterFlagsWithPrefix(prefix string, f *flag.FlagSet) {
 	f.DurationVar(&cfg.TaskRetryMaxBackoff, prefix+"task-retry-max-backoff", defaultTaskRetryMaxBackoff,
 		"Experimental: Longest wait before a retry of a failed compaction task.")
 	f.DurationVar(&cfg.PollingInterval, prefix+"polling-interval", defaultPollingInterval,
-		"Experimental: Coordinator main-loop cadence.")
-	f.DurationVar(&cfg.MinBackoff, prefix+"min-backoff", defaultMinBackoff,
-		"Experimental: Minimum wait a per-tenant worker applies between compaction phases, and the starting point of the exponential backoff idle or failing tenants grow toward max-backoff.")
-	f.DurationVar(&cfg.MaxBackoff, prefix+"max-backoff", defaultMaxBackoff,
-		"Experimental: Maximum wait a per-tenant worker backs off to after consecutive no-work (converged or empty) or failing phases, so an idle worker stops hammering object storage.")
+		"Experimental: How often the coordinator lists the tenants with a ToC and starts or stops the worker of each tenant.")
 	f.DurationVar(&cfg.Lookback, prefix+"lookback", defaultLookback,
 		"Experimental: How far before the current 12h metastore window to compact. The coordinator compacts the current window and every older window that the lookback reaches into, so the lookback rounds up to whole windows. Must be at least 12h, which compacts the current and immediately prior window.")
 	f.IntVar(&cfg.MaxRunsPerTask, prefix+"max-runs-per-task", defaultMaxRunsPerTask,
-		"Experimental: Maximum runs per IndexMerge task (K). Memory grows linearly with K.")
-	f.Var(&cfg.MaxTaskSize, prefix+"max-task-size",
+		"Experimental: Log and index pairs per planned merge (K), before max-log-task-size and max-index-task-size split it into tasks. The planner merges only groups of K pairs from one size level, so a larger K leaves more overlapping runs per window. Must be at least 2.")
+	f.Var(&cfg.MaxIndexTaskSize, prefix+"max-index-task-size",
 		"Experimental: Maximum uncompressed postings size of one IndexMerge task. The planner splits a larger merge into tasks by posting key. The tasks run in parallel and together write one index run. The planner estimates sizes from a sample of the posting keys and cuts only at sampled keys, so a task can exceed the maximum. The estimate shares the size of each postings section evenly over its rows, so a task over large bloom filters can exceed the maximum by more. Each task also merges the stats rows of some of the source indexes, which the maximum does not count. A worker that does not support the split fails its tasks, so upgrade every worker before you set it. 0 disables the split.")
-	f.IntVar(&cfg.LogMaxRunsPerTask, prefix+"logs.max-runs-per-task", defaultLogMaxRunsPerTask,
-		"Experimental: Runs per planned log merge (K for log compaction), before logs.max-task-size splits it into tasks. Log compaction merges only groups of K runs from one size level, so a larger K leaves more overlapping runs per window. Separate from max-runs-per-task to scale independently. Must be at least 2.")
-	_ = cfg.LogMinCompactionSize.Set("4MB")
-	f.Var(&cfg.LogMinCompactionSize, prefix+"logs.min-compaction-size",
-		"Experimental: Minimum total compactable data (sum of all runs' uncompressed size) that justifies log compaction. Windows below this floor are skipped.")
-	f.Var(&cfg.LogMaxTaskSize, prefix+"logs.max-task-size",
+	f.Var(&cfg.MaxLogTaskSize, prefix+"max-log-task-size",
 		"Experimental: Maximum uncompressed input size of one LogMerge task. The planner splits a larger merge into tasks by stream sort prefix and never splits one sort prefix. A task exceeds the maximum in two cases: a sort prefix above it gets a task of its own, and the last task of a merge can take in a leftover of up to 10% of it. 0 disables the split.")
-	_ = cfg.LogMaxKeySize.Set("100GB")
-	f.Var(&cfg.LogMaxKeySize, prefix+"logs.max-key-size",
-		"Experimental: Maximum uncompressed input of one stream sort prefix in a planned log merge. A merge writes all records of one sort prefix into one object, so this limits the size of the objects and the memory of a task. The planner skips a merge with a larger sort prefix and keeps its runs unmerged. 0 disables the check.")
+	_ = cfg.MaxKeySize.Set("100GB")
+	f.Var(&cfg.MaxKeySize, prefix+"max-key-size",
+		"Experimental: Maximum uncompressed input of one stream sort prefix in a planned merge. A merge writes all records of one sort prefix into one object, so this limits the size of the objects and the memory of a task. The planner skips a merge with a larger sort prefix and keeps its runs unmerged. 0 disables the check.")
 	f.DurationVar(&cfg.ToCConsolidateTimeout, prefix+"toc-consolidate-timeout", defaultToCConsolidateTimeout,
 		"Experimental: Coordinator-side timeout around the inline ToC ReplaceIndexPointers call. Not a task TTL.")
 	f.BoolVar(&cfg.DryRun, prefix+"dry-run", false,
-		"Experimental: Skip the post-compaction ToC ReplaceIndexPointers swap. Planning, IndexMerge task execution, and per-output audit logging still run, but the ToC is never mutated.")
-	f.UintVar(&cfg.PlannerVersion, prefix+"planner-version", defaultPlannerVersion,
-		"Experimental: Planner version of each tenant. Planner version 1 alternates IndexMerge and LogMerge phases. Planner version 2 merges log and index pairs: each merge rewrites logs.max-runs-per-task pairs of one size level into one pair. A LogMerge runs first. An IndexMerge of its outputs follows only if the LogMerge wrote more than one index. Planner version 2 compacts only tenants with log compaction enabled. Tenants with only index compaction enabled get no compaction.")
+		"Experimental: Skip the post-compaction ToC ReplaceIndexPointers swap. Planning, task execution, and per-output audit logging still run, but the ToC is never mutated.")
 	f.DurationVar(&cfg.RescanInterval, prefix+"rescan-interval", defaultRescanInterval,
-		"Experimental: How often planner version 2 scans the windows of a tenant and plans new merges. Merges planned by earlier scans keep running between scans.")
+		"Experimental: How often the planner scans the windows of a tenant and plans new merges. Merges planned by earlier scans keep running between scans.")
 	f.StringVar(&cfg.Scheduler.AdvertiseAddr, prefix+"scheduler.advertise-addr", "",
 		"Experimental: host:port the embedded compaction scheduler advertises to compaction workers. Empty string keeps the scheduler in-process-only.")
 	f.StringVar(&cfg.Scheduler.Endpoint, prefix+"scheduler.endpoint", defaultEndpoint,
@@ -390,9 +334,6 @@ func (cfg *Config) Validate() error {
 	if cfg.MaxRunningCompactionTasks < 0 {
 		return errInvalidMaxRunningCompactionTasks
 	}
-	if cfg.LogMaxRunningCompactionTasks < 0 {
-		return errInvalidLogMaxRunningCompactionTasks
-	}
 	if cfg.TaskMaxRetries < 0 {
 		return errInvalidTaskMaxRetries
 	}
@@ -402,26 +343,14 @@ func (cfg *Config) Validate() error {
 	if cfg.PollingInterval <= 0 {
 		return errInvalidPollingInterval
 	}
-	if cfg.MinBackoff <= 0 {
-		return errInvalidMinBackoff
-	}
-	if cfg.MaxBackoff < cfg.MinBackoff {
-		return errInvalidMaxBackoff
-	}
 	if cfg.Lookback < metastore.MetastoreWindowSize {
 		return errInvalidLookback
 	}
 	if cfg.ToCConsolidateTimeout <= 0 {
 		return errInvalidToCConsolidateTimeout
 	}
-	if cfg.MaxRunsPerTask <= 0 {
+	if cfg.MaxRunsPerTask < 2 {
 		return errInvalidMaxRunsPerTask
-	}
-	if cfg.LogMaxRunsPerTask < 2 {
-		return errInvalidLogMaxRunsPerTask
-	}
-	if cfg.LogMinCompactionSize == 0 {
-		return errInvalidLogMinCompactionSize
 	}
 	if cfg.TaskRetryMinBackoff <= 0 {
 		return errInvalidTaskRetryMinBackoff
@@ -429,10 +358,7 @@ func (cfg *Config) Validate() error {
 	if cfg.TaskRetryMaxBackoff < cfg.TaskRetryMinBackoff {
 		return errInvalidTaskRetryMaxBackoff
 	}
-	if cfg.PlannerVersion != plannerVersionPhased && cfg.PlannerVersion != plannerVersionCoupled {
-		return errInvalidPlannerVersion
-	}
-	if cfg.PlannerVersion == plannerVersionCoupled && cfg.RescanInterval <= 0 {
+	if cfg.RescanInterval <= 0 {
 		return errInvalidRescanInterval
 	}
 	if cfg.DeletionSweep.Enabled && cfg.DeletionSweep.MaxConcurrentSweeps < 1 {
@@ -451,22 +377,16 @@ func (cfg *Config) Validate() error {
 // Sentinel validation errors. Kept at package scope so tests can match
 // them with errors.Is.
 var (
-	errInvalidMaxRunningCompactionTasks    = errors.New("dataobj.compaction.max_running_compaction_tasks must be >= 0")
-	errInvalidLogMaxRunningCompactionTasks = errors.New("dataobj.compaction.logs.max_running_compaction_tasks must be >= 0")
-	errInvalidTaskMaxRetries               = errors.New("dataobj.compaction.task_max_retries must be >= 0")
-	errInvalidTaskRetryMinBackoff          = errors.New("dataobj.compaction.task_retry_min_backoff must be > 0 when compaction is enabled")
-	errInvalidTaskRetryMaxBackoff          = errors.New("dataobj.compaction.task_retry_max_backoff must be >= dataobj.compaction.task_retry_min_backoff when compaction is enabled")
-	errEmptySchedulerEndpoint              = errors.New("dataobj.compaction.scheduler.endpoint must not be empty when compaction is enabled")
-	errInvalidPollingInterval              = errors.New("dataobj.compaction.polling_interval must be > 0 when compaction is enabled")
-	errInvalidMinBackoff                   = errors.New("dataobj.compaction.min_backoff must be > 0 when compaction is enabled")
-	errInvalidMaxBackoff                   = errors.New("dataobj.compaction.max_backoff must be >= dataobj.compaction.min_backoff when compaction is enabled")
-	errInvalidLookback                     = fmt.Errorf("dataobj.compaction.lookback must be at least one metastore window (%s)", metastore.MetastoreWindowSize)
-	errInvalidToCConsolidateTimeout        = errors.New("dataobj.compaction.toc_consolidate_timeout must be > 0 when compaction is enabled")
-	errInvalidMaxRunsPerTask               = errors.New("dataobj.compaction.max_runs_per_task must be > 0 when compaction is enabled")
-	errInvalidLogMaxRunsPerTask            = errors.New("dataobj.compaction.logs.max_runs_per_task must be at least 2 when compaction is enabled")
-	errInvalidLogMinCompactionSize         = errors.New("dataobj.compaction.logs.min_compaction_size must be > 0 when compaction is enabled")
-	errInvalidPlannerVersion               = errors.New("dataobj.compaction.planner_version must be 1 or 2")
-	errInvalidRescanInterval               = errors.New("dataobj.compaction.rescan_interval must be > 0 when planner_version is 2")
-	errInvalidMaxConcurrentSweeps          = errors.New("dataobj.compaction.deletion_sweep.max_concurrent_sweeps must be >= 1 when the deletion sweep is enabled")
-	errDeletionSweepRequiresCompaction     = errors.New("dataobj.compaction.deletion_sweep.enabled requires dataobj.compaction.enabled")
+	errInvalidMaxRunningCompactionTasks = errors.New("dataobj.compaction.max_running_compaction_tasks must be >= 0")
+	errInvalidTaskMaxRetries            = errors.New("dataobj.compaction.task_max_retries must be >= 0")
+	errInvalidTaskRetryMinBackoff       = errors.New("dataobj.compaction.task_retry_min_backoff must be > 0 when compaction is enabled")
+	errInvalidTaskRetryMaxBackoff       = errors.New("dataobj.compaction.task_retry_max_backoff must be >= dataobj.compaction.task_retry_min_backoff when compaction is enabled")
+	errEmptySchedulerEndpoint           = errors.New("dataobj.compaction.scheduler.endpoint must not be empty when compaction is enabled")
+	errInvalidPollingInterval           = errors.New("dataobj.compaction.polling_interval must be > 0 when compaction is enabled")
+	errInvalidLookback                  = fmt.Errorf("dataobj.compaction.lookback must be at least one metastore window (%s)", metastore.MetastoreWindowSize)
+	errInvalidToCConsolidateTimeout     = errors.New("dataobj.compaction.toc_consolidate_timeout must be > 0 when compaction is enabled")
+	errInvalidMaxRunsPerTask            = errors.New("dataobj.compaction.max_runs_per_task must be at least 2 when compaction is enabled")
+	errInvalidRescanInterval            = errors.New("dataobj.compaction.rescan_interval must be > 0 when compaction is enabled")
+	errInvalidMaxConcurrentSweeps       = errors.New("dataobj.compaction.deletion_sweep.max_concurrent_sweeps must be >= 1 when the deletion sweep is enabled")
+	errDeletionSweepRequiresCompaction  = errors.New("dataobj.compaction.deletion_sweep.enabled requires dataobj.compaction.enabled")
 )
