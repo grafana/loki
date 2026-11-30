@@ -240,6 +240,10 @@ func applyConfigToRings(r, defaults *ConfigWrapper, rc lokiring.RingConfig, merg
 		r.Ingester.LifecyclerConfig.ObservePeriod = rc.ObservePeriod
 		r.Ingester.LifecyclerConfig.EnableInet6 = rc.EnableIPv6
 		r.Ingester.KafkaIngestion.PartitionRingConfig.KVStore = rc.KVStore
+		// The chunk-builder takes its partition from its instance ID, as the
+		// ingester from its lifecycler ID.
+		r.ChunkBuilder.PartitionRing.KVStore = rc.KVStore
+		r.ChunkBuilder.InstanceID = rc.InstanceID
 	}
 
 	if mergeWithExisting {

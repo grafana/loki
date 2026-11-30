@@ -164,6 +164,7 @@ const (
 	LoglineScheduler                = "logline-scheduler"
 	LoglineCompactor                = "logline-compactor"
 	ChunkBuilder                    = "chunk-builder"
+	ChunkBuilderPartitionRing       = "chunk-builder-partition-ring"
 	All                             = "all"
 	AuthMiddleware                  = "auth-middleware"
 	LabelAccess                     = "label-access"
@@ -1748,6 +1749,7 @@ func (t *Loki) initMemberlistKV() (services.Service, error) {
 	t.Cfg.Ruler.Ring.KVStore.MemberlistKV = t.MemberlistKV.GetMemberlistKV
 	t.Cfg.Pattern.LifecyclerConfig.RingConfig.KVStore.MemberlistKV = t.MemberlistKV.GetMemberlistKV
 	t.Cfg.Ingester.KafkaIngestion.PartitionRingConfig.KVStore.MemberlistKV = t.MemberlistKV.GetMemberlistKV
+	t.Cfg.ChunkBuilder.PartitionRing.KVStore.MemberlistKV = t.MemberlistKV.GetMemberlistKV
 	t.Cfg.IngestLimits.LifecyclerConfig.RingConfig.KVStore.MemberlistKV = t.MemberlistKV.GetMemberlistKV
 	t.Cfg.IngestLimitsFrontend.LifecyclerConfig.RingConfig.KVStore.MemberlistKV = t.MemberlistKV.GetMemberlistKV
 
@@ -2211,6 +2213,29 @@ func (t *Loki) initDataObjBuilder() (services.Service, error) {
 	t.dataObjBuilder = dataObjBuilder
 
 	return t.dataObjBuilder, nil
+}
+
+// initChunkBuilderPartitionRing watches the chunk-builders' partition ring, as
+// initPartitionRing watches the ingesters', and serves its page.
+func (t *Loki) initChunkBuilderPartitionRing() (services.Service, error) {
+	if !t.Cfg.ChunkBuilder.Enabled {
+		return nil, nil
+	}
+	ringCfg := t.Cfg.ChunkBuilder.PartitionRing
+	kvClient, err := kv.NewClient(ringCfg.KVStore, ring.GetPartitionRingCodec(), kv.RegistererWithKVName(prometheus.DefaultRegisterer, chunkbuilder.PartitionRingName+"-watcher"), util_log.Logger)
+	if err != nil {
+		return nil, fmt.Errorf("creating KV store for the chunk-builder partition ring watcher: %w", err)
+	}
+
+	ringOptions := ring.DefaultPartitionRingOptions()
+	ringOptions.ShuffleShardCacheSize = ringCfg.ShuffleShardCacheSize
+	t.chunkBuilderPartitionRing = ring.NewPartitionRingWatcherWithOptions(chunkbuilder.PartitionRingName, chunkbuilder.PartitionRingKey, kvClient, ringOptions, util_log.Logger, prometheus.WrapRegistererWithPrefix("loki_", prometheus.DefaultRegisterer))
+
+	// Expose a web page to view the partition ring state, as /partition-ring
+	// does for the ingesters' partition ring.
+	t.Server.HTTP.Path("/chunk-builder/partition-ring").Methods("GET", "POST").Handler(ring.NewPartitionRingPageHandler(t.chunkBuilderPartitionRing, ring.NewPartitionRingEditor(chunkbuilder.PartitionRingKey, kvClient)))
+
+	return t.chunkBuilderPartitionRing, nil
 }
 
 func (t *Loki) initChunkBuilder() (services.Service, error) {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"flag"
+	"fmt"
 	"runtime"
 	"slices"
 	"strings"
@@ -12,6 +13,9 @@ import (
 	"time"
 
 	"github.com/go-kit/log"
+	"github.com/grafana/dskit/kv"
+	"github.com/grafana/dskit/kv/consul"
+	"github.com/grafana/dskit/ring"
 	"github.com/grafana/dskit/services"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
@@ -42,7 +46,7 @@ func TestNew(t *testing.T) {
 	clients, _ := newInMemoryChunkClients(schemaCfg)
 
 	t.Run("returns an error when the config is not valid", func(t *testing.T) {
-		cfg := testConfig(0)
+		cfg := testConfig(t, 0)
 		cfg.Topic = ""
 
 		_, err := New(kafka.Config{}, cfg, schemaCfg, clients, prometheus.NewRegistry(), log.NewNopLogger())
@@ -50,14 +54,14 @@ func TestNew(t *testing.T) {
 	})
 
 	t.Run("returns an error when the kafka config is not valid", func(t *testing.T) {
-		_, err := New(kafka.Config{}, testConfig(0), schemaCfg, clients, prometheus.NewRegistry(), log.NewNopLogger())
+		_, err := New(kafka.Config{}, testConfig(t, 0), schemaCfg, clients, prometheus.NewRegistry(), log.NewNopLogger())
 		require.ErrorIs(t, err, kafka.ErrMissingKafkaAddress)
 	})
 
 	t.Run("returns an error when a schema period has no chunk client", func(t *testing.T) {
 		twoPeriods := testSchemaConfig("2020-10-24:v13", "2024-01-01:v14")
 
-		_, err := New(testKafkaConfig(t, 1), testConfig(0), twoPeriods, clients, prometheus.NewRegistry(), log.NewNopLogger())
+		_, err := New(testKafkaConfig(t, 1), testConfig(t, 0), twoPeriods, clients, prometheus.NewRegistry(), log.NewNopLogger())
 		require.EqualError(t, err, "no chunk client for the schema period from 2024-01-01")
 	})
 }
@@ -76,7 +80,17 @@ func TestService_RunsBesideAPartitionIngester(t *testing.T) {
 	// reader first.
 	partition.NewReaderMetrics(reg)
 
-	s, err := newTestKafkaService(kafkaCfg, testConfig(0), reg)
+	// So do its partition ring lifecycler and watcher, under another ring
+	// name.
+	_, err := ring.NewPartitionInstanceLifecycler(
+		ring.PartitionInstanceLifecyclerConfig{PartitionID: 0, InstanceID: "ingester-0"},
+		"ingester-partitions", "ingester-partitions-key", newTestKV(t), log.NewNopLogger(),
+		prometheus.WrapRegistererWithPrefix("loki_", reg),
+	)
+	require.NoError(t, err)
+	ring.NewPartitionRingWatcher("ingester-partitions", "ingester-partitions-key", newTestKV(t), log.NewNopLogger(), prometheus.WrapRegistererWithPrefix("loki_", reg))
+
+	s, err := newTestKafkaService(kafkaCfg, testConfig(t, 0), reg)
 	require.NoError(t, err)
 	require.NoError(t, services.StartAndAwaitRunning(ctx, s))
 	require.NoError(t, services.StopAndAwaitTerminated(context.Background(), s))
@@ -99,7 +113,7 @@ func TestService_ConsumesAndDecodesRecords(t *testing.T) {
 	noTenant := flatRecord(t, 1, "", `{app="flat"}`, base, "a line without a tenant")
 	produce(t, producer, other, flat, nested, garbage, noTenant)
 
-	s, err := newTestKafkaService(kafkaCfg, testConfig(1), prometheus.NewRegistry())
+	s, err := newTestKafkaService(kafkaCfg, testConfig(t, 1), prometheus.NewRegistry())
 	require.NoError(t, err)
 	require.NoError(t, services.StartAndAwaitRunning(ctx, s))
 	t.Cleanup(func() {
@@ -145,7 +159,7 @@ func TestService_FailsToStartWithoutThePartition(t *testing.T) {
 			ctx := testContext(t)
 			kafkaCfg := testKafkaConfig(t, 2)
 
-			cfg := testConfig(tc.partition)
+			cfg := testConfig(t, tc.partition)
 			cfg.Topic = tc.topic
 			s, err := newTestKafkaService(kafkaCfg, cfg, prometheus.NewRegistry())
 			require.NoError(t, err)
@@ -167,7 +181,7 @@ func TestService_CreatesTheTopicWithAutoCreation(t *testing.T) {
 	kafkaCfg.AutoCreateTopicEnabled = true
 	kafkaCfg.AutoCreateTopicDefaultPartitions = 2
 
-	s, err := newTestKafkaService(kafkaCfg, testConfig(1), prometheus.NewRegistry())
+	s, err := newTestKafkaService(kafkaCfg, testConfig(t, 1), prometheus.NewRegistry())
 	require.NoError(t, err)
 	require.NoError(t, services.StartAndAwaitRunning(ctx, s))
 	t.Cleanup(func() {
@@ -195,7 +209,7 @@ func TestService_ResumesFromTheCommittedOffset(t *testing.T) {
 	const group = "test-group"
 	require.NoError(t, kafkav2.NewCommitter(kadm.NewClient(producer)).Commit(ctx, testTopic, 0, group, recs[2].Offset))
 
-	cfg := testConfig(0)
+	cfg := testConfig(t, 0)
 	cfg.ConsumerGroup = group
 	s, err := newTestKafkaService(kafkaCfg, cfg, prometheus.NewRegistry())
 	require.NoError(t, err)
@@ -223,7 +237,7 @@ func TestService_UploadsChunks(t *testing.T) {
 		produce(t, producer, a1, b, a2)
 
 		clients, objects := newInMemoryChunkClients(schemaCfg)
-		cfg := testConfig(0)
+		cfg := testConfig(t, 0)
 		// The sweep soon finds both chunks idle.
 		cfg.ChunkIdlePeriod = 100 * time.Millisecond
 		cfg.FlushCheckPeriod = 20 * time.Millisecond
@@ -329,14 +343,28 @@ func TestService(t *testing.T) {
 	})
 }
 
-// testConfig returns a valid config for the partition.
-func testConfig(partition int) Config {
+// testConfig returns a valid config for the partition, whose instance ID is
+// chunk-builder-<partition>, with a partition ring on an in-memory KV store
+// of the test.
+func testConfig(t *testing.T, partition int) Config {
+	t.Helper()
 	var cfg Config
 	cfg.RegisterFlags(flag.NewFlagSet("test", flag.PanicOnError))
 	cfg.Enabled = true
 	cfg.Topic = testTopic
-	cfg.PartitionID = partition
+	cfg.InstanceID = fmt.Sprintf("chunk-builder-%d", partition)
+	cfg.PartitionRing.KVStore.Mock = newTestKV(t)
+	cfg.lifecyclerPollingInterval = 10 * time.Millisecond
 	return cfg
+}
+
+// newTestKV returns an in-memory KV store for the partition ring, closed at
+// the end of the test.
+func newTestKV(t *testing.T) kv.Client {
+	t.Helper()
+	store, closer := consul.NewInMemoryClient(ring.GetPartitionRingCodec(), log.NewNopLogger(), nil)
+	t.Cleanup(func() { _ = closer.Close() })
+	return store
 }
 
 func testContext(t *testing.T) context.Context {
@@ -419,12 +447,17 @@ func newInMemoryChunkClients(schemaCfg config.SchemaConfig) (map[config.DayTime]
 	return clients, objects
 }
 
-// newTestService returns a Service with a v13 schema whose reader is reader,
-// and whose partition check returns checkErr. created reports whether the
-// service created the reader.
+// newTestService returns a Service of partition 0 with a v13 schema whose
+// reader is reader, and whose partition check returns checkErr. created
+// reports whether the service created the reader.
 func newTestService(t *testing.T, reader *fakeReader, checkErr error) (s *Service, created *bool) {
 	t.Helper()
-	cfg := testConfig(0)
+	return newTestServiceWithConfig(t, testConfig(t, 0), reader, checkErr)
+}
+
+// newTestServiceWithConfig returns newTestService with cfg, for partition 0.
+func newTestServiceWithConfig(t *testing.T, cfg Config, reader *fakeReader, checkErr error) (s *Service, created *bool) {
+	t.Helper()
 	require.NoError(t, cfg.Validate())
 	m := newMetrics(prometheus.NewRegistry())
 	b := newBuilder(cfg, testSchemaConfig("2020-10-24:v13"), m, log.NewNopLogger())
@@ -437,7 +470,9 @@ func newTestService(t *testing.T, reader *fakeReader, checkErr error) (s *Servic
 	}
 	offsets := &fakeOffsets{checkErr: checkErr}
 	newOffsets := func() (partitionOffsets, error) { return offsets, nil }
-	s = newService(newReader, newOffsets, b, f, newNext(), cfg.FlushCheckPeriod, log.NewNopLogger())
+	lifecycler, err := newPartitionLifecycler(cfg, 0, prometheus.NewRegistry(), log.NewNopLogger())
+	require.NoError(t, err)
+	s = newService(newReader, newOffsets, b, f, lifecycler, newNext(), cfg.FlushCheckPeriod, log.NewNopLogger())
 	t.Cleanup(func() {
 		require.True(t, offsets.isClosed(), "the service closes the Kafka client of its offsets")
 	})

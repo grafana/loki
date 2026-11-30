@@ -67,7 +67,7 @@ func TestService_ReportsTheOffsetLag(t *testing.T) {
 	}
 	produce(t, producer, recs...)
 
-	s, err := newTestKafkaService(kafkaCfg, testConfig(0), prometheus.NewRegistry())
+	s, err := newTestKafkaService(kafkaCfg, testConfig(t, 0), prometheus.NewRegistry())
 	require.NoError(t, err)
 	s.lagPollInterval = 10 * time.Millisecond
 

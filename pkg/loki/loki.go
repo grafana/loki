@@ -500,6 +500,7 @@ type Loki struct {
 	partitionRing             *ring.PartitionInstanceRing
 	dataObjBuilder            *dataobjbuilder.Service
 	loglinePartitionRing      *loglinebuilder.PartitionRingWatcher
+	chunkBuilderPartitionRing *ring.PartitionRingWatcher
 	dataObjCompactionPlanner  *enginecompactor.Planner
 	dataObjCompactionWorker   *enginecompactor.Worker
 	scratchStore              scratch.Store
@@ -880,6 +881,7 @@ func (t *Loki) setupModuleManager() error {
 
 	// Chunk-builder: keep the target invisible while it is experimental.
 	mm.RegisterModule(ChunkBuilder, t.initChunkBuilder, modules.UserInvisibleTargetableModule)
+	mm.RegisterModule(ChunkBuilderPartitionRing, t.initChunkBuilderPartitionRing, modules.UserInvisibleModule)
 
 	mm.RegisterModule(All, nil)
 
@@ -932,7 +934,8 @@ func (t *Loki) setupModuleManager() error {
 		LoglineScheduler:                {Server, Overrides},
 		LoglineCompactor:                {Server},
 
-		ChunkBuilder: {Server},
+		ChunkBuilder:              {Server, MemberlistKV, ChunkBuilderPartitionRing},
+		ChunkBuilderPartitionRing: {MemberlistKV, Server},
 
 		All: {QueryScheduler, QueryFrontend, Querier, Ingester, PatternIngester, Distributor, Ruler, Compactor},
 	}
