@@ -1,0 +1,104 @@
+syntax = "proto3";
+
+package chunkbuilder_checkpoint;
+
+import "gogoproto/gogo.proto";
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/grafana/loki/v3/pkg/chunkbuilder/checkpointpb";
+
+// A snapshot of a chunk-builder checkpoint is a sequence of Records, each
+// prefixed with its length as a uvarint: one header, then the series of every
+// tenant, then each stream followed by its chunks, then one trailer. Each
+// record sets exactly one field. A chunk has a record of its own, so no record
+// grows with the number of chunks of a stream.
+message Record {
+  Header header = 1;
+  Series series = 2;
+  Stream stream = 3;
+  Trailer trailer = 4;
+  // chunk is a chunk of the stream of the last stream record.
+  Chunk chunk = 5;
+}
+
+// Header starts a snapshot.
+message Header {
+  // version is the format of the snapshot. A reader fails on a version it
+  // does not know. Fields can be added without a new version.
+  uint32 version = 1;
+  string topic = 2;
+  int32 partition = 3;
+  // next_offset is the first offset that the snapshot does not hold.
+  int64 next_offset = 4;
+}
+
+message LabelPair {
+  string name = 1;
+  string value = 2;
+}
+
+// Series is the labels of a fingerprint of a tenant. A snapshot has a series
+// for every fingerprint that the tenant's streams ever had, so a restore gives
+// colliding streams the same fingerprints.
+message Series {
+  string tenant = 1;
+  uint64 fingerprint = 2;
+  repeated LabelPair labels = 3 [(gogoproto.nullable) = false];
+}
+
+// Stream is a stream of a tenant. The records of its chunks follow it: the
+// finalized chunks that wait to be flushed, oldest first, then at most one
+// open chunk.
+message Stream {
+  string tenant = 1;
+  uint64 fingerprint = 2;
+  // chunks is the number of chunk records that follow.
+  int64 chunks = 3;
+  // has_last reports that the stream had an append, which sets the last
+  // entry and the highest timestamp.
+  bool has_last = 4;
+  google.protobuf.Timestamp last_timestamp = 5 [
+    (gogoproto.stdtime) = true,
+    (gogoproto.nullable) = false
+  ];
+  string last_line = 6;
+  repeated LabelPair last_structured_metadata = 7 [(gogoproto.nullable) = false];
+  google.protobuf.Timestamp highest = 8 [
+    (gogoproto.stdtime) = true,
+    (gogoproto.nullable) = false
+  ];
+}
+
+// Chunk is a chunk of a stream, as the ingester's WAL checkpoint serializes
+// a MemChunk.
+message Chunk {
+  // data is the chunk without its head block, and head is its head block.
+  bytes data = 1;
+  bytes head = 2;
+  google.protobuf.Timestamp from = 3 [
+    (gogoproto.stdtime) = true,
+    (gogoproto.nullable) = false
+  ];
+  google.protobuf.Timestamp through = 4 [
+    (gogoproto.stdtime) = true,
+    (gogoproto.nullable) = false
+  ];
+  // newest_record is the newest Kafka record timestamp of the entries.
+  google.protobuf.Timestamp newest_record = 5 [
+    (gogoproto.stdtime) = true,
+    (gogoproto.nullable) = false
+  ];
+  int64 entries = 6;
+  int64 uncompressed_bytes = 7;
+  // closed reports that the chunk is finalized, for reason.
+  bool closed = 8;
+  string reason = 9;
+}
+
+// Trailer ends a snapshot. Its counts let a reader tell a whole snapshot from
+// a truncated one.
+message Trailer {
+  int64 series = 1;
+  int64 streams = 2;
+  int64 chunks = 3;
+}

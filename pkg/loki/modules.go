@@ -2301,9 +2301,19 @@ func (t *Loki) initChunkBuilder() (services.Service, error) {
 		indexClients[periodConfig.From] = indexClient
 	}
 
-	chunkBuilder, err := chunkbuilder.New(t.Cfg.KafkaConfig, t.Cfg.ChunkBuilder, t.Cfg.SchemaConfig, chunkClients, indexClients, t.chunkBuilderPartitionRing, prometheus.DefaultRegisterer, util_log.Logger)
+	// The checkpoints need conditional writes, which only the objstore
+	// buckets have. They live in one store whatever the schema periods, so a
+	// new period never moves them.
+	checkpointBucket, err := t.getChunkBuilderCheckpointBucket()
 	if err != nil {
 		stopClients()
+		return nil, fmt.Errorf("failed to create the chunk-builder checkpoint store %s: %w", t.Cfg.ChunkBuilder.CheckpointStore, err)
+	}
+
+	chunkBuilder, err := chunkbuilder.New(t.Cfg.KafkaConfig, t.Cfg.ChunkBuilder, t.Cfg.SchemaConfig, chunkClients, indexClients, checkpointBucket, t.chunkBuilderPartitionRing, prometheus.DefaultRegisterer, util_log.Logger)
+	if err != nil {
+		stopClients()
+		_ = checkpointBucket.Close()
 		return nil, err
 	}
 	registerChunkBuilderHTTPRoutes(t.Server.HTTP, chunkBuilder)
@@ -2466,6 +2476,22 @@ func (t *Loki) initScratchStore() (services.Service, error) {
 
 	t.scratchStore = scratch.ObserveStore(metrics, store)
 	return services.NewIdleService(nil, nil), nil
+}
+
+// getChunkBuilderCheckpointBucket returns the bucket of the chunk-builder's
+// checkpoint store, an object store type or a named store, configured in the
+// object_store section of storage_config.
+func (t *Loki) getChunkBuilderCheckpointBucket() (objstore.Bucket, error) {
+	cfg := t.Cfg.StorageConfig.ObjectStore
+	backend := t.Cfg.ChunkBuilder.CheckpointStore
+	if st, ok := cfg.NamedStores.LookupStoreType(backend); ok {
+		// Override the config with the values of the named store.
+		if err := cfg.NamedStores.OverrideConfig(&cfg.Config, backend); err != nil {
+			return nil, err
+		}
+		backend = st
+	}
+	return bucket.NewClient(context.Background(), backend, cfg.Config, "chunk-builder-checkpoints", util_log.Logger, nil)
 }
 
 func (t *Loki) getDataObjBucket(clientName string) (objstore.Bucket, error) {

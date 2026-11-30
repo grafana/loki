@@ -3,6 +3,7 @@ package chunkbuilder
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -57,6 +58,39 @@ func TestKafkaOffsets_Lag(t *testing.T) {
 	require.Equal(t, int64(3), lag(-1))
 }
 
+func TestKafkaOffsets_CommitsAndReadsTheBounds(t *testing.T) {
+	ctx := testContext(t)
+	kafkaCfg := testKafkaConfig(t, 2)
+	kafkaCfg.Topic = testTopic
+	kafkaCfg.ConsumerGroup = "test-group"
+	producer := newTestProducer(t, kafkaCfg)
+	for i := range 3 {
+		produce(t, producer, flatRecord(t, 1, "tenant", `{app="a"}`, base, fmt.Sprintf("line %d", i)))
+	}
+	c, err := client.NewReaderClient("test", kafkaCfg, log.NewNopLogger(), prometheus.NewRegistry())
+	require.NoError(t, err)
+	o := &kafkaOffsets{
+		client:    c,
+		manager:   partition.NewKafkaOffsetManagerFromClient(c, kafkaCfg, componentName, log.NewNopLogger()),
+		topic:     testTopic,
+		partition: 1,
+	}
+	defer o.close()
+
+	committed, err := o.committed(ctx)
+	require.NoError(t, err)
+	require.Negative(t, committed, "nothing is committed")
+	start, end, err := o.bounds(ctx)
+	require.NoError(t, err)
+	require.Equal(t, int64(0), start)
+	require.Equal(t, int64(3), end, "the offset of the next record produced")
+
+	require.NoError(t, o.commit(ctx, 1))
+	committed, err = o.committed(ctx)
+	require.NoError(t, err)
+	require.Equal(t, int64(1), committed)
+}
+
 func TestService_ReportsTheOffsetLag(t *testing.T) {
 	ctx := testContext(t)
 	kafkaCfg := testKafkaConfig(t, 1)
@@ -85,7 +119,7 @@ func TestService_ReportsTheOffsetLag(t *testing.T) {
 	require.Zero(t, testutil.ToFloat64(m.offsetLagFails))
 
 	// A stalled chunk-builder falls behind the records produced since.
-	s.next.Store(0)
+	s.pos.next.Store(0)
 	require.Eventually(t, func() bool {
 		return testutil.ToFloat64(m.offsetLag) == 3
 	}, 10*time.Second, 10*time.Millisecond)
@@ -118,6 +152,9 @@ type erroringOffsets struct {
 	err error
 }
 
-func (o *erroringOffsets) check(context.Context) error               { return nil }
-func (o *erroringOffsets) lag(context.Context, int64) (int64, error) { return 0, o.err }
-func (o *erroringOffsets) close()                                    {}
+func (o *erroringOffsets) check(context.Context) error                  { return nil }
+func (o *erroringOffsets) lag(context.Context, int64) (int64, error)    { return 0, o.err }
+func (o *erroringOffsets) committed(context.Context) (int64, error)     { return 0, o.err }
+func (o *erroringOffsets) bounds(context.Context) (int64, int64, error) { return 0, 0, o.err }
+func (o *erroringOffsets) commit(context.Context, int64) error          { return o.err }
+func (o *erroringOffsets) close()                                       {}

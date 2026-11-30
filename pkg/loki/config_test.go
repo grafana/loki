@@ -97,10 +97,19 @@ func TestCrossComponentValidation(t *testing.T) {
 			err: "CONFIG ERROR: invalid chunk_builder config: the topic is required",
 		},
 		{
-			desc: "chunk-builder with a topic with the chunk-builder enabled",
+			desc: "chunk-builder without a checkpoint store with the chunk-builder enabled",
 			setup: func(c *Config) {
 				c.ChunkBuilder.Enabled = true
 				c.ChunkBuilder.Topic = "replay"
+			},
+			err: "CONFIG ERROR: invalid chunk_builder config: the checkpoint store is required",
+		},
+		{
+			desc: "chunk-builder with a topic and a checkpoint store with the chunk-builder enabled",
+			setup: func(c *Config) {
+				c.ChunkBuilder.Enabled = true
+				c.ChunkBuilder.Topic = "replay"
+				c.ChunkBuilder.CheckpointStore = "filesystem"
 			},
 		},
 	} {

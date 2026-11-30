@@ -614,6 +614,25 @@ func (c *MemChunk) WriteTo(w io.Writer) (int64, error) {
 // result in different content addressable chunks in storage based on the timing of when
 // they were checkpointed (which would cause new blocks to be cut early).
 func (c *MemChunk) writeTo(w io.Writer, forCheckpoint bool) (int64, error) {
+	writeSymbols := func(w io.Writer) (int, []byte, error) {
+		if forCheckpoint {
+			return c.symbolizer.CheckpointTo(w)
+		}
+		return c.symbolizer.SerializeTo(w, compression.GetWriterPool(c.encoding))
+	}
+	offset, err := writeChunk(w, c.format, c.encoding, c.blocks, writeSymbols)
+	if err != nil {
+		return offset, err
+	}
+	c.compressedSize = int(offset)
+	return offset, nil
+}
+
+// writeChunk writes a chunk of format and encoding with blocks, and with the
+// structured metadata that writeSymbols writes for format V4 and later. It
+// sets the offset of each block. It never writes to the bytes of a block, so
+// two calls can share blocks.
+func writeChunk(w io.Writer, format byte, encoding compression.Codec, blocks []block, writeSymbols func(io.Writer) (int, []byte, error)) (int64, error) {
 	crc32Hash := crc32HashPool.Get().(hash.Hash32)
 	defer crc32HashPool.Put(crc32Hash)
 	crc32Hash.Reset()
@@ -627,10 +646,10 @@ func (c *MemChunk) writeTo(w io.Writer, forCheckpoint bool) (int64, error) {
 
 	// Write the header (magicNum + version).
 	eb.putBE32(magicNumber)
-	eb.putByte(c.format)
-	if c.format > ChunkFormatV1 {
+	eb.putByte(format)
+	if format > ChunkFormatV1 {
 		// chunk format v2+ has a byte for encoding.
-		eb.putByte(byte(c.encoding))
+		eb.putByte(byte(encoding))
 	}
 
 	n, err := w.Write(eb.get())
@@ -641,23 +660,10 @@ func (c *MemChunk) writeTo(w io.Writer, forCheckpoint bool) (int64, error) {
 	structuredMetadataOffset := offset
 	structuredMetadataLength := 0
 
-	if c.format >= ChunkFormatV4 {
-		var (
-			n       int
-			crcHash []byte
-		)
-		if forCheckpoint {
-			var err error
-			n, crcHash, err = c.symbolizer.CheckpointTo(w)
-			if err != nil {
-				return offset, errors.Wrap(err, "write structured metadata")
-			}
-		} else {
-			var err error
-			n, crcHash, err = c.symbolizer.SerializeTo(w, compression.GetWriterPool(c.encoding))
-			if err != nil {
-				return offset, errors.Wrap(err, "write structured metadata")
-			}
+	if format >= ChunkFormatV4 {
+		n, crcHash, err := writeSymbols(w)
+		if err != nil {
+			return offset, errors.Wrap(err, "write structured metadata")
 		}
 		offset += int64(n)
 		structuredMetadataLength = n
@@ -670,8 +676,9 @@ func (c *MemChunk) writeTo(w io.Writer, forCheckpoint bool) (int64, error) {
 	}
 
 	// Write Blocks.
-	for i, b := range c.blocks {
-		c.blocks[i].offset = int(offset)
+	var crc [crc32.Size]byte
+	for i, b := range blocks {
+		blocks[i].offset = int(offset)
 
 		crc32Hash.Reset()
 		_, err := crc32Hash.Write(b.b)
@@ -679,7 +686,14 @@ func (c *MemChunk) writeTo(w io.Writer, forCheckpoint bool) (int64, error) {
 			return offset, errors.Wrap(err, "write block")
 		}
 
-		n, err := w.Write(crc32Hash.Sum(b.b))
+		// Write the checksum on its own rather than append it to the block,
+		// which would write to the spare capacity of the block's bytes.
+		n, err := w.Write(b.b)
+		if err != nil {
+			return offset, errors.Wrap(err, "write block")
+		}
+		offset += int64(n)
+		n, err = w.Write(crc32Hash.Sum(crc[:0]))
 		if err != nil {
 			return offset, errors.Wrap(err, "write block")
 		}
@@ -689,15 +703,15 @@ func (c *MemChunk) writeTo(w io.Writer, forCheckpoint bool) (int64, error) {
 	metasOffset := offset
 	// Write the number of blocks.
 	eb.reset()
-	eb.putUvarint(len(c.blocks))
+	eb.putUvarint(len(blocks))
 
 	// Write BlockMetas.
-	for _, b := range c.blocks {
+	for _, b := range blocks {
 		eb.putUvarint(b.numEntries)
 		eb.putVarint64(b.mint)
 		eb.putVarint64(b.maxt)
 		eb.putUvarint(b.offset)
-		if c.format >= ChunkFormatV3 {
+		if format >= ChunkFormatV3 {
 			eb.putUvarint(b.uncompressedSize)
 		}
 		eb.putUvarint(len(b.b))
@@ -711,7 +725,7 @@ func (c *MemChunk) writeTo(w io.Writer, forCheckpoint bool) (int64, error) {
 	}
 	offset += int64(n)
 
-	if c.format >= ChunkFormatV4 {
+	if format >= ChunkFormatV4 {
 		// Write structured metadata offset and length
 		eb.reset()
 		eb.putBE64int(structuredMetadataLength)
@@ -725,7 +739,7 @@ func (c *MemChunk) writeTo(w io.Writer, forCheckpoint bool) (int64, error) {
 
 	// Write the metasOffset.
 	eb.reset()
-	if c.format >= ChunkFormatV4 {
+	if format >= ChunkFormatV4 {
 		eb.putBE64int(metasLen)
 	}
 	eb.putBE64int(int(metasOffset))
@@ -735,7 +749,6 @@ func (c *MemChunk) writeTo(w io.Writer, forCheckpoint bool) (int64, error) {
 	}
 	offset += int64(n)
 
-	c.compressedSize = int(offset)
 	return offset, nil
 }
 
@@ -774,6 +787,66 @@ func MemchunkFromCheckpoint(chk, head []byte, desiredIfNotUnordered HeadBlockFmt
 	mc.head = h
 	mc.headFmt = h.Format()
 	return mc, nil
+}
+
+// A CheckpointView is a MemChunk as SerializeForCheckpointTo would serialize
+// it when the view was taken. It copies the head block and the structured
+// metadata symbols, which keep changing, but shares the bytes of the cut
+// blocks, which never change. So it stays valid while the chunk keeps
+// receiving appends, and while the chunk is closed or encoded, and it costs at
+// most about one block of memory.
+type CheckpointView struct {
+	format   byte
+	encoding compression.Codec
+	// blocks are copies of the chunk's blocks, so writing the view sets only
+	// its own block offsets.
+	blocks []block
+	// symbols and symbolsCRC are the checkpoint of the symbolizer and its
+	// checksum, for format V4 and later.
+	symbols    []byte
+	symbolsCRC []byte
+	head       []byte
+}
+
+// CheckpointView returns a view of c for a checkpoint. It must not run
+// concurrently with appends to c, or with its Close or encoding.
+func (c *MemChunk) CheckpointView() (*CheckpointView, error) {
+	v := &CheckpointView{
+		format:   c.format,
+		encoding: c.encoding,
+		blocks:   append([]block(nil), c.blocks...),
+	}
+	// Serialize the head before the symbols, as SerializeForCheckpointTo
+	// does, so the symbols hold every label that the head refers to.
+	var err error
+	if v.head, err = c.head.CheckpointBytes(nil); err != nil {
+		return nil, err
+	}
+	if c.format >= ChunkFormatV4 {
+		var buf bytes.Buffer
+		_, crc, err := c.symbolizer.CheckpointTo(&buf)
+		if err != nil {
+			return nil, errors.Wrap(err, "write structured metadata")
+		}
+		v.symbols, v.symbolsCRC = buf.Bytes(), crc
+	}
+	return v, nil
+}
+
+// WriteTo writes the chunk of the view, as SerializeForCheckpointTo writes it
+// to chk. It is safe for concurrent use with appends to the chunk, and with
+// its Close or encoding, but not with another WriteTo of the same view.
+func (v *CheckpointView) WriteTo(w io.Writer) (int64, error) {
+	return writeChunk(w, v.format, v.encoding, v.blocks, func(w io.Writer) (int, []byte, error) {
+		n, err := w.Write(v.symbols)
+		return n, v.symbolsCRC, err
+	})
+}
+
+// Head returns the head block of the view, as SerializeForCheckpointTo writes
+// it to head.
+func (v *CheckpointView) Head() []byte {
+	return v.head
 }
 
 // Encoding implements Chunk.

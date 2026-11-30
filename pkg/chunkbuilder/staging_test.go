@@ -176,35 +176,6 @@ func TestIndexer_RotatesOnTheWallClockPeriod(t *testing.T) {
 	}
 }
 
-func TestIndexer_LoopRotatesEveryPeriod(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		ix, objects, m := newTestIndexer(t, testSchemaConfig("2020-10-24:v13"))
-		// The bubble's clock starts at 2000-01-01T00:00:00Z, a period boundary.
-		start := time.Now()
-		ix.head.reset(start)
-		ix.head.append("tenant", labels.FromStrings("app", "a"), 1, testMeta(1, base, base))
-
-		ctx, cancel := context.WithCancel(context.Background())
-		done := make(chan struct{})
-		go func() {
-			defer close(done)
-			ix.loop(ctx)
-		}()
-
-		// The loop checks every minute, and rotates at the end of the period.
-		time.Sleep(14*time.Minute + 30*time.Second)
-		synctest.Wait()
-		require.Zero(t, testutil.ToFloat64(m.tsdbHeadRotations))
-		time.Sleep(time.Minute)
-		synctest.Wait()
-		require.Equal(t, float64(1), testutil.ToFloat64(m.tsdbHeadRotations))
-		require.Equal(t, []string{stagedObjectKey(table0, start, "chunk-builder-3")}, sortedKeys(readStaged(t, objects)))
-
-		cancel()
-		<-done
-	})
-}
-
 func TestIndexer_StagesAFailedRotationBeforeRotatingAgain(t *testing.T) {
 	objects := newFlakyObjectClient()
 	ix, m := newTestIndexerWithClient(t, testSchemaConfig("2020-10-24:v13"), objects)

@@ -50,6 +50,9 @@ type builder struct {
 	// enqueue queues the flush of a stream. The service sets it to the
 	// flusher's.
 	enqueue enqueueFunc
+	// hash returns the raw fingerprint of a stream's labels, with buf as its
+	// buffer: HashWithoutLabels, which tests replace to make collisions.
+	hash func(ls labels.Labels, buf []byte) (uint64, []byte)
 
 	metrics *metrics
 	logger  log.Logger
@@ -68,10 +71,8 @@ type tenant struct {
 	streams        map[model.Fingerprint]*stream
 	// labelsByFP holds the labels of every stream the tenant had, by
 	// fingerprint. It outlives the streams, so that the mapper keeps giving a
-	// stream the same fingerprint after the stream was removed.
-	//
-	// TODO(chunk-builders 05): Snapshot it with the mapper, so a restart gives
-	// colliding streams the same fingerprints.
+	// stream the same fingerprint after the stream was removed. It never drops
+	// an entry, so a checkpoint's snapshot of it rebuilds the mapper.
 	labelsByFP map[model.Fingerprint]labels.Labels
 	mapper     *ingester.FpMapper
 }
@@ -151,6 +152,7 @@ func newBuilder(cfg Config, schemaCfg config.SchemaConfig, metrics *metrics, log
 		schemaCfg:     schemaCfg,
 		tenants:       map[string]*tenant{},
 		enqueue:       func(string, model.Fingerprint, model.Time) {},
+		hash:          func(ls labels.Labels, buf []byte) (uint64, []byte) { return ls.HashWithoutLabels(buf) },
 		metrics:       metrics,
 		logger:        logger,
 		failureLogger: dslog.NewRateLimitedLogger(logger, failureLogsPerSecond, failureLogsBurst, nil),
@@ -355,8 +357,8 @@ func (b *builder) flushed(s *stream, c *chunkDesc) {
 	b.metrics.unflushedBytes.Sub(float64(c.bytes))
 }
 
-// discard drops every open and unflushed chunk. Nothing commits the consumed
-// offsets yet, so the next start consumes their entries again. It must be
+// discard drops every open and unflushed chunk. The next start restores them
+// from the last checkpoint, or consumes their entries again. It must be
 // called after the consumer, the sweep and the flush workers stopped.
 func (b *builder) discard() (open, unflushed int) {
 	b.tenantsMtx.Lock()
@@ -511,7 +513,7 @@ func (t *tenant) labelsForFP(fp model.Fingerprint) labels.Labels {
 // the record, so that two spellings of the same labels never open two chunks.
 func (b *builder) lockStream(t *tenant, ls labels.Labels, buf *[]byte) *stream {
 	var raw uint64
-	raw, *buf = ls.HashWithoutLabels(*buf)
+	raw, *buf = b.hash(ls, *buf)
 
 	// The stream at the raw fingerprint with the same labels is the one the
 	// mapper would return.
@@ -529,17 +531,36 @@ func (b *builder) lockStream(t *tenant, ls labels.Labels, buf *[]byte) *stream {
 	s, ok := t.streams[fp]
 	if !ok {
 		t.labelsByFP[fp] = ls
-		metric := labels.NewBuilder(ls)
-		metric.Set(nameLabel, logsValue)
-		s = &stream{
-			fp:       fp,
-			labels:   ls,
-			metric:   metric.Labels(),
-			backfill: ls.Get(constants.BackfillLabel) == "true",
-			tenant:   t,
-		}
+		s = newStream(t, fp, ls)
 		t.streams[fp] = s
 	}
 	s.chunkMtx.Lock()
 	return s
+}
+
+// newStream returns an empty stream of t with fp and ls.
+func newStream(t *tenant, fp model.Fingerprint, ls labels.Labels) *stream {
+	metric := labels.NewBuilder(ls)
+	metric.Set(nameLabel, logsValue)
+	return &stream{
+		fp:       fp,
+		labels:   ls,
+		metric:   metric.Labels(),
+		backfill: ls.Get(constants.BackfillLabel) == "true",
+		tenant:   t,
+	}
+}
+
+// enqueueUnflushed queues the flush of every stream with finalized chunks,
+// such as those of a restored snapshot.
+func (b *builder) enqueueUnflushed() {
+	for _, t := range b.tenantList() {
+		for _, s := range t.streamList() {
+			s.chunkMtx.Lock()
+			if s.hasUnflushed() {
+				b.enqueue(t.id, s.fp, s.oldestFrom())
+			}
+			s.chunkMtx.Unlock()
+		}
+	}
 }

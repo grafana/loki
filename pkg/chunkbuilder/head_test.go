@@ -2,6 +2,7 @@ package chunkbuilder
 
 import (
 	"context"
+	"fmt"
 	"math"
 	"net/http"
 	"sort"
@@ -164,13 +165,12 @@ func addStagedChunk(series []stagedSeries, ch chunk.Chunk) []stagedSeries {
 	return append(series, stagedSeries{labels: ls, fp: model.Fingerprint(ch.Fingerprint), chunks: []index.ChunkMeta{meta}})
 }
 
-func TestService_DiscardsTheTSDBHeadOnStop(t *testing.T) {
+func TestService_StagesTheTSDBHeadInTheCheckpointOfAStop(t *testing.T) {
 	s, _ := newTestService(t, newFakeReader(), nil)
 	ctx := testContext(t)
 	require.NoError(t, services.StartAndAwaitRunning(ctx, s))
 
-	var buf []byte
-	s.builder.push("tenant", []push.Entry{entry(base, "a")}, labels.FromStrings("app", "a"), base, testNow, &buf)
+	consumeEntries(s, "tenant", labels.FromStrings("app", "a"), entry(base, "a"))
 	s.builder.sweep(testNow.Add(time.Hour))
 	m := s.builder.metrics
 	require.Eventually(t, func() bool {
@@ -179,8 +179,12 @@ func TestService_DiscardsTheTSDBHeadOnStop(t *testing.T) {
 
 	require.NoError(t, services.StopAndAwaitTerminated(ctx, s))
 	require.Zero(t, testutil.ToFloat64(m.tsdbHeadChunks))
-	require.Zero(t, testutil.ToFloat64(m.tsdbHeadRotations))
-	require.Zero(t, testutil.ToFloat64(m.tsdbStagedFiles), "stopping stages nothing")
+	require.Equal(t, 1.0, testutil.ToFloat64(m.tsdbHeadRotations))
+	require.Equal(t, 1.0, testutil.ToFloat64(m.tsdbStagedFiles))
+	latest, err := s.checkpointer.store.latest(ctx)
+	require.NoError(t, err)
+	require.Equal(t, sortedKeys(readStaged(t, stagedObjects(t, s))), stagedKeys(latest.Staged), "the checkpoint of the stop lists the staged file")
+	require.Zero(t, latest.Snapshot.Chunks, "the chunk is flushed")
 }
 
 // TestService_StagesTheTSDBHeadOnAPreparedShutdown checks that a stop after
@@ -209,7 +213,8 @@ func TestService_StagesTheTSDBHeadOnAPreparedShutdown(t *testing.T) {
 	s.StopAsync()
 	require.ErrorIs(t, s.AwaitTerminated(context.Background()), modules.ErrStopProcess)
 
-	// Every uploaded chunk is in the one staged file of their table.
+	// Every uploaded chunk is in the one staged file of their table, which the
+	// checkpoint of the stop lists.
 	uploaded := w.uploaded()
 	require.Len(t, uploaded, 3)
 	var want []stagedSeries
@@ -225,56 +230,45 @@ func TestService_StagesTheTSDBHeadOnAPreparedShutdown(t *testing.T) {
 	require.Equal(t, 1.0, testutil.ToFloat64(m.tsdbStagedFiles))
 	require.Zero(t, testutil.ToFloat64(m.tsdbHeadChunks))
 	require.Zero(t, testutil.ToFloat64(m.tsdbPendingChunks))
+	latest, err := s.checkpointer.store.latest(ctx)
+	require.NoError(t, err)
+	require.Equal(t, sortedKeys(got), stagedKeys(latest.Staged))
+	require.Zero(t, latest.Snapshot.Chunks, "every chunk is flushed")
 }
 
-func TestIndexer_RotateUntilStagedTriesAgain(t *testing.T) {
+// TestCheckpointer_StopAfterPrepareShutdownTriesAgainAfterAStall checks that
+// a stop after prepare-shutdown does not wait forever for a staging upload
+// that stalls: the upload fails once the flush op timeout passes, and the
+// next attempt stages the head and commits.
+func TestCheckpointer_StopAfterPrepareShutdownTriesAgainAfterAStall(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		objects := newFlakyObjectClient()
-		ix, m := newTestIndexerWithClient(t, testSchemaConfig("2020-10-24:v13"), objects)
-		ix.head.reset(time.Now())
-		ix.head.append("tenant", labels.FromStrings("app", "a"), 1, testMeta(1, base, base))
-
-		objects.failKeysWith(table0)
-		done := make(chan struct{})
-		go func() {
-			defer close(done)
-			ix.rotateUntilStaged()
-		}()
-		synctest.Wait()
-		require.Equal(t, 1.0, testutil.ToFloat64(m.tsdbStagingFailures))
-		select {
-		case <-done:
-			t.Fatal("rotateUntilStaged returned before the head was staged")
-		default:
+		cfg := crashConfig(t)
+		cfg.lifecyclerPollingInterval = time.Minute
+		storage := newTestStorage(testSchemaConfig("2020-10-24:v13"))
+		staging := newFlakyObjectClient()
+		for from := range storage.indexClients {
+			storage.indexClients[from] = staging
 		}
+		records := testRecords(t, 480)
+		kafka := newFakeOffsets(nil)
+		kafka.end = int64(len(records))
+		n := newTestNode(t, cfg, storage, kafka)
+		require.NoError(t, services.StartAndAwaitRunning(context.Background(), n.s))
+		n.s.stopCheckpoints()
+		n.feed(records, len(records), 16, func() {})
+		synctest.Wait()
+		require.Positive(t, n.s.indexer.head.chunkCount(), "full chunks are uploaded and indexed")
 
-		objects.failKeysWith("")
-		time.Sleep(shutdownStagingRetryPeriod)
-		<-done
-		require.Len(t, readStaged(t, objects.InMemoryObjectClient), 1)
-		// The second attempt stages the rotated head, then rotates the head
-		// that started meanwhile, which holds nothing.
-		require.Equal(t, 2.0, testutil.ToFloat64(m.tsdbHeadRotations))
-		require.Zero(t, testutil.ToFloat64(m.tsdbPendingChunks))
-	})
-}
-
-// TestIndexer_RotateUntilStagedTriesAgainAfterAStall checks that a stop after
-// prepare-shutdown does not wait forever for an upload that stalls: the
-// upload fails once the flush op timeout passes, and the next attempt stages
-// the head.
-func TestIndexer_RotateUntilStagedTriesAgainAfterAStall(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		objects := newFlakyObjectClient()
-		ix, m := newTestIndexerWithClient(t, testSchemaConfig("2020-10-24:v13"), objects)
-		ix.head.reset(time.Now())
-		ix.head.append("tenant", labels.FromStrings("app", "a"), 1, testMeta(1, base, base))
-
-		objects.stallNext(1)
-		ix.rotateUntilStaged()
-		require.Len(t, readStaged(t, objects.InMemoryObjectClient), 1)
+		staging.stallNext(1)
+		start := time.Now()
+		require.NoError(t, n.s.checkpointer.checkpointUntilCommitted())
+		require.GreaterOrEqual(t, time.Since(start), cfg.FlushOpTimeout, "the stalled upload fails once the flush op timeout passes")
+		m := n.s.builder.metrics
 		require.Equal(t, 1.0, testutil.ToFloat64(m.tsdbStagingFailures))
 		require.Zero(t, testutil.ToFloat64(m.tsdbPendingChunks))
+		require.Equal(t, int64(len(records)), n.s.checkpointer.last.NextOffset)
+		require.NotEmpty(t, n.s.checkpointer.last.Staged)
+		require.NoError(t, services.StopAndAwaitTerminated(context.Background(), n.s))
 	})
 }
 
@@ -302,4 +296,36 @@ func TestHead_DropsTheMetricName(t *testing.T) {
 	require.Equal(t, map[string][]stagedSeries{
 		stagedObjectKey(table0, headStart, "chunk-builder-3"): {{labels: `{__loki_tenant__="tenant", app="a"}`, fp: 1, chunks: []index.ChunkMeta{testMeta(1, base, base)}}},
 	}, readStaged(t, objects))
+}
+
+// stagedKeys returns the keys of files.
+func stagedKeys(files []stagedFile) []string {
+	keys := make([]string, 0, len(files))
+	for _, f := range files {
+		keys = append(keys, f.Key)
+	}
+	return keys
+}
+
+// rotate rotates the head and stages its files, as a checkpoint does without
+// its snapshot, if force or once a checkpoint is due. It first stages the
+// files of an earlier rotation whose staging failed, and does not rotate while
+// they fail, as the ingester's HeadManager.rotateAndBuild. It returns the keys
+// of the files it staged.
+func (ix *indexer) rotate(ctx context.Context, now time.Time, force bool) ([]string, error) {
+	staged, err := ix.stagePending(ctx)
+	keys := stagedKeys(staged)
+	if err != nil {
+		return keys, fmt.Errorf("failed to stage the head of an earlier rotation: %w", err)
+	}
+	if !force && !ix.due(now) {
+		return keys, nil
+	}
+	ix.swap(now)
+	staged, err = ix.stagePending(ctx)
+	keys = append(keys, stagedKeys(staged)...)
+	if err != nil {
+		return keys, fmt.Errorf("failed to stage the rotated head: %w", err)
+	}
+	return keys, nil
 }

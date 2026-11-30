@@ -135,6 +135,13 @@ func (h *head) startTime() time.Time {
 	return h.start
 }
 
+// chunkCount returns the number of chunks in the head.
+func (h *head) chunkCount() int {
+	h.mtx.Lock()
+	defer h.mtx.Unlock()
+	return h.chunks
+}
+
 // rotate swaps in an empty head that starts at now, and returns the old one.
 // Appends wait only for the swap, never for the build or the upload of the
 // old head. A start in the same second as the previous one moves to the next

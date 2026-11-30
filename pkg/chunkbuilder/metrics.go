@@ -74,6 +74,18 @@ type metrics struct {
 	tsdbStagedBytes     prometheus.Counter
 	tsdbStagingFailures prometheus.Counter
 	tsdbLastStaged      prometheus.Gauge
+
+	// Checkpoints.
+	checkpoints              prometheus.Counter
+	checkpointFailures       prometheus.Counter
+	checkpointDuration       prometheus.Histogram
+	checkpointPause          prometheus.Histogram
+	checkpointSnapshotBytes  prometheus.Gauge
+	checkpointSnapshotChunks prometheus.Gauge
+	lastCheckpointOffset     prometheus.Gauge
+	lastCheckpoint           prometheus.Gauge
+	restoreDuration          prometheus.Gauge
+	offsetCommitFailures     prometheus.Counter
 }
 
 func newMetrics(reg prometheus.Registerer) *metrics {
@@ -207,15 +219,15 @@ func newMetrics(reg prometheus.Registerer) *metrics {
 
 		tsdbHeadChunks: promauto.With(reg).NewGauge(prometheus.GaugeOpts{
 			Name: "loki_chunk_builder_tsdb_head_chunks",
-			Help: "The number of uploaded chunks in the TSDB head, which the next rotation stages.",
+			Help: "The number of uploaded chunks in the TSDB head, which the next checkpoint stages.",
 		}),
 		tsdbPendingChunks: promauto.With(reg).NewGauge(prometheus.GaugeOpts{
 			Name: "loki_chunk_builder_tsdb_pending_chunks",
-			Help: "The number of chunks of a rotated TSDB head whose files are not all staged. The next rotation check stages them again before it rotates.",
+			Help: "The number of chunks of a rotated TSDB head whose files are not all staged. The next checkpoint stages them again before it rotates the head.",
 		}),
 		tsdbHeadRotations: promauto.With(reg).NewCounter(prometheus.CounterOpts{
 			Name: "loki_chunk_builder_tsdb_head_rotations_total",
-			Help: "Total number of rotations of the TSDB head.",
+			Help: "Total number of rotations of the TSDB head, one for each checkpoint attempt that cuts.",
 		}),
 		tsdbStagedFiles: promauto.With(reg).NewCounter(prometheus.CounterOpts{
 			Name: "loki_chunk_builder_tsdb_staged_files_total",
@@ -232,6 +244,49 @@ func newMetrics(reg prometheus.Registerer) *metrics {
 		tsdbLastStaged: promauto.With(reg).NewGauge(prometheus.GaugeOpts{
 			Name: "loki_chunk_builder_tsdb_last_staged_timestamp_seconds",
 			Help: "The time at which the files of a rotated TSDB head were last all staged, as the ingester's loki_tsdb_build_last_success_timestamp_seconds.",
+		}),
+
+		checkpoints: promauto.With(reg).NewCounter(prometheus.CounterOpts{
+			Name: "loki_chunk_builder_checkpoints_total",
+			Help: "Total number of checkpoints that the chunk-builder wrote, the claim of each start included.",
+		}),
+		checkpointFailures: promauto.With(reg).NewCounter(prometheus.CounterOpts{
+			Name: "loki_chunk_builder_checkpoint_failures_total",
+			Help: "Total number of checkpoint attempts that failed. The next check tries again.",
+		}),
+		checkpointDuration: promauto.With(reg).NewHistogram(prometheus.HistogramOpts{
+			Name:    "loki_chunk_builder_checkpoint_duration_seconds",
+			Help:    "How long a checkpoint takes, from its cut to its commit.",
+			Buckets: prometheus.ExponentialBuckets(0.1, 2, 12),
+		}),
+		checkpointPause: promauto.With(reg).NewHistogram(prometheus.HistogramOpts{
+			Name:    "loki_chunk_builder_checkpoint_pause_seconds",
+			Help:    "How long the cut of a checkpoint stops consumption and flushes.",
+			Buckets: prometheus.ExponentialBuckets(0.001, 2, 14),
+		}),
+		checkpointSnapshotBytes: promauto.With(reg).NewGauge(prometheus.GaugeOpts{
+			Name: "loki_chunk_builder_checkpoint_snapshot_bytes",
+			Help: "The compressed size in bytes of the snapshot of the last checkpoint.",
+		}),
+		checkpointSnapshotChunks: promauto.With(reg).NewGauge(prometheus.GaugeOpts{
+			Name: "loki_chunk_builder_checkpoint_snapshot_chunks",
+			Help: "The number of open and unflushed chunks in the snapshot of the last checkpoint.",
+		}),
+		lastCheckpointOffset: promauto.With(reg).NewGauge(prometheus.GaugeOpts{
+			Name: "loki_chunk_builder_last_checkpoint_next_offset",
+			Help: "The first offset that the last checkpoint does not hold.",
+		}),
+		lastCheckpoint: promauto.With(reg).NewGauge(prometheus.GaugeOpts{
+			Name: "loki_chunk_builder_last_checkpoint_timestamp_seconds",
+			Help: "The time of the last checkpoint. Alert when it stops advancing.",
+		}),
+		restoreDuration: promauto.With(reg).NewGauge(prometheus.GaugeOpts{
+			Name: "loki_chunk_builder_checkpoint_restore_duration_seconds",
+			Help: "How long the start took to restore the snapshot of the latest checkpoint.",
+		}),
+		offsetCommitFailures: promauto.With(reg).NewCounter(prometheus.CounterOpts{
+			Name: "loki_chunk_builder_offset_commit_failures_total",
+			Help: "Total number of failures to commit the offset of a checkpoint to the consumer group. The checkpoint holds the offset, so the next one commits again.",
 		}),
 	}
 	// Export every reason from the start, so rates work before the first one.

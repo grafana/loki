@@ -22,6 +22,7 @@ import (
 	"github.com/prometheus/common/model"
 	"github.com/prometheus/prometheus/model/labels"
 	"github.com/stretchr/testify/require"
+	"github.com/thanos-io/objstore"
 	"github.com/twmb/franz-go/pkg/kadm"
 	"github.com/twmb/franz-go/pkg/kfake"
 	"github.com/twmb/franz-go/pkg/kgo"
@@ -47,7 +48,7 @@ func TestNew(t *testing.T) {
 	// newTest returns the chunk-builder of partition 0 with cfg, schemaCfg and
 	// the clients.
 	newTest := func(kafkaCfg kafka.Config, cfg Config, schemaCfg config.SchemaConfig, clients map[config.DayTime]chunkclient.Client, indexClients map[config.DayTime]chunkclient.ObjectClient) error {
-		_, err := New(kafkaCfg, cfg, schemaCfg, clients, indexClients, newFakePartitionRing(nil), prometheus.NewRegistry(), log.NewNopLogger())
+		_, err := New(kafkaCfg, cfg, schemaCfg, clients, indexClients, objstore.NewInMemBucket(), newFakePartitionRing(nil), prometheus.NewRegistry(), log.NewNopLogger())
 		return err
 	}
 
@@ -107,6 +108,30 @@ func TestNew(t *testing.T) {
 
 		require.NoError(t, newTest(testKafkaConfig(t, 1), cfg, withPrefix, clients, indexClients))
 	})
+
+	t.Run("returns an error when the checkpoint prefix overlaps the index of a schema period", func(t *testing.T) {
+		withPrefix := testSchemaConfig("2020-10-24:v13")
+		withPrefix.Configs[0].IndexTables.PathPrefix = "index/"
+		cfg := testConfig(t, 0)
+		cfg.CheckpointPathPrefix = "index/checkpoints/"
+
+		err := newTest(testKafkaConfig(t, 1), cfg, withPrefix, clients, indexClients)
+		require.ErrorContains(t, err, "the checkpoint path prefix index/checkpoints/ overlaps the index path prefix index/")
+	})
+
+	t.Run("returns an error when the checkpoint store has no conditional writes", func(t *testing.T) {
+		_, err := New(testKafkaConfig(t, 1), testConfig(t, 0), schemaCfg, clients, indexClients, unconditionalBucket{objstore.NewInMemBucket()}, newFakePartitionRing(nil), prometheus.NewRegistry(), log.NewNopLogger())
+		require.ErrorContains(t, err, "does not support conditional writes")
+	})
+}
+
+// unconditionalBucket is a bucket without conditional writes, as Swift's.
+type unconditionalBucket struct {
+	*objstore.InMemBucket
+}
+
+func (unconditionalBucket) SupportedObjectUploadOptions() []objstore.ObjectUploadOptionType {
+	return []objstore.ObjectUploadOptionType{objstore.ContentType}
 }
 
 func TestConsumerWorkers(t *testing.T) {
@@ -159,9 +184,6 @@ func TestService_ConsumesAndDecodesRecords(t *testing.T) {
 	s, err := newTestKafkaService(kafkaCfg, testConfig(t, 1), prometheus.NewRegistry())
 	require.NoError(t, err)
 	require.NoError(t, services.StartAndAwaitRunning(ctx, s))
-	t.Cleanup(func() {
-		require.NoError(t, services.StopAndAwaitTerminated(context.Background(), s))
-	})
 
 	m := s.builder.metrics
 	require.Eventually(t, func() bool {
@@ -172,10 +194,16 @@ func TestService_ConsumesAndDecodesRecords(t *testing.T) {
 	require.GreaterOrEqual(t, testutil.ToFloat64(m.consumptionLag), float64(0))
 	require.Equal(t, float64(2), testutil.ToFloat64(m.openEntries), "the flat and the nested entries")
 
-	// TODO(chunk-builders 05): Expect a commit once checkpoints commit offsets.
 	committed, err := kafkav2.NewOffsetReader(producer, testTopic).LastCommittedOffset(ctx, DefaultConsumerGroup, 1)
 	require.NoError(t, err)
-	require.Equal(t, int64(-1), committed, "the chunk-builder must not commit offsets before checkpoints exist")
+	require.Equal(t, int64(-1), committed, "nothing is committed before a checkpoint holds it")
+
+	// The stop checkpoints, and commits the last offset that the checkpoint
+	// holds.
+	require.NoError(t, services.StopAndAwaitTerminated(context.Background(), s))
+	committed, err = kafkav2.NewOffsetReader(producer, testTopic).LastCommittedOffset(ctx, DefaultConsumerGroup, 1)
+	require.NoError(t, err)
+	require.Equal(t, noTenant.Offset, committed)
 }
 
 func TestService_FailsToStartWithoutThePartition(t *testing.T) {
@@ -236,36 +264,61 @@ func TestService_CreatesTheTopicWithAutoCreation(t *testing.T) {
 	require.ElementsMatch(t, []string{"other", testTopic}, topics.Names())
 }
 
-func TestService_ResumesFromTheCommittedOffset(t *testing.T) {
+func TestService_ResumesFromTheLatestCheckpoint(t *testing.T) {
 	ctx := testContext(t)
 	kafkaCfg := testKafkaConfig(t, 1)
 	producer := newTestProducer(t, kafkaCfg)
+	storage := newTestStorage(testSchemaConfig("2020-10-24:v13"))
+	cfg := testConfig(t, 0)
 
 	recs := make([]*kgo.Record, 0, 5)
-	for range 5 {
-		recs = append(recs, flatRecord(t, 0, "tenant-a", `{app="test"}`, base, "line"))
+	for i := range 5 {
+		recs = append(recs, flatRecord(t, 0, "tenant-a", `{app="test"}`, base.Add(time.Duration(i)*time.Second), fmt.Sprintf("line %d", i)))
 	}
-	produce(t, producer, recs...)
+	produce(t, producer, recs[:3]...)
 
-	// The consumer group already holds the records up to offset 2, so the
-	// chunk-builder consumes only the records at offsets 3 and 4.
-	const group = "test-group"
-	require.NoError(t, kafkav2.NewCommitter(kadm.NewClient(producer)).Commit(ctx, testTopic, 0, group, recs[2].Offset))
-
-	cfg := testConfig(t, 0)
-	cfg.ConsumerGroup = group
-	s, err := newTestKafkaService(kafkaCfg, cfg, prometheus.NewRegistry())
+	first, err := storage.newKafkaService(kafkaCfg, cfg, prometheus.NewRegistry())
 	require.NoError(t, err)
-	require.NoError(t, services.StartAndAwaitRunning(ctx, s))
+	require.NoError(t, services.StartAndAwaitRunning(ctx, first))
+	require.Eventually(t, func() bool {
+		return testutil.ToFloat64(first.builder.metrics.lastOffset) == float64(recs[2].Offset)
+	}, 10*time.Second, 10*time.Millisecond)
+	// The stop checkpoints the open chunk, which holds three entries.
+	require.NoError(t, services.StopAndAwaitTerminated(context.Background(), first))
+
+	// The consumer group's offset fell behind the checkpoint, as after a
+	// crash between the two writes. The checkpoint wins.
+	require.NoError(t, kafkav2.NewCommitter(kadm.NewClient(producer)).Commit(ctx, testTopic, 0, DefaultConsumerGroup, recs[0].Offset))
+	produce(t, producer, recs[3:]...)
+
+	second, err := storage.newKafkaService(kafkaCfg, cfg, prometheus.NewRegistry())
+	require.NoError(t, err)
+	require.NoError(t, services.StartAndAwaitRunning(ctx, second))
 	t.Cleanup(func() {
-		require.NoError(t, services.StopAndAwaitTerminated(context.Background(), s))
+		require.NoError(t, services.StopAndAwaitTerminated(context.Background(), second))
 	})
 
-	m := s.builder.metrics
+	m := second.builder.metrics
 	require.Eventually(t, func() bool {
 		return testutil.ToFloat64(m.lastOffset) == float64(recs[4].Offset)
 	}, 10*time.Second, 10*time.Millisecond)
-	require.Equal(t, float64(2), testutil.ToFloat64(m.records))
+	require.Equal(t, float64(2), testutil.ToFloat64(m.records), "only the records after the checkpoint")
+	require.Equal(t, float64(5), testutil.ToFloat64(m.openEntries), "the restored chunk keeps growing")
+	require.Equal(t, float64(1), testutil.ToFloat64(m.openChunks))
+}
+
+func TestService_RefusesACommittedOffsetWithoutACheckpoint(t *testing.T) {
+	ctx := testContext(t)
+	kafkaCfg := testKafkaConfig(t, 1)
+	producer := newTestProducer(t, kafkaCfg)
+	rec := flatRecord(t, 0, "tenant-a", `{app="test"}`, base, "line")
+	produce(t, producer, rec)
+	require.NoError(t, kafkav2.NewCommitter(kadm.NewClient(producer)).Commit(ctx, testTopic, 0, DefaultConsumerGroup, rec.Offset))
+
+	s, err := newTestKafkaService(kafkaCfg, testConfig(t, 0), prometheus.NewRegistry())
+	require.NoError(t, err)
+	require.Error(t, services.StartAndAwaitRunning(ctx, s))
+	require.ErrorContains(t, s.FailureCase(), "the consumer group has committed offset 0 of the partition, but no checkpoint exists")
 }
 
 func TestService_UploadsChunks(t *testing.T) {
@@ -279,12 +332,13 @@ func TestService_UploadsChunks(t *testing.T) {
 		a2 := flatRecord(t, 0, "tenant-a", `{app="a"}`, base.Add(2*time.Minute), "a2")
 		produce(t, producer, a1, b, a2)
 
-		clients, indexClients, objects := newInMemoryClients(schemaCfg)
+		storage := newTestStorage(schemaCfg)
+		clients, objects := storage.clients, storage.objects
 		cfg := testConfig(t, 0)
 		// The sweep soon finds both chunks idle.
 		cfg.ChunkIdlePeriod = 100 * time.Millisecond
 		cfg.FlushCheckPeriod = 20 * time.Millisecond
-		s, err := New(kafkaCfg, cfg, schemaCfg, clients, indexClients, newFakePartitionRing(nil), prometheus.NewRegistry(), log.NewNopLogger())
+		s, err := storage.newKafkaService(kafkaCfg, cfg, prometheus.NewRegistry())
 		require.NoError(t, err)
 		require.NoError(t, services.StartAndAwaitRunning(ctx, s))
 		t.Cleanup(func() {
@@ -303,9 +357,14 @@ func TestService_UploadsChunks(t *testing.T) {
 		require.GreaterOrEqual(t, uploaded, float64(2), "a chunk per stream at least")
 		require.Equal(t, uploaded, testutil.ToFloat64(m.chunksFinalized.WithLabelValues(finalizeIdle)))
 
-		// Read the chunks back from their objects, as queriers will.
-		stored, _, err := objects.List(ctx, "", "")
-		require.NoError(t, err)
+		// Read the chunks back from their objects, as queriers will. The
+		// tenants' directories hold them, apart from the staged files.
+		var stored []chunkclient.StorageObject
+		for _, tenant := range []string{"tenant-a", "tenant-b"} {
+			objs, _, err := objects.List(ctx, tenant+"/", "")
+			require.NoError(t, err)
+			stored = append(stored, objs...)
+		}
 		require.Len(t, stored, int(uploaded))
 		got := map[string][]string{}
 		for _, obj := range stored {
@@ -365,25 +424,61 @@ func TestService(t *testing.T) {
 		require.ErrorContains(t, s.FailureCase(), "service fake-reader failed")
 	})
 
-	t.Run("discards the open and unflushed chunks on stop, while an upload is blocked", func(t *testing.T) {
+	t.Run("checkpoints the open and unflushed chunks on stop, while an upload is blocked", func(t *testing.T) {
 		s, _ := newTestService(t, newFakeReader(), nil)
 		w := s.flusher.writer.(*fakeWriter)
 		w.blockUntilDone()
 		ctx := testContext(t)
 		require.NoError(t, services.StartAndAwaitRunning(ctx, s))
 
-		var buf []byte
-		s.builder.push("tenant", []push.Entry{entry(base, "a")}, labels.FromStrings("app", "a"), base, testNow, &buf)
+		consumeEntries(s, "tenant", labels.FromStrings("app", "a"), entry(base, "a"))
 		s.builder.sweep(testNow.Add(time.Hour))
-		s.builder.push("tenant", []push.Entry{entry(base.Add(time.Second), "b")}, labels.FromStrings("app", "a"), base, testNow, &buf)
+		consumeEntries(s, "tenant", labels.FromStrings("app", "a"), entry(base.Add(time.Second), "b"))
 		require.Eventually(t, w.blocked, 10*time.Second, time.Millisecond)
 
 		require.NoError(t, services.StopAndAwaitTerminated(ctx, s))
 		m := s.builder.metrics
 		require.Zero(t, testutil.ToFloat64(m.openChunks))
 		require.Zero(t, testutil.ToFloat64(m.unflushedChunks))
-		require.Empty(t, w.uploaded())
+		require.Empty(t, w.uploaded(), "a stop flushes nothing")
+		// The checkpoint of the stop holds both chunks instead.
+		latest, err := s.checkpointer.store.latest(ctx)
+		require.NoError(t, err)
+		require.Equal(t, int64(2), latest.NextOffset)
+		require.Equal(t, int64(2), latest.Snapshot.Chunks)
+		require.Empty(t, latest.Staged)
 	})
+
+	t.Run("fails once another chunk-builder took over the checkpoints", func(t *testing.T) {
+		s, _ := newTestService(t, newFakeReader(), nil)
+		ctx := testContext(t)
+		require.NoError(t, services.StartAndAwaitRunning(ctx, s))
+
+		// Another chunk-builder of the partition claims the checkpoints.
+		cp := s.checkpointer
+		other := *cp.last
+		other.Seq, other.Run, other.Attempt = cp.last.Seq+1, "other-run", "other-attempt"
+		require.NoError(t, cp.store.create(ctx, &other))
+
+		consumeEntries(s, "tenant", labels.FromStrings("app", "a"), entry(base, "a"))
+		require.ErrorIs(t, cp.checkpointOnce(ctx), errFenced)
+		s.fail(cp.fenced)
+		require.Error(t, s.AwaitTerminated(ctx))
+		require.ErrorIs(t, s.FailureCase(), errFenced)
+		latest, err := cp.store.latest(ctx)
+		require.NoError(t, err)
+		require.Equal(t, "other-run", latest.Run, "the stop writes no checkpoint either")
+	})
+}
+
+// consumeEntries pushes entries of the stream with ls of tenant, as a consumer
+// applies the record at the next offset of s.
+func consumeEntries(s *Service, tenant string, ls labels.Labels, entries ...push.Entry) {
+	s.pos.mtx.Lock()
+	defer s.pos.mtx.Unlock()
+	var buf []byte
+	s.builder.push(tenant, entries, ls, base, testNow, &buf)
+	s.pos.next.Add(1)
 }
 
 // testConfig returns a valid config for the partition, whose instance ID is
@@ -398,6 +493,7 @@ func testConfig(t *testing.T, partition int) Config {
 	cfg.InstanceID = fmt.Sprintf("chunk-builder-%d", partition)
 	cfg.PartitionRing.KVStore.Mock = newTestKV(t)
 	cfg.lifecyclerPollingInterval = 10 * time.Millisecond
+	cfg.CheckpointStore = "inmemory"
 	return cfg
 }
 
@@ -474,9 +570,50 @@ func testKafkaConfig(t *testing.T, partitions int32) kafka.Config {
 // newTestKafkaService returns a chunk-builder with a v13 schema that uploads to
 // an in-memory object store.
 func newTestKafkaService(kafkaCfg kafka.Config, cfg Config, reg prometheus.Registerer) (*Service, error) {
-	schemaCfg := testSchemaConfig("2020-10-24:v13")
-	clients, indexClients, _ := newInMemoryClients(schemaCfg)
-	return New(kafkaCfg, cfg, schemaCfg, clients, indexClients, newFakePartitionRing(nil), reg, log.NewNopLogger())
+	return newTestStorage(testSchemaConfig("2020-10-24:v13")).newKafkaService(kafkaCfg, cfg, reg)
+}
+
+// testStorage is the object storage of test chunk-builders, which outlives
+// them, so a chunk-builder can restart from the checkpoints of another.
+type testStorage struct {
+	schemaCfg    config.SchemaConfig
+	clients      map[config.DayTime]chunkclient.Client
+	indexClients map[config.DayTime]chunkclient.ObjectClient
+	// objects holds the chunks and the staged files, and checkpoints the
+	// checkpoints and their snapshots.
+	objects     *testutils.InMemoryObjectClient
+	checkpoints objstore.Bucket
+}
+
+func newTestStorage(schemaCfg config.SchemaConfig) *testStorage {
+	return storageOn(schemaCfg, testutils.NewInMemoryObjectClient(), objstore.NewInMemBucket())
+}
+
+// storageOn returns the test storage of objects and checkpoints.
+func storageOn(schemaCfg config.SchemaConfig, objects *testutils.InMemoryObjectClient, checkpoints objstore.Bucket) *testStorage {
+	st := &testStorage{
+		schemaCfg:    schemaCfg,
+		clients:      map[config.DayTime]chunkclient.Client{},
+		indexClients: map[config.DayTime]chunkclient.ObjectClient{},
+		objects:      objects,
+		checkpoints:  checkpoints,
+	}
+	for _, p := range schemaCfg.Configs {
+		st.clients[p.From] = chunkclient.NewClient(objects, nil, schemaCfg)
+		st.indexClients[p.From] = objects
+	}
+	return st
+}
+
+// newKafkaService returns a chunk-builder on st. Stopping it does not stop
+// the clients of st, so another one can start on them.
+func (st *testStorage) newKafkaService(kafkaCfg kafka.Config, cfg Config, reg prometheus.Registerer) (*Service, error) {
+	s, err := New(kafkaCfg, cfg, st.schemaCfg, st.clients, st.indexClients, st.checkpoints, newFakePartitionRing(nil), reg, log.NewNopLogger())
+	if err != nil {
+		return nil, err
+	}
+	s.closers = nil
+	return s, nil
 }
 
 // newInMemoryClients returns a chunk client and an index object client for
@@ -518,12 +655,16 @@ func newTestServiceWithConfig(t *testing.T, cfg Config, reader *fakeReader, chec
 		*created = true
 		return reader, nil
 	}
-	offsets := &fakeOffsets{checkErr: checkErr}
+	offsets := newFakeOffsets(checkErr)
 	newOffsets := func() (partitionOffsets, error) { return offsets, nil }
 	lifecycler, ringKV, err := newPartitionLifecycler(cfg, 0, prometheus.NewRegistry(), log.NewNopLogger())
 	require.NoError(t, err)
 	ownership := newOwnershipService(0, newFakePartitionRing(nil), b, cfg.OwnedStreamsCheckInterval, log.NewNopLogger())
-	s = newService(newReader, newOffsets, b, f, ix, lifecycler, ownership, newNext(), cfg.FlushCheckPeriod, log.NewNopLogger())
+	pos := newPosition(-1)
+	store := newCheckpointStore(objstore.NewInMemBucket(), cfg.CheckpointPathPrefix, cfg.Topic, 0)
+	cp := newCheckpointer(store, b, f, ix, nil, pos, cfg.Topic, 0, "test-run", int64(cfg.CheckpointMaxConsumedBytes), m, log.NewNopLogger())
+	pos.notify = cp.consumed
+	s = newService(newReader, newOffsets, b, f, ix, cp, lifecycler, ownership, pos, cfg.FlushCheckPeriod, log.NewNopLogger())
 	s.shutdownMarkerPath = cfg.ShutdownMarkerPath
 	s.ringKV, s.instanceID, s.partitionID = ringKV, cfg.InstanceID, 0
 	t.Cleanup(func() {
@@ -532,15 +673,55 @@ func newTestServiceWithConfig(t *testing.T, cfg Config, reader *fakeReader, chec
 	return s, created
 }
 
-// fakeOffsets checks the partition with checkErr and reports a lag of 0.
+// fakeOffsets checks the partition with checkErr, reports a lag of 0, and
+// keeps the consumer group's offset of a partition from start to end.
 type fakeOffsets struct {
 	checkErr error
 	mtx      sync.Mutex
 	closed   bool
+	// committedOffset is the consumer group's offset, or -1, and commits
+	// every offset committed to it.
+	committedOffset int64
+	commits         []int64
+	start, end      int64
+	commitErr       error
+}
+
+func newFakeOffsets(checkErr error) *fakeOffsets {
+	return &fakeOffsets{checkErr: checkErr, committedOffset: -1, end: 1 << 40}
 }
 
 func (o *fakeOffsets) check(context.Context) error               { return o.checkErr }
 func (o *fakeOffsets) lag(context.Context, int64) (int64, error) { return 0, nil }
+
+func (o *fakeOffsets) committed(context.Context) (int64, error) {
+	o.mtx.Lock()
+	defer o.mtx.Unlock()
+	return o.committedOffset, nil
+}
+
+func (o *fakeOffsets) bounds(context.Context) (int64, int64, error) {
+	o.mtx.Lock()
+	defer o.mtx.Unlock()
+	return o.start, o.end, nil
+}
+
+func (o *fakeOffsets) commit(_ context.Context, offset int64) error {
+	o.mtx.Lock()
+	defer o.mtx.Unlock()
+	if o.commitErr != nil {
+		return o.commitErr
+	}
+	o.committedOffset = offset
+	o.commits = append(o.commits, offset)
+	return nil
+}
+
+func (o *fakeOffsets) commitsSoFar() []int64 {
+	o.mtx.Lock()
+	defer o.mtx.Unlock()
+	return slices.Clone(o.commits)
+}
 
 func (o *fakeOffsets) close() {
 	o.mtx.Lock()

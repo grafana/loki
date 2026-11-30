@@ -504,6 +504,8 @@ func TestInitChunkBuilder(t *testing.T) {
 		// The memberlist KV store needs the MemberlistKV module.
 		cfg.ChunkBuilder.PartitionRing.KVStore.Store = "inmemory"
 		cfg.StorageConfig.FSConfig.Directory = t.TempDir()
+		cfg.ChunkBuilder.CheckpointStore = "filesystem"
+		cfg.StorageConfig.ObjectStore.Filesystem.Directory = t.TempDir()
 		return cfg
 	}
 
@@ -572,6 +574,27 @@ configs:
 
 		l := initChunkBuilder(t, newConfig(t, "-schema-config-file="+path))
 		require.Len(t, l.Cfg.SchemaConfig.Configs, 2)
+	})
+
+	t.Run("fails without a checkpoint store that it can create", func(t *testing.T) {
+		cfg := newConfig(t)
+		cfg.SchemaConfig.Configs = []config.PeriodConfig{{
+			From:       config.DayTime{Time: model.TimeFromUnix(0)},
+			IndexType:  types.IndexTypeTSDB,
+			ObjectType: types.StorageTypeFileSystem,
+			Schema:     "v13",
+			IndexTables: config.IndexPeriodicTableConfig{
+				PeriodicTableConfig: config.PeriodicTableConfig{Prefix: "index_", Period: 24 * time.Hour},
+			},
+		}}
+		cfg.ChunkBuilder.CheckpointStore = "unknown"
+
+		defaultRegisterer := prometheus.DefaultRegisterer
+		prometheus.DefaultRegisterer = prometheus.NewRegistry()
+		t.Cleanup(func() { prometheus.DefaultRegisterer = defaultRegisterer })
+		l := &Loki{Cfg: cfg, ClientMetrics: storage.NewClientMetrics(), Server: &server.Server{HTTP: mux.NewRouter()}}
+		_, err := l.initChunkBuilder()
+		require.ErrorContains(t, err, "failed to create the chunk-builder checkpoint store unknown")
 	})
 
 	t.Run("defaults the shutdown marker to the path prefix and serves the endpoints", func(t *testing.T) {

@@ -12,7 +12,6 @@ import (
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/require"
 	"github.com/twmb/franz-go/pkg/kgo"
-	"go.uber.org/atomic"
 
 	"github.com/grafana/loki/v3/pkg/kafka/partition"
 	"github.com/grafana/loki/v3/pkg/storage/config"
@@ -23,7 +22,7 @@ func TestConsumer(t *testing.T) {
 		now := base.Add(time.Hour)
 
 		t.Run("observes a batch", func(t *testing.T) {
-			c, _, m := newTestConsumer(t, 1, schemaCfg)
+			c, _, m := newTestConsumerAt(t, 1, schemaCfg, 6)
 			first := toRecord(flatRecord(t, 0, "tenant-a", `{app="test"}`, base, "a"))
 			last := toRecord(flatRecord(t, 0, "tenant-a", `{app="test"}`, base.Add(time.Second), "b"))
 			first.Offset, last.Offset = 6, 7
@@ -34,7 +33,8 @@ func TestConsumer(t *testing.T) {
 			require.Equal(t, float64(2), testutil.ToFloat64(m.records))
 			require.Equal(t, float64(len(first.Content)+len(last.Content)), testutil.ToFloat64(m.receivedBytes))
 			require.Equal(t, float64(7), testutil.ToFloat64(m.lastOffset))
-			require.Equal(t, int64(8), c.next.Load(), "the offset lag is measured from the offset after the last record")
+			require.Equal(t, int64(8), c.pos.next.Load(), "the offset lag is measured from the offset after the last record")
+			require.Equal(t, int64(len(first.Content)+len(last.Content)), c.pos.consumed.Load())
 			require.Equal(t, float64(90), testutil.ToFloat64(m.consumptionLag))
 			require.Zero(t, testutil.ToFloat64(m.decodeFailures))
 			require.Equal(t, float64(2), testutil.ToFloat64(m.openEntries))
@@ -43,10 +43,10 @@ func TestConsumer(t *testing.T) {
 		t.Run("decodes records in both encodings", func(t *testing.T) {
 			c, _, m := newTestConsumer(t, 2, schemaCfg)
 
-			c.consume(context.Background(), []partition.Record{
+			c.consume(context.Background(), numbered(0,
 				toRecord(flatRecord(t, 0, "tenant-a", `{app="flat"}`, base, "line")),
 				toRecord(nestedRecord(t, 0, "tenant-a", `{app="nested"}`, base, "line")),
-			}, now)
+			), now)
 
 			require.Equal(t, float64(2), testutil.ToFloat64(m.records))
 			require.Zero(t, testutil.ToFloat64(m.decodeFailures))
@@ -89,7 +89,7 @@ func TestConsumer(t *testing.T) {
 			},
 		} {
 			t.Run("counts a decode failure for a record with "+tc.name, func(t *testing.T) {
-				c, _, m := newTestConsumer(t, 1, schemaCfg)
+				c, _, m := newTestConsumerAt(t, 1, schemaCfg, 3)
 				rec := tc.rec(t)
 				rec.Offset = 3
 
@@ -111,13 +111,17 @@ func TestConsumer_BuildsTheSameChunksWithAnyNumberOfWorkers(t *testing.T) {
 	forEachSchema(t, func(t *testing.T, schemaCfg config.SchemaConfig) {
 		rng := rand.New(rand.NewPCG(7, 8))
 		var batches [][]partition.Record
+		var offset int64
 		for range 20 {
 			var batch []partition.Record
 			for range 50 {
 				app := rng.IntN(10)
 				// Out of order by up to 3h, so the max chunk age cuts chunks.
 				ts := base.Add(time.Duration(rng.IntN(6*3600)) * time.Second)
-				batch = append(batch, toRecord(flatRecord(t, 0, "tenant", fmt.Sprintf(`{app="app-%d"}`, app), ts, randomLine(rng, 60))))
+				rec := toRecord(flatRecord(t, 0, "tenant", fmt.Sprintf(`{app="app-%d"}`, app), ts, randomLine(rng, 60)))
+				rec.Offset = offset
+				offset++
+				batch = append(batch, rec)
 			}
 			batches = append(batches, batch)
 		}
@@ -146,7 +150,7 @@ func TestConsumer_BuildsTheSameChunksWithAnyNumberOfWorkers(t *testing.T) {
 func TestConsumer_NeverCommits(t *testing.T) {
 	b, m := newTestBuilder(t, testBuilderConfig(t), testSchemaConfig("2020-10-24:v14"))
 	committer := &failingCommitter{t: t}
-	c, err := newConsumerFactory(b.builder, 2, newNext(), m, log.NewNopLogger())(committer, log.NewNopLogger())
+	c, err := newConsumerFactory(b.builder, 2, newPosition(0), failTest(t), m, log.NewNopLogger())(committer, log.NewNopLogger())
 	require.NoError(t, err)
 
 	records := make(chan []partition.Record)
@@ -172,19 +176,36 @@ func TestConsumer_DropsBatchesOnceStopping(t *testing.T) {
 }
 
 // newTestConsumer returns a consumer with workers that pushes to a test
-// builder with schemaCfg.
+// builder with schemaCfg, from offset 0.
 func newTestConsumer(t *testing.T, workers int, schemaCfg config.SchemaConfig) (*consumer, *testBuilder, *metrics) {
 	t.Helper()
+	return newTestConsumerAt(t, workers, schemaCfg, 0)
+}
+
+// newTestConsumerAt returns newTestConsumer from offset next. A gap in the
+// offsets fails the test.
+func newTestConsumerAt(t *testing.T, workers int, schemaCfg config.SchemaConfig, next int64) (*consumer, *testBuilder, *metrics) {
+	t.Helper()
 	b, m := newTestBuilder(t, testBuilderConfig(t), schemaCfg)
-	c, err := newConsumerFactory(b.builder, workers, newNext(), m, log.NewNopLogger())(nil, log.NewNopLogger())
+	c, err := newConsumerFactory(b.builder, workers, newPosition(next), failTest(t), m, log.NewNopLogger())(nil, log.NewNopLogger())
 	require.NoError(t, err)
 	return c.(*consumer), b, m
 }
 
-// newNext returns the next offset to consume before the first record.
-func newNext() *atomic.Int64 {
-	next := atomic.NewInt64(-1)
-	return next
+// failTest returns a consumer's fail function that fails the test.
+func failTest(t *testing.T) func(error) {
+	return func(err error) {
+		t.Errorf("the consumer failed: %v", err)
+	}
+}
+
+// numbered returns recs with the offsets from from on, as one fetch of the
+// partition holds them.
+func numbered(from int64, recs ...partition.Record) []partition.Record {
+	for i := range recs {
+		recs[i].Offset = from + int64(i)
+	}
+	return recs
 }
 
 // toRecord returns rec as the reader service passes it to consumers.
@@ -215,4 +236,77 @@ func (c *failingCommitter) EnqueueOffset(offset int64) {
 	c.mtx.Lock()
 	defer c.mtx.Unlock()
 	c.t.Errorf("the chunk-builder enqueued offset %d", offset)
+}
+
+func TestConsumer_DropsTheRecordsBeforeTheNextOffset(t *testing.T) {
+	c, _, m := newTestConsumerAt(t, 1, testSchemaConfig("2020-10-24:v14"), 5)
+	// The consumer group's offset fell behind the checkpoint, so the reader
+	// returns records that the checkpoint already holds.
+	batch := numbered(3,
+		toRecord(flatRecord(t, 0, "tenant-a", `{app="a"}`, base, "held")),
+		toRecord(flatRecord(t, 0, "tenant-a", `{app="a"}`, base.Add(time.Second), "held too")),
+		toRecord(flatRecord(t, 0, "tenant-a", `{app="a"}`, base.Add(2*time.Second), "new")),
+	)
+	c.consume(context.Background(), batch, testNow)
+
+	require.Equal(t, float64(1), testutil.ToFloat64(m.records))
+	require.Equal(t, float64(1), testutil.ToFloat64(m.openEntries))
+	require.Equal(t, int64(6), c.pos.next.Load())
+	require.Equal(t, int64(len(batch[2].Content)), c.pos.consumed.Load())
+
+	// A batch that the checkpoint holds whole changes nothing.
+	c.consume(context.Background(), batch[:2], testNow)
+	require.Equal(t, float64(1), testutil.ToFloat64(m.records))
+	require.Equal(t, int64(6), c.pos.next.Load())
+}
+
+func TestConsumer_FailsOnAGapInTheOffsets(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		offsets []int64
+		want    string
+	}{
+		{name: "before the batch", offsets: []int64{7, 8}, want: "the partition reader returned offset 7 where offset 5 was next, so records are missing"},
+		{name: "in the batch", offsets: []int64{5, 7}, want: "the partition reader returned offset 7 where offset 6 was next, so records are missing"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b, m := newTestBuilder(t, testBuilderConfig(t), testSchemaConfig("2020-10-24:v14"))
+			var failures []error
+			pos := newPosition(5)
+			cs, err := newConsumerFactory(b.builder, 1, pos, func(err error) { failures = append(failures, err) }, m, log.NewNopLogger())(nil, log.NewNopLogger())
+			require.NoError(t, err)
+			c := cs.(*consumer)
+
+			batch := make([]partition.Record, 0, len(tc.offsets))
+			for _, o := range tc.offsets {
+				rec := toRecord(flatRecord(t, 0, "tenant-a", `{app="a"}`, base, fmt.Sprintf("line %d", o)))
+				rec.Offset = o
+				batch = append(batch, rec)
+			}
+			c.consume(context.Background(), batch, testNow)
+			// Once failed, the consumer drops every record, so the builder
+			// stays at the next offset that a checkpoint can hold.
+			c.consume(context.Background(), numbered(5, toRecord(flatRecord(t, 0, "tenant-a", `{app="a"}`, base, "after"))), testNow)
+
+			require.Len(t, failures, 1)
+			require.EqualError(t, failures[0], tc.want)
+			require.Zero(t, testutil.ToFloat64(m.records))
+			require.Zero(t, testutil.ToFloat64(m.openEntries))
+			require.Equal(t, int64(5), pos.next.Load())
+		})
+	}
+}
+
+func TestConsumer_NotifiesAfterEachBatch(t *testing.T) {
+	b, m := newTestBuilder(t, testBuilderConfig(t), testSchemaConfig("2020-10-24:v14"))
+	pos := newPosition(0)
+	var notified int
+	pos.notify = func() { notified++ }
+	cs, err := newConsumerFactory(b.builder, 1, pos, failTest(t), m, log.NewNopLogger())(nil, log.NewNopLogger())
+	require.NoError(t, err)
+	c := cs.(*consumer)
+
+	c.consume(context.Background(), numbered(0, toRecord(flatRecord(t, 0, "tenant-a", `{app="a"}`, base, "a"))), testNow)
+	c.consume(context.Background(), numbered(1, toRecord(flatRecord(t, 0, "tenant-a", `{app="a"}`, base, "b"))), testNow)
+	require.Equal(t, 2, notified)
 }

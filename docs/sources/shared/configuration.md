@@ -2666,19 +2666,43 @@ partition_ring:
 # CLI flag: -chunk-builder.shutdown-marker-path
 [shutdown_marker_path: <string> | default = ""]
 
-# How often the in-memory TSDB index of the uploaded chunks rotates into one
-# multi-tenant file per daily table in the staging prefix, as ingesters rotate
-# their TSDB head. Rotations align to the wall clock and are checked every
-# minute, or every period if it is shorter. It must be at least 1s.
-# CLI flag: -chunk-builder.tsdb-rotation-period
-[tsdb_rotation_period: <duration> | default = 15m]
-
 # The object storage path prefix of the staged TSDB files, in the object store
 # of each file's schema period. It must end with a '/' and must not overlap the
 # index path prefix of any schema period, since queriers must not see the files
 # until they are published.
 # CLI flag: -chunk-builder.tsdb-staging-path-prefix
 [tsdb_staging_path_prefix: <string> | default = "chunk-builder-staging/"]
+
+# How often the chunk-builder checkpoints. A checkpoint snapshots the open and
+# unflushed chunks, rotates the in-memory TSDB index of the uploaded chunks into
+# one multi-tenant file per daily table in the staging prefix, as ingesters
+# rotate their TSDB head, and commits the consumed offset. Checkpoints align to
+# the wall clock and are checked every minute, or every interval if it is
+# shorter. It must be at least 1s.
+# CLI flag: -chunk-builder.checkpoint-interval
+[checkpoint_interval: <duration> | default = 15m]
+
+# Checkpoint before the interval ends once the records consumed since the last
+# checkpoint hold this many bytes, so a restart after a crash consumes at most
+# about this much again. Each checkpoint writes a snapshot of every open chunk,
+# so keep it several times the snapshot size. 0 disables it. A unit suffix (KB,
+# MB, GB) may be applied.
+# CLI flag: -chunk-builder.checkpoint-max-consumed-bytes
+[checkpoint_max_consumed_bytes: <int> | default = 4GB]
+
+# The object store of the checkpoints, as an object store type such as gcs, s3,
+# azure or filesystem, or the name of a named store, configured in the
+# object_store section of storage_config. It must support conditional writes.
+# Required when the chunk-builder is enabled, so the checkpoints never move with
+# the schema periods.
+# CLI flag: -chunk-builder.checkpoint-store
+[checkpoint_store: <string> | default = ""]
+
+# The object storage path prefix of the checkpoints and their snapshots, in the
+# checkpoint store. It must end with a '/' and must not overlap the TSDB staging
+# path prefix or the index path prefix of any schema period.
+# CLI flag: -chunk-builder.checkpoint-path-prefix
+[checkpoint_path_prefix: <string> | default = "chunk-builder-checkpoints/"]
 ```
 
 ### chunk_store_config

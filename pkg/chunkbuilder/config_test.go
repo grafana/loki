@@ -40,9 +40,12 @@ func TestConfig_RegisterFlags(t *testing.T) {
 	require.Equal(t, 13*time.Hour, cfg.PartitionRing.DeleteInactivePartitionAfter)
 	require.Equal(t, 30*time.Second, cfg.OwnedStreamsCheckInterval)
 	require.Empty(t, cfg.ShutdownMarkerPath, "Loki defaults it to the path prefix")
-	// The head rotates as often as the ingester's.
-	require.Equal(t, 15*time.Minute, cfg.TSDBRotationPeriod)
 	require.Equal(t, DefaultTSDBStagingPathPrefix, cfg.TSDBStagingPathPrefix)
+	// Each checkpoint rotates the head, as often as the ingester rotates its.
+	require.Equal(t, 15*time.Minute, cfg.CheckpointInterval)
+	require.Equal(t, int64(4<<30), int64(cfg.CheckpointMaxConsumedBytes))
+	require.Empty(t, cfg.CheckpointStore, "it is required, so no schema period change moves the checkpoints")
+	require.Equal(t, DefaultCheckpointPathPrefix, cfg.CheckpointPathPrefix)
 }
 
 func TestConfig_Validate(t *testing.T) {
@@ -150,13 +153,37 @@ func TestConfig_Validate(t *testing.T) {
 			err:    "the owned streams check interval must be positive",
 		},
 		{
-			name:   "valid with a TSDB rotation period of 1s",
-			modify: func(cfg *Config) { cfg.TSDBRotationPeriod = time.Second },
+			name:   "valid with a checkpoint interval of 1s",
+			modify: func(cfg *Config) { cfg.CheckpointInterval = time.Second },
 		},
 		{
-			name:   "invalid with a TSDB rotation period below 1s",
-			modify: func(cfg *Config) { cfg.TSDBRotationPeriod = time.Second - time.Millisecond },
-			err:    "the TSDB rotation period must be at least 1s",
+			name:   "invalid with a checkpoint interval below 1s",
+			modify: func(cfg *Config) { cfg.CheckpointInterval = time.Second - time.Millisecond },
+			err:    "the checkpoint interval must be at least 1s",
+		},
+		{
+			name:   "valid without a consumed bytes cap",
+			modify: func(cfg *Config) { cfg.CheckpointMaxConsumedBytes = 0 },
+		},
+		{
+			name:   "invalid without a checkpoint store",
+			modify: func(cfg *Config) { cfg.CheckpointStore = "" },
+			err:    "the checkpoint store is required",
+		},
+		{
+			name:   "invalid without a checkpoint path prefix",
+			modify: func(cfg *Config) { cfg.CheckpointPathPrefix = "" },
+			err:    "invalid checkpoint path prefix: prefix must be set",
+		},
+		{
+			name:   "invalid with a checkpoint path prefix below the TSDB staging path prefix",
+			modify: func(cfg *Config) { cfg.CheckpointPathPrefix = DefaultTSDBStagingPathPrefix + "checkpoints/" },
+			err:    "the checkpoint path prefix chunk-builder-staging/checkpoints/ overlaps the TSDB staging path prefix chunk-builder-staging/",
+		},
+		{
+			name:   "invalid with a checkpoint path prefix that holds the TSDB staging path prefix",
+			modify: func(cfg *Config) { cfg.TSDBStagingPathPrefix = DefaultCheckpointPathPrefix + "staging/" },
+			err:    "the checkpoint path prefix chunk-builder-checkpoints/ overlaps the TSDB staging path prefix chunk-builder-checkpoints/staging/",
 		},
 		{
 			name:   "invalid without a TSDB staging path prefix",
@@ -179,6 +206,7 @@ func TestConfig_Validate(t *testing.T) {
 			cfg.RegisterFlags(flag.NewFlagSet("test", flag.PanicOnError))
 			cfg.Enabled = true
 			cfg.Topic = "replay"
+			cfg.CheckpointStore = "filesystem"
 			tc.modify(&cfg)
 
 			err := cfg.Validate()

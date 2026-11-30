@@ -430,6 +430,7 @@ func testBuilderConfig(t *testing.T) Config {
 	var cfg Config
 	cfg.RegisterFlags(flag.NewFlagSet("test", flag.PanicOnError))
 	cfg.Topic = testTopic
+	cfg.CheckpointStore = "inmemory"
 	require.NoError(t, cfg.Validate())
 	return cfg
 }

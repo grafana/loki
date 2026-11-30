@@ -5,6 +5,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/go-kit/log/level"
@@ -13,6 +14,7 @@ import (
 	"github.com/grafana/loki/v3/pkg/compression"
 	"github.com/grafana/loki/v3/pkg/kafka/partitionring"
 	"github.com/grafana/loki/v3/pkg/storage/config"
+	"github.com/grafana/loki/v3/pkg/util/flagext"
 	util_log "github.com/grafana/loki/v3/pkg/util/log"
 )
 
@@ -25,12 +27,21 @@ const DefaultConsumerGroup = "chunk-builder"
 // staged TSDB files.
 const DefaultTSDBStagingPathPrefix = "chunk-builder-staging/"
 
+// DefaultCheckpointPathPrefix is the default object storage prefix of the
+// checkpoints and their snapshots.
+const DefaultCheckpointPathPrefix = "chunk-builder-checkpoints/"
+
+// defaultCheckpointMaxConsumedBytes is the default cap of the record bytes
+// consumed since the last checkpoint.
+const defaultCheckpointMaxConsumedBytes = 4 << 30
+
 // minFlushCheckPeriod is the shortest flush check period.
 const minFlushCheckPeriod = time.Millisecond
 
-// minTSDBRotationPeriod is the shortest TSDB rotation period. File names hold
-// the start of their head in seconds.
-const minTSDBRotationPeriod = time.Second
+// minCheckpointInterval is the shortest checkpoint interval. Each checkpoint
+// rotates the TSDB head, and file names hold the start of their head in
+// seconds.
+const minCheckpointInterval = time.Second
 
 // Config configures the chunk-builder.
 type Config struct {
@@ -110,14 +121,27 @@ type Config struct {
 	// partitionring.Config's.
 	lifecyclerPollingInterval time.Duration
 
-	// TSDBRotationPeriod is how often the TSDB head of the uploaded chunks
-	// rotates into staged files, on the wall clock. It matches the ingester's
-	// 15m.
-	TSDBRotationPeriod time.Duration `yaml:"tsdb_rotation_period"`
-
 	// TSDBStagingPathPrefix is the object storage prefix of the staged TSDB
 	// files, in the object store of each file's schema period.
 	TSDBStagingPathPrefix string `yaml:"tsdb_staging_path_prefix"`
+
+	// CheckpointInterval is how often the chunk-builder checkpoints, on the
+	// wall clock. Each checkpoint rotates the TSDB head, so it matches the
+	// ingester's 15m head rotation.
+	CheckpointInterval time.Duration `yaml:"checkpoint_interval"`
+
+	// CheckpointMaxConsumedBytes starts a checkpoint early once the records
+	// consumed since the last checkpoint hold this many bytes, so a restart
+	// consumes at most about this much again. 0 disables it.
+	CheckpointMaxConsumedBytes flagext.ByteSize `yaml:"checkpoint_max_consumed_bytes"`
+
+	// CheckpointStore is the object store of the checkpoints: an object store
+	// type or the name of a named store. It must support conditional writes.
+	CheckpointStore string `yaml:"checkpoint_store"`
+
+	// CheckpointPathPrefix is the object storage prefix of the checkpoints
+	// and their snapshots, in the checkpoint store.
+	CheckpointPathPrefix string `yaml:"checkpoint_path_prefix"`
 
 	// codec is ChunkEncoding, parsed by Validate.
 	codec compression.Codec
@@ -239,17 +263,35 @@ func (cfg *Config) RegisterFlagsWithPrefix(prefix string, f *flag.FlagSet) {
 		"",
 		"The directory of the marker file that the prepare-shutdown endpoint writes, so a restart keeps the preparation, as -ingester.shutdown-marker-path. Defaults to common.path_prefix.",
 	)
-	f.DurationVar(
-		&cfg.TSDBRotationPeriod,
-		prefix+"tsdb-rotation-period",
-		15*time.Minute,
-		"How often the in-memory TSDB index of the uploaded chunks rotates into one multi-tenant file per daily table in the staging prefix, as ingesters rotate their TSDB head. Rotations align to the wall clock and are checked every minute, or every period if it is shorter. It must be at least 1s.",
-	)
 	f.StringVar(
 		&cfg.TSDBStagingPathPrefix,
 		prefix+"tsdb-staging-path-prefix",
 		DefaultTSDBStagingPathPrefix,
 		"The object storage path prefix of the staged TSDB files, in the object store of each file's schema period. It must end with a '/' and must not overlap the index path prefix of any schema period, since queriers must not see the files until they are published.",
+	)
+	f.DurationVar(
+		&cfg.CheckpointInterval,
+		prefix+"checkpoint-interval",
+		15*time.Minute,
+		"How often the chunk-builder checkpoints. A checkpoint snapshots the open and unflushed chunks, rotates the in-memory TSDB index of the uploaded chunks into one multi-tenant file per daily table in the staging prefix, as ingesters rotate their TSDB head, and commits the consumed offset. Checkpoints align to the wall clock and are checked every minute, or every interval if it is shorter. It must be at least 1s.",
+	)
+	cfg.CheckpointMaxConsumedBytes = flagext.ByteSize(defaultCheckpointMaxConsumedBytes)
+	f.Var(
+		&cfg.CheckpointMaxConsumedBytes,
+		prefix+"checkpoint-max-consumed-bytes",
+		"Checkpoint before the interval ends once the records consumed since the last checkpoint hold this many bytes, so a restart after a crash consumes at most about this much again. Each checkpoint writes a snapshot of every open chunk, so keep it several times the snapshot size. 0 disables it. A unit suffix (KB, MB, GB) may be applied.",
+	)
+	f.StringVar(
+		&cfg.CheckpointStore,
+		prefix+"checkpoint-store",
+		"",
+		"The object store of the checkpoints, as an object store type such as gcs, s3, azure or filesystem, or the name of a named store, configured in the object_store section of storage_config. It must support conditional writes. Required when the chunk-builder is enabled, so the checkpoints never move with the schema periods.",
+	)
+	f.StringVar(
+		&cfg.CheckpointPathPrefix,
+		prefix+"checkpoint-path-prefix",
+		DefaultCheckpointPathPrefix,
+		"The object storage path prefix of the checkpoints and their snapshots, in the checkpoint store. It must end with a '/' and must not overlap the TSDB staging path prefix or the index path prefix of any schema period.",
 	)
 }
 
@@ -305,11 +347,22 @@ func (cfg *Config) Validate() error {
 	if cfg.FlushOpTimeout <= 0 {
 		return errors.New("the flush op timeout must be positive")
 	}
-	if cfg.TSDBRotationPeriod < minTSDBRotationPeriod {
-		return fmt.Errorf("the TSDB rotation period must be at least %s", minTSDBRotationPeriod)
-	}
 	if err := config.ValidatePathPrefix(cfg.TSDBStagingPathPrefix); err != nil {
 		return fmt.Errorf("invalid TSDB staging path prefix: %w", err)
+	}
+	if cfg.CheckpointInterval < minCheckpointInterval {
+		return fmt.Errorf("the checkpoint interval must be at least %s", minCheckpointInterval)
+	}
+	if cfg.CheckpointStore == "" {
+		return errors.New("the checkpoint store is required")
+	}
+	if err := config.ValidatePathPrefix(cfg.CheckpointPathPrefix); err != nil {
+		return fmt.Errorf("invalid checkpoint path prefix: %w", err)
+	}
+	// The staged files of a table live below <staging prefix><table>/, so a
+	// checkpoint below the staging prefix would look like a table.
+	if strings.HasPrefix(cfg.CheckpointPathPrefix, cfg.TSDBStagingPathPrefix) || strings.HasPrefix(cfg.TSDBStagingPathPrefix, cfg.CheckpointPathPrefix) {
+		return fmt.Errorf("the checkpoint path prefix %s overlaps the TSDB staging path prefix %s", cfg.CheckpointPathPrefix, cfg.TSDBStagingPathPrefix)
 	}
 	codec, err := compression.ParseCodec(cfg.ChunkEncoding)
 	if err != nil {

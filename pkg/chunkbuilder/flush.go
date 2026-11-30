@@ -64,6 +64,14 @@ type flusher struct {
 	metrics *metrics
 	logger  log.Logger
 
+	// cutMtx keeps the cut of a checkpoint apart from the steps of a flush that
+	// change what the cut sees: the encode, which closes the chunk, and the
+	// index and drop of an uploaded chunk. Workers read-lock it for those
+	// steps, never for the upload, and the cut write-locks it, so every chunk
+	// is either in the TSDB head that the cut rotates or in the cut's
+	// snapshot, never both or neither.
+	cutMtx sync.RWMutex
+
 	queues []*util.PriorityQueue
 	// queued is the number of flushes in the queues.
 	queued *atomic.Int64
@@ -262,32 +270,50 @@ func (f *flusher) flushStream(ctx context.Context, op *flushOp) error {
 		if err := f.flushChunk(ctx, op.tenant, s, c); err != nil {
 			return err
 		}
-		f.builder.flushed(s, c)
 	}
 	return nil
 }
 
-// flushChunk encodes and uploads c, a finalized chunk of s. It needs no lock,
-// since no append touches a finalized chunk and only this worker flushes s.
+// flushChunk encodes and uploads c, a finalized chunk of s, then indexes and
+// drops it. No append touches a finalized chunk and only this worker flushes
+// s, so only the cut of a checkpoint needs keeping apart, with cutMtx.
 func (f *flusher) flushChunk(ctx context.Context, tenant string, s *stream, c *chunkDesc) error {
-	if c.encoded == nil {
-		ch, decodeFailed, err := c.encode(tenant, s, f.cfg, f.builder.schemaCfg, f.logger)
-		if err != nil {
-			return err
-		}
-		if decodeFailed {
-			f.metrics.chunkDecodeFailures.Inc()
-		}
-		c.encoded = &ch
+	if err := f.encode(tenant, s, c); err != nil {
+		return err
 	}
 	if err := f.writer.PutChunks(ctx, []chunk.Chunk{*c.encoded}); err != nil {
 		return err
 	}
+	f.cutMtx.RLock()
+	defer f.cutMtx.RUnlock()
 	// Index the chunk only once it is uploaded, as the ingester's store writes
 	// the index after the chunk, so the index never points at a missing chunk.
-	// head.append drops __name__, as ingesters do, since TSDB does not need it.
+	// head.append drops __name__, as ingesters do, since TSDB does not need
+	// it. The chunk leaves the stream in the same step, so a cut finds it in
+	// the head or in the stream. observe reads sizes that a cut's view of the
+	// chunk writes.
 	f.index(tenant, s.labels, s.fp, chunkMeta(c.encoded))
 	f.observe(c.encoded)
+	f.builder.flushed(s, c)
+	return nil
+}
+
+// encode encodes c, a finalized chunk of s, unless an earlier attempt did. The
+// encode closes the chunk, so a cut must not take a view of it meanwhile.
+func (f *flusher) encode(tenant string, s *stream, c *chunkDesc) error {
+	if c.encoded != nil {
+		return nil
+	}
+	f.cutMtx.RLock()
+	defer f.cutMtx.RUnlock()
+	ch, decodeFailed, err := c.encode(tenant, s, f.cfg, f.builder.schemaCfg, f.logger)
+	if err != nil {
+		return err
+	}
+	if decodeFailed {
+		f.metrics.chunkDecodeFailures.Inc()
+	}
+	c.encoded = &ch
 	return nil
 }
 
