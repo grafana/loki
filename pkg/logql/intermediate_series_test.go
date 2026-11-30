@@ -2,7 +2,9 @@ package logql
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"runtime"
 	"sync"
 	"testing"
 	"time"
@@ -74,7 +76,11 @@ func TestIntermediateSeriesCounter_ShouldBeSafeForConcurrentUse(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			for range each {
-				require.NoError(t, c.Reserve(1))
+				if err := c.Reserve(1); err != nil {
+					t.Error(err)
+					return
+				}
+				runtime.Gosched()
 			}
 		}()
 	}
@@ -97,14 +103,19 @@ func TestIntermediateSeriesCounter_ShouldNotRejectAReservationThatFitsUnderConte
 		go func() {
 			defer wg.Done()
 			for range each {
-				require.ErrorIs(t, c.Reserve(2), errIntermediateSeriesLimit)
+				if err := c.Reserve(2); !errors.Is(err, errIntermediateSeriesLimit) {
+					t.Errorf("expected errIntermediateSeriesLimit, got %v", err)
+					return
+				}
 			}
 		}()
 	}
 
 	// Only this goroutine ever holds a reservation, so there is always room for it.
 	for range each {
-		require.NoError(t, c.Reserve(1))
+		if err := c.Reserve(1); err != nil {
+			require.NoError(t, err)
+		}
 		c.Release(1)
 	}
 	wg.Wait()
