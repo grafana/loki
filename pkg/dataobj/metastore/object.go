@@ -10,7 +10,6 @@ import (
 	"slices"
 	"sort"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/apache/arrow-go/v18/arrow"
@@ -24,6 +23,7 @@ import (
 	"github.com/thanos-io/objstore"
 	"go.opentelemetry.io/otel"
 	"golang.org/x/sync/errgroup"
+	"golang.org/x/sync/semaphore"
 
 	"github.com/grafana/loki/v3/pkg/dataobj"
 	"github.com/grafana/loki/v3/pkg/dataobj/metadata"
@@ -104,6 +104,14 @@ type ObjectMetastore struct {
 	// It must never serve a ToC. The writer rewrites a ToC at the same path, so a cached copy would go
 	// stale.
 	indexMetadataCache dataobj.MetadataCache
+
+	// remoteRunReader resolves index runs in the resolver component. It is nil when the metastore
+	// resolves every run itself.
+	remoteRunReader RemoteRunReader
+
+	// fallbackSlots caps the runs that the metastore reads itself at the same time when the resolver
+	// component does not answer them. It is nil when no cap applies.
+	fallbackSlots *semaphore.Weighted
 }
 
 // SectionKey is a unique identifier for a section of a data object.
@@ -243,6 +251,11 @@ type DataobjSectionDescriptorWithIndex struct {
 
 	// IndexRun describes the index run that listed the section, for logs.
 	IndexRun string
+
+	// bucketed is true when the resolver component listed the section from the entries of its cache.
+	// The cache evaluates each shard bucket alone, so it can list fewer streams than a read without
+	// the cache for the same section.
+	bucketed bool
 }
 
 // sortedIDs returns the IDs in ascending order. It returns ids itself when they already are, so
@@ -555,99 +568,79 @@ func (m *ObjectMetastore) streamSections(ctx context.Context, span *xcap.Span, r
 	go func() {
 		defer close(batches)
 
+		// deduplicator keeps the first descriptor of each section until the resolution ends. It
+		// compares each later copy with that descriptor, which the caller can already hold.
+		deduplicator := newSectionsDeduplicator(m.logger, m.metrics)
+
 		var (
-			g errgroup.Group
-
-			// mu guards the variables below.
-			mu sync.Mutex
-
-			// deduplicator keeps the first descriptor of each section until the resolution ends. It
-			// compares each later copy with that descriptor, which the caller can already hold.
-			deduplicator = newSectionsDeduplicator(m.logger, m.metrics)
-
-			failed         bool
 			totalSections  int
 			uniqueSections int
+			resolvedRuns   int
 		)
 
-		// fail ends the resolution with err. It does nothing when an earlier read already failed. Call
-		// it with mu held.
+		// fail ends the resolution with err. The loop below returns after it, so err is the only
+		// error in the channel.
 		fail := func(err error) {
-			if failed {
-				return
-			}
-			failed = true
-
-			// The check above makes err the only error in the channel.
 			batches <- batch{err: err}
 			cancelReads()
 		}
 
-		g.SetLimit(m.parallelism)
-		for _, run := range toRead {
-			g.Go(func() error {
-				// The caller cannot recover a panic on this goroutine, and the panic would end the
-				// process. End the resolution with an error instead. The deferred Unlock below runs
-				// first, so mu is free here.
-				defer func() {
-					if panicked := recover(); panicked != nil {
-						serverutil.RecordPanic()
-						level.Error(utillog.WithContext(ctx, m.logger)).Log(
-							"msg", "panic reading the sections of an index object",
-							"index", run.String(),
-							"panic", panicked,
-							"stack", string(debug.Stack()),
-						)
+		// The caller cannot recover a panic on this goroutine, and the panic would end the process.
+		// End the resolution with an error instead.
+		defer func() {
+			if panicked := recover(); panicked != nil {
+				serverutil.RecordPanic()
+				level.Error(utillog.WithContext(ctx, m.logger)).Log(
+					"msg", "panic resolving the sections of the index runs",
+					"panic", panicked,
+					"stack", string(debug.Stack()),
+				)
+				fail(fmt.Errorf("resolving the sections of the index runs: %v", panicked))
+			}
+		}()
 
-						mu.Lock()
-						defer mu.Unlock()
-						fail(fmt.Errorf("reading the sections of %s: %v", run, panicked))
-					}
-				}()
+		for resolved, err := range m.runSectionsReaderFor(ctx).readRuns(readCtx, req, toRead) {
+			if err != nil {
+				fail(err)
+				return
+			}
 
-				sections, readRows, err := m.readIndexSections(readCtx, req, run)
+			resolvedRuns++
+			indexUniqueSections, err := deduplicator.deduplicate(ctx, resolved.sections)
+			if err != nil {
+				fail(err)
+				return
+			}
 
-				mu.Lock()
-				defer mu.Unlock()
+			totalSections += resolved.readRows
+			if len(indexUniqueSections) == 0 {
+				continue
+			}
 
-				// An earlier read failed. The deduplicator must not run again after an error, and the
-				// caller drops the batches that follow.
-				if failed {
-					return nil
-				}
+			if uniqueSections == 0 {
+				firstIndex := time.Since(start)
+				m.metrics.resolvedSectionsFirstIndexDuration.Observe(firstIndex.Seconds())
+				span.Record(StatMetastoreSectionsFirstIndexDuration.Observe(int64(firstIndex)))
+			}
+			uniqueSections += len(indexUniqueSections)
 
-				if err != nil {
-					fail(err)
-					return nil
-				}
-
-				indexUniqueSections, err := deduplicator.deduplicate(ctx, sections)
-				if err != nil {
-					fail(err)
-					return nil
-				}
-
-				totalSections += readRows
-				if len(indexUniqueSections) == 0 {
-					return nil
-				}
-
-				if uniqueSections == 0 {
-					firstIndex := time.Since(start)
-					m.metrics.resolvedSectionsFirstIndexDuration.Observe(firstIndex.Seconds())
-					span.Record(StatMetastoreSectionsFirstIndexDuration.Observe(int64(firstIndex)))
-				}
-				uniqueSections += len(indexUniqueSections)
-
-				batches <- batch{sections: indexUniqueSections}
-				return nil
-			})
+			batches <- batch{sections: indexUniqueSections}
 		}
-		_ = g.Wait()
 
-		// A failed or canceled resolution skips the totals below. A read can succeed after the cancel,
-		// so check the context as well as the failed flag.
-		if failed || readCtx.Err() != nil {
+		// The contract of a reader says that a sequence that ends without an error has yielded every run.
+		// Check it, so a reader that stops early cannot return a smaller result as a complete one.
+		if resolvedRuns < len(toRead) {
+			cause := context.Cause(readCtx)
+			if cause == nil {
+				cause = errors.New("the reader ended without a result for every run")
+			}
+			fail(fmt.Errorf("resolved %d of %d index runs: %w", resolvedRuns, len(toRead), cause))
+			return
+		}
+
+		// A canceled resolution skips the totals below. A read can succeed after the cancel, so check
+		// the context.
+		if readCtx.Err() != nil {
 			return
 		}
 
@@ -722,7 +715,7 @@ func (m *ObjectMetastore) readIndexSections(ctx context.Context, req SectionsReq
 	name := run.String()
 	sections := make([]DataobjSectionDescriptorWithIndex, 0, len(sectionsResp.SectionsResponse.Sections))
 	for _, section := range sectionsResp.SectionsResponse.Sections {
-		sections = append(sections, DataobjSectionDescriptorWithIndex{section, name})
+		sections = append(sections, DataobjSectionDescriptorWithIndex{DataobjSectionDescriptor: section, IndexRun: name})
 	}
 
 	sp := reader.(statsProvider)

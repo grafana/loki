@@ -173,23 +173,7 @@ func (r *postingsIndexSectionsReader) Open(ctx context.Context) error {
 		return fmt.Errorf("extracting org ID: %w", err)
 	}
 
-	var (
-		matching    []*dataobj.Section
-		withPosting []indexObject
-	)
-	for _, object := range r.objects {
-		objectHasPostings := false
-		for _, section := range object.obj.Sections() {
-			if section.Tenant != tenant || !postings.CheckSection(section) {
-				continue
-			}
-			matching = append(matching, section)
-			objectHasPostings = true
-		}
-		if objectHasPostings {
-			withPosting = append(withPosting, object)
-		}
-	}
+	matching, withPosting := postingsSectionsOf(r.objects, tenant)
 
 	opened := make([]*postings.Section, len(matching))
 	g, groupCtx := errgroup.WithContext(ctx)
@@ -199,15 +183,18 @@ func (r *postingsIndexSectionsReader) Open(ctx context.Context) error {
 	// object with no postings section of the tenant has nothing to prune.
 	var bucketRange *postings.ShardBucketRange
 	if len(withPosting) > 0 {
-		g.Go(func() error {
-			var err error
+		g.Go(func() (err error) {
+			defer recoverPanic(r.logger, "reading the shard layout of an index object", &err)
+
 			bucketRange, err = r.shardBucketRange(groupCtx, tenant, withPosting)
 			return err
 		})
 	}
 
 	for i, section := range matching {
-		g.Go(func() error {
+		g.Go(func() (err error) {
+			defer recoverPanic(r.logger, "opening a postings section", &err)
+
 			sec, err := postings.Open(groupCtx, section)
 			if err != nil {
 				return fmt.Errorf("opening postings section: %w", err)
@@ -309,12 +296,9 @@ func (r *postingsIndexSectionsReader) resolveStreamsFromSelector(ctx context.Con
 		return nil
 	}
 
-	results, err := r.selector.selectStreams(ctx)
-	defer func() {
-		_ = r.selector.close()
-	}()
+	results, err := r.selectSections(ctx)
 	if err != nil {
-		return fmt.Errorf("resolving postings sections: %w", err)
+		return err
 	}
 
 	r.rows = expandResults(results)
@@ -322,6 +306,19 @@ func (r *postingsIndexSectionsReader) resolveStreamsFromSelector(ctx context.Con
 	r.resolved = true
 
 	return nil
+}
+
+// selectSections resolves the sections of the request and closes the selector. The reader must be
+// open and must have at least one matcher.
+func (r *postingsIndexSectionsReader) selectSections(ctx context.Context) ([]SectionStreams, error) {
+	results, err := r.selector.selectStreams(ctx)
+	defer func() {
+		_ = r.selector.close()
+	}()
+	if err != nil {
+		return nil, fmt.Errorf("resolving postings sections: %w", err)
+	}
+	return results, nil
 }
 
 // expandResults flattens each SectionStreams' stream-ID bitmap into one

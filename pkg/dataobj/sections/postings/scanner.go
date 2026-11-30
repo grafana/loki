@@ -8,25 +8,35 @@ import (
 	"github.com/apache/arrow-go/v18/arrow/scalar"
 	"github.com/prometheus/prometheus/model/labels"
 
-	"github.com/grafana/loki/v3/pkg/columnar"
-	"github.com/grafana/loki/v3/pkg/compute"
 	"github.com/grafana/loki/v3/pkg/dataobj/internal/dataset"
-	"github.com/grafana/loki/v3/pkg/memory"
 )
 
-// MatchedStreams is one logs section's result from a name and value scan.
-type MatchedStreams struct {
-	Matched      *memory.Bitmap
-	MinNS, MaxNS int64
-	Has          bool
-}
+// LabelRow is a label posting row that a scan attributed to one matcher.
+type LabelRow struct {
+	// Section is the logs section that the row describes.
+	Section SectionRef
 
-// LabelStreams is one logs section's result from the name-only scan.
-type LabelStreams struct {
-	Present      *memory.Bitmap
-	Matched      *memory.Bitmap
+	// MatcherIndex is the position, in the compiled matchers that the caller passed to the scan,
+	// of the matcher that the row was attributed to.
+	MatcherIndex int
+
+	// Matches reports whether the label value of the row satisfies the matcher.
+	// [Scanner.MatchLabelRows] only passes rows that match. [Scanner.LabelNameRows] also passes
+	// the rows of the other values of the name.
+	Matches bool
+
+	// StreamIDBitmap has bit i set for stream i of the logs section. The rows that one scan makes
+	// from the same postings row share the slice, so the caller must not modify it.
+	StreamIDBitmap []byte
+
+	// MinNS and MaxNS bound the timestamps of the records that the row indexes, in Unix
+	// nanoseconds.
 	MinNS, MaxNS int64
-	Has          bool
+
+	// MinShardBucket and MaxShardBucket bound the shard buckets of the streams of the row. A section
+	// without the shard bucket columns reports zero for both. Call [CheckShardBucketSpans] on the
+	// section before relying on them.
+	MinShardBucket, MaxShardBucket uint32
 }
 
 // ScannerReaders contains the readers used by a [Scanner].
@@ -170,6 +180,26 @@ func shardBucketPredicate(sec *Section, r *ShardBucketRange) (Predicate, error) 
 	}, nil
 }
 
+// CheckShardBucketSpans returns an error when a label row of sec has no shard bucket span. The
+// rows of such a section report no usable [LabelRow.MinShardBucket] and [LabelRow.MaxShardBucket].
+// A section with no label row passes.
+func CheckShardBucketSpans(sec *Section) error {
+	col := sectionColumn(sec, ColumnTypeLabelValue)
+	if col == nil {
+		return nil
+	}
+	labelRows := col.inner.Metadata().ValuesCount
+	if labelRows == 0 {
+		return nil
+	}
+	for _, ct := range []ColumnType{ColumnTypeMinShardBucket, ColumnTypeMaxShardBucket} {
+		if _, err := sectionColumnWithRowsCheck(sec, ct, labelRows); err != nil {
+			return fmt.Errorf("check shard bucket spans: %w", err)
+		}
+	}
+	return nil
+}
+
 func compiledMatchersByName(cms []CompiledMatcher) map[string][]int {
 	byName := make(map[string][]int, len(cms))
 	for i, cm := range cms {
@@ -248,61 +278,37 @@ func (s *Scanner) Close() error {
 	return s.readers.Close()
 }
 
-// MatchLabels scans the section once for all cms (kind=Label AND OR-of per
-// matcher (name=cm.Name AND cm.valuePredicate)), attributing each row back to
-// every matcher it satisfies. Returns, per logs section, one MatchedStreams per
-// input matcher (indexed positionally), so the caller can intersect across
-// matchers. Returns nil when the section lacks the required columns or cms is
-// empty.
+// MatchLabelRows calls fn for each label row of the section whose name and
+// value satisfy a matcher of cms. A row that satisfies several matchers reaches
+// fn once for each of them.
 //
-// The Matched bitmaps in the result are allocated from alloc (a nil alloc uses
-// Go's built-in allocation). They outlive the scan, so the caller must not
-// reclaim alloc while the returned map is in use.
-func (s *Scanner) MatchLabels(ctx context.Context, alloc *memory.Allocator, cms []CompiledMatcher) (map[SectionRef][]MatchedStreams, error) {
+// The memory of the scan does not depend on the number of rows. It does not
+// call fn when cms is empty or when the section lacks the columns of a label
+// row.
+func (s *Scanner) MatchLabelRows(ctx context.Context, cms []CompiledMatcher, fn func(LabelRow)) error {
 	kindCol := sectionColumn(s.sec, ColumnTypeKind)
 	nameCol := sectionColumn(s.sec, ColumnTypeColumnName)
 	valueCol := sectionColumn(s.sec, ColumnTypeLabelValue)
 	if kindCol == nil || nameCol == nil || valueCol == nil {
-		return nil, nil
+		return nil
 	}
 	if len(cms) == 0 {
-		return nil, nil
+		return nil
 	}
 	if s.readers == nil || s.readers.MatchLabels == nil {
-		return nil, errors.New("match labels reader not provided")
+		return errors.New("match labels reader not provided")
 	}
 
-	byName := make(map[string][]int, len(cms))
-	for i, cm := range cms {
-		n := cm.matcher.Name
-		byName[n] = append(byName[n], i)
-	}
-
-	out := make(map[SectionRef][]MatchedStreams)
-	err := s.eachRow(ctx, s.readers.MatchLabels, func(row Row) {
-		cands := byName[row.ColumnName]
-		if len(cands) == 0 {
-			return
-		}
-		ref := refOf(row)
-		perMatcher := out[ref]
-		if perMatcher == nil {
-			perMatcher = make([]MatchedStreams, len(cms))
-			out[ref] = perMatcher
-		}
-		bits := memory.BitmapFrom(row.StreamIDBitmap, len(row.StreamIDBitmap)*8, 0)
-		for _, i := range cands {
-			if !cms[i].matcher.Matches(row.LabelValue) {
-				continue
+	// The reader scans the OR of the matchers, so a row can satisfy the name of a matcher and fail
+	// its value. Matches filters those rows out. The scan passes each row to fn and keeps none.
+	byName := compiledMatchersByName(cms)
+	return s.eachRow(ctx, s.readers.MatchLabels, func(row Row) {
+		for _, i := range byName[row.ColumnName] {
+			if cms[i].matcher.Matches(row.LabelValue) {
+				fn(labelRowOf(row, i, true))
 			}
-			perMatcher[i].Matched = unionStreams(alloc, perMatcher[i].Matched, bits)
-			widen(&perMatcher[i].MinNS, &perMatcher[i].MaxNS, &perMatcher[i].Has, row)
 		}
 	})
-	if err != nil {
-		return nil, err
-	}
-	return out, nil
 }
 
 // matchLabelsPredicate folds cms into kind=Label AND OR-of per matcher
@@ -326,57 +332,48 @@ func matchLabelsPredicate(kindCol, nameCol, valueCol *Column, cms []CompiledMatc
 	}
 }
 
-// LabelStreams scans the section once for all cms' label names only (no value
-// pushdown), attributing each row to every matcher sharing its column name.
-// Returns, per logs section, one LabelStreams per input matcher (indexed
-// positionally).
+// LabelNameRows calls fn for each label row of the section whose name is the
+// name of a matcher of cms, whatever their value. A row reaches fn once for each
+// matcher with its name. Matches tells whether the value satisfies that matcher.
 //
-// The Present and Matched bitmaps in the result are allocated from alloc (a nil
-// alloc uses Go's built-in allocation). They outlive the scan, so the caller
-// must not reclaim alloc while the returned map is in use.
-func (s *Scanner) LabelStreams(ctx context.Context, alloc *memory.Allocator, cms []CompiledMatcher) (map[SectionRef][]LabelStreams, error) {
+// The memory of the scan does not depend on the number of rows. It does not
+// call fn when cms is empty or when the section lacks the columns of a label
+// row.
+func (s *Scanner) LabelNameRows(ctx context.Context, cms []CompiledMatcher, fn func(LabelRow)) error {
 	kindCol := sectionColumn(s.sec, ColumnTypeKind)
 	nameCol := sectionColumn(s.sec, ColumnTypeColumnName)
 	if kindCol == nil || nameCol == nil {
-		return nil, nil
+		return nil
 	}
 	if len(cms) == 0 {
-		return nil, nil
+		return nil
 	}
 	if s.readers == nil || s.readers.LabelStreams == nil {
-		return nil, errors.New("label streams reader not provided")
+		return errors.New("label streams reader not provided")
 	}
 
-	byName := make(map[string][]int, len(cms))
-	for i, cm := range cms {
-		byName[cm.matcher.Name] = append(byName[cm.matcher.Name], i)
-	}
-
-	out := make(map[SectionRef][]LabelStreams)
-	err := s.eachRow(ctx, s.readers.LabelStreams, func(row Row) {
-		cands := byName[row.ColumnName]
-		if len(cands) == 0 {
-			return
-		}
-		ref := refOf(row)
-		perMatcher := out[ref]
-		if perMatcher == nil {
-			perMatcher = make([]LabelStreams, len(cms))
-			out[ref] = perMatcher
-		}
-		bits := memory.BitmapFrom(row.StreamIDBitmap, len(row.StreamIDBitmap)*8, 0)
-		for _, i := range cands {
-			perMatcher[i].Present = unionStreams(alloc, perMatcher[i].Present, bits)
-			if cms[i].matcher.Matches(row.LabelValue) {
-				perMatcher[i].Matched = unionStreams(alloc, perMatcher[i].Matched, bits)
-			}
-			widen(&perMatcher[i].MinNS, &perMatcher[i].MaxNS, &perMatcher[i].Has, row)
+	// The reader selects the rows by name only, so every value of the name reaches fn. The scan
+	// passes each row to fn and keeps none.
+	byName := compiledMatchersByName(cms)
+	return s.eachRow(ctx, s.readers.LabelStreams, func(row Row) {
+		for _, i := range byName[row.ColumnName] {
+			fn(labelRowOf(row, i, cms[i].matcher.Matches(row.LabelValue)))
 		}
 	})
-	if err != nil {
-		return nil, err
+}
+
+func labelRowOf(row Row, matcher int, matches bool) LabelRow {
+	return LabelRow{
+		Section:        refOf(row),
+		MatcherIndex:   matcher,
+		Matches:        matches,
+		StreamIDBitmap: row.StreamIDBitmap,
+		MinNS:          row.MinTimestamp,
+		MaxNS:          row.MaxTimestamp,
+
+		MinShardBucket: row.MinShardBucket,
+		MaxShardBucket: row.MaxShardBucket,
 	}
-	return out, nil
 }
 
 // labelNamesPredicate selects KindLabel rows whose name is any of the matcher
@@ -407,69 +404,8 @@ func (s *Scanner) eachRow(ctx context.Context, reader *Reader, fn func(Row)) err
 	return rr.Err()
 }
 
-// widen extends [min,max] to include row's [MinTimestamp,MaxTimestamp],
-// setting has on first inclusion. MatchedStreams and LabelStreams share the
-// same bounds fields, so both call this with pointers to their own.
-func widen(minNS, maxNS *int64, has *bool, row Row) {
-	if !*has {
-		*minNS, *maxNS, *has = row.MinTimestamp, row.MaxTimestamp, true
-		return
-	}
-	if row.MinTimestamp < *minNS {
-		*minNS = row.MinTimestamp
-	}
-	if row.MaxTimestamp > *maxNS {
-		*maxNS = row.MaxTimestamp
-	}
-}
-
 func refOf(row Row) SectionRef {
 	return SectionRef{ObjectPath: row.ObjectPath, SectionIndex: row.SectionIndex}
-}
-
-// unionStreams returns the bitwise OR of acc and bits, treating a nil acc as
-// empty. Per-row stream bitmaps vary in length, so the shorter operand is
-// zero-extended to the longer before delegating to compute.Or, which requires
-// equal-length operands.
-//
-// The result is allocated from alloc and escapes the scan in the returned
-// per-section map, so alloc must outlive that map.
-func unionStreams(alloc *memory.Allocator, acc *memory.Bitmap, bits memory.Bitmap) *memory.Bitmap {
-	if acc == nil {
-		empty := memory.NewBitmap(alloc, 0)
-		acc = &empty
-	}
-
-	left, right := *acc, bits
-	if n := max(left.Len(), right.Len()); left.Len() != right.Len() {
-		left = extendBitmap(alloc, left, n)
-		right = extendBitmap(alloc, right, n)
-	}
-
-	result, err := compute.Or(
-		alloc,
-		columnar.NewBool(left, memory.Bitmap{}),
-		columnar.NewBool(right, memory.Bitmap{}),
-		memory.Bitmap{},
-	)
-	if err != nil {
-		panic("unionStreams: " + err.Error())
-	}
-	out := result.(*columnar.Bool).Values()
-	return &out
-}
-
-// extendBitmap returns a length-n copy of b with the trailing bits cleared,
-// leaving b unmodified. The copy is allocated from alloc. If b already has at
-// least n bits, b is returned as-is without copying.
-func extendBitmap(alloc *memory.Allocator, b memory.Bitmap, n int) memory.Bitmap {
-	if b.Len() >= n {
-		return b
-	}
-	out := memory.NewBitmap(alloc, n)
-	out.AppendBitmap(b)
-	out.AppendCount(false, n-b.Len())
-	return out
 }
 
 // MatcherHits scans the section against [predicates]. The first return is the

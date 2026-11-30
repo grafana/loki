@@ -36,6 +36,19 @@ func TestConfig_Validate(t *testing.T) {
 		require.EqualError(t, cfg.Validate(false), "SHAPrefixSize must be greater than 0")
 	})
 
+	t.Run("rejects an invalid resolver config", func(t *testing.T) {
+		cfg := enabledConfig()
+		cfg.Resolver.Server.CacheMaxBytes = 0
+
+		require.ErrorContains(t, cfg.Validate(false), "memory budget")
+	})
+
+	t.Run("disables the resolver client by default", func(t *testing.T) {
+		cfg := enabledConfig()
+
+		require.False(t, cfg.Resolver.Client.Enabled)
+	})
+
 	t.Run("accepts an invalid config when data objects are disabled", func(t *testing.T) {
 		cfg := enabledConfig()
 		cfg.Enabled = false

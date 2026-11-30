@@ -164,6 +164,7 @@ func applyInstanceConfigs(r, defaults *ConfigWrapper) {
 		}
 		r.Frontend.FrontendV2.Addr = r.Common.InstanceAddr
 		r.IndexGateway.Ring.InstanceAddr = r.Common.InstanceAddr
+		r.DataObj.Resolver.Ring.InstanceAddr = r.Common.InstanceAddr
 		r.MemberlistKV.AdvertiseAddr = r.Common.InstanceAddr
 	}
 
@@ -173,6 +174,7 @@ func applyInstanceConfigs(r, defaults *ConfigWrapper) {
 		}
 		r.Frontend.FrontendV2.InfNames = r.Common.InstanceInterfaceNames
 		r.IndexGateway.Ring.InstanceInterfaceNames = r.Common.InstanceInterfaceNames
+		r.DataObj.Resolver.Ring.InstanceInterfaceNames = r.Common.InstanceInterfaceNames
 	}
 }
 
@@ -357,6 +359,20 @@ func applyConfigToRings(r, defaults *ConfigWrapper, rc lokiring.RingConfig, merg
 		r.IndexGateway.Ring.KVStore = rc.KVStore
 		r.IndexGateway.Ring.EnableIPv6 = rc.EnableIPv6
 	}
+
+	// DataObj resolver. It keeps its own replication factor and token count.
+	if mergeWithExisting || reflect.DeepEqual(r.DataObj.Resolver.Ring, defaults.DataObj.Resolver.Ring) {
+		r.DataObj.Resolver.Ring.HeartbeatTimeout = rc.HeartbeatTimeout
+		r.DataObj.Resolver.Ring.HeartbeatPeriod = rc.HeartbeatPeriod
+		r.DataObj.Resolver.Ring.InstancePort = rc.InstancePort
+		r.DataObj.Resolver.Ring.InstanceAddr = rc.InstanceAddr
+		r.DataObj.Resolver.Ring.InstanceID = rc.InstanceID
+		r.DataObj.Resolver.Ring.InstanceInterfaceNames = rc.InstanceInterfaceNames
+		r.DataObj.Resolver.Ring.InstanceZone = rc.InstanceZone
+		r.DataObj.Resolver.Ring.ZoneAwarenessEnabled = rc.ZoneAwarenessEnabled
+		r.DataObj.Resolver.Ring.KVStore = rc.KVStore
+		r.DataObj.Resolver.Ring.EnableIPv6 = rc.EnableIPv6
+	}
 }
 
 func applyTokensFilePath(cfg *ConfigWrapper) error {
@@ -401,6 +417,13 @@ func applyTokensFilePath(cfg *ConfigWrapper) error {
 		return err
 	}
 	cfg.IndexGateway.Ring.TokensFilePath = f
+
+	// DataObj resolver
+	f, err = tokensFile(cfg, "dataobj-resolver.tokens")
+	if err != nil {
+		return err
+	}
+	cfg.DataObj.Resolver.Ring.TokensFilePath = f
 
 	// Pattern
 	f, err = tokensFile(cfg, "pattern.tokens")
@@ -507,6 +530,10 @@ func appendLoopbackInterface(cfg, defaults *ConfigWrapper) {
 	if reflect.DeepEqual(cfg.IndexGateway.Ring.InstanceInterfaceNames, defaults.IndexGateway.Ring.InstanceInterfaceNames) {
 		cfg.IndexGateway.Ring.InstanceInterfaceNames = append(cfg.IndexGateway.Ring.InstanceInterfaceNames, loopbackIface)
 	}
+
+	if reflect.DeepEqual(cfg.DataObj.Resolver.Ring.InstanceInterfaceNames, defaults.DataObj.Resolver.Ring.InstanceInterfaceNames) {
+		cfg.DataObj.Resolver.Ring.InstanceInterfaceNames = append(cfg.DataObj.Resolver.Ring.InstanceInterfaceNames, loopbackIface)
+	}
 }
 
 // applyMemberlistConfig will change the default ingester, distributor, ruler, and query scheduler ring configurations to use memberlist.
@@ -523,6 +550,7 @@ func applyMemberlistConfig(r *ConfigWrapper) {
 	r.QueryScheduler.SchedulerRing.KVStore.Store = memberlistStr
 	r.CompactorConfig.CompactorRing.KVStore.Store = memberlistStr
 	r.IndexGateway.Ring.KVStore.Store = memberlistStr
+	r.DataObj.Resolver.Ring.KVStore.Store = memberlistStr
 }
 
 var ErrTooManyStorageConfigs = errors.New("too many storage configs provided in the common config, please only define one storage backend")

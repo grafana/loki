@@ -21,6 +21,7 @@ type dataObjCluster struct {
 	distributor    *cluster.Component
 	ingester       *cluster.Component
 	indexGateway   *cluster.Component
+	resolver       *cluster.Component
 	querier        *cluster.Component
 	queryFrontend  *cluster.Component
 	queryStartTime string
@@ -29,6 +30,7 @@ type dataObjCluster struct {
 type dataObjClusterSettings struct {
 	extraFlags        []string
 	chunksOnlyQuerier bool
+	resolver          bool
 }
 
 // dataObjClusterOption changes how startDataObjCluster starts the cluster.
@@ -46,6 +48,15 @@ func withExtraFlags(flags ...string) dataObjClusterOption {
 func withChunksOnlyQuerier() dataObjClusterOption {
 	return func(settings *dataObjClusterSettings) {
 		settings.chunksOnlyQuerier = true
+	}
+}
+
+// withResolver starts a dataobj-resolver component and makes the querier resolve the index runs of its
+// data object queries in it. The querier must read data objects, so withResolver cannot combine with
+// withChunksOnlyQuerier.
+func withResolver() dataObjClusterOption {
+	return func(settings *dataObjClusterSettings) {
+		settings.resolver = true
 	}
 }
 
@@ -85,8 +96,13 @@ func startDataObjCluster(t *testing.T, options ...dataObjClusterOption) *dataObj
 		"-ingester.partition-ring.store=inmemory",
 	}
 
+	require.False(t, settings.resolver && settings.chunksOnlyQuerier, "the resolver needs a querier that reads data objects")
+
+	queryStartTime := time.Now().Add(-48 * time.Hour).UTC().Format(time.RFC3339)
+
 	// Start compactor and index-gateway.
 	var (
+		tResolver  *cluster.Component
 		tCompactor = clu.AddComponent(
 			"compactor",
 			flags(
@@ -99,6 +115,13 @@ func startDataObjCluster(t *testing.T, options ...dataObjClusterOption) *dataObj
 			flags("-target=index-gateway")...,
 		)
 	)
+	if settings.resolver {
+		// The resolver registers in its ring before the querier looks for its owners.
+		tResolver = clu.AddComponent(
+			"dataobj-resolver",
+			flags(append([]string{"-target=dataobj-resolver", "-querier.query-store-only=true"}, dataObjReadFlags(queryStartTime)...)...)...,
+		)
+	}
 	require.NoError(t, clu.Run())
 
 	// Start distributor, ingester, and dataobj-builder, all reading the same Kafka topic.
@@ -148,7 +171,6 @@ func startDataObjCluster(t *testing.T, options ...dataObjClusterOption) *dataObj
 	require.NoError(t, clu.Run())
 
 	// Start querier and query-frontend.
-	queryStartTime := time.Now().Add(-48 * time.Hour).UTC().Format(time.RFC3339)
 	querierFlags := []string{
 		"-target=querier",
 		"-querier.scheduler-address=" + tQueryScheduler.GRPCURL(),
@@ -159,6 +181,9 @@ func startDataObjCluster(t *testing.T, options ...dataObjClusterOption) *dataObj
 	}
 	if !settings.chunksOnlyQuerier {
 		querierFlags = append(querierFlags, dataObjReadFlags(queryStartTime)...)
+	}
+	if settings.resolver {
+		querierFlags = append(querierFlags, "-dataobj-resolver.client.enabled=true")
 	}
 	var (
 		tQuerier       = clu.AddComponent("querier", flags(querierFlags...)...)
@@ -181,6 +206,7 @@ func startDataObjCluster(t *testing.T, options ...dataObjClusterOption) *dataObj
 		distributor:    tDistributor,
 		ingester:       tIngester,
 		indexGateway:   tIndexGateway,
+		resolver:       tResolver,
 		querier:        tQuerier,
 		queryFrontend:  tQueryFrontend,
 		queryStartTime: queryStartTime,

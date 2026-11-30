@@ -37,6 +37,8 @@ import (
 	"github.com/grafana/loki/v3/pkg/dataobj/index/indexobj"
 	"github.com/grafana/loki/v3/pkg/dataobj/metadata"
 	"github.com/grafana/loki/v3/pkg/dataobj/metastore"
+	"github.com/grafana/loki/v3/pkg/dataobj/resolver"
+	"github.com/grafana/loki/v3/pkg/dataobj/resolver/resolverpb"
 
 	"github.com/grafana/loki/v3/pkg/analytics"
 	"github.com/grafana/loki/v3/pkg/bloombuild/builder"
@@ -152,6 +154,9 @@ const (
 	DataObjExplorer                 = "dataobj-explorer"
 	DataObjCache                    = "dataobj-cache"
 	DataObjMetastore                = "dataobj-metastore"
+	DataObjResolver                 = "dataobj-resolver"
+	DataObjResolverRing             = "dataobj-resolver-ring"
+	DataObjResolverClient           = "dataobj-resolver-client"
 	DataObjBuilder                  = "dataobj-builder"
 	DataObjCompactionPlanner        = "dataobj-compaction-planner"
 	DataObjCompactionWorker         = "dataobj-compaction-worker"
@@ -303,6 +308,7 @@ func (t *Loki) initRuntimeConfig() (services.Service, error) {
 	t.Cfg.CompactorConfig.CompactorRing.KVStore.Multi.ConfigProvider = multiClientRuntimeConfigChannel(t.runtimeConfig)
 	t.Cfg.Distributor.DistributorRing.KVStore.Multi.ConfigProvider = multiClientRuntimeConfigChannel(t.runtimeConfig)
 	t.Cfg.IndexGateway.Ring.KVStore.Multi.ConfigProvider = multiClientRuntimeConfigChannel(t.runtimeConfig)
+	t.Cfg.DataObj.Resolver.Ring.KVStore.Multi.ConfigProvider = multiClientRuntimeConfigChannel(t.runtimeConfig)
 	t.Cfg.Ingester.LifecyclerConfig.RingConfig.KVStore.Multi.ConfigProvider = multiClientRuntimeConfigChannel(t.runtimeConfig)
 	t.Cfg.QueryScheduler.SchedulerRing.KVStore.Multi.ConfigProvider = multiClientRuntimeConfigChannel(t.runtimeConfig)
 	t.Cfg.Ruler.Ring.KVStore.Multi.ConfigProvider = multiClientRuntimeConfigChannel(t.runtimeConfig)
@@ -877,7 +883,12 @@ func (t *Loki) initDataObjMetastore() (services.Service, error) {
 		return nil, nil
 	}
 
-	bucket, err := t.getDataObjBucket("dataobj-querier")
+	component, bucketClient := "querier", "dataobj-querier"
+	if t.Cfg.isTarget(DataObjResolver) {
+		component, bucketClient = "dataobj-resolver", "dataobj-resolver"
+	}
+
+	bucket, err := t.getDataObjBucket(bucketClient)
 	if err != nil {
 		return nil, err
 	}
@@ -888,9 +899,77 @@ func (t *Loki) initDataObjMetastore() (services.Service, error) {
 		metastoreOpts = append(metastoreOpts, metastore.WithIndexMetadataCache(t.dataObjIndexCache))
 	}
 
+	// The client is nil in the resolver component, which reads the index objects itself, and when the client is
+	// disabled. A nil client must not reach WithRemoteRunReader. It takes an interface, so the metastore would hold a
+	// typed nil pointer.
+	if t.dataObjResolverClient != nil {
+		metastoreOpts = append(metastoreOpts, metastore.WithRemoteRunReader(t.dataObjResolverClient, t.Cfg.DataObj.Resolver.Client.MaxLocalFallbacks))
+	}
+
 	t.dataObjBucket = bucket
-	t.dataObjMetastore = metastore.NewObjectMetastore(bucket, t.Cfg.DataObj.Metastore, log.With(util_log.Logger, "component", "querier"), prometheus.DefaultRegisterer, metastoreOpts...)
+	t.dataObjMetastore = metastore.NewObjectMetastore(bucket, t.Cfg.DataObj.Metastore, log.With(util_log.Logger, "component", component), prometheus.DefaultRegisterer, metastoreOpts...)
 	return t.dataObjMetastore, nil
+}
+
+// initDataObjResolverRing builds the ring of the resolver component. The component registers in it. A querier that
+// enables the resolver client reads it. It returns no service when the process does neither.
+func (t *Loki) initDataObjResolverRing() (services.Service, error) {
+	if !t.Cfg.DataObj.Enabled {
+		return nil, nil
+	}
+
+	managerMode := lokiring.ClientMode
+	switch {
+	case t.Cfg.isTarget(DataObjResolver):
+		managerMode = lokiring.ServerMode
+	case !t.Cfg.DataObj.Resolver.Client.Enabled:
+		return nil, nil
+	}
+
+	ringCfg := t.Cfg.DataObj.Resolver.Ring
+	ringCfg.ListenPort = t.Cfg.Server.GRPCListenPort
+	rm, err := lokiring.NewRingManager(resolver.RingKey, managerMode, ringCfg, ringCfg.ReplicationFactor, ringCfg.NumTokens, util_log.Logger, prometheus.DefaultRegisterer)
+	if err != nil {
+		return nil, gerrors.Wrap(err, "new dataobj resolver ring manager")
+	}
+	t.dataObjResolverRingManager = rm
+
+	t.Server.HTTP.Path("/dataobj-resolver/ring").Methods("GET", "POST").Handler(rm)
+	if t.Cfg.InternalServer.Enable {
+		t.InternalServer.HTTP.Path("/dataobj-resolver/ring").Methods("GET", "POST").Handler(rm)
+	}
+	return rm, nil
+}
+
+// initDataObjResolverClient builds the client that the metastore uses to resolve index runs in the resolver component.
+// It returns no service unless the client is enabled. The resolver component never runs a client, because it reads
+// the index objects itself.
+func (t *Loki) initDataObjResolverClient() (services.Service, error) {
+	if !t.Cfg.DataObj.Enabled || !t.Cfg.DataObj.Resolver.Client.Enabled || t.Cfg.isTarget(DataObjResolver) {
+		return nil, nil
+	}
+
+	logger := log.With(util_log.Logger, "component", "dataobj-resolver-client")
+	client, err := resolver.NewClient(t.Cfg.DataObj.Resolver.Client, t.dataObjResolverRingManager.Ring, logger, prometheus.DefaultRegisterer)
+	if err != nil {
+		return nil, err
+	}
+	t.dataObjResolverClient = client
+	return client, nil
+}
+
+// initDataObjResolver serves the resolver service. The metastore of the process reads the index objects, and the
+// service keeps what it learns from them in memory.
+func (t *Loki) initDataObjResolver() (services.Service, error) {
+	if !t.Cfg.DataObj.Enabled {
+		return nil, errors.New("the dataobj-resolver target needs -dataobj.enabled")
+	}
+
+	logger := log.With(util_log.Logger, "component", "dataobj-resolver")
+	cfg := t.Cfg.DataObj.Resolver.Server
+	runResolver := metastore.NewRunResolver(t.dataObjMetastore, cfg.RunResolverConfig(), logger, prometheus.DefaultRegisterer)
+	resolverpb.RegisterDataObjResolverServer(t.Server.GRPC, resolver.NewService(cfg, runResolver, logger, prometheus.DefaultRegisterer))
+	return nil, nil
 }
 
 func (t *Loki) initIngester() (_ services.Service, err error) {
@@ -1741,6 +1820,7 @@ func (t *Loki) initMemberlistKV() (services.Service, error) {
 	t.Cfg.CompactorConfig.CompactorRing.KVStore.MemberlistKV = t.MemberlistKV.GetMemberlistKV
 	t.Cfg.Distributor.DistributorRing.KVStore.MemberlistKV = t.MemberlistKV.GetMemberlistKV
 	t.Cfg.IndexGateway.Ring.KVStore.MemberlistKV = t.MemberlistKV.GetMemberlistKV
+	t.Cfg.DataObj.Resolver.Ring.KVStore.MemberlistKV = t.MemberlistKV.GetMemberlistKV
 	t.Cfg.Ingester.LifecyclerConfig.RingConfig.KVStore.MemberlistKV = t.MemberlistKV.GetMemberlistKV
 	t.Cfg.QueryScheduler.SchedulerRing.KVStore.MemberlistKV = t.MemberlistKV.GetMemberlistKV
 	t.Cfg.Ruler.Ring.KVStore.MemberlistKV = t.MemberlistKV.GetMemberlistKV

@@ -562,7 +562,9 @@ func (c *Component) run() error {
 
 // cleanup calls the stop handler and returns files and directories to be cleaned up
 func (c *Component) cleanup() (files []string, dirs []string) {
-	if c.loki != nil && c.loki.SignalHandler != nil {
+	// A component stops once. The handler panics when it stops twice, and Stop followed by the cleanup of the
+	// cluster would do that.
+	if c.loki != nil && c.loki.SignalHandler != nil && c.running {
 		c.loki.SignalHandler.Stop()
 		c.running = false
 	}
@@ -574,6 +576,12 @@ func (c *Component) cleanup() (files []string, dirs []string) {
 	}
 
 	return files, dirs
+}
+
+// Stop stops the component and waits for it to end. Restart starts it again.
+func (c *Component) Stop() {
+	c.cleanup()
+	c.wg.Wait()
 }
 
 func (c *Component) Restart() error {

@@ -24,6 +24,7 @@ import (
 	bloomshipperconfig "github.com/grafana/loki/v3/pkg/storage/stores/shipper/bloomshipper/config"
 	"github.com/grafana/loki/v3/pkg/storage/stores/shipper/indexshipper"
 	"github.com/grafana/loki/v3/pkg/storage/types"
+	lokiring "github.com/grafana/loki/v3/pkg/util/ring"
 )
 
 func Test_calculateMaxLookBack(t *testing.T) {
@@ -164,6 +165,80 @@ func TestMultiKVSetup(t *testing.T) {
 			checkFn(test, c.Cfg)
 		})
 	}
+}
+
+func TestDataObjResolverTarget(t *testing.T) {
+	dir := t.TempDir()
+	prepareGlobalMetricsRegistry(t)
+
+	cfg := minimalWorkingConfig(t, dir, DataObjResolver, func(c *Config) {
+		c.DataObj.Enabled = true
+		c.DataObj.Resolver.Ring.KVStore.Store = "inmemory"
+		c.DataObj.Resolver.Ring.InstanceAddr = localhost
+		c.StorageConfig.ObjectStore.Filesystem.Directory = dir
+	})
+	cfg.RuntimeConfig.LoadPath = []string{filepath.Join(dir, "config.yaml")}
+	c, err := New(cfg)
+	require.NoError(t, err)
+
+	_, err = c.ModuleManager.InitModuleServices(cfg.Target...)
+	require.NoError(t, err)
+	defer c.Server.Stop()
+
+	t.Run("serves the resolver service on the gRPC server", func(t *testing.T) {
+		require.Contains(t, c.Server.GRPC.GetServiceInfo(), "dataobjresolverpb.DataObjResolver")
+	})
+
+	t.Run("registers the resolver in its own ring and runs no client", func(t *testing.T) {
+		require.NotNil(t, c.dataObjResolverRingManager)
+		require.Equal(t, lokiring.ServerMode, c.dataObjResolverRingManager.Mode)
+		require.Nil(t, c.dataObjResolverClient)
+	})
+
+	t.Run("reloads the ring configuration from the runtime config", func(t *testing.T) {
+		require.NotNil(t, c.Cfg.DataObj.Resolver.Ring.KVStore.Multi.ConfigProvider)
+	})
+}
+
+func TestDataObjResolverClientWiring(t *testing.T) {
+	newLoki := func(t *testing.T, clientEnabled bool) *Loki {
+		t.Helper()
+
+		dir := t.TempDir()
+		prepareGlobalMetricsRegistry(t)
+		cfg := minimalWorkingConfig(t, dir, DataObjMetastore, func(c *Config) {
+			c.DataObj.Enabled = true
+			c.DataObj.Resolver.Client.Enabled = clientEnabled
+			c.DataObj.Resolver.Ring.KVStore.Store = "inmemory"
+			c.DataObj.Resolver.Ring.InstanceAddr = localhost
+			c.StorageConfig.ObjectStore.Filesystem.Directory = dir
+		})
+		cfg.RuntimeConfig.LoadPath = []string{filepath.Join(dir, "config.yaml")}
+		l, err := New(cfg)
+		require.NoError(t, err)
+
+		_, err = l.ModuleManager.InitModuleServices(cfg.Target...)
+		require.NoError(t, err)
+		t.Cleanup(l.Server.Stop)
+		return l
+	}
+
+	t.Run("builds the client and reads the ring as a client when the client is enabled", func(t *testing.T) {
+		l := newLoki(t, true)
+
+		require.NotNil(t, l.dataObjResolverClient)
+		require.NotNil(t, l.dataObjResolverRingManager)
+		require.Equal(t, lokiring.ClientMode, l.dataObjResolverRingManager.Mode)
+		require.NotNil(t, l.dataObjMetastore)
+	})
+
+	t.Run("builds no client and no ring when the client is disabled", func(t *testing.T) {
+		l := newLoki(t, false)
+
+		require.Nil(t, l.dataObjResolverClient)
+		require.Nil(t, l.dataObjResolverRingManager)
+		require.NotNil(t, l.dataObjMetastore)
+	})
 }
 
 func TestIndexGatewayClientConfig(t *testing.T) {
@@ -468,5 +543,58 @@ func TestInitDataObjCache(t *testing.T) {
 
 		require.Equal(t, int64(defaultMetadataCacheMaxItemBytes), l.dataObjIndexCache.MaxItemBytes())
 		require.Equal(t, int64(defaultMetadataCacheMaxItemBytes), l.dataObjTOCCache.MaxItemBytes())
+	})
+}
+
+func TestDataObjResolverModules(t *testing.T) {
+	t.Run("builds no ring and no client when data objects are off", func(t *testing.T) {
+		l := &Loki{}
+		l.Cfg.DataObj.Resolver.Client.Enabled = true
+
+		svc, err := l.initDataObjResolverRing()
+		require.NoError(t, err)
+		require.Nil(t, svc)
+		require.Nil(t, l.dataObjResolverRingManager)
+
+		svc, err = l.initDataObjResolverClient()
+		require.NoError(t, err)
+		require.Nil(t, svc)
+		require.Nil(t, l.dataObjResolverClient)
+	})
+
+	t.Run("builds no ring and no client when the client is off and the target is not the resolver", func(t *testing.T) {
+		l := &Loki{}
+		l.Cfg.DataObj.Enabled = true
+		l.Cfg.Target = []string{Querier}
+
+		svc, err := l.initDataObjResolverRing()
+		require.NoError(t, err)
+		require.Nil(t, svc)
+		require.Nil(t, l.dataObjResolverRingManager)
+
+		svc, err = l.initDataObjResolverClient()
+		require.NoError(t, err)
+		require.Nil(t, svc)
+		require.Nil(t, l.dataObjResolverClient)
+	})
+
+	t.Run("builds no client for the resolver target even when the client is on, because the resolver reads the index objects itself", func(t *testing.T) {
+		l := &Loki{}
+		l.Cfg.DataObj.Enabled = true
+		l.Cfg.DataObj.Resolver.Client.Enabled = true
+		l.Cfg.Target = []string{DataObjResolver}
+
+		svc, err := l.initDataObjResolverClient()
+		require.NoError(t, err)
+		require.Nil(t, svc)
+		require.Nil(t, l.dataObjResolverClient)
+	})
+
+	t.Run("refuses to start the resolver target without data objects", func(t *testing.T) {
+		l := &Loki{}
+		l.Cfg.Target = []string{DataObjResolver}
+
+		_, err := l.initDataObjResolver()
+		require.ErrorContains(t, err, "-dataobj.enabled")
 	})
 }

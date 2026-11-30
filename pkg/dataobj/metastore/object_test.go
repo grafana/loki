@@ -706,7 +706,7 @@ func TestObjectMetastore_Sections_DuplicateSections(t *testing.T) {
 		t.Helper()
 
 		require.NoError(t, testutil.GatherAndCompare(reg, strings.NewReader(fmt.Sprintf(`
-		# HELP loki_metastore_duplicate_sections_total Total number of duplicate sections found when more than one index object describes the same section. A section in N index objects counts N-1 with diverged=false. The copies of a diverged section disagree on the streams, the row count or the size. That fails the section lookup at the first one, so diverged=true counts at most one for each lookup
+		# HELP loki_metastore_duplicate_sections_total Total number of duplicate sections found when more than one index object describes the same section. A section in N index objects counts N-1 with diverged=false. The copies of a diverged section disagree on the row count or the size, or list different streams that no cache subset explains. That fails the section lookup at the first one, so diverged=true counts at most one for each lookup
 		# TYPE loki_metastore_duplicate_sections_total counter
 		loki_metastore_duplicate_sections_total{diverged="false"} %d
 		loki_metastore_duplicate_sections_total{diverged="true"} %d

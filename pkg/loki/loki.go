@@ -43,6 +43,7 @@ import (
 	dataobjconfig "github.com/grafana/loki/v3/pkg/dataobj/config"
 	"github.com/grafana/loki/v3/pkg/dataobj/metadata"
 	"github.com/grafana/loki/v3/pkg/dataobj/metastore"
+	"github.com/grafana/loki/v3/pkg/dataobj/resolver"
 	"github.com/grafana/loki/v3/pkg/distributor"
 	enginecompactor "github.com/grafana/loki/v3/pkg/engine/compactor"
 	"github.com/grafana/loki/v3/pkg/indexgateway"
@@ -495,6 +496,12 @@ type Loki struct {
 	dataObjCompactionWorker   *enginecompactor.Worker
 	scratchStore              scratch.Store
 
+	// dataObjResolverRingManager is the ring of the dataobj resolver component. It is nil unless this process runs
+	// the component or calls it.
+	dataObjResolverRingManager *lokiring.RingManager
+	// dataObjResolverClient calls the dataobj resolver component. It is nil unless this process calls the component.
+	dataObjResolverClient *resolver.Client
+
 	// The DataObjCache module sets the caches. They are nil when data objects are disabled or no metadata cache is
 	// configured. The logs cache is also nil when the metadata prefetcher is enabled. The DataObjMetastore module sets
 	// the bucket and the metastore. They are nil when data objects are disabled.
@@ -827,6 +834,8 @@ func (t *Loki) setupModuleManager() error {
 	mm.RegisterModule(Store, t.initStore, modules.UserInvisibleModule)
 	mm.RegisterModule(DataObjCache, t.initDataObjCache, modules.UserInvisibleModule)
 	mm.RegisterModule(DataObjMetastore, t.initDataObjMetastore, modules.UserInvisibleModule)
+	mm.RegisterModule(DataObjResolverRing, t.initDataObjResolverRing, modules.UserInvisibleModule)
+	mm.RegisterModule(DataObjResolverClient, t.initDataObjResolverClient, modules.UserInvisibleModule)
 	mm.RegisterModule(Querier, t.initQuerier)
 	mm.RegisterModule(Ingester, t.initIngester)
 	mm.RegisterModule(IngesterQuerier, t.initIngesterQuerier, modules.UserInvisibleModule)
@@ -858,6 +867,7 @@ func (t *Loki) setupModuleManager() error {
 	mm.RegisterModule(DataObjBuilder, t.initDataObjBuilder, modules.UserInvisibleTargetableModule)
 	mm.RegisterModule(DataObjCompactionPlanner, t.initDataObjCompactionPlanner, modules.UserInvisibleTargetableModule)
 	mm.RegisterModule(DataObjCompactionWorker, t.initDataObjCompactionWorker, modules.UserInvisibleTargetableModule)
+	mm.RegisterModule(DataObjResolver, t.initDataObjResolver, modules.UserInvisibleTargetableModule)
 
 	// Logline: keep the target invisible while it is experimental.
 	mm.RegisterModule(LoglineIndexBuilder, t.initLoglineIndexBuilder, modules.UserInvisibleTargetableModule)
@@ -886,7 +896,10 @@ func (t *Loki) setupModuleManager() error {
 		Store:                    {Overrides, IndexGatewayRing},
 		Ingester:                 {Store, Server, MemberlistKV, TenantConfigs, Analytics, PartitionRing},
 		DataObjCache:             {},
-		DataObjMetastore:         {DataObjCache},
+		DataObjMetastore:         {DataObjCache, DataObjResolverClient},
+		DataObjResolverRing:      {Overrides, MemberlistKV},
+		DataObjResolverClient:    {DataObjResolverRing},
+		DataObjResolver:          {Server, DataObjCache, DataObjMetastore, DataObjResolverRing},
 		Querier:                  {Store, Ring, Server, IngesterQuerier, PatternRingClient, Overrides, Analytics, CacheGenerationLoader, QuerySchedulerRing, DataObjCache, DataObjMetastore},
 		QueryFrontendTripperware: {Server, Overrides, TenantConfigs},
 		QueryFrontend:            {QueryFrontendTripperware, LoglineQueryFrontendTripperware, Analytics, CacheGenerationLoader, QuerySchedulerRing},

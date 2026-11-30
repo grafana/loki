@@ -47,6 +47,8 @@ type ObjectMetastoreMetrics struct {
 	resolvedSectionsPerObject prometheus.Histogram
 	skippedIndexObjects       prometheus.Histogram
 	duplicateSectionsTotal    *prometheus.CounterVec
+
+	nestedDuplicateSectionsTotal prometheus.Counter
 }
 
 func NewObjectMetastoreMetrics(reg prometheus.Registerer) *ObjectMetastoreMetrics {
@@ -133,8 +135,12 @@ func NewObjectMetastoreMetrics(reg prometheus.Registerer) *ObjectMetastoreMetric
 		}),
 		duplicateSectionsTotal: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "loki_metastore_duplicate_sections_total",
-			Help: "Total number of duplicate sections found when more than one index object describes the same section. A section in N index objects counts N-1 with diverged=false. The copies of a diverged section disagree on the streams, the row count or the size. That fails the section lookup at the first one, so diverged=true counts at most one for each lookup",
+			Help: "Total number of duplicate sections found when more than one index object describes the same section. A section in N index objects counts N-1 with diverged=false. The copies of a diverged section disagree on the row count or the size, or list different streams that no cache subset explains. That fails the section lookup at the first one, so diverged=true counts at most one for each lookup",
 		}, []string{"diverged"}),
+		nestedDuplicateSectionsTotal: prometheus.NewCounter(prometheus.CounterOpts{
+			Name: "loki_metastore_nested_duplicate_sections_total",
+			Help: "Total number of duplicate sections that the deduplicator accepted although the copies list different streams. The copy from the cache of the resolver component lists a subset of the streams of the other copy. That is correct for a request with a time window, but a real gap in an index object looks the same",
+		}),
 	}
 
 	// Report both outcomes from the start, so that a rate over diverged duplicates reads as
@@ -168,6 +174,7 @@ func (p *ObjectMetastoreMetrics) register(reg prometheus.Registerer) {
 		p.resolvedSectionsPerObject,
 		p.skippedIndexObjects,
 		p.duplicateSectionsTotal,
+		p.nestedDuplicateSectionsTotal,
 	}
 
 	for _, collector := range collectors {

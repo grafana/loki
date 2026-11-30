@@ -1147,6 +1147,188 @@ dataobj:
       # CLI flag: -dataobj-metastore.toc-resolver.max-memory-cache-bytes
       [max_memory_cache_bytes: <int> | default = 64MB]
 
+  resolver:
+    client:
+      # Experimental: Resolve the index runs of data object queries in the
+      # resolver component. The querier reads a run itself when the component
+      # cannot, or when a query carries the tag resolver=local.
+      # CLI flag: -dataobj-resolver.client.enabled
+      [enabled: <boolean> | default = false]
+
+      # The grpc_client block configures the gRPC client used to communicate
+      # between a client and server component in Loki.
+      # The CLI flags prefix for this block configuration is:
+      # dataobj-resolver.client.grpc
+      [grpc_client_config: <grpc_client>]
+
+      # Maximum number of index runs that the querier reads itself at the same
+      # time when the resolver component cannot. 0 means no limit.
+      # CLI flag: -dataobj-resolver.client.max-local-fallbacks
+      [max_local_fallbacks: <int> | default = 64]
+
+      # Maximum time that the client waits for the next message of a call to a
+      # resolver instance. After this time the client tries the next owner of
+      # the runs, and then reads them itself. Each message resets the time. A
+      # healthy instance can take two times
+      # (-dataobj-resolver.server.flight-queue-timeout plus
+      # -dataobj-resolver.server.flight-timeout) for the first message of a run.
+      # When the instance limits its requests, add
+      # -dataobj-resolver.server.max-concurrent-queue-timeout. Keep this limit
+      # above that time. 0 means no limit.
+      # CLI flag: -dataobj-resolver.client.call-idle-timeout
+      [call_idle_timeout: <duration> | default = 12m]
+
+      # Number of consecutive failed calls to a resolver instance after which
+      # the client skips the instance. A call that the caller ends, or that the
+      # instance rejects as invalid or for another protocol version, or that
+      # reports a corrupt index, does not count. 0 disables the breaker.
+      # CLI flag: -dataobj-resolver.client.breaker-failures
+      [breaker_failures: <int> | default = 5]
+
+      # How long the client skips a resolver instance after the breaker opens.
+      # CLI flag: -dataobj-resolver.client.breaker-open-for
+      [breaker_open_for: <duration> | default = 10s]
+
+    server:
+      # Memory budget for the entries that the resolver holds. The resolver
+      # evicts the least recently used entries when it exceeds the budget.
+      # CLI flag: -dataobj-resolver.server.cache-max-bytes
+      [cache_max_bytes: <int> | default = 2GB]
+
+      # How long an entry stays valid. The resolver rebuilds an expired entry
+      # when a request asks for it. An entry that nobody asks for stays in
+      # memory until the memory budget evicts it. 0 means entries do not expire.
+      # CLI flag: -dataobj-resolver.server.cache-ttl
+      [cache_ttl: <duration> | default = 12h]
+
+      # Maximum number of flights that run at the same time. A flight builds one
+      # entry or reads one index run without the cache. 0 means no limit.
+      # CLI flag: -dataobj-resolver.server.max-flights
+      [max_flights: <int> | default = 64]
+
+      # Maximum number of flights that run at the same time for one tenant. 0
+      # means no limit.
+      # CLI flag: -dataobj-resolver.server.max-flights-per-tenant
+      [max_flights_per_tenant: <int> | default = 32]
+
+      # Maximum time a flight waits for a free slot. After this time the request
+      # fails with RESOURCE_EXHAUSTED, and the querier tries another resolver
+      # instance. 0 means no limit.
+      # CLI flag: -dataobj-resolver.server.flight-queue-timeout
+      [flight_queue_timeout: <duration> | default = 30s]
+
+      # Maximum time a flight runs, to build its entry or to read one index run
+      # without the cache. The time that a flight waits for a free slot does not
+      # count. 0 means no limit.
+      # CLI flag: -dataobj-resolver.server.flight-timeout
+      [flight_timeout: <duration> | default = 5m]
+
+      # Maximum number of requests that the resolver serves at the same time. 0
+      # disables the limit.
+      # CLI flag: -dataobj-resolver.server.max-concurrent-requests
+      [max_concurrent_requests: <int> | default = 0]
+
+      # Maximum time a request waits for a free slot when the resolver already
+      # serves -dataobj-resolver.server.max-concurrent-requests requests. After
+      # this time the request fails with RESOURCE_EXHAUSTED. 0 means no limit.
+      # CLI flag: -dataobj-resolver.server.max-concurrent-queue-timeout
+      [max_concurrent_queue_timeout: <duration> | default = 5s]
+
+    # The ring of the resolver component. In case this isn't configured, this
+    # block supports inheriting configuration from the common ring section.
+    ring:
+      kvstore:
+        # Backend storage to use for the ring. Supported values are: consul,
+        # etcd, inmemory, memberlist, multi.
+        # CLI flag: -dataobj-resolver.ring.store
+        [store: <string> | default = "consul"]
+
+        # The prefix for the keys in the store. Should end with a /.
+        # CLI flag: -dataobj-resolver.ring.prefix
+        [prefix: <string> | default = "collectors/"]
+
+        # Configuration for a Consul client. Only applies if the selected
+        # kvstore is consul.
+        # The CLI flags prefix for this block configuration is:
+        # dataobj-resolver.ring
+        [consul: <consul>]
+
+        # Configuration for an ETCD v3 client. Only applies if the selected
+        # kvstore is etcd.
+        # The CLI flags prefix for this block configuration is:
+        # dataobj-resolver.ring
+        [etcd: <etcd>]
+
+        multi:
+          # Primary backend storage used by multi-client.
+          # CLI flag: -dataobj-resolver.ring.multi.primary
+          [primary: <string> | default = ""]
+
+          # Secondary backend storage used by multi-client.
+          # CLI flag: -dataobj-resolver.ring.multi.secondary
+          [secondary: <string> | default = ""]
+
+          # Mirror writes to the secondary store.
+          # CLI flag: -dataobj-resolver.ring.multi.mirror-enabled
+          [mirror_enabled: <boolean> | default = false]
+
+          # Timeout for storing a value to the secondary store.
+          # CLI flag: -dataobj-resolver.ring.multi.mirror-timeout
+          [mirror_timeout: <duration> | default = 2s]
+
+      # Period at which to heartbeat to the ring.
+      # CLI flag: -dataobj-resolver.ring.heartbeat-period
+      [heartbeat_period: <duration> | default = 15s]
+
+      # The heartbeat timeout after which compactors are considered unhealthy
+      # within the ring. 0 = never (timeout disabled).
+      # CLI flag: -dataobj-resolver.ring.heartbeat-timeout
+      [heartbeat_timeout: <duration> | default = 1m]
+
+      # File path where tokens are stored. If empty, tokens are not stored at
+      # shutdown and restored at startup.
+      # CLI flag: -dataobj-resolver.ring.tokens-file-path
+      [tokens_file_path: <string> | default = ""]
+
+      # True to enable zone-awareness and replicate blocks across different
+      # availability zones.
+      # CLI flag: -dataobj-resolver.ring.zone-awareness-enabled
+      [zone_awareness_enabled: <boolean> | default = false]
+
+      # Number of tokens that each resolver instance owns in the ring.
+      # CLI flag: -dataobj-resolver.ring.num-tokens
+      [num_tokens: <int> | default = 128]
+
+      # Number of resolver instances that own each index run. The first owner
+      # serves the run. The others serve it when the first one fails.
+      # CLI flag: -dataobj-resolver.ring.replication-factor
+      [replication_factor: <int> | default = 2]
+
+      # Instance ID to register in the ring.
+      # CLI flag: -dataobj-resolver.ring.instance-id
+      [instance_id: <string> | default = "<hostname>"]
+
+      # Name of network interface to read address from.
+      # CLI flag: -dataobj-resolver.ring.instance-interface-names
+      [instance_interface_names: <list of strings> | default = [<private network interfaces>]]
+
+      # Port to advertise in the ring (defaults to server.grpc-listen-port).
+      # CLI flag: -dataobj-resolver.ring.instance-port
+      [instance_port: <int> | default = 0]
+
+      # IP address to advertise in the ring.
+      # CLI flag: -dataobj-resolver.ring.instance-addr
+      [instance_addr: <string> | default = ""]
+
+      # The availability zone where this instance is running. Required if
+      # zone-awareness is enabled.
+      # CLI flag: -dataobj-resolver.ring.instance-availability-zone
+      [instance_availability_zone: <string> | default = ""]
+
+      # Enable using a IPv6 instance address.
+      # CLI flag: -dataobj-resolver.ring.instance-enable-ipv6
+      [instance_enable_ipv6: <boolean> | default = false]
+
   # Caches the metadata region of the log objects and index objects the querier
   # reads, or the entire object if it is tiny. When the ToC resolver is enabled
   # (-dataobj-metastore.toc-resolver.enabled), the cache also holds the tables
@@ -3002,6 +3184,7 @@ Configuration for a Consul client. Only applies if the selected kvstore is `cons
 
 - `common.storage.ring`
 - `compactor.ring`
+- `dataobj-resolver.ring`
 - `distributor.ring`
 - `index-gateway.ring`
 - `ingest-limits`
@@ -3295,6 +3478,7 @@ Configuration for an ETCD v3 client. Only applies if the selected kvstore is `et
 
 - `common.storage.ring`
 - `compactor.ring`
+- `dataobj-resolver.ring`
 - `distributor.ring`
 - `index-gateway.ring`
 - `ingest-limits`
@@ -3542,6 +3726,7 @@ The `grpc_client` block configures the gRPC client used to communicate between a
 - `bloom-build.builder.grpc`
 - `bloom-gateway-client.grpc`
 - `compactor.grpc-client`
+- `dataobj-resolver.client.grpc`
 - `frontend.grpc-client-config`
 - `ingest-limits-frontend-client`
 - `ingest-limits-frontend.limits-client`
@@ -7782,6 +7967,8 @@ The TLS configuration. The supported CLI flags `<prefix>` used to reference this
 - `common.storage.ring.etcd`
 - `compactor.grpc-client`
 - `compactor.ring.etcd`
+- `dataobj-resolver.client.grpc`
+- `dataobj-resolver.ring.etcd`
 - `dataobj.metadata-cache.memcached`
 - `distributor.ring.etcd`
 - `etcd`

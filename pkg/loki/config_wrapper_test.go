@@ -2602,3 +2602,96 @@ func TestLoglineBuilderAPIVersionsMaxVersion(t *testing.T) {
 		})
 	}
 }
+
+func TestDataObjResolverRingConfig(t *testing.T) {
+	t.Run("keeps the client disabled and the ring at two owners and 128 tokens by default", func(t *testing.T) {
+		config, _, err := configWrapperFromYAML(t, minimalConfig, nil)
+		require.NoError(t, err)
+
+		require.False(t, config.DataObj.Resolver.Client.Enabled)
+		require.Equal(t, 2, config.DataObj.Resolver.Ring.ReplicationFactor)
+		require.Equal(t, 128, config.DataObj.Resolver.Ring.NumTokens)
+	})
+
+	t.Run("does not apply the common replication factor to the ring", func(t *testing.T) {
+		yamlContent := `common:
+  replication_factor: 30`
+		config, _, err := configWrapperFromYAML(t, yamlContent, nil)
+		require.NoError(t, err)
+
+		require.Equal(t, 2, config.DataObj.Resolver.Ring.ReplicationFactor)
+	})
+
+	t.Run("applies the common instance address when the ring sets none", func(t *testing.T) {
+		yamlContent := `common:
+  instance_addr: 99.99.99.99`
+		config, _, err := configWrapperFromYAML(t, yamlContent, nil)
+		require.NoError(t, err)
+
+		require.Equal(t, "99.99.99.99", config.DataObj.Resolver.Ring.InstanceAddr)
+	})
+
+	t.Run("keeps the instance address of the ring over the common instance address", func(t *testing.T) {
+		yamlContent := `dataobj:
+  resolver:
+    ring:
+      instance_addr: myresolver
+common:
+  instance_addr: 99.99.99.99`
+		config, _, err := configWrapperFromYAML(t, yamlContent, nil)
+		require.NoError(t, err)
+
+		require.Equal(t, "myresolver", config.DataObj.Resolver.Ring.InstanceAddr)
+	})
+
+	t.Run("applies the common interface names when the ring sets none", func(t *testing.T) {
+		yamlContent := `common:
+  instance_interface_names:
+  - commoninterface`
+		config, _, err := configWrapperFromYAML(t, yamlContent, nil)
+		require.NoError(t, err)
+
+		require.Equal(t, []string{"commoninterface"}, config.DataObj.Resolver.Ring.InstanceInterfaceNames)
+	})
+
+	t.Run("adds the loopback interface by default", func(t *testing.T) {
+		defaultIface, err := loki_net.LoopbackInterfaceName()
+		require.NoError(t, err)
+
+		config, _, err := configWrapperFromYAML(t, minimalConfig, nil)
+		require.NoError(t, err)
+
+		require.Contains(t, config.DataObj.Resolver.Ring.InstanceInterfaceNames, defaultIface)
+	})
+
+	t.Run("uses the key-value store of the common ring", func(t *testing.T) {
+		yamlContent := `common:
+  ring:
+    kvstore:
+      store: etcd`
+		config, _, err := configWrapperFromYAML(t, yamlContent, nil)
+		require.NoError(t, err)
+
+		require.Equal(t, "etcd", config.DataObj.Resolver.Ring.KVStore.Store)
+	})
+
+	t.Run("uses memberlist when the memberlist section names members", func(t *testing.T) {
+		yamlContent := `memberlist:
+  join_members:
+    - 127.0.0.1`
+		config, _, err := configWrapperFromYAML(t, yamlContent, nil)
+		require.NoError(t, err)
+
+		require.Equal(t, "memberlist", config.DataObj.Resolver.Ring.KVStore.Store)
+	})
+
+	t.Run("names the token file under the common path prefix when tokens persist", func(t *testing.T) {
+		yamlContent := `common:
+  persist_tokens: true
+  path_prefix: /loki`
+		config, _, err := configWrapperFromYAML(t, yamlContent, nil)
+		require.NoError(t, err)
+
+		require.Equal(t, "/loki/dataobj-resolver.tokens", config.DataObj.Resolver.Ring.TokensFilePath)
+	})
+}

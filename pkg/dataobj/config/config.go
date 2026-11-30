@@ -8,6 +8,7 @@ import (
 	"github.com/grafana/loki/v3/pkg/dataobj/builder"
 	"github.com/grafana/loki/v3/pkg/dataobj/metadata"
 	"github.com/grafana/loki/v3/pkg/dataobj/metastore"
+	"github.com/grafana/loki/v3/pkg/dataobj/resolver"
 	"github.com/grafana/loki/v3/pkg/dataobj/uploader"
 	"github.com/grafana/loki/v3/pkg/engine/compactor"
 	"github.com/grafana/loki/v3/pkg/storage/chunk/cache"
@@ -21,6 +22,9 @@ type Config struct {
 	// Uploader is shared by every target that uploads data objects.
 	Uploader  uploader.Config  `yaml:"uploader"`
 	Metastore metastore.Config `yaml:"metastore"`
+	// Resolver configures the resolver component and the clients that call it. Both are disabled by
+	// default.
+	Resolver resolver.Config `yaml:"resolver" category:"experimental"`
 	// MetadataCache caches the metadata region of log objects and index objects, or the entire object
 	// if it is tiny. When the ToC resolver is enabled (-dataobj-metastore.toc-resolver.enabled), it also
 	// holds the tables of contents (ToCs) that the resolver refreshes. It is enabled when a backend is
@@ -43,6 +47,7 @@ func (cfg *Config) RegisterFlags(f *flag.FlagSet) {
 	cfg.Builder.RegisterFlags(f)
 	cfg.Uploader.RegisterFlagsWithPrefix("dataobj.uploader.", f)
 	cfg.Metastore.RegisterFlags(f)
+	cfg.Resolver.RegisterFlags(f)
 	cfg.MetadataCache.RegisterFlagsWithPrefix("dataobj.metadata-cache.", "", f)
 	cfg.MetadataPrefetcher.RegisterFlagsWithPrefix("dataobj.metadata-prefetcher.", f)
 	cfg.Compaction.RegisterFlags(f)
@@ -83,6 +88,9 @@ func (cfg *Config) Validate(kafkaIngestionEnabled bool) error {
 		return err
 	}
 	if err := cfg.Compaction.Validate(); err != nil {
+		return err
+	}
+	if err := cfg.Resolver.Validate(); err != nil {
 		return err
 	}
 	if cfg.MetadataPrefetcher.Enabled && !cache.IsCacheConfigured(cfg.MetadataCache) {
