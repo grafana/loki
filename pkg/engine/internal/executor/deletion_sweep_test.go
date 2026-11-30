@@ -140,7 +140,7 @@ func TestExecuteDeletionSweep(t *testing.T) {
 	t.Run("fails without a write to the index bucket when no data bucket is configured", func(t *testing.T) {
 		indexBucket := newBucket(t)
 
-		_, err := run(t, Config{Bucket: indexBucket}, &physical.DeletionSweep{Tenant: "t1"})
+		_, err := run(t, Config{IndexBucket: indexBucket}, &physical.DeletionSweep{Tenant: "t1"})
 		require.ErrorContains(t, err, "no data object bucket configured")
 		exists, err := indexBucket.Exists(t.Context(), "deletion/t1/files.jsonl.gz")
 		require.NoError(t, err)
@@ -159,7 +159,7 @@ func TestExecuteDeletionSweep(t *testing.T) {
 // was last modified at modified.
 func storeReachableIndex(t *testing.T, root string, bucket objstore.Bucket, tenant, indexPath string, modified time.Time) {
 	t.Helper()
-	builder, err := indexobj.NewBuilder(tenant, metastore.DefaultTocBuilderConfig, nil, indexobj.NewBuilderMetrics(nil))
+	builder, err := indexobj.NewBuilder(tenant, metastore.DefaultTocBuilderConfig, nil, indexobj.NewBuilderMetrics(nil), nil)
 	require.NoError(t, err)
 	require.NoError(t, builder.SetLayout(streams.NewLayout(streams.DefaultShardLayout(), nil)))
 	require.NoError(t, builder.AppendStat("objects/tenants/"+tenant+"/ff/not-stored", 0, 0, nil, modified, modified, 1, 1))
