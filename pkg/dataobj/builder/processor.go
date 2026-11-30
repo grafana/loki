@@ -290,7 +290,8 @@ func (p *processor) processRecord(ctx context.Context, rec *kgo.Record) error {
 	return nil
 }
 
-// markProcessed records that the processor appended or dropped rec.
+// markProcessed counts rec as processed. The processor also counts a skipped
+// record, so that a flush can raise the ToC watermark over it.
 func (p *processor) markProcessed(rec *kgo.Record, now time.Time) {
 	if p.firstRecordProcessedAt.IsZero() {
 		p.firstRecordProcessedAt = now

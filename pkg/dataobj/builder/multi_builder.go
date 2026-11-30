@@ -18,7 +18,7 @@ type builderFactory interface {
 	NewBuilder(tenant string) (*logsobj.Builder, error)
 }
 
-// MultiObjectBuilder keeps the builders of each tenant and ToC window. A
+// MultiObjectBuilder keeps the builders of each ToC (tenant and window). A
 // tenant with a late log threshold can get a second builder per window, for the
 // late lines of that window.
 type MultiObjectBuilder struct {
@@ -83,7 +83,7 @@ func (t *tocScopedBuilders) estimatedSize() int {
 }
 
 // NewMultiObjectBuilder creates a builder group. It keeps the builders of each
-// tenant and ToC window. maxBufferedBytes is the combined upper bound across
+// ToC (tenant and window). maxBufferedBytes is the combined upper bound across
 // all builders. The group drops the records that the ToC watermarks already
 // cover.
 //
@@ -116,7 +116,7 @@ type splitStreams struct {
 	inTime, late logproto.Stream
 }
 
-// Append appends the lines of stream to the builders of their ToC windows.
+// Append appends the lines of stream to the builders of their ToCs.
 //
 // If an error follows a successful append of the same record, the lines that
 // were appended stay in their builders.
@@ -131,12 +131,15 @@ type splitStreams struct {
 func (m *MultiObjectBuilder) Append(ctx context.Context, tenant string, stream logproto.Stream, recTime time.Time, offset int64) (AppendResult, error) {
 	var res AppendResult
 
-	// A record can hold entries for several time windows. Split it into one stream for each window. Each window
-	// has an in-time stream and a late stream, if it has lines of that kind.
+	// A record can hold entries for several time windows. Split it into one
+	// stream for each window. Each window has an in-time stream and a late
+	// stream, if it has lines of that kind.
 	//
-	// A line is late if recTime is more than the late threshold after the line timestamp. Every other line is
-	// in-time. A record without a timestamp has the zero time, so none of its lines is late. Use recTime, not
-	// the wall clock. The split then does not depend on how far the builder lags behind Kafka.
+	// A line is late if recTime is more than the late threshold after the line
+	// timestamp. Every other line is in-time. A record without a timestamp has
+	// the zero time, so none of its lines is late. Use recTime, not the wall
+	// clock. The split then does not depend on how far the builder lags behind
+	// Kafka.
 	threshold := m.overrides.DataObjLateLogsThreshold(tenant)
 	streamsByToc := make(map[tocKey]splitStreams, 1)
 	for _, e := range stream.Entries {

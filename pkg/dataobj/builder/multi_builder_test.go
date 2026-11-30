@@ -534,7 +534,7 @@ func TestMultiObjectBuilder_LateLogs(t *testing.T) {
 		require.Equal(t, []string{"tenant/in_time"}, tenantKinds(m))
 	})
 
-	t.Run("sums the estimated size of the builders of both classes", func(t *testing.T) {
+	t.Run("sums the estimated size of the in-time and the late builders", func(t *testing.T) {
 		m := newGroup(testLateThreshold)
 		_, err := m.Append(t.Context(), "tenant", lateAndFreshStream(rec, "1"), rec, 5)
 		require.NoError(t, err)

@@ -292,7 +292,7 @@ func (e *crashEnv) addLineCounts(t *testing.T, counts map[string]int, tenant str
 }
 
 // newCrashRecords returns one record per offset from 0, alternating between
-// the tenants "a" and "b". Every third record lies in the second ToC window.
+// the tenants "a" and "b". Every third record lies in the second ToC.
 // The line of a record is "line-<offset>". Every fourth record also has a line
 // "line-<offset>-b" in the other window, so the record spans both windows.
 func newCrashRecords(t *testing.T, count int) []*kgo.Record {
@@ -512,7 +512,7 @@ func (e *crashEnv) lineKinds(t *testing.T, tenants []string, windows []time.Time
 // between the tenants "a" and "b". The records at odd offsets arrive 3 hours
 // after the line "late-<offset>" and carry the line "fresh-<offset>" too, so
 // they feed both builders. The other records carry only "fresh-<offset>".
-// Every third record lies in the second ToC window.
+// Every third record lies in the second ToC.
 func newLateCrashRecords(t *testing.T, count int) []*kgo.Record {
 	t.Helper()
 	records := make([]*kgo.Record, 0, count)

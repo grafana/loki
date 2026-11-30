@@ -646,7 +646,7 @@ func TestProcessor_ConsumeDuringFlush(t *testing.T) {
 
 // newTestFlushRecords returns the records of n flushes, with size records
 // for each flush. The offsets increase across flushes. The records belong to
-// three tenants and span two ToC windows. The entries of each stream are out
+// three tenants and span two ToCs. The entries of each stream are out
 // of order, so the sort has work to do.
 func newTestFlushRecords(t *testing.T, n, size int) [][]*kgo.Record {
 	base := time.Date(2026, time.October, 1, 6, 0, 0, 0, time.UTC)

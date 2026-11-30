@@ -226,8 +226,8 @@ func (m *mockTOCWriter) WriteEntry(_ context.Context, tenant string, entry metas
 	return nil
 }
 
-// WriteEntriesWithWatermark records the entries like WriteEntry, and the
-// update once.
+// WriteEntriesWithWatermark records the entries like WriteEntry and records
+// the update once.
 func (m *mockTOCWriter) WriteEntriesWithWatermark(ctx context.Context, tenant string, entries []metastore.TableOfContentsEntry, update metastore.WatermarkUpdate) error {
 	for _, entry := range entries {
 		if err := m.WriteEntry(ctx, tenant, entry); err != nil {

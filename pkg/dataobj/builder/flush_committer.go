@@ -173,8 +173,9 @@ func (c *flushCommitterImpl) flushAll(ctx context.Context, scopedBuilders []*toc
 
 	ordered := scopedBuilders
 	if c.concurrency > 1 {
-		// One ToC can have a large builder that takes most of the flush time. If it starts last, it runs alone after the small ones. If it
-		// starts first, the small ones run beside it, and the flush ends sooner.
+		// One ToC can have a large builder that takes most of the flush time. If
+		// it starts last, it runs alone after the small ones. If it starts first,
+		// the small ones run beside it, and the flush ends sooner.
 		//
 		// With one slot, the order does not change the flush time. Largest
 		// first would only delay the ToC entries of the small ToCs.
@@ -223,8 +224,7 @@ func (c *flushCommitterImpl) flushLogsIndexAndTOC(ctx context.Context, sb *tocSc
 }
 
 // flushLogsAndIndex uploads and indexes the object of one builder. It returns
-// the ToC entry of the index. It releases the object before it returns. The
-// entry holds all the data that the ToC write needs.
+// the ToC entry of the index. It releases the object before it returns.
 func (c *flushCommitterImpl) flushLogsAndIndex(ctx context.Context, b logsBuilder, reason string) (metastore.TableOfContentsEntry, error) {
 	obj, objCloser, objPath, err := c.flusher.Flush(ctx, b, reason)
 	if err != nil {

@@ -176,7 +176,7 @@ type benchTenant struct {
 // that they do not add to the heap that the benchmark measures.
 //
 // The lines are in logfmt, with random IDs to keep compression realistic.
-// Their timestamps are out of order inside one ToC window, so the sort has
+// Their timestamps are out of order inside one ToC, so the sort has
 // work to do.
 func (t benchTenant) fill(tb testing.TB, factory *logsobj.BuilderFactory) *tocScopedBuilders {
 	const (

@@ -703,7 +703,7 @@ func TestFlushCommitter_LateLogs(t *testing.T) {
 		return m.getBuilders()
 	}
 
-	t.Run("writes one object per class and one ToC write with both index pointers per ToC", func(t *testing.T) {
+	t.Run("writes one object per builder and one ToC write with both index pointers per ToC", func(t *testing.T) {
 		fc, flusher, _, tocWriter, committer := newFlush(t)
 		tocs := newBuilders(t)
 

@@ -190,7 +190,7 @@ One write for all pointers of a window prevents this.
 
 ## Late logs
 
-A tenant with a late log threshold gets one builder for in-time lines and one for late lines in each window. A window gets a builder only for a class that has lines.
+A tenant with a late log threshold gets one builder for in-time lines and one for late lines in each window. A window gets a builder only for a kind of line that it has.
 A line is late if its Kafka record was written more than the threshold after the line timestamp.
 The setting is the limit `dataobj_late_logs_threshold`. Zero turns the separation off.
 
