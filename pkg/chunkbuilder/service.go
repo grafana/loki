@@ -3,7 +3,9 @@
 // in object storage. Unlike an ingester, it keeps no WAL, enforces no limits
 // and serves no reads.
 //
-// So far the chunk-builder builds and uploads chunks, but does not index them.
+// So far the chunk-builder builds and uploads chunks, and registers its
+// partition in the chunk-builders' partition ring, but does not index the
+// chunks.
 package chunkbuilder
 
 import (
@@ -284,7 +286,7 @@ func (s *Service) abortStart() {
 
 // running implements [services.RunningFn]. The reader logs fetch errors and
 // keeps polling, and the builder skips what it cannot append, so only a failed
-// reader fails the service.
+// reader or partition ring lifecycler fails the service, as for ingesters.
 func (s *Service) running(ctx context.Context) error {
 	select {
 	case <-ctx.Done():
