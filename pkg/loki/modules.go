@@ -2246,6 +2246,14 @@ func (t *Loki) initChunkBuilder() (services.Service, error) {
 	}
 	level.Info(util_log.Logger).Log("msg", "initializing chunk-builder")
 
+	// The shutdown marker defaults to the path prefix, as the ingester's.
+	if t.Cfg.ChunkBuilder.ShutdownMarkerPath == "" && t.Cfg.Common.PathPrefix != "" {
+		t.Cfg.ChunkBuilder.ShutdownMarkerPath = t.Cfg.Common.PathPrefix
+	}
+	if t.Cfg.ChunkBuilder.ShutdownMarkerPath == "" {
+		level.Warn(util_log.Logger).Log("msg", "The config setting shutdown marker path is not set. The /chunk-builder/prepare_shutdown endpoint won't work")
+	}
+
 	// The Store module loads -schema-config-file, and the chunk-builder does
 	// not depend on it.
 	if err := t.Cfg.SchemaConfig.Load(); err != nil {
@@ -2286,7 +2294,29 @@ func (t *Loki) initChunkBuilder() (services.Service, error) {
 		stopClients()
 		return nil, err
 	}
+	registerChunkBuilderHTTPRoutes(t.Server.HTTP, chunkBuilder)
 	return chunkBuilder, nil
+}
+
+// chunkBuilderHandlers are the operator endpoints of the chunk-builder.
+type chunkBuilderHandlers interface {
+	PrepareShutdownHandler(w http.ResponseWriter, r *http.Request)
+	PreparePartitionDownscaleHandler(w http.ResponseWriter, r *http.Request)
+}
+
+// registerChunkBuilderHTTPRoutes registers the operator endpoints of the
+// chunk-builder, as registerIngesterHTTPRoutes registers the ingester's
+// prepare-shutdown and prepare partition downscale endpoints.
+func registerChunkBuilderHTTPRoutes(router *mux.Router, h chunkBuilderHandlers) {
+	httpMiddleware := middleware.Merge(
+		serverutil.RecoveryHTTPMiddleware,
+	)
+	router.Methods("POST", "GET", "DELETE").Path("/chunk-builder/prepare_shutdown").Handler(
+		httpMiddleware.Wrap(http.HandlerFunc(h.PrepareShutdownHandler)),
+	)
+	router.Methods("POST", "GET", "DELETE").Path("/chunk-builder/prepare_partition_downscale").Handler(
+		httpMiddleware.Wrap(http.HandlerFunc(h.PreparePartitionDownscaleHandler)),
+	)
 }
 
 func (t *Loki) initDataObjCompactionPlanner() (services.Service, error) {

@@ -14,6 +14,7 @@ import (
 
 	"github.com/go-kit/log"
 	"github.com/go-kit/log/level"
+	"github.com/grafana/dskit/modules"
 	"github.com/grafana/dskit/ring"
 	"github.com/grafana/dskit/services"
 	"github.com/prometheus/client_golang/prometheus"
@@ -66,6 +67,14 @@ type Service struct {
 	stopLag   func()
 	// closers stop the chunk clients, once nothing uploads.
 	closers []func()
+
+	// shutdownMarkerPath is the directory of the shutdown marker, or empty
+	// if the prepare-shutdown endpoint is off.
+	shutdownMarkerPath string
+	// shutdownPrepared is set after prepare-shutdown, so the stop flushes
+	// everything and stops Loki, as the ingester's flush and terminate on
+	// shutdown.
+	shutdownPrepared atomic.Bool
 }
 
 // New returns the chunk-builder of the partition that the ordinal suffix of
@@ -149,6 +158,7 @@ func New(kafkaCfg kafka.Config, cfg Config, schemaCfg config.SchemaConfig, chunk
 	ownership := newOwnershipService(partitionID, partitionRing, b, cfg.OwnedStreamsCheckInterval, partitionLogger)
 	s := newService(newReader, newOffsets, b, f, lifecycler, ownership, next, cfg.FlushCheckPeriod, partitionLogger)
 	s.closers = []func(){writer.stop}
+	s.shutdownMarkerPath = cfg.ShutdownMarkerPath
 	return s, nil
 }
 
@@ -217,6 +227,11 @@ func (s *Service) starting(ctx context.Context) error {
 		s.close()
 		return err
 	}
+	if err := s.applyShutdownMarker(); err != nil {
+		s.closeWatcher()
+		s.close()
+		return fmt.Errorf("failed to check the chunk-builder shutdown marker: %w", err)
+	}
 	s.startLag()
 	reader, err := s.newReader()
 	if err != nil {
@@ -282,36 +297,58 @@ func (s *Service) running(ctx context.Context) error {
 // stopping implements [services.StoppingFn]. It stops the reader first, so
 // nothing pushes or enqueues while the sweep and the flush workers stop, then
 // the owned streams checks and the lifecycler, as the partition ingester does.
+//
+// After prepare-shutdown, it flushes the open and unflushed chunks, removes the
+// shutdown marker and stops Loki, as the ingester does. Otherwise it discards
+// them: nothing commits offsets yet, so the next start consumes their entries
+// again, and uploading them now would add objects that a run to the end never
+// produces.
 func (s *Service) stopping(failureCase error) error {
 	level.Info(s.logger).Log("msg", "stopping")
-	s.stopService(s.reader, "partition reader")
-	s.stopService(s.ownership, "owned streams checks")
-	// The lifecycler keeps the owner of the partition in the ring, as the
-	// partition ingester's.
-	s.stopService(s.lifecycler, "partition ring lifecycler")
+	// stopService logs what fails, and running returned a reader that failed.
+	_ = s.stopService(s.reader, "partition reader")
+	_ = s.stopService(s.ownership, "owned streams checks")
+	// The lifecycler removes the owner of the partition only after
+	// prepare-shutdown, as the partition ingester's.
+	lifecyclerErr := s.stopService(s.lifecycler, "partition ring lifecycler")
 	// Every watched service is terminated, so the watcher has nothing left to
 	// report.
 	s.closeWatcher()
 	s.stopSweep()
-	s.flusher.stop()
-	// Nothing commits offsets yet, so the next start consumes the entries of
-	// the open and unflushed chunks again. Uploading them now would add
-	// objects that a run to the end never produces.
+	prepared := s.shutdownPrepared.Load()
+	if prepared {
+		level.Info(s.logger).Log("msg", "flushing the open and unflushed chunks on shutdown")
+		s.builder.finalizeAll(s.flusher.enqueueImmediate)
+		s.flusher.drain()
+	} else {
+		s.flusher.stop()
+	}
 	open, unflushed := s.builder.discard()
 	s.close()
 	level.Info(s.logger).Log("msg", "stopped", "discarded_open_chunks", open, "discarded_unflushed_chunks", unflushed)
+
+	// A prepared chunk-builder released its resources, so it stops Loki, as
+	// the ingester does. The module manager logs modules.ErrStopProcess as a
+	// stop, not a failure.
+	if prepared && failureCase == nil && lifecyclerErr == nil {
+		s.removeShutdownMarker()
+		return modules.ErrStopProcess
+	}
 	return failureCase
 }
 
-// stopService stops svc and waits for it. A service that already failed
-// cannot be stopped, and running returned its failure.
-func (s *Service) stopService(svc services.Service, name string) {
+// stopService stops svc and waits for it, and returns the error it failed
+// with. A service that already failed cannot be stopped, and running returned
+// its failure.
+func (s *Service) stopService(svc services.Service, name string) error {
 	if svc.State() == services.Failed {
-		return
+		return svc.FailureCase()
 	}
 	if err := services.StopAndAwaitTerminated(context.Background(), svc); err != nil {
 		level.Warn(s.logger).Log("msg", "failed to stop the "+name, "err", err)
+		return err
 	}
+	return nil
 }
 
 // startSweep runs the sweep until stopSweep. After each sweep, the flush rate

@@ -23,12 +23,20 @@ import (
 // ingester's.
 const minFlushes = 100
 
+// flushBackoff delays an immediate flush that failed in its queue, so the
+// other streams go first, as the ingester's. It counts only for the position
+// in the queue, not wall-clock time.
+const flushBackoff = time.Second
+
 // A flushOp asks a flush worker to upload the finalized chunks of a stream, as
 // the ingester's flushOp. The oldest chunks go first.
 type flushOp struct {
 	from   model.Time
 	tenant string
 	fp     model.Fingerprint
+	// immediate marks a flush on shutdown, as in ingesters. It skips the rate
+	// limiter and, if it fails, goes back to its queue until it succeeds.
+	immediate bool
 }
 
 // Key implements util.Op. A stream is queued at most once.
@@ -105,18 +113,49 @@ func (f *flusher) stop() {
 	f.queued.Store(0)
 }
 
+// drain flushes every queued stream, as the ingester's flush on shutdown, and
+// then stops the workers. It closes the queues, so each worker returns once
+// its queue is empty, and an immediate flush that fails goes back to its
+// queue, so drain returns only once the immediate flushes succeed. Nothing
+// but the workers may enqueue after it starts.
+func (f *flusher) drain() {
+	for _, q := range f.queues {
+		q.Close()
+	}
+	f.workers.Wait()
+	f.cancel()
+}
+
 // enqueue implements enqueueFunc. Unlike in ingesters, a chunk is queued as
 // soon as it is finalized rather than by the next sweep, so enqueue raises
 // the rate when the queues outgrow it: a burst then flushes over one flush
 // check period rather than at the rate of the last sweep. Only the sweep
 // lowers it.
 func (f *flusher) enqueue(tenant string, fp model.Fingerprint, from model.Time) {
-	if !f.queues[uint64(fp)%uint64(len(f.queues))].Enqueue(&flushOp{from: from, tenant: tenant, fp: fp}) {
+	if !f.queues[f.queueIndex(fp)].Enqueue(&flushOp{from: from, tenant: tenant, fp: fp}) {
 		return // The stream is already queued.
 	}
 	if want := flushRate(int(f.queued.Inc()), f.cfg.FlushCheckPeriod); want > f.limiter.Limit() {
 		f.limiter.SetLimit(want)
 	}
+}
+
+// enqueueImmediate implements enqueueFunc for a flush on shutdown. A stream
+// that is already queued becomes immediate, since the chunk-builder queues a
+// stream as soon as it finalizes a chunk. Immediate flushes skip the rate
+// limiter, so it leaves the rate alone.
+func (f *flusher) enqueueImmediate(tenant string, fp model.Fingerprint, from model.Time) {
+	added := f.queues[f.queueIndex(fp)].EnqueueOrMerge(&flushOp{from: from, tenant: tenant, fp: fp, immediate: true}, func(queued util.Op) {
+		queued.(*flushOp).immediate = true
+	})
+	if added {
+		f.queued.Inc()
+	}
+}
+
+// queueIndex returns the queue of the stream with fp.
+func (f *flusher) queueIndex(fp model.Fingerprint) uint64 {
+	return uint64(fp) % uint64(len(f.queues))
 }
 
 // setFlushRate sets the rate of flushes so that the queued flushes spread over
@@ -152,13 +191,25 @@ func (f *flusher) flushLoop(i int) {
 		}
 		f.queued.Dec()
 		op := o.(*flushOp)
-		if err := f.limiter.Wait(f.ctx); err != nil {
-			// The flusher is stopping.
-			continue
+		if !op.immediate {
+			if err := f.limiter.Wait(f.ctx); err != nil {
+				// The flusher is stopping.
+				continue
+			}
 		}
 		if err := f.doFlushOp(op); err != nil {
 			if f.ctx.Err() != nil {
 				// The flusher is stopping.
+				continue
+			}
+			if op.immediate {
+				// A flush on shutdown goes back to its queue, so the store has
+				// time to recover, as in ingesters.
+				level.Error(logger).Log("msg", "failed to flush on shutdown, queueing the stream again", "tenant", op.tenant, "fp", op.fp, "err", err)
+				op.from = op.from.Add(flushBackoff)
+				if f.queues[i].Enqueue(op) {
+					f.queued.Inc()
+				}
 				continue
 			}
 			f.metrics.flushOpsDropped.Inc()

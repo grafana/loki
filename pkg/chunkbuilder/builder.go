@@ -309,6 +309,24 @@ func (b *builder) sweep(now time.Time) {
 	}
 }
 
+// finalizeAll finalizes every open chunk as forced, and calls enqueue for
+// every stream with finalized chunks, as the ingester's sweep for a flush on
+// shutdown. It must be called after the consumer and the sweep stopped.
+func (b *builder) finalizeAll(enqueue enqueueFunc) {
+	for _, t := range b.tenantList() {
+		for _, s := range t.streamList() {
+			s.chunkMtx.Lock()
+			if c := s.head(); c != nil {
+				b.finalize(s, c, finalizeForced)
+			}
+			if s.hasUnflushed() {
+				enqueue(t.id, s.fp, s.oldestFrom())
+			}
+			s.chunkMtx.Unlock()
+		}
+	}
+}
+
 // unflushed returns the finalized chunks of s that are not flushed.
 func (b *builder) unflushed(s *stream) []*chunkDesc {
 	s.chunkMtx.Lock()

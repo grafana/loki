@@ -474,6 +474,7 @@ func newTestServiceWithConfig(t *testing.T, cfg Config, reader *fakeReader, chec
 	require.NoError(t, err)
 	ownership := newOwnershipService(0, newFakePartitionRing(nil), b, cfg.OwnedStreamsCheckInterval, log.NewNopLogger())
 	s = newService(newReader, newOffsets, b, f, lifecycler, ownership, newNext(), cfg.FlushCheckPeriod, log.NewNopLogger())
+	s.shutdownMarkerPath = cfg.ShutdownMarkerPath
 	t.Cleanup(func() {
 		require.True(t, offsets.isClosed(), "the service closes the Kafka client of its offsets")
 	})

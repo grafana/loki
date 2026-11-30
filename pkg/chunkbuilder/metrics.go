@@ -14,6 +14,9 @@ const (
 	finalizeSchemaPeriod = "schema_period"
 	finalizeIdle         = "idle"
 	finalizeNotOwned     = "not_owned"
+	// finalizeForced is the reason of the open chunks that a stop after
+	// prepare-shutdown flushes, as the ingester's flushReasonForced.
+	finalizeForced = "forced"
 )
 
 // Reasons to discard an entry.
@@ -49,6 +52,9 @@ type metrics struct {
 	// Ownership.
 	notOwnedStreams        prometheus.Gauge
 	ownershipCheckDuration prometheus.Histogram
+
+	// shutdownMarker is 1 after prepare-shutdown.
+	shutdownMarker prometheus.Gauge
 
 	// Flushing.
 	unflushedChunks  prometheus.Gauge
@@ -185,9 +191,13 @@ func newMetrics(reg prometheus.Registerer) *metrics {
 			Help:    "How long it takes to check which streams the partition ring routes to another partition, once the active partitions change.",
 			Buckets: prometheus.DefBuckets,
 		}),
+		shutdownMarker: promauto.With(reg).NewGauge(prometheus.GaugeOpts{
+			Name: "loki_chunk_builder_shutdown_marker",
+			Help: "1 if prepare shutdown has been called, 0 otherwise, as loki_ingester_shutdown_marker.",
+		}),
 	}
 	// Export every reason from the start, so rates work before the first one.
-	for _, reason := range []string{finalizeFull, finalizeMaxAge, finalizeSchemaPeriod, finalizeIdle, finalizeNotOwned} {
+	for _, reason := range []string{finalizeFull, finalizeMaxAge, finalizeSchemaPeriod, finalizeIdle, finalizeNotOwned, finalizeForced} {
 		m.chunksFinalized.WithLabelValues(reason)
 	}
 	for _, reason := range []string{discardBeforeFirstPeriod, discardDuplicate} {

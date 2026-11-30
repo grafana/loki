@@ -517,7 +517,7 @@ func TestInitChunkBuilder(t *testing.T) {
 		prometheus.DefaultRegisterer = prometheus.NewRegistry()
 		t.Cleanup(func() { prometheus.DefaultRegisterer = defaultRegisterer })
 
-		l := &Loki{Cfg: cfg, ClientMetrics: storage.NewClientMetrics()}
+		l := &Loki{Cfg: cfg, ClientMetrics: storage.NewClientMetrics(), Server: &server.Server{HTTP: mux.NewRouter()}}
 		chunkBuilder, err := l.initChunkBuilder()
 		require.NoError(t, err)
 		require.NotNil(t, chunkBuilder)
@@ -572,6 +572,32 @@ configs:
 
 		l := initChunkBuilder(t, newConfig(t, "-schema-config-file="+path))
 		require.Len(t, l.Cfg.SchemaConfig.Configs, 2)
+	})
+
+	t.Run("defaults the shutdown marker to the path prefix and serves the endpoints", func(t *testing.T) {
+		cfg := newConfig(t)
+		cfg.SchemaConfig.Configs = []config.PeriodConfig{{
+			From:       config.DayTime{Time: model.TimeFromUnix(0)},
+			IndexType:  types.IndexTypeTSDB,
+			ObjectType: types.StorageTypeFileSystem,
+			Schema:     "v13",
+			IndexTables: config.IndexPeriodicTableConfig{
+				PeriodicTableConfig: config.PeriodicTableConfig{Prefix: "index_", Period: 24 * time.Hour},
+			},
+		}}
+		cfg.Common.PathPrefix = t.TempDir()
+
+		l := initChunkBuilder(t, cfg)
+		require.Equal(t, cfg.Common.PathPrefix, l.Cfg.ChunkBuilder.ShutdownMarkerPath, "as the ingester's")
+
+		rec := httptest.NewRecorder()
+		l.Server.HTTP.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/chunk-builder/prepare_shutdown", nil))
+		require.Equal(t, http.StatusOK, rec.Code)
+		require.Equal(t, "unset", rec.Body.String())
+
+		rec = httptest.NewRecorder()
+		l.Server.HTTP.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/chunk-builder/prepare_partition_downscale", nil))
+		require.Equal(t, http.StatusServiceUnavailable, rec.Code, "the chunk-builder is not running")
 	})
 }
 
