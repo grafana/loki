@@ -42,7 +42,7 @@ func newTestFlushBuilderAt(t *testing.T, reg prometheus.Registerer, recTime time
 	}, recTime))
 	// Each builder gets its own window, so that each one writes its own ToC.
 	window := testWindow1.Add(time.Duration(testFlushBuilders.Inc()) * metastore.MetastoreWindowSize)
-	return &tocScopedBuilders{toc: tocKey{tenant: "test", window: window}, builders: map[class]logsBuilder{inTimeClass: b}}
+	return &tocScopedBuilders{toc: tocKey{tenant: "test", window: window}, inTime: b}
 }
 
 // testFlushBuilders counts the builders that newTestFlushBuilderAt made.
@@ -318,8 +318,8 @@ func TestFlushCommitter_Concurrency(t *testing.T) {
 			// Each index call sleeps 1s on the fake clock of the bubble, so 2s
 			// means that two groups of 4 builders overlapped.
 			require.Equal(t, 2*time.Second, time.Since(start))
-			// An object stays open from its flush until the ToC records its
-			// index, so this bounds the whole flush of a builder.
+			// An object stays open from its flush until its index is built, so
+			// this bounds the objects in memory.
 			require.Equal(t, 4, flusher.maxOpen)
 			require.Equal(t, 8, flusher.flushes)
 			require.ElementsMatch(t, []string{
@@ -330,6 +330,32 @@ func TestFlushCommitter_Concurrency(t *testing.T) {
 			require.Equal(t, 8, flusher.closer.closed)
 			require.Equal(t, []int64{7}, committer.offsets)
 			requireFlushResults(t, reg, map[string]uint64{resultOK: 1, resultError: 0, resultCancelled: 0})
+		})
+	})
+
+	t.Run("should flush the two builders of a ToC one after the other", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			var (
+				reg            = prometheus.NewRegistry()
+				flusher        = &mockFlusher{obj: &dataobj.Object{}}
+				indexer        = &mockIndexer{delay: time.Second}
+				tocWriter      = &mockTOCWriter{}
+				committer      = &mockCommitter{}
+				flushCommitter = newFlushCommitter(flusher, committer, indexer, tocWriter, "test-topic", 0, 2, log.NewNopLogger(), reg)
+				tocs           = newBuilders(t, 4)
+			)
+			for _, sb := range tocs {
+				sb.late = newTestFlushBuilder(t, prometheus.NewRegistry()).inTime
+			}
+			start := time.Now()
+
+			require.NoError(t, flushCommitter.Flush(t.Context(), tocs, "test", 7))
+
+			// Two ToCs run at the same time and each flushes its builders one
+			// after the other: 2 rounds of 2 builders of 1s each.
+			require.Equal(t, 4*time.Second, time.Since(start))
+			require.Equal(t, 2, flusher.maxOpen)
+			require.Equal(t, 8, flusher.flushes)
 		})
 	})
 
@@ -493,7 +519,7 @@ func (b *fixedSizeBuilder) GetEarliestRecordTime() time.Time { return time.Time{
 func fixedSizeBuilders(sizes map[string]int, names ...string) []*tocScopedBuilders {
 	builders := make([]*tocScopedBuilders, len(names))
 	for i, name := range names {
-		builders[i] = &tocScopedBuilders{toc: tocKey{tenant: name}, builders: map[class]logsBuilder{inTimeClass: &fixedSizeBuilder{name: name, size: sizes[name]}}}
+		builders[i] = &tocScopedBuilders{toc: tocKey{tenant: name}, inTime: &fixedSizeBuilder{name: name, size: sizes[name]}}
 	}
 	return builders
 }
@@ -565,7 +591,7 @@ func TestFlushCommitter_E2ELag(t *testing.T) {
 				newTestFlushBuilderAt(t, prometheus.NewRegistry(), now.Add(-10*time.Minute)),
 				// A builder that never received a record has no record time and
 				// must not be mistaken for one from the epoch.
-				{builders: map[class]logsBuilder{inTimeClass: newTestBuilder(t, prometheus.NewRegistry())}},
+				{inTime: newTestBuilder(t, prometheus.NewRegistry())},
 			}
 
 			require.NoError(t, flushCommitter.Flush(t.Context(), builders, "test", 1))
@@ -679,10 +705,17 @@ func TestFlushCommitter_LateLogs(t *testing.T) {
 
 	t.Run("writes one object per class and one ToC write with both index pointers per ToC", func(t *testing.T) {
 		fc, flusher, _, tocWriter, committer := newFlush(t)
+		tocs := newBuilders(t)
 
-		require.NoError(t, fc.Flush(t.Context(), newBuilders(t), "test", 7))
+		require.NoError(t, fc.Flush(t.Context(), tocs, "test", 7))
 
 		require.Equal(t, 4, flusher.flushes)
+		// Each builder is flushed once, and the in-time builder of a ToC goes first.
+		require.Len(t, flusher.builders, 4)
+		for i, sb := range tocs {
+			require.Same(t, sb.inTime, flusher.builders[2*i])
+			require.Same(t, sb.late, flusher.builders[2*i+1])
+		}
 		require.Equal(t, []string{"a", "a", "b", "b"}, tocWriter.tenants)
 		require.Len(t, tocWriter.paths, 4)
 		require.Equal(t, 2, tocWriter.writes)
@@ -717,6 +750,23 @@ func TestFlushCommitter_LateLogs(t *testing.T) {
 		require.Empty(t, tocWriter.calls)
 		require.Empty(t, tocWriter.paths)
 		require.Empty(t, committer.offsets)
+		// The first object was uploaded and must be released.
+		require.Equal(t, 1, flusher.flushes)
+		require.Equal(t, 1, flusher.closer.closed)
+	})
+
+	t.Run("flushes a ToC that has only a late builder", func(t *testing.T) {
+		fc, flusher, _, tocWriter, committer := newFlush(t)
+		sb := newTestFlushBuilder(t, prometheus.NewRegistry())
+		sb.late, sb.inTime = sb.inTime, nil
+
+		require.NoError(t, fc.Flush(t.Context(), []*tocScopedBuilders{sb}, "test", 7))
+
+		require.Equal(t, 1, flusher.flushes)
+		require.Same(t, sb.late, flusher.builders[0])
+		require.Len(t, tocWriter.calls, 1)
+		require.Len(t, tocWriter.calls[0], 1)
+		require.Equal(t, []int64{7}, committer.offsets)
 	})
 
 	t.Run("returns the watermark mismatch error of the ToC write and commits nothing", func(t *testing.T) {

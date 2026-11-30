@@ -528,6 +528,41 @@ func TestWriteEntriesWithWatermark(t *testing.T) {
 		require.Equal(t, []watermarks.Watermark{wm(0, 99)}, readWatermarks(ctx, t, bucket, wmTocPath()))
 	})
 
+	t.Run("returns a mismatch error and writes nothing when the ToC holds one of two entries at a watermark above the expected one", func(t *testing.T) {
+		bucket := objstore.NewInMemBucket()
+		seedWatermarkToC(t, bucket, []string{"indexes/a"}, []watermarks.Watermark{wm(0, 99)})
+		before := readRawToC(ctx, t, bucket, wmTocPath())
+		writer := newTableOfContentsWriter(t, bucket)
+
+		err := writer.WriteEntriesWithWatermark(ctx, wmTenant, []TableOfContentsEntry{wmEntry("indexes/a"), wmEntry("indexes/b")}, update(99, int64Ptr(50)))
+
+		require.ErrorIs(t, err, ErrWatermarkMismatch)
+		require.Equal(t, before, readRawToC(ctx, t, bucket, wmTocPath()))
+	})
+
+	t.Run("returns nil on the retry when a write of two entries succeeded and its response was lost", func(t *testing.T) {
+		bucket := &failAfterWriteBucket{Bucket: objstore.NewInMemBucket()}
+		seedWatermarkToC(t, bucket, []string{"indexes/a"}, []watermarks.Watermark{wm(0, 99)})
+		writer := newTableOfContentsWriterWithBackoff(t, bucket, 3)
+
+		err := writer.WriteEntriesWithWatermark(ctx, wmTenant, []TableOfContentsEntry{wmEntry("indexes/b"), wmEntry("indexes/c")}, update(199, int64Ptr(99)))
+
+		require.NoError(t, err)
+		require.Len(t, readToC(ctx, t, bucket, wmTocPath()), 3)
+		require.Equal(t, []watermarks.Watermark{wm(0, 199)}, readWatermarks(ctx, t, bucket, wmTocPath()))
+		require.Equal(t, uint64(1), sampleCount(t, writer.metrics.writeAttemptSeconds, opWriteEntry, changeAlreadyApplied))
+	})
+
+	t.Run("writes one pointer when two entries have the same path", func(t *testing.T) {
+		bucket := objstore.NewInMemBucket()
+		writer := newTableOfContentsWriter(t, bucket)
+
+		err := writer.WriteEntriesWithWatermark(ctx, wmTenant, []TableOfContentsEntry{wmEntry("indexes/a"), wmEntry("indexes/a")}, update(99, nil))
+
+		require.NoError(t, err)
+		require.Equal(t, []tocRow{{Tenant: wmTenant, Path: "indexes/a", StartUnix: 10, EndUnix: 20}}, readToC(ctx, t, bucket, wmTocPath()))
+	})
+
 	t.Run("fails when there are no entries", func(t *testing.T) {
 		writer := newTableOfContentsWriter(t, objstore.NewInMemBucket())
 

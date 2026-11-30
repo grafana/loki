@@ -44,28 +44,9 @@ func compareTocKeys(a, b tocKey) int {
 	return cmp.Or(strings.Compare(a.tenant, b.tenant), a.window.Compare(b.window))
 }
 
-// class tells whether a builder holds the lines that reached Kafka soon after
-// their timestamp, or long after it.
-type class int
-
-const (
-	inTimeClass class = iota
-	lateClass
-)
-
-func (c class) String() string {
-	if c == lateClass {
-		return "late"
-	}
-	return "in_time"
-}
-
-// classes lists the classes in the order that the flush handles them.
-var classes = []class{inTimeClass, lateClass}
-
 // tocScopedBuilders holds the builders whose indexes go to the same ToC: the
 // builder of the in-time lines and the builder of the late lines of one tenant
-// and window. A class that has no lines has no builder.
+// and window. A builder is nil if the ToC has no lines of its kind.
 //
 // Both builders share the initial watermark: the ToC watermark that the first
 // record of the ToC was checked against. The flush expects the ToC to hold it
@@ -74,24 +55,29 @@ var classes = []class{inTimeClass, lateClass}
 type tocScopedBuilders struct {
 	toc              tocKey
 	initialWatermark *int64
-	builders         map[class]logsBuilder
+	inTime, late     logsBuilder
 }
 
-// all returns the builders that exist, in-time first.
+// all returns the builders that exist, in-time first. It allocates, so the
+// append path does not call it.
 func (t *tocScopedBuilders) all() []logsBuilder {
 	var result []logsBuilder
-	for _, c := range classes {
-		if b, ok := t.builders[c]; ok {
-			result = append(result, b)
-		}
+	if t.inTime != nil {
+		result = append(result, t.inTime)
+	}
+	if t.late != nil {
+		result = append(result, t.late)
 	}
 	return result
 }
 
 func (t *tocScopedBuilders) estimatedSize() int {
 	size := 0
-	for _, b := range t.all() {
-		size += b.GetEstimatedSize()
+	if t.inTime != nil {
+		size += t.inTime.GetEstimatedSize()
+	}
+	if t.late != nil {
+		size += t.late.GetEstimatedSize()
 	}
 	return size
 }
@@ -118,54 +104,58 @@ var _ multiBuilder = (*MultiObjectBuilder)(nil)
 
 // AppendResult counts what Append did with the ToCs of a record.
 type AppendResult struct {
-	// Appended is the number of builders that were appended to.
+	// Appended is the number of builders that received lines.
 	Appended int
-	// Dropped is the number of dropped substreams due to duplication.
+	// Dropped is the number of ToCs whose watermark already covers the offset of
+	// the record. A ToC counts once, whatever its number of builders.
 	Dropped int
 }
 
+// splitStreams holds the in-time and the late lines of a stream.
+type splitStreams struct {
+	inTime, late logproto.Stream
+}
+
+// Append appends the lines of stream to the builders of their ToC windows.
+//
+// If an error follows a successful append of the same record, the lines that
+// were appended stay in their builders. The returned result then has a non-zero
+// Appended. The caller must treat the record as processed, so that the next
+// flush raises the ToC watermark over these lines. A restart then does not
+// append them again.
 func (m *MultiObjectBuilder) Append(ctx context.Context, tenant string, stream logproto.Stream, recTime time.Time, offset int64) (AppendResult, error) {
 	var res AppendResult
 
 	// A record can hold entries for several time windows. Split it into one stream for each window. Each window
-	// has an in-time stream and a late stream, if it has lines of that class.
+	// has an in-time stream and a late stream, if it has lines of that kind.
 	//
 	// A line is late if recTime is more than the late threshold after the line timestamp. Every other line is
-	// in-time. A record without a valid timestamp has only in-time lines. Use recTime, not the wall clock. The
-	// split then does not depend on how far the builder lags behind Kafka.
+	// in-time. A record without a timestamp has the zero time, so none of its lines is late. Use recTime, not
+	// the wall clock. The split then does not depend on how far the builder lags behind Kafka.
 	threshold := m.overrides.DataObjLateLogsThreshold(tenant)
-	if !recTime.After(time.Unix(0, 0)) {
-		threshold = 0
-	}
-	streamsByWindow := make(map[time.Time]map[class]logproto.Stream, 1)
+	streamsByToc := make(map[tocKey]splitStreams, 1)
 	for _, e := range stream.Entries {
-		w := e.Timestamp.UTC().Truncate(metastore.MetastoreWindowSize)
-		streams, ok := streamsByWindow[w]
+		toc := tocKey{tenant: tenant, window: e.Timestamp.UTC().Truncate(metastore.MetastoreWindowSize)}
+		streams, ok := streamsByToc[toc]
 		if !ok {
-			streams = make(map[class]logproto.Stream, 1)
-			streamsByWindow[w] = streams
+			streams = splitStreams{inTime: logproto.Stream{Labels: stream.Labels}, late: logproto.Stream{Labels: stream.Labels}}
 		}
-		streamClass := inTimeClass
 		if threshold > 0 && recTime.Sub(e.Timestamp) > threshold {
-			streamClass = lateClass
+			streams.late.Entries = append(streams.late.Entries, e)
+		} else {
+			streams.inTime.Entries = append(streams.inTime.Entries, e)
 		}
-		s, ok := streams[streamClass]
-		if !ok {
-			s = logproto.Stream{Labels: stream.Labels}
-		}
-		s.Entries = append(s.Entries, e)
-		streams[streamClass] = s
+		streamsByToc[toc] = streams
 	}
 
-	for window, streams := range streamsByWindow {
-		toc := tocKey{tenant: tenant, window: window}
+	for toc, streams := range streamsByToc {
 		sb, exists := m.buildersByToc[toc]
 		if !exists {
 			initialWatermark, err := m.watermarks.get(ctx, toc)
 			if err != nil {
 				return res, fmt.Errorf("%w: %w", errUnrecoverable, err)
 			}
-			sb = &tocScopedBuilders{toc: toc, initialWatermark: initialWatermark, builders: make(map[class]logsBuilder, 1)}
+			sb = &tocScopedBuilders{toc: toc, initialWatermark: initialWatermark}
 		}
 		// The ToC watermark covers the whole window, so a record is dropped or kept
 		// as a whole, whether its lines are late or in-time.
@@ -174,26 +164,47 @@ func (m *MultiObjectBuilder) Append(ctx context.Context, tenant string, stream l
 			continue
 		}
 
-		for streamClass, stream := range streams {
-			b, ok := sb.builders[streamClass]
-			if !ok {
-				var err error
-				if b, err = m.builderFactory.NewBuilder(tenant); err != nil {
-					return res, fmt.Errorf("error creating logsobj builder for %s, class %s, offset %d: %w", toc, streamClass, offset, err)
-				}
-			}
-			if err := b.Append(stream, recTime); err != nil {
-				return res, fmt.Errorf("append for %s, class %s, offset %d: %w", toc, streamClass, offset, err)
-			}
-			// Only store a new builder if append succeeded to avoid empty builders added to the group
-			// on Append errors.
-			sb.builders[streamClass] = b
+		// The order of the appends does not change the result. The in-time builder goes first to make a failure
+		// reproducible and easier to debug.
+		inTimeAppended, err := m.appendTo(&sb.inTime, "in-time", toc, streams.inTime, recTime, offset)
+		lateAppended := false
+		if err == nil {
+			lateAppended, err = m.appendTo(&sb.late, "late", toc, streams.late, recTime, offset)
+		}
+		// Only store a new group if an append succeeded to avoid empty groups on Append errors.
+		if (inTimeAppended || lateAppended) && !exists {
 			m.buildersByToc[toc] = sb
+		}
+		if inTimeAppended {
 			res.Appended++
+		}
+		if lateAppended {
+			res.Appended++
+		}
+		if err != nil {
+			return res, err
 		}
 	}
 
 	return res, nil
+}
+
+func (m *MultiObjectBuilder) appendTo(builder *logsBuilder, kind string, toc tocKey, stream logproto.Stream, recTime time.Time, offset int64) (bool, error) {
+	if len(stream.Entries) == 0 {
+		return false, nil
+	}
+	b := *builder
+	if b == nil {
+		var err error
+		if b, err = m.builderFactory.NewBuilder(toc.tenant); err != nil {
+			return false, fmt.Errorf("error creating %s logsobj builder for %s, offset %d: %w", kind, toc, offset, err)
+		}
+	}
+	if err := b.Append(stream, recTime); err != nil {
+		return false, fmt.Errorf("append to %s builder for %s, offset %d: %w", kind, toc, offset, err)
+	}
+	*builder = b
+	return true, nil
 }
 
 // IsFull reports whether the combined buffered size across all builders has

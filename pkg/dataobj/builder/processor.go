@@ -251,6 +251,7 @@ func (p *processor) processRecord(ctx context.Context, rec *kgo.Record) error {
 	stream, err := p.decoder.DecodeWithoutLabels(rec.Value)
 	if err != nil {
 		// Retries cannot fix a decode failure, so the processor skips the record.
+		p.markProcessed(rec, now)
 		return fmt.Errorf("failed to decode stream: %w", err)
 	}
 
@@ -269,17 +270,29 @@ func (p *processor) processRecord(ctx context.Context, rec *kgo.Record) error {
 	res, err := p.builder.Append(ctx, tenant, stream, rec.Timestamp, rec.Offset)
 	p.metrics.droppedRecords.Add(float64(res.Dropped))
 	if err != nil {
+		// The processor skips a failed record, so the record counts as processed. If
+		// part of it is in the builders already, the next flush raises the ToC
+		// watermark over these lines, so a restart does not append them again. An
+		// unrecoverable error stops the processor, and a restart reads the record
+		// again.
+		if !errors.Is(err, errUnrecoverable) {
+			p.markProcessed(rec, now)
+		}
 		return fmt.Errorf("failed to append stream: %w", err)
 	}
 	p.metrics.sizeEstimate.Set(float64(p.builder.GetEstimatedSize()))
+	p.markProcessed(rec, now)
 
+	return nil
+}
+
+// markProcessed records that the processor appended or dropped rec.
+func (p *processor) markProcessed(rec *kgo.Record, now time.Time) {
 	if p.firstRecordProcessedAt.IsZero() {
 		p.firstRecordProcessedAt = now
 	}
 	p.lastRecordProcessedAt = now
 	p.lastOffset = rec.Offset
-
-	return nil
 }
 
 func (p *processor) shouldFlushDueToMaxAge() bool {

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"math"
 	"slices"
 	"sync"
 	"testing"
@@ -533,7 +534,7 @@ func TestProcessor_ConsumeDuringFlush(t *testing.T) {
 			}
 			require.Equal(t, flushingSize, flushing[0].estimatedSize())
 			require.Len(t, m.getBuilders(), 1)
-			require.NotSame(t, flushing[0].builders[inTimeClass], m.getBuilders()[0].builders[inTimeClass])
+			require.NotSame(t, flushing[0].inTime, m.getBuilders()[0].inTime)
 
 			flushCommitter.results <- nil
 			require.NoError(t, stop())
@@ -857,3 +858,63 @@ func newTestMultiWindowRecord(t *testing.T, tenant string, windows []time.Time) 
 type fakeTenantOverrides map[string][]string
 
 func (o fakeTenantOverrides) DataObjBloomDenyList(tenant string) []string { return o[tenant] }
+
+func TestProcessor_AppendErrors(t *testing.T) {
+	rec := testWindow1.Add(6 * time.Hour)
+	newProc := func(factory *testBuilderFactory) *processor {
+		m := NewMultiObjectBuilder(factory, math.MaxInt, newTestWatermarks(), constThreshold(testLateThreshold))
+		return newProcessor(m, make(chan *kgo.Record), &mockFlushCommitter{}, time.Hour, 0, log.NewNopLogger(), prometheus.NewRegistry())
+	}
+	newRecord := func(t *testing.T, offset int64) *kgo.Record {
+		stream := lateAndFreshStream(rec, "1")
+		value, err := stream.Marshal()
+		require.NoError(t, err)
+		return &kgo.Record{Key: []byte("tenant"), Value: value, Timestamp: rec, Offset: offset}
+	}
+
+	t.Run("skips the record but counts it as processed when the late builder fails after the in-time builder got its lines", func(t *testing.T) {
+		factory := newTestBuilderFactory()
+		factory.failAt = 1
+		p := newProc(factory)
+
+		err := p.processRecord(t.Context(), newRecord(t, 5))
+
+		require.Error(t, err)
+		require.NotErrorIs(t, err, errUnrecoverable)
+		require.Equal(t, int64(5), p.lastOffset)
+		require.False(t, p.firstRecordProcessedAt.IsZero())
+	})
+
+	t.Run("skips the record and counts it as processed when no builder got its lines", func(t *testing.T) {
+		factory := newTestBuilderFactory()
+		factory.failAt = 0
+		p := newProc(factory)
+
+		err := p.processRecord(t.Context(), newRecord(t, 5))
+
+		require.Error(t, err)
+		require.NotErrorIs(t, err, errUnrecoverable)
+		require.Equal(t, int64(5), p.lastOffset)
+	})
+
+	t.Run("does not count the record as processed when the error is unrecoverable", func(t *testing.T) {
+		watermarks := newBucketWatermarks(failingBucket{Bucket: objstore.NewInMemBucket(), err: errors.New("boom")})
+		m := NewMultiObjectBuilder(newTestBuilderFactory(), math.MaxInt, watermarks, constThreshold(testLateThreshold))
+		p := newProcessor(m, make(chan *kgo.Record), &mockFlushCommitter{}, time.Hour, 0, log.NewNopLogger(), prometheus.NewRegistry())
+		p.lastOffset = 3
+
+		err := p.processRecord(t.Context(), newRecord(t, 5))
+
+		require.ErrorIs(t, err, errUnrecoverable)
+		require.Equal(t, int64(3), p.lastOffset)
+	})
+
+	t.Run("counts a record that fails to decode as processed", func(t *testing.T) {
+		p := newProc(newTestBuilderFactory())
+
+		err := p.processRecord(t.Context(), &kgo.Record{Key: []byte("tenant"), Value: []byte("not a stream"), Offset: 7})
+
+		require.Error(t, err)
+		require.Equal(t, int64(7), p.lastOffset)
+	})
+}

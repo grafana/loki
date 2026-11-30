@@ -196,16 +196,16 @@ func (c *flushCommitterImpl) flushAll(ctx context.Context, scopedBuilders []*toc
 			if err := gctx.Err(); err != nil {
 				return err
 			}
-			return c.flushTOC(gctx, sb, reason, offset)
+			return c.flushLogsIndexAndTOC(gctx, sb, reason, offset)
 		})
 	}
 	return g.Wait()
 }
 
-// flushTOC flushes and indexes the builders of one ToC, one at a time. Then it
-// adds all their indexes to the ToC with the watermark raised to offset, in
-// one write.
-func (c *flushCommitterImpl) flushTOC(ctx context.Context, sb *tocScopedBuilders, reason string, offset int64) error {
+// flushLogsIndexAndTOC flushes and indexes the builders of one ToC, one at a
+// time. Then it adds all their indexes to the ToC with the watermark raised to
+// offset, in one write.
+func (c *flushCommitterImpl) flushLogsIndexAndTOC(ctx context.Context, sb *tocScopedBuilders, reason string, offset int64) error {
 	var entries []metastore.TableOfContentsEntry
 	for _, b := range sb.all() {
 		entry, err := c.flushLogsAndIndex(ctx, b, reason)

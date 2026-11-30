@@ -214,7 +214,7 @@ func (t benchTenant) fill(tb testing.TB, factory *logsobj.BuilderFactory) *tocSc
 			}
 		}
 	}
-	return &tocScopedBuilders{toc: tocKey{tenant: t.name, window: testWindow1}, builders: map[class]logsBuilder{inTimeClass: lb}}
+	return &tocScopedBuilders{toc: tocKey{tenant: t.name, window: testWindow1}, inTime: lb}
 }
 
 // newBenchTenants returns the tenants of one flush. The sizes follow a real
