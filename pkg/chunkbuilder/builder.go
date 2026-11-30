@@ -164,11 +164,13 @@ func (b *builder) push(tenantID string, entries []push.Entry, ls labels.Labels, 
 		}
 		// Ingesters reject an entry this far behind. The chunk-builder enforces
 		// no limits, so it keeps the entry and counts it.
-		if !s.highest.IsZero() && e.Timestamp.Before(s.highest.Add(-b.cfg.MaxChunkAge/2)) {
-			b.metrics.lateEntries.Inc()
-		}
-		if err := b.append(s, period, e, recordTime); err != nil {
+		late := !s.highest.IsZero() && e.Timestamp.Before(s.highest.Add(-b.cfg.MaxChunkAge/2))
+		stored, err := b.append(s, period, e, recordTime)
+		if err != nil {
 			return err
+		}
+		if stored && late {
+			b.metrics.lateEntries.Inc()
 		}
 	}
 	return nil
@@ -176,8 +178,9 @@ func (b *builder) push(tenantID string, entries []push.Entry, ls labels.Labels, 
 
 // append appends e to the open chunk of s. It first finalizes the chunk if e
 // belongs to another schema period, would make the chunk span more than the
-// max chunk age, or does not fit.
-func (b *builder) append(s *stream, period config.PeriodConfig, e *logproto.Entry, recordTime time.Time) error {
+// max chunk age, or does not fit. It returns false if the chunk already held
+// an equal entry, so e is discarded.
+func (b *builder) append(s *stream, period config.PeriodConfig, e *logproto.Entry, recordTime time.Time) (stored bool, err error) {
 	if c := s.chunk; c != nil {
 		reason := ""
 		switch {
@@ -190,31 +193,33 @@ func (b *builder) append(s *stream, period config.PeriodConfig, e *logproto.Entr
 		}
 		if reason != "" {
 			if err := b.finalize(s, reason); err != nil {
-				return err
+				return false, err
 			}
 		}
 	}
 	if s.chunk == nil {
 		c, err := newOpenChunk(period, b.cfg)
 		if err != nil {
-			return err
+			return false, err
 		}
 		s.chunk = c
 		b.metrics.openChunks.Inc()
 	}
 
 	c := s.chunk
-	if c.format < chunkenc.ChunkFormatV4 && len(e.StructuredMetadata) > 0 {
-		b.metrics.structuredMetadataDropped.Inc()
-	}
+	// Append drops the structured metadata of chunks before V4, so check first.
+	dropsMetadata := c.format < chunkenc.ChunkFormatV4 && len(e.StructuredMetadata) > 0
 	entries, bytes := c.entries, c.bytes
 	dup, err := c.append(e, recordTime)
 	if err != nil {
-		return fmt.Errorf("failed to append entry: %w", err)
+		return false, fmt.Errorf("failed to append entry: %w", err)
 	}
 	if dup {
 		b.metrics.discardedEntries.WithLabelValues(discardDuplicate).Inc()
-		return nil
+		return false, nil
+	}
+	if dropsMetadata {
+		b.metrics.structuredMetadataDropped.Inc()
 	}
 	b.metrics.openEntries.Add(float64(c.entries - entries))
 	b.metrics.openBytes.Add(float64(c.bytes - bytes))
@@ -225,7 +230,7 @@ func (b *builder) append(s *stream, period config.PeriodConfig, e *logproto.Entr
 	}
 	s.lastAppend = b.consumed
 	b.byLastAppend.MoveToBack(s.elem)
-	return nil
+	return true, nil
 }
 
 // finalize closes and encodes the open chunk of s, and queues it for upload.

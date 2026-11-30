@@ -1,6 +1,7 @@
 package loki
 
 import (
+	"context"
 	"flag"
 	"path/filepath"
 	"testing"
@@ -503,12 +504,19 @@ func TestInitChunkBuilder(t *testing.T) {
 				},
 			}
 		}
-		cfg.SchemaConfig.Configs = []config.PeriodConfig{period("2020-10-24", "v12"), period("2024-01-01", "v13")}
+		cfg.SchemaConfig.Configs = []config.PeriodConfig{period("2020-10-24", "v13"), period("2024-01-01", "v14")}
 
 		l := &Loki{Cfg: cfg, ClientMetrics: storage.NewClientMetrics()}
 		// The chunk-builder fails to build without a client for every period.
 		chunkBuilder, err := l.initChunkBuilder()
 		require.NoError(t, err)
 		require.NotNil(t, chunkBuilder)
+
+		// Starting with a canceled context fails at once, which closes the
+		// Kafka client and the chunk clients that initChunkBuilder created.
+		canceled, cancel := context.WithCancel(context.Background())
+		cancel()
+		require.NoError(t, chunkBuilder.StartAsync(canceled))
+		require.Error(t, chunkBuilder.AwaitTerminated(context.Background()))
 	})
 }

@@ -2221,9 +2221,11 @@ func (t *Loki) initChunkBuilder() (services.Service, error) {
 	}
 	level.Info(util_log.Logger).Log("msg", "initializing chunk-builder")
 
-	// The chunk-builder uploads chunks with a chunk client per schema period,
-	// as compactor workers do. It does not depend on the Store module, which
-	// would bring an index it does not write and a TSDB head it does not need.
+	// The chunk-builder uploads chunks with a chunk client per schema period.
+	// Unlike compactor workers, it creates one for every period, since it
+	// builds chunks for any period that its entries fall in. It does not
+	// depend on the Store module, which would bring an index it does not
+	// write and a TSDB head it does not need.
 	chunkClients := make(map[config.DayTime]client.Client, len(t.Cfg.SchemaConfig.Configs))
 	stopClients := func() {
 		for _, c := range chunkClients {

@@ -11,7 +11,7 @@ The chunk-builder is an experimental target. Each instance consumes one partitio
 
   `Validate` checks every field and parses the encoding. Loki calls it only when the chunk-builder is enabled, because the topic has no default.
 - `New(kafkaCfg, cfg, schemaCfg, chunkClients, reg, logger)` (`service.go`) validates the configs, resolves the partition, and builds the Kafka client, the consumer, the builder and the uploader. `chunkClients` needs a client for every schema period, keyed by the start of the period. The service stops the clients. It returns a `*Service`, which is a dskit service.
-- Loki wiring is in `pkg/loki`. The `chunk-builder` target is a `UserInvisibleTargetableModule` that depends only on `Server`. `initChunkBuilder` creates one chunk client per schema period with `storage.NewChunkClient`, as compactor workers do. It fails when the target is selected without `-chunk-builder.enabled`.
+- Loki wiring is in `pkg/loki`. The `chunk-builder` target is a `UserInvisibleTargetableModule` that depends only on `Server`. `initChunkBuilder` creates a chunk client for every schema period with `storage.NewChunkClient`. Unlike compactor workers, it does not skip periods whose index is not on object storage, since the chunk-builder builds chunks for any period its entries fall in. So a period whose client cannot be created fails the start. It also fails when the target is selected without `-chunk-builder.enabled`.
 
 ## Architecture
 
@@ -113,6 +113,7 @@ Loki once had a block-builder that built chunks from jobs, each covering a range
 
 - The chunks are not indexed until the TSDB head lands, so queries cannot see them yet.
 - The mapper and `labelsByFP` are not persisted until checkpoints snapshot them. A restart that consumes from a later offset could map colliding streams to other fingerprints.
+- `labelsByFP` keeps the labels of every stream the chunk-builder has seen, idle ones included, for as long as it runs. So its memory follows the number of streams in the partition over time, not only the active ones, and grows with stream churn.
 - At the end of a replay, each stream's last chunk stays open, since no more records arrive to make it idle, until the replay-done marker lands.
 - Each entry beyond the out-of-order bound costs up to two finalizes, so input with many of them gets much smaller chunks.
 - Determinism is tested with gzip only; zstd's is not verified.

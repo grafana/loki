@@ -102,31 +102,33 @@ func TestBuilder_FinalizesBeforeTheMaxChunkAge(t *testing.T) {
 }
 
 func TestBuilder_FinalizesAtASchemaBoundary(t *testing.T) {
-	b, m := newTestBuilder(t, testBuilderConfig(t), testSchemaConfig("2020-10-24:v12", "2024-01-02:v13"))
+	schemaCfg := testSchemaConfig("2020-10-24:v13", "2024-01-02:v14")
+	b, m := newTestBuilder(t, testBuilderConfig(t), schemaCfg)
 	ls := labels.FromStrings("app", "a")
 	metadata := push.LabelsAdapter{{Name: "trace_id", Value: "1"}}
 
 	boundary := time.Date(2024, 1, 2, 0, 0, 0, 0, time.UTC)
 	pushEntries(t, b, "tenant", ls, base,
-		entryWithMetadata(boundary.Add(-time.Hour), "v12 a", metadata),
-		entryWithMetadata(boundary.Add(-time.Minute), "v12 b", metadata),
-		entryWithMetadata(boundary.Add(time.Minute), "v13 a", metadata),
+		entryWithMetadata(boundary.Add(-time.Hour), "v13 a", metadata),
+		entryWithMetadata(boundary.Add(-time.Minute), "v13 b", metadata),
+		entryWithMetadata(boundary.Add(time.Minute), "v14 a", metadata),
 	)
 	chunks := b.takeFinalized()
 	require.Len(t, chunks, 1)
 	require.Equal(t, float64(1), testutil.ToFloat64(m.chunksFinalized.WithLabelValues(finalizeSchemaPeriod)))
-	require.Equal(t, chunkenc.ChunkFormatV3, chunkFormat(t, chunks[0]))
-	require.Equal(t, float64(2), testutil.ToFloat64(m.structuredMetadataDropped), "v12 chunks have no structured metadata")
-	for _, e := range chunkEntries(t, chunks[0]) {
-		require.Empty(t, e.StructuredMetadata)
-	}
+	require.Equal(t, []string{"v13 a", "v13 b"}, lines(chunkEntries(t, chunks[0])))
+	require.Equal(t, "v13", schemaFor(t, schemaCfg, chunks[0]))
 
 	chunks = finalizeAll(t, b)
 	require.Len(t, chunks, 1)
-	require.Equal(t, chunkenc.ChunkFormatV4, chunkFormat(t, chunks[0]))
-	entries := chunkEntries(t, chunks[0])
-	require.Equal(t, []string{"v13 a"}, lines(entries))
-	require.Equal(t, metadata, entries[0].StructuredMetadata)
+	require.Equal(t, "v14", schemaFor(t, schemaCfg, chunks[0]))
+	for _, ch := range chunks {
+		require.Equal(t, chunkenc.ChunkFormatV4, chunkFormat(t, ch))
+		entries := chunkEntries(t, ch)
+		require.Equal(t, []string{"v14 a"}, lines(entries))
+		require.Equal(t, metadata, entries[0].StructuredMetadata, "V4 chunks keep structured metadata")
+	}
+	require.Zero(t, testutil.ToFloat64(m.structuredMetadataDropped))
 }
 
 func TestBuilder_FinalizesIdleStreams(t *testing.T) {
@@ -195,6 +197,21 @@ func TestBuilder_KeepsLateEntries(t *testing.T) {
 	chunks := finalizeAll(t, b)
 	require.Len(t, chunks, 1)
 	require.Equal(t, []string{"late", "newest"}, lines(chunkEntries(t, chunks[0])))
+}
+
+func TestBuilder_CountsLateEntriesOnlyWhenStored(t *testing.T) {
+	b, m := newTestBuilder(t, testBuilderConfig(t), testSchemaConfig("2020-10-24:v13"))
+	ls := labels.FromStrings("app", "a")
+
+	late := entry(base.Add(29*time.Minute), "late")
+	pushEntries(t, b, "tenant", ls, base, entry(base.Add(90*time.Minute), "newest"), late, entry(base.Add(91*time.Minute), "newer"))
+	// The stream's last entry is not the late one, so only the head block
+	// recognizes this copy as a duplicate.
+	pushEntries(t, b, "tenant", ls, base, late)
+
+	require.Equal(t, float64(1), testutil.ToFloat64(m.lateEntries), "the discarded copy is not late")
+	require.Equal(t, float64(1), testutil.ToFloat64(m.discardedEntries.WithLabelValues(discardDuplicate)))
+	require.Equal(t, float64(3), testutil.ToFloat64(m.openEntries))
 }
 
 func TestBuilder_DiscardsEntries(t *testing.T) {
@@ -266,7 +283,7 @@ func TestBuilder_IsDeterministic(t *testing.T) {
 	cfg := testBuilderConfig(t)
 	cfg.BlockSize = 2 << 10
 	cfg.TargetChunkSize = 8 << 10
-	schemaCfg := testSchemaConfig("2020-10-24:v12", "2024-01-01T01:30:00Z:v13")
+	schemaCfg := testSchemaConfig("2020-10-24:v13", "2024-01-01T01:30:00Z:v14")
 
 	// Several streams, out of order, with structured metadata, crossing a
 	// schema boundary and the max chunk age, with a few late entries.
@@ -408,6 +425,14 @@ func lines(entries []push.Entry) []string {
 		out = append(out, e.Line)
 	}
 	return out
+}
+
+// schemaFor returns the schema version of the period that holds the chunk.
+func schemaFor(t *testing.T, schemaCfg config.SchemaConfig, ch chunk.Chunk) string {
+	t.Helper()
+	p, err := schemaCfg.SchemaForTime(ch.From)
+	require.NoError(t, err)
+	return p.Schema
 }
 
 // chunkFormat returns the format of a chunk, the byte after its magic number.

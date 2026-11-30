@@ -15,11 +15,11 @@ import (
 )
 
 func TestPeriodWriter(t *testing.T) {
-	schemaCfg := testSchemaConfig("2020-10-24:v12", "2024-01-01:v13")
-	v12, v13 := &recordingClient{}, &recordingClient{}
+	schemaCfg := testSchemaConfig("2020-10-24:v13", "2024-01-01:v14")
+	v13, v14 := &recordingClient{}, &recordingClient{}
 	clients := map[config.DayTime]chunkclient.Client{
-		schemaCfg.Configs[0].From: v12,
-		schemaCfg.Configs[1].From: v13,
+		schemaCfg.Configs[0].From: v13,
+		schemaCfg.Configs[1].From: v14,
 	}
 
 	t.Run("uploads each chunk with the client of its period, in order", func(t *testing.T) {
@@ -33,12 +33,12 @@ func TestPeriodWriter(t *testing.T) {
 			chunkFrom(time.Date(2023, 12, 30, 0, 0, 0, 0, time.UTC)),
 		}
 		require.NoError(t, w.PutChunks(context.Background(), chunks))
-		require.Equal(t, [][]chunk.Chunk{chunks[0:2], chunks[3:4]}, v12.puts)
-		require.Equal(t, [][]chunk.Chunk{chunks[2:3]}, v13.puts)
+		require.Equal(t, [][]chunk.Chunk{chunks[0:2], chunks[3:4]}, v13.puts)
+		require.Equal(t, [][]chunk.Chunk{chunks[2:3]}, v14.puts)
 
 		w.stop()
-		require.True(t, v12.stopped)
 		require.True(t, v13.stopped)
+		require.True(t, v14.stopped)
 	})
 
 	t.Run("fails for a chunk before the first period", func(t *testing.T) {
@@ -49,7 +49,7 @@ func TestPeriodWriter(t *testing.T) {
 	})
 
 	t.Run("needs a client for every period", func(t *testing.T) {
-		_, err := newPeriodWriter(schemaCfg, map[config.DayTime]chunkclient.Client{schemaCfg.Configs[0].From: v12})
+		_, err := newPeriodWriter(schemaCfg, map[config.DayTime]chunkclient.Client{schemaCfg.Configs[0].From: v13})
 		require.EqualError(t, err, "no chunk client for the schema period from 2024-01-01")
 	})
 
