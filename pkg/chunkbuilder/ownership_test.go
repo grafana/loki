@@ -129,6 +129,46 @@ func TestOwnership_ChecksOnlyWhenTheActivePartitionsChange(t *testing.T) {
 	require.Len(t, notOwned(b), moved)
 }
 
+func TestOwnership_WaitsForItsPartitionToBeActive(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		waiting map[int32]ring.PartitionState
+	}{
+		{
+			name:    "while it is pending",
+			waiting: map[int32]ring.PartitionState{0: ring.PartitionPending, 1: ring.PartitionActive},
+		},
+		{
+			name:    "while it is missing",
+			waiting: map[int32]ring.PartitionState{1: ring.PartitionActive},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b, _ := newTestBuilder(t, testBuilderConfig(t), testSchemaConfig("2020-10-24:v13"))
+			streams := pushStreams(t, b, "tenant", 50)
+			r := newFakePartitionRing(tc.waiting)
+			o := newTestOwnership(r, b)
+
+			// Partition 1 is the only active one, but the ring routes nothing
+			// to partition 0 yet, so its streams are not checked.
+			o.check()
+			require.Empty(t, notOwned(b))
+			require.Nil(t, o.previousActive, "the partition switching to ACTIVE is still a change")
+
+			r.set(map[int32]ring.PartitionState{0: ring.PartitionActive, 1: ring.PartitionActive})
+			o.check()
+			var moved []string
+			for _, ls := range streams {
+				if routeOf(t, r, "tenant", ls) == 1 {
+					moved = append(moved, ls.String())
+				}
+			}
+			require.NotEmpty(t, moved)
+			require.ElementsMatch(t, moved, notOwned(b))
+		})
+	}
+}
+
 func TestOwnership_SkipsAnEmptyRing(t *testing.T) {
 	b, _ := newTestBuilder(t, testBuilderConfig(t), testSchemaConfig("2020-10-24:v13"))
 	pushStreams(t, b, "tenant", 10)

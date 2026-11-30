@@ -11,7 +11,9 @@ package chunkbuilder
 import (
 	"context"
 	"fmt"
+	"regexp"
 	"runtime"
+	"strconv"
 	"time"
 
 	"github.com/go-kit/log"
@@ -114,6 +116,9 @@ func New(kafkaCfg kafka.Config, cfg Config, schemaCfg config.SchemaConfig, chunk
 	if err != nil {
 		return nil, fmt.Errorf("calculating the chunk-builder partition ID: %w", err)
 	}
+	if err := checkOrdinalSuffix(cfg.InstanceID, partitionID); err != nil {
+		return nil, err
+	}
 	partitionLogger := log.With(logger, "topic", cfg.Topic, "partition", partitionID)
 	lifecycler, err := newPartitionLifecycler(cfg, partitionID, reg, partitionLogger)
 	if err != nil {
@@ -162,6 +167,27 @@ func New(kafkaCfg kafka.Config, cfg Config, schemaCfg config.SchemaConfig, chunk
 	s.closers = []func(){writer.stop}
 	s.shutdownMarkerPath = cfg.ShutdownMarkerPath
 	return s, nil
+}
+
+// ordinalSuffix matches the ordinal suffix of a StatefulSet pod name, as
+// partitionring.ExtractPartitionID does.
+var ordinalSuffix = regexp.MustCompile(`-([0-9]+)$`)
+
+// checkOrdinalSuffix returns an error if instanceID has an ordinal suffix that
+// is not partitionID. As for partition ingesters,
+// partitionring.ExtractPartitionID maps an ID that contains local to partition
+// 0 before it reads the suffix, so every replica of a StatefulSet named
+// chunk-builder-local would consume partition 0. Invariant 2 allows one
+// chunk-builder per partition, so such an ID fails the start instead.
+func checkOrdinalSuffix(instanceID string, partitionID int32) error {
+	match := ordinalSuffix.FindStringSubmatch(instanceID)
+	if match == nil {
+		return nil
+	}
+	if n, err := strconv.ParseInt(match[1], 10, 32); err == nil && int32(n) == partitionID {
+		return nil
+	}
+	return fmt.Errorf("the instance ID %s has the ordinal suffix %s but maps to partition %d, as for partition ingesters, because it contains local: set -chunk-builder.instance-id to an ID without local", instanceID, match[1], partitionID)
 }
 
 // consumerWorkers returns the number of consumer workers for

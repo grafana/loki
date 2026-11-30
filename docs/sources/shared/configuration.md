@@ -2514,6 +2514,8 @@ The `chunk_builder` block configures the experimental chunk-builder, which is un
 # The ID of the chunk-builder in the partition ring. Its ordinal suffix is the
 # Kafka partition that it consumes, as for partition ingesters: chunk-builder-3
 # consumes partition 3. An ID that contains local or ends in .lan consumes
+# partition 0, and with local and an ordinal suffix, such as
+# chunk-builder-local-3, it fails the start, since every replica would consume
 # partition 0.
 # CLI flag: -chunk-builder.instance-id
 [instance_id: <string> | default = "<hostname>"]

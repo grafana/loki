@@ -132,6 +132,16 @@ func TestConfig_Validate(t *testing.T) {
 			err:    "invalid chunk encoding: invalid encoding: nope, supported: " + compression.SupportedCodecs(),
 		},
 		{
+			name:   "invalid with more than one partition owner to wait for",
+			modify: func(cfg *Config) { cfg.PartitionRing.MinOwnersCount = 2 },
+			err:    "the partition ring min partition owners count must be 1, since a partition has exactly one chunk-builder, not 2",
+		},
+		{
+			name:   "invalid with no partition owner to wait for",
+			modify: func(cfg *Config) { cfg.PartitionRing.MinOwnersCount = 0 },
+			err:    "the partition ring min partition owners count must be 1, since a partition has exactly one chunk-builder, not 0",
+		},
+		{
 			name:   "invalid with an owned streams check interval of 0",
 			modify: func(cfg *Config) { cfg.OwnedStreamsCheckInterval = 0 },
 			err:    "the owned streams check interval must be positive",

@@ -17,7 +17,8 @@ import (
 // An ownership checks which streams the partition ring routes to another
 // partition, so that the sweep finalizes their open chunks as not_owned, as
 // the ingester's recalculateOwnedStreamsSvc with its partition strategy. It
-// checks the streams again only when the active partitions change.
+// checks the streams again only when the active partitions change, and only
+// once the chunk-builder's partition is in the ring and not PENDING.
 //
 // A stream is owned if the ring routes it to this partition: the active
 // partition for TokenFor(tenant, labels) over the whole ring, which is the
@@ -52,6 +53,15 @@ func (o *ownership) check() {
 	r := o.ring.PartitionRing()
 	if r.PartitionsCount() == 0 {
 		level.Error(o.logger).Log("msg", "failed to check ring for changes", "err", ring.ErrEmptyRing)
+		return
+	}
+	// Unlike the ingester's check, wait while the partition is missing or
+	// PENDING: the ring routes no stream to it then, so every stream would
+	// count as not owned and lose its open chunk early, for example while the
+	// ring is recreated after every chunk-builder restarted. previousActive
+	// stays as it was, so the switch of the partition to ACTIVE is a change.
+	if !slices.Contains(r.PartitionIDs(), o.partitionID) || slices.Contains(r.PendingPartitionIDs(), o.partitionID) {
+		level.Debug(o.logger).Log("msg", "the partition is missing from the ring or pending, skipping the owned streams check")
 		return
 	}
 	active := r.ActivePartitionIDs()

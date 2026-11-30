@@ -24,7 +24,7 @@ The chunk-builder is an experimental target. Each instance consumes one partitio
 
     | Flag | Ingester flag | Default |
     |---|---|---|
-    | `-chunk-builder.partition-ring.*` (`partitionring.Config`) | `-ingester.partition-ring.*` | memberlist; 1 owner for 10s before ACTIVE; INACTIVE partitions without owners deleted after 13h |
+    | `-chunk-builder.partition-ring.*` (`partitionring.Config`) | `-ingester.partition-ring.*` | memberlist; 1 owner for 10s before ACTIVE (`Validate` requires a count of 1, since a partition has one chunk-builder); INACTIVE partitions without owners deleted after 13h |
     | `-chunk-builder.owned-streams-check-interval` | `-ingester.owned-streams-check-interval` | 30s |
     | `-chunk-builder.shutdown-marker-path` | `-ingester.shutdown-marker-path` | `common.path_prefix`, set by Loki |
 
@@ -60,6 +60,7 @@ It follows the partition ingester's design, without limits, WAL or reads.
 
 - **Partition and Kafka clients.**
   - The partition is `partitionring.ExtractPartitionID(-chunk-builder.instance-id)`, as partition ingesters take theirs from their lifecycler ID: the `-N` ordinal suffix, so `chunk-builder-3` consumes partition 3. As for ingesters, an ID that contains `local` or ends in `.lan` consumes partition 0, and an ID without a suffix fails `New`. The instance ID defaults to the hostname.
+  - Unlike for ingesters, an ID whose ordinal suffix is not its partition fails `New`. That is an ID with `local` and a suffix, such as `chunk-builder-local-3`: it maps to partition 0, and so would every other replica of its StatefulSet (invariant 2).
   - The reader gets the shared `kafka_config` with `chunk_builder.topic`, `chunk_builder.consumer_group` and no commit interval, so its committer commits nothing (invariant 1). `New` validates that config itself, because Loki validates `kafka_config` only for ingesters.
   - With `-kafka.auto-create-topic-enabled`, as for partition ingesters, every Kafka client sets the cluster's default partition count and asks the brokers to create a missing topic.
 - **Partition check.** Before the reader exists, `checkPartition` sends a metadata request that allows auto-creation when it is enabled, through the Kafka client that then polls the offset lag. It fails the start if the topic is missing with auto-creation off, or if the topic has no partition N. It retries for about a minute while a topic is being created. Without it, the reader of a missing topic or partition would wait forever. The reader is created only after the check, since the clients of a reader that never starts are never closed.
@@ -75,6 +76,7 @@ It follows the partition ingester's design, without limits, WAL or reads.
   - The flag is `stream.notOwned`, under the stream's `chunkMtx`. The sweep finalizes the open chunk of a not owned stream as `not_owned`, after the idle rule, as ingesters flush not owned streams. A new stream counts as owned until the next change, as in ingesters.
   - It fails open, as the ingester's `updateOwnedStreams`: the flags of a tenant are cleared first, and an error, such as a ring without active partitions, leaves the streams it did not reach owned. An empty ring is not a change.
   - The checks start once the reader caught up, as in ingesters, so the streams of the catch-up are not flushed as not owned.
+  - Unlike the ingester's, the checks wait while the chunk-builder's own partition is missing from the ring or PENDING, without recording the active partitions. The ring routes no stream to such a partition, so every stream would count as not owned and lose its open chunk early, for example while the ring is recreated after every chunk-builder restarted. The switch of the partition to ACTIVE is then a change, and the streams are checked.
 - **Workers** (`consumer.go`). Each batch is grouped by stream with `partition.GroupByStream`, the ingester's grouping, and the groups run on up to `-kafka.max-consumer-workers` goroutines with `concurrency.ForEachJob`; 0 means the number of CPUs, as the flag intends. A stream's records stay in offset order. Each worker has its own `kafka.Decoder` and hash buffer, since a decoder is not safe for concurrent use. Records that arrive after the reader's context ends are dropped.
   - The groups are keyed by the label string of the records, but streams by fingerprint. So the records of one stream whose labels are spelled two ways run in two groups, and their order is not kept. Distributors normalize the labels they write, so their records never do this.
 - **Decoding.** `kafka.Decoder.Decode` reads both record formats and parses the labels. A record without a tenant, in neither format, with labels that do not parse, or without labels is counted in `decode_failures_total`, logged at a limited rate and skipped. The decoder reuses its entries, so `push` appends them before the worker decodes again.
@@ -164,7 +166,7 @@ The committed offset is where the next start resumes. Committing an offset befor
 
 ### 2. Exactly one chunk-builder per partition
 
-The instance ID picks a partition's owner, as for partition ingesters, not a consumer-group rebalance, since moving a partition would split its streams' chunks. Two owners would build the same chunks twice and race on the checkpoint. So the partition must exist, and the ring never assigns partitions: it only publishes their owners and which partitions are active, so the replicas follow the partitions that receive data, not the topic's partition count. Nothing enforces one owner yet: two chunk-builders whose instance IDs map to one partition both consume it, and both show as its owners on the ring page.
+The instance ID picks a partition's owner, as for partition ingesters, not a consumer-group rebalance, since moving a partition would split its streams' chunks. Two owners would build the same chunks twice and race on the checkpoint. So the partition must exist, an instance ID whose ordinal suffix is not its partition fails the start, and the ring never assigns partitions: it only publishes their owners and which partitions are active, so the replicas follow the partitions that receive data, not the topic's partition count. Nothing enforces one owner yet: two chunk-builders whose instance IDs map to one partition both consume it, and both show as its owners on the ring page.
 
 ### 3. No limits, no WAL, no reads
 
@@ -217,10 +219,9 @@ Loki once had a block-builder that built chunks from jobs, each covering a range
 - The reader reads the committed offset once at start, with no retry, as for partition ingesters. So a start on a broker whose group coordinator is not ready yet fails with `COORDINATOR_NOT_AVAILABLE` and relies on the orchestrator to restart it.
 - Without commits, every restart consumes the whole partition again.
 - A not owned stream that keeps receiving records, because the chunk-builder lags behind a change of the ring, is finalized at every sweep, so its chunks stay small for as long as the lag lasts.
-- While its own partition is PENDING and others are ACTIVE, the owned streams checks route its streams to the active partitions, as the ingester's do, so the next sweep cuts their open chunks as `not_owned`. A new partition has no streams yet, but a partition that the ring recreates does, for example when every chunk-builder restarts at once with memberlist and the ring loses its state. It costs one early cut per stream, until the partition becomes ACTIVE.
 - The owned streams checks fail open, as in ingesters: with no active partition, no stream is flushed as `not_owned`, so a downscale to zero relies on the flush of the prepared stop.
 - A downscale must wait until `offset_lag` is 0 before the stop; nothing waits for it, and the rollout-operator waits only for a fixed delay. The records left in the partition are never built.
-- On a host whose name contains `local`, every chunk-builder without an instance ID consumes partition 0, as for ingesters.
+- As for ingesters, an instance ID that contains `local` or ends in `.lan` and has no ordinal suffix, such as a laptop's hostname, consumes partition 0. So several chunk-builders on such a host without instance IDs consume partition 0 together.
 - The ring does not enforce one owner per partition (invariant 2), and an owner whose instance ID changed stays in the ring, as with ingesters.
 - The shutdown marker survives a restart only on a persistent path.
 - A prepared stop with a failing store retries until it is killed, as with ingesters.

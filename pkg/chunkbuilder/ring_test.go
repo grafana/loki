@@ -92,6 +92,7 @@ func TestNew_TakesThePartitionFromTheInstanceID(t *testing.T) {
 	}{
 		{name: "the ordinal suffix", instanceID: "chunk-builder-3", partition: 3},
 		{name: "a hostname with several dashes", instanceID: "chunk-builder-zone-a-2", partition: 2},
+		{name: "an ordinal suffix of 0 with local", instanceID: "chunk-builder-local-0", partition: 0},
 		{name: "partition 0 for a local hostname, as for ingesters", instanceID: "laptop.local", partition: 0},
 		{name: "partition 0 for a .lan hostname, as for ingesters", instanceID: "laptop.lan", partition: 0},
 	} {
@@ -109,6 +110,13 @@ func TestNew_TakesThePartitionFromTheInstanceID(t *testing.T) {
 			require.Len(t, desc.Partitions, 1)
 		})
 	}
+
+	t.Run("fails with an ordinal suffix that local overrides", func(t *testing.T) {
+		cfg := testConfig(t, 0)
+		cfg.InstanceID = "chunk-builder-local-3"
+		_, err := newTestKafkaService(testKafkaConfig(t, 4), cfg, prometheus.NewRegistry())
+		require.EqualError(t, err, "the instance ID chunk-builder-local-3 has the ordinal suffix 3 but maps to partition 0, as for partition ingesters, because it contains local: set -chunk-builder.instance-id to an ID without local")
+	})
 
 	t.Run("fails without an ordinal suffix", func(t *testing.T) {
 		cfg := testConfig(t, 0)

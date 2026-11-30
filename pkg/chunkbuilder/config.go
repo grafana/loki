@@ -133,7 +133,7 @@ func (cfg *Config) RegisterFlagsWithPrefix(prefix string, f *flag.FlagSet) {
 		&cfg.InstanceID,
 		prefix+"instance-id",
 		hostname,
-		"The ID of the chunk-builder in the partition ring. Its ordinal suffix is the Kafka partition that it consumes, as for partition ingesters: chunk-builder-3 consumes partition 3. An ID that contains local or ends in .lan consumes partition 0.",
+		"The ID of the chunk-builder in the partition ring. Its ordinal suffix is the Kafka partition that it consumes, as for partition ingesters: chunk-builder-3 consumes partition 3. An ID that contains local or ends in .lan consumes partition 0, and with local and an ordinal suffix, such as chunk-builder-local-3, it fails the start, since every replica would consume partition 0.",
 	)
 	f.StringVar(
 		&cfg.ConsumerGroup,
@@ -236,6 +236,11 @@ func (cfg *Config) Validate() error {
 	}
 	if cfg.OwnedStreamsCheckInterval <= 0 {
 		return errors.New("the owned streams check interval must be positive")
+	}
+	// A partition has exactly one chunk-builder (invariant 2), so a partition
+	// that waits for more owners never becomes ACTIVE.
+	if cfg.PartitionRing.MinOwnersCount != 1 {
+		return fmt.Errorf("the partition ring min partition owners count must be 1, since a partition has exactly one chunk-builder, not %d", cfg.PartitionRing.MinOwnersCount)
 	}
 	if cfg.BlockSize <= 0 {
 		return errors.New("the chunk block size must be positive")
