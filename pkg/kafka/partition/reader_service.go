@@ -66,6 +66,9 @@ type ReaderService struct {
 	committer       *partitionCommitter
 	partitionID     int32
 	stateProvider   StateProvider
+	// closers close the Kafka clients that NewReaderService created, once the
+	// service stops or fails to start.
+	closers []func()
 
 	lastProcessedOffset int64
 }
@@ -100,10 +103,11 @@ func NewReaderService(
 		reg,
 	)
 	if err != nil {
+		reader.Close()
 		return nil, fmt.Errorf("creating kafka offset manager: %w", err)
 	}
 
-	return newReaderService(
+	s := newReaderService(
 		ReaderConfig{
 			MaxConsumerLagAtStartup:       kafkaCfg.MaxConsumerLagAtStartup,
 			ConsumerGroupOffsetCommitFreq: kafkaCfg.ConsumerGroupOffsetCommitInterval,
@@ -115,7 +119,9 @@ func NewReaderService(
 		logger,
 		reg,
 		stateProvider,
-	), nil
+	)
+	s.closers = []func(){reader.Close, offsetManager.Close}
+	return s, nil
 }
 
 func newReaderService(
@@ -143,11 +149,22 @@ func newReaderService(
 	// Create the committer
 	s.committer = newCommitter(offsetManager, partitionID, cfg.ConsumerGroupOffsetCommitFreq, logger, reg)
 
-	s.Service = services.NewBasicService(s.starting, s.running, nil)
+	s.Service = services.NewBasicService(s.starting, s.running, s.stopping)
 	return s
 }
 
 func (s *ReaderService) starting(ctx context.Context) error {
+	if err := s.start(ctx); err != nil {
+		// A service that fails to start never stops, so release its resources
+		// here.
+		s.committer.Stop()
+		s.close()
+		return err
+	}
+	return nil
+}
+
+func (s *ReaderService) start(ctx context.Context) error {
 	level.Info(s.logger).Log("msg", "starting reader service")
 	s.metrics.reportOwnerOfPartition(s.partitionID)
 	s.metrics.reportStarting()
@@ -198,6 +215,7 @@ func (s *ReaderService) running(ctx context.Context) error {
 
 	consumer, err := s.consumerFactory(s.committer, log.With(s.logger, "phase", phaseRunning))
 	if err != nil {
+		s.committer.Stop()
 		return fmt.Errorf("creating consumer: %w", err)
 	}
 
@@ -206,6 +224,20 @@ func (s *ReaderService) running(ctx context.Context) error {
 	wait()
 	s.committer.Stop()
 	return nil
+}
+
+// stopping closes the Kafka clients after running has stopped the committer,
+// which commits through one of them.
+func (s *ReaderService) stopping(_ error) error {
+	s.close()
+	return nil
+}
+
+// close closes the Kafka clients that NewReaderService created.
+func (s *ReaderService) close() {
+	for _, c := range s.closers {
+		c()
+	}
 }
 
 func (s *ReaderService) processConsumerLagAtStartup(ctx context.Context, logger log.Logger) error {
@@ -327,7 +359,12 @@ func (s *ReaderService) fetchUntilLagSatisfied(
 				continue
 			}
 			if len(records) > 0 {
-				recordsCh <- records
+				// A consumer may stop receiving once ctx ends.
+				select {
+				case recordsCh <- records:
+				case <-ctx.Done():
+					return 0, ctx.Err()
+				}
 				s.lastProcessedOffset = records[len(records)-1].Offset
 			}
 		}
@@ -361,7 +398,13 @@ func (s *ReaderService) startFetchLoop(ctx context.Context) chan []Record {
 					continue
 				}
 				if len(res) > 0 {
-					records <- res
+					// A consumer may stop receiving once ctx ends, and then
+					// nothing would receive this batch.
+					select {
+					case records <- res:
+					case <-ctx.Done():
+						return
+					}
 					s.lastProcessedOffset = res[len(res)-1].Offset
 				}
 			}

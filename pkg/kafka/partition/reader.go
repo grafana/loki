@@ -149,6 +149,11 @@ func NewKafkaReader(
 	return reader, nil
 }
 
+// Close closes the Kafka client of the reader.
+func (r *KafkaReader) Close() {
+	r.client.Close()
+}
+
 // Topic returns the topic being read
 func (r *KafkaReader) Topic() string {
 	return r.topic

@@ -58,6 +58,12 @@ func NewKafkaOffsetManager(
 	), nil
 }
 
+// NewKafkaOffsetManagerFromClient returns an offset manager of cfg.Topic that
+// sends its requests with client, which the caller closes.
+func NewKafkaOffsetManagerFromClient(client *kgo.Client, cfg kafka.Config, instanceID string, logger log.Logger) *KafkaOffsetManager {
+	return newKafkaOffsetManager(client, cfg, instanceID, logger)
+}
+
 // newKafkaReader creates a new KafkaReader instance
 func newKafkaOffsetManager(
 	client *kgo.Client,
@@ -72,6 +78,11 @@ func newKafkaOffsetManager(
 		instanceID:  instanceID,
 		logger:      logger,
 	}
+}
+
+// Close closes the Kafka client of the offset manager.
+func (r *KafkaOffsetManager) Close() {
+	r.client.Close()
 }
 
 // Topic returns the topic being read

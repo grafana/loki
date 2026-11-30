@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -44,7 +45,7 @@ func TestBuilder_FinalizesFullChunks(t *testing.T) {
 		pushEntries(t, b, "tenant", ls, base, entry(base.Add(time.Duration(i)*time.Second), randomLine(rng, 100)))
 	}
 
-	chunks := b.takeFinalized()
+	chunks := b.takeFinalized(t)
 	require.Greater(t, len(chunks), 1)
 	require.Equal(t, float64(len(chunks)), testutil.ToFloat64(m.chunksFinalized.WithLabelValues(finalizeFull)))
 	total := 0
@@ -68,7 +69,7 @@ func TestBuilder_KeepsOutOfOrderEntriesInTheOpenChunk(t *testing.T) {
 	for _, o := range offsets {
 		pushEntries(t, b, "tenant", ls, base, entry(base.Add(o), fmt.Sprintf("line at %s", o)))
 	}
-	require.Empty(t, b.takeFinalized())
+	require.Empty(t, b.takeFinalized(t))
 	require.Equal(t, float64(1), testutil.ToFloat64(m.openChunks))
 	require.Equal(t, float64(len(offsets)), testutil.ToFloat64(m.openEntries))
 	require.Zero(t, testutil.ToFloat64(m.lateEntries))
@@ -90,11 +91,11 @@ func TestBuilder_FinalizesBeforeTheMaxChunkAge(t *testing.T) {
 	pushEntries(t, b, "tenant", ls, base, entry(base, "a"), entry(base.Add(time.Hour), "b"))
 	// Exactly the max chunk age fits.
 	pushEntries(t, b, "tenant", ls, base, entry(base.Add(2*time.Hour), "c"))
-	require.Empty(t, b.takeFinalized())
+	require.Empty(t, b.takeFinalized(t))
 
 	// One nanosecond more does not.
 	pushEntries(t, b, "tenant", ls, base, entry(base.Add(2*time.Hour+time.Nanosecond), "d"))
-	chunks := b.takeFinalized()
+	chunks := b.takeFinalized(t)
 	require.Len(t, chunks, 1)
 	require.Equal(t, float64(1), testutil.ToFloat64(m.chunksFinalized.WithLabelValues(finalizeMaxAge)))
 	require.Equal(t, []string{"a", "b", "c"}, lines(chunkEntries(t, chunks[0])))
@@ -113,7 +114,7 @@ func TestBuilder_FinalizesAtASchemaBoundary(t *testing.T) {
 		entryWithMetadata(boundary.Add(-time.Minute), "v13 b", metadata),
 		entryWithMetadata(boundary.Add(time.Minute), "v14 a", metadata),
 	)
-	chunks := b.takeFinalized()
+	chunks := b.takeFinalized(t)
 	require.Len(t, chunks, 1)
 	require.Equal(t, float64(1), testutil.ToFloat64(m.chunksFinalized.WithLabelValues(finalizeSchemaPeriod)))
 	require.Equal(t, []string{"v13 a", "v13 b"}, lines(chunkEntries(t, chunks[0])))
@@ -131,33 +132,38 @@ func TestBuilder_FinalizesAtASchemaBoundary(t *testing.T) {
 	require.Zero(t, testutil.ToFloat64(m.structuredMetadataDropped))
 }
 
-func TestBuilder_FinalizesIdleStreams(t *testing.T) {
+func TestBuilder_SweepFinalizesIdleChunks(t *testing.T) {
 	cfg := testBuilderConfig(t)
-	cfg.IdleBytes = 100
 	b, m := newTestBuilder(t, cfg, testSchemaConfig("2020-10-24:v13"))
 	quiet, busy := labels.FromStrings("app", "quiet"), labels.FromStrings("app", "busy")
 
-	require.NoError(t, b.advance(10))
-	pushEntries(t, b, "tenant", quiet, base, entry(base, "quiet"))
-	for i := range 9 {
-		require.NoError(t, b.advance(10))
-		pushEntries(t, b, "tenant", busy, base, entry(base.Add(time.Duration(i)*time.Second), "busy"))
-	}
-	require.Empty(t, b.takeFinalized(), "the quiet stream had no entry for 90 bytes")
+	pushEntriesAt(t, b, testNow, "tenant", quiet, base, entry(base, "quiet"))
+	pushEntriesAt(t, b, testNow.Add(20*time.Minute), "tenant", busy, base, entry(base, "busy"))
 
-	require.NoError(t, b.advance(10))
-	chunks := b.takeFinalized()
+	b.sweep(testNow.Add(cfg.ChunkIdlePeriod))
+	require.Empty(t, b.takeFinalized(t), "a chunk exactly the idle period old is not idle yet, as in ingesters")
+
+	b.sweep(testNow.Add(cfg.ChunkIdlePeriod + time.Second))
+	chunks := b.takeFinalized(t)
 	require.Len(t, chunks, 1)
 	require.Equal(t, []string{"quiet"}, lines(chunkEntries(t, chunks[0])))
 	require.Equal(t, float64(1), testutil.ToFloat64(m.chunksFinalized.WithLabelValues(finalizeIdle)))
-	require.Len(t, b.tenants["tenant"].streams, 1, "an idle stream is dropped")
-	require.Equal(t, 1, b.byLastAppend.Len())
+	require.Zero(t, testutil.ToFloat64(m.unflushedChunks))
+	require.Len(t, b.tenants["tenant"].streams, 2, "the next sweep removes the flushed stream")
 
-	// The dropped stream keeps its fingerprint when it comes back.
-	pushEntries(t, b, "tenant", quiet, base, entry(base.Add(time.Minute), "quiet again"))
-	ch := finalizeAll(t, b)
-	require.Len(t, ch, 2)
-	require.Equal(t, chunks[0].Fingerprint, ch[1].Fingerprint)
+	b.sweep(testNow.Add(cfg.ChunkIdlePeriod + 2*time.Second))
+	require.Len(t, b.tenants["tenant"].streams, 1, "a stream without chunks is removed")
+	require.Equal(t, float64(1), testutil.ToFloat64(m.openChunks), "the busy stream keeps its open chunk")
+
+	// The removed stream keeps its fingerprint when it comes back.
+	pushEntriesAt(t, b, testNow.Add(time.Hour), "tenant", quiet, base, entry(base.Add(time.Minute), "quiet again"))
+	again := finalizeAll(t, b)
+	require.Len(t, again, 2)
+	for _, ch := range again {
+		if ch.Metric.Get("app") == "quiet" {
+			require.Equal(t, chunks[0].Fingerprint, ch.Fingerprint)
+		}
+	}
 }
 
 func TestBuilder_HasOneOpenChunkPerStream(t *testing.T) {
@@ -171,16 +177,22 @@ func TestBuilder_HasOneOpenChunkPerStream(t *testing.T) {
 		ls := labels.FromStrings("app", fmt.Sprintf("app-%d", rng.IntN(5)))
 		// Out of order by up to 3h, so some entries are late and cut chunks.
 		ts := base.Add(time.Duration(i)*time.Second - time.Duration(rng.IntN(3*3600))*time.Second)
-		require.NoError(t, b.advance(100))
 		pushEntries(t, b, "tenant", ls, base, entry(ts, randomLine(rng, 50)))
-
-		streams := 0
-		for _, s := range b.tenants["tenant"].streams {
-			require.NotNil(t, s.chunk, "a stream exists only with its open chunk")
-			streams++
+		if i%100 == 0 {
+			b.takeFinalized(t)
 		}
-		require.Equal(t, float64(streams), testutil.ToFloat64(m.openChunks))
-		require.Equal(t, streams, b.byLastAppend.Len())
+
+		heads := 0
+		for _, s := range b.tenants["tenant"].streams {
+			for j, c := range s.chunks {
+				if !c.closed {
+					require.Equal(t, len(s.chunks)-1, j, "the open chunk comes after the finalized ones")
+					heads++
+				}
+			}
+		}
+		require.Equal(t, float64(heads), testutil.ToFloat64(m.openChunks))
+		require.Equal(t, len(b.tenants["tenant"].streams), heads, "every stream has its open chunk")
 	}
 	require.Positive(t, testutil.ToFloat64(m.lateEntries))
 }
@@ -212,6 +224,37 @@ func TestBuilder_CountsLateEntriesOnlyWhenStored(t *testing.T) {
 	require.Equal(t, float64(1), testutil.ToFloat64(m.lateEntries), "the discarded copy is not late")
 	require.Equal(t, float64(1), testutil.ToFloat64(m.discardedEntries.WithLabelValues(discardDuplicate)))
 	require.Equal(t, float64(3), testutil.ToFloat64(m.openEntries))
+}
+
+func TestBuilder_SkipsEntriesThatFailToAppend(t *testing.T) {
+	// The schema version does not parse, so no chunk can be created for it.
+	b, m := newTestBuilder(t, testBuilderConfig(t), testSchemaConfig("2020-10-24:v13", "2024-01-02:vX"))
+	ls := labels.FromStrings("app", "a")
+
+	pushEntries(t, b, "tenant", ls, base, entry(base, "kept"), entry(base.Add(24*time.Hour), "skipped"), entry(base.Add(time.Second), "kept too"))
+	require.Equal(t, float64(1), testutil.ToFloat64(m.appendFailures))
+
+	var got [][]string
+	for _, ch := range finalizeAll(t, b) {
+		got = append(got, lines(chunkEntries(t, ch)))
+	}
+	// The skipped entry still finalized the chunk before it, since it belongs
+	// to another schema period.
+	require.Equal(t, [][]string{{"kept"}, {"kept too"}}, got, "the entries before and after the failure are kept")
+}
+
+func TestBuilder_DiscardsOpenAndUnflushedChunks(t *testing.T) {
+	b, m := newTestBuilder(t, testBuilderConfig(t), testSchemaConfig("2020-10-24:v13"))
+
+	pushEntries(t, b, "tenant", labels.FromStrings("app", "a"), base, entry(base, "a"))
+	pushEntries(t, b, "tenant", labels.FromStrings("app", "b"), base, entry(base, "b"), entry(base.Add(3*time.Hour), "b"))
+	open, unflushed := b.discard()
+	require.Equal(t, 2, open)
+	require.Equal(t, 1, unflushed, "max_age finalized the first chunk of b")
+	for _, g := range []prometheus.Gauge{m.openChunks, m.openEntries, m.openBytes, m.unflushedChunks, m.unflushedBytes} {
+		require.Zero(t, testutil.ToFloat64(g))
+	}
+	require.Empty(t, b.tenants)
 }
 
 func TestBuilder_DiscardsEntries(t *testing.T) {
@@ -310,7 +353,7 @@ func TestBuilder_IsDeterministic(t *testing.T) {
 			}
 		}
 		out := map[string][]byte{}
-		for _, ch := range append(b.takeFinalized(), finalizeAll(t, b)...) {
+		for _, ch := range append(b.takeFinalized(t), finalizeAll(t, b)...) {
 			encoded, err := ch.Encoded()
 			require.NoError(t, err)
 			key := schemaCfg.ExternalKey(ch.ChunkRef)
@@ -336,10 +379,46 @@ func testBuilderConfig(t *testing.T) Config {
 	return cfg
 }
 
-func newTestBuilder(t *testing.T, cfg Config, schemaCfg config.SchemaConfig) (*builder, *metrics) {
+// testNow is the wall-clock time at which the tests push entries.
+var testNow = time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+
+// A testBuilder is a builder whose flushes run synchronously in
+// takeFinalized, and upload to a fakeWriter.
+type testBuilder struct {
+	*builder
+	flusher *flusher
+	writer  *fakeWriter
+
+	mtx sync.Mutex
+	ops []*flushOp
+}
+
+func newTestBuilder(t *testing.T, cfg Config, schemaCfg config.SchemaConfig) (*testBuilder, *metrics) {
 	t.Helper()
 	m := newMetrics(prometheus.NewRegistry())
-	return newBuilder(cfg, schemaCfg, m, log.NewNopLogger()), m
+	b := &testBuilder{builder: newBuilder(cfg, schemaCfg, m, log.NewNopLogger()), writer: &fakeWriter{}}
+	b.flusher = newFlusher(cfg, b.builder, b.writer, m, log.NewNopLogger())
+	b.enqueue = func(tenant string, fp model.Fingerprint, from model.Time) {
+		b.mtx.Lock()
+		defer b.mtx.Unlock()
+		b.ops = append(b.ops, &flushOp{from: from, tenant: tenant, fp: fp})
+	}
+	return b, m
+}
+
+// takeFinalized flushes the streams queued since the last call, and returns
+// the chunks that they upload.
+func (b *testBuilder) takeFinalized(t *testing.T) []chunk.Chunk {
+	t.Helper()
+	b.mtx.Lock()
+	ops := b.ops
+	b.ops = nil
+	b.mtx.Unlock()
+	before := len(b.writer.uploaded())
+	for _, op := range ops {
+		require.NoError(t, b.flusher.flushStream(context.Background(), op))
+	}
+	return b.writer.uploaded()[before:]
 }
 
 // testSchemaConfig returns a TSDB schema config with a period for each
@@ -368,21 +447,26 @@ func testSchemaConfig(periods ...string) config.SchemaConfig {
 	return cfg
 }
 
-// pushEntries pushes entries as one record of recordTime, as the processor
-// does after it decodes a record.
-func pushEntries(t *testing.T, b *builder, tenant string, ls labels.Labels, recordTime time.Time, entries ...push.Entry) {
+// pushEntries pushes entries as one record of recordTime at testNow, as the
+// consumer does after it decodes a record.
+func pushEntries(t *testing.T, b *testBuilder, tenant string, ls labels.Labels, recordTime time.Time, entries ...push.Entry) {
 	t.Helper()
-	require.NoError(t, b.push(tenant, append([]push.Entry(nil), entries...), ls, recordTime))
+	pushEntriesAt(t, b, testNow, tenant, ls, recordTime, entries...)
 }
 
-// finalizeAll finalizes every open chunk, oldest last append first, and
-// returns the finalized chunks.
-func finalizeAll(t *testing.T, b *builder) []chunk.Chunk {
+// pushEntriesAt pushes entries as one record of recordTime at now.
+func pushEntriesAt(t *testing.T, b *testBuilder, now time.Time, tenant string, ls labels.Labels, recordTime time.Time, entries ...push.Entry) {
 	t.Helper()
-	for e := b.byLastAppend.Front(); e != nil; e = e.Next() {
-		require.NoError(t, b.finalize(e.Value.(*stream), finalizeIdle))
-	}
-	return b.takeFinalized()
+	var buf []byte
+	b.push(tenant, append([]push.Entry(nil), entries...), ls, recordTime, now, &buf)
+}
+
+// finalizeAll sweeps once every open chunk is idle, and returns every chunk
+// that is not flushed yet.
+func finalizeAll(t *testing.T, b *testBuilder) []chunk.Chunk {
+	t.Helper()
+	b.sweep(testNow.Add(100 * 365 * 24 * time.Hour))
+	return b.takeFinalized(t)
 }
 
 func entry(ts time.Time, line string) push.Entry {

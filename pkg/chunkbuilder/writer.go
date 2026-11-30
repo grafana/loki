@@ -5,11 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
-	"time"
 
-	"github.com/go-kit/log"
-	"github.com/go-kit/log/level"
-	"github.com/grafana/dskit/backoff"
 	"github.com/prometheus/common/model"
 
 	"github.com/grafana/loki/v3/pkg/storage/chunk"
@@ -92,57 +88,5 @@ func (w *periodWriter) PutChunks(ctx context.Context, chunks []chunk.Chunk) erro
 func (w *periodWriter) stop() {
 	for _, c := range w.clients {
 		c.Stop()
-	}
-}
-
-// uploadBackoff retries uploads until the context ends.
-var uploadBackoff = backoff.Config{
-	MinBackoff: 100 * time.Millisecond,
-	MaxBackoff: 10 * time.Second,
-	MaxRetries: 0,
-}
-
-// An uploader uploads finalized chunks, and retries until it succeeds or the
-// context ends. A chunk's key depends only on its contents, so uploading a
-// chunk again is safe.
-type uploader struct {
-	writer  chunkWriter
-	backoff backoff.Config
-	metrics *metrics
-	logger  log.Logger
-}
-
-func newUploader(writer chunkWriter, metrics *metrics, logger log.Logger) *uploader {
-	return &uploader{writer: writer, backoff: uploadBackoff, metrics: metrics, logger: logger}
-}
-
-// upload uploads chunks. It returns an error only when ctx ends first.
-func (u *uploader) upload(ctx context.Context, chunks []chunk.Chunk) error {
-	if len(chunks) == 0 {
-		return nil
-	}
-	b := backoff.New(ctx, u.backoff)
-	for attempt := 0; b.Ongoing(); attempt++ {
-		if attempt > 0 {
-			u.metrics.uploadRetries.Inc()
-		}
-		err := u.writer.PutChunks(ctx, chunks)
-		if err == nil {
-			u.observe(chunks)
-			return nil
-		}
-		u.metrics.uploadFailures.Inc()
-		level.Warn(u.logger).Log("msg", "failed to upload chunks", "chunks", len(chunks), "attempt", attempt+1, "err", err)
-		b.Wait()
-	}
-	return fmt.Errorf("failed to upload %d chunks: %w", len(chunks), b.ErrCause())
-}
-
-func (u *uploader) observe(chunks []chunk.Chunk) {
-	u.metrics.chunksUploaded.Add(float64(len(chunks)))
-	for i := range chunks {
-		if encoded, err := chunks[i].Encoded(); err == nil {
-			u.metrics.uploadedBytes.Add(float64(len(encoded)))
-		}
 	}
 }

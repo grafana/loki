@@ -4,7 +4,10 @@ import (
 	"context"
 	"errors"
 	"flag"
+	"runtime"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -13,11 +16,14 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/prometheus/common/model"
+	"github.com/prometheus/prometheus/model/labels"
 	"github.com/stretchr/testify/require"
 	"github.com/twmb/franz-go/pkg/kadm"
+	"github.com/twmb/franz-go/pkg/kfake"
 	"github.com/twmb/franz-go/pkg/kgo"
 
 	"github.com/grafana/loki/v3/pkg/kafka"
+	"github.com/grafana/loki/v3/pkg/kafka/partition"
 	"github.com/grafana/loki/v3/pkg/kafka/testkafka"
 	"github.com/grafana/loki/v3/pkg/kafkav2"
 	"github.com/grafana/loki/v3/pkg/logproto"
@@ -49,19 +55,39 @@ func TestNew(t *testing.T) {
 	})
 
 	t.Run("returns an error when a schema period has no chunk client", func(t *testing.T) {
-		_, kafkaCfg := testkafka.CreateCluster(t, 1, testTopic)
-		twoPeriods := testSchemaConfig("2020-10-24:v13", "2024-01-01:v13")
+		twoPeriods := testSchemaConfig("2020-10-24:v13", "2024-01-01:v14")
 
-		_, err := New(kafkaCfg, testConfig(0), twoPeriods, clients, prometheus.NewRegistry(), log.NewNopLogger())
+		_, err := New(testKafkaConfig(t, 1), testConfig(0), twoPeriods, clients, prometheus.NewRegistry(), log.NewNopLogger())
 		require.EqualError(t, err, "no chunk client for the schema period from 2024-01-01")
 	})
 }
 
+func TestConsumerWorkers(t *testing.T) {
+	require.Equal(t, 8, consumerWorkers(8))
+	require.Equal(t, runtime.GOMAXPROCS(0), consumerWorkers(0), "0 means the number of CPUs, as the flag intends")
+	require.Equal(t, runtime.GOMAXPROCS(0), consumerWorkers(-1))
+}
+
+func TestService_RunsBesideAPartitionIngester(t *testing.T) {
+	ctx := testContext(t)
+	kafkaCfg := testKafkaConfig(t, 1)
+	reg := prometheus.NewRegistry()
+	// A partition ingester in the same process registers the metrics of its
+	// reader first.
+	partition.NewReaderMetrics(reg)
+
+	s, err := newTestKafkaService(kafkaCfg, testConfig(0), reg)
+	require.NoError(t, err)
+	require.NoError(t, services.StartAndAwaitRunning(ctx, s))
+	require.NoError(t, services.StopAndAwaitTerminated(context.Background(), s))
+}
+
 func TestService_ConsumesAndDecodesRecords(t *testing.T) {
 	ctx := testContext(t)
-	_, kafkaCfg := testkafka.CreateCluster(t, 2, testTopic)
+	kafkaCfg := testKafkaConfig(t, 2)
 	// The chunk-builder consumes its own topic, not the topic of the ingesters.
 	kafkaCfg.Topic = "ingest"
+	kafkaCfg.MaxConsumerWorkers = 4
 	producer := newTestProducer(t, kafkaCfg)
 
 	// The chunk-builder consumes partition 1, so it must skip the record in
@@ -73,26 +99,23 @@ func TestService_ConsumesAndDecodesRecords(t *testing.T) {
 	noTenant := flatRecord(t, 1, "", `{app="flat"}`, base, "a line without a tenant")
 	produce(t, producer, other, flat, nested, garbage, noTenant)
 
-	reg := prometheus.NewRegistry()
-	s, err := newTestKafkaService(kafkaCfg, testConfig(1), reg)
+	s, err := newTestKafkaService(kafkaCfg, testConfig(1), prometheus.NewRegistry())
 	require.NoError(t, err)
 	require.NoError(t, services.StartAndAwaitRunning(ctx, s))
 	t.Cleanup(func() {
 		require.NoError(t, services.StopAndAwaitTerminated(context.Background(), s))
 	})
 
-	m := s.processor.metrics
-	// The processor counts a record before it decodes it, so wait for the
-	// decode failure of the last record too.
+	m := s.builder.metrics
 	require.Eventually(t, func() bool {
-		return testutil.ToFloat64(m.records) == 4 && testutil.ToFloat64(m.decodeFailures) == 2
-	}, 10*time.Second, 10*time.Millisecond, "the invalid record and the record without a tenant fail to decode")
-	require.Equal(t, float64(noTenant.Offset), testutil.ToFloat64(m.lastOffset))
+		return testutil.ToFloat64(m.records) == 4 && testutil.ToFloat64(m.lastOffset) == float64(noTenant.Offset)
+	}, 10*time.Second, 10*time.Millisecond)
+	require.Equal(t, float64(2), testutil.ToFloat64(m.decodeFailures), "the invalid record and the record without a tenant fail to decode")
 	require.Equal(t, float64(len(flat.Value)+len(nested.Value)+len(garbage.Value)+len(noTenant.Value)), testutil.ToFloat64(m.receivedBytes))
 	require.GreaterOrEqual(t, testutil.ToFloat64(m.consumptionLag), float64(0))
 	require.Equal(t, float64(2), testutil.ToFloat64(m.openEntries), "the flat and the nested entries")
 
-	// TODO(chunk-builders): Expect a commit once checkpoints commit offsets.
+	// TODO(chunk-builders 05): Expect a commit once checkpoints commit offsets.
 	committed, err := kafkav2.NewOffsetReader(producer, testTopic).LastCommittedOffset(ctx, DefaultConsumerGroup, 1)
 	require.NoError(t, err)
 	require.Equal(t, int64(-1), committed, "the chunk-builder must not commit offsets before checkpoints exist")
@@ -106,21 +129,21 @@ func TestService_FailsToStartWithoutThePartition(t *testing.T) {
 		err       string
 	}{
 		{
-			name:      "a topic that does not exist",
+			name:      "a topic that does not exist, without auto-creation",
 			topic:     "does-not-exist",
 			partition: 0,
-			err:       "failed to list the partitions of the topic",
+			err:       "the topic does-not-exist does not exist, and topic auto-creation is disabled",
 		},
 		{
 			name:      "a partition beyond the partitions of the topic",
 			topic:     testTopic,
 			partition: 5,
-			err:       "the topic has no partition 5, only 2 partitions",
+			err:       "the topic replay has no partition 5, only 2 partitions",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := testContext(t)
-			_, kafkaCfg := testkafka.CreateCluster(t, 2, testTopic)
+			kafkaCfg := testKafkaConfig(t, 2)
 
 			cfg := testConfig(tc.partition)
 			cfg.Topic = tc.topic
@@ -128,9 +151,9 @@ func TestService_FailsToStartWithoutThePartition(t *testing.T) {
 			require.NoError(t, err)
 
 			require.Error(t, services.StartAndAwaitRunning(ctx, s))
-			require.ErrorContains(t, s.FailureCase(), tc.err)
+			require.EqualError(t, s.FailureCase(), tc.err)
 
-			// The chunk-builder must not create the topic, since it only consumes.
+			// Without auto-creation, the chunk-builder must not create the topic.
 			topics, err := kadm.NewClient(newTestProducer(t, kafkaCfg)).ListTopics(ctx)
 			require.NoError(t, err)
 			require.Equal(t, []string{testTopic}, topics.Names())
@@ -138,9 +161,27 @@ func TestService_FailsToStartWithoutThePartition(t *testing.T) {
 	}
 }
 
+func TestService_CreatesTheTopicWithAutoCreation(t *testing.T) {
+	ctx := testContext(t)
+	_, kafkaCfg := testkafka.CreateCluster(t, 1, "other", kfake.AllowAutoTopicCreation(), kfake.DefaultNumPartitions(2))
+	kafkaCfg.AutoCreateTopicEnabled = true
+	kafkaCfg.AutoCreateTopicDefaultPartitions = 2
+
+	s, err := newTestKafkaService(kafkaCfg, testConfig(1), prometheus.NewRegistry())
+	require.NoError(t, err)
+	require.NoError(t, services.StartAndAwaitRunning(ctx, s))
+	t.Cleanup(func() {
+		require.NoError(t, services.StopAndAwaitTerminated(context.Background(), s))
+	})
+
+	topics, err := kadm.NewClient(newTestProducer(t, kafkaCfg)).ListTopics(ctx)
+	require.NoError(t, err)
+	require.ElementsMatch(t, []string{"other", testTopic}, topics.Names())
+}
+
 func TestService_ResumesFromTheCommittedOffset(t *testing.T) {
 	ctx := testContext(t)
-	_, kafkaCfg := testkafka.CreateCluster(t, 1, testTopic)
+	kafkaCfg := testKafkaConfig(t, 1)
 	producer := newTestProducer(t, kafkaCfg)
 
 	recs := make([]*kgo.Record, 0, 5)
@@ -163,7 +204,7 @@ func TestService_ResumesFromTheCommittedOffset(t *testing.T) {
 		require.NoError(t, services.StopAndAwaitTerminated(context.Background(), s))
 	})
 
-	m := s.processor.metrics
+	m := s.builder.metrics
 	require.Eventually(t, func() bool {
 		return testutil.ToFloat64(m.lastOffset) == float64(recs[4].Offset)
 	}, 10*time.Second, 10*time.Millisecond)
@@ -172,11 +213,9 @@ func TestService_ResumesFromTheCommittedOffset(t *testing.T) {
 
 func TestService_UploadsChunks(t *testing.T) {
 	ctx := testContext(t)
-	_, kafkaCfg := testkafka.CreateCluster(t, 1, testTopic)
+	kafkaCfg := testKafkaConfig(t, 1)
 	producer := newTestProducer(t, kafkaCfg)
 
-	// With idle bytes of 1, each record makes the stream before it idle, so
-	// the records of a and b are finalized and the last record stays open.
 	a1 := flatRecord(t, 0, "tenant-a", `{app="a"}`, base, "a1")
 	b := nestedRecord(t, 0, "tenant-b", `{app="b"}`, base.Add(time.Minute), "b")
 	a2 := flatRecord(t, 0, "tenant-a", `{app="a"}`, base.Add(2*time.Minute), "a2")
@@ -185,7 +224,9 @@ func TestService_UploadsChunks(t *testing.T) {
 	schemaCfg := testSchemaConfig("2020-10-24:v13")
 	clients, objects := newInMemoryChunkClients(schemaCfg)
 	cfg := testConfig(0)
-	cfg.IdleBytes = 1
+	// The sweep soon finds both chunks idle.
+	cfg.ChunkIdlePeriod = 100 * time.Millisecond
+	cfg.FlushCheckPeriod = 20 * time.Millisecond
 	s, err := New(kafkaCfg, cfg, schemaCfg, clients, prometheus.NewRegistry(), log.NewNopLogger())
 	require.NoError(t, err)
 	require.NoError(t, services.StartAndAwaitRunning(ctx, s))
@@ -193,16 +234,22 @@ func TestService_UploadsChunks(t *testing.T) {
 		require.NoError(t, services.StopAndAwaitTerminated(context.Background(), s))
 	})
 
-	m := s.processor.metrics
+	// Whether a1 and a2 share a chunk depends on how far apart in wall time
+	// they are applied, so wait for every chunk instead of a number of them.
+	m := s.builder.metrics
 	require.Eventually(t, func() bool {
-		return testutil.ToFloat64(m.chunksUploaded) == 2
+		return testutil.ToFloat64(m.records) == 3 &&
+			testutil.ToFloat64(m.openChunks) == 0 &&
+			testutil.ToFloat64(m.unflushedChunks) == 0
 	}, 10*time.Second, 10*time.Millisecond)
-	require.Equal(t, float64(1), testutil.ToFloat64(m.openEntries), "the last record stays in its open chunk")
+	uploaded := testutil.ToFloat64(m.chunksUploaded)
+	require.GreaterOrEqual(t, uploaded, float64(2), "a chunk per stream at least")
+	require.Equal(t, uploaded, testutil.ToFloat64(m.chunksFinalized.WithLabelValues(finalizeIdle)))
 
 	// Read the chunks back from their objects, as queriers will.
 	stored, _, err := objects.List(ctx, "", "")
 	require.NoError(t, err)
-	require.Len(t, stored, 2)
+	require.Len(t, stored, int(uploaded))
 	got := map[string][]string{}
 	for _, obj := range stored {
 		tenant, _, _ := strings.Cut(obj.Key, "/")
@@ -214,64 +261,70 @@ func TestService_UploadsChunks(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, fetched, 1)
 		require.Equal(t, "logs", fetched[0].Metric.Get(model.MetricNameLabel))
-		got[fetched[0].Metric.Get("app")] = lines(chunkEntries(t, fetched[0]))
+		app := fetched[0].Metric.Get("app")
+		got[app] = append(got[app], lines(chunkEntries(t, fetched[0]))...)
 	}
-	require.Equal(t, map[string][]string{"a": {"a1"}, "b": {"b"}}, got)
+	for _, l := range got {
+		slices.Sort(l)
+	}
+	require.Equal(t, map[string][]string{"a": {"a1", "a2"}, "b": {"b"}}, got)
 }
 
 func TestService(t *testing.T) {
-	t.Run("starts the consumer from the resume offset", func(t *testing.T) {
-		consumer := newFakeConsumer()
-		s := newTestService(consumer, newFakeOffsetReader(42, nil))
+	t.Run("starts the reader after the partition check", func(t *testing.T) {
+		reader := newFakeReader()
+		s, _ := newTestService(t, reader, nil)
 		ctx := testContext(t)
 		require.NoError(t, services.StartAndAwaitRunning(ctx, s))
-
-		require.Equal(t, int64(42), consumer.initialOffset)
-		require.Equal(t, services.Running, consumer.State())
+		require.Equal(t, services.Running, reader.State())
 
 		require.NoError(t, services.StopAndAwaitTerminated(ctx, s))
 		require.NoError(t, s.FailureCase())
-		require.Equal(t, services.Terminated, consumer.State())
+		require.Equal(t, services.Terminated, reader.State())
 	})
 
-	t.Run("fails to start when it cannot read the resume offset", func(t *testing.T) {
-		errOffset := errors.New("offset fetch failed")
-		consumer := newFakeConsumer()
-		s := newTestService(consumer, newFakeOffsetReader(0, errOffset))
+	t.Run("fails to start without creating the reader when the partition check fails", func(t *testing.T) {
+		errCheck := errors.New("no partition")
+		s, created := newTestService(t, newFakeReader(), errCheck)
 		ctx := testContext(t)
 
-		err := services.StartAndAwaitRunning(ctx, s)
-		require.Error(t, err)
-		require.ErrorIs(t, s.FailureCase(), errOffset)
-		require.Equal(t, services.New, consumer.State(), "the consumer must not start without a resume offset")
+		require.Error(t, services.StartAndAwaitRunning(ctx, s))
+		require.ErrorIs(t, s.FailureCase(), errCheck)
+		require.False(t, *created, "a reader that never starts would never close its clients")
 	})
 
-	t.Run("fails with the error of the consumer", func(t *testing.T) {
-		consumer := newFakeConsumer()
-		s := newTestService(consumer, fakeOffsetReader{})
+	t.Run("fails with the error of the reader", func(t *testing.T) {
+		reader := newFakeReader()
+		s, _ := newTestService(t, reader, nil)
 		ctx := testContext(t)
 		require.NoError(t, services.StartAndAwaitRunning(ctx, s))
 
-		errConsumer := errors.New("consumer failed")
-		consumer.stop <- errConsumer
+		errReader := errors.New("reader failed")
+		reader.stop <- errReader
 
 		require.Error(t, s.AwaitTerminated(ctx))
-		require.ErrorIs(t, s.FailureCase(), errConsumer)
-		// Whichever of the records channel and the watcher running sees first,
-		// the error comes from the watcher, which names the consumer.
-		require.ErrorContains(t, s.FailureCase(), "service fake-consumer failed")
+		require.ErrorIs(t, s.FailureCase(), errReader)
+		require.ErrorContains(t, s.FailureCase(), "service fake-reader failed")
 	})
 
-	t.Run("fails when the consumer stops on its own", func(t *testing.T) {
-		consumer := newFakeConsumer()
-		s := newTestService(consumer, fakeOffsetReader{})
+	t.Run("discards the open and unflushed chunks on stop, while an upload is blocked", func(t *testing.T) {
+		s, _ := newTestService(t, newFakeReader(), nil)
+		w := s.flusher.writer.(*fakeWriter)
+		w.blockUntilDone()
 		ctx := testContext(t)
 		require.NoError(t, services.StartAndAwaitRunning(ctx, s))
 
-		consumer.stop <- nil
+		var buf []byte
+		s.builder.push("tenant", []push.Entry{entry(base, "a")}, labels.FromStrings("app", "a"), base, testNow, &buf)
+		s.builder.sweep(testNow.Add(time.Hour))
+		s.builder.push("tenant", []push.Entry{entry(base.Add(time.Second), "b")}, labels.FromStrings("app", "a"), base, testNow, &buf)
+		require.Eventually(t, w.blocked, 10*time.Second, time.Millisecond)
 
-		require.Error(t, s.AwaitTerminated(ctx))
-		require.EqualError(t, s.FailureCase(), "the consumer stopped unexpectedly")
+		require.NoError(t, services.StopAndAwaitTerminated(ctx, s))
+		m := s.builder.metrics
+		require.Zero(t, testutil.ToFloat64(m.openChunks))
+		require.Zero(t, testutil.ToFloat64(m.unflushedChunks))
+		require.Empty(t, w.uploaded())
 	})
 }
 
@@ -336,6 +389,16 @@ func nestedRecord(t *testing.T, partition int32, tenant, labels string, ts time.
 	return recs[0]
 }
 
+// testKafkaConfig returns the config of a new fake cluster with the test topic
+// of partitions. Topic auto-creation is off, so a missing topic fails the
+// partition check at once.
+func testKafkaConfig(t *testing.T, partitions int32) kafka.Config {
+	t.Helper()
+	_, kafkaCfg := testkafka.CreateCluster(t, partitions, testTopic)
+	kafkaCfg.AutoCreateTopicEnabled = false
+	return kafkaCfg
+}
+
 // newTestKafkaService returns a chunk-builder with a v13 schema that uploads to
 // an in-memory object store.
 func newTestKafkaService(kafkaCfg kafka.Config, cfg Config, reg prometheus.Registerer) (*Service, error) {
@@ -355,76 +418,68 @@ func newInMemoryChunkClients(schemaCfg config.SchemaConfig) (map[config.DayTime]
 	return clients, objects
 }
 
-func newTestService(consumer *fakeConsumer, offsetReader resumeOffsetReader) *Service {
-	var cfg Config
-	cfg.RegisterFlags(flag.NewFlagSet("test", flag.PanicOnError))
-	cfg.Topic = testTopic
-	if err := cfg.Validate(); err != nil {
-		panic(err)
-	}
+// newTestService returns a Service with a v13 schema whose reader is reader,
+// and whose partition check returns checkErr. created reports whether the
+// service created the reader.
+func newTestService(t *testing.T, reader *fakeReader, checkErr error) (s *Service, created *bool) {
+	t.Helper()
+	cfg := testConfig(0)
+	require.NoError(t, cfg.Validate())
 	m := newMetrics(prometheus.NewRegistry())
-	return newService(
-		consumer,
-		offsetReader,
-		consumer.records,
-		newProcessor(
-			newBuilder(cfg, testSchemaConfig("2020-10-24:v13"), m, log.NewNopLogger()),
-			newUploader(&fakeWriter{}, m, log.NewNopLogger()),
-			m,
-			log.NewNopLogger(),
-		),
-		0,
-		DefaultConsumerGroup,
-		log.NewNopLogger(),
-	)
-}
-
-// A fakeConsumer runs until it is stopped or receives from stop. It closes
-// records when it stops, as [kafkav2.SinglePartitionConsumer] does.
-type fakeConsumer struct {
-	*services.BasicService
-	records       chan *kgo.Record
-	stop          chan error
-	initialOffset int64
-}
-
-func newFakeConsumer() *fakeConsumer {
-	c := &fakeConsumer{
-		records: make(chan *kgo.Record),
-		stop:    make(chan error, 1),
+	b := newBuilder(cfg, testSchemaConfig("2020-10-24:v13"), m, log.NewNopLogger())
+	f := newFlusher(cfg, b, &fakeWriter{}, m, log.NewNopLogger())
+	b.enqueue = f.enqueue
+	created = new(bool)
+	newReader := func() (services.Service, error) {
+		*created = true
+		return reader, nil
 	}
-	c.BasicService = services.NewBasicService(nil, func(ctx context.Context) error {
-		defer close(c.records)
+	offsets := &fakeOffsets{checkErr: checkErr}
+	newOffsets := func() (partitionOffsets, error) { return offsets, nil }
+	s = newService(newReader, newOffsets, b, f, newNext(), cfg.FlushCheckPeriod, log.NewNopLogger())
+	t.Cleanup(func() {
+		require.True(t, offsets.isClosed(), "the service closes the Kafka client of its offsets")
+	})
+	return s, created
+}
+
+// fakeOffsets checks the partition with checkErr and reports a lag of 0.
+type fakeOffsets struct {
+	checkErr error
+	mtx      sync.Mutex
+	closed   bool
+}
+
+func (o *fakeOffsets) check(context.Context) error               { return o.checkErr }
+func (o *fakeOffsets) lag(context.Context, int64) (int64, error) { return 0, nil }
+
+func (o *fakeOffsets) close() {
+	o.mtx.Lock()
+	defer o.mtx.Unlock()
+	o.closed = true
+}
+
+func (o *fakeOffsets) isClosed() bool {
+	o.mtx.Lock()
+	defer o.mtx.Unlock()
+	return o.closed
+}
+
+// A fakeReader runs until it is stopped or receives from stop.
+type fakeReader struct {
+	*services.BasicService
+	stop chan error
+}
+
+func newFakeReader() *fakeReader {
+	r := &fakeReader{stop: make(chan error, 1)}
+	r.BasicService = services.NewBasicService(nil, func(ctx context.Context) error {
 		select {
 		case <-ctx.Done():
 			return nil
-		case err := <-c.stop:
+		case err := <-r.stop:
 			return err
 		}
-	}, nil).WithName("fake-consumer")
-	return c
-}
-
-func (c *fakeConsumer) SetInitialOffset(offset int64) error {
-	c.initialOffset = offset
-	return nil
-}
-
-// A fakeOffsetReader serves one partition, 0, and fails every ResumeOffset
-// with err if it is not nil.
-type fakeOffsetReader struct {
-	offset int64
-	err    error
-}
-
-func newFakeOffsetReader(offset int64, err error) fakeOffsetReader {
-	return fakeOffsetReader{offset: offset, err: err}
-}
-
-func (r fakeOffsetReader) ResumeOffset(_ context.Context, _ string, _ int32) (int64, error) {
-	return r.offset, r.err
-}
-
-func (r fakeOffsetReader) EndOffsets(_ context.Context) (map[int32]int64, error) {
-	return map[int32]int64{0: r.offset}, nil
+	}, nil).WithName("fake-reader")
+	return r
 }

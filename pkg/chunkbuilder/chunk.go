@@ -23,9 +23,10 @@ const (
 	logsValue = "logs"
 )
 
-// An openChunk is the chunk of a stream that receives its entries. A stream has
-// at most one.
-type openChunk struct {
+// A chunkDesc is a chunk of a stream, as in ingesters. A stream has at most one
+// open chunk, which receives its entries, and the finalized chunks that wait to
+// be flushed. A finalized chunk is never appended to again.
+type chunkDesc struct {
 	mc *chunkenc.MemChunk
 	// period is the start of the schema period of the chunk's entries. A chunk
 	// holds entries of one period only.
@@ -36,20 +37,33 @@ type openChunk struct {
 	from, through time.Time
 	// newestRecord is the newest Kafka record timestamp of the entries.
 	newestRecord time.Time
+	// lastUpdated is the wall-clock time of the last append. The sweep
+	// finalizes the chunk once it is older than the chunk idle period.
+	lastUpdated time.Time
 
-	// entries and bytes are what the chunk adds to the open entries and open
-	// bytes gauges.
+	// entries and bytes are what the chunk adds to the open, then unflushed,
+	// entries and bytes gauges.
 	entries int
 	bytes   int
+
+	// closed means the chunk is finalized, for reason. Only the stream's lock
+	// guards closed, reason and flushed.
+	closed  bool
+	reason  string
+	flushed bool
+
+	// encoded is the chunk as uploaded. The flush worker sets it the first
+	// time, so a retry uploads the same bytes without encoding them again.
+	encoded *chunk.Chunk
 }
 
-// newOpenChunk returns an empty chunk in the format of period.
-func newOpenChunk(period config.PeriodConfig, cfg Config) (*openChunk, error) {
+// newChunkDesc returns an empty chunk in the format of period.
+func newChunkDesc(period config.PeriodConfig, cfg Config) (*chunkDesc, error) {
 	format, headFmt, err := period.ChunkFormat()
 	if err != nil {
 		return nil, err
 	}
-	return &openChunk{
+	return &chunkDesc{
 		mc:     chunkenc.NewMemChunk(format, cfg.codec, headFmt, cfg.BlockSize, cfg.TargetChunkSize),
 		period: period.From,
 		format: format,
@@ -57,7 +71,7 @@ func newOpenChunk(period config.PeriodConfig, cfg Config) (*openChunk, error) {
 }
 
 // spanWith returns the span of data time of the chunk with an entry at ts.
-func (c *openChunk) spanWith(ts time.Time) time.Duration {
+func (c *chunkDesc) spanWith(ts time.Time) time.Duration {
 	from, through := c.from, c.through
 	if ts.Before(from) {
 		from = ts
@@ -70,7 +84,7 @@ func (c *openChunk) spanWith(ts time.Time) time.Duration {
 
 // append appends e to the chunk. It returns true if the chunk already held an
 // equal entry and dropped e.
-func (c *openChunk) append(e *logproto.Entry, recordTime time.Time) (dup bool, err error) {
+func (c *chunkDesc) append(e *logproto.Entry, recordTime time.Time) (dup bool, err error) {
 	before := c.mc.UncompressedSize()
 	dup, err = c.mc.Append(e)
 	if err != nil || dup {
@@ -92,8 +106,9 @@ func (c *openChunk) append(e *logproto.Entry, recordTime time.Time) (dup bool, e
 
 // encode closes the chunk, which orders its entries, and encodes it for
 // upload. decodeFailed reports that the encoded chunk failed to decode again,
-// which ingesters tolerate.
-func (c *openChunk) encode(tenant string, s *stream, cfg Config, schemaCfg config.SchemaConfig, logger log.Logger) (ch chunk.Chunk, decodeFailed bool, err error) {
+// which ingesters tolerate. It must be called only on a finalized chunk, which
+// no append touches again, so it needs no lock.
+func (c *chunkDesc) encode(tenant string, s *stream, cfg Config, schemaCfg config.SchemaConfig, logger log.Logger) (ch chunk.Chunk, decodeFailed bool, err error) {
 	if err := c.mc.Close(); err != nil {
 		return chunk.Chunk{}, false, fmt.Errorf("failed to close chunk: %w", err)
 	}
@@ -121,7 +136,7 @@ func (c *openChunk) encode(tenant string, s *stream, cfg Config, schemaCfg confi
 //
 // TODO(chunk-builders): Revisit together with how retention treats backfilled
 // data.
-func (c *openChunk) ingestedAt(s *stream, from model.Time, schemaCfg config.SchemaConfig) model.Time {
+func (c *chunkDesc) ingestedAt(s *stream, from model.Time, schemaCfg config.SchemaConfig) model.Time {
 	if !s.backfill || !schemaCfg.SupportsIngestedAtForTime(from) {
 		return 0
 	}

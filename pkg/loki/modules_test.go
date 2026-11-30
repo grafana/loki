@@ -481,12 +481,15 @@ func TestInitChunkBuilder(t *testing.T) {
 	})
 
 	// newConfig returns the config of an enabled chunk-builder that stores
-	// chunks on the filesystem, after parsing args.
+	// chunks on the filesystem, after parsing args. Topic auto-creation is
+	// off, since a Kafka client with it sets the default partition count of
+	// whatever broker listens on the default address.
 	newConfig := func(t *testing.T, args ...string) Config {
 		var cfg Config
 		fs := flag.NewFlagSet("test", flag.PanicOnError)
 		cfg.RegisterFlags(fs)
 		require.NoError(t, fs.Parse(args))
+		cfg.KafkaConfig.AutoCreateTopicEnabled = false
 		cfg.ChunkBuilder.Enabled = true
 		cfg.ChunkBuilder.Topic = "replay"
 		cfg.ChunkBuilder.PartitionID = 0
@@ -496,8 +499,8 @@ func TestInitChunkBuilder(t *testing.T) {
 
 	// initChunkBuilder builds the chunk-builder, which fails without a client
 	// for every schema period. Then it starts the chunk-builder with a
-	// canceled context, which fails at once and closes the Kafka client and
-	// the chunk clients that initChunkBuilder created.
+	// canceled context, which fails at once and stops the chunk clients that
+	// initChunkBuilder created.
 	initChunkBuilder := func(t *testing.T, cfg Config) *Loki {
 		// The chunk-builder registers its metrics with the default registerer.
 		defaultRegisterer := prometheus.DefaultRegisterer
