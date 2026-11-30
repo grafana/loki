@@ -146,7 +146,7 @@ func drain(it RangeVectorIterator) error {
 	return it.Error()
 }
 
-func TestBatchRangeVectorIterator_ShouldCountEachNewLabelSetOnce(t *testing.T) {
+func TestBatchRangeVectorIterator_ShouldCountEachNewSeriesOnce(t *testing.T) {
 	var (
 		start    = time.Unix(10, 0)
 		end      = time.Unix(30, 0)
@@ -189,11 +189,11 @@ func TestBatchRangeVectorIterator_ShouldCountEachNewLabelSetOnce(t *testing.T) {
 				it   iter.PeekingSampleIterator
 				want int64
 			}{
-				"repeated label sets count once": {
+				"repeated series count once": {
 					it:   repeatedSeriesIterator(3, start.Add(time.Second), start.Add(6*time.Second), start.Add(11*time.Second), start.Add(16*time.Second)),
 					want: 3,
 				},
-				"churning label sets count each new one": {
+				"churning series count each new one": {
 					it:   distinctSeriesIterator(7, start.Add(time.Second)),
 					want: 7,
 				},
@@ -209,7 +209,7 @@ func TestBatchRangeVectorIterator_ShouldCountEachNewLabelSetOnce(t *testing.T) {
 
 					require.NoError(t, drain(rangeIt))
 					require.Equal(t, c.want, counter.Peak())
-					require.Equal(t, c.want, counter.Current(), "the batch iterator never prunes its label sets")
+					require.Equal(t, c.want, counter.Current(), "the batch iterator never prunes its series")
 				})
 			}
 		})
@@ -275,7 +275,7 @@ func TestDefaultEvaluator_ShouldCountBothLegsOfABinaryOperationAgainstOneCounter
 	require.Equal(t, int64(2*numSeries), counter.Peak())
 }
 
-func TestBatchRangeVectorIterator_ShouldNotCountALabelSetThatFailsToParse(t *testing.T) {
+func TestBatchRangeVectorIterator_ShouldNotCountASeriesThatFailsToParse(t *testing.T) {
 	var (
 		start = time.Unix(10, 0)
 		end   = time.Unix(30, 0)
@@ -296,7 +296,7 @@ func TestBatchRangeVectorIterator_ShouldNotCountALabelSetThatFailsToParse(t *tes
 	require.Zero(t, counter.Peak())
 }
 
-func TestBatchRangeVectorIterator_ShouldNotRaiseThePeakForALabelSetThatFailsToParseAfterValidOnes(t *testing.T) {
+func TestBatchRangeVectorIterator_ShouldNotRaiseThePeakForASeriesThatFailsToParseAfterValidOnes(t *testing.T) {
 	var (
 		start = time.Unix(10, 0)
 		end   = time.Unix(30, 0)
@@ -323,7 +323,7 @@ func TestBatchRangeVectorIterator_ShouldNotRaiseThePeakForALabelSetThatFailsToPa
 	require.Equal(t, int64(1), counter.Peak())
 }
 
-func TestBatchRangeVectorIterator_ShouldReleaseItsLabelSetsOnClose(t *testing.T) {
+func TestBatchRangeVectorIterator_ShouldReleaseItsSeriesOnClose(t *testing.T) {
 	var (
 		start = time.Unix(10, 0)
 		end   = time.Unix(30, 0)

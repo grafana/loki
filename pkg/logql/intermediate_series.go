@@ -29,8 +29,9 @@ func newIntermediateSeriesCounter(limit int) *intermediateSeriesCounter {
 
 // Reserve adds n to the current count and returns nil when the new count would fit
 // within the limit, or leaves the count unchanged and returns errIntermediateSeriesLimit.
+// A limit of zero or a nil counter never fails.
 // Updates peak if necessary.
-// Safe to call concurrently from multiple goroutines. 
+// Safe to call concurrently from multiple goroutines.
 func (c *intermediateSeriesCounter) Reserve(n int) error {
 	if c == nil {
 		return nil
@@ -54,7 +55,7 @@ func (c *intermediateSeriesCounter) Reserve(n int) error {
 	}
 }
 
-// Release removes n label sets from the count, because the iterator that held them discarded them.
+// Release removes n series from the count, because the iterator that held them discarded them.
 func (c *intermediateSeriesCounter) Release(n int) {
 	if c == nil {
 		return
@@ -62,7 +63,7 @@ func (c *intermediateSeriesCounter) Release(n int) {
 	c.current.Add(-int64(n))
 }
 
-// Current returns the number of label sets held now.
+// Current returns the number of series held now.
 func (c *intermediateSeriesCounter) Current() int64 {
 	if c == nil {
 		return 0
