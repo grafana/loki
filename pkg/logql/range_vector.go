@@ -500,8 +500,8 @@ type streamRangeVectorIterator struct {
 	at                                   []promql.Sample
 	limits                               iteratorLimits
 	// counterReserved is the number of series held for the current step, to be released before the next step.
-	// It contributed to the queries intermediate series counter limits.counter. That counter is shared by all iterators
-	// in the query evaluator tree
+	// It contributes to the query's intermediate series counter, limits.counter. That counter is shared by all
+	// iterators in the query's evaluator tree.
 	counterReserved int
 	err             error
 }
