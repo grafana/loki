@@ -3,13 +3,14 @@
 // in object storage. Unlike an ingester, it keeps no WAL, enforces no limits
 // and serves no reads.
 //
-// So far the chunk-builder builds and uploads chunks, but does not index them.
+// So far the chunk-builder builds and uploads chunks, and registers its
+// partition in the chunk-builders' partition ring, but does not index the
+// chunks.
 package chunkbuilder
 
 import (
 	"context"
 	"fmt"
-	"os"
 	"regexp"
 	"runtime"
 	"strconv"
@@ -17,6 +18,9 @@ import (
 
 	"github.com/go-kit/log"
 	"github.com/go-kit/log/level"
+	"github.com/grafana/dskit/kv"
+	"github.com/grafana/dskit/modules"
+	"github.com/grafana/dskit/ring"
 	"github.com/grafana/dskit/services"
 	"github.com/prometheus/client_golang/prometheus"
 	"go.uber.org/atomic"
@@ -24,6 +28,7 @@ import (
 	"github.com/grafana/loki/v3/pkg/kafka"
 	"github.com/grafana/loki/v3/pkg/kafka/client"
 	"github.com/grafana/loki/v3/pkg/kafka/partition"
+	"github.com/grafana/loki/v3/pkg/kafka/partitionring"
 	chunkclient "github.com/grafana/loki/v3/pkg/storage/chunk/client"
 	"github.com/grafana/loki/v3/pkg/storage/config"
 )
@@ -47,6 +52,12 @@ type Service struct {
 	offsets    partitionOffsets
 	builder    *builder
 	flusher    *flusher
+	// lifecycler registers the chunk-builder as the owner of its partition in
+	// the partition ring, as the partition ingester's.
+	lifecycler *ring.PartitionInstanceLifecycler
+	// ownership flags the streams that the partition ring routes to another
+	// partition, as the ingester's recalculateOwnedStreams.
+	ownership services.Service
 	// next is the next offset to consume, or -1 before the first record. The
 	// consumers set it, and the offset lag is measured from it.
 	next             *atomic.Int64
@@ -61,13 +72,29 @@ type Service struct {
 	stopLag   func()
 	// closers stop the chunk clients, once nothing uploads.
 	closers []func()
+
+	// shutdownMarkerPath is the directory of the shutdown marker, or empty
+	// if the prepare-shutdown endpoint is off.
+	shutdownMarkerPath string
+	// shutdownPrepared is set after prepare-shutdown, so the stop flushes
+	// everything and stops Loki, as the ingester's flush and terminate on
+	// shutdown.
+	shutdownPrepared atomic.Bool
+	// ringKV is the KV store of the partition ring, where a prepared stop
+	// checks that the lifecycler removed instanceID, the owner of
+	// partitionID.
+	ringKV      kv.Client
+	instanceID  string
+	partitionID int32
 }
 
-// New returns the chunk-builder for the partition that cfg names, or that the
-// hostname implies. It consumes cfg.Topic with the rest of kafkaCfg, and
-// uploads each chunk with the client in chunkClients of its schema period in
-// schemaCfg. Every period needs a client. The service stops the clients.
-func New(kafkaCfg kafka.Config, cfg Config, schemaCfg config.SchemaConfig, chunkClients map[config.DayTime]chunkclient.Client, reg prometheus.Registerer, logger log.Logger) (*Service, error) {
+// New returns the chunk-builder of the partition that the ordinal suffix of
+// cfg.InstanceID names, as for partition ingesters. It consumes cfg.Topic with
+// the rest of kafkaCfg, uploads each chunk with the client in chunkClients of
+// its schema period in schemaCfg, and registers the partition in the
+// chunk-builders' partition ring, which partitionRing watches. Every period
+// needs a client. The service stops the clients.
+func New(kafkaCfg kafka.Config, cfg Config, schemaCfg config.SchemaConfig, chunkClients map[config.DayTime]chunkclient.Client, partitionRing ring.PartitionRingReader, reg prometheus.Registerer, logger log.Logger) (*Service, error) {
 	logger = log.With(logger, "component", componentName)
 
 	if err := cfg.Validate(); err != nil {
@@ -92,11 +119,18 @@ func New(kafkaCfg kafka.Config, cfg Config, schemaCfg config.SchemaConfig, chunk
 		return nil, err
 	}
 
-	partitionID, err := resolvePartitionID(cfg.PartitionID, os.Hostname)
+	partitionID, err := partitionring.ExtractPartitionID(cfg.InstanceID)
 	if err != nil {
+		return nil, fmt.Errorf("calculating the chunk-builder partition ID: %w", err)
+	}
+	if err := checkOrdinalSuffix(cfg.InstanceID, partitionID); err != nil {
 		return nil, err
 	}
 	partitionLogger := log.With(logger, "topic", cfg.Topic, "partition", partitionID)
+	lifecycler, ringKV, err := newPartitionLifecycler(cfg, partitionID, reg, partitionLogger)
+	if err != nil {
+		return nil, err
+	}
 	// The reader service and the Kafka clients register the metrics of
 	// partition ingesters, so prefix them: an ingester in the same process
 	// registers the same names.
@@ -117,7 +151,7 @@ func New(kafkaCfg kafka.Config, cfg Config, schemaCfg config.SchemaConfig, chunk
 			consumerFactory,
 			partitionLogger,
 			kafkaReg,
-			nil, // TODO(chunk-builders 03): The partition ring lifecycler.
+			lifecycler,
 		)
 	}
 	// One Kafka client checks the partition and polls the offset lag, as the
@@ -135,9 +169,33 @@ func New(kafkaCfg kafka.Config, cfg Config, schemaCfg config.SchemaConfig, chunk
 			autoCreate: readerCfg.AutoCreateTopicEnabled,
 		}, nil
 	}
-	s := newService(newReader, newOffsets, b, f, next, cfg.FlushCheckPeriod, partitionLogger)
+	ownership := newOwnershipService(partitionID, partitionRing, b, cfg.OwnedStreamsCheckInterval, partitionLogger)
+	s := newService(newReader, newOffsets, b, f, lifecycler, ownership, next, cfg.FlushCheckPeriod, partitionLogger)
 	s.closers = []func(){writer.stop}
+	s.shutdownMarkerPath = cfg.ShutdownMarkerPath
+	s.ringKV, s.instanceID, s.partitionID = ringKV, cfg.InstanceID, partitionID
 	return s, nil
+}
+
+// ordinalSuffix matches the ordinal suffix of a StatefulSet pod name, as
+// partitionring.ExtractPartitionID does.
+var ordinalSuffix = regexp.MustCompile(`-([0-9]+)$`)
+
+// checkOrdinalSuffix returns an error if instanceID has an ordinal suffix that
+// is not partitionID. As for partition ingesters,
+// partitionring.ExtractPartitionID maps an ID that contains local to partition
+// 0 before it reads the suffix, so every replica of a StatefulSet named
+// chunk-builder-local would consume partition 0. Invariant 2 allows one
+// chunk-builder per partition, so such an ID fails the start instead.
+func checkOrdinalSuffix(instanceID string, partitionID int32) error {
+	match := ordinalSuffix.FindStringSubmatch(instanceID)
+	if match == nil {
+		return nil
+	}
+	if n, err := strconv.ParseInt(match[1], 10, 32); err == nil && int32(n) == partitionID {
+		return nil
+	}
+	return fmt.Errorf("the instance ID %s has the ordinal suffix %s but maps to partition %d, as for partition ingesters, because it contains local: set -chunk-builder.instance-id to an ID without local", instanceID, match[1], partitionID)
 }
 
 // consumerWorkers returns the number of consumer workers for
@@ -150,42 +208,19 @@ func consumerWorkers(configured int) int {
 	return configured
 }
 
-// ordinalSuffix matches the ordinal suffix of a StatefulSet pod name.
-var ordinalSuffix = regexp.MustCompile(`-([0-9]+)$`)
-
-// resolvePartitionID returns configured if it is not negative. Otherwise it
-// returns the ordinal suffix of the hostname, so chunk-builder-3 consumes
-// partition 3. Unlike partitionring.ExtractPartitionID, it has no fallback
-// to partition 0, so two chunk-builders never share a partition because of
-// their hostnames.
-func resolvePartitionID(configured int, hostname func() (string, error)) (int32, error) {
-	if configured >= 0 {
-		return int32(configured), nil
-	}
-	name, err := hostname()
-	if err != nil {
-		return 0, fmt.Errorf("failed to get hostname: %w", err)
-	}
-	match := ordinalSuffix.FindStringSubmatch(name)
-	if match == nil {
-		return 0, fmt.Errorf("hostname %s has no ordinal suffix: set -chunk-builder.partition-id", name)
-	}
-	partition, err := strconv.ParseInt(match[1], 10, 32)
-	if err != nil {
-		return 0, fmt.Errorf("the ordinal suffix of hostname %s is not a partition: %w", name, err)
-	}
-	return int32(partition), nil
-}
-
 // newService returns a Service whose reader, from newReader, applies the
-// records of the partition to b, and whose flusher uploads the chunks that b
-// finalizes. next is the next offset to consume, which the reader's consumers
+// records of the partition to b, whose flusher uploads the chunks that b
+// finalizes, whose lifecycler registers the partition in the partition ring,
+// and whose ownership flags the streams that the ring routes to another
+// partition. next is the next offset to consume, which the reader's consumers
 // set.
 func newService(
 	newReader func() (services.Service, error),
 	newOffsets func() (partitionOffsets, error),
 	b *builder,
 	f *flusher,
+	lifecycler *ring.PartitionInstanceLifecycler,
+	ownership services.Service,
 	next *atomic.Int64,
 	flushCheckPeriod time.Duration,
 	logger log.Logger,
@@ -195,6 +230,8 @@ func newService(
 		newOffsets:       newOffsets,
 		builder:          b,
 		flusher:          f,
+		lifecycler:       lifecycler,
+		ownership:        ownership,
 		next:             next,
 		flushCheckPeriod: flushCheckPeriod,
 		lagPollInterval:  offsetLagPollInterval,
@@ -210,6 +247,8 @@ func newService(
 // starting implements [services.StartingFn]. It starts the offset lag polls,
 // the flush workers and the sweep before the reader, as ingesters do, so the
 // chunks of the reader's catch-up upload too, and the lag shows its progress.
+// It starts the owned streams checks and then the partition ring lifecycler
+// once the reader caught up, as the partition ingester does.
 func (s *Service) starting(ctx context.Context) error {
 	level.Info(s.logger).Log("msg", "starting")
 	offsets, err := s.newOffsets()
@@ -224,6 +263,11 @@ func (s *Service) starting(ctx context.Context) error {
 		s.close()
 		return err
 	}
+	if err := s.applyShutdownMarker(); err != nil {
+		s.closeWatcher()
+		s.close()
+		return fmt.Errorf("failed to check the chunk-builder shutdown marker: %w", err)
+	}
 	s.startLag()
 	reader, err := s.newReader()
 	if err != nil {
@@ -232,29 +276,51 @@ func (s *Service) starting(ctx context.Context) error {
 		return fmt.Errorf("failed to create the partition reader: %w", err)
 	}
 	s.reader = reader
-	// Watch the reader before it starts, so no failure is lost. The watcher
-	// sends a failure on an unbuffered channel, so its listener blocks until
-	// running receives it, or until closeWatcher drains it.
+	// Watch the reader and the lifecycler before they start, so no failure is
+	// lost. The watcher sends a failure on an unbuffered channel, so its
+	// listener blocks until running receives it, or until closeWatcher drains
+	// it.
 	s.watcher.WatchService(reader)
+	s.watcher.WatchService(s.lifecycler)
 	s.flusher.start()
 	s.startSweep()
 	if err := services.StartAndAwaitRunning(ctx, s.reader); err != nil {
-		// Wait until the reader stops pushing, since the flusher cannot take
-		// flushes once it stops.
-		_ = services.StopAndAwaitTerminated(context.Background(), s.reader)
-		s.closeWatcher()
-		s.stopSweep()
-		s.flusher.stop()
-		s.builder.discard()
-		s.close()
+		s.abortStart()
 		return fmt.Errorf("failed to start the partition reader: %w", err)
+	}
+	// The ownership checks start once the reader caught up, as in ingesters,
+	// so the streams of the catch-up are not flushed as not owned.
+	if err := services.StartAndAwaitRunning(ctx, s.ownership); err != nil {
+		s.abortStart()
+		return fmt.Errorf("failed to start the owned streams checks: %w", err)
+	}
+	// The lifecycler registers the owner of the partition, and creates the
+	// partition in the PENDING state if it is missing. The partition becomes
+	// ACTIVE once it has had enough owners for long enough.
+	if err := services.StartAndAwaitRunning(ctx, s.lifecycler); err != nil {
+		s.abortStart()
+		return fmt.Errorf("failed to start the partition ring lifecycler: %w", err)
 	}
 	return nil
 }
 
+// abortStart undoes a start that failed once the reader exists.
+func (s *Service) abortStart() {
+	// Wait until the reader stops pushing, since the flusher cannot take
+	// flushes once it stops. A service that never started stops at once.
+	_ = services.StopAndAwaitTerminated(context.Background(), s.reader)
+	_ = services.StopAndAwaitTerminated(context.Background(), s.ownership)
+	_ = services.StopAndAwaitTerminated(context.Background(), s.lifecycler)
+	s.closeWatcher()
+	s.stopSweep()
+	s.flusher.stop()
+	s.builder.discard()
+	s.close()
+}
+
 // running implements [services.RunningFn]. The reader logs fetch errors and
 // keeps polling, and the builder skips what it cannot append, so only a failed
-// reader fails the service.
+// reader or partition ring lifecycler fails the service, as for ingesters.
 func (s *Service) running(ctx context.Context) error {
 	select {
 	case <-ctx.Done():
@@ -265,26 +331,75 @@ func (s *Service) running(ctx context.Context) error {
 }
 
 // stopping implements [services.StoppingFn]. It stops the reader first, so
-// nothing pushes or enqueues while the sweep and the flush workers stop.
+// nothing pushes or enqueues while the sweep and the flush workers stop, then
+// the owned streams checks and the lifecycler, as the partition ingester does.
+//
+// After prepare-shutdown, it flushes the open and unflushed chunks, removes the
+// shutdown marker and stops Loki, as the ingester does. Otherwise it discards
+// them: nothing commits offsets yet, so the next start consumes their entries
+// again, and uploading them now would add objects that a run to the end never
+// produces.
 func (s *Service) stopping(failureCase error) error {
 	level.Info(s.logger).Log("msg", "stopping")
-	// A reader that already failed cannot be stopped, and running returned
-	// its failure.
-	if s.reader.State() != services.Failed {
-		if err := services.StopAndAwaitTerminated(context.Background(), s.reader); err != nil {
-			level.Warn(s.logger).Log("msg", "failed to stop the partition reader", "err", err)
-		}
+	// stopService logs what fails, and running returned a reader that failed.
+	_ = s.stopService(s.reader, "partition reader")
+	_ = s.stopService(s.ownership, "owned streams checks")
+	// The lifecycler removes the owner of the partition only after
+	// prepare-shutdown, as the partition ingester's. It logs a failure to
+	// remove it but stops cleanly, so the stop checks the ring itself.
+	lifecyclerErr := s.stopService(s.lifecycler, "partition ring lifecycler")
+	if lifecyclerErr != nil {
+		lifecyclerErr = fmt.Errorf("the partition ring lifecycler failed: %w", lifecyclerErr)
+	} else if s.lifecycler.RemoveOwnerOnShutdown() {
+		ctx, cancel := context.WithTimeout(context.Background(), ownerCheckTimeout)
+		lifecyclerErr = checkOwnerRemoved(ctx, s.ringKV, s.instanceID, s.partitionID)
+		cancel()
 	}
+	// Every watched service is terminated, so the watcher has nothing left to
+	// report.
 	s.closeWatcher()
 	s.stopSweep()
-	s.flusher.stop()
-	// Nothing commits offsets yet, so the next start consumes the entries of
-	// the open and unflushed chunks again. Uploading them now would add
-	// objects that a run to the end never produces.
+	prepared := s.shutdownPrepared.Load()
+	if prepared {
+		level.Info(s.logger).Log("msg", "flushing the open and unflushed chunks on shutdown")
+		s.builder.finalizeAll(s.flusher.enqueueImmediate)
+		s.flusher.drain()
+	} else {
+		s.flusher.stop()
+	}
 	open, unflushed := s.builder.discard()
 	s.close()
 	level.Info(s.logger).Log("msg", "stopped", "discarded_open_chunks", open, "discarded_unflushed_chunks", unflushed)
+
+	// A prepared chunk-builder released its resources, so it stops Loki, as
+	// the ingester does. The module manager logs modules.ErrStopProcess as a
+	// stop, not a failure.
+	if prepared && failureCase == nil && lifecyclerErr == nil {
+		s.removeShutdownMarker()
+		return modules.ErrStopProcess
+	}
+	// A failed lifecycler, or an owner that it failed to remove, leaves the
+	// owner of the partition in the ring, so the stop fails rather than look
+	// clean, and the marker stays for the next start, as the ingester fails
+	// with the errors of what it stops.
+	if failureCase == nil && lifecyclerErr != nil {
+		return lifecyclerErr
+	}
 	return failureCase
+}
+
+// stopService stops svc and waits for it, and returns the error it failed
+// with. A service that already failed cannot be stopped, and running returned
+// its failure.
+func (s *Service) stopService(svc services.Service, name string) error {
+	if svc.State() == services.Failed {
+		return svc.FailureCase()
+	}
+	if err := services.StopAndAwaitTerminated(context.Background(), svc); err != nil {
+		level.Warn(s.logger).Log("msg", "failed to stop the "+name, "err", err)
+		return err
+	}
+	return nil
 }
 
 // startSweep runs the sweep until stopSweep. After each sweep, the flush rate

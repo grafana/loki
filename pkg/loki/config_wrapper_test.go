@@ -1736,6 +1736,29 @@ func TestCommonRingConfigSection(t *testing.T) {
 		assert.Equal(t, "etcd", config.IndexGateway.Ring.KVStore.Store)
 	})
 
+	t.Run("the common ring's kvstore and instance ID are used for the chunk-builder partition ring", func(t *testing.T) {
+		yamlContent := `common:
+  ring:
+    instance_id: chunk-builder-3
+    kvstore:
+      store: etcd`
+
+		config, _, err := configWrapperFromYAML(t, yamlContent, nil)
+		require.NoError(t, err)
+		require.Equal(t, "etcd", config.ChunkBuilder.PartitionRing.KVStore.Store)
+		require.Equal(t, "chunk-builder-3", config.ChunkBuilder.InstanceID, "as the ingester's lifecycler ID, which its partition comes from")
+	})
+
+	t.Run("without a common ring, the chunk-builder partition ring keeps its defaults", func(t *testing.T) {
+		yamlContent := `chunk_builder:
+  instance_id: chunk-builder-3`
+
+		config, _, err := configWrapperFromYAML(t, yamlContent, nil)
+		require.NoError(t, err)
+		require.Equal(t, "memberlist", config.ChunkBuilder.PartitionRing.KVStore.Store)
+		require.Equal(t, "chunk-builder-3", config.ChunkBuilder.InstanceID)
+	})
+
 	t.Run("if common ring is provided, reuse it for all rings that aren't explicitly set", func(t *testing.T) {
 		yamlContent := `common:
   ring:

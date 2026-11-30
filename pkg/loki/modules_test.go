@@ -3,18 +3,26 @@ package loki
 import (
 	"context"
 	"flag"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
 
+	"github.com/go-kit/log"
+	"github.com/gorilla/mux"
 	"github.com/grafana/dskit/flagext"
+	"github.com/grafana/dskit/kv"
+	"github.com/grafana/dskit/ring"
+	"github.com/grafana/dskit/server"
 	"github.com/grafana/dskit/services"
 	"github.com/prometheus/common/model"
 	"github.com/stretchr/testify/require"
 
 	"github.com/prometheus/client_golang/prometheus"
 
+	"github.com/grafana/loki/v3/pkg/chunkbuilder"
 	"github.com/grafana/loki/v3/pkg/compactor"
 	"github.com/grafana/loki/v3/pkg/dataobj/metadata"
 	"github.com/grafana/loki/v3/pkg/indexgateway"
@@ -492,7 +500,9 @@ func TestInitChunkBuilder(t *testing.T) {
 		cfg.KafkaConfig.AutoCreateTopicEnabled = false
 		cfg.ChunkBuilder.Enabled = true
 		cfg.ChunkBuilder.Topic = "replay"
-		cfg.ChunkBuilder.PartitionID = 0
+		cfg.ChunkBuilder.InstanceID = "chunk-builder-0"
+		// The memberlist KV store needs the MemberlistKV module.
+		cfg.ChunkBuilder.PartitionRing.KVStore.Store = "inmemory"
 		cfg.StorageConfig.FSConfig.Directory = t.TempDir()
 		return cfg
 	}
@@ -507,7 +517,7 @@ func TestInitChunkBuilder(t *testing.T) {
 		prometheus.DefaultRegisterer = prometheus.NewRegistry()
 		t.Cleanup(func() { prometheus.DefaultRegisterer = defaultRegisterer })
 
-		l := &Loki{Cfg: cfg, ClientMetrics: storage.NewClientMetrics()}
+		l := &Loki{Cfg: cfg, ClientMetrics: storage.NewClientMetrics(), Server: &server.Server{HTTP: mux.NewRouter()}}
 		chunkBuilder, err := l.initChunkBuilder()
 		require.NoError(t, err)
 		require.NotNil(t, chunkBuilder)
@@ -562,5 +572,75 @@ configs:
 
 		l := initChunkBuilder(t, newConfig(t, "-schema-config-file="+path))
 		require.Len(t, l.Cfg.SchemaConfig.Configs, 2)
+	})
+
+	t.Run("defaults the shutdown marker to the path prefix and serves the endpoints", func(t *testing.T) {
+		cfg := newConfig(t)
+		cfg.SchemaConfig.Configs = []config.PeriodConfig{{
+			From:       config.DayTime{Time: model.TimeFromUnix(0)},
+			IndexType:  types.IndexTypeTSDB,
+			ObjectType: types.StorageTypeFileSystem,
+			Schema:     "v13",
+			IndexTables: config.IndexPeriodicTableConfig{
+				PeriodicTableConfig: config.PeriodicTableConfig{Prefix: "index_", Period: 24 * time.Hour},
+			},
+		}}
+		cfg.Common.PathPrefix = t.TempDir()
+
+		l := initChunkBuilder(t, cfg)
+		require.Equal(t, cfg.Common.PathPrefix, l.Cfg.ChunkBuilder.ShutdownMarkerPath, "as the ingester's")
+
+		rec := httptest.NewRecorder()
+		l.Server.HTTP.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/chunk-builder/prepare_shutdown", nil))
+		require.Equal(t, http.StatusOK, rec.Code)
+		require.Equal(t, "unset", rec.Body.String())
+
+		rec = httptest.NewRecorder()
+		l.Server.HTTP.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/chunk-builder/prepare_partition_downscale", nil))
+		require.Equal(t, http.StatusServiceUnavailable, rec.Code, "the chunk-builder is not running")
+	})
+}
+
+func TestInitChunkBuilderPartitionRing(t *testing.T) {
+	t.Run("is not created when the chunk-builder is disabled", func(t *testing.T) {
+		l := &Loki{}
+		svc, err := l.initChunkBuilderPartitionRing()
+		require.NoError(t, err)
+		require.Nil(t, svc)
+	})
+
+	t.Run("watches the chunk-builder partition ring and serves its page", func(t *testing.T) {
+		prepareGlobalMetricsRegistry(t)
+		var cfg Config
+		fs := flag.NewFlagSet("test", flag.PanicOnError)
+		cfg.RegisterFlags(fs)
+		require.NoError(t, fs.Parse(nil))
+		cfg.ChunkBuilder.Enabled = true
+		cfg.ChunkBuilder.PartitionRing.KVStore.Store = "inmemory"
+
+		l := &Loki{Cfg: cfg, Server: &server.Server{HTTP: mux.NewRouter()}}
+		svc, err := l.initChunkBuilderPartitionRing()
+		require.NoError(t, err)
+		require.NoError(t, services.StartAndAwaitRunning(t.Context(), svc))
+		defer func() { require.NoError(t, services.StopAndAwaitTerminated(context.Background(), svc)) }()
+
+		// The in-memory KV store is shared within the process, so a partition
+		// written under the chunk-builder key reaches the watcher.
+		store, err := kv.NewClient(cfg.ChunkBuilder.PartitionRing.KVStore, ring.GetPartitionRingCodec(), nil, log.NewNopLogger())
+		require.NoError(t, err)
+		require.NoError(t, store.CAS(t.Context(), chunkbuilder.PartitionRingKey, func(in any) (any, bool, error) {
+			desc := ring.GetOrCreatePartitionRingDesc(in)
+			desc.AddPartition(7, ring.PartitionActive, time.Now())
+			desc.AddOrUpdateOwner("chunk-builder-7", ring.OwnerActive, 7, time.Now())
+			return desc, true, nil
+		}))
+		require.Eventually(t, func() bool {
+			return l.chunkBuilderPartitionRing.PartitionRing().PartitionsCount() == 1
+		}, 10*time.Second, 10*time.Millisecond)
+
+		rec := httptest.NewRecorder()
+		l.Server.HTTP.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/chunk-builder/partition-ring", nil))
+		require.Equal(t, http.StatusOK, rec.Code)
+		require.Contains(t, rec.Body.String(), "chunk-builder-7")
 	})
 }

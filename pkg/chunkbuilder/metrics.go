@@ -6,12 +6,17 @@ import (
 )
 
 // Reasons to finalize a chunk. The first three depend only on the consumed
-// data; idle depends on the wall clock, as in ingesters.
+// data; idle depends on the wall clock and not_owned on the partition ring, as
+// in ingesters.
 const (
 	finalizeFull         = "full"
 	finalizeMaxAge       = "max_age"
 	finalizeSchemaPeriod = "schema_period"
 	finalizeIdle         = "idle"
+	finalizeNotOwned     = "not_owned"
+	// finalizeForced is the reason of the open chunks that a stop after
+	// prepare-shutdown flushes, as the ingester's flushReasonForced.
+	finalizeForced = "forced"
 )
 
 // Reasons to discard an entry.
@@ -43,6 +48,13 @@ type metrics struct {
 	discardedEntries          *prometheus.CounterVec
 	structuredMetadataDropped prometheus.Counter
 	appendFailures            prometheus.Counter
+
+	// Ownership.
+	notOwnedStreams        prometheus.Gauge
+	ownershipCheckDuration prometheus.Histogram
+
+	// shutdownMarker is 1 after prepare-shutdown.
+	shutdownMarker prometheus.Gauge
 
 	// Flushing.
 	unflushedChunks  prometheus.Gauge
@@ -170,9 +182,22 @@ func newMetrics(reg prometheus.Registerer) *metrics {
 			Name: "loki_chunk_builder_flush_ops_dropped_total",
 			Help: "Total number of flushes that failed after all their retries. The next flush check enqueues their chunks again.",
 		}),
+		notOwnedStreams: promauto.With(reg).NewGauge(prometheus.GaugeOpts{
+			Name: "loki_chunk_builder_not_owned_streams",
+			Help: "The number of streams in memory that the partition ring routes to another partition, as loki_ingester_not_owned_streams.",
+		}),
+		ownershipCheckDuration: promauto.With(reg).NewHistogram(prometheus.HistogramOpts{
+			Name:    "loki_chunk_builder_streams_ownership_check_duration_seconds",
+			Help:    "How long it takes to check which streams the partition ring routes to another partition, once the active partitions change.",
+			Buckets: prometheus.DefBuckets,
+		}),
+		shutdownMarker: promauto.With(reg).NewGauge(prometheus.GaugeOpts{
+			Name: "loki_chunk_builder_shutdown_marker",
+			Help: "1 if prepare shutdown has been called, 0 otherwise, as loki_ingester_shutdown_marker.",
+		}),
 	}
 	// Export every reason from the start, so rates work before the first one.
-	for _, reason := range []string{finalizeFull, finalizeMaxAge, finalizeSchemaPeriod, finalizeIdle} {
+	for _, reason := range []string{finalizeFull, finalizeMaxAge, finalizeSchemaPeriod, finalizeIdle, finalizeNotOwned, finalizeForced} {
 		m.chunksFinalized.WithLabelValues(reason)
 	}
 	for _, reason := range []string{discardBeforeFirstPeriod, discardDuplicate} {

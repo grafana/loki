@@ -2511,10 +2511,14 @@ The `chunk_builder` block configures the experimental chunk-builder, which is un
 # CLI flag: -chunk-builder.topic
 [topic: <string> | default = ""]
 
-# The Kafka partition to consume. A negative value derives it from the ordinal
-# suffix of the instance hostname, so chunk-builder-3 consumes partition 3.
-# CLI flag: -chunk-builder.partition-id
-[partition_id: <int> | default = -1]
+# The ID of the chunk-builder in the partition ring. Its ordinal suffix is the
+# Kafka partition that it consumes, as for partition ingesters: chunk-builder-3
+# consumes partition 3. An ID that contains local or ends in .lan consumes
+# partition 0, and with local and an ordinal suffix, such as
+# chunk-builder-local-3, it fails the start, since every replica would consume
+# partition 0.
+# CLI flag: -chunk-builder.instance-id
+[instance_id: <string> | default = "<hostname>"]
 
 # The Kafka consumer group whose committed offset the chunk-builder resumes
 # from.
@@ -2579,6 +2583,86 @@ flush_op_backoff:
 # The timeout of one attempt to flush a stream, as -ingester.flush-op-timeout.
 # CLI flag: -chunk-builder.flush-op-timeout
 [flush_op_timeout: <duration> | default = 10m]
+
+# The partition ring of the chunk-builders. Each chunk-builder registers its
+# partition in it, as partition ingesters do in theirs, under a key of its own.
+partition_ring:
+  # The key-value store used to share the hash ring across multiple instances.
+  # This option needs be set on ingesters, distributors, queriers, and rulers
+  # when running in microservices mode.
+  kvstore:
+    # Backend storage to use for the ring. Supported values are: consul, etcd,
+    # inmemory, memberlist, multi.
+    # CLI flag: -chunk-builder.partition-ring.store
+    [store: <string> | default = "memberlist"]
+
+    # The prefix for the keys in the store. Should end with a /.
+    # CLI flag: -chunk-builder.partition-ring.prefix
+    [prefix: <string> | default = "collectors/"]
+
+    # Configuration for a Consul client. Only applies if the selected kvstore is
+    # consul.
+    # The CLI flags prefix for this block configuration is:
+    # chunk-builder.partition-ring
+    [consul: <consul>]
+
+    # Configuration for an ETCD v3 client. Only applies if the selected kvstore
+    # is etcd.
+    # The CLI flags prefix for this block configuration is:
+    # chunk-builder.partition-ring
+    [etcd: <etcd>]
+
+    multi:
+      # Primary backend storage used by multi-client.
+      # CLI flag: -chunk-builder.partition-ring.multi.primary
+      [primary: <string> | default = ""]
+
+      # Secondary backend storage used by multi-client.
+      # CLI flag: -chunk-builder.partition-ring.multi.secondary
+      [secondary: <string> | default = ""]
+
+      # Mirror writes to the secondary store.
+      # CLI flag: -chunk-builder.partition-ring.multi.mirror-enabled
+      [mirror_enabled: <boolean> | default = false]
+
+      # Timeout for storing a value to the secondary store.
+      # CLI flag: -chunk-builder.partition-ring.multi.mirror-timeout
+      [mirror_timeout: <duration> | default = 2s]
+
+  # Minimum number of owners to wait before a PENDING partition gets switched to
+  # ACTIVE.
+  # CLI flag: -chunk-builder.partition-ring.min-partition-owners-count
+  [min_partition_owners_count: <int> | default = 1]
+
+  # How long the minimum number of owners are enforced before a PENDING
+  # partition gets switched to ACTIVE.
+  # CLI flag: -chunk-builder.partition-ring.min-partition-owners-duration
+  [min_partition_owners_duration: <duration> | default = 10s]
+
+  # How long to wait before an INACTIVE partition is eligible for deletion. The
+  # partition is deleted only if it has been in INACTIVE state for at least the
+  # configured duration and it has no owners registered. A value of 0 disables
+  # partitions deletion.
+  # CLI flag: -chunk-builder.partition-ring.delete-inactive-partition-after
+  [delete_inactive_partition_after: <duration> | default = 13h]
+
+  # Experimental: The size of the cache used for shuffle sharding. If zero or
+  # negative, an unbounded cache is used. If positive, an LRU cache with the
+  # specified size is used.
+  # CLI flag: -chunk-builder.partition-ring.shuffle-shard-cache-size
+  [shuffle_shard_cache_size: <int> | default = 0]
+
+# How often the chunk-builder checks the partition ring for changes, to flush
+# the streams that the ring routes to another partition, as
+# -ingester.owned-streams-check-interval.
+# CLI flag: -chunk-builder.owned-streams-check-interval
+[owned_streams_check_interval: <duration> | default = 30s]
+
+# The directory of the marker file that the prepare-shutdown endpoint writes, so
+# a restart keeps the preparation, as -ingester.shutdown-marker-path. Defaults
+# to common.path_prefix.
+# CLI flag: -chunk-builder.shutdown-marker-path
+[shutdown_marker_path: <string> | default = ""]
 ```
 
 ### chunk_store_config
@@ -3092,6 +3176,7 @@ jobs_config:
 
 Configuration for a Consul client. Only applies if the selected kvstore is `consul`. The supported CLI flags `<prefix>` used to reference this configuration block are:
 
+- `chunk-builder.partition-ring`
 - `common.storage.ring`
 - `compactor.ring`
 - `distributor.ring`
@@ -3385,6 +3470,7 @@ circuit_breaker:
 
 Configuration for an ETCD v3 client. Only applies if the selected kvstore is `etcd`. The supported CLI flags `<prefix>` used to reference this configuration block are:
 
+- `chunk-builder.partition-ring`
 - `common.storage.ring`
 - `compactor.ring`
 - `distributor.ring`
@@ -7871,6 +7957,7 @@ The TLS configuration. The supported CLI flags `<prefix>` used to reference this
 - `bloom-build.builder.grpc`
 - `bloom-gateway-client.grpc`
 - `bloom.metas-cache.memcached`
+- `chunk-builder.partition-ring.etcd`
 - `common.storage.ring.etcd`
 - `compactor.grpc-client`
 - `compactor.ring.etcd`

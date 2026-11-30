@@ -4,12 +4,15 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"math"
+	"os"
 	"time"
 
+	"github.com/go-kit/log/level"
 	"github.com/grafana/dskit/backoff"
 
 	"github.com/grafana/loki/v3/pkg/compression"
+	"github.com/grafana/loki/v3/pkg/kafka/partitionring"
+	util_log "github.com/grafana/loki/v3/pkg/util/log"
 )
 
 // DefaultConsumerGroup is the default Kafka consumer group of the
@@ -31,9 +34,10 @@ type Config struct {
 	// chunk-builders can consume a topic that the ingesters never read.
 	Topic string `yaml:"topic"`
 
-	// PartitionID overrides the Kafka partition that this instance consumes. A
-	// negative value derives the partition from the hostname.
-	PartitionID int `yaml:"partition_id"`
+	// InstanceID identifies the chunk-builder in the partition ring. Its
+	// ordinal suffix is the partition that it consumes, as the lifecycler ID
+	// of a partition ingester.
+	InstanceID string `yaml:"instance_id" doc:"default=<hostname>"`
 
 	// ConsumerGroup is the Kafka consumer group that the chunk-builder resumes
 	// from.
@@ -76,6 +80,26 @@ type Config struct {
 	// chunks of a stream. It matches -ingester.flush-op-timeout.
 	FlushOpTimeout time.Duration `yaml:"flush_op_timeout"`
 
+	// PartitionRing is the partition ring that the chunk-builders register
+	// their partitions in, as partition ingesters do in theirs. It has its own
+	// key, PartitionRingKey.
+	PartitionRing partitionring.Config `yaml:"partition_ring" doc:"description=The partition ring of the chunk-builders. Each chunk-builder registers its partition in it, as partition ingesters do in theirs, under a key of its own."`
+
+	// OwnedStreamsCheckInterval is how often the chunk-builder checks the
+	// partition ring for changes, to find the streams that the ring routes to
+	// another partition. It matches -ingester.owned-streams-check-interval.
+	OwnedStreamsCheckInterval time.Duration `yaml:"owned_streams_check_interval"`
+
+	// ShutdownMarkerPath is the directory of the shutdown marker, which the
+	// prepare-shutdown endpoint writes. It matches
+	// -ingester.shutdown-marker-path.
+	ShutdownMarkerPath string `yaml:"shutdown_marker_path"`
+
+	// lifecyclerPollingInterval is the polling interval of the partition ring
+	// lifecycler, or the lifecycler's default if 0. Tests lower it, as
+	// partitionring.Config's.
+	lifecyclerPollingInterval time.Duration
+
 	// codec is ChunkEncoding, parsed by Validate.
 	codec compression.Codec
 }
@@ -100,11 +124,16 @@ func (cfg *Config) RegisterFlagsWithPrefix(prefix string, f *flag.FlagSet) {
 		"",
 		"The Kafka topic that the chunk-builder consumes. Required when the chunk-builder is enabled.",
 	)
-	f.IntVar(
-		&cfg.PartitionID,
-		prefix+"partition-id",
-		-1,
-		"The Kafka partition to consume. A negative value derives it from the ordinal suffix of the instance hostname, so chunk-builder-3 consumes partition 3.",
+	hostname, err := os.Hostname()
+	if err != nil {
+		// Validate requires an instance ID, so the start fails without one.
+		level.Error(util_log.Logger).Log("msg", "failed to get hostname", "err", err)
+	}
+	f.StringVar(
+		&cfg.InstanceID,
+		prefix+"instance-id",
+		hostname,
+		"The ID of the chunk-builder in the partition ring. Its ordinal suffix is the Kafka partition that it consumes, as for partition ingesters: chunk-builder-3 consumes partition 3. An ID that contains local or ends in .lan consumes partition 0, and with local and an ordinal suffix, such as chunk-builder-local-3, it fails the start, since every replica would consume partition 0.",
 	)
 	f.StringVar(
 		&cfg.ConsumerGroup,
@@ -178,6 +207,19 @@ func (cfg *Config) RegisterFlagsWithPrefix(prefix string, f *flag.FlagSet) {
 		10*time.Minute,
 		"The timeout of one attempt to flush a stream, as -ingester.flush-op-timeout.",
 	)
+	cfg.PartitionRing.RegisterFlagsWithPrefix(prefix, f)
+	f.DurationVar(
+		&cfg.OwnedStreamsCheckInterval,
+		prefix+"owned-streams-check-interval",
+		30*time.Second,
+		"How often the chunk-builder checks the partition ring for changes, to flush the streams that the ring routes to another partition, as -ingester.owned-streams-check-interval.",
+	)
+	f.StringVar(
+		&cfg.ShutdownMarkerPath,
+		prefix+"shutdown-marker-path",
+		"",
+		"The directory of the marker file that the prepare-shutdown endpoint writes, so a restart keeps the preparation, as -ingester.shutdown-marker-path. Defaults to common.path_prefix.",
+	)
 }
 
 // Validate returns an error if the config is not valid. Loki calls it only
@@ -189,8 +231,16 @@ func (cfg *Config) Validate() error {
 	if cfg.ConsumerGroup == "" {
 		return errors.New("the consumer group is required")
 	}
-	if cfg.PartitionID > math.MaxInt32 {
-		return errors.New("the partition ID must fit in 32 bits")
+	if cfg.InstanceID == "" {
+		return errors.New("the instance ID is required")
+	}
+	if cfg.OwnedStreamsCheckInterval <= 0 {
+		return errors.New("the owned streams check interval must be positive")
+	}
+	// A partition has exactly one chunk-builder (invariant 2), so a partition
+	// that waits for more owners never becomes ACTIVE.
+	if cfg.PartitionRing.MinOwnersCount != 1 {
+		return fmt.Errorf("the partition ring min partition owners count must be 1, since a partition has exactly one chunk-builder, not %d", cfg.PartitionRing.MinOwnersCount)
 	}
 	if cfg.BlockSize <= 0 {
 		return errors.New("the chunk block size must be positive")
