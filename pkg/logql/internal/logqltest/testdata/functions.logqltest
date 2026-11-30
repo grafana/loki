@@ -181,3 +181,20 @@ eval instant at 60s approx_topk(1.5, sum by (app, pod) (count_over_time({app=~"f
   expect fail msg: invalid parameter
 eval instant at 60s approx_topk(sum by (app, pod) (count_over_time({app=~"foo|bar"} |~".+bar" [1m])))
   expect fail msg: parameter required
+
+# approx_topk() inside a binary operation:
+# - The query frontend must not split it by range. It once panicked there.
+# - The literal side makes the query splittable by range.
+# - The result is the approx_topk() value as a percentage of the total.
+clear
+load
+  {app="foo", pod="a"} "xbar"  @ 10s [repeat every 10s for 18]
+  {app="foo", pod="a"} "noise" @ 15s [repeat every 10s for 18]
+  {app="bar", pod="b"} "xbar"  @ 2s  [repeat every 2s  for 90]
+  {app="bar", pod="b"} "noise" @ 1s  [repeat every 2s  for 90]
+
+eval instant at 60s approx_topk(1, sum by (app, pod) (count_over_time({app=~"foo|bar"} |~".+bar" [1m]))) / on() group_left() sum(count_over_time({app=~"foo|bar"} |~".+bar" [1m])) * 100
+  {app="bar", pod="b"} 83.33333333333333   # 30 / (30 + 6) * 100
+eval instant at 60s approx_topk(2, sum by (app, pod) (count_over_time({app=~"foo|bar"} |~".+bar" [1m]))) / on() group_left() sum(count_over_time({app=~"foo|bar"} |~".+bar" [1m])) * 100
+  {app="bar", pod="b"} 83.33333333333333
+  {app="foo", pod="a"} 16.666666666666668   # 6 / 36 * 100

@@ -765,6 +765,11 @@ func (e *VectorAggEvaluator) Next() (bool, int64, StepResult) {
 					F:      s.F,
 					Metric: s.Metric,
 				})
+			case syntax.OpTypeMax, syntax.OpTypeMin, syntax.OpTypeCount:
+				// The group is already seeded from the first sample.
+			default:
+				e.err = errors.Errorf("expected aggregation operator but got %q", e.expr.Operation)
+				return false, 0, SampleVector{}
 			}
 			continue
 		}
