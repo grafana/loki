@@ -507,10 +507,10 @@ func TestInitChunkBuilder(t *testing.T) {
 		return cfg
 	}
 
-	// initChunkBuilder builds the chunk-builder, which fails without a client
-	// for every schema period. Then it starts the chunk-builder with a
-	// canceled context, which fails at once and stops the chunk clients that
-	// initChunkBuilder created.
+	// initChunkBuilder builds the chunk-builder, which fails without a chunk
+	// client and an index object client for every schema period. Then it
+	// starts the chunk-builder with a canceled context, which fails at once
+	// and stops the clients that initChunkBuilder created.
 	initChunkBuilder := func(t *testing.T, cfg Config) *Loki {
 		// The chunk-builder registers its metrics with the default registerer.
 		defaultRegisterer := prometheus.DefaultRegisterer
@@ -529,7 +529,7 @@ func TestInitChunkBuilder(t *testing.T) {
 		return l
 	}
 
-	t.Run("creates a chunk client for every schema period", func(t *testing.T) {
+	t.Run("creates a chunk client and an index object client for every schema period", func(t *testing.T) {
 		cfg := newConfig(t)
 		period := func(from, schema string) config.PeriodConfig {
 			var day config.DayTime

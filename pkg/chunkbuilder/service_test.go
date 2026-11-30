@@ -43,26 +43,69 @@ const testTopic = "replay"
 
 func TestNew(t *testing.T) {
 	schemaCfg := testSchemaConfig("2020-10-24:v13")
-	clients, _ := newInMemoryChunkClients(schemaCfg)
+	clients, indexClients, _ := newInMemoryClients(schemaCfg)
+	// newTest returns the chunk-builder of partition 0 with cfg, schemaCfg and
+	// the clients.
+	newTest := func(kafkaCfg kafka.Config, cfg Config, schemaCfg config.SchemaConfig, clients map[config.DayTime]chunkclient.Client, indexClients map[config.DayTime]chunkclient.ObjectClient) error {
+		_, err := New(kafkaCfg, cfg, schemaCfg, clients, indexClients, newFakePartitionRing(nil), prometheus.NewRegistry(), log.NewNopLogger())
+		return err
+	}
 
 	t.Run("returns an error when the config is not valid", func(t *testing.T) {
 		cfg := testConfig(t, 0)
 		cfg.Topic = ""
 
-		_, err := New(kafka.Config{}, cfg, schemaCfg, clients, newFakePartitionRing(nil), prometheus.NewRegistry(), log.NewNopLogger())
+		err := newTest(kafka.Config{}, cfg, schemaCfg, clients, indexClients)
 		require.EqualError(t, err, "invalid chunk-builder config: the topic is required")
 	})
 
 	t.Run("returns an error when the kafka config is not valid", func(t *testing.T) {
-		_, err := New(kafka.Config{}, testConfig(t, 0), schemaCfg, clients, newFakePartitionRing(nil), prometheus.NewRegistry(), log.NewNopLogger())
+		err := newTest(kafka.Config{}, testConfig(t, 0), schemaCfg, clients, indexClients)
 		require.ErrorIs(t, err, kafka.ErrMissingKafkaAddress)
 	})
 
-	t.Run("returns an error when a schema period has no chunk client", func(t *testing.T) {
-		twoPeriods := testSchemaConfig("2020-10-24:v13", "2024-01-01:v14")
+	twoPeriods := testSchemaConfig("2020-10-24:v13", "2024-01-01:v14")
+	twoPeriodClients, twoPeriodIndexClients, _ := newInMemoryClients(twoPeriods)
 
-		_, err := New(testKafkaConfig(t, 1), testConfig(t, 0), twoPeriods, clients, newFakePartitionRing(nil), prometheus.NewRegistry(), log.NewNopLogger())
+	t.Run("returns an error when a schema period has no chunk client", func(t *testing.T) {
+		err := newTest(testKafkaConfig(t, 1), testConfig(t, 0), twoPeriods, clients, twoPeriodIndexClients)
 		require.EqualError(t, err, "no chunk client for the schema period from 2024-01-01")
+	})
+
+	t.Run("returns an error when a schema period has no index object client", func(t *testing.T) {
+		err := newTest(testKafkaConfig(t, 1), testConfig(t, 0), twoPeriods, twoPeriodClients, indexClients)
+		require.EqualError(t, err, "no index object client for the schema period from 2024-01-01")
+	})
+
+	t.Run("returns an error when the staging prefix overlaps the index of a schema period", func(t *testing.T) {
+		for _, tc := range []struct {
+			name, staging, live, sharded string
+		}{
+			{name: "the same prefix", staging: "index/", live: "index/"},
+			{name: "under the live prefix", staging: "index/staging/", live: "index/"},
+			{name: "above the live prefix", staging: "loki/", live: "loki/index/"},
+			{name: "the sharded prefix", staging: "sharded/", live: "index/", sharded: "sharded/"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				withPrefix := testSchemaConfig("2020-10-24:v13")
+				withPrefix.Configs[0].IndexTables.PathPrefix = tc.live
+				withPrefix.Configs[0].IndexTables.ShardedPathPrefix = tc.sharded
+				cfg := testConfig(t, 0)
+				cfg.TSDBStagingPathPrefix = tc.staging
+
+				err := newTest(testKafkaConfig(t, 1), cfg, withPrefix, clients, indexClients)
+				require.ErrorContains(t, err, "the TSDB staging path prefix "+tc.staging+" overlaps the index path prefix")
+			})
+		}
+	})
+
+	t.Run("accepts a staging prefix next to the index", func(t *testing.T) {
+		withPrefix := testSchemaConfig("2020-10-24:v13")
+		withPrefix.Configs[0].IndexTables.PathPrefix = "index/"
+		cfg := testConfig(t, 0)
+		cfg.TSDBStagingPathPrefix = "index-staging/"
+
+		require.NoError(t, newTest(testKafkaConfig(t, 1), cfg, withPrefix, clients, indexClients))
 	})
 }
 
@@ -236,12 +279,12 @@ func TestService_UploadsChunks(t *testing.T) {
 		a2 := flatRecord(t, 0, "tenant-a", `{app="a"}`, base.Add(2*time.Minute), "a2")
 		produce(t, producer, a1, b, a2)
 
-		clients, objects := newInMemoryChunkClients(schemaCfg)
+		clients, indexClients, objects := newInMemoryClients(schemaCfg)
 		cfg := testConfig(t, 0)
 		// The sweep soon finds both chunks idle.
 		cfg.ChunkIdlePeriod = 100 * time.Millisecond
 		cfg.FlushCheckPeriod = 20 * time.Millisecond
-		s, err := New(kafkaCfg, cfg, schemaCfg, clients, newFakePartitionRing(nil), prometheus.NewRegistry(), log.NewNopLogger())
+		s, err := New(kafkaCfg, cfg, schemaCfg, clients, indexClients, newFakePartitionRing(nil), prometheus.NewRegistry(), log.NewNopLogger())
 		require.NoError(t, err)
 		require.NoError(t, services.StartAndAwaitRunning(ctx, s))
 		t.Cleanup(func() {
@@ -432,19 +475,21 @@ func testKafkaConfig(t *testing.T, partitions int32) kafka.Config {
 // an in-memory object store.
 func newTestKafkaService(kafkaCfg kafka.Config, cfg Config, reg prometheus.Registerer) (*Service, error) {
 	schemaCfg := testSchemaConfig("2020-10-24:v13")
-	clients, _ := newInMemoryChunkClients(schemaCfg)
-	return New(kafkaCfg, cfg, schemaCfg, clients, newFakePartitionRing(nil), reg, log.NewNopLogger())
+	clients, indexClients, _ := newInMemoryClients(schemaCfg)
+	return New(kafkaCfg, cfg, schemaCfg, clients, indexClients, newFakePartitionRing(nil), reg, log.NewNopLogger())
 }
 
-// newInMemoryChunkClients returns a chunk client for every period of
-// schemaCfg, all on one in-memory object store.
-func newInMemoryChunkClients(schemaCfg config.SchemaConfig) (map[config.DayTime]chunkclient.Client, *testutils.InMemoryObjectClient) {
+// newInMemoryClients returns a chunk client and an index object client for
+// every period of schemaCfg, all on one in-memory object store.
+func newInMemoryClients(schemaCfg config.SchemaConfig) (map[config.DayTime]chunkclient.Client, map[config.DayTime]chunkclient.ObjectClient, *testutils.InMemoryObjectClient) {
 	objects := testutils.NewInMemoryObjectClient()
 	clients := map[config.DayTime]chunkclient.Client{}
+	indexClients := map[config.DayTime]chunkclient.ObjectClient{}
 	for _, p := range schemaCfg.Configs {
 		clients[p.From] = chunkclient.NewClient(objects, nil, schemaCfg)
+		indexClients[p.From] = objects
 	}
-	return clients, objects
+	return clients, indexClients, objects
 }
 
 // newTestService returns a Service of partition 0 with a v13 schema whose
@@ -460,9 +505,14 @@ func newTestServiceWithConfig(t *testing.T, cfg Config, reader *fakeReader, chec
 	t.Helper()
 	require.NoError(t, cfg.Validate())
 	m := newMetrics(prometheus.NewRegistry())
-	b := newBuilder(cfg, testSchemaConfig("2020-10-24:v13"), m, log.NewNopLogger())
+	schemaCfg := testSchemaConfig("2020-10-24:v13")
+	_, indexClients, _ := newInMemoryClients(schemaCfg)
+	ix, err := newIndexer(cfg, schemaCfg, indexClients, "chunk-builder-0", m, log.NewNopLogger())
+	require.NoError(t, err)
+	b := newBuilder(cfg, schemaCfg, m, log.NewNopLogger())
 	f := newFlusher(cfg, b, &fakeWriter{}, m, log.NewNopLogger())
 	b.enqueue = f.enqueue
+	f.index = ix.head.append
 	created = new(bool)
 	newReader := func() (services.Service, error) {
 		*created = true
@@ -473,7 +523,7 @@ func newTestServiceWithConfig(t *testing.T, cfg Config, reader *fakeReader, chec
 	lifecycler, ringKV, err := newPartitionLifecycler(cfg, 0, prometheus.NewRegistry(), log.NewNopLogger())
 	require.NoError(t, err)
 	ownership := newOwnershipService(0, newFakePartitionRing(nil), b, cfg.OwnedStreamsCheckInterval, log.NewNopLogger())
-	s = newService(newReader, newOffsets, b, f, lifecycler, ownership, newNext(), cfg.FlushCheckPeriod, log.NewNopLogger())
+	s = newService(newReader, newOffsets, b, f, ix, lifecycler, ownership, newNext(), cfg.FlushCheckPeriod, log.NewNopLogger())
 	s.shutdownMarkerPath = cfg.ShutdownMarkerPath
 	s.ringKV, s.instanceID, s.partitionID = ringKV, cfg.InstanceID, 0
 	t.Cleanup(func() {

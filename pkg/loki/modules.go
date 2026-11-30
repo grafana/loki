@@ -2260,14 +2260,19 @@ func (t *Loki) initChunkBuilder() (services.Service, error) {
 		return nil, fmt.Errorf("failed to load the schema config: %w", err)
 	}
 
-	// The chunk-builder uploads chunks with a chunk client per schema period.
-	// Unlike compactor workers, it creates one for every period, since it
-	// builds chunks for any period that its entries fall in. It does not
-	// depend on the Store module, which would bring an index it does not
-	// write and a TSDB head it does not need.
+	// The chunk-builder uploads chunks with a chunk client per schema period,
+	// and stages the TSDB files of each period with an object client, as the
+	// period's TSDB index store uploads its files. Unlike compactor workers,
+	// it creates clients for every period, since it builds chunks for any
+	// period that its entries fall in. It does not depend on the Store
+	// module, which would bring an index with a WAL that it does not need.
 	chunkClients := make(map[config.DayTime]client.Client, len(t.Cfg.SchemaConfig.Configs))
+	indexClients := make(map[config.DayTime]client.ObjectClient, len(t.Cfg.SchemaConfig.Configs))
 	stopClients := func() {
 		for _, c := range chunkClients {
+			c.Stop()
+		}
+		for _, c := range indexClients {
 			c.Stop()
 		}
 	}
@@ -2287,9 +2292,16 @@ func (t *Loki) initChunkBuilder() (services.Service, error) {
 			return nil, fmt.Errorf("failed to create the chunk client of the schema period from %s: %w", periodConfig.From, err)
 		}
 		chunkClients[periodConfig.From] = chunkClient
+
+		indexClient, err := storage.NewObjectClient(periodConfig.ObjectType, ChunkBuilder, t.Cfg.StorageConfig, t.ClientMetrics)
+		if err != nil {
+			stopClients()
+			return nil, fmt.Errorf("failed to create the index object client of the schema period from %s: %w", periodConfig.From, err)
+		}
+		indexClients[periodConfig.From] = indexClient
 	}
 
-	chunkBuilder, err := chunkbuilder.New(t.Cfg.KafkaConfig, t.Cfg.ChunkBuilder, t.Cfg.SchemaConfig, chunkClients, t.chunkBuilderPartitionRing, prometheus.DefaultRegisterer, util_log.Logger)
+	chunkBuilder, err := chunkbuilder.New(t.Cfg.KafkaConfig, t.Cfg.ChunkBuilder, t.Cfg.SchemaConfig, chunkClients, indexClients, t.chunkBuilderPartitionRing, prometheus.DefaultRegisterer, util_log.Logger)
 	if err != nil {
 		stopClients()
 		return nil, err

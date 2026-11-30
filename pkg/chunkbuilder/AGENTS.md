@@ -1,6 +1,6 @@
 # pkg/chunkbuilder/
 
-The chunk-builder is an experimental target. Each instance consumes one partition of a Kafka topic, builds Loki chunks from its streams and uploads them to object storage, the way partition ingesters do. It does not index them yet, so queries cannot see them.
+The chunk-builder is an experimental target. Each instance consumes one partition of a Kafka topic, builds Loki chunks from its streams and uploads them to object storage, the way partition ingesters do. It indexes the uploaded chunks in an in-memory TSDB head and stages the head's files in object storage, as ingesters build their index. Nothing publishes the staged files yet, so queries cannot see the chunks.
 
 ## Public API
 
@@ -28,14 +28,21 @@ The chunk-builder is an experimental target. Each instance consumes one partitio
     | `-chunk-builder.owned-streams-check-interval` | `-ingester.owned-streams-check-interval` | 30s |
     | `-chunk-builder.shutdown-marker-path` | `-ingester.shutdown-marker-path` | `common.path_prefix`, set by Loki |
 
-  `Validate` checks every field and parses the encoding. Loki calls it only when the chunk-builder is enabled, because the topic has no default.
-- `New(kafkaCfg, cfg, schemaCfg, chunkClients, partitionRing, reg, logger)` (`service.go`) validates the configs, takes the partition from the instance ID, and builds the builder, the flusher, the consumer factory, the partition ring lifecycler with its KV client (or `cfg.PartitionRing.KVStore.Mock`) and the owned streams checks, which read `partitionRing`. It opens no Kafka client: `starting` opens one for the partition check and the offset lag, and the reader opens its own. `chunkClients` needs a client for every schema period, keyed by the start of the period. The service stops the clients. It returns a `*Service`, which is a dskit service. Its `PrepareShutdownHandler` and `PreparePartitionDownscaleHandler` are the operator endpoints.
+  - TSDB index:
+
+    | Flag | Default | Notes |
+    |---|---|---|
+    | `-chunk-builder.tsdb-rotation-period` | 15m | The ingester's rotation period, which ingesters do not expose as a flag. At least 1s, since file names hold seconds. |
+    | `-chunk-builder.tsdb-staging-path-prefix` | `chunk-builder-staging/` (`DefaultTSDBStagingPathPrefix`) | The prefix of the staged files, in each period's object store. |
+
+  `Validate` checks every field, parses the encoding and checks the staging prefix with `config.ValidatePathPrefix`. Loki calls it only when the chunk-builder is enabled, because the topic has no default.
+- `New(kafkaCfg, cfg, schemaCfg, chunkClients, indexClients, partitionRing, reg, logger)` (`service.go`) validates the configs, takes the partition from the instance ID, and builds the builder, the flusher, the indexer, the consumer factory, the partition ring lifecycler with its KV client (or `cfg.PartitionRing.KVStore.Mock`) and the owned streams checks, which read `partitionRing`. It opens no Kafka client: `starting` opens one for the partition check and the offset lag, and the reader opens its own. `chunkClients` needs a chunk client and `indexClients` an object client for every schema period, keyed by the start of the period. The service stops the clients. `New` fails if the staging prefix equals, holds or is held by the `path_prefix` or `sharded_path_prefix` of any period, since a staging directory under a live prefix would be listed as a live table. It returns a `*Service`, which is a dskit service. Its `PrepareShutdownHandler` and `PreparePartitionDownscaleHandler` are the operator endpoints.
 - `PartitionRingName` (`chunk-builder-partitions`) and `PartitionRingKey` (`chunk-builder-partitions-key`) (`ring.go`) name the chunk-builders' partition ring, for its watchers and, from PR 07, the replay writer.
 - Loki wiring is in `pkg/loki`. The `chunk-builder` target is a `UserInvisibleTargetableModule` that depends on `Server`, `MemberlistKV` and `chunk-builder-partition-ring`.
   - `chunk-builder-partition-ring` is a `UserInvisibleModule` (deps `MemberlistKV`, `Server`), as the ingesters' `partition-ring`. Unless the chunk-builder is enabled it is nil; otherwise it watches the ring with a `ring.PartitionRingWatcher` and serves its page at `/chunk-builder/partition-ring`.
   - `initChunkBuilder` routes `/chunk-builder/prepare_shutdown` and `/chunk-builder/prepare_partition_downscale` (GET, POST, DELETE), as the ingester's routes, and defaults the shutdown marker path to `common.path_prefix`, warning if both are empty.
   - `initMemberlistKV` gives the ring's KV store the memberlist KV. When the common ring config is set, the config wrapper applies its `kvstore` to `chunk_builder.partition_ring` and its `instance_id` to `chunk_builder.instance_id`, as it does for the ingester partition ring and lifecycler ID. `common.instance_addr` counts as a common ring config, whose kvstore defaults to consul, so a config with it and memberlist sets the ring's kvstore explicitly, as for the ingester partition ring. An explicit setting always wins.
-  - `initChunkBuilder` creates a chunk client for every schema period with `storage.NewChunkClient`. Unlike compactor workers, it does not skip periods whose index is not on object storage, since the chunk-builder builds chunks for any period its entries fall in. So a period whose client cannot be created fails the start. It also fails when the target is selected without `-chunk-builder.enabled`. It loads `-schema-config-file` itself, since the `Store` module, which loads it for other targets, is not a dependency.
+  - For every schema period, `initChunkBuilder` creates a chunk client with `storage.NewChunkClient`, and an object client with `storage.NewObjectClient`, the client that the period's TSDB index store uploads with. Unlike compactor workers, it does not skip periods whose index is not on object storage, since the chunk-builder builds chunks for any period its entries fall in. So a period whose clients cannot be created fails the start. It also fails when the target is selected without `-chunk-builder.enabled`. It loads `-schema-config-file` itself, since the `Store` module, which loads it for other targets, is not a dependency.
 
 ## Architecture
 
@@ -50,6 +57,14 @@ partition N ──► partition.ReaderService ──batches──► consumer.co
                        (also queues failed flushes again)                        │ one worker each
                                 ▲                                                 ▼
                                 │ flags not owned streams                encode, periodWriter.PutChunks
+                                │                                                 │ uploaded
+                                │                                                 ▼
+                                │                                        head.append: one tsdb.Builder per daily table,
+                                │                                        series labels + __loki_tenant__
+                                │                                                 │ rotate, every tsdb-rotation-period
+                                │                                                 ▼
+                                │                                        stager: BuildInMemory, gzip, PutObject to
+                                │                                        <staging-prefix><table>/<ts>-chunk-builder-<N>.tsdb.gz
 partition ring ──► owned streams checks, every owned-streams-check-interval
 (chunk-builder-partitions-key)  ▲
        ▲                        └── ring.PartitionRingWatcher (chunk-builder-partition-ring module)
@@ -118,12 +133,24 @@ It follows the partition ingester's design, without limits, WAL or reads.
   - Immediate flushes are the flush on shutdown, as in ingesters: they skip the rate limiter, and one that fails goes back to its queue with its priority 1s later (`flushBackoff`) instead of being dropped, so it retries until it succeeds. Since the chunk-builder queues a stream as soon as it finalizes a chunk, queueing an immediate flush of a stream that is already queued makes the queued flush immediate, where the ingester would drop it as a duplicate.
   - The chunk-builder has no synchronous flush jobs.
   - The sweep removes streams without chunks.
-- **Upload** (`writer.go`). `periodWriter` picks the client of each chunk by `chunk.From`, with a binary search over the periods. A chunk's key depends only on its contents, so uploading it twice is safe. No Store: the chunk-builder only puts chunk objects.
+- **Upload** (`writer.go`). `periodWriter` picks the client of each chunk by `chunk.From`, with a binary search over the periods. A chunk's key depends only on its contents, so uploading it twice is safe. No Store: the chunk-builder only puts chunk objects and staged files.
+- **TSDB head** (`head.go`). The ingester's `HeadManager` and `tsdbManager.buildFromHead`, without the WAL, the postings and the reads, in the shape of the block-builder's `TsdbCreator`.
+  - The flush worker indexes a chunk right after `PutChunks` succeeds and before it drops the chunk, as the ingester's store writes the index after the chunk. So the index never points at a missing chunk, and a retry never indexes a chunk twice, since a flushed chunk is not flushed again. The entry is `chunkMeta`, as the TSDB index store's `IndexChunk` builds it: checksum, bounds, `IngestedAt`, KB and entries. The labels are the stream's, without `__name__`.
+  - The head holds one `tsdb.Builder` per daily table, so a rotation only builds and uploads. `append` adds `__loki_tenant__` to the labels and adds the chunk to every table it spans (`TableRanges.IndexTablesFor`), so a chunk across midnight is in two tables, as in ingesters. The series fingerprint is the stream's, without the tenant label. Each table's builder uses the TSDB format of its period (`PeriodConfig.TSDBFormat`: V3 for v13, V4 for v14), computed once in `newHead`, since `TSDBFormat` memoizes the schema version and is not safe for concurrent use. A chunk in no TSDB table, which only a non-TSDB period can cause, is logged at a limited rate and not indexed.
+  - One mutex guards the head. An append holds it while it adds its chunk, and `rotate` while it swaps in an empty head. So every chunk lands in exactly one head, and appends wait only for the swap, never for the build or the upload. `TestIndexer_StagesEveryChunkOnceWhileAppendsAndRotationsRun` checks it with `-race`.
+- **Rotation and staging** (`staging.go`). The indexer follows the ingester's `HeadManager.rotateAndBuild`:
+  - The loop checks every minute, or every period if it is shorter, as the ingester's `defaultRotationCheckPeriod`. A rotation is due once a new period started since the head's start, on the wall clock (`now/period > start/period`), so with 15m the heads end at :00, :15, :30 and :45. Errors are logged and the next check tries again.
+  - `rotate(ctx, now, force)` is serialized by its own mutex, so a checkpoint (05) can call it with `force` from another goroutine. It returns the object keys it staged. It first stages the files of an earlier rotation whose staging failed, and does not rotate while they fail. So at most one rotated head waits, and the head keeps growing meanwhile, as in ingesters.
+  - A new head starts at the rotation's time, or a second after the previous start if it falls in the same second, as `HeadManager.Rotate` does.
+  - The stager builds each table's file in memory (`Builder.BuildInMemory`, as the block-builder did), so nothing touches the local disk. It gzips it, as the index shipper uploads files, and uploads it with the object client of the table's period, wrapped with the staging prefix. Each table is dropped from the rotated head once it is staged, so a retry uploads only the others. A head without chunks stages nothing, as in ingesters. Uploads use the loop's context, which ends when the service stops, and rely on the object client's timeouts.
+  - The key is `<staging-prefix><table>/<unix-seconds>-chunk-builder-<partition>.tsdb.gz`: the ingester's `MultitenantTSDBIdentifier` with the head's start, below the table, as ingesters upload below the index path prefix. The node name is the same in every run, as an ingester that keeps its disk keeps its uploader name. Table names are unique across periods, so one prefix serves them all. Within a run, every head starts at least a second after the one before, so its names never repeat.
+  - The upload body is a `bytes.Reader`, which can seek, as for chunks, since the S3 client does not retry a body that cannot.
 - **Metrics.** All are `loki_chunk_builder_*`. The reader service and the Kafka clients register the metrics of partition ingesters, which the chunk-builder prefixes too, so an ingester in the same process can register them: `loki_chunk_builder_loki_kafka_client_*`. The chunk-builder's own are:
   - consumption: `records_total`, `received_bytes_total`, `decode_failures_total`, `last_offset`, `consumption_lag_seconds`, `offset_lag`, `offset_lag_fetch_failures_total`;
   - chunks: `chunks_finalized_total{reason}`, `open_chunks`, `open_bytes`, `open_entries`, `late_entries_total`, `discarded_entries_total{reason}`, `structured_metadata_dropped_entries_total`, `append_failures_total`;
   - flushes: `unflushed_chunks`, `unflushed_bytes`, `flush_queue_length`, `chunk_size_bytes`, `chunk_utilization`, `chunk_entries`, `chunk_decode_failures_total`, `chunks_uploaded_total`, `uploaded_bytes_total`, `flush_failures_total`, `flush_retries_total`, `flush_ops_dropped_total`;
-  - ring: `not_owned_streams`, `streams_ownership_check_duration_seconds`, `shutdown_marker`, as `loki_ingester_not_owned_streams`, `_streams_ownership_check_duration_ms` and `_shutdown_marker`.
+  - ring: `not_owned_streams`, `streams_ownership_check_duration_seconds`, `shutdown_marker`, as `loki_ingester_not_owned_streams`, `_streams_ownership_check_duration_ms` and `_shutdown_marker`;
+  - TSDB index: `tsdb_head_chunks`, `tsdb_pending_chunks` (of a rotated head whose files are not all staged), `tsdb_head_rotations_total`, `tsdb_staged_files_total`, `tsdb_staged_bytes_total`, `tsdb_staging_failures_total`, `tsdb_last_staged_timestamp_seconds` (as the ingester's `loki_tsdb_build_last_success_timestamp_seconds`).
 
   The ring's lifecycler and watcher register dskit's metrics with `name="chunk-builder-partitions"`, so they never collide with the ingesters' ring: `loki_partition_ring_partitions`, `loki_partition_ring_lifecycler_reconciles_total` and the KV client's, with `kv_name="chunk-builder-partitions-lifecycler"` or `-watcher`.
 
@@ -135,7 +162,7 @@ It follows the partition ingester's design, without limits, WAL or reads.
   1. checks the partition;
   2. prepares the shutdown if the shutdown marker exists, as ingesters do;
   3. starts the offset lag polls and creates the reader;
-  4. starts the flush workers and the sweep, before the reader, as in ingesters, so the catch-up uploads too;
+  4. starts the TSDB head and its rotations, then the flush workers and the sweep, before the reader, as in ingesters, so the catch-up uploads too;
   5. starts the reader, which catches up first;
   6. starts the owned streams checks;
   7. starts the partition ring lifecycler, which registers the owner, and creates the partition in the PENDING state if it is missing and the shutdown is not prepared. With the shutdown prepared and the partition missing, it waits for the partition, as for ingesters.
@@ -143,12 +170,12 @@ It follows the partition ingester's design, without limits, WAL or reads.
   If a step fails, it undoes the steps before it.
 - `running` waits for the context or for the reader or the lifecycler to fail, as the ingester watches both. The reader logs fetch errors and keeps polling, the owned streams checks log theirs, and the builder and flushers skip or retry what fails, as in ingesters, so only a failed reader or lifecycler fails the service. Panics are not recovered, as in ingesters.
 - `stopping` stops the reader first, so nothing pushes or enqueues, then the owned streams checks and the lifecycler, which keeps the owner unless the shutdown is prepared, as the partition ingester's. Then it closes the watcher (draining an unread failure, since `FailureWatcher.Close` waits for its listener) and stops the sweep.
-  - Without prepare-shutdown, it stops the flush workers, since a closed queue panics on enqueue, and discards the open and unflushed chunks (invariant 7).
-  - With prepare-shutdown, it flushes everything, as the ingester's flush on shutdown: it finalizes every open chunk as `forced`, queues every stream with finalized chunks as an immediate flush, closes the queues with `Close` so the workers empty them, and waits for the workers. Then, unless the reader or the lifecycler failed, it removes the shutdown marker and returns `modules.ErrStopProcess`, which stops Loki and which the module manager logs as a stop, as the ingester does.
+  - Without prepare-shutdown, it stops the flush workers, since a closed queue panics on enqueue, and then the rotations, which ends an upload in progress, since nothing indexes once the flush workers stopped. It discards the open and unflushed chunks, the TSDB head and a rotated head that is not staged yet (invariant 7).
+  - With prepare-shutdown, it flushes everything, as the ingester's flush on shutdown: it finalizes every open chunk as `forced`, queues every stream with finalized chunks as an immediate flush, closes the queues with `Close` so the workers empty them, and waits for the workers. Then it stops the rotations, and rotates the head and stages its files and those of an earlier rotation whose staging failed, trying again every second until it succeeds, as the ingester builds and ships its head on stop (`rotateUntilStaged`): the chunk-builder is not expected to run again, so nothing else would index the chunks it flushed. Then, unless the reader or the lifecycler failed, it removes the shutdown marker and returns `modules.ErrStopProcess`, which stops Loki and which the module manager logs as a stop, as the ingester does.
   - If the lifecycler failed, with or without prepare-shutdown, the stop fails with its failure rather than look clean, since the owner may still be in the ring, and the marker stays for the next start.
   - The lifecycler logs a failure to remove the owner but stops cleanly. So a prepared stop reads the ring itself, and fails the same way if the owner is still there or the read fails.
 
-  Then it stops the offset lag polls, closes their Kafka client and stops the chunk clients.
+  Then it stops the offset lag polls, closes their Kafka client and stops the chunk and index clients.
 - **Prepare-shutdown** (`shutdown.go`, `/chunk-builder/prepare_shutdown`), as the ingester's `PrepareShutdown`: POST writes the shutdown marker, `chunk-builder-shutdown-requested.txt`, under `-chunk-builder.shutdown-marker-path`, so the preparation survives a restart, and prepares the shutdown: the flush on shutdown and the stop of Loki above, `SetRemoveOwnerOnShutdown(true)` and `SetCreatePartitionOnStartup(false)` on the lifecycler, and `shutdown_marker` 1. DELETE removes the marker and undoes all of it; unlike the ingester's, it also restores the lifecycler's settings. GET answers `set` or `unset`. Without a marker path, every method answers 500. The marker's name differs from the ingester's `shutdown-requested.txt`, since both default to `common.path_prefix`, so preparing one never prepares the other when they run in one process.
 - **Prepare partition downscale** (`/chunk-builder/prepare_partition_downscale`), with the ingester's implementation, `partitionring.HandlePrepareDownscale`: 503 unless running; POST switches the partition to INACTIVE and answers its timestamp, or 409 while it is PENDING; DELETE switches an INACTIVE partition back to ACTIVE; GET answers the timestamp of an INACTIVE partition, or 0.
 - **Downscale.** As for partition ingesters:
@@ -186,15 +213,19 @@ The full, max_age and schema_period rules use chunk size, the data time of the e
 
 The chunk-builder enforces no limits, so an entry beyond the out-of-order bound is appended and counted, not rejected. It can cost a small chunk, never the entry.
 
-### 7. Stopping discards the open and unflushed chunks, unless the shutdown is prepared
+### 7. Stopping discards the open and unflushed chunks and the unstaged index, unless the shutdown is prepared
 
-Nothing commits offsets yet, so the next start consumes their entries again. Uploading them on stop would add objects that a run to the end never produces, with keys that depend on where it stopped. Once checkpoints exist, they go into the checkpoint's snapshot instead.
+Nothing commits offsets yet, so the next start consumes their entries again, and indexes the uploaded chunks again. Uploading the chunks or staging the head on stop would add objects that a run to the end never produces, with keys that depend on where it stopped. So stopping also discards the TSDB head and a rotated head whose files are not all staged. Once checkpoints exist, the chunks go into the checkpoint's snapshot instead, and each checkpoint rotates the head.
 
-After prepare-shutdown, the chunk-builder is not expected to run again, so a stop flushes them as the ingester's does, although their keys depend on where it stopped.
+After prepare-shutdown, the chunk-builder is not expected to run again, so a stop flushes them as the ingester's does, although their keys depend on where it stopped, and stages the TSDB head, as the ingester builds and ships its head on stop, so the flushed chunks are indexed.
 
 ### 8. No Store dependency
 
-The chunk-builder uses chunk clients only. The `Store` module brings a TSDB head with a WAL, index downloads and the index write of `PutOne`, none of which the chunk-builder wants. Its index will be its own: a TSDB head rotated into staged files.
+The chunk-builder uses chunk clients and object clients only. The `Store` module brings a TSDB head with a WAL, index downloads and the index write of `PutOne`, none of which the chunk-builder wants. Its index is its own: a TSDB head without a WAL, rotated into staged files.
+
+### 9. Index files are staged, and reference only uploaded chunks
+
+A chunk enters the head only once its upload succeeded, so a staged file never points at a missing chunk. Staged files go only to the staging prefix, never to the live tables, and `New` checks that the prefix does not overlap the index path prefix of any period. Queriers must not see replayed data before the chunk-builders-compactor (06) publishes it, after it applies the processed deletes and bumps the cache generations.
 
 ## Design rules for upcoming code
 
@@ -202,7 +233,7 @@ The chunk-builder uses chunk clients only. The `Store` module brings a TSDB head
 - **Cuts at append time depend only on the data** (invariant 5). Only the sweep reads the clock and the ring.
 - **The writer routes as the ownership checks do.** The replay writer (PR 07) must pick a stream's partition with `ActivePartitionForKey(TokenFor(tenant, labels.String()))` over all the active partitions of the chunk-builders' ring, with no shuffle sharding. Otherwise the checks flag streams that still arrive, and the sweep cuts their chunks at every flush check.
 - **Chunks stay open across checkpoints.** A checkpoint snapshots the open and unflushed chunks instead of cutting them, so the checkpoint interval does not cap chunk size.
-- **Each checkpoint rotates the TSDB head into one multi-tenant file per daily table.** The files use the ingester's naming, `<unix-seconds>-<node>.tsdb.gz`, and go to a staging prefix. A separate compactor later splits them per tenant and publishes them.
+- **Each checkpoint rotates the TSDB head into one multi-tenant file per daily table.** The files use the ingester's naming, `<unix-seconds>-<node>.tsdb.gz`, and go to a staging prefix. A separate compactor later splits them per tenant and publishes them. Until checkpoints exist, the head rotates every `tsdb-rotation-period`. A checkpoint calls `indexer.rotate` with `force` and records the keys it returns.
 
 ### Why not offset-range jobs
 
@@ -210,7 +241,12 @@ Loki once had a block-builder that built chunks from jobs, each covering a range
 
 ## Known gaps
 
-- The chunks are not indexed until the TSDB head lands, so queries cannot see them yet.
+- Nothing publishes the staged files until the chunk-builders-compactor lands (06), so queries cannot see the chunks yet.
+- Without commits, every restart consumes the partition from the start and stages the refs of the chunks it uploads again, next to the files of earlier runs. The refs point to uploaded chunks, so this costs duplicate refs, not data. The chunks of an earlier run whose refs were discarded on stop stay unindexed, unless the next run builds them again under the same keys.
+- A staging failure that persists blocks the rotations, as in ingesters, so the head keeps growing. Alert on `tsdb_last_staged_timestamp_seconds`.
+- The node name is the same in every run, as for an ingester that keeps its disk. So a run whose head starts in the same second as a head of an earlier run, which takes a clock that stepped back across the restart, stages under the same key and overwrites that run's file, with its refs.
+- The head's memory follows the chunks uploaded per rotation period, with the labels of each series once per table. Nothing caps it.
+- The consumed-bytes cap that rotates the head early lands with the checkpoint trigger (05). It bounds how much a restart consumes again, rather than the head.
 - The mapper and `labelsByFP` are not persisted until checkpoints snapshot them. A restart that consumes from a later offset could map colliding streams to other fingerprints. Which of two colliding streams the mapper sees first can also depend on the workers' scheduling.
 - `labelsByFP` keeps the labels of every stream the chunk-builder has seen, removed ones included, for as long as it runs. So its memory follows the number of streams in the partition over time, not only the active ones, and grows with stream churn.
 - Unflushed chunks have no memory cap or backpressure, as in ingesters: if uploads keep failing, they pile up. Alert on `unflushed_bytes`.
@@ -226,7 +262,7 @@ Loki once had a block-builder that built chunks from jobs, each covering a range
 - As for ingesters, an instance ID that contains `local` or ends in `.lan` and has no ordinal suffix, such as a laptop's hostname, consumes partition 0. So several chunk-builders on such a host without instance IDs consume partition 0 together.
 - The ring does not enforce one owner per partition (invariant 2), and an owner whose instance ID changed stays in the ring, as with ingesters.
 - The shutdown marker survives a restart only on a persistent path.
-- A prepared stop with a failing store retries until it is killed, as with ingesters.
+- A prepared stop with a failing store retries its flushes and the staging of its head until it is killed, as with ingesters.
 
 ## Stack status
 
@@ -236,9 +272,9 @@ The chunk-builders land as a stack of PRs. Every PR in the stack updates this fi
 |----|--------|------|
 | 01 scaffolding | merged | The `chunk-builder` target. It consumes and decodes one partition and commits no offsets. |
 | 02 chunks | merged | Consumption, workers, flushing and errors as in partition ingesters. One open chunk per stream, finalized when full, at the max chunk age, at a schema period boundary or when the sweep finds it idle. Flush queues upload finalized chunks with a chunk client per schema period. |
-| 03 partition ring | this code | Each chunk-builder registers its partition, which its instance ID names as for partition ingesters, in a partition ring of its own, so the replicas follow the active partitions. Streams that the ring routes to another partition are flushed as `not_owned`. Adds the downscale and prepare-shutdown endpoints, and the flush on a prepared shutdown. |
-| 04 TSDB head | planned | Adds flushed chunk refs to an in-memory TSDB head. Each checkpoint rotates the head into one multi-tenant file per daily table and uploads it to a staging prefix. |
-| 05 checkpoints | planned | Snapshots the open and unflushed chunks, the mapper and the labels by fingerprint, and writes the checkpoint (offset, snapshot, staged paths) with compare-and-set as the commit point, then commits the Kafka offset. |
+| 03 partition ring | in review | Each chunk-builder registers its partition, which its instance ID names as for partition ingesters, in a partition ring of its own, so the replicas follow the active partitions. Streams that the ring routes to another partition are flushed as `not_owned`. Adds the downscale and prepare-shutdown endpoints, and the flush on a prepared shutdown. |
+| 04 TSDB head | this code | Adds the refs of uploaded chunks to an in-memory TSDB head, as ingesters do, without a WAL. Every `tsdb-rotation-period` (15m, as ingesters), the head rotates into one multi-tenant file per daily table, which goes to a staging prefix with the object client of the table's period. |
+| 05 checkpoints | planned | Snapshots the open and unflushed chunks, the mapper and the labels by fingerprint, rotates the TSDB head, and writes the checkpoint (offset, snapshot, staged paths) with compare-and-set as the commit point, then commits the Kafka offset. Checkpoints run on an interval or once a cap of consumed bytes is reached. |
 | 06 compactor | planned | Adds a chunk-builders-compactor target. It merges staged files per tenant and table, publishes per-tenant files into the live tables, applies processed deletes and bumps cache generations. |
 | 07 replay writer | planned | The distributor writes replayed data to the replay topic, picking partitions from the chunk-builders' partition ring as for the ingest topic, but over all the active partitions, as the ownership checks expect. |
 | follow-up: replay-done marker | optional | An in-band control record for a tenant and a stream selector. It finalizes the open chunks of the matching streams, so the last chunks of a replay flush without waiting for the idle period. |
