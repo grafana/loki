@@ -265,7 +265,7 @@ func generate(w io.Writer, rep *report) {
 			cell(rep, q, maxParallelLatency, formatCount("store_max_parallel")),
 			cell(rep, q, "0s", formatMillions("allocs/op")),
 			cell(rep, q, "0s", formatMB("B/op")),
-			cell(rep, q, "0s", formatCount("intermediate_series_peak/op")),
+			cell(rep, q, "0s", formatCount("intermediate_series_peak")),
 		)
 	}
 }
