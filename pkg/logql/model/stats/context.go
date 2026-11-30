@@ -338,8 +338,7 @@ func (s *Summary) Merge(m Summary) {
 	if m.EstimatedQueryBytes > s.EstimatedQueryBytes {
 		s.EstimatedQueryBytes = m.EstimatedQueryBytes
 	}
-	// Max-merged, not summed: the same label set recurs in every split and shard, so a sum would
-	// report a multiple of what any one querier job held.
+	// Take the maximum, as the same series recurs in every split and shard.
 	if m.IntermediateSeriesPeak > s.IntermediateSeriesPeak {
 		s.IntermediateSeriesPeak = m.IntermediateSeriesPeak
 	}
@@ -734,8 +733,8 @@ func (c *Context) AddTimestampFirstQueries(num int64) {
 	atomic.AddInt64(&c.result.Summary.TimestampFirstQueries, num)
 }
 
-// RecordIntermediateSeriesPeak raises the recorded peak number of label sets held by the range
-// iterators of a job. It keeps the maximum rather than accumulating.
+// RecordIntermediateSeriesPeak maintains the recorded peak number of series held by the range
+// iterators of a query.
 func (c *Context) RecordIntermediateSeriesPeak(n int64) {
 	if c == nil {
 		return
