@@ -11,8 +11,8 @@ import (
 // over its limit.
 var errIntermediateSeriesLimit = errors.New("intermediate series limit exceeded")
 
-// intermediateSeriesCounter counts the series the range iterators of one job hold while
-// they evaluate. Every iterator in the job's evaluator tree shares the same counter, so both
+// intermediateSeriesCounter counts the series the range iterators of one query hold while
+// they evaluate. Every iterator in the query's evaluator tree shares the same counter, so both
 // legs of a binary operation add up. A nil counter counts nothing and never fails.
 type intermediateSeriesCounter struct {
 	// limit is zero when the counter is only measuring.
@@ -82,12 +82,12 @@ func (c *intermediateSeriesCounter) Peak() int64 {
 type intermediateSeriesCounterKey struct{}
 
 // withIntermediateSeriesCounter returns a context that carries c, so every iterator built for
-// the job finds the same counter.
+// the query finds the same counter.
 func withIntermediateSeriesCounter(ctx context.Context, c *intermediateSeriesCounter) context.Context {
 	return context.WithValue(ctx, intermediateSeriesCounterKey{}, c)
 }
 
-// intermediateSeriesCounterFromContext returns the counter of the job ctx belongs to, or nil
+// intermediateSeriesCounterFromContext returns the counter of the query ctx belongs to, or nil
 // when it has none.
 func intermediateSeriesCounterFromContext(ctx context.Context) *intermediateSeriesCounter {
 	c, _ := ctx.Value(intermediateSeriesCounterKey{}).(*intermediateSeriesCounter)
