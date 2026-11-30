@@ -425,6 +425,32 @@ func TestTenantRemoteWriteHeadersNotMutateOverrides(t *testing.T) {
 	require.Equal(t, snapshot, sharedHeaders, "repeated getTenantConfig must not mutate the limits override headers map")
 }
 
+func TestTenantRemoteWriteOrgIDHeader(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		add      bool
+		expected []string
+	}{
+		{"injected when enabled", true, []string{enabledRWTenant, enabledRWTenant}},
+		{"user header kept when disabled", false, []string{"org-id", "org-id2"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := cfg
+			c.RemoteWrite.AddOrgIDHeader = tc.add
+			reg := setupRegistry(t, c, newFakeLimits())
+
+			tenantCfg, err := reg.getTenantConfig(enabledRWTenant)
+			require.NoError(t, err)
+
+			var got []string
+			for _, rw := range tenantCfg.RemoteWrite {
+				got = append(got, rw.Headers[user.OrgIDHeaderName])
+			}
+			require.ElementsMatch(t, tc.expected, got)
+		})
+	}
+}
+
 func TestTenantRemoteWriteHeadersConcurrentRefresh(t *testing.T) {
 	var requests atomic.Int64
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
