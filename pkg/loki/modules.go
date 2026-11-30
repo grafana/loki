@@ -2221,6 +2221,12 @@ func (t *Loki) initChunkBuilder() (services.Service, error) {
 	}
 	level.Info(util_log.Logger).Log("msg", "initializing chunk-builder")
 
+	// The Store module loads -schema-config-file, and the chunk-builder does
+	// not depend on it.
+	if err := t.Cfg.SchemaConfig.Load(); err != nil {
+		return nil, fmt.Errorf("failed to load the schema config: %w", err)
+	}
+
 	// The chunk-builder uploads chunks with a chunk client per schema period.
 	// Unlike compactor workers, it creates one for every period, since it
 	// builds chunks for any period that its entries fall in. It does not
