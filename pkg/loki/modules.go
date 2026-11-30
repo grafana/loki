@@ -2281,7 +2281,7 @@ func (t *Loki) initChunkBuilder() (services.Service, error) {
 		chunkClients[periodConfig.From] = chunkClient
 	}
 
-	chunkBuilder, err := chunkbuilder.New(t.Cfg.KafkaConfig, t.Cfg.ChunkBuilder, t.Cfg.SchemaConfig, chunkClients, prometheus.DefaultRegisterer, util_log.Logger)
+	chunkBuilder, err := chunkbuilder.New(t.Cfg.KafkaConfig, t.Cfg.ChunkBuilder, t.Cfg.SchemaConfig, chunkClients, t.chunkBuilderPartitionRing, prometheus.DefaultRegisterer, util_log.Logger)
 	if err != nil {
 		stopClients()
 		return nil, err

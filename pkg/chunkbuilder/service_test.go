@@ -49,19 +49,19 @@ func TestNew(t *testing.T) {
 		cfg := testConfig(t, 0)
 		cfg.Topic = ""
 
-		_, err := New(kafka.Config{}, cfg, schemaCfg, clients, prometheus.NewRegistry(), log.NewNopLogger())
+		_, err := New(kafka.Config{}, cfg, schemaCfg, clients, newFakePartitionRing(nil), prometheus.NewRegistry(), log.NewNopLogger())
 		require.EqualError(t, err, "invalid chunk-builder config: the topic is required")
 	})
 
 	t.Run("returns an error when the kafka config is not valid", func(t *testing.T) {
-		_, err := New(kafka.Config{}, testConfig(t, 0), schemaCfg, clients, prometheus.NewRegistry(), log.NewNopLogger())
+		_, err := New(kafka.Config{}, testConfig(t, 0), schemaCfg, clients, newFakePartitionRing(nil), prometheus.NewRegistry(), log.NewNopLogger())
 		require.ErrorIs(t, err, kafka.ErrMissingKafkaAddress)
 	})
 
 	t.Run("returns an error when a schema period has no chunk client", func(t *testing.T) {
 		twoPeriods := testSchemaConfig("2020-10-24:v13", "2024-01-01:v14")
 
-		_, err := New(testKafkaConfig(t, 1), testConfig(t, 0), twoPeriods, clients, prometheus.NewRegistry(), log.NewNopLogger())
+		_, err := New(testKafkaConfig(t, 1), testConfig(t, 0), twoPeriods, clients, newFakePartitionRing(nil), prometheus.NewRegistry(), log.NewNopLogger())
 		require.EqualError(t, err, "no chunk client for the schema period from 2024-01-01")
 	})
 }
@@ -241,7 +241,7 @@ func TestService_UploadsChunks(t *testing.T) {
 		// The sweep soon finds both chunks idle.
 		cfg.ChunkIdlePeriod = 100 * time.Millisecond
 		cfg.FlushCheckPeriod = 20 * time.Millisecond
-		s, err := New(kafkaCfg, cfg, schemaCfg, clients, prometheus.NewRegistry(), log.NewNopLogger())
+		s, err := New(kafkaCfg, cfg, schemaCfg, clients, newFakePartitionRing(nil), prometheus.NewRegistry(), log.NewNopLogger())
 		require.NoError(t, err)
 		require.NoError(t, services.StartAndAwaitRunning(ctx, s))
 		t.Cleanup(func() {
@@ -433,7 +433,7 @@ func testKafkaConfig(t *testing.T, partitions int32) kafka.Config {
 func newTestKafkaService(kafkaCfg kafka.Config, cfg Config, reg prometheus.Registerer) (*Service, error) {
 	schemaCfg := testSchemaConfig("2020-10-24:v13")
 	clients, _ := newInMemoryChunkClients(schemaCfg)
-	return New(kafkaCfg, cfg, schemaCfg, clients, reg, log.NewNopLogger())
+	return New(kafkaCfg, cfg, schemaCfg, clients, newFakePartitionRing(nil), reg, log.NewNopLogger())
 }
 
 // newInMemoryChunkClients returns a chunk client for every period of
@@ -472,7 +472,8 @@ func newTestServiceWithConfig(t *testing.T, cfg Config, reader *fakeReader, chec
 	newOffsets := func() (partitionOffsets, error) { return offsets, nil }
 	lifecycler, err := newPartitionLifecycler(cfg, 0, prometheus.NewRegistry(), log.NewNopLogger())
 	require.NoError(t, err)
-	s = newService(newReader, newOffsets, b, f, lifecycler, newNext(), cfg.FlushCheckPeriod, log.NewNopLogger())
+	ownership := newOwnershipService(0, newFakePartitionRing(nil), b, cfg.OwnedStreamsCheckInterval, log.NewNopLogger())
+	s = newService(newReader, newOffsets, b, f, lifecycler, ownership, newNext(), cfg.FlushCheckPeriod, log.NewNopLogger())
 	t.Cleanup(func() {
 		require.True(t, offsets.isClosed(), "the service closes the Kafka client of its offsets")
 	})

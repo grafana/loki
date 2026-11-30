@@ -96,6 +96,11 @@ type stream struct {
 	last lastEntry
 	// highest is the newest timestamp of the stream's entries.
 	highest time.Time
+	// notOwned reports that the partition ring routes the stream to another
+	// partition, so the sweep finalizes its open chunk, as ingesters flush
+	// the streams they do not own. A new stream is owned until the next
+	// check, as in ingesters.
+	notOwned bool
 }
 
 // head returns the open chunk of s, or nil.
@@ -275,15 +280,22 @@ func (b *builder) finalize(s *stream, c *chunkDesc, reason string) {
 }
 
 // sweep finalizes the open chunks that had no append for the chunk idle period
-// at now, queues the flush of the streams that still hold finalized chunks,
-// and removes the streams without chunks, as the ingester's sweepUsers.
+// at now, and those of the streams that the partition ring routes to another
+// partition. It queues the flush of the streams that still hold finalized
+// chunks, and removes the streams without chunks, as the ingester's
+// sweepUsers.
 func (b *builder) sweep(now time.Time) {
 	for _, t := range b.tenantList() {
 		for _, s := range t.streamList() {
 			s.chunkMtx.Lock()
-			if c := s.head(); c != nil && now.Sub(c.lastUpdated) > b.cfg.ChunkIdlePeriod {
+			c := s.head()
+			switch {
+			case c != nil && now.Sub(c.lastUpdated) > b.cfg.ChunkIdlePeriod:
+				// Idleness comes first, as in ingesters.
 				b.finalize(s, c, finalizeIdle)
-			} else if s.hasUnflushed() {
+			case c != nil && s.notOwned:
+				b.finalize(s, c, finalizeNotOwned)
+			case s.hasUnflushed():
 				// A flush that failed after all its retries left its chunks
 				// here.
 				b.enqueue(t.id, s.fp, s.oldestFrom())
@@ -291,7 +303,7 @@ func (b *builder) sweep(now time.Time) {
 			empty := len(s.chunks) == 0
 			s.chunkMtx.Unlock()
 			if empty {
-				t.removeIfEmpty(s)
+				b.removeIfEmpty(t, s)
 			}
 		}
 	}
@@ -348,6 +360,7 @@ func (b *builder) discard() (open, unflushed int) {
 	b.metrics.openBytes.Set(0)
 	b.metrics.unflushedChunks.Set(0)
 	b.metrics.unflushedBytes.Set(0)
+	b.metrics.notOwnedStreams.Set(0)
 	return open, unflushed
 }
 
@@ -411,15 +424,56 @@ func (t *tenant) streamList() []*stream {
 	return out
 }
 
-// removeIfEmpty removes s if it has no chunks. A push that found s holds its
-// lock, so s is checked again under both locks.
-func (t *tenant) removeIfEmpty(s *stream) {
+// removeIfEmpty removes s, a stream of t, if it has no chunks. A push that
+// found s holds its lock, so s is checked again under both locks, which also
+// keep an ownership check from flagging s while it goes.
+func (b *builder) removeIfEmpty(t *tenant, s *stream) {
 	t.consistencyMtx.Lock()
 	defer t.consistencyMtx.Unlock()
 	s.chunkMtx.Lock()
 	defer s.chunkMtx.Unlock()
 	if len(s.chunks) == 0 && t.streams[s.fp] == s {
 		delete(t.streams, s.fp)
+		if s.notOwned {
+			b.metrics.notOwnedStreams.Dec()
+		}
+	}
+}
+
+// updateOwnership flags the streams of t that owned reports as routed to
+// another partition, as the ingester's updateOwnedStreams. It clears every
+// flag first and stops at the first error, so it fails open: the streams that
+// it did not reach count as owned. It holds the read lock of the tenant's
+// streams for the whole check, as the ingester's.
+func (b *builder) updateOwnership(t *tenant, owned func(*stream) (bool, error)) error {
+	t.consistencyMtx.RLock()
+	defer t.consistencyMtx.RUnlock()
+	for _, s := range t.streams {
+		b.setNotOwned(s, false)
+	}
+	for _, s := range t.streams {
+		ok, err := owned(s)
+		if err != nil {
+			return err
+		}
+		b.setNotOwned(s, !ok)
+	}
+	return nil
+}
+
+// setNotOwned sets the flag of s, which must be in its tenant's streams, and
+// the gauge of not owned streams.
+func (b *builder) setNotOwned(s *stream, notOwned bool) {
+	s.chunkMtx.Lock()
+	defer s.chunkMtx.Unlock()
+	if s.notOwned == notOwned {
+		return
+	}
+	s.notOwned = notOwned
+	if notOwned {
+		b.metrics.notOwnedStreams.Inc()
+	} else {
+		b.metrics.notOwnedStreams.Dec()
 	}
 }
 

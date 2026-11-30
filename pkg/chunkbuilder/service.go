@@ -49,6 +49,9 @@ type Service struct {
 	// lifecycler registers the chunk-builder as the owner of its partition in
 	// the partition ring, as the partition ingester's.
 	lifecycler *ring.PartitionInstanceLifecycler
+	// ownership flags the streams that the partition ring routes to another
+	// partition, as the ingester's recalculateOwnedStreams.
+	ownership services.Service
 	// next is the next offset to consume, or -1 before the first record. The
 	// consumers set it, and the offset lag is measured from it.
 	next             *atomic.Int64
@@ -69,9 +72,9 @@ type Service struct {
 // cfg.InstanceID names, as for partition ingesters. It consumes cfg.Topic with
 // the rest of kafkaCfg, uploads each chunk with the client in chunkClients of
 // its schema period in schemaCfg, and registers the partition in the
-// chunk-builders' partition ring. Every period needs a client. The service
-// stops the clients.
-func New(kafkaCfg kafka.Config, cfg Config, schemaCfg config.SchemaConfig, chunkClients map[config.DayTime]chunkclient.Client, reg prometheus.Registerer, logger log.Logger) (*Service, error) {
+// chunk-builders' partition ring, which partitionRing watches. Every period
+// needs a client. The service stops the clients.
+func New(kafkaCfg kafka.Config, cfg Config, schemaCfg config.SchemaConfig, chunkClients map[config.DayTime]chunkclient.Client, partitionRing ring.PartitionRingReader, reg prometheus.Registerer, logger log.Logger) (*Service, error) {
 	logger = log.With(logger, "component", componentName)
 
 	if err := cfg.Validate(); err != nil {
@@ -143,7 +146,8 @@ func New(kafkaCfg kafka.Config, cfg Config, schemaCfg config.SchemaConfig, chunk
 			autoCreate: readerCfg.AutoCreateTopicEnabled,
 		}, nil
 	}
-	s := newService(newReader, newOffsets, b, f, lifecycler, next, cfg.FlushCheckPeriod, partitionLogger)
+	ownership := newOwnershipService(partitionID, partitionRing, b, cfg.OwnedStreamsCheckInterval, partitionLogger)
+	s := newService(newReader, newOffsets, b, f, lifecycler, ownership, next, cfg.FlushCheckPeriod, partitionLogger)
 	s.closers = []func(){writer.stop}
 	return s, nil
 }
@@ -160,14 +164,17 @@ func consumerWorkers(configured int) int {
 
 // newService returns a Service whose reader, from newReader, applies the
 // records of the partition to b, whose flusher uploads the chunks that b
-// finalizes, and whose lifecycler registers the partition in the partition
-// ring. next is the next offset to consume, which the reader's consumers set.
+// finalizes, whose lifecycler registers the partition in the partition ring,
+// and whose ownership flags the streams that the ring routes to another
+// partition. next is the next offset to consume, which the reader's consumers
+// set.
 func newService(
 	newReader func() (services.Service, error),
 	newOffsets func() (partitionOffsets, error),
 	b *builder,
 	f *flusher,
 	lifecycler *ring.PartitionInstanceLifecycler,
+	ownership services.Service,
 	next *atomic.Int64,
 	flushCheckPeriod time.Duration,
 	logger log.Logger,
@@ -178,6 +185,7 @@ func newService(
 		builder:          b,
 		flusher:          f,
 		lifecycler:       lifecycler,
+		ownership:        ownership,
 		next:             next,
 		flushCheckPeriod: flushCheckPeriod,
 		lagPollInterval:  offsetLagPollInterval,
@@ -193,8 +201,8 @@ func newService(
 // starting implements [services.StartingFn]. It starts the offset lag polls,
 // the flush workers and the sweep before the reader, as ingesters do, so the
 // chunks of the reader's catch-up upload too, and the lag shows its progress.
-// It starts the partition ring lifecycler last, once the reader caught up, as
-// the partition ingester does.
+// It starts the owned streams checks and then the partition ring lifecycler
+// once the reader caught up, as the partition ingester does.
 func (s *Service) starting(ctx context.Context) error {
 	level.Info(s.logger).Log("msg", "starting")
 	offsets, err := s.newOffsets()
@@ -229,6 +237,12 @@ func (s *Service) starting(ctx context.Context) error {
 		s.abortStart()
 		return fmt.Errorf("failed to start the partition reader: %w", err)
 	}
+	// The ownership checks start once the reader caught up, as in ingesters,
+	// so the streams of the catch-up are not flushed as not owned.
+	if err := services.StartAndAwaitRunning(ctx, s.ownership); err != nil {
+		s.abortStart()
+		return fmt.Errorf("failed to start the owned streams checks: %w", err)
+	}
 	// The lifecycler registers the owner of the partition, and creates the
 	// partition in the PENDING state if it is missing. The partition becomes
 	// ACTIVE once it has had enough owners for long enough.
@@ -244,6 +258,7 @@ func (s *Service) abortStart() {
 	// Wait until the reader stops pushing, since the flusher cannot take
 	// flushes once it stops. A service that never started stops at once.
 	_ = services.StopAndAwaitTerminated(context.Background(), s.reader)
+	_ = services.StopAndAwaitTerminated(context.Background(), s.ownership)
 	_ = services.StopAndAwaitTerminated(context.Background(), s.lifecycler)
 	s.closeWatcher()
 	s.stopSweep()
@@ -266,10 +281,11 @@ func (s *Service) running(ctx context.Context) error {
 
 // stopping implements [services.StoppingFn]. It stops the reader first, so
 // nothing pushes or enqueues while the sweep and the flush workers stop, then
-// the lifecycler, as the partition ingester does.
+// the owned streams checks and the lifecycler, as the partition ingester does.
 func (s *Service) stopping(failureCase error) error {
 	level.Info(s.logger).Log("msg", "stopping")
 	s.stopService(s.reader, "partition reader")
+	s.stopService(s.ownership, "owned streams checks")
 	// The lifecycler keeps the owner of the partition in the ring, as the
 	// partition ingester's.
 	s.stopService(s.lifecycler, "partition ring lifecycler")

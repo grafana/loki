@@ -57,10 +57,13 @@ func TestService_RegistersItsPartition(t *testing.T) {
 
 		<-reader.starting
 		require.Empty(t, partitionRing(t, cfg.PartitionRing.KVStore.Mock).Partitions, "the partition is not registered while the reader catches up")
+		require.Equal(t, services.New, s.ownership.State(), "the streams of the catch-up are not checked")
 		close(reader.caughtUp)
 		require.NoError(t, s.AwaitRunning(ctx))
 		require.Equal(t, []string{"chunk-builder-0"}, ownersOf(partitionRing(t, cfg.PartitionRing.KVStore.Mock), 0))
+		require.Equal(t, services.Running, s.ownership.State())
 		require.NoError(t, services.StopAndAwaitTerminated(ctx, s))
+		require.Equal(t, services.Terminated, s.ownership.State())
 	})
 }
 
