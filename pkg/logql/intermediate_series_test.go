@@ -275,52 +275,61 @@ func TestDefaultEvaluator_ShouldCountBothLegsOfABinaryOperationAgainstOneCounter
 	require.Equal(t, int64(2*numSeries), counter.Peak())
 }
 
-func TestBatchRangeVectorIterator_ShouldNotCountALabelSetThatFailsToParse(t *testing.T) {
+func TestRangeVectorIterator_ShouldNotRaiseThePeakForALabelSetThatFailsToParse(t *testing.T) {
 	var (
 		start = time.Unix(10, 0)
 		end   = time.Unix(30, 0)
 		count = &syntax.RangeAggregationExpr{Operation: syntax.OpRangeTypeCount}
 	)
-	it := iter.NewPeekingSampleIterator(iter.NewSeriesIterator(logproto.Series{
-		Labels:     "not a label set",
-		Samples:    []logproto.Sample{{Timestamp: start.Add(time.Second).UnixNano(), Value: 1}},
-		StreamHash: 1,
-	}))
+	newSeries := func(lbs string, hash uint64, ts time.Time) iter.SampleIterator {
+		return iter.NewSeriesIterator(logproto.Series{
+			Labels:     lbs,
+			Samples:    []logproto.Sample{{Timestamp: ts.UnixNano(), Value: 1}},
+			StreamHash: hash,
+		})
+	}
 
-	counter := newIntermediateSeriesCounter(0)
-	rangeIt, err := newTimestampFirstRangeVectorIterator(it, count, (10 * time.Second).Nanoseconds(), (5 * time.Second).Nanoseconds(), start.UnixNano(), end.UnixNano(), 0, iteratorLimits{counter: counter})
-	require.NoError(t, err)
+	// A range longer than the step overlaps, so the iterator batches; a shorter one streams.
+	for name, kind := range map[string]struct {
+		selRange time.Duration
+		firstTS  time.Time
+		secondTS time.Time
+		wantType RangeVectorIterator
+	}{
+		"batch":  {selRange: 10 * time.Second, firstTS: start.Add(time.Second), secondTS: start.Add(2 * time.Second), wantType: &batchRangeVectorIterator{}},
+		"stream": {selRange: 2 * time.Second, firstTS: start.Add(-time.Second), secondTS: start.Add(-500 * time.Millisecond), wantType: &streamRangeVectorIterator{}},
+	} {
+		for caseName, tc := range map[string]struct {
+			badFirst bool
+			wantPeak int64
+		}{
+			"as the first label":  {badFirst: true, wantPeak: 0},
+			"after a valid label": {badFirst: false, wantPeak: 1},
+		} {
+			t.Run(name+"/"+caseName, func(t *testing.T) {
+				series := []iter.SampleIterator{newSeries("not a label set", 2, kind.firstTS)}
+				if !tc.badFirst {
+					series = []iter.SampleIterator{
+						newSeries(`{app="a"}`, 1, kind.firstTS),
+						newSeries("not a label set", 2, kind.secondTS),
+					}
+				}
 
-	require.ErrorContains(t, drain(rangeIt), "failed to parse metric")
-	require.Zero(t, counter.Current())
-	require.Zero(t, counter.Peak())
-}
+				counter := newIntermediateSeriesCounter(0)
+				it := iter.NewPeekingSampleIterator(iter.NewTimestampFirstSortSampleIterator(series))
+				rangeIt, err := newTimestampFirstRangeVectorIterator(it, count, kind.selRange.Nanoseconds(), (5 * time.Second).Nanoseconds(), start.UnixNano(), end.UnixNano(), 0, iteratorLimits{counter: counter})
+				require.NoError(t, err)
+				require.IsType(t, kind.wantType, rangeIt)
 
-func TestBatchRangeVectorIterator_ShouldNotRaiseThePeakForALabelSetThatFailsToParseAfterValidOnes(t *testing.T) {
-	var (
-		start = time.Unix(10, 0)
-		end   = time.Unix(30, 0)
-		count = &syntax.RangeAggregationExpr{Operation: syntax.OpRangeTypeCount}
-	)
-	good := iter.NewSeriesIterator(logproto.Series{
-		Labels:     `{app="a"}`,
-		Samples:    []logproto.Sample{{Timestamp: start.Add(time.Second).UnixNano(), Value: 1}},
-		StreamHash: 1,
-	})
-	bad := iter.NewSeriesIterator(logproto.Series{
-		Labels:     "not a label set",
-		Samples:    []logproto.Sample{{Timestamp: start.Add(2 * time.Second).UnixNano(), Value: 1}},
-		StreamHash: 2,
-	})
-	it := iter.NewPeekingSampleIterator(iter.NewTimestampFirstSortSampleIterator([]iter.SampleIterator{good, bad}))
+				require.ErrorContains(t, drain(rangeIt), "failed to parse metric")
+				require.Equal(t, tc.wantPeak, counter.Current())
+				require.Equal(t, tc.wantPeak, counter.Peak())
 
-	counter := newIntermediateSeriesCounter(0)
-	rangeIt, err := newTimestampFirstRangeVectorIterator(it, count, (10 * time.Second).Nanoseconds(), (5 * time.Second).Nanoseconds(), start.UnixNano(), end.UnixNano(), 0, iteratorLimits{counter: counter})
-	require.NoError(t, err)
-
-	require.ErrorContains(t, drain(rangeIt), "failed to parse metric")
-	require.Equal(t, int64(1), counter.Current())
-	require.Equal(t, int64(1), counter.Peak())
+				require.NoError(t, rangeIt.Close())
+				require.Zero(t, counter.Current())
+			})
+		}
+	}
 }
 
 func TestBatchRangeVectorIterator_ShouldReleaseItsLabelSetsOnClose(t *testing.T) {
@@ -381,46 +390,6 @@ func TestStreamRangeVectorIterator_ShouldNotReleaseAReservationItNeverMade(t *te
 	require.NoError(t, rangeIt.Close())
 	require.NoError(t, rangeIt.Close())
 	require.Equal(t, int64(1), counter.Current(), "the reservation belongs to another iterator")
-}
-
-func TestStreamRangeVectorIterator_ShouldNotRaiseThePeakForALabelSetThatFailsToParse(t *testing.T) {
-	var (
-		start = time.Unix(10, 0)
-		end   = time.Unix(30, 0)
-		count = &syntax.RangeAggregationExpr{Operation: syntax.OpRangeTypeCount}
-	)
-	newSeries := func(lbs string, hash uint64, ts time.Time) iter.SampleIterator {
-		return iter.NewSeriesIterator(logproto.Series{
-			Labels:     lbs,
-			Samples:    []logproto.Sample{{Timestamp: ts.UnixNano(), Value: 1}},
-			StreamHash: hash,
-		})
-	}
-	good := func() iter.SampleIterator { return newSeries(`{app="a"}`, 1, start.Add(-time.Second)) }
-	bad := func() iter.SampleIterator { return newSeries("not a label set", 2, start.Add(-500*time.Millisecond)) }
-
-	for name, tc := range map[string]struct {
-		series   func() []iter.SampleIterator
-		wantPeak int64
-	}{
-		"as the first label":  {series: func() []iter.SampleIterator { return []iter.SampleIterator{bad()} }, wantPeak: 0},
-		"after a valid label": {series: func() []iter.SampleIterator { return []iter.SampleIterator{good(), bad()} }, wantPeak: 1},
-	} {
-		t.Run(name, func(t *testing.T) {
-			counter := newIntermediateSeriesCounter(0)
-			it := iter.NewPeekingSampleIterator(iter.NewTimestampFirstSortSampleIterator(tc.series()))
-			rangeIt, err := newTimestampFirstRangeVectorIterator(it, count, (2 * time.Second).Nanoseconds(), (5 * time.Second).Nanoseconds(), start.UnixNano(), end.UnixNano(), 0, iteratorLimits{counter: counter})
-			require.NoError(t, err)
-			require.IsType(t, &streamRangeVectorIterator{}, rangeIt)
-
-			require.ErrorContains(t, drain(rangeIt), "failed to parse metric")
-			require.Equal(t, tc.wantPeak, counter.Current())
-			require.Equal(t, tc.wantPeak, counter.Peak())
-
-			require.NoError(t, rangeIt.Close())
-			require.Zero(t, counter.Current())
-		})
-	}
 }
 
 func TestStreamRangeVectorIterator_ShouldCountLabelSetsPerStep(t *testing.T) {

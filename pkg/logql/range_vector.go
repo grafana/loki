@@ -497,7 +497,7 @@ type streamRangeVectorIterator struct {
 	metrics                              map[string]labels.Labels
 	at                                   []promql.Sample
 	limits                               iteratorLimits
-	counterReserved                      int //number of label sets reserved from the limits counter
+	counterReserved                      int // number of label sets reserved from the limits counter for the current step; the limit applies per step, not to the whole operation
 	err                                  error
 }
 
