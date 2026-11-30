@@ -8,7 +8,6 @@ import (
 	"math/rand"
 	"net/http"
 	"os"
-	"path"
 	"path/filepath"
 	"runtime/pprof"
 	"sync"
@@ -20,7 +19,6 @@ import (
 	"github.com/grafana/dskit/concurrency"
 	"github.com/grafana/dskit/kv"
 	"github.com/grafana/dskit/modules"
-	"github.com/grafana/dskit/multierror"
 	"github.com/grafana/dskit/ring"
 	"github.com/grafana/dskit/services"
 	"github.com/grafana/dskit/tenant"
@@ -62,6 +60,7 @@ import (
 	"github.com/grafana/loki/v3/pkg/util"
 	util_log "github.com/grafana/loki/v3/pkg/util/log"
 	server_util "github.com/grafana/loki/v3/pkg/util/server"
+	"github.com/grafana/loki/v3/pkg/util/shutdownmarker"
 	"github.com/grafana/loki/v3/pkg/util/wal"
 	"github.com/grafana/loki/v3/pkg/validation"
 )
@@ -69,8 +68,6 @@ import (
 const (
 	// RingKey is the key under which we store the ingesters ring in the KVStore.
 	RingKey = "ring"
-
-	shutdownMarkerFilename = "shutdown-requested.txt"
 
 	// PartitionRingKey is the key under which we store the partitions ring used by the "ingest storage".
 	PartitionRingKey  = "ingester-partitions-key"
@@ -649,8 +646,8 @@ func (i *Ingester) starting(ctx context.Context) (err error) {
 
 	i.InitFlushQueues()
 
-	shutdownMarkerPath := path.Join(i.cfg.ShutdownMarkerPath, shutdownMarkerFilename)
-	shutdownMarker, err := shutdownMarkerExists(shutdownMarkerPath)
+	shutdownMarkerPath := shutdownmarker.GetPath(i.cfg.ShutdownMarkerPath)
+	shutdownMarker, err := shutdownmarker.Exists(shutdownMarkerPath)
 	if err != nil {
 		return fmt.Errorf("failed to check ingester shutdown marker: %w", err)
 	}
@@ -780,13 +777,13 @@ func (i *Ingester) stopIncomingRequests() {
 
 // removeShutdownMarkerFile removes the shutdown marker if it exists. Any errors are logged.
 func (i *Ingester) removeShutdownMarkerFile() {
-	shutdownMarkerPath := path.Join(i.cfg.ShutdownMarkerPath, shutdownMarkerFilename)
-	exists, err := shutdownMarkerExists(shutdownMarkerPath)
+	shutdownMarkerPath := shutdownmarker.GetPath(i.cfg.ShutdownMarkerPath)
+	exists, err := shutdownmarker.Exists(shutdownMarkerPath)
 	if err != nil {
 		level.Error(i.logger).Log("msg", "error checking shutdown marker file exists", "err", err)
 	}
 	if exists {
-		err = removeShutdownMarker(shutdownMarkerPath)
+		err = shutdownmarker.Remove(shutdownMarkerPath)
 		if err != nil {
 			level.Error(i.logger).Log("msg", "error removing shutdown marker file", "err", err)
 		}
@@ -848,11 +845,11 @@ func (i *Ingester) PrepareShutdown(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusInternalServerError)
 		return
 	}
-	shutdownMarkerPath := path.Join(i.cfg.ShutdownMarkerPath, shutdownMarkerFilename)
+	shutdownMarkerPath := shutdownmarker.GetPath(i.cfg.ShutdownMarkerPath)
 
 	switch r.Method {
 	case http.MethodGet:
-		exists, err := shutdownMarkerExists(shutdownMarkerPath)
+		exists, err := shutdownmarker.Exists(shutdownMarkerPath)
 		if err != nil {
 			level.Error(i.logger).Log("msg", "unable to check for prepare-shutdown marker file", "path", shutdownMarkerPath, "err", err)
 			w.WriteHeader(http.StatusInternalServerError)
@@ -865,7 +862,7 @@ func (i *Ingester) PrepareShutdown(w http.ResponseWriter, r *http.Request) {
 			util.WriteTextResponse(w, "unset")
 		}
 	case http.MethodPost:
-		if err := createShutdownMarker(shutdownMarkerPath); err != nil {
+		if err := shutdownmarker.Create(shutdownMarkerPath); err != nil {
 			level.Error(i.logger).Log("msg", "unable to create prepare-shutdown marker file", "path", shutdownMarkerPath, "err", err)
 			w.WriteHeader(http.StatusInternalServerError)
 			return
@@ -876,7 +873,7 @@ func (i *Ingester) PrepareShutdown(w http.ResponseWriter, r *http.Request) {
 
 		w.WriteHeader(http.StatusNoContent)
 	case http.MethodDelete:
-		if err := removeShutdownMarker(shutdownMarkerPath); err != nil {
+		if err := shutdownmarker.Remove(shutdownMarkerPath); err != nil {
 			level.Error(i.logger).Log("msg", "unable to remove prepare-shutdown marker file", "path", shutdownMarkerPath, "err", err)
 			w.WriteHeader(http.StatusInternalServerError)
 			return
@@ -918,74 +915,6 @@ func (i *Ingester) unsetPrepareShutdown() {
 	i.lifecycler.SetUnregisterOnShutdown(i.cfg.LifecyclerConfig.UnregisterOnShutdown)
 	i.terminateOnShutdown = false
 	i.metrics.shutdownMarker.Set(0)
-}
-
-// createShutdownMarker writes a marker file to disk to indicate that an ingester is
-// going to be scaled down in the future. The presence of this file means that an ingester
-// should flush and upload all data when stopping.
-func createShutdownMarker(p string) error {
-	// Write the file, fsync it, then fsync the containing directory in order to guarantee
-	// it is persisted to disk. From https://man7.org/linux/man-pages/man2/fsync.2.html
-	//
-	// > Calling fsync() does not necessarily ensure that the entry in the
-	// > directory containing the file has also reached disk.  For that an
-	// > explicit fsync() on a file descriptor for the directory is also
-	// > needed.
-	file, err := os.Create(p)
-	if err != nil {
-		return err
-	}
-
-	merr := multierror.New()
-	_, err = file.WriteString(time.Now().UTC().Format(time.RFC3339))
-	merr.Add(err)
-	merr.Add(file.Sync())
-	merr.Add(file.Close())
-
-	if err := merr.Err(); err != nil {
-		return err
-	}
-
-	dir, err := os.OpenFile(path.Dir(p), os.O_RDONLY, 0o777)
-	if err != nil {
-		return err
-	}
-
-	merr.Add(dir.Sync())
-	merr.Add(dir.Close())
-	return merr.Err()
-}
-
-// removeShutdownMarker removes the shutdown marker file if it exists.
-func removeShutdownMarker(p string) error {
-	err := os.Remove(p)
-	if err != nil && !os.IsNotExist(err) {
-		return err
-	}
-
-	dir, err := os.OpenFile(path.Dir(p), os.O_RDONLY, 0o777)
-	if err != nil {
-		return err
-	}
-
-	merr := multierror.New()
-	merr.Add(dir.Sync())
-	merr.Add(dir.Close())
-	return merr.Err()
-}
-
-// shutdownMarkerExists returns true if the shutdown marker file exists, false otherwise
-func shutdownMarkerExists(p string) (bool, error) {
-	s, err := os.Stat(p)
-	if err != nil && os.IsNotExist(err) {
-		return false, nil
-	}
-
-	if err != nil {
-		return false, err
-	}
-
-	return s.Mode().IsRegular(), nil
 }
 
 // ShutdownHandler handles a graceful shutdown of the ingester service and
