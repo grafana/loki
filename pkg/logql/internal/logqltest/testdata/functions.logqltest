@@ -183,8 +183,9 @@ eval instant at 60s approx_topk(sum by (app, pod) (count_over_time({app=~"foo|ba
   expect fail msg: parameter required
 
 # approx_topk() inside a binary operation:
-# - The query frontend must not split it by range. It once panicked there.
 # - The literal side makes the query splittable by range.
+# - The query-frontend must not split approx_topk() by range. It panicked there before.
+#   TestLogQLScripts_InstantQuerySplitting runs this file with splitting on.
 # - The result is the approx_topk() value as a percentage of the total.
 clear
 load
