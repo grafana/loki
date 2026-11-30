@@ -294,7 +294,6 @@ type Limits struct {
 	TSDBShardedIndexShardFactor int `yaml:"tsdb_sharded_index_shard_factor" json:"tsdb_sharded_index_shard_factor" category:"experimental" doc:"hidden"`
 
 	// Config previously located in pkg/runtime/config.go
-
 	LogStreamCreation           bool     `yaml:"log_stream_creation" json:"log_stream_creation"`
 	LogPushRequest              bool     `yaml:"log_push_request" json:"log_push_request"`
 	LogHashOfLabels             bool     `yaml:"log_hash_of_labels" json:"log_hash_of_labels"`
