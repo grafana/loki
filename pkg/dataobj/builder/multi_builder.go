@@ -119,10 +119,15 @@ type splitStreams struct {
 // Append appends the lines of stream to the builders of their ToC windows.
 //
 // If an error follows a successful append of the same record, the lines that
-// were appended stay in their builders. The returned result then has a non-zero
-// Appended. The caller must treat the record as processed, so that the next
-// flush raises the ToC watermark over these lines. A restart then does not
-// append them again.
+// were appended stay in their builders.
+//
+// If the error does not wrap errUnrecoverable, the caller skips the record and
+// treats it as processed. The next flush then raises the ToC watermark over the
+// lines that were appended, and a restart does not append them again.
+//
+// If the error wraps errUnrecoverable, the caller must stop and read the record
+// again. The record is not complete in the builders, so the caller must not
+// raise the offset over it.
 func (m *MultiObjectBuilder) Append(ctx context.Context, tenant string, stream logproto.Stream, recTime time.Time, offset int64) (AppendResult, error) {
 	var res AppendResult
 

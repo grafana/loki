@@ -60,10 +60,9 @@ type flushCommitterImpl struct {
 	partition int32
 	logger    log.Logger
 
-	// concurrency is the maximum number of ToC windows that one flush has in
-	// progress. A ToC window in progress holds the sorted object of one builder at a
-	// time, so concurrency also bounds the sorted objects in memory. It is at
-	// least 1.
+	// concurrency is the maximum number of ToCs that one flush has in progress.
+	// A ToC in progress holds the sorted object of one builder at a time, so
+	// concurrency also bounds the sorted objects in memory. It is at least 1.
 	concurrency int
 
 	metrics *flushCommitterMetrics

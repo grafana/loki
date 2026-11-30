@@ -19,6 +19,10 @@ import (
 )
 
 type multiBuilder interface {
+	// Append appends the lines of a record. After an error that does not wrap
+	// errUnrecoverable, the caller skips the record and treats it as processed,
+	// also if Append added part of it. After an error that wraps errUnrecoverable,
+	// the caller must stop and read the record again.
 	Append(ctx context.Context, tenant string, stream logproto.Stream, recTime time.Time, offset int64) (AppendResult, error)
 	GetEstimatedSize() int
 	IsFull() bool
