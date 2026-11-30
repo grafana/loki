@@ -43,6 +43,12 @@ func TestClassifyFailure(t *testing.T) {
 		},
 		{"interval_limit", logqlerr.ErrIntervalLimit, FailureLimit, "interval_limit"},
 		{"series_limit", logqlerr.NewSeriesLimitError(100), FailureLimit, "series_limit"},
+		{
+			// Matched by sentinel and message, like series_limit; neither is matched once it has crossed the wire.
+			"intermediate_series_limit",
+			fmt.Errorf("evaluating query: %w", error(logqlerr.NewIntermediateSeriesLimitError(100))),
+			FailureLimit, "intermediate_series_limit",
+		},
 		{"blocked", logqlerr.ErrBlocked, FailureBlocked, "blocked_by_policy"},
 		{"parse", logqlerr.ErrParse, FailureSyntax, "parse"},
 		{"pipeline", logqlerr.ErrPipeline, FailureSyntax, "pipeline"},

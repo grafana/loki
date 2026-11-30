@@ -56,6 +56,8 @@ func ClassifyFailure(err error) (category, reason string) {
 		return FailureLimit, "querier_too_large"
 	case errors.Is(err, logqlerr.ErrIntervalLimit):
 		return FailureLimit, "interval_limit"
+	case errors.Is(err, logqlerr.ErrLimit) && strings.Contains(err.Error(), logqlerr.IntermediateSeriesLimitErrorPrefix):
+		return FailureLimit, "intermediate_series_limit"
 	case errors.Is(err, logqlerr.ErrLimit):
 		return FailureLimit, "series_limit"
 	case errors.Is(err, logqlerr.ErrBlocked):
