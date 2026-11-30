@@ -2582,6 +2582,7 @@ flush_op_backoff:
   [max_retries: <int> | default = 10]
 
 # The timeout of one attempt to flush a stream, as -ingester.flush-op-timeout.
+# It also bounds the build and upload of each staged TSDB file.
 # CLI flag: -chunk-builder.flush-op-timeout
 [flush_op_timeout: <duration> | default = 10m]
 

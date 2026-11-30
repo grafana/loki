@@ -118,6 +118,30 @@ func TestStager_UploadsABodyThatCanSeek(t *testing.T) {
 	require.Zero(t, objects.unseekableBodies(), "every staged upload has a body that can seek")
 }
 
+// TestStager_FailsAnUploadThatStalls checks that an upload that stalls fails
+// once the flush op timeout passes, so the next check tries again instead of
+// waiting for it forever.
+func TestStager_FailsAnUploadThatStalls(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		objects := newFlakyObjectClient()
+		ix, m := newTestIndexerWithClient(t, testSchemaConfig("2020-10-24:v13"), objects)
+		start := time.Now()
+		ix.head.reset(start)
+		ix.head.append("tenant", labels.FromStrings("app", "a"), 1, testMeta(1, base, base))
+
+		objects.stallNext(1)
+		_, err := ix.rotate(context.Background(), start.Add(time.Minute), true)
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		require.Equal(t, testBuilderConfig(t).FlushOpTimeout, time.Since(start), "the upload fails once the flush op timeout passes")
+		require.Equal(t, 1.0, testutil.ToFloat64(m.tsdbStagingFailures))
+		require.Equal(t, 1.0, testutil.ToFloat64(m.tsdbPendingChunks))
+
+		keys, err := ix.rotate(context.Background(), time.Now(), false)
+		require.NoError(t, err)
+		require.Equal(t, []string{stagedObjectKey(table0, start, "chunk-builder-3")}, keys, "the next check stages the rotated head")
+	})
+}
+
 func TestIndexer_StagesNothingForAnEmptyHead(t *testing.T) {
 	ix, objects, m := newTestIndexer(t, testSchemaConfig("2020-10-24:v13"))
 	ix.head.reset(headStart)
@@ -421,13 +445,15 @@ func sortedKeys[V any](m map[string]V) []string {
 }
 
 // A flakyObjectClient is an in-memory object store that fails the uploads of
-// keys that contain what failKeysWith sets. It counts the uploads of each key,
-// and the uploads whose body cannot seek.
+// keys that contain what failKeysWith sets, and stalls the number of uploads
+// that stallNext sets until their context ends. It counts the uploads of each
+// key, and the uploads whose body cannot seek.
 type flakyObjectClient struct {
 	*testutils.InMemoryObjectClient
 
 	mtx        sync.Mutex
 	failWith   string
+	stalls     int
 	putCount   map[string]int
 	unseekable int
 }
@@ -442,7 +468,15 @@ func (c *flakyObjectClient) PutObject(ctx context.Context, key string, object io
 	if _, ok := object.(io.Seeker); !ok {
 		c.unseekable++
 	}
+	stall := c.stalls > 0
+	if stall {
+		c.stalls--
+	}
 	c.mtx.Unlock()
+	if stall {
+		<-ctx.Done()
+		return ctx.Err()
+	}
 	if fail {
 		return errors.New("injected upload failure")
 	}
@@ -461,6 +495,13 @@ func (c *flakyObjectClient) failKeysWith(s string) {
 	c.mtx.Lock()
 	defer c.mtx.Unlock()
 	c.failWith = s
+}
+
+// stallNext stalls the next n uploads until their context ends.
+func (c *flakyObjectClient) stallNext(n int) {
+	c.mtx.Lock()
+	defer c.mtx.Unlock()
+	c.stalls = n
 }
 
 func (c *flakyObjectClient) unseekableBodies() int {

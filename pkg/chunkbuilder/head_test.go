@@ -259,6 +259,25 @@ func TestIndexer_RotateUntilStagedTriesAgain(t *testing.T) {
 	})
 }
 
+// TestIndexer_RotateUntilStagedTriesAgainAfterAStall checks that a stop after
+// prepare-shutdown does not wait forever for an upload that stalls: the
+// upload fails once the flush op timeout passes, and the next attempt stages
+// the head.
+func TestIndexer_RotateUntilStagedTriesAgainAfterAStall(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		objects := newFlakyObjectClient()
+		ix, m := newTestIndexerWithClient(t, testSchemaConfig("2020-10-24:v13"), objects)
+		ix.head.reset(time.Now())
+		ix.head.append("tenant", labels.FromStrings("app", "a"), 1, testMeta(1, base, base))
+
+		objects.stallNext(1)
+		ix.rotateUntilStaged()
+		require.Len(t, readStaged(t, objects.InMemoryObjectClient), 1)
+		require.Equal(t, 1.0, testutil.ToFloat64(m.tsdbStagingFailures))
+		require.Zero(t, testutil.ToFloat64(m.tsdbPendingChunks))
+	})
+}
+
 // stagedObjects returns the in-memory object store that the indexer of s
 // stages to, below its prefixed client.
 func stagedObjects(t *testing.T, s *Service) *testutils.InMemoryObjectClient {

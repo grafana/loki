@@ -54,7 +54,7 @@ func newIndexer(cfg Config, schemaCfg config.SchemaConfig, clients map[config.Da
 	if err := validateStagingPrefix(cfg.TSDBStagingPathPrefix, schemaCfg); err != nil {
 		return nil, err
 	}
-	s, err := newStager(cfg.TSDBStagingPathPrefix, nodeName, schemaCfg, clients, metrics)
+	s, err := newStager(cfg.TSDBStagingPathPrefix, nodeName, cfg.FlushOpTimeout, schemaCfg, clients, metrics)
 	if err != nil {
 		return nil, err
 	}
@@ -208,6 +208,10 @@ type stager struct {
 	prefix string
 	// nodeName names the files, as the uploader name of an ingester.
 	nodeName string
+	// timeout bounds the build and upload of each file, as the flush op
+	// timeout bounds each flush attempt, so an upload that stalls fails and
+	// is tried again instead of blocking every later rotation.
+	timeout time.Duration
 	// clients holds the client of each schema period, by the start of the
 	// period. Each is prefixed with the staging prefix.
 	clients map[config.DayTime]client.ObjectClient
@@ -215,11 +219,13 @@ type stager struct {
 }
 
 // newStager returns a stager that uploads under prefix with the client in
-// clients of each period of schemaCfg. Every period needs a client.
-func newStager(prefix, nodeName string, schemaCfg config.SchemaConfig, clients map[config.DayTime]client.ObjectClient, metrics *metrics) (*stager, error) {
+// clients of each period of schemaCfg, each file within timeout. Every period
+// needs a client.
+func newStager(prefix, nodeName string, timeout time.Duration, schemaCfg config.SchemaConfig, clients map[config.DayTime]client.ObjectClient, metrics *metrics) (*stager, error) {
 	s := &stager{
 		prefix:   prefix,
 		nodeName: nodeName,
+		timeout:  timeout,
 		clients:  make(map[config.DayTime]client.ObjectClient, len(schemaCfg.Configs)),
 		metrics:  metrics,
 	}
@@ -234,10 +240,10 @@ func newStager(prefix, nodeName string, schemaCfg config.SchemaConfig, clients m
 }
 
 // stage builds and uploads the file of every table of r that is not staged
-// yet, and drops each table from r once it is staged, so a retry uploads only
-// the others. A head without chunks has no tables, so it stages nothing, as in
-// ingesters. It returns the object keys of the files it staged, staging prefix
-// included.
+// yet, each within the stager's timeout, and drops each table from r once it
+// is staged, so a retry uploads only the others. A head without chunks has no
+// tables, so it stages nothing, as in ingesters. It returns the object keys of
+// the files it staged, staging prefix included.
 func (s *stager) stage(ctx context.Context, r *rotatedHead) ([]string, error) {
 	names := make([]string, 0, len(r.tables))
 	for name := range r.tables {
@@ -247,7 +253,9 @@ func (s *stager) stage(ctx context.Context, r *rotatedHead) ([]string, error) {
 
 	var staged []string
 	for _, name := range names {
-		key, err := s.stageTable(ctx, r.start, r.tables[name])
+		tableCtx, cancel := context.WithTimeout(ctx, s.timeout)
+		key, err := s.stageTable(tableCtx, r.start, r.tables[name])
+		cancel()
 		if err != nil {
 			return staged, fmt.Errorf("failed to stage the TSDB file of table %s: %w", name, err)
 		}

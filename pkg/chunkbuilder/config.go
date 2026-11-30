@@ -86,7 +86,8 @@ type Config struct {
 	FlushOpBackoff backoff.Config `yaml:"flush_op_backoff"`
 
 	// FlushOpTimeout is the timeout of one attempt to flush the finalized
-	// chunks of a stream. It matches -ingester.flush-op-timeout.
+	// chunks of a stream, and of the build and upload of each staged TSDB
+	// file. It matches -ingester.flush-op-timeout.
 	FlushOpTimeout time.Duration `yaml:"flush_op_timeout"`
 
 	// PartitionRing is the partition ring that the chunk-builders register
@@ -223,7 +224,7 @@ func (cfg *Config) RegisterFlagsWithPrefix(prefix string, f *flag.FlagSet) {
 		&cfg.FlushOpTimeout,
 		prefix+"flush-op-timeout",
 		10*time.Minute,
-		"The timeout of one attempt to flush a stream, as -ingester.flush-op-timeout.",
+		"The timeout of one attempt to flush a stream, as -ingester.flush-op-timeout. It also bounds the build and upload of each staged TSDB file.",
 	)
 	cfg.PartitionRing.RegisterFlagsWithPrefix(prefix, f)
 	f.DurationVar(
