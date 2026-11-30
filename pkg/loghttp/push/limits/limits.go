@@ -29,3 +29,9 @@ type OTLPLimits interface {
 	DiscoverServiceName(userID string) []string
 	MaxPushSize(userID string) int
 }
+
+// PushLimits is the per tenant configuration that the push request parsers read.
+type PushLimits interface {
+	OTLPLimits
+	TenantsPushConfig
+}

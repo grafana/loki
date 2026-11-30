@@ -113,7 +113,7 @@ func TestLabel(t *testing.T) {
 		chunks: map[string][]chunk.Chunk{},
 	}
 
-	i, err := ingester.New(ingesterConfig, ingester_client.Config{}, store, limits, validation.DefaultLimits(), nil, writefailures.Cfg{}, constants.Loki, log.NewNopLogger(), nil, nil, nil)
+	i, err := ingester.New(ingesterConfig, ingester_client.Config{}, store, limits, nil, writefailures.Cfg{}, constants.Loki, log.NewNopLogger(), nil, nil, nil)
 	require.NoError(t, err)
 	defer services.StopAndAwaitTerminated(context.Background(), i) //nolint:errcheck
 

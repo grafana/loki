@@ -18,7 +18,6 @@ import (
 	"github.com/grafana/dskit/user"
 
 	"github.com/grafana/loki/v3/pkg/distributor"
-	"github.com/grafana/loki/v3/pkg/loghttp/push/limits"
 	"github.com/grafana/loki/v3/pkg/logproto"
 	"github.com/grafana/loki/v3/pkg/logql/syntax"
 	"github.com/grafana/loki/v3/pkg/util/constants"
@@ -75,10 +74,15 @@ func newTeeMetrics(reg prometheus.Registerer) *teeMetrics {
 	return &m
 }
 
+// TeeLimits are the per tenant settings that the tee service reads.
+type TeeLimits interface {
+	MetricAggregationEnabled(userID string) bool
+	LogPushRequestStreams(userID string) bool
+}
+
 type TeeService struct {
 	cfg        Config
-	limits     Limits
-	tenantCfgs limits.TenantsPushConfig
+	limits     TeeLimits
 	logger     log.Logger
 	ringClient RingClient
 	wg         *sync.WaitGroup
@@ -98,9 +102,8 @@ type TeeService struct {
 
 func NewTeeService(
 	cfg Config,
-	limits Limits,
+	limits TeeLimits,
 	ringClient RingClient,
-	tenantCfgs limits.TenantsPushConfig,
 	metricsNamespace string,
 	reg prometheus.Registerer,
 	logger log.Logger,
@@ -110,7 +113,6 @@ func NewTeeService(
 		logger:     log.With(logger, "component", "pattern-tee"),
 		cfg:        cfg,
 		limits:     limits,
-		tenantCfgs: tenantCfgs,
 		ringClient: ringClient,
 		wg:         &sync.WaitGroup{},
 		bufMtx:     &sync.Mutex{},
@@ -383,7 +385,7 @@ func (ts *TeeService) sendBatch(ctx context.Context, clientRequest clientRequest
 
 					// this is basically the same as logging push request streams,
 					// so put it behind the same flag
-					if ts.tenantCfgs.LogPushRequestStreams(clientRequest.tenant) {
+					if ts.limits.LogPushRequestStreams(clientRequest.tenant) {
 						level.Debug(ts.logger).
 							Log(
 								"msg", "forwarded push request to pattern ingester",

@@ -81,7 +81,7 @@ func TestParseRequest_BackfillShard(t *testing.T) {
 			r = r.Clone(InjectBackfillShardContext(r.Context(), shard))
 		}
 
-		data, _, err := parser("fake", r, limits, nil, 100<<20, 100<<20, NewMockTracker(), streamResolver, util_log.Logger)
+		data, _, err := parser("fake", r, limits, 100<<20, 100<<20, NewMockTracker(), streamResolver, util_log.Logger)
 		return data, err
 	}
 

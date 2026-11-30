@@ -78,7 +78,6 @@ func Test_recalculateOwnedStreams_recalculateWithIngesterStrategy(t *testing.T) 
 				defaultPeriodConfigs,
 				tenantName,
 				limiter,
-				validation.DefaultLimits(),
 				noopWAL{},
 				NilMetrics,
 				nil,

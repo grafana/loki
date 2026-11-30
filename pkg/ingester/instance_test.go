@@ -89,7 +89,7 @@ func TestGetHashForLabels_MatchesLoglineStreamFingerprint(t *testing.T) {
 	limiter := NewLimiter(limits, NilMetrics, newIngesterRingLimiterStrategy(&ringCountMock{count: 1}, 1), &TenantBasedStrategy{limits: limits})
 	tenantsRetention := retention.NewTenantsRetention(limits)
 
-	i, err := newInstance(defaultConfig(), defaultPeriodConfigs, "test", limiter, validation.DefaultLimits(), noopWAL{}, NilMetrics, &OnceSwitch{}, nil, nil, nil, NewStreamRateCalculator(), nil, nil, tenantsRetention)
+	i, err := newInstance(defaultConfig(), defaultPeriodConfigs, "test", limiter, noopWAL{}, NilMetrics, &OnceSwitch{}, nil, nil, nil, NewStreamRateCalculator(), nil, nil, tenantsRetention)
 	require.NoError(t, err)
 
 	for _, s := range []string{
@@ -110,7 +110,7 @@ func TestLabelsCollisions(t *testing.T) {
 	limiter := NewLimiter(limits, NilMetrics, newIngesterRingLimiterStrategy(&ringCountMock{count: 1}, 1), &TenantBasedStrategy{limits: limits})
 	tenantsRetention := retention.NewTenantsRetention(limits)
 
-	i, err := newInstance(defaultConfig(), defaultPeriodConfigs, "test", limiter, validation.DefaultLimits(), noopWAL{}, NilMetrics, &OnceSwitch{}, nil, nil, nil, NewStreamRateCalculator(), nil, nil, tenantsRetention)
+	i, err := newInstance(defaultConfig(), defaultPeriodConfigs, "test", limiter, noopWAL{}, NilMetrics, &OnceSwitch{}, nil, nil, nil, NewStreamRateCalculator(), nil, nil, tenantsRetention)
 	require.Nil(t, err)
 
 	// avoid entries from the future.
@@ -138,7 +138,7 @@ func TestConcurrentPushes(t *testing.T) {
 	require.NoError(t, err)
 	limiter := NewLimiter(limits, NilMetrics, newIngesterRingLimiterStrategy(&ringCountMock{count: 1}, 1), &TenantBasedStrategy{limits: limits})
 	tenantsRetention := retention.NewTenantsRetention(limits)
-	inst, err := newInstance(defaultConfig(), defaultPeriodConfigs, "test", limiter, validation.DefaultLimits(), noopWAL{}, NilMetrics, &OnceSwitch{}, nil, nil, nil, NewStreamRateCalculator(), nil, nil, tenantsRetention)
+	inst, err := newInstance(defaultConfig(), defaultPeriodConfigs, "test", limiter, noopWAL{}, NilMetrics, &OnceSwitch{}, nil, nil, nil, NewStreamRateCalculator(), nil, nil, tenantsRetention)
 	require.Nil(t, err)
 
 	const (
@@ -191,7 +191,7 @@ func TestGetStreamRates(t *testing.T) {
 	limiter := NewLimiter(limits, NilMetrics, newIngesterRingLimiterStrategy(&ringCountMock{count: 1}, 1), &TenantBasedStrategy{limits: limits})
 	tenantsRetention := retention.NewTenantsRetention(limits)
 
-	inst, err := newInstance(defaultConfig(), defaultPeriodConfigs, "test", limiter, validation.DefaultLimits(), noopWAL{}, NilMetrics, &OnceSwitch{}, nil, nil, nil, NewStreamRateCalculator(), nil, nil, tenantsRetention)
+	inst, err := newInstance(defaultConfig(), defaultPeriodConfigs, "test", limiter, noopWAL{}, NilMetrics, &OnceSwitch{}, nil, nil, nil, NewStreamRateCalculator(), nil, nil, tenantsRetention)
 	require.NoError(t, err)
 
 	const (
@@ -286,7 +286,7 @@ func TestSyncPeriod(t *testing.T) {
 	)
 
 	tenantsRetention := retention.NewTenantsRetention(limits)
-	inst, err := newInstance(defaultConfig(), defaultPeriodConfigs, "test", limiter, validation.DefaultLimits(), noopWAL{}, NilMetrics, &OnceSwitch{}, nil, nil, nil, NewStreamRateCalculator(), nil, nil, tenantsRetention)
+	inst, err := newInstance(defaultConfig(), defaultPeriodConfigs, "test", limiter, noopWAL{}, NilMetrics, &OnceSwitch{}, nil, nil, nil, NewStreamRateCalculator(), nil, nil, tenantsRetention)
 	require.Nil(t, err)
 
 	lbls := makeRandomLabels()
@@ -332,7 +332,7 @@ func setupTestStreams(t *testing.T) (*instance, time.Time, int) {
 	cfg.IndexShards = indexShards
 
 	tenantsRetention := retention.NewTenantsRetention(limits)
-	instance, err := newInstance(cfg, defaultPeriodConfigs, "test", limiter, validation.DefaultLimits(), noopWAL{}, NilMetrics, &OnceSwitch{}, nil, nil, nil, NewStreamRateCalculator(), nil, nil, tenantsRetention)
+	instance, err := newInstance(cfg, defaultPeriodConfigs, "test", limiter, noopWAL{}, NilMetrics, &OnceSwitch{}, nil, nil, nil, NewStreamRateCalculator(), nil, nil, tenantsRetention)
 	require.Nil(t, err)
 
 	currentTime := time.Now()
@@ -544,7 +544,7 @@ func Benchmark_PushInstance(b *testing.B) {
 	limiter := NewLimiter(limits, NilMetrics, newIngesterRingLimiterStrategy(&ringCountMock{count: 1}, 1), &TenantBasedStrategy{limits: limits})
 	tenantsRetention := retention.NewTenantsRetention(limits)
 
-	i, _ := newInstance(&Config{IndexShards: 1}, defaultPeriodConfigs, "test", limiter, validation.DefaultLimits(), noopWAL{}, NilMetrics, &OnceSwitch{}, nil, nil, nil, NewStreamRateCalculator(), nil, nil, tenantsRetention)
+	i, _ := newInstance(&Config{IndexShards: 1}, defaultPeriodConfigs, "test", limiter, noopWAL{}, NilMetrics, &OnceSwitch{}, nil, nil, nil, NewStreamRateCalculator(), nil, nil, tenantsRetention)
 	ctx := context.Background()
 
 	for n := 0; n < b.N; n++ {
@@ -588,7 +588,7 @@ func Benchmark_instance_addNewTailer(b *testing.B) {
 	tenantsRetention := retention.NewTenantsRetention(limits)
 	ctx := context.Background()
 
-	inst, _ := newInstance(&Config{}, defaultPeriodConfigs, "test", limiter, validation.DefaultLimits(), noopWAL{}, NilMetrics, &OnceSwitch{}, nil, nil, nil, NewStreamRateCalculator(), nil, nil, tenantsRetention)
+	inst, _ := newInstance(&Config{}, defaultPeriodConfigs, "test", limiter, noopWAL{}, NilMetrics, &OnceSwitch{}, nil, nil, nil, NewStreamRateCalculator(), nil, nil, tenantsRetention)
 	expr, err := syntax.ParseLogSelector(`{namespace="foo",pod="bar",instance=~"10.*"}`, true)
 	require.NoError(b, err)
 	t, err := newTailer("foo", expr, nil, 10)
@@ -1441,7 +1441,7 @@ func TestStreamShardingUsage(t *testing.T) {
 	t.Run("invalid push returns error", func(t *testing.T) {
 		tracker := &mockUsageTracker{}
 
-		i, _ := newInstance(&Config{IndexShards: 1, OwnedStreamsCheckInterval: 1 * time.Second}, defaultPeriodConfigs, customTenant1, limiter, validation.DefaultLimits(), noopWAL{}, NilMetrics, &OnceSwitch{}, nil, nil, nil, NewStreamRateCalculator(), nil, tracker, tenantsRetention)
+		i, _ := newInstance(&Config{IndexShards: 1, OwnedStreamsCheckInterval: 1 * time.Second}, defaultPeriodConfigs, customTenant1, limiter, noopWAL{}, NilMetrics, &OnceSwitch{}, nil, nil, nil, NewStreamRateCalculator(), nil, tracker, tenantsRetention)
 		ctx := context.Background()
 
 		err = i.Push(ctx, &logproto.PushRequest{
@@ -1462,7 +1462,7 @@ func TestStreamShardingUsage(t *testing.T) {
 
 	t.Run("valid push returns no error", func(t *testing.T) {
 		tenantsRetention := retention.NewTenantsRetention(limits)
-		i, _ := newInstance(&Config{IndexShards: 1, OwnedStreamsCheckInterval: 1 * time.Second}, defaultPeriodConfigs, customTenant2, limiter, validation.DefaultLimits(), noopWAL{}, NilMetrics, &OnceSwitch{}, nil, nil, nil, NewStreamRateCalculator(), nil, nil, tenantsRetention)
+		i, _ := newInstance(&Config{IndexShards: 1, OwnedStreamsCheckInterval: 1 * time.Second}, defaultPeriodConfigs, customTenant2, limiter, noopWAL{}, NilMetrics, &OnceSwitch{}, nil, nil, nil, NewStreamRateCalculator(), nil, nil, tenantsRetention)
 		ctx := context.Background()
 
 		err = i.Push(ctx, &logproto.PushRequest{
@@ -1806,7 +1806,6 @@ func newEmptyInstance(t *testing.T) *instance {
 		defaultPeriodConfigs,
 		"fake",
 		NewLimiter(overrides, NilMetrics, newIngesterRingLimiterStrategy(&ringCountMock{count: 1}, 1), &TenantBasedStrategy{limits: overrides}),
-		validation.DefaultLimits(),
 		noopWAL{},
 		NilMetrics,
 		nil,
@@ -1917,7 +1916,7 @@ func TestMemoryStreamsMetric_PerPolicy(t *testing.T) {
 	metrics := newIngesterMetrics(prometheus.NewPedanticRegistry(), constants.Loki)
 	limiter := NewLimiter(limits, NilMetrics, newIngesterRingLimiterStrategy(&ringCountMock{count: 1}, 1), &TenantBasedStrategy{limits: limits})
 	tenantID := "loki"
-	inst, err := newInstance(defaultConfig(), defaultPeriodConfigs, tenantID, limiter, validation.DefaultLimits(), noopWAL{}, metrics, &OnceSwitch{}, nil, nil, nil, NewStreamRateCalculator(), nil, nil, retention.NewTenantsRetention(limits))
+	inst, err := newInstance(defaultConfig(), defaultPeriodConfigs, tenantID, limiter, noopWAL{}, metrics, &OnceSwitch{}, nil, nil, nil, NewStreamRateCalculator(), nil, nil, retention.NewTenantsRetention(limits))
 	require.NoError(t, err)
 
 	now := time.Now().Add(-5 * time.Minute)
@@ -1958,7 +1957,7 @@ func TestMemoryStreamShardsMetric(t *testing.T) {
 	tenantsRetention := retention.NewTenantsRetention(limits)
 
 	tenantID := "loki"
-	inst, err := newInstance(defaultConfig(), defaultPeriodConfigs, tenantID, limiter, validation.DefaultLimits(), noopWAL{}, metrics, &OnceSwitch{}, nil, nil, nil, NewStreamRateCalculator(), nil, nil, tenantsRetention)
+	inst, err := newInstance(defaultConfig(), defaultPeriodConfigs, tenantID, limiter, noopWAL{}, metrics, &OnceSwitch{}, nil, nil, nil, NewStreamRateCalculator(), nil, nil, tenantsRetention)
 	require.NoError(t, err)
 
 	require.Equal(t, 0.0, promtestutil.ToFloat64(inst.memoryStreams.For(noPolicy)), "metric needs to be instatiated with zero value")
@@ -2088,7 +2087,7 @@ func TestInstance_PolicyStreamLimitBuckets(t *testing.T) {
 			limits, err := validation.NewOverrides(cfg, nil)
 			require.NoError(t, err)
 			limiter := NewLimiter(limits, NilMetrics, newIngesterRingLimiterStrategy(&ringCountMock{count: 1}, 1), &TenantBasedStrategy{limits: limits})
-			inst, err := newInstance(defaultConfig(), defaultPeriodConfigs, "test", limiter, validation.DefaultLimits(), noopWAL{}, NilMetrics, &OnceSwitch{}, nil, nil, nil, NewStreamRateCalculator(), nil, nil, retention.NewTenantsRetention(limits))
+			inst, err := newInstance(defaultConfig(), defaultPeriodConfigs, "test", limiter, noopWAL{}, NilMetrics, &OnceSwitch{}, nil, nil, nil, NewStreamRateCalculator(), nil, nil, retention.NewTenantsRetention(limits))
 			require.NoError(t, err)
 
 			push := func(app string, n int) error {
@@ -2168,7 +2167,7 @@ func TestPushRecordTimestamp(t *testing.T) {
 			tenantsRetention := retention.NewTenantsRetention(limits)
 
 			w := &recordingWAL{}
-			i, err := newInstance(defaultConfig(), defaultPeriodConfigs, "test", limiter, validation.DefaultLimits(), w, NilMetrics, &OnceSwitch{}, nil, nil, nil, NewStreamRateCalculator(), nil, nil, tenantsRetention)
+			i, err := newInstance(defaultConfig(), defaultPeriodConfigs, "test", limiter, w, NilMetrics, &OnceSwitch{}, nil, nil, nil, NewStreamRateCalculator(), nil, nil, tenantsRetention)
 			require.NoError(t, err)
 
 			req := &logproto.PushRequest{

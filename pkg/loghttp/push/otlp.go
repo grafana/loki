@@ -46,14 +46,14 @@ const (
 // internal push requests and collects ingestion statistics. If deferAttributeExpansion
 // is true, resource and scope attributes remain on their groups.
 func NewOTLPRequestParser(deferAttributeExpansion bool) RequestParser {
-	return func(userID string, r *http.Request, limits limits.OTLPLimits, tenantConfigs limits.TenantsPushConfig, maxRecvMsgSize int, maxDecompressedSize int64, tracker UsageTracker, streamResolver StreamResolver, logger log.Logger) (*logproto.InternalPushRequest, *Stats, error) {
+	return func(userID string, r *http.Request, limits limits.PushLimits, maxRecvMsgSize int, maxDecompressedSize int64, tracker UsageTracker, streamResolver StreamResolver, logger log.Logger) (*logproto.InternalPushRequest, *Stats, error) {
 		stats := NewPushStats()
 		otlpLogs, err := extractLogs(r, maxRecvMsgSize, maxDecompressedSize, stats)
 		if err != nil {
 			return nil, nil, err
 		}
 
-		req, err := otlpToLokiPushRequest(r.Context(), otlpLogs, userID, limits.OTLPConfig(userID), tenantConfigs, limits.DiscoverServiceName(userID), tracker, stats, logger, streamResolver, constants.OTLP, deferAttributeExpansion)
+		req, err := otlpToLokiPushRequest(r.Context(), otlpLogs, userID, limits.OTLPConfig(userID), limits, limits.DiscoverServiceName(userID), tracker, stats, logger, streamResolver, constants.OTLP, deferAttributeExpansion)
 		return req, stats, err
 	}
 }

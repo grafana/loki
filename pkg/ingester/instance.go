@@ -36,7 +36,6 @@ import (
 	"github.com/grafana/loki/v3/pkg/ingester/wal"
 	"github.com/grafana/loki/v3/pkg/iter"
 	"github.com/grafana/loki/v3/pkg/loghttp/push"
-	"github.com/grafana/loki/v3/pkg/loghttp/push/limits"
 	"github.com/grafana/loki/v3/pkg/logproto"
 	"github.com/grafana/loki/v3/pkg/logql"
 	"github.com/grafana/loki/v3/pkg/logql/log"
@@ -135,8 +134,6 @@ type instance struct {
 	// memoryPolicyStreams counts all in-memory streams per policy, regardless of ownership.
 	memoryPolicyStreams *policyStreamCounts
 
-	configs limits.TenantsPushConfig
-
 	wal WAL
 
 	// Denotes whether the ingester should flush on shutdown.
@@ -162,7 +159,6 @@ func newInstance(
 	periodConfigs []config.PeriodConfig,
 	instanceID string,
 	limiter *Limiter,
-	configs limits.TenantsPushConfig,
 	wal WAL,
 	metrics *ingesterMetrics,
 	flushOnShutdownSwitch *OnceSwitch,
@@ -200,7 +196,6 @@ func newInstance(
 		streamCountLimiter:  newStreamCountLimiter(instanceID, streams.Len, memoryPolicyStreams, limiter, ownedStreamsSvc),
 		ownedStreamsSvc:     ownedStreamsSvc,
 		memoryPolicyStreams: memoryPolicyStreams,
-		configs:             configs,
 
 		wal:                   wal,
 		flushOnShutdownSwitch: flushOnShutdownSwitch,
@@ -293,7 +288,7 @@ func (i *instance) createStream(ctx context.Context, pushReqStream logproto.Stre
 
 	labels, err := syntax.ParseLabels(pushReqStream.Labels)
 	if err != nil {
-		if i.configs.LogStreamCreation(i.instanceID) {
+		if i.limiter.limits.LogStreamCreation(i.instanceID) {
 			level.Debug(util_log.Logger).Log(
 				"msg", "failed to create stream, failed to parse labels",
 				"org_id", i.instanceID,
@@ -324,7 +319,7 @@ func (i *instance) createStream(ctx context.Context, pushReqStream logproto.Stre
 		return nil, fmt.Errorf("failed to create stream: %w", err)
 	}
 
-	s := newStream(chunkfmt, headfmt, i.cfg, i.limiter.rateLimitStrategy, i.instanceID, fp, sortedLabels, i.streamRateCalculator, i.metrics, i.writeFailures, i.configs, retentionHours, policy)
+	s := newStream(chunkfmt, headfmt, i.cfg, i.limiter.rateLimitStrategy, i.instanceID, fp, sortedLabels, i.streamRateCalculator, i.metrics, i.writeFailures, i.limiter.limits, retentionHours, policy)
 
 	// record will be nil when replaying the wal (we don't want to rewrite wal entries as we replay them).
 	if record != nil {
@@ -364,7 +359,7 @@ func (i *instance) resolvePolicyForStream(ctx context.Context, labels labels.Lab
 }
 
 func (i *instance) onStreamCreationError(ctx context.Context, pushReqStream logproto.Stream, err error, labels labels.Labels, retentionHours, policy, format string) (*stream, error) {
-	if i.configs.LogStreamCreation(i.instanceID) || i.cfg.KafkaIngestion.Enabled {
+	if i.limiter.limits.LogStreamCreation(i.instanceID) || i.cfg.KafkaIngestion.Enabled {
 		l := level.Debug(util_log.Logger)
 
 		if i.cfg.KafkaIngestion.Enabled {
@@ -401,7 +396,7 @@ func (i *instance) onStreamCreated(s *stream) {
 	i.memoryPolicyStreams.inc(s.policy)
 	// we count newly created stream as owned
 	i.ownedStreamsSvc.trackStreamOwnership(s.fp, true, s.policy)
-	if i.configs.LogStreamCreation(i.instanceID) {
+	if i.limiter.limits.LogStreamCreation(i.instanceID) {
 		level.Debug(util_log.Logger).Log(
 			"msg", "successfully created stream",
 			"org_id", i.instanceID,
@@ -422,7 +417,7 @@ func (i *instance) createStreamByFP(ctx context.Context, ls labels.Labels, fp mo
 	retentionHours := util.RetentionHours(i.tenantsRetention.RetentionPeriodFor(i.instanceID, ls))
 	policy := i.resolvePolicyForStream(ctx, ls)
 
-	s := newStream(chunkfmt, headfmt, i.cfg, i.limiter.rateLimitStrategy, i.instanceID, fp, sortedLabels, i.streamRateCalculator, i.metrics, i.writeFailures, i.configs, retentionHours, policy)
+	s := newStream(chunkfmt, headfmt, i.cfg, i.limiter.rateLimitStrategy, i.instanceID, fp, sortedLabels, i.streamRateCalculator, i.metrics, i.writeFailures, i.limiter.limits, retentionHours, policy)
 
 	i.onStreamCreated(s)
 

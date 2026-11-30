@@ -46,7 +46,6 @@ import (
 	limits_frontend "github.com/grafana/loki/v3/pkg/limits/frontend"
 	limits_frontend_client "github.com/grafana/loki/v3/pkg/limits/frontend/client"
 	"github.com/grafana/loki/v3/pkg/loghttp/push"
-	pushlimits "github.com/grafana/loki/v3/pkg/loghttp/push/limits"
 	"github.com/grafana/loki/v3/pkg/loghttp/push/otlpattrs"
 	"github.com/grafana/loki/v3/pkg/logproto"
 	"github.com/grafana/loki/v3/pkg/logql/syntax"
@@ -201,17 +200,16 @@ type KafkaProducer interface {
 type Distributor struct {
 	services.Service
 
-	cfg               Config
-	ingesterCfg       ingester.Config
-	logger            log.Logger
-	m                 *metrics
-	clientCfg         ingester_client.Config
-	tenantsPushConfig pushlimits.TenantsPushConfig
-	tenantsRetention  *retention.TenantsRetention
-	ingestersRing     ring.ReadRing
-	validator         *Validator
-	ingesterClients   *ring_client.Pool
-	tee               Tee
+	cfg              Config
+	ingesterCfg      ingester.Config
+	logger           log.Logger
+	m                *metrics
+	clientCfg        ingester_client.Config
+	tenantsRetention *retention.TenantsRetention
+	ingestersRing    ring.ReadRing
+	validator        *Validator
+	ingesterClients  *ring_client.Pool
+	tee              Tee
 
 	rateStore    RateStore
 	shardTracker *ShardTracker
@@ -262,7 +260,6 @@ func New(
 	cfg Config,
 	ingesterCfg ingester.Config,
 	clientCfg ingester_client.Config,
-	tenantsPushConfig pushlimits.TenantsPushConfig,
 	ingestersRing ring.ReadRing,
 	partitionRing ring.PartitionRingReader,
 	overrides Limits,
@@ -344,7 +341,6 @@ func New(
 		ingesterCfg:           ingesterCfg,
 		logger:                logger,
 		clientCfg:             clientCfg,
-		tenantsPushConfig:     tenantsPushConfig,
 		tenantsRetention:      retention.NewTenantsRetention(overrides),
 		ingestersRing:         ingestersRing,
 		validator:             validator,
@@ -357,8 +353,8 @@ func New(
 		usageTracker:          usageTracker,
 		ingesterTasks:         make(chan pushIngesterTask),
 		m:                     newMetrics(registerer),
-		writeFailuresManager:  writefailures.NewManager(logger, registerer, cfg.WriteFailuresLogging, tenantsPushConfig, "distributor"),
-		otlpAttrReporter:      otlpattrs.NewReporter(cfg.OTLPAttributeLogging, tenantsPushConfig),
+		writeFailuresManager:  writefailures.NewManager(logger, registerer, cfg.WriteFailuresLogging, overrides, "distributor"),
+		otlpAttrReporter:      otlpattrs.NewReporter(cfg.OTLPAttributeLogging, overrides),
 		kafkaWriter:           kafkaWriter,
 		partitionRing:         partitionRing,
 		ingestLimits:          ingestLimits,
