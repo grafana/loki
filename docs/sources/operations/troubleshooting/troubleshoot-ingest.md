@@ -1253,17 +1253,17 @@ Follow this workflow when investigating ingestion issues:
    sum by (tenant, reason) (rate(loki_discarded_bytes_total[5m]))
    ```
 
-* **Review logs** from distributors and ingesters. Push errors are logged by default with a rate-limited logger (so they don't flood your logs). This is controlled per tenant, not in `limits_config`, but in the `configs` section of the runtime overrides file:
+* **Review logs** from distributors and ingesters. Loki logs push errors by default with a rate-limited logger, so they don't flood your logs. The `limited_log_push_errors` setting controls this. Set it in `limits_config` for all tenants, or per tenant under `overrides` in the runtime configuration file:
 
    ```yaml
-   # runtime overrides file
-   configs:
+   # runtime configuration file
+   overrides:
      "<tenant>":
        limited_log_push_errors: true # default: true
    ```
 
    {{< admonition type="note" >}}
-   `limited_log_push_errors` defaults to `true`, so push errors are already logged in most setups. Set it to `false` only if you need to see every individual push error without rate limiting (this can be very verbose).
+   `limited_log_push_errors` defaults to `true`, so push errors are already logged in most setups. Set it to `false` only if you want to stop logging push errors for the tenant.
    {{< /admonition >}}
 
 * **Test push endpoint**:
