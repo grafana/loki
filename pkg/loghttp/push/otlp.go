@@ -53,7 +53,7 @@ func NewOTLPRequestParser(deferAttributeExpansion bool) RequestParser {
 			return nil, nil, err
 		}
 
-		req, err := otlpToLokiPushRequest(r.Context(), otlpLogs, userID, limits.OTLPConfig(userID), limits, limits.DiscoverServiceName(userID), tracker, stats, logger, streamResolver, constants.OTLP, deferAttributeExpansion)
+		req, err := otlpToLokiPushRequest(r.Context(), otlpLogs, userID, limits.OTLPConfig(userID), limits, tracker, stats, logger, streamResolver, constants.OTLP, deferAttributeExpansion)
 		return req, stats, err
 	}
 }
@@ -146,7 +146,7 @@ func extractLogs(r *http.Request, maxRecvMsgSize int, maxDecompressedSize int64,
 	return req.Logs(), nil
 }
 
-func otlpToLokiPushRequest(ctx context.Context, ld plog.Logs, userID string, otlpConfig OTLPConfig, tenantConfigs limits.TenantsPushConfig, discoverServiceName []string, tracker UsageTracker, stats *Stats, logger log.Logger, streamResolver StreamResolver, format string, deferAttributeExpansion bool) (*logproto.InternalPushRequest, error) {
+func otlpToLokiPushRequest(ctx context.Context, ld plog.Logs, userID string, otlpConfig OTLPConfig, tenantLimits limits.PushLimits, tracker UsageTracker, stats *Stats, logger log.Logger, streamResolver StreamResolver, format string, deferAttributeExpansion bool) (*logproto.InternalPushRequest, error) {
 	if ld.LogRecordCount() == 0 {
 		return &logproto.InternalPushRequest{}, nil
 	}
@@ -179,14 +179,10 @@ func otlpToLokiPushRequest(ctx context.Context, ld plog.Logs, userID string, otl
 	// Track if request used the Loki OTLP exporter label
 	var usingLokiExporter bool
 
-	logServiceNameDiscovery := false
-	logPushRequestStreams := false
-	logOTLPAttributeExpansion := false
-	if tenantConfigs != nil {
-		logServiceNameDiscovery = tenantConfigs.LogServiceNameDiscovery(userID)
-		logPushRequestStreams = tenantConfigs.LogPushRequestStreams(userID)
-		logOTLPAttributeExpansion = tenantConfigs.LogOTLPAttributeExpansion(userID)
-	}
+	discoverServiceName := tenantLimits.DiscoverServiceName(userID)
+	logServiceNameDiscovery := tenantLimits.LogServiceNameDiscovery(userID)
+	logPushRequestStreams := tenantLimits.LogPushRequestStreams(userID)
+	logOTLPAttributeExpansion := tenantLimits.LogOTLPAttributeExpansion(userID)
 
 	var attrAccumulator *otlpattrs.Accumulator
 	if logOTLPAttributeExpansion {
