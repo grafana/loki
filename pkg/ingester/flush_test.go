@@ -1158,7 +1158,7 @@ func TestFlushRejectedWhenNotRunning(t *testing.T) {
 		store := &testStore{chunks: map[string][]chunk.Chunk{}}
 		limits, err := validation.NewOverrides(defaultLimitsTestConfig(), nil)
 		require.NoError(t, err)
-		ing, err := New(defaultIngesterTestConfig(t), client.Config{}, store, limits, limits, nil, writefailures.Cfg{}, constants.Loki, gokitlog.NewNopLogger(), nil, mockReadRingWithOneActiveIngester(), nil)
+		ing, err := New(defaultIngesterTestConfig(t), client.Config{}, store, limits, nil, writefailures.Cfg{}, constants.Loki, gokitlog.NewNopLogger(), nil, mockReadRingWithOneActiveIngester(), nil)
 		require.NoError(t, err)
 
 		// The flush queues don't exist yet, so enqueueing would panic.
@@ -1220,7 +1220,7 @@ func newTestStoreWithLimits(t require.TestingT, cfg Config, limitsCfg validation
 	limits, err := validation.NewOverrides(limitsCfg, nil)
 	require.NoError(t, err)
 
-	ing, err := New(cfg, client.Config{}, store, limits, limits, nil, writefailures.Cfg{}, constants.Loki, gokitlog.NewNopLogger(), nil, readRingMock, nil)
+	ing, err := New(cfg, client.Config{}, store, limits, nil, writefailures.Cfg{}, constants.Loki, gokitlog.NewNopLogger(), nil, readRingMock, nil)
 	require.NoError(t, err)
 	require.NoError(t, services.StartAndAwaitRunning(context.Background(), ing))
 

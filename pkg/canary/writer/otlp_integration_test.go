@@ -18,6 +18,7 @@ import (
 	"github.com/grafana/loki/v3/pkg/canary/writer"
 	"github.com/grafana/loki/v3/pkg/loghttp/push"
 	"github.com/grafana/loki/v3/pkg/logproto"
+	"github.com/grafana/loki/v3/pkg/validation"
 )
 
 // Exercise the actual canary HTTP writer against Loki's ingestion parser so
@@ -32,9 +33,9 @@ func TestCanaryOTLPRoundTrip(t *testing.T) {
 				err      error
 			}
 			results := make(chan result, 1)
-			parserConfig := canaryOTLPTestConfig{}
+			parserConfig := canaryOTLPTestConfig{Overrides: validation.DefaultLimits()}
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				request, _, err := push.NewOTLPRequestParser(false)("canary", r, parserConfig, nil, 1024*1024, 1024*1024, nil, parserConfig, log.NewNopLogger())
+				request, _, err := push.NewOTLPRequestParser(false)("canary", r, parserConfig, 1024*1024, 1024*1024, nil, parserConfig, log.NewNopLogger())
 				results <- result{request, r.Header.Get("Content-Encoding"), err}
 				if err != nil {
 					http.Error(w, err.Error(), http.StatusBadRequest)
@@ -76,7 +77,7 @@ func TestCanaryOTLPRoundTrip(t *testing.T) {
 }
 
 // canaryOTLPTestConfig supplies tenant settings and stream resolution to the parser.
-type canaryOTLPTestConfig struct{}
+type canaryOTLPTestConfig struct{ *validation.Overrides }
 
 func (canaryOTLPTestConfig) OTLPConfig(string) push.OTLPConfig {
 	return push.OTLPConfig{

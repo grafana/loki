@@ -92,7 +92,7 @@ type StreamResolver interface {
 }
 
 type (
-	RequestParser func(userID string, r *http.Request, limits pushlimits.OTLPLimits, tenantConfigs pushlimits.TenantsPushConfig, maxRecvMsgSize int, maxDecompressedSize int64, tracker UsageTracker, streamResolver StreamResolver, logger log.Logger) (*logproto.InternalPushRequest, *Stats, error)
+	RequestParser func(userID string, r *http.Request, limits pushlimits.PushLimits, maxRecvMsgSize int, maxDecompressedSize int64, tracker UsageTracker, streamResolver StreamResolver, logger log.Logger) (*logproto.InternalPushRequest, *Stats, error)
 	ErrorWriter   func(w http.ResponseWriter, errorStr string, code int, logger log.Logger)
 )
 
@@ -271,7 +271,7 @@ func checkSizeLimits(bodySizeReader, decompressedSizeReader util.SizeReader, max
 	return nil
 }
 
-func ParseLokiRequest(userID string, r *http.Request, limits pushlimits.OTLPLimits, tenantConfigs pushlimits.TenantsPushConfig, maxRecvMsgSize int, maxDecompressedSize int64, tracker UsageTracker, streamResolver StreamResolver, logger log.Logger) (*logproto.InternalPushRequest, *Stats, error) {
+func ParseLokiRequest(userID string, r *http.Request, limits pushlimits.PushLimits, maxRecvMsgSize int, maxDecompressedSize int64, tracker UsageTracker, streamResolver StreamResolver, logger log.Logger) (*logproto.InternalPushRequest, *Stats, error) {
 	pushStats := NewPushStats()
 
 	req, err := parsePushRequestBody(r, maxRecvMsgSize, maxDecompressedSize, pushStats)
@@ -281,11 +281,8 @@ func ParseLokiRequest(userID string, r *http.Request, limits pushlimits.OTLPLimi
 
 	discoverServiceName := limits.DiscoverServiceName(userID)
 
-	logServiceNameDiscovery, logPushRequestStreams := false, false
-	if tenantConfigs != nil {
-		logServiceNameDiscovery = tenantConfigs.LogServiceNameDiscovery(userID)
-		logPushRequestStreams = tenantConfigs.LogPushRequestStreams(userID)
-	}
+	logServiceNameDiscovery := limits.LogServiceNameDiscovery(userID)
+	logPushRequestStreams := limits.LogPushRequestStreams(userID)
 
 	// If this is a backfill push (X-Loki-Backfill-Shard header), every stream gets the internal
 	// backfill labels added below.
