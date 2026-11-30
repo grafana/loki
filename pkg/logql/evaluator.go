@@ -358,7 +358,7 @@ type iteratorLimits struct {
 	// cutoffTracker is set when the cut-off only runs as a dry run: an iterator over the limit
 	// records it and carries on.
 	cutoffTracker *cutoffTracker
-	// counter counts the series the iterator holds. It is nil when the job has no counter.
+	// counter counts the series the iterator holds. It is nil when the query has no counter.
 	counter *intermediateSeriesCounter
 }
 
