@@ -123,6 +123,8 @@ type benchFlush struct {
 	// factory creates the builders to flush.
 	factory *logsobj.BuilderFactory
 	bucket  *benchBucket
+	// flusher lets tests read the object metrics of committer.
+	flusher *flusherImpl
 	// offsets records the offsets that the committer commits.
 	offsets *mockCommitter
 }
@@ -160,6 +162,7 @@ func newBenchFlush(tb testing.TB, latency benchBucketLatency, concurrency int) *
 		committer: newFlushCommitter(flusher, offsets, indexer, tocWriter, "test-topic", 0, concurrency, logger, reg),
 		factory:   factory,
 		bucket:    bucket,
+		flusher:   flusher,
 		offsets:   offsets,
 	}
 }

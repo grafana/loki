@@ -58,15 +58,44 @@ type tocScopedBuilders struct {
 	inTime, late     logsBuilder
 }
 
+// A class says whether a builder holds in-time lines or late lines.
+type class int
+
+const (
+	classInTime class = iota
+	classLate
+	// numClasses is the number of classes. It is not a class.
+	numClasses
+)
+
+// String returns the label value of the class in the metrics.
+func (c class) String() string {
+	switch c {
+	case classInTime:
+		return "in_time"
+	case classLate:
+		return "late"
+	default:
+		return fmt.Sprintf("class(%d)", int(c))
+	}
+}
+
+// classedBuilder lets a flush loop over the builders of a ToC and still know
+// the class of each one.
+type classedBuilder struct {
+	logsBuilder
+	cls class
+}
+
 // all returns the builders that exist, in-time first. It allocates, so the
 // append path does not call it.
-func (t *tocScopedBuilders) all() []logsBuilder {
-	var result []logsBuilder
+func (t *tocScopedBuilders) all() []classedBuilder {
+	var result []classedBuilder
 	if t.inTime != nil {
-		result = append(result, t.inTime)
+		result = append(result, classedBuilder{logsBuilder: t.inTime, cls: classInTime})
 	}
 	if t.late != nil {
-		result = append(result, t.late)
+		result = append(result, classedBuilder{logsBuilder: t.late, cls: classLate})
 	}
 	return result
 }
