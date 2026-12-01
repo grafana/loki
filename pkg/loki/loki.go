@@ -374,6 +374,10 @@ func (c *Config) Validate() error {
 			errs = append(errs, errors.Wrap(err, "CONFIG ERROR: invalid dataobj metastore config"))
 		}
 	}
+	// The gateway target needs the metastore. The metastore module builds nothing when data objects are disabled.
+	if c.isTarget(DataObjMetastoreGateway) && !c.DataObj.Enabled {
+		errs = append(errs, errors.New("CONFIG ERROR: the dataobj-metastore-gateway target needs -dataobj.enabled"))
+	}
 	// Only validated for the selected target. The builder's config has required
 	// fields with no sensible defaults, so validating it unconditionally would
 	// break every deployment that does not run logline.
@@ -854,10 +858,11 @@ func (t *Loki) setupModuleManager() error {
 	mm.RegisterModule(PatternIngester, t.initPatternIngester)
 	mm.RegisterModule(PartitionRing, t.initPartitionRing, modules.UserInvisibleModule)
 
-	// Thor related modules: keep targets invisible
+	// Dataobj related modules: keep targets invisible
 	mm.RegisterModule(DataObjBuilder, t.initDataObjBuilder, modules.UserInvisibleTargetableModule)
 	mm.RegisterModule(DataObjCompactionPlanner, t.initDataObjCompactionPlanner, modules.UserInvisibleTargetableModule)
 	mm.RegisterModule(DataObjCompactionWorker, t.initDataObjCompactionWorker, modules.UserInvisibleTargetableModule)
+	mm.RegisterModule(DataObjMetastoreGateway, t.initDataObjMetastoreGateway, modules.UserInvisibleTargetableModule)
 
 	// Logline: keep the target invisible while it is experimental.
 	mm.RegisterModule(LoglineIndexBuilder, t.initLoglineIndexBuilder, modules.UserInvisibleTargetableModule)
@@ -887,6 +892,7 @@ func (t *Loki) setupModuleManager() error {
 		Ingester:                 {Store, Server, MemberlistKV, TenantConfigs, Analytics, PartitionRing},
 		DataObjCache:             {},
 		DataObjMetastore:         {DataObjCache},
+		DataObjMetastoreGateway:  {Server, DataObjMetastore},
 		Querier:                  {Store, Ring, Server, IngesterQuerier, PatternRingClient, Overrides, Analytics, CacheGenerationLoader, QuerySchedulerRing, DataObjCache, DataObjMetastore},
 		QueryFrontendTripperware: {Server, Overrides, TenantConfigs},
 		QueryFrontend:            {QueryFrontendTripperware, LoglineQueryFrontendTripperware, Analytics, CacheGenerationLoader, QuerySchedulerRing},
@@ -910,7 +916,7 @@ func (t *Loki) setupModuleManager() error {
 		DataObjExplorer:          {Server},
 		DataObjBuilder:           {ScratchStore, Server, Overrides},
 		DataObjCompactionPlanner: {Server, Overrides},
-		DataObjCompactionWorker:  {ScratchStore, Server},
+		DataObjCompactionWorker:  {ScratchStore, Server, Overrides},
 		ScratchStore:             {},
 
 		LoglineIndexBuilder:             {LoglineBuilderPartitionRing, Server},

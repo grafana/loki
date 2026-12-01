@@ -2,7 +2,10 @@ package loki
 
 import (
 	"flag"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -10,11 +13,13 @@ import (
 	"github.com/grafana/dskit/services"
 	"github.com/prometheus/common/model"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/atomic"
 
 	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/grafana/loki/v3/pkg/compactor"
 	"github.com/grafana/loki/v3/pkg/dataobj/metadata"
+	"github.com/grafana/loki/v3/pkg/dataobj/metastore/gateway"
 	"github.com/grafana/loki/v3/pkg/indexgateway"
 	loglinestore "github.com/grafana/loki/v3/pkg/logline/store"
 	"github.com/grafana/loki/v3/pkg/storage"
@@ -468,5 +473,84 @@ func TestInitDataObjCache(t *testing.T) {
 
 		require.Equal(t, int64(defaultMetadataCacheMaxItemBytes), l.dataObjIndexCache.MaxItemBytes())
 		require.Equal(t, int64(defaultMetadataCacheMaxItemBytes), l.dataObjTOCCache.MaxItemBytes())
+	})
+}
+
+func TestInitDataObjMetastore(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		targets       []string
+		wantUserAgent string
+	}{
+		{
+			name:          "names the object storage client after the querier for the querier target",
+			targets:       []string{Querier},
+			wantUserAgent: "thanos-dataobj-querier/",
+		},
+		{
+			name:          "names the object storage client after the gateway for the dataobj-metastore-gateway target",
+			targets:       []string{DataObjMetastoreGateway},
+			wantUserAgent: "thanos-dataobj-metastore-gateway/",
+		},
+		{
+			name:          "names the object storage client after the querier when the process runs the querier and the gateway",
+			targets:       []string{Querier, DataObjMetastoreGateway},
+			wantUserAgent: "thanos-dataobj-querier/",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var userAgent atomic.String
+			s3Server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				userAgent.Store(r.UserAgent())
+				w.WriteHeader(http.StatusNotFound)
+			}))
+			t.Cleanup(s3Server.Close)
+
+			l, err := New(minimalWorkingConfig(t, t.TempDir(), tc.targets[0], func(cfg *Config) {
+				cfg.Target = tc.targets
+				cfg.DataObj.Enabled = true
+				cfg.SchemaConfig.Configs[0].ObjectType = types.StorageTypeS3
+
+				s3Cfg := &cfg.StorageConfig.ObjectStore.S3
+				s3Cfg.Endpoint = strings.TrimPrefix(s3Server.URL, "http://")
+				s3Cfg.Insecure = true
+				s3Cfg.BucketName = "test-bucket"
+				s3Cfg.Region = "us-east-1"
+				s3Cfg.AccessKeyID = "access-key"
+				s3Cfg.SecretAccessKey = flagext.SecretWithValue("secret-key")
+			}))
+			require.NoError(t, err)
+
+			_, err = l.initDataObjMetastore()
+			require.NoError(t, err)
+			require.NotNil(t, l.dataObjMetastore)
+
+			_, err = l.dataObjBucket.Exists(t.Context(), "object")
+			require.NoError(t, err)
+			require.Contains(t, userAgent.Load(), tc.wantUserAgent)
+		})
+	}
+}
+
+func TestInitDataObjMetastoreGateway(t *testing.T) {
+	t.Run("returns the gateway service", func(t *testing.T) {
+		l, err := New(minimalWorkingConfig(t, t.TempDir(), DataObjMetastoreGateway))
+		require.NoError(t, err)
+
+		svc, err := l.initDataObjMetastoreGateway()
+
+		require.NoError(t, err)
+		require.IsType(t, &gateway.Gateway{}, svc)
+	})
+}
+
+func TestSetupModuleManager(t *testing.T) {
+	t.Run("registers the dataobj-metastore-gateway as a hidden target that depends on the server and the metastore", func(t *testing.T) {
+		l, err := New(minimalWorkingConfig(t, t.TempDir(), DataObjMetastoreGateway))
+		require.NoError(t, err)
+
+		require.True(t, l.ModuleManager.IsTargetableModule(DataObjMetastoreGateway))
+		require.False(t, l.ModuleManager.IsUserVisibleModule(DataObjMetastoreGateway))
+		require.Equal(t, []string{DataObjCache, DataObjMetastore, Server}, l.ModuleManager.DependenciesForModule(DataObjMetastoreGateway))
 	})
 }

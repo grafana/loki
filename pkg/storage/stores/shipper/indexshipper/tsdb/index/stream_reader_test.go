@@ -319,9 +319,9 @@ func requireStreamSeriesEqual(t *testing.T, mmap, stream SeriesScan, ref storage
 	var mmapLabels, streamLabels labels.Labels
 	var mmapChunks, streamChunks []ChunkMeta
 
-	mmapFingerprint, err := mmap.Series(ref, from, through, &mmapLabels, &mmapChunks)
+	mmapFingerprint, err := mmap.Series(ref, from, through, &mmapLabels, &mmapChunks, nil)
 	require.NoError(t, err)
-	streamFingerprint, err := stream.Series(ref, from, through, &streamLabels, &streamChunks)
+	streamFingerprint, err := stream.Series(ref, from, through, &streamLabels, &streamChunks, nil)
 	require.NoError(t, err)
 	require.Equal(t, mmapFingerprint, streamFingerprint)
 	require.Equal(t, mmapLabels, streamLabels)
@@ -329,9 +329,9 @@ func requireStreamSeriesEqual(t *testing.T, mmap, stream SeriesScan, ref storage
 
 	// Series with nil labels takes the skip-labels decode path.
 	var mmapChunksNoLabels, streamChunksNoLabels []ChunkMeta
-	mmapFingerprint, err = mmap.Series(ref, from, through, nil, &mmapChunksNoLabels)
+	mmapFingerprint, err = mmap.Series(ref, from, through, nil, &mmapChunksNoLabels, nil)
 	require.NoError(t, err)
-	streamFingerprint, err = stream.Series(ref, from, through, nil, &streamChunksNoLabels)
+	streamFingerprint, err = stream.Series(ref, from, through, nil, &streamChunksNoLabels, nil)
 	require.NoError(t, err)
 	require.Equal(t, mmapFingerprint, streamFingerprint)
 	require.Equal(t, mmapChunks, streamChunksNoLabels)
@@ -501,7 +501,7 @@ func TestReaders_RejectsCorruptSeriesRecord(t *testing.T) {
 
 					var lbls labels.Labels
 					var chunks []ChunkMeta
-					_, err = scan.Series(ref, 0, math.MaxInt64, &lbls, &chunks)
+					_, err = scan.Series(ref, 0, math.MaxInt64, &lbls, &chunks, nil)
 					require.ErrorContains(t, err, "invalid checksum")
 
 					_, _, err = scan.ChunkStats(ref, 0, math.MaxInt64, &lbls, nil, nil)
@@ -546,7 +546,7 @@ func TestReaders_RejectsOutOfRangeSeriesRef(t *testing.T) {
 
 			var lbls labels.Labels
 			var chunks []ChunkMeta
-			_, err = scan.Series(ref, 0, math.MaxInt64, &lbls, &chunks)
+			_, err = scan.Series(ref, 0, math.MaxInt64, &lbls, &chunks, nil)
 			require.ErrorContains(t, err, "invalid size")
 
 			_, _, err = scan.ChunkStats(ref, 0, math.MaxInt64, &lbls, nil, nil)
@@ -758,7 +758,7 @@ func TestStreamReader_SeriesScanRefOrders(t *testing.T) {
 					for _, ref := range refs {
 						var r result
 						var err error
-						r.fingerprint, err = scan.Series(ref, 0, math.MaxInt64, &r.lbls, &r.chunks)
+						r.fingerprint, err = scan.Series(ref, 0, math.MaxInt64, &r.lbls, &r.chunks, nil)
 						require.NoError(t, err)
 						r.chunks = slices.Clone(r.chunks)
 
@@ -775,7 +775,7 @@ func TestStreamReader_SeriesScanRefOrders(t *testing.T) {
 					for i, ref := range refs {
 						var wantLabels labels.Labels
 						var wantChunks []ChunkMeta
-						wantFingerprint, err := mmapScan.Series(ref, 0, math.MaxInt64, &wantLabels, &wantChunks)
+						wantFingerprint, err := mmapScan.Series(ref, 0, math.MaxInt64, &wantLabels, &wantChunks, nil)
 						require.NoError(t, err)
 						require.Equal(t, wantFingerprint, got[i].fingerprint)
 						require.Equal(t, wantLabels, got[i].lbls)
@@ -817,19 +817,19 @@ func TestStreamReader_SeriesScanRecoversFromError(t *testing.T) {
 
 	// A corrupt record, then a ref past the end of the file, then good records:
 	// each failure mode must leave the scan usable.
-	_, err = scan.Series(refs[0], 0, math.MaxInt64, &lbls, &chunks)
+	_, err = scan.Series(refs[0], 0, math.MaxInt64, &lbls, &chunks, nil)
 	require.ErrorContains(t, err, "invalid checksum")
 
-	_, err = scan.Series(refs[len(refs)-1]+1<<20, 0, math.MaxInt64, &lbls, &chunks)
+	_, err = scan.Series(refs[len(refs)-1]+1<<20, 0, math.MaxInt64, &lbls, &chunks, nil)
 	require.ErrorContains(t, err, "invalid size")
 
 	for _, ref := range refs[1:] {
 		var wantLabels labels.Labels
 		var wantChunks []ChunkMeta
-		wantFingerprint, err := mmapScan.Series(ref, 0, math.MaxInt64, &wantLabels, &wantChunks)
+		wantFingerprint, err := mmapScan.Series(ref, 0, math.MaxInt64, &wantLabels, &wantChunks, nil)
 		require.NoError(t, err)
 
-		gotFingerprint, err := scan.Series(ref, 0, math.MaxInt64, &lbls, &chunks)
+		gotFingerprint, err := scan.Series(ref, 0, math.MaxInt64, &lbls, &chunks, nil)
 		require.NoError(t, err)
 		require.Equal(t, wantFingerprint, gotFingerprint)
 		require.Equal(t, wantLabels, lbls)
@@ -850,7 +850,7 @@ func TestStreamReader_ConcurrentSeriesScans(t *testing.T) {
 	want := make([]labels.Labels, len(refs))
 	for i, ref := range refs {
 		var chunks []ChunkMeta
-		_, err := mmapScan.Series(ref, 0, math.MaxInt64, &want[i], &chunks)
+		_, err := mmapScan.Series(ref, 0, math.MaxInt64, &want[i], &chunks, nil)
 		require.NoError(t, err)
 	}
 
@@ -866,7 +866,7 @@ func TestStreamReader_ConcurrentSeriesScans(t *testing.T) {
 					for i, ref := range refs {
 						var lbls labels.Labels
 						var chunks []ChunkMeta
-						if _, err := scan.Series(ref, 0, math.MaxInt64, &lbls, &chunks); err != nil {
+						if _, err := scan.Series(ref, 0, math.MaxInt64, &lbls, &chunks, nil); err != nil {
 							return err
 						}
 						if !labels.Equal(want[i], lbls) {
@@ -884,35 +884,48 @@ func TestStreamReader_ConcurrentSeriesScans(t *testing.T) {
 }
 
 // BenchmarkSeriesIteration reads every series matched by a broad postings list.
+// Benchmarks with each of mmap and stream file readers, and with and without decoding labels.
 func BenchmarkSeriesIteration(b *testing.B) {
 	path := writeBenchmarkFixture(b, 200_000, 3)
-	r, err := NewStreamFileReader(path, DefaultStreamOptions())
-	require.NoError(b, err)
-	b.Cleanup(func() { require.NoError(b, r.Close()) })
 
-	postings, err := r.Postings("c", nil, "3")
-	require.NoError(b, err)
-	var refs []storage.SeriesRef
-	for postings.Next() {
-		refs = append(refs, postings.At())
-	}
-	require.NoError(b, postings.Err())
-	require.NotEmpty(b, refs)
+	for _, rc := range allReaderConstructors() {
+		reader, err := rc.open(path)
+		require.NoError(b, err)
+		b.Cleanup(func() { require.NoError(b, reader.Close()) })
 
-	b.ReportAllocs()
-	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
-		scan := r.NewSeriesScan()
-		var lbls labels.Labels
-		chunks := make([]ChunkMeta, 0, 8)
-		for _, ref := range refs {
-			chunks = chunks[:0]
-			if _, err := scan.Series(ref, 0, math.MaxInt64, &lbls, &chunks); err != nil {
-				b.Fatal(err)
-			}
+		postings, err := reader.Postings("c", nil, "3")
+		require.NoError(b, err)
+		var refs []storage.SeriesRef
+		for postings.Next() {
+			refs = append(refs, postings.At())
 		}
-		if err := scan.Close(); err != nil {
-			b.Fatal(err)
+		require.NoError(b, postings.Err())
+		require.NotEmpty(b, refs)
+
+		for _, withLabels := range []bool{true, false} {
+			b.Run(fmt.Sprintf("%s/labels=%t", rc.name, withLabels), func(b *testing.B) {
+				var lbls labels.Labels
+				lblsPtr := &lbls
+				if !withLabels {
+					lblsPtr = nil
+				}
+				chunks := make([]ChunkMeta, 0, 8)
+
+				b.ReportAllocs()
+				b.ResetTimer()
+				for i := 0; i < b.N; i++ {
+					scan := reader.NewSeriesScan()
+					for _, ref := range refs {
+						chunks = chunks[:0]
+						if _, err := scan.Series(ref, 0, math.MaxInt64, lblsPtr, &chunks, nil); err != nil {
+							b.Fatal(err)
+						}
+					}
+					if err := scan.Close(); err != nil {
+						b.Fatal(err)
+					}
+				}
+			})
 		}
 	}
 }
@@ -971,9 +984,9 @@ func requireSeriesEqual(t *testing.T, mmap, stream SeriesScan, seriesRef storage
 
 	var mmapLabels, streamLabels labels.Labels
 	var mmapChecksums, streamChecksums []ChunkMeta
-	mmapFingerprint, err := mmap.Series(seriesRef, 0, math.MaxInt64, &mmapLabels, &mmapChecksums)
+	mmapFingerprint, err := mmap.Series(seriesRef, 0, math.MaxInt64, &mmapLabels, &mmapChecksums, nil)
 	require.NoError(t, err)
-	streamFingerprint, err := stream.Series(seriesRef, 0, math.MaxInt64, &streamLabels, &streamChecksums)
+	streamFingerprint, err := stream.Series(seriesRef, 0, math.MaxInt64, &streamLabels, &streamChecksums, nil)
 	require.NoError(t, err)
 	require.Equal(t, mmapFingerprint, streamFingerprint)
 	require.Equal(t, mmapLabels, streamLabels)

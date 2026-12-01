@@ -22,6 +22,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/grafana/loki/v3/pkg/dataobj/metastore"
 	dataobjstreams "github.com/grafana/loki/v3/pkg/dataobj/sections/streams"
 	"github.com/grafana/loki/v3/pkg/loghttp"
 	"github.com/grafana/loki/v3/pkg/logproto"
@@ -62,8 +63,10 @@ var (
 				},
 			},
 		},
-		Transformer:            nil,
-		CacheIndexStatsResults: true,
+		Transformer:              nil,
+		DataObjMaxOverReadFactor: defaultDataObjMaxOverReadFactor,
+		DataObjMinSplitInterval:  metastore.MetastoreWindowSize,
+		CacheIndexStatsResults:   true,
 		StatsCacheConfig: IndexStatsCacheConfig{
 			ResultsCacheConfig: base.ResultsCacheConfig{
 				Config: resultscache.Config{
@@ -703,18 +706,18 @@ type countingCache struct {
 	fetches, stores int
 }
 
-func (c *countingCache) Fetch(ctx context.Context, keys []string) ([]string, [][]byte, []string, error) {
+func (c *countingCache) Fetch(ctx context.Context, keys []string, opts ...cache.Option) ([]string, [][]byte, []string, error) {
 	c.mtx.Lock()
 	c.fetches++
 	c.mtx.Unlock()
-	return c.Cache.Fetch(ctx, keys)
+	return c.Cache.Fetch(ctx, keys, opts...)
 }
 
-func (c *countingCache) Store(ctx context.Context, keys []string, bufs [][]byte) error {
+func (c *countingCache) Store(ctx context.Context, keys []string, bufs [][]byte, opts ...cache.Option) error {
 	c.mtx.Lock()
 	c.stores++
 	c.mtx.Unlock()
-	return c.Cache.Store(ctx, keys, bufs)
+	return c.Cache.Store(ctx, keys, bufs, opts...)
 }
 
 // hintedIndexStatsTripperware wraps a stats tripperware around a handler that
