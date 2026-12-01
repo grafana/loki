@@ -435,6 +435,14 @@ func TestBitmap_And(t *testing.T) {
 		require.Equal(t, []bool{true, false, true}, bitsOf(other))
 	})
 
+	t.Run("does not change the bits of the source outside the slice", func(t *testing.T) {
+		source := bitmapOf(true, true, true, true, true)
+
+		source.Slice(1, 3).And(*bitmapOf(false))
+
+		require.Equal(t, []bool{true, false, false, true, true}, bitsOf(source))
+	})
+
 	t.Run("matches a bit by bit evaluation for random bitmaps with any length and offset", func(t *testing.T) {
 		checkRandomBitmapOperation(t, func(bmap *memory.Bitmap, other memory.Bitmap) { bmap.And(other) },
 			func(i int, bit func(bits []bool, i int) bool, a, b []bool) bool { return bit(a, i) && bit(b, i) },
@@ -481,6 +489,14 @@ func TestBitmap_AndNot(t *testing.T) {
 		bmap.AndNot(*other)
 
 		require.Equal(t, []bool{true, false, true}, bitsOf(other))
+	})
+
+	t.Run("does not change the bits of the source outside the slice", func(t *testing.T) {
+		source := bitmapOf(true, true, true, true, true)
+
+		source.Slice(1, 3).AndNot(*bitmapOf(true, true, true, true))
+
+		require.Equal(t, []bool{true, false, false, true, true}, bitsOf(source))
 	})
 
 	t.Run("matches a bit by bit evaluation for random bitmaps with any length and offset", func(t *testing.T) {

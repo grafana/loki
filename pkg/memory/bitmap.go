@@ -126,8 +126,9 @@ func (bmap *Bitmap) SetRange(from, to int, value bool) {
 // bits of bmap beyond its length unchanged.
 //
 // Or writes into the memory of bmap, so bmap must own its memory. A bitmap from
-// [BitmapFrom] or [Bitmap.Slice] shares memory with its source. Or does not
-// modify other.
+// [BitmapFrom] or [Bitmap.Slice] shares memory with its source. When such a
+// bitmap grows within its last shared byte, Or writes into the bits of the
+// source after it, as [Bitmap.Append] does. Or does not modify other.
 func (bmap *Bitmap) Or(other Bitmap) {
 	if other.len > bmap.len {
 		bmap.AppendCount(false, other.len-bmap.len)
@@ -142,8 +143,9 @@ func (bmap *Bitmap) Or(other Bitmap) {
 // with bit i of bmap. The bits of bmap beyond the length of other are unset,
 // because other has no bit there.
 //
-// And does not change the length of bmap. It writes into the memory of bmap,
-// with the same ownership rule as [Bitmap.Or]. It does not modify other.
+// And does not change the length of bmap, and it changes only the bits within
+// that length. It writes into the memory of bmap, with the same ownership rule
+// as [Bitmap.Or]. It does not modify other.
 func (bmap *Bitmap) And(other Bitmap) {
 	minLength := min(bmap.len, other.len)
 	if minLength > 0 {
@@ -158,8 +160,9 @@ func (bmap *Bitmap) And(other Bitmap) {
 // with bit i of bmap. A shorter other leaves the bits of bmap beyond its length
 // unchanged.
 //
-// AndNot does not change the length of bmap. It writes into the memory of bmap,
-// with the same ownership rule as [Bitmap.Or]. It does not modify other.
+// AndNot does not change the length of bmap, and it changes only the bits
+// within that length. It writes into the memory of bmap, with the same
+// ownership rule as [Bitmap.Or]. It does not modify other.
 func (bmap *Bitmap) AndNot(other Bitmap) {
 	minLength := min(bmap.len, other.len)
 	if minLength == 0 {
