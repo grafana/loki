@@ -137,72 +137,22 @@ func intermediateSeriesCounterFromContext(ctx context.Context) *intermediateSeri
 	return c
 }
 
-// IntermediateSeriesBreadcrumbThresholds is a list of intermediate series counts, set as a
-// comma-separated string. A job logs a line the first time its count reaches each of them.
-type IntermediateSeriesBreadcrumbThresholds []int
-
-// String implements flag.Value.
-func (t IntermediateSeriesBreadcrumbThresholds) String() string {
-	s := make([]string, 0, len(t))
-	for _, v := range t {
-		s = append(s, strconv.Itoa(v))
-	}
-	return strings.Join(s, ",")
-}
-
-// Set implements flag.Value.
-func (t *IntermediateSeriesBreadcrumbThresholds) Set(s string) error {
-	if s == "" {
-		return t.setInts(nil)
-	}
-	parts := strings.Split(s, ",")
-	values := make([]int, 0, len(parts))
-	for _, part := range parts {
-		v, err := strconv.Atoi(strings.TrimSpace(part))
-		if err != nil {
-			return fmt.Errorf("invalid intermediate series breadcrumb threshold %q: %w", part, err)
-		}
-		values = append(values, v)
-	}
-	return t.setInts(values)
-}
-
-// setInts sets the thresholds to values, which must all be positive. It leaves t unchanged on error.
-func (t *IntermediateSeriesBreadcrumbThresholds) setInts(values []int) error {
-	for _, v := range values {
-		if v <= 0 {
-			return fmt.Errorf("intermediate series breadcrumb threshold must be positive, got %d", v)
-		}
-	}
+// parseIntermediateSeriesBreadcrumbs returns the thresholds in values, each of which must be a
+// positive integer. It returns nil and an error for the first value that is not.
+func parseIntermediateSeriesBreadcrumbs(values []string) ([]int, error) {
 	if len(values) == 0 {
-		*t = nil
-		return nil
+		return nil, nil
 	}
-	*t = values
-	return nil
-}
-
-// UnmarshalYAML implements yaml.Unmarshaler. It accepts a list of integers or a comma-separated string.
-func (t *IntermediateSeriesBreadcrumbThresholds) UnmarshalYAML(unmarshal func(interface{}) error) error {
-	var entries []*int
-	if err := unmarshal(&entries); err == nil {
-		values := make([]int, 0, len(entries))
-		for _, e := range entries {
-			if e == nil {
-				return errors.New("intermediate series breadcrumb threshold must not be null")
-			}
-			values = append(values, *e)
+	thresholds := make([]int, 0, len(values))
+	for _, value := range values {
+		v, err := strconv.Atoi(strings.TrimSpace(value))
+		if err != nil {
+			return nil, fmt.Errorf("invalid intermediate series breadcrumb threshold %q: %w", value, err)
 		}
-		return t.setInts(values)
+		if v <= 0 {
+			return nil, fmt.Errorf("intermediate series breadcrumb threshold must be positive, got %d", v)
+		}
+		thresholds = append(thresholds, v)
 	}
-	var s string
-	if err := unmarshal(&s); err != nil {
-		return err
-	}
-	return t.Set(s)
-}
-
-// MarshalYAML implements yaml.Marshaler.
-func (t IntermediateSeriesBreadcrumbThresholds) MarshalYAML() (interface{}, error) {
-	return t.String(), nil
+	return thresholds, nil
 }

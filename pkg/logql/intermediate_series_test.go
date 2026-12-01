@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/go-kit/log"
+	"github.com/grafana/dskit/flagext"
 	"github.com/grafana/dskit/user"
 	"github.com/prometheus/prometheus/model/labels"
 	"github.com/stretchr/testify/require"
@@ -598,7 +599,11 @@ func TestIntermediateSeriesCounter_ShouldNotifyOnceUnderConcurrentUse(t *testing
 		go func() {
 			defer wg.Done()
 			for range 1000 {
-				require.NoError(t, c.Reserve(1))
+				if err := c.Reserve(1); err != nil {
+					t.Error(err)
+					return
+				}
+				runtime.Gosched()
 			}
 		}()
 	}
@@ -625,8 +630,12 @@ func TestIntermediateSeriesCounter_ShouldNotifyEachThresholdOnceUnderConcurrentU
 		go func() {
 			defer wg.Done()
 			for range 500 {
-				require.NoError(t, c.Reserve(2))
+				if err := c.Reserve(2); err != nil {
+					t.Error(err)
+					return
+				}
 				c.Release(1)
+				runtime.Gosched()
 			}
 		}()
 	}
@@ -650,26 +659,31 @@ func TestIntermediateSeriesCounter_ShouldNotNotifyForAReservationOverTheLimit(t 
 	require.Equal(t, int64(4), c.Peak())
 }
 
-func TestIntermediateSeriesBreadcrumbThresholds_ShouldRoundTripThroughAFlag(t *testing.T) {
+func TestEngineOpts_ShouldReadBreadcrumbThresholdsFromAFlag(t *testing.T) {
 	for name, tc := range map[string]struct {
 		in      string
-		want    IntermediateSeriesBreadcrumbThresholds
+		want    []int
 		wantErr bool
 	}{
-		"list":     {in: "10,50, 100", want: IntermediateSeriesBreadcrumbThresholds{10, 50, 100}},
+		"list":     {in: "10,50, 100", want: []int{10, 50, 100}},
 		"empty":    {in: "", want: nil},
 		"not int":  {in: "10,x", wantErr: true},
-		"negative": {in: "-1", wantErr: true},
+		"negative": {in: "10,-1", wantErr: true},
+		"zero":     {in: "0", wantErr: true},
 	} {
 		t.Run(name, func(t *testing.T) {
-			var got IntermediateSeriesBreadcrumbThresholds
-			err := got.Set(tc.in)
+			var opts EngineOpts
+			fs := flag.NewFlagSet("test", flag.ContinueOnError)
+			opts.RegisterFlags(fs)
+			require.NoError(t, fs.Parse([]string{"-intermediate-series-breadcrumbs=" + tc.in}))
+
 			if tc.wantErr {
-				require.Error(t, err)
+				require.Error(t, opts.Validate())
+				require.Nil(t, newQueryOpts(opts).intermediateSeriesBreadcrumbs)
 				return
 			}
-			require.NoError(t, err)
-			require.Equal(t, tc.want, got)
+			require.NoError(t, opts.Validate())
+			require.Equal(t, tc.want, newQueryOpts(opts).intermediateSeriesBreadcrumbs)
 		})
 	}
 }
@@ -678,48 +692,12 @@ func TestEngineOpts_ShouldReadBreadcrumbThresholdsFromYAML(t *testing.T) {
 	var opts EngineOpts
 	fs := flag.NewFlagSet("test", flag.ContinueOnError)
 	opts.RegisterFlags(fs)
-	require.Equal(t, IntermediateSeriesBreadcrumbThresholds{10_000, 50_000, 100_000, 500_000}, opts.IntermediateSeriesBreadcrumbs)
+	require.Equal(t, []int{10_000, 50_000, 100_000, 500_000}, newQueryOpts(opts).intermediateSeriesBreadcrumbs)
 
 	require.NoError(t, yaml.Unmarshal([]byte("intermediate_series_breadcrumbs: \"5,7\"\n"), &opts))
+	require.Equal(t, []int{5, 7}, newQueryOpts(opts).intermediateSeriesBreadcrumbs)
 
-	require.Equal(t, IntermediateSeriesBreadcrumbThresholds{5, 7}, opts.IntermediateSeriesBreadcrumbs)
-}
-
-func TestIntermediateSeriesBreadcrumbThresholds_ShouldUnmarshalFromYAML(t *testing.T) {
-	for name, tc := range map[string]struct {
-		in      string
-		want    IntermediateSeriesBreadcrumbThresholds
-		wantErr bool
-	}{
-		"list":              {in: "[10, 50, 100]", want: IntermediateSeriesBreadcrumbThresholds{10, 50, 100}},
-		"block list":        {in: "\n  - 10\n  - 50", want: IntermediateSeriesBreadcrumbThresholds{10, 50}},
-		"empty list":        {in: "[]", want: nil},
-		"csv string":        {in: "\"10,50\"", want: IntermediateSeriesBreadcrumbThresholds{10, 50}},
-		"empty string":      {in: "\"\"", want: nil},
-		"single number":     {in: "10", want: IntermediateSeriesBreadcrumbThresholds{10}},
-		"negative in list":  {in: "[10, -1]", wantErr: true},
-		"zero in list":      {in: "[0]", wantErr: true},
-		"non-int in list":   {in: "[10, x]", wantErr: true},
-		"null in list":      {in: "[null]", wantErr: true},
-		"null among values": {in: "[10, null, 50]", wantErr: true},
-		"blank block item":  {in: "\n  - 10\n  -\n  - 50", wantErr: true},
-		"negative in csv":   {in: "\"10,-1\"", wantErr: true},
-		"map is not a list": {in: "{a: 1}", wantErr: true},
-	} {
-		t.Run(name, func(t *testing.T) {
-			got := IntermediateSeriesBreadcrumbThresholds{1}
-			err := yaml.Unmarshal([]byte("v: "+tc.in+"\n"), &struct {
-				V *IntermediateSeriesBreadcrumbThresholds `yaml:"v"`
-			}{V: &got})
-			if tc.wantErr {
-				require.Error(t, err)
-				require.Equal(t, IntermediateSeriesBreadcrumbThresholds{1}, got, "an invalid value must not change the thresholds")
-				return
-			}
-			require.NoError(t, err)
-			require.Equal(t, tc.want, got)
-		})
-	}
+	require.Error(t, yaml.Unmarshal([]byte("intermediate_series_breadcrumbs: [5, 7]\n"), &opts))
 }
 
 func TestEngine_ShouldLogOneBreadcrumbForEachThresholdAJobCrosses(t *testing.T) {
@@ -729,11 +707,11 @@ func TestEngine_ShouldLogOneBreadcrumbForEachThresholdAJobCrosses(t *testing.T) 
 		breadcrumb = regexp.MustCompile(`threshold=(\d+) intermediate_series=(\d+)`)
 	)
 	for name, tc := range map[string]struct {
-		thresholds []int
+		thresholds flagext.StringSliceCSV
 		want       []int64
 	}{
-		"crosses two thresholds":  {thresholds: []int{2, 4, 100}, want: []int64{2, 4}},
-		"under the lowest":        {thresholds: []int{100}, want: nil},
+		"crosses two thresholds":  {thresholds: flagext.StringSliceCSV{"2", "4", "100"}, want: []int64{2, 4}},
+		"under the lowest":        {thresholds: flagext.StringSliceCSV{"100"}, want: nil},
 		"turned off with no list": {thresholds: nil, want: nil},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -765,7 +743,7 @@ func TestEngine_ShouldLogOneBreadcrumbForEachThresholdAJobCrosses(t *testing.T) 
 
 func TestEngine_ShouldNotFailAJobThatCrossesAThresholdWithoutALogger(t *testing.T) {
 	end := time.Unix(120, 0)
-	eng := NewEngine(EngineOpts{IntermediateSeriesBreadcrumbs: []int{2}}, NewMockQuerier(1, distinctStreams(5, end)), NoLimits, nil)
+	eng := NewEngine(EngineOpts{IntermediateSeriesBreadcrumbs: flagext.StringSliceCSV{"2"}}, NewMockQuerier(1, distinctStreams(5, end)), NoLimits, nil)
 	params, err := NewLiteralParams(`count(count_over_time({app="a"}[1m]))`, time.Unix(60, 0), end, 30*time.Second, 0, logproto.FORWARD, 1000, nil, nil)
 	require.NoError(t, err)
 
