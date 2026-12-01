@@ -587,6 +587,19 @@ func seriesLimitFor(tenantIDs []string, limits Limits) int {
 	return validation.SmallestPositiveIntPerTenant(tenantIDs, limits.MaxQuerySeries)
 }
 
+// intermediateSeriesLimitFor returns the number of intermediate series the query may hold, or 0
+// for no limit. A tenant without the limit does not lift it for the others, so the smallest limit
+// any tenant sets applies. It is never below maxSeries, the query's series limit, so it is never
+// stricter than the limit on the query's output. Validation already keeps configured limits
+// there; this also covers limits that are never validated.
+func intermediateSeriesLimitFor(tenantIDs []string, limits Limits, maxSeries int) int {
+	limit := validation.SmallestPositiveNonZeroIntPerTenant(tenantIDs, limits.MaxQueryIntermediateSeries)
+	if limit == 0 {
+		return 0
+	}
+	return max(limit, maxSeries)
+}
+
 // maxQuerySeries returns the series limit of the query. It returns 0, no limit, when the context
 // has no tenant.
 func (ev *DefaultEvaluator) maxQuerySeries(ctx context.Context) int {

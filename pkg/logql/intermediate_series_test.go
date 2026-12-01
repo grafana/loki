@@ -6,6 +6,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"net/http"
 	"regexp"
 	"runtime"
 	"strconv"
@@ -23,9 +24,11 @@ import (
 
 	"github.com/grafana/loki/v3/pkg/iter"
 	"github.com/grafana/loki/v3/pkg/logproto"
+	logqlerr "github.com/grafana/loki/v3/pkg/logql/errors"
 	"github.com/grafana/loki/v3/pkg/logql/model/metadata"
 	"github.com/grafana/loki/v3/pkg/logql/syntax"
 	"github.com/grafana/loki/v3/pkg/util/httpreq"
+	"github.com/grafana/loki/v3/pkg/util/server"
 )
 
 func TestIntermediateSeriesCounter_ShouldTrackCurrentAndPeak(t *testing.T) {
@@ -56,7 +59,7 @@ func TestIntermediateSeriesCounter_ShouldFailWithoutCountingAReservationOverTheL
 	c := newIntermediateSeriesCounter(3)
 
 	require.NoError(t, c.Reserve(3))
-	require.ErrorIs(t, c.Reserve(1), errIntermediateSeriesLimit)
+	require.ErrorIs(t, c.Reserve(1), logqlerr.ErrLimit)
 	require.Equal(t, int64(3), c.Current())
 	require.Equal(t, int64(3), c.Peak())
 
@@ -113,8 +116,8 @@ func TestIntermediateSeriesCounter_ShouldNotRejectAReservationThatFitsUnderConte
 		go func() {
 			defer wg.Done()
 			for range each {
-				if err := c.Reserve(2); !errors.Is(err, errIntermediateSeriesLimit) {
-					t.Errorf("expected errIntermediateSeriesLimit, got %v", err)
+				if err := c.Reserve(2); !errors.Is(err, logqlerr.ErrLimit) {
+					t.Errorf("expected logqlerr.ErrLimit, got %v", err)
 					return
 				}
 			}
@@ -503,6 +506,35 @@ func TestStreamRangeVectorIterator_ShouldReleaseTheStepBeforeTheNext(t *testing.
 	require.Equal(t, int64(3), counter.Peak())
 }
 
+func TestStreamRangeVectorIterator_ShouldNotRetainTheLabelsOfAReleasedStep(t *testing.T) {
+	start := time.Unix(10, 0)
+	count := &syntax.RangeAggregationExpr{Operation: syntax.OpRangeTypeCount}
+	// 3 series in the first step, none in the second.
+	series := []iter.SampleIterator{}
+	for i := range 3 {
+		lbs := labels.FromStrings("app", "a", "id", fmt.Sprint(i))
+		series = append(series, iter.NewSeriesIterator(logproto.Series{Labels: lbs.String(), StreamHash: labels.StableHash(lbs),
+			Samples: []logproto.Sample{{Timestamp: start.Add(-time.Second).UnixNano(), Hash: uint64(i), Value: 1}}}))
+	}
+	it := iter.NewPeekingSampleIterator(iter.NewTimestampFirstSortSampleIterator(series))
+	counter := newIntermediateSeriesCounter(0)
+	rangeIt, err := newTimestampFirstRangeVectorIterator(it, count, (2 * time.Second).Nanoseconds(), (5 * time.Second).Nanoseconds(), start.UnixNano(), start.Add(5*time.Second).UnixNano(), 0, iteratorLimits{counter: counter})
+	require.NoError(t, err)
+	streamIt, ok := rangeIt.(*streamRangeVectorIterator)
+	require.True(t, ok)
+
+	require.True(t, streamIt.Next())
+	_, vector := streamIt.At()
+	require.Len(t, vector, 3)
+	held := streamIt.at
+
+	require.True(t, streamIt.Next())
+	require.Zero(t, counter.Current())
+	for _, sample := range held {
+		require.True(t, sample.Metric.IsEmpty(), "the iterator still holds the labels of a step it released")
+	}
+}
+
 func TestEngine_ShouldReportTheIntermediateSeriesPeakInTheStatistics(t *testing.T) {
 	const numSeries = 5
 	var (
@@ -533,6 +565,88 @@ func TestEngine_ShouldReportTheIntermediateSeriesPeakInTheStatistics(t *testing.
 			require.LessOrEqual(t, res.Statistics.Summary.IntermediateSeriesPeak, int64(numSeries))
 		})
 	}
+}
+
+func TestEngine_ShouldFailAJobThatHoldsMoreThanTheIntermediateSeriesLimit(t *testing.T) {
+	const numSeries = 5
+	var (
+		start = time.Unix(60, 0)
+		end   = time.Unix(120, 0)
+	)
+
+	for name, tc := range map[string]struct {
+		maxSeries             int
+		maxIntermediateSeries int
+		query                 string
+		wantErr               bool
+	}{
+		"no limit": {
+			maxSeries: numSeries,
+			query:     `count_over_time({app="a"}[1m])`,
+		},
+		"under the limit": {
+			maxSeries:             numSeries,
+			maxIntermediateSeries: numSeries,
+			query:                 `count_over_time({app="a"}[1m])`,
+		},
+		"over the limit": {
+			maxIntermediateSeries: numSeries - 1,
+			query:                 `count_over_time({app="a"}[1m])`,
+			wantErr:               true,
+		},
+		"over the limit under an aggregation that keeps one series": {
+			maxIntermediateSeries: numSeries - 1,
+			query:                 `count(count_over_time({app="a"}[1m]))`,
+			wantErr:               true,
+		},
+		"over the limit across the legs of a binary operation": {
+			maxIntermediateSeries: numSeries + 1,
+			query:                 `count(count_over_time({app="a"}[1m])) + count(count_over_time({app="a"}[1m]))`,
+			wantErr:               true,
+		},
+		"under a limit raised to the series limit": {
+			maxSeries:             100,
+			maxIntermediateSeries: numSeries - 1,
+			query:                 `count_over_time({app="a"}[1m])`,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			limits := &fakeLimits{maxSeries: tc.maxSeries, maxIntermediateSeries: tc.maxIntermediateSeries, timeout: time.Minute}
+			eng := NewEngine(EngineOpts{}, NewMockQuerier(1, distinctStreams(numSeries, end)), limits, log.NewNopLogger())
+			params, err := NewLiteralParams(tc.query, start, end, 30*time.Second, 0, logproto.FORWARD, 1000, nil, nil)
+			require.NoError(t, err)
+
+			_, err = eng.Query(params).Exec(user.InjectOrgID(context.Background(), "fake"))
+
+			if !tc.wantErr {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorIs(t, err, logqlerr.ErrLimit)
+			require.ErrorContains(t, err, logqlerr.IntermediateSeriesLimitErrorPrefix)
+
+			status, clientErr := server.ClientHTTPStatusAndError(err)
+			require.Equal(t, http.StatusBadRequest, status)
+			require.Contains(t, clientErr.Error(), logqlerr.IntermediateSeriesLimitErrorPrefix)
+		})
+	}
+}
+
+func TestEngine_ShouldFailALogsDrilldownRequestThatHoldsMoreThanTheIntermediateSeriesLimit(t *testing.T) {
+	const limit = 3
+	end := time.Unix(120, 0)
+
+	limits := &fakeLimits{maxSeries: limit, maxIntermediateSeries: limit, timeout: time.Minute}
+	eng := NewEngine(EngineOpts{}, NewMockQuerier(1, distinctStreams(10, end)), limits, log.NewNopLogger())
+	params, err := NewLiteralParams(`count_over_time({app="a"}[1m])`, time.Unix(60, 0), end, 30*time.Second, 0, logproto.FORWARD, 1000, nil, nil)
+	require.NoError(t, err)
+	ctx := httpreq.InjectQueryTags(user.InjectOrgID(context.Background(), "fake"), "Source=grafana-lokiexplore-app")
+
+	res, err := eng.Query(params).Exec(ctx)
+
+	require.ErrorIs(t, err, logqlerr.ErrLimit)
+	require.ErrorContains(t, err, logqlerr.IntermediateSeriesLimitErrorPrefix)
+	require.Empty(t, res.Warnings)
 }
 
 // crossings returns a counter that records every threshold it is called for, and the record.
@@ -652,7 +766,7 @@ func TestIntermediateSeriesCounter_ShouldNotNotifyForAReservationOverTheLimit(t 
 	})
 
 	require.NoError(t, c.Reserve(4))
-	require.ErrorIs(t, c.Reserve(10), errIntermediateSeriesLimit)
+	require.ErrorIs(t, c.Reserve(10), logqlerr.ErrLimit)
 
 	require.Equal(t, []int64{3}, got)
 	require.Equal(t, int64(4), c.Current())
@@ -866,7 +980,7 @@ func TestStreamFirstRangeVectorIterator_ShouldFailWhenASeriesTakesTheCounterOver
 	rangeIt, err := newStreamFirstRangeVectorIterator(ctx, newLabeledSampleIterator(input), mustRangeAggregation(t, `count_over_time({app="foo"}[10s])`), 0, sec(10), sec(10), 0, &syntax.Grouping{}, 0, false)
 	require.NoError(t, err)
 
-	require.ErrorIs(t, drain(rangeIt), errIntermediateSeriesLimit)
+	require.ErrorIs(t, drain(rangeIt), logqlerr.ErrLimit)
 	require.Equal(t, int64(1), counter.Current())
 
 	require.NoError(t, rangeIt.Close())

@@ -1789,3 +1789,32 @@ func TestLimits_DataObjLateLogsThreshold(t *testing.T) {
 		require.ErrorContains(t, l.Validate(), "dataobj_late_logs_threshold")
 	})
 }
+
+func TestLimitsValidate_ShouldRejectAnInvalidIntermediateSeriesLimit(t *testing.T) {
+	var defaults Limits
+	defaults.RegisterFlags(flag.NewFlagSet("test", flag.PanicOnError))
+
+	for name, tc := range map[string]struct {
+		maxSeries             int
+		maxIntermediateSeries int
+		wantErr               bool
+	}{
+		"off":                       {maxSeries: 500, maxIntermediateSeries: 0},
+		"equal to the series limit": {maxSeries: 500, maxIntermediateSeries: 500},
+		"above the series limit":    {maxSeries: 500, maxIntermediateSeries: 50_000},
+		"below the series limit":    {maxSeries: 500, maxIntermediateSeries: 499, wantErr: true},
+		"negative":                  {maxSeries: 500, maxIntermediateSeries: -1, wantErr: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			l := defaults
+			l.MaxQuerySeries = tc.maxSeries
+			l.MaxQueryIntermediateSeries = tc.maxIntermediateSeries
+
+			if tc.wantErr {
+				require.ErrorContains(t, l.Validate(), "max_query_intermediate_series")
+			} else {
+				require.NoError(t, l.Validate())
+			}
+		})
+	}
+}
