@@ -88,11 +88,12 @@ func (s *defaultSplitter) split(execTime time.Time, tenantIDs []string, req quer
 		}
 	case *logproto.IndexStatsRequest:
 		factory = func(start, end time.Time) {
+			from, through := model.TimeFromUnix(start.Unix()), model.TimeFromUnix(end.Unix())
 			reqs = append(reqs, &logproto.IndexStatsRequest{
-				From:       model.TimeFromUnix(start.Unix()),
-				Through:    model.TimeFromUnix(end.Unix()),
+				From:       from,
+				Through:    through,
 				Matchers:   r.GetMatchers(),
-				HintRanges: splitIndexStatsHintRanges(r.HintRanges, start, end),
+				HintRanges: splitIndexStatsHintRanges(r.HintRanges, from.Time(), through.Time()),
 			})
 		}
 	case *logproto.ShardsRequest:

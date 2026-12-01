@@ -793,7 +793,7 @@ func TestIndexStatsTripperware_HintRanges(t *testing.T) {
 			desc:  "a covered split goes downstream without hints through the cache",
 			hints: hints(logproto.HintTimeRange{Start: at(7), End: at(17)}),
 			wantHints: []*logproto.HintTimeRanges{
-				hints(logproto.HintTimeRange{Start: at(7), End: at(8).Add(-time.Millisecond)}),
+				hints(logproto.HintTimeRange{Start: at(7), End: at(8).Add(-time.Second)}),
 				nil,
 				hints(logproto.HintTimeRange{Start: at(16), End: at(17)}),
 			},

@@ -101,6 +101,23 @@ func TestDefaultSplitter_IndexStatsHintRanges(t *testing.T) {
 		require.Len(t, ranges, 1)
 		require.Equal(t, uint32(1), ranges[0].DocumentShard)
 	}
+
+	// A split's From and Through are truncated to whole seconds, so its hints
+	// are clipped to the same bounds. A hint that starts mid-second doesn't
+	// cover the first split from its truncated From.
+	start := end.Add(-2*time.Hour + 500*time.Millisecond)
+	req.From = model.TimeFromUnixNano(start.UnixNano())
+	req.HintRanges = &logproto.HintTimeRanges{Ranges: []logproto.HintTimeRange{{Start: start, End: end}}}
+	splitReqs, enabled = splitter.split(time.Now().UTC(), []string{"1"}, req)
+	require.True(t, enabled)
+	require.Len(t, splitReqs, 2)
+	first := splitReqs[0].(*logproto.IndexStatsRequest)
+	require.Equal(t, model.TimeFromUnix(end.Add(-2*time.Hour).Unix()), first.From)
+	require.Equal(t, model.TimeFromUnix(end.Add(-time.Hour-time.Second).Unix()), first.Through)
+	require.Len(t, first.HintRanges.GetRanges(), 1)
+	require.True(t, first.HintRanges.Ranges[0].Start.Equal(start))
+	require.True(t, first.HintRanges.Ranges[0].End.Equal(first.Through.Time()))
+	require.Nil(t, splitReqs[1].(*logproto.IndexStatsRequest).HintRanges)
 }
 
 func TestDefaultSplitter_split(t *testing.T) {
