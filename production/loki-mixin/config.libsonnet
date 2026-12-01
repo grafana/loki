@@ -77,6 +77,7 @@
 
     // Prefix of the HPA objects created for each autoscaled component. KEDA
     // names the HPA behind a ScaledObject "keda-hpa-<ScaledObject name>".
+    // It is used as a regex, so use non-capturing groups.
     autoscaling_hpa_prefix: 'keda-hpa-',
 
     // Per-component HPA/KEDA autoscaling rows on the Reads and Writes
