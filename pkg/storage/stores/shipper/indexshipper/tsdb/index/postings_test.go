@@ -546,6 +546,34 @@ func TestMergedPostingsStopsOnInputError(t *testing.T) {
 	})
 }
 
+// Without can yield a value while its exclusion iterator reports an error. The
+// merge must report that error rather than silently ignore the exclusion.
+func TestMergedPostingsReportsErrorFromSuccessfulAdvance(t *testing.T) {
+	errFail := errors.New("fail")
+	failing := func() Postings { return Without(newListPostings(1, 3), ErrPostings(errFail)) }
+
+	t.Run("first input", func(t *testing.T) {
+		p := Merge(failing(), newListPostings(2, 4))
+		defer p.Close()
+		require.ErrorIs(t, p.Err(), errFail)
+		require.False(t, p.Next())
+	})
+
+	t.Run("later input, Next", func(t *testing.T) {
+		p := Merge(newListPostings(2, 4), failing())
+		defer p.Close()
+		require.False(t, p.Next())
+		require.ErrorIs(t, p.Err(), errFail)
+	})
+
+	t.Run("later input, Seek", func(t *testing.T) {
+		p := Merge(newListPostings(2, 4), failing())
+		defer p.Close()
+		require.False(t, p.Seek(3))
+		require.ErrorIs(t, p.Err(), errFail)
+	})
+}
+
 func TestMergedPostingsAllInputsEmpty(t *testing.T) {
 	inputs := func() []Postings {
 		exhausted := newListPostings(1, 2)

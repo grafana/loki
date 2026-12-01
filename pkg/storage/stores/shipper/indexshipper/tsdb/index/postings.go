@@ -570,13 +570,14 @@ const mergedPostingsMaxVal = storage.SeriesRef(math.MaxUint64)
 // deferring building the loser tree to the first Next or Seek.
 func newMergedPostings(p []Postings) Postings {
 	for i, it := range p {
-		if it.Next() {
-			closeAll(p[:i])
-			return &mergedPostings{its: p[i:]}
-		}
+		ok := it.Next()
 		if err := it.Err(); err != nil {
 			closeAll(p)
 			return ErrPostings(err)
+		}
+		if ok {
+			closeAll(p[:i])
+			return &mergedPostings{its: p[i:]}
 		}
 	}
 	closeAll(p)
@@ -593,13 +594,14 @@ func (it *mergedPostings) build(minVal storage.SeriesRef) bool {
 		if ok && p.At() < minVal {
 			ok = p.Seek(minVal)
 		}
+		if err := p.Err(); err != nil {
+			it.err = err
+			return false
+		}
 		leaf := &nodes[n+i]
 		leaf.index = i
 		if ok {
 			leaf.value = p.At()
-		} else if err := p.Err(); err != nil {
-			it.err = err
-			return false
 		} else {
 			leaf.value = mergedPostingsMaxVal
 		}
@@ -607,7 +609,7 @@ func (it *mergedPostings) build(minVal storage.SeriesRef) bool {
 
 	// Play every game from the leaves up, storing the winner of each game.
 	for i := n - 1; i > 0; i-- {
-		if l, r := nodes[2*i], nodes[2*i+1]; l.value <= r.value {
+		if l, r := nodes[2*i], nodes[2*i+1]; l.value < r.value {
 			nodes[i] = l
 		} else {
 			nodes[i] = r
@@ -617,7 +619,7 @@ func (it *mergedPostings) build(minVal storage.SeriesRef) bool {
 	nodes[0] = nodes[1]
 	// From the root down, replace each winner with the loser of the same game.
 	for i := 1; i < n; i++ {
-		if l, r := nodes[2*i], nodes[2*i+1]; l.value <= r.value {
+		if l, r := nodes[2*i], nodes[2*i+1]; l.value < r.value {
 			nodes[i] = r
 		} else {
 			nodes[i] = l
