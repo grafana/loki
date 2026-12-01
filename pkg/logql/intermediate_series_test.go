@@ -506,6 +506,35 @@ func TestStreamRangeVectorIterator_ShouldReleaseTheStepBeforeTheNext(t *testing.
 	require.Equal(t, int64(3), counter.Peak())
 }
 
+func TestStreamRangeVectorIterator_ShouldNotRetainTheLabelsOfAReleasedStep(t *testing.T) {
+	start := time.Unix(10, 0)
+	count := &syntax.RangeAggregationExpr{Operation: syntax.OpRangeTypeCount}
+	// 3 series in the first step, none in the second.
+	series := []iter.SampleIterator{}
+	for i := range 3 {
+		lbs := labels.FromStrings("app", "a", "id", fmt.Sprint(i))
+		series = append(series, iter.NewSeriesIterator(logproto.Series{Labels: lbs.String(), StreamHash: labels.StableHash(lbs),
+			Samples: []logproto.Sample{{Timestamp: start.Add(-time.Second).UnixNano(), Hash: uint64(i), Value: 1}}}))
+	}
+	it := iter.NewPeekingSampleIterator(iter.NewTimestampFirstSortSampleIterator(series))
+	counter := newIntermediateSeriesCounter(0)
+	rangeIt, err := newTimestampFirstRangeVectorIterator(it, count, (2 * time.Second).Nanoseconds(), (5 * time.Second).Nanoseconds(), start.UnixNano(), start.Add(5*time.Second).UnixNano(), 0, iteratorLimits{counter: counter})
+	require.NoError(t, err)
+	streamIt, ok := rangeIt.(*streamRangeVectorIterator)
+	require.True(t, ok)
+
+	require.True(t, streamIt.Next())
+	_, vector := streamIt.At()
+	require.Len(t, vector, 3)
+	held := streamIt.at
+
+	require.True(t, streamIt.Next())
+	require.Zero(t, counter.Current())
+	for _, sample := range held {
+		require.True(t, sample.Metric.IsEmpty(), "the iterator still holds the labels of a step it released")
+	}
+}
+
 func TestEngine_ShouldReportTheIntermediateSeriesPeakInTheStatistics(t *testing.T) {
 	const numSeries = 5
 	var (
