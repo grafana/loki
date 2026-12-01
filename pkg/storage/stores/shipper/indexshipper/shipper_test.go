@@ -57,7 +57,6 @@ func TestConfig_ForPeriod(t *testing.T) {
 
 	owning := Config{
 		PerIndexOwnership:         true,
-		TenantFilter:              filterTenants,
 		SkipInitialQueryReadiness: true,
 		DropFilter:                filterTenants,
 		FileFilter:                filterFiles,
@@ -67,7 +66,6 @@ func TestConfig_ForPeriod(t *testing.T) {
 		cfg, prefix := owning.ForPeriod(sharded)
 		require.Equal(t, "index_sharded/", prefix)
 		require.True(t, cfg.PerIndexOwnership)
-		require.NotNil(t, cfg.TenantFilter)
 		require.True(t, cfg.SkipInitialQueryReadiness)
 		require.NotNil(t, cfg.DropFilter)
 		require.NotNil(t, cfg.FileFilter)
@@ -77,7 +75,6 @@ func TestConfig_ForPeriod(t *testing.T) {
 		cfg, prefix := owning.ForPeriod(unsharded)
 		require.Equal(t, "index/", prefix)
 		require.False(t, cfg.PerIndexOwnership)
-		require.Nil(t, cfg.TenantFilter)
 		require.False(t, cfg.SkipInitialQueryReadiness)
 		require.Nil(t, cfg.DropFilter)
 		require.Nil(t, cfg.FileFilter)

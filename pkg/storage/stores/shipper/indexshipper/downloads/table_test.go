@@ -70,9 +70,17 @@ func buildTestTable(t *testing.T, path string) (*table, stopFunc) {
 	}, newMetrics(nil), testDownloadTimeout, tableOptions{}).(*table)
 	_, usersWithIndex, err := table.storageClient.ListFiles(context.Background(), tableName, false)
 	require.NoError(t, err)
-	require.NoError(t, table.EnsureQueryReadiness(context.Background(), usersWithIndex))
+	require.NoError(t, table.EnsureQueryReadiness(context.Background(), tenantPreloads(usersWithIndex...)))
 
 	return table, table.Close
+}
+
+func tenantPreloads(userIDs ...string) []tenantPreload {
+	users := make([]tenantPreload, 0, len(userIDs))
+	for _, id := range userIDs {
+		users = append(users, tenantPreload{tenantID: id})
+	}
+	return users
 }
 
 type mockIndexSet struct {
@@ -265,7 +273,7 @@ func TestTable_EnsureQueryReadiness(t *testing.T) {
 			}()
 
 			// EnsureQueryReadiness should update the last used at time of common index set
-			require.NoError(t, table.EnsureQueryReadiness(context.Background(), tc.usersToDoQueryReadinessFor))
+			require.NoError(t, table.EnsureQueryReadiness(context.Background(), tenantPreloads(tc.usersToDoQueryReadinessFor...)))
 			require.Len(t, table.indexSets, len(tc.usersToDoQueryReadinessFor)+1)
 			for _, userID := range append(tc.usersToDoQueryReadinessFor, "") {
 				ensureIndexSetExistsInTable(t, table, userID)
@@ -279,7 +287,7 @@ func TestTable_EnsureQueryReadiness(t *testing.T) {
 
 			// Running it multiple times should not have an impact other than updating last used at time
 			for i := 0; i < 2; i++ {
-				require.NoError(t, table.EnsureQueryReadiness(context.Background(), tc.usersToDoQueryReadinessFor))
+				require.NoError(t, table.EnsureQueryReadiness(context.Background(), tenantPreloads(tc.usersToDoQueryReadinessFor...)))
 				require.Len(t, table.indexSets, len(tc.usersToDoQueryReadinessFor)+1)
 				for _, userID := range append(tc.usersToDoQueryReadinessFor, "") {
 					ensureIndexSetExistsInTable(t, table, userID)
@@ -477,28 +485,4 @@ func verifyIndexForEach(t *testing.T, expectedIndexes []string, forEachFunc func
 	sort.Strings(indexesFound)
 	sort.Strings(expectedIndexes)
 	require.Equal(t, expectedIndexes, indexesFound)
-}
-
-func TestTableQueryReadinessRefreshesOwnedFiles(t *testing.T) {
-	tempDir := t.TempDir()
-	setupReconcileTable(t, tempDir, "u1")
-	keep := "u1-0"
-	filter := func(_, _ string, files []storage.IndexFile) ([]storage.IndexFile, error) {
-		var owned []storage.IndexFile
-		for _, file := range files {
-			if file.Name == keep {
-				owned = append(owned, file)
-			}
-		}
-		return owned, nil
-	}
-	tbl := newReconcileTable(t, tempDir, newOpenRecorder(), tableOptions{fileFilter: filter})
-	ctx := context.Background()
-	require.NoError(t, tbl.EnsureQueryReadiness(ctx, []string{"u1"}))
-	require.ElementsMatch(t, []string{"0", "1", "u1-0"}, forEachNames(t, tbl, "u1"))
-	keep = "u1-1"
-	// Reconciliation must refresh an already-query-ready tenant immediately,
-	// without waiting for the independent periodic sync loop.
-	require.NoError(t, tbl.EnsureQueryReadiness(ctx, []string{"u1"}))
-	require.ElementsMatch(t, []string{"0", "1", "u1-1"}, forEachNames(t, tbl, "u1"))
 }

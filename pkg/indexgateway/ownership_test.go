@@ -114,11 +114,9 @@ func TestIndexOwnershipKey(t *testing.T) {
 	require.NotEqual(t, IndexOwnershipKey("tenant-a", "index_19500", whole), IndexOwnershipKey("tenant-a", "index_19501", whole))
 	require.NotEqual(t, IndexOwnershipKey("ab", "c", whole), IndexOwnershipKey("a", "bc", whole))
 
-	// the zero shard and a factor of 1 are the whole index
 	require.Equal(t, IndexOwnershipKey("tenant-a", "index_19500", whole), IndexOwnershipKey("tenant-a", "index_19500", index.ShardAnnotation{}))
 	require.Equal(t, IndexOwnershipKey("tenant-a", "index_19500", whole), IndexOwnershipKey("tenant-a", "index_19500", index.NewShard(0, 1)))
 
-	// each shard of a split index has its own key
 	keys := map[uint32]struct{}{}
 	for _, shard := range IndexShards(8) {
 		keys[IndexOwnershipKey("tenant-a", "index_19500", shard)] = struct{}{}
@@ -132,21 +130,28 @@ func TestIndexOwnership_Spread(t *testing.T) {
 	const n = 6
 	instances := newTestInstances(0, n)
 	keys := testIndexKeys()
-	owners := ownersOf(t, newTestRing(t, instances), keys, IndexOwnersRead)
+	ownership := NewIndexOwnership(newTestRing(t, instances))
 
-	perInstance := map[string]int{}
-	for _, addrs := range owners {
-		require.Len(t, addrs, ReplicationFactor)
-		for _, a := range addrs {
-			perInstance[a]++
-		}
-	}
+	for _, k := range []int{1, 8} {
+		t.Run(fmt.Sprintf("factor %d", k), func(t *testing.T) {
+			shards := IndexShards(k)
+			perInstance := map[string]int{}
+			for _, key := range keys {
+				for _, shard := range shards {
+					owners, err := ownership.Owners(key.tenant, key.table, shard, IndexOwnersRead)
+					require.NoError(t, err)
+					require.Len(t, owners.Instances, ReplicationFactor)
+					for _, owner := range owners.Instances {
+						perInstance[owner.Addr]++
+					}
+				}
+			}
 
-	// Every instance owns about RF/n of the indexes.
-	expected := float64(len(keys)) * ReplicationFactor / n
-	for _, inst := range instances {
-		got := float64(perInstance[inst.id])
-		require.InDelta(t, expected, got, 0.3*expected, "instance %s", inst.id)
+			expected := float64(len(keys)*len(shards)) * ReplicationFactor / n
+			for _, inst := range instances {
+				require.InDelta(t, expected, perInstance[inst.id], 0.3*expected, "instance %s", inst.id)
+			}
+		})
 	}
 }
 
@@ -236,13 +241,17 @@ func TestIndexOwnershipFilter(t *testing.T) {
 	}
 
 	const table = "index_19510"
+	files := []storage.IndexFile{{Name: "1760000000000000000-compactor-1-10-ff.tsdb.gz"}}
 	count := map[string]int{}
 	for _, inst := range instances {
-		got, err := NewIndexOwnershipFilter(r, inst.id, nil, nil).FilterTenants(table, tenants)
-		require.NoError(t, err)
-		for _, tenant := range got {
-			require.Contains(t, owners[indexKey{tenant: tenant, table: table}], inst.id)
-			count[tenant]++
+		f := NewIndexOwnershipFilter(r, inst.id, nil, nil)
+		for _, tenant := range tenants {
+			got, err := f.FilterFiles(table, tenant, files)
+			require.NoError(t, err)
+			if len(got) > 0 {
+				require.Contains(t, owners[indexKey{tenant: tenant, table: table}], inst.id)
+				count[tenant]++
+			}
 		}
 	}
 	// Every tenant's index in the table is kept by exactly RF instances.
@@ -251,7 +260,7 @@ func TestIndexOwnershipFilter(t *testing.T) {
 	}
 
 	t.Run("instance not in the ring", func(t *testing.T) {
-		_, err := NewIndexOwnershipFilter(r, "index-gateway-99", nil, nil).FilterTenants(table, tenants)
+		_, err := NewIndexOwnershipFilter(r, "index-gateway-99", nil, nil).FilterFiles(table, tenants[0], files)
 		require.ErrorIs(t, err, errGatewayUnhealthy)
 	})
 }
@@ -355,8 +364,6 @@ func TestPerIndexOwnershipConfig_Validate(t *testing.T) {
 	require.NoError(t, (&PerIndexOwnershipConfig{}).Validate(SimpleMode))
 }
 
-// shardTestTables returns the tables of two periods: up to index_19999 with a
-// sharded index copy, and from index_20000 without one, so not split.
 func shardTestTables() config.TableRanges {
 	period := func(shardedPathPrefix string) *config.PeriodConfig {
 		return &config.PeriodConfig{IndexTables: config.IndexPeriodicTableConfig{
@@ -370,7 +377,6 @@ func shardTestTables() config.TableRanges {
 	}
 }
 
-// shardFactorLimits gives every tenant the same shard factor.
 type shardFactorLimits int
 
 func (l shardFactorLimits) TSDBShardedIndexShardFactor(string) int { return int(l) }
@@ -429,12 +435,6 @@ func TestIndexFileFingerprintBounds(t *testing.T) {
 	}
 }
 
-// TestIndexOwnershipFilter_Shards checks that with a shard factor the tenant
-// filter keeps a tenant when any of its shards is owned, the file filter keeps
-// the files whose range overlaps an owned shard (unsplit files always), and
-// the drop filter drops a tenant only when none of its shards is owned. Every
-// instance together must own every shard replication-factor times. A table of
-// a period that is not split is owned whole.
 func TestIndexOwnershipFilter_Shards(t *testing.T) {
 	const (
 		tenant       = "tenant-29"
@@ -470,29 +470,24 @@ func TestIndexOwnershipFilter_Shards(t *testing.T) {
 
 		ownsWhole, err := ownership.Owns(inst.id, tenant, unsplitTable, WholeIndexShard, IndexesSync)
 		require.NoError(t, err)
-		keptWhole, err := f.FilterTenants(unsplitTable, []string{tenant})
+		keptWhole, err := f.FilterFiles(unsplitTable, tenant, []storage.IndexFile{unsplit})
 		require.NoError(t, err)
-		require.Equal(t, ownsWhole, containsString(keptWhole, tenant))
+		require.Equal(t, ownsWhole, len(keptWhole) > 0)
 
-		kept, err := f.FilterTenants(table, []string{tenant})
-		require.NoError(t, err)
 		drop, err := f.FilterTenantsToDrop(table, []string{tenant})
 		require.NoError(t, err)
 		keptFiles, err := f.FilterFiles(table, tenant, files)
 		require.NoError(t, err)
 
 		if len(owned) == 0 {
-			require.NotContains(t, kept, tenant)
 			require.Equal(t, []string{tenant}, drop)
 			require.Empty(t, keptFiles)
 			droppers++
 			continue
 		}
 		tenantOwners++
-		require.Contains(t, kept, tenant)
 		require.Empty(t, drop)
 
-		// the unsplit file and exactly the files of the owned shards
 		require.Contains(t, keptFiles, unsplit)
 		require.Len(t, keptFiles, len(owned)+1)
 		for _, shard := range owned {
@@ -501,13 +496,10 @@ func TestIndexOwnershipFilter_Shards(t *testing.T) {
 		}
 	}
 
-	// every shard has ReplicationFactor owners across the ring
 	require.Len(t, keptBy, k)
 	for shard, n := range keptBy {
 		require.Equal(t, ReplicationFactor, n, shard)
 	}
-	// with 8 shards at RF 3 over 6 instances, more instances own a shard than
-	// would own the unsplit index
 	require.Greater(t, tenantOwners, ReplicationFactor)
 	require.Equal(t, len(instances), tenantOwners+droppers)
 }
@@ -526,8 +518,6 @@ func TestIndexOwnershipFilter_FilesPreloadWithoutActiveGateways(t *testing.T) {
 	require.Equal(t, files, kept)
 }
 
-// TestIndexOwnershipFilter_FilesOfReplacedOwnerAreKept checks that an instance
-// keeps a shard's files while its new owner is still JOINING.
 func TestIndexOwnershipFilter_FilesOfReplacedOwnerAreKept(t *testing.T) {
 	const (
 		tenant = "tenant"
@@ -542,11 +532,12 @@ func TestIndexOwnershipFilter_FilesOfReplacedOwnerAreKept(t *testing.T) {
 
 	rBefore := newTestRing(t, before)
 	rAfter := newTestRing(t, after)
+	after[len(after)-1].state = ring.ACTIVE
+	rActive := newTestRing(t, after)
 	ownershipBefore, ownershipAfter := NewIndexOwnership(rBefore), NewIndexOwnership(rAfter)
 
 	var checked int
 	for _, shard := range IndexShards(k) {
-		// the joining instance takes the shard from someone for loading
 		ownsForSync, err := ownershipAfter.Owns(joining.id, tenant, table, shard, IndexesSync)
 		require.NoError(t, err)
 		if !ownsForSync {
@@ -560,24 +551,18 @@ func TestIndexOwnershipFilter_FilesOfReplacedOwnerAreKept(t *testing.T) {
 			if rsAfterSync.Includes(addr) {
 				continue
 			}
-			// addr lost the shard for loading, but still serves it until the
-			// joining instance is ACTIVE, so it keeps the shard's file
 			checked++
 			f := NewIndexOwnershipFilter(rAfter, addr, tables, shardFactorLimits(k))
 			name := "1760000000000000000-compactor-1-10-ff-" + shard.String() + ".tsdb.gz"
 			kept, err := f.FilterFiles(table, tenant, []storage.IndexFile{{Name: name}})
 			require.NoError(t, err)
 			require.Len(t, kept, 1, "%s should keep %s while %s is joining", addr, name, joining.id)
+
+			f = NewIndexOwnershipFilter(rActive, addr, tables, shardFactorLimits(k))
+			kept, err = f.FilterFiles(table, tenant, []storage.IndexFile{{Name: name}})
+			require.NoError(t, err)
+			require.Empty(t, kept, "%s should release %s once %s is active", addr, name, joining.id)
 		}
 	}
 	require.Greater(t, checked, 0, "the joining instance should take over at least one shard")
-}
-
-func containsString(xs []string, x string) bool {
-	for _, s := range xs {
-		if s == x {
-			return true
-		}
-	}
-	return false
 }

@@ -34,21 +34,16 @@ type Table interface {
 	ForEachConcurrent(ctx context.Context, userID string, callback index.ForEachIndexCallback) error
 	DropUnusedIndex(ttl time.Duration, now time.Time) (bool, error)
 	Sync(ctx context.Context) error
-	EnsureQueryReadiness(ctx context.Context, userIDs []string) error
+	EnsureQueryReadiness(ctx context.Context, users []tenantPreload) error
 	// DropNotOwned evicts the user index sets that dropFilter says this instance
 	// no longer owns.
-	DropNotOwned(ctx context.Context, dropFilter TenantFilter) error
+	DropNotOwned(ctx context.Context, dropFilter DropFilter) error
 }
 
-// tableOptions are the table settings that come from the table manager's Config.
 type tableOptions struct {
-	// fileFilter limits the files of user index sets kept ready for queries
-	// (see Config.FileFilter).
 	fileFilter FileFilter
 }
 
-// userFileFilter binds the table's file filter to a user, for its index set.
-// It returns nil when there is no filter or for the common index set.
 func (t *table) userFileFilter(userID string) indexSetFileFilter {
 	if t.opts.fileFilter == nil || userID == "" {
 		return nil
@@ -77,8 +72,7 @@ type table struct {
 	indexSetsMtx sync.RWMutex
 }
 
-// newTable just creates an instance of table without trying to load files from local storage or object store.
-// It is used for initializing table at query time.
+// newTable defers loading files until they are needed.
 func newTable(name, cacheLocation string, storageClient storage.Client, openIndexFileFunc index.OpenIndexFileFunc, metrics *metrics, downloadTimeout time.Duration, opts tableOptions) Table {
 	maxConcurrent := max(runtime.GOMAXPROCS(0)/2, 1)
 	return &table{
@@ -97,10 +91,7 @@ func newTable(name, cacheLocation string, storageClient storage.Client, openInde
 	}
 }
 
-// loadTable loads a table from local storage(syncs the table too if we have it locally) or downloads it from the shared store.
-// It is used for loading and initializing table at startup. It would initialize index sets which already had files locally.
-// Index sets found on local disk are not query ready: whether they still are is
-// decided by the next query readiness run, which marks them.
+// loadTable restores cached indexes at startup and leaves readiness to the next preload.
 func loadTable(name, cacheLocation string, storageClient storage.Client, openIndexFileFunc index.OpenIndexFileFunc, metrics *metrics, downloadTimeout time.Duration, opts tableOptions) (Table, error) {
 	err := util.EnsureDirectory(cacheLocation)
 	if err != nil {
@@ -198,7 +189,7 @@ func (t *table) ForEachConcurrent(ctx context.Context, userID string, callback i
 		uid := users[i]
 
 		g.Go(func() error {
-			indexSet, err := t.getOrCreateIndexSet(ctx, uid, true)
+			indexSet, _, err := t.getOrCreateIndexSet(ctx, uid, true, nil)
 			if err != nil {
 				return err
 			}
@@ -228,7 +219,7 @@ func (t *table) ForEachConcurrent(ctx context.Context, userID string, callback i
 func (t *table) ForEach(ctx context.Context, userID string, callback index.ForEachIndexCallback) error {
 	// iterate through both user and common index
 	for _, uid := range []string{userID, ""} {
-		indexSet, err := t.getOrCreateIndexSet(ctx, uid, true)
+		indexSet, _, err := t.getOrCreateIndexSet(ctx, uid, true, nil)
 		if err != nil {
 			return err
 		}
@@ -321,7 +312,7 @@ func (t *table) DropUnusedIndex(ttl time.Duration, now time.Time) (bool, error) 
 // DropNotOwned implements Table. Only user index sets kept ready for queries
 // are considered: ones created on demand by a query are left to the TTL, and
 // so is the common index set, which every index gateway needs.
-func (t *table) DropNotOwned(ctx context.Context, dropFilter TenantFilter) error {
+func (t *table) DropNotOwned(ctx context.Context, dropFilter DropFilter) error {
 	t.indexSetsMtx.RLock()
 	candidates := make([]string, 0, len(t.indexSets))
 	for userID, indexSet := range t.indexSets {
@@ -405,19 +396,16 @@ func (t *table) Sync(ctx context.Context) error {
 	return nil
 }
 
-// getOrCreateIndexSet gets or creates the index set for the userID.
-// If it does not exist, it creates a new one and initializes it in a goroutine.
-// Caller can use IndexSet.AwaitReady() to wait until the IndexSet gets ready, if required.
-// forQuerying must be set to true only getting the index for querying since
-// it captures the amount of time it takes to download the index at query time.
-func (t *table) getOrCreateIndexSet(ctx context.Context, id string, forQuerying bool) (IndexSet, error) {
+// getOrCreateIndexSet reports whether it created a set and started initializing it.
+// forQuerying enables query-time download metrics and bypasses the listing cache.
+func (t *table) getOrCreateIndexSet(ctx context.Context, id string, forQuerying bool, files []storage.IndexFile) (IndexSet, bool, error) {
 	logger := spanlogger.FromContext(ctx, loggerWithUserID(t.logger, id))
 
 	t.indexSetsMtx.RLock()
 	indexSet, ok := t.indexSets[id]
 	t.indexSetsMtx.RUnlock()
 	if ok {
-		return indexSet, nil
+		return indexSet, false, nil
 	}
 
 	t.indexSetsMtx.Lock()
@@ -425,10 +413,9 @@ func (t *table) getOrCreateIndexSet(ctx context.Context, id string, forQuerying 
 
 	indexSet, ok = t.indexSets[id]
 	if ok {
-		return indexSet, nil
+		return indexSet, false, nil
 	}
 
-	var err error
 	baseIndexSet := t.baseUserIndexSet
 	if id == "" {
 		baseIndexSet = t.baseCommonIndexSet
@@ -438,7 +425,7 @@ func (t *table) getOrCreateIndexSet(ctx context.Context, id string, forQuerying 
 	// than for a query are created for query readiness.
 	newSet, err := newIndexSet(t.name, id, filepath.Join(t.cacheLocation, id), baseIndexSet, t.openIndexFileFunc, loggerWithUserID(t.logger, id), t.downloadTimeout, !forQuerying)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	newSet.fileFilter = t.userFileFilter(id)
 	indexSet = newSet
@@ -448,7 +435,7 @@ func (t *table) getOrCreateIndexSet(ctx context.Context, id string, forQuerying 
 	// it is up to the caller to wait for its readiness using IndexSet.AwaitReady()
 	go func() {
 		start := time.Now()
-		err := indexSet.Init(forQuerying, logger)
+		err := newSet.initWithFiles(forQuerying, logger, files)
 		duration := time.Since(start)
 
 		level.Info(logger).Log("msg", "init index set", "duration", duration, "success", err == nil)
@@ -465,7 +452,7 @@ func (t *table) getOrCreateIndexSet(ctx context.Context, id string, forQuerying 
 		}
 	}()
 
-	return indexSet, nil
+	return indexSet, true, nil
 }
 
 // cleanupBrokenIndexSet if an indexSet with given id exists and is really broken i.e Err() returns a non-nil error
@@ -486,10 +473,10 @@ func (t *table) cleanupBrokenIndexSet(ctx context.Context, id string) {
 	delete(t.indexSets, id)
 }
 
-// EnsureQueryReadiness ensures that we have downloaded the common index as well as user index for the provided userIDs.
-// When ensuring query readiness for a table, we will always download common index set because it can include index for one of the provided user ids.
-func (t *table) EnsureQueryReadiness(ctx context.Context, userIDs []string) error {
-	commonIndexSet, err := t.getOrCreateIndexSet(ctx, "", false)
+// EnsureQueryReadiness downloads the selected user indexes and the common index,
+// which can also hold data for the selected users.
+func (t *table) EnsureQueryReadiness(ctx context.Context, users []tenantPreload) error {
+	commonIndexSet, _, err := t.getOrCreateIndexSet(ctx, "", false, nil)
 	if err != nil {
 		return err
 	}
@@ -498,48 +485,53 @@ func (t *table) EnsureQueryReadiness(ctx context.Context, userIDs []string) erro
 		return err
 	}
 
+	commonIndexSet.MarkQueryReady()
+
+	var loaded, missing []tenantPreload
+	t.indexSetsMtx.Lock()
 	commonIndexSet.UpdateLastUsedAt()
-
-	missingUserIDs := make([]string, 0, len(userIDs))
-	notQueryReady := []IndexSet{commonIndexSet}
-	t.indexSetsMtx.RLock()
-	for _, userID := range userIDs {
-		if userIndexSet, ok := t.indexSets[userID]; !ok {
-			missingUserIDs = append(missingUserIDs, userID)
+	for _, user := range users {
+		if indexSet, ok := t.indexSets[user.tenantID]; ok {
+			indexSet.UpdateLastUsedAt()
+			loaded = append(loaded, user)
 		} else {
-			userIndexSet.UpdateLastUsedAt()
-			notQueryReady = append(notQueryReady, userIndexSet)
+			missing = append(missing, user)
 		}
 	}
-	t.indexSetsMtx.RUnlock()
+	t.indexSetsMtx.Unlock()
 
-	// Existing partial index sets must refresh their files before preload
-	// succeeds. Ownership can change within a tenant that is already loaded.
-	for _, indexSet := range notQueryReady {
-		indexSet.MarkQueryReady()
-		if t.opts.fileFilter != nil && indexSet != commonIndexSet {
-			if err := indexSet.AwaitReady(ctx, "refresh owned index files"); err != nil {
-				return err
-			}
-			if err := indexSet.Sync(ctx); err != nil {
-				return err
-			}
-		}
-	}
-
-	return t.downloadUserIndexes(ctx, missingUserIDs)
-}
-
-// downloadUserIndexes downloads user specific index files concurrently.
-func (t *table) downloadUserIndexes(ctx context.Context, userIDs []string) error {
-	return concurrency.ForEachJob(ctx, len(userIDs), maxDownloadConcurrency, func(ctx context.Context, idx int) error {
-		indexSet, err := t.getOrCreateIndexSet(ctx, userIDs[idx], false)
-		if err != nil {
+	// Preload can add shards to an already loaded tenant.
+	for _, user := range loaded {
+		if err := t.ensureUserQueryReadiness(ctx, user); err != nil {
 			return err
 		}
+	}
 
-		return indexSet.AwaitReady(ctx, "download user indexes")
+	return concurrency.ForEachJob(ctx, len(missing), maxDownloadConcurrency, func(ctx context.Context, idx int) error {
+		return t.ensureUserQueryReadiness(ctx, missing[idx])
 	})
+}
+
+func (t *table) ensureUserQueryReadiness(ctx context.Context, user tenantPreload) error {
+	indexSet, created, err := t.getOrCreateIndexSet(ctx, user.tenantID, false, user.selectedFiles)
+	if err != nil {
+		return err
+	}
+
+	if created || user.selectedFiles != nil {
+		if err := indexSet.AwaitReady(ctx, "ensure user index readiness"); err != nil {
+			return err
+		}
+		if err := indexSet.Err(); err != nil {
+			return err
+		}
+	}
+
+	indexSet.MarkQueryReady()
+	if !created && user.selectedFiles != nil {
+		return indexSet.syncWithFiles(ctx, user.selectedFiles)
+	}
+	return nil
 }
 
 func loggerWithUserID(logger log.Logger, userID string) log.Logger {

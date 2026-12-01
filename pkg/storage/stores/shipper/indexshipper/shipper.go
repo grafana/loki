@@ -107,11 +107,10 @@ type Config struct {
 	Mode                   Mode
 	IngesterDBRetainPeriod time.Duration
 
-	PerIndexOwnership         bool                   `yaml:"-"`
-	TenantFilter              downloads.TenantFilter `yaml:"-"`
-	SkipInitialQueryReadiness bool                   `yaml:"-"`
-	DropFilter                downloads.TenantFilter `yaml:"-"`
-	FileFilter                downloads.FileFilter   `yaml:"-"`
+	PerIndexOwnership         bool                 `yaml:"-"`
+	SkipInitialQueryReadiness bool                 `yaml:"-"`
+	DropFilter                downloads.DropFilter `yaml:"-"`
+	FileFilter                downloads.FileFilter `yaml:"-"`
 }
 
 // ForPeriod returns the config and the object storage path prefix of the
@@ -124,7 +123,6 @@ func (cfg Config) ForPeriod(p config.PeriodConfig) (Config, string) {
 		return cfg, p.IndexTables.ShardedPathPrefix
 	}
 	cfg.PerIndexOwnership = false
-	cfg.TenantFilter = nil
 	cfg.SkipInitialQueryReadiness = false
 	cfg.DropFilter = nil
 	cfg.FileFilter = nil
@@ -234,7 +232,7 @@ type indexShipper struct {
 // it accepts ranges of table numbers(config.TableRanges) to be managed by the shipper.
 // This is mostly useful on the read path to sync and manage specific index tables within the given table number ranges.
 func NewIndexShipper(prefix string, cfg Config, storageClient client.ObjectClient, limits downloads.Limits,
-	tenantFilter downloads.TenantFilter, open index.OpenIndexFileFunc, tableRangeToHandle config.TableRange, reg prometheus.Registerer, logger log.Logger) (IndexShipper, error) {
+	open index.OpenIndexFileFunc, tableRangeToHandle config.TableRange, reg prometheus.Registerer, logger log.Logger) (IndexShipper, error) {
 	if cfg.Mode != ModeReadOnly && cfg.Mode != ModeWriteOnly && cfg.Mode != ModeReadWrite {
 		return nil, fmt.Errorf("invalid mode: %v", cfg.Mode)
 	}
@@ -244,7 +242,7 @@ func NewIndexShipper(prefix string, cfg Config, storageClient client.ObjectClien
 		logger:            logger,
 	}
 
-	err := shipper.init(prefix, storageClient, limits, tenantFilter, tableRangeToHandle, reg)
+	err := shipper.init(prefix, storageClient, limits, tableRangeToHandle, reg)
 	if err != nil {
 		return nil, err
 	}
@@ -255,7 +253,7 @@ func NewIndexShipper(prefix string, cfg Config, storageClient client.ObjectClien
 }
 
 func (s *indexShipper) init(prefix string, storageClient client.ObjectClient, limits downloads.Limits,
-	tenantFilter downloads.TenantFilter, tableRangeToHandle config.TableRange, reg prometheus.Registerer) error {
+	tableRangeToHandle config.TableRange, reg prometheus.Registerer) error {
 	indexStorageClient := storage.NewIndexStorageClient(storageClient, prefix)
 
 	if s.cfg.Mode != ModeReadOnly {
@@ -283,7 +281,7 @@ func (s *indexShipper) init(prefix string, storageClient client.ObjectClient, li
 			DropFilter:                s.cfg.DropFilter,
 			FileFilter:                s.cfg.FileFilter,
 		}
-		downloadsManager, err := downloads.NewTableManager(cfg, s.openIndexFileFunc, indexStorageClient, tenantFilter, tableRangeToHandle, reg, s.logger)
+		downloadsManager, err := downloads.NewTableManager(cfg, s.openIndexFileFunc, indexStorageClient, tableRangeToHandle, reg, s.logger)
 		if err != nil {
 			return err
 		}

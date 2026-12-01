@@ -149,7 +149,7 @@ func TestIndexSet_Sync(t *testing.T) {
 	indexesSetup = []string{compactedDBName}
 
 	// verify that we are getting errIndexListCacheTooStale without refreshing the list cache
-	require.ErrorIs(t, errIndexListCacheTooStale, indexSet.sync(context.Background(), true, false))
+	require.ErrorIs(t, errIndexListCacheTooStale, indexSet.sync(context.Background(), true, false, nil))
 
 	// let us run a sync which should detect the stale index list cache and sync the table after refreshing the cache
 	require.NoError(t, indexSet.Sync(context.Background()))
@@ -263,8 +263,6 @@ func TestIndexSet_ForEach_ErrorPropagation(t *testing.T) {
 	}
 }
 
-// evenIndexFiles keeps the files whose index number is even, standing in for
-// the files of the shards an index gateway owns.
 func evenIndexFiles(files []storage.IndexFile) ([]storage.IndexFile, error) {
 	var kept []storage.IndexFile
 	for _, f := range files {
@@ -279,9 +277,6 @@ func evenIndexFiles(files []storage.IndexFile) ([]storage.IndexFile, error) {
 	return kept, nil
 }
 
-// TestIndexSet_FileFilter checks that the file filter applies to index sets
-// kept ready for queries only: one downloaded on demand holds every file, and
-// drops the files the filter leaves out once it is marked query ready.
 func TestIndexSet_FileFilter(t *testing.T) {
 	tempDir := t.TempDir()
 	objectStoragePath := filepath.Join(tempDir, objectsStorageDirName)
@@ -322,16 +317,20 @@ func TestIndexSet_FileFilter(t *testing.T) {
 		require.ElementsMatch(t, even, names(set))
 	})
 
+	t.Run("a stale preload selection is refreshed before retrying", func(t *testing.T) {
+		set := newSet(t, true)
+		require.NoError(t, set.initWithFiles(false, util_log.Logger, []storage.IndexFile{{Name: "stale-0"}}))
+		require.ElementsMatch(t, even, names(set))
+	})
+
 	t.Run("downloaded on demand holds every file until it is query ready", func(t *testing.T) {
 		set := newSet(t, false)
 		require.NoError(t, set.Init(true, util_log.Logger))
 		require.ElementsMatch(t, all, names(set))
 
-		// a sync while still on demand keeps everything
 		require.NoError(t, set.Sync(context.Background()))
 		require.ElementsMatch(t, all, names(set))
 
-		// once query ready, the next sync drops the files the filter leaves out
 		set.MarkQueryReady()
 		require.NoError(t, set.Sync(context.Background()))
 		require.ElementsMatch(t, even, names(set))

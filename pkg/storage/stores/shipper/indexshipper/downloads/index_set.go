@@ -46,6 +46,7 @@ type IndexSet interface {
 	LastUsedAt() time.Time
 	UpdateLastUsedAt()
 	Sync(ctx context.Context) (err error)
+	syncWithFiles(ctx context.Context, files []storage.IndexFile) error
 	AwaitReady(ctx context.Context, reason string) error
 	// QueryReady reports whether the index set is kept ready for queries, as
 	// opposed to downloaded on demand or found on local disk at startup.
@@ -57,7 +58,6 @@ type IndexSet interface {
 	Evict() error
 }
 
-// indexSetFileFilter is a FileFilter bound to one table and user.
 type indexSetFileFilter func(files []storage.IndexFile) ([]storage.IndexFile, error)
 
 // indexSet is a collection of multiple files created for a same table by various ingesters.
@@ -125,7 +125,11 @@ func newIndexSet(tableName, userID, cacheLocation string, baseIndexSet storage.I
 }
 
 // Init downloads all the db files for the table from object storage.
-func (t *indexSet) Init(forQuerying bool, logger log.Logger) (err error) {
+func (t *indexSet) Init(forQuerying bool, logger log.Logger) error {
+	return t.initWithFiles(forQuerying, logger, nil)
+}
+
+func (t *indexSet) initWithFiles(forQuerying bool, logger log.Logger, files []storage.IndexFile) (err error) {
 	// Using background context to avoid cancellation of download when request times out.
 	// We would anyways need the files for serving next requests.
 	ctx := context.Background()
@@ -178,7 +182,7 @@ func (t *indexSet) Init(forQuerying bool, logger log.Logger) (err error) {
 	level.Debug(logger).Log("msg", "opened local files, now starting sync operation", "count", len(t.index))
 
 	// sync the table to get new files and remove the deleted ones from storage.
-	err = t.syncWithRetry(ctx, false, forQuerying)
+	err = t.syncWithRetry(ctx, false, forQuerying, files)
 	if err != nil {
 		return
 	}
@@ -352,7 +356,12 @@ func (t *indexSet) cleanupDB(fileName string) error {
 	return os.Remove(filePath)
 }
 
-func (t *indexSet) Sync(ctx context.Context) (err error) {
+func (t *indexSet) Sync(ctx context.Context) error {
+	return t.syncWithFiles(ctx, nil)
+}
+
+// syncWithFiles uses the preload selection when present.
+func (t *indexSet) syncWithFiles(ctx context.Context, files []storage.IndexFile) error {
 	if !t.indexMtx.isReady() {
 		level.Info(t.logger).Log("msg", "skip sync since the index set is not ready")
 		return nil
@@ -361,14 +370,14 @@ func (t *indexSet) Sync(ctx context.Context) (err error) {
 		return nil
 	}
 
-	return t.syncWithRetry(ctx, true, false)
+	return t.syncWithRetry(ctx, true, false, files)
 }
 
 // syncWithRetry runs a sync with upto maxSyncRetries on failure
-func (t *indexSet) syncWithRetry(ctx context.Context, lock, bypassListCache bool) error {
+func (t *indexSet) syncWithRetry(ctx context.Context, lock, bypassListCache bool, files []storage.IndexFile) error {
 	var err error
 	for i := 0; i <= maxSyncRetries; i++ {
-		err = t.sync(ctx, lock, bypassListCache)
+		err = t.sync(ctx, lock, bypassListCache, files)
 		// An eviction during the sync removes the files it works on, so its
 		// failure is expected and the set is gone anyway.
 		if err == nil || t.evicted.Load() {
@@ -378,6 +387,7 @@ func (t *indexSet) syncWithRetry(ctx context.Context, lock, bypassListCache bool
 		if errors.Is(err, errIndexListCacheTooStale) && i < maxSyncRetries {
 			level.Info(t.logger).Log("msg", "we have hit stale list cache, refreshing it before retrying")
 			t.baseIndexSet.RefreshIndexTableCache(ctx, t.tableName)
+			files = nil
 		}
 
 		level.Error(t.logger).Log("msg", "sync failed, retrying it", "err", err)
@@ -387,10 +397,16 @@ func (t *indexSet) syncWithRetry(ctx context.Context, lock, bypassListCache bool
 }
 
 // sync downloads updated and new files from the storage relevant for the table and removes the deleted ones
-func (t *indexSet) sync(ctx context.Context, lock, bypassListCache bool) (err error) {
+func (t *indexSet) sync(ctx context.Context, lock, bypassListCache bool, files []storage.IndexFile) (err error) {
 	level.Debug(t.logger).Log("msg", "syncing files for table", "table", t.tableName)
 
-	toDownload, toDelete, err := t.checkStorageForUpdates(ctx, lock, bypassListCache)
+	if files == nil {
+		files, err = t.listFiles(ctx, bypassListCache)
+		if err != nil {
+			return err
+		}
+	}
+	toDownload, toDelete, err := t.checkStorageForUpdates(ctx, lock, files)
 	if err != nil {
 		return err
 	}
@@ -465,26 +481,24 @@ func (t *indexSet) sync(ctx context.Context, lock, bypassListCache bool) (err er
 	return nil
 }
 
-// checkStorageForUpdates compares files from cache with storage and builds the list of files to be downloaded from storage and to be deleted from cache
-func (t *indexSet) checkStorageForUpdates(ctx context.Context, lock, bypassListCache bool) (toDownload []storage.IndexFile, toDelete []string, err error) {
-	// listing tables from store
-	var files []storage.IndexFile
-
-	files, err = t.baseIndexSet.ListFiles(ctx, t.tableName, t.userID, bypassListCache)
+func (t *indexSet) listFiles(ctx context.Context, bypassListCache bool) ([]storage.IndexFile, error) {
+	files, err := t.baseIndexSet.ListFiles(ctx, t.tableName, t.userID, bypassListCache)
 	if err != nil {
-		return
+		return nil, err
 	}
 
-	// Only filter once the index set is query ready, i.e. preloaded because
-	// this instance owns it. An index set downloaded lazily to serve a query
-	// keeps every file, since that query may need any of them.
+	// On-demand queries can need any file.
 	if t.fileFilter != nil && t.queryReady.Load() {
 		files, err = t.fileFilter(files)
 		if err != nil {
-			return nil, nil, fmt.Errorf("filter index files of table %s for user %s: %w", t.tableName, t.userID, err)
+			return nil, fmt.Errorf("filter index files of table %s for user %s: %w", t.tableName, t.userID, err)
 		}
 	}
+	return files, nil
+}
 
+// checkStorageForUpdates compares selected storage files with local indexes.
+func (t *indexSet) checkStorageForUpdates(ctx context.Context, lock bool, files []storage.IndexFile) (toDownload []storage.IndexFile, toDelete []string, err error) {
 	listedDBs := make(map[string]struct{}, len(files))
 
 	if lock {

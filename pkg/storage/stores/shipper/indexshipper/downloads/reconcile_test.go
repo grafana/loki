@@ -73,12 +73,12 @@ func TestTable_QueryReadyProvenance(t *testing.T) {
 	tempDir := t.TempDir()
 	setupReconcileTable(t, tempDir, "u1", "u2")
 	tbl := newReconcileTable(t, tempDir, newOpenRecorder(), tableOptions{})
-	require.NoError(t, tbl.EnsureQueryReadiness(context.Background(), []string{"u1"}))
+	require.NoError(t, tbl.EnsureQueryReadiness(context.Background(), tenantPreloads("u1")))
 	require.True(t, tbl.indexSets["u1"].QueryReady())
 	require.True(t, tbl.indexSets[""].QueryReady())
 	require.NotEmpty(t, forEachNames(t, tbl, "u2"))
 	require.False(t, tbl.indexSets["u2"].QueryReady())
-	require.NoError(t, tbl.EnsureQueryReadiness(context.Background(), []string{"u2"}))
+	require.NoError(t, tbl.EnsureQueryReadiness(context.Background(), tenantPreloads("u2")))
 	require.True(t, tbl.indexSets["u2"].QueryReady())
 }
 
@@ -88,7 +88,7 @@ func TestTable_DropNotOwned(t *testing.T) {
 	tbl := newReconcileTable(t, tempDir, newOpenRecorder(), tableOptions{})
 	ctx := context.Background()
 
-	require.NoError(t, tbl.EnsureQueryReadiness(ctx, []string{"u1", "u2"}))
+	require.NoError(t, tbl.EnsureQueryReadiness(ctx, tenantPreloads("u1", "u2")))
 	forEachNames(t, tbl, "u3") // on demand
 
 	t.Run("a filter error drops nothing", func(t *testing.T) {
@@ -152,7 +152,7 @@ func TestTable_DropNotOwned_FailedEvict(t *testing.T) {
 		}, newMetrics(nil), testDownloadTimeout, tableOptions{}).(*table)
 	t.Cleanup(tbl.Close)
 	ctx := context.Background()
-	require.NoError(t, tbl.EnsureQueryReadiness(ctx, []string{"u1"}))
+	require.NoError(t, tbl.EnsureQueryReadiness(ctx, tenantPreloads("u1")))
 
 	failClose.Store(true)
 	err := tbl.DropNotOwned(ctx, func(string, []string) ([]string, error) { return []string{"u1"}, nil })
@@ -160,7 +160,7 @@ func TestTable_DropNotOwned_FailedEvict(t *testing.T) {
 	require.NotContains(t, tbl.indexSets, "u1")
 	failClose.Store(false)
 
-	require.NoError(t, tbl.EnsureQueryReadiness(ctx, []string{"u1"}))
+	require.NoError(t, tbl.EnsureQueryReadiness(ctx, tenantPreloads("u1")))
 	require.True(t, tbl.indexSets["u1"].QueryReady())
 	require.Equal(t, []string{"0", "1", "u1-0", "u1-1"}, forEachNames(t, tbl, "u1"))
 }
@@ -174,7 +174,7 @@ func TestTableManager_DropFilter(t *testing.T) {
 	activeTable := buildTableName(0)
 
 	for name, tc := range map[string]struct {
-		dropFilter  TenantFilter
+		dropFilter  DropFilter
 		expectUsers []string
 	}{
 		"no drop filter keeps everything": {
@@ -208,7 +208,7 @@ func TestTableManager_DropFilter(t *testing.T) {
 			}
 			tm, err := NewTableManager(cfg, func(s string) (index.Index, error) {
 				return openMockIndexFile(t, s), nil
-			}, buildTestStorageClient(t, tempDir), nil, tableRange, nil, log.NewNopLogger())
+			}, buildTestStorageClient(t, tempDir), tableRange, nil, log.NewNopLogger())
 			require.NoError(t, err)
 			defer tm.Stop()
 
@@ -267,7 +267,7 @@ func TestTable_PromotionKeepsServing(t *testing.T) {
 		}()
 	}
 
-	require.NoError(t, tbl.EnsureQueryReadiness(ctx, []string{"u1"}))
+	require.NoError(t, tbl.EnsureQueryReadiness(ctx, tenantPreloads("u1")))
 	close(stop)
 	wg.Wait()
 	require.True(t, tbl.indexSets["u1"].QueryReady())
@@ -327,7 +327,7 @@ func newEvictRaceTable(t *testing.T, tempDir string, client storage.Client, open
 	setupReconcileTable(t, tempDir, "u1")
 	tbl := newTable(tableName, filepath.Join(tempDir, cacheDirName, tableName), client, open, newMetrics(nil), testDownloadTimeout, tableOptions{}).(*table)
 	t.Cleanup(tbl.Close)
-	require.NoError(t, tbl.EnsureQueryReadiness(context.Background(), []string{"u1"}))
+	require.NoError(t, tbl.EnsureQueryReadiness(context.Background(), tenantPreloads("u1")))
 
 	setupIndexesAtPath(t, "u1", filepath.Join(tempDir, objectsStorageDirName, tableName, "u1"), 2, 3)
 	tbl.storageClient.RefreshIndexTableCache(context.Background(), tableName)
@@ -413,7 +413,7 @@ func TestTable_DropUnusedIndexRacingEvict(t *testing.T) {
 	setupReconcileTable(t, tempDir, "u1")
 	tbl := newReconcileTable(t, tempDir, newOpenRecorder(), tableOptions{})
 	ctx := context.Background()
-	require.NoError(t, tbl.EnsureQueryReadiness(ctx, []string{"u1"}))
+	require.NoError(t, tbl.EnsureQueryReadiness(ctx, tenantPreloads("u1")))
 
 	now := time.Now()
 	tbl.indexSets["u1"].(*indexSet).lastUsedAt = now.Add(-2 * time.Hour)

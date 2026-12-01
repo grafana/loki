@@ -17,6 +17,8 @@ import (
 	"github.com/grafana/dskit/services"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/stretchr/testify/require"
+
+	"github.com/grafana/loki/v3/pkg/storage/stores/shipper/indexshipper/storage"
 )
 
 // mutableTestRing is a running ring whose instances a test can change.
@@ -112,6 +114,20 @@ func TestIndexOwnershipFilter_FilterTenantsToDrop(t *testing.T) {
 	for tenant := range 200 {
 		tenants = append(tenants, fmt.Sprint(tenant))
 	}
+	selectedTenants := func(t *testing.T, r ring.ReadRing, instanceAddr string) []string {
+		t.Helper()
+		f := NewIndexOwnershipFilter(r, instanceAddr, nil, nil)
+		files := []storage.IndexFile{{Name: "1760000000000000000-compactor-1-10-ff.tsdb.gz"}}
+		var selected []string
+		for _, tenant := range tenants {
+			kept, err := f.FilterFiles(table, tenant, files)
+			require.NoError(t, err)
+			if len(kept) > 0 {
+				selected = append(selected, tenant)
+			}
+		}
+		return selected
+	}
 
 	t.Run("an ACTIVE instance drops exactly what it does not own", func(t *testing.T) {
 		r := newTestRing(t, instances)
@@ -119,8 +135,7 @@ func TestIndexOwnershipFilter_FilterTenantsToDrop(t *testing.T) {
 			f := NewIndexOwnershipFilter(r, inst.id, nil, nil)
 			drop, err := f.FilterTenantsToDrop(table, tenants)
 			require.NoError(t, err)
-			owned, err := f.FilterTenants(table, tenants)
-			require.NoError(t, err)
+			owned := selectedTenants(t, r, inst.id)
 			require.NotEmpty(t, drop)
 			require.ElementsMatch(t, tenants, append(drop, owned...), "instance %s", inst.id)
 		}
@@ -147,8 +162,7 @@ func TestIndexOwnershipFilter_FilterTenantsToDrop(t *testing.T) {
 			before := newTestRing(t, instances)
 			during := newTestRing(t, tc.during())
 			for _, inst := range instances {
-				held, err := NewIndexOwnershipFilter(before, inst.id, nil, nil).FilterTenants(table, tenants)
-				require.NoError(t, err)
+				held := selectedTenants(t, before, inst.id)
 				drop, err := NewIndexOwnershipFilter(during, inst.id, nil, nil).FilterTenantsToDrop(table, held)
 				require.NoError(t, err)
 				require.Empty(t, drop, "instance %s", inst.id)
@@ -161,8 +175,7 @@ func TestIndexOwnershipFilter_FilterTenantsToDrop(t *testing.T) {
 		after := newTestRing(t, append(slices.Clone(instances), newcomer))
 		var dropped int
 		for _, inst := range instances {
-			held, err := NewIndexOwnershipFilter(before, inst.id, nil, nil).FilterTenants(table, tenants)
-			require.NoError(t, err)
+			held := selectedTenants(t, before, inst.id)
 			drop, err := NewIndexOwnershipFilter(after, inst.id, nil, nil).FilterTenantsToDrop(table, held)
 			require.NoError(t, err)
 			for _, tenant := range drop {
