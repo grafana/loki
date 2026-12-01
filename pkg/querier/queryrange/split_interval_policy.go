@@ -1,9 +1,9 @@
 package queryrange
 
 import (
+	"math"
 	"time"
 
-	"github.com/grafana/loki/v3/pkg/dataobj/metastore"
 	"github.com/grafana/loki/v3/pkg/logql/syntax"
 	"github.com/grafana/loki/v3/pkg/util/validation"
 )
@@ -70,7 +70,7 @@ func (p *dataObjSplitIntervalPolicy) rangeQueryInterval(tenantIDs []string, r *L
 	}
 
 	maxRange, _ := maxRangeVectorAndOffsetDuration(r.Plan.AST)
-	return p.alignIntervalToMetastoreWindow(max(interval, maxRange))
+	return p.alignInterval(max(interval, maxRange))
 }
 
 func (p *dataObjSplitIntervalPolicy) instantQueryInterval(tenantIDs []string) time.Duration {
@@ -78,12 +78,22 @@ func (p *dataObjSplitIntervalPolicy) instantQueryInterval(tenantIDs []string) ti
 	if interval == 0 {
 		return 0
 	}
-	return p.alignIntervalToMetastoreWindow(interval)
+	return p.alignInterval(interval)
 }
 
-// alignIntervalToMetastoreWindow aligns the interval to the metastore window, by rounding it up.
-func (*dataObjSplitIntervalPolicy) alignIntervalToMetastoreWindow(interval time.Duration) time.Duration {
-	window := metastore.MetastoreWindowSize
-	windows := (max(interval, window) + window - 1) / window
-	return windows * window
+// alignInterval rounds the interval up to a multiple of the minimum split interval. An interval
+// below the minimum becomes the minimum. An interval stays as it is when the rounded value does
+// not fit in a time.Duration.
+//
+// The minimum must be greater than 0. Config.Validate rejects other values.
+func (p *dataObjSplitIntervalPolicy) alignInterval(interval time.Duration) time.Duration {
+	minInterval := p.cfg.DataObjMinSplitInterval
+	base := max(interval, minInterval)
+	// Subtract before the division. Adding minInterval-1 first overflows for an interval near the
+	// largest time.Duration. It also overflows for a minimum above half of it.
+	multiples := (base-1)/minInterval + 1
+	if multiples > math.MaxInt64/minInterval {
+		return base
+	}
+	return multiples * minInterval
 }
