@@ -183,6 +183,42 @@ func TestIngestLimits_EnforceLimits(t *testing.T) {
 			HashKeyNoShard: 1,
 		}},
 	}, {
+		// Only the stream limit rejects a stream. A result with any other
+		// reason, including one this distributor does not know, accepts it.
+		name:   "only the stream limit rejects a stream",
+		tenant: "test",
+		streams: []KeyedStream{
+			{HashKey: 1000, HashKeyNoShard: 1},
+			{HashKey: 2000, HashKeyNoShard: 2},
+			{HashKey: 3000, HashKeyNoShard: 3},
+			{HashKey: 4000, HashKeyNoShard: 4},
+		},
+		expectedRequest: &proto.ExceedsLimitsRequest{
+			Tenant: "test",
+			Streams: []*proto.StreamMetadata{
+				{StreamHash: 1},
+				{StreamHash: 2},
+				{StreamHash: 3},
+				{StreamHash: 4},
+			},
+		},
+		response: &proto.ExceedsLimitsResponse{
+			Results: []*proto.ExceedsLimitsResult{
+				{StreamHash: 1, Reason: uint32(limits.ReasonUnknown)},
+				{StreamHash: 2, Reason: uint32(limits.ReasonNotOwned)},
+				{StreamHash: 3, Reason: 99},
+				{StreamHash: 4, Reason: uint32(limits.ReasonMaxStreams)},
+			},
+		},
+		expectedAccepted: []KeyedStream{
+			{HashKey: 1000, HashKeyNoShard: 1},
+			{HashKey: 2000, HashKeyNoShard: 2},
+			{HashKey: 3000, HashKeyNoShard: 3},
+		},
+		expectedRejected: []KeyedStream{
+			{HashKey: 4000, HashKeyNoShard: 4},
+		},
+	}, {
 		name:   "does not exceed limits",
 		tenant: "test",
 		streams: []KeyedStream{{

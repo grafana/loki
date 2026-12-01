@@ -309,8 +309,6 @@ func TestStreamSharder_PackingRotation(t *testing.T) {
 		target      loki_flagext.ByteSize
 		wantEntries []int
 	}{
-		{name: "empty packed stream", target: 100},
-		{name: "empty zero-target stream"},
 		{name: "zero target with fewer entries than shards", entries: 2, wantEntries: []int{1, 1}},
 		{name: "zero target uses all recommended shards", entries: 20, wantEntries: []int{5, 5, 5, 5}},
 	} {
@@ -336,6 +334,40 @@ func TestStreamSharder_PackingRotation(t *testing.T) {
 			}
 			requireShardsCarryTheStream(t, input, outputs)
 			require.Equal(t, 7+len(tc.wantEntries), shardCounter(d.shardTracker, streamSharderTestTenant, input.Hash))
+		})
+	}
+}
+
+// A stream divideEntriesBetweenShards cannot divide is returned whole rather than dropped, and its
+// shard rotation does not advance.
+func TestStreamSharder_DivideKeepsStreamsItCannotDivide(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		entries     int
+		totalShards int
+		packed      bool
+		target      loki_flagext.ByteSize
+	}{
+		{name: "empty stream", totalShards: 4},
+		{name: "empty packed stream", totalShards: 4, packed: true, target: 100},
+		{name: "zero total shards", entries: 3, totalShards: 0},
+		{name: "negative total shards", entries: 3, totalShards: -1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := newTestShardingDistributor(t, &fakeRateStore{pushRate: 1}, shardstreams.Config{})
+			d.cfg.PackStreams = tc.packed
+			input := buildGroupedStream(1, 1, tc.entries)
+
+			cfg := shardstreams.Config{DesiredRate: tc.target}
+			streams := d.divideEntriesBetweenShards(streamSharderTestTenant, shardLabels, tc.totalShards, cfg, input, "policy", expandedShardSize(input))
+
+			require.Equal(t, []KeyedStream{{
+				HashKey:        lokiring.TokenFor(streamSharderTestTenant, input.Labels),
+				HashKeyNoShard: input.Hash,
+				Stream:         input,
+				Policy:         "policy",
+			}}, streams)
+			require.Zero(t, shardCounter(d.shardTracker, streamSharderTestTenant, input.Hash))
 		})
 	}
 }

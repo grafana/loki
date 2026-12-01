@@ -159,9 +159,13 @@ func newIngestLimits(client ingestLimitsFrontendClient, r prometheus.Registerer)
 }
 
 // EnforceLimits checks all streams against the per-tenant limits and returns
-// two slices: one containing the streams that are accepted (within the per-tenant
-// limits) and one containing the streams that are rejected. Any streams that
-// could not have their limits checked are also accepted.
+// two slices that together hold every stream, in input order: one containing
+// the streams that are accepted (within the per-tenant limits) and one
+// containing the streams that are rejected. A stream is rejected only for
+// limits.ReasonMaxStreams, the one reason the limits service rejects a stream
+// for. Any other reason, such as limits.ReasonFailed for a stream that could
+// not have its limits checked, or a reason this distributor does not know,
+// accepts the stream: the limits fail open.
 func (l *ingestLimits) EnforceLimits(ctx context.Context, tenant string, streams []KeyedStream) ([]KeyedStream, []KeyedStream, error) {
 	results, err := l.ExceedsLimits(ctx, tenant, streams)
 	if err != nil {
@@ -192,10 +196,10 @@ func (l *ingestLimits) EnforceLimits(ctx context.Context, tenant string, streams
 				break
 			}
 		}
-		if !found || reason == uint32(limits.ReasonFailed) {
-			accepted = append(accepted, s)
-		} else {
+		if found && reason == uint32(limits.ReasonMaxStreams) {
 			rejected = append(rejected, s)
+		} else {
+			accepted = append(accepted, s)
 		}
 	}
 	return accepted, rejected, nil

@@ -577,7 +577,8 @@ func (d *Distributor) pushWithResolver(ctx context.Context, req *logproto.Intern
 	// The argument order is the precedence: a stream-limit 429 wins.
 	finalErr := cmp.Or(limitsErr, validated.err)
 	if finalErr != nil {
-		// Only the stream limit can leave nothing to write here.
+		// shardStreams returns at least one stream for each validated stream, so only the stream
+		// limit can leave nothing to write here.
 		if len(streams) == 0 {
 			return nil, finalErr
 		}
@@ -843,7 +844,8 @@ func (d *Distributor) validateStreams(
 // enforceStreamLimits checks streams against the stream limit, while the ingest limits are
 // enabled, and returns the streams to write. Rejected streams are reported as discarded, and the
 // returned error names one of them. It is the only error returned: when the limits service fails,
-// the limits fail open, and in dry-run mode nothing is rejected.
+// the limits fail open, and in dry-run mode nothing is rejected. It only removes the streams it
+// rejects, so it returns fewer streams than it is given only together with that error.
 func (d *Distributor) enforceStreamLimits(
 	ctx context.Context,
 	tenantID string,

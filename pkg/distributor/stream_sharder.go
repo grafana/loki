@@ -16,9 +16,10 @@ import (
 )
 
 // shardStreams shards the accepted streams, each with its policy's shard-streams config: time
-// sharding first, where it applies, then sharding by the rate the local rate store measures. Side
-// effects: rate sharding a stream into more than one shard advances its shard rotation, and time
-// sharding sorts each scope's entries by timestamp in place, even when it then does not time-shard.
+// sharding first, where it applies, then sharding by the rate the local rate store measures. Every
+// accepted stream comes back as at least one stream. Side effects: rate sharding a stream advances
+// its shard rotation by the number of shards it produces, and time sharding sorts each scope's
+// entries by timestamp in place, even when it then does not time-shard.
 func (d *Distributor) shardStreams(tenantID string, now time.Time, accepted []acceptedStream) []KeyedStream {
 	streams := make([]KeyedStream, 0, len(accepted))
 	for _, a := range accepted {
@@ -42,7 +43,8 @@ func (d *Distributor) shardStreams(tenantID string, now time.Time, accepted []ac
 	return streams
 }
 
-// appendRateShards appends stream to streams, sharded by its rate if sharding is enabled for it.
+// appendRateShards appends stream to streams, sharded by its rate if sharding is enabled for it. It
+// appends at least one stream.
 func (d *Distributor) appendRateShards(streams []KeyedStream, stream logproto.InternalStreamAdapter, lbls labels.Labels, pushSize int, tenantID string, policy string, shardStreamsCfg shardstreams.Config) []KeyedStream {
 	if !shardStreamsCfg.Enabled {
 		return append(streams, unshardedStream(stream, tenantID, policy))
@@ -51,9 +53,10 @@ func (d *Distributor) appendRateShards(streams []KeyedStream, stream logproto.In
 }
 
 // shardStream shards (divides) the given stream into N smaller streams, where
-// N is the sharding size for the given stream. shardSteam returns the smaller
+// N is the sharding size for the given stream. shardStream returns the smaller
 // streams and their associated keys for hashing to ingesters. Entry count and
-// packing can leave fewer streams than N.
+// packing can leave fewer streams than N, but it always returns at least one:
+// a stream that is not sharded is returned whole.
 func (d *Distributor) shardStream(stream logproto.InternalStreamAdapter, lbls labels.Labels, pushSize int, tenantID string, policy string, shardStreamsCfg shardstreams.Config) []KeyedStream {
 	logger := log.With(util_log.WithUserID(tenantID, d.logger), "stream", stream.Labels)
 	shardCount := d.shardCountFor(logger, stream, pushSize, tenantID, shardStreamsCfg)
@@ -79,10 +82,15 @@ func unshardedStream(stream logproto.InternalStreamAdapter, tenantID string, pol
 	}
 }
 
+// divideEntriesBetweenShards divides stream's entries between totalShards shards, or fewer when the
+// stream has fewer entries or packing fills fewer, and advances the stream's shard rotation by the
+// number of shards it uses. It always returns at least one stream, so that no stream is lost: a
+// stream it cannot divide, because totalShards is not positive or the stream has no entries, is
+// returned whole, and the rotation does not advance.
 func (d *Distributor) divideEntriesBetweenShards(tenantID string, lbls labels.Labels, totalShards int, shardStreamsCfg shardstreams.Config, stream logproto.InternalStreamAdapter, policy string, pushSize int) []KeyedStream {
 	if totalShards <= 0 {
 		level.Error(d.logger).Log("msg", "attempt to create shard with zeroed total shards", "org_id", tenantID, "stream", stream.Labels, "entries_len", stream.EntryCount())
-		return nil
+		return []KeyedStream{unshardedStream(stream, tenantID, policy)}
 	}
 
 	var shards []logproto.InternalStreamAdapter
@@ -93,7 +101,7 @@ func (d *Distributor) divideEntriesBetweenShards(tenantID string, lbls labels.La
 		shards = shardNested(stream, totalShards)
 	}
 	if len(shards) == 0 {
-		return nil
+		return []KeyedStream{unshardedStream(stream, tenantID, policy)}
 	}
 	start := d.shardTracker.Reserve(tenantID, stream.Hash, totalShards, len(shards), packing)
 	labelShards(shards, lbls, totalShards, start)
