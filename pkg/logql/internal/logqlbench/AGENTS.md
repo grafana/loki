@@ -34,8 +34,9 @@ Each case reports:
 - `ns/op`, `allocs/op`: the standard Go benchmark time and allocations.
 - `store_reqs/op`: object-store calls made to answer the query.
 - `store_bytes/op`: bytes read from the object store.
-- `intermediate_series_peak/op`: the largest number of label sets one querier job held while it
-  evaluated the query, from `res.Statistics`. It shows how far a shape outgrows its output.
+- `intermediate_series_peak`: the largest number of label sets one querier job held while it
+  evaluated the query, from `res.Statistics`, taken as the maximum over the benchmark iterations
+  rather than a per-iteration average. It shows how far a shape outgrows its output.
 - `store_max_parallel`: peak object-store reads in flight at once, over all iterations. The results
   table reports it at `latency=250ms`. Read it only with injected latency, because a read with no
   delay can end before another starts.
@@ -71,4 +72,5 @@ go run ./pkg/logql/internal/logqlbench/report bench.out
 ```
 
 It also reads from stdin if given no argument. Values average across any duplicate
-(query, scenario, latency) lines, so a `-count>1` run reports correctly too.
+(query, scenario, latency) lines, so a `-count>1` run reports correctly too. The two peak metrics,
+`store_max_parallel` and `intermediate_series_peak`, take the maximum instead.
