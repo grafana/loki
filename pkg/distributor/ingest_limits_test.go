@@ -3,6 +3,7 @@ package distributor
 import (
 	"context"
 	"errors"
+	"sync"
 	"testing"
 	"time"
 
@@ -340,4 +341,47 @@ func TestIngestLimits_ExceedsLimits(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestIngestLimits_EnforceLimits_Batching(t *testing.T) {
+	client := &mockIngestLimitsFrontendClient{
+		t: t,
+		exceedsLimitsResponse: &proto.ExceedsLimitsResponse{
+			Results: []*proto.ExceedsLimitsResult{{
+				StreamHash: 2,
+				Reason:     uint32(limits.ReasonMaxStreams),
+			}},
+		},
+	}
+	l := newIngestLimits(client, prometheus.NewRegistry())
+	l.batchWindow = 50 * time.Millisecond
+
+	var (
+		wg       sync.WaitGroup
+		accepted [2][]KeyedStream
+		rejected [2][]KeyedStream
+		errs     [2]error
+		inputs   = [2][]KeyedStream{
+			{{HashKeyNoShard: 1}},
+			{{HashKeyNoShard: 2}, {HashKeyNoShard: 3}},
+		}
+	)
+	for i := range inputs {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			accepted[i], rejected[i], errs[i] = l.EnforceLimits(context.Background(), "tenant", inputs[i])
+		}()
+	}
+	wg.Wait()
+
+	// Both calls are sent as one request.
+	require.Equal(t, uint64(1), client.calls.Load())
+	require.NoError(t, errs[0])
+	require.NoError(t, errs[1])
+	// The first call is unaffected by the rejection of a stream from the second.
+	require.Equal(t, inputs[0], accepted[0])
+	require.Empty(t, rejected[0])
+	require.Equal(t, []KeyedStream{{HashKeyNoShard: 3}}, accepted[1])
+	require.Equal(t, []KeyedStream{{HashKeyNoShard: 2}}, rejected[1])
 }
