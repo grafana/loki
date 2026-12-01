@@ -388,7 +388,7 @@ func TestSimpleIndexer_BloomDenyList(t *testing.T) {
 			for _, sec := range idxObj.Sections().Filter(postings.CheckSection) {
 				section, err := postings.Open(t.Context(), sec)
 				require.NoError(t, err)
-				r := postings.NewReader(postings.ReaderOptions{Columns: section.Columns()})
+				r := postings.NewReader(postings.ReaderOptions{ProjectedColumns: section.Columns()})
 				require.NoError(t, r.Open(t.Context()))
 				t.Cleanup(func() { _ = r.Close() })
 				rows := postings.NewRowReader(t.Context(), r)

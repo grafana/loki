@@ -425,7 +425,7 @@ func TestMergeBuilder_RecordsLayout(t *testing.T) {
 func readAllPostingsRows(ctx context.Context, t *testing.T, sec *postings.Section) []postings.Row {
 	t.Helper()
 
-	r := postings.NewReader(postings.ReaderOptions{Columns: sec.Columns()})
+	r := postings.NewReader(postings.ReaderOptions{ProjectedColumns: sec.Columns()})
 	require.NoError(t, r.Open(ctx))
 
 	var rows []postings.Row

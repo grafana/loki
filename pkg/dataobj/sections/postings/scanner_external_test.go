@@ -64,7 +64,7 @@ func BenchmarkScanner(b *testing.B) {
 		var rows int
 		for b.Loop() {
 			for _, sec := range secs {
-				reader := postings.NewReader(postings.ReaderOptions{Columns: sec.Columns()})
+				reader := postings.NewReader(postings.ReaderOptions{ProjectedColumns: sec.Columns()})
 				require.NoError(b, reader.Open(ctx))
 
 				rowReader := postings.NewRowReader(ctx, reader)

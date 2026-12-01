@@ -87,7 +87,7 @@ func TestMergeBuilder_AppendLabelEntry_ShardBuckets(t *testing.T) {
 		sourceSections := flushAndOpenSections(t, source)
 		require.Len(t, sourceSections, 1)
 
-		reader := NewReader(ReaderOptions{Columns: sourceSections[0].Columns()})
+		reader := NewReader(ReaderOptions{ProjectedColumns: sourceSections[0].Columns()})
 		require.NoError(t, reader.Open(t.Context()))
 		t.Cleanup(func() { _ = reader.Close() })
 
@@ -340,7 +340,7 @@ func TestMergeBuilder_Flush(t *testing.T) {
 // readSectionRows returns the rows of section in their stored order.
 func readSectionRows(t *testing.T, section *Section) []Row {
 	t.Helper()
-	reader := NewReader(ReaderOptions{Columns: section.Columns()})
+	reader := NewReader(ReaderOptions{ProjectedColumns: section.Columns()})
 	require.NoError(t, reader.Open(t.Context()))
 	t.Cleanup(func() { _ = reader.Close() })
 

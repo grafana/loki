@@ -446,7 +446,7 @@ func TestCalculator_Calculate_SectionIndexesCountOnlyLogs(t *testing.T) {
 	for _, section := range obj.Sections().Filter(postings.CheckSection) {
 		sec, err := postings.Open(ctx, section)
 		require.NoError(t, err)
-		inner := postings.NewReader(postings.ReaderOptions{Columns: sec.Columns()})
+		inner := postings.NewReader(postings.ReaderOptions{ProjectedColumns: sec.Columns()})
 		require.NoError(t, inner.Open(ctx))
 		reader := postings.NewRowReader(ctx, inner)
 		for reader.Next() {
@@ -531,7 +531,7 @@ func TestCalculator_Calculate_StreamsLayout(t *testing.T) {
 		for _, section := range indexObj.Sections().Filter(postings.CheckSection) {
 			sec, err := postings.Open(t.Context(), section)
 			require.NoError(t, err)
-			inner := postings.NewReader(postings.ReaderOptions{Columns: sec.Columns()})
+			inner := postings.NewReader(postings.ReaderOptions{ProjectedColumns: sec.Columns()})
 			require.NoError(t, inner.Open(t.Context()))
 			reader := postings.NewRowReader(t.Context(), inner)
 			for reader.Next() {

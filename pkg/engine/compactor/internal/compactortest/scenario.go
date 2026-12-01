@@ -158,7 +158,7 @@ func (s *Scenario) ReadReachableContents(ctx context.Context, t *testing.T, tena
 		for _, section := range sections.Filter(postings.CheckSection) {
 			opened, err := postings.Open(ctx, section)
 			require.NoError(t, err)
-			inner := postings.NewReader(postings.ReaderOptions{Columns: opened.Columns()})
+			inner := postings.NewReader(postings.ReaderOptions{ProjectedColumns: opened.Columns()})
 			require.NoError(t, inner.Open(ctx))
 			rows := postings.NewRowReader(ctx, inner)
 			for rows.Next() {

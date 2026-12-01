@@ -508,7 +508,7 @@ func flushAndReadAllPostingsRows(t *testing.T, builder *indexobj.Builder) []post
 		sec, err := postings.Open(t.Context(), s)
 		require.NoError(t, err)
 
-		r := postings.NewReader(postings.ReaderOptions{Columns: sec.Columns()})
+		r := postings.NewReader(postings.ReaderOptions{ProjectedColumns: sec.Columns()})
 		require.NoError(t, r.Open(t.Context()))
 
 		rowReader := postings.NewRowReader(t.Context(), r)

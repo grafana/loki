@@ -591,7 +591,7 @@ func TestReader_Open(t *testing.T) {
 
 	t.Run("returns only the matching rows and the projected columns when a predicate reads a column outside Columns", func(t *testing.T) {
 		r := NewReader(ReaderOptions{
-			Columns: []*Column{sectionColumn(section, ColumnTypeLabelValue)},
+			ProjectedColumns: []*Column{sectionColumn(section, ColumnTypeLabelValue)},
 			Predicates: []Predicate{
 				EqualPredicate{Column: sectionColumn(section, ColumnTypeMaxShardBucket), Value: scalar.NewInt64Scalar(3)},
 			},
@@ -613,7 +613,7 @@ func TestReader_Open(t *testing.T) {
 		before := slices.Clone(section.Columns())
 
 		r := NewReader(ReaderOptions{
-			Columns: section.Columns()[:1],
+			ProjectedColumns: section.Columns()[:1],
 			Predicates: []Predicate{
 				EqualPredicate{Column: sectionColumn(section, ColumnTypeMaxShardBucket), Value: scalar.NewInt64Scalar(3)},
 			},
@@ -1105,7 +1105,7 @@ func readAllRows(t *testing.T, sections ...*Section) []Row {
 
 	var rows []Row
 	for _, sec := range sections {
-		r := NewReader(ReaderOptions{Columns: sec.Columns()})
+		r := NewReader(ReaderOptions{ProjectedColumns: sec.Columns()})
 		require.NoError(t, r.Open(t.Context()))
 
 		rr := NewRowReader(t.Context(), r)
@@ -1125,7 +1125,7 @@ func readAllRows(t *testing.T, sections ...*Section) []Row {
 func readBatch(t *testing.T, sec *Section) *RecordBatch {
 	t.Helper()
 
-	r := NewReader(ReaderOptions{Columns: sec.Columns()})
+	r := NewReader(ReaderOptions{ProjectedColumns: sec.Columns()})
 	require.NoError(t, r.Open(t.Context()))
 	t.Cleanup(func() { require.NoError(t, r.Close()) })
 

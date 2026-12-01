@@ -206,7 +206,7 @@ func (r *runBoundsReader) sectionRef(ctx context.Context, objectPath string, sec
 		return v2.Section[indexSortKey]{}, false, fmt.Errorf("%w: %w", errCorruptIndex, err)
 	}
 
-	reader := postings.NewReader(postings.ReaderOptions{Columns: columns})
+	reader := postings.NewReader(postings.ReaderOptions{ProjectedColumns: columns})
 	if err := reader.Open(ctx); err != nil {
 		return v2.Section[indexSortKey]{}, false, fmt.Errorf("open postings reader: %w", err)
 	}

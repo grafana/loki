@@ -596,7 +596,7 @@ func openPostingsReader(ctx context.Context, sec *dataobj.Section, keySpan posti
 	if predicate != nil {
 		predicates = []postings.Predicate{predicate}
 	}
-	reader := postings.NewReader(postings.ReaderOptions{Columns: ps.Columns(), Predicates: predicates, StatsTracker: tracker})
+	reader := postings.NewReader(postings.ReaderOptions{ProjectedColumns: ps.Columns(), Predicates: predicates, StatsTracker: tracker})
 	if err := reader.Open(ctx); err != nil {
 		return nil, fmt.Errorf("opening postings reader: %w", err)
 	}

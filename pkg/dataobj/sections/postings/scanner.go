@@ -116,9 +116,9 @@ func NewScannerReaders(
 
 func newScannerReader(sec *Section, pred Predicate, statsTracker dataset.RowReaderStatsTracker) *Reader {
 	return NewReader(ReaderOptions{
-		Columns:      sec.Columns(),
-		Predicates:   []Predicate{pred},
-		StatsTracker: statsTracker,
+		ProjectedColumns: sec.Columns(),
+		Predicates:       []Predicate{pred},
+		StatsTracker:     statsTracker,
 	})
 }
 
