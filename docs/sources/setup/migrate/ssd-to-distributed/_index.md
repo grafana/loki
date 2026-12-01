@@ -27,9 +27,9 @@ In this guide, an AWS deployment is used as an example. However, the migration p
 Migrating from a simple scalable deployment to a distributed deployment requires careful planning. Each `helm upgrade` in this guide restarts pods, so requests can fail for a short time. The following considerations should be taken into account:
 
 1. **Helm Deployment:** This guide assumes that you have deploying Loki using Helm. Other migration methods are possible but are not covered in this guide.
-1. **Loki version:** Loki 4.0 removes SSD mode. The `read`, `write`, and `backend` targets don't exist in Loki 4.x, so SSD pods can't run on a 4.x image. Run stage 1 and stage 2 on Loki 3.7 or a later 3.x release and [upgrade to Loki 4.0](#upgrade-to-loki-40) after the migration is complete. Don't set `loki.image.tag` to a 4.x version before then. If you don't set `loki.image.tag`, the Helm chart uses the Loki version of its `appVersion`. Check that this is a 3.x version.
+1. **Loki version:** Loki 4.0 removes SSD mode. The `read`, `write`, and `backend` targets don't exist in Loki 4.x, so SSD pods can't run on a 4.x image. Run stage 1 and stage 2 on Loki 3.7.x and [upgrade to Loki 4.0](#upgrade-to-loki-40) after the migration is complete. If you don't set `loki.image.tag`, the Helm chart uses the Loki version of its `appVersion`. Verify that this is a 3.7.x version.
 1. **Kubernetes Resources:** This migration method requires you to spin up distributed Loki pods before shutting down the SSD pods. This means that you need to have enough resources in your Kubernetes cluster to run both the SSD and distributed Loki pods at the same time.
-1. **Short interruptions:** Both stages restart pods, and stage 2 also switches the gateway routes. Pushes and queries through the gateway can fail with `502` responses or time out during each `helm upgrade`. In a test with a small cluster, requests failed for up to about 30 seconds in stage 1 and up to about 40 seconds in stage 2. The duration depends on your cluster. Make sure that the clients that push logs retry failed requests, and run the migration when traffic is low.
+1. **Short interruptions:** Both stages restart pods, and stage 2 also switches the gateway routes. Pushes and queries through the gateway can fail with `502` responses or time out during each `helm upgrade`. The duration depends on your cluster. Make sure that the clients that push logs retry failed requests, and run the migration when traffic is low.
 1. **Data:** No changes are required to your underlying data storage. Although data loss or corruption is unlikely, it is always recommended to back up your data before starting the migration process. If you are using a cloud provider you can take a snapshot/backup.
 1. **Configuration:** We do not account for all configuration parameters in this guide. We only cover the parameters that need to be changed. Other parameters can remain the same. **However**, if you set `loki.pattern_ingester.enabled: true`, you need to spin up the `patternIngester` component before shutting down the SSD ingesters. This is primarily needed for the Grafana Logs Drilldown feature.
 1. **Zone Aware Ingesters:** This guide does not currently account for Zone Aware Ingesters. Our current recommendation is to either disable Zone Aware Ingesters or to consult the [Mimir migration guide](https://grafana.com/docs/helm-charts/mimir-distributed/latest/migration-guides/migrate-from-single-zone-with-helm/). Take note, not all parameters are equivalent between Mimir and Loki.
@@ -73,7 +73,6 @@ loki:
     alertmanager_url: http://prom:9093
   querier:
     max_concurrent: 4
-
   storage:
     type: s3
     bucketNames:
@@ -123,13 +122,15 @@ singleBinary:
   replicas: 0
 ```
 
+{{< admonition type="note" >}}
 The chart builds the ruler storage configuration from `loki.storage`. Set all other ruler settings, such as `alertmanager_url`, under `loki.rulerConfig`. The chart ignores a `loki.ruler` key.
+{{< /admonition >}}
 
 ## Stage 1: Deploying the Loki distributed components
 
 In this stage, we will deploy the distributed Loki components alongside the SSD components. We will also change the `deploymentMode` to `SimpleScalable<->Distributed`. The `SimpleScalable<->Distributed` migration mode allows both deployment types to run at the same time. They share the same object storage backend and the same rings.
 
-Run this stage on Loki 3.x. Don't change `loki.image.tag` to a 4.x version.
+**Run this stage on Loki 3.x. Don't change `loki.image.tag` to a 4.x version.**
 
 The following table outlines which components take over the responsibilities of the SSD components:
 
@@ -303,7 +304,7 @@ To start the migration process:
 
 The final stage of the migration involves transitioning all traffic to the distributed components. This is done by scaling down the SSD components and swapping the `deploymentMode` to `Distributed`.
 
-Run this stage on Loki 3.x as well. You upgrade to Loki 4.0 [after](#upgrade-to-loki-40) the deployment runs only distributed components.
+Run this stage on Loki 3.7.x as well. You upgrade to Loki 4.0 [after](#upgrade-to-loki-40) the deployment runs only distributed components.
 
 To transition all traffic to the distributed components:
 
