@@ -128,7 +128,7 @@ Since the OpenTelemetry protocol differs from the Loki storage model, here is ho
   - LogRecord fields (other than `Body` and the primary timestamp):
     - `observed_timestamp`: stored only when both `LogRecord.TimeUnixNano` and `LogRecord.ObservedTimestamp` are set, since one of the two is already used as the entry timestamp.
     - `severity_number`: the numeric severity (when non-zero).
-    - `severity_text`: the severity string such as `INFO` or `ERROR` (when non-empty). Always stored as Structured Metadata. Can also be promoted to an index label with `severity_text_as_label`.
+    - `severity_text`: the severity string such as `INFO` or `ERROR` (when non-empty). Always stored as Structured Metadata. Can also be promoted to an index label with `severity_text_as_label`. When Loki uses `severity_text` to set the `detected_level` field, it normalizes single-letter values, case insensitively: `D` becomes `debug`, `I` becomes `info`, `W` becomes `warn`, `E` becomes `error`, and `C` becomes `critical`. The stored `severity_text` value isn't changed.
     - `trace_id`: the hex-encoded trace ID (when present). Use this to correlate logs with traces.
     - `span_id`: the hex-encoded span ID (when present).
     - `event_name`: the OTLP event name field (when non-empty).
