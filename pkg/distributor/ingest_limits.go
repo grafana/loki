@@ -277,15 +277,14 @@ func (l *ingestLimits) flush(tenant string) {
 		})
 		defer stop()
 	}
-	var total int
-	for _, c := range calls {
-		total += len(c.streams)
+	req, err := newBatchedExceedsLimitsRequest(tenant, calls)
+	if err != nil {
+		for _, c := range calls {
+			c.done <- enforceLimitsResult{err: err}
+		}
+		return
 	}
-	streams := make([]KeyedStream, 0, total)
-	for _, c := range calls {
-		streams = append(streams, c.streams...)
-	}
-	results, err := l.ExceedsLimits(ctx, tenant, streams)
+	results, err := l.exceedsLimits(ctx, req)
 	if err != nil {
 		for _, c := range calls {
 			c.done <- enforceLimitsResult{err: err}
@@ -323,12 +322,18 @@ func (l *ingestLimits) flush(tenant string) {
 // from the server. Any streams that could not have their limits checked
 // and returned in the results with the reason "ReasonFailed".
 func (l *ingestLimits) ExceedsLimits(ctx context.Context, tenant string, streams []KeyedStream) ([]*proto.ExceedsLimitsResult, error) {
-	l.requests.WithLabelValues("ExceedsLimits").Inc()
 	req, err := newExceedsLimitsRequest(tenant, streams)
 	if err != nil {
+		l.requests.WithLabelValues("ExceedsLimits").Inc()
 		l.requestsFailed.WithLabelValues("ExceedsLimits").Inc()
 		return nil, err
 	}
+	return l.exceedsLimits(ctx, req)
+}
+
+// exceedsLimits sends the request to the limits-frontend.
+func (l *ingestLimits) exceedsLimits(ctx context.Context, req *proto.ExceedsLimitsRequest) ([]*proto.ExceedsLimitsResult, error) {
+	l.requests.WithLabelValues("ExceedsLimits").Inc()
 	resp, err := l.client.ExceedsLimits(ctx, req)
 	if err != nil {
 		l.requestsFailed.WithLabelValues("ExceedsLimits").Inc()
@@ -370,6 +375,31 @@ func newCheckLimitsAndShardRequest(tenant string, candidates []limitsServiceShar
 		Tenant:  tenant,
 		Streams: streamMetadata,
 	}
+}
+
+// newBatchedExceedsLimitsRequest combines the streams of all calls into one
+// request with a single entry per stream hash. When the same hash appears more
+// than once its sizes are summed, as all of its entries will be ingested.
+func newBatchedExceedsLimitsRequest(tenant string, calls []*enforceLimitsCall) (*proto.ExceedsLimitsRequest, error) {
+	var (
+		metadata []*proto.StreamMetadata
+		byHash   = make(map[uint64]*proto.StreamMetadata)
+	)
+	for _, c := range calls {
+		req, err := newExceedsLimitsRequest(tenant, c.streams)
+		if err != nil {
+			return nil, err
+		}
+		for _, m := range req.Streams {
+			if existing, ok := byHash[m.StreamHash]; ok {
+				existing.TotalSize += m.TotalSize
+				continue
+			}
+			byHash[m.StreamHash] = m
+			metadata = append(metadata, m)
+		}
+	}
+	return &proto.ExceedsLimitsRequest{Tenant: tenant, Streams: metadata}, nil
 }
 
 func newExceedsLimitsRequest(tenant string, streams []KeyedStream) (*proto.ExceedsLimitsRequest, error) {

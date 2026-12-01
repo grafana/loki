@@ -385,3 +385,19 @@ func TestIngestLimits_EnforceLimits_Batching(t *testing.T) {
 	require.Equal(t, []KeyedStream{{HashKeyNoShard: 3}}, accepted[1])
 	require.Equal(t, []KeyedStream{{HashKeyNoShard: 2}}, rejected[1])
 }
+
+func TestNewBatchedExceedsLimitsRequest_DeduplicatesHashes(t *testing.T) {
+	calls := []*enforceLimitsCall{
+		{streams: []KeyedStream{{HashKeyNoShard: 1, Stream: *logproto.FromStream(logproto.Stream{Entries: []logproto.Entry{{Line: "abc"}}})}}},
+		{streams: []KeyedStream{
+			{HashKeyNoShard: 1, Stream: *logproto.FromStream(logproto.Stream{Entries: []logproto.Entry{{Line: "abcd"}}})},
+			{HashKeyNoShard: 2},
+		}},
+	}
+	actual, err := newBatchedExceedsLimitsRequest("tenant", calls)
+	require.NoError(t, err)
+	require.Len(t, actual.Streams, 2)
+	require.Equal(t, uint64(1), actual.Streams[0].StreamHash)
+	require.Equal(t, uint64(7), actual.Streams[0].TotalSize)
+	require.Equal(t, uint64(2), actual.Streams[1].StreamHash)
+}
