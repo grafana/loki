@@ -1233,7 +1233,7 @@ func readPostingsRowsFromBucket(ctx context.Context, t *testing.T, bucket objsto
 
 	require.NotNil(t, sec, "expected postings section in output object")
 
-	inner := postings.NewReader(postings.ReaderOptions{Columns: sec.Columns()})
+	inner := postings.NewReader(postings.ReaderOptions{ProjectedColumns: sec.Columns()})
 	require.NoError(t, inner.Open(ctx))
 	reader := postings.NewRowReader(ctx, inner)
 	defer reader.Close()
@@ -1264,7 +1264,7 @@ func readAllPostingsRowsFromBucket(ctx context.Context, t *testing.T, bucket obj
 		}
 		sec, err := postings.Open(ctx, s)
 		require.NoError(t, err)
-		inner := postings.NewReader(postings.ReaderOptions{Columns: sec.Columns()})
+		inner := postings.NewReader(postings.ReaderOptions{ProjectedColumns: sec.Columns()})
 		require.NoError(t, inner.Open(ctx))
 		reader := postings.NewRowReader(ctx, inner)
 		for reader.Next() {

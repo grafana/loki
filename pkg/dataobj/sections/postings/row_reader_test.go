@@ -29,8 +29,8 @@ var columnNames = []string{"a", "env", "service_name"}
 func newRowReader(ctx context.Context, t *testing.T, sec *postings.Section, predicates []postings.Predicate) *postings.RowReader {
 	t.Helper()
 	reader := postings.NewReader(postings.ReaderOptions{
-		Columns:    sec.Columns(),
-		Predicates: predicates,
+		ProjectedColumns: sec.Columns(),
+		Predicates:       predicates,
 	})
 	require.NoError(t, reader.Open(ctx))
 	return postings.NewRowReader(ctx, reader)

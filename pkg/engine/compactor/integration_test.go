@@ -1345,7 +1345,7 @@ func readIndexRows(ctx context.Context, t *testing.T, bucket objstore.Bucket, te
 		case postings.CheckSection(section):
 			opened, err := postings.Open(ctx, section)
 			require.NoError(t, err)
-			reader := postings.NewReader(postings.ReaderOptions{Columns: opened.Columns()})
+			reader := postings.NewReader(postings.ReaderOptions{ProjectedColumns: opened.Columns()})
 			require.NoError(t, reader.Open(ctx))
 			rows := postings.NewRowReader(ctx, reader)
 			for rows.Next() {
