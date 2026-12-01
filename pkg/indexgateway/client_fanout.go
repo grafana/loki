@@ -51,81 +51,53 @@ func (i *ClientConfig) perIndex() bool {
 	return i.Mode == RingMode && i.PerIndexOwnership && p != nil && p.IndexTables.ShardedPathPrefix != ""
 }
 
-// shardFactor is the number of fingerprint-range shards the sharded index copy
-// of tenantID's index is split into: its tsdb_sharded_index_shard_factor.
 func (s *GatewayClient) shardFactor(tenantID string) int {
 	return s.limits.TSDBShardedIndexShardFactor(tenantID)
 }
 
-// requestPart is the part of a request that reads one shard of one index
-// table: the unit of ownership in the index gateway ring.
 type requestPart struct {
 	tablePart
-	Shard index.ShardAnnotation
+	Shard    index.ShardAnnotation
+	Matchers string
 }
 
-// requestShard returns the fingerprint filter a request's matchers carry as
-// the shard label the query planner injects (astmapper.ShardLabel), or nil
-// when they carry none. Matchers that fail to parse are treated as carrying
-// no shard: the index gateway reports the error.
-func requestShard(matchers string) index.FingerprintFilter {
-	if matchers == "" {
-		return nil
-	}
-	ms, err := syntax.ParseMatchers(matchers, true)
+func parseFanOutMatchers(rawMatchers string, validate bool) ([]*labels.Matcher, *logql.Shard, error) {
+	matchers, err := syntax.ParseMatchers(rawMatchers, validate)
 	if err != nil {
-		return nil
+		return nil, nil, err
 	}
-	for _, m := range ms {
+	for _, m := range matchers {
 		if m.Name != astmapper.ShardLabel || m.Type != labels.MatchEqual {
 			continue
 		}
 		shard, _, err := logql.ParseShard(m.Value)
 		if err != nil {
-			return nil
+			return nil, nil, fmt.Errorf("invalid %s matcher: %w", m.Name, err)
 		}
-		return &shard
+		if shard.Bounded != nil {
+			if bounds := shard.Bounded.Bounds; bounds.Min > bounds.Max {
+				return nil, nil, fmt.Errorf("invalid %s matcher: minimum fingerprint %d exceeds maximum %d", m.Name, bounds.Min, bounds.Max)
+			}
+		} else {
+			// LogQL accepts legacy shards that TSDB cannot route.
+			if _, err := index.ParseShardString(m.Value); err != nil {
+				return nil, nil, fmt.Errorf("invalid %s matcher: %w", m.Name, err)
+			}
+		}
+		return matchers, &shard, nil
 	}
-	return nil
+	return matchers, nil, nil
 }
 
-// shardsFor returns the shards of the index of tenantID a request must be sent
-// to: every shard of the tenant's shard factor whose fingerprint range the
-// request's filter intersects (one for a power-of-two shard, one or two for a
-// bounded one), or every shard when the request carries no filter. An index
-// that is not split has the single WholeIndexShard.
-func (s *GatewayClient) shardsFor(tenantID string, filter index.FingerprintFilter) []index.ShardAnnotation {
+func (s *GatewayClient) shardsFor(tenantID string, filter *logql.Shard) []index.ShardAnnotation {
 	k := s.shardFactor(tenantID)
 	if filter == nil {
 		return IndexShards(k)
 	}
 	from, through := filter.GetFromThrough()
-	if shards := ShardsOverlapping(k, from, through); len(shards) > 0 {
-		return shards
-	}
-	// An empty filter range selects nothing; let one owner answer it.
-	return IndexShards(k)[:1]
+	return ShardsOverlapping(k, from, through)
 }
 
-// splitByTableAndShard splits [from, through] into one part per (table, shard)
-// of the index of tenantID the request reads, in table then shard order.
-func (s *GatewayClient) splitByTableAndShard(tenantID string, from, through model.Time, filter index.FingerprintFilter) (tables []tablePart, parts []requestPart) {
-	tables = splitByTable(from, through, s.cfg.TableRange)
-	if len(tables) == 0 {
-		return nil, nil
-	}
-	shards := s.shardsFor(tenantID, filter)
-	parts = make([]requestPart, 0, len(tables)*len(shards))
-	for _, t := range tables {
-		for _, shard := range shards {
-			parts = append(parts, requestPart{tablePart: t, Shard: shard})
-		}
-	}
-	return tables, parts
-}
-
-// indexOwnerAddrs returns the addresses of the gateways that own shard of the
-// index of tenantID in table.
 func (s *GatewayClient) indexOwnerAddrs(tenantID, table string, shard index.ShardAnnotation) ([]string, error) {
 	rs, err := s.ownership.Owners(tenantID, table, shard, IndexOwnersRead)
 	if err != nil {
@@ -138,9 +110,7 @@ func (s *GatewayClient) indexOwnerAddrs(tenantID, table string, shard index.Shar
 	return addrs, nil
 }
 
-// doOnIndexOwners sends one request to the owners of the tenant's shard in
-// table, trying them as poolDoWithMaxRetries tries the tenant's gateways. The
-// caller reserves the required RPC slots before calling this method.
+// doOnIndexOwners requires the caller to reserve an RPC slot.
 func (s *GatewayClient) doOnIndexOwners(
 	tenantID, table string,
 	shard index.ShardAnnotation,
@@ -155,19 +125,16 @@ func (s *GatewayClient) doOnIndexOwners(
 	return s.tryAddrs(tenantID, addrs, maxRetries, callback)
 }
 
-// fanOutRequest is the range and fingerprint filter of a request to fan out.
 type fanOutRequest struct {
-	op            string
-	from, through model.Time
-	filter        index.FingerprintFilter
+	op               string
+	from, through    model.Time
+	rawMatchers      string
+	validateMatchers bool
+	narrowByShard    bool
 }
 
-// fanOut splits a request by table and fingerprint shard and returns results
-// in that order. A failed request part cancels the remaining parts.
-//
-// A request that reads a single part is passed to call unchanged. ok is false
-// when the range reads no table of this client's period; the caller should
-// then use per-tenant routing.
+// fanOut returns results in table and shard order. A false second result tells
+// the caller to use per-tenant routing.
 func fanOut[T any](
 	ctx context.Context,
 	s *GatewayClient,
@@ -180,24 +147,27 @@ func fanOut[T any](
 	}
 	op, from, through := req.op, req.from, req.through
 
-	tables, parts := s.splitByTableAndShard(tenantID, from, through, req.filter)
-	if len(parts) == 0 {
+	tables := splitByTable(from, through, s.cfg.TableRange)
+	if len(tables) == 0 {
 		return nil, false, nil
 	}
+	parsedMatchers, filter, err := parseFanOutMatchers(req.rawMatchers, req.validateMatchers)
+	if err != nil {
+		return nil, true, err
+	}
+	shards := s.shardsFor(tenantID, filter)
+	if len(shards) == 0 {
+		return nil, true, errors.New("request fingerprint range overlaps no index shards")
+	}
 
+	partCount := len(tables) * len(shards)
 	s.fanoutMetrics.requestTables.WithLabelValues(op).Observe(float64(len(tables)))
-	s.fanoutMetrics.requestParts.WithLabelValues(op).Observe(float64(len(parts)))
+	s.fanoutMetrics.requestParts.WithLabelValues(op).Observe(float64(partCount))
 	if n := len(tables); n > 1 && tables[n-1].From == through && tables[n-1].Through == through {
-		// The last table is read only because through is exactly at its start.
 		s.fanoutMetrics.boundaryParts.WithLabelValues(op).Inc()
 	}
 
-	if len(parts) == 1 {
-		// Preserve the RPC range even if the schema period clips the table lookup.
-		parts[0].From, parts[0].Through = from, through
-	}
-
-	want := min(len(parts), s.cfg.PerIndexMaxConcurrentParts)
+	want := min(partCount, s.cfg.PerIndexMaxConcurrentParts)
 	slots, err := s.inFlight.reserve(ctx, want)
 	if err != nil {
 		return nil, true, mapInFlightGateError(err)
@@ -208,7 +178,26 @@ func fanOut[T any](
 		defer s.fanoutMetrics.concurrencyLimitedRequests.Dec()
 	}
 
-	results := make([]T, len(parts))
+	if partCount == 1 {
+		// Preserve the original range if table lookup clipped it.
+		tables[0].From, tables[0].Through = from, through
+	}
+	matchersByShard := make([]string, len(shards))
+	for i, shard := range shards {
+		if req.narrowByShard && shard.Of > 1 {
+			matchersByShard[i] = narrowMatchers(parsedMatchers, filter, shard)
+		} else {
+			matchersByShard[i] = req.rawMatchers
+		}
+	}
+	parts := make([]requestPart, 0, partCount)
+	for _, table := range tables {
+		for i, shard := range shards {
+			parts = append(parts, requestPart{tablePart: table, Shard: shard, Matchers: matchersByShard[i]})
+		}
+	}
+
+	results := make([]T, partCount)
 	g, gctx := errgroup.WithContext(ctx)
 	g.SetLimit(slots)
 	for i, p := range parts {
@@ -234,57 +223,33 @@ func fanOut[T any](
 	return results, true, nil
 }
 
-// narrowMatchers returns matchers restricted to shard: the shard label the
-// query planner uses (astmapper.ShardLabel) is set to the intersection of the
-// request's fingerprint filter (requestShard, nil for none) and the shard,
-// so that the owners of the shard answer for its fingerprint range only. The
-// owner may hold other shards of the tenant's index, or a whole index
-// downloaded on demand, and would otherwise answer for those too; results
-// that are summed rather than deduplicated (stats, volumes) would then count
-// them once per part. The matchers are returned as they are for an unsplit
-// index (WholeIndexShard), or when they cannot be parsed.
-func narrowMatchers(matchers string, filter index.FingerprintFilter, shard index.ShardAnnotation) string {
-	if shard.Of < 2 {
-		return matchers
-	}
-	ms, err := syntax.ParseMatchers(matchers, true)
-	if err != nil && matchers != "" {
-		return matchers
-	}
-
-	shardFrom, shardThrough := shard.GetFromThrough()
+// narrowMatchers avoids double-counting when gateways hold overlapping indexes.
+func narrowMatchers(matchers []*labels.Matcher, filter *logql.Shard, shard index.ShardAnnotation) string {
 	narrowed := shard.String()
 	if filter != nil {
-		from, through := filter.GetFromThrough()
-		p, isShard := filter.(*logql.Shard)
-		switch {
-		case from <= shardFrom && through >= shardThrough:
-			// the filter covers the shard: the shard is the narrower range
-		case isShard && p.PowerOfTwo != nil:
-			// a finer power-of-two shard lies within one shard: keep it
-			narrowed = p.PowerOfTwo.String()
-		default:
-			// a bounded range crossing a shard boundary: clip it to the shard.
-			// Both [from, through) ends are exclusive at the top, except that
-			// the maximum fingerprint stands for "no upper bound".
-			maxFP := shardThrough - 1
-			if shardThrough == model.Fingerprint(math.MaxUint64) {
-				maxFP = shardThrough
+		if filter.PowerOfTwo != nil {
+			// Overlapping power-of-two shards are nested.
+			if filter.PowerOfTwo.Of > shard.Of {
+				narrowed = filter.PowerOfTwo.String()
 			}
-			filterMax := through - 1
-			if through == model.Fingerprint(math.MaxUint64) {
-				filterMax = through
+		} else {
+			shardMin, shardMax := shard.GetFromThrough()
+			if shardMax != math.MaxUint64 {
+				shardMax-- // Convert to an inclusive upper bound.
 			}
-			bounded := logql.NewBoundedShard(logproto.Shard{Bounds: logproto.FPBounds{
-				Min: max(from, shardFrom),
-				Max: min(filterMax, maxFP),
-			}})
-			narrowed = bounded.String()
+			bounds := filter.Bounded.Bounds
+			if bounds.Min > shardMin || bounds.Max < shardMax {
+				bounded := logql.NewBoundedShard(logproto.Shard{Bounds: logproto.FPBounds{
+					Min: max(bounds.Min, shardMin),
+					Max: min(bounds.Max, shardMax),
+				}})
+				narrowed = bounded.String()
+			}
 		}
 	}
 
-	kept := make([]*labels.Matcher, 0, len(ms)+1)
-	for _, m := range ms {
+	kept := make([]*labels.Matcher, 0, len(matchers)+1)
+	for _, m := range matchers {
 		if m.Name == astmapper.ShardLabel {
 			continue
 		}

@@ -32,6 +32,7 @@ import (
 	"github.com/grafana/loki/v3/pkg/distributor/clientpool"
 	"github.com/grafana/loki/v3/pkg/logproto"
 	"github.com/grafana/loki/v3/pkg/storage/config"
+	"github.com/grafana/loki/v3/pkg/storage/stores/index/seriesvolume"
 	"github.com/grafana/loki/v3/pkg/util/constants"
 	"github.com/grafana/loki/v3/pkg/util/discovery"
 	"github.com/grafana/loki/v3/pkg/util/jumphash"
@@ -96,8 +97,7 @@ type ClientConfig struct {
 	// routes to table owners for schema periods with a sharded index copy.
 	PerIndexOwnership bool `yaml:"-"`
 
-	// PerIndexMaxConcurrentParts caps how many parts of one request are in flight
-	// at once when routing to index owners.
+	// PerIndexMaxConcurrentParts caps concurrent RPCs per request to index owners.
 	PerIndexMaxConcurrentParts int `yaml:"per_index_max_concurrent_parts" category:"experimental" doc:"hidden"`
 
 	// TableRange is the range of index tables of the schema period this client
@@ -330,12 +330,14 @@ func (s *GatewayClient) Stop() {
 
 func (s *GatewayClient) GetChunkRef(ctx context.Context, in *logproto.GetChunkRefRequest) (*logproto.GetChunkRefResponse, error) {
 	if s.cfg.perIndex() {
-		filter := requestShard(in.Matchers)
-		req := fanOutRequest{op: "GetChunkRef", from: in.From, through: in.Through, filter: filter}
+		req := fanOutRequest{
+			op: "GetChunkRef", from: in.From, through: in.Through,
+			rawMatchers: in.Matchers, validateMatchers: true, narrowByShard: true,
+		}
 		resps, ok, err := fanOut(ctx, s, req, func(ctx context.Context, client logproto.IndexGatewayClient, p requestPart) (*logproto.GetChunkRefResponse, error) {
 			part := *in
 			part.From, part.Through = p.From, p.Through
-			part.Matchers = narrowMatchers(in.Matchers, filter, p.Shard)
+			part.Matchers = p.Matchers
 			return client.GetChunkRef(ctx, &part)
 		})
 		if ok {
@@ -359,12 +361,14 @@ func (s *GatewayClient) GetChunkRef(ctx context.Context, in *logproto.GetChunkRe
 
 func (s *GatewayClient) GetSeries(ctx context.Context, in *logproto.GetSeriesRequest) (*logproto.GetSeriesResponse, error) {
 	if s.cfg.perIndex() {
-		filter := requestShard(in.Matchers)
-		req := fanOutRequest{op: "GetSeries", from: in.From, through: in.Through, filter: filter}
+		req := fanOutRequest{
+			op: "GetSeries", from: in.From, through: in.Through,
+			rawMatchers: in.Matchers, validateMatchers: true, narrowByShard: true,
+		}
 		resps, ok, err := fanOut(ctx, s, req, func(ctx context.Context, client logproto.IndexGatewayClient, p requestPart) (*logproto.GetSeriesResponse, error) {
 			part := *in
 			part.From, part.Through = p.From, p.Through
-			part.Matchers = narrowMatchers(in.Matchers, filter, p.Shard)
+			part.Matchers = p.Matchers
 			return client.GetSeries(ctx, &part)
 		})
 		if ok {
@@ -388,7 +392,7 @@ func (s *GatewayClient) GetSeries(ctx context.Context, in *logproto.GetSeriesReq
 
 func (s *GatewayClient) LabelNamesForMetricName(ctx context.Context, in *logproto.LabelNamesForMetricNameRequest) (*logproto.LabelResponse, error) {
 	if s.cfg.perIndex() {
-		req := fanOutRequest{op: "LabelNamesForMetricName", from: in.From, through: in.Through, filter: requestShard(in.Matchers)}
+		req := fanOutRequest{op: "LabelNamesForMetricName", from: in.From, through: in.Through, rawMatchers: in.Matchers}
 		resps, ok, err := fanOut(ctx, s, req, func(ctx context.Context, client logproto.IndexGatewayClient, p requestPart) (*logproto.LabelResponse, error) {
 			part := *in
 			part.From, part.Through = p.From, p.Through
@@ -415,7 +419,7 @@ func (s *GatewayClient) LabelNamesForMetricName(ctx context.Context, in *logprot
 
 func (s *GatewayClient) LabelValuesForMetricName(ctx context.Context, in *logproto.LabelValuesForMetricNameRequest) (*logproto.LabelResponse, error) {
 	if s.cfg.perIndex() {
-		req := fanOutRequest{op: "LabelValuesForMetricName", from: in.From, through: in.Through, filter: requestShard(in.Matchers)}
+		req := fanOutRequest{op: "LabelValuesForMetricName", from: in.From, through: in.Through, rawMatchers: in.Matchers}
 		resps, ok, err := fanOut(ctx, s, req, func(ctx context.Context, client logproto.IndexGatewayClient, p requestPart) (*logproto.LabelResponse, error) {
 			part := *in
 			part.From, part.Through = p.From, p.Through
@@ -442,12 +446,14 @@ func (s *GatewayClient) LabelValuesForMetricName(ctx context.Context, in *logpro
 
 func (s *GatewayClient) GetStats(ctx context.Context, in *logproto.IndexStatsRequest) (*logproto.IndexStatsResponse, error) {
 	if s.cfg.perIndex() {
-		filter := requestShard(in.Matchers)
-		req := fanOutRequest{op: "GetStats", from: in.From, through: in.Through, filter: filter}
+		req := fanOutRequest{
+			op: "GetStats", from: in.From, through: in.Through,
+			rawMatchers: in.Matchers, validateMatchers: true, narrowByShard: true,
+		}
 		resps, ok, err := fanOut(ctx, s, req, func(ctx context.Context, client logproto.IndexGatewayClient, p requestPart) (*logproto.IndexStatsResponse, error) {
 			part := *in
 			part.From, part.Through = p.From, p.Through
-			part.Matchers = narrowMatchers(in.Matchers, filter, p.Shard)
+			part.Matchers = p.Matchers
 			return client.GetStats(ctx, &part)
 		})
 		if ok {
@@ -471,12 +477,14 @@ func (s *GatewayClient) GetStats(ctx context.Context, in *logproto.IndexStatsReq
 
 func (s *GatewayClient) GetVolume(ctx context.Context, in *logproto.VolumeRequest) (*logproto.VolumeResponse, error) {
 	if s.cfg.perIndex() {
-		filter := requestShard(in.Matchers)
-		req := fanOutRequest{op: "GetVolume", from: in.From, through: in.Through, filter: filter}
+		req := fanOutRequest{
+			op: "GetVolume", from: in.From, through: in.Through,
+			rawMatchers: in.Matchers, validateMatchers: in.Matchers != seriesvolume.MatchAny, narrowByShard: true,
+		}
 		resps, ok, err := fanOut(ctx, s, req, func(ctx context.Context, client logproto.IndexGatewayClient, p requestPart) (*logproto.VolumeResponse, error) {
 			part := *in
 			part.From, part.Through = p.From, p.Through
-			part.Matchers = narrowMatchers(in.Matchers, filter, p.Shard)
+			part.Matchers = p.Matchers
 			return client.GetVolume(ctx, &part)
 		})
 		if ok {
@@ -763,7 +771,6 @@ func instrumentation(cfg ClientConfig, clientRequestDuration *prometheus.Histogr
 	return unaryInterceptors, streamInterceptors
 }
 
-// addrsForQueryEnd filters a tenant's gateways with addressesForQueryEndTime.
 func (s *GatewayClient) addrsForQueryEnd(through model.Time) func([]string) []string {
 	return func(addrs []string) []string {
 		return addressesForQueryEndTime(addrs, through.Time(), s.buckets, time.Now().UTC())
