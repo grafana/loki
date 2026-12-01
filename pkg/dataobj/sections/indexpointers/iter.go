@@ -213,6 +213,9 @@ func decodeRow(columns []*Column, row dataset.Row, pointer *IndexPointer) error 
 // them. A nil bound is a null value. It returns the zero KeyRange if both bounds
 // are nil, and an error if only one bound is nil. The range does not borrow
 // memory from the bounds.
+//
+// A caller must pass nil only for a null bound. An empty slice is a bound that
+// is not valid.
 func PostingKeysFromBounds(minEncoded, maxEncoded []byte) (postings.KeyRange, error) {
 	switch {
 	case minEncoded == nil && maxEncoded == nil:
@@ -247,6 +250,19 @@ func RunLengthFromValue(value int64) (int32, error) {
 		return 0, fmt.Errorf("invalid %s value %d", ColumnTypeRunLength, value)
 	}
 	return int32(value), nil
+}
+
+// CheckRunLength returns an error if pointer records a run length other than
+// listed, the number of index pointers of its run that a ToC lists. Then the
+// ToC lists only part of the run, or more than the ToC writer recorded.
+//
+// A run length of zero is unknown, so it matches any number. A ToC writer that
+// predates the run_length column drops the length when it rewrites the ToC.
+func CheckRunLength(pointer IndexPointer, listed int) error {
+	if pointer.RunLength != 0 && int(pointer.RunLength) != listed {
+		return fmt.Errorf("index %s records a run of %d index objects, but the ToC lists %d", pointer.Path, pointer.RunLength, listed)
+	}
+	return nil
 }
 
 // ShardBucketsFromCount returns the ShardBuckets with the given bucket count,

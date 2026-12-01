@@ -94,5 +94,5 @@ The goroutines reuse their section builders from one range to the next.
 
 - One stream goes to one goroutine.
   A tenant with most of its bytes in one stream does not get faster with more goroutines.
-- A flush can sort several objects at the same time, up to `flush-concurrency`.
+- A flush can sort the objects of several ToCs at the same time, up to `flush-concurrency` ToCs. The objects of one ToC run one after the other.
   Each of them uses up to `sort-parallelism` goroutines.
