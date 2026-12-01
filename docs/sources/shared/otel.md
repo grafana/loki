@@ -18,7 +18,7 @@ labels:
 [//]: # 'Any links should be fully qualified and not relative: /docs/grafana/ instead of ../grafana/.'
 
 Loki natively supports ingesting OpenTelemetry logs over HTTP.
-For ingesting logs to Loki using the OpenTelemetry Collector, you must use the [`otlphttp` exporter](https://github.com/open-telemetry/opentelemetry-collector/tree/main/exporter/otlphttpexporter).
+For ingesting logs to Loki using the OpenTelemetry Collector, you must use the [`otlp_http` exporter](https://github.com/open-telemetry/opentelemetry-collector/tree/main/exporter/otlphttpexporter).
 
 {{< youtube id="snXhe1fDDa8" >}}
 
@@ -41,7 +41,7 @@ You need to make the following changes to the [OpenTelemetry Collector config](h
 
 ```yaml
 exporters:
-  otlphttp:
+  otlp_http:
     endpoint: http://<loki-addr>/otlp
 ```
 
@@ -53,7 +53,7 @@ service:
     logs:
       receivers: [...]
       processors: [...]
-      exporters: [..., otlphttp]
+      exporters: [..., otlp_http]
 ```
 
 If you want to authenticate using basic auth, we recommend the [`basicauth` extension](https://github.com/open-telemetry/opentelemetry-collector-contrib/tree/main/extension/basicauthextension).
@@ -66,7 +66,7 @@ extensions:
       password: password
 
 exporters:
-  otlphttp:
+  otlp_http:
     auth:
       authenticator: basicauth/otlp
     endpoint: http://<loki-addr>/otlp
@@ -77,7 +77,7 @@ service:
     logs:
       receivers: [...]
       processors: [...]
-      exporters: [..., otlphttp]
+      exporters: [..., otlp_http]
 ```
 
 ## Format considerations
@@ -222,4 +222,3 @@ limits_config:
 {{< admonition type="note" >}}
 If you are a Grafana Cloud customer, you can use the [config self-serve UI](https://grafana.com/docs/grafana-cloud/platform/security-and-account-management/account-management/cloud-stacks/grafana-dbcfg-app/logs/#otlp-label-mappings) to configure your OTLP config.
 {{< /admonition >}}
-  
