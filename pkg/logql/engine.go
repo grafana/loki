@@ -194,8 +194,8 @@ type EngineOpts struct {
 
 	MaxQuerySeriesCutoffDryRun bool `yaml:"max_query_series_cutoff_dry_run" category:"experimental" doc:"hidden"`
 
-	// IntermediateSeriesBreadcrumbs are the counts of intermediate series at which a job logs a line
-	// while it is still alive, so that a job killed by OOM leaves a trace.
+	// IntermediateSeriesBreadcrumbs are the counts of intermediate series at which a query logs a line
+	// while it is still running, so that a query killed by OOM leaves a trace.
 	IntermediateSeriesBreadcrumbs flagext.StringSliceCSV `yaml:"intermediate_series_breadcrumbs" category:"experimental"`
 }
 
@@ -211,7 +211,7 @@ func (opts *EngineOpts) RegisterFlagsWithPrefix(prefix string, f *flag.FlagSet) 
 	f.BoolVar(&opts.MaxQuerySeriesCutoffDryRun, prefix+"max-query-series-cutoff-dry-run", false, "Experimental: Evaluate the max_query_series cut-off without failing queries early, and count the queries where it would have fired in loki_logql_series_cutoff_dry_run_total. Has no effect when max_query_series_cutoff is enabled.")
 
 	opts.IntermediateSeriesBreadcrumbs = flagext.StringSliceCSV{"10000", "50000", "100000", "500000"}
-	f.Var(&opts.IntermediateSeriesBreadcrumbs, prefix+"intermediate-series-breadcrumbs", "Experimental: Comma-separated counts of intermediate series. A query job logs a line the first time the label sets its range iterators hold reach each count. Set empty to turn off.")
+	f.Var(&opts.IntermediateSeriesBreadcrumbs, prefix+"intermediate-series-breadcrumbs", "Experimental: Comma-separated counts of intermediate series. A query logs a line the first time the series its range iterators hold reach each count. Set empty to turn off.")
 
 	// Log executing query by default
 	opts.LogExecutingQuery = true
@@ -250,7 +250,7 @@ type queryOpts struct {
 	histogramsEnabled bool
 	// maxQuerySeriesCutoffDryRun controls if the early cut-off only reports that it would have fired.
 	maxQuerySeriesCutoffDryRun bool
-	// intermediateSeriesBreadcrumbs are the counts of intermediate series a job logs a line at.
+	// intermediateSeriesBreadcrumbs are the counts of intermediate series a query logs a line at.
 	intermediateSeriesBreadcrumbs []int
 }
 
@@ -461,7 +461,7 @@ func (q *query) checkBlocked(ctx context.Context, tenants []string) bool {
 	return false
 }
 
-// newIntermediateSeriesCounter returns the counter of one job over expr. It logs a breadcrumb
+// newIntermediateSeriesCounter returns the counter of one query over expr. It logs a breadcrumb
 // line the first time the count reaches each of the configured thresholds.
 func (q *query) newIntermediateSeriesCounter(ctx context.Context, tenantIDs []string, expr syntax.SampleExpr) *intermediateSeriesCounter {
 	c := newIntermediateSeriesCounter(0)
@@ -470,7 +470,7 @@ func (q *query) newIntermediateSeriesCounter(ctx context.Context, tenantIDs []st
 	}
 	return c.notifyOnCrossing(q.opts.intermediateSeriesBreadcrumbs, func(threshold, current int64) {
 		level.Info(logutil.WithContext(ctx, q.logger)).Log(
-			"msg", "query job holds many intermediate series",
+			"msg", "query holds many intermediate series",
 			"tenant", strings.Join(tenantIDs, "|"),
 			"query", expr.String(),
 			"threshold", threshold,
