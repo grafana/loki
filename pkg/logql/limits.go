@@ -16,7 +16,7 @@ var NoLimits = &fakeLimits{
 // Limits allow the engine to fetch limits for a given users.
 type Limits interface {
 	MaxQuerySeries(userID string) int
-	// MaxQueryIntermediateSeries returns the limit of the label sets a querier job may hold. Zero means no limit.
+	// MaxQueryIntermediateSeries returns the limit of the intermediate series a query may hold. Zero means no limit.
 	MaxQueryIntermediateSeries(userID string) int
 	MaxQueryRange(ctx context.Context, userID string) time.Duration
 	QueryTimeout(context.Context, string) time.Duration
