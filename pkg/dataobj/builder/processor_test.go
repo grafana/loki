@@ -174,7 +174,7 @@ func TestPartitionProcessor_IdleFlush(t *testing.T) {
 // failureFlusher is a special flusher that always fails.
 type failureFlusher struct{}
 
-func (f *failureFlusher) Flush(_ context.Context, _ logsBuilder, _ string) (*dataobj.Object, io.Closer, string, error) {
+func (f *failureFlusher) Flush(_ context.Context, _ logsBuilder, _ class, _ string) (*dataobj.Object, io.Closer, string, error) {
 	return nil, nil, "", errors.New("mock error")
 }
 
