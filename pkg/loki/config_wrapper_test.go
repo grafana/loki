@@ -2073,6 +2073,35 @@ func Test_applyQueryRangeDataObjConfig(t *testing.T) {
 	})
 }
 
+func TestQueryRangeDataObjSettings(t *testing.T) {
+	t.Run("reads the over-read factor and the minimum split interval from YAML", func(t *testing.T) {
+		yamlContent := `query_range:
+  dataobj_max_over_read_factor: 4
+  dataobj_min_split_interval: 6h`
+		config, _, err := configWrapperFromYAML(t, yamlContent, nil)
+		require.NoError(t, err)
+		require.Equal(t, 4, config.QueryRange.DataObjMaxOverReadFactor)
+		require.Equal(t, 6*time.Hour, config.QueryRange.DataObjMinSplitInterval)
+	})
+
+	t.Run("reads the over-read factor and the minimum split interval from the command line", func(t *testing.T) {
+		config, _, err := configWrapperFromYAML(t, minimalConfig, []string{
+			"-querier.dataobj-max-over-read-factor=16",
+			"-querier.dataobj-min-split-interval=24h",
+		})
+		require.NoError(t, err)
+		require.Equal(t, 16, config.QueryRange.DataObjMaxOverReadFactor)
+		require.Equal(t, 24*time.Hour, config.QueryRange.DataObjMinSplitInterval)
+	})
+
+	t.Run("defaults the over-read factor to 8 and the minimum split interval to 12 hours", func(t *testing.T) {
+		config, _, err := configWrapperFromYAML(t, minimalConfig, nil)
+		require.NoError(t, err)
+		require.Equal(t, 8, config.QueryRange.DataObjMaxOverReadFactor)
+		require.Equal(t, 12*time.Hour, config.QueryRange.DataObjMinSplitInterval)
+	})
+}
+
 func Test_IndexGatewayRingReplicationFactor(t *testing.T) {
 	t.Run("default replication factor is 3", func(t *testing.T) {
 		const emptyConfigString = `---

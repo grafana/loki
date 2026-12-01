@@ -70,6 +70,10 @@ The following changes affect rolling back to Loki 3.x:
 
 ## Main / Unreleased
 
+### Experimental per-push stream packing
+
+The new `distributor.pack_streams` setting defaults to `false`. Enabling it changes rate-shard assignments and packs each push toward the byte value of `shard_streams.desired_rate`. See [automatic stream sharding](../../operations/automatic-stream-sharding/#limit-the-number-of-shards-used-by-each-push) for sizing and ordering considerations.
+
 ### A `logfmt` expression no longer replaces a value from an earlier parser with an empty one
 
 A `logfmt` parser with label extraction expressions, for example `| logfmt foo, bar`, sets an empty label for a name that the log line does not contain. Loki used to set the empty label even when an earlier stage extracting or setting labels, for example `| json`, had already extracted a value with that name, so the empty value replaced the extracted value. Loki now keeps the value of the earlier stage.
@@ -81,6 +85,25 @@ The new option `-ingester.get-request-for-flush-and-shutdown-enabled` (`ingester
 It defaults to `true`, so the behavior doesn't change.
 Set it to `false` to accept only `POST`.
 Kubernetes `httpGet` lifecycle hooks send `GET` requests, so keep the option enabled if a `preStop` hook calls `/ingester/shutdown`.
+
+### New Kafka configuration parameter: `sasl_mechanism`
+
+The Kafka configuration block has a new optional parameter `sasl_mechanism` to control which SASL authentication mechanism is used when connecting to Kafka brokers.
+
+Supported values: `PLAIN` (default), `SCRAM-SHA-256`, `SCRAM-SHA-512`.
+
+The default value is `PLAIN`, preserving backward compatibility with existing deployments. No action is required unless your broker requires SCRAM-SHA-256 or SCRAM-SHA-512.
+
+```yaml
+kafka:
+  sasl_username: my-user
+  sasl_password: ${KAFKA_PASSWORD}
+  sasl_mechanism: SCRAM-SHA-256  # or SCRAM-SHA-512; defaults to PLAIN
+```
+
+Equivalently, use the CLI flag `-kafka.sasl-mechanism`.
+
+The logline index builder inherits the SASL mechanism from the root `kafka_config`. To override it for the builder, use `-logline-builder.kafka.sasl-mechanism`. If neither configuration specifies a mechanism, the builder uses `PLAIN`.
 
 ### `max_query_bytes_read` counts the data that split metric queries read again
 

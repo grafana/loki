@@ -253,7 +253,8 @@ func newTestCoordinator(t *testing.T, bucket objstore.Bucket, runner *fakeRunner
 	return &coordinator{
 		cfg:             cfg,
 		logger:          logger,
-		bucket:          bucket,
+		pairLogger:      logger,
+		indexBucket:     bucket,
 		indexDispatcher: newPlanDispatcher(logger, runner.run, 4, cfg.TaskMaxRetries, cfg.taskRetryBackoff(), metrics.taskAttemptsTotal),
 		logDispatcher:   newPlanDispatcher(logger, runner.run, 0, cfg.TaskMaxRetries, cfg.taskRetryBackoff(), metrics.taskAttemptsTotal),
 		pairDispatcher:  newPlanDispatcher(logger, runner.run, 0, cfg.TaskMaxRetries, cfg.taskRetryBackoff(), metrics.taskAttemptsTotal),
@@ -747,8 +748,8 @@ func TestExecuteLogCompaction(t *testing.T) {
 
 	t.Run("dispatches nothing and returns an error when the ToC no longer references the source index", func(t *testing.T) {
 		c, runner, replacer := newExecutor(t)
-		require.NoError(t, c.bucket.Delete(t.Context(), metastore.TableOfContentsPath("acme", window)))
-		writeToCReferencing(t.Context(), t, c.bucket, "acme", window, "indexes/replacement")
+		require.NoError(t, c.indexBucket.Delete(t.Context(), metastore.TableOfContentsPath("acme", window)))
+		writeToCReferencing(t.Context(), t, c.indexBucket, "acme", window, "indexes/replacement")
 
 		stats, err := c.executeLogCompaction(t.Context(), "acme", plan)
 		require.ErrorIs(t, err, errStalePlan)
@@ -759,7 +760,7 @@ func TestExecuteLogCompaction(t *testing.T) {
 
 	t.Run("dispatches nothing and returns an error when the window has no ToC", func(t *testing.T) {
 		c, runner, replacer := newExecutor(t)
-		require.NoError(t, c.bucket.Delete(t.Context(), metastore.TableOfContentsPath("acme", window)))
+		require.NoError(t, c.indexBucket.Delete(t.Context(), metastore.TableOfContentsPath("acme", window)))
 
 		stats, err := c.executeLogCompaction(t.Context(), "acme", plan)
 		require.ErrorContains(t, err, "exists in ToC:")
@@ -770,7 +771,7 @@ func TestExecuteLogCompaction(t *testing.T) {
 
 	t.Run("dispatches nothing and returns an error when the ToC cannot be read", func(t *testing.T) {
 		c, runner, replacer := newExecutor(t)
-		c.bucket = errBucket{c.bucket}
+		c.indexBucket = errBucket{c.indexBucket}
 
 		stats, err := c.executeLogCompaction(t.Context(), "acme", plan)
 		require.ErrorContains(t, err, "exists in ToC:")
@@ -800,7 +801,7 @@ func TestExecuteLogCompaction(t *testing.T) {
 		t.Helper()
 		c, runner, _ := newExecutor(t)
 		c.publisher = &tocPublisher{
-			writer:  metastore.NewTableOfContentsWriter(c.bucket, metastore.DefaultTocWriterBackoffConfig, metastore.DefaultTocBuilderConfig, log.NewNopLogger(), metastore.NewTocWriterMetrics(nil), indexobj.NewBuilderMetrics(nil)),
+			writer:  metastore.NewTableOfContentsWriter(c.indexBucket, metastore.DefaultTocWriterBackoffConfig, metastore.DefaultTocBuilderConfig, log.NewNopLogger(), metastore.NewTocWriterMetrics(nil), indexobj.NewBuilderMetrics(nil)),
 			timeout: time.Minute,
 		}
 		section := func(path string, start, end time.Duration) *compactionv2pb.SectionRef {
@@ -841,7 +842,7 @@ func TestExecuteLogCompaction(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, compactionStats{removed: 1, added: 2, dispatched: 2}, stats)
 
-		pointers := mustLoadTenantIndexes(t.Context(), t, c.bucket, window)["acme"]
+		pointers := mustLoadTenantIndexes(t.Context(), t, c.indexBucket, window)["acme"]
 		require.Len(t, pointers, 4)
 		byPath := make(map[string]indexpointers.IndexPointer, len(pointers))
 		for _, pointer := range pointers {
@@ -873,7 +874,7 @@ func TestExecuteLogCompaction(t *testing.T) {
 
 		_, err := c.executeLogCompaction(t.Context(), "acme", timedPlan)
 		require.ErrorContains(t, err, "has no posting key bounds")
-		pointers := mustLoadTenantIndexes(t.Context(), t, c.bucket, window)["acme"]
+		pointers := mustLoadTenantIndexes(t.Context(), t, c.indexBucket, window)["acme"]
 		require.Len(t, pointers, 1)
 		require.Equal(t, "indexes/source", pointers[0].Path)
 	})
@@ -2387,14 +2388,14 @@ func newTwoWindowCoordinatorAt(t *testing.T, runner *fakeRunner, replacer *fakeR
 	seedLogMergeIndexesAt(t.Context(), t, bucket, current, "acme", []string{"indexes/current/a"}, currentOldest)
 	seedLogMergeIndexesAt(t.Context(), t, bucket, current.Add(-metastore.MetastoreWindowSize), "acme", []string{"indexes/previous/a"}, previousOldest)
 	c := newTestCoordinator(t, bucket, runner, replacer, fixedClock(current.Add(time.Hour)), newFakeLimits("acme"))
-	c.cfg.WindowLookback = 1
+	c.cfg.Lookback = 1 * metastore.MetastoreWindowSize
 	return c
 }
 
 // bytesByAge returns the pending log bytes of acme for every age label.
 func bytesByAge(c *coordinator) map[string]float64 {
 	bytes := map[string]float64{}
-	for _, age := range newLogAgeBuckets(c.cfg.WindowLookback).labels() {
+	for _, age := range newLogAgeBuckets(c.cfg.lookbackWindows()).labels() {
 		bytes[age] = testutil.ToFloat64(c.metrics.pendingLogBytes.WithLabelValues("acme", age))
 	}
 	return bytes
@@ -2501,8 +2502,8 @@ func TestRunLogMergePhase(t *testing.T) {
 		runner.respond = func(ctx context.Context, _ workflow.Options, _ *physical.Plan) ([]v2.ResultArtifact, error) {
 			once.Do(func() {
 				pendingAtFirstTask = pendingBytes(c)
-				require.NoError(t, c.bucket.Delete(ctx, metastore.TableOfContentsPath("acme", previous)))
-				writeToCReferencing(ctx, t, c.bucket, "acme", previous, "indexes/previous/replacement")
+				require.NoError(t, c.indexBucket.Delete(ctx, metastore.TableOfContentsPath("acme", previous)))
+				writeToCReferencing(ctx, t, c.indexBucket, "acme", previous, "indexes/previous/replacement")
 			})
 			return []v2.ResultArtifact{{Path: "artifact"}}, nil
 		}
@@ -2521,7 +2522,7 @@ func TestRunLogMergePhase(t *testing.T) {
 	t.Run("runs the remaining indexes and does not set the plan timestamp when one index fails to load", func(t *testing.T) {
 		runner := &fakeRunner{}
 		c := newTwoWindowCoordinator(t, runner, &fakeReplacer{swapped: true})
-		require.NoError(t, c.bucket.Delete(t.Context(), "indexes/previous/a"))
+		require.NoError(t, c.indexBucket.Delete(t.Context(), "indexes/previous/a"))
 
 		require.Equal(t, phaseOutcomeError, c.runLogMergePhase(t.Context(), "acme"))
 		require.Len(t, runner.snapshot(), 1)
@@ -2659,14 +2660,14 @@ func TestRunLogMergePhase(t *testing.T) {
 		require.Equal(t, phaseOutcomeNoWork, c.runLogMergePhase(t.Context(), "acme"))
 		require.Equal(t, 4.0, testutil.ToFloat64(c.metrics.singleObjectLogRuns.WithLabelValues("acme")))
 
-		require.NoError(t, c.bucket.Delete(t.Context(), "indexes/previous/a"))
+		require.NoError(t, c.indexBucket.Delete(t.Context(), "indexes/previous/a"))
 		require.Equal(t, phaseOutcomeError, c.runLogMergePhase(t.Context(), "acme"))
 		require.Equal(t, 4.0, testutil.ToFloat64(c.metrics.singleObjectLogRuns.WithLabelValues("acme")))
 	})
 
 	t.Run("does not set the single-object log runs when the first phase fails to load an index", func(t *testing.T) {
 		c := newTwoWindowCoordinator(t, &fakeRunner{}, &fakeReplacer{swapped: true})
-		require.NoError(t, c.bucket.Delete(t.Context(), "indexes/previous/a"))
+		require.NoError(t, c.indexBucket.Delete(t.Context(), "indexes/previous/a"))
 
 		require.Equal(t, phaseOutcomeError, c.runLogMergePhase(t.Context(), "acme"))
 		require.Zero(t, testutil.CollectAndCount(c.metrics.singleObjectLogRuns))
@@ -2678,7 +2679,7 @@ func TestRunLogMergePhase(t *testing.T) {
 		require.Equal(t, 4.0, testutil.ToFloat64(c.metrics.singleObjectLogRuns.WithLabelValues("acme")))
 
 		previous := imWindow().Add(-metastore.MetastoreWindowSize)
-		require.NoError(t, c.bucket.Delete(t.Context(), metastore.TableOfContentsPath("acme", previous)))
+		require.NoError(t, c.indexBucket.Delete(t.Context(), metastore.TableOfContentsPath("acme", previous)))
 		require.Equal(t, phaseOutcomeNoWork, c.runLogMergePhase(t.Context(), "acme"))
 		require.Equal(t, 2.0, testutil.ToFloat64(c.metrics.singleObjectLogRuns.WithLabelValues("acme")))
 	})
@@ -2760,7 +2761,7 @@ func TestRunPhase(t *testing.T) {
 		seedLogMergeIndexesAt(t.Context(), t, bucket, current, "acme", []string{"indexes/current/a"}, time.Unix(0, 10))
 		seedLogMergeIndexesAt(t.Context(), t, bucket, current.Add(-metastore.MetastoreWindowSize), "acme", []string{"indexes/previous/a", "indexes/previous/b"}, time.Unix(0, 10))
 		c := newTestCoordinator(t, bucket, &fakeRunner{}, &fakeReplacer{swapped: true}, fixedClock(current.Add(time.Hour)), newFakeLimits("acme"))
-		c.cfg.WindowLookback = 1
+		c.cfg.Lookback = 1 * metastore.MetastoreWindowSize
 
 		c.runPhase(t.Context(), "acme", phaseIndexMerge)
 		require.Equal(t, 1.0, testutil.ToFloat64(c.metrics.indexesPerTenantWindow.WithLabelValues("acme", "0")))
@@ -2966,7 +2967,7 @@ func TestDiscoverTenants(t *testing.T) {
 	prev := current.Add(-metastore.MetastoreWindowSize)
 	newC := func(t *testing.T, bucket objstore.Bucket) *coordinator {
 		c := newTestCoordinator(t, bucket, &fakeRunner{}, &fakeReplacer{}, fixedClock(current.Add(time.Hour)), nil)
-		c.cfg.WindowLookback = 1
+		c.cfg.Lookback = 1 * metastore.MetastoreWindowSize
 		return c
 	}
 
@@ -3120,17 +3121,28 @@ func TestRunTenant(t *testing.T) {
 	})
 }
 
-func TestWindows_LookbackCountsBackFromCurrent(t *testing.T) {
+func TestCoordinatorWindows(t *testing.T) {
 	current := imWindow()
-	newC := func(lookback int) *coordinator {
-		return &coordinator{cfg: Config{WindowLookback: lookback}, clock: fixedClock(current.Add(time.Hour))}
+	newC := func(lookback time.Duration) *coordinator {
+		return &coordinator{cfg: Config{Lookback: lookback}, clock: fixedClock(current.Add(time.Hour))}
 	}
 
-	require.Equal(t, []time.Time{
-		current,
-		current.Add(-metastore.MetastoreWindowSize),
-		current.Add(-2 * metastore.MetastoreWindowSize),
-	}, newC(2).windows(), "lookback N yields the current window plus N older ones, newest first")
+	t.Run("returns the current window and the older windows of the lookback, newest first", func(t *testing.T) {
+		require.Equal(t, []time.Time{
+			current,
+			current.Add(-metastore.MetastoreWindowSize),
+			current.Add(-2 * metastore.MetastoreWindowSize),
+		}, newC(24*time.Hour).windows())
+	})
+
+	t.Run("rounds a lookback that is not a whole number of windows up", func(t *testing.T) {
+		require.Len(t, newC(13*time.Hour).windows(), 3)
+		require.Len(t, newC(12*time.Hour).windows(), 2)
+	})
+
+	t.Run("returns 61 windows for a lookback of 30 days", func(t *testing.T) {
+		require.Len(t, newC(30*24*time.Hour).windows(), 61)
+	})
 }
 
 func TestWorseOutcome(t *testing.T) {

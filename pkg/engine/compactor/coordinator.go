@@ -37,7 +37,12 @@ var errStalePlan = errors.New("source index no longer exists in ToC")
 type coordinator struct {
 	cfg    Config
 	logger log.Logger
-	bucket objstore.Bucket
+	// pairLogger is the logger of the coupled planner. It has its own
+	// component, so it does not derive from logger.
+	pairLogger log.Logger
+	// indexBucket is the index storage. It holds the ToCs and the index
+	// objects.
+	indexBucket objstore.Bucket
 	// indexDispatcher runs IndexMerge plans. logDispatcher runs LogMerge and
 	// IndexFilter plans. They have separate concurrency limits.
 	indexDispatcher *planDispatcher
@@ -68,13 +73,16 @@ type coordinator struct {
 }
 
 // newCoordinator constructs a coordinator wired to a real
-// *metastore.TableOfContentsWriter and a workflow.Runner. bucket is the index
-// storage. dataBucket is the root of the data object storage. Only the
+// *metastore.TableOfContentsWriter and a workflow.Runner. indexBucket is the
+// index storage. dataBucket is the root of the data object storage. Only the
 // deletion sweep uses dataBucket, so it may be nil if the sweep is disabled.
+//
+// baseLogger must not carry a component key. newCoordinator sets a different
+// component for the coordinator, the coupled planner, and the sweep scheduler.
 func newCoordinator(
 	cfg Config,
-	logger log.Logger,
-	bucket objstore.Bucket,
+	baseLogger log.Logger,
+	indexBucket objstore.Bucket,
 	dataBucket objstore.BucketReader,
 	runner workflow.Runner,
 	metastoreWriter *metastore.TableOfContentsWriter,
@@ -85,17 +93,25 @@ func newCoordinator(
 	if err != nil {
 		return nil, fmt.Errorf("log merge planning strategy: %w", err)
 	}
-	run := func(ctx context.Context, opts workflow.Options, plan *physical.Plan) ([]v2.ResultArtifact, error) {
-		return runPlan(ctx, logger, runner, opts, plan)
+	logger := log.With(baseLogger, "component", "window-scanner")
+	pairLogger := log.With(baseLogger, "component", "pair-planner")
+	// runWith returns a run function that logs the workflow of each plan with
+	// logger, so the lines of a job carry the component of its dispatcher.
+	runWith := func(logger log.Logger) runFunc {
+		return func(ctx context.Context, opts workflow.Options, plan *physical.Plan) ([]v2.ResultArtifact, error) {
+			return runPlan(ctx, logger, runner, opts, plan)
+		}
 	}
+	run := runWith(logger)
 	metrics := newCoordinatorMetrics(reg)
 	c := &coordinator{
 		cfg:             cfg,
 		logger:          logger,
-		bucket:          bucket,
+		pairLogger:      pairLogger,
+		indexBucket:     indexBucket,
 		indexDispatcher: newPlanDispatcher(logger, run, cfg.MaxRunningCompactionTasks, cfg.TaskMaxRetries, cfg.taskRetryBackoff(), metrics.taskAttemptsTotal),
 		logDispatcher:   newPlanDispatcher(logger, run, cfg.LogMaxRunningCompactionTasks, cfg.TaskMaxRetries, cfg.taskRetryBackoff(), metrics.taskAttemptsTotal),
-		pairDispatcher:  newPlanDispatcher(logger, run, 0, cfg.TaskMaxRetries, cfg.taskRetryBackoff(), metrics.taskAttemptsTotal),
+		pairDispatcher:  newPlanDispatcher(pairLogger, runWith(pairLogger), 0, cfg.TaskMaxRetries, cfg.taskRetryBackoff(), metrics.taskAttemptsTotal),
 		publisher: &tocPublisher{
 			writer:  metastoreWriter,
 			timeout: cfg.ToCConsolidateTimeout,
@@ -108,7 +124,8 @@ func newCoordinator(
 		logMergePlanningStrategy: logMergePlanningStrategy,
 	}
 	if cfg.DeletionSweep.Enabled {
-		c.sweeps = newSweepScheduler(cfg.DeletionSweep, log.With(logger, "component", "deletion-sweep"), dataBucket, limits, run, metrics.taskAttemptsTotal)
+		sweepLogger := log.With(baseLogger, "component", "deletion-sweep-scheduler")
+		c.sweeps = newSweepScheduler(cfg.DeletionSweep, sweepLogger, dataBucket, limits, runWith(sweepLogger), metrics.taskAttemptsTotal)
 	}
 	return c, nil
 }
@@ -158,12 +175,13 @@ func (c *coordinator) Run(ctx context.Context) error {
 }
 
 // windows returns the metastore-aligned windows the coordinator compacts on
-// each pass, newest first: the current window followed by cfg.WindowLookback
-// older windows.
+// each pass, newest first: the current window followed by the older windows
+// of cfg.Lookback.
 func (c *coordinator) windows() []time.Time {
 	current := c.clock().UTC().Truncate(metastore.MetastoreWindowSize)
-	out := make([]time.Time, 0, c.cfg.WindowLookback+1)
-	for i := 0; i <= c.cfg.WindowLookback; i++ {
+	lookback := c.cfg.lookbackWindows()
+	out := make([]time.Time, 0, lookback+1)
+	for i := 0; i <= lookback; i++ {
 		out = append(out, current.Add(-time.Duration(i)*metastore.MetastoreWindowSize))
 	}
 	return out
@@ -234,7 +252,7 @@ func (c *coordinator) runTenant(ctx context.Context, tenant string) {
 func (c *coordinator) discoverTenants(ctx context.Context) (map[string]struct{}, error) {
 	tenants := make(map[string]struct{})
 	for _, window := range c.windows() {
-		listed, err := metastore.ListTableOfContentsTenants(ctx, c.bucket, window)
+		listed, err := metastore.ListTableOfContentsTenants(ctx, c.indexBucket, window)
 		if err != nil {
 			return nil, fmt.Errorf("list ToCs for window %s: %w", window, err)
 		}
@@ -346,7 +364,7 @@ func (c *coordinator) planLogCompaction(
 	window time.Time,
 	sourceIndexRun indexRun,
 ) (logCompactionPlan, error) {
-	sections, shardBuckets, err := logSectionRefsFor(ctx, c.bucket, tenant, sourceIndexRun)
+	sections, shardBuckets, err := logSectionRefsFor(ctx, c.indexBucket, tenant, sourceIndexRun)
 	if err != nil {
 		return logCompactionPlan{}, fmt.Errorf("reading log section refs: %w", err)
 	}
@@ -476,7 +494,7 @@ func (c *coordinator) executeLogCompaction(
 	// A swap leaves the old index objects in storage, so only the ToC shows
 	// that the plan is stale. A swap by another writer while the tasks run is
 	// still safe, because our swap then fails and writes nothing.
-	exists, err := existsInToC(ctx, c.bucket, tenant, plan.window, plan.sourceIndexRun.paths())
+	exists, err := existsInToC(ctx, c.indexBucket, tenant, plan.window, plan.sourceIndexRun.paths())
 	if err != nil {
 		return compactionStats{}, fmt.Errorf("check source index %s exists in ToC: %w", plan.sourceIndexRun, err)
 	}
@@ -731,7 +749,7 @@ func (c *coordinator) readIndexRuns(ctx context.Context, tenant string, window t
 			if err := groupCtx.Err(); err != nil {
 				return err
 			}
-			read, err := readIndexRun(groupCtx, c.bucket, tenant, run)
+			read, err := readIndexRun(groupCtx, c.indexBucket, tenant, run)
 			if errors.Is(err, errCorruptIndex) {
 				skipCorruptIndex(c.logger, c.metrics, tenant, window, run.String(), phaseLabelIndexMerge, err)
 				corrupt[i] = true
@@ -1077,9 +1095,9 @@ func (c *coordinator) runIndexMergePhase(ctx context.Context, tenant string, win
 // error yields (nil, false). It logs no warning when ctx is done, because the
 // caller treats that case as a shutdown.
 func (c *coordinator) tenantEntries(ctx context.Context, tenant string, window time.Time) ([]indexpointers.IndexPointer, bool) {
-	entries, err := loadTenantIndexes(ctx, c.bucket, window, tenant)
+	entries, err := loadTenantIndexes(ctx, c.indexBucket, window, tenant)
 	if err != nil {
-		if c.bucket.IsObjNotFoundErr(err) {
+		if c.indexBucket.IsObjNotFoundErr(err) {
 			level.Debug(c.logger).Log("msg", "no ToC for window",
 				"tenant", tenant, "window", window, "err", err)
 			return nil, true
@@ -1125,7 +1143,7 @@ func (c *coordinator) runLogMergePhase(ctx context.Context, tenant string) phase
 	}
 
 	planTime := c.clock()
-	pending, pendingBytes := startPendingLogBytes(c.metrics.pendingLogBytes, tenant, newLogAgeBuckets(c.cfg.WindowLookback), planTime, plans)
+	pending, pendingBytes := startPendingLogBytes(c.metrics.pendingLogBytes, tenant, newLogAgeBuckets(c.cfg.lookbackWindows()), planTime, plans)
 	if !anyError {
 		c.metrics.lastPlanTimestampSeconds.WithLabelValues(tenant).Set(float64(planTime.UnixNano()) / 1e9)
 		c.metrics.singleObjectLogRuns.WithLabelValues(tenant).Set(float64(singleObjectRuns))

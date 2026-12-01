@@ -2221,8 +2221,6 @@ func (t *Loki) initDataObjCompactionPlanner() (services.Service, error) {
 		return nil, fmt.Errorf("invalid dataobj compaction config: %w", err)
 	}
 
-	logger := log.With(util_log.Logger, "component", componentName)
-
 	store, err := t.getDataObjBucket(componentName)
 	if err != nil {
 		return nil, err
@@ -2239,18 +2237,18 @@ func (t *Loki) initDataObjCompactionPlanner() (services.Service, error) {
 		indexBucket,
 		metastore.DefaultTocWriterBackoffConfig,
 		metastore.DefaultTocBuilderConfig,
-		logger,
+		log.With(util_log.Logger, "component", "window-scanner"),
 		metastore.NewTocWriterMetrics(reg),
 		indexobj.NewBuilderMetrics(reg),
 	)
 
 	c, err := enginecompactor.New(enginecompactor.PlannerParams{
 		Config:          t.Cfg.DataObj.Compaction,
-		Bucket:          indexBucket,
+		IndexBucket:     indexBucket,
 		DataBucket:      store,
 		MetastoreWriter: tocWriter,
 		Limits:          t.Overrides,
-		Logger:          logger,
+		Logger:          util_log.Logger,
 		Registerer:      prometheus.DefaultRegisterer,
 	})
 	if err != nil {
@@ -2289,8 +2287,6 @@ func (t *Loki) initDataObjCompactionWorker() (services.Service, error) {
 		return nil, fmt.Errorf("invalid dataobj compaction config: %w", err)
 	}
 
-	logger := log.With(util_log.Logger, "component", "dataobj-compaction-worker")
-
 	store, err := t.getDataObjBucket("dataobj-compaction-worker")
 	if err != nil {
 		return nil, err
@@ -2302,8 +2298,8 @@ func (t *Loki) initDataObjCompactionWorker() (services.Service, error) {
 	indexBucket := metastore.NewIndexBucket(store)
 
 	w, err := enginecompactor.NewWorker(enginecompactor.WorkerParams{
-		Config: t.Cfg.DataObj.Compaction.Worker,
-		Bucket: indexBucket,
+		Config:      t.Cfg.DataObj.Compaction.Worker,
+		IndexBucket: indexBucket,
 		// Source log objects live at the unprefixed dataobj root, so the
 		// LogMerge executor reads them through the unprefixed store rather than
 		// the index-prefixed bucket used for index I/O and ToC.
@@ -2312,7 +2308,7 @@ func (t *Loki) initDataObjCompactionWorker() (services.Service, error) {
 		IndexobjCfg:     t.Cfg.DataObj.Compaction.IndexobjBuilder,
 		TenantOverrides: t.Overrides,
 		LogsobjCfg:      t.Cfg.DataObj.Compaction.LogsobjBuilder,
-		Logger:          logger,
+		Logger:          util_log.Logger,
 		Registerer:      prometheus.DefaultRegisterer,
 	})
 	if err != nil {

@@ -76,8 +76,8 @@ type pairCompactor struct {
 // settings of c. It reads the stats of index runs through cache.
 func (c *coordinator) newPairPlanner(cache *logSectionsCache) *pairPlanner {
 	return &pairPlanner{
-		logger:                      c.logger,
-		bucket:                      c.bucket,
+		logger:                      c.pairLogger,
+		bucket:                      c.indexBucket,
 		metrics:                     c.metrics,
 		strategy:                    c.logMergePlanningStrategy,
 		maxLogsRunUncompressedBytes: c.limits.MaxLogsRunSizeUncompressedBytes,
@@ -93,9 +93,9 @@ func (c *coordinator) newPairPlanner(cache *logSectionsCache) *pairPlanner {
 func (c *coordinator) newPairCompactor(tenant string) *pairCompactor {
 	return &pairCompactor{
 		tenant:           tenant,
-		logger:           log.With(c.logger, "tenant", tenant, "planner", "pairs"),
+		logger:           log.With(c.pairLogger, "tenant", tenant),
 		planner:          c.newPairPlanner(newLogSectionsCache(tenant, c.metrics)),
-		bucket:           c.bucket,
+		bucket:           c.indexBucket,
 		publisher:        c.publisher,
 		dispatcher:       c.pairDispatcher,
 		limits:           c.limits,

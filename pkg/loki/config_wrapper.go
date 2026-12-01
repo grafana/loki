@@ -781,8 +781,8 @@ func applyQuerierDataObjConfig(r *ConfigWrapper) {
 	r.Querier.DataObjStorageLag = r.DataObj.StorageLag
 }
 
-// applyQueryRangeDataObjConfig copies the data-object settings the query-frontend reads. The query
-// range config has no flag or YAML key for them.
+// applyQueryRangeDataObjConfig copies Enabled and StorageLag of the data-object config into the
+// query range config, which has no flag or YAML key for these fields.
 func applyQueryRangeDataObjConfig(r *ConfigWrapper) {
 	r.QueryRange.DataObjEnabled = r.DataObj.Enabled
 	r.QueryRange.DataObjStorageLag = r.DataObj.StorageLag
