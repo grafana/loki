@@ -18,7 +18,7 @@ labels:
 [//]: # 'Any links should be fully qualified and not relative: /docs/grafana/ instead of ../grafana/.'
 
 Loki natively supports ingesting OpenTelemetry logs over HTTP.
-For ingesting logs to Loki using the OpenTelemetry Collector, you must use the [`otlphttp` exporter](https://github.com/open-telemetry/opentelemetry-collector/tree/main/exporter/otlphttpexporter).
+For ingesting logs to Loki using the OpenTelemetry Collector, you must use the [`oltp_http` exporter](https://github.com/open-telemetry/opentelemetry-collector/tree/main/exporter/otlphttpexporter).
 
 {{< youtube id="snXhe1fDDa8" >}}
 
@@ -41,7 +41,7 @@ You need to make the following changes to the [OpenTelemetry Collector config](h
 
 ```yaml
 exporters:
-  otlphttp:
+  oltp_http:
     endpoint: http://<loki-addr>/otlp
 ```
 
@@ -53,7 +53,7 @@ service:
     logs:
       receivers: [...]
       processors: [...]
-      exporters: [..., otlphttp]
+      exporters: [..., oltp_http]
 ```
 
 If you want to authenticate using basic auth, we recommend the [`basicauth` extension](https://github.com/open-telemetry/opentelemetry-collector-contrib/tree/main/extension/basicauthextension).
@@ -66,7 +66,7 @@ extensions:
       password: password
 
 exporters:
-  otlphttp:
+  oltp_http:
     auth:
       authenticator: basicauth/otlp
     endpoint: http://<loki-addr>/otlp
@@ -77,7 +77,7 @@ service:
     logs:
       receivers: [...]
       processors: [...]
-      exporters: [..., otlphttp]
+      exporters: [..., oltp_http]
 ```
 
 ## Format considerations
