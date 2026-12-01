@@ -481,7 +481,11 @@ func TestIntermediateSeriesCounter_ShouldNotifyOnceUnderConcurrentUse(t *testing
 		go func() {
 			defer wg.Done()
 			for range 1000 {
-				require.NoError(t, c.Reserve(1))
+				if err := c.Reserve(1); err != nil {
+					t.Error(err)
+					return
+				}
+				runtime.Gosched()
 			}
 		}()
 	}
@@ -508,8 +512,12 @@ func TestIntermediateSeriesCounter_ShouldNotifyEachThresholdOnceUnderConcurrentU
 		go func() {
 			defer wg.Done()
 			for range 500 {
-				require.NoError(t, c.Reserve(2))
+				if err := c.Reserve(2); err != nil {
+					t.Error(err)
+					return
+				}
 				c.Release(1)
+				runtime.Gosched()
 			}
 		}()
 	}
