@@ -15,8 +15,8 @@ import (
 // over its limit.
 var errIntermediateSeriesLimit = errors.New("intermediate series limit exceeded")
 
-// intermediateSeriesCounter counts the label sets the range iterators of one job hold while
-// they evaluate. Every iterator in the job's evaluator tree shares the same counter, so both
+// intermediateSeriesCounter counts the series the range iterators of one query hold while
+// they evaluate. Every iterator in the query's evaluator tree shares the same counter, so both
 // legs of a binary operation add up. A nil counter counts nothing and never fails.
 type intermediateSeriesCounter struct {
 	// limit is zero when the counter is only measuring.
@@ -67,10 +67,11 @@ func (c *intermediateSeriesCounter) notify(cur int64) {
 	}
 }
 
-// Reserve adds n label sets to the count and returns errIntermediateSeriesLimit, leaving the
-// count unchanged, when that would take it over the limit. The limit is checked before the count
-// moves, so a failed reservation is never visible to other goroutines. Callers reserve only once
-// the label set is built, so a failed parse never raises the peak.
+// Reserve adds n to the current count and returns nil when the new count would fit
+// within the limit, or leaves the count unchanged and returns errIntermediateSeriesLimit.
+// A limit of zero or a nil counter never fails.
+// Updates peak if necessary.
+// Safe to call concurrently from multiple goroutines.
 func (c *intermediateSeriesCounter) Reserve(n int) error {
 	if c == nil {
 		return nil
@@ -97,7 +98,7 @@ func (c *intermediateSeriesCounter) Reserve(n int) error {
 	}
 }
 
-// Release removes n label sets from the count, because the iterator that held them discarded them.
+// Release removes n series from the count, because the iterator that held them discarded them.
 func (c *intermediateSeriesCounter) Release(n int) {
 	if c == nil {
 		return
@@ -105,7 +106,7 @@ func (c *intermediateSeriesCounter) Release(n int) {
 	c.current.Add(-int64(n))
 }
 
-// Current returns the number of label sets held now.
+// Current returns the number of series held now.
 func (c *intermediateSeriesCounter) Current() int64 {
 	if c == nil {
 		return 0
@@ -124,12 +125,12 @@ func (c *intermediateSeriesCounter) Peak() int64 {
 type intermediateSeriesCounterKey struct{}
 
 // withIntermediateSeriesCounter returns a context that carries c, so every iterator built for
-// the job finds the same counter.
+// the query finds the same counter.
 func withIntermediateSeriesCounter(ctx context.Context, c *intermediateSeriesCounter) context.Context {
 	return context.WithValue(ctx, intermediateSeriesCounterKey{}, c)
 }
 
-// intermediateSeriesCounterFromContext returns the counter of the job ctx belongs to, or nil
+// intermediateSeriesCounterFromContext returns the counter of the query ctx belongs to, or nil
 // when it has none.
 func intermediateSeriesCounterFromContext(ctx context.Context) *intermediateSeriesCounter {
 	c, _ := ctx.Value(intermediateSeriesCounterKey{}).(*intermediateSeriesCounter)

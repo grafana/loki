@@ -37,7 +37,9 @@ var errStalePlan = errors.New("source index no longer exists in ToC")
 type coordinator struct {
 	cfg    Config
 	logger log.Logger
-	bucket objstore.Bucket
+	// indexBucket is the index storage. It holds the ToCs and the index
+	// objects.
+	indexBucket objstore.Bucket
 	// indexDispatcher runs IndexMerge plans. logDispatcher runs LogMerge and
 	// IndexFilter plans. They have separate concurrency limits.
 	indexDispatcher *planDispatcher
@@ -68,13 +70,13 @@ type coordinator struct {
 }
 
 // newCoordinator constructs a coordinator wired to a real
-// *metastore.TableOfContentsWriter and a workflow.Runner. bucket is the index
-// storage. dataBucket is the root of the data object storage. Only the
+// *metastore.TableOfContentsWriter and a workflow.Runner. indexBucket is the
+// index storage. dataBucket is the root of the data object storage. Only the
 // deletion sweep uses dataBucket, so it may be nil if the sweep is disabled.
 func newCoordinator(
 	cfg Config,
 	logger log.Logger,
-	bucket objstore.Bucket,
+	indexBucket objstore.Bucket,
 	dataBucket objstore.BucketReader,
 	runner workflow.Runner,
 	metastoreWriter *metastore.TableOfContentsWriter,
@@ -92,7 +94,7 @@ func newCoordinator(
 	c := &coordinator{
 		cfg:             cfg,
 		logger:          logger,
-		bucket:          bucket,
+		indexBucket:     indexBucket,
 		indexDispatcher: newPlanDispatcher(logger, run, cfg.MaxRunningCompactionTasks, cfg.TaskMaxRetries, cfg.taskRetryBackoff(), metrics.taskAttemptsTotal),
 		logDispatcher:   newPlanDispatcher(logger, run, cfg.LogMaxRunningCompactionTasks, cfg.TaskMaxRetries, cfg.taskRetryBackoff(), metrics.taskAttemptsTotal),
 		pairDispatcher:  newPlanDispatcher(logger, run, 0, cfg.TaskMaxRetries, cfg.taskRetryBackoff(), metrics.taskAttemptsTotal),
@@ -234,7 +236,7 @@ func (c *coordinator) runTenant(ctx context.Context, tenant string) {
 func (c *coordinator) discoverTenants(ctx context.Context) (map[string]struct{}, error) {
 	tenants := make(map[string]struct{})
 	for _, window := range c.windows() {
-		listed, err := metastore.ListTableOfContentsTenants(ctx, c.bucket, window)
+		listed, err := metastore.ListTableOfContentsTenants(ctx, c.indexBucket, window)
 		if err != nil {
 			return nil, fmt.Errorf("list ToCs for window %s: %w", window, err)
 		}
@@ -337,14 +339,16 @@ func (c *coordinator) compactTenantLogs(
 //
 // planLogCompaction returns a plan with no work if the index has no sections
 // for tenant, is below the minimum compaction size, needs no compaction, or
-// has a sort prefix above the maximum key size in every planned merge.
+// has a sort prefix above the maximum key size in every planned merge. An
+// index needs no compaction when every group of k runs in a level reaches the
+// maximum run size of the tenant.
 func (c *coordinator) planLogCompaction(
 	ctx context.Context,
 	tenant string,
 	window time.Time,
 	sourceIndexRun indexRun,
 ) (logCompactionPlan, error) {
-	sections, shardBuckets, err := logSectionRefsFor(ctx, c.bucket, tenant, sourceIndexRun)
+	sections, shardBuckets, err := logSectionRefsFor(ctx, c.indexBucket, tenant, sourceIndexRun)
 	if err != nil {
 		return logCompactionPlan{}, fmt.Errorf("reading log section refs: %w", err)
 	}
@@ -364,15 +368,17 @@ func (c *coordinator) planLogMerge(
 	sections []v2.Section[logSortPrefix],
 ) (logCompactionPlan, error) {
 	entryLogger := log.With(c.logger, "tenant", tenant, "entry", sourceIndexRun.String())
+	strategy := v2.NewCappedSizeLeveledStrategy(c.logMergePlanningStrategy, c.limits.MaxLogsRunSizeUncompressedBytes(tenant))
 	runs := v2.CalculateRuns(sections, compareLogSortPrefix)
 	singleRuns := countSingleObjectRuns(runs)
+	cappedRuns := strategy.CappedRuns(runs)
 	if v2.BelowMinCompactionSize(runs, uint64(c.cfg.LogMinCompactionSize)) ||
-		!c.logMergePlanningStrategy.NeedsCompaction(runs) {
-		level.Debug(entryLogger).Log("msg", "log-compaction: window not worth compacting, skipping", "window", window)
+		!strategy.NeedsCompaction(runs) {
+		level.Debug(entryLogger).Log("msg", "log-compaction: window not worth compacting, skipping", "window", window, "capped_runs", cappedRuns)
 		return logCompactionPlan{singleObjectRuns: singleRuns}, nil
 	}
 
-	merges, unmerged := c.logMergePlanningStrategy.Plan(runs, tenant)
+	merges, unmerged := strategy.Plan(runs, tenant)
 	if len(merges) == 0 {
 		return logCompactionPlan{}, fmt.Errorf("no log merge tasks to execute for source index %s: %d runs, %d unmerged", sourceIndexRun, len(runs), len(unmerged))
 	}
@@ -396,7 +402,7 @@ func (c *coordinator) planLogMerge(
 		specs = append(specs, splitter.split(merge)...)
 	}
 
-	level.Info(entryLogger).Log("msg", "planned log compaction tasks", "input_runs", len(runs), "runs_per_level", fmt.Sprint(c.logMergePlanningStrategy.RunsPerLevel(runs)), "merges", len(merges), "tasks", len(specs), "unmerged_runs", len(unmergedRuns))
+	level.Info(entryLogger).Log("msg", "planned log compaction tasks", "input_runs", len(runs), "runs_per_level", fmt.Sprint(c.logMergePlanningStrategy.RunsPerLevel(runs)), "merges", len(merges), "tasks", len(specs), "unmerged_runs", len(unmergedRuns), "capped_runs", cappedRuns)
 	logMergeTaskDetails(entryLogger, specs)
 
 	plan := logCompactionPlan{
@@ -472,7 +478,7 @@ func (c *coordinator) executeLogCompaction(
 	// A swap leaves the old index objects in storage, so only the ToC shows
 	// that the plan is stale. A swap by another writer while the tasks run is
 	// still safe, because our swap then fails and writes nothing.
-	exists, err := existsInToC(ctx, c.bucket, tenant, plan.window, plan.sourceIndexRun.paths())
+	exists, err := existsInToC(ctx, c.indexBucket, tenant, plan.window, plan.sourceIndexRun.paths())
 	if err != nil {
 		return compactionStats{}, fmt.Errorf("check source index %s exists in ToC: %w", plan.sourceIndexRun, err)
 	}
@@ -727,7 +733,7 @@ func (c *coordinator) readIndexRuns(ctx context.Context, tenant string, window t
 			if err := groupCtx.Err(); err != nil {
 				return err
 			}
-			read, err := readIndexRun(groupCtx, c.bucket, tenant, run)
+			read, err := readIndexRun(groupCtx, c.indexBucket, tenant, run)
 			if errors.Is(err, errCorruptIndex) {
 				skipCorruptIndex(c.logger, c.metrics, tenant, window, run.String(), phaseLabelIndexMerge, err)
 				corrupt[i] = true
@@ -1073,9 +1079,9 @@ func (c *coordinator) runIndexMergePhase(ctx context.Context, tenant string, win
 // error yields (nil, false). It logs no warning when ctx is done, because the
 // caller treats that case as a shutdown.
 func (c *coordinator) tenantEntries(ctx context.Context, tenant string, window time.Time) ([]indexpointers.IndexPointer, bool) {
-	entries, err := loadTenantIndexes(ctx, c.bucket, window, tenant)
+	entries, err := loadTenantIndexes(ctx, c.indexBucket, window, tenant)
 	if err != nil {
-		if c.bucket.IsObjNotFoundErr(err) {
+		if c.indexBucket.IsObjNotFoundErr(err) {
 			level.Debug(c.logger).Log("msg", "no ToC for window",
 				"tenant", tenant, "window", window, "err", err)
 			return nil, true

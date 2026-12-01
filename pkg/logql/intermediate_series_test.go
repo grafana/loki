@@ -3,9 +3,11 @@ package logql
 import (
 	"bytes"
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"regexp"
+	"runtime"
 	"strconv"
 	"sync"
 	"testing"
@@ -82,7 +84,11 @@ func TestIntermediateSeriesCounter_ShouldBeSafeForConcurrentUse(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			for range each {
-				require.NoError(t, c.Reserve(1))
+				if err := c.Reserve(1); err != nil {
+					t.Error(err)
+					return
+				}
+				runtime.Gosched()
 			}
 		}()
 	}
@@ -105,14 +111,19 @@ func TestIntermediateSeriesCounter_ShouldNotRejectAReservationThatFitsUnderConte
 		go func() {
 			defer wg.Done()
 			for range each {
-				require.ErrorIs(t, c.Reserve(2), errIntermediateSeriesLimit)
+				if err := c.Reserve(2); !errors.Is(err, errIntermediateSeriesLimit) {
+					t.Errorf("expected errIntermediateSeriesLimit, got %v", err)
+					return
+				}
 			}
 		}()
 	}
 
 	// Only this goroutine ever holds a reservation, so there is always room for it.
 	for range each {
-		require.NoError(t, c.Reserve(1))
+		if err := c.Reserve(1); err != nil {
+			require.NoError(t, err)
+		}
 		c.Release(1)
 	}
 	wg.Wait()
@@ -154,7 +165,7 @@ func drain(it RangeVectorIterator) error {
 	return it.Error()
 }
 
-func TestBatchRangeVectorIterator_ShouldCountEachNewLabelSetOnce(t *testing.T) {
+func TestBatchRangeVectorIterator_ShouldCountEachNewSeriesOnce(t *testing.T) {
 	var (
 		start    = time.Unix(10, 0)
 		end      = time.Unix(30, 0)
@@ -197,11 +208,11 @@ func TestBatchRangeVectorIterator_ShouldCountEachNewLabelSetOnce(t *testing.T) {
 				it   iter.PeekingSampleIterator
 				want int64
 			}{
-				"repeated label sets count once": {
+				"repeated series count once": {
 					it:   repeatedSeriesIterator(3, start.Add(time.Second), start.Add(6*time.Second), start.Add(11*time.Second), start.Add(16*time.Second)),
 					want: 3,
 				},
-				"churning label sets count each new one": {
+				"churning series count each new one": {
 					it:   distinctSeriesIterator(7, start.Add(time.Second)),
 					want: 7,
 				},
@@ -217,7 +228,7 @@ func TestBatchRangeVectorIterator_ShouldCountEachNewLabelSetOnce(t *testing.T) {
 
 					require.NoError(t, drain(rangeIt))
 					require.Equal(t, c.want, counter.Peak())
-					require.Equal(t, c.want, counter.Current(), "the batch iterator never prunes its label sets")
+					require.Equal(t, c.want, counter.Current(), "the batch iterator never prunes its series")
 				})
 			}
 		})
@@ -283,7 +294,7 @@ func TestDefaultEvaluator_ShouldCountBothLegsOfABinaryOperationAgainstOneCounter
 	require.Equal(t, int64(2*numSeries), counter.Peak())
 }
 
-func TestBatchRangeVectorIterator_ShouldNotCountALabelSetThatFailsToParse(t *testing.T) {
+func TestBatchRangeVectorIterator_ShouldNotCountASeriesThatFailsToParse(t *testing.T) {
 	var (
 		start = time.Unix(10, 0)
 		end   = time.Unix(30, 0)
@@ -304,7 +315,7 @@ func TestBatchRangeVectorIterator_ShouldNotCountALabelSetThatFailsToParse(t *tes
 	require.Zero(t, counter.Peak())
 }
 
-func TestBatchRangeVectorIterator_ShouldNotRaiseThePeakForALabelSetThatFailsToParseAfterValidOnes(t *testing.T) {
+func TestBatchRangeVectorIterator_ShouldNotRaiseThePeakForASeriesThatFailsToParseAfterValidOnes(t *testing.T) {
 	var (
 		start = time.Unix(10, 0)
 		end   = time.Unix(30, 0)
@@ -331,7 +342,7 @@ func TestBatchRangeVectorIterator_ShouldNotRaiseThePeakForALabelSetThatFailsToPa
 	require.Equal(t, int64(1), counter.Peak())
 }
 
-func TestBatchRangeVectorIterator_ShouldReleaseItsLabelSetsOnClose(t *testing.T) {
+func TestBatchRangeVectorIterator_ShouldReleaseItsSeriesOnClose(t *testing.T) {
 	var (
 		start = time.Unix(10, 0)
 		end   = time.Unix(30, 0)
@@ -364,6 +375,21 @@ func TestBatchRangeVectorIterator_ShouldReleaseItsLabelSetsOnClose(t *testing.T)
 	require.NoError(t, drain(other))
 	_ = third.Close()
 	require.Equal(t, int64(1), counter.Current())
+
+	// Closing part way through must drop the buffered samples too, without disturbing the
+	// vector the last At returned.
+	partial := newIterator(2).(*batchRangeVectorIterator)
+	require.True(t, partial.Next())
+	require.True(t, partial.Next())
+	_, vector := partial.At()
+	require.NotEmpty(t, partial.window)
+	require.NotNil(t, partial.at)
+	require.NoError(t, partial.Close())
+	require.Empty(t, partial.window)
+	require.Nil(t, partial.at)
+	require.Len(t, vector, 2)
+	require.NotZero(t, vector.(SampleVector)[0].F)
+	require.NoError(t, partial.Close())
 }
 
 func TestStreamRangeVectorIterator_ShouldNotReleaseAReservationItNeverMade(t *testing.T) {
