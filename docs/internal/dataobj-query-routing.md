@@ -71,16 +71,21 @@ is working on:
 
 ## How time splitting changes
 
-When splitting is on, a query that prefers data objects gets a split interval of at least one
-metastore window, which is 12 hours. One Table of Contents file of the metastore covers that
-window. A longer interval is rounded up to a multiple of the window. The step alignment and the
-ingester window work as for any other query. An instant query uses the same interval for the split
-of its range vector.
+When splitting is on, a query that prefers data objects gets a split interval of at least the
+minimum split interval. The setting `-querier.dataobj-min-split-interval` sets it. The default is 12
+hours, the window that one Table of Contents file of the metastore covers. The query-frontend rounds
+a longer interval up to a multiple of the minimum. Splitting is on unless every tenant of the query
+turns it off. A query of several tenants uses the smallest interval above 0 among them. The step
+alignment and the ingester window work as for any other query. An instant query uses the same
+interval for the split of its range vector.
 
 A range query cuts its time range at UTC multiples of the interval. An instant query cuts its range
 vector back from its evaluation time. Its cut points align to UTC only when
 `-querier.instant-metric-query-split-align` is on, and only if the query has no `offset`, or an
 `offset` that is a multiple of the interval. Otherwise, a sub-query can span two metastore windows.
+A minimum split interval that is not a multiple of 12 hours can have the same effect. This holds for
+both kinds of query. The interval is a multiple of the minimum, so it is not always a multiple of 12
+hours.
 
 Time splitting runs before sharding, so the query-frontend cannot yet see the sub-queries that the
 queriers will receive. It predicts from the whole query. It treats the query as data-object shaped
@@ -95,12 +100,14 @@ A piece of a query that prefers data objects is sharded with its own rules. The 
 configured sharding strategy:
 
 - with the power-of-two strategy, the number of shards comes from the bytes of the query and the
-  setting `-querier.dataobj-max-bytes-per-shard`. The number of shards is capped at 8 times the
-  number of shard buckets that the tenant sets for new data objects, and never above 256, the
-  largest value that `dataobj_shard_factor` accepts. The default is 32 buckets, so the default cap
-  is 256. Above the number of buckets, several shards read the same bucket. The query then reads up
-  to 8 times as much data as it needs. We accept that to get more shards and finish the query
-  sooner;
+  setting `-querier.dataobj-max-bytes-per-shard`. A cap limits the number of shards. The cap is
+  the over-read factor times the number of shard buckets that the tenant sets for new data objects.
+  It is never above 256, the largest value that `dataobj_shard_factor` accepts. The setting
+  `-querier.dataobj-max-over-read-factor` sets the over-read factor. The factor must be a power of
+  two from 1 to 256, and the default is 8. The default of `dataobj_shard_factor` is 32 buckets, so
+  the default cap is 8 times 32, which is 256. Above the number of buckets, several shards read the
+  same bucket. The query then reads up to the over-read factor times the data that it needs. We
+  accept that to get more shards and finish the query sooner;
 - with the bounded strategy, the index returns its shards. If it returns more than the cap, the
   query-frontend merges neighbouring shards by size into at most that many shards. The merged
   shards still cover the same range without gaps. The same over-read applies. The query-frontend
@@ -114,7 +121,7 @@ limit. The value must be a power of two from 1 to 256. The default is 32. The qu
 the number from the current setting of the tenant. A query can have
 several tenants. The query-frontend then takes the largest number, because a smaller one would
 limit the shards of the tenant with the most buckets. A tenant with fewer buckets over-reads by
-more than 8 times in that query.
+more than the over-read factor in that query.
 
 The query-frontend only estimates the cost. The metastore and the querier decide which streams a
 shard reads. The data objects of one query can have different numbers of buckets, because a tenant
@@ -135,5 +142,6 @@ several groups of objects that never merge.
   them. It does not use the data-object setting.
 - The cap on the number of shards can make a shard larger than `max_querier_bytes_read` allows. The
   query-frontend then rejects a query that the chunk logic would shard into smaller pieces and
-  accept. This affects only the largest queries.
+  accept. This affects only the largest queries. A lower over-read factor makes this rejection more
+  likely.
 - The prediction for time splitting is approximate.

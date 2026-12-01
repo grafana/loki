@@ -14,6 +14,40 @@ import (
 	"github.com/grafana/loki/v3/pkg/memory"
 )
 
+// Each scanner Reader projects only the columns that its scan reads. The Reader
+// then skips the pages of the columns that neither the scan nor the predicate
+// needs.
+//
+// A field of a column that the Reader does not project stays at its zero value
+// in the Row. The lists below must hold every column that a scan reads.
+//
+// The predicate of a Reader uses other columns, such as the kind. The Reader
+// reads them without projecting them.
+var (
+	// streamScanProjectedColumns are the columns that [Scanner.MatchLabels] and
+	// [Scanner.LabelStreams] read. They hold the logs section of the row and the
+	// column name. They also hold the label value, the stream ID bitmap, and the
+	// time range.
+	streamScanProjectedColumns = []ColumnType{
+		ColumnTypeObjectPath,
+		ColumnTypeSectionIndex,
+		ColumnTypeColumnName,
+		ColumnTypeLabelValue,
+		ColumnTypeStreamIDBitmap,
+		ColumnTypeMinTimestamp,
+		ColumnTypeMaxTimestamp,
+	}
+
+	// nameScanProjectedColumns are the columns that the bloom scan and the label name
+	// scan of [Scanner.MatcherHits] read. They hold the logs section of the row
+	// and the column name.
+	nameScanProjectedColumns = []ColumnType{
+		ColumnTypeObjectPath,
+		ColumnTypeSectionIndex,
+		ColumnTypeColumnName,
+	}
+)
+
 // MatchedStreams is one logs section's result from a name and value scan.
 type MatchedStreams struct {
 	Matched      *memory.Bitmap
@@ -30,6 +64,9 @@ type LabelStreams struct {
 }
 
 // ScannerReaders contains the readers used by a [Scanner].
+//
+// Each reader projects only the columns that its [Scanner] method reads. A
+// caller that reads a reader directly gets no data for the other columns.
 type ScannerReaders struct {
 	MatchLabels  *Reader
 	LabelStreams *Reader
@@ -94,10 +131,10 @@ func NewScannerReaders(
 	}
 
 	if len(matchers) > 0 && kindCol != nil && nameCol != nil && valueCol != nil {
-		readers.MatchLabels = newScannerReader(sec, withBucketRange(matchLabelsPredicate(kindCol, nameCol, valueCol, matchers)), labelStats)
+		readers.MatchLabels = newScannerReader(sec, streamScanProjectedColumns, withBucketRange(matchLabelsPredicate(kindCol, nameCol, valueCol, matchers)), labelStats)
 	}
 	if len(filters) > 0 && kindCol != nil && nameCol != nil {
-		readers.LabelStreams = newScannerReader(sec, withBucketRange(labelNamesPredicate(kindCol, nameCol, compiledMatchersByName(filters))), labelStats)
+		readers.LabelStreams = newScannerReader(sec, streamScanProjectedColumns, withBucketRange(labelNamesPredicate(kindCol, nameCol, compiledMatchersByName(filters))), labelStats)
 	}
 
 	equal := equalPredicates(predicates)
@@ -105,20 +142,28 @@ func NewScannerReaders(
 		return nil, err
 	}
 	if len(predicates) > 0 && kindCol != nil && nameCol != nil {
-		readers.LabelNames = newScannerReader(sec, matcherLabelNamesPredicate(kindCol, nameCol, predicates), nil)
+		readers.LabelNames = newScannerReader(sec, nameScanProjectedColumns, matcherLabelNamesPredicate(kindCol, nameCol, predicates), nil)
 		if len(equal) > 0 && bloomCol != nil {
-			readers.BloomMatches = newScannerReader(sec, bloomMatchPredicate(kindCol, nameCol, bloomCol, equal), bloomStats)
+			readers.BloomMatches = newScannerReader(sec, nameScanProjectedColumns, bloomMatchPredicate(kindCol, nameCol, bloomCol, equal), bloomStats)
 		}
 	}
 
 	return readers, nil
 }
 
-func newScannerReader(sec *Section, pred Predicate, statsTracker dataset.RowReaderStatsTracker) *Reader {
+// newScannerReader returns a Reader of sec that projects the columns of the
+// given types. It skips a type that sec lacks.
+func newScannerReader(sec *Section, projected []ColumnType, pred Predicate, statsTracker dataset.RowReaderStatsTracker) *Reader {
+	columns := make([]*Column, 0, len(projected))
+	for _, columnType := range projected {
+		if col := sectionColumn(sec, columnType); col != nil {
+			columns = append(columns, col)
+		}
+	}
 	return NewReader(ReaderOptions{
-		Columns:      sec.Columns(),
-		Predicates:   []Predicate{pred},
-		StatsTracker: statsTracker,
+		ProjectedColumns: columns,
+		Predicates:       []Predicate{pred},
+		StatsTracker:     statsTracker,
 	})
 }
 

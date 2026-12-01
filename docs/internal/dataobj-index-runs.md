@@ -40,7 +40,7 @@ Each entry can carry these optional columns:
 | Column | Meaning | Missing value means |
 | --- | --- | --- |
 | `run_id` | The run that holds the index object. | The index object is a run of its own. |
-| `run_length` | The number of index objects of the run. | Unknown: planning skips the length check. |
+| `run_length` | The number of index objects of the run. | Unknown: planning and queries skip the length check. |
 | `min_posting_key` | The smallest posting key of the index object. | Unbounded: the object can hold any key. |
 | `max_posting_key` | The largest posting key of the index object. | Unbounded. |
 | `shard_buckets` | The shard bucket count of the tenant's shard layout in the index object. | Unknown: read it from the stats. |
@@ -71,9 +71,13 @@ These rules hold for every run of more than one index object.
 3. **Whole runs only.**
    A change must remove all index objects of a run or none of them.
    The kept index objects would miss the postings of the removed ones.
-   A new run must not reuse a path that the ToC keeps, or a path that the change removes.
-   The kept entry would keep its own run ID, and a retry after a lost response would remove part of
-   the new run.
+   A new run must not reuse a path that the ToC keeps.
+   The ToC holds one pointer for each path, so that pointer would stay in its old run, and the new
+   run would lack one of its index objects.
+   A new run can reuse a path that the change removes.
+   Paths are content hashes, so the reused path names the same index object.
+   A single change may move its pointer to the new run.
+   This happens when a merge writes a copy of one of its sources.
 4. **One layout, recorded by every index object.**
    Every index object of a run records the stream layout of the run in a stats section, even if it
    holds no stats rows.
@@ -102,6 +106,14 @@ It reads all postings sections of the index objects of a run with one stream sel
 A stream matches only if each matcher matches one of its labels, and those labels can sit in
 different index objects of the run.
 See `indexRuns` in `pkg/dataobj/metastore/index_run.go`.
+
+The query fails with `errIncompleteRun` if an index object records a `run_length` other than the
+number of index objects that the ToC lists for its run.
+A query over part of a run would miss streams whose labels sit in the missing index objects, and
+return wrong results without an error.
+The entries of a run share one time range, so the time filter keeps all of them or none, and the
+query checks the length before it prunes by key.
+See `indexRun.checkLength` in the same file.
 
 Before it reads, the query drops the index objects whose key range cannot hold a column that a
 matcher or an equality predicate names.
@@ -187,7 +199,3 @@ See `stats.LayoutSectionBuilder`, `Section.Empty` and `Section.ObjectPathColumn`
 - What target size to choose.
   A query pays for each index object that it opens, so many small index objects can cost more than
   one large one.
-- What to do when a task of a split merge writes a copy of an input index object.
-  This happens when its span holds rows of only that object.
-  The copy has the same content-hash path, so the ToC swap rejects the new run under rule 3.
-  The coordinator logs this case.
