@@ -37,6 +37,7 @@ import (
 	"github.com/grafana/loki/v3/pkg/dataobj/index/indexobj"
 	"github.com/grafana/loki/v3/pkg/dataobj/metadata"
 	"github.com/grafana/loki/v3/pkg/dataobj/metastore"
+	"github.com/grafana/loki/v3/pkg/dataobj/metastore/gateway"
 
 	"github.com/grafana/loki/v3/pkg/analytics"
 	"github.com/grafana/loki/v3/pkg/bloombuild/builder"
@@ -152,6 +153,7 @@ const (
 	DataObjExplorer                 = "dataobj-explorer"
 	DataObjCache                    = "dataobj-cache"
 	DataObjMetastore                = "dataobj-metastore"
+	DataObjMetastoreGateway         = "dataobj-metastore-gateway"
 	DataObjBuilder                  = "dataobj-builder"
 	DataObjCompactionPlanner        = "dataobj-compaction-planner"
 	DataObjCompactionWorker         = "dataobj-compaction-worker"
@@ -877,7 +879,15 @@ func (t *Loki) initDataObjMetastore() (services.Service, error) {
 		return nil, nil
 	}
 
-	bucket, err := t.getDataObjBucket("dataobj-querier")
+	// The process builds one metastore and one bucket client. The names are the gateway names only when the process
+	// runs no querier. Otherwise they are the querier names. Some backends, such as S3 and GCS, send the client name
+	// in the user agent.
+	component, bucketClientName := "querier", "dataobj-querier"
+	if t.isModuleActive(DataObjMetastoreGateway) && !t.isModuleActive(Querier) {
+		component, bucketClientName = DataObjMetastoreGateway, DataObjMetastoreGateway
+	}
+
+	bucket, err := t.getDataObjBucket(bucketClientName)
 	if err != nil {
 		return nil, err
 	}
@@ -889,8 +899,12 @@ func (t *Loki) initDataObjMetastore() (services.Service, error) {
 	}
 
 	t.dataObjBucket = bucket
-	t.dataObjMetastore = metastore.NewObjectMetastore(bucket, t.Cfg.DataObj.Metastore, log.With(util_log.Logger, "component", "querier"), prometheus.DefaultRegisterer, metastoreOpts...)
+	t.dataObjMetastore = metastore.NewObjectMetastore(bucket, t.Cfg.DataObj.Metastore, log.With(util_log.Logger, "component", component), prometheus.DefaultRegisterer, metastoreOpts...)
 	return t.dataObjMetastore, nil
+}
+
+func (t *Loki) initDataObjMetastoreGateway() (services.Service, error) {
+	return gateway.New(log.With(util_log.Logger, "component", DataObjMetastoreGateway)), nil
 }
 
 func (t *Loki) initIngester() (_ services.Service, err error) {
