@@ -78,10 +78,10 @@ type Config struct {
 	// prefix. 0 disables the split.
 	MaxLogTaskSize flagext.Bytes `yaml:"max_log_task_size"`
 
-	// MaxKeySize is the maximum uncompressed input of one stream sort prefix
-	// in a planned merge. The planner skips a merge with a larger sort prefix
+	// MaxLogKeySize is the maximum uncompressed input of one stream sort
+	// prefix in a planned LogMerge. The planner skips a merge with a larger sort prefix
 	// and keeps its runs unmerged. 0 disables the check.
-	MaxKeySize flagext.Bytes `yaml:"max_key_size"`
+	MaxLogKeySize flagext.Bytes `yaml:"max_log_key_size"`
 
 	// ToCConsolidateTimeout bounds the coordinator's inline ReplaceIndexPointers
 	// call. NOT a task TTL — applied as context.WithTimeout around the metastore
@@ -266,8 +266,8 @@ func (cfg *Config) RegisterFlagsWithPrefix(prefix string, f *flag.FlagSet) {
 		"Experimental: Maximum uncompressed postings size of one IndexMerge task. The planner splits a larger merge into tasks by posting key. The tasks run in parallel and together write one index run. The planner estimates sizes from a sample of the posting keys and cuts only at sampled keys, so a task can exceed the maximum. The estimate shares the size of each postings section evenly over its rows, so a task over large bloom filters can exceed the maximum by more. Each task also merges the stats rows of some of the source indexes, which the maximum does not count. A worker that does not support the split fails its tasks, so upgrade every worker before you set it. 0 disables the split.")
 	f.Var(&cfg.MaxLogTaskSize, prefix+"max-log-task-size",
 		"Experimental: Maximum uncompressed input size of one LogMerge task. The planner splits a larger merge into tasks by stream sort prefix and never splits one sort prefix. A task exceeds the maximum in two cases: a sort prefix above it gets a task of its own, and the last task of a merge can take in a leftover of up to 10% of it. 0 disables the split.")
-	_ = cfg.MaxKeySize.Set("100GB")
-	f.Var(&cfg.MaxKeySize, prefix+"max-key-size",
+	_ = cfg.MaxLogKeySize.Set("100GB")
+	f.Var(&cfg.MaxLogKeySize, prefix+"max-log-key-size",
 		"Experimental: Maximum uncompressed input of one stream sort prefix in a planned merge. A merge writes all records of one sort prefix into one object, so this limits the size of the objects and the memory of a task. The planner skips a merge with a larger sort prefix and keeps its runs unmerged. 0 disables the check.")
 	f.DurationVar(&cfg.ToCConsolidateTimeout, prefix+"toc-consolidate-timeout", defaultToCConsolidateTimeout,
 		"Experimental: Coordinator-side timeout around the inline ToC ReplaceIndexPointers call. Not a task TTL.")

@@ -222,8 +222,8 @@ func newLayoutKey(layout streams.Layout) layoutKey {
 }
 
 // skipOversizedMerges removes the merges whose largest sort prefix is above
-// maxKeySize bytes, and returns the runs of the removed merges. A maxKeySize
-// of 0 disables the check.
+// maxLogKeySize bytes, and returns the runs of the removed merges. A
+// maxLogKeySize of 0 disables the check.
 //
 // A merge writes all records of one sort prefix into one object, and the task
 // splitter cannot cut a sort prefix. Such a merge makes an object too large
@@ -231,13 +231,13 @@ func newLayoutKey(layout streams.Layout) layoutKey {
 // the other tasks of the plan, so the whole index never compacts.
 //
 // The returned runs must stay unmerged, because no task rewrites their data.
-func skipOversizedMerges(logger log.Logger, metrics *coordinatorMetrics, maxKeySize uint64, tenant string, keys sectionKeySizes, merges []*compactionv2pb.TaskSpec) (kept []*compactionv2pb.TaskSpec, skipped []*compactionv2pb.RunRef) {
-	if maxKeySize == 0 {
+func skipOversizedMerges(logger log.Logger, metrics *coordinatorMetrics, maxLogKeySize uint64, tenant string, keys sectionKeySizes, merges []*compactionv2pb.TaskSpec) (kept []*compactionv2pb.TaskSpec, skipped []*compactionv2pb.RunRef) {
+	if maxLogKeySize == 0 {
 		return merges, nil
 	}
 	for _, merge := range merges {
 		key, size := keys.largestKey(merge.Runs)
-		if size <= maxKeySize {
+		if size <= maxLogKeySize {
 			kept = append(kept, merge)
 			continue
 		}
@@ -247,7 +247,7 @@ func skipOversizedMerges(logger log.Logger, metrics *coordinatorMetrics, maxKeyS
 			"shard_bucket", key.prefix.ShardBucket,
 			"sort_prefix", strings.Join(key.labels, ","),
 			"size", size,
-			"max_key_size", maxKeySize,
+			"max_log_key_size", maxLogKeySize,
 		)
 		metrics.logMergeSkippedMergesTotal.WithLabelValues(tenant).Inc()
 		skipped = append(skipped, merge.Runs...)

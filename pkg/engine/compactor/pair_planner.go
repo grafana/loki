@@ -114,9 +114,9 @@ type pairPlanner struct {
 	// 0 disables the split.
 	maxLogTaskSize uint64
 
-	// maxKeySize is the largest uncompressed input of one sort prefix in a
+	// maxLogKeySize is the largest uncompressed input of one sort prefix in a
 	// merge. 0 disables the check.
-	maxKeySize uint64
+	maxLogKeySize uint64
 
 	// cache holds the stats reads of earlier scans. The planner reads the
 	// stats of every index run through it. Its reads are shared, so the
@@ -405,7 +405,7 @@ func (c pairCandidate) logObjects() []string {
 // In each layout group, the size-leveled strategy takes groups of exactly K
 // pairs from one level. planMerges skips a merge whose pairs together reach
 // the maximum run size of the tenant, and a merge with a sort prefix above
-// maxKeySize. The pairs of a skipped merge stay as they are.
+// maxLogKeySize. The pairs of a skipped merge stay as they are.
 func (p *pairPlanner) planMerges(logger log.Logger, tenant string, window time.Time, pairs []pair) []*pairMerge {
 	groups := make(map[layoutKey][]pair)
 	for _, source := range pairs {
@@ -456,7 +456,7 @@ func (p *pairPlanner) planLayoutGroupMerges(logger log.Logger, tenant string, wi
 
 	var merges []*pairMerge
 	for _, spec := range specs {
-		if kept, _ := skipOversizedMerges(logger, p.metrics, p.maxKeySize, tenant, keys, []*compactionv2pb.TaskSpec{spec}); len(kept) == 0 {
+		if kept, _ := skipOversizedMerges(logger, p.metrics, p.maxLogKeySize, tenant, keys, []*compactionv2pb.TaskSpec{spec}); len(kept) == 0 {
 			continue
 		}
 		sourceIndexRuns, err := sourcesOfMerge(spec, indexRunOfObject)

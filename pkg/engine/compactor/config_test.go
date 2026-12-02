@@ -72,7 +72,7 @@ func TestConfig_MaxRunsPerTaskValidation(t *testing.T) {
 	})
 }
 
-func TestConfig_MaxKeySize(t *testing.T) {
+func TestConfig_MaxLogKeySize(t *testing.T) {
 	parse := func(t *testing.T, args ...string) Config {
 		t.Helper()
 		var cfg Config
@@ -83,11 +83,11 @@ func TestConfig_MaxKeySize(t *testing.T) {
 	}
 
 	t.Run("defaults to 100GiB", func(t *testing.T) {
-		require.Equal(t, flagext.Bytes(100<<30), parse(t).MaxKeySize)
+		require.Equal(t, flagext.Bytes(100<<30), parse(t).MaxLogKeySize)
 	})
 
 	t.Run("parses zero to disable the check", func(t *testing.T) {
-		require.Zero(t, parse(t, "--dataobj.compaction.max-key-size=0").MaxKeySize)
+		require.Zero(t, parse(t, "--dataobj.compaction.max-log-key-size=0").MaxLogKeySize)
 	})
 }
 

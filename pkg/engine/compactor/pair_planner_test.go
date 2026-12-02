@@ -243,7 +243,7 @@ func TestPlanPairWindow(t *testing.T) {
 		seedPairIndex(ctx, t, bucket, "indexes/a", schema, testLogObject{"logs/a", "a", "z"})
 		seedPairIndex(ctx, t, bucket, "indexes/b", schema, testLogObject{"logs/b", "a", "z"})
 		c := newCoordinator(t, bucket)
-		c.cfg.MaxKeySize = flagext.Bytes(199)
+		c.cfg.MaxLogKeySize = flagext.Bytes(199)
 
 		plan, err := c.newPairPlanner(newLogSectionsCache("acme", c.metrics)).planWindow(ctx, "acme", imWindow(), leaseSnapshot{}, splitLegacy)
 		require.NoError(t, err)

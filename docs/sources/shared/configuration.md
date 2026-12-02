@@ -1273,8 +1273,8 @@ dataobj:
     # object, so this limits the size of the objects and the memory of a task.
     # The planner skips a merge with a larger sort prefix and keeps its runs
     # unmerged. 0 disables the check.
-    # CLI flag: -dataobj.compaction.max-key-size
-    [max_key_size: <int> | default = 100GiB]
+    # CLI flag: -dataobj.compaction.max-log-key-size
+    [max_log_key_size: <int> | default = 100GiB]
 
     # Experimental: Coordinator-side timeout around the inline ToC
     # ReplaceIndexPointers call. Not a task TTL.

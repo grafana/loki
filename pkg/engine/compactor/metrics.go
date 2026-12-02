@@ -114,7 +114,7 @@ func newCoordinatorMetrics(reg prometheus.Registerer) *coordinatorMetrics {
 		}, []string{labelTenant, labelPhase}),
 		logMergeSkippedMergesTotal: f.NewCounterVec(prometheus.CounterOpts{
 			Name: "loki_dataobj_compaction_log_merge_skipped_merges_total",
-			Help: "Planned log merges that the planner skipped because one stream sort prefix holds more than max-key-size bytes. Each scan that plans the merge increments it again, so a nonzero rate means a window that stays less compacted.",
+			Help: "Planned log merges that the planner skipped because one stream sort prefix holds more than max-log-key-size bytes. Each scan that plans the merge increments it again, so a nonzero rate means a window that stays less compacted.",
 		}, []string{labelTenant}),
 		lastPlanTimestampSeconds: f.NewGaugeVec(prometheus.GaugeOpts{
 			Name: "loki_dataobj_compaction_last_plan_timestamp_seconds",

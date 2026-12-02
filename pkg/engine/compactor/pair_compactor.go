@@ -82,7 +82,7 @@ func (c *coordinator) newPairPlanner(cache *logSectionsCache) *pairPlanner {
 		strategy:                    c.logMergePlanningStrategy,
 		maxLogsRunUncompressedBytes: c.limits.MaxLogsRunSizeUncompressedBytes,
 		maxLogTaskSize:              uint64(c.cfg.MaxLogTaskSize),
-		maxKeySize:                  uint64(c.cfg.MaxKeySize),
+		maxLogKeySize:               uint64(c.cfg.MaxLogKeySize),
 		cache:                       cache,
 	}
 }

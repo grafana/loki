@@ -24,9 +24,9 @@ type PairPlanConfig struct {
 	// Same as -dataobj.compaction.max-log-task-size. 0 disables the split.
 	MaxLogTaskSize uint64
 
-	// MaxKeySize is the largest uncompressed input of one sort prefix in a
-	// merge. Same as -dataobj.compaction.max-key-size. 0 disables the check.
-	MaxKeySize uint64
+	// MaxLogKeySize is the largest uncompressed input of one sort prefix in a
+	// merge. Same as -dataobj.compaction.max-log-key-size. 0 disables the check.
+	MaxLogKeySize uint64
 
 	// LogsMaxRunUncompressedBytes is the exclusive upper bound of the summed
 	// uncompressed log size of the pairs in one merge. Same as the per-tenant
@@ -187,7 +187,7 @@ func PlanPairs(ctx context.Context, logger log.Logger, bucket objstore.Bucket, t
 		strategy:                    strategy,
 		maxLogsRunUncompressedBytes: func(string) uint64 { return cfg.LogsMaxRunUncompressedBytes },
 		maxLogTaskSize:              cfg.MaxLogTaskSize,
-		maxKeySize:                  cfg.MaxKeySize,
+		maxLogKeySize:               cfg.MaxLogKeySize,
 		cache:                       newLogSectionsCache(tenant, metrics),
 	}
 	now := cfg.Now
