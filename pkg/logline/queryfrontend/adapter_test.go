@@ -219,7 +219,7 @@ func requireEqualAdapterHintBounds(t *testing.T, want, got []hintprovider.HintTi
 // The hint cache keys on the adapter's needles, so they come from the provider's
 // n-gram length and needle set limit.
 func TestFrontendHintAdapter_Needles(t *testing.T) {
-	provider, err := hintprovider.NewLoglineHintProvider(newAdapterTestStore(t), 6, 32, 2, nil, log.NewNopLogger(), nil)
+	provider, err := hintprovider.NewLoglineHintProvider(newAdapterTestStore(t), 6, 32, 2, nil, log.NewNopLogger())
 	require.NoError(t, err)
 	adapter := &frontendHintAdapter{inner: provider}
 
@@ -237,7 +237,7 @@ func mustParseAdapterExpr(t *testing.T, query string) syntax.Expr {
 
 func newAdapterTestProvider(t *testing.T, indexStore *store.Store, maxParallel int) *hintprovider.LoglineHintProvider {
 	t.Helper()
-	provider, err := hintprovider.NewLoglineHintProvider(indexStore, 6, maxParallel, 0, nil, log.NewNopLogger(), nil)
+	provider, err := hintprovider.NewLoglineHintProvider(indexStore, 6, maxParallel, 0, nil, log.NewNopLogger())
 	require.NoError(t, err)
 	return provider
 }

@@ -269,8 +269,7 @@ func (s *queryFrontendExecutionStack) setStores(stores *scriptStores) {
 	var provider *hintprovider.LoglineHintProvider
 	if s.loglineEnabled {
 		var err error
-		// There is no polling lifecycle to invalidate cached index metadata.
-		provider, err = hintprovider.NewLoglineHintProvider(stores.logline, logline.DefaultNgramLength, 0, loglineMaxConjunctions, nil, log.NewNopLogger(), nil)
+		provider, err = hintprovider.NewLoglineHintProvider(stores.logline, logline.DefaultNgramLength, 0, loglineMaxConjunctions, nil, log.NewNopLogger())
 		require.NoError(s.t, err)
 	}
 	handler, err := s.handlerForStore(stores.logline)
