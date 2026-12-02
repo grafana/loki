@@ -12,6 +12,7 @@ run:
     - cgo
     - integration
     - slicelabels
+    - e2e
   # exit code when at least one issue was found, default is 1
   issues-exit-code: 1
   # include test files or not, default is true
