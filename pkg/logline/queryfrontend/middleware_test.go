@@ -5742,6 +5742,7 @@ func TestPrefetch_QueryGroupLookupOutlivesFirstSplit(t *testing.T) {
 func TestPrefetch_QueryGroupFirstSplitWithoutSizeGate(t *testing.T) {
 	now := time.Now().Truncate(time.Millisecond)
 	groupFrom := now.Add(-72 * time.Hour)
+	indexedEnd := now.Add(-2 * time.Hour).Truncate(24 * time.Hour).Add(-time.Millisecond)
 	ms := func(t time.Time) model.Time { return model.TimeFromUnixNano(t.UnixNano()) }
 
 	for name, tc := range map[string]struct {
@@ -5762,8 +5763,9 @@ func TestPrefetch_QueryGroupFirstSplitWithoutSizeGate(t *testing.T) {
 			_, err := handler.Do(queryGroupContext(groupFrom, now, ""), newTestLokiRequest(`{job="test"} |= "error"`, tc.splitStart, tc.splitStart.Add(time.Hour)))
 			require.NoError(t, err)
 			require.Eventually(t, func() bool { return hp.Calls() == 1 }, 5*time.Second, 10*time.Millisecond)
-			from, _ := hp.Window()
+			from, through := hp.Window()
 			require.Equal(t, ms(groupFrom), from, "the first split looks up the whole group")
+			require.Equal(t, ms(indexedEnd), through, "the lookup leaves the cutoff's day to the split that reads it")
 		})
 	}
 }

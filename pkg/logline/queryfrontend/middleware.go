@@ -1156,6 +1156,11 @@ func (h *loglinePrefetchHandler) Do(ctx context.Context, req queryrangebase.Requ
 		// Look up the whole group once, so its later splits find their days in
 		// the hint cache.
 		lookupStart, lookupEnd = minTime(readStart, group.readStart), maxTime(ingesterCutoff, group.indexedEnd)
+		if !ingesterCutoff.After(readStart) {
+			// The split reads none of its own days from the index, so the
+			// cutoff's day stays with the split that reads it.
+			lookupEnd = group.indexedEnd
+		}
 	}
 	prefetchCtx, cancelPrefetch := context.WithCancel(ctx)
 	defer cancelPrefetch()
