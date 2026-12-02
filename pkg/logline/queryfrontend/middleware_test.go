@@ -5767,3 +5767,48 @@ func TestPrefetch_QueryGroupFirstSplitWithoutSizeGate(t *testing.T) {
 		})
 	}
 }
+
+func TestPrefetch_QueryGroupIgnoresInvalidHeaders(t *testing.T) {
+	now := time.Now().Truncate(time.Millisecond)
+	splitStart, splitEnd := now.Add(-71*time.Hour), now.Add(-47*time.Hour)
+	groupFrom, groupTo := strconv.FormatInt(now.Add(-72*time.Hour).UnixMilli(), 10), strconv.FormatInt(now.UnixMilli(), 10)
+	ms := func(t time.Time) model.Time { return model.TimeFromUnixNano(t.UnixNano()) }
+
+	for name, tc := range map[string]struct {
+		headers map[string]string
+		warns   bool
+	}{
+		"no range headers":   {},
+		"malformed from":     {headers: map[string]string{QueryGroupFromHeader: "yesterday", QueryGroupToHeader: groupTo}, warns: true},
+		"malformed estimate": {headers: map[string]string{QueryGroupFromHeader: groupFrom, QueryGroupToHeader: groupTo, httpreq.LokiQueryGroupEstimatedBytesHeader: "lots"}, warns: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := httpreq.InjectHeader(testTenantContext(), QueryGroupIDHeader, "group-1")
+			for header, value := range tc.headers {
+				ctx = httpreq.InjectHeader(ctx, header, value)
+			}
+			var statsReqs []*logproto.IndexStatsRequest
+			querier := queryrangebase.HandlerFunc(func(_ context.Context, req queryrangebase.Request) (queryrangebase.Response, error) {
+				if r, ok := req.(*logproto.IndexStatsRequest); ok {
+					statsReqs = append(statsReqs, r)
+					return &queryrange.IndexStatsResponse{Response: &logproto.IndexStatsResponse{Bytes: 1000}}, nil
+				}
+				return emptyStreamResponse(), nil
+			})
+			hp := &mockHintProvider{hints: &hintprovider.Hints{}}
+			var logs bytes.Buffer
+			limits := mockLimits{defaultMinQueryBytes: 500, groupPlanning: true}
+			handler := buildStackWithLogger(hp, Config{QueryIngestersWithin: 2 * time.Hour}, newTestMetrics(), log.NewLogfmtLogger(log.NewSyncWriter(&logs)), querier, limits)
+			_, err := handler.Do(ctx, newTestLokiRequest(`{job="test"} |= "error"`, splitStart, splitEnd))
+			require.NoError(t, err)
+
+			// The split gates on and looks up its own window.
+			require.Len(t, statsReqs, 1)
+			require.Equal(t, ms(splitStart), statsReqs[0].From)
+			from, through := hp.Window()
+			require.Equal(t, ms(splitStart), from)
+			require.Equal(t, ms(splitEnd), through)
+			require.Equal(t, tc.warns, strings.Contains(logs.String(), "ignoring invalid query group headers"))
+		})
+	}
+}

@@ -956,13 +956,19 @@ type queryGroup struct {
 
 // queryGroup returns the query group of a live request from a tenant with
 // group planning on, or nil when the request has no valid group headers.
-func (h *loglinePrefetchHandler) queryGroup(ctx context.Context, tenant string, mode Mode, req queryrangebase.Request, expr syntax.Expr, qt querybounds.QueryType) *queryGroup {
+func (h *loglinePrefetchHandler) queryGroup(ctx context.Context, logger log.Logger, tenant string, mode Mode, req queryrangebase.Request, expr syntax.Expr, qt querybounds.QueryType) *queryGroup {
 	if mode != ModeLive || !h.limits.LoglineQueryGroupPlanning(tenant) || httpreq.ExtractHeader(ctx, QueryGroupIDHeader) == "" {
 		return nil
 	}
-	from, fromErr := strconv.ParseInt(httpreq.ExtractHeader(ctx, QueryGroupFromHeader), 10, 64)
-	to, toErr := strconv.ParseInt(httpreq.ExtractHeader(ctx, QueryGroupToHeader), 10, 64)
+	fromHeader, toHeader := httpreq.ExtractHeader(ctx, QueryGroupFromHeader), httpreq.ExtractHeader(ctx, QueryGroupToHeader)
+	if fromHeader == "" && toHeader == "" {
+		// Datasource versions without query groups send only the group ID.
+		return nil
+	}
+	from, fromErr := strconv.ParseInt(fromHeader, 10, 64)
+	to, toErr := strconv.ParseInt(toHeader, 10, 64)
 	if fromErr != nil || toErr != nil || from >= to {
+		level.Warn(logger).Log("msg", "ignoring invalid query group headers", "from", fromHeader, "to", toHeader)
 		return nil
 	}
 	qb := querybounds.GetQueryBounds(time.UnixMilli(from), time.UnixMilli(to), req.GetStep(), expr, qt, h.alignQueriesWithStep)
@@ -974,6 +980,7 @@ func (h *loglinePrefetchHandler) queryGroup(ctx context.Context, tenant string, 
 	if v := httpreq.ExtractHeader(ctx, httpreq.LokiQueryGroupEstimatedBytesHeader); v != "" {
 		bytes, err := strconv.ParseUint(v, 10, 64)
 		if err != nil {
+			level.Warn(logger).Log("msg", "ignoring invalid query group headers", "estimated_bytes", v)
 			return nil
 		}
 		group.estimated, group.estimatedBytes = true, bytes
@@ -1061,7 +1068,7 @@ func (h *loglinePrefetchHandler) Do(ctx context.Context, req queryrangebase.Requ
 	readEnd := qb.ReadEnd
 	firstWindowEnd := firstStepWindowEnd(expr, readStart)
 	cutoff := h.ingesterWindowStart(time.Now())
-	group := h.queryGroup(ctx, tenant, mode, req, expr, qt)
+	group := h.queryGroup(ctx, logger, tenant, mode, req, expr, qt)
 	// The first split of a query group looks up the whole group, even when it
 	// only reads the ingester window itself.
 	firstSplit := group != nil && !group.estimated
