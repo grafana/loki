@@ -57,8 +57,8 @@ type RecordBatch struct {
 	ShardBucket *columnar.Number[int64]
 
 	// Labels holds one entry for each [ColumnTypeLabel] column that the reader
-	// projected, in the order of ReaderOptions.Columns. A null element means that
-	// the row has no value for the label. An empty value is not null.
+	// projected, in the order of ReaderOptions.ProjectedColumns. A null element
+	// means that the row has no value for the label. An empty value is not null.
 	//
 	// Two entries can have the same name, and a name can be empty.
 	//

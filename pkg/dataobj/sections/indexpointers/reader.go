@@ -24,31 +24,32 @@ var tracer = otel.Tracer("pkg/dataobj/sections/indexpointers")
 
 // ReaderOptions customizes the behavior of a [Reader].
 type ReaderOptions struct {
-	// Columns to read. Each column must belong to the same [Section]. Each
-	// column type can appear once. A repeat makes the first ReadRecordBatch
-	// fail.
-	Columns []*Column
+	// ProjectedColumns are the columns that the Reader returns. Each column
+	// must belong to the same [Section]. Each column type can appear once. A
+	// repeat makes the first ReadRecordBatch fail.
+	ProjectedColumns []*Column
 
 	// Predicates holds a set of predicates to apply when reading the section.
-	// Columns referenced in Predicates must be in the set of Columns.
+	// Columns referenced in Predicates must be in the set of ProjectedColumns.
 	Predicates []Predicate
 }
 
 // Validate returns an error if the opts is not valid. ReaderOptions are only
 // valid when:
 //
-//   - Each [Column] in Columns belongs to the same [Section].
-//   - Each [Predicate] in Predicates references a [Column] from Columns.
+//   - Each [Column] in ProjectedColumns belongs to the same [Section].
+//   - Each [Predicate] in Predicates references a [Column] from
+//     ProjectedColumns.
 //   - Scalar values used in predicates are of a supported type: an int64,
 //     uint64, timestamp, or a byte array.
 func (opts *ReaderOptions) Validate() error {
-	columnLookup := make(map[*Column]struct{}, len(opts.Columns))
+	columnLookup := make(map[*Column]struct{}, len(opts.ProjectedColumns))
 
-	if len(opts.Columns) > 0 {
+	if len(opts.ProjectedColumns) > 0 {
 		// Ensure all columns belong to the same section.
 		var checkSection *Section
 
-		for _, col := range opts.Columns {
+		for _, col := range opts.ProjectedColumns {
 			if checkSection != nil && col.Section != checkSection {
 				return fmt.Errorf("all columns must belong to the same section: got=%p want=%p", col.Section, checkSection)
 			} else if checkSection == nil {
@@ -64,7 +65,7 @@ func (opts *ReaderOptions) Validate() error {
 		if col == nil {
 			errs = append(errs, fmt.Errorf("column is nil"))
 		} else if _, found := columnLookup[col]; !found {
-			errs = append(errs, fmt.Errorf("column %p not in Columns", col))
+			errs = append(errs, fmt.Errorf("column %p not in ProjectedColumns", col))
 		}
 	}
 
@@ -122,7 +123,7 @@ func (opts *ReaderOptions) Validate() error {
 
 // A Reader reads batches of rows from an index pointers [Section].
 // [Reader.ReadRecordBatch] returns each batch as a [RecordBatch] with one array
-// for each entry in [ReaderOptions.Columns].
+// for each entry in [ReaderOptions.ProjectedColumns].
 //
 // A Reader is not safe for concurrent use.
 type Reader struct {
@@ -199,7 +200,7 @@ func (r *Reader) ReadRecordBatch(ctx context.Context, alloc *memory.Allocator, b
 		return nil, fmt.Errorf("reading record batch: %w", err)
 	}
 
-	batch, err := newRecordBatch(r.opts.Columns, rb)
+	batch, err := newRecordBatch(r.opts.ProjectedColumns, rb)
 	if err != nil {
 		return nil, fmt.Errorf("decoding record batch: %w", err)
 	}
@@ -215,8 +216,8 @@ func (r *Reader) init(ctx context.Context) error {
 	defer span.End()
 
 	var innerSection *columnar.Section
-	innerColumns := make([]*columnar.Column, len(r.opts.Columns))
-	for i, column := range r.opts.Columns {
+	innerColumns := make([]*columnar.Column, len(r.opts.ProjectedColumns))
+	for i, column := range r.opts.ProjectedColumns {
 		if innerSection == nil {
 			innerSection = column.Section.inner
 		}
@@ -226,13 +227,13 @@ func (r *Reader) init(ctx context.Context) error {
 	dset, err := columnar.MakeDataset(innerSection, innerColumns)
 	if err != nil {
 		return fmt.Errorf("creating dataset: %w", err)
-	} else if len(dset.Columns()) != len(r.opts.Columns) {
-		return fmt.Errorf("dataset has %d columns, expected %d", len(dset.Columns()), len(r.opts.Columns))
+	} else if len(dset.Columns()) != len(r.opts.ProjectedColumns) {
+		return fmt.Errorf("dataset has %d columns, expected %d", len(dset.Columns()), len(r.opts.ProjectedColumns))
 	}
 
-	columnLookup := make(map[*Column]dataset.Column, len(r.opts.Columns))
+	columnLookup := make(map[*Column]dataset.Column, len(r.opts.ProjectedColumns))
 	for i, col := range dset.Columns() {
-		columnLookup[r.opts.Columns[i]] = col
+		columnLookup[r.opts.ProjectedColumns[i]] = col
 	}
 
 	preds, err := mapPredicates(r.opts.Predicates, columnLookup)
@@ -404,7 +405,7 @@ func (r *Reader) Reset(opts ReaderOptions) {
 	// Clone the columns to protect against the caller changing the slice.
 	// ReadRecordBatch pairs each array of a batch with the column at the same
 	// position, so a changed slice would mislabel the arrays.
-	r.opts.Columns = slices.Clone(opts.Columns)
+	r.opts.ProjectedColumns = slices.Clone(opts.ProjectedColumns)
 	r.readSpan = nil
 
 	r.ready = false

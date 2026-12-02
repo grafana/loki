@@ -339,7 +339,7 @@ func (w *reachabilityWalk) addStatsObjectPaths(ctx context.Context, section *dat
 		// run that holds no stats rows. It references no log objects.
 		return nil
 	}
-	reader := stats.NewReader(stats.ReaderOptions{Columns: []*stats.Column{column}})
+	reader := stats.NewReader(stats.ReaderOptions{ProjectedColumns: []*stats.Column{column}})
 	defer util.CloseAndHandleError(reader, &err)
 	if err := reader.Open(ctx); err != nil {
 		return err
