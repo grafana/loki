@@ -445,22 +445,22 @@ func (s *streamSelector) admitSections(ctx context.Context, accums map[postings.
 //
 // predicateLabelNames holds the predicate names that have a label row for the
 // section. predicateBloomHits holds the (name, value) pairs of the predicates
-// that hit a bloom of the section. A nil map holds nothing.
+// that hit the bloom of their name in the section. A nil map holds nothing.
 func (s *streamSelector) refAdmitsPredicates(predicateLabelNames map[string]struct{}, predicateBloomHits map[postings.PredicateValue]struct{}) bool {
 	// A line must satisfy every predicate, so one predicate that fails rules the
 	// section out.
 	//
 	// A name with a label row is a stream label of the section. Its predicate
-	// passes, because a bloom holds only structured metadata and cannot rule out
-	// a stream label. The check ignores the label value.
+	// passes without a bloom hit. A bloom holds only structured metadata, so it
+	// cannot judge a stream label. The check ignores the label value.
 	//
 	// The writer adds a label row for every label of every stream with a record in
 	// the section. So a name without a label row can only be structured metadata.
-	// The bloom of that name holds every value of the name in the section. It has
-	// no false negatives. So with no bloom hit, no line has the pair, and the
+	// The bloom of that name holds every value of the name in the section. A bloom
+	// has no false negatives. So with no bloom hit, no line has the pair, and the
 	// predicate fails. A bloom hit means that a line may have the pair, so the
-	// predicate passes. A hit is not a proof, because a bloom can hit a pair that
-	// it does not hold.
+	// predicate passes. A bloom hit is not a proof, because a bloom can hit a pair
+	// that it does not hold.
 	for _, p := range s.equalNonEmptyPredicates {
 		if _, isStreamLabel := predicateLabelNames[p.Name]; isStreamLabel {
 			continue

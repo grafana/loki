@@ -440,7 +440,7 @@ func TestStreamSelector_PredicateAdmission(t *testing.T) {
 		require.Equal(t, []postings.SectionRef{{ObjectPath: "obj-a", SectionIndex: 0}}, sectionRefs(res))
 	})
 
-	t.Run("drops the section when it has no label row for the name of a predicate and its bloom holds only another value of that name", func(t *testing.T) {
+	t.Run("drops the section when two predicates share their names with filters, and the section has a label row for the name of one predicate but no label row for the name of the other predicate, and the bloom of that name holds only another value", func(t *testing.T) {
 		secs, closer := buildLabelBloomSection(t, []labelPosting{
 			{name: "app", value: "a", streamID: 1, obj: "obj-a", section: 0, minTs: 10, maxTs: 20},
 			{name: "team", value: "x", streamID: 1, obj: "obj-a", section: 0, minTs: 10, maxTs: 20},
@@ -521,7 +521,7 @@ func TestStreamSelector_PredicateAdmission(t *testing.T) {
 		require.Empty(t, res)
 	})
 
-	t.Run("drops the section when it has a bloom hit for one predicate and no label row and no bloom hit for the other predicate", func(t *testing.T) {
+	t.Run("drops the section when it has a bloom hit for one predicate, and no label row for the name of the other predicate and no bloom hit for the other predicate", func(t *testing.T) {
 		secs, closer := buildLabelBloomSection(t, []labelPosting{
 			{name: "app", value: "a", streamID: 1, obj: "obj-a", section: 0, minTs: 10, maxTs: 20},
 		}, []bloomPosting{
@@ -540,7 +540,7 @@ func TestStreamSelector_PredicateAdmission(t *testing.T) {
 		require.Empty(t, res)
 	})
 
-	t.Run("keeps the section when the label rows of the predicates are in different postings sections", func(t *testing.T) {
+	t.Run("keeps the section when the label rows for the names of two predicates are in different postings sections", func(t *testing.T) {
 		secs, closer := buildSplitPostingsSections(t,
 			[]labelPosting{
 				{name: "app", value: "a", streamID: 1, obj: "obj-a", section: 0, minTs: 10, maxTs: 20},
@@ -564,7 +564,7 @@ func TestStreamSelector_PredicateAdmission(t *testing.T) {
 		require.Equal(t, []postings.SectionRef{{ObjectPath: "obj-a", SectionIndex: 0}}, sectionRefs(res))
 	})
 
-	t.Run("keeps the section when the bloom hit of each predicate is in a different postings section", func(t *testing.T) {
+	t.Run("keeps the section when the bloom hits for two predicates are in different postings sections", func(t *testing.T) {
 		teamSecs, closeTeam := buildLabelBloomSection(t, []labelPosting{
 			{name: "app", value: "a", streamID: 1, obj: "obj-a", section: 0, minTs: 10, maxTs: 20},
 		}, []bloomPosting{
@@ -587,7 +587,7 @@ func TestStreamSelector_PredicateAdmission(t *testing.T) {
 		require.Equal(t, []postings.SectionRef{{ObjectPath: "obj-a", SectionIndex: 0}}, sectionRefs(res))
 	})
 
-	t.Run("keeps both sections when each passes the predicates through a different mix of label rows and bloom hits", func(t *testing.T) {
+	t.Run("keeps both sections when one has a label row for the name of the first predicate and a bloom hit for the second predicate, and the other has the reverse", func(t *testing.T) {
 		secs, closer := buildLabelBloomSection(t, []labelPosting{
 			{name: "app", value: "a", streamID: 1, obj: "obj-a", section: 0, minTs: 10, maxTs: 20},
 			{name: "team", value: "x", streamID: 1, obj: "obj-a", section: 0, minTs: 10, maxTs: 20},
@@ -629,8 +629,8 @@ func TestStreamSelector_PredicateAdmission(t *testing.T) {
 	t.Run("keeps only the section that has a label row for the predicate name when another section of the same object has none", func(t *testing.T) {
 		secs, closer := buildLabelBloomSection(t, []labelPosting{
 			{name: "app", value: "a", streamID: 1, obj: "obj-a", section: 0, minTs: 10, maxTs: 20},
-			{name: "team", value: "x", streamID: 1, obj: "obj-a", section: 0, minTs: 10, maxTs: 20},
 			{name: "app", value: "a", streamID: 1, obj: "obj-a", section: 1, minTs: 10, maxTs: 20},
+			{name: "team", value: "x", streamID: 1, obj: "obj-a", section: 1, minTs: 10, maxTs: 20},
 		}, nil)
 		defer closer()
 		matchers := []*labels.Matcher{labels.MustNewMatcher(labels.MatchEqual, "app", "a")}
@@ -639,10 +639,10 @@ func TestStreamSelector_PredicateAdmission(t *testing.T) {
 		res, err := openAndSelectStreams(t.Context(), t, newStreamSelector(matchers, predicates, time.Unix(0, 0), time.Unix(0, 1000), nil), secs)
 
 		require.NoError(t, err)
-		require.Equal(t, []postings.SectionRef{{ObjectPath: "obj-a", SectionIndex: 0}}, sectionRefs(res))
+		require.Equal(t, []postings.SectionRef{{ObjectPath: "obj-a", SectionIndex: 1}}, sectionRefs(res))
 	})
 
-	t.Run("keeps only the section whose bloom hits the predicate when a section of another object has the same section index", func(t *testing.T) {
+	t.Run("keeps only the section that has a bloom hit for the predicate when a section of another object has the same section index", func(t *testing.T) {
 		secs, closer := buildLabelBloomSection(t, []labelPosting{
 			{name: "app", value: "a", streamID: 1, obj: "obj-a", section: 0, minTs: 10, maxTs: 20},
 			{name: "app", value: "a", streamID: 1, obj: "obj-b", section: 0, minTs: 10, maxTs: 20},
@@ -659,12 +659,12 @@ func TestStreamSelector_PredicateAdmission(t *testing.T) {
 		require.Equal(t, []postings.SectionRef{{ObjectPath: "obj-a", SectionIndex: 0}}, sectionRefs(res))
 	})
 
-	t.Run("keeps only the section whose bloom hits the predicate when another section of the same object has no bloom hit", func(t *testing.T) {
+	t.Run("keeps only the section that has a bloom hit for the predicate when another section of the same object has no bloom hit", func(t *testing.T) {
 		secs, closer := buildLabelBloomSection(t, []labelPosting{
 			{name: "app", value: "a", streamID: 1, obj: "obj-a", section: 0, minTs: 10, maxTs: 20},
 			{name: "app", value: "a", streamID: 1, obj: "obj-a", section: 1, minTs: 10, maxTs: 20},
 		}, []bloomPosting{
-			{columnName: "team", values: []string{"x"}, streamID: 1, obj: "obj-a", section: 0},
+			{columnName: "team", values: []string{"x"}, streamID: 1, obj: "obj-a", section: 1},
 		})
 		defer closer()
 		matchers := []*labels.Matcher{labels.MustNewMatcher(labels.MatchEqual, "app", "a")}
@@ -673,7 +673,7 @@ func TestStreamSelector_PredicateAdmission(t *testing.T) {
 		res, err := openAndSelectStreams(t.Context(), t, newStreamSelector(matchers, predicates, time.Unix(0, 0), time.Unix(0, 1000), nil), secs)
 
 		require.NoError(t, err)
-		require.Equal(t, []postings.SectionRef{{ObjectPath: "obj-a", SectionIndex: 0}}, sectionRefs(res))
+		require.Equal(t, []postings.SectionRef{{ObjectPath: "obj-a", SectionIndex: 1}}, sectionRefs(res))
 	})
 }
 
@@ -1505,8 +1505,8 @@ func TestStreamSelector_ShardBucketRange(t *testing.T) {
 	})
 }
 
-// sectionRefs returns the sections of results, sorted by object path and section
-// index. The selector returns the sections in no fixed order.
+// sectionRefs returns the section refs of results, sorted by object path and
+// section index. The selector returns the sections in no fixed order.
 func sectionRefs(results []SectionStreams) []postings.SectionRef {
 	refs := make([]postings.SectionRef, 0, len(results))
 	for _, r := range results {
