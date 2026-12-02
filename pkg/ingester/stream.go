@@ -365,7 +365,7 @@ func (s *stream) storeEntries(ctx context.Context, entries []logproto.Entry, usa
 	storedEntries := make([]logproto.Entry, 0, len(entries))
 	for i := 0; i < len(entries); i++ {
 		chunk := s.chunks[len(s.chunks)-1]
-		if chunk.closed || !chunk.chunk.SpaceFor(&entries[i]) || s.cutChunkForSynchronization(entries[i].Timestamp, s.highestTs, chunk, s.cfg.SyncPeriod, s.cfg.SyncMinUtilization) {
+		if chunk.closed || !chunk.chunk.SpaceFor(&entries[i]) || s.cutChunkForSynchronization(entries[i].Timestamp, s.highestTs, chunk, s.cfg.SyncPeriod, s.cfg.SyncMinUtilization, s.cfg.SyncForcePeriod) {
 			chunk = s.cutChunk(ctx)
 		}
 
@@ -552,20 +552,23 @@ func (s *stream) cutChunk(ctx context.Context) *chunkDesc {
 
 // Returns true, if chunk should be cut before adding new entry. This is done to make ingesters
 // cut the chunk for this stream at the same moment, so that new chunk will contain exactly the same entries.
-func (s *stream) cutChunkForSynchronization(entryTimestamp, latestTs time.Time, c *chunkDesc, synchronizePeriod time.Duration, minUtilization float64) bool {
-	// Never sync when it's not enabled, it's the first push, or if a write isn't the latest ts
+func (s *stream) cutChunkForSynchronization(entryTimestamp, latestTs time.Time, c *chunkDesc, synchronizePeriod time.Duration, minUtilization float64, forcePeriod time.Duration) bool {
+	// Never sync when it's the first push, or if a write isn't the latest ts
 	// to prevent syncing many unordered writes.
-	if synchronizePeriod <= 0 || latestTs.IsZero() || latestTs.After(entryTimestamp) {
+	if latestTs.IsZero() || latestTs.After(entryTimestamp) {
 		return false
 	}
 
-	// we use fingerprint as a jitter here, basically offsetting stream synchronization points to different
-	// this breaks if streams are mapped to different fingerprints on different ingesters, which is too bad.
-	cts := (uint64(entryTimestamp.UnixNano()) + uint64(s.fp)) % uint64(synchronizePeriod.Nanoseconds())
-	pts := (uint64(latestTs.UnixNano()) + uint64(s.fp)) % uint64(synchronizePeriod.Nanoseconds())
+	// At the synchronization points of the force period every chunk is cut, whatever its
+	// utilization. A chunk below minUtilization then also ends at an entry that all ingesters
+	// agree on, instead of at the max chunk age check, which each ingester runs at its own time.
+	if c.chunk.Size() > 0 && s.crossedSyncPoint(entryTimestamp, latestTs, forcePeriod) {
+		c.synced = true
+		return true
+	}
 
 	// if current entry timestamp has rolled over synchronization period
-	if cts < pts {
+	if s.crossedSyncPoint(entryTimestamp, latestTs, synchronizePeriod) {
 		if minUtilization <= 0 {
 			c.synced = true
 			return true
@@ -578,6 +581,21 @@ func (s *stream) cutChunkForSynchronization(entryTimestamp, latestTs time.Time, 
 	}
 
 	return false
+}
+
+// crossedSyncPoint reports whether a synchronization point of the given period lies between
+// latestTs and entryTimestamp. A period of zero or less has no synchronization points.
+func (s *stream) crossedSyncPoint(entryTimestamp, latestTs time.Time, period time.Duration) bool {
+	if period <= 0 {
+		return false
+	}
+
+	// we use fingerprint as a jitter here, basically offsetting stream synchronization points to different
+	// this breaks if streams are mapped to different fingerprints on different ingesters, which is too bad.
+	cts := (uint64(entryTimestamp.UnixNano()) + uint64(s.fp)) % uint64(period.Nanoseconds())
+	pts := (uint64(latestTs.UnixNano()) + uint64(s.fp)) % uint64(period.Nanoseconds())
+
+	return cts < pts
 }
 
 func (s *stream) Bounds() (from, to time.Time) {

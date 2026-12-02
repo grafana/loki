@@ -4011,6 +4011,13 @@ flush_op_backoff:
 # CLI flag: -ingester.sync-min-utilization
 [sync_min_utilization: <float> | default = 0.1]
 
+# Experimental. Period of a second set of synchronization points, at which a
+# chunk is cut whatever its utilization. Set it below max_chunk_age, so that
+# chunks under sync_min_utilization are cut at the same entry by all ingesters
+# instead of by the max chunk age check. 0 disables it.
+# CLI flag: -ingester.sync-force-period
+[sync_force_period: <duration> | default = 0s]
+
 # The maximum number of errors a stream will report to the user when a push
 # fails. 0 to make unlimited.
 # CLI flag: -ingester.max-ignored-stream-errors

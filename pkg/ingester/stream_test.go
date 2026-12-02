@@ -893,3 +893,111 @@ func lockThenPush(ctx context.Context, s *stream, entries []logproto.Entry, reco
 	defer s.chunkMtx.Unlock()
 	return s.Push(ctx, entries, record, rateLimitWholeStream, usageTracker, format, recordTime)
 }
+
+func TestCutChunkForSynchronizationForcePeriod(t *testing.T) {
+	const (
+		syncPeriod  = time.Minute
+		forcePeriod = 90 * time.Second
+	)
+
+	// With a zero fingerprint the synchronization points are the multiples of each period.
+	// base is a point of both periods, base+60s of the sync period only, and base+90s of the
+	// force period only.
+	base := time.Unix(0, 0).Add(1000 * 3 * time.Minute)
+	syncPoint := base.Add(syncPeriod)
+	forcePoint := base.Add(forcePeriod)
+	s := &stream{}
+
+	for _, tc := range []struct {
+		name        string
+		empty       bool
+		latest      time.Time
+		entry       time.Time
+		syncPeriod  time.Duration
+		minUtil     float64
+		forcePeriod time.Duration
+		cut         bool
+	}{
+		{
+			name:        "keeps a chunk under the minimum utilization at a sync point",
+			latest:      syncPoint.Add(-time.Second),
+			entry:       syncPoint.Add(time.Second),
+			syncPeriod:  syncPeriod,
+			minUtil:     0.5,
+			forcePeriod: forcePeriod,
+		},
+		{
+			name:        "cuts a chunk under the minimum utilization at a force point",
+			latest:      forcePoint.Add(-time.Second),
+			entry:       forcePoint.Add(time.Second),
+			syncPeriod:  syncPeriod,
+			minUtil:     0.5,
+			forcePeriod: forcePeriod,
+			cut:         true,
+		},
+		{
+			name:       "does not cut at a force point when the force period is disabled",
+			latest:     forcePoint.Add(-time.Second),
+			entry:      forcePoint.Add(time.Second),
+			syncPeriod: syncPeriod,
+			minUtil:    0.5,
+		},
+		{
+			name:        "cuts at a force point when the sync period is disabled",
+			latest:      forcePoint.Add(-time.Second),
+			entry:       forcePoint.Add(time.Second),
+			minUtil:     0.5,
+			forcePeriod: forcePeriod,
+			cut:         true,
+		},
+		{
+			name:        "still cuts at a sync point without a minimum utilization",
+			latest:      syncPoint.Add(-time.Second),
+			entry:       syncPoint.Add(time.Second),
+			syncPeriod:  syncPeriod,
+			forcePeriod: forcePeriod,
+			cut:         true,
+		},
+		{
+			name:        "does not cut between points",
+			latest:      syncPoint.Add(5 * time.Second),
+			entry:       syncPoint.Add(10 * time.Second),
+			syncPeriod:  syncPeriod,
+			forcePeriod: forcePeriod,
+		},
+		{
+			name:        "does not cut for an entry older than the latest one",
+			latest:      forcePoint.Add(time.Second),
+			entry:       forcePoint.Add(-time.Second),
+			syncPeriod:  syncPeriod,
+			forcePeriod: forcePeriod,
+		},
+		{
+			name:        "does not cut on the first push",
+			entry:       forcePoint.Add(time.Second),
+			syncPeriod:  syncPeriod,
+			forcePeriod: forcePeriod,
+		},
+		{
+			name:        "does not cut an empty chunk at a force point",
+			empty:       true,
+			latest:      forcePoint.Add(-time.Second),
+			entry:       forcePoint.Add(time.Second),
+			minUtil:     0.5,
+			forcePeriod: forcePeriod,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := chunkenc.NewMemChunk(chunkenc.ChunkFormatV4, compression.GZIP, chunkenc.UnorderedWithStructuredMetadataHeadBlockFmt, 256*1024, 1500*1024)
+			if !tc.empty {
+				_, err := c.Append(&logproto.Entry{Timestamp: base.Add(time.Second), Line: "line"})
+				require.NoError(t, err)
+			}
+			desc := &chunkDesc{chunk: c}
+
+			cut := s.cutChunkForSynchronization(tc.entry, tc.latest, desc, tc.syncPeriod, tc.minUtil, tc.forcePeriod)
+			require.Equal(t, tc.cut, cut)
+			require.Equal(t, tc.cut, desc.synced)
+		})
+	}
+}
