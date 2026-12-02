@@ -5677,7 +5677,7 @@ func TestPrefetch_QueryGroup(t *testing.T) {
 	})
 }
 
-func TestPrefetch_QueryGroupLaterSplitsRefreshCachedDays(t *testing.T) {
+func TestPrefetch_QueryGroupLaterSplitsReadCachedDays(t *testing.T) {
 	now := time.Now().Truncate(time.Millisecond)
 	groupFrom := now.Add(-72 * time.Hour)
 	indexedEnd := now.Add(-2 * time.Hour).Truncate(24 * time.Hour).Add(-time.Millisecond)
@@ -5702,10 +5702,9 @@ func TestPrefetch_QueryGroupLaterSplitsRefreshCachedDays(t *testing.T) {
 	require.Equal(t, days, delegate.Calls())
 	require.Equal(t, days, hintCache.NumKeyUpdates())
 
-	// A later split reads its days from the cache and stores all of the
-	// group's days again, so their TTL starts over.
+	// A later split reads its days from the cache.
 	_, err = handler.Do(queryGroupContext(groupFrom, now, "1000"), newTestLokiRequest(query, groupFrom.Add(12*time.Hour), groupFrom.Add(36*time.Hour)))
 	require.NoError(t, err)
 	require.Equal(t, days, delegate.Calls())
-	require.Equal(t, 2*days, hintCache.NumKeyUpdates())
+	require.Equal(t, days, hintCache.NumKeyUpdates())
 }

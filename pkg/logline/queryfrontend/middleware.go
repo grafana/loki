@@ -408,7 +408,6 @@ func newLoglinePrefetchHandler(
 		maxConjunctions:         cfg.MaxConjunctions,
 		hintTimeout:             cfg.HintTimeout,
 		queryIngestersWithin:    cfg.QueryIngestersWithin,
-		hintCacheTTL:            cfg.HintCacheTTL,
 		limits:                  limits,
 		metrics:                 metrics,
 		logger:                  logger,
@@ -427,7 +426,6 @@ type loglinePrefetchHandler struct {
 	hintTimeout             time.Duration
 	dryRunInflight          atomic.Int32
 	queryIngestersWithin    time.Duration
-	hintCacheTTL            time.Duration
 	limits                  logline_query_limits.Limits
 	metrics                 *Metrics
 	logger                  log.Logger
@@ -945,10 +943,10 @@ func (h *loglinePrefetchHandler) doDryRun(
 // queryGroup is the read window of a query that Grafana splits by time.
 type queryGroup struct {
 	readStart, readEnd time.Time
-	// indexedEnd is where the group's lookups and refreshes end. Later days were
-	// still being indexed within the hint cache TTL of the group's ingester
-	// cutoff, so their cache entries must not outlive the TTL. The cutoff is
-	// taken at the group's end, or at now when that is earlier.
+	// indexedEnd is where the first split's lookup of the group ends. The day
+	// of the group's ingester cutoff is still being indexed, so only the split
+	// that reads it looks it up. The cutoff is taken at the group's end, or at
+	// now when that is earlier.
 	indexedEnd time.Time
 	// estimated is set on the splits after the first, which carry the
 	// estimate that the first split returned.
@@ -971,7 +969,7 @@ func (h *loglinePrefetchHandler) queryGroup(ctx context.Context, tenant string, 
 	group := &queryGroup{
 		readStart:  qb.ReadStart,
 		readEnd:    qb.ReadEnd,
-		indexedEnd: minTime(qb.ReadEnd, time.Now()).Add(-h.queryIngestersWithin - h.hintCacheTTL).Truncate(24 * time.Hour).Add(-time.Millisecond),
+		indexedEnd: minTime(qb.ReadEnd, time.Now()).Add(-h.queryIngestersWithin).Truncate(24 * time.Hour).Add(-time.Millisecond),
 	}
 	if v := httpreq.ExtractHeader(ctx, httpreq.LokiQueryGroupEstimatedBytesHeader); v != "" {
 		bytes, err := strconv.ParseUint(v, 10, 64)
@@ -1167,11 +1165,6 @@ func (h *loglinePrefetchHandler) Do(ctx context.Context, req queryrangebase.Requ
 		}
 		close(result.done)
 	}
-	// Keep the days that the first split looked up cached for the later splits.
-	if p, ok := h.hintProvider.(*hintprovider.CachingHintProvider); ok && group != nil && group.estimated {
-		p.RefreshDays(ctx, tenant, expr, group.readStart, group.indexedEnd)
-	}
-
 	ctx = withHintPrefetch(ctx, result)
 	defer h.observeHintWait(result)
 	resp, err = h.next.Do(ctx, req)
