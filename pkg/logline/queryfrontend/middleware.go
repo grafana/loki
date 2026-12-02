@@ -56,7 +56,8 @@ import (
 //	Prefetch MW → [Loki: limits → query size limiter → SplitByInterval → cache → shard → ...] → Filter MW → queriers
 //
 // For a log query, the query size limiter reads this lookup when the unfiltered
-// byte estimate exceeds max_query_bytes_read, and counts only chunks the hints overlap.
+// byte estimate exceeds max_query_bytes_read. It counts chunks the hints overlap,
+// and the whole read window of a sub-request the filter scans without hints.
 
 // LoglineIndexHeader enables logline index narrowing for a query.
 // Accepted values:
@@ -1263,18 +1264,23 @@ func (h *loglinePrefetchHandler) observeHintWait(result *hintPrefetchResult) {
 }
 
 // hintLookup waits for the prefetch and returns the ranges the query size limiter
-// attaches to its index stats. A timeout or a failed lookup returns no ranges:
-// the filter would scan the query unfiltered, so the limiter keeps that estimate.
+// attaches to its index stats, plus the boundaries the filter uses to scan a
+// sub-request in full. A timeout or a failed lookup returns no ranges: the
+// filter would scan the query unfiltered, so the limiter keeps that estimate.
 func (h *loglinePrefetchHandler) hintLookup(result *hintPrefetchResult) queryrange.LoglineHintLookup {
-	return func(ctx context.Context) (*logproto.HintTimeRanges, error) {
+	return func(ctx context.Context) (queryrange.LoglineHintResult, error) {
 		timedOut, err := result.waitForLookup(ctx, h.hintTimeout)
 		if err != nil || timedOut {
-			return nil, err
+			return queryrange.LoglineHintResult{}, err
 		}
 		if result.err != nil {
-			return nil, result.err
+			return queryrange.LoglineHintResult{}, result.err
 		}
-		return &logproto.HintTimeRanges{Ranges: hintprovider.ToProtoRanges(result.ranges)}, nil
+		return queryrange.LoglineHintResult{
+			Ranges:         &logproto.HintTimeRanges{Ranges: hintprovider.ToProtoRanges(result.ranges)},
+			IngesterCutoff: result.ingesterCutoff,
+			MinDate:        result.minDate,
+		}, nil
 	}
 }
 

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"reflect"
 	"regexp"
+	"sort"
 	"sync"
 	"testing"
 	"time"
@@ -1542,12 +1543,19 @@ func TestQuerySizeLimiter_RechecksWithLoglineHints(t *testing.T) {
 	request := &LokiRequest{Query: query, StartTs: start, EndTs: testTime, Path: "/query_range"}
 	limits := fakeLimits{maxQueryBytesRead: limit, maxQuerierBytesRead: limit}
 
+	// The request ends at testTime. A lookup that does not scan any split in full
+	// sets the ingester cutoff there, which is what the prefetch does when
+	// query_ingesters_within is unset.
+	hintResult := func(ranges *logproto.HintTimeRanges) LoglineHintResult {
+		return LoglineHintResult{Ranges: ranges, IngesterCutoff: testTime}
+	}
+
 	run := func(t *testing.T, middleware queryrangebase.Middleware, ctx context.Context, lookup LoglineHintLookup) (continued bool, lookups int) {
 		t.Helper()
 		lookupCalls := atomic.NewInt32(0)
 		if lookup != nil {
 			wrapped := lookup
-			lookup = func(ctx context.Context) (*logproto.HintTimeRanges, error) {
+			lookup = func(ctx context.Context) (LoglineHintResult, error) {
 				lookupCalls.Inc()
 				return wrapped(ctx)
 			}
@@ -1571,9 +1579,9 @@ func TestQuerySizeLimiter_RechecksWithLoglineHints(t *testing.T) {
 	t.Run("under the limit does not look up hints", func(t *testing.T) {
 		var calls []statsCall
 		continued, lookups := run(t,
-			newLogQuerySizeLimiterMiddleware(testEngineOpts, util_log.Logger, fakeLimits{maxQueryBytesRead: unfilteredBytes + 1}, statsHandler(hintedBytes, nil, &calls)),
+			newLogQuerySizeLimiterMiddleware(testEngineOpts, util_log.Logger, fakeLimits{maxQueryBytesRead: unfilteredBytes + 1}, nil, statsHandler(hintedBytes, nil, &calls)),
 			context.Background(),
-			func(context.Context) (*logproto.HintTimeRanges, error) { return hints, nil },
+			func(context.Context) (LoglineHintResult, error) { return hintResult(hints), nil },
 		)
 		require.True(t, continued)
 		require.Zero(t, lookups)
@@ -1584,9 +1592,9 @@ func TestQuerySizeLimiter_RechecksWithLoglineHints(t *testing.T) {
 	t.Run("hints bring the query under the limit", func(t *testing.T) {
 		var calls []statsCall
 		continued, lookups := run(t,
-			newLogQuerySizeLimiterMiddleware(testEngineOpts, util_log.Logger, limits, statsHandler(hintedBytes, nil, &calls)),
+			newLogQuerySizeLimiterMiddleware(testEngineOpts, util_log.Logger, limits, nil, statsHandler(hintedBytes, nil, &calls)),
 			context.Background(),
-			func(context.Context) (*logproto.HintTimeRanges, error) { return hints, nil },
+			func(context.Context) (LoglineHintResult, error) { return hintResult(hints), nil },
 		)
 		require.True(t, continued)
 		require.Equal(t, 1, lookups)
@@ -1598,10 +1606,10 @@ func TestQuerySizeLimiter_RechecksWithLoglineHints(t *testing.T) {
 	t.Run("an empty hint set matches no stored chunk", func(t *testing.T) {
 		var calls []statsCall
 		continued, _ := run(t,
-			newLogQuerySizeLimiterMiddleware(testEngineOpts, util_log.Logger, limits, statsHandler(0, nil, &calls)),
+			newLogQuerySizeLimiterMiddleware(testEngineOpts, util_log.Logger, limits, nil, statsHandler(0, nil, &calls)),
 			context.Background(),
-			func(context.Context) (*logproto.HintTimeRanges, error) {
-				return &logproto.HintTimeRanges{}, nil
+			func(context.Context) (LoglineHintResult, error) {
+				return hintResult(&logproto.HintTimeRanges{}), nil
 			},
 		)
 		require.True(t, continued)
@@ -1612,9 +1620,11 @@ func TestQuerySizeLimiter_RechecksWithLoglineHints(t *testing.T) {
 	t.Run("a failed lookup keeps the unfiltered rejection", func(t *testing.T) {
 		var calls []statsCall
 		continued, lookups := run(t,
-			newLogQuerySizeLimiterMiddleware(testEngineOpts, util_log.Logger, limits, statsHandler(hintedBytes, nil, &calls)),
+			newLogQuerySizeLimiterMiddleware(testEngineOpts, util_log.Logger, limits, nil, statsHandler(hintedBytes, nil, &calls)),
 			context.Background(),
-			func(context.Context) (*logproto.HintTimeRanges, error) { return nil, fmt.Errorf("lookup failed") },
+			func(context.Context) (LoglineHintResult, error) {
+				return LoglineHintResult{}, fmt.Errorf("lookup failed")
+			},
 		)
 		require.False(t, continued)
 		require.Equal(t, 1, lookups)
@@ -1624,9 +1634,9 @@ func TestQuerySizeLimiter_RechecksWithLoglineHints(t *testing.T) {
 	t.Run("a failed hinted stats call keeps the unfiltered rejection", func(t *testing.T) {
 		var calls []statsCall
 		continued, _ := run(t,
-			newLogQuerySizeLimiterMiddleware(testEngineOpts, util_log.Logger, limits, statsHandler(hintedBytes, fmt.Errorf("stats failed"), &calls)),
+			newLogQuerySizeLimiterMiddleware(testEngineOpts, util_log.Logger, limits, nil, statsHandler(hintedBytes, fmt.Errorf("stats failed"), &calls)),
 			context.Background(),
-			func(context.Context) (*logproto.HintTimeRanges, error) { return hints, nil },
+			func(context.Context) (LoglineHintResult, error) { return hintResult(hints), nil },
 		)
 		require.False(t, continued)
 		require.Len(t, calls, 2)
@@ -1636,8 +1646,8 @@ func TestQuerySizeLimiter_RechecksWithLoglineHints(t *testing.T) {
 	t.Run("hints that stay over the limit reject with the hinted bytes", func(t *testing.T) {
 		var calls []statsCall
 		ctx := user.InjectOrgID(context.Background(), "foo")
-		ctx = WithLoglineHintLookup(ctx, func(context.Context) (*logproto.HintTimeRanges, error) { return hints, nil })
-		handler := newLogQuerySizeLimiterMiddleware(testEngineOpts, util_log.Logger, limits, statsHandler(200, nil, &calls)).Wrap(
+		ctx = WithLoglineHintLookup(ctx, func(context.Context) (LoglineHintResult, error) { return hintResult(hints), nil })
+		handler := newLogQuerySizeLimiterMiddleware(testEngineOpts, util_log.Logger, limits, nil, statsHandler(200, nil, &calls)).Wrap(
 			queryrangebase.HandlerFunc(func(context.Context, queryrangebase.Request) (queryrangebase.Response, error) {
 				return &LokiResponse{Status: "success"}, nil
 			}),
@@ -1655,9 +1665,9 @@ func TestQuerySizeLimiter_RechecksWithLoglineHints(t *testing.T) {
 			To:   testTime,
 		})
 		continued, lookups := run(t,
-			newLogQuerySizeLimiterMiddleware(testEngineOpts, util_log.Logger, limits, statsHandler(hintedBytes, nil, &calls)),
+			newLogQuerySizeLimiterMiddleware(testEngineOpts, util_log.Logger, limits, nil, statsHandler(hintedBytes, nil, &calls)),
 			ctx,
-			func(context.Context) (*logproto.HintTimeRanges, error) { return hints, nil },
+			func(context.Context) (LoglineHintResult, error) { return hintResult(hints), nil },
 		)
 		require.False(t, continued)
 		require.Equal(t, 1, lookups)
@@ -1687,7 +1697,7 @@ func TestQuerySizeLimiter_RechecksWithLoglineHints(t *testing.T) {
 			continued, lookups := run(t,
 				middleware(statsHandler(hintedBytes, nil, &calls)),
 				context.Background(),
-				func(context.Context) (*logproto.HintTimeRanges, error) { return hints, nil },
+				func(context.Context) (LoglineHintResult, error) { return hintResult(hints), nil },
 			)
 			require.False(t, continued)
 			require.Zero(t, lookups)
@@ -1695,4 +1705,152 @@ func TestQuerySizeLimiter_RechecksWithLoglineHints(t *testing.T) {
 			require.Nil(t, calls[0].hints)
 		})
 	}
+}
+
+// hintCoverage is the time in [from, through] that overlaps hints. Nil hints
+// cover nothing here; callers treat nil as the whole window.
+func hintCoverage(from, through time.Time, hints *logproto.HintTimeRanges) time.Duration {
+	if hints == nil || !through.After(from) {
+		return 0
+	}
+	type iv struct{ s, e time.Time }
+	spans := make([]iv, 0, len(hints.Ranges))
+	for _, r := range hints.Ranges {
+		s, e := r.Start, r.End
+		if s.Before(from) {
+			s = from
+		}
+		if e.After(through) {
+			e = through
+		}
+		if s.Before(e) {
+			spans = append(spans, iv{s, e})
+		}
+	}
+	sort.Slice(spans, func(i, j int) bool { return spans[i].s.Before(spans[j].s) })
+	var covered time.Duration
+	var cur iv
+	open := false
+	for _, sp := range spans {
+		if !open || sp.s.After(cur.e) {
+			if open {
+				covered += cur.e.Sub(cur.s)
+			}
+			cur = sp
+			open = true
+			continue
+		}
+		if sp.e.After(cur.e) {
+			cur.e = sp.e
+		}
+	}
+	if open {
+		covered += cur.e.Sub(cur.s)
+	}
+	return covered
+}
+
+func TestQuerySizeLimiter_HintEstimateCountsPassthroughSplits(t *testing.T) {
+	const bytesPerHour = 1000
+	engine := testEngineOpts
+	engine.MaxLookBackPeriod = 0
+
+	stats := func(calls *[]*logproto.IndexStatsRequest) queryrangebase.Handler {
+		return queryrangebase.HandlerFunc(func(_ context.Context, req queryrangebase.Request) (queryrangebase.Response, error) {
+			r := req.(*logproto.IndexStatsRequest)
+			*calls = append(*calls, r)
+			window := r.Through.Sub(r.From)
+			covered := window
+			if r.HintRanges != nil {
+				covered = hintCoverage(r.From.Time(), r.Through.Time(), r.HintRanges)
+			}
+			bytes := uint64(covered) * bytesPerHour / uint64(time.Hour)
+			return &IndexStatsResponse{Response: &logproto.IndexStatsResponse{Bytes: bytes}}, nil
+		})
+	}
+
+	exec := func(t *testing.T, middleware queryrangebase.Middleware, req *LokiRequest, result LoglineHintResult) error {
+		t.Helper()
+		ctx := user.InjectOrgID(context.Background(), "foo")
+		ctx = WithLoglineHintLookup(ctx, func(context.Context) (LoglineHintResult, error) {
+			return result, nil
+		})
+		_, err := middleware.Wrap(queryrangebase.HandlerFunc(func(context.Context, queryrangebase.Request) (queryrangebase.Response, error) {
+			return &LokiResponse{Status: "success"}, nil
+		})).Do(ctx, req)
+		return err
+	}
+
+	t.Run("splitting off counts the whole log query when its end is after the cutoff", func(t *testing.T) {
+		end := testTime.Truncate(time.Millisecond)
+		req := &LokiRequest{
+			Query:   `{app="foo"}`,
+			StartTs: end.Add(-7 * 24 * time.Hour),
+			EndTs:   end,
+			Path:    "/query_range",
+		}
+		limits := fakeLimits{maxQueryBytesRead: 10_000}
+		var calls []*logproto.IndexStatsRequest
+		err := exec(t,
+			newLogQuerySizeLimiterMiddleware(engine, util_log.Logger, limits, newDefaultSplitter(limits, nil), stats(&calls)),
+			req,
+			LoglineHintResult{Ranges: &logproto.HintTimeRanges{}, IngesterCutoff: end.Add(-3 * time.Hour)},
+		)
+		require.ErrorIs(t, err, logqlerr.ErrMaxQueryBytesRead)
+		require.Len(t, calls, 2)
+		window := calls[1].Through.Sub(calls[1].From)
+		require.Equal(t, window, hintCoverage(calls[1].From.Time(), calls[1].Through.Time(), calls[1].HintRanges))
+	})
+
+	t.Run("hourly splits count only the split that crosses the cutoff", func(t *testing.T) {
+		end := testTime
+		req := &LokiRequest{
+			Query:   `{app="foo"}`,
+			StartTs: end.Add(-7 * 24 * time.Hour),
+			EndTs:   end,
+			Path:    "/query_range",
+		}
+		limits := fakeLimits{
+			maxQueryBytesRead: 10_000,
+			splitDuration:     map[string]time.Duration{"foo": time.Hour},
+		}
+		var calls []*logproto.IndexStatsRequest
+		err := exec(t,
+			newLogQuerySizeLimiterMiddleware(engine, util_log.Logger, limits, newDefaultSplitter(limits, nil), stats(&calls)),
+			req,
+			LoglineHintResult{Ranges: &logproto.HintTimeRanges{}, IngesterCutoff: end.Add(-30 * time.Minute)},
+		)
+		require.NoError(t, err)
+		require.Len(t, calls, 2)
+		covered := hintCoverage(calls[1].From.Time(), calls[1].Through.Time(), calls[1].HintRanges)
+		// The crossing split starts before the cutoff, so the estimate includes
+		// store data the ingester window alone would miss, and not the rest of the week.
+		require.Greater(t, covered, 30*time.Minute)
+		require.Less(t, covered, 3*time.Hour)
+	})
+
+	t.Run("a split that ends at or before the index min date is counted in full", func(t *testing.T) {
+		end := testTime.Truncate(time.Millisecond).Add(-time.Hour)
+		req := &LokiRequest{
+			Query:   `{app="foo"}`,
+			StartTs: end.Add(-2 * time.Hour),
+			EndTs:   end,
+			Path:    "/query_range",
+		}
+		limits := fakeLimits{maxQueryBytesRead: 1000}
+		var calls []*logproto.IndexStatsRequest
+		err := exec(t,
+			newLogQuerySizeLimiterMiddleware(engine, util_log.Logger, limits, newDefaultSplitter(limits, nil), stats(&calls)),
+			req,
+			LoglineHintResult{
+				Ranges:         &logproto.HintTimeRanges{},
+				IngesterCutoff: end,
+				MinDate:        testTime,
+			},
+		)
+		require.ErrorIs(t, err, logqlerr.ErrMaxQueryBytesRead)
+		require.Len(t, calls, 2)
+		window := calls[1].Through.Sub(calls[1].From)
+		require.Equal(t, window, hintCoverage(calls[1].From.Time(), calls[1].Through.Time(), calls[1].HintRanges))
+	})
 }
