@@ -49,7 +49,7 @@ func NewRowReader(ctx context.Context, sec *Section, statsTracker RowReaderStats
 	}
 	return &RowReader{
 		ctx:    ctx,
-		reader: NewReader(ReaderOptions{Columns: sec.Columns(), StatsTracker: statsTracker}),
+		reader: NewReader(ReaderOptions{ProjectedColumns: sec.Columns(), StatsTracker: statsTracker}),
 		alloc:  memory.NewAllocator(nil),
 	}
 }
