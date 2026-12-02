@@ -402,31 +402,29 @@ func (s *streamSelector) admitSections(ctx context.Context, accums map[postings.
 		streamLabelsByRef[ref] = acc.streamLabels
 	}
 
-	bloomHits := make([]map[postings.SectionRef]map[postings.PredicateValue]struct{}, len(s.scanners))
-	labelNameHits := make([]map[postings.SectionRef]map[string]struct{}, len(s.scanners))
+	predicateBloomHits := make([]map[postings.SectionRef]map[postings.PredicateValue]struct{}, len(s.scanners))
+	predicateLabelNameHits := make([]map[postings.SectionRef]map[string]struct{}, len(s.scanners))
 	g, groupCtx := errgroup.WithContext(ctx)
 	for i := range s.scanners {
-		g.Go(func() error {
-			matched, labelNames, err := s.scanners[i].MatcherHits(groupCtx, s.equalPredicates)
-			if err != nil {
+		g.Go(func() (err error) {
+			if predicateBloomHits[i], err = s.scanners[i].PredicateBloomHits(groupCtx, s.equalPredicates); err != nil {
 				return err
 			}
-			bloomHits[i] = matched
-			labelNameHits[i] = labelNames
-			return nil
+			predicateLabelNameHits[i], err = s.scanners[i].PredicateLabelNameHits(groupCtx)
+			return err
 		})
 	}
 	if err := g.Wait(); err != nil {
 		return nil, err
 	}
 
-	bloomHitsByRef := make(map[postings.SectionRef]map[postings.PredicateValue]struct{})
-	for _, matched := range bloomHits {
-		for ref, values := range matched {
-			dst := bloomHitsByRef[ref]
+	predicateBloomHitsByRef := make(map[postings.SectionRef]map[postings.PredicateValue]struct{})
+	for _, hits := range predicateBloomHits {
+		for ref, values := range hits {
+			dst := predicateBloomHitsByRef[ref]
 			if dst == nil {
 				dst = make(map[postings.PredicateValue]struct{})
-				bloomHitsByRef[ref] = dst
+				predicateBloomHitsByRef[ref] = dst
 			}
 			for pv := range values {
 				dst[pv] = struct{}{}
@@ -434,15 +432,15 @@ func (s *streamSelector) admitSections(ctx context.Context, accums map[postings.
 		}
 	}
 
-	labelNamesByRef := make(map[postings.SectionRef]map[string]struct{})
-	for _, names := range labelNameHits {
-		for ref, set := range names {
-			dst := labelNamesByRef[ref]
+	predicateLabelNamesByRef := make(map[postings.SectionRef]map[string]struct{})
+	for _, hits := range predicateLabelNameHits {
+		for ref, names := range hits {
+			dst := predicateLabelNamesByRef[ref]
 			if dst == nil {
 				dst = make(map[string]struct{})
-				labelNamesByRef[ref] = dst
+				predicateLabelNamesByRef[ref] = dst
 			}
-			for name := range set {
+			for name := range names {
 				dst[name] = struct{}{}
 			}
 		}
@@ -450,7 +448,7 @@ func (s *streamSelector) admitSections(ctx context.Context, accums map[postings.
 
 	keep := make(map[postings.SectionRef]struct{})
 	for ref := range streamLabelsByRef {
-		if s.refAdmitsPredicates(combineLabels(streamLabelsByRef[ref], labelNamesByRef[ref]), bloomHitsByRef[ref]) {
+		if s.refAdmitsPredicates(combineLabels(streamLabelsByRef[ref], predicateLabelNamesByRef[ref]), predicateBloomHitsByRef[ref]) {
 			keep[ref] = struct{}{}
 		}
 	}
