@@ -773,7 +773,7 @@ func openObjectPathReader(t *testing.T, paths []string) *stats.Reader {
 	require.NoError(t, err)
 	require.True(t, ok)
 
-	reader := stats.NewReader(stats.ReaderOptions{Columns: []*stats.Column{column}})
+	reader := stats.NewReader(stats.ReaderOptions{ProjectedColumns: []*stats.Column{column}})
 	require.NoError(t, reader.Open(t.Context()))
 	t.Cleanup(func() { require.NoError(t, reader.Close()) })
 	return reader

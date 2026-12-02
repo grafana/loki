@@ -34,9 +34,6 @@ import (
 // fakeLimits exposes SortSchemaLabels and DataObjShardLayout to logs builders.
 type fakeLimits struct{}
 
-func (fakeLimits) CompactionPhases(_ string) (runIndex, runLog bool) {
-	return true, true
-}
 func (fakeLimits) SortSchemaLabels(string) []string {
 	return fakeSchema
 }

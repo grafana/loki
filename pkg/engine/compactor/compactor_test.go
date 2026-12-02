@@ -18,24 +18,23 @@ import (
 	"github.com/grafana/loki/v3/pkg/dataobj/metastore"
 )
 
-// fakeLimits reports the per-tenant compaction phases and maximum log run
-// size. newFakeLimits enables index-only compaction for the listed tenants
-// (log stays off). Use setLog, setSweep and setMaxLogsRunUncompressedBytes to
-// adjust a tenant at runtime. The zero value enables nothing.
+// fakeLimits reports the per-tenant compaction gates and maximum log run size.
+// Use setEnabled, setSweep and setMaxLogsRunUncompressedBytes to adjust a
+// tenant at runtime.
 type fakeLimits struct {
 	mu                          sync.Mutex
-	index                       map[string]bool
-	log                         map[string]bool
+	enabled                     map[string]bool
 	sweep                       map[string]bool
 	maxLogsRunUncompressedBytes map[string]uint64
 }
 
-func newFakeLimits(indexTenants ...string) *fakeLimits {
-	idx := make(map[string]bool, len(indexTenants))
-	for _, t := range indexTenants {
-		idx[t] = true
+// newFakeLimits returns limits that enable compaction for enabledTenants only.
+func newFakeLimits(enabledTenants ...string) *fakeLimits {
+	enabled := make(map[string]bool, len(enabledTenants))
+	for _, t := range enabledTenants {
+		enabled[t] = true
 	}
-	return &fakeLimits{index: idx, log: map[string]bool{}, sweep: map[string]bool{}, maxLogsRunUncompressedBytes: map[string]uint64{}}
+	return &fakeLimits{enabled: enabled, sweep: map[string]bool{}, maxLogsRunUncompressedBytes: map[string]uint64{}}
 }
 
 func (f *fakeLimits) MaxLogsRunSizeUncompressedBytes(userID string) uint64 {
@@ -62,16 +61,16 @@ func (f *fakeLimits) setSweep(userID string, on bool) {
 	f.sweep[userID] = on
 }
 
-func (f *fakeLimits) CompactionPhases(userID string) (runIndex, runLog bool) {
+func (f *fakeLimits) CompactionEnabled(userID string) bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return f.index[userID] || f.log[userID], f.log[userID]
+	return f.enabled[userID]
 }
 
-func (f *fakeLimits) setLog(userID string, on bool) {
+func (f *fakeLimits) setEnabled(userID string, on bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.log[userID] = on
+	f.enabled[userID] = on
 }
 
 // TestPlanner_BootShutdown boots the scaffold with an in-process-only
@@ -86,10 +85,8 @@ func TestPlanner_BootShutdown(t *testing.T) {
 		},
 		PollingInterval:           defaultPollingInterval,
 		MaxRunsPerTask:            defaultMaxRunsPerTask,
-		LogMaxRunsPerTask:         defaultLogMaxRunsPerTask,
 		ToCConsolidateTimeout:     defaultToCConsolidateTimeout,
 		MaxRunningCompactionTasks: defaultMaxRunningCompactionTasks,
-		PlannerVersion:            defaultPlannerVersion,
 	}
 
 	bucket := objstore.NewInMemBucket()

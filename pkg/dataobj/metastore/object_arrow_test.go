@@ -22,7 +22,6 @@ func TestAddSectionDescriptors_Merge(t *testing.T) {
 	maxTsB := array.NewTimestampBuilder(memory.DefaultAllocator, arrow.FixedWidthTypes.Timestamp_ns.(*arrow.TimestampType))
 	rowCountB := array.NewInt64Builder(memory.DefaultAllocator)
 	sizeB := array.NewInt64Builder(memory.DefaultAllocator)
-	internalLabelsB := array.NewStringBuilder(memory.DefaultAllocator)
 
 	// Two rows for the same (path,section) with different stream_id_ref and ranges.
 	t0 := time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)
@@ -38,7 +37,6 @@ func TestAddSectionDescriptors_Merge(t *testing.T) {
 	maxTsB.AppendValues([]arrow.Timestamp{arrow.Timestamp(t2.UnixNano()), arrow.Timestamp(t3.UnixNano())}, nil)
 	rowCountB.AppendValues([]int64{3, 5}, nil)
 	sizeB.AppendValues([]int64{100, 250}, nil)
-	internalLabelsB.AppendValues([]string{"label1,label2", "label1,label2"}, nil)
 
 	cols := []arrow.Array{
 		pathB.NewArray(),
@@ -49,7 +47,6 @@ func TestAddSectionDescriptors_Merge(t *testing.T) {
 		maxTsB.NewArray(),
 		rowCountB.NewArray(),
 		sizeB.NewArray(),
-		internalLabelsB.NewArray(),
 	}
 
 	rec := array.NewRecordBatch(postingsResultSchema, cols, 2)
@@ -65,15 +62,13 @@ func TestAddSectionDescriptors_Merge(t *testing.T) {
 	require.Equal(t, int64(350), desc.Size)
 	require.Equal(t, t0.UnixNano(), desc.Start.UnixNano())
 	require.Equal(t, t3.UnixNano(), desc.End.UnixNano())
-	require.ElementsMatch(t, []string{"label1", "label2"}, desc.AmbiguousPredicates)
 }
 
 func TestResolvedRowsFromRecordBatch(t *testing.T) {
 	t.Parallel()
 
 	t.Run("decodes a row with every field set", func(t *testing.T) {
-		names := "label1,label2"
-		rows, err := resolvedRowsFromRecordBatch(newResultBatch(&names))
+		rows, err := resolvedRowsFromRecordBatch(newResultBatch())
 		require.NoError(t, err)
 		require.Equal(t, []resolvedRow{{
 			objectPath:       "obj-A",
@@ -83,22 +78,14 @@ func TestResolvedRowsFromRecordBatch(t *testing.T) {
 			maxTimestamp:     200,
 			rowCount:         3,
 			uncompressedSize: 250,
-			ambiguousNames:   []string{"label1", "label2"},
 		}}, rows)
-	})
-
-	t.Run("decodes a null ambiguous names value as no names", func(t *testing.T) {
-		rows, err := resolvedRowsFromRecordBatch(newResultBatch(nil))
-		require.NoError(t, err)
-		require.Len(t, rows, 1)
-		require.Nil(t, rows[0].ambiguousNames)
 	})
 
 	t.Run("round trips rows through sectionResultsToRecordBatch", func(t *testing.T) {
 		rows := []resolvedRow{
-			{objectPath: "obj-A", sectionIndex: 1, streamID: 2, minTimestamp: 3, maxTimestamp: 4, rowCount: 5, uncompressedSize: 6, ambiguousNames: []string{"x", "y"}},
+			{objectPath: "obj-A", sectionIndex: 1, streamID: 2, minTimestamp: 3, maxTimestamp: 4, rowCount: 5, uncompressedSize: 6},
 			{objectPath: "obj-B", sectionIndex: 7, streamID: 8, minTimestamp: 9, maxTimestamp: 10, rowCount: 11, uncompressedSize: 12},
-			{objectPath: "obj-C", sectionIndex: 13, streamID: 14, minTimestamp: 15, maxTimestamp: 16, rowCount: 17, uncompressedSize: 18, ambiguousNames: []string{"z"}},
+			{objectPath: "obj-C", sectionIndex: 13, streamID: 14, minTimestamp: 15, maxTimestamp: 16, rowCount: 17, uncompressedSize: 18},
 		}
 
 		got, err := resolvedRowsFromRecordBatch(sectionResultsToRecordBatch(rows))
@@ -139,16 +126,15 @@ func TestResolvedRowsFromRecordBatch(t *testing.T) {
 
 	t.Run("returns an error when a field differs only in nullability", func(t *testing.T) {
 		fields := slices.Clone(postingsResultSchema.Fields())
-		fields[resultColAmbiguousNames].Nullable = false
+		fields[resultColRowCount].Nullable = true
 
 		_, err := resolvedRowsFromRecordBatch(newEmptyBatch(fields))
 		require.EqualError(t, err, "schema does not match postingsResultSchema")
 	})
 }
 
-// newResultBatch returns a one-row batch in postingsResultSchema. A nil
-// ambiguousNames becomes a null value.
-func newResultBatch(ambiguousNames *string) arrow.RecordBatch {
+// newResultBatch returns a one-row batch in postingsResultSchema.
+func newResultBatch() arrow.RecordBatch {
 	b := array.NewRecordBuilder(memory.DefaultAllocator, postingsResultSchema)
 	defer b.Release()
 
@@ -160,11 +146,6 @@ func newResultBatch(ambiguousNames *string) arrow.RecordBatch {
 	b.Field(resultColMaxTimestamp).(*array.TimestampBuilder).Append(200)
 	b.Field(resultColRowCount).(*array.Int64Builder).Append(3)
 	b.Field(resultColUncompressedSize).(*array.Int64Builder).Append(250)
-	if ambiguousNames == nil {
-		b.Field(resultColAmbiguousNames).(*array.StringBuilder).AppendNull()
-	} else {
-		b.Field(resultColAmbiguousNames).(*array.StringBuilder).Append(*ambiguousNames)
-	}
 	return b.NewRecordBatch()
 }
 

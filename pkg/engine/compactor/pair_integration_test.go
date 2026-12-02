@@ -8,15 +8,21 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-kit/log"
 	"github.com/grafana/dskit/flagext"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/require"
 
+	"github.com/grafana/loki/v3/pkg/dataobj"
 	v2 "github.com/grafana/loki/v3/pkg/dataobj/compaction/v2"
 	"github.com/grafana/loki/v3/pkg/dataobj/fixtures"
+	dataobjindex "github.com/grafana/loki/v3/pkg/dataobj/index"
+	"github.com/grafana/loki/v3/pkg/dataobj/index/indexobj"
 	"github.com/grafana/loki/v3/pkg/dataobj/logsobj"
 	"github.com/grafana/loki/v3/pkg/dataobj/metastore"
+	"github.com/grafana/loki/v3/pkg/dataobj/sections/indexpointers"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/streams"
+	"github.com/grafana/loki/v3/pkg/engine/compactor/internal/compactortest"
 )
 
 // compactPairsUntilIdle runs scans of the coupled planner and waits for their
@@ -47,9 +53,9 @@ func (s *compactionScenario) requirePairs(tenant string) []v2.Run {
 	s.t.Helper()
 	var logRuns []v2.Run
 	for _, run := range groupIndexRuns(s.stored.Indexes(s.ctx, s.t, tenant)) {
-		sections, _, err := logSectionRefsFor(s.ctx, s.stored.Bucket, tenant, run)
+		read, err := readLogSections(s.ctx, s.stored.Bucket, tenant, run)
 		require.NoError(s.t, err)
-		runs := v2.CalculateRuns(sections, compareLogSortPrefix)
+		runs := v2.CalculateRuns(read.sections, compareLogSortPrefix)
 		require.Len(s.t, runs, 1, "index %s must index one log run", run)
 		logRuns = append(logRuns, runs[0])
 	}
@@ -68,10 +74,10 @@ func TestE2EPairCompaction(t *testing.T) {
 
 		logMaxTaskSize, indexMaxTaskSize uint64
 
-		// mergeFirst runs an IndexMerge phase of the phased planner before
-		// the coupled planner. It leaves one index run over every source, so
-		// the coupled planner must split it into pairs first.
-		mergeFirst bool
+		// legacyIndexRun replaces the index of each source with one index
+		// over every source, as planner version 1 wrote it. The planner must
+		// split it into pairs first.
+		legacyIndexRun bool
 
 		wantPairs int
 
@@ -103,9 +109,9 @@ func TestE2EPairCompaction(t *testing.T) {
 			wantPairs:  2,
 		},
 		{
-			name:       "an index run over several log runs splits into pairs and then converges",
-			mergeFirst: true,
-			wantPairs:  1,
+			name:           "an index run over several log runs splits into pairs and then converges",
+			legacyIndexRun: true,
+			wantPairs:      1,
 		},
 	}
 	for _, test := range tests {
@@ -116,17 +122,16 @@ func TestE2EPairCompaction(t *testing.T) {
 
 			scenario, sourceLines := newFiveSourceScenario(ctx, t, tenant, layout)
 			c := scenario.coordinator
-			c.cfg.PlannerVersion = plannerVersionCoupled
-			c.cfg.LogMaxTaskSize = flagext.Bytes(test.logMaxTaskSize)
-			c.cfg.MaxTaskSize = flagext.Bytes(test.indexMaxTaskSize)
+			c.cfg.MaxLogTaskSize = flagext.Bytes(test.logMaxTaskSize)
+			c.cfg.MaxIndexTaskSize = flagext.Bytes(test.indexMaxTaskSize)
 			if test.levelBase != 0 {
-				strategy, err := v2.NewSizeLeveledStrategy(test.levelBase, test.levelRatio, c.cfg.LogMaxRunsPerTask)
+				strategy, err := v2.NewSizeLeveledStrategy(test.levelBase, test.levelRatio, c.cfg.MaxRunsPerTask)
 				require.NoError(t, err)
 				c.logMergePlanningStrategy = strategy
 			}
 			actors := recordActors(c.pairDispatcher)
-			if test.mergeFirst {
-				require.Equal(t, phaseOutcomeSwapped, c.runIndexMergePhase(ctx, tenant, scenario.stored.Window, 0))
+			if test.legacyIndexRun {
+				seedLegacyIndexRun(ctx, t, scenario.stored, tenant)
 				require.Len(t, groupIndexRuns(scenario.stored.Indexes(ctx, t, tenant)), 1)
 			}
 
@@ -137,7 +142,7 @@ func TestE2EPairCompaction(t *testing.T) {
 			require.Len(t, logRuns, test.wantPairs)
 			require.False(t, c.logMergePlanningStrategy.NeedsCompaction(logRuns), "every size level must hold fewer than K pairs")
 			require.Equal(t, test.wantIndexMerges, slices.Contains(actors(), "index-merge"))
-			if test.mergeFirst {
+			if test.legacyIndexRun {
 				require.NotZero(t, testutil.ToFloat64(c.metrics.pairJobsTotal.WithLabelValues(tenant, pairJobKindSplit, pairJobOutcomeCommitted)))
 			}
 			if test.indexMaxTaskSize > 0 {
@@ -178,15 +183,57 @@ func newFiveSourceScenario(ctx context.Context, t *testing.T, tenant string, lay
 	return newCompactionScenario(ctx, t, input), sourceLines
 }
 
+// seedLegacyIndexRun replaces the ToC of tenant with one index over every log
+// object that the ToC reaches, as planner version 1 wrote it. The index
+// indexes one log run per source, because the sources overlap.
+func seedLegacyIndexRun(ctx context.Context, t *testing.T, stored *compactortest.Scenario, tenant string) {
+	t.Helper()
+	var sourcePaths []string
+	for _, run := range groupIndexRuns(stored.Indexes(ctx, t, tenant)) {
+		read, err := readLogSections(ctx, stored.Bucket, tenant, run)
+		require.NoError(t, err)
+		for _, section := range read.sections {
+			sourcePaths = append(sourcePaths, section.Ref.ObjectPath)
+		}
+	}
+	slices.Sort(sourcePaths)
+	sourcePaths = slices.Compact(sourcePaths)
+	require.Greater(t, len(sourcePaths), 1)
+
+	builder, err := indexobj.NewBuilder(tenant, defaultIndexobjConfig(t), nil, indexobj.NewBuilderMetrics(nil), nil)
+	require.NoError(t, err)
+	calculator := dataobjindex.NewCalculator(builder, dataobjindex.NewCalculatorMetrics(nil))
+	for _, path := range sourcePaths {
+		obj, err := dataobj.FromBucket(ctx, stored.Bucket, path, 0)
+		require.NoError(t, err)
+		require.NoError(t, calculator.Calculate(ctx, log.NewNopLogger(), obj, path))
+	}
+	indexObj, closer, timeRange, err := calculator.Flush()
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, closer.Close()) })
+	uploadObject(ctx, t, stored.Bucket, "indexes/legacy", indexObj)
+	writeToCWithPointers(ctx, t, stored.Bucket, tenant, stored.Window, indexpointers.IndexPointer{
+		Path: "indexes/legacy", StartTs: timeRange.MinTime, EndTs: timeRange.MaxTime,
+	})
+}
+
+// defaultIndexobjConfig returns the default index object config of the
+// compactor.
+func defaultIndexobjConfig(t *testing.T) logsobj.BuilderBaseConfig {
+	t.Helper()
+	var cfg Config
+	flagext.DefaultValues(&cfg)
+	return cfg.IndexobjBuilder
+}
+
 func TestE2EPairCompactionRun(t *testing.T) {
-	t.Run("coordinator Run with planner version 2 converges five pairs to one pair on a real worker", func(t *testing.T) {
+	t.Run("coordinator Run converges five pairs to one pair on a real worker", func(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 		defer cancel()
 		const tenant = "acme"
 		layout := streams.NewLayout(streams.DefaultShardLayout(), []string{"label:app"})
 		scenario, sourceLines := newFiveSourceScenario(ctx, t, tenant, layout)
 		c := scenario.coordinator
-		c.cfg.PlannerVersion = plannerVersionCoupled
 		c.cfg.RescanInterval = 10 * time.Millisecond
 		c.cfg.PollingInterval = time.Hour
 		c.sleep = sleepUntil

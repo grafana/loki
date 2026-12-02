@@ -1207,18 +1207,10 @@ dataobj:
     # CLI flag: -dataobj.compaction.enabled
     [enabled: <boolean> | default = false]
 
-    # Experimental: Per-tenant-cycle cap on concurrent IndexMerge tasks
-    # dispatched by the coordinator. With planner version 2, the per-tenant cap
-    # on concurrent compaction tasks of every kind. 0 means unlimited (one
-    # goroutine per task with no admission throttle).
+    # Experimental: Per-tenant cap on concurrent compaction tasks of every kind.
+    # 0 means unlimited.
     # CLI flag: -dataobj.compaction.max-running-compaction-tasks
     [max_running_compaction_tasks: <int> | default = 16]
-
-    # Experimental: Per-tenant-cycle cap on concurrent LogMerge tasks dispatched
-    # by the coordinator. 0 means unlimited. Planner version 2 ignores this
-    # flag.
-    # CLI flag: -dataobj.compaction.logs.max-running-compaction-tasks
-    [logs_max_running_compaction_tasks: <int> | default = 16]
 
     # Experimental: Number of times the coordinator runs a failed compaction
     # task again. 0 disables retries.
@@ -1235,21 +1227,10 @@ dataobj:
     # CLI flag: -dataobj.compaction.task-retry-max-backoff
     [task_retry_max_backoff: <duration> | default = 1m]
 
-    # Experimental: Coordinator main-loop cadence.
+    # Experimental: How often the coordinator lists the tenants with a ToC and
+    # starts or stops the worker of each tenant.
     # CLI flag: -dataobj.compaction.polling-interval
     [polling_interval: <duration> | default = 5m]
-
-    # Experimental: Minimum wait a per-tenant worker applies between compaction
-    # phases, and the starting point of the exponential backoff idle or failing
-    # tenants grow toward max-backoff.
-    # CLI flag: -dataobj.compaction.min-backoff
-    [min_backoff: <duration> | default = 1m]
-
-    # Experimental: Maximum wait a per-tenant worker backs off to after
-    # consecutive no-work (converged or empty) or failing phases, so an idle
-    # worker stops hammering object storage.
-    # CLI flag: -dataobj.compaction.max-backoff
-    [max_backoff: <duration> | default = 15m]
 
     # Experimental: How far before the current 12h metastore window to compact.
     # The coordinator compacts the current window and every older window that
@@ -1259,8 +1240,10 @@ dataobj:
     # CLI flag: -dataobj.compaction.lookback
     [lookback: <duration> | default = 12h]
 
-    # Experimental: Maximum runs per IndexMerge task (K). Memory grows linearly
-    # with K.
+    # Experimental: Log and index pairs per planned merge (K), before
+    # max-log-task-size and max-index-task-size split it into tasks. The planner
+    # merges only groups of K pairs from one size level, so a larger K leaves
+    # more overlapping runs per window. Must be at least 2.
     # CLI flag: -dataobj.compaction.max-runs-per-task
     [max_runs_per_task: <int> | default = 8]
 
@@ -1274,38 +1257,24 @@ dataobj:
     # of the source indexes, which the maximum does not count. A worker that
     # does not support the split fails its tasks, so upgrade every worker before
     # you set it. 0 disables the split.
-    # CLI flag: -dataobj.compaction.max-task-size
-    [max_task_size: <int> | default = 0B]
-
-    # Experimental: Runs per planned log merge (K for log compaction), before
-    # logs.max-task-size splits it into tasks. Log compaction merges only groups
-    # of K runs from one size level, so a larger K leaves more overlapping runs
-    # per window. Separate from max-runs-per-task to scale independently. Must
-    # be at least 2.
-    # CLI flag: -dataobj.compaction.logs.max-runs-per-task
-    [logs_max_runs_per_task: <int> | default = 8]
-
-    # Experimental: Minimum total compactable data (sum of all runs'
-    # uncompressed size) that justifies log compaction. Windows below this floor
-    # are skipped.
-    # CLI flag: -dataobj.compaction.logs.min-compaction-size
-    [logs_min_compaction_size: <int> | default = 4MiB]
+    # CLI flag: -dataobj.compaction.max-index-task-size
+    [max_index_task_size: <int> | default = 0B]
 
     # Experimental: Maximum uncompressed input size of one LogMerge task. The
     # planner splits a larger merge into tasks by stream sort prefix and never
     # splits one sort prefix. A task exceeds the maximum in two cases: a sort
     # prefix above it gets a task of its own, and the last task of a merge can
     # take in a leftover of up to 10% of it. 0 disables the split.
-    # CLI flag: -dataobj.compaction.logs.max-task-size
-    [logs_max_task_size: <int> | default = 0B]
+    # CLI flag: -dataobj.compaction.max-log-task-size
+    [max_log_task_size: <int> | default = 0B]
 
     # Experimental: Maximum uncompressed input of one stream sort prefix in a
-    # planned log merge. A merge writes all records of one sort prefix into one
+    # planned merge. A merge writes all records of one sort prefix into one
     # object, so this limits the size of the objects and the memory of a task.
     # The planner skips a merge with a larger sort prefix and keeps its runs
     # unmerged. 0 disables the check.
-    # CLI flag: -dataobj.compaction.logs.max-key-size
-    [logs_max_key_size: <int> | default = 100GiB]
+    # CLI flag: -dataobj.compaction.max-log-key-size
+    [max_log_key_size: <int> | default = 100GiB]
 
     # Experimental: Coordinator-side timeout around the inline ToC
     # ReplaceIndexPointers call. Not a task TTL.
@@ -1313,23 +1282,13 @@ dataobj:
     [toc_consolidate_timeout: <duration> | default = 30s]
 
     # Experimental: Skip the post-compaction ToC ReplaceIndexPointers swap.
-    # Planning, IndexMerge task execution, and per-output audit logging still
-    # run, but the ToC is never mutated.
+    # Planning, task execution, and per-output audit logging still run, but the
+    # ToC is never mutated.
     # CLI flag: -dataobj.compaction.dry-run
     [dry_run: <boolean> | default = false]
 
-    # Experimental: Planner version of each tenant. Planner version 1 alternates
-    # IndexMerge and LogMerge phases. Planner version 2 merges log and index
-    # pairs: each merge rewrites logs.max-runs-per-task pairs of one size level
-    # into one pair. A LogMerge runs first. An IndexMerge of its outputs follows
-    # only if the LogMerge wrote more than one index. Planner version 2 compacts
-    # only tenants with log compaction enabled. Tenants with only index
-    # compaction enabled get no compaction.
-    # CLI flag: -dataobj.compaction.planner-version
-    [planner_version: <int> | default = 1]
-
-    # Experimental: How often planner version 2 scans the windows of a tenant
-    # and plans new merges. Merges planned by earlier scans keep running between
+    # Experimental: How often the planner scans the windows of a tenant and
+    # plans new merges. Merges planned by earlier scans keep running between
     # scans.
     # CLI flag: -dataobj.compaction.rescan-interval
     [rescan_interval: <duration> | default = 5m]
@@ -4664,24 +4623,15 @@ shard_streams:
   # CLI flag: -shard-streams.max-shard-count
   [max_shard_count: <int> | default = 0]
 
-  # Experimental. Whether the ingest-limits service is asked for a shard count
-  # for this tenant, and whether its answer is used. One of 'disabled' (default,
-  # unchanged behavior), 'shadow' (ask the limits service and compare its answer
-  # against the local rate store's; the local rate store still decides how
-  # streams are sharded) or 'live' (shard streams with the count the limits
-  # service returns; a stream it gives no usable count for is written
-  # unsharded). Both 'shadow' and 'live' have no effect unless the ingest-limits
-  # service is enabled.
+  # Deprecated: Has no effect: the distributor no longer asks the ingest-limits
+  # service for shard counts, so the local rate store always decides how streams
+  # are sharded. Still one of 'disabled', 'shadow' or 'live'.
   # CLI flag: -shard-streams.limits-service-stream-sharding-mode
   [limits_service_stream_sharding_mode: <string> | default = "disabled"]
 
-  # Experimental. The window the ingest-limits service averages this tenant's
-  # stream rates over when deciding shard counts. A shorter window reacts to
-  # shorter bursts, closer to the distributor's local rate store, which measures
-  # a one second window. 0 (default) uses the ingest-limits service's own
-  # rate_window. Clamped to the service's [bucket_size, rate_window], so raise
-  # the service-wide rate_window to allow a longer window here. The local rate
-  # store ignores this.
+  # Deprecated: Has no effect: the ingest-limits service only uses it to decide
+  # shard counts, which the distributor no longer asks for. Must not be
+  # negative.
   # CLI flag: -shard-streams.limits-service-stream-sharding-rate-window
   [limits_service_stream_sharding_rate_window: <duration> | default = 0s]
 
@@ -4732,15 +4682,9 @@ shard_streams:
 # CLI flag: -bloom-build.enable
 [bloom_creation_enabled: <boolean> | default = false]
 
-# Experimental. Whether dataobj index compaction runs for the tenant.
-# CLI flag: -dataobj-compaction.index.enable
-[dataobj_index_compaction_enabled: <boolean> | default = false]
-
-# Experimental. Whether dataobj log compaction runs for the tenant. Log
-# compaction implies index compaction; enabling log compaction without index
-# compaction is a configuration error.
-# CLI flag: -dataobj-compaction.log.enable
-[dataobj_log_compaction_enabled: <boolean> | default = false]
+# Experimental. Whether dataobj compaction runs for the tenant.
+# CLI flag: -dataobj-compaction.enable
+[dataobj_compaction_enabled: <boolean> | default = false]
 
 # Experimental. Whether the dataobj deletion sweep runs for the tenant. A sweep
 # finds the objects of the tenant that no table of contents (ToC) file can

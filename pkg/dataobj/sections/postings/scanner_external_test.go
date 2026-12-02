@@ -46,14 +46,22 @@ func BenchmarkScanner(b *testing.B) {
 		})
 	})
 
-	b.Run("MatcherHits/bloom_and_label_names", func(b *testing.B) {
-		predicates := []*labels.Matcher{
-			labels.MustNewMatcher(labels.MatchEqual, "trace_id", bloomValue),
-			labels.MustNewMatcher(labels.MatchEqual, "app", "app-3"),
-		}
+	predicates := []*labels.Matcher{
+		labels.MustNewMatcher(labels.MatchEqual, "trace_id", bloomValue),
+		labels.MustNewMatcher(labels.MatchEqual, "app", "app-3"),
+	}
+
+	b.Run("PredicateBloomHits/trace_id_and_app", func(b *testing.B) {
 		scanSections(b, secs, nil, nil, predicates, func(ctx context.Context, scanner *postings.Scanner) (int, error) {
-			bloomHits, labelNames, err := scanner.MatcherHits(ctx, predicates)
-			return len(bloomHits) + len(labelNames), err
+			got, err := scanner.PredicateBloomHits(ctx)
+			return len(got), err
+		})
+	})
+
+	b.Run("PredicateLabelNameHits/trace_id_and_app", func(b *testing.B) {
+		scanSections(b, secs, nil, nil, predicates, func(ctx context.Context, scanner *postings.Scanner) (int, error) {
+			got, err := scanner.PredicateLabelNameHits(ctx)
+			return len(got), err
 		})
 	})
 

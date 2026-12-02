@@ -169,6 +169,11 @@ func TestIndexRun_WithPostingsFor(t *testing.T) {
 		require.Equal(t, []string{"env"}, got)
 	})
 
+	t.Run("keeps no index object for an equality predicate with an empty value", func(t *testing.T) {
+		got := keptPaths(t, []*labels.Matcher{matcher(labels.MatchEqual, "env", "prod")}, []*labels.Matcher{matcher(labels.MatchEqual, "trace_id", "")})
+		require.Equal(t, []string{"env"}, got)
+	})
+
 	t.Run("returns false when no index object holds a label of the request", func(t *testing.T) {
 		_, ok := run.withPostingsFor([]*labels.Matcher{matcher(labels.MatchEqual, "namespace", "x")}, nil)
 		require.False(t, ok)
@@ -543,8 +548,6 @@ func normalizeSections(sections DataobjSectionDescriptors) []DataobjSectionDescr
 		out[i] = *section
 		out[i].StreamIDs = slices.Clone(section.StreamIDs)
 		slices.Sort(out[i].StreamIDs)
-		out[i].AmbiguousPredicates = slices.Clone(section.AmbiguousPredicates)
-		slices.Sort(out[i].AmbiguousPredicates)
 		out[i].Start, out[i].End = out[i].Start.UTC(), out[i].End.UTC()
 	}
 	slices.SortFunc(out, func(a, b DataobjSectionDescriptor) int {
