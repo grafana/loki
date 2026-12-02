@@ -83,8 +83,6 @@ func TestLogComponent(t *testing.T) {
 		}{
 			{name: "planner", logger: p.logger, want: "compaction-planner"},
 			{name: "coordinator", logger: p.coordinator.logger, want: "window-scanner"},
-			{name: "index dispatcher", logger: p.coordinator.indexDispatcher.logger, want: "window-scanner"},
-			{name: "log dispatcher", logger: p.coordinator.logDispatcher.logger, want: "window-scanner"},
 			{name: "pair dispatcher", logger: p.coordinator.pairDispatcher.logger, want: "pair-planner"},
 			{name: "pair compactor", logger: p.coordinator.newPairCompactor("acme").logger, want: "pair-planner"},
 			{name: "pair planner", logger: p.coordinator.newPairPlanner(nil).logger, want: "pair-planner"},

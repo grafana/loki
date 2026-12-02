@@ -26,7 +26,7 @@ import (
 
 // prefetchBytes is the prefetch window that each opened index object reads
 // from its start and keeps. Each open object holds a buffer of this full size,
-// even when the object is smaller. The memory of a phase is about
+// even when the object is smaller. The memory of a scan is about
 // prefetchBytes times its open objects.
 const prefetchBytes = 1 * 1024 * 1024
 
@@ -95,11 +95,11 @@ func loadTenantIndexes(ctx context.Context, bucket objstore.Bucket, window time.
 	return out, nil
 }
 
-// indexReadConcurrency is the number of index runs that IndexMerge planning
+// indexReadConcurrency is the number of index runs that planning
 // reads from the bucket at once.
 const indexReadConcurrency = 16
 
-// indexRunRead is what IndexMerge planning needs from the index objects of one
+// indexRunRead is what an IndexMerge job needs from the index objects of one
 // index run.
 type indexRunRead struct {
 	run indexRun
@@ -424,19 +424,6 @@ func indexLayoutOfRun(ctx context.Context, tenant string, run []openedIndex) (la
 		return streams.Layout{}, false, fmt.Errorf("%w: index %s records no stream layout, but index %s of the same run does", errCorruptIndex, withoutLayout, source)
 	}
 	return layout, hasLayout, nil
-}
-
-// logSectionRefsFor returns one bounded reference per log section in the
-// stats rows of run, and the shard buckets of run.
-//
-// It returns no references and the zero ShardBuckets if run has no stats
-// section for tenant. It returns the errors of [readLogSections].
-func logSectionRefsFor(ctx context.Context, bucket objstore.Bucket, tenant string, run indexRun) ([]v2.Section[logSortPrefix], indexpointers.ShardBuckets, error) {
-	read, err := readLogSections(ctx, bucket, tenant, run)
-	if err != nil || !read.hasLayout {
-		return nil, indexpointers.ShardBuckets{}, err
-	}
-	return read.sections, indexpointers.NewShardBuckets(read.layout.ShardLayout()), nil
 }
 
 // logSectionsRead is what the stats sections of one index run say about the
