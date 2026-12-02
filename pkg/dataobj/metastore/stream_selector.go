@@ -440,27 +440,27 @@ func (s *streamSelector) admitSections(ctx context.Context, accums map[postings.
 }
 
 // refAdmitsPredicates reports whether a logs section can hold a line that
-// satisfies every equality predicate. It returns false only when it can prove
-// that no line of the section matches. A line must satisfy every predicate, so
-// one predicate that fails rules the whole section out.
+// satisfies every equality predicate. It returns false only when the section
+// cannot hold such a line.
 //
-// A predicate whose name is a stream label of the section passes. A bloom
-// indexes only structured metadata. So a bloom miss says nothing about a stream
-// label, and it cannot rule the section out.
-//
-// Any other name can only be structured metadata in this section, because no
-// stream of the section has a label with that name. The section bloom holds
-// every structured metadata pair of the section, and a bloom never misses a pair
-// that it holds. So a miss for the pair (name, value) proves that no line has
-// it, and the predicate fails. A hit means that the section may hold a line
-// with the pair, so the section stays. A hit is not a proof, because a bloom can
-// hit a pair that it does not hold.
-//
-// A name is a stream label of the section when the index has a label row with
-// that name for the section. The writer adds a label row for every label of
-// every stream that has a record in the section. So no label row means that no
-// stream of the section has the label.
+// predicateLabelNames holds the predicate names that have a label row for the
+// section. predicateBloomHits holds the (name, value) pairs of the predicates
+// that hit a bloom of the section. A nil map holds nothing.
 func (s *streamSelector) refAdmitsPredicates(predicateLabelNames map[string]struct{}, predicateBloomHits map[postings.PredicateValue]struct{}) bool {
+	// A line must satisfy every predicate, so one predicate that fails rules the
+	// section out.
+	//
+	// A name with a label row is a stream label of the section. Its predicate
+	// passes, because a bloom holds only structured metadata and cannot rule out
+	// a stream label. The check ignores the label value.
+	//
+	// The writer adds a label row for every label of every stream with a record in
+	// the section. So a name without a label row can only be structured metadata.
+	// The bloom of that name holds every value of the name in the section. It has
+	// no false negatives. So with no bloom hit, no line has the pair, and the
+	// predicate fails. A bloom hit means that a line may have the pair, so the
+	// predicate passes. A hit is not a proof, because a bloom can hit a pair that
+	// it does not hold.
 	for _, p := range s.equalNonEmptyPredicates {
 		if _, isStreamLabel := predicateLabelNames[p.Name]; isStreamLabel {
 			continue
