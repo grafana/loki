@@ -5692,7 +5692,7 @@ func TestPrefetch_QueryGroupLaterSplitsReadCachedDays(t *testing.T) {
 			return emptyStreamResponse(), nil
 		}))
 	limits := mockLimits{defaultMinQueryBytes: 500, groupPlanning: true}
-	handler := prefetchMiddlewareForTest(hp, Config{QueryIngestersWithin: 2 * time.Hour}, limits, metrics, nil).
+	handler := prefetchMiddlewareForTest(hp, Config{QueryIngestersWithin: 2 * time.Hour, HintTimeout: 10 * time.Second}, limits, metrics, nil).
 		Wrap(NewLoglineFilterMiddleware(10*time.Second, metrics, nil).Wrap(querier))
 	query := `{job="test"} |= "error"`
 
@@ -5707,4 +5707,34 @@ func TestPrefetch_QueryGroupLaterSplitsReadCachedDays(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, days, delegate.Calls())
 	require.Equal(t, days, hintCache.NumKeyUpdates())
+}
+
+func TestPrefetch_QueryGroupLookupOutlivesFirstSplit(t *testing.T) {
+	now := time.Now().Truncate(time.Millisecond)
+	groupFrom := now.Add(-72 * time.Hour)
+	indexedEnd := now.Add(-2 * time.Hour).Truncate(24 * time.Hour).Add(-time.Millisecond)
+	days := int(indexedEnd.Truncate(24*time.Hour).Sub(groupFrom.Truncate(24*time.Hour))/(24*time.Hour)) + 1
+
+	// The index starts after the first split, so none of its sub-requests waits
+	// for the lookup, and the split returns while the lookup still runs.
+	delegate := &mockHintProvider{hints: &hintprovider.Hints{}, delay: 50 * time.Millisecond, minDate: groupFrom.Add(24 * time.Hour)}
+	hp := hintprovider.NewCachingHintProvider(delegate, cache.NewMockCache(), nil)
+	metrics := newTestMetrics()
+	querier := buildStatsAwareQuerier(&logproto.IndexStatsResponse{Bytes: 1000}, nil, nil, queryrangebase.HandlerFunc(
+		func(context.Context, queryrangebase.Request) (queryrangebase.Response, error) {
+			return emptyStreamResponse(), nil
+		}))
+	limits := mockLimits{defaultMinQueryBytes: 500, groupPlanning: true}
+	handler := prefetchMiddlewareForTest(hp, Config{QueryIngestersWithin: 2 * time.Hour, HintTimeout: 10 * time.Second}, limits, metrics, nil).
+		Wrap(NewLoglineFilterMiddleware(10*time.Second, metrics, nil).Wrap(querier))
+	query := `{job="test"} |= "error"`
+
+	_, err := handler.Do(queryGroupContext(groupFrom, now, ""), newTestLokiRequest(query, groupFrom, groupFrom.Add(24*time.Hour)))
+	require.NoError(t, err)
+
+	// The first split's lookup still covers every day of the group once, and a
+	// later split reads its days from it instead of looking them up again.
+	_, err = handler.Do(queryGroupContext(groupFrom, now, "1000"), newTestLokiRequest(query, groupFrom.Add(24*time.Hour), groupFrom.Add(36*time.Hour)))
+	require.NoError(t, err)
+	require.Equal(t, days, delegate.Calls())
 }

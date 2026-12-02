@@ -119,7 +119,8 @@ so the filter dispatches them without waiting. This changes what some signals co
 - A lookup still running when the query returns is canceled. It counts in
   `logline_query_frontend_hint_lookups_canceled_total` and not in
   `logline_query_frontend_hint_provider_duration_seconds`, which only observes
-  lookups that finished.
+  lookups that finished. The lookup of a query group's first split keeps running,
+  up to `hint_timeout`, so the group's later splits find its days in the hint cache.
 - When no sub-request can use the lookup, the prefetch middleware doesn't start it.
   If the part of the query outside the ingester window predates the index, the
   middleware records the pre-min-date range the lookup would have returned, so the

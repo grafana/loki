@@ -1151,6 +1151,16 @@ func (h *loglinePrefetchHandler) Do(ctx context.Context, req queryrangebase.Requ
 	}
 	prefetchCtx, cancelPrefetch := context.WithCancel(ctx)
 	defer cancelPrefetch()
+	if firstSplit {
+		// The group's later splits read this lookup from the hint cache, so it
+		// keeps running after this split returns, up to the hint timeout.
+		groupCtx, cancelGroup := context.WithTimeout(context.WithoutCancel(ctx), h.hintTimeout)
+		go func() {
+			<-result.done
+			cancelGroup()
+		}()
+		prefetchCtx = groupCtx
+	}
 	if lookupEnd.After(maxTime(lookupStart, result.minDate)) {
 		go h.lookupHints(prefetchCtx, logger, tenant, expr, lookupStart, lookupEnd, result)
 	} else {
