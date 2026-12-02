@@ -40,14 +40,14 @@ func TestLogfmtProcess_StripsANSIFromReturnedLine(t *testing.T) {
 	lbs := makeLBS()
 
 	colored := []byte("\x1b[32mlevel\x1b[0m=info msg=\"ok\"")
-	gotLine, ok := p.Process(0, colored, lbs)
+	gotLine, ok := p.Process(0, UnsafeBytes{UnsafeData: colored}, lbs)
 	if !ok {
 		t.Fatalf("Process returned ok=false for colored logfmt line")
 	}
-	if bytes.Contains(gotLine, []byte{0x1b}) {
+	if bytes.Contains(gotLine.UnsafeData, []byte{0x1b}) {
 		t.Fatalf("returned line still contained ANSI escapes: %q", gotLine)
 	}
-	if !bytes.Contains(gotLine, []byte("level=info")) {
+	if !bytes.Contains(gotLine.UnsafeData, []byte("level=info")) {
 		t.Fatalf("returned line lost expected content, got: %q", gotLine)
 	}
 }
@@ -58,7 +58,7 @@ func TestLogfmtProcess_ParsesColoredKeyAndValue(t *testing.T) {
 
 	line := []byte("\x1b[32mlevel\x1b[0m=info \x1b[36mstatus\x1b[0m=200 msg=\"\x1b[31mhot\x1b[0m\"")
 
-	_, ok := p.Process(0, line, lbs)
+	_, ok := p.Process(0, UnsafeBytes{UnsafeData: line}, lbs)
 	if !ok {
 		t.Fatalf("Process returned ok=false")
 	}
@@ -81,11 +81,11 @@ func TestLogfmtProcess_NoANSI_Idempotent(t *testing.T) {
 	lbs := makeLBS()
 
 	in := []byte("level=debug a=1 b=\"two words\"")
-	out, ok := p.Process(0, in, lbs)
+	out, ok := p.Process(0, UnsafeBytes{UnsafeData: in}, lbs)
 	if !ok {
 		t.Fatalf("Process returned ok=false for clean line")
 	}
-	if !bytes.Equal(in, out) {
+	if !bytes.Equal(in, out.UnsafeData) {
 		t.Fatalf("expected returned line to equal input for clean lines.\n in=%q\nout=%q", in, out)
 	}
 

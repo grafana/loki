@@ -60,6 +60,15 @@ func NewServerTLS(addr string, cfg *tls.Config) (*Server, error) {
 	return newServer(l), nil
 }
 
+// NewServerConn makes a server without a listener. Connections are added
+// with ServeConn. Close with .Close().
+func NewServerConn() *Server {
+	return &Server{
+		cmds:  map[string]*cmdMeta{},
+		peers: map[net.Conn]struct{}{},
+	}
+}
+
 func newServer(l net.Listener) *Server {
 	s := Server{
 		cmds:  map[string]*cmdMeta{},
@@ -136,6 +145,9 @@ func (s *Server) Close() {
 		s.l.Close()
 	}
 	s.l = nil
+	for c := range s.peers {
+		c.Close()
+	}
 	s.mu.Unlock()
 
 	s.wg.Wait()
@@ -358,6 +370,13 @@ func (c *Peer) WriteNull() {
 	})
 }
 
+// WriteNullArray writes a redis Null array: "*-1" in RESP2, and a Null in RESP3
+func (c *Peer) WriteNullArray() {
+	c.Block(func(w *Writer) {
+		w.WriteNullArray()
+	})
+}
+
 // WriteLen starts an array with the given length
 func (c *Peer) WriteLen(n int) {
 	c.Block(func(w *Writer) {
@@ -390,6 +409,13 @@ func (c *Peer) WritePushLen(n int) {
 func (c *Peer) WriteInt(n int) {
 	c.Block(func(w *Writer) {
 		w.WriteInt(n)
+	})
+}
+
+// WriteInt64 writes a 64-bit integer
+func (c *Peer) WriteInt64(n int64) {
+	c.Block(func(w *Writer) {
+		w.WriteInt64(n)
 	})
 }
 
@@ -480,6 +506,11 @@ func (w *Writer) WriteInt(n int) {
 	fmt.Fprintf(w.w, ":%d\r\n", n)
 }
 
+// WriteInt64 writes a 64-bit integer
+func (w *Writer) WriteInt64(n int64) {
+	fmt.Fprintf(w.w, ":%d\r\n", n)
+}
+
 // WriteFloat writes a float
 func (w *Writer) WriteFloat(n float64) {
 	if w.resp3 {
@@ -496,6 +527,15 @@ func (w *Writer) WriteNull() {
 		return
 	}
 	fmt.Fprintf(w.w, "$-1\r\n")
+}
+
+// WriteNullArray writes a redis Null array: "*-1" in RESP2, and a Null in RESP3
+func (w *Writer) WriteNullArray() {
+	if w.resp3 {
+		w.WriteNull()
+		return
+	}
+	w.WriteLen(-1)
 }
 
 // WriteInline writes a redis inline string

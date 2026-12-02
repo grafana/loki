@@ -1765,7 +1765,8 @@ func (r *ByteSliceReader) LabelValueFor(id storage.SeriesRef, label string) (str
 }
 
 // Series reads the series with the given ID and writes its labels and chunks into lbls and chks.
-func (r *ByteSliceReader) Series(id storage.SeriesRef, from int64, through int64, lbls *labels.Labels, chks *[]ChunkMeta) (uint64, error) {
+// If by is non-nil, only the label names it contains are decoded into lbls.
+func (r *ByteSliceReader) Series(id storage.SeriesRef, from int64, through int64, lbls *labels.Labels, chks *[]ChunkMeta, by map[string]struct{}) (uint64, error) {
 	// Series IDs are 16-byte padded and ID is the multiple of 16 of the actual position
 	offset := id * 16
 	d := encoding.DecWrap(tsdb_enc.NewDecbufUvarintAt(r.b, int(offset), castagnoliTable))
@@ -1773,7 +1774,7 @@ func (r *ByteSliceReader) Series(id storage.SeriesRef, from int64, through int64
 		return 0, d.Err()
 	}
 
-	fprint, err := r.dec.Series(r.version, d.Get(), id, from, through, lbls, chks)
+	fprint, err := r.dec.Series(r.version, d.Get(), id, from, through, lbls, chks, by)
 	if err != nil {
 		return 0, errors.Wrap(err, "read series")
 	}
@@ -2122,7 +2123,7 @@ func buildChunkSamples(version int, d encoding.Decbuf, numChunks int, info *chun
 
 // prepSeries returns series labels for a series, only returning selected `by` label names.
 // If `by` is nil, it returns all labels for the series.
-func (dec *Decoder) prepSeries(b []byte, lbls *labels.Labels, by map[string]struct{}) (*encoding.Decbuf, uint64, error) {
+func (dec *Decoder) prepSeries(b []byte, lbls *labels.Labels, by map[string]struct{}) (encoding.Decbuf, uint64, error) {
 	builder := labelpool.Get()
 	defer labelpool.Put(builder)
 
@@ -2136,12 +2137,12 @@ func (dec *Decoder) prepSeries(b []byte, lbls *labels.Labels, by map[string]stru
 		lvo := uint32(d.Uvarint())
 
 		if d.Err() != nil {
-			return nil, 0, errors.Wrap(d.Err(), "read series label offsets")
+			return encoding.Decbuf{}, 0, errors.Wrap(d.Err(), "read series label offsets")
 		}
 		// todo(cyriltovena): we could cache this by user requests spanning multiple prepSeries calls.
 		ln, err := dec.LookupSymbol(lno)
 		if err != nil {
-			return nil, 0, errors.Wrap(err, "lookup label name")
+			return encoding.Decbuf{}, 0, errors.Wrap(err, "lookup label name")
 		}
 
 		if by != nil {
@@ -2152,20 +2153,21 @@ func (dec *Decoder) prepSeries(b []byte, lbls *labels.Labels, by map[string]stru
 
 		lv, err := dec.LookupSymbol(lvo)
 		if err != nil {
-			return nil, 0, errors.Wrap(err, "lookup label value")
+			return encoding.Decbuf{}, 0, errors.Wrap(err, "lookup label value")
 		}
 
 		builder.Add(ln, lv)
 	}
 
-	// Commit built labels.
+	// Commit built labels. Labels(), not Overwrite(): callers such as the compactor retain these
+	// labels past the next series and after the index is closed.
 	builder.Sort()
 	*lbls = builder.Labels()
-	return &d, fprint, nil
+	return d, fprint, nil
 }
 
 // skipSeriesLabels reads past the label section in buffer b, ready to read chunks after that.
-func (dec *Decoder) skipSeriesLabels(b []byte) (*encoding.Decbuf, uint64, error) {
+func (dec *Decoder) skipSeriesLabels(b []byte) (encoding.Decbuf, uint64, error) {
 	d := encoding.DecWrap(tsdb_enc.Decbuf{B: b})
 
 	fprint := d.Be64()
@@ -2176,11 +2178,11 @@ func (dec *Decoder) skipSeriesLabels(b []byte) (*encoding.Decbuf, uint64, error)
 		_ = d.Uvarint()
 
 		if d.Err() != nil {
-			return nil, 0, errors.Wrap(d.Err(), "read series label offsets")
+			return encoding.Decbuf{}, 0, errors.Wrap(d.Err(), "read series label offsets")
 		}
 	}
 
-	return &d, fprint, nil
+	return d, fprint, nil
 }
 
 func (dec *Decoder) ChunkStats(version int, b []byte, seriesRef storage.SeriesRef, from, through int64, lbls *labels.Labels, by map[string]struct{}) (uint64, ChunkStats, error) {
@@ -2189,7 +2191,7 @@ func (dec *Decoder) ChunkStats(version int, b []byte, seriesRef storage.SeriesRe
 		return 0, ChunkStats{}, err
 	}
 
-	stats, err := dec.readChunkStats(version, d, seriesRef, from, through)
+	stats, err := dec.readChunkStats(version, &d, seriesRef, from, through)
 	return fp, stats, err
 }
 
@@ -2328,12 +2330,13 @@ func (dec *Decoder) readChunkStatsPriorV3(d *encoding.Decbuf, seriesRef storage.
 
 // Series decodes a series entry from the given byte slice into lbls and chks.
 // lbls can be nil, indicating the caller only wants the chunks.
-func (dec *Decoder) Series(version int, b []byte, seriesRef storage.SeriesRef, from int64, through int64, lbls *labels.Labels, chks *[]ChunkMeta) (fprint uint64, err error) {
-	var d *encoding.Decbuf
+// If by is non-nil, only the label names it contains are decoded into lbls.
+func (dec *Decoder) Series(version int, b []byte, seriesRef storage.SeriesRef, from int64, through int64, lbls *labels.Labels, chks *[]ChunkMeta, by map[string]struct{}) (fprint uint64, err error) {
+	var d encoding.Decbuf
 	if lbls == nil {
 		d, fprint, err = dec.skipSeriesLabels(b)
 	} else {
-		d, fprint, err = dec.prepSeries(b, lbls, nil)
+		d, fprint, err = dec.prepSeries(b, lbls, by)
 	}
 	if err != nil {
 		return 0, err
@@ -2341,8 +2344,9 @@ func (dec *Decoder) Series(version int, b []byte, seriesRef storage.SeriesRef, f
 
 	*chks = (*chks)[:0]
 	// read chunks based on fmt
-	if err := dec.readChunks(version, d, seriesRef, from, through, chks); err != nil {
-		if lbls == nil {
+	if err := dec.readChunks(version, &d, seriesRef, from, through, chks); err != nil {
+		// If we have none of the labels, or only a subset, log the fingerprint instead.
+		if lbls == nil || by != nil {
 			return 0, errors.Wrapf(err, "series footprint %x", fprint)
 		}
 		return 0, errors.Wrapf(err, "series %s", lbls.String())
@@ -2511,4 +2515,13 @@ func overlap(from, through, chkFrom, chkThrough int64) bool {
 	// note: chkThrough is inclusive as it represents the last
 	// sample timestamp in the chunk, whereas through is exclusive
 	return from <= chkThrough && through > chkFrom
+}
+
+// ShardPostings selects the candidate series interval for a fingerprint shard.
+// Callers must still check each series fingerprint because offsets are sampled.
+func (r *ByteSliceReader) ShardPostings(p Postings, fpFilter FingerprintFilter) Postings {
+	if fpFilter == nil {
+		return p
+	}
+	return NewShardedPostings(p, fpFilter, r.fingerprintOffsets)
 }

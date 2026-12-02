@@ -3,12 +3,15 @@ package queryrange
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -16,6 +19,7 @@ import (
 
 	"github.com/axiomhq/hyperloglog"
 	"github.com/gorilla/mux"
+	"github.com/grafana/dskit/httpgrpc"
 	"github.com/grafana/dskit/user"
 	"github.com/prometheus/common/model"
 	"github.com/prometheus/prometheus/model/labels"
@@ -30,9 +34,9 @@ import (
 	"github.com/grafana/loki/v3/pkg/loghttp"
 	"github.com/grafana/loki/v3/pkg/logproto"
 	"github.com/grafana/loki/v3/pkg/logql"
+	logqlmodel "github.com/grafana/loki/v3/pkg/logql/model"
+	"github.com/grafana/loki/v3/pkg/logql/model/stats"
 	"github.com/grafana/loki/v3/pkg/logql/syntax"
-	"github.com/grafana/loki/v3/pkg/logqlmodel"
-	"github.com/grafana/loki/v3/pkg/logqlmodel/stats"
 	"github.com/grafana/loki/v3/pkg/querier/plan"
 	"github.com/grafana/loki/v3/pkg/querier/queryrange/queryrangebase"
 	"github.com/grafana/loki/v3/pkg/querier/testutil"
@@ -52,6 +56,18 @@ var (
 
 func Test_codec_EncodeDecodeRequest(t *testing.T) {
 	ctx := user.InjectOrgID(context.Background(), "1")
+
+	// The codec decodes a request with a plan.
+	dataObjRange := func(eligible bool) *LokiRequest {
+		req := dataObjRangeRequest(eligible)
+		req.Plan = testutil.MustPlan(req.Query)
+		return req
+	}
+	dataObjInstant := func(eligible bool) *LokiInstantRequest {
+		req := dataObjInstantRequest(eligible)
+		req.Plan = testutil.MustPlan(req.Query)
+		return req
+	}
 
 	tests := []struct {
 		name       string
@@ -101,6 +117,18 @@ func Test_codec_EncodeDecodeRequest(t *testing.T) {
 			EndTs:     end,
 			Plan:      testutil.MustPlan(`{foo="bar"} |~ "foo"`),
 		}, false},
+		{"query_range that data objects may serve", func() (*http.Request, error) {
+			return DefaultCodec.EncodeRequest(ctx, dataObjRangeRequest(true))
+		}, dataObjRange(true), false},
+		{"query_range that data objects may not serve", func() (*http.Request, error) {
+			return DefaultCodec.EncodeRequest(ctx, dataObjRangeRequest(false))
+		}, dataObjRange(false), false},
+		{"query instant that data objects may serve", func() (*http.Request, error) {
+			return DefaultCodec.EncodeRequest(ctx, dataObjInstantRequest(true))
+		}, dataObjInstant(true), false},
+		{"query instant that data objects may not serve", func() (*http.Request, error) {
+			return DefaultCodec.EncodeRequest(ctx, dataObjInstantRequest(false))
+		}, dataObjInstant(false), false},
 		{"series", func() (*http.Request, error) {
 			return http.NewRequest(http.MethodGet,
 				fmt.Sprintf(`/series?start=%d&end=%d&match={foo="bar"}`, start.UnixNano(), end.UnixNano()), nil)
@@ -376,6 +404,52 @@ func Test_codec_DecodeRequest_cacheHeader(t *testing.T) {
 	}
 }
 
+func Test_codec_DecodeRequest_timeOutOfRange(t *testing.T) {
+	ctx := user.InjectOrgID(context.Background(), "1")
+
+	decode := func(t *testing.T, path string, params url.Values) (queryrangebase.Request, error) {
+		t.Helper()
+		params.Set("query", `sum(count_over_time({app="foo"}[5m]))`)
+		r, err := http.NewRequest(http.MethodGet, path+"?"+params.Encode(), nil)
+		require.NoError(t, err)
+		return DefaultCodec.DecodeRequest(ctx, r, nil)
+	}
+
+	requireBadRequest := func(t *testing.T, err error, msg string) {
+		t.Helper()
+		resp, ok := httpgrpc.HTTPResponseFromError(err)
+		require.True(t, ok, "expected an HTTP error, got %v", err)
+		require.Equal(t, int32(http.StatusBadRequest), resp.Code)
+		require.Equal(t, msg, string(resp.Body))
+	}
+
+	t.Run("instant query with a time in range decodes", func(t *testing.T) {
+		req, err := decode(t, "/loki/api/v1/query", url.Values{"time": []string{"1700000000000000000"}})
+		require.NoError(t, err)
+		require.Equal(t, time.Unix(0, 1700000000000000000), req.(*LokiInstantRequest).TimeTs)
+	})
+
+	t.Run("instant query with a time after the upper bound returns 400", func(t *testing.T) {
+		_, err := decode(t, "/loki/api/v1/query", url.Values{"time": []string{"1700000000000.5"}})
+		requireBadRequest(t, err, `could not parse 'time' parameter: timestamp "1700000000000.5" is out of range [1970-01-01T00:00:00Z, 2262-01-01T00:00:00Z]`)
+	})
+
+	t.Run("range query with a start before the Unix epoch returns 400", func(t *testing.T) {
+		_, err := decode(t, "/loki/api/v1/query_range", url.Values{"start": []string{"1969-12-31T23:59:59Z"}, "end": []string{"1700000000000000000"}})
+		requireBadRequest(t, err, `could not parse 'start' parameter: timestamp "1969-12-31T23:59:59Z" is out of range [1970-01-01T00:00:00Z, 2262-01-01T00:00:00Z]`)
+	})
+
+	t.Run("range query with an end after the upper bound returns 400", func(t *testing.T) {
+		_, err := decode(t, "/loki/api/v1/query_range", url.Values{"start": []string{"1700000000000000000"}, "end": []string{"3000-01-01T00:00:00Z"}})
+		requireBadRequest(t, err, `could not parse 'end' parameter: timestamp "3000-01-01T00:00:00Z" is out of range [1970-01-01T00:00:00Z, 2262-01-01T00:00:00Z]`)
+	})
+
+	t.Run("labels query with an end after the upper bound returns 400", func(t *testing.T) {
+		_, err := decode(t, "/loki/api/v1/labels", url.Values{"start": []string{"1700000000000000000"}, "end": []string{"1.7e+18"}})
+		requireBadRequest(t, err, `could not parse 'end' parameter: timestamp "1.7e+18" is out of range [1970-01-01T00:00:00Z, 2262-01-01T00:00:00Z]`)
+	})
+}
+
 func TestParamsFromRequest_CachingOptions(t *testing.T) {
 	expr := syntax.MustParseExpr(`{foo="bar"}`)
 
@@ -417,6 +491,29 @@ func TestParamsFromRequest_CachingOptions(t *testing.T) {
 	}
 }
 
+func TestParamsFromRequest_DataObjOptions(t *testing.T) {
+	t.Run("returns the options of a range request", func(t *testing.T) {
+		params, err := ParamsFromRequest(dataObjRangeRequest(true))
+		require.NoError(t, err)
+
+		require.True(t, params.GetDataObjOptions().GetEligible())
+	})
+
+	t.Run("returns the options of an instant request", func(t *testing.T) {
+		params, err := ParamsFromRequest(dataObjInstantRequest(true))
+		require.NoError(t, err)
+
+		require.True(t, params.GetDataObjOptions().GetEligible())
+	})
+
+	t.Run("returns no options for a request that is not eligible", func(t *testing.T) {
+		params, err := ParamsFromRequest(dataObjRangeRequest(false))
+		require.NoError(t, err)
+
+		require.Nil(t, params.GetDataObjOptions())
+	})
+}
+
 func Test_codec_DecodeResponse(t *testing.T) {
 	tests := []struct {
 		name    string
@@ -427,7 +524,7 @@ func Test_codec_DecodeResponse(t *testing.T) {
 	}{
 		{"500", &http.Response{StatusCode: 500, Body: io.NopCloser(strings.NewReader("some error"))}, nil, nil, "some error"},
 		{"no body", &http.Response{StatusCode: 200, Body: io.NopCloser(badReader{})}, nil, nil, "error decoding response"},
-		{"bad json", &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(""))}, nil, nil, "Value looks like object, but can't find closing"},
+		{"bad json", &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(""))}, nil, nil, "error decoding response: EOF"},
 		{"not success", &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"status":"fail"}`))}, nil, nil, "unsupported response type"},
 		{"unknown", &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"status":"success"}`))}, nil, nil, "unsupported response type"},
 		{
@@ -603,12 +700,13 @@ func Test_codec_DecodeResponse(t *testing.T) {
 		{
 			"series error key decode", &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"status":"success","data": [{"\x": "some string"}]}`))},
 			&LokiSeriesRequest{Path: "/loki/api/v1/series"},
-			nil, "invalid character 'x' in string escape code",
+			// encoding/json error text changed in Go 1.27 when the package switched to the v2 backend.
+			nil, "error decoding response: invalid",
 		},
 		{
 			"series error value decode", &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"status":"success","data": [{"label": "some string\x"}]}`))},
 			&LokiSeriesRequest{Path: "/loki/api/v1/series"},
-			nil, "invalid character 'x' in string escape code",
+			nil, "error decoding response: invalid",
 		},
 	}
 	for _, tt := range tests {
@@ -980,6 +1078,10 @@ func Test_codec_EncodeRequest(t *testing.T) {
 		Path:      "/query_range",
 		StartTs:   start,
 		EndTs:     end,
+		HintRanges: []logproto.HintTimeRange{
+			{Start: start.Add(5 * time.Minute), End: start.Add(10 * time.Minute)},
+			{Start: start.Add(20 * time.Minute), End: start.Add(30 * time.Minute), DocumentShard: 17, DocumentShardBits: 5},
+		},
 	}
 	got, err = DefaultCodec.EncodeRequest(ctx, toEncode)
 	require.NoError(t, err)
@@ -992,18 +1094,168 @@ func Test_codec_EncodeRequest(t *testing.T) {
 	require.Equal(t, `FORWARD`, got.URL.Query().Get("direction"))
 	require.Equal(t, "86400.000000", got.URL.Query().Get("step"))
 	require.Equal(t, "10000.000000", got.URL.Query().Get("interval"))
+	require.Len(t, got.URL.Query()["hintRanges"], 1)
+	require.False(t, got.URL.Query().Has("dataObjEligible"))
+
+	eligible, err := DefaultCodec.EncodeRequest(ctx, toEncode.WithDataObjOptions(&logproto.DataObjOptions{Eligible: true}))
+	require.NoError(t, err)
+	require.Equal(t, "true", eligible.URL.Query().Get("dataObjEligible"))
 
 	// testing a full roundtrip
 	req, err := DefaultCodec.DecodeRequest(context.TODO(), got, nil)
 	require.NoError(t, err)
-	require.Equal(t, toEncode.Query, req.(*LokiRequest).Query)
-	require.Equal(t, toEncode.Step, req.(*LokiRequest).Step)
-	require.Equal(t, toEncode.Interval, req.(*LokiRequest).Interval)
-	require.Equal(t, toEncode.StartTs, req.(*LokiRequest).StartTs)
-	require.Equal(t, toEncode.EndTs, req.(*LokiRequest).EndTs)
-	require.Equal(t, toEncode.Direction, req.(*LokiRequest).Direction)
-	require.Equal(t, toEncode.Limit, req.(*LokiRequest).Limit)
-	require.Equal(t, "/loki/api/v1/query_range", req.(*LokiRequest).Path)
+	decoded := req.(*LokiRequest)
+	require.Equal(t, toEncode.Query, decoded.Query)
+	require.Equal(t, toEncode.Step, decoded.Step)
+	require.Equal(t, toEncode.Interval, decoded.Interval)
+	require.Equal(t, toEncode.StartTs, decoded.StartTs)
+	require.Equal(t, toEncode.EndTs, decoded.EndTs)
+	require.Equal(t, toEncode.Direction, decoded.Direction)
+	require.Equal(t, toEncode.Limit, decoded.Limit)
+	require.Equal(t, toEncode.HintRanges, decoded.HintRanges)
+	require.Equal(t, "/loki/api/v1/query_range", decoded.Path)
+}
+
+func Test_codec_InstantRequestHintRangesRoundTrip(t *testing.T) {
+	ctx := user.InjectOrgID(context.Background(), "1")
+	ts := time.Date(2026, 9, 23, 12, 0, 0, 0, time.UTC)
+	toEncode := &LokiInstantRequest{
+		Query:     `sum(count_over_time({foo="bar"} |= "error" [5m]))`,
+		Limit:     100,
+		Direction: logproto.FORWARD,
+		Path:      "/loki/api/v1/query",
+		TimeTs:    ts,
+		// Hint ranges for an instant request sit in the lookback before TimeTs.
+		HintRanges: []logproto.HintTimeRange{
+			{Start: ts.Add(-4 * time.Minute), End: ts.Add(-3 * time.Minute)},
+			{Start: ts.Add(-2 * time.Minute), End: ts.Add(-time.Minute), DocumentShard: 17, DocumentShardBits: 5},
+		},
+	}
+
+	encoded, err := DefaultCodec.EncodeRequest(ctx, toEncode)
+	require.NoError(t, err)
+	require.Len(t, encoded.URL.Query()["hintRanges"], 1)
+
+	req, err := DefaultCodec.DecodeRequest(context.TODO(), encoded, nil)
+	require.NoError(t, err)
+	decoded := req.(*LokiInstantRequest)
+	require.Equal(t, toEncode.TimeTs, decoded.TimeTs)
+	require.Equal(t, toEncode.HintRanges, decoded.HintRanges)
+
+	// The querier reads the ranges through the params.
+	params, err := ParamsFromRequest(decoded)
+	require.NoError(t, err)
+	require.Equal(t, toEncode.HintRanges, params.GetHintRanges())
+}
+
+func TestLokiRequestWithStartEndClipsHintRangesWithoutMutation(t *testing.T) {
+	original := &LokiRequest{
+		StartTs: start,
+		EndTs:   end,
+		HintRanges: []logproto.HintTimeRange{
+			{Start: start.Add(-time.Minute), End: start.Add(10 * time.Minute)},
+			{Start: start.Add(20 * time.Minute), End: start.Add(40 * time.Minute), DocumentShard: 17, DocumentShardBits: 5},
+			{Start: end, End: end.Add(time.Minute)},
+		},
+	}
+
+	got := original.WithStartEnd(start.Add(5*time.Minute), start.Add(30*time.Minute)).(*LokiRequest)
+
+	require.Equal(t, []logproto.HintTimeRange{
+		{Start: start.Add(5 * time.Minute), End: start.Add(10 * time.Minute)},
+		{Start: start.Add(20 * time.Minute), End: start.Add(30 * time.Minute), DocumentShard: 17, DocumentShardBits: 5},
+	}, got.HintRanges)
+	require.Equal(t, []logproto.HintTimeRange{
+		{Start: start.Add(-time.Minute), End: start.Add(10 * time.Minute)},
+		{Start: start.Add(20 * time.Minute), End: start.Add(40 * time.Minute), DocumentShard: 17, DocumentShardBits: 5},
+		{Start: end, End: end.Add(time.Minute)},
+	}, original.HintRanges)
+}
+
+func TestLokiRequest_DataObjOptionsSurviveCopies(t *testing.T) {
+	t.Run("keeps the options when a range request changes its time range", func(t *testing.T) {
+		req := dataObjRangeRequest(true).WithStartEnd(start, start.Add(time.Minute))
+
+		require.True(t, req.(*LokiRequest).DataObjOptions.GetEligible())
+	})
+
+	t.Run("keeps the options when a range request changes its query", func(t *testing.T) {
+		req := dataObjRangeRequest(true).WithQuery(`sum(rate({app="b"}[1m]))`)
+
+		require.True(t, req.(*LokiRequest).DataObjOptions.GetEligible())
+	})
+
+	t.Run("keeps the options when an instant request changes its query", func(t *testing.T) {
+		req := dataObjInstantRequest(true).WithQuery(`sum(rate({app="b"}[1m]))`)
+
+		require.True(t, req.(*LokiInstantRequest).DataObjOptions.GetEligible())
+	})
+}
+
+func TestLokiRequest_WithDataObjOptions(t *testing.T) {
+	t.Run("returns a copy of the request that has the options", func(t *testing.T) {
+		req := dataObjRangeRequest(false)
+		options := &logproto.DataObjOptions{Eligible: true}
+
+		got := req.WithDataObjOptions(options)
+
+		require.NotSame(t, req, got)
+		require.Same(t, options, got.DataObjOptions)
+	})
+
+	t.Run("does not change the request it receives", func(t *testing.T) {
+		req := dataObjRangeRequest(true)
+		original := req.DataObjOptions
+
+		got := req.WithDataObjOptions(nil)
+
+		require.Nil(t, got.DataObjOptions)
+		require.Same(t, original, req.DataObjOptions)
+		require.True(t, original.GetEligible())
+	})
+
+	t.Run("keeps the other fields of the request", func(t *testing.T) {
+		req := dataObjRangeRequest(false)
+
+		got := req.WithDataObjOptions(&logproto.DataObjOptions{Eligible: true})
+
+		want := *req
+		want.DataObjOptions = got.DataObjOptions
+		require.Equal(t, want, *got)
+	})
+}
+
+func TestLokiInstantRequest_WithDataObjOptions(t *testing.T) {
+	t.Run("returns a copy of the request that has the options", func(t *testing.T) {
+		req := dataObjInstantRequest(false)
+		options := &logproto.DataObjOptions{Eligible: true}
+
+		got := req.WithDataObjOptions(options)
+
+		require.NotSame(t, req, got)
+		require.Same(t, options, got.DataObjOptions)
+	})
+
+	t.Run("does not change the request it receives", func(t *testing.T) {
+		req := dataObjInstantRequest(true)
+		original := req.DataObjOptions
+
+		got := req.WithDataObjOptions(nil)
+
+		require.Nil(t, got.DataObjOptions)
+		require.Same(t, original, req.DataObjOptions)
+		require.True(t, original.GetEligible())
+	})
+
+	t.Run("keeps the other fields of the request", func(t *testing.T) {
+		req := dataObjInstantRequest(false)
+
+		got := req.WithDataObjOptions(&logproto.DataObjOptions{Eligible: true})
+
+		want := *req
+		want.DataObjOptions = got.DataObjOptions
+		require.Equal(t, want, *got)
+	})
 }
 
 func Test_codec_series_EncodeRequest(t *testing.T) {
@@ -1134,6 +1386,16 @@ func Test_codec_index_stats_EncodeRequest(t *testing.T) {
 	require.Equal(t, fmt.Sprintf("%d", from.UnixNano()), got.URL.Query().Get("start"))
 	require.Equal(t, fmt.Sprintf("%d", through.UnixNano()), got.URL.Query().Get("end"))
 	require.Equal(t, `{job="foo"}`, got.URL.Query().Get("query"))
+}
+
+func Test_codec_hints_EncodeRequest(t *testing.T) {
+	ctx := user.InjectOrgID(context.Background(), "1")
+	got, err := DefaultCodec.EncodeRequest(ctx, &logproto.LoglineIndexRequest{
+		Expr: `{job="foo"}`,
+	})
+	require.Error(t, err)
+	require.Nil(t, got)
+	require.ErrorContains(t, err, "LoglineIndexRequest requires frontend.encoding=protobuf")
 }
 
 func Test_codec_seriesVolume_EncodeRequest(t *testing.T) {
@@ -1878,6 +2140,53 @@ func Test_codec_MergeResponse_DetectedFieldsResponse(t *testing.T) {
 		}
 	}
 
+	t.Run("preserves scan statistics", func(t *testing.T) {
+		first := logResponseWithScanUsage(100).Statistics
+		first.Summary.Splits = 2
+		second := logResponseWithScanUsage(200).Statistics
+		second.Summary.Splits = 3
+		firstBefore, secondBefore := first, second
+
+		for _, tc := range []struct {
+			name       string
+			statistics []stats.Result
+			wantBytes  int64
+			wantSplits int64
+		}{
+			{name: "all reported", statistics: []stats.Result{first, second}, wantBytes: 300, wantSplits: 5},
+			{name: "zero last", statistics: []stats.Result{first, {}}, wantBytes: 100, wantSplits: 2},
+			{name: "zero first", statistics: []stats.Result{{}, second}, wantBytes: 200, wantSplits: 3},
+			{name: "zero between reported responses", statistics: []stats.Result{first, {}, second}, wantBytes: 300, wantSplits: 5},
+			{name: "all zero", statistics: []stats.Result{{}, {}}},
+			{name: "single reported", statistics: []stats.Result{first}, wantBytes: 100, wantSplits: 2},
+			{name: "single zero", statistics: []stats.Result{{}}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				responses := make([]queryrangebase.Response, 0, len(tc.statistics))
+				for i, statistics := range tc.statistics {
+					responses = append(responses, &DetectedFieldsResponse{
+						Response:   &logproto.DetectedFieldsResponse{Limit: 1, Values: []string{fmt.Sprintf("value%d", i)}},
+						Statistics: statistics,
+					})
+				}
+
+				merged, err := DefaultCodec.MergeResponse(responses...)
+				require.NoError(t, err)
+				got := merged.(*DetectedFieldsResponse)
+				require.Len(t, got.Response.Values, 1, "limiting returned metadata must not limit usage")
+				require.Equal(t, tc.wantBytes, got.Statistics.Summary.TotalBytesProcessed)
+				require.Equal(t, tc.wantSplits, got.Statistics.Summary.Splits)
+
+				// A later merge with an zero-usage contribution must retain the same usage.
+				remerged, err := DefaultCodec.MergeResponse(merged, &DetectedFieldsResponse{Response: &logproto.DetectedFieldsResponse{}})
+				require.NoError(t, err)
+				require.Equal(t, got.Statistics, remerged.(*DetectedFieldsResponse).Statistics)
+				require.Equal(t, firstBefore, first, "merging must not mutate source statistics")
+				require.Equal(t, secondBefore, second, "merging must not mutate source statistics")
+			})
+		}
+	})
+
 	t.Run("merges the responses", func(t *testing.T) {
 		responses := []queryrangebase.Response{
 			&DetectedFieldsResponse{
@@ -2041,6 +2350,7 @@ var (
 					"prePredicateDecompressedRows": 0,
 					"prePredicateDecompressedBytes": 0,
 					"prePredicateDecompressedStructuredMetadataBytes": 0,
+					"sectionsResolutionMaxTime": 0,
 					"totalPageDownloadTime": 0,
 					"totalRowsAvailable": 0,
 					"wireBytesTransferred": 0
@@ -2049,7 +2359,6 @@ var (
 				"totalChunksDownloaded": 0,
 				"chunkRefsFetchTime": 0,
 				"queryReferencedStructuredMetadata": false,
-				"queryUsedV2Engine": false,
 				"pipelineWrapperFilteredLines": 2,
 				"chunkFetchFailures": 0
 			},
@@ -2086,6 +2395,7 @@ var (
 					"prePredicateDecompressedRows": 0,
 					"prePredicateDecompressedBytes": 0,
 					"prePredicateDecompressedStructuredMetadataBytes": 0,
+					"sectionsResolutionMaxTime": 0,
 					"totalPageDownloadTime": 0,
 					"totalRowsAvailable": 0,
 					"wireBytesTransferred": 0
@@ -2094,7 +2404,6 @@ var (
 				"totalChunksDownloaded": 18,
 				"chunkRefsFetchTime": 19,
 				"queryReferencedStructuredMetadata": true,
-				"queryUsedV2Engine": false,
 				"pipelineWrapperFilteredLines": 4,
 				"chunkFetchFailures": 0
 			}
@@ -2188,26 +2497,6 @@ var (
 				"requests": 0,
 				"downloadTime": 0,
 				"queryLengthServed": 0
-			},
-			"logResult": {
-				"entriesFound": 0,
-				"entriesRequested": 0,
-				"entriesStored": 0,
-				"bytesReceived": 0,
-				"bytesSent": 0,
-				"requests": 0,
-				"downloadTime": 0,
-				"queryLengthServed": 0
-			},
-			"taskResult": {
-				"entriesFound": 0,
-				"entriesRequested": 0,
-				"entriesStored": 0,
-				"bytesReceived": 0,
-				"bytesSent": 0,
-				"requests": 0,
-				"downloadTime": 0,
-				"queryLengthServed": 0
 			}
 		},
 		"summary": {
@@ -2217,7 +2506,9 @@ var (
 			"queueTime": 21,
 			"shards": 0,
 			"splits": 0,
+			"streamFirstQueries": 0,
 			"subqueries": 0,
+			"timestampFirstQueries": 0,
 			"totalBytesProcessed": 24,
 			"totalEntriesReturned": 10,
 			"totalLinesProcessed": 25,
@@ -2759,6 +3050,60 @@ func Test_codec_CountDistinctSketchResponseProtobufRoundTrip(t *testing.T) {
 	require.Equal(t, want.Response, gotCD.Response)
 }
 
+func Test_codec_EncodeResponse_LoglineStats(t *testing.T) {
+	u := &url.URL{Path: "/loki/api/v1/query_range"}
+	req := &http.Request{
+		Method:     "GET",
+		RequestURI: u.String(), // This is what the httpgrpc code looks at.
+		URL:        u,
+	}
+	encodeStats := func(t *testing.T, s stats.Result) map[string]json.RawMessage {
+		resp, err := DefaultCodec.EncodeResponse(context.Background(), req, &LokiResponse{
+			Status:     loghttp.QueryStatusSuccess,
+			Direction:  logproto.BACKWARD,
+			Version:    uint32(loghttp.VersionV1),
+			Data:       LokiData{ResultType: loghttp.ResultTypeStream, Result: []logproto.Stream{}},
+			Statistics: s,
+		})
+		require.NoError(t, err)
+
+		var body struct {
+			Data struct {
+				Stats map[string]json.RawMessage `json:"stats"`
+			} `json:"data"`
+		}
+		require.NoError(t, json.NewDecoder(resp.Body).Decode(&body))
+		return body.Data.Stats
+	}
+
+	t.Run("logline query", func(t *testing.T) {
+		got := encodeStats(t, stats.Result{Logline: &stats.Logline{
+			Outcome:       "tiny_data_skipped",
+			HintStatus:    "ok",
+			PlannedChunks: 40,
+			ScannedChunks: 40,
+		}})
+		require.Contains(t, got, "logline")
+
+		var logline map[string]any
+		require.NoError(t, json.Unmarshal(got["logline"], &logline))
+		require.ElementsMatch(t, []string{
+			"outcome", "hintStatus", "hintLookupTime", "hintRanges", "hintRangesDuration",
+			"skippedRequests", "narrowedRequests", "passthroughRequests", "plannedChunks", "scannedChunks",
+			"chunkFilterRatio", "objectRequests", "ioBytes", "ioWait", "hintWaitTime",
+		}, slices.Collect(maps.Keys(logline)), "every field is written, including zeros")
+		require.Equal(t, "tiny_data_skipped", logline["outcome"])
+		require.Equal(t, 40.0, logline["plannedChunks"])
+		require.Equal(t, 0.0, logline["chunkFilterRatio"])
+	})
+
+	t.Run("query without logline stats", func(t *testing.T) {
+		got := encodeStats(t, stats.Result{})
+		require.Contains(t, got, "index")
+		require.NotContains(t, got, "logline")
+	})
+}
+
 func Benchmark_CodecDecodeLogs(b *testing.B) {
 	ctx := context.Background()
 	u := &url.URL{Path: "/loki/api/v1/query_range"}
@@ -2893,12 +3238,13 @@ func Benchmark_CodecDecodeSeries(b *testing.B) {
 
 func Benchmark_MergeResponses(b *testing.B) {
 	responses := make([]queryrangebase.Response, 100)
+	seriesData := generateSeries()
 	for i := range responses {
 		responses[i] = &LokiSeriesResponse{
 			Status:     "200",
 			Version:    1,
 			Statistics: stats.Result{},
-			Data:       generateSeries(),
+			Data:       seriesData,
 		}
 	}
 
@@ -2951,4 +3297,157 @@ func generateSeries() (res []logproto.SeriesIdentifier) {
 		res = append(res, logproto.SeriesIdentifier{Labels: labels})
 	}
 	return res
+}
+
+const streamFirstQuery = `sum(count_over_time({app="a"}[1m]))`
+
+func dataObjRangeRequest(eligible bool) *LokiRequest {
+	return &LokiRequest{
+		Query:          streamFirstQuery,
+		Limit:          100,
+		Step:           60000,
+		Direction:      logproto.FORWARD,
+		Path:           "/loki/api/v1/query_range",
+		StartTs:        start,
+		EndTs:          end,
+		DataObjOptions: dataObjOptionsFor(eligible),
+	}
+}
+
+func dataObjInstantRequest(eligible bool) *LokiInstantRequest {
+	return &LokiInstantRequest{
+		Query:          streamFirstQuery,
+		Limit:          100,
+		Direction:      logproto.FORWARD,
+		Path:           "/loki/api/v1/query",
+		TimeTs:         start,
+		DataObjOptions: dataObjOptionsFor(eligible),
+	}
+}
+
+func Test_codec_DetectedFieldsStatisticsProtobufRoundTrip(t *testing.T) {
+	t.Run("older producer without statistics", func(t *testing.T) {
+		// Field 1 contains an empty metadata response; field 3 (statistics)
+		// is absent, as in responses produced before statistics were added.
+		var response DetectedFieldsResponse
+		require.NoError(t, response.Unmarshal([]byte{0x0a, 0x00}))
+		require.Equal(t, stats.Result{}, response.Statistics)
+	})
+
+	for _, tc := range []struct {
+		name       string
+		statistics stats.Result
+	}{
+		{name: "zero usage", statistics: stats.Result{}},
+		{name: "scanned logs", statistics: stats.Result{Summary: stats.Summary{TotalBytesProcessed: 1024, Splits: 2}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			want := &DetectedFieldsResponse{Response: &logproto.DetectedFieldsResponse{Values: []string{"value"}}, Statistics: tc.statistics}
+			request := httptest.NewRequest(http.MethodGet, "/loki/api/v1/detected_fields", nil)
+			request.Header.Set("Accept", ProtobufType)
+			encoded, err := DefaultCodec.EncodeResponse(context.Background(), request, want)
+			require.NoError(t, err)
+			defer encoded.Body.Close()
+			decoded, err := DefaultCodec.DecodeResponse(context.Background(), encoded, &DetectedFieldsRequest{})
+			require.NoError(t, err)
+			require.Equal(t, want.Statistics, decoded.(*DetectedFieldsResponse).Statistics)
+			require.Equal(t, want.Response, decoded.(*DetectedFieldsResponse).Response)
+		})
+	}
+}
+
+func Test_codec_DetectedFieldsJSONRoundTrip(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		metadata *logproto.DetectedFieldsResponse
+		bytes    int64
+	}{
+		{name: "fields", metadata: &logproto.DetectedFieldsResponse{Limit: 10, Fields: []*logproto.DetectedField{
+			{Label: "message", Type: logproto.DetectedFieldString, Cardinality: 2, Parsers: []string{"json"}, JsonPath: []string{"message"}},
+		}}, bytes: 1024},
+		{name: "values", metadata: &logproto.DetectedFieldsResponse{Limit: 10, Values: []string{"hello", "world"}}, bytes: 2048},
+		{name: "empty result with scanned bytes", metadata: &logproto.DetectedFieldsResponse{}, bytes: 4096},
+		{name: "zero usage", metadata: &logproto.DetectedFieldsResponse{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			usage := logResponseWithScanUsage(tc.bytes).Statistics
+			want := &DetectedFieldsResponse{Response: tc.metadata, Statistics: usage}
+			request := httptest.NewRequest(http.MethodGet, "/loki/api/v1/detected_fields", nil)
+			encoded, err := DefaultCodec.EncodeResponse(context.Background(), request, want)
+			require.NoError(t, err)
+			defer encoded.Body.Close()
+			body, err := io.ReadAll(encoded.Body)
+			require.NoError(t, err)
+
+			// The new stats field must not change or nest existing metadata fields.
+			var fields map[string]json.RawMessage
+			require.NoError(t, json.Unmarshal(body, &fields))
+			require.Contains(t, fields, "stats")
+			delete(fields, "stats")
+			metadataJSON, err := json.Marshal(fields)
+			require.NoError(t, err)
+			originalJSON, err := json.Marshal(tc.metadata)
+			require.NoError(t, err)
+			require.JSONEq(t, string(originalJSON), string(metadataJSON))
+
+			// Both the internal codec and the public HTTP model retain statistics.
+			encoded.Body = io.NopCloser(bytes.NewReader(body))
+			decoded, err := DefaultCodec.DecodeResponse(context.Background(), encoded, &DetectedFieldsRequest{})
+			require.NoError(t, err)
+			require.Equal(t, tc.metadata, decoded.(*DetectedFieldsResponse).Response)
+			require.Equal(t, usage, decoded.(*DetectedFieldsResponse).Statistics)
+			var clientResponse loghttp.DetectedFieldsResponse
+			require.NoError(t, json.Unmarshal(body, &clientResponse))
+			require.Equal(t, usage, clientResponse.Statistics)
+		})
+	}
+}
+
+func usageHeaderResponse(kind string, n int64) queryrangebase.Response {
+	statistics := stats.Result{Querier: stats.Querier{Store: stats.Store{Chunk: stats.Chunk{DecompressedBytes: n}}}}
+	statistics.ComputeSummary(time.Second, 0, 0)
+	if kind == "fields" {
+		return &DetectedFieldsResponse{Response: &logproto.DetectedFieldsResponse{}, Statistics: statistics}
+	}
+	if kind == "logs" {
+		return &LokiResponse{Status: "success", Direction: logproto.FORWARD, Limit: 100,
+			Statistics: statistics, Data: LokiData{ResultType: loghttp.ResultTypeStream, Result: []logproto.Stream{
+				{Labels: `{app="test"}`, Entries: []logproto.Entry{{Timestamp: time.Unix(1, 0), Line: strings.Repeat("log line ", 256)}}},
+			}}}
+	}
+	return &LokiPromResponse{Statistics: statistics, Response: &queryrangebase.PrometheusResponse{
+		Status: "success", Data: queryrangebase.PrometheusData{ResultType: kind},
+	}}
+}
+
+func TestQueryUsageHeaderEncodings(t *testing.T) {
+	for _, tc := range []struct {
+		kind      string
+		path      string
+		encodings []string
+	}{
+		{"logs", "/loki/api/v1/query_range", []string{JSONType, ProtobufType, ParquetType}},
+		{"vector", "/loki/api/v1/query", []string{JSONType, ProtobufType, ParquetType}},
+		{"matrix", "/loki/api/v1/query_range", []string{JSONType, ProtobufType, ParquetType}},
+		{"fields", "/loki/api/v1/detected_fields", []string{JSONType, ProtobufType}},
+	} {
+		// Zero covers a response with no newly scanned bytes, including cache hits.
+		// Values above 2^53 must retain integer precision in the header.
+		for _, n := range []int64{0, 9007199254740993} {
+			for _, accept := range tc.encodings {
+				t.Run(fmt.Sprintf("%s/%d/%s", tc.kind, n, accept), func(t *testing.T) {
+					response := usageHeaderResponse(tc.kind, n)
+					req := httptest.NewRequest(http.MethodGet, tc.path, nil)
+					req.Header.Set("Accept", accept)
+					ctx := user.InjectOrgID(context.Background(), "test")
+
+					actual, err := DefaultCodec.EncodeResponse(ctx, req, response)
+					require.NoError(t, err)
+					defer actual.Body.Close()
+					require.Equal(t, strconv.FormatInt(n, 10), actual.Header.Get(httpreq.LokiQueryBytesProcessedHeader))
+					require.Equal(t, strings.ToLower(accept), strings.ToLower(actual.Header.Get("Content-Type")))
+				})
+			}
+		}
+	}
 }

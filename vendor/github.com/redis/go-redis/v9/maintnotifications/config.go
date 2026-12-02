@@ -221,7 +221,7 @@ func (c *Config) ApplyDefaultsWithPoolSize(poolSize int) *Config {
 // This ensures that partially configured structs get sensible defaults for missing fields.
 func (c *Config) ApplyDefaultsWithPoolConfig(poolSize int, maxActiveConns int) *Config {
 	if c == nil {
-		return DefaultConfig().ApplyDefaultsWithPoolSize(poolSize)
+		return DefaultConfig().ApplyDefaultsWithPoolConfig(poolSize, maxActiveConns)
 	}
 
 	defaults := DefaultConfig()
@@ -311,8 +311,8 @@ func (c *Config) ApplyDefaultsWithPoolConfig(poolSize int, maxActiveConns int) *
 	}
 
 	if internal.LogLevel.DebugOrAbove() {
-		internal.Logger.Printf(context.Background(), logs.DebugLoggingEnabled())
-		internal.Logger.Printf(context.Background(), logs.ConfigDebug(result))
+		internal.Logger.Printf(context.Background(), "%s", logs.DebugLoggingEnabled())
+		internal.Logger.Printf(context.Background(), "%s", logs.ConfigDebug(result))
 	}
 	return result
 }

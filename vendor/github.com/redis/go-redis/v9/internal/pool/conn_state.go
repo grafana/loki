@@ -263,11 +263,25 @@ func (sm *ConnStateMachine) AwaitAndTransition(
 	sm.waiterCount.Add(1)
 	sm.mu.Unlock()
 
+	// Re-check now that the waiter is visible. A transition that happened
+	// between the fast path above and the enqueue found no waiter to notify,
+	// so without this the waiter would sleep until its context expires.
+	sm.notifyWaiters()
+
 	// Wait for state change or timeout
 	select {
 	case <-ctx.Done():
 		// Timeout or cancellation - remove from queue
 		sm.mu.Lock()
+		// notifyWaiters removes the waiter and sends on w.done under sm.mu, so
+		// a value here means it was served before we got the lock: report the
+		// transition and don't decrement waiterCount again.
+		select {
+		case err := <-w.done:
+			sm.mu.Unlock()
+			return sm.GetState(), err
+		default:
+		}
 		sm.waiters.Remove(elem)
 		sm.waiterCount.Add(-1)
 		sm.mu.Unlock()
@@ -305,27 +319,39 @@ func (sm *ConnStateMachine) notifyWaiters() {
 	currentState := sm.GetState()
 
 	for {
+		// StateClosed is terminal: no waiter can ever match a valid transition
+		// again, so wake every parked waiter immediately instead of leaving it
+		// blocked until its context expires.
+		if currentState == StateClosed {
+			for elem := sm.waiters.Front(); elem != nil; {
+				next := elem.Next()
+				w := elem.Value.(*waiter)
+				sm.waiters.Remove(elem)
+				sm.waiterCount.Add(-1)
+				w.done <- ErrStateMachineClosed
+				elem = next
+			}
+			return
+		}
+
 		processed := false
 
 		for elem := sm.waiters.Front(); elem != nil; elem = elem.Next() {
 			w := elem.Value.(*waiter)
 
 			if _, valid := w.validStates[currentState]; valid {
-				sm.waiters.Remove(elem)
-				sm.waiterCount.Add(-1)
-
 				if sm.state.CompareAndSwap(uint32(currentState), uint32(w.targetState)) {
+					sm.waiters.Remove(elem)
+					sm.waiterCount.Add(-1)
 					w.done <- nil
 					currentState = w.targetState
-					processed = true
-					break
 				} else {
-					sm.waiters.PushFront(w)
-					sm.waiterCount.Add(1)
+					// State changed concurrently. Keep the waiter where it is:
+					// AwaitAndTransition holds elem and removes it on timeout.
 					currentState = sm.GetState()
-					processed = true
-					break
 				}
+				processed = true
+				break
 			}
 		}
 

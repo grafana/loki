@@ -10,7 +10,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/grafana/loki/v3/pkg/logqlmodel"
+	logqlerr "github.com/grafana/loki/v3/pkg/logql/errors"
 )
 
 func Test_labelSampleExtractor_Extract(t *testing.T) {
@@ -209,7 +209,6 @@ func Test_labelSampleExtractor_Extract(t *testing.T) {
 			wantLbs: labels.FromStrings("__error__", "SampleExtractionErr",
 				"__error_details__", "strconv.ParseFloat: parsing \"not_a_number\": invalid syntax",
 				"bar", "foo",
-				"foo", "not_a_number",
 			),
 			wantOk: true,
 		},
@@ -223,7 +222,6 @@ func Test_labelSampleExtractor_Extract(t *testing.T) {
 			wantLbs: labels.FromStrings("__error__", "SampleExtractionErr",
 				"__error_details__", "strconv.ParseFloat: parsing \"not_a_number\": invalid syntax",
 				"bar", "foo",
-				"foo", "not_a_number",
 			),
 			wantOk: true,
 		},
@@ -247,7 +245,6 @@ func Test_labelSampleExtractor_Extract(t *testing.T) {
 			wantLbs: labels.FromStrings("__error__", "SampleExtractionErr",
 				"__error_details__", "time: invalid duration \"not_a_number\"",
 				"bar", "foo",
-				"foo", "not_a_number",
 			),
 			wantOk: true,
 			line:   "foo=not_a_number",
@@ -255,7 +252,7 @@ func Test_labelSampleExtractor_Extract(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			sample, ok := tt.ex.ForStream(tt.in).Process(0, []byte(tt.line), tt.structuredMetadata)
+			sample, ok := tt.ex.ForStream(tt.in).Process(0, UnsafeBytes{UnsafeData: []byte(tt.line)}, tt.structuredMetadata)
 			require.Equal(t, tt.wantOk, ok)
 			if ok {
 				require.Equal(t, tt.want, sample.Value)
@@ -281,8 +278,8 @@ func Test_Extract_ExpectedLabels(t *testing.T) {
 	require.Equal(t, labels.FromStrings("foo", "json"), sample.Labels.Labels())
 
 }
-func TestLabelExtractorWithStages(t *testing.T) {
 
+func TestLabelExtractorWithStages(t *testing.T) {
 	// A helper type to check if particular logline should be skipped
 	// during `ProcessLine` or got correct sample value extracted.
 	type checkLine struct {
@@ -341,6 +338,36 @@ func TestLabelExtractorWithStages(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("a label filter before the parser does not make the parser read past the unwrapped label", func(t *testing.T) {
+		pre := Stages{
+			NewStringLabelFilter(labels.MustNewMatcher(labels.MatchEqual, "detected_level", "error")),
+			NewJSONParser(false),
+		}
+		ex := mustSampleExtractor(LabelExtractorWithStages("x", ConvertFloat, nil, false, true, pre, NoopStage))
+
+		sample, ok := ex.ForStream(labels.FromStrings("bar", "foo")).
+			Process(0, UnsafeBytes{UnsafeData: []byte(`{"x":"1.5","y":{"z":`)}, labels.FromStrings("detected_level", "error"))
+		require.True(t, ok)
+		require.Equal(t, 1.5, sample.Value)
+		require.Empty(t, sample.Labels.Labels())
+	})
+
+	t.Run("a post filter makes the parser extract the label it reads", func(t *testing.T) {
+		pre := Stages{
+			NewStringLabelFilter(labels.MustNewMatcher(labels.MatchEqual, "detected_level", "error")),
+			NewJSONParser(false),
+		}
+		postFilter := NewStringLabelFilter(labels.MustNewMatcher(labels.MatchEqual, "level", "error"))
+		sse := mustSampleExtractor(LabelExtractorWithStages("x", ConvertFloat, nil, false, true, pre, postFilter)).
+			ForStream(labels.FromStrings("bar", "foo"))
+		metadata := labels.FromStrings("detected_level", "error")
+
+		_, ok := sse.Process(0, UnsafeBytes{UnsafeData: []byte(`{"x":"1.5","level":"error"}`)}, metadata)
+		require.True(t, ok)
+		_, ok = sse.Process(0, UnsafeBytes{UnsafeData: []byte(`{"x":"1.5","level":"info"}`)}, metadata)
+		require.False(t, ok)
+	})
 }
 
 func TestDistinctValueSampleExtractor(t *testing.T) {
@@ -349,7 +376,7 @@ func TestDistinctValueSampleExtractor(t *testing.T) {
 
 	t.Run("hashes distinct values and groups labels", func(t *testing.T) {
 		sample, ok := ex.ForStream(labels.FromStrings("mac", "aa:bb", "version", "1", "extra", "x")).
-			Process(0, []byte("line"), labels.EmptyLabels())
+			Process(0, UnsafeBytes{UnsafeData: []byte("line")}, labels.EmptyLabels())
 		require.True(t, ok)
 		require.Equal(t, labels.FromStrings("version", "1"), sample.Labels.Labels())
 		require.Equal(t, xxhash.Sum64String("aa:bb"), math.Float64bits(sample.Value))
@@ -357,15 +384,30 @@ func TestDistinctValueSampleExtractor(t *testing.T) {
 
 	t.Run("skips missing values", func(t *testing.T) {
 		_, ok := ex.ForStream(labels.FromStrings("version", "1")).
-			Process(0, []byte("line"), labels.EmptyLabels())
+			Process(0, UnsafeBytes{UnsafeData: []byte("line")}, labels.EmptyLabels())
 		require.False(t, ok)
 	})
 
 	t.Run("reads structured metadata", func(t *testing.T) {
 		sample, ok := ex.ForStream(labels.FromStrings("version", "2")).
-			Process(0, []byte("line"), labels.FromStrings("mac", "cc:dd"))
+			Process(0, UnsafeBytes{UnsafeData: []byte("line")}, labels.FromStrings("mac", "cc:dd"))
 		require.True(t, ok)
 		require.Equal(t, xxhash.Sum64String("cc:dd"), math.Float64bits(sample.Value))
+	})
+
+	t.Run("a label filter before the parser does not make the parser report its error", func(t *testing.T) {
+		stages := []Stage{
+			NewStringLabelFilter(labels.MustNewMatcher(labels.MatchEqual, "detected_level", "error")),
+			NewJSONParser(false),
+		}
+		ex, err := NewDistinctValueSampleExtractor("x", stages, nil, false, true)
+		require.NoError(t, err)
+
+		sample, ok := ex.ForStream(labels.FromStrings("version", "1")).
+			Process(0, UnsafeBytes{UnsafeData: []byte(`{"x":"v","y":{"z":`)}, labels.FromStrings("detected_level", "error"))
+		require.True(t, ok)
+		require.Equal(t, xxhash.Sum64String("v"), math.Float64bits(sample.Value))
+		require.Empty(t, sample.Labels.Labels())
 	})
 }
 
@@ -382,7 +424,7 @@ func TestNewDistinctValueSampleExtractorAllowsEmptyGroups(t *testing.T) {
 		require.NoError(t, err)
 
 		sample, ok := ex.ForStream(labels.FromStrings("mac", "aa:bb", "job", "devices", "version", "1")).
-			Process(0, []byte("line"), labels.EmptyLabels())
+			Process(0, UnsafeBytes{UnsafeData: []byte("line")}, labels.EmptyLabels())
 		require.True(t, ok)
 		require.Equal(t, xxhash.Sum64String("aa:bb"), math.Float64bits(sample.Value))
 		require.Equal(t, labels.FromStrings("job", "devices", "version", "1"), sample.Labels.Labels())
@@ -393,7 +435,7 @@ func TestNewDistinctValueSampleExtractorAllowsEmptyGroups(t *testing.T) {
 		require.NoError(t, err)
 
 		sample, ok := ex.ForStream(labels.FromStrings("mac", "aa:bb", "version", "1")).
-			Process(0, []byte("line"), labels.EmptyLabels())
+			Process(0, UnsafeBytes{UnsafeData: []byte("line")}, labels.EmptyLabels())
 		require.True(t, ok)
 		require.Equal(t, xxhash.Sum64String("aa:bb"), math.Float64bits(sample.Value))
 		require.Equal(t, labels.EmptyLabels(), sample.Labels.Labels())
@@ -416,7 +458,7 @@ func TestNewLineSampleExtractor(t *testing.T) {
 	)
 
 	sse := se.ForStream(lbs)
-	sample, ok := sse.Process(0, []byte(`foo`), labels.EmptyLabels())
+	sample, ok := sse.Process(0, UnsafeBytes{UnsafeData: []byte(`foo`)}, labels.EmptyLabels())
 	require.True(t, ok)
 	require.Equal(t, 1., sample.Value)
 	assertLabelResult(t, lbs, sample.Labels)
@@ -431,14 +473,57 @@ func TestNewLineSampleExtractor(t *testing.T) {
 	require.NoError(t, err)
 
 	sse = se.ForStream(lbs)
-	sample, ok = sse.Process(0, []byte(`foo`), labels.EmptyLabels())
+	sample, ok = sse.Process(0, UnsafeBytes{UnsafeData: []byte(`foo`)}, labels.EmptyLabels())
 	require.True(t, ok)
 	require.Equal(t, 3., sample.Value)
 	assertLabelResult(t, labels.FromStrings("namespace", "dev"), sample.Labels)
 
 	sse = se.ForStream(lbs)
-	_, ok = sse.Process(0, []byte(`nope`), labels.EmptyLabels())
+	_, ok = sse.Process(0, UnsafeBytes{UnsafeData: []byte(`nope`)}, labels.EmptyLabels())
 	require.False(t, ok)
+
+	t.Run("a filter on __error__ before the parser keeps the parser reporting its error", func(t *testing.T) {
+		stages := Stages{
+			NewStringLabelFilter(labels.MustNewMatcher(labels.MatchEqual, logqlerr.ErrorLabel, "")),
+			NewJSONParser(false),
+		}
+		se, err := NewLineSampleExtractor(CountExtractor, stages, nil, false, true)
+		require.NoError(t, err)
+
+		sample, ok := se.ForStream(lbs).Process(0, UnsafeBytes{UnsafeData: []byte(`not json`)}, labels.EmptyLabels())
+		require.True(t, ok)
+		require.Equal(t, "JSONParserErr", sample.Labels.Labels().Get(logqlerr.ErrorLabel))
+	})
+
+	t.Run("a label filter before the parser does not make the parser report its error when no label is kept", func(t *testing.T) {
+		stages := Stages{
+			NewStringLabelFilter(labels.MustNewMatcher(labels.MatchEqual, "detected_level", "error")),
+			NewJSONParser(false),
+		}
+		se, err := NewLineSampleExtractor(CountExtractor, stages, nil, false, true)
+		require.NoError(t, err)
+
+		sample, ok := se.ForStream(lbs).Process(0, UnsafeBytes{UnsafeData: []byte(`not json`)}, labels.FromStrings("detected_level", "error"))
+		require.True(t, ok)
+		assertLabelResult(t, labels.EmptyLabels(), sample.Labels)
+	})
+
+	t.Run("a label filter after the parser still makes the parser extract", func(t *testing.T) {
+		stages := Stages{
+			NewStringLabelFilter(labels.MustNewMatcher(labels.MatchEqual, "detected_level", "error")),
+			NewLogfmtParser(false, false),
+			NewStringLabelFilter(labels.MustNewMatcher(labels.MatchEqual, "level", "error")),
+		}
+		se, err := NewLineSampleExtractor(CountExtractor, stages, nil, false, true)
+		require.NoError(t, err)
+		sse := se.ForStream(lbs)
+		metadata := labels.FromStrings("detected_level", "error")
+
+		_, ok := sse.Process(0, UnsafeBytes{UnsafeData: []byte(`level=error`)}, metadata)
+		require.True(t, ok)
+		_, ok = sse.Process(0, UnsafeBytes{UnsafeData: []byte(`level=info`)}, metadata)
+		require.False(t, ok)
+	})
 }
 
 func TestNewLineSampleExtractorWithStructuredMetadata(t *testing.T) {
@@ -452,7 +537,7 @@ func TestNewLineSampleExtractorWithStructuredMetadata(t *testing.T) {
 	require.NoError(t, err)
 
 	sse := se.ForStream(lbs)
-	sample, ok := sse.Process(0, []byte(`foo`), structuredMetadata)
+	sample, ok := sse.Process(0, UnsafeBytes{UnsafeData: []byte(`foo`)}, structuredMetadata)
 	require.True(t, ok)
 	require.Equal(t, 1., sample.Value)
 	assertLabelResult(t, expectedLabelsResults, sample.Labels)
@@ -465,7 +550,7 @@ func TestNewLineSampleExtractorWithStructuredMetadata(t *testing.T) {
 	// test duplicated structured metadata with stream labels
 	expectedLabelsResults = appendLabel(lbs, "foo_extracted", "baz")
 	expectedLabelsResults = appendLabels(expectedLabelsResults, structuredMetadata)
-	sample, ok = sse.Process(0, []byte(`foo`), appendLabel(structuredMetadata, "foo", "baz"))
+	sample, ok = sse.Process(0, UnsafeBytes{UnsafeData: []byte(`foo`)}, appendLabel(structuredMetadata, "foo", "baz"))
 	require.True(t, ok)
 	require.Equal(t, 1., sample.Value)
 	assertLabelResult(t, expectedLabelsResults, sample.Labels)
@@ -483,13 +568,13 @@ func TestNewLineSampleExtractorWithStructuredMetadata(t *testing.T) {
 	require.NoError(t, err)
 
 	sse = se.ForStream(lbs)
-	sample, ok = sse.Process(0, []byte(`foo`), structuredMetadata)
+	sample, ok = sse.Process(0, UnsafeBytes{UnsafeData: []byte(`foo`)}, structuredMetadata)
 	require.True(t, ok)
 	require.Equal(t, 3., sample.Value)
 	assertLabelResult(t, labels.FromStrings("foo", "bar"), sample.Labels)
 
 	sse = se.ForStream(lbs)
-	_, ok = sse.Process(0, []byte(`nope`), labels.EmptyLabels())
+	_, ok = sse.Process(0, UnsafeBytes{UnsafeData: []byte(`nope`)}, labels.EmptyLabels())
 	require.False(t, ok)
 }
 
@@ -527,7 +612,7 @@ func TestFilteringSampleExtractor(t *testing.T) {
 
 	for _, test := range tt {
 		t.Run(test.name, func(t *testing.T) {
-			_, ok := se.ForStream(test.labels).Process(test.ts, []byte(test.line), test.structuredMetadata)
+			_, ok := se.ForStream(test.labels).Process(test.ts, UnsafeBytes{UnsafeData: []byte(test.line)}, test.structuredMetadata)
 			require.Equal(t, test.ok, ok)
 
 			_, ok = se.ForStream(test.labels).ProcessString(test.ts, test.line, test.structuredMetadata)
@@ -561,7 +646,7 @@ func (p *stubStreamExtractor) BaseLabels() LabelsResult {
 
 func (p *stubStreamExtractor) Process(
 	_ int64,
-	_ []byte,
+	_ UnsafeBytes,
 	structuredMetadata labels.Labels,
 ) (ExtractedSample, bool) {
 	builder := NewBaseLabelsBuilder().ForLabels(labels.FromStrings("foo", "bar"), 0)
@@ -590,7 +675,7 @@ func TestLineSampleExtractor_ForStream_ShouldReturnOptimizedExtractorWhenOutputH
 	// constant fast path against. (ForStream auto-selects the constant path, so there is no other way to
 	// get the builder path for the same grouping.)
 	builderExtractor := func(groups []string, streamLabels labels.Labels) StreamSampleExtractor {
-		base := NewBaseLabelsBuilderWithGrouping(groups, NewParserHint(nil, groups, false, false, "", nil), false, false)
+		base := NewBaseLabelsBuilderWithGrouping(groups, NewParserHint(nil, groups, false, false, ""), false, false)
 		return &streamLineSampleExtractor{Stage: NoopStage, LineExtractor: CountExtractor, builder: base.ForLabels(streamLabels, base.Hash(streamLabels))}
 	}
 
@@ -607,9 +692,9 @@ func TestLineSampleExtractor_ForStream_ShouldReturnOptimizedExtractorWhenOutputH
 		require.Equal(t, ref.BaseLabels().String(), fsse.BaseLabels().String())
 
 		for i := 0; i < 3; i++ {
-			fs, ok := fsse.Process(int64(i), []byte("line"), labels.EmptyLabels())
+			fs, ok := fsse.Process(int64(i), UnsafeBytes{UnsafeData: []byte("line")}, labels.EmptyLabels())
 			require.True(t, ok)
-			rs, ok := ref.Process(int64(i), []byte("line"), labels.EmptyLabels())
+			rs, ok := ref.Process(int64(i), UnsafeBytes{UnsafeData: []byte("line")}, labels.EmptyLabels())
 			require.True(t, ok)
 			require.Equal(t, 1., fs.Value)
 			require.Equal(t, rs.Labels.String(), fs.Labels.String())
@@ -628,9 +713,9 @@ func TestLineSampleExtractor_ForStream_ShouldReturnOptimizedExtractorWhenOutputH
 		require.IsType(t, &noopConstantLabelStreamExtractor{}, fsse)
 
 		sm := labels.FromStrings("namespace", "override", "trace_id", "t1")
-		fs, ok := fsse.Process(0, []byte("line"), sm)
+		fs, ok := fsse.Process(0, UnsafeBytes{UnsafeData: []byte("line")}, sm)
 		require.True(t, ok)
-		rs, ok := builderExtractor([]string{"namespace"}, lbs).Process(0, []byte("line"), sm)
+		rs, ok := builderExtractor([]string{"namespace"}, lbs).Process(0, UnsafeBytes{UnsafeData: []byte("line")}, sm)
 		require.True(t, ok)
 		require.Equal(t, rs.Labels.String(), fs.Labels.String())
 		assertLabelResult(t, labels.FromStrings("namespace", "dev"), fs.Labels)
@@ -642,7 +727,7 @@ func TestLineSampleExtractor_ForStream_ShouldReturnOptimizedExtractorWhenOutputH
 		sse := se.ForStream(lbs)
 		require.IsType(t, &noopConstantLabelStreamExtractor{}, sse)
 
-		fs, ok := sse.Process(0, []byte("line"), labels.EmptyLabels())
+		fs, ok := sse.Process(0, UnsafeBytes{UnsafeData: []byte("line")}, labels.EmptyLabels())
 		require.True(t, ok)
 		require.Equal(t, 1., fs.Value)
 		assertLabelResult(t, labels.EmptyLabels(), fs.Labels)
@@ -654,7 +739,7 @@ func TestLineSampleExtractor_ForStream_ShouldReturnOptimizedExtractorWhenOutputH
 		sse := se.ForStream(lbs)
 		require.IsType(t, &noopConstantLabelStreamExtractor{}, sse)
 
-		s1, ok := sse.Process(0, []byte("hello"), labels.EmptyLabels())
+		s1, ok := sse.Process(0, UnsafeBytes{UnsafeData: []byte("hello")}, labels.EmptyLabels())
 		require.True(t, ok)
 		require.Equal(t, 5., s1.Value)
 		assertLabelResult(t, labels.FromStrings("namespace", "dev"), s1.Labels)
@@ -671,7 +756,7 @@ func TestLineSampleExtractor_ForStream_ShouldReturnOptimizedExtractorWhenOutputH
 		sse := se.ForStream(lbs)
 		require.IsType(t, &streamLineSampleExtractor{}, sse)
 
-		s, ok := sse.Process(0, []byte("x"), labels.FromStrings("trace_id", "t1"))
+		s, ok := sse.Process(0, UnsafeBytes{UnsafeData: []byte("x")}, labels.FromStrings("trace_id", "t1"))
 		require.True(t, ok)
 		assertLabelResult(t, appendLabels(lbs, labels.FromStrings("trace_id", "t1")), s.Labels)
 	})
@@ -694,12 +779,12 @@ func TestLineSampleExtractor_ForStream_ShouldReturnOptimizedExtractorWhenOutputH
 
 		assertLabelResult(t, lbs, sse.BaseLabels())
 
-		s, ok := sse.Process(0, []byte("keep me"), labels.EmptyLabels())
+		s, ok := sse.Process(0, UnsafeBytes{UnsafeData: []byte("keep me")}, labels.EmptyLabels())
 		require.True(t, ok)
 		require.Equal(t, 1., s.Value)
 		assertLabelResult(t, labels.FromStrings("namespace", "dev"), s.Labels)
 
-		_, ok = sse.Process(0, []byte("drop me"), labels.EmptyLabels())
+		_, ok = sse.Process(0, UnsafeBytes{UnsafeData: []byte("drop me")}, labels.EmptyLabels())
 		require.False(t, ok)
 	})
 
@@ -712,7 +797,7 @@ func TestLineSampleExtractor_ForStream_ShouldReturnOptimizedExtractorWhenOutputH
 		sse := se.ForStream(lbs)
 		require.IsType(t, &streamLineSampleExtractor{}, sse)
 
-		s, ok := sse.Process(0, []byte("line"), labels.EmptyLabels())
+		s, ok := sse.Process(0, UnsafeBytes{UnsafeData: []byte("line")}, labels.EmptyLabels())
 		require.True(t, ok)
 		require.Equal(t, 1., s.Value)
 	})
@@ -726,7 +811,7 @@ func TestLineSampleExtractor_ForStream_ShouldReturnOptimizedExtractorWhenOutputH
 		sse := se.ForStream(lbs)
 		require.IsType(t, &filteredConstantLabelStreamExtractor{}, sse)
 
-		s, ok := sse.Process(0, []byte("line"), labels.EmptyLabels())
+		s, ok := sse.Process(0, UnsafeBytes{UnsafeData: []byte("line")}, labels.EmptyLabels())
 		require.True(t, ok)
 		require.Equal(t, 1., s.Value)
 		assertLabelResult(t, labels.FromStrings("namespace", "dev"), s.Labels)
@@ -741,7 +826,7 @@ func TestLineSampleExtractor_ForStream_ShouldReturnOptimizedExtractorWhenOutputH
 		sse := se.ForStream(lbs)
 		require.IsType(t, &filteredConstantLabelStreamExtractor{}, sse)
 
-		_, ok := sse.Process(0, []byte("line"), labels.EmptyLabels())
+		_, ok := sse.Process(0, UnsafeBytes{UnsafeData: []byte("line")}, labels.EmptyLabels())
 		require.False(t, ok)
 	})
 
@@ -755,13 +840,13 @@ func TestLineSampleExtractor_ForStream_ShouldReturnOptimizedExtractorWhenOutputH
 		require.IsType(t, &streamLineSampleExtractor{}, sse)
 
 		// The builder path adds the metadata, so the filter matches the line carrying trace_id=t1.
-		s, ok := sse.Process(0, []byte("line"), labels.FromStrings("trace_id", "t1"))
+		s, ok := sse.Process(0, UnsafeBytes{UnsafeData: []byte("line")}, labels.FromStrings("trace_id", "t1"))
 		require.True(t, ok)
 		require.Equal(t, 1., s.Value)
 		assertLabelResult(t, labels.FromStrings("namespace", "dev"), s.Labels)
 
 		// A line whose metadata does not match is dropped.
-		_, ok = sse.Process(0, []byte("line"), labels.FromStrings("trace_id", "other"))
+		_, ok = sse.Process(0, UnsafeBytes{UnsafeData: []byte("line")}, labels.FromStrings("trace_id", "other"))
 		require.False(t, ok)
 	})
 
@@ -780,9 +865,9 @@ func TestLineSampleExtractor_ForStream_ShouldReturnOptimizedExtractorWhenOutputH
 
 		a := labels.FromStrings("app", "a")
 		b := labels.FromStrings("app", "b")
-		ra, ok := se.ForStream(a).Process(0, []byte("x"), labels.EmptyLabels())
+		ra, ok := se.ForStream(a).Process(0, UnsafeBytes{UnsafeData: []byte("x")}, labels.EmptyLabels())
 		require.True(t, ok)
-		rb, ok := se.ForStream(b).Process(0, []byte("x"), labels.EmptyLabels())
+		rb, ok := se.ForStream(b).Process(0, UnsafeBytes{UnsafeData: []byte("x")}, labels.EmptyLabels())
 		require.True(t, ok)
 		assertLabelResult(t, a, ra.Labels)
 		assertLabelResult(t, b, rb.Labels)
@@ -811,16 +896,16 @@ func TestLineSampleExtractor_ForStream_FilteredConstantIsolatesFromSiblingStream
 
 	// Interleave A → B → A. B's line carries namespace="prod" in metadata; it does not match namespace="dev"
 	// and is dropped, but it leaves namespace="prod" in the shared builder overlay.
-	ra, ok := seA.Process(0, []byte("line"), labels.EmptyLabels())
+	ra, ok := seA.Process(0, UnsafeBytes{UnsafeData: []byte("line")}, labels.EmptyLabels())
 	require.True(t, ok)
 	assertLabelResult(t, labels.FromStrings("app", "a"), ra.Labels)
 
-	_, ok = seB.Process(0, []byte("line"), labels.FromStrings("namespace", "prod"))
+	_, ok = seB.Process(0, UnsafeBytes{UnsafeData: []byte("line")}, labels.FromStrings("namespace", "prod"))
 	require.False(t, ok)
 
 	// A's own stream label namespace="dev" matches, so its line must still be kept — not dropped because
 	// of B's leftover metadata.
-	ra, ok = seA.Process(0, []byte("line"), labels.EmptyLabels())
+	ra, ok = seA.Process(0, UnsafeBytes{UnsafeData: []byte("line")}, labels.EmptyLabels())
 	require.True(t, ok, "stream A must match its own namespace stream label, not stream B's leftover metadata")
 	require.Equal(t, 1., ra.Value)
 	assertLabelResult(t, labels.FromStrings("app", "a"), ra.Labels)
@@ -830,10 +915,12 @@ func TestLineSampleExtractor_ForStream_FilteredConstantIsolatesFromSiblingStream
 // whose structured metadata carries __error__ still surfaces the __error__ as series labels.
 func TestLineSampleExtractor_ForStream_ConstantPathFallsBackOnStructuredMetadataError(t *testing.T) {
 	var (
-		// cluster is a stream label outside the grouping, so the cached grouped labels (namespace
-		// only) and the error fallback's full label set (both) are never accidentally equal.
+		// cluster is a stream label outside the grouping, so its absence from the fallback's result
+		// is what proves the grouping was applied and not bypassed.
 		streamLabels = labels.FromStrings("namespace", "dev", "cluster", "us-central1")
-		errLabel     = labels.FromStrings(logqlmodel.ErrorLabel, "SampleExtractionErr")
+		errLabel     = labels.FromStrings(logqlerr.ErrorLabel, "SampleExtractionErr")
+		// The fallback groups like any other line and carries the error labels on top.
+		groupedWithErr = appendLabels(labels.FromStrings("namespace", "dev"), errLabel)
 	)
 
 	t.Run("noop constant path", func(t *testing.T) {
@@ -843,23 +930,23 @@ func TestLineSampleExtractor_ForStream_ConstantPathFallsBackOnStructuredMetadata
 		require.IsType(t, &noopConstantLabelStreamExtractor{}, sse)
 
 		// A normal line still takes the fast, constant-label path.
-		s, ok := sse.Process(0, []byte("line"), labels.EmptyLabels())
+		s, ok := sse.Process(0, UnsafeBytes{UnsafeData: []byte("line")}, labels.EmptyLabels())
 		require.True(t, ok)
 		assertLabelResult(t, labels.FromStrings("namespace", "dev"), s.Labels)
 
-		// A line whose structured metadata carries __error__ must surface it, bypassing the cached
-		// grouped labels, exactly like the per-line builder path does.
-		s, ok = sse.Process(0, []byte("line"), errLabel)
+		// A line whose structured metadata carries __error__ must surface it, so it leaves the
+		// cached constant labels for the per-line builder, exactly like the normal path.
+		s, ok = sse.Process(0, UnsafeBytes{UnsafeData: []byte("line")}, errLabel)
 		require.True(t, ok)
-		assertLabelResult(t, appendLabels(streamLabels, errLabel), s.Labels)
+		assertLabelResult(t, groupedWithErr, s.Labels)
 
 		// ProcessString takes the same fallback as Process.
 		s, ok = sse.ProcessString(0, "line", errLabel)
 		require.True(t, ok)
-		assertLabelResult(t, appendLabels(streamLabels, errLabel), s.Labels)
+		assertLabelResult(t, groupedWithErr, s.Labels)
 
 		// The cached constant path still serves the next normal line unaffected by the error line.
-		s, ok = sse.Process(0, []byte("line"), labels.EmptyLabels())
+		s, ok = sse.Process(0, UnsafeBytes{UnsafeData: []byte("line")}, labels.EmptyLabels())
 		require.True(t, ok)
 		assertLabelResult(t, labels.FromStrings("namespace", "dev"), s.Labels)
 	})
@@ -872,30 +959,59 @@ func TestLineSampleExtractor_ForStream_ConstantPathFallsBackOnStructuredMetadata
 		sse := se.ForStream(streamLabels)
 		require.IsType(t, &filteredConstantLabelStreamExtractor{}, sse)
 
-		s, ok := sse.Process(0, []byte("keep me"), errLabel)
+		s, ok := sse.Process(0, UnsafeBytes{UnsafeData: []byte("keep me")}, errLabel)
 		require.True(t, ok)
-		assertLabelResult(t, appendLabels(streamLabels, errLabel), s.Labels)
+		assertLabelResult(t, groupedWithErr, s.Labels)
 
 		// ProcessString takes the same fallback as Process.
 		s, ok = sse.ProcessString(0, "keep me", errLabel)
 		require.True(t, ok)
-		assertLabelResult(t, appendLabels(streamLabels, errLabel), s.Labels)
+		assertLabelResult(t, groupedWithErr, s.Labels)
 
 		// The stage still drops a line it rejects, even one whose structured metadata carries __error__.
-		_, ok = sse.Process(0, []byte("drop me"), errLabel)
+		_, ok = sse.Process(0, UnsafeBytes{UnsafeData: []byte("drop me")}, errLabel)
 		require.False(t, ok)
 
 		// The cached constant path still serves the next normal line unaffected by the error line.
-		s, ok = sse.Process(0, []byte("keep me"), labels.EmptyLabels())
+		s, ok = sse.Process(0, UnsafeBytes{UnsafeData: []byte("keep me")}, labels.EmptyLabels())
 		require.True(t, ok)
 		assertLabelResult(t, labels.FromStrings("namespace", "dev"), s.Labels)
 	})
 }
 
 func TestStageHints_Merge(t *testing.T) {
-	require.False(t, StageHints{CanModifyLabels: false}.Merge(StageHints{CanModifyLabels: false}).CanModifyLabels)
-	require.True(t, StageHints{CanModifyLabels: true}.Merge(StageHints{CanModifyLabels: false}).CanModifyLabels)
-	require.True(t, StageHints{CanModifyLabels: false}.Merge(StageHints{CanModifyLabels: true}).CanModifyLabels)
+	t.Run("reports a field set on either side", func(t *testing.T) {
+		require.False(t, StageHints{}.Merge(StageHints{}).CanModifyLabels)
+		require.True(t, StageHints{CanModifyLabels: true}.Merge(StageHints{}).CanModifyLabels)
+		require.True(t, StageHints{}.Merge(StageHints{CanModifyLabels: true}).CanModifyLabels)
+	})
+
+	t.Run("keeps the errored lines only when a stage asks to keep them", func(t *testing.T) {
+		dropsError := StageHints{ReadsErrorLabel: true}
+		keepsError := StageHints{ReadsErrorLabel: true, KeepsErroredLines: true}
+
+		require.False(t, dropsError.Merge(StageHints{}).KeepsErroredLines)
+		require.True(t, dropsError.Merge(keepsError).KeepsErroredLines)
+		require.True(t, keepsError.Merge(StageHints{}).KeepsErroredLines)
+	})
+
+	t.Run("reports a line change set on either side", func(t *testing.T) {
+		require.False(t, StageHints{}.Merge(StageHints{}).CanModifyLine)
+		require.True(t, StageHints{CanModifyLine: true}.Merge(StageHints{}).CanModifyLine)
+		require.True(t, StageHints{}.Merge(StageHints{CanModifyLine: true}).CanModifyLine)
+	})
+
+	t.Run("reports a line read set on either side", func(t *testing.T) {
+		require.False(t, StageHints{}.Merge(StageHints{}).ReadsLine)
+		require.True(t, StageHints{ReadsLine: true}.Merge(StageHints{}).ReadsLine)
+		require.True(t, StageHints{}.Merge(StageHints{ReadsLine: true}).ReadsLine)
+	})
+
+	t.Run("reports an arbitrary label read set on either side", func(t *testing.T) {
+		require.False(t, StageHints{}.Merge(StageHints{}).ReadsArbitraryLabels)
+		require.True(t, StageHints{ReadsArbitraryLabels: true}.Merge(StageHints{}).ReadsArbitraryLabels)
+		require.True(t, StageHints{}.Merge(StageHints{ReadsArbitraryLabels: true}).ReadsArbitraryLabels)
+	})
 }
 
 func TestReduceStages_FoldsHintsAcrossStages(t *testing.T) {
@@ -906,6 +1022,14 @@ func TestReduceStages_FoldsHintsAcrossStages(t *testing.T) {
 	require.True(t, ReduceStages([]Stage{parser, lineFilter}).Hints().CanModifyLabels)
 	require.True(t, ReduceStages([]Stage{lineFilter, parser}).Hints().CanModifyLabels)
 	require.False(t, ReduceStages([]Stage{lineFilter, lineFilter}).Hints().CanModifyLabels)
+
+	t.Run("a line-rewriting stage makes the reduced pipeline report that it can modify the line, in either order", func(t *testing.T) {
+		decolorize := mustStage(NewDecolorizer())
+
+		require.True(t, ReduceStages([]Stage{decolorize, lineFilter}).Hints().CanModifyLine)
+		require.True(t, ReduceStages([]Stage{lineFilter, decolorize}).Hints().CanModifyLine)
+		require.False(t, ReduceStages([]Stage{lineFilter, parser}).Hints().CanModifyLine)
+	})
 }
 
 func BenchmarkLineSampleExtractor_Process(b *testing.B) {
@@ -968,7 +1092,7 @@ func BenchmarkLineSampleExtractor_Process(b *testing.B) {
 			sse := bm.build(b).ForStream(streamLabels)
 			b.ReportAllocs()
 			for i := 0; i < b.N; i++ {
-				_, _ = sse.Process(int64(i), line, structuredMetadata)
+				_, _ = sse.Process(int64(i), UnsafeBytes{UnsafeData: line}, structuredMetadata)
 			}
 		})
 	}
@@ -978,7 +1102,191 @@ func TestBinaryLabelFilter_Hints(t *testing.T) {
 	safe := NewStringLabelFilter(labels.MustNewMatcher(labels.MatchEqual, "a", "1")) // reads only
 	unsafeFilter := NewBytesLabelFilter(LabelFilterGreaterThan, "size", 5)           // sets __error__ on parse failure
 
-	require.True(t, NewAndLabelFilter(safe, unsafeFilter).Hints().CanModifyLabels)
-	require.True(t, NewOrLabelFilter(unsafeFilter, safe).Hints().CanModifyLabels)
-	require.False(t, NewAndLabelFilter(safe, safe).Hints().CanModifyLabels)
+	dropsError := NewStringLabelFilter(labels.MustNewMatcher(labels.MatchEqual, logqlerr.ErrorLabel, ""))
+	keepsError := NewStringLabelFilter(labels.MustNewMatcher(labels.MatchNotEqual, logqlerr.ErrorLabel, ""))
+
+	t.Run("can modify labels when either leg can", func(t *testing.T) {
+		require.True(t, NewAndLabelFilter(safe, unsafeFilter).Hints().CanModifyLabels)
+		require.True(t, NewOrLabelFilter(unsafeFilter, safe).Hints().CanModifyLabels)
+		require.False(t, NewAndLabelFilter(safe, safe).Hints().CanModifyLabels)
+	})
+
+	t.Run("an and keeps the errored lines only when a leg asks to keep them", func(t *testing.T) {
+		require.True(t, NewAndLabelFilter(keepsError, safe).Hints().KeepsErroredLines)
+		require.False(t, NewAndLabelFilter(dropsError, safe).Hints().KeepsErroredLines)
+	})
+
+	t.Run("an or keeps the errored lines only when a leg asks to keep them", func(t *testing.T) {
+		require.True(t, NewOrLabelFilter(keepsError, safe).Hints().KeepsErroredLines)
+		require.True(t, NewOrLabelFilter(safe, keepsError).Hints().KeepsErroredLines)
+		require.False(t, NewOrLabelFilter(dropsError, safe).Hints().KeepsErroredLines)
+		require.False(t, NewOrLabelFilter(safe, safe).Hints().KeepsErroredLines)
+	})
+
+	t.Run("a nested binary filter keeps the errored lines only when a leg asks to keep them", func(t *testing.T) {
+		keeping := NewOrLabelFilter(keepsError, safe)
+		dropping := NewOrLabelFilter(dropsError, safe)
+
+		require.True(t, NewAndLabelFilter(keeping, safe).Hints().KeepsErroredLines)
+		require.False(t, NewAndLabelFilter(dropping, safe).Hints().KeepsErroredLines)
+	})
+
+	t.Run("an ip filter neither reads the error label nor keeps the errored lines", func(t *testing.T) {
+		ipFilter := NewIPLabelFilter("10.0.0.0/8", "addr", LabelFilterEqual)
+
+		require.False(t, ipFilter.Hints().ReadsErrorLabel)
+		require.False(t, ipFilter.Hints().KeepsErroredLines)
+	})
+
+	t.Run("a binary filter reads the error label when a leg does", func(t *testing.T) {
+		require.True(t, NewAndLabelFilter(safe, dropsError).Hints().ReadsErrorLabel)
+		require.True(t, NewOrLabelFilter(dropsError, safe).Hints().ReadsErrorLabel)
+		require.False(t, NewAndLabelFilter(safe, safe).Hints().ReadsErrorLabel)
+	})
+}
+
+func TestStages_KeepsErroredLines(t *testing.T) {
+	errorFilter := func(typ labels.MatchType, value string) LabelFilterer {
+		return NewStringLabelFilter(labels.MustNewMatcher(typ, logqlerr.ErrorLabel, value))
+	}
+	renameError := func() Stage {
+		f, err := NewLabelsFormatter([]LabelFmt{NewRenameLabelFmt("e", logqlerr.ErrorLabel)})
+		require.NoError(t, err)
+		return f
+	}
+
+	for _, tc := range []struct {
+		name        string
+		stages      Stages
+		postFilters []LabelFilterer
+		want        bool
+	}{
+		{
+			name:   `__error__!="" keeps the errored lines`,
+			stages: Stages{errorFilter(labels.MatchNotEqual, "")},
+			want:   true,
+		},
+		{
+			name:   `__error__="JSONParserErr" keeps the errored lines`,
+			stages: Stages{errorFilter(labels.MatchEqual, "JSONParserErr")},
+			want:   true,
+		},
+		{
+			name:   `__error__="malformed" keeps the errored lines although no stage sets that value`,
+			stages: Stages{errorFilter(labels.MatchEqual, "malformed")},
+			want:   true,
+		},
+		{
+			name:   `__error__!="JSONParserErr" keeps the lines carrying another error`,
+			stages: Stages{errorFilter(labels.MatchNotEqual, "JSONParserErr")},
+			want:   true,
+		},
+		{
+			name:   `__error__=~".*" keeps every line, errored or not`,
+			stages: Stages{errorFilter(labels.MatchRegexp, ".*")},
+			want:   true,
+		},
+		{
+			name:   `__error__!~"^$" keeps the errored lines`,
+			stages: Stages{errorFilter(labels.MatchNotRegexp, "^$")},
+			want:   true,
+		},
+		{
+			name:   `__error__="" asks to drop the errored lines`,
+			stages: Stages{errorFilter(labels.MatchEqual, "")},
+			want:   false,
+		},
+		{
+			name: `an and keeps the errored lines when its __error__ leg asks for them`,
+			stages: Stages{NewAndLabelFilter(
+				errorFilter(labels.MatchNotEqual, ""),
+				NewStringLabelFilter(labels.MustNewMatcher(labels.MatchEqual, "pod", "p1")),
+			)},
+			want: true,
+		},
+		{
+			name: `an and drops the errored lines when its __error__ leg drops them`,
+			stages: Stages{NewAndLabelFilter(
+				errorFilter(labels.MatchEqual, ""),
+				NewStringLabelFilter(labels.MustNewMatcher(labels.MatchEqual, "pod", "p1")),
+			)},
+			want: false,
+		},
+		{
+			name: `an or drops the errored lines when its only __error__ leg drops them`,
+			stages: Stages{NewOrLabelFilter(
+				errorFilter(labels.MatchEqual, ""),
+				NewStringLabelFilter(labels.MustNewMatcher(labels.MatchEqual, "pod", "p1")),
+			)},
+			want: false,
+		},
+		{
+			name: `an or keeps the errored lines when its __error__ leg is an always-true comparison`,
+			stages: Stages{NewOrLabelFilter(
+				errorFilter(labels.MatchRegexp, ".*"),
+				NewStringLabelFilter(labels.MustNewMatcher(labels.MatchEqual, "pod", "p1")),
+			)},
+			want: true,
+		},
+		{
+			name: `an or that never reads __error__ does not keep the errored lines`,
+			stages: Stages{NewOrLabelFilter(
+				NewStringLabelFilter(labels.MustNewMatcher(labels.MatchEqual, "pod", "p1")),
+				NewStringLabelFilter(labels.MustNewMatcher(labels.MatchEqual, "level", "info")),
+			)},
+			want: false,
+		},
+		{
+			name:   `a filter with no matcher does not keep the errored lines`,
+			stages: Stages{ReduceAndLabelFilter(nil)},
+			want:   false,
+		},
+		{
+			name:   `a filter on __error_details__ does not keep the errored lines`,
+			stages: Stages{NewStringLabelFilter(labels.MustNewMatcher(labels.MatchRegexp, logqlerr.ErrorDetailsLabel, ".*"))},
+			want:   false,
+		},
+		{
+			name:   `label_format reading __error__ does not keep the errored lines, because only a filter decides`,
+			stages: Stages{renameError()},
+			want:   false,
+		},
+		{
+			name:   `__error__=~"^$" asks to drop the errored lines, like __error__=""`,
+			stages: Stages{errorFilter(labels.MatchRegexp, "^$")},
+			want:   false,
+		},
+		{
+			name:   `__error__!~".+" asks to drop the errored lines, like __error__=""`,
+			stages: Stages{errorFilter(labels.MatchNotRegexp, ".+")},
+			want:   false,
+		},
+		{
+			name:   `a filter on another label does not keep the errored lines`,
+			stages: Stages{NewStringLabelFilter(labels.MustNewMatcher(labels.MatchNotEqual, "level", ""))},
+			want:   false,
+		},
+		{
+			name:        `a __error__!="" post filter after the unwrap keeps the errored lines`,
+			postFilters: []LabelFilterer{errorFilter(labels.MatchNotEqual, "")},
+			want:        true,
+		},
+		{
+			name:        `a __error__="" post filter after the unwrap drops the errored lines`,
+			postFilters: []LabelFilterer{errorFilter(labels.MatchEqual, "")},
+			want:        false,
+		},
+		{
+			name: `a pipeline that never mentions __error__ does not keep the errored lines`,
+			want: false,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stages := tc.stages
+			if tc.postFilters != nil {
+				stages = append(append(Stages{}, stages...), ReduceAndLabelFilter(tc.postFilters))
+			}
+			require.Equal(t, tc.want, stages.Hints().KeepsErroredLines)
+		})
+	}
 }

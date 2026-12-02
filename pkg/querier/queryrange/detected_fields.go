@@ -14,9 +14,10 @@ import (
 	"github.com/prometheus/prometheus/model/labels"
 
 	"github.com/grafana/loki/v3/pkg/logproto"
+	logqlerr "github.com/grafana/loki/v3/pkg/logql/errors"
 	logql_log "github.com/grafana/loki/v3/pkg/logql/log"
+	logqlmodel "github.com/grafana/loki/v3/pkg/logql/model"
 	"github.com/grafana/loki/v3/pkg/logql/syntax"
-	"github.com/grafana/loki/v3/pkg/logqlmodel"
 	"github.com/grafana/loki/v3/pkg/querier/plan"
 	base "github.com/grafana/loki/v3/pkg/querier/queryrange/queryrangebase"
 	"github.com/grafana/loki/v3/pkg/util/httpreq"
@@ -81,6 +82,8 @@ func NewDetectedFieldsHandler(
 					Values: values,
 				},
 				Headers: re.Headers,
+				// Keep the log scan usage when replacing log entries with metadata.
+				Statistics: re.Statistics,
 			}
 
 			// Otherwise all they get is the field limit, which is a bit confusing
@@ -397,8 +400,7 @@ func parseEntry(entry push.Entry, lbls *logql_log.LabelsBuilder) (map[string][]s
 
 	parsed := make(map[string][]string, len(origParsed))
 	for lbl, values := range origParsed {
-		if lbl == logqlmodel.ErrorLabel || lbl == logqlmodel.ErrorDetailsLabel ||
-			lbl == logqlmodel.PreserveErrorLabel {
+		if logqlerr.IsPipelineErrorLabel(lbl) {
 			continue
 		}
 
@@ -408,13 +410,13 @@ func parseEntry(entry push.Entry, lbls *logql_log.LabelsBuilder) (map[string][]s
 	line := entry.Line
 	parser := "json"
 	jsonParser := logql_log.NewJSONParser(true)
-	_, jsonSuccess := jsonParser.Process(0, []byte(line), lblBuilder)
+	_, jsonSuccess := jsonParser.Process(0, logql_log.UnsafeBytes{UnsafeData: []byte(line)}, lblBuilder)
 	if !jsonSuccess || lblBuilder.HasErr() {
 		lblBuilder.Reset()
 
 		logFmtParser := logql_log.NewLogfmtParser(false, false)
 		parser = "logfmt"
-		_, logfmtSuccess := logFmtParser.Process(0, []byte(line), lblBuilder)
+		_, logfmtSuccess := logFmtParser.Process(0, logql_log.UnsafeBytes{UnsafeData: []byte(line)}, lblBuilder)
 		if !logfmtSuccess || lblBuilder.HasErr() {
 			return parsed, nil
 		}
@@ -445,8 +447,7 @@ func parseEntry(entry push.Entry, lbls *logql_log.LabelsBuilder) (map[string][]s
 
 	result := make(map[string][]string, len(parsedLabels))
 	for lbl, values := range parsedLabels {
-		if lbl == logqlmodel.ErrorLabel || lbl == logqlmodel.ErrorDetailsLabel ||
-			lbl == logqlmodel.PreserveErrorLabel {
+		if logqlerr.IsPipelineErrorLabel(lbl) {
 			continue
 		}
 		vals := make([]string, 0, len(values))

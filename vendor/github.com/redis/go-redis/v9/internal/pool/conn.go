@@ -11,10 +11,11 @@ import (
 	"sync/atomic"
 	"time"
 
+	uberatomic "go.uber.org/atomic"
+
 	"github.com/redis/go-redis/v9/internal"
 	"github.com/redis/go-redis/v9/internal/maintnotifications/logs"
 	"github.com/redis/go-redis/v9/internal/proto"
-	uberatomic "go.uber.org/atomic"
 )
 
 var noDeadline = time.Time{}
@@ -56,14 +57,45 @@ type HandoffState struct {
 	SeqID         int64  // Sequence ID from MOVING notification
 }
 
-// atomicNetConn is a wrapper to ensure consistent typing in atomic.Value
+// atomicNetConn is a wrapper to ensure consistent typing in atomic.Value.
+// It is always stored and accessed by pointer, so the embedded atomic.Bool is
+// never copied.
 type atomicNetConn struct {
 	conn net.Conn
+	// closed claims teardown of this specific transport generation. Close
+	// CAS-claims it before calling conn.Close, so a given socket is closed
+	// exactly once. A handoff installs a fresh wrapper (closed=false) via
+	// setNetConn, so a replacement socket is a new generation claimed by the
+	// next Close rather than skipped under a stale flag. The wrapper is left in
+	// place on Close (not swapped out) so getNetConn keeps returning the closed
+	// conn, preserving RemoteAddr/LocalAddr and the connCheck health path.
+	closed atomic.Bool
 }
 
 // generateConnID generates a fast unique identifier for a connection with zero allocations
 func generateConnID() uint64 {
 	return connIDCounter.Add(1)
+}
+
+// relaxedState is a snapshot of one connection's relaxed-timeout window. Conn
+// publishes it through the relaxed atomic pointer. Do not change a stored
+// relaxedState. Each mutator copies the current snapshot, changes the copy, and
+// installs the copy with a compare-and-swap. A reader that holds an older pointer
+// still sees a consistent window.
+//
+// Two sources use this state (see the relaxed-timeout methods):
+//   - Maintenance notifications. SetRelaxedTimeout adds a holder.
+//     ClearRelaxedTimeout removes it. There is no deadline.
+//   - Handoff. SetRelaxedTimeoutWithDeadline sets a deadline that expires the
+//     window. Handoff never calls Clear.
+//
+// count is the number of current holders. A deadline window holds one slot only,
+// even after re-arms, because there is one deadlineNs.
+type relaxedState struct {
+	readNs     int64 // relaxed read timeout, nanoseconds
+	writeNs    int64 // relaxed write timeout, nanoseconds
+	deadlineNs int64 // auto-expiry, unix nanos; 0 = no deadline
+	count      int32 // number of holders; the window clears when count reaches 0
 }
 
 type Conn struct {
@@ -78,9 +110,10 @@ type Conn struct {
 	// Contains *atomicNetConn wrapper, accessed atomically for better performance
 	netConnAtomic atomic.Value // stores *atomicNetConn
 
-	rd *proto.Reader
-	bw *bufio.Writer
-	wr *proto.Writer
+	rd             *proto.Reader
+	deadlineReader deadlineReader
+	bw             *bufio.Writer
+	wr             *proto.Writer
 
 	// Lightweight mutex to protect reader operations during handoff and health checks
 	// Used during:
@@ -102,12 +135,22 @@ type Conn struct {
 	// These are atomic for lock-free access during handoff operations
 	handoffStateAtomic   atomic.Value  // stores *HandoffState
 	handoffRetriesAtomic atomic.Uint32 // retry counter
+	// handoffOwnerGen counts the times a handoff took the connection over
+	// (queued: -> UNUSABLE). putConn compares it across the OnPut hook to
+	// tell its caller's IN_USE from a worker's (see HandedOffSince).
+	handoffOwnerGen atomic.Uint32
+
+	// servingEndpoint is the logical host:port this connection was dialed
+	// or handed off to (not the resolved RemoteAddr). Hostless MOVED/ASK
+	// redirects reuse this host after a maintenance-notification handoff.
+	servingEndpoint atomic.Value // stores string
 
 	pooled    bool
 	pubsub    bool
 	createdAt time.Time
 	expiresAt time.Time
-	poolName  string // Name of the pool this connection belongs to (for metrics)
+	poolName  string           // Name of the pool this connection belongs to (for metrics)
+	metrics   *MetricCallbacks // the dialing pool's Options.Metrics; nil means the global table
 
 	// preparedFieldsets tracks HIMPORT fieldsets prepared on this
 	// connection's current server session: fieldset name -> client-side
@@ -131,32 +174,47 @@ type Conn struct {
 	// by ConnPool.Put.
 	closeOnPutReason uberatomic.String
 
-	// maintenanceNotifications upgrade support: relaxed timeouts during migrations/failovers
+	// relaxed holds the relaxed-timeout window for maintenance notifications
+	// (migrations and failovers). One atomic pointer publishes the whole window: the
+	// read timeout, the write timeout, the optional deadline, and the holder count.
+	// A reader always gets a consistent snapshot. A reader never sees a half-updated
+	// window, such as a new deadline with old timeouts. nil means no relaxation. The
+	// mutators (SetRelaxedTimeout, SetRelaxedTimeoutWithDeadline,
+	// ClearRelaxedTimeout, expireRelaxedTimeout) install a new relaxedState with a
+	// compare-and-swap. The read path (getEffective* and HasRelaxedTimeout) does one
+	// lock-free Load. Each mutation allocates one relaxedState. This cost is small,
+	// because mutations occur per maintenance notification, not per I/O.
+	relaxed atomic.Pointer[relaxedState]
 
-	// Using atomic operations for lock-free access to avoid mutex contention
-	relaxedReadTimeoutNs  atomic.Int64 // time.Duration as nanoseconds
-	relaxedWriteTimeoutNs atomic.Int64 // time.Duration as nanoseconds
-	relaxedDeadlineNs     atomic.Int64 // time.Time as nanoseconds since epoch
-
-	// Counter to track multiple relaxed timeout setters if we have nested calls
-	// will be decremented when ClearRelaxedTimeout is called or deadline is reached
-	// if counter reaches 0, we clear the relaxed timeouts
-	relaxedCounter atomic.Int32
+	// onClose is read and cleared by Close while initConn (running inside
+	// SetNetConnAndInitConn under the INITIALIZING state) installs it via
+	// SetOnClose; Close transitions to CLOSED from any state, so the two
+	// race when a pool shutdown closes a connection mid-init. Stored as an
+	// atomic pointer so the setter and Close don't need a mutex (keeping
+	// Conn slim).
+	onClose atomic.Pointer[func() error]
 
 	// Connection initialization function for reconnections
 	initConnFunc func(context.Context, *Conn) error
 
-	onClose func() error
-
 	// onCscClose is the client-side-caching close hook, kept separate from
 	// onClose (streaming-credentials cleanup) so neither clobbers the other.
-	// Both keep overwrite semantics, so re-running initConn can't accumulate them.
-	onCscClose func() error
+	// Both keep overwrite semantics, so re-running initConn can't accumulate
+	// them. Atomic for the same init-vs-Close race as onClose: it is also
+	// installed by initConn and read and cleared by Close.
+	onCscClose atomic.Pointer[func() error]
 
 	// onCscReinit runs after the connection is claimed for reinitialization but
 	// before its socket is replaced. CSC uses it to invalidate entries whose
 	// server-side tracking coverage belongs to the old socket.
 	onCscReinit func()
+
+	// pubSubReAuth is the callback invoked when a Pub/Sub connection needs to
+	// re-authenticate in-place with new credentials from a streaming credentials provider.
+	pubSubReAuth atomic.Pointer[func(username, password string) error]
+
+	// isResp3 indicates whether the connection successfully negotiated RESP3.
+	isResp3 atomic.Bool
 
 	// cscReadPending requests one conservative drain after a command read through
 	// a transport whose buffered state cannot be fully observed by MaybeHasData.
@@ -179,11 +237,13 @@ func NewConnWithBufferSize(netConn net.Conn, readBufSize, writeBufSize int) *Con
 		stateMachine: NewConnStateMachine(),
 	}
 
+	cn.deadlineReader.reader = netConn
+
 	// Use specified buffer sizes, or fall back to 32KiB defaults if 0
 	if readBufSize > 0 {
-		cn.rd = proto.NewReaderSize(netConn, readBufSize)
+		cn.rd = proto.NewReaderSize(&cn.deadlineReader, readBufSize)
 	} else {
-		cn.rd = proto.NewReader(netConn) // Uses 32KiB default
+		cn.rd = proto.NewReader(&cn.deadlineReader) // Uses 32KiB default
 	}
 
 	if writeBufSize > 0 {
@@ -210,6 +270,7 @@ func NewConnWithBufferSize(netConn net.Conn, readBufSize, writeBufSize int) *Con
 func (cn *Conn) UsedAt() time.Time {
 	return time.Unix(0, cn.usedAt.Load())
 }
+
 func (cn *Conn) SetUsedAt(tm time.Time) {
 	cn.usedAt.Store(tm.UnixNano())
 }
@@ -217,6 +278,7 @@ func (cn *Conn) SetUsedAt(tm time.Time) {
 func (cn *Conn) UsedAtNs() int64 {
 	return cn.usedAt.Load()
 }
+
 func (cn *Conn) SetUsedAtNs(ns int64) {
 	cn.usedAt.Store(ns)
 }
@@ -224,6 +286,7 @@ func (cn *Conn) SetUsedAtNs(ns int64) {
 func (cn *Conn) LastPutAtNs() int64 {
 	return cn.lastPutAt.Load()
 }
+
 func (cn *Conn) SetLastPutAtNs(ns int64) {
 	cn.lastPutAt.Store(ns)
 }
@@ -430,10 +493,45 @@ func (cn *Conn) ShouldHandoff() bool {
 	return false
 }
 
+// HandoffPending reports whether a handoff owns, or is about to own, the
+// connection: it is marked (ShouldHandoff) or queued/running (an endpoint is
+// set until ClearHandoffState). During a handoff the worker re-initializes the
+// connection while it is still in the pool, and initConn leaves it IDLE before
+// OnConnect has finished, so a state check alone cannot tell it is in use.
+// Lock-free.
+func (cn *Conn) HandoffPending() bool {
+	if v := cn.handoffStateAtomic.Load(); v != nil {
+		s := v.(*HandoffState)
+		return s.ShouldHandoff || s.Endpoint != ""
+	}
+	return false
+}
+
 // GetHandoffEndpoint returns the new endpoint for handoff (lock-free).
 func (cn *Conn) GetHandoffEndpoint() string {
 	if v := cn.handoffStateAtomic.Load(); v != nil {
 		return v.(*HandoffState).Endpoint
+	}
+	return ""
+}
+
+// SetServingEndpoint records the logical endpoint this connection was dialed
+// or handed off to. Empty values are ignored. Call after a successful dial or
+// SetNetConnAndInitConn so hostless redirects reuse the hostname, not RemoteAddr.
+func (cn *Conn) SetServingEndpoint(endpoint string) {
+	if endpoint == "" {
+		return
+	}
+	cn.servingEndpoint.Store(endpoint)
+}
+
+// ServingEndpoint returns the logical dial/handoff endpoint, or empty when
+// none has been recorded (callers fall back to Options.Addr).
+func (cn *Conn) ServingEndpoint() string {
+	if v := cn.servingEndpoint.Load(); v != nil {
+		if s, ok := v.(string); ok {
+			return s
+		}
 	}
 	return ""
 }
@@ -488,145 +586,210 @@ func (cn *Conn) IsPubSub() bool {
 	return cn.pubsub
 }
 
-// SetRelaxedTimeout sets relaxed timeouts for this connection during maintenanceNotifications upgrades.
-// These timeouts will be used for all subsequent commands until the deadline expires.
-// Uses atomic operations for lock-free access.
-// Note: Metrics should be recorded by the caller (notification handler) which has context about
-// the notification type and pool name.
+// SetRelaxedTimeout sets the relaxed timeouts for this connection during a
+// maintenance-notification upgrade. They apply to every later command until an
+// equal number of ClearRelaxedTimeout calls remove this holder. This method is
+// lock-free. It installs a new snapshot with a compare-and-swap and keeps any
+// deadline that is already in effect.
+// Note: the caller (the notification handler) records the metrics, because it
+// knows the notification type and the pool name.
 func (cn *Conn) SetRelaxedTimeout(readTimeout, writeTimeout time.Duration) {
-	cn.relaxedCounter.Add(1)
-	cn.relaxedReadTimeoutNs.Store(int64(readTimeout))
-	cn.relaxedWriteTimeoutNs.Store(int64(writeTimeout))
-}
-
-// SetRelaxedTimeoutWithDeadline sets relaxed timeouts with an expiration deadline.
-// After the deadline, timeouts automatically revert to normal values.
-// Uses atomic operations for lock-free access.
-func (cn *Conn) SetRelaxedTimeoutWithDeadline(readTimeout, writeTimeout time.Duration, deadline time.Time) {
-	cn.SetRelaxedTimeout(readTimeout, writeTimeout)
-	cn.relaxedDeadlineNs.Store(deadline.UnixNano())
-}
-
-// ClearRelaxedTimeout removes relaxed timeouts, returning to normal timeout behavior.
-// Uses atomic operations for lock-free access.
-func (cn *Conn) ClearRelaxedTimeout() {
-	// Atomically decrement counter and check if we should clear
-	newCount := cn.relaxedCounter.Add(-1)
-	deadlineNs := cn.relaxedDeadlineNs.Load()
-	if newCount <= 0 && (deadlineNs == 0 || time.Now().UnixNano() >= deadlineNs) {
-		// Use atomic load to get current value for CAS to avoid stale value race
-		current := cn.relaxedCounter.Load()
-		if current <= 0 && cn.relaxedCounter.CompareAndSwap(current, 0) {
-			cn.clearRelaxedTimeout()
+	for {
+		cur := cn.relaxed.Load()
+		var next relaxedState
+		if cur != nil {
+			next = *cur
+		}
+		next.readNs = int64(readTimeout)
+		next.writeNs = int64(writeTimeout)
+		next.count++
+		if cn.relaxed.CompareAndSwap(cur, &next) {
+			return
 		}
 	}
 }
 
-func (cn *Conn) clearRelaxedTimeout() {
-	cn.relaxedReadTimeoutNs.Store(0)
-	cn.relaxedWriteTimeoutNs.Store(0)
-	cn.relaxedDeadlineNs.Store(0)
-	cn.relaxedCounter.Store(0)
-
-	// Note: Metrics for timeout unrelaxing are not recorded here because we don't have
-	// context about which notification type or pool triggered the relaxation.
-	// In practice, relaxed timeouts expire automatically via deadline, so explicit
-	// unrelaxing metrics are less critical than the initial relaxation metrics.
+// SetRelaxedTimeoutWithDeadline sets the relaxed timeouts and a deadline. After
+// the deadline the window reverts on its own, because handoff never calls Clear.
+// Only the first deadline window takes a holder slot. An overlapping handoff
+// re-arms the window: it replaces the deadline in place and does not add a holder.
+// So the later expiry removes exactly one holder and the window clears. The
+// connection does not stay relaxed forever. This method is lock-free.
+func (cn *Conn) SetRelaxedTimeoutWithDeadline(readTimeout, writeTimeout time.Duration, deadline time.Time) {
+	deadlineNs := deadline.UnixNano()
+	for {
+		cur := cn.relaxed.Load()
+		var next relaxedState
+		if cur != nil {
+			next = *cur
+		}
+		next.readNs = int64(readTimeout)
+		next.writeNs = int64(writeTimeout)
+		if next.deadlineNs == 0 {
+			// There is no deadline holder yet. Take one. A re-arm already has a
+			// deadline set, so it replaces the deadline and does not add a holder.
+			next.count++
+		}
+		next.deadlineNs = deadlineNs
+		if cn.relaxed.CompareAndSwap(cur, &next) {
+			return
+		}
+	}
 }
 
-// HasRelaxedTimeout returns true if relaxed timeouts are currently active on this connection.
-// This checks both the timeout values and the deadline (if set).
-// Uses atomic operations for lock-free access.
+// ClearRelaxedTimeout removes one holder that SetRelaxedTimeout added. When the
+// last holder is gone and no unexpired deadline remains, it drops the whole
+// window. The count has a lower bound of zero. So a second clear, or a clear after
+// a deadline expiry already emptied the window, does nothing and cannot block a
+// later relaxation. This method is lock-free.
+func (cn *Conn) ClearRelaxedTimeout() {
+	for {
+		cur := cn.relaxed.Load()
+		if cur == nil || cur.count <= 0 {
+			return // already cleared (for example, by a deadline expiry)
+		}
+		next := *cur
+		next.count--
+		// Keep the deadline gate. After an explicit clear the window can still hold
+		// the relaxed timeouts until the safety deadline. Drop the window only when
+		// the last holder leaves and the deadline is unset or already past.
+		newPtr := &next
+		if next.count <= 0 && (next.deadlineNs == 0 || time.Now().UnixNano() >= next.deadlineNs) {
+			newPtr = nil
+		}
+		if cn.relaxed.CompareAndSwap(cur, newPtr) {
+			return
+		}
+	}
+}
+
+// expireRelaxedTimeout removes the deadline holder after the deadline passes.
+// getEffective* calls it when a read finds the deadline expired. The
+// compare-and-swap checks that the current snapshot still holds THIS deadline. A
+// concurrent SetRelaxedTimeout* can install a newer window; then this expiry is
+// stale and does nothing. It removes only the deadline holder (count minus one).
+// A notification holder on the same connection stays active. The window clears in
+// full only when the deadline holder was the last holder. One snapshot publishes
+// the whole window, so a reader never sees a half-cleared state.
+func (cn *Conn) expireRelaxedTimeout(deadlineNs int64) {
+	for {
+		cur := cn.relaxed.Load()
+		if cur == nil || cur.deadlineNs != deadlineNs {
+			// Already cleared, or replaced by a newer window: stale expiry.
+			return
+		}
+		next := *cur
+		next.deadlineNs = 0
+		if next.count > 0 {
+			next.count--
+		}
+		newPtr := &next
+		if next.count <= 0 {
+			newPtr = nil
+		}
+		if cn.relaxed.CompareAndSwap(cur, newPtr) {
+			internal.Logger.Printf(context.Background(), "%s", logs.UnrelaxedTimeoutAfterDeadline(cn.GetID()))
+			return
+		}
+	}
+}
+
+// HasRelaxedTimeout returns true when the relaxed timeouts are active on this
+// connection. Active means a holder is present, a timeout is set, and any deadline
+// is still in the future. When the deadline has passed it removes the deadline holder
+// once (like getEffective*) and re-reads the snapshot: a surviving non-deadline holder
+// keeps the window active. Before this, an expired deadline made it report false even
+// while another holder was still active, contradicting the surviving-holder semantics.
+// This reports the boolean only; the timeout VALUE it would relax to may still be the
+// expired holder's, since all holders share one (readNs, writeNs) pair — see the
+// per-holder timeout follow-up.
 func (cn *Conn) HasRelaxedTimeout() bool {
-	// Fast path: no relaxed timeouts are set
-	if cn.relaxedCounter.Load() <= 0 {
+	cur := cn.relaxed.Load()
+	if cur == nil || cur.count <= 0 || (cur.readNs <= 0 && cur.writeNs <= 0) {
 		return false
 	}
-
-	readTimeoutNs := cn.relaxedReadTimeoutNs.Load()
-	writeTimeoutNs := cn.relaxedWriteTimeoutNs.Load()
-
-	// If no relaxed timeouts are set, return false
-	if readTimeoutNs <= 0 && writeTimeoutNs <= 0 {
-		return false
-	}
-
-	deadlineNs := cn.relaxedDeadlineNs.Load()
-	// If no deadline is set, relaxed timeouts are active
-	if deadlineNs == 0 {
+	if cur.deadlineNs == 0 || time.Now().UnixNano() < cur.deadlineNs {
 		return true
 	}
-
-	// If deadline is set, check if it's still in the future
-	return time.Now().UnixNano() < deadlineNs
+	// The deadline passed. Remove the deadline holder, then re-read: a notification
+	// holder can still be active with no deadline (surviving-holder semantics), matching
+	// getEffectiveReadTimeout.
+	cn.expireRelaxedTimeout(cur.deadlineNs)
+	s := cn.relaxed.Load()
+	if s == nil || s.count <= 0 || (s.readNs <= 0 && s.writeNs <= 0) {
+		return false
+	}
+	return s.deadlineNs == 0 || time.Now().UnixNano() < s.deadlineNs
 }
 
-// getEffectiveReadTimeout returns the timeout to use for read operations.
-// If relaxed timeout is set and not expired, it takes precedence over the provided timeout.
-// This method automatically clears expired relaxed timeouts using atomic operations.
+// EffectiveReadTimeout reports the read timeout that a read on this connection
+// uses now. It returns the active relaxed timeout when the window is set and
+// unexpired. Otherwise it returns normalTimeout. A caller that bounds how long a
+// blocked read may take (for example, the CSC full-duplex drain backstop) must use
+// this method, not the configured ReadTimeout. With ReadTimeout, a relaxed read
+// ends too soon.
+//
+// It is safe to call from several goroutines at once (the reader, the writer, and
+// the drain backstop of a full-duplex connection). It reads one atomic snapshot.
+// The only change it makes is the deadline safety net: when the deadline has
+// passed, it removes the deadline holder once (see expireRelaxedTimeout). It never
+// removes an active, unexpired window. If a notification holder survives that
+// expiry, it returns that holder's relaxed timeout, not normalTimeout.
+func (cn *Conn) EffectiveReadTimeout(normalTimeout time.Duration) time.Duration {
+	return cn.getEffectiveReadTimeout(normalTimeout)
+}
+
+// EffectiveWriteTimeout is the write side of EffectiveReadTimeout. Use it to bound
+// how long a blocked write may take. It has the same snapshot behavior.
+func (cn *Conn) EffectiveWriteTimeout(normalTimeout time.Duration) time.Duration {
+	return cn.getEffectiveWriteTimeout(normalTimeout)
+}
+
+// getEffectiveReadTimeout returns the timeout for read operations. It returns the
+// relaxed read timeout while the window is set and unexpired. Otherwise it returns
+// normalTimeout. When the deadline has passed, it removes the deadline holder and
+// then reads the window again. A surviving notification holder's relaxed timeout
+// still takes priority over normalTimeout.
 func (cn *Conn) getEffectiveReadTimeout(normalTimeout time.Duration) time.Duration {
-	readTimeoutNs := cn.relaxedReadTimeoutNs.Load()
-
-	// Fast path: no relaxed timeout set
-	if readTimeoutNs <= 0 {
+	cur := cn.relaxed.Load()
+	if cur == nil || cur.readNs <= 0 {
 		return normalTimeout
 	}
-
-	deadlineNs := cn.relaxedDeadlineNs.Load()
-	// If no deadline is set, use relaxed timeout
-	if deadlineNs == 0 {
-		return time.Duration(readTimeoutNs)
+	if cur.deadlineNs == 0 {
+		return time.Duration(cur.readNs)
 	}
-
-	// Use cached time to avoid expensive syscall (max 50ms staleness is acceptable for timeout checks)
-	nowNs := getCachedTimeNs()
-	// Check if deadline has passed
-	if nowNs < deadlineNs {
-		// Deadline is in the future, use relaxed timeout
-		return time.Duration(readTimeoutNs)
-	} else {
-		// Deadline has passed, clear relaxed timeouts atomically and use normal timeout
-		newCount := cn.relaxedCounter.Add(-1)
-		if newCount <= 0 {
-			internal.Logger.Printf(context.Background(), logs.UnrelaxedTimeoutAfterDeadline(cn.GetID()))
-			cn.clearRelaxedTimeout()
-		}
-		return normalTimeout
+	// Use the cached time to avoid an expensive system call. Up to 50 ms of
+	// staleness is acceptable.
+	if getCachedTimeNs() < cur.deadlineNs {
+		return time.Duration(cur.readNs)
 	}
+	// The deadline passed. Remove the deadline holder, then read the window again.
+	// A notification holder can still be active with no deadline. Use its relaxed
+	// timeout. Do not end this call early with normalTimeout.
+	cn.expireRelaxedTimeout(cur.deadlineNs)
+	if s := cn.relaxed.Load(); s != nil && s.readNs > 0 && (s.deadlineNs == 0 || getCachedTimeNs() < s.deadlineNs) {
+		return time.Duration(s.readNs)
+	}
+	return normalTimeout
 }
 
-// getEffectiveWriteTimeout returns the timeout to use for write operations.
-// If relaxed timeout is set and not expired, it takes precedence over the provided timeout.
-// This method automatically clears expired relaxed timeouts using atomic operations.
+// getEffectiveWriteTimeout is the write side of getEffectiveReadTimeout.
 func (cn *Conn) getEffectiveWriteTimeout(normalTimeout time.Duration) time.Duration {
-	writeTimeoutNs := cn.relaxedWriteTimeoutNs.Load()
-
-	// Fast path: no relaxed timeout set
-	if writeTimeoutNs <= 0 {
+	cur := cn.relaxed.Load()
+	if cur == nil || cur.writeNs <= 0 {
 		return normalTimeout
 	}
-
-	deadlineNs := cn.relaxedDeadlineNs.Load()
-	// If no deadline is set, use relaxed timeout
-	if deadlineNs == 0 {
-		return time.Duration(writeTimeoutNs)
+	if cur.deadlineNs == 0 {
+		return time.Duration(cur.writeNs)
 	}
-
-	// Use cached time to avoid expensive syscall (max 50ms staleness is acceptable for timeout checks)
-	nowNs := getCachedTimeNs()
-	// Check if deadline has passed
-	if nowNs < deadlineNs {
-		// Deadline is in the future, use relaxed timeout
-		return time.Duration(writeTimeoutNs)
-	} else {
-		// Deadline has passed, clear relaxed timeouts atomically and use normal timeout
-		newCount := cn.relaxedCounter.Add(-1)
-		if newCount <= 0 {
-			internal.Logger.Printf(context.Background(), logs.UnrelaxedTimeoutAfterDeadline(cn.GetID()))
-			cn.clearRelaxedTimeout()
-		}
-		return normalTimeout
+	if getCachedTimeNs() < cur.deadlineNs {
+		return time.Duration(cur.writeNs)
 	}
+	cn.expireRelaxedTimeout(cur.deadlineNs)
+	if s := cn.relaxed.Load(); s != nil && s.writeNs > 0 && (s.deadlineNs == 0 || getCachedTimeNs() < s.deadlineNs) {
+		return time.Duration(s.writeNs)
+	}
+	return normalTimeout
 }
 
 // SetOnClose installs fn as the callback invoked exactly once when this
@@ -665,19 +828,55 @@ func (cn *Conn) getEffectiveWriteTimeout(normalTimeout time.Duration) time.Durat
 // time, and a richer registry here would not even solve the "stale
 // closure" hazard described above.
 func (cn *Conn) SetOnClose(fn func() error) {
-	cn.onClose = fn
+	if fn == nil {
+		cn.onClose.Store(nil)
+		return
+	}
+	cn.onClose.Store(&fn)
 }
 
 // SetOnCscClose sets the client-side-caching close hook, overwriting any
 // previous one. It runs on Close in addition to the SetOnClose callback.
 func (cn *Conn) SetOnCscClose(fn func() error) {
-	cn.onCscClose = fn
+	if fn == nil {
+		cn.onCscClose.Store(nil)
+		return
+	}
+	cn.onCscClose.Store(&fn)
 }
 
 // SetOnCscReinit sets the client-side-caching pre-reinitialization hook,
 // overwriting any previous one.
 func (cn *Conn) SetOnCscReinit(fn func()) {
 	cn.onCscReinit = fn
+}
+
+// SetPubSubReAuth installs fn as the re-authentication callback for a Pub/Sub connection.
+func (cn *Conn) SetPubSubReAuth(fn func(username, password string) error) {
+	if fn == nil {
+		cn.pubSubReAuth.Store(nil)
+		return
+	}
+	cn.pubSubReAuth.Store(&fn)
+}
+
+// GetPubSubReAuth returns the currently installed Pub/Sub re-authentication callback, if any.
+func (cn *Conn) GetPubSubReAuth() func(username, password string) error {
+	fnPtr := cn.pubSubReAuth.Load()
+	if fnPtr == nil {
+		return nil
+	}
+	return *fnPtr
+}
+
+// SetResp3 records whether the connection successfully negotiated RESP3.
+func (cn *Conn) SetResp3(v bool) {
+	cn.isResp3.Store(v)
+}
+
+// IsResp3 reports whether the connection successfully negotiated RESP3.
+func (cn *Conn) IsResp3() bool {
+	return cn.isResp3.Load()
 }
 
 // SetInitConnFunc sets the connection initialization function to be called on reconnections.
@@ -699,7 +898,8 @@ func (cn *Conn) SetNetConn(netConn net.Conn) {
 	// Protect reader reset operations to avoid data races
 	// Use write lock since we're modifying the reader state
 	cn.readerMu.Lock()
-	cn.rd.Reset(netConn)
+	cn.deadlineReader.reader = netConn
+	cn.rd.Reset(&cn.deadlineReader)
 	cn.readerMu.Unlock()
 
 	cn.bw.Reset(netConn)
@@ -908,7 +1108,58 @@ func (cn *Conn) MarkQueuedForHandoff() error {
 		cn.handoffStateAtomic.CompareAndSwap(newState, currentState)
 		return fmt.Errorf("failed to mark connection as unusable: %w", err)
 	}
+	cn.handoffOwnerGen.Add(1)
 	return nil
+}
+
+// ClaimIdleForHandoff takes an IDLE connection out of circulation for a
+// handoff (IDLE -> UNUSABLE) and keeps its handoff mark, so the handoff can
+// then be queued. It is for a connection nobody holds, which would never
+// reach OnPut. It returns the claimed handoff state, to pass to
+// MarkHandoffQueued, and false when the connection is not IDLE: a Get
+// acquired it, and OnPut queues the handoff when the holder returns it.
+func (cn *Conn) ClaimIdleForHandoff() (*HandoffState, bool) {
+	if _, err := cn.stateMachine.TryTransition(validFromIdle, StateUnusable); err != nil {
+		return nil, false
+	}
+	cn.handoffOwnerGen.Add(1)
+	// No one can replace the state until the handoff is queued: the
+	// connection is UNUSABLE, and MarkForHandoff refuses a marked connection.
+	claimed, _ := cn.handoffStateAtomic.Load().(*HandoffState)
+	return claimed, true
+}
+
+// MarkHandoffQueued clears the ShouldHandoff mark of a connection whose
+// handoff was claimed (ClaimIdleForHandoff) and queued, so it is not queued
+// again. Endpoint and seqID stay for the worker. It does not touch the
+// connection state: the worker may already own it.
+//
+// It changes only the claimed state. Once queued, the worker can finish the
+// handoff (ClearHandoffState) and a later MOVING can mark the connection
+// again before this runs; that new mark is a new state and is kept.
+func (cn *Conn) MarkHandoffQueued(claimed *HandoffState) {
+	if claimed == nil || !claimed.ShouldHandoff {
+		return
+	}
+	cn.handoffStateAtomic.CompareAndSwap(claimed, &HandoffState{
+		ShouldHandoff: false,
+		Endpoint:      claimed.Endpoint,
+		SeqID:         claimed.SeqID,
+	})
+}
+
+// HandoffOwnerGen returns the current handoff takeover count; pass it to
+// HandedOffSince.
+func (cn *Conn) HandoffOwnerGen() uint32 {
+	return cn.handoffOwnerGen.Load()
+}
+
+// HandedOffSince reports whether a handoff took the connection over since
+// gen was read. The state alone cannot tell: the handoff worker can take the
+// connection back through IN_USE (its init commands run on it), so an IN_USE
+// seen after the takeover is the worker's, not the previous holder's.
+func (cn *Conn) HandedOffSince(gen uint32) bool {
+	return cn.handoffOwnerGen.Load() != gen
 }
 
 // GetID returns the unique identifier for this connection.
@@ -953,11 +1204,19 @@ func (cn *Conn) TryAcquire() bool {
 //
 // NOTE: We directly access cn.stateMachine.state here instead of using the state machine's
 // methods. This breaks encapsulation but is necessary for performance.
-// If the state machine ever needs to notify waiters
-// on this transition, update this to use TryTransitionFast().
+// Waiters parked in AwaitAndTransition for IDLE (re-auth, handoff) are notified
+// after a successful transition; notifyWaiters costs one atomic load when nobody waits.
 func (cn *Conn) Release() bool {
 	// Inline the hot path - single CAS operation
-	return cn.stateMachine.state.CompareAndSwap(uint32(StateInUse), uint32(StateIdle))
+	if !cn.stateMachine.state.CompareAndSwap(uint32(StateInUse), uint32(StateIdle)) {
+		return false
+	}
+	// The connection just became IDLE: wake anyone waiting for that state, such
+	// as a re-auth worker parked in AwaitAndTransition. notifyWaiters starts
+	// with an atomic load of waiterCount, so this costs one load when nobody
+	// is waiting.
+	cn.stateMachine.notifyWaiters()
+	return true
 }
 
 // ClearHandoffState clears the handoff state after successful handoff.
@@ -973,10 +1232,19 @@ func (cn *Conn) ClearHandoffState() {
 	// Reset retry counter
 	cn.handoffRetriesAtomic.Store(0)
 
-	// Mark connection as usable again
-	// Use state machine directly instead of deprecated SetUsable
-	// probably done by initConn
-	cn.stateMachine.Transition(StateIdle)
+	// Make the connection usable again only while the handoff still owns it
+	// (queued: UNUSABLE, or being re-initialized: INITIALIZING). initConn
+	// already returns it IDLE, and a Get may have acquired it since: a plain
+	// Transition(StateIdle) would release that holder's connection to a
+	// second Get, and the two would read each other's replies.
+	_, _ = cn.stateMachine.TryTransition(validFromInitializingOrUnusable, StateIdle)
+}
+
+// ExpiresAt returns the connection's absolute lifetime expiry (zero when no
+// ConnMaxLifetime applies; jitter included). Set once at dial, so a plain read
+// is safe. Long-holding callers bound their hold by the REMAINING lifetime.
+func (cn *Conn) ExpiresAt() time.Time {
+	return cn.expiresAt
 }
 
 // HasBufferedData safely checks if the connection has buffered data.
@@ -1032,6 +1300,7 @@ func (cn *Conn) RemoteAddr() net.Addr {
 func (cn *Conn) WithReader(
 	ctx context.Context, timeout time.Duration, fn func(rd *proto.Reader) error,
 ) error {
+	var deadline time.Time
 	if timeout >= 0 {
 		// Use relaxed timeout if set, otherwise use provided timeout
 		effectiveTimeout := cn.getEffectiveReadTimeout(timeout)
@@ -1042,9 +1311,33 @@ func (cn *Conn) WithReader(
 			return errConnectionNotAvailable
 		}
 
-		if err := netConn.SetReadDeadline(cn.deadline(ctx, effectiveTimeout)); err != nil {
+		deadline = cn.deadline(ctx, effectiveTimeout)
+		if err := netConn.SetReadDeadline(deadline); err != nil {
 			return err
 		}
+	} else {
+		// A negative timeout skips SetReadDeadline, and thus deadline(), which is
+		// the only per-I/O usedAt update. Record usage anyway so a long
+		// deadline-free hold (e.g. a full-duplex CSC session under ReadTimeout=-2)
+		// is not misjudged as idle-expired by the pool on the next Get and
+		// needlessly closed + redialed. Cheap: one atomic store, only on the rare
+		// deadline-free path; harmless on a nil netConn.
+		cn.SetUsedAtNs(getCachedTimeNs())
+	}
+	if ctx != nil {
+		if ctxDeadline, ok := ctx.Deadline(); ok && deadline.Equal(ctxDeadline) {
+			cn.deadlineReader.ctx, cn.deadlineReader.deadline = ctx, deadline
+			defer func() {
+				cn.deadlineReader.ctx, cn.deadlineReader.deadline = nil, time.Time{}
+			}()
+		}
+	}
+	// A read that returned bytes together with an error leaves that error cached by
+	// bufio, and it belongs to the previous command. Drop it before this one reads
+	// (#4305). The common path is a flag check: the buffer is only copied and reset
+	// in the rare read that produced both bytes and an error at once.
+	if cn.deadlineReader.takeReadWithError() {
+		cn.rd.DiscardCachedReadError()
 	}
 	return fn(cn.rd)
 }
@@ -1061,6 +1354,10 @@ func (cn *Conn) WithReaderHardDeadline(
 	if netConn == nil {
 		return errConnectionNotAvailable
 	}
+	if ctx := cn.deadlineReader.ctx; ctx != nil {
+		cn.deadlineReader.ctx = nil
+		defer func() { cn.deadlineReader.ctx = ctx }()
+	}
 	if err := netConn.SetReadDeadline(time.Now().Add(timeout)); err != nil {
 		return err
 	}
@@ -1075,19 +1372,26 @@ func (cn *Conn) WithReaderHardDeadline(
 func (cn *Conn) WithWriter(
 	ctx context.Context, timeout time.Duration, fn func(wr *proto.Writer) error,
 ) error {
+	var deadline time.Time
 	if timeout >= 0 {
 		// Use relaxed timeout if set, otherwise use provided timeout
 		effectiveTimeout := cn.getEffectiveWriteTimeout(timeout)
 
 		// Set write deadline on the connection
 		if netConn := cn.getNetConn(); netConn != nil {
-			if err := netConn.SetWriteDeadline(cn.deadline(ctx, effectiveTimeout)); err != nil {
+			deadline = cn.deadline(ctx, effectiveTimeout)
+			if err := netConn.SetWriteDeadline(deadline); err != nil {
 				return err
 			}
 		} else {
 			// Connection is not available - return preallocated error
 			return errConnNotAvailableForWrite
 		}
+	} else {
+		// See WithReader: keep usedAt fresh on the deadline-free write path too so
+		// a long-held conn (ReadTimeout/WriteTimeout=-2) is not misjudged as
+		// idle-expired by the pool on the next Get.
+		cn.SetUsedAtNs(getCachedTimeNs())
 	}
 
 	// Reset the buffered writer if needed, should not happen
@@ -1098,10 +1402,10 @@ func (cn *Conn) WithWriter(
 	}
 
 	if err := fn(cn.wr); err != nil {
-		return err
+		return contextDeadlineError(ctx, deadline, err)
 	}
 
-	return cn.bw.Flush()
+	return contextDeadlineError(ctx, deadline, cn.bw.Flush())
 }
 
 func (cn *Conn) IsClosed() bool {
@@ -1109,10 +1413,17 @@ func (cn *Conn) IsClosed() bool {
 }
 
 func (cn *Conn) Close() error {
+	// Transition to CLOSED. When the connection is already CLOSED, fall through
+	// to the cleanup below rather than returning early: a rejected initConn
+	// marks the connection CLOSED to report failure *before* any teardown runs
+	// (see redis.go initConn failure paths), so the pool's subsequent Close must
+	// still release the transport and run the close callbacks. Returning early
+	// on StateClosed leaked the socket and skipped the streaming-credentials
+	// unsubscribe / CSC close callbacks (issue #3982).
 	for {
 		state := cn.stateMachine.GetState()
 		if state == StateClosed {
-			return nil
+			break
 		}
 		if cn.stateMachine.TryTransitionFast(state, StateClosed) {
 			// TryTransitionFast deliberately skips waiter notification; Close
@@ -1122,20 +1433,44 @@ func (cn *Conn) Close() error {
 		}
 	}
 
-	if cn.onClose != nil {
+	// Callbacks are cleared with an atomic swap so each runs at most once even
+	// across concurrent or repeated Close calls, and independently of the state
+	// machine — the CLOSED state may have been set by a failed initialization
+	// rather than here.
+	if fn := cn.onClose.Swap(nil); fn != nil {
 		// ignore error
-		_ = cn.onClose()
-		cn.onClose = nil
+		_ = (*fn)()
 	}
-	if cn.onCscClose != nil {
+	if fn := cn.onCscClose.Swap(nil); fn != nil {
 		// ignore error
-		_ = cn.onCscClose()
-		cn.onCscClose = nil
+		_ = (*fn)()
 	}
 
-	// Lock-free netConn access for better performance
-	if netConn := cn.getNetConn(); netConn != nil {
-		return netConn.Close()
+	// Close the current transport generation exactly once, claiming it via the
+	// wrapper's per-generation flag. The wrapper is left in netConnAtomic (not
+	// nil-ed or swapped out) so getNetConn keeps returning the closed conn,
+	// preserving the pre-fix contract that RemoteAddr/LocalAddr and the
+	// connCheck health path rely on.
+	//
+	// Load-then-CAS is deliberately not a single atomic step: if a concurrent
+	// handoff installs a new wrapper between the Load and the CAS, this Close
+	// claims and closes the OLD generation (which still needs closing) while the
+	// replacement is a fresh wrapper (closed=false) claimed by the next Close.
+	// That is the correct outcome and is what makes teardown generation-bound
+	// rather than leaking a socket installed after a Close set a lifetime flag.
+	//
+	// Repeat/concurrent closes of the same generation lose the CAS and return
+	// nil, so no spurious "use of closed network connection" reaches callers
+	// such as ConnPool.closeConnsIf. A handoff may also close the pre-handoff
+	// socket directly (handoff_worker.go captures oldConn); if that races this
+	// path the socket is closed twice, which is harmless — the extra close is
+	// discarded.
+	if v := cn.netConnAtomic.Load(); v != nil {
+		if wrapper, ok := v.(*atomicNetConn); ok && wrapper.conn != nil {
+			if wrapper.closed.CompareAndSwap(false, true) {
+				return wrapper.conn.Close()
+			}
+		}
 	}
 	return nil
 }

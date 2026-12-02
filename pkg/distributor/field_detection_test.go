@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/grafana/dskit/flagext"
 	ring_client "github.com/grafana/dskit/ring/client"
@@ -18,6 +19,85 @@ import (
 
 	"github.com/grafana/loki/pkg/push"
 )
+
+func TestDistributor_SharedFieldDetection(t *testing.T) {
+	attrs := buildNestedAttrs
+	for _, tc := range []struct {
+		name                 string
+		streamLabels         string
+		resource, scope, own []logproto.LabelAdapter
+		levelFields          []string
+		wantLevel, wantOrg   string
+	}{
+		{name: "resource fields", resource: attrs("level", "INFO", "user_id", "resource"), wantLevel: "info", wantOrg: "resource"},
+		{name: "scope overrides resource", resource: attrs("level", "INFO", "user_id", "resource"), scope: attrs("level", "WARN", "user_id", "scope"), wantLevel: "warn", wantOrg: "scope"},
+		{name: "entry overrides scope and resource", resource: attrs("level", "INFO", "user_id", "resource"), scope: attrs("level", "WARN", "user_id", "scope"), own: attrs("level", "ERROR", "user_id", "entry"), wantLevel: "error", wantOrg: "entry"},
+		{name: "stream labels take precedence", streamLabels: `{app="shared", level="TRACE", user_id="stream"}`, resource: attrs("level", "INFO", "user_id", "resource"), own: attrs("level", "ERROR", "user_id", "entry"), wantLevel: "trace", wantOrg: "stream"},
+		{name: "hint order precedes metadata location", resource: attrs("level", "INFO", "user_id", "resource"), scope: attrs("severity", "WARN", "tenant_id", "scope"), own: attrs("severity", "ERROR", "tenant_id", "entry"), wantLevel: "info", wantOrg: "resource"},
+		{name: "empty entry values are removed before shared lookup", resource: attrs("level", "INFO", "user_id", "resource"), scope: attrs("level", "WARN", "user_id", "scope"), own: attrs("level", "", "user_id", ""), wantLevel: "warn", wantOrg: "scope"},
+		{name: "empty scope values are removed before resource lookup", resource: attrs("level", "INFO", "user_id", "resource"), scope: attrs("level", "", "user_id", ""), wantLevel: "info", wantOrg: "resource"},
+		{name: "resource detected level is preserved", streamLabels: `{app="shared", level="TRACE"}`, resource: attrs("detected_level", "WaRn"), own: attrs("level", "ERROR"), wantLevel: "warn", wantOrg: "line"},
+		{name: "scope detected level overrides resource", resource: attrs("detected_level", "WARN"), scope: attrs("detected_level", "ERROR"), wantLevel: "error", wantOrg: "line"},
+		{name: "entry detected level overrides shared values", resource: attrs("detected_level", "WARN"), scope: attrs("detected_level", "ERROR"), own: attrs("detected_level", "TrAcE"), wantLevel: "trace", wantOrg: "line"},
+		{name: "empty detected level is removed", resource: attrs("detected_level", "WARN"), scope: attrs("detected_level", ""), wantLevel: "warn", wantOrg: "line"},
+		{name: "detected level normalized after name collisions", resource: attrs("detected.level", "WARN", "detected_level", "INFO"), wantLevel: "warn", wantOrg: "line"},
+		{name: "normalized names are searched", resource: attrs("log.level", "INFO", "user.id", "resource"), levelFields: []string{"log_level"}, wantLevel: "info", wantOrg: "resource"},
+		{name: "normalized entry names override shared names", resource: attrs("level", "INFO", "user.id", "resource"), scope: attrs("user-id", "scope"), own: attrs("user_id", "entry"), wantLevel: "info", wantOrg: "entry"},
+		{name: "resource severity number", resource: attrs(loghttp_push.OTLPSeverityNumber, "17"), wantLevel: "error", wantOrg: "line"},
+		{name: "scope severity number overrides resource", resource: attrs(loghttp_push.OTLPSeverityNumber, "17"), scope: attrs(loghttp_push.OTLPSeverityNumber, "5"), wantLevel: "debug", wantOrg: "line"},
+		{name: "entry severity number overrides shared values", resource: attrs(loghttp_push.OTLPSeverityNumber, "17"), scope: attrs(loghttp_push.OTLPSeverityNumber, "5"), own: attrs(loghttp_push.OTLPSeverityNumber, "9"), wantLevel: "info", wantOrg: "line"},
+		{name: "invalid shared severity number", resource: attrs(loghttp_push.OTLPSeverityNumber, "invalid"), wantLevel: "info", wantOrg: "line"},
+		{name: "empty severity number is removed before shared lookup", resource: attrs(loghttp_push.OTLPSeverityNumber, "17"), own: attrs(loghttp_push.OTLPSeverityNumber, ""), wantLevel: "error", wantOrg: "line"},
+		{name: "line fallback", wantLevel: "fatal", wantOrg: "line"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			lim := &validation.Limits{}
+			flagext.DefaultValues(lim)
+			lim.DiscoverLogLevels = true
+			lim.LogLevelFields = []string{"level", "severity"}
+			if tc.levelFields != nil {
+				lim.LogLevelFields = tc.levelFields
+			}
+			lim.DiscoverGenericFields.Fields = map[string][]string{"org_id": {"user_id", "tenant_id"}}
+			ing := &mockIngester{}
+			distributors, _ := prepare(t, 1, 3, lim, func(_ string) (ring_client.PoolClient, error) { return ing, nil })
+			d := distributors[0]
+			ls := tc.streamLabels
+			if ls == "" {
+				ls = `{app="shared"}`
+			}
+			req := &logproto.InternalPushRequest{Streams: []logproto.InternalStreamAdapter{{Labels: ls, ResourceLogs: []logproto.ResourceLogs{{Attrs: tc.resource, ScopeLogs: []logproto.ScopeLogs{{
+				Attrs: tc.scope, Entries: []logproto.Entry{{Timestamp: time.Now(), Line: `{"level":"fatal", "user_id":"line"}`, StructuredMetadata: tc.own}},
+			}}}}}}}
+			_, err := d.pushWithResolver(ctx, req, newRequestScopedStreamResolver("test", d.validator.Limits, nil), constants.Loki)
+			require.NoError(t, err)
+			got := ing.Peek()
+			require.NotNil(t, got)
+			require.Len(t, got.Streams, 1)
+			require.Len(t, got.Streams[0].Entries, 1)
+			metadata := got.Streams[0].Entries[0].StructuredMetadata
+			var levels, orgs []string
+			for _, attr := range metadata {
+				switch attr.Name {
+				case constants.LevelLabel:
+					levels = append(levels, attr.Value)
+				case "org_id":
+					orgs = append(orgs, attr.Value)
+				}
+			}
+			if tc.wantLevel != "" {
+				require.Equal(t, []string{tc.wantLevel}, levels)
+			} else {
+				require.Empty(t, levels)
+			}
+			if tc.wantOrg != "" {
+				require.Equal(t, []string{tc.wantOrg}, orgs)
+			} else {
+				require.Empty(t, orgs)
+			}
+		})
+	}
+}
 
 func Test_DetectLogLevels(t *testing.T) {
 	setup := func(discoverLogLevels bool) (*validation.Limits, *mockIngester) {
@@ -621,6 +701,59 @@ func Test_detectLogLevelFromLogEntry(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			detectedLogLevel := ld.detectLogLevelFromLogEntry(tc.entry, logproto.FromLabelAdaptersToLabels(tc.entry.StructuredMetadata))
 			require.Equal(t, tc.expectedLogLevel, detectedLogLevel, "log line: %s", tc.entry.Line)
+		})
+	}
+}
+
+func Test_normalizeLogLevel_singleLetterSeverityText(t *testing.T) {
+	for _, tc := range []struct {
+		severityText string
+		want         string
+	}{
+		{severityText: "I", want: constants.LogLevelInfo},
+		{severityText: "i", want: constants.LogLevelInfo},
+		{severityText: "D", want: constants.LogLevelDebug},
+		{severityText: "d", want: constants.LogLevelDebug},
+		{severityText: "W", want: constants.LogLevelWarn},
+		{severityText: "w", want: constants.LogLevelWarn},
+		{severityText: "E", want: constants.LogLevelError},
+		{severityText: "e", want: constants.LogLevelError},
+		{severityText: "C", want: constants.LogLevelCritical},
+		{severityText: "c", want: constants.LogLevelCritical},
+		{severityText: "custom-level", want: "custom-level"},
+	} {
+		t.Run(tc.severityText, func(t *testing.T) {
+			require.Equal(t, tc.want, normalizeLogLevel(tc.severityText))
+		})
+	}
+}
+
+func Test_extractLogLevel_normalizesSingleLetterOTLPSeverityText(t *testing.T) {
+	for _, tc := range []struct {
+		severityText   string
+		severityNumber plog.SeverityNumber
+		want           string
+	}{
+		{severityText: "I", severityNumber: plog.SeverityNumberInfo, want: constants.LogLevelInfo},
+		{severityText: "D", severityNumber: plog.SeverityNumberDebug, want: constants.LogLevelDebug},
+		{severityText: "W", severityNumber: plog.SeverityNumberWarn, want: constants.LogLevelWarn},
+		{severityText: "E", severityNumber: plog.SeverityNumberError, want: constants.LogLevelError},
+		{severityText: "C", severityNumber: plog.SeverityNumberFatal, want: constants.LogLevelCritical},
+	} {
+		t.Run(tc.severityText, func(t *testing.T) {
+			ld := newFieldDetector(validationContext{discoverLogLevels: true, allowStructuredMetadata: true})
+			entry := logproto.Entry{
+				Line: "a message without a severity word",
+				StructuredMetadata: push.LabelsAdapter{
+					{Name: loghttp_push.OTLPSeverityText, Value: tc.severityText},
+					{Name: loghttp_push.OTLPSeverityNumber, Value: fmt.Sprintf("%d", tc.severityNumber)},
+				},
+			}
+			structuredMetadata := logproto.FromLabelAdaptersToLabels(entry.StructuredMetadata)
+			level, ok := ld.extractLogLevel(labels.EmptyLabels(), structuredMetadata, entry)
+			require.True(t, ok)
+			require.Equal(t, constants.LevelLabel, level.Name)
+			require.Equal(t, tc.want, level.Value)
 		})
 	}
 }
@@ -1515,6 +1648,16 @@ func Test_detectLevelFromLogLine_earliestPosition(t *testing.T) {
 			expected: constants.LogLevelError,
 		},
 		{
+			name:     "non-ASCII text around a bounded keyword",
+			log:      "größe=ünï [ERROR] fehlgeschlagen — ñ",
+			expected: constants.LogLevelError,
+		},
+		{
+			name:     "non-ASCII character adjacent to keyword is not a boundary",
+			log:      "éerror erroré",
+			expected: constants.LogLevelUnknown,
+		},
+		{
 			name:     "all occurrences unbounded returns unknown",
 			log:      "fooerror errorbar misc:error error_code",
 			expected: constants.LogLevelUnknown,
@@ -1603,6 +1746,51 @@ func Test_detectLevelFromLogLine_earliestPosition(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			result := detectLevelFromLogLine(tc.log)
 			require.Equal(t, tc.expected, result, "log: %q", tc.log)
+		})
+	}
+}
+
+func Benchmark_detectLevelFromLogLine(b *testing.B) {
+	longPrefix := strings.Repeat("the quick brown fox jumped over the lazy dog ", 32)
+
+	for _, bm := range []struct {
+		name     string
+		log      string
+		expected string
+	}{
+		{
+			name:     "level at start",
+			log:      "ERROR 1234 --- [main] com.example.App : Application startup failed due to connection refused",
+			expected: constants.LogLevelError,
+		},
+		{
+			name:     "level in middle",
+			log:      "2024-01-01 10:00:00.000 ERROR 1234 --- [main] com.example.App : Application startup failed",
+			expected: constants.LogLevelError,
+		},
+		{
+			name:     "level at end of long line",
+			log:      longPrefix + "info",
+			expected: constants.LogLevelInfo,
+		},
+		{
+			name:     "no level in long line",
+			log:      longPrefix,
+			expected: constants.LogLevelUnknown,
+		},
+		{
+			name:     "unbounded keywords only",
+			log:      "fooerror errorbar misc:error error_code " + longPrefix,
+			expected: constants.LogLevelUnknown,
+		},
+	} {
+		b.Run(bm.name, func(b *testing.B) {
+			b.ReportAllocs()
+			var level string
+			for i := 0; i < b.N; i++ {
+				level = detectLevelFromLogLine(bm.log)
+			}
+			require.Equal(b, bm.expected, level)
 		})
 	}
 }

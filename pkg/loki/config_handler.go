@@ -5,9 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"net/url"
 	"reflect"
-	"regexp"
 	"strings"
 
 	"github.com/grafana/dskit/tenant"
@@ -18,31 +16,6 @@ import (
 )
 
 var errConfigFieldNotFound = errors.New("config field not found")
-
-// Bounds on the q query parameter to prevent unbounded header values and work per request.
-const (
-	maxConfigQueryPaths      = 20
-	maxConfigQueryPathLength = 512
-)
-
-// configQueryPathSegmentRe matches a single dot-separated segment of a q path: letters, digits, and
-// underscores only. Rejects empty, leading/trailing/double dots, and control characters before a
-// path is ever echoed into a response header.
-var configQueryPathSegmentRe = regexp.MustCompile(`^[A-Za-z0-9_]+$`)
-
-func validConfigQueryPath(path string) bool {
-	for _, segment := range strings.Split(path, ".") {
-		if !configQueryPathSegmentRe.MatchString(segment) {
-			return false
-		}
-	}
-	return true
-}
-
-// ConfigQueryHandledHeader lists each q path this Loki recognized and processed. Its absence implies
-// an old Loki predating q support only when the request actually included q — when q is omitted
-// there's simply nothing to echo.
-const ConfigQueryHandledHeader = "X-Loki-Config-Query"
 
 func yamlMarshalUnmarshal(in interface{}) (map[string]interface{}, error) {
 	yamlBytes, err := yaml.Marshal(in)
@@ -118,17 +91,8 @@ func diffConfig(defaultConfig, actualConfig map[string]interface{}) (map[string]
 
 func configHandler(actualCfg any, defaultCfg any) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		// r.URL.Query() silently discards a parse error (e.g. a stray `;` in the query string,
-		// rejected as a separator since Go 1.17) and returns an empty Values instead — which would
-		// make a malformed q fall through to the unfiltered, unmarked full-config response below.
-		query, err := url.ParseQuery(r.URL.RawQuery)
-		if err != nil {
-			http.Error(w, fmt.Sprintf("invalid query string: %v", err), http.StatusBadRequest)
-			return
-		}
-
 		var output any
-		switch query.Get("mode") {
+		switch r.URL.Query().Get("mode") {
 		case "diff":
 			defaultCfgObj, err := yamlMarshalUnmarshal(defaultCfg)
 			if err != nil {
@@ -155,40 +119,24 @@ func configHandler(actualCfg any, defaultCfg any) http.HandlerFunc {
 			output = actualCfg
 		}
 
-		// Return only the requested fields
-		if paths := query["q"]; len(paths) > 0 {
-			if len(paths) > maxConfigQueryPaths {
-				http.Error(w, fmt.Sprintf("too many q parameters: got %d, max %d", len(paths), maxConfigQueryPaths), http.StatusBadRequest)
-				return
-			}
-			for _, path := range paths {
-				if len(path) > maxConfigQueryPathLength {
-					http.Error(w, fmt.Sprintf("q parameter too long: max %d characters", maxConfigQueryPathLength), http.StatusBadRequest)
-					return
-				}
-				if !validConfigQueryPath(path) {
-					http.Error(w, fmt.Sprintf("invalid q parameter: %q", path), http.StatusBadRequest)
-					return
-				}
-			}
+		writeYAMLResponse(w, output)
+	}
+}
 
-			for _, path := range paths {
-				w.Header().Add(ConfigQueryHandledHeader, path)
-			}
-			result, err := extractConfigPaths(output, paths)
-			if err != nil {
-				status := http.StatusInternalServerError
-				if errors.Is(err, errConfigFieldNotFound) {
-					status = http.StatusBadRequest
-				}
-				http.Error(w, err.Error(), status)
-				return
-			}
-			writeYAMLResponse(w, result)
+// exposedConfigHandler always returns exactly allowedFields. A field missing from the actual config
+// is an operator misconfiguration (a typo in allowedFields), not a client error, so it's a 500.
+func exposedConfigHandler(actualCfg any, allowedFields []string) http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) {
+		if len(allowedFields) == 0 {
+			writeYAMLResponse(w, map[string]any{})
 			return
 		}
-
-		writeYAMLResponse(w, output)
+		result, err := extractConfigPaths(actualCfg, allowedFields)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		writeYAMLResponse(w, result)
 	}
 }
 

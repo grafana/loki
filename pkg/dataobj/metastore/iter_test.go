@@ -1,184 +1,202 @@
 package metastore
 
 import (
+	"context"
+	"fmt"
 	"testing"
+	"time"
 
+	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/arrow/scalar"
-	"github.com/prometheus/prometheus/model/labels"
+	"github.com/grafana/dskit/user"
 	"github.com/stretchr/testify/require"
 
+	"github.com/grafana/loki/v3/pkg/dataobj"
+	"github.com/grafana/loki/v3/pkg/dataobj/sections/indexpointers"
+	"github.com/grafana/loki/v3/pkg/dataobj/sections/postings"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/streams"
 )
 
-func TestBuildLabelPredicate_MatchNotRegexp(t *testing.T) {
-	// This test verifies that MatchNotRegexp correctly excludes values that match the regex
-	// and includes values that don't match the regex.
-	//
-	// For slug!~"^k6.*":
-	// - "k6testinstant1" MATCHES the regex ^k6.*, so it should be EXCLUDED (Keep returns false)
-	// - "gitsync" does NOT match the regex ^k6.*, so it should be INCLUDED (Keep returns true)
+const (
+	iterTenant = "tenant-1"
 
-	tests := []struct {
-		name        string
-		regex       string
-		labelValue  string
-		shouldMatch bool // true if the value should be KEPT (i.e., does NOT match the regex)
-	}{
-		{
-			name:        "excludes value matching regex",
-			regex:       "^k6.*",
-			labelValue:  "k6testinstant1",
-			shouldMatch: false, // k6testinstant1 matches ^k6.*, so it should be excluded
-		},
-		{
-			name:        "includes value not matching regex",
-			regex:       "^k6.*",
-			labelValue:  "gitsync",
-			shouldMatch: true, // gitsync doesn't match ^k6.*, so it should be included
-		},
-		{
-			name:        "includes value not matching regex - different pattern",
-			regex:       "^k6.*",
-			labelValue:  "dev",
-			shouldMatch: true, // dev doesn't match ^k6.*, so it should be included
-		},
-		{
-			name:        "excludes another value matching regex",
-			regex:       "^k6.*",
-			labelValue:  "k6testslow5",
-			shouldMatch: false, // k6testslow5 matches ^k6.*, so it should be excluded
-		},
-		{
-			name:        "excludes exact match",
-			regex:       "^k6$",
-			labelValue:  "k6",
-			shouldMatch: false, // k6 matches ^k6$, so it should be excluded
-		},
-		{
-			name:        "includes partial non-match",
-			regex:       "^k6$",
-			labelValue:  "k6test",
-			shouldMatch: true, // k6test doesn't match ^k6$, so it should be included
-		},
-	}
+	// iterBatchSize is the number of pointers that forEachIndexPointer reads at a
+	// time. numPointers spans three batches.
+	iterBatchSize = 1024
+	numPointers   = 2500
+)
 
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			matcher := labels.MustNewMatcher(labels.MatchNotRegexp, "slug", tc.regex)
+func TestForEachIndexPointer(t *testing.T) {
+	t.Run("returns every pointer of a section that spans several batches", func(t *testing.T) {
+		want := newPointers(t, numPointers, func(int) bool { return false })
+		obj := buildPointersObject(t, pointersSection{tenant: iterTenant, pointers: want})
 
-			// Create a mock column for the label
-			col := &streams.Column{}
+		require.Equal(t, want, readAllPointers(t, obj))
+	})
 
-			columns := map[string]*streams.Column{
-				"slug": col,
-			}
+	t.Run("does not carry optional fields over from the previous batch", func(t *testing.T) {
+		want := newPointers(t, numPointers, func(i int) bool { return i < iterBatchSize })
+		obj := buildPointersObject(t, pointersSection{tenant: iterTenant, pointers: want})
 
-			predicate := buildLabelPredicate(matcher, columns)
+		require.Equal(t, want, readAllPointers(t, obj))
+	})
 
-			// The predicate should be a FuncPredicate
-			funcPred, ok := predicate.(streams.FuncPredicate)
-			require.True(t, ok, "expected FuncPredicate, got %T", predicate)
+	t.Run("returns pointers that stay valid after the allocator reuses its memory", func(t *testing.T) {
+		want := newPointers(t, numPointers, func(int) bool { return true })
+		obj := buildPointersObject(t, pointersSection{tenant: iterTenant, pointers: want})
 
-			// Create a scalar value for the label
-			value := scalar.NewStringScalar(tc.labelValue)
+		require.Equal(t, want, readAllPointers(t, obj))
+	})
 
-			// Test the Keep function
-			result := funcPred.Keep(col, value)
-			require.Equal(t, tc.shouldMatch, result,
-				"for regex %q and value %q: expected Keep to return %v, got %v",
-				tc.regex, tc.labelValue, tc.shouldMatch, result)
+	t.Run("returns only the pointers that overlap the time range, bounds included", func(t *testing.T) {
+		all := newPointers(t, numPointers, func(int) bool { return false })
+		obj := buildPointersObject(t, pointersSection{tenant: iterTenant, pointers: all})
+
+		first, last := 49, 100
+		got := readPointers(t, obj, iterTenant, all[first].EndTs.Unix(), all[last].StartTs.Unix())
+
+		require.Equal(t, all[first:last+1], got)
+	})
+
+	t.Run("returns the pointers of every section of the tenant", func(t *testing.T) {
+		all := newPointers(t, numPointers, func(i int) bool { return i%2 == 0 })
+		obj := buildPointersObject(t,
+			pointersSection{tenant: iterTenant, pointers: all[:1200]},
+			pointersSection{tenant: iterTenant, pointers: all[1200:]},
+		)
+
+		require.Equal(t, all, readAllPointers(t, obj))
+	})
+
+	t.Run("skips the sections of other tenants", func(t *testing.T) {
+		all := newPointers(t, numPointers, func(int) bool { return false })
+		other := newPointers(t, 10, func(int) bool { return true })
+		obj := buildPointersObject(t,
+			pointersSection{tenant: "tenant-2", pointers: other},
+			pointersSection{tenant: iterTenant, pointers: all},
+		)
+
+		require.Equal(t, all, readAllPointers(t, obj))
+		require.Equal(t, other, readPointers(t, obj, "tenant-2", 0, 2*numPointers))
+	})
+
+	t.Run("returns an error and no pointer when the context has no tenant", func(t *testing.T) {
+		obj := buildPointersObject(t, pointersSection{
+			tenant:   iterTenant,
+			pointers: newPointers(t, 10, func(int) bool { return false }),
 		})
-	}
+
+		var calls int
+		err := forEachIndexPointer(t.Context(), obj, timestamp(0), timestamp(2*numPointers), func(indexpointers.IndexPointer) {
+			calls++
+		})
+		require.EqualError(t, err, "extracting org ID: no org id")
+		require.Zero(t, calls)
+	})
+
+	t.Run("returns the error of a read that fails", func(t *testing.T) {
+		obj := buildPointersObject(t, pointersSection{
+			tenant:   iterTenant,
+			pointers: newPointers(t, numPointers, func(int) bool { return false }),
+		})
+
+		ctx, cancel := context.WithCancel(user.InjectOrgID(t.Context(), iterTenant))
+		t.Cleanup(cancel)
+
+		var calls int
+		err := forEachIndexPointer(ctx, obj, timestamp(0), timestamp(2*numPointers), func(indexpointers.IndexPointer) {
+			calls++
+			cancel()
+		})
+		require.EqualError(t, err, "reading recordBatch: reading record batch: context canceled")
+		require.GreaterOrEqual(t, calls, 1)
+		require.LessOrEqual(t, calls, iterBatchSize)
+	})
 }
 
-func TestBuildLabelPredicate_MatchNotRegexp_NilColumn(t *testing.T) {
-	// When the column doesn't exist (nil), the value is treated as empty string.
-	// For MatchNotRegexp, if the empty string does NOT match the regex, we should return TruePredicate.
-	// If the empty string DOES match the regex, we should return FalsePredicate.
+// newPointers returns count pointers with growing timestamps. A pointer has the
+// optional fields when optional returns true for its index. The run ID and the
+// posting keys depend on the index, so no two pointers share them.
+func newPointers(t *testing.T, count int, optional func(i int) bool) []indexpointers.IndexPointer {
+	t.Helper()
 
-	tests := []struct {
-		name       string
-		regex      string
-		expectTrue bool // true if we expect TruePredicate (empty string doesn't match regex)
-	}{
-		{
-			name:       "nil column with regex that doesn't match empty string",
-			regex:      "^k6.*",
-			expectTrue: true, // empty string doesn't match ^k6.*, so TruePredicate
-		},
-		{
-			name:       "nil column with regex that matches empty string",
-			regex:      "^$",
-			expectTrue: false, // empty string matches ^$, so FalsePredicate
-		},
-		{
-			name:       "nil column with regex that matches any string including empty",
-			regex:      ".*",
-			expectTrue: false, // empty string matches .*, so FalsePredicate
-		},
+	buckets := indexpointers.NewShardBuckets(streams.MustShardLayoutFromBuckets(64))
+	pointers := make([]indexpointers.IndexPointer, count)
+	for i := range pointers {
+		pointers[i] = indexpointers.IndexPointer{
+			Path:    fmt.Sprintf("indexes/%05d", i),
+			StartTs: time.Unix(int64(2*i), 0).UTC(),
+			EndTs:   time.Unix(int64(2*i+1), 0).UTC(),
+		}
+		if !optional(i) {
+			continue
+		}
+
+		keys, err := postings.NewKeyRange(
+			postings.Key{Kind: postings.KindLabel, ColumnName: "app", LabelValue: fmt.Sprintf("a-%05d", i)},
+			postings.Key{Kind: postings.KindLabel, ColumnName: "app", LabelValue: fmt.Sprintf("b-%05d", i)},
+		)
+		require.NoError(t, err)
+		pointers[i].RunID = indexpointers.RunID(i + 1)
+		pointers[i].RunLength = int32(i%3 + 1)
+		pointers[i].ShardBuckets = buckets
+		pointers[i].PostingKeys = keys
 	}
-
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			matcher := labels.MustNewMatcher(labels.MatchNotRegexp, "slug", tc.regex)
-
-			// No column exists for this label
-			columns := map[string]*streams.Column{}
-
-			predicate := buildLabelPredicate(matcher, columns)
-
-			if tc.expectTrue {
-				_, ok := predicate.(streams.TruePredicate)
-				require.True(t, ok, "expected TruePredicate, got %T", predicate)
-			} else {
-				_, ok := predicate.(streams.FalsePredicate)
-				require.True(t, ok, "expected FalsePredicate, got %T", predicate)
-			}
-		})
-	}
+	return pointers
 }
 
-func TestBuildLabelPredicate_MatchRegexp(t *testing.T) {
-	// Sanity check: verify that MatchRegexp (positive regex) works correctly too
-	tests := []struct {
-		name        string
-		regex       string
-		labelValue  string
-		shouldMatch bool // true if the value should be KEPT (i.e., DOES match the regex)
-	}{
-		{
-			name:        "includes value matching regex",
-			regex:       "^k6.*",
-			labelValue:  "k6testinstant1",
-			shouldMatch: true, // k6testinstant1 matches ^k6.*, so it should be included
-		},
-		{
-			name:        "excludes value not matching regex",
-			regex:       "^k6.*",
-			labelValue:  "gitsync",
-			shouldMatch: false, // gitsync doesn't match ^k6.*, so it should be excluded
-		},
+// pointersSection is an index pointers section of a tenant.
+type pointersSection struct {
+	tenant   string
+	pointers []indexpointers.IndexPointer
+}
+
+// buildPointersObject returns an object with one index pointers section for each
+// of the sections, in order.
+func buildPointersObject(t *testing.T, sections ...pointersSection) *dataobj.Object {
+	t.Helper()
+
+	objBuilder := dataobj.NewBuilder(nil)
+	for _, section := range sections {
+		builder := indexpointers.NewBuilder(nil, 1<<20, 0)
+		builder.SetTenant(section.tenant)
+		for _, pointer := range section.pointers {
+			builder.Append(pointer)
+		}
+		require.NoError(t, objBuilder.Append(builder))
 	}
 
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			matcher := labels.MustNewMatcher(labels.MatchRegexp, "slug", tc.regex)
+	obj, closer, err := objBuilder.Flush()
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, closer.Close()) })
+	return obj
+}
 
-			col := &streams.Column{}
-			columns := map[string]*streams.Column{
-				"slug": col,
-			}
+// readAllPointers returns the pointers of iterTenant that overlap the whole
+// time span of newPointers.
+func readAllPointers(t *testing.T, obj *dataobj.Object) []indexpointers.IndexPointer {
+	t.Helper()
 
-			predicate := buildLabelPredicate(matcher, columns)
+	return readPointers(t, obj, iterTenant, 0, 2*numPointers)
+}
 
-			funcPred, ok := predicate.(streams.FuncPredicate)
-			require.True(t, ok, "expected FuncPredicate, got %T", predicate)
+// readPointers returns the pointers that forEachIndexPointer reports for obj and
+// tenant, between startSec and endSec. It sets their timestamps to UTC and keeps
+// every pointer until the iteration ends.
+func readPointers(t *testing.T, obj *dataobj.Object, tenant string, startSec, endSec int64) []indexpointers.IndexPointer {
+	t.Helper()
 
-			value := scalar.NewStringScalar(tc.labelValue)
-			result := funcPred.Keep(col, value)
-			require.Equal(t, tc.shouldMatch, result,
-				"for regex %q and value %q: expected Keep to return %v, got %v",
-				tc.regex, tc.labelValue, tc.shouldMatch, result)
-		})
-	}
+	var got []indexpointers.IndexPointer
+	ctx := user.InjectOrgID(t.Context(), tenant)
+	err := forEachIndexPointer(ctx, obj, timestamp(startSec), timestamp(endSec), func(pointer indexpointers.IndexPointer) {
+		pointer.StartTs = pointer.StartTs.UTC()
+		pointer.EndTs = pointer.EndTs.UTC()
+		got = append(got, pointer)
+	})
+	require.NoError(t, err)
+	return got
+}
+
+func timestamp(sec int64) *scalar.Timestamp {
+	return scalar.NewTimestampScalar(arrow.Timestamp(time.Unix(sec, 0).UnixNano()), &arrow.TimestampType{Unit: arrow.Nanosecond})
 }

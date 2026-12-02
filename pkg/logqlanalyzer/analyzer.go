@@ -6,7 +6,6 @@ import (
 
 	"github.com/pkg/errors"
 	"github.com/prometheus/prometheus/model/labels"
-	"github.com/prometheus/prometheus/promql/parser"
 
 	"github.com/grafana/loki/v3/pkg/logql/log"
 	"github.com/grafana/loki/v3/pkg/logql/syntax"
@@ -28,7 +27,7 @@ func (a logQLAnalyzer) analyze(query string, logs []string) (*Result, error) {
 	if err != nil {
 		return nil, errors.Wrap(err, "can not create pipeline")
 	}
-	streamLabels, err := parser.NewParser(parser.Options{}).ParseMetric(streamSelector)
+	streamLabels, err := syntax.ParseLabels(streamSelector)
 	if err != nil {
 		return nil, errors.Wrap(err, "can not parse labels from stream selector")
 	}
@@ -129,8 +128,8 @@ type StageAnalysisRecorder struct {
 	records    []StageAnalysisRecord
 }
 
-func (s StageAnalysisRecorder) Process(ts int64, line []byte, lbs *log.LabelsBuilder) ([]byte, bool) {
-	lineBefore := string(line)
+func (s StageAnalysisRecorder) Process(ts int64, line log.UnsafeBytes, lbs *log.LabelsBuilder) (log.UnsafeBytes, bool) {
+	lineBefore := line.SafeCopyString()
 	labelsBefore := lbs.UnsortedLabels(nil)
 
 	lineResult, ok := s.origin.Process(ts, line, lbs)
@@ -140,7 +139,7 @@ func (s StageAnalysisRecorder) Process(ts int64, line []byte, lbs *log.LabelsBui
 		LabelsBefore: labelsBefore,
 		LineBefore:   lineBefore,
 		LabelsAfter:  lbs.UnsortedLabels(nil),
-		LineAfter:    string(lineResult),
+		LineAfter:    lineResult.SafeCopyString(),
 		FilteredOut:  !ok,
 	}
 	return lineResult, ok

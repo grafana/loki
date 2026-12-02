@@ -22,7 +22,15 @@ type StreamPipeline interface {
 	BaseLabels() LabelsResult
 	// Process processes a log line and returns the transformed line and the labels.
 	// The buffer returned for the log line can be reused on subsequent calls to Process and therefore must be copied.
-	Process(ts int64, line []byte, structuredMetadata labels.Labels) (resultLine []byte, resultLabels LabelsResult, matches bool)
+	//
+	// Process must not retain the input line, or any portion of it, after it returns. The returned
+	// line can alias the input line. The caller must not overwrite the input line until it has
+	// finished with the returned line.
+	Process(ts int64, line UnsafeBytes, structuredMetadata labels.Labels) (resultLine UnsafeBytes, resultLabels LabelsResult, matches bool)
+	// ProcessString is Process for a line that the caller holds as a string. The same rules apply
+	// to the line: ProcessString must not retain it, or any portion of it, after it returns. The
+	// returned line can alias the input line. The caller must not overwrite the memory of the
+	// input line until it has finished with the returned line.
 	ProcessString(ts int64, line string, structuredMetadata labels.Labels) (resultLine string, resultLabels LabelsResult, matches bool)
 	ReferencedStructuredMetadata() bool
 }
@@ -35,13 +43,53 @@ type Stage interface {
 	// labels through lbs: it can add, remove, or replace a label, or set __error__. It returns the
 	// resulting line and whether the line passes the stage. A false result means the line is filtered
 	// out, and the returned line is then unspecified.
-	Process(ts int64, line []byte, lbs *LabelsBuilder) ([]byte, bool)
+	//
+	// A stage must not retain the input line, or any portion of it, after it returns. The returned
+	// line can alias the input line. The next stage gets the returned line as its input.
+	Process(ts int64, line UnsafeBytes, lbs *LabelsBuilder) (UnsafeBytes, bool)
 
 	RequiredLabelNames() []string
 
 	// Hints reports static properties of the stage, so a caller can reason about a whole pipeline
 	// without running it.
 	Hints() StageHints
+}
+
+// Stages is the ordered sequence of stages a pipeline runs on a line.
+type Stages []Stage
+
+// RequiredLabelNames returns the unique label names that the stages read, in stage order.
+func (s Stages) RequiredLabelNames() []string {
+	var names []string
+	for _, stage := range s {
+		names = append(names, stage.RequiredLabelNames()...)
+	}
+	return uniqueString(names)
+}
+
+// RequiredLabelNamesForParsers returns the label names that the parsers may need to extract.
+func (s Stages) RequiredLabelNamesForParsers() []string {
+	// It starts at the first stage that can modify labels or reads the error label. It returns
+	// each name once, in stage order.
+	var names []string
+	started := false
+	for _, stage := range s {
+		hints := stage.Hints()
+		started = started || hints.CanModifyLabels || hints.ReadsErrorLabel
+		if started {
+			names = append(names, stage.RequiredLabelNames()...)
+		}
+	}
+	return uniqueString(names)
+}
+
+// Hints returns the hints of the stages as one.
+func (s Stages) Hints() StageHints {
+	var hints StageHints
+	for _, stage := range s {
+		hints = hints.Merge(stage.Hints())
+	}
+	return hints
 }
 
 // StageHints holds static properties of a Stage, or of a reduced pipeline of stages.
@@ -51,12 +99,41 @@ type StageHints struct {
 	// CanModifyLabels reports whether the stage can change a line's output labels: add, remove, or
 	// replace a label, or set __error__.
 	CanModifyLabels bool
+
+	// ReadsErrorLabel reports whether the result of the stage depends on the error of the line.
+	// A comparison of __error__ or __error_details__ does, whatever it does with the value.
+	//
+	// Only a label filter reports it. A converting comparison against either label cannot report
+	// it, and the parser rejects that form instead.
+	ReadsErrorLabel bool
+
+	// KeepsErroredLines reports whether the stage asks to keep the lines that carry __error__.
+	//
+	// The hints of a pipeline answer for the whole of it rather than per stage: they report true
+	// when any stage asks. A filter on __error__ therefore also covers an error returned by a
+	// stage placed after the __error__ filter.
+	KeepsErroredLines bool
+
+	// CanModifyLine reports whether the stage can return a line that differs from the one it received.
+	CanModifyLine bool
+
+	// ReadsLine reports whether the result of the stage can depend on the line.
+	ReadsLine bool
+
+	// ReadsArbitraryLabels reports whether the result of the stage can depend on labels that
+	// RequiredLabelNames does not list.
+	ReadsArbitraryLabels bool
 }
 
-// Merge combines two StageHints into one.
+// Merge combines the hints of two stages that both run on a line.
 func (h StageHints) Merge(other StageHints) StageHints {
 	return StageHints{
-		CanModifyLabels: h.CanModifyLabels || other.CanModifyLabels,
+		CanModifyLabels:      h.CanModifyLabels || other.CanModifyLabels,
+		ReadsErrorLabel:      h.ReadsErrorLabel || other.ReadsErrorLabel,
+		KeepsErroredLines:    h.KeepsErroredLines || other.KeepsErroredLines,
+		CanModifyLine:        h.CanModifyLine || other.CanModifyLine,
+		ReadsLine:            h.ReadsLine || other.ReadsLine,
+		ReadsArbitraryLabels: h.ReadsArbitraryLabels || other.ReadsArbitraryLabels,
 	}
 }
 
@@ -113,14 +190,14 @@ func (n noopStreamPipeline) ReferencedStructuredMetadata() bool {
 	return false
 }
 
-func (n noopStreamPipeline) Process(_ int64, line []byte, structuredMetadata labels.Labels) ([]byte, LabelsResult, bool) {
+func (n noopStreamPipeline) Process(_ int64, line UnsafeBytes, structuredMetadata labels.Labels) (UnsafeBytes, LabelsResult, bool) {
 	n.builder.Reset()
 	n.builder.Add(StructuredMetadataLabel, structuredMetadata)
 	return line, n.builder.LabelsResult(), true
 }
 
 func (n noopStreamPipeline) ProcessString(ts int64, line string, structuredMetadata labels.Labels) (string, LabelsResult, bool) {
-	_, lr, ok := n.Process(ts, unsafeGetBytes(line), structuredMetadata)
+	_, lr, ok := n.Process(ts, UnsafeBytes{UnsafeData: unsafeGetBytes(line)}, structuredMetadata)
 	return line, lr, ok
 }
 
@@ -128,26 +205,32 @@ func (n noopStreamPipeline) BaseLabels() LabelsResult { return n.builder.current
 
 type noopStage struct{}
 
-func (noopStage) Process(_ int64, line []byte, _ *LabelsBuilder) ([]byte, bool) {
+func (noopStage) Process(_ int64, line UnsafeBytes, _ *LabelsBuilder) (UnsafeBytes, bool) {
 	return line, true
 }
 
 // Hints implements Stage.
 func (noopStage) Hints() StageHints {
-	// It does nothing, so it changes no labels.
-	return StageHints{CanModifyLabels: false}
+	// It does nothing, so it changes and reads no labels and no line.
+	return StageHints{
+		CanModifyLabels:      false,
+		CanModifyLine:        false,
+		ReadsLine:            false,
+		ReadsArbitraryLabels: false,
+	}
 }
 
 func (noopStage) RequiredLabelNames() []string { return []string{} }
 
 type StageFunc struct {
-	process        func(ts int64, line []byte, lbs *LabelsBuilder) ([]byte, bool)
+	process        func(ts int64, line UnsafeBytes, lbs *LabelsBuilder) (UnsafeBytes, bool)
 	requiredLabels []string
 	hints          StageHints
+	lineFilter     Filterer // the line filter the stage runs, for the filters whose literals NewLabelFilterHints reads.
 }
 
 // NewStageFunc builds a StageFunc from its required label names, its hints, and its process function.
-func NewStageFunc(requiredLabels []string, hints StageHints, process func(ts int64, line []byte, lbs *LabelsBuilder) ([]byte, bool)) StageFunc {
+func NewStageFunc(requiredLabels []string, hints StageHints, process func(ts int64, line UnsafeBytes, lbs *LabelsBuilder) (UnsafeBytes, bool)) StageFunc {
 	return StageFunc{
 		process:        process,
 		requiredLabels: requiredLabels,
@@ -155,7 +238,13 @@ func NewStageFunc(requiredLabels []string, hints StageHints, process func(ts int
 	}
 }
 
-func (fn StageFunc) Process(ts int64, line []byte, lbs *LabelsBuilder) ([]byte, bool) {
+// withLineFilter returns fn with the line filter it runs, for NewLabelFilterHints.
+func (fn StageFunc) withLineFilter(f Filterer) StageFunc {
+	fn.lineFilter = f
+	return fn
+}
+
+func (fn StageFunc) Process(ts int64, line UnsafeBytes, lbs *LabelsBuilder) (UnsafeBytes, bool) {
 	return fn.process(ts, line, lbs)
 }
 
@@ -201,13 +290,15 @@ type AnalyzablePipeline interface {
 }
 
 // NewPipeline creates a new pipeline for a given set of stages.
-func NewPipeline(stages []Stage) Pipeline {
+func NewPipeline(stages Stages) Pipeline {
 	if len(stages) == 0 {
 		return NewNoopPipeline()
 	}
 
-	hints := NewParserHint(nil, nil, false, false, "", stages)
-	builder := NewBaseLabelsBuilderWithGrouping(nil, hints, false, false)
+	hints := NewParserHint(nil, nil, false, false, "")
+
+	builder := NewBaseLabelsBuilderWithGrouping(nil, hints, false, false).
+		WithLabelFilterHints(NewLabelFilterHints(stages))
 	return &pipeline{
 		stages:          stages,
 		baseBuilder:     builder,
@@ -220,7 +311,7 @@ type streamPipeline struct {
 	builder *LabelsBuilder
 }
 
-func NewStreamPipeline(stages []Stage, labelsBuilder *LabelsBuilder) StreamPipeline {
+func NewStreamPipeline(stages Stages, labelsBuilder *LabelsBuilder) StreamPipeline {
 	return &streamPipeline{stages, labelsBuilder}
 }
 
@@ -243,7 +334,7 @@ func (p *streamPipeline) ReferencedStructuredMetadata() bool {
 	return p.builder.referencedStructuredMetadata
 }
 
-func (p *streamPipeline) Process(ts int64, line []byte, structuredMetadata labels.Labels) ([]byte, LabelsResult, bool) {
+func (p *streamPipeline) Process(ts int64, line UnsafeBytes, structuredMetadata labels.Labels) (UnsafeBytes, LabelsResult, bool) {
 	var ok bool
 	p.builder.Reset()
 
@@ -252,7 +343,7 @@ func (p *streamPipeline) Process(ts int64, line []byte, structuredMetadata label
 	for _, s := range p.stages {
 		line, ok = s.Process(ts, line, p.builder)
 		if !ok {
-			return nil, nil, false
+			return UnsafeBytes{}, nil, false
 		}
 	}
 	return line, p.builder.LabelsResult(), true
@@ -260,9 +351,9 @@ func (p *streamPipeline) Process(ts int64, line []byte, structuredMetadata label
 
 func (p *streamPipeline) ProcessString(ts int64, line string, structuredMetadata labels.Labels) (string, LabelsResult, bool) {
 	// Stages only read from the line.
-	lb, lr, ok := p.Process(ts, unsafeGetBytes(line), structuredMetadata)
+	lb, lr, ok := p.Process(ts, UnsafeBytes{UnsafeData: unsafeGetBytes(line)}, structuredMetadata)
 	// but the returned line needs to be copied.
-	return string(lb), lr, ok
+	return lb.SafeCopyString(), lr, ok
 }
 
 func (p *streamPipeline) BaseLabels() LabelsResult { return p.builder.currentResult }
@@ -343,7 +434,7 @@ func (sp *filteringStreamPipeline) BaseLabels() LabelsResult {
 	return sp.pipeline.BaseLabels()
 }
 
-func (sp *filteringStreamPipeline) Process(ts int64, line []byte, structuredMetadata labels.Labels) ([]byte, LabelsResult, bool) {
+func (sp *filteringStreamPipeline) Process(ts int64, line UnsafeBytes, structuredMetadata labels.Labels) (UnsafeBytes, LabelsResult, bool) {
 	for _, filter := range sp.filters {
 		if ts < filter.start || ts > filter.end {
 			continue
@@ -351,7 +442,7 @@ func (sp *filteringStreamPipeline) Process(ts int64, line []byte, structuredMeta
 
 		_, _, matches := filter.pipeline.Process(ts, line, structuredMetadata)
 		if matches { // When the filter matches, don't run the next step
-			return nil, nil, false
+			return UnsafeBytes{}, nil, false
 		}
 	}
 
@@ -374,22 +465,16 @@ func (sp *filteringStreamPipeline) ProcessString(ts int64, line string, structur
 }
 
 // ReduceStages reduces multiple stages into one.
-func ReduceStages(stages []Stage) Stage {
+func ReduceStages(stages Stages) Stage {
 	if len(stages) == 0 {
 		return NoopStage
 	}
-	var requiredLabelNames []string
-	var hints StageHints
-	for _, s := range stages {
-		requiredLabelNames = append(requiredLabelNames, s.RequiredLabelNames()...)
-		hints = hints.Merge(s.Hints())
-	}
-	return NewStageFunc(requiredLabelNames, hints, func(ts int64, line []byte, lbs *LabelsBuilder) ([]byte, bool) {
+	return NewStageFunc(stages.RequiredLabelNames(), stages.Hints(), func(ts int64, line UnsafeBytes, lbs *LabelsBuilder) (UnsafeBytes, bool) {
 		var ok bool
 		for _, p := range stages {
 			line, ok = p.Process(ts, line, lbs)
 			if !ok {
-				return nil, false
+				return UnsafeBytes{}, false
 			}
 		}
 		return line, true

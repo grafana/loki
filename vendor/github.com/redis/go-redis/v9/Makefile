@@ -1,8 +1,11 @@
 GO_MOD_DIRS := $(shell find . -type f -name 'go.mod' -exec dirname {} \; | sort)
-REDIS_VERSION ?= 8.10
+REDIS_VERSION ?= 8.12
 RE_CLUSTER ?= false
 RCE_DOCKER ?= true
-CLIENT_LIBS_TEST_IMAGE ?= redislabs/client-libs-test:8.10.0
+CLIENT_LIBS_TEST_IMAGE ?= redislabs/client-libs-test:8.12.0
+# CI runs private live CSC fixtures inside the matching Redis image first, then
+# excludes only those already-executed tests from the host's race/coverage run.
+TEST_SKIP ?= Example
 
 docker.start:
 	export RE_CLUSTER=$(RE_CLUSTER) && \
@@ -51,7 +54,7 @@ test.ci:
 	    export REDIS_VERSION=$(REDIS_VERSION) && \
 	    go mod tidy && \
 	    go vet && \
-	    go test -v -coverprofile=coverage.txt -covermode=atomic ./... -race -skip Example); \
+	    go test -v -coverprofile=coverage.txt -covermode=atomic ./... -race -skip '$(TEST_SKIP)'); \
 	done
 	cd internal/customvet && go build .
 	go vet -vettool ./internal/customvet/customvet
@@ -66,15 +69,17 @@ test.ci.skip-vectorsets:
 	    go mod tidy && \
 	    go vet && \
 	    go test -v -coverprofile=coverage.txt -covermode=atomic ./... -race \
-	      -run '^(?!.*(?:VectorSet|vectorset|ExampleClient_vectorset)).*$$' -skip Example); \
+	      -run '^(?!.*(?:VectorSet|vectorset|ExampleClient_vectorset)).*$$' -skip '$(TEST_SKIP)'); \
 	done
 	cd internal/customvet && go build .
 	go vet -vettool ./internal/customvet/customvet
 
 # Replay the parametrized command integration suites through the AutoPipeliner
-# Cmdable faces (blocking + async) to prove the commands behave the same
-# batched as on a plain client. Selected via GOREDIS_TEST_SUBJECT (see
-# newUniversalSubject in main_test.go). Requires the docker env
+# Cmdable faces to prove the commands behave the same batched as on a plain
+# client: the half-duplex blocking + async faces and the same two faces with
+# FullDuplex on. Selected via GOREDIS_TEST_SUBJECT (see newUniversalSubject in
+# main_test.go). SUBJECTS picks which faces run (CI runs one per matrix cell so
+# they parallelize and a red cell names the face). Requires the docker env
 # (make docker.start).
 #
 # The focus covers every parametrized suite (some via the Commands/BitCount
@@ -82,14 +87,16 @@ test.ci.skip-vectorsets:
 # lightweight BeforeSuite doesn't build), HotKeys Commands (same), and
 # AutoPipeline Blocking Commands (the AP suite itself — running it through an
 # AP subject would nest engines).
+SUBJECTS ?= ap-blocking ap-async ap-fd-blocking ap-fd
+
 test.autopipeline-subjects:
 	# RE_CLUSTER=true forces the lightweight BeforeSuite (no sentinel/ring/cluster
 	# setup): the command suite only needs the standalone Redis, and running the
 	# full stateful BeforeSuite twice (once per subject) against the same server
-	# corrupts replication state and fails the second run. Both faces then run
+	# corrupts replication state and fails the second run. All faces then run
 	# cleanly against the same env. The explicit -timeout keeps a hang from
 	# eating go test's 10m default per subject.
-	set -e; for subj in ap-blocking ap-async; do \
+	set -e; for subj in $(SUBJECTS); do \
 	  echo "=== command suite via GOREDIS_TEST_SUBJECT=$$subj ==="; \
 	  (export RE_CLUSTER=true && \
 	   export RCE_DOCKER=$(RCE_DOCKER) && \
@@ -122,6 +129,17 @@ test.e2e.docker:
 	$(MAKE) docker.e2e.stop
 	@echo "Docker E2E tests completed!"
 
+test.multidb.e2e:
+	@echo "Running MultiDB e2e tests (per-member proxies)..."
+	docker compose --profile multidb up -d || (docker compose --profile multidb down && exit 1)
+	@echo "Waiting for the per-member proxies to be ready..."
+	@for port in 18120 18121 18122; do \
+		timeout 30 bash -c "until curl -s http://127.0.0.1:$$port/stats > /dev/null; do sleep 1; done" || { docker compose --profile multidb down; exit 1; }; \
+	done
+	@E2E_MULTIDB_TESTS=true go test -v -race -count=1 -timeout 30m ./multidb/e2e/... || (docker compose --profile multidb down && exit 1)
+	docker compose --profile multidb down
+	@echo "MultiDB e2e tests completed!"
+
 test.e2e.logic:
 	@echo "Running E2E logic tests (no proxy required)..."
 	@E2E_SCENARIO_TESTS=true \
@@ -130,7 +148,7 @@ test.e2e.logic:
 		go test -v -run "TestCreateTestFaultInjectorLogic|TestFaultInjectorClientCreation" ./maintnotifications/e2e/
 	@echo "Logic tests completed!"
 
-.PHONY: all test test.ci test.ci.skip-vectorsets test.autopipeline-subjects bench fmt test.e2e test.e2e.logic docker.e2e.start docker.e2e.stop
+.PHONY: all test test.ci test.ci.skip-vectorsets test.autopipeline-subjects bench fmt test.e2e test.e2e.logic test.multidb.e2e docker.e2e.start docker.e2e.stop
 
 build:
 	export RE_CLUSTER=$(RE_CLUSTER) && \

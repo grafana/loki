@@ -14,12 +14,12 @@ import (
 	"github.com/cespare/xxhash/v2"
 	"github.com/grafana/dskit/concurrency"
 	"github.com/prometheus/prometheus/model/labels"
-	promql_parser "github.com/prometheus/prometheus/promql/parser"
 
 	"github.com/grafana/loki/v3/pkg/iter"
 	"github.com/grafana/loki/v3/pkg/logproto"
 	"github.com/grafana/loki/v3/pkg/logql/log"
-	"github.com/grafana/loki/v3/pkg/logqlmodel"
+	logqlmodel "github.com/grafana/loki/v3/pkg/logql/model"
+	"github.com/grafana/loki/v3/pkg/logql/syntax"
 	"github.com/grafana/loki/v3/pkg/storage/stores/shipper/indexshipper/tsdb/index"
 )
 
@@ -118,7 +118,7 @@ func processStream(in []logproto.Stream, pipeline log.Pipeline) []logproto.Strea
 	for _, stream := range in {
 		sp := pipeline.ForStream(mustParseLabels(stream.Labels))
 		for _, e := range stream.Entries {
-			if l, out, matches := sp.Process(e.Timestamp.UnixNano(), []byte(e.Line), labels.EmptyLabels()); matches {
+			if l, out, matches := sp.Process(e.Timestamp.UnixNano(), log.UnsafeBytes{UnsafeData: []byte(e.Line)}, labels.EmptyLabels()); matches {
 				var s *logproto.Stream
 				var found bool
 				s, found = resByStream[out.String()]
@@ -128,7 +128,7 @@ func processStream(in []logproto.Stream, pipeline log.Pipeline) []logproto.Strea
 				}
 				s.Entries = append(s.Entries, logproto.Entry{
 					Timestamp: e.Timestamp,
-					Line:      string(l),
+					Line:      l.SafeCopyString(),
 				})
 			}
 		}
@@ -146,7 +146,7 @@ func processSeries(in []logproto.Stream, ex log.SampleExtractor) ([]logproto.Ser
 	for _, stream := range in {
 		exs := ex.ForStream(mustParseLabels(stream.Labels))
 		for _, e := range stream.Entries {
-			sample, ok := exs.Process(e.Timestamp.UnixNano(), []byte(e.Line), labels.EmptyLabels())
+			sample, ok := exs.Process(e.Timestamp.UnixNano(), log.UnsafeBytes{UnsafeData: []byte(e.Line)}, labels.EmptyLabels())
 			if !ok {
 				continue
 			}
@@ -228,7 +228,7 @@ outer:
 	}
 
 	return iter.NewTimeRangedSampleIterator(
-		iter.NewMultiSeriesIterator(filtered),
+		iter.NewTimestampFirstMultiSeriesIterator(filtered),
 		req.Start.UnixNano(),
 		req.End.UnixNano()+1,
 	), nil
@@ -302,7 +302,7 @@ func randomStreams(nStreams, nEntries, nShards int, labelNames []string, valueFi
 }
 
 func mustParseLabels(s string) labels.Labels {
-	labels, err := promql_parser.NewParser(promql_parser.Options{}).ParseMetric(s)
+	labels, err := syntax.ParseLabels(s)
 	if err != nil {
 		logger.Fatalf("Failed to parse %s", s)
 	}

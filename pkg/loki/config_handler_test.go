@@ -4,8 +4,6 @@ import (
 	"encoding/json"
 	"io"
 	"net/http/httptest"
-	"net/url"
-	"strings"
 	"testing"
 	"time"
 
@@ -124,120 +122,47 @@ func TestConfigDiffHandler(t *testing.T) {
 	}
 }
 
-func TestConfigQueryHandler(t *testing.T) {
+func TestExposedConfigHandler(t *testing.T) {
 	cfg := newDefaultDiffConfigMock()
 
-	tooManyPaths := make(url.Values)
-	for i := 0; i < maxConfigQueryPaths+1; i++ {
-		tooManyPaths.Add("q", "my_int")
-	}
-
 	for _, tc := range []struct {
-		name               string
-		query              string
-		expectedStatusCode int
-		expectedHeader     []string
-		expectedBody       string
+		name                 string
+		allowedFields        []string
+		expectedStatusCode   int
+		expectedBodyContains string
 	}{
 		{
-			name:               "single top-level path",
-			query:              "q=my_int",
+			name:               "returns exactly the allowed fields, top-level and nested",
+			allowedFields:      []string{"my_int", "my_nested_struct.my_string"},
 			expectedStatusCode: 200,
-			expectedHeader:     []string{"my_int"},
-			expectedBody:       "my_int: 666\n",
+			expectedBodyContains: "my_int: 666\n" +
+				"my_nested_struct:\n" +
+				"    my_string: string1\n",
 		},
 		{
-			name:               "nested path",
-			query:              "q=my_nested_struct.my_string",
-			expectedStatusCode: 200,
-			expectedHeader:     []string{"my_nested_struct.my_string"},
-			expectedBody:       "my_nested_struct:\n    my_string: string1\n",
+			name:                 "empty allowlist returns an empty object, not the full config",
+			allowedFields:        []string{},
+			expectedStatusCode:   200,
+			expectedBodyContains: "{}\n",
 		},
 		{
-			name:               "multiple paths in one request",
-			query:              "q=my_int&q=my_float",
-			expectedStatusCode: 200,
-			expectedHeader:     []string{"my_int", "my_float"},
-			expectedBody:       "my_float: 6.66\nmy_int: 666\n",
-		},
-		{
-			name:               "paths sharing a parent are merged, not overwritten",
-			query:              "q=my_nested_struct.my_string&q=my_nested_struct.my_bool",
-			expectedStatusCode: 200,
-			expectedHeader:     []string{"my_nested_struct.my_string", "my_nested_struct.my_bool"},
-			expectedBody:       "my_nested_struct:\n    my_bool: false\n    my_string: string1\n",
-		},
-		{
-			name:               "malformed query string returns 400, not the unfiltered config",
-			query:              "q=my_int;unexpected",
-			expectedStatusCode: 400,
-		},
-		{
-			name:               "unknown path returns 400",
-			query:              "q=does.not.exist",
-			expectedStatusCode: 400,
-			// The header still reflects what was recognized/attempted, even though it didn't resolve.
-			expectedHeader: []string{"does.not.exist"},
-		},
-		{
-			name:               "no q param leaves the header unset and behaves as before",
-			query:              "",
-			expectedStatusCode: 200,
-		},
-		{
-			name:               "too many q parameters returns 400",
-			query:              tooManyPaths.Encode(),
-			expectedStatusCode: 400,
-		},
-		{
-			name:               "q parameter too long returns 400",
-			query:              "q=" + strings.Repeat("a", maxConfigQueryPathLength+1),
-			expectedStatusCode: 400,
-		},
-		{
-			name:               "malformed q parameter/empty",
-			query:              url.Values{"q": {""}}.Encode(),
-			expectedStatusCode: 400,
-		},
-		{
-			name:               "malformed q parameter/trailing dot",
-			query:              url.Values{"q": {"my_int."}}.Encode(),
-			expectedStatusCode: 400,
-		},
-		{
-			name:               "malformed q parameter/leading dot",
-			query:              url.Values{"q": {".my_int"}}.Encode(),
-			expectedStatusCode: 400,
-		},
-		{
-			name:               "malformed q parameter/double dot",
-			query:              url.Values{"q": {"my_int..my_float"}}.Encode(),
-			expectedStatusCode: 400,
-		},
-		{
-			name:               "malformed q parameter/control characters",
-			query:              url.Values{"q": {"my_int\r\nX-Injected: evil"}}.Encode(),
-			expectedStatusCode: 400,
-		},
-		{
-			name:               "malformed q parameter/space",
-			query:              url.Values{"q": {"my int"}}.Encode(),
-			expectedStatusCode: 400,
+			name:               "a field absent from the actual config is a server error, not a client one",
+			allowedFields:      []string{"does.not.exist"},
+			expectedStatusCode: 500,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			req := httptest.NewRequest("GET", "http://test.com/config?"+tc.query, nil)
+			req := httptest.NewRequest("GET", "http://test.com/loki/api/v1/exposed-config", nil)
 			w := httptest.NewRecorder()
 
-			configHandler(cfg, cfg)(w, req)
+			exposedConfigHandler(cfg, tc.allowedFields)(w, req)
 			resp := w.Result()
 			assert.Equal(t, tc.expectedStatusCode, resp.StatusCode)
-			assert.Equal(t, tc.expectedHeader, resp.Header.Values(ConfigQueryHandledHeader))
 
-			if tc.expectedBody != "" {
+			if tc.expectedBodyContains != "" {
 				body, err := io.ReadAll(resp.Body)
 				assert.NoError(t, err)
-				assert.Equal(t, tc.expectedBody, string(body))
+				assert.Equal(t, tc.expectedBodyContains, string(body))
 			}
 		})
 	}

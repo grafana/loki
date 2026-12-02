@@ -22,13 +22,13 @@ type NotificationHandler struct {
 // HandlePushNotification processes push notifications with hook support.
 func (snh *NotificationHandler) HandlePushNotification(ctx context.Context, handlerCtx push.NotificationHandlerContext, notification []interface{}) error {
 	if len(notification) == 0 {
-		internal.Logger.Printf(ctx, logs.InvalidNotificationFormat(notification))
+		internal.Logger.Printf(ctx, "%s", logs.InvalidNotificationFormat(notification))
 		return ErrInvalidNotification
 	}
 
 	notificationType, ok := notification[0].(string)
 	if !ok {
-		internal.Logger.Printf(ctx, logs.InvalidNotificationTypeFormat(notification[0]))
+		internal.Logger.Printf(ctx, "%s", logs.InvalidNotificationTypeFormat(notification[0]))
 		return ErrInvalidNotification
 	}
 
@@ -60,8 +60,8 @@ func (snh *NotificationHandler) HandlePushNotification(ctx context.Context, hand
 	}
 
 	// Record maintenance notification metric
-	if maintenanceCallback := pool.GetMetricMaintenanceNotificationCallback(); maintenanceCallback != nil {
-		if conn, ok := handlerCtx.Conn.(*pool.Conn); ok {
+	if conn, ok := handlerCtx.Conn.(*pool.Conn); ok {
+		if maintenanceCallback := pool.MetricsOf(conn).MaintenanceNotification; maintenanceCallback != nil {
 			maintenanceCallback(ctx, conn, notificationType)
 		}
 	}
@@ -78,19 +78,19 @@ func (snh *NotificationHandler) HandlePushNotification(ctx context.Context, hand
 // Expected format: ["MOVING", seqNum, timeS, endpoint]
 func (snh *NotificationHandler) handleMoving(ctx context.Context, handlerCtx push.NotificationHandlerContext, notification []interface{}) error {
 	if len(notification) < 3 {
-		internal.Logger.Printf(ctx, logs.InvalidNotification("MOVING", notification))
+		internal.Logger.Printf(ctx, "%s", logs.InvalidNotification("MOVING", notification))
 		return ErrInvalidNotification
 	}
 	seqID, ok := notification[1].(int64)
 	if !ok {
-		internal.Logger.Printf(ctx, logs.InvalidSeqIDInMovingNotification(notification[1]))
+		internal.Logger.Printf(ctx, "%s", logs.InvalidSeqIDInMovingNotification(notification[1]))
 		return ErrInvalidNotification
 	}
 
 	// Extract timeS
 	timeS, ok := notification[2].(int64)
 	if !ok {
-		internal.Logger.Printf(ctx, logs.InvalidTimeSInMovingNotification(notification[2]))
+		internal.Logger.Printf(ctx, "%s", logs.InvalidTimeSInMovingNotification(notification[2]))
 		return ErrInvalidNotification
 	}
 
@@ -104,7 +104,7 @@ func (snh *NotificationHandler) handleMoving(ctx context.Context, handlerCtx pus
 			if notification[3] == nil || stringified == internal.RedisNull {
 				newEndpoint = ""
 			} else {
-				internal.Logger.Printf(ctx, logs.InvalidNewEndpointInMovingNotification(notification[3]))
+				internal.Logger.Printf(ctx, "%s", logs.InvalidNewEndpointInMovingNotification(notification[3]))
 				return ErrInvalidNotification
 			}
 		}
@@ -113,7 +113,7 @@ func (snh *NotificationHandler) handleMoving(ctx context.Context, handlerCtx pus
 	// Get the connection that received this notification
 	conn := handlerCtx.Conn
 	if conn == nil {
-		internal.Logger.Printf(ctx, logs.NoConnectionInHandlerContext("MOVING"))
+		internal.Logger.Printf(ctx, "%s", logs.NoConnectionInHandlerContext("MOVING"))
 		return ErrInvalidNotification
 	}
 
@@ -122,7 +122,7 @@ func (snh *NotificationHandler) handleMoving(ctx context.Context, handlerCtx pus
 	if pc, ok := conn.(*pool.Conn); ok {
 		poolConn = pc
 	} else {
-		internal.Logger.Printf(ctx, logs.InvalidConnectionTypeInHandlerContext("MOVING", conn, handlerCtx))
+		internal.Logger.Printf(ctx, "%s", logs.InvalidConnectionTypeInHandlerContext("MOVING", conn, handlerCtx))
 		return ErrInvalidNotification
 	}
 
@@ -139,7 +139,7 @@ func (snh *NotificationHandler) handleMoving(ctx context.Context, handlerCtx pus
 	// If newEndpoint is empty, we should schedule a handoff to the current endpoint in timeS/2 seconds
 	if newEndpoint == "" || newEndpoint == internal.RedisNull {
 		if internal.LogLevel.DebugOrAbove() {
-			internal.Logger.Printf(ctx, logs.SchedulingHandoffToCurrentEndpoint(poolConn.GetID(), float64(timeS)/2))
+			internal.Logger.Printf(ctx, "%s", logs.SchedulingHandoffToCurrentEndpoint(poolConn.GetID(), float64(timeS)/2))
 		}
 		// same as current endpoint
 		newEndpoint = snh.manager.options.GetAddr()
@@ -147,13 +147,21 @@ func (snh *NotificationHandler) handleMoving(ctx context.Context, handlerCtx pus
 		// do this in a goroutine to avoid blocking the notification handler
 		// NOTE: This timer is started while parsing the notification, so the connection is not marked for handoff
 		// and there should be no possibility of a race condition or double handoff.
-		time.AfterFunc(time.Duration(timeS/2)*time.Second, func() {
+		time.AfterFunc(time.Duration(timeS)*time.Second/2, func() {
 			if poolConn == nil || poolConn.IsClosed() {
 				return
 			}
 			if err := snh.markConnForHandoff(poolConn, newEndpoint, seqID, deadline); err != nil {
 				// Log error but don't fail the goroutine - use background context since original may be cancelled
-				internal.Logger.Printf(context.Background(), logs.FailedToMarkForHandoff(poolConn.GetID(), err))
+				internal.Logger.Printf(context.Background(), "%s", logs.FailedToMarkForHandoff(poolConn.GetID(), err))
+				return
+			}
+
+			// PubSub owns reconnect + resubscribe. The handoff worker only dials
+			// and re-inits the socket, which leaves the subscription silently
+			// dead (Ping still succeeds). Keep the timeS/2 delay, mark only, and
+			// let PubSub reconnect itself. See #4245.
+			if poolConn.IsPubSub() {
 				return
 			}
 
@@ -168,17 +176,28 @@ func (snh *NotificationHandler) handleMoving(ctx context.Context, handlerCtx pus
 				// primary pool cannot do that, which would close the
 				// connection while leaving a dead slot behind.
 				owner := snh.manager.hookForConn(poolConn)
-				if owner != nil && owner.workerManager != nil {
+				// Claim the connection (IDLE -> UNUSABLE) BEFORE queueing: a Get may
+				// have acquired it since the state check above. Queueing first would
+				// let the worker re-initialize it under the holder's commands, or close
+				// it under the holder when its wait for the connection times out. A
+				// failed claim needs nothing more: the handoff mark stays, so OnPut
+				// queues the handoff when the holder returns the connection.
+				if owner == nil || owner.workerManager == nil {
+					return
+				}
+				if claimed, ok := poolConn.ClaimIdleForHandoff(); ok {
 					if err := owner.workerManager.queueHandoff(poolConn); err != nil {
-						internal.Logger.Printf(context.Background(), logs.FailedToQueueHandoff(poolConn.GetID(), err))
-					} else {
-						// Mark the connection as queued for handoff to prevent it from being retrieved
-						// This transitions the connection to StateUnusable
-						if err := poolConn.MarkQueuedForHandoff(); err != nil {
-							internal.Logger.Printf(context.Background(), logs.FailedToMarkForHandoff(poolConn.GetID(), err))
-						} else {
-							internal.Logger.Printf(context.Background(), logs.MarkedForHandoff(poolConn.GetID()))
+						internal.Logger.Printf(context.Background(), "%s", logs.FailedToQueueHandoff(poolConn.GetID(), err))
+						// Claimed but no worker will take it: remove it, as OnPut does
+						// when queueing fails, instead of leaving it UNUSABLE for good.
+						if owner.pool != nil {
+							owner.pool.RemoveWithoutTurn(context.Background(), poolConn, err)
 						}
+					} else {
+						// Clear the mark so the connection is not queued again. Metadata
+						// only: the worker may already own the connection's state.
+						poolConn.MarkHandoffQueued(claimed)
+						internal.Logger.Printf(context.Background(), "%s", logs.MarkedForHandoff(poolConn.GetID()))
 					}
 				}
 			}
@@ -192,7 +211,7 @@ func (snh *NotificationHandler) handleMoving(ctx context.Context, handlerCtx pus
 
 func (snh *NotificationHandler) markConnForHandoff(conn *pool.Conn, newEndpoint string, seqID int64, deadline time.Time) error {
 	if err := conn.MarkForHandoff(newEndpoint, seqID); err != nil {
-		internal.Logger.Printf(context.Background(), logs.FailedToMarkForHandoff(conn.GetID(), err))
+		internal.Logger.Printf(context.Background(), "%s", logs.FailedToMarkForHandoff(conn.GetID(), err))
 		// Connection is already marked for handoff, which is acceptable
 		// This can happen if multiple MOVING notifications are received for the same connection
 		return nil
@@ -214,29 +233,29 @@ func (snh *NotificationHandler) markConnForHandoff(conn *pool.Conn, newEndpoint 
 // Expected format: ["MIGRATING", ...]
 func (snh *NotificationHandler) handleMigrating(ctx context.Context, handlerCtx push.NotificationHandlerContext, notification []interface{}) error {
 	if len(notification) < 2 {
-		internal.Logger.Printf(ctx, logs.InvalidNotification("MIGRATING", notification))
+		internal.Logger.Printf(ctx, "%s", logs.InvalidNotification("MIGRATING", notification))
 		return ErrInvalidNotification
 	}
 
 	if handlerCtx.Conn == nil {
-		internal.Logger.Printf(ctx, logs.NoConnectionInHandlerContext("MIGRATING"))
+		internal.Logger.Printf(ctx, "%s", logs.NoConnectionInHandlerContext("MIGRATING"))
 		return ErrInvalidNotification
 	}
 
 	conn, ok := handlerCtx.Conn.(*pool.Conn)
 	if !ok {
-		internal.Logger.Printf(ctx, logs.InvalidConnectionTypeInHandlerContext("MIGRATING", handlerCtx.Conn, handlerCtx))
+		internal.Logger.Printf(ctx, "%s", logs.InvalidConnectionTypeInHandlerContext("MIGRATING", handlerCtx.Conn, handlerCtx))
 		return ErrInvalidNotification
 	}
 
 	// Apply relaxed timeout to this specific connection
 	if internal.LogLevel.InfoOrAbove() {
-		internal.Logger.Printf(ctx, logs.RelaxedTimeoutDueToNotification(conn.GetID(), "MIGRATING", snh.manager.config.RelaxedTimeout))
+		internal.Logger.Printf(ctx, "%s", logs.RelaxedTimeoutDueToNotification(conn.GetID(), "MIGRATING", snh.manager.config.RelaxedTimeout))
 	}
 	conn.SetRelaxedTimeout(snh.manager.config.RelaxedTimeout, snh.manager.config.RelaxedTimeout)
 
 	// Record relaxed timeout metric
-	if relaxedTimeoutCallback := pool.GetMetricConnectionRelaxedTimeoutCallback(); relaxedTimeoutCallback != nil {
+	if relaxedTimeoutCallback := pool.MetricsOf(conn).ConnectionRelaxedTimeout; relaxedTimeoutCallback != nil {
 		relaxedTimeoutCallback(ctx, 1, conn, PoolNameMain, "MIGRATING")
 	}
 
@@ -249,25 +268,25 @@ func (snh *NotificationHandler) handleMigrating(ctx context.Context, handlerCtx 
 // Expected format: ["MIGRATED", ...]
 func (snh *NotificationHandler) handleMigrated(ctx context.Context, handlerCtx push.NotificationHandlerContext, notification []interface{}) error {
 	if len(notification) < 2 {
-		internal.Logger.Printf(ctx, logs.InvalidNotification("MIGRATED", notification))
+		internal.Logger.Printf(ctx, "%s", logs.InvalidNotification("MIGRATED", notification))
 		return ErrInvalidNotification
 	}
 
 	if handlerCtx.Conn == nil {
-		internal.Logger.Printf(ctx, logs.NoConnectionInHandlerContext("MIGRATED"))
+		internal.Logger.Printf(ctx, "%s", logs.NoConnectionInHandlerContext("MIGRATED"))
 		return ErrInvalidNotification
 	}
 
 	conn, ok := handlerCtx.Conn.(*pool.Conn)
 	if !ok {
-		internal.Logger.Printf(ctx, logs.InvalidConnectionTypeInHandlerContext("MIGRATED", handlerCtx.Conn, handlerCtx))
+		internal.Logger.Printf(ctx, "%s", logs.InvalidConnectionTypeInHandlerContext("MIGRATED", handlerCtx.Conn, handlerCtx))
 		return ErrInvalidNotification
 	}
 
 	// Clear relaxed timeout for this specific connection
 	if internal.LogLevel.InfoOrAbove() {
 		connID := conn.GetID()
-		internal.Logger.Printf(ctx, logs.UnrelaxedTimeout(connID))
+		internal.Logger.Printf(ctx, "%s", logs.UnrelaxedTimeout(connID))
 	}
 	conn.ClearRelaxedTimeout()
 	return nil
@@ -279,30 +298,30 @@ func (snh *NotificationHandler) handleMigrated(ctx context.Context, handlerCtx p
 // Expected format: ["FAILING_OVER", ...]
 func (snh *NotificationHandler) handleFailingOver(ctx context.Context, handlerCtx push.NotificationHandlerContext, notification []interface{}) error {
 	if len(notification) < 2 {
-		internal.Logger.Printf(ctx, logs.InvalidNotification("FAILING_OVER", notification))
+		internal.Logger.Printf(ctx, "%s", logs.InvalidNotification("FAILING_OVER", notification))
 		return ErrInvalidNotification
 	}
 
 	if handlerCtx.Conn == nil {
-		internal.Logger.Printf(ctx, logs.NoConnectionInHandlerContext("FAILING_OVER"))
+		internal.Logger.Printf(ctx, "%s", logs.NoConnectionInHandlerContext("FAILING_OVER"))
 		return ErrInvalidNotification
 	}
 
 	conn, ok := handlerCtx.Conn.(*pool.Conn)
 	if !ok {
-		internal.Logger.Printf(ctx, logs.InvalidConnectionTypeInHandlerContext("FAILING_OVER", handlerCtx.Conn, handlerCtx))
+		internal.Logger.Printf(ctx, "%s", logs.InvalidConnectionTypeInHandlerContext("FAILING_OVER", handlerCtx.Conn, handlerCtx))
 		return ErrInvalidNotification
 	}
 
 	// Apply relaxed timeout to this specific connection
 	if internal.LogLevel.InfoOrAbove() {
 		connID := conn.GetID()
-		internal.Logger.Printf(ctx, logs.RelaxedTimeoutDueToNotification(connID, "FAILING_OVER", snh.manager.config.RelaxedTimeout))
+		internal.Logger.Printf(ctx, "%s", logs.RelaxedTimeoutDueToNotification(connID, "FAILING_OVER", snh.manager.config.RelaxedTimeout))
 	}
 	conn.SetRelaxedTimeout(snh.manager.config.RelaxedTimeout, snh.manager.config.RelaxedTimeout)
 
 	// Record relaxed timeout metric
-	if relaxedTimeoutCallback := pool.GetMetricConnectionRelaxedTimeoutCallback(); relaxedTimeoutCallback != nil {
+	if relaxedTimeoutCallback := pool.MetricsOf(conn).ConnectionRelaxedTimeout; relaxedTimeoutCallback != nil {
 		relaxedTimeoutCallback(ctx, 1, conn, PoolNameMain, "FAILING_OVER")
 	}
 
@@ -315,25 +334,25 @@ func (snh *NotificationHandler) handleFailingOver(ctx context.Context, handlerCt
 // Expected format: ["FAILED_OVER", ...]
 func (snh *NotificationHandler) handleFailedOver(ctx context.Context, handlerCtx push.NotificationHandlerContext, notification []interface{}) error {
 	if len(notification) < 2 {
-		internal.Logger.Printf(ctx, logs.InvalidNotification("FAILED_OVER", notification))
+		internal.Logger.Printf(ctx, "%s", logs.InvalidNotification("FAILED_OVER", notification))
 		return ErrInvalidNotification
 	}
 
 	if handlerCtx.Conn == nil {
-		internal.Logger.Printf(ctx, logs.NoConnectionInHandlerContext("FAILED_OVER"))
+		internal.Logger.Printf(ctx, "%s", logs.NoConnectionInHandlerContext("FAILED_OVER"))
 		return ErrInvalidNotification
 	}
 
 	conn, ok := handlerCtx.Conn.(*pool.Conn)
 	if !ok {
-		internal.Logger.Printf(ctx, logs.InvalidConnectionTypeInHandlerContext("FAILED_OVER", handlerCtx.Conn, handlerCtx))
+		internal.Logger.Printf(ctx, "%s", logs.InvalidConnectionTypeInHandlerContext("FAILED_OVER", handlerCtx.Conn, handlerCtx))
 		return ErrInvalidNotification
 	}
 
 	// Clear relaxed timeout for this specific connection
 	if internal.LogLevel.InfoOrAbove() {
 		connID := conn.GetID()
-		internal.Logger.Printf(ctx, logs.UnrelaxedTimeout(connID))
+		internal.Logger.Printf(ctx, "%s", logs.UnrelaxedTimeout(connID))
 	}
 	conn.ClearRelaxedTimeout()
 	return nil
@@ -345,32 +364,38 @@ func (snh *NotificationHandler) handleFailedOver(ctx context.Context, handlerCtx
 // Expected format: ["SMIGRATING", SeqID, slot/range1-range2, ...]
 func (snh *NotificationHandler) handleSMigrating(ctx context.Context, handlerCtx push.NotificationHandlerContext, notification []interface{}) error {
 	if len(notification) < 3 {
-		internal.Logger.Printf(ctx, logs.InvalidNotification("SMIGRATING", notification))
+		internal.Logger.Printf(ctx, "%s", logs.InvalidNotification("SMIGRATING", notification))
 		return ErrInvalidNotification
 	}
 
 	// Validate SeqID (position 1)
 	if _, ok := notification[1].(int64); !ok {
-		internal.Logger.Printf(ctx, logs.InvalidSeqIDInSMigratingNotification(notification[1]))
+		internal.Logger.Printf(ctx, "%s", logs.InvalidSeqIDInSMigratingNotification(notification[1]))
 		return ErrInvalidNotification
 	}
 
 	if handlerCtx.Conn == nil {
-		internal.Logger.Printf(ctx, logs.NoConnectionInHandlerContext("SMIGRATING"))
+		internal.Logger.Printf(ctx, "%s", logs.NoConnectionInHandlerContext("SMIGRATING"))
 		return ErrInvalidNotification
 	}
 
 	conn, ok := handlerCtx.Conn.(*pool.Conn)
 	if !ok {
-		internal.Logger.Printf(ctx, logs.InvalidConnectionTypeInHandlerContext("SMIGRATING", handlerCtx.Conn, handlerCtx))
+		internal.Logger.Printf(ctx, "%s", logs.InvalidConnectionTypeInHandlerContext("SMIGRATING", handlerCtx.Conn, handlerCtx))
 		return ErrInvalidNotification
 	}
 
 	// Apply relaxed timeout to this specific connection
 	if internal.LogLevel.InfoOrAbove() {
-		internal.Logger.Printf(ctx, logs.RelaxedTimeoutDueToNotification(conn.GetID(), "SMIGRATING", snh.manager.config.RelaxedTimeout))
+		internal.Logger.Printf(ctx, "%s", logs.RelaxedTimeoutDueToNotification(conn.GetID(), "SMIGRATING", snh.manager.config.RelaxedTimeout))
 	}
 	conn.SetRelaxedTimeout(snh.manager.config.RelaxedTimeout, snh.manager.config.RelaxedTimeout)
+
+	// Record relaxed timeout metric
+	if relaxedTimeoutCallback := pool.MetricsOf(conn).ConnectionRelaxedTimeout; relaxedTimeoutCallback != nil {
+		relaxedTimeoutCallback(ctx, 1, conn, PoolNameMain, "SMIGRATING")
+	}
+
 	return nil
 }
 
@@ -400,26 +425,26 @@ func (snh *NotificationHandler) handleSMigrated(ctx context.Context, handlerCtx 
 	// Expected: ["SMIGRATED", SeqID, [[source, target, slots], ...]]
 	// Minimum 3 elements: SMIGRATED, SeqID, and the array of triplets
 	if len(notification) < 3 {
-		internal.Logger.Printf(ctx, logs.InvalidNotification("SMIGRATED", notification))
+		internal.Logger.Printf(ctx, "%s", logs.InvalidNotification("SMIGRATED", notification))
 		return ErrInvalidNotification
 	}
 
 	// Extract SeqID (position 1)
 	seqID, ok := notification[1].(int64)
 	if !ok {
-		internal.Logger.Printf(ctx, logs.InvalidSeqIDInSMigratedNotification(notification[1]))
+		internal.Logger.Printf(ctx, "%s", logs.InvalidSeqIDInSMigratedNotification(notification[1]))
 		return ErrInvalidNotification
 	}
 
 	// Extract the array of triplets (position 2)
 	triplets, ok := notification[2].([]interface{})
 	if !ok {
-		internal.Logger.Printf(ctx, logs.InvalidNotification("SMIGRATED (triplets array)", notification[2]))
+		internal.Logger.Printf(ctx, "%s", logs.InvalidNotification("SMIGRATED (triplets array)", notification[2]))
 		return ErrInvalidNotification
 	}
 
 	if len(triplets) == 0 {
-		internal.Logger.Printf(ctx, logs.InvalidNotification("SMIGRATED (empty triplets)", notification))
+		internal.Logger.Printf(ctx, "%s", logs.InvalidNotification("SMIGRATED (empty triplets)", notification))
 		return ErrInvalidNotification
 	}
 
@@ -457,28 +482,28 @@ func (snh *NotificationHandler) handleSMigrated(ctx context.Context, handlerCtx 
 		// Each triplet should be a 3-element array: [source, target, slots]
 		triplet, ok := tripletInterface.([]interface{})
 		if !ok || len(triplet) != 3 {
-			internal.Logger.Printf(ctx, logs.InvalidNotification("SMIGRATED (triplet format)", tripletInterface))
+			internal.Logger.Printf(ctx, "%s", logs.InvalidNotification("SMIGRATED (triplet format)", tripletInterface))
 			continue
 		}
 
 		// Extract source endpoint
 		source, ok := triplet[0].(string)
 		if !ok {
-			internal.Logger.Printf(ctx, logs.InvalidNotification("SMIGRATED (source)", triplet[0]))
+			internal.Logger.Printf(ctx, "%s", logs.InvalidNotification("SMIGRATED (source)", triplet[0]))
 			continue
 		}
 
 		// Extract target endpoint
 		target, ok := triplet[1].(string)
 		if !ok {
-			internal.Logger.Printf(ctx, logs.InvalidNotification("SMIGRATED (target)", triplet[1]))
+			internal.Logger.Printf(ctx, "%s", logs.InvalidNotification("SMIGRATED (target)", triplet[1]))
 			continue
 		}
 
 		// Extract slots
 		slots, ok := triplet[2].(string)
 		if !ok {
-			internal.Logger.Printf(ctx, logs.InvalidNotification("SMIGRATED (slots)", triplet[2]))
+			internal.Logger.Printf(ctx, "%s", logs.InvalidNotification("SMIGRATED (slots)", triplet[2]))
 			continue
 		}
 
@@ -501,7 +526,7 @@ func (snh *NotificationHandler) handleSMigrated(ctx context.Context, handlerCtx 
 		if ok {
 			if internal.LogLevel.InfoOrAbove() {
 				connID = conn.GetID()
-				internal.Logger.Printf(ctx, logs.UnrelaxedTimeout(connID))
+				internal.Logger.Printf(ctx, "%s", logs.UnrelaxedTimeout(connID))
 			}
 			conn.ClearRelaxedTimeout()
 		}
@@ -520,7 +545,7 @@ func (snh *NotificationHandler) handleSMigrated(ctx context.Context, handlerCtx 
 		slotsForLog := allSlotRanges
 
 		if internal.LogLevel.InfoOrAbove() {
-			internal.Logger.Printf(ctx, logs.TriggeringClusterStateReload(seqID, target, slotsForLog))
+			internal.Logger.Printf(ctx, "%s", logs.TriggeringClusterStateReload(seqID, target, slotsForLog))
 		}
 
 		// Trigger cluster state reload via callback

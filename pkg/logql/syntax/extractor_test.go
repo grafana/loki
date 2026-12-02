@@ -7,7 +7,8 @@ import (
 	"github.com/prometheus/prometheus/model/labels"
 	"github.com/stretchr/testify/require"
 
-	"github.com/grafana/loki/v3/pkg/logqlmodel"
+	logqlerr "github.com/grafana/loki/v3/pkg/logql/errors"
+	"github.com/grafana/loki/v3/pkg/logql/log"
 )
 
 func Test_Extractor(t *testing.T) {
@@ -179,7 +180,7 @@ func TestLabelAggregationExtractorGrouping(t *testing.T) {
 			require.NoError(t, err)
 			ex, err := expr.Extractor()
 			require.NoError(t, err)
-			sample, ok := ex.ForStream(stream).Process(0, []byte("line"), labels.EmptyLabels())
+			sample, ok := ex.ForStream(stream).Process(0, log.UnsafeBytes{UnsafeData: []byte("line")}, labels.EmptyLabels())
 			require.True(t, ok)
 			require.Equal(t, tc.want, sample.Labels.Labels())
 		})
@@ -204,11 +205,82 @@ func TestCountDistinctSketchExprValidatesMatchers(t *testing.T) {
 		Left:     newMatcherExpr(nil),
 		Interval: time.Hour,
 	}, &Grouping{Groups: []string{"version"}})
-	require.Equal(t, logqlmodel.NewParseError(errAtleastOneEqualityMatcherRequired, 0, 0), validateSampleExpr(invalid))
+	require.Equal(t, logqlerr.NewParseError(errAtleastOneEqualityMatcherRequired, 0, 0), validateSampleExpr(invalid))
 
 	valid := NewCountDistinctSketchExpr("mac", &LogRangeExpr{
 		Left:     newMatcherExpr([]*labels.Matcher{mustNewMatcher(labels.MatchEqual, "foo", "bar")}),
 		Interval: time.Hour,
 	}, &Grouping{Groups: []string{"version"}})
 	require.NoError(t, validateSampleExpr(valid))
+}
+
+func TestKeepsErroredLines(t *testing.T) {
+	leftOf := func(t *testing.T, query string) *LogRangeExpr {
+		t.Helper()
+		expr, err := ParseExpr(query)
+		require.NoError(t, err)
+		switch e := expr.(type) {
+		case *RangeAggregationExpr:
+			return e.Left
+		case *LabelAggregationExpr:
+			return e.Left
+		default:
+			t.Fatalf("query %q parsed into %T, want a range or label aggregation", query, expr)
+			return nil
+		}
+	}
+
+	for _, tc := range []struct {
+		name  string
+		query string
+		want  bool
+	}{
+		{
+			name:  "a plain query does not keep the errored lines",
+			query: `count_over_time({app="a"}[1m])`,
+			want:  false,
+		},
+		{
+			name:  `__error__!="" keeps the errored lines`,
+			query: `count_over_time({app="a"} | json | __error__!="" [1m])`,
+			want:  true,
+		},
+		{
+			name:  `__error__="" drops the errored lines`,
+			query: `count_over_time({app="a"} | json | __error__="" [1m])`,
+			want:  false,
+		},
+		{
+			name:  `a __error__!="" post filter after the unwrap keeps the errored lines`,
+			query: `sum_over_time({app="a"} | unwrap v | __error__!="" [1m])`,
+			want:  true,
+		},
+		{
+			name:  `a __error__="" post filter after the unwrap drops the errored lines`,
+			query: `sum_over_time({app="a"} | unwrap v | __error__="" [1m])`,
+			want:  false,
+		},
+		{
+			name:  "a plain approx_count_distinct query does not keep the errored lines",
+			query: `approx_count_distinct(mac, {app="a"}[1m])`,
+			want:  false,
+		},
+		{
+			name:  `__error__!="" keeps the errored lines in an approx_count_distinct query`,
+			query: `approx_count_distinct(mac, {app="a"} | logfmt | __error__!="" [1m])`,
+			want:  true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := KeepsErroredLines(leftOf(t, tc.query))
+			require.NoError(t, err)
+			require.Equal(t, tc.want, got)
+		})
+	}
+
+	t.Run("a pipeline stage that fails to build returns the build error", func(t *testing.T) {
+		query := `count_over_time({app="a"} | line_format "{{ nosuchfunc }}" [1m])`
+		_, err := KeepsErroredLines(leftOf(t, query))
+		require.Error(t, err)
+	})
 }

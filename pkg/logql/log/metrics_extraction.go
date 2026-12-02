@@ -12,7 +12,7 @@ import (
 	"github.com/pkg/errors"
 	"github.com/prometheus/prometheus/model/labels"
 
-	"github.com/grafana/loki/v3/pkg/logqlmodel"
+	logqlerr "github.com/grafana/loki/v3/pkg/logql/errors"
 )
 
 const (
@@ -22,11 +22,11 @@ const (
 )
 
 // LineExtractor extracts a float64 from a log line.
-type LineExtractor func([]byte) float64
+type LineExtractor func(UnsafeBytes) float64
 
 var (
-	CountExtractor LineExtractor = func(_ []byte) float64 { return 1. }
-	BytesExtractor LineExtractor = func(line []byte) float64 { return float64(len(line)) }
+	CountExtractor LineExtractor = func(_ UnsafeBytes) float64 { return 1. }
+	BytesExtractor LineExtractor = func(line UnsafeBytes) float64 { return float64(len(line.UnsafeData)) }
 )
 
 // SampleExtractor creates StreamSampleExtractor that can extract samples for a given log stream.
@@ -40,9 +40,15 @@ type StreamSampleExtractor interface {
 	BaseLabels() LabelsResult
 	// Process extracts the sample for a log line. It returns the zero sample and
 	// false when it extracts none. A true result always carries non-nil Labels.
-	Process(ts int64, line []byte, structuredMetadata labels.Labels) (ExtractedSample, bool)
+	//
+	// The line is only valid until Process returns. The caller can reuse or overwrite its memory
+	// right after. So Process must not retain the line, or any portion of it.
+	Process(ts int64, line UnsafeBytes, structuredMetadata labels.Labels) (ExtractedSample, bool)
 	// ProcessString extracts the sample for a log line. It returns the zero sample
 	// and false when it extracts none. A true result always carries non-nil Labels.
+	//
+	// The line is only valid until ProcessString returns. The caller can reuse or overwrite its
+	// memory right after. So ProcessString must not retain the line, or any portion of it.
 	ProcessString(ts int64, line string, structuredMetadata labels.Labels) (ExtractedSample, bool)
 	ReferencedStructuredMetadata() bool
 }
@@ -75,13 +81,15 @@ type cachedStreamSampleExtractor struct {
 
 // NewLineSampleExtractor creates a SampleExtractor from a LineExtractor.
 // Multiple log stages are run before converting the log line.
-func NewLineSampleExtractor(ex LineExtractor, stages []Stage, groups []string, without, noLabels bool) (SampleExtractor, error) {
+func NewLineSampleExtractor(ex LineExtractor, stages Stages, groups []string, without, noLabels bool) (SampleExtractor, error) {
 	s := ReduceStages(stages)
-	hints := NewParserHint(s.RequiredLabelNames(), groups, without, noLabels, "", stages)
+	hints := NewParserHint(stages, groups, without, noLabels, "")
+	baseBuilder := NewBaseLabelsBuilderWithGrouping(groups, hints, without, noLabels).
+		WithLabelFilterHints(NewLabelFilterHints(stages))
 	return &lineSampleExtractor{
 		Stage:            s,
 		LineExtractor:    ex,
-		baseBuilder:      NewBaseLabelsBuilderWithGrouping(groups, hints, without, noLabels),
+		baseBuilder:      baseBuilder,
 		streamExtractors: make(map[uint64]cachedStreamSampleExtractor),
 	}, nil
 }
@@ -139,7 +147,7 @@ func (l *lineSampleExtractor) canUseConstantLabelsWithoutStructuredMetadata(stre
 
 	// Second, no stage reads a label the stream does not carry. The fast path never adds per-line structured
 	// metadata to the builder, so a stage that reads a non-stream label would see it missing and mis-filter.
-	for _, name := range l.Stage.RequiredLabelNames() {
+	for _, name := range l.RequiredLabelNames() {
 		if !streamLabels.Has(name) {
 			return false
 		}
@@ -165,7 +173,7 @@ func (l *lineSampleExtractor) canUseConstantLabelsWithoutStructuredMetadata(stre
 
 // structuredMetadataHasError reports whether structuredMetadata carries a literal __error__ label.
 func structuredMetadataHasError(structuredMetadata labels.Labels) bool {
-	return structuredMetadata.Has(logqlmodel.ErrorLabel)
+	return structuredMetadata.Has(logqlerr.ErrorLabel)
 }
 
 type streamLineSampleExtractor struct {
@@ -178,7 +186,7 @@ func (l *streamLineSampleExtractor) ReferencedStructuredMetadata() bool {
 	return l.builder.referencedStructuredMetadata
 }
 
-func (l *streamLineSampleExtractor) Process(ts int64, line []byte, structuredMetadata labels.Labels) (ExtractedSample, bool) {
+func (l *streamLineSampleExtractor) Process(ts int64, line UnsafeBytes, structuredMetadata labels.Labels) (ExtractedSample, bool) {
 	l.builder.Reset()
 	l.builder.Add(StructuredMetadataLabel, structuredMetadata)
 
@@ -197,7 +205,7 @@ func (l *streamLineSampleExtractor) Process(ts int64, line []byte, structuredMet
 
 func (l *streamLineSampleExtractor) ProcessString(ts int64, line string, structuredMetadata labels.Labels) (ExtractedSample, bool) {
 	// unsafe get bytes since we have the guarantee that the line won't be mutated.
-	return l.Process(ts, unsafeGetBytes(line), structuredMetadata)
+	return l.Process(ts, UnsafeBytes{UnsafeData: unsafeGetBytes(line)}, structuredMetadata)
 }
 
 func (l *streamLineSampleExtractor) BaseLabels() LabelsResult { return l.builder.currentResult }
@@ -215,7 +223,7 @@ type noopConstantLabelStreamExtractor struct {
 	builder       *LabelsBuilder
 }
 
-func (e *noopConstantLabelStreamExtractor) Process(_ int64, line []byte, structuredMetadata labels.Labels) (ExtractedSample, bool) {
+func (e *noopConstantLabelStreamExtractor) Process(_ int64, line UnsafeBytes, structuredMetadata labels.Labels) (ExtractedSample, bool) {
 	groupedLabels := e.groupedLabels
 	if structuredMetadataHasError(structuredMetadata) {
 		e.builder.Reset()
@@ -227,7 +235,7 @@ func (e *noopConstantLabelStreamExtractor) Process(_ int64, line []byte, structu
 
 func (e *noopConstantLabelStreamExtractor) ProcessString(ts int64, line string, structuredMetadata labels.Labels) (ExtractedSample, bool) {
 	// We can use unsafeGetBytes() since we have the guarantee that the line won't be mutated.
-	return e.Process(ts, unsafeGetBytes(line), structuredMetadata)
+	return e.Process(ts, UnsafeBytes{UnsafeData: unsafeGetBytes(line)}, structuredMetadata)
 }
 
 func (e *noopConstantLabelStreamExtractor) BaseLabels() LabelsResult {
@@ -254,7 +262,7 @@ type filteredConstantLabelStreamExtractor struct {
 	builder       *LabelsBuilder
 }
 
-func (e *filteredConstantLabelStreamExtractor) Process(ts int64, line []byte, structuredMetadata labels.Labels) (ExtractedSample, bool) {
+func (e *filteredConstantLabelStreamExtractor) Process(ts int64, line UnsafeBytes, structuredMetadata labels.Labels) (ExtractedSample, bool) {
 	// The base builder is shared among extractors for different log streams, so we have to Reset
 	// it each time, right before using it.
 	e.builder.Reset()
@@ -279,7 +287,7 @@ func (e *filteredConstantLabelStreamExtractor) Process(ts int64, line []byte, st
 }
 
 func (e *filteredConstantLabelStreamExtractor) ProcessString(ts int64, line string, structuredMetadata labels.Labels) (ExtractedSample, bool) {
-	return e.Process(ts, unsafeGetBytes(line), structuredMetadata)
+	return e.Process(ts, UnsafeBytes{UnsafeData: unsafeGetBytes(line)}, structuredMetadata)
 }
 
 func (e *filteredConstantLabelStreamExtractor) BaseLabels() LabelsResult {
@@ -290,13 +298,13 @@ func (e *filteredConstantLabelStreamExtractor) ReferencedStructuredMetadata() bo
 	return false
 }
 
-type convertionFn func(value string) (float64, error)
+type conversionFn func(value string) (float64, error)
 
 type labelSampleExtractor struct {
 	preStage     Stage
 	postFilter   Stage
 	labelName    string
-	conversionFn convertionFn
+	conversionFn conversionFn
 
 	baseBuilder      *BaseLabelsBuilder
 	streamExtractors map[uint64]StreamSampleExtractor
@@ -308,10 +316,10 @@ type labelSampleExtractor struct {
 func LabelExtractorWithStages(
 	labelName, conversion string,
 	groups []string, without, noLabels bool,
-	preStages []Stage,
+	preStages Stages,
 	postFilter Stage,
 ) (SampleExtractor, error) {
-	var convFn convertionFn
+	var convFn conversionFn
 	switch conversion {
 	case ConvertBytes:
 		convFn = convertBytes
@@ -327,14 +335,17 @@ func LabelExtractorWithStages(
 		groups = append(groups, labelName)
 		sort.Strings(groups)
 	}
-	preStage := ReduceStages(preStages)
-	hints := NewParserHint(append(preStage.RequiredLabelNames(), postFilter.RequiredLabelNames()...), groups, without, noLabels, labelName, append(preStages, postFilter))
+	stages := make(Stages, 0, len(preStages)+1)
+	stages = append(append(stages, preStages...), postFilter)
+	hints := NewParserHint(stages, groups, without, noLabels, labelName)
+	baseBuilder := NewBaseLabelsBuilderWithGrouping(groups, hints, without, noLabels).
+		WithLabelFilterHints(NewLabelFilterHints(stages))
 	return &labelSampleExtractor{
-		preStage:         preStage,
+		preStage:         ReduceStages(preStages),
 		conversionFn:     convFn,
 		labelName:        labelName,
 		postFilter:       postFilter,
-		baseBuilder:      NewBaseLabelsBuilderWithGrouping(groups, hints, without, noLabels),
+		baseBuilder:      baseBuilder,
 		streamExtractors: make(map[uint64]StreamSampleExtractor),
 	}, nil
 }
@@ -362,7 +373,7 @@ func (l *labelSampleExtractor) ForStream(labels labels.Labels) StreamSampleExtra
 	return res
 }
 
-func (l *streamLabelSampleExtractor) Process(ts int64, line []byte, structuredMetadata labels.Labels) (ExtractedSample, bool) {
+func (l *streamLabelSampleExtractor) Process(ts int64, line UnsafeBytes, structuredMetadata labels.Labels) (ExtractedSample, bool) {
 	// Apply the pipeline first.
 	l.builder.Reset()
 	l.builder.Add(StructuredMetadataLabel, structuredMetadata)
@@ -382,8 +393,7 @@ func (l *streamLabelSampleExtractor) Process(ts int64, line []byte, structuredMe
 	var err error
 	v, err = l.conversionFn(stringValue)
 	if err != nil {
-		l.builder.SetErr(errSampleExtraction)
-		l.builder.SetErrorDetails(err.Error())
+		l.builder.SetErr(errSampleExtraction, err)
 	}
 
 	// post filters
@@ -395,7 +405,7 @@ func (l *streamLabelSampleExtractor) Process(ts int64, line []byte, structuredMe
 
 func (l *streamLabelSampleExtractor) ProcessString(ts int64, line string, structuredMetadata labels.Labels) (ExtractedSample, bool) {
 	// unsafe get bytes since we have the guarantee that the line won't be mutated.
-	return l.Process(ts, unsafeGetBytes(line), structuredMetadata)
+	return l.Process(ts, UnsafeBytes{UnsafeData: unsafeGetBytes(line)}, structuredMetadata)
 }
 
 func (l *streamLabelSampleExtractor) BaseLabels() LabelsResult { return l.builder.currentResult }
@@ -408,7 +418,7 @@ func (l *streamLabelSampleExtractor) BaseLabels() LabelsResult { return l.builde
 // (used when grouping is omitted, to keep stream labels minus the counted
 // field); noLabels=true is by () and emits one unlabeled series; otherwise
 // output labels are restricted to groups.
-func NewDistinctValueSampleExtractor(labelName string, stages []Stage, groups []string, without, noLabels bool) (SampleExtractor, error) {
+func NewDistinctValueSampleExtractor(labelName string, stages Stages, groups []string, without, noLabels bool) (SampleExtractor, error) {
 	if labelName == "" {
 		return nil, errors.New("distinct value extractor requires a non-empty label name")
 	}
@@ -416,11 +426,13 @@ func NewDistinctValueSampleExtractor(labelName string, stages []Stage, groups []
 	copy(sortedGroups, groups)
 	sort.Strings(sortedGroups)
 	preStage := ReduceStages(stages)
-	hints := NewParserHint(preStage.RequiredLabelNames(), sortedGroups, without, noLabels, labelName, stages)
+	hints := NewParserHint(stages, sortedGroups, without, noLabels, labelName)
+	baseBuilder := NewBaseLabelsBuilderWithGrouping(sortedGroups, hints, without, noLabels).
+		WithLabelFilterHints(NewLabelFilterHints(stages))
 	return &distinctValueSampleExtractor{
 		preStage:         preStage,
 		labelName:        labelName,
-		baseBuilder:      NewBaseLabelsBuilderWithGrouping(sortedGroups, hints, without, noLabels),
+		baseBuilder:      baseBuilder,
 		streamExtractors: make(map[uint64]StreamSampleExtractor),
 	}, nil
 }
@@ -454,7 +466,7 @@ func (d *distinctValueSampleExtractor) ReferencedStructuredMetadata() bool {
 	return d.baseBuilder.referencedStructuredMetadata
 }
 
-func (d *streamDistinctValueSampleExtractor) Process(ts int64, line []byte, structuredMetadata labels.Labels) (ExtractedSample, bool) {
+func (d *streamDistinctValueSampleExtractor) Process(ts int64, line UnsafeBytes, structuredMetadata labels.Labels) (ExtractedSample, bool) {
 	d.builder.Reset()
 	d.builder.Add(StructuredMetadataLabel, structuredMetadata)
 	_, ok := d.preStage.Process(ts, line, d.builder)
@@ -473,7 +485,7 @@ func (d *streamDistinctValueSampleExtractor) Process(ts int64, line []byte, stru
 }
 
 func (d *streamDistinctValueSampleExtractor) ProcessString(ts int64, line string, structuredMetadata labels.Labels) (ExtractedSample, bool) {
-	return d.Process(ts, unsafeGetBytes(line), structuredMetadata)
+	return d.Process(ts, UnsafeBytes{UnsafeData: unsafeGetBytes(line)}, structuredMetadata)
 }
 
 func (d *streamDistinctValueSampleExtractor) BaseLabels() LabelsResult {
@@ -526,7 +538,7 @@ func (sp *filteringStreamExtractor) BaseLabels() LabelsResult {
 	return sp.extractor.BaseLabels()
 }
 
-func (sp *filteringStreamExtractor) Process(ts int64, line []byte, structuredMetadata labels.Labels) (ExtractedSample, bool) {
+func (sp *filteringStreamExtractor) Process(ts int64, line UnsafeBytes, structuredMetadata labels.Labels) (ExtractedSample, bool) {
 	for _, filter := range sp.filters {
 		if ts < filter.start || ts > filter.end {
 			continue
