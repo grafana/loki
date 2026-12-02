@@ -283,6 +283,10 @@ type Limits struct {
 	// separate data object. Zero turns the separation off.
 	DataObjLateLogsThreshold model.Duration `yaml:"dataobj_late_logs_threshold" json:"dataobj_late_logs_threshold" category:"experimental"`
 
+	// DataObjBuilderEnabled is false for a tenant whose records the
+	// dataobj-builder drops.
+	DataObjBuilderEnabled bool `yaml:"dataobj_builder_enabled" json:"dataobj_builder_enabled" category:"experimental"`
+
 	// TSDBShardedIndexShardFactor is the number of fingerprint-range files the
 	// compactor splits the tenant's sharded TSDB index copy into.
 	TSDBShardedIndexShardFactor int `yaml:"tsdb_sharded_index_shard_factor" json:"tsdb_sharded_index_shard_factor" category:"experimental" doc:"hidden"`
@@ -647,6 +651,7 @@ func (l *Limits) RegisterFlags(f *flag.FlagSet) {
 	f.Var(&l.DataObjShardFactor, "limits.dataobj-shard-factor", fmt.Sprintf("Experimental: Number of stream shard buckets in new data objects. Must be a power of two from 1 to %d.", MaxShardFactor))
 	_ = l.DataObjLateLogsThreshold.Set("0s")
 	f.Var(&l.DataObjLateLogsThreshold, "limits.dataobj-late-logs-threshold", "Experimental: Age of a log line, measured at the time its Kafka record was written, above which the dataobj-builder writes the line to a separate data object. 0 turns the separation off.")
+	f.BoolVar(&l.DataObjBuilderEnabled, "limits.dataobj-builder-enabled", true, "Experimental: Whether the dataobj-builder builds data objects for the tenant. If false, the dataobj-builder drops the records of the tenant and commits their offsets. Enabling it again does not rebuild them. Data objects that the builder already wrote stay as they are.")
 	f.IntVar(&l.TSDBShardedIndexShardFactor, "limits.tsdb-sharded-index-shard-factor", 0, "Experimental: Number of fingerprint-range files the compactor splits the tenant's index into in the sharded_path_prefix of a schema period. 0 and 1 write a single file; larger values must be powers of two.")
 	f.Var(&l.SortSchema, "limits.sort-schema", "Experimental: Ordered, comma-separated sort keys for data objects, as `label:<name>,...`. Only the label type is currently supported. Defaults to "+DefaultSortSchema.String()+".")
 }
@@ -1551,6 +1556,12 @@ func (o *Overrides) DataObjBloomDenyList(userID string) []string {
 // that the dataobj-builder keeps late and in-time lines of the tenant together.
 func (o *Overrides) DataObjLateLogsThreshold(userID string) time.Duration {
 	return time.Duration(o.getOverridesForUser(userID).DataObjLateLogsThreshold)
+}
+
+// DataObjBuilderEnabled reports whether the dataobj-builder builds data objects
+// for userID.
+func (o *Overrides) DataObjBuilderEnabled(userID string) bool {
+	return o.getOverridesForUser(userID).DataObjBuilderEnabled
 }
 
 // TSDBShardedIndexShardFactor returns the number of fingerprint-range files of

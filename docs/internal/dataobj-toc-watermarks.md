@@ -71,7 +71,9 @@ It reads the real watermarks again and goes on from the last commit.
 
 ## Commit of dropped records
 
-A builder that drops every record buffers nothing, so the builder-full flush never runs.
+A builder can drop every record it reads.
+This happens in a replay that the watermarks already cover, and for tenants that have the builder disabled (see Disabled tenants).
+It then buffers nothing, so the builder-full flush never runs.
 The idle timeout and the maximum builder age still flush and commit, but both default to 1 hour.
 A restart before then reads the dropped records again.
 
@@ -214,6 +216,23 @@ The watermark belongs to the window, not to a builder.
 The builders of one window share the initial watermark, and the builder drops or keeps a record as a whole for the window.
 The flush writes the pointers of both builders and the watermark in one ToC write.
 
+## Disabled tenants
+
+The limit `dataobj_builder_enabled` turns the builder off for a tenant. The default is true.
+The builder checks it for each record, before it decodes the record.
+For a disabled tenant it drops the record and counts it as processed, so the commit moves past it.
+The builder reads no ToC, decodes nothing and buffers nothing for that record.
+
+The watermark does not record a dropped record.
+A flush raises the watermark only of the ToCs that have buffered records.
+If a tenant becomes disabled while it has buffered records, the flush writes them.
+It raises the watermark of their ToCs to the last processed offset, which includes the dropped offsets.
+
+The maximum builder age also runs for records of disabled tenants.
+So a stream of them cannot hold back the buffered records of other tenants.
+
+The builder reads the limit again for each record, so a change takes effect at the next record.
+
 ## What the watermark does not cover
 
 - **Old ToCs.**
@@ -227,6 +246,10 @@ The flush writes the pointers of both builders and the watermark in one ToC writ
   A compactor that does not copy the watermark section removes the watermark.
   The next write of the builder then fails, and the builder restarts.
   Release the compactor change before the builder change.
+- **Disabled tenants.**
+  The builder does not rebuild the records that it dropped for a disabled tenant.
+  If the tenant is enabled again, the data objects have a gap for that time.
+  New records are not dropped, because their offsets are above every watermark of the ToC.
 - **Load.**
   The builder reads one ToC for each tenant and window after a start.
   Each read costs one request to the bucket.
@@ -239,6 +262,7 @@ The flush writes the pointers of both builders and the watermark in one ToC writ
 | `loki_dataobj_builder_toc_watermark_cache_lookups_total`   | Cache hits and misses. A miss reads a ToC.                 |
 | `loki_dataobj_builder_toc_watermark_read_duration_seconds` | Time to read one watermark, by result.                     |
 | `loki_dataobj_builder_toc_watermark_cache_entries`         | Number of watermarks in the cache.                         |
+| `loki_dataobj_builder_disabled_tenant_records_total`       | Records that the builder dropped for disabled tenants.     |
 
 A flush with no data object builders has no metric.
 It logs `committed offset without data objects`, with its reason and offset.

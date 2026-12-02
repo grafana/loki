@@ -1735,3 +1735,49 @@ func TestLimits_DataObjLateLogsThreshold(t *testing.T) {
 		require.ErrorContains(t, l.Validate(), "dataobj_late_logs_threshold")
 	})
 }
+
+func TestLimits_DataObjBuilderEnabled(t *testing.T) {
+	newDefaults := func() Limits {
+		var defaults Limits
+		defaults.RegisterFlags(flag.NewFlagSet("test", flag.PanicOnError))
+		return defaults
+	}
+
+	t.Run("is on by default", func(t *testing.T) {
+		ov, err := NewOverrides(newDefaults(), nil)
+		require.NoError(t, err)
+		require.True(t, ov.DataObjBuilderEnabled("any-tenant"))
+	})
+
+	t.Run("is false when the flag, the YAML field or the JSON field sets it to false", func(t *testing.T) {
+		var fromFlag Limits
+		fs := flag.NewFlagSet("test", flag.ContinueOnError)
+		fromFlag.RegisterFlags(fs)
+		require.NoError(t, fs.Parse([]string{"-limits.dataobj-builder-enabled=false"}))
+
+		fromYAML := newDefaults()
+		require.NoError(t, yaml.Unmarshal([]byte("dataobj_builder_enabled: false\n"), &fromYAML))
+
+		fromJSON := newDefaults()
+		require.NoError(t, json.Unmarshal([]byte(`{"dataobj_builder_enabled": false}`), &fromJSON))
+
+		require.False(t, fromFlag.DataObjBuilderEnabled)
+		require.False(t, fromYAML.DataObjBuilderEnabled)
+		require.False(t, fromJSON.DataObjBuilderEnabled)
+	})
+
+	t.Run("keeps the default when the YAML field is missing", func(t *testing.T) {
+		l := newDefaults()
+		require.NoError(t, yaml.Unmarshal([]byte("dataobj_late_logs_threshold: 1h\n"), &l))
+		require.True(t, l.DataObjBuilderEnabled)
+	})
+
+	t.Run("returns the value of the tenant's own override", func(t *testing.T) {
+		tenantLimits := newDefaults()
+		tenantLimits.DataObjBuilderEnabled = false
+		ov, err := NewOverrides(newDefaults(), newMockTenantLimits(map[string]*Limits{"custom": &tenantLimits}))
+		require.NoError(t, err)
+		require.False(t, ov.DataObjBuilderEnabled("custom"))
+		require.True(t, ov.DataObjBuilderEnabled("other"))
+	})
+}

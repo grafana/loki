@@ -46,12 +46,18 @@ type logsBuilder interface {
 }
 
 // flushReasonDroppedRecords is the reason of a flush that has no builders and
-// only commits the offset of dropped records.
+// only commits the offset of dropped records. A record is dropped if the ToC
+// already holds it, or if its tenant has the dataobj builder disabled.
 const flushReasonDroppedRecords = "dropped_records"
 
 // A flushCommitter allows mocking of flushes in tests.
 type flushCommitter interface {
 	Flush(ctx context.Context, scopedBuilders []*tocScopedBuilders, reason string, offset int64) error
+}
+
+// A builderSwitch reports whether the builder builds data objects for a tenant.
+type builderSwitch interface {
+	DataObjBuilderEnabled(tenant string) bool
 }
 
 // A processor receives records and builds data objects from them.
@@ -61,11 +67,17 @@ type processor struct {
 	decoder        *kafka.Decoder
 	records        chan *kgo.Record
 	flushCommitter flushCommitter
+	overrides      builderSwitch
 
 	// droppedRecordsCommitInterval is how long the processor holds the offset of
 	// dropped records before it commits it, while it buffers no record. Zero
 	// turns it off.
 	droppedRecordsCommitInterval time.Duration
+
+	// loggedDisabled holds the tenants that the processor already logged a
+	// disabled-tenant drop for, to log each tenant once. Only the processor
+	// goroutine uses it.
+	loggedDisabled map[string]struct{}
 
 	// lastOffset contains the offset of the last record processed (appended or
 	// dropped). A flush commits it and raises the ToC watermarks to it.
@@ -126,6 +138,7 @@ func newProcessor(
 	builder multiBuilder,
 	records chan *kgo.Record,
 	flushCommitter flushCommitter,
+	overrides builderSwitch,
 	idleFlushTimeout time.Duration,
 	maxBuilderAge time.Duration,
 	droppedRecordsCommitInterval time.Duration,
@@ -141,6 +154,7 @@ func newProcessor(
 		decoder:          decoder,
 		records:          records,
 		flushCommitter:   flushCommitter,
+		overrides:        overrides,
 		idleFlushTimeout: idleFlushTimeout,
 		maxBuilderAge:    maxBuilderAge,
 		flushes:          make(chan flushRequest),
@@ -150,6 +164,7 @@ func newProcessor(
 		logger:           logger,
 
 		droppedRecordsCommitInterval: droppedRecordsCommitInterval,
+		loggedDisabled:               make(map[string]struct{}),
 	}
 	p.BasicService = services.NewBasicService(p.starting, p.running, p.stopping).WithName("dataobj-builder-processor")
 	return p
@@ -271,19 +286,29 @@ func (p *processor) processRecord(ctx context.Context, rec *kgo.Record) error {
 		}
 	}
 
-	// Try to decode the stream in the record.
+	// The max age check comes before the switch. Otherwise a stream of records
+	// of disabled tenants would keep a buffered record from ever flushing.
+	if p.shouldFlushDueToMaxAge() {
+		if enqueued := p.enqueueFlush(ctx, flushReasonMaxAge); !enqueued {
+			return errStopProcessing
+		}
+	}
+
+	// Check the switch before decode, so that a disabled tenant costs no decode,
+	// ToC read or append. The lookup is not cached, because a cache would delay a
+	// change of the limit.
 	tenant := string(rec.Key)
+	if !p.overrides.DataObjBuilderEnabled(tenant) {
+		p.dropDisabledTenantRecord(rec, tenant, now)
+		return nil
+	}
+
+	// Try to decode the stream in the record.
 	stream, err := p.decoder.DecodeWithoutLabels(rec.Value)
 	if err != nil {
 		// Retries cannot fix a decode failure, so the processor skips the record.
 		p.markProcessed(rec, now)
 		return fmt.Errorf("failed to decode stream: %w", err)
-	}
-
-	if p.shouldFlushDueToMaxAge() {
-		if enqueued := p.enqueueFlush(ctx, flushReasonMaxAge); !enqueued {
-			return errStopProcessing
-		}
 	}
 
 	if p.builder.IsFull() {
@@ -309,6 +334,18 @@ func (p *processor) processRecord(ctx context.Context, rec *kgo.Record) error {
 	p.markProcessed(rec, now)
 
 	return nil
+}
+
+// dropDisabledTenantRecord drops a record of a tenant that has the dataobj
+// builder disabled and counts it as processed. The next flush commits its
+// offset.
+func (p *processor) dropDisabledTenantRecord(rec *kgo.Record, tenant string, now time.Time) {
+	p.metrics.disabledTenantRecords.Inc()
+	if _, logged := p.loggedDisabled[tenant]; !logged {
+		p.loggedDisabled[tenant] = struct{}{}
+		level.Info(p.logger).Log("msg", "dropping records of a tenant with the dataobj builder disabled", "tenant", tenant, "offset", rec.Offset)
+	}
+	p.markProcessed(rec, now)
 }
 
 // markProcessed counts rec as processed. The processor also counts a skipped
