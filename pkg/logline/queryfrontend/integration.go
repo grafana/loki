@@ -179,6 +179,8 @@ func WrapMiddlewareWithStore(
 		cfg.MaxConjunctions,
 		nil,
 		logger,
+		// QF should not have a metadata cache
+		nil,
 	)
 	if err != nil {
 		return nil, nil, fmt.Errorf("create hint provider: %w", err)

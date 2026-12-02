@@ -297,7 +297,7 @@ func TestNeedleKey_EqualKeysGetEqualHints(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			provider, err := NewLoglineHintProvider(tc.store, ngram, 0, maxConj, nil, log.NewNopLogger())
+			provider, err := NewLoglineHintProvider(tc.store, ngram, 0, maxConj, nil, log.NewNopLogger(), nil)
 			require.NoError(t, err)
 			hints := func(query string) []HintTimeRange {
 				h, _, err := provider.ProvideHints(context.Background(), "test-tenant", mustParseExpr(t, query),
