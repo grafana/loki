@@ -407,7 +407,7 @@ func (s *streamSelector) admitSections(ctx context.Context, accums map[postings.
 	g, groupCtx := errgroup.WithContext(ctx)
 	for i := range s.scanners {
 		g.Go(func() (err error) {
-			if predicateBloomHits[i], err = s.scanners[i].PredicateBloomHits(groupCtx, s.equalPredicates); err != nil {
+			if predicateBloomHits[i], err = s.scanners[i].PredicateBloomHits(groupCtx); err != nil {
 				return err
 			}
 			predicateLabelNameHits[i], err = s.scanners[i].PredicateLabelNameHits(groupCtx)

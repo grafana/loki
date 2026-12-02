@@ -72,6 +72,11 @@ type ScannerReaders struct {
 	LabelStreams *Reader
 	BloomMatches *Reader
 	LabelNames   *Reader
+
+	// bloomPredicates holds the equality predicates that BloomMatches reads,
+	// by name. [Scanner.PredicateBloomHits] needs them to tell which predicate
+	// a bloom row matched.
+	bloomPredicates map[string]*labels.Matcher
 }
 
 // ShardBucketRange is an inclusive range of shard buckets. From must not
@@ -145,6 +150,7 @@ func NewScannerReaders(
 		readers.LabelNames = newScannerReader(sec, nameScanProjectedColumns, matcherLabelNamesPredicate(kindCol, nameCol, predicates), nil)
 		if len(equal) > 0 && bloomCol != nil {
 			readers.BloomMatches = newScannerReader(sec, nameScanProjectedColumns, bloomMatchPredicate(kindCol, nameCol, bloomCol, equal), bloomStats)
+			readers.bloomPredicates = matchersByName(equal)
 		}
 	}
 
@@ -231,6 +237,16 @@ func equalPredicates(predicates []*labels.Matcher) []*labels.Matcher {
 		}
 	}
 	return out
+}
+
+// matchersByName returns the matchers by name. A matcher replaces an earlier
+// matcher with the same name.
+func matchersByName(matchers []*labels.Matcher) map[string]*labels.Matcher {
+	byName := make(map[string]*labels.Matcher, len(matchers))
+	for _, m := range matchers {
+		byName[m.Name] = m
+	}
+	return byName
 }
 
 func validateMatcherNames(matchers []*labels.Matcher) error {
@@ -518,57 +534,43 @@ func extendBitmap(alloc *memory.Allocator, b memory.Bitmap, n int) memory.Bitmap
 }
 
 // PredicateBloomHits reads the postings section against the equality predicates
-// in [predicates]. It returns, for each logs section, the (name,value) pairs
-// that hit a bloom.
+// that [NewScannerReaders] received. It returns, for each logs section, the
+// (name,value) pairs that hit a bloom.
 //
-// A postings section without a bloom column has no hits. The result is nil when
-// predicates is empty, or when the postings section has no kind or name column.
-func (s *Scanner) PredicateBloomHits(ctx context.Context, predicates []*labels.Matcher) (map[SectionRef]map[PredicateValue]struct{}, error) {
-	if len(predicates) == 0 {
-		return nil, nil
-	}
-
+// The result is nil when the postings section has no bloom, kind or name
+// column. PredicateBloomHits returns an error when the readers have no bloom
+// reader, which happens when [NewScannerReaders] received no equality
+// predicate.
+func (s *Scanner) PredicateBloomHits(ctx context.Context) (map[SectionRef]map[PredicateValue]struct{}, error) {
 	kindCol := sectionColumn(s.sec, ColumnTypeKind)
 	nameCol := sectionColumn(s.sec, ColumnTypeColumnName)
 	bloomCol := sectionColumn(s.sec, ColumnTypeBloomFilter)
-	if kindCol == nil || nameCol == nil {
+	if kindCol == nil || nameCol == nil || bloomCol == nil {
 		return nil, nil
 	}
-
-	// Bloom lookups use only equality predicates, and their names are distinct.
-	// The scanner readers check this when they are created. Other predicate types
-	// are skipped here.
-	byName := make(map[string]*labels.Matcher, len(predicates))
-	for _, p := range predicates {
-		if p.Type == labels.MatchEqual {
-			byName[p.Name] = p
-		}
-	}
-	if len(byName) > 0 && bloomCol != nil && (s.readers == nil || s.readers.BloomMatches == nil) {
+	if s.readers == nil || s.readers.BloomMatches == nil {
 		return nil, errors.New("predicate bloom hits reader not provided")
 	}
 
 	matched := make(map[SectionRef]map[PredicateValue]struct{})
-	if s.readers != nil && s.readers.BloomMatches != nil {
-		br := NewRowReader(ctx, s.readers.BloomMatches)
-		for br.Next() {
-			row := br.At()
-			p := byName[row.ColumnName]
-			if p == nil {
-				continue
-			}
-			ref := refOf(row)
-			pv := PredicateValue{Name: p.Name, Value: p.Value}
-			vals := matched[ref]
-			if vals == nil {
-				vals = make(map[PredicateValue]struct{})
-				matched[ref] = vals
-			}
-			vals[pv] = struct{}{}
+	br := NewRowReader(ctx, s.readers.BloomMatches)
+	for br.Next() {
+		row := br.At()
+		p, ok := s.readers.bloomPredicates[row.ColumnName]
+		if !ok {
+			return nil, fmt.Errorf("predicate bloom hits: no predicate for column %q", row.ColumnName)
 		}
-		if err := br.Err(); err != nil {
-			return nil, err
+		ref := refOf(row)
+		pv := PredicateValue{Name: p.Name, Value: p.Value}
+		vals := matched[ref]
+		if vals == nil {
+			vals = make(map[PredicateValue]struct{})
+			matched[ref] = vals
 		}
+		vals[pv] = struct{}{}
+	}
+	if err := br.Err(); err != nil {
+		return nil, err
 	}
 	return matched, nil
 }

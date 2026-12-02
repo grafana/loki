@@ -314,32 +314,6 @@ func TestScanner_PredicateBloomHits(t *testing.T) {
 		require.Empty(t, got)
 	})
 
-	t.Run("reports no hit when every predicate is non-equality", func(t *testing.T) {
-		secs, closer := buildLabelBloomSection(t,
-			[]labelPosting{{name: "provider", value: "idology", streamID: 1, obj: "/o", section: 0, minTs: 1, maxTs: 1}},
-			[]bloomPosting{{columnName: "trace_id", values: []string{"abc"}, streamID: 1, obj: "/o", section: 0}},
-		)
-		defer closer()
-
-		got := collectPredicateBloomHits(t, secs, []*labels.Matcher{
-			labels.MustNewMatcher(labels.MatchRegexp, "provider", "idol.*"),
-			labels.MustNewMatcher(labels.MatchNotEqual, "trace_id", "zzz"),
-		})
-
-		require.Empty(t, got)
-	})
-
-	t.Run("reports no hit for a regex predicate that shares its name with a bloom column", func(t *testing.T) {
-		secs, closer := buildLabelBloomSection(t, nil, []bloomPosting{
-			{columnName: "trace_id", values: []string{"abc"}, streamID: 1, obj: "/o", section: 0},
-		})
-		defer closer()
-
-		got := collectPredicateBloomHits(t, secs, []*labels.Matcher{labels.MustNewMatcher(labels.MatchRegexp, "trace_id", "abc")})
-
-		require.Empty(t, got)
-	})
-
 	t.Run("reports hits for the equality predicates only when the types are mixed", func(t *testing.T) {
 		secs, closer := buildLabelBloomSection(t,
 			[]labelPosting{{name: "provider", value: "idology", streamID: 1, obj: "/o", section: 0, minTs: 1, maxTs: 1}},
@@ -354,6 +328,47 @@ func TestScanner_PredicateBloomHits(t *testing.T) {
 
 		require.Equal(t, map[postings.PredicateValue]struct{}{{Name: "trace_id", Value: "abc"}: {}}, got)
 	})
+
+	for _, tc := range []struct {
+		name       string
+		predicates []*labels.Matcher
+	}{
+		{
+			name: "returns an error when the readers were created without predicates",
+		},
+		{
+			name: "returns an error when every predicate is non-equality",
+			predicates: []*labels.Matcher{
+				labels.MustNewMatcher(labels.MatchRegexp, "provider", "idol.*"),
+				labels.MustNewMatcher(labels.MatchNotEqual, "trace_id", "zzz"),
+			},
+		},
+		{
+			name:       "returns an error when the only predicate is a regex that shares its name with a bloom column",
+			predicates: []*labels.Matcher{labels.MustNewMatcher(labels.MatchRegexp, "trace_id", "abc")},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			secs, closer := buildLabelBloomSection(t,
+				[]labelPosting{{name: "provider", value: "idology", streamID: 1, obj: "/o", section: 0, minTs: 1, maxTs: 1}},
+				[]bloomPosting{{columnName: "trace_id", values: []string{"abc"}, streamID: 1, obj: "/o", section: 0}},
+			)
+			defer closer()
+
+			var errs []error
+			for _, sec := range secs {
+				_, err := scannerFactory(t.Context(), t, nil, nil, tc.predicates)(sec).PredicateBloomHits(t.Context())
+				if err != nil {
+					errs = append(errs, err)
+				}
+			}
+
+			require.NotEmpty(t, errs)
+			for _, err := range errs {
+				require.EqualError(t, err, "predicate bloom hits reader not provided")
+			}
+		})
+	}
 }
 
 func TestScanner_PredicateLabelNameHits(t *testing.T) {
@@ -412,6 +427,26 @@ func TestScanner_PredicateLabelNameHits(t *testing.T) {
 		})
 
 		require.Equal(t, map[string]struct{}{"provider": {}}, got)
+	})
+
+	t.Run("returns an error when the readers were created without predicates", func(t *testing.T) {
+		secs, closer := buildLabelBloomSection(t, []labelPosting{
+			{name: "env", value: "prod", streamID: 1, obj: "/o", section: 0, minTs: 1, maxTs: 1},
+		}, nil)
+		defer closer()
+
+		var errs []error
+		for _, sec := range secs {
+			_, err := scannerFactory(t.Context(), t, nil, nil, nil)(sec).PredicateLabelNameHits(t.Context())
+			if err != nil {
+				errs = append(errs, err)
+			}
+		}
+
+		require.NotEmpty(t, errs)
+		for _, err := range errs {
+			require.EqualError(t, err, "predicate label name hits reader not provided")
+		}
 	})
 }
 
@@ -578,7 +613,7 @@ func collectPredicateBloomHits(t *testing.T, secs []*postings.Section, predicate
 	ref := postings.SectionRef{ObjectPath: "/o", SectionIndex: 0}
 	got := make(map[postings.PredicateValue]struct{})
 	for _, sec := range secs {
-		hits, err := scannerFactory(t.Context(), t, nil, nil, predicates)(sec).PredicateBloomHits(t.Context(), predicates)
+		hits, err := scannerFactory(t.Context(), t, nil, nil, predicates)(sec).PredicateBloomHits(t.Context())
 		require.NoError(t, err)
 		for pv := range hits[ref] {
 			got[pv] = struct{}{}

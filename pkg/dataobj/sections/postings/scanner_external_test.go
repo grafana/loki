@@ -53,7 +53,7 @@ func BenchmarkScanner(b *testing.B) {
 
 	b.Run("PredicateBloomHits/trace_id_and_app", func(b *testing.B) {
 		scanSections(b, secs, nil, nil, predicates, func(ctx context.Context, scanner *postings.Scanner) (int, error) {
-			got, err := scanner.PredicateBloomHits(ctx, predicates)
+			got, err := scanner.PredicateBloomHits(ctx)
 			return len(got), err
 		})
 	})
