@@ -347,7 +347,9 @@ func (t *Loki) initTenantConfigs() (_ services.Service, err error) {
 func (t *Loki) initDistributor() (services.Service, error) {
 	t.Cfg.Distributor.KafkaConfig = t.Cfg.KafkaConfig
 
-	if t.Cfg.Distributor.KafkaEnabled && !t.Cfg.Ingester.KafkaIngestion.Enabled {
+	// Only the ingesters' partition ring needs Kafka ingestion enabled. A
+	// distributor that writes to the chunk-builders watches their ring.
+	if t.Cfg.Distributor.KafkaEnabled && !t.distributorUsesChunkBuilderPartitionRing() && !t.Cfg.Ingester.KafkaIngestion.Enabled {
 		return nil, errors.New("kafka is enabled in distributor but not in ingester")
 	}
 
@@ -369,7 +371,7 @@ func (t *Loki) initDistributor() (services.Service, error) {
 		t.Cfg.IngesterClient,
 		t.tenantConfigs,
 		t.ring,
-		t.partitionRing,
+		t.distributorPartitionRing(),
 		t.Overrides,
 		prometheus.DefaultRegisterer,
 		t.Cfg.MetricsNamespace,
@@ -409,6 +411,29 @@ func (t *Loki) initDistributor() (services.Service, error) {
 	t.Server.HTTP.Path(constants.PathLokiPush).Methods("POST").Handler(lokiPushHandler)
 	t.Server.HTTP.Path("/otlp/v1/logs").Methods("POST").Handler(otlpPushHandler)
 	return t.distributor, nil
+}
+
+// distributorUsesChunkBuilderPartitionRing reports whether the distributor
+// picks Kafka partitions from the chunk-builders' partition ring.
+func (t *Loki) distributorUsesChunkBuilderPartitionRing() bool {
+	return t.Cfg.Distributor.KafkaPartitionRing == distributor.KafkaPartitionRingChunkBuilder
+}
+
+// distributorPartitionRing returns the partition ring that the distributor
+// picks Kafka partitions from, or nil if its module built none. It never
+// returns a nil pointer in a non-nil interface, so the distributor can check
+// it.
+func (t *Loki) distributorPartitionRing() ring.PartitionRingReader {
+	if t.distributorUsesChunkBuilderPartitionRing() {
+		if t.chunkBuilderPartitionRing == nil {
+			return nil
+		}
+		return t.chunkBuilderPartitionRing
+	}
+	if t.partitionRing == nil {
+		return nil
+	}
+	return t.partitionRing
 }
 
 func (t *Loki) initIngestLimitsRing() (_ services.Service, err error) {
@@ -2216,9 +2241,10 @@ func (t *Loki) initDataObjBuilder() (services.Service, error) {
 }
 
 // initChunkBuilderPartitionRing watches the chunk-builders' partition ring, as
-// initPartitionRing watches the ingesters', and serves its page.
+// initPartitionRing watches the ingesters', and serves its page. The
+// chunk-builders follow it, and so do the distributors that write to them.
 func (t *Loki) initChunkBuilderPartitionRing() (services.Service, error) {
-	if !t.Cfg.ChunkBuilder.Enabled {
+	if !t.Cfg.ChunkBuilder.Enabled && !t.distributorUsesChunkBuilderPartitionRing() {
 		return nil, nil
 	}
 	ringCfg := t.Cfg.ChunkBuilder.PartitionRing
