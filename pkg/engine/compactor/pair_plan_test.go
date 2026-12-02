@@ -10,7 +10,7 @@ import (
 )
 
 func TestPlanPairs(t *testing.T) {
-	cfg := PairPlanConfig{LogMaxRunsPerTask: 2, LogMinCompactionSize: 1, Now: imWindow().Add(time.Hour)}
+	cfg := PairPlanConfig{MaxRunsPerTask: 2, Now: imWindow().Add(time.Hour)}
 
 	t.Run("reports the pairs, merges and splits of the window", func(t *testing.T) {
 		bucket := objstore.NewInMemBucket()
@@ -84,7 +84,7 @@ func TestPlanPairs(t *testing.T) {
 		seedPairIndex(t.Context(), t, bucket, "indexes/a", pairTestSchema, testLogObject{"logs/a", "a", "z"})
 		seedPairIndex(t.Context(), t, bucket, "indexes/b", pairTestSchema, testLogObject{"logs/b", "a", "z"})
 		splitCfg := cfg
-		splitCfg.LogMaxTaskSize = 200
+		splitCfg.MaxLogTaskSize = 200
 
 		plan, err := PlanPairs(t.Context(), log.NewNopLogger(), bucket, "acme", imWindow(), splitCfg)
 		require.NoError(t, err)
@@ -107,7 +107,7 @@ func TestPlanPairs(t *testing.T) {
 	})
 
 	t.Run("returns an error when K is below 2", func(t *testing.T) {
-		_, err := PlanPairs(t.Context(), log.NewNopLogger(), objstore.NewInMemBucket(), "acme", imWindow(), PairPlanConfig{LogMaxRunsPerTask: 1})
+		_, err := PlanPairs(t.Context(), log.NewNopLogger(), objstore.NewInMemBucket(), "acme", imWindow(), PairPlanConfig{MaxRunsPerTask: 1})
 		require.Error(t, err)
 	})
 

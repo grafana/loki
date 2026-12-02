@@ -126,11 +126,10 @@ func TestPostingsIndexSectionsReader_ReadBeforeOpenErrors(t *testing.T) {
 
 func TestPostingsReader_ExpandsBitmapToStreamRows(t *testing.T) {
 	results := []SectionStreams{{
-		Section:        postings.SectionRef{ObjectPath: "obj-a", SectionIndex: 1},
-		StreamBitmap:   []byte{0b0000_0110}, // streams 1, 2
-		MinTimestamp:   100,
-		MaxTimestamp:   400,
-		AmbiguousNames: []string{"pod"},
+		Section:      postings.SectionRef{ObjectPath: "obj-a", SectionIndex: 1},
+		StreamBitmap: []byte{0b0000_0110}, // streams 1, 2
+		MinTimestamp: 100,
+		MaxTimestamp: 400,
 	}}
 
 	rows := expandResults(results)
@@ -142,7 +141,6 @@ func TestPostingsReader_ExpandsBitmapToStreamRows(t *testing.T) {
 		require.Equal(t, int64(1), row.sectionIndex)
 		require.Equal(t, int64(100), row.minTimestamp)
 		require.Equal(t, int64(400), row.maxTimestamp)
-		require.Equal(t, []string{"pod"}, row.ambiguousNames)
 	}
 
 	rec := sectionResultsToRecordBatch(rows)

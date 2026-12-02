@@ -9,6 +9,7 @@ import (
 
 	iter "github.com/grafana/loki/v3/pkg/iter/v2"
 	"github.com/grafana/loki/v3/pkg/memory"
+	"github.com/grafana/loki/v3/pkg/util/symbolizer"
 )
 
 // RowReader reads [Row] records from a postings [Section] one row at a time, in
@@ -137,9 +138,9 @@ type rowDecoder struct {
 	// internedObjectPaths holds one string for each object path that the
 	// decoder has seen. The object path often differs between consecutive
 	// rows, so the previous string alone saves few allocations.
-	internedObjectPaths map[string]string
-	internedColumnName  lastString
-	internedLabelValue  lastString
+	internedObjectPaths symbolizer.Symbolizer
+	internedColumnName  symbolizer.LastString
+	internedLabelValue  symbolizer.LastString
 }
 
 // decode returns row i of batch. A null element, or a column that the batch does
@@ -151,7 +152,7 @@ func (d *rowDecoder) decode(batch *RecordBatch, i int) Row {
 		row.Kind = PostingKind(col.Get(i))
 	}
 	if col := batch.ObjectPath; col != nil && !col.IsNull(i) {
-		row.ObjectPath = d.objectPath(col.Get(i))
+		row.ObjectPath = d.internedObjectPaths.GetBytes(col.Get(i))
 	}
 	if col := batch.ShardBuckets; col != nil && !col.IsNull(i) {
 		row.ShardBuckets = col.Get(i)
@@ -160,10 +161,10 @@ func (d *rowDecoder) decode(batch *RecordBatch, i int) Row {
 		row.SectionIndex = col.Get(i)
 	}
 	if col := batch.ColumnName; col != nil && !col.IsNull(i) {
-		row.ColumnName = d.internedColumnName.get(col.Get(i))
+		row.ColumnName = d.internedColumnName.GetBytes(col.Get(i))
 	}
 	if col := batch.LabelValue; col != nil && !col.IsNull(i) {
-		row.LabelValue = d.internedLabelValue.get(col.Get(i))
+		row.LabelValue = d.internedLabelValue.GetBytes(col.Get(i))
 	}
 	if col := batch.StreamIDBitmap; col != nil && !col.IsNull(i) {
 		row.StreamIDBitmap = bytes.Clone(col.Get(i))
@@ -187,30 +188,4 @@ func (d *rowDecoder) decode(batch *RecordBatch, i int) Row {
 		row.MaxShardBucket = uint32(col.Get(i))
 	}
 	return row
-}
-
-// objectPath returns b as a string. It copies b only the first time that it sees
-// the path.
-func (d *rowDecoder) objectPath(b []byte) string {
-	if path, ok := d.internedObjectPaths[string(b)]; ok {
-		return path
-	}
-	if d.internedObjectPaths == nil {
-		d.internedObjectPaths = make(map[string]string)
-	}
-	path := string(b)
-	d.internedObjectPaths[path] = path
-	return path
-}
-
-// lastString converts bytes to a string. It returns the previous string when the
-// bytes are equal.
-type lastString struct{ last string }
-
-func (l *lastString) get(b []byte) string {
-	// The compiler does not copy b to compare it. Only the assignment copies.
-	if l.last != string(b) {
-		l.last = string(b)
-	}
-	return l.last
 }

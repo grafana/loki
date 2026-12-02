@@ -38,9 +38,8 @@ var (
 		ColumnTypeMaxTimestamp,
 	}
 
-	// nameScanProjectedColumns are the columns that the bloom scan and the label name
-	// scan of [Scanner.MatcherHits] read. They hold the logs section of the row
-	// and the column name.
+	// nameScanProjectedColumns are the columns that hold the logs section of a
+	// row and the column name.
 	nameScanProjectedColumns = []ColumnType{
 		ColumnTypeObjectPath,
 		ColumnTypeSectionIndex,
@@ -72,6 +71,10 @@ type ScannerReaders struct {
 	LabelStreams *Reader
 	BloomMatches *Reader
 	LabelNames   *Reader
+
+	// bloomPredicates holds the equality predicates that BloomMatches reads,
+	// by name.
+	bloomPredicates map[string]*labels.Matcher
 }
 
 // ShardBucketRange is an inclusive range of shard buckets. From must not
@@ -84,8 +87,8 @@ type ShardBucketRange struct {
 // readers must be opened before they are passed to [NewScanner].
 //
 // predicates may be of any matcher type. Bloom lookups use only the equality
-// predicates, and their names must be distinct. The stream label lookup uses
-// every predicate name.
+// predicates with a non-empty value, and their names must be distinct. The
+// stream label lookup uses every predicate name.
 //
 // A non-nil bucketRange limits the matcher and filter readers to the label
 // rows whose bucket range overlaps it.
@@ -137,7 +140,7 @@ func NewScannerReaders(
 		readers.LabelStreams = newScannerReader(sec, streamScanProjectedColumns, withBucketRange(labelNamesPredicate(kindCol, nameCol, compiledMatchersByName(filters))), labelStats)
 	}
 
-	equal := equalPredicates(predicates)
+	equal := equalNonEmptyPredicates(predicates)
 	if err := validateMatcherNames(equal); err != nil {
 		return nil, err
 	}
@@ -145,6 +148,7 @@ func NewScannerReaders(
 		readers.LabelNames = newScannerReader(sec, nameScanProjectedColumns, matcherLabelNamesPredicate(kindCol, nameCol, predicates), nil)
 		if len(equal) > 0 && bloomCol != nil {
 			readers.BloomMatches = newScannerReader(sec, nameScanProjectedColumns, bloomMatchPredicate(kindCol, nameCol, bloomCol, equal), bloomStats)
+			readers.bloomPredicates = matchersByName(equal)
 		}
 	}
 
@@ -223,21 +227,34 @@ func compiledMatchersByName(cms []CompiledMatcher) map[string][]int {
 	return byName
 }
 
-func equalPredicates(predicates []*labels.Matcher) []*labels.Matcher {
+// equalNonEmptyPredicates returns the equality predicates that a bloom can test.
+// It skips an equality with an empty value, because that predicate matches the
+// lines that lack the label, and no bloom holds those lines.
+func equalNonEmptyPredicates(predicates []*labels.Matcher) []*labels.Matcher {
 	var out []*labels.Matcher
 	for _, m := range predicates {
-		if m.Type == labels.MatchEqual {
+		if m.Type == labels.MatchEqual && m.Value != "" {
 			out = append(out, m)
 		}
 	}
 	return out
 }
 
+// matchersByName returns the matchers by name. A matcher replaces an earlier
+// matcher with the same name.
+func matchersByName(matchers []*labels.Matcher) map[string]*labels.Matcher {
+	byName := make(map[string]*labels.Matcher, len(matchers))
+	for _, m := range matchers {
+		byName[m.Name] = m
+	}
+	return byName
+}
+
 func validateMatcherNames(matchers []*labels.Matcher) error {
 	byName := make(map[string]*labels.Matcher, len(matchers))
 	for _, matcher := range matchers {
 		if existing, duplicate := byName[matcher.Name]; duplicate {
-			return fmt.Errorf("duplicate equal-predicate name %q (%q, %q); MatcherHits assumes distinct names",
+			return fmt.Errorf("duplicate equal-predicate name %q (%q, %q); PredicateBloomHits assumes distinct names",
 				matcher.Name, existing.Value, matcher.Value)
 		}
 		byName[matcher.Name] = matcher
@@ -517,71 +534,46 @@ func extendBitmap(alloc *memory.Allocator, b memory.Bitmap, n int) memory.Bitmap
 	return out
 }
 
-// MatcherHits scans the section against [predicates]. The first return is the
-// per-section (name,value) bloom hits of the equality predicates. The second is
-// the per-section set of predicate names, of any matcher type, that occur as a
-// stream label. Returns nil maps when the section lacks the kind or name column.
-// A section without a bloom column has no bloom hits but still reports stream
-// label names.
-func (s *Scanner) MatcherHits(ctx context.Context, predicates []*labels.Matcher) (map[SectionRef]map[PredicateValue]struct{}, map[SectionRef]map[string]struct{}, error) {
-	if len(predicates) == 0 {
-		return nil, nil, nil
-	}
-
+// PredicateBloomHits reads the postings section against the equality predicates
+// that [NewScannerReaders] received. It returns, for each logs section, the
+// (name,value) pairs that hit a bloom.
+//
+// The result is nil when the postings section has no bloom, kind or name
+// column. PredicateBloomHits returns an error when the readers have no bloom
+// reader, which happens when [NewScannerReaders] received no equality
+// predicate with a non-empty value.
+func (s *Scanner) PredicateBloomHits(ctx context.Context) (map[SectionRef]map[PredicateValue]struct{}, error) {
 	kindCol := sectionColumn(s.sec, ColumnTypeKind)
 	nameCol := sectionColumn(s.sec, ColumnTypeColumnName)
 	bloomCol := sectionColumn(s.sec, ColumnTypeBloomFilter)
-	if kindCol == nil || nameCol == nil {
-		return nil, nil, nil
+	if kindCol == nil || nameCol == nil || bloomCol == nil {
+		return nil, nil
 	}
-	if s.readers == nil || s.readers.LabelNames == nil {
-		return nil, nil, errors.New("matcher hits readers not provided")
-	}
-
-	// Bloom lookups use only equality predicates, and their names are distinct.
-	// The scanner readers check this when they are created. Other predicate types
-	// are skipped here.
-	byName := make(map[string]*labels.Matcher, len(predicates))
-	for _, p := range predicates {
-		if p.Type == labels.MatchEqual {
-			byName[p.Name] = p
-		}
-	}
-	if len(byName) > 0 && bloomCol != nil && s.readers.BloomMatches == nil {
-		return nil, nil, errors.New("matcher hits bloom reader not provided")
+	if s.readers == nil || s.readers.BloomMatches == nil {
+		return nil, errors.New("predicate bloom hits reader not provided")
 	}
 
 	matched := make(map[SectionRef]map[PredicateValue]struct{})
-	if s.readers.BloomMatches != nil {
-		br := NewRowReader(ctx, s.readers.BloomMatches)
-		for br.Next() {
-			row := br.At()
-			p := byName[row.ColumnName]
-			if p == nil {
-				continue
-			}
-			ref := refOf(row)
-			pv := PredicateValue{Name: p.Name, Value: p.Value}
-			vals := matched[ref]
-			if vals == nil {
-				vals = make(map[PredicateValue]struct{})
-				matched[ref] = vals
-			}
-			vals[pv] = struct{}{}
+	br := NewRowReader(ctx, s.readers.BloomMatches)
+	for br.Next() {
+		row := br.At()
+		p, ok := s.readers.bloomPredicates[row.ColumnName]
+		if !ok {
+			return nil, fmt.Errorf("predicate bloom hits: no predicate for column %q", row.ColumnName)
 		}
-		if err := br.Err(); err != nil {
-			return nil, nil, err
+		ref := refOf(row)
+		pv := PredicateValue{Name: p.Name, Value: p.Value}
+		vals := matched[ref]
+		if vals == nil {
+			vals = make(map[PredicateValue]struct{})
+			matched[ref] = vals
 		}
+		vals[pv] = struct{}{}
 	}
-
-	// matchers are predicates from outside the stream selector, so a name may
-	// resolve to either a stream label or a parsed/metadata label. Report which
-	// ones occur as stream labels here so the caller can resolve the collision.
-	matchersInLabelNames, err := s.labelNameHits(ctx)
-	if err != nil {
-		return nil, nil, err
+	if err := br.Err(); err != nil {
+		return nil, err
 	}
-	return matched, matchersInLabelNames, nil
+	return matched, nil
 }
 
 // bloomMatchPredicate folds matchers into a single OR of per-matcher
@@ -606,10 +598,25 @@ func bloomMatchPredicate(kindCol, nameCol, bloomCol *Column, matchers []*labels.
 	return pred
 }
 
-// labelNameHits scans the section once for all matcher names (kind=Label AND
-// name IN names), returning per section the matcher names that appear as a
-// stream label there.
-func (s *Scanner) labelNameHits(ctx context.Context) (map[SectionRef]map[string]struct{}, error) {
+// PredicateLabelNameHits reads the postings section once. It returns, for each
+// logs section, the predicate names that have a label row there. A name in the
+// result is a stream label of at least one stream of that logs section.
+//
+// The predicate names are the ones that [NewScannerReaders] received. They can
+// be of any matcher type. The result is nil when the postings section has no
+// kind or name column. PredicateLabelNameHits returns an error when the readers
+// have no label name reader, which happens when [NewScannerReaders] received no
+// predicate.
+func (s *Scanner) PredicateLabelNameHits(ctx context.Context) (map[SectionRef]map[string]struct{}, error) {
+	kindCol := sectionColumn(s.sec, ColumnTypeKind)
+	nameCol := sectionColumn(s.sec, ColumnTypeColumnName)
+	if kindCol == nil || nameCol == nil {
+		return nil, nil
+	}
+	if s.readers == nil || s.readers.LabelNames == nil {
+		return nil, errors.New("predicate label name hits reader not provided")
+	}
+
 	lr := NewRowReader(ctx, s.readers.LabelNames)
 
 	hits := make(map[SectionRef]map[string]struct{})

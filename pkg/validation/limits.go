@@ -92,8 +92,6 @@ var (
 		"Severity_Text",
 		"SEVERITY_TEXT",
 	}
-
-	errLogCompactionRequiresIndex = errors.New("dataobj_log_compaction_enabled requires dataobj_index_compaction_enabled")
 )
 
 // Limits describe all the limits for users; can be used to describe global default
@@ -214,8 +212,7 @@ type Limits struct {
 	BloomBuilderResponseTimeout time.Duration `yaml:"bloom_build_builder_response_timeout" json:"bloom_build_builder_response_timeout"`
 
 	BloomCreationEnabled                             bool             `yaml:"bloom_creation_enabled" json:"bloom_creation_enabled"`
-	DataObjIndexCompactionEnabled                    bool             `yaml:"dataobj_index_compaction_enabled" json:"dataobj_index_compaction_enabled" category:"experimental"`
-	DataObjLogCompactionEnabled                      bool             `yaml:"dataobj_log_compaction_enabled" json:"dataobj_log_compaction_enabled" category:"experimental"`
+	DataObjCompactionEnabled                         bool             `yaml:"dataobj_compaction_enabled" json:"dataobj_compaction_enabled" category:"experimental"`
 	DataObjDeletionSweepEnabled                      bool             `yaml:"dataobj_deletion_sweep_enabled" json:"dataobj_deletion_sweep_enabled" category:"experimental"`
 	DataObjCompactionMaxLogsRunSizeUncompressedBytes flagext.ByteSize `yaml:"dataobj_compaction_max_logs_run_size_uncompressed_bytes" json:"dataobj_compaction_max_logs_run_size_uncompressed_bytes" category:"experimental"`
 	BloomPlanningStrategy                            string           `yaml:"bloom_planning_strategy" json:"bloom_planning_strategy"`
@@ -573,8 +570,7 @@ func (l *Limits) RegisterFlags(f *flag.FlagSet) {
 	)
 
 	f.BoolVar(&l.BloomCreationEnabled, "bloom-build.enable", false, "Deprecated: Whether to create blooms for the tenant.")
-	f.BoolVar(&l.DataObjIndexCompactionEnabled, "dataobj-compaction.index.enable", false, "Experimental. Whether dataobj index compaction runs for the tenant.")
-	f.BoolVar(&l.DataObjLogCompactionEnabled, "dataobj-compaction.log.enable", false, "Experimental. Whether dataobj log compaction runs for the tenant. Log compaction implies index compaction; enabling log compaction without index compaction is a configuration error.")
+	f.BoolVar(&l.DataObjCompactionEnabled, "dataobj-compaction.enable", false, "Experimental. Whether dataobj compaction runs for the tenant.")
 	f.BoolVar(&l.DataObjDeletionSweepEnabled, "dataobj-compaction.deletion-sweep.enable", false, "Experimental. Whether the dataobj deletion sweep runs for the tenant. A sweep finds the objects of the tenant that no table of contents (ToC) file can reach. An object that two sweeps, at least 23 hours apart, both find unreachable is a deletion candidate. Sweeps delete the candidates, or only log them if -dataobj.compaction.deletion-sweep.dry-run is true. The sweep also needs -dataobj.compaction.deletion-sweep.enabled.")
 	// The default is the lower bound of size level 5. Merges into level 5 and
 	// above rewrite much data for little query benefit.
@@ -801,10 +797,6 @@ func (l *Limits) Validate() error {
 
 	if f := l.TSDBShardedIndexShardFactor; f < 0 || f&(f-1) != 0 {
 		return fmt.Errorf("tsdb_sharded_index_shard_factor must be 0, 1 or a power of two, got %d", f)
-	}
-
-	if l.DataObjLogCompactionEnabled && !l.DataObjIndexCompactionEnabled {
-		return errLogCompactionRequiresIndex
 	}
 
 	return nil
@@ -1238,15 +1230,9 @@ func (o *Overrides) BloomCreationEnabled(userID string) bool {
 	return o.getOverridesForUser(userID).BloomCreationEnabled
 }
 
-// CompactionPhases returns which dataobj compaction phases run for the tenant.
-// runIndex is true when either index or log compaction is enabled; runLog is
-// true only when log compaction is enabled.
-func (o *Overrides) CompactionPhases(userID string) (runIndex, runLog bool) {
-	l := o.getOverridesForUser(userID)
-	// runIndex stays correct (index || log) even if Validate's log-implies-index
-	// rule is ever bypassed, e.g. by an unvalidated runtime override.
-	return l.DataObjIndexCompactionEnabled || l.DataObjLogCompactionEnabled,
-		l.DataObjLogCompactionEnabled
+// CompactionEnabled reports whether dataobj compaction runs for the tenant.
+func (o *Overrides) CompactionEnabled(userID string) bool {
+	return o.getOverridesForUser(userID).DataObjCompactionEnabled
 }
 
 // DeletionSweepEnabled reports whether the dataobj deletion sweep runs for

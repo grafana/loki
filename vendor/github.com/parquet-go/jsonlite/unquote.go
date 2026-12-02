@@ -3,16 +3,11 @@ package jsonlite
 import (
 	"fmt"
 	"math/bits"
+	"unicode"
 	"unicode/utf16"
 	"unicode/utf8"
-	"unsafe"
-)
 
-const (
-	// UTF-16 surrogate pair boundaries (from Unicode standard)
-	surrogateMin    = 0xD800 // Start of high surrogate range
-	lowSurrogateMin = 0xDC00 // Start of low surrogate range
-	lowSurrogateMax = 0xDFFF // End of low surrogate range
+	"github.com/parquet-go/bitpack/unsafecast"
 )
 
 // Unquote removes quotes from a JSON string and processes escape sequences.
@@ -45,23 +40,60 @@ func AppendUnquote(b []byte, s string) ([]byte, error) {
 	return unquote(b, s)
 }
 
+// escaped reports whether s needs unescaping: it contains a backslash or a
+// raw control character. Strings are the bulk of a JSON document, so this
+// runs over most of the input.
+//
+// The word-at-a-time scan lives here rather than behind a second call. A
+// dispatching wrapper that called out to it cost 2-4% across the corpus,
+// because every string in a document pays that call and almost all of them
+// are too short to reach the vector path anyway.
 func escaped(s string) bool {
-	// SIMD-like scanning for backslash or control characters.
-	// The bit tricks only work correctly when all bytes are < 0x80,
-	// so we also check for high bytes and fall back to byte-by-byte.
+	if len(s) >= 64 && escapedHasWide() {
+		return escapedWide(s)
+	}
+
+	// Word-at-a-time scan for a backslash or a control character.
+	//
+	// Strings are the bulk of a JSON document, so this loop runs over most of
+	// the input. The bit tricks only work on bytes below 0x80, so high bytes
+	// are masked out with `&^ n`: UTF-8 sequences never need unescaping and
+	// must not trigger the slow path.
 	var i int
-	if len(s) >= 8 {
-		chunks := unsafe.Slice((*uint64)(unsafe.Pointer(unsafe.StringData(s))), len(s)/8)
+
+	if len(s) >= 32 {
+		// Wide tier. Four words are folded together before the mask is
+		// tested, which gives the loads room to overlap, and the cast to
+		// [][4]uint64 rather than []uint64 means the four loads index a
+		// fixed-size array: one bounds check on the block instead of four
+		// inside the body. Same reason stage 1 walks [][64]byte.
+		//
+		// Entered only at 32 bytes and above. Below that the setup costs
+		// more than it saves -- keys and short values are most of the strings
+		// in a document, and routing them through here cost 2-9%.
+		blocks := unsafecast.Slice[[4]uint64](unsafecast.Bytes(s))
+		for bi := range blocks {
+			w := &blocks[bi]
+			m0 := (below(w[0], 0x20) | contains(w[0], '\\')) &^ w[0]
+			m1 := (below(w[1], 0x20) | contains(w[1], '\\')) &^ w[1]
+			m2 := (below(w[2], 0x20) | contains(w[2], '\\')) &^ w[2]
+			m3 := (below(w[3], 0x20) | contains(w[3], '\\')) &^ w[3]
+			if ((m0|m1)|(m2|m3))&msb != 0 {
+				return true
+			}
+		}
+		i = len(blocks) * 32
+	}
+
+	if len(s)-i >= 8 {
+		chunks := unsafecast.Slice[uint64](unsafecast.Bytes(s[i:]))
 		for _, n := range chunks {
-			// Check for backslash or control chars. High bytes (>= 0x80)
-			// are masked out with `&^ n` (see escapeIndex): UTF-8 sequences
-			// never need unescaping, so they must not trigger the slow path.
 			mask := (below(n, 0x20) | contains(n, '\\')) &^ n
 			if (mask & msb) != 0 {
 				return true
 			}
 		}
-		i = len(chunks) * 8
+		i += len(chunks) * 8
 	}
 
 	for ; i < len(s); i++ {
@@ -83,7 +115,7 @@ func unescapeIndex(s string) int {
 	// so we also check for high bytes and fall back to byte-by-byte.
 	var i int
 	if len(s) >= 8 {
-		chunks := unsafe.Slice((*uint64)(unsafe.Pointer(unsafe.StringData(s))), len(s)/8)
+		chunks := unsafecast.Slice[uint64](unsafecast.Bytes(s))
 		for j, n := range chunks {
 			// Check for high bytes (>= 0x80), backslash, or control chars
 			mask := n | below(n, 0x20) | contains(n, '\\')
@@ -164,30 +196,31 @@ func unquote(b []byte, s string) ([]byte, error) {
 				return b, fmt.Errorf("invalid unicode escape sequence")
 			}
 
-			// Check for UTF-16 surrogate pair
-			if utf16.IsSurrogate(r1) {
-				// Low surrogate without high surrogate is an error
-				if r1 >= lowSurrogateMin {
-					return b, fmt.Errorf("invalid surrogate pair: unexpected low surrogate")
-				}
-				// High surrogate, look for low surrogate
-				if i+12 > len(s) || s[i+6] != '\\' || s[i+7] != 'u' {
-					return b, fmt.Errorf("invalid surrogate pair: missing low surrogate")
-				}
-				r2, ok := parseHex4(s[i+8 : i+12])
-				if !ok {
-					return b, fmt.Errorf("invalid unicode escape sequence in surrogate pair")
-				}
-				if r2 < lowSurrogateMin || r2 > lowSurrogateMax {
-					return b, fmt.Errorf("invalid surrogate pair: low surrogate out of range")
-				}
-				// Decode the surrogate pair
-				b = utf8.AppendRune(b, utf16.DecodeRune(r1, r2))
-				s = s[i+12:]
-			} else {
+			// An escape that is not a surrogate stands on its own. A high
+			// surrogate pairs with a following low surrogate; anything else
+			// is unpaired and decodes to the replacement character, which is
+			// what RFC 8259 permits and what encoding/json does. Returning an
+			// error here instead silently truncated the string, because
+			// Value.String discards it and keeps the partial result.
+			rest := s[i+6:]
+			switch {
+			case !utf16.IsSurrogate(r1):
 				b = utf8.AppendRune(b, r1)
-				s = s[i+6:]
+			case len(rest) >= 6 && rest[0] == '\\' && rest[1] == 'u':
+				r2, ok := parseHex4(rest[2:6])
+				if r := utf16.DecodeRune(r1, r2); ok && r != unicode.ReplacementChar {
+					b = utf8.AppendRune(b, r)
+					rest = rest[6:]
+				} else {
+					// The following escape is not a low surrogate, so r1 is
+					// unpaired. Leave the escape for the next iteration to
+					// decode on its own terms.
+					b = utf8.AppendRune(b, unicode.ReplacementChar)
+				}
+			default:
+				b = utf8.AppendRune(b, unicode.ReplacementChar)
 			}
+			s = rest
 		default:
 			return b, fmt.Errorf("invalid escape character: %q", c)
 		}
