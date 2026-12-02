@@ -372,8 +372,9 @@ func NewLoglinePrefetchMiddleware(
 	reg prometheus.Registerer,
 ) queryrangebase.Middleware {
 	return queryrangebase.MiddlewareFunc(func(next queryrangebase.Handler) queryrangebase.Handler {
-		hp := hintprovider.QueryHintProvider(&frontendHintAdapter{inner: inner, next: next})
-		hp = hintprovider.NewCachingHintProvider(hp, hintCache, reg)
+		// Lookups use the store this process already polls. Queriers do not
+		// keep a logline store or an in-process metadata cache.
+		hp := hintprovider.NewCachingHintProvider(inner, hintCache, reg)
 		return newLoglinePrefetchHandler(next, hp, cfg, limits, metrics, logger)
 	})
 }

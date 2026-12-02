@@ -232,8 +232,8 @@ func streamResponseWithEntries(entries ...logproto.Entry) *queryrange.LokiRespon
 }
 
 // prefetchMiddlewareForTest injects a QueryHintProvider directly. Production
-// NewLoglinePrefetchMiddleware wraps the concrete provider with the remote
-// adapter and the hint cache, which these tests replace with a mock.
+// NewLoglinePrefetchMiddleware wraps the concrete provider with the hint
+// cache, which these tests replace with a mock.
 func prefetchMiddlewareForTest(
 	hp hintprovider.QueryHintProvider,
 	cfg Config,
@@ -1340,6 +1340,39 @@ func TestWrapMiddleware_Disabled(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 1, calls, "disabled config should leave middleware as identity")
 	cleanup()
+}
+
+func TestPrefetchMiddleware_LooksUpOnTheFrontendStore(t *testing.T) {
+	needle := "9fA81cD2Ef0077aa"
+	docMin := time.Date(2026, 2, 26, 10, 0, 50, 0, time.UTC)
+	docMax := time.Date(2026, 2, 26, 10, 1, 10, 0, time.UTC)
+	indexStore := newAdapterTestStore(t)
+	writeAdapterTestIndex(t, indexStore, "aaaaaaaaaaaaaaaa", needle, docMin, docMax)
+	provider := newAdapterTestProvider(t, indexStore, 32)
+
+	var sawIndexReq bool
+	var gotHints []logproto.HintTimeRange
+	next := queryrangebase.HandlerFunc(func(_ context.Context, req queryrangebase.Request) (queryrangebase.Response, error) {
+		if _, ok := req.(*logproto.LoglineIndexRequest); ok {
+			sawIndexReq = true
+		}
+		if lokiReq, ok := req.(*queryrange.LokiRequest); ok {
+			gotHints = lokiReq.HintRanges
+		}
+		return emptyStreamResponse(), nil
+	})
+
+	cfg := Config{NgramLength: 6, MaxConjunctions: 1, HintTimeout: time.Minute}
+	metrics := newTestMetrics()
+	handler := NewLoglinePrefetchMiddleware(provider, nil, cfg, mockLimits{}, metrics, log.NewNopLogger(), prometheus.NewRegistry()).Wrap(
+		NewLoglineFilterMiddleware(cfg.HintTimeout, metrics, log.NewNopLogger()).Wrap(next),
+	)
+
+	req := newTestLokiRequest(`{job="api"} |= "9fA81cD2Ef0077aa"`, docMin.Add(-time.Minute), docMax.Add(time.Minute))
+	_, err := handler.Do(testTenantContext(), req)
+	require.NoError(t, err)
+	require.False(t, sawIndexReq)
+	require.NotEmpty(t, gotHints)
 }
 
 func TestPrefetchFilter_QueryBytesBelowThreshold_SkipsHintPrefetch(t *testing.T) {

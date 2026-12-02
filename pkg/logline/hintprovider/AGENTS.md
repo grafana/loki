@@ -190,14 +190,11 @@ Query-shape support and hint lookup for logline index lookups.
       once on the complete requirement. Compilation bounds DNF expansion and
       prunes at the end. Over the limit an operand or union collapses to its
       implied existing literals. 1 gives at most one set.
-    - The query-frontend plans the needles once, with its own cap, and sends
-      them in `LoglineIndexRequest.conjunctions`. The querier looks up those sets
-      and does not plan or take a cap. The hint cache key is built from the same
-      plan, so the key and the lookup cannot disagree. During a rollout that
-      holds only once every component on the path (frontend, query-scheduler
-      and querier) runs this version. A request without `conjunctions` is from
-      an older frontend, or passed through an older scheduler, which drops the
-      field. The querier plans `expr` with one set, which is what an older
-      frontend's default planned.
+    - The query-frontend plans the needles once, with its own cap, and looks
+      them up on the store it already polls. It does not keep an in-process
+      metadata cache, and queriers do not keep a logline store. The hint cache
+      key is built from the same plan, so the key and the lookup cannot disagree.
+      `QueryHints` still looks up `LoglineIndexRequest.conjunctions` without
+      planning. A request without `conjunctions` is planned with one set.
     - The frontend owns the configuration default of 1; multiple conjunctions
       require explicit opt-in. Examples are pinned in `TestSupportedQuery_Or`.
