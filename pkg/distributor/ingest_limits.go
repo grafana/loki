@@ -60,25 +60,6 @@ func (c *ingestLimitsFrontendRingClient) ExceedsLimits(ctx context.Context, req 
 	return resp, err
 }
 
-// CheckLimitsAndShard proxies the request to a limits frontend. The distributor does not call it.
-func (c *ingestLimitsFrontendRingClient) CheckLimitsAndShard(ctx context.Context, req *proto.CheckLimitsAndShardRequest) (*proto.CheckLimitsAndShardResponse, error) {
-	var (
-		err                     error
-		resp                    *proto.CheckLimitsAndShardResponse
-		doCheckLimitsAndShardFn = func(ctx context.Context, client proto.IngestLimitsFrontendClient) error {
-			var clientErr error
-			resp, clientErr = client.CheckLimitsAndShard(ctx, req)
-			return clientErr
-		}
-	)
-	if c.shuffleShardEnabled {
-		err = c.withTenantShuffleShard(ctx, req.Tenant, doCheckLimitsAndShardFn)
-	} else {
-		err = c.withRandomShuffle(ctx, doCheckLimitsAndShardFn)
-	}
-	return resp, err
-}
-
 // withTenantShuffleShard shuffle shards the tenant over [shuffleShardSize] frontends.
 func (c *ingestLimitsFrontendRingClient) withTenantShuffleShard(ctx context.Context, tenant string, f func(ctx context.Context, client proto.IngestLimitsFrontendClient) error) error {
 	subring := c.ring.ShuffleShard(tenant, c.shuffleShardSize)
