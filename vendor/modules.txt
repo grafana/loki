@@ -1287,10 +1287,10 @@ github.com/pandatix/go-abnf
 ## explicit; go 1.24.0
 github.com/parquet-go/bitpack
 github.com/parquet-go/bitpack/unsafecast
-# github.com/parquet-go/jsonlite v1.5.5
+# github.com/parquet-go/jsonlite v1.5.7
 ## explicit; go 1.24.0
 github.com/parquet-go/jsonlite
-# github.com/parquet-go/parquet-go v0.32.1
+# github.com/parquet-go/parquet-go v0.33.0
 ## explicit; go 1.26.0
 github.com/parquet-go/parquet-go
 github.com/parquet-go/parquet-go/bloom
@@ -1304,6 +1304,7 @@ github.com/parquet-go/parquet-go/compress/uncompressed
 github.com/parquet-go/parquet-go/compress/zstd
 github.com/parquet-go/parquet-go/deprecated
 github.com/parquet-go/parquet-go/encoding
+github.com/parquet-go/parquet-go/encoding/alp
 github.com/parquet-go/parquet-go/encoding/bitpacked
 github.com/parquet-go/parquet-go/encoding/bytestreamsplit
 github.com/parquet-go/parquet-go/encoding/delta
