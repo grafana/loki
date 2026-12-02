@@ -385,19 +385,22 @@ func newSplitQuerySizeLimiterMiddleware(
 //
 // An index stats failure returns zero bytes and no error, so a stats outage does not reject
 // the query.
-func (q *querySizeLimiter) getBytesReadForRequest(ctx context.Context, tenantIDs []string, r queryrangebase.Request) (uint64, error) {
-	bytes, err := q.estimateBytes(ctx, tenantIDs, r, nil)
+func (q *querySizeLimiter) getBytesReadForRequest(ctx context.Context, tenantIDs []string, r queryrangebase.Request) (uint64, uint64, bool, error) {
+	bytes, ctxBytes, ctxWider, err := q.estimateBytes(ctx, tenantIDs, r, nil)
 	if err != nil {
-		return 0, nil
+		return 0, 0, false, nil
 	}
-	return bytes, nil
+	return bytes, ctxBytes, ctxWider, nil
 }
 
 // estimateBytes is getBytesReadForRequest without turning an index stats failure into zero
-// bytes. hints filters the stats of r. The query limits context stays unfiltered: its range
-// can be wider than the hint lookup, and counting it in full only rejects queries the hinted
-// estimate would also reject.
-func (q *querySizeLimiter) estimateBytes(ctx context.Context, tenantIDs []string, r queryrangebase.Request, hints *logproto.HintTimeRanges) (uint64, error) {
+// bytes. hints filters the stats of r. The query limits context stays unfiltered.
+//
+// ctxBytes is that unfiltered context total, or zero when there is no context.
+// ctxWider reports that the context range actually counted is strictly wider than r.
+// Hints for r cannot lower a wider context, so a context that is already over the
+// limit rejects the query on its own. An equal range is not wider: the recheck still runs.
+func (q *querySizeLimiter) estimateBytes(ctx context.Context, tenantIDs []string, r queryrangebase.Request, hints *logproto.HintTimeRanges) (uint64, uint64, bool, error) {
 	ctx, sp := tracer.Start(ctx, "querySizeLimiter.estimateBytes")
 	defer sp.End()
 
@@ -405,8 +408,10 @@ func (q *querySizeLimiter) estimateBytes(ctx context.Context, tenantIDs []string
 
 	queryLimitCtx := querylimits.ExtractQueryLimitsContextFromContext(ctx)
 	fullCtxBytes := uint64(0)
+	ctxWider := false
 	if queryLimitCtx != nil && queryLimitCtx.Expr != "" && !queryLimitCtx.From.IsZero() && !queryLimitCtx.To.IsZero() {
 		if limitsCtx, ok := withinMaxQueryLookback(*queryLimitCtx, lookbackStart); ok {
+			ctxWider = limitsCtx.From.Before(r.GetStart()) || limitsCtx.To.After(r.GetEnd())
 			var err error
 			fullCtxBytes, err = q.getBytesForQueryAndRange(ctx, limitsCtx.Expr, limitsCtx.From, limitsCtx.To, lookbackStart, func() []queryrangebase.Request {
 				if ctxReq := contextRequest(r, &limitsCtx); ctxReq != nil {
@@ -415,7 +420,7 @@ func (q *querySizeLimiter) estimateBytes(ctx context.Context, tenantIDs []string
 				return nil
 			}, nil)
 			if err != nil {
-				return 0, err
+				return 0, 0, false, err
 			}
 		}
 	}
@@ -424,14 +429,14 @@ func (q *querySizeLimiter) estimateBytes(ctx context.Context, tenantIDs []string
 		return q.split(tenantIDs, r)
 	}, hints)
 	if err != nil {
-		return 0, err
+		return 0, 0, false, err
 	}
 
 	if fullCtxBytes > queryBytes {
-		return fullCtxBytes, nil
+		return fullCtxBytes, fullCtxBytes, ctxWider, nil
 	}
 
-	return queryBytes, nil
+	return queryBytes, fullCtxBytes, ctxWider, nil
 }
 
 // split returns the splits that the splitter makes of r, or nil when r is not split.
@@ -582,15 +587,17 @@ func (q *querySizeLimiter) Do(ctx context.Context, r queryrangebase.Request) (qu
 
 	limitFuncCapture := func(id string) int { return q.limitFunc(ctx, id) }
 	if maxBytesRead := validation.SmallestPositiveNonZeroIntPerTenant(tenantIDs, limitFuncCapture); maxBytesRead > 0 {
-		bytesRead, err := q.getBytesReadForRequest(ctx, tenantIDs, r)
+		bytesRead, ctxBytes, ctxWider, err := q.getBytesReadForRequest(ctx, tenantIDs, r)
 		if err != nil {
 			return nil, httpgrpc.Errorf(http.StatusInternalServerError, "Failed to get bytes read stats for query: %s", err.Error())
 		}
 
 		// The unfiltered estimate is enough when it is already under the limit.
 		// A query over the limit may still fit once logline drops the chunks
-		// outside its hint ranges.
-		if q.loglineHints && bytesRead > uint64(maxBytesRead) {
+		// outside its hint ranges. A query-limits context that is strictly wider
+		// than this request and already over the limit cannot be lowered by those
+		// hints, so the recheck does not wait for the lookup.
+		if q.loglineHints && bytesRead > uint64(maxBytesRead) && !(ctxWider && ctxBytes > uint64(maxBytesRead)) {
 			hinted := q.bytesWithLoglineHints(ctx, tenantIDs, r, bytesRead)
 			if hinted != bytesRead {
 				level.Debug(log).Log("msg", "rechecked query size with logline hints", "unfiltered_bytes", bytesRead, "hinted_bytes", hinted)
@@ -623,7 +630,7 @@ func (q *querySizeLimiter) bytesWithLoglineHints(ctx context.Context, tenantIDs 
 	if err != nil || result.Ranges == nil {
 		return unfiltered
 	}
-	hinted, err := q.estimateBytes(ctx, tenantIDs, r, q.hintRangesForEstimate(result, tenantIDs, r))
+	hinted, _, _, err := q.estimateBytes(ctx, tenantIDs, r, q.hintRangesForEstimate(result, tenantIDs, r))
 	if err != nil {
 		return unfiltered
 	}

@@ -1690,7 +1690,7 @@ func TestQuerySizeLimiter_RechecksWithLoglineHints(t *testing.T) {
 		require.Contains(t, err.Error(), "200 B")
 	})
 
-	t.Run("the query limits context stays unfiltered", func(t *testing.T) {
+	t.Run("a wider context already over the limit does not wait for hints", func(t *testing.T) {
 		var calls []statsCall
 		ctx := querylimits.InjectQueryLimitsContextIntoContext(context.Background(), querylimits.Context{
 			Expr: query,
@@ -1703,15 +1703,53 @@ func TestQuerySizeLimiter_RechecksWithLoglineHints(t *testing.T) {
 			func(context.Context) (LoglineHintResult, error) { return hintResult(hints), nil },
 		)
 		require.False(t, continued)
-		require.Equal(t, 1, lookups)
-		var hintedCalls int
+		require.Zero(t, lookups)
 		for _, call := range calls {
-			if call.hints != nil {
-				hintedCalls++
-				require.LessOrEqual(t, call.span, 2*time.Hour)
-			}
+			require.Nil(t, call.hints)
 		}
-		require.Equal(t, 1, hintedCalls)
+	})
+
+	t.Run("a wider context under the limit still rechecks", func(t *testing.T) {
+		var calls []statsCall
+		handler := queryrangebase.HandlerFunc(func(_ context.Context, req queryrangebase.Request) (queryrangebase.Response, error) {
+			r := req.(*logproto.IndexStatsRequest)
+			calls = append(calls, statsCall{span: r.Through.Sub(r.From), hints: r.HintRanges})
+			bytes := uint64(unfilteredBytes)
+			if r.HintRanges != nil {
+				bytes = hintedBytes
+			} else if r.Through.Sub(r.From) > 2*time.Hour {
+				bytes = uint64(limit - 1)
+			}
+			return &IndexStatsResponse{Response: &logproto.IndexStatsResponse{Bytes: bytes}}, nil
+		})
+		ctx := querylimits.InjectQueryLimitsContextIntoContext(context.Background(), querylimits.Context{
+			Expr: query,
+			From: start.Add(-time.Hour),
+			To:   testTime,
+		})
+		continued, lookups := run(t,
+			newLogQuerySizeLimiterMiddleware(testEngineOpts, util_log.Logger, limits, nil, handler),
+			ctx,
+			func(context.Context) (LoglineHintResult, error) { return hintResult(hints), nil },
+		)
+		require.True(t, continued)
+		require.Equal(t, 1, lookups)
+	})
+
+	t.Run("an equal context still rechecks", func(t *testing.T) {
+		var calls []statsCall
+		ctx := querylimits.InjectQueryLimitsContextIntoContext(context.Background(), querylimits.Context{
+			Expr: query,
+			From: start,
+			To:   testTime,
+		})
+		continued, lookups := run(t,
+			newLogQuerySizeLimiterMiddleware(testEngineOpts, util_log.Logger, limits, nil, statsHandler(hintedBytes, nil, &calls)),
+			ctx,
+			func(context.Context) (LoglineHintResult, error) { return hintResult(hints), nil },
+		)
+		require.False(t, continued)
+		require.Equal(t, 1, lookups)
 	})
 
 	for name, middleware := range map[string]func(queryrangebase.Handler) queryrangebase.Middleware{
