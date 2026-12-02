@@ -128,7 +128,7 @@ func (r indexRun) withPostingsFor(matchers, predicates []*labels.Matcher) (_ ind
 	for _, m := range matchers {
 		columns = append(columns, column{kind: postings.KindLabel, name: m.Name})
 	}
-	for _, p := range equalityPredicates(predicates) {
+	for _, p := range equalNonEmptyPredicates(predicates) {
 		columns = append(columns,
 			column{kind: postings.KindBloom, name: p.Name},
 			column{kind: postings.KindLabel, name: p.Name},
@@ -147,13 +147,16 @@ func (r indexRun) withPostingsFor(matchers, predicates []*labels.Matcher) (_ ind
 	return indexRun{entries: kept}, true
 }
 
-// equalityPredicates returns the equality predicates of predicates, the only
-// predicates that the stream selector reads postings for. A bloom filter
+// equalNonEmptyPredicates returns the equality predicates of predicates, the
+// only predicates that the stream selector reads postings for. A bloom filter
 // proves only that a value is absent, so only an equality can prune a section.
-func equalityPredicates(predicates []*labels.Matcher) []*labels.Matcher {
+//
+// It skips an equality with an empty value. That predicate matches the lines
+// that lack the label, and no bloom holds those lines, so it cannot prune.
+func equalNonEmptyPredicates(predicates []*labels.Matcher) []*labels.Matcher {
 	var equal []*labels.Matcher
 	for _, p := range predicates {
-		if p != nil && p.Type == labels.MatchEqual {
+		if p != nil && p.Type == labels.MatchEqual && p.Value != "" {
 			equal = append(equal, p)
 		}
 	}

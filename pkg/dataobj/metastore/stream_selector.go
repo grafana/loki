@@ -28,9 +28,10 @@ type SectionStreams struct {
 // sections via postings.Scanner
 type streamSelector struct {
 	matchers []*labels.Matcher
-	// equalPredicates holds the equality predicates of the request.
-	equalPredicates []*labels.Matcher
-	start, end      time.Time
+	// equalNonEmptyPredicates holds the equality predicates of the request that can
+	// prune a section.
+	equalNonEmptyPredicates []*labels.Matcher
+	start, end              time.Time
 
 	// bucketRange prunes the label rows to read. A nil range does not filter by bucket range.
 	bucketRange *postings.ShardBucketRange
@@ -43,7 +44,7 @@ type streamSelector struct {
 }
 
 func newStreamSelector(matchers, predicates []*labels.Matcher, start, end time.Time, bucketRange *postings.ShardBucketRange) *streamSelector {
-	return &streamSelector{matchers: matchers, equalPredicates: equalityPredicates(predicates), start: start, end: end, bucketRange: bucketRange}
+	return &streamSelector{matchers: matchers, equalNonEmptyPredicates: equalNonEmptyPredicates(predicates), start: start, end: end, bucketRange: bucketRange}
 }
 
 func (s *streamSelector) open(ctx context.Context, sections []*postings.Section, maxConcurrency int) error {
@@ -88,7 +89,7 @@ func (s *streamSelector) open(ctx context.Context, sections []*postings.Section,
 				section,
 				s.compiledMatchers,
 				s.compiledFilters,
-				s.equalPredicates,
+				s.equalNonEmptyPredicates,
 				labelStats[i],
 				bloomStats[i],
 				s.bucketRange,
@@ -393,7 +394,7 @@ func (s *streamSelector) finalize(ref postings.SectionRef, acc *accum, startNano
 // It returns nil when there is no equality predicate. A nil result admits every
 // section.
 func (s *streamSelector) admitSections(ctx context.Context, accums map[postings.SectionRef]*accum) (map[postings.SectionRef]struct{}, error) {
-	if len(s.equalPredicates) == 0 {
+	if len(s.equalNonEmptyPredicates) == 0 {
 		return nil, nil
 	}
 
@@ -476,7 +477,7 @@ func combineLabels(streamLabels, labelNames map[string]struct{}) map[string]stru
 // Blooms index only structured metadata, so they cannot judge a stream label.
 // Otherwise the predicate value must hit the bloom for that name.
 func (s *streamSelector) refAdmitsPredicates(streamLabels map[string]struct{}, bloomHits map[postings.PredicateValue]struct{}) bool {
-	for _, p := range s.equalPredicates {
+	for _, p := range s.equalNonEmptyPredicates {
 		if _, isStreamLabel := streamLabels[p.Name]; isStreamLabel {
 			continue
 		}

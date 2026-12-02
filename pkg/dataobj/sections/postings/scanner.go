@@ -89,8 +89,8 @@ type ShardBucketRange struct {
 // readers must be opened before they are passed to [NewScanner].
 //
 // predicates may be of any matcher type. Bloom lookups use only the equality
-// predicates, and their names must be distinct. The stream label lookup uses
-// every predicate name.
+// predicates with a non-empty value, and their names must be distinct. The
+// stream label lookup uses every predicate name.
 //
 // A non-nil bucketRange limits the matcher and filter readers to the label
 // rows whose bucket range overlaps it.
@@ -142,7 +142,7 @@ func NewScannerReaders(
 		readers.LabelStreams = newScannerReader(sec, streamScanProjectedColumns, withBucketRange(labelNamesPredicate(kindCol, nameCol, compiledMatchersByName(filters))), labelStats)
 	}
 
-	equal := equalPredicates(predicates)
+	equal := equalNonEmptyPredicates(predicates)
 	if err := validateMatcherNames(equal); err != nil {
 		return nil, err
 	}
@@ -229,10 +229,13 @@ func compiledMatchersByName(cms []CompiledMatcher) map[string][]int {
 	return byName
 }
 
-func equalPredicates(predicates []*labels.Matcher) []*labels.Matcher {
+// equalNonEmptyPredicates returns the equality predicates that a bloom can test.
+// It skips an equality with an empty value, because that predicate matches the
+// lines that lack the label, and no bloom holds those lines.
+func equalNonEmptyPredicates(predicates []*labels.Matcher) []*labels.Matcher {
 	var out []*labels.Matcher
 	for _, m := range predicates {
-		if m.Type == labels.MatchEqual {
+		if m.Type == labels.MatchEqual && m.Value != "" {
 			out = append(out, m)
 		}
 	}
@@ -540,7 +543,7 @@ func extendBitmap(alloc *memory.Allocator, b memory.Bitmap, n int) memory.Bitmap
 // The result is nil when the postings section has no bloom, kind or name
 // column. PredicateBloomHits returns an error when the readers have no bloom
 // reader, which happens when [NewScannerReaders] received no equality
-// predicate.
+// predicate with a non-empty value.
 func (s *Scanner) PredicateBloomHits(ctx context.Context) (map[SectionRef]map[PredicateValue]struct{}, error) {
 	kindCol := sectionColumn(s.sec, ColumnTypeKind)
 	nameCol := sectionColumn(s.sec, ColumnTypeColumnName)

@@ -468,6 +468,29 @@ func TestNewScannerReaders_PredicateNames(t *testing.T) {
 		}
 	})
 
+	t.Run("accepts an equality predicate with an empty value that shares its name with another equality predicate", func(t *testing.T) {
+		for _, sec := range secs {
+			_, err := postings.NewScannerReaders(sec, nil, nil, []*labels.Matcher{
+				labels.MustNewMatcher(labels.MatchEqual, "trace_id", "abc"),
+				labels.MustNewMatcher(labels.MatchEqual, "trace_id", ""),
+			}, nil, nil, nil)
+
+			require.NoError(t, err)
+		}
+	})
+
+	t.Run("creates no bloom reader when the only equality predicate has an empty value", func(t *testing.T) {
+		for _, sec := range secs {
+			readers, err := postings.NewScannerReaders(sec, nil, nil, []*labels.Matcher{
+				labels.MustNewMatcher(labels.MatchEqual, "trace_id", ""),
+			}, nil, nil, nil)
+
+			require.NoError(t, err)
+			require.Nil(t, readers.BloomMatches)
+			require.NotNil(t, readers.LabelNames)
+		}
+	})
+
 	t.Run("accepts predicates of different types that share a name", func(t *testing.T) {
 		for _, sec := range secs {
 			_, err := postings.NewScannerReaders(sec, nil, nil, []*labels.Matcher{

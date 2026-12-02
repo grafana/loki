@@ -169,6 +169,11 @@ func TestIndexRun_WithPostingsFor(t *testing.T) {
 		require.Equal(t, []string{"env"}, got)
 	})
 
+	t.Run("keeps no index object for an equality predicate with an empty value", func(t *testing.T) {
+		got := keptPaths(t, []*labels.Matcher{matcher(labels.MatchEqual, "env", "prod")}, []*labels.Matcher{matcher(labels.MatchEqual, "trace_id", "")})
+		require.Equal(t, []string{"env"}, got)
+	})
+
 	t.Run("returns false when no index object holds a label of the request", func(t *testing.T) {
 		_, ok := run.withPostingsFor([]*labels.Matcher{matcher(labels.MatchEqual, "namespace", "x")}, nil)
 		require.False(t, ok)
