@@ -129,17 +129,7 @@ func (s *streamSelector) close() error {
 // every matcher's hit; timeOverlap is the streams whose rows fall within the
 // query window. The timestamp envelope spans the overlapping rows.
 type accum struct {
-	result *memory.Bitmap
-
-	// streamLabels holds the label names that count as stream labels of this section.
-	// admitSections admits a predicate on one of these names without a bloom hit.
-	//
-	// matchMatchers adds the name of every non-filter matcher. matchFilters adds the name of
-	// every filter matcher. It does so only when the scan finds a label row of this section for
-	// any filter matcher. So the set can hold the name of a filter matcher that has no label row
-	// in this section.
-	streamLabels map[string]struct{}
-
+	result       *memory.Bitmap
 	timeOverlap  *memory.Bitmap
 	minTS, maxTS int64
 	hasTS        bool
@@ -239,7 +229,6 @@ func (s *streamSelector) matchMatchers(
 			acc := accumFor(accums, ref)
 			for i := range cms {
 				ms := perMatcher[i]
-				acc.streamLabels[cms[i].Matcher().Name] = struct{}{}
 				foldTimeOverlap(acc, ms.Matched, ms.MinNS, ms.MaxNS, ms.Has, startNanos, endNanos)
 				perMatcherHits[i][ref] = unionBitmaps(perMatcherHits[i][ref], ms.Matched)
 			}
@@ -286,7 +275,6 @@ func (s *streamSelector) matchFilters(
 			acc := accums[ref]
 			for i := range cms {
 				ls := perMatcher[i]
-				acc.streamLabels[cms[i].Matcher().Name] = struct{}{}
 				foldTimeOverlap(acc, ls.Present, ls.MinNS, ls.MaxNS, ls.Has, startNanos, endNanos)
 				present[i][ref] = unionBitmaps(present[i][ref], ls.Present)
 				matched[i][ref] = unionBitmaps(matched[i][ref], ls.Matched)
@@ -312,7 +300,7 @@ func (s *streamSelector) matchFilters(
 func accumFor(accums map[postings.SectionRef]*accum, ref postings.SectionRef) *accum {
 	acc, ok := accums[ref]
 	if !ok {
-		acc = &accum{streamLabels: make(map[string]struct{})}
+		acc = &accum{}
 		accums[ref] = acc
 	}
 	return acc
@@ -398,11 +386,6 @@ func (s *streamSelector) admitSections(ctx context.Context, accums map[postings.
 		return nil, nil
 	}
 
-	streamLabelsByRef := make(map[postings.SectionRef]map[string]struct{}, len(accums))
-	for ref, acc := range accums {
-		streamLabelsByRef[ref] = acc.streamLabels
-	}
-
 	predicateBloomHits := make([]map[postings.SectionRef]map[postings.PredicateValue]struct{}, len(s.scanners))
 	predicateLabelNameHits := make([]map[postings.SectionRef]map[string]struct{}, len(s.scanners))
 	g, groupCtx := errgroup.WithContext(ctx)
@@ -448,40 +431,41 @@ func (s *streamSelector) admitSections(ctx context.Context, accums map[postings.
 	}
 
 	keep := make(map[postings.SectionRef]struct{})
-	for ref := range streamLabelsByRef {
-		if s.refAdmitsPredicates(combineLabels(streamLabelsByRef[ref], predicateLabelNamesByRef[ref]), predicateBloomHitsByRef[ref]) {
+	for ref := range accums {
+		if s.refAdmitsPredicates(predicateLabelNamesByRef[ref], predicateBloomHitsByRef[ref]) {
 			keep[ref] = struct{}{}
 		}
 	}
 	return keep, nil
 }
 
-// combineLabels returns the union of streamLabels and labelNames. It does not
-// modify either input. It returns streamLabels itself when labelNames is empty.
-func combineLabels(streamLabels, labelNames map[string]struct{}) map[string]struct{} {
-	if len(labelNames) == 0 {
-		return streamLabels
-	}
-	out := make(map[string]struct{}, len(streamLabels)+len(labelNames))
-	for name := range streamLabels {
-		out[name] = struct{}{}
-	}
-	for name := range labelNames {
-		out[name] = struct{}{}
-	}
-	return out
-}
-
-// refAdmitsPredicates reports whether a section can satisfy every equality
-// predicate. A predicate passes when its name is a stream label in the section.
-// Blooms index only structured metadata, so they cannot judge a stream label.
-// Otherwise the predicate value must hit the bloom for that name.
-func (s *streamSelector) refAdmitsPredicates(streamLabels map[string]struct{}, bloomHits map[postings.PredicateValue]struct{}) bool {
+// refAdmitsPredicates reports whether a logs section can hold a line that
+// satisfies every equality predicate. It returns false only when it can prove
+// that no line of the section matches. A line must satisfy every predicate, so
+// one predicate that fails rules the whole section out.
+//
+// A predicate whose name is a stream label of the section passes. A bloom
+// indexes only structured metadata. So a bloom miss says nothing about a stream
+// label, and it cannot rule the section out.
+//
+// Any other name can only be structured metadata in this section, because no
+// stream of the section has a label with that name. The section bloom holds
+// every structured metadata pair of the section, and a bloom never misses a pair
+// that it holds. So a miss for the pair (name, value) proves that no line has
+// it, and the predicate fails. A hit means that the section may hold a line
+// with the pair, so the section stays. A hit is not a proof, because a bloom can
+// hit a pair that it does not hold.
+//
+// A name is a stream label of the section when the index has a label row with
+// that name for the section. The writer adds a label row for every label of
+// every stream that has a record in the section. So no label row means that no
+// stream of the section has the label.
+func (s *streamSelector) refAdmitsPredicates(predicateLabelNames map[string]struct{}, predicateBloomHits map[postings.PredicateValue]struct{}) bool {
 	for _, p := range s.equalNonEmptyPredicates {
-		if _, isStreamLabel := streamLabels[p.Name]; isStreamLabel {
+		if _, isStreamLabel := predicateLabelNames[p.Name]; isStreamLabel {
 			continue
 		}
-		if _, hit := bloomHits[postings.PredicateValue{Name: p.Name, Value: p.Value}]; !hit {
+		if _, hit := predicateBloomHits[postings.PredicateValue{Name: p.Name, Value: p.Value}]; !hit {
 			return false
 		}
 	}
