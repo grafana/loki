@@ -48,15 +48,26 @@ instead: the querier returns a matrix for one, and its merge accepts only a matr
 prefetch middleware skips the lookup for a log selector on the instant endpoint, because
 the querier rejects it.
 
+`/loki/api/v1/index/stats` is answered here too. The handler runs the cached stats
+request first. In live mode, when those bytes are at least
+`logline_query_min_query_bytes_for_index` and the query is one live mode would
+narrow, it looks up hints and runs the stats request again with `hint_ranges`.
+A smaller estimate, a dry-run, or a failed lookup returns the unfiltered number.
+The second request goes through the index-stats tripperware, which adds the
+ingester window and skips the results cache. An empty hint set counts no stored
+chunk. A request that already carries hint ranges is passed through, so the
+second call does not look up again. `X-Logline-Index: live` does not skip the
+byte threshold on this endpoint.
+
 ## Key integration points
 
 - **Wiring**: `WrapMiddleware` / `WrapMiddlewareWithStore` in `integration.go` create the
   store, hint provider, optional cache, and compose the middleware stack.
 - **Per-tenant settings are limits.** The mode and the minimum query bytes are
   `limits_config` fields (`logline_query_mode`, `logline_query_min_query_bytes_for_index`),
-  so a tenant overrides them in the runtime config like any other limit. A request
-  with `X-Logline-Index: live` skips that byte threshold. Dry-run, and live mode from
-  the tenant limit or the `logline.query` settings, still apply it.
+  so a tenant overrides them in the runtime config like any other limit. A log or
+  metric request with `X-Logline-Index: live` skips that byte threshold. Dry-run,
+  and live mode from the tenant limit or the `logline.query` settings, still apply it.
 - **Hint provider**: `pkg/logline/hintprovider` does the actual index lookups.
 - **`max_conjunctions`** (default 1) bounds the needle sets a query is planned
   into. The frontend uses it for the eligibility check, the hint cache key and
@@ -252,6 +263,7 @@ why it didn't:
 | File | Purpose |
 |------|---------|
 | `middleware.go` | Prefetch + filter middleware handlers, `emptyLokiResponse`, `clipHintRangesForInterval` |
+| `index_stats.go` | Live index/stats estimate: cached stats, then a hinted re-run when the estimate is large enough |
 | `coarsen.go` | `overlappingSpans`, `hintRangesForSpans`: a sub-request's hint ranges, coarsened to `max_hint_ranges_per_request` |
 | `integration.go` | `WrapMiddleware` / `WrapMiddlewareWithStore` — builds and composes the full stack |
 | `config.go` | `Config`, the `logline.query` section: enable switch, parallelism, timeouts, cache settings, hint range cap |
