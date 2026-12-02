@@ -216,7 +216,7 @@ func decodeRow(columns []*Column, row dataset.Row, stream *Stream, sym *symboliz
 			}
 
 			if sym != nil {
-				labelBuilder.Add(column.Name, sym.Get(unsafeString(columnValue.Binary())))
+				labelBuilder.Add(column.Name, sym.GetString(unsafeString(columnValue.Binary())))
 			} else {
 				labelBuilder.Add(column.Name, string(columnValue.Binary()))
 			}

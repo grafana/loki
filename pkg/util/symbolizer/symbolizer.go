@@ -33,16 +33,32 @@ type Symbolizer struct {
 	maxSize int
 }
 
-// Get returns a string from the symbolizer. If the string is not in the cache,
-// a clone is inserted into the cache and returned.
+// GetString returns a string from the symbolizer. If the string is not in the
+// cache, a clone is inserted into the cache and returned.
 //
-// Get may delete some values from the cache prior to inserting a new value if
-// the maximum size is exceeded.
-func (s *Symbolizer) Get(name string) string {
+// GetString may delete some values from the cache prior to inserting a new
+// value if the maximum size is exceeded.
+func (s *Symbolizer) GetString(name string) string {
 	if value, ok := s.symbols[name]; ok {
 		return value
 	}
 	return s.insert(strings.Clone(name))
+}
+
+// GetStringUnsafe returns a string from the symbolizer. If the string is not in
+// the cache, name itself is inserted into the cache and returned. This saves
+// the clone that [Symbolizer.GetString] makes.
+//
+// The caller must pass a string that owns its memory and that no code changes
+// later. A string that views a reused buffer corrupts the cache.
+//
+// GetStringUnsafe may delete some values from the cache prior to inserting a
+// new value if the maximum size is exceeded.
+func (s *Symbolizer) GetStringUnsafe(name string) string {
+	if value, ok := s.symbols[name]; ok {
+		return value
+	}
+	return s.insert(name)
 }
 
 // GetBytes returns the string that equals name. It allocates only when the

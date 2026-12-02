@@ -9,12 +9,12 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestSymbolizer_Get(t *testing.T) {
+func TestSymbolizer_GetString(t *testing.T) {
 	t.Run("returns one string for equal strings", func(t *testing.T) {
 		var s Symbolizer
 
-		first := s.Get(strings.Clone("loki"))
-		second := s.Get(strings.Clone("loki"))
+		first := s.GetString(strings.Clone("loki"))
+		second := s.GetString(strings.Clone("loki"))
 
 		requireSameData(t, first, second)
 	})
@@ -23,7 +23,7 @@ func TestSymbolizer_Get(t *testing.T) {
 		var s Symbolizer
 		name := strings.Clone("loki")
 
-		got := s.Get(name)
+		got := s.GetString(name)
 
 		require.Equal(t, name, got)
 		require.NotSame(t, unsafe.StringData(name), unsafe.StringData(got))
@@ -34,13 +34,13 @@ func TestSymbolizer_Get(t *testing.T) {
 
 		fromBytes := s.GetBytes([]byte("loki"))
 
-		requireSameData(t, fromBytes, s.Get("loki"))
+		requireSameData(t, fromBytes, s.GetString("loki"))
 	})
 
 	t.Run("returns an empty string for an empty string", func(t *testing.T) {
 		var s Symbolizer
 
-		require.Empty(t, s.Get(""))
+		require.Empty(t, s.GetString(""))
 	})
 
 	t.Run("keeps every string when the symbolizer is the zero value", func(t *testing.T) {
@@ -49,11 +49,11 @@ func TestSymbolizer_Get(t *testing.T) {
 
 		first := make([]string, n)
 		for i := range first {
-			first[i] = s.Get(fmt.Sprint(i))
+			first[i] = s.GetString(fmt.Sprint(i))
 		}
 
 		for i := range first {
-			requireSameData(t, first[i], s.Get(fmt.Sprint(i)))
+			requireSameData(t, first[i], s.GetString(fmt.Sprint(i)))
 		}
 	})
 
@@ -62,7 +62,61 @@ func TestSymbolizer_Get(t *testing.T) {
 		s := New(0, maxSize)
 
 		for i := range 10 * maxSize {
-			require.Equal(t, fmt.Sprint(i), s.Get(fmt.Sprint(i)))
+			require.Equal(t, fmt.Sprint(i), s.GetString(fmt.Sprint(i)))
+		}
+
+		require.LessOrEqual(t, len(s.symbols), maxSize+1)
+	})
+}
+
+func TestSymbolizer_GetStringUnsafe(t *testing.T) {
+	t.Run("stores the string without a copy", func(t *testing.T) {
+		var s Symbolizer
+		name := strings.Clone("loki")
+
+		got := s.GetStringUnsafe(name)
+
+		requireSameData(t, name, got)
+	})
+
+	t.Run("returns the first string for equal strings", func(t *testing.T) {
+		var s Symbolizer
+		first := strings.Clone("loki")
+
+		s.GetStringUnsafe(first)
+		got := s.GetStringUnsafe(strings.Clone("loki"))
+
+		requireSameData(t, first, got)
+	})
+
+	t.Run("returns the string that GetString stored", func(t *testing.T) {
+		var s Symbolizer
+
+		stored := s.GetString("loki")
+
+		requireSameData(t, stored, s.GetStringUnsafe(strings.Clone("loki")))
+	})
+
+	t.Run("returns the string that GetBytes stored", func(t *testing.T) {
+		var s Symbolizer
+
+		stored := s.GetBytes([]byte("loki"))
+
+		requireSameData(t, stored, s.GetStringUnsafe(strings.Clone("loki")))
+	})
+
+	t.Run("returns an empty string for an empty string", func(t *testing.T) {
+		var s Symbolizer
+
+		require.Empty(t, s.GetStringUnsafe(""))
+	})
+
+	t.Run("discards entries when the cache exceeds the maximum size", func(t *testing.T) {
+		const maxSize = 100
+		s := New(0, maxSize)
+
+		for i := range 10 * maxSize {
+			require.Equal(t, fmt.Sprint(i), s.GetStringUnsafe(fmt.Sprint(i)))
 		}
 
 		require.LessOrEqual(t, len(s.symbols), maxSize+1)
@@ -90,10 +144,10 @@ func TestSymbolizer_GetBytes(t *testing.T) {
 		require.Equal(t, "loki", s.GetBytes([]byte("loki")))
 	})
 
-	t.Run("returns the string that Get stored", func(t *testing.T) {
+	t.Run("returns the string that GetString stored", func(t *testing.T) {
 		var s Symbolizer
 
-		fromString := s.Get("loki")
+		fromString := s.GetString("loki")
 
 		requireSameData(t, fromString, s.GetBytes([]byte("loki")))
 	})
@@ -122,10 +176,10 @@ func TestSymbolizer_GetBytes(t *testing.T) {
 func TestSymbolizer_Reset(t *testing.T) {
 	t.Run("drops the cached strings", func(t *testing.T) {
 		var s Symbolizer
-		before := s.Get("loki")
+		before := s.GetString("loki")
 
 		s.Reset()
-		after := s.Get(strings.Clone("loki"))
+		after := s.GetString(strings.Clone("loki"))
 
 		require.Equal(t, before, after)
 		require.NotSame(t, unsafe.StringData(before), unsafe.StringData(after))

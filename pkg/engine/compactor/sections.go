@@ -165,7 +165,8 @@ type runBoundsReader struct {
 
 	// interned holds one string for each distinct value of the bounds. Planning
 	// holds the bounds of every run of a window at once, so equal values share
-	// one string.
+	// one string. The rows of the postings reader own their strings, so interned
+	// keeps them without a copy.
 	interned *symbolizer.Symbolizer
 }
 
@@ -255,8 +256,8 @@ func (r *runBoundsReader) sectionRef(ctx context.Context, objectPath string, sec
 func (r *runBoundsReader) key(row postings.Row) indexSortKey {
 	return indexSortKey{
 		kind:         row.Kind,
-		columnName:   r.interned.Get(row.ColumnName),
-		labelValue:   r.interned.Get(row.LabelValue),
+		columnName:   r.interned.GetStringUnsafe(row.ColumnName),
+		labelValue:   r.interned.GetStringUnsafe(row.LabelValue),
 		minTimestamp: row.MinTimestamp,
 		maxTimestamp: row.MaxTimestamp,
 	}
@@ -301,8 +302,8 @@ func (s *keySamples) add(row postings.Row) {
 	s.samples = append(s.samples, keySample{
 		key: indexSortKey{
 			kind:       row.Kind,
-			columnName: s.interned.Get(row.ColumnName),
-			labelValue: s.interned.Get(row.LabelValue),
+			columnName: s.interned.GetStringUnsafe(row.ColumnName),
+			labelValue: s.interned.GetStringUnsafe(row.LabelValue),
 		},
 		rows: 1,
 	})
@@ -501,7 +502,10 @@ type logSectionFolder struct {
 	// labelNames are the label names of the sort schema, in schema order.
 	labelNames []string
 	bySection  map[logSectionID]*v2.Section[logSortPrefix]
-	interned   *symbolizer.Symbolizer
+
+	// interned holds one string for each distinct object path and label value.
+	// The stats rows own their strings, so interned keeps them without a copy.
+	interned *symbolizer.Symbolizer
 
 	// schemaKeys holds one shared schema key and label values slice for
 	// each distinct set of label values, keyed by the schema key.
@@ -561,7 +565,7 @@ func (f *logSectionFolder) sortPrefix(stat stats.Stat) logSortPrefix {
 func (f *logSectionFolder) internedScratch() []string {
 	labels := make([]string, len(f.scratch))
 	for i, value := range f.scratch {
-		labels[i] = f.interned.Get(value)
+		labels[i] = f.interned.GetStringUnsafe(value)
 	}
 	return labels
 }
@@ -585,7 +589,7 @@ func (f *logSectionFolder) add(stat stats.Stat) {
 	key := f.sortPrefix(stat)
 	keySize := v2.KeySize[logSortPrefix]{Key: key, UncompressedSize: uint64(stat.UncompressedSize)}
 
-	path := f.interned.Get(stat.ObjectPath)
+	path := f.interned.GetStringUnsafe(stat.ObjectPath)
 	id := logSectionID{path: path, index: stat.SectionIndex}
 	bounded, ok := f.bySection[id]
 	if !ok {
