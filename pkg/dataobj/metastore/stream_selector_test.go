@@ -250,7 +250,7 @@ func normalize(results []SectionStreams) []string {
 	return out
 }
 
-func TestStreamSelector_SectionAmbiguousNames(t *testing.T) {
+func TestStreamSelector_StreamLabelPredicateAdmission(t *testing.T) {
 	secs, closer := buildLabelBloomSection(t, []labelPosting{
 		{name: "app", value: "web", streamID: 1, obj: "obj-a", section: 0, minTs: 10, maxTs: 20},
 		{name: "provider", value: "idology", streamID: 1, obj: "obj-a", section: 0, minTs: 10, maxTs: 20},
@@ -261,56 +261,30 @@ func TestStreamSelector_SectionAmbiguousNames(t *testing.T) {
 	tests := []struct {
 		name  string
 		preds []*labels.Matcher
-		want  []string
+		want  int
 	}{
 		{
-			name:  "reports a stream label named by an equality predicate",
+			name:  "admits the section when an equality predicate names a stream label that no matcher selects",
 			preds: []*labels.Matcher{labels.MustNewMatcher(labels.MatchEqual, "provider", "idology")},
-			want:  []string{"provider"},
+			want:  1,
 		},
 		{
-			name:  "ignores a regex predicate on a stream label",
-			preds: []*labels.Matcher{labels.MustNewMatcher(labels.MatchRegexp, "provider", "idol.*")},
-			want:  nil,
+			name:  "drops the section when an equality predicate names neither a stream label nor a bloom column",
+			preds: []*labels.Matcher{labels.MustNewMatcher(labels.MatchEqual, "trace_id", "abc")},
+			want:  0,
 		},
 		{
-			name:  "ignores a not-equal predicate on a stream label",
-			preds: []*labels.Matcher{labels.MustNewMatcher(labels.MatchNotEqual, "provider", "other")},
-			want:  nil,
-		},
-		{
-			name: "ignores several non-equality predicates that share a name",
-			preds: []*labels.Matcher{
-				labels.MustNewMatcher(labels.MatchRegexp, "provider", "idol.*"),
-				labels.MustNewMatcher(labels.MatchNotRegexp, "provider", "oth.*"),
-			},
-			want: nil,
-		},
-		{
-			name: "reports only the equality name when a regex predicate names another stream label",
-			preds: []*labels.Matcher{
-				labels.MustNewMatcher(labels.MatchEqual, "provider", "idology"),
-				labels.MustNewMatcher(labels.MatchRegexp, "app", "w.*"),
-			},
-			want: []string{"provider"},
-		},
-		{
-			name: "ignores a regex predicate that shares a name with an equality predicate",
+			name: "admits the section when a regex predicate shares its name with an equality predicate on a stream label",
 			preds: []*labels.Matcher{
 				labels.MustNewMatcher(labels.MatchEqual, "provider", "idology"),
 				labels.MustNewMatcher(labels.MatchRegexp, "provider", "idol.*"),
 			},
-			want: []string{"provider"},
+			want: 1,
 		},
 		{
-			name:  "ignores nil predicates",
+			name:  "admits the section when the predicates hold a nil entry and an equality predicate on a stream label",
 			preds: []*labels.Matcher{nil, labels.MustNewMatcher(labels.MatchEqual, "provider", "idology")},
-			want:  []string{"provider"},
-		},
-		{
-			name:  "ignores a regex predicate on a name that is not a stream label",
-			preds: []*labels.Matcher{labels.MustNewMatcher(labels.MatchRegexp, "trace_id", "a.*")},
-			want:  nil,
+			want:  1,
 		},
 	}
 
@@ -319,8 +293,7 @@ func TestStreamSelector_SectionAmbiguousNames(t *testing.T) {
 			r := newStreamSelector(ms, tt.preds, time.Unix(0, 0), time.Unix(0, 1000), nil)
 			res, err := openAndSelectStreams(context.Background(), t, r, secs)
 			require.NoError(t, err)
-			require.Len(t, res, 1)
-			require.ElementsMatch(t, tt.want, res[0].AmbiguousNames)
+			require.Len(t, res, tt.want)
 		})
 	}
 }
@@ -346,6 +319,16 @@ func TestStreamSelector_NonEqualityPredicatesAndAdmission(t *testing.T) {
 		{
 			name:  "keeps the section when only a regex predicate names a label that is not a stream label",
 			preds: []*labels.Matcher{regex},
+			want:  1,
+		},
+		{
+			name:  "keeps the section when only a not-equal predicate names a label that is not a stream label",
+			preds: []*labels.Matcher{labels.MustNewMatcher(labels.MatchNotEqual, "trace_id", "zzz")},
+			want:  1,
+		},
+		{
+			name:  "keeps the section when only a not-regexp predicate names a label that is not a stream label",
+			preds: []*labels.Matcher{labels.MustNewMatcher(labels.MatchNotRegexp, "trace_id", "z.*")},
 			want:  1,
 		},
 		{

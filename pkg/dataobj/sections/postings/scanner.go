@@ -574,9 +574,10 @@ func (s *Scanner) MatcherHits(ctx context.Context, predicates []*labels.Matcher)
 		}
 	}
 
-	// matchers are predicates from outside the stream selector, so a name may
-	// resolve to either a stream label or a parsed/metadata label. Report which
-	// ones occur as stream labels here so the caller can resolve the collision.
+	// The predicates come from outside the stream selector, so a name may
+	// resolve to either a stream label or a parsed or metadata label. Report the
+	// names that occur as stream labels, so the caller can skip the bloom check
+	// for them. Blooms index only structured metadata.
 	matchersInLabelNames, err := s.labelNameHits(ctx)
 	if err != nil {
 		return nil, nil, err

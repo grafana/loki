@@ -1301,7 +1301,7 @@ func TestObjectMetastore_SectionsStream(t *testing.T) {
 	})
 }
 
-func TestObjectMetastore_Sections_LabelsByStreamID(t *testing.T) {
+func TestObjectMetastore_Sections_PredicatesOnStreamLabels(t *testing.T) {
 	ctx := user.InjectOrgID(context.Background(), tenantID)
 
 	builder, err := indexobj.NewBuilder(tenantID, logsobj.BuilderBaseConfig{
@@ -1351,10 +1351,9 @@ func TestObjectMetastore_Sections_LabelsByStreamID(t *testing.T) {
 		predicates []*labels.Matcher
 		start, end time.Time
 		wantCount  int
-		wantLabels []string // Expected section-level ambiguous labels
 	}{
 		{
-			name: "no predicates doesn't return any labels",
+			name: "returns every matching section when there are no predicates",
 			matchers: []*labels.Matcher{
 				labels.MustNewMatcher(labels.MatchEqual, "app", "foo"),
 			},
@@ -1362,46 +1361,54 @@ func TestObjectMetastore_Sections_LabelsByStreamID(t *testing.T) {
 			start:      now.Add(-4 * time.Hour),
 			end:        now.Add(time.Hour),
 			wantCount:  2,
-			wantLabels: nil,
 		},
 		{
-			name: "ambiguous predicates returns predicate label names",
+			name: "keeps the section when an equality predicate names a stream label of the section",
 			matchers: []*labels.Matcher{
 				labels.MustNewMatcher(labels.MatchEqual, "app", "bar"),
 			},
 			predicates: []*labels.Matcher{
 				labels.MustNewMatcher(labels.MatchEqual, "env", "prod"),
 			},
-			start:      now.Add(-4 * time.Hour),
-			end:        now.Add(time.Hour),
-			wantCount:  1,
-			wantLabels: []string{"env"},
+			start:     now.Add(-4 * time.Hour),
+			end:       now.Add(time.Hour),
+			wantCount: 1,
 		},
 		{
-			name: "not-equal predicate returns no label names",
+			name: "drops the section when an equality predicate names no stream label and has no bloom hit",
 			matchers: []*labels.Matcher{
 				labels.MustNewMatcher(labels.MatchEqual, "app", "bar"),
 			},
 			predicates: []*labels.Matcher{
-				labels.MustNewMatcher(labels.MatchNotEqual, "env", "prod"),
+				labels.MustNewMatcher(labels.MatchEqual, "team", "sre"),
 			},
-			start:      now.Add(-4 * time.Hour),
-			end:        now.Add(time.Hour),
-			wantCount:  1,
-			wantLabels: []string{},
+			start:     now.Add(-4 * time.Hour),
+			end:       now.Add(time.Hour),
+			wantCount: 0,
 		},
 		{
-			name: "regex-match predicate returns no label names",
+			name: "keeps the section when a not-equal predicate names no stream label and has no bloom hit",
 			matchers: []*labels.Matcher{
 				labels.MustNewMatcher(labels.MatchEqual, "app", "bar"),
 			},
 			predicates: []*labels.Matcher{
-				labels.MustNewMatcher(labels.MatchRegexp, "env", "d.*"),
+				labels.MustNewMatcher(labels.MatchNotEqual, "team", "sre"),
 			},
-			start:      now.Add(-4 * time.Hour),
-			end:        now.Add(time.Hour),
-			wantCount:  1,
-			wantLabels: []string{},
+			start:     now.Add(-4 * time.Hour),
+			end:       now.Add(time.Hour),
+			wantCount: 1,
+		},
+		{
+			name: "keeps the section when a regex predicate names no stream label and has no bloom hit",
+			matchers: []*labels.Matcher{
+				labels.MustNewMatcher(labels.MatchEqual, "app", "bar"),
+			},
+			predicates: []*labels.Matcher{
+				labels.MustNewMatcher(labels.MatchRegexp, "team", "s.*"),
+			},
+			start:     now.Add(-4 * time.Hour),
+			end:       now.Add(time.Hour),
+			wantCount: 1,
 		},
 	}
 
@@ -1410,16 +1417,6 @@ func TestObjectMetastore_Sections_LabelsByStreamID(t *testing.T) {
 			sectionsResp, err := mstore.Sections(ctx, SectionsRequest{Start: tt.start, End: tt.end, Matchers: tt.matchers, Predicates: tt.predicates})
 			require.NoError(t, err)
 			require.Len(t, sectionsResp.Sections, tt.wantCount)
-
-			if tt.wantLabels != nil {
-				// Collect all labels across all sections
-				var gotLabels []string
-				for _, section := range sectionsResp.Sections {
-					gotLabels = append(gotLabels, section.AmbiguousPredicates...)
-				}
-
-				require.ElementsMatch(t, tt.wantLabels, gotLabels, "labels mismatch")
-			}
 		})
 	}
 }
@@ -1631,7 +1628,7 @@ func TestIndexSectionsReader_BloomDenyList(t *testing.T) {
 }
 
 func TestNewSectionDescriptor(t *testing.T) {
-	t.Run("copies every field of the row and removes duplicate ambiguous names", func(t *testing.T) {
+	t.Run("copies every field of the row", func(t *testing.T) {
 		start, end := now.Add(-2*time.Hour), now.Add(-1*time.Hour)
 
 		desc := newSectionDescriptor(resolvedRow{
@@ -1642,7 +1639,6 @@ func TestNewSectionDescriptor(t *testing.T) {
 			maxTimestamp:     end.UnixNano(),
 			rowCount:         10,
 			uncompressedSize: 250,
-			ambiguousNames:   []string{"a", "a", "b"},
 		})
 
 		require.Equal(t, SectionKey{ObjectPath: "test-path", SectionIdx: 3}, desc.SectionKey)
@@ -1651,7 +1647,6 @@ func TestNewSectionDescriptor(t *testing.T) {
 		require.Equal(t, int64(250), desc.Size)
 		require.Equal(t, start.UnixNano(), desc.Start.UnixNano())
 		require.Equal(t, end.UnixNano(), desc.End.UnixNano())
-		require.Equal(t, []string{"a", "b"}, desc.AmbiguousPredicates)
 	})
 }
 
@@ -1666,22 +1661,6 @@ func TestDataobjSectionDescriptor_Merge(t *testing.T) {
 		require.Equal(t, []int64{1, 2}, desc.StreamIDs)
 		require.Equal(t, 15, desc.RowCount)
 		require.Equal(t, int64(150), desc.Size)
-	})
-
-	t.Run("adds the ambiguous names of the row when the descriptor has none", func(t *testing.T) {
-		desc := newSectionDescriptor(resolvedRow{streamID: 1})
-
-		desc.merge(resolvedRow{streamID: 2, ambiguousNames: []string{"env"}})
-
-		require.Equal(t, []string{"env"}, desc.AmbiguousPredicates)
-	})
-
-	t.Run("adds only the ambiguous names that the descriptor lacks", func(t *testing.T) {
-		desc := newSectionDescriptor(resolvedRow{ambiguousNames: []string{"a", "b"}})
-
-		desc.merge(resolvedRow{ambiguousNames: []string{"b", "c"}})
-
-		require.Equal(t, []string{"a", "b", "c"}, desc.AmbiguousPredicates)
 	})
 }
 
