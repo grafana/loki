@@ -880,19 +880,22 @@ func Test_MaxQuerySize(t *testing.T) {
 		return uint64(through.Sub(from) * bytesPerHour / time.Hour)
 	}
 
-	// splitQuery is a metric range query with a 14s step that the size limiter checks
-	// before the split middleware splits it. It is 1h long unless length is set. The
-	// configured split interval is 30m, and a longer range vector makes the split interval
-	// as long as the range vector.
+	// splitQuery is a metric range query that the size limiter checks before the split
+	// middleware splits it. It is 1h long unless length is set, and has a 14s step unless
+	// step is set. The configured split interval is 30m, and a longer range vector makes the
+	// split interval as long as the range vector. With rangeMapping, the split by range
+	// middleware runs between the limiter and the split middleware.
 	type splitQuery struct {
 		query            string
 		start            time.Time
 		length           time.Duration
+		step             time.Duration
 		limit            int
 		iqo              util.IngesterQueryOptions
 		ingesterSplit    time.Duration
 		limitsContext    *querylimits.Context
 		maxQueryLookback time.Duration
+		rangeMapping     bool
 	}
 
 	// runSplitQuery runs q through the size limiter and the split middleware. It returns the
@@ -908,6 +911,7 @@ func Test_MaxQuerySize(t *testing.T) {
 			maxQueryLookback:      q.maxQueryLookback,
 			splitDuration:         map[string]time.Duration{"foo": 30 * time.Minute},
 			ingesterSplitDuration: map[string]time.Duration{"foo": q.ingesterSplit},
+			queryTimeout:          time.Minute,
 		}
 
 		statsHandler := NewLimitsMiddleware(limits).Wrap(queryrangebase.HandlerFunc(func(_ context.Context, req queryrangebase.Request) (queryrangebase.Response, error) {
@@ -940,14 +944,22 @@ func Test_MaxQuerySize(t *testing.T) {
 		})
 
 		splitter := newMetricQuerySplitter(Config{}, limits, q.iqo)
-		handler := queryrangebase.MergeMiddlewares(
-			newSplitQuerySizeLimiterMiddleware(testEngineOpts, util_log.Logger, limits, splitter, statsHandler),
-			SplitByIntervalMiddleware(testSchemas, limits, DefaultCodec, splitter, nilMetrics),
-		).Wrap(splitHandler)
+		middlewares := []queryrangebase.Middleware{
+			newSplitQuerySizeLimiterMiddleware(testEngineOpts, util_log.Logger, limits, splitter, q.rangeMapping, statsHandler),
+		}
+		if q.rangeMapping {
+			middlewares = append(middlewares, NewSplitByRangeMiddleware(util_log.Logger, Config{}, testEngineOpts, limits, false, nilShardingMetrics))
+		}
+		middlewares = append(middlewares, SplitByIntervalMiddleware(testSchemas, limits, DefaultCodec, splitter, nilMetrics))
+		handler := queryrangebase.MergeMiddlewares(middlewares...).Wrap(splitHandler)
 
 		length := q.length
 		if length == 0 {
 			length = time.Hour
+		}
+		step := q.step
+		if step == 0 {
+			step = 14 * time.Second
 		}
 
 		ctx := user.InjectOrgID(context.Background(), "foo")
@@ -958,7 +970,7 @@ func Test_MaxQuerySize(t *testing.T) {
 			Query:     q.query,
 			StartTs:   q.start,
 			EndTs:     q.start.Add(length),
-			Step:      (14 * time.Second).Milliseconds(),
+			Step:      step.Milliseconds(),
 			Direction: logproto.BACKWARD,
 			Path:      "/query_range",
 			Plan:      testutil.MustPlan(q.query),
@@ -1045,6 +1057,101 @@ func Test_MaxQuerySize(t *testing.T) {
 		require.NoError(t, err)
 	})
 
+	t.Run("counts the reads of the splits of range mapped downstream queries", func(t *testing.T) {
+		lookbackStart := time.Now().UTC().Truncate(6 * time.Hour).Add(-24 * time.Hour)
+		for _, tc := range []struct {
+			name string
+			q    splitQuery
+			// mapped is whether the split by range middleware maps the query, so that its
+			// splits do not read as much as the splits of the unmapped query.
+			mapped bool
+		}{
+			{
+				name:   "legs that share a query",
+				q:      splitQuery{query: `sum by (env) (count_over_time({dataset="production"} |= "needle" [1h]))`, start: storeStart},
+				mapped: true,
+			},
+			{
+				name:   "legs that do not share a query",
+				q:      splitQuery{query: `sum(count_over_time({app="foo"} |= "needle" [2h]))`, start: storeStart, length: 10 * time.Minute},
+				mapped: true,
+			},
+			{
+				name:   "matcher groups with their own range interval and offset",
+				q:      splitQuery{query: `sum(count_over_time({app="foo"} |= "needle" [1h])) / sum(bytes_over_time({app="bar"} |= "needle" [2h] offset 30m))`, start: storeStart},
+				mapped: true,
+			},
+			{
+				name:   "a split per step",
+				q:      splitQuery{query: `sum(rate({app="foo"} |= "needle" [3h]))`, start: storeStart, length: 6 * time.Hour, step: time.Hour},
+				mapped: true,
+			},
+			{
+				name: "range vectors that reach before the lookback start",
+				q: splitQuery{
+					query:            `sum by (env) (count_over_time({dataset="production"} |= "needle" [6h]))`,
+					start:            lookbackStart,
+					length:           24 * time.Hour,
+					step:             5 * time.Minute,
+					maxQueryLookback: time.Since(lookbackStart) + 3*time.Hour,
+				},
+				mapped: true,
+			},
+			{
+				name: "downstream queries that return too many points",
+				q: splitQuery{
+					query:  `sum by (env) (count_over_time({dataset="production"} |= "needle" [6h]))`,
+					start:  storeStart,
+					length: 24 * time.Hour,
+				},
+			},
+			{
+				name: "a query that range mapping does not map",
+				q:    splitQuery{query: `max by (env) (count_over_time({dataset="production"} |= "needle" [1h]))`, start: storeStart},
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				unmappedBytesRead, err := runSplitQuery(tc.q)
+				require.NoError(t, err)
+
+				tc.q.rangeMapping = true
+				bytesRead := requireLimitAtBytesRead(t, tc.q)
+				if tc.mapped {
+					require.NotEqual(t, unmappedBytesRead, bytesRead)
+				} else {
+					require.Equal(t, unmappedBytesRead, bytesRead)
+				}
+			})
+		}
+	})
+
+	t.Run("checks the query limits context with the reads of its range mapped downstream queries", func(t *testing.T) {
+		const query = `sum by (env) (count_over_time({dataset="production"} |= "needle" [6h]))`
+		day := time.Date(2026, 10, 5, 0, 0, 0, 0, time.UTC)
+		contextBytesRead, err := runSplitQuery(splitQuery{query: query, start: day, length: 48 * time.Hour, rangeMapping: true})
+		require.NoError(t, err)
+
+		piece := splitQuery{
+			query:  query,
+			start:  day,
+			length: 24 * time.Hour,
+			limitsContext: &querylimits.Context{
+				Expr: query,
+				From: day,
+				To:   day.Add(48 * time.Hour),
+			},
+			rangeMapping: true,
+		}
+
+		piece.limit = int(contextBytesRead * 99 / 100)
+		_, err = runSplitQuery(piece)
+		require.ErrorIs(t, err, logqlerr.ErrMaxQueryBytesRead)
+
+		piece.limit = int(contextBytesRead * 101 / 100)
+		_, err = runSplitQuery(piece)
+		require.NoError(t, err)
+	})
+
 	t.Run("does not split a query limits context whose index stats lookup fails", func(t *testing.T) {
 		const query = `sum(count_over_time({app="foo"} |= "needle" [5m]))`
 		limits := fakeLimits{maxQueryBytesRead: 1000, maxQueryLength: time.Hour}
@@ -1053,7 +1160,7 @@ func Test_MaxQuerySize(t *testing.T) {
 		splitter := newRecordingSplitter()
 		_, promHandler := promqlResult(matrix)
 
-		handler := newSplitQuerySizeLimiterMiddleware(testEngineOpts, util_log.Logger, limits, splitter, statsHandler).Wrap(promHandler)
+		handler := newSplitQuerySizeLimiterMiddleware(testEngineOpts, util_log.Logger, limits, splitter, false, statsHandler).Wrap(promHandler)
 
 		ctx := querylimits.InjectQueryLimitsContextIntoContext(user.InjectOrgID(context.Background(), "foo"), querylimits.Context{
 			Expr: query,
@@ -1084,7 +1191,7 @@ func Test_MaxQuerySize(t *testing.T) {
 		splitter := newRecordingSplitter()
 		_, promHandler := promqlResult(matrix)
 
-		handler := newSplitQuerySizeLimiterMiddleware(testEngineOpts, util_log.Logger, limits, splitter, statsHandler).Wrap(promHandler)
+		handler := newSplitQuerySizeLimiterMiddleware(testEngineOpts, util_log.Logger, limits, splitter, false, statsHandler).Wrap(promHandler)
 
 		limitsCtx.Expr = query
 		now := time.Now().UTC()

@@ -260,6 +260,15 @@ type querySizeLimiter struct {
 	// data before the lookback start (now minus the max query lookback), as the index stats
 	// and the queriers do not read it. It is nil when the limiter has no splitter.
 	maxQueryLookback func(context.Context, string) time.Duration
+
+	// rangeMappingLimits are the limits of the split by range middleware between the limiter
+	// and the split middleware. The limiter uses them to count the data that the splits of the
+	// downstream queries of a range mapped request read. It is nil when no split by range
+	// middleware runs before the split middleware.
+	rangeMappingLimits Limits
+	// rangeMapperMetrics are not registered, so that the limiter does not count mapped queries
+	// that the split by range middleware counts.
+	rangeMapperMetrics *logql.MapperMetrics
 }
 
 func newQuerySizeLimiter(
@@ -318,17 +327,26 @@ func NewQuerySizeLimiterMiddleware(
 // also reads the range vector interval before its start, so the splits read more than the
 // unsplit request. splitter must make the same splits as the split middleware after the
 // limiter. Otherwise the limiter counts reads that do not happen.
+//
+// rangeMapping must be set when the split by range middleware runs between the limiter and
+// the split middleware. The estimate of a request that it maps is then the bytes that the
+// splits of its downstream queries read together.
 func newSplitQuerySizeLimiterMiddleware(
 	engineOpts logql.EngineOpts,
 	logger log.Logger,
 	limits Limits,
 	splitter splitter,
+	rangeMapping bool,
 	statsHandler queryrangebase.Handler,
 ) queryrangebase.Middleware {
 	return queryrangebase.MiddlewareFunc(func(next queryrangebase.Handler) queryrangebase.Handler {
 		q := newQuerySizeLimiter(next, engineOpts, logger, limits.MaxQueryBytesRead, maxQueryBytesReadSpec, statsHandler)
 		q.splitter = splitter
 		q.maxQueryLookback = limits.MaxQueryLookback
+		if rangeMapping {
+			q.rangeMappingLimits = limits
+			q.rangeMapperMetrics = logql.NewRangeMapperMetrics(nil)
+		}
 		return q
 	})
 }
@@ -366,22 +384,19 @@ func (q *querySizeLimiter) getBytesReadForRequest(ctx context.Context, tenantIDs
 	fullCtxBytes := uint64(0)
 	if queryLimitCtx != nil && queryLimitCtx.Expr != "" && !queryLimitCtx.From.IsZero() && !queryLimitCtx.To.IsZero() {
 		if limitsCtx, ok := withinMaxQueryLookback(*queryLimitCtx, lookbackStart); ok {
+			var ctxReq queryrangebase.Request
+			if req := contextRequest(r, &limitsCtx); req != nil {
+				ctxReq = req
+			}
 			var err error
-			fullCtxBytes, err = q.getBytesForQueryAndRange(ctx, limitsCtx.Expr, limitsCtx.From, limitsCtx.To, lookbackStart, func() []queryrangebase.Request {
-				if ctxReq := contextRequest(r, &limitsCtx); ctxReq != nil {
-					return q.split(tenantIDs, ctxReq)
-				}
-				return nil
-			})
+			fullCtxBytes, err = q.getBytesForQueryAndRange(ctx, tenantIDs, limitsCtx.Expr, limitsCtx.From, limitsCtx.To, lookbackStart, ctxReq)
 			if err != nil {
 				return 0, nil
 			}
 		}
 	}
 
-	queryBytes, err := q.getBytesForQueryAndRange(ctx, r.GetQuery(), r.GetStart(), r.GetEnd(), lookbackStart, func() []queryrangebase.Request {
-		return q.split(tenantIDs, r)
-	})
+	queryBytes, err := q.getBytesForQueryAndRange(ctx, tenantIDs, r.GetQuery(), r.GetStart(), r.GetEnd(), lookbackStart, r)
 	if err != nil {
 		return 0, nil
 	}
@@ -465,14 +480,14 @@ func contextRequest(r queryrangebase.Request, c *querylimits.Context) *LokiReque
 
 // getBytesForQueryAndRange estimates the bytes that query reads in [from, to].
 //
-// split returns the splits of the query, or nil when the query is not split. When the
-// splits overlap, the estimate is the bytes that they read together. The estimate does not
-// count data before lookbackStart. A zero lookbackStart does not limit it.
+// r is the request of query and the range, or nil when the query is not split. When the
+// splits of r overlap, the estimate is the bytes that they read together. The estimate does
+// not count data before lookbackStart. A zero lookbackStart does not limit it.
 //
-// getBytesForQueryAndRange calls split only after the index stats lookup succeeds, and
-// only when a matcher group has a range vector interval. So a range that fails the max
-// query length check is never split.
-func (q *querySizeLimiter) getBytesForQueryAndRange(ctx context.Context, query string, from, to, lookbackStart time.Time, split func() []queryrangebase.Request) (uint64, error) {
+// getBytesForQueryAndRange splits r only after the index stats lookup succeeds, and only
+// when a matcher group has a range vector interval. So a range that fails the max query
+// length check is never split.
+func (q *querySizeLimiter) getBytesForQueryAndRange(ctx context.Context, tenantIDs []string, query string, from, to, lookbackStart time.Time, r queryrangebase.Request) (uint64, error) {
 	expr, err := syntax.ParseExpr(query)
 	if err != nil {
 		return 0, err
@@ -500,15 +515,26 @@ func (q *querySizeLimiter) getBytesForQueryAndRange(ctx context.Context, query s
 		return 0, err
 	}
 
-	var splits []queryrangebase.Request
-	if split != nil && slices.ContainsFunc(matcherGroups, func(grp syntax.MatcherRange) bool { return grp.Interval > 0 }) {
-		splits = split()
+	var (
+		splits    []queryrangebase.Request
+		legSplits [][]legSplit
+	)
+	if r != nil && slices.ContainsFunc(matcherGroups, func(grp syntax.MatcherRange) bool { return grp.Interval > 0 }) {
+		var mapped bool
+		if legSplits, mapped = q.rangeMappedSplits(ctx, tenantIDs, r, matcherGroups); !mapped {
+			splits = q.split(tenantIDs, r)
+		}
 	}
 
 	combinedStats := stats.MergeStats(matcherStats...)
 	combinedStats.Bytes = 0
 	for i, grp := range matcherGroups {
-		if matcherStats[i] != nil {
+		if matcherStats[i] == nil {
+			continue
+		}
+		if legSplits != nil {
+			combinedStats.Bytes += rangeMappedBytesRead(matcherStats[i].Bytes, grp, from, to, lookbackStart, legSplits[i])
+		} else {
 			combinedStats.Bytes += splitBytesRead(matcherStats[i].Bytes, grp, from, to, lookbackStart, splits)
 		}
 	}
@@ -574,15 +600,80 @@ func splitBytesRead(bytes uint64, grp syntax.MatcherRange, from, to, lookbackSta
 		return bytes
 	}
 
-	covered := readWindow(grp, from, to, lookbackStart)
 	var read time.Duration
 	for _, s := range splits {
 		read += readWindow(grp, s.GetStart(), s.GetEnd(), lookbackStart)
 	}
+	return scaleBytesRead(bytes, readWindow(grp, from, to, lookbackStart), read)
+}
+
+// legSplit is a split of a downstream query of a range mapped request, and the matcher group
+// of the downstream query.
+type legSplit struct {
+	grp   syntax.MatcherRange
+	split queryrangebase.Request
+}
+
+// rangeMappedSplits returns, for every matcher group in groups, the splits of the downstream
+// queries that the split by range middleware runs for the range aggregation of the group. It
+// returns false when the middleware does not map r.
+//
+// The middleware maps every range aggregation of r to the downstream queries of one
+// ConcatSampleExpr, in the order of the matcher groups of r. rangeMappedSplits returns false
+// when the downstream queries do not read the matchers of groups in this order.
+func (q *querySizeLimiter) rangeMappedSplits(ctx context.Context, tenantIDs []string, r queryrangebase.Request, groups []syntax.MatcherRange) ([][]legSplit, bool) {
+	lokiReq, ok := r.(*LokiRequest)
+	if !ok || q.rangeMappingLimits == nil || q.splitter == nil {
+		return nil, false
+	}
+	mapped, params, ok, err := mapRangeRequest(ctx, tenantIDs, q.rangeMappingLimits, lokiReq, q.rangeMapperMetrics, logql.NewMapperStats())
+	if err != nil || !ok {
+		return nil, false
+	}
+
+	concats := logql.ConcatDownstreamQueries(mapped, params)
+	if len(concats) != len(groups) {
+		return nil, false
+	}
+	splits := make([][]legSplit, len(groups))
+	for i, queries := range concats {
+		for _, qry := range queries {
+			expr := qry.Params.GetExpression()
+			legGroups, err := syntax.MatcherGroups(expr)
+			if err != nil || len(legGroups) != 1 || syntax.MatchersString(legGroups[0].Matchers) != syntax.MatchersString(groups[i].Matchers) {
+				return nil, false
+			}
+			leg := ParamsToLokiRequest(qry.Params).WithQuery(expr.String())
+			legSplitReqs := q.split(tenantIDs, leg)
+			if legSplitReqs == nil {
+				legSplitReqs = []queryrangebase.Request{leg}
+			}
+			for _, s := range legSplitReqs {
+				splits[i] = append(splits[i], legSplit{grp: legGroups[0], split: s})
+			}
+		}
+	}
+	return splits, true
+}
+
+// rangeMappedBytesRead scales bytes to the bytes that the splits of the downstream queries of
+// a range mapped request read together. bytes is the index stats of the matcher group grp for
+// the request range [from, to]. A split reads with the range vector interval and offset of
+// its own downstream query.
+func rangeMappedBytesRead(bytes uint64, grp syntax.MatcherRange, from, to, lookbackStart time.Time, splits []legSplit) uint64 {
+	var read time.Duration
+	for _, s := range splits {
+		read += readWindow(s.grp, s.split.GetStart(), s.split.GetEnd(), lookbackStart)
+	}
+	return scaleBytesRead(bytes, readWindow(grp, from, to, lookbackStart), read)
+}
+
+// scaleBytesRead scales bytes, which the index stats return for the time covered, to the time
+// that the splits read. It does not scale bytes down.
+func scaleBytesRead(bytes uint64, covered, read time.Duration) uint64 {
 	if covered <= 0 || read <= covered {
 		return bytes
 	}
-
 	return uint64(float64(bytes) * float64(read) / float64(covered))
 }
 

@@ -989,7 +989,7 @@ func NewMetricTripperware(cfg Config, engineOpts logql.EngineOpts, log log.Logge
 
 		queryRangeMiddleware = append(
 			queryRangeMiddleware,
-			newSplitQuerySizeLimiterMiddleware(engineOpts, log, limits, metricSplitter, statsHandler),
+			newSplitQuerySizeLimiterMiddleware(engineOpts, log, limits, metricSplitter, true, statsHandler),
 		)
 
 		queryRangeMiddleware = append(queryRangeMiddleware,
