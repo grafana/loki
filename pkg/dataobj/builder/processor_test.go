@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"math"
 	"slices"
 	"sync"
 	"testing"
@@ -19,6 +20,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/thanos-io/objstore"
 	"github.com/twmb/franz-go/pkg/kgo"
+	"go.uber.org/atomic"
 
 	"github.com/grafana/loki/v3/pkg/dataobj"
 	"github.com/grafana/loki/v3/pkg/dataobj/index"
@@ -58,7 +60,7 @@ func TestProcessor_BuilderMaxAge(t *testing.T) {
 
 		// Since no records have been pushed, the first append time should be zero,
 		// and no flush should have occurred.
-		require.True(t, proc.firstAppend.IsZero())
+		require.True(t, proc.firstRecordProcessedAt.IsZero())
 		require.Equal(t, 0, flushCommitter.flushes)
 
 		// Process a record containing some log lines. No flush should occur because
@@ -67,8 +69,8 @@ func TestProcessor_BuilderMaxAge(t *testing.T) {
 
 		// The first append time should be set to the current time, but no flush
 		// should have occurred.
-		require.Equal(t, time.Now(), proc.firstAppend)
-		require.Equal(t, time.Now(), proc.lastAppend)
+		require.Equal(t, time.Now(), proc.firstRecordProcessedAt)
+		require.Equal(t, time.Now(), proc.lastRecordProcessedAt)
 		require.Equal(t, 0, flushCommitter.flushes)
 
 		// Advance time past the maximum age. A flush should occur, and the
@@ -79,8 +81,8 @@ func TestProcessor_BuilderMaxAge(t *testing.T) {
 
 		// The last flushed time should be updated to the current time, and so should
 		// the first append time to reflect the start of the new data object.
-		require.Equal(t, time.Now(), proc.firstAppend)
-		require.Equal(t, time.Now(), proc.lastAppend)
+		require.Equal(t, time.Now(), proc.firstRecordProcessedAt)
+		require.Equal(t, time.Now(), proc.lastRecordProcessedAt)
 		require.NotEqual(t, proc.builder.GetEstimatedSize(), 0)
 		synctest.Wait()
 		require.Equal(t, 1, flushCommitter.flushes)
@@ -90,8 +92,8 @@ func TestProcessor_BuilderMaxAge(t *testing.T) {
 		expectedLastFlushed := time.Now()
 		time.Sleep(time.Minute)
 		require.NoError(t, proc.processRecord(ctx, newTestRecord(t, "tenant1", time.Now())))
-		require.Equal(t, expectedLastFlushed, proc.firstAppend)
-		require.Equal(t, time.Now(), proc.lastAppend)
+		require.Equal(t, expectedLastFlushed, proc.firstRecordProcessedAt)
+		require.Equal(t, time.Now(), proc.lastRecordProcessedAt)
 		require.Equal(t, 1, flushCommitter.flushes)
 	})
 }
@@ -111,7 +113,7 @@ func TestProcessor_FlushesWhenBuilderFull(t *testing.T) {
 		// without flushing.
 		require.NoError(t, proc.processRecord(ctx, newTestRecord(t, "tenant", time.Now())))
 		require.Equal(t, 0, flushCommitter.flushes)
-		require.Equal(t, time.Now(), proc.firstAppend)
+		require.Equal(t, time.Now(), proc.firstRecordProcessedAt)
 
 		// Mark the builder as full. The next record should trigger a flush
 		// before it is appended, starting a new data object.
@@ -121,13 +123,13 @@ func TestProcessor_FlushesWhenBuilderFull(t *testing.T) {
 		require.NoError(t, proc.processRecord(ctx, newTestRecord(t, "tenant", time.Now())))
 
 		// Exactly one flush should have occurred, and the record should still
-		// have been appended afterwards, resetting firstAppend to the current
+		// have been appended afterwards, resetting firstRecordProcessedAt to the current
 		// time rather than the time of the first append.
 		synctest.Wait()
 		require.Equal(t, 1, flushCommitter.flushes)
-		require.NotEqual(t, flushedAt, proc.firstAppend)
-		require.Equal(t, time.Now(), proc.firstAppend)
-		require.Equal(t, time.Now(), proc.lastAppend)
+		require.NotEqual(t, flushedAt, proc.firstRecordProcessedAt)
+		require.Equal(t, time.Now(), proc.firstRecordProcessedAt)
+		require.Equal(t, time.Now(), proc.lastRecordProcessedAt)
 	})
 }
 
@@ -155,7 +157,8 @@ func TestPartitionProcessor_IdleFlush(t *testing.T) {
 		// Process a record containing some log lines. No flush should occur because
 		// when log lines are appended to the builder it resets the idle timeout.
 		require.NoError(t, proc.processRecord(ctx, newTestRecord(t, "tenant1", time.Now())))
-		require.False(t, proc.lastAppend.IsZero())
+		require.False(t, proc.firstRecordProcessedAt.IsZero())
+		require.False(t, proc.lastRecordProcessedAt.IsZero())
 		require.False(t, proc.needsIdleFlush())
 		require.Equal(t, 0, flushCommitter.flushes)
 
@@ -171,13 +174,13 @@ func TestPartitionProcessor_IdleFlush(t *testing.T) {
 // failureFlusher is a special flusher that always fails.
 type failureFlusher struct{}
 
-func (f *failureFlusher) Flush(_ context.Context, _ builder, _ string) (*dataobj.Object, io.Closer, string, error) {
+func (f *failureFlusher) Flush(_ context.Context, _ logsBuilder, _ class, _ string) (*dataobj.Object, io.Closer, string, error) {
 	return nil, nil, "", errors.New("mock error")
 }
 
 type failureFlushCommitter struct{}
 
-func (m *failureFlushCommitter) Flush(_ context.Context, _ []builder, _ string, _ int64) error {
+func (m *failureFlushCommitter) Flush(_ context.Context, _ []*tocScopedBuilders, _ string, _ int64) error {
 	return errors.New("mock error")
 }
 
@@ -189,7 +192,7 @@ type fixedErrFlushCommitter struct {
 	waitForCancel bool
 }
 
-func (m *fixedErrFlushCommitter) Flush(ctx context.Context, _ []builder, _ string, _ int64) error {
+func (m *fixedErrFlushCommitter) Flush(ctx context.Context, _ []*tocScopedBuilders, _ string, _ int64) error {
 	if m.waitForCancel {
 		<-ctx.Done()
 	}
@@ -214,8 +217,8 @@ func TestPartitionProcessor_Flush(t *testing.T) {
 			// Process a record containing some log lines. No flush should occur.
 			rec1 := newTestRecord(t, "tenant", time.Now())
 			require.NoError(t, proc.processRecord(ctx, rec1))
-			require.Equal(t, time.Now(), proc.firstAppend)
-			require.Equal(t, time.Now(), proc.lastAppend)
+			require.Equal(t, time.Now(), proc.firstRecordProcessedAt)
+			require.Equal(t, time.Now(), proc.lastRecordProcessedAt)
 			require.Equal(t, rec1.Offset, proc.lastOffset)
 
 			// Advance time and force a flush.
@@ -225,8 +228,8 @@ func TestPartitionProcessor_Flush(t *testing.T) {
 			require.Equal(t, 1, flushCommitter.flushes)
 
 			// enqueueFlush resets these fields when it sends the flush request.
-			require.True(t, proc.firstAppend.IsZero())
-			require.True(t, proc.lastAppend.IsZero())
+			require.True(t, proc.firstRecordProcessedAt.IsZero())
+			require.True(t, proc.lastRecordProcessedAt.IsZero())
 		})
 	})
 
@@ -244,8 +247,8 @@ func TestPartitionProcessor_Flush(t *testing.T) {
 			// Process a record containing some log lines. No flush should occur.
 			rec := newTestRecord(t, "tenant", time.Now())
 			require.NoError(t, proc.processRecord(ctx, rec))
-			require.Equal(t, time.Now(), proc.firstAppend)
-			require.Equal(t, time.Now(), proc.lastAppend)
+			require.Equal(t, time.Now(), proc.firstRecordProcessedAt)
+			require.Equal(t, time.Now(), proc.lastRecordProcessedAt)
 			require.Equal(t, rec.Offset, proc.lastOffset)
 
 			// Advance time and force a flush. The flush runs in the flush loop
@@ -255,12 +258,12 @@ func TestPartitionProcessor_Flush(t *testing.T) {
 			time.Sleep(time.Second)
 			require.True(t, proc.enqueueFlush(ctx, "forced"))
 			err := stop()
-			require.ErrorContains(t, err, "forced flush up to offset 0: mock error")
+			require.ErrorContains(t, err, fmt.Sprintf("forced flush up to offset %d: mock error", rec.Offset))
 
 			// enqueueFlush reset these fields when it sent the flush request, before
 			// the flush failed.
-			require.True(t, proc.firstAppend.IsZero())
-			require.True(t, proc.lastAppend.IsZero())
+			require.True(t, proc.firstRecordProcessedAt.IsZero())
+			require.True(t, proc.lastRecordProcessedAt.IsZero())
 		})
 	})
 
@@ -299,12 +302,13 @@ func TestPartitionProcessor_Flush(t *testing.T) {
 			)
 			stop := startTestFlushLoop(ctx, t, proc)
 
-			require.NoError(t, proc.processRecord(ctx, newTestRecord(t, "tenant", time.Now())))
+			rec := newTestRecord(t, "tenant", time.Now())
+			require.NoError(t, proc.processRecord(ctx, rec))
 
 			require.True(t, proc.enqueueFlush(ctx, "forced"))
 			err := stop()
 			require.ErrorIs(t, err, context.Canceled)
-			require.ErrorContains(t, err, "forced flush up to offset 0")
+			require.ErrorContains(t, err, fmt.Sprintf("forced flush up to offset %d", rec.Offset))
 		})
 	})
 }
@@ -387,7 +391,7 @@ func TestProcessor_ConsumeDuringFlush(t *testing.T) {
 			require.NoError(t, proc.processRecord(ctx, newRecord(t, 3)))
 			require.Equal(t, int64(3), proc.lastOffset)
 			require.Len(t, m.getBuilders(), 1)
-			require.Equal(t, time.Now(), proc.firstAppend)
+			require.Equal(t, time.Now(), proc.firstRecordProcessedAt)
 
 			flushCommitter.results <- nil
 			require.NoError(t, stop())
@@ -521,16 +525,16 @@ func TestProcessor_ConsumeDuringFlush(t *testing.T) {
 
 			flushing := flushCommitter.startedBuilders()[0]
 			require.Len(t, flushing, 1)
-			flushingSize := flushing[0].GetEstimatedSize()
+			flushingSize := flushing[0].estimatedSize()
 
 			// The records have the tenant and window of the flushing builder.
 			// They must go to a new builder all the same.
 			for offset := int64(3); offset < 10; offset++ {
 				require.NoError(t, proc.processRecord(ctx, newRecord(t, offset)))
 			}
-			require.Equal(t, flushingSize, flushing[0].GetEstimatedSize())
+			require.Equal(t, flushingSize, flushing[0].estimatedSize())
 			require.Len(t, m.getBuilders(), 1)
-			require.NotSame(t, flushing[0], m.getBuilders()[0])
+			require.NotSame(t, flushing[0].inTime, m.getBuilders()[0].inTime)
 
 			flushCommitter.results <- nil
 			require.NoError(t, stop())
@@ -642,7 +646,7 @@ func TestProcessor_ConsumeDuringFlush(t *testing.T) {
 
 // newTestFlushRecords returns the records of n flushes, with size records
 // for each flush. The offsets increase across flushes. The records belong to
-// three tenants and span two ToC windows. The entries of each stream are out
+// three tenants and span two ToCs. The entries of each stream are out
 // of order, so the sort has work to do.
 func newTestFlushRecords(t *testing.T, n, size int) [][]*kgo.Record {
 	base := time.Date(2026, time.October, 1, 6, 0, 0, 0, time.UTC)
@@ -679,6 +683,7 @@ type realStack struct {
 	factory        *logsobj.BuilderFactory
 	targetSize     int
 	flushCommitter *flushCommitterImpl
+	watermarks     *watermarkCache
 	committer      *mockCommitter
 	bucket         *objstore.InMemBucket
 }
@@ -699,17 +704,19 @@ func newRealStack(t *testing.T) *realStack {
 	factory, err := logsobj.NewBuilderFactory(cfg.LogsobjBuilder, scratchStore, logsobj.NewBuilderMetrics(), logger, logsobj.NoTenantOverrides{})
 	require.NoError(t, err)
 	indexobjMetrics := indexobj.NewBuilderMetrics(reg)
-	indexer, err := index.NewSimpleIndexer(cfg.IndexobjBuilder, scratchStore, logger, idxBucket, index.NewIndexerMetrics(reg), indexobjMetrics, index.NewCalculatorMetrics(reg))
+	indexer, err := index.NewSimpleIndexer(cfg.IndexobjBuilder, scratchStore, logger, idxBucket, index.NewIndexerMetrics(reg), indexobjMetrics, index.NewCalculatorMetrics(reg), fakeTenantOverrides{})
 	require.NoError(t, err)
 	var (
 		uploader  = dataobj_uploader.New(dataobj_uploader.Config{SHAPrefixSize: 2}, bucket, logger)
 		flusher   = newFlusher(uploader, logger, reg)
 		tocWriter = metastore.NewTableOfContentsWriter(idxBucket, metastore.DefaultTocWriterBackoffConfig, metastore.DefaultTocBuilderConfig, logger, metastore.NewTocWriterMetrics(reg), indexobjMetrics)
 	)
+	watermarks := newWatermarkCache("test-topic", 0, idxBucket, NewWatermarkMetrics(reg))
 	return &realStack{
 		factory:        factory,
 		targetSize:     int(cfg.LogsobjBuilder.TargetObjectSize),
-		flushCommitter: newFlushCommitter(flusher, committer, indexer, tocWriter, 0, 1, logger, reg),
+		watermarks:     watermarks,
+		flushCommitter: newFlushCommitter(flusher, committer, indexer, tocWriter, "test-topic", 0, 1, logger, reg),
 		committer:      committer,
 		bucket:         bucket,
 	}
@@ -724,15 +731,16 @@ func flushSerially(t *testing.T, recordsByFlush [][]*kgo.Record) (map[string][]b
 	decoder, err := kafka.NewDecoder()
 	require.NoError(t, err)
 
-	m := NewMultiObjectBuilder(stack.factory, stack.targetSize)
+	m := NewMultiObjectBuilder(stack.factory, stack.targetSize, stack.watermarks, testOverrides{})
 	for _, records := range recordsByFlush {
 		for _, rec := range records {
 			stream, err := decoder.DecodeWithoutLabels(rec.Value)
 			require.NoError(t, err)
-			require.NoError(t, m.Append(string(rec.Key), stream, rec.Timestamp))
+			_, err = m.Append(t.Context(), string(rec.Key), stream, rec.Timestamp, rec.Offset)
+			require.NoError(t, err)
 		}
 		require.NoError(t, stack.flushCommitter.Flush(t.Context(), m.getBuilders(), "test", records[len(records)-1].Offset))
-		m.Reset()
+		m.Reset(records[len(records)-1].Offset)
 	}
 	return maps.Clone(stack.bucket.Objects()), stack.committer.offsets
 }
@@ -750,7 +758,7 @@ func runWithRealStack(t *testing.T, recordsByFlush [][]*kgo.Record) (map[string]
 		stack   = newRealStack(t)
 		records = make(chan *kgo.Record)
 		m       = &fixedCountMultiBuilder{
-			MultiObjectBuilder: NewMultiObjectBuilder(stack.factory, stack.targetSize),
+			MultiObjectBuilder: NewMultiObjectBuilder(stack.factory, stack.targetSize, stack.watermarks, testOverrides{}),
 			fullAfter:          len(recordsByFlush[0]),
 		}
 		proc = newProcessor(m, records, stack.flushCommitter, time.Hour, 0, log.NewNopLogger(), prometheus.NewRegistry())
@@ -794,16 +802,21 @@ func startTestFlushLoop(ctx context.Context, t *testing.T, proc *processor) (sto
 func newTestBuilder(t *testing.T, reg prometheus.Registerer) *logsobj.Builder {
 	m := logsobj.NewBuilderMetrics()
 	require.NoError(t, m.Register(reg))
-	b, err := logsobj.NewBuilder(testBuilderCfg, scratch.NewMemory(), m, log.NewNopLogger(), logsobj.NoTenantOverrides{})
+	b, err := logsobj.NewBuilder("test", testBuilderCfg, scratch.NewMemory(), m, log.NewNopLogger(), logsobj.NoTenantOverrides{})
 	require.NoError(t, err)
 	return b
 }
+
+// testRecordOffsets gives each record of newTestRecord a higher offset than the
+// one before, as in a Kafka partition.
+var testRecordOffsets atomic.Int64
 
 // newTestRecord returns a new record containing the stream.
 func newTestRecord(t *testing.T, tenant string, now time.Time) *kgo.Record {
 	rec := kgo.Record{
 		Key:       []byte(tenant),
 		Timestamp: now,
+		Offset:    testRecordOffsets.Inc(),
 	}
 	stream := logproto.Stream{
 		Labels: `{foo="bar"}`,
@@ -838,4 +851,70 @@ func newTestMultiWindowRecord(t *testing.T, tenant string, windows []time.Time) 
 	rec.Value, err = stream.Marshal()
 	require.NoError(t, err)
 	return &rec
+}
+
+// fakeTenantOverrides is a [index.TenantOverrides] that gives each tenant its own
+// bloom deny list. A tenant that is not in the map has an empty list.
+type fakeTenantOverrides map[string][]string
+
+func (o fakeTenantOverrides) DataObjBloomDenyList(tenant string) []string { return o[tenant] }
+
+func TestProcessor_AppendErrors(t *testing.T) {
+	rec := testWindow1.Add(6 * time.Hour)
+	newProc := func(factory *testBuilderFactory) *processor {
+		m := NewMultiObjectBuilder(factory, math.MaxInt, newTestWatermarks(), constThreshold(testLateThreshold))
+		return newProcessor(m, make(chan *kgo.Record), &mockFlushCommitter{}, time.Hour, 0, log.NewNopLogger(), prometheus.NewRegistry())
+	}
+	newRecord := func(t *testing.T, offset int64) *kgo.Record {
+		stream := lateAndFreshStream(rec, "1")
+		value, err := stream.Marshal()
+		require.NoError(t, err)
+		return &kgo.Record{Key: []byte("tenant"), Value: value, Timestamp: rec, Offset: offset}
+	}
+
+	t.Run("skips the record but counts it as processed when the late builder fails after the in-time builder got its lines", func(t *testing.T) {
+		factory := newTestBuilderFactory()
+		factory.failAt = 1
+		p := newProc(factory)
+
+		err := p.processRecord(t.Context(), newRecord(t, 5))
+
+		require.Error(t, err)
+		require.NotErrorIs(t, err, errUnrecoverable)
+		require.Equal(t, int64(5), p.lastOffset)
+		require.False(t, p.firstRecordProcessedAt.IsZero())
+	})
+
+	t.Run("skips the record and counts it as processed when no builder got its lines", func(t *testing.T) {
+		factory := newTestBuilderFactory()
+		factory.failAt = 0
+		p := newProc(factory)
+
+		err := p.processRecord(t.Context(), newRecord(t, 5))
+
+		require.Error(t, err)
+		require.NotErrorIs(t, err, errUnrecoverable)
+		require.Equal(t, int64(5), p.lastOffset)
+	})
+
+	t.Run("does not count the record as processed when the error is unrecoverable", func(t *testing.T) {
+		watermarks := newBucketWatermarks(failingBucket{Bucket: objstore.NewInMemBucket(), err: errors.New("boom")})
+		m := NewMultiObjectBuilder(newTestBuilderFactory(), math.MaxInt, watermarks, constThreshold(testLateThreshold))
+		p := newProcessor(m, make(chan *kgo.Record), &mockFlushCommitter{}, time.Hour, 0, log.NewNopLogger(), prometheus.NewRegistry())
+		p.lastOffset = 3
+
+		err := p.processRecord(t.Context(), newRecord(t, 5))
+
+		require.ErrorIs(t, err, errUnrecoverable)
+		require.Equal(t, int64(3), p.lastOffset)
+	})
+
+	t.Run("counts a record that fails to decode as processed", func(t *testing.T) {
+		p := newProc(newTestBuilderFactory())
+
+		err := p.processRecord(t.Context(), &kgo.Record{Key: []byte("tenant"), Value: []byte("not a stream"), Offset: 7})
+
+		require.Error(t, err)
+		require.Equal(t, int64(7), p.lastOffset)
+	})
 }

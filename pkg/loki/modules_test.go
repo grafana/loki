@@ -1,22 +1,29 @@
 package loki
 
 import (
+	"flag"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/grafana/dskit/flagext"
 	"github.com/grafana/dskit/services"
 	"github.com/prometheus/common/model"
-	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/atomic"
 
 	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/grafana/loki/v3/pkg/compactor"
+	"github.com/grafana/loki/v3/pkg/dataobj/metadata"
+	"github.com/grafana/loki/v3/pkg/dataobj/metastore/gateway"
 	"github.com/grafana/loki/v3/pkg/indexgateway"
 	loglinestore "github.com/grafana/loki/v3/pkg/logline/store"
 	"github.com/grafana/loki/v3/pkg/storage"
+	"github.com/grafana/loki/v3/pkg/storage/chunk/cache"
 	"github.com/grafana/loki/v3/pkg/storage/chunk/client/local"
 	"github.com/grafana/loki/v3/pkg/storage/config"
 	bloomshipperconfig "github.com/grafana/loki/v3/pkg/storage/stores/shipper/bloomshipper/config"
@@ -165,22 +172,38 @@ func TestMultiKVSetup(t *testing.T) {
 }
 
 func TestIndexGatewayClientConfig(t *testing.T) {
-	dir := t.TempDir()
-	t.Run("IndexGateway client is enabled when running querier target", func(t *testing.T) {
-		cfg := minimalWorkingConfig(t, dir, Querier)
-		c, err := New(cfg)
-		require.NoError(t, err)
+	for _, tc := range []struct {
+		name              string
+		mode              indexgateway.Mode
+		perIndexOwnership bool
+	}{
+		{name: "simple mode", mode: indexgateway.SimpleMode},
+		{name: "ring mode with per-index ownership", mode: indexgateway.RingMode, perIndexOwnership: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := minimalWorkingConfig(t, t.TempDir(), Querier)
+			cfg.IndexGateway.Mode = tc.mode
+			cfg.IndexGateway.Ring.KVStore.Store = "inmemory"
+			cfg.IndexGateway.PerIndexOwnership.Enabled = tc.perIndexOwnership
+			cfg.SchemaConfig.Configs[0].IndexTables.ShardedPathPrefix = "index_sharded/"
+			flagext.DefaultValues(&cfg.StorageConfig.TSDBShipperConfig.IndexGatewayClientConfig)
 
-		services, err := c.ModuleManager.InitModuleServices(Querier)
-		defer func() {
-			for _, service := range services {
-				service.StopAsync()
-			}
-		}()
+			c, err := New(cfg)
+			require.NoError(t, err)
 
-		require.NoError(t, err)
-		assert.False(t, c.Cfg.StorageConfig.TSDBShipperConfig.IndexGatewayClientConfig.Disabled)
-	})
+			services, err := c.ModuleManager.InitModuleServices(Querier)
+			defer func() {
+				for _, service := range services {
+					service.StopAsync()
+				}
+			}()
+			require.NoError(t, err)
+
+			clientCfg := c.Cfg.StorageConfig.TSDBShipperConfig.IndexGatewayClientConfig
+			require.False(t, clientCfg.Disabled)
+			require.Equal(t, tc.perIndexOwnership, clientCfg.PerIndexOwnership)
+		})
+	}
 }
 
 const localhost = "localhost"
@@ -421,4 +444,113 @@ func TestCompactorAddress(t *testing.T) {
 			require.Equal(t, tc.wantGRPC, isGRPC)
 		})
 	}
+}
+
+func TestInitDataObjCache(t *testing.T) {
+	t.Run("the caches are limited to 8 MiB and the prefetcher is not limited when the backend has no limit", func(t *testing.T) {
+		const defaultMetadataCacheMaxItemBytes = 8 << 20
+		prepareGlobalMetricsRegistry(t)
+
+		var prefetcher metadata.PrefetcherConfig
+		prefetcher.RegisterFlagsWithPrefix("", flag.NewFlagSet("test", flag.PanicOnError))
+		prefetcher.Enabled = true
+		prefetcher.MaxRegionBytes = 2 * defaultMetadataCacheMaxItemBytes
+
+		l := &Loki{}
+		l.Cfg.DataObj.Enabled = true
+		l.Cfg.DataObj.MetadataCache = cache.Config{
+			Prefix:        "dataobj.metadata-cache.",
+			EmbeddedCache: cache.EmbeddedCacheConfig{Enabled: true, MaxSizeMB: 1, TTL: time.Minute},
+		}
+		l.Cfg.DataObj.MetadataPrefetcher = prefetcher
+
+		svc, err := l.initDataObjCache()
+		require.NoError(t, err, "the prefetcher accepts a max region above the limit of the other caches")
+		require.NoError(t, services.StartAndAwaitRunning(t.Context(), svc))
+		defer func() {
+			require.NoError(t, services.StopAndAwaitTerminated(t.Context(), svc))
+		}()
+
+		require.Equal(t, int64(defaultMetadataCacheMaxItemBytes), l.dataObjIndexCache.MaxItemBytes())
+		require.Equal(t, int64(defaultMetadataCacheMaxItemBytes), l.dataObjTOCCache.MaxItemBytes())
+	})
+}
+
+func TestInitDataObjMetastore(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		targets       []string
+		wantUserAgent string
+	}{
+		{
+			name:          "names the object storage client after the querier for the querier target",
+			targets:       []string{Querier},
+			wantUserAgent: "thanos-dataobj-querier/",
+		},
+		{
+			name:          "names the object storage client after the gateway for the dataobj-metastore-gateway target",
+			targets:       []string{DataObjMetastoreGateway},
+			wantUserAgent: "thanos-dataobj-metastore-gateway/",
+		},
+		{
+			name:          "names the object storage client after the querier when the process runs the querier and the gateway",
+			targets:       []string{Querier, DataObjMetastoreGateway},
+			wantUserAgent: "thanos-dataobj-querier/",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var userAgent atomic.String
+			s3Server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				userAgent.Store(r.UserAgent())
+				w.WriteHeader(http.StatusNotFound)
+			}))
+			t.Cleanup(s3Server.Close)
+
+			l, err := New(minimalWorkingConfig(t, t.TempDir(), tc.targets[0], func(cfg *Config) {
+				cfg.Target = tc.targets
+				cfg.DataObj.Enabled = true
+				cfg.SchemaConfig.Configs[0].ObjectType = types.StorageTypeS3
+
+				s3Cfg := &cfg.StorageConfig.ObjectStore.S3
+				s3Cfg.Endpoint = strings.TrimPrefix(s3Server.URL, "http://")
+				s3Cfg.Insecure = true
+				s3Cfg.BucketName = "test-bucket"
+				s3Cfg.Region = "us-east-1"
+				s3Cfg.AccessKeyID = "access-key"
+				s3Cfg.SecretAccessKey = flagext.SecretWithValue("secret-key")
+			}))
+			require.NoError(t, err)
+
+			_, err = l.initDataObjMetastore()
+			require.NoError(t, err)
+			require.NotNil(t, l.dataObjMetastore)
+
+			_, err = l.dataObjBucket.Exists(t.Context(), "object")
+			require.NoError(t, err)
+			require.Contains(t, userAgent.Load(), tc.wantUserAgent)
+		})
+	}
+}
+
+func TestInitDataObjMetastoreGateway(t *testing.T) {
+	t.Run("returns the gateway service", func(t *testing.T) {
+		l, err := New(minimalWorkingConfig(t, t.TempDir(), DataObjMetastoreGateway))
+		require.NoError(t, err)
+
+		svc, err := l.initDataObjMetastoreGateway()
+
+		require.NoError(t, err)
+		require.IsType(t, &gateway.Gateway{}, svc)
+	})
+}
+
+func TestSetupModuleManager(t *testing.T) {
+	t.Run("registers the dataobj-metastore-gateway as a hidden target that depends on the server and the metastore", func(t *testing.T) {
+		l, err := New(minimalWorkingConfig(t, t.TempDir(), DataObjMetastoreGateway))
+		require.NoError(t, err)
+
+		require.True(t, l.ModuleManager.IsTargetableModule(DataObjMetastoreGateway))
+		require.False(t, l.ModuleManager.IsUserVisibleModule(DataObjMetastoreGateway))
+		require.Equal(t, []string{DataObjCache, DataObjMetastore, Server}, l.ModuleManager.DependenciesForModule(DataObjMetastoreGateway))
+	})
 }

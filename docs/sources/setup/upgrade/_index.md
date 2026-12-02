@@ -70,9 +70,90 @@ The following changes affect rolling back to Loki 3.x:
 
 ## Main / Unreleased
 
+### Experimental per-push stream packing
+
+The new `distributor.pack_streams` setting defaults to `false`. Enabling it changes rate-shard assignments and packs each push toward the byte value of `shard_streams.desired_rate`. See [automatic stream sharding](../../operations/automatic-stream-sharding/#limit-the-number-of-shards-used-by-each-push) for sizing and ordering considerations.
+
+### A `logfmt` expression no longer replaces a value from an earlier parser with an empty one
+
+A `logfmt` parser with label extraction expressions, for example `| logfmt foo, bar`, sets an empty label for a name that the log line does not contain. Loki used to set the empty label even when an earlier stage extracting or setting labels, for example `| json`, had already extracted a value with that name, so the empty value replaced the extracted value. Loki now keeps the value of the earlier stage.
+
+### `GET` on `/flush` and `/ingester/shutdown` can be turned off
+
+The ingester's `/flush` and `/ingester/shutdown` endpoints change its state, but they also accept `GET` requests, so a crawler or a read-only client can flush or shut down an ingester.
+The new option `-ingester.get-request-for-flush-and-shutdown-enabled` (`ingester.get_request_for_flush_and_shutdown_enabled`) controls whether these endpoints accept `GET`.
+It defaults to `true`, so the behavior doesn't change.
+Set it to `false` to accept only `POST`.
+Kubernetes `httpGet` lifecycle hooks send `GET` requests, so keep the option enabled if a `preStop` hook calls `/ingester/shutdown`.
+
+### New Kafka configuration parameter: `sasl_mechanism`
+
+The Kafka configuration block has a new optional parameter `sasl_mechanism` to control which SASL authentication mechanism is used when connecting to Kafka brokers.
+
+Supported values: `PLAIN` (default), `SCRAM-SHA-256`, `SCRAM-SHA-512`.
+
+The default value is `PLAIN`, preserving backward compatibility with existing deployments. No action is required unless your broker requires SCRAM-SHA-256 or SCRAM-SHA-512.
+
+```yaml
+kafka:
+  sasl_username: my-user
+  sasl_password: ${KAFKA_PASSWORD}
+  sasl_mechanism: SCRAM-SHA-256  # or SCRAM-SHA-512; defaults to PLAIN
+```
+
+Equivalently, use the CLI flag `-kafka.sasl-mechanism`.
+
+The logline index builder inherits the SASL mechanism from the root `kafka_config`. To override it for the builder, use `-logline-builder.kafka.sasl-mechanism`. If neither configuration specifies a mechanism, the builder uses `PLAIN`.
+
 ### `max_query_bytes_read` counts the data that split metric queries read again
 
 The query-frontend splits a metric range query by time. Each split of a range aggregation, for example `count_over_time({app="foo"}[1h])`, also reads the range vector interval before it, so the splits read some data more than once. The `max_query_bytes_read` estimate now includes this data, also for the full query range that a client sends in the `X-Loki-Query-Limits-Context` header. Metric queries with a long range vector, for example `[1h]` or `[6h]`, can now exceed the limit when they did not before.
+
+### `max_query_bytes_read` estimates use 8-hour index stats splits
+
+The query size estimate that Loki checks against `max_query_bytes_read` now comes from index stats split into 8-hour intervals instead of 24-hour intervals. When a query covers only part of an interval, Loki estimates its size as if log volume were constant across that interval. Log volume usually follows a daily pattern, so estimating from a full day underestimated busy hours and overestimated quiet hours. Estimating from 8 hours gives more accurate estimates for queries over part of a day. As a result, a short query over a busy period can now exceed `max_query_bytes_read` when it did not before, and a query over a quiet period can pass when it did not before.
+
+### Kafka client upgraded to franz-go 1.22
+
+Loki uses the franz-go library as its Kafka client. This release upgrades franz-go from v1.21.7 to v1.22.2. franz-go 1.22 changes some defaults, and Loki overrides them so that its Kafka clients behave as before. You don't need to change your configuration.
+
+#### ApiVersions request version
+
+When a Kafka client connects to a broker, it first sends an ApiVersions request to find out which requests the broker supports. franz-go 1.21 sent version 4 of this request. franz-go 1.22 sends version 5. Some Kafka-compatible backends, such as WarpStream, close the connection when they receive version 5, instead of replying with an error that lets the client retry with version 4.
+
+To avoid this, Loki caps the ApiVersions request at version 4 by default.
+
+| Setting | Default | Valid values |
+|---|---|---|
+| `-kafka.api-versions-max-version` (`kafka_config.api_versions_max_version`) | `4` | `0` to `4` |
+
+- `1` to `4`: the highest ApiVersions version Loki sends.
+- `0`: no cap. franz-go 1.22.2 sends version 5. Use `0` only if your Kafka backend supports ApiVersions version 5.
+
+#### Maximum decompressed batch size
+
+Kafka stores records in compressed batches, and the Kafka client decompresses each batch it reads. franz-go 1.21 allowed a batch to decompress to up to 2147483647 bytes (2 GiB minus 1 byte). franz-go 1.22 lowers this limit to 1073741824 bytes (1 GiB). When a batch is bigger than the limit, the client stops reading that partition. The partition stays stuck until its offset is moved past that batch.
+
+To keep the franz-go 1.21 limit, this release adds a new setting.
+
+| Setting | Default | Valid values |
+|---|---|---|
+| `-kafka.max-decompress-batch-bytes` (`kafka_config.max_decompress_batch_bytes`) | `2147483647` (2 GiB minus 1 byte) | `0` to `2147483647` |
+
+- `1` to `2147483647`: the largest size, in bytes, that one batch may decompress to. `2147483647` is the highest value franz-go accepts.
+- `0`: use the franz-go 1.22 default of 1073741824 bytes (1 GiB).
+
+#### Reading after data loss
+
+Data loss means that, while a Kafka consumer is reading a partition, records it hasn't read yet no longer exist, for example because retention deleted them first. franz-go 1.21 then continued right after the missing records. franz-go 1.22 continues from the consumer's reset offset instead. Its default reset offset goes back one minute before the last record read, and re-reads that minute.
+
+Loki sets the reset offset for each consumer in code. You can't change it with a configuration option.
+
+| Consumer | After data loss, before this release | After data loss, with this release |
+|---|---|---|
+| Ingesters, data object builder, logline builder | Continue right after the missing records | Same: continue right after the missing records |
+| Ingest limits | Continue right after the missing records | Go back to when the pod started, minus `-ingest-limits.active-window` (default `2h`). On a pod that has run for a long time, this re-reads many records. |
+| Pattern ingester | Continue right after the missing records | Jump to the end of the topic, which skips the records it hasn't read |
 
 ### `ip()` label filters no longer keep lines with an `__error__` label
 
@@ -199,10 +280,19 @@ The per-tenant setting `enable_multi_variant_queries` (`-limits.enable-multi-var
 
 #### Breaking change: Limit allowed S3 storage classes
 
-Loki now rejects S3 storage classes other than `STANDARD`, `STANDARD_IA`, and `REDUCED_REDUNDANCY`, such as `GLACIER`, `DEEP_ARCHIVE`, `ONEZONE_IA`, and others.
-If you have been using such classes, you must switch to a supported class before upgrading.
+Loki now rejects S3 storage classes such as `GLACIER`, `DEEP_ARCHIVE`, `ONEZONE_IA`, and others.
+Only `STANDARD`, `STANDARD_IA`, `GLACIER_IR`, `INTELLIGENT_TIERING`, and `REDUCED_REDUNDANCY` are supported.
+If you have been using any other class, you must switch to a supported class before upgrading.
 
 `REDUCED_REDUNDANCY` is only intended for use with MinIO.
+
+{{< admonition type="note" >}}
+Grafana Labs has only tested Loki with the `STANDARD` and `STANDARD_IA` storage classes.
+`GLACIER_IR` and `INTELLIGENT_TIERING` are accepted but untested, so use them at your own risk.
+{{< /admonition >}}
+
+`GLACIER_IR` (Glacier Instant Retrieval) and `INTELLIGENT_TIERING` provide millisecond access, like `STANDARD_IA`.
+If you use `INTELLIGENT_TIERING`, don't enable the optional asynchronous Archive Access or Deep Archive Access tiers on the bucket, because Loki can't read objects in those tiers.
 
 #### Breaking change: Removal of the `row_shards` schema setting
 

@@ -16,6 +16,7 @@ import (
 	"github.com/NYTimes/gziphandler"
 	"github.com/go-kit/log"
 	"github.com/go-kit/log/level"
+	"github.com/gorilla/mux"
 	"github.com/grafana/dskit/dns"
 	"github.com/grafana/dskit/kv"
 	"github.com/grafana/dskit/kv/codec"
@@ -36,6 +37,7 @@ import (
 	"github.com/grafana/loki/v3/pkg/dataobj/index/indexobj"
 	"github.com/grafana/loki/v3/pkg/dataobj/metadata"
 	"github.com/grafana/loki/v3/pkg/dataobj/metastore"
+	"github.com/grafana/loki/v3/pkg/dataobj/metastore/gateway"
 
 	"github.com/grafana/loki/v3/pkg/analytics"
 	"github.com/grafana/loki/v3/pkg/bloombuild/builder"
@@ -151,6 +153,7 @@ const (
 	DataObjExplorer                 = "dataobj-explorer"
 	DataObjCache                    = "dataobj-cache"
 	DataObjMetastore                = "dataobj-metastore"
+	DataObjMetastoreGateway         = "dataobj-metastore-gateway"
 	DataObjBuilder                  = "dataobj-builder"
 	DataObjCompactionPlanner        = "dataobj-compaction-planner"
 	DataObjCompactionWorker         = "dataobj-compaction-worker"
@@ -566,6 +569,11 @@ func (t *Loki) initQuerier() (services.Service, error) {
 			storeOpts = append(storeOpts, querier.WithDataObjMetadataCache(t.dataObjLogsCache))
 		}
 
+		// The prefetcher serves the metadata of log objects. Index objects and ToCs use their own caches.
+		if t.dataObjMetadataPrefetcher != nil {
+			storeOpts = append(storeOpts, querier.WithDataObjMetadataPrefetcher(t.dataObjMetadataPrefetcher))
+		}
+
 		dataObjStore, err = querier.NewDataObjStore(t.Store, t.dataObjBucket, t.dataObjMetastore, prometheus.DefaultRegisterer, storeOpts...)
 		if err != nil {
 			return nil, err
@@ -811,8 +819,9 @@ func withLoglineStorePolling(loglineStore *loglinestore.Store, svc services.Serv
 	), nil
 }
 
-// initDataObjCache builds the metadata caches of the data objects. They share one backend. It returns no service when
-// data objects are disabled or no cache is configured.
+// initDataObjCache builds the metadata caches of the data objects and, when enabled, the metadata prefetcher. They share
+// one backend. The prefetcher serves the log objects when enabled. Otherwise the logs cache does. It returns no service
+// when data objects are disabled or no cache is configured.
 func (t *Loki) initDataObjCache() (services.Service, error) {
 	if !t.Cfg.DataObj.Enabled || !cache.IsCacheConfigured(t.Cfg.DataObj.MetadataCache) {
 		return nil, nil
@@ -825,16 +834,40 @@ func (t *Loki) initDataObjCache() (services.Service, error) {
 		return nil, fmt.Errorf("creating data object metadata cache: %w", err)
 	}
 
+	if t.Cfg.DataObj.MetadataPrefetcher.Enabled {
+		t.dataObjMetadataPrefetcher, err = metadata.NewCachedPrefetcher(backend, maxItemBytes, t.Cfg.DataObj.MetadataPrefetcher, prometheus.DefaultRegisterer, logger)
+		if err != nil {
+			backend.Stop()
+			return nil, err
+		}
+	}
+
+	// The prefetcher takes the limit of the backend as it is, where zero means no limit, because it bounds its items by
+	// max_region_bytes. The other caches need a limit: the decoder reads no more than the limit of a cache in bytes of
+	// metadata for an item, and the bound also stops a corrupt layout from driving a huge allocation. They use 8 MiB
+	// when the backend has none.
+	metadataCacheMaxItemBytes := maxItemBytes
+	if metadataCacheMaxItemBytes <= 0 {
+		metadataCacheMaxItemBytes = 8 << 20
+	}
+
 	cacheMetrics := metadata.NewCacheMetrics(prometheus.DefaultRegisterer)
-	t.dataObjLogsCache = metadata.NewCache(backend, maxItemBytes, metadata.KindLogsCache, cacheMetrics, logger)
-	t.dataObjIndexCache = metadata.NewCache(backend, maxItemBytes, metadata.KindIndexCache, cacheMetrics, logger)
-	t.dataObjTOCCache = metadata.NewCache(backend, maxItemBytes, metadata.KindTOCCache, cacheMetrics, logger)
+	t.dataObjIndexCache = metadata.NewCache(backend, metadataCacheMaxItemBytes, metadata.KindIndexCache, cacheMetrics, logger)
+	t.dataObjTOCCache = metadata.NewCache(backend, metadataCacheMaxItemBytes, metadata.KindTOCCache, cacheMetrics, logger)
+	if t.dataObjMetadataPrefetcher == nil {
+		t.dataObjLogsCache = metadata.NewCache(backend, metadataCacheMaxItemBytes, metadata.KindLogsCache, cacheMetrics, logger)
+	}
 
 	// The modules that use the caches depend on this one, so they stop before it. The backend ignores a repeated Stop.
 	return services.NewIdleService(nil, func(error) error {
-		t.dataObjLogsCache.Stop()
 		t.dataObjIndexCache.Stop()
 		t.dataObjTOCCache.Stop()
+		if t.dataObjLogsCache != nil {
+			t.dataObjLogsCache.Stop()
+		}
+		if t.dataObjMetadataPrefetcher != nil {
+			t.dataObjMetadataPrefetcher.Stop()
+		}
 		return nil
 	}), nil
 }
@@ -846,7 +879,15 @@ func (t *Loki) initDataObjMetastore() (services.Service, error) {
 		return nil, nil
 	}
 
-	bucket, err := t.getDataObjBucket("dataobj-querier")
+	// The process builds one metastore and one bucket client. The names are the gateway names only when the process
+	// runs no querier. Otherwise they are the querier names. Some backends, such as S3 and GCS, send the client name
+	// in the user agent.
+	component, bucketClientName := "querier", "dataobj-querier"
+	if t.isModuleActive(DataObjMetastoreGateway) && !t.isModuleActive(Querier) {
+		component, bucketClientName = DataObjMetastoreGateway, DataObjMetastoreGateway
+	}
+
+	bucket, err := t.getDataObjBucket(bucketClientName)
 	if err != nil {
 		return nil, err
 	}
@@ -858,8 +899,12 @@ func (t *Loki) initDataObjMetastore() (services.Service, error) {
 	}
 
 	t.dataObjBucket = bucket
-	t.dataObjMetastore = metastore.NewObjectMetastore(bucket, t.Cfg.DataObj.Metastore, log.With(util_log.Logger, "component", "querier"), prometheus.DefaultRegisterer, metastoreOpts...)
+	t.dataObjMetastore = metastore.NewObjectMetastore(bucket, t.Cfg.DataObj.Metastore, log.With(util_log.Logger, "component", component), prometheus.DefaultRegisterer, metastoreOpts...)
 	return t.dataObjMetastore, nil
+}
+
+func (t *Loki) initDataObjMetastoreGateway() (services.Service, error) {
+	return gateway.New(log.With(util_log.Logger, "component", DataObjMetastoreGateway)), nil
 }
 
 func (t *Loki) initIngester() (_ services.Service, err error) {
@@ -887,28 +932,65 @@ func (t *Loki) initIngester() (_ services.Service, err error) {
 	logproto.RegisterQuerierServer(t.Server.GRPC, t.Ingester)
 	logproto.RegisterStreamDataServer(t.Server.GRPC, t.Ingester)
 
+	registerIngesterHTTPRoutes(t.Server.HTTP, t.Ingester, t.Cfg.Ingester.GETRequestForFlushAndShutdownEnabled)
+	return t.Ingester, nil
+}
+
+// registerIngesterHTTPRoutes registers the ingester's operator endpoints. /flush and
+// /ingester/shutdown change state, so a GET request on them is rejected with 405
+// Method Not Allowed unless allowGETForFlushAndShutdown is true.
+func registerIngesterHTTPRoutes(router *mux.Router, i ingester.Interface, allowGETForFlushAndShutdown bool) {
 	httpMiddleware := middleware.Merge(
 		serverutil.RecoveryHTTPMiddleware,
 	)
-	t.Server.HTTP.Methods("GET", "POST").Path("/flush").Handler(
-		httpMiddleware.Wrap(http.HandlerFunc(t.Ingester.FlushHandler)),
+	rejectGETMiddleware := rejectGETUnlessAllowed(allowGETForFlushAndShutdown)
+
+	router.Methods("GET", "POST").Path("/flush").Handler(
+		httpMiddleware.Wrap(
+			rejectGETMiddleware.Wrap(
+				http.HandlerFunc(i.FlushHandler),
+			),
+		),
+	)
+
+	router.Methods("POST", "GET").Path("/ingester/shutdown").Handler(
+		httpMiddleware.Wrap(
+			rejectGETMiddleware.Wrap(
+				http.HandlerFunc(i.ShutdownHandler),
+			),
+		),
 	)
 	// Tenant-scoped flush (experimental). The tenant is the "tenant" param rather than
 	// X-Scope-OrgID because the caller is an operator, so it carries no auth
 	// middleware, like /flush.
-	t.Server.HTTP.Methods("POST").Path("/flush/tenant").Handler(
-		httpMiddleware.Wrap(http.HandlerFunc(t.Ingester.FlushTenantHandler)),
+	router.Methods("POST").Path("/flush/tenant").Handler(
+		httpMiddleware.Wrap(http.HandlerFunc(i.FlushTenantHandler)),
 	)
-	t.Server.HTTP.Methods("POST", "GET", "DELETE").Path("/ingester/prepare_shutdown").Handler(
-		httpMiddleware.Wrap(http.HandlerFunc(t.Ingester.PrepareShutdown)),
+	router.Methods("POST", "GET", "DELETE").Path("/ingester/prepare_shutdown").Handler(
+		httpMiddleware.Wrap(http.HandlerFunc(i.PrepareShutdown)),
 	)
-	t.Server.HTTP.Methods("POST", "GET", "DELETE").Path("/ingester/prepare_partition_downscale").Handler(
-		httpMiddleware.Wrap(http.HandlerFunc(t.Ingester.PreparePartitionDownscaleHandler)),
+	router.Methods("POST", "GET", "DELETE").Path("/ingester/prepare_partition_downscale").Handler(
+		httpMiddleware.Wrap(http.HandlerFunc(i.PreparePartitionDownscaleHandler)),
 	)
-	t.Server.HTTP.Methods("POST", "GET").Path("/ingester/shutdown").Handler(
-		httpMiddleware.Wrap(http.HandlerFunc(t.Ingester.ShutdownHandler)),
-	)
-	return t.Ingester, nil
+}
+
+// rejectGETUnlessAllowed returns a middleware that answers a GET request with
+// 405 Method Not Allowed unless allowGET is true, and passes every other request
+// to the wrapped handler.
+func rejectGETUnlessAllowed(allowGET bool) middleware.Func {
+	return func(next http.Handler) http.Handler {
+		if allowGET {
+			return next
+		}
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodGet {
+				w.Header().Set("Allow", http.MethodPost)
+				http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
 }
 
 func (t *Loki) initPatternIngester() (_ services.Service, err error) {
@@ -1001,6 +1083,19 @@ func (t *Loki) initStore() (services.Service, error) {
 		}
 	}
 
+	perIndexOwnership := t.usePerIndexOwnership()
+	if perIndexOwnership {
+		// Read the sharded index copy of the schema periods that have one, and
+		// preload only the indexes this gateway owns, after it has joined the
+		// ring and can tell which those are.
+		filter := indexgateway.NewIndexOwnershipFilter(t.indexGatewayRingManager.Ring, t.indexGatewayRingManager.RingLifecycler.GetInstanceAddr())
+		t.Cfg.StorageConfig.TSDBShipperConfig.PerIndexOwnership = true
+		t.Cfg.StorageConfig.TSDBShipperConfig.TenantFilter = filter.FilterTenants
+		t.Cfg.StorageConfig.TSDBShipperConfig.SkipInitialQueryReadiness = true
+		// Evict indexes this gateway no longer owns, judged from ACTIVE instances
+		t.Cfg.StorageConfig.TSDBShipperConfig.DropFilter = filter.FilterTenantsToDrop
+	}
+
 	store, err := storage.NewStore(t.Cfg.StorageConfig, t.Cfg.ChunkStoreConfig, t.Cfg.SchemaConfig, t.Overrides, t.ClientMetrics, prometheus.DefaultRegisterer, util_log.Logger, t.Cfg.MetricsNamespace)
 	if err != nil {
 		return nil, err
@@ -1008,10 +1103,19 @@ func (t *Loki) initStore() (services.Service, error) {
 
 	t.Store = store
 
-	return services.NewIdleService(nil, func(_ error) error {
+	stopStore := func(_ error) error {
 		t.Store.Stop()
 		return nil
-	}), nil
+	}
+
+	if perIndexOwnership {
+		logger := log.With(util_log.Logger, "component", "index-gateway")
+		watcher := indexgateway.NewIndexOwnershipWatcher(t.Cfg.IndexGateway.PerIndexOwnership, t.indexGatewayRingManager.Ring, store, logger, prometheus.DefaultRegisterer)
+		t.indexGatewayRingManager.SetBeforeActive(watcher.Preload)
+		return services.NewBasicService(nil, watcher.Run, stopStore), nil
+	}
+
+	return services.NewIdleService(nil, stopStore), nil
 }
 
 func (t *Loki) initBloomStore() (services.Service, error) {
@@ -1086,10 +1190,12 @@ func (t *Loki) initBloomStore() (services.Service, error) {
 
 func (t *Loki) updateConfigForShipperStore() {
 	// Always set these configs
-	t.Cfg.StorageConfig.TSDBShipperConfig.IndexGatewayClientConfig.Mode = t.Cfg.IndexGateway.Mode
+	clientCfg := &t.Cfg.StorageConfig.TSDBShipperConfig.IndexGatewayClientConfig
+	clientCfg.Mode = t.Cfg.IndexGateway.Mode
+	clientCfg.PerIndexOwnership = t.Cfg.IndexGateway.PerIndexOwnership.Enabled
 
 	if t.Cfg.IndexGateway.Mode == indexgateway.RingMode {
-		t.Cfg.StorageConfig.TSDBShipperConfig.IndexGatewayClientConfig.Ring = t.indexGatewayRingManager.Ring
+		clientCfg.Ring = t.indexGatewayRingManager.Ring
 	}
 
 	t.Cfg.StorageConfig.TSDBShipperConfig.IngesterName = t.Cfg.Ingester.LifecyclerConfig.ID
@@ -1771,7 +1877,7 @@ func (t *Loki) initCompactor() (services.Service, error) {
 		return nil, err
 	}
 
-	t.compactor.RegisterIndexCompactor(types.IndexTypeTSDB, tsdb.NewIndexCompactor())
+	t.compactor.RegisterIndexCompactor(types.IndexTypeTSDB, tsdb.NewIndexCompactorWithDedupeMetrics(prometheus.DefaultRegisterer))
 	prefix, compactorHandler := t.compactor.Handler()
 	t.Server.HTTP.PathPrefix(prefix).Handler(compactorHandler)
 
@@ -1873,6 +1979,16 @@ func (t *Loki) initIndexGatewayRing() (_ services.Service, err error) {
 	}
 
 	return t.indexGatewayRingManager, nil
+}
+
+// usePerIndexOwnership reports whether this process is an index gateway that
+// owns indexes per (tenant, table) in the ring.
+func (t *Loki) usePerIndexOwnership() bool {
+	return t.Cfg.IndexGateway.PerIndexOwnership.Enabled &&
+		t.Cfg.IndexGateway.Mode == indexgateway.RingMode &&
+		t.Cfg.isTarget(IndexGateway) &&
+		t.indexGatewayRingManager != nil &&
+		t.indexGatewayRingManager.Mode == lokiring.ServerMode
 }
 
 func (t *Loki) initIndexGatewayInterceptors() (services.Service, error) {
@@ -2119,8 +2235,6 @@ func (t *Loki) initDataObjCompactionPlanner() (services.Service, error) {
 		return nil, fmt.Errorf("invalid dataobj compaction config: %w", err)
 	}
 
-	logger := log.With(util_log.Logger, "component", componentName)
-
 	store, err := t.getDataObjBucket(componentName)
 	if err != nil {
 		return nil, err
@@ -2137,18 +2251,18 @@ func (t *Loki) initDataObjCompactionPlanner() (services.Service, error) {
 		indexBucket,
 		metastore.DefaultTocWriterBackoffConfig,
 		metastore.DefaultTocBuilderConfig,
-		logger,
+		log.With(util_log.Logger, "component", "window-scanner"),
 		metastore.NewTocWriterMetrics(reg),
 		indexobj.NewBuilderMetrics(reg),
 	)
 
 	c, err := enginecompactor.New(enginecompactor.PlannerParams{
 		Config:          t.Cfg.DataObj.Compaction,
-		Bucket:          indexBucket,
+		IndexBucket:     indexBucket,
 		DataBucket:      store,
 		MetastoreWriter: tocWriter,
 		Limits:          t.Overrides,
-		Logger:          logger,
+		Logger:          util_log.Logger,
 		Registerer:      prometheus.DefaultRegisterer,
 	})
 	if err != nil {
@@ -2187,8 +2301,6 @@ func (t *Loki) initDataObjCompactionWorker() (services.Service, error) {
 		return nil, fmt.Errorf("invalid dataobj compaction config: %w", err)
 	}
 
-	logger := log.With(util_log.Logger, "component", "dataobj-compaction-worker")
-
 	store, err := t.getDataObjBucket("dataobj-compaction-worker")
 	if err != nil {
 		return nil, err
@@ -2200,17 +2312,18 @@ func (t *Loki) initDataObjCompactionWorker() (services.Service, error) {
 	indexBucket := metastore.NewIndexBucket(store)
 
 	w, err := enginecompactor.NewWorker(enginecompactor.WorkerParams{
-		Config: t.Cfg.DataObj.Compaction.Worker,
-		Bucket: indexBucket,
+		Config:      t.Cfg.DataObj.Compaction.Worker,
+		IndexBucket: indexBucket,
 		// Source log objects live at the unprefixed dataobj root, so the
 		// LogMerge executor reads them through the unprefixed store rather than
 		// the index-prefixed bucket used for index I/O and ToC.
-		DataBucket:   store,
-		ScratchStore: t.scratchStore,
-		IndexobjCfg:  t.Cfg.DataObj.Compaction.IndexobjBuilder,
-		LogsobjCfg:   t.Cfg.DataObj.Compaction.LogsobjBuilder,
-		Logger:       logger,
-		Registerer:   prometheus.DefaultRegisterer,
+		DataBucket:      store,
+		ScratchStore:    t.scratchStore,
+		IndexobjCfg:     t.Cfg.DataObj.Compaction.IndexobjBuilder,
+		TenantOverrides: t.Overrides,
+		LogsobjCfg:      t.Cfg.DataObj.Compaction.LogsobjBuilder,
+		Logger:          util_log.Logger,
+		Registerer:      prometheus.DefaultRegisterer,
 	})
 	if err != nil {
 		return nil, err

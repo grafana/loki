@@ -24,7 +24,7 @@ func Test_PreservesCachingOptions(t *testing.T) {
 		},
 		HintRanges: []logproto.HintTimeRange{
 			{Start: end.Add(-150 * time.Minute), End: end.Add(-90 * time.Minute)},
-			{Start: end.Add(-30 * time.Minute), End: end.Add(30 * time.Minute)},
+			{Start: end.Add(-30 * time.Minute), End: end.Add(30 * time.Minute), DocumentShard: 17, DocumentShardBits: 5},
 		},
 	}
 	splitReqs, enabled := splitter.split(time.Now().UTC(), []string{"1"}, req)
@@ -42,8 +42,10 @@ func Test_PreservesCachingOptions(t *testing.T) {
 		End:   end.Add(-90 * time.Minute),
 	}}, splitReqs[1].(*LokiRequest).HintRanges)
 	require.Equal(t, []logproto.HintTimeRange{{
-		Start: end.Add(-30 * time.Minute),
-		End:   end,
+		Start:             end.Add(-30 * time.Minute),
+		End:               end,
+		DocumentShard:     17,
+		DocumentShardBits: 5,
 	}}, splitReqs[2].(*LokiRequest).HintRanges)
 }
 
@@ -133,7 +135,7 @@ func TestMetricQuerySplitter_split(t *testing.T) {
 		execTime = time.Date(2026, 10, 9, 12, 0, 0, 0, time.UTC)
 		tenants  = []string{"1"}
 		limits   = fakeLimits{splitDuration: map[string]time.Duration{"1": time.Hour}}
-		cfg      = Config{DataObjEnabled: true, DataObjStorageLag: dataObjRoutingLag, now: func() time.Time { return dataObjRoutingNow }}
+		cfg      = dataObjTestConfig
 	)
 
 	split := func(t *testing.T, splitter *metricQuerySplitter, req *LokiRequest) []queryrangebase.Request {
@@ -184,7 +186,7 @@ func TestMetricQuerySplitter_split(t *testing.T) {
 		require.Empty(t, splits)
 	})
 
-	t.Run("cuts a query that prefers data objects at the UTC window boundaries", func(t *testing.T) {
+	t.Run("cuts a query that prefers data objects at the UTC multiples of the minimum split interval", func(t *testing.T) {
 		splitter := newMetricQuerySplitter(cfg, newSplitTestLimits("1"), nil)
 
 		splits := split(t, splitter, newRangeRequest(streamFirstQuery, start, end))
@@ -201,6 +203,17 @@ func TestMetricQuerySplitter_split(t *testing.T) {
 		}, got)
 	})
 
+	t.Run("cuts a query that prefers data objects into 8 splits at the UTC multiples of a minimum split interval of 6 hours", func(t *testing.T) {
+		cfg := cfg
+		cfg.DataObjMinSplitInterval = 6 * time.Hour
+		splitter := newMetricQuerySplitter(cfg, newSplitTestLimits("1"), nil)
+
+		splits := split(t, splitter, newRangeRequest(streamFirstQuery, start, end))
+
+		require.Len(t, splits, 8)
+		require.Equal(t, time.Date(2026, 10, 7, 17, 59, 0, 0, time.UTC), splits[0].GetEnd().UTC())
+	})
+
 	t.Run("cuts a query that does not prefer data objects like the chunk logic", func(t *testing.T) {
 		limits := newSplitTestLimits("1")
 		req := newRangeRequest(streamFirstQuery, dataObjRoutingNow.Add(-150*time.Minute), dataObjRoutingNow.Add(-30*time.Minute))
@@ -212,7 +225,7 @@ func TestMetricQuerySplitter_split(t *testing.T) {
 		require.Greater(t, len(withDataObjs), 1)
 	})
 
-	t.Run("cuts a query with one stream-first leg at the UTC window boundaries", func(t *testing.T) {
+	t.Run("cuts a query with one stream-first leg at the UTC multiples of the minimum split interval", func(t *testing.T) {
 		splitter := newMetricQuerySplitter(cfg, newSplitTestLimits("1"), nil)
 		query := streamFirstQuery + ` / count(count_over_time({app="b"}[1m]))`
 
@@ -296,7 +309,7 @@ func TestMetricQuerySplitter_split(t *testing.T) {
 func TestSplitByRange_policy(t *testing.T) {
 	tenants := []string{"1"}
 	limits := newSplitTestLimits("1")
-	cfg := Config{DataObjEnabled: true, DataObjStorageLag: dataObjRoutingLag, now: func() time.Time { return dataObjRoutingNow }}
+	cfg := dataObjTestConfig
 	noop := queryrangebase.HandlerFunc(func(context.Context, queryrangebase.Request) (queryrangebase.Response, error) {
 		return nil, nil
 	})

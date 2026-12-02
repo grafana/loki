@@ -1983,6 +1983,58 @@ limits_config:
 	})
 }
 
+func TestLoglineConfig(t *testing.T) {
+	const yamlContent = `logline:
+  index:
+    ngram_length: 7
+  query:
+    enabled: true`
+
+	for _, tc := range []struct {
+		name        string
+		yaml        string
+		args        []string
+		ngramLength int
+		enabled     bool
+	}{
+		{
+			name:        "loads YAML config",
+			yaml:        yamlContent,
+			ngramLength: 7,
+			enabled:     true,
+		},
+		{
+			name:        "preserves flags-only config",
+			yaml:        minimalConfig,
+			args:        []string{"-logline-index.ngram-length=8", "-logline-query.enabled=true"},
+			ngramLength: 8,
+			enabled:     true,
+		},
+		{
+			name:        "flags override YAML config",
+			yaml:        yamlContent,
+			args:        []string{"-logline-index.ngram-length=8", "-logline-query.enabled=false"},
+			ngramLength: 8,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			config, _, err := configWrapperFromYAML(t, tc.yaml, tc.args)
+			require.NoError(t, err)
+			require.Equal(t, tc.ngramLength, config.Logline.Index.NgramLength)
+			require.Equal(t, tc.enabled, config.Logline.Query.Enabled)
+			require.Equal(t, config.Logline.Index, config.Logline.Builder.Index)
+		})
+	}
+}
+
+func TestLoglineConfigRejectsIngesterWindowOverride(t *testing.T) {
+	const yamlContent = `logline:
+  query:
+    query_ingesters_within: 1h`
+	_, _, err := configWrapperFromYAML(t, yamlContent, nil)
+	require.ErrorContains(t, err, "field query_ingesters_within not found")
+}
+
 func Test_applyQuerierDataObjConfig(t *testing.T) {
 	t.Run("copies the data-object settings into the querier config", func(t *testing.T) {
 		yamlContent := `dataobj:
@@ -2018,6 +2070,35 @@ func Test_applyQueryRangeDataObjConfig(t *testing.T) {
 		require.NoError(t, err)
 		require.False(t, config.QueryRange.DataObjEnabled)
 		require.Equal(t, 3*time.Hour, config.QueryRange.DataObjStorageLag)
+	})
+}
+
+func TestQueryRangeDataObjSettings(t *testing.T) {
+	t.Run("reads the over-read factor and the minimum split interval from YAML", func(t *testing.T) {
+		yamlContent := `query_range:
+  dataobj_max_over_read_factor: 4
+  dataobj_min_split_interval: 6h`
+		config, _, err := configWrapperFromYAML(t, yamlContent, nil)
+		require.NoError(t, err)
+		require.Equal(t, 4, config.QueryRange.DataObjMaxOverReadFactor)
+		require.Equal(t, 6*time.Hour, config.QueryRange.DataObjMinSplitInterval)
+	})
+
+	t.Run("reads the over-read factor and the minimum split interval from the command line", func(t *testing.T) {
+		config, _, err := configWrapperFromYAML(t, minimalConfig, []string{
+			"-querier.dataobj-max-over-read-factor=16",
+			"-querier.dataobj-min-split-interval=24h",
+		})
+		require.NoError(t, err)
+		require.Equal(t, 16, config.QueryRange.DataObjMaxOverReadFactor)
+		require.Equal(t, 24*time.Hour, config.QueryRange.DataObjMinSplitInterval)
+	})
+
+	t.Run("defaults the over-read factor to 8 and the minimum split interval to 12 hours", func(t *testing.T) {
+		config, _, err := configWrapperFromYAML(t, minimalConfig, nil)
+		require.NoError(t, err)
+		require.Equal(t, 8, config.QueryRange.DataObjMaxOverReadFactor)
+		require.Equal(t, 12*time.Hour, config.QueryRange.DataObjMinSplitInterval)
 	})
 }
 

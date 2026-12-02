@@ -90,7 +90,7 @@ func benchmarkFlush(b *testing.B, tenants []benchTenant, latency benchBucketLate
 		b.StopTimer()
 		// A new bucket per flush keeps the ToCs from growing across flushes.
 		flush := newBenchFlush(b, latency, concurrency)
-		builders := make([]builder, len(tenants))
+		builders := make([]*tocScopedBuilders, len(tenants))
 		for i, tenant := range tenants {
 			builders[i] = tenant.fill(b, flush.factory)
 		}
@@ -123,6 +123,8 @@ type benchFlush struct {
 	// factory creates the builders to flush.
 	factory *logsobj.BuilderFactory
 	bucket  *benchBucket
+	// flusher lets tests read the object metrics of committer.
+	flusher *flusherImpl
 	// offsets records the offsets that the committer commits.
 	offsets *mockCommitter
 }
@@ -147,7 +149,7 @@ func newBenchFlush(tb testing.TB, latency benchBucketLatency, concurrency int) *
 		tb.Fatal(err)
 	}
 	indexobjMetrics := indexobj.NewBuilderMetrics(reg)
-	indexer, err := index.NewSimpleIndexer(cfg.IndexobjBuilder, scratchStore, logger, idxBucket, index.NewIndexerMetrics(reg), indexobjMetrics, index.NewCalculatorMetrics(reg))
+	indexer, err := index.NewSimpleIndexer(cfg.IndexobjBuilder, scratchStore, logger, idxBucket, index.NewIndexerMetrics(reg), indexobjMetrics, index.NewCalculatorMetrics(reg), fakeTenantOverrides{})
 	if err != nil {
 		tb.Fatal(err)
 	}
@@ -157,9 +159,10 @@ func newBenchFlush(tb testing.TB, latency benchBucketLatency, concurrency int) *
 		tocWriter = metastore.NewTableOfContentsWriter(idxBucket, metastore.DefaultTocWriterBackoffConfig, metastore.DefaultTocBuilderConfig, logger, metastore.NewTocWriterMetrics(reg), indexobjMetrics)
 	)
 	return &benchFlush{
-		committer: newFlushCommitter(flusher, offsets, indexer, tocWriter, 0, concurrency, logger, reg),
+		committer: newFlushCommitter(flusher, offsets, indexer, tocWriter, "test-topic", 0, concurrency, logger, reg),
 		factory:   factory,
 		bucket:    bucket,
+		flusher:   flusher,
 		offsets:   offsets,
 	}
 }
@@ -176,9 +179,9 @@ type benchTenant struct {
 // that they do not add to the heap that the benchmark measures.
 //
 // The lines are in logfmt, with random IDs to keep compression realistic.
-// Their timestamps are out of order inside one ToC window, so the sort has
+// Their timestamps are out of order inside one ToC, so the sort has
 // work to do.
-func (t benchTenant) fill(tb testing.TB, factory *logsobj.BuilderFactory) builder {
+func (t benchTenant) fill(tb testing.TB, factory *logsobj.BuilderFactory) *tocScopedBuilders {
 	const (
 		linesPerStream = 2_000
 		linesPerAppend = 100
@@ -191,7 +194,7 @@ func (t benchTenant) fill(tb testing.TB, factory *logsobj.BuilderFactory) builde
 		rnd         = rand.New(rand.NewPCG(t.seed, t.seed))
 		recTime     = time.Now()
 	)
-	lb, err := factory.NewBuilder()
+	lb, err := factory.NewBuilder(t.name)
 	if err != nil {
 		tb.Fatal(err)
 	}
@@ -209,12 +212,12 @@ func (t benchTenant) fill(tb testing.TB, factory *logsobj.BuilderFactory) builde
 				stream.Entries = append(stream.Entries, logproto.Entry{Timestamp: ts, Line: line})
 				n--
 			}
-			if err := lb.Append(t.name, stream, recTime); err != nil {
+			if err := lb.Append(stream, recTime); err != nil {
 				tb.Fatal(err)
 			}
 		}
 	}
-	return lb
+	return &tocScopedBuilders{toc: tocKey{tenant: t.name, window: testWindow1}, inTime: lb}
 }
 
 // newBenchTenants returns the tenants of one flush. The sizes follow a real

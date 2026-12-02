@@ -466,6 +466,59 @@ func TestScanner_MatcherHits_PredicateTypes(t *testing.T) {
 	})
 }
 
+func TestNewScannerReaders(t *testing.T) {
+	secs, closer := buildLabelBloomSection(t,
+		[]labelPosting{{name: "env", value: "prod", streamID: 1, obj: "/o", section: 0, minTs: 1, maxTs: 2}},
+		[]bloomPosting{{columnName: "trace_id", values: []string{"abc"}, streamID: 1, obj: "/o", section: 0}},
+	)
+	defer closer()
+
+	var (
+		cms        = compileAllT(t, labels.MustNewMatcher(labels.MatchEqual, "env", "prod"))
+		predicates = []*labels.Matcher{labels.MustNewMatcher(labels.MatchEqual, "trace_id", "abc")}
+
+		streamScan = []postings.ColumnType{
+			postings.ColumnTypeObjectPath,
+			postings.ColumnTypeSectionIndex,
+			postings.ColumnTypeColumnName,
+			postings.ColumnTypeLabelValue,
+			postings.ColumnTypeStreamIDBitmap,
+			postings.ColumnTypeMinTimestamp,
+			postings.ColumnTypeMaxTimestamp,
+		}
+		nameScan = []postings.ColumnType{
+			postings.ColumnTypeObjectPath,
+			postings.ColumnTypeSectionIndex,
+			postings.ColumnTypeColumnName,
+		}
+	)
+
+	for _, tc := range []struct {
+		name        string
+		bucketRange *postings.ShardBucketRange
+	}{
+		{
+			name: "projects only the columns that each scan reads when no shard bucket range is set",
+		},
+		{
+			name:        "projects only the columns that each scan reads when a shard bucket range is set",
+			bucketRange: &postings.ShardBucketRange{From: 0, To: 3},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, sec := range secs {
+				readers, err := postings.NewScannerReaders(sec, cms, cms, predicates, nil, nil, tc.bucketRange)
+				require.NoError(t, err)
+
+				requireProjection(t, "MatchLabels", readers.MatchLabels, streamScan)
+				requireProjection(t, "LabelStreams", readers.LabelStreams, streamScan)
+				requireProjection(t, "LabelNames", readers.LabelNames, nameScan)
+				requireProjection(t, "BloomMatches", readers.BloomMatches, nameScan)
+			}
+		})
+	}
+}
+
 type labelPosting struct {
 	name, value  string
 	streamID     int64
@@ -513,4 +566,16 @@ func buildLabelBloomSection(t *testing.T, labelsIn []labelPosting, bloomsIn []bl
 	}
 
 	return openPostingsSections(ctx, t, b)
+}
+
+func requireProjection(t *testing.T, name string, reader *postings.Reader, want []postings.ColumnType) {
+	t.Helper()
+
+	require.NotNil(t, reader, name)
+	require.NotEmpty(t, want, name)
+	var got []postings.ColumnType
+	for _, column := range reader.ProjectedColumns() {
+		got = append(got, column.Type)
+	}
+	require.ElementsMatch(t, want, got, name)
 }

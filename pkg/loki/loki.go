@@ -121,13 +121,7 @@ type Config struct {
 	MemberlistKV        memberlist.KVConfig        `yaml:"memberlist"`
 	KafkaConfig         kafka.Config               `yaml:"kafka_config,omitempty" category:"experimental"`
 	DataObj             dataobjconfig.Config       `yaml:"dataobj,omitempty" category:"experimental"`
-	// TODO(segflow): restore `yaml:"logline,omitempty"` once the logline
-	// configuration is settled. Until then the section is flags-only and left
-	// out of the config reference. Every field is reachable through
-	// -logline-index.*, -logline-store.*, -logline-builder.*,
-	// -logline-query.*, -logline-correctness.*, -logline-compaction.* and
-	// -logline-retention.*.
-	Logline loglineconfig.Config `yaml:"-" category:"experimental"`
+	Logline             loglineconfig.Config       `yaml:"logline,omitempty" category:"experimental"`
 
 	IngestLimits               limits.Config                 `yaml:"ingest_limits,omitempty" category:"experimental"`
 	IngestLimitsFrontend       limits_frontend.Config        `yaml:"ingest_limits_frontend,omitempty" category:"experimental"`
@@ -372,15 +366,17 @@ func (c *Config) Validate() error {
 			errs = append(errs, errors.Wrap(err, "CONFIG ERROR: invalid kafka_config config"))
 		}
 	}
-	if c.Ingester.KafkaIngestion.Enabled {
-		if err := c.DataObj.Validate(); err != nil {
-			errs = append(errs, errors.Wrap(err, "CONFIG ERROR: invalid dataobj config"))
-		}
+	if err := c.DataObj.Validate(c.Ingester.KafkaIngestion.Enabled); err != nil {
+		errs = append(errs, errors.Wrap(err, "CONFIG ERROR: invalid dataobj config"))
 	}
 	if c.DataObj.Enabled {
 		if err := c.DataObj.Metastore.Validate(c.DataObj.StorageLag); err != nil {
 			errs = append(errs, errors.Wrap(err, "CONFIG ERROR: invalid dataobj metastore config"))
 		}
+	}
+	// The gateway target needs the metastore. The metastore module builds nothing when data objects are disabled.
+	if c.isTarget(DataObjMetastoreGateway) && !c.DataObj.Enabled {
+		errs = append(errs, errors.New("CONFIG ERROR: the dataobj-metastore-gateway target needs -dataobj.enabled"))
 	}
 	// Only validated for the selected target. The builder's config has required
 	// fields with no sensible defaults, so validating it unconditionally would
@@ -504,13 +500,17 @@ type Loki struct {
 	scratchStore              scratch.Store
 
 	// The DataObjCache module sets the caches. They are nil when data objects are disabled or no metadata cache is
-	// configured. The DataObjMetastore module sets the bucket and the metastore. They are nil when data objects are
-	// disabled.
+	// configured. The logs cache is also nil when the metadata prefetcher is enabled. The DataObjMetastore module sets
+	// the bucket and the metastore. They are nil when data objects are disabled.
 	dataObjLogsCache  *metadata.Cache
 	dataObjIndexCache *metadata.Cache
 	dataObjTOCCache   *metadata.Cache
 	dataObjBucket     objstore.Bucket
 	dataObjMetastore  *metastore.ObjectMetastore
+
+	// The DataObjCache module sets the metadata prefetcher. It is nil when data objects or the prefetcher are
+	// disabled.
+	dataObjMetadataPrefetcher *metadata.CachedPrefetcher
 
 	ClientMetrics       storage.ClientMetrics
 	deleteClientMetrics *deletion.DeleteRequestClientMetrics
@@ -858,10 +858,11 @@ func (t *Loki) setupModuleManager() error {
 	mm.RegisterModule(PatternIngester, t.initPatternIngester)
 	mm.RegisterModule(PartitionRing, t.initPartitionRing, modules.UserInvisibleModule)
 
-	// Thor related modules: keep targets invisible
+	// Dataobj related modules: keep targets invisible
 	mm.RegisterModule(DataObjBuilder, t.initDataObjBuilder, modules.UserInvisibleTargetableModule)
 	mm.RegisterModule(DataObjCompactionPlanner, t.initDataObjCompactionPlanner, modules.UserInvisibleTargetableModule)
 	mm.RegisterModule(DataObjCompactionWorker, t.initDataObjCompactionWorker, modules.UserInvisibleTargetableModule)
+	mm.RegisterModule(DataObjMetastoreGateway, t.initDataObjMetastoreGateway, modules.UserInvisibleTargetableModule)
 
 	// Logline: keep the target invisible while it is experimental.
 	mm.RegisterModule(LoglineIndexBuilder, t.initLoglineIndexBuilder, modules.UserInvisibleTargetableModule)
@@ -891,6 +892,7 @@ func (t *Loki) setupModuleManager() error {
 		Ingester:                 {Store, Server, MemberlistKV, TenantConfigs, Analytics, PartitionRing},
 		DataObjCache:             {},
 		DataObjMetastore:         {DataObjCache},
+		DataObjMetastoreGateway:  {Server, DataObjMetastore},
 		Querier:                  {Store, Ring, Server, IngesterQuerier, PatternRingClient, Overrides, Analytics, CacheGenerationLoader, QuerySchedulerRing, DataObjCache, DataObjMetastore},
 		QueryFrontendTripperware: {Server, Overrides, TenantConfigs},
 		QueryFrontend:            {QueryFrontendTripperware, LoglineQueryFrontendTripperware, Analytics, CacheGenerationLoader, QuerySchedulerRing},
@@ -914,7 +916,7 @@ func (t *Loki) setupModuleManager() error {
 		DataObjExplorer:          {Server},
 		DataObjBuilder:           {ScratchStore, Server, Overrides},
 		DataObjCompactionPlanner: {Server, Overrides},
-		DataObjCompactionWorker:  {ScratchStore, Server},
+		DataObjCompactionWorker:  {ScratchStore, Server, Overrides},
 		ScratchStore:             {},
 
 		LoglineIndexBuilder:             {LoglineBuilderPartitionRing, Server},

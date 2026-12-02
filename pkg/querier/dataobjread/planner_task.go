@@ -3,7 +3,6 @@ package dataobjread
 import (
 	"context"
 	"errors"
-	"fmt"
 	"sync"
 	"time"
 
@@ -106,7 +105,7 @@ type ReadTask struct {
 	metadataNames []string
 	predicates    []logs.RowPredicate
 
-	// needReturningLine is true when the returned records should carry the line.
+	// needReturningLine is true when the returned rows should carry the line.
 	needReturningLine bool
 
 	start, end time.Time
@@ -127,41 +126,6 @@ func (t ReadTask) rowPredicates() []logs.RowPredicate {
 		IncludeEnd:   false,
 	})
 	return append(predicates, t.predicates...)
-}
-
-// records turns one section read's rows into forwardable records, attaching each stream's
-// identity and copying each line when the task needs it.
-//
-// It fails on a row whose stream the task did not plan to read. The read matches only the
-// task's streams, so an unexpected ID means that broke, and dropping the row would under-count
-// the query without saying so.
-func (t ReadTask) records(rows []logs.Record) ([]LogRecord, error) {
-	out := make([]LogRecord, 0, len(rows))
-	for i := range rows {
-		row := &rows[i]
-		stream, ok := t.streams.admittedByID[row.StreamID]
-		if !ok {
-			return nil, fmt.Errorf("data object %q logs section %d returned unexpected stream ID %d", t.objectPath, t.sectionIdx, row.StreamID)
-		}
-
-		var line []byte
-		if t.needReturningLine {
-			// Copy the line, because DecodeRow reuses one buffer for it across reads.
-			line = append(line, row.Line...)
-		}
-
-		out = append(out, LogRecord{
-			streamHash:   stream.streamHash,
-			streamLabels: stream.streamLabels,
-			timestamp:    row.Timestamp.UnixNano(),
-			line:         line,
-			// Metadata needs no copy. The symbolizer clones every string it interns and
-			// the labels builder allocates its result, so forwarded metadata outlives
-			// the reader safely.
-			metadata: row.Metadata,
-		})
-	}
-	return out, nil
 }
 
 // TaskIterator streams read tasks from the planner to the reader. The planner fills it from a

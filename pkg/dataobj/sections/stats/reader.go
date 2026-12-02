@@ -4,19 +4,17 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	_ "io" // Used for documenting io.EOF.
+	"io"
+	"slices"
 
-	"github.com/apache/arrow-go/v18/arrow"
-	"github.com/apache/arrow-go/v18/arrow/memory"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/trace"
 
 	"github.com/grafana/loki/v3/pkg/dataobj"
-	"github.com/grafana/loki/v3/pkg/dataobj/internal/arrowconv"
 	"github.com/grafana/loki/v3/pkg/dataobj/internal/dataset"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/internal/columnar"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/streams"
-	memoryv2 "github.com/grafana/loki/v3/pkg/memory"
+	"github.com/grafana/loki/v3/pkg/memory"
 	"github.com/grafana/loki/v3/pkg/xcap"
 )
 
@@ -32,8 +30,8 @@ type Section struct {
 func Open(ctx context.Context, section *dataobj.Section) (*Section, error) {
 	if !CheckSection(section) {
 		return nil, fmt.Errorf("section type mismatch: got=%s want=%s", section.Type, sectionType)
-	} else if section.Type.Version != columnar.FormatVersion {
-		return nil, fmt.Errorf("unsupported section version: got=%d want=%d", section.Type.Version, columnar.FormatVersion)
+	} else if !columnar.IsSupportedVersion(section.Type.Version) {
+		return nil, fmt.Errorf("unsupported section version: got=%d", section.Type.Version)
 	}
 
 	dec, err := columnar.NewDecoder(section.Reader, section.Type.Version)
@@ -91,6 +89,36 @@ func (s *Section) Layout() (layout streams.Layout, ok bool, err error) {
 // sections) are skipped.
 func (s *Section) Columns() []*Column { return s.columns }
 
+// Empty reports whether the section has no physical columns, as a section
+// from a [LayoutSectionBuilder] has. An empty section has no rows. A section
+// whose columns are all of types that this code does not know is not empty.
+func (s *Section) Empty() bool { return len(s.inner.Columns()) == 0 }
+
+// ObjectPathColumn returns the object_path column of the section. ok is false
+// for an empty section, which has no rows.
+//
+// It returns an error if a section that is not empty has no object_path column
+// or more than one. A reader that needs every object path must not skip such a
+// section, because it could miss object paths.
+func (s *Section) ObjectPathColumn() (column *Column, ok bool, err error) {
+	if s.Empty() {
+		return nil, false, nil
+	}
+	for _, c := range s.columns {
+		if c.Type != ColumnTypeObjectPath {
+			continue
+		}
+		if column != nil {
+			return nil, false, errors.New("stats section has more than one object_path column")
+		}
+		column = c
+	}
+	if column == nil {
+		return nil, false, errors.New("stats section has no object_path column")
+	}
+	return column, true, nil
+}
+
 // A Column represents one of the columns in the stats section. Valid columns
 // can only be retrieved by calling [Section.Columns].
 //
@@ -105,14 +133,19 @@ type Column struct {
 
 var tracer = otel.Tracer("pkg/dataobj/sections/stats")
 
+// RowReaderStatsTracker is the type of [ReaderOptions.StatsTracker] and of the
+// tracker argument of [NewRowReader].
+type RowReaderStatsTracker = dataset.RowReaderStatsTracker
+
 // ReaderOptions customizes the behavior of a [Reader].
 type ReaderOptions struct {
-	// Columns to read. Each column must belong to the same [Section].
+	// Columns to read. Each column must belong to the same [Section]. Each
+	// column type can appear once, except the label columns, which can repeat.
+	// A repeat of another type makes the first ReadRecordBatch fail.
 	Columns []*Column
 
-	// Allocator to use for allocating Arrow records. If nil,
-	// [memory.DefaultAllocator] is used.
-	Allocator memory.Allocator
+	// StatsTracker keeps track of the various reader internal stats.
+	StatsTracker dataset.RowReaderStatsTracker
 }
 
 // validate returns an error if opts is invalid. ReaderOptions are valid when
@@ -138,14 +171,15 @@ func (opts *ReaderOptions) validate() error {
 	return nil
 }
 
-// A Reader reads batches of rows from a stats [Section]. Returned
-// [arrow.RecordBatch] values must be released by the caller after use.
+// A Reader reads batches of rows from a stats [Section].
+// [Reader.ReadRecordBatch] returns each batch as a [RecordBatch] with one array
+// for each entry in [ReaderOptions.Columns].
+//
+// A Reader is not safe for concurrent use.
 type Reader struct {
 	opts     ReaderOptions
-	schema   *arrow.Schema
 	ready    bool
-	inner    *columnar.ReaderAdapter
-	alloc    *memoryv2.Allocator
+	inner    *dataset.RowReader
 	readSpan trace.Span
 }
 
@@ -159,22 +193,18 @@ func NewReader(opts ReaderOptions) *Reader {
 	return &r
 }
 
-// Columns returns the [Column]s the Reader will read.
+// Columns returns the [Column]s the Reader will read. The caller must not modify
+// the returned slice.
 func (r *Reader) Columns() []*Column { return r.opts.Columns }
-
-// Schema returns the [arrow.Schema] used by the Reader. Set on construction
-// (via [Reader.Reset]) so it is valid before [Reader.Open] is called.
-func (r *Reader) Schema() *arrow.Schema { return r.schema }
 
 // Reset reuses the Reader with new options.
 func (r *Reader) Reset(opts ReaderOptions) {
-	if r.alloc == nil {
-		r.alloc = memoryv2.NewAllocator(nil)
-	} else {
-		r.alloc.Reset()
-	}
 	r.opts = opts
-	r.schema = columnsSchema(opts.Columns)
+
+	// Clone the columns to protect against the caller changing the slice.
+	// ReadRecordBatch pairs each array of a batch with the column at the same
+	// position, so a changed slice would mislabel the arrays.
+	r.opts.Columns = slices.Clone(opts.Columns)
 	r.readSpan = nil
 	r.ready = false
 	if r.inner != nil {
@@ -182,8 +212,8 @@ func (r *Reader) Reset(opts ReaderOptions) {
 	}
 }
 
-// Open initializes Reader resources. Must be called before [Reader.Read].
-// Safe to call multiple times.
+// Open initializes Reader resources. Must be called before
+// [Reader.ReadRecordBatch]. Safe to call multiple times.
 func (r *Reader) Open(ctx context.Context) error {
 	if r.ready {
 		return nil
@@ -195,11 +225,22 @@ func (r *Reader) Open(ctx context.Context) error {
 	return nil
 }
 
-// Read reads up to batchSize rows from the section. At end of section returns
-// (nil, io.EOF). May return a non-nil batch with io.EOF — callers should
-// process the batch before checking the error. Returned batches must be
-// released by the caller after use.
-func (r *Reader) Read(ctx context.Context, batchSize int) (arrow.RecordBatch, error) {
+// ReadRecordBatch reads the next rows of the section, at most batchSize of them.
+// A nil error means that the batch has between one and batchSize rows. A batch
+// with fewer rows does not mean that the section ended.
+//
+// At the end of the section, and on every call after it, ReadRecordBatch
+// returns nil and [io.EOF]. On any other error it returns nil and the error.
+// Treat any error other than [io.EOF] as final. It returns an error when
+// batchSize is not positive, alloc is nil, or the Reader is not open.
+//
+// The arrays of the batch use memory from alloc. They stay valid until the
+// caller reclaims alloc. A call can leave temporary memory in alloc, also when
+// it fails. The caller should reclaim alloc after each batch.
+//
+// The call must have the allocator to itself: do not use alloc in another
+// goroutine during the call.
+func (r *Reader) ReadRecordBatch(ctx context.Context, alloc *memory.Allocator, batchSize int) (*RecordBatch, error) {
 	if !r.ready {
 		return nil, errReaderNotOpen
 	}
@@ -208,21 +249,24 @@ func (r *Reader) Read(ctx context.Context, batchSize int) (arrow.RecordBatch, er
 	} else {
 		ctx = xcap.ContextWithSpan(ctx, r.readSpan)
 	}
-	defer r.alloc.Reclaim()
-	rb, readErr := r.inner.Read(ctx, r.alloc, batchSize)
-	result, err := arrowconv.ToRecordBatch(rb, r.schema)
-	if err != nil {
-		return nil, fmt.Errorf("convert columnar.RecordBatch to arrow.RecordBatch: %w", err)
+
+	rb, err := r.inner.ReadRecordBatch(ctx, alloc, batchSize)
+	if errors.Is(err, io.EOF) {
+		return nil, io.EOF
+	} else if err != nil {
+		return nil, fmt.Errorf("reading record batch: %w", err)
 	}
-	return result, readErr
+
+	batch, err := newRecordBatch(r.opts.Columns, rb)
+	if err != nil {
+		return nil, fmt.Errorf("decoding record batch: %w", err)
+	}
+	return batch, nil
 }
 
 func (r *Reader) init(ctx context.Context) error {
 	if err := r.opts.validate(); err != nil {
 		return fmt.Errorf("invalid options: %w", err)
-	}
-	if r.opts.Allocator == nil {
-		r.opts.Allocator = memory.DefaultAllocator
 	}
 
 	ctx, span := xcap.StartSpan(ctx, tracer, "stats.Reader.Open")
@@ -244,9 +288,10 @@ func (r *Reader) init(ctx context.Context) error {
 		Dataset:           dset,
 		ProjectedColumns:  dset.Columns(),
 		PrefetchAllOnOpen: true,
+		StatsTracker:      r.opts.StatsTracker,
 	}
 	if r.inner == nil {
-		r.inner = columnar.NewReaderAdapter(innerOptions)
+		r.inner = dataset.NewRowReader(innerOptions)
 	} else {
 		r.inner.Reset(innerOptions)
 	}
@@ -266,54 +311,4 @@ func (r *Reader) Close() error {
 		return r.inner.Close()
 	}
 	return nil
-}
-
-// columnsSchema builds the arrow schema for the given projected columns.
-func columnsSchema(cols []*Column) *arrow.Schema {
-	fields := make([]arrow.Field, 0, len(cols))
-	for _, col := range cols {
-		fields = append(fields, columnToField(col))
-	}
-	return arrow.NewSchema(fields, nil)
-}
-
-var columnDatatypes = map[ColumnType]arrow.DataType{
-	ColumnTypeInvalid:          arrow.Null,
-	ColumnTypeObjectPath:       arrow.BinaryTypes.String,
-	ColumnTypeSectionIndex:     arrow.PrimitiveTypes.Int64,
-	ColumnTypeSortSchema:       arrow.BinaryTypes.String,
-	ColumnTypeShardBucket:      arrow.PrimitiveTypes.Int64,
-	ColumnTypeMinTimestamp:     arrow.FixedWidthTypes.Timestamp_ns,
-	ColumnTypeMaxTimestamp:     arrow.FixedWidthTypes.Timestamp_ns,
-	ColumnTypeRowCount:         arrow.PrimitiveTypes.Int64,
-	ColumnTypeUncompressedSize: arrow.PrimitiveTypes.Int64,
-	ColumnTypeLabel:            arrow.BinaryTypes.String,
-}
-
-func columnToField(col *Column) arrow.Field {
-	dtype, ok := columnDatatypes[col.Type]
-	if !ok {
-		dtype = arrow.Null
-	}
-	return arrow.Field{
-		Name:     makeColumnName(col.Name, col.Type.String(), dtype),
-		Type:     dtype,
-		Nullable: true,
-	}
-}
-
-// makeColumnName produces a unique field name "<label>.<type>.<dtype>" or
-// "<type>.<dtype>" when the column has no label. Mirrors streams/reader.go.
-func makeColumnName(label, name string, dty arrow.DataType) string {
-	switch {
-	case label == "" && name == "":
-		return dty.Name()
-	case label == "" && name != "":
-		return name + "." + dty.Name()
-	default:
-		if name == "" {
-			name = "<invalid>"
-		}
-		return label + "." + name + "." + dty.Name()
-	}
 }

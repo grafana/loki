@@ -118,6 +118,59 @@ func (bmap *Bitmap) SetRange(from, to int, value bool) {
 	bitutil.SetBitsTo(bmap.data, int64(bmap.off+from), int64(to-from), value)
 }
 
+// Or sets each bit of bmap that is set in other. Bit i of other combines with
+// bit i of bmap.
+//
+// If other is longer than bmap, Or first grows bmap to the length of other. The
+// new bits of bmap are unset before the combination. A shorter other leaves the
+// bits of bmap beyond its length unchanged.
+//
+// Or writes into the memory of bmap, so bmap must own its memory. A bitmap from
+// [BitmapFrom] or [Bitmap.Slice] shares memory with its source. When such a
+// bitmap grows within its last shared byte, Or writes into the bits of the
+// source after it, as [Bitmap.Append] does. Or does not modify other.
+func (bmap *Bitmap) Or(other Bitmap) {
+	if other.len > bmap.len {
+		bmap.AppendCount(false, other.len-bmap.len)
+	}
+	if other.len == 0 {
+		return
+	}
+	bitutil.BitmapOr(bmap.data, other.data, int64(bmap.off), int64(other.off), bmap.data, int64(bmap.off), int64(other.len))
+}
+
+// And unsets each bit of bmap that is unset in other. Bit i of other combines
+// with bit i of bmap. The bits of bmap beyond the length of other are unset,
+// because other has no bit there.
+//
+// And does not change the length of bmap, and it changes only the bits within
+// that length. It writes into the memory of bmap, with the same ownership rule
+// as [Bitmap.Or]. It does not modify other.
+func (bmap *Bitmap) And(other Bitmap) {
+	minLength := min(bmap.len, other.len)
+	if minLength > 0 {
+		bitutil.BitmapAnd(bmap.data, other.data, int64(bmap.off), int64(other.off), bmap.data, int64(bmap.off), int64(minLength))
+	}
+	if bmap.len > minLength {
+		bmap.SetRange(minLength, bmap.len, false)
+	}
+}
+
+// AndNot unsets each bit of bmap that is set in other. Bit i of other combines
+// with bit i of bmap. A shorter other leaves the bits of bmap beyond its length
+// unchanged.
+//
+// AndNot does not change the length of bmap, and it changes only the bits
+// within that length. It writes into the memory of bmap, with the same
+// ownership rule as [Bitmap.Or]. It does not modify other.
+func (bmap *Bitmap) AndNot(other Bitmap) {
+	minLength := min(bmap.len, other.len)
+	if minLength == 0 {
+		return
+	}
+	bitutil.BitmapAndNot(bmap.data, other.data, int64(bmap.off), int64(other.off), bmap.data, int64(bmap.off), int64(minLength))
+}
+
 // Get returns the value at index i. Get panics if i is out of range.
 func (bmap *Bitmap) Get(i int) bool { return bitutil.BitIsSet(bmap.data, bmap.off+i) }
 

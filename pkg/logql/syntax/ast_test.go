@@ -289,7 +289,7 @@ func Test_NilFilterDoesntPanic(t *testing.T) {
 
 			p, err := expr.Pipeline()
 			require.Nil(t, err)
-			_, _, matches := p.ForStream(labelBar).Process(0, []byte("bleepbloop"), labels.EmptyLabels())
+			_, _, matches := p.ForStream(labelBar).Process(0, log.UnsafeBytes{UnsafeData: []byte("bleepbloop")}, labels.EmptyLabels())
 
 			require.True(t, matches)
 		})
@@ -438,6 +438,13 @@ func Test_FilterMatcher(t *testing.T) {
 				mustNewMatcher(labels.MatchEqual, "app", "foo"),
 			},
 			[]linecheck{{"foo buzz", true}, {"bar fizz", true}, {"foo", false}, {"bar", false}, {"none", false}},
+		},
+		{
+			`{app="foo"} |= "" or "" or "foo"`,
+			[]*labels.Matcher{
+				mustNewMatcher(labels.MatchEqual, "app", "foo"),
+			},
+			[]linecheck{{"foo", true}, {"bar", false}},
 		},
 		{
 			`{app="foo"} |~ "foo" or "bar"`,
@@ -649,7 +656,7 @@ func Test_FilterMatcher(t *testing.T) {
 			} else {
 				sp := p.ForStream(labelBar)
 				for _, lc := range tt.lines {
-					_, _, matches := sp.Process(0, []byte(lc.l), labels.EmptyLabels())
+					_, _, matches := sp.Process(0, log.UnsafeBytes{UnsafeData: []byte(lc.l)}, labels.EmptyLabels())
 					assert.Equalf(t, lc.e, matches, "query for line '%s' was %v and not %v", lc.l, matches, lc.e)
 				}
 			}
@@ -686,6 +693,47 @@ func TestOrLineFilterTypes(t *testing.T) {
 			require.Equal(t, tt.ty, f1.Ty)
 			require.Equal(t, tt.ty, f2.Ty)
 			require.Equal(t, tt.ty, f3.Ty)
+		})
+	}
+}
+
+// An empty operand in a positive or chain is dropped, so `|= "" or "foo"`
+// keeps the same lines as `|= "foo"`. Under boolean OR it would keep every
+// line, because every line contains "". Queries depend on the current
+// behavior: query builders that leave an extra or value blank, and dashboards
+// that put optional text variables into a chain such as
+// `|= "$search" or "$search2"`. If the behavior changed, those queries would
+// start returning every line.
+func TestOrLineFilterEmptyOperandIsIgnored(t *testing.T) {
+	t.Parallel()
+	lines := []string{"foo", "bar", "baz", "foo bar"}
+	for _, tt := range []struct {
+		q    string
+		kept []string
+	}{
+		{`{app="foo"} |= "" or "foo"`, []string{"foo", "foo bar"}},
+		{`{app="foo"} |= "foo" or ""`, []string{"foo", "foo bar"}},
+		{`{app="foo"} |= "foo" or "" or "baz"`, []string{"foo", "baz", "foo bar"}},
+		{"{app=\"foo\"} |= `foo` or `` or ``", []string{"foo", "foo bar"}},
+		{`{app="foo"} |~ "" or "foo"`, []string{"foo", "foo bar"}},
+		{`{app="foo"} |= "foo" or "" |= "bar"`, []string{"foo bar"}},
+		{`{app="foo"} |= "" or ""`, lines},
+	} {
+		t.Run(tt.q, func(t *testing.T) {
+			t.Parallel()
+			expr, err := ParseLogSelector(tt.q, true)
+			require.NoError(t, err)
+			p, err := expr.Pipeline()
+			require.NoError(t, err)
+
+			sp := p.ForStream(labelBar)
+			var kept []string
+			for _, l := range lines {
+				if _, _, ok := sp.Process(0, log.UnsafeBytes{UnsafeData: []byte(l)}, labels.EmptyLabels()); ok {
+					kept = append(kept, l)
+				}
+			}
+			require.Equal(t, tt.kept, kept)
 		})
 	}
 }
@@ -917,7 +965,7 @@ func BenchmarkContainsFilter(b *testing.B) {
 			sp := p.ForStream(labelBar)
 			for i := 0; i < b.N; i++ {
 				for _, line := range lines {
-					sp.Process(0, line, labels.EmptyLabels())
+					sp.Process(0, log.UnsafeBytes{UnsafeData: line}, labels.EmptyLabels())
 				}
 			}
 		})
@@ -1329,18 +1377,18 @@ func TestMultiStageExpr_PushableLineFilters_WithoutPushableLineFilters(t *testin
 				restStreamPipeline := restPipeline.ForStream(streamLabels)
 
 				for _, line := range slices.Concat(contractLines, test.wantKeep, test.wantDrop) {
-					wantLine, wantLabels, wantOK := originalStreamPipeline.Process(0, []byte(line), metadata)
+					wantLine, wantLabels, wantOK := originalStreamPipeline.Process(0, log.UnsafeBytes{UnsafeData: []byte(line)}, metadata)
 
 					gotOK := pushableFilter == nil || pushableFilter.Filter([]byte(line))
-					var gotLine []byte
+					var gotLine log.UnsafeBytes
 					var gotLabels log.LabelsResult
 					if gotOK {
-						gotLine, gotLabels, gotOK = restStreamPipeline.Process(0, []byte(line), metadata)
+						gotLine, gotLabels, gotOK = restStreamPipeline.Process(0, log.UnsafeBytes{UnsafeData: []byte(line)}, metadata)
 					}
 
 					require.Equal(t, wantOK, gotOK, "line %q, AST rewritten by Pipeline: %v", line, rewritten)
 					if wantOK {
-						require.Equal(t, string(wantLine), string(gotLine), "line %q, AST rewritten by Pipeline: %v", line, rewritten)
+						require.Equal(t, string(wantLine.UnsafeData), string(gotLine.UnsafeData), "line %q, AST rewritten by Pipeline: %v", line, rewritten)
 						require.Equal(t, wantLabels.String(), gotLabels.String(), "line %q, AST rewritten by Pipeline: %v", line, rewritten)
 					}
 				}
@@ -1663,9 +1711,9 @@ func TestMultiStageExpr_PushableLabelFilters(t *testing.T) {
 					}
 					for _, line := range contractLines {
 						for _, metadata := range contractMetadata {
-							_, _, wholeOK := wholeStream.Process(0, []byte(line), metadata)
+							_, _, wholeOK := wholeStream.Process(0, log.UnsafeBytes{UnsafeData: []byte(line)}, metadata)
 							for i, pushableStream := range pushableStreams {
-								_, _, pushableOK := pushableStream.Process(0, []byte(line), metadata)
+								_, _, pushableOK := pushableStream.Process(0, log.UnsafeBytes{UnsafeData: []byte(line)}, metadata)
 								if !pushableOK {
 									require.False(t, wholeOK, "filter %s, stream %s, line %q, metadata %s, AST rewritten by Pipeline: %v", filters[i], streamLabels, line, metadata, rewritten)
 								}
@@ -1815,7 +1863,7 @@ func BenchmarkReorderedPipeline(b *testing.B) {
 
 	b.ResetTimer()
 	for n := 0; n < b.N; n++ {
-		_, _, result = sp.Process(0, logfmtLine, labels.EmptyLabels())
+		_, _, result = sp.Process(0, log.UnsafeBytes{UnsafeData: logfmtLine}, labels.EmptyLabels())
 	}
 }
 
@@ -1928,5 +1976,23 @@ func TestCombineFilters(t *testing.T) {
 		if i > 2 {
 			t.Fatalf("left num isn't a correct number")
 		}
+	}
+}
+
+func TestBinOpExpr_String_VectorMatching(t *testing.T) {
+	for _, q := range []string{
+		`(sum(rate({a="b"}[1m])) * on () sum(rate({c="d"}[1m])))`,
+		`(sum(rate({a="b"}[1m])) * on () group_left sum(rate({c="d"}[1m])))`,
+		`(sum(rate({a="b"}[1m])) * ignoring () group_left sum(rate({c="d"}[1m])))`,
+		`(sum(rate({a="b"}[1m])) * ignoring () group_right (x) sum(rate({c="d"}[1m])))`,
+	} {
+		t.Run(q, func(t *testing.T) {
+			expr, err := ParseExpr(q)
+			require.NoError(t, err)
+
+			reparsed, err := ParseExpr(expr.String())
+			require.NoError(t, err)
+			require.Equal(t, expr, reparsed)
+		})
 	}
 }

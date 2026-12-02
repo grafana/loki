@@ -85,8 +85,9 @@ func TestWorkerGracefulShutdown(t *testing.T) {
 		defer cancel()
 
 		w, err := worker.New(worker.Config{
+			TenantOverrides:  fakeTenantOverrides{},
 			Logger:           log.NewNopLogger(),
-			Bucket:           bucket,
+			IndexBucket:      bucket,
 			Dialer:           wire.NewLocalDialer(schedulerListener, workerListener),
 			Listener:         workerListener,
 			SchedulerAddress: wire.LocalScheduler,
@@ -101,10 +102,10 @@ func TestWorkerGracefulShutdown(t *testing.T) {
 		})
 
 		node := &physical.IndexFilter{
-			NodeID:          ulid.Make(),
-			Tenant:          "tenant",
-			SourceIndexPath: "index/source",
-			ObjectPaths:     []string{"objects/a"},
+			NodeID:           ulid.Make(),
+			Tenant:           "tenant",
+			SourceIndexPaths: []string{"index/source"},
+			ObjectPaths:      []string{"objects/a"},
 		}
 		var graph dag.Graph[physical.Node]
 		graph.Add(node)
@@ -160,3 +161,9 @@ func TestWorkerGracefulShutdown(t *testing.T) {
 type discardRecordWriter struct{}
 
 func (discardRecordWriter) Write(context.Context, arrow.RecordBatch) error { return nil }
+
+// fakeTenantOverrides is a tenant overrides that gives each tenant its own
+// bloom deny list. A tenant that is not in the map has an empty list.
+type fakeTenantOverrides map[string][]string
+
+func (o fakeTenantOverrides) DataObjBloomDenyList(tenant string) []string { return o[tenant] }
