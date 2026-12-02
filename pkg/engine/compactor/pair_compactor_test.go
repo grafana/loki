@@ -28,14 +28,10 @@ import (
 const pairTestSchema = "label:service_name"
 
 // newPairTestCoordinator returns a coordinator of the coupled planner for
-// tenant acme, with log compaction enabled.
+// tenant acme, with compaction enabled.
 func newPairTestCoordinator(t *testing.T, bucket objstore.Bucket, runner *fakeRunner, replacer *fakeReplacer) *coordinator {
 	t.Helper()
-	limits := newFakeLimits("acme")
-	limits.setLog("acme", true)
-	c := newTestCoordinator(t, bucket, runner, replacer, fixedClock(imWindow().Add(time.Hour)), limits)
-	c.cfg.PlannerVersion = plannerVersionCoupled
-	return c
+	return newTestCoordinator(t, bucket, runner, replacer, fixedClock(imWindow().Add(time.Hour)), newFakeLimits("acme"))
 }
 
 // seedPairs adds a pair to the ToC of imWindow for each path. The log object
@@ -197,7 +193,7 @@ func TestPairCompactorPlanAndStart(t *testing.T) {
 		runner := &fakeRunner{respond: responder.respond}
 		replacer := &fakeReplacer{swapped: true}
 		c := newPairTestCoordinator(t, bucket, runner, replacer)
-		c.cfg.LogMaxTaskSize = flagext.Bytes(200)
+		c.cfg.MaxLogTaskSize = flagext.Bytes(200)
 		p := c.newPairCompactor("acme")
 
 		require.Equal(t, 1, p.planAndStart(t.Context()))
@@ -226,7 +222,7 @@ func TestPairCompactorPlanAndStart(t *testing.T) {
 		runner := &fakeRunner{respond: responder.respond}
 		replacer := &fakeReplacer{swapped: true}
 		c := newPairTestCoordinator(t, bucket, runner, replacer)
-		c.cfg.LogMaxTaskSize = flagext.Bytes(200)
+		c.cfg.MaxLogTaskSize = flagext.Bytes(200)
 		p := c.newPairCompactor("acme")
 
 		require.Equal(t, 1, p.planAndStart(t.Context()))
@@ -245,7 +241,7 @@ func TestPairCompactorPlanAndStart(t *testing.T) {
 		runner := &fakeRunner{respond: responder.respond}
 		replacer := &fakeReplacer{swapped: true}
 		c := newPairTestCoordinator(t, bucket, runner, replacer)
-		c.cfg.LogMaxTaskSize = flagext.Bytes(200)
+		c.cfg.MaxLogTaskSize = flagext.Bytes(200)
 		p := c.newPairCompactor("acme")
 
 		require.Equal(t, 1, p.planAndStart(t.Context()))
@@ -476,7 +472,7 @@ func TestPairCompactorPlanAndStart(t *testing.T) {
 		}}
 		c := newPairTestCoordinator(t, bucket, runner, &fakeReplacer{swapped: true})
 		c.cfg.MaxRunningCompactionTasks = 1
-		c.cfg.LogMaxTaskSize = flagext.Bytes(200)
+		c.cfg.MaxLogTaskSize = flagext.Bytes(200)
 		p = c.newPairCompactor("acme")
 
 		require.Equal(t, 2, p.planAndStart(t.Context()))
@@ -537,7 +533,7 @@ func TestPairCompactorPlanAndStart(t *testing.T) {
 		replacer := &fakeReplacer{swapped: true}
 		c := newPairTestCoordinator(t, bucket, runner, replacer)
 		c.cfg.MaxRunningCompactionTasks = 1
-		c.cfg.LogMaxTaskSize = flagext.Bytes(200)
+		c.cfg.MaxLogTaskSize = flagext.Bytes(200)
 		p := c.newPairCompactor("acme")
 
 		require.Equal(t, 1, p.planAndStart(scanCtx))
@@ -726,12 +722,12 @@ func TestPairCompactorRun(t *testing.T) {
 		p.run(ctx)
 	}
 
-	t.Run("run returns without a job while log compaction is disabled", func(t *testing.T) {
+	t.Run("run returns without a job while compaction is disabled", func(t *testing.T) {
 		bucket := objstore.NewInMemBucket()
 		seedPairs(t, bucket, "indexes/a", "indexes/b")
 		runner := &fakeRunner{}
 		c := newPairTestCoordinator(t, bucket, runner, &fakeReplacer{swapped: true})
-		c.limits = newFakeLimits("acme")
+		c.limits = newFakeLimits()
 		p := c.newPairCompactor("acme")
 		p.sleep = func(context.Context, time.Duration) { t.Fatal("run must return before its first sleep") }
 
@@ -740,7 +736,7 @@ func TestPairCompactorRun(t *testing.T) {
 		require.Empty(t, runner.snapshot())
 	})
 
-	t.Run("run commits a merge while log compaction is enabled", func(t *testing.T) {
+	t.Run("run commits a merge while compaction is enabled", func(t *testing.T) {
 		bucket := objstore.NewInMemBucket()
 		seedPairs(t, bucket, "indexes/a", "indexes/b")
 		seedTaskIndex(t, bucket, "indexes/out", map[string]int64{"logs/out": 400})
@@ -753,7 +749,7 @@ func TestPairCompactorRun(t *testing.T) {
 		require.Len(t, replacer.snapshot(), 1)
 	})
 
-	t.Run("disabling log compaction makes run return, after the started job commits and the jobs that did not start stop", func(t *testing.T) {
+	t.Run("disabling compaction makes run return, after the started job commits and the jobs that did not start stop", func(t *testing.T) {
 		bucket := objstore.NewInMemBucket()
 		seedPairs(t, bucket, "indexes/a", "indexes/b", "indexes/c", "indexes/d")
 		seedTaskIndex(t, bucket, "indexes/out", map[string]int64{"logs/out": 400})
@@ -770,7 +766,6 @@ func TestPairCompactorRun(t *testing.T) {
 		c := newPairTestCoordinator(t, bucket, runner, replacer)
 		c.cfg.MaxRunningCompactionTasks = 1
 		limits := newFakeLimits("acme")
-		limits.setLog("acme", true)
 		c.limits = limits
 		p := c.newPairCompactor("acme")
 		var sleeps int
@@ -778,7 +773,7 @@ func TestPairCompactorRun(t *testing.T) {
 			sleeps++
 			<-started
 			waitForQueuedWaits(p.slots, 1)
-			limits.setLog("acme", false)
+			limits.setEnabled("acme", false)
 			// Unblock the started job only after run stopped the job that
 			// waits for its slot. Otherwise that job could take the slot
 			// first.

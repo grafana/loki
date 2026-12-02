@@ -74,7 +74,7 @@ func forEachIndexPointer(
 		}
 
 		reader.Reset(indexpointers.ReaderOptions{
-			Columns: sec.Columns(),
+			ProjectedColumns: sec.Columns(),
 			Predicates: []indexpointers.Predicate{
 				indexpointers.WhereTimeRangeOverlapsWith(colMinTimestamp, colMaxTimestamp, sStart, sEnd),
 			},

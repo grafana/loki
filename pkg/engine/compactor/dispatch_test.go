@@ -21,7 +21,7 @@ import (
 	"github.com/grafana/loki/v3/pkg/engine/internal/workflow"
 )
 
-func TestPlanDispatcherRunToCompletion(t *testing.T) {
+func TestPlanDispatcherRunAdmitted(t *testing.T) {
 	// Each plan has its own window, so a runner can tell the plans apart.
 	plans := []*physical.Plan{
 		buildIndexMergePlan("acme", time.Unix(0, 0), indexMergeTask{spec: &compactionv2pb.TaskSpec{}}),
@@ -51,7 +51,7 @@ func TestPlanDispatcherRunToCompletion(t *testing.T) {
 			return []v2.ResultArtifact{{Path: fmt.Sprintf("indexes/out-%d", taskOf(plan))}}, nil
 		}, 0)
 
-		artifacts, err := d.RunToCompletion(t.Context(), "acme", plans)
+		artifacts, err := d.RunAdmitted(t.Context(), "acme", plans, nil)
 		require.NoError(t, err)
 		require.Equal(t, [][]v2.ResultArtifact{
 			{{Path: "indexes/out-0"}},
@@ -68,7 +68,7 @@ func TestPlanDispatcherRunToCompletion(t *testing.T) {
 			}, nil
 		}, 0)
 
-		artifacts, err := d.RunToCompletion(t.Context(), "acme", plans[:2])
+		artifacts, err := d.RunAdmitted(t.Context(), "acme", plans[:2], nil)
 		require.NoError(t, err)
 		require.Equal(t, [][]v2.ResultArtifact{
 			{{Path: "indexes/out-0-b"}, {Path: "indexes/out-0-a"}},
@@ -85,7 +85,7 @@ func TestPlanDispatcherRunToCompletion(t *testing.T) {
 			buildDeletionSweepPlan("acme", false),
 		}
 
-		_, err := d.RunToCompletion(t.Context(), "acme", mixed)
+		_, err := d.RunAdmitted(t.Context(), "acme", mixed, nil)
 		require.NoError(t, err)
 		var actors [][]string
 		for _, call := range runner.snapshot() {
@@ -103,7 +103,7 @@ func TestPlanDispatcherRunToCompletion(t *testing.T) {
 		runner := &fakeRunner{}
 		d, _ := newDispatcher(runner.run, 3)
 
-		_, err := d.RunToCompletion(t.Context(), "acme", []*physical.Plan{physical.FromGraph(dag.Graph[physical.Node]{})})
+		_, err := d.RunAdmitted(t.Context(), "acme", []*physical.Plan{physical.FromGraph(dag.Graph[physical.Node]{})}, nil)
 		require.EqualError(t, err, "compaction plan root: plan has no root node")
 		require.Empty(t, runner.snapshot())
 	})
@@ -127,7 +127,7 @@ func TestPlanDispatcherRunToCompletion(t *testing.T) {
 				return []v2.ResultArtifact{{Path: "indexes/out"}}, nil
 			}, 0)
 
-			artifacts, err := d.RunToCompletion(t.Context(), "acme", plans)
+			artifacts, err := d.RunAdmitted(t.Context(), "acme", plans, nil)
 			require.ErrorContains(t, err, tc.wantErr)
 			if tc.err != nil {
 				require.ErrorIs(t, err, tc.err)
@@ -140,7 +140,7 @@ func TestPlanDispatcherRunToCompletion(t *testing.T) {
 		runner := &fakeRunner{failOnCall: 1}
 		d, counter := newDispatcher(runner.run, 1)
 
-		artifacts, err := d.RunToCompletion(t.Context(), "acme", plans[:1])
+		artifacts, err := d.RunAdmitted(t.Context(), "acme", plans[:1], nil)
 		require.NoError(t, err)
 		require.Equal(t, [][]v2.ResultArtifact{{{Path: "indexes/tenants/test/aa/artifact-02"}}}, artifacts)
 		require.Equal(t, 1.0, attempts(counter, attemptOutcomeRetry))
@@ -152,7 +152,7 @@ func TestPlanDispatcherRunToCompletion(t *testing.T) {
 		runner := &fakeRunner{err: errors.New("boom")}
 		d, counter := newDispatcher(runner.run, 0)
 
-		_, err := d.RunToCompletion(t.Context(), "acme", plans[:1])
+		_, err := d.RunAdmitted(t.Context(), "acme", plans[:1], nil)
 		require.EqualError(t, err, "index-merge job: boom (attempts: 1)")
 		require.Len(t, runner.snapshot(), 1)
 		require.Equal(t, 1.0, attempts(counter, attemptOutcomeFailed))
@@ -168,7 +168,7 @@ func TestPlanDispatcherRunToCompletion(t *testing.T) {
 			return []v2.ResultArtifact{{Path: "indexes/out"}}, nil
 		}, 1)
 
-		artifacts, err := d.RunToCompletion(t.Context(), "acme", plans[:1])
+		artifacts, err := d.RunAdmitted(t.Context(), "acme", plans[:1], nil)
 		require.NoError(t, err)
 		require.Equal(t, [][]v2.ResultArtifact{{{Path: "indexes/out"}}}, artifacts)
 		require.Equal(t, 1.0, attempts(counter, attemptOutcomeRetry))
@@ -179,7 +179,7 @@ func TestPlanDispatcherRunToCompletion(t *testing.T) {
 		runner := &fakeRunner{err: errors.New("boom")}
 		d, _ := newDispatcher(runner.run, 2)
 
-		_, err := d.RunToCompletion(t.Context(), "acme", plans[:1])
+		_, err := d.RunAdmitted(t.Context(), "acme", plans[:1], nil)
 		require.Error(t, err)
 		calls := runner.snapshot()
 		require.Len(t, calls, 3)
@@ -192,7 +192,7 @@ func TestPlanDispatcherRunToCompletion(t *testing.T) {
 		runner := &fakeRunner{err: errors.New("boom")}
 		d, counter := newDispatcher(runner.run, 2)
 
-		artifacts, err := d.RunToCompletion(t.Context(), "acme", plans[:1])
+		artifacts, err := d.RunAdmitted(t.Context(), "acme", plans[:1], nil)
 		require.EqualError(t, err, "index-merge job: boom (attempts: 3)")
 		require.Nil(t, artifacts)
 		require.Len(t, runner.snapshot(), 3)
@@ -216,7 +216,7 @@ func TestPlanDispatcherRunToCompletion(t *testing.T) {
 			return nil, ctx.Err()
 		}, 1)
 
-		_, err := d.RunToCompletion(t.Context(), "acme", plans[:2])
+		_, err := d.RunAdmitted(t.Context(), "acme", plans[:2], nil)
 		require.EqualError(t, err, "index-merge job: boom (attempts: 2)")
 		require.Equal(t, int32(1), siblingCalls.Load())
 		require.Equal(t, 1.0, attempts(counter, attemptOutcomeRetry))
@@ -233,7 +233,7 @@ func TestPlanDispatcherRunToCompletion(t *testing.T) {
 		}}
 		d, counter := newDispatcher(runner.run, 3)
 
-		_, err := d.RunToCompletion(ctx, "acme", plans[:1])
+		_, err := d.RunAdmitted(ctx, "acme", plans[:1], nil)
 		require.EqualError(t, err, "index-merge job: boom (attempts: 1, retries stopped: context canceled)")
 		require.NotErrorIs(t, err, context.Canceled)
 		require.Len(t, runner.snapshot(), 1)
@@ -252,7 +252,7 @@ func TestPlanDispatcherRunToCompletion(t *testing.T) {
 			return []v2.ResultArtifact{{Path: fmt.Sprintf("indexes/out-%d", taskOf(plan))}}, nil
 		}, 3)
 
-		artifacts, err := d.RunToCompletion(ctx, "acme", plans[:2])
+		artifacts, err := d.RunAdmitted(ctx, "acme", plans[:2], nil)
 		require.NoError(t, err)
 		require.Equal(t, [][]v2.ResultArtifact{{{Path: "indexes/out-0"}}, {{Path: "indexes/out-1"}}}, artifacts)
 		require.NoError(t, runCtxErr.Load(), "attempts must not see the cancellation of the caller")
@@ -271,7 +271,7 @@ func TestPlanDispatcherRunToCompletion(t *testing.T) {
 			return []v2.ResultArtifact{{Path: "indexes/out"}}, nil
 		}, 2)
 
-		artifacts, err := d.RunToCompletion(ctx, "acme", plans[:1])
+		artifacts, err := d.RunAdmitted(ctx, "acme", plans[:1], nil)
 		require.NoError(t, err)
 		require.Equal(t, [][]v2.ResultArtifact{{{Path: "indexes/out"}}}, artifacts)
 		require.NoError(t, runCtxErr.Load(), "the retry must not see the cancellation of the caller")
@@ -286,7 +286,7 @@ func TestPlanDispatcherRunToCompletion(t *testing.T) {
 		d := newPlanDispatcher(log.NewNopLogger(), runner.run, 0, 2, retryBackoff, counter)
 
 		start := time.Now()
-		_, err := d.RunToCompletion(t.Context(), "acme", plans[:1])
+		_, err := d.RunAdmitted(t.Context(), "acme", plans[:1], nil)
 		require.EqualError(t, err, "index-merge job: boom (attempts: 3)")
 		require.GreaterOrEqual(t, time.Since(start), 100*time.Millisecond)
 		require.Len(t, runner.snapshot(), 3)
@@ -302,12 +302,89 @@ func TestPlanDispatcherRunToCompletion(t *testing.T) {
 		}}
 		d := newPlanDispatcher(log.NewNopLogger(), runner.run, 0, 3, retryBackoff, counter)
 
-		_, err := d.RunToCompletion(ctx, "acme", plans[:1])
+		_, err := d.RunAdmitted(ctx, "acme", plans[:1], nil)
 		require.EqualError(t, err, "index-merge job: boom (attempts: 1, retries stopped: context canceled)")
 		require.NotErrorIs(t, err, context.Canceled)
 		require.Len(t, runner.snapshot(), 1)
 		require.Equal(t, 0.0, attempts(counter, attemptOutcomeRetry))
 		require.Equal(t, 1.0, attempts(counter, attemptOutcomeFailed))
+	})
+
+	t.Run("with an admit function", func(t *testing.T) {
+		plans := []*physical.Plan{
+			buildIndexMergePlan("acme", time.Unix(0, 0), indexMergeTask{spec: &compactionv2pb.TaskSpec{}}),
+			buildIndexMergePlan("acme", time.Unix(0, 1), indexMergeTask{spec: &compactionv2pb.TaskSpec{}}),
+		}
+		newDispatcher := func(run runFunc, maxRetries int) *planDispatcher {
+			counter := newCoordinatorMetrics(prometheus.NewRegistry()).taskAttemptsTotal
+			retryBackoff := backoff.Config{MinBackoff: time.Millisecond, MaxBackoff: time.Millisecond}
+			return newPlanDispatcher(log.NewNopLogger(), run, 0, maxRetries, retryBackoff, counter)
+		}
+		succeed := func(context.Context, workflow.Options, *physical.Plan) ([]v2.ResultArtifact, error) {
+			return []v2.ResultArtifact{{Path: "indexes/out"}}, nil
+		}
+		slotAdmit := func(slots *taskSlots) admitFunc {
+			return func(ctx context.Context) (func(), error) { return slots.acquire(ctx, logMergePriority(1)) }
+		}
+
+		t.Run("returns the admission error and runs no plan", func(t *testing.T) {
+			var runs atomic.Int32
+			d := newDispatcher(func(ctx context.Context, opts workflow.Options, plan *physical.Plan) ([]v2.ResultArtifact, error) {
+				runs.Inc()
+				return succeed(ctx, opts, plan)
+			}, 0)
+			admitErr := errors.New("no slot")
+
+			_, err := d.RunAdmitted(t.Context(), "acme", plans, func(context.Context) (func(), error) { return nil, admitErr })
+			require.ErrorIs(t, err, admitErr)
+			require.Zero(t, runs.Load())
+		})
+
+		t.Run("releases each slot once after the last attempt of its plan", func(t *testing.T) {
+			var attempts atomic.Int32
+			d := newDispatcher(func(ctx context.Context, opts workflow.Options, plan *physical.Plan) ([]v2.ResultArtifact, error) {
+				if attempts.Inc()%2 == 1 {
+					return nil, errors.New("attempt failed")
+				}
+				return succeed(ctx, opts, plan)
+			}, 1)
+			slots := newTaskSlots(1)
+
+			_, err := d.RunAdmitted(t.Context(), "acme", plans, slotAdmit(slots))
+			require.NoError(t, err)
+			require.Equal(t, int32(4), attempts.Load())
+			requireFreeSlots(t, slots, 1)
+		})
+
+		t.Run("a failed plan fails the run and leaks no slot", func(t *testing.T) {
+			d := newDispatcher(func(context.Context, workflow.Options, *physical.Plan) ([]v2.ResultArtifact, error) {
+				return nil, errors.New("worker failed")
+			}, 0)
+			slots := newTaskSlots(1)
+
+			_, err := d.RunAdmitted(t.Context(), "acme", plans, slotAdmit(slots))
+			require.Error(t, err)
+			requireFreeSlots(t, slots, 1)
+		})
+
+		t.Run("runs every plan when ctx is cancelled during an admission wait", func(t *testing.T) {
+			slots := newTaskSlots(1)
+			release, err := slots.acquire(t.Context(), logMergePriority(1))
+			require.NoError(t, err)
+			ctx, cancel := context.WithCancel(t.Context())
+			d := newDispatcher(succeed, 0)
+
+			done := make(chan error, 1)
+			go func() {
+				_, err := d.RunAdmitted(ctx, "acme", plans, slotAdmit(slots))
+				done <- err
+			}()
+			requireQueuedWaits(t, slots, len(plans))
+			cancel()
+			release()
+			require.NoError(t, <-done)
+			requireFreeSlots(t, slots, 1)
+		})
 	})
 }
 
@@ -385,82 +462,5 @@ func TestPlanDispatcherRunPlanWithRetries(t *testing.T) {
 		require.Equal(t, 1.0, testutil.ToFloat64(counter.WithLabelValues("index-merge", attemptOutcomeCancelled)))
 		require.Equal(t, 0.0, testutil.ToFloat64(counter.WithLabelValues("index-merge", attemptOutcomeRetry)))
 		require.Equal(t, 0.0, testutil.ToFloat64(counter.WithLabelValues("index-merge", attemptOutcomeFailed)))
-	})
-}
-
-func TestPlanDispatcherRunAdmitted(t *testing.T) {
-	plans := []*physical.Plan{
-		buildIndexMergePlan("acme", time.Unix(0, 0), indexMergeTask{spec: &compactionv2pb.TaskSpec{}}),
-		buildIndexMergePlan("acme", time.Unix(0, 1), indexMergeTask{spec: &compactionv2pb.TaskSpec{}}),
-	}
-	newDispatcher := func(run runFunc, maxRetries int) *planDispatcher {
-		counter := newCoordinatorMetrics(prometheus.NewRegistry()).taskAttemptsTotal
-		retryBackoff := backoff.Config{MinBackoff: time.Millisecond, MaxBackoff: time.Millisecond}
-		return newPlanDispatcher(log.NewNopLogger(), run, 0, maxRetries, retryBackoff, counter)
-	}
-	succeed := func(context.Context, workflow.Options, *physical.Plan) ([]v2.ResultArtifact, error) {
-		return []v2.ResultArtifact{{Path: "indexes/out"}}, nil
-	}
-	slotAdmit := func(slots *taskSlots) admitFunc {
-		return func(ctx context.Context) (func(), error) { return slots.acquire(ctx, logMergePriority(1)) }
-	}
-
-	t.Run("returns the admission error and runs no plan", func(t *testing.T) {
-		var runs atomic.Int32
-		d := newDispatcher(func(ctx context.Context, opts workflow.Options, plan *physical.Plan) ([]v2.ResultArtifact, error) {
-			runs.Inc()
-			return succeed(ctx, opts, plan)
-		}, 0)
-		admitErr := errors.New("no slot")
-
-		_, err := d.RunAdmitted(t.Context(), "acme", plans, func(context.Context) (func(), error) { return nil, admitErr })
-		require.ErrorIs(t, err, admitErr)
-		require.Zero(t, runs.Load())
-	})
-
-	t.Run("releases each slot once after the last attempt of its plan", func(t *testing.T) {
-		var attempts atomic.Int32
-		d := newDispatcher(func(ctx context.Context, opts workflow.Options, plan *physical.Plan) ([]v2.ResultArtifact, error) {
-			if attempts.Inc()%2 == 1 {
-				return nil, errors.New("attempt failed")
-			}
-			return succeed(ctx, opts, plan)
-		}, 1)
-		slots := newTaskSlots(1)
-
-		_, err := d.RunAdmitted(t.Context(), "acme", plans, slotAdmit(slots))
-		require.NoError(t, err)
-		require.Equal(t, int32(4), attempts.Load())
-		requireFreeSlots(t, slots, 1)
-	})
-
-	t.Run("a failed plan fails the run and leaks no slot", func(t *testing.T) {
-		d := newDispatcher(func(context.Context, workflow.Options, *physical.Plan) ([]v2.ResultArtifact, error) {
-			return nil, errors.New("worker failed")
-		}, 0)
-		slots := newTaskSlots(1)
-
-		_, err := d.RunAdmitted(t.Context(), "acme", plans, slotAdmit(slots))
-		require.Error(t, err)
-		requireFreeSlots(t, slots, 1)
-	})
-
-	t.Run("runs every plan when ctx is cancelled during an admission wait", func(t *testing.T) {
-		slots := newTaskSlots(1)
-		release, err := slots.acquire(t.Context(), logMergePriority(1))
-		require.NoError(t, err)
-		ctx, cancel := context.WithCancel(t.Context())
-		d := newDispatcher(succeed, 0)
-
-		done := make(chan error, 1)
-		go func() {
-			_, err := d.RunAdmitted(ctx, "acme", plans, slotAdmit(slots))
-			done <- err
-		}()
-		requireQueuedWaits(t, slots, len(plans))
-		cancel()
-		release()
-		require.NoError(t, <-done)
-		requireFreeSlots(t, slots, 1)
 	})
 }
