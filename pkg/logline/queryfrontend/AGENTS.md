@@ -106,6 +106,10 @@ with every split (`X-Query-Group-Id`, `X-Loki-Query-Group-From` and `-To`). With
 - Later splits send the estimate back. They gate on it without an index-stats call
   and look up their own window, which the hint cache serves until its TTL ends. A
   split that runs after that looks its days up again.
+- A first split that only reads the ingester window still gates on and looks up the
+  group. Without a size gate (a 0 threshold or the `live` header) no estimate goes
+  back, so every split acts as the first, and the hint cache answers the days that
+  earlier splits looked up.
 - The filter still uses each split's own ingester cutoff.
 
 ### Pass-through intervals don't wait for the lookup

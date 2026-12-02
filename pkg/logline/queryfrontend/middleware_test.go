@@ -5738,3 +5738,32 @@ func TestPrefetch_QueryGroupLookupOutlivesFirstSplit(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, days, delegate.Calls())
 }
+
+func TestPrefetch_QueryGroupFirstSplitWithoutSizeGate(t *testing.T) {
+	now := time.Now().Truncate(time.Millisecond)
+	groupFrom := now.Add(-72 * time.Hour)
+	ms := func(t time.Time) model.Time { return model.TimeFromUnixNano(t.UnixNano()) }
+
+	for name, tc := range map[string]struct {
+		minQueryBytes int64
+		splitStart    time.Time
+	}{
+		"size gate off":                        {minQueryBytes: 0, splitStart: groupFrom.Add(time.Hour)},
+		"split only reads the ingester window": {minQueryBytes: 500, splitStart: now.Add(-time.Hour)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			hp := &mockHintProvider{hints: &hintprovider.Hints{}}
+			querier := buildStatsAwareQuerier(&logproto.IndexStatsResponse{Bytes: 1000}, nil, nil, queryrangebase.HandlerFunc(
+				func(context.Context, queryrangebase.Request) (queryrangebase.Response, error) {
+					return emptyStreamResponse(), nil
+				}))
+			limits := mockLimits{defaultMinQueryBytes: tc.minQueryBytes, groupPlanning: true}
+			handler := buildStack(hp, Config{QueryIngestersWithin: 2 * time.Hour, HintTimeout: 10 * time.Second}, newTestMetrics(), querier, limits)
+			_, err := handler.Do(queryGroupContext(groupFrom, now, ""), newTestLokiRequest(`{job="test"} |= "error"`, tc.splitStart, tc.splitStart.Add(time.Hour)))
+			require.NoError(t, err)
+			require.Eventually(t, func() bool { return hp.Calls() == 1 }, 5*time.Second, 10*time.Millisecond)
+			from, _ := hp.Window()
+			require.Equal(t, ms(groupFrom), from, "the first split looks up the whole group")
+		})
+	}
+}

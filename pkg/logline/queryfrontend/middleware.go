@@ -1061,15 +1061,17 @@ func (h *loglinePrefetchHandler) Do(ctx context.Context, req queryrangebase.Requ
 	readEnd := qb.ReadEnd
 	firstWindowEnd := firstStepWindowEnd(expr, readStart)
 	cutoff := h.ingesterWindowStart(time.Now())
+	group := h.queryGroup(ctx, tenant, mode, req, expr, qt)
+	// The first split of a query group looks up the whole group, even when it
+	// only reads the ingester window itself.
+	firstSplit := group != nil && !group.estimated
 	// A lookup that would read only the ingester window never runs, so the
 	// size estimate would be an index-stats call for nothing. Neither does a
 	// dry-run lookup whose report would score no step.
-	recentOnly := !cutoff.IsZero() && !cutoff.After(readStart)
+	recentOnly := !firstSplit && !cutoff.IsZero() && !cutoff.After(readStart)
 	if mode == ModeDryRun {
 		recentOnly = dryRunScoresNoStep(cutoff, firstWindowEnd)
 	}
-	group := h.queryGroup(ctx, tenant, mode, req, expr, qt)
-	firstSplit := false
 	queryBytes := uint64(0)
 	// The live header is an explicit per-request opt-in. It skips the size
 	// gate so correctness tests can look up hints for small queries. Live
@@ -1086,7 +1088,6 @@ func (h *loglinePrefetchHandler) Do(ctx context.Context, req queryrangebase.Requ
 		}
 		// The group's later splits gate on this estimate, so Grafana sends it
 		// back on them.
-		firstSplit = group != nil && !group.estimated
 		if firstSplit {
 			defer func() {
 				if resp != nil {
