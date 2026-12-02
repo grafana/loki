@@ -25,6 +25,8 @@ type multiBuilder interface {
 	// the caller must stop and read the record again.
 	Append(ctx context.Context, tenant string, stream logproto.Stream, recTime time.Time, offset int64) (AppendResult, error)
 	GetEstimatedSize() int
+	// IsEmpty reports whether no builder holds a record.
+	IsEmpty() bool
 	IsFull() bool
 	// Reset drops the builders. It must not change them, because a flush can
 	// still use the builders that getBuilders returned. flushOffset is the offset
@@ -56,6 +58,11 @@ type processor struct {
 	records        chan *kgo.Record
 	flushCommitter flushCommitter
 
+	// droppedRecordsCommitInterval is how long the processor holds the offset of
+	// dropped records before it commits it, while it buffers no record. Zero
+	// turns it off.
+	droppedRecordsCommitInterval time.Duration
+
 	// lastOffset contains the offset of the last record processed (appended or
 	// dropped). A flush commits it and raises the ToC watermarks to it.
 	lastOffset int64
@@ -75,8 +82,8 @@ type processor struct {
 	maxBuilderAge time.Duration
 
 	// firstRecordProcessedAt tracks the wall clock time of the first record that
-	// the processor appended or dropped. It is used to know if the builder has
-	// exceeded the maximum age. It must be reset after each flush.
+	// the processor appended or dropped. It starts the maximum builder age and the
+	// dropped records commit interval. It must be reset after each flush.
 	firstRecordProcessedAt time.Time
 
 	// lastRecordProcessedAt tracks the wall clock time of the last record that
@@ -117,6 +124,7 @@ func newProcessor(
 	flushCommitter flushCommitter,
 	idleFlushTimeout time.Duration,
 	maxBuilderAge time.Duration,
+	droppedRecordsCommitInterval time.Duration,
 	logger log.Logger,
 	reg prometheus.Registerer,
 ) *processor {
@@ -136,6 +144,8 @@ func newProcessor(
 		flushLoopDone:    make(chan struct{}),
 		metrics:          newMetrics(reg),
 		logger:           logger,
+
+		droppedRecordsCommitInterval: droppedRecordsCommitInterval,
 	}
 	p.BasicService = services.NewBasicService(p.starting, p.running, p.stopping).WithName("dataobj-builder-processor")
 	return p
@@ -250,6 +260,13 @@ func (p *processor) processRecord(ctx context.Context, rec *kgo.Record) error {
 	now := time.Now()
 	p.observeRecord(rec, now)
 
+	if p.shouldCommitDroppedRecords(now) {
+		// No builder holds a record, so the flush writes nothing and only commits the offset.
+		if enqueued := p.enqueueFlush(ctx, flushReasonDroppedRecords); !enqueued {
+			return errStopProcessing
+		}
+	}
+
 	// Try to decode the stream in the record.
 	tenant := string(rec.Key)
 	stream, err := p.decoder.DecodeWithoutLabels(rec.Value)
@@ -304,6 +321,16 @@ func (p *processor) shouldFlushDueToMaxAge() bool {
 	return p.maxBuilderAge > 0 &&
 		!p.firstRecordProcessedAt.IsZero() &&
 		time.Since(p.firstRecordProcessedAt) > p.maxBuilderAge
+}
+
+// shouldCommitDroppedRecords reports whether the dropped records commit interval
+// passed since the first processed record of this flush cycle. The builders
+// must be empty, so that the commit cannot pass a buffered record.
+func (p *processor) shouldCommitDroppedRecords(now time.Time) bool {
+	return p.droppedRecordsCommitInterval > 0 &&
+		!p.firstRecordProcessedAt.IsZero() &&
+		now.Sub(p.firstRecordProcessedAt) > p.droppedRecordsCommitInterval &&
+		p.builder.IsEmpty()
 }
 
 func (p *processor) needsIdleFlush() bool {

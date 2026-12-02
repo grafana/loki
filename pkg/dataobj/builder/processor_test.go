@@ -54,7 +54,7 @@ func TestProcessor_BuilderMaxAge(t *testing.T) {
 			reg            = prometheus.NewRegistry()
 			m              = newTestMultiBuilder()
 			flushCommitter = &mockFlushCommitter{}
-			proc           = newProcessor(m, nil, flushCommitter, 5*time.Minute, 30*time.Minute, log.NewNopLogger(), reg)
+			proc           = newProcessor(m, nil, flushCommitter, 5*time.Minute, 30*time.Minute, 0, log.NewNopLogger(), reg)
 		)
 		startTestFlushLoop(ctx, t, proc)
 
@@ -105,7 +105,7 @@ func TestProcessor_FlushesWhenBuilderFull(t *testing.T) {
 			reg            = prometheus.NewRegistry()
 			m              = newTestMultiBuilder()
 			flushCommitter = &mockFlushCommitter{}
-			proc           = newProcessor(m, nil, flushCommitter, 5*time.Minute, 30*time.Minute, log.NewNopLogger(), reg)
+			proc           = newProcessor(m, nil, flushCommitter, 5*time.Minute, 30*time.Minute, 0, log.NewNopLogger(), reg)
 		)
 		startTestFlushLoop(ctx, t, proc)
 
@@ -140,7 +140,7 @@ func TestPartitionProcessor_IdleFlush(t *testing.T) {
 			reg            = prometheus.NewRegistry()
 			m              = newTestMultiBuilder()
 			flushCommitter = &mockFlushCommitter{}
-			proc           = newProcessor(m, nil, flushCommitter, 5*time.Minute, 30*time.Minute, log.NewNopLogger(), reg)
+			proc           = newProcessor(m, nil, flushCommitter, 5*time.Minute, 30*time.Minute, 0, log.NewNopLogger(), reg)
 		)
 		startTestFlushLoop(ctx, t, proc)
 
@@ -207,7 +207,7 @@ func TestPartitionProcessor_Flush(t *testing.T) {
 				reg            = prometheus.NewRegistry()
 				m              = newTestMultiBuilder()
 				flushCommitter = &mockFlushCommitter{}
-				proc           = newProcessor(m, nil, flushCommitter, 5*time.Minute, 30*time.Minute, log.NewNopLogger(), reg)
+				proc           = newProcessor(m, nil, flushCommitter, 5*time.Minute, 30*time.Minute, 0, log.NewNopLogger(), reg)
 			)
 			startTestFlushLoop(ctx, t, proc)
 
@@ -240,7 +240,7 @@ func TestPartitionProcessor_Flush(t *testing.T) {
 				reg            = prometheus.NewRegistry()
 				m              = newTestMultiBuilder()
 				flushCommitter = &failureFlushCommitter{}
-				proc           = newProcessor(m, nil, flushCommitter, 5*time.Minute, 30*time.Minute, log.NewNopLogger(), reg)
+				proc           = newProcessor(m, nil, flushCommitter, 5*time.Minute, 30*time.Minute, 0, log.NewNopLogger(), reg)
 			)
 			stop := startTestFlushLoop(ctx, t, proc)
 
@@ -274,7 +274,7 @@ func TestPartitionProcessor_Flush(t *testing.T) {
 				reg            = prometheus.NewRegistry()
 				m              = newTestMultiBuilder()
 				flushCommitter = &fixedErrFlushCommitter{err: errors.New("mock error"), waitForCancel: true}
-				proc           = newProcessor(m, nil, flushCommitter, 5*time.Minute, 30*time.Minute, log.NewNopLogger(), reg)
+				proc           = newProcessor(m, nil, flushCommitter, 5*time.Minute, 30*time.Minute, 0, log.NewNopLogger(), reg)
 			)
 			stop := startTestFlushLoop(ctx, t, proc)
 
@@ -298,7 +298,7 @@ func TestPartitionProcessor_Flush(t *testing.T) {
 				reg            = prometheus.NewRegistry()
 				m              = newTestMultiBuilder()
 				flushCommitter = &fixedErrFlushCommitter{err: context.Canceled}
-				proc           = newProcessor(m, nil, flushCommitter, 5*time.Minute, 30*time.Minute, log.NewNopLogger(), reg)
+				proc           = newProcessor(m, nil, flushCommitter, 5*time.Minute, 30*time.Minute, 0, log.NewNopLogger(), reg)
 			)
 			stop := startTestFlushLoop(ctx, t, proc)
 
@@ -323,7 +323,7 @@ func TestPartitionProcessor_FlushSplitsAcrossTenantsAndWindows(t *testing.T) {
 			reg            = prometheus.NewRegistry()
 			m              = newTestMultiBuilder()
 			flushCommitter = &mockFlushCommitter{}
-			proc           = newProcessor(m, nil, flushCommitter, 5*time.Minute, 30*time.Minute, log.NewNopLogger(), reg)
+			proc           = newProcessor(m, nil, flushCommitter, 5*time.Minute, 30*time.Minute, 0, log.NewNopLogger(), reg)
 		)
 		startTestFlushLoop(ctx, t, proc)
 
@@ -354,7 +354,7 @@ func TestProcessor_ConsumeDuringFlush(t *testing.T) {
 	newProc := func(records chan *kgo.Record) (*processor, *mockMultiBuilder, *gatedFlushCommitter) {
 		m := newTestMultiBuilder()
 		flushCommitter := newGatedFlushCommitter()
-		proc := newProcessor(m, records, flushCommitter, 5*time.Minute, 30*time.Minute, log.NewNopLogger(), prometheus.NewRegistry())
+		proc := newProcessor(m, records, flushCommitter, 5*time.Minute, 30*time.Minute, 0, log.NewNopLogger(), prometheus.NewRegistry())
 		return proc, m, flushCommitter
 	}
 	// waitRun fails the test if Run does not return within a minute of fake
@@ -761,7 +761,7 @@ func runWithRealStack(t *testing.T, recordsByFlush [][]*kgo.Record) (map[string]
 			MultiObjectBuilder: NewMultiObjectBuilder(stack.factory, stack.targetSize, stack.watermarks, testOverrides{}),
 			fullAfter:          len(recordsByFlush[0]),
 		}
-		proc = newProcessor(m, records, stack.flushCommitter, time.Hour, 0, log.NewNopLogger(), prometheus.NewRegistry())
+		proc = newProcessor(m, records, stack.flushCommitter, time.Hour, 0, 0, log.NewNopLogger(), prometheus.NewRegistry())
 		ran  = make(chan error, 1)
 	)
 	go func() { ran <- proc.Run(t.Context()) }()
@@ -863,7 +863,7 @@ func TestProcessor_AppendErrors(t *testing.T) {
 	rec := testWindow1.Add(6 * time.Hour)
 	newProc := func(factory *testBuilderFactory) *processor {
 		m := NewMultiObjectBuilder(factory, math.MaxInt, newTestWatermarks(), constThreshold(testLateThreshold))
-		return newProcessor(m, make(chan *kgo.Record), &mockFlushCommitter{}, time.Hour, 0, log.NewNopLogger(), prometheus.NewRegistry())
+		return newProcessor(m, make(chan *kgo.Record), &mockFlushCommitter{}, time.Hour, 0, 0, log.NewNopLogger(), prometheus.NewRegistry())
 	}
 	newRecord := func(t *testing.T, offset int64) *kgo.Record {
 		stream := lateAndFreshStream(rec, "1")
@@ -900,7 +900,7 @@ func TestProcessor_AppendErrors(t *testing.T) {
 	t.Run("does not count the record as processed when the error is unrecoverable", func(t *testing.T) {
 		watermarks := newBucketWatermarks(failingBucket{Bucket: objstore.NewInMemBucket(), err: errors.New("boom")})
 		m := NewMultiObjectBuilder(newTestBuilderFactory(), math.MaxInt, watermarks, constThreshold(testLateThreshold))
-		p := newProcessor(m, make(chan *kgo.Record), &mockFlushCommitter{}, time.Hour, 0, log.NewNopLogger(), prometheus.NewRegistry())
+		p := newProcessor(m, make(chan *kgo.Record), &mockFlushCommitter{}, time.Hour, 0, 0, log.NewNopLogger(), prometheus.NewRegistry())
 		p.lastOffset = 3
 
 		err := p.processRecord(t.Context(), newRecord(t, 5))
@@ -916,5 +916,168 @@ func TestProcessor_AppendErrors(t *testing.T) {
 
 		require.Error(t, err)
 		require.Equal(t, int64(7), p.lastOffset)
+	})
+}
+
+const testDroppedRecordsCommitInterval = time.Minute
+
+func TestProcessor_CommitDroppedRecords(t *testing.T) {
+	// The ToC of tenant "dropped" holds a watermark of 20, so the builder drops
+	// its records up to offset 20. The ToC of tenant "kept" has no watermark.
+	newProc := func(t *testing.T, fc flushCommitter, interval time.Duration, records chan *kgo.Record) (*processor, *mockMultiBuilder) {
+		bucket := objstore.NewInMemBucket()
+		writeTestWatermark(t, bucket, "dropped", testWindow1, 20)
+		m := &mockMultiBuilder{MultiObjectBuilder: NewMultiObjectBuilder(newTestBuilderFactory(), int(testBuilderCfg.TargetObjectSize), newBucketWatermarks(bucket), testOverrides{})}
+		return newProcessor(m, records, fc, 5*time.Minute, time.Hour, interval, log.NewNopLogger(), prometheus.NewRegistry()), m
+	}
+	feed := func(t *testing.T, p *processor, tenant string, offset int64) error {
+		t.Helper()
+		rec := newTestRecord(t, tenant, testWindow1.Add(time.Minute))
+		rec.Offset = offset
+		return p.processRecord(t.Context(), rec)
+	}
+
+	t.Run("commits the last dropped offset once the interval passes when every record is dropped", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			fc := &mockFlushCommitter{}
+			p, _ := newProc(t, fc, testDroppedRecordsCommitInterval, nil)
+			startTestFlushLoop(t.Context(), t, p)
+
+			require.NoError(t, feed(t, p, "dropped", 0))
+			time.Sleep(testDroppedRecordsCommitInterval)
+			require.NoError(t, feed(t, p, "dropped", 1))
+			synctest.Wait()
+			require.Zero(t, fc.flushes)
+
+			time.Sleep(time.Second)
+			require.NoError(t, feed(t, p, "dropped", 2))
+			synctest.Wait()
+
+			require.Equal(t, 1, fc.flushes)
+			require.Zero(t, fc.lastBuilderCount)
+			require.Equal(t, int64(1), fc.lastOffset)
+			require.Equal(t, flushReasonDroppedRecords, fc.lastReason)
+		})
+	})
+
+	t.Run("never commits dropped records when the interval is zero", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			fc := &mockFlushCommitter{}
+			p, _ := newProc(t, fc, 0, nil)
+			startTestFlushLoop(t.Context(), t, p)
+
+			require.NoError(t, feed(t, p, "dropped", 0))
+			time.Sleep(10 * testDroppedRecordsCommitInterval)
+			require.NoError(t, feed(t, p, "dropped", 1))
+			synctest.Wait()
+
+			require.Zero(t, fc.flushes)
+		})
+	})
+
+	t.Run("commits the last dropped offset at the idle timeout when records stop", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			fc := &mockFlushCommitter{}
+			records := make(chan *kgo.Record)
+			p, _ := newProc(t, fc, 0, records)
+			ctx, cancel := context.WithCancel(t.Context())
+			ran := make(chan error, 1)
+			go func() { ran <- p.Run(ctx) }()
+
+			for offset := range int64(4) {
+				rec := newTestRecord(t, "dropped", testWindow1.Add(time.Minute))
+				rec.Offset = offset
+				records <- rec
+			}
+			time.Sleep(11 * time.Minute)
+			synctest.Wait()
+			cancel()
+
+			require.NoError(t, <-ran)
+			require.Equal(t, 1, fc.flushes)
+			require.Zero(t, fc.lastBuilderCount)
+			require.Equal(t, int64(3), fc.lastOffset)
+			require.Equal(t, flushReasonIdle, fc.lastReason)
+		})
+	})
+
+	t.Run("does not commit while a record is buffered", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			fc := &mockFlushCommitter{}
+			p, m := newProc(t, fc, testDroppedRecordsCommitInterval, nil)
+			startTestFlushLoop(t.Context(), t, p)
+
+			require.NoError(t, feed(t, p, "kept", 0))
+			for offset := int64(1); offset <= 5; offset++ {
+				time.Sleep(testDroppedRecordsCommitInterval)
+				require.NoError(t, feed(t, p, "dropped", offset))
+			}
+			synctest.Wait()
+			require.Zero(t, fc.flushes)
+			require.Len(t, m.getBuilders(), 1)
+
+			require.True(t, p.enqueueFlush(t.Context(), flushReasonIdle))
+			synctest.Wait()
+			require.Equal(t, 1, fc.flushes)
+			require.Equal(t, 1, fc.lastBuilderCount)
+			require.Equal(t, int64(5), fc.lastOffset)
+		})
+	})
+
+	t.Run("commits dropped records again after the buffered record is flushed", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			fc := &mockFlushCommitter{}
+			p, _ := newProc(t, fc, testDroppedRecordsCommitInterval, nil)
+			startTestFlushLoop(t.Context(), t, p)
+
+			require.NoError(t, feed(t, p, "kept", 0))
+			require.True(t, p.enqueueFlush(t.Context(), flushReasonIdle))
+			require.NoError(t, feed(t, p, "dropped", 1))
+			time.Sleep(2 * testDroppedRecordsCommitInterval)
+			require.NoError(t, feed(t, p, "dropped", 2))
+			synctest.Wait()
+
+			require.Equal(t, 2, fc.flushes)
+			require.Zero(t, fc.lastBuilderCount)
+			require.Equal(t, int64(1), fc.lastOffset)
+			require.Equal(t, flushReasonDroppedRecords, fc.lastReason)
+		})
+	})
+
+	t.Run("stops processing when the commit of dropped records fails", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			p, _ := newProc(t, &fixedErrFlushCommitter{err: errors.New("mock error")}, testDroppedRecordsCommitInterval, nil)
+			startTestFlushLoop(t.Context(), t, p)
+
+			require.NoError(t, feed(t, p, "dropped", 0))
+			time.Sleep(2 * testDroppedRecordsCommitInterval)
+			require.NoError(t, feed(t, p, "dropped", 1))
+			synctest.Wait()
+			require.ErrorContains(t, <-p.flushFailed, "dropped_records flush up to offset 0: mock error")
+
+			time.Sleep(2 * testDroppedRecordsCommitInterval)
+			require.ErrorIs(t, feed(t, p, "dropped", 2), errStopProcessing)
+		})
+	})
+
+	t.Run("commits the last dropped offset and writes no object with the real flush committer", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			stack := newRealStack(t)
+			bucket := objstore.NewInMemBucket()
+			writeTestWatermark(t, bucket, "dropped", testWindow1, 20)
+			m := NewMultiObjectBuilder(stack.factory, stack.targetSize, newBucketWatermarks(bucket), testOverrides{})
+			p := newProcessor(m, nil, stack.flushCommitter, 5*time.Minute, time.Hour, testDroppedRecordsCommitInterval, log.NewNopLogger(), prometheus.NewRegistry())
+			startTestFlushLoop(t.Context(), t, p)
+
+			for offset := range int64(10) {
+				require.NoError(t, feed(t, p, "dropped", offset))
+			}
+			time.Sleep(2 * testDroppedRecordsCommitInterval)
+			require.NoError(t, feed(t, p, "dropped", 10))
+			synctest.Wait()
+
+			require.Equal(t, []int64{9}, stack.committer.offsets)
+			require.Empty(t, stack.bucket.Objects())
+		})
 	})
 }

@@ -69,6 +69,20 @@ A ToC never has the pointer without the watermark, and never has the watermark w
 When a write fails because the watermark is not the expected one, the builder stops and restarts.
 It reads the real watermarks again and goes on from the last commit.
 
+## Commit of dropped records
+
+A builder can drop every record it reads, for example in a replay that the watermarks already cover.
+It buffers nothing, so it never flushes and commits only at the maximum builder age.
+A restart before then reads the dropped records again.
+
+While the builder buffers no record, it commits the offset of the last processed record.
+It does this once `-dataobj.builder.dropped-records-commit-interval` passes since the first record of the flush cycle.
+This flush has no data object builders, so it writes no object, index or ToC entry.
+
+The builder never does this while it buffers a record.
+Every flush takes all buffered records and the offset of the last processed record together.
+So a commit never passes a record that is not flushed.
+
 ## Example scenarios
 
 All scenarios use one partition, one 12-hour window, and two tenants, A and B.

@@ -255,6 +255,12 @@ func (m *MultiObjectBuilder) IsFull() bool {
 	return m.GetEstimatedSize() > m.maxBufferedBytes
 }
 
+// IsEmpty reports whether no builder holds a record. A builder enters the map
+// only after an append succeeded, so the check does not sum the sizes.
+func (m *MultiObjectBuilder) IsEmpty() bool {
+	return len(m.buildersByToc) == 0
+}
+
 func (m *MultiObjectBuilder) GetEstimatedSize() int {
 	size := 0
 	for _, t := range m.buildersByToc {
