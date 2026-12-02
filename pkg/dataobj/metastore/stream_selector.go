@@ -456,11 +456,12 @@ func (s *streamSelector) refAdmitsPredicates(predicateLabelNames map[string]stru
 	//
 	// The writer adds a label row for every label of every stream with a record in
 	// the section. So a name without a label row can only be structured metadata.
-	// The bloom of that name holds every value of the name in the section. A bloom
-	// has no false negatives. So with no bloom hit, no line has the pair, and the
-	// predicate fails. A bloom hit means that a line may have the pair, so the
-	// predicate passes. A bloom hit is not a proof, because a bloom can hit a pair
-	// that it does not hold.
+	// The bloom of that name holds every value of the name in the section.
+	// A bloom has no false negatives. So with no bloom hit, no line has the pair,
+	// and the predicate fails.
+	//
+	// A bloom hit means that a line may have the pair, so the predicate passes.
+	// A bloom hit is not a proof, because a bloom has false positives.
 	for _, p := range s.equalNonEmptyPredicates {
 		if _, isStreamLabel := predicateLabelNames[p.Name]; isStreamLabel {
 			continue
