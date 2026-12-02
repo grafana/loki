@@ -1057,6 +1057,11 @@ func recordEstimatedBytes(ctx context.Context, expr syntax.Expr, from, through t
 }
 
 func (h *loglinePrefetchHandler) Do(ctx context.Context, req queryrangebase.Request) (resp queryrangebase.Response, err error) {
+	// index/stats is the estimate Grafana shows. Refine it with hint ranges
+	// before the round tripper logs it as its own query.
+	if statsReq, ok := req.(*logproto.IndexStatsRequest); ok {
+		return h.doIndexStats(ctx, statsReq)
+	}
 	switch req.(type) {
 	case *queryrange.LokiRequest, *queryrange.LokiInstantRequest, *queryrange.DetectedFieldsRequest:
 	default:
