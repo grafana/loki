@@ -266,183 +266,229 @@ func bitmapIDs(b *memory.Bitmap) []int {
 	return out
 }
 
-func TestScanner_MatcherHits(t *testing.T) {
-	ctx := context.Background()
-	secs, closer := buildLabelBloomSection(t,
-		[]labelPosting{{name: "env", value: "prod", streamID: 1, obj: "/o", section: 0, minTs: 1, maxTs: 1}},
-		[]bloomPosting{{columnName: "trace_id", values: []string{"abc"}, streamID: 1, obj: "/o", section: 0}},
-	)
-	defer closer()
+func TestScanner_PredicateBloomHits(t *testing.T) {
+	t.Run("reports a hit when the bloom holds the predicate value", func(t *testing.T) {
+		secs, closer := buildLabelBloomSection(t,
+			[]labelPosting{{name: "env", value: "prod", streamID: 1, obj: "/o", section: 0, minTs: 1, maxTs: 1}},
+			[]bloomPosting{{columnName: "trace_id", values: []string{"abc"}, streamID: 1, obj: "/o", section: 0}},
+		)
+		defer closer()
 
-	matchers := []*labels.Matcher{labels.MustNewMatcher(labels.MatchEqual, "trace_id", "abc")}
-	ref := postings.SectionRef{ObjectPath: "/o", SectionIndex: 0}
+		got := collectPredicateBloomHits(t, secs, []*labels.Matcher{labels.MustNewMatcher(labels.MatchEqual, "trace_id", "abc")})
 
-	var hitFound bool
-	for _, sec := range secs {
-		hits, _, err := scannerFactory(ctx, t, nil, nil, matchers)(sec).MatcherHits(ctx, matchers)
-		require.NoError(t, err)
-		if _, ok := hits[ref][postings.PredicateValue{Name: "trace_id", Value: "abc"}]; ok {
-			hitFound = true
-		}
-	}
-	require.True(t, hitFound, "bloom for trace_id=abc must test positive")
-}
-
-// TestScanner_MatcherHits_MultiBloomSinglePass verifies the single OR-of-ANDs
-// scan over 3+ distinct-named matchers attributes each hit to its own
-// (name,value) via the row's ColumnName, isolates branches (no cross-name
-// bleed), and excludes a matcher whose value is absent from the bloom.
-func TestScanner_MatcherHits_MultiBloomSinglePass(t *testing.T) {
-	ctx := context.Background()
-	secs, closer := buildLabelBloomSection(t, nil, []bloomPosting{
-		{columnName: "trace_id", values: []string{"abc"}, streamID: 1, obj: "/o", section: 0},
-		{columnName: "span_id", values: []string{"xyz"}, streamID: 1, obj: "/o", section: 0},
-		{columnName: "user_id", values: []string{"u1"}, streamID: 1, obj: "/o", section: 0},
-		{columnName: "region", values: []string{"eu"}, streamID: 1, obj: "/o", section: 0},
+		require.Equal(t, map[postings.PredicateValue]struct{}{{Name: "trace_id", Value: "abc"}: {}}, got)
 	})
-	defer closer()
 
-	matchers := []*labels.Matcher{
-		labels.MustNewMatcher(labels.MatchEqual, "trace_id", "abc"), // present
-		labels.MustNewMatcher(labels.MatchEqual, "span_id", "xyz"),  // present
-		labels.MustNewMatcher(labels.MatchEqual, "user_id", "u1"),   // present
-		labels.MustNewMatcher(labels.MatchEqual, "region", "us"),    // name present, value absent
-		labels.MustNewMatcher(labels.MatchEqual, "absent", "x"),     // name absent entirely
-	}
-	ref := postings.SectionRef{ObjectPath: "/o", SectionIndex: 0}
+	t.Run("attributes each hit to its own name and value when several predicates share one scan", func(t *testing.T) {
+		secs, closer := buildLabelBloomSection(t, nil, []bloomPosting{
+			{columnName: "trace_id", values: []string{"abc"}, streamID: 1, obj: "/o", section: 0},
+			{columnName: "span_id", values: []string{"xyz"}, streamID: 1, obj: "/o", section: 0},
+			{columnName: "user_id", values: []string{"u1"}, streamID: 1, obj: "/o", section: 0},
+			{columnName: "region", values: []string{"eu"}, streamID: 1, obj: "/o", section: 0},
+		})
+		defer closer()
 
-	got := make(map[postings.PredicateValue]struct{})
-	for _, sec := range secs {
-		hits, _, err := scannerFactory(ctx, t, nil, nil, matchers)(sec).MatcherHits(ctx, matchers)
-		require.NoError(t, err)
-		for pv := range hits[ref] {
-			got[pv] = struct{}{}
-		}
-	}
-	require.Equal(t, map[postings.PredicateValue]struct{}{
-		{Name: "trace_id", Value: "abc"}: {},
-		{Name: "span_id", Value: "xyz"}:  {},
-		{Name: "user_id", Value: "u1"}:   {},
-	}, got, "only present (name,value) pairs attribute; wrong-value and absent-name matchers are excluded")
-}
+		got := collectPredicateBloomHits(t, secs, []*labels.Matcher{
+			labels.MustNewMatcher(labels.MatchEqual, "trace_id", "abc"), // present
+			labels.MustNewMatcher(labels.MatchEqual, "span_id", "xyz"),  // present
+			labels.MustNewMatcher(labels.MatchEqual, "user_id", "u1"),   // present
+			labels.MustNewMatcher(labels.MatchEqual, "region", "us"),    // name present, value absent
+			labels.MustNewMatcher(labels.MatchEqual, "absent", "x"),     // name absent entirely
+		})
 
-// TestScanner_MatcherHits_AttributesByValueNotName verifies the OR scan keys
-// hits on the exact value, not just the column name: a section holding the
-// right column but the wrong value yields no hit for that matcher.
-func TestScanner_MatcherHits_AttributesByValueNotName(t *testing.T) {
-	ctx := context.Background()
-	secs, closer := buildLabelBloomSection(t, nil, []bloomPosting{
-		{columnName: "app", values: []string{"loki"}, streamID: 1, obj: "/o", section: 0},
+		require.Equal(t, map[postings.PredicateValue]struct{}{
+			{Name: "trace_id", Value: "abc"}: {},
+			{Name: "span_id", Value: "xyz"}:  {},
+			{Name: "user_id", Value: "u1"}:   {},
+		}, got)
 	})
-	defer closer()
 
-	ref := postings.SectionRef{ObjectPath: "/o", SectionIndex: 0}
-	matchers := []*labels.Matcher{labels.MustNewMatcher(labels.MatchEqual, "app", "mimir")}
+	t.Run("reports no hit when the bloom holds the name with another value", func(t *testing.T) {
+		secs, closer := buildLabelBloomSection(t, nil, []bloomPosting{
+			{columnName: "app", values: []string{"loki"}, streamID: 1, obj: "/o", section: 0},
+		})
+		defer closer()
 
-	for _, sec := range secs {
-		hits, _, err := scannerFactory(ctx, t, nil, nil, matchers)(sec).MatcherHits(ctx, matchers)
-		require.NoError(t, err)
-		_, hit := hits[ref][postings.PredicateValue{Name: "app", Value: "mimir"}]
-		require.False(t, hit, "matching column name but wrong value must not attribute a hit")
-	}
-}
+		got := collectPredicateBloomHits(t, secs, []*labels.Matcher{labels.MustNewMatcher(labels.MatchEqual, "app", "mimir")})
 
-// TestScanner_MatcherHits_DuplicateNameRejected verifies the single-pass scan
-// guards its distinct-name invariant rather than silently mis-attributing.
-func TestScanner_MatcherHits_DuplicateNameRejected(t *testing.T) {
-	secs, closer := buildLabelBloomSection(t, nil, []bloomPosting{
-		{columnName: "app", values: []string{"foo"}, streamID: 1, obj: "/o", section: 0},
+		require.Empty(t, got)
 	})
-	defer closer()
 
-	matchers := []*labels.Matcher{
-		labels.MustNewMatcher(labels.MatchEqual, "app", "foo"),
-		labels.MustNewMatcher(labels.MatchEqual, "app", "bar"),
-	}
-	for _, sec := range secs {
-		_, err := postings.NewScannerReaders(sec, nil, nil, matchers, nil, nil, nil)
-		require.Error(t, err)
-		require.Contains(t, err.Error(), "duplicate equal-predicate name")
+	t.Run("reports hits for the equality predicates only when the types are mixed", func(t *testing.T) {
+		secs, closer := buildLabelBloomSection(t,
+			[]labelPosting{{name: "provider", value: "idology", streamID: 1, obj: "/o", section: 0, minTs: 1, maxTs: 1}},
+			[]bloomPosting{{columnName: "trace_id", values: []string{"abc"}, streamID: 1, obj: "/o", section: 0}},
+		)
+		defer closer()
+
+		got := collectPredicateBloomHits(t, secs, []*labels.Matcher{
+			labels.MustNewMatcher(labels.MatchEqual, "trace_id", "abc"),
+			labels.MustNewMatcher(labels.MatchNotRegexp, "provider", "oth.*"),
+		})
+
+		require.Equal(t, map[postings.PredicateValue]struct{}{{Name: "trace_id", Value: "abc"}: {}}, got)
+	})
+
+	for _, tc := range []struct {
+		name       string
+		predicates []*labels.Matcher
+	}{
+		{
+			name: "returns an error when the readers were created without predicates",
+		},
+		{
+			name: "returns an error when every predicate is non-equality",
+			predicates: []*labels.Matcher{
+				labels.MustNewMatcher(labels.MatchRegexp, "provider", "idol.*"),
+				labels.MustNewMatcher(labels.MatchNotEqual, "trace_id", "zzz"),
+			},
+		},
+		{
+			name:       "returns an error when the only predicate is a regex that shares its name with a bloom column",
+			predicates: []*labels.Matcher{labels.MustNewMatcher(labels.MatchRegexp, "trace_id", "abc")},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			secs, closer := buildLabelBloomSection(t,
+				[]labelPosting{{name: "provider", value: "idology", streamID: 1, obj: "/o", section: 0, minTs: 1, maxTs: 1}},
+				[]bloomPosting{{columnName: "trace_id", values: []string{"abc"}, streamID: 1, obj: "/o", section: 0}},
+			)
+			defer closer()
+
+			var errs []error
+			for _, sec := range secs {
+				_, err := scannerFactory(t.Context(), t, nil, nil, tc.predicates)(sec).PredicateBloomHits(t.Context())
+				if err != nil {
+					errs = append(errs, err)
+				}
+			}
+
+			require.NotEmpty(t, errs)
+			for _, err := range errs {
+				require.EqualError(t, err, "predicate bloom hits reader not provided")
+			}
+		})
 	}
 }
 
-// TestScanner_MatcherHits_LabelNamesSinglePass verifies the consolidated
-// label-name scan resolves every matcher's name that appears as a stream label,
-// across multiple names, in one pass.
-func TestScanner_MatcherHits_LabelNamesSinglePass(t *testing.T) {
-	ctx := context.Background()
-	secs, closer := buildLabelBloomSection(t, []labelPosting{
-		{name: "env", value: "prod", streamID: 1, obj: "/o", section: 0, minTs: 1, maxTs: 1},
-		{name: "app", value: "loki", streamID: 1, obj: "/o", section: 0, minTs: 1, maxTs: 1},
-	}, nil)
-	defer closer()
+func TestScanner_PredicateLabelNameHits(t *testing.T) {
+	t.Run("reports every predicate name that is a stream label and omits the others", func(t *testing.T) {
+		secs, closer := buildLabelBloomSection(t, []labelPosting{
+			{name: "env", value: "prod", streamID: 1, obj: "/o", section: 0, minTs: 1, maxTs: 1},
+			{name: "app", value: "loki", streamID: 1, obj: "/o", section: 0, minTs: 1, maxTs: 1},
+		}, nil)
+		defer closer()
 
-	matchers := []*labels.Matcher{
-		labels.MustNewMatcher(labels.MatchEqual, "env", "prod"),
-		labels.MustNewMatcher(labels.MatchEqual, "app", "loki"),
-		labels.MustNewMatcher(labels.MatchEqual, "absent", "x"),
-	}
-	ref := postings.SectionRef{ObjectPath: "/o", SectionIndex: 0}
+		got := collectPredicateLabelNameHits(t, secs, []*labels.Matcher{
+			labels.MustNewMatcher(labels.MatchEqual, "env", "prod"),
+			labels.MustNewMatcher(labels.MatchEqual, "app", "loki"),
+			labels.MustNewMatcher(labels.MatchEqual, "absent", "x"),
+		})
 
-	got := make(map[string]struct{})
-	for _, sec := range secs {
-		_, labelNames, err := scannerFactory(ctx, t, nil, nil, matchers)(sec).MatcherHits(ctx, matchers)
-		require.NoError(t, err)
-		for name := range labelNames[ref] {
-			got[name] = struct{}{}
+		require.Equal(t, map[string]struct{}{"env": {}, "app": {}}, got)
+	})
+
+	t.Run("reports the name of a predicate when its value matches no label row", func(t *testing.T) {
+		secs, closer := buildLabelBloomSection(t, []labelPosting{
+			{name: "env", value: "prod", streamID: 1, obj: "/o", section: 0, minTs: 1, maxTs: 1},
+		}, nil)
+		defer closer()
+
+		got := collectPredicateLabelNameHits(t, secs, []*labels.Matcher{labels.MustNewMatcher(labels.MatchEqual, "env", "dev")})
+
+		require.Equal(t, map[string]struct{}{"env": {}}, got)
+	})
+
+	t.Run("reports the names of non-equality predicates", func(t *testing.T) {
+		secs, closer := buildLabelBloomSection(t,
+			[]labelPosting{{name: "provider", value: "idology", streamID: 1, obj: "/o", section: 0, minTs: 1, maxTs: 1}},
+			[]bloomPosting{{columnName: "trace_id", values: []string{"abc"}, streamID: 1, obj: "/o", section: 0}},
+		)
+		defer closer()
+
+		got := collectPredicateLabelNameHits(t, secs, []*labels.Matcher{
+			labels.MustNewMatcher(labels.MatchRegexp, "provider", "idol.*"),
+			labels.MustNewMatcher(labels.MatchNotEqual, "trace_id", "zzz"),
+		})
+
+		require.Equal(t, map[string]struct{}{"provider": {}}, got)
+	})
+
+	t.Run("reports the names of all predicates when the types are mixed", func(t *testing.T) {
+		secs, closer := buildLabelBloomSection(t,
+			[]labelPosting{{name: "provider", value: "idology", streamID: 1, obj: "/o", section: 0, minTs: 1, maxTs: 1}},
+			[]bloomPosting{{columnName: "trace_id", values: []string{"abc"}, streamID: 1, obj: "/o", section: 0}},
+		)
+		defer closer()
+
+		got := collectPredicateLabelNameHits(t, secs, []*labels.Matcher{
+			labels.MustNewMatcher(labels.MatchEqual, "trace_id", "abc"),
+			labels.MustNewMatcher(labels.MatchNotRegexp, "provider", "oth.*"),
+		})
+
+		require.Equal(t, map[string]struct{}{"provider": {}}, got)
+	})
+
+	t.Run("returns an error when the readers were created without predicates", func(t *testing.T) {
+		secs, closer := buildLabelBloomSection(t, []labelPosting{
+			{name: "env", value: "prod", streamID: 1, obj: "/o", section: 0, minTs: 1, maxTs: 1},
+		}, nil)
+		defer closer()
+
+		var errs []error
+		for _, sec := range secs {
+			_, err := scannerFactory(t.Context(), t, nil, nil, nil)(sec).PredicateLabelNameHits(t.Context())
+			if err != nil {
+				errs = append(errs, err)
+			}
 		}
-	}
-	require.Equal(t, map[string]struct{}{"env": {}, "app": {}}, got,
-		"both present label names resolve in one pass; absent name does not appear")
+
+		require.NotEmpty(t, errs)
+		for _, err := range errs {
+			require.EqualError(t, err, "predicate label name hits reader not provided")
+		}
+	})
 }
 
-func TestScanner_MatcherHits_PredicateTypes(t *testing.T) {
-	ctx := context.Background()
-	ref := postings.SectionRef{ObjectPath: "/o", SectionIndex: 0}
+func TestNewScannerReaders_PredicateNames(t *testing.T) {
 	secs, closer := buildLabelBloomSection(t,
 		[]labelPosting{{name: "provider", value: "idology", streamID: 1, obj: "/o", section: 0, minTs: 1, maxTs: 1}},
 		[]bloomPosting{{columnName: "trace_id", values: []string{"abc"}, streamID: 1, obj: "/o", section: 0}},
 	)
 	defer closer()
 
-	collect := func(t *testing.T, predicates []*labels.Matcher) (map[postings.PredicateValue]struct{}, map[string]struct{}) {
-		t.Helper()
-		bloom := make(map[postings.PredicateValue]struct{})
-		names := make(map[string]struct{})
+	t.Run("rejects two equality predicates that share a name", func(t *testing.T) {
 		for _, sec := range secs {
-			hits, labelNames, err := scannerFactory(ctx, t, nil, nil, predicates)(sec).MatcherHits(ctx, predicates)
-			require.NoError(t, err)
-			for pv := range hits[ref] {
-				bloom[pv] = struct{}{}
-			}
-			for name := range labelNames[ref] {
-				names[name] = struct{}{}
-			}
+			_, err := postings.NewScannerReaders(sec, nil, nil, []*labels.Matcher{
+				labels.MustNewMatcher(labels.MatchEqual, "app", "foo"),
+				labels.MustNewMatcher(labels.MatchEqual, "app", "bar"),
+			}, nil, nil, nil)
+
+			require.EqualError(t, err, `duplicate equal-predicate name "app" ("foo", "bar"); PredicateBloomHits assumes distinct names`)
 		}
-		return bloom, names
-	}
-
-	t.Run("reports stream label names and no bloom hits when every predicate is non-equality", func(t *testing.T) {
-		bloom, names := collect(t, []*labels.Matcher{
-			labels.MustNewMatcher(labels.MatchRegexp, "provider", "idol.*"),
-			labels.MustNewMatcher(labels.MatchNotEqual, "trace_id", "zzz"),
-		})
-		require.Empty(t, bloom)
-		require.Equal(t, map[string]struct{}{"provider": {}}, names)
 	})
 
-	t.Run("does not attribute a bloom hit to a regex predicate sharing a bloom column name", func(t *testing.T) {
-		bloom, _ := collect(t, []*labels.Matcher{labels.MustNewMatcher(labels.MatchRegexp, "trace_id", "abc")})
-		require.Empty(t, bloom)
+	t.Run("accepts an equality predicate with an empty value that shares its name with another equality predicate", func(t *testing.T) {
+		for _, sec := range secs {
+			_, err := postings.NewScannerReaders(sec, nil, nil, []*labels.Matcher{
+				labels.MustNewMatcher(labels.MatchEqual, "trace_id", "abc"),
+				labels.MustNewMatcher(labels.MatchEqual, "trace_id", ""),
+			}, nil, nil, nil)
+
+			require.NoError(t, err)
+		}
 	})
 
-	t.Run("reports bloom hits for equality predicates and label names for all predicates when types are mixed", func(t *testing.T) {
-		bloom, names := collect(t, []*labels.Matcher{
-			labels.MustNewMatcher(labels.MatchEqual, "trace_id", "abc"),
-			labels.MustNewMatcher(labels.MatchNotRegexp, "provider", "oth.*"),
-		})
-		require.Equal(t, map[postings.PredicateValue]struct{}{{Name: "trace_id", Value: "abc"}: {}}, bloom)
-		require.Equal(t, map[string]struct{}{"provider": {}}, names)
+	t.Run("creates no bloom reader when the only equality predicate has an empty value", func(t *testing.T) {
+		for _, sec := range secs {
+			readers, err := postings.NewScannerReaders(sec, nil, nil, []*labels.Matcher{
+				labels.MustNewMatcher(labels.MatchEqual, "trace_id", ""),
+			}, nil, nil, nil)
+
+			require.NoError(t, err)
+			require.Nil(t, readers.BloomMatches)
+			require.NotNil(t, readers.LabelNames)
+		}
 	})
 
 	t.Run("accepts predicates of different types that share a name", func(t *testing.T) {
@@ -451,6 +497,7 @@ func TestScanner_MatcherHits_PredicateTypes(t *testing.T) {
 				labels.MustNewMatcher(labels.MatchEqual, "trace_id", "abc"),
 				labels.MustNewMatcher(labels.MatchRegexp, "trace_id", "a.*"),
 			}, nil, nil, nil)
+
 			require.NoError(t, err)
 		}
 	})
@@ -461,6 +508,7 @@ func TestScanner_MatcherHits_PredicateTypes(t *testing.T) {
 				labels.MustNewMatcher(labels.MatchRegexp, "provider", "a.*"),
 				labels.MustNewMatcher(labels.MatchNotEqual, "provider", "b"),
 			}, nil, nil, nil)
+
 			require.NoError(t, err)
 		}
 	})
@@ -578,4 +626,38 @@ func requireProjection(t *testing.T, name string, reader *postings.Reader, want 
 		got = append(got, column.Type)
 	}
 	require.ElementsMatch(t, want, got, name)
+}
+
+// collectPredicateBloomHits returns the bloom hits of the predicates in logs
+// section 0 of object /o, over all the postings sections of secs.
+func collectPredicateBloomHits(t *testing.T, secs []*postings.Section, predicates []*labels.Matcher) map[postings.PredicateValue]struct{} {
+	t.Helper()
+
+	ref := postings.SectionRef{ObjectPath: "/o", SectionIndex: 0}
+	got := make(map[postings.PredicateValue]struct{})
+	for _, sec := range secs {
+		hits, err := scannerFactory(t.Context(), t, nil, nil, predicates)(sec).PredicateBloomHits(t.Context())
+		require.NoError(t, err)
+		for pv := range hits[ref] {
+			got[pv] = struct{}{}
+		}
+	}
+	return got
+}
+
+// collectPredicateLabelNameHits returns the predicate names that are a stream
+// label in logs section 0 of object /o, over all the postings sections of secs.
+func collectPredicateLabelNameHits(t *testing.T, secs []*postings.Section, predicates []*labels.Matcher) map[string]struct{} {
+	t.Helper()
+
+	ref := postings.SectionRef{ObjectPath: "/o", SectionIndex: 0}
+	got := make(map[string]struct{})
+	for _, sec := range secs {
+		hits, err := scannerFactory(t.Context(), t, nil, nil, predicates)(sec).PredicateLabelNameHits(t.Context())
+		require.NoError(t, err)
+		for name := range hits[ref] {
+			got[name] = struct{}{}
+		}
+	}
+	return got
 }

@@ -353,6 +353,50 @@ func TestStreamSelector_NonEqualityPredicatesAndAdmission(t *testing.T) {
 	}
 }
 
+func TestStreamSelector_EqualityPredicateWithEmptyValue(t *testing.T) {
+	matchApp := labels.MustNewMatcher(labels.MatchEqual, "app", "a")
+	emptyTeam := labels.MustNewMatcher(labels.MatchEqual, "team", "")
+	traceID := labels.MustNewMatcher(labels.MatchEqual, "trace_id", "zzz")
+	appRow := labelPosting{name: "app", value: "a", streamID: 1, obj: "obj-a", section: 0, minTs: 10, maxTs: 20}
+
+	t.Run("keeps the section when the only predicate is an equality with an empty value", func(t *testing.T) {
+		secs, closer := buildLabelBloomSection(t, []labelPosting{appRow}, nil)
+		defer closer()
+
+		selector := newStreamSelector([]*labels.Matcher{matchApp}, []*labels.Matcher{emptyTeam}, time.Unix(0, 0), time.Unix(0, 1000), nil)
+		res, err := openAndSelectStreams(t.Context(), t, selector, secs)
+
+		require.NoError(t, err)
+		require.Len(t, res, 1)
+	})
+
+	t.Run("drops the section when another equality predicate has no bloom hit", func(t *testing.T) {
+		secs, closer := buildLabelBloomSection(t, []labelPosting{appRow}, []bloomPosting{
+			{columnName: "trace_id", values: []string{"x"}, streamID: 1, obj: "obj-a", section: 0},
+		})
+		defer closer()
+
+		selector := newStreamSelector([]*labels.Matcher{matchApp}, []*labels.Matcher{emptyTeam, traceID}, time.Unix(0, 0), time.Unix(0, 1000), nil)
+		res, err := openAndSelectStreams(t.Context(), t, selector, secs)
+
+		require.NoError(t, err)
+		require.Empty(t, res)
+	})
+
+	t.Run("keeps the section when another equality predicate has a bloom hit", func(t *testing.T) {
+		secs, closer := buildLabelBloomSection(t, []labelPosting{appRow}, []bloomPosting{
+			{columnName: "trace_id", values: []string{"zzz"}, streamID: 1, obj: "obj-a", section: 0},
+		})
+		defer closer()
+
+		selector := newStreamSelector([]*labels.Matcher{matchApp}, []*labels.Matcher{emptyTeam, traceID}, time.Unix(0, 0), time.Unix(0, 1000), nil)
+		res, err := openAndSelectStreams(t.Context(), t, selector, secs)
+
+		require.NoError(t, err)
+		require.Len(t, res, 1)
+	})
+}
+
 func TestStreamSelector_BloomFilters(t *testing.T) {
 	ctx := context.Background()
 	secs, closer := buildLabelBloomSection(t,
