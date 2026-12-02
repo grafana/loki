@@ -149,13 +149,23 @@ The task reports one artifact for each index object.
 Planning reads the entries of a ToC and groups them into runs.
 See `groupIndexRuns` in `pkg/engine/compactor/index_run.go`.
 
-- **Index merge** plans each run as one planning unit, so one merge takes the whole run.
-  A large merge can split into parallel tasks by posting key span, which together write one run.
-- **Log merge** plans one source run at a time.
-  It folds the stats rows of every index object of the run into one reference for each log section.
-  Before it dispatches the tasks, it checks that the ToC still lists every index object of the run.
+The planner treats an index run and the one log run that it indexes as a pair.
+
+- **Log merge** rewrites the log runs of K pairs of one size level into one log run.
+  Planning folds the stats rows of every index object of a run into one reference for each log
+  section.
+  Before a job runs its first task, it checks that the ToC still lists every index object of its
+  source runs.
   The ToC swap checks this again, because it applies only if the ToC holds every old path.
-- **Index filter** keeps the index rows of the log objects that a log merge did not rewrite.
+- **Index merge** merges the indexes that the log merge tasks wrote into the one index run of the
+  new pair.
+  It runs only if the log merge wrote more than one index.
+  A large merge can split into parallel tasks by posting key span, which together write one run.
+- **Index filter** splits a legacy index run, which indexes more than one log run, into one pair per
+  log run.
+  Planner version 1 wrote such runs.
+  The planner splits them only in the current window, and leaves them in older windows.
+  Each filter keeps the index rows of the log objects of one log run.
   It reads every index object of the source run.
 
 A task reports the index objects that it wrote: the path and the posting key bounds of each.
@@ -163,7 +173,7 @@ These are the only facts that the task decides while it runs.
 Planning already knows the time range of the merge, which is the time range of its inputs.
 It also knows the shard layout, which is the layout of its inputs.
 The coordinator gives every entry of the run of the merge those values.
-It replaces the source runs with one new run for each merge in one conditional write.
+It replaces the source runs with the new runs of the job in one conditional write.
 See `plannedRun` in `pkg/engine/compactor/coordinator.go` and `DecodeResultArtifacts` in
 `pkg/dataobj/compaction/v2/result_record.go`.
 

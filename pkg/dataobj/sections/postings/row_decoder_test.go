@@ -2,6 +2,7 @@ package postings
 
 import (
 	"testing"
+	"unsafe"
 
 	"github.com/stretchr/testify/require"
 
@@ -59,6 +60,22 @@ func TestRowDecoder_decode(t *testing.T) {
 				UncompressedSize: 400, MinTimestamp: 13, MaxTimestamp: 23, MinShardBucket: 5, MaxShardBucket: 8,
 			},
 		}, rows)
+	})
+
+	t.Run("shares one string between the rows that have the same object path", func(t *testing.T) {
+		batch := &RecordBatch{
+			Rows:       4,
+			ObjectPath: utf8Array(t, "/obj/1", "/obj/22", "/obj/1", "/obj/22"),
+		}
+
+		var decoder rowDecoder
+		rows := make([]Row, batch.Rows)
+		for i := range rows {
+			rows[i] = decoder.decode(batch, i)
+		}
+
+		require.Same(t, unsafe.StringData(rows[0].ObjectPath), unsafe.StringData(rows[2].ObjectPath))
+		require.Same(t, unsafe.StringData(rows[1].ObjectPath), unsafe.StringData(rows[3].ObjectPath))
 	})
 
 	t.Run("returns the zero value for a field that the batch does not hold", func(t *testing.T) {
