@@ -18,11 +18,10 @@ import (
 
 // SectionStreams holds the matching streams within one logs section
 type SectionStreams struct {
-	Section        postings.SectionRef
-	StreamBitmap   []byte // bit i set => stream i matches
-	MinTimestamp   int64  // unix nanos; 0 means unknown
-	MaxTimestamp   int64  // unix nanos; 0 means unknown
-	AmbiguousNames []string
+	Section      postings.SectionRef
+	StreamBitmap []byte // bit i set => stream i matches
+	MinTimestamp int64  // unix nanos; 0 means unknown
+	MaxTimestamp int64  // unix nanos; 0 means unknown
 }
 
 // streamSelector evaluates a LogQL stream selector against one or more postings
@@ -129,8 +128,17 @@ func (s *streamSelector) close() error {
 // every matcher's hit; timeOverlap is the streams whose rows fall within the
 // query window. The timestamp envelope spans the overlapping rows.
 type accum struct {
-	result       *memory.Bitmap
+	result *memory.Bitmap
+
+	// streamLabels holds the label names that count as stream labels of this section.
+	// admitSections admits a predicate on one of these names without a bloom hit.
+	//
+	// matchMatchers adds the name of every non-filter matcher. matchFilters adds the name of
+	// every filter matcher. It does so only when the scan finds a label row of this section for
+	// any filter matcher. So the set can hold the name of a filter matcher that has no label row
+	// in this section.
 	streamLabels map[string]struct{}
+
 	timeOverlap  *memory.Bitmap
 	minTS, maxTS int64
 	hasTS        bool
@@ -156,7 +164,7 @@ func (s *streamSelector) selectStreams(ctx context.Context) ([]SectionStreams, e
 		return nil, err
 	}
 
-	survivors, ambiguousNamesByRef, err := s.admitSections(ctx, accums)
+	survivors, err := s.admitSections(ctx, accums)
 	if err != nil {
 		return nil, err
 	}
@@ -167,9 +175,6 @@ func (s *streamSelector) selectStreams(ctx context.Context) ([]SectionStreams, e
 			if _, ok := survivors[ref]; !ok {
 				continue
 			}
-		}
-		for name := range ambiguousNamesByRef[ref] {
-			acc.streamLabels[name] = struct{}{}
 		}
 		if result, ok := s.finalize(ref, acc, startNanos, endNanos); ok {
 			out = append(out, result)
@@ -377,18 +382,19 @@ func (s *streamSelector) finalize(ref postings.SectionRef, acc *accum, startNano
 	}
 	data, _ := result.BytesTrimmed()
 	return SectionStreams{
-		Section:        ref,
-		StreamBitmap:   bytes.Clone(data),
-		MinTimestamp:   acc.minTS,
-		MaxTimestamp:   acc.maxTS,
-		AmbiguousNames: s.ambiguousNames(acc),
+		Section:      ref,
+		StreamBitmap: bytes.Clone(data),
+		MinTimestamp: acc.minTS,
+		MaxTimestamp: acc.maxTS,
 	}, true
 }
 
-// admitSections applies blooms and collects ambiguous names in a single pass.
-func (s *streamSelector) admitSections(ctx context.Context, accums map[postings.SectionRef]*accum) (map[postings.SectionRef]struct{}, map[postings.SectionRef]map[string]struct{}, error) {
+// admitSections returns the sections that can satisfy every equality predicate.
+// It returns nil when there is no equality predicate. A nil result admits every
+// section.
+func (s *streamSelector) admitSections(ctx context.Context, accums map[postings.SectionRef]*accum) (map[postings.SectionRef]struct{}, error) {
 	if len(s.equalPredicates) == 0 {
-		return nil, nil, nil
+		return nil, nil
 	}
 
 	streamLabelsByRef := make(map[postings.SectionRef]map[string]struct{}, len(accums))
@@ -397,21 +403,21 @@ func (s *streamSelector) admitSections(ctx context.Context, accums map[postings.
 	}
 
 	bloomHits := make([]map[postings.SectionRef]map[postings.PredicateValue]struct{}, len(s.scanners))
-	ambiguousHits := make([]map[postings.SectionRef]map[string]struct{}, len(s.scanners))
+	labelNameHits := make([]map[postings.SectionRef]map[string]struct{}, len(s.scanners))
 	g, groupCtx := errgroup.WithContext(ctx)
 	for i := range s.scanners {
 		g.Go(func() error {
-			matched, ambiguous, err := s.scanners[i].MatcherHits(groupCtx, s.equalPredicates)
+			matched, labelNames, err := s.scanners[i].MatcherHits(groupCtx, s.equalPredicates)
 			if err != nil {
 				return err
 			}
 			bloomHits[i] = matched
-			ambiguousHits[i] = ambiguous
+			labelNameHits[i] = labelNames
 			return nil
 		})
 	}
 	if err := g.Wait(); err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 
 	bloomHitsByRef := make(map[postings.SectionRef]map[postings.PredicateValue]struct{})
@@ -428,13 +434,13 @@ func (s *streamSelector) admitSections(ctx context.Context, accums map[postings.
 		}
 	}
 
-	ambiguousNamesByRef := make(map[postings.SectionRef]map[string]struct{})
-	for _, names := range ambiguousHits {
+	labelNamesByRef := make(map[postings.SectionRef]map[string]struct{})
+	for _, names := range labelNameHits {
 		for ref, set := range names {
-			dst := ambiguousNamesByRef[ref]
+			dst := labelNamesByRef[ref]
 			if dst == nil {
 				dst = make(map[string]struct{})
-				ambiguousNamesByRef[ref] = dst
+				labelNamesByRef[ref] = dst
 			}
 			for name := range set {
 				dst[name] = struct{}{}
@@ -444,24 +450,24 @@ func (s *streamSelector) admitSections(ctx context.Context, accums map[postings.
 
 	keep := make(map[postings.SectionRef]struct{})
 	for ref := range streamLabelsByRef {
-		if s.refAdmitsPredicates(combineLabels(streamLabelsByRef[ref], ambiguousNamesByRef[ref]), bloomHitsByRef[ref]) {
+		if s.refAdmitsPredicates(combineLabels(streamLabelsByRef[ref], labelNamesByRef[ref]), bloomHitsByRef[ref]) {
 			keep[ref] = struct{}{}
 		}
 	}
-	return keep, ambiguousNamesByRef, nil
+	return keep, nil
 }
 
-// combineLabels combines the matcher-recorded stream labels with the ambiguous
-// names without mutating either input.
-func combineLabels(streamLabels, ambiguousNames map[string]struct{}) map[string]struct{} {
-	if len(ambiguousNames) == 0 {
+// combineLabels returns the union of streamLabels and labelNames. It does not
+// modify either input. It returns streamLabels itself when labelNames is empty.
+func combineLabels(streamLabels, labelNames map[string]struct{}) map[string]struct{} {
+	if len(labelNames) == 0 {
 		return streamLabels
 	}
-	out := make(map[string]struct{}, len(streamLabels)+len(ambiguousNames))
+	out := make(map[string]struct{}, len(streamLabels)+len(labelNames))
 	for name := range streamLabels {
 		out[name] = struct{}{}
 	}
-	for name := range ambiguousNames {
+	for name := range labelNames {
 		out[name] = struct{}{}
 	}
 	return out
@@ -523,18 +529,6 @@ func compileAll(matchers []*labels.Matcher) ([]postings.CompiledMatcher, error) 
 		out = append(out, cm)
 	}
 	return out, nil
-}
-
-// ambiguousNames returns the equality predicate names that are also stream
-// labels in the section.
-func (s *streamSelector) ambiguousNames(acc *accum) []string {
-	var out []string
-	for _, p := range s.equalPredicates {
-		if _, ok := acc.streamLabels[p.Name]; ok {
-			out = append(out, p.Name)
-		}
-	}
-	return out
 }
 
 type statsTracker struct {

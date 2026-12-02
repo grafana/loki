@@ -543,8 +543,6 @@ func normalizeSections(sections DataobjSectionDescriptors) []DataobjSectionDescr
 		out[i] = *section
 		out[i].StreamIDs = slices.Clone(section.StreamIDs)
 		slices.Sort(out[i].StreamIDs)
-		out[i].AmbiguousPredicates = slices.Clone(section.AmbiguousPredicates)
-		slices.Sort(out[i].AmbiguousPredicates)
 		out[i].Start, out[i].End = out[i].Start.UTC(), out[i].End.UTC()
 	}
 	slices.SortFunc(out, func(a, b DataobjSectionDescriptor) int {

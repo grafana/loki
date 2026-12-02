@@ -386,9 +386,9 @@ func TestScanner_MatcherHits_LabelNamesSinglePass(t *testing.T) {
 
 	got := make(map[string]struct{})
 	for _, sec := range secs {
-		_, ambiguous, err := scannerFactory(ctx, t, nil, nil, matchers)(sec).MatcherHits(ctx, matchers)
+		_, labelNames, err := scannerFactory(ctx, t, nil, nil, matchers)(sec).MatcherHits(ctx, matchers)
 		require.NoError(t, err)
-		for name := range ambiguous[ref] {
+		for name := range labelNames[ref] {
 			got[name] = struct{}{}
 		}
 	}
@@ -410,12 +410,12 @@ func TestScanner_MatcherHits_PredicateTypes(t *testing.T) {
 		bloom := make(map[postings.PredicateValue]struct{})
 		names := make(map[string]struct{})
 		for _, sec := range secs {
-			hits, ambiguous, err := scannerFactory(ctx, t, nil, nil, predicates)(sec).MatcherHits(ctx, predicates)
+			hits, labelNames, err := scannerFactory(ctx, t, nil, nil, predicates)(sec).MatcherHits(ctx, predicates)
 			require.NoError(t, err)
 			for pv := range hits[ref] {
 				bloom[pv] = struct{}{}
 			}
-			for name := range ambiguous[ref] {
+			for name := range labelNames[ref] {
 				names[name] = struct{}{}
 			}
 		}

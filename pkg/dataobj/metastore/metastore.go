@@ -39,8 +39,8 @@ type Metastore interface {
 	// Breaking out of the loop cancels the reads and waits for them to end.
 	//
 	// The caller owns each batch slice and may modify it. The caller must not modify a yielded
-	// descriptor, including its StreamIDs and AmbiguousPredicates, until the sequence ends. The
-	// sequence still reads the descriptors. Reading them from other goroutines is safe.
+	// descriptor, including its StreamIDs, until the sequence ends. The sequence still reads the
+	// descriptors. Reading them from other goroutines is safe.
 	SectionsStream(ctx context.Context, req SectionsRequest) iter.Seq2[DataobjSectionDescriptors, error]
 
 	GetIndexes(ctx context.Context, req GetIndexesRequest) (GetIndexesResponse, error)
