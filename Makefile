@@ -394,7 +394,7 @@ test-integration:
 # a running Docker daemon and take the image from LOKI_E2E_IMAGE (default grafana/loki:e2e).
 test-e2e: ## run the docker-based smoke tests against a freshly built image
 	$(MAKE) loki-image IMAGE_TAG=e2e
-	LOKI_E2E_IMAGE=$(IMAGE_PREFIX)/loki:e2e $(GOTEST) -count=1 -v -tags=e2e -timeout 20m ./integration/e2e
+	LOKI_E2E_IMAGE=$(IMAGE_PREFIX)/loki:e2e $(GOTEST) -count=1 -v -tags=docker_e2e -timeout 20m ./integration/e2e
 
 compare-coverage:
 	./tools/diff_coverage.sh $(old) $(new) $(packages)

@@ -1,4 +1,4 @@
-//go:build e2e
+//go:build docker_e2e
 
 package e2e
 
