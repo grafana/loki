@@ -5936,7 +5936,9 @@ func TestPrefetch_PublishesHintLookupForTheQuerySizeLimiter(t *testing.T) {
 				Start: hintStart, End: hintEnd, DocumentShard: 3, DocumentShardBits: 5,
 			}}},
 		}
-		got, err, published := lookupFrom(hp, cfg, live, testTenantContext())
+		liveCfg := cfg
+		liveCfg.MaxHintRangesPerRequest = 7
+		got, err, published := lookupFrom(hp, liveCfg, live, testTenantContext())
 		require.True(t, published)
 		require.NoError(t, err)
 		require.Equal(t, &logproto.HintTimeRanges{Ranges: []logproto.HintTimeRange{{
@@ -5944,6 +5946,7 @@ func TestPrefetch_PublishesHintLookupForTheQuerySizeLimiter(t *testing.T) {
 		}}}, got.Ranges)
 		require.Equal(t, now.UTC(), got.IngesterCutoff)
 		require.Equal(t, minDate.UTC(), got.MinDate)
+		require.Equal(t, 7, got.MaxRanges)
 		require.Equal(t, 1, hp.Calls())
 	})
 

@@ -1373,6 +1373,39 @@ func TestSplitBytesRead(t *testing.T) {
 	})
 }
 
+func TestQuerySizeLimiter_CoarsenedHintGapsAreCounted(t *testing.T) {
+	end := testTime.Truncate(time.Millisecond)
+	start := end.Add(-time.Hour)
+	// Two matches with a wide gap. A cap of one range merges the gap, and the
+	// querier reads it.
+	hints := &logproto.HintTimeRanges{Ranges: []logproto.HintTimeRange{
+		{Start: start.Add(10 * time.Minute), End: start.Add(11 * time.Minute)},
+		{Start: end.Add(-10 * time.Minute), End: end.Add(-9 * time.Minute)},
+	}}
+	const bytesPerHour = 1000
+	stats := queryrangebase.HandlerFunc(func(_ context.Context, req queryrangebase.Request) (queryrangebase.Response, error) {
+		r := req.(*logproto.IndexStatsRequest)
+		window := r.Through.Sub(r.From)
+		covered := window
+		if r.HintRanges != nil {
+			covered = hintCoverage(r.From.Time(), r.Through.Time(), r.HintRanges)
+		}
+		return &IndexStatsResponse{Response: &logproto.IndexStatsResponse{Bytes: uint64(covered) * bytesPerHour / uint64(time.Hour)}}, nil
+	})
+	engine := testEngineOpts
+	engine.MaxLookBackPeriod = 0
+	ctx := user.InjectOrgID(context.Background(), "foo")
+	ctx = WithLoglineHintLookup(ctx, func(context.Context) (LoglineHintResult, error) {
+		return LoglineHintResult{Ranges: hints, IngesterCutoff: end, MaxRanges: 1}, nil
+	})
+	_, err := newLogQuerySizeLimiterMiddleware(engine, util_log.Logger, fakeLimits{maxQueryBytesRead: 100}, nil, stats).Wrap(
+		queryrangebase.HandlerFunc(func(context.Context, queryrangebase.Request) (queryrangebase.Response, error) {
+			return &LokiResponse{Status: "success"}, nil
+		}),
+	).Do(ctx, &LokiRequest{Query: `{app="foo"}`, StartTs: start, EndTs: end, Path: "/query_range"})
+	require.ErrorIs(t, err, logqlerr.ErrMaxQueryBytesRead)
+}
+
 func TestAcquireWithTiming(t *testing.T) {
 	ctx := context.Background()
 	sem := NewSemaphoreWithTiming(2)

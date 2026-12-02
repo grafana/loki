@@ -23,6 +23,10 @@ type LoglineHintResult struct {
 	// MinDate is the index min date. A sub-request whose read end is not after
 	// it is scanned in full. The zero time means the index has no min date.
 	MinDate time.Time
+	// MaxRanges is the most hint ranges the filter attaches to one sub-request.
+	// Zero means no cap. The limiter coarsens to the same cap, because the
+	// querier reads the gaps that coarsening merges.
+	MaxRanges int
 }
 
 // LoglineHintLookup returns the hint ranges that will narrow this query.

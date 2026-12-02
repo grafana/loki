@@ -1280,6 +1280,7 @@ func (h *loglinePrefetchHandler) hintLookup(result *hintPrefetchResult) queryran
 			Ranges:         &logproto.HintTimeRanges{Ranges: hintprovider.ToProtoRanges(result.ranges)},
 			IngesterCutoff: result.ingesterCutoff,
 			MinDate:        result.minDate,
+			MaxRanges:      result.maxRangesPerRequest,
 		}, nil
 	}
 }
