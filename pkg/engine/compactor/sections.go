@@ -21,6 +21,7 @@ import (
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/stats"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/streams"
 	"github.com/grafana/loki/v3/pkg/util"
+	"github.com/grafana/loki/v3/pkg/util/symbolizer"
 )
 
 // prefetchBytes is the prefetch window that each opened index object reads
@@ -164,12 +165,13 @@ type runBoundsReader struct {
 
 	// interned holds one string for each distinct value of the bounds. Planning
 	// holds the bounds of every run of a window at once, so equal values share
-	// one string.
-	interned map[string]string
+	// one string. The rows of the postings reader own their strings, so interned
+	// keeps them without a copy.
+	interned *symbolizer.Symbolizer
 }
 
 func newRunBoundsReader(tenant string, run indexRun) *runBoundsReader {
-	return &runBoundsReader{tenant: tenant, planningUnit: run.planningUnit(), interned: make(map[string]string)}
+	return &runBoundsReader{tenant: tenant, planningUnit: run.planningUnit(), interned: &symbolizer.Symbolizer{}}
 }
 
 // objectSectionRefs returns one bounded reference per postings section of the
@@ -254,8 +256,8 @@ func (r *runBoundsReader) sectionRef(ctx context.Context, objectPath string, sec
 func (r *runBoundsReader) key(row postings.Row) indexSortKey {
 	return indexSortKey{
 		kind:         row.Kind,
-		columnName:   intern(r.interned, row.ColumnName),
-		labelValue:   intern(r.interned, row.LabelValue),
+		columnName:   r.interned.GetStringUnsafe(row.ColumnName),
+		labelValue:   r.interned.GetStringUnsafe(row.LabelValue),
 		minTimestamp: row.MinTimestamp,
 		maxTimestamp: row.MaxTimestamp,
 	}
@@ -276,7 +278,7 @@ type keySamples struct {
 
 	// interned holds the strings of the keys, shared with the bounds of the
 	// run.
-	interned map[string]string
+	interned *symbolizer.Symbolizer
 }
 
 // keySample is the key of the first row of a group of rows.
@@ -300,8 +302,8 @@ func (s *keySamples) add(row postings.Row) {
 	s.samples = append(s.samples, keySample{
 		key: indexSortKey{
 			kind:       row.Kind,
-			columnName: intern(s.interned, row.ColumnName),
-			labelValue: intern(s.interned, row.LabelValue),
+			columnName: s.interned.GetStringUnsafe(row.ColumnName),
+			labelValue: s.interned.GetStringUnsafe(row.LabelValue),
 		},
 		rows: 1,
 	})
@@ -500,7 +502,10 @@ type logSectionFolder struct {
 	// labelNames are the label names of the sort schema, in schema order.
 	labelNames []string
 	bySection  map[logSectionID]*v2.Section[logSortPrefix]
-	interned   map[string]string
+
+	// interned holds one string for each distinct object path and label value.
+	// The stats rows own their strings, so interned keeps them without a copy.
+	interned *symbolizer.Symbolizer
 
 	// schemaKeys holds one shared schema key and label values slice for
 	// each distinct set of label values, keyed by the schema key.
@@ -522,7 +527,7 @@ func newLogSectionFolder(labelNames []string) *logSectionFolder {
 	return &logSectionFolder{
 		labelNames: labelNames,
 		bySection:  make(map[logSectionID]*v2.Section[logSortPrefix]),
-		interned:   make(map[string]string),
+		interned:   &symbolizer.Symbolizer{},
 		schemaKeys: make(map[string]sharedSchemaKey),
 		scratch:    make([]string, len(labelNames)),
 	}
@@ -560,7 +565,7 @@ func (f *logSectionFolder) sortPrefix(stat stats.Stat) logSortPrefix {
 func (f *logSectionFolder) internedScratch() []string {
 	labels := make([]string, len(f.scratch))
 	for i, value := range f.scratch {
-		labels[i] = intern(f.interned, value)
+		labels[i] = f.interned.GetStringUnsafe(value)
 	}
 	return labels
 }
@@ -584,7 +589,7 @@ func (f *logSectionFolder) add(stat stats.Stat) {
 	key := f.sortPrefix(stat)
 	keySize := v2.KeySize[logSortPrefix]{Key: key, UncompressedSize: uint64(stat.UncompressedSize)}
 
-	path := intern(f.interned, stat.ObjectPath)
+	path := f.interned.GetStringUnsafe(stat.ObjectPath)
 	id := logSectionID{path: path, index: stat.SectionIndex}
 	bounded, ok := f.bySection[id]
 	if !ok {
@@ -641,17 +646,6 @@ func (f *logSectionFolder) refs() []v2.Section[logSortPrefix] {
 		return cmp.Compare(a.Ref.SectionIndex, b.Ref.SectionIndex)
 	})
 	return refs
-}
-
-// intern returns the string in interned that equals s. It stores s on the first
-// call for each distinct value. The caller must pass a string that owns its
-// memory.
-func intern(interned map[string]string, s string) string {
-	if v, ok := interned[s]; ok {
-		return v
-	}
-	interned[s] = s
-	return s
 }
 
 // schemaLabelNames returns the label names of the fully-qualified schema

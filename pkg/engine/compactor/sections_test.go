@@ -28,6 +28,7 @@ import (
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/postings"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/stats"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/streams"
+	"github.com/grafana/loki/v3/pkg/util/symbolizer"
 )
 
 func TestLoadTenantIndexes_ReadsTenantToC(t *testing.T) {
@@ -678,7 +679,7 @@ func TestKeySamples(t *testing.T) {
 	}
 
 	t.Run("samples the first row of each group of rows and shares the section size by rows", func(t *testing.T) {
-		samples := keySamples{interned: make(map[string]string)}
+		samples := keySamples{interned: &symbolizer.Symbolizer{}}
 		for i := range 2*indexKeySampleRows + 2 {
 			column := "a"
 			switch {
