@@ -54,7 +54,7 @@ type headTable struct {
 }
 
 // A rotatedHead is a head that a rotation swapped out, so no append reaches
-// it. tables holds the tables that are not staged yet.
+// it. tables holds the tables that are not shipped yet.
 type rotatedHead struct {
 	start  time.Time
 	tables map[string]*headTable

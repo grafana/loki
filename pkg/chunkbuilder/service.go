@@ -1,11 +1,11 @@
 // Package chunkbuilder implements the chunk-builder, an experimental target
-// that consumes one partition of a Kafka topic to build chunks and a TSDB index
-// in object storage. Unlike an ingester, it keeps no WAL, enforces no limits
-// and serves no reads.
+// for the backfill path. It consumes one partition of the backfill topic to
+// build chunks and a TSDB index in object storage. Unlike an ingester, it keeps
+// no WAL, enforces no limits and serves no reads.
 //
-// So far the chunk-builder builds and uploads chunks, stages their TSDB index,
-// which nothing publishes yet, and registers its partition in the
-// chunk-builders' partition ring.
+// So far the chunk-builder builds and uploads chunks, ships their TSDB index
+// into the live index tables, as ingesters do, and registers its partition in
+// the chunk-builders' partition ring. It commits no offsets yet.
 package chunkbuilder
 
 import (
@@ -22,6 +22,7 @@ import (
 	"github.com/grafana/dskit/modules"
 	"github.com/grafana/dskit/ring"
 	"github.com/grafana/dskit/services"
+	"github.com/oklog/ulid/v2"
 	"github.com/prometheus/client_golang/prometheus"
 	"go.uber.org/atomic"
 
@@ -36,7 +37,7 @@ import (
 const componentName = "chunk-builder"
 
 // Service is the chunk-builder. It consumes one partition of a Kafka topic,
-// builds chunks from its records, uploads them and stages their TSDB index.
+// builds chunks from its records, uploads them and ships their TSDB index.
 type Service struct {
 	services.Service
 
@@ -93,7 +94,7 @@ type Service struct {
 // New returns the chunk-builder of the partition that the ordinal suffix of
 // cfg.InstanceID names, as for partition ingesters. It consumes cfg.Topic with
 // the rest of kafkaCfg, uploads each chunk with the client in chunkClients of
-// its schema period in schemaCfg, stages each TSDB file with the client in
+// its schema period in schemaCfg, ships each TSDB file with the client in
 // indexClients of its table's period, and registers the partition in the
 // chunk-builders' partition ring, which partitionRing watches. Every period
 // needs both clients. The service stops the clients.
@@ -131,10 +132,14 @@ func New(kafkaCfg kafka.Config, cfg Config, schemaCfg config.SchemaConfig, chunk
 	}
 	partitionLogger := log.With(logger, "topic", cfg.Topic, "partition", partitionID)
 	metrics := newMetrics(reg)
-	// The partition names the staged files, as the uploader name of an
-	// ingester names its files. The indexer comes before the lifecycler, which
-	// creates a KV client.
-	ix, err := newIndexer(cfg, schemaCfg, indexClients, fmt.Sprintf("%s-%d", componentName, partitionID), metrics, partitionLogger)
+	// The partition and the run name the shipped files, as the uploader name
+	// of an ingester names its files. The run keeps the names of two processes
+	// apart, so no file of the live index is ever overwritten with other
+	// contents: neither by another owner of the partition, nor after a clock
+	// that stepped back across a restart. The indexer comes before the
+	// lifecycler, which creates a KV client.
+	run := ulid.Make().String()
+	ix, err := newIndexer(cfg, schemaCfg, indexClients, fmt.Sprintf("%s-%d-%s", componentName, partitionID, run), metrics, partitionLogger)
 	if err != nil {
 		return nil, err
 	}
@@ -182,7 +187,7 @@ func New(kafkaCfg kafka.Config, cfg Config, schemaCfg config.SchemaConfig, chunk
 	}
 	ownership := newOwnershipService(partitionID, partitionRing, b, cfg.OwnedStreamsCheckInterval, partitionLogger)
 	s := newService(newReader, newOffsets, b, f, ix, lifecycler, ownership, next, cfg.FlushCheckPeriod, partitionLogger)
-	s.closers = []func(){writer.stop, ix.stager.stop}
+	s.closers = []func(){writer.stop, ix.shipper.stop}
 	s.shutdownMarkerPath = cfg.ShutdownMarkerPath
 	s.ringKV, s.instanceID, s.partitionID = ringKV, cfg.InstanceID, partitionID
 	return s, nil
@@ -221,7 +226,7 @@ func consumerWorkers(configured int) int {
 
 // newService returns a Service whose reader, from newReader, applies the
 // records of the partition to b, whose flusher uploads the chunks that b
-// finalizes, whose indexer stages the index of the uploaded chunks, whose
+// finalizes, whose indexer ships the index of the uploaded chunks, whose
 // lifecycler registers the partition in the partition ring, and whose
 // ownership flags the streams that the ring routes to another partition. next
 // is the next offset to consume, which the reader's consumers set.
@@ -351,10 +356,10 @@ func (s *Service) running(ctx context.Context) error {
 // nothing pushes or enqueues while the sweep and the flush workers stop, then
 // the owned streams checks and the lifecycler, as the partition ingester does.
 //
-// After prepare-shutdown, it flushes the open and unflushed chunks, stages the
+// After prepare-shutdown, it flushes the open and unflushed chunks, ships the
 // TSDB head, removes the shutdown marker and stops Loki, as the ingester does.
 // Otherwise it discards them and the head: nothing commits offsets yet, so the
-// next start consumes their entries again, and uploading or staging them now
+// next start consumes their entries again, and uploading or shipping them now
 // would add objects that a run to the end never produces.
 func (s *Service) stopping(failureCase error) error {
 	level.Info(s.logger).Log("msg", "stopping")
@@ -381,10 +386,10 @@ func (s *Service) stopping(failureCase error) error {
 		level.Info(s.logger).Log("msg", "flushing the open and unflushed chunks on shutdown")
 		s.builder.finalizeAll(s.flusher.enqueueImmediate)
 		s.flusher.drain()
-		// The flushed chunks are indexed only if the head is staged, as the
+		// The flushed chunks are indexed only if the head is shipped, as the
 		// ingester builds and ships its head on stop.
 		s.stopRotation()
-		s.indexer.rotateUntilStaged()
+		s.indexer.rotateUntilShipped()
 	} else {
 		s.flusher.stop()
 		s.stopRotation()

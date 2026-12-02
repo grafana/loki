@@ -12,7 +12,6 @@ import (
 
 	"github.com/grafana/loki/v3/pkg/compression"
 	"github.com/grafana/loki/v3/pkg/kafka/partitionring"
-	"github.com/grafana/loki/v3/pkg/storage/config"
 	util_log "github.com/grafana/loki/v3/pkg/util/log"
 )
 
@@ -20,10 +19,6 @@ import (
 // chunk-builders. Each chunk-builder commits only the offset of its own
 // partition to it.
 const DefaultConsumerGroup = "chunk-builder"
-
-// DefaultTSDBStagingPathPrefix is the default object storage prefix of the
-// staged TSDB files.
-const DefaultTSDBStagingPathPrefix = "chunk-builder-staging/"
 
 // minFlushCheckPeriod is the shortest flush check period.
 const minFlushCheckPeriod = time.Millisecond
@@ -113,13 +108,9 @@ type Config struct {
 	lifecyclerPollingInterval time.Duration
 
 	// TSDBRotationPeriod is how often the TSDB head of the uploaded chunks
-	// rotates into staged files, on the wall clock. It matches the ingester's
-	// 15m.
+	// rotates into files that ship into the live index, on the wall clock. It
+	// matches the ingester's 15m.
 	TSDBRotationPeriod time.Duration `yaml:"tsdb_rotation_period"`
-
-	// TSDBStagingPathPrefix is the object storage prefix of the staged TSDB
-	// files, in the object store of each file's schema period.
-	TSDBStagingPathPrefix string `yaml:"tsdb_staging_path_prefix"`
 
 	// codec is ChunkEncoding, parsed by Validate.
 	codec compression.Codec
@@ -137,7 +128,7 @@ func (cfg *Config) RegisterFlagsWithPrefix(prefix string, f *flag.FlagSet) {
 		&cfg.Enabled,
 		prefix+"enabled",
 		false,
-		"Experimental: Enable the chunk-builder target. Each chunk-builder consumes one partition of a Kafka topic, uploads chunks of its streams and stages a TSDB index of them. It is under development and does not publish the index yet, so queries cannot see the chunks.",
+		"Experimental: Enable the chunk-builder target. Each chunk-builder consumes one partition of a backfill topic, uploads chunks of its streams and ships a TSDB index of them into the live index tables, as ingesters do. It is under development.",
 	)
 	f.StringVar(
 		&cfg.Topic,
@@ -245,13 +236,7 @@ func (cfg *Config) RegisterFlagsWithPrefix(prefix string, f *flag.FlagSet) {
 		&cfg.TSDBRotationPeriod,
 		prefix+"tsdb-rotation-period",
 		15*time.Minute,
-		"How often the in-memory TSDB index of the uploaded chunks rotates into one multi-tenant file per daily table in the staging prefix, as ingesters rotate their TSDB head. Rotations align to the wall clock and are checked every minute, or every period if it is shorter. It must be at least 1s.",
-	)
-	f.StringVar(
-		&cfg.TSDBStagingPathPrefix,
-		prefix+"tsdb-staging-path-prefix",
-		DefaultTSDBStagingPathPrefix,
-		"The object storage path prefix of the staged TSDB files, in the object store of each file's schema period. It must end with a '/' and must not overlap the index path prefix of any schema period, since queriers must not see the files until they are published.",
+		"How often the in-memory TSDB index of the uploaded chunks rotates into one multi-tenant file per daily table, which ships into the live index tables, as ingesters rotate and ship their TSDB head. Rotations align to the wall clock and are checked every minute, or every period if it is shorter. It must be at least 1s.",
 	)
 }
 
@@ -309,9 +294,6 @@ func (cfg *Config) Validate() error {
 	}
 	if cfg.TSDBRotationPeriod < minTSDBRotationPeriod {
 		return fmt.Errorf("the TSDB rotation period must be at least %s", minTSDBRotationPeriod)
-	}
-	if err := config.ValidatePathPrefix(cfg.TSDBStagingPathPrefix); err != nil {
-		return fmt.Errorf("invalid TSDB staging path prefix: %w", err)
 	}
 	codec, err := compression.ParseCodec(cfg.ChunkEncoding)
 	if err != nil {

@@ -2503,9 +2503,9 @@ The `chunk_builder` block configures the experimental chunk-builder, which is un
 
 ```yaml
 # Experimental: Enable the chunk-builder target. Each chunk-builder consumes one
-# partition of a Kafka topic, uploads chunks of its streams and stages a TSDB
-# index of them. It is under development and does not publish the index yet, so
-# queries cannot see the chunks.
+# partition of a backfill topic, uploads chunks of its streams and ships a TSDB
+# index of them into the live index tables, as ingesters do. It is under
+# development.
 # CLI flag: -chunk-builder.enabled
 [enabled: <boolean> | default = false]
 
@@ -2670,18 +2670,12 @@ partition_ring:
 [shutdown_marker_path: <string> | default = ""]
 
 # How often the in-memory TSDB index of the uploaded chunks rotates into one
-# multi-tenant file per daily table in the staging prefix, as ingesters rotate
-# their TSDB head. Rotations align to the wall clock and are checked every
-# minute, or every period if it is shorter. It must be at least 1s.
+# multi-tenant file per daily table, which ships into the live index tables, as
+# ingesters rotate and ship their TSDB head. Rotations align to the wall clock
+# and are checked every minute, or every period if it is shorter. It must be at
+# least 1s.
 # CLI flag: -chunk-builder.tsdb-rotation-period
 [tsdb_rotation_period: <duration> | default = 15m]
-
-# The object storage path prefix of the staged TSDB files, in the object store
-# of each file's schema period. It must end with a '/' and must not overlap the
-# index path prefix of any schema period, since queriers must not see the files
-# until they are published.
-# CLI flag: -chunk-builder.tsdb-staging-path-prefix
-[tsdb_staging_path_prefix: <string> | default = "chunk-builder-staging/"]
 ```
 
 ### chunk_store_config
