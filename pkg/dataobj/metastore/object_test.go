@@ -1387,24 +1387,24 @@ func TestObjectMetastore_Sections_PredicatesOnStreamLabels(t *testing.T) {
 			wantCount: 0,
 		},
 		{
-			name: "keeps the section when a not-equal predicate names a stream label",
+			name: "keeps the section when a not-equal predicate names no stream label and has no bloom hit",
 			matchers: []*labels.Matcher{
 				labels.MustNewMatcher(labels.MatchEqual, "app", "bar"),
 			},
 			predicates: []*labels.Matcher{
-				labels.MustNewMatcher(labels.MatchNotEqual, "env", "prod"),
+				labels.MustNewMatcher(labels.MatchNotEqual, "team", "sre"),
 			},
 			start:     now.Add(-4 * time.Hour),
 			end:       now.Add(time.Hour),
 			wantCount: 1,
 		},
 		{
-			name: "keeps the section when a regex predicate names a stream label",
+			name: "keeps the section when a regex predicate names no stream label and has no bloom hit",
 			matchers: []*labels.Matcher{
 				labels.MustNewMatcher(labels.MatchEqual, "app", "bar"),
 			},
 			predicates: []*labels.Matcher{
-				labels.MustNewMatcher(labels.MatchRegexp, "env", "d.*"),
+				labels.MustNewMatcher(labels.MatchRegexp, "team", "s.*"),
 			},
 			start:     now.Add(-4 * time.Hour),
 			end:       now.Add(time.Hour),

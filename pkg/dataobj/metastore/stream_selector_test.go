@@ -322,6 +322,16 @@ func TestStreamSelector_NonEqualityPredicatesAndAdmission(t *testing.T) {
 			want:  1,
 		},
 		{
+			name:  "keeps the section when only a not-equal predicate names a label that is not a stream label",
+			preds: []*labels.Matcher{labels.MustNewMatcher(labels.MatchNotEqual, "trace_id", "zzz")},
+			want:  1,
+		},
+		{
+			name:  "keeps the section when only a not-regexp predicate names a label that is not a stream label",
+			preds: []*labels.Matcher{labels.MustNewMatcher(labels.MatchNotRegexp, "trace_id", "z.*")},
+			want:  1,
+		},
+		{
 			name:  "keeps the section when the equality predicate hits the bloom and a regex predicate is present",
 			preds: []*labels.Matcher{labels.MustNewMatcher(labels.MatchEqual, "trace_id", "abc"), labels.MustNewMatcher(labels.MatchRegexp, "app", "ng.*")},
 			want:  1,
