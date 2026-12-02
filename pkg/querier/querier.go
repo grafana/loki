@@ -207,7 +207,8 @@ func New(cfg Config, chunkStore Store, dataObjStore Store, ingesterQuerier *Inge
 			0,
 			observeQueryMultipleTermBatches,
 			logger,
-			prometheus.DefaultRegisterer,
+			// No metadata cache. Evicting it was the only reason this store polled.
+			nil,
 		)
 		if err != nil {
 			return nil, err
