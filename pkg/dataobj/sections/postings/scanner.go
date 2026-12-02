@@ -38,9 +38,8 @@ var (
 		ColumnTypeMaxTimestamp,
 	}
 
-	// nameScanProjectedColumns are the columns that [Scanner.PredicateBloomHits]
-	// and [Scanner.PredicateLabelNameHits] read. They hold the logs section of
-	// the row and the column name.
+	// nameScanProjectedColumns are the columns that hold the logs section of a
+	// row and the column name.
 	nameScanProjectedColumns = []ColumnType{
 		ColumnTypeObjectPath,
 		ColumnTypeSectionIndex,
@@ -74,8 +73,7 @@ type ScannerReaders struct {
 	LabelNames   *Reader
 
 	// bloomPredicates holds the equality predicates that BloomMatches reads,
-	// by name. [Scanner.PredicateBloomHits] needs them to tell which predicate
-	// a bloom row matched.
+	// by name.
 	bloomPredicates map[string]*labels.Matcher
 }
 
@@ -619,10 +617,6 @@ func (s *Scanner) PredicateLabelNameHits(ctx context.Context) (map[SectionRef]ma
 		return nil, errors.New("predicate label name hits reader not provided")
 	}
 
-	// The predicates come from outside the stream selector, so a name may
-	// resolve to either a stream label or a parsed or metadata label. Report the
-	// names that occur as stream labels, so the caller can skip the bloom check
-	// for them. Blooms index only structured metadata.
 	lr := NewRowReader(ctx, s.readers.LabelNames)
 
 	hits := make(map[SectionRef]map[string]struct{})

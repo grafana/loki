@@ -147,9 +147,9 @@ func (r indexRun) withPostingsFor(matchers, predicates []*labels.Matcher) (_ ind
 	return indexRun{entries: kept}, true
 }
 
-// equalNonEmptyPredicates returns the equality predicates of predicates, the
-// only predicates that the stream selector reads postings for. A bloom filter
-// proves only that a value is absent, so only an equality can prune a section.
+// equalNonEmptyPredicates returns the equality predicates of predicates. A bloom
+// filter proves only that a value is absent, so only an equality can prune a
+// section.
 //
 // It skips an equality with an empty value. That predicate matches the lines
 // that lack the label, and no bloom holds those lines, so it cannot prune.
