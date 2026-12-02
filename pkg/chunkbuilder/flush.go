@@ -82,7 +82,7 @@ func newFlusher(cfg Config, b *builder, writer chunkWriter, metrics *metrics, lo
 		cfg:     cfg,
 		builder: b,
 		writer:  writer,
-		index:   func(string, labels.Labels, model.Fingerprint, index.ChunkMeta) {},
+		index:   func(string, labels.Labels, model.Fingerprint, index.ChunkMeta) uint64 { return 0 },
 		metrics: metrics,
 		logger:  logger,
 		queues:  make([]*util.PriorityQueue, cfg.ConcurrentFlushes),
@@ -259,21 +259,23 @@ func (f *flusher) flushStream(ctx context.Context, op *flushOp) error {
 		return nil
 	}
 	for _, c := range f.builder.unflushed(s) {
-		if err := f.flushChunk(ctx, op.tenant, s, c); err != nil {
+		gen, err := f.flushChunk(ctx, op.tenant, s, c)
+		if err != nil {
 			return err
 		}
-		f.builder.flushed(s, c)
+		f.builder.flushed(s, c, gen)
 	}
 	return nil
 }
 
-// flushChunk encodes and uploads c, a finalized chunk of s. It needs no lock,
+// flushChunk encodes and uploads c, a finalized chunk of s, and indexes it. It
+// returns the generation of the TSDB head that holds its ref. It needs no lock,
 // since no append touches a finalized chunk and only this worker flushes s.
-func (f *flusher) flushChunk(ctx context.Context, tenant string, s *stream, c *chunkDesc) error {
+func (f *flusher) flushChunk(ctx context.Context, tenant string, s *stream, c *chunkDesc) (uint64, error) {
 	if c.encoded == nil {
 		ch, decodeFailed, err := c.encode(tenant, s, f.cfg, f.builder.schemaCfg, f.logger)
 		if err != nil {
-			return err
+			return 0, err
 		}
 		if decodeFailed {
 			f.metrics.chunkDecodeFailures.Inc()
@@ -281,14 +283,14 @@ func (f *flusher) flushChunk(ctx context.Context, tenant string, s *stream, c *c
 		c.encoded = &ch
 	}
 	if err := f.writer.PutChunks(ctx, []chunk.Chunk{*c.encoded}); err != nil {
-		return err
+		return 0, err
 	}
 	// Index the chunk only once it is uploaded, as the ingester's store writes
 	// the index after the chunk, so the index never points at a missing chunk.
 	// head.append drops __name__, as ingesters do, since TSDB does not need it.
-	f.index(tenant, s.labels, s.fp, chunkMeta(c.encoded))
+	gen := f.index(tenant, s.labels, s.fp, chunkMeta(c.encoded))
 	f.observe(c.encoded)
-	return nil
+	return gen, nil
 }
 
 func (f *flusher) observe(ch *chunk.Chunk) {

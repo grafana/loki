@@ -37,6 +37,11 @@ type chunkDesc struct {
 	from, through time.Time
 	// newestRecord is the newest Kafka record timestamp of the entries.
 	newestRecord time.Time
+	// start is the position of the chunk's first entry, and startRecord the
+	// Kafka timestamp of its record. A restart that skips the stream's entries
+	// before start builds the chunk again from its first entry.
+	start       position
+	startRecord time.Time
 	// lastUpdated is the wall-clock time of the last append. The sweep
 	// finalizes the chunk once it is older than the chunk idle period.
 	lastUpdated time.Time

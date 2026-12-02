@@ -105,6 +105,36 @@ func TestIndexer_ShipsBelowTheIndexPathPrefixOfEachPeriod(t *testing.T) {
 	}
 }
 
+// TestIndexer_MarksAHeadShippedOnceAllItsFilesShipped checks that the shipped
+// generation, which makes the refs of a head durable, moves only once every
+// file of the head is uploaded, and in the order of the generations.
+func TestIndexer_MarksAHeadShippedOnceAllItsFilesShipped(t *testing.T) {
+	objects := newFlakyObjectClient()
+	ix, _ := newTestIndexerWithClient(t, testSchemaConfig("2020-10-24:v13"), objects)
+	ix.head.reset(headStart)
+	ctx := context.Background()
+	a := labels.FromStrings("app", "a")
+
+	require.Equal(t, uint64(1), ix.head.append("tenant", a, 1, testMeta(1, base, base)))
+	require.Equal(t, uint64(1), ix.head.append("tenant", a, 1, testMeta(2, base.Add(25*time.Hour), base.Add(25*time.Hour))))
+	require.Zero(t, ix.shipped.Load())
+
+	objects.failKeysWith(table1)
+	_, err := ix.rotate(ctx, headStart.Add(time.Minute), true)
+	require.Error(t, err)
+	require.Zero(t, ix.shipped.Load(), "one file of the head shipped, the other did not")
+	require.Equal(t, uint64(2), ix.head.append("tenant", a, 1, testMeta(3, base, base)), "the next head has the next generation")
+
+	objects.failKeysWith("")
+	_, err = ix.rotate(ctx, headStart.Add(2*time.Minute), false)
+	require.NoError(t, err)
+	require.Equal(t, uint64(1), ix.shipped.Load(), "the failed file shipped, so head 1 did")
+
+	_, err = ix.rotate(ctx, headStart.Add(3*time.Minute), true)
+	require.NoError(t, err)
+	require.Equal(t, uint64(2), ix.shipped.Load())
+}
+
 func TestIndexer_NamesFilesAsIngesters(t *testing.T) {
 	ix, _, _ := newTestIndexer(t, testSchemaConfig("2020-10-24:v13"))
 	ix.head.reset(headStart)
@@ -427,24 +457,30 @@ func readShippedFiles(t *testing.T, objects *testutils.InMemoryObjectClient) (ma
 	files := map[string][]shippedSeries{}
 	formats := map[string]int{}
 	for _, obj := range stored {
-		r, err := compression.GetReaderPool(compression.GZIP).GetReader(bytes.NewReader(getObject(t, objects, obj.Key)))
-		require.NoError(t, err)
-		data, err := io.ReadAll(r)
-		require.NoError(t, err)
-		reader, err := index.NewByteSliceReader(index.RealByteSlice(data))
-		require.NoError(t, err)
-
-		var series []shippedSeries
-		err = tsdb.NewTSDBIndex(reader).ForSeries(context.Background(), "", nil, 0, math.MaxInt64, func(ls labels.Labels, fp model.Fingerprint, chks []index.ChunkMeta) bool {
-			series = append(series, shippedSeries{labels: ls.String(), fp: fp, chunks: append([]index.ChunkMeta(nil), chks...)})
-			return false
-		}, labels.MustNewMatcher(labels.MatchEqual, "", ""))
-		require.NoError(t, err)
-		sort.Slice(series, func(i, j int) bool { return series[i].labels < series[j].labels })
-		files[obj.Key] = series
-		formats[obj.Key] = reader.Version()
+		files[obj.Key], formats[obj.Key] = readShippedFile(t, objects, obj.Key)
 	}
 	return files, formats
+}
+
+// readShippedFile returns the series of the shipped file at key in objects,
+// sorted by labels, and its TSDB format.
+func readShippedFile(t *testing.T, objects client.ObjectClient, key string) ([]shippedSeries, int) {
+	t.Helper()
+	r, err := compression.GetReaderPool(compression.GZIP).GetReader(bytes.NewReader(getObject(t, objects, key)))
+	require.NoError(t, err)
+	data, err := io.ReadAll(r)
+	require.NoError(t, err)
+	reader, err := index.NewByteSliceReader(index.RealByteSlice(data))
+	require.NoError(t, err)
+
+	var series []shippedSeries
+	err = tsdb.NewTSDBIndex(reader).ForSeries(context.Background(), "", nil, 0, math.MaxInt64, func(ls labels.Labels, fp model.Fingerprint, chks []index.ChunkMeta) bool {
+		series = append(series, shippedSeries{labels: ls.String(), fp: fp, chunks: append([]index.ChunkMeta(nil), chks...)})
+		return false
+	}, labels.MustNewMatcher(labels.MatchEqual, "", ""))
+	require.NoError(t, err)
+	sort.Slice(series, func(i, j int) bool { return series[i].labels < series[j].labels })
+	return series, reader.Version()
 }
 
 func getObject(t *testing.T, objects client.ObjectClient, key string) []byte {

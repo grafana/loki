@@ -118,11 +118,11 @@ func TestService_FlushesOnAPreparedShutdown(t *testing.T) {
 	var buf []byte
 	m := s.builder.metrics
 	w.failNext(1)
-	s.builder.push("tenant", []push.Entry{entry(base, "a1")}, labels.FromStrings("app", "a"), base, testNow, &buf)
+	s.builder.push("tenant", []push.Entry{entry(base, "a1")}, labels.FromStrings("app", "a"), 0, base, testNow, &buf)
 	s.builder.sweep(testNow.Add(time.Hour))
 	require.Eventually(t, func() bool { return testutil.ToFloat64(m.flushOpsDropped) == 1 }, 10*time.Second, time.Millisecond)
-	s.builder.push("tenant", []push.Entry{entry(base.Add(time.Second), "a2")}, labels.FromStrings("app", "a"), base, testNow, &buf)
-	s.builder.push("tenant", []push.Entry{entry(base, "b1")}, labels.FromStrings("app", "b"), base, testNow, &buf)
+	s.builder.push("tenant", []push.Entry{entry(base.Add(time.Second), "a2")}, labels.FromStrings("app", "a"), 0, base, testNow, &buf)
+	s.builder.push("tenant", []push.Entry{entry(base, "b1")}, labels.FromStrings("app", "b"), 0, base, testNow, &buf)
 	require.Equal(t, 2.0, testutil.ToFloat64(m.openChunks))
 	require.Equal(t, 1.0, testutil.ToFloat64(m.unflushedChunks))
 

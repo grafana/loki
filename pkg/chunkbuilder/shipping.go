@@ -13,6 +13,7 @@ import (
 	"github.com/go-kit/log"
 	"github.com/go-kit/log/level"
 	"github.com/prometheus/common/model"
+	"go.uber.org/atomic"
 
 	"github.com/grafana/loki/v3/pkg/compression"
 	"github.com/grafana/loki/v3/pkg/storage/chunk/client"
@@ -47,6 +48,9 @@ type indexer struct {
 	rotateMtx sync.Mutex
 	// pending is a rotated head whose files are not all shipped, or nil.
 	pending *rotatedHead
+	// shipped is the newest generation of the head whose files all shipped.
+	// The heads ship in the order of their generations.
+	shipped atomic.Uint64
 }
 
 func newIndexer(cfg Config, schemaCfg config.SchemaConfig, clients map[config.DayTime]client.ObjectClient, nodeName string, metrics *metrics, logger log.Logger) (*indexer, error) {
@@ -114,6 +118,7 @@ func (ix *indexer) shipPending(ctx context.Context) ([]string, error) {
 		ix.metrics.tsdbShipFailures.Inc()
 		return keys, err
 	}
+	ix.shipped.Store(ix.pending.gen)
 	ix.pending = nil
 	ix.metrics.tsdbPendingChunks.Set(0)
 	ix.metrics.tsdbLastShipped.SetToCurrentTime()

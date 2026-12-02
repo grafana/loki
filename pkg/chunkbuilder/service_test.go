@@ -353,9 +353,9 @@ func TestService(t *testing.T) {
 		require.NoError(t, services.StartAndAwaitRunning(ctx, s))
 
 		var buf []byte
-		s.builder.push("tenant", []push.Entry{entry(base, "a")}, labels.FromStrings("app", "a"), base, testNow, &buf)
+		s.builder.push("tenant", []push.Entry{entry(base, "a")}, labels.FromStrings("app", "a"), 0, base, testNow, &buf)
 		s.builder.sweep(testNow.Add(time.Hour))
-		s.builder.push("tenant", []push.Entry{entry(base.Add(time.Second), "b")}, labels.FromStrings("app", "a"), base, testNow, &buf)
+		s.builder.push("tenant", []push.Entry{entry(base.Add(time.Second), "b")}, labels.FromStrings("app", "a"), 0, base, testNow, &buf)
 		require.Eventually(t, w.blocked, 10*time.Second, time.Millisecond)
 
 		require.NoError(t, services.StopAndAwaitTerminated(ctx, s))
@@ -492,6 +492,7 @@ func newTestServiceWithConfig(t *testing.T, cfg Config, reader *fakeReader, chec
 	b := newBuilder(cfg, schemaCfg, m, log.NewNopLogger())
 	f := newFlusher(cfg, b, &fakeWriter{}, m, log.NewNopLogger())
 	b.enqueue = f.enqueue
+	b.shipped = ix.shipped.Load
 	f.index = ix.head.append
 	created = new(bool)
 	newReader := func() (services.Service, error) {

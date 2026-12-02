@@ -448,6 +448,8 @@ type testBuilder struct {
 
 	mtx sync.Mutex
 	ops []*flushOp
+	// offset is the offset of the next record that pushEntries pushes.
+	offset int64
 }
 
 func newTestBuilder(t *testing.T, cfg Config, schemaCfg config.SchemaConfig) (*testBuilder, *metrics) {
@@ -518,7 +520,8 @@ func pushEntries(t *testing.T, b *testBuilder, tenant string, ls labels.Labels, 
 func pushEntriesAt(t *testing.T, b *testBuilder, now time.Time, tenant string, ls labels.Labels, recordTime time.Time, entries ...push.Entry) {
 	t.Helper()
 	var buf []byte
-	b.push(tenant, append([]push.Entry(nil), entries...), ls, recordTime, now, &buf)
+	b.push(tenant, append([]push.Entry(nil), entries...), ls, b.offset, recordTime, now, &buf)
+	b.offset++
 }
 
 // finalizeAll sweeps once every open chunk is idle, and returns every chunk
