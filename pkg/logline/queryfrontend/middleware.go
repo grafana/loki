@@ -967,7 +967,7 @@ func (h *loglinePrefetchHandler) queryGroup(ctx context.Context, logger log.Logg
 	}
 	from, fromErr := strconv.ParseInt(fromHeader, 10, 64)
 	to, toErr := strconv.ParseInt(toHeader, 10, 64)
-	if fromErr != nil || toErr != nil || from >= to {
+	if fromErr != nil || toErr != nil || from >= to || req.GetStart().Before(time.UnixMilli(from)) || req.GetEnd().After(time.UnixMilli(to)) {
 		level.Warn(logger).Log("msg", "ignoring invalid query group headers", "from", fromHeader, "to", toHeader)
 		return nil
 	}

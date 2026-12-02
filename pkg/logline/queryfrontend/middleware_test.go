@@ -5781,6 +5781,7 @@ func TestPrefetch_QueryGroupIgnoresInvalidHeaders(t *testing.T) {
 		"no range headers":   {},
 		"malformed from":     {headers: map[string]string{QueryGroupFromHeader: "yesterday", QueryGroupToHeader: groupTo}, warns: true},
 		"malformed estimate": {headers: map[string]string{QueryGroupFromHeader: groupFrom, QueryGroupToHeader: groupTo, httpreq.LokiQueryGroupEstimatedBytesHeader: "lots"}, warns: true},
+		"split before group": {headers: map[string]string{QueryGroupFromHeader: strconv.FormatInt(now.Add(-48*time.Hour).UnixMilli(), 10), QueryGroupToHeader: groupTo}, warns: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			ctx := httpreq.InjectHeader(testTenantContext(), QueryGroupIDHeader, "group-1")
