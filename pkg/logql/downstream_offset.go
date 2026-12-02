@@ -13,10 +13,73 @@ import (
 	"github.com/grafana/loki/v3/pkg/logql/syntax"
 )
 
+// ConcatDownstreamQueries returns the downstream queries with which the DownstreamEvaluator
+// evaluates every ConcatSampleExpr of expr with params, in the order in which Walk visits them.
+func ConcatDownstreamQueries(expr syntax.Expr, params Params) [][]DownstreamQuery {
+	var queries [][]DownstreamQuery
+	expr.Walk(func(e syntax.Expr) bool {
+		c, ok := e.(*ConcatSampleExpr)
+		if !ok {
+			return true
+		}
+		qs := concatQueries(c, params)
+		if GetRangeType(params) == RangeType {
+			if shared, _, ok := sharedOffsetQueries(qs, params); ok {
+				qs = shared
+			}
+		}
+		queries = append(queries, qs)
+		return false
+	})
+	return queries
+}
+
+// concatQueries returns a downstream query for every leg of c.
+func concatQueries(c *ConcatSampleExpr, params Params) []DownstreamQuery {
+	var queries []DownstreamQuery
+	for cur := c; cur != nil; cur = cur.next {
+		queries = append(queries, DownstreamQuery{
+			Params: ParamsWithExpressionOverride{
+				Params:             ParamOverridesFromShard(params, cur.shard),
+				ExpressionOverride: cur.SampleExpr,
+			},
+		})
+	}
+	return queries
+}
+
 // sharedOffsetStepEvaluators runs the legs of a range query that differ only in their offset as one
 // query over the union of their time ranges, so that the legs read each byte once. It returns
 // ok=false when no legs can share a query.
 func (ev *DownstreamEvaluator) sharedOffsetStepEvaluators(ctx context.Context, queries []DownstreamQuery, params Params) ([]StepEvaluator, bool, error) {
+	shared, offsets, ok := sharedOffsetQueries(queries, params)
+	if !ok {
+		return nil, false, nil
+	}
+
+	results, err := ev.Downstream(ctx, shared, NewBufferedAccumulator(len(shared)))
+	if err != nil {
+		return nil, true, err
+	}
+
+	xs := make([]StepEvaluator, 0, len(queries))
+	for i := range shared {
+		m, ok := results[i].Data.(promql.Matrix)
+		if !ok {
+			return nil, true, fmt.Errorf("unexpected type (%T) uncoercible to StepEvaluator", results[i].Data)
+		}
+		for _, off := range offsets[i] {
+			xs = append(xs, newOffsetStepEvaluator(m, params, off))
+		}
+	}
+	return xs, true, nil
+}
+
+// sharedOffsetQueries returns the queries that run the legs of a range query that differ only in
+// their offset as one query over the union of their time ranges. For every shared query, offsets
+// holds the offsets of its legs relative to the shared query. It returns ok=false when no legs can
+// share a query.
+func sharedOffsetQueries(queries []DownstreamQuery, params Params) (shared []DownstreamQuery, offsets [][]time.Duration, ok bool) {
 	type group struct {
 		query   DownstreamQuery
 		expr    syntax.SampleExpr
@@ -25,7 +88,7 @@ func (ev *DownstreamEvaluator) sharedOffsetStepEvaluators(ctx context.Context, q
 
 	step := params.Step()
 	if step <= 0 {
-		return nil, false, nil
+		return nil, nil, false
 	}
 
 	var (
@@ -35,11 +98,11 @@ func (ev *DownstreamEvaluator) sharedOffsetStepEvaluators(ctx context.Context, q
 	for _, q := range queries {
 		expr, ok := q.Params.GetExpression().(syntax.SampleExpr)
 		if !ok {
-			return nil, false, nil
+			return nil, nil, false
 		}
-		offsets := getOffsets(expr)
-		if len(offsets) != 1 {
-			return nil, false, nil
+		legOffsets := getOffsets(expr)
+		if len(legOffsets) != 1 {
+			return nil, nil, false
 		}
 		key := withOffset(expr, 0).String() + strings.Join(q.Params.Shards(), ",")
 		g, ok := byKey[key]
@@ -48,25 +111,26 @@ func (ev *DownstreamEvaluator) sharedOffsetStepEvaluators(ctx context.Context, q
 			byKey[key] = g
 			groups = append(groups, g)
 		}
-		g.offsets = append(g.offsets, offsets[0])
+		g.offsets = append(g.offsets, legOffsets[0])
 	}
 	if len(groups) == len(queries) {
-		return nil, false, nil
+		return nil, nil, false
 	}
 
 	window := params.End().Sub(params.Start()) + step
-	shared := make([]DownstreamQuery, 0, len(groups))
+	shared = make([]DownstreamQuery, 0, len(groups))
+	offsets = make([][]time.Duration, 0, len(groups))
 	for _, g := range groups {
 		minOff, maxOff := slices.Min(g.offsets), slices.Max(g.offsets)
 		// The shared query must answer on the steps of every leg, and must not answer on more steps
 		// than the legs together would.
 		for _, off := range g.offsets {
 			if (off-minOff)%step != 0 {
-				return nil, false, nil
+				return nil, nil, false
 			}
 		}
 		if maxOff-minOff > time.Duration(len(g.offsets)-1)*window {
-			return nil, false, nil
+			return nil, nil, false
 		}
 		shared = append(shared, DownstreamQuery{
 			Params: paramsWithStart{
@@ -77,25 +141,13 @@ func (ev *DownstreamEvaluator) sharedOffsetStepEvaluators(ctx context.Context, q
 				start: params.Start().Add(minOff - maxOff),
 			},
 		})
-	}
-
-	results, err := ev.Downstream(ctx, shared, NewBufferedAccumulator(len(shared)))
-	if err != nil {
-		return nil, true, err
-	}
-
-	xs := make([]StepEvaluator, 0, len(queries))
-	for i, g := range groups {
-		m, ok := results[i].Data.(promql.Matrix)
-		if !ok {
-			return nil, true, fmt.Errorf("unexpected type (%T) uncoercible to StepEvaluator", results[i].Data)
-		}
-		minOff := slices.Min(g.offsets)
+		relative := make([]time.Duration, 0, len(g.offsets))
 		for _, off := range g.offsets {
-			xs = append(xs, newOffsetStepEvaluator(m, params, off-minOff))
+			relative = append(relative, off-minOff)
 		}
+		offsets = append(offsets, relative)
 	}
-	return xs, true, nil
+	return shared, offsets, true
 }
 
 // withOffset returns a copy of expr with the offset of its range aggregations set to offset.
