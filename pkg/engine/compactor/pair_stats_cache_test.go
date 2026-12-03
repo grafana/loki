@@ -210,6 +210,16 @@ func TestLogSectionsCache(t *testing.T) {
 		require.Zero(t, testutil.ToFloat64(metrics.pairStatsCacheKeys.WithLabelValues("acme")))
 	})
 
+	t.Run("a key window in another location keeps the keys of its reads", func(t *testing.T) {
+		cache, metrics, _, bucket := newCache(t)
+		cache.retainWindows([]time.Time{imWindow().In(time.FixedZone("other", 3600))})
+
+		_, err := cache.read(ctx, bucket, imWindow(), runOfPath("indexes/a"))
+		require.NoError(t, err)
+
+		require.Equal(t, float64(2), testutil.ToFloat64(metrics.pairStatsCacheKeys.WithLabelValues("acme")))
+	})
+
 	t.Run("a cache without key windows caches reads without keys", func(t *testing.T) {
 		bucket := objstore.NewInMemBucket()
 		seedPairIndex(ctx, t, bucket, "indexes/a", pairTestSchema, testLogObject{"logs/a", "a", "z"})

@@ -193,7 +193,7 @@ func TestPlanPairWindow(t *testing.T) {
 
 		plan, err := c.newPairPlanner(newLogSectionsCache("acme", c.metrics)).planWindow(ctx, "acme", imWindow(), leaseSnapshot{}, splitLegacy)
 		require.NoError(t, err)
-		require.Equal(t, 1, plan.readFailures)
+		require.Equal(t, 1, plan.statsReadFailures)
 		require.Equal(t, 3, plan.indexRuns)
 		require.Empty(t, plan.jobs)
 		require.Equal(t, float64(1), testutil.ToFloat64(c.metrics.pairSkippedIndexesTotal.WithLabelValues("acme", pairSkipReasonReadFailed)))
@@ -224,7 +224,7 @@ func TestPlanPairWindow(t *testing.T) {
 		plan, err := c.newPairPlanner(newLogSectionsCache("acme", c.metrics)).planWindow(ctx, "acme", imWindow(), leaseSnapshot{}, splitLegacy)
 		require.NoError(t, err)
 		require.Empty(t, plan.jobs)
-		require.Zero(t, plan.readFailures)
+		require.Zero(t, plan.statsReadFailures)
 		require.Equal(t, float64(1), testutil.ToFloat64(c.metrics.corruptIndexesTotal.WithLabelValues("acme", phaseLabelPairMerge)))
 	})
 
@@ -343,7 +343,7 @@ func TestPlanPairWindow(t *testing.T) {
 		require.Equal(t, wantMerge.scope, gotMerge.scope)
 	})
 
-	t.Run("a merge whose keys fail to read is skipped and counted as a read failure", func(t *testing.T) {
+	t.Run("a merge whose keys fail to read is skipped and counted as a read failure and as a key read", func(t *testing.T) {
 		bucket := objstore.NewInMemBucket()
 		seedPairIndex(ctx, t, bucket, "indexes/a", schema, testLogObject{"logs/a", "a", "z"})
 		seedPairIndex(ctx, t, bucket, "indexes/b", schema, testLogObject{"logs/b", "a", "z"})
@@ -359,7 +359,9 @@ func TestPlanPairWindow(t *testing.T) {
 
 		require.Empty(t, plan.jobs)
 		require.Equal(t, 1, plan.keyReadFailures)
+		require.False(t, plan.isComplete())
 		require.Equal(t, float64(2), testutil.ToFloat64(c.metrics.pairSkippedIndexesTotal.WithLabelValues("acme", pairSkipReasonReadFailed)))
+		require.Equal(t, float64(1), testutil.ToFloat64(c.metrics.pairStatsKeyReadsTotal.WithLabelValues("acme")))
 	})
 
 	t.Run("a merge whose keys fail to read does not stop the other merges of its layout group", func(t *testing.T) {

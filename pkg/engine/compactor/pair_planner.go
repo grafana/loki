@@ -47,9 +47,9 @@ type pairWindowPlan struct {
 	// including the runs of jobs that still run.
 	indexRuns int
 
-	// readFailures is the number of index runs that planning skipped,
+	// statsReadFailures is the number of index runs that planning skipped,
 	// because a read of their stats failed. A later scan reads them again.
-	readFailures int
+	statsReadFailures int
 
 	// keyReadFailures is the number of merges that planning skipped, because
 	// a read of the keys of their sources failed. A later scan plans them
@@ -68,6 +68,12 @@ type pairWindowPlan struct {
 	legacy []legacyIndexRun
 
 	jobs []pairJob
+}
+
+// isComplete reports whether planning read the stats of every index run and
+// the keys of the sources of every merge.
+func (p pairWindowPlan) isComplete() bool {
+	return p.statsReadFailures == 0 && p.keyReadFailures == 0
 }
 
 // legacyPolicy decides what planning does with a legacy index run: an index
@@ -166,17 +172,17 @@ func (p *pairPlanner) planWindow(ctx context.Context, tenant string, window time
 		return slices.ContainsFunc(indexRun.paths(), leased.holdsIndex)
 	})
 	logger := log.With(p.logger, "tenant", tenant, "window", window)
-	candidates, readFailures, err := p.readCandidates(ctx, logger, tenant, window, freeIndexRuns)
+	candidates, statsReadFailures, err := p.readCandidates(ctx, logger, tenant, window, freeIndexRuns)
 	if err != nil {
 		return pairWindowPlan{}, err
 	}
 
-	plan := pairWindowPlan{indexRuns: len(indexRuns), readFailures: readFailures}
-	if readFailures > 0 {
+	plan := pairWindowPlan{indexRuns: len(indexRuns), statsReadFailures: statsReadFailures}
+	if statsReadFailures > 0 {
 		// The log objects of an index run that failed to read are unknown.
 		// A job could rewrite a log object that the index run shares, so
 		// the window waits for a scan that reads every index run.
-		level.Warn(logger).Log("msg", "pair-compaction: planning no jobs in window, because some indexes failed to read", "failed_indexes", readFailures)
+		level.Warn(logger).Log("msg", "pair-compaction: planning no jobs in window, because some indexes failed to read", "failed_indexes", statsReadFailures)
 		return plan, nil
 	}
 
@@ -234,16 +240,16 @@ func (p *pairPlanner) readCandidates(ctx context.Context, logger log.Logger, ten
 	}
 
 	out := candidates[:0]
-	var readFailures int
+	var statsReadFailures int
 	for i, candidate := range candidates {
 		if failed[i] {
-			readFailures++
+			statsReadFailures++
 		}
 		if !skipped[i] {
 			out = append(out, candidate)
 		}
 	}
-	return out, readFailures, nil
+	return out, statsReadFailures, nil
 }
 
 // classifyCandidates splits candidates into pairs, and into the legacy index
@@ -522,11 +528,11 @@ func (p *pairPlanner) readSortPrefixKeys(ctx context.Context, tenant string, spe
 		if i >= len(sources) || !slices.ContainsFunc(logRun.Sections, hasNoKeys) {
 			continue
 		}
+		p.metrics.pairStatsKeyReadsTotal.WithLabelValues(tenant).Inc()
 		read, err := readLogSections(ctx, p.bucket, tenant, sources[i])
 		if err != nil {
 			return fmt.Errorf("read stats of index %s: %w", sources[i], err)
 		}
-		p.metrics.pairStatsKeyReadsTotal.WithLabelValues(tenant).Inc()
 		for _, section := range read.sections {
 			keys[sectionKeyOf(section.Ref)] = section.Keys
 		}

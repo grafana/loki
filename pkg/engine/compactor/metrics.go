@@ -81,7 +81,7 @@ type coordinatorMetrics struct {
 	pairStatsCacheKeys      *prometheus.GaugeVec // tenant
 
 	// pairStatsKeyReadsTotal counts the stats reads of the sources of merges
-	// whose cached stats hold no keys.
+	// whose cached stats hold no keys, including the reads that failed.
 	pairStatsKeyReadsTotal *prometheus.CounterVec // tenant
 
 	// pairStatsCacheRequestsTotal counts the stats reads of index runs, by
@@ -146,7 +146,7 @@ func newCoordinatorMetrics(reg prometheus.Registerer) *coordinatorMetrics {
 		}, []string{labelTenant}),
 		pairStatsKeyReadsTotal: f.NewCounterVec(prometheus.CounterOpts{
 			Name: "loki_dataobj_compaction_pair_stats_key_reads_total",
-			Help: "Index runs whose stats the coupled planner read again to plan a merge, because the stats cache holds their stats without sort prefix keys. The cache keeps keys only for the current and the previous window.",
+			Help: "Stats reads of index runs that the coupled planner made again to plan a merge, because the stats cache holds their stats without sort prefix keys. It counts failed reads too. The cache keeps keys only for the current and the previous window.",
 		}, []string{labelTenant}),
 		pairStatsCacheRequestsTotal: f.NewCounterVec(prometheus.CounterOpts{
 			Name: "loki_dataobj_compaction_pair_stats_cache_requests_total",

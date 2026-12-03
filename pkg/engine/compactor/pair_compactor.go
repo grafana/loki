@@ -159,7 +159,7 @@ func (p *pairCompactor) planAndStart(ctx context.Context) int {
 			}
 			continue
 		}
-		if plan.readFailures > 0 || plan.keyReadFailures > 0 {
+		if !plan.isComplete() {
 			complete = false
 		}
 		p.metrics.indexesPerTenantWindow.WithLabelValues(p.tenant, strconv.Itoa(lookback)).Set(float64(plan.indexRuns))

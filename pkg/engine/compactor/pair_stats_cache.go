@@ -44,11 +44,12 @@ type logSectionsCache struct {
 	tenant  string
 	metrics *coordinatorMetrics
 
-	windowsMu sync.Mutex
-	// windows holds the cached reads of each window, by index run key.
-	windows map[time.Time]map[string]cachedLogSections
-	// keyWindows holds the windows whose reads keep their keys.
-	keyWindows map[time.Time]struct{}
+	readsMu sync.Mutex
+	// readsByWindow holds the cached reads of each window, by index run key.
+	readsByWindow map[time.Time]map[string]cachedLogSections
+	// keyWindows holds the windows whose reads keep their keys, at most
+	// statsCacheKeyWindows of them.
+	keyWindows []time.Time
 	// runs and keys are the number of cached reads, and of keys in them.
 	runs, keys int
 }
@@ -59,7 +60,7 @@ type cachedLogSections struct {
 }
 
 func newLogSectionsCache(tenant string, metrics *coordinatorMetrics) *logSectionsCache {
-	return &logSectionsCache{tenant: tenant, metrics: metrics, windows: make(map[time.Time]map[string]cachedLogSections)}
+	return &logSectionsCache{tenant: tenant, metrics: metrics, readsByWindow: make(map[time.Time]map[string]cachedLogSections)}
 }
 
 // dropUnlisted drops each cached read of window whose index run is not in
@@ -70,9 +71,9 @@ func (c *logSectionsCache) dropUnlisted(window time.Time, indexRuns []indexRun) 
 	for _, run := range indexRuns {
 		listed[indexRunCacheKey(run)] = struct{}{}
 	}
-	c.windowsMu.Lock()
-	defer c.windowsMu.Unlock()
-	for key, entry := range c.windows[window] {
+	c.readsMu.Lock()
+	defer c.readsMu.Unlock()
+	for key, entry := range c.readsByWindow[window] {
 		if _, ok := listed[key]; !ok {
 			c.dropLocked(window, key, entry)
 		}
@@ -89,21 +90,18 @@ func (c *logSectionsCache) dropUnlisted(window time.Time, indexRuns []indexRun) 
 // scan needs no new read.
 func (c *logSectionsCache) retainWindows(windows []time.Time) {
 	newestFirst := slices.SortedFunc(slices.Values(windows), func(a, b time.Time) int { return b.Compare(a) })
-	c.windowsMu.Lock()
-	defer c.windowsMu.Unlock()
-	c.keyWindows = make(map[time.Time]struct{}, statsCacheKeyWindows)
-	for _, window := range newestFirst[:min(statsCacheKeyWindows, len(newestFirst))] {
-		c.keyWindows[window] = struct{}{}
-	}
-	for window, entries := range c.windows {
-		if _, ok := c.keyWindows[window]; ok {
+	c.readsMu.Lock()
+	defer c.readsMu.Unlock()
+	c.keyWindows = slices.Clone(newestFirst[:min(statsCacheKeyWindows, len(newestFirst))])
+	for window, entries := range c.readsByWindow {
+		if c.keepsKeysLocked(window) {
 			continue
 		}
 		if !slices.ContainsFunc(windows, window.Equal) {
 			for key, entry := range entries {
 				c.dropLocked(window, key, entry)
 			}
-			delete(c.windows, window)
+			delete(c.readsByWindow, window)
 			continue
 		}
 		for key, entry := range entries {
@@ -131,9 +129,9 @@ func (c *logSectionsCache) read(ctx context.Context, bucket objstore.Bucket, win
 		return logSectionsRead{}, err
 	}
 	key := indexRunCacheKey(indexRun)
-	c.windowsMu.Lock()
-	entry, ok := c.windows[window][key]
-	c.windowsMu.Unlock()
+	c.readsMu.Lock()
+	entry, ok := c.readsByWindow[window][key]
+	c.readsMu.Unlock()
 	if ok {
 		c.metrics.pairStatsCacheRequestsTotal.WithLabelValues(c.tenant, statsCacheHit).Inc()
 		return entry.read, nil
@@ -144,10 +142,10 @@ func (c *logSectionsCache) read(ctx context.Context, bucket objstore.Bucket, win
 	if err != nil {
 		return logSectionsRead{}, err
 	}
-	c.windowsMu.Lock()
-	defer c.windowsMu.Unlock()
+	c.readsMu.Lock()
+	defer c.readsMu.Unlock()
 	stored := read
-	if _, ok := c.keyWindows[window]; !ok {
+	if !c.keepsKeysLocked(window) {
 		stored = read.withoutKeys()
 	}
 	c.storeLocked(window, key, stored)
@@ -155,34 +153,41 @@ func (c *logSectionsCache) read(ctx context.Context, bucket objstore.Bucket, win
 	return read, nil
 }
 
+// keepsKeysLocked reports whether the reads of window keep their keys. It
+// compares windows with time.Time.Equal, so a window in another location
+// matches too. The caller must hold readsMu.
+func (c *logSectionsCache) keepsKeysLocked(window time.Time) bool {
+	return slices.ContainsFunc(c.keyWindows, window.Equal)
+}
+
 // storeLocked puts read at key in window, in place of a read that is there.
-// The caller must hold windowsMu.
+// The caller must hold readsMu.
 func (c *logSectionsCache) storeLocked(window time.Time, key string, read logSectionsRead) {
 	var keys int
 	for _, section := range read.sections {
 		keys += len(section.Keys)
 	}
-	if c.windows[window] == nil {
-		c.windows[window] = make(map[string]cachedLogSections)
+	if c.readsByWindow[window] == nil {
+		c.readsByWindow[window] = make(map[string]cachedLogSections)
 	}
-	if old, ok := c.windows[window][key]; ok {
+	if old, ok := c.readsByWindow[window][key]; ok {
 		c.dropLocked(window, key, old)
 	}
-	c.windows[window][key] = cachedLogSections{read: read, keys: keys}
+	c.readsByWindow[window][key] = cachedLogSections{read: read, keys: keys}
 	c.runs++
 	c.keys += keys
 }
 
 // dropLocked removes the cached read entry of key in window. The caller must
-// hold windowsMu.
+// hold readsMu.
 func (c *logSectionsCache) dropLocked(window time.Time, key string, entry cachedLogSections) {
-	delete(c.windows[window], key)
+	delete(c.readsByWindow[window], key)
 	c.runs--
 	c.keys -= entry.keys
 }
 
 // reportLocked sets the size gauges of the cache. The caller must hold
-// windowsMu.
+// readsMu.
 func (c *logSectionsCache) reportLocked() {
 	c.metrics.pairStatsCacheIndexRuns.WithLabelValues(c.tenant).Set(float64(c.runs))
 	c.metrics.pairStatsCacheKeys.WithLabelValues(c.tenant).Set(float64(c.keys))
