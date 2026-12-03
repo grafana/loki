@@ -4,6 +4,8 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/grafana/loki/v3/pkg/memory"
 )
 
 func TestCompareRows(t *testing.T) {
@@ -68,4 +70,28 @@ func TestCompareRows(t *testing.T) {
 			require.Equal(t, -tt.want, CompareRows(tt.b, tt.a), "comparison must be antisymmetric")
 		})
 	}
+}
+
+func TestRow_LabelRow(t *testing.T) {
+	t.Run("converts a label row", func(t *testing.T) {
+		row := Row{
+			Kind:           KindLabel,
+			ObjectPath:     "/obj",
+			SectionIndex:   2,
+			ColumnName:     "env",
+			LabelValue:     "prod",
+			StreamIDBitmap: []byte{0b101},
+			MinTimestamp:   10,
+			MaxTimestamp:   20,
+		}
+
+		require.Equal(t, LabelRow{
+			Section:        SectionRef{ObjectPath: "/obj", SectionIndex: 2},
+			Name:           "env",
+			Value:          "prod",
+			StreamIDBitmap: memory.BitmapFrom([]byte{0b101}, 8, 0),
+			MinNS:          10,
+			MaxNS:          20,
+		}, row.LabelRow())
+	})
 }

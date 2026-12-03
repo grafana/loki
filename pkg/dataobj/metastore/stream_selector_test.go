@@ -1,9 +1,11 @@
 package metastore
 
 import (
-	"cmp"
 	"context"
 	"fmt"
+	"runtime"
+	"runtime/debug"
+	"runtime/metrics"
 	"slices"
 	"sort"
 	"testing"
@@ -143,8 +145,7 @@ func TestStreamSelector_TimePruning(t *testing.T) {
 	r := newStreamSelector(
 		[]*labels.Matcher{labels.MustNewMatcher(labels.MatchEqual, "app", "nginx")},
 		nil, // no overlap with [10,20]
-		nil,
-	)
+		nil)
 	res, err := openAndSelectStreams(ctx, t, r, time.Unix(0, 100), time.Unix(0, 200), secs)
 	require.NoError(t, err)
 	require.Empty(t, res)
@@ -164,8 +165,7 @@ func TestStreamSelector_MissingLabelSemantics(t *testing.T) {
 			labels.MustNewMatcher(labels.MatchNotEqual, "team", "bar"),
 		},
 		nil,
-		nil,
-	)
+		nil)
 	res, err := openAndSelectStreams(ctx, t, r, time.Unix(0, 0), time.Unix(0, 1000), secs)
 	require.NoError(t, err)
 	require.Len(t, res, 1)
@@ -206,8 +206,7 @@ func TestStreamSelector_SectionWideTimestampEnvelope(t *testing.T) {
 	r := newStreamSelector(
 		[]*labels.Matcher{labels.MustNewMatcher(labels.MatchEqual, "app", "loki")},
 		nil,
-		nil,
-	)
+		nil)
 	res, err := openAndSelectStreams(ctx, t, r, time.Unix(0, 0), time.Unix(0, 1000), secs)
 	require.NoError(t, err)
 	require.Len(t, res, 1)
@@ -837,8 +836,7 @@ func TestStreamSelector_PerObjectStreamIDReuse(t *testing.T) {
 	r := newStreamSelector(
 		[]*labels.Matcher{labels.MustNewMatcher(labels.MatchEqual, "app", "loki")},
 		nil,
-		nil,
-	)
+		nil)
 	res, err := openAndSelectStreams(ctx, t, r, time.Unix(0, 0), time.Unix(0, 1000), append(append([]*postings.Section{}, secsA...), secsB...))
 	require.NoError(t, err)
 	require.Len(t, res, 1)
@@ -864,8 +862,7 @@ func TestStreamSelector_InterleavedLogicalSections(t *testing.T) {
 	r := newStreamSelector(
 		[]*labels.Matcher{labels.MustNewMatcher(labels.MatchEqual, "app", "loki")},
 		nil,
-		nil,
-	)
+		nil)
 	res, err := openAndSelectStreams(ctx, t, r, time.Unix(0, 0), time.Unix(0, 1000), secs)
 	require.NoError(t, err)
 
@@ -878,10 +875,9 @@ func TestStreamSelector_InterleavedLogicalSections(t *testing.T) {
 	require.Equal(t, []int64{5}, byKey["obj-b/1"])
 }
 
-// TestStreamSelector_SecondMatcherOnlyKeyDropped guards that a logical section
-// first seen by a later value-selecting matcher (never seeded by the first) is
-// dropped rather than crashing on a nil running result. obj-a/0 has both app and team;
-// obj-b/1 has only team, so the app matcher never seeds it.
+// TestStreamSelector_SecondMatcherOnlyKeyDropped guards that a logs section
+// with rows for only a later matcher is dropped. obj-a/0 has
+// both app and team; obj-b/1 has only team, so the app matcher has no rows for it.
 func TestStreamSelector_SecondMatcherOnlyKeyDropped(t *testing.T) {
 	ctx := context.Background()
 	secs, closer := buildLabelBloomSection(t, []labelPosting{
@@ -918,8 +914,7 @@ func TestStreamSelector_MatchAllRegexpDoesNotPanic(t *testing.T) {
 	r := newStreamSelector(
 		[]*labels.Matcher{labels.MustNewMatcher(labels.MatchRegexp, "app", ".*")},
 		nil,
-		nil,
-	)
+		nil)
 	res, err := openAndSelectStreams(ctx, t, r, time.Unix(0, 0), time.Unix(0, 1000), secs)
 	require.NoError(t, err)
 	require.Len(t, res, 1)
@@ -939,8 +934,7 @@ func TestStreamSelector_OnlyFiltersErrors(t *testing.T) {
 	r := newStreamSelector(
 		[]*labels.Matcher{labels.MustNewMatcher(labels.MatchNotEqual, "team", "bar")},
 		nil,
-		nil,
-	)
+		nil)
 	_, err := openAndSelectStreams(ctx, t, r, time.Unix(0, 0), time.Unix(0, 1000), secs)
 	require.Error(t, err)
 }
@@ -948,9 +942,9 @@ func TestStreamSelector_OnlyFiltersErrors(t *testing.T) {
 func TestStreamSelector_TimePruningConservativeEnvelope(t *testing.T) {
 	ctx := context.Background()
 	// Two rows for the same section: one inside the window, one outside. The
-	// section envelope [10,1000] overlaps [900,1100], so both streams survive
-	// the pre-filter. This is the intended conservative behavior: timeOverlap is
-	// a sound pre-filter, exact timestamp pruning happens downstream.
+	// time range of the rows of the matcher, [10,1000], overlaps [900,1100], so
+	// both streams survive. This is the intended conservative behavior: exact
+	// timestamp pruning happens downstream.
 	secs, closer := buildLabelBloomSection(t, []labelPosting{
 		{name: "app", value: "loki", streamID: 1, obj: "obj-a", section: 0, minTs: 10, maxTs: 20},
 		{name: "app", value: "loki", streamID: 2, obj: "obj-a", section: 0, minTs: 1000, maxTs: 1000},
@@ -960,8 +954,7 @@ func TestStreamSelector_TimePruningConservativeEnvelope(t *testing.T) {
 	r := newStreamSelector(
 		[]*labels.Matcher{labels.MustNewMatcher(labels.MatchEqual, "app", "loki")},
 		nil,
-		nil,
-	)
+		nil)
 	res, err := openAndSelectStreams(ctx, t, r, time.Unix(0, 900), time.Unix(0, 1100), secs)
 	require.NoError(t, err)
 	require.Len(t, res, 1)
@@ -1071,56 +1064,590 @@ func TestStreamSelector_MixedMatcherTypes(t *testing.T) {
 	require.Equal(t, []int64{1}, streamIDs(res[0]))
 }
 
-// BenchmarkStreamSelector_SelectStreams measures selectStreams over a section
-// carrying many streams, each with several labels, matched by a mix of
-// value-selecting matchers and filters. Section construction is excluded from the timed
-// loop so the benchmark isolates selection cost.
-func BenchmarkStreamSelector_SelectStreams(b *testing.B) {
-	ctx := context.Background()
-	const nStreams = 1000
-	names := []string{"app", "job", "namespace", "tenant"}
-	values := []string{"loki", "worker", "distributor", "dev", "prod"}
+func TestStreamSelector_SelectStreams(t *testing.T) {
+	t.Run("applies the time window to the time range of the rows", func(t *testing.T) {
+		const hour = int64(time.Hour)
+		at := func(nanos int64) time.Time { return time.Unix(0, nanos) }
 
-	var lps []labelPosting
-	for id := int64(0); id < nStreams; id++ {
-		lps = append(lps, labelPosting{
-			name: "svc", value: values[id%int64(len(values))],
-			streamID: id, obj: "obj-0", section: 0, minTs: 10, maxTs: 1000,
+		selectIn := func(t *testing.T, sections []*postings.Section, matchers []*labels.Matcher, start, end time.Time) []SectionStreams {
+			t.Helper()
+
+			result, err := openAndSelectStreams(t.Context(), t, newStreamSelector(matchers, nil, nil), start, end, sections)
+			require.NoError(t, err)
+			return result
+		}
+
+		t.Run("a filter with rows of other streams in a later hour", func(t *testing.T) {
+			sections, closer := buildLabelBloomSection(t, []labelPosting{
+				{name: "app", value: "a", streamID: 1, obj: "o", section: 0, minTs: 10 * hour, maxTs: 11 * hour},
+				{name: "team", value: "x", streamID: 1, obj: "o", section: 0, minTs: 10 * hour, maxTs: 11 * hour},
+				{name: "app", value: "b", streamID: 2, obj: "o", section: 0, minTs: 13 * hour, maxTs: 14 * hour},
+				{name: "env", value: "prod", streamID: 2, obj: "o", section: 0, minTs: 13 * hour, maxTs: 14 * hour},
+			}, nil)
+			defer closer()
+			selector := []*labels.Matcher{labels.MustNewMatcher(labels.MatchEqual, "app", "a"), labels.MustNewMatcher(labels.MatchNotEqual, "env", "dev")}
+
+			t.Run("keeps the stream with the time range of its own rows when the window overlaps only them", func(t *testing.T) {
+				result := selectIn(t, sections, selector, at(10*hour+hour/2), at(10*hour+3*hour/4))
+
+				require.Len(t, result, 1)
+				require.Equal(t, []int64{1}, streamIDs(result[0]))
+				require.Equal(t, 10*hour, result[0].MinTimestamp)
+				require.Equal(t, 11*hour, result[0].MaxTimestamp)
+			})
+
+			t.Run("drops the section when the window lies in the gap between the rows", func(t *testing.T) {
+				require.Empty(t, selectIn(t, sections, selector, at(12*hour), at(12*hour+hour/2)))
+			})
+
+			t.Run("drops the section when the window overlaps only a filter row of a stream outside the section", func(t *testing.T) {
+				require.Empty(t, selectIn(t, sections, selector, at(13*hour), at(14*hour)))
+			})
+
+			t.Run("reports the union of the time ranges of the rows when the window overlaps all of them", func(t *testing.T) {
+				result := selectIn(t, sections, selector, at(9*hour), at(15*hour))
+
+				require.Len(t, result, 1)
+				require.Equal(t, []int64{1}, streamIDs(result[0]))
+				require.Equal(t, 10*hour, result[0].MinTimestamp)
+				require.Equal(t, 14*hour, result[0].MaxTimestamp)
+			})
+
+			t.Run("keeps the section when the window touches the time range of the rows at an end", func(t *testing.T) {
+				require.Len(t, selectIn(t, sections, selector, at(8*hour), at(10*hour)), 1)
+				require.Len(t, selectIn(t, sections, selector, at(11*hour), at(12*hour)), 1)
+			})
+
+			t.Run("drops the section when the window ends one nanosecond before the rows start or starts one after they end", func(t *testing.T) {
+				require.Empty(t, selectIn(t, sections, selector, at(8*hour), at(10*hour-1)))
+				require.Empty(t, selectIn(t, sections, selector, at(11*hour+1), at(12*hour)))
+			})
+
+			t.Run("keeps the section and reports no time range when the request has no time range", func(t *testing.T) {
+				for _, window := range []struct {
+					name       string
+					start, end time.Time
+				}{
+					{name: "the zero time", start: time.Time{}, end: time.Time{}},
+					{name: "the Unix epoch", start: time.Unix(0, 0), end: time.Unix(0, 0)},
+				} {
+					t.Run(window.name, func(t *testing.T) {
+						result := selectIn(t, sections, selector, window.start, window.end)
+
+						require.Len(t, result, 1)
+						require.Equal(t, []int64{1}, streamIDs(result[0]))
+						require.Zero(t, result[0].MinTimestamp)
+						require.Zero(t, result[0].MaxTimestamp)
+					})
+				}
+			})
 		})
-		for i, name := range names {
-			if (id+int64(i))%3 != 0 {
-				continue
+
+		t.Run("one postings section with rows of one matcher at different times", func(t *testing.T) {
+			sections, closer := buildLabelBloomSection(t, []labelPosting{
+				{name: "app", value: "a", streamID: 1, obj: "o", section: 0, minTs: 10 * hour, maxTs: 11 * hour},
+				{name: "app", value: "b", streamID: 2, obj: "o", section: 0, minTs: 13 * hour, maxTs: 13 * hour},
+			}, nil)
+			defer closer()
+
+			t.Run("keeps the streams of all the rows when the window overlaps only the later row", func(t *testing.T) {
+				result := selectIn(t, sections, []*labels.Matcher{labels.MustNewMatcher(labels.MatchRegexp, "app", "a|b")}, at(12*hour), at(14*hour))
+
+				require.Len(t, result, 1)
+				require.Equal(t, []int64{1, 2}, streamIDs(result[0]))
+				require.Equal(t, 10*hour, result[0].MinTimestamp)
+				require.Equal(t, 13*hour, result[0].MaxTimestamp)
+			})
+		})
+
+		t.Run("one postings section with a later row that starts and ends earlier than the first", func(t *testing.T) {
+			sections, closer := buildLabelBloomSection(t, []labelPosting{
+				{name: "app", value: "a", streamID: 1, obj: "o", section: 0, minTs: 13 * hour, maxTs: 13 * hour},
+				{name: "app", value: "b", streamID: 2, obj: "o", section: 0, minTs: 10 * hour, maxTs: 11 * hour},
+			}, nil)
+			defer closer()
+
+			t.Run("keeps the earliest start and the latest end of the rows when the window overlaps only the first row", func(t *testing.T) {
+				result := selectIn(t, sections, []*labels.Matcher{labels.MustNewMatcher(labels.MatchRegexp, "app", "a|b")}, at(12*hour+hour/2), at(14*hour))
+
+				require.Len(t, result, 1)
+				require.Equal(t, []int64{1, 2}, streamIDs(result[0]))
+				require.Equal(t, 10*hour, result[0].MinTimestamp)
+				require.Equal(t, 13*hour, result[0].MaxTimestamp)
+			})
+		})
+
+		t.Run("a logs section in two postings sections with rows at different times", func(t *testing.T) {
+			sections, closer := buildSplitPostingsSections(t,
+				[]labelPosting{
+					{name: "app", value: "a", streamID: 1, obj: "o", section: 0, minTs: 10 * hour, maxTs: 10 * hour},
+					{name: "env", value: "prod", streamID: 1, obj: "o", section: 0, minTs: 10 * hour, maxTs: 10 * hour},
+				},
+				[]labelPosting{
+					{name: "app", value: "b", streamID: 2, obj: "o", section: 0, minTs: 13 * hour, maxTs: 13 * hour},
+					{name: "env", value: "prod", streamID: 3, obj: "o", section: 0, minTs: 13 * hour, maxTs: 13 * hour},
+				},
+			)
+			defer closer()
+			require.Len(t, sections, 2)
+
+			t.Run("keeps only the streams whose rows overlap the window", func(t *testing.T) {
+				result := selectIn(t, sections, []*labels.Matcher{labels.MustNewMatcher(labels.MatchRegexp, "app", "a|b")}, at(12*hour), at(14*hour))
+
+				require.Len(t, result, 1)
+				require.Equal(t, []int64{2}, streamIDs(result[0]))
+			})
+
+			t.Run("keeps the streams of every row that the window overlaps", func(t *testing.T) {
+				result := selectIn(t, sections, []*labels.Matcher{labels.MustNewMatcher(labels.MatchRegexp, "app", "a|b")}, at(9*hour), at(14*hour))
+
+				require.Len(t, result, 1)
+				require.Equal(t, []int64{1, 2}, streamIDs(result[0]))
+			})
+
+			t.Run("keeps the streams of the other rows when the window also overlaps a filter row of another stream", func(t *testing.T) {
+				matchers := []*labels.Matcher{labels.MustNewMatcher(labels.MatchRegexp, "app", "a|b"), labels.MustNewMatcher(labels.MatchNotEqual, "env", "dev")}
+
+				result := selectIn(t, sections, matchers, at(9*hour), at(14*hour))
+
+				require.Len(t, result, 1)
+				require.Equal(t, []int64{1, 2}, streamIDs(result[0]))
+			})
+
+			t.Run("keeps only the streams of the rows in the window when each postings section has a filter row", func(t *testing.T) {
+				matchers := []*labels.Matcher{labels.MustNewMatcher(labels.MatchRegexp, "app", "a|b"), labels.MustNewMatcher(labels.MatchNotEqual, "env", "dev")}
+
+				result := selectIn(t, sections, matchers, at(13*hour), at(14*hour))
+
+				require.Len(t, result, 1)
+				require.Equal(t, []int64{2}, streamIDs(result[0]))
+				require.Equal(t, 13*hour, result[0].MinTimestamp)
+				require.Equal(t, 13*hour, result[0].MaxTimestamp)
+			})
+		})
+
+		t.Run("a stream whose filter rows start before its matcher rows", func(t *testing.T) {
+			sections, closer := buildLabelBloomSection(t, []labelPosting{
+				{name: "app", value: "a", streamID: 1, obj: "o", section: 0, minTs: 10 * hour, maxTs: 11 * hour},
+				{name: "env", value: "prod", streamID: 1, obj: "o", section: 0, minTs: 8 * hour, maxTs: 9 * hour},
+			}, nil)
+			defer closer()
+
+			t.Run("reports the earliest start of the rows that the window overlaps", func(t *testing.T) {
+				result := selectIn(t, sections, []*labels.Matcher{labels.MustNewMatcher(labels.MatchEqual, "app", "a"), labels.MustNewMatcher(labels.MatchNotEqual, "env", "dev")}, at(7*hour), at(15*hour))
+
+				require.Len(t, result, 1)
+				require.Equal(t, 8*hour, result[0].MinTimestamp)
+				require.Equal(t, 11*hour, result[0].MaxTimestamp)
+			})
+		})
+	})
+
+	t.Run("evaluates filters", func(t *testing.T) {
+		t.Run("keeps a stream above the highest stream of the filter label when it lacks the label", func(t *testing.T) {
+			result := selectPostings(t,
+				[]labelPosting{streamPosting("app", "a", 1), streamPosting("app", "a", 9), streamPosting("env", "dev", 1)},
+				newMatcher(labels.MatchEqual, "app", "a"), newMatcher(labels.MatchNotEqual, "env", "dev"),
+			)
+
+			require.Len(t, result, 1)
+			require.Equal(t, []int64{9}, streamIDs(result[0]))
+		})
+
+		t.Run("keeps the streams of a section when a filter has no row but another filter has", func(t *testing.T) {
+			result := selectPostings(t,
+				[]labelPosting{streamPosting("app", "a", 1), streamPosting("env", "prod", 1)},
+				newMatcher(labels.MatchEqual, "app", "a"), newMatcher(labels.MatchNotEqual, "env", "dev"), newMatcher(labels.MatchNotEqual, "team", "b"),
+			)
+
+			require.Len(t, result, 1)
+			require.Equal(t, []int64{1}, streamIDs(result[0]))
+		})
+
+		t.Run("applies two filters that share a label name", func(t *testing.T) {
+			result := selectPostings(t,
+				[]labelPosting{streamPosting("app", "a", 1), streamPosting("app", "a", 2), streamPosting("app", "a", 3), streamPosting("env", "dev", 1), streamPosting("env", "staging", 2)},
+				newMatcher(labels.MatchEqual, "app", "a"), newMatcher(labels.MatchNotEqual, "env", "dev"), newMatcher(labels.MatchNotEqual, "env", "staging"),
+			)
+
+			require.Len(t, result, 1)
+			require.Equal(t, []int64{3}, streamIDs(result[0]))
+		})
+
+	})
+
+	t.Run("evaluates matchers that share a label name", func(t *testing.T) {
+		t.Run("returns no stream when the matchers match different streams", func(t *testing.T) {
+			result := selectPostings(t,
+				[]labelPosting{streamPosting("app", "loki", 1), streamPosting("app", "mimir", 2)},
+				newMatcher(labels.MatchRegexp, "app", "lo.*"), newMatcher(labels.MatchEqual, "app", "mimir"),
+			)
+
+			require.Empty(t, result)
+		})
+
+		t.Run("keeps a stream that both matchers match", func(t *testing.T) {
+			result := selectPostings(t,
+				[]labelPosting{streamPosting("app", "loki", 1), streamPosting("app", "mimir", 2)},
+				newMatcher(labels.MatchRegexp, "app", "lo.*"), newMatcher(labels.MatchRegexp, "app", ".*ki"),
+			)
+
+			require.Len(t, result, 1)
+			require.Equal(t, []int64{1}, streamIDs(result[0]))
+		})
+	})
+
+	t.Run("unions rows whose streams lie in different bytes of the bitmap", func(t *testing.T) {
+		selectIn := func(t *testing.T, appStreams map[string]int64) []SectionStreams {
+			t.Helper()
+
+			var labelsIn []labelPosting
+			for value, streamID := range appStreams {
+				labelsIn = append(labelsIn,
+					labelPosting{name: "app", value: value, streamID: streamID, obj: "obj-a", section: 0, minTs: 10, maxTs: 20},
+					labelPosting{name: "team", value: "x", streamID: streamID, obj: "obj-a", section: 0, minTs: 10, maxTs: 20},
+				)
 			}
+			sections, closer := buildLabelBloomSection(t, labelsIn, nil)
+			t.Cleanup(closer)
+			matchers := []*labels.Matcher{newMatcher(labels.MatchRegexp, "app", "a|b|c"), newMatcher(labels.MatchEqual, "team", "x")}
+			result, err := openAndSelectStreams(t.Context(), t, newStreamSelector(matchers, nil, nil), time.Unix(0, 0), time.Unix(0, 1000), sections)
+			require.NoError(t, err)
+			return result
+		}
+
+		t.Run("unions the rows of streams in different bitmap bytes when the shortest row comes first", func(t *testing.T) {
+			result := selectIn(t, map[string]int64{"a": 1, "b": 9, "c": 70})
+
+			require.Len(t, result, 1)
+			require.Equal(t, []int64{1, 9, 70}, streamIDs(result[0]))
+		})
+
+		t.Run("unions the rows of streams in different bitmap bytes when the longest row comes first", func(t *testing.T) {
+			result := selectIn(t, map[string]int64{"a": 70, "b": 9, "c": 1})
+
+			require.Len(t, result, 1)
+			require.Equal(t, []int64{1, 9, 70}, streamIDs(result[0]))
+		})
+	})
+
+	t.Run("admits sections by equality predicate", func(t *testing.T) {
+		selectIn := func(t *testing.T, labelsIn []labelPosting, bloomsIn []bloomPosting, predicates ...*labels.Matcher) []SectionStreams {
+			t.Helper()
+
+			sections, closer := buildLabelBloomSection(t, labelsIn, bloomsIn)
+			t.Cleanup(closer)
+			matchers := []*labels.Matcher{newMatcher(labels.MatchEqual, "app", "a")}
+			result, err := openAndSelectStreams(t.Context(), t, newStreamSelector(matchers, predicates, nil), time.Unix(0, 0), time.Unix(0, 1000), sections)
+			require.NoError(t, err)
+			return result
+		}
+
+		t.Run("drops the section when the first equality predicate misses its bloom and the second hits", func(t *testing.T) {
+			result := selectIn(t,
+				[]labelPosting{{name: "app", value: "a", streamID: 1, obj: "obj-a", section: 0, minTs: 10, maxTs: 20}},
+				[]bloomPosting{
+					{columnName: "trace_id", values: []string{"abc"}, streamID: 1, obj: "obj-a", section: 0},
+					{columnName: "span_id", values: []string{"s1"}, streamID: 1, obj: "obj-a", section: 0},
+				},
+				newMatcher(labels.MatchEqual, "trace_id", "zzz"), newMatcher(labels.MatchEqual, "span_id", "s1"),
+			)
+
+			require.Empty(t, result)
+		})
+
+		t.Run("keeps only the sections of the object whose bloom hits when two objects share a section index", func(t *testing.T) {
+			result := selectIn(t,
+				[]labelPosting{
+					{name: "app", value: "a", streamID: 1, obj: "obj-a", section: 0, minTs: 10, maxTs: 20},
+					{name: "app", value: "a", streamID: 1, obj: "obj-b", section: 0, minTs: 10, maxTs: 20},
+				},
+				[]bloomPosting{{columnName: "trace_id", values: []string{"abc"}, streamID: 1, obj: "obj-a", section: 0}},
+				newMatcher(labels.MatchEqual, "trace_id", "abc"),
+			)
+
+			require.Len(t, result, 1)
+			require.Equal(t, "obj-a", result[0].Section.ObjectPath)
+		})
+
+		t.Run("keeps only the section of the object whose bloom hits when two sections of the object match", func(t *testing.T) {
+			result := selectIn(t,
+				[]labelPosting{
+					{name: "app", value: "a", streamID: 1, obj: "obj-a", section: 0, minTs: 10, maxTs: 20},
+					{name: "app", value: "a", streamID: 1, obj: "obj-a", section: 1, minTs: 10, maxTs: 20},
+				},
+				[]bloomPosting{{columnName: "trace_id", values: []string{"abc"}, streamID: 1, obj: "obj-a", section: 1}},
+				newMatcher(labels.MatchEqual, "trace_id", "abc"),
+			)
+
+			require.Len(t, result, 1)
+			require.Equal(t, int64(1), result[0].Section.SectionIndex)
+		})
+
+		t.Run("drops the section when a predicate names a filter label that the section has no row for and the bloom misses", func(t *testing.T) {
+			sections, closer := buildLabelBloomSection(t, []labelPosting{
+				{name: "app", value: "a", streamID: 1, obj: "obj-a", section: 0, minTs: 10, maxTs: 20},
+			}, nil)
+			defer closer()
+			matchers := []*labels.Matcher{newMatcher(labels.MatchEqual, "app", "a"), newMatcher(labels.MatchNotEqual, "team", "b")}
+			predicates := []*labels.Matcher{newMatcher(labels.MatchEqual, "team", "x")}
+
+			result, err := openAndSelectStreams(t.Context(), t, newStreamSelector(matchers, predicates, nil), time.Unix(0, 0), time.Unix(0, 1000), sections)
+
+			require.NoError(t, err)
+			require.Empty(t, result)
+		})
+
+		t.Run("drops the section when a predicate names a filter that has no row, even if another filter has a row", func(t *testing.T) {
+			sections, closer := buildLabelBloomSection(t, []labelPosting{
+				{name: "app", value: "a", streamID: 1, obj: "obj-a", section: 0, minTs: 10, maxTs: 20},
+				{name: "env", value: "prod", streamID: 1, obj: "obj-a", section: 0, minTs: 10, maxTs: 20},
+			}, nil)
+			defer closer()
+			selectors := []*labels.Matcher{newMatcher(labels.MatchEqual, "app", "a"), newMatcher(labels.MatchNotEqual, "env", "dev"), newMatcher(labels.MatchNotEqual, "team", "b")}
+			predicates := []*labels.Matcher{newMatcher(labels.MatchEqual, "team", "x")}
+
+			result, err := openAndSelectStreams(t.Context(), t, newStreamSelector(selectors, predicates, nil), time.Unix(0, 0), time.Unix(0, 1000), sections)
+
+			require.NoError(t, err)
+			require.Empty(t, result)
+		})
+
+		t.Run("keeps the section when the bloom filter holds the value of a predicate on a filter that has no row", func(t *testing.T) {
+			sections, closer := buildLabelBloomSection(t, []labelPosting{
+				{name: "app", value: "a", streamID: 1, obj: "obj-a", section: 0, minTs: 10, maxTs: 20},
+				{name: "env", value: "prod", streamID: 1, obj: "obj-a", section: 0, minTs: 10, maxTs: 20},
+			}, []bloomPosting{
+				{columnName: "team", values: []string{"x"}, streamID: 1, obj: "obj-a", section: 0},
+			})
+			defer closer()
+			selectors := []*labels.Matcher{newMatcher(labels.MatchEqual, "app", "a"), newMatcher(labels.MatchNotEqual, "env", "dev"), newMatcher(labels.MatchNotEqual, "team", "b")}
+			predicates := []*labels.Matcher{newMatcher(labels.MatchEqual, "team", "x")}
+
+			result, err := openAndSelectStreams(t.Context(), t, newStreamSelector(selectors, predicates, nil), time.Unix(0, 0), time.Unix(0, 1000), sections)
+
+			require.NoError(t, err)
+			require.Len(t, result, 1)
+		})
+
+		t.Run("drops the section when a stream label predicate hits and another predicate misses its bloom", func(t *testing.T) {
+			result := selectIn(t,
+				[]labelPosting{
+					{name: "app", value: "a", streamID: 1, obj: "obj-a", section: 0, minTs: 10, maxTs: 20},
+					{name: "team", value: "x", streamID: 1, obj: "obj-a", section: 0, minTs: 10, maxTs: 20},
+				},
+				[]bloomPosting{{columnName: "trace_id", values: []string{"abc"}, streamID: 1, obj: "obj-a", section: 0}},
+				newMatcher(labels.MatchEqual, "team", "x"), newMatcher(labels.MatchEqual, "trace_id", "zzz"),
+			)
+
+			require.Empty(t, result)
+		})
+	})
+
+	t.Run("returns the sections in the order of their object path and section index", func(t *testing.T) {
+		var labelsIn []labelPosting
+		for _, obj := range []string{"obj-d", "obj-b", "obj-c", "obj-a"} {
+			for section := int64(3); section >= 0; section-- {
+				labelsIn = append(labelsIn, labelPosting{name: "app", value: "a", streamID: 1, obj: obj, section: section, minTs: 10, maxTs: 20})
+			}
+		}
+
+		result := selectPostings(t, labelsIn, newMatcher(labels.MatchEqual, "app", "a"))
+
+		require.Len(t, result, 16)
+		require.True(t, sort.SliceIsSorted(result, func(i, j int) bool {
+			a, b := result[i].Section, result[j].Section
+			return a.ObjectPath < b.ObjectPath || (a.ObjectPath == b.ObjectPath && a.SectionIndex < b.SectionIndex)
+		}))
+	})
+
+	// replaceScanner replaces the scanner of an opened selector with one whose readers were built for
+	// the given matchers and filters only, with no predicate. The selector closes the new scanner.
+	replaceScanner := func(t *testing.T, selector *streamSelector, section *postings.Section, matchers, filters []postings.CompiledMatcher) {
+		t.Helper()
+
+		require.NoError(t, selector.scanners[0].Close())
+		readers, err := postings.NewScannerReaders(section, matchers, filters, nil, nil, nil, nil)
+		require.NoError(t, err)
+		require.NoError(t, readers.Open(t.Context()))
+		selector.scanners[0] = postings.NewScanner(section, readers)
+	}
+
+	for _, test := range []struct {
+		name         string
+		withMatchers bool
+		withFilters  bool
+		wantErr      string
+	}{
+		{
+			name:    "returns an error when a postings scanner has no matcher reader",
+			wantErr: "match labels reader not provided",
+		},
+		{
+			name:         "returns an error when a postings scanner has no filter reader",
+			withMatchers: true,
+			wantErr:      "label streams reader not provided",
+		},
+		{
+			name:         "returns an error when a postings scanner has no predicate reader",
+			withMatchers: true,
+			withFilters:  true,
+			wantErr:      "predicate bloom hits reader not provided",
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			secs, closer := buildLabelBloomSection(t,
+				[]labelPosting{
+					{name: "app", value: "a", streamID: 1, obj: "obj-a", section: 0, minTs: 10, maxTs: 20},
+					{name: "env", value: "prod", streamID: 1, obj: "obj-a", section: 0, minTs: 10, maxTs: 20},
+				},
+				[]bloomPosting{{columnName: "trace_id", values: []string{"abc"}, streamID: 1, obj: "obj-a", section: 0}},
+			)
+			defer closer()
+			selectors := []*labels.Matcher{newMatcher(labels.MatchEqual, "app", "a"), newMatcher(labels.MatchNotEqual, "env", "dev")}
+			predicates := []*labels.Matcher{newMatcher(labels.MatchEqual, "trace_id", "abc")}
+			selector := newStreamSelector(selectors, predicates, nil)
+			require.NoError(t, selector.open(t.Context(), secs, maxConcurrentSectionOpens))
+			t.Cleanup(func() { require.NoError(t, selector.close()) })
+
+			var matchers, filters []postings.CompiledMatcher
+			if test.withMatchers {
+				matchers = selector.compiledMatchers
+			}
+			if test.withFilters {
+				filters = selector.compiledFilters
+			}
+			replaceScanner(t, selector, secs[0], matchers, filters)
+
+			_, err := selector.selectStreams(t.Context(), time.Unix(0, 0), time.Unix(0, 1000))
+
+			require.EqualError(t, err, test.wantErr)
+		})
+	}
+}
+
+func TestStreamSelector_ScanRows(t *testing.T) {
+	t.Run("reads no filter rows when no section has a stream that matches every matcher", func(t *testing.T) {
+		sections, closer := buildLabelBloomSection(t, []labelPosting{
+			{name: "app", value: "a", streamID: 1, obj: "obj-a", section: 0, minTs: 10, maxTs: 20},
+			{name: "team", value: "x", streamID: 2, obj: "obj-a", section: 0, minTs: 10, maxTs: 20},
+			{name: "env", value: "prod", streamID: 1, obj: "obj-a", section: 0, minTs: 10, maxTs: 20},
+		}, nil)
+		defer closer()
+		matchers := []*labels.Matcher{newMatcher(labels.MatchEqual, "app", "a"), newMatcher(labels.MatchEqual, "team", "x"), newMatcher(labels.MatchNotEqual, "env", "dev")}
+
+		selector := newStreamSelector(matchers, nil, nil)
+		require.NoError(t, selector.open(t.Context(), sections, maxConcurrentSectionOpens))
+		t.Cleanup(func() { require.NoError(t, selector.close()) })
+
+		rs, err := selector.scanRows(t.Context())
+
+		require.NoError(t, err)
+		require.NotEmpty(t, rs.matcherGroups.groups())
+		require.Empty(t, rs.filterGroups.groups())
+	})
+}
+
+// BenchmarkStreamSelector_SelectStreams measures selectStreams. It builds the sections outside the
+// timed loop, so the benchmark isolates the cost of the selection.
+//
+// The mixed_matchers case selects the streams of one section with a mix of matchers and a
+// filter. The many_rows cases read many label rows with one selector. In regex_matcher it is a
+// matcher with a regular expression. In negative_matcher it is a filter, next to a matcher on a
+// label with few values. They spread the rows of each logs section over several postings sections.
+//
+// The peak-heap-B metric is the peak heap of one selection. It follows the groups of rows that the
+// scan keeps, which the time per operation and the allocations per operation do not show.
+func BenchmarkStreamSelector_SelectStreams(b *testing.B) {
+	b.Run("mixed_matchers", func(b *testing.B) {
+		const nStreams = 1000
+		names := []string{"app", "job", "namespace", "tenant"}
+		values := []string{"loki", "worker", "distributor", "dev", "prod"}
+
+		var lps []labelPosting
+		for id := int64(0); id < nStreams; id++ {
 			lps = append(lps, labelPosting{
-				name: name, value: values[(id+int64(i))%int64(len(values))],
+				name: "svc", value: values[id%int64(len(values))],
 				streamID: id, obj: "obj-0", section: 0, minTs: 10, maxTs: 1000,
 			})
+			for i, name := range names {
+				if (id+int64(i))%3 != 0 {
+					continue
+				}
+				lps = append(lps, labelPosting{
+					name: name, value: values[(id+int64(i))%int64(len(values))],
+					streamID: id, obj: "obj-0", section: 0, minTs: 10, maxTs: 1000,
+				})
+			}
+		}
+
+		secs, closer := buildLabelBloomSection(b, lps, nil)
+		defer closer()
+
+		benchmarkSelectStreams(b, secs, []*labels.Matcher{
+			labels.MustNewMatcher(labels.MatchEqual, "svc", "loki"),
+			labels.MustNewMatcher(labels.MatchRegexp, "app", "lo.*"),
+			labels.MustNewMatcher(labels.MatchNotEqual, "namespace", "dev"),
+		})
+	})
+
+	// Each stream has a row of its own for the pod label. The rows of a logs section are spread over
+	// all the postings sections, and the streams of a postings section share a time range, so
+	// the groups of a logs section can merge into two groups.
+	const (
+		logsSections      = 200
+		streamsPerSection = 240
+		postingsSections  = 24
+	)
+	rows := make([][]labelPosting, postingsSections)
+	for section := range logsSections {
+		for stream := range streamsPerSection {
+			// A sparse stream ID gives the bitmap of a row a length of up to two kilobytes, as in the
+			// index objects of a tenant with many streams.
+			posting := labelPosting{streamID: int64(stream) * 64, obj: "obj-0", section: int64(section), minTs: int64(10 + 10*(stream%2))}
+			postingsSection := stream % postingsSections
+			rows[postingsSection] = append(rows[postingsSection],
+				labelPosting{name: "pod", value: fmt.Sprintf("pod-%d-%d", section, stream), streamID: posting.streamID, obj: posting.obj, section: posting.section, minTs: posting.minTs},
+				labelPosting{name: "cluster", value: "c", streamID: posting.streamID, obj: posting.obj, section: posting.section, minTs: posting.minTs},
+			)
 		}
 	}
-
-	secs, closer := buildLabelBloomSection(b, lps, nil)
+	secs, closer := buildSplitPostingsSections(b, rows...)
 	defer closer()
 
-	matchers := []*labels.Matcher{
-		labels.MustNewMatcher(labels.MatchEqual, "svc", "loki"),
-		labels.MustNewMatcher(labels.MatchRegexp, "app", "lo.*"),
-		labels.MustNewMatcher(labels.MatchNotEqual, "namespace", "dev"),
+	b.Run("many_rows/regex_matcher", func(b *testing.B) {
+		benchmarkSelectStreams(b, secs, []*labels.Matcher{
+			labels.MustNewMatcher(labels.MatchRegexp, "pod", ".+"),
+		})
+	})
+	b.Run("many_rows/negative_matcher", func(b *testing.B) {
+		benchmarkSelectStreams(b, secs, []*labels.Matcher{
+			labels.MustNewMatcher(labels.MatchRegexp, "cluster", ".+"),
+			labels.MustNewMatcher(labels.MatchNotEqual, "pod", "x"),
+		})
+	})
+}
+
+func benchmarkSelectStreams(b *testing.B, sections []*postings.Section, matchers []*labels.Matcher) {
+	b.Helper()
+	ctx := context.Background()
+
+	selectOnce := func() {
+		r := newStreamSelector(matchers, nil, nil)
+		require.NoError(b, r.open(ctx, sections, maxConcurrentSectionOpens))
+		_, err := r.selectStreams(ctx, time.Unix(0, 0), time.Unix(0, 2000))
+		require.NoError(b, err)
+		require.NoError(b, r.close())
 	}
+	peak := peakHeap(selectOnce)
 
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		r := newStreamSelector(matchers, nil, nil)
-		if err := r.open(ctx, secs, maxConcurrentSectionOpens); err != nil {
-			b.Fatal(err)
-		}
-		if _, err := r.selectStreams(ctx, time.Unix(0, 0), time.Unix(0, 2000)); err != nil {
-			b.Fatal(err)
-		}
-		if err := r.close(); err != nil {
-			b.Fatal(err)
-		}
+		selectOnce()
 	}
+	b.StopTimer()
+	b.ReportMetric(peak, "peak-heap-B")
 }
 
 type labelPosting struct {
@@ -1491,6 +2018,43 @@ func TestStreamSelector_ShardBucketRange(t *testing.T) {
 		require.Len(t, sectionsFor(labels.MustNewMatcher(labels.MatchEqual, "env", "prod")), 1, "a predicate on a stream label keeps the section")
 	})
 
+	t.Run("a range that skips the row of a filter lets the streams of that row pass the filter", func(t *testing.T) {
+		secs, closer := buildLabelBloomSection(t, []labelPosting{
+			{name: "app", value: "a", streamID: 1, obj: "obj-a", section: 0, minTs: 10, maxTs: 20, shardBucket: 3},
+			{name: "app", value: "a", streamID: 2, obj: "obj-a", section: 0, minTs: 10, maxTs: 20, shardBucket: 20},
+			{name: "env", value: "dev", streamID: 2, obj: "obj-a", section: 0, minTs: 10, maxTs: 20, shardBucket: 20},
+		}, nil)
+		defer closer()
+		selectors := []*labels.Matcher{labels.MustNewMatcher(labels.MatchEqual, "app", "a"), labels.MustNewMatcher(labels.MatchNotEqual, "env", "dev")}
+
+		unpruned, err := openAndSelectStreams(ctx, t, newStreamSelector(selectors, nil, nil), time.Unix(0, 0), time.Unix(0, 1000), secs)
+		require.NoError(t, err)
+		require.Len(t, unpruned, 1)
+		require.Equal(t, []int64{1}, streamIDs(unpruned[0]), "the filter drops the stream whose row has the value that fails it")
+
+		pruned, err := openAndSelectStreams(ctx, t, newStreamSelector(selectors, nil, &postings.ShardBucketRange{From: 3, To: 3}), time.Unix(0, 0), time.Unix(0, 1000), secs)
+		require.NoError(t, err)
+		require.Len(t, pruned, 1)
+		require.Equal(t, []int64{1, 2}, streamIDs(pruned[0]), "the range skips the row of the stream outside it, so that stream passes the filter")
+	})
+
+	t.Run("a range keeps the section when only a stream outside it has the label that a predicate names", func(t *testing.T) {
+		secs, closer := buildLabelBloomSection(t, []labelPosting{
+			{name: "app", value: "a", streamID: 1, obj: "obj-a", section: 0, minTs: 10, maxTs: 20, shardBucket: 3},
+			{name: "app", value: "a", streamID: 2, obj: "obj-a", section: 0, minTs: 10, maxTs: 20, shardBucket: 20},
+			{name: "team", value: "x", streamID: 2, obj: "obj-a", section: 0, minTs: 10, maxTs: 20, shardBucket: 20},
+		}, nil)
+		defer closer()
+		matchers := []*labels.Matcher{labels.MustNewMatcher(labels.MatchEqual, "app", "a")}
+		predicates := []*labels.Matcher{labels.MustNewMatcher(labels.MatchEqual, "team", "x")}
+
+		got, err := openAndSelectStreams(ctx, t, newStreamSelector(matchers, predicates, &postings.ShardBucketRange{From: 3, To: 3}), time.Unix(0, 0), time.Unix(0, 1000), secs)
+
+		require.NoError(t, err)
+		require.Len(t, got, 1)
+		require.Equal(t, []int64{1, 2}, streamIDs(got[0]))
+	})
+
 	t.Run("a range outside every row resolves no section", func(t *testing.T) {
 		matchers := []*labels.Matcher{labels.MustNewMatcher(labels.MatchEqual, "env", "prod")}
 
@@ -1500,15 +2064,64 @@ func TestStreamSelector_ShardBucketRange(t *testing.T) {
 	})
 }
 
-// sectionRefs returns the section refs of results, sorted by object path and
-// section index. The selector returns the sections in no fixed order.
+// sectionRefs returns the section refs of results, in the order of results.
 func sectionRefs(results []SectionStreams) []postings.SectionRef {
 	refs := make([]postings.SectionRef, 0, len(results))
 	for _, r := range results {
 		refs = append(refs, r.Section)
 	}
-	slices.SortFunc(refs, func(a, b postings.SectionRef) int {
-		return cmp.Or(cmp.Compare(a.ObjectPath, b.ObjectPath), cmp.Compare(a.SectionIndex, b.SectionIndex))
-	})
 	return refs
+}
+
+func newMatcher(kind labels.MatchType, name, value string) *labels.Matcher {
+	return labels.MustNewMatcher(kind, name, value)
+}
+
+// selectPostings returns the streams that the matchers select from the postings built from labelsIn,
+// with the time window from 0 to 1000 nanoseconds.
+func selectPostings(t *testing.T, labelsIn []labelPosting, matchers ...*labels.Matcher) []SectionStreams {
+	t.Helper()
+
+	sections, closer := buildLabelBloomSection(t, labelsIn, nil)
+	t.Cleanup(closer)
+	result, err := openAndSelectStreams(t.Context(), t, newStreamSelector(matchers, nil, nil), time.Unix(0, 0), time.Unix(0, 1000), sections)
+	require.NoError(t, err)
+	return result
+}
+
+func streamPosting(name, value string, streamID int64) labelPosting {
+	return labelPosting{name: name, value: value, streamID: streamID, obj: "obj-a", section: 0, minTs: 10, maxTs: 20}
+}
+
+// peakHeap returns the peak size, in bytes, of the heap objects while run executes, above the heap
+// before it. It sets a low garbage collection target, so the peak is close to the live memory of
+// run and does not count the garbage that the usual target lets pile up.
+func peakHeap(run func()) float64 {
+	defer debug.SetGCPercent(debug.SetGCPercent(10))
+	runtime.GC()
+	read := func(sample []metrics.Sample) uint64 {
+		metrics.Read(sample)
+		return sample[0].Value.Uint64()
+	}
+	newSample := func() []metrics.Sample { return []metrics.Sample{{Name: "/memory/classes/heap/objects:bytes"}} }
+	baseline := read(newSample())
+
+	stop, peak := make(chan struct{}), make(chan uint64)
+	go func() {
+		sample := newSample()
+		var highest uint64
+		for {
+			highest = max(highest, read(sample))
+			select {
+			case <-stop:
+				peak <- highest
+				return
+			default:
+				time.Sleep(50 * time.Microsecond)
+			}
+		}
+	}()
+	run()
+	close(stop)
+	return float64(max(<-peak, baseline) - baseline)
 }
