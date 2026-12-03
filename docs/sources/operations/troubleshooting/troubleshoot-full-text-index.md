@@ -2,7 +2,7 @@
 title: Troubleshoot the Full-Text Index
 menuTitle: Troubleshoot the Full-Text Index
 description: Diagnose Full-Text Index builder, storage, and query lookup messages that affect indexing and query acceleration.
-weight: 110
+weight: 500
 ---
 
 # Troubleshoot the Full-Text Index
