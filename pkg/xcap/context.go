@@ -43,6 +43,18 @@ func ContextWithRegion(ctx context.Context, region *Region) context.Context {
 	return context.WithValue(ctx, regionKey, region)
 }
 
+// ContextWithoutCapture returns a copy of ctx that holds no Capture and no
+// Region. Work that runs with the copy records no observations and starts no
+// Regions.
+//
+// Use it for long work whose statistics nobody reads. A Capture holds every
+// Region that starts in it until the Capture is dropped. So work that opens
+// many readers grows the Capture for its whole lifetime.
+func ContextWithoutCapture(ctx context.Context) context.Context {
+	ctx = contextWithCapture(ctx, nil)
+	return ContextWithRegion(ctx, nil)
+}
+
 // ContextWithSpan injects span into ctx via [trace.ContextWithSpan].
 // If span is an [*Span] with a linked [Region], the Region is also
 // injected so that [RegionFromContext] returns it downstream.
