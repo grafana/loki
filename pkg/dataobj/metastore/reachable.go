@@ -278,11 +278,16 @@ func (w *reachabilityWalk) tocIndexPaths(ctx context.Context, window time.Time) 
 // readToC returns the content of the ToC at tocPath. found is false if the ToC
 // does not exist.
 func (w *reachabilityWalk) readToC(ctx context.Context, tocPath string) (data []byte, found bool, err error) {
-	data, err = readTableOfContents(ctx, w.indexBucket, tocPath)
+	r, err := w.indexBucket.Get(ctx, tocPath)
 	if err != nil {
 		if w.indexBucket.IsObjNotFoundErr(err) {
 			return nil, false, nil
 		}
+		return nil, false, fmt.Errorf("reading ToC %s: %w", tocPath, err)
+	}
+	defer util.CloseAndHandleError(r, &err)
+	data, err = io.ReadAll(r)
+	if err != nil {
 		return nil, false, fmt.Errorf("reading ToC %s: %w", tocPath, err)
 	}
 	return data, true, nil
