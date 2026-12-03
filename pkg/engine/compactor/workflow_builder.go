@@ -87,6 +87,21 @@ func buildDeletionSweepPlan(tenant string, deleteCandidates bool) *physical.Plan
 	return physical.FromGraph(g)
 }
 
+// buildRetentionPlan returns a single-root physical.Plan holding one Retention
+// node for tenant. The task deletes the ToCs of the windows that end at or
+// before cutoff, and only if deleteExpired is true.
+func buildRetentionPlan(tenant string, cutoff time.Time, deleteExpired bool) *physical.Plan {
+	node := &physical.Retention{
+		NodeID: ulid.Make(),
+		Tenant: tenant,
+		Cutoff: cutoff,
+		Delete: deleteExpired,
+	}
+	var g dag.Graph[physical.Node]
+	g.Add(node)
+	return physical.FromGraph(g)
+}
+
 // runPlan constructs a workflow.Workflow from a single-root plan, runs it,
 // and drains the pipeline. Success requires exactly one result record
 // followed by successful pipeline completion.

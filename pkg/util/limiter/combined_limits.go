@@ -43,6 +43,7 @@ type CombinedLimits interface {
 	DataObjLateLogsThreshold(userID string) time.Duration
 	CompactionEnabled(userID string) bool
 	DeletionSweepEnabled(userID string) bool
+	DataObjRetentionEnabled(userID string) bool
 	MaxLogsRunSizeUncompressedBytes(userID string) uint64
 	PolicyLimitsServiceStreamsExpiry(userID, policy string) (time.Duration, bool)
 }
