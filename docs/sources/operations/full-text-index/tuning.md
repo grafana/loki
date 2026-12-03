@@ -8,25 +8,25 @@ weight: 20
 # Tune the Full-Text Index
 
 {{< admonition type="warning" >}}
-The Full-Text Index is an [experimental feature](https://grafana.com/docs/release-life-cycle/). Engineering and on-call support is not available. No SLA is provided. The Full-Text Index requires [Kafka-based ingestion]({{< relref "../kafka.md" >}}). Configuration options, index formats, and behavior can change. Validate index coverage and query results before enabling live acceleration.
+The Full-Text Index is an [experimental feature](https://grafana.com/docs/release-life-cycle/). Engineering and on-call support is not available. No SLA is provided. The Full-Text Index requires [Kafka-based ingestion]({{< relref "../kafka.md" >}}) and is only available in [microservices deployments]({{< relref "../../get-started/deployment-modes.md#microservices-mode" >}}). Configuration options, index formats, and behavior can change. Validate index coverage and query results before enabling live acceleration.
 {{< /admonition >}}
 
 This page explains how to investigate high consumption lag and recover indexing throughput when using the Full-Text Index for query acceleration. For the architecture and query examples, refer to [Full-Text Index](../). For prerequisites and deployment steps, refer to [Configure the Full-Text Index]({{< relref "./configure.md" >}}).
 
 ## High consumption lag
 
-The Full-Text Index builders consume log records from Kafka and turn them into indexes. Consumption lag grows when they cannot keep up with incoming records. Common causes include CPU limits, slow local merges, insufficient scratch disk space, failed uploads, and repeated restarts.
+The Full-Text Index builders consume log records from Kafka and turn them into secondary indexes. Consumption lag grows when they cannot keep up with incoming records. Common causes include CPU limits, slow local merges, insufficient scratch disk space, failed uploads, and repeated restarts.
 
 High lag is not just a performance problem. In live mode, it can also affect which logs queries return.
 
-If index coverage is uncertain, protect query results before tuning. Identify the bottleneck, then apply only the extraction or merge changes that address it; you don't need to change both settings. Verify recovery before restoring live queries.
+If index coverage is uncertain, protect query results before tuning. Identify the bottleneck, then adjust only the settings that address it: `logline.builder.extract_threads` for extraction or `logline.builder.merge_threads` for merging. You don't need to change both settings. Verify recovery before restoring live queries.
 
 ### How lag can cause missing query results
 
-Loki normally bypasses index narrowing for query splits whose read end falls within `querier.query_ingesters_within`, which defaults to 3 hours. Older splits can use the index. This protection is based on time; it does not automatically expand when builders fall behind.
+Loki normally bypasses Full-Text Index narrowing for query splits whose read end falls within `querier.query_ingesters_within`, which defaults to 3 hours. Older splits can use the index. This protection is based on time; it does not automatically expand when builders fall behind.
 
 {{< admonition type="warning" >}}
-If builder consumption lag exceeds `querier.query_ingesters_within`, matching logs can age out of the protected recent-data window before their indexes are available. Live queries can then omit logs that are still present in Loki. Missing or incomplete indexes do not necessarily trigger a fallback to a full scan.
+If builder consumption lag exceeds `querier.query_ingesters_within`, matching logs can age out of the protected recent-data window before their indexes are available. Live queries can then omit logs that are still present in Loki. Missing or incomplete Full-Text Indexes do not necessarily trigger a fallback to a full scan.
 {{< /admonition >}}
 
 For example, with a 3-hour recent-data window and a 4-hour indexing delay, an eligible live query for logs from 3.5 hours ago can return incomplete results. This does not necessarily mean the logs have been lost: the query can find them through the normal path when index narrowing is disabled.
@@ -80,7 +80,7 @@ Check the following signals before changing parallelism:
 
 Compare merge time with `logline_index_builder_flush_duration_seconds` and `logline_index_builder_upload_duration_seconds`. These are histograms; use their histogram series when calculating rates or quantiles. If uploads dominate, increasing extraction or merge threads will not fix object storage access or network failures.
 
-Adding builder replicas can help when there are enough Kafka partitions to distribute. It does not let multiple builders in the same consumer group process one partition concurrently, so check whether lag is concentrated on a single busy partition.
+Adding builder replicas distributes Kafka partitions across more builders in the same consumer group, with at most one active consumer per partition. The number of partitions therefore caps the number of concurrently useful builder replicas; extra replicas can remain idle. Check whether lag is concentrated on a single busy partition, because adding replicas cannot split that partition's work across builders.
 
 ### Increase extraction parallelism when CPU-bound
 

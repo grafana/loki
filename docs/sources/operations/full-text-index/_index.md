@@ -12,50 +12,61 @@ keywords:
 # Full-Text Index (Experimental)
 
 {{< admonition type="warning" >}}
-The Full-Text Index is an [experimental feature](https://grafana.com/docs/release-life-cycle/). Engineering and on-call support is not available. No SLA is provided. The Full-Text Index requires [Kafka-based ingestion]({{< relref "../kafka.md" >}}). Configuration options, index formats, and behavior can change. Validate index coverage and query results before enabling live acceleration.
+The Full-Text Index is an [experimental feature](https://grafana.com/docs/release-life-cycle/). Engineering and on-call support is not available. No SLA is provided. The Full-Text Index requires [Kafka-based ingestion]({{< relref "../kafka.md" >}}) and is only available in [microservices deployments]({{< relref "../../get-started/deployment-modes.md#microservices-mode" >}}). Configuration options, index formats, and behavior can change. Validate index coverage and query results before enabling live acceleration.
 {{< /admonition >}}
+
+The Full-Text Index is an optional secondary index: an additional lookup structure that helps Loki decide where to search. It does not replace log storage or introduce a new query language. You continue to use LogQL, while Loki uses the index behind the scenes for eligible queries.
 
 The Full-Text Index accelerates "needle in a haystack" log searches in Grafana Loki: queries that search large volumes of logs for a small number of matches, such as a specific trace ID, request ID, or error message. It uses an additional index to identify time ranges that might contain matching logs. Loki can skip time ranges that the index rules out, reducing the amount of log data it fetches and scans.
 
 For example, consider a query for a trace ID across a cluster:
 
 ```logql
-{cluster="prod"} |= "3c0e3dcd33e7"
+{cluster="prod"} |= "3c0e3dcd33e74f4d8cbb8ebf4975e1a2"
 ```
 
 Without the Full-Text Index, Loki finds log data matching `{cluster="prod"}`, then scans it for the trace ID. With the secondary index enabled, Loki looks up the search text and uses the resulting candidate time ranges to narrow that work. The normal LogQL pipeline still evaluates logs within those ranges.
 
-The Full-Text Index is an optional secondary index: an additional lookup structure that helps Loki decide where to search. It does not replace log storage or introduce a new query language. You continue to use LogQL, while Loki uses the index behind the scenes for eligible queries.
 
 Configuration keys, command-line flags, component targets, and metric names use the `logline` identifier for the Full-Text Index.
 
-The Full-Text Index is most useful for searches for uncommon text, such as trace IDs, request IDs, and error messages, across large amounts of data. By default, queries estimated to scan less than 10 GiB skip index lookups, as controlled by the tenant limit `logline_query_min_query_bytes_for_index`. Meeting this threshold does not guarantee a speedup. Common search text, short search values, and queries that match much of the selected data might not benefit enough to offset the index lookup cost.
+The Full-Text Index is most useful for searches for uncommon or unique text, such as trace IDs, request IDs, and error messages, across large amounts of data. By default, queries estimated to scan less than 10 GiB skip Full-Text Index lookups, as controlled by the tenant limit `logline_query_min_query_bytes_for_index`. Meeting this threshold does not guarantee a speedup. Common search text, short search values, and queries that match much of the selected data might not benefit enough to offset the index lookup cost.
 
 For Grafana Cloud users, refer to [Needle-in-a-haystack searches](https://grafana.com/docs/grafana-cloud/send-data/logs/niah/) for Cloud-specific availability and query support.
 
 ## How the Full-Text Index works
 
-The Full-Text Index records overlapping sequences of bytes, called *n-grams*, extracted from raw log lines, structured metadata values, and label values. An index maps these terms to documents representing time buckets. With the default `v4` format, each document covers 16 seconds of log time, and indexes are shared across tenants.
+The Full-Text Index records overlapping sequences of bytes, called *n-grams*, extracted from raw log lines, structured metadata values, and label values. The Full-Text Index maps these terms to documents representing time buckets. With the default `v4` format, each document covers 16 seconds of log time, and Full-Text Indexes are shared across tenants.
 
-For example, if a trace ID appears only during a short period of time, the index can point Loki toward that period instead of having it scan the entire day.
+For example, if a trace ID appears only during a short period of time, the Full-Text Index can point Loki toward that period instead of having it scan the entire day.
 
 At query time, the Full-Text Index identifies fixed text that a log entry must contain to match the query, called a *mandatory literal*. It looks up that text in the index and combines the results into candidate time ranges, called *hints*. These are candidates, not exact matches: indexed text in one time bucket can come from different log entries, fields, or tenants. Normal LogQL evaluation removes those extra candidates.
 
-Building indexes and querying them happen independently. Builders continuously process incoming Kafka records, while query components discover the uploaded indexes and use them for searches. New data is not searchable through the index until building, uploading, and discovery have completed; recent data continues through the normal query path.
+Building Full-Text Indexes and querying them happen independently. Builders continuously process incoming Kafka records, while query components discover the uploaded Full-Text Indexes and use them for searches. New data cannot benefit from Full-Text Index acceleration until building, uploading, and discovery have completed; recent data continues through the normal query path.
 
 {{< mermaid >}}
 flowchart TD
+    subgraph full_text_index[Full-Text Index services]
+        B[logline-index-builder]
+        S[logline-scheduler]
+        C[logline-compactor]
+    end
     D[Distributor] --> K[Kafka log topic]
-    K --> B[Full-Text Index builders]
+    K --> B
     B --> O[Full-Text Index files in object storage]
-    S[Full-Text Index scheduler] --> C[Full-Text Index compactors]
+    S -->|Assigns compaction jobs| C
     C <--> O
-    S -->|Plans compaction and retention| O
+    S -->|Applies retention| O
     Q[LogQL query] --> F[Query frontend]
     O -->|Candidate time ranges| F
     F --> R[Queriers]
     R --> L[Log storage and ingesters]
+    style B fill:Highlight,stroke:HighlightText,color:HighlightText
+    style S fill:Highlight,stroke:HighlightText,color:HighlightText
+    style C fill:Highlight,stroke:HighlightText,color:HighlightText
 {{< /mermaid >}}
+
+The highlighted nodes are the three Full-Text Index services. Their labels show the corresponding Loki target names.
 
 Unlike [Bloom filters (Deprecated)]({{< relref "../bloom-filters.md" >}}), the Full-Text Index is built from Kafka records rather than by scanning stored chunks. It narrows candidate time ranges rather than testing structured metadata pairs against Bloom filters. It does not require a Bloom Planner or Bloom Gateway.
 
@@ -85,7 +96,7 @@ Compactors operate on Full-Text Index files, not the underlying log data. Add co
 
 The Full-Text Index stores index files and their metadata in object storage, under the default prefix `logline/`. You can change this deployment-wide prefix with `logline.store.bucket_prefix`; it is not a per-tenant setting. This is the shared source of index data for builders, compactors, and query components.
 
-Query components periodically discover new files rather than receiving each builder upload directly. That discovery delay is one reason indexes become usable after the logs themselves have been ingested. All components must use the same bucket and prefix.
+Query components periodically discover new files rather than receiving each builder upload directly. That discovery delay is one reason indexes become usable after the logs themselves have been ingested. All Full-Text Index components must use the same bucket and prefix.
 
 ### Query frontends
 
@@ -109,10 +120,10 @@ These examples assume live mode is enabled, index coverage is complete for the q
 
 | LogQL query | Why the Full-Text Index can help |
 | --- | --- |
-| `{app="api"} \|= "3c0e3dcd33e7"` | Every matching line must contain the trace ID, so the Full-Text Index can find candidate time ranges for that text. |
-| `{app="api"} \|= "1234567890123456789"` | The long numeric ID provides searchable text that the Full-Text Index can use to narrow the time ranges. |
-| `{app="api"} \| trace_id="3c0e3dcd33e7"` | The structured metadata filter requires a specific value recorded in the index. |
-| `{app="api"} \| json \| trace_id="3c0e3dcd33e7"` | The parsed-field filter requires a value present in the original JSON log line. |
+| `{app="api"} \|= "3c0e3dcd33e74f4d8cbb8ebf4975e1a2"` | Every matching line must contain the trace ID, so the Full-Text Index can find candidate time ranges for that text. |
+| `{app="api"} \|= "1234567890123456789"` | The long numeric request ID provides searchable text that the Full-Text Index can use to narrow the time ranges. |
+| `{app="api"} \| trace_id="3c0e3dcd33e74f4d8cbb8ebf4975e1a2"` | The structured metadata filter requires a specific value recorded in the Full-Text Index. |
+| `{app="api"} \| json \| trace_id="3c0e3dcd33e74f4d8cbb8ebf4975e1a2"` | The parsed-field filter requires a value present in the original JSON log line. |
 | `{app="api"} \|~ ".*database.*timeout.*"` | Every regex match must contain both `database` and `timeout`. The Full-Text Index can use that required text to narrow the search. |
 | `{app="api"} \|= "database timeout" != "healthcheck"` | The positive filter provides searchable text. The negative filter still runs normally on the candidate logs. |
 
