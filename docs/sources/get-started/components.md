@@ -239,7 +239,7 @@ Ingesters can flush chunks to the filesystem when Loki uses TSDB as the index
 store. TSDB ships its index files to object storage, including a filesystem
 object store, so [queriers](#querier) running in a separate process can read
 the same data, as long as every process can reach the same directory. This
-differs from the deprecated, non-shipped BoltDB index store, which only allows
+differs from the removed, non-shipped BoltDB index store, which only allowed
 one process to hold a lock on the database file at a time.
 
 {{< admonition type="note" >}}
