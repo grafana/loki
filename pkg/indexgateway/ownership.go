@@ -94,7 +94,7 @@ func IndexShards(k int) []index.ShardAnnotation {
 }
 
 func rangesOverlap(aFrom, aThrough, bFrom, bThrough model.Fingerprint) bool {
-	return aFrom < aThrough && bFrom < bThrough && aFrom < bThrough && bFrom < aThrough
+	return index.FingerprintRangesOverlap(aFrom, aThrough, bFrom, bThrough)
 }
 
 // ShardsOverlapping returns shards intersecting [from, through) in fingerprint order.

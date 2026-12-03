@@ -3,6 +3,7 @@ package indexgateway
 import (
 	"context"
 	"fmt"
+	"math"
 	"sync"
 	"testing"
 	"time"
@@ -21,8 +22,13 @@ import (
 	"google.golang.org/grpc/health/grpc_health_v1"
 
 	"github.com/grafana/loki/v3/pkg/logproto"
+	"github.com/grafana/loki/v3/pkg/logql"
 	"github.com/grafana/loki/v3/pkg/logql/model/stats"
+	"github.com/grafana/loki/v3/pkg/logql/syntax"
+	"github.com/grafana/loki/v3/pkg/querier/astmapper"
 	"github.com/grafana/loki/v3/pkg/storage/config"
+	"github.com/grafana/loki/v3/pkg/storage/stores/index/seriesvolume"
+	"github.com/grafana/loki/v3/pkg/storage/stores/shipper/indexshipper/tsdb/index"
 	"github.com/grafana/loki/v3/pkg/util/constants"
 	"github.com/grafana/loki/v3/pkg/validation"
 )
@@ -121,6 +127,7 @@ func TestSplitByTable(t *testing.T) {
 type fanoutCall struct {
 	addr, op      string
 	from, through model.Time
+	matchers      string
 }
 
 // recordingGateways fakes index gateways: it records every call and answers
@@ -136,9 +143,9 @@ type recordingGateways struct {
 	maxInFlight int
 }
 
-func (g *recordingGateways) record(addr, op string, from, through model.Time) error {
+func (g *recordingGateways) record(addr, op string, from, through model.Time, matchers string) error {
 	g.mu.Lock()
-	g.calls = append(g.calls, fanoutCall{addr: addr, op: op, from: from, through: through})
+	g.calls = append(g.calls, fanoutCall{addr: addr, op: op, from: from, through: through, matchers: matchers})
 	g.inFlight++
 	g.maxInFlight = max(g.maxInFlight, g.inFlight)
 	block := g.block
@@ -178,15 +185,18 @@ type recordingConn struct {
 }
 
 func (c *recordingConn) GetChunkRef(_ context.Context, in *logproto.GetChunkRefRequest, _ ...grpc.CallOption) (*logproto.GetChunkRefResponse, error) {
-	if err := c.g.record(c.addr, "GetChunkRef", in.From, in.Through); err != nil {
+	if err := c.g.record(c.addr, "GetChunkRef", in.From, in.Through, in.Matchers); err != nil {
 		return nil, err
 	}
-	resp := &logproto.GetChunkRefResponse{
-		Refs: []*logproto.ChunkRef{
-			{Fingerprint: uint64(in.From), UserID: "tenant", From: in.From, Through: in.Through},
-		},
+	_, filter, err := parseFanOutMatchers(in.Matchers, true)
+	if err != nil {
+		return nil, err
 	}
-	if ref := c.g.sharedChunk; ref != nil && ref.From <= in.Through && ref.Through >= in.From {
+	resp := &logproto.GetChunkRefResponse{}
+	if filter == nil || filter.Match(model.Fingerprint(in.From)) {
+		resp.Refs = append(resp.Refs, &logproto.ChunkRef{Fingerprint: uint64(in.From), UserID: "tenant", From: in.From, Through: in.Through})
+	}
+	if ref := c.g.sharedChunk; ref != nil && ref.From <= in.Through && ref.Through >= in.From && (filter == nil || filter.Match(model.Fingerprint(ref.Fingerprint))) {
 		resp.Refs = append(resp.Refs, ref)
 	}
 	count := int64(len(resp.Refs))
@@ -195,21 +205,35 @@ func (c *recordingConn) GetChunkRef(_ context.Context, in *logproto.GetChunkRefR
 }
 
 func (c *recordingConn) GetSeries(_ context.Context, in *logproto.GetSeriesRequest, _ ...grpc.CallOption) (*logproto.GetSeriesResponse, error) {
-	if err := c.g.record(c.addr, "GetSeries", in.From, in.Through); err != nil {
+	if err := c.g.record(c.addr, "GetSeries", in.From, in.Through, in.Matchers); err != nil {
 		return nil, err
 	}
 	return &logproto.GetSeriesResponse{}, nil
 }
 
 func (c *recordingConn) GetStats(_ context.Context, in *logproto.IndexStatsRequest, _ ...grpc.CallOption) (*logproto.IndexStatsResponse, error) {
-	if err := c.g.record(c.addr, "GetStats", in.From, in.Through); err != nil {
+	if err := c.g.record(c.addr, "GetStats", in.From, in.Through, in.Matchers); err != nil {
 		return nil, err
 	}
 	return &logproto.IndexStatsResponse{Streams: 1, Chunks: 2, Bytes: 3, Entries: 4}, nil
 }
 
+func (c *recordingConn) GetVolume(_ context.Context, in *logproto.VolumeRequest, _ ...grpc.CallOption) (*logproto.VolumeResponse, error) {
+	if err := c.g.record(c.addr, "GetVolume", in.From, in.Through, in.Matchers); err != nil {
+		return nil, err
+	}
+	return &logproto.VolumeResponse{}, nil
+}
+
+func (c *recordingConn) LabelNamesForMetricName(_ context.Context, in *logproto.LabelNamesForMetricNameRequest, _ ...grpc.CallOption) (*logproto.LabelResponse, error) {
+	if err := c.g.record(c.addr, "LabelNamesForMetricName", in.From, in.Through, in.Matchers); err != nil {
+		return nil, err
+	}
+	return &logproto.LabelResponse{}, nil
+}
+
 func (c *recordingConn) GetShards(_ context.Context, in *logproto.ShardsRequest, _ ...grpc.CallOption) (logproto.IndexGateway_GetShardsClient, error) {
-	if err := c.g.record(c.addr, "GetShards", in.From, in.Through); err != nil {
+	if err := c.g.record(c.addr, "GetShards", in.From, in.Through, in.Query); err != nil {
 		return nil, err
 	}
 	return &mockShardsClient{}, nil
@@ -230,6 +254,11 @@ type fanoutFixture struct {
 
 func newFanoutFixture(t *testing.T, mutate func(*ClientConfig)) *fanoutFixture {
 	t.Helper()
+	return newShardedFanoutFixture(t, mutate, 0)
+}
+
+func newShardedFanoutFixture(t *testing.T, mutate func(*ClientConfig), k int) *fanoutFixture {
+	t.Helper()
 
 	instances := newTestInstances(0, 6)
 	addrs := make([]string, 0, len(instances))
@@ -248,7 +277,7 @@ func newFanoutFixture(t *testing.T, mutate func(*ClientConfig)) *fanoutFixture {
 		mutate(&cfg)
 	}
 
-	o, err := validation.NewOverrides(validation.Limits{IndexGatewayShardSize: 3}, nil)
+	o, err := validation.NewOverrides(validation.Limits{IndexGatewayShardSize: 3, TSDBShardedIndexShardFactor: k}, nil)
 	require.NoError(t, err)
 	reg := prometheus.NewRegistry()
 	client, err := NewGatewayClient(cfg, reg, o, log.NewNopLogger(), constants.Loki)
@@ -483,7 +512,7 @@ func TestPerIndex_ReservesSlotsAcrossFanoutWaves(t *testing.T) {
 	}, 5*time.Second, time.Millisecond)
 	reserved := findMetric(t, f.reg, "loki_index_gateway_client_gate_queries_in_flight", nil)
 	require.Equal(t, float64(2), reserved.GetGauge().GetValue())
-	_, err := f.client.GetStats(ctx, &logproto.IndexStatsRequest{From: dayStart(n), Through: dayStart(n) + 1000})
+	_, err := f.client.GetStats(ctx, &logproto.IndexStatsRequest{From: dayStart(n), Through: dayStart(n) + 1000, Matchers: `{a="b"}`})
 	requireShedError(t, err)
 	require.Len(t, f.gateways.recorded(), 5)
 
@@ -511,7 +540,7 @@ func TestPerIndex_KeepsReducedConcurrencyForRequest(t *testing.T) {
 	f.gateways.block = block
 	done := make(chan error, 1)
 	go func() {
-		_, err := f.client.GetStats(ctx, &logproto.IndexStatsRequest{From: dayStart(n), Through: dayStart(n+3) - 1})
+		_, err := f.client.GetStats(ctx, &logproto.IndexStatsRequest{From: dayStart(n), Through: dayStart(n+3) - 1, Matchers: `{a="b"}`})
 		done <- err
 	}()
 	require.Eventually(t, func() bool { return len(f.gateways.recorded()) == 1 }, 5*time.Second, time.Millisecond)
@@ -555,9 +584,10 @@ func TestPerIndex_SimpleModeSendsWholeRequest(t *testing.T) {
 	ctx := user.InjectOrgID(context.Background(), "tenant")
 	from, through := dayStart(20000), dayStart(20003)
 
-	_, err := f.client.GetChunkRef(ctx, &logproto.GetChunkRefRequest{From: from, Through: through})
+	const matchers = `{a="b"}`
+	_, err := f.client.GetChunkRef(ctx, &logproto.GetChunkRefRequest{From: from, Through: through, Matchers: matchers})
 	require.NoError(t, err)
-	require.Equal(t, []fanoutCall{{addr: "index-gateway", op: "GetChunkRef", from: from, through: through}}, f.gateways.recorded())
+	require.Equal(t, []fanoutCall{{addr: "index-gateway", op: "GetChunkRef", from: from, through: through, matchers: matchers}}, f.gateways.recorded())
 	require.Nil(t, findMetric(t, f.reg, "loki_index_gateway_client_request_tables", nil))
 }
 
@@ -605,4 +635,281 @@ func TestMergeStatsAndVolumeResponses(t *testing.T) {
 		{Volumes: []logproto.Volume{{Name: `{a="3"}`, Volume: 8}, {Name: `{a="2"}`, Volume: 4}}, Limit: 2},
 	}, 2)
 	require.Equal(t, []logproto.Volume{{Name: `{a="1"}`, Volume: 10}, {Name: `{a="2"}`, Volume: 9}}, got.Volumes)
+}
+
+func (f *fanoutFixture) shardOwnerAddrs(t *testing.T, table string, shards ...index.ShardAnnotation) map[string]struct{} {
+	t.Helper()
+	addrs := map[string]struct{}{}
+	for _, shard := range shards {
+		rs, err := f.ownership.Owners("tenant", table, shard, IndexOwnersRead)
+		require.NoError(t, err)
+		require.Len(t, rs.Instances, ReplicationFactor)
+		for _, a := range rs.GetAddresses() {
+			addrs[a] = struct{}{}
+		}
+	}
+	return addrs
+}
+
+func shardLabelsOf(t *testing.T, calls []fanoutCall) []string {
+	t.Helper()
+	var values []string
+	for _, c := range calls {
+		values = append(values, requestShardLabel(t, c.matchers))
+	}
+	return values
+}
+
+func requestShardLabel(t *testing.T, matchers string) string {
+	t.Helper()
+	ms, err := syntax.ParseMatchers(matchers, true)
+	require.NoError(t, err, matchers)
+	for _, m := range ms {
+		if m.Name == astmapper.ShardLabel {
+			return m.Value
+		}
+	}
+	return ""
+}
+
+func callsByTable(calls []fanoutCall) map[string][]fanoutCall {
+	byTable := map[string][]fanoutCall{}
+	for _, c := range calls {
+		table := fmt.Sprintf("index_%d", int64(c.from/day))
+		byTable[table] = append(byTable[table], c)
+	}
+	return byTable
+}
+
+func TestPerIndexShards_FanOutByShard(t *testing.T) {
+	const (
+		k = 4
+		n = 20000
+	)
+	f := newShardedFanoutFixture(t, nil, k)
+	f.gateways.sharedChunk = &logproto.ChunkRef{Fingerprint: 1, UserID: "tenant", From: dayStart(n+1) - 1000, Through: dayStart(n + 1)}
+	ctx := user.InjectOrgID(context.Background(), "tenant")
+	tables := []string{"index_20000", "index_20001"}
+	from, through := dayStart(n), dayStart(n+2)-1
+
+	t.Run("without a shard annotation every shard of every table is read", func(t *testing.T) {
+		f.gateways.reset()
+		resp, err := f.client.GetChunkRef(ctx, &logproto.GetChunkRefRequest{From: from, Through: through, Matchers: `{a="b"}`})
+		require.NoError(t, err)
+
+		byTable := callsByTable(f.gateways.recorded())
+		require.Len(t, byTable, len(tables))
+		for _, table := range tables {
+			calls := byTable[table]
+			require.Len(t, calls, k, table)
+			require.ElementsMatch(t, []string{"0_of_4", "1_of_4", "2_of_4", "3_of_4"}, shardLabelsOf(t, calls))
+			for _, c := range calls {
+				shard, err := index.ParseShardString(requestShardLabel(t, c.matchers))
+				require.NoError(t, err)
+				require.Contains(t, f.shardOwnerAddrs(t, table, shard), c.addr, "%s %s sent to %s, which does not own it", table, shard, c.addr)
+			}
+		}
+		// All fixture data falls in the first shard.
+		require.Len(t, resp.Refs, len(tables)+1)
+		require.Contains(t, resp.Refs, f.gateways.sharedChunk)
+
+		parts := findMetric(t, f.reg, "loki_index_gateway_client_request_parts", map[string]string{"operation": "GetChunkRef"})
+		require.NotNil(t, parts)
+		require.Equal(t, uint64(1), parts.GetHistogram().GetSampleCount())
+		require.Equal(t, float64(len(tables)*k), parts.GetHistogram().GetSampleSum())
+		tbls := findMetric(t, f.reg, "loki_index_gateway_client_request_tables", map[string]string{"operation": "GetChunkRef"})
+		require.NotNil(t, tbls)
+		require.Equal(t, float64(len(tables)), tbls.GetHistogram().GetSampleSum())
+	})
+
+	t.Run("a power of two shard annotation reads the shards it overlaps", func(t *testing.T) {
+		f.gateways.reset()
+		_, err := f.client.GetStats(ctx, &logproto.IndexStatsRequest{From: from, Through: through, Matchers: `{a="b", __cortex_shard__="1_of_2"}`})
+		require.NoError(t, err)
+
+		byTable := callsByTable(f.gateways.recorded())
+		require.Len(t, byTable, len(tables))
+		for _, table := range tables {
+			calls := byTable[table]
+			require.Len(t, calls, 2, table)
+			require.ElementsMatch(t, []string{"2_of_4", "3_of_4"}, shardLabelsOf(t, calls))
+			for _, c := range calls {
+				shard, err := index.ParseShardString(requestShardLabel(t, c.matchers))
+				require.NoError(t, err)
+				require.Contains(t, f.shardOwnerAddrs(t, table, shard), c.addr)
+			}
+		}
+	})
+
+	t.Run("a finer power of two shard annotation reads the one shard holding it", func(t *testing.T) {
+		f.gateways.reset()
+		// 5_of_8 lies within 2_of_4.
+		_, err := f.client.GetSeries(ctx, &logproto.GetSeriesRequest{From: from, Through: through, Matchers: `{a="b", __cortex_shard__="5_of_8"}`})
+		require.NoError(t, err)
+
+		byTable := callsByTable(f.gateways.recorded())
+		for _, table := range tables {
+			calls := byTable[table]
+			require.Len(t, calls, 1, table)
+			require.Contains(t, f.shardOwnerAddrs(t, table, index.NewShard(2, 4)), calls[0].addr)
+			require.Equal(t, "5_of_8", requestShardLabel(t, calls[0].matchers))
+		}
+	})
+
+	t.Run("a bounded shard annotation reads the shards it overlaps", func(t *testing.T) {
+		f.gateways.reset()
+		// This range crosses the boundary at 1<<62.
+		bounded := logql.NewBoundedShard(logproto.Shard{Bounds: logproto.FPBounds{Min: 1<<62 - 10, Max: 1<<62 + 10}})
+		_, err := f.client.GetStats(ctx, &logproto.IndexStatsRequest{From: from, Through: through, Matchers: fmt.Sprintf(`{a="b", __cortex_shard__=%q}`, bounded.String())})
+		require.NoError(t, err)
+
+		byTable := callsByTable(f.gateways.recorded())
+		for _, table := range tables {
+			calls := byTable[table]
+			require.Len(t, calls, 2, table)
+			require.ElementsMatch(t, []string{
+				logql.NewBoundedShard(logproto.Shard{Bounds: logproto.FPBounds{Min: 1<<62 - 10, Max: 1<<62 - 1}}).String(),
+				logql.NewBoundedShard(logproto.Shard{Bounds: logproto.FPBounds{Min: 1 << 62, Max: 1<<62 + 10}}).String(),
+			}, shardLabelsOf(t, calls))
+			owners := f.shardOwnerAddrs(t, table, index.NewShard(0, 4), index.NewShard(1, 4))
+			for _, c := range calls {
+				require.Contains(t, owners, c.addr)
+			}
+		}
+
+		f.gateways.reset()
+		bounded = logql.NewBoundedShard(logproto.Shard{Bounds: logproto.FPBounds{Min: 3<<62 + 1, Max: math.MaxUint64}})
+		_, err = f.client.GetStats(ctx, &logproto.IndexStatsRequest{From: from, Through: through, Matchers: fmt.Sprintf(`{a="b", __cortex_shard__=%q}`, bounded.String())})
+		require.NoError(t, err)
+		byTable = callsByTable(f.gateways.recorded())
+		for _, table := range tables {
+			calls := byTable[table]
+			require.Len(t, calls, 1, table)
+			require.Contains(t, f.shardOwnerAddrs(t, table, index.NewShard(3, 4)), calls[0].addr)
+		}
+	})
+
+	t.Run("a single table request with a shard annotation is sent unchanged", func(t *testing.T) {
+		f.gateways.reset()
+		req := &logproto.IndexStatsRequest{From: dayStart(n) + 10, Through: dayStart(n) + 20, Matchers: `{a="b", __cortex_shard__="3_of_4"}`}
+		_, err := f.client.GetStats(ctx, req)
+		require.NoError(t, err)
+		calls := f.gateways.recorded()
+		require.Len(t, calls, 1)
+		require.Equal(t, req.From, calls[0].from)
+		require.Equal(t, req.Through, calls[0].through)
+		require.Contains(t, f.shardOwnerAddrs(t, "index_20000", index.NewShard(3, 4)), calls[0].addr)
+	})
+
+}
+
+func TestNarrowMatchers(t *testing.T) {
+	bounded := func(minFP, maxFP model.Fingerprint) string {
+		return logql.NewBoundedShard(logproto.Shard{Bounds: logproto.FPBounds{Min: minFP, Max: maxFP}}).String()
+	}
+	for _, tc := range []struct {
+		desc     string
+		matchers string
+		shard    index.ShardAnnotation
+		want     string
+	}{
+		{desc: "no request shard: the part's shard", matchers: `{a="b"}`, shard: index.NewShard(1, 4), want: `{a="b", __cortex_shard__="1_of_4"}`},
+		{desc: "empty selector: the part's shard", matchers: seriesvolume.MatchAny, shard: index.NewShard(1, 4), want: `{__cortex_shard__="1_of_4"}`},
+		{desc: "coarser request shard: the part's shard", matchers: `{a="b", __cortex_shard__="0_of_2"}`, shard: index.NewShard(1, 4), want: `{a="b", __cortex_shard__="1_of_4"}`},
+		{desc: "same request shard: unchanged", matchers: `{a="b", __cortex_shard__="1_of_4"}`, shard: index.NewShard(1, 4), want: `{a="b", __cortex_shard__="1_of_4"}`},
+		{desc: "finer request shard: kept", matchers: `{a="b", __cortex_shard__="3_of_8"}`, shard: index.NewShard(1, 4), want: `{a="b", __cortex_shard__="3_of_8"}`},
+		{desc: "bounded inside the shard: kept", matchers: fmt.Sprintf(`{a="b", __cortex_shard__=%q}`, bounded(1<<62+5, 1<<62+10)), shard: index.NewShard(1, 4), want: fmt.Sprintf(`{a="b", __cortex_shard__=%q}`, bounded(1<<62+5, 1<<62+10))},
+		{desc: "bounded across the start of the shard: clipped", matchers: fmt.Sprintf(`{a="b", __cortex_shard__=%q}`, bounded(1<<62-5, 1<<62+10)), shard: index.NewShard(1, 4), want: fmt.Sprintf(`{a="b", __cortex_shard__=%q}`, bounded(1<<62, 1<<62+10))},
+		{desc: "bounded covering the last shard: the part's shard", matchers: fmt.Sprintf(`{a="b", __cortex_shard__=%q}`, bounded(3<<62-5, math.MaxUint64)), shard: index.NewShard(3, 4), want: `{a="b", __cortex_shard__="3_of_4"}`},
+		{desc: "bounded across the start of the last shard: clipped", matchers: fmt.Sprintf(`{a="b", __cortex_shard__=%q}`, bounded(3<<62-5, math.MaxUint64-100)), shard: index.NewShard(3, 4), want: fmt.Sprintf(`{a="b", __cortex_shard__=%q}`, bounded(3<<62, math.MaxUint64-100))},
+		{desc: "bounded inside the last shard up to the maximum fingerprint: kept whole", matchers: fmt.Sprintf(`{a="b", __cortex_shard__=%q}`, bounded(3<<62+5, math.MaxUint64)), shard: index.NewShard(3, 4), want: fmt.Sprintf(`{a="b", __cortex_shard__=%q}`, bounded(3<<62+5, math.MaxUint64))},
+		{desc: "bounded range ending just below the maximum fingerprint stays bounded", matchers: fmt.Sprintf(`{a="b", __cortex_shard__=%q}`, bounded(3<<62, math.MaxUint64-1)), shard: index.NewShard(3, 4), want: fmt.Sprintf(`{a="b", __cortex_shard__=%q}`, bounded(3<<62, math.MaxUint64-1))},
+		{desc: "bounded covering the shard: the part's shard", matchers: fmt.Sprintf(`{a="b", __cortex_shard__=%q}`, bounded(0, math.MaxUint64)), shard: index.NewShard(1, 4), want: `{a="b", __cortex_shard__="1_of_4"}`},
+	} {
+		t.Run(tc.desc, func(t *testing.T) {
+			matchers, filter, err := parseFanOutMatchers(tc.matchers, tc.matchers != seriesvolume.MatchAny)
+			require.NoError(t, err)
+			got := narrowMatchers(matchers, filter, tc.shard)
+			require.Equal(t, tc.want, got)
+		})
+	}
+}
+
+func TestPerIndexShards_RejectsInvalidMatchersBeforeRPC(t *testing.T) {
+	f := newShardedFanoutFixture(t, nil, 4)
+	ctx := user.InjectOrgID(context.Background(), "tenant")
+	for _, tc := range []struct {
+		name, matchers, wantError string
+	}{
+		{"malformed selector", `{a="b"`, "parse error"},
+		{"malformed shard", `{a="b", __cortex_shard__="bogus"}`, "failed to parse shard"},
+		{"invalid shard factor", `{a="b", __cortex_shard__="2_of_3"}`, "factor must be a power of two"},
+		{"reversed bounds", `{a="b", __cortex_shard__="{\"bounds\":{\"min\":5,\"max\":4}}"}`, "minimum fingerprint 5 exceeds maximum 4"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := f.client.GetStats(ctx, &logproto.IndexStatsRequest{
+				From: dayStart(20000), Through: dayStart(20000) + 1000, Matchers: tc.matchers,
+			})
+			require.ErrorContains(t, err, tc.wantError)
+			require.Empty(t, f.gateways.recorded())
+		})
+	}
+}
+
+func TestPerIndexShards_MatchAllSelectors(t *testing.T) {
+	f := newShardedFanoutFixture(t, nil, 4)
+	ctx := user.InjectOrgID(context.Background(), "tenant")
+	from, through := dayStart(20000), dayStart(20000)+1000
+
+	_, err := f.client.GetVolume(ctx, &logproto.VolumeRequest{From: from, Through: through, Matchers: seriesvolume.MatchAny, Limit: 10})
+	require.NoError(t, err)
+	require.ElementsMatch(t, []string{"0_of_4", "1_of_4", "2_of_4", "3_of_4"}, shardLabelsOf(t, f.gateways.recorded()))
+
+	for _, selector := range []string{syntax.EmptyMatchers, `{a=~".*"}`} {
+		f.gateways.reset()
+		_, err := f.client.LabelNamesForMetricName(ctx, &logproto.LabelNamesForMetricNameRequest{From: from, Through: through, Matchers: selector})
+		require.NoError(t, err)
+		calls := f.gateways.recorded()
+		require.Len(t, calls, 4)
+		for _, call := range calls {
+			require.Equal(t, selector, call.matchers)
+		}
+	}
+}
+
+func TestParseFanOutMatchers(t *testing.T) {
+	_, shard, err := parseFanOutMatchers(`{a="b"}`, true)
+	require.NoError(t, err)
+	require.Nil(t, shard)
+
+	_, shard, err = parseFanOutMatchers(`{a="b", __cortex_shard__="1_of_2"}`, true)
+	require.NoError(t, err)
+	require.NotNil(t, shard)
+	from, through := shard.GetFromThrough()
+	require.Equal(t, model.Fingerprint(1<<63), from)
+	require.Equal(t, model.Fingerprint(math.MaxUint64), through)
+
+	bounded := logql.NewBoundedShard(logproto.Shard{Bounds: logproto.FPBounds{Min: 10, Max: 20}})
+	_, shard, err = parseFanOutMatchers(fmt.Sprintf(`{a="b", __cortex_shard__=%q}`, bounded.String()), true)
+	require.NoError(t, err)
+	require.NotNil(t, shard)
+	from, through = shard.GetFromThrough()
+	require.Equal(t, model.Fingerprint(10), from)
+	require.Equal(t, model.Fingerprint(21), through)
+}
+
+func TestShardsFor(t *testing.T) {
+	f := newShardedFanoutFixture(t, nil, 4)
+	unsplit := newFanoutFixture(t, nil)
+
+	require.Equal(t, []index.ShardAnnotation{WholeIndexShard}, unsplit.client.shardsFor("tenant", nil))
+	last := logql.NewPowerOfTwoShard(index.NewShard(3, 4))
+	require.Equal(t, []index.ShardAnnotation{WholeIndexShard}, unsplit.client.shardsFor("tenant", &last))
+
+	require.Equal(t, IndexShards(4), f.client.shardsFor("tenant", nil))
+	require.Equal(t, []index.ShardAnnotation{index.NewShard(3, 4)}, f.client.shardsFor("tenant", &last))
+	lowerHalf := logql.NewPowerOfTwoShard(index.NewShard(0, 2))
+	require.Equal(t, []index.ShardAnnotation{index.NewShard(0, 4), index.NewShard(1, 4)}, f.client.shardsFor("tenant", &lowerHalf))
+	maxFingerprint := logql.NewBoundedShard(logproto.Shard{Bounds: logproto.FPBounds{Min: math.MaxUint64, Max: math.MaxUint64}})
+	require.Equal(t, []index.ShardAnnotation{index.NewShard(3, 4)}, f.client.shardsFor("tenant", &maxFingerprint))
 }
