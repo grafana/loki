@@ -16,6 +16,7 @@ import (
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/indexpointers"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/postings"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/streams"
+	"github.com/grafana/loki/v3/pkg/memory"
 )
 
 func TestPostingsIndexSectionsReader_ResolvesAndEmitsResultBatch(t *testing.T) {
@@ -127,7 +128,7 @@ func TestPostingsIndexSectionsReader_ReadBeforeOpenErrors(t *testing.T) {
 func TestPostingsReader_ExpandsBitmapToStreamRows(t *testing.T) {
 	results := []SectionStreams{{
 		Section:      postings.SectionRef{ObjectPath: "obj-a", SectionIndex: 1},
-		StreamBitmap: []byte{0b0000_0110}, // streams 1, 2
+		StreamBitmap: bitmapOfStreams(1, 2),
 		MinTimestamp: 100,
 		MaxTimestamp: 400,
 	}}
@@ -219,4 +220,16 @@ func TestPostingsIndexSectionsReader_ShardBucketRange(t *testing.T) {
 
 		require.NoError(t, reader.Open(ctx))
 	})
+}
+
+// bitmapOfStreams returns a bitmap that owns its memory, with the given streams set.
+func bitmapOfStreams(ids ...int64) memory.Bitmap {
+	var bitmap memory.Bitmap
+	for _, id := range ids {
+		if missing := int(id) + 1 - bitmap.Len(); missing > 0 {
+			bitmap.AppendCount(false, missing)
+		}
+		bitmap.Set(int(id), true)
+	}
+	return bitmap
 }

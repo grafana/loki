@@ -2,6 +2,7 @@ package executor
 
 import (
 	"bytes"
+	"context"
 	"os"
 	"path/filepath"
 	"testing"
@@ -14,6 +15,7 @@ import (
 	"github.com/thanos-io/objstore"
 	"github.com/thanos-io/objstore/providers/filesystem"
 
+	"github.com/grafana/loki/v3/pkg/dataobj"
 	v2 "github.com/grafana/loki/v3/pkg/dataobj/compaction/v2"
 	"github.com/grafana/loki/v3/pkg/dataobj/deletion"
 	"github.com/grafana/loki/v3/pkg/dataobj/index/indexobj"
@@ -21,22 +23,26 @@ import (
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/streams"
 	"github.com/grafana/loki/v3/pkg/engine/internal/planner/physical"
 	"github.com/grafana/loki/v3/pkg/engine/internal/util/dag"
+	"github.com/grafana/loki/v3/pkg/xcap"
 )
 
 func TestExecuteDeletionSweep(t *testing.T) {
-	runLogged := func(t *testing.T, cfg Config, node *physical.DeletionSweep, logger log.Logger) (v2.ResultArtifact, error) {
+	runInContext := func(ctx context.Context, t *testing.T, cfg Config, node *physical.DeletionSweep, logger log.Logger) (v2.ResultArtifact, error) {
 		var graph dag.Graph[physical.Node]
 		graph.Add(node)
-		pipeline := Run(t.Context(), cfg, physical.FromGraph(graph), logger)
+		pipeline := Run(ctx, cfg, physical.FromGraph(graph), logger)
 		defer pipeline.Close()
-		if err := pipeline.Open(t.Context()); err != nil {
+		if err := pipeline.Open(ctx); err != nil {
 			return v2.ResultArtifact{}, err
 		}
-		rec, err := pipeline.Read(t.Context())
+		rec, err := pipeline.Read(ctx)
 		if err != nil {
 			return v2.ResultArtifact{}, err
 		}
 		return oneArtifact(t)(v2.DecodeResultArtifacts(rec))
+	}
+	runLogged := func(t *testing.T, cfg Config, node *physical.DeletionSweep, logger log.Logger) (v2.ResultArtifact, error) {
+		return runInContext(t.Context(), t, cfg, node, logger)
 	}
 	run := func(t *testing.T, cfg Config, node *physical.DeletionSweep) (v2.ResultArtifact, error) {
 		return runLogged(t, cfg, node, log.NewNopLogger())
@@ -117,6 +123,23 @@ func TestExecuteDeletionSweep(t *testing.T) {
 		requireOrphanExists(t, bucket, false)
 	})
 
+	t.Run("adds no reader regions to the task capture and keeps the sweep statistics in its totals", func(t *testing.T) {
+		root := t.TempDir()
+		bucket := newRootBucket(t, root)
+		storeCandidate(t, root, bucket)
+		ctx, capture := xcap.NewCapture(t.Context(), nil)
+		ctx, _ = xcap.StartRegion(ctx, "task")
+
+		_, err := runInContext(ctx, t, Config{DataBucket: bucket}, &physical.DeletionSweep{Tenant: "t1"}, log.NewNopLogger())
+		require.NoError(t, err)
+		var names []string
+		for _, region := range capture.Regions() {
+			names = append(names, region.Name())
+		}
+		require.Equal(t, []string{"task", "DeletionSweep.Read"}, names)
+		require.Positive(t, xcap.Value[int64](capture, dataobj.StatDatasetPrimaryPagesDownloaded))
+	})
+
 	t.Run("fails without a sweep when the node deletes and no metrics are configured", func(t *testing.T) {
 		root := t.TempDir()
 		bucket := newRootBucket(t, root)
@@ -129,12 +152,14 @@ func TestExecuteDeletionSweep(t *testing.T) {
 		requireOrphanExists(t, bucket, true)
 	})
 
-	t.Run("fails with ErrMalformedFileList when the stored file list is malformed", func(t *testing.T) {
+	t.Run("fails with ErrMalformedFileList and logs the error when the stored file list is malformed", func(t *testing.T) {
 		bucket := newBucket(t)
 		require.NoError(t, bucket.Upload(t.Context(), "deletion/t1/files.jsonl.gz", bytes.NewReader([]byte("not gzip"))))
+		var logs bytes.Buffer
 
-		_, err := run(t, Config{DataBucket: bucket}, &physical.DeletionSweep{Tenant: "t1"})
+		_, err := runLogged(t, Config{DataBucket: bucket}, &physical.DeletionSweep{Tenant: "t1"}, log.NewLogfmtLogger(log.NewSyncWriter(&logs)))
 		require.ErrorIs(t, err, deletion.ErrMalformedFileList)
+		require.Contains(t, logs.String(), `level=error msg="deletion sweep failed" tenant=t1 err=`)
 	})
 
 	t.Run("fails without a write to the index bucket when no data bucket is configured", func(t *testing.T) {

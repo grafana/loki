@@ -1082,6 +1082,11 @@ dataobj:
     # CLI flag: -dataobj.builder.max-builder-age
     [max_builder_age: <duration> | default = 1h]
 
+    # How long the builder holds the offset of dropped records before it commits
+    # it, while it buffers no record. 0 turns it off.
+    # CLI flag: -dataobj.builder.dropped-records-commit-interval
+    [dropped_records_commit_interval: <duration> | default = 1m]
+
     # The maximum number of ToCs (a tenant and a time window) that one flush
     # builds, uploads and indexes at the same time. The in-time and the late
     # data object of one ToC run one after the other, so a value above the
@@ -1148,6 +1153,107 @@ dataobj:
       # of the limit.
       # CLI flag: -dataobj-metastore.toc-resolver.max-memory-cache-bytes
       [max_memory_cache_bytes: <int> | default = 64MB]
+
+  # Experimental. Configures the dataobj-metastore-gateway.
+  metastore_gateway:
+    # Defines the ring of the dataobj-metastore-gateway. The gateways register
+    # in it. This block supports inheriting configuration from the common ring
+    # section.
+    ring:
+      # The key-value store of the ring. The gateways and the processes that
+      # read the ring must use the same store and prefix.
+      kvstore:
+        # Backend storage to use for the ring. Supported values are: consul,
+        # etcd, inmemory, memberlist, multi.
+        # CLI flag: -dataobj.metastore-gateway.ring.store
+        [store: <string> | default = "consul"]
+
+        # The prefix for the keys in the store. Should end with a /.
+        # CLI flag: -dataobj.metastore-gateway.ring.prefix
+        [prefix: <string> | default = "collectors/"]
+
+        # Configuration for a Consul client. Only applies if the selected
+        # kvstore is consul.
+        # The CLI flags prefix for this block configuration is:
+        # dataobj.metastore-gateway.ring
+        [consul: <consul>]
+
+        # Configuration for an ETCD v3 client. Only applies if the selected
+        # kvstore is etcd.
+        # The CLI flags prefix for this block configuration is:
+        # dataobj.metastore-gateway.ring
+        [etcd: <etcd>]
+
+        multi:
+          # Primary backend storage used by multi-client.
+          # CLI flag: -dataobj.metastore-gateway.ring.multi.primary
+          [primary: <string> | default = ""]
+
+          # Secondary backend storage used by multi-client.
+          # CLI flag: -dataobj.metastore-gateway.ring.multi.secondary
+          [secondary: <string> | default = ""]
+
+          # Mirror writes to the secondary store.
+          # CLI flag: -dataobj.metastore-gateway.ring.multi.mirror-enabled
+          [mirror_enabled: <boolean> | default = false]
+
+          # Timeout for storing a value to the secondary store.
+          # CLI flag: -dataobj.metastore-gateway.ring.multi.mirror-timeout
+          [mirror_timeout: <duration> | default = 2s]
+
+      # How often a gateway sends a heartbeat to the ring. Must be greater than
+      # 0 and less than the heartbeat timeout.
+      # CLI flag: -dataobj.metastore-gateway.ring.heartbeat-period
+      [heartbeat_period: <duration> | default = 15s]
+
+      # The heartbeat timeout after which a gateway is unhealthy in the ring. A
+      # running gateway removes from the ring each gateway whose last heartbeat
+      # is older than 10 times this timeout. Must be greater than 0. Use the
+      # same value on the gateways and on the processes that read the ring.
+      # CLI flag: -dataobj.metastore-gateway.ring.heartbeat-timeout
+      [heartbeat_timeout: <duration> | default = 1m]
+
+      # True to choose the gateways that own the same index objects from
+      # different availability zones. Use the same value on the gateways and on
+      # the processes that read the ring.
+      # CLI flag: -dataobj.metastore-gateway.ring.zone-awareness-enabled
+      [zone_awareness_enabled: <boolean> | default = false]
+
+      # Comma-separated list of the zones of the ring, from 1 to 8 zones. The
+      # list must be the same on all gateways and must include the zone of each
+      # gateway. The gateways derive their tokens from the position of their
+      # zone in the sorted list. Required on a gateway that has an instance
+      # availability zone.
+      # CLI flag: -dataobj.metastore-gateway.ring.spread-minimizing-zones
+      [spread_minimizing_zones: <string> | default = ""]
+
+      # Instance ID to register in the ring. The ID must end with a dash and a
+      # number from 0 to 1000, for example gateway-0. The tokens of the gateway
+      # depend on this number and on its zone, so each gateway in a zone needs
+      # its own number.
+      # CLI flag: -dataobj.metastore-gateway.ring.instance-id
+      [instance_id: <string> | default = "<hostname>"]
+
+      # Name of network interface to read address from.
+      # CLI flag: -dataobj.metastore-gateway.ring.instance-interface-names
+      [instance_interface_names: <list of strings> | default = [<private network interfaces>]]
+
+      # Port to advertise in the ring (defaults to server.grpc-listen-port).
+      # CLI flag: -dataobj.metastore-gateway.ring.instance-port
+      [instance_port: <int> | default = 0]
+
+      # IP address to advertise in the ring.
+      # CLI flag: -dataobj.metastore-gateway.ring.instance-addr
+      [instance_addr: <string> | default = ""]
+
+      # The availability zone where this gateway runs. Required when zone
+      # awareness is enabled or when the list of zones is set.
+      # CLI flag: -dataobj.metastore-gateway.ring.instance-availability-zone
+      [instance_availability_zone: <string> | default = ""]
+
+      # Enable using an IPv6 instance address.
+      # CLI flag: -dataobj.metastore-gateway.ring.instance-enable-ipv6
+      [instance_enable_ipv6: <boolean> | default = false]
 
   # Caches the metadata region of the log objects and index objects the querier
   # reads, or the entire object if it is tiny. When the ToC resolver is enabled
@@ -2965,6 +3071,7 @@ Configuration for a Consul client. Only applies if the selected kvstore is `cons
 
 - `common.storage.ring`
 - `compactor.ring`
+- `dataobj.metastore-gateway.ring`
 - `distributor.ring`
 - `index-gateway.ring`
 - `ingest-limits`
@@ -3258,6 +3365,7 @@ Configuration for an ETCD v3 client. Only applies if the selected kvstore is `et
 
 - `common.storage.ring`
 - `compactor.ring`
+- `dataobj.metastore-gateway.ring`
 - `distributor.ring`
 - `index-gateway.ring`
 - `ingest-limits`
@@ -7749,6 +7857,7 @@ The TLS configuration. The supported CLI flags `<prefix>` used to reference this
 - `compactor.grpc-client`
 - `compactor.ring.etcd`
 - `dataobj.metadata-cache.memcached`
+- `dataobj.metastore-gateway.ring.etcd`
 - `distributor.ring.etcd`
 - `etcd`
 - `frontend.grpc-client-config`

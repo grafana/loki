@@ -310,6 +310,7 @@ func (t *Loki) initRuntimeConfig() (services.Service, error) {
 	t.Cfg.Ruler.Ring.KVStore.Multi.ConfigProvider = multiClientRuntimeConfigChannel(t.runtimeConfig)
 	t.Cfg.IngestLimits.LifecyclerConfig.RingConfig.KVStore.Multi.ConfigProvider = multiClientRuntimeConfigChannel(t.runtimeConfig)
 	t.Cfg.IngestLimitsFrontend.LifecyclerConfig.RingConfig.KVStore.Multi.ConfigProvider = multiClientRuntimeConfigChannel(t.runtimeConfig)
+	t.Cfg.DataObj.MetastoreGateway.Ring.KVStore.Multi.ConfigProvider = multiClientRuntimeConfigChannel(t.runtimeConfig)
 
 	return t.runtimeConfig, err
 }
@@ -861,7 +862,19 @@ func (t *Loki) initDataObjMetastore() (services.Service, error) {
 }
 
 func (t *Loki) initDataObjMetastoreGateway() (services.Service, error) {
-	return gateway.New(log.With(util_log.Logger, "component", DataObjMetastoreGateway)), nil
+	t.Cfg.DataObj.MetastoreGateway.Ring.ListenPort = t.Cfg.Server.GRPCListenPort
+
+	g, err := gateway.New(t.Cfg.DataObj.MetastoreGateway, log.With(util_log.Logger, "component", DataObjMetastoreGateway), prometheus.DefaultRegisterer)
+	if err != nil {
+		return nil, gerrors.Wrap(err, "new dataobj metastore gateway")
+	}
+
+	t.Server.HTTP.Path("/dataobj-metastore-gateway/ring").Methods("GET", "POST").Handler(g)
+	if t.Cfg.InternalServer.Enable {
+		t.InternalServer.HTTP.Path("/dataobj-metastore-gateway/ring").Methods("GET", "POST").Handler(g)
+	}
+
+	return g, nil
 }
 
 func (t *Loki) initIngester() (_ services.Service, err error) {
@@ -1719,6 +1732,7 @@ func (t *Loki) initMemberlistKV() (services.Service, error) {
 	t.Cfg.Ingester.KafkaIngestion.PartitionRingConfig.KVStore.MemberlistKV = t.MemberlistKV.GetMemberlistKV
 	t.Cfg.IngestLimits.LifecyclerConfig.RingConfig.KVStore.MemberlistKV = t.MemberlistKV.GetMemberlistKV
 	t.Cfg.IngestLimitsFrontend.LifecyclerConfig.RingConfig.KVStore.MemberlistKV = t.MemberlistKV.GetMemberlistKV
+	t.Cfg.DataObj.MetastoreGateway.Ring.KVStore.MemberlistKV = t.MemberlistKV.GetMemberlistKV
 
 	t.Server.HTTP.Handle("/memberlist", t.MemberlistKV)
 

@@ -92,6 +92,26 @@ limit or the `logline.query` settings, still make the call. A live-header query 
 only reads the ingester window still skips the lookup and records `recent_data_only`,
 because the check that starts the lookup doesn't depend on the byte threshold.
 
+### Query groups
+
+Grafana's Loki datasource splits a long query by time and sends the group's range
+with every split (`X-Query-Group-Id`, `X-Loki-Query-Group-From` and `-To`). With the
+`logline_query_group_planning` limit, live mode uses it:
+
+- The first split gates on the whole group's index-stats bytes and returns them in
+  `X-Loki-Query-Group-Estimated-Bytes`, which `Codec.EncodeResponse` copies to the
+  HTTP response. It looks up the whole group, which fills the hint cache, except the
+  day of the ingester cutoff at the group's end and later days. Only the splits that
+  read those days look them up.
+- Later splits send the estimate back. They gate on it without an index-stats call
+  and look up their own window, which the hint cache serves until its TTL ends. A
+  split that runs after that looks its days up again.
+- A first split that only reads the ingester window still gates on and looks up the
+  group. Without a size gate (a 0 threshold or the `live` header) no estimate goes
+  back, so every split acts as the first, and the hint cache answers the days that
+  earlier splits looked up.
+- The filter still uses each split's own ingester cutoff.
+
 ### Pass-through intervals don't wait for the lookup
 
 Ingester-window and pre-min-date intervals pass through whatever the lookup returns,
@@ -103,7 +123,8 @@ so the filter dispatches them without waiting. This changes what some signals co
 - A lookup still running when the query returns is canceled. It counts in
   `logline_query_frontend_hint_lookups_canceled_total` and not in
   `logline_query_frontend_hint_provider_duration_seconds`, which only observes
-  lookups that finished.
+  lookups that finished. The lookup of a query group's first split keeps running,
+  up to `hint_timeout`, so the group's later splits find its days in the hint cache.
 - When no sub-request can use the lookup, the prefetch middleware doesn't start it.
   If the part of the query outside the ingester window predates the index, the
   middleware records the pre-min-date range the lookup would have returned, so the

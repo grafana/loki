@@ -19,19 +19,27 @@ import (
 // SectionStreams holds the matching streams within one logs section
 type SectionStreams struct {
 	Section      postings.SectionRef
-	StreamBitmap []byte // bit i set => stream i matches
-	MinTimestamp int64  // unix nanos; 0 means unknown
-	MaxTimestamp int64  // unix nanos; 0 means unknown
+	StreamBitmap memory.Bitmap // bit i set => stream i matches
+	MinTimestamp int64         // unix nanos; 0 means unknown
+	MaxTimestamp int64         // unix nanos; 0 means unknown
 }
 
-// streamSelector evaluates a LogQL stream selector against one or more postings
-// sections via postings.Scanner
+// streamSelector evaluates a LogQL stream selector against one or more postings sections.
+//
+// A stream selector is a list of selectors, which are label matchers. As LogQL does, the code
+// splits them into filters and matchers. A filter matches the empty value, so it also matches the
+// streams that lack its label: env!="dev" is a filter. A matcher is any other selector. It selects
+// the streams that have its label with a matching value. A filter is not a LogQL label filter.
+//
+// The streamSelector reads the label rows of the matchers and the filters, and the answers to the
+// equality predicates, via postings.Scanner. It does not depend on the time range of a request:
+// [streamSelector.selectStreams] takes the time range.
 type streamSelector struct {
-	matchers []*labels.Matcher
+	// selectors are the filters and the matchers of the stream selector.
+	selectors []*labels.Matcher
 	// equalNonEmptyPredicates holds the equality predicates of the request that can
 	// prune a section.
 	equalNonEmptyPredicates []*labels.Matcher
-	start, end              time.Time
 
 	// bucketRange prunes the label rows to read. A nil range does not filter by bucket range.
 	bucketRange *postings.ShardBucketRange
@@ -43,15 +51,15 @@ type streamSelector struct {
 	opened           bool
 }
 
-func newStreamSelector(matchers, predicates []*labels.Matcher, start, end time.Time, bucketRange *postings.ShardBucketRange) *streamSelector {
-	return &streamSelector{matchers: matchers, equalNonEmptyPredicates: equalNonEmptyPredicates(predicates), start: start, end: end, bucketRange: bucketRange}
+func newStreamSelector(selectors, predicates []*labels.Matcher, bucketRange *postings.ShardBucketRange) *streamSelector {
+	return &streamSelector{selectors: selectors, equalNonEmptyPredicates: equalNonEmptyPredicates(predicates), bucketRange: bucketRange}
 }
 
 func (s *streamSelector) open(ctx context.Context, sections []*postings.Section, maxConcurrency int) error {
 	if s.opened {
 		return nil
 	}
-	if len(s.matchers) == 0 {
+	if len(s.selectors) == 0 {
 		s.opened = true
 		return nil
 	}
@@ -135,20 +143,20 @@ type accum struct {
 	hasTS        bool
 }
 
-// selectStreams scans it's attached readers and returns matching
-// SectionStreams, one per logs section with at least one matching stream. The
-// caller owns opening and closing the selector.
-func (s *streamSelector) selectStreams(ctx context.Context) ([]SectionStreams, error) {
+// selectStreams returns one SectionStreams for each logs section. A section needs at least one
+// stream that matches the stream selector between start and end. It also drops the sections that
+// the equality predicates exclude. The caller owns opening and closing the stream selector.
+func (s *streamSelector) selectStreams(ctx context.Context, start, end time.Time) ([]SectionStreams, error) {
 	if !s.opened {
 		return nil, fmt.Errorf("stream selector not opened")
 	}
-	if len(s.matchers) == 0 {
+	if len(s.selectors) == 0 {
 		return nil, nil
 	}
 
 	defer s.stats.Report(ctx)
 
-	startNanos, endNanos := s.start.UnixNano(), s.end.UnixNano()
+	startNanos, endNanos := start.UnixNano(), end.UnixNano()
 
 	accums, err := s.eval(ctx, s.compiledMatchers, s.compiledFilters, startNanos, endNanos)
 	if err != nil {
@@ -372,7 +380,7 @@ func (s *streamSelector) finalize(ref postings.SectionRef, acc *accum, startNano
 	data, _ := result.BytesTrimmed()
 	return SectionStreams{
 		Section:      ref,
-		StreamBitmap: bytes.Clone(data),
+		StreamBitmap: memory.BitmapFrom(bytes.Clone(data), len(data)*8, 0),
 		MinTimestamp: acc.minTS,
 		MaxTimestamp: acc.maxTS,
 	}, true
@@ -473,12 +481,13 @@ func (s *streamSelector) refAdmitsPredicates(predicateLabelNames map[string]stru
 	return true
 }
 
-// splitFiltersAndMatchers splits matchers into filters (empty-matching, also
-// select streams lacking the label name) and matchers (value-selecting, seed the
-// result). Mirrors LogQL's syntax.SplitFiltersAndMatchers, treating a `.*` regex as
-// a value-selecting matcher.
+// splitFiltersAndMatchers splits the selectors into filters (they match the empty value, so they
+// also match the streams that lack the label) and matchers (they select the streams that have the
+// label with a matching value, and seed the result). It mirrors LogQL's
+// syntax.SplitFiltersAndMatchers, except that it keeps a `.*` regex as a matcher, where LogQL
+// drops it.
 func (s *streamSelector) splitFiltersAndMatchers() (filters, matchers []*labels.Matcher) {
-	for _, m := range s.matchers {
+	for _, m := range s.selectors {
 		if m == nil {
 			continue
 		}
@@ -491,10 +500,9 @@ func (s *streamSelector) splitFiltersAndMatchers() (filters, matchers []*labels.
 	return filters, matchers
 }
 
-// isFilter reports whether a matcher is treated as a filter: one that also
-// matches streams lacking its label name. Mirrors syntax.SplitFiltersAndMatchers: a
-// matcher that matches "" is a filter, except a `.*` regex which selects every
-// stream and is a value-selecting matcher.
+// isFilter reports whether a selector is a filter: one that also matches the streams that lack its
+// label name. Like syntax.SplitFiltersAndMatchers, it calls a selector that matches "" a filter.
+// The exception is a `.*` regex, which selects every stream and counts as a matcher.
 func isFilter(m *labels.Matcher) bool {
 	if m.Type == labels.MatchRegexp && m.Value == ".*" {
 		return false
@@ -502,7 +510,7 @@ func isFilter(m *labels.Matcher) bool {
 	return m.Matches("")
 }
 
-// compileAll compiles every matcher once for reuse across sections.
+// compileAll compiles every selector once for reuse across sections.
 func compileAll(matchers []*labels.Matcher) ([]postings.CompiledMatcher, error) {
 	out := make([]postings.CompiledMatcher, 0, len(matchers))
 	for _, m := range matchers {
