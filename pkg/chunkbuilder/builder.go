@@ -302,6 +302,13 @@ func (b *builder) appendFailed(s *stream, e *logproto.Entry, err error) {
 // finalize closes c, the open chunk of s, which must be locked, and queues the
 // flush of s. No append touches c again.
 func (b *builder) finalize(s *stream, c *chunkDesc, reason string) {
+	b.closeChunk(c, reason)
+	b.enqueue(s.tenant.id, s.fp, s.oldestFrom())
+}
+
+// closeChunk closes c, the open chunk of a locked stream, without queueing the
+// flush of the stream. No append touches c again.
+func (b *builder) closeChunk(c *chunkDesc, reason string) {
 	c.closed = true
 	c.reason = reason
 	b.metrics.openChunks.Dec()
@@ -310,7 +317,6 @@ func (b *builder) finalize(s *stream, c *chunkDesc, reason string) {
 	b.metrics.unflushedChunks.Inc()
 	b.metrics.unflushedBytes.Add(float64(c.bytes))
 	b.metrics.chunksFinalized.WithLabelValues(reason).Inc()
-	b.enqueue(s.tenant.id, s.fp, s.oldestFrom())
 }
 
 // sweep finalizes the open chunks that had no append for the chunk idle period
@@ -348,13 +354,16 @@ func (b *builder) sweep(now time.Time) {
 
 // finalizeAll finalizes every open chunk as forced, and calls enqueue for
 // every stream with finalized chunks, as the ingester's sweep for a flush on
-// shutdown. It must be called after the consumer and the sweep stopped.
+// shutdown. It queues no other flush, so a prepared stop, whose enqueue is
+// immediate, queues only immediate flushes, as that sweep does: a worker could
+// take a normal flush before enqueue makes it immediate, and drop it if the
+// store fails. It must be called after the consumer and the sweep stopped.
 func (b *builder) finalizeAll(enqueue enqueueFunc) {
 	for _, t := range b.tenantList() {
 		for _, s := range t.streamList() {
 			s.chunkMtx.Lock()
 			if c := s.head(); c != nil {
-				b.finalize(s, c, finalizeForced)
+				b.closeChunk(c, finalizeForced)
 			}
 			if s.hasUnflushed() {
 				enqueue(t.id, s.fp, s.oldestFrom())
