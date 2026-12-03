@@ -2,8 +2,11 @@
 
 query-tee is a proxy that sits between a client and several Loki backends.
 It sends every write to every backend.
-It sends every read to every backend, except that the secondary backend receives only the reads that the selection strategy picks.
-It returns the response of the primary backend to the client.
+It sends every read to every backend except the secondary.
+The secondary backend receives only the reads that the secondary backend strategy (`-secondary-backend.selection-strategy`) selects.
+It returns the response of the primary backend to the client by default.
+For a read on a registered route, you can pick the response of the secondary backend instead.
+You can also pick the first successful response of the primary and the secondary backend.
 It can compare the responses of two backends.
 
 ## Backends
@@ -22,23 +25,45 @@ To stop sending traffic to a backend, remove it from `-backend.endpoints`.
 
 Every backend receives every write on a registered write route.
 Every backend except the secondary receives every read on a registered read route.
-The secondary receives the reads that the selection strategy picks.
+The secondary receives the reads that the secondary backend strategy selects.
 The role of a backend otherwise only decides which response the client gets and which responses the proxy compares.
 
 | Traffic             | Backends that receive it                           | Response the client gets                         |
 | ------------------- | -------------------------------------------------- | ------------------------------------------------ |
-| Read routes         | All, but the secondary only for the selected reads | The primary's response, even when it is an error |
+| Read routes         | All, but the secondary only for the selected reads | Picked by `-proxy.response-selection-strategy`   |
 | Write routes (push) | All                                                | The primary's response, even when it is an error |
 | Other routes        | The primary only                                   | The primary's response                           |
 
 The proxy forwards other routes only when you set `-proxy.passthrough-non-registered-routes=true`.
 
-The proxy returns the primary's response as soon as it arrives.
-It never falls back to another backend. The proxy collects the responses of the other backends in the background.
+## Which backend's response the client gets
+
+`-proxy.response-selection-strategy=<strategy>` picks the response that the client gets for a read on a registered route.
+Writes and passthrough routes always return the primary's response.
+
+| Strategy    | Response the client gets                                                                   |
+| ----------- | ------------------------------------------------------------------------------------------ |
+| `primary`   | The primary's response, success or failure. This is the default.                           |
+| `secondary` | The secondary's response, success or failure. There is no fallback to the primary.         |
+| `fastest`   | The first success of the primary and the secondary. When both fail, the primary's failure. |
+
+A response is a success when its status is 2xx and the proxy can decode the body.
+A 4xx or 5xx status, a timeout and a transport error are failures.
+
+With `fastest`, when the first answer is a failure, the client waits for the other backend.
+Each backend request ends after `-backend.read-timeout` at the latest, counted from the start of the request.
+
+The `secondary` and `fastest` strategies need `-secondary-backend.hostname`.
+When the secondary backend strategy does not select a read, the secondary receives no request.
+The client then gets the primary's response with every response selection strategy.
+
+The `loki_querytee_responses_total` metric counts the responses that the client got on registered routes, by backend.
+When the proxy compares responses, the `secondary pair` log line has a `returned_backend` field with the value `primary` or `secondary`.
+The comparison does not depend on the response selection strategy.
 
 ## Which reads the secondary backend receives
 
-`-secondary-backend.selection-strategy=<strategy>` picks the reads that the secondary backend receives:
+`-secondary-backend.selection-strategy=<strategy>` sets the secondary backend strategy. The strategy selects the reads that the secondary backend receives:
 
 | Strategy  | Reads that the secondary backend receives                                         |
 | --------- | --------------------------------------------------------------------------------- |
