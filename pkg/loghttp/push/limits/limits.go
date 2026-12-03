@@ -3,8 +3,9 @@ package limits
 import (
 	"time"
 
-	"github.com/grafana/loki/v3/pkg/loghttp/push/otlplabels"
 	"github.com/prometheus/prometheus/model/labels"
+
+	"github.com/grafana/loki/v3/pkg/loghttp/push/otlplabels"
 )
 
 type TenantsPushConfig interface {
