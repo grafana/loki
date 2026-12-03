@@ -3,6 +3,7 @@ package s3
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 
 	"github.com/go-kit/log"
@@ -30,8 +31,12 @@ func NewBucketClient(cfg Config, name string, logger log.Logger, wrapRT func(htt
 
 	buckets := make([]objstore.Bucket, 0, len(names))
 	for _, bucketName := range names {
-		s3Cfg.Bucket = bucketName
-		b, err := s3.NewBucketWithConfig(logger, s3Cfg, name, wrapRT)
+		bucketCfg := s3Cfg
+		bucketCfg.Bucket = bucketName
+		// Thanos consumes the storage-class header from this map during
+		// construction. Give every bucket its own copy.
+		bucketCfg.PutUserMetadata = maps.Clone(s3Cfg.PutUserMetadata)
+		b, err := s3.NewBucketWithConfig(logger, bucketCfg, name, wrapRT)
 		if err != nil {
 			for _, opened := range buckets {
 				err = errors.Join(err, opened.Close())

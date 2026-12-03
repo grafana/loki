@@ -7,12 +7,15 @@ import (
 	"fmt"
 	"hash/fnv"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
 	"github.com/go-kit/log"
 	"github.com/stretchr/testify/require"
 	"github.com/thanos-io/objstore"
+	thanoss3 "github.com/thanos-io/objstore/providers/s3"
 )
 
 func TestMultiBucketObjects(t *testing.T) {
@@ -173,6 +176,42 @@ func TestNewMultiBucketClient(t *testing.T) {
 	require.False(t, ok)
 	require.Equal(t, "single", bucket.Name())
 	require.NoError(t, bucket.Close())
+}
+
+func TestMultiBucketStorageClass(t *testing.T) {
+	requests := make(chan http.Header, 3)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPut {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		_, _ = io.Copy(io.Discard, r.Body)
+		requests <- r.Header.Clone()
+		w.Header().Set("ETag", `"test-etag"`)
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(server.Close)
+	var cfg Config
+	cfg.RegisterFlags(flag.NewFlagSet("test", flag.ContinueOnError))
+	cfg.Endpoint = strings.TrimPrefix(server.URL, "http://")
+	cfg.Insecure = true
+	cfg.Region = "us-east-1"
+	cfg.AccessKeyID = "test-access-key"
+	require.NoError(t, cfg.SecretAccessKey.Set("test-secret-key"))
+	cfg.BucketNames = "first,second,third"
+	cfg.BucketLookupType = thanoss3.PathLookup
+	cfg.StorageClass = "STANDARD_IA"
+	bucket, err := NewBucketClient(cfg, "test", log.NewNopLogger(), nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, bucket.Close()) })
+	// Exercise each real Thanos client: its constructor consumes the metadata
+	// header and its uploader must retain the resulting storage class.
+	for _, member := range bucket.(*multiBucket).buckets {
+		t.Run(member.Name(), func(t *testing.T) {
+			require.NoError(t, member.Upload(t.Context(), "object", strings.NewReader("data")))
+			require.Equal(t, cfg.StorageClass, (<-requests).Get(awsStorageClassHeader))
+		})
+	}
 }
 
 type failingBucket struct {
