@@ -20,7 +20,6 @@ import (
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/indexpointers"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/postings"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/streams"
-	lokimem "github.com/grafana/loki/v3/pkg/memory"
 	"github.com/grafana/loki/v3/pkg/xcap"
 )
 
@@ -211,7 +210,7 @@ func (r *postingsIndexSectionsReader) Open(ctx context.Context) error {
 	}
 
 	// Open readers of the sections, configured with the input predicates
-	selector := newStreamSelector(r.matchers, r.predicates, r.start, r.end, bucketRange)
+	selector := newStreamSelector(r.matchers, r.predicates, bucketRange)
 	if err := selector.open(ctx, opened, maxConcurrentSectionOpens); err != nil {
 		return fmt.Errorf("opening postings readers: %w", err)
 	}
@@ -299,7 +298,7 @@ func (r *postingsIndexSectionsReader) resolveStreamsFromSelector(ctx context.Con
 		return nil
 	}
 
-	results, err := r.selector.selectStreams(ctx)
+	results, err := r.selector.selectStreams(ctx, r.start, r.end)
 	defer func() {
 		_ = r.selector.close()
 	}()
@@ -319,14 +318,12 @@ func (r *postingsIndexSectionsReader) resolveStreamsFromSelector(ctx context.Con
 func expandResults(results []SectionStreams) []resolvedRow {
 	total := 0
 	for _, result := range results {
-		bmap := lokimem.BitmapFrom(result.StreamBitmap, len(result.StreamBitmap)*8, 0)
-		total += bmap.SetCount()
+		total += result.StreamBitmap.SetCount()
 	}
 
 	rows := make([]resolvedRow, 0, total)
 	for _, result := range results {
-		bmap := lokimem.BitmapFrom(result.StreamBitmap, len(result.StreamBitmap)*8, 0)
-		for id := range bmap.IterValues(true) {
+		for id := range result.StreamBitmap.IterValues(true) {
 			rows = append(rows, resolvedRow{
 				objectPath:   result.Section.ObjectPath,
 				sectionIndex: result.Section.SectionIndex,

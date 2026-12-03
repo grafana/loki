@@ -15,31 +15,29 @@ import (
 	"github.com/grafana/loki/v3/pkg/dataobj"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/postings"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/streams"
-	"github.com/grafana/loki/v3/pkg/memory"
 )
 
 // streamIDs expands a SectionStreams' stream bitmap to ascending stream IDs.
 func streamIDs(r SectionStreams) []int64 {
-	bmap := memory.BitmapFrom(r.StreamBitmap, len(r.StreamBitmap)*8, 0)
 	var ids []int64
-	for id := range bmap.IterValues(true) {
+	for id := range r.StreamBitmap.IterValues(true) {
 		ids = append(ids, int64(id))
 	}
 	return ids
 }
 
-func openAndSelectStreams(ctx context.Context, t *testing.T, selector *streamSelector, sections []*postings.Section) ([]SectionStreams, error) {
+func openAndSelectStreams(ctx context.Context, t *testing.T, selector *streamSelector, start, end time.Time, sections []*postings.Section) ([]SectionStreams, error) {
 	t.Helper()
 	if err := selector.open(ctx, sections, maxConcurrentSectionOpens); err != nil {
 		return nil, err
 	}
 	t.Cleanup(func() { require.NoError(t, selector.close()) })
-	return selector.selectStreams(ctx)
+	return selector.selectStreams(ctx, start, end)
 }
 
 func TestStreamSelector_ZeroMatchers(t *testing.T) {
-	r := newStreamSelector(nil, nil, time.Unix(0, 0), time.Unix(0, 100), nil)
-	res, err := openAndSelectStreams(context.Background(), t, r, nil)
+	r := newStreamSelector(nil, nil, nil)
+	res, err := openAndSelectStreams(context.Background(), t, r, time.Unix(0, 0), time.Unix(0, 100), nil)
 	require.NoError(t, err)
 	require.Empty(t, res)
 }
@@ -53,8 +51,8 @@ func TestStreamSelector_SingleSectionLabelMatch(t *testing.T) {
 	defer closer()
 
 	m := labels.MustNewMatcher(labels.MatchEqual, "app", "nginx")
-	r := newStreamSelector([]*labels.Matcher{m}, nil, time.Unix(0, 0), time.Unix(0, 1000), nil)
-	res, err := openAndSelectStreams(ctx, t, r, secs)
+	r := newStreamSelector([]*labels.Matcher{m}, nil, nil)
+	res, err := openAndSelectStreams(ctx, t, r, time.Unix(0, 0), time.Unix(0, 1000), secs)
 	require.NoError(t, err)
 	require.Len(t, res, 1)
 	require.Equal(t, "obj-a", res[0].Section.ObjectPath)
@@ -78,9 +76,9 @@ func TestStreamSelector_MatcherANDViaBitmap(t *testing.T) {
 	r := newStreamSelector([]*labels.Matcher{
 		labels.MustNewMatcher(labels.MatchEqual, "job", "distributor"),
 		labels.MustNewMatcher(labels.MatchEqual, "namespace", "dev"),
-	}, nil, time.Unix(0, 0), time.Unix(0, 1000), nil)
+	}, nil, nil)
 
-	res, err := openAndSelectStreams(ctx, t, r, secs)
+	res, err := openAndSelectStreams(ctx, t, r, time.Unix(0, 0), time.Unix(0, 1000), secs)
 	require.NoError(t, err)
 	require.Len(t, res, 1)
 	require.ElementsMatch(t, []int64{0, 1}, streamIDs(res[0]))
@@ -105,9 +103,9 @@ func TestStreamSelector_ANDAcrossPhysicalSections(t *testing.T) {
 	r := newStreamSelector([]*labels.Matcher{
 		labels.MustNewMatcher(labels.MatchEqual, "app", "foo"),
 		labels.MustNewMatcher(labels.MatchEqual, "env", "prod"),
-	}, nil, time.Unix(0, 0), time.Unix(0, 1000), nil)
+	}, nil, nil)
 
-	res, err := openAndSelectStreams(ctx, t, r, secs)
+	res, err := openAndSelectStreams(ctx, t, r, time.Unix(0, 0), time.Unix(0, 1000), secs)
 	require.NoError(t, err)
 	require.Len(t, res, 1, "stream matches both labels only when sections are combined")
 	require.Equal(t, "obj-a", res[0].Section.ObjectPath)
@@ -129,9 +127,9 @@ func TestStreamSelector_CrossStreamNoFalsePositive(t *testing.T) {
 	r := newStreamSelector([]*labels.Matcher{
 		labels.MustNewMatcher(labels.MatchEqual, "job", "worker"),
 		labels.MustNewMatcher(labels.MatchEqual, "namespace", "dev"),
-	}, nil, time.Unix(0, 0), time.Unix(0, 1000), nil)
+	}, nil, nil)
 
-	res, err := openAndSelectStreams(ctx, t, r, secs)
+	res, err := openAndSelectStreams(ctx, t, r, time.Unix(0, 0), time.Unix(0, 1000), secs)
 	require.NoError(t, err)
 	require.Empty(t, res)
 }
@@ -144,10 +142,10 @@ func TestStreamSelector_TimePruning(t *testing.T) {
 	defer closer()
 	r := newStreamSelector(
 		[]*labels.Matcher{labels.MustNewMatcher(labels.MatchEqual, "app", "nginx")},
-		nil, time.Unix(0, 100), time.Unix(0, 200), // no overlap with [10,20]
+		nil, // no overlap with [10,20]
 		nil,
 	)
-	res, err := openAndSelectStreams(ctx, t, r, secs)
+	res, err := openAndSelectStreams(ctx, t, r, time.Unix(0, 100), time.Unix(0, 200), secs)
 	require.NoError(t, err)
 	require.Empty(t, res)
 }
@@ -165,10 +163,10 @@ func TestStreamSelector_MissingLabelSemantics(t *testing.T) {
 			labels.MustNewMatcher(labels.MatchEqual, "app", "nginx"),
 			labels.MustNewMatcher(labels.MatchNotEqual, "team", "bar"),
 		},
-		nil, time.Unix(0, 0), time.Unix(0, 1000),
+		nil,
 		nil,
 	)
-	res, err := openAndSelectStreams(ctx, t, r, secs)
+	res, err := openAndSelectStreams(ctx, t, r, time.Unix(0, 0), time.Unix(0, 1000), secs)
 	require.NoError(t, err)
 	require.Len(t, res, 1)
 	require.Equal(t, []int64{1}, streamIDs(res[0]))
@@ -188,9 +186,9 @@ func TestStreamSelector_MissingLabelViaAndNot(t *testing.T) {
 	r := newStreamSelector([]*labels.Matcher{
 		labels.MustNewMatcher(labels.MatchEqual, "app", "loki"),
 		labels.MustNewMatcher(labels.MatchEqual, "job", ""),
-	}, nil, time.Unix(0, 0), time.Unix(0, 1000), nil)
+	}, nil, nil)
 
-	res, err := openAndSelectStreams(ctx, t, r, secs)
+	res, err := openAndSelectStreams(ctx, t, r, time.Unix(0, 0), time.Unix(0, 1000), secs)
 	require.NoError(t, err)
 	require.Len(t, res, 1)
 	require.ElementsMatch(t, []int64{0, 1}, streamIDs(res[0]))
@@ -207,10 +205,10 @@ func TestStreamSelector_SectionWideTimestampEnvelope(t *testing.T) {
 	defer closer()
 	r := newStreamSelector(
 		[]*labels.Matcher{labels.MustNewMatcher(labels.MatchEqual, "app", "loki")},
-		nil, time.Unix(0, 0), time.Unix(0, 1000),
+		nil,
 		nil,
 	)
-	res, err := openAndSelectStreams(ctx, t, r, secs)
+	res, err := openAndSelectStreams(ctx, t, r, time.Unix(0, 0), time.Unix(0, 1000), secs)
 	require.NoError(t, err)
 	require.Len(t, res, 1)
 	require.Equal(t, int64(100), res[0].MinTimestamp)
@@ -229,11 +227,11 @@ func TestStreamSelector_OrderIndependent(t *testing.T) {
 	defer closeB()
 	m := []*labels.Matcher{labels.MustNewMatcher(labels.MatchEqual, "app", "nginx")}
 
-	r1 := newStreamSelector(m, nil, time.Unix(0, 0), time.Unix(0, 1000), nil)
-	res1, err := openAndSelectStreams(ctx, t, r1, append(append([]*postings.Section{}, secsA...), secsB...))
+	r1 := newStreamSelector(m, nil, nil)
+	res1, err := openAndSelectStreams(ctx, t, r1, time.Unix(0, 0), time.Unix(0, 1000), append(append([]*postings.Section{}, secsA...), secsB...))
 	require.NoError(t, err)
-	r2 := newStreamSelector(m, nil, time.Unix(0, 0), time.Unix(0, 1000), nil)
-	res2, err := openAndSelectStreams(ctx, t, r2, append(append([]*postings.Section{}, secsB...), secsA...))
+	r2 := newStreamSelector(m, nil, nil)
+	res2, err := openAndSelectStreams(ctx, t, r2, time.Unix(0, 0), time.Unix(0, 1000), append(append([]*postings.Section{}, secsB...), secsA...))
 	require.NoError(t, err)
 
 	require.ElementsMatch(t, normalize(res1), normalize(res2))
@@ -291,8 +289,8 @@ func TestStreamSelector_StreamLabelPredicateAdmission(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			r := newStreamSelector(ms, tt.preds, time.Unix(0, 0), time.Unix(0, 1000), nil)
-			res, err := openAndSelectStreams(context.Background(), t, r, secs)
+			r := newStreamSelector(ms, tt.preds, nil)
+			res, err := openAndSelectStreams(context.Background(), t, r, time.Unix(0, 0), time.Unix(0, 1000), secs)
 			require.NoError(t, err)
 			require.Len(t, res, tt.want)
 		})
@@ -311,7 +309,7 @@ func TestStreamSelector_PredicateAdmission(t *testing.T) {
 		}
 		predicates := []*labels.Matcher{labels.MustNewMatcher(labels.MatchEqual, "team", "x")}
 
-		res, err := openAndSelectStreams(t.Context(), t, newStreamSelector(matchers, predicates, time.Unix(0, 0), time.Unix(0, 1000), nil), secs)
+		res, err := openAndSelectStreams(t.Context(), t, newStreamSelector(matchers, predicates, nil), time.Unix(0, 0), time.Unix(0, 1000), secs)
 
 		require.NoError(t, err)
 		require.Empty(t, res)
@@ -330,7 +328,7 @@ func TestStreamSelector_PredicateAdmission(t *testing.T) {
 		}
 		predicates := []*labels.Matcher{labels.MustNewMatcher(labels.MatchEqual, "team", "x")}
 
-		res, err := openAndSelectStreams(t.Context(), t, newStreamSelector(matchers, predicates, time.Unix(0, 0), time.Unix(0, 1000), nil), secs)
+		res, err := openAndSelectStreams(t.Context(), t, newStreamSelector(matchers, predicates, nil), time.Unix(0, 0), time.Unix(0, 1000), secs)
 
 		require.NoError(t, err)
 		require.Empty(t, res)
@@ -351,7 +349,7 @@ func TestStreamSelector_PredicateAdmission(t *testing.T) {
 		}
 		predicates := []*labels.Matcher{labels.MustNewMatcher(labels.MatchEqual, "team", "x")}
 
-		res, err := openAndSelectStreams(t.Context(), t, newStreamSelector(matchers, predicates, time.Unix(0, 0), time.Unix(0, 1000), nil), secs)
+		res, err := openAndSelectStreams(t.Context(), t, newStreamSelector(matchers, predicates, nil), time.Unix(0, 0), time.Unix(0, 1000), secs)
 
 		require.NoError(t, err)
 		require.Equal(t, []postings.SectionRef{{ObjectPath: "obj-a", SectionIndex: 0}}, sectionRefs(res))
@@ -369,7 +367,7 @@ func TestStreamSelector_PredicateAdmission(t *testing.T) {
 		}
 		predicates := []*labels.Matcher{labels.MustNewMatcher(labels.MatchEqual, "team", "x")}
 
-		res, err := openAndSelectStreams(t.Context(), t, newStreamSelector(matchers, predicates, time.Unix(0, 0), time.Unix(0, 1000), nil), secs)
+		res, err := openAndSelectStreams(t.Context(), t, newStreamSelector(matchers, predicates, nil), time.Unix(0, 0), time.Unix(0, 1000), secs)
 
 		require.NoError(t, err)
 		require.Equal(t, []postings.SectionRef{{ObjectPath: "obj-a", SectionIndex: 0}}, sectionRefs(res))
@@ -388,7 +386,7 @@ func TestStreamSelector_PredicateAdmission(t *testing.T) {
 		}
 		predicates := []*labels.Matcher{labels.MustNewMatcher(labels.MatchEqual, "team", "x")}
 
-		res, err := openAndSelectStreams(t.Context(), t, newStreamSelector(matchers, predicates, time.Unix(0, 0), time.Unix(0, 1000), nil), secs)
+		res, err := openAndSelectStreams(t.Context(), t, newStreamSelector(matchers, predicates, nil), time.Unix(0, 0), time.Unix(0, 1000), secs)
 
 		require.NoError(t, err)
 		require.Equal(t, []postings.SectionRef{{ObjectPath: "obj-b", SectionIndex: 1}}, sectionRefs(res))
@@ -410,7 +408,7 @@ func TestStreamSelector_PredicateAdmission(t *testing.T) {
 			labels.MustNewMatcher(labels.MatchEqual, "region", "y"),
 		}
 
-		res, err := openAndSelectStreams(t.Context(), t, newStreamSelector(matchers, predicates, time.Unix(0, 0), time.Unix(0, 1000), nil), secs)
+		res, err := openAndSelectStreams(t.Context(), t, newStreamSelector(matchers, predicates, nil), time.Unix(0, 0), time.Unix(0, 1000), secs)
 
 		require.NoError(t, err)
 		require.Empty(t, res)
@@ -434,7 +432,7 @@ func TestStreamSelector_PredicateAdmission(t *testing.T) {
 			labels.MustNewMatcher(labels.MatchEqual, "region", "y"),
 		}
 
-		res, err := openAndSelectStreams(t.Context(), t, newStreamSelector(matchers, predicates, time.Unix(0, 0), time.Unix(0, 1000), nil), secs)
+		res, err := openAndSelectStreams(t.Context(), t, newStreamSelector(matchers, predicates, nil), time.Unix(0, 0), time.Unix(0, 1000), secs)
 
 		require.NoError(t, err)
 		require.Equal(t, []postings.SectionRef{{ObjectPath: "obj-a", SectionIndex: 0}}, sectionRefs(res))
@@ -458,7 +456,7 @@ func TestStreamSelector_PredicateAdmission(t *testing.T) {
 			labels.MustNewMatcher(labels.MatchEqual, "region", "y"),
 		}
 
-		res, err := openAndSelectStreams(t.Context(), t, newStreamSelector(matchers, predicates, time.Unix(0, 0), time.Unix(0, 1000), nil), secs)
+		res, err := openAndSelectStreams(t.Context(), t, newStreamSelector(matchers, predicates, nil), time.Unix(0, 0), time.Unix(0, 1000), secs)
 
 		require.NoError(t, err)
 		require.Empty(t, res)
@@ -477,7 +475,7 @@ func TestStreamSelector_PredicateAdmission(t *testing.T) {
 			labels.MustNewMatcher(labels.MatchEqual, "region", "y"),
 		}
 
-		res, err := openAndSelectStreams(t.Context(), t, newStreamSelector(matchers, predicates, time.Unix(0, 0), time.Unix(0, 1000), nil), secs)
+		res, err := openAndSelectStreams(t.Context(), t, newStreamSelector(matchers, predicates, nil), time.Unix(0, 0), time.Unix(0, 1000), secs)
 
 		require.NoError(t, err)
 		require.Equal(t, []postings.SectionRef{{ObjectPath: "obj-a", SectionIndex: 0}}, sectionRefs(res))
@@ -497,7 +495,7 @@ func TestStreamSelector_PredicateAdmission(t *testing.T) {
 			labels.MustNewMatcher(labels.MatchEqual, "region", "y"),
 		}
 
-		res, err := openAndSelectStreams(t.Context(), t, newStreamSelector(matchers, predicates, time.Unix(0, 0), time.Unix(0, 1000), nil), secs)
+		res, err := openAndSelectStreams(t.Context(), t, newStreamSelector(matchers, predicates, nil), time.Unix(0, 0), time.Unix(0, 1000), secs)
 
 		require.NoError(t, err)
 		require.Equal(t, []postings.SectionRef{{ObjectPath: "obj-a", SectionIndex: 0}}, sectionRefs(res))
@@ -515,7 +513,7 @@ func TestStreamSelector_PredicateAdmission(t *testing.T) {
 			labels.MustNewMatcher(labels.MatchEqual, "region", "y"),
 		}
 
-		res, err := openAndSelectStreams(t.Context(), t, newStreamSelector(matchers, predicates, time.Unix(0, 0), time.Unix(0, 1000), nil), secs)
+		res, err := openAndSelectStreams(t.Context(), t, newStreamSelector(matchers, predicates, nil), time.Unix(0, 0), time.Unix(0, 1000), secs)
 
 		require.NoError(t, err)
 		require.Empty(t, res)
@@ -534,7 +532,7 @@ func TestStreamSelector_PredicateAdmission(t *testing.T) {
 			labels.MustNewMatcher(labels.MatchEqual, "region", "y"),
 		}
 
-		res, err := openAndSelectStreams(t.Context(), t, newStreamSelector(matchers, predicates, time.Unix(0, 0), time.Unix(0, 1000), nil), secs)
+		res, err := openAndSelectStreams(t.Context(), t, newStreamSelector(matchers, predicates, nil), time.Unix(0, 0), time.Unix(0, 1000), secs)
 
 		require.NoError(t, err)
 		require.Empty(t, res)
@@ -558,7 +556,7 @@ func TestStreamSelector_PredicateAdmission(t *testing.T) {
 			labels.MustNewMatcher(labels.MatchEqual, "region", "y"),
 		}
 
-		res, err := openAndSelectStreams(t.Context(), t, newStreamSelector(matchers, predicates, time.Unix(0, 0), time.Unix(0, 1000), nil), secs)
+		res, err := openAndSelectStreams(t.Context(), t, newStreamSelector(matchers, predicates, nil), time.Unix(0, 0), time.Unix(0, 1000), secs)
 
 		require.NoError(t, err)
 		require.Equal(t, []postings.SectionRef{{ObjectPath: "obj-a", SectionIndex: 0}}, sectionRefs(res))
@@ -581,7 +579,7 @@ func TestStreamSelector_PredicateAdmission(t *testing.T) {
 			labels.MustNewMatcher(labels.MatchEqual, "region", "y"),
 		}
 
-		res, err := openAndSelectStreams(t.Context(), t, newStreamSelector(matchers, predicates, time.Unix(0, 0), time.Unix(0, 1000), nil), append(teamSecs, regionSecs...))
+		res, err := openAndSelectStreams(t.Context(), t, newStreamSelector(matchers, predicates, nil), time.Unix(0, 0), time.Unix(0, 1000), append(teamSecs, regionSecs...))
 
 		require.NoError(t, err)
 		require.Equal(t, []postings.SectionRef{{ObjectPath: "obj-a", SectionIndex: 0}}, sectionRefs(res))
@@ -604,7 +602,7 @@ func TestStreamSelector_PredicateAdmission(t *testing.T) {
 			labels.MustNewMatcher(labels.MatchEqual, "region", "y"),
 		}
 
-		res, err := openAndSelectStreams(t.Context(), t, newStreamSelector(matchers, predicates, time.Unix(0, 0), time.Unix(0, 1000), nil), secs)
+		res, err := openAndSelectStreams(t.Context(), t, newStreamSelector(matchers, predicates, nil), time.Unix(0, 0), time.Unix(0, 1000), secs)
 
 		require.NoError(t, err)
 		require.Equal(t, []postings.SectionRef{{ObjectPath: "obj-a", SectionIndex: 0}, {ObjectPath: "obj-b", SectionIndex: 1}}, sectionRefs(res))
@@ -620,7 +618,7 @@ func TestStreamSelector_PredicateAdmission(t *testing.T) {
 		matchers := []*labels.Matcher{labels.MustNewMatcher(labels.MatchEqual, "app", "a")}
 		predicates := []*labels.Matcher{labels.MustNewMatcher(labels.MatchEqual, "team", "x")}
 
-		res, err := openAndSelectStreams(t.Context(), t, newStreamSelector(matchers, predicates, time.Unix(0, 0), time.Unix(0, 1000), nil), secs)
+		res, err := openAndSelectStreams(t.Context(), t, newStreamSelector(matchers, predicates, nil), time.Unix(0, 0), time.Unix(0, 1000), secs)
 
 		require.NoError(t, err)
 		require.Equal(t, []postings.SectionRef{{ObjectPath: "obj-a", SectionIndex: 0}}, sectionRefs(res))
@@ -636,7 +634,7 @@ func TestStreamSelector_PredicateAdmission(t *testing.T) {
 		matchers := []*labels.Matcher{labels.MustNewMatcher(labels.MatchEqual, "app", "a")}
 		predicates := []*labels.Matcher{labels.MustNewMatcher(labels.MatchEqual, "team", "x")}
 
-		res, err := openAndSelectStreams(t.Context(), t, newStreamSelector(matchers, predicates, time.Unix(0, 0), time.Unix(0, 1000), nil), secs)
+		res, err := openAndSelectStreams(t.Context(), t, newStreamSelector(matchers, predicates, nil), time.Unix(0, 0), time.Unix(0, 1000), secs)
 
 		require.NoError(t, err)
 		require.Equal(t, []postings.SectionRef{{ObjectPath: "obj-a", SectionIndex: 1}}, sectionRefs(res))
@@ -653,7 +651,7 @@ func TestStreamSelector_PredicateAdmission(t *testing.T) {
 		matchers := []*labels.Matcher{labels.MustNewMatcher(labels.MatchEqual, "app", "a")}
 		predicates := []*labels.Matcher{labels.MustNewMatcher(labels.MatchEqual, "team", "x")}
 
-		res, err := openAndSelectStreams(t.Context(), t, newStreamSelector(matchers, predicates, time.Unix(0, 0), time.Unix(0, 1000), nil), secs)
+		res, err := openAndSelectStreams(t.Context(), t, newStreamSelector(matchers, predicates, nil), time.Unix(0, 0), time.Unix(0, 1000), secs)
 
 		require.NoError(t, err)
 		require.Equal(t, []postings.SectionRef{{ObjectPath: "obj-a", SectionIndex: 0}}, sectionRefs(res))
@@ -670,7 +668,7 @@ func TestStreamSelector_PredicateAdmission(t *testing.T) {
 		matchers := []*labels.Matcher{labels.MustNewMatcher(labels.MatchEqual, "app", "a")}
 		predicates := []*labels.Matcher{labels.MustNewMatcher(labels.MatchEqual, "team", "x")}
 
-		res, err := openAndSelectStreams(t.Context(), t, newStreamSelector(matchers, predicates, time.Unix(0, 0), time.Unix(0, 1000), nil), secs)
+		res, err := openAndSelectStreams(t.Context(), t, newStreamSelector(matchers, predicates, nil), time.Unix(0, 0), time.Unix(0, 1000), secs)
 
 		require.NoError(t, err)
 		require.Equal(t, []postings.SectionRef{{ObjectPath: "obj-a", SectionIndex: 1}}, sectionRefs(res))
@@ -724,8 +722,8 @@ func TestStreamSelector_NonEqualityPredicatesAndAdmission(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			r := newStreamSelector(ms, tt.preds, time.Unix(0, 0), time.Unix(0, 1000), nil)
-			res, err := openAndSelectStreams(context.Background(), t, r, secs)
+			r := newStreamSelector(ms, tt.preds, nil)
+			res, err := openAndSelectStreams(context.Background(), t, r, time.Unix(0, 0), time.Unix(0, 1000), secs)
 			require.NoError(t, err)
 			require.Len(t, res, tt.want)
 		})
@@ -742,8 +740,8 @@ func TestStreamSelector_EqualityPredicateWithEmptyValue(t *testing.T) {
 		secs, closer := buildLabelBloomSection(t, []labelPosting{appRow}, nil)
 		defer closer()
 
-		selector := newStreamSelector([]*labels.Matcher{matchApp}, []*labels.Matcher{emptyTeam}, time.Unix(0, 0), time.Unix(0, 1000), nil)
-		res, err := openAndSelectStreams(t.Context(), t, selector, secs)
+		selector := newStreamSelector([]*labels.Matcher{matchApp}, []*labels.Matcher{emptyTeam}, nil)
+		res, err := openAndSelectStreams(t.Context(), t, selector, time.Unix(0, 0), time.Unix(0, 1000), secs)
 
 		require.NoError(t, err)
 		require.Len(t, res, 1)
@@ -755,8 +753,8 @@ func TestStreamSelector_EqualityPredicateWithEmptyValue(t *testing.T) {
 		})
 		defer closer()
 
-		selector := newStreamSelector([]*labels.Matcher{matchApp}, []*labels.Matcher{emptyTeam, traceID}, time.Unix(0, 0), time.Unix(0, 1000), nil)
-		res, err := openAndSelectStreams(t.Context(), t, selector, secs)
+		selector := newStreamSelector([]*labels.Matcher{matchApp}, []*labels.Matcher{emptyTeam, traceID}, nil)
+		res, err := openAndSelectStreams(t.Context(), t, selector, time.Unix(0, 0), time.Unix(0, 1000), secs)
 
 		require.NoError(t, err)
 		require.Empty(t, res)
@@ -768,8 +766,8 @@ func TestStreamSelector_EqualityPredicateWithEmptyValue(t *testing.T) {
 		})
 		defer closer()
 
-		selector := newStreamSelector([]*labels.Matcher{matchApp}, []*labels.Matcher{emptyTeam, traceID}, time.Unix(0, 0), time.Unix(0, 1000), nil)
-		res, err := openAndSelectStreams(t.Context(), t, selector, secs)
+		selector := newStreamSelector([]*labels.Matcher{matchApp}, []*labels.Matcher{emptyTeam, traceID}, nil)
+		res, err := openAndSelectStreams(t.Context(), t, selector, time.Unix(0, 0), time.Unix(0, 1000), secs)
 
 		require.NoError(t, err)
 		require.Len(t, res, 1)
@@ -791,17 +789,15 @@ func TestStreamSelector_BloomFilters(t *testing.T) {
 
 	// Predicate present in bloom -> section kept.
 	rHit := newStreamSelector(ms,
-		[]*labels.Matcher{labels.MustNewMatcher(labels.MatchEqual, "trace_id", "abc")},
-		time.Unix(0, 0), time.Unix(0, 1000), nil)
-	res, err := openAndSelectStreams(ctx, t, rHit, secs)
+		[]*labels.Matcher{labels.MustNewMatcher(labels.MatchEqual, "trace_id", "abc")}, nil)
+	res, err := openAndSelectStreams(ctx, t, rHit, time.Unix(0, 0), time.Unix(0, 1000), secs)
 	require.NoError(t, err)
 	require.Len(t, res, 1)
 
 	// Predicate absent from bloom -> section dropped.
 	rMiss := newStreamSelector(ms,
-		[]*labels.Matcher{labels.MustNewMatcher(labels.MatchEqual, "trace_id", "zzz")},
-		time.Unix(0, 0), time.Unix(0, 1000), nil)
-	res, err = openAndSelectStreams(ctx, t, rMiss, secs)
+		[]*labels.Matcher{labels.MustNewMatcher(labels.MatchEqual, "trace_id", "zzz")}, nil)
+	res, err = openAndSelectStreams(ctx, t, rMiss, time.Unix(0, 0), time.Unix(0, 1000), secs)
 	require.NoError(t, err)
 	require.Empty(t, res)
 }
@@ -819,9 +815,8 @@ func TestStreamSelector_StreamLabelPredicateDropped(t *testing.T) {
 	defer closer()
 	ms := []*labels.Matcher{labels.MustNewMatcher(labels.MatchEqual, "app", "nginx")}
 	r := newStreamSelector(ms,
-		[]*labels.Matcher{labels.MustNewMatcher(labels.MatchEqual, "app", "nginx")},
-		time.Unix(0, 0), time.Unix(0, 1000), nil)
-	res, err := openAndSelectStreams(ctx, t, r, secs)
+		[]*labels.Matcher{labels.MustNewMatcher(labels.MatchEqual, "app", "nginx")}, nil)
+	res, err := openAndSelectStreams(ctx, t, r, time.Unix(0, 0), time.Unix(0, 1000), secs)
 	require.NoError(t, err)
 	require.Len(t, res, 1)
 }
@@ -841,10 +836,10 @@ func TestStreamSelector_PerObjectStreamIDReuse(t *testing.T) {
 
 	r := newStreamSelector(
 		[]*labels.Matcher{labels.MustNewMatcher(labels.MatchEqual, "app", "loki")},
-		nil, time.Unix(0, 0), time.Unix(0, 1000),
+		nil,
 		nil,
 	)
-	res, err := openAndSelectStreams(ctx, t, r, append(append([]*postings.Section{}, secsA...), secsB...))
+	res, err := openAndSelectStreams(ctx, t, r, time.Unix(0, 0), time.Unix(0, 1000), append(append([]*postings.Section{}, secsA...), secsB...))
 	require.NoError(t, err)
 	require.Len(t, res, 1)
 	require.Equal(t, "obj-b", res[0].Section.ObjectPath)
@@ -868,10 +863,10 @@ func TestStreamSelector_InterleavedLogicalSections(t *testing.T) {
 
 	r := newStreamSelector(
 		[]*labels.Matcher{labels.MustNewMatcher(labels.MatchEqual, "app", "loki")},
-		nil, time.Unix(0, 0), time.Unix(0, 1000),
+		nil,
 		nil,
 	)
-	res, err := openAndSelectStreams(ctx, t, r, secs)
+	res, err := openAndSelectStreams(ctx, t, r, time.Unix(0, 0), time.Unix(0, 1000), secs)
 	require.NoError(t, err)
 
 	byKey := map[string][]int64{}
@@ -899,9 +894,9 @@ func TestStreamSelector_SecondMatcherOnlyKeyDropped(t *testing.T) {
 	r := newStreamSelector([]*labels.Matcher{
 		labels.MustNewMatcher(labels.MatchEqual, "app", "loki"),
 		labels.MustNewMatcher(labels.MatchEqual, "team", "x"),
-	}, nil, time.Unix(0, 0), time.Unix(0, 1000), nil)
+	}, nil, nil)
 
-	res, err := openAndSelectStreams(ctx, t, r, secs)
+	res, err := openAndSelectStreams(ctx, t, r, time.Unix(0, 0), time.Unix(0, 1000), secs)
 	require.NoError(t, err)
 	require.Len(t, res, 1)
 	require.Equal(t, "obj-a", res[0].Section.ObjectPath)
@@ -922,10 +917,10 @@ func TestStreamSelector_MatchAllRegexpDoesNotPanic(t *testing.T) {
 
 	r := newStreamSelector(
 		[]*labels.Matcher{labels.MustNewMatcher(labels.MatchRegexp, "app", ".*")},
-		nil, time.Unix(0, 0), time.Unix(0, 1000),
+		nil,
 		nil,
 	)
-	res, err := openAndSelectStreams(ctx, t, r, secs)
+	res, err := openAndSelectStreams(ctx, t, r, time.Unix(0, 0), time.Unix(0, 1000), secs)
 	require.NoError(t, err)
 	require.Len(t, res, 1)
 	require.ElementsMatch(t, []int64{1, 2}, streamIDs(res[0]))
@@ -943,10 +938,10 @@ func TestStreamSelector_OnlyFiltersErrors(t *testing.T) {
 
 	r := newStreamSelector(
 		[]*labels.Matcher{labels.MustNewMatcher(labels.MatchNotEqual, "team", "bar")},
-		nil, time.Unix(0, 0), time.Unix(0, 1000),
+		nil,
 		nil,
 	)
-	_, err := openAndSelectStreams(ctx, t, r, secs)
+	_, err := openAndSelectStreams(ctx, t, r, time.Unix(0, 0), time.Unix(0, 1000), secs)
 	require.Error(t, err)
 }
 
@@ -964,10 +959,10 @@ func TestStreamSelector_TimePruningConservativeEnvelope(t *testing.T) {
 
 	r := newStreamSelector(
 		[]*labels.Matcher{labels.MustNewMatcher(labels.MatchEqual, "app", "loki")},
-		nil, time.Unix(0, 900), time.Unix(0, 1100),
+		nil,
 		nil,
 	)
-	res, err := openAndSelectStreams(ctx, t, r, secs)
+	res, err := openAndSelectStreams(ctx, t, r, time.Unix(0, 900), time.Unix(0, 1100), secs)
 	require.NoError(t, err)
 	require.Len(t, res, 1)
 	require.ElementsMatch(t, []int64{1, 2}, streamIDs(res[0]))
@@ -991,9 +986,9 @@ func TestStreamSelector_MatchNotRegexp(t *testing.T) {
 	r := newStreamSelector([]*labels.Matcher{
 		labels.MustNewMatcher(labels.MatchEqual, "app", "web"),
 		labels.MustNewMatcher(labels.MatchNotRegexp, "env", "prod.*"),
-	}, nil, time.Unix(0, 0), time.Unix(0, 1000), nil)
+	}, nil, nil)
 
-	res, err := openAndSelectStreams(ctx, t, r, secs)
+	res, err := openAndSelectStreams(ctx, t, r, time.Unix(0, 0), time.Unix(0, 1000), secs)
 	require.NoError(t, err)
 	require.Len(t, res, 1)
 	require.ElementsMatch(t, []int64{2, 3}, streamIDs(res[0]))
@@ -1027,9 +1022,9 @@ func TestStreamSelector_LogicalSectionAcrossPhysicalSections(t *testing.T) {
 		labels.MustNewMatcher(labels.MatchEqual, "app", "web"),
 		labels.MustNewMatcher(labels.MatchEqual, "env", "prod"),
 		labels.MustNewMatcher(labels.MatchEqual, "region", "us"),
-	}, nil, time.Unix(0, 0), time.Unix(0, 1000), nil)
+	}, nil, nil)
 
-	res, err := openAndSelectStreams(ctx, t, r, secs)
+	res, err := openAndSelectStreams(ctx, t, r, time.Unix(0, 0), time.Unix(0, 1000), secs)
 	require.NoError(t, err)
 	require.Len(t, res, 1, "the logical section resolves to one result across physical sections")
 	require.Equal(t, "obj-a", res[0].Section.ObjectPath)
@@ -1068,9 +1063,9 @@ func TestStreamSelector_MixedMatcherTypes(t *testing.T) {
 		labels.MustNewMatcher(labels.MatchRegexp, "job", "api.*"),
 		labels.MustNewMatcher(labels.MatchNotEqual, "team", "sre"),
 		labels.MustNewMatcher(labels.MatchNotRegexp, "region", "eu.*"),
-	}, nil, time.Unix(0, 0), time.Unix(0, 1000), nil)
+	}, nil, nil)
 
-	res, err := openAndSelectStreams(ctx, t, r, secs)
+	res, err := openAndSelectStreams(ctx, t, r, time.Unix(0, 0), time.Unix(0, 1000), secs)
 	require.NoError(t, err)
 	require.Len(t, res, 1)
 	require.Equal(t, []int64{1}, streamIDs(res[0]))
@@ -1115,11 +1110,11 @@ func BenchmarkStreamSelector_SelectStreams(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		r := newStreamSelector(matchers, nil, time.Unix(0, 0), time.Unix(0, 2000), nil)
+		r := newStreamSelector(matchers, nil, nil)
 		if err := r.open(ctx, secs, maxConcurrentSectionOpens); err != nil {
 			b.Fatal(err)
 		}
-		if _, err := r.selectStreams(ctx); err != nil {
+		if _, err := r.selectStreams(ctx, time.Unix(0, 0), time.Unix(0, 2000)); err != nil {
 			b.Fatal(err)
 		}
 		if err := r.close(); err != nil {
@@ -1283,8 +1278,8 @@ func TestStreamSelector_ShardBucketRange(t *testing.T) {
 		secs, closer := buildLabelBloomSection(t, bucketedPostings(), nil)
 		defer closer()
 
-		selector := newStreamSelector(matchers, nil, time.Unix(0, 0), time.Unix(0, 1000), bucketRange)
-		results, err := openAndSelectStreams(ctx, t, selector, secs)
+		selector := newStreamSelector(matchers, nil, bucketRange)
+		results, err := openAndSelectStreams(ctx, t, selector, time.Unix(0, 0), time.Unix(0, 1000), secs)
 		require.NoError(t, err)
 
 		out := map[int64][]int64{}
@@ -1433,12 +1428,12 @@ func TestStreamSelector_ShardBucketRange(t *testing.T) {
 		defer closer()
 		matchers := []*labels.Matcher{labels.MustNewMatcher(labels.MatchRegexp, "app", "a|b")}
 
-		unpruned, err := openAndSelectStreams(ctx, t, newStreamSelector(matchers, nil, time.Unix(0, 0), time.Unix(0, 1000), nil), secs)
+		unpruned, err := openAndSelectStreams(ctx, t, newStreamSelector(matchers, nil, nil), time.Unix(0, 0), time.Unix(0, 1000), secs)
 		require.NoError(t, err)
 		require.Len(t, unpruned, 1)
 		require.Equal(t, []int64{1, 2}, streamIDs(unpruned[0]), "the unpruned selection keeps the stream, because the envelope of the matcher overlaps the window")
 
-		pruned, err := openAndSelectStreams(ctx, t, newStreamSelector(matchers, nil, time.Unix(0, 0), time.Unix(0, 1000), &postings.ShardBucketRange{From: 0, To: 0}), secs)
+		pruned, err := openAndSelectStreams(ctx, t, newStreamSelector(matchers, nil, &postings.ShardBucketRange{From: 0, To: 0}), time.Unix(0, 0), time.Unix(0, 1000), secs)
 		require.NoError(t, err)
 		require.Empty(t, pruned)
 	})
@@ -1455,7 +1450,7 @@ func TestStreamSelector_ShardBucketRange(t *testing.T) {
 		sectionsFor := func(bucketRange *postings.ShardBucketRange) []int64 {
 			secs, closer := build()
 			defer closer()
-			results, err := openAndSelectStreams(ctx, t, newStreamSelector(matchers, nil, time.Unix(0, 0), time.Unix(0, 1000), bucketRange), secs)
+			results, err := openAndSelectStreams(ctx, t, newStreamSelector(matchers, nil, bucketRange), time.Unix(0, 0), time.Unix(0, 1000), secs)
 			require.NoError(t, err)
 
 			var out []int64
@@ -1485,8 +1480,8 @@ func TestStreamSelector_ShardBucketRange(t *testing.T) {
 		matchers := []*labels.Matcher{labels.MustNewMatcher(labels.MatchEqual, "app", "nginx")}
 		bucketRange := &postings.ShardBucketRange{From: bucket, To: bucket}
 		sectionsFor := func(predicate *labels.Matcher) []SectionStreams {
-			selector := newStreamSelector(matchers, []*labels.Matcher{predicate}, time.Unix(0, 0), time.Unix(0, 1000), bucketRange)
-			results, err := openAndSelectStreams(ctx, t, selector, secs)
+			selector := newStreamSelector(matchers, []*labels.Matcher{predicate}, bucketRange)
+			results, err := openAndSelectStreams(ctx, t, selector, time.Unix(0, 0), time.Unix(0, 1000), secs)
 			require.NoError(t, err)
 			return results
 		}
