@@ -29,7 +29,7 @@ When you deploy with `deploymentMode: SimpleScalable` and object storage configu
 - Write component (3 replicas)
 - Backend component (3 replicas)
 - Loki Canary (1 DaemonSet)
-- Gateway (1 NGINX replica)
+- Gateway (1 nginx replica)
 - Chunks cache (1 replica)
 - Results cache (1 replica)
 

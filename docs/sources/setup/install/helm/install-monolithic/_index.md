@@ -45,7 +45,7 @@ Deploying the Helm chart with a single replica deploys the following components:
 
 - Loki (1 replica)
 - Loki Canary (1 DaemonSet)
-- Loki Gateway (1 NGINX replica)
+- Loki Gateway (1 nginx replica)
 - Chunks cache (1 StatefulSet)
 - Results cache (1 StatefulSet)
 
@@ -121,7 +121,7 @@ Deploying the Helm chart with multiple replicas deploys the following components
 
 - Loki (3 replicas)
 - Loki Canary (1 DaemonSet)
-- Loki Gateway (1 NGINX replica)
+- Loki Gateway (1 nginx replica)
 - Chunks cache (1 StatefulSet)
 - Results cache (1 StatefulSet)
 
