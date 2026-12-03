@@ -87,7 +87,7 @@ func TestReachableObjects(t *testing.T) {
 			registerIndex(t, bucket, tenant, first, "indexes/aa/first")
 			registerIndex(t, bucket, tenant, second, "indexes/tenants/tenant-a/bb/second")
 
-			paths, _, err := ReachableObjects(t.Context(), bucket, tenant, 2)
+			paths, _, err := ReachableObjects(t.Context(), bucket, tenant, 2, nil)
 			require.NoError(t, err)
 			require.Equal(t, []string{
 				"index/v0/indexes/aa/first",
@@ -111,7 +111,7 @@ func TestReachableObjects(t *testing.T) {
 		uploadObject(t, bucket, "indexes/aa/with-empty", objBuilder.Flush)
 		registerIndex(t, bucket, tenant, first, "indexes/aa/with-empty")
 
-		paths, _, err := ReachableObjects(t.Context(), bucket, tenant, 1)
+		paths, _, err := ReachableObjects(t.Context(), bucket, tenant, 1, nil)
 		require.NoError(t, err)
 		require.Equal(t, []string{"index/v0/indexes/aa/with-empty", "objects/00/in-stats"}, paths)
 	})
@@ -126,7 +126,7 @@ func TestReachableObjects(t *testing.T) {
 		uploadObject(t, bucket, "indexes/aa/built", builder.Flush)
 		registerIndex(t, bucket, tenant, first, "indexes/aa/built")
 
-		paths, reachability, err := ReachableObjects(t.Context(), bucket, tenant, 1)
+		paths, reachability, err := ReachableObjects(t.Context(), bucket, tenant, 1, nil)
 		require.NoError(t, err)
 		require.Equal(t, []string{"index/v0/indexes/aa/built", "objects/00/in-stats"}, paths)
 		require.Zero(t, reachability.MissingIndexObjects)
@@ -137,7 +137,7 @@ func TestReachableObjects(t *testing.T) {
 		storeIndex(t, bucket, "indexes/aa/index", tenant, nil, []string{"objects/00/in-stats"})
 		registerIndex(t, bucket, tenant, first, "indexes/aa/index")
 
-		paths, _, err := ReachableObjects(t.Context(), bucket, tenant, 1)
+		paths, _, err := ReachableObjects(t.Context(), bucket, tenant, 1, nil)
 		require.NoError(t, err)
 		require.Equal(t, []string{"index/v0/indexes/aa/index", "objects/00/in-stats"}, paths)
 	})
@@ -150,7 +150,7 @@ func TestReachableObjects(t *testing.T) {
 		uploadObject(t, bucket, "indexes/aa/empty", builder.Flush)
 		registerIndex(t, bucket, tenant, first, "indexes/aa/empty")
 
-		paths, _, err := ReachableObjects(t.Context(), bucket, tenant, 1)
+		paths, _, err := ReachableObjects(t.Context(), bucket, tenant, 1, nil)
 		require.ErrorContains(t, err, "index object indexes/aa/empty: section 0 has unknown type "+watermarks.SectionType().String())
 		require.Nil(t, paths)
 	})
@@ -164,7 +164,7 @@ func TestReachableObjects(t *testing.T) {
 		storeIndexFor(t, bucket, "indexes/aa/index", tenant, logPaths)
 		registerIndex(t, bucket, tenant, first, "indexes/aa/index")
 
-		paths, _, err := ReachableObjects(t.Context(), bucket, tenant, 1)
+		paths, _, err := ReachableObjects(t.Context(), bucket, tenant, 1, nil)
 		require.NoError(t, err)
 		require.Equal(t, append([]string{"index/v0/indexes/aa/index"}, logPaths...), paths)
 	})
@@ -176,7 +176,7 @@ func TestReachableObjects(t *testing.T) {
 		registerIndex(t, bucket, tenant, first, "indexes/aa/one")
 		registerIndex(t, bucket, tenant, first, "indexes/aa/two")
 
-		paths, _, err := ReachableObjects(t.Context(), bucket, tenant, 2)
+		paths, _, err := ReachableObjects(t.Context(), bucket, tenant, 2, nil)
 		require.NoError(t, err)
 		require.Equal(t, []string{"index/v0/indexes/aa/one", "index/v0/indexes/aa/two", "objects/00/shared"}, paths)
 	})
@@ -190,7 +190,7 @@ func TestReachableObjects(t *testing.T) {
 		}
 		bucket := &concurrencyBucket{Bucket: files}
 
-		_, _, err := ReachableObjects(t.Context(), bucket, tenant, 3)
+		_, _, err := ReachableObjects(t.Context(), bucket, tenant, 3, nil)
 		require.NoError(t, err)
 		require.LessOrEqual(t, bucket.peak.Load(), int32(3))
 		require.Greater(t, bucket.peak.Load(), int32(1))
@@ -201,7 +201,7 @@ func TestReachableObjects(t *testing.T) {
 		storeIndex(t, bucket, "indexes/aa/index", tenant, []string{"objects/00/in-postings"}, []string{"objects/00/in-stats"})
 		registerIndex(t, bucket, tenant, first, "indexes/aa/index")
 
-		paths, _, err := ReachableObjects(t.Context(), bucket, tenant, 1)
+		paths, _, err := ReachableObjects(t.Context(), bucket, tenant, 1, nil)
 		require.NoError(t, err)
 		require.Equal(t, []string{"index/v0/indexes/aa/index", "objects/00/in-stats"}, paths)
 	})
@@ -211,7 +211,7 @@ func TestReachableObjects(t *testing.T) {
 		storeIndex(t, bucket, "indexes/aa/index", tenant, []string{"objects/00/in-postings"}, nil)
 		registerIndex(t, bucket, tenant, first, "indexes/aa/index")
 
-		paths, _, err := ReachableObjects(t.Context(), bucket, tenant, 1)
+		paths, _, err := ReachableObjects(t.Context(), bucket, tenant, 1, nil)
 		require.NoError(t, err)
 		require.Equal(t, []string{"index/v0/indexes/aa/index"}, paths)
 	})
@@ -222,7 +222,7 @@ func TestReachableObjects(t *testing.T) {
 		registerIndex(t, bucket, tenant, first, "indexes/aa/index")
 		registerIndex(t, bucket, tenant, second, "indexes/aa/index")
 
-		paths, _, err := ReachableObjects(t.Context(), bucket, tenant, 1)
+		paths, _, err := ReachableObjects(t.Context(), bucket, tenant, 1, nil)
 		require.NoError(t, err)
 		require.Equal(t, []string{"index/v0/indexes/aa/index", "objects/00/log"}, paths)
 	})
@@ -235,7 +235,7 @@ func TestReachableObjects(t *testing.T) {
 		registerIndex(t, bucket, "tenant-b", second, "indexes/aa/other")
 		require.NoError(t, NewIndexBucket(bucket).Upload(t.Context(), "tocs/2025-01-01T12_00_00Z.toc", strings.NewReader("legacy")))
 
-		paths, _, err := ReachableObjects(t.Context(), bucket, tenant, 1)
+		paths, _, err := ReachableObjects(t.Context(), bucket, tenant, 1, nil)
 		require.NoError(t, err)
 		require.Equal(t, []string{"index/v0/indexes/aa/mine", "objects/00/mine"}, paths)
 	})
@@ -245,7 +245,7 @@ func TestReachableObjects(t *testing.T) {
 		storeIndexFor(t, bucket, "indexes/aa/other", "tenant-b", []string{"objects/00/other"})
 		registerIndex(t, bucket, "tenant-b", first, "indexes/aa/other")
 
-		paths, _, err := ReachableObjects(t.Context(), bucket, tenant, 1)
+		paths, _, err := ReachableObjects(t.Context(), bucket, tenant, 1, nil)
 		require.NoError(t, err)
 		require.Empty(t, paths)
 	})
@@ -257,7 +257,7 @@ func TestReachableObjects(t *testing.T) {
 			registerIndex(t, bucket, tenant, first, "indexes/aa/present")
 			registerIndex(t, bucket, tenant, second, "indexes/aa/missing")
 
-			paths, reachability, err := ReachableObjects(t.Context(), bucket, tenant, 1)
+			paths, reachability, err := ReachableObjects(t.Context(), bucket, tenant, 1, nil)
 			require.NoError(t, err)
 			require.Equal(t, []string{"index/v0/indexes/aa/missing", "index/v0/indexes/aa/present", "objects/00/log"}, paths)
 			require.Equal(t, ReachabilityStats{MissingIndexObjects: 1}, reachability)
@@ -270,7 +270,7 @@ func TestReachableObjects(t *testing.T) {
 		registerIndex(t, files, tenant, first, "indexes/aa/index")
 		bucket := &getRangeFailBucket{Bucket: files, name: "index/v0/indexes/aa/index"}
 
-		paths, _, err := ReachableObjects(t.Context(), bucket, tenant, 1)
+		paths, _, err := ReachableObjects(t.Context(), bucket, tenant, 1, nil)
 		require.ErrorIs(t, err, errGetFailed)
 		require.ErrorContains(t, err, "opening index object indexes/aa/index")
 		require.Nil(t, paths)
@@ -281,7 +281,7 @@ func TestReachableObjects(t *testing.T) {
 		registerIndex(t, files, tenant, first, "indexes/aa/missing")
 		bucket := &existsFailBucket{Bucket: files}
 
-		paths, _, err := ReachableObjects(t.Context(), bucket, tenant, 1)
+		paths, _, err := ReachableObjects(t.Context(), bucket, tenant, 1, nil)
 		require.ErrorContains(t, err, "opening index object indexes/aa/missing")
 		require.Nil(t, paths)
 	})
@@ -292,7 +292,7 @@ func TestReachableObjects(t *testing.T) {
 		registerIndex(t, files, tenant, first, "indexes/aa/index")
 		bucket := &getOverrideBucket{Bucket: files, name: "index/v0/" + TableOfContentsPath(tenant, first), get: failGet}
 
-		paths, _, err := ReachableObjects(t.Context(), bucket, tenant, 1)
+		paths, _, err := ReachableObjects(t.Context(), bucket, tenant, 1, nil)
 		require.ErrorIs(t, err, errGetFailed)
 		require.Nil(t, paths)
 	})
@@ -303,7 +303,7 @@ func TestReachableObjects(t *testing.T) {
 		registerIndex(t, files, tenant, first, "indexes/aa/index")
 		bucket := &getOverrideBucket{Bucket: files, name: "index/v0/" + TableOfContentsPath(tenant, first), get: failGetAfter8Bytes}
 
-		paths, _, err := ReachableObjects(t.Context(), bucket, tenant, 1)
+		paths, _, err := ReachableObjects(t.Context(), bucket, tenant, 1, nil)
 		require.ErrorIs(t, err, errGetFailed)
 		require.Nil(t, paths)
 	})
@@ -316,7 +316,7 @@ func TestReachableObjects(t *testing.T) {
 		registerIndex(t, files, tenant, second, "indexes/aa/later")
 		bucket := &getOverrideBucket{Bucket: files, name: "index/v0/" + TableOfContentsPath(tenant, second), get: blockUntilCancelled}
 
-		_, _, err := ReachableObjects(t.Context(), bucket, tenant, 1)
+		_, _, err := ReachableObjects(t.Context(), bucket, tenant, 1, nil)
 		require.ErrorContains(t, err, "opening index object indexes/aa/broken")
 		require.NotErrorIs(t, err, context.Canceled)
 		require.NotErrorIs(t, err, errNotCancelled)
@@ -332,7 +332,7 @@ func TestReachableObjects(t *testing.T) {
 		require.NoError(t, indexBucket.Upload(t.Context(), TableOfContentsPath(tenant, first), r))
 		require.NoError(t, r.Close())
 
-		paths, _, err := ReachableObjects(t.Context(), bucket, tenant, 1)
+		paths, _, err := ReachableObjects(t.Context(), bucket, tenant, 1, nil)
 		require.ErrorContains(t, err, `ToC holds tenant "tenant-b"`)
 		require.Nil(t, paths)
 	})
@@ -350,7 +350,7 @@ func TestReachableObjects(t *testing.T) {
 		storeIndexFor(t, bucket, "indexes/aa/current", tenant, []string{"objects/00/log"})
 		registerIndex(t, bucket, tenant, second, "indexes/aa/current")
 
-		paths, _, err := ReachableObjects(t.Context(), bucket, tenant, 1)
+		paths, _, err := ReachableObjects(t.Context(), bucket, tenant, 1, nil)
 		require.NoError(t, err)
 		require.Equal(t, []string{"index/v0/indexes/aa/current", "index/v0/indexes/aa/legacy", "objects/00/log"}, paths)
 	})
@@ -363,7 +363,7 @@ func TestReachableObjects(t *testing.T) {
 		uploadObject(t, bucket, "indexes/aa/unknown", objBuilder.Flush)
 		registerIndex(t, bucket, tenant, first, "indexes/aa/unknown")
 
-		paths, _, err := ReachableObjects(t.Context(), bucket, tenant, 1)
+		paths, _, err := ReachableObjects(t.Context(), bucket, tenant, 1, nil)
 		require.ErrorContains(t, err, "index object indexes/aa/unknown: section 0 has unknown type "+unknown.String())
 		require.Nil(t, paths)
 	})
@@ -377,7 +377,7 @@ func TestReachableObjects(t *testing.T) {
 		require.NoError(t, objBuilder.Append(streamsBuilder))
 		uploadObject(t, bucket, TableOfContentsPath(tenant, first), objBuilder.Flush)
 
-		paths, _, err := ReachableObjects(t.Context(), bucket, tenant, 1)
+		paths, _, err := ReachableObjects(t.Context(), bucket, tenant, 1, nil)
 		require.ErrorContains(t, err, "section 0 has unknown type")
 		require.ErrorContains(t, err, "the index objects that it points to are unknown")
 		require.Nil(t, paths)
@@ -397,7 +397,7 @@ func TestReachableObjects(t *testing.T) {
 			storeIndexFor(t, bucket, "indexes/aa/index", tenant, []string{tc.path})
 			registerIndex(t, bucket, tenant, first, "indexes/aa/index")
 
-			paths, _, err := ReachableObjects(t.Context(), bucket, tenant, 1)
+			paths, _, err := ReachableObjects(t.Context(), bucket, tenant, 1, nil)
 			require.ErrorContains(t, err, tc.wantErr)
 			require.Nil(t, paths)
 		})
@@ -416,7 +416,7 @@ func TestReachableObjects(t *testing.T) {
 			bucket := objstore.NewInMemBucket()
 			registerIndex(t, bucket, tenant, first, tc.indexPath)
 
-			paths, _, err := ReachableObjects(t.Context(), bucket, tenant, 1)
+			paths, _, err := ReachableObjects(t.Context(), bucket, tenant, 1, nil)
 			require.ErrorContains(t, err, tc.wantErr)
 			require.Nil(t, paths)
 		})
@@ -426,13 +426,13 @@ func TestReachableObjects(t *testing.T) {
 		bucket := objstore.NewInMemBucket()
 		require.NoError(t, NewIndexBucket(bucket).Upload(t.Context(), TableOfContentsPath(tenant, first), strings.NewReader("not a data object")))
 
-		paths, _, err := ReachableObjects(t.Context(), bucket, tenant, 1)
+		paths, _, err := ReachableObjects(t.Context(), bucket, tenant, 1, nil)
 		require.ErrorContains(t, err, "decoding ToC")
 		require.Nil(t, paths)
 	})
 
 	t.Run("returns an error when the ToC listing fails", func(t *testing.T) {
-		_, _, err := ReachableObjects(t.Context(), failingIterBucket{objstore.NewInMemBucket()}, tenant, 1)
+		_, _, err := ReachableObjects(t.Context(), failingIterBucket{objstore.NewInMemBucket()}, tenant, 1, nil)
 		require.ErrorContains(t, err, "listing ToC windows")
 	})
 
@@ -447,7 +447,7 @@ func TestReachableObjects(t *testing.T) {
 		{"returns an error when max open files is zero", tenant, 0, "max open files"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			_, _, err := ReachableObjects(t.Context(), objstore.NewInMemBucket(), tc.tenant, tc.maxOpenFiles)
+			_, _, err := ReachableObjects(t.Context(), objstore.NewInMemBucket(), tc.tenant, tc.maxOpenFiles, nil)
 			require.ErrorContains(t, err, tc.wantErr)
 		})
 	}
