@@ -1,5 +1,16 @@
 # Changelog
 
+## [3.7.12](https://github.com/grafana/loki/compare/v3.7.11...v3.7.12) (2026-12-03)
+
+
+### Bug Fixes
+
+* **compactor:** Scope BoltDB RemoveChunk to current index table period ([#23402](https://github.com/grafana/loki/issues/23402)) ([d1ad9f9](https://github.com/grafana/loki/commit/d1ad9f932fa373b0db74229e235a2c63a7a1905b))
+* **ingester:** Fix non-determinism in ingester sync flushes [release-3.7.x] ([#26896](https://github.com/grafana/loki/issues/26896)) ([aea4d4c](https://github.com/grafana/loki/commit/aea4d4cd476b3193760636159e8f0c97e0b9d679))
+* **security/MEDIUM/:** Update module github.com/moby/moby/v2 to v2.0.0-beta.25 [SECURITY] (release-3.7.x) ([#26892](https://github.com/grafana/loki/issues/26892)) ([01888b6](https://github.com/grafana/loki/commit/01888b6d0357124aff9a4573f84690b0b1944c81))
+* **security/MEDIUM/:** Update module github.com/moby/moby/v2 to v2.0.0-beta.25 [SECURITY] (release-3.7.x) ([#26914](https://github.com/grafana/loki/issues/26914)) ([c0d9318](https://github.com/grafana/loki/commit/c0d9318624025a40731575d11e38ab5ae4fc60bd))
+* **security/UNKNOWN/:** Update module github.com/containerd/containerd/v2 to v2.4.2 [SECURITY] (release-3.7.x) ([#26918](https://github.com/grafana/loki/issues/26918)) ([a6b08f9](https://github.com/grafana/loki/commit/a6b08f944e69dd4529da52f417cb2de9813efd9a))
+
 ## [3.7.11](https://github.com/grafana/loki/compare/v3.7.10...v3.7.11) (2026-11-27)
 
 
