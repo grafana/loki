@@ -45,6 +45,10 @@ type logsBuilder interface {
 	GetEarliestRecordTime() time.Time
 }
 
+// flushReasonDroppedRecords is the reason of a flush that has no builders and
+// only commits the offset of dropped records.
+const flushReasonDroppedRecords = "dropped_records"
+
 // A flushCommitter allows mocking of flushes in tests.
 type flushCommitter interface {
 	Flush(ctx context.Context, scopedBuilders []*tocScopedBuilders, reason string, offset int64) error
@@ -394,6 +398,9 @@ func (p *processor) startFlushLoop(ctx context.Context) {
 				// them again. A restart reads the records again from Kafka.
 				p.flushFailed <- fmt.Errorf("%s flush up to offset %d: %w", req.reason, req.offset, err)
 				return
+			}
+			if len(req.builders) == 0 {
+				level.Info(p.logger).Log("msg", "committed offset without data objects", "reason", req.reason, "offset", req.offset)
 			}
 		}
 	}()

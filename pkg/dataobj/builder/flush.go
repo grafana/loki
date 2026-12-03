@@ -14,10 +14,9 @@ import (
 )
 
 const (
-	flushReasonBuilderFull    = "builder_full"
-	flushReasonIdle           = "idle"
-	flushReasonMaxAge         = "max_age"
-	flushReasonDroppedRecords = "dropped_records"
+	flushReasonBuilderFull = "builder_full"
+	flushReasonIdle        = "idle"
+	flushReasonMaxAge      = "max_age"
 )
 
 // An uploader allows mocking of [uploader.Uploader] in tests.

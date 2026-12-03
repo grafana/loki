@@ -1,6 +1,7 @@
 package builder
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"flag"
@@ -1057,6 +1058,24 @@ func TestProcessor_CommitDroppedRecords(t *testing.T) {
 
 			time.Sleep(2 * testDroppedRecordsCommitInterval)
 			require.ErrorIs(t, feed(t, p, "dropped", 2), errStopProcessing)
+		})
+	})
+
+	t.Run("logs the reason and the offset of a flush without builders", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			var buf bytes.Buffer
+			p, _ := newProc(t, &mockFlushCommitter{}, testDroppedRecordsCommitInterval, nil)
+			p.logger = log.NewLogfmtLogger(&buf)
+			startTestFlushLoop(t.Context(), t, p)
+
+			require.NoError(t, feed(t, p, "dropped", 7))
+			time.Sleep(2 * testDroppedRecordsCommitInterval)
+			require.NoError(t, feed(t, p, "dropped", 8))
+			synctest.Wait()
+
+			require.Contains(t, buf.String(), "committed offset without data objects")
+			require.Contains(t, buf.String(), "reason=dropped_records")
+			require.Contains(t, buf.String(), "offset=7")
 		})
 	})
 
