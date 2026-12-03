@@ -284,23 +284,46 @@ func (m *memStoreQuerier) Select(ctx context.Context, _ bool, _ *storage.SelectH
 
 	}
 
-	// cache the result of the evaluation at this timestamp. The cache may have
-	// been removed by cleanup or Stop while we were querying; re-resolve it under
-	// the lock so we never write into a detached cache (which would leak the
-	// samples gauge) or resurrect one after Stop.
-	cache, ok = m.getOrCreateCache(ruleKey)
+	// Cache the result and read it back. The cache may have been removed by
+	// cleanup or Stop while we were querying, so this must resolve the cache and
+	// write to it in one critical section; see storeRestored.
+	smpl, ok = m.storeRestored(ruleKey, forStateVec, ls)
 	if !ok {
 		return storage.NoopSeriesSet()
 	}
-	cache.Set(m.ts, forStateVec)
-
-	// Finally return the series if it exists.
-	// Calling cache.Get leverages the existing code to return only single sample.
-	smpl, ok = cache.Get(m.ts, ls)
-	if !ok || smpl == nil {
-		return storage.NoopSeriesSet()
-	}
 	return m.forStateSeriesSet(smpl)
+}
+
+// storeRestored caches vec for ruleKey at the querier's timestamp and returns
+// the sample matching ls, if any. It holds m.mtx across the lookup, the write and
+// the read, so periodic cleanup (which also runs under m.mtx) can neither detach
+// the cache between the lookup and the write, which would leak samples into the
+// samples gauge, nor clear it before the read, which would drop a successful
+// restore. It returns false if the MemStore has been stopped or there is no
+// matching series.
+func (m *memStoreQuerier) storeRestored(ruleKey string, vec promql.Vector, ls labels.Labels) (*promql.Sample, bool) {
+	m.mtx.Lock()
+	defer m.mtx.Unlock()
+
+	select {
+	case <-m.done:
+		return nil, false
+	default:
+	}
+
+	cache, ok := m.rules[ruleKey]
+	if !ok {
+		cache = NewRuleCache(m.metrics)
+		m.rules[ruleKey] = cache
+	}
+	cache.Set(m.ts, vec)
+
+	// Calling cache.Get leverages the existing code to return only single sample.
+	smpl, ok := cache.Get(m.ts, ls)
+	if !ok || smpl == nil {
+		return nil, false
+	}
+	return smpl, true
 }
 
 // getOrCreateCache returns the live RuleCache for ruleKey, creating it if it
