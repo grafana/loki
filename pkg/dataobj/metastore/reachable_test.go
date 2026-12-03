@@ -690,31 +690,27 @@ func TestReachabilityWalk_addBatchPaths(t *testing.T) {
 	})
 }
 
-func TestReachabilityWalk_startProgress(t *testing.T) {
-	t.Run("reports the number of reachable paths every interval and stops when stop returns", func(t *testing.T) {
+func TestReachabilityWalk_monitor(t *testing.T) {
+	t.Run("reports the number of reachable paths every interval until the context is canceled", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			var reported []int
 			w := &reachabilityWalk{
 				reachable:  map[string]struct{}{"objects/00/a": {}},
 				progressFn: func(discovered int) { reported = append(reported, discovered) },
 			}
+			ctx, cancel := context.WithCancel(t.Context())
+			go w.monitor(ctx)
 
-			stop := w.startProgress()
 			time.Sleep(reachabilityProgressInterval)
 			synctest.Wait()
 			w.add("objects/00/b")
 			time.Sleep(reachabilityProgressInterval)
 			synctest.Wait()
-			stop()
-			time.Sleep(2 * reachabilityProgressInterval)
+			cancel()
+			synctest.Wait()
 
 			require.Equal(t, []int{1, 2}, reported)
 		})
-	})
-
-	t.Run("returns a stop function that does nothing when there is no progress function", func(t *testing.T) {
-		w := &reachabilityWalk{reachable: make(map[string]struct{})}
-		w.startProgress()()
 	})
 }
 

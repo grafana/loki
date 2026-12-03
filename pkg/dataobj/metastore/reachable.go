@@ -98,8 +98,7 @@ func ListTableOfContentsWindows(ctx context.Context, bucket objstore.BucketReade
 //
 // If progressFn is not nil, ReachableObjects calls it every
 // reachabilityProgressInterval with the number of reachable paths found so
-// far. It calls progressFn from another goroutine, and never after it
-// returns.
+// far. It calls progressFn from another goroutine.
 //
 // The result is not a consistent snapshot. ReachableObjects reads each ToC at
 // a different time, and index builders and compaction change the ToCs during
@@ -167,7 +166,9 @@ type reachabilityWalk struct {
 // it points to. It opens each index object once, and at most maxOpenFiles of
 // them at the same time. It returns the sorted reachable paths and the stats.
 func (w *reachabilityWalk) run(ctx context.Context, windows []time.Time, maxOpenFiles int) ([]string, ReachabilityStats, error) {
-	defer w.startProgress()()
+	progressCtx, progressCancel := context.WithCancel(ctx)
+	defer progressCancel()
+	go w.monitor(progressCtx)
 
 	g, gctx := errgroup.WithContext(ctx)
 	g.SetLimit(maxOpenFiles)
@@ -208,34 +209,20 @@ func (w *reachabilityWalk) run(ctx context.Context, windows []time.Time, maxOpen
 // function of ReachableObjects.
 const reachabilityProgressInterval = 10 * time.Second
 
-// startProgress calls w.progressFn every reachabilityProgressInterval until
-// the returned stop function returns. stop waits for the goroutine to exit,
-// so w.progressFn is never called after stop returns.
-func (w *reachabilityWalk) startProgress() (stop func()) {
+func (w *reachabilityWalk) monitor(ctx context.Context) {
 	if w.progressFn == nil {
-		return func() {}
+		return
 	}
-	done := make(chan struct{})
-	exited := make(chan struct{})
-	go func() {
-		defer close(exited)
-		ticker := time.NewTicker(reachabilityProgressInterval)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-done:
-				return
-			case <-ticker.C:
-				w.reachableMu.Lock()
-				discovered := len(w.reachable)
-				w.reachableMu.Unlock()
-				w.progressFn(discovered)
-			}
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(reachabilityProgressInterval):
+			w.reachableMu.Lock()
+			discovered := len(w.reachable)
+			w.reachableMu.Unlock()
+			w.progressFn(discovered)
 		}
-	}()
-	return func() {
-		close(done)
-		<-exited
 	}
 }
 
