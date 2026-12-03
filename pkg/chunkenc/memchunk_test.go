@@ -1411,6 +1411,26 @@ func TestCheckpointEncoding(t *testing.T) {
 	}
 }
 
+// Checkpoint writing and loading must keep the live chunk size unchanged
+func TestCheckpointDoesNotChangeReportedSize(t *testing.T) {
+	c := NewMemChunk(ChunkFormatV4, compression.Snappy, UnorderedWithStructuredMetadataHeadBlockFmt, testBlockSize, testTargetSize)
+	fillChunkClose(c, false)
+	require.NotEmpty(t, c.blocks)
+	require.False(t, c.head.IsEmpty())
+
+	size, utilization := c.CompressedSize(), c.Utilization()
+
+	var chk, head bytes.Buffer
+	require.NoError(t, c.SerializeForCheckpointTo(&chk, &head))
+	require.Equal(t, size, c.CompressedSize())
+	require.Equal(t, utilization, c.Utilization())
+
+	restored, err := MemchunkFromCheckpoint(chk.Bytes(), head.Bytes(), UnorderedWithStructuredMetadataHeadBlockFmt, testBlockSize, testTargetSize)
+	require.NoError(t, err)
+	require.Equal(t, size, restored.CompressedSize())
+	require.Equal(t, utilization, restored.Utilization())
+}
+
 var (
 	streams = []logproto.Stream{}
 	series  = []logproto.Series{}
