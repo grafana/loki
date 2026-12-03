@@ -36,6 +36,12 @@ type DefaultMultiTenantManager struct {
 
 	mapper *mapper
 
+	// syncRulesMtx serializes SyncRuleGroups so concurrent syncs do not race on
+	// MapRules / manager lifecycle. It is intentionally separate from
+	// userManagerMtx so GetRules is not blocked while manager.Update waits on
+	// in-flight rule evaluation or RestoreForState.
+	syncRulesMtx sync.Mutex
+
 	// Structs for holding per-user Prometheus rules Managers
 	// and a corresponding metrics struct
 	userManagerMtx     sync.Mutex
@@ -106,14 +112,27 @@ func NewDefaultMultiTenantManager(cfg Config, managerFactory ManagerFactory, reg
 	}, nil
 }
 
-func (r *DefaultMultiTenantManager) SyncRuleGroups(ctx context.Context, ruleGroups map[string]rulespb.RuleGroupList) {
-	// A lock is taken to ensure if this function is called concurrently, then each call
-	// returns after the call map files and check for updates
-	r.userManagerMtx.Lock()
-	defer r.userManagerMtx.Unlock()
+type managerUpdateJob struct {
+	userID  string
+	manager RulesManager
+	files   []string
+}
 
+func (r *DefaultMultiTenantManager) SyncRuleGroups(ctx context.Context, ruleGroups map[string]rulespb.RuleGroupList) {
+	// Serialize syncs against each other, but release userManagerMtx before
+	// manager.Update so rules API (GetRules) is not blocked for the duration of
+	// Update/stop waiting on RestoreForState.
+	r.syncRulesMtx.Lock()
+	defer r.syncRulesMtx.Unlock()
+
+	var jobs []managerUpdateJob
+
+	r.userManagerMtx.Lock()
 	for userID, ruleGroup := range ruleGroups {
-		r.syncRulesToManager(ctx, userID, ruleGroup)
+		job, ok := r.prepareSyncRulesToManagerLocked(ctx, userID, ruleGroup)
+		if ok {
+			jobs = append(jobs, job)
+		}
 	}
 
 	// Check for deleted users and remove them
@@ -132,18 +151,22 @@ func (r *DefaultMultiTenantManager) SyncRuleGroups(ctx context.Context, ruleGrou
 	}
 
 	r.managersTotal.Set(float64(len(r.userManagers)))
+	r.userManagerMtx.Unlock()
+
+	for _, job := range jobs {
+		r.applySyncRulesUpdate(job.userID, job.manager, job.files)
+	}
 }
 
-// syncRulesToManager maps the rule files to disk, detects any changes and will create/update the
-// the users Prometheus Rules Manager.
-func (r *DefaultMultiTenantManager) syncRulesToManager(ctx context.Context, user string, groups rulespb.RuleGroupList) {
-	// Map the files to disk and return the file names to be passed to the users manager if they
-	// have been updated
+// prepareSyncRulesToManagerLocked maps rule files and ensures a manager exists.
+// Caller must hold userManagerMtx. Returns an update job when manager.Update
+// should run; Update itself must happen outside userManagerMtx.
+func (r *DefaultMultiTenantManager) prepareSyncRulesToManagerLocked(ctx context.Context, user string, groups rulespb.RuleGroupList) (managerUpdateJob, bool) {
 	update, files, err := r.mapper.MapRules(user, groups.Formatted())
 	if err != nil {
 		r.lastReloadSuccessful.WithLabelValues(user).Set(0)
 		level.Error(r.logger).Log("msg", "unable to map rule files", "user", user, "err", err)
-		return
+		return managerUpdateJob{}, false
 	}
 
 	manager, exists := r.userManagers[user]
@@ -156,23 +179,28 @@ func (r *DefaultMultiTenantManager) syncRulesToManager(ctx context.Context, user
 			if err != nil {
 				r.lastReloadSuccessful.WithLabelValues(user).Set(0)
 				level.Error(r.logger).Log("msg", "unable to create rule manager", "user", user, "err", err)
-				return
+				return managerUpdateJob{}, false
 			}
 			// manager.Run() starts running the manager and blocks until Stop() is called.
 			// Hence run it as another goroutine.
 			go manager.Run()
 			r.userManagers[user] = manager
 		}
-		err = manager.Update(r.cfg.EvaluationInterval, files, r.cfg.ExternalLabels, r.cfg.ExternalURL.String(), nil)
-		if err != nil {
-			r.lastReloadSuccessful.WithLabelValues(user).Set(0)
-			level.Error(r.logger).Log("msg", "unable to update rule manager", "user", user, "err", err)
-			return
-		}
-
-		r.lastReloadSuccessful.WithLabelValues(user).Set(1)
-		r.lastReloadSuccessfulTimestamp.WithLabelValues(user).SetToCurrentTime()
+		return managerUpdateJob{userID: user, manager: manager, files: files}, true
 	}
+	return managerUpdateJob{}, false
+}
+
+func (r *DefaultMultiTenantManager) applySyncRulesUpdate(user string, manager RulesManager, files []string) {
+	err := manager.Update(r.cfg.EvaluationInterval, files, r.cfg.ExternalLabels, r.cfg.ExternalURL.String(), nil)
+	if err != nil {
+		r.lastReloadSuccessful.WithLabelValues(user).Set(0)
+		level.Error(r.logger).Log("msg", "unable to update rule manager", "user", user, "err", err)
+		return
+	}
+
+	r.lastReloadSuccessful.WithLabelValues(user).Set(1)
+	r.lastReloadSuccessfulTimestamp.WithLabelValues(user).SetToCurrentTime()
 }
 
 // newManager creates a prometheus rule manager wrapped with a user id
@@ -254,13 +282,16 @@ func (r *DefaultMultiTenantManager) getOrCreateNotifier(userID string) (*notifie
 }
 
 func (r *DefaultMultiTenantManager) GetRules(userID string) []*promRules.Group {
-	var groups []*promRules.Group
 	r.userManagerMtx.Lock()
-	if mngr, exists := r.userManagers[userID]; exists {
-		groups = mngr.RuleGroups()
-	}
+	mngr, exists := r.userManagers[userID]
 	r.userManagerMtx.Unlock()
-	return groups
+	if !exists {
+		return nil
+	}
+	// RuleGroups takes the Prometheus manager lock and must not run under
+	// userManagerMtx; otherwise SyncRuleGroups holding that mutex during Update
+	// would stall the rules API.
+	return mngr.RuleGroups()
 }
 
 func (r *DefaultMultiTenantManager) Stop() {
