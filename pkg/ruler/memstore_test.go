@@ -429,3 +429,62 @@ func TestRestoreLimitIsSharedAcrossStores(t *testing.T) {
 	defer func() { <-a.restoreSem }()
 	require.Equal(t, 1, len(b.restoreSem), "stores must share one semaphore")
 }
+
+// Cleanup must not be able to detach a rule's cache between a restore resolving
+// it and writing to it, nor clear it before the result is read back. Every restore
+// must return its series and the samples gauge must settle at zero.
+func TestSelectRestoreWriteIsAtomicWithCleanup(t *testing.T) {
+	const numRules = 200
+
+	iter := &swappableRuleIter{}
+	ars := alertingRules(numRules)
+	iter.set(ars)
+
+	var inQuery atomic.Int64
+	release := make(chan struct{})
+	fn := rules.QueryFunc(func(_ context.Context, _ string, ts time.Time) (promql.Vector, error) {
+		inQuery.Add(1)
+		<-release
+		return promql.Vector{promql.Sample{
+			Metric: labels.FromMap(map[string]string{model.MetricNameLabel: "m", "foo": "bar"}),
+			T:      util.TimeToMillis(ts),
+			F:      1,
+		}}, nil
+	})
+
+	metrics := newMemstoreMetrics(nil)
+	store := NewMemStore("test", fn, metrics, time.Millisecond, log.NewNopLogger())
+	store.restoreSem = make(chan struct{}, numRules) // let every restore reach its query
+	store.Start(iter)
+	t.Cleanup(store.Stop)
+
+	q, err := store.Querier(0, util.TimeToMillis(time.Now()))
+	require.NoError(t, err)
+
+	var wg sync.WaitGroup
+	var dropped atomic.Int64
+	for _, r := range ars {
+		wg.Add(1)
+		go func(alert string) {
+			defer wg.Done()
+			if !q.Select(context.Background(), false, nil, restoreMatchers(alert)...).Next() {
+				dropped.Add(1)
+			}
+		}(r.Alert)
+	}
+
+	// Once every restore is inside its query, all rules have been found. Untrack
+	// them so cleanup removes and clears their caches as aggressively as it can
+	// while the restores complete.
+	require.Eventually(t, func() bool { return inQuery.Load() == numRules }, 5*time.Second, time.Millisecond)
+	iter.set(nil)
+	close(release)
+	wg.Wait()
+
+	require.Zero(t, dropped.Load(), "restores dropped because cleanup cleared the cache")
+	require.Eventually(t, func() bool {
+		store.mtx.Lock()
+		defer store.mtx.Unlock()
+		return len(store.rules) == 0 && testutil.ToFloat64(metrics.samples) == 0
+	}, 2*time.Second, 5*time.Millisecond, "samples leaked into the gauge")
+}
