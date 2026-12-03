@@ -20,6 +20,11 @@ type Config struct {
 	IdleFlushTimeout time.Duration `yaml:"idle_flush_timeout"`
 	MaxBuilderAge    time.Duration `yaml:"max_builder_age"`
 
+	// DroppedRecordsCommitInterval is how long the builder holds the offset of
+	// dropped records before it commits it, while it buffers no record. Zero turns
+	// it off.
+	DroppedRecordsCommitInterval time.Duration `yaml:"dropped_records_commit_interval"`
+
 	// FlushConcurrency is the maximum number of ToCs (tenant and window) that one
 	// flush works on at the same time. The builders of one ToC run one after the
 	// other. It must be at least 1.
@@ -51,6 +56,9 @@ func (cfg *Config) Validate() error {
 	}
 	if cfg.Topic == "" {
 		return errors.New("topic is required")
+	}
+	if cfg.DroppedRecordsCommitInterval < 0 {
+		return errors.New("dropped records commit interval must not be negative")
 	}
 	if cfg.FlushConcurrency < 1 {
 		return errors.New("flush concurrency must be at least 1")
@@ -103,6 +111,11 @@ func (cfg *Config) RegisterFlagsWithPrefix(prefix string, f *flag.FlagSet) {
 		prefix+"max-builder-age",
 		time.Hour,
 		"The maximum amount of time to accumulate data in a builder before flushing it. Defaults to 1 hour.",
+	)
+	f.DurationVar(&cfg.DroppedRecordsCommitInterval,
+		prefix+"dropped-records-commit-interval",
+		time.Minute,
+		"How long the builder holds the offset of dropped records before it commits it, while it buffers no record. 0 turns it off.",
 	)
 	f.IntVar(
 		&cfg.FlushConcurrency,

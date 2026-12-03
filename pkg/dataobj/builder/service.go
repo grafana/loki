@@ -191,6 +191,7 @@ func New(kafkaCfg kafka.Config, cfg Config, uploaderCfg dataobj_uploader.Config,
 		flushCommitter,
 		cfg.IdleFlushTimeout,
 		cfg.MaxBuilderAge,
+		cfg.DroppedRecordsCommitInterval,
 		logger,
 		reg,
 	)

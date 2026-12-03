@@ -1082,6 +1082,11 @@ dataobj:
     # CLI flag: -dataobj.builder.max-builder-age
     [max_builder_age: <duration> | default = 1h]
 
+    # How long the builder holds the offset of dropped records before it commits
+    # it, while it buffers no record. 0 turns it off.
+    # CLI flag: -dataobj.builder.dropped-records-commit-interval
+    [dropped_records_commit_interval: <duration> | default = 1m]
+
     # The maximum number of ToCs (a tenant and a time window) that one flush
     # builds, uploads and indexes at the same time. The in-time and the late
     # data object of one ToC run one after the other, so a value above the
