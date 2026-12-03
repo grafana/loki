@@ -7180,12 +7180,6 @@ tsdb_shipper:
     # CLI flag: -tsdb.shipper.index-gateway-client.max-retries
     [max_retries: <int> | default = -1]
 
-  # Experimental. Number of idle file handles the stream index reader keeps open
-  # per index file. Only applies when -shipper.index-reader-mode=stream. Set to
-  # 0 to disable pooling.
-  # CLI flag: -tsdb.shipper.streaming-index-max-idle-file-handles
-  [streaming_index_max_idle_file_handles: <int> | default = 16]
-
   # Experimental. Caches expanded postings for downloaded per-tenant TSDB index
   # files.
   # The CLI flags prefix for this block configuration is:

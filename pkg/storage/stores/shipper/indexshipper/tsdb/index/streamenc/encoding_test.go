@@ -15,11 +15,8 @@ import (
 	"strconv"
 	"testing"
 
-	"github.com/prometheus/client_golang/prometheus"
 	promencoding "github.com/prometheus/prometheus/tsdb/encoding"
 	"github.com/stretchr/testify/require"
-
-	"github.com/grafana/loki/v3/pkg/storage/stores/shipper/indexshipper/tsdb/index/streamenc/filepool"
 )
 
 func TestDecbuf_Be32HappyPath(t *testing.T) {
@@ -730,8 +727,7 @@ func runAllBufReaderTypes(t *testing.T, caseName string, bytes []byte, testFn fu
 	filePath := path.Join(dir, fileName)
 	require.NoError(t, os.WriteFile(filePath, bytes, 0700))
 
-	reg := prometheus.WrapRegistererWithPrefix("indexheader_", prometheus.NewPedanticRegistry())
-	diskFactory, err := NewFilePoolDecbufFactory(filePath, 0, filepool.NewFilePoolMetrics(reg))
+	diskFactory, err := NewFileDecbufFactory(filePath)
 	require.NoError(t, err)
 	t.Cleanup(func() {
 		_ = diskFactory.Close()
