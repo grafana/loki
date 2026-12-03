@@ -378,6 +378,14 @@ func (c *Config) Validate() error {
 	if c.isTarget(DataObjMetastoreGateway) && !c.DataObj.Enabled {
 		errs = append(errs, errors.New("CONFIG ERROR: the dataobj-metastore-gateway target needs -dataobj.enabled"))
 	}
+	// Validate the gateway ring options only for the gateway target. The default
+	// instance ID is the hostname. ValidateServer rejects a hostname that does not
+	// end with a dash and a number.
+	if c.isTarget(DataObjMetastoreGateway) && c.DataObj.Enabled {
+		if err := c.DataObj.MetastoreGateway.ValidateServer(); err != nil {
+			errs = append(errs, errors.Wrap(err, "CONFIG ERROR: invalid dataobj metastore gateway config"))
+		}
+	}
 	// Only validated for the selected target. The builder's config has required
 	// fields with no sensible defaults, so validating it unconditionally would
 	// break every deployment that does not run logline.
@@ -892,7 +900,7 @@ func (t *Loki) setupModuleManager() error {
 		Ingester:                 {Store, Server, MemberlistKV, TenantConfigs, Analytics, PartitionRing},
 		DataObjCache:             {},
 		DataObjMetastore:         {DataObjCache},
-		DataObjMetastoreGateway:  {Server, DataObjMetastore},
+		DataObjMetastoreGateway:  {Server, DataObjMetastore, RuntimeConfig, MemberlistKV},
 		Querier:                  {Store, Ring, Server, IngesterQuerier, PatternRingClient, Overrides, Analytics, CacheGenerationLoader, QuerySchedulerRing, DataObjCache, DataObjMetastore},
 		QueryFrontendTripperware: {Server, Overrides, TenantConfigs},
 		QueryFrontend:            {QueryFrontendTripperware, LoglineQueryFrontendTripperware, Analytics, CacheGenerationLoader, QuerySchedulerRing},
