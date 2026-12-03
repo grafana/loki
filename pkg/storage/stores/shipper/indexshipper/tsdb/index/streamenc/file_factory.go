@@ -13,14 +13,11 @@ import (
 	"io"
 	"os"
 	"sync"
-	"sync/atomic"
 
 	"github.com/pkg/errors"
 )
 
 var ErrFileDecbufFactoryClosed = errors.New("file decbuf factory is closed")
-
-const fileDecbufFactoryClosedFlag = int64(1) << 62
 
 // FileDecbufFactory creates Decbufs for an index file on local disk.
 // All Decbufs read through one file handle with positioned reads.
@@ -31,11 +28,13 @@ type FileDecbufFactory struct {
 	// Index files are immutable once written, so this cannot go stale.
 	fileSize int64
 
-	// refs is the number of open Decbufs, with fileDecbufFactoryClosedFlag
-	// set once Close is called.
-	refs      atomic.Int64
-	closeOnce sync.Once
-	closeErr  error
+	mu sync.Mutex
+	// refs is the number of open Decbufs and AcquireFile handles.
+	refs int
+	// closed is set once Close is called. The file handle is closed once
+	// closed is set and refs is zero.
+	closed bool
+
 	releaseFn func()
 }
 
@@ -66,23 +65,22 @@ func (df *FileDecbufFactory) FileSize() int64 {
 }
 
 func (df *FileDecbufFactory) acquire() error {
-	if df.refs.Add(1)&fileDecbufFactoryClosedFlag != 0 {
-		df.release()
+	df.mu.Lock()
+	defer df.mu.Unlock()
+	if df.closed {
 		return ErrFileDecbufFactoryClosed
 	}
+	df.refs++
 	return nil
 }
 
 func (df *FileDecbufFactory) release() {
-	if df.refs.Add(-1) == fileDecbufFactoryClosedFlag {
-		df.closeFile()
+	df.mu.Lock()
+	defer df.mu.Unlock()
+	df.refs--
+	if df.closed && df.refs == 0 {
+		_ = df.file.Close()
 	}
-}
-
-func (df *FileDecbufFactory) closeFile() {
-	df.closeOnce.Do(func() {
-		df.closeErr = df.file.Close()
-	})
 }
 
 func (df *FileDecbufFactory) NewDecbufAtChecked(_ context.Context, offset int, table *crc32.Table) Decbuf {
@@ -165,9 +163,14 @@ func (df *FileDecbufFactory) AcquireFile() (*os.File, func(), error) {
 // immediately if no Decbufs (or AcquireFile handles) are open, or otherwise
 // when the last one is closed.
 func (df *FileDecbufFactory) Close() error {
-	if df.refs.Or(fileDecbufFactoryClosedFlag) == 0 {
-		df.closeFile()
-		return df.closeErr
+	df.mu.Lock()
+	defer df.mu.Unlock()
+	if df.closed {
+		return nil
+	}
+	df.closed = true
+	if df.refs == 0 {
+		return df.file.Close()
 	}
 	return nil
 }
