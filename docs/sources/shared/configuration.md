@@ -7281,6 +7281,11 @@ s3:
   # CLI flag: -<prefix>.s3.bucket-name
   [bucket_name: <string> | default = ""]
 
+  # Comma-separated S3 bucket names to distribute objects over. Mutually exclusive
+  # with bucket-name. Do not change the names or their order after writing data.
+  # CLI flag: -<prefix>.s3.bucket-names
+  [bucket_names: <string> | default = ""]
+
   # S3 secret access key
   # CLI flag: -<prefix>.s3.secret-access-key
   [secret_access_key: <string> | default = ""]
