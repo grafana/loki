@@ -165,6 +165,7 @@ func (h *FanOutHandler) awaitResponse(ctx context.Context, req queryrangebase.Re
 	if !slices.ContainsFunc(backends, (*ProxyBackend).isSecondary) {
 		strategy = primaryResponseStrategy{}
 	}
+	tenantID := tenantLabel(ctx)
 	collected := make([]*backendResult, 0, len(backends))
 
 	for len(collected) < len(backends) {
@@ -178,7 +179,6 @@ func (h *FanOutHandler) awaitResponse(ctx context.Context, req queryrangebase.Re
 		h.recordResponse(picked, httpReq.Method, issuer)
 
 		remaining := len(backends) - len(collected)
-		tenantID := tenantLabel(ctx)
 		go func() {
 			h.collectRemainingAndCompare(req, remaining, httpReq, results, collected, tenantID, picked.backend.Alias())
 		}()
