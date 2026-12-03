@@ -5782,10 +5782,12 @@ func TestPrefetch_QueryGroupReportsEstimatedQueryBytes(t *testing.T) {
 	query := `{job="test"} |= "error"`
 
 	for name, tc := range map[string]struct {
-		estimate string
-		want     int64
+		estimate       string
+		maxQueryLength time.Duration
+		want           int64
 	}{
 		"first split reports the group's index stats": {estimate: "", want: 1000},
+		"first split prorates a long group's rest":    {estimate: "", maxQueryLength: 24 * time.Hour, want: 3000},
 		"later split reports the estimate":            {estimate: "5000", want: 5000},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -5793,7 +5795,7 @@ func TestPrefetch_QueryGroupReportsEstimatedQueryBytes(t *testing.T) {
 				func(context.Context, queryrangebase.Request) (queryrangebase.Response, error) {
 					return emptyStreamResponse(), nil
 				}))
-			limits := mockLimits{defaultMinQueryBytes: 500, groupPlanning: true}
+			limits := mockLimits{defaultMinQueryBytes: 500, groupPlanning: true, maxQueryLength: map[string]time.Duration{"test": tc.maxQueryLength}}
 			metrics := newTestMetrics()
 			handler := prefetchMiddlewareForTest(&mockHintProvider{hints: &hintprovider.Hints{}}, Config{QueryIngestersWithin: 2 * time.Hour, HintTimeout: 10 * time.Second}, limits, metrics, nil).
 				Wrap(queryrange.StatsCollectorMiddleware().Wrap(NewLoglineFilterMiddleware(10*time.Second, metrics, nil).Wrap(querier)))
@@ -5826,12 +5828,24 @@ func TestPrefetch_QueryGroupEstimatesLongGroupsInPieces(t *testing.T) {
 		pieces++
 		return &queryrange.IndexStatsResponse{Response: &logproto.IndexStatsResponse{Bytes: 1000}}, nil
 	})
-	// The pieces follow the smaller limit of the query's tenants.
-	limits := mockLimits{defaultMinQueryBytes: 500, groupPlanning: true, maxQueryLength: map[string]time.Duration{"a": 48 * time.Hour, "b": 24 * time.Hour}}
+	// The pieces follow the smaller limit of the query's tenants, and stop
+	// once they reach the threshold. The estimate prorates the 2000 bytes of
+	// the first 48h over the 72h group.
+	limits := mockLimits{defaultMinQueryBytes: 1500, groupPlanning: true, maxQueryLength: map[string]time.Duration{"a": 48 * time.Hour, "b": 24 * time.Hour}}
 	handler := buildStack(&mockHintProvider{hints: &hintprovider.Hints{}}, Config{QueryIngestersWithin: 2 * time.Hour, HintTimeout: 10 * time.Second}, newTestMetrics(), querier, limits)
 
 	ctx := user.InjectOrgID(queryGroupContext(groupFrom, now, ""), "a|b")
 	resp, err := handler.Do(ctx, newTestLokiRequest(`{job="test"} |= "error"`, groupFrom, groupFrom.Add(24*time.Hour)))
+	require.NoError(t, err)
+	require.Equal(t, 2, pieces)
+	require.Equal(t, "3000", responseHeader(resp, httpreq.LokiQueryGroupEstimatedBytesHeader))
+
+	// A group below the threshold is estimated in full.
+	pieces = 0
+	limits.defaultMinQueryBytes = 5000
+	handler = buildStack(&mockHintProvider{hints: &hintprovider.Hints{}}, Config{QueryIngestersWithin: 2 * time.Hour, HintTimeout: 10 * time.Second}, newTestMetrics(), querier, limits)
+
+	resp, err = handler.Do(ctx, newTestLokiRequest(`{job="test"} |= "error"`, groupFrom, groupFrom.Add(24*time.Hour)))
 	require.NoError(t, err)
 	require.Equal(t, 3, pieces)
 	require.Equal(t, "3000", responseHeader(resp, httpreq.LokiQueryGroupEstimatedBytesHeader))
