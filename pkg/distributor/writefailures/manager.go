@@ -6,8 +6,9 @@ import (
 	"github.com/go-kit/log"
 	"github.com/go-kit/log/level"
 	"github.com/grafana/dskit/limiter"
-	"github.com/grafana/loki/v3/pkg/loghttp/push/limits"
 	"github.com/prometheus/client_golang/prometheus"
+
+	"github.com/grafana/loki/v3/pkg/loghttp/push/limits"
 )
 
 type Manager struct {
