@@ -35,7 +35,7 @@ func (c *Context) executeIndexFilter(node *physical.IndexFilter) Pipeline {
 }
 
 func (c *Context) doIndexFilter(ctx context.Context, node *physical.IndexFilter) ([]v2.ResultArtifact, error) {
-	if c.bucket == nil {
+	if c.indexBucket == nil {
 		return nil, errors.New("no object store bucket configured")
 	}
 	if node.Tenant == "" || len(node.SourceIndexPaths) == 0 || slices.Contains(node.SourceIndexPaths, "") {
@@ -71,11 +71,11 @@ func (c *Context) doIndexFilter(ctx context.Context, node *physical.IndexFilter)
 	}
 
 	foundPostings := make(map[string]struct{}, len(keepSet))
-	if err := c.mergePostingsInto(ctx, filterRuns(node, sources), postings.KeySpan{}, keep(foundPostings), out); err != nil {
+	if err := c.mergePostingsInto(ctx, filterRuns(node, sources), postings.KeySpan{}, keep(foundPostings), out, nil); err != nil {
 		return nil, fmt.Errorf("filtering postings of source index %q: %w", source, err)
 	}
 	foundStats := make(map[string]struct{}, len(keepSet))
-	if err := c.mergeStatsInto(ctx, sources, keep(foundStats), out); err != nil {
+	if err := c.mergeStatsInto(ctx, sources, keep(foundStats), out, nil); err != nil {
 		return nil, fmt.Errorf("filtering stats of source index %q: %w", source, err)
 	}
 
@@ -132,7 +132,7 @@ func (c *Context) openFilterSources(ctx context.Context, node *physical.IndexFil
 		layout  sourceLayout
 	)
 	for _, path := range node.SourceIndexPaths {
-		obj, err := dataobj.FromBucket(ctx, c.bucket, path, indexPrefetchBytes)
+		obj, err := dataobj.FromBucket(ctx, c.indexBucket, path, indexPrefetchBytes)
 		if err != nil {
 			return nil, streams.Layout{}, fmt.Errorf("opening source index %q: %w", path, err)
 		}

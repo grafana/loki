@@ -1,4 +1,4 @@
-//go:build goexperiment.simd
+//go:build goexperiment.simd && !go1.27
 
 package delta
 
@@ -354,4 +354,8 @@ func decodeFixedLenByteArray(dst, src []byte, size int, prefix, suffix []int32) 
 	}
 
 	return dst[:totalLength], nil
+}
+
+func encodeByteArraySuffixes(dst, src []byte, prefix, suffix []int32, start int) (i, j, k int) {
+	return start, 0, 0
 }

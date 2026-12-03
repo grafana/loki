@@ -4,10 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	_ "io" // Used for documenting io.EOF.
+	"io"
+	"slices"
 
 	"github.com/apache/arrow-go/v18/arrow"
-	"github.com/apache/arrow-go/v18/arrow/memory"
 	"github.com/apache/arrow-go/v18/arrow/scalar"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/trace"
@@ -16,7 +16,7 @@ import (
 	"github.com/grafana/loki/v3/pkg/dataobj/internal/dataset"
 	"github.com/grafana/loki/v3/pkg/dataobj/internal/metadata/datasetmd"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/internal/columnar"
-	memoryv2 "github.com/grafana/loki/v3/pkg/memory"
+	"github.com/grafana/loki/v3/pkg/memory"
 	"github.com/grafana/loki/v3/pkg/xcap"
 )
 
@@ -24,33 +24,32 @@ var tracer = otel.Tracer("pkg/dataobj/sections/indexpointers")
 
 // ReaderOptions customizes the behavior of a [Reader].
 type ReaderOptions struct {
-	// Columns to read. Each column must belong to the same [Section].
-	Columns []*Column
+	// ProjectedColumns are the columns that the Reader returns. Each column
+	// must belong to the same [Section]. Each column type can appear once. A
+	// repeat makes the first ReadRecordBatch fail.
+	ProjectedColumns []*Column
 
 	// Predicates holds a set of predicates to apply when reading the section.
-	// Columns referenced in Predicates must be in the set of Columns.
+	// Columns referenced in Predicates must be in the set of ProjectedColumns.
 	Predicates []Predicate
-
-	// Allocator to use for allocating Arrow records. If nil,
-	// [memory.DefaultAllocator] is used.
-	Allocator memory.Allocator
 }
 
 // Validate returns an error if the opts is not valid. ReaderOptions are only
 // valid when:
 //
-//   - Each [Column] in Columns belongs to the same [Section].
-//   - Each [Predicate] in Predicates references a [Column] from Columns.
+//   - Each [Column] in ProjectedColumns belongs to the same [Section].
+//   - Each [Predicate] in Predicates references a [Column] from
+//     ProjectedColumns.
 //   - Scalar values used in predicates are of a supported type: an int64,
 //     uint64, timestamp, or a byte array.
 func (opts *ReaderOptions) Validate() error {
-	columnLookup := make(map[*Column]struct{}, len(opts.Columns))
+	columnLookup := make(map[*Column]struct{}, len(opts.ProjectedColumns))
 
-	if len(opts.Columns) > 0 {
+	if len(opts.ProjectedColumns) > 0 {
 		// Ensure all columns belong to the same section.
 		var checkSection *Section
 
-		for _, col := range opts.Columns {
+		for _, col := range opts.ProjectedColumns {
 			if checkSection != nil && col.Section != checkSection {
 				return fmt.Errorf("all columns must belong to the same section: got=%p want=%p", col.Section, checkSection)
 			} else if checkSection == nil {
@@ -66,7 +65,7 @@ func (opts *ReaderOptions) Validate() error {
 		if col == nil {
 			errs = append(errs, fmt.Errorf("column is nil"))
 		} else if _, found := columnLookup[col]; !found {
-			errs = append(errs, fmt.Errorf("column %p not in Columns", col))
+			errs = append(errs, fmt.Errorf("column %p not in ProjectedColumns", col))
 		}
 	}
 
@@ -122,15 +121,16 @@ func (opts *ReaderOptions) Validate() error {
 	return errors.Join(errs...)
 }
 
-// A Reader reads batches of rows from a [Section].
+// A Reader reads batches of rows from an index pointers [Section].
+// [Reader.ReadRecordBatch] returns each batch as a [RecordBatch] with one array
+// for each entry in [ReaderOptions.ProjectedColumns].
+//
+// A Reader is not safe for concurrent use.
 type Reader struct {
-	opts   ReaderOptions
-	schema *arrow.Schema // Set on [Reader.Reset].
+	opts ReaderOptions
 
 	ready bool
-	inner *columnar.ReaderAdapter
-
-	alloc *memoryv2.Allocator
+	inner *dataset.RowReader
 
 	// readSpan for recording observations, it is created once during init
 	// and is passed down via context so that inner readers can record
@@ -148,19 +148,10 @@ func NewReader(opts ReaderOptions) *Reader {
 	return &r
 }
 
-// Schema returns the [arrow.Schema] used by the Reader. Fields in the schema
-// match the order of columns listed in [ReaderOptions].
-//
-// Names of fields in the schema are guaranteed to be unique per column but are
-// not guaranteed to be stable.
-//
-// The returned Schema must not be modified.
-func (r *Reader) Schema() *arrow.Schema { return r.schema }
-
 // Open initializes Reader resources.
 //
-// Open must be called before [Reader.Read]. Open is safe to call multiple
-// times.
+// Open must be called before [Reader.ReadRecordBatch]. Open is safe to call
+// multiple times.
 func (r *Reader) Open(ctx context.Context) error {
 	if r.ready {
 		return nil
@@ -174,24 +165,23 @@ func (r *Reader) Open(ctx context.Context) error {
 	return nil
 }
 
-// Read reads the batch of rows from the section, returning them as an Arrow
-// record.
+// ReadRecordBatch reads the next rows of the section that pass the predicates,
+// at most batchSize of them. A nil error means that the batch has between one
+// and batchSize rows. A batch with fewer rows does not mean that the section
+// ended.
 //
-// If [ReaderOptions] has predicates, only rows that match the predicates are
-// returned. If none of the next batchSize rows matched the predicate, Read
-// returns a nil record with a nil error.
+// At the end of the section, and on every call after it, ReadRecordBatch
+// returns nil and [io.EOF]. On any other error it returns nil and the error.
+// Treat any error other than [io.EOF] as final. It returns an error when
+// batchSize is not positive, alloc is nil, or the Reader is not open.
 //
-// Read will return an error if the next batch of rows could not be read due to
-// invalid options or I/O errors. At the end of the section, Read returns nil,
-// [io.EOF].
+// The arrays of the batch use memory from alloc. They stay valid until the
+// caller reclaims alloc. A call can leave temporary memory in alloc, also when
+// it fails. The caller should reclaim alloc after each batch.
 //
-// Read may return a non-nil record with a non-nil error, including if the
-// error is [io.EOF]. Callers should always process the record before
-// processing the error value.
-//
-// When a record is returned, it will match the schema specified by
-// [Reader.Schema]. These records must always be released after use.
-func (r *Reader) Read(ctx context.Context, batchSize int) (arrow.RecordBatch, error) {
+// The call must have the allocator to itself: do not use alloc in another
+// goroutine during the call.
+func (r *Reader) ReadRecordBatch(ctx context.Context, alloc *memory.Allocator, batchSize int) (*RecordBatch, error) {
 	if !r.ready {
 		return nil, errReaderNotOpen
 	}
@@ -203,32 +193,31 @@ func (r *Reader) Read(ctx context.Context, batchSize int) (arrow.RecordBatch, er
 		ctx = xcap.ContextWithSpan(ctx, r.readSpan)
 	}
 
-	defer r.alloc.Reclaim()
-
-	rb, readErr := r.inner.Read(ctx, r.alloc, batchSize)
-	result, err := arrowconv.ToRecordBatch(rb, r.schema)
-	if err != nil {
-		return nil, fmt.Errorf("convert columnar.RecordBatch to arrow.RecordBatch: %w", err)
+	rb, err := r.inner.ReadRecordBatch(ctx, alloc, batchSize)
+	if errors.Is(err, io.EOF) {
+		return nil, io.EOF
+	} else if err != nil {
+		return nil, fmt.Errorf("reading record batch: %w", err)
 	}
 
-	// We only return readErr after processing n so that we properly handle n>0
-	// while also getting an error such as io.EOF.
-	return result, readErr
+	batch, err := newRecordBatch(r.opts.ProjectedColumns, rb)
+	if err != nil {
+		return nil, fmt.Errorf("decoding record batch: %w", err)
+	}
+	return batch, nil
 }
 
 func (r *Reader) init(ctx context.Context) error {
 	if err := r.opts.Validate(); err != nil {
 		return fmt.Errorf("invalid options: %w", err)
-	} else if r.opts.Allocator == nil {
-		r.opts.Allocator = memory.DefaultAllocator
 	}
 
 	ctx, span := xcap.StartSpan(ctx, tracer, "indexpointers.Reader.Open")
 	defer span.End()
 
 	var innerSection *columnar.Section
-	innerColumns := make([]*columnar.Column, len(r.opts.Columns))
-	for i, column := range r.opts.Columns {
+	innerColumns := make([]*columnar.Column, len(r.opts.ProjectedColumns))
+	for i, column := range r.opts.ProjectedColumns {
 		if innerSection == nil {
 			innerSection = column.Section.inner
 		}
@@ -238,13 +227,13 @@ func (r *Reader) init(ctx context.Context) error {
 	dset, err := columnar.MakeDataset(innerSection, innerColumns)
 	if err != nil {
 		return fmt.Errorf("creating dataset: %w", err)
-	} else if len(dset.Columns()) != len(r.opts.Columns) {
-		return fmt.Errorf("dataset has %d columns, expected %d", len(dset.Columns()), len(r.opts.Columns))
+	} else if len(dset.Columns()) != len(r.opts.ProjectedColumns) {
+		return fmt.Errorf("dataset has %d columns, expected %d", len(dset.Columns()), len(r.opts.ProjectedColumns))
 	}
 
-	columnLookup := make(map[*Column]dataset.Column, len(r.opts.Columns))
+	columnLookup := make(map[*Column]dataset.Column, len(r.opts.ProjectedColumns))
 	for i, col := range dset.Columns() {
-		columnLookup[r.opts.Columns[i]] = col
+		columnLookup[r.opts.ProjectedColumns[i]] = col
 	}
 
 	preds, err := mapPredicates(r.opts.Predicates, columnLookup)
@@ -259,7 +248,7 @@ func (r *Reader) init(ctx context.Context) error {
 		PrefetchAllOnOpen: true,
 	}
 	if r.inner == nil {
-		r.inner = columnar.NewReaderAdapter(innerOptions)
+		r.inner = dataset.NewRowReader(innerOptions)
 	} else {
 		r.inner.Reset(innerOptions)
 	}
@@ -384,7 +373,10 @@ func mapPredicate(p Predicate, columnLookup map[*Column]dataset.Column) dataset.
 			panic(fmt.Sprintf("column %p not found in column lookup", p.Column))
 		}
 
-		fieldType := columnToField(p.Column).Type
+		fieldType, ok := columnDatatypes[p.Column.Type]
+		if !ok {
+			fieldType = arrow.Null
+		}
 
 		return dataset.FuncPredicate{
 			Column: col,
@@ -406,16 +398,14 @@ func mustConvertType(dtype arrow.DataType) datasetmd.PhysicalType {
 	return toType
 }
 
-// Reset discards any state and resets r with a new set of options. This
-// permits reusing a Reader rather than allocating a new one.
+// Reset reuses the Reader with new options.
 func (r *Reader) Reset(opts ReaderOptions) {
-	if r.alloc == nil {
-		r.alloc = memoryv2.NewAllocator(nil)
-	} else {
-		r.alloc.Reset()
-	}
 	r.opts = opts
-	r.schema = columnsSchema(opts.Columns)
+
+	// Clone the columns to protect against the caller changing the slice.
+	// ReadRecordBatch pairs each array of a batch with the column at the same
+	// position, so a changed slice would mislabel the arrays.
+	r.opts.ProjectedColumns = slices.Clone(opts.ProjectedColumns)
 	r.readSpan = nil
 
 	r.ready = false
@@ -441,14 +431,8 @@ func (r *Reader) Close() error {
 	return nil
 }
 
-func columnsSchema(cols []*Column) *arrow.Schema {
-	fields := make([]arrow.Field, 0, len(cols))
-	for _, col := range cols {
-		fields = append(fields, columnToField(col))
-	}
-	return arrow.NewSchema(fields, nil)
-}
-
+// columnDatatypes maps a column type to the Arrow type of the scalars that a
+// [FuncPredicate] on a column of that type receives.
 var columnDatatypes = map[ColumnType]arrow.DataType{
 	ColumnTypeInvalid:       arrow.Null,
 	ColumnTypePath:          arrow.BinaryTypes.String,
@@ -459,35 +443,4 @@ var columnDatatypes = map[ColumnType]arrow.DataType{
 	ColumnTypeMaxPostingKey: arrow.BinaryTypes.Binary,
 	ColumnTypeShardBuckets:  arrow.PrimitiveTypes.Int64,
 	ColumnTypeRunLength:     arrow.PrimitiveTypes.Int64,
-}
-
-func columnToField(col *Column) arrow.Field {
-	dtype, ok := columnDatatypes[col.Type]
-	if !ok {
-		dtype = arrow.Null
-	}
-
-	return arrow.Field{
-		Name:     makeColumnName(col.Name, col.Type.String(), dtype),
-		Type:     dtype,
-		Nullable: true, // All columns are nullable.
-	}
-}
-
-// makeColumnName returns a unique name for a [Column] and its expected data
-// type.
-//
-// Unique names are used by unit tests to be able to produce expected rows.
-func makeColumnName(label string, name string, dty arrow.DataType) string {
-	switch {
-	case label == "" && name == "":
-		return dty.Name()
-	case label == "" && name != "":
-		return name + "." + dty.Name()
-	default:
-		if name == "" {
-			name = "<invalid>"
-		}
-		return label + "." + name + "." + dty.Name()
-	}
 }

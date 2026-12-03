@@ -1016,7 +1016,7 @@ func BenchmarkWrite(b *testing.B) {
 type nomatchPipeline struct{}
 
 func (nomatchPipeline) BaseLabels() log.LabelsResult { return log.EmptyLabelsResult }
-func (nomatchPipeline) Process(_ int64, line []byte, _ labels.Labels) ([]byte, log.LabelsResult, bool) {
+func (nomatchPipeline) Process(_ int64, line log.UnsafeBytes, _ labels.Labels) (log.UnsafeBytes, log.LabelsResult, bool) {
 	return line, nil, false
 }
 
@@ -1087,7 +1087,7 @@ func BenchmarkRead(b *testing.B) {
 type noopTestPipeline struct{}
 
 func (noopTestPipeline) BaseLabels() log.LabelsResult { return log.EmptyLabelsResult }
-func (noopTestPipeline) Process(_ int64, line []byte, _ labels.Labels) ([]byte, log.LabelsResult, bool) {
+func (noopTestPipeline) Process(_ int64, line log.UnsafeBytes, _ labels.Labels) (log.UnsafeBytes, log.LabelsResult, bool) {
 	return line, nil, false
 }
 
@@ -1409,6 +1409,26 @@ func TestCheckpointEncoding(t *testing.T) {
 			require.Equal(t, c, cpy)
 		})
 	}
+}
+
+// Checkpoint writing and loading must keep the live chunk size unchanged
+func TestCheckpointDoesNotChangeReportedSize(t *testing.T) {
+	c := NewMemChunk(ChunkFormatV4, compression.Snappy, UnorderedWithStructuredMetadataHeadBlockFmt, testBlockSize, testTargetSize)
+	fillChunkClose(c, false)
+	require.NotEmpty(t, c.blocks)
+	require.False(t, c.head.IsEmpty())
+
+	size, utilization := c.CompressedSize(), c.Utilization()
+
+	var chk, head bytes.Buffer
+	require.NoError(t, c.SerializeForCheckpointTo(&chk, &head))
+	require.Equal(t, size, c.CompressedSize())
+	require.Equal(t, utilization, c.Utilization())
+
+	restored, err := MemchunkFromCheckpoint(chk.Bytes(), head.Bytes(), UnorderedWithStructuredMetadataHeadBlockFmt, testBlockSize, testTargetSize)
+	require.NoError(t, err)
+	require.Equal(t, size, restored.CompressedSize())
+	require.Equal(t, utilization, restored.Utilization())
 }
 
 var (

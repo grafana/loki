@@ -121,11 +121,6 @@ type DataobjSectionDescriptor struct {
 	Size      int64
 	Start     time.Time
 	End       time.Time
-
-	// AmbiguousPredicates are the names of equality predicates present as a stream label in the
-	// section and as a label filter in the LogQL query, and are therefore ambiguous. Other
-	// predicate types report no name. It is the deduped union across the section's streams.
-	AmbiguousPredicates []string
 }
 
 // DataobjSectionDescriptors is a set of section descriptors. A resolution covers every object
@@ -174,41 +169,23 @@ func (d DataobjSectionDescriptors) StreamIDs() []int64 {
 	return out
 }
 
-// dedupeStringSlice returns s with duplicates removed, order preserved.
-func dedupeStringSlice(s []string) []string {
-	if len(s) <= 1 {
-		return s
-	}
-	result := make([]string, 0, len(s))
-	for _, v := range s {
-		if !slices.Contains(result, v) {
-			result = append(result, v)
-		}
-	}
-	return result
-}
-
-// newSectionDescriptor creates a section descriptor from the given row. It
-// removes duplicate ambiguous names.
 func newSectionDescriptor(row resolvedRow) *DataobjSectionDescriptor {
-	deduped := dedupeStringSlice(row.ambiguousNames)
 	obj := &DataobjSectionDescriptor{
 		SectionKey: SectionKey{
 			ObjectPath: row.objectPath,
 			SectionIdx: row.sectionIndex,
 		},
-		StreamIDs:           []int64{row.streamID},
-		RowCount:            int(row.rowCount),
-		Size:                row.uncompressedSize,
-		Start:               time.Unix(0, row.minTimestamp),
-		End:                 time.Unix(0, row.maxTimestamp),
-		AmbiguousPredicates: deduped,
+		StreamIDs: []int64{row.streamID},
+		RowCount:  int(row.rowCount),
+		Size:      row.uncompressedSize,
+		Start:     time.Unix(0, row.minTimestamp),
+		End:       time.Unix(0, row.maxTimestamp),
 	}
 	return obj
 }
 
-// merge adds row to d. It appends the stream ID, sums the row count and size,
-// widens the time range, and adds the ambiguous names that d lacks.
+// merge adds row to d. The row must belong to the section of d. merge does not
+// deduplicate the stream ID.
 func (d *DataobjSectionDescriptor) merge(row resolvedRow) {
 	d.StreamIDs = append(d.StreamIDs, row.streamID)
 	d.RowCount += int(row.rowCount)
@@ -218,12 +195,6 @@ func (d *DataobjSectionDescriptor) merge(row resolvedRow) {
 	}
 	if end := time.Unix(0, row.maxTimestamp); end.After(d.End) {
 		d.End = end
-	}
-
-	for _, lbl := range row.ambiguousNames {
-		if !slices.Contains(d.AmbiguousPredicates, lbl) {
-			d.AmbiguousPredicates = append(d.AmbiguousPredicates, lbl)
-		}
 	}
 }
 
@@ -420,6 +391,7 @@ func (m *ObjectMetastore) listObjects(ctx context.Context, path string, sStart, 
 			ShardBuckets:        indexPointer.ShardBuckets,
 			TableOfContentsPath: path,
 			RunID:               indexPointer.RunID,
+			RunLength:           indexPointer.RunLength,
 			PostingKeys:         indexPointer.PostingKeys,
 		})
 	})
@@ -514,6 +486,10 @@ func (m *ObjectMetastore) streamSections(ctx context.Context, span *xcap.Span, r
 		skipped int
 	)
 	for _, run := range indexRuns(indexes.Indexes) {
+		if err := run.checkLength(); err != nil {
+			yield(nil, err)
+			return
+		}
 		kept, ok := run.withPostingsFor(req.Matchers, req.Predicates)
 		skipped += len(run.entries) - len(kept.entries)
 		if ok {

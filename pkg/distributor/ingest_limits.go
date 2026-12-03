@@ -19,7 +19,6 @@ import (
 // The ingestLimitsFrontendClient interface is used to mock calls in tests.
 type ingestLimitsFrontendClient interface {
 	ExceedsLimits(context.Context, *proto.ExceedsLimitsRequest) (*proto.ExceedsLimitsResponse, error)
-	CheckLimitsAndShard(context.Context, *proto.CheckLimitsAndShardRequest) (*proto.CheckLimitsAndShardResponse, error)
 }
 
 // ingestLimitsFrontendRingClient uses the ring to discover ingest-limits-frontend
@@ -57,25 +56,6 @@ func (c *ingestLimitsFrontendRingClient) ExceedsLimits(ctx context.Context, req 
 		err = c.withTenantShuffleShard(ctx, req.Tenant, doExceedsLimitsFn)
 	} else {
 		err = c.withRandomShuffle(ctx, doExceedsLimitsFn)
-	}
-	return resp, err
-}
-
-// Implements the [ingestLimitsFrontendClient] interface.
-func (c *ingestLimitsFrontendRingClient) CheckLimitsAndShard(ctx context.Context, req *proto.CheckLimitsAndShardRequest) (*proto.CheckLimitsAndShardResponse, error) {
-	var (
-		err                     error
-		resp                    *proto.CheckLimitsAndShardResponse
-		doCheckLimitsAndShardFn = func(ctx context.Context, client proto.IngestLimitsFrontendClient) error {
-			var clientErr error
-			resp, clientErr = client.CheckLimitsAndShard(ctx, req)
-			return clientErr
-		}
-	)
-	if c.shuffleShardEnabled {
-		err = c.withTenantShuffleShard(ctx, req.Tenant, doCheckLimitsAndShardFn)
-	} else {
-		err = c.withRandomShuffle(ctx, doCheckLimitsAndShardFn)
 	}
 	return resp, err
 }
@@ -160,9 +140,13 @@ func newIngestLimits(client ingestLimitsFrontendClient, r prometheus.Registerer)
 }
 
 // EnforceLimits checks all streams against the per-tenant limits and returns
-// two slices: one containing the streams that are accepted (within the per-tenant
-// limits) and one containing the streams that are rejected. Any streams that
-// could not have their limits checked are also accepted.
+// two slices that together hold every stream, in input order: one containing
+// the streams that are accepted (within the per-tenant limits) and one
+// containing the streams that are rejected. A stream is rejected only for
+// limits.ReasonMaxStreams, the one reason the limits service rejects a stream
+// for. Any other reason, such as limits.ReasonFailed for a stream that could
+// not have its limits checked, or a reason this distributor does not know,
+// accepts the stream: the limits fail open.
 func (l *ingestLimits) EnforceLimits(ctx context.Context, tenant string, streams []KeyedStream) ([]KeyedStream, []KeyedStream, error) {
 	results, err := l.ExceedsLimits(ctx, tenant, streams)
 	if err != nil {
@@ -193,10 +177,10 @@ func (l *ingestLimits) EnforceLimits(ctx context.Context, tenant string, streams
 				break
 			}
 		}
-		if !found || reason == uint32(limits.ReasonFailed) {
-			accepted = append(accepted, s)
-		} else {
+		if found && reason == uint32(limits.ReasonMaxStreams) {
 			rejected = append(rejected, s)
+		} else {
+			accepted = append(accepted, s)
 		}
 	}
 	return accepted, rejected, nil
@@ -219,41 +203,6 @@ func (l *ingestLimits) ExceedsLimits(ctx context.Context, tenant string, streams
 		return nil, err
 	}
 	return resp.Results, nil
-}
-
-// CheckLimitsAndShard asks the limits service for a shard count for each
-// candidate stream. It returns a map from each candidate's pre-shard stream
-// hash to its result. A candidate absent from the map, because the call
-// failed or the frontend never got an answer for it, must be treated as
-// accepted with one shard, never as rejected.
-func (l *ingestLimits) CheckLimitsAndShard(ctx context.Context, tenant string, candidates []limitsServiceShardCandidate) (map[uint64]*proto.StreamShardResult, error) {
-	l.requests.WithLabelValues("CheckLimitsAndShard").Inc()
-	resp, err := l.client.CheckLimitsAndShard(ctx, newCheckLimitsAndShardRequest(tenant, candidates))
-	if err != nil {
-		l.requestsFailed.WithLabelValues("CheckLimitsAndShard").Inc()
-		return nil, err
-	}
-	results := make(map[uint64]*proto.StreamShardResult, len(resp.Results))
-	for _, r := range resp.Results {
-		results[r.StreamHash] = r
-	}
-	return results, nil
-}
-
-func newCheckLimitsAndShardRequest(tenant string, candidates []limitsServiceShardCandidate) *proto.CheckLimitsAndShardRequest {
-	streamMetadata := make([]*proto.StreamMetadata, 0, len(candidates))
-	for _, c := range candidates {
-		// Use the same expanded size as the rate store, including shared metadata per entry.
-		streamMetadata = append(streamMetadata, &proto.StreamMetadata{
-			StreamHash:      c.stream.Hash,
-			TotalSize:       c.totalSize,
-			IngestionPolicy: c.policy,
-		})
-	}
-	return &proto.CheckLimitsAndShardRequest{
-		Tenant:  tenant,
-		Streams: streamMetadata,
-	}
 }
 
 func newExceedsLimitsRequest(tenant string, streams []KeyedStream) (*proto.ExceedsLimitsRequest, error) {

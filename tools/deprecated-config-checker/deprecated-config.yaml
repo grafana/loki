@@ -42,6 +42,9 @@ limits_config:
   bloom_prefetch_blocks: "Bloom filters are deprecated."
   bloom_max_block_size: "Bloom filters are deprecated."
   bloom_max_bloom_size: "Bloom filters are deprecated."
+  shard_streams:
+    limits_service_stream_sharding_mode: "Has no effect: the distributor no longer asks the ingest-limits service for shard counts."
+    limits_service_stream_sharding_rate_window: "Has no effect: the distributor no longer asks the ingest-limits service for shard counts."
 
 server:
   grpc_server_stats_tracking_enabled: "Deprecated, currently doesn't do anything, will be removed in a future version."

@@ -47,16 +47,15 @@ func (chunkShardingPolicy) boundedShards(_ []string, shards []logproto.Shard, ch
 	return shards, chunks
 }
 
-// dataObjMaxOverReadFactor is the target for the largest ratio of shards to shard buckets in a
-// query that reads data objects.
+// defaultDataObjMaxOverReadFactor is the default value of Config.DataObjMaxOverReadFactor.
 //
-// When a query has more shards than a data object has buckets, several shards read the same
-// bucket. The query then over-reads data by up to that ratio. We accept the over-read, to get more
-// shards and run the query faster.
-const dataObjMaxOverReadFactor = 8
+// A factor above 1 lets several shards read the same bucket. The default accepts that over-read,
+// to get more shards and run the query faster.
+const defaultDataObjMaxOverReadFactor = 8
 
-// dataObjMaxShards is the most shards that a query that reads data objects can have, whatever the
-// shard layout of its tenants. It is the largest bucket count that a tenant can set.
+// dataObjMaxShards is the most shards that a query that reads data objects can have. The shard
+// layout of its tenants and the over-read factor do not raise it. It is the largest bucket count
+// that a tenant can set.
 const dataObjMaxShards = valid.MaxShardFactor
 
 // dataObjShardingPolicy is the policy of queries that read data objects.
@@ -75,19 +74,21 @@ func (p *dataObjShardingPolicy) shouldUse(tenantIDs []string, expr syntax.Expr, 
 	return dataObjResolve(p.cfg, p.limits, tenantIDs, expr, start, end).prefers()
 }
 
-// maxShards returns the largest number of shards for a query of the given tenants.
+// maxShards returns the largest number of shards for a query of the given tenants. It is
+// Config.DataObjMaxOverReadFactor times the largest bucket count of the tenants, and never more
+// than dataObjMaxShards.
 func (p *dataObjShardingPolicy) maxShards(tenantIDs []string) int {
 	var buckets uint32
 	for _, tenantID := range tenantIDs {
 		// The tenant with the largest shard buckets count wins, because a smaller one would cap the shards
 		// of the tenant with the most buckets. This means that a tenant with fewer buckets over-reads by more
-		// than dataObjMaxOverReadFactor in the same query.
+		// than the configured over-read factor in the same query.
 		//
 		// The result is an estimate. The setting of a tenant is not always the layout of the data in the
 		// range of the query. The querier reads each object correctly whatever its layout.
 		buckets = max(buckets, p.limits.DataObjShardLayout(tenantID).Buckets())
 	}
-	return min(dataObjMaxOverReadFactor*int(buckets), dataObjMaxShards)
+	return min(p.cfg.DataObjMaxOverReadFactor*int(buckets), dataObjMaxShards)
 }
 
 func (p *dataObjShardingPolicy) powerOfTwoShards(tenantIDs []string, indexStats stats.Stats, maxShards int) int {
@@ -100,9 +101,8 @@ func (p *dataObjShardingPolicy) powerOfTwoShards(tenantIDs []string, indexStats 
 	return sharding.GuessShardFactor(indexStats.Bytes, maxBytesPerShard, maxShards)
 }
 
-// boundedShards merges the shards that the index returns into at most dataObjMaxOverReadFactor
-// times the largest bucket count of the tenants, and never more than dataObjMaxShards. It returns
-// no chunk refs.
+// boundedShards merges the shards that the index returns into at most the number that maxShards
+// gives for the tenants. It returns no chunk refs.
 func (p *dataObjShardingPolicy) boundedShards(tenantIDs []string, shards []logproto.Shard, _ []logproto.ChunkRefGroup) ([]logproto.Shard, []logproto.ChunkRefGroup) {
 	maxShards := p.maxShards(tenantIDs)
 
