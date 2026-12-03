@@ -694,7 +694,7 @@ func NewLogFilterTripperware(cfg Config, engineOpts logql.EngineOpts, log log.Lo
 			QueryMetricsMiddleware(metrics.QueryMetrics),
 			StatsCollectorMiddleware(),
 			NewLimitsMiddleware(limits),
-			NewQuerySizeLimiterMiddleware(engineOpts, log, limits, statsHandler),
+			newLogQuerySizeLimiterMiddleware(engineOpts, log, limits, statsHandler),
 		}
 
 		queryRangeMiddleware = append(queryRangeMiddleware,

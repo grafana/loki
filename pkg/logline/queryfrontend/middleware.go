@@ -53,7 +53,10 @@ import (
 // SplitByInterval handles direction ordering, LIMIT early-exit, and
 // interval-level caching. Filter does not change request bounds.
 //
-//	Prefetch MW → [Loki: limits → SplitByInterval → cache → shard → ...] → Filter MW → queriers
+//	Prefetch MW → [Loki: limits → query size limiter → SplitByInterval → cache → shard → ...] → Filter MW → queriers
+//
+// For a log query, the query size limiter reads this lookup when the unfiltered
+// byte estimate exceeds max_query_bytes_read, and counts only chunks the hints overlap.
 
 // LoglineIndexHeader enables logline index narrowing for a query.
 // Accepted values:
@@ -1223,6 +1226,13 @@ func (h *loglinePrefetchHandler) Do(ctx context.Context, req queryrangebase.Requ
 	}
 	if lookupEnd.After(maxTime(lookupStart, result.minDate)) {
 		go h.lookupHints(prefetchCtx, logger, tenant, expr, lookupStart, lookupEnd, result)
+		// For a log query, the query size limiter waits for the same lookup when
+		// the unfiltered estimate exceeds max_query_bytes_read. A query it allows
+		// is one the filter will narrow. The first split of a group can look up
+		// days it does not read, so only a split with its own indexed days waits.
+		if ingesterCutoff.After(maxTime(readStart, result.minDate)) {
+			ctx = queryrange.WithLoglineHintLookup(ctx, h.hintLookup(result))
+		}
 	} else {
 		// Every sub-request passes through, so nothing reads the lookup. When
 		// the stored part of the query predates the index, report the range the
@@ -1250,6 +1260,22 @@ func (h *loglinePrefetchHandler) Do(ctx context.Context, req queryrangebase.Requ
 func (h *loglinePrefetchHandler) observeHintWait(result *hintPrefetchResult) {
 	wait := result.wait.duration(time.Now())
 	h.metrics.hintWaitDuration.WithLabelValues(result.status()).Observe(wait.Seconds())
+}
+
+// hintLookup waits for the prefetch and returns the ranges the query size limiter
+// attaches to its index stats. A timeout or a failed lookup returns no ranges:
+// the filter would scan the query unfiltered, so the limiter keeps that estimate.
+func (h *loglinePrefetchHandler) hintLookup(result *hintPrefetchResult) queryrange.LoglineHintLookup {
+	return func(ctx context.Context) (*logproto.HintTimeRanges, error) {
+		timedOut, err := result.waitForLookup(ctx, h.hintTimeout)
+		if err != nil || timedOut {
+			return nil, err
+		}
+		if result.err != nil {
+			return nil, result.err
+		}
+		return &logproto.HintTimeRanges{Ranges: hintprovider.ToProtoRanges(result.ranges)}, nil
+	}
 }
 
 // lookupHints looks up hint ranges for [from, through] and closes result.done

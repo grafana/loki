@@ -260,6 +260,10 @@ type querySizeLimiter struct {
 	// data before the lookback start (now minus the max query lookback), as the index stats
 	// and the queriers do not read it. It is nil when the limiter has no splitter.
 	maxQueryLookback func(context.Context, string) time.Duration
+
+	// loglineHints rechecks an over-limit estimate with the logline hint ranges.
+	// Only the log query limiter sets it. The querier byte limit runs per shard.
+	loglineHints bool
 }
 
 func newQuerySizeLimiter(
@@ -310,6 +314,21 @@ func NewQuerySizeLimiterMiddleware(
 	})
 }
 
+// newLogQuerySizeLimiterMiddleware enforces max_query_bytes_read on log queries.
+// When the estimate is over the limit, it rechecks with the logline hint ranges.
+func newLogQuerySizeLimiterMiddleware(
+	engineOpts logql.EngineOpts,
+	logger log.Logger,
+	limits Limits,
+	statsHandler ...queryrangebase.Handler,
+) queryrangebase.Middleware {
+	return queryrangebase.MiddlewareFunc(func(next queryrangebase.Handler) queryrangebase.Handler {
+		q := newQuerySizeLimiter(next, engineOpts, logger, limits.MaxQueryBytesRead, maxQueryBytesReadSpec, statsHandler...)
+		q.loglineHints = true
+		return q
+	})
+}
+
 // newSplitQuerySizeLimiterMiddleware creates a new Middleware that enforces
 // max_query_bytes_read on metric range queries that the split middleware then splits by
 // time.
@@ -356,8 +375,23 @@ func newSplitQuerySizeLimiterMiddleware(
 // splits cover the same range, and the limiter does not split the part of the context range
 // before the lookback start. The estimate does not count a context range that ends before
 // the lookback start.
+//
+// An index stats failure returns zero bytes and no error, so a stats outage does not reject
+// the query.
 func (q *querySizeLimiter) getBytesReadForRequest(ctx context.Context, tenantIDs []string, r queryrangebase.Request) (uint64, error) {
-	ctx, sp := tracer.Start(ctx, "querySizeLimiter.getBytesReadForRequest")
+	bytes, err := q.estimateBytes(ctx, tenantIDs, r, nil)
+	if err != nil {
+		return 0, nil
+	}
+	return bytes, nil
+}
+
+// estimateBytes is getBytesReadForRequest without turning an index stats failure into zero
+// bytes. hints filters the stats of r. The query limits context stays unfiltered: its range
+// can be wider than the hint lookup, and counting it in full only rejects queries the hinted
+// estimate would also reject.
+func (q *querySizeLimiter) estimateBytes(ctx context.Context, tenantIDs []string, r queryrangebase.Request, hints *logproto.HintTimeRanges) (uint64, error) {
+	ctx, sp := tracer.Start(ctx, "querySizeLimiter.estimateBytes")
 	defer sp.End()
 
 	lookbackStart := q.lookbackStart(ctx, tenantIDs)
@@ -372,18 +406,18 @@ func (q *querySizeLimiter) getBytesReadForRequest(ctx context.Context, tenantIDs
 					return q.split(tenantIDs, ctxReq)
 				}
 				return nil
-			})
+			}, nil)
 			if err != nil {
-				return 0, nil
+				return 0, err
 			}
 		}
 	}
 
 	queryBytes, err := q.getBytesForQueryAndRange(ctx, r.GetQuery(), r.GetStart(), r.GetEnd(), lookbackStart, func() []queryrangebase.Request {
 		return q.split(tenantIDs, r)
-	})
+	}, hints)
 	if err != nil {
-		return 0, nil
+		return 0, err
 	}
 
 	if fullCtxBytes > queryBytes {
@@ -472,7 +506,9 @@ func contextRequest(r queryrangebase.Request, c *querylimits.Context) *LokiReque
 // getBytesForQueryAndRange calls split only after the index stats lookup succeeds, and
 // only when a matcher group has a range vector interval. So a range that fails the max
 // query length check is never split.
-func (q *querySizeLimiter) getBytesForQueryAndRange(ctx context.Context, query string, from, to, lookbackStart time.Time, split func() []queryrangebase.Request) (uint64, error) {
+//
+// hints filters the index stats. Nil counts every chunk.
+func (q *querySizeLimiter) getBytesForQueryAndRange(ctx context.Context, query string, from, to, lookbackStart time.Time, split func() []queryrangebase.Request, hints *logproto.HintTimeRanges) (uint64, error) {
 	expr, err := syntax.ParseExpr(query)
 	if err != nil {
 		return 0, err
@@ -495,6 +531,7 @@ func (q *querySizeLimiter) getBytesForQueryAndRange(ctx context.Context, query s
 		matcherGroups,
 		maxConcurrentIndexReq,
 		q.maxLookBackPeriod,
+		hints,
 	)
 	if err != nil {
 		return 0, err
@@ -543,6 +580,17 @@ func (q *querySizeLimiter) Do(ctx context.Context, r queryrangebase.Request) (qu
 			return nil, httpgrpc.Errorf(http.StatusInternalServerError, "Failed to get bytes read stats for query: %s", err.Error())
 		}
 
+		// The unfiltered estimate is enough when it is already under the limit.
+		// A query over the limit may still fit once logline drops the chunks
+		// outside its hint ranges.
+		if q.loglineHints && bytesRead > uint64(maxBytesRead) {
+			hinted := q.bytesWithLoglineHints(ctx, tenantIDs, r, bytesRead)
+			if hinted != bytesRead {
+				level.Debug(log).Log("msg", "rechecked query size with logline hints", "unfiltered_bytes", bytesRead, "hinted_bytes", hinted)
+				bytesRead = hinted
+			}
+		}
+
 		statsBytesStr := humanize.IBytes(bytesRead)
 		maxBytesReadStr := humanize.IBytes(uint64(maxBytesRead))
 
@@ -553,6 +601,26 @@ func (q *querySizeLimiter) Do(ctx context.Context, r queryrangebase.Request) (qu
 	}
 
 	return q.next.Do(ctx, r)
+}
+
+// bytesWithLoglineHints returns the bytes r reads when index stats count only the chunks
+// that overlap the logline hint ranges. It returns unfiltered when no live lookup will
+// narrow the query, or when the hinted stats call fails: the unfiltered estimate already
+// exceeds the limit, and a failed recheck must not allow it.
+func (q *querySizeLimiter) bytesWithLoglineHints(ctx context.Context, tenantIDs []string, r queryrangebase.Request, unfiltered uint64) uint64 {
+	lookup := LoglineHintLookupFromContext(ctx)
+	if lookup == nil {
+		return unfiltered
+	}
+	hints, err := lookup(ctx)
+	if err != nil || hints == nil {
+		return unfiltered
+	}
+	hinted, err := q.estimateBytes(ctx, tenantIDs, r, hints)
+	if err != nil {
+		return unfiltered
+	}
+	return hinted
 }
 
 // splitBytesRead scales bytes to the bytes that splits read together. bytes is the index

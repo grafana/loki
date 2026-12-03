@@ -95,6 +95,7 @@ func getStatsForMatchers(
 	matcherGroups []syntax.MatcherRange,
 	parallelism int,
 	defaultLookback time.Duration,
+	hints *logproto.HintTimeRanges,
 ) ([]*stats.Stats, error) {
 	startTime := time.Now()
 
@@ -114,9 +115,10 @@ func getStatsForMatchers(
 		adjustedThrough := end.Add(-matcherGroups[i].Offset)
 
 		resp, err := statsHandler.Do(ctx, &logproto.IndexStatsRequest{
-			From:     adjustedFrom,
-			Through:  adjustedThrough,
-			Matchers: matchers,
+			From:       adjustedFrom,
+			Through:    adjustedThrough,
+			Matchers:   matchers,
+			HintRanges: hints,
 		})
 		if err != nil {
 			return err
@@ -170,7 +172,7 @@ func (r *dynamicShardResolver) GetStats(e syntax.Expr) (stats.Stats, error) {
 	}
 
 	log := util_log.WithContext(ctx, util_log.Logger)
-	results, err := getStatsForMatchers(ctx, log, r.statsHandler, r.from, r.through, grps, r.maxParallelism, r.defaultLookback)
+	results, err := getStatsForMatchers(ctx, log, r.statsHandler, r.from, r.through, grps, r.maxParallelism, r.defaultLookback, nil)
 	if err != nil {
 		return stats.Stats{}, err
 	}

@@ -2,6 +2,7 @@ package queryrange
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"reflect"
@@ -1497,4 +1498,201 @@ func newRecordingSplitter() recordingSplitter {
 func (s recordingSplitter) split(_ time.Time, _ []string, r queryrangebase.Request) ([]queryrangebase.Request, bool) {
 	*s.requests = append(*s.requests, r)
 	return nil, false
+}
+
+func TestQuerySizeLimiter_RechecksWithLoglineHints(t *testing.T) {
+	const (
+		unfilteredBytes = 1000
+		hintedBytes     = 10
+		limit           = 100
+	)
+	hints := &logproto.HintTimeRanges{Ranges: []logproto.HintTimeRange{{
+		Start: testTime.Add(-time.Minute),
+		End:   testTime,
+	}}}
+	query := `{app="foo"} |= "foo"`
+	start := testTime.Add(-time.Hour)
+
+	type statsCall struct {
+		span  time.Duration
+		hints *logproto.HintTimeRanges
+	}
+	statsHandler := func(hinted uint64, hintedErr error, calls *[]statsCall) queryrangebase.Handler {
+		var mu sync.Mutex
+		return queryrangebase.HandlerFunc(func(_ context.Context, req queryrangebase.Request) (queryrangebase.Response, error) {
+			r := req.(*logproto.IndexStatsRequest)
+			mu.Lock()
+			*calls = append(*calls, statsCall{span: r.Through.Sub(r.From), hints: r.HintRanges})
+			mu.Unlock()
+			if r.HintRanges != nil {
+				if hintedErr != nil {
+					return nil, hintedErr
+				}
+				return &IndexStatsResponse{Response: &logproto.IndexStatsResponse{Bytes: hinted}}, nil
+			}
+			// A wider query-limits context reads more than the request.
+			bytes := uint64(unfilteredBytes)
+			if r.Through.Sub(r.From) > 2*time.Hour {
+				bytes = 5000
+			}
+			return &IndexStatsResponse{Response: &logproto.IndexStatsResponse{Bytes: bytes}}, nil
+		})
+	}
+
+	request := &LokiRequest{Query: query, StartTs: start, EndTs: testTime, Path: "/query_range"}
+	limits := fakeLimits{maxQueryBytesRead: limit, maxQuerierBytesRead: limit}
+
+	run := func(t *testing.T, middleware queryrangebase.Middleware, ctx context.Context, lookup LoglineHintLookup) (continued bool, lookups int) {
+		t.Helper()
+		lookupCalls := atomic.NewInt32(0)
+		if lookup != nil {
+			wrapped := lookup
+			lookup = func(ctx context.Context) (*logproto.HintTimeRanges, error) {
+				lookupCalls.Inc()
+				return wrapped(ctx)
+			}
+			ctx = WithLoglineHintLookup(ctx, lookup)
+		}
+		ctx = user.InjectOrgID(ctx, "foo")
+		handler := middleware.Wrap(queryrangebase.HandlerFunc(func(context.Context, queryrangebase.Request) (queryrangebase.Response, error) {
+			continued = true
+			return &LokiResponse{Status: "success"}, nil
+		}))
+		_, err := handler.Do(ctx, request)
+		if continued {
+			require.NoError(t, err)
+		} else {
+			require.Error(t, err)
+			require.True(t, errors.Is(err, logqlerr.ErrMaxQueryBytesRead) || errors.Is(err, logqlerr.ErrQuerierTooManyBytes), err)
+		}
+		return continued, int(lookupCalls.Load())
+	}
+
+	t.Run("under the limit does not look up hints", func(t *testing.T) {
+		var calls []statsCall
+		continued, lookups := run(t,
+			newLogQuerySizeLimiterMiddleware(testEngineOpts, util_log.Logger, fakeLimits{maxQueryBytesRead: unfilteredBytes + 1}, statsHandler(hintedBytes, nil, &calls)),
+			context.Background(),
+			func(context.Context) (*logproto.HintTimeRanges, error) { return hints, nil },
+		)
+		require.True(t, continued)
+		require.Zero(t, lookups)
+		require.Len(t, calls, 1)
+		require.Nil(t, calls[0].hints)
+	})
+
+	t.Run("hints bring the query under the limit", func(t *testing.T) {
+		var calls []statsCall
+		continued, lookups := run(t,
+			newLogQuerySizeLimiterMiddleware(testEngineOpts, util_log.Logger, limits, statsHandler(hintedBytes, nil, &calls)),
+			context.Background(),
+			func(context.Context) (*logproto.HintTimeRanges, error) { return hints, nil },
+		)
+		require.True(t, continued)
+		require.Equal(t, 1, lookups)
+		require.Len(t, calls, 2)
+		require.Nil(t, calls[0].hints)
+		require.Equal(t, hints, calls[1].hints)
+	})
+
+	t.Run("an empty hint set matches no stored chunk", func(t *testing.T) {
+		var calls []statsCall
+		continued, _ := run(t,
+			newLogQuerySizeLimiterMiddleware(testEngineOpts, util_log.Logger, limits, statsHandler(0, nil, &calls)),
+			context.Background(),
+			func(context.Context) (*logproto.HintTimeRanges, error) {
+				return &logproto.HintTimeRanges{}, nil
+			},
+		)
+		require.True(t, continued)
+		require.NotNil(t, calls[1].hints)
+		require.Empty(t, calls[1].hints.Ranges)
+	})
+
+	t.Run("a failed lookup keeps the unfiltered rejection", func(t *testing.T) {
+		var calls []statsCall
+		continued, lookups := run(t,
+			newLogQuerySizeLimiterMiddleware(testEngineOpts, util_log.Logger, limits, statsHandler(hintedBytes, nil, &calls)),
+			context.Background(),
+			func(context.Context) (*logproto.HintTimeRanges, error) { return nil, fmt.Errorf("lookup failed") },
+		)
+		require.False(t, continued)
+		require.Equal(t, 1, lookups)
+		require.Len(t, calls, 1)
+	})
+
+	t.Run("a failed hinted stats call keeps the unfiltered rejection", func(t *testing.T) {
+		var calls []statsCall
+		continued, _ := run(t,
+			newLogQuerySizeLimiterMiddleware(testEngineOpts, util_log.Logger, limits, statsHandler(hintedBytes, fmt.Errorf("stats failed"), &calls)),
+			context.Background(),
+			func(context.Context) (*logproto.HintTimeRanges, error) { return hints, nil },
+		)
+		require.False(t, continued)
+		require.Len(t, calls, 2)
+		require.Equal(t, hints, calls[1].hints)
+	})
+
+	t.Run("hints that stay over the limit reject with the hinted bytes", func(t *testing.T) {
+		var calls []statsCall
+		ctx := user.InjectOrgID(context.Background(), "foo")
+		ctx = WithLoglineHintLookup(ctx, func(context.Context) (*logproto.HintTimeRanges, error) { return hints, nil })
+		handler := newLogQuerySizeLimiterMiddleware(testEngineOpts, util_log.Logger, limits, statsHandler(200, nil, &calls)).Wrap(
+			queryrangebase.HandlerFunc(func(context.Context, queryrangebase.Request) (queryrangebase.Response, error) {
+				return &LokiResponse{Status: "success"}, nil
+			}),
+		)
+		_, err := handler.Do(ctx, request)
+		require.ErrorIs(t, err, logqlerr.ErrMaxQueryBytesRead)
+		require.Contains(t, err.Error(), "200 B")
+	})
+
+	t.Run("the query limits context stays unfiltered", func(t *testing.T) {
+		var calls []statsCall
+		ctx := querylimits.InjectQueryLimitsContextIntoContext(context.Background(), querylimits.Context{
+			Expr: query,
+			From: start.Add(-time.Hour),
+			To:   testTime,
+		})
+		continued, lookups := run(t,
+			newLogQuerySizeLimiterMiddleware(testEngineOpts, util_log.Logger, limits, statsHandler(hintedBytes, nil, &calls)),
+			ctx,
+			func(context.Context) (*logproto.HintTimeRanges, error) { return hints, nil },
+		)
+		require.False(t, continued)
+		require.Equal(t, 1, lookups)
+		var hintedCalls int
+		for _, call := range calls {
+			if call.hints != nil {
+				hintedCalls++
+				require.LessOrEqual(t, call.span, 2*time.Hour)
+			}
+		}
+		require.Equal(t, 1, hintedCalls)
+	})
+
+	for name, middleware := range map[string]func(queryrangebase.Handler) queryrangebase.Middleware{
+		"the querier byte limit does not recheck": func(stats queryrangebase.Handler) queryrangebase.Middleware {
+			return NewQuerierSizeLimiterMiddleware(testEngineOpts, util_log.Logger, limits, stats)
+		},
+		"the instant metric limiter does not recheck": func(stats queryrangebase.Handler) queryrangebase.Middleware {
+			return NewQuerySizeLimiterMiddleware(testEngineOpts, util_log.Logger, limits, stats)
+		},
+		"the metric range limiter does not recheck": func(stats queryrangebase.Handler) queryrangebase.Middleware {
+			return newSplitQuerySizeLimiterMiddleware(testEngineOpts, util_log.Logger, limits, nil, stats)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var calls []statsCall
+			continued, lookups := run(t,
+				middleware(statsHandler(hintedBytes, nil, &calls)),
+				context.Background(),
+				func(context.Context) (*logproto.HintTimeRanges, error) { return hints, nil },
+			)
+			require.False(t, continued)
+			require.Zero(t, lookups)
+			require.Len(t, calls, 1)
+			require.Nil(t, calls[0].hints)
+		})
+	}
 }
