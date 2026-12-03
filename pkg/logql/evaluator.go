@@ -453,11 +453,12 @@ func (ev *DefaultEvaluator) NewStepEvaluator(
 ) (StepEvaluator, error) {
 	switch e := expr.(type) {
 	case *syntax.VectorAggregationExpr:
-		if rangExpr, ok := e.Left.(*syntax.RangeAggregationExpr); ok && e.Operation == syntax.OpTypeSum {
+		if rangExpr, ok := e.Left.(*syntax.RangeAggregationExpr); ok && e.CanInjectVectorGrouping() {
 			sampleOrder := sampleOrderForExpr(ctx, e, ev.limits)
 
-			// if range expression is wrapped with a vector expression
-			// we should send the vector expression for allowing reducing labels at the source.
+			// The vector aggregation can push its grouping into the range aggregation, so send the
+			// vector expression. The extractor then uses the outer grouping to reduce the labels
+			// at the source.
 			nextEvFactory = SampleEvaluatorFunc(func(ctx context.Context, _ SampleEvaluatorFactory, _ syntax.SampleExpr, _ Params, rangeNC NodeContext) (StepEvaluator, error) {
 				keepsErroredLines, err := syntax.KeepsErroredLines(rangExpr.Left)
 				if err != nil {
