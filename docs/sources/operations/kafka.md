@@ -82,7 +82,22 @@ This section groups the relevant configuration blocks at a high level. For the f
 
 ## Authentication limitations
 
-The only Kafka authentication mechanism Loki supports today is **SASL PLAIN**, configured with `kafka_config.sasl_username` and `kafka_config.sasl_password`. Both fields must be set together, or both left empty.
+Loki supports the following Kafka SASL authentication mechanisms, selected with `kafka_config.sasl_mechanism` (CLI flag: `-kafka.sasl-mechanism`):
+
+- `PLAIN` (default)
+- `SCRAM-SHA-256`
+- `SCRAM-SHA-512`
+
+Set `kafka_config.sasl_username` and `kafka_config.sasl_password` together to enable SASL authentication, or leave both empty to disable it. Choose a mechanism that your Kafka brokers support. If you don't set `sasl_mechanism`, Loki uses `PLAIN`, preserving existing configurations.
+
+For example, to use SCRAM-SHA-512, add the following settings to your `kafka_config` block:
+
+```yaml
+kafka_config:
+  sasl_mechanism: SCRAM-SHA-512
+  sasl_username: <username>
+  sasl_password: <password>
+```
 
 Loki has no built-in Transport Layer Security (TLS) or mutual TLS (mTLS) configuration for the Kafka connection. If your organization requires an encrypted connection to Kafka, you must terminate TLS at the network layer, for example with a sidecar proxy or a load balancer in front of your Kafka brokers.
 
