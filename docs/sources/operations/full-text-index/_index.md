@@ -27,7 +27,6 @@ For example, consider a query for a trace ID across a cluster:
 
 Without the Full-Text Index, Loki finds log data matching `{cluster="prod"}`, then scans it for the trace ID. With the secondary index enabled, Loki looks up the search text and uses the resulting candidate time ranges to narrow that work. The normal LogQL pipeline still evaluates logs within those ranges.
 
-
 Configuration keys, command-line flags, component targets, and metric names use the `logline` identifier for the Full-Text Index.
 
 The Full-Text Index is most useful for searches for uncommon or unique text, such as trace IDs, request IDs, and error messages, across large amounts of data. By default, queries estimated to scan less than 10 GiB skip Full-Text Index lookups, as controlled by the tenant limit `logline_query_min_query_bytes_for_index`. Meeting this threshold does not guarantee a speedup. Common search text, short search values, and queries that match much of the selected data might not benefit enough to offset the index lookup cost.
