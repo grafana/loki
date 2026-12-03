@@ -239,7 +239,7 @@ func TestTSDBIndex_ForSeriesLabelsOutliveIndex(t *testing.T) {
 				path := setupPerTenantIndex(t, index.FormatV3, streams, t.TempDir(), time.Unix(0, 0))
 				idx, err := OpenShippableTSDB(path, index.MmapOptions{})
 				require.NoError(t, err)
-				return idx.(*TSDBFile).Index.(*TSDBIndex), func() {
+				return idx.(*TSDBFile).TSDBIndex, func() {
 					require.NoError(t, idx.Close())
 					require.NoError(t, os.Remove(path))
 				}

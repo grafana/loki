@@ -424,7 +424,7 @@ func (i *MultiIndex) openChunkCursors(ctx context.Context, userID string, from, 
 	err := i.forMatchingIndices(ctx, from, through, filter, func(_ context.Context, idx Index) error {
 		// The iterator may cancel its worker context once all callbacks finish.
 		// The cursor reads using the request context after iteration returns.
-		opened, err := openChunkCursors(ctx, idx, userID, from, through, filter, matchers...)
+		opened, err := idx.openChunkCursors(ctx, userID, from, through, filter, matchers...)
 		if err != nil {
 			return err
 		}

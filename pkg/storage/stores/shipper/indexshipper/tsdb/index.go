@@ -24,6 +24,9 @@ type Index interface {
 	SetChunkFilterer(chunkFilter chunk.RequestChunkFilterer)
 	Close() error
 	sharding.ForSeries
+	// openChunkCursors is called only for read-only stores containing shipped
+	// TSDB files. Adapters must forward it; in-memory indexes reject its use.
+	openChunkCursors(context.Context, string, model.Time, model.Time, index.FingerprintFilter, ...*labels.Matcher) ([]sharding.ChunkCursor, error)
 	// GetChunkRefs accepts an optional []ChunkRef argument.
 	// If not nil, it will use that slice to build the result,
 	// allowing us to avoid unnecessary allocations at the caller's discretion.
@@ -74,4 +77,8 @@ func (NoopIndex) Volume(_ context.Context, _ string, _, _ model.Time, _ VolumeAc
 
 func (NoopIndex) ForSeries(_ context.Context, _ string, _ index.FingerprintFilter, _ model.Time, _ model.Time, _ func(labels.Labels, model.Fingerprint, []index.ChunkMeta) (stop bool), _ ...*labels.Matcher) error {
 	return nil
+}
+
+func (NoopIndex) openChunkCursors(context.Context, string, model.Time, model.Time, index.FingerprintFilter, ...*labels.Matcher) ([]sharding.ChunkCursor, error) {
+	return nil, nil
 }

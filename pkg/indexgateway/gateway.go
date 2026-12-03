@@ -3,7 +3,6 @@ package indexgateway
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"math"
 	"net/http"
@@ -53,29 +52,42 @@ type BloomQuerier interface {
 type Gateway struct {
 	services.Service
 
-	indexQuerier IndexQuerier
-	bloomQuerier BloomQuerier
-	metrics      *Metrics
-	queryGate    gate.Gate
+	indexQuerier    IndexQuerier
+	bloomQuerier    BloomQuerier
+	metrics         *Metrics
+	queryGate       gate.Gate
+	useChunkCursors bool
 
 	cfg    Config
 	limits Limits
 	log    log.Logger
 }
 
+// NewIndexGatewayArgs contains the configuration and dependencies for an index gateway.
+type NewIndexGatewayArgs struct {
+	Config          Config
+	Limits          Limits
+	Logger          log.Logger
+	Registerer      prometheus.Registerer
+	IndexQuerier    IndexQuerier
+	UseChunkCursors bool
+	BloomQuerier    BloomQuerier
+}
+
 // NewIndexGateway instantiates a new Index Gateway and start its services.
 //
 // In case it is configured to be in ring mode, a Basic Service wrapping the ring client is started.
 // Otherwise, it starts an Idle Service that doesn't have lifecycle hooks.
-func NewIndexGateway(cfg Config, limits Limits, log log.Logger, r prometheus.Registerer, indexQuerier IndexQuerier, _ any, bloomQuerier BloomQuerier) (*Gateway, error) {
+func NewIndexGateway(args NewIndexGatewayArgs) (*Gateway, error) {
 	g := &Gateway{
-		indexQuerier: indexQuerier,
-		bloomQuerier: bloomQuerier,
-		cfg:          cfg,
-		limits:       limits,
-		log:          log,
-		metrics:      NewMetrics(r),
-		queryGate:    newQueryGate(cfg, r),
+		indexQuerier:    args.IndexQuerier,
+		bloomQuerier:    args.BloomQuerier,
+		cfg:             args.Config,
+		limits:          args.Limits,
+		log:             args.Logger,
+		metrics:         NewMetrics(args.Registerer),
+		queryGate:       newQueryGate(args.Config, args.Registerer),
+		useChunkCursors: args.UseChunkCursors,
 	}
 
 	g.Service = services.NewIdleService(nil, func(_ error) error {
@@ -477,26 +489,19 @@ func (g *Gateway) boundedShards(
 
 func (g *Gateway) planShardsFromStore(ctx context.Context, tenant string, req *logproto.ShardsRequest, predicate chunk.Predicate) (*logproto.ShardsResponse, bool, error) {
 	precompute := g.limits.TSDBPrecomputeChunks(tenant)
-	fallbackReason := fallbackUnsupported
-	if source, ok := g.indexQuerier.(sharding.ChunkCursorSource); ok {
+	if g.useChunkCursors {
 		lookupCtx, finish := index.TrackChunkCursorLookups(ctx)
-		cursors, err := source.OpenChunkCursors(lookupCtx, tenant, req.From, req.Through, predicate.Matchers...)
-		if err == nil {
-			g.metrics.shardPlanningFiles.Observe(float64(len(cursors)))
-			resp, err := planShardsFromCursors(ctx, req, precompute, cursors)
-			if !errors.Is(err, errUnorderedChunkCursor) {
-				finish(err)
-				return resp, true, err
-			}
-			fallbackReason = fallbackOutOfOrder
-		} else if !errors.Is(err, sharding.ErrChunkCursorsUnsupported) {
+		cursors, err := g.indexQuerier.OpenChunkCursors(lookupCtx, tenant, req.From, req.Through, predicate.Matchers...)
+		if err != nil {
 			finish(err)
 			return nil, false, err
 		}
+		g.metrics.shardPlanningFiles.Observe(float64(len(cursors)))
+		resp, err := planShardsFromCursors(ctx, req, precompute, cursors)
+		finish(err)
+		return resp, true, err
 	}
-	g.metrics.shardPlanningFallbacks.WithLabelValues(fallbackReason).Inc()
-	trace.SpanFromContext(ctx).AddEvent("shard planning fallback", trace.WithAttributes(attribute.String("reason", fallbackReason)))
-	// Use the legacy chunk lookup when the store can't return refs in order.
+	// Use the full lookup when cursors are disabled.
 	refs, err := g.indexQuerier.GetChunkRefsWithSizingInfo(ctx, tenant, req.From, req.Through, predicate)
 	if err != nil {
 		return nil, false, err

@@ -20,6 +20,7 @@ import (
 	"github.com/grafana/loki/v3/pkg/storage/stores/index/seriesvolume"
 	shipperindex "github.com/grafana/loki/v3/pkg/storage/stores/shipper/indexshipper/index"
 	"github.com/grafana/loki/v3/pkg/storage/stores/shipper/indexshipper/tsdb/index"
+	"github.com/grafana/loki/v3/pkg/storage/stores/shipper/indexshipper/tsdb/sharding"
 	"github.com/grafana/loki/v3/pkg/util"
 	util_log "github.com/grafana/loki/v3/pkg/util/log"
 )
@@ -51,13 +52,13 @@ func RebuildWithVersion(ctx context.Context, path string, desiredVer int) (shipp
 		}
 	}()
 
-	currVer := indexFile.(*TSDBFile).Index.(*TSDBIndex).reader.(index.Reader).Version()
+	currVer := indexFile.(*TSDBFile).fileReader.Version()
 	if currVer == desiredVer {
 		return nil, ErrAlreadyOnDesiredVersion
 	}
 
 	builder := NewBuilder(desiredVer)
-	err = indexFile.(*TSDBFile).Index.(*TSDBIndex).ForSeries(ctx, "", nil, 0, math.MaxInt64, func(lbls labels.Labels, fp model.Fingerprint, chks []index.ChunkMeta) (stop bool) {
+	err = indexFile.(*TSDBFile).ForSeries(ctx, "", nil, 0, math.MaxInt64, func(lbls labels.Labels, fp model.Fingerprint, chks []index.ChunkMeta) (stop bool) {
 		builder.AddSeries(lbls, fp, chks)
 		return false
 	}, labels.MustNewMatcher(labels.MatchEqual, "", ""))
@@ -89,11 +90,10 @@ type TSDBFile struct {
 	// reuse Identifier for resolving locations
 	Identifier
 
-	// reuse TSDBIndex for reading
-	Index
-
-	// to sastisfy Reader() and Close() methods
-	getRawFileReader GetRawFileReaderFunc
+	// Every shipped file contains an immutable TSDB index. Keep the on-disk
+	// reader contract, which includes ordered scans, separate from head readers.
+	*TSDBIndex
+	fileReader index.Reader
 
 	// shard is the fingerprint range of the file when its name says it is one
 	// of several shards of its table (see SingleTenantTSDBIdentifier.Shard).
@@ -159,16 +159,17 @@ func openShippableTSDBWithPostingsCache(p string, opts index.ReaderOptions, post
 }
 
 func newShippableTSDBFile(id Identifier, opts index.ReaderOptions, postingsCache *postingsCache, identity string) (*TSDBFile, error) {
-	idx, getRawFileReader, err := NewTSDBIndexFromFile(id.Path(), opts)
+	reader, err := opts.OpenReader(id.Path())
 	if err != nil {
 		return nil, err
 	}
+	idx := NewTSDBIndex(reader)
 	idx.setPostingsCache(postingsCache, identity)
 
 	file := &TSDBFile{
-		Identifier:       id,
-		Index:            idx,
-		getRawFileReader: getRawFileReader,
+		Identifier: id,
+		TSDBIndex:  idx,
+		fileReader: reader,
 	}
 	file.shard = shardOfIdentifier(id)
 	return file, err
@@ -186,7 +187,7 @@ func (f *TSDBFile) Close() error {
 	if !closeReader {
 		return nil
 	}
-	return f.Index.Close()
+	return f.TSDBIndex.Close()
 }
 
 func (f *TSDBFile) releaseCursor() {
@@ -197,14 +198,14 @@ func (f *TSDBFile) releaseCursor() {
 	if closeReader {
 		// The file owner already requested closure. Report a shutdown error
 		// here since that Close call has returned.
-		if err := f.Index.Close(); err != nil {
+		if err := f.TSDBIndex.Close(); err != nil {
 			level.Error(util_log.Logger).Log("msg", "failed to close retired TSDB index reader", "err", err)
 		}
 	}
 }
 
 func (f *TSDBFile) Reader() (io.ReadSeekCloser, error) {
-	return f.getRawFileReader()
+	return f.fileReader.RawFileReader()
 }
 
 // nolint
@@ -652,4 +653,10 @@ func cloneStringList(strs []string) []string {
 		res = append(res, strings.Clone(str))
 	}
 	return res
+}
+
+func (*TSDBIndex) openChunkCursors(context.Context, string, model.Time, model.Time, index.FingerprintFilter, ...*labels.Matcher) ([]sharding.ChunkCursor, error) {
+	// A bare TSDBIndex can wrap a mutable head and has no file lease. Only
+	// TSDBFile exposes ordered cursors with the required lifetime guarantees.
+	return nil, errors.New("ordered chunk cursors require a TSDBFile")
 }

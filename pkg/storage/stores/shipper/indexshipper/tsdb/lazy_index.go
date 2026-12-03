@@ -9,6 +9,7 @@ import (
 	"github.com/grafana/loki/v3/pkg/logproto"
 	"github.com/grafana/loki/v3/pkg/storage/chunk"
 	"github.com/grafana/loki/v3/pkg/storage/stores/shipper/indexshipper/tsdb/index"
+	"github.com/grafana/loki/v3/pkg/storage/stores/shipper/indexshipper/tsdb/sharding"
 )
 
 // Index adapter for a function which returns an index when queried.
@@ -88,4 +89,12 @@ func (f LazyIndex) ForSeries(ctx context.Context, userID string, fpFilter index.
 		return err
 	}
 	return i.ForSeries(ctx, userID, fpFilter, from, through, fn, matchers...)
+}
+
+func (f LazyIndex) openChunkCursors(ctx context.Context, userID string, from, through model.Time, filter index.FingerprintFilter, matchers ...*labels.Matcher) ([]sharding.ChunkCursor, error) {
+	i, err := f()
+	if err != nil {
+		return nil, err
+	}
+	return i.openChunkCursors(ctx, userID, from, through, filter, matchers...)
 }

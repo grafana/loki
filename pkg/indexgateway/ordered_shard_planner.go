@@ -11,9 +11,6 @@ import (
 	"github.com/grafana/loki/v3/pkg/storage/stores/shipper/indexshipper/tsdb/sharding"
 )
 
-// Use the legacy lookup if a cursor violates its ordering guarantee.
-var errUnorderedChunkCursor = errors.New("chunk cursor returned a key out of order")
-
 type cursorChunk struct {
 	file int
 	ref  logproto.ChunkRefWithSizingInfo
@@ -43,11 +40,7 @@ func planShardsFromCursors(ctx context.Context, req *logproto.ShardsRequest, pre
 	defer func() {
 		if closeErr := sharding.CloseChunkCursors(cursors); closeErr != nil {
 			resp = nil
-			if errors.Is(err, errUnorderedChunkCursor) {
-				err = closeErr
-			} else {
-				err = errors.Join(err, closeErr)
-			}
+			err = errors.Join(err, closeErr)
 		}
 	}()
 	return planShardResponse(ctx, req, precompute, func(add func(logproto.ChunkRefWithSizingInfo) error) error {
@@ -74,7 +67,7 @@ func planShardsFromCursors(ctx context.Context, req *logproto.ShardsRequest, pre
 			}
 			head := h[0]
 			if haveLast && head.ref.Less(last) {
-				return errUnorderedChunkCursor
+				panic("chunk cursor returned a key out of order")
 			}
 			if !haveLast || head.ref.ChunkRef != last {
 				if err := add(head.ref); err != nil {

@@ -161,7 +161,12 @@ func (s *fakeShardsServer) Send(*logproto.ShardsResponse) error { return nil }
 
 func newGatedGateway(t *testing.T, cfg Config) *Gateway {
 	t.Helper()
-	gw, err := NewIndexGateway(cfg, mockLimits{}, util_log.Logger, prometheus.NewRegistry(), nil, nil, nil)
+	gw, err := NewIndexGateway(NewIndexGatewayArgs{
+		Config:     cfg,
+		Limits:     mockLimits{},
+		Logger:     util_log.Logger,
+		Registerer: prometheus.NewRegistry(),
+	})
 	require.NoError(t, err)
 	return gw
 }
@@ -282,10 +287,16 @@ func (panickingQuerier) GetSeries(context.Context, string, model.Time, model.Tim
 }
 
 func TestQueryGate_SlotReleasedOnHandlerPanic(t *testing.T) {
-	gw, err := NewIndexGateway(Config{
-		MaxConcurrent:             1,
-		MaxConcurrentQueueTimeout: 50 * time.Millisecond,
-	}, mockLimits{}, util_log.Logger, prometheus.NewRegistry(), panickingQuerier{}, nil, nil)
+	gw, err := NewIndexGateway(NewIndexGatewayArgs{
+		Config: Config{
+			MaxConcurrent:             1,
+			MaxConcurrentQueueTimeout: 50 * time.Millisecond,
+		},
+		Limits:       mockLimits{},
+		Logger:       util_log.Logger,
+		Registerer:   prometheus.NewRegistry(),
+		IndexQuerier: panickingQuerier{},
+	})
 	require.NoError(t, err)
 
 	ctx := user.InjectOrgID(context.Background(), "test")

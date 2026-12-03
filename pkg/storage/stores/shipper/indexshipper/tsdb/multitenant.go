@@ -98,5 +98,5 @@ func (m *MultiTenantIndex) ForSeries(ctx context.Context, userID string, fpFilte
 }
 
 func (m *MultiTenantIndex) openChunkCursors(ctx context.Context, userID string, from, through model.Time, filter index.FingerprintFilter, matchers ...*labels.Matcher) ([]sharding.ChunkCursor, error) {
-	return openChunkCursors(ctx, m.idx, userID, from, through, filter, withTenantLabelMatcher(userID, matchers)...)
+	return m.idx.openChunkCursors(ctx, userID, from, through, filter, withTenantLabelMatcher(userID, matchers)...)
 }

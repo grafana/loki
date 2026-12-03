@@ -2,6 +2,7 @@ package tsdb
 
 import (
 	"context"
+	"io/fs"
 	"os"
 	"testing"
 	"time"
@@ -66,7 +67,7 @@ func testFileChunkCursorSurvivesIndexRemoval(t *testing.T, opts index.ReaderOpti
 	require.Empty(t, empty)
 	require.Zero(t, file.leases)
 
-	gap, err := openChunkCursors(t.Context(), common, "synthetic-a", 21, 29, nil,
+	gap, err := common.openChunkCursors(t.Context(), "synthetic-a", 21, 29, nil,
 		labels.MustNewMatcher(labels.MatchEqual, "instance", "two"),
 		labels.MustNewMatcher(labels.MatchEqual, "variant", ""),
 	)
@@ -94,7 +95,7 @@ func testFileChunkCursorSurvivesIndexRemoval(t *testing.T, opts index.ReaderOpti
 	require.NoError(t, file.Close())
 	require.NoError(t, os.Remove(id.Path()))
 	_, err = client.OpenChunkCursors(t.Context(), "synthetic-a", 15, 45, labels.MustNewMatcher(labels.MatchEqual, "app", "test"))
-	require.ErrorIs(t, err, sharding.ErrChunkCursorsUnsupported)
+	require.ErrorIs(t, err, fs.ErrClosed)
 
 	// Read the first label-filtered series after unlinking, while its label
 	// value symbols are still cold in the streaming reader's cache.

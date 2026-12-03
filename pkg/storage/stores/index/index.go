@@ -44,6 +44,11 @@ type StatsReader interface {
 	// which is used in bloom-filter accelerated sharding calculation optimization.
 	HasForSeries(from, through model.Time) (sharding.ForSeries, bool)
 
+	// OpenChunkCursors opens ordered cursors for shard planning on read-only
+	// stores. On success the caller owns and must close the cursors. On failure
+	// the index closes every cursor it opened.
+	OpenChunkCursors(ctx context.Context, tenant string, from, through model.Time, matchers ...*labels.Matcher) ([]sharding.ChunkCursor, error)
+
 	// HasChunkSizingInfo tells whether the index type for the given period supports listing chunks with their sizing info
 	HasChunkSizingInfo(from, through model.Time) bool
 	// GetChunkRefsWithSizingInfo should only be called after if HasChunkSizingInfo acknowledges that underlying index supports listing chunks with sizing info
@@ -335,12 +340,8 @@ func TrackChunkCursorLookups(ctx context.Context) (context.Context, func(error))
 	}
 }
 
-// OpenChunkCursors opens ordered chunk cursors when the underlying index supports them.
+// OpenChunkCursors records lookup timing through consuming and closing the cursors.
 func (m MonitoredReaderWriter) OpenChunkCursors(ctx context.Context, tenant string, from, through model.Time, matchers ...*labels.Matcher) ([]sharding.ChunkCursor, error) {
-	source, ok := m.rw.(sharding.ChunkCursorSource)
-	if !ok {
-		return nil, sharding.ErrChunkCursorsUnsupported
-	}
 	// Schema stores are visited in sequence. Any parallel file opens happen
 	// below this wrapper.
 	if lookups, ok := ctx.Value(chunkCursorLookupTimingKey{}).(*[]func(error)); ok {
@@ -349,5 +350,5 @@ func (m MonitoredReaderWriter) OpenChunkCursors(ctx context.Context, tenant stri
 			instrument.NewHistogramCollector(m.metrics.indexQueryLatency).After(ctx, chunkRefsWithSizingInfoOperation, instrument.ErrorCode(err), start)
 		})
 	}
-	return source.OpenChunkCursors(ctx, tenant, from, through, matchers...)
+	return m.rw.OpenChunkCursors(ctx, tenant, from, through, matchers...)
 }

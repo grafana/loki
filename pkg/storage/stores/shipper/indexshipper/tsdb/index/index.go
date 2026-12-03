@@ -1699,10 +1699,10 @@ func (r *ByteSliceReader) NewSeriesScan() SeriesScan {
 
 // NewOrderedChunkScan returns a scan that can look ahead at the fingerprint
 // before decoding the current series.
-func (r *ByteSliceReader) NewOrderedChunkScan() *OrderedChunkScan {
+func (r *ByteSliceReader) NewOrderedChunkScan() (*OrderedChunkScan, error) {
 	return &OrderedChunkScan{
 		readRecord: r.seriesRecord, version: r.version, decoder: r.dec, lookupSymbol: r.dec.LookupSymbol,
-	}
+	}, nil
 }
 
 // byteSliceSeriesScan forwards straight to its ByteSliceReader.

@@ -3,6 +3,7 @@ package tsdb
 import (
 	"container/heap"
 	"context"
+	"io/fs"
 
 	"github.com/prometheus/common/model"
 	"github.com/prometheus/prometheus/model/labels"
@@ -13,36 +14,16 @@ import (
 	"github.com/grafana/loki/v3/pkg/storage/stores/shipper/indexshipper/tsdb/sharding"
 )
 
-type chunkCursorSource interface {
-	openChunkCursors(context.Context, string, model.Time, model.Time, index.FingerprintFilter, ...*labels.Matcher) ([]sharding.ChunkCursor, error)
-}
-
-func openChunkCursors(ctx context.Context, idx Index, tenant string, from, through model.Time, filter index.FingerprintFilter, matchers ...*labels.Matcher) ([]sharding.ChunkCursor, error) {
-	source, ok := idx.(chunkCursorSource)
-	if !ok {
-		return nil, sharding.ErrChunkCursorsUnsupported
-	}
-	return source.openChunkCursors(ctx, tenant, from, through, filter, matchers...)
-}
-
 func (f *TSDBFile) openChunkCursors(ctx context.Context, tenant string, from, through model.Time, filter index.FingerprintFilter, matchers ...*labels.Matcher) ([]sharding.ChunkCursor, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	tsdb, ok := f.Index.(*TSDBIndex)
-	if !ok {
-		return nil, sharding.ErrChunkCursorsUnsupported
-	}
-	switch tsdb.reader.(type) {
-	case *index.ByteSliceReader, *index.StreamReader:
-	default:
-		return nil, sharding.ErrChunkCursorsUnsupported
-	}
+	tsdb := f.TSDBIndex
 
 	f.leaseMu.Lock()
 	if f.closed {
 		f.leaseMu.Unlock()
-		return nil, sharding.ErrChunkCursorsUnsupported
+		return nil, fs.ErrClosed
 	}
 	f.leases++
 	f.leaseMu.Unlock()
@@ -59,18 +40,10 @@ func (f *TSDBFile) openChunkCursors(ctx context.Context, tenant string, from, th
 		return nil, err
 	}
 
-	var scan *index.OrderedChunkScan
-	if streaming, ok := tsdb.reader.(*index.StreamReader); ok {
-		// Keep a file handle open until the cursor closes so it can keep
-		// reading if the file is removed from the cache.
-		streamScan, err := streaming.NewPinnedSeriesScan()
-		if err != nil {
-			f.releaseCursor()
-			return nil, err
-		}
-		scan = streamScan
-	} else {
-		scan = tsdb.reader.(*index.ByteSliceReader).NewOrderedChunkScan()
+	scan, err := f.fileReader.NewOrderedChunkScan()
+	if err != nil {
+		f.releaseCursor()
+		return nil, err
 	}
 	var filterer chunk.Filterer
 	if requestFilter := tsdb.getChunkFilter(); requestFilter != nil {

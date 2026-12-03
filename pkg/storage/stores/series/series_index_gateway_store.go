@@ -161,3 +161,8 @@ func (c *IndexGatewayClientStore) HasForSeries(_, _ model.Time) (sharding.ForSer
 func (c *IndexGatewayClientStore) HasChunkSizingInfo(_, _ model.Time) bool {
 	return false
 }
+
+// OpenChunkCursors is unavailable over RPC; shard planning runs on the gateway.
+func (*IndexGatewayClientStore) OpenChunkCursors(context.Context, string, model.Time, model.Time, ...*labels.Matcher) ([]sharding.ChunkCursor, error) {
+	return nil, fmt.Errorf("ordered chunk cursors must be opened on the index gateway")
+}

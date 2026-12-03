@@ -344,15 +344,11 @@ func (c CompositeStore) HasChunkSizingInfo(from, through model.Time) bool {
 	return allStoresHaveChunkSizingInfo
 }
 
-// OpenChunkCursors opens ordered chunk cursors across all matching schema periods.
+// OpenChunkCursors opens cursors across the schema periods covered by the query.
 func (c CompositeStore) OpenChunkCursors(ctx context.Context, tenant string, from, through model.Time, matchers ...*labels.Matcher) ([]sharding.ChunkCursor, error) {
 	var cursors []sharding.ChunkCursor
 	err := c.forStores(ctx, from, through, func(ctx context.Context, from, through model.Time, store Store) error {
-		source, ok := store.(sharding.ChunkCursorSource)
-		if !ok {
-			return sharding.ErrChunkCursorsUnsupported
-		}
-		opened, err := source.OpenChunkCursors(ctx, tenant, from, through, matchers...)
+		opened, err := store.OpenChunkCursors(ctx, tenant, from, through, matchers...)
 		if err != nil {
 			return err
 		}

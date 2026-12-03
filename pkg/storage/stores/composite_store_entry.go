@@ -35,15 +35,6 @@ type compositeStoreEntry struct {
 	Store
 }
 
-// OpenChunkCursors delegates cursor creation to the store for this schema period.
-func (c compositeStoreEntry) OpenChunkCursors(ctx context.Context, userID string, from, through model.Time, matchers ...*labels.Matcher) ([]sharding.ChunkCursor, error) {
-	source, ok := c.Store.(sharding.ChunkCursorSource)
-	if !ok {
-		return nil, sharding.ErrChunkCursorsUnsupported
-	}
-	return source.OpenChunkCursors(ctx, userID, from, through, matchers...)
-}
-
 type storeEntry struct {
 	limits      StoreLimits
 	stop        func()
@@ -213,7 +204,7 @@ func (c *storeEntry) HasChunkSizingInfo(from, through model.Time) bool {
 	return c.indexReader.HasChunkSizingInfo(from, through)
 }
 
-// OpenChunkCursors validates the query range and opens cursors on its index.
+// OpenChunkCursors validates the query range before opening index cursors.
 func (c *storeEntry) OpenChunkCursors(ctx context.Context, userID string, from, through model.Time, matchers ...*labels.Matcher) ([]sharding.ChunkCursor, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -222,11 +213,7 @@ func (c *storeEntry) OpenChunkCursors(ctx context.Context, userID string, from, 
 	if err != nil || shortcut {
 		return nil, err
 	}
-	source, ok := c.indexReader.(sharding.ChunkCursorSource)
-	if !ok {
-		return nil, sharding.ErrChunkCursorsUnsupported
-	}
-	return source.OpenChunkCursors(ctx, userID, from, through, matchers...)
+	return c.indexReader.OpenChunkCursors(ctx, userID, from, through, matchers...)
 }
 
 func (c *storeEntry) GetChunkRefsWithSizingInfo(ctx context.Context, userID string, from, through model.Time, predicate chunk.Predicate) ([]logproto.ChunkRefWithSizingInfo, error) {

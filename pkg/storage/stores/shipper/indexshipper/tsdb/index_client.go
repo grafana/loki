@@ -380,5 +380,5 @@ func (c *IndexClient) OpenChunkCursors(ctx context.Context, userID string, from,
 	if err != nil {
 		return nil, err
 	}
-	return openChunkCursors(ctx, c.idx, userID, from, through, filter, cleaned...)
+	return c.idx.openChunkCursors(ctx, userID, from, through, filter, cleaned...)
 }

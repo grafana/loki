@@ -54,11 +54,11 @@ func (s *StreamReader) NewSeriesScan() SeriesScan {
 	}
 }
 
-// NewPinnedSeriesScan opens a chunk scan that keeps the underlying file open
+// NewOrderedChunkScan opens a chunk scan that keeps the underlying file open
 // through cache eviction. Series data and label symbol reads share its handle.
 // The caller must open the scan while the reader's file is still present and
 // close the scan when it is done.
-func (s *StreamReader) NewPinnedSeriesScan() (*OrderedChunkScan, error) {
+func (s *StreamReader) NewOrderedChunkScan() (*OrderedChunkScan, error) {
 	factory, err := s.factory.Pin()
 	if err != nil {
 		return nil, err

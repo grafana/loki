@@ -95,10 +95,6 @@ func TestOrderedShardPlannerErrorsCloseEveryCursor(t *testing.T) {
 		err    error
 	}{
 		{name: "index error", cursor: &indexgateway.TestChunkCursor{ReadErr: sentinel}, err: sentinel},
-		{name: "out of order", cursor: &indexgateway.TestChunkCursor{Refs: []logproto.ChunkRefWithSizingInfo{
-			{ChunkRef: logproto.ChunkRef{Fingerprint: 1, From: 10}},
-			{ChunkRef: logproto.ChunkRef{Fingerprint: 1, From: 0}},
-		}}, err: indexgateway.ErrUnorderedChunkCursorForTest},
 		{name: "canceled", ctx: func(ctx context.Context) context.Context {
 			canceled, cancel := context.WithCancel(ctx)
 			cancel()
@@ -118,6 +114,23 @@ func TestOrderedShardPlannerErrorsCloseEveryCursor(t *testing.T) {
 			require.True(t, other.Closed)
 		})
 	}
+}
+
+func TestOrderedShardPlannerPanicsOnUnorderedCursor(t *testing.T) {
+	unordered := &indexgateway.TestChunkCursor{Refs: []logproto.ChunkRefWithSizingInfo{
+		{ChunkRef: logproto.ChunkRef{Fingerprint: 1, From: 10}},
+		{ChunkRef: logproto.ChunkRef{Fingerprint: 1, From: 0}},
+	}}
+	// Keep another cursor active to check deferred cleanup on the panic path.
+	other := &indexgateway.TestChunkCursor{Refs: []logproto.ChunkRefWithSizingInfo{
+		{ChunkRef: logproto.ChunkRef{Fingerprint: 2}},
+	}}
+
+	require.PanicsWithValue(t, "chunk cursor returned a key out of order", func() {
+		_, _ = indexgateway.PlanShardsFromCursorsForTest(t.Context(), &logproto.ShardsRequest{}, false, []sharding.ChunkCursor{unordered, other})
+	})
+	require.True(t, unordered.Closed)
+	require.True(t, other.Closed)
 }
 
 func TestOrderedShardPlannerFingerprintCollisions(t *testing.T) {

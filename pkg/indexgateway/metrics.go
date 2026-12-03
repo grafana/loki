@@ -13,16 +13,12 @@ import (
 const (
 	routeChunkRefs = "chunk_refs"
 	routeShards    = "shards"
-
-	fallbackUnsupported = "unsupported"
-	fallbackOutOfOrder  = "out_of_order"
 )
 
 type Metrics struct {
-	preFilterChunks        *prometheus.HistogramVec
-	postFilterChunks       *prometheus.HistogramVec
-	shardPlanningFiles     prometheus.Histogram
-	shardPlanningFallbacks *prometheus.CounterVec
+	preFilterChunks    *prometheus.HistogramVec
+	postFilterChunks   *prometheus.HistogramVec
+	shardPlanningFiles prometheus.Histogram
 }
 
 func NewMetrics(r prometheus.Registerer) *Metrics {
@@ -33,14 +29,6 @@ func NewMetrics(r prometheus.Registerer) *Metrics {
 		Name:      "pinned_files",
 		Help:      "Open file handles shared by ordered streaming TSDB scans.",
 	}, func() float64 { return float64(streamenc.PinnedFileCount()) })
-	fallbacks := metrics.NewCounterVec(prometheus.CounterOpts{
-		Namespace: constants.Loki,
-		Subsystem: "index_gateway",
-		Name:      "shard_planning_fallbacks_total",
-		Help:      "Number of shard plans that fall back to the full chunk reference lookup.",
-	}, []string{"reason"})
-	fallbacks.WithLabelValues(fallbackUnsupported)
-	fallbacks.WithLabelValues(fallbackOutOfOrder)
 	return &Metrics{
 		preFilterChunks: metrics.NewHistogramVec(prometheus.HistogramOpts{
 			Namespace: constants.Loki,
@@ -65,6 +53,5 @@ func NewMetrics(r prometheus.Registerer) *Metrics {
 			NativeHistogramMaxBucketNumber:  100,
 			NativeHistogramMinResetDuration: time.Hour,
 		}),
-		shardPlanningFallbacks: fallbacks,
 	}
 }

@@ -9,8 +9,6 @@ import (
 	"time"
 
 	"github.com/grafana/dskit/user"
-	"github.com/prometheus/client_golang/prometheus"
-	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/prometheus/common/model"
 	"github.com/prometheus/prometheus/model/labels"
 	"github.com/stretchr/testify/mock"
@@ -48,7 +46,11 @@ func TestVolume(t *testing.T) {
 		{Name: "bar", Volume: 38},
 	}}, nil)
 
-	gateway, err := NewIndexGateway(Config{}, mockLimits{}, util_log.Logger, nil, indexQuerier, nil, nil)
+	gateway, err := NewIndexGateway(NewIndexGatewayArgs{
+		Limits:       mockLimits{},
+		Logger:       util_log.Logger,
+		IndexQuerier: indexQuerier,
+	})
 	require.NoError(t, err)
 
 	ctx := user.InjectOrgID(context.Background(), "test")
@@ -77,6 +79,10 @@ func (i *indexQuerierMock) Volume(_ context.Context, userID string, from, throug
 	}
 
 	return args.Get(0).(*logproto.VolumeResponse), args.Error(1)
+}
+
+func (i *indexQuerierMock) OpenChunkCursors(context.Context, string, model.Time, model.Time, ...*labels.Matcher) ([]sharding.ChunkCursor, error) {
+	return nil, nil
 }
 
 func (i *indexQuerierMock) HasChunkSizingInfo(from, through model.Time) bool {
@@ -362,7 +368,11 @@ func (s *mockGetShardsServer) RecvMsg(_ any) error            { panic("unused") 
 func sendShards(t *testing.T, indexQuerier IndexQuerier, tenant string, precomputeChunks bool, req *logproto.ShardsRequest) *logproto.ShardsResponse {
 	t.Helper()
 
-	gateway, err := NewIndexGateway(Config{}, mockLimits{precomputeChunks: precomputeChunks}, util_log.Logger, nil, indexQuerier, nil, nil)
+	gateway, err := NewIndexGateway(NewIndexGatewayArgs{
+		Limits:       mockLimits{precomputeChunks: precomputeChunks},
+		Logger:       util_log.Logger,
+		IndexQuerier: indexQuerier,
+	})
 	require.NoError(t, err)
 
 	server := &mockGetShardsServer{ctx: user.InjectOrgID(context.Background(), tenant)}
@@ -674,7 +684,11 @@ func TestGetShardsIndexErrorDoesNotSendPartialResponse(t *testing.T) {
 	q := newIngesterQuerierMock()
 	q.On("HasChunkSizingInfo", model.Time(1), model.Time(2)).Return(true)
 	q.On("GetChunkRefsWithSizingInfo", "fake", model.Time(1), model.Time(2)).Return(nil, sentinel).Once()
-	gateway, err := NewIndexGateway(Config{}, mockLimits{}, util_log.Logger, nil, q, nil, nil)
+	gateway, err := NewIndexGateway(NewIndexGatewayArgs{
+		Limits:       mockLimits{},
+		Logger:       util_log.Logger,
+		IndexQuerier: q,
+	})
 	require.NoError(t, err)
 	server := &mockGetShardsServer{ctx: user.InjectOrgID(context.Background(), "fake")}
 	err = gateway.GetShards(&logproto.ShardsRequest{From: 1, Through: 2, Query: `{app="test"}`}, server)
@@ -685,9 +699,8 @@ func TestGetShardsIndexErrorDoesNotSendPartialResponse(t *testing.T) {
 
 // Expose the planners to external tests, which can import the TSDB package.
 var (
-	BuildShardsResponseForTest     = buildShardsResponse
-	PlanShardsFromCursorsForTest   = planShardsFromCursors
-	ErrUnorderedChunkCursorForTest = errUnorderedChunkCursor
+	BuildShardsResponseForTest   = buildShardsResponse
+	PlanShardsFromCursorsForTest = planShardsFromCursors
 )
 
 // TestChunkCursor provides an in-memory cursor for the planner and gateway tests.
@@ -696,7 +709,6 @@ type TestChunkCursor struct {
 	next    int
 	Closed  bool
 	ReadErr error
-	onClose func()
 }
 
 func (c *TestChunkCursor) Next() bool {
@@ -709,9 +721,6 @@ func (c *TestChunkCursor) Next() bool {
 func (c *TestChunkCursor) At() logproto.ChunkRefWithSizingInfo { return c.Refs[c.next-1] }
 func (c *TestChunkCursor) Err() error                          { return c.ReadErr }
 func (c *TestChunkCursor) Close() error {
-	if c.onClose != nil {
-		c.onClose()
-	}
 	c.Closed = true
 	return nil
 }
@@ -736,7 +745,7 @@ func (q *orderedIndexReader) GetChunkRefsWithSizingInfo(context.Context, string,
 	return q.legacyRefs, nil
 }
 
-func TestGatewayOrderedShardsAndFallback(t *testing.T) {
+func TestGatewayShardPlanning(t *testing.T) {
 	req := &logproto.ShardsRequest{From: 1, Through: 100, Query: `{app="synthetic"} |= "test"`, TargetBytesPerShard: 10 << 20}
 	predicate, err := ExtractShardRequestMatchersAndAST(req.Query)
 	require.NoError(t, err)
@@ -745,71 +754,47 @@ func TestGatewayOrderedShardsAndFallback(t *testing.T) {
 	legacyRefs := []logproto.ChunkRefWithSizingInfo{one, two}
 	readFailure := errors.New("index read failed")
 	for _, tc := range []struct {
-		name           string
-		refs           []logproto.ChunkRefWithSizingInfo
-		openErr        error
-		readErr        error
-		wantErr        error
-		fallbackReason string
+		name     string
+		refs     []logproto.ChunkRefWithSizingInfo
+		openErr  error
+		writable bool
+		readErr  error
+		wantErr  error
 	}{
 		{name: "ordered", refs: legacyRefs},
-		{name: "unsupported", openErr: sharding.ErrChunkCursorsUnsupported, fallbackReason: "unsupported"},
-		{name: "misordered cursor", refs: []logproto.ChunkRefWithSizingInfo{two, one}, fallbackReason: "out_of_order"},
+		{name: "writable store", writable: true},
 		{name: "open error", openErr: readFailure, wantErr: readFailure},
 		{name: "read error", readErr: readFailure, wantErr: readFailure},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			reg := prometheus.NewRegistry()
-			cursor := &TestChunkCursor{Refs: tc.refs, ReadErr: tc.readErr, onClose: func() {
-				families, err := reg.Gather()
-				require.NoError(t, err)
-				require.Empty(t, families, "lookup timing must include closing the cursor")
-			}}
+			cursor := &TestChunkCursor{Refs: tc.refs, ReadErr: tc.readErr}
 			source := &orderedIndexReader{cursor: cursor, openErr: tc.openErr, legacyRefs: legacyRefs}
-			indexReg := prometheus.WrapRegistererWith(prometheus.Labels{"component": "synthetic"}, reg)
 			limits := mockLimits{precomputeChunks: true}
 			store := stores.NewCompositeStore(limits)
-			store.AddStore(0, nil, index.NewMonitoredReaderWriter(source, indexReg), nil, nil)
-			gateway, err := NewIndexGateway(Config{}, limits, util_log.Logger, nil, store, nil, nil)
+			store.AddStore(0, nil, index.NewMonitoredReaderWriter(source, nil), nil, nil)
+			gateway, err := NewIndexGateway(NewIndexGatewayArgs{
+				Limits:          limits,
+				Logger:          util_log.Logger,
+				IndexQuerier:    store,
+				UseChunkCursors: !tc.writable,
+			})
 			require.NoError(t, err)
 
 			resp, ordered, err := gateway.planShardsFromStore(t.Context(), "synthetic", req, predicate)
-			statusCode := "200"
 			if tc.wantErr != nil {
 				require.ErrorIs(t, err, tc.wantErr)
 				require.Nil(t, resp)
-				statusCode = "500"
 			} else {
 				require.NoError(t, err)
-				require.Equal(t, tc.fallbackReason == "", ordered)
+				require.Equal(t, !tc.writable, ordered)
 				require.Equal(t, []logproto.ChunkRefGroup{{Refs: []*logproto.ChunkRef{&one.ChunkRef, &two.ChunkRef}}}, resp.ChunkGroups)
 			}
-			require.Equal(t, tc.openErr == nil, cursor.Closed)
-			for _, reason := range []string{"unsupported", "out_of_order"} {
-				want := 0.0
-				if tc.fallbackReason == reason {
-					want = 1
-				}
-				require.Equal(t, want, testutil.ToFloat64(gateway.metrics.shardPlanningFallbacks.WithLabelValues(reason)))
-			}
-			if tc.fallbackReason != "" {
-				require.Equal(t, 1, source.legacyCalls)
+			require.Equal(t, !tc.writable && tc.openErr == nil, cursor.Closed)
+			if tc.writable {
+				require.Equal(t, 1, source.legacyCalls, "writable stores cannot use the cursor path")
 			} else {
-				require.Zero(t, source.legacyCalls)
+				require.Zero(t, source.legacyCalls, "read only stores should use the cursor path")
 			}
-
-			families, err := reg.Gather()
-			require.NoError(t, err)
-			require.Len(t, families, 1)
-			require.Equal(t, "loki_index_request_duration_seconds", families[0].GetName())
-			require.Len(t, families[0].Metric, 1)
-			metric := families[0].Metric[0]
-			metricLabels := make(map[string]string, len(metric.Label))
-			for _, label := range metric.Label {
-				metricLabels[label.GetName()] = label.GetValue()
-			}
-			require.Equal(t, map[string]string{"component": "synthetic", "operation": "chunk_refs_with_sizing_info", "status_code": statusCode}, metricLabels)
-			require.EqualValues(t, 1, metric.GetHistogram().GetSampleCount())
 		})
 	}
 }
