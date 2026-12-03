@@ -1055,6 +1055,23 @@ type DefaultRetention struct {
 	noSmithyDocumentSerde
 }
 
+// The configuration that specifies the default storage class of the general
+// purpose bucket. Amazon S3 applies the default storage class to new objects that
+// you write to the bucket without the x-amz-storage-class request header. For
+// more information, see [Setting the default storage class for a bucket]in the Amazon S3 User Guide.
+//
+// [Setting the default storage class for a bucket]: https://docs.aws.amazon.com/AmazonS3/latest/userguide/bucket-default-storage-class.html
+type DefaultStorageClassConfiguration struct {
+
+	// The default storage class of the general purpose bucket. Valid values are
+	// STANDARD and INTELLIGENT_TIERING .
+	//
+	// This member is required.
+	DefaultStorageClass BucketDefaultStorageClass
+
+	noSmithyDocumentSerde
+}
+
 // Container for the objects to delete.
 type Delete struct {
 
