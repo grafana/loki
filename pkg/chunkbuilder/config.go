@@ -112,6 +112,10 @@ type Config struct {
 	// matches the ingester's 15m.
 	TSDBRotationPeriod time.Duration `yaml:"tsdb_rotation_period"`
 
+	// PositionsInterval is how often the chunk-builder walks its streams for
+	// their durable positions and the low watermark.
+	PositionsInterval time.Duration `yaml:"positions_interval"`
+
 	// codec is ChunkEncoding, parsed by Validate.
 	codec compression.Codec
 }
@@ -238,6 +242,12 @@ func (cfg *Config) RegisterFlagsWithPrefix(prefix string, f *flag.FlagSet) {
 		15*time.Minute,
 		"How often the in-memory TSDB index of the uploaded chunks rotates into one multi-tenant file per daily table, which ships into the live index tables, as ingesters rotate and ship their TSDB head. Rotations align to the wall clock and are checked every minute, or every period if it is shorter. It must be at least 1s.",
 	)
+	f.DurationVar(
+		&cfg.PositionsInterval,
+		prefix+"positions-interval",
+		time.Minute,
+		"How often the chunk-builder walks its streams for the position of each stream's oldest entry that is not durable, and for the low watermark: the oldest record with an entry whose chunk is open, not uploaded, or in a TSDB head that has not shipped.",
+	)
 }
 
 // Validate returns an error if the config is not valid. Loki calls it only
@@ -294,6 +304,9 @@ func (cfg *Config) Validate() error {
 	}
 	if cfg.TSDBRotationPeriod < minTSDBRotationPeriod {
 		return fmt.Errorf("the TSDB rotation period must be at least %s", minTSDBRotationPeriod)
+	}
+	if cfg.PositionsInterval <= 0 {
+		return errors.New("the positions interval must be positive")
 	}
 	codec, err := compression.ParseCodec(cfg.ChunkEncoding)
 	if err != nil {

@@ -1,6 +1,7 @@
 package chunkbuilder
 
 import (
+	"math"
 	"slices"
 	"sync"
 	"time"
@@ -36,7 +37,8 @@ type enqueueFunc func(tenant string, fp model.Fingerprint, from model.Time)
 // the max chunk age or belongs to another schema period, and when the sweep
 // finds it idle. It queues finalized chunks for the flush workers. It is safe
 // for concurrent use, with the locks of the ingester's instance and stream:
-// tenantsMtx, then a tenant's consistencyMtx, then a stream's chunkMtx.
+// tenantsMtx, then a tenant's consistencyMtx, then a stream's chunkMtx, then
+// retiredMtx.
 //
 // It is a slimmed-down version of the ingester's instance and stream: no
 // limits, no tailers and no reads.
@@ -50,6 +52,17 @@ type builder struct {
 	// enqueue queues the flush of a stream. The service sets it to the
 	// flusher's.
 	enqueue enqueueFunc
+	// shipped returns the newest generation of the TSDB head that shipped.
+	// The service sets it to the indexer's. Until then every head counts as
+	// shipped, as when nothing indexes.
+	shipped func() uint64
+
+	// retired holds the position after the last entry of every stream that
+	// was removed once all of its chunks were durable, by stream key, until
+	// the low watermark passes it. A restart at W skips the stream's records
+	// with it.
+	retiredMtx sync.Mutex
+	retired    map[uint64]position
 
 	metrics *metrics
 	logger  log.Logger
@@ -78,6 +91,8 @@ type tenant struct {
 type stream struct {
 	fp     model.Fingerprint
 	labels labels.Labels
+	// key names the stream in the positions, across processes.
+	key uint64
 	// metric is the stream labels plus the metric name of chunks.
 	metric   labels.Labels
 	backfill bool
@@ -89,6 +104,12 @@ type stream struct {
 	// chunks holds the finalized chunks that wait to be flushed, oldest first,
 	// then at most one open chunk.
 	chunks []*chunkDesc
+	// pending holds the flushed chunks whose TSDB head has not shipped yet,
+	// oldest first. They are older than every chunk in chunks.
+	pending []pendingRef
+	// next is the position after the last entry of the stream that the
+	// builder saw, stored or not.
+	next position
 	// last is the last entry appended to the stream, to skip an equal entry.
 	last lastEntry
 	// highest is the newest timestamp of the stream's entries.
@@ -148,21 +169,25 @@ func newBuilder(cfg Config, schemaCfg config.SchemaConfig, metrics *metrics, log
 		schemaCfg:     schemaCfg,
 		tenants:       map[string]*tenant{},
 		enqueue:       func(string, model.Fingerprint, model.Time) {},
+		shipped:       func() uint64 { return math.MaxUint64 },
+		retired:       map[uint64]position{},
 		metrics:       metrics,
 		logger:        logger,
 		failureLogger: dslog.NewRateLimitedLogger(logger, failureLogsPerSecond, failureLogsBurst, nil),
 	}
 }
 
-// push appends the entries of a decoded stream of tenantID. recordTime is the
-// Kafka timestamp of the record, and now the time it is applied. buf is the
-// hash buffer of the caller. It must be called before the record's decoder
-// decodes again, since the decoder reuses its entries.
-func (b *builder) push(tenantID string, entries []push.Entry, ls labels.Labels, recordTime, now time.Time, buf *[]byte) {
+// push appends the entries of a decoded stream of tenantID. offset and
+// recordTime are the offset and the Kafka timestamp of the record, and now the
+// time it is applied. buf is the hash buffer of the caller. It must be called
+// before the record's decoder decodes again, since the decoder reuses its
+// entries.
+func (b *builder) push(tenantID string, entries []push.Entry, ls labels.Labels, offset int64, recordTime, now time.Time, buf *[]byte) {
 	t := b.tenant(tenantID)
 	var s *stream
 	defer func() {
 		if s != nil {
+			s.next = recordEnd(offset, len(entries))
 			s.chunkMtx.Unlock()
 		}
 	}()
@@ -186,18 +211,18 @@ func (b *builder) push(tenantID string, entries []push.Entry, ls labels.Labels, 
 		// Ingesters reject an entry this far behind. The chunk-builder enforces
 		// no limits, so it keeps the entry and counts it.
 		late := !s.highest.IsZero() && e.Timestamp.Before(s.highest.Add(-b.cfg.MaxChunkAge/2))
-		if b.append(s, period, e, recordTime, now) && late {
+		if b.append(s, period, e, position{offset: offset, index: i}, recordTime, now) && late {
 			b.metrics.lateEntries.Inc()
 		}
 	}
 }
 
-// append appends e to the open chunk of s, which must be locked. It first
-// finalizes the chunk if e belongs to another schema period, would make the
-// chunk span more than the max chunk age, or does not fit. It returns false if
-// e was not stored: the chunk already held an equal entry, or the append
+// append appends e, at pos, to the open chunk of s, which must be locked. It
+// first finalizes the chunk if e belongs to another schema period, would make
+// the chunk span more than the max chunk age, or does not fit. It returns false
+// if e was not stored: the chunk already held an equal entry, or the append
 // failed.
-func (b *builder) append(s *stream, period config.PeriodConfig, e *logproto.Entry, recordTime, now time.Time) bool {
+func (b *builder) append(s *stream, period config.PeriodConfig, e *logproto.Entry, pos position, recordTime, now time.Time) bool {
 	c := s.head()
 	if c != nil {
 		reason := ""
@@ -221,6 +246,7 @@ func (b *builder) append(s *stream, period config.PeriodConfig, e *logproto.Entr
 			b.appendFailed(s, e, err)
 			return false
 		}
+		c.start, c.startRecord = pos, recordTime
 	}
 
 	// Append drops the structured metadata of chunks before V4, so check first.
@@ -279,9 +305,10 @@ func (b *builder) finalize(s *stream, c *chunkDesc, reason string) {
 // sweep finalizes the open chunks that had no append for the chunk idle period
 // at now, and those of the streams that the partition ring routes to another
 // partition. It queues the flush of the streams that still hold finalized
-// chunks, and removes the streams without chunks, as the ingester's
-// sweepUsers.
+// chunks, and removes the streams without chunks whose TSDB heads shipped, as
+// the ingester's sweepUsers removes the streams without chunks.
 func (b *builder) sweep(now time.Time) {
+	shipped := b.shipped()
 	for _, t := range b.tenantList() {
 		for _, s := range t.streamList() {
 			s.chunkMtx.Lock()
@@ -297,10 +324,12 @@ func (b *builder) sweep(now time.Time) {
 				// here.
 				b.enqueue(t.id, s.fp, s.oldestFrom())
 			}
-			empty := len(s.chunks) == 0
+			// A stream whose chunks are not all durable stays, since it holds
+			// back the low watermark.
+			_, _, pin := s.durable(shipped)
 			s.chunkMtx.Unlock()
-			if empty {
-				b.removeIfEmpty(t, s)
+			if pin == "" {
+				b.removeIfDurable(t, s, shipped)
 			}
 		}
 	}
@@ -337,9 +366,11 @@ func (b *builder) unflushed(s *stream) []*chunkDesc {
 	return out
 }
 
-// flushed drops c, a finalized chunk of s, once it is uploaded. Nothing reads
-// chunks, so a flushed chunk is dropped at once.
-func (b *builder) flushed(s *stream, c *chunkDesc) {
+// flushed drops c, a finalized chunk of s, once it is uploaded and its ref is
+// in the TSDB head of generation gen. Nothing reads chunks, so a flushed chunk
+// is dropped at once, and a pending ref keeps its position until the head
+// ships.
+func (b *builder) flushed(s *stream, c *chunkDesc, gen uint64) {
 	s.chunkMtx.Lock()
 	defer s.chunkMtx.Unlock()
 	c.flushed = true
@@ -347,6 +378,7 @@ func (b *builder) flushed(s *stream, c *chunkDesc) {
 		// Delete zeroes the slot it vacates, so the backing array of the slice
 		// does not keep a flushed chunk in memory.
 		s.chunks = slices.Delete(s.chunks, i, i+1)
+		s.pending = append(s.pending, pendingRef{start: c.start, startRecord: c.startRecord, gen: gen})
 	}
 	b.metrics.unflushedChunks.Dec()
 	b.metrics.unflushedBytes.Sub(float64(c.bytes))
@@ -370,6 +402,10 @@ func (b *builder) discard() (open, unflushed int) {
 		}
 	}
 	b.tenants = map[string]*tenant{}
+	b.retiredMtx.Lock()
+	b.retired = map[uint64]position{}
+	b.retiredMtx.Unlock()
+	b.metrics.retiredStreams.Set(0)
 	b.metrics.openChunks.Set(0)
 	b.metrics.openEntries.Set(0)
 	b.metrics.openBytes.Set(0)
@@ -438,20 +474,25 @@ func (t *tenant) streamList() []*stream {
 	return out
 }
 
-// removeIfEmpty removes s, a stream of t, if it has no chunks. A push that
-// found s holds its lock, so s is checked again under both locks, which also
-// keep an ownership check from flagging s while it goes.
-func (b *builder) removeIfEmpty(t *tenant, s *stream) {
+// removeIfDurable removes s, a stream of t, if all of its chunks are durable at
+// shipped, and retires it, so a restart skips its records. A push that found s
+// holds its lock, so s is checked again under both locks, which also keep an
+// ownership check from flagging s while it goes.
+func (b *builder) removeIfDurable(t *tenant, s *stream, shipped uint64) {
 	t.consistencyMtx.Lock()
 	defer t.consistencyMtx.Unlock()
 	s.chunkMtx.Lock()
 	defer s.chunkMtx.Unlock()
-	if len(s.chunks) == 0 && t.streams[s.fp] == s {
-		delete(t.streams, s.fp)
-		if s.notOwned {
-			b.metrics.notOwnedStreams.Dec()
-		}
+	if _, _, pin := s.durable(shipped); pin != "" || t.streams[s.fp] != s {
+		return
 	}
+	delete(t.streams, s.fp)
+	if s.notOwned {
+		b.metrics.notOwnedStreams.Dec()
+	}
+	b.retiredMtx.Lock()
+	addPosition(b.retired, s.key, s.next)
+	b.retiredMtx.Unlock()
 }
 
 // updateOwnership flags the streams of t that owned reports as routed to
@@ -530,11 +571,16 @@ func (b *builder) lockStream(t *tenant, ls labels.Labels, buf *[]byte) *stream {
 		s = &stream{
 			fp:       fp,
 			labels:   ls,
+			key:      streamKey(t.id, raw),
 			metric:   metric.Labels(),
 			backfill: ls.Get(constants.BackfillLabel) == "true",
 			tenant:   t,
 		}
 		t.streams[fp] = s
+		// The stream is back, so its own positions replace the retired one.
+		b.retiredMtx.Lock()
+		delete(b.retired, s.key)
+		b.retiredMtx.Unlock()
 	}
 	s.chunkMtx.Lock()
 	return s

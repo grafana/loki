@@ -152,7 +152,7 @@ func (c *consumer) apply(w *worker, rec *partition.Record, now time.Time) {
 		level.Warn(c.failureLogger).Log("msg", "skipping a record that failed to decode", "offset", rec.Offset, "err", err)
 		return
 	}
-	c.builder.push(rec.TenantID, stream.Entries, ls, rec.Timestamp, now, &w.buf)
+	c.builder.push(rec.TenantID, stream.Entries, ls, rec.Offset, rec.Timestamp, now, &w.buf)
 }
 
 // decode decodes the stream in rec, in either record encoding, and parses its

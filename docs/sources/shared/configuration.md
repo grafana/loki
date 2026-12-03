@@ -2676,6 +2676,13 @@ partition_ring:
 # least 1s.
 # CLI flag: -chunk-builder.tsdb-rotation-period
 [tsdb_rotation_period: <duration> | default = 15m]
+
+# How often the chunk-builder walks its streams for the position of each
+# stream's oldest entry that is not durable, and for the low watermark: the
+# oldest record with an entry whose chunk is open, not uploaded, or in a TSDB
+# head that has not shipped.
+# CLI flag: -chunk-builder.positions-interval
+[positions_interval: <duration> | default = 1m]
 ```
 
 ### chunk_store_config

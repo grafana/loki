@@ -35,8 +35,9 @@ type indexCall struct {
 func TestFlusher_IndexesAChunkOnlyOnceItIsUploaded(t *testing.T) {
 	b, _ := newTestBuilder(t, testBuilderConfig(t), testSchemaConfig("2020-10-24:v13"))
 	var calls []indexCall
-	b.flusher.index = func(tenant string, ls labels.Labels, fp model.Fingerprint, meta index.ChunkMeta) {
+	b.flusher.index = func(tenant string, ls labels.Labels, fp model.Fingerprint, meta index.ChunkMeta) uint64 {
 		calls = append(calls, indexCall{tenant: tenant, labels: ls.String(), fp: fp, meta: meta})
+		return 0
 	}
 
 	pushEntries(t, b, "tenant", labels.FromStrings("app", "a"), base, entry(base, "a"), entry(base.Add(time.Second), "b"))
@@ -170,7 +171,7 @@ func TestService_DiscardsTheTSDBHeadOnStop(t *testing.T) {
 	require.NoError(t, services.StartAndAwaitRunning(ctx, s))
 
 	var buf []byte
-	s.builder.push("tenant", []push.Entry{entry(base, "a")}, labels.FromStrings("app", "a"), base, testNow, &buf)
+	s.builder.push("tenant", []push.Entry{entry(base, "a")}, labels.FromStrings("app", "a"), 0, base, testNow, &buf)
 	s.builder.sweep(testNow.Add(time.Hour))
 	m := s.builder.metrics
 	require.Eventually(t, func() bool {
@@ -198,11 +199,11 @@ func TestService_ShipsTheTSDBHeadOnAPreparedShutdown(t *testing.T) {
 	// A flushed chunk of stream a, and an open chunk of a and one of b.
 	var buf []byte
 	m := s.builder.metrics
-	s.builder.push("tenant", []push.Entry{entry(base, "a1")}, labels.FromStrings("app", "a"), base, testNow, &buf)
+	s.builder.push("tenant", []push.Entry{entry(base, "a1")}, labels.FromStrings("app", "a"), 0, base, testNow, &buf)
 	s.builder.sweep(testNow.Add(time.Hour))
 	require.Eventually(t, func() bool { return testutil.ToFloat64(m.tsdbHeadChunks) == 1 }, 10*time.Second, time.Millisecond)
-	s.builder.push("tenant", []push.Entry{entry(base.Add(time.Second), "a2")}, labels.FromStrings("app", "a"), base, testNow, &buf)
-	s.builder.push("tenant", []push.Entry{entry(base, "b1")}, labels.FromStrings("app", "b"), base, testNow, &buf)
+	s.builder.push("tenant", []push.Entry{entry(base.Add(time.Second), "a2")}, labels.FromStrings("app", "a"), 0, base, testNow, &buf)
+	s.builder.push("tenant", []push.Entry{entry(base, "b1")}, labels.FromStrings("app", "b"), 0, base, testNow, &buf)
 
 	code, _ := request(s.PrepareShutdownHandler, http.MethodPost)
 	require.Equal(t, http.StatusNoContent, code)

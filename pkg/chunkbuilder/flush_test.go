@@ -167,7 +167,7 @@ func TestBuilder_PushesSweepsAndFlushesConcurrently(t *testing.T) {
 			var buf []byte
 			for i := range entriesPerPusher {
 				e := entry(base.Add(time.Duration(i)*time.Second), fmt.Sprintf("pusher %d entry %d", p, i))
-				b.push("tenant", []push.Entry{e}, ls, base, time.Now(), &buf)
+				b.push("tenant", []push.Entry{e}, ls, 0, base, time.Now(), &buf)
 			}
 		}()
 	}

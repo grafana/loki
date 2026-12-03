@@ -68,11 +68,15 @@ type Service struct {
 	logger           log.Logger
 	watcher          *services.FailureWatcher
 
-	// stopSweep, stopLag and stopRotation stop the sweep, the offset lag
-	// polls and the rotations of the TSDB head, and wait for them.
-	stopSweep    func()
-	stopLag      func()
-	stopRotation func()
+	// stopSweep, stopLag, stopRotation and stopPositions stop the sweep, the
+	// offset lag polls, the rotations of the TSDB head and the walks for the
+	// low watermark, and wait for them.
+	stopSweep     func()
+	stopLag       func()
+	stopRotation  func()
+	stopPositions func()
+	// positionsInterval is how often the walks run, or 0 for never.
+	positionsInterval time.Duration
 	// closers stop the chunk and index clients, once nothing uploads.
 	closers []func()
 
@@ -155,6 +159,7 @@ func New(kafkaCfg kafka.Config, cfg Config, schemaCfg config.SchemaConfig, chunk
 	b := newBuilder(cfg, schemaCfg, metrics, partitionLogger)
 	f := newFlusher(cfg, b, writer, metrics, partitionLogger)
 	b.enqueue = f.enqueue
+	b.shipped = ix.shipped.Load
 	f.index = ix.head.append
 
 	next := atomic.NewInt64(-1)
@@ -189,6 +194,7 @@ func New(kafkaCfg kafka.Config, cfg Config, schemaCfg config.SchemaConfig, chunk
 	s := newService(newReader, newOffsets, b, f, ix, lifecycler, ownership, next, cfg.FlushCheckPeriod, partitionLogger)
 	s.closers = []func(){writer.stop, ix.shipper.stop}
 	s.shutdownMarkerPath = cfg.ShutdownMarkerPath
+	s.positionsInterval = cfg.PositionsInterval
 	s.ringKV, s.instanceID, s.partitionID = ringKV, cfg.InstanceID, partitionID
 	return s, nil
 }
@@ -256,6 +262,7 @@ func newService(
 		logger:           logger,
 		watcher:          services.NewFailureWatcher(),
 		stopSweep:        func() {},
+		stopPositions:    func() {},
 		stopLag:          func() {},
 		stopRotation:     func() {},
 	}
@@ -304,6 +311,7 @@ func (s *Service) starting(ctx context.Context) error {
 	s.startRotation()
 	s.flusher.start()
 	s.startSweep()
+	s.startPositions()
 	if err := services.StartAndAwaitRunning(ctx, s.reader); err != nil {
 		s.abortStart()
 		return fmt.Errorf("failed to start the partition reader: %w", err)
@@ -333,6 +341,7 @@ func (s *Service) abortStart() {
 	_ = services.StopAndAwaitTerminated(context.Background(), s.lifecycler)
 	s.closeWatcher()
 	s.stopSweep()
+	s.stopPositions()
 	s.flusher.stop()
 	s.stopRotation()
 	s.builder.discard()
@@ -381,6 +390,7 @@ func (s *Service) stopping(failureCase error) error {
 	// report.
 	s.closeWatcher()
 	s.stopSweep()
+	s.stopPositions()
 	prepared := s.shutdownPrepared.Load()
 	if prepared {
 		level.Info(s.logger).Log("msg", "flushing the open and unflushed chunks on shutdown")
@@ -439,6 +449,53 @@ func (s *Service) startSweep() {
 			s.flusher.setFlushRate()
 		}, s.flushCheckPeriod, s.logger)
 	})
+}
+
+// startPositions walks the streams every positions interval until
+// stopPositions, and sets the metrics of the low watermark.
+func (s *Service) startPositions() {
+	if s.positionsInterval <= 0 {
+		return
+	}
+	s.stopPositions = run(func(ctx context.Context) {
+		ticker := time.NewTicker(s.positionsInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ticker.C:
+				s.walk(time.Now())
+			case <-ctx.Done():
+				return
+			}
+		}
+	})
+}
+
+// walk walks the streams for the low watermark at now, and sets its metrics.
+// It returns false before the first record, when nothing was consumed.
+func (s *Service) walk(now time.Time) (watermark, bool) {
+	next := s.next.Load()
+	if next < 0 {
+		return watermark{}, false
+	}
+	wm := s.builder.watermark(next, s.indexer.shipped.Load())
+	m := s.builder.metrics
+	m.lowWatermark.Set(float64(wm.offset))
+	m.lowWatermarkLagOffsets.Set(float64(wm.next - wm.offset))
+	lag := 0.0
+	if wm.pin != "" {
+		lag = max(now.Sub(wm.recordTime).Seconds(), 0)
+	}
+	m.lowWatermarkLagSeconds.Set(lag)
+	for _, state := range pinStates {
+		pinned := 0.0
+		if state == wm.pin {
+			pinned = 1
+		}
+		m.lowWatermarkPinnedBy.WithLabelValues(state).Set(pinned)
+	}
+	m.positionStreams.Set(float64(len(wm.positions)))
+	return wm, true
 }
 
 // startRotation starts the TSDB head now, and rotates it until stopRotation.

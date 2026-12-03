@@ -74,6 +74,14 @@ type metrics struct {
 	tsdbShippedBytes  prometheus.Counter
 	tsdbShipFailures  prometheus.Counter
 	tsdbLastShipped   prometheus.Gauge
+
+	// Durable positions and the low watermark.
+	lowWatermark           prometheus.Gauge
+	lowWatermarkLagOffsets prometheus.Gauge
+	lowWatermarkLagSeconds prometheus.Gauge
+	lowWatermarkPinnedBy   *prometheus.GaugeVec
+	positionStreams        prometheus.Gauge
+	retiredStreams         prometheus.Gauge
 }
 
 func newMetrics(reg prometheus.Registerer) *metrics {
@@ -233,6 +241,34 @@ func newMetrics(reg prometheus.Registerer) *metrics {
 			Name: "loki_chunk_builder_tsdb_last_shipped_timestamp_seconds",
 			Help: "The time at which the files of a rotated TSDB head were last all shipped, as the ingester's loki_tsdb_build_last_success_timestamp_seconds.",
 		}),
+
+		lowWatermark: promauto.With(reg).NewGauge(prometheus.GaugeOpts{
+			Name: "loki_chunk_builder_low_watermark_offset",
+			Help: "The low watermark: the offset of the oldest record with an entry that is not durable yet, because its chunk is open, not uploaded or in a TSDB head that has not shipped. It is the next offset to consume if every entry before it is durable. A restart would start there.",
+		}),
+		lowWatermarkLagOffsets: promauto.With(reg).NewGauge(prometheus.GaugeOpts{
+			Name: "loki_chunk_builder_low_watermark_lag_offsets",
+			Help: "The number of offsets between the low watermark and the next offset to consume, which a restart would read again.",
+		}),
+		lowWatermarkLagSeconds: promauto.With(reg).NewGauge(prometheus.GaugeOpts{
+			Name: "loki_chunk_builder_low_watermark_lag_seconds",
+			Help: "The age of the record at the low watermark, by its Kafka timestamp, or 0 if every entry consumed is durable. It must stay well below the retention of the topic.",
+		}),
+		lowWatermarkPinnedBy: promauto.With(reg).NewGaugeVec(prometheus.GaugeOpts{
+			Name: "loki_chunk_builder_low_watermark_pinned_by",
+			Help: "1 for the state of the chunk that holds back the low watermark: open, unflushed (finalized but not uploaded) or unshipped (uploaded, in a TSDB head that has not shipped). All are 0 if nothing does.",
+		}, []string{"state"}),
+		positionStreams: promauto.With(reg).NewGauge(prometheus.GaugeOpts{
+			Name: "loki_chunk_builder_position_streams",
+			Help: "The number of streams whose durable position is after the low watermark, so a restart at the low watermark skips some of their entries.",
+		}),
+		retiredStreams: promauto.With(reg).NewGauge(prometheus.GaugeOpts{
+			Name: "loki_chunk_builder_retired_streams",
+			Help: "The number of streams removed with all of their chunks durable, whose last entry the low watermark has not passed yet.",
+		}),
+	}
+	for _, state := range pinStates {
+		m.lowWatermarkPinnedBy.WithLabelValues(state)
 	}
 	// Export every reason from the start, so rates work before the first one.
 	for _, reason := range []string{finalizeFull, finalizeMaxAge, finalizeSchemaPeriod, finalizeIdle, finalizeNotOwned, finalizeForced} {
