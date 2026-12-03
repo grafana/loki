@@ -10,12 +10,17 @@ import (
 
 	"github.com/go-kit/log"
 	"github.com/prometheus/client_golang/prometheus/testutil"
+	"github.com/prometheus/prometheus/model/labels"
 	"github.com/stretchr/testify/require"
 	"github.com/twmb/franz-go/pkg/kgo"
 	"go.uber.org/atomic"
 
+	"github.com/grafana/loki/v3/pkg/kafka"
 	"github.com/grafana/loki/v3/pkg/kafka/partition"
+	"github.com/grafana/loki/v3/pkg/logproto"
 	"github.com/grafana/loki/v3/pkg/storage/config"
+
+	"github.com/grafana/loki/pkg/push"
 )
 
 func TestConsumer(t *testing.T) {
@@ -215,4 +220,52 @@ func (c *failingCommitter) EnqueueOffset(offset int64) {
 	c.mtx.Lock()
 	defer c.mtx.Unlock()
 	c.t.Errorf("the chunk-builder enqueued offset %d", offset)
+}
+
+// TestConsumer_SkipsTheDurableEntriesOfAStart checks that after a start the
+// consumer skips each stream's entries before its position, before it creates
+// the stream, so the stream's open chunk starts where it started before, and
+// that it drops the records before the next offset.
+func TestConsumer_SkipsTheDurableEntriesOfAStart(t *testing.T) {
+	c, b, m := newTestConsumer(t, 2, testSchemaConfig("2020-10-24:v13"))
+	a, d := labels.FromStrings("app", "a"), labels.FromStrings("app", "d")
+	b.skips.Store(newSkipMap(map[uint64]position{
+		testKey(a): {offset: 11, index: 1},
+		testKey(d): {offset: 12},
+	}, 10))
+	c.next.Store(10)
+
+	record := func(offset int64, ls labels.Labels, lines ...string) partition.Record {
+		entries := make([]push.Entry, len(lines))
+		for i, line := range lines {
+			entries[i] = entry(base.Add(time.Duration(offset)*time.Minute+time.Duration(i)*time.Second), line)
+		}
+		recs, err := kafka.EncodeWithTopic(testTopic, 0, "tenant", logproto.Stream{Labels: ls.String(), Entries: entries}, 1<<20)
+		require.NoError(t, err)
+		require.Len(t, recs, 1)
+		recs[0].Offset = offset
+		return toRecord(recs[0])
+	}
+	c.consume(context.Background(), []partition.Record{
+		record(9, a, "a9"), // Before the next offset.
+		record(10, a, "a10"),
+		record(11, a, "a11-0", "a11-1", "a11-2"),
+		record(11, d, "d11"),
+		record(12, d, "d12"),
+	}, testNow)
+
+	require.Equal(t, 2.0, testutil.ToFloat64(m.replaySkippedRecords), "a's record at 10 and d's at 11 are durable")
+	require.Equal(t, 3.0, testutil.ToFloat64(m.replaySkippedEntries), "a10, a11-0 and d11")
+	require.Equal(t, int64(13), c.next.Load())
+	var got []string
+	for _, ch := range finalizeAll(t, b) {
+		got = append(got, lines(chunkEntries(t, ch))...)
+	}
+	require.ElementsMatch(t, []string{"a11-1", "a11-2", "d12"}, got)
+	s := b.tenants["tenant"].streams
+	for _, st := range s {
+		if labels.Equal(st.labels, a) {
+			require.Equal(t, recordEnd(11, 3), st.next)
+		}
+	}
 }

@@ -38,7 +38,7 @@ type worker struct {
 // service, which calls it once to catch up at startup and once to run. Both
 // consumers share the workers, since their phases never overlap. After each
 // batch, they set next to the offset after its last record. They never call
-// the committer: nothing commits until checkpoints exist.
+// the reader's committer: the chunk-builder commits the low watermark itself.
 func newConsumerFactory(b *builder, workers int, next *atomic.Int64, metrics *metrics, logger log.Logger) partition.ConsumerFactory {
 	pool := make(chan *worker, workers)
 	for range workers {
@@ -116,6 +116,17 @@ func drain(records <-chan []partition.Record) {
 
 // consume applies batch, which the reader fetched at now.
 func (c *consumer) consume(ctx context.Context, batch []partition.Record, now time.Time) {
+	if next := c.next.Load(); next >= 0 && len(batch) > 0 && batch[0].Offset < next {
+		// The records before the next offset were applied already, or a start
+		// resumes after them, as when a commit lands late.
+		kept := batch[:0:0]
+		for _, rec := range batch {
+			if rec.Offset >= next {
+				kept = append(kept, rec)
+			}
+		}
+		batch = kept
+	}
 	if len(batch) == 0 {
 		return
 	}
@@ -144,7 +155,9 @@ func (c *consumer) consume(ctx context.Context, batch []partition.Record, now ti
 }
 
 // apply decodes rec and pushes its entries. It skips a record that fails to
-// decode, since reading the record again cannot fix it.
+// decode, since reading the record again cannot fix it. After a start, it skips
+// the entries of a stream before its durable position, before it creates the
+// stream, so the stream's chunks start where they started before.
 func (c *consumer) apply(w *worker, rec *partition.Record, now time.Time) {
 	stream, ls, err := decode(w.decoder, rec)
 	if err != nil {
@@ -152,7 +165,18 @@ func (c *consumer) apply(w *worker, rec *partition.Record, now time.Time) {
 		level.Warn(c.failureLogger).Log("msg", "skipping a record that failed to decode", "offset", rec.Offset, "err", err)
 		return
 	}
-	c.builder.push(rec.TenantID, stream.Entries, ls, rec.Offset, rec.Timestamp, now, &w.buf)
+	from := 0
+	if skips := c.builder.skips.Load(); skips != nil && rec.Offset <= skips.max {
+		var raw uint64
+		raw, w.buf = ls.HashWithoutLabels(w.buf)
+		from = skips.skip(streamKey(rec.TenantID, raw), rec.Offset, len(stream.Entries))
+		c.metrics.replaySkippedEntries.Add(float64(from))
+		if from > 0 && from == len(stream.Entries) {
+			c.metrics.replaySkippedRecords.Inc()
+			return
+		}
+	}
+	c.builder.pushFrom(rec.TenantID, stream.Entries, from, ls, rec.Offset, rec.Timestamp, now, &w.buf)
 }
 
 // decode decodes the stream in rec, in either record encoding, and parses its

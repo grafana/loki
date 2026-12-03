@@ -11,6 +11,7 @@ import (
 	dslog "github.com/grafana/dskit/log"
 	"github.com/prometheus/common/model"
 	"github.com/prometheus/prometheus/model/labels"
+	"go.uber.org/atomic"
 
 	"github.com/grafana/loki/v3/pkg/chunkenc"
 	"github.com/grafana/loki/v3/pkg/ingester"
@@ -63,6 +64,9 @@ type builder struct {
 	// with it.
 	retiredMtx sync.Mutex
 	retired    map[uint64]position
+	// skips holds the durable positions that the start resumed with, until
+	// the low watermark passes them, or nil.
+	skips atomic.Pointer[skipMap]
 
 	metrics *metrics
 	logger  log.Logger
@@ -183,6 +187,13 @@ func newBuilder(cfg Config, schemaCfg config.SchemaConfig, metrics *metrics, log
 // before the record's decoder decodes again, since the decoder reuses its
 // entries.
 func (b *builder) push(tenantID string, entries []push.Entry, ls labels.Labels, offset int64, recordTime, now time.Time, buf *[]byte) {
+	b.pushFrom(tenantID, entries, 0, ls, offset, recordTime, now, buf)
+}
+
+// pushFrom is push for the entries from index from on: a start skips the
+// entries before it, which are durable. The positions of the entries are
+// still their indexes among all of the record's entries.
+func (b *builder) pushFrom(tenantID string, entries []push.Entry, from int, ls labels.Labels, offset int64, recordTime, now time.Time, buf *[]byte) {
 	t := b.tenant(tenantID)
 	var s *stream
 	defer func() {
@@ -191,7 +202,7 @@ func (b *builder) push(tenantID string, entries []push.Entry, ls labels.Labels, 
 			s.chunkMtx.Unlock()
 		}
 	}()
-	for i := range entries {
+	for i := from; i < len(entries); i++ {
 		e := &entries[i]
 		period, err := b.schemaCfg.SchemaForTime(model.TimeFromUnixNano(e.Timestamp.UnixNano()))
 		if err != nil {

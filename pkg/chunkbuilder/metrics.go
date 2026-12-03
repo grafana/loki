@@ -82,6 +82,23 @@ type metrics struct {
 	lowWatermarkPinnedBy   *prometheus.GaugeVec
 	positionStreams        prometheus.Gauge
 	retiredStreams         prometheus.Gauge
+
+	// The positions record and the commit.
+	positionsRecords     prometheus.Counter
+	positionsFailures    prometheus.Counter
+	positionsBytes       prometheus.Gauge
+	positionsDropped     prometheus.Counter
+	committedOffset      prometheus.Gauge
+	offsetCommitFailures prometheus.Counter
+
+	// Starts.
+	restartStarts          *prometheus.CounterVec
+	positionsIgnored       *prometheus.CounterVec
+	restartReplayedOffsets prometheus.Gauge
+	startOffset            prometheus.Gauge
+	replaySkippedRecords   prometheus.Counter
+	replaySkippedEntries   prometheus.Counter
+	lostOffsets            prometheus.Counter
 }
 
 func newMetrics(reg prometheus.Registerer) *metrics {
@@ -267,8 +284,63 @@ func newMetrics(reg prometheus.Registerer) *metrics {
 			Help: "The number of streams removed with all of their chunks durable, whose last entry the low watermark has not passed yet.",
 		}),
 	}
+	m.positionsRecords = promauto.With(reg).NewCounter(prometheus.CounterOpts{
+		Name: "loki_chunk_builder_positions_records_total",
+		Help: "Total number of positions records that the chunk-builder produced, each with the low watermark and the durable positions of the streams.",
+	})
+	m.positionsFailures = promauto.With(reg).NewCounter(prometheus.CounterOpts{
+		Name: "loki_chunk_builder_positions_record_failures_total",
+		Help: "Total number of positions records that failed to encode or to produce. The next positions interval tries again, and nothing commits meanwhile.",
+	})
+	m.positionsBytes = promauto.With(reg).NewGauge(prometheus.GaugeOpts{
+		Name: "loki_chunk_builder_positions_record_bytes",
+		Help: "The size of the last positions record that the chunk-builder produced, compressed.",
+	})
+	m.positionsDropped = promauto.With(reg).NewCounter(prometheus.CounterOpts{
+		Name: "loki_chunk_builder_positions_dropped_streams_total",
+		Help: "Total number of stream positions that a positions record dropped to fit its max size, nearest the low watermark first. A restart builds those streams again from the low watermark, which costs duplicates.",
+	})
+	m.committedOffset = promauto.With(reg).NewGauge(prometheus.GaugeOpts{
+		Name: "loki_chunk_builder_committed_offset",
+		Help: "The offset that the chunk-builder last committed to the consumer group: the low watermark of an acknowledged positions record, minus one.",
+	})
+	m.offsetCommitFailures = promauto.With(reg).NewCounter(prometheus.CounterOpts{
+		Name: "loki_chunk_builder_offset_commit_failures_total",
+		Help: "Total number of offset commits that failed. The next positions interval commits again.",
+	})
+	m.restartStarts = promauto.With(reg).NewCounterVec(prometheus.CounterOpts{
+		Name: "loki_chunk_builder_starts_total",
+		Help: "Total number of starts, by what decided where they resume: a positions record, the committed offset without a usable record, or the start of the partition.",
+	}, []string{"path"})
+	m.positionsIgnored = promauto.With(reg).NewCounterVec(prometheus.CounterOpts{
+		Name: "loki_chunk_builder_positions_records_ignored_total",
+		Help: "Total number of positions records that a start could not use, by reason: corrupt, version, topic, topic_id, partition or past_end. The start then skips nothing, which costs duplicates.",
+	}, []string{"reason"})
+	m.restartReplayedOffsets = promauto.With(reg).NewGauge(prometheus.GaugeOpts{
+		Name: "loki_chunk_builder_start_replayed_offsets",
+		Help: "The number of offsets from where the last start resumed to the next offset of the positions record it used, which it consumes again.",
+	})
+	m.startOffset = promauto.With(reg).NewGauge(prometheus.GaugeOpts{
+		Name: "loki_chunk_builder_start_offset",
+		Help: "The offset where the last start resumed: the higher of the committed offset plus one and the low watermark of the newest positions record, or the start of the partition.",
+	})
+	m.replaySkippedRecords = promauto.With(reg).NewCounter(prometheus.CounterOpts{
+		Name: "loki_chunk_builder_replay_skipped_records_total",
+		Help: "Total number of records that a start consumed again but skipped, since every entry of their stream in them is durable.",
+	})
+	m.replaySkippedEntries = promauto.With(reg).NewCounter(prometheus.CounterOpts{
+		Name: "loki_chunk_builder_replay_skipped_entries_total",
+		Help: "Total number of entries that a start consumed again but skipped, since they are durable.",
+	})
+	m.lostOffsets = promauto.With(reg).NewCounter(prometheus.CounterOpts{
+		Name: "loki_chunk_builder_lost_offsets_total",
+		Help: "Total number of offsets that retention deleted before their entries were durable, which a start found below the start of the partition.",
+	})
 	for _, state := range pinStates {
 		m.lowWatermarkPinnedBy.WithLabelValues(state)
+	}
+	for _, path := range []string{startFromRecord, startFromCommitted, startFromPartitionStart} {
+		m.restartStarts.WithLabelValues(path)
 	}
 	// Export every reason from the start, so rates work before the first one.
 	for _, reason := range []string{finalizeFull, finalizeMaxAge, finalizeSchemaPeriod, finalizeIdle, finalizeNotOwned, finalizeForced} {

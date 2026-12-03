@@ -36,6 +36,11 @@ import (
 
 const componentName = "chunk-builder"
 
+// stopShipTimeout bounds the shipping of the TSDB head on a stop without
+// prepare-shutdown, and the last commit. If either fails, the next start
+// consumes more again, which costs time, never data.
+const stopShipTimeout = time.Minute
+
 // Service is the chunk-builder. It consumes one partition of a Kafka topic,
 // builds chunks from its records, uploads them and ships their TSDB index.
 type Service struct {
@@ -77,6 +82,19 @@ type Service struct {
 	stopPositions func()
 	// positionsInterval is how often the walks run, or 0 for never.
 	positionsInterval time.Duration
+	// newPositions returns the store of the positions records, or is nil if
+	// nothing commits, as in some tests. starting calls it and restores from
+	// the store's newest record, and close releases it.
+	newPositions func() (positionsStore, error)
+	positions    positionsStore
+	// committer commits the low watermark once starting restored, or is nil.
+	committer *committer
+	// topic, run, positionsMaxBytes and createPositionsTopic are what the
+	// start and the committer need.
+	topic                string
+	run                  string
+	positionsMaxBytes    int
+	createPositionsTopic bool
 	// closers stop the chunk and index clients, once nothing uploads.
 	closers []func()
 
@@ -195,6 +213,13 @@ func New(kafkaCfg kafka.Config, cfg Config, schemaCfg config.SchemaConfig, chunk
 	s.closers = []func(){writer.stop, ix.shipper.stop}
 	s.shutdownMarkerPath = cfg.ShutdownMarkerPath
 	s.positionsInterval = cfg.PositionsInterval
+	positionsCfg := readerCfg
+	positionsCfg.Topic = cfg.positionsTopic()
+	s.newPositions = func() (positionsStore, error) {
+		return newKafkaPositions(positionsCfg, partitionID, int(cfg.PositionsMaxBytes), cfg.PositionsTopicRetention, cfg.PositionsTopicCreate, kafkaReg, partitionLogger)
+	}
+	s.topic, s.run = cfg.Topic, run
+	s.positionsMaxBytes, s.createPositionsTopic = int(cfg.PositionsMaxBytes), cfg.PositionsTopicCreate
 	s.ringKV, s.instanceID, s.partitionID = ringKV, cfg.InstanceID, partitionID
 	return s, nil
 }
@@ -293,6 +318,11 @@ func (s *Service) starting(ctx context.Context) error {
 		s.closeWatcher()
 		s.close()
 		return fmt.Errorf("failed to check the chunk-builder shutdown marker: %w", err)
+	}
+	if err := s.restore(ctx); err != nil {
+		s.closeWatcher()
+		s.close()
+		return fmt.Errorf("failed to restore the positions of the partition: %w", err)
 	}
 	s.startLag()
 	reader, err := s.newReader()
@@ -403,6 +433,22 @@ func (s *Service) stopping(failureCase error) error {
 	} else {
 		s.flusher.stop()
 		s.stopRotation()
+		if s.committer != nil {
+			// Ship the refs of the chunks that uploaded, so the last commit
+			// covers them, and the next start consumes less again.
+			ctx, cancel := context.WithTimeout(context.Background(), stopShipTimeout)
+			if _, err := s.indexer.rotate(ctx, time.Now(), true); err != nil {
+				level.Warn(s.logger).Log("msg", "failed to ship the TSDB head on stop, so the next start consumes its chunks again", "err", err)
+			}
+			cancel()
+		}
+	}
+	if s.committer != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), stopShipTimeout)
+		if err := s.committer.commit(ctx, time.Now()); err != nil {
+			level.Warn(s.logger).Log("msg", "failed the last commit of the low watermark, so the next start resumes from the last one", "err", err)
+		}
+		cancel()
 	}
 	open, unflushed := s.builder.discard()
 	indexed, pending := s.indexer.discard()
@@ -463,12 +509,25 @@ func (s *Service) startPositions() {
 		for {
 			select {
 			case <-ticker.C:
-				s.walk(time.Now())
+				s.positionsTick(ctx, time.Now())
 			case <-ctx.Done():
 				return
 			}
 		}
 	})
+}
+
+// positionsTick commits the low watermark at now, or only walks for its
+// metrics if nothing commits. A failure is logged, and the next tick tries
+// again.
+func (s *Service) positionsTick(ctx context.Context, now time.Time) {
+	if s.committer == nil {
+		s.walk(now)
+		return
+	}
+	if err := s.committer.commit(ctx, now); err != nil && ctx.Err() == nil {
+		level.Warn(s.logger).Log("msg", "failed to commit the low watermark, the next positions interval tries again", "err", err)
+	}
 }
 
 // walk walks the streams for the low watermark at now, and sets its metrics.
@@ -479,23 +538,33 @@ func (s *Service) walk(now time.Time) (watermark, bool) {
 		return watermark{}, false
 	}
 	wm := s.builder.watermark(next, s.indexer.shipped.Load())
-	m := s.builder.metrics
-	m.lowWatermark.Set(float64(wm.offset))
-	m.lowWatermarkLagOffsets.Set(float64(wm.next - wm.offset))
-	lag := 0.0
-	if wm.pin != "" {
-		lag = max(now.Sub(wm.recordTime).Seconds(), 0)
-	}
-	m.lowWatermarkLagSeconds.Set(lag)
-	for _, state := range pinStates {
-		pinned := 0.0
-		if state == wm.pin {
-			pinned = 1
-		}
-		m.lowWatermarkPinnedBy.WithLabelValues(state).Set(pinned)
-	}
-	m.positionStreams.Set(float64(len(wm.positions)))
+	observeWatermark(s.builder.metrics, wm, now)
 	return wm, true
+}
+
+// restore finds where the partition resumes, with resolveRestore, applies it
+// to the builder and creates the committer.
+func (s *Service) restore(ctx context.Context) error {
+	if s.newPositions == nil {
+		return nil
+	}
+	store, err := s.newPositions()
+	if err != nil {
+		return err
+	}
+	s.positions = store
+	topicID, partitions, err := s.offsets.describe(ctx)
+	if err != nil {
+		return err
+	}
+	if s.createPositionsTopic {
+		if err := store.ensure(ctx, partitions); err != nil {
+			return err
+		}
+	}
+	header := positionsRecord{topic: s.topic, topicID: topicID, partition: s.partitionID, run: s.run}
+	s.committer, err = resolveRestore(ctx, s.offsets, store, header, s.builder, s.indexer, s.next, s.positionsMaxBytes, s.logger)
+	return err
 }
 
 // startRotation starts the TSDB head now, and rotates it until stopRotation.
@@ -542,6 +611,9 @@ func (s *Service) closeWatcher() {
 // chunk clients, if the service owns them.
 func (s *Service) close() {
 	s.stopLag()
+	if s.positions != nil {
+		s.positions.close()
+	}
 	if s.offsets != nil {
 		s.offsets.close()
 	}

@@ -2680,9 +2680,33 @@ partition_ring:
 # How often the chunk-builder walks its streams for the position of each
 # stream's oldest entry that is not durable, and for the low watermark: the
 # oldest record with an entry whose chunk is open, not uploaded, or in a TSDB
-# head that has not shipped.
+# head that has not shipped. Each walk produces them to the positions topic,
+# then commits the offset before the low watermark.
 # CLI flag: -chunk-builder.positions-interval
 [positions_interval: <duration> | default = 1m]
+
+# The topic of the positions records, which a start reads to resume at the low
+# watermark and skip each stream's durable entries. Partition N holds the
+# records of partition N. Defaults to the topic with the .positions suffix.
+# CLI flag: -chunk-builder.positions-topic
+[positions_topic: <string> | default = ""]
+
+# The largest positions record, before compression. A larger record drops the
+# positions nearest the low watermark, whose streams a restart builds again from
+# it.
+# CLI flag: -chunk-builder.positions-max-bytes
+[positions_max_bytes: <int> | default = 15MB]
+
+# Create the positions topic if it is missing, compacted, with as many
+# partitions as the topic.
+# CLI flag: -chunk-builder.positions-topic-create
+[positions_topic_create: <boolean> | default = true]
+
+# The retention of a positions topic that the chunk-builder creates when the
+# cluster refuses a compacted topic. A start that finds no record resumes after
+# the committed offset and skips nothing, which costs duplicates, never data.
+# CLI flag: -chunk-builder.positions-topic-retention
+[positions_topic_retention: <duration> | default = 6h]
 ```
 
 ### chunk_store_config

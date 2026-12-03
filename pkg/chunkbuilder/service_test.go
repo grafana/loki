@@ -213,7 +213,7 @@ func TestService_CreatesTheTopicWithAutoCreation(t *testing.T) {
 
 	topics, err := kadm.NewClient(newTestProducer(t, kafkaCfg)).ListTopics(ctx)
 	require.NoError(t, err)
-	require.ElementsMatch(t, []string{"other", testTopic}, topics.Names())
+	require.ElementsMatch(t, []string{"other", testTopic, testTopic + ".positions"}, topics.Names(), "the chunk-builder also creates its positions topic")
 }
 
 func TestService_ResumesFromTheCommittedOffset(t *testing.T) {
@@ -499,7 +499,7 @@ func newTestServiceWithConfig(t *testing.T, cfg Config, reader *fakeReader, chec
 		*created = true
 		return reader, nil
 	}
-	offsets := &fakeOffsets{checkErr: checkErr}
+	offsets := &fakeOffsets{checkErr: checkErr, committedOffset: -1}
 	newOffsets := func() (partitionOffsets, error) { return offsets, nil }
 	lifecycler, ringKV, err := newPartitionLifecycler(cfg, 0, prometheus.NewRegistry(), log.NewNopLogger())
 	require.NoError(t, err)
@@ -518,10 +518,45 @@ type fakeOffsets struct {
 	checkErr error
 	mtx      sync.Mutex
 	closed   bool
+	// committedOffset, start and end are the consumer group's committed
+	// offset and the bounds of the partition, and commits records each
+	// commit. id is the topic ID.
+	committedOffset int64
+	start, end      int64
+	commits         []int64
+	commitErr       error
+	id              [16]byte
 }
 
 func (o *fakeOffsets) check(context.Context) error               { return o.checkErr }
 func (o *fakeOffsets) lag(context.Context, int64) (int64, error) { return 0, nil }
+
+func (o *fakeOffsets) committed(context.Context) (int64, error) {
+	o.mtx.Lock()
+	defer o.mtx.Unlock()
+	return o.committedOffset, nil
+}
+
+func (o *fakeOffsets) bounds(context.Context) (int64, int64, error) {
+	o.mtx.Lock()
+	defer o.mtx.Unlock()
+	return o.start, o.end, nil
+}
+
+func (o *fakeOffsets) commit(_ context.Context, offset int64) error {
+	o.mtx.Lock()
+	defer o.mtx.Unlock()
+	if o.commitErr != nil {
+		return o.commitErr
+	}
+	o.commits = append(o.commits, offset)
+	o.committedOffset = offset
+	return nil
+}
+
+func (o *fakeOffsets) describe(context.Context) ([16]byte, int32, error) {
+	return o.id, 1, nil
+}
 
 func (o *fakeOffsets) close() {
 	o.mtx.Lock()

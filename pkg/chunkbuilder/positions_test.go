@@ -415,16 +415,62 @@ func (x *shippedIndex) update(t *testing.T) map[position]struct{} {
 				ch, found := uploaded[fmt.Sprintf("%d/%d", s.fp, meta.Checksum)]
 				require.True(t, found, "a shipped ref points at an uploaded chunk")
 				for _, e := range chunkEntries(t, ch) {
-					// A line is o<offset>-i<index>-<padding>.
-					parts := strings.SplitN(e.Line, "-", 3)
-					o, err := strconv.ParseInt(strings.TrimPrefix(parts[0], "o"), 10, 64)
-					require.NoError(t, err)
-					i, err := strconv.Atoi(strings.TrimPrefix(parts[1], "i"))
-					require.NoError(t, err)
-					x.durable[position{offset: o, index: i}] = struct{}{}
+					x.durable[linePosition(t, e.Line)] = struct{}{}
 				}
 			}
 		}
 	}
 	return x.durable
+}
+
+// linePosition returns the position that a line of the positions tests names:
+// o<offset>-i<index>-<padding>.
+func linePosition(t *testing.T, line string) position {
+	t.Helper()
+	parts := strings.SplitN(line, "-", 3)
+	require.Len(t, parts, 3)
+	o, err := strconv.ParseInt(strings.TrimPrefix(parts[0], "o"), 10, 64)
+	require.NoError(t, err)
+	i, err := strconv.Atoi(strings.TrimPrefix(parts[1], "i"))
+	require.NoError(t, err)
+	return position{offset: o, index: i}
+}
+
+func TestWatermark_CarriesTheStartsPositionsOfStreamsThisRunDidNotSee(t *testing.T) {
+	cfg := testBuilderConfig(t)
+	b, _, shipped := newPositionsTestBuilder(t, cfg)
+	a, c, d := labels.FromStrings("app", "a"), labels.FromStrings("app", "c"), labels.FromStrings("app", "d")
+	// The start at 10 resumed with positions for a, c and d.
+	b.skips.Store(newSkipMap(map[uint64]position{
+		testKey(a): {offset: 11},
+		testKey(c): {offset: 12, index: 2},
+		testKey(d): {offset: 30},
+	}, 10))
+
+	// c's open chunk at 10 holds back W. a got entries after its position, and
+	// its chunk is durable, so its own position, after its last record, is
+	// past the start's.
+	b.offset = 10
+	pushEntriesAt(t, b, testNow.Add(cfg.ChunkIdlePeriod), "tenant", c, base, entry(base, "c10")) // offset 10
+	b.offset = 20
+	pushEntriesAt(t, b, testNow, "tenant", a, base, entry(base, "a20")) // offset 20
+	b.sweep(testNow.Add(cfg.ChunkIdlePeriod + time.Second))
+	b.takeFinalized(t)
+	*shipped = 1
+
+	wm := b.watermark(25, *shipped)
+	require.Equal(t, int64(10), wm.offset)
+	require.Len(t, wm.positions, 2)
+	require.Equal(t, recordEnd(20, 1), wm.positions[testKey(a)], "a's own position, not the start's lower one, which W will pass")
+	require.Equal(t, position{offset: 30}, wm.positions[testKey(d)], "the start's, since this run has not seen d yet")
+	_, ok := wm.positions[testKey(c)]
+	require.False(t, ok, "c's own position is at W, so a restart needs none")
+
+	// Once W passes the start's positions, the walk drops them.
+	require.NotNil(t, b.skips.Load())
+	b.sweep(testNow.Add(2*cfg.ChunkIdlePeriod + time.Second))
+	b.takeFinalized(t)
+	wm = b.watermark(31, *shipped)
+	require.Equal(t, int64(31), wm.offset)
+	require.Nil(t, b.skips.Load())
 }
