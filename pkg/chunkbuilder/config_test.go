@@ -21,12 +21,13 @@ func TestConfig_RegisterFlags(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, hostname, cfg.InstanceID, "the hostname is the default instance ID, as for ingesters")
 	require.Equal(t, DefaultConsumerGroup, cfg.ConsumerGroup)
-	// The chunk and flush settings match the ingester defaults.
+	// The chunk and flush settings match the ingester defaults, except the
+	// idle period, which is shorter for replays.
 	require.Equal(t, 256<<10, cfg.BlockSize)
 	require.Equal(t, 1572864, cfg.TargetChunkSize)
 	require.Equal(t, "gzip", cfg.ChunkEncoding)
 	require.Equal(t, 2*time.Hour, cfg.MaxChunkAge)
-	require.Equal(t, 30*time.Minute, cfg.ChunkIdlePeriod)
+	require.Equal(t, 20*time.Minute, cfg.ChunkIdlePeriod)
 	require.Equal(t, 30*time.Second, cfg.FlushCheckPeriod)
 	require.Equal(t, 32, cfg.ConcurrentFlushes)
 	require.Equal(t, 10*time.Second, cfg.FlushOpBackoff.MinBackoff)

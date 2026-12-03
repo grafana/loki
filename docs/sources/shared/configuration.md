@@ -1487,7 +1487,9 @@ dataobj:
 [logline: <logline>]
 
 # The chunk_builder block configures the experimental chunk-builder, which is
-# under development. Each chunk-builder consumes one partition of a Kafka topic.
+# under development. Each chunk-builder consumes one partition of a backfill
+# topic, which distributors write for replays, and builds and uploads its chunks
+# and their index.
 [chunk_builder: <chunk_builder>]
 
 ingest_limits:
@@ -2497,7 +2499,7 @@ embedded_cache:
 
 ### chunk_builder
 
-The `chunk_builder` block configures the experimental chunk-builder, which is under development. Each chunk-builder consumes one partition of a Kafka topic.
+The `chunk_builder` block configures the experimental chunk-builder, which is under development. Each chunk-builder consumes one partition of a backfill topic, which distributors write for replays, and builds and uploads its chunks and their index.
 
 ```yaml
 # Experimental: Enable the chunk-builder target. Each chunk-builder consumes one
@@ -2549,9 +2551,10 @@ The `chunk_builder` block configures the experimental chunk-builder, which is un
 [max_chunk_age: <duration> | default = 2h]
 
 # How long a chunk can go without an entry before the chunk-builder finalizes
-# it, as -ingester.chunks-idle-period.
+# it, as -ingester.chunks-idle-period. The default is shorter than the
+# ingester's, since a replayed stream that goes quiet has usually ended.
 # CLI flag: -chunk-builder.chunk-idle-period
-[chunk_idle_period: <duration> | default = 30m]
+[chunk_idle_period: <duration> | default = 20m]
 
 # How often the chunk-builder looks for idle chunks and for finalized chunks to
 # flush again, as -ingester.flush-check-period. The first check is delayed by a

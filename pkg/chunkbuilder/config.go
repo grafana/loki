@@ -70,7 +70,9 @@ type Config struct {
 	MaxChunkAge time.Duration `yaml:"max_chunk_age"`
 
 	// ChunkIdlePeriod is how long a chunk can go without an append before the
-	// sweep finalizes it. It matches -ingester.chunks-idle-period.
+	// sweep finalizes it, as -ingester.chunks-idle-period. Its default is
+	// shorter than the ingester's: replays send a stream's entries much faster
+	// than it logged them, so a stream that goes quiet has usually ended.
 	ChunkIdlePeriod time.Duration `yaml:"chunk_idle_period"`
 
 	// FlushCheckPeriod is how often the sweep looks for idle chunks and for
@@ -187,8 +189,8 @@ func (cfg *Config) RegisterFlagsWithPrefix(prefix string, f *flag.FlagSet) {
 	f.DurationVar(
 		&cfg.ChunkIdlePeriod,
 		prefix+"chunk-idle-period",
-		30*time.Minute,
-		"How long a chunk can go without an entry before the chunk-builder finalizes it, as -ingester.chunks-idle-period.",
+		20*time.Minute,
+		"How long a chunk can go without an entry before the chunk-builder finalizes it, as -ingester.chunks-idle-period. The default is shorter than the ingester's, since a replayed stream that goes quiet has usually ended.",
 	)
 	f.DurationVar(
 		&cfg.FlushCheckPeriod,

@@ -61,19 +61,16 @@ type builder struct {
 type tenant struct {
 	id string
 
-	// consistencyMtx guards streams and labelsByFP, and so the mapper, which
-	// reads labelsByFP. It is read-locked to look a stream up and write-locked
-	// to create or remove one, as the ingester's streamsMap.
+	// consistencyMtx guards streams, and so the mapper, which reads them. It
+	// is read-locked to look a stream up and write-locked to create or remove
+	// one, as the ingester's streamsMap.
 	consistencyMtx sync.RWMutex
 	streams        map[model.Fingerprint]*stream
-	// labelsByFP holds the labels of every stream the tenant had, by
-	// fingerprint. It outlives the streams, so that the mapper keeps giving a
-	// stream the same fingerprint after the stream was removed.
-	//
-	// TODO(chunk-builders 05): Snapshot it with the mapper, so a restart gives
-	// colliding streams the same fingerprints.
-	labelsByFP map[model.Fingerprint]labels.Labels
-	mapper     *ingester.FpMapper
+	// mapper resolves fingerprint collisions among the streams in memory, as
+	// the ingester's. Nothing keeps the labels of removed streams, so memory
+	// follows the streams of the replays in progress, not every stream that a
+	// partition ever had.
+	mapper *ingester.FpMapper
 }
 
 // A stream holds the chunks of one stream and the state that decides what the
@@ -398,9 +395,8 @@ func (b *builder) tenant(id string) *tenant {
 		return t
 	}
 	t = &tenant{
-		id:         id,
-		streams:    map[model.Fingerprint]*stream{},
-		labelsByFP: map[model.Fingerprint]labels.Labels{},
+		id:      id,
+		streams: map[model.Fingerprint]*stream{},
 	}
 	t.mapper = ingester.NewFPMapper(t.labelsForFP)
 	b.tenants[id] = t
@@ -495,12 +491,13 @@ func (b *builder) setNotOwned(s *stream, notOwned bool) {
 	}
 }
 
-// labelsForFP returns the labels of the stream with the fingerprint, or empty
-// labels. The mapper uses it to detect collisions, under the write lock of
+// labelsForFP returns the labels of the stream in memory with the
+// fingerprint, or empty labels, as the ingester's getLabelsFromFingerprint.
+// The mapper uses it to detect collisions, under the write lock of
 // consistencyMtx, so it takes no lock.
 func (t *tenant) labelsForFP(fp model.Fingerprint) labels.Labels {
-	if ls, ok := t.labelsByFP[fp]; ok {
-		return ls
+	if s, ok := t.streams[fp]; ok {
+		return s.labels
 	}
 	return labels.EmptyLabels()
 }
@@ -528,7 +525,6 @@ func (b *builder) lockStream(t *tenant, ls labels.Labels, buf *[]byte) *stream {
 	fp := t.mapper.MapFP(model.Fingerprint(raw), ls)
 	s, ok := t.streams[fp]
 	if !ok {
-		t.labelsByFP[fp] = ls
 		metric := labels.NewBuilder(ls)
 		metric.Set(nameLabel, logsValue)
 		s = &stream{

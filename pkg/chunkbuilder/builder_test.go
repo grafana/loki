@@ -160,9 +160,11 @@ func TestBuilder_SweepFinalizesIdleChunks(t *testing.T) {
 
 		b.sweep(testNow.Add(cfg.ChunkIdlePeriod + 2*time.Second))
 		require.Len(t, b.tenants["tenant"].streams, 1, "a stream without chunks is removed")
+		require.True(t, b.tenants["tenant"].labelsForFP(model.Fingerprint(chunks[0].Fingerprint)).IsEmpty(), "nothing keeps the labels of a removed stream, as in ingesters")
 		require.Equal(t, float64(1), testutil.ToFloat64(m.openChunks), "the busy stream keeps its open chunk")
 
-		// The removed stream keeps its fingerprint when it comes back.
+		// Without a collision, the removed stream gets the same fingerprint when
+		// it comes back: the hash of its labels.
 		pushEntriesAt(t, b, testNow.Add(time.Hour), "tenant", quiet, base, entry(base.Add(time.Minute), "quiet again"))
 		again := finalizeAll(t, b)
 		require.Len(t, again, 2)

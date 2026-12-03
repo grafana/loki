@@ -108,7 +108,7 @@ var (
 		{
 			Name:       "chunk_builder",
 			StructType: []reflect.Type{reflect.TypeFor[chunkbuilder.Config]()},
-			Desc:       "The chunk_builder block configures the experimental chunk-builder, which is under development. Each chunk-builder consumes one partition of a Kafka topic.",
+			Desc:       "The chunk_builder block configures the experimental chunk-builder, which is under development. Each chunk-builder consumes one partition of a backfill topic, which distributors write for replays, and builds and uploads its chunks and their index.",
 		},
 		{
 			Name:       "index_gateway",
