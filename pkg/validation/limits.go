@@ -11,7 +11,6 @@ import (
 
 	"github.com/go-kit/log/level"
 	dskit_flagext "github.com/grafana/dskit/flagext"
-	dskitflagext "github.com/grafana/dskit/flagext"
 	"github.com/pkg/errors"
 	"github.com/prometheus/common/model"
 	"github.com/prometheus/prometheus/model/labels"
@@ -853,7 +852,7 @@ func SetDefaultLimitsForYAMLUnmarshalling(defaults Limits) {
 
 func DefaultLimits() *Overrides {
 	l := Limits{}
-	dskitflagext.DefaultValues(&l)
+	dskit_flagext.DefaultValues(&l)
 	o, _ := NewOverrides(l, nil)
 	return o
 }
