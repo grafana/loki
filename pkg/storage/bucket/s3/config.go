@@ -39,6 +39,7 @@ type Config struct {
 	Endpoint             string              `yaml:"endpoint"`
 	Region               string              `yaml:"region"`
 	BucketName           string              `yaml:"bucket_name"`
+	BucketNames          string              `yaml:"bucket_names"`
 	SecretAccessKey      flagext.Secret      `yaml:"secret_access_key"`
 	AccessKeyID          string              `yaml:"access_key_id"`
 	SessionToken         flagext.Secret      `yaml:"session_token"`
@@ -69,6 +70,7 @@ func (cfg *Config) RegisterFlagsWithPrefix(prefix string, f *flag.FlagSet) {
 	f.Var(&cfg.SecretAccessKey, prefix+"s3.secret-access-key", "S3 secret access key")
 	f.Var(&cfg.SessionToken, prefix+"s3.session-token", "S3 session token")
 	f.StringVar(&cfg.BucketName, prefix+"s3.bucket-name", "", "S3 bucket name")
+	f.StringVar(&cfg.BucketNames, prefix+"s3.bucket-names", "", "Comma-separated S3 bucket names to distribute objects over. Mutually exclusive with bucket-name. Do not change the names or their order after writing data.")
 	f.StringVar(&cfg.Region, prefix+"s3.region", "", "S3 region. If unset, the client will issue a S3 GetBucketLocation API call to autodetect it.")
 	f.StringVar(&cfg.Endpoint, prefix+"s3.endpoint", "", "The S3 bucket endpoint. It could be an AWS S3 endpoint listed at https://docs.aws.amazon.com/general/latest/gr/s3.html or the address of an S3-compatible service in hostname:port format.")
 	f.BoolVar(&cfg.Insecure, prefix+"s3.insecure", false, "If enabled, use http:// for the S3 endpoint instead of https://. This could be useful in local dev/test environments while using an S3-compatible backend storage, like Minio.")
@@ -88,10 +90,16 @@ func (cfg *Config) RegisterFlagsWithPrefix(prefix string, f *flag.FlagSet) {
 
 // Validate config and returns error on failure
 func (cfg *Config) Validate() error {
+	names, err := cfg.bucketNames()
+	if err != nil {
+		return err
+	}
 	if cfg.Endpoint != "" {
 		endpoint := strings.Split(cfg.Endpoint, ".")
-		if cfg.BucketName != "" && endpoint[0] != "" && endpoint[0] == cfg.BucketName {
-			return aws.ErrInvalidEndpointPrefix
+		for _, name := range names {
+			if name != "" && endpoint[0] == name {
+				return aws.ErrInvalidEndpointPrefix
+			}
 		}
 	}
 	if cfg.STSEndpoint != "" && !util.IsValidURL(cfg.STSEndpoint) {
@@ -102,6 +110,27 @@ func (cfg *Config) Validate() error {
 	}
 
 	return cfg.SSE.Validate()
+}
+
+func (cfg Config) bucketNames() ([]string, error) {
+	if cfg.BucketNames == "" {
+		return []string{cfg.BucketName}, nil
+	}
+	if cfg.BucketName != "" {
+		return nil, errors.New("s3 bucket_name and bucket_names are mutually exclusive")
+	}
+	names := strings.Split(cfg.BucketNames, ",")
+	seen := make(map[string]struct{}, len(names))
+	for _, name := range names {
+		if name == "" || strings.TrimSpace(name) != name {
+			return nil, errors.New("s3 bucket_names must not contain empty names or surrounding whitespace")
+		}
+		if _, ok := seen[name]; ok {
+			return nil, errors.New("s3 bucket_names must not contain duplicate names")
+		}
+		seen[name] = struct{}{}
+	}
+	return names, nil
 }
 
 // SSEConfig configures S3 server side encryption
