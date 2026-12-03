@@ -119,7 +119,7 @@ Enable the Full-Text Index on query frontends and queriers, with the same shared
 
 With tenant mode unset, queries without an opt-in header execute normally. Send `X-Logline-Index: dry_run` on representative query requests to run hint lookups alongside normal query execution and verify returned results against the hints.
 
-By default, queries estimated to scan less than 10 GiB skip index lookups. For a controlled test, you can set the tenant limit `logline_query_min_query_bytes_for_index` to `0` to disable this size threshold.
+By default, queries estimated to scan less than 10 GiB skip Full-Text Index lookups. For a controlled test, you can set the tenant limit `logline_query_min_query_bytes_for_index` to `0` to disable this size threshold.
 
 
 ### 5. Progress from dry-run to live queries
