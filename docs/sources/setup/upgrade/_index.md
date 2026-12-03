@@ -80,7 +80,7 @@ A packed entry can hold the same key twice, for example `{"a":"1","a":"2","_entr
 
 ### A `json` expression no longer replaces a value that is already written with a renamed key
 
-A `json` parser with label extraction expressions, for example `| json foo, foo_extracted`, renames a key to `<name>_extracted` when the stream or the structured metadata already has a label with the name `<name>`. Loki used to let the renamed key overwrite a value that an earlier stage, or an earlier key of the same expression, had already written under `<name>_extracted`. The result then depended on the order of the keys in the log line. Loki now keeps the value that is already written. A literal key that the expression lists, such as `foo_extracted` in this example, wins over a renamed key in any order.
+A `json` parser with label extraction expressions, for example `| json foo, foo_extracted`, renames a key to `<name>_extracted` when the stream or the structured metadata already has a label with the name `<name>`. Loki used to let the renamed key overwrite a value that an earlier stage, or an earlier key of the same expression, had already written under `<name>_extracted`. The result then depended on the order of the keys in the log line. Loki now keeps the value that is already written. A literal key that the expression lists, such as `foo_extracted` in this example, wins over a renamed key in any order. A `drop` stage does not free the name: after `| json | drop foo_extracted`, a later `| json foo` does not write `foo_extracted` again. The line parsers and the `logfmt` expression already behave this way.
 
 ### `max_query_bytes_read` counts the data that split metric queries read again
 
