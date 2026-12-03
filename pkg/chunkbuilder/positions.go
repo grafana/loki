@@ -137,6 +137,8 @@ func (s *stream) durable(shipped uint64) (position, time.Time, string) {
 // passed.
 func (b *builder) watermark(next int64, shipped uint64) watermark {
 	wm := watermark{next: next, offset: next, positions: map[uint64]position{}}
+	// seen holds the keys of the streams of this run, live or retired.
+	seen := map[uint64]struct{}{}
 	for _, t := range b.tenantList() {
 		for _, s := range t.streamList() {
 			s.chunkMtx.Lock()
@@ -144,6 +146,7 @@ func (b *builder) watermark(next int64, shipped uint64) watermark {
 			key := s.key
 			s.chunkMtx.Unlock()
 			addPosition(wm.positions, key, p)
+			seen[key] = struct{}{}
 			if pin != "" && p.offset < wm.offset {
 				wm.offset, wm.recordTime, wm.pin = p.offset, recordTime, pin
 			}
@@ -158,10 +161,29 @@ func (b *builder) watermark(next int64, shipped uint64) watermark {
 			continue
 		}
 		addPosition(wm.positions, key, end)
+		seen[key] = struct{}{}
 	}
 	retired := len(b.retired)
 	b.retiredMtx.Unlock()
 	b.metrics.retiredStreams.Set(float64(retired))
+
+	// The positions that the start resumed with stay until W passes them, so
+	// a second restart skips the entries of the streams that this run did not
+	// see again yet. A stream that this run saw has its own position, which is
+	// never lower: it started at its position. Keeping the start's position
+	// instead would build the stream again from W once W passes it, so a
+	// second restart would index its durable entries twice.
+	if skips := b.skips.Load(); skips != nil {
+		if skips.max < wm.offset {
+			b.skips.CompareAndSwap(skips, nil)
+		} else {
+			for key, p := range skips.positions {
+				if _, ok := seen[key]; !ok {
+					wm.positions[key] = p
+				}
+			}
+		}
+	}
 
 	// A restart starts at the start of the record at W, so it needs no
 	// position at or before it.

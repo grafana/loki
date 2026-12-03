@@ -11,7 +11,9 @@ import (
 	"github.com/grafana/dskit/backoff"
 
 	"github.com/grafana/loki/v3/pkg/compression"
+	"github.com/grafana/loki/v3/pkg/kafka"
 	"github.com/grafana/loki/v3/pkg/kafka/partitionring"
+	"github.com/grafana/loki/v3/pkg/util/flagext"
 	util_log "github.com/grafana/loki/v3/pkg/util/log"
 )
 
@@ -19,6 +21,22 @@ import (
 // chunk-builders. Each chunk-builder commits only the offset of its own
 // partition to it.
 const DefaultConsumerGroup = "chunk-builder"
+
+// The default and the bounds of the positions max bytes. A record must fit in
+// a produce batch, with room for its overhead.
+const (
+	defaultPositionsMaxBytes = 15 << 20
+	minPositionsMaxBytes     = 1 << 10
+	maxPositionsMaxBytes     = kafka.ProducerBatchMaxBytes - 64<<10
+)
+
+// positionsTopic returns the positions topic of the config.
+func (cfg *Config) positionsTopic() string {
+	if cfg.PositionsTopic != "" {
+		return cfg.PositionsTopic
+	}
+	return cfg.Topic + ".positions"
+}
 
 // minFlushCheckPeriod is the shortest flush check period.
 const minFlushCheckPeriod = time.Millisecond
@@ -113,8 +131,24 @@ type Config struct {
 	TSDBRotationPeriod time.Duration `yaml:"tsdb_rotation_period"`
 
 	// PositionsInterval is how often the chunk-builder walks its streams for
-	// their durable positions and the low watermark.
+	// their durable positions and the low watermark, produces them to the
+	// positions topic and commits.
 	PositionsInterval time.Duration `yaml:"positions_interval"`
+
+	// PositionsTopic is the topic of the positions records. Partition N holds
+	// the records of partition N of Topic. Empty means Topic with the
+	// ".positions" suffix.
+	PositionsTopic string `yaml:"positions_topic"`
+
+	// PositionsMaxBytes is the largest positions record, before compression.
+	PositionsMaxBytes flagext.ByteSize `yaml:"positions_max_bytes"`
+
+	// PositionsTopicCreate creates the positions topic if it is missing.
+	PositionsTopicCreate bool `yaml:"positions_topic_create"`
+
+	// PositionsTopicRetention is the retention of a positions topic that the
+	// chunk-builder creates when the cluster refuses a compacted one.
+	PositionsTopicRetention time.Duration `yaml:"positions_topic_retention"`
 
 	// codec is ChunkEncoding, parsed by Validate.
 	codec compression.Codec
@@ -246,7 +280,31 @@ func (cfg *Config) RegisterFlagsWithPrefix(prefix string, f *flag.FlagSet) {
 		&cfg.PositionsInterval,
 		prefix+"positions-interval",
 		time.Minute,
-		"How often the chunk-builder walks its streams for the position of each stream's oldest entry that is not durable, and for the low watermark: the oldest record with an entry whose chunk is open, not uploaded, or in a TSDB head that has not shipped.",
+		"How often the chunk-builder walks its streams for the position of each stream's oldest entry that is not durable, and for the low watermark: the oldest record with an entry whose chunk is open, not uploaded, or in a TSDB head that has not shipped. Each walk produces them to the positions topic, then commits the offset before the low watermark.",
+	)
+	f.StringVar(
+		&cfg.PositionsTopic,
+		prefix+"positions-topic",
+		"",
+		"The topic of the positions records, which a start reads to resume at the low watermark and skip each stream's durable entries. Partition N holds the records of partition N. Defaults to the topic with the .positions suffix.",
+	)
+	cfg.PositionsMaxBytes = flagext.ByteSize(defaultPositionsMaxBytes)
+	f.Var(
+		&cfg.PositionsMaxBytes,
+		prefix+"positions-max-bytes",
+		"The largest positions record, before compression. A larger record drops the positions nearest the low watermark, whose streams a restart builds again from it.",
+	)
+	f.BoolVar(
+		&cfg.PositionsTopicCreate,
+		prefix+"positions-topic-create",
+		true,
+		"Create the positions topic if it is missing, compacted, with as many partitions as the topic.",
+	)
+	f.DurationVar(
+		&cfg.PositionsTopicRetention,
+		prefix+"positions-topic-retention",
+		6*time.Hour,
+		"The retention of a positions topic that the chunk-builder creates when the cluster refuses a compacted topic. A start that finds no record resumes after the committed offset and skips nothing, which costs duplicates, never data.",
 	)
 }
 
@@ -307,6 +365,15 @@ func (cfg *Config) Validate() error {
 	}
 	if cfg.PositionsInterval <= 0 {
 		return errors.New("the positions interval must be positive")
+	}
+	if cfg.PositionsTopic != "" && cfg.PositionsTopic == cfg.Topic {
+		return errors.New("the positions topic must differ from the topic")
+	}
+	if cfg.PositionsMaxBytes < minPositionsMaxBytes || cfg.PositionsMaxBytes > maxPositionsMaxBytes {
+		return fmt.Errorf("the positions max bytes must be between %d and %d", minPositionsMaxBytes, maxPositionsMaxBytes)
+	}
+	if cfg.PositionsTopicRetention <= 0 {
+		return errors.New("the positions topic retention must be positive")
 	}
 	codec, err := compression.ParseCodec(cfg.ChunkEncoding)
 	if err != nil {

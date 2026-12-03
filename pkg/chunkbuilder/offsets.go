@@ -11,6 +11,7 @@ import (
 	"github.com/grafana/dskit/backoff"
 	dslog "github.com/grafana/dskit/log"
 	"github.com/prometheus/client_golang/prometheus"
+	"github.com/twmb/franz-go/pkg/kadm"
 	"github.com/twmb/franz-go/pkg/kerr"
 	"github.com/twmb/franz-go/pkg/kgo"
 	"github.com/twmb/franz-go/pkg/kmsg"
@@ -39,6 +40,18 @@ type partitionOffsets interface {
 	// offset to consume, to the end of the partition. A negative next means
 	// nothing was consumed yet, so it starts where the reader resumes.
 	lag(ctx context.Context, next int64) (int64, error)
+	// committed returns the consumer group's committed offset of the
+	// partition, or a negative offset if there is none.
+	committed(ctx context.Context) (int64, error)
+	// bounds returns the start offset of the partition, which retention
+	// moves, and its end offset, the offset of the next record produced.
+	bounds(ctx context.Context) (start, end int64, err error)
+	// commit commits offset to the consumer group, as the partition reader's
+	// committer does.
+	commit(ctx context.Context, offset int64) error
+	// describe returns the ID of the topic, all zeros if the brokers have no
+	// topic IDs, and its number of partitions.
+	describe(ctx context.Context) (id [16]byte, partitions int32, err error)
 	// close releases the Kafka client.
 	close()
 }
@@ -79,6 +92,49 @@ func (o *kafkaOffsets) lag(ctx context.Context, next int64) (int64, error) {
 		}
 	}
 	return max(end-next, 0), nil
+}
+
+// committed implements partitionOffsets.
+func (o *kafkaOffsets) committed(ctx context.Context) (int64, error) {
+	offset, err := o.manager.LastCommittedOffset(ctx, o.partition)
+	if err != nil {
+		return 0, fmt.Errorf("failed to fetch the committed offset: %w", err)
+	}
+	return offset, nil
+}
+
+// bounds implements partitionOffsets.
+func (o *kafkaOffsets) bounds(ctx context.Context) (int64, int64, error) {
+	start, err := o.manager.PartitionOffset(ctx, o.partition, partition.KafkaStartOffset)
+	if err != nil {
+		return 0, 0, fmt.Errorf("failed to fetch the start offset: %w", err)
+	}
+	end, err := o.manager.PartitionOffset(ctx, o.partition, partition.KafkaEndOffset)
+	if err != nil {
+		return 0, 0, fmt.Errorf("failed to fetch the end offset: %w", err)
+	}
+	return start, end, nil
+}
+
+// commit implements partitionOffsets.
+func (o *kafkaOffsets) commit(ctx context.Context, offset int64) error {
+	return o.manager.Commit(ctx, o.partition, offset)
+}
+
+// describe implements partitionOffsets.
+func (o *kafkaOffsets) describe(ctx context.Context) ([16]byte, int32, error) {
+	topics, err := kadm.NewClient(o.client).ListTopics(ctx, o.topic)
+	if err != nil {
+		return [16]byte{}, 0, fmt.Errorf("failed to describe the topic: %w", err)
+	}
+	t, ok := topics[o.topic]
+	if !ok {
+		return [16]byte{}, 0, fmt.Errorf("the topic %s is missing", o.topic)
+	}
+	if t.Err != nil {
+		return [16]byte{}, 0, fmt.Errorf("failed to describe the topic: %w", t.Err)
+	}
+	return t.ID, int32(len(t.Partitions)), nil
 }
 
 // close implements partitionOffsets.

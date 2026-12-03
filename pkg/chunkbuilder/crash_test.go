@@ -1,0 +1,311 @@
+package chunkbuilder
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"math/rand/v2"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/go-kit/log"
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/common/model"
+	"github.com/prometheus/prometheus/model/labels"
+	"github.com/stretchr/testify/require"
+	"go.uber.org/atomic"
+
+	"github.com/grafana/loki/v3/pkg/kafka"
+	"github.com/grafana/loki/v3/pkg/kafka/partition"
+	"github.com/grafana/loki/v3/pkg/logproto"
+	"github.com/grafana/loki/v3/pkg/storage/chunk/client"
+	"github.com/grafana/loki/v3/pkg/storage/config"
+
+	"github.com/grafana/loki/pkg/push"
+)
+
+// TestPositions_NoEntryIsLostWhereverTheChunkBuilderCrashes runs a
+// chunk-builder through random steps: it consumes records, sweeps, flushes,
+// ships heads, commits and crashes, while uploads, files, positions records
+// and commits fail at random. A crash keeps only what object storage and
+// Kafka hold: the chunks, the files, the positions records and the commit.
+// Every start resumes from them, as the service does.
+//
+// It checks after every commit that every entry before it is in a shipped
+// file, at every start that every entry that the start skips is, and at the
+// end that every entry is. With cuts that depend only on the data, it also
+// checks that no entry is in two indexed chunks: a start builds each chunk
+// that is not durable again from its first entry, so it uploads it again
+// under the same key.
+func TestPositions_NoEntryIsLostWhereverTheChunkBuilderCrashes(t *testing.T) {
+	for _, idle := range []bool{false, true} {
+		for seed := range uint64(12) {
+			t.Run(fmt.Sprintf("idle=%t/seed=%d", idle, seed), func(t *testing.T) {
+				t.Parallel()
+				runCrashTest(t, seed, idle)
+			})
+		}
+	}
+}
+
+// A crashHarness holds what survives a crash, and the chunk-builder that the
+// last start built from it.
+type crashHarness struct {
+	t         *testing.T
+	cfg       Config
+	schemaCfg config.SchemaConfig
+	rng       *rand.Rand
+	now       time.Time
+
+	// What survives a crash.
+	records  []partition.Record
+	sizes    []int
+	streamOf []int
+	streams  []labels.Labels
+	objects  *flakyObjectClient
+	writer   *fakeWriter
+	store    *fakePositions
+	offsets  *fakeOffsets
+	shipped  *shippedIndex
+
+	// The chunk-builder of the last start.
+	runs      int
+	pos       int64
+	builder   *builder
+	flusher   *flusher
+	indexer   *indexer
+	consumer  *consumer
+	committer *committer
+	// ops holds the flushes that the builder queued, which the consumer's
+	// workers append to.
+	opsMtx sync.Mutex
+	ops    []*flushOp
+}
+
+func runCrashTest(t *testing.T, seed uint64, idle bool) {
+	cfg := testBuilderConfig(t)
+	cfg.BlockSize = 1 << 10
+	cfg.TargetChunkSize = 4 << 10
+	if idle {
+		cfg.ChunkIdlePeriod = 3 * time.Second
+	} else {
+		cfg.ChunkIdlePeriod = 1000 * time.Hour
+	}
+	h := &crashHarness{
+		t:         t,
+		cfg:       cfg,
+		schemaCfg: testSchemaConfig("2020-10-24:v13"),
+		rng:       rand.New(rand.NewPCG(seed, 99)),
+		now:       testNow,
+		objects:   newFlakyObjectClient(),
+		writer:    &fakeWriter{},
+		store:     &fakePositions{},
+	}
+	h.shipped = newShippedIndex(h.objects.InMemoryObjectClient, h.writer)
+	h.generate(160, 5)
+	h.offsets = &fakeOffsets{committedOffset: -1, end: int64(len(h.records))}
+	h.start()
+
+	for step := 0; step < 600 && h.pos < int64(len(h.records)); step++ {
+		h.now = h.now.Add(time.Second)
+		switch n := h.rng.IntN(100); {
+		case n < 40:
+			h.consume(1 + h.rng.IntN(4))
+		case n < 55:
+			h.builder.sweep(h.now)
+		case n < 70:
+			if h.rng.IntN(4) == 0 {
+				h.writer.failNext(1)
+			}
+			h.flush()
+		case n < 80:
+			if h.rng.IntN(3) == 0 {
+				// A file of the head fails, so the head waits, half shipped.
+				h.objects.failKeysWith(fmt.Sprintf("index_%d", 19723+h.rng.IntN(3)))
+			}
+			_, _ = h.indexer.rotate(context.Background(), h.now, true)
+			h.objects.failKeysWith("")
+		case n < 95:
+			h.commit()
+		default:
+			h.start() // A crash.
+		}
+	}
+
+	// Drain: consume the rest, then finalize, flush, ship and commit
+	// everything, as a prepared stop does.
+	for h.pos < int64(len(h.records)) {
+		h.consume(4)
+	}
+	h.writer.failNext(0)
+	h.builder.finalizeAll(h.builder.enqueue)
+	h.flush()
+	_, err := h.indexer.rotate(context.Background(), h.now, true)
+	require.NoError(t, err)
+	h.store.putErr, h.offsets.commitErr = nil, nil
+	require.NoError(t, h.committer.commit(context.Background(), h.now))
+	require.Equal(t, int64(len(h.records)), h.store.newestRecord(t).low, "once everything is durable, W is the end")
+
+	durable := h.shipped.update(t)
+	for o, n := range h.sizes {
+		for i := range n {
+			_, ok := durable[position{offset: int64(o), index: i}]
+			require.True(t, ok, "the entry at %d/%d is in no shipped file", o, i)
+		}
+	}
+	if !idle {
+		h.requireNoEntryInTwoChunks()
+	}
+}
+
+// generate generates n records of streams streams, each with up to 6 entries,
+// whose lines name their positions.
+func (h *crashHarness) generate(n, streams int) {
+	for i := range streams {
+		h.streams = append(h.streams, testStreamLabels(i))
+	}
+	for o := range n {
+		st := h.rng.IntN(streams)
+		ls := h.streams[st]
+		entries := make([]push.Entry, 1+h.rng.IntN(6))
+		for i := range entries {
+			// 20m apart, so chunks cross days and reach the max chunk age.
+			ts := base.Add(time.Duration(o)*20*time.Minute + time.Duration(i)*time.Second)
+			entries[i] = entry(ts, fmt.Sprintf("o%d-i%d-%s", o, i, randomLine(h.rng, 150)))
+		}
+		recs, err := kafka.EncodeWithTopic(testTopic, 0, "tenant", logproto.Stream{Labels: ls.String(), Entries: entries}, 1<<20)
+		require.NoError(h.t, err)
+		require.Len(h.t, recs, 1)
+		recs[0].Offset = int64(o)
+		h.records = append(h.records, toRecord(recs[0]))
+		h.sizes = append(h.sizes, len(entries))
+		h.streamOf = append(h.streamOf, st)
+	}
+}
+
+// start drops the chunk-builder of the last start, as a crash does, and builds
+// another one from what survives. It checks that every entry that it skips is
+// durable.
+func (h *crashHarness) start() {
+	t := h.t
+	h.runs++
+	m := newMetrics(prometheus.NewRegistry())
+	logger := log.NewNopLogger()
+	clients := map[config.DayTime]client.ObjectClient{}
+	for _, p := range h.schemaCfg.Configs {
+		clients[p.From] = h.objects
+	}
+	// Each run names its files after itself, as the service does.
+	ix, err := newIndexer(h.cfg, h.schemaCfg, clients, fmt.Sprintf("chunk-builder-0-run%d", h.runs), m, logger)
+	require.NoError(t, err)
+	b := newBuilder(h.cfg, h.schemaCfg, m, logger)
+	f := newFlusher(h.cfg, b, h.writer, m, logger)
+	h.opsMtx.Lock()
+	h.ops = nil
+	h.opsMtx.Unlock()
+	b.enqueue = func(tenant string, fp model.Fingerprint, from model.Time) {
+		h.opsMtx.Lock()
+		defer h.opsMtx.Unlock()
+		h.ops = append(h.ops, &flushOp{from: from, tenant: tenant, fp: fp})
+	}
+	b.shipped, f.index = ix.shipped.Load, ix.head.append
+	ix.head.reset(h.now)
+	next := atomic.NewInt64(-1)
+	c, err := newConsumerFactory(b, 2, next, m, logger)(nil, logger)
+	require.NoError(t, err)
+	committer, err := resolveRestore(context.Background(), h.offsets, h.store, positionsRecord{topic: testTopic, partition: 0, run: fmt.Sprint(h.runs)}, b, ix, next, defaultPositionsMaxBytes, logger)
+	require.NoError(t, err)
+	h.builder, h.flusher, h.indexer, h.consumer, h.committer = b, f, ix, c.(*consumer), committer
+	h.pos = next.Load()
+
+	// Every entry that the start skips is durable: before the start, and
+	// before a stream's position.
+	durable := h.shipped.update(t)
+	skips := b.skips.Load()
+	for o, n := range h.sizes {
+		skipped := n
+		if int64(o) >= h.pos {
+			raw, _ := h.streams[h.streamOf[o]].HashWithoutLabels(nil)
+			skipped = skips.skip(streamKey("tenant", raw), int64(o), n)
+		}
+		for i := range skipped {
+			_, ok := durable[position{offset: int64(o), index: i}]
+			require.True(t, ok, "start %d at %d skips the entry at %d/%d, which is in no shipped file", h.runs, h.pos, o, i)
+		}
+	}
+}
+
+// consume applies the next n records, as the reader's batches.
+func (h *crashHarness) consume(n int) {
+	end := min(h.pos+int64(n), int64(len(h.records)))
+	h.consumer.consume(context.Background(), h.records[h.pos:end], h.now)
+	h.pos = end
+}
+
+// flush flushes the streams queued since the last flush, as the flush workers
+// do, once each. A flush that fails leaves its chunks for the next sweep.
+func (h *crashHarness) flush() {
+	h.opsMtx.Lock()
+	ops := h.ops
+	h.ops = nil
+	h.opsMtx.Unlock()
+	for _, op := range ops {
+		_ = h.flusher.flushStream(context.Background(), op)
+	}
+}
+
+// commit commits the low watermark, while the produce or the commit fails at
+// random. After a commit, every entry before it is durable.
+func (h *crashHarness) commit() {
+	switch h.rng.IntN(6) {
+	case 0:
+		h.store.putErr = errors.New("injected produce failure")
+	case 1:
+		h.offsets.commitErr = errors.New("injected commit failure")
+	}
+	_ = h.committer.commit(context.Background(), h.now)
+	h.store.putErr, h.offsets.commitErr = nil, nil
+
+	committed, err := h.offsets.committed(context.Background())
+	require.NoError(h.t, err)
+	durable := h.shipped.update(h.t)
+	for o := int64(0); o <= committed; o++ {
+		for i := range h.sizes[o] {
+			_, ok := durable[position{offset: o, index: i}]
+			require.True(h.t, ok, "the committed offset is %d, but the entry at %d/%d is in no shipped file", committed, o, i)
+		}
+	}
+}
+
+// requireNoEntryInTwoChunks checks that every entry is in one indexed chunk:
+// the refs of a chunk that two runs indexed are identical.
+func (h *crashHarness) requireNoEntryInTwoChunks() {
+	t := h.t
+	entriesOf := map[string][]push.Entry{}
+	for _, ch := range h.writer.uploaded() {
+		key := fmt.Sprintf("%d/%d", ch.Fingerprint, ch.Checksum)
+		if _, ok := entriesOf[key]; !ok {
+			entriesOf[key] = chunkEntries(t, ch)
+		}
+	}
+	files, _ := readShippedFiles(t, h.objects.InMemoryObjectClient)
+	chunksOf := map[position]map[string]struct{}{}
+	for _, series := range files {
+		for _, s := range series {
+			for _, meta := range s.chunks {
+				key := fmt.Sprintf("%d/%d", s.fp, meta.Checksum)
+				for _, e := range entriesOf[key] {
+					p := linePosition(t, e.Line)
+					if chunksOf[p] == nil {
+						chunksOf[p] = map[string]struct{}{}
+					}
+					chunksOf[p][key] = struct{}{}
+				}
+			}
+		}
+	}
+	for p, chunks := range chunksOf {
+		require.Len(t, chunks, 1, "the entry at %v is in %d indexed chunks", p, len(chunks))
+	}
+}
