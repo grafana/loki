@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 	"testing/iotest"
+	"testing/synctest"
 	"time"
 
 	"github.com/go-kit/log"
@@ -686,6 +687,34 @@ func TestReachabilityWalk_addBatchPaths(t *testing.T) {
 		clear(batch.ObjectPath.Data())
 
 		require.Equal(t, map[string]struct{}{"objects/00/a": {}}, w.reachable)
+	})
+}
+
+func TestReachabilityWalk_startProgress(t *testing.T) {
+	t.Run("reports the number of reachable paths every interval and stops when stop returns", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			var reported []int
+			w := &reachabilityWalk{
+				reachable:  map[string]struct{}{"objects/00/a": {}},
+				progressFn: func(discovered int) { reported = append(reported, discovered) },
+			}
+
+			stop := w.startProgress()
+			time.Sleep(reachabilityProgressInterval)
+			synctest.Wait()
+			w.add("objects/00/b")
+			time.Sleep(reachabilityProgressInterval)
+			synctest.Wait()
+			stop()
+			time.Sleep(2 * reachabilityProgressInterval)
+
+			require.Equal(t, []int{1, 2}, reported)
+		})
+	})
+
+	t.Run("returns a stop function that does nothing when there is no progress function", func(t *testing.T) {
+		w := &reachabilityWalk{reachable: make(map[string]struct{})}
+		w.startProgress()()
 	})
 }
 
