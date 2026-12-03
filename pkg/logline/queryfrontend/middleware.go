@@ -13,6 +13,7 @@ import (
 
 	"github.com/go-kit/log"
 	"github.com/go-kit/log/level"
+	"github.com/grafana/dskit/tenant"
 	"github.com/grafana/dskit/user"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/common/model"
@@ -33,6 +34,7 @@ import (
 	"github.com/grafana/loki/v3/pkg/util"
 	"github.com/grafana/loki/v3/pkg/util/httpreq"
 	util_log "github.com/grafana/loki/v3/pkg/util/log"
+	"github.com/grafana/loki/v3/pkg/util/validation"
 
 	"github.com/grafana/loki/v3/pkg/logline/hintprovider"
 	"github.com/grafana/loki/v3/pkg/logline/verification"
@@ -991,7 +993,7 @@ func (h *loglinePrefetchHandler) queryGroup(ctx context.Context, logger log.Logg
 // gateBytes returns the index-stats bytes that the size gate compares. The
 // splits of a query group gate on the whole group: the first split estimates
 // it, and the later ones reuse the estimate that it returned.
-func (h *loglinePrefetchHandler) gateBytes(ctx context.Context, tenant string, expr syntax.Expr, group *queryGroup, readStart, readEnd time.Time) (uint64, error) {
+func (h *loglinePrefetchHandler) gateBytes(ctx context.Context, expr syntax.Expr, group *queryGroup, readStart, readEnd time.Time) (uint64, error) {
 	switch {
 	case group == nil:
 		return h.getQueryBytes(ctx, expr, readStart, readEnd)
@@ -1007,10 +1009,16 @@ func (h *loglinePrefetchHandler) gateBytes(ctx context.Context, tenant string, e
 		}
 		return group.estimatedBytes, nil
 	default:
-		// The index-stats path rejects ranges longer than max_query_length,
-		// which a group of shorter splits can exceed, so the group is
-		// estimated in pieces.
-		pieceLen := h.limits.MaxQueryLength(ctx, tenant)
+		// The index-stats path rejects ranges longer than the smallest
+		// max_query_length of the query's tenants, which a group of shorter
+		// splits can exceed, so the group is estimated in pieces.
+		tenantIDs, err := tenant.TenantIDs(ctx)
+		if err != nil {
+			return 0, err
+		}
+		pieceLen := validation.SmallestPositiveNonZeroDurationPerTenant(tenantIDs, func(id string) time.Duration {
+			return h.limits.MaxQueryLength(ctx, id)
+		})
 		if pieceLen <= 0 {
 			pieceLen = group.readEnd.Sub(group.readStart)
 		}
@@ -1108,7 +1116,7 @@ func (h *loglinePrefetchHandler) Do(ctx context.Context, req queryrangebase.Requ
 	// gate so correctness tests can look up hints for small queries. Live
 	// mode from the tenant limit or the logline.query settings still applies it.
 	if minQueryBytes > 0 && !recentOnly && LoglineIndexHeaderValue(header) != LoglineIndexLive {
-		queryBytes, err = h.gateBytes(ctx, tenant, expr, group, readStart, readEnd)
+		queryBytes, err = h.gateBytes(ctx, expr, group, readStart, readEnd)
 		if err != nil {
 			level.Warn(logger).Log(
 				"msg", "failed to get query stats for logline gating; skipping hint lookup",
