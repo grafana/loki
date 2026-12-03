@@ -6,6 +6,7 @@ import (
 	"errors"
 	"math"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strconv"
 	"strings"
@@ -5766,6 +5767,41 @@ func TestPrefetch_QueryGroupFirstSplitWithoutSizeGate(t *testing.T) {
 			from, through := hp.Window()
 			require.Equal(t, ms(groupFrom), from, "the first split looks up the whole group")
 			require.Equal(t, ms(indexedEnd), through, "the lookup leaves the cutoff's day to the split that reads it")
+		})
+	}
+}
+
+func TestPrefetch_QueryGroupReportsEstimatedQueryBytes(t *testing.T) {
+	now := time.Now().Truncate(time.Millisecond)
+	groupFrom := now.Add(-72 * time.Hour)
+	query := `{job="test"} |= "error"`
+
+	for name, tc := range map[string]struct {
+		estimate string
+		want     int64
+	}{
+		"first split reports the group's index stats": {estimate: "", want: 1000},
+		"later split reports the estimate":            {estimate: "5000", want: 5000},
+	} {
+		t.Run(name, func(t *testing.T) {
+			querier := buildStatsAwareQuerier(&logproto.IndexStatsResponse{Bytes: 1000}, nil, nil, queryrangebase.HandlerFunc(
+				func(context.Context, queryrangebase.Request) (queryrangebase.Response, error) {
+					return emptyStreamResponse(), nil
+				}))
+			limits := mockLimits{defaultMinQueryBytes: 500, groupPlanning: true}
+			metrics := newTestMetrics()
+			handler := prefetchMiddlewareForTest(&mockHintProvider{hints: &hintprovider.Hints{}}, Config{QueryIngestersWithin: 2 * time.Hour, HintTimeout: 10 * time.Second}, limits, metrics, nil).
+				Wrap(queryrange.StatsCollectorMiddleware().Wrap(NewLoglineFilterMiddleware(10*time.Second, metrics, nil).Wrap(querier)))
+			req := newTestLokiRequest(query, groupFrom, groupFrom.Add(24*time.Hour))
+			req.Plan = &plan.QueryPlan{AST: syntax.MustParseExpr(query)}
+
+			var resp queryrangebase.Response
+			var err error
+			queryrange.StatsHTTPMiddleware.Wrap(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+				resp, err = handler.Do(r.Context(), req)
+			})).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/", nil).WithContext(queryGroupContext(groupFrom, now, tc.estimate)))
+			require.NoError(t, err)
+			require.Equal(t, tc.want, resp.(*queryrange.LokiResponse).Statistics.Summary.EstimatedQueryBytes)
 		})
 	}
 }

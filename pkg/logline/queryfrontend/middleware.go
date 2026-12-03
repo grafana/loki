@@ -996,6 +996,15 @@ func (h *loglinePrefetchHandler) gateBytes(ctx context.Context, expr syntax.Expr
 	case group == nil:
 		return h.getQueryBytes(ctx, expr, readStart, readEnd)
 	case group.estimated:
+		// The estimate stands in for the group's index-stats call, so the
+		// query's stats report it the way they report that call.
+		if groups, err := syntax.MatcherGroups(expr); err == nil && len(groups) == 1 {
+			queryrange.RecordEstimatedQueryBytes(ctx, &logproto.IndexStatsRequest{
+				From:     model.Time(group.readStart.UnixMilli()),
+				Through:  model.Time(group.readEnd.UnixMilli()),
+				Matchers: syntax.MatchersString(groups[0].Matchers),
+			}, group.estimatedBytes)
+		}
 		return group.estimatedBytes, nil
 	default:
 		return h.getQueryBytes(ctx, expr, group.readStart, group.readEnd)
