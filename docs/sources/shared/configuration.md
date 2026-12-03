@@ -3490,6 +3490,15 @@ otlp_config:
 # CLI flag: -distributor.ingest-limits-dry-run-enabled
 [ingest_limits_dry_run_enabled: <boolean> | default = false]
 
+# Experimental. The partition ring that Kafka writes pick partitions from.
+# Supported values: ingester, the partition ingesters' ring, and chunk-builder,
+# the chunk-builders' partition ring. With chunk-builder, set -kafka.topic to
+# the chunk-builders' topic. The distributor then writes over all their active
+# partitions, with no per-tenant shuffle shard, and needs Kafka writes enabled
+# and ingester writes disabled.
+# CLI flag: -distributor.kafka-partition-ring
+[kafka_partition_ring: <string> | default = "ingester"]
+
 circuit_breaker:
   # Enable circuit breakers.
   # CLI flag: -distributor.circuit-breaker.enabled

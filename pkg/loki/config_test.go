@@ -8,6 +8,7 @@ import (
 	"github.com/prometheus/common/model"
 	"github.com/stretchr/testify/require"
 
+	"github.com/grafana/loki/v3/pkg/distributor"
 	"github.com/grafana/loki/v3/pkg/ingester"
 	"github.com/grafana/loki/v3/pkg/storage/chunk/cache"
 	"github.com/grafana/loki/v3/pkg/storage/config"
@@ -101,6 +102,33 @@ func TestCrossComponentValidation(t *testing.T) {
 			setup: func(c *Config) {
 				c.ChunkBuilder.Enabled = true
 				c.ChunkBuilder.Topic = "replay"
+			},
+		},
+		{
+			desc: "distributor writing to the chunk-builders with ingester writes",
+			setup: func(c *Config) {
+				c.Distributor.KafkaPartitionRing = distributor.KafkaPartitionRingChunkBuilder
+				c.Distributor.KafkaEnabled = true
+				c.KafkaConfig.Topic = "replay"
+			},
+			err: "CONFIG ERROR: invalid distributor config: -distributor.kafka-partition-ring=chunk-builder needs ingester writes disabled",
+		},
+		{
+			desc: "distributor writing to the chunk-builders without a Kafka topic",
+			setup: func(c *Config) {
+				c.Distributor.KafkaPartitionRing = distributor.KafkaPartitionRingChunkBuilder
+				c.Distributor.KafkaEnabled = true
+				c.Distributor.IngesterEnabled = false
+			},
+			err: "CONFIG ERROR: invalid kafka_config config: the Kafka topic has not been configured",
+		},
+		{
+			desc: "distributor writing to the chunk-builders without Kafka ingestion in the ingester",
+			setup: func(c *Config) {
+				c.Distributor.KafkaPartitionRing = distributor.KafkaPartitionRingChunkBuilder
+				c.Distributor.KafkaEnabled = true
+				c.Distributor.IngesterEnabled = false
+				c.KafkaConfig.Topic = "replay"
 			},
 		},
 	} {

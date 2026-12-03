@@ -364,7 +364,9 @@ func (c *Config) Validate() error {
 	if err := c.Pattern.Validate(); err != nil {
 		errs = append(errs, errors.Wrap(err, "CONFIG ERROR: invalid pattern_ingester config"))
 	}
-	if c.Ingester.KafkaIngestion.Enabled || (c.Pattern.Enabled && c.Pattern.KafkaIngestion.Enabled) {
+	// A distributor that writes to the chunk-builders needs no Kafka
+	// ingestion in the ingester, but still writes to Kafka.
+	if c.Ingester.KafkaIngestion.Enabled || (c.Pattern.Enabled && c.Pattern.KafkaIngestion.Enabled) || c.Distributor.KafkaPartitionRing == distributor.KafkaPartitionRingChunkBuilder {
 		if err := c.KafkaConfig.Validate(); err != nil {
 			errs = append(errs, errors.Wrap(err, "CONFIG ERROR: invalid kafka_config config"))
 		}
@@ -942,6 +944,12 @@ func (t *Loki) setupModuleManager() error {
 
 	if t.Cfg.IngestLimits.Enabled {
 		deps[All] = append(deps[All], IngestLimits, IngestLimitsFrontend)
+	}
+
+	// A distributor that writes to the chunk-builders picks partitions from
+	// their partition ring, so it needs the ring's watcher.
+	if t.distributorUsesChunkBuilderPartitionRing() {
+		deps[Distributor] = append(deps[Distributor], ChunkBuilderPartitionRing)
 	}
 
 	if t.Cfg.Querier.PerRequestLimitsEnabled {

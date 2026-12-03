@@ -112,6 +112,11 @@ type Config struct {
 	IngestLimitsEnabled       bool `yaml:"ingest_limits_enabled"`
 	IngestLimitsDryRunEnabled bool `yaml:"ingest_limits_dry_run_enabled"`
 
+	// KafkaPartitionRing names the partition ring that Kafka writes pick
+	// their partitions from, KafkaPartitionRingIngester or
+	// KafkaPartitionRingChunkBuilder.
+	KafkaPartitionRing string `yaml:"kafka_partition_ring" category:"experimental"`
+
 	KafkaConfig kafka.Config `yaml:"-"`
 
 	CircuitBreaker CircuitBreakerConfig `yaml:"circuit_breaker"`
@@ -132,11 +137,36 @@ func (cfg *Config) RegisterFlags(fs *flag.FlagSet) {
 	fs.BoolVar(&cfg.IngesterEnabled, "distributor.ingester-writes-enabled", true, "Enable writes to Ingesters during Push requests. Defaults to true.")
 	fs.BoolVar(&cfg.IngestLimitsEnabled, "distributor.ingest-limits-enabled", false, "Enable checking limits against the ingest-limits service. Defaults to false.")
 	fs.BoolVar(&cfg.IngestLimitsDryRunEnabled, "distributor.ingest-limits-dry-run-enabled", false, "Enable dry-run mode where limits are checked the ingest-limits service, but not enforced. Defaults to false.")
+	fs.StringVar(&cfg.KafkaPartitionRing, "distributor.kafka-partition-ring", KafkaPartitionRingIngester, "Experimental. The partition ring that Kafka writes pick partitions from. Supported values: ingester, the partition ingesters' ring, and chunk-builder, the chunk-builders' partition ring. With chunk-builder, set -kafka.topic to the chunk-builders' topic. The distributor then writes over all their active partitions, with no per-tenant shuffle shard, and needs Kafka writes enabled and ingester writes disabled.")
 }
 
+const (
+	// KafkaPartitionRingIngester makes Kafka writes pick partitions from the
+	// partition ingesters' ring, shuffle-sharded per tenant.
+	KafkaPartitionRingIngester = "ingester"
+	// KafkaPartitionRingChunkBuilder makes Kafka writes pick partitions from
+	// the chunk-builders' partition ring, over all its active partitions.
+	KafkaPartitionRingChunkBuilder = "chunk-builder"
+)
+
+// Validate returns an error if the config is invalid.
 func (cfg *Config) Validate() error {
 	if !cfg.KafkaEnabled && !cfg.IngesterEnabled {
 		return errors.New("at least one of kafka and ingester writes must be enabled")
+	}
+	switch cfg.KafkaPartitionRing {
+	case KafkaPartitionRingIngester:
+	case KafkaPartitionRingChunkBuilder:
+		// The chunk-builders' ring only routes Kafka writes, and the data it
+		// routes must not reach the ingesters.
+		if !cfg.KafkaEnabled {
+			return fmt.Errorf("-distributor.kafka-partition-ring=%s needs Kafka writes enabled", KafkaPartitionRingChunkBuilder)
+		}
+		if cfg.IngesterEnabled {
+			return fmt.Errorf("-distributor.kafka-partition-ring=%s needs ingester writes disabled", KafkaPartitionRingChunkBuilder)
+		}
+	default:
+		return fmt.Errorf("invalid -distributor.kafka-partition-ring %q, supported values: %s, %s", cfg.KafkaPartitionRing, KafkaPartitionRingIngester, KafkaPartitionRingChunkBuilder)
 	}
 	if err := cfg.CircuitBreaker.Validate(); err != nil {
 		return err
@@ -638,6 +668,13 @@ func (d *Distributor) writeStreams(ctx context.Context, tenantID string, streams
 	if d.cfg.KafkaEnabled {
 		subring := d.partitionRing.PartitionRing()
 		shardSize := d.validator.IngestionPartitionsTenantShardSize(tenantID)
+		// The chunk-builders route a stream over all their active partitions,
+		// as they enforce no per-tenant limits, and flush the streams that the
+		// whole ring routes elsewhere as not owned. So their writes must not be
+		// shuffle-sharded.
+		if d.cfg.KafkaPartitionRing == KafkaPartitionRingChunkBuilder {
+			shardSize = 0
+		}
 		// Do not shuffle shard if the shard size is 0. When the size is 0, it
 		// creates a shuffle shard which contains the complete set of partitions,
 		// which is the same as not shuffle sharding at all.
@@ -1818,7 +1855,7 @@ func calculateShards(rate int64, pushSize, desiredRate, maxShardCount int) (n in
 		n = maxShardCount
 		capped = true
 	}
-	n = max(n, 1) // minumum number of shards is 1
+	n = max(n, 1) // minimum number of shards is 1
 	return
 }
 

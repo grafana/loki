@@ -25,6 +25,7 @@ import (
 	"github.com/grafana/loki/v3/pkg/chunkbuilder"
 	"github.com/grafana/loki/v3/pkg/compactor"
 	"github.com/grafana/loki/v3/pkg/dataobj/metadata"
+	"github.com/grafana/loki/v3/pkg/distributor"
 	"github.com/grafana/loki/v3/pkg/indexgateway"
 	loglinestore "github.com/grafana/loki/v3/pkg/logline/store"
 	"github.com/grafana/loki/v3/pkg/storage"
@@ -609,6 +610,21 @@ func TestInitChunkBuilderPartitionRing(t *testing.T) {
 		require.Nil(t, svc)
 	})
 
+	t.Run("is created for a distributor that writes to the chunk-builders", func(t *testing.T) {
+		prepareGlobalMetricsRegistry(t)
+		var cfg Config
+		fs := flag.NewFlagSet("test", flag.PanicOnError)
+		cfg.RegisterFlags(fs)
+		require.NoError(t, fs.Parse([]string{"-distributor.kafka-partition-ring=chunk-builder"}))
+		cfg.ChunkBuilder.PartitionRing.KVStore.Store = "inmemory"
+
+		l := &Loki{Cfg: cfg, Server: &server.Server{HTTP: mux.NewRouter()}}
+		svc, err := l.initChunkBuilderPartitionRing()
+		require.NoError(t, err)
+		require.NotNil(t, svc)
+		require.Same(t, l.chunkBuilderPartitionRing, l.distributorPartitionRing())
+	})
+
 	t.Run("watches the chunk-builder partition ring and serves its page", func(t *testing.T) {
 		prepareGlobalMetricsRegistry(t)
 		var cfg Config
@@ -642,5 +658,50 @@ func TestInitChunkBuilderPartitionRing(t *testing.T) {
 		l.Server.HTTP.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/chunk-builder/partition-ring", nil))
 		require.Equal(t, http.StatusOK, rec.Code)
 		require.Contains(t, rec.Body.String(), "chunk-builder-7")
+	})
+}
+
+func TestDistributorKafkaPartitionRing(t *testing.T) {
+	t.Run("a distributor-only target picks partitions from the chunk-builders' ring", func(t *testing.T) {
+		cfg := minimalWorkingConfig(t, t.TempDir(), Distributor, func(c *Config) {
+			c.Distributor.KafkaPartitionRing = distributor.KafkaPartitionRingChunkBuilder
+			c.Distributor.KafkaEnabled = true
+			c.Distributor.IngesterEnabled = false
+			c.KafkaConfig.Topic = "replay"
+			// A Kafka client with topic auto-creation sets the default
+			// partition count of whatever broker listens on the default
+			// address.
+			c.KafkaConfig.AutoCreateTopicEnabled = false
+			c.ChunkBuilder.PartitionRing.KVStore.Store = "inmemory"
+		})
+		c, err := New(cfg)
+		require.NoError(t, err)
+		require.Contains(t, c.ModuleManager.DependenciesForModule(Distributor), ChunkBuilderPartitionRing)
+
+		_, err = c.ModuleManager.InitModuleServices(cfg.Target...)
+		require.NoError(t, err)
+		defer c.Server.Stop()
+
+		require.NotNil(t, c.distributor)
+		require.False(t, c.Cfg.ChunkBuilder.Enabled)
+		require.NotNil(t, c.chunkBuilderPartitionRing)
+		require.Nil(t, c.partitionRing, "the ingesters' partition ring is not needed")
+		require.Same(t, c.chunkBuilderPartitionRing, c.distributorPartitionRing())
+	})
+
+	t.Run("a distributor that writes to the ingesters does not depend on the chunk-builders' ring", func(t *testing.T) {
+		cfg := minimalWorkingConfig(t, t.TempDir(), Distributor)
+		c, err := New(cfg)
+		require.NoError(t, err)
+		require.NotContains(t, c.ModuleManager.DependenciesForModule(Distributor), ChunkBuilderPartitionRing)
+		require.Nil(t, c.distributorPartitionRing())
+	})
+
+	t.Run("Kafka writes by the ingesters' ring still need Kafka ingestion in the ingester", func(t *testing.T) {
+		l := &Loki{}
+		l.Cfg.Distributor.KafkaEnabled = true
+		l.Cfg.Distributor.KafkaPartitionRing = distributor.KafkaPartitionRingIngester
+		_, err := l.initDistributor()
+		require.EqualError(t, err, "kafka is enabled in distributor but not in ingester")
 	})
 }
