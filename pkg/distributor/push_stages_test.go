@@ -18,7 +18,6 @@ import (
 	"github.com/prometheus/prometheus/model/labels"
 	"github.com/stretchr/testify/require"
 
-	"github.com/grafana/loki/v3/pkg/distributor/shardstreams"
 	"github.com/grafana/loki/v3/pkg/limits"
 	limitsproto "github.com/grafana/loki/v3/pkg/limits/proto"
 	"github.com/grafana/loki/v3/pkg/logproto"
@@ -31,12 +30,9 @@ type recordingLimitsClient struct {
 	mu sync.Mutex
 
 	exceedsRequests []*limitsproto.ExceedsLimitsRequest
-	checkRequests   []*limitsproto.CheckLimitsAndShardRequest
 
 	exceedsReasons map[uint64]uint32
 	exceedsErr     error
-	checkResults   map[uint64]*limitsproto.StreamShardResult
-	checkErr       error
 }
 
 func (c *recordingLimitsClient) ExceedsLimits(_ context.Context, req *limitsproto.ExceedsLimitsRequest) (*limitsproto.ExceedsLimitsResponse, error) {
@@ -62,36 +58,10 @@ func (c *recordingLimitsClient) ExceedsLimits(_ context.Context, req *limitsprot
 	return resp, nil
 }
 
-func (c *recordingLimitsClient) CheckLimitsAndShard(_ context.Context, req *limitsproto.CheckLimitsAndShardRequest) (*limitsproto.CheckLimitsAndShardResponse, error) {
-	c.mu.Lock()
-	c.checkRequests = append(c.checkRequests, req)
-	err := c.checkErr
-	results := c.checkResults
-	c.mu.Unlock()
-
-	if err != nil {
-		return nil, err
-	}
-
-	resp := &limitsproto.CheckLimitsAndShardResponse{}
-	for _, stream := range req.Streams {
-		if result, ok := results[stream.StreamHash]; ok {
-			resp.Results = append(resp.Results, result)
-		}
-	}
-	return resp, nil
-}
-
 func (c *recordingLimitsClient) stagesExceedsRequests() []*limitsproto.ExceedsLimitsRequest {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return append([]*limitsproto.ExceedsLimitsRequest(nil), c.exceedsRequests...)
-}
-
-func (c *recordingLimitsClient) stagesCheckRequests() []*limitsproto.CheckLimitsAndShardRequest {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return append([]*limitsproto.CheckLimitsAndShardRequest(nil), c.checkRequests...)
 }
 
 type stagesDiscard struct {
@@ -284,7 +254,6 @@ func TestDistributor_PushErrorPrecedence(t *testing.T) {
 			exceeds := client.stagesExceedsRequests()
 			require.Len(t, exceeds, 1)
 			require.ElementsMatch(t, tc.wantCheckedHashes, stagesRequestHashes(exceeds[0].Streams))
-			require.Empty(t, client.stagesCheckRequests())
 
 			stagesRequireWrites(t, ingesters, tc.wantWritten)
 			stagesAssertDiscards(t, tc.wantDiscards)
@@ -352,124 +321,52 @@ func TestDistributor_PushRejectPartialWritesOnStreamLimit(t *testing.T) {
 	}
 }
 
-func TestDistributor_PushLiveDryRunWritesRejectedStreamUnsharded(t *testing.T) {
-	stagesResetDiscardMetrics(t)
-
-	stream := labels.FromStrings("app", "live")
+func TestDistributor_PushShardsOnlyPastTheRateLimit(t *testing.T) {
+	stream := labels.FromStrings("app", "sharded")
 	streamHash := labels.StableHash(stream)
 
-	lim := stagesNewLimits()
-	lim.ShardStreams.Enabled = true
-	lim.ShardStreams.DesiredRate = 10
-	lim.ShardStreams.LimitsServiceStreamShardingMode = shardstreams.LimitsServiceStreamShardingModeLive
-	require.NoError(t, lim.Validate())
+	for _, tc := range []struct {
+		name        string
+		rateLimited bool
+	}{
+		{name: "an admitted push is sharded"},
+		{name: "a rate-limited push is not sharded", rateLimited: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stagesResetDiscardMetrics(t)
 
-	distributors, ingesters := prepare(t, 1, 3, lim, nil)
-	d := distributors[0]
-	d.cfg.IngestLimitsEnabled = true
-	d.cfg.IngestLimitsDryRunEnabled = true
-	d.rateStore = &fakeRateStore{rate: 30, pushRate: 1}
+			lim := stagesNewLimits()
+			if tc.rateLimited {
+				rate := datasize.ByteSize(50).MBytes()
+				lim.IngestionRateStrategy = validation.LocalIngestionRateStrategy
+				lim.IngestionRateMB = rate
+				lim.IngestionBurstSizeMB = rate
+			}
+			lim.ShardStreams.Enabled = true
+			lim.ShardStreams.DesiredRate = 10
+			require.NoError(t, lim.Validate())
 
-	client := &recordingLimitsClient{
-		checkResults: map[uint64]*limitsproto.StreamShardResult{
-			streamHash: {
-				StreamHash:   streamHash,
-				Shards:       0,
-				RejectReason: limits.ReasonMaxStreams.String(),
-			},
-		},
+			distributors, ingesters := prepare(t, 1, 3, lim, nil)
+			d := distributors[0]
+			d.cfg.IngestLimitsEnabled = true
+			d.rateStore = &fakeRateStore{rate: 30, pushRate: 1}
+			client := &recordingLimitsClient{}
+			d.ingestLimits = newIngestLimits(client, prometheus.NewRegistry())
+
+			_, err := d.Push(user.InjectOrgID(context.Background(), "test"), makeWriteRequestWithLabels(4, 60, []string{stream.String()}, false, false, false))
+			if !tc.rateLimited {
+				require.NoError(t, err)
+				require.Len(t, client.stagesExceedsRequests(), 1)
+				require.Positive(t, shardCounter(d.shardTracker, "test", streamHash))
+				return
+			}
+
+			require.Equal(t, int32(http.StatusTooManyRequests), stagesHTTPStatus(t, err))
+			require.Empty(t, client.stagesExceedsRequests())
+			require.Zero(t, shardCounter(d.shardTracker, "test", streamHash), "the rejected push must not advance the shard rotation")
+			stagesAssertNoWrites(t, ingesters)
+		})
 	}
-	d.ingestLimits = newIngestLimits(client, prometheus.NewRegistry())
-
-	resp, err := d.Push(user.InjectOrgID(context.Background(), "test"), &logproto.PushRequest{
-		Streams: []logproto.Stream{{
-			Labels:  stream.String(),
-			Entries: []logproto.Entry{{Timestamp: time.Now(), Line: "live"}},
-		}},
-	})
-	require.NoError(t, err)
-	require.Equal(t, success, resp)
-
-	checks := client.stagesCheckRequests()
-	require.Len(t, checks, 1)
-	require.Equal(t, []uint64{streamHash}, stagesRequestHashes(checks[0].Streams))
-	require.Empty(t, client.stagesExceedsRequests())
-
-	// The original labels show the stream was written unsharded, not rate-sharded.
-	stagesRequireWrites(t, ingesters, []string{stream.String()})
-	stagesAssertDiscards(t, nil)
-	stagesAssertRejectedPartialWrites(t, d, "", 0)
-}
-
-func TestDistributor_PushLiveRejectionWinsOverEnforceRejection(t *testing.T) {
-	stagesResetDiscardMetrics(t)
-
-	live := labels.FromStrings("app", "live")
-	enforced := labels.FromStrings("app", "enforced")
-	liveHash := labels.StableHash(live)
-	enforcedHash := labels.StableHash(enforced)
-	shardingOff := false
-
-	lim := stagesNewLimits()
-	lim.ShardStreams.Enabled = true
-	lim.ShardStreams.DesiredRate = 10
-	lim.ShardStreams.LimitsServiceStreamShardingMode = shardstreams.LimitsServiceStreamShardingModeLive
-	lim.PolicyStreamMapping = validation.PolicyStreamMapping{
-		"live":     []*validation.PriorityStream{{Selector: live.String(), Priority: 1}},
-		"enforced": []*validation.PriorityStream{{Selector: enforced.String(), Priority: 1}},
-	}
-	lim.PolicyOverrideLimits = map[string]validation.PolicyOverridableLimits{
-		"enforced": {
-			ShardStreams: &validation.PerPolicyConfigOverride{Enabled: &shardingOff},
-		},
-	}
-	require.NoError(t, lim.Validate())
-
-	distributors, ingesters := prepare(t, 1, 3, lim, nil)
-	d := distributors[0]
-	d.cfg.IngestLimitsEnabled = true
-	d.rateStore = &fakeRateStore{rate: 30, pushRate: 1}
-
-	client := &recordingLimitsClient{
-		exceedsReasons: map[uint64]uint32{
-			enforcedHash: uint32(limits.ReasonMaxStreams),
-		},
-		checkResults: map[uint64]*limitsproto.StreamShardResult{
-			liveHash: {
-				StreamHash:   liveHash,
-				Shards:       0,
-				RejectReason: limits.ReasonMaxStreams.String(),
-			},
-		},
-	}
-	d.ingestLimits = newIngestLimits(client, prometheus.NewRegistry())
-
-	resp, err := d.Push(user.InjectOrgID(context.Background(), "test"), &logproto.PushRequest{
-		Streams: []logproto.Stream{
-			{Labels: live.String(), Entries: []logproto.Entry{{Timestamp: time.Now(), Line: "live"}}},
-			{Labels: enforced.String(), Entries: []logproto.Entry{{Timestamp: time.Now(), Line: "enforced"}}},
-		},
-	})
-	require.Nil(t, resp)
-	require.Equal(t, int32(http.StatusTooManyRequests), stagesHTTPStatus(t, err))
-	require.ErrorContains(t, err, live.String())
-	require.NotContains(t, err.Error(), enforced.String())
-
-	checks := client.stagesCheckRequests()
-	require.Len(t, checks, 1)
-	require.Equal(t, []uint64{liveHash}, stagesRequestHashes(checks[0].Streams))
-
-	exceeds := client.stagesExceedsRequests()
-	require.Len(t, exceeds, 1)
-	require.Equal(t, []uint64{enforcedHash}, stagesRequestHashes(exceeds[0].Streams))
-	require.Equal(t, "enforced", exceeds[0].Streams[0].IngestionPolicy)
-
-	stagesAssertNoWrites(t, ingesters)
-	stagesAssertDiscards(t, []stagesDiscard{
-		{reason: validation.StreamLimit, policy: "live", samples: 1, bytes: float64(len("live"))},
-		{reason: validation.StreamLimit, policy: "enforced", samples: 1, bytes: float64(len("enforced"))},
-	})
-	stagesAssertRejectedPartialWrites(t, d, "", 0)
 }
 
 func TestDistributor_PushRateLimitErrorListsTenantBucketFirst(t *testing.T) {

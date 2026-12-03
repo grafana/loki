@@ -2,7 +2,8 @@ package jsonlite
 
 import (
 	"fmt"
-	"unsafe"
+
+	"github.com/parquet-go/bitpack/unsafecast"
 )
 
 // This file implements "stage 2": a recursive-descent parser that consumes
@@ -27,9 +28,10 @@ func parseIndexed(data string, maxDepth int) (*Value, error) {
 		return nil, err
 	}
 	c := indexCursor{s: data, index: index, hasBS: flags&flagBackslash != 0}
-	// As in ParseMaxDepth, container parsing acquires the pooled scratch on
-	// first use.
-	v, err := parseIndexedValue(&c, max(0, maxDepth), nil)
+	// As in ParseMaxDepth, the nil receiver stands for "no scratch acquired
+	// yet"; container parsing takes it from the pool on first use.
+	var p *parser
+	v, err := p.parseIndexedValue(&c, max(0, maxDepth))
 	if err == nil && c.pos != len(c.index) {
 		err = fmt.Errorf("unexpected token after root value at offset %d", c.index[c.pos])
 	}
@@ -81,7 +83,7 @@ func (c *indexCursor) validIndexedString(token string) bool {
 	return validString(token)
 }
 
-func parseIndexedValue(c *indexCursor, maxDepth int, p *parser) (Value, error) {
+func (p *parser) parseIndexedValue(c *indexCursor, maxDepth int) (Value, error) {
 	if c.pos >= len(c.index) {
 		return Value{}, errUnexpectedEndOfObject
 	}
@@ -95,14 +97,14 @@ func parseIndexedValue(c *indexCursor, maxDepth int, p *parser) (Value, error) {
 			start = int(c.index[c.pos-1]) + 1
 		}
 		c.pos++
-		return parseIndexedObject(c, start, maxDepth, p)
+		return p.parseIndexedObject(c, start, maxDepth)
 	case '[':
 		start := 0
 		if c.pos > 0 {
 			start = int(c.index[c.pos-1]) + 1
 		}
 		c.pos++
-		return parseIndexedArray(c, start, maxDepth, p)
+		return p.parseIndexedArray(c, start, maxDepth)
 	case '"':
 		token, err := c.stringToken()
 		if err != nil {
@@ -150,7 +152,7 @@ func parseIndexedValue(c *indexCursor, maxDepth int, p *parser) (Value, error) {
 	}
 }
 
-func parseIndexedArray(c *indexCursor, start, maxDepth int, p *parser) (Value, error) {
+func (p *parser) parseIndexedArray(c *indexCursor, start, maxDepth int) (Value, error) {
 	if p == nil {
 		p = getParser()
 		defer putParser(p)
@@ -168,7 +170,7 @@ func parseIndexedArray(c *indexCursor, start, maxDepth int, p *parser) (Value, e
 			if c.s[j] == ']' {
 				c.pos++
 				cached := c.s[start : j+1]
-				result := make([]Value, len(p.values)-base+1)
+				result := p.allocValues(len(p.values)-base+1, len(c.s)-int(j)-1)
 				result[0] = makeStringValue(cached)
 				copy(result[1:], p.values[base:])
 				p.maxValues = max(p.maxValues, len(p.values))
@@ -183,11 +185,20 @@ func parseIndexedArray(c *indexCursor, start, maxDepth int, p *parser) (Value, e
 			c.pos++
 		}
 
-		v, err := parseIndexedValue(c, maxDepth, p)
+		p.depth++
+		if p.depth > maxNestingDepth {
+			p.depth--
+			p.maxValues = max(p.maxValues, len(p.values))
+			p.values = p.values[:base]
+			return Value{}, errMaxNestingDepth
+		}
+		v, err := p.parseIndexedValue(c, maxDepth)
+		p.depth--
 		if err != nil {
 			if i == 0 && err == errEndOfArray {
-				cached := c.s[start : int(c.index[c.pos-1])+1]
-				result := make([]Value, 1)
+				end := int(c.index[c.pos-1]) + 1
+				cached := c.s[start:end]
+				result := p.allocValues(1, len(c.s)-end)
 				result[0] = makeStringValue(cached)
 				return makeArrayValue(result), nil
 			}
@@ -202,7 +213,7 @@ func parseIndexedArray(c *indexCursor, start, maxDepth int, p *parser) (Value, e
 	}
 }
 
-func parseIndexedObject(c *indexCursor, start, maxDepth int, p *parser) (Value, error) {
+func (p *parser) parseIndexedObject(c *indexCursor, start, maxDepth int) (Value, error) {
 	if maxDepth == 0 {
 		// Lazy object: skip to the matching close brace by scanning the
 		// index. Braces inside strings are never emitted, so a simple
@@ -242,18 +253,18 @@ func parseIndexedObject(c *indexCursor, start, maxDepth int, p *parser) (Value, 
 			c.pos++
 			cached := c.s[start : j+1]
 			n := len(p.fields) - base
-			result := make([]field, n+1)
+			result := p.allocFields(n+1, len(c.s)-int(j)-1)
 			copy(result[1:], p.fields[base:])
 			p.maxFields = max(p.maxFields, len(p.fields))
 			p.fields = p.fields[:base]
 
 			fields := result[1:]
 			if n > smallObjectFields {
-				hashes := p.allocTags(n)
+				hashes := p.allocTags(n, len(c.s)-int(j)-1)
 				for i := range fields {
 					hashes[i] = hashKey(fields[i].k)
 				}
-				result[0].k = unsafe.String(unsafe.SliceData(hashes), n)
+				result[0].k = unsafecast.String(hashes)
 			}
 
 			result[0].v = makeStringValue(cached)
@@ -305,7 +316,15 @@ func parseIndexedObject(c *indexCursor, start, maxDepth int, p *parser) (Value, 
 		}
 		c.pos++
 
-		val, err := parseIndexedValue(c, maxDepth, p)
+		p.depth++
+		if p.depth > maxNestingDepth {
+			p.depth--
+			p.maxFields = max(p.maxFields, len(p.fields))
+			p.fields = p.fields[:base]
+			return Value{}, errMaxNestingDepth
+		}
+		val, err := p.parseIndexedValue(c, maxDepth)
+		p.depth--
 		if err != nil {
 			p.maxFields = max(p.maxFields, len(p.fields))
 			p.fields = p.fields[:base]
