@@ -129,12 +129,14 @@ func TestExecuteDeletionSweep(t *testing.T) {
 		requireOrphanExists(t, bucket, true)
 	})
 
-	t.Run("fails with ErrMalformedFileList when the stored file list is malformed", func(t *testing.T) {
+	t.Run("fails with ErrMalformedFileList and logs the error when the stored file list is malformed", func(t *testing.T) {
 		bucket := newBucket(t)
 		require.NoError(t, bucket.Upload(t.Context(), "deletion/t1/files.jsonl.gz", bytes.NewReader([]byte("not gzip"))))
+		var logs bytes.Buffer
 
-		_, err := run(t, Config{DataBucket: bucket}, &physical.DeletionSweep{Tenant: "t1"})
+		_, err := runLogged(t, Config{DataBucket: bucket}, &physical.DeletionSweep{Tenant: "t1"}, log.NewLogfmtLogger(log.NewSyncWriter(&logs)))
 		require.ErrorIs(t, err, deletion.ErrMalformedFileList)
+		require.Contains(t, logs.String(), `level=error msg="deletion sweep failed" tenant=t1 err=`)
 	})
 
 	t.Run("fails without a write to the index bucket when no data bucket is configured", func(t *testing.T) {
