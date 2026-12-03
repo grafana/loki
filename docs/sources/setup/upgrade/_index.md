@@ -74,6 +74,14 @@ The following changes affect rolling back to Loki 3.x:
 
 A `logfmt` parser with label extraction expressions, for example `| logfmt foo, bar`, sets an empty label for a name that the log line does not contain. Loki used to set the empty label even when an earlier stage extracting or setting labels, for example `| json`, had already extracted a value with that name, so the empty value replaced the extracted value. Loki now keeps the value of the earlier stage.
 
+### The `unpack` parser keeps the first of two keys with the same name
+
+A packed entry can hold the same key twice, for example `{"a":"1","a":"2","_entry":"msg"}`. The `unpack` parser used to keep the last value, while the `json`, `logfmt`, `regexp`, and `pattern` parsers keep the first. The `unpack` parser now keeps the first value, as the [log queries documentation](https://grafana.com/docs/loki/<LOKI_VERSION>/query/log_queries/#parser-expression) describes. This also applies when a key and a colliding key that Loki renames to the same `_extracted` name are in one packed entry. A label filter after `unpack` now judges the final value, so it no longer drops a line that the final value keeps.
+
+### A `json` expression no longer replaces a value that is already written with a renamed key
+
+A `json` parser with label extraction expressions, for example `| json foo, foo_extracted`, renames a key to `<name>_extracted` when the stream or the structured metadata already has a label with the name `<name>`. Loki used to let the renamed key overwrite a value that an earlier stage, or an earlier key of the same expression, had already written under `<name>_extracted`. The result then depended on the order of the keys in the log line. Loki now keeps the value that is already written. A literal key that the expression lists, such as `foo_extracted` in this example, wins over a renamed key in any order.
+
 ### `max_query_bytes_read` counts the data that split metric queries read again
 
 The query-frontend splits a metric range query by time. Each split of a range aggregation, for example `count_over_time({app="foo"}[1h])`, also reads the range vector interval before it, so the splits read some data more than once. The `max_query_bytes_read` estimate now includes this data, also for the full query range that a client sends in the `X-Loki-Query-Limits-Context` header. Metric queries with a long range vector, for example `[1h]` or `[6h]`, can now exceed the limit when they did not before.

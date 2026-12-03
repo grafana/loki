@@ -2282,9 +2282,11 @@ type renameLiteralKeyCase struct {
 	want string
 }
 
-// renameLiteralKeyCases returns such lines in both orders for every parser. A line parser keeps the
-// first key of the line, as it does for two keys with the same name. An expression parser names its
-// keys, so the literal key wins in both orders.
+// renameLiteralKeyCases returns such lines in both orders for every parser. A parser never
+// overwrites a label that an earlier key of the line already wrote. A line parser keeps the first key
+// of the line that makes a label, as it does for two keys with the same name. A key that makes no
+// label does not count, so the renamed key still gives the label after it. An expression parser that
+// lists both keys keeps the literal key in both orders.
 func renameLiteralKeyCases(t *testing.T) []renameLiteralKeyCase {
 	mustRegexp := func(re string) Stage {
 		p, err := NewRegexpParser(re)
@@ -2325,6 +2327,11 @@ func renameLiteralKeyCases(t *testing.T) []renameLiteralKeyCase {
 		{"pattern literal first", mustPattern(`<foo_extracted> <foo>`), `lit p`, "lit"},
 		{"unpack renamed first", NewUnpackParser(), `{"foo":"p","foo_extracted":"lit","_entry":"msg"}`, "p"},
 		{"unpack literal first", NewUnpackParser(), `{"foo_extracted":"lit","foo":"p","_entry":"msg"}`, "lit"},
+		// The first key is the literal foo_extracted and makes no label, so the renamed foo wins.
+		{"json null first", NewJSONParser(false), `{"foo_extracted":null,"foo":"p"}`, "p"},
+		{"json array first", NewJSONParser(false), `{"foo_extracted":["x"],"foo":"p"}`, "p"},
+		{"logfmt empty value first", NewLogfmtParser(false, false), `foo_extracted= foo=p`, "p"},
+		{"unpack non-string first", NewUnpackParser(), `{"foo_extracted":1,"foo":"p","_entry":"msg"}`, "p"},
 		{"json expression renamed first", mustJSONExpr(), `{"foo":"p","foo_extracted":"lit"}`, "lit"},
 		{"json expression literal first", mustJSONExpr(), `{"foo_extracted":"lit","foo":"p"}`, "lit"},
 		{"logfmt expression renamed first", mustLogfmtExpr(), `foo=p foo_extracted=lit`, "lit"},
@@ -2335,7 +2342,8 @@ func renameLiteralKeyCases(t *testing.T) []renameLiteralKeyCase {
 func TestParserRenameLiteralKeyPrecedence(t *testing.T) {
 	// When a line contains both a key that collides with a stream label (and is therefore renamed to
 	// foo_extracted) and a literal foo_extracted, both target the same final label name. A line
-	// parser keeps the first one, as it does for two keys with the same name.
+	// parser keeps the first key that makes a label, as it does for two keys with the same name. An
+	// expression parser that lists both keys keeps the literal key.
 	base := labels.FromStrings("foo", "l")
 
 	for _, tt := range renameLiteralKeyCases(t) {
@@ -2383,6 +2391,33 @@ func TestParserRenameLiteralKeyPrecedenceWithLabelFilterHint(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// A renamed key gives a label that the query may not read. A hint that names only the stream label
+// `foo` does not ask for `foo_extracted`, so the expression parser must not write it. A grouped query
+// cannot show this, because the grouping drops the label from the result.
+func TestJSONExpressionParserSkipsRenamedKeyThatNoOneReads(t *testing.T) {
+	parser, err := NewJSONExpressionParser([]LabelExtractionExpr{NewLabelExtractionExpr("foo", "foo")})
+	require.NoError(t, err)
+	base := labels.FromStrings("foo", "l")
+
+	for _, tt := range []struct {
+		name string
+		hint ParserHint
+		want labels.Labels
+	}{
+		{"no hints", NoParserHints(), labels.FromStrings("foo", "l", "foo_extracted", "p")},
+		{"hint for the renamed name", NewParserHint(nil, []string{"foo_extracted"}, false, false, ""), labels.FromStrings("foo", "l", "foo_extracted", "p")},
+		{"hint for the stream label only", NewParserHint(nil, []string{"foo"}, false, false, ""), labels.FromStrings("foo", "l")},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			b := NewBaseLabelsBuilder().ForLabels(base, labels.StableHash(base))
+			b.parserKeyHints = tt.hint
+			b.Reset()
+			_, _ = parser.Process(0, []byte(`{"foo":"p"}`), b)
+			require.Equal(t, tt.want, b.LabelsResult().Labels())
+		})
 	}
 }
 

@@ -834,9 +834,10 @@ func (j *JSONExpressionParser) Process(_ int64, line []byte, lbs *LabelsBuilder)
 
 		if lbs.BaseHas(key) || lbs.HasInCategory(key, StructuredMetadataLabel) {
 			key = key + DuplicateSuffix
-			// A renamed key must not overwrite a value that is already extracted under the final
-			// name, e.g. by another expression that asks for the literal key (mirrors
-			// LogfmtExpressionParser).
+			// A renamed key never overwrites a value that something already wrote under the final
+			// name, be it an earlier key of this expression or an earlier stage. Only a name that the
+			// expression lists overwrites, so a listed literal key wins over a renamed key in any
+			// order (mirrors LogfmtExpressionParser).
 			if lbs.ParserLabelHints().Extracted(key) || !lbs.ParserLabelHints().ShouldExtract(key) {
 				return
 			}
@@ -995,7 +996,8 @@ func (u *UnpackParser) unpack(entry []byte, lbs *LabelsBuilder) ([]byte, error) 
 	if isPacked {
 		for i := 0; i < len(u.lbsBuffer); i = i + 2 {
 			// The buffer can hold the same name twice, e.g. a key and a colliding key renamed to it.
-			// The first one wins, as in the other parsers.
+			// The first key wins, as in the other line parsers, and a name that an earlier stage wrote
+			// stays. A line parser never overwrites a label that something already wrote.
 			if lbs.ParserLabelHints().Extracted(u.lbsBuffer[i]) {
 				continue
 			}

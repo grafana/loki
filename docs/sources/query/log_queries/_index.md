@@ -291,7 +291,13 @@ For instance, the pipeline `| json` will produce the following mapping:
 
 In case of errors, for instance if the line is not in the expected format, the log line won't be filtered but instead will get a new `__error__` label added.
 
-If an extracted label key name already exists in the original log stream, the extracted label key will be suffixed with the `_extracted` keyword to make the distinction between the two labels. You can forcefully override the original label using a [label formatter expression](#labels-format-expression). However, if an extracted key appears twice, only the first label value will be kept.
+If an extracted label key name already exists in the original log stream, the extracted label key will be suffixed with the `_extracted` keyword to make the distinction between the two labels. You can forcefully override the original label using a [label formatter expression](#labels-format-expression).
+
+A parser never overwrites a label that something already wrote, unless a label extraction expression lists the name. A label counts as written when an earlier key of the same log line wrote it, or when an earlier stage wrote it, including a [label formatter expression](#labels-format-expression). A `drop` stage doesn't free the name again. A key that Loki renames to `<name>_extracted` never overwrites a label. This leads to the following behavior:
+
+- The `json`, `logfmt`, `regexp`, `pattern`, and `unpack` parsers keep the first key of the log line that produces a label. This is the same for two keys with the same name. A key that produces no label doesn't count: an empty value in `logfmt`, a `null` or an array in `json`, or a value that isn't a string in `unpack`.
+- A label extraction expression, such as `| json foo, bar` or `| logfmt foo, bar`, keeps a literal key that the expression lists over a renamed key, in any order. For example, when the stream has the label `foo`, `| json foo, foo_extracted` keeps the value of the `foo_extracted` key, whichever key comes first in the log line. A name that the expression lists and that Loki doesn't rename overwrites the value of an earlier stage when the log line has the key.
+- A label filter after a parser gives the same result when Loki pushes the filter into the parser to stop parsing early.
 
 Loki supports  [JSON](#json), [logfmt](#logfmt), [pattern](#pattern), [regexp](#regular-expression) and [unpack](#unpack) parsers.
 
