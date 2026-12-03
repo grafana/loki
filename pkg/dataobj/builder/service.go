@@ -54,7 +54,30 @@ type Service struct {
 	subservicesWatcher *services.FailureWatcher
 }
 
-func New(kafkaCfg kafka.Config, cfg Config, uploaderCfg dataobj_uploader.Config, bucket objstore.Bucket, scratchStore scratch.Store, reg prometheus.Registerer, logger log.Logger, overrides logsobj.TenantOverrides) (*Service, error) {
+// logsobjBuilderConfig returns the config of the logsobj builder that builds
+// the data objects of the dataobj-builder. It sets the options that have no
+// YAML key or flag in the logsobj config.
+func logsobjBuilderConfig(cfg Config) logsobj.BuilderBaseConfig {
+	logsCfg := cfg.LogsobjBuilder
+	// The dataobj-builder always drops duplicates for new objects
+	logsCfg.DropDuplicates = true
+	logsCfg.SortParallelism = cfg.SortParallelism
+	return logsCfg
+}
+
+// TenantOverrides provides the per-tenant settings that the [Service] reads.
+type TenantOverrides interface {
+	logsobj.TenantOverrides
+	// DataObjLateLogsThreshold returns the age of a log line, at the time its
+	// Kafka record was written, above which the builder puts the line in a
+	// separate data object. Zero keeps all lines of the tenant in-time.
+	DataObjLateLogsThreshold(tenant string) time.Duration
+	// DataObjBloomDenyList returns the columns of the tenant that get no bloom
+	// filter in the index.
+	DataObjBloomDenyList(tenant string) []string
+}
+
+func New(kafkaCfg kafka.Config, cfg Config, uploaderCfg dataobj_uploader.Config, bucket objstore.Bucket, scratchStore scratch.Store, reg prometheus.Registerer, logger log.Logger, overrides TenantOverrides) (*Service, error) {
 	const componentName = "dataobj-builder"
 	logger = log.With(logger, "component", componentName)
 
@@ -119,8 +142,7 @@ func New(kafkaCfg kafka.Config, cfg Config, uploaderCfg dataobj_uploader.Config,
 		return nil, fmt.Errorf("failed to register logsobj builder metrics: %w", err)
 	}
 
-	// The dataobj-builder always drops duplicates for new objects
-	cfg.LogsobjBuilder.DropDuplicates = true
+	cfg.LogsobjBuilder = logsobjBuilderConfig(cfg)
 	builderFactory, err := logsobj.NewBuilderFactory(cfg.LogsobjBuilder, scratchStore, builderMetrics, logger, overrides)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create logsobj builder factory: %w", err)
@@ -136,6 +158,7 @@ func New(kafkaCfg kafka.Config, cfg Config, uploaderCfg dataobj_uploader.Config,
 		index.NewIndexerMetrics(indexReg),
 		indexobj.NewBuilderMetrics(indexReg),
 		index.NewCalculatorMetrics(indexReg),
+		overrides,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create indexer: %w", err)
@@ -163,11 +186,12 @@ func New(kafkaCfg kafka.Config, cfg Config, uploaderCfg dataobj_uploader.Config,
 	)
 	watermarks := newWatermarkCache(cfg.Topic, partitionID, idxBucket, NewWatermarkMetrics(reg))
 	processor := newProcessor(
-		NewMultiObjectBuilder(builderFactory, int(cfg.LogsobjBuilder.TargetObjectSize), watermarks),
+		NewMultiObjectBuilder(builderFactory, int(cfg.LogsobjBuilder.TargetObjectSize), watermarks, overrides),
 		records,
 		flushCommitter,
 		cfg.IdleFlushTimeout,
 		cfg.MaxBuilderAge,
+		cfg.DroppedRecordsCommitInterval,
 		logger,
 		reg,
 	)

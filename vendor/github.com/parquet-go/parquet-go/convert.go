@@ -77,6 +77,8 @@ type conversionBuffer struct {
 	// Per-variant-conversion scratch space, reused across rows (see
 	// convert_variant.go).
 	variants []variantScratch
+	// scratch holds one missing column's projected values for the current row.
+	scratch []Value
 }
 
 type conversionColumn struct {
@@ -89,6 +91,9 @@ type conversionColumn struct {
 	// output column.
 	variantIndex  int
 	variantOutput int
+	// missing projects a target column that is absent from the source.
+	// Nil when the column exists in the source.
+	missing *missingProjection
 }
 
 type conversionFunc func([]Value) error
@@ -110,86 +115,34 @@ func convertToType(targetType, sourceType Type) conversionFunc {
 	}
 }
 
-func convertToZero(kind Kind) conversionFunc {
-	switch kind {
-	case Boolean:
-		return convertToZeroBoolean
-	case Int32:
-		return convertToZeroInt32
-	case Int64:
-		return convertToZeroInt64
-	case Int96:
-		return convertToZeroInt96
-	case Float:
-		return convertToZeroFloat
-	case Double:
-		return convertToZeroDouble
-	case ByteArray:
-		return convertToZeroByteArray
-	case FixedLenByteArray:
-		return convertToZeroFixedLenByteArray
-	default:
-		return convertToSelf
-	}
-}
-
-func convertToZeroKind(column []Value, kind int8) error {
-	for i := range column {
-		column[i].ptr = nil
-		column[i].u64 = 0
-		column[i].kind = kind
-	}
-	return nil
-}
-
-func convertToZeroBoolean(column []Value) error {
-	return convertToZeroKind(column, ^int8(Boolean))
-}
-
-func convertToZeroInt32(column []Value) error {
-	return convertToZeroKind(column, ^int8(Int32))
-}
-
-func convertToZeroInt64(column []Value) error {
-	return convertToZeroKind(column, ^int8(Int64))
-}
-
-func convertToZeroInt96(column []Value) error {
-	return convertToZeroKind(column, ^int8(Int96))
-}
-
-func convertToZeroFloat(column []Value) error {
-	return convertToZeroKind(column, ^int8(Float))
-}
-
-func convertToZeroDouble(column []Value) error {
-	return convertToZeroKind(column, ^int8(Double))
-}
-
-func convertToZeroByteArray(column []Value) error {
-	return convertToZeroKind(column, ^int8(ByteArray))
-}
-
-func convertToZeroFixedLenByteArray(column []Value) error {
-	return convertToZeroKind(column, ^int8(FixedLenByteArray))
-}
-
-func convertToNull(column []Value) error {
-	return convertToZeroKind(column, 0) // kind = 0 indicates null
-}
-
-func convertToNullOptional(maxDefinitionLevel byte) conversionFunc {
+// convertToTypeKeepingNulls rewrites column values from sourceType to
+// targetType, leaving nulls null when their mapped definition level still
+// denotes null.
+//
+// ConvertValue reads the zero bits of a null and returns a typed zero, which
+// would clear IsNull while the definition level stayed put. definitionLevels
+// maps a source definition level to the target level. A required column has
+// no null level, so it uses convertToType and a null still becomes the zero
+// of that field.
+//
+// kind is read directly. (*Value).isNull takes a pointer, which forces every
+// value in this loop onto the stack.
+func convertToTypeKeepingNulls(targetType, sourceType Type, maxDefinitionLevel byte, definitionLevels []byte) conversionFunc {
 	return func(column []Value) error {
-		for i := range column {
-			column[i].ptr = nil
-			column[i].u64 = 0
-			column[i].kind = 0 // kind = 0 indicates null
-			// For optional fields, if the source value is present (defLevel == max),
-			// we need to set defLevel to max-1 to indicate null at the leaf level
-			if column[i].definitionLevel == maxDefinitionLevel {
-				column[i].definitionLevel--
+		for i, v := range column {
+			if v.kind == 0 {
+				d := v.definitionLevel
+				if int(d) >= len(definitionLevels) || definitionLevels[d] < maxDefinitionLevel {
+					continue
+				}
 			}
-			// If source is already null (defLevel < max), keep the same defLevel
+			converted, err := targetType.ConvertValue(v, sourceType)
+			if err != nil {
+				return err
+			}
+			column[i].ptr = converted.ptr
+			column[i].u64 = converted.u64
+			column[i].kind = converted.kind
 		}
 		return nil
 	}
@@ -294,6 +247,24 @@ func (c *conversion) Convert(rows []Row) (int, error) {
 			}
 
 			columnOffset := len(row)
+
+			if conv.missing != nil {
+				if !conv.missing.useSource {
+					row = append(row, conv.missing.value(0, 0))
+					row[len(row)-1].columnIndex = ^uint16(columnIndex)
+					continue
+				}
+				var src []Value
+				if conv.sourceIndex >= 0 && conv.sourceIndex < len(source.columns) {
+					src = source.columns[conv.sourceIndex]
+				}
+				source.scratch = conv.missing.apply(source.scratch, src)
+				row = append(row, source.scratch...)
+				for i := columnOffset; i < len(row); i++ {
+					row[i].columnIndex = ^uint16(columnIndex)
+				}
+				continue
+			}
 
 			// Get source values if available
 			var sourceValues []Value
@@ -411,6 +382,11 @@ func Convert(to, from Node) (conv Conversion, err error) {
 
 	targetFieldCache := make(map[Node]map[string]Field)
 	sourceFieldCache := make(map[Node]map[string]Field)
+	// Legacy LIST shapes (PyArrow's "item", 2-level lists, ...) do not share
+	// the "list"/"element" paths of a Go schema. Resolve them before the
+	// missing-column path, which would otherwise copy the sibling levels and
+	// replace the values with zeros.
+	var normalized normalizedLists
 
 	// Helper function to get or build field map for a node
 	getFieldMap := func(cache map[Node]map[string]Field, node Node) map[string]Field {
@@ -434,6 +410,13 @@ func Convert(to, from Node) (conv Conversion, err error) {
 
 		targetColumn := targetMapping.lookup(path)
 		sourceColumn := sourceMapping.lookup(path)
+		sourceRoot := from
+		if sourceColumn.node == nil {
+			if col, root, found := normalized.lookup(from, path); found {
+				sourceColumn = col
+				sourceRoot = root
+			}
+		}
 
 		// Track whether this column exists in source BEFORE any closestColumn lookup
 		isMissingColumn := sourceColumn.node == nil
@@ -442,9 +425,6 @@ func Convert(to, from Node) (conv Conversion, err error) {
 		if sourceColumn.node != nil {
 			targetType := targetColumn.node.Type()
 			sourceType := sourceColumn.node.Type()
-			if !EqualTypes(targetType, sourceType) {
-				conversions = append(conversions, convertToType(targetType, sourceType))
-			}
 
 			repetitionLevels := make([]byte, len(path)+1)
 			definitionLevels := make([]byte, len(path)+1)
@@ -453,11 +433,18 @@ func Convert(to, from Node) (conv Conversion, err error) {
 			sourceRepetitionLevel := byte(0)
 			sourceDefinitionLevel := byte(0)
 			targetNode := to
-			sourceNode := from
+			sourceNode := sourceRoot
 
+			levelsOK := true
 			for j := range path {
-				targetNode = getFieldMap(targetFieldCache, targetNode)[path[j]]
-				sourceNode = getFieldMap(sourceFieldCache, sourceNode)[path[j]]
+				targetField := getFieldMap(targetFieldCache, targetNode)[path[j]]
+				sourceField := getFieldMap(sourceFieldCache, sourceNode)[path[j]]
+				if targetField == nil || sourceField == nil {
+					levelsOK = false
+					break
+				}
+				targetNode = targetField
+				sourceNode = sourceField
 
 				targetRepetitionLevel, targetDefinitionLevel = applyFieldRepetitionType(
 					fieldRepetitionTypeOf(targetNode),
@@ -471,61 +458,51 @@ func Convert(to, from Node) (conv Conversion, err error) {
 				)
 
 				repetitionLevels[sourceRepetitionLevel] = targetRepetitionLevel
+				if sourceRepetitionLevel == 0 {
+					// Level 0 starts a row. A target ancestor that is repeated
+					// must not move that start off zero.
+					repetitionLevels[0] = 0
+				}
 				definitionLevels[sourceDefinitionLevel] = targetDefinitionLevel
 			}
 
-			repetitionLevels = repetitionLevels[:sourceRepetitionLevel+1]
-			definitionLevels = definitionLevels[:sourceDefinitionLevel+1]
-
-			if !isDirectLevelMapping(repetitionLevels) || !isDirectLevelMapping(definitionLevels) {
-				conversions = append(conversions, convertToLevels(repetitionLevels, definitionLevels))
-			}
-
-		} else {
-			// Column doesn't exist in source - this is a missing column
-			targetType := targetColumn.node.Type()
-			targetKind := targetType.Kind()
-
-			// Check if the leaf field itself is optional (not just nested in optional/repeated structure)
-			isOptionalField := targetColumn.node.Optional()
-
-			closestColumn := sourceMapping.lookupClosest(path)
-			if closestColumn.node != nil {
-				// There's a sibling column we can use as a template for structure.
-				// The sibling's values provide the repetition count for repeated groups.
-				// The conversion functions transform them to typed zeros or nulls.
-				if isOptionalField {
-					// Optional field: convert to null values while mirroring structure
-					conversions = append(conversions, convertToNullOptional(targetColumn.maxDefinitionLevel))
-				} else {
-					// Required field: convert to typed zero values
-					conversions = append(conversions, convertToZero(targetKind))
-				}
-				// Use the sibling column as the source for structural information
-				sourceColumn = closestColumn
+			if !levelsOK {
+				// The normalized path did not line up with the target. Treat
+				// the column as missing rather than indexing a short level map.
+				sourceColumn = leafColumn{columnIndex: math.MaxUint16}
+				isMissingColumn = true
+				conversions = nil
 			} else {
-				// No sibling columns exist
-				if !isOptionalField {
-					// Required field: create typed zero value
-					conversions = append(conversions, convertToZero(targetKind))
+				repetitionLevels = repetitionLevels[:sourceRepetitionLevel+1]
+				definitionLevels = definitionLevels[:sourceDefinitionLevel+1]
+
+				if !EqualTypes(targetType, sourceType) {
+					if targetColumn.maxDefinitionLevel == 0 {
+						conversions = append(conversions, convertToType(targetType, sourceType))
+					} else {
+						conversions = append(conversions, convertToTypeKeepingNulls(
+							targetType,
+							sourceType,
+							targetColumn.maxDefinitionLevel,
+							definitionLevels,
+						))
+					}
 				}
-				// Keep sourceColumn with columnIndex -1
-				// For optional fields without siblings, we'll create a single null value per row
+				if !isDirectLevelMapping(repetitionLevels) || !isDirectLevelMapping(definitionLevels) {
+					conversions = append(conversions, convertToLevels(repetitionLevels, definitionLevels))
+				}
 			}
+		}
+		var missing *missingProjection
+		sourceIndex := -1
+		if isMissingColumn {
+			missing, sourceIndex = missingProjectionOf(to, from, path, targetColumn, sourceMapping)
+		} else {
+			sourceIndex = int(sourceColumn.columnIndex)
 		}
 
 		// Store target column type for creating proper null values
 		targetType := targetColumn.node.Type()
-
-		// Determine sourceIndex: use the source column index (which may be a
-		// sibling's index if the column is missing but has a sibling).
-		// For missing columns without siblings, sourceColumn.columnIndex will
-		// be math.MaxUint16 (from the initial lookup returning an empty leafColumn).
-		sourceIndex := int(sourceColumn.columnIndex)
-		// Only set to -1 if truly missing AND no sibling was found
-		if isMissingColumn && sourceColumn.node == nil {
-			sourceIndex = -1
-		}
 
 		// Determine if target column is optional
 		isOptional := targetColumn.maxDefinitionLevel > 0
@@ -536,6 +513,7 @@ func Convert(to, from Node) (conv Conversion, err error) {
 			targetKind:    targetType.Kind(), // Store target kind for null value creation
 			isOptional:    isOptional,
 			variantIndex:  -1,
+			missing:       missing,
 		}
 	}
 
@@ -555,6 +533,220 @@ func isDirectLevelMapping(levels []byte) bool {
 		}
 	}
 	return true
+}
+
+// missingProjection synthesizes values for a target column that the source does
+// not have. Each instance of the deepest source group enclosing the column
+// produces one value. Definition levels are remapped onto the target schema
+// and clamped to that group's definition level, so the added field is null or
+// zero where the group is present and follows ancestor nulls where it is not.
+type missingProjection struct {
+	groupSourceRep byte
+	sourceMaxRep   byte
+	targetRep      byte
+	targetDef      byte
+	repLevels      []byte
+	defLevels      []byte
+	// useSource is set when the enclosing group's presence varies between rows
+	// and a leaf under that group records it. Otherwise every row is one value
+	// at repetition level 0.
+	useSource bool
+	// targetMaxDef is the added column's maximum definition level. A
+	// synthesized value is a typed zero only at that level; every lower level
+	// is null (an empty repeated field, or a required field whose parent is
+	// absent).
+	targetMaxDef byte
+	// present is the zero of a value that is present at targetMaxDef.
+	// Fixed-length byte arrays use the type's length in zero bytes.
+	present Value
+}
+
+func missingProjectionOf(target, source Node, path columnPath, targetColumn leafColumn, sourceMapping columnMappingGroup) (*missingProjection, int) {
+	repLevels := []byte{0}
+	defLevels := []byte{0}
+	var sourceRep, sourceDef, targetRep, targetDef byte
+	targetNode := target
+	sourceNode := source
+	var matched columnPath
+	if len(path) > 0 {
+		for _, name := range path[:len(path)-1] {
+			targetField := fieldByName(targetNode, name)
+			sourceField := fieldByName(sourceNode, name)
+			if targetField == nil || sourceField == nil || sourceField.Leaf() {
+				break
+			}
+			targetNode = targetField
+			sourceNode = sourceField
+			targetRep, targetDef = applyFieldRepetitionType(fieldRepetitionTypeOf(targetNode), targetRep, targetDef)
+			sourceRep, sourceDef = applyFieldRepetitionType(fieldRepetitionTypeOf(sourceNode), sourceRep, sourceDef)
+			if sourceRep == 0 {
+				repLevels = setLevelMapping(repLevels, 0, 0)
+			} else {
+				repLevels = setLevelMapping(repLevels, sourceRep, targetRep)
+			}
+			defLevels = setLevelMapping(defLevels, sourceDef, targetDef)
+			matched = append(matched, name)
+		}
+	}
+
+	sourceIndex := -1
+	// A required group whose children diverged, such as a protobuf Any stored
+	// under a type-specific subgroup, is not this field's parent. An optional
+	// or repeated group still says when the parent is present, even if the
+	// target replaced a nested subgroup with a new field.
+	group := sourceMapping.descend(matched)
+	diverged := group == nil || (!group.hasDirectLeaf() && !nodesShareField(sourceNode, targetNode) && sourceRep == 0 && sourceDef == 0)
+	if len(matched) > 0 && diverged {
+		repLevels = []byte{0}
+		defLevels = []byte{0}
+		sourceRep, sourceDef, targetRep, targetDef = 0, 0, 0, 0
+		group = nil
+	}
+
+	proj := &missingProjection{
+		groupSourceRep: sourceRep,
+		targetRep:      targetRep,
+		targetDef:      targetDef,
+		repLevels:      repLevels,
+		defLevels:      defLevels,
+		targetMaxDef:   targetColumn.maxDefinitionLevel,
+		present:        presentZero(targetColumn.node),
+	}
+	// A required path has fixed levels, so the remapped zero level is enough
+	// and no leaf has to be read. Optional or repeated ancestors vary per row.
+	if group != nil && (sourceRep > 0 || sourceDef > 0) {
+		leaf := group.lookupAnyLeaf()
+		if leaf.node != nil {
+			proj.useSource = true
+			proj.sourceMaxRep = leaf.maxRepetitionLevel
+			sourceIndex = int(leaf.columnIndex)
+		}
+	}
+	return proj, sourceIndex
+}
+
+// nodesShareField reports whether two groups have a child with the same name.
+func nodesShareField(a, b Node) bool {
+	if a == nil || b == nil || a.Leaf() || b.Leaf() {
+		return false
+	}
+	names := make(map[string]struct{}, len(a.Fields()))
+	for _, field := range a.Fields() {
+		names[field.Name()] = struct{}{}
+	}
+	for _, field := range b.Fields() {
+		if _, ok := names[field.Name()]; ok {
+			return true
+		}
+	}
+	return false
+}
+
+func (p *missingProjection) apply(dst, src []Value) []Value {
+	dst = dst[:0]
+	if p.useSource {
+		for i := range src {
+			if src[i].repetitionLevel > p.groupSourceRep {
+				continue
+			}
+			dst = append(dst, p.value(src[i].repetitionLevel, src[i].definitionLevel))
+		}
+		if len(dst) > 0 {
+			return dst
+		}
+	}
+	return append(dst, p.value(0, 0))
+}
+
+func presentZero(node Node) Value {
+	typ := node.Type()
+	if typ.Kind() == FixedLenByteArray && typ.Length() > 0 {
+		return Value{}.convertToFixedLenByteArray(make([]byte, typ.Length()))
+	}
+	return ZeroValue(typ.Kind())
+}
+
+func (p *missingProjection) value(rep, def byte) Value {
+	mapped := p.mapDef(def)
+	var v Value
+	if mapped == p.targetMaxDef {
+		v = p.present
+	}
+	v.repetitionLevel = p.mapRep(rep)
+	v.definitionLevel = mapped
+	return v
+}
+
+func (p *missingProjection) mapRep(level byte) byte {
+	// Repetition level 0 starts a row. It stays 0 even when a target ancestor
+	// is repeated and the source ancestor was not.
+	if level == 0 {
+		return 0
+	}
+	if int(level) >= len(p.repLevels) {
+		return p.targetRep
+	}
+	return p.repLevels[level]
+}
+
+func (p *missingProjection) mapDef(level byte) byte {
+	if int(level) >= len(p.defLevels) {
+		return p.targetDef
+	}
+	mapped := p.defLevels[level]
+	if mapped > p.targetDef {
+		return p.targetDef
+	}
+	return mapped
+}
+
+// missingColumnNeedsSibling reports whether a target column that is absent from
+// the source still needs another column's repetition and definition levels.
+//
+// Repetition levels are zero when no node on the path is repeated. Definition
+// levels are fixed by the schema when every ancestor that exists in the source
+// is required: a missing optional ancestor is null on every row, and a required
+// ancestor is present on every row. An optional or repeated ancestor that is
+// present in the source is null on some rows and not on others, which is only
+// recorded in a sibling column.
+func missingColumnNeedsSibling(source Node, path columnPath, maxRepetitionLevel byte) bool {
+	if maxRepetitionLevel > 0 {
+		return true
+	}
+	if len(path) == 0 {
+		return false
+	}
+	sourceNode := source
+	for _, name := range path[:len(path)-1] {
+		if sourceNode == nil {
+			return false
+		}
+		field := fieldByName(sourceNode, name)
+		if field == nil {
+			return false
+		}
+		if field.Optional() || field.Repeated() {
+			return true
+		}
+		sourceNode = field
+	}
+	return false
+}
+
+// leafLevelsAreFixedZero reports whether every value of leaf has repetition and
+// definition levels of zero. Copying those levels onto a missing column is the
+// same as synthesizing a zero level, so the leaf does not have to be read.
+func leafLevelsAreFixedZero(leaf leafColumn) bool {
+	return leaf.node != nil && leaf.maxRepetitionLevel == 0 && leaf.maxDefinitionLevel == 0
+}
+
+func sourceHasLeaf(leaves []leafColumn, path columnPath) bool {
+	for _, leaf := range leaves {
+		if leaf.node != nil && leaf.path.equal(path) {
+			return true
+		}
+	}
+	return false
 }
 
 // findAdjacentColumnChunk finds a sibling column at the same repetition depth
@@ -653,20 +845,57 @@ func ConvertRowGroup(rowGroup RowGroup, conv Conversion) RowGroup {
 
 		if isMissing {
 			var adjacentChunk ColumnChunk
-			if leaf.maxRepetitionLevel > 0 {
-				// Find adjacent column for mirroring levels
+			mirrorSiblingLevels := false
+			var project *missingProjection
+			numValues := numRows
+			if c, ok := conv.(*conversion); ok && int(i) < len(c.columns) {
+				project = c.columns[i].missing
+			}
+			var projectErr error
+			numNulls := int64(0)
+			alwaysNull := leaf.node.Optional() || leaf.node.Repeated()
+			if project != nil && project.useSource {
+				src := conv.Column(int(i))
+				if src >= 0 && src < len(rowGroupColumns) {
+					adjacentChunk = rowGroupColumns[src]
+					// One output value per row can be sliced by seeking the leaf.
+					mirrorSiblingLevels = project.groupSourceRep == 0
+					if project.groupSourceRep > 0 && project.sourceMaxRep <= project.groupSourceRep {
+						// Every template value is kept, so its count is exact.
+						numValues = adjacentChunk.NumValues()
+					} else if project.groupSourceRep > 0 {
+						// The template is nested deeper than the group. The
+						// count is the number of group instances, resolved
+						// when NumValues is asked so Rows does not scan first.
+						numValues = -1
+					}
+				}
+			} else if project == nil && missingColumnNeedsSibling(sourceSchema, leaf.path, leaf.maxRepetitionLevel) {
 				adjacentChunk = findAdjacentColumnChunk(schema, i, columns, sourceMapping)
+				mirrorSiblingLevels = leaf.maxRepetitionLevel == 0 && adjacentChunk != nil
 			}
 
+			if leaf.maxDefinitionLevel == 0 {
+				numNulls = 0
+			} else if alwaysNull && numValues >= 0 {
+				numNulls = numValues
+			} else if alwaysNull || leaf.maxDefinitionLevel > 0 {
+				numNulls = -1
+			}
 			columns[i] = &missingColumnChunk{
-				typ:                leaf.node.Type(),
-				column:             i,
-				numRows:            numRows,
-				numValues:          numRows, // May be adjusted when reading
-				numNulls:           numRows, // Depends on required vs optional
-				maxRepetitionLevel: leaf.maxRepetitionLevel,
-				maxDefinitionLevel: leaf.maxDefinitionLevel,
-				adjacentChunk:      adjacentChunk,
+				typ:                 leaf.node.Type(),
+				column:              i,
+				numRows:             numRows,
+				numValues:           numValues,
+				numNulls:            numNulls,
+				maxRepetitionLevel:  leaf.maxRepetitionLevel,
+				maxDefinitionLevel:  leaf.maxDefinitionLevel,
+				adjacentChunk:       adjacentChunk,
+				mirrorSiblingLevels: mirrorSiblingLevels,
+				leafOptional:        leaf.node.Optional(),
+				project:             project,
+				projectErr:          projectErr,
+				alwaysNull:          alwaysNull,
 			}
 		}
 	})
@@ -691,14 +920,14 @@ func ConvertRowGroup(rowGroup RowGroup, conv Conversion) RowGroup {
 		// Columns of the source row group which do not exist in the target are
 		// masked to prevent loading unneeded pages when reading rows from the
 		// converted row group.
-		rowGroup: maskMissingRowGroupColumns(rowGroup, len(columns), conv),
+		rowGroup: maskMissingRowGroupColumns(rowGroup, conv),
 		columns:  columns,
 		sorting:  sorting,
 		conv:     conv,
 	}
 }
 
-func maskMissingRowGroupColumns(r RowGroup, numColumns int, conv Conversion) RowGroup {
+func maskMissingRowGroupColumns(r RowGroup, conv Conversion) RowGroup {
 	rowGroupColumns := r.ColumnChunks()
 	columns := make([]ColumnChunk, len(rowGroupColumns))
 	missing := make([]missingColumnChunk, len(columns))
@@ -706,8 +935,13 @@ func maskMissingRowGroupColumns(r RowGroup, numColumns int, conv Conversion) Row
 
 	// Compute max levels for each column in the source schema
 	sourceSchema := r.Schema()
+	sourceLeaves := make([]leafColumn, len(rowGroupColumns))
 	forEachLeafColumnOf(sourceSchema, func(leaf leafColumn) {
 		i := leaf.columnIndex
+		if int(i) >= len(missing) {
+			return
+		}
+		sourceLeaves[i] = leaf
 		missing[i] = missingColumnChunk{
 			typ:                rowGroupColumns[i].Type(),
 			column:             i,
@@ -723,10 +957,41 @@ func maskMissingRowGroupColumns(r RowGroup, numColumns int, conv Conversion) Row
 		columns[i] = &missing[i]
 	}
 
-	for i := range numColumns {
-		j := conv.Column(i)
-		if j >= 0 && j < len(columns) {
+	// Source columns are read only when a target column needs their values.
+	// A missing flat column whose sibling levels are always zero does not:
+	// Convert replaces the values, and the levels match a synthesized zero.
+	// The sibling stays in place when it is the only column that can produce
+	// the row count.
+	targetSchema := conv.Schema()
+	rowCountFallback := -1
+	forEachLeafColumnOf(targetSchema, func(leaf leafColumn) {
+		j := conv.Column(int(leaf.columnIndex))
+		if j < 0 || j >= len(columns) {
+			return
+		}
+		if sourceHasLeaf(sourceLeaves, leaf.path) {
 			columns[j] = rowGroupColumns[j]
+			return
+		}
+		if missingColumnNeedsSibling(sourceSchema, leaf.path, leaf.maxRepetitionLevel) ||
+			j >= len(sourceLeaves) || !leafLevelsAreFixedZero(sourceLeaves[j]) {
+			columns[j] = rowGroupColumns[j]
+			return
+		}
+		if rowCountFallback < 0 {
+			rowCountFallback = j
+		}
+	})
+	if rowCountFallback >= 0 {
+		onlyTemplates := true
+		for _, col := range columns {
+			if _, synth := col.(*missingColumnChunk); !synth {
+				onlyTemplates = false
+				break
+			}
+		}
+		if onlyTemplates {
+			columns[rowCountFallback] = rowGroupColumns[rowCountFallback]
 		}
 	}
 
@@ -749,19 +1014,28 @@ func maskMissingRowGroupColumns(r RowGroup, numColumns int, conv Conversion) Row
 }
 
 type missingColumnChunk struct {
-	typ                Type
-	column             uint16
-	numRows            int64
-	numValues          int64
-	numNulls           int64
-	maxRepetitionLevel byte        // Maximum repetition level for this column
-	maxDefinitionLevel byte        // Maximum definition level for this column
-	adjacentChunk      ColumnChunk // Adjacent column chunk to mirror levels from (nil if none)
+	typ                 Type
+	column              uint16
+	numRows             int64
+	numValues           int64
+	numNulls            int64
+	maxRepetitionLevel  byte        // Maximum repetition level for this column
+	maxDefinitionLevel  byte        // Maximum definition level for this column
+	adjacentChunk       ColumnChunk // Adjacent column chunk to mirror levels from (nil if none)
+	mirrorSiblingLevels bool        // Copy sibling levels the way Convert does (flat columns)
+	leafOptional        bool        // The missing leaf itself is optional
+	project             *missingProjection
+	projectErr          error // counting projected values failed
+	alwaysNull          bool  // every synthesized value is null
+	rowOff              int64 // row index of this view within the original column
 }
 
 func (c *missingColumnChunk) Type() Type  { return c.typ }
 func (c *missingColumnChunk) Column() int { return int(c.column) }
 func (c *missingColumnChunk) Pages() Pages {
+	if c.projectErr != nil {
+		return &errorPages{err: c.projectErr}
+	}
 	var adjacentPages Pages
 	if c.adjacentChunk != nil {
 		adjacentPages = c.adjacentChunk.Pages()
@@ -774,12 +1048,69 @@ func (c *missingColumnChunk) Pages() Pages {
 func (c *missingColumnChunk) ColumnIndex() (ColumnIndex, error) { return missingColumnIndex{c}, nil }
 func (c *missingColumnChunk) OffsetIndex() (OffsetIndex, error) { return missingOffsetIndex{}, nil }
 func (c *missingColumnChunk) BloomFilter() BloomFilter          { return missingBloomFilter{} }
-func (c *missingColumnChunk) NumValues() int64                  { return c.numValues }
+func (c *missingColumnChunk) NumValues() int64 {
+	if c.numValues < 0 {
+		c.resolveCounts()
+	}
+	return c.numValues
+}
+
+func (c *missingColumnChunk) nullCount() int64 {
+	if c.maxDefinitionLevel == 0 {
+		return 0
+	}
+	if c.alwaysNull {
+		return c.NumValues()
+	}
+	if c.numNulls < 0 {
+		c.resolveCounts()
+	}
+	return c.numNulls
+}
+
+// resolveCounts fills numValues and numNulls when they were left unknown so
+// that building the row group does not decode the template column.
+func (c *missingColumnChunk) resolveCounts() {
+	if c.projectErr != nil {
+		return
+	}
+	needValues := c.numValues < 0
+	needNulls := c.numNulls < 0 && !c.alwaysNull && c.maxDefinitionLevel > 0
+	if !needValues && !needNulls {
+		return
+	}
+	if c.adjacentChunk == nil || c.project == nil {
+		if needValues {
+			c.numValues = c.numRows
+		}
+		if needNulls {
+			c.numNulls = 0
+		}
+		return
+	}
+	values, nulls, err := countProjected(c.adjacentChunk, c.project, c.rowOff, c.numRows)
+	if err != nil {
+		c.projectErr = err
+		if needValues {
+			c.numValues = 0
+		}
+		if needNulls {
+			c.numNulls = 0
+		}
+		return
+	}
+	if needValues {
+		c.numValues = values
+	}
+	if c.numNulls < 0 {
+		c.numNulls = nulls
+	}
+}
 
 type missingColumnIndex struct{ *missingColumnChunk }
 
 func (i missingColumnIndex) NumPages() int       { return 1 }
-func (i missingColumnIndex) NullCount(int) int64 { return i.numNulls }
+func (i missingColumnIndex) NullCount(int) int64 { return i.nullCount() }
 func (i missingColumnIndex) NullPage(int) bool   { return true }
 func (i missingColumnIndex) MinValue(int) Value  { return Value{} }
 func (i missingColumnIndex) MaxValue(int) Value  { return Value{} }
@@ -802,27 +1133,99 @@ func (missingBloomFilter) Check(Value) (bool, error)         { return false, nil
 type missingPage struct {
 	*missingColumnChunk
 	adjacentPages Pages // Pages from adjacent column for level mirroring
+	// rowOff is the row index of this page within the original column.
+	// Slice indexes are relative to the page, so a further slice adds them
+	// to rowOff before seeking the template column.
+	rowOff int64
 }
 
-func (p missingPage) Column() int                       { return int(p.column) }
-func (p missingPage) Dictionary() Dictionary            { return nil }
-func (p missingPage) NumRows() int64                    { return p.numRows }
-func (p missingPage) NumValues() int64                  { return p.numValues }
-func (p missingPage) NumNulls() int64                   { return p.numNulls }
+func (p missingPage) Column() int            { return int(p.column) }
+func (p missingPage) Dictionary() Dictionary { return nil }
+func (p missingPage) NumRows() int64         { return p.numRows }
+func (p missingPage) NumValues() int64 {
+	return p.missingColumnChunk.NumValues()
+}
+func (p missingPage) NumNulls() int64                   { return p.nullCount() }
 func (p missingPage) Bounds() (min, max Value, ok bool) { return }
 func (p missingPage) Slice(i, j int64) Page {
+	nrows := max(j-i, 0)
+	// i is relative to this page. The template column is addressed in
+	// original-column row indexes.
+	row := p.rowOff + i
+	numValues := nrows
+	numNulls := nrows
+	if p.maxDefinitionLevel == 0 {
+		numNulls = 0
+	} else if !p.alwaysNull {
+		numNulls = -1
+	}
+	repeated := p.project != nil && p.project.useSource && p.project.groupSourceRep > 0 && p.adjacentChunk != nil
+	if repeated {
+		// More than one value per row. Count when asked, and open the
+		// template reader in Values so a chained slice does not leak one.
+		numValues = -1
+		if p.maxDefinitionLevel > 0 {
+			numNulls = -1
+		}
+	}
+	chunk := &missingColumnChunk{
+		typ:                 p.typ,
+		column:              p.column,
+		numRows:             nrows,
+		numValues:           numValues,
+		numNulls:            numNulls,
+		maxRepetitionLevel:  p.maxRepetitionLevel,
+		maxDefinitionLevel:  p.maxDefinitionLevel,
+		adjacentChunk:       p.adjacentChunk,
+		mirrorSiblingLevels: p.mirrorSiblingLevels,
+		leafOptional:        p.leafOptional,
+		project:             p.project,
+		alwaysNull:          p.alwaysNull,
+		rowOff:              row,
+	}
 	return missingPage{
-		missingColumnChunk: &missingColumnChunk{
-			typ:                p.typ,
-			column:             p.column,
-			numRows:            j - i,
-			numValues:          j - i,
-			numNulls:           j - i,
-			maxRepetitionLevel: p.maxRepetitionLevel,
-			maxDefinitionLevel: p.maxDefinitionLevel,
-			adjacentChunk:      p.adjacentChunk,
-		},
-		adjacentPages: p.adjacentPages,
+		missingColumnChunk: chunk,
+		rowOff:             row,
+	}
+}
+
+// countProjected counts template values with repetition level no deeper than
+// the enclosing group, in nrows rows beginning at row. nulls is how many of
+// those values are below the added column's maximum definition level.
+func countProjected(chunk ColumnChunk, project *missingProjection, row, nrows int64) (int64, int64, error) {
+	if nrows <= 0 {
+		return 0, 0, nil
+	}
+	pages := chunk.Pages()
+	defer pages.Close()
+	if err := pages.SeekToRow(row); err != nil {
+		return 0, 0, err
+	}
+	reader := &missingPageValues{
+		adjacentPages:  pages,
+		adjacentBuffer: make([]Value, 1024),
+	}
+	var n, nulls, rows int64
+	for {
+		v, err := reader.nextSibling()
+		if err == io.EOF {
+			return n, nulls, nil
+		}
+		if err != nil {
+			return 0, 0, err
+		}
+		if v.repetitionLevel == 0 {
+			if rows == nrows {
+				return n, nulls, nil
+			}
+			rows++
+		}
+		if rows > 0 && v.repetitionLevel <= project.groupSourceRep {
+			n++
+			if project.mapDef(v.definitionLevel) < project.targetMaxDef {
+				nulls++
+			}
+		}
 	}
 }
 func (p missingPage) Size() int64              { return 0 }
@@ -830,11 +1233,26 @@ func (p missingPage) RepetitionLevels() []byte { return nil }
 func (p missingPage) DefinitionLevels() []byte { return nil }
 func (p missingPage) Data() encoding.Values    { return p.typ.NewValues(nil, nil) }
 func (p missingPage) Values() ValueReader {
-	return &missingPageValues{
-		page:           p,
-		adjacentPages:  p.adjacentPages,     // Store the Pages reader to read multiple pages
-		adjacentBuffer: make([]Value, 1024), // Reasonable buffer size
+	pages := p.adjacentPages
+	// A slice leaves the template reader unopened. Open and seek it here so
+	// intermediate slices in a chain do not leak a Pages reader.
+	if pages == nil && p.adjacentChunk != nil && (p.mirrorSiblingLevels || (p.project != nil && p.project.useSource)) {
+		opened := p.adjacentChunk.Pages()
+		if err := opened.SeekToRow(p.rowOff); err != nil {
+			opened.Close()
+			pages = &errorPages{err: err}
+		} else {
+			pages = opened
+		}
 	}
+	r := &missingPageValues{
+		page:          p,
+		adjacentPages: pages,
+	}
+	if pages != nil {
+		r.adjacentBuffer = make([]Value, 1024)
+	}
+	return r
 }
 
 type missingPageValues struct {
@@ -843,12 +1261,22 @@ type missingPageValues struct {
 	adjacentPages  Pages       // Pages reader for adjacent column (to read multiple pages)
 	adjacentReader ValueReader // Current page's reader for adjacent column to mirror levels
 	adjacentBuffer []Value     // Buffer for reading adjacent values
+	siblingBuf     []Value     // Unconsumed values from the last sibling read
+	siblingOff     int
+	rowsSeen       int64
+	rowsDone       bool
 }
 
 func (r *missingPageValues) ReadValues(values []Value) (int, error) {
-	remain := r.page.numValues - r.read
-	if remain == 0 {
-		return 0, io.EOF
+	if err := r.page.projectErr; err != nil {
+		return 0, err
+	}
+	remain := int64(len(values))
+	if r.page.numValues >= 0 {
+		remain = r.page.numValues - r.read
+		if remain <= 0 {
+			return 0, io.EOF
+		}
 	}
 	if int64(len(values)) > remain {
 		values = values[:remain]
@@ -859,15 +1287,108 @@ func (r *missingPageValues) ReadValues(values []Value) (int, error) {
 
 	var n int
 	var err error
-	// Case 1: No adjacent column (root-level field, no siblings)
-	if r.adjacentPages == nil {
+	if r.page.project != nil {
+		n, err = r.readProjected(values, columnIndex)
+	} else if r.adjacentPages == nil {
 		n, err = r.readWithoutAdjacent(values, typ, columnIndex)
+	} else if r.page.mirrorSiblingLevels {
+		n, err = r.readMirroringSibling(values, typ, columnIndex)
 	} else {
-		// Case 2: Has adjacent column - mirror its repetition/definition levels
 		n, err = r.readWithAdjacent(values, typ, columnIndex)
 	}
 
 	return n, err
+}
+
+func (r *missingPageValues) readProjected(values []Value, columnIndex uint16) (int, error) {
+	if r.rowsDone {
+		return 0, io.EOF
+	}
+	p := r.page.project
+	if !p.useSource || r.adjacentPages == nil {
+		for i := range values {
+			values[i] = p.value(0, 0)
+			values[i].columnIndex = columnIndex
+		}
+		r.read += int64(len(values))
+		if r.page.numValues >= 0 && r.read >= r.page.numValues {
+			return len(values), io.EOF
+		}
+		return len(values), nil
+	}
+
+	// numValues may still be unknown (-1). Stop after the page's rows so a
+	// slice does not keep emitting the rest of the template column.
+	rowLimit := r.page.numRows
+	total := 0
+	for total < len(values) {
+		v, err := r.nextSibling()
+		if err != nil {
+			r.read += int64(total)
+			if err == io.EOF && total > 0 {
+				return total, nil
+			}
+			return total, err
+		}
+		if v.repetitionLevel == 0 {
+			if r.rowsSeen == rowLimit {
+				r.rowsDone = true
+				r.read += int64(total)
+				if total > 0 {
+					return total, nil
+				}
+				return 0, io.EOF
+			}
+			r.rowsSeen++
+		}
+		if v.repetitionLevel > p.groupSourceRep {
+			continue
+		}
+		out := p.value(v.repetitionLevel, v.definitionLevel)
+		out.columnIndex = columnIndex
+		values[total] = out
+		total++
+	}
+	r.read += int64(total)
+	return total, nil
+}
+
+func (r *missingPageValues) nextSibling() (Value, error) {
+	for {
+		if r.siblingOff < len(r.siblingBuf) {
+			v := r.siblingBuf[r.siblingOff]
+			r.siblingOff++
+			return v, nil
+		}
+		if r.adjacentReader == nil {
+			page, err := r.adjacentPages.ReadPage()
+			if err != nil {
+				return Value{}, err
+			}
+			r.adjacentReader = page.Values()
+		}
+		buf := r.adjacentBuffer
+		if cap(buf) < 64 {
+			buf = make([]Value, 1024)
+			r.adjacentBuffer = buf
+		}
+		buf = buf[:cap(buf)]
+		n, err := r.adjacentReader.ReadValues(buf)
+		if n > 0 {
+			r.siblingBuf = buf[:n]
+			r.siblingOff = 0
+		}
+		if err == io.EOF {
+			r.adjacentReader = nil
+			continue
+		}
+		if err != nil {
+			return Value{}, err
+		}
+		if n == 0 {
+			return Value{}, io.ErrUnexpectedEOF
+		}
+	}
 }
 
 func (r *missingPageValues) readWithoutAdjacent(values []Value, typ Type, columnIndex uint16) (int, error) {
@@ -906,6 +1427,82 @@ func (r *missingPageValues) readWithoutAdjacent(values []Value, typ Type, column
 	return len(values), nil
 }
 
+// adjacentReadBuf returns a prefix of the sibling buffer no longer than
+// remaining. ReadValues may be given a destination larger than the buffer.
+func (r *missingPageValues) adjacentReadBuf(remaining []Value) []Value {
+	buf := r.adjacentBuffer
+	if len(buf) == 0 {
+		n := min(len(remaining), 1024)
+		r.adjacentBuffer = make([]Value, n)
+		buf = r.adjacentBuffer
+	}
+	if len(remaining) < len(buf) {
+		return buf[:len(remaining)]
+	}
+	return buf
+}
+
+// readMirroringSibling copies repetition and definition levels from the sibling
+// column using the same rules as Convert: required leaves keep the sibling
+// levels and become zeros, optional leaves become null and step the definition
+// level down when the sibling was present at the leaf.
+func (r *missingPageValues) readMirroringSibling(values []Value, typ Type, columnIndex uint16) (int, error) {
+	leafOptional := r.page.leafOptional
+	maxDef := r.page.maxDefinitionLevel
+	totalRead := 0
+
+	for totalRead < len(values) {
+		if r.adjacentReader == nil {
+			adjacentPage, err := r.adjacentPages.ReadPage()
+			if err == io.EOF {
+				r.read += int64(totalRead)
+				if totalRead > 0 {
+					return totalRead, nil
+				}
+				return totalRead, io.EOF
+			}
+			if err != nil {
+				return totalRead, err
+			}
+			r.adjacentReader = adjacentPage.Values()
+		}
+
+		remaining := values[totalRead:]
+		buf := r.adjacentReadBuf(remaining)
+		n, err := r.adjacentReader.ReadValues(buf)
+
+		for i := range n {
+			def := buf[i].definitionLevel
+			rep := buf[i].repetitionLevel
+			var value Value
+			if leafOptional {
+				if def == maxDef {
+					def--
+				}
+			} else {
+				value = ZeroValue(typ.Kind())
+			}
+			value.repetitionLevel = rep
+			value.definitionLevel = def
+			value.columnIndex = columnIndex
+			remaining[i] = value
+		}
+
+		totalRead += n
+
+		if err == io.EOF {
+			r.adjacentReader = nil
+			continue
+		}
+		if err != nil {
+			return totalRead, err
+		}
+	}
+
+	r.read += int64(totalRead)
+	return totalRead, nil
+}
+
 func (r *missingPageValues) readWithAdjacent(values []Value, typ Type, columnIndex uint16) (int, error) {
 	// Determine if this missing column is required or optional
 	isRequired := r.page.maxDefinitionLevel == 0
@@ -930,13 +1527,15 @@ func (r *missingPageValues) readWithAdjacent(values []Value, typ Type, columnInd
 			r.adjacentReader = adjacentPage.Values()
 		}
 
-		// Read values from adjacent column to get its levels
+		// Read values from adjacent column to get its levels.
+		// The destination may be larger than the sibling buffer.
 		remaining := values[totalRead:]
-		n, err := r.adjacentReader.ReadValues(r.adjacentBuffer[:len(remaining)])
+		buf := r.adjacentReadBuf(remaining)
+		n, err := r.adjacentReader.ReadValues(buf)
 
 		for i := range n {
-			repLevel := r.adjacentBuffer[i].repetitionLevel
-			adjacentDefLevel := r.adjacentBuffer[i].definitionLevel
+			repLevel := buf[i].repetitionLevel
+			adjacentDefLevel := buf[i].definitionLevel
 
 			var defLevel byte
 			var value Value
@@ -1597,10 +2196,34 @@ func convertStringToTimeMicros(v Value, tz *time.Location) (Value, error) {
 	return v.convertToInt64(microseconds), nil
 }
 
+func convertStringToTimeNanos(v Value, tz *time.Location) (Value, error) {
+	t, err := time.ParseInLocation("15:04:05.999999999", v.string(), tz)
+	if err != nil {
+		return v, conversionError(v, "STRING", "TIME", err)
+	}
+	m := nearestMidnightLessThan(t)
+	nanoseconds := t.Sub(m).Nanoseconds()
+	return v.convertToInt64(nanoseconds), nil
+}
+
 func convertDateToTimestamp(v Value, u format.TimeUnit, tz *time.Location) (Value, error) {
-	t := unixEpoch.AddDate(0, 0, int(v.int32()))
-	d := timeUnitDuration(u)
-	return v.convertToInt64(int64(t.In(tz).Sub(unixEpoch) / d)), nil
+	days := int(v.int32())
+	t := unixEpoch.AddDate(0, 0, days)
+	unit := timeUnitDuration(u)
+	// A date within about 292 years of the epoch still fits in a Duration.
+	// Dividing that duration keeps the previous result, including its
+	// truncation. Farther dates are an exact number of days in UTC.
+	instant := t.In(tz)
+	delta := instant.Sub(unixEpoch)
+	if unixEpoch.Add(delta).Equal(instant) {
+		return v.convertToInt64(int64(delta / unit)), nil
+	}
+	perDay := int64((24 * time.Hour) / unit)
+	scaled, ok := scaleInt64(int64(days), perDay)
+	if !ok {
+		return v, invalidUnitConversion(v, "DATE", "TIMESTAMP")
+	}
+	return v.convertToInt64(scaled), nil
 }
 
 func convertDateToString(v Value) (Value, error) {
@@ -1621,10 +2244,18 @@ func convertTimeMicrosToString(v Value, tz *time.Location) (Value, error) {
 	return v.convertToByteArray(b), nil
 }
 
+func convertTimeNanosToString(v Value, tz *time.Location) (Value, error) {
+	t := time.Unix(0, v.int64()).In(tz)
+	b := t.AppendFormat(make([]byte, 0, 18), "15:04:05.999999999")
+	return v.convertToByteArray(b), nil
+}
+
 func convertTimestampToDate(v Value, u format.TimeUnit, tz *time.Location) (Value, error) {
-	t := timestamp(v, u, tz)
-	d := daysSinceUnixEpoch(t)
-	return v.convertToInt32(int32(d)), nil
+	day, ok := epochDay(timestamp(v, u, tz))
+	if !ok {
+		return v, invalidUnitConversion(v, "TIMESTAMP", "DATE")
+	}
+	return v.convertToInt32(int32(day)), nil
 }
 
 func convertTimestampToTimeMillis(v Value, u format.TimeUnit, sourceZone, targetZone *time.Location) (Value, error) {
@@ -1641,17 +2272,74 @@ func convertTimestampToTimeMicros(v Value, u format.TimeUnit, sourceZone, target
 	return v.convertToInt64(int64(microseconds)), nil
 }
 
+func convertTimestampToTimeNanos(v Value, u format.TimeUnit, sourceZone, targetZone *time.Location) (Value, error) {
+	t := timestamp(v, u, sourceZone)
+	m := nearestMidnightLessThan(t)
+	nanoseconds := t.In(targetZone).Sub(m).Nanoseconds()
+	return v.convertToInt64(nanoseconds), nil
+}
+
 func convertTimestampToTimestamp(v Value, sourceUnit, targetUnit format.TimeUnit) (Value, error) {
-	sourceScale := timeUnitDuration(sourceUnit).Nanoseconds()
-	targetScale := timeUnitDuration(targetUnit).Nanoseconds()
-	targetValue := (v.int64() * sourceScale) / targetScale
-	return v.convertToInt64(targetValue), nil
+	target, ok := convertTimestampUnit(v.int64(), timeUnitDuration(sourceUnit), timeUnitDuration(targetUnit))
+	if !ok {
+		return v, invalidUnitConversion(v, "TIMESTAMP", "TIMESTAMP")
+	}
+	return v.convertToInt64(target), nil
+}
+
+// invalidUnitConversion formats an overflow. It stays out of line so the
+// success path of a unit conversion can still be inlined.
+//
+//go:noinline
+func invalidUnitConversion(v Value, from, to string) error {
+	return invalidConversion(v, from, to)
 }
 
 const nanosecondsPerDay = 24 * 60 * 60 * 1e9
 
+const secondsPerDay = 24 * 60 * 60
+
+// epochDay reports days from the Unix epoch to t.
+//
+// Instants within a time.Duration of the epoch keep the historical count,
+// int(duration.Hours())/24. That count truncates toward zero, so some
+// instants before the epoch do not land on their calendar day; those results
+// already ship and stay as they are. Instants past the Duration limits use
+// the calendar day when it fits in an int32. ok is false otherwise.
+func epochDay(t time.Time) (day int64, ok bool) {
+	sec := t.Unix()
+	// One second inside the largest Duration, so the subtraction below cannot
+	// saturate and the historical count is the one callers already observe.
+	const limit = int64(math.MaxInt64/int64(time.Second)) - 1
+	if sec > -limit && sec < limit {
+		return int64(int(t.Sub(unixEpoch).Hours()) / 24), true
+	}
+	d := t.Sub(unixEpoch)
+	if unixEpoch.Add(d).Equal(t) {
+		return int64(int(d.Hours()) / 24), true
+	}
+	day = floorDivInt64(sec, secondsPerDay)
+	if day > math.MaxInt32 || day < math.MinInt32 {
+		return 0, false
+	}
+	return day, true
+}
+
 func daysSinceUnixEpoch(t time.Time) int {
+	if day, ok := epochDay(t); ok {
+		return int(day)
+	}
+	// DATE cannot represent the day. Writes have no error to return, so keep
+	// the saturated Duration count they produced before.
 	return int(t.Sub(unixEpoch).Hours()) / 24
+}
+
+func floorDivInt64(a, b int64) int64 {
+	q := a / b
+	if a%b != 0 && a < 0 {
+		q--
+	}
+	return q
 }
 
 func nearestMidnightLessThan(t time.Time) time.Time {
@@ -1660,7 +2348,62 @@ func nearestMidnightLessThan(t time.Time) time.Time {
 }
 
 func timestamp(v Value, u format.TimeUnit, tz *time.Location) time.Time {
-	return unixEpoch.In(tz).Add(time.Duration(v.int64()) * timeUnitDuration(u))
+	n := v.int64()
+	var t time.Time
+	switch u.Value.(type) {
+	case *format.MilliSeconds:
+		t = time.UnixMilli(n)
+	case *format.MicroSeconds:
+		t = time.UnixMicro(n)
+	default:
+		t = time.Unix(0, n)
+	}
+	return t.In(tz)
+}
+
+// convertTimestampUnit scales v from one timestamp unit to another.
+// Fractions left by a coarser target are truncated toward zero.
+// ok is false when the units are empty or the scaled value does not fit in an int64.
+func convertTimestampUnit(v int64, from, to time.Duration) (int64, bool) {
+	fromScale := int64(from)
+	toScale := int64(to)
+	switch {
+	case fromScale <= 0 || toScale <= 0:
+		return 0, false
+	case fromScale == toScale:
+		return v, true
+	case fromScale > toScale && fromScale%toScale == 0:
+		return scaleInt64(v, fromScale/toScale)
+	case toScale%fromScale == 0:
+		return v / (toScale / fromScale), true
+	default:
+		return 0, false
+	}
+}
+
+// scaleInt64 returns v*factor. ok is false when factor is not positive or the
+// product does not fit in an int64. The common timestamp ratios are spelled
+// out so the overflow limits are constant comparisons.
+func scaleInt64(v, factor int64) (int64, bool) {
+	switch factor {
+	case 1:
+		return v, true
+	case 1_000:
+		if v > math.MaxInt64/1_000 || v < math.MinInt64/1_000 {
+			return 0, false
+		}
+		return v * 1_000, true
+	case 1_000_000:
+		if v > math.MaxInt64/1_000_000 || v < math.MinInt64/1_000_000 {
+			return 0, false
+		}
+		return v * 1_000_000, true
+	default:
+		if factor <= 0 || v > math.MaxInt64/factor || v < math.MinInt64/factor {
+			return 0, false
+		}
+		return v * factor, true
+	}
 }
 
 // timeUnitDuration returns the precision of unit, defaulting to nanoseconds

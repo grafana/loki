@@ -26,7 +26,6 @@ func TestCollectSections(t *testing.T) {
 			maxTsB := array.NewTimestampBuilder(memory.DefaultAllocator, arrow.FixedWidthTypes.Timestamp_ns.(*arrow.TimestampType))
 			rowCountB := array.NewInt64Builder(memory.DefaultAllocator)
 			sizeB := array.NewInt64Builder(memory.DefaultAllocator)
-			internalLabelsB := array.NewStringBuilder(memory.DefaultAllocator)
 
 			pathB.AppendValues([]string{path}, nil)
 			sectionB.AppendValues([]int64{section}, nil)
@@ -36,7 +35,6 @@ func TestCollectSections(t *testing.T) {
 			maxTsB.AppendValues([]arrow.Timestamp{arrow.Timestamp(end.UnixNano())}, nil)
 			rowCountB.AppendValues([]int64{rows}, nil)
 			sizeB.AppendValues([]int64{size}, nil)
-			internalLabelsB.AppendValues([]string{"label1,label2"}, nil)
 
 			cols := []arrow.Array{
 				pathB.NewArray(),
@@ -47,7 +45,6 @@ func TestCollectSections(t *testing.T) {
 				maxTsB.NewArray(),
 				rowCountB.NewArray(),
 				sizeB.NewArray(),
-				internalLabelsB.NewArray(),
 			}
 
 			rec := array.NewRecordBatch(postingsResultSchema, cols, 1)
@@ -66,7 +63,6 @@ func TestCollectSections(t *testing.T) {
 			array.NewTimestampBuilder(memory.DefaultAllocator, arrow.FixedWidthTypes.Timestamp_ns.(*arrow.TimestampType)).NewArray(),
 			array.NewInt64Builder(memory.DefaultAllocator).NewArray(),
 			array.NewInt64Builder(memory.DefaultAllocator).NewArray(),
-			array.NewStringBuilder(memory.DefaultAllocator).NewArray(),
 		}, 0)
 
 		reader := &sliceRecordBatchReader{recs: []arrow.RecordBatch{empty, rec1, rec2}}
@@ -81,7 +77,6 @@ func TestCollectSections(t *testing.T) {
 		require.ElementsMatch(t, []int64{10, 11}, desc.StreamIDs)
 		require.Equal(t, 8, desc.RowCount)
 		require.Equal(t, int64(350), desc.Size)
-		require.ElementsMatch(t, []string{"label1", "label2"}, desc.AmbiguousPredicates)
 	})
 
 	t.Run("returns the reader error", func(t *testing.T) {

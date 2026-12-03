@@ -86,6 +86,26 @@ func TestCrossComponentValidation(t *testing.T) {
 				c.DataObj.MetadataCache.Cache = cache.NewMockCache()
 			},
 		},
+		{
+			desc: "dataobj-metastore-gateway target with data objects disabled",
+			setup: func(c *Config) {
+				c.Target = []string{DataObjMetastoreGateway}
+			},
+			err: "CONFIG ERROR: the dataobj-metastore-gateway target needs -dataobj.enabled",
+		},
+		{
+			desc: "dataobj-metastore-gateway target with data objects enabled",
+			setup: func(c *Config) {
+				c.Target = []string{DataObjMetastoreGateway}
+				c.DataObj.Enabled = true
+			},
+		},
+		{
+			desc: "target other than dataobj-metastore-gateway with data objects disabled",
+			setup: func(c *Config) {
+				c.Target = []string{Querier}
+			},
+		},
 	} {
 		cfg := &Config{
 			Ingester: ingester.Config{
