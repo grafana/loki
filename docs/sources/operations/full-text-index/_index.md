@@ -23,7 +23,7 @@ For example, consider a query for a trace ID across a cluster:
 {cluster="prod"} |= "3c0e3dcd33e7"
 ```
 
-Without the Full-Text Index, Loki finds log data matching `{cluster="prod"}`, then scans it for the trace ID. With the index enabled, Loki looks up the search text and uses the resulting candidate time ranges to narrow that work. The normal LogQL pipeline still evaluates logs within those ranges.
+Without the Full-Text Index, Loki finds log data matching `{cluster="prod"}`, then scans it for the trace ID. With the secondary index enabled, Loki looks up the search text and uses the resulting candidate time ranges to narrow that work. The normal LogQL pipeline still evaluates logs within those ranges.
 
 The Full-Text Index is an optional secondary index: an additional lookup structure that helps Loki decide where to search. It does not replace log storage or introduce a new query language. You continue to use LogQL, while Loki uses the index behind the scenes for eligible queries.
 
