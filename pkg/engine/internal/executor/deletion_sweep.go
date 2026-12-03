@@ -26,6 +26,7 @@ func (c *Context) executeDeletionSweep(node *physical.DeletionSweep) Pipeline {
 	return newLazyPipeline(func(ctx context.Context) Pipeline {
 		artifact, err := c.doDeletionSweep(ctx, node)
 		if err != nil {
+			level.Error(c.logger).Log("msg", "deletion sweep failed", "tenant", node.Tenant, "err", err)
 			return errorPipeline(ctx, err)
 		}
 		rec, err := v2.EncodeResultArtifacts(memory.DefaultAllocator, []v2.ResultArtifact{*artifact})
