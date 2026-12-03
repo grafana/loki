@@ -12,7 +12,7 @@ keywords:
 # Full-Text Index (Experimental)
 
 {{< admonition type="warning" >}}
-The Full-Text Index is an [experimental feature](https://grafana.com/docs/release-life-cycle/). Engineering and on-call support is not available. No SLA is provided. The Full-Text Index requires [Kafka-based ingestion]({{< relref "../kafka.md" >}}) and is only available in [microservices deployments]({{< relref "../../get-started/deployment-modes.md#microservices-mode" >}}). Configuration options, index formats, and behavior can change. Validate index coverage and query results before enabling live acceleration.
+The Full-Text Index is an [experimental feature](https://grafana.com/docs/release-life-cycle/). Engineering and on-call support is not available. No SLA is provided. The Full-Text Index requires [Kafka-based ingestion](https://grafana.com/docs/loki/<LOKI_VERSION>/operations/kafka/) and is only available in [microservices deployments](https://grafana.com/docs/loki/<LOKI_VERSION>/get-started/deployment-modes/#microservices-mode). Configuration options, index formats, and behavior can change. Validate index coverage and query results before enabling live acceleration.
 {{< /admonition >}}
 
 The Full-Text Index is an optional secondary index: an additional lookup structure that helps Loki decide where to search. It does not replace log storage or introduce a new query language. You continue to use LogQL, while Loki uses the index behind the scenes for eligible queries.
@@ -68,7 +68,7 @@ flowchart TD
 
 The highlighted nodes are the three Full-Text Index services. Their labels show the corresponding Loki target names.
 
-Unlike [Bloom filters (Deprecated)]({{< relref "../bloom-filters.md" >}}), the Full-Text Index is built from Kafka records rather than by scanning stored chunks. It narrows candidate time ranges rather than testing structured metadata pairs against Bloom filters. It does not require a Bloom Planner or Bloom Gateway.
+Unlike [Bloom filters (Deprecated)](https://grafana.com/docs/loki/<LOKI_VERSION>/operations/bloom-filters/), the Full-Text Index is built from Kafka records rather than by scanning stored chunks. It narrows candidate time ranges rather than testing structured metadata pairs against Bloom filters. It does not require a Bloom Planner or Bloom Gateway.
 
 ## Full-Text Index components
 
@@ -150,6 +150,6 @@ Pipeline order also matters beyond the examples above. Label rewriting, `unpack`
 
 ## Next steps
 
-- [Configure the Full-Text Index]({{< relref "./configure.md" >}}) for prerequisites, deployment, tuning, retention, and monitoring.
-- [Tune the Full-Text Index]({{< relref "./tuning.md" >}}) for high consumption lag and extraction or merge performance.
-- [Troubleshoot the Full-Text Index]({{< relref "../troubleshooting/troubleshoot-full-text-index.md" >}}) for Full-Text Index error messages.
+- [Configure the Full-Text Index](https://grafana.com/docs/loki/<LOKI_VERSION>/operations/full-text-index/configure/) for prerequisites, deployment, tuning, retention, and monitoring.
+- [Tune the Full-Text Index](https://grafana.com/docs/loki/<LOKI_VERSION>/operations/full-text-index/tuning/) for high consumption lag and extraction or merge performance.
+- [Troubleshoot the Full-Text Index](https://grafana.com/docs/loki/<LOKI_VERSION>/operations/troubleshooting/troubleshoot-full-text-index/) for Full-Text Index error messages.

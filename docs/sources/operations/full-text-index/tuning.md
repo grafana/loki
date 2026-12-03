@@ -8,10 +8,10 @@ weight: 20
 # Tune the Full-Text Index
 
 {{< admonition type="warning" >}}
-The Full-Text Index is an [experimental feature](https://grafana.com/docs/release-life-cycle/). Engineering and on-call support is not available. No SLA is provided. The Full-Text Index requires [Kafka-based ingestion]({{< relref "../kafka.md" >}}) and is only available in [microservices deployments]({{< relref "../../get-started/deployment-modes.md#microservices-mode" >}}). Configuration options, index formats, and behavior can change. Validate index coverage and query results before enabling live acceleration.
+The Full-Text Index is an [experimental feature](https://grafana.com/docs/release-life-cycle/). Engineering and on-call support is not available. No SLA is provided. The Full-Text Index requires [Kafka-based ingestion](https://grafana.com/docs/loki/<LOKI_VERSION>/operations/kafka/) and is only available in [microservices deployments](https://grafana.com/docs/loki/<LOKI_VERSION>/get-started/deployment-modes/#microservices-mode). Configuration options, index formats, and behavior can change. Validate index coverage and query results before enabling live acceleration.
 {{< /admonition >}}
 
-This page explains how to investigate high consumption lag and recover indexing throughput when using the Full-Text Index for query acceleration. For the architecture and query examples, refer to [Full-Text Index](../). For prerequisites and deployment steps, refer to [Configure the Full-Text Index]({{< relref "./configure.md" >}}).
+This page explains how to investigate high consumption lag and recover indexing throughput when using the Full-Text Index for query acceleration. For the architecture and query examples, refer to [Full-Text Index](https://grafana.com/docs/loki/<LOKI_VERSION>/operations/full-text-index/). For prerequisites and deployment steps, refer to [Configure the Full-Text Index](https://grafana.com/docs/loki/<LOKI_VERSION>/operations/full-text-index/configure/).
 
 ## High consumption lag
 
@@ -128,8 +128,8 @@ Before restoring live mode:
 4. Compare representative historical query results with the Full-Text Index disabled and with a limited live trial, including the period affected by the lag.
 5. Restore live acceleration gradually and continue monitoring.
 
-After catch-up, return temporary `extract_threads` and `merge_threads` changes to their normal values unless ongoing measurements justify keeping them. For scratch disk sizing and other capacity settings, refer to [Sizing and tuning]({{< relref "./configure.md#sizing-and-tuning" >}}).
+After catch-up, return temporary `extract_threads` and `merge_threads` changes to their normal values unless ongoing measurements justify keeping them. For scratch disk sizing and other capacity settings, refer to [Sizing and tuning](https://grafana.com/docs/loki/<LOKI_VERSION>/operations/full-text-index/configure/#sizing-and-tuning).
 
 ## Troubleshoot errors
 
-For specific error messages from builders and query components, refer to [Troubleshoot the Full-Text Index]({{< relref "../troubleshooting/troubleshoot-full-text-index.md" >}}).
+For specific error messages from builders and query components, refer to [Troubleshoot the Full-Text Index](https://grafana.com/docs/loki/<LOKI_VERSION>/operations/troubleshooting/troubleshoot-full-text-index/).

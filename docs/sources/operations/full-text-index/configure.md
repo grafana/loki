@@ -8,16 +8,16 @@ weight: 10
 # Configure the Full-Text Index
 
 {{< admonition type="warning" >}}
-The Full-Text Index is an [experimental feature](https://grafana.com/docs/release-life-cycle/). Engineering and on-call support is not available. No SLA is provided. The Full-Text Index requires [Kafka-based ingestion]({{< relref "../kafka.md" >}}) and is only available in [microservices deployments]({{< relref "../../get-started/deployment-modes.md#microservices-mode" >}}). Configuration options, index formats, and behavior can change. Validate index coverage and query results before enabling live acceleration.
+The Full-Text Index is an [experimental feature](https://grafana.com/docs/release-life-cycle/). Engineering and on-call support is not available. No SLA is provided. The Full-Text Index requires [Kafka-based ingestion](https://grafana.com/docs/loki/<LOKI_VERSION>/operations/kafka/) and is only available in [microservices deployments](https://grafana.com/docs/loki/<LOKI_VERSION>/get-started/deployment-modes/#microservices-mode). Configuration options, index formats, and behavior can change. Validate index coverage and query results before enabling live acceleration.
 {{< /admonition >}}
 
-This page covers the prerequisites, deployment steps, tuning, retention, and monitoring for the Full-Text Index. For an introduction to its architecture and query behavior, refer to [Full-Text Index](../).
+This page covers the prerequisites, deployment steps, tuning, retention, and monitoring for the Full-Text Index. For an introduction to its architecture and query behavior, refer to [Full-Text Index](https://grafana.com/docs/loki/<LOKI_VERSION>/operations/full-text-index/).
 
 ## Prerequisites
 
 Before enabling the Full-Text Index, you need:
 
-- [Kafka-based ingestion]({{< relref "../kafka.md" >}}) enabled, with a Kafka log topic populated by Loki's distributor. The Full-Text Index builders must be able to read every partition containing the logs to be indexed.
+- [Kafka-based ingestion](https://grafana.com/docs/loki/<LOKI_VERSION>/operations/kafka/) enabled, with a Kafka log topic populated by Loki's distributor. The Full-Text Index builders must be able to read every partition containing the logs to be indexed.
 - Access to the ingester partition ring through the same `ingester.kafka_ingestion.partition_ring.kvstore` configuration and KV prefix as the ingesters. With memberlist, configure `memberlist.join_members` so builders join the existing cluster. Builders fail startup if the ring remains empty.
 - Object storage configured through `storage_config.object_store`, or `common.storage.object_store`, and the object store selected by the current schema period. Legacy settings such as `storage_config.aws` or `storage_config.gcs` alone are not sufficient. All Full-Text Index components must resolve the same bucket and prefix, `logline/` by default.
 - Writable local scratch storage for each index builder's temporary sort runs and merged output. This is not durable index storage: builders upload completed indexes to object storage and clear the scratch directory at startup. Use a dedicated path with enough free space for the sizing guidance below.
@@ -195,4 +195,4 @@ Monitor both index coverage and query effectiveness:
 
 ## Next steps
 
-For high consumption lag or queries that do not accelerate, refer to [Tune the Full-Text Index]({{< relref "./tuning.md" >}}). For errors and missing results, refer to [Troubleshoot the Full-Text Index]({{< relref "../troubleshooting/troubleshoot-full-text-index.md" >}}).
+For high consumption lag or queries that do not accelerate, refer to [Tune the Full-Text Index](https://grafana.com/docs/loki/<LOKI_VERSION>/operations/full-text-index/tuning/). For errors and missing results, refer to [Troubleshoot the Full-Text Index](https://grafana.com/docs/loki/<LOKI_VERSION>/operations/troubleshooting/troubleshoot-full-text-index/).
