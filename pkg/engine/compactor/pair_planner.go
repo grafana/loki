@@ -51,6 +51,11 @@ type pairWindowPlan struct {
 	// because a read of their stats failed. A later scan reads them again.
 	readFailures int
 
+	// keyReadFailures is the number of merges that planning skipped, because
+	// a read of the keys of their sources failed. A later scan plans them
+	// again.
+	keyReadFailures int
+
 	// pairs are the pairs that planning found, in merges or not.
 	pairs []pair
 
@@ -180,9 +185,11 @@ func (p *pairPlanner) planWindow(ctx context.Context, tenant string, window time
 	for _, split := range classified.splits {
 		plan.jobs = append(plan.jobs, split)
 	}
-	for _, merge := range p.planMerges(logger, tenant, window, classified.pairs) {
+	merges, keyReadFailures := p.planMerges(ctx, logger, tenant, window, classified.pairs)
+	for _, merge := range merges {
 		plan.jobs = append(plan.jobs, merge)
 	}
+	plan.keyReadFailures = keyReadFailures
 	level.Debug(logger).Log("msg", "pair-compaction: planned window", "index_runs", len(indexRuns), "leased_index_runs", len(indexRuns)-len(freeIndexRuns), "pairs", len(classified.pairs), "splits", len(classified.splits), "legacy_index_runs", len(classified.legacy), "jobs", len(plan.jobs))
 	return plan, nil
 }
@@ -406,7 +413,10 @@ func (c pairCandidate) logObjects() []string {
 // pairs from one level. planMerges skips a merge whose pairs together reach
 // the maximum run size of the tenant, and a merge with a sort prefix above
 // maxLogKeySize. The pairs of a skipped merge stay as they are.
-func (p *pairPlanner) planMerges(logger log.Logger, tenant string, window time.Time, pairs []pair) []*pairMerge {
+//
+// It also returns the number of merges that it skipped, because the keys of
+// their sources failed to read.
+func (p *pairPlanner) planMerges(ctx context.Context, logger log.Logger, tenant string, window time.Time, pairs []pair) ([]*pairMerge, int) {
 	groups := make(map[layoutKey][]pair)
 	for _, source := range pairs {
 		key := newLayoutKey(source.layout)
@@ -418,18 +428,29 @@ func (p *pairPlanner) planMerges(logger log.Logger, tenant string, window time.T
 	}
 	slices.SortFunc(keys, func(a, b layoutKey) int { return cmp.Compare(a.String(), b.String()) })
 
-	var merges []*pairMerge
+	var (
+		merges          []*pairMerge
+		keyReadFailures int
+	)
 	for _, key := range keys {
-		merges = append(merges, p.planLayoutGroupMerges(log.With(logger, "layout", key), tenant, window, groups[key])...)
+		groupMerges, groupFailures := p.planLayoutGroupMerges(ctx, log.With(logger, "layout", key), tenant, window, groups[key])
+		merges = append(merges, groupMerges...)
+		keyReadFailures += groupFailures
 	}
-	return merges
+	return merges, keyReadFailures
 }
 
 // planLayoutGroupMerges plans the merges of pairs, which share one stream
 // layout.
-func (p *pairPlanner) planLayoutGroupMerges(logger log.Logger, tenant string, window time.Time, pairs []pair) []*pairMerge {
+//
+// The key size check and the task splitter need the keys of the sources of a
+// merge. The stats cache holds no keys for older windows, so
+// planLayoutGroupMerges reads the stats of those sources again. It skips a
+// merge whose sources fail to read, and also returns the number of those
+// merges.
+func (p *pairPlanner) planLayoutGroupMerges(ctx context.Context, logger log.Logger, tenant string, window time.Time, pairs []pair) ([]*pairMerge, int) {
 	if len(pairs) == 0 {
-		return nil
+		return nil, 0
 	}
 	logRuns := make([]v2.Run, len(pairs))
 	indexRunOfObject := make(map[string]indexRun, len(pairs))
@@ -454,15 +475,27 @@ func (p *pairPlanner) planLayoutGroupMerges(logger log.Logger, tenant string, wi
 	}
 	shardBuckets := indexpointers.NewShardBuckets(pairs[0].layout.ShardLayout())
 
-	var merges []*pairMerge
+	var (
+		merges          []*pairMerge
+		keyReadFailures int
+	)
 	for _, spec := range specs {
-		if kept, _ := skipOversizedMerges(logger, p.metrics, p.maxLogKeySize, tenant, keys, []*compactionv2pb.TaskSpec{spec}); len(kept) == 0 {
-			continue
-		}
 		sourceIndexRuns, err := sourcesOfMerge(spec, indexRunOfObject)
 		if err != nil {
 			level.Error(logger).Log("msg", "pair-compaction: skipping merge", "err", err)
 			p.metrics.pairSkippedIndexesTotal.WithLabelValues(tenant, pairSkipReasonUnknownPair).Add(float64(len(spec.Runs)))
+			continue
+		}
+		if err := p.readSortPrefixKeys(ctx, tenant, spec, sourceIndexRuns, keys); err != nil {
+			keyReadFailures++
+			if ctx.Err() != nil {
+				return merges, keyReadFailures
+			}
+			level.Warn(logger).Log("msg", "pair-compaction: skipping merge, because the stats of its sources failed to read", "err", err)
+			p.metrics.pairSkippedIndexesTotal.WithLabelValues(tenant, pairSkipReasonReadFailed).Add(float64(len(spec.Runs)))
+			continue
+		}
+		if kept, _ := skipOversizedMerges(logger, p.metrics, p.maxLogKeySize, tenant, keys, []*compactionv2pb.TaskSpec{spec}); len(kept) == 0 {
 			continue
 		}
 		merges = append(merges, &pairMerge{
@@ -473,7 +506,39 @@ func (p *pairPlanner) planLayoutGroupMerges(logger log.Logger, tenant string, wi
 			logTasks:     splitter.split(spec),
 		})
 	}
-	return merges
+	return merges, keyReadFailures
+}
+
+// readSortPrefixKeys adds the sort prefix keys of the sources of spec to
+// keys. It reads the stats of each source that has a section without keys in
+// keys. It skips a source whose sections all have keys. sources holds the
+// index run of each log run of spec, in the same order.
+//
+// It returns an error if a read fails, or if a section of spec still has no
+// keys after the reads.
+func (p *pairPlanner) readSortPrefixKeys(ctx context.Context, tenant string, spec *compactionv2pb.TaskSpec, sources []indexRun, keys sectionKeySizes) error {
+	hasNoKeys := func(section *compactionv2pb.SectionRef) bool { return len(keys[sectionKeyOf(section)]) == 0 }
+	for i, logRun := range spec.Runs {
+		if i >= len(sources) || !slices.ContainsFunc(logRun.Sections, hasNoKeys) {
+			continue
+		}
+		read, err := readLogSections(ctx, p.bucket, tenant, sources[i])
+		if err != nil {
+			return fmt.Errorf("read stats of index %s: %w", sources[i], err)
+		}
+		p.metrics.pairStatsKeyReadsTotal.WithLabelValues(tenant).Inc()
+		for _, section := range read.sections {
+			keys[sectionKeyOf(section.Ref)] = section.Keys
+		}
+	}
+	for _, logRun := range spec.Runs {
+		for _, section := range logRun.Sections {
+			if hasNoKeys(section) {
+				return fmt.Errorf("the stats of log section %s#%d hold no keys", section.ObjectPath, section.SectionIndex)
+			}
+		}
+	}
+	return nil
 }
 
 // sourcesOfMerge returns the index runs of the log runs of spec, in the order

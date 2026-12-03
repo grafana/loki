@@ -144,7 +144,7 @@ func (p *pairCompactor) planAndStart(ctx context.Context) int {
 		complete = true
 	)
 	windows := p.windows()
-	p.planner.cache.dropWindowsExcept(windows)
+	p.planner.cache.retainWindows(windows)
 	for lookback, window := range windows {
 		leased := p.leases.snapshot()
 		legacy := ignoreLegacy
@@ -159,7 +159,7 @@ func (p *pairCompactor) planAndStart(ctx context.Context) int {
 			}
 			continue
 		}
-		if plan.readFailures > 0 {
+		if plan.readFailures > 0 || plan.keyReadFailures > 0 {
 			complete = false
 		}
 		p.metrics.indexesPerTenantWindow.WithLabelValues(p.tenant, strconv.Itoa(lookback)).Set(float64(plan.indexRuns))

@@ -16,6 +16,12 @@ const (
 	statsCacheMiss = "miss"
 )
 
+// statsCacheKeyWindows is the number of the newest windows, the current one
+// included, whose cached reads keep their keys. Most merges happen in the
+// current and the previous window. A merge in an older window reads the keys
+// of its sources again.
+const statsCacheKeyWindows = 2
+
 // logSectionsCache holds the stats reads of the index runs of one tenant, so
 // a scan reads only the index runs that are new since the last scan.
 //
@@ -25,6 +31,11 @@ const (
 // last ToC read of the window lists. A failed ToC read drops nothing. The
 // cache does not cache errors, so a scan reads a failed or corrupt index run
 // again.
+//
+// The keys of a read take most of its memory, and planning needs them only
+// for the sources of a merge. So the cache keeps keys only for the key
+// windows: the statsCacheKeyWindows newest windows that the caller plans.
+// For the other windows it keeps a summary: the sections without their keys.
 //
 // Callers must not modify a returned read, because later scans share it.
 //
@@ -36,6 +47,8 @@ type logSectionsCache struct {
 	windowsMu sync.Mutex
 	// windows holds the cached reads of each window, by index run key.
 	windows map[time.Time]map[string]cachedLogSections
+	// keyWindows holds the windows whose reads keep their keys.
+	keyWindows map[time.Time]struct{}
 	// runs and keys are the number of cached reads, and of keys in them.
 	runs, keys int
 }
@@ -67,19 +80,37 @@ func (c *logSectionsCache) dropUnlisted(window time.Time, indexRuns []indexRun) 
 	c.reportLocked()
 }
 
-// dropWindowsExcept drops the cached reads of every window not in windows,
-// for example a window that left the planned range.
-func (c *logSectionsCache) dropWindowsExcept(windows []time.Time) {
+// retainWindows sets the windows that the caller plans. The
+// statsCacheKeyWindows newest of windows become the key windows.
+//
+// It drops the cached reads of each window not in windows, for example a
+// window that left the planned range. For a planned window that is not a key
+// window, it drops only the keys and keeps a summary of each read. So a later
+// scan needs no new read.
+func (c *logSectionsCache) retainWindows(windows []time.Time) {
+	newestFirst := slices.SortedFunc(slices.Values(windows), func(a, b time.Time) int { return b.Compare(a) })
 	c.windowsMu.Lock()
 	defer c.windowsMu.Unlock()
+	c.keyWindows = make(map[time.Time]struct{}, statsCacheKeyWindows)
+	for _, window := range newestFirst[:min(statsCacheKeyWindows, len(newestFirst))] {
+		c.keyWindows[window] = struct{}{}
+	}
 	for window, entries := range c.windows {
-		if slices.ContainsFunc(windows, window.Equal) {
+		if _, ok := c.keyWindows[window]; ok {
+			continue
+		}
+		if !slices.ContainsFunc(windows, window.Equal) {
+			for key, entry := range entries {
+				c.dropLocked(window, key, entry)
+			}
+			delete(c.windows, window)
 			continue
 		}
 		for key, entry := range entries {
-			c.dropLocked(window, key, entry)
+			if entry.keys > 0 {
+				c.storeLocked(window, key, entry.read.withoutKeys())
+			}
 		}
-		delete(c.windows, window)
 	}
 	c.reportLocked()
 }
@@ -87,6 +118,10 @@ func (c *logSectionsCache) dropWindowsExcept(windows []time.Time) {
 // read returns the stats read of indexRun of window from the cache, or reads
 // it with readLogSections and caches the result. It returns the errors of
 // readLogSections, and caches nothing on an error.
+//
+// Outside the key windows, the cache keeps a summary, whose sections hold no
+// keys. A read from the bucket still returns its keys, so a merge planned in
+// the same scan does not read them again.
 //
 // A cached read is only valid for the paths of indexRun, so read checks the
 // run length of the ToC entries on a hit too. The ToC can list the same paths
@@ -109,12 +144,24 @@ func (c *logSectionsCache) read(ctx context.Context, bucket objstore.Bucket, win
 	if err != nil {
 		return logSectionsRead{}, err
 	}
+	c.windowsMu.Lock()
+	defer c.windowsMu.Unlock()
+	stored := read
+	if _, ok := c.keyWindows[window]; !ok {
+		stored = read.withoutKeys()
+	}
+	c.storeLocked(window, key, stored)
+	c.reportLocked()
+	return read, nil
+}
+
+// storeLocked puts read at key in window, in place of a read that is there.
+// The caller must hold windowsMu.
+func (c *logSectionsCache) storeLocked(window time.Time, key string, read logSectionsRead) {
 	var keys int
 	for _, section := range read.sections {
 		keys += len(section.Keys)
 	}
-	c.windowsMu.Lock()
-	defer c.windowsMu.Unlock()
 	if c.windows[window] == nil {
 		c.windows[window] = make(map[string]cachedLogSections)
 	}
@@ -124,8 +171,6 @@ func (c *logSectionsCache) read(ctx context.Context, bucket objstore.Bucket, win
 	c.windows[window][key] = cachedLogSections{read: read, keys: keys}
 	c.runs++
 	c.keys += keys
-	c.reportLocked()
-	return read, nil
 }
 
 // dropLocked removes the cached read entry of key in window. The caller must

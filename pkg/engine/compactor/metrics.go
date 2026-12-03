@@ -80,6 +80,10 @@ type coordinatorMetrics struct {
 	pairStatsCacheIndexRuns *prometheus.GaugeVec // tenant
 	pairStatsCacheKeys      *prometheus.GaugeVec // tenant
 
+	// pairStatsKeyReadsTotal counts the stats reads of the sources of merges
+	// whose cached stats hold no keys.
+	pairStatsKeyReadsTotal *prometheus.CounterVec // tenant
+
 	// pairStatsCacheRequestsTotal counts the stats reads of index runs, by
 	// whether the cache held them.
 	pairStatsCacheRequestsTotal *prometheus.CounterVec // tenant, result
@@ -138,7 +142,11 @@ func newCoordinatorMetrics(reg prometheus.Registerer) *coordinatorMetrics {
 		}, []string{labelTenant}),
 		pairStatsCacheKeys: f.NewGaugeVec(prometheus.GaugeOpts{
 			Name: "loki_dataobj_compaction_pair_stats_cache_keys",
-			Help: "Sort prefix keys in the stats that the coupled planner holds in memory for the tenant. Each key is one stats row of one log section. A key costs about 60 bytes, plus the label values that keys with the same values share.",
+			Help: "Sort prefix keys in the stats that the coupled planner holds in memory for the tenant. Each key is one stats row of one log section. A key costs about 60 bytes, plus the label values that keys with the same values share. The planner keeps keys only for the current and the previous window.",
+		}, []string{labelTenant}),
+		pairStatsKeyReadsTotal: f.NewCounterVec(prometheus.CounterOpts{
+			Name: "loki_dataobj_compaction_pair_stats_key_reads_total",
+			Help: "Index runs whose stats the coupled planner read again to plan a merge, because the stats cache holds their stats without sort prefix keys. The cache keeps keys only for the current and the previous window.",
 		}, []string{labelTenant}),
 		pairStatsCacheRequestsTotal: f.NewCounterVec(prometheus.CounterOpts{
 			Name: "loki_dataobj_compaction_pair_stats_cache_requests_total",
@@ -163,6 +171,7 @@ func (m *coordinatorMetrics) deleteTenant(tenant string) {
 	m.pairLegacyIndexRuns.DeletePartialMatch(prometheus.Labels{labelTenant: tenant})
 	m.pairStatsCacheIndexRuns.DeleteLabelValues(tenant)
 	m.pairStatsCacheKeys.DeleteLabelValues(tenant)
+	m.pairStatsKeyReadsTotal.DeleteLabelValues(tenant)
 	m.pairStatsCacheRequestsTotal.DeletePartialMatch(prometheus.Labels{labelTenant: tenant})
 }
 
