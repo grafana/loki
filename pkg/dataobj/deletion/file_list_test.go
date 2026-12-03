@@ -233,7 +233,7 @@ func TestFileListWriter_Write(t *testing.T) {
 		require.Equal(t, newerList, readFileList(t, bucket, "a"))
 	})
 
-	t.Run("retries after a conflict and keeps a newer list from the competing writer", func(t *testing.T) {
+	t.Run("retries after a conflict on the first write and keeps a newer list from the competing writer", func(t *testing.T) {
 		inner := objstore.NewInMemBucket()
 		bucket := &conflictBucket{Bucket: inner, conflicts: 1, concurrentWrite: func() { storeFileList(t, inner, newerList) }}
 
@@ -501,8 +501,8 @@ func (b *conflictBucket) GetAndReplace(ctx context.Context, name string, fn func
 }
 
 // sizeCheckingBucket records the size that objstore.TryToGetSize reads from
-// the body of the last write. The S3 bucket needs that size to keep the
-// write condition.
+// the body of the last write. The S3 bucket sends a conditional write as a
+// single PutObject, and that call needs the size.
 type sizeCheckingBucket struct {
 	objstore.Bucket
 	size    int64

@@ -107,9 +107,8 @@ func NewFileListWriter(bucket objstore.Bucket, backoffCfg backoff.Config, logger
 // holds an older one.
 //
 // Write uses a conditional write, so an older list never replaces a list from
-// a concurrent writer. One gap remains: the S3 bucket sends no condition when
-// no list is stored yet. Two concurrent first writes to S3 both succeed, and
-// the last one wins.
+// a concurrent writer. If no list is stored yet, the write succeeds only if no
+// concurrent writer stored one first.
 //
 // If the stored list is not older than list, Write leaves it unchanged and
 // returns an error that wraps ErrSuperseded. The stored list can be the list
