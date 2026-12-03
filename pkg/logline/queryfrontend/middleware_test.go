@@ -69,6 +69,7 @@ type mockLimits struct {
 	minQueryBytesForIndex map[string]int64
 	defaultMinQueryBytes  int64
 	groupPlanning         bool
+	maxQueryLength        time.Duration
 }
 
 func (m mockLimits) LoglineQueryMode(tenant string) string {
@@ -93,6 +94,10 @@ func (m mockLimits) LoglineQueryMinQueryBytesForIndex(tenant string) int64 {
 
 func (m mockLimits) LoglineQueryGroupPlanning(string) bool {
 	return m.groupPlanning
+}
+
+func (m mockLimits) MaxQueryLength(context.Context, string) time.Duration {
+	return m.maxQueryLength
 }
 
 func (m *mockHintProvider) ProvideHints(
@@ -5804,6 +5809,30 @@ func TestPrefetch_QueryGroupReportsEstimatedQueryBytes(t *testing.T) {
 			require.Equal(t, tc.want, resp.(*queryrange.LokiResponse).Statistics.Summary.EstimatedQueryBytes)
 		})
 	}
+}
+
+func TestPrefetch_QueryGroupEstimatesLongGroupsInPieces(t *testing.T) {
+	now := time.Now().Truncate(time.Millisecond)
+	groupFrom := now.Add(-72 * time.Hour)
+	pieces := 0
+	querier := queryrangebase.HandlerFunc(func(_ context.Context, req queryrangebase.Request) (queryrangebase.Response, error) {
+		r, ok := req.(*logproto.IndexStatsRequest)
+		if !ok {
+			return emptyStreamResponse(), nil
+		}
+		if r.Through.Sub(r.From) > 24*time.Hour {
+			return nil, errors.New("the query time range exceeds the limit")
+		}
+		pieces++
+		return &queryrange.IndexStatsResponse{Response: &logproto.IndexStatsResponse{Bytes: 1000}}, nil
+	})
+	limits := mockLimits{defaultMinQueryBytes: 500, groupPlanning: true, maxQueryLength: 24 * time.Hour}
+	handler := buildStack(&mockHintProvider{hints: &hintprovider.Hints{}}, Config{QueryIngestersWithin: 2 * time.Hour, HintTimeout: 10 * time.Second}, newTestMetrics(), querier, limits)
+
+	resp, err := handler.Do(queryGroupContext(groupFrom, now, ""), newTestLokiRequest(`{job="test"} |= "error"`, groupFrom, groupFrom.Add(24*time.Hour)))
+	require.NoError(t, err)
+	require.Equal(t, 3, pieces)
+	require.Equal(t, "3000", responseHeader(resp, httpreq.LokiQueryGroupEstimatedBytesHeader))
 }
 
 func TestPrefetch_QueryGroupIgnoresInvalidHeaders(t *testing.T) {
