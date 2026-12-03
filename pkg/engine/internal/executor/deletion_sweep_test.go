@@ -15,6 +15,7 @@ import (
 	"github.com/thanos-io/objstore"
 	"github.com/thanos-io/objstore/providers/filesystem"
 
+	"github.com/grafana/loki/v3/pkg/dataobj"
 	v2 "github.com/grafana/loki/v3/pkg/dataobj/compaction/v2"
 	"github.com/grafana/loki/v3/pkg/dataobj/deletion"
 	"github.com/grafana/loki/v3/pkg/dataobj/index/indexobj"
@@ -122,12 +123,12 @@ func TestExecuteDeletionSweep(t *testing.T) {
 		requireOrphanExists(t, bucket, false)
 	})
 
-	t.Run("adds only the pipeline region to the task capture and no observations to the task region", func(t *testing.T) {
+	t.Run("adds no reader regions to the task capture and keeps the sweep statistics in its totals", func(t *testing.T) {
 		root := t.TempDir()
 		bucket := newRootBucket(t, root)
 		storeCandidate(t, root, bucket)
 		ctx, capture := xcap.NewCapture(t.Context(), nil)
-		ctx, task := xcap.StartRegion(ctx, "task")
+		ctx, _ = xcap.StartRegion(ctx, "task")
 
 		_, err := runInContext(ctx, t, Config{DataBucket: bucket}, &physical.DeletionSweep{Tenant: "t1"}, log.NewNopLogger())
 		require.NoError(t, err)
@@ -136,7 +137,7 @@ func TestExecuteDeletionSweep(t *testing.T) {
 			names = append(names, region.Name())
 		}
 		require.Equal(t, []string{"task", "DeletionSweep.Read"}, names)
-		require.Empty(t, task.Observations())
+		require.Positive(t, xcap.Value[int64](capture, dataobj.StatDatasetPrimaryPagesDownloaded))
 	})
 
 	t.Run("fails without a sweep when the node deletes and no metrics are configured", func(t *testing.T) {

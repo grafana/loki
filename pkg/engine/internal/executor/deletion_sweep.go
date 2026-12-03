@@ -61,7 +61,9 @@ func (c *Context) doDeletionSweep(ctx context.Context, node *physical.DeletionSw
 
 	// The sweep opens a reader for every section of every index object of the
 	// tenant, and each reader starts Regions. The task Capture would hold all
-	// of them until the sweep ends. Nobody reads the statistics of a sweep.
+	// of them until the sweep ends. Without the Capture, the sweep records its
+	// statistics in the Region of ctx. The task summary and the worker
+	// counters still read the totals, but not the statistics of each reader.
 	ctx = xcap.ContextWithoutCapture(ctx)
 	logger := log.With(c.logger, "tenant", node.Tenant)
 	start := time.Now()

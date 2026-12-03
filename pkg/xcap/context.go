@@ -43,16 +43,17 @@ func ContextWithRegion(ctx context.Context, region *Region) context.Context {
 	return context.WithValue(ctx, regionKey, region)
 }
 
-// ContextWithoutCapture returns a copy of ctx that holds no Capture and no
-// Region. Work that runs with the copy records no observations and starts no
-// Regions.
+// ContextWithoutCapture returns a copy of ctx that holds no Capture, but keeps
+// the Region of ctx. Work that runs with the copy starts no Regions, and
+// records all its observations in the Region of ctx.
 //
-// Use it for long work whose statistics nobody reads. A Capture holds every
-// Region that starts in it until the Capture is dropped. So work that opens
-// many readers grows the Capture for its whole lifetime.
+// Use it for long work that starts many Regions. A Capture holds every Region
+// that starts in it until the Capture is dropped, so that work grows the
+// Capture for its whole lifetime. With the copy, the Capture still sees the
+// totals of the work through the Region of ctx, but not the statistics of
+// each Region that the work would start.
 func ContextWithoutCapture(ctx context.Context) context.Context {
-	ctx = contextWithCapture(ctx, nil)
-	return ContextWithRegion(ctx, nil)
+	return contextWithCapture(ctx, nil)
 }
 
 // ContextWithSpan injects span into ctx via [trace.ContextWithSpan].
