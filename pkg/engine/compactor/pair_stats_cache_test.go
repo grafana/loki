@@ -55,7 +55,9 @@ func TestLogSectionsCache(t *testing.T) {
 		seedPairIndex(ctx, t, bucket, "indexes/b", pairTestSchema, testLogObject{"logs/b", "a", "z"})
 		metrics := newCoordinatorMetrics(prometheus.NewRegistry())
 		counting := newCountingBucket(bucket)
-		return newLogSectionsCache("acme", metrics), metrics, counting, counting.wrapped()
+		cache := newLogSectionsCache("acme", metrics)
+		cache.retainWindows([]time.Time{imWindow()})
+		return cache, metrics, counting, counting.wrapped()
 	}
 	requests := func(metrics *coordinatorMetrics, result string) float64 {
 		return testutil.ToFloat64(metrics.pairStatsCacheRequestsTotal.WithLabelValues("acme", result))
@@ -145,6 +147,7 @@ func TestLogSectionsCache(t *testing.T) {
 		seedPairIndex(ctx, t, bucket, "indexes/a", pairTestSchema, testLogObject{"logs/a", "a", "z"})
 		metrics := newCoordinatorMetrics(prometheus.NewRegistry())
 		cache := newLogSectionsCache("acme", metrics)
+		cache.retainWindows([]time.Time{imWindow()})
 		var arrived atomic.Int32
 		bothMissed := make(chan struct{})
 		barrier := indexReadBucket{Bucket: bucket, onRead: func(context.Context, string) error {
@@ -173,12 +176,69 @@ func TestLogSectionsCache(t *testing.T) {
 		require.Equal(t, float64(2), testutil.ToFloat64(metrics.pairStatsCacheKeys.WithLabelValues("acme")))
 	})
 
+	t.Run("a read outside the key windows returns its keys and caches a summary without them", func(t *testing.T) {
+		cache, metrics, counting, bucket := newCache(t)
+		previous := imWindow().Add(-metastore.MetastoreWindowSize)
+
+		first, err := cache.read(ctx, bucket, previous, runOfPath("indexes/a"))
+		require.NoError(t, err)
+		readsAfterFirst := counting.reads.Load()
+		second, err := cache.read(ctx, bucket, previous, runOfPath("indexes/a"))
+		require.NoError(t, err)
+
+		require.Equal(t, readsAfterFirst, counting.reads.Load())
+		require.NotEmpty(t, first.sections)
+		require.NotEmpty(t, first.sections[0].Keys)
+		require.Equal(t, first.withoutKeys(), second)
+		require.Zero(t, testutil.ToFloat64(metrics.pairStatsCacheKeys.WithLabelValues("acme")))
+	})
+
+	t.Run("a window that leaves the key windows keeps its reads without keys and without a bucket read", func(t *testing.T) {
+		cache, metrics, counting, bucket := newCache(t)
+		first, err := cache.read(ctx, bucket, imWindow(), runOfPath("indexes/a"))
+		require.NoError(t, err)
+		readsBefore := counting.reads.Load()
+
+		next := imWindow().Add(metastore.MetastoreWindowSize)
+		cache.retainWindows([]time.Time{imWindow(), next, next.Add(metastore.MetastoreWindowSize)})
+		second, err := cache.read(ctx, bucket, imWindow(), runOfPath("indexes/a"))
+		require.NoError(t, err)
+
+		require.Equal(t, readsBefore, counting.reads.Load())
+		require.Equal(t, first.withoutKeys(), second)
+		require.Equal(t, float64(1), testutil.ToFloat64(metrics.pairStatsCacheIndexRuns.WithLabelValues("acme")))
+		require.Zero(t, testutil.ToFloat64(metrics.pairStatsCacheKeys.WithLabelValues("acme")))
+	})
+
+	t.Run("a key window in another location keeps the keys of its reads", func(t *testing.T) {
+		cache, metrics, _, bucket := newCache(t)
+		cache.retainWindows([]time.Time{imWindow().In(time.FixedZone("other", 3600))})
+
+		_, err := cache.read(ctx, bucket, imWindow(), runOfPath("indexes/a"))
+		require.NoError(t, err)
+
+		require.Equal(t, float64(2), testutil.ToFloat64(metrics.pairStatsCacheKeys.WithLabelValues("acme")))
+	})
+
+	t.Run("a cache without key windows caches reads without keys", func(t *testing.T) {
+		bucket := objstore.NewInMemBucket()
+		seedPairIndex(ctx, t, bucket, "indexes/a", pairTestSchema, testLogObject{"logs/a", "a", "z"})
+		metrics := newCoordinatorMetrics(prometheus.NewRegistry())
+		cache := newLogSectionsCache("acme", metrics)
+
+		_, err := cache.read(ctx, bucket, imWindow(), runOfPath("indexes/a"))
+		require.NoError(t, err)
+
+		require.Equal(t, float64(1), testutil.ToFloat64(metrics.pairStatsCacheIndexRuns.WithLabelValues("acme")))
+		require.Zero(t, testutil.ToFloat64(metrics.pairStatsCacheKeys.WithLabelValues("acme")))
+	})
+
 	t.Run("a window that leaves the planned range drops its cached reads", func(t *testing.T) {
 		cache, metrics, _, bucket := newCache(t)
 		_, err := cache.read(ctx, bucket, imWindow(), runOfPath("indexes/a"))
 		require.NoError(t, err)
 
-		cache.dropWindowsExcept([]time.Time{imWindow().Add(metastore.MetastoreWindowSize)})
+		cache.retainWindows([]time.Time{imWindow().Add(metastore.MetastoreWindowSize)})
 
 		require.Zero(t, testutil.ToFloat64(metrics.pairStatsCacheIndexRuns.WithLabelValues("acme")))
 		require.Zero(t, testutil.ToFloat64(metrics.pairStatsCacheKeys.WithLabelValues("acme")))

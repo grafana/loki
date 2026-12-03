@@ -203,7 +203,7 @@ func PlanPairs(ctx context.Context, logger log.Logger, bucket objstore.Bucket, t
 		return PairPlan{}, err
 	}
 
-	out := PairPlan{IndexRuns: plan.indexRuns, ReadFailures: plan.readFailures}
+	out := PairPlan{IndexRuns: plan.indexRuns, ReadFailures: plan.statsReadFailures}
 	for _, source := range plan.pairs {
 		out.Pairs = append(out.Pairs, PlannedPair{
 			IndexPaths:       source.indexRun.paths(),

@@ -440,6 +440,19 @@ type logSectionsRead struct {
 	sections []v2.Section[logSortPrefix]
 }
 
+// withoutKeys returns a copy of r whose sections hold no keys. It keeps the
+// bounds, sizes and references of the sections, which planning needs for
+// every index run, and drops the keys, which only the sources of a merge need.
+func (r logSectionsRead) withoutKeys() logSectionsRead {
+	sections := make([]v2.Section[logSortPrefix], len(r.sections))
+	for i, section := range r.sections {
+		section.Keys = nil
+		sections[i] = section
+	}
+	r.sections = sections
+	return r
+}
+
 // readLogSections reads the stats sections of run for tenant.
 //
 // It returns an error that wraps errCorruptIndex if an index object of run:
