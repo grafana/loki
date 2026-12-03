@@ -43,7 +43,6 @@ func TestConfig_RegisterFlags(t *testing.T) {
 	require.Empty(t, cfg.ShutdownMarkerPath, "Loki defaults it to the path prefix")
 	// The head rotates as often as the ingester's.
 	require.Equal(t, 15*time.Minute, cfg.TSDBRotationPeriod)
-	require.Equal(t, DefaultTSDBStagingPathPrefix, cfg.TSDBStagingPathPrefix)
 }
 
 func TestConfig_Validate(t *testing.T) {
@@ -158,21 +157,6 @@ func TestConfig_Validate(t *testing.T) {
 			name:   "invalid with a TSDB rotation period below 1s",
 			modify: func(cfg *Config) { cfg.TSDBRotationPeriod = time.Second - time.Millisecond },
 			err:    "the TSDB rotation period must be at least 1s",
-		},
-		{
-			name:   "invalid without a TSDB staging path prefix",
-			modify: func(cfg *Config) { cfg.TSDBStagingPathPrefix = "" },
-			err:    "invalid TSDB staging path prefix: prefix must be set",
-		},
-		{
-			name:   "invalid with a TSDB staging path prefix without a trailing slash",
-			modify: func(cfg *Config) { cfg.TSDBStagingPathPrefix = "staging" },
-			err:    "invalid TSDB staging path prefix: prefix should end with a path separator i.e '/'",
-		},
-		{
-			name:   "invalid with a TSDB staging path prefix that starts with a slash",
-			modify: func(cfg *Config) { cfg.TSDBStagingPathPrefix = "/staging/" },
-			err:    "invalid TSDB staging path prefix: prefix should never start with a path separator i.e '/'",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

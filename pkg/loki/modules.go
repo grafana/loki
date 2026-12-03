@@ -2261,7 +2261,7 @@ func (t *Loki) initChunkBuilder() (services.Service, error) {
 	}
 
 	// The chunk-builder uploads chunks with a chunk client per schema period,
-	// and stages the TSDB files of each period with an object client, as the
+	// and ships the TSDB files of each period with an object client, as the
 	// period's TSDB index store uploads its files. Unlike compactor workers,
 	// it creates clients for every period, since it builds chunks for any
 	// period that its entries fall in. It does not depend on the Store

@@ -89,11 +89,11 @@ func TestChunkMeta(t *testing.T) {
 	}, chunkMeta(&ch))
 }
 
-// TestIndexer_StagedFilesHoldTheUploadedChunks builds chunks of two tenants
-// across a v13 and a v14 period, and checks that the staged files, read with
+// TestIndexer_ShippedFilesHoldTheUploadedChunks builds chunks of two tenants
+// across a v13 and a v14 period, and checks that the shipped files, read with
 // the TSDB reader, hold exactly their series and chunk refs, in the format of
 // each period.
-func TestIndexer_StagedFilesHoldTheUploadedChunks(t *testing.T) {
+func TestIndexer_ShippedFilesHoldTheUploadedChunks(t *testing.T) {
 	// 2024-01-01 is in v13, and 2024-01-02 and later in v14.
 	schemaCfg := testSchemaConfig("2020-10-24:v13", "2024-01-02:v14")
 	b, _ := newTestBuilder(t, testBuilderConfig(t), schemaCfg)
@@ -120,28 +120,28 @@ func TestIndexer_StagedFilesHoldTheUploadedChunks(t *testing.T) {
 
 	// What the files must hold: every uploaded chunk, in each table it spans,
 	// under its stream labels with the tenant label and its own fingerprint.
-	want := map[string][]stagedSeries{}
+	want := map[string][]shippedSeries{}
 	for _, ch := range uploaded {
 		for _, table := range ix.head.ranges.IndexTablesFor(ch.From, ch.Through) {
-			key := stagedObjectKey(table.Name, headStart, "chunk-builder-3")
-			want[key] = addStagedChunk(want[key], ch)
+			key := shippedObjectKey(table.Name, headStart, "chunk-builder-3")
+			want[key] = addShippedChunk(want[key], ch)
 		}
 	}
 	for _, series := range want {
 		sort.Slice(series, func(i, j int) bool { return series[i].labels < series[j].labels })
 	}
-	got, formats := readStagedFiles(t, objects)
+	got, formats := readShippedFiles(t, objects)
 	require.Equal(t, want, got)
 	require.Equal(t, map[string]int{
-		stagedObjectKey(table0, headStart, "chunk-builder-3"): index.FormatV3,
-		stagedObjectKey(table1, headStart, "chunk-builder-3"): index.FormatV4,
-		stagedObjectKey(table2, headStart, "chunk-builder-3"): index.FormatV4,
+		shippedObjectKey(table0, headStart, "chunk-builder-3"): index.FormatV3,
+		shippedObjectKey(table1, headStart, "chunk-builder-3"): index.FormatV4,
+		shippedObjectKey(table2, headStart, "chunk-builder-3"): index.FormatV4,
 	}, formats)
 }
 
-// addStagedChunk adds the ref of ch to its series in series, as a TSDB reader
+// addShippedChunk adds the ref of ch to its series in series, as a TSDB reader
 // returns it.
-func addStagedChunk(series []stagedSeries, ch chunk.Chunk) []stagedSeries {
+func addShippedChunk(series []shippedSeries, ch chunk.Chunk) []shippedSeries {
 	lb := labels.NewBuilder(ch.Metric)
 	lb.Del(model.MetricNameLabel)
 	lb.Set(index.TenantLabel, ch.UserID)
@@ -161,7 +161,7 @@ func addStagedChunk(series []stagedSeries, ch chunk.Chunk) []stagedSeries {
 			return series
 		}
 	}
-	return append(series, stagedSeries{labels: ls, fp: model.Fingerprint(ch.Fingerprint), chunks: []index.ChunkMeta{meta}})
+	return append(series, shippedSeries{labels: ls, fp: model.Fingerprint(ch.Fingerprint), chunks: []index.ChunkMeta{meta}})
 }
 
 func TestService_DiscardsTheTSDBHeadOnStop(t *testing.T) {
@@ -180,14 +180,14 @@ func TestService_DiscardsTheTSDBHeadOnStop(t *testing.T) {
 	require.NoError(t, services.StopAndAwaitTerminated(ctx, s))
 	require.Zero(t, testutil.ToFloat64(m.tsdbHeadChunks))
 	require.Zero(t, testutil.ToFloat64(m.tsdbHeadRotations))
-	require.Zero(t, testutil.ToFloat64(m.tsdbStagedFiles), "stopping stages nothing")
+	require.Zero(t, testutil.ToFloat64(m.tsdbShippedFiles), "stopping ships nothing")
 }
 
-// TestService_StagesTheTSDBHeadOnAPreparedShutdown checks that a stop after
-// prepare-shutdown stages the refs of the chunks it flushes, as the ingester
+// TestService_ShipsTheTSDBHeadOnAPreparedShutdown checks that a stop after
+// prepare-shutdown ships the refs of the chunks it flushes, as the ingester
 // builds and ships its head on stop, since the chunk-builder is not expected
 // to run again.
-func TestService_StagesTheTSDBHeadOnAPreparedShutdown(t *testing.T) {
+func TestService_ShipsTheTSDBHeadOnAPreparedShutdown(t *testing.T) {
 	cfg := testConfig(t, 0)
 	cfg.ShutdownMarkerPath = t.TempDir()
 	s, _ := newTestServiceWithConfig(t, cfg, newFakeReader(), nil)
@@ -209,25 +209,25 @@ func TestService_StagesTheTSDBHeadOnAPreparedShutdown(t *testing.T) {
 	s.StopAsync()
 	require.ErrorIs(t, s.AwaitTerminated(context.Background()), modules.ErrStopProcess)
 
-	// Every uploaded chunk is in the one staged file of their table.
+	// Every uploaded chunk is in the one shipped file of their table.
 	uploaded := w.uploaded()
 	require.Len(t, uploaded, 3)
-	var want []stagedSeries
+	var want []shippedSeries
 	for _, ch := range uploaded {
-		want = addStagedChunk(want, ch)
+		want = addShippedChunk(want, ch)
 	}
 	sort.Slice(want, func(i, j int) bool { return want[i].labels < want[j].labels })
-	got := readStaged(t, stagedObjects(t, s))
+	got := readShipped(t, shippedObjects(t, s))
 	require.Len(t, got, 1)
 	for _, series := range got {
 		require.Equal(t, want, series)
 	}
-	require.Equal(t, 1.0, testutil.ToFloat64(m.tsdbStagedFiles))
+	require.Equal(t, 1.0, testutil.ToFloat64(m.tsdbShippedFiles))
 	require.Zero(t, testutil.ToFloat64(m.tsdbHeadChunks))
 	require.Zero(t, testutil.ToFloat64(m.tsdbPendingChunks))
 }
 
-func TestIndexer_RotateUntilStagedTriesAgain(t *testing.T) {
+func TestIndexer_RotateUntilShippedTriesAgain(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		objects := newFlakyObjectClient()
 		ix, m := newTestIndexerWithClient(t, testSchemaConfig("2020-10-24:v13"), objects)
@@ -238,32 +238,32 @@ func TestIndexer_RotateUntilStagedTriesAgain(t *testing.T) {
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
-			ix.rotateUntilStaged()
+			ix.rotateUntilShipped()
 		}()
 		synctest.Wait()
-		require.Equal(t, 1.0, testutil.ToFloat64(m.tsdbStagingFailures))
+		require.Equal(t, 1.0, testutil.ToFloat64(m.tsdbShipFailures))
 		select {
 		case <-done:
-			t.Fatal("rotateUntilStaged returned before the head was staged")
+			t.Fatal("rotateUntilShipped returned before the head was shipped")
 		default:
 		}
 
 		objects.failKeysWith("")
-		time.Sleep(shutdownStagingRetryPeriod)
+		time.Sleep(shutdownShippingRetryPeriod)
 		<-done
-		require.Len(t, readStaged(t, objects.InMemoryObjectClient), 1)
-		// The second attempt stages the rotated head, then rotates the head
+		require.Len(t, readShipped(t, objects.InMemoryObjectClient), 1)
+		// The second attempt ships the rotated head, then rotates the head
 		// that started meanwhile, which holds nothing.
 		require.Equal(t, 2.0, testutil.ToFloat64(m.tsdbHeadRotations))
 		require.Zero(t, testutil.ToFloat64(m.tsdbPendingChunks))
 	})
 }
 
-// TestIndexer_RotateUntilStagedTriesAgainAfterAStall checks that a stop after
+// TestIndexer_RotateUntilShippedTriesAgainAfterAStall checks that a stop after
 // prepare-shutdown does not wait forever for an upload that stalls: the
-// upload fails once the flush op timeout passes, and the next attempt stages
+// upload fails once the flush op timeout passes, and the next attempt ships
 // the head.
-func TestIndexer_RotateUntilStagedTriesAgainAfterAStall(t *testing.T) {
+func TestIndexer_RotateUntilShippedTriesAgainAfterAStall(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		objects := newFlakyObjectClient()
 		ix, m := newTestIndexerWithClient(t, testSchemaConfig("2020-10-24:v13"), objects)
@@ -271,18 +271,18 @@ func TestIndexer_RotateUntilStagedTriesAgainAfterAStall(t *testing.T) {
 		ix.head.append("tenant", labels.FromStrings("app", "a"), 1, testMeta(1, base, base))
 
 		objects.stallNext(1)
-		ix.rotateUntilStaged()
-		require.Len(t, readStaged(t, objects.InMemoryObjectClient), 1)
-		require.Equal(t, 1.0, testutil.ToFloat64(m.tsdbStagingFailures))
+		ix.rotateUntilShipped()
+		require.Len(t, readShipped(t, objects.InMemoryObjectClient), 1)
+		require.Equal(t, 1.0, testutil.ToFloat64(m.tsdbShipFailures))
 		require.Zero(t, testutil.ToFloat64(m.tsdbPendingChunks))
 	})
 }
 
-// stagedObjects returns the in-memory object store that the indexer of s
-// stages to, below its prefixed client.
-func stagedObjects(t *testing.T, s *Service) *testutils.InMemoryObjectClient {
+// shippedObjects returns the in-memory object store that the indexer of s
+// ships to, below its prefixed client.
+func shippedObjects(t *testing.T, s *Service) *testutils.InMemoryObjectClient {
 	t.Helper()
-	for _, c := range s.indexer.stager.clients {
+	for _, c := range s.indexer.shipper.clients {
 		objects, ok := c.(client.PrefixedObjectClient).GetDownstream().(*testutils.InMemoryObjectClient)
 		require.True(t, ok)
 		return objects
@@ -299,7 +299,7 @@ func TestHead_DropsTheMetricName(t *testing.T) {
 
 	_, err := ix.rotate(context.Background(), headStart.Add(time.Minute), true)
 	require.NoError(t, err)
-	require.Equal(t, map[string][]stagedSeries{
-		stagedObjectKey(table0, headStart, "chunk-builder-3"): {{labels: `{__loki_tenant__="tenant", app="a"}`, fp: 1, chunks: []index.ChunkMeta{testMeta(1, base, base)}}},
-	}, readStaged(t, objects))
+	require.Equal(t, map[string][]shippedSeries{
+		shippedObjectKey(table0, headStart, "chunk-builder-3"): {{labels: `{__loki_tenant__="tenant", app="a"}`, fp: 1, chunks: []index.ChunkMeta{testMeta(1, base, base)}}},
+	}, readShipped(t, objects))
 }

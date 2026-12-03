@@ -497,6 +497,9 @@ func testSchemaConfig(periods ...string) config.SchemaConfig {
 			ObjectType: types.StorageTypeFileSystem,
 			Schema:     p[i+1:],
 			IndexTables: config.IndexPeriodicTableConfig{
+				// The default index path prefix, which Loki sets when it loads
+				// a schema config.
+				PathPrefix:          "index/",
 				PeriodicTableConfig: config.PeriodicTableConfig{Prefix: "index_", Period: 24 * time.Hour},
 			},
 		})

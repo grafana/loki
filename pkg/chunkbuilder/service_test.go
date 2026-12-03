@@ -77,35 +77,15 @@ func TestNew(t *testing.T) {
 		require.EqualError(t, err, "no index object client for the schema period from 2024-01-01")
 	})
 
-	t.Run("returns an error when the staging prefix overlaps the index of a schema period", func(t *testing.T) {
-		for _, tc := range []struct {
-			name, staging, live, sharded string
-		}{
-			{name: "the same prefix", staging: "index/", live: "index/"},
-			{name: "under the live prefix", staging: "index/staging/", live: "index/"},
-			{name: "above the live prefix", staging: "loki/", live: "loki/index/"},
-			{name: "the sharded prefix", staging: "sharded/", live: "index/", sharded: "sharded/"},
-		} {
-			t.Run(tc.name, func(t *testing.T) {
-				withPrefix := testSchemaConfig("2020-10-24:v13")
-				withPrefix.Configs[0].IndexTables.PathPrefix = tc.live
-				withPrefix.Configs[0].IndexTables.ShardedPathPrefix = tc.sharded
-				cfg := testConfig(t, 0)
-				cfg.TSDBStagingPathPrefix = tc.staging
-
-				err := newTest(testKafkaConfig(t, 1), cfg, withPrefix, clients, indexClients)
-				require.ErrorContains(t, err, "the TSDB staging path prefix "+tc.staging+" overlaps the index path prefix")
-			})
+	t.Run("names the shipped files with the partition and a run of its own", func(t *testing.T) {
+		nodeName := func() string {
+			s, err := New(testKafkaConfig(t, 1), testConfig(t, 0), schemaCfg, clients, indexClients, newFakePartitionRing(nil), prometheus.NewRegistry(), log.NewNopLogger())
+			require.NoError(t, err)
+			return s.indexer.shipper.nodeName
 		}
-	})
-
-	t.Run("accepts a staging prefix next to the index", func(t *testing.T) {
-		withPrefix := testSchemaConfig("2020-10-24:v13")
-		withPrefix.Configs[0].IndexTables.PathPrefix = "index/"
-		cfg := testConfig(t, 0)
-		cfg.TSDBStagingPathPrefix = "index-staging/"
-
-		require.NoError(t, newTest(testKafkaConfig(t, 1), cfg, withPrefix, clients, indexClients))
+		first, second := nodeName(), nodeName()
+		require.Regexp(t, `^chunk-builder-0-[0-9A-HJKMNP-TV-Z]{26}$`, first)
+		require.NotEqual(t, first, second, "two processes never ship files under the same name")
 	})
 }
 
