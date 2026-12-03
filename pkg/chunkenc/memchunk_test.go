@@ -1411,8 +1411,7 @@ func TestCheckpointEncoding(t *testing.T) {
 	}
 }
 
-// Ingester replicas checkpoint at different times, and they must still agree on how full a
-// chunk is, or they cut it at different entries when synchronizing.
+// Checkpoint writing and loading must keep the live chunk size unchanged
 func TestCheckpointDoesNotChangeReportedSize(t *testing.T) {
 	c := NewMemChunk(ChunkFormatV4, compression.Snappy, UnorderedWithStructuredMetadataHeadBlockFmt, testBlockSize, testTargetSize)
 	fillChunkClose(c, false)
