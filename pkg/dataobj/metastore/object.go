@@ -581,7 +581,7 @@ func (m *ObjectMetastore) streamSections(ctx context.Context, span *xcap.Span, r
 					}
 				}()
 
-				sections, readRows, err := m.readIndexSections(readCtx, req, run)
+				sections, listedStreams, err := m.readIndexSections(readCtx, req, run)
 
 				mu.Lock()
 				defer mu.Unlock()
@@ -603,7 +603,7 @@ func (m *ObjectMetastore) streamSections(ctx context.Context, span *xcap.Span, r
 					return nil
 				}
 
-				totalSections += readRows
+				totalSections += listedStreams
 				if len(indexUniqueSections) == 0 {
 					return nil
 				}
@@ -684,10 +684,10 @@ func (m *ObjectMetastore) streamSections(ctx context.Context, span *xcap.Span, r
 // the postings cannot list the streams that lack a label.
 //
 // It returns no section and a zero count when it fails. The error names the run.
-func (m *ObjectMetastore) readIndexSections(ctx context.Context, req SectionsRequest, run indexRun) (sections []DataobjSectionDescriptorWithIndex, readRows int, err error) {
+func (m *ObjectMetastore) readIndexSections(ctx context.Context, req SectionsRequest, run indexRun) (sections []DataobjSectionDescriptorWithIndex, listedStreams int, err error) {
 	defer func() {
 		if err != nil {
-			sections, readRows = nil, 0
+			sections, listedStreams = nil, 0
 			err = fmt.Errorf("resolving %s: %w", run, err)
 		}
 	}()
@@ -703,14 +703,14 @@ func (m *ObjectMetastore) readIndexSections(ctx context.Context, req SectionsReq
 	}
 
 	// The Close defer below runs before this one. So a Close error counts as a failed read, which
-	// observes zero streams read and no section count. A run that fails before the reader opens
+	// observes zero listed streams and no section count. A run that fails before the reader opens
 	// observes nothing.
 	defer func() {
 		if err != nil {
 			m.metrics.indexReadRowsPerObject.Observe(0)
 			return
 		}
-		m.metrics.indexReadRowsPerObject.Observe(float64(readRows))
+		m.metrics.indexReadRowsPerObject.Observe(float64(listedStreams))
 		m.metrics.resolvedSectionsPerObject.Observe(float64(len(sections)))
 	}()
 	defer func() { err = errors.Join(err, reader.Close()) }()
@@ -727,9 +727,9 @@ func (m *ObjectMetastore) readIndexSections(ctx context.Context, req SectionsReq
 		sections = append(sections, DataobjSectionDescriptorWithIndex{descriptor, name})
 	}
 	for _, result := range results {
-		readRows += result.StreamBitmap.SetCount()
+		listedStreams += result.StreamBitmap.SetCount()
 	}
-	return sections, readRows, nil
+	return sections, listedStreams, nil
 }
 
 // SectionsFromIndexRun lists the logs sections of one index run that hold a stream that req
