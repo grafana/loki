@@ -120,10 +120,17 @@ func (t *Tailer) loop() {
 			}
 
 			entriesSize += len(t.currEntry.Line)
-			tailResponse.Streams = append(tailResponse.Streams, logproto.Stream{
-				Labels:  t.currLabels,
-				Entries: []logproto.Entry{t.currEntry},
-			})
+			// Entries are consumed in timestamp order, so consecutive entries from the
+			// same stream can share one stream in the response. This keeps the response
+			// small: without it every entry repeats its labels.
+			if n := len(tailResponse.Streams); n > 0 && tailResponse.Streams[n-1].Labels == t.currLabels {
+				tailResponse.Streams[n-1].Entries = append(tailResponse.Streams[n-1].Entries, t.currEntry)
+			} else {
+				tailResponse.Streams = append(tailResponse.Streams, logproto.Stream{
+					Labels:  t.currLabels,
+					Entries: []logproto.Entry{t.currEntry},
+				})
+			}
 		}
 
 		// If all consumed entries have been dropped because the response channel is blocked
