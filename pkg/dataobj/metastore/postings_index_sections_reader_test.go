@@ -2,8 +2,8 @@ package metastore
 
 import (
 	"context"
-	"io"
 	"math"
+	"slices"
 	"testing"
 	"time"
 
@@ -21,136 +21,83 @@ import (
 	"github.com/grafana/loki/v3/pkg/memory"
 )
 
-func TestPostingsIndexSectionsReader_ResolvesAndEmitsResultBatch(t *testing.T) {
-	ctx := user.InjectOrgID(context.Background(), tenantID)
+func TestPostingsIndexSectionsReader_SelectStreams(t *testing.T) {
+	t.Run("returns the section and the matching streams with the time range of their label rows", func(t *testing.T) {
+		ctx := user.InjectOrgID(t.Context(), tenantID)
+		first, last := now.Add(-3*time.Hour), now.Add(-2*time.Hour)
+		obj, closer := buildIndexObject(t, tenantID, []postings.LabelObservation{
+			{ObjectPath: "src-obj", SectionIndex: 3, ColumnName: "app", LabelValue: "nginx", StreamID: 7, Time: postings.At(first)},
+			{ObjectPath: "src-obj", SectionIndex: 3, ColumnName: "app", LabelValue: "nginx", StreamID: 8, Time: postings.At(last)},
+			{ObjectPath: "src-obj", SectionIndex: 3, ColumnName: "app", LabelValue: "loki", StreamID: 9, Time: postings.At(first)},
+		})
+		t.Cleanup(closer)
+		matchers := []*labels.Matcher{labels.MustNewMatcher(labels.MatchEqual, "app", "nginx")}
+		reader := newPostingsIndexSectionsReader(log.NewNopLogger(), []indexObject{{obj: obj}}, now.Add(-4*time.Hour), now, matchers, nil, nil)
+		t.Cleanup(func() { require.NoError(t, reader.Close()) })
+		require.NoError(t, reader.Open(ctx))
 
-	ts := now.Add(-2 * time.Hour)
-	obj, closer := buildIndexObject(t, tenantID, []postings.LabelObservation{
-		{ObjectPath: "src-obj", SectionIndex: 3, ColumnName: "app", LabelValue: "nginx", StreamID: 7, Time: postings.At(ts), UncompressedSize: 0},
-		{ObjectPath: "src-obj", SectionIndex: 3, ColumnName: "app", LabelValue: "loki", StreamID: 9, Time: postings.At(ts), UncompressedSize: 0},
-	})
-	defer closer()
+		results, err := reader.selectStreams(ctx)
 
-	matchers := []*labels.Matcher{labels.MustNewMatcher(labels.MatchEqual, "app", "nginx")}
-	r := newPostingsIndexSectionsReader(log.NewNopLogger(), []indexObject{{obj: obj}}, now.Add(-4*time.Hour), now, matchers, nil, 8192, nil)
-	t.Cleanup(r.Close)
-	require.NoError(t, r.Open(ctx))
-
-	rec, err := r.Read(ctx)
-	require.NoError(t, err)
-	require.NotNil(t, rec)
-	require.Equal(t, int64(1), rec.NumRows())
-
-	// The emitted batch must decode through the same path CollectSections
-	// uses, preserving section identity, stream ID, and the timestamp envelope.
-	rows, err := resolvedRowsFromRecordBatch(rec)
-	require.NoError(t, err)
-	require.Len(t, rows, 1)
-	require.Equal(t, "src-obj", rows[0].objectPath)
-	require.Equal(t, int64(3), rows[0].sectionIndex)
-	require.Equal(t, int64(7), rows[0].streamID)
-	require.Equal(t, ts.UnixNano(), rows[0].minTimestamp)
-	require.Equal(t, ts.UnixNano(), rows[0].maxTimestamp)
-
-	// Drained.
-	_, err = r.Read(ctx)
-	require.ErrorIs(t, err, io.EOF)
-}
-
-func TestPostingsIndexSectionsReader_MissingOrgIDReturnsError(t *testing.T) {
-	obj, closer := buildIndexObject(t, tenantID, []postings.LabelObservation{
-		{ObjectPath: "src-obj", SectionIndex: 0, ColumnName: "app", LabelValue: "nginx", StreamID: 1, Time: postings.At(now), UncompressedSize: 0},
-	})
-	defer closer()
-
-	matchers := []*labels.Matcher{labels.MustNewMatcher(labels.MatchEqual, "app", "nginx")}
-	r := newPostingsIndexSectionsReader(log.NewNopLogger(), []indexObject{{obj: obj}}, now.Add(-time.Hour), now, matchers, nil, 8192, nil)
-	t.Cleanup(r.Close)
-
-	// No org ID injected into the context.
-	err := r.Open(context.Background())
-	require.Error(t, err)
-}
-
-func TestPostingsIndexSectionsReader_PaginatesByBatchSize(t *testing.T) {
-	ctx := user.InjectOrgID(context.Background(), tenantID)
-
-	ts := now.Add(-2 * time.Hour)
-	obj, closer := buildIndexObject(t, tenantID, []postings.LabelObservation{
-		{ObjectPath: "src-obj", SectionIndex: 0, ColumnName: "app", LabelValue: "nginx", StreamID: 1, Time: postings.At(ts), UncompressedSize: 0},
-		{ObjectPath: "src-obj", SectionIndex: 0, ColumnName: "app", LabelValue: "nginx", StreamID: 2, Time: postings.At(ts), UncompressedSize: 0},
-		{ObjectPath: "src-obj", SectionIndex: 0, ColumnName: "app", LabelValue: "nginx", StreamID: 3, Time: postings.At(ts), UncompressedSize: 0},
-	})
-	defer closer()
-
-	matchers := []*labels.Matcher{labels.MustNewMatcher(labels.MatchEqual, "app", "nginx")}
-	r := newPostingsIndexSectionsReader(log.NewNopLogger(), []indexObject{{obj: obj}}, now.Add(-4*time.Hour), now, matchers, nil, 2, nil)
-	t.Cleanup(r.Close)
-	require.NoError(t, r.Open(ctx))
-
-	var total int64
-	var batches int
-	for {
-		rec, err := r.Read(ctx)
-		if err == io.EOF {
-			break
-		}
 		require.NoError(t, err)
-		require.LessOrEqual(t, rec.NumRows(), int64(2), "no batch exceeds batchSize")
-		total += rec.NumRows()
-		batches++
-	}
-	require.Equal(t, int64(3), total, "every matching stream is delivered")
-	require.Equal(t, 2, batches, "3 rows at batchSize 2 paginates into 2 batches")
-}
-
-func TestPostingsIndexSectionsReader_ZeroMatchersEOF(t *testing.T) {
-	ctx := user.InjectOrgID(context.Background(), tenantID)
-	obj, closer := buildIndexObject(t, tenantID, []postings.LabelObservation{
-		{ObjectPath: "src-obj", SectionIndex: 0, ColumnName: "app", LabelValue: "nginx", StreamID: 1, Time: postings.At(now), UncompressedSize: 0},
+		require.Len(t, results, 1)
+		require.Equal(t, postings.SectionRef{ObjectPath: "src-obj", SectionIndex: 3}, results[0].Section)
+		require.Equal(t, []int{7, 8}, slices.Collect(results[0].StreamBitmap.IterValues(true)))
+		require.Equal(t, first.UnixNano(), results[0].MinTimestamp)
+		require.Equal(t, last.UnixNano(), results[0].MaxTimestamp)
 	})
-	defer closer()
 
-	r := newPostingsIndexSectionsReader(log.NewNopLogger(), []indexObject{{obj: obj}}, now.Add(-time.Hour), now, nil, nil, 8192, nil)
-	t.Cleanup(r.Close)
-	require.NoError(t, r.Open(ctx))
+	t.Run("returns an error when the reader is closed before the selection", func(t *testing.T) {
+		ctx := user.InjectOrgID(t.Context(), tenantID)
+		obj, closer := buildIndexObject(t, tenantID, []postings.LabelObservation{
+			{ObjectPath: "src-obj", SectionIndex: 0, ColumnName: "app", LabelValue: "nginx", StreamID: 1, Time: postings.At(now)},
+		})
+		t.Cleanup(closer)
+		matchers := []*labels.Matcher{labels.MustNewMatcher(labels.MatchEqual, "app", "nginx")}
+		reader := newPostingsIndexSectionsReader(log.NewNopLogger(), []indexObject{{obj: obj}}, now.Add(-time.Hour), now.Add(time.Hour), matchers, nil, nil)
+		require.NoError(t, reader.Open(ctx))
+		require.NoError(t, reader.Close())
 
-	rec, err := r.Read(ctx)
-	require.ErrorIs(t, err, io.EOF)
-	require.Nil(t, rec)
-}
+		results, err := reader.selectStreams(ctx)
 
-func TestPostingsIndexSectionsReader_ReadBeforeOpenErrors(t *testing.T) {
-	r := newPostingsIndexSectionsReader(log.NewNopLogger(), nil, now, now, nil, nil, 8192, nil)
-	rec, err := r.Read(context.Background())
-	require.ErrorIs(t, err, errIndexSectionsReaderNotOpen)
-	require.Nil(t, rec)
-}
+		require.EqualError(t, err, "stream selector not opened")
+		require.Empty(t, results)
+	})
 
-func TestPostingsReader_ExpandsBitmapToStreamRows(t *testing.T) {
-	results := []SectionStreams{{
-		Section:      postings.SectionRef{ObjectPath: "obj-a", SectionIndex: 1},
-		StreamBitmap: bitmapOfStreams(1, 2),
-		MinTimestamp: 100,
-		MaxTimestamp: 400,
-	}}
+	t.Run("returns the context error when the context is canceled after the reader opens", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(user.InjectOrgID(t.Context(), tenantID))
+		t.Cleanup(cancel)
+		obj, closer := buildIndexObject(t, tenantID, []postings.LabelObservation{
+			{ObjectPath: "src-obj", SectionIndex: 0, ColumnName: "app", LabelValue: "nginx", StreamID: 1, Time: postings.At(now)},
+		})
+		t.Cleanup(closer)
+		matchers := []*labels.Matcher{labels.MustNewMatcher(labels.MatchEqual, "app", "nginx")}
+		reader := newPostingsIndexSectionsReader(log.NewNopLogger(), []indexObject{{obj: obj}}, now.Add(-time.Hour), now.Add(time.Hour), matchers, nil, nil)
+		t.Cleanup(func() { require.NoError(t, reader.Close()) })
+		require.NoError(t, reader.Open(ctx))
+		cancel()
 
-	rows := expandResults(results)
-	require.Len(t, rows, 2)
-	require.Equal(t, int64(1), rows[0].streamID)
-	require.Equal(t, int64(2), rows[1].streamID)
-	for _, row := range rows {
-		require.Equal(t, "obj-a", row.objectPath)
-		require.Equal(t, int64(1), row.sectionIndex)
-		require.Equal(t, int64(100), row.minTimestamp)
-		require.Equal(t, int64(400), row.maxTimestamp)
-	}
+		results, err := reader.selectStreams(ctx)
 
-	rec := sectionResultsToRecordBatch(rows)
-	require.Equal(t, int64(2), rec.NumRows())
+		require.ErrorIs(t, err, context.Canceled)
+		require.Empty(t, results)
+	})
 }
 
 func TestPostingsIndexSectionsReader_Open(t *testing.T) {
+	t.Run("returns an error when the context has no tenant ID", func(t *testing.T) {
+		obj, closer := buildIndexObject(t, tenantID, []postings.LabelObservation{
+			{ObjectPath: "src-obj", SectionIndex: 0, ColumnName: "app", LabelValue: "nginx", StreamID: 1, Time: postings.At(now)},
+		})
+		t.Cleanup(closer)
+		matchers := []*labels.Matcher{labels.MustNewMatcher(labels.MatchEqual, "app", "nginx")}
+		reader := newPostingsIndexSectionsReader(log.NewNopLogger(), []indexObject{{obj: obj}}, now.Add(-time.Hour), now, matchers, nil, nil)
+		t.Cleanup(func() { require.NoError(t, reader.Close()) })
+
+		err := reader.Open(t.Context())
+
+		require.ErrorContains(t, err, "extracting org ID")
+	})
+
 	t.Run("names each postings section with the path of its index object and its position in the object", func(t *testing.T) {
 		ctx := user.InjectOrgID(t.Context(), tenantID)
 		objBuilder := dataobj.NewBuilder(nil)
@@ -164,8 +111,8 @@ func TestPostingsIndexSectionsReader_Open(t *testing.T) {
 		require.NoError(t, err)
 		t.Cleanup(func() { _ = closer.Close() })
 		matchers := []*labels.Matcher{labels.MustNewMatcher(labels.MatchRegexp, "app", ".+")}
-		reader := newPostingsIndexSectionsReader(log.NewNopLogger(), []indexObject{{obj: obj, path: "index/obj-a"}}, now.Add(-time.Hour), now.Add(time.Hour), matchers, nil, 0, nil)
-		t.Cleanup(reader.Close)
+		reader := newPostingsIndexSectionsReader(log.NewNopLogger(), []indexObject{{obj: obj, path: "index/obj-a"}}, now.Add(-time.Hour), now.Add(time.Hour), matchers, nil, nil)
+		t.Cleanup(func() { require.NoError(t, reader.Close()) })
 
 		require.NoError(t, reader.Open(ctx))
 
@@ -209,8 +156,8 @@ func TestPostingsIndexSectionsReader_ShardBucketRange(t *testing.T) {
 		obj, closer := buildIndexObject(t, tenantID, observations, layouts...)
 		t.Cleanup(closer)
 		matchers := []*labels.Matcher{labels.MustNewMatcher(labels.MatchEqual, "app", "foo")}
-		reader := newPostingsIndexSectionsReader(log.NewNopLogger(), []indexObject{{obj: obj, shardBuckets: tocBuckets}}, now.Add(-time.Hour), now.Add(time.Hour), matchers, nil, 0, hashRange)
-		t.Cleanup(reader.Close)
+		reader := newPostingsIndexSectionsReader(log.NewNopLogger(), []indexObject{{obj: obj, shardBuckets: tocBuckets}}, now.Add(-time.Hour), now.Add(time.Hour), matchers, nil, hashRange)
+		t.Cleanup(func() { require.NoError(t, reader.Close()) })
 		return reader
 	}
 	setup := func(t *testing.T, hashRange *streams.HashRange, layouts ...streams.Layout) *postingsIndexSectionsReader {
