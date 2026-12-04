@@ -1983,24 +1983,169 @@ func BenchmarkStreamSelector_SelectStreams(b *testing.B) {
 
 func benchmarkSelectStreams(b *testing.B, sections []*postings.Section, matchers []*labels.Matcher) {
 	b.Helper()
-	ctx := context.Background()
+	benchmarkRun(b, func() { benchmarkUnbucketedRequest(b, sections, matchers, nil) })
+}
 
-	selectOnce := func() {
-		r := newUnbucketedStreamSelector(matchers, nil, nil)
-		require.NoError(b, r.open(ctx, sections, maxConcurrentSectionOpens))
-		_, err := r.selectStreams(ctx, time.Unix(0, 0), time.Unix(0, 2000))
-		require.NoError(b, err)
-		require.NoError(b, r.close())
+// BenchmarkStreamSelector_Scans compares the unbucketed and the bucketed scan on one index object.
+//
+// The streams of a logs section lie in the order of their shard buckets, so the label row of one
+// stream has a span of one shard bucket. The regex_matcher case reads those rows. In
+// negative_matcher the matcher reads the rows of a label that every stream has. Each postings
+// section holds one such row for each logs section, and it spans every shard bucket. The filter
+// reads the rows of one stream.
+//
+// A request asks for the streams of one shard bucket, of all shard buckets, or of each shard bucket
+// in turn. The unbucketed selector reads the label rows again for each request. The bucketed
+// selector reads them once, and answers each request from its matches.
+//
+// The peak-heap-B metric is the peak heap of one operation. The retained-B metric is the heap that
+// the matches of one bucketed scan hold.
+func BenchmarkStreamSelector_Scans(b *testing.B) {
+	const (
+		logsSections      = 200
+		streamsPerSection = 240
+		postingsSections  = 24
+	)
+	layout := streams.DefaultShardLayout()
+	rows := make([][]labelPosting, postingsSections)
+	for section := range logsSections {
+		for stream := range streamsPerSection {
+			// A sparse stream ID gives the bitmap of a row a length of up to two kilobytes.
+			posting := labelPosting{
+				streamID:    int64(stream) * 64,
+				obj:         "obj-0",
+				section:     int64(section),
+				minTs:       int64(10 + 10*(stream%2)),
+				shardBucket: uint32(stream * int(layout.Buckets()) / streamsPerSection),
+			}
+			postingsSection := stream % postingsSections
+
+			pod, cluster := posting, posting
+			pod.name, pod.value = "pod", fmt.Sprintf("pod-%d-%d", section, stream)
+			cluster.name, cluster.value = "cluster", "c"
+			rows[postingsSection] = append(rows[postingsSection], pod, cluster)
+		}
 	}
-	peak := peakHeap(selectOnce)
+	sections, closer := buildSplitPostingsSections(b, rows...)
+	defer closer()
+
+	oneShardBucket := &postings.ShardBucketRange{From: layout.Buckets() / 2, To: layout.Buckets() / 2}
+	eachShardBucket := func(run func(bucketRange *postings.ShardBucketRange)) {
+		for bucket := range layout.Buckets() {
+			run(&postings.ShardBucketRange{From: bucket, To: bucket})
+		}
+	}
+	window := newRequestTimeWindow(time.Unix(0, 0), time.Unix(0, 2000))
+
+	for _, test := range []struct {
+		name     string
+		matchers []*labels.Matcher
+	}{
+		{"regex_matcher", []*labels.Matcher{labels.MustNewMatcher(labels.MatchRegexp, "pod", ".+")}},
+		{"negative_matcher", []*labels.Matcher{
+			labels.MustNewMatcher(labels.MatchRegexp, "cluster", ".+"),
+			labels.MustNewMatcher(labels.MatchNotEqual, "pod", "x"),
+		}},
+	} {
+		b.Run(test.name, func(b *testing.B) {
+			b.Run("unbucketed/one_shard_bucket", func(b *testing.B) {
+				benchmarkRun(b, func() { benchmarkUnbucketedRequest(b, sections, test.matchers, oneShardBucket) })
+			})
+			b.Run("unbucketed/all_shard_buckets", func(b *testing.B) {
+				benchmarkRun(b, func() { benchmarkUnbucketedRequest(b, sections, test.matchers, nil) })
+			})
+			b.Run("unbucketed/each_shard_bucket", func(b *testing.B) {
+				benchmarkRun(b, func() {
+					eachShardBucket(func(bucketRange *postings.ShardBucketRange) {
+						benchmarkUnbucketedRequest(b, sections, test.matchers, bucketRange)
+					})
+				})
+			})
+
+			b.Run("bucketed/scan", func(b *testing.B) {
+				benchmarkRun(b, func() { _ = benchmarkBucketedScan(b, sections, test.matchers, layout) })
+				b.ReportMetric(retainedHeap(func() any { return benchmarkBucketedScan(b, sections, test.matchers, layout) }), "retained-B")
+			})
+			b.Run("bucketed/scan_and_answer_one_shard_bucket", func(b *testing.B) {
+				benchmarkRun(b, func() {
+					matches := benchmarkBucketedScan(b, sections, test.matchers, layout)
+					benchmarkBucketedAnswer(b, matches, layout, oneShardBucket, window)
+				})
+			})
+			b.Run("bucketed/scan_and_answer_all_shard_buckets", func(b *testing.B) {
+				benchmarkRun(b, func() {
+					matches := benchmarkBucketedScan(b, sections, test.matchers, layout)
+					benchmarkBucketedAnswer(b, matches, layout, nil, window)
+				})
+			})
+			b.Run("bucketed/scan_and_answer_each_shard_bucket", func(b *testing.B) {
+				benchmarkRun(b, func() {
+					matches := benchmarkBucketedScan(b, sections, test.matchers, layout)
+					eachShardBucket(func(bucketRange *postings.ShardBucketRange) {
+						benchmarkBucketedAnswer(b, matches, layout, bucketRange, window)
+					})
+				})
+			})
+			b.Run("bucketed/answer_one_shard_bucket", func(b *testing.B) {
+				matches := benchmarkBucketedScan(b, sections, test.matchers, layout)
+				benchmarkRun(b, func() { benchmarkBucketedAnswer(b, matches, layout, oneShardBucket, window) })
+			})
+		})
+	}
+}
+
+// benchmarkRun times run. It reports the allocations of one run, and the peak heap of one run.
+func benchmarkRun(b *testing.B, run func()) {
+	b.Helper()
+	peak := peakHeap(run)
 
 	b.ReportAllocs()
 	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
-		selectOnce()
+	for range b.N {
+		run()
 	}
 	b.StopTimer()
 	b.ReportMetric(peak, "peak-heap-B")
+}
+
+// benchmarkUnbucketedRequest opens an unbucketed stream selector, selects the streams of the shard
+// buckets in bucketRange, and closes the selector. A nil bucketRange selects every shard bucket.
+func benchmarkUnbucketedRequest(b *testing.B, sections []*postings.Section, matchers []*labels.Matcher, bucketRange *postings.ShardBucketRange) {
+	b.Helper()
+	ctx := context.Background()
+
+	selector := newUnbucketedStreamSelector(matchers, nil, bucketRange)
+	require.NoError(b, selector.open(ctx, sections, maxConcurrentSectionOpens))
+	_, err := selector.selectStreams(ctx, time.Unix(0, 0), time.Unix(0, 2000))
+	require.NoError(b, err)
+	require.NoError(b, selector.close())
+}
+
+// benchmarkBucketedScan opens a bucketed stream selector, scans the label rows, and closes the
+// selector.
+func benchmarkBucketedScan(b *testing.B, sections []*postings.Section, matchers []*labels.Matcher, layout streams.ShardLayout) *bucketedSelectorSectionMatches {
+	b.Helper()
+	ctx := context.Background()
+
+	selector := newBucketedStreamSelector(matchers, nil)
+	require.NoError(b, selector.open(ctx, sections, maxConcurrentSectionOpens))
+	matches, err := selector.scanBucketedRows(ctx, layout)
+	require.NoError(b, err)
+	require.NoError(b, selector.close())
+	return matches
+}
+
+// benchmarkBucketedAnswer answers a request for the shard buckets in bucketRange from the matches. A
+// nil bucketRange asks for every shard bucket.
+func benchmarkBucketedAnswer(b *testing.B, matches *bucketedSelectorSectionMatches, layout streams.ShardLayout, bucketRange *postings.ShardBucketRange, window requestTimeWindow) {
+	b.Helper()
+
+	var hashRange *streams.HashRange
+	if bucketRange != nil {
+		hashRange = hashRangeOfBuckets(layout, bucketRange)
+	}
+	_, err := matches.sectionStreams(nil, hashRange, window)
+	require.NoError(b, err)
 }
 
 type labelPosting struct {
@@ -2444,6 +2589,26 @@ func selectPostings(t *testing.T, labelsIn []labelPosting, matchers ...*labels.M
 
 func streamPosting(name, value string, streamID int64) labelPosting {
 	return labelPosting{name: name, value: value, streamID: streamID, obj: "obj-a", section: 0, minTs: 10, maxTs: 20}
+}
+
+// retainedHeap returns the size, in bytes, of the heap objects that the value returned by build
+// keeps alive.
+func retainedHeap(build func() any) float64 {
+	// A pooled object survives one garbage collection, so two collections free the garbage that the
+	// pools hold.
+	collect := func() uint64 {
+		runtime.GC()
+		runtime.GC()
+		sample := []metrics.Sample{{Name: "/memory/classes/heap/objects:bytes"}}
+		metrics.Read(sample)
+		return sample[0].Value.Uint64()
+	}
+
+	before := collect()
+	kept := build()
+	after := collect()
+	runtime.KeepAlive(kept)
+	return float64(max(after, before) - before)
 }
 
 // peakHeap returns the peak size, in bytes, of the heap objects while run executes, above the heap
