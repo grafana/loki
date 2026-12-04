@@ -149,26 +149,6 @@ func TestGetRulesDoesNotWaitForOtherTenantsUpdate(t *testing.T) {
 	m.Stop()
 }
 
-func TestSyncRuleGroupsAfterStop(t *testing.T) {
-	const user = "testUser"
-
-	m, err := NewDefaultMultiTenantManager(Config{RulePath: t.TempDir()}, factory, nil, log.NewNopLogger(), ruleLimits{}, constants.Loki)
-	require.NoError(t, err)
-
-	m.Stop()
-
-	// A sync after Stop must not create a new manager.
-	m.SyncRuleGroups(context.Background(), map[string]rulespb.RuleGroupList{
-		user: testRuleGroups(user),
-	})
-	require.Nil(t, getManager(m, user))
-	require.Nil(t, m.GetRules(user))
-
-	users, err := m.mapper.users()
-	require.NoError(t, err)
-	require.Empty(t, users)
-}
-
 func testRuleGroups(user string) rulespb.RuleGroupList {
 	return rulespb.RuleGroupList{
 		&rulespb.RuleGroupDesc{

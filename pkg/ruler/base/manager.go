@@ -36,16 +36,13 @@ type DefaultMultiTenantManager struct {
 
 	mapper *mapper
 
-	// syncMtx serialises calls to SyncRuleGroups and Stop, and protects
-	// stopped. It is held for the whole sync, including the calls to
+	// syncMtx serialises calls to SyncRuleGroups and Stop.
+	// It is held for the whole sync, including the calls to
 	// RulesManager.Update, which can be slow.
 	syncMtx sync.Mutex
-	// stopped is set by Stop. Once it is set, syncs do nothing, so no new
-	// managers or notifiers are created.
-	stopped bool
 
 	// userManagerMtx protects userManagers. It is only held while accessing
-	// the map, so a slow Update for one user doesn't block GetRules for others.
+	// the map.
 	userManagerMtx sync.RWMutex
 	userManagers   map[string]RulesManager
 
@@ -120,10 +117,6 @@ func (r *DefaultMultiTenantManager) SyncRuleGroups(ctx context.Context, ruleGrou
 	// returns after the call map files and check for updates
 	r.syncMtx.Lock()
 	defer r.syncMtx.Unlock()
-
-	if r.stopped {
-		return
-	}
 
 	for userID, ruleGroup := range ruleGroups {
 		r.syncRulesToManager(ctx, userID, ruleGroup)
@@ -303,13 +296,11 @@ func (r *DefaultMultiTenantManager) GetRules(userID string) []*promRules.Group {
 }
 
 func (r *DefaultMultiTenantManager) Stop() {
-	// Wait for a sync that is running to finish, and stop later syncs from
-	// creating new managers or notifiers. Holding syncMtx also means no one
-	// else writes to userManagers, so it can be read below without
-	// userManagerMtx.
+	// The ruler only calls Stop after its run loop, and so its last sync, has
+	// returned, so this lock isn't contended. Holding it means no one else
+	// writes to userManagers, so it can be read below without userManagerMtx.
 	r.syncMtx.Lock()
 	defer r.syncMtx.Unlock()
-	r.stopped = true
 
 	r.notifiersMtx.Lock()
 	for _, n := range r.notifiers {
