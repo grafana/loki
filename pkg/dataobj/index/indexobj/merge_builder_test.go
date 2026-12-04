@@ -141,7 +141,7 @@ func TestMergeBuilder_AppendPostingsLabelEntry(t *testing.T) {
 	require.True(t, postings.CheckSection(sec))
 
 	ctx := context.Background()
-	postingsSection, err := postings.Open(ctx, sec)
+	postingsSection, err := postings.Open(ctx, sec, postings.SectionRef{})
 	require.NoError(t, err)
 
 	decodedRows := readAllPostingsRows(ctx, t, postingsSection)
@@ -220,7 +220,7 @@ func TestMergeBuilder_AppendPostingsBloomEntry(t *testing.T) {
 	require.True(t, postings.CheckSection(sec))
 
 	ctx := context.Background()
-	postingsSection, err := postings.Open(ctx, sec)
+	postingsSection, err := postings.Open(ctx, sec, postings.SectionRef{})
 	require.NoError(t, err)
 
 	decodedRows := readAllPostingsRows(ctx, t, postingsSection)
@@ -289,7 +289,7 @@ func TestMergeBuilder_PostingsSpillSectionsAtTargetSize(t *testing.T) {
 	got := make([]string, 0, numEntries)
 	for _, sec := range sections {
 		require.True(t, postings.CheckSection(sec))
-		ps, err := postings.Open(ctx, sec)
+		ps, err := postings.Open(ctx, sec, postings.SectionRef{})
 		require.NoError(t, err)
 		for _, row := range readAllPostingsRows(ctx, t, ps) {
 			require.Equal(t, postings.KindLabel, row.Kind)

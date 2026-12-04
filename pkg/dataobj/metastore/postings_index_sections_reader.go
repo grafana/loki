@@ -83,6 +83,9 @@ type resolvedRow struct {
 type indexObject struct {
 	obj *dataobj.Object
 
+	// path is the path of obj in the bucket. It names the object in the errors of its sections.
+	path string
+
 	// shardBuckets is the shard layout from the ToC. The zero value means the
 	// reader reads the layout from obj.
 	shardBuckets indexpointers.ShardBuckets
@@ -164,15 +167,17 @@ func (r *postingsIndexSectionsReader) Open(ctx context.Context) error {
 
 	var (
 		matching    []*dataobj.Section
+		refs        []postings.SectionRef
 		withPosting []indexObject
 	)
 	for _, object := range r.objects {
 		objectHasPostings := false
-		for _, section := range object.obj.Sections() {
+		for index, section := range object.obj.Sections() {
 			if section.Tenant != tenant || !postings.CheckSection(section) {
 				continue
 			}
 			matching = append(matching, section)
+			refs = append(refs, postings.SectionRef{ObjectPath: object.path, SectionIndex: int64(index)})
 			objectHasPostings = true
 		}
 		if objectHasPostings {
@@ -197,7 +202,7 @@ func (r *postingsIndexSectionsReader) Open(ctx context.Context) error {
 
 	for i, section := range matching {
 		g.Go(func() error {
-			sec, err := postings.Open(groupCtx, section)
+			sec, err := postings.Open(groupCtx, section, refs[i])
 			if err != nil {
 				return fmt.Errorf("opening postings section: %w", err)
 			}

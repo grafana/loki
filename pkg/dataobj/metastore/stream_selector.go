@@ -143,10 +143,10 @@ func (s *streamSelector) open(ctx context.Context, sections []*postings.Section,
 				s.bucketed,
 			)
 			if err != nil {
-				return fmt.Errorf("postings section %d of %d: creating scanner readers: %w", i, len(sections), err)
+				return wrapErrWithPostingsSection(fmt.Errorf("creating scanner readers: %w", err), section.Ref())
 			}
 			if err := readers.Open(groupCtx); err != nil {
-				return fmt.Errorf("postings section %d of %d: opening scanner readers: %w", i, len(sections), err)
+				return wrapErrWithPostingsSection(fmt.Errorf("opening scanner readers: %w", err), section.Ref())
 			}
 			s.scanners[i] = postings.NewScanner(section, readers)
 			return nil
@@ -256,9 +256,9 @@ func (s *streamSelector) scanRows(ctx context.Context, rs rowScan) error {
 	}
 	s.rowsScanned = true
 
-	for i, scanner := range s.scanners {
+	for _, scanner := range s.scanners {
 		if err := rs.scanMatcherRows(ctx, scanner); err != nil {
-			return wrapErrWithPostingsSection(err, i, len(s.scanners))
+			return wrapErrWithPostingsSection(err, scanner.SectionRef())
 		}
 	}
 
@@ -267,22 +267,19 @@ func (s *streamSelector) scanRows(ctx context.Context, rs rowScan) error {
 	if len(s.compiledFilters) == 0 || !rs.matchersSelectAnySection() {
 		return nil
 	}
-	for i, scanner := range s.scanners {
+	for _, scanner := range s.scanners {
 		if err := rs.scanFilterRows(ctx, scanner); err != nil {
-			return wrapErrWithPostingsSection(err, i, len(s.scanners))
+			return wrapErrWithPostingsSection(err, scanner.SectionRef())
 		}
 	}
 	return nil
 }
 
-// wrapErrWithPostingsSection adds the position of a postings section to an error that wraps
-// [ErrCorruptIndex]. The position is the index of the section in the sections that open received.
-// It returns any other error unchanged.
-func wrapErrWithPostingsSection(err error, index, count int) error {
-	if errors.Is(err, ErrCorruptIndex) {
-		return fmt.Errorf("postings section %d of %d: %w", index, count, err)
-	}
-	return err
+// wrapErrWithPostingsSection adds the index object and the position in it of the postings section
+// with the reference ref to err. The sections that [streamSelector.open] received must have a
+// reference.
+func wrapErrWithPostingsSection(err error, ref postings.SectionRef) error {
+	return fmt.Errorf("index object %s section %d: %w", ref.ObjectPath, ref.SectionIndex, err)
 }
 
 // scanPredicateAdmissions reads the answer of the postings sections to each equality predicate of

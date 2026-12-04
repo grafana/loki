@@ -216,7 +216,7 @@ func benchSections(b *testing.B) ([]*postings.Section, string) {
 		if !postings.CheckSection(section) {
 			continue
 		}
-		sec, err := postings.Open(b.Context(), section)
+		sec, err := postings.Open(b.Context(), section, postings.SectionRef{})
 		require.NoError(b, err)
 		secs = append(secs, sec)
 	}

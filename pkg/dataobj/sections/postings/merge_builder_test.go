@@ -424,7 +424,7 @@ func flushMergeBuilderAndOpenSections(t *testing.T, b *MergeBuilder) []*Section 
 		if !CheckSection(s) {
 			continue
 		}
-		sec, err := Open(context.Background(), s)
+		sec, err := Open(context.Background(), s, SectionRef{})
 		require.NoError(t, err)
 		sections = append(sections, sec)
 	}

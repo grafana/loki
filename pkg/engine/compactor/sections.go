@@ -199,7 +199,7 @@ func (r *runBoundsReader) objectSectionRefs(ctx context.Context, index openedInd
 // It returns an error that wraps errCorruptIndex if section has no bound
 // column or its bounds are out of order. No retry can fix either case.
 func (r *runBoundsReader) sectionRef(ctx context.Context, objectPath string, sectionIndex int64, section *dataobj.Section) (ref v2.Section[indexSortKey], hasRows bool, err error) {
-	postingsSection, err := postings.Open(ctx, section)
+	postingsSection, err := postings.Open(ctx, section, postings.SectionRef{ObjectPath: objectPath, SectionIndex: sectionIndex})
 	if err != nil {
 		return v2.Section[indexSortKey]{}, false, fmt.Errorf("open postings section: %w", err)
 	}

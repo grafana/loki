@@ -351,6 +351,10 @@ func NewScanner(sec *Section, readers *ScannerReaders) *Scanner {
 	return &Scanner{sec: sec, readers: readers}
 }
 
+// SectionRef returns the reference of the postings section that the Scanner scans. See
+// [Section.Ref].
+func (s *Scanner) SectionRef() SectionRef { return s.sec.Ref() }
+
 // Close closes the scanner's readers.
 func (s *Scanner) Close() error {
 	if s.readers == nil {

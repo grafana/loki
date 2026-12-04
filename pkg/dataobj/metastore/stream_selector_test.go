@@ -1481,12 +1481,12 @@ func TestStreamSelector_SelectStreams(t *testing.T) {
 	}{
 		{
 			name:    "returns an error when a postings scanner has no matcher reader",
-			wantErr: "match labels reader not provided",
+			wantErr: "index object index-object section 0: match labels reader not provided",
 		},
 		{
 			name:         "returns an error when a postings scanner has no filter reader",
 			withMatchers: true,
-			wantErr:      "label streams reader not provided",
+			wantErr:      "index object index-object section 0: label streams reader not provided",
 		},
 		{
 			name:         "returns an error when a postings scanner has no predicate reader",
@@ -1524,6 +1524,23 @@ func TestStreamSelector_SelectStreams(t *testing.T) {
 			require.EqualError(t, err, test.wantErr)
 		})
 	}
+}
+
+func TestStreamSelector_Open(t *testing.T) {
+	t.Run("names the postings section whose readers fail to build", func(t *testing.T) {
+		sections, closer := buildLabelBloomSection(t, []labelPosting{
+			{name: "app", value: "a", streamID: 1, obj: "obj-a", section: 0, minTs: 10, maxTs: 20, shardBucket: 3},
+		}, nil)
+		defer closer()
+		selector := newBucketedStreamSelector(
+			[]*labels.Matcher{newMatcher(labels.MatchEqual, "app", "a")},
+			[]*labels.Matcher{newMatcher(labels.MatchEqual, "trace_id", "a"), newMatcher(labels.MatchEqual, "trace_id", "b")},
+		)
+
+		err := selector.open(t.Context(), sections, maxConcurrentSectionOpens)
+
+		require.EqualError(t, err, `index object index-object section 0: creating scanner readers: duplicate equal-predicate name "trace_id" ("a", "b"); PredicateBloomHits assumes distinct names`)
+	})
 }
 
 func TestStreamSelector_ScanUnbucketedRows(t *testing.T) {
@@ -1778,7 +1795,7 @@ func TestStreamSelector_ScanBucketedRows(t *testing.T) {
 		err := scanError(t.Context(), t, layout, sections, newMatcher(labels.MatchEqual, "app", "a"))
 
 		require.ErrorIs(t, err, ErrCorruptIndex)
-		require.EqualError(t, err, `postings section 0 of 1: corrupt index: label row for the label name "app" in obj-a section 0 has shard bucket span [40, 40], which does not fit the 32 buckets of the layout`)
+		require.EqualError(t, err, `index object index-object section 0: corrupt index: label row for the label name "app" in obj-a section 0 has shard bucket span [40, 40], which does not fit the 32 buckets of the layout`)
 	})
 
 	t.Run("returns an error when a row has a span outside a layout with fewer buckets", func(t *testing.T) {
@@ -1790,7 +1807,7 @@ func TestStreamSelector_ScanBucketedRows(t *testing.T) {
 		err := scanError(t.Context(), t, streams.MustShardLayoutFromBuckets(8), sections, newMatcher(labels.MatchEqual, "app", "a"))
 
 		require.ErrorIs(t, err, ErrCorruptIndex)
-		require.EqualError(t, err, `postings section 0 of 1: corrupt index: label row for the label name "app" in obj-a section 0 has shard bucket span [20, 20], which does not fit the 8 buckets of the layout`)
+		require.EqualError(t, err, `index object index-object section 0: corrupt index: label row for the label name "app" in obj-a section 0 has shard bucket span [20, 20], which does not fit the 8 buckets of the layout`)
 	})
 
 	t.Run("returns an error when a filter row has a span outside the layout", func(t *testing.T) {
@@ -1803,7 +1820,7 @@ func TestStreamSelector_ScanBucketedRows(t *testing.T) {
 		err := scanError(t.Context(), t, layout, sections, newMatcher(labels.MatchEqual, "app", "a"), newMatcher(labels.MatchNotEqual, "env", "dev"))
 
 		require.ErrorIs(t, err, ErrCorruptIndex)
-		require.EqualError(t, err, `postings section 0 of 1: corrupt index: label row for the label name "env" in obj-a section 0 has shard bucket span [40, 40], which does not fit the 32 buckets of the layout`)
+		require.EqualError(t, err, `index object index-object section 0: corrupt index: label row for the label name "env" in obj-a section 0 has shard bucket span [40, 40], which does not fit the 32 buckets of the layout`)
 	})
 
 	t.Run("returns the error of the context when it is canceled", func(t *testing.T) {
@@ -1826,8 +1843,8 @@ func TestStreamSelector_ScanBucketedRows(t *testing.T) {
 			withMatchers bool
 			wantErr      string
 		}{
-			{name: "returns the matcher reader error when the scanner has no matcher reader", wantErr: "match labels reader not provided"},
-			{name: "returns the filter reader error when the scanner has no filter reader", withMatchers: true, wantErr: "label streams reader not provided"},
+			{name: "returns the matcher reader error when the scanner has no matcher reader", wantErr: "index object index-object section 0: match labels reader not provided"},
+			{name: "returns the filter reader error when the scanner has no filter reader", withMatchers: true, wantErr: "index object index-object section 0: label streams reader not provided"},
 		} {
 			t.Run(test.name, func(t *testing.T) {
 				sections, closer := buildLabelBloomSection(t, []labelPosting{
@@ -1917,7 +1934,7 @@ func TestStreamSelector_ScanBucketedRows(t *testing.T) {
 
 		err := scanError(t.Context(), t, layout, sections, newMatcher(labels.MatchRegexp, "app", "a|b"))
 
-		require.EqualError(t, err, `postings section 1 of 2: corrupt index: label row for the label name "app" in obj-a section 0 has shard bucket span [40, 40], which does not fit the 32 buckets of the layout`)
+		require.EqualError(t, err, `index object index-object section 1: corrupt index: label row for the label name "app" in obj-a section 0 has shard bucket span [40, 40], which does not fit the 32 buckets of the layout`)
 	})
 
 	t.Run("names the second postings section when its filter row has a corrupt span", func(t *testing.T) {
@@ -1928,7 +1945,7 @@ func TestStreamSelector_ScanBucketedRows(t *testing.T) {
 
 		err := scanError(t.Context(), t, layout, sections, newMatcher(labels.MatchEqual, "app", "a"), newMatcher(labels.MatchNotEqual, "env", "dev"))
 
-		require.EqualError(t, err, `postings section 1 of 2: corrupt index: label row for the label name "env" in obj-a section 0 has shard bucket span [40, 40], which does not fit the 32 buckets of the layout`)
+		require.EqualError(t, err, `index object index-object section 1: corrupt index: label row for the label name "env" in obj-a section 0 has shard bucket span [40, 40], which does not fit the 32 buckets of the layout`)
 	})
 
 	t.Run("lists no section when there is no matcher", func(t *testing.T) {
@@ -2323,7 +2340,8 @@ func buildLabelBloomSection(t testing.TB, labelsIn []labelPosting, bloomsIn []bl
 
 // openPostingsSections flushes the builders into a single object, each builder
 // producing its own physical postings section, and opens every postings section
-// the object contains.
+// the object contains. The section at position i of the object gets the reference
+// of the object index-object and the section index i.
 func openPostingsSections(ctx context.Context, t testing.TB, builders ...*postings.Builder) ([]*postings.Section, func()) {
 	t.Helper()
 	objBuilder := dataobj.NewBuilder(nil)
@@ -2334,11 +2352,11 @@ func openPostingsSections(ctx context.Context, t testing.TB, builders ...*postin
 	require.NoError(t, err)
 
 	var secs []*postings.Section
-	for _, s := range obj.Sections() {
+	for i, s := range obj.Sections() {
 		if !postings.CheckSection(s) {
 			continue
 		}
-		sec, err := postings.Open(ctx, s)
+		sec, err := postings.Open(ctx, s, postings.SectionRef{ObjectPath: "index-object", SectionIndex: int64(i)})
 		require.NoError(t, err)
 		secs = append(secs, sec)
 	}

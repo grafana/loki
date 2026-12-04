@@ -632,6 +632,30 @@ func TestValidateShardBucketSpans(t *testing.T) {
 	})
 }
 
+func TestOpen(t *testing.T) {
+	t.Run("keeps the reference that it receives", func(t *testing.T) {
+		b := NewBuilder(nil, 0, 0, 1<<20)
+		b.ObserveLabelPosting(LabelObservation{ObjectPath: "/o", SectionIndex: 0, ColumnName: "env", LabelValue: "prod", StreamID: 1, Time: At(time.Unix(0, 0).UTC())})
+		obj, closer := flushToObject(t, b)
+		t.Cleanup(func() { _ = closer.Close() })
+		ref := SectionRef{ObjectPath: "index/obj-a", SectionIndex: 4}
+
+		var section *dataobj.Section
+		for _, s := range obj.Sections() {
+			if CheckSection(s) {
+				section = s
+				break
+			}
+		}
+		require.NotNil(t, section)
+
+		got, err := Open(t.Context(), section, ref)
+
+		require.NoError(t, err)
+		require.Equal(t, ref, got.Ref())
+	})
+}
+
 func TestNewScannerReaders_ShardBucketSpans(t *testing.T) {
 	t.Run("returns an error when it projects the spans of a section that lacks the span columns", func(t *testing.T) {
 		section := withoutColumns(openLabelSection(t, true), ColumnTypeMinShardBucket, ColumnTypeMaxShardBucket)
@@ -949,7 +973,7 @@ func flushAndOpenSections(t *testing.T, b *Builder) []*Section {
 		if !CheckSection(s) {
 			continue
 		}
-		sec, err := Open(context.Background(), s)
+		sec, err := Open(context.Background(), s, SectionRef{})
 		require.NoError(t, err)
 		sections = append(sections, sec)
 	}
