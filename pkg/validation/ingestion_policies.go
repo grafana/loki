@@ -20,6 +20,7 @@ import (
 	"github.com/grafana/loki/v3/pkg/distributor/shardstreams"
 	"github.com/grafana/loki/v3/pkg/logql/syntax"
 	"github.com/grafana/loki/v3/pkg/util/flagext"
+	"github.com/grafana/loki/v3/pkg/util/grpcmeta"
 )
 
 const (
@@ -235,16 +236,7 @@ func injectIntoGRPCRequest(ctx context.Context) (context.Context, error) {
 		return ctx, nil
 	}
 
-	// Inject into gRPC metadata
-	md, ok := metadata.FromOutgoingContext(ctx)
-	if !ok {
-		md = metadata.New(map[string]string{})
-	}
-	md = md.Copy()
-	md.Set(lowerIngestionPolicyHeaderName, policy)
-	newCtx := metadata.NewOutgoingContext(ctx, md)
-
-	return newCtx, nil
+	return grpcmeta.SetOutgoing(ctx, lowerIngestionPolicyHeaderName, policy), nil
 }
 
 // ClientIngestionPolicyInterceptor is a gRPC unary client interceptor that propagates the ingestion policy
@@ -268,18 +260,7 @@ func StreamClientIngestionPolicyInterceptor(ctx context.Context, desc *grpc.Stre
 }
 
 func extractFromGRPCRequest(ctx context.Context) (context.Context, error) {
-	md, ok := metadata.FromIncomingContext(ctx)
-	if !ok {
-		// No metadata, just return as is
-		return ctx, nil
-	}
-
-	headerValues, ok := md[lowerIngestionPolicyHeaderName]
-	if !ok {
-		// No ingestion policy header in metadata, just return context
-		return ctx, nil
-	}
-
+	headerValues := metadata.ValueFromIncomingContext(ctx, lowerIngestionPolicyHeaderName)
 	if len(headerValues) == 0 {
 		return ctx, nil
 	}

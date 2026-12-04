@@ -10,6 +10,7 @@ import (
 	"google.golang.org/grpc/metadata"
 
 	"github.com/grafana/loki/v3/pkg/labelaccess/types"
+	"github.com/grafana/loki/v3/pkg/util/grpcmeta"
 )
 
 const (
@@ -29,12 +30,6 @@ func injectIntoGRPCRequest(ctx context.Context) (context.Context, error) {
 		)
 	}
 
-	// inject into GRPC metadata
-	md, ok := metadata.FromOutgoingContext(ctx)
-	if !ok {
-		md = metadata.New(map[string]string{})
-	}
-	md = md.Copy()
 	var headerValues []string
 	for instanceName, policies := range labelPolicySet {
 		for _, policy := range policies {
@@ -45,10 +40,7 @@ func injectIntoGRPCRequest(ctx context.Context) (context.Context, error) {
 			headerValues = append(headerValues, encoded)
 		}
 	}
-	md.Set(lowerLBACHeaderName, headerValues...)
-	newCtx := metadata.NewOutgoingContext(ctx, md)
-
-	return newCtx, nil
+	return grpcmeta.SetOutgoing(ctx, lowerLBACHeaderName, headerValues...), nil
 }
 
 // ClientLBACInterceptor propagates the LBAC headers from the context to gRPC metadata, which eventually ends up as a HTTP2 header.
@@ -74,15 +66,8 @@ func StreamClientLBACInterceptor(ctx context.Context, desc *grpc.StreamDesc, cc 
 
 // extractFromGRPCRequest takes the LBAC config from the GRPC metadata and puts it in the context
 func extractFromGRPCRequest(ctx context.Context) (context.Context, error) {
-
-	md, ok := metadata.FromIncomingContext(ctx)
-	if !ok {
-		// No metadata, just return as is
-		return ctx, nil
-	}
-
-	headerValues, ok := md[lowerLBACHeaderName]
-	if !ok {
+	headerValues := metadata.ValueFromIncomingContext(ctx, lowerLBACHeaderName)
+	if headerValues == nil {
 		// No LBAC metadata found, just return context
 		return ctx, nil
 	}

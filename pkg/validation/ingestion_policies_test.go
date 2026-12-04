@@ -11,6 +11,7 @@ import (
 	"github.com/prometheus/prometheus/model/labels"
 	"github.com/stretchr/testify/require"
 	"github.com/twmb/franz-go/pkg/kgo"
+	"google.golang.org/grpc/metadata"
 
 	"github.com/grafana/loki/v3/pkg/distributor/shardstreams"
 	"github.com/grafana/loki/v3/pkg/util/flagext"
@@ -536,6 +537,48 @@ func TestGRPCIngestionPolicy(t *testing.T) {
 		// Should be empty
 		policy := ExtractIngestionPolicyContext(ctx2)
 		require.Empty(t, policy)
+	})
+}
+
+func TestGRPCIngestionPolicyMetadata(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		md   metadata.MD
+	}{
+		{name: "no outgoing metadata"},
+		{name: "other outgoing keys", md: metadata.Pairs("x-foo", "bar")},
+		{name: "existing outgoing key", md: metadata.Pairs(lowerIngestionPolicyHeaderName, "old")},
+		{name: "existing mixed-case outgoing key", md: metadata.MD{HTTPHeaderIngestionPolicyKey: {"old"}}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := InjectIngestionPolicyContext(t.Context(), "test-policy")
+			if tt.md != nil {
+				ctx = metadata.NewOutgoingContext(ctx, tt.md)
+			}
+
+			ctx, err := injectIntoGRPCRequest(ctx)
+			require.NoError(t, err)
+			out, _ := metadata.FromOutgoingContext(ctx)
+			require.Equal(t, []string{"test-policy"}, out.Get(lowerIngestionPolicyHeaderName))
+
+			got, err := extractFromGRPCRequest(metadata.NewIncomingContext(t.Context(), out))
+			require.NoError(t, err)
+			require.Equal(t, "test-policy", ExtractIngestionPolicyContext(got))
+		})
+	}
+
+	t.Run("mixed-case incoming key", func(t *testing.T) {
+		ctx := metadata.NewIncomingContext(t.Context(), metadata.MD{HTTPHeaderIngestionPolicyKey: {"test-policy"}})
+		got, err := extractFromGRPCRequest(ctx)
+		require.NoError(t, err)
+		require.Equal(t, "test-policy", ExtractIngestionPolicyContext(got))
+	})
+
+	t.Run("empty incoming value is ignored", func(t *testing.T) {
+		ctx := metadata.NewIncomingContext(t.Context(), metadata.Pairs(lowerIngestionPolicyHeaderName, ""))
+		got, err := extractFromGRPCRequest(ctx)
+		require.NoError(t, err)
+		require.Empty(t, ExtractIngestionPolicyContext(got))
 	})
 }
 

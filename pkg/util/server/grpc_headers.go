@@ -6,8 +6,12 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/metadata"
 
+	"github.com/grafana/loki/v3/pkg/util/grpcmeta"
 	"github.com/grafana/loki/v3/pkg/util/httpreq"
 )
+
+// Lowercase so metadata lookups take the exact-match path.
+const lowerDisablePipelineWrappersHeaderName = "x-loki-disable-pipeline-wrappers"
 
 func injectHTTPHeadersIntoGRPCRequest(ctx context.Context) context.Context {
 	header := httpreq.ExtractHeader(ctx, httpreq.LokiDisablePipelineWrappersHeader)
@@ -15,25 +19,11 @@ func injectHTTPHeadersIntoGRPCRequest(ctx context.Context) context.Context {
 		return ctx
 	}
 
-	// inject into GRPC metadata
-	md, ok := metadata.FromOutgoingContext(ctx)
-	if !ok {
-		md = metadata.New(map[string]string{})
-	}
-	md = md.Copy()
-	md.Set(httpreq.LokiDisablePipelineWrappersHeader, header)
-
-	return metadata.NewOutgoingContext(ctx, md)
+	return grpcmeta.SetOutgoing(ctx, lowerDisablePipelineWrappersHeaderName, header)
 }
 
 func extractHTTPHeadersFromGRPCRequest(ctx context.Context) context.Context {
-	md, ok := metadata.FromIncomingContext(ctx)
-	if !ok {
-		// No metadata, just return as is
-		return ctx
-	}
-
-	headerValues := md.Get(httpreq.LokiDisablePipelineWrappersHeader)
+	headerValues := metadata.ValueFromIncomingContext(ctx, lowerDisablePipelineWrappersHeaderName)
 	if len(headerValues) == 0 {
 		return ctx
 	}
