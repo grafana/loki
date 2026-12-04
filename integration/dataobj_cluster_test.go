@@ -131,6 +131,7 @@ func startDataObjCluster(t *testing.T, options ...dataObjClusterOption) *dataObj
 				"-dataobj.builder.partition-id=0", // the fake Kafka's only partition
 				"-dataobj.builder.idle-flush-timeout=1s",
 				"-dataobj.builder.max-builder-age=1s",
+				"-limits.dataobj-builder-enabled=true",
 			)...,
 		)
 	)
