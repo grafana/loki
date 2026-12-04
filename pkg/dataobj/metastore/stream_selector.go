@@ -37,10 +37,14 @@ type SectionStreams struct {
 //
 // A streamSelector works in one of two modes:
 //
-//   - An unbucketed selector reads the label rows that overlap an optional bucket range.
-//     [streamSelector.scanUnbucketedRows] accepts only it.
-//   - A bucketed selector reads every label row with its shard bucket span.
+//   - An unbucketed stream selector reads the label rows that overlap an optional shard bucket
+//     range. [streamSelector.scanUnbucketedRows] accepts only it.
+//   - A bucketed stream selector reads every label row with its shard bucket span.
 //     [streamSelector.scanBucketedRows] accepts only it.
+//
+// Each scan reads the label rows or the predicate admissions once. A second scan returns an error.
+// A scan with nothing to read is the exception. That is the label row scan without selectors, and
+// the admission scan without equality predicates. Close and open the stream selector to scan again.
 type streamSelector struct {
 	// selectors are the filters and the matchers of the stream selector.
 	selectors []*labels.Matcher
@@ -48,8 +52,8 @@ type streamSelector struct {
 	// prune a section.
 	equalNonEmptyPredicates []*labels.Matcher
 
-	// bucketRange prunes the label rows to read. A nil range does not filter by bucket range. A
-	// bucketed selector has no bucket range.
+	// bucketRange prunes the label rows to read. A nil range reads every label row. A bucketed
+	// stream selector has no shard bucket range.
 	bucketRange *postings.ShardBucketRange
 
 	// bucketed selects the bucketed mode. The readers then read the shard bucket span of the label
@@ -61,23 +65,35 @@ type streamSelector struct {
 	scanners         []*postings.Scanner
 	stats            *statsTracker
 	opened           bool
+
+	// rowsScanned is true after a scan of the label rows starts. admissionsScanned is the same for
+	// the predicate admissions. Each stays true when its scan fails. A scan consumes the readers of
+	// the scanners, so a second scan would give an incomplete answer and no error. close resets both.
+	rowsScanned, admissionsScanned bool
 }
 
 // newUnbucketedStreamSelector returns an unbucketed streamSelector. A nil bucketRange reads every
-// label row. [streamSelector.scanUnbucketedRows] accepts only such a selector.
+// label row. [streamSelector.scanUnbucketedRows] accepts only such a stream selector.
 func newUnbucketedStreamSelector(selectors, predicates []*labels.Matcher, bucketRange *postings.ShardBucketRange) *streamSelector {
 	return &streamSelector{selectors: selectors, equalNonEmptyPredicates: equalNonEmptyPredicates(predicates), bucketRange: bucketRange}
 }
 
-// newBucketedStreamSelector returns a bucketed streamSelector. It has no bucket range, and its
+// newBucketedStreamSelector returns a bucketed streamSelector. It has no shard bucket range, and its
 // readers project the shard bucket span of the label rows. [streamSelector.scanBucketedRows]
-// accepts only such a selector.
-//
-// Its open method returns an error for a postings section that lacks the shard bucket span columns.
+// accepts only such a stream selector.
 func newBucketedStreamSelector(selectors, predicates []*labels.Matcher) *streamSelector {
 	return &streamSelector{selectors: selectors, equalNonEmptyPredicates: equalNonEmptyPredicates(predicates), bucketed: true}
 }
 
+// open creates and opens the readers of each postings section. It does nothing when the stream
+// selector is open already.
+//
+// It returns an error for a postings section with an invalid shard bucket span column. A span
+// column is invalid when it is missing. It is also invalid when it does not hold one value for each
+// label row. A section without label rows is always valid.
+//
+// A bucketed stream selector reads the span columns. An unbucketed one reads them when it has a
+// shard bucket range. A stream selector that does not read them accepts any section.
 func (s *streamSelector) open(ctx context.Context, sections []*postings.Section, maxConcurrency int) error {
 	if s.opened {
 		return nil
@@ -90,16 +106,6 @@ func (s *streamSelector) open(ctx context.Context, sections []*postings.Section,
 	filters, matchers := s.splitFiltersAndMatchers()
 	if len(matchers) == 0 {
 		return fmt.Errorf("stream selector requires at least one non-filter matcher")
-	}
-
-	// A section without the span columns reads every span as 0. The bucketed scan would then lose
-	// the streams of the other shard buckets and return no error.
-	if s.bucketed {
-		for i, section := range sections {
-			if err := postings.ValidateShardBucketSpans(section); err != nil {
-				return fmt.Errorf("postings section %d of %d: %w", i, len(sections), err)
-			}
-		}
 	}
 
 	var err error
@@ -137,10 +143,10 @@ func (s *streamSelector) open(ctx context.Context, sections []*postings.Section,
 				s.bucketed,
 			)
 			if err != nil {
-				return fmt.Errorf("creating postings scanner readers: %w", err)
+				return fmt.Errorf("postings section %d of %d: creating scanner readers: %w", i, len(sections), err)
 			}
 			if err := readers.Open(groupCtx); err != nil {
-				return fmt.Errorf("opening postings scanner readers: %w", err)
+				return fmt.Errorf("postings section %d of %d: opening scanner readers: %w", i, len(sections), err)
 			}
 			s.scanners[i] = postings.NewScanner(section, readers)
 			return nil
@@ -164,6 +170,7 @@ func (s *streamSelector) close() error {
 	}
 	s.scanners = nil
 	s.opened = false
+	s.rowsScanned, s.admissionsScanned = false, false
 	return errors.Join(errs...)
 }
 
@@ -197,7 +204,8 @@ func (s *streamSelector) selectStreams(ctx context.Context, start, end time.Time
 // scanUnbucketedRows reads the label rows of the matchers and the filters of the stream selector. It
 // does not depend on the time window or on the equality predicates.
 //
-// It returns an error when the stream selector comes from [newBucketedStreamSelector].
+// It returns an error when the stream selector comes from [newBucketedStreamSelector]. It returns
+// an error when the stream selector already scanned the label rows, even when that scan failed.
 func (s *streamSelector) scanUnbucketedRows(ctx context.Context) (*selectorRowScan, error) {
 	if !s.opened {
 		return nil, fmt.Errorf("stream selector not opened")
@@ -217,7 +225,8 @@ func (s *streamSelector) scanUnbucketedRows(ctx context.Context) (*selectorRowSc
 // returns what they match in each shard bucket of layout.
 //
 // It returns an error when the stream selector does not come from [newBucketedStreamSelector]. It
-// returns [ErrCorruptIndex] when a label row has an invalid shard bucket span.
+// returns an error when the stream selector already scanned the label rows, even when that scan
+// failed. It returns [ErrCorruptIndex] when a label row has an invalid shard bucket span.
 //
 // The layout must be the shard layout of the index objects. With another layout, a hash range
 // selects the wrong shard buckets. The scan detects this only when a span does not fit the layout.
@@ -242,6 +251,10 @@ func (s *streamSelector) scanRows(ctx context.Context, rs rowScan) error {
 	if len(s.compiledMatchers) == 0 {
 		return nil
 	}
+	if s.rowsScanned {
+		return fmt.Errorf("stream selector already scanned the label rows")
+	}
+	s.rowsScanned = true
 
 	for i, scanner := range s.scanners {
 		if err := rs.scanMatcherRows(ctx, scanner); err != nil {
@@ -274,6 +287,9 @@ func wrapErrWithPostingsSection(err error, index, count int) error {
 
 // scanPredicateAdmissions reads the answer of the postings sections to each equality predicate of
 // the request. It does not depend on the selectors or on the time window.
+//
+// It returns an error when the stream selector already scanned the predicate admissions, even when
+// that scan failed.
 func (s *streamSelector) scanPredicateAdmissions(ctx context.Context) (predicateAdmissions, error) {
 	if !s.opened {
 		return nil, fmt.Errorf("stream selector not opened")
@@ -281,6 +297,10 @@ func (s *streamSelector) scanPredicateAdmissions(ctx context.Context) (predicate
 	if len(s.equalNonEmptyPredicates) == 0 {
 		return nil, nil
 	}
+	if s.admissionsScanned {
+		return nil, fmt.Errorf("stream selector already scanned the predicate admissions")
+	}
+	s.admissionsScanned = true
 
 	predicateBloomHits := make([]map[postings.SectionRef]map[postings.PredicateValue]struct{}, len(s.scanners))
 	predicateLabelNameHits := make([]map[postings.SectionRef]map[string]struct{}, len(s.scanners))

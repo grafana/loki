@@ -632,6 +632,24 @@ func TestValidateShardBucketSpans(t *testing.T) {
 	})
 }
 
+func TestNewScannerReaders_ShardBucketSpans(t *testing.T) {
+	t.Run("returns an error when it projects the spans of a section that lacks the span columns", func(t *testing.T) {
+		section := withoutColumns(openLabelSection(t, true), ColumnTypeMinShardBucket, ColumnTypeMaxShardBucket)
+
+		_, err := NewScannerReaders(section, nil, nil, nil, nil, nil, nil, true)
+
+		require.EqualError(t, err, "validate shard bucket spans: postings section has no min_shard_bucket column")
+	})
+
+	t.Run("returns no error when it does not project the spans of a section that lacks the span columns", func(t *testing.T) {
+		section := withoutColumns(openLabelSection(t, true), ColumnTypeMinShardBucket, ColumnTypeMaxShardBucket)
+
+		_, err := NewScannerReaders(section, nil, nil, nil, nil, nil, nil, false)
+
+		require.NoError(t, err)
+	})
+}
+
 func TestReader_Open(t *testing.T) {
 	b := NewBuilder(nil, 0, 0, 1<<20)
 	ts := time.Unix(0, 0)

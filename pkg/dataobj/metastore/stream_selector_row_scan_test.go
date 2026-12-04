@@ -804,8 +804,9 @@ func newSelectorFiltersOf(t *testing.T, filters ...*labels.Matcher) selectorFilt
 	return newSelectorFilters(compiled)
 }
 
-// newSelectorRowScanOf returns an empty scan for matcherCount matchers and filterCount filters. The
-// scan reads the filters by index only, so their label names do not matter.
+// newSelectorRowScanOf returns an empty scan for matcherCount matchers and filterCount filters.
+// Filter i is filter<i>!="x". A filter row finds its filter by label name, so a row for filter i
+// must have the name filter<i>.
 func newSelectorRowScanOf(t *testing.T, matcherCount, filterCount int) *selectorRowScan {
 	t.Helper()
 

@@ -156,7 +156,7 @@ Two scans read the label rows:
 |---|---|---|
 | Label rows it reads | Those that overlap the shard bucket range of one request | All, with no shard bucket range |
 | Scans it keeps | One | One for each shard bucket |
-| Requests it answers | One | Any hash range, time window and equality predicates |
+| Requests it answers | Any time window and equality predicates, for the shard bucket range that it read | Any hash range, time window and equality predicates |
 
 The bucketed scan adds a label row to the scan of every shard bucket that its span covers.
 A request unions the shard buckets that its hash range covers:
@@ -188,7 +188,7 @@ So the scan combines the filter rows of all shard buckets before it evaluates th
 filter rows of shard bucket 3  ──┐
 filter rows of shard bucket 4  ──┤        for each logs section and filter:
 ...                              ├─► OR ─► the streams that have the label, ─► every shard bucket scan
-filter rows of shard bucket 20 ──┘         the streams that pass the filter
+filter rows of shard bucket 20 ──┘         the streams whose value satisfies the filter
 ```
 
 A filter row counts in two ways:
@@ -209,8 +209,8 @@ The scan skips a filter row when no shard bucket of its span selects its logs se
 - It is a subset of what the unbucketed scan lists for the same hash range.
   The unbucketed scan misses the filter rows outside its range, so it can keep a stream that they
   drop.
-- It lists every stream in a shard bucket of the hash range that matches the stream selector and has
-  a label row of a selector whose time range overlaps the time window.
+- It lists every stream that is in a shard bucket of the hash range and matches the stream selector.
+  The stream also needs a label row of a selector whose time range overlaps the time window.
   This holds in each logs section that stays after step 4.
 - It can list streams outside the hash range.
   The range can cover only part of its first and last shard buckets.

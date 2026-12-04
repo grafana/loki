@@ -107,8 +107,11 @@ func (m *selectorSectionMatch) streamsInTimeWindow(window requestTimeWindow) (st
 // It does not depend on the time window, the hash range, or the equality predicates of a request.
 // One value answers every request with the same stream selector.
 //
-// Bucket b holds the label rows whose shard bucket span covers b. A row that spans several buckets
-// sits in each of them. The value is immutable once built.
+// Bucket b holds the matcher rows whose shard bucket span covers b. It also holds the time ranges of
+// the filter rows that cover b. Two sets of streams come from the filter rows of every shard bucket.
+// One set has the streams with the label of a filter. The other has the streams whose label value
+// satisfies the filter. A matcher row that spans several buckets sits in each of them. The value is
+// immutable once built.
 type bucketedSelectorSectionMatches struct {
 	layout streams.ShardLayout
 
@@ -123,8 +126,9 @@ type bucketedSelectorSectionMatches struct {
 // It applies the equality predicates and the time window to each shard bucket of the hash range
 // alone. Then it unions the shard buckets.
 //
-// A shard bucket sees only the label rows that cover it. A stream is kept when some shard bucket of
-// the hash range lists it, and the stream:
+// A shard bucket lists the streams of the matcher rows that cover it. A stream lacks the label of a
+// filter only when no filter row of any shard bucket lists it. A stream is kept when some shard
+// bucket of the hash range lists it, and the stream:
 //
 //   - Passes every selector. A stream that lacks the label of a filter passes it without a label row.
 //   - Has a label row of a selector whose time range overlaps the time window.
@@ -132,7 +136,7 @@ type bucketedSelectorSectionMatches struct {
 // The result can include streams outside the hash range. A label row that covers a shard bucket of
 // the range can list streams of other shard buckets.
 //
-// The result is a subset of what [streamSelector.selectStreams] returns when its bucket range
+// The result is a subset of what [streamSelector.selectStreams] returns when its shard bucket range
 // covers the same shard buckets.
 //
 // It returns an error when the first hash of hashRange is after its last hash.

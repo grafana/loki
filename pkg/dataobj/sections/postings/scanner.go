@@ -124,8 +124,9 @@ type ShardBucketRange struct {
 // rows only when projectShardBucketSpans is true. Otherwise [LabelRow] reports
 // zero for the span. The projection reads two more columns of every label row.
 //
-// A section without the span columns also reports zero, and the readers return no error.
-// [ValidateShardBucketSpans] tells whether a section has them.
+// When projectShardBucketSpans is true, NewScannerReaders returns an error for a section that has
+// label rows and an invalid span column. [ValidateShardBucketSpans] defines the rule. Without the
+// check, a section without the span columns would report zero for every span.
 //
 // A scan with these readers keeps every matching stream inside the range. It
 // can also return streams outside the range, for two reasons:
@@ -147,6 +148,12 @@ func NewScannerReaders(
 	bucketRange *ShardBucketRange,
 	projectShardBucketSpans bool,
 ) (*ScannerReaders, error) {
+	if projectShardBucketSpans {
+		if err := ValidateShardBucketSpans(sec); err != nil {
+			return nil, err
+		}
+	}
+
 	readers := &ScannerReaders{}
 
 	kindCol := sectionColumn(sec, ColumnTypeKind)
@@ -593,11 +600,9 @@ func matcherLabelNamesPredicate(kindCol, nameCol *Column, matchers []*labels.Mat
 	}
 }
 
-// ValidateShardBucketSpans returns an error when sec has label rows and a span column is missing or
-// does not hold one value for each label row. It does not check the span values. A section with no
-// label row passes.
-//
-// A section that fails reports no usable [LabelRow.MinShardBucket] and [LabelRow.MaxShardBucket].
+// ValidateShardBucketSpans returns an error when sec has label rows and a span column is invalid. A
+// span column is invalid when it is missing. It is also invalid when it does not hold one value for
+// each label row. The function does not check the span values. A section with no label row passes.
 func ValidateShardBucketSpans(sec *Section) error {
 	col := sectionColumn(sec, ColumnTypeLabelValue)
 	if col == nil {

@@ -1591,6 +1591,76 @@ func TestStreamSelector_ScanUnbucketedRows(t *testing.T) {
 	})
 }
 
+func TestStreamSelector_ScanPredicateAdmissions(t *testing.T) {
+	t.Run("returns an error when the selector scanned the predicate admissions already", func(t *testing.T) {
+		sections, closer := buildLabelBloomSection(t,
+			[]labelPosting{{name: "app", value: "a", streamID: 1, obj: "obj-a", section: 0, minTs: 10, maxTs: 20}},
+			[]bloomPosting{{columnName: "trace_id", values: []string{"abc"}, streamID: 1, obj: "obj-a", section: 0}},
+		)
+		defer closer()
+		selector := newUnbucketedStreamSelector(
+			[]*labels.Matcher{newMatcher(labels.MatchEqual, "app", "a")},
+			[]*labels.Matcher{newMatcher(labels.MatchEqual, "trace_id", "abc")},
+			nil,
+		)
+		require.NoError(t, selector.open(t.Context(), sections, maxConcurrentSectionOpens))
+		t.Cleanup(func() { require.NoError(t, selector.close()) })
+		_, err := selector.scanPredicateAdmissions(t.Context())
+		require.NoError(t, err)
+
+		_, err = selector.scanPredicateAdmissions(t.Context())
+
+		require.EqualError(t, err, "stream selector already scanned the predicate admissions")
+	})
+
+	t.Run("returns an error when the selector scans the predicate admissions again after a scan failed", func(t *testing.T) {
+		sections, closer := buildLabelBloomSection(t,
+			[]labelPosting{{name: "app", value: "a", streamID: 1, obj: "obj-a", section: 0, minTs: 10, maxTs: 20}},
+			[]bloomPosting{{columnName: "trace_id", values: []string{"abc"}, streamID: 1, obj: "obj-a", section: 0}},
+		)
+		defer closer()
+		selector := newUnbucketedStreamSelector(
+			[]*labels.Matcher{newMatcher(labels.MatchEqual, "app", "a")},
+			[]*labels.Matcher{newMatcher(labels.MatchEqual, "trace_id", "abc")},
+			nil,
+		)
+		require.NoError(t, selector.open(t.Context(), sections, maxConcurrentSectionOpens))
+		t.Cleanup(func() { require.NoError(t, selector.close()) })
+		canceled, cancel := context.WithCancel(t.Context())
+		cancel()
+		_, err := selector.scanPredicateAdmissions(canceled)
+		require.ErrorIs(t, err, context.Canceled)
+
+		_, err = selector.scanPredicateAdmissions(t.Context())
+
+		require.EqualError(t, err, "stream selector already scanned the predicate admissions")
+	})
+
+	t.Run("scans the predicate admissions again when the selector is closed and opened again", func(t *testing.T) {
+		sections, closer := buildLabelBloomSection(t,
+			[]labelPosting{{name: "app", value: "a", streamID: 1, obj: "obj-a", section: 0, minTs: 10, maxTs: 20}},
+			[]bloomPosting{{columnName: "trace_id", values: []string{"abc"}, streamID: 1, obj: "obj-a", section: 0}},
+		)
+		defer closer()
+		selector := newUnbucketedStreamSelector(
+			[]*labels.Matcher{newMatcher(labels.MatchEqual, "app", "a")},
+			[]*labels.Matcher{newMatcher(labels.MatchEqual, "trace_id", "abc")},
+			nil,
+		)
+		require.NoError(t, selector.open(t.Context(), sections, maxConcurrentSectionOpens))
+		_, err := selector.scanPredicateAdmissions(t.Context())
+		require.NoError(t, err)
+		require.NoError(t, selector.close())
+		require.NoError(t, selector.open(t.Context(), sections, maxConcurrentSectionOpens))
+		t.Cleanup(func() { require.NoError(t, selector.close()) })
+
+		again, err := selector.scanPredicateAdmissions(t.Context())
+
+		require.NoError(t, err)
+		require.True(t, again.admitSection(postings.SectionRef{ObjectPath: "obj-a", SectionIndex: 0}))
+	})
+}
+
 func TestStreamSelector_ScanBucketedRows(t *testing.T) {
 	layout := streams.DefaultShardLayout()
 	scan := func(t *testing.T, sections []*postings.Section, matchers ...*labels.Matcher) *bucketedSelectorSectionMatches {
@@ -1899,6 +1969,58 @@ func TestStreamSelector_ScanBucketedRows(t *testing.T) {
 			})
 		}
 	})
+
+	t.Run("returns an error when the selector scanned the label rows already", func(t *testing.T) {
+		sections, closer := buildLabelBloomSection(t, []labelPosting{
+			{name: "app", value: "a", streamID: 1, obj: "obj-a", section: 0, minTs: 10, maxTs: 20, shardBucket: 3},
+		}, nil)
+		defer closer()
+		selector := newBucketedStreamSelector([]*labels.Matcher{newMatcher(labels.MatchEqual, "app", "a")}, nil)
+		require.NoError(t, selector.open(t.Context(), sections, maxConcurrentSectionOpens))
+		t.Cleanup(func() { require.NoError(t, selector.close()) })
+		first, err := selector.scanBucketedRows(t.Context(), layout)
+		require.NoError(t, err)
+		require.Len(t, inBuckets(first, 3, 3), 1)
+
+		_, err = selector.scanBucketedRows(t.Context(), layout)
+
+		require.EqualError(t, err, "stream selector already scanned the label rows")
+	})
+
+	t.Run("returns an error when the selector scans again after a scan failed", func(t *testing.T) {
+		sections, closer := buildLabelBloomSection(t, []labelPosting{
+			{name: "app", value: "a", streamID: 1, obj: "obj-a", section: 0, minTs: 10, maxTs: 20, shardBucket: 40},
+		}, nil)
+		defer closer()
+		selector := newBucketedStreamSelector([]*labels.Matcher{newMatcher(labels.MatchEqual, "app", "a")}, nil)
+		require.NoError(t, selector.open(t.Context(), sections, maxConcurrentSectionOpens))
+		t.Cleanup(func() { require.NoError(t, selector.close()) })
+		_, err := selector.scanBucketedRows(t.Context(), layout)
+		require.ErrorIs(t, err, ErrCorruptIndex)
+
+		_, err = selector.scanBucketedRows(t.Context(), layout)
+
+		require.EqualError(t, err, "stream selector already scanned the label rows")
+	})
+
+	t.Run("scans the label rows again when the selector is closed and opened again", func(t *testing.T) {
+		sections, closer := buildLabelBloomSection(t, []labelPosting{
+			{name: "app", value: "a", streamID: 1, obj: "obj-a", section: 0, minTs: 10, maxTs: 20, shardBucket: 3},
+		}, nil)
+		defer closer()
+		selector := newBucketedStreamSelector([]*labels.Matcher{newMatcher(labels.MatchEqual, "app", "a")}, nil)
+		require.NoError(t, selector.open(t.Context(), sections, maxConcurrentSectionOpens))
+		_, err := selector.scanBucketedRows(t.Context(), layout)
+		require.NoError(t, err)
+		require.NoError(t, selector.close())
+		require.NoError(t, selector.open(t.Context(), sections, maxConcurrentSectionOpens))
+		t.Cleanup(func() { require.NoError(t, selector.close()) })
+
+		again, err := selector.scanBucketedRows(t.Context(), layout)
+
+		require.NoError(t, err)
+		require.Len(t, inBuckets(again, 3, 3), 1)
+	})
 }
 
 // BenchmarkStreamSelector_SelectStreams measures selectStreams. It builds the sections outside the
@@ -1988,15 +2110,15 @@ func benchmarkSelectStreams(b *testing.B, sections []*postings.Section, matchers
 
 // BenchmarkStreamSelector_Scans compares the unbucketed and the bucketed scan on one index object.
 //
-// The streams of a logs section lie in the order of their shard buckets, so the label row of one
+// The streams of a logs section lie in the order of their shard buckets. So the label row of one
 // stream has a span of one shard bucket. The regex_matcher case reads those rows. In
 // negative_matcher the matcher reads the rows of a label that every stream has. Each postings
-// section holds one such row for each logs section, and it spans every shard bucket. The filter
-// reads the rows of one stream.
+// section holds one such row for each logs section, and it spans most shard buckets. The filter
+// reads the pod rows. As in regex_matcher, each of them has a span of one shard bucket.
 //
 // A request asks for the streams of one shard bucket, of all shard buckets, or of each shard bucket
-// in turn. The unbucketed selector reads the label rows again for each request. The bucketed
-// selector reads them once, and answers each request from its matches.
+// in turn. The unbucketed stream selector reads the label rows again for each request. The bucketed
+// stream selector reads them once, and answers each request from its matches.
 //
 // The peak-heap-B metric is the peak heap of one operation. The retained-B metric is the heap that
 // the matches of one bucketed scan hold.
@@ -2109,10 +2231,11 @@ func benchmarkRun(b *testing.B, run func()) {
 }
 
 // benchmarkUnbucketedRequest opens an unbucketed stream selector, selects the streams of the shard
-// buckets in bucketRange, and closes the selector. A nil bucketRange selects every shard bucket.
+// buckets in bucketRange, and closes the stream selector. A nil bucketRange selects every shard
+// bucket.
 func benchmarkUnbucketedRequest(b *testing.B, sections []*postings.Section, matchers []*labels.Matcher, bucketRange *postings.ShardBucketRange) {
 	b.Helper()
-	ctx := context.Background()
+	ctx := b.Context()
 
 	selector := newUnbucketedStreamSelector(matchers, nil, bucketRange)
 	require.NoError(b, selector.open(ctx, sections, maxConcurrentSectionOpens))
@@ -2122,10 +2245,10 @@ func benchmarkUnbucketedRequest(b *testing.B, sections []*postings.Section, matc
 }
 
 // benchmarkBucketedScan opens a bucketed stream selector, scans the label rows, and closes the
-// selector.
+// stream selector.
 func benchmarkBucketedScan(b *testing.B, sections []*postings.Section, matchers []*labels.Matcher, layout streams.ShardLayout) *bucketedSelectorSectionMatches {
 	b.Helper()
-	ctx := context.Background()
+	ctx := b.Context()
 
 	selector := newBucketedStreamSelector(matchers, nil)
 	require.NoError(b, selector.open(ctx, sections, maxConcurrentSectionOpens))

@@ -354,8 +354,7 @@ func (r testRequest) String() string {
 }
 
 // newStreamSelectorTestScenario returns a random scenario. When sortedBuckets is true, stream IDs
-// follow the order of their shard buckets, as in a real logs section. A row with few streams then
-// has a narrow span.
+// follow the order of their shard buckets, as in a real logs section.
 func newStreamSelectorTestScenario(ctx context.Context, rng *rand.Rand, layout streams.ShardLayout, sortedBuckets bool) *streamSelectorTestScenario {
 	scenario := &streamSelectorTestScenario{ctx: ctx, layout: layout, streams: map[postings.SectionRef][]testStream{}}
 
@@ -490,8 +489,8 @@ func (s *streamSelectorTestScenario) labelRowOf(row testRow) postings.LabelRow {
 }
 
 // feedRows passes the label rows of the request to the scan, one postings section at a time. It
-// follows the read order of the stream selector. include drops rows, as a pushed down bucket range
-// does.
+// follows the read order of the stream selector. include drops rows, as a pushed down shard bucket
+// range does.
 func (s *streamSelectorTestScenario) feedRows(request testRequest, include func(postings.LabelRow) bool, scan rowScan) {
 	var values []*labels.Matcher
 	for _, m := range request.matchers {
@@ -588,8 +587,8 @@ func (s *streamSelectorTestScenario) bucketedMatches(request testRequest) *bucke
 // also needs a label row of a selector with a time range that overlaps the time window. A filter
 // accepts a row with any value.
 //
-// It reads the labels of the streams, not the rows of the bucketed matches. So it shares no logic
-// with the code that it checks.
+// It reads the labels of the streams, not the rows of the bucketed matches. So it does not reuse the
+// row scan code that it checks.
 func (s *streamSelectorTestScenario) streamsWithARowInWindow(request testRequest) map[postings.SectionRef][]int64 {
 	from, to := uint32(0), s.layout.Buckets()-1
 	if request.hashRange != nil {
