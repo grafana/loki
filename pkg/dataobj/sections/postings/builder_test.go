@@ -578,6 +578,102 @@ func TestCheckSection(t *testing.T) {
 	})
 }
 
+func TestValidateShardBucketSpans(t *testing.T) {
+	t.Run("accepts a section that has a span for every label row", func(t *testing.T) {
+		section := openLabelSection(t, true)
+
+		require.NoError(t, ValidateShardBucketSpans(section))
+	})
+
+	t.Run("accepts a section that has no label row", func(t *testing.T) {
+		section := openLabelSection(t, false)
+
+		require.NoError(t, ValidateShardBucketSpans(section))
+	})
+
+	t.Run("accepts a section that has no label row and lacks the columns of the spans", func(t *testing.T) {
+		section := withoutColumns(openLabelSection(t, false), ColumnTypeMinShardBucket, ColumnTypeMaxShardBucket)
+
+		require.NoError(t, ValidateShardBucketSpans(section))
+	})
+
+	t.Run("accepts a section that lacks the column of the label values", func(t *testing.T) {
+		section := withoutColumns(openLabelSection(t, false), ColumnTypeLabelValue)
+
+		require.NoError(t, ValidateShardBucketSpans(section))
+	})
+
+	t.Run("rejects a section that lacks the columns of the spans", func(t *testing.T) {
+		section := withoutColumns(openLabelSection(t, true), ColumnTypeMinShardBucket, ColumnTypeMaxShardBucket)
+
+		require.EqualError(t, ValidateShardBucketSpans(section), "validate shard bucket spans: postings section has no min_shard_bucket column")
+	})
+
+	t.Run("rejects a section that lacks the column of the maximum bucket", func(t *testing.T) {
+		section := withoutColumns(openLabelSection(t, true), ColumnTypeMaxShardBucket)
+
+		require.EqualError(t, ValidateShardBucketSpans(section), "validate shard bucket spans: postings section has no max_shard_bucket column")
+	})
+
+	t.Run("rejects a section whose span columns hold fewer values than it has label rows", func(t *testing.T) {
+		twoRows := openSectionWithLabelRows(t, 2)
+		oneRow := openSectionWithLabelRows(t, 1)
+		mixed := &Section{inner: twoRows.inner}
+		for _, column := range twoRows.columns {
+			if column.Type == ColumnTypeMinShardBucket || column.Type == ColumnTypeMaxShardBucket {
+				column = sectionColumn(oneRow, column.Type)
+			}
+			mixed.columns = append(mixed.columns, column)
+		}
+
+		err := ValidateShardBucketSpans(mixed)
+
+		require.EqualError(t, err, "validate shard bucket spans: postings section min_shard_bucket column holds 1 values for 2 rows")
+	})
+}
+
+func TestOpen(t *testing.T) {
+	t.Run("keeps the reference that it receives", func(t *testing.T) {
+		b := NewBuilder(nil, 0, 0, 1<<20)
+		b.ObserveLabelPosting(LabelObservation{ObjectPath: "/o", SectionIndex: 0, ColumnName: "env", LabelValue: "prod", StreamID: 1, Time: At(time.Unix(0, 0).UTC())})
+		obj, closer := flushToObject(t, b)
+		t.Cleanup(func() { _ = closer.Close() })
+		ref := SectionRef{ObjectPath: "index/obj-a", SectionIndex: 4}
+
+		var section *dataobj.Section
+		for _, s := range obj.Sections() {
+			if CheckSection(s) {
+				section = s
+				break
+			}
+		}
+		require.NotNil(t, section)
+
+		got, err := Open(t.Context(), section, ref)
+
+		require.NoError(t, err)
+		require.Equal(t, ref, got.Ref())
+	})
+}
+
+func TestNewScannerReaders_ShardBucketSpans(t *testing.T) {
+	t.Run("returns an error when it projects the spans of a section that lacks the span columns", func(t *testing.T) {
+		section := withoutColumns(openLabelSection(t, true), ColumnTypeMinShardBucket, ColumnTypeMaxShardBucket)
+
+		_, err := NewScannerReaders(section, nil, nil, nil, nil, nil, nil, true)
+
+		require.EqualError(t, err, "validate shard bucket spans: postings section has no min_shard_bucket column")
+	})
+
+	t.Run("returns no error when it does not project the spans of a section that lacks the span columns", func(t *testing.T) {
+		section := withoutColumns(openLabelSection(t, true), ColumnTypeMinShardBucket, ColumnTypeMaxShardBucket)
+
+		_, err := NewScannerReaders(section, nil, nil, nil, nil, nil, nil, false)
+
+		require.NoError(t, err)
+	})
+}
+
 func TestReader_Open(t *testing.T) {
 	b := NewBuilder(nil, 0, 0, 1<<20)
 	ts := time.Unix(0, 0)
@@ -877,7 +973,7 @@ func flushAndOpenSections(t *testing.T, b *Builder) []*Section {
 		if !CheckSection(s) {
 			continue
 		}
-		sec, err := Open(context.Background(), s)
+		sec, err := Open(context.Background(), s, SectionRef{})
 		require.NoError(t, err)
 		sections = append(sections, sec)
 	}
@@ -1138,4 +1234,56 @@ func readBatch(t *testing.T, sec *Section) *RecordBatch {
 	_, err = r.ReadRecordBatch(t.Context(), alloc, 1)
 	require.Equal(t, io.EOF, err, "sec holds more than 1024 rows")
 	return batch
+}
+
+// openLabelSection returns a postings section with one label row. When withLabelRow is false, it
+// holds one bloom row and no label row.
+func openLabelSection(t *testing.T, withLabelRow bool) *Section {
+	t.Helper()
+
+	b := NewBuilder(nil, 0, 0, 1<<20)
+	ts := time.Unix(0, 0).UTC()
+	if withLabelRow {
+		b.ObserveLabelPosting(LabelObservation{
+			ObjectPath: "/obj", SectionIndex: 0, ColumnName: "env", LabelValue: "prod",
+			StreamID: 1, Time: At(ts), UncompressedSize: 100, ShardBucket: 3,
+		})
+	} else {
+		b.PrepareBloomColumn("/obj", 0, "trace_id", 1000, 0)
+		require.NoError(t, b.ObserveBloomPosting(BloomObservation{
+			ObjectPath: "/obj", SectionIndex: 0, ColumnName: "trace_id",
+			StreamID: 2, Timestamp: ts, UncompressedSize: 200,
+		}))
+	}
+
+	return flushAndOpenSections(t, b)[0]
+}
+
+// openSectionWithLabelRows returns a postings section with the given number of label rows.
+func openSectionWithLabelRows(t *testing.T, rows int) *Section {
+	t.Helper()
+
+	b := NewBuilder(nil, 0, 0, 1<<20)
+	for i := range rows {
+		b.ObserveLabelPosting(LabelObservation{
+			ObjectPath: "/obj", SectionIndex: 0, ColumnName: "env", LabelValue: fmt.Sprintf("value-%d", i),
+			StreamID: int64(i), Time: At(time.Unix(0, 0).UTC()), UncompressedSize: 100, ShardBucket: 3,
+		})
+	}
+	return flushAndOpenSections(t, b)[0]
+}
+
+// withoutColumns returns a copy of the section that lacks the columns of the given types.
+func withoutColumns(section *Section, types ...ColumnType) *Section {
+	legacy := &Section{inner: section.inner}
+	for _, column := range section.columns {
+		drop := false
+		for _, t := range types {
+			drop = drop || column.Type == t
+		}
+		if !drop {
+			legacy.columns = append(legacy.columns, column)
+		}
+	}
+	return legacy
 }

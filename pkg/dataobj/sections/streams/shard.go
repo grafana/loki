@@ -111,3 +111,11 @@ func (l ShardLayout) NewSortKey(streamLabels labels.Labels, schemaKey string) So
 // HashRange is an inclusive range of labels.StableHash values. From must not
 // exceed To.
 type HashRange struct{ From, To uint64 }
+
+// Validate returns an error when From exceeds To.
+func (r HashRange) Validate() error {
+	if r.From > r.To {
+		return fmt.Errorf("invalid hash range [%d, %d]", r.From, r.To)
+	}
+	return nil
+}

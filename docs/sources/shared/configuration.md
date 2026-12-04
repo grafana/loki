@@ -3339,6 +3339,21 @@ otlp_config:
 # CLI flag: -distributor.ingest-limits-dry-run-enabled
 [ingest_limits_dry_run_enabled: <boolean> | default = false]
 
+# Experimental. Batch requests to the ingest-limits service for the same tenant.
+# Defaults to false.
+# CLI flag: -distributor.ingest-limits-batching-enabled
+[ingest_limits_batching_enabled: <boolean> | default = false]
+
+# Experimental. How long to wait for more requests from the same tenant before
+# sending a batch to the ingest-limits service.
+# CLI flag: -distributor.ingest-limits-batch-interval
+[ingest_limits_batch_interval: <duration> | default = 100ms]
+
+# Experimental. How long a batch request to the ingest-limits service can take
+# once it has been sent.
+# CLI flag: -distributor.ingest-limits-batch-timeout
+[ingest_limits_batch_timeout: <duration> | default = 10s]
+
 circuit_breaker:
   # Enable circuit breakers.
   # CLI flag: -distributor.circuit-breaker.enabled
@@ -5001,6 +5016,14 @@ otlp_config:
 # object. 0 turns the separation off.
 # CLI flag: -limits.dataobj-late-logs-threshold
 [dataobj_late_logs_threshold: <duration> | default = 0s]
+
+# Experimental: Whether the dataobj-builder builds data objects for the tenant.
+# If false, the dataobj-builder drops the records of the tenant and commits
+# their offsets. Enabling it again does not rebuild them. Data objects that the
+# builder already wrote stay as they are. A tenant that has no override uses
+# this default.
+# CLI flag: -limits.dataobj-builder-enabled
+[dataobj_builder_enabled: <boolean> | default = false]
 ```
 
 ### local_storage_config

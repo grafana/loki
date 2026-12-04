@@ -274,7 +274,7 @@ func (b *MergeBuilder) observeObject(ctx context.Context, obj *dataobj.Object) e
 	for _, sec := range obj.Sections() {
 		switch {
 		case postings.CheckSection(sec):
-			postingSection, err := postings.Open(ctx, sec)
+			postingSection, err := postings.Open(ctx, sec, postings.SectionRef{})
 			if err != nil {
 				errs = append(errs, err)
 				continue

@@ -114,6 +114,20 @@ func TestShardLayout_CoversAllShardBuckets(t *testing.T) {
 	})
 }
 
+func TestHashRange_Validate(t *testing.T) {
+	t.Run("returns no error when the range starts before it ends", func(t *testing.T) {
+		require.NoError(t, HashRange{From: 1, To: 2}.Validate())
+	})
+
+	t.Run("returns no error when the range holds a single hash", func(t *testing.T) {
+		require.NoError(t, HashRange{From: 7, To: 7}.Validate())
+	})
+
+	t.Run("returns an error when the range starts after it ends", func(t *testing.T) {
+		require.EqualError(t, HashRange{From: 9, To: 2}.Validate(), "invalid hash range [9, 2]")
+	})
+}
+
 func TestShardLayoutFromBuckets(t *testing.T) {
 	t.Run("returns the layout whose bucket count is the input", func(t *testing.T) {
 		for _, buckets := range []uint32{1, 2, 32, 1 << maxShardBits} {

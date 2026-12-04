@@ -174,7 +174,7 @@ func (errBucket) IsObjNotFoundErr(error) bool { return false }
 
 // newTestCoordinator builds a coordinator wired to the supplied fakes plus a
 // default-configured Config with K=2.
-func newTestCoordinator(t *testing.T, bucket objstore.Bucket, runner *fakeRunner, replacer *fakeReplacer, clock func() time.Time, limits Limits) *coordinator {
+func newTestCoordinator(t *testing.T, bucket objstore.Bucket, runner *fakeRunner, replacer tocReplacer, clock func() time.Time, limits Limits) *coordinator {
 	t.Helper()
 	if limits == nil {
 		limits = newFakeLimits() // enables nothing by default
