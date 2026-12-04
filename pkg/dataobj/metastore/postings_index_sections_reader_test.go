@@ -16,6 +16,7 @@ import (
 	"github.com/grafana/loki/v3/pkg/dataobj/index/indexobj"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/indexpointers"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/postings"
+	"github.com/grafana/loki/v3/pkg/dataobj/sections/stats"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/streams"
 	"github.com/grafana/loki/v3/pkg/memory"
 )
@@ -175,6 +176,25 @@ func TestPostingsIndexSectionsReader_Open(t *testing.T) {
 	})
 }
 
+func TestOpenPostingsFromIndexRun(t *testing.T) {
+	t.Run("returns an error that names the index object and the section index when a section is not a postings section", func(t *testing.T) {
+		obj, closer := buildIndexObject(t, tenantID,
+			[]postings.LabelObservation{{ObjectPath: "src-obj", SectionIndex: 0, ColumnName: "app", LabelValue: "foo", StreamID: 1, Time: postings.At(now)}},
+			streams.NewLayout(streams.DefaultShardLayout(), nil))
+		t.Cleanup(closer)
+		var notPostings objectSection
+		for _, section := range obj.Sections().Filter(stats.CheckSection) {
+			notPostings = objectSection{section: section, ref: postings.SectionRef{ObjectPath: "index-1", SectionIndex: 4}}
+			break
+		}
+		require.NotNil(t, notPostings.section)
+
+		_, _, err := openPostingsFromIndexRun(t.Context(), tenantID, []objectSection{notPostings}, nil)
+
+		require.ErrorContains(t, err, "index object index-1 section 4: opening postings section: ")
+	})
+}
+
 func TestPostingsIndexSectionsReader_ShardBucketRange(t *testing.T) {
 	ctx := user.InjectOrgID(t.Context(), tenantID)
 	observations := []postings.LabelObservation{
@@ -201,24 +221,20 @@ func TestPostingsIndexSectionsReader_ShardBucketRange(t *testing.T) {
 	t.Run("maps the upper half of the hashes to the upper buckets of the layout that the index records", func(t *testing.T) {
 		reader := setup(t, &streams.HashRange{From: 1 << 63, To: math.MaxUint64}, eightBuckets)
 
-		got, err := reader.shardBucketRange(ctx, tenantID, reader.objects)
-		require.NoError(t, err)
-		require.Equal(t, &postings.ShardBucketRange{From: 4, To: 7}, got)
+		require.NoError(t, reader.Open(ctx))
+		require.Equal(t, &postings.ShardBucketRange{From: 4, To: 7}, reader.selector.bucketRange)
 	})
 
 	t.Run("returns no range when the range covers every bucket of the layout", func(t *testing.T) {
 		reader := setup(t, &streams.HashRange{From: 0, To: math.MaxUint64}, eightBuckets)
 
-		got, err := reader.shardBucketRange(ctx, tenantID, reader.objects)
-		require.NoError(t, err)
-		require.Nil(t, got)
+		require.NoError(t, reader.Open(ctx))
+		require.Nil(t, reader.selector.bucketRange)
 	})
 
 	t.Run("fails when the stats sections record different layouts", func(t *testing.T) {
 		reader := setup(t, &streams.HashRange{From: 1 << 63, To: math.MaxUint64}, eightBuckets, sixtyFourBuckets)
 
-		_, err := reader.shardBucketRange(ctx, tenantID, reader.objects)
-		require.ErrorIs(t, err, indexobj.ErrMixedLayouts)
 		require.ErrorIs(t, reader.Open(ctx), indexobj.ErrMixedLayouts)
 	})
 
@@ -228,24 +244,29 @@ func TestPostingsIndexSectionsReader_ShardBucketRange(t *testing.T) {
 		tocBuckets := indexpointers.NewShardBuckets(sixtyFourBuckets.ShardLayout())
 		reader := setupWithToC(t, &streams.HashRange{From: 1 << 63, To: math.MaxUint64}, tocBuckets, eightBuckets)
 
-		got, err := reader.shardBucketRange(ctx, tenantID, reader.objects)
-		require.NoError(t, err)
-		require.Equal(t, &postings.ShardBucketRange{From: 32, To: 63}, got)
+		require.NoError(t, reader.Open(ctx))
+		require.Equal(t, &postings.ShardBucketRange{From: 32, To: 63}, reader.selector.bucketRange)
 	})
 
 	t.Run("reads no stats section when the ToC records the layout", func(t *testing.T) {
 		tocBuckets := indexpointers.NewShardBuckets(eightBuckets.ShardLayout())
 		reader := setupWithToC(t, &streams.HashRange{From: 1 << 63, To: math.MaxUint64}, tocBuckets, eightBuckets, sixtyFourBuckets)
 
-		got, err := reader.shardBucketRange(ctx, tenantID, reader.objects)
-		require.NoError(t, err, "the mixed layouts of the stats sections must not be read")
-		require.Equal(t, &postings.ShardBucketRange{From: 4, To: 7}, got)
+		require.NoError(t, reader.Open(ctx), "the mixed layouts of the stats sections must not be read")
+		require.Equal(t, &postings.ShardBucketRange{From: 4, To: 7}, reader.selector.bucketRange)
 	})
 
 	t.Run("reads no layout when the request has no hash range", func(t *testing.T) {
 		reader := setup(t, nil, eightBuckets, sixtyFourBuckets)
 
 		require.NoError(t, reader.Open(ctx))
+	})
+
+	t.Run("returns no range when no index object has a postings section of the tenant", func(t *testing.T) {
+		reader := setup(t, &streams.HashRange{From: 1 << 63, To: math.MaxUint64}, eightBuckets)
+
+		require.NoError(t, reader.Open(user.InjectOrgID(t.Context(), "other-tenant")))
+		require.Nil(t, reader.selector.bucketRange)
 	})
 }
 

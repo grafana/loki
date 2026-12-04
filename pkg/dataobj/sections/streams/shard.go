@@ -1,6 +1,7 @@
 package streams
 
 import (
+	"errors"
 	"fmt"
 	"math/bits"
 
@@ -64,6 +65,24 @@ func MustShardLayoutFromBuckets(buckets uint32) ShardLayout {
 		panic(err)
 	}
 	return layout
+}
+
+// ErrMixedShardLayouts reports shard layouts that are not all the same.
+var ErrMixedShardLayouts = errors.New("shard layouts are not all the same")
+
+// CommonShardLayout returns the shard layout that every element of layouts equals. It returns an
+// error if layouts is empty. It returns an error that wraps [ErrMixedShardLayouts] if two layouts
+// differ.
+func CommonShardLayout(layouts []ShardLayout) (ShardLayout, error) {
+	if len(layouts) == 0 {
+		return ShardLayout{}, errors.New("no shard layout")
+	}
+	for _, other := range layouts[1:] {
+		if other != layouts[0] {
+			return ShardLayout{}, fmt.Errorf("%w: %d and %d buckets", ErrMixedShardLayouts, layouts[0].Buckets(), other.Buckets())
+		}
+	}
+	return layouts[0], nil
 }
 
 // Bits returns the number of high hash bits that select a bucket.
