@@ -143,47 +143,64 @@ When several `result` rows apply, the proxy checks the cases in this order and u
 
 The `loki_querytee_secondary_backend_stats_ratio` metric observes the ratio of a query stat of the secondary over the same stat of the primary.
 The proxy observes it for each compared pair when both backends return a decoded response.
-It skips a stat when the primary value is zero.
+It skips a stat when the primary value of that stat is zero.
 
-| Label                  | Values                                                                 |
-| ---------------------- | ---------------------------------------------------------------------- |
-| `route`                | The route of the compared request.                                     |
-| `stat`                 | `bytes_processed`, `exec_time`, `querier_wall_time`                    |
-| `primary_bucket`       | The bucket of the primary value of the stat, listed in the next table. |
-| `queriers_load_status` | `both_idle`, `primary_busy`, `secondary_busy`, `both_busy`             |
-| `result_cache_status`  | `both_miss`, `primary_hit`, `secondary_hit`, `both_hit`                |
+| Label                  | Values                                                                              |
+| ---------------------- | ----------------------------------------------------------------------------------- |
+| `route`                | The route of the compared request.                                                  |
+| `stat`                 | `bytes_processed`, `exec_time`, `querier_wall_time`                                 |
+| `primary_bucket_stat`  | The stat whose primary value picks `primary_bucket`. Same values as `stat`.         |
+| `primary_bucket`       | The bucket of the primary value of `primary_bucket_stat`, listed in the next table. |
+| `queriers_load_status` | `both_idle`, `primary_busy`, `secondary_busy`, `both_busy`                          |
+| `result_cache_status`  | `both_miss`, `primary_hit`, `secondary_hit`, `both_hit`                             |
 
-The `primary_bucket` label has a different set of values for each stat.
+The proxy observes the ratio of each stat once per pair, with the bucket of the primary value of the same stat.
+So `primary_bucket_stat` equals `stat`.
+
+The proxy observes the ratio of `exec_time` a second time, with the bucket of the bytes that the primary processed.
+Here `primary_bucket_stat` is `bytes_processed`.
+This ratio compares the execution times, grouped by the bytes that the primary processed.
+
+In PromQL, select on both `stat` and `primary_bucket_stat`.
+A selector on `stat="exec_time"` alone matches two series for each pair, so a sum over it counts each pair twice.
+A selector on `primary_bucket` alone matches the series of more than one stat.
+
+The `primary_bucket` label has a different set of values for each `primary_bucket_stat`.
 Each bucket holds the values above the previous bucket, up to and including its upper bound.
 So a `less_than_` bucket also holds a value equal to its bound.
 The sizes are decimal: 1 GB is 10^9 bytes.
 
-| `stat`              | `primary_bucket`  | Primary value              |
-| ------------------- | ----------------- | -------------------------- |
-| `bytes_processed`   | `less_than_1gb`   | At most 1 GB               |
-| `bytes_processed`   | `1gb_to_10gb`     | Above 1 GB, up to 10 GB    |
-| `bytes_processed`   | `10gb_to_100gb`   | Above 10 GB, up to 100 GB  |
-| `bytes_processed`   | `100gb_to_1tb`    | Above 100 GB, up to 1 TB   |
-| `bytes_processed`   | `more_than_1tb`   | Above 1 TB                 |
-| `exec_time`         | `less_than_100ms` | At most 100 ms             |
-| `exec_time`         | `100ms_to_500ms`  | Above 100 ms, up to 500 ms |
-| `exec_time`         | `500ms_to_1s`     | Above 500 ms, up to 1 s    |
-| `exec_time`         | `1s_to_5s`        | Above 1 s, up to 5 s       |
-| `exec_time`         | `5s_to_10s`       | Above 5 s, up to 10 s      |
-| `exec_time`         | `10s_to_30s`      | Above 10 s, up to 30 s     |
-| `exec_time`         | `30s_to_60s`      | Above 30 s, up to 60 s     |
-| `exec_time`         | `more_than_60s`   | Above 60 s                 |
-| `querier_wall_time` | `less_than_100ms` | At most 100 ms             |
-| `querier_wall_time` | `100ms_to_500ms`  | Above 100 ms, up to 500 ms |
-| `querier_wall_time` | `500ms_to_1s`     | Above 500 ms, up to 1 s    |
-| `querier_wall_time` | `1s_to_5s`        | Above 1 s, up to 5 s       |
-| `querier_wall_time` | `5s_to_10s`       | Above 5 s, up to 10 s      |
-| `querier_wall_time` | `10s_to_30s`      | Above 10 s, up to 30 s     |
-| `querier_wall_time` | `30s_to_60s`      | Above 30 s, up to 60 s     |
-| `querier_wall_time` | `1m_to_5m`        | Above 60 s, up to 5 min    |
-| `querier_wall_time` | `5m_to_30m`       | Above 5 min, up to 30 min  |
-| `querier_wall_time` | `more_than_30m`   | Above 30 min               |
+| `primary_bucket_stat` | `primary_bucket`  | Primary value              |
+| --------------------- | ----------------- | -------------------------- |
+| `bytes_processed`     | `zero`            | 0                          |
+| `bytes_processed`     | `less_than_1gb`   | Above 0, up to 1 GB        |
+| `bytes_processed`     | `1gb_to_10gb`     | Above 1 GB, up to 10 GB    |
+| `bytes_processed`     | `10gb_to_100gb`   | Above 10 GB, up to 100 GB  |
+| `bytes_processed`     | `100gb_to_1tb`    | Above 100 GB, up to 1 TB   |
+| `bytes_processed`     | `more_than_1tb`   | Above 1 TB                 |
+| `exec_time`           | `less_than_100ms` | At most 100 ms             |
+| `exec_time`           | `100ms_to_500ms`  | Above 100 ms, up to 500 ms |
+| `exec_time`           | `500ms_to_1s`     | Above 500 ms, up to 1 s    |
+| `exec_time`           | `1s_to_5s`        | Above 1 s, up to 5 s       |
+| `exec_time`           | `5s_to_10s`       | Above 5 s, up to 10 s      |
+| `exec_time`           | `10s_to_30s`      | Above 10 s, up to 30 s     |
+| `exec_time`           | `30s_to_60s`      | Above 30 s, up to 60 s     |
+| `exec_time`           | `more_than_60s`   | Above 60 s                 |
+| `querier_wall_time`   | `less_than_100ms` | At most 100 ms             |
+| `querier_wall_time`   | `100ms_to_500ms`  | Above 100 ms, up to 500 ms |
+| `querier_wall_time`   | `500ms_to_1s`     | Above 500 ms, up to 1 s    |
+| `querier_wall_time`   | `1s_to_5s`        | Above 1 s, up to 5 s       |
+| `querier_wall_time`   | `5s_to_10s`       | Above 5 s, up to 10 s      |
+| `querier_wall_time`   | `10s_to_30s`      | Above 10 s, up to 30 s     |
+| `querier_wall_time`   | `30s_to_60s`      | Above 30 s, up to 60 s     |
+| `querier_wall_time`   | `1m_to_5m`        | Above 60 s, up to 5 min    |
+| `querier_wall_time`   | `5m_to_30m`       | Above 5 min, up to 30 min  |
+| `querier_wall_time`   | `more_than_30m`   | Above 30 min               |
 
+The `zero` bucket only appears with `primary_bucket_stat="bytes_processed"` and a `stat` other than `bytes_processed`.
+The proxy skips the `bytes_processed` ratio when the primary processed no bytes, so that stat never has the `zero` bucket.
+
+The `bytes_processed` stat is the `totalBytesProcessed` field of the query summary.
 The `exec_time` stat is the execution time of the query in the query-frontend.
 The `querier_wall_time` stat is the sum of the wall times of all the queriers that ran the query, so it is longer than `exec_time` when the query runs in parallel on many queriers.
 
