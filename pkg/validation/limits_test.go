@@ -20,7 +20,7 @@ import (
 	"github.com/grafana/loki/v3/pkg/compression"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/streams"
 	"github.com/grafana/loki/v3/pkg/distributor/shardstreams"
-	"github.com/grafana/loki/v3/pkg/loghttp/push"
+	"github.com/grafana/loki/v3/pkg/loghttp/push/otlplabels"
 	"github.com/grafana/loki/v3/pkg/logql"
 	"github.com/grafana/loki/v3/pkg/util/flagext"
 )
@@ -178,12 +178,12 @@ func TestLimitsDoesNotMutate(t *testing.T) {
 		defaultLimits.Store(initialDefault)
 	}()
 
-	defaultOTLPConfig := push.OTLPConfig{
-		ResourceAttributes: push.ResourceAttributesConfig{
+	defaultOTLPConfig := otlplabels.OTLPConfig{
+		ResourceAttributes: otlplabels.ResourceAttributesConfig{
 			IgnoreDefaults: true,
-			AttributesConfig: []push.AttributesConfig{
+			AttributesConfig: []otlplabels.AttributesConfig{
 				{
-					Action:     push.IndexLabel,
+					Action:     otlplabels.IndexLabel,
 					Attributes: []string{"pod"},
 				},
 			},
@@ -228,9 +228,10 @@ policy_enforced_labels:
     - baz
 `,
 			exp: Limits{
-				DiscoverGenericFields: FieldDetectorConfig{},
-				DiscoverServiceName:   []string{},
-				LogLevelFields:        []string{},
+				DiscoverGenericFields:       FieldDetectorConfig{},
+				DiscoverServiceName:         []string{},
+				LogLevelFields:              []string{},
+				FilterPushRequestStreamsIPs: []string{},
 
 				// Rest from new defaults
 				StreamRetention: []StreamRetention{
@@ -258,9 +259,10 @@ policy_enforced_labels:
 policy_enforced_labels: {}
 `,
 			exp: Limits{
-				DiscoverGenericFields: FieldDetectorConfig{},
-				DiscoverServiceName:   []string{},
-				LogLevelFields:        []string{},
+				DiscoverGenericFields:       FieldDetectorConfig{},
+				DiscoverServiceName:         []string{},
+				LogLevelFields:              []string{},
+				FilterPushRequestStreamsIPs: []string{},
 				// Rest from new defaults
 				StreamRetention: []StreamRetention{
 					{
@@ -286,9 +288,10 @@ retention_stream:
     selector: '{foo="bar"}'
 `,
 			exp: Limits{
-				DiscoverGenericFields: FieldDetectorConfig{},
-				DiscoverServiceName:   []string{},
-				LogLevelFields:        []string{},
+				DiscoverGenericFields:       FieldDetectorConfig{},
+				DiscoverServiceName:         []string{},
+				LogLevelFields:              []string{},
+				FilterPushRequestStreamsIPs: []string{},
 				StreamRetention: []StreamRetention{
 					{
 						Period:   model.Duration(24 * time.Hour),
@@ -311,10 +314,11 @@ retention_stream:
 reject_old_samples: true
 `,
 			exp: Limits{
-				RejectOldSamples:      true,
-				DiscoverGenericFields: FieldDetectorConfig{},
-				DiscoverServiceName:   []string{},
-				LogLevelFields:        []string{},
+				RejectOldSamples:            true,
+				DiscoverGenericFields:       FieldDetectorConfig{},
+				DiscoverServiceName:         []string{},
+				LogLevelFields:              []string{},
+				FilterPushRequestStreamsIPs: []string{},
 
 				// Rest from new defaults
 				StreamRetention: []StreamRetention{
@@ -337,9 +341,10 @@ reject_old_samples: true
 query_timeout: 5m
 `,
 			exp: Limits{
-				DiscoverGenericFields: FieldDetectorConfig{},
-				DiscoverServiceName:   []string{},
-				LogLevelFields:        []string{},
+				DiscoverGenericFields:       FieldDetectorConfig{},
+				DiscoverServiceName:         []string{},
+				LogLevelFields:              []string{},
+				FilterPushRequestStreamsIPs: []string{},
 
 				QueryTimeout: model.Duration(5 * time.Minute),
 
@@ -381,23 +386,23 @@ func TestLimitsValidation(t *testing.T) {
 		expected error
 	}{
 		{
-			limits:   Limits{DeletionMode: "disabled", BloomBlockEncoding: "none", OTLPConfig: &push.OTLPConfig{}},
+			limits:   Limits{DeletionMode: "disabled", BloomBlockEncoding: "none", OTLPConfig: &otlplabels.OTLPConfig{}},
 			expected: nil,
 		},
 		{
-			limits:   Limits{DeletionMode: "filter-only", BloomBlockEncoding: "none", OTLPConfig: &push.OTLPConfig{}},
+			limits:   Limits{DeletionMode: "filter-only", BloomBlockEncoding: "none", OTLPConfig: &otlplabels.OTLPConfig{}},
 			expected: nil,
 		},
 		{
-			limits:   Limits{DeletionMode: "filter-and-delete", BloomBlockEncoding: "none", OTLPConfig: &push.OTLPConfig{}},
+			limits:   Limits{DeletionMode: "filter-and-delete", BloomBlockEncoding: "none", OTLPConfig: &otlplabels.OTLPConfig{}},
 			expected: nil,
 		},
 		{
-			limits:   Limits{DeletionMode: "something-else", BloomBlockEncoding: "none", OTLPConfig: &push.OTLPConfig{}},
+			limits:   Limits{DeletionMode: "something-else", BloomBlockEncoding: "none", OTLPConfig: &otlplabels.OTLPConfig{}},
 			expected: deletionmode.ErrUnknownMode,
 		},
 		{
-			limits:   Limits{DeletionMode: "disabled", BloomBlockEncoding: "unknown", OTLPConfig: &push.OTLPConfig{}},
+			limits:   Limits{DeletionMode: "disabled", BloomBlockEncoding: "unknown", OTLPConfig: &otlplabels.OTLPConfig{}},
 			expected: fmt.Errorf("invalid encoding: unknown, supported: %s", compression.SupportedCodecs()),
 		},
 	} {
@@ -916,8 +921,8 @@ func TestOTLPConfig(t *testing.T) {
 
 	for _, tc := range []struct {
 		name              string
-		defaultOTLPConfig push.OTLPConfig
-		globalOTLPConfig  push.GlobalOTLPConfig
+		defaultOTLPConfig otlplabels.OTLPConfig
+		globalOTLPConfig  otlplabels.GlobalOTLPConfig
 		yaml              string
 		exp               Limits
 	}{
@@ -928,32 +933,33 @@ reject_old_samples: true
 `,
 			exp: Limits{
 				RejectOldSamples: true,
-				OTLPConfig:       &push.OTLPConfig{},
+				OTLPConfig:       &otlplabels.OTLPConfig{},
 
 				// set all the values which can't be nil
-				DiscoverServiceName:       []string{},
-				LogLevelFields:            []string{},
-				EnforcedLabels:            []string{},
-				PolicyEnforcedLabels:      map[string][]string{},
-				PolicyStreamMapping:       PolicyStreamMapping{},
-				PolicyOverrideLimits:      map[string]PolicyOverridableLimits{},
-				BlockIngestionPolicyUntil: map[string]dskit_flagext.Time{},
+				DiscoverServiceName:         []string{},
+				LogLevelFields:              []string{},
+				FilterPushRequestStreamsIPs: []string{},
+				EnforcedLabels:              []string{},
+				PolicyEnforcedLabels:        map[string][]string{},
+				PolicyStreamMapping:         PolicyStreamMapping{},
+				PolicyOverrideLimits:        map[string]PolicyOverridableLimits{},
+				BlockIngestionPolicyUntil:   map[string]dskit_flagext.Time{},
 			},
 		},
 		{
 			name: "only default otlp config set",
-			defaultOTLPConfig: push.OTLPConfig{
-				ResourceAttributes: push.ResourceAttributesConfig{
-					AttributesConfig: []push.AttributesConfig{
+			defaultOTLPConfig: otlplabels.OTLPConfig{
+				ResourceAttributes: otlplabels.ResourceAttributesConfig{
+					AttributesConfig: []otlplabels.AttributesConfig{
 						{
-							Action:     push.IndexLabel,
+							Action:     otlplabels.IndexLabel,
 							Attributes: []string{"foo"},
 						},
 					},
 				},
-				ScopeAttributes: []push.AttributesConfig{
+				ScopeAttributes: []otlplabels.AttributesConfig{
 					{
-						Action:     push.Drop,
+						Action:     otlplabels.Drop,
 						Attributes: []string{"scope1"},
 					},
 				},
@@ -963,36 +969,37 @@ reject_old_samples: true
 `,
 			exp: Limits{
 				RejectOldSamples: true,
-				OTLPConfig: &push.OTLPConfig{
-					ResourceAttributes: push.ResourceAttributesConfig{
-						AttributesConfig: []push.AttributesConfig{
+				OTLPConfig: &otlplabels.OTLPConfig{
+					ResourceAttributes: otlplabels.ResourceAttributesConfig{
+						AttributesConfig: []otlplabels.AttributesConfig{
 							{
-								Action:     push.IndexLabel,
+								Action:     otlplabels.IndexLabel,
 								Attributes: []string{"foo"},
 							},
 						},
 					},
-					ScopeAttributes: []push.AttributesConfig{
+					ScopeAttributes: []otlplabels.AttributesConfig{
 						{
-							Action:     push.Drop,
+							Action:     otlplabels.Drop,
 							Attributes: []string{"scope1"},
 						},
 					},
 				},
 
 				// set all the values which can't be nil
-				DiscoverServiceName:       []string{},
-				LogLevelFields:            []string{},
-				EnforcedLabels:            []string{},
-				PolicyEnforcedLabels:      map[string][]string{},
-				PolicyStreamMapping:       PolicyStreamMapping{},
-				PolicyOverrideLimits:      map[string]PolicyOverridableLimits{},
-				BlockIngestionPolicyUntil: map[string]dskit_flagext.Time{},
+				DiscoverServiceName:         []string{},
+				LogLevelFields:              []string{},
+				FilterPushRequestStreamsIPs: []string{},
+				EnforcedLabels:              []string{},
+				PolicyEnforcedLabels:        map[string][]string{},
+				PolicyStreamMapping:         PolicyStreamMapping{},
+				PolicyOverrideLimits:        map[string]PolicyOverridableLimits{},
+				BlockIngestionPolicyUntil:   map[string]dskit_flagext.Time{},
 			},
 		},
 		{
 			name: "only global otlp config set",
-			globalOTLPConfig: push.GlobalOTLPConfig{
+			globalOTLPConfig: otlplabels.GlobalOTLPConfig{
 				DefaultOTLPResourceAttributesAsIndexLabels: []string{"bar"},
 			},
 			yaml: `
@@ -1000,11 +1007,11 @@ reject_old_samples: true
 `,
 			exp: Limits{
 				RejectOldSamples: true,
-				OTLPConfig: &push.OTLPConfig{
-					ResourceAttributes: push.ResourceAttributesConfig{
-						AttributesConfig: []push.AttributesConfig{
+				OTLPConfig: &otlplabels.OTLPConfig{
+					ResourceAttributes: otlplabels.ResourceAttributesConfig{
+						AttributesConfig: []otlplabels.AttributesConfig{
 							{
-								Action:     push.IndexLabel,
+								Action:     otlplabels.IndexLabel,
 								Attributes: []string{"bar"},
 							},
 						},
@@ -1012,32 +1019,33 @@ reject_old_samples: true
 				},
 
 				// set all the values which can't be nil
-				DiscoverServiceName:       []string{},
-				LogLevelFields:            []string{},
-				EnforcedLabels:            []string{},
-				PolicyEnforcedLabels:      map[string][]string{},
-				PolicyStreamMapping:       PolicyStreamMapping{},
-				PolicyOverrideLimits:      map[string]PolicyOverridableLimits{},
-				BlockIngestionPolicyUntil: map[string]dskit_flagext.Time{},
+				DiscoverServiceName:         []string{},
+				LogLevelFields:              []string{},
+				FilterPushRequestStreamsIPs: []string{},
+				EnforcedLabels:              []string{},
+				PolicyEnforcedLabels:        map[string][]string{},
+				PolicyStreamMapping:         PolicyStreamMapping{},
+				PolicyOverrideLimits:        map[string]PolicyOverridableLimits{},
+				BlockIngestionPolicyUntil:   map[string]dskit_flagext.Time{},
 			},
 		},
 		{
 			name: "both global and default otlp config set with no otlp config change in yaml override",
-			globalOTLPConfig: push.GlobalOTLPConfig{
+			globalOTLPConfig: otlplabels.GlobalOTLPConfig{
 				DefaultOTLPResourceAttributesAsIndexLabels: []string{"foo"},
 			},
-			defaultOTLPConfig: push.OTLPConfig{
-				ResourceAttributes: push.ResourceAttributesConfig{
-					AttributesConfig: []push.AttributesConfig{
+			defaultOTLPConfig: otlplabels.OTLPConfig{
+				ResourceAttributes: otlplabels.ResourceAttributesConfig{
+					AttributesConfig: []otlplabels.AttributesConfig{
 						{
-							Action:     push.IndexLabel,
+							Action:     otlplabels.IndexLabel,
 							Attributes: []string{"bar"},
 						},
 					},
 				},
-				ScopeAttributes: []push.AttributesConfig{
+				ScopeAttributes: []otlplabels.AttributesConfig{
 					{
-						Action:     push.Drop,
+						Action:     otlplabels.Drop,
 						Attributes: []string{"scope1"},
 					},
 				},
@@ -1047,54 +1055,55 @@ reject_old_samples: true
 `,
 			exp: Limits{
 				RejectOldSamples: true,
-				OTLPConfig: &push.OTLPConfig{
-					ResourceAttributes: push.ResourceAttributesConfig{
-						AttributesConfig: []push.AttributesConfig{
+				OTLPConfig: &otlplabels.OTLPConfig{
+					ResourceAttributes: otlplabels.ResourceAttributesConfig{
+						AttributesConfig: []otlplabels.AttributesConfig{
 							{
-								Action:     push.IndexLabel,
+								Action:     otlplabels.IndexLabel,
 								Attributes: []string{"foo"},
 							},
 							{
-								Action:     push.IndexLabel,
+								Action:     otlplabels.IndexLabel,
 								Attributes: []string{"bar"},
 							},
 						},
 					},
-					ScopeAttributes: []push.AttributesConfig{
+					ScopeAttributes: []otlplabels.AttributesConfig{
 						{
-							Action:     push.Drop,
+							Action:     otlplabels.Drop,
 							Attributes: []string{"scope1"},
 						},
 					},
 				},
 
 				// set all the values which can't be nil
-				DiscoverServiceName:       []string{},
-				LogLevelFields:            []string{},
-				EnforcedLabels:            []string{},
-				PolicyEnforcedLabels:      map[string][]string{},
-				PolicyStreamMapping:       PolicyStreamMapping{},
-				PolicyOverrideLimits:      map[string]PolicyOverridableLimits{},
-				BlockIngestionPolicyUntil: map[string]dskit_flagext.Time{},
+				DiscoverServiceName:         []string{},
+				LogLevelFields:              []string{},
+				FilterPushRequestStreamsIPs: []string{},
+				EnforcedLabels:              []string{},
+				PolicyEnforcedLabels:        map[string][]string{},
+				PolicyStreamMapping:         PolicyStreamMapping{},
+				PolicyOverrideLimits:        map[string]PolicyOverridableLimits{},
+				BlockIngestionPolicyUntil:   map[string]dskit_flagext.Time{},
 			},
 		},
 		{
 			name: "global and default otlp config set with additional attribute added by yaml override",
-			globalOTLPConfig: push.GlobalOTLPConfig{
+			globalOTLPConfig: otlplabels.GlobalOTLPConfig{
 				DefaultOTLPResourceAttributesAsIndexLabels: []string{"foo"},
 			},
-			defaultOTLPConfig: push.OTLPConfig{
-				ResourceAttributes: push.ResourceAttributesConfig{
-					AttributesConfig: []push.AttributesConfig{
+			defaultOTLPConfig: otlplabels.OTLPConfig{
+				ResourceAttributes: otlplabels.ResourceAttributesConfig{
+					AttributesConfig: []otlplabels.AttributesConfig{
 						{
-							Action:     push.IndexLabel,
+							Action:     otlplabels.IndexLabel,
 							Attributes: []string{"bar"},
 						},
 					},
 				},
-				ScopeAttributes: []push.AttributesConfig{
+				ScopeAttributes: []otlplabels.AttributesConfig{
 					{
-						Action:     push.Drop,
+						Action:     otlplabels.Drop,
 						Attributes: []string{"scope1"},
 					},
 				},
@@ -1108,15 +1117,15 @@ otlp_config:
           - fizz
 `,
 			exp: Limits{
-				OTLPConfig: &push.OTLPConfig{
-					ResourceAttributes: push.ResourceAttributesConfig{
-						AttributesConfig: []push.AttributesConfig{
+				OTLPConfig: &otlplabels.OTLPConfig{
+					ResourceAttributes: otlplabels.ResourceAttributesConfig{
+						AttributesConfig: []otlplabels.AttributesConfig{
 							{
-								Action:     push.IndexLabel,
+								Action:     otlplabels.IndexLabel,
 								Attributes: []string{"foo"},
 							},
 							{
-								Action:     push.IndexLabel,
+								Action:     otlplabels.IndexLabel,
 								Attributes: []string{"fizz"},
 							},
 						},
@@ -1124,32 +1133,33 @@ otlp_config:
 				},
 
 				// set all the values which can't be nil
-				DiscoverServiceName:       []string{},
-				LogLevelFields:            []string{},
-				EnforcedLabels:            []string{},
-				PolicyEnforcedLabels:      map[string][]string{},
-				PolicyStreamMapping:       PolicyStreamMapping{},
-				PolicyOverrideLimits:      map[string]PolicyOverridableLimits{},
-				BlockIngestionPolicyUntil: map[string]dskit_flagext.Time{},
+				DiscoverServiceName:         []string{},
+				LogLevelFields:              []string{},
+				FilterPushRequestStreamsIPs: []string{},
+				EnforcedLabels:              []string{},
+				PolicyEnforcedLabels:        map[string][]string{},
+				PolicyStreamMapping:         PolicyStreamMapping{},
+				PolicyOverrideLimits:        map[string]PolicyOverridableLimits{},
+				BlockIngestionPolicyUntil:   map[string]dskit_flagext.Time{},
 			},
 		},
 		{
 			name: "global config ignored by yaml override",
-			globalOTLPConfig: push.GlobalOTLPConfig{
+			globalOTLPConfig: otlplabels.GlobalOTLPConfig{
 				DefaultOTLPResourceAttributesAsIndexLabels: []string{"foo"},
 			},
-			defaultOTLPConfig: push.OTLPConfig{
-				ResourceAttributes: push.ResourceAttributesConfig{
-					AttributesConfig: []push.AttributesConfig{
+			defaultOTLPConfig: otlplabels.OTLPConfig{
+				ResourceAttributes: otlplabels.ResourceAttributesConfig{
+					AttributesConfig: []otlplabels.AttributesConfig{
 						{
-							Action:     push.IndexLabel,
+							Action:     otlplabels.IndexLabel,
 							Attributes: []string{"bar"},
 						},
 					},
 				},
-				ScopeAttributes: []push.AttributesConfig{
+				ScopeAttributes: []otlplabels.AttributesConfig{
 					{
-						Action:     push.Drop,
+						Action:     otlplabels.Drop,
 						Attributes: []string{"scope1"},
 					},
 				},
@@ -1164,12 +1174,12 @@ otlp_config:
           - fizz
 `,
 			exp: Limits{
-				OTLPConfig: &push.OTLPConfig{
-					ResourceAttributes: push.ResourceAttributesConfig{
+				OTLPConfig: &otlplabels.OTLPConfig{
+					ResourceAttributes: otlplabels.ResourceAttributesConfig{
 						IgnoreDefaults: true,
-						AttributesConfig: []push.AttributesConfig{
+						AttributesConfig: []otlplabels.AttributesConfig{
 							{
-								Action:     push.IndexLabel,
+								Action:     otlplabels.IndexLabel,
 								Attributes: []string{"fizz"},
 							},
 						},
@@ -1177,13 +1187,14 @@ otlp_config:
 				},
 
 				// set all the values which can't be nil
-				DiscoverServiceName:       []string{},
-				LogLevelFields:            []string{},
-				EnforcedLabels:            []string{},
-				PolicyEnforcedLabels:      map[string][]string{},
-				PolicyStreamMapping:       PolicyStreamMapping{},
-				PolicyOverrideLimits:      map[string]PolicyOverridableLimits{},
-				BlockIngestionPolicyUntil: map[string]dskit_flagext.Time{},
+				DiscoverServiceName:         []string{},
+				LogLevelFields:              []string{},
+				FilterPushRequestStreamsIPs: []string{},
+				EnforcedLabels:              []string{},
+				PolicyEnforcedLabels:        map[string][]string{},
+				PolicyStreamMapping:         PolicyStreamMapping{},
+				PolicyOverrideLimits:        map[string]PolicyOverridableLimits{},
+				BlockIngestionPolicyUntil:   map[string]dskit_flagext.Time{},
 			},
 		},
 	} {

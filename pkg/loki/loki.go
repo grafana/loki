@@ -66,7 +66,6 @@ import (
 	"github.com/grafana/loki/v3/pkg/ruler"
 	base_ruler "github.com/grafana/loki/v3/pkg/ruler/base"
 	"github.com/grafana/loki/v3/pkg/ruler/rulestore"
-	"github.com/grafana/loki/v3/pkg/runtime"
 	"github.com/grafana/loki/v3/pkg/scheduler"
 	"github.com/grafana/loki/v3/pkg/scratch"
 	internalserver "github.com/grafana/loki/v3/pkg/server"
@@ -127,11 +126,10 @@ type Config struct {
 	IngestLimitsFrontend       limits_frontend.Config        `yaml:"ingest_limits_frontend,omitempty" category:"experimental"`
 	IngestLimitsFrontendClient limits_frontend_client.Config `yaml:"ingest_limits_frontend_client,omitempty" category:"experimental"`
 
-	RuntimeConfig     runtimeconfig.Config `yaml:"runtime_config,omitempty"`
-	OperationalConfig runtime.Config       `yaml:"operational_config,omitempty"`
-	Tracing           tracing.Config       `yaml:"tracing"`
-	Analytics         analytics.Config     `yaml:"analytics"`
-	Profiling         ProfilingConfig      `yaml:"profiling,omitempty"`
+	RuntimeConfig runtimeconfig.Config `yaml:"runtime_config,omitempty"`
+	Tracing       tracing.Config       `yaml:"tracing"`
+	Analytics     analytics.Config     `yaml:"analytics"`
+	Profiling     ProfilingConfig      `yaml:"profiling,omitempty"`
 
 	// TenantLimitsAllowPublish specifies which limit fields to return from the tenant limits endpoint.
 	// If empty, all fields are returned. This allows filtering of sensitive or unwanted configuration.
@@ -240,7 +238,6 @@ func (c *Config) RegisterFlags(f *flag.FlagSet) {
 	c.BloomBuild.RegisterFlags(f)
 	c.QueryScheduler.RegisterFlags(f)
 	c.Analytics.RegisterFlags(f)
-	c.OperationalConfig.RegisterFlags(f)
 	c.Profiling.RegisterFlags(f)
 	c.KafkaConfig.RegisterFlags(f)
 	c.IngestLimits.RegisterFlags(f)
@@ -467,7 +464,6 @@ type Loki struct {
 	InternalServer            *server.Server
 	ring                      *ring.Ring
 	Overrides                 limiter.CombinedLimits
-	tenantConfigs             *runtime.TenantConfigs
 	TenantLimits              validation.TenantLimits
 	distributor               *distributor.Distributor
 	ingestLimits              *limits.Service
@@ -832,7 +828,6 @@ func (t *Loki) setupModuleManager() error {
 	mm.RegisterModule(IngestLimitsFrontendRing, t.initIngestLimitsFrontendRing, modules.UserInvisibleModule)
 	mm.RegisterModule(Overrides, t.initOverrides, modules.UserInvisibleModule)
 	mm.RegisterModule(OverridesExporter, t.initOverridesExporter)
-	mm.RegisterModule(TenantConfigs, t.initTenantConfigs, modules.UserInvisibleModule)
 	mm.RegisterModule(Distributor, t.initDistributor)
 	mm.RegisterModule(IngestLimits, t.initIngestLimits)
 	mm.RegisterModule(IngestLimitsFrontend, t.initIngestLimitsFrontend)
@@ -890,23 +885,22 @@ func (t *Loki) setupModuleManager() error {
 		Analytics:                {},
 		Overrides:                {RuntimeConfig},
 		OverridesExporter:        {Overrides, Server},
-		TenantConfigs:            {RuntimeConfig},
-		Distributor:              {Ring, Server, Overrides, TenantConfigs, PatternRingClient, PatternIngesterTee, Analytics, PartitionRing, IngestLimitsFrontendRing},
+		Distributor:              {Ring, Server, Overrides, PatternRingClient, PatternIngesterTee, Analytics, PartitionRing, IngestLimitsFrontendRing},
 		IngestLimitsRing:         {RuntimeConfig, Server, MemberlistKV},
 		IngestLimits:             {MemberlistKV, Overrides, Server},
 		IngestLimitsFrontend:     {IngestLimitsRing, Overrides, Server, MemberlistKV},
 		IngestLimitsFrontendRing: {RuntimeConfig, Server, MemberlistKV},
 		Store:                    {Overrides, IndexGatewayRing},
-		Ingester:                 {Store, Server, MemberlistKV, TenantConfigs, Analytics, PartitionRing},
+		Ingester:                 {Store, Server, MemberlistKV, Analytics, PartitionRing},
 		DataObjCache:             {},
 		DataObjMetastore:         {DataObjCache},
 		DataObjMetastoreGateway:  {Server, DataObjMetastore, RuntimeConfig, MemberlistKV},
 		Querier:                  {Store, Ring, Server, IngesterQuerier, PatternRingClient, Overrides, Analytics, CacheGenerationLoader, QuerySchedulerRing, DataObjCache, DataObjMetastore},
-		QueryFrontendTripperware: {Server, Overrides, TenantConfigs},
+		QueryFrontendTripperware: {Server, Overrides},
 		QueryFrontend:            {QueryFrontendTripperware, LoglineQueryFrontendTripperware, Analytics, CacheGenerationLoader, QuerySchedulerRing},
 		QueryScheduler:           {Server, Overrides, MemberlistKV, Analytics, QuerySchedulerRing},
-		Ruler:                    {Ring, Server, RulerStorage, RuleEvaluator, Overrides, TenantConfigs, Analytics},
-		RuleEvaluator:            {Ring, Server, Store, IngesterQuerier, Overrides, TenantConfigs, Analytics},
+		Ruler:                    {Ring, Server, RulerStorage, RuleEvaluator, Overrides, Analytics},
+		RuleEvaluator:            {Ring, Server, Store, IngesterQuerier, Overrides, Analytics},
 		Compactor:                {Server, Overrides, MemberlistKV, Analytics},
 		IndexGateway:             {Server, Store, BloomStore, IndexGatewayRing, IndexGatewayInterceptors, Analytics},
 		BloomGateway:             {Server, BloomStore, Analytics},

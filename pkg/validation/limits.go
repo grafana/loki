@@ -11,7 +11,6 @@ import (
 
 	"github.com/go-kit/log/level"
 	dskit_flagext "github.com/grafana/dskit/flagext"
-
 	"github.com/pkg/errors"
 	"github.com/prometheus/common/model"
 	"github.com/prometheus/prometheus/model/labels"
@@ -23,7 +22,7 @@ import (
 	"github.com/grafana/loki/v3/pkg/compression"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/streams"
 	"github.com/grafana/loki/v3/pkg/distributor/shardstreams"
-	"github.com/grafana/loki/v3/pkg/loghttp/push"
+	"github.com/grafana/loki/v3/pkg/loghttp/push/otlplabels"
 	"github.com/grafana/loki/v3/pkg/logql"
 	"github.com/grafana/loki/v3/pkg/logql/syntax"
 	rulerconfig "github.com/grafana/loki/v3/pkg/ruler/config"
@@ -224,11 +223,11 @@ type Limits struct {
 	BloomMaxBlockSize flagext.ByteSize `yaml:"bloom_max_block_size" json:"bloom_max_block_size"`
 	BloomMaxBloomSize flagext.ByteSize `yaml:"bloom_max_bloom_size" json:"bloom_max_bloom_size"`
 
-	AllowStructuredMetadata           bool                  `yaml:"allow_structured_metadata,omitempty" json:"allow_structured_metadata,omitempty" doc:"description=Allow user to send structured metadata in push payload."`
-	MaxStructuredMetadataSize         flagext.ByteSize      `yaml:"max_structured_metadata_size" json:"max_structured_metadata_size" doc:"description=Maximum size accepted for structured metadata per log line."`
-	MaxStructuredMetadataEntriesCount int                   `yaml:"max_structured_metadata_entries_count" json:"max_structured_metadata_entries_count" doc:"description=Maximum number of structured metadata entries per log line."`
-	OTLPConfig                        *push.OTLPConfig      `yaml:"otlp_config" json:"otlp_config" doc:"description=OTLP log ingestion configurations"`
-	GlobalOTLPConfig                  push.GlobalOTLPConfig `yaml:"-" json:"-"`
+	AllowStructuredMetadata           bool                        `yaml:"allow_structured_metadata,omitempty" json:"allow_structured_metadata,omitempty" doc:"description=Allow user to send structured metadata in push payload."`
+	MaxStructuredMetadataSize         flagext.ByteSize            `yaml:"max_structured_metadata_size" json:"max_structured_metadata_size" doc:"description=Maximum size accepted for structured metadata per log line."`
+	MaxStructuredMetadataEntriesCount int                         `yaml:"max_structured_metadata_entries_count" json:"max_structured_metadata_entries_count" doc:"description=Maximum number of structured metadata entries per log line."`
+	OTLPConfig                        *otlplabels.OTLPConfig      `yaml:"otlp_config" json:"otlp_config" doc:"description=OTLP log ingestion configurations"`
+	GlobalOTLPConfig                  otlplabels.GlobalOTLPConfig `yaml:"-" json:"-"`
 
 	BlockIngestionPolicyUntil map[string]dskit_flagext.Time `yaml:"block_ingestion_policy_until" json:"block_ingestion_policy_until" category:"experimental" doc:"description=Block ingestion for policy until the configured date. The policy '*' is the global policy, which is applied to all streams not matching a policy and can be overridden by other policies. The time should be in RFC3339 format. The policy is based on the policy_stream_mapping configuration."`
 	BlockIngestionUntil       dskit_flagext.Time            `yaml:"block_ingestion_until" json:"block_ingestion_until" category:"experimental"`
@@ -292,6 +291,18 @@ type Limits struct {
 	// TSDBShardedIndexShardFactor is the number of fingerprint-range files the
 	// compactor splits the tenant's sharded TSDB index copy into.
 	TSDBShardedIndexShardFactor int `yaml:"tsdb_sharded_index_shard_factor" json:"tsdb_sharded_index_shard_factor" category:"experimental" doc:"hidden"`
+
+	// Config previously located in pkg/runtime/config.go
+	LogStreamCreation           bool     `yaml:"log_stream_creation" json:"log_stream_creation"`
+	LogPushRequest              bool     `yaml:"log_push_request" json:"log_push_request"`
+	LogHashOfLabels             bool     `yaml:"log_hash_of_labels" json:"log_hash_of_labels"`
+	LogPushRequestStreams       bool     `yaml:"log_push_request_streams" json:"log_push_request_streams"`
+	FilterPushRequestStreamsIPs []string `yaml:"filter_push_request_streams_ips" json:"filter_push_request_streams_ips"`
+	LogServiceNameDiscovery     bool     `yaml:"log_service_name_discovery" json:"log_service_name_discovery"`
+	LogDuplicateMetrics         bool     `yaml:"log_duplicate_metrics" json:"log_duplicate_metrics"`
+	LogDuplicateStreamInfo      bool     `yaml:"log_duplicate_stream_info" json:"log_duplicate_stream_info"`
+	LogOTLPAttributeExpansion   bool     `yaml:"log_otlp_attribute_expansion" json:"log_otlp_attribute_expansion"`
+	LimitedLogPushErrors        bool     `yaml:"limited_log_push_errors" json:"limited_log_push_errors"`
 }
 
 // ShardFactor is the number of shard buckets that data objects divide a
@@ -657,14 +668,26 @@ func (l *Limits) RegisterFlags(f *flag.FlagSet) {
 	f.Var(&l.DataObjLateLogsThreshold, "limits.dataobj-late-logs-threshold", "Experimental: Age of a log line, measured at the time its Kafka record was written, above which the dataobj-builder writes the line to a separate data object. 0 turns the separation off.")
 	f.BoolVar(&l.DataObjBuilderEnabled, "limits.dataobj-builder-enabled", false, "Experimental: Whether the dataobj-builder builds data objects for the tenant. If false, the dataobj-builder drops the records of the tenant and commits their offsets. Enabling it again does not rebuild them. Data objects that the builder already wrote stay as they are. A tenant that has no override uses this default.")
 	f.IntVar(&l.TSDBShardedIndexShardFactor, "limits.tsdb-sharded-index-shard-factor", 0, "Experimental: Number of fingerprint-range files the compactor splits the tenant's index into in the sharded_path_prefix of a schema period. 0 and 1 write a single file; larger values must be powers of two.")
+
 	f.Var(&l.SortSchema, "limits.sort-schema", "Experimental: Ordered, comma-separated sort keys for data objects, as `label:<name>,...`. Only the label type is currently supported. Defaults to "+DefaultSortSchema.String()+".")
+
+	f.BoolVar(&l.LogStreamCreation, "operation-config.log-stream-creation", false, "Log every new stream created by a push request (very verbose, recommend to enable via runtime config only).")
+	f.BoolVar(&l.LogPushRequest, "operation-config.log-push-request", false, "Log every push request (very verbose, recommend to enable via runtime config only).")
+	f.BoolVar(&l.LogHashOfLabels, "operation-config.log-hash-of-labels", false, "Log a commutative hash of the labels for all streams in a push request. In some cases this can potentially be used as an identifier of the agent sending the stream. Calculating hashes is epensive so only enable as needed.")
+	f.BoolVar(&l.LogPushRequestStreams, "operation-config.log-push-request-streams", false, "Log every stream in a push request (very verbose, recommend to enable via runtime config only).")
+	f.Var((*dskit_flagext.StringSlice)(&l.FilterPushRequestStreamsIPs), "operation-config.filter-push-request-streams-ips", "Only show streams that match a provided IP address, LogPushRequestStreams must be enabled. Can be used multiple times to filter by multiple IPs.")
+	f.BoolVar(&l.LogServiceNameDiscovery, "operation-config.log-service-name-discovery", false, "Log service name discovery (very verbose, recommend to enable via runtime config only).")
+	f.BoolVar(&l.LogDuplicateMetrics, "operation-config.log-duplicate-metrics", false, "Log metrics for duplicate lines received.")
+	f.BoolVar(&l.LogDuplicateStreamInfo, "operation-config.log-duplicate-stream-info", false, "Log stream info for duplicate lines received")
+	f.BoolVar(&l.LogOTLPAttributeExpansion, "operation-config.log-otlp-attribute-expansion", false, "Log which OTLP resource and scope attributes are expanded into structured metadata, for a rate limited subset of push requests. Only attribute names and sizes are logged, never values.")
+	f.BoolVar(&l.LimitedLogPushErrors, "operation-config.limited-log-push-errors", true, "Log push errors with a rate limited logger, will show client push errors without overly spamming logs.")
 }
 
 // SetGlobalOTLPConfig set GlobalOTLPConfig which is used while unmarshaling per-tenant otlp config to use the default list of resource attributes picked as index labels.
-func (l *Limits) SetGlobalOTLPConfig(cfg push.GlobalOTLPConfig) {
+func (l *Limits) SetGlobalOTLPConfig(cfg otlplabels.GlobalOTLPConfig) {
 	l.GlobalOTLPConfig = cfg
 	if l.OTLPConfig == nil {
-		l.OTLPConfig = &push.OTLPConfig{}
+		l.OTLPConfig = &otlplabels.OTLPConfig{}
 	}
 	l.OTLPConfig.ApplyGlobalOTLPConfig(cfg)
 }
@@ -825,6 +848,13 @@ var defaultLimits atomic.Pointer[Limits]
 // those values.
 func SetDefaultLimitsForYAMLUnmarshalling(defaults Limits) {
 	defaultLimits.Store(&defaults)
+}
+
+func DefaultLimits() *Overrides {
+	l := Limits{}
+	dskit_flagext.DefaultValues(&l)
+	o, _ := NewOverrides(l, nil)
+	return o
 }
 
 type TenantLimits interface {
@@ -1309,11 +1339,11 @@ func (o *Overrides) MaxStructuredMetadataCount(userID string) int {
 	return o.getOverridesForUser(userID).MaxStructuredMetadataEntriesCount
 }
 
-func (o *Overrides) OTLPConfig(userID string) push.OTLPConfig {
+func (o *Overrides) OTLPConfig(userID string) otlplabels.OTLPConfig {
 	otlpConfig := o.getOverridesForUser(userID).OTLPConfig
 	if otlpConfig == nil {
 		// this should never happen other than tests but putting it here just to avoid panic
-		otlpConfig = &push.OTLPConfig{}
+		otlpConfig = &otlplabels.OTLPConfig{}
 	}
 
 	return *otlpConfig
@@ -1462,6 +1492,46 @@ func (o *Overrides) DataObjQueryStartTime(userID string) time.Time {
 // stream-first sample order.
 func (o *Overrides) StreamFirstExecutionEnabled(userID string) bool {
 	return o.getOverridesForUser(userID).StreamFirstExecutionEnabled
+}
+
+func (o *Overrides) LogStreamCreation(userID string) bool {
+	return o.getOverridesForUser(userID).LogStreamCreation
+}
+
+func (o *Overrides) LogPushRequest(userID string) bool {
+	return o.getOverridesForUser(userID).LogPushRequest
+}
+
+func (o *Overrides) LogHashOfLabels(userID string) bool {
+	return o.getOverridesForUser(userID).LogHashOfLabels
+}
+
+func (o *Overrides) LogPushRequestStreams(userID string) bool {
+	return o.getOverridesForUser(userID).LogPushRequestStreams
+}
+
+func (o *Overrides) FilterPushRequestStreamsIPs(userID string) []string {
+	return o.getOverridesForUser(userID).FilterPushRequestStreamsIPs
+}
+
+func (o *Overrides) LogServiceNameDiscovery(userID string) bool {
+	return o.getOverridesForUser(userID).LogServiceNameDiscovery
+}
+
+func (o *Overrides) LogDuplicateMetrics(userID string) bool {
+	return o.getOverridesForUser(userID).LogDuplicateMetrics
+}
+
+func (o *Overrides) LogDuplicateStreamInfo(userID string) bool {
+	return o.getOverridesForUser(userID).LogDuplicateStreamInfo
+}
+
+func (o *Overrides) LogOTLPAttributeExpansion(userID string) bool {
+	return o.getOverridesForUser(userID).LogOTLPAttributeExpansion
+}
+
+func (o *Overrides) LimitedLogPushErrors(userID string) bool {
+	return o.getOverridesForUser(userID).LimitedLogPushErrors
 }
 
 func (o *Overrides) getOverridesForUser(userID string) *Limits {

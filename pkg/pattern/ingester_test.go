@@ -531,6 +531,10 @@ func (f *fakeLimits) MetricAggregationEnabled(_ string) bool {
 	return f.metricAggregationEnabled
 }
 
+func (f *fakeLimits) LogPushRequestStreams(_ string) bool {
+	return false
+}
+
 func (f *fakeLimits) PatternPersistenceEnabled(_ string) bool {
 	return f.patternPersistenceEnabled
 }

@@ -18,7 +18,6 @@ import (
 
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/streams"
 	"github.com/grafana/loki/v3/pkg/logql/syntax"
-	"github.com/grafana/loki/v3/pkg/runtime"
 	"github.com/grafana/loki/v3/pkg/validation"
 )
 
@@ -142,9 +141,9 @@ overrides:
 }
 
 func Test_DefaultConfig(t *testing.T) {
-	runtimeGetter := newTestRuntimeconfig(t,
+	overrides := newTestOverrides(t,
 		`
-configs:
+overrides:
     "1":
         log_push_request: false
         limited_log_push_errors: false
@@ -156,57 +155,18 @@ configs:
         log_duplicate_stream_info: true
 `)
 
-	tenantConfigs, err := runtime.NewTenantConfigs(runtimeGetter)
-	require.NoError(t, err)
-
-	require.Equal(t, false, tenantConfigs.LogPushRequest("1"))
-	require.Equal(t, false, tenantConfigs.LimitedLogPushErrors("1"))
-	require.Equal(t, false, tenantConfigs.LimitedLogPushErrors("2"))
-	require.Equal(t, true, tenantConfigs.LogPushRequest("2"))
-	require.Equal(t, true, tenantConfigs.LimitedLogPushErrors("3"))
-	require.Equal(t, false, tenantConfigs.LogPushRequest("3"))
-	require.Equal(t, false, tenantConfigs.LogDuplicateMetrics("1"))
-	require.Equal(t, true, tenantConfigs.LogDuplicateMetrics("2"))
-	require.Equal(t, false, tenantConfigs.LogDuplicateMetrics("3"))
-	require.Equal(t, false, tenantConfigs.LogDuplicateStreamInfo("1"))
-	require.Equal(t, true, tenantConfigs.LogDuplicateStreamInfo("2"))
-	require.Equal(t, false, tenantConfigs.LogDuplicateStreamInfo("3"))
-}
-
-func newTestRuntimeconfig(t *testing.T, yaml string) runtime.TenantConfigProvider {
-	t.Helper()
-	f, err := os.CreateTemp(t.TempDir(), "bar")
-	require.NoError(t, err)
-	path := f.Name()
-	// fake loader to load from string instead of file.
-	loader := func(_ io.Reader) (interface{}, error) {
-		return loadRuntimeConfig(strings.NewReader(yaml))
-	}
-	cfg := runtimeconfig.Config{
-		ReloadPeriod: 1 * time.Second,
-		Loader:       loader,
-		LoadPath:     []string{path},
-	}
-	flagset := flag.NewFlagSet("", flag.PanicOnError)
-	var defaults validation.Limits
-	var operations runtime.Config
-	defaults.RegisterFlags(flagset)
-	operations.RegisterFlags(flagset)
-	runtime.SetDefaultLimitsForYAMLUnmarshalling(operations)
-	require.NoError(t, flagset.Parse(nil))
-
-	reg := prometheus.NewPedanticRegistry()
-	runtimeConfig, err := runtimeconfig.New(cfg, "test", prometheus.WrapRegistererWithPrefix("loki_", reg), log.NewNopLogger())
-	require.NoError(t, err)
-
-	require.NoError(t, runtimeConfig.StartAsync(context.Background()))
-	require.NoError(t, runtimeConfig.AwaitRunning(context.Background()))
-	defer func() {
-		runtimeConfig.StopAsync()
-		require.NoError(t, runtimeConfig.AwaitTerminated(context.Background()))
-	}()
-
-	return newTenantConfigProvider(runtimeConfig)
+	require.Equal(t, false, overrides.LogPushRequest("1"))
+	require.Equal(t, false, overrides.LimitedLogPushErrors("1"))
+	require.Equal(t, true, overrides.LimitedLogPushErrors("2"))
+	require.Equal(t, true, overrides.LogPushRequest("2"))
+	require.Equal(t, true, overrides.LimitedLogPushErrors("3"))
+	require.Equal(t, false, overrides.LogPushRequest("3"))
+	require.Equal(t, false, overrides.LogDuplicateMetrics("1"))
+	require.Equal(t, true, overrides.LogDuplicateMetrics("2"))
+	require.Equal(t, false, overrides.LogDuplicateMetrics("3"))
+	require.Equal(t, false, overrides.LogDuplicateStreamInfo("1"))
+	require.Equal(t, true, overrides.LogDuplicateStreamInfo("2"))
+	require.Equal(t, false, overrides.LogDuplicateStreamInfo("3"))
 }
 
 func newTestOverrides(t *testing.T, yaml string) *validation.Overrides {
