@@ -147,9 +147,11 @@ func (c *ingestLimitsFrontendRingClient) walkInstances(ctx context.Context, inst
 // closed, so closing done is what makes them safe to read without the mutex.
 type exceedsLimitsBatch struct {
 	tenant string
-	// streams contains the streams of all callers. Nothing is deduplicated,
-	// this happens later when the batch is sent.
-	streams []KeyedStream
+	// streams contains the metadata of the streams of all callers. Nothing is
+	// deduplicated, this happens later when the batch is sent. It holds
+	// copies, not the streams of the callers, so the batch never reads the
+	// entries of a caller that has left.
+	streams []proto.StreamMetadata
 	// callers is the total number of callers still waiting for the batch.
 	// It is incremented when a caller is added to the batch and decremented
 	// when a caller aborts (i.e. its context was canceled). If callers
@@ -259,17 +261,18 @@ func (l *ingestLimits) EnforceLimits(ctx context.Context, tenant string, streams
 // streams of other calls for the same tenant, but only the results for the
 // streams passed in are returned.
 func (l *ingestLimits) ExceedsLimits(ctx context.Context, tenant string, streams []KeyedStream) ([]*proto.ExceedsLimitsResult, error) {
+	metadata := newStreamMetadata(streams)
 	if l.batchingEnabled {
-		return l.exceedsLimitsBatched(ctx, tenant, streams)
+		return l.exceedsLimitsBatched(ctx, tenant, metadata)
 	}
-	return l.exceedsLimits(ctx, tenant, streams)
+	return l.exceedsLimits(ctx, tenant, metadata)
 }
 
 // exceedsLimits sends the streams to the limits service. It returns an error
 // if the client failed to send the request or receive a response from the
 // server. Any streams that could not have their limits checked and returned in
 // the results with the reason "ReasonFailed".
-func (l *ingestLimits) exceedsLimits(ctx context.Context, tenant string, streams []KeyedStream) ([]*proto.ExceedsLimitsResult, error) {
+func (l *ingestLimits) exceedsLimits(ctx context.Context, tenant string, streams []proto.StreamMetadata) ([]*proto.ExceedsLimitsResult, error) {
 	l.requests.WithLabelValues("ExceedsLimits").Inc()
 	req, err := newExceedsLimitsRequest(tenant, streams)
 	if err != nil {
@@ -291,7 +294,7 @@ func (l *ingestLimits) exceedsLimits(ctx context.Context, tenant string, streams
 // A new goroutine is spawned for each batch: it waits for the batch interval,
 // sends the request, and wakes the callers. Callers can abandon their call at
 // any time. When the last caller leaves, the entire batch is abandoned.
-func (l *ingestLimits) exceedsLimitsBatched(ctx context.Context, tenant string, streams []KeyedStream) ([]*proto.ExceedsLimitsResult, error) {
+func (l *ingestLimits) exceedsLimitsBatched(ctx context.Context, tenant string, streams []proto.StreamMetadata) ([]*proto.ExceedsLimitsResult, error) {
 	b := l.nextBatch(tenant, streams)
 	select {
 	case <-b.done:
@@ -308,7 +311,7 @@ func (l *ingestLimits) exceedsLimitsBatched(ctx context.Context, tenant string, 
 // nextBatch adds the streams to the next batch for the tenant and registers
 // itself as a caller. If no batch exists, it creates one and spawns the
 // goroutine that sends it.
-func (l *ingestLimits) nextBatch(tenant string, streams []KeyedStream) *exceedsLimitsBatch {
+func (l *ingestLimits) nextBatch(tenant string, streams []proto.StreamMetadata) *exceedsLimitsBatch {
 	l.batchesMtx.Lock()
 	defer l.batchesMtx.Unlock()
 	b, ok := l.batches[tenant]
@@ -347,13 +350,13 @@ func (l *ingestLimits) batchCallerCanceled(b *exceedsLimitsBatch) {
 
 // resultsForStreams returns the results for the streams, dropping the results
 // for the streams of other callers.
-func resultsForStreams(results []*proto.ExceedsLimitsResult, streams []KeyedStream) []*proto.ExceedsLimitsResult {
+func resultsForStreams(results []*proto.ExceedsLimitsResult, streams []proto.StreamMetadata) []*proto.ExceedsLimitsResult {
 	if len(results) == 0 {
 		return nil
 	}
 	hashes := make(map[uint64]struct{}, len(streams))
 	for _, s := range streams {
-		hashes[s.HashKeyNoShard] = struct{}{}
+		hashes[s.StreamHash] = struct{}{}
 	}
 	filtered := make([]*proto.ExceedsLimitsResult, 0, len(results))
 	for _, res := range results {
@@ -395,23 +398,34 @@ func (l *ingestLimits) doBatch(b *exceedsLimitsBatch) {
 	b.results, b.err = l.exceedsLimits(ctx, b.tenant, streams)
 }
 
-func newExceedsLimitsRequest(tenant string, streams []KeyedStream) (*proto.ExceedsLimitsRequest, error) {
+// newStreamMetadata returns the metadata for each stream, in order. Streams are
+// not deduplicated.
+func newStreamMetadata(streams []KeyedStream) []proto.StreamMetadata {
+	metadata := make([]proto.StreamMetadata, 0, len(streams))
+	for _, stream := range streams {
+		entriesSize, structuredMetadataSize := calculateStreamSizes(stream.Stream)
+		metadata = append(metadata, proto.StreamMetadata{
+			StreamHash:      stream.HashKeyNoShard,
+			TotalSize:       entriesSize + structuredMetadataSize,
+			IngestionPolicy: stream.Policy,
+		})
+	}
+	return metadata
+}
+
+func newExceedsLimitsRequest(tenant string, streams []proto.StreamMetadata) (*proto.ExceedsLimitsRequest, error) {
 	// The same stream can appear more than once, such as when the streams of
 	// a batch of requests are sent together. Send it once, with the sizes
 	// added together as all of them are being ingested.
 	deduped := make(map[uint64]*proto.StreamMetadata, len(streams))
 	for _, stream := range streams {
-		entriesSize, structuredMetadataSize := calculateStreamSizes(stream.Stream)
-		totalSize := entriesSize + structuredMetadataSize
-		if m, ok := deduped[stream.HashKeyNoShard]; ok {
-			m.TotalSize += totalSize
+		if m, ok := deduped[stream.StreamHash]; ok {
+			m.TotalSize += stream.TotalSize
 			continue
 		}
-		deduped[stream.HashKeyNoShard] = &proto.StreamMetadata{
-			StreamHash:      stream.HashKeyNoShard,
-			TotalSize:       totalSize,
-			IngestionPolicy: stream.Policy,
-		}
+		// Copy, so the size is added to our copy and not the input.
+		m := stream
+		deduped[stream.StreamHash] = &m
 	}
 	tmp := make([]*proto.StreamMetadata, 0, len(deduped))
 	for _, m := range deduped {

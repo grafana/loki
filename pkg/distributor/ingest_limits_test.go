@@ -569,6 +569,34 @@ func TestIngestLimits_EnforceLimits_BatchingDeduplicates(t *testing.T) {
 }
 
 func TestNewExceedsLimitsRequest_Deduplicates(t *testing.T) {
+	actual, err := newExceedsLimitsRequest("test", []proto.StreamMetadata{
+		{StreamHash: 1, TotalSize: 10, IngestionPolicy: "a"},
+		{StreamHash: 1, TotalSize: 10, IngestionPolicy: "b"}, // Same hash, so the same stream. The policy of the first is kept.
+		{StreamHash: 1, TotalSize: 10, IngestionPolicy: "a"},
+		{StreamHash: 2, TotalSize: 10, IngestionPolicy: "a"},
+	})
+	require.NoError(t, err)
+	require.Equal(t, "test", actual.Tenant)
+	require.ElementsMatch(t, []*proto.StreamMetadata{
+		{StreamHash: 1, TotalSize: 30, IngestionPolicy: "a"},
+		{StreamHash: 2, TotalSize: 10, IngestionPolicy: "a"},
+	}, actual.Streams)
+}
+
+func TestNewExceedsLimitsRequest_DoesNotModifyInput(t *testing.T) {
+	streams := []proto.StreamMetadata{
+		{StreamHash: 1, TotalSize: 10},
+		{StreamHash: 1, TotalSize: 10},
+	}
+	_, err := newExceedsLimitsRequest("test", streams)
+	require.NoError(t, err)
+	require.Equal(t, []proto.StreamMetadata{
+		{StreamHash: 1, TotalSize: 10},
+		{StreamHash: 1, TotalSize: 10},
+	}, streams)
+}
+
+func TestNewStreamMetadata(t *testing.T) {
 	// Each stream has one 10 byte entry.
 	stream := func(hash uint64, policy string) KeyedStream {
 		return KeyedStream{
@@ -583,16 +611,10 @@ func TestNewExceedsLimitsRequest_Deduplicates(t *testing.T) {
 			},
 		}
 	}
-	actual, err := newExceedsLimitsRequest("test", []KeyedStream{
-		stream(1, "a"),
-		stream(1, "b"), // Same hash, so the same stream. The policy of the first is kept.
-		stream(1, "a"),
-		stream(2, "a"),
-	})
-	require.NoError(t, err)
-	require.Equal(t, "test", actual.Tenant)
-	require.ElementsMatch(t, []*proto.StreamMetadata{
-		{StreamHash: 1, TotalSize: 30, IngestionPolicy: "a"},
+	actual := newStreamMetadata([]KeyedStream{stream(1, "a"), stream(1, "b"), stream(2, "a")})
+	require.Equal(t, []proto.StreamMetadata{
+		{StreamHash: 1, TotalSize: 10, IngestionPolicy: "a"},
+		{StreamHash: 1, TotalSize: 10, IngestionPolicy: "b"},
 		{StreamHash: 2, TotalSize: 10, IngestionPolicy: "a"},
-	}, actual.Streams)
+	}, actual)
 }
