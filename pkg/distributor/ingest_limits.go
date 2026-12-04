@@ -8,7 +8,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/go-kit/log"
 	"github.com/grafana/dskit/ring"
 	ring_client "github.com/grafana/dskit/ring/client"
 	"github.com/grafana/dskit/user"
@@ -148,9 +147,11 @@ func (c *ingestLimitsFrontendRingClient) walkInstances(ctx context.Context, inst
 // closed, so closing done is what makes them safe to read without the mutex.
 type exceedsLimitsBatch struct {
 	tenant string
-	// streams contains the streams of all callers. Nothing is deduplicated,
-	// this happens later when the batch is sent.
-	streams []KeyedStream
+	// streams contains the metadata of the streams of all callers. Nothing is
+	// deduplicated, this happens later when the batch is sent. It holds
+	// copies, not the streams of the callers, so the batch never reads the
+	// entries of a caller that has left.
+	streams []proto.StreamMetadata
 	// callers is the total number of callers still waiting for the batch.
 	// It is incremented when a caller is added to the batch and decremented
 	// when a caller aborts (i.e. its context was canceled). If callers
@@ -171,7 +172,6 @@ type exceedsLimitsBatch struct {
 
 type ingestLimits struct {
 	client         ingestLimitsFrontendClient
-	logger         log.Logger
 	requests       *prometheus.CounterVec
 	requestsFailed *prometheus.CounterVec
 	// batchingEnabled is true if concurrent calls for the same tenant are sent
@@ -191,10 +191,9 @@ type ingestLimits struct {
 // batchInterval of each other are sent as one request, and each request is given
 // batchRequestTimeout to complete. If batchingEnabled is false, batchInterval and
 // batchRequestTimeout are unused.
-func newIngestLimits(client ingestLimitsFrontendClient, batchingEnabled bool, batchInterval, batchRequestTimeout time.Duration, logger log.Logger, r prometheus.Registerer) *ingestLimits {
+func newIngestLimits(client ingestLimitsFrontendClient, batchingEnabled bool, batchInterval, batchRequestTimeout time.Duration, r prometheus.Registerer) *ingestLimits {
 	return &ingestLimits{
 		client:              client,
-		logger:              logger,
 		batchingEnabled:     batchingEnabled,
 		batchInterval:       batchInterval,
 		batchRequestTimeout: batchRequestTimeout,
@@ -262,17 +261,18 @@ func (l *ingestLimits) EnforceLimits(ctx context.Context, tenant string, streams
 // streams of other calls for the same tenant, but only the results for the
 // streams passed in are returned.
 func (l *ingestLimits) ExceedsLimits(ctx context.Context, tenant string, streams []KeyedStream) ([]*proto.ExceedsLimitsResult, error) {
+	metadata := newStreamMetadata(streams)
 	if l.batchingEnabled {
-		return l.exceedsLimitsBatched(ctx, tenant, streams)
+		return l.exceedsLimitsBatched(ctx, tenant, metadata)
 	}
-	return l.exceedsLimits(ctx, tenant, streams)
+	return l.exceedsLimits(ctx, tenant, metadata)
 }
 
 // exceedsLimits sends the streams to the limits service. It returns an error
 // if the client failed to send the request or receive a response from the
 // server. Any streams that could not have their limits checked and returned in
 // the results with the reason "ReasonFailed".
-func (l *ingestLimits) exceedsLimits(ctx context.Context, tenant string, streams []KeyedStream) ([]*proto.ExceedsLimitsResult, error) {
+func (l *ingestLimits) exceedsLimits(ctx context.Context, tenant string, streams []proto.StreamMetadata) ([]*proto.ExceedsLimitsResult, error) {
 	l.requests.WithLabelValues("ExceedsLimits").Inc()
 	req, err := newExceedsLimitsRequest(tenant, streams)
 	if err != nil {
@@ -294,7 +294,7 @@ func (l *ingestLimits) exceedsLimits(ctx context.Context, tenant string, streams
 // A new goroutine is spawned for each batch: it waits for the batch interval,
 // sends the request, and wakes the callers. Callers can abandon their call at
 // any time. When the last caller leaves, the entire batch is abandoned.
-func (l *ingestLimits) exceedsLimitsBatched(ctx context.Context, tenant string, streams []KeyedStream) ([]*proto.ExceedsLimitsResult, error) {
+func (l *ingestLimits) exceedsLimitsBatched(ctx context.Context, tenant string, streams []proto.StreamMetadata) ([]*proto.ExceedsLimitsResult, error) {
 	b := l.nextBatch(tenant, streams)
 	select {
 	case <-b.done:
@@ -311,7 +311,7 @@ func (l *ingestLimits) exceedsLimitsBatched(ctx context.Context, tenant string, 
 // nextBatch adds the streams to the next batch for the tenant and registers
 // itself as a caller. If no batch exists, it creates one and spawns the
 // goroutine that sends it.
-func (l *ingestLimits) nextBatch(tenant string, streams []KeyedStream) *exceedsLimitsBatch {
+func (l *ingestLimits) nextBatch(tenant string, streams []proto.StreamMetadata) *exceedsLimitsBatch {
 	l.batchesMtx.Lock()
 	defer l.batchesMtx.Unlock()
 	b, ok := l.batches[tenant]
@@ -350,13 +350,13 @@ func (l *ingestLimits) batchCallerCanceled(b *exceedsLimitsBatch) {
 
 // resultsForStreams returns the results for the streams, dropping the results
 // for the streams of other callers.
-func resultsForStreams(results []*proto.ExceedsLimitsResult, streams []KeyedStream) []*proto.ExceedsLimitsResult {
+func resultsForStreams(results []*proto.ExceedsLimitsResult, streams []proto.StreamMetadata) []*proto.ExceedsLimitsResult {
 	if len(results) == 0 {
 		return nil
 	}
 	hashes := make(map[uint64]struct{}, len(streams))
 	for _, s := range streams {
-		hashes[s.HashKeyNoShard] = struct{}{}
+		hashes[s.StreamHash] = struct{}{}
 	}
 	filtered := make([]*proto.ExceedsLimitsResult, 0, len(results))
 	for _, res := range results {
@@ -398,27 +398,48 @@ func (l *ingestLimits) doBatch(b *exceedsLimitsBatch) {
 	b.results, b.err = l.exceedsLimits(ctx, b.tenant, streams)
 }
 
-func newExceedsLimitsRequest(tenant string, streams []KeyedStream) (*proto.ExceedsLimitsRequest, error) {
-	// The same stream can appear more than once, such as when the streams of
-	// a batch of requests are sent together. Send it once, with the sizes
-	// added together as all of them are being ingested.
-	deduped := make(map[uint64]*proto.StreamMetadata, len(streams))
+// newStreamMetadata returns the metadata for each stream, in order. Streams are
+// not deduplicated.
+func newStreamMetadata(streams []KeyedStream) []proto.StreamMetadata {
+	metadata := make([]proto.StreamMetadata, 0, len(streams))
 	for _, stream := range streams {
 		entriesSize, structuredMetadataSize := calculateStreamSizes(stream.Stream)
-		totalSize := entriesSize + structuredMetadataSize
-		if m, ok := deduped[stream.HashKeyNoShard]; ok {
-			m.TotalSize += totalSize
+		metadata = append(metadata, proto.StreamMetadata{
+			StreamHash:      stream.HashKeyNoShard,
+			TotalSize:       entriesSize + structuredMetadataSize,
+			IngestionPolicy: stream.Policy,
+		})
+	}
+	return metadata
+}
+
+// newExceedsLimitsRequest returns the request for the streams. The same stream
+// can appear more than once, such as when the streams of a batch of requests
+// are sent together. It is sent once, with the sizes added together as all of
+// them are being ingested, and with the policy of its first occurrence. The
+// streams are in the order of their first occurrence.
+//
+// The streams are copied into one backing slice, which the request points
+// into, instead of allocating each one.
+func newExceedsLimitsRequest(tenant string, streams []proto.StreamMetadata) (*proto.ExceedsLimitsRequest, error) {
+	// The backing slice must never grow, or the pointers would point at the old
+	// slice. Its capacity is len(streams), so it should not.
+	//
+	// This trades lots of small allocations, one per unique stream, for 3 larger
+	// allocations.
+	backing := make([]proto.StreamMetadata, 0, len(streams))
+	index := make(map[uint64]int, len(streams))
+	for _, stream := range streams {
+		if i, ok := index[stream.StreamHash]; ok {
+			backing[i].TotalSize += stream.TotalSize
 			continue
 		}
-		deduped[stream.HashKeyNoShard] = &proto.StreamMetadata{
-			StreamHash:      stream.HashKeyNoShard,
-			TotalSize:       totalSize,
-			IngestionPolicy: stream.Policy,
-		}
+		index[stream.StreamHash] = len(backing)
+		backing = append(backing, stream)
 	}
-	tmp := make([]*proto.StreamMetadata, 0, len(deduped))
-	for _, m := range deduped {
-		tmp = append(tmp, m)
+	tmp := make([]*proto.StreamMetadata, len(backing))
+	for i := range backing {
+		tmp[i] = &backing[i]
 	}
 	return &proto.ExceedsLimitsRequest{
 		Tenant:  tenant,

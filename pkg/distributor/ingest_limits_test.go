@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/coder/quartz"
-	"github.com/go-kit/log"
 	"github.com/grafana/dskit/user"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/stretchr/testify/require"
@@ -277,7 +276,7 @@ func TestIngestLimits_EnforceLimits(t *testing.T) {
 				exceedsLimitsResponse:        test.response,
 				exceedsLimitsResponseErr:     test.responseErr,
 			}
-			l := newIngestLimits(&mockClient, false, 0, 0, log.NewNopLogger(), prometheus.NewRegistry())
+			l := newIngestLimits(&mockClient, false, 0, 0, prometheus.NewRegistry())
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
 			accepted, rejected, err := l.EnforceLimits(ctx, test.tenant, test.streams)
@@ -367,7 +366,7 @@ func TestIngestLimits_ExceedsLimits(t *testing.T) {
 				exceedsLimitsResponse:        test.response,
 				exceedsLimitsResponseErr:     test.responseErr,
 			}
-			l := newIngestLimits(&mockClient, false, 0, 0, log.NewNopLogger(), prometheus.NewRegistry())
+			l := newIngestLimits(&mockClient, false, 0, 0, prometheus.NewRegistry())
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
 			res, err := l.ExceedsLimits(ctx, test.tenant, test.streams)
@@ -393,7 +392,7 @@ func TestIngestLimits_EnforceLimits_Batching(t *testing.T) {
 			}},
 		},
 	}
-	l := newIngestLimits(client, true, 50*time.Millisecond, time.Second, log.NewNopLogger(), prometheus.NewRegistry())
+	l := newIngestLimits(client, true, 50*time.Millisecond, time.Second, prometheus.NewRegistry())
 	stream := func(hash uint64) KeyedStream {
 		return KeyedStream{HashKeyNoShard: hash}
 	}
@@ -439,7 +438,7 @@ func TestIngestLimits_ExceedsLimits_BatchingOnlyReturnsOwnResults(t *testing.T) 
 			},
 		},
 	}
-	l := newIngestLimits(client, true, 50*time.Millisecond, time.Second, log.NewNopLogger(), prometheus.NewRegistry())
+	l := newIngestLimits(client, true, 50*time.Millisecond, time.Second, prometheus.NewRegistry())
 	results := make([][]*proto.ExceedsLimitsResult, 3)
 	var wg sync.WaitGroup
 	for i := range results {
@@ -462,7 +461,7 @@ func TestIngestLimits_ExceedsLimits_BatchingOnlyReturnsOwnResults(t *testing.T) 
 
 func TestIngestLimits_EnforceLimits_BatchingCanceled(t *testing.T) {
 	client := &mockIngestLimitsFrontendClient{t: t, requireOrgID: true, exceedsLimitsResponse: &proto.ExceedsLimitsResponse{}}
-	l := newIngestLimits(client, true, time.Hour, time.Second, log.NewNopLogger(), prometheus.NewRegistry())
+	l := newIngestLimits(client, true, time.Hour, time.Second, prometheus.NewRegistry())
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	_, _, err := l.EnforceLimits(ctx, "test", []KeyedStream{{HashKeyNoShard: 1}})
@@ -473,7 +472,7 @@ func TestIngestLimits_EnforceLimits_BatchingCanceled(t *testing.T) {
 
 func TestIngestLimits_EnforceLimits_BatchingFirstCallerCanceled(t *testing.T) {
 	client := &mockIngestLimitsFrontendClient{t: t, requireOrgID: true, exceedsLimitsResponse: &proto.ExceedsLimitsResponse{}}
-	l := newIngestLimits(client, true, 100*time.Millisecond, time.Second, log.NewNopLogger(), prometheus.NewRegistry())
+	l := newIngestLimits(client, true, 100*time.Millisecond, time.Second, prometheus.NewRegistry())
 	ctx, cancel := context.WithCancel(context.Background())
 	firstErr := make(chan error, 1)
 	go func() {
@@ -517,7 +516,7 @@ func TestIngestLimits_EnforceLimits_BatchingDeduplicates(t *testing.T) {
 			}},
 		},
 	}
-	l := newIngestLimits(client, true, 50*time.Millisecond, time.Second, log.NewNopLogger(), prometheus.NewRegistry())
+	l := newIngestLimits(client, true, 50*time.Millisecond, time.Second, prometheus.NewRegistry())
 	// Each stream has one 10 byte entry.
 	stream := func(hash uint64) KeyedStream {
 		return KeyedStream{
@@ -570,6 +569,34 @@ func TestIngestLimits_EnforceLimits_BatchingDeduplicates(t *testing.T) {
 }
 
 func TestNewExceedsLimitsRequest_Deduplicates(t *testing.T) {
+	actual, err := newExceedsLimitsRequest("test", []proto.StreamMetadata{
+		{StreamHash: 1, TotalSize: 10, IngestionPolicy: "a"},
+		{StreamHash: 1, TotalSize: 10, IngestionPolicy: "b"}, // Same hash, so the same stream. The policy of the first is kept.
+		{StreamHash: 1, TotalSize: 10, IngestionPolicy: "a"},
+		{StreamHash: 2, TotalSize: 10, IngestionPolicy: "a"},
+	})
+	require.NoError(t, err)
+	require.Equal(t, "test", actual.Tenant)
+	require.Equal(t, []*proto.StreamMetadata{
+		{StreamHash: 1, TotalSize: 30, IngestionPolicy: "a"},
+		{StreamHash: 2, TotalSize: 10, IngestionPolicy: "a"},
+	}, actual.Streams)
+}
+
+func TestNewExceedsLimitsRequest_DoesNotModifyInput(t *testing.T) {
+	streams := []proto.StreamMetadata{
+		{StreamHash: 1, TotalSize: 10},
+		{StreamHash: 1, TotalSize: 10},
+	}
+	_, err := newExceedsLimitsRequest("test", streams)
+	require.NoError(t, err)
+	require.Equal(t, []proto.StreamMetadata{
+		{StreamHash: 1, TotalSize: 10},
+		{StreamHash: 1, TotalSize: 10},
+	}, streams)
+}
+
+func TestNewStreamMetadata(t *testing.T) {
 	// Each stream has one 10 byte entry.
 	stream := func(hash uint64, policy string) KeyedStream {
 		return KeyedStream{
@@ -584,16 +611,10 @@ func TestNewExceedsLimitsRequest_Deduplicates(t *testing.T) {
 			},
 		}
 	}
-	actual, err := newExceedsLimitsRequest("test", []KeyedStream{
-		stream(1, "a"),
-		stream(1, "b"), // Same hash, so the same stream. The policy of the first is kept.
-		stream(1, "a"),
-		stream(2, "a"),
-	})
-	require.NoError(t, err)
-	require.Equal(t, "test", actual.Tenant)
-	require.ElementsMatch(t, []*proto.StreamMetadata{
-		{StreamHash: 1, TotalSize: 30, IngestionPolicy: "a"},
+	actual := newStreamMetadata([]KeyedStream{stream(1, "a"), stream(1, "b"), stream(2, "a")})
+	require.Equal(t, []proto.StreamMetadata{
+		{StreamHash: 1, TotalSize: 10, IngestionPolicy: "a"},
+		{StreamHash: 1, TotalSize: 10, IngestionPolicy: "b"},
 		{StreamHash: 2, TotalSize: 10, IngestionPolicy: "a"},
-	}, actual.Streams)
+	}, actual)
 }
