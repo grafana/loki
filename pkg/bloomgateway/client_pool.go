@@ -89,7 +89,38 @@ func (p *JumpHashClientPool) updateLoop(_ context.Context) error {
 	if err != nil {
 		level.Warn(p.logger).Log("msg", "error updating servers", "err", err)
 	}
+	p.closeRemovedClients()
 	return nil
+}
+
+// closeRemovedClients closes and drops the cached clients whose address is no
+// longer in the resolved server set, so their gRPC connections stop
+// reconnecting to pods that moved. Addresses are compared in their resolved
+// form, the same form GetClientFor caches under.
+func (p *JumpHashClientPool) closeRemovedClients() {
+	current := make(map[string]struct{}, len(p.Addrs()))
+	for _, addr := range p.Addrs() {
+		current[addr.String()] = struct{}{}
+	}
+
+	p.Lock()
+	var removed []client.PoolClient
+	for addr, cl := range p.clients {
+		if _, ok := current[addr]; ok {
+			continue
+		}
+		// Drop the entry first so a concurrent GetClientFor cannot hand out a
+		// client that is about to be closed.
+		delete(p.clients, addr)
+		removed = append(removed, cl)
+	}
+	p.Unlock()
+
+	// ClientConn.Close waits for resolver, balancer and transport teardown, so
+	// it must not run while the pool lock is held.
+	for _, cl := range removed {
+		_ = cl.Close()
+	}
 }
 
 // GetClientFor implements clientPool.
