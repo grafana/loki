@@ -12,10 +12,12 @@ import (
 	"github.com/prometheus/prometheus/model/labels"
 	"github.com/stretchr/testify/require"
 
+	"github.com/grafana/loki/v3/pkg/dataobj"
 	"github.com/grafana/loki/v3/pkg/dataobj/index/indexobj"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/indexpointers"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/postings"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/streams"
+	"github.com/grafana/loki/v3/pkg/memory"
 )
 
 func TestPostingsIndexSectionsReader_ResolvesAndEmitsResultBatch(t *testing.T) {
@@ -127,7 +129,7 @@ func TestPostingsIndexSectionsReader_ReadBeforeOpenErrors(t *testing.T) {
 func TestPostingsReader_ExpandsBitmapToStreamRows(t *testing.T) {
 	results := []SectionStreams{{
 		Section:      postings.SectionRef{ObjectPath: "obj-a", SectionIndex: 1},
-		StreamBitmap: []byte{0b0000_0110}, // streams 1, 2
+		StreamBitmap: bitmapOfStreams(1, 2),
 		MinTimestamp: 100,
 		MaxTimestamp: 400,
 	}}
@@ -145,6 +147,32 @@ func TestPostingsReader_ExpandsBitmapToStreamRows(t *testing.T) {
 
 	rec := sectionResultsToRecordBatch(rows)
 	require.Equal(t, int64(2), rec.NumRows())
+}
+
+func TestPostingsIndexSectionsReader_Open(t *testing.T) {
+	t.Run("names each postings section with the path of its index object and its position in the object", func(t *testing.T) {
+		ctx := user.InjectOrgID(t.Context(), tenantID)
+		objBuilder := dataobj.NewBuilder(nil)
+		for _, value := range []string{"foo", "bar"} {
+			b := postings.NewBuilder(nil, 0, 0, 1<<20)
+			b.SetTenant(tenantID)
+			b.ObserveLabelPosting(postings.LabelObservation{ObjectPath: "src-obj", SectionIndex: 0, ColumnName: "app", LabelValue: value, StreamID: 1, Time: postings.At(now)})
+			require.NoError(t, objBuilder.Append(b))
+		}
+		obj, closer, err := objBuilder.Flush()
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = closer.Close() })
+		matchers := []*labels.Matcher{labels.MustNewMatcher(labels.MatchRegexp, "app", ".+")}
+		reader := newPostingsIndexSectionsReader(log.NewNopLogger(), []indexObject{{obj: obj, path: "index/obj-a"}}, now.Add(-time.Hour), now.Add(time.Hour), matchers, nil, 0, nil)
+		t.Cleanup(reader.Close)
+
+		require.NoError(t, reader.Open(ctx))
+
+		require.Equal(t, []postings.SectionRef{
+			{ObjectPath: "index/obj-a", SectionIndex: 0},
+			{ObjectPath: "index/obj-a", SectionIndex: 1},
+		}, sectionRefsOf(reader.selector.scanners))
+	})
 }
 
 func TestPostingsIndexSectionsReader_ShardBucketRange(t *testing.T) {
@@ -219,4 +247,25 @@ func TestPostingsIndexSectionsReader_ShardBucketRange(t *testing.T) {
 
 		require.NoError(t, reader.Open(ctx))
 	})
+}
+
+// sectionRefsOf returns the reference of the postings section of each scanner.
+func sectionRefsOf(scanners []*postings.Scanner) []postings.SectionRef {
+	refs := make([]postings.SectionRef, 0, len(scanners))
+	for _, scanner := range scanners {
+		refs = append(refs, scanner.SectionRef())
+	}
+	return refs
+}
+
+// bitmapOfStreams returns a bitmap that owns its memory, with the given streams set.
+func bitmapOfStreams(ids ...int64) memory.Bitmap {
+	var bitmap memory.Bitmap
+	for _, id := range ids {
+		if missing := int(id) + 1 - bitmap.Len(); missing > 0 {
+			bitmap.AppendCount(false, missing)
+		}
+		bitmap.Set(int(id), true)
+	}
+	return bitmap
 }

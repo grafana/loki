@@ -62,10 +62,6 @@ const (
 // DefaultIndexReaderMode is the mode used when none is configured.
 const DefaultIndexReaderMode = IndexReaderModeMmap
 
-// DefaultStreamingIndexMaxIdleFileHandles is the number of idle file handles
-// the stream reader keeps per index file when none is configured.
-const DefaultStreamingIndexMaxIdleFileHandles = tsdbindex.DefaultMaxIdleFileHandles
-
 type Index interface {
 	Close() error
 }
@@ -100,17 +96,16 @@ type Config struct {
 	IndexReaderMode          IndexReaderMode           `yaml:"index_reader_mode" category:"experimental"`
 	IndexGatewayClientConfig indexgateway.ClientConfig `yaml:"index_gateway_client"`
 
-	StreamingIndexMaxIdleFileHandles uint         `yaml:"streaming_index_max_idle_file_handles" category:"experimental"`
-	PostingsCache                    cache.Config `yaml:"postings_cache" category:"experimental" doc:"description=Experimental. Caches expanded postings for downloaded per-tenant TSDB index files."`
+	PostingsCache cache.Config `yaml:"postings_cache" category:"experimental" doc:"description=Experimental. Caches expanded postings for downloaded per-tenant TSDB index files."`
 
 	IngesterName           string
 	Mode                   Mode
 	IngesterDBRetainPeriod time.Duration
 
-	PerIndexOwnership         bool                   `yaml:"-"`
-	TenantFilter              downloads.TenantFilter `yaml:"-"`
-	SkipInitialQueryReadiness bool                   `yaml:"-"`
-	DropFilter                downloads.TenantFilter `yaml:"-"`
+	PerIndexOwnership         bool                 `yaml:"-"`
+	SkipInitialQueryReadiness bool                 `yaml:"-"`
+	DropFilter                downloads.DropFilter `yaml:"-"`
+	FileFilter                downloads.FileFilter `yaml:"-"`
 }
 
 // ForPeriod returns the config and the object storage path prefix of the
@@ -123,9 +118,9 @@ func (cfg Config) ForPeriod(p config.PeriodConfig) (Config, string) {
 		return cfg, p.IndexTables.ShardedPathPrefix
 	}
 	cfg.PerIndexOwnership = false
-	cfg.TenantFilter = nil
 	cfg.SkipInitialQueryReadiness = false
 	cfg.DropFilter = nil
+	cfg.FileFilter = nil
 	return cfg, p.IndexTables.PathPrefix
 }
 
@@ -147,17 +142,13 @@ func (cfg *Config) RegisterFlagsWithPrefix(prefix string, f *flag.FlagSet) {
 		"Raise this for tenants with large indexes when slow object-storage responses cause downloads to hit the deadline; lower it to fail queries faster when storage is degraded.")
 	f.StringVar((*string)(&cfg.IndexReaderMode), prefix+"shipper.index-reader-mode", string(DefaultIndexReaderMode),
 		"Experimental. Implementation used to read TSDB index files off disk. Supported values: mmap (memory-map the file, the historical default) or stream (experimental, not yet fully implemented).")
-	f.UintVar(&cfg.StreamingIndexMaxIdleFileHandles, prefix+"shipper.streaming-index-max-idle-file-handles", DefaultStreamingIndexMaxIdleFileHandles,
-		"Experimental. Number of idle file handles the stream index reader keeps open per index file. "+
-			"Only applies when -shipper.index-reader-mode=stream. "+
-			"Set to 0 to disable pooling.")
 }
 
 // IndexReaderOptions translates the flat, user-facing config into the reader options it describes.
 func (cfg *Config) IndexReaderOptions() (tsdbindex.ReaderOptions, error) {
 	switch cfg.IndexReaderMode {
 	case IndexReaderModeStream:
-		return tsdbindex.StreamOptions{MaxIdleFileHandles: cfg.StreamingIndexMaxIdleFileHandles}, nil
+		return tsdbindex.StreamOptions{}, nil
 	case IndexReaderModeMmap:
 		return tsdbindex.MmapOptions{}, nil
 	default:
@@ -232,7 +223,7 @@ type indexShipper struct {
 // it accepts ranges of table numbers(config.TableRanges) to be managed by the shipper.
 // This is mostly useful on the read path to sync and manage specific index tables within the given table number ranges.
 func NewIndexShipper(prefix string, cfg Config, storageClient client.ObjectClient, limits downloads.Limits,
-	tenantFilter downloads.TenantFilter, open index.OpenIndexFileFunc, tableRangeToHandle config.TableRange, reg prometheus.Registerer, logger log.Logger) (IndexShipper, error) {
+	open index.OpenIndexFileFunc, tableRangeToHandle config.TableRange, reg prometheus.Registerer, logger log.Logger) (IndexShipper, error) {
 	if cfg.Mode != ModeReadOnly && cfg.Mode != ModeWriteOnly && cfg.Mode != ModeReadWrite {
 		return nil, fmt.Errorf("invalid mode: %v", cfg.Mode)
 	}
@@ -242,7 +233,7 @@ func NewIndexShipper(prefix string, cfg Config, storageClient client.ObjectClien
 		logger:            logger,
 	}
 
-	err := shipper.init(prefix, storageClient, limits, tenantFilter, tableRangeToHandle, reg)
+	err := shipper.init(prefix, storageClient, limits, tableRangeToHandle, reg)
 	if err != nil {
 		return nil, err
 	}
@@ -253,7 +244,7 @@ func NewIndexShipper(prefix string, cfg Config, storageClient client.ObjectClien
 }
 
 func (s *indexShipper) init(prefix string, storageClient client.ObjectClient, limits downloads.Limits,
-	tenantFilter downloads.TenantFilter, tableRangeToHandle config.TableRange, reg prometheus.Registerer) error {
+	tableRangeToHandle config.TableRange, reg prometheus.Registerer) error {
 	indexStorageClient := storage.NewIndexStorageClient(storageClient, prefix)
 
 	if s.cfg.Mode != ModeReadOnly {
@@ -279,8 +270,9 @@ func (s *indexShipper) init(prefix string, storageClient client.ObjectClient, li
 			Limits:                    limits,
 			SkipInitialQueryReadiness: s.cfg.SkipInitialQueryReadiness,
 			DropFilter:                s.cfg.DropFilter,
+			FileFilter:                s.cfg.FileFilter,
 		}
-		downloadsManager, err := downloads.NewTableManager(cfg, s.openIndexFileFunc, indexStorageClient, tenantFilter, tableRangeToHandle, reg, s.logger)
+		downloadsManager, err := downloads.NewTableManager(cfg, s.openIndexFileFunc, indexStorageClient, tableRangeToHandle, reg, s.logger)
 		if err != nil {
 			return err
 		}

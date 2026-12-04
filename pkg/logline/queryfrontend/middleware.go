@@ -7,11 +7,13 @@ import (
 	"math"
 	"slices"
 	"sort"
+	"strconv"
 	"sync"
 	"time"
 
 	"github.com/go-kit/log"
 	"github.com/go-kit/log/level"
+	"github.com/grafana/dskit/tenant"
 	"github.com/grafana/dskit/user"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/common/model"
@@ -32,6 +34,7 @@ import (
 	"github.com/grafana/loki/v3/pkg/util"
 	"github.com/grafana/loki/v3/pkg/util/httpreq"
 	util_log "github.com/grafana/loki/v3/pkg/util/log"
+	"github.com/grafana/loki/v3/pkg/util/validation"
 
 	"github.com/grafana/loki/v3/pkg/logline/hintprovider"
 	"github.com/grafana/loki/v3/pkg/logline/verification"
@@ -76,6 +79,15 @@ const (
 )
 
 const LoglineSkipCacheHeader = "X-Logline-Skip-Cache"
+
+// Grafana's Loki datasource sends the query group headers with every split of
+// a query it splits by time. QueryGroupIDHeader is Grafana's id for the group.
+// The from and to headers are the group's range in Unix milliseconds.
+const (
+	QueryGroupIDHeader   = "X-Query-Group-Id"
+	QueryGroupFromHeader = "X-Loki-Query-Group-From"
+	QueryGroupToHeader   = "X-Loki-Query-Group-To"
+)
 
 type hintPrefetchKeyType struct{}
 
@@ -930,7 +942,114 @@ func (h *loglinePrefetchHandler) doDryRun(
 	return resp, queryErr
 }
 
-func (h *loglinePrefetchHandler) Do(ctx context.Context, req queryrangebase.Request) (queryrangebase.Response, error) {
+// queryGroup is the read window of a query that Grafana splits by time.
+type queryGroup struct {
+	readStart, readEnd time.Time
+	// indexedEnd is where the first split's lookup of the group ends. The day
+	// of the group's ingester cutoff is still being indexed, so only the split
+	// that reads it looks it up. The cutoff is taken at the group's end, or at
+	// now when that is earlier.
+	indexedEnd time.Time
+	// estimated is set on the splits after the first, which carry the
+	// estimate that the first split returned.
+	estimated      bool
+	estimatedBytes uint64
+}
+
+// queryGroup returns the query group of a live request from a tenant with
+// group planning on, or nil when the request has no valid group headers.
+func (h *loglinePrefetchHandler) queryGroup(ctx context.Context, logger log.Logger, tenant string, mode Mode, req queryrangebase.Request, expr syntax.Expr, qt querybounds.QueryType) *queryGroup {
+	if mode != ModeLive || !h.limits.LoglineQueryGroupPlanning(tenant) || httpreq.ExtractHeader(ctx, QueryGroupIDHeader) == "" {
+		return nil
+	}
+	fromHeader, toHeader := httpreq.ExtractHeader(ctx, QueryGroupFromHeader), httpreq.ExtractHeader(ctx, QueryGroupToHeader)
+	if fromHeader == "" && toHeader == "" {
+		// Datasource versions without query groups send only the group ID.
+		return nil
+	}
+	from, fromErr := strconv.ParseInt(fromHeader, 10, 64)
+	to, toErr := strconv.ParseInt(toHeader, 10, 64)
+	if fromErr != nil || toErr != nil || from >= to || req.GetStart().Before(time.UnixMilli(from)) || req.GetEnd().After(time.UnixMilli(to)) {
+		level.Warn(logger).Log("msg", "ignoring invalid query group headers", "from", fromHeader, "to", toHeader)
+		return nil
+	}
+	qb := querybounds.GetQueryBounds(time.UnixMilli(from), time.UnixMilli(to), req.GetStep(), expr, qt, h.alignQueriesWithStep)
+	group := &queryGroup{
+		readStart:  qb.ReadStart,
+		readEnd:    qb.ReadEnd,
+		indexedEnd: minTime(qb.ReadEnd, time.Now()).Add(-h.queryIngestersWithin).Truncate(24 * time.Hour).Add(-time.Millisecond),
+	}
+	if v := httpreq.ExtractHeader(ctx, httpreq.LokiQueryGroupEstimatedBytesHeader); v != "" {
+		bytes, err := strconv.ParseUint(v, 10, 64)
+		if err != nil {
+			level.Warn(logger).Log("msg", "ignoring invalid query group headers", "estimated_bytes", v)
+			return nil
+		}
+		group.estimated, group.estimatedBytes = true, bytes
+	}
+	return group
+}
+
+// gateBytes returns the index-stats bytes that the size gate compares. The
+// splits of a query group gate on the whole group: the first split estimates
+// it, and the later ones reuse the estimate that it returned.
+func (h *loglinePrefetchHandler) gateBytes(ctx context.Context, expr syntax.Expr, group *queryGroup, readStart, readEnd time.Time, threshold uint64) (uint64, error) {
+	switch {
+	case group == nil:
+		return h.getQueryBytes(ctx, expr, readStart, readEnd)
+	case group.estimated:
+		// The estimate stands in for the group's index-stats call, so the
+		// query's stats report it the way they report that call.
+		recordEstimatedBytes(ctx, expr, group.readStart, group.readEnd, group.estimatedBytes)
+		return group.estimatedBytes, nil
+	default:
+		// The index-stats path rejects ranges longer than the smallest
+		// max_query_length of the query's tenants, which a group of shorter
+		// splits can exceed, so the group is estimated in pieces. They stop at
+		// the threshold, since more bytes can't change the gate's decision,
+		// and the estimate prorates their bytes over the rest of the group.
+		tenantIDs, err := tenant.TenantIDs(ctx)
+		if err != nil {
+			return 0, err
+		}
+		pieceLen := validation.SmallestPositiveNonZeroDurationPerTenant(tenantIDs, func(id string) time.Duration {
+			return h.limits.MaxQueryLength(ctx, id)
+		})
+		if pieceLen <= 0 {
+			pieceLen = group.readEnd.Sub(group.readStart)
+		}
+		var total uint64
+		from := group.readStart
+		for ; from.Before(group.readEnd) && total < threshold; from = from.Add(pieceLen) {
+			bytes, err := h.getQueryBytes(ctx, expr, from, minTime(from.Add(pieceLen), group.readEnd))
+			if err != nil {
+				return 0, err
+			}
+			total += bytes
+		}
+		if from.Before(group.readEnd) {
+			rest := uint64(float64(total) * float64(group.readEnd.Sub(from)) / float64(from.Sub(group.readStart)))
+			recordEstimatedBytes(ctx, expr, from, group.readEnd, rest)
+			total += rest
+		}
+		return total, nil
+	}
+}
+
+// recordEstimatedBytes reports bytes estimated without an index-stats call the
+// way the query's stats report that call. They can't be split between the
+// matcher groups of a query that has several, so those go unreported.
+func recordEstimatedBytes(ctx context.Context, expr syntax.Expr, from, through time.Time, bytes uint64) {
+	if groups, err := syntax.MatcherGroups(expr); err == nil && len(groups) == 1 {
+		queryrange.RecordEstimatedQueryBytes(ctx, &logproto.IndexStatsRequest{
+			From:     model.Time(from.UnixMilli()),
+			Through:  model.Time(through.UnixMilli()),
+			Matchers: syntax.MatchersString(groups[0].Matchers),
+		}, bytes)
+	}
+}
+
+func (h *loglinePrefetchHandler) Do(ctx context.Context, req queryrangebase.Request) (resp queryrangebase.Response, err error) {
 	switch req.(type) {
 	case *queryrange.LokiRequest, *queryrange.LokiInstantRequest, *queryrange.DetectedFieldsRequest:
 	default:
@@ -996,10 +1115,14 @@ func (h *loglinePrefetchHandler) Do(ctx context.Context, req queryrangebase.Requ
 	readEnd := qb.ReadEnd
 	firstWindowEnd := firstStepWindowEnd(expr, readStart)
 	cutoff := h.ingesterWindowStart(time.Now())
+	group := h.queryGroup(ctx, logger, tenant, mode, req, expr, qt)
+	// The first split of a query group looks up the whole group, even when it
+	// only reads the ingester window itself.
+	firstSplit := group != nil && !group.estimated
 	// A lookup that would read only the ingester window never runs, so the
 	// size estimate would be an index-stats call for nothing. Neither does a
 	// dry-run lookup whose report would score no step.
-	recentOnly := !cutoff.IsZero() && !cutoff.After(readStart)
+	recentOnly := !firstSplit && !cutoff.IsZero() && !cutoff.After(readStart)
 	if mode == ModeDryRun {
 		recentOnly = dryRunScoresNoStep(cutoff, firstWindowEnd)
 	}
@@ -1008,7 +1131,7 @@ func (h *loglinePrefetchHandler) Do(ctx context.Context, req queryrangebase.Requ
 	// gate so correctness tests can look up hints for small queries. Live
 	// mode from the tenant limit or the logline.query settings still applies it.
 	if minQueryBytes > 0 && !recentOnly && LoglineIndexHeaderValue(header) != LoglineIndexLive {
-		queryBytes, err = h.getQueryBytes(ctx, expr, readStart, readEnd)
+		queryBytes, err = h.gateBytes(ctx, expr, group, readStart, readEnd, uint64(minQueryBytes))
 		if err != nil {
 			level.Warn(logger).Log(
 				"msg", "failed to get query stats for logline gating; skipping hint lookup",
@@ -1016,6 +1139,15 @@ func (h *loglinePrefetchHandler) Do(ctx context.Context, req queryrangebase.Requ
 				"threshold_bytes", minQueryBytes,
 			)
 			return h.nextWithOutcome(ctx, req, mode, outcomeSizeEstimateFailed)
+		}
+		// The group's later splits gate on this estimate, so Grafana sends it
+		// back on them.
+		if firstSplit {
+			defer func() {
+				if resp != nil {
+					resp.SetHeader(httpreq.LokiQueryGroupEstimatedBytesHeader, strconv.FormatUint(queryBytes, 10))
+				}
+			}()
 		}
 		if queryBytes < uint64(minQueryBytes) {
 			if h.metrics != nil && h.metrics.hintSkippedSmallQuery != nil {
@@ -1066,10 +1198,31 @@ func (h *loglinePrefetchHandler) Do(ctx context.Context, req queryrangebase.Requ
 
 	// Pass-through sub-requests don't wait for the lookup, so the query can
 	// return before it finishes.
+	lookupStart, lookupEnd := readStart, ingesterCutoff
+	if firstSplit {
+		// Look up the whole group once, so its later splits find their days in
+		// the hint cache.
+		lookupStart, lookupEnd = minTime(readStart, group.readStart), maxTime(ingesterCutoff, group.indexedEnd)
+		if !ingesterCutoff.After(readStart) {
+			// The split reads none of its own days from the index, so the
+			// cutoff's day stays with the split that reads it.
+			lookupEnd = group.indexedEnd
+		}
+	}
 	prefetchCtx, cancelPrefetch := context.WithCancel(ctx)
 	defer cancelPrefetch()
-	if ingesterCutoff.After(maxTime(readStart, result.minDate)) {
-		go h.lookupHints(prefetchCtx, logger, tenant, expr, result)
+	if firstSplit {
+		// The group's later splits read this lookup from the hint cache, so it
+		// keeps running after this split returns, up to the hint timeout.
+		groupCtx, cancelGroup := context.WithTimeout(context.WithoutCancel(ctx), h.hintTimeout)
+		go func() {
+			<-result.done
+			cancelGroup()
+		}()
+		prefetchCtx = groupCtx
+	}
+	if lookupEnd.After(maxTime(lookupStart, result.minDate)) {
+		go h.lookupHints(prefetchCtx, logger, tenant, expr, lookupStart, lookupEnd, result)
 	} else {
 		// Every sub-request passes through, so nothing reads the lookup. When
 		// the stored part of the query predates the index, report the range the
@@ -1082,10 +1235,9 @@ func (h *loglinePrefetchHandler) Do(ctx context.Context, req queryrangebase.Requ
 		}
 		close(result.done)
 	}
-
 	ctx = withHintPrefetch(ctx, result)
 	defer h.observeHintWait(result)
-	resp, err := h.next.Do(ctx, req)
+	resp, err = h.next.Do(ctx, req)
 	if err != nil {
 		return resp, err
 	}
@@ -1100,13 +1252,14 @@ func (h *loglinePrefetchHandler) observeHintWait(result *hintPrefetchResult) {
 	h.metrics.hintWaitDuration.WithLabelValues(result.status()).Observe(wait.Seconds())
 }
 
-// lookupHints looks up hint ranges for [result.queryStart, result.ingesterCutoff]
-// and closes result.done when it finishes.
+// lookupHints looks up hint ranges for [from, through] and closes result.done
+// when it finishes.
 func (h *loglinePrefetchHandler) lookupHints(
 	ctx context.Context,
 	logger log.Logger,
 	tenant string,
 	expr syntax.Expr,
+	from, through time.Time,
 	result *hintPrefetchResult,
 ) {
 	defer close(result.done)
@@ -1140,8 +1293,8 @@ func (h *loglinePrefetchHandler) lookupHints(
 		level.Debug(logger).Log(appendHintStats(logValues, result.stats)...)
 	}()
 
-	eligibleFrom := model.TimeFromUnixNano(result.queryStart.UnixNano())
-	eligibleThrough := model.TimeFromUnixNano(result.ingesterCutoff.UnixNano())
+	eligibleFrom := model.TimeFromUnixNano(from.UnixNano())
+	eligibleThrough := model.TimeFromUnixNano(through.UnixNano())
 
 	hints, stats, err := h.hintProvider.ProvideHints(ctx, tenant, expr, eligibleFrom, eligibleThrough)
 	if stats != nil {

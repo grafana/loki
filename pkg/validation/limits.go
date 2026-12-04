@@ -252,6 +252,7 @@ type Limits struct {
 	// reference while logline is experimental.
 	LoglineQueryMode                  string `yaml:"logline_query_mode" json:"logline_query_mode" doc:"hidden" category:"experimental"`
 	LoglineQueryMinQueryBytesForIndex int64  `yaml:"logline_query_min_query_bytes_for_index" json:"logline_query_min_query_bytes_for_index" doc:"hidden" category:"experimental"`
+	LoglineQueryGroupPlanning         bool   `yaml:"logline_query_group_planning" json:"logline_query_group_planning" doc:"hidden" category:"experimental"`
 
 	PatternIngesterTokenizableJSONFieldsDefault dskit_flagext.StringSliceCSV `yaml:"pattern_ingester_tokenizable_json_fields_default" json:"pattern_ingester_tokenizable_json_fields_default" doc:"description=Default list of JSON fields to tokenize for pattern detection. It is recommend to append to or delete from the defaults rather than replacing them."`
 	PatternIngesterTokenizableJSONFieldsAppend  dskit_flagext.StringSliceCSV `yaml:"pattern_ingester_tokenizable_json_fields_append"  json:"pattern_ingester_tokenizable_json_fields_append"  doc:"description=List of additional JSON fields to tokenize for pattern detection."`
@@ -282,6 +283,11 @@ type Limits struct {
 	// record was written, above which the dataobj-builder writes the line to a
 	// separate data object. Zero turns the separation off.
 	DataObjLateLogsThreshold model.Duration `yaml:"dataobj_late_logs_threshold" json:"dataobj_late_logs_threshold" category:"experimental"`
+
+	// DataObjBuilderEnabled controls whether the dataobj-builder builds data
+	// objects for the tenant. If false, the builder drops the records of the
+	// tenant and commits their offsets. The default is false.
+	DataObjBuilderEnabled bool `yaml:"dataobj_builder_enabled" json:"dataobj_builder_enabled" category:"experimental"`
 
 	// TSDBShardedIndexShardFactor is the number of fingerprint-range files the
 	// compactor splits the tenant's sharded TSDB index copy into.
@@ -612,6 +618,8 @@ func (l *Limits) RegisterFlags(f *flag.FlagSet) {
 		"Logline filtering mode for the tenant: off, dry_run or live. Empty leaves it to the logline.query settings and the X-Logline-Index request header.")
 	f.Int64Var(&l.LoglineQueryMinQueryBytesForIndex, "logline-query.min-query-bytes-for-index", defaultLoglineQueryMinQueryBytesForIndex,
 		"Minimum index-stats bytes a query must cover before logline looks up hints for it. 0 disables the check. The default is low, so anyone with serious amounts of data might want to raise it.")
+	f.BoolVar(&l.LoglineQueryGroupPlanning, "logline-query.group-planning", false,
+		"Gate and look up hints once for each query that Grafana splits by time, using the query group headers that Grafana sends with every split.")
 
 	_ = l.PatternIngesterTokenizableJSONFieldsDefault.Set("log,message,msg,msg_,_msg,content")
 	f.Var(&l.PatternIngesterTokenizableJSONFieldsDefault, "limits.pattern-ingester-tokenizable-json-fields", "List of JSON fields that should be tokenized in the pattern ingester.")
@@ -647,6 +655,7 @@ func (l *Limits) RegisterFlags(f *flag.FlagSet) {
 	f.Var(&l.DataObjShardFactor, "limits.dataobj-shard-factor", fmt.Sprintf("Experimental: Number of stream shard buckets in new data objects. Must be a power of two from 1 to %d.", MaxShardFactor))
 	_ = l.DataObjLateLogsThreshold.Set("0s")
 	f.Var(&l.DataObjLateLogsThreshold, "limits.dataobj-late-logs-threshold", "Experimental: Age of a log line, measured at the time its Kafka record was written, above which the dataobj-builder writes the line to a separate data object. 0 turns the separation off.")
+	f.BoolVar(&l.DataObjBuilderEnabled, "limits.dataobj-builder-enabled", false, "Experimental: Whether the dataobj-builder builds data objects for the tenant. If false, the dataobj-builder drops the records of the tenant and commits their offsets. Enabling it again does not rebuild them. Data objects that the builder already wrote stay as they are. A tenant that has no override uses this default.")
 	f.IntVar(&l.TSDBShardedIndexShardFactor, "limits.tsdb-sharded-index-shard-factor", 0, "Experimental: Number of fingerprint-range files the compactor splits the tenant's index into in the sharded_path_prefix of a schema period. 0 and 1 write a single file; larger values must be powers of two.")
 	f.Var(&l.SortSchema, "limits.sort-schema", "Experimental: Ordered, comma-separated sort keys for data objects, as `label:<name>,...`. Only the label type is currently supported. Defaults to "+DefaultSortSchema.String()+".")
 }
@@ -1365,6 +1374,10 @@ func (o *Overrides) LoglineQueryMinQueryBytesForIndex(userID string) int64 {
 	return o.getOverridesForUser(userID).LoglineQueryMinQueryBytesForIndex
 }
 
+func (o *Overrides) LoglineQueryGroupPlanning(userID string) bool {
+	return o.getOverridesForUser(userID).LoglineQueryGroupPlanning
+}
+
 func (o *Overrides) PatternIngesterTokenizableJSONFields(userID string) []string {
 	defaultFields := o.getOverridesForUser(userID).PatternIngesterTokenizableJSONFieldsDefault
 	appendFields := o.getOverridesForUser(userID).PatternIngesterTokenizableJSONFieldsAppend
@@ -1551,6 +1564,12 @@ func (o *Overrides) DataObjBloomDenyList(userID string) []string {
 // that the dataobj-builder keeps late and in-time lines of the tenant together.
 func (o *Overrides) DataObjLateLogsThreshold(userID string) time.Duration {
 	return time.Duration(o.getOverridesForUser(userID).DataObjLateLogsThreshold)
+}
+
+// DataObjBuilderEnabled reports whether the dataobj-builder builds data objects
+// for userID.
+func (o *Overrides) DataObjBuilderEnabled(userID string) bool {
+	return o.getOverridesForUser(userID).DataObjBuilderEnabled
 }
 
 // TSDBShardedIndexShardFactor returns the number of fingerprint-range files of

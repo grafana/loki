@@ -80,6 +80,10 @@ type coordinatorMetrics struct {
 	pairStatsCacheIndexRuns *prometheus.GaugeVec // tenant
 	pairStatsCacheKeys      *prometheus.GaugeVec // tenant
 
+	// pairStatsKeyReadsTotal counts the stats reads of the sources of merges
+	// whose cached stats hold no keys, including the reads that failed.
+	pairStatsKeyReadsTotal *prometheus.CounterVec // tenant
+
 	// pairStatsCacheRequestsTotal counts the stats reads of index runs, by
 	// whether the cache held them.
 	pairStatsCacheRequestsTotal *prometheus.CounterVec // tenant, result
@@ -122,7 +126,7 @@ func newCoordinatorMetrics(reg prometheus.Registerer) *coordinatorMetrics {
 		}, []string{labelTenant}),
 		pairJobsTotal: f.NewCounterVec(prometheus.CounterOpts{
 			Name: "loki_dataobj_compaction_pair_jobs_total",
-			Help: "Jobs of the coupled planner by kind and outcome. kind = merge (K pairs into one pair) or split (one index run into one pair per log run). outcome = committed (the ToC swap applied), noop (dry run, or the ToC already held the swap), stale (the ToC no longer listed every source index when the job started), or failed. A job that a shutdown or disabled compaction stops before its first task records no outcome.",
+			Help: "Jobs of the coupled planner by kind and outcome. kind = merge (K pairs into one pair) or split (one index run into one pair per log run). outcome = committed (the ToC swap applied), noop (dry run, or the ToC already held the swap), stale (the ToC no longer listed every source index when the job started), stopped (a shutdown or disabled compaction stopped the job after its tasks, while its swap waited for the lock of the ToC), or failed. A job that a shutdown or disabled compaction stops before its first task records no outcome.",
 		}, []string{labelTenant, labelKind, labelOutcome}),
 		pairSkippedIndexesTotal: f.NewCounterVec(prometheus.CounterOpts{
 			Name: "loki_dataobj_compaction_pair_skipped_indexes_total",
@@ -138,7 +142,11 @@ func newCoordinatorMetrics(reg prometheus.Registerer) *coordinatorMetrics {
 		}, []string{labelTenant}),
 		pairStatsCacheKeys: f.NewGaugeVec(prometheus.GaugeOpts{
 			Name: "loki_dataobj_compaction_pair_stats_cache_keys",
-			Help: "Sort prefix keys in the stats that the coupled planner holds in memory for the tenant. Each key is one stats row of one log section. A key costs about 60 bytes, plus the label values that keys with the same values share.",
+			Help: "Sort prefix keys in the stats that the coupled planner holds in memory for the tenant. Each key is one stats row of one log section. A key costs about 60 bytes, plus the label values that keys with the same values share. The planner keeps keys only for the current and the previous window.",
+		}, []string{labelTenant}),
+		pairStatsKeyReadsTotal: f.NewCounterVec(prometheus.CounterOpts{
+			Name: "loki_dataobj_compaction_pair_stats_key_reads_total",
+			Help: "Stats reads of index runs that the coupled planner made again to plan a merge, because the stats cache holds their stats without sort prefix keys. It counts failed reads too. The cache keeps keys only for the current and the previous window.",
 		}, []string{labelTenant}),
 		pairStatsCacheRequestsTotal: f.NewCounterVec(prometheus.CounterOpts{
 			Name: "loki_dataobj_compaction_pair_stats_cache_requests_total",
@@ -163,6 +171,7 @@ func (m *coordinatorMetrics) deleteTenant(tenant string) {
 	m.pairLegacyIndexRuns.DeletePartialMatch(prometheus.Labels{labelTenant: tenant})
 	m.pairStatsCacheIndexRuns.DeleteLabelValues(tenant)
 	m.pairStatsCacheKeys.DeleteLabelValues(tenant)
+	m.pairStatsKeyReadsTotal.DeleteLabelValues(tenant)
 	m.pairStatsCacheRequestsTotal.DeletePartialMatch(prometheus.Labels{labelTenant: tenant})
 }
 

@@ -6,7 +6,9 @@ import (
 	"errors"
 	"math"
 	"net/http"
+	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -31,6 +33,7 @@ import (
 	"github.com/grafana/loki/v3/pkg/querier/plan"
 	"github.com/grafana/loki/v3/pkg/querier/queryrange"
 	"github.com/grafana/loki/v3/pkg/querier/queryrange/queryrangebase"
+	"github.com/grafana/loki/v3/pkg/storage/chunk/cache"
 	"github.com/grafana/loki/v3/pkg/storage/chunk/cache/resultscache"
 	"github.com/grafana/loki/v3/pkg/util/httpreq"
 	"github.com/grafana/loki/v3/pkg/util/validation"
@@ -65,6 +68,8 @@ type mockLimits struct {
 	modes                 map[string]Mode
 	minQueryBytesForIndex map[string]int64
 	defaultMinQueryBytes  int64
+	groupPlanning         bool
+	maxQueryLength        map[string]time.Duration
 }
 
 func (m mockLimits) LoglineQueryMode(tenant string) string {
@@ -85,6 +90,14 @@ func (m mockLimits) LoglineQueryMinQueryBytesForIndex(tenant string) int64 {
 		return v
 	}
 	return m.defaultMinQueryBytes
+}
+
+func (m mockLimits) LoglineQueryGroupPlanning(string) bool {
+	return m.groupPlanning
+}
+
+func (m mockLimits) MaxQueryLength(_ context.Context, tenant string) time.Duration {
+	return m.maxQueryLength[tenant]
 }
 
 func (m *mockHintProvider) ProvideHints(
@@ -5583,4 +5596,303 @@ func TestTenantMode_Live_BypassesRequireOptInHeader(t *testing.T) {
 	require.Equal(t, req.StartTs, gotStart)
 	require.Equal(t, req.EndTs, gotEnd)
 	require.Equal(t, []logproto.HintTimeRange{{Start: hintStart, End: hintEnd}}, gotHints)
+}
+
+// queryGroupContext sets the query group headers that Grafana's Loki
+// datasource sends with every split. An empty estimate is the first split.
+func queryGroupContext(from, to time.Time, estimate string) context.Context {
+	ctx := testTenantContext()
+	ctx = httpreq.InjectHeader(ctx, QueryGroupIDHeader, "group-1")
+	ctx = httpreq.InjectHeader(ctx, QueryGroupFromHeader, strconv.FormatInt(from.UnixMilli(), 10))
+	ctx = httpreq.InjectHeader(ctx, QueryGroupToHeader, strconv.FormatInt(to.UnixMilli(), 10))
+	if estimate != "" {
+		ctx = httpreq.InjectHeader(ctx, httpreq.LokiQueryGroupEstimatedBytesHeader, estimate)
+	}
+	return ctx
+}
+
+func responseHeader(resp queryrangebase.Response, name string) string {
+	for _, h := range resp.GetHeaders() {
+		if h.Name == name {
+			return strings.Join(h.Values, ",")
+		}
+	}
+	return ""
+}
+
+func TestPrefetch_QueryGroup(t *testing.T) {
+	now := time.Now().Truncate(time.Millisecond)
+	groupFrom := now.Add(-72 * time.Hour)
+	splitStart, splitEnd := groupFrom.Add(time.Hour), groupFrom.Add(25*time.Hour)
+	// The group's lookup ends before the UTC day holding its ingester cutoff.
+	indexedEnd := now.Add(-2 * time.Hour).Truncate(24 * time.Hour).Add(-time.Millisecond)
+	ms := func(t time.Time) model.Time { return model.TimeFromUnixNano(t.UnixNano()) }
+
+	run := func(t *testing.T, groupPlanning bool, estimate string) (queryrangebase.Response, []*logproto.IndexStatsRequest, *mockHintProvider) {
+		var statsReqs []*logproto.IndexStatsRequest
+		querier := queryrangebase.HandlerFunc(func(_ context.Context, req queryrangebase.Request) (queryrangebase.Response, error) {
+			if r, ok := req.(*logproto.IndexStatsRequest); ok {
+				statsReqs = append(statsReqs, r)
+				return &queryrange.IndexStatsResponse{Response: &logproto.IndexStatsResponse{Bytes: 1000}}, nil
+			}
+			return emptyStreamResponse(), nil
+		})
+		hp := &mockHintProvider{hints: &hintprovider.Hints{}}
+		limits := mockLimits{defaultMinQueryBytes: 500, groupPlanning: groupPlanning}
+		handler := buildStack(hp, Config{QueryIngestersWithin: 2 * time.Hour}, newTestMetrics(), querier, limits)
+		resp, err := handler.Do(queryGroupContext(groupFrom, now, estimate), newTestLokiRequest(`{job="test"} |= "error"`, splitStart, splitEnd))
+		require.NoError(t, err)
+		return resp, statsReqs, hp
+	}
+
+	t.Run("first split gates and looks up the whole group", func(t *testing.T) {
+		resp, statsReqs, hp := run(t, true, "")
+		require.Len(t, statsReqs, 1)
+		require.Equal(t, ms(groupFrom), statsReqs[0].From)
+		require.Equal(t, ms(now), statsReqs[0].Through)
+		from, through := hp.Window()
+		require.Equal(t, ms(groupFrom), from)
+		require.Equal(t, ms(indexedEnd), through)
+		require.Equal(t, "1000", responseHeader(resp, httpreq.LokiQueryGroupEstimatedBytesHeader))
+	})
+
+	t.Run("later split reuses the estimate and looks up its own window", func(t *testing.T) {
+		resp, statsReqs, hp := run(t, true, "1000")
+		require.Empty(t, statsReqs)
+		from, through := hp.Window()
+		require.Equal(t, ms(splitStart), from)
+		require.Equal(t, ms(splitEnd), through)
+		require.Empty(t, responseHeader(resp, httpreq.LokiQueryGroupEstimatedBytesHeader))
+	})
+
+	t.Run("later split below the threshold skips the lookup", func(t *testing.T) {
+		_, statsReqs, hp := run(t, true, "100")
+		require.Empty(t, statsReqs)
+		require.Zero(t, hp.Calls())
+	})
+
+	t.Run("headers are ignored without group planning", func(t *testing.T) {
+		resp, statsReqs, hp := run(t, false, "")
+		require.Len(t, statsReqs, 1)
+		require.Equal(t, ms(splitStart), statsReqs[0].From)
+		require.Equal(t, ms(splitEnd), statsReqs[0].Through)
+		from, through := hp.Window()
+		require.Equal(t, ms(splitStart), from)
+		require.Equal(t, ms(splitEnd), through)
+		require.Empty(t, responseHeader(resp, httpreq.LokiQueryGroupEstimatedBytesHeader))
+	})
+}
+
+func TestPrefetch_QueryGroupLaterSplitsReadCachedDays(t *testing.T) {
+	now := time.Now().Truncate(time.Millisecond)
+	groupFrom := now.Add(-72 * time.Hour)
+	indexedEnd := now.Add(-2 * time.Hour).Truncate(24 * time.Hour).Add(-time.Millisecond)
+	days := int(indexedEnd.Truncate(24*time.Hour).Sub(groupFrom.Truncate(24*time.Hour))/(24*time.Hour)) + 1
+
+	delegate := &mockHintProvider{hints: &hintprovider.Hints{}}
+	hintCache := cache.NewMockCache()
+	hp := hintprovider.NewCachingHintProvider(delegate, hintCache, nil)
+	metrics := newTestMetrics()
+	querier := buildStatsAwareQuerier(&logproto.IndexStatsResponse{Bytes: 1000}, nil, nil, queryrangebase.HandlerFunc(
+		func(context.Context, queryrangebase.Request) (queryrangebase.Response, error) {
+			return emptyStreamResponse(), nil
+		}))
+	limits := mockLimits{defaultMinQueryBytes: 500, groupPlanning: true}
+	handler := prefetchMiddlewareForTest(hp, Config{QueryIngestersWithin: 2 * time.Hour, HintTimeout: 10 * time.Second}, limits, metrics, nil).
+		Wrap(NewLoglineFilterMiddleware(10*time.Second, metrics, nil).Wrap(querier))
+	query := `{job="test"} |= "error"`
+
+	// The first split looks up and caches every day before the cutoff's day.
+	_, err := handler.Do(queryGroupContext(groupFrom, now, ""), newTestLokiRequest(query, groupFrom, groupFrom.Add(24*time.Hour)))
+	require.NoError(t, err)
+	require.Equal(t, days, delegate.Calls())
+	require.Equal(t, days, hintCache.NumKeyUpdates())
+
+	// A later split reads its days from the cache.
+	_, err = handler.Do(queryGroupContext(groupFrom, now, "1000"), newTestLokiRequest(query, groupFrom.Add(12*time.Hour), groupFrom.Add(36*time.Hour)))
+	require.NoError(t, err)
+	require.Equal(t, days, delegate.Calls())
+	require.Equal(t, days, hintCache.NumKeyUpdates())
+}
+
+func TestPrefetch_QueryGroupLookupOutlivesFirstSplit(t *testing.T) {
+	now := time.Now().Truncate(time.Millisecond)
+	groupFrom := now.Add(-72 * time.Hour)
+	indexedEnd := now.Add(-2 * time.Hour).Truncate(24 * time.Hour).Add(-time.Millisecond)
+	days := int(indexedEnd.Truncate(24*time.Hour).Sub(groupFrom.Truncate(24*time.Hour))/(24*time.Hour)) + 1
+
+	// The index starts after the first split, so none of its sub-requests waits
+	// for the lookup, and the split returns while the lookup still runs.
+	delegate := &mockHintProvider{hints: &hintprovider.Hints{}, delay: 50 * time.Millisecond, minDate: groupFrom.Add(24 * time.Hour)}
+	hp := hintprovider.NewCachingHintProvider(delegate, cache.NewMockCache(), nil)
+	metrics := newTestMetrics()
+	querier := buildStatsAwareQuerier(&logproto.IndexStatsResponse{Bytes: 1000}, nil, nil, queryrangebase.HandlerFunc(
+		func(context.Context, queryrangebase.Request) (queryrangebase.Response, error) {
+			return emptyStreamResponse(), nil
+		}))
+	limits := mockLimits{defaultMinQueryBytes: 500, groupPlanning: true}
+	handler := prefetchMiddlewareForTest(hp, Config{QueryIngestersWithin: 2 * time.Hour, HintTimeout: 10 * time.Second}, limits, metrics, nil).
+		Wrap(NewLoglineFilterMiddleware(10*time.Second, metrics, nil).Wrap(querier))
+	query := `{job="test"} |= "error"`
+
+	_, err := handler.Do(queryGroupContext(groupFrom, now, ""), newTestLokiRequest(query, groupFrom, groupFrom.Add(24*time.Hour)))
+	require.NoError(t, err)
+
+	// The first split's lookup still covers every day of the group once, and a
+	// later split reads its days from it instead of looking them up again.
+	_, err = handler.Do(queryGroupContext(groupFrom, now, "1000"), newTestLokiRequest(query, groupFrom.Add(24*time.Hour), groupFrom.Add(36*time.Hour)))
+	require.NoError(t, err)
+	require.Equal(t, days, delegate.Calls())
+}
+
+func TestPrefetch_QueryGroupFirstSplitWithoutSizeGate(t *testing.T) {
+	now := time.Now().Truncate(time.Millisecond)
+	groupFrom := now.Add(-72 * time.Hour)
+	indexedEnd := now.Add(-2 * time.Hour).Truncate(24 * time.Hour).Add(-time.Millisecond)
+	ms := func(t time.Time) model.Time { return model.TimeFromUnixNano(t.UnixNano()) }
+
+	for name, tc := range map[string]struct {
+		minQueryBytes int64
+		splitStart    time.Time
+	}{
+		"size gate off":                        {minQueryBytes: 0, splitStart: groupFrom.Add(time.Hour)},
+		"split only reads the ingester window": {minQueryBytes: 500, splitStart: now.Add(-time.Hour)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			hp := &mockHintProvider{hints: &hintprovider.Hints{}}
+			querier := buildStatsAwareQuerier(&logproto.IndexStatsResponse{Bytes: 1000}, nil, nil, queryrangebase.HandlerFunc(
+				func(context.Context, queryrangebase.Request) (queryrangebase.Response, error) {
+					return emptyStreamResponse(), nil
+				}))
+			limits := mockLimits{defaultMinQueryBytes: tc.minQueryBytes, groupPlanning: true}
+			handler := buildStack(hp, Config{QueryIngestersWithin: 2 * time.Hour, HintTimeout: 10 * time.Second}, newTestMetrics(), querier, limits)
+			_, err := handler.Do(queryGroupContext(groupFrom, now, ""), newTestLokiRequest(`{job="test"} |= "error"`, tc.splitStart, tc.splitStart.Add(time.Hour)))
+			require.NoError(t, err)
+			require.Eventually(t, func() bool { return hp.Calls() == 1 }, 5*time.Second, 10*time.Millisecond)
+			from, through := hp.Window()
+			require.Equal(t, ms(groupFrom), from, "the first split looks up the whole group")
+			require.Equal(t, ms(indexedEnd), through, "the lookup leaves the cutoff's day to the split that reads it")
+		})
+	}
+}
+
+func TestPrefetch_QueryGroupReportsEstimatedQueryBytes(t *testing.T) {
+	now := time.Now().Truncate(time.Millisecond)
+	groupFrom := now.Add(-72 * time.Hour)
+	query := `{job="test"} |= "error"`
+
+	for name, tc := range map[string]struct {
+		estimate       string
+		maxQueryLength time.Duration
+		want           int64
+	}{
+		"first split reports the group's index stats": {estimate: "", want: 1000},
+		"first split prorates a long group's rest":    {estimate: "", maxQueryLength: 24 * time.Hour, want: 3000},
+		"later split reports the estimate":            {estimate: "5000", want: 5000},
+	} {
+		t.Run(name, func(t *testing.T) {
+			querier := buildStatsAwareQuerier(&logproto.IndexStatsResponse{Bytes: 1000}, nil, nil, queryrangebase.HandlerFunc(
+				func(context.Context, queryrangebase.Request) (queryrangebase.Response, error) {
+					return emptyStreamResponse(), nil
+				}))
+			limits := mockLimits{defaultMinQueryBytes: 500, groupPlanning: true, maxQueryLength: map[string]time.Duration{"test": tc.maxQueryLength}}
+			metrics := newTestMetrics()
+			handler := prefetchMiddlewareForTest(&mockHintProvider{hints: &hintprovider.Hints{}}, Config{QueryIngestersWithin: 2 * time.Hour, HintTimeout: 10 * time.Second}, limits, metrics, nil).
+				Wrap(queryrange.StatsCollectorMiddleware().Wrap(NewLoglineFilterMiddleware(10*time.Second, metrics, nil).Wrap(querier)))
+			req := newTestLokiRequest(query, groupFrom, groupFrom.Add(24*time.Hour))
+			req.Plan = &plan.QueryPlan{AST: syntax.MustParseExpr(query)}
+
+			var resp queryrangebase.Response
+			var err error
+			queryrange.StatsHTTPMiddleware.Wrap(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+				resp, err = handler.Do(r.Context(), req)
+			})).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/", nil).WithContext(queryGroupContext(groupFrom, now, tc.estimate)))
+			require.NoError(t, err)
+			require.Equal(t, tc.want, resp.(*queryrange.LokiResponse).Statistics.Summary.EstimatedQueryBytes)
+		})
+	}
+}
+
+func TestPrefetch_QueryGroupEstimatesLongGroupsInPieces(t *testing.T) {
+	now := time.Now().Truncate(time.Millisecond)
+	groupFrom := now.Add(-72 * time.Hour)
+	pieces := 0
+	querier := queryrangebase.HandlerFunc(func(_ context.Context, req queryrangebase.Request) (queryrangebase.Response, error) {
+		r, ok := req.(*logproto.IndexStatsRequest)
+		if !ok {
+			return emptyStreamResponse(), nil
+		}
+		if r.Through.Sub(r.From) > 24*time.Hour {
+			return nil, errors.New("the query time range exceeds the limit")
+		}
+		pieces++
+		return &queryrange.IndexStatsResponse{Response: &logproto.IndexStatsResponse{Bytes: 1000}}, nil
+	})
+	// The pieces follow the smaller limit of the query's tenants, and stop
+	// once they reach the threshold. The estimate prorates the 2000 bytes of
+	// the first 48h over the 72h group.
+	limits := mockLimits{defaultMinQueryBytes: 1500, groupPlanning: true, maxQueryLength: map[string]time.Duration{"a": 48 * time.Hour, "b": 24 * time.Hour}}
+	handler := buildStack(&mockHintProvider{hints: &hintprovider.Hints{}}, Config{QueryIngestersWithin: 2 * time.Hour, HintTimeout: 10 * time.Second}, newTestMetrics(), querier, limits)
+
+	ctx := user.InjectOrgID(queryGroupContext(groupFrom, now, ""), "a|b")
+	resp, err := handler.Do(ctx, newTestLokiRequest(`{job="test"} |= "error"`, groupFrom, groupFrom.Add(24*time.Hour)))
+	require.NoError(t, err)
+	require.Equal(t, 2, pieces)
+	require.Equal(t, "3000", responseHeader(resp, httpreq.LokiQueryGroupEstimatedBytesHeader))
+
+	// A group below the threshold is estimated in full.
+	pieces = 0
+	limits.defaultMinQueryBytes = 5000
+	handler = buildStack(&mockHintProvider{hints: &hintprovider.Hints{}}, Config{QueryIngestersWithin: 2 * time.Hour, HintTimeout: 10 * time.Second}, newTestMetrics(), querier, limits)
+
+	resp, err = handler.Do(ctx, newTestLokiRequest(`{job="test"} |= "error"`, groupFrom, groupFrom.Add(24*time.Hour)))
+	require.NoError(t, err)
+	require.Equal(t, 3, pieces)
+	require.Equal(t, "3000", responseHeader(resp, httpreq.LokiQueryGroupEstimatedBytesHeader))
+}
+
+func TestPrefetch_QueryGroupIgnoresInvalidHeaders(t *testing.T) {
+	now := time.Now().Truncate(time.Millisecond)
+	splitStart, splitEnd := now.Add(-71*time.Hour), now.Add(-47*time.Hour)
+	groupFrom, groupTo := strconv.FormatInt(now.Add(-72*time.Hour).UnixMilli(), 10), strconv.FormatInt(now.UnixMilli(), 10)
+	ms := func(t time.Time) model.Time { return model.TimeFromUnixNano(t.UnixNano()) }
+
+	for name, tc := range map[string]struct {
+		headers map[string]string
+		warns   bool
+	}{
+		"no range headers":   {},
+		"malformed from":     {headers: map[string]string{QueryGroupFromHeader: "yesterday", QueryGroupToHeader: groupTo}, warns: true},
+		"malformed estimate": {headers: map[string]string{QueryGroupFromHeader: groupFrom, QueryGroupToHeader: groupTo, httpreq.LokiQueryGroupEstimatedBytesHeader: "lots"}, warns: true},
+		"split before group": {headers: map[string]string{QueryGroupFromHeader: strconv.FormatInt(now.Add(-48*time.Hour).UnixMilli(), 10), QueryGroupToHeader: groupTo}, warns: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := httpreq.InjectHeader(testTenantContext(), QueryGroupIDHeader, "group-1")
+			for header, value := range tc.headers {
+				ctx = httpreq.InjectHeader(ctx, header, value)
+			}
+			var statsReqs []*logproto.IndexStatsRequest
+			querier := queryrangebase.HandlerFunc(func(_ context.Context, req queryrangebase.Request) (queryrangebase.Response, error) {
+				if r, ok := req.(*logproto.IndexStatsRequest); ok {
+					statsReqs = append(statsReqs, r)
+					return &queryrange.IndexStatsResponse{Response: &logproto.IndexStatsResponse{Bytes: 1000}}, nil
+				}
+				return emptyStreamResponse(), nil
+			})
+			hp := &mockHintProvider{hints: &hintprovider.Hints{}}
+			var logs bytes.Buffer
+			limits := mockLimits{defaultMinQueryBytes: 500, groupPlanning: true}
+			handler := buildStackWithLogger(hp, Config{QueryIngestersWithin: 2 * time.Hour}, newTestMetrics(), log.NewLogfmtLogger(log.NewSyncWriter(&logs)), querier, limits)
+			_, err := handler.Do(ctx, newTestLokiRequest(`{job="test"} |= "error"`, splitStart, splitEnd))
+			require.NoError(t, err)
+
+			// The split gates on and looks up its own window.
+			require.Len(t, statsReqs, 1)
+			require.Equal(t, ms(splitStart), statsReqs[0].From)
+			from, through := hp.Window()
+			require.Equal(t, ms(splitStart), from)
+			require.Equal(t, ms(splitEnd), through)
+			require.Equal(t, tc.warns, strings.Contains(logs.String(), "ignoring invalid query group headers"))
+		})
+	}
 }

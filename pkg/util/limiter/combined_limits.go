@@ -41,6 +41,7 @@ type CombinedLimits interface {
 	DataObjShardLayout(userID string) streams.ShardLayout
 	DataObjBloomDenyList(userID string) []string
 	DataObjLateLogsThreshold(userID string) time.Duration
+	DataObjBuilderEnabled(userID string) bool
 	CompactionEnabled(userID string) bool
 	DeletionSweepEnabled(userID string) bool
 	MaxLogsRunSizeUncompressedBytes(userID string) uint64

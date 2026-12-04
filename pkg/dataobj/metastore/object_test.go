@@ -1961,6 +1961,22 @@ func TestObjectMetastore_readIndexSections(t *testing.T) {
 	})
 }
 
+func TestObjectMetastore_openIndexObjects(t *testing.T) {
+	t.Run("keeps the path of each entry", func(t *testing.T) {
+		ctx := user.InjectOrgID(t.Context(), tenantID)
+		bucket := objstore.NewInMemBucket()
+		t.Cleanup(func() { require.NoError(t, bucket.Close()) })
+		first := createIndexObject(ctx, t, bucket, []postings.LabelObservation{{ObjectPath: "obj-1", SectionIndex: 0, ColumnName: "app", LabelValue: "a", StreamID: 1, Time: postings.At(now)}})
+		second := createIndexObject(ctx, t, bucket, []postings.LabelObservation{{ObjectPath: "obj-2", SectionIndex: 0, ColumnName: "app", LabelValue: "b", StreamID: 1, Time: postings.At(now)}})
+		store := newTestObjectMetastore(bucket)
+
+		objects, err := store.openIndexObjects(ctx, []IndexEntry{{Path: second}, {Path: first}}, indexPrefetchBytes)
+
+		require.NoError(t, err)
+		require.Equal(t, []string{second, first}, []string{objects[0].path, objects[1].path})
+	})
+}
+
 func TestNewIndexBucket(t *testing.T) {
 	t.Run("writes objects under the index/v0 prefix of the wrapped bucket", func(t *testing.T) {
 		underlying := objstore.NewInMemBucket()

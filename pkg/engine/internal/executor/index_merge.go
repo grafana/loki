@@ -584,7 +584,7 @@ func (s *sectionConcatSeq[R]) Close() error {
 // openPostingsReader opens a postings section and returns an iterator over its
 // rows whose posting key is in keySpan.
 func openPostingsReader(ctx context.Context, sec *dataobj.Section, keySpan postings.KeySpan, tracker postings.RowReaderStatsTracker) (iter.CloseIterator[postings.Row], error) {
-	ps, err := postings.Open(ctx, sec)
+	ps, err := postings.Open(ctx, sec, postings.SectionRef{})
 	if err != nil {
 		return nil, err
 	}
