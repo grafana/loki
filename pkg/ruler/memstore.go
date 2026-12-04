@@ -64,16 +64,6 @@ type RuleIter interface {
 	AlertingRules() []rulefmt.Rule
 }
 
-// maxConcurrentRestores bounds how many "for" state restore queries this
-// process runs against the query path at once, across all tenants. Restores
-// happen in a burst when rule managers start, and an alerting rule restore is
-// a remote query, so they are limited process-wide rather than per tenant:
-// a per-tenant limit would let the total grow with the number of tenants.
-const maxConcurrentRestores = 16
-
-// restoreSem is shared by every MemStore in the process.
-var restoreSem = make(chan struct{}, maxConcurrentRestores)
-
 type MemStore struct {
 	// mtx guards rules and the lifecycle (Stop). It must NOT be held while
 	// running a restore query: those are remote and can take seconds.
@@ -84,10 +74,6 @@ type MemStore struct {
 	mgr       RuleIter
 	logger    log.Logger
 	rules     map[string]*RuleCache
-
-	// restoreSem bounds concurrent restore queries. It is the process-wide
-	// restoreSem unless overridden (tests).
-	restoreSem chan struct{}
 
 	initiated       chan struct{}
 	done            chan struct{}
@@ -102,7 +88,6 @@ func NewMemStore(userID string, queryFunc rules.QueryFunc, metrics *memstoreMetr
 		logger:          log.With(logger, "subcomponent", "MemStore", "user", userID),
 		cleanupInterval: cleanupInterval,
 		rules:           make(map[string]*RuleCache),
-		restoreSem:      restoreSem,
 
 		initiated: make(chan struct{}), // blocks execution until Start() is called
 		done:      make(chan struct{}),
@@ -246,16 +231,9 @@ func (m *memStoreQuerier) Select(ctx context.Context, _ bool, _ *storage.SelectH
 		return m.forStateSeriesSet(smpl)
 	}
 
-	// Bound concurrent restore queries process-wide, without holding m.mtx: the
-	// query below is remote and holding the lock would serialize every restore
-	// for this tenant.
-	select {
-	case m.restoreSem <- struct{}{}:
-		defer func() { <-m.restoreSem }()
-	case <-ctx.Done():
-		return storage.NoopSeriesSet()
-	}
-
+	// The query below is remote, so m.mtx is not held: holding it would
+	// serialize every restore for this tenant. Concurrency is bounded by the
+	// number of rule groups, as for regular evaluations.
 	// see if alert condition had any inhabitants at ts-forDuration. We can assume it's still firing because
 	// that's the only condition under which this is queried (via RestoreForState).
 	holDuration := time.Duration(rule.For)

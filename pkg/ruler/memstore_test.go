@@ -219,9 +219,8 @@ func alertingRules(n int) []rulefmt.Rule {
 	return ars
 }
 
-// Restore queries for a tenant must not be serialized behind one another, but
-// must stay bounded so a large tenant cannot flood the query path.
-func TestSelectRestoresRunConcurrentlyAndBounded(t *testing.T) {
+// Restore queries for a tenant must not be serialized behind one another.
+func TestSelectRestoresRunConcurrently(t *testing.T) {
 	const (
 		numRules   = 100
 		queryDelay = 20 * time.Millisecond
@@ -242,8 +241,6 @@ func TestSelectRestoresRunConcurrentlyAndBounded(t *testing.T) {
 	})
 
 	store := testStore(fn)
-	const limit = 8
-	store.restoreSem = make(chan struct{}, limit)
 	ars := alertingRules(numRules)
 	store.Start(MockRuleIter(ars))
 
@@ -264,47 +261,8 @@ func TestSelectRestoresRunConcurrentlyAndBounded(t *testing.T) {
 	elapsed := time.Since(start)
 
 	require.Greater(t, maxInFlight.Load(), int64(1), "restore queries were serialized")
-	require.LessOrEqual(t, maxInFlight.Load(), int64(limit), "restore concurrency limit exceeded")
 	// Serial execution would take numRules*queryDelay (2s). Allow generous slack for slow CI.
 	require.Less(t, elapsed, numRules*queryDelay/2)
-}
-
-// A Select waiting for a concurrency slot must give up when its context is done.
-func TestSelectRestoreCancelledWhileWaitingForSlot(t *testing.T) {
-	var calls atomic.Int64
-	fn := rules.QueryFunc(func(_ context.Context, _ string, _ time.Time) (promql.Vector, error) {
-		calls.Add(1)
-		return nil, nil
-	})
-
-	store := testStore(fn)
-	store.restoreSem = make(chan struct{}, 2)
-	ars := alertingRules(1)
-	store.Start(MockRuleIter(ars))
-
-	// Occupy every slot.
-	for i := 0; i < cap(store.restoreSem); i++ {
-		store.restoreSem <- struct{}{}
-	}
-
-	q, err := store.Querier(0, util.TimeToMillis(time.Now()))
-	require.NoError(t, err)
-
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		sset := q.Select(ctx, false, nil, restoreMatchers(ars[0].Alert)...)
-		require.False(t, sset.Next())
-	}()
-
-	cancel()
-	select {
-	case <-done:
-	case <-time.After(2 * time.Second):
-		t.Fatal("Select did not return after context cancellation")
-	}
-	require.Zero(t, calls.Load(), "query must not run when no slot was acquired")
 }
 
 // A restore in flight when the store is stopped must not repopulate the cache.
@@ -420,16 +378,6 @@ func TestSelectRestoreWithCleanupDuringQuery(t *testing.T) {
 	}, 2*time.Second, 5*time.Millisecond, "samples leaked after cleanup")
 }
 
-// The limit is process-wide: separate MemStores (tenants) must share it.
-func TestRestoreLimitIsSharedAcrossStores(t *testing.T) {
-	a := testStore(nil)
-	b := testStore(nil)
-	require.Equal(t, cap(a.restoreSem), maxConcurrentRestores)
-	a.restoreSem <- struct{}{}
-	defer func() { <-a.restoreSem }()
-	require.Equal(t, 1, len(b.restoreSem), "stores must share one semaphore")
-}
-
 // Cleanup must not be able to detach a rule's cache between a restore resolving
 // it and writing to it, nor clear it before the result is read back. Every restore
 // must return its series and the samples gauge must settle at zero.
@@ -454,7 +402,6 @@ func TestSelectRestoreWriteIsAtomicWithCleanup(t *testing.T) {
 
 	metrics := newMemstoreMetrics(nil)
 	store := NewMemStore("test", fn, metrics, time.Millisecond, log.NewNopLogger())
-	store.restoreSem = make(chan struct{}, numRules) // let every restore reach its query
 	store.Start(iter)
 	t.Cleanup(store.Stop)
 
