@@ -41,12 +41,12 @@ type DefaultMultiTenantManager struct {
 	syncMtx sync.Mutex
 
 	// userManagerMtx protects userManagers and stopped. It is only held while
-	// reading or changing the map, never across RulesManager.Update or
-	// RulesManager.Stop, so a slow update for one tenant doesn't block
-	// GetRules for the others.
+	// accessing the map or stopping.
 	userManagerMtx sync.RWMutex
 	userManagers   map[string]RulesManager
 	// stopped is set by Stop. Once it is set, no new managers are created.
+	// Stop moves the existing managers out of the map, so syncs and GetRules
+	// no longer see them.
 	stopped bool
 
 	userManagerMetrics *ManagerMetrics
@@ -167,11 +167,8 @@ func (r *DefaultMultiTenantManager) getManager(user string) (RulesManager, bool)
 }
 
 // createManager creates and starts a manager for the user and adds it to
-// userManagers. It returns false without creating anything if Stop has run.
+// userManagers. It returns false without creating anything if stopped is set.
 func (r *DefaultMultiTenantManager) createManager(ctx context.Context, user string) (RulesManager, bool, error) {
-	// Hold the lock while creating the manager, so Stop can't run in between
-	// the stopped check and the insert. Creating a manager is cheap. It
-	// doesn't load or evaluate any rules.
 	r.userManagerMtx.Lock()
 	defer r.userManagerMtx.Unlock()
 
@@ -328,12 +325,15 @@ func (r *DefaultMultiTenantManager) Stop() {
 	// Mark the manager as stopped before stopping the notifiers, so a sync
 	// running at the same time can't create a new manager, or a new notifier,
 	// after this point.
+	//
+	// Take the managers out of the map too. A sync that is already running
+	// would otherwise find them there when it removes deleted users, and stop
+	// them a second time, which panics.
 	r.userManagerMtx.Lock()
 	r.stopped = true
-	managers := make(map[string]RulesManager, len(r.userManagers))
-	for user, manager := range r.userManagers {
-		managers[user] = manager
-	}
+	managers := r.userManagers
+	r.userManagers = map[string]RulesManager{}
+	r.managersTotal.Set(0)
 	r.userManagerMtx.Unlock()
 
 	r.notifiersMtx.Lock()

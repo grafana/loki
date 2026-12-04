@@ -168,6 +168,56 @@ func TestGetRulesDoesNotWaitForOtherTenantsUpdate(t *testing.T) {
 	m.Stop()
 }
 
+// TestStopDuringSyncStopsManagersOnce checks that a sync that is running when
+// Stop is called doesn't stop a manager that Stop is already stopping.
+func TestStopDuringSyncStopsManagersOnce(t *testing.T) {
+	const (
+		removedUser = "removed"
+		slowUser    = "slow"
+	)
+
+	updateStarted := make(chan struct{})
+	unblock := make(chan struct{})
+	blockingFactory := func(_ context.Context, userID string, _ *notifier.Manager, _ log.Logger, _ prometheus.Registerer) RulesManager {
+		mgr := &mockRulesManager{done: make(chan struct{})}
+		if userID == slowUser {
+			mgr.updateStarted = updateStarted
+			mgr.unblockUpdate = unblock
+		}
+		return mgr
+	}
+
+	m, err := NewDefaultMultiTenantManager(Config{RulePath: t.TempDir()}, blockingFactory, nil, log.NewNopLogger(), ruleLimits{}, constants.Loki)
+	require.NoError(t, err)
+
+	m.SyncRuleGroups(context.Background(), map[string]rulespb.RuleGroupList{
+		removedUser: testRuleGroups(removedUser),
+	})
+	removed := getManager(m, removedUser).(*mockRulesManager)
+
+	// This sync drops removedUser, but blocks in the slow tenant's Update
+	// before it gets to that.
+	syncDone := make(chan struct{})
+	go func() {
+		defer close(syncDone)
+		m.SyncRuleGroups(context.Background(), map[string]rulespb.RuleGroupList{
+			slowUser: testRuleGroups(slowUser),
+		})
+	}()
+	requireClosedWithin(t, 5*time.Second, updateStarted)
+
+	// Stop stops removedUser's manager while the sync is still running.
+	m.Stop()
+	require.Equal(t, int32(1), removed.stopCalls.Load())
+
+	close(unblock)
+	requireClosedWithin(t, 5*time.Second, syncDone)
+
+	require.Never(t, func() bool { return removed.stopCalls.Load() > 1 }, 200*time.Millisecond, 10*time.Millisecond)
+	require.Nil(t, getManager(m, removedUser))
+	require.Nil(t, getManager(m, slowUser))
+}
+
 func TestSyncRuleGroupsAfterStop(t *testing.T) {
 	const user = "testUser"
 
@@ -240,6 +290,9 @@ type mockRulesManager struct {
 	// unblockUpdate is closed.
 	updateStarted chan struct{}
 	unblockUpdate chan struct{}
+
+	stopCalls atomic.Int32
+	stopOnce  sync.Once
 }
 
 func (m *mockRulesManager) Run() {
@@ -248,8 +301,11 @@ func (m *mockRulesManager) Run() {
 }
 
 func (m *mockRulesManager) Stop() {
+	m.stopCalls.Inc()
 	m.running.Store(false)
-	close(m.done)
+	// Prometheus's Manager.Stop panics when called twice, tests detect that
+	// through stopCalls instead.
+	m.stopOnce.Do(func() { close(m.done) })
 }
 
 func (m *mockRulesManager) Update(_ time.Duration, _ []string, _ labels.Labels, _ string, _ promRules.GroupEvalIterationFunc) error {
