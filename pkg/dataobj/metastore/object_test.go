@@ -16,7 +16,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/apache/arrow-go/v18/arrow/array"
 	"github.com/go-kit/log"
 	dskitmetrics "github.com/grafana/dskit/metrics"
 	"github.com/grafana/dskit/services"
@@ -1421,246 +1420,68 @@ func TestObjectMetastore_Sections_PredicatesOnStreamLabels(t *testing.T) {
 	}
 }
 
-// TestIndexSectionsReader_LabelPredicatesNotFilteredByBlooms tests that predicates on known
-// stream labels are not incorrectly filtered out by bloom filters. Before this change, label filters
-// after stream selectors (e.g. `{app="foo"} | app="foo"`) would incorrectly return no results
-// because the bloom filter lookup would fail for labels that only exist as indexed stream labels,
-// not as structured metadata.
-func TestIndexSectionsReader_LabelPredicatesNotFilteredByBlooms(t *testing.T) {
-	ctx := user.InjectOrgID(context.Background(), tenantID)
+func TestNewSectionDescriptors(t *testing.T) {
+	t.Run("returns no descriptor when there is no result", func(t *testing.T) {
+		require.Empty(t, newSectionDescriptors(nil))
+	})
 
-	builder, err := indexobj.NewBuilder(tenantID, logsobj.BuilderBaseConfig{
-		TargetPageSize:          1024 * 1024,
-		TargetObjectSize:        10 * 1024 * 1024,
-		TargetSectionSize:       128,
-		BufferSize:              1024 * 1024,
-		SectionStripeMergeLimit: 2,
-	}, nil, indexobj.NewBuilderMetrics(nil), nil)
+	t.Run("gives the Unix epoch for a timestamp of zero", func(t *testing.T) {
+		got := newSectionDescriptors([]SectionStreams{{
+			Section:      postings.SectionRef{ObjectPath: "test-path", SectionIndex: 0},
+			StreamBitmap: bitmapOfStreams(1),
+		}})
 
-	require.NoError(t, err)
+		require.Len(t, got, 1)
+		require.Equal(t, time.Unix(0, 0), got[0].Start)
+		require.Equal(t, time.Unix(0, 0), got[0].End)
+	})
 
-	// Index a stream with label app=foo
-	observeLabelPostings(builder, "test-path", 0, 1, labels.FromStrings("app", "foo"), now.Add(-3*time.Hour), 5)
-	observeLabelPostings(builder, "test-path", 0, 1, labels.FromStrings("app", "foo"), now.Add(-2*time.Hour), 0)
+	t.Run("lists the streams of a section in ascending order and copies the time range of the result", func(t *testing.T) {
+		got := newSectionDescriptors([]SectionStreams{{
+			Section:      postings.SectionRef{ObjectPath: "test-path", SectionIndex: 3},
+			StreamBitmap: bitmapOfStreams(9, 1, 5),
+			MinTimestamp: 100,
+			MaxTimestamp: 400,
+		}})
 
-	// Add a bloom filter for a metadata column (traceID), NOT for the stream label (app)
-	observeBloomPostings(t, builder, "test-path", 0, 1, now.Add(-3*time.Hour), "traceID", "abcd")
+		require.Equal(t, DataobjSectionDescriptors{{
+			SectionKey: SectionKey{ObjectPath: "test-path", SectionIdx: 3},
+			StreamIDs:  []int64{1, 5, 9},
+			Start:      time.Unix(0, 100),
+			End:        time.Unix(0, 400),
+		}}, got)
+	})
 
-	// Build and store the object
-	obj, closer, err := builder.Flush()
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = closer.Close() })
-
-	bucket := objstore.NewInMemBucket()
-
-	uploader := uploader.New(uploader.Config{SHAPrefixSize: 2}, NewIndexBucket(bucket), log.NewNopLogger())
-	require.NoError(t, uploader.RegisterMetrics(prometheus.NewPedanticRegistry()))
-
-	path, err := uploader.Upload(context.Background(), obj)
-	require.NoError(t, err)
-
-	mstore := newTestObjectMetastore(bucket)
-
-	tests := []struct {
-		name          string
-		matchers      []*labels.Matcher
-		predicates    []*labels.Matcher
-		expectResults bool
-	}{
-		{
-			name: "predicate on stream label should not be filtered by blooms",
-			matchers: []*labels.Matcher{
-				labels.MustNewMatcher(labels.MatchEqual, "app", "foo"),
+	t.Run("returns one descriptor for each section in the order of the results", func(t *testing.T) {
+		got := newSectionDescriptors([]SectionStreams{
+			{
+				Section:      postings.SectionRef{ObjectPath: "path-b", SectionIndex: 0},
+				StreamBitmap: bitmapOfStreams(2),
+				MinTimestamp: 10,
+				MaxTimestamp: 20,
 			},
-			predicates: []*labels.Matcher{
-				labels.MustNewMatcher(labels.MatchEqual, "app", "foo"),
-			},
-			expectResults: true,
-		},
-		{
-			name: "predicate on metadata column still works",
-			matchers: []*labels.Matcher{
-				labels.MustNewMatcher(labels.MatchEqual, "app", "foo"),
-			},
-			predicates: []*labels.Matcher{
-				labels.MustNewMatcher(labels.MatchEqual, "traceID", "abcd"),
-			},
-			expectResults: true,
-		},
-		{
-			name: "predicate on metadata column with non-matching value returns no results",
-			matchers: []*labels.Matcher{
-				labels.MustNewMatcher(labels.MatchEqual, "app", "foo"),
-			},
-			predicates: []*labels.Matcher{
-				labels.MustNewMatcher(labels.MatchEqual, "traceID", "not-in-bloom"),
-			},
-			expectResults: false,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			resp, err := mstore.IndexSectionsReader(ctx, IndexSectionsReaderRequest{
-				Indexes: []IndexEntry{{Path: path}},
-				SectionsRequest: SectionsRequest{
-					Start:      now.Add(-4 * time.Hour),
-					End:        now.Add(time.Hour),
-					Matchers:   tt.matchers,
-					Predicates: tt.predicates,
-				},
-			})
-			require.NoError(t, err)
-			t.Cleanup(resp.Reader.Close)
-			require.NoError(t, resp.Reader.Open(ctx))
-
-			// Read all records from the reader
-			var totalRows int64
-			for {
-				rec, err := resp.Reader.Read(ctx)
-				if err != nil {
-					break
-				}
-				totalRows += rec.NumRows()
-			}
-
-			if !tt.expectResults {
-				require.Equal(t, int64(0), totalRows, "expected no results")
-			} else {
-				require.NotEmpty(t, totalRows, "expected results to be returned")
-			}
-		})
-	}
-}
-
-func TestIndexSectionsReader_BloomDenyList(t *testing.T) {
-	ctx := user.InjectOrgID(context.Background(), tenantID)
-
-	// Build one index with two data object sections. Both have the stream
-	// app=foo, the structured metadata column observed_timestamp with a
-	// unique value per section, and the column traceID.
-	buildIndex := func(t *testing.T, denyList []string) (*ObjectMetastore, string) {
-		t.Helper()
-		builder, err := indexobj.NewBuilder(tenantID, logsobj.BuilderBaseConfig{
-			TargetPageSize:          1024 * 1024,
-			TargetObjectSize:        10 * 1024 * 1024,
-			TargetSectionSize:       1024 * 1024,
-			BufferSize:              1024 * 1024,
-			SectionStripeMergeLimit: 2,
-		}, nil, indexobj.NewBuilderMetrics(nil),
-			denyList)
-		require.NoError(t, err)
-
-		for section, observed := range []string{"1700000000000000001", "1700000000000000002"} {
-			s := int64(section)
-			observeLabelPostings(builder, "test-path", s, 1, labels.FromStrings("app", "foo"), now.Add(-3*time.Hour), 5)
-			observeBloomPostings(t, builder, "test-path", s, 1, now.Add(-3*time.Hour), "observed_timestamp", observed)
-			observeBloomPostings(t, builder, "test-path", s, 1, now.Add(-3*time.Hour), "traceID", []string{"abcd", "efgh"}[section])
-		}
-
-		obj, closer, err := builder.Flush()
-		require.NoError(t, err)
-		t.Cleanup(func() { _ = closer.Close() })
-		return uploadIndexObject(t, obj)
-	}
-
-	sectionsFor := func(t *testing.T, mstore *ObjectMetastore, path string, predicates ...*labels.Matcher) []int64 {
-		t.Helper()
-		resp, err := mstore.IndexSectionsReader(ctx, IndexSectionsReaderRequest{
-			Indexes: []IndexEntry{{Path: path}},
-			SectionsRequest: SectionsRequest{
-				Start:      now.Add(-4 * time.Hour),
-				End:        now.Add(time.Hour),
-				Matchers:   []*labels.Matcher{labels.MustNewMatcher(labels.MatchEqual, "app", "foo")},
-				Predicates: predicates,
+			{
+				Section:      postings.SectionRef{ObjectPath: "path-a", SectionIndex: 1},
+				StreamBitmap: bitmapOfStreams(1, 3),
+				MinTimestamp: 30,
+				MaxTimestamp: 40,
 			},
 		})
-		require.NoError(t, err)
-		t.Cleanup(resp.Reader.Close)
-		require.NoError(t, resp.Reader.Open(ctx))
 
-		var sections []int64
-		for {
-			rec, err := resp.Reader.Read(ctx)
-			if err != nil {
-				break
-			}
-			col := rec.Schema().FieldIndices("section.int64")
-			require.Len(t, col, 1)
-			ids := rec.Column(col[0]).(*array.Int64)
-			for i := 0; i < int(rec.NumRows()); i++ {
-				sections = append(sections, ids.Value(i))
-			}
-		}
-		slices.Sort(sections)
-		return slices.Compact(sections)
-	}
-
-	observed := func(value string) *labels.Matcher {
-		return labels.MustNewMatcher(labels.MatchEqual, "observed_timestamp", value)
-	}
-	traceID := func(value string) *labels.Matcher {
-		return labels.MustNewMatcher(labels.MatchEqual, "traceID", value)
-	}
-
-	t.Run("does not prune sections on a denied column, so no matching line is lost", func(t *testing.T) {
-		mstore, path := buildIndex(t, []string{"observed_timestamp"})
-
-		require.Equal(t, []int64{0}, sectionsFor(t, mstore, path, traceID("abcd")), "pruning on other columns must stay on")
-		require.Equal(t, []int64{0, 1}, sectionsFor(t, mstore, path, observed("1700000000000000001")))
-		require.Equal(t, []int64{0, 1}, sectionsFor(t, mstore, path, observed("1700000000000000002")))
-		require.Equal(t, []int64{0, 1}, sectionsFor(t, mstore, path, observed("1700000000000000003")))
-	})
-
-	t.Run("keeps pruning other columns while a denied column is in the same query", func(t *testing.T) {
-		mstore, path := buildIndex(t, []string{"observed_timestamp"})
-
-		require.Equal(t, []int64{1}, sectionsFor(t, mstore, path, observed("1700000000000000001"), traceID("efgh")))
-		require.Empty(t, sectionsFor(t, mstore, path, observed("1700000000000000001"), traceID("not-in-bloom")))
-	})
-
-	t.Run("prunes on the column when the deny list is empty", func(t *testing.T) {
-		mstore, path := buildIndex(t, nil)
-
-		require.Equal(t, []int64{0}, sectionsFor(t, mstore, path, observed("1700000000000000001")))
-		require.Empty(t, sectionsFor(t, mstore, path, observed("1700000000000000003")))
-	})
-}
-
-func TestNewSectionDescriptor(t *testing.T) {
-	t.Run("copies every field of the row", func(t *testing.T) {
-		start, end := now.Add(-2*time.Hour), now.Add(-1*time.Hour)
-
-		desc := newSectionDescriptor(resolvedRow{
-			objectPath:       "test-path",
-			sectionIndex:     3,
-			streamID:         7,
-			minTimestamp:     start.UnixNano(),
-			maxTimestamp:     end.UnixNano(),
-			rowCount:         10,
-			uncompressedSize: 250,
-		})
-
-		require.Equal(t, SectionKey{ObjectPath: "test-path", SectionIdx: 3}, desc.SectionKey)
-		require.Equal(t, []int64{7}, desc.StreamIDs)
-		require.Equal(t, 10, desc.RowCount)
-		require.Equal(t, int64(250), desc.Size)
-		require.Equal(t, start.UnixNano(), desc.Start.UnixNano())
-		require.Equal(t, end.UnixNano(), desc.End.UnixNano())
-	})
-}
-
-func TestDataobjSectionDescriptor_Merge(t *testing.T) {
-	t.Run("keeps the time range when the merged row lies inside it", func(t *testing.T) {
-		desc := newSectionDescriptor(resolvedRow{streamID: 1, minTimestamp: 100, maxTimestamp: 400, rowCount: 10, uncompressedSize: 100})
-
-		desc.merge(resolvedRow{streamID: 2, minTimestamp: 200, maxTimestamp: 300, rowCount: 5, uncompressedSize: 50})
-
-		require.Equal(t, int64(100), desc.Start.UnixNano())
-		require.Equal(t, int64(400), desc.End.UnixNano())
-		require.Equal(t, []int64{1, 2}, desc.StreamIDs)
-		require.Equal(t, 15, desc.RowCount)
-		require.Equal(t, int64(150), desc.Size)
+		require.Equal(t, DataobjSectionDescriptors{
+			{
+				SectionKey: SectionKey{ObjectPath: "path-b", SectionIdx: 0},
+				StreamIDs:  []int64{2},
+				Start:      time.Unix(0, 10),
+				End:        time.Unix(0, 20),
+			},
+			{
+				SectionKey: SectionKey{ObjectPath: "path-a", SectionIdx: 1},
+				StreamIDs:  []int64{1, 3},
+				Start:      time.Unix(0, 30),
+				End:        time.Unix(0, 40),
+			},
+		}, got)
 	})
 }
 
@@ -1755,35 +1576,6 @@ func uploadIndexObject(t *testing.T, obj *dataobj.Object) (*ObjectMetastore, str
 	path, err := up.Upload(context.Background(), obj)
 	require.NoError(t, err)
 	return newTestObjectMetastore(bucket), path
-}
-
-func TestIndexSectionsReader_SelectsPostingsWhenPresent(t *testing.T) {
-	ctx := user.InjectOrgID(context.Background(), tenantID)
-	obj, closer := buildIndexObject(t, tenantID, []postings.LabelObservation{
-		{ObjectPath: "src-obj", SectionIndex: 0, ColumnName: "app", LabelValue: "foo", StreamID: 1, Time: postings.At(now.Add(-2 * time.Hour))},
-	})
-	defer closer()
-	m, path := uploadIndexObject(t, obj)
-
-	resp, err := m.IndexSectionsReader(ctx, IndexSectionsReaderRequest{
-		Indexes: []IndexEntry{{Path: path}},
-		SectionsRequest: SectionsRequest{
-			Start:    now.Add(-4 * time.Hour),
-			End:      now,
-			Matchers: []*labels.Matcher{labels.MustNewMatcher(labels.MatchEqual, "app", "foo")},
-		},
-	})
-	require.NoError(t, err)
-	require.IsType(t, &postingsIndexSectionsReader{}, unwrapReader(resp.Reader))
-}
-
-// unwrapReader returns the reader that IndexSectionsReader selected, unwrapping
-// the metrics decorator.
-func unwrapReader(r ArrowRecordBatchReader) ArrowRecordBatchReader {
-	if ir, ok := r.(*instrumentedReader); ok {
-		return ir.ArrowRecordBatchReader
-	}
-	return r
 }
 
 func TestIterTableOfContentsPaths(t *testing.T) {
@@ -1922,7 +1714,7 @@ func TestObjectMetastore_readIndexSections(t *testing.T) {
 		Matchers: []*labels.Matcher{labels.MustNewMatcher(labels.MatchEqual, "app", "foo")},
 	}
 
-	t.Run("returns the sections of the index object with its path and the number of rows read", func(t *testing.T) {
+	t.Run("returns the sections of the index object with its path and the number of streams read", func(t *testing.T) {
 		bucket := objstore.NewInMemBucket()
 		indexPath := createIndexObject(ctx, t, bucket, []postings.LabelObservation{
 			{ObjectPath: "object-a", SectionIndex: 0, ColumnName: "app", LabelValue: "foo", StreamID: 1, Time: postings.At(now)},
@@ -1933,31 +1725,300 @@ func TestObjectMetastore_readIndexSections(t *testing.T) {
 
 		require.NoError(t, err)
 		require.Len(t, sections, 2)
-		require.ElementsMatch(t, []string{"object-a", "object-b"}, []string{sections[0].ObjectPath, sections[1].ObjectPath})
+		require.Equal(t, []string{"object-a", "object-b"}, []string{sections[0].ObjectPath, sections[1].ObjectPath})
 		require.Equal(t, indexPath, sections[0].IndexRun)
 		require.Equal(t, indexPath, sections[1].IndexRun)
-		require.Positive(t, readRows)
+		require.Equal(t, 2, readRows)
 	})
 
-	t.Run("returns no section and no rows when the index object lists no section for the request", func(t *testing.T) {
+	t.Run("returns the sections in the order of the object path and the section index", func(t *testing.T) {
 		bucket := objstore.NewInMemBucket()
 		indexPath := createIndexObject(ctx, t, bucket, []postings.LabelObservation{
-			{ObjectPath: "object-a", SectionIndex: 0, ColumnName: "app", LabelValue: "bar", StreamID: 1, Time: postings.At(now)},
+			{ObjectPath: "object-b", SectionIndex: 0, ColumnName: "app", LabelValue: "foo", StreamID: 1, Time: postings.At(now)},
+			{ObjectPath: "object-a", SectionIndex: 1, ColumnName: "app", LabelValue: "foo", StreamID: 2, Time: postings.At(now)},
+			{ObjectPath: "object-a", SectionIndex: 0, ColumnName: "app", LabelValue: "foo", StreamID: 3, Time: postings.At(now)},
+			{ObjectPath: "object-a", SectionIndex: 0, ColumnName: "app", LabelValue: "foo", StreamID: 1, Time: postings.At(now)},
 		})
 
 		sections, readRows, err := newTestObjectMetastore(bucket).readIndexSections(ctx, request, indexRun{entries: []IndexEntry{{Path: indexPath}}})
 
 		require.NoError(t, err)
+		var got []DataobjSectionDescriptor
+		for _, section := range sections {
+			got = append(got, DataobjSectionDescriptor{SectionKey: section.SectionKey, StreamIDs: section.StreamIDs})
+		}
+		require.Equal(t, []DataobjSectionDescriptor{
+			{SectionKey: SectionKey{ObjectPath: "object-a", SectionIdx: 0}, StreamIDs: []int64{1, 3}},
+			{SectionKey: SectionKey{ObjectPath: "object-a", SectionIdx: 1}, StreamIDs: []int64{2}},
+			{SectionKey: SectionKey{ObjectPath: "object-b", SectionIdx: 0}, StreamIDs: []int64{1}},
+		}, got)
+		require.Equal(t, 4, readRows)
+	})
+
+	t.Run("observes the streams read and the sections resolved once for the index run", func(t *testing.T) {
+		bucket := objstore.NewInMemBucket()
+		indexPath := createIndexObject(ctx, t, bucket, []postings.LabelObservation{
+			{ObjectPath: "object-a", SectionIndex: 0, ColumnName: "app", LabelValue: "foo", StreamID: 1, Time: postings.At(now)},
+			{ObjectPath: "object-a", SectionIndex: 0, ColumnName: "app", LabelValue: "foo", StreamID: 2, Time: postings.At(now)},
+			{ObjectPath: "object-b", SectionIndex: 0, ColumnName: "app", LabelValue: "foo", StreamID: 1, Time: postings.At(now)},
+		})
+		m, reg, _ := newTestMetastore(bucket)
+
+		_, _, err := m.readIndexSections(ctx, request, indexRun{entries: []IndexEntry{{Path: indexPath}}})
+
+		require.NoError(t, err)
+		streamsRead := gatherHistogram(t, reg, "loki_metastore_index_read_rows_per_object")
+		require.Equal(t, uint64(1), streamsRead.GetSampleCount())
+		require.Equal(t, float64(3), streamsRead.GetSampleSum())
+		resolved := gatherHistogram(t, reg, "loki_metastore_resolved_sections_per_object")
+		require.Equal(t, uint64(1), resolved.GetSampleCount())
+		require.Equal(t, float64(2), resolved.GetSampleSum())
+	})
+
+	t.Run("returns no section and observes zero streams read and zero sections resolved when the index object lists no section for the request", func(t *testing.T) {
+		bucket := objstore.NewInMemBucket()
+		indexPath := createIndexObject(ctx, t, bucket, []postings.LabelObservation{
+			{ObjectPath: "object-a", SectionIndex: 0, ColumnName: "app", LabelValue: "bar", StreamID: 1, Time: postings.At(now)},
+		})
+		m, reg, _ := newTestMetastore(bucket)
+
+		sections, readRows, err := m.readIndexSections(ctx, request, indexRun{entries: []IndexEntry{{Path: indexPath}}})
+
+		require.NoError(t, err)
 		require.Empty(t, sections)
 		require.Zero(t, readRows)
+		streamsRead := gatherHistogram(t, reg, "loki_metastore_index_read_rows_per_object")
+		require.Equal(t, uint64(1), streamsRead.GetSampleCount())
+		require.Zero(t, streamsRead.GetSampleSum())
+		resolved := gatherHistogram(t, reg, "loki_metastore_resolved_sections_per_object")
+		require.Equal(t, uint64(1), resolved.GetSampleCount())
+		require.Zero(t, resolved.GetSampleSum())
+	})
+
+	t.Run("returns an error that names the index run and observes no metric when the reader fails to open", func(t *testing.T) {
+		bucket := objstore.NewInMemBucket()
+		indexPath := createIndexObject(ctx, t, bucket, []postings.LabelObservation{
+			{ObjectPath: "object-a", SectionIndex: 0, ColumnName: "app", LabelValue: "foo", StreamID: 1, Time: postings.At(now)},
+		})
+		m, reg, _ := newTestMetastore(bucket)
+
+		sections, readRows, err := m.readIndexSections(t.Context(), request, indexRun{entries: []IndexEntry{{Path: indexPath}}})
+
+		require.EqualError(t, err, "resolving "+indexPath+": extracting org ID: no org id")
+		require.Empty(t, sections)
+		require.Zero(t, readRows)
+		require.Zero(t, gatherHistogram(t, reg, "loki_metastore_index_read_rows_per_object").GetSampleCount())
+		require.Zero(t, gatherHistogram(t, reg, "loki_metastore_resolved_sections_per_object").GetSampleCount())
 	})
 
 	t.Run("returns an error that names the index object when the index object does not exist", func(t *testing.T) {
-		sections, readRows, err := newTestObjectMetastore(objstore.NewInMemBucket()).readIndexSections(ctx, request, indexRun{entries: []IndexEntry{{Path: "missing-index-object"}}})
+		m, reg, _ := newTestMetastore(objstore.NewInMemBucket())
 
-		require.ErrorContains(t, err, "missing-index-object")
+		sections, readRows, err := m.readIndexSections(ctx, request, indexRun{entries: []IndexEntry{{Path: "missing-index-object"}}})
+
+		require.ErrorContains(t, err, "resolving missing-index-object: ")
 		require.Empty(t, sections)
 		require.Zero(t, readRows)
+		require.Zero(t, gatherHistogram(t, reg, "loki_metastore_index_read_rows_per_object").GetSampleCount())
+		require.Zero(t, gatherHistogram(t, reg, "loki_metastore_resolved_sections_per_object").GetSampleCount())
+	})
+
+	t.Run("returns an error that names the index run and observes zero streams read and no sections resolved when the read fails", func(t *testing.T) {
+		bucket := objstore.NewInMemBucket()
+		indexPath := createIndexObject(ctx, t, bucket, []postings.LabelObservation{
+			{ObjectPath: "object-a", SectionIndex: 0, ColumnName: "app", LabelValue: "foo", StreamID: 1, Time: postings.At(now)},
+		})
+		readCtx, cancel := context.WithCancel(ctx)
+		t.Cleanup(cancel)
+		m, reg, _ := newTestMetastore(&cancelAfterReadBucket{Bucket: bucket, cancel: cancel})
+
+		sections, readRows, err := m.readIndexSections(readCtx, request, indexRun{entries: []IndexEntry{{Path: indexPath}}})
+
+		require.ErrorIs(t, err, context.Canceled)
+		require.ErrorContains(t, err, "resolving "+indexPath+": ")
+		require.Empty(t, sections)
+		require.Zero(t, readRows)
+		streamsRead := gatherHistogram(t, reg, "loki_metastore_index_read_rows_per_object")
+		require.Equal(t, uint64(1), streamsRead.GetSampleCount())
+		require.Zero(t, streamsRead.GetSampleSum())
+		require.Zero(t, gatherHistogram(t, reg, "loki_metastore_resolved_sections_per_object").GetSampleCount())
+	})
+
+	t.Run("returns only the sections with a row in the time range of the request", func(t *testing.T) {
+		bucket := objstore.NewInMemBucket()
+		before, inside, after := now.Add(-3*time.Hour), now.Add(-30*time.Minute), now.Add(3*time.Hour)
+		indexPath := createIndexObject(ctx, t, bucket, []postings.LabelObservation{
+			{ObjectPath: "object-a", SectionIndex: 0, ColumnName: "app", LabelValue: "foo", StreamID: 1, Time: postings.At(before)},
+			{ObjectPath: "object-b", SectionIndex: 0, ColumnName: "app", LabelValue: "foo", StreamID: 2, Time: postings.At(inside)},
+			{ObjectPath: "object-c", SectionIndex: 0, ColumnName: "app", LabelValue: "foo", StreamID: 3, Time: postings.At(after)},
+		})
+
+		sections, readRows, err := newTestObjectMetastore(bucket).readIndexSections(ctx, request, indexRun{entries: []IndexEntry{{Path: indexPath}}})
+
+		require.NoError(t, err)
+		require.Len(t, sections, 1)
+		require.Equal(t, "object-b", sections[0].ObjectPath)
+		require.Equal(t, inside.UnixNano(), sections[0].Start.UnixNano())
+		require.Equal(t, inside.UnixNano(), sections[0].End.UnixNano())
+		require.Equal(t, 1, readRows)
+	})
+
+	t.Run("prunes sections on the blooms of structured metadata columns only", func(t *testing.T) {
+		builder, err := indexobj.NewBuilder(tenantID, logsobj.BuilderBaseConfig{
+			TargetPageSize:          1024 * 1024,
+			TargetObjectSize:        10 * 1024 * 1024,
+			TargetSectionSize:       128,
+			BufferSize:              1024 * 1024,
+			SectionStripeMergeLimit: 2,
+		}, nil, indexobj.NewBuilderMetrics(nil), nil)
+
+		require.NoError(t, err)
+
+		observeLabelPostings(builder, "test-path", 0, 1, labels.FromStrings("app", "foo"), now.Add(-3*time.Hour), 5)
+		observeLabelPostings(builder, "test-path", 0, 1, labels.FromStrings("app", "foo"), now.Add(-2*time.Hour), 0)
+
+		// Only traceID has a bloom. The stream label app has none.
+		observeBloomPostings(t, builder, "test-path", 0, 1, now.Add(-3*time.Hour), "traceID", "abcd")
+
+		obj, closer, err := builder.Flush()
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = closer.Close() })
+
+		bucket := objstore.NewInMemBucket()
+
+		uploader := uploader.New(uploader.Config{SHAPrefixSize: 2}, NewIndexBucket(bucket), log.NewNopLogger())
+		require.NoError(t, uploader.RegisterMetrics(prometheus.NewPedanticRegistry()))
+
+		path, err := uploader.Upload(t.Context(), obj)
+		require.NoError(t, err)
+
+		mstore := newTestObjectMetastore(bucket)
+
+		tests := []struct {
+			name          string
+			matchers      []*labels.Matcher
+			predicates    []*labels.Matcher
+			expectResults bool
+		}{
+			{
+				name: "returns the section when the predicate is on a stream label without a bloom",
+				matchers: []*labels.Matcher{
+					labels.MustNewMatcher(labels.MatchEqual, "app", "foo"),
+				},
+				predicates: []*labels.Matcher{
+					labels.MustNewMatcher(labels.MatchEqual, "app", "foo"),
+				},
+				expectResults: true,
+			},
+			{
+				name: "returns the section when the bloom of a metadata column holds the predicate value",
+				matchers: []*labels.Matcher{
+					labels.MustNewMatcher(labels.MatchEqual, "app", "foo"),
+				},
+				predicates: []*labels.Matcher{
+					labels.MustNewMatcher(labels.MatchEqual, "traceID", "abcd"),
+				},
+				expectResults: true,
+			},
+			{
+				name: "returns no section when the bloom of a metadata column lacks the predicate value",
+				matchers: []*labels.Matcher{
+					labels.MustNewMatcher(labels.MatchEqual, "app", "foo"),
+				},
+				predicates: []*labels.Matcher{
+					labels.MustNewMatcher(labels.MatchEqual, "traceID", "not-in-bloom"),
+				},
+				expectResults: false,
+			},
+		}
+
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				sections, _, err := mstore.readIndexSections(ctx, SectionsRequest{
+					Start:      now.Add(-4 * time.Hour),
+					End:        now.Add(time.Hour),
+					Matchers:   tt.matchers,
+					Predicates: tt.predicates,
+				}, indexRun{entries: []IndexEntry{{Path: path}}})
+				require.NoError(t, err)
+
+				require.Equal(t, tt.expectResults, len(sections) > 0)
+			})
+		}
+	})
+
+	t.Run("prunes sections on the blooms of the columns outside the deny list", func(t *testing.T) {
+		buildIndexOfTwoSections := func(t *testing.T, denyList []string) (*ObjectMetastore, string) {
+			t.Helper()
+			builder, err := indexobj.NewBuilder(tenantID, logsobj.BuilderBaseConfig{
+				TargetPageSize:          1024 * 1024,
+				TargetObjectSize:        10 * 1024 * 1024,
+				TargetSectionSize:       1024 * 1024,
+				BufferSize:              1024 * 1024,
+				SectionStripeMergeLimit: 2,
+			}, nil, indexobj.NewBuilderMetrics(nil),
+				denyList)
+			require.NoError(t, err)
+
+			for section, observed := range []string{"1700000000000000001", "1700000000000000002"} {
+				s := int64(section)
+				observeLabelPostings(builder, "test-path", s, 1, labels.FromStrings("app", "foo"), now.Add(-3*time.Hour), 5)
+				observeBloomPostings(t, builder, "test-path", s, 1, now.Add(-3*time.Hour), "observed_timestamp", observed)
+				observeBloomPostings(t, builder, "test-path", s, 1, now.Add(-3*time.Hour), "traceID", []string{"abcd", "efgh"}[section])
+			}
+
+			obj, closer, err := builder.Flush()
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = closer.Close() })
+			return uploadIndexObject(t, obj)
+		}
+
+		sectionsFor := func(t *testing.T, mstore *ObjectMetastore, path string, predicates ...*labels.Matcher) []int64 {
+			t.Helper()
+			sections, _, err := mstore.readIndexSections(ctx, SectionsRequest{
+				Start:      now.Add(-4 * time.Hour),
+				End:        now.Add(time.Hour),
+				Matchers:   []*labels.Matcher{labels.MustNewMatcher(labels.MatchEqual, "app", "foo")},
+				Predicates: predicates,
+			}, indexRun{entries: []IndexEntry{{Path: path}}})
+			require.NoError(t, err)
+
+			var sectionIndexes []int64
+			for _, section := range sections {
+				sectionIndexes = append(sectionIndexes, section.SectionIdx)
+			}
+			return sectionIndexes
+		}
+
+		observed := func(value string) *labels.Matcher {
+			return labels.MustNewMatcher(labels.MatchEqual, "observed_timestamp", value)
+		}
+		traceID := func(value string) *labels.Matcher {
+			return labels.MustNewMatcher(labels.MatchEqual, "traceID", value)
+		}
+
+		t.Run("does not prune sections on a denied column, so no matching line is lost", func(t *testing.T) {
+			mstore, path := buildIndexOfTwoSections(t, []string{"observed_timestamp"})
+
+			require.Equal(t, []int64{0}, sectionsFor(t, mstore, path, traceID("abcd")), "pruning on other columns must stay on")
+			require.Equal(t, []int64{0, 1}, sectionsFor(t, mstore, path, observed("1700000000000000001")))
+			require.Equal(t, []int64{0, 1}, sectionsFor(t, mstore, path, observed("1700000000000000002")))
+			require.Equal(t, []int64{0, 1}, sectionsFor(t, mstore, path, observed("1700000000000000003")))
+		})
+
+		t.Run("keeps pruning other columns while a denied column is in the same query", func(t *testing.T) {
+			mstore, path := buildIndexOfTwoSections(t, []string{"observed_timestamp"})
+
+			require.Equal(t, []int64{1}, sectionsFor(t, mstore, path, observed("1700000000000000001"), traceID("efgh")))
+			require.Empty(t, sectionsFor(t, mstore, path, observed("1700000000000000001"), traceID("not-in-bloom")))
+		})
+
+		t.Run("prunes on the column when the deny list is empty", func(t *testing.T) {
+			mstore, path := buildIndexOfTwoSections(t, nil)
+
+			require.Equal(t, []int64{0}, sectionsFor(t, mstore, path, observed("1700000000000000001")))
+			require.Empty(t, sectionsFor(t, mstore, path, observed("1700000000000000003")))
+		})
 	})
 }
 
@@ -2895,4 +2956,26 @@ func labelsInShardBuckets(t testing.TB, from, to uint32) labels.Labels {
 	}
 	require.FailNow(t, "no labels in the shard buckets", "[%d, %d]", from, to)
 	return labels.EmptyLabels()
+}
+
+// cancelAfterReadBucket cancels a context after it serves a range read.
+//
+// The first read prefetches a small index object whole. The reader then opens without another
+// read of the bucket. The cancel fails the later scan of the postings pages.
+type cancelAfterReadBucket struct {
+	objstore.Bucket
+	cancel context.CancelFunc
+}
+
+func (b *cancelAfterReadBucket) GetRange(ctx context.Context, name string, off, length int64) (io.ReadCloser, error) {
+	rc, err := b.Bucket.GetRange(ctx, name, off, length)
+	if err != nil {
+		return nil, err
+	}
+	data, err := io.ReadAll(rc)
+	if err := errors.Join(err, rc.Close()); err != nil {
+		return nil, err
+	}
+	b.cancel()
+	return io.NopCloser(bytes.NewReader(data)), nil
 }
