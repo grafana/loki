@@ -178,6 +178,33 @@ var queries = []benchQuery{
 		instant:              true,
 		streamFirstSupported: false,
 	},
+
+	// min and max push their grouping into the range aggregation. Each fixture line carries a
+	// unique trace_id and span_id, like OTLP logs, so without the pushdown the range aggregation
+	// holds one series per line.
+	//
+	// Each query comes in a pair with the same query that has `without ()` on its range aggregation
+	// to compare with the no-pushdown scenario.
+	{
+		expr:        fmt.Sprintf("max(max_over_time(%s | logfmt | unwrap value [5m]))", selectorMedium),
+		description: "medium input, low output, unwrap, grouping pushdown",
+		instant:     false,
+	},
+	{
+		expr:        fmt.Sprintf("max(max_over_time(%s | logfmt | unwrap value [5m]) without ())", selectorMedium),
+		description: "medium input, low output, unwrap, no grouping pushdown",
+		instant:     false,
+	},
+	{
+		expr:        fmt.Sprintf("min by(%s) (min_over_time(%s | logfmt | unwrap value [5m]))", labelMediumCardName, selectorMedium),
+		description: "medium input, medium output, unwrap, by namespace, grouping pushdown",
+		instant:     false,
+	},
+	{
+		expr:        fmt.Sprintf("min by(%s) (min_over_time(%s | logfmt | unwrap value [5m]) without ())", labelMediumCardName, selectorMedium),
+		description: "medium input, medium output, unwrap, by namespace, no grouping pushdown",
+		instant:     false,
+	},
 }
 
 func TestQueriesStreamFirstSupport(t *testing.T) {
