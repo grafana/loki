@@ -727,6 +727,37 @@ memberlist:
 			assert.EqualValues(t, defaults.StorageConfig.BOSStorageConfig, config.StorageConfig.BOSStorageConfig)
 		})
 
+		t.Run("when common filesystem config is provided, the thanos filesystem dir defaults to the chunks directory", func(t *testing.T) {
+			fsConfig := `common:
+  storage:
+    filesystem:
+      chunks_directory: /tmp/chunks
+      rules_directory: /tmp/rules`
+
+			config, _ := testContext(fsConfig, nil)
+
+			require.True(t, config.StorageConfig.UseThanosObjstore)
+			assert.Equal(t, "/tmp/chunks", config.StorageConfig.ObjectStore.Filesystem.Directory)
+		})
+
+		t.Run("explicit thanos filesystem directory is preserved when common filesystem config is provided", func(t *testing.T) {
+			fsConfig := `common:
+  storage:
+    filesystem:
+      chunks_directory: /tmp/chunks
+      rules_directory: /tmp/rules
+storage_config:
+  object_store:
+    filesystem:
+      dir: /tmp/thanos-chunks`
+
+			config, _ := testContext(fsConfig, nil)
+			assert.Equal(t, "/tmp/thanos-chunks", config.StorageConfig.ObjectStore.Filesystem.Directory)
+
+			config, _ = testContext(fsConfig, []string{"-object-store.filesystem.dir=/tmp/flag-chunks"})
+			assert.Equal(t, "/tmp/flag-chunks", config.StorageConfig.ObjectStore.Filesystem.Directory)
+		})
+
 		t.Run("explicit ruler storage object storage configuration provided via config file is preserved", func(t *testing.T) {
 			specificRulerConfig := `common:
   storage:

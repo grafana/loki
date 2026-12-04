@@ -213,6 +213,33 @@ func TestNewObjectClient_prefixing(t *testing.T) {
 	}
 }
 
+func TestNewObjectClient_missingThanosConfigHint(t *testing.T) {
+	const hint = "when use_thanos_objstore is true, config must be specified in the object_store section"
+
+	for _, testCase := range []struct {
+		name          string
+		filesystemDir string
+	}{
+		{
+			name: "object_store left at its defaults",
+		},
+		{
+			name:          "only the filesystem dir set, as common.storage.filesystem does",
+			filesystemDir: "/loki/chunks",
+		},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			var cfg Config
+			flagext.DefaultValues(&cfg)
+			cfg.ObjectStore.Filesystem.Directory = testCase.filesystemDir
+			require.NoError(t, cfg.Validate())
+
+			_, err := NewObjectClient(types.StorageTypeS3, "test", cfg, cm)
+			require.ErrorContains(t, err, hint)
+		})
+	}
+}
+
 // // DefaultSchemaConfig creates a simple schema config for testing
 // func DefaultSchemaConfig(store, schema string, from model.Time) config.SchemaConfig {
 // 	s := config.SchemaConfig{
