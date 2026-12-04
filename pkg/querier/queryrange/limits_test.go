@@ -1,15 +1,18 @@
 package queryrange
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"net/http"
 	"reflect"
 	"regexp"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/go-kit/log"
 	"github.com/grafana/dskit/user"
 	"github.com/prometheus/common/model"
 	"github.com/prometheus/prometheus/model/labels"
@@ -1126,6 +1129,59 @@ func Test_MaxQuerySize(t *testing.T) {
 		require.Equal(t, `sum(count_over_time({app="foo"} |= "needle" [5m]))`, requests[0].GetQuery())
 		require.False(t, requests[0].GetStart().Before(now.Add(-time.Hour)))
 	})
+}
+
+func Test_MaxQuerySize_RejectionLogsQuery(t *testing.T) {
+	const query = `{app="foo"} |= "foo"`
+
+	for _, tc := range []struct {
+		desc         string
+		orgID        string
+		expectedUser string
+	}{
+		{desc: "single tenant", orgID: "foo", expectedUser: "foo"},
+		{desc: "federated tenants", orgID: "foo|bar", expectedUser: "bar|foo"},
+	} {
+		t.Run(tc.desc, func(t *testing.T) {
+			// Resolve more bytes than the limit allows so the query is rejected.
+			_, statsHandler := indexStatsResult(logproto.IndexStatsResponse{Bytes: 1000})
+			_, promHandler := promqlResult(matrix)
+
+			var logBuf bytes.Buffer
+			logger := log.NewLogfmtLogger(&logBuf)
+
+			lokiReq := &LokiRequest{
+				Query:     query,
+				Limit:     1000,
+				StartTs:   testTime.Add(-1 * time.Hour),
+				EndTs:     testTime,
+				Direction: logproto.FORWARD,
+				Path:      "/query_range",
+				Plan:      testutil.MustPlan(query),
+			}
+
+			ctx := user.InjectOrgID(context.Background(), tc.orgID)
+
+			mw := NewQuerySizeLimiterMiddleware(testEngineOpts, logger, fakeLimits{maxQueryBytesRead: 100}, statsHandler)
+			_, err := mw.Wrap(promHandler).Do(ctx, lokiReq)
+			require.Error(t, err)
+
+			var rejectionLine string
+			for _, line := range strings.Split(strings.TrimSpace(logBuf.String()), "\n") {
+				if strings.Contains(line, "Query exceeds limits") {
+					rejectionLine = line
+				}
+			}
+			require.NotEmpty(t, rejectionLine, "no rejection line logged")
+
+			// The rejection must log the query, its hash, and the tenants so it can be correlated with the query.
+			require.Contains(t, rejectionLine, "status=rejected")
+			require.Contains(t, rejectionLine, fmt.Sprintf("query=%q", query))
+			require.Contains(t, rejectionLine, fmt.Sprintf("query_hash=%d", util.HashedQuery(query)))
+			require.Contains(t, rejectionLine, "user="+tc.expectedUser)
+			require.Equal(t, 1, strings.Count(rejectionLine, "user="))
+		})
+	}
 }
 
 func Test_MaxQuerySize_WithQueryLimitsContext(t *testing.T) {

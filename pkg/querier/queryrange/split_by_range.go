@@ -34,6 +34,22 @@ type splitByRange struct {
 	splitAlign bool
 }
 
+type originalQueryKey struct{}
+
+// withOriginalQuery stores the query of the request before it is split, so the middlewares that
+// receive the rewritten sub-queries can log the query the client sent.
+func withOriginalQuery(ctx context.Context, query string) context.Context {
+	return context.WithValue(ctx, originalQueryKey{}, query)
+}
+
+// originalQuery returns the query stored by withOriginalQuery, or query if the request was not split.
+func originalQuery(ctx context.Context, query string) string {
+	if q, ok := ctx.Value(originalQueryKey{}).(string); ok {
+		return q
+	}
+	return query
+}
+
 // NewSplitByRangeMiddleware creates a new Middleware that splits log requests by the range interval.
 func NewSplitByRangeMiddleware(logger log.Logger, cfg Config, engineOpts logql.EngineOpts, limits Limits, splitAlign bool, metrics *logql.MapperMetrics) queryrangebase.Middleware {
 	return queryrangebase.MiddlewareFunc(func(next queryrangebase.Handler) queryrangebase.Handler {
@@ -124,6 +140,7 @@ func (s *splitByRange) Do(ctx context.Context, request queryrangebase.Request) (
 	queryStatsCtx := stats.FromContext(ctx)
 	queryStatsCtx.AddSplitQueries(int64(mapperStats.GetSplitQueries()))
 
+	ctx = withOriginalQuery(ctx, request.GetQuery())
 	query := s.ng.Query(ctx, logql.ParamsWithExpressionOverride{Params: params, ExpressionOverride: parsed})
 
 	res, err := query.Exec(ctx)
