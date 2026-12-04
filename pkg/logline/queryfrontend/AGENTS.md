@@ -103,6 +103,10 @@ with every split (`X-Query-Group-Id`, `X-Loki-Query-Group-From` and `-To`). With
   HTTP response. It looks up the whole group, which fills the hint cache, except the
   day of the ingester cutoff at the group's end and later days. Only the splits that
   read those days look them up.
+- `max_query_length` also limits index-stats requests, so the first split estimates
+  a longer group in pieces no longer than the smallest limit of the query's tenants.
+  It stops once the pieces reach the size threshold and prorates their bytes over
+  the rest of the group by time.
 - Later splits send the estimate back. They gate on it without an index-stats call
   and look up their own window, which the hint cache serves until its TTL ends. A
   split that runs after that looks its days up again.

@@ -13,6 +13,7 @@ import (
 
 	"github.com/go-kit/log"
 	"github.com/go-kit/log/level"
+	"github.com/grafana/dskit/tenant"
 	"github.com/grafana/dskit/user"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/common/model"
@@ -33,6 +34,7 @@ import (
 	"github.com/grafana/loki/v3/pkg/util"
 	"github.com/grafana/loki/v3/pkg/util/httpreq"
 	util_log "github.com/grafana/loki/v3/pkg/util/log"
+	"github.com/grafana/loki/v3/pkg/util/validation"
 
 	"github.com/grafana/loki/v3/pkg/logline/hintprovider"
 	"github.com/grafana/loki/v3/pkg/logline/verification"
@@ -991,23 +993,59 @@ func (h *loglinePrefetchHandler) queryGroup(ctx context.Context, logger log.Logg
 // gateBytes returns the index-stats bytes that the size gate compares. The
 // splits of a query group gate on the whole group: the first split estimates
 // it, and the later ones reuse the estimate that it returned.
-func (h *loglinePrefetchHandler) gateBytes(ctx context.Context, expr syntax.Expr, group *queryGroup, readStart, readEnd time.Time) (uint64, error) {
+func (h *loglinePrefetchHandler) gateBytes(ctx context.Context, expr syntax.Expr, group *queryGroup, readStart, readEnd time.Time, threshold uint64) (uint64, error) {
 	switch {
 	case group == nil:
 		return h.getQueryBytes(ctx, expr, readStart, readEnd)
 	case group.estimated:
 		// The estimate stands in for the group's index-stats call, so the
 		// query's stats report it the way they report that call.
-		if groups, err := syntax.MatcherGroups(expr); err == nil && len(groups) == 1 {
-			queryrange.RecordEstimatedQueryBytes(ctx, &logproto.IndexStatsRequest{
-				From:     model.Time(group.readStart.UnixMilli()),
-				Through:  model.Time(group.readEnd.UnixMilli()),
-				Matchers: syntax.MatchersString(groups[0].Matchers),
-			}, group.estimatedBytes)
-		}
+		recordEstimatedBytes(ctx, expr, group.readStart, group.readEnd, group.estimatedBytes)
 		return group.estimatedBytes, nil
 	default:
-		return h.getQueryBytes(ctx, expr, group.readStart, group.readEnd)
+		// The index-stats path rejects ranges longer than the smallest
+		// max_query_length of the query's tenants, which a group of shorter
+		// splits can exceed, so the group is estimated in pieces. They stop at
+		// the threshold, since more bytes can't change the gate's decision,
+		// and the estimate prorates their bytes over the rest of the group.
+		tenantIDs, err := tenant.TenantIDs(ctx)
+		if err != nil {
+			return 0, err
+		}
+		pieceLen := validation.SmallestPositiveNonZeroDurationPerTenant(tenantIDs, func(id string) time.Duration {
+			return h.limits.MaxQueryLength(ctx, id)
+		})
+		if pieceLen <= 0 {
+			pieceLen = group.readEnd.Sub(group.readStart)
+		}
+		var total uint64
+		from := group.readStart
+		for ; from.Before(group.readEnd) && total < threshold; from = from.Add(pieceLen) {
+			bytes, err := h.getQueryBytes(ctx, expr, from, minTime(from.Add(pieceLen), group.readEnd))
+			if err != nil {
+				return 0, err
+			}
+			total += bytes
+		}
+		if from.Before(group.readEnd) {
+			rest := uint64(float64(total) * float64(group.readEnd.Sub(from)) / float64(from.Sub(group.readStart)))
+			recordEstimatedBytes(ctx, expr, from, group.readEnd, rest)
+			total += rest
+		}
+		return total, nil
+	}
+}
+
+// recordEstimatedBytes reports bytes estimated without an index-stats call the
+// way the query's stats report that call. They can't be split between the
+// matcher groups of a query that has several, so those go unreported.
+func recordEstimatedBytes(ctx context.Context, expr syntax.Expr, from, through time.Time, bytes uint64) {
+	if groups, err := syntax.MatcherGroups(expr); err == nil && len(groups) == 1 {
+		queryrange.RecordEstimatedQueryBytes(ctx, &logproto.IndexStatsRequest{
+			From:     model.Time(from.UnixMilli()),
+			Through:  model.Time(through.UnixMilli()),
+			Matchers: syntax.MatchersString(groups[0].Matchers),
+		}, bytes)
 	}
 }
 
@@ -1093,7 +1131,7 @@ func (h *loglinePrefetchHandler) Do(ctx context.Context, req queryrangebase.Requ
 	// gate so correctness tests can look up hints for small queries. Live
 	// mode from the tenant limit or the logline.query settings still applies it.
 	if minQueryBytes > 0 && !recentOnly && LoglineIndexHeaderValue(header) != LoglineIndexLive {
-		queryBytes, err = h.gateBytes(ctx, expr, group, readStart, readEnd)
+		queryBytes, err = h.gateBytes(ctx, expr, group, readStart, readEnd, uint64(minQueryBytes))
 		if err != nil {
 			level.Warn(logger).Log(
 				"msg", "failed to get query stats for logline gating; skipping hint lookup",
