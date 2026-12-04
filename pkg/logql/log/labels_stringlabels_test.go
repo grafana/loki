@@ -84,16 +84,22 @@ func TestHashSortedBuffer(t *testing.T) {
 		require.Equal(t, hashBufferSize, cap(h.scratch))
 	})
 
-	t.Run("hashers on different goroutines hash like StableHash", func(t *testing.T) {
-		want := labels.StableHash(labels.New(large...))
-		var mismatches [4]int
+	t.Run("hashers on different goroutines hash different label sets like StableHash", func(t *testing.T) {
+		sets := [][]labels.Label{
+			small,
+			{{Name: "level", Value: "debug"}, {Name: "pod", Value: "pod-1"}},
+			large,
+			{entry("a", hashBufferSize/2+2), entry("b", hashBufferSize/2+2)},
+		}
+		mismatches := make([]int, len(sets))
 
 		var wg sync.WaitGroup
-		for i := range mismatches {
+		for i, lbs := range sets {
 			wg.Go(func() {
+				want := labels.StableHash(labels.New(lbs...))
 				var h hasher
 				for range 10 * hashesOnStack {
-					if h.HashSorted(large) != want {
+					if h.HashSorted(lbs) != want {
 						mismatches[i]++
 					}
 				}
@@ -101,7 +107,7 @@ func TestHashSortedBuffer(t *testing.T) {
 		}
 		wg.Wait()
 
-		require.Equal(t, [4]int{}, mismatches)
+		require.Equal(t, make([]int, len(sets)), mismatches)
 	})
 
 	boundaries := map[string][]labels.Label{
