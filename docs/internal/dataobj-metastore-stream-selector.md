@@ -222,6 +222,7 @@ An index run is a set of index objects that the metastore reads as one index.
 `ObjectMetastore.SectionsFromIndexRun` lists the logs sections of one index run with the bucketed
 scan.
 The method does not cache its result, so each call reads the postings again.
+It reads every index object of the run and does not prune the run by posting key range.
 
 1. It opens the postings sections of the tenant in the index objects of the run.
 2. It takes the shard layout that the index objects share.

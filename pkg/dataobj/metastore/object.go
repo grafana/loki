@@ -709,12 +709,13 @@ func (m *ObjectMetastore) readIndexSections(ctx context.Context, req SectionsReq
 // selects. The sections are in the order of the path of their data object and their section index.
 // The context must carry exactly one tenant ID.
 //
-// run holds the index objects of one index run, and the method reads them as one index. run must
-// hold every index object of the index run that can hold a posting that req reads. The method
-// does not check this. If run misses such an index object, the result can be wrong and the method
-// returns no error.
+// run holds the index objects of one index run, and the method reads them as one index. The method
+// reads every index object of run. It does not prune run by posting key range. run must hold every
+// index object of the index run that can hold a posting that req reads. The method does not check
+// this. If run misses such an index object, the result can be wrong and the method returns no
+// error.
 //
-// It also returns readRows, the number of streams that the sections list. A stream that is in
+// It also returns listedStreams, the number of streams that the sections list. A stream that is in
 // several sections counts once for each section.
 //
 // It does not cache its result. The result is a subset of what [ObjectMetastore.Sections] lists
@@ -734,7 +735,7 @@ func (m *ObjectMetastore) readIndexSections(ctx context.Context, req SectionsReq
 // span column. It returns an error when a read fails.
 //
 // SectionsFromIndexRun is safe for concurrent use.
-func (m *ObjectMetastore) SectionsFromIndexRun(ctx context.Context, req SectionsRequest, run []IndexEntry) (sections []SectionStreams, readRows int, err error) {
+func (m *ObjectMetastore) SectionsFromIndexRun(ctx context.Context, req SectionsRequest, run []IndexEntry) (sections []SectionStreams, listedStreams int, err error) {
 	if err := validateSectionsFromIndexRunRequest(req, run); err != nil {
 		return nil, 0, fmt.Errorf("%w: %w", ErrInvalidRequest, err)
 	}
@@ -748,7 +749,7 @@ func (m *ObjectMetastore) SectionsFromIndexRun(ctx context.Context, req Sections
 	// errors do not name the run. The errors below name it.
 	defer func() {
 		if err != nil {
-			sections, readRows = nil, 0
+			sections, listedStreams = nil, 0
 			err = fmt.Errorf("resolving %s: %w", indexRun{entries: run}, err)
 		}
 	}()
@@ -792,9 +793,9 @@ func (m *ObjectMetastore) SectionsFromIndexRun(ctx context.Context, req Sections
 	}
 
 	for _, section := range sections {
-		readRows += section.StreamBitmap.SetCount()
+		listedStreams += section.StreamBitmap.SetCount()
 	}
-	return sections, readRows, nil
+	return sections, listedStreams, nil
 }
 
 func (m *ObjectMetastore) IndexSectionsReader(ctx context.Context, req IndexSectionsReaderRequest) (IndexSectionsReaderResponse, error) {
