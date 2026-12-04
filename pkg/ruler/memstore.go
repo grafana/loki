@@ -65,6 +65,8 @@ type RuleIter interface {
 }
 
 type MemStore struct {
+	// mtx guards rules and the lifecycle (Stop). It must NOT be held while
+	// running a restore query: those are remote and can take seconds.
 	mtx       sync.Mutex
 	userID    string
 	queryFunc rules.QueryFunc
@@ -210,14 +212,10 @@ func (m *memStoreQuerier) Select(ctx context.Context, _ bool, _ *storage.SelectH
 
 	level.Debug(m.logger).Log("msg", "restoring for state via evaluation", "rule", ruleKey)
 
-	m.mtx.Lock()
-	defer m.mtx.Unlock()
-	cache, ok := m.rules[ruleKey]
-
-	// no timestamp results are cached for this rule at all; Create it.
+	cache, ok := m.getOrCreateCache(ruleKey)
 	if !ok {
-		cache = NewRuleCache(m.metrics)
-		m.rules[ruleKey] = cache
+		// The MemStore has been stopped.
+		return storage.NoopSeriesSet()
 	}
 
 	smpl, cached := cache.Get(m.ts, ls)
@@ -230,15 +228,12 @@ func (m *memStoreQuerier) Select(ctx context.Context, _ bool, _ *storage.SelectH
 		}
 
 		// If the labelset is cached we can consider it active. Return the for state sample active immediately.
-		return series.NewConcreteSeriesSet(
-			[]storage.Series{
-				series.NewConcreteSeries(smpl.Metric, []model.SamplePair{
-					{Timestamp: model.Time(util.TimeToMillis(m.ts)), Value: model.SampleValue(smpl.F)},
-				}),
-			},
-		)
+		return m.forStateSeriesSet(smpl)
 	}
 
+	// The query below is remote, so m.mtx is not held: holding it would
+	// serialize every restore for this tenant. Concurrency is bounded by the
+	// number of rule groups, as for regular evaluations.
 	// see if alert condition had any inhabitants at ts-forDuration. We can assume it's still firing because
 	// that's the only condition under which this is queried (via RestoreForState).
 	holDuration := time.Duration(rule.For)
@@ -267,16 +262,69 @@ func (m *memStoreQuerier) Select(ctx context.Context, _ bool, _ *storage.SelectH
 
 	}
 
-	// cache the result of the evaluation at this timestamp
-	cache.Set(m.ts, forStateVec)
-
-	// Finally return the series if it exists.
-	// Calling cache.Get leverages the existing code to return only single sample.
-	smpl, ok = cache.Get(m.ts, ls)
-	if !ok || smpl == nil {
+	// Cache the result and read it back. The cache may have been removed by
+	// cleanup or Stop while we were querying, so this must resolve the cache and
+	// write to it in one critical section; see storeRestored.
+	smpl, ok = m.storeRestored(ruleKey, forStateVec, ls)
+	if !ok {
 		return storage.NoopSeriesSet()
 	}
-	// If the labelset is cached we can consider it active. Return the for state sample active immediately.
+	return m.forStateSeriesSet(smpl)
+}
+
+// storeRestored caches vec for ruleKey at the querier's timestamp and returns
+// the sample matching ls, if any. It holds m.mtx across the lookup, the write and
+// the read, so periodic cleanup (which also runs under m.mtx) can neither detach
+// the cache between the lookup and the write, which would leak samples into the
+// samples gauge, nor clear it before the read, which would drop a successful
+// restore. It returns false if the MemStore has been stopped or there is no
+// matching series.
+func (m *memStoreQuerier) storeRestored(ruleKey string, vec promql.Vector, ls labels.Labels) (*promql.Sample, bool) {
+	m.mtx.Lock()
+	defer m.mtx.Unlock()
+
+	select {
+	case <-m.done:
+		return nil, false
+	default:
+	}
+
+	cache, ok := m.rules[ruleKey]
+	if !ok {
+		cache = NewRuleCache(m.metrics)
+		m.rules[ruleKey] = cache
+	}
+	cache.Set(m.ts, vec)
+
+	// Calling cache.Get leverages the existing code to return only single sample.
+	smpl, ok := cache.Get(m.ts, ls)
+	if !ok || smpl == nil {
+		return nil, false
+	}
+	return smpl, true
+}
+
+// getOrCreateCache returns the live RuleCache for ruleKey, creating it if it
+// does not exist (never created, or removed by cleanup). It returns false if
+// the MemStore has been stopped.
+func (m *memStoreQuerier) getOrCreateCache(ruleKey string) (*RuleCache, bool) {
+	m.mtx.Lock()
+	defer m.mtx.Unlock()
+	select {
+	case <-m.done:
+		return nil, false
+	default:
+	}
+	cache, ok := m.rules[ruleKey]
+	if !ok {
+		cache = NewRuleCache(m.metrics)
+		m.rules[ruleKey] = cache
+	}
+	return cache, true
+}
+
+// forStateSeriesSet wraps a cached ALERTS_FOR_STATE sample as a SeriesSet.
+func (m *memStoreQuerier) forStateSeriesSet(smpl *promql.Sample) storage.SeriesSet {
 	return series.NewConcreteSeriesSet(
 		[]storage.Series{
 			series.NewConcreteSeries(smpl.Metric, []model.SamplePair{
