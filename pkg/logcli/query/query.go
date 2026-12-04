@@ -230,9 +230,20 @@ func (q *Query) outputFilename() string {
 	return fmt.Sprintf(
 		"%s_%s_%s.part",
 		q.PartPathPrefix,
-		q.Start.UTC().Format("20060102T150405"),
-		q.End.UTC().Format("20060102T150405"),
+		formatPartTimestamp(q.Start),
+		formatPartTimestamp(q.End),
 	)
+}
+
+func formatPartTimestamp(t time.Time) string {
+	timestamp := t.UTC().Format("20060102T150405")
+
+	// Use a suffix that sorts after "_" while preserving whole-second filenames.
+	if t.Nanosecond() != 0 {
+		timestamp += fmt.Sprintf("n%09d", t.Nanosecond())
+	}
+
+	return timestamp
 }
 
 // createPartFile returns a PartFile.
