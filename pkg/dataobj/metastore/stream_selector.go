@@ -16,6 +16,10 @@ import (
 	"github.com/grafana/loki/v3/pkg/xcap"
 )
 
+// errNoNonFilterMatcher is the error of a stream selector that holds only filters. A filter also
+// matches the streams that lack its label, and the postings cannot list those streams.
+var errNoNonFilterMatcher = errors.New("stream selector requires at least one non-filter matcher")
+
 // SectionStreams holds the matching streams within one logs section
 type SectionStreams struct {
 	Section      postings.SectionRef
@@ -105,7 +109,7 @@ func (s *streamSelector) open(ctx context.Context, sections []*postings.Section,
 
 	filters, matchers := s.splitFiltersAndMatchers()
 	if len(matchers) == 0 {
-		return fmt.Errorf("stream selector requires at least one non-filter matcher")
+		return errNoNonFilterMatcher
 	}
 
 	var err error

@@ -426,7 +426,7 @@ func TestObjectMetastore_Sections_Runs(t *testing.T) {
 		)
 		req.StreamHashRange = &streams.HashRange{From: 1 << 63, To: math.MaxUint64}
 		_, err := m.Sections(ctx, req)
-		require.ErrorIs(t, err, errRunShardLayouts)
+		require.ErrorIs(t, err, streams.ErrMixedShardLayouts)
 	})
 }
 
