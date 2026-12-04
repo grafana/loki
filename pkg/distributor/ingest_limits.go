@@ -413,23 +413,33 @@ func newStreamMetadata(streams []KeyedStream) []proto.StreamMetadata {
 	return metadata
 }
 
+// newExceedsLimitsRequest returns the request for the streams. The same stream
+// can appear more than once, such as when the streams of a batch of requests
+// are sent together. It is sent once, with the sizes added together as all of
+// them are being ingested, and with the policy of its first occurrence. The
+// streams are in the order of their first occurrence.
+//
+// The streams are copied into one backing slice, which the request points
+// into, instead of allocating each one.
 func newExceedsLimitsRequest(tenant string, streams []proto.StreamMetadata) (*proto.ExceedsLimitsRequest, error) {
-	// The same stream can appear more than once, such as when the streams of
-	// a batch of requests are sent together. Send it once, with the sizes
-	// added together as all of them are being ingested.
-	deduped := make(map[uint64]*proto.StreamMetadata, len(streams))
+	// The backing slice must never grow, or the pointers would point at the old
+	// slice. Its capacity is len(streams), so it should not.
+	//
+	// This trades lots of small allocations, one per unique stream, for 3 larger
+	// allocations.
+	backing := make([]proto.StreamMetadata, 0, len(streams))
+	index := make(map[uint64]int, len(streams))
 	for _, stream := range streams {
-		if m, ok := deduped[stream.StreamHash]; ok {
-			m.TotalSize += stream.TotalSize
+		if i, ok := index[stream.StreamHash]; ok {
+			backing[i].TotalSize += stream.TotalSize
 			continue
 		}
-		// Copy, so the size is added to our copy and not the input.
-		m := stream
-		deduped[stream.StreamHash] = &m
+		index[stream.StreamHash] = len(backing)
+		backing = append(backing, stream)
 	}
-	tmp := make([]*proto.StreamMetadata, 0, len(deduped))
-	for _, m := range deduped {
-		tmp = append(tmp, m)
+	tmp := make([]*proto.StreamMetadata, len(backing))
+	for i := range backing {
+		tmp[i] = &backing[i]
 	}
 	return &proto.ExceedsLimitsRequest{
 		Tenant:  tenant,

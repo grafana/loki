@@ -577,7 +577,7 @@ func TestNewExceedsLimitsRequest_Deduplicates(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.Equal(t, "test", actual.Tenant)
-	require.ElementsMatch(t, []*proto.StreamMetadata{
+	require.Equal(t, []*proto.StreamMetadata{
 		{StreamHash: 1, TotalSize: 30, IngestionPolicy: "a"},
 		{StreamHash: 2, TotalSize: 10, IngestionPolicy: "a"},
 	}, actual.Streams)
