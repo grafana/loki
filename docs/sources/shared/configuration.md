@@ -1434,6 +1434,33 @@ dataobj:
       # CLI flag: -dataobj.compaction.deletion-sweep.dry-run
       [dry_run: <boolean> | default = true]
 
+    retention:
+      # Experimental: Run a retention task for each tenant once an hour, five
+      # minutes before the deletion sweep of the tenant. The task deletes the
+      # table of contents (ToC) files of the windows that end at or before now
+      # minus the retention_period limit of the tenant. It ignores
+      # -compactor.retention-enabled and the retention_stream limit. Only
+      # tenants with the dataobj_retention_enabled limit
+      # (-dataobj-compaction.retention.enable) and the
+      # dataobj_compaction_enabled limit set to true get the task. The task
+      # skips a tenant whose retention_period is below 24h. The deletion sweep,
+      # if enabled, later deletes the objects that no ToC reaches. Requires
+      # dataobj compaction to be enabled.
+      # CLI flag: -dataobj.compaction.retention.enabled
+      [enabled: <boolean> | default = false]
+
+      # Experimental: Maximum number of retention tasks that run at the same
+      # time, across all tenants. Each task lists the table of contents (ToC)
+      # windows and deletes the expired ToC files of the tenant. Must be at
+      # least 1 when the retention task is enabled.
+      # CLI flag: -dataobj.compaction.retention.max-concurrent-tasks
+      [max_concurrent_tasks: <int> | default = 4]
+
+      # Experimental: Log a summary of the expired table of contents (ToC)
+      # files, instead of deleting them. If false, delete them.
+      # CLI flag: -dataobj.compaction.retention.dry-run
+      [dry_run: <boolean> | default = true]
+
     worker:
       # Experimental: Number of task-execution threads. 0 uses GOMAXPROCS.
       # CLI flag: -dataobj.compaction.worker.worker-threads
@@ -4817,6 +4844,17 @@ shard_streams:
 # needs -dataobj.compaction.deletion-sweep.enabled.
 # CLI flag: -dataobj-compaction.deletion-sweep.enable
 [dataobj_deletion_sweep_enabled: <boolean> | default = false]
+
+# Experimental. Whether the dataobj retention task runs for the tenant. The task
+# deletes the table of contents (ToC) files of the windows that end at or before
+# now minus -store.retention. It ignores -compactor.retention-enabled and the
+# retention_stream limit. The task does not run if -store.retention is 0. It
+# skips a -store.retention below 24h. The task deletes the ToCs, or only logs a
+# summary of them if -dataobj.compaction.retention.dry-run is true. The task
+# also needs -dataobj.compaction.retention.enabled and
+# -dataobj-compaction.enable.
+# CLI flag: -dataobj-compaction.retention.enable
+[dataobj_retention_enabled: <boolean> | default = false]
 
 # Experimental. Exclusive upper bound of the uncompressed size of a run that
 # dataobj log compaction writes for the tenant. Log compaction merges runs of a

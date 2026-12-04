@@ -195,6 +195,8 @@ func (c *Context) execute(ctx context.Context, node physical.Node) Pipeline {
 		return NewObservedPipeline(n.Type().String(), nodeAttributes(n), c.executeIndexFilter(n))
 	case *physical.DeletionSweep:
 		return NewObservedPipeline(n.Type().String(), nodeAttributes(n), c.executeDeletionSweep(n))
+	case *physical.Retention:
+		return NewObservedPipeline(n.Type().String(), nodeAttributes(n), c.executeRetention(n))
 	default:
 		return errorPipeline(ctx, fmt.Errorf("invalid node type: %T", node))
 	}
