@@ -104,13 +104,22 @@ func (p *JumpHashClientPool) closeRemovedClients() {
 	}
 
 	p.Lock()
-	defer p.Unlock()
+	var removed []client.PoolClient
 	for addr, cl := range p.clients {
 		if _, ok := current[addr]; ok {
 			continue
 		}
-		_ = cl.Close()
+		// Drop the entry first so a concurrent GetClientFor cannot hand out a
+		// client that is about to be closed.
 		delete(p.clients, addr)
+		removed = append(removed, cl)
+	}
+	p.Unlock()
+
+	// ClientConn.Close waits for resolver, balancer and transport teardown, so
+	// it must not run while the pool lock is held.
+	for _, cl := range removed {
+		_ = cl.Close()
 	}
 }
 
