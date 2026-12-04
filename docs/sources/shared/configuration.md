@@ -1342,10 +1342,9 @@ dataobj:
       # tenants with the dataobj_retention_enabled limit
       # (-dataobj-compaction.retention.enable) and the
       # dataobj_compaction_enabled limit set to true get the task. The task
-      # skips a tenant whose retention_period is below the larger of 24h and
-      # reject_old_samples_max_age plus 12h, or that has reject_old_samples set
-      # to false. The deletion sweep, if enabled, later deletes the objects that
-      # no ToC reaches. Requires dataobj compaction to be enabled.
+      # skips a tenant whose retention_period is below 24h. The deletion sweep,
+      # if enabled, later deletes the objects that no ToC reaches. Requires
+      # dataobj compaction to be enabled.
       # CLI flag: -dataobj.compaction.retention.enabled
       [enabled: <boolean> | default = false]
 
@@ -4732,13 +4731,10 @@ shard_streams:
 # deletes the table of contents (ToC) files of the windows that end at or before
 # now minus -store.retention. It ignores -compactor.retention-enabled and the
 # retention_stream limit. The task does not run if -store.retention is 0. It
-# skips a -store.retention below the larger of 24h and
-# -validation.reject-old-samples.max-age plus 12h, and it skips the tenant if
-# -validation.reject-old-samples is false. These limits stop the task from
-# deleting a ToC that the dataobj-builder can still write late log lines into.
-# The task deletes the ToCs, or only logs a summary of them if
-# -dataobj.compaction.retention.dry-run is true. The task also needs
-# -dataobj.compaction.retention.enabled and -dataobj-compaction.enable.
+# skips a -store.retention below 24h. The task deletes the ToCs, or only logs a
+# summary of them if -dataobj.compaction.retention.dry-run is true. The task
+# also needs -dataobj.compaction.retention.enabled and
+# -dataobj-compaction.enable.
 # CLI flag: -dataobj-compaction.retention.enable
 [dataobj_retention_enabled: <boolean> | default = false]
 

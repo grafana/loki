@@ -573,7 +573,7 @@ func (l *Limits) RegisterFlags(f *flag.FlagSet) {
 	f.BoolVar(&l.BloomCreationEnabled, "bloom-build.enable", false, "Deprecated: Whether to create blooms for the tenant.")
 	f.BoolVar(&l.DataObjCompactionEnabled, "dataobj-compaction.enable", false, "Experimental. Whether dataobj compaction runs for the tenant.")
 	f.BoolVar(&l.DataObjDeletionSweepEnabled, "dataobj-compaction.deletion-sweep.enable", false, "Experimental. Whether the dataobj deletion sweep runs for the tenant. A sweep finds the objects of the tenant that no table of contents (ToC) file can reach. An object that two sweeps, at least 23 hours apart, both find unreachable is a deletion candidate. Sweeps delete the candidates, or only log them if -dataobj.compaction.deletion-sweep.dry-run is true. The sweep also needs -dataobj.compaction.deletion-sweep.enabled.")
-	f.BoolVar(&l.DataObjRetentionEnabled, "dataobj-compaction.retention.enable", false, "Experimental. Whether the dataobj retention task runs for the tenant. The task deletes the table of contents (ToC) files of the windows that end at or before now minus -store.retention. It ignores -compactor.retention-enabled and the retention_stream limit. The task does not run if -store.retention is 0. It skips a -store.retention below the larger of 24h and -validation.reject-old-samples.max-age plus 12h, and it skips the tenant if -validation.reject-old-samples is false. These limits stop the task from deleting a ToC that the dataobj-builder can still write late log lines into. The task deletes the ToCs, or only logs a summary of them if -dataobj.compaction.retention.dry-run is true. The task also needs -dataobj.compaction.retention.enabled and -dataobj-compaction.enable.")
+	f.BoolVar(&l.DataObjRetentionEnabled, "dataobj-compaction.retention.enable", false, "Experimental. Whether the dataobj retention task runs for the tenant. The task deletes the table of contents (ToC) files of the windows that end at or before now minus -store.retention. It ignores -compactor.retention-enabled and the retention_stream limit. The task does not run if -store.retention is 0. It skips a -store.retention below 24h. The task deletes the ToCs, or only logs a summary of them if -dataobj.compaction.retention.dry-run is true. The task also needs -dataobj.compaction.retention.enabled and -dataobj-compaction.enable.")
 	// The default is the lower bound of size level 5. Merges into level 5 and
 	// above rewrite much data for little query benefit.
 	_ = l.DataObjCompactionMaxLogsRunSizeUncompressedBytes.Set("8TB")
@@ -1244,8 +1244,8 @@ func (o *Overrides) DeletionSweepEnabled(userID string) bool {
 }
 
 // DataObjRetentionEnabled reports whether the tenant allows the dataobj
-// retention task. The task also needs dataobj compaction and a long enough
-// retention period.
+// retention task. The task also needs dataobj compaction and a retention
+// period of at least 24 hours.
 func (o *Overrides) DataObjRetentionEnabled(userID string) bool {
 	return o.getOverridesForUser(userID).DataObjRetentionEnabled
 }

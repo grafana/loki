@@ -207,48 +207,6 @@ func TestRetentionScheduler_Run(t *testing.T) {
 		})
 	}
 
-	t.Run("dispatches no task and logs a warning when the retention period is below the maximum sample age plus one window", func(t *testing.T) {
-		var logs bytes.Buffer
-		recorder := &sweepRecorder{}
-		limits := newFakeLimits("a")
-		limits.setRetention("a", true, 7*24*time.Hour)
-		limits.setRejectOldSamples("a", true, 7*24*time.Hour)
-		s := newTestRetentionScheduler(1, objstore.NewInMemBucket(), limits, recorder.run)
-		s.logger = log.NewLogfmtLogger(log.NewSyncWriter(&logs))
-
-		s.run(t.Context(), "a")
-
-		require.Zero(t, recorder.calls())
-		require.Contains(t, logs.String(), `msg="skipping retention task; the retention period is too short" tenant=a retention_period=168h0m0s min_retention_period=180h0m0s`)
-	})
-
-	t.Run("dispatches no task and logs a warning when the tenant accepts log lines of any age", func(t *testing.T) {
-		var logs bytes.Buffer
-		recorder := &sweepRecorder{}
-		limits := newFakeLimits("a")
-		limits.setRetention("a", true, 30*24*time.Hour)
-		limits.setRejectOldSamples("a", false, 0)
-		s := newTestRetentionScheduler(1, objstore.NewInMemBucket(), limits, recorder.run)
-		s.logger = log.NewLogfmtLogger(log.NewSyncWriter(&logs))
-
-		s.run(t.Context(), "a")
-
-		require.Zero(t, recorder.calls())
-		require.Contains(t, logs.String(), `msg="skipping retention task; the tenant accepts log lines of any age" tenant=a`)
-	})
-
-	t.Run("dispatches a task when the retention period covers the maximum sample age plus one window", func(t *testing.T) {
-		recorder := &sweepRecorder{}
-		limits := newFakeLimits("a")
-		limits.setRetention("a", true, 7*24*time.Hour+12*time.Hour)
-		limits.setRejectOldSamples("a", true, 7*24*time.Hour)
-		s := newTestRetentionScheduler(1, objstore.NewInMemBucket(), limits, recorder.run)
-
-		s.run(t.Context(), "a")
-
-		require.Equal(t, 1, recorder.calls())
-	})
-
 	t.Run("dispatches no task and logs a warning when the retention period is below the minimum", func(t *testing.T) {
 		var logs bytes.Buffer
 		recorder := &sweepRecorder{}

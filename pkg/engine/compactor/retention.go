@@ -118,28 +118,6 @@ func (s *retentionScheduler) gatesOpen(tenant string) bool {
 	return s.limits.DataObjRetentionEnabled(tenant) && s.limits.CompactionEnabled(tenant)
 }
 
-// minRetentionPeriod returns the shortest retention period that the task
-// applies for tenant. It returns false if the task must not run for tenant at
-// any period.
-//
-// The dataobj builder writes a late log line into the ToC of its window. If
-// the task deleted that ToC, the builder fails the flush on a watermark
-// mismatch, and the partition restarts. So the period must cover the oldest
-// line that the distributor accepts, plus one window for the time the line
-// waits in Kafka. A tenant that accepts lines of any age has no safe period.
-//
-// The margin assumes that the builder writes a line less than one window
-// after the distributor accepts it. A longer builder outage, a replay of old
-// offsets, or a lower reject_old_samples_max_age breaks that assumption. Each
-// window that a breach touches then costs one partition restart, and the
-// restarted builder writes the line into a new ToC.
-func (s *retentionScheduler) minRetentionPeriod(tenant string) (time.Duration, bool) {
-	if !s.limits.RejectOldSamples(tenant) {
-		return 0, false
-	}
-	return max(physical.MinRetentionPeriod, s.limits.RejectOldSamplesMaxAge(tenant)+metastore.MetastoreWindowSize), true
-}
-
 // runTenant runs the retention task of tenant at its minute of every hour
 // until ctx is cancelled. It waits for each task to finish, so tasks of one
 // tenant never overlap. A task that ends after the next run time skips that
@@ -171,13 +149,8 @@ func (s *retentionScheduler) run(ctx context.Context, tenant string) {
 	if !s.gatesOpen(tenant) || period <= 0 {
 		return
 	}
-	minPeriod, ok := s.minRetentionPeriod(tenant)
-	if !ok {
-		level.Warn(s.logger).Log("msg", "skipping retention task; the tenant accepts log lines of any age", "tenant", tenant)
-		return
-	}
-	if period < minPeriod {
-		level.Warn(s.logger).Log("msg", "skipping retention task; the retention period is too short", "tenant", tenant, "retention_period", period, "min_retention_period", minPeriod)
+	if period < physical.MinRetentionPeriod {
+		level.Warn(s.logger).Log("msg", "skipping retention task; the retention period is too short", "tenant", tenant, "retention_period", period, "min_retention_period", physical.MinRetentionPeriod)
 		return
 	}
 	cutoff := s.clock().Add(-period)

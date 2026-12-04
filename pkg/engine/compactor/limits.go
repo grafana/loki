@@ -13,21 +13,13 @@ type Limits interface {
 	DeletionSweepEnabled(userID string) bool
 
 	// DataObjRetentionEnabled reports whether the tenant allows the retention
-	// task. The task also needs compaction and a long enough retention
-	// period.
+	// task. The task also needs compaction and a retention period of at
+	// least physical.MinRetentionPeriod.
 	DataObjRetentionEnabled(userID string) bool
 
 	// RetentionPeriod returns the retention period of the tenant. A period of
 	// 0 or less disables retention.
 	RetentionPeriod(userID string) time.Duration
-
-	// RejectOldSamples reports whether the distributor rejects log lines older
-	// than RejectOldSamplesMaxAge for the tenant.
-	RejectOldSamples(userID string) bool
-
-	// RejectOldSamplesMaxAge returns the age of the oldest log line that the
-	// distributor accepts for the tenant, if RejectOldSamples is true.
-	RejectOldSamplesMaxAge(userID string) time.Duration
 
 	// MaxLogsRunSizeUncompressedBytes returns the exclusive upper bound of the
 	// uncompressed size of a run that log compaction writes for the tenant,

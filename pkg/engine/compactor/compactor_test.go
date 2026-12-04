@@ -19,18 +19,14 @@ import (
 )
 
 // fakeLimits reports the per-tenant compaction gates, maximum log run size,
-// retention period, and old sample limits. Use setEnabled, setSweep,
-// setRetention, setRejectOldSamples and setMaxLogsRunUncompressedBytes to
-// adjust a tenant at runtime. By default, a tenant rejects old samples with a
-// maximum age of 0.
+// and retention period. Use setEnabled, setSweep, setRetention and
+// setMaxLogsRunUncompressedBytes to adjust a tenant at runtime.
 type fakeLimits struct {
 	mu                          sync.Mutex
 	enabled                     map[string]bool
 	sweep                       map[string]bool
 	retention                   map[string]bool
 	retentionPeriod             map[string]time.Duration
-	acceptsAnyAge               map[string]bool
-	rejectOldSamplesMaxAge      map[string]time.Duration
 	maxLogsRunUncompressedBytes map[string]uint64
 }
 
@@ -45,8 +41,6 @@ func newFakeLimits(enabledTenants ...string) *fakeLimits {
 		sweep:                       map[string]bool{},
 		retention:                   map[string]bool{},
 		retentionPeriod:             map[string]time.Duration{},
-		acceptsAnyAge:               map[string]bool{},
-		rejectOldSamplesMaxAge:      map[string]time.Duration{},
 		maxLogsRunUncompressedBytes: map[string]uint64{},
 	}
 }
@@ -93,27 +87,6 @@ func (f *fakeLimits) setRetention(userID string, on bool, period time.Duration) 
 	defer f.mu.Unlock()
 	f.retention[userID] = on
 	f.retentionPeriod[userID] = period
-}
-
-func (f *fakeLimits) RejectOldSamples(userID string) bool {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return !f.acceptsAnyAge[userID]
-}
-
-func (f *fakeLimits) RejectOldSamplesMaxAge(userID string) time.Duration {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return f.rejectOldSamplesMaxAge[userID]
-}
-
-// setRejectOldSamples sets whether userID rejects old samples, and the
-// maximum age of the samples that it accepts.
-func (f *fakeLimits) setRejectOldSamples(userID string, on bool, maxAge time.Duration) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.acceptsAnyAge[userID] = !on
-	f.rejectOldSamplesMaxAge[userID] = maxAge
 }
 
 func (f *fakeLimits) CompactionEnabled(userID string) bool {

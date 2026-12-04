@@ -841,8 +841,8 @@ func recordActors(dispatcher *planDispatcher) func() []string {
 }
 
 // integrationLimits enables compaction, the deletion sweep, and the retention
-// task for every tenant, with no maximum run size, a retention period of one
-// week, and a maximum sample age of one day.
+// task for every tenant, with no maximum run size and a retention period of
+// one week.
 type integrationLimits struct{}
 
 func (integrationLimits) MaxLogsRunSizeUncompressedBytes(string) uint64 {
@@ -863,14 +863,6 @@ func (integrationLimits) DataObjRetentionEnabled(string) bool {
 
 func (integrationLimits) RetentionPeriod(string) time.Duration {
 	return 7 * 24 * time.Hour
-}
-
-func (integrationLimits) RejectOldSamples(string) bool {
-	return true
-}
-
-func (integrationLimits) RejectOldSamplesMaxAge(string) time.Duration {
-	return 24 * time.Hour
 }
 
 // mustLoadTenantIndexes loads the ToC of every tenant in the window, keyed by tenant.
