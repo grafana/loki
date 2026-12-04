@@ -2,6 +2,7 @@ package postings_test
 
 import (
 	"context"
+	"slices"
 	"testing"
 	"time"
 
@@ -24,192 +25,234 @@ func TestCompileMatcher_PreservesMatcherAndCompilesRegex(t *testing.T) {
 	require.Equal(t, re, cm.Matcher())
 }
 
-func TestScanner_MatchLabel_PushesValuePredicate(t *testing.T) {
-	ctx := context.Background()
-	secs, closer := buildLabelBloomSection(t, []labelPosting{
-		{name: "env", value: "prod", streamID: 1, obj: "/o", section: 0, minTs: 10, maxTs: 20},
-		{name: "env", value: "dev", streamID: 2, obj: "/o", section: 0, minTs: 30, maxTs: 40},
-	}, nil)
-	defer closer()
+func TestScanner_ForEachMatchingLabelRow(t *testing.T) {
+	t.Run("reports the rows whose value satisfies the matcher", func(t *testing.T) {
+		secs, closer := buildLabelBloomSection(t, []labelPosting{
+			{name: "env", value: "prod", streamID: 1, obj: "/o", section: 0, minTs: 10, maxTs: 20},
+			{name: "env", value: "dev", streamID: 2, obj: "/o", section: 0, minTs: 30, maxTs: 40},
+		}, nil)
+		defer closer()
+		cms := compileAllT(t, labels.MustNewMatcher(labels.MatchEqual, "env", "prod"))
 
-	cm, err := postings.CompileMatcher(labels.MustNewMatcher(labels.MatchEqual, "env", "prod"))
-	require.NoError(t, err)
+		rows := matchedLabelRows(t, secs, cms)
 
-	cms := []postings.CompiledMatcher{cm}
-	got := scanAll(t, secs, scannerFactory(ctx, t, cms, nil, nil), func(sc *postings.Scanner) (map[postings.SectionRef][]postings.MatchedStreams, error) {
-		return sc.MatchLabels(ctx, nil, cms)
+		require.ElementsMatch(t, []matchedRow{{LabelRow: wantRow("env", "prod", 10, 20, 1), matcherIndex: 0}}, rows)
 	})
-	require.Len(t, got, 1)
 
-	ref := postings.SectionRef{ObjectPath: "/o", SectionIndex: 0}
-	perMatcher, ok := got[ref]
-	require.True(t, ok)
-	require.Len(t, perMatcher, 1)
-	ms := perMatcher[0]
+	t.Run("reports no row when no row has the value of the matcher", func(t *testing.T) {
+		secs, closer := buildLabelBloomSection(t, []labelPosting{
+			{name: "tier", value: "gold", streamID: 9, obj: "/o", section: 0, minTs: 10, maxTs: 20},
+		}, nil)
+		defer closer()
+		cms := compileAllT(t, labels.MustNewMatcher(labels.MatchEqual, "tier", "silver"))
 
-	require.Equal(t, []int{1}, bitmapIDs(ms.Matched), "only stream 1 (env=prod) is returned")
-	require.True(t, ms.Has)
-	require.Equal(t, int64(10), ms.MinNS)
-	require.Equal(t, int64(20), ms.MaxNS, "envelope spans only the matching row")
+		require.Empty(t, matchedLabelRows(t, secs, cms))
+	})
+
+	t.Run("attributes each row to the matcher on its name, including a regular expression", func(t *testing.T) {
+		secs, closer := buildLabelBloomSection(t, []labelPosting{
+			{name: "app", value: "loki", streamID: 1, obj: "/o", section: 0, minTs: 10, maxTs: 20},
+			{name: "app", value: "mimir", streamID: 2, obj: "/o", section: 0, minTs: 10, maxTs: 20},
+			{name: "env", value: "prod", streamID: 1, obj: "/o", section: 0, minTs: 10, maxTs: 20},
+			{name: "env", value: "dev", streamID: 3, obj: "/o", section: 0, minTs: 10, maxTs: 20},
+			{name: "tier", value: "gold", streamID: 9, obj: "/o", section: 0, minTs: 10, maxTs: 20},
+		}, nil)
+		defer closer()
+		cms := compileAllT(t,
+			labels.MustNewMatcher(labels.MatchEqual, "app", "loki"),
+			labels.MustNewMatcher(labels.MatchRegexp, "env", "pro.*"),
+			labels.MustNewMatcher(labels.MatchEqual, "tier", "silver"),
+		)
+
+		rows := matchedLabelRows(t, secs, cms)
+
+		require.ElementsMatch(t, []matchedRow{
+			{LabelRow: wantRow("app", "loki", 10, 20, 1), matcherIndex: 0},
+			{LabelRow: wantRow("env", "prod", 10, 20, 1), matcherIndex: 1},
+		}, rows)
+	})
+
+	t.Run("attributes a row only to the matchers of its name whose value it satisfies", func(t *testing.T) {
+		secs, closer := buildLabelBloomSection(t, []labelPosting{
+			{name: "app", value: "loki", streamID: 1, obj: "/o", section: 0, minTs: 10, maxTs: 20},
+			{name: "app", value: "mimir", streamID: 2, obj: "/o", section: 0, minTs: 10, maxTs: 20},
+		}, nil)
+		defer closer()
+		cms := compileAllT(t,
+			labels.MustNewMatcher(labels.MatchRegexp, "app", "lo.*"),
+			labels.MustNewMatcher(labels.MatchEqual, "app", "mimir"),
+		)
+
+		rows := matchedLabelRows(t, secs, cms)
+
+		require.ElementsMatch(t, []matchedRow{
+			{LabelRow: wantRow("app", "loki", 10, 20, 1), matcherIndex: 0},
+			{LabelRow: wantRow("app", "mimir", 10, 20, 2), matcherIndex: 1},
+		}, rows)
+	})
+
+	t.Run("attributes a row only to the matchers of its name when another matcher accepts its value", func(t *testing.T) {
+		secs, closer := buildLabelBloomSection(t, []labelPosting{
+			{name: "app", value: "x", streamID: 1, obj: "/o", section: 0, minTs: 10, maxTs: 20},
+			{name: "env", value: "x", streamID: 2, obj: "/o", section: 0, minTs: 10, maxTs: 20},
+		}, nil)
+		defer closer()
+		cms := compileAllT(t,
+			labels.MustNewMatcher(labels.MatchEqual, "app", "x"),
+			labels.MustNewMatcher(labels.MatchEqual, "env", "x"),
+		)
+
+		rows := matchedLabelRows(t, secs, cms)
+
+		require.ElementsMatch(t, []matchedRow{
+			{LabelRow: wantRow("app", "x", 10, 20, 1), matcherIndex: 0},
+			{LabelRow: wantRow("env", "x", 10, 20, 2), matcherIndex: 1},
+		}, rows)
+	})
+
+	t.Run("reports a row once for each matcher that it satisfies", func(t *testing.T) {
+		secs, closer := buildLabelBloomSection(t, []labelPosting{
+			{name: "app", value: "loki", streamID: 1, obj: "/o", section: 0, minTs: 10, maxTs: 20},
+		}, nil)
+		defer closer()
+		cms := compileAllT(t,
+			labels.MustNewMatcher(labels.MatchRegexp, "app", "lo.*"),
+			labels.MustNewMatcher(labels.MatchEqual, "app", "loki"),
+		)
+
+		rows := matchedLabelRows(t, secs, cms)
+
+		require.ElementsMatch(t, []matchedRow{
+			{LabelRow: wantRow("app", "loki", 10, 20, 1), matcherIndex: 0},
+			{LabelRow: wantRow("app", "loki", 10, 20, 1), matcherIndex: 1},
+		}, rows)
+	})
+
+	t.Run("reports the streams of a row that lie in different bytes of the bitmap", func(t *testing.T) {
+		secs, closer := buildLabelBloomSection(t, []labelPosting{
+			{name: "env", value: "prod", streamID: 1, obj: "/o", section: 0, minTs: 10, maxTs: 20},
+			{name: "env", value: "prod", streamID: 70, obj: "/o", section: 0, minTs: 30, maxTs: 40},
+		}, nil)
+		defer closer()
+		cms := compileAllT(t, labels.MustNewMatcher(labels.MatchEqual, "env", "prod"))
+
+		rows := matchedLabelRows(t, secs, cms)
+
+		require.ElementsMatch(t, []matchedRow{{LabelRow: wantRow("env", "prod", 10, 40, 1, 70), matcherIndex: 0}}, rows)
+	})
+
+	t.Run("returns an error when the readers were built without matchers", func(t *testing.T) {
+		secs, closer := buildLabelBloomSection(t, []labelPosting{
+			{name: "env", value: "prod", streamID: 1, obj: "/o", section: 0, minTs: 10, maxTs: 20},
+		}, nil)
+		defer closer()
+		scanner := scannerFactory(t.Context(), t, nil, nil, nil)(secs[0])
+
+		err := scanner.ForEachMatchingLabelRow(t.Context(), func(postings.LabelRow, int) {})
+
+		require.EqualError(t, err, "match labels reader not provided")
+	})
+
+	t.Run("returns an error when the readers hold a matcher reader but no matchers", func(t *testing.T) {
+		secs, closer := buildLabelBloomSection(t, []labelPosting{
+			{name: "env", value: "prod", streamID: 1, obj: "/o", section: 0, minTs: 10, maxTs: 20},
+		}, nil)
+		defer closer()
+		cms := compileAllT(t, labels.MustNewMatcher(labels.MatchEqual, "env", "prod"))
+		readers, err := postings.NewScannerReaders(secs[0], cms, nil, nil, nil, nil, nil)
+		require.NoError(t, err)
+		require.NoError(t, readers.Open(t.Context()))
+		t.Cleanup(func() { require.NoError(t, readers.Close()) })
+		scanner := postings.NewScanner(secs[0], &postings.ScannerReaders{MatchLabels: readers.MatchLabels})
+
+		err = scanner.ForEachMatchingLabelRow(t.Context(), func(postings.LabelRow, int) {})
+
+		require.EqualError(t, err, "match labels reader has no matchers")
+	})
 }
 
-func TestScanner_LabelStreams_PresentAndMatched(t *testing.T) {
-	ctx := context.Background()
-	secs, closer := buildLabelBloomSection(t, []labelPosting{
-		{name: "env", value: "prod", streamID: 1, obj: "/o", section: 0, minTs: 10, maxTs: 20},
-		{name: "env", value: "dev", streamID: 2, obj: "/o", section: 0, minTs: 30, maxTs: 40},
-	}, nil)
-	defer closer()
+func TestScanner_ForEachLabelRow(t *testing.T) {
+	t.Run("reports the rows of every value of the name of a filter", func(t *testing.T) {
+		secs, closer := buildLabelBloomSection(t, []labelPosting{
+			{name: "env", value: "prod", streamID: 1, obj: "/o", section: 0, minTs: 10, maxTs: 20},
+			{name: "env", value: "dev", streamID: 2, obj: "/o", section: 0, minTs: 30, maxTs: 40},
+		}, nil)
+		defer closer()
 
-	cm, err := postings.CompileMatcher(labels.MustNewMatcher(labels.MatchEqual, "env", "prod"))
-	require.NoError(t, err)
+		rows := labelRows(t, secs, "env")
 
-	cms := []postings.CompiledMatcher{cm}
-	got := scanAll(t, secs, scannerFactory(ctx, t, nil, cms, nil), func(sc *postings.Scanner) (map[postings.SectionRef][]postings.LabelStreams, error) {
-		return sc.LabelStreams(ctx, nil, cms)
+		require.ElementsMatch(t, []postings.LabelRow{
+			wantRow("env", "dev", 30, 40, 2),
+			wantRow("env", "prod", 10, 20, 1),
+		}, rows)
 	})
-	require.Len(t, got, 1)
 
-	ref := postings.SectionRef{ObjectPath: "/o", SectionIndex: 0}
-	perMatcher, ok := got[ref]
-	require.True(t, ok)
-	require.Len(t, perMatcher, 1)
-	ls := perMatcher[0]
+	t.Run("reports only the rows with the name of a filter", func(t *testing.T) {
+		secs, closer := buildLabelBloomSection(t, []labelPosting{
+			{name: "app", value: "loki", streamID: 1, obj: "/o", section: 0, minTs: 10, maxTs: 20},
+			{name: "app", value: "mimir", streamID: 2, obj: "/o", section: 0, minTs: 10, maxTs: 20},
+			{name: "env", value: "prod", streamID: 1, obj: "/o", section: 0, minTs: 10, maxTs: 20},
+			{name: "env", value: "dev", streamID: 3, obj: "/o", section: 0, minTs: 10, maxTs: 20},
+			{name: "tier", value: "gold", streamID: 9, obj: "/o", section: 0, minTs: 10, maxTs: 20},
+		}, nil)
+		defer closer()
 
-	require.Equal(t, []int{1, 2}, bitmapIDs(ls.Present), "both streams carry env (name-only scan)")
-	require.Equal(t, []int{1}, bitmapIDs(ls.Matched), "only stream 1 has env=prod")
-	require.True(t, ls.Has)
-	require.Equal(t, int64(10), ls.MinNS)
-	require.Equal(t, int64(40), ls.MaxNS, "envelope spans every row for the name")
-}
+		rows := labelRows(t, secs, "app", "env")
 
-// TestScanner_LabelStreams_UnionZeroExtends covers accumulating rows whose
-// stream bitmaps differ in byte length. Stream 70 lives beyond the first byte,
-// so its bitmap is longer than stream 1's; the union must zero-extend the
-// shorter operand rather than reject the length mismatch.
-func TestScanner_LabelStreams_UnionZeroExtends(t *testing.T) {
-	ctx := context.Background()
-	secs, closer := buildLabelBloomSection(t, []labelPosting{
-		{name: "env", value: "prod", streamID: 1, obj: "/o", section: 0, minTs: 10, maxTs: 20},
-		{name: "env", value: "prod", streamID: 70, obj: "/o", section: 0, minTs: 30, maxTs: 40},
-	}, nil)
-	defer closer()
-
-	cm, err := postings.CompileMatcher(labels.MustNewMatcher(labels.MatchEqual, "env", "prod"))
-	require.NoError(t, err)
-
-	cms := []postings.CompiledMatcher{cm}
-	got := scanAll(t, secs, scannerFactory(ctx, t, nil, cms, nil), func(sc *postings.Scanner) (map[postings.SectionRef][]postings.LabelStreams, error) {
-		return sc.LabelStreams(ctx, nil, cms)
+		require.ElementsMatch(t, []postings.LabelRow{
+			wantRow("app", "loki", 10, 20, 1),
+			wantRow("app", "mimir", 10, 20, 2),
+			wantRow("env", "dev", 10, 20, 3),
+			wantRow("env", "prod", 10, 20, 1),
+		}, rows)
 	})
-	require.Len(t, got, 1)
 
-	ref := postings.SectionRef{ObjectPath: "/o", SectionIndex: 0}
-	perMatcher, ok := got[ref]
-	require.True(t, ok)
-	require.Len(t, perMatcher, 1)
-	ls := perMatcher[0]
+	t.Run("reports no row of a structured metadata column that has the name of a filter", func(t *testing.T) {
+		secs, closer := buildLabelBloomSection(t,
+			[]labelPosting{{name: "env", value: "prod", streamID: 1, obj: "/o", section: 0, minTs: 10, maxTs: 20}},
+			[]bloomPosting{{columnName: "env", values: []string{"x"}, streamID: 2, obj: "/o", section: 0}},
+		)
+		defer closer()
 
-	require.Equal(t, []int{1, 70}, bitmapIDs(ls.Present), "both streams union across differing bitmap lengths")
-	require.Equal(t, []int{1, 70}, bitmapIDs(ls.Matched))
-}
+		rows := labelRows(t, secs, "env")
 
-// TestScanner_MatchLabels_MultiMatcherAttribution verifies the single OR scan
-// attributes each row to the right matcher position, including a regex matcher
-// (which forces the in-memory Matches re-test) and a matcher whose value is
-// absent (empty result, not a misattribution).
-func TestScanner_MatchLabels_MultiMatcherAttribution(t *testing.T) {
-	ctx := context.Background()
-	secs, closer := buildLabelBloomSection(t, []labelPosting{
-		{name: "app", value: "loki", streamID: 1, obj: "/o", section: 0, minTs: 10, maxTs: 20},
-		{name: "app", value: "mimir", streamID: 2, obj: "/o", section: 0, minTs: 10, maxTs: 20},
-		{name: "env", value: "prod", streamID: 1, obj: "/o", section: 0, minTs: 10, maxTs: 20},
-		{name: "env", value: "dev", streamID: 3, obj: "/o", section: 0, minTs: 10, maxTs: 20},
-		{name: "tier", value: "gold", streamID: 9, obj: "/o", section: 0, minTs: 10, maxTs: 20},
-	}, nil)
-	defer closer()
-
-	cms := compileAllT(t,
-		labels.MustNewMatcher(labels.MatchEqual, "app", "loki"),    // -> stream 1
-		labels.MustNewMatcher(labels.MatchRegexp, "env", "pro.*"),  // regex -> stream 1
-		labels.MustNewMatcher(labels.MatchEqual, "tier", "silver"), // value absent -> empty
-	)
-
-	got := scanAll(t, secs, scannerFactory(ctx, t, cms, nil, nil), func(sc *postings.Scanner) (map[postings.SectionRef][]postings.MatchedStreams, error) {
-		return sc.MatchLabels(ctx, nil, cms)
+		require.ElementsMatch(t, []postings.LabelRow{wantRow("env", "prod", 10, 20, 1)}, rows)
 	})
-	require.Len(t, got, 1)
 
-	ref := postings.SectionRef{ObjectPath: "/o", SectionIndex: 0}
-	perMatcher := got[ref]
-	require.Len(t, perMatcher, 3)
+	t.Run("reports a row once when two filters have the same name", func(t *testing.T) {
+		secs, closer := buildLabelBloomSection(t, []labelPosting{
+			{name: "env", value: "dev", streamID: 1, obj: "/o", section: 0, minTs: 10, maxTs: 20},
+		}, nil)
+		defer closer()
 
-	require.Equal(t, []int{1}, bitmapIDs(perMatcher[0].Matched), "app=loki -> stream 1 only")
-	require.Equal(t, []int{1}, bitmapIDs(perMatcher[1].Matched), "env=~pro.* -> stream 1 only (regex re-test)")
-	require.Nil(t, perMatcher[2].Matched, "tier=silver absent -> no matched streams")
-}
+		rows := labelRows(t, secs, "env", "env")
 
-// TestScanner_MatchLabels_SharedNameDisambiguation guards the in-memory Matches
-// re-test: two matchers on the same name (legal for differing matcher types)
-// produce OR branches that share name==app. A row must attribute only to the
-// matcher whose value it actually satisfies, not to every same-name matcher.
-func TestScanner_MatchLabels_SharedNameDisambiguation(t *testing.T) {
-	ctx := context.Background()
-	secs, closer := buildLabelBloomSection(t, []labelPosting{
-		{name: "app", value: "loki", streamID: 1, obj: "/o", section: 0, minTs: 10, maxTs: 20},
-		{name: "app", value: "mimir", streamID: 2, obj: "/o", section: 0, minTs: 10, maxTs: 20},
-	}, nil)
-	defer closer()
-
-	cms := compileAllT(t,
-		labels.MustNewMatcher(labels.MatchRegexp, "app", "lo.*"), // -> stream 1 (loki)
-		labels.MustNewMatcher(labels.MatchEqual, "app", "mimir"), // -> stream 2
-	)
-
-	got := scanAll(t, secs, scannerFactory(ctx, t, cms, nil, nil), func(sc *postings.Scanner) (map[postings.SectionRef][]postings.MatchedStreams, error) {
-		return sc.MatchLabels(ctx, nil, cms)
+		require.ElementsMatch(t, []postings.LabelRow{wantRow("env", "dev", 10, 20, 1)}, rows)
 	})
-	require.Len(t, got, 1)
 
-	ref := postings.SectionRef{ObjectPath: "/o", SectionIndex: 0}
-	perMatcher := got[ref]
-	require.Len(t, perMatcher, 2)
+	t.Run("reports the streams of a row that lie in different bytes of the bitmap", func(t *testing.T) {
+		secs, closer := buildLabelBloomSection(t, []labelPosting{
+			{name: "env", value: "prod", streamID: 1, obj: "/o", section: 0, minTs: 10, maxTs: 20},
+			{name: "env", value: "prod", streamID: 70, obj: "/o", section: 0, minTs: 30, maxTs: 40},
+		}, nil)
+		defer closer()
 
-	require.Equal(t, []int{1}, bitmapIDs(perMatcher[0].Matched), "app=~lo.* -> stream 1 only, not mimir's stream 2")
-	require.Equal(t, []int{2}, bitmapIDs(perMatcher[1].Matched), "app=mimir -> stream 2 only, not loki's stream 1")
-}
+		rows := labelRows(t, secs, "env")
 
-// TestScanner_LabelStreams_MultiMatcherAttribution verifies the name-only OR
-// scan attributes Present (all streams with the name) and Matched (value subset)
-// to the correct matcher position across multiple matchers.
-func TestScanner_LabelStreams_MultiMatcherAttribution(t *testing.T) {
-	ctx := context.Background()
-	secs, closer := buildLabelBloomSection(t, []labelPosting{
-		{name: "app", value: "loki", streamID: 1, obj: "/o", section: 0, minTs: 10, maxTs: 20},
-		{name: "app", value: "mimir", streamID: 2, obj: "/o", section: 0, minTs: 10, maxTs: 20},
-		{name: "env", value: "prod", streamID: 1, obj: "/o", section: 0, minTs: 10, maxTs: 20},
-		{name: "env", value: "dev", streamID: 3, obj: "/o", section: 0, minTs: 10, maxTs: 20},
-	}, nil)
-	defer closer()
-
-	cms := compileAllT(t,
-		labels.MustNewMatcher(labels.MatchEqual, "app", "loki"),
-		labels.MustNewMatcher(labels.MatchEqual, "env", "prod"),
-	)
-
-	got := scanAll(t, secs, scannerFactory(ctx, t, nil, cms, nil), func(sc *postings.Scanner) (map[postings.SectionRef][]postings.LabelStreams, error) {
-		return sc.LabelStreams(ctx, nil, cms)
+		require.ElementsMatch(t, []postings.LabelRow{wantRow("env", "prod", 10, 40, 1, 70)}, rows)
 	})
-	require.Len(t, got, 1)
 
-	ref := postings.SectionRef{ObjectPath: "/o", SectionIndex: 0}
-	perMatcher := got[ref]
-	require.Len(t, perMatcher, 2)
+	t.Run("returns an error when the readers were built without filters", func(t *testing.T) {
+		secs, closer := buildLabelBloomSection(t, []labelPosting{
+			{name: "env", value: "prod", streamID: 1, obj: "/o", section: 0, minTs: 10, maxTs: 20},
+		}, nil)
+		defer closer()
+		scanner := scannerFactory(t.Context(), t, nil, nil, nil)(secs[0])
 
-	require.Equal(t, []int{1, 2}, bitmapIDs(perMatcher[0].Present), "app present on streams 1,2")
-	require.Equal(t, []int{1}, bitmapIDs(perMatcher[0].Matched), "app=loki on stream 1")
-	require.Equal(t, []int{1, 3}, bitmapIDs(perMatcher[1].Present), "env present on streams 1,3")
-	require.Equal(t, []int{1}, bitmapIDs(perMatcher[1].Matched), "env=prod on stream 1")
+		err := scanner.ForEachLabelRow(t.Context(), func(postings.LabelRow) {})
+
+		require.EqualError(t, err, "label streams reader not provided")
+	})
 }
 
 func compileAllT(t *testing.T, matchers ...*labels.Matcher) []postings.CompiledMatcher {
@@ -223,8 +266,8 @@ func compileAllT(t *testing.T, matchers ...*labels.Matcher) []postings.CompiledM
 	return cms
 }
 
-// scanAll runs scan over each section and returns the single non-empty result
-// map (the builder splits label and bloom rows across sections).
+// scannerFactory returns a function that opens the readers of a section for the matchers, filters
+// and predicates, and returns a scanner over them.
 func scannerFactory(ctx context.Context, t *testing.T, matchers []postings.CompiledMatcher, filters []postings.CompiledMatcher, predicates []*labels.Matcher) func(*postings.Section) *postings.Scanner {
 	t.Helper()
 	return func(sec *postings.Section) *postings.Scanner {
@@ -234,36 +277,6 @@ func scannerFactory(ctx context.Context, t *testing.T, matchers []postings.Compi
 		t.Cleanup(func() { require.NoError(t, readers.Close()) })
 		return postings.NewScanner(sec, readers)
 	}
-}
-
-func scanAll[T any](
-	t *testing.T,
-	secs []*postings.Section,
-	newScanner func(*postings.Section) *postings.Scanner,
-	scan func(*postings.Scanner) (map[postings.SectionRef]T, error),
-) map[postings.SectionRef]T {
-	t.Helper()
-	var got map[postings.SectionRef]T
-	for _, sec := range secs {
-		m, err := scan(newScanner(sec))
-		require.NoError(t, err)
-		if len(m) > 0 {
-			got = m
-		}
-	}
-	return got
-}
-
-// bitmapIDs expands a bitmap's set bits to ascending ints for assertions.
-func bitmapIDs(b *memory.Bitmap) []int {
-	if b == nil {
-		return nil
-	}
-	var out []int
-	for id := range b.IterValues(true) {
-		out = append(out, id)
-	}
-	return out
 }
 
 func TestScanner_PredicateBloomHits(t *testing.T) {
@@ -660,4 +673,70 @@ func collectPredicateLabelNameHits(t *testing.T, secs []*postings.Section, predi
 		}
 	}
 	return got
+}
+
+// matchedRow is a label row that ForEachMatchingLabelRow reported with the matcher that it satisfies.
+type matchedRow struct {
+	postings.LabelRow
+	matcherIndex int
+}
+
+// wantRow returns the label row that a scan reports for the label name and value in the logs section
+// "/o" 0 of the fixtures. The row has the given streams and the given time range.
+//
+// The bitmap of a scanned row is a view of the shortest byte slice that holds its streams, so wantRow
+// builds the bitmap the same way.
+func wantRow(name, value string, minNS, maxNS int64, streams ...int) postings.LabelRow {
+	bits := make([]byte, slices.Max(streams)/8+1)
+	for _, stream := range streams {
+		bits[stream/8] |= 1 << (stream % 8)
+	}
+	return postings.LabelRow{
+		Section:        postings.SectionRef{ObjectPath: "/o", SectionIndex: 0},
+		Name:           name,
+		Value:          value,
+		StreamIDBitmap: memory.BitmapFrom(bits, 8*len(bits), 0),
+		MinNS:          minNS,
+		MaxNS:          maxNS,
+	}
+}
+
+// matchedLabelRows returns the rows that ForEachMatchingLabelRow reports for the sections.
+func matchedLabelRows(t *testing.T, secs []*postings.Section, cms []postings.CompiledMatcher) []matchedRow {
+	t.Helper()
+
+	var rows []matchedRow
+	newScanner := scannerFactory(t.Context(), t, cms, nil, nil)
+	for _, sec := range secs {
+		err := newScanner(sec).ForEachMatchingLabelRow(t.Context(), func(row postings.LabelRow, matcherIndex int) {
+			rows = append(rows, matchedRow{LabelRow: row, matcherIndex: matcherIndex})
+		})
+		require.NoError(t, err)
+	}
+	return rows
+}
+
+// labelRows returns the rows that ForEachLabelRow reports for the sections.
+func labelRows(t *testing.T, secs []*postings.Section, names ...string) []postings.LabelRow {
+	t.Helper()
+
+	var rows []postings.LabelRow
+	newScanner := scannerFactory(t.Context(), t, nil, filtersNamed(t, names...), nil)
+	for _, sec := range secs {
+		err := newScanner(sec).ForEachLabelRow(t.Context(), func(row postings.LabelRow) { rows = append(rows, row) })
+		require.NoError(t, err)
+	}
+	return rows
+}
+
+// filtersNamed returns filters on the given label names. The scanner readers only use the names of
+// the filters.
+func filtersNamed(t *testing.T, names ...string) []postings.CompiledMatcher {
+	t.Helper()
+
+	matchers := make([]*labels.Matcher, 0, len(names))
+	for _, name := range names {
+		matchers = append(matchers, labels.MustNewMatcher(labels.MatchNotEqual, name, "x"))
+	}
+	return compileAllT(t, matchers...)
 }
