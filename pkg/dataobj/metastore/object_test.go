@@ -2250,7 +2250,14 @@ func TestObjectMetastore_SectionsFromIndexRun(t *testing.T) {
 			ctx:     ctx,
 			request: withRequest(wide, []*labels.Matcher{appFoo}),
 			run:     []IndexEntry{{Path: "index-a"}, {Path: "index-b"}},
-			wantErr: `invalid request: index objects "index-a" and "index-b" are in no run, so each is a run of its own`,
+			wantErr: `invalid request: index object "index-a" is in no run, so it cannot be read with "index-b"`,
+		},
+		{
+			name:    "returns an invalid request error when only the middle index object is in another run",
+			ctx:     ctx,
+			request: withRequest(wide, []*labels.Matcher{appFoo}),
+			run:     []IndexEntry{{Path: "index-a", RunID: 1}, {Path: "index-b", RunID: 2}, {Path: "index-c", RunID: 1}},
+			wantErr: `invalid request: index objects "index-a" and "index-b" are not in the same run`,
 		},
 		{
 			name:    "returns an invalid request error when only the last index object is in another run",

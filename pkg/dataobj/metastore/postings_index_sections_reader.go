@@ -190,8 +190,8 @@ func (r *postingsIndexSectionsReader) Open(ctx context.Context) error {
 
 // shardBucketRange maps hashRange to the shard buckets of layouts. It returns nil when hashRange
 // is nil, because the request has no range to prune. It returns nil when layouts is empty, because
-// no layout can map the range. It returns nil when the range covers every shard bucket, because such
-// a range prunes nothing.
+// no index object has postings to prune. It returns nil when the range covers every shard bucket,
+// because such a range prunes nothing.
 //
 // Every layout must be the same. It returns an error that wraps [streams.ErrMixedShardLayouts]
 // otherwise. Writers never produce such a run.

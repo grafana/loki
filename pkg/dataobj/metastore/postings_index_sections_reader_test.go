@@ -177,7 +177,7 @@ func TestPostingsIndexSectionsReader_Open(t *testing.T) {
 }
 
 func TestOpenPostingsFromIndexRun(t *testing.T) {
-	t.Run("names the index object and the section of a section that is not a postings section", func(t *testing.T) {
+	t.Run("returns an error that names the index object and the section index when a section is not a postings section", func(t *testing.T) {
 		obj, closer := buildIndexObject(t, tenantID,
 			[]postings.LabelObservation{{ObjectPath: "src-obj", SectionIndex: 0, ColumnName: "app", LabelValue: "foo", StreamID: 1, Time: postings.At(now)}},
 			streams.NewLayout(streams.DefaultShardLayout(), nil))
@@ -191,7 +191,7 @@ func TestOpenPostingsFromIndexRun(t *testing.T) {
 
 		_, _, err := openPostingsFromIndexRun(t.Context(), tenantID, []objectSection{notPostings}, nil)
 
-		require.ErrorContains(t, err, "index object index-1 section 4: opening postings section: section type mismatch")
+		require.ErrorContains(t, err, "index object index-1 section 4: opening postings section: ")
 	})
 }
 

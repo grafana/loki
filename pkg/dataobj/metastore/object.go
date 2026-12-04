@@ -714,8 +714,8 @@ func (m *ObjectMetastore) readIndexSections(ctx context.Context, req SectionsReq
 // does not check this. If run misses such an index object, the result can be wrong and the method
 // returns no error.
 //
-// It also returns the number of streams that the sections list. A stream that is in several
-// sections counts once for each section.
+// It also returns readRows, the number of streams that the sections list. A stream that is in
+// several sections counts once for each section.
 //
 // It does not cache its result. The result is a subset of what [ObjectMetastore.Sections] lists
 // for req. A section can list fewer streams, and can have a narrower time range.
@@ -723,18 +723,15 @@ func (m *ObjectMetastore) readIndexSections(ctx context.Context, req SectionsReq
 // It returns no section and no error when no index object of run has a postings section of the
 // tenant.
 //
-// It returns an error that wraps [ErrInvalidRequest] in these cases:
-//
-//   - The context does not carry exactly one tenant ID.
-//   - req has no stream matcher, only filters, or an invalid hash range.
-//   - req has two non-empty equality predicates for one label name.
-//   - run is empty, has several entries and no run ID, or has entries that do not share one table
-//     of contents and one run ID.
+// It returns an error that wraps [ErrInvalidRequest] when the context, req or run is invalid.
 //
 // It returns an error that wraps [ErrCorruptIndex] when a label row has an invalid shard bucket
-// span. It returns an error that wraps [streams.ErrMixedShardLayouts] when the index objects of
-// run record different shard layouts. It also returns an error when a postings section that has
-// label rows lacks a valid shard bucket span column, and when a read fails.
+// span. It returns an error that wraps [streams.ErrMixedShardLayouts] when two index objects of
+// run record different shard layouts. It returns an error that wraps indexobj.ErrMixedLayouts
+// when one index object records different shard layouts.
+//
+// It also returns an error when a postings section with label rows lacks a valid shard bucket
+// span column. It returns an error when a read fails.
 //
 // SectionsFromIndexRun is safe for concurrent use.
 func (m *ObjectMetastore) SectionsFromIndexRun(ctx context.Context, req SectionsRequest, run []IndexEntry) (sections []SectionStreams, readRows int, err error) {
@@ -746,8 +743,9 @@ func (m *ObjectMetastore) SectionsFromIndexRun(ctx context.Context, req Sections
 		return nil, 0, fmt.Errorf("%w: extracting org ID: %w", ErrInvalidRequest, err)
 	}
 
-	// A run with no entry, or with entries of different runs, has no name. The checks above can fail
-	// for such a run, so their errors do not name it. Only the errors below name the run.
+	// indexRun.String names only a valid run. The checks above reject an empty run. They also
+	// reject a run of several entries that are in different index runs or in no index run. So their
+	// errors do not name the run. The errors below name it.
 	defer func() {
 		if err != nil {
 			sections, readRows = nil, 0
@@ -998,7 +996,7 @@ func validateSectionsFromIndexRunRequest(req SectionsRequest, run []IndexEntry) 
 		return errors.New("at least one index object is required")
 	}
 	if len(run) > 1 && run[0].RunID == 0 {
-		return fmt.Errorf("index objects %q and %q are in no run, so each is a run of its own", run[0].Path, run[1].Path)
+		return fmt.Errorf("index object %q is in no run, so it cannot be read with %q", run[0].Path, run[1].Path)
 	}
 	for _, entry := range run[1:] {
 		if entry.TableOfContentsPath != run[0].TableOfContentsPath || entry.RunID != run[0].RunID {

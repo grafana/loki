@@ -230,7 +230,8 @@ The method does not cache its result, so each call reads the postings again.
 4. It applies the hash range and the time window of the request.
 
 The result is a subset of what `ObjectMetastore.Sections` lists for the same request.
-The bucketed scan applies the time window to each shard bucket alone.
+The method applies the time window to each shard bucket alone.
+A shard bucket uses only the time ranges of the label rows that cover it.
 So a logs section can list fewer streams and can have a narrower time range.
 
 A label row whose span does not fit the layout gives an error that wraps `ErrCorruptIndex`.
