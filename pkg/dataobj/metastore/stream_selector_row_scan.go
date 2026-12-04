@@ -531,7 +531,7 @@ func newBucketedPostingsSectionGroups(layout streams.ShardLayout, trackPresent b
 // every shard bucket that the span of the row covers. A span that does not fit the layout returns
 // an error that wraps [ErrCorruptIndex].
 func (g *bucketedPostingsSectionGroups) add(row postings.LabelRow, matcherIndex int, matches bool) error {
-	if err := validateRowSpan(g.layout, row); err != nil {
+	if err := validateShardBucketSpan(g.layout, row); err != nil {
 		return err
 	}
 
@@ -548,9 +548,12 @@ func (g *bucketedPostingsSectionGroups) add(row postings.LabelRow, matcherIndex 
 	return nil
 }
 
-// validateRowSpan returns an error that wraps [ErrCorruptIndex] when the shard bucket span of the
-// label row does not fit the layout.
-func validateRowSpan(layout streams.ShardLayout, row postings.LabelRow) error {
+// validateShardBucketSpan returns an error that wraps [ErrCorruptIndex] when the shard bucket span
+// of row does not fit layout.
+//
+// The span of a label row runs from the first to the last shard bucket of its streams. It does not
+// fit when the first bucket is after the last one, or when the last one is outside the layout.
+func validateShardBucketSpan(layout streams.ShardLayout, row postings.LabelRow) error {
 	if row.MinShardBucket > row.MaxShardBucket || row.MaxShardBucket >= layout.Buckets() {
 		return fmt.Errorf("%w: label row for the label name %q in %s section %d has shard bucket span [%d, %d], which does not fit the %d buckets of the layout",
 			ErrCorruptIndex, row.Name, row.Section.ObjectPath, row.Section.SectionIndex, row.MinShardBucket, row.MaxShardBucket, layout.Buckets())
@@ -567,14 +570,14 @@ type bucketedSelectorRowScan struct {
 	filters      selectorFilters
 
 	// byBucket holds a scan for each shard bucket that has at least one label row. The other
-	// elements are nil, and so are all of them after selectorMatches took the scans.
+	// elements are nil, and so are all of them after selectorMatches finalized the scan.
 	byBucket []*selectorRowScan
 
-	// taken is true after selectorMatches took the scans. A taken scan holds no rows. A later
-	// matchersSelectAnySection call would give a wrong answer and no error. A later scanMatcherRows
-	// or scanFilterRows call that reads a row would also give a wrong answer and no error. These
-	// calls panic instead.
-	taken bool
+	// finalized is true after selectorMatches built the matches. selectorMatches also drops the scans
+	// of the shard buckets, so a finalized scan holds no rows. A later matchersSelectAnySection call
+	// would give a wrong answer and no error. A later scanMatcherRows or scanFilterRows call that
+	// reads a row would also give a wrong answer and no error. These calls panic instead.
+	finalized bool
 }
 
 func newBucketedSelectorRowScan(layout streams.ShardLayout, matcherCount int, filters selectorFilters) *bucketedSelectorRowScan {
@@ -613,7 +616,7 @@ func (s *bucketedSelectorRowScan) scanFilterRows(ctx context.Context, scanner la
 	err := scanner.ForEachLabelRow(ctx, func(row postings.LabelRow) error {
 		// The span check comes first. The skip below loops over the span, and a corrupt row must
 		// fail whatever its logs section.
-		if err := validateRowSpan(s.layout, row); err != nil {
+		if err := validateShardBucketSpan(s.layout, row); err != nil {
 			return err
 		}
 
@@ -636,7 +639,7 @@ func (s *bucketedSelectorRowScan) scanFilterRows(ctx context.Context, scanner la
 }
 
 func (s *bucketedSelectorRowScan) selectorRowScanOf(bucket uint32) *selectorRowScan {
-	s.assertNotTaken()
+	s.assertNotFinalized()
 
 	scan := s.byBucket[bucket]
 	if scan == nil {
@@ -649,7 +652,7 @@ func (s *bucketedSelectorRowScan) selectorRowScanOf(bucket uint32) *selectorRowS
 // matchersSelectSectionInShardBucketSpan reports whether the matchers select the logs section in some
 // shard bucket from minShardBucket to maxShardBucket. Both must fit the layout.
 func (s *bucketedSelectorRowScan) matchersSelectSectionInShardBucketSpan(section postings.SectionRef, minShardBucket, maxShardBucket uint32) bool {
-	s.assertNotTaken()
+	s.assertNotFinalized()
 
 	for bucket := minShardBucket; bucket <= maxShardBucket; bucket++ {
 		if scan := s.byBucket[bucket]; scan != nil && scan.matchersSelectSection(section) {
@@ -662,7 +665,7 @@ func (s *bucketedSelectorRowScan) matchersSelectSectionInShardBucketSpan(section
 // matchersSelectAnySection reports whether some logs section has a stream that every matcher
 // matches in some shard bucket.
 func (s *bucketedSelectorRowScan) matchersSelectAnySection() bool {
-	s.assertNotTaken()
+	s.assertNotFinalized()
 
 	for _, scan := range s.byBucket {
 		if scan != nil && scan.matchersSelectAnySection() {
@@ -672,21 +675,21 @@ func (s *bucketedSelectorRowScan) matchersSelectAnySection() bool {
 	return false
 }
 
-// assertNotTaken panics when selectorMatches already took the scans. A scan that was taken has no
-// rows. A later call would give a wrong answer without an error.
-func (s *bucketedSelectorRowScan) assertNotTaken() {
-	if s.taken {
+// assertNotFinalized panics when selectorMatches already finalized the scan. A finalized scan has
+// no rows. A later call would give a wrong answer without an error.
+func (s *bucketedSelectorRowScan) assertNotFinalized() {
+	if s.finalized {
 		panic("the bucketed scan was used after it built its matches")
 	}
 }
 
-// selectorMatches returns the matches of every shard bucket. It takes the scans, so it panics when
-// it runs a second time.
+// selectorMatches returns the matches of every shard bucket. It finalizes the scan, so it panics
+// when it runs a second time.
 func (s *bucketedSelectorRowScan) selectorMatches() *bucketedSelectorSectionMatches {
-	if s.taken {
+	if s.finalized {
 		panic("the bucketed scan built its matches twice")
 	}
-	s.taken = true
+	s.finalized = true
 
 	// Each shard bucket scan reads the combination to tell whether a stream has the label of a
 	// filter. It is built before the loop below, which drops the scans one by one.
