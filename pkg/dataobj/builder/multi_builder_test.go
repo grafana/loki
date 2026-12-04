@@ -328,6 +328,16 @@ const testLateThreshold = 30 * time.Minute
 type testOverrides struct {
 	logsobj.NoTenantOverrides
 	threshold func(tenant string) time.Duration
+	// enabled reports whether the builder is on for a tenant. A nil enabled turns the
+	// builder on for every tenant.
+	enabled func(tenant string) bool
+}
+
+func (o testOverrides) DataObjBuilderEnabled(tenant string) bool {
+	if o.enabled == nil {
+		return true
+	}
+	return o.enabled(tenant)
 }
 
 func (o testOverrides) DataObjBloomDenyList(string) []string { return nil }
