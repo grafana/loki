@@ -56,11 +56,17 @@ func (rs *selectorRowScan) mergeFilterRows(p *postingsSectionGroups) {
 	rs.filterGroups.merge(p)
 }
 
-// isEmpty reports whether no logs section has a stream that every matcher matches. The scan
-// selects nothing then, whatever the label rows of the filters say. A filter only narrows the
-// sections that the matchers found.
-func (rs *selectorRowScan) isEmpty() bool {
-	return len(rs.accumulateMatchers()) == 0
+// matchersSelectAnySection reports whether some logs section has a stream that every matcher
+// matches. The scan selects nothing when it returns false, whatever the label rows of the filters
+// say. A filter only narrows the sections that the matchers found.
+func (rs *selectorRowScan) matchersSelectAnySection() bool {
+	return len(rs.accumulateMatchers()) > 0
+}
+
+// matchersSelectSection reports whether the logs section has a stream that every matcher matches.
+func (rs *selectorRowScan) matchersSelectSection(section postings.SectionRef) bool {
+	_, ok := rs.accumulateMatchers()[section]
+	return ok
 }
 
 // accumulateMatchers returns one accumulator for each logs section that has a stream that

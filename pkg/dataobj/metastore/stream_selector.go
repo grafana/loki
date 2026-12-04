@@ -187,13 +187,17 @@ func (s *streamSelector) scanRows(ctx context.Context) (*selectorRowScan, error)
 
 	// A filter only narrows the sections that the matchers found. Its label rows add nothing when
 	// no section has a stream that every matcher matches.
-	if len(s.compiledFilters) == 0 || rs.isEmpty() {
+	if len(s.compiledFilters) == 0 || !rs.matchersSelectAnySection() {
 		return rs, nil
 	}
 	for _, scanner := range s.scanners {
 		rows := newPostingsSectionGroups(true)
 		err := scanner.ForEachLabelRow(ctx, func(row postings.LabelRow) {
-			filters.addRow(rows, row)
+			// A row of a logs section that has no stream that every matcher matches adds nothing.
+			// Skipping it keeps the groups of that section out of the memory of the scan.
+			if rs.matchersSelectSection(row.Section) {
+				filters.addRow(rows, row)
+			}
 		})
 		if err != nil {
 			return nil, err

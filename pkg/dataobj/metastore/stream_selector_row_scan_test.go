@@ -136,7 +136,7 @@ func TestSelectorRowScan(t *testing.T) {
 	t.Run("panics when matcher rows are merged after the matchers were accumulated", func(t *testing.T) {
 		rs := newSelectorRowScan(1, newSelectorFilters(nil))
 		rs.mergeMatcherRows(postingsSectionOf(false, matchingRow(section, 0, 10, 20, 1)))
-		require.False(t, rs.isEmpty())
+		require.True(t, rs.matchersSelectAnySection())
 
 		require.PanicsWithValue(t, "matcher rows merged after accumulateMatchers cached its result", func() {
 			rs.mergeMatcherRows(postingsSectionOf(false, matchingRow(section, 0, 10, 20, 2)))
@@ -148,7 +148,7 @@ func TestSelectorRowScan(t *testing.T) {
 		require.NoError(t, err)
 		rs := newSelectorRowScan(1, newSelectorFilters([]postings.CompiledMatcher{filter}))
 		rs.mergeMatcherRows(postingsSectionOf(false, matchingRow(section, 0, 10, 20, 1, 2)))
-		require.False(t, rs.isEmpty())
+		require.True(t, rs.matchersSelectAnySection())
 
 		rs.mergeFilterRows(postingsSectionOf(true,
 			failingRow(section, 0, 10, 20, 1),

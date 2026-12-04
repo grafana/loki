@@ -1546,6 +1546,29 @@ func TestStreamSelector_ScanRows(t *testing.T) {
 		require.NotEmpty(t, rs.matcherGroups.groups())
 		require.Empty(t, rs.filterGroups.groups())
 	})
+
+	t.Run("reads the filter rows only of the logs sections that have a stream matching every matcher", func(t *testing.T) {
+		sections, closer := buildLabelBloomSection(t, []labelPosting{
+			{name: "app", value: "a", streamID: 1, obj: "obj-a", section: 0, minTs: 10, maxTs: 20},
+			{name: "env", value: "prod", streamID: 1, obj: "obj-a", section: 0, minTs: 10, maxTs: 20},
+			{name: "app", value: "b", streamID: 2, obj: "obj-a", section: 1, minTs: 10, maxTs: 20},
+			{name: "env", value: "prod", streamID: 2, obj: "obj-a", section: 1, minTs: 10, maxTs: 20},
+			{name: "env", value: "prod", streamID: 3, obj: "obj-a", section: 2, minTs: 10, maxTs: 20},
+		}, nil)
+		defer closer()
+		matchers := []*labels.Matcher{newMatcher(labels.MatchEqual, "app", "a"), newMatcher(labels.MatchNotEqual, "env", "dev")}
+
+		selector := newStreamSelector(matchers, nil, nil)
+		require.NoError(t, selector.open(t.Context(), sections, maxConcurrentSectionOpens))
+		t.Cleanup(func() { require.NoError(t, selector.close()) })
+
+		rs, err := selector.scanRows(t.Context())
+
+		require.NoError(t, err)
+		groups := rs.filterGroups.groups()
+		require.Len(t, groups, 1)
+		require.Equal(t, postings.SectionRef{ObjectPath: "obj-a", SectionIndex: 0}, groups[0].section)
+	})
 }
 
 // BenchmarkStreamSelector_SelectStreams measures selectStreams. It builds the sections outside the

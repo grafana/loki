@@ -74,6 +74,8 @@ term**.
    filters.
    It reads every row of the label name, whatever the value.
    It has to find the streams that have the label with a value that fails the filter.
+   It skips the rows of a logs section that has no stream that every matcher matches, because a
+   filter only narrows the sections that the matchers found.
    A stream passes a filter if its value matches, or if no label row for the label name holds the
    stream.
 4. It answers the equality predicates.
