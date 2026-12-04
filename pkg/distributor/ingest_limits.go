@@ -8,7 +8,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/go-kit/log"
 	"github.com/grafana/dskit/ring"
 	ring_client "github.com/grafana/dskit/ring/client"
 	"github.com/grafana/dskit/user"
@@ -171,7 +170,6 @@ type exceedsLimitsBatch struct {
 
 type ingestLimits struct {
 	client         ingestLimitsFrontendClient
-	logger         log.Logger
 	requests       *prometheus.CounterVec
 	requestsFailed *prometheus.CounterVec
 	// batchingEnabled is true if concurrent calls for the same tenant are sent
@@ -191,10 +189,9 @@ type ingestLimits struct {
 // batchInterval of each other are sent as one request, and each request is given
 // batchRequestTimeout to complete. If batchingEnabled is false, batchInterval and
 // batchRequestTimeout are unused.
-func newIngestLimits(client ingestLimitsFrontendClient, batchingEnabled bool, batchInterval, batchRequestTimeout time.Duration, logger log.Logger, r prometheus.Registerer) *ingestLimits {
+func newIngestLimits(client ingestLimitsFrontendClient, batchingEnabled bool, batchInterval, batchRequestTimeout time.Duration, r prometheus.Registerer) *ingestLimits {
 	return &ingestLimits{
 		client:              client,
-		logger:              logger,
 		batchingEnabled:     batchingEnabled,
 		batchInterval:       batchInterval,
 		batchRequestTimeout: batchRequestTimeout,

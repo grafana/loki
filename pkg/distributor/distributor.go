@@ -325,7 +325,7 @@ func New(
 		return nil, fmt.Errorf("partition ring is required for kafka writes")
 	}
 
-	ingestLimits := newIngestLimits(limitsFrontendClient, cfg.IngestLimitsBatchingEnabled, cfg.IngestLimitsBatchInterval, cfg.IngestLimitsBatchTimeout, logger, registerer)
+	ingestLimits := newIngestLimits(limitsFrontendClient, cfg.IngestLimitsBatchingEnabled, cfg.IngestLimitsBatchInterval, cfg.IngestLimitsBatchTimeout, registerer)
 
 	var kafkaWriter KafkaProducer
 	if cfg.KafkaEnabled {
