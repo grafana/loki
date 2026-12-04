@@ -14,6 +14,7 @@ import (
 	"github.com/go-kit/log/level"
 	"github.com/prometheus/common/model"
 	"github.com/prometheus/prometheus/model/labels"
+	"golang.org/x/sync/semaphore"
 
 	"github.com/grafana/loki/v3/pkg/logproto"
 	"github.com/grafana/loki/v3/pkg/storage/chunk"
@@ -115,7 +116,7 @@ func shardOfIdentifier(id Identifier) index.ShardAnnotation {
 }
 
 func NewShippableTSDBFile(id Identifier, opts index.ReaderOptions) (*TSDBFile, error) {
-	return newShippableTSDBFile(id, opts, nil, "")
+	return newShippableTSDBFile(id, opts, nil, "", nil)
 }
 
 func postingsObjectIdentity(indexCacheLocation, filePath, storagePrefix string) (string, bool) {
@@ -140,7 +141,7 @@ func postingsObjectIdentity(indexCacheLocation, filePath, storagePrefix string) 
 	return objectIdentity(storagePrefix, table, tenant, filename), true
 }
 
-func openShippableTSDBWithPostingsCache(p string, opts index.ReaderOptions, postingsCache *postingsCache, storagePrefix, indexCacheLocation string) (shipperindex.Index, error) {
+func openShippableTSDBWithPostingsCache(p string, opts index.ReaderOptions, postingsCache *postingsCache, storagePrefix, indexCacheLocation string, seriesReadWorkerSlots *semaphore.Weighted) (shipperindex.Index, error) {
 	id, err := identifierFromPath(p)
 	if err != nil {
 		return nil, err
@@ -149,15 +150,16 @@ func openShippableTSDBWithPostingsCache(p string, opts index.ReaderOptions, post
 	if !ok {
 		postingsCache = nil
 	}
-	return newShippableTSDBFile(id, opts, postingsCache, identity)
+	return newShippableTSDBFile(id, opts, postingsCache, identity, seriesReadWorkerSlots)
 }
 
-func newShippableTSDBFile(id Identifier, opts index.ReaderOptions, postingsCache *postingsCache, identity string) (*TSDBFile, error) {
+func newShippableTSDBFile(id Identifier, opts index.ReaderOptions, postingsCache *postingsCache, identity string, seriesReadWorkerSlots *semaphore.Weighted) (*TSDBFile, error) {
 	idx, getRawFileReader, err := NewTSDBIndexFromFile(id.Path(), opts)
 	if err != nil {
 		return nil, err
 	}
 	idx.setPostingsCache(postingsCache, identity)
+	idx.seriesReadWorkerSlots = seriesReadWorkerSlots
 
 	file := &TSDBFile{
 		Identifier:       id,
@@ -186,6 +188,8 @@ type TSDBIndex struct {
 	chunkFilter   chunk.RequestChunkFilterer
 	postingsCache *postingsCache
 	postingsID    string
+
+	seriesReadWorkerSlots *semaphore.Weighted
 }
 
 func (i *TSDBIndex) setPostingsCache(c *postingsCache, identity string) {
@@ -283,53 +287,6 @@ func (i *TSDBIndex) forSeriesAndLabels(ctx context.Context, fpFilter index.Finge
 
 }
 
-// Same as ForSeries, but the callback fn does not take a Labels parameter.
-// If filterer is non-nil, it is applied to each series, only decoding the labels needed by the filterer.
-func (i *TSDBIndex) forSeriesNoLabels(ctx context.Context, fpFilter index.FingerprintFilter, filterer chunk.Filterer, from model.Time, through model.Time, fn func(model.Fingerprint, []index.ChunkMeta) (stop bool), matchers ...*labels.Matcher) error {
-	chks := ChunkMetasPool.Get()
-	defer func() { ChunkMetasPool.Put(chks) }()
-
-	// Only decode labels needed by the filterer.
-	var (
-		lbls *labels.Labels
-		by   map[string]struct{}
-	)
-	if filterer != nil {
-		lbls = new(labels.Labels)
-		names := filterer.RequiredLabelNames()
-		by = make(map[string]struct{}, len(names))
-		for _, n := range names {
-			by[n] = struct{}{}
-		}
-	}
-
-	return i.forPostings(ctx, fpFilter, from, through, matchers, func(p index.Postings) error {
-		scan := i.reader.NewSeriesScan()
-		defer scan.Close()
-
-		for p.Next() {
-			hash, err := scan.Series(p.At(), int64(from), int64(through), lbls, &chks, by)
-			if err != nil {
-				return err
-			}
-
-			// skip series that belong to different shards
-			if fpFilter != nil && !fpFilter.Match(model.Fingerprint(hash)) {
-				continue
-			}
-
-			if filterer != nil && filterer.ShouldFilter(*lbls) {
-				continue
-			}
-
-			if stop := fn(model.Fingerprint(hash), chks); stop {
-				break
-			}
-		}
-		return p.Err()
-	})
-}
-
 // forPostings calls fn with the postings matching matchers.
 // fn must not keep the postings as they are closed when fn returns.
 func (i *TSDBIndex) forPostings(
@@ -365,29 +322,36 @@ func (i *TSDBIndex) GetChunkRefs(ctx context.Context, userID string, from, throu
 	}
 	res = res[:0]
 
-	addChunksToResult := func(fp model.Fingerprint, chks []index.ChunkMeta) (stop bool) {
-		for _, chk := range chks {
-			res = append(res, logproto.ChunkRefWithSizingInfo{
-				ChunkRef: logproto.ChunkRef{
-					UserID:      userID, // assumed to be the same, will be enforced by caller.
-					Fingerprint: uint64(fp),
-					From:        chk.From(),
-					Through:     chk.Through(),
-					Checksum:    chk.Checksum,
-				},
-				KB:      chk.KB,
-				Entries: chk.Entries,
-			})
-		}
-		return false
-	}
-
-	var filterer chunk.Filterer
+	parallel := i.seriesReadWorkerSlots != nil
+	query := chunkRefReadQuery{userID: userID, from: int64(from), through: int64(through), fpFilter: fpFilter}
 	if f := i.getChunkFilter(); f != nil {
-		filterer = f.ForRequest(ctx)
+		query.setFilter(f.ForRequest(ctx), parallel)
 	}
-	err := i.forSeriesNoLabels(ctx, fpFilter, filterer, from, through, addChunksToResult, matchers...)
+	err := i.forPostings(ctx, fpFilter, from, through, matchers, func(p index.Postings) error {
+		var err error
+		if parallel {
+			res, err = i.readChunkRefsInBatches(ctx, p, query, res)
+		} else {
+			res, err = i.readChunkRefsSerial(p, query, res)
+		}
+		return err
+	})
 	return res, err
+}
+
+func appendChunkRefs(res []logproto.ChunkRefWithSizingInfo, userID string, fp model.Fingerprint, chks []index.ChunkMeta) []logproto.ChunkRefWithSizingInfo {
+	for _, chk := range chks {
+		res = append(res, logproto.ChunkRefWithSizingInfo{
+			UserID:      userID,
+			Fingerprint: uint64(fp),
+			From:        chk.From(),
+			Through:     chk.Through(),
+			Checksum:    chk.Checksum,
+			KB:          chk.KB,
+			Entries:     chk.Entries,
+		})
+	}
+	return res
 }
 
 func (i *TSDBIndex) Series(ctx context.Context, _ string, from, through model.Time, res []Series, fpFilter index.FingerprintFilter, matchers ...*labels.Matcher) ([]Series, error) {

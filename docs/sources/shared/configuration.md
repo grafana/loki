@@ -7078,6 +7078,11 @@ tsdb_shipper:
   # CLI flag: -tsdb.shipper.streaming-index-max-idle-file-handles
   [streaming_index_max_idle_file_handles: <int> | default = 16]
 
+  # Experimental. Maximum workers per chunk-ref scan of a streaming TSDB index
+  # file. Each scan uses 1 worker plus this budget (if greater than 1) across all
+  # concurrent scans. CLI flag: -tsdb.shipper.streaming-index-series-read-workers
+  [streaming_index_series_read_workers: <int> | default = 1]
+
   # Experimental. Caches expanded postings for downloaded per-tenant TSDB index
   # files.
   # The CLI flags prefix for this block configuration is:

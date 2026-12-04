@@ -24,6 +24,11 @@ func TestConfig_Validate(t *testing.T) {
 			mutate:  func(cfg *Config) { cfg.IndexGatewayClientConfig.MaxRetries = -2 },
 			wantErr: "shipper.index-gateway-client: index gateway client max-retries",
 		},
+		{
+			name:    "series workers must be positive",
+			mutate:  func(cfg *Config) { cfg.StreamingIndexSeriesReadWorkers = 0 },
+			wantErr: "shipper.streaming-index-series-read-workers must be at least 1",
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := Config{}
@@ -38,6 +43,25 @@ func TestConfig_Validate(t *testing.T) {
 			require.ErrorContains(t, err, tc.wantErr)
 		})
 	}
+}
+
+func TestConfig_SeriesReadWorkerSlots(t *testing.T) {
+	var cfg Config
+	flagext.DefaultValues(&cfg)
+	require.Equal(t, 1, cfg.StreamingIndexSeriesReadWorkers)
+
+	cfg.IndexReaderMode = IndexReaderModeStream
+	cfg.InitSeriesReadWorkerSlots()
+	require.Nil(t, cfg.SeriesReadWorkerSlots)
+
+	cfg.StreamingIndexSeriesReadWorkers = 3
+	cfg.InitSeriesReadWorkerSlots()
+	require.False(t, cfg.SeriesReadWorkerSlots.TryAcquire(3))
+	require.True(t, cfg.SeriesReadWorkerSlots.TryAcquire(2))
+	cfg.SeriesReadWorkerSlots.Release(2)
+	period, _ := cfg.ForPeriod(config.PeriodConfig{})
+	period.InitSeriesReadWorkerSlots()
+	require.Same(t, cfg.SeriesReadWorkerSlots, period.SeriesReadWorkerSlots)
 }
 
 func TestConfig_ForPeriod(t *testing.T) {

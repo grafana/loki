@@ -405,9 +405,7 @@ func TestRecoveryRestoresRecordTimestampFromWAL(t *testing.T) {
 			var chunks []*chunkDesc
 			for _, inst := range i.getInstances() {
 				require.NoError(t, inst.forAllStreams(context.Background(), func(s *stream) error {
-					for j := range s.chunks {
-						chunks = append(chunks, s.chunks[j])
-					}
+					chunks = append(chunks, s.chunks...)
 					return nil
 				}))
 			}
