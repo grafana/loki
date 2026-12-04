@@ -431,6 +431,7 @@ func NewLogfmtParser(strict, keepEmpty bool) *LogfmtParser {
 }
 
 func (l *LogfmtParser) Process(_ int64, line UnsafeBytes, lbs *LabelsBuilder) (UnsafeBytes, bool) {
+	line.UnsafeData = StripANSI(line.UnsafeData)
 	parserHints := lbs.ParserLabelHints()
 	labelFilterHints := lbs.LabelFilterHints()
 	if parserHints.NoLabels() {
@@ -1019,4 +1020,13 @@ func (u *UnpackParser) unpack(entry []byte, lbs *LabelsBuilder) ([]byte, error) 
 		}
 	}
 	return entry, nil
+}
+
+var ansiRE = regexp.MustCompile(`\x1b\[[0-9;?]*[ -/]*[@-~]`)
+
+func StripANSI(b []byte) []byte {
+	if len(b) == 0 || !bytes.Contains(b, []byte{0x1b, '['}) {
+		return b
+	}
+	return ansiRE.ReplaceAll(b, nil)
 }
