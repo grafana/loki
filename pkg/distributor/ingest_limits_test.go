@@ -470,6 +470,36 @@ func TestIngestLimits_EnforceLimits_BatchingCanceled(t *testing.T) {
 	require.Empty(t, l.batches)
 }
 
+func TestIngestLimits_BatchTimerStoppedWhenAbandoned(t *testing.T) {
+	client := &mockIngestLimitsFrontendClient{t: t, requireOrgID: true, exceedsLimitsResponse: &proto.ExceedsLimitsResponse{}}
+	l := newIngestLimits(client, true, time.Hour, time.Second, prometheus.NewRegistry())
+	b := l.nextBatch("test", []proto.StreamMetadata{{StreamHash: 1}})
+	l.batchCallerCanceled(b)
+	require.Empty(t, l.batches)
+	// The timer was stopped by the last caller, so stopping it again reports
+	// that there was nothing to stop, and doBatch never runs.
+	require.False(t, b.timer.Stop())
+	select {
+	case <-b.done:
+		require.Fail(t, "done should not be closed, doBatch did not run")
+	default:
+	}
+}
+
+func TestIngestLimits_DoBatchAbandonedAfterTimerFired(t *testing.T) {
+	client := &mockIngestLimitsFrontendClient{t: t, requireOrgID: true, exceedsLimitsResponse: &proto.ExceedsLimitsResponse{}}
+	l := newIngestLimits(client, true, time.Hour, time.Second, prometheus.NewRegistry())
+	b := l.nextBatch("test", []proto.StreamMetadata{{StreamHash: 1}})
+	l.batchCallerCanceled(b)
+	// If the timer fired just before Stop, doBatch runs anyway. It must find
+	// the batch closed and exit without sending a request.
+	l.doBatch(b)
+	<-b.done
+	require.ErrorIs(t, b.err, context.Canceled)
+	require.Zero(t, client.calls.Load())
+	require.Empty(t, l.batches)
+}
+
 func TestIngestLimits_EnforceLimits_BatchingFirstCallerCanceled(t *testing.T) {
 	client := &mockIngestLimitsFrontendClient{t: t, requireOrgID: true, exceedsLimitsResponse: &proto.ExceedsLimitsResponse{}}
 	l := newIngestLimits(client, true, 100*time.Millisecond, time.Second, prometheus.NewRegistry())
