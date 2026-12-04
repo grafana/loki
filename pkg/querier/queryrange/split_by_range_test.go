@@ -3,16 +3,29 @@ package queryrange
 import (
 	"context"
 	"fmt"
+	"math"
+	"math/rand"
+	"slices"
+	"sort"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/go-kit/log"
+	"github.com/grafana/dskit/tenant"
 	"github.com/grafana/dskit/user"
+	"github.com/prometheus/prometheus/model/labels"
+	"github.com/prometheus/prometheus/promql"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/grafana/loki/v3/pkg/iter"
 	"github.com/grafana/loki/v3/pkg/loghttp"
 	"github.com/grafana/loki/v3/pkg/logproto"
+	"github.com/grafana/loki/v3/pkg/logql"
+	"github.com/grafana/loki/v3/pkg/logql/syntax"
+	querier_limits "github.com/grafana/loki/v3/pkg/querier/limits"
 	"github.com/grafana/loki/v3/pkg/querier/queryrange/queryrangebase"
 	"github.com/grafana/loki/v3/pkg/querier/testutil"
 )
@@ -468,6 +481,515 @@ func Test_RangeVectorSplit(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, tc.expected, resp.(*LokiPromResponse).Response)
 		})
+	}
+}
+
+func Test_RangeVectorSplit_RangeRequest(t *testing.T) {
+	limits := fakeLimits{
+		maxSeries:     10000,
+		queryTimeout:  time.Second,
+		splitDuration: map[string]time.Duration{"tenant": time.Minute},
+	}
+	ctx := user.InjectOrgID(context.TODO(), "tenant")
+	at := func(d time.Duration) time.Time { return time.Unix(0, 0).Add(d).UTC() }
+
+	for _, tc := range []struct {
+		name                       string
+		query                      string
+		start, end                 time.Time
+		step                       time.Duration
+		expectedQuery              string
+		expectedStart, expectedEnd time.Time
+		legs                       int
+		legInterval                time.Duration
+	}{
+		{
+			name:          "legs share one step-aligned query that starts earlier by the range they span",
+			query:         `sum by (app) (count_over_time({app="foo"}[3m]))`,
+			start:         at(10*time.Minute + 30*time.Second),
+			end:           at(14*time.Minute + 30*time.Second),
+			step:          time.Minute,
+			expectedQuery: `sum by (app)(count_over_time({app="foo"}[1m]))`,
+			expectedStart: at(8 * time.Minute),
+			expectedEnd:   at(15 * time.Minute),
+			legs:          3,
+			legInterval:   time.Minute,
+		},
+		{
+			name:          "the split interval is rounded up to whole steps",
+			query:         `sum by (app) (count_over_time({app="foo"}[4m]))`,
+			start:         at(1000 * time.Second),
+			end:           at(1400 * time.Second),
+			step:          40 * time.Second,
+			expectedQuery: `sum by (app)(count_over_time({app="foo"}[1m20s]))`,
+			expectedStart: at(840 * time.Second),
+			expectedEnd:   at(1400 * time.Second),
+			legs:          3,
+			legInterval:   80 * time.Second,
+		},
+		{
+			name:          "a range that fits in the split interval is not mapped",
+			query:         `sum by (app) (count_over_time({app="foo"}[1m]))`,
+			start:         at(10 * time.Minute),
+			end:           at(15 * time.Minute),
+			step:          time.Minute,
+			expectedQuery: `sum by (app) (count_over_time({app="foo"}[1m]))`,
+			expectedStart: at(10 * time.Minute),
+			expectedEnd:   at(15 * time.Minute),
+			legs:          1,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srm := NewSplitByRangeMiddleware(log.NewNopLogger(), Config{}, testEngineOpts, limits, false, nilShardingMetrics)
+
+			var (
+				mu   sync.Mutex
+				reqs []queryrangebase.Request
+			)
+			resp, err := srm.Wrap(queryrangebase.HandlerFunc(
+				func(_ context.Context, req queryrangebase.Request) (queryrangebase.Response, error) {
+					mu.Lock()
+					reqs = append(reqs, req)
+					mu.Unlock()
+					return rangeResponse(req.GetStart(), req.GetEnd(), tc.step, func(ts time.Time) float64 { return float64(ts.Unix()) }), nil
+				})).Do(ctx, &LokiRequest{
+				Query:   tc.query,
+				StartTs: tc.start,
+				EndTs:   tc.end,
+				Step:    tc.step.Milliseconds(),
+				Path:    "/loki/api/v1/query_range",
+				Plan:    testutil.MustPlan(tc.query),
+			})
+			require.NoError(t, err)
+
+			require.Len(t, reqs, 1)
+			require.Equal(t, tc.expectedQuery, reqs[0].GetQuery())
+			require.Equal(t, tc.expectedStart, reqs[0].GetStart().UTC())
+			require.Equal(t, tc.expectedEnd, reqs[0].GetEnd().UTC())
+
+			// Each step sums the legs, which read the shared query legInterval apart.
+			expected := rangeResponse(tc.expectedStart.Add(time.Duration(tc.legs-1)*tc.legInterval), tc.expectedEnd, tc.step, func(ts time.Time) float64 {
+				var sum float64
+				for leg := 0; leg < tc.legs; leg++ {
+					sum += float64(ts.Add(-time.Duration(leg) * tc.legInterval).Unix())
+				}
+				return sum
+			})
+			require.Equal(t, expected.Response, resp.(*LokiPromResponse).Response)
+		})
+	}
+}
+
+// unevenStreams returns streams whose number of entries, line sizes and values differ between
+// streams and over time, so that a different stream has the most entries in different minutes.
+// The streams have entries only in the first 20 seconds of every minute from start to end.
+func unevenStreams(nStreams int, start, end time.Time) []logproto.Stream {
+	r := rand.New(rand.NewSource(11)) //#nosec G404 -- Generation of test data only, no need for a cryptographic PRNG -- nosemgrep: math-random-used
+	streams := make([]logproto.Stream, 0, nStreams)
+	for i := 0; i < nStreams; i++ {
+		ls := labels.FromStrings("app", fmt.Sprint(i%3), "index", fmt.Sprint(i))
+		stream := logproto.Stream{Labels: ls.String(), Hash: labels.StableHash(ls)}
+		for minute := start; minute.Before(end); minute = minute.Add(time.Minute) {
+			offsets := make([]time.Duration, r.Intn(4))
+			for j := range offsets {
+				offsets[j] = time.Duration(r.Int63n(int64(20 * time.Second)))
+			}
+			slices.Sort(offsets)
+			for _, offset := range offsets {
+				stream.Entries = append(stream.Entries, logproto.Entry{
+					Timestamp: minute.Add(offset),
+					Line:      fmt.Sprintf("v=%d msg=%s", r.Intn(10), strings.Repeat("x", r.Intn(30))),
+				})
+			}
+		}
+		streams = append(streams, stream)
+	}
+	return streams
+}
+
+// withTenantLabel returns streams with a tenant label of value id.
+func withTenantLabel(streams []logproto.Stream, id string) []logproto.Stream {
+	out := make([]logproto.Stream, 0, len(streams))
+	for _, s := range streams {
+		ls, err := syntax.ParseLabels(s.Labels)
+		if err != nil {
+			panic(err)
+		}
+		ls = labels.NewBuilder(ls).Set("tenant", id).Labels()
+		out = append(out, logproto.Stream{Labels: ls.String(), Hash: labels.StableHash(ls), Entries: s.Entries})
+	}
+	return out
+}
+
+// lookbackQuerier selects the samples of every tenant of a query from the streams of the
+// tenant. It clamps and rejects the time range for every tenant like the queriers do.
+type lookbackQuerier struct {
+	logql.MockQuerier
+	streams map[string]logql.MockQuerier
+	limits  querier_limits.TimeRangeLimits
+}
+
+func (q lookbackQuerier) SelectSamples(ctx context.Context, params logql.SelectSampleParams) (iter.SampleIterator, error) {
+	tenantIDs, err := tenant.TenantIDs(ctx)
+	if err != nil {
+		return nil, err
+	}
+	its := make([]iter.SampleIterator, 0, len(tenantIDs))
+	for _, id := range tenantIDs {
+		start, end, err := querier_limits.ValidateQueryTimeRangeLimits(ctx, id, q.limits, params.Start, params.End)
+		if err != nil {
+			return nil, err
+		}
+		req := *params.SampleQueryRequest
+		req.Start, req.End = start, end
+		it, err := q.streams[id].SelectSamples(ctx, logql.SelectSampleParams{SampleQueryRequest: &req})
+		if err != nil {
+			return nil, err
+		}
+		its = append(its, it)
+	}
+	if len(its) == 1 {
+		return its[0], nil
+	}
+	return iter.NewTimestampFirstSortSampleIterator(its), nil
+}
+
+// rangeRequestHandler returns a handler with the middlewares of the metric tripperware that
+// change the time range or the query of a range request. Its backend runs the requests that
+// reach it on engine and records their queries. Without split and rangeMapping, it runs
+// requests unsplit, on the steps that the split middlewares align them to.
+func rangeRequestHandler(limits Limits, engine *logql.QueryEngine, split, rangeMapping bool) (queryrangebase.Handler, func() []string) {
+	var (
+		mu      sync.Mutex
+		queries []string
+	)
+	backend := queryrangebase.HandlerFunc(func(ctx context.Context, req queryrangebase.Request) (queryrangebase.Response, error) {
+		mu.Lock()
+		queries = append(queries, req.GetQuery())
+		mu.Unlock()
+
+		params, err := ParamsFromRequest(req)
+		if err != nil {
+			return nil, err
+		}
+		res, err := engine.Query(params).Exec(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return ResultToResponse(res, params)
+	})
+
+	middlewares := []queryrangebase.Middleware{NewLimitsMiddleware(limits)}
+	if !split && !rangeMapping {
+		middlewares = append(middlewares, queryrangebase.MiddlewareFunc(func(next queryrangebase.Handler) queryrangebase.Handler {
+			return queryrangebase.HandlerFunc(func(ctx context.Context, r queryrangebase.Request) (queryrangebase.Response, error) {
+				return next.Do(ctx, r.WithStartEnd(alignStartEnd(r.GetStep(), r.GetStart(), r.GetEnd())))
+			})
+		}))
+	}
+	if rangeMapping {
+		middlewares = append(middlewares, NewSplitByRangeMiddleware(log.NewNopLogger(), Config{}, testEngineOpts, limits, false, nilShardingMetrics))
+	}
+	if split {
+		middlewares = append(middlewares, SplitByIntervalMiddleware(testSchemas, limits, DefaultCodec, newMetricQuerySplitter(Config{}, limits, nil), nilMetrics))
+	}
+	return queryrangebase.MergeMiddlewares(middlewares...).Wrap(backend), func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(queries)
+	}
+}
+
+// requireMatrixInDelta requires the series of expected and actual to have the same labels and
+// timestamps, and values that differ by at most a relative error of 1e-9.
+func requireMatrixInDelta(t *testing.T, expected, actual promql.Matrix) {
+	t.Helper()
+	sort.Sort(expected)
+	sort.Sort(actual)
+	require.Len(t, actual, len(expected))
+	for i := range expected {
+		require.Equal(t, expected[i].Metric, actual[i].Metric)
+		require.Len(t, actual[i].Floats, len(expected[i].Floats), expected[i].Metric.String())
+		for j, p := range expected[i].Floats {
+			require.Equal(t, p.T, actual[i].Floats[j].T, expected[i].Metric.String())
+			require.InDelta(t, p.F, actual[i].Floats[j].F, 1e-9*math.Max(1, math.Abs(p.F)), "%s at %d", expected[i].Metric, p.T)
+		}
+	}
+}
+
+func doRangeRequest(ctx context.Context, t *testing.T, handler queryrangebase.Handler, query string, start, end time.Time, step time.Duration) promql.Matrix {
+	t.Helper()
+	resp, err := handler.Do(ctx, &LokiRequest{
+		Query:   query,
+		StartTs: start,
+		EndTs:   end,
+		Step:    step.Milliseconds(),
+		Limit:   1000,
+		Path:    "/loki/api/v1/query_range",
+		Plan:    testutil.MustPlan(query),
+	})
+	require.NoError(t, err)
+	res, err := ResponseToResult(resp)
+	require.NoError(t, err)
+	return res.Data.(promql.Matrix)
+}
+
+func Test_RangeVectorSplit_RangeRequestResults(t *testing.T) {
+	m := time.Minute
+	at := func(d time.Duration) time.Time { return time.Unix(0, 0).Add(d).UTC() }
+	streams := unevenStreams(12, at(0), at(3*time.Hour))
+	limits := fakeLimits{
+		maxSeries:           100000,
+		maxQueryParallelism: 8,
+		queryTimeout:        time.Minute,
+		splitDuration:       map[string]time.Duration{"tenant": 10 * m},
+	}
+	engine := logql.NewEngine(logql.EngineOpts{}, logql.NewMockQuerier(1, streams), logql.NoLimits, log.NewNopLogger())
+	ctx := user.InjectOrgID(context.Background(), "tenant")
+
+	const unwrap = `| regexp "v=(?P<v>[0-9]+)" | unwrap v`
+	queries := []struct {
+		query  string
+		mapped bool
+	}{
+		{`sum by (app) (count_over_time({app=~".+"} %s))`, true},
+		{`sum(rate({app=~".+"} %s))`, true},
+		{`sum without (index) (bytes_over_time({app=~".+"} %s))`, true},
+		{`max by (app) (max_over_time({app=~".+"} ` + unwrap + ` %s))`, true},
+		{`min(min_over_time({app=~".+"} ` + unwrap + ` %s))`, true},
+		{`count_over_time({app=~".+"} %s)`, true},
+		{`count(sum_over_time({app=~".+"} ` + unwrap + ` %s))`, true},
+		{`sum by (app) (count_over_time({app=~".+"} | logfmt %s))`, true},
+		{`sum(count_over_time({app=~".+"} %s)) / sum(bytes_over_time({app=~".+"} %s))`, true},
+		{`max by (app) (count_over_time({app=~".+"} %s))`, false},
+		{`avg(rate({app=~".+"} %s))`, false},
+		{`sum by (app) (max_over_time({app=~".+"} ` + unwrap + ` %s))`, false},
+		{`min by (app) (bytes_over_time({app=~".+"} | logfmt %s))`, false},
+	}
+
+	for _, w := range []struct {
+		name             string
+		start, end, step time.Duration
+	}{
+		{"step smaller than the split interval", 60 * m, 120 * m, m},
+		{"step equal to the split interval", 60 * m, 120 * m, 10 * m},
+		{"step larger than the split interval", 61 * m, 121 * m, 15 * m},
+		{"unaligned start and end", 60*m + 30*time.Second, 75*m + 10*time.Second, m},
+		{"one step", 90 * m, 90 * m, m},
+		{"window shorter than a leg", 90 * m, 92 * m, m},
+	} {
+		for _, q := range queries {
+			for _, rng := range []string{`[30m]`, `[35m]`, `[30m] offset 5m`} {
+				query := strings.ReplaceAll(q.query, "%s", rng)
+				t.Run(fmt.Sprintf("%s/%s", w.name, query), func(t *testing.T) {
+					unsplit, _ := rangeRequestHandler(limits, engine, false, false)
+					expected := doRangeRequest(ctx, t, unsplit, query, at(w.start), at(w.end), w.step)
+
+					handler, backendQueries := rangeRequestHandler(limits, engine, true, true)
+					actual := doRangeRequest(ctx, t, handler, query, at(w.start), at(w.end), w.step)
+
+					requireMatrixInDelta(t, expected, actual)
+					mapped := slices.ContainsFunc(backendQueries(), func(q string) bool { return q != query })
+					require.Equal(t, q.mapped, mapped)
+				})
+			}
+		}
+	}
+}
+
+func Test_RangeVectorSplit_RangeRequestsWithinMaxQueryLookback(t *testing.T) {
+	m := time.Minute
+	now := time.Now().UTC()
+	streams := unevenStreams(12, now.Truncate(m).Add(-5*time.Hour), now.Truncate(m))
+	// The lookback start falls between the entries of two minutes, and between two steps of a
+	// minute, so that it does not matter that the middlewares and the querier each read the
+	// time a little later.
+	lookback := now.Sub(now.Truncate(m).Add(-150*m + 30*time.Second))
+	limits := fakeLimits{
+		maxSeries:           100000,
+		maxQueryParallelism: 8,
+		queryTimeout:        time.Minute,
+		maxQueryLookback:    lookback,
+		splitDuration:       map[string]time.Duration{"tenant": 10 * m},
+	}
+	querier := lookbackQuerier{streams: map[string]logql.MockQuerier{"tenant": logql.NewMockQuerier(1, streams)}, limits: limits}
+	engine := logql.NewEngine(logql.EngineOpts{}, querier, logql.NoLimits, log.NewNopLogger())
+	ctx := user.InjectOrgID(context.Background(), "tenant")
+	lookbackStart := now.Add(-lookback)
+
+	for _, tc := range []struct {
+		name       string
+		query      string
+		start, end time.Time
+		step       time.Duration
+		mapped     bool
+	}{
+		{
+			name:   "legs that share a query",
+			query:  `sum by (app) (count_over_time({app=~".+"}[30m]))`,
+			start:  now.Add(-3 * time.Hour),
+			end:    now,
+			step:   m,
+			mapped: true,
+		},
+		{
+			name:   "legs that share a query with an offset",
+			query:  `sum(rate({app=~".+"}[30m] offset 10m))`,
+			start:  now.Add(-3 * time.Hour),
+			end:    now,
+			step:   m,
+			mapped: true,
+		},
+		{
+			name:   "legs with a split for every step",
+			query:  `sum by (app) (count_over_time({app=~".+"}[30m]))`,
+			start:  now.Add(-3 * time.Hour),
+			end:    now,
+			step:   10 * m,
+			mapped: true,
+		},
+		{
+			name:   "legs that do not share a query, some only before the lookback start",
+			query:  `sum by (app) (count_over_time({app=~".+"}[30m]))`,
+			start:  lookbackStart.Add(90 * time.Second),
+			end:    lookbackStart.Add(210 * time.Second),
+			step:   m,
+			mapped: true,
+		},
+		{
+			name:  "a split for every step without range mapping",
+			query: `sum by (app) (count_over_time({app=~".+"}[5m]))`,
+			start: now.Add(-5 * time.Hour),
+			end:   now,
+			step:  time.Hour,
+		},
+		{
+			name:  "a query that is not range mapped",
+			query: `max by (app) (count_over_time({app=~".+"}[30m]))`,
+			start: now.Add(-3 * time.Hour),
+			end:   now,
+			step:  m,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			unsplit, _ := rangeRequestHandler(limits, engine, false, false)
+			expected := doRangeRequest(ctx, t, unsplit, tc.query, tc.start, tc.end, tc.step)
+			require.NotEmpty(t, expected)
+
+			for _, rangeMapping := range []bool{false, true} {
+				handler, backendQueries := rangeRequestHandler(limits, engine, true, rangeMapping)
+				actual := doRangeRequest(ctx, t, handler, tc.query, tc.start, tc.end, tc.step)
+
+				requireMatrixInDelta(t, expected, actual)
+				mapped := slices.ContainsFunc(backendQueries(), func(q string) bool { return q != tc.query })
+				require.Equal(t, rangeMapping && tc.mapped, mapped)
+			}
+		})
+	}
+}
+
+func Test_mapRangeRequest_MaxRangeMappedPoints(t *testing.T) {
+	limits := fakeLimits{splitDuration: map[string]time.Duration{"tenant": 10 * time.Minute}}
+	ctx := user.InjectOrgID(context.Background(), "tenant")
+	start := time.Unix(0, 0).Add(1000 * time.Hour).UTC()
+	const query = `sum(count_over_time({app="foo"}[7d]))`
+
+	for _, tc := range []struct {
+		name   string
+		length time.Duration
+		mapped bool
+	}{
+		// The 1008 legs share a query that starts 1007 legs before the request, so it returns
+		// 929 + 10070 + 1 points per series.
+		{name: "at the limit", length: 929 * time.Minute, mapped: true},
+		{name: "above the limit", length: 930 * time.Minute},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := &LokiRequest{
+				Query:   query,
+				StartTs: start,
+				EndTs:   start.Add(tc.length),
+				Step:    time.Minute.Milliseconds(),
+				Path:    "/loki/api/v1/query_range",
+				Plan:    testutil.MustPlan(query),
+			}
+			_, _, mapped, err := mapRangeRequest(ctx, []string{"tenant"}, limits, r, nilShardingMetrics, logql.NewMapperStats())
+			require.NoError(t, err)
+			require.Equal(t, tc.mapped, mapped)
+		})
+	}
+}
+
+func Test_RangeVectorSplit_MultiTenantRangeRequestsWithinMaxQueryLookback(t *testing.T) {
+	m := time.Minute
+	now := time.Now().UTC()
+	streams := unevenStreams(6, now.Truncate(m).Add(-5*time.Hour), now.Truncate(m))
+	// The lookback start falls between the entries of two minutes, as in
+	// Test_RangeVectorSplit_RangeRequestsWithinMaxQueryLookback.
+	lookback := now.Sub(now.Truncate(m).Add(-150*m + 30*time.Second))
+	limits := lookbackLimits{
+		fakeLimits: fakeLimits{
+			maxSeries:           100000,
+			maxQueryParallelism: 8,
+			queryTimeout:        time.Minute,
+			splitDuration:       map[string]time.Duration{"a": 10 * m, "b": 10 * m, "c": 10 * m},
+		},
+		lookback: map[string]time.Duration{"a": lookback, "b": 0, "c": lookback},
+	}
+	querier := lookbackQuerier{streams: map[string]logql.MockQuerier{}, limits: limits}
+	for _, id := range []string{"a", "b", "c"} {
+		querier.streams[id] = logql.NewMockQuerier(1, withTenantLabel(streams, id))
+	}
+	engine := logql.NewEngine(logql.EngineOpts{}, querier, logql.NoLimits, log.NewNopLogger())
+	const query = `sum by (tenant) (count_over_time({app=~".+"}[30m]))`
+
+	for _, tc := range []struct {
+		name    string
+		tenants string
+		mapped  bool
+	}{
+		// The queriers read the data of b before the lookback start of a.
+		{name: "tenants with different max query lookbacks", tenants: "a|b"},
+		{name: "tenants with the same max query lookback", tenants: "a|c", mapped: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := user.InjectOrgID(context.Background(), tc.tenants)
+			unsplit, _ := rangeRequestHandler(limits, engine, false, false)
+			expected := doRangeRequest(ctx, t, unsplit, query, now.Add(-3*time.Hour), now, m)
+			require.Len(t, expected, 2)
+
+			for _, rangeMapping := range []bool{false, true} {
+				handler, backendQueries := rangeRequestHandler(limits, engine, true, rangeMapping)
+				actual := doRangeRequest(ctx, t, handler, query, now.Add(-3*time.Hour), now, m)
+
+				requireMatrixInDelta(t, expected, actual)
+				mapped := slices.ContainsFunc(backendQueries(), func(q string) bool { return q != query })
+				require.Equal(t, rangeMapping && tc.mapped, mapped)
+			}
+		})
+	}
+}
+
+// rangeResponse returns a matrix response with one series that has a sample of value(ts) at every
+// step from start to end.
+func rangeResponse(start, end time.Time, step time.Duration, value func(time.Time) float64) *LokiPromResponse {
+	var samples []logproto.LegacySample
+	for ts := start; !ts.After(end); ts = ts.Add(step) {
+		samples = append(samples, logproto.LegacySample{TimestampMs: ts.UnixMilli(), Value: value(ts)})
+	}
+	return &LokiPromResponse{
+		Response: &queryrangebase.PrometheusResponse{
+			Status: loghttp.QueryStatusSuccess,
+			Data: queryrangebase.PrometheusData{
+				ResultType: loghttp.ResultTypeMatrix,
+				Result: []queryrangebase.SampleStream{
+					{
+						Labels:  []logproto.LabelAdapter{{Name: "app", Value: "foo"}},
+						Samples: samples,
+					},
+				},
+			},
+		},
 	}
 }
 

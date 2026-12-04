@@ -239,7 +239,8 @@ func (h *splitByInterval) Do(ctx context.Context, r queryrangebase.Request) (que
 		return nil, httpgrpc.Errorf(http.StatusBadRequest, "%s", err.Error())
 	}
 
-	intervals, enabled := h.splitter.split(time.Now().UTC(), tenantIDs, r)
+	now := time.Now().UTC()
+	intervals, enabled := h.splitter.split(now, tenantIDs, r)
 
 	// skip split by if unset
 	if !enabled {
@@ -251,6 +252,10 @@ func (h *splitByInterval) Do(ctx context.Context, r queryrangebase.Request) (que
 	// no interval should not be processed by the frontend.
 	if len(intervals) == 0 {
 		return h.next.Do(ctx, r)
+	}
+
+	if intervals = h.readingAfterLookbackStart(ctx, tenantIDs, now, intervals); len(intervals) == 0 {
+		return NewEmptyResponse(r)
 	}
 
 	trace.SpanFromContext(ctx).SetAttributes(attribute.Int("n_intervals", len(intervals)))
@@ -292,6 +297,66 @@ func (h *splitByInterval) Do(ctx context.Context, r queryrangebase.Request) (que
 	maxParallelism := MinWeightedParallelism(ctx, tenantIDs, h.configs, h.limits, model.Time(r.GetStart().UnixMilli()), model.Time(r.GetEnd().UnixMilli()))
 	// Process returns the final response; merging it again would reset its split count.
 	return h.Process(ctx, maxParallelism, limit, input, maxSeries)
+}
+
+// readingAfterLookbackStart returns the splits that read data after the lookback start (now
+// minus the max query lookback) of a tenant. The queriers do not read data of a tenant before
+// its lookback start, and reject a split of a metric query that reads only data before it.
+//
+// It keeps a split that reads data of any tenant, so when the tenants have different max
+// query lookbacks, the queriers can still reject a split for a tenant with a later lookback
+// start.
+func (h *splitByInterval) readingAfterLookbackStart(ctx context.Context, tenantIDs []string, now time.Time, splits []queryrangebase.Request) []queryrangebase.Request {
+	lookbackCapture := func(id string) time.Duration { return h.limits.MaxQueryLookback(ctx, id) }
+	maxQueryLookback := validation.MaxDurationOrZeroPerTenant(tenantIDs, lookbackCapture)
+	if maxQueryLookback <= 0 {
+		return splits
+	}
+	lookbackStart := now.Add(-maxQueryLookback)
+
+	reading := make([]queryrangebase.Request, 0, len(splits))
+	for _, split := range splits {
+		if end, ok := metricReadEnd(split); !ok || !end.Before(lookbackStart) {
+			reading = append(reading, split)
+		}
+	}
+	return reading
+}
+
+// metricReadEnd returns the end of the data that the metric range request r reads: the end of r
+// minus the smallest offset of its range aggregations. It returns false when r is not a metric
+// range request.
+func metricReadEnd(r queryrangebase.Request) (time.Time, bool) {
+	req, ok := r.(*LokiRequest)
+	if !ok {
+		return time.Time{}, false
+	}
+	expr, err := planExpr(req.Plan, req.Query)
+	if err != nil {
+		return time.Time{}, false
+	}
+	sampleExpr, ok := expr.(syntax.SampleExpr)
+	if !ok {
+		return time.Time{}, false
+	}
+
+	var (
+		offset time.Duration
+		found  bool
+	)
+	sampleExpr.Walk(func(e syntax.Expr) bool {
+		if rng, ok := e.(*syntax.RangeAggregationExpr); ok {
+			if !found || rng.Left.Offset < offset {
+				offset = rng.Left.Offset
+			}
+			found = true
+		}
+		return true
+	})
+	if !found {
+		return time.Time{}, false
+	}
+	return req.EndTs.Add(-offset), true
 }
 
 func allLokiResponses(responses []queryrangebase.Response) bool {

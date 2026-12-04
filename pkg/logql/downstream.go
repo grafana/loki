@@ -559,17 +559,15 @@ func (ev *DownstreamEvaluator) NewStepEvaluator(
 		return NewResultStepEvaluator(results[0], params)
 
 	case *ConcatSampleExpr:
-		cur := e
-		var queries []DownstreamQuery
-		for cur != nil {
-			qry := DownstreamQuery{
-				Params: ParamsWithExpressionOverride{
-					Params:             ParamOverridesFromShard(params, cur.shard),
-					ExpressionOverride: cur.SampleExpr,
-				},
+		queries := concatQueries(e, params)
+
+		if GetRangeType(params) == RangeType {
+			if xs, ok, err := ev.sharedOffsetStepEvaluators(ctx, queries, params); ok {
+				if err != nil {
+					return nil, err
+				}
+				return NewConcatStepEvaluator(xs), nil
 			}
-			queries = append(queries, qry)
-			cur = cur.next
 		}
 
 		acc := NewBufferedAccumulator(len(queries))

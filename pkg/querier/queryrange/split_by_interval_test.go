@@ -1005,7 +1005,7 @@ func Test_splitMetricQuery(t *testing.T) {
 			splitInterval: 3 * time.Hour,
 		},
 
-		// step larger than split interval
+		// step larger than split interval: every step gets a split of its own
 		{
 			input: &LokiRequest{
 				StartTs: time.Unix(0, 0),
@@ -1016,30 +1016,36 @@ func Test_splitMetricQuery(t *testing.T) {
 			expected: []queryrangebase.Request{
 				&LokiRequest{
 					StartTs: time.Unix(0, 0),
-					EndTs:   time.Unix(6*3600, 0),
+					EndTs:   time.Unix(0, 0),
 					Step:    6 * 3600 * seconds,
 					Query:   shortRange,
 				},
 				&LokiRequest{
 					StartTs: time.Unix(6*3600, 0),
-					EndTs:   time.Unix(12*3600, 0),
+					EndTs:   time.Unix(6*3600, 0),
 					Step:    6 * 3600 * seconds,
 					Query:   shortRange,
 				},
 				&LokiRequest{
 					StartTs: time.Unix(12*3600, 0),
-					EndTs:   time.Unix(18*3600, 0),
+					EndTs:   time.Unix(12*3600, 0),
 					Step:    6 * 3600 * seconds,
 					Query:   shortRange,
 				},
 				&LokiRequest{
 					StartTs: time.Unix(18*3600, 0),
-					EndTs:   time.Unix(24*3600, 0),
+					EndTs:   time.Unix(18*3600, 0),
 					Step:    6 * 3600 * seconds,
 					Query:   shortRange,
 				},
 				&LokiRequest{
 					StartTs: time.Unix(24*3600, 0),
+					EndTs:   time.Unix(24*3600, 0),
+					Step:    6 * 3600 * seconds,
+					Query:   shortRange,
+				},
+				&LokiRequest{
+					StartTs: time.Unix(30*3600, 0),
 					EndTs:   time.Unix(30*3600, 0),
 					Step:    6 * 3600 * seconds,
 					Query:   shortRange,
@@ -1057,8 +1063,62 @@ func Test_splitMetricQuery(t *testing.T) {
 			expected: []queryrangebase.Request{
 				&LokiRequest{
 					StartTs: time.Unix(0, 0),
+					EndTs:   time.Unix(0, 0),
+					Step:    6 * 3600 * seconds,
+					Query:   shortRange,
+				},
+				&LokiRequest{
+					StartTs: time.Unix(6*3600, 0),
 					EndTs:   time.Unix(6*3600, 0),
 					Step:    6 * 3600 * seconds,
+					Query:   shortRange,
+				},
+			},
+			splitInterval: 15 * time.Minute,
+		},
+		// step equal to split interval: no two splits evaluate the same step
+		{
+			input: &LokiRequest{
+				StartTs: time.Unix(0, 0),
+				EndTs:   time.Unix(2*3600, 0),
+				Step:    3600 * seconds,
+				Query:   shortRange,
+			},
+			expected: []queryrangebase.Request{
+				&LokiRequest{
+					StartTs: time.Unix(0, 0),
+					EndTs:   time.Unix(0, 0),
+					Step:    3600 * seconds,
+					Query:   shortRange,
+				},
+				&LokiRequest{
+					StartTs: time.Unix(3600, 0),
+					EndTs:   time.Unix(3600, 0),
+					Step:    3600 * seconds,
+					Query:   shortRange,
+				},
+				&LokiRequest{
+					StartTs: time.Unix(2*3600, 0),
+					EndTs:   time.Unix(2*3600, 0),
+					Step:    3600 * seconds,
+					Query:   shortRange,
+				},
+			},
+			splitInterval: time.Hour,
+		},
+		// a single step whose step is larger than the split interval still gets a split
+		{
+			input: &LokiRequest{
+				StartTs: time.Unix(3600, 0),
+				EndTs:   time.Unix(3600, 0),
+				Step:    3600 * seconds,
+				Query:   shortRange,
+			},
+			expected: []queryrangebase.Request{
+				&LokiRequest{
+					StartTs: time.Unix(3600, 0),
+					EndTs:   time.Unix(3600, 0),
+					Step:    3600 * seconds,
 					Query:   shortRange,
 				},
 			},
@@ -2319,6 +2379,121 @@ func BenchmarkSplitByInterval(b *testing.B) {
 					b.Fatal(err)
 				}
 			}
+		})
+	}
+}
+
+func Test_metricReadEnd(t *testing.T) {
+	end := time.Unix(0, 0).Add(10 * time.Hour).UTC()
+	rangeRequest := func(query string) *LokiRequest {
+		return &LokiRequest{
+			Query:   query,
+			StartTs: end.Add(-time.Hour),
+			EndTs:   end,
+			Step:    time.Minute.Milliseconds(),
+			Plan:    testutil.MustPlan(query),
+		}
+	}
+
+	for _, tc := range []struct {
+		name    string
+		req     queryrangebase.Request
+		readEnd time.Time
+		ok      bool
+	}{
+		{
+			name:    "range aggregation",
+			req:     rangeRequest(`sum(count_over_time({app="foo"}[5m]))`),
+			readEnd: end,
+			ok:      true,
+		},
+		{
+			name:    "range aggregation with an offset",
+			req:     rangeRequest(`sum(count_over_time({app="foo"}[5m] offset 10m))`),
+			readEnd: end.Add(-10 * time.Minute),
+			ok:      true,
+		},
+		{
+			// The split still reads data of the range aggregation with the smallest offset.
+			name:    "range aggregations with different offsets",
+			req:     rangeRequest(`sum(count_over_time({app="foo"}[5m] offset 1h)) - sum(count_over_time({app="foo"}[5m] offset 10m))`),
+			readEnd: end.Add(-10 * time.Minute),
+			ok:      true,
+		},
+		{
+			name: "log query",
+			req:  rangeRequest(`{app="foo"}`),
+		},
+		{
+			name: "instant request",
+			req: &LokiInstantRequest{
+				Query:  `sum(count_over_time({app="foo"}[5m]))`,
+				TimeTs: end,
+				Plan:   testutil.MustPlan(`sum(count_over_time({app="foo"}[5m]))`),
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			readEnd, ok := metricReadEnd(tc.req)
+			require.Equal(t, tc.ok, ok)
+			require.Equal(t, tc.readEnd, readEnd)
+		})
+	}
+}
+
+// lookbackLimits are fakeLimits with a max query lookback per tenant.
+type lookbackLimits struct {
+	fakeLimits
+	lookback map[string]time.Duration
+}
+
+func (l lookbackLimits) MaxQueryLookback(_ context.Context, id string) time.Duration {
+	return l.lookback[id]
+}
+
+func Test_splitByInterval_readingAfterLookbackStart(t *testing.T) {
+	now := time.Unix(0, 0).Add(100 * time.Hour).UTC()
+	split := func(query string, ago time.Duration) *LokiRequest {
+		return &LokiRequest{
+			Query:   query,
+			StartTs: now.Add(-ago - 10*time.Minute),
+			EndTs:   now.Add(-ago),
+			Step:    time.Minute.Milliseconds(),
+			Plan:    testutil.MustPlan(query),
+		}
+	}
+	const metric = `sum(count_over_time({app="foo"}[5m]))`
+	splits := []queryrangebase.Request{
+		split(metric, 3*time.Hour),
+		split(`{app="foo"}`, 3*time.Hour),
+		split(metric, 90*time.Minute),
+		split(metric, 30*time.Minute),
+	}
+	h := &splitByInterval{limits: lookbackLimits{lookback: map[string]time.Duration{
+		"a": time.Hour,
+		"b": 0,
+		"c": time.Hour,
+		"d": 2 * time.Hour,
+	}}}
+
+	for _, tc := range []struct {
+		tenants []string
+		// kept are the indexes of the splits that are kept.
+		kept []int
+	}{
+		{tenants: []string{"a"}, kept: []int{1, 3}},
+		{tenants: []string{"b"}, kept: []int{0, 1, 2, 3}},
+		{tenants: []string{"a", "c"}, kept: []int{1, 3}},
+		// A tenant reads the data of a split until its own lookback start.
+		{tenants: []string{"a", "d"}, kept: []int{1, 2, 3}},
+		{tenants: []string{"a", "b"}, kept: []int{0, 1, 2, 3}},
+	} {
+		t.Run(fmt.Sprint(tc.tenants), func(t *testing.T) {
+			var expected []queryrangebase.Request
+			for _, i := range tc.kept {
+				expected = append(expected, splits[i])
+			}
+			require.Equal(t, expected, h.readingAfterLookbackStart(context.Background(), tc.tenants, now, splits))
 		})
 	}
 }
