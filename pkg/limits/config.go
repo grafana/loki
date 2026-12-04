@@ -3,6 +3,7 @@ package limits
 import (
 	"errors"
 	"flag"
+	"math"
 	"time"
 
 	"github.com/grafana/dskit/ring"
@@ -153,6 +154,11 @@ func (cfg *Config) Validate() error {
 	if cfg.NumPartitions <= 0 {
 		return errors.New("num partitions must be greater than 0")
 	}
+
+	if cfg.NumPartitions > math.MaxInt32 {
+		return errors.New("num partitions must fit in a signed 32-bit integer")
+	}
+
 	if cfg.ConsumerGroup == "" {
 		return errors.New("consumer group must be set")
 	}

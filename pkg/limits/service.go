@@ -15,7 +15,10 @@ import (
 	"github.com/grafana/dskit/services"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
+	"github.com/twmb/franz-go/pkg/kadm"
+	"github.com/twmb/franz-go/pkg/kerr"
 	"github.com/twmb/franz-go/pkg/kgo"
+	"github.com/twmb/franz-go/pkg/kmsg"
 
 	"github.com/grafana/loki/v3/pkg/distributor/shardstreams"
 	"github.com/grafana/loki/v3/pkg/kafka/client"
@@ -35,6 +38,8 @@ const (
 	// [Service.CheckReady].
 	partitionReadinessWaitAssignPeriod = 30 * time.Second
 )
+
+const metadataTopicStartupTimeout = 30 * time.Second
 
 // Reasons for the stream eviction metrics.
 const (
@@ -134,8 +139,7 @@ func New(cfg Config, limits Limits, logger log.Logger, reg prometheus.Registerer
 	// Create a copy of the config to modify the topic
 	kCfg := cfg.KafkaConfig
 	kCfg.Topic = cfg.Topic
-	kCfg.AutoCreateTopicEnabled = true
-	kCfg.AutoCreateTopicDefaultPartitions = cfg.NumPartitions
+	kCfg.AutoCreateTopicEnabled = false
 	offsetManager, err := partition.NewKafkaOffsetManager(
 		kCfg,
 		cfg.ConsumerGroup,
@@ -370,6 +374,10 @@ func (s *Service) starting(ctx context.Context) (err error) {
 			_ = services.StopAndAwaitTerminated(context.Background(), s.lifecycler)
 		}
 	}()
+	if err = s.ensureMetadataTopic(ctx); err != nil {
+		return err
+	}
+
 	// pass new context to lifecycler, so that it doesn't stop automatically when IngestLimits's service context is done
 	err = s.lifecycler.StartAsync(context.Background())
 	if err != nil {
@@ -379,6 +387,45 @@ func (s *Service) starting(ctx context.Context) (err error) {
 	if err != nil {
 		return err
 	}
+	return nil
+}
+
+func (s *Service) ensureMetadataTopic(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, metadataTopicStartupTimeout)
+	defer cancel()
+
+	admin := kadm.NewClient(s.kafkaReader)
+	const defaultReplicationFactor = -1
+	_, err := admin.CreateTopic(ctx, int32(s.cfg.NumPartitions), defaultReplicationFactor, nil, s.cfg.Topic)
+	if err == nil {
+		return nil
+	}
+
+	if !errors.Is(err, kerr.TopicAlreadyExists) {
+		return fmt.Errorf("create metadata topic %q with %d partitions: %w", s.cfg.Topic, s.cfg.NumPartitions, err)
+	}
+
+	req := kmsg.NewPtrMetadataRequest()
+	req.Topics = []kmsg.MetadataRequestTopic{{Topic: &s.cfg.Topic}}
+
+	resp, err := req.RequestWith(ctx, s.kafkaReader)
+	if err != nil {
+		return fmt.Errorf("describe metadata topic %q: %w", s.cfg.Topic, err)
+	}
+
+	if len(resp.Topics) != 1 || resp.Topics[0].Topic == nil || *resp.Topics[0].Topic != s.cfg.Topic {
+		return fmt.Errorf("metadata topic %q is missing from the Kafka response", s.cfg.Topic)
+	}
+
+	topic := resp.Topics[0]
+	if err := kerr.ErrorForCode(topic.ErrorCode); err != nil {
+		return fmt.Errorf("describe metadata topic %q: %w", s.cfg.Topic, err)
+	}
+
+	if actual := len(topic.Partitions); actual != s.cfg.NumPartitions {
+		return fmt.Errorf("metadata topic %q has %d partitions, expected %d", s.cfg.Topic, actual, s.cfg.NumPartitions)
+	}
+
 	return nil
 }
 
