@@ -36,10 +36,19 @@ type DefaultMultiTenantManager struct {
 
 	mapper *mapper
 
-	// Structs for holding per-user Prometheus rules Managers
-	// and a corresponding metrics struct
-	userManagerMtx     sync.Mutex
-	userManagers       map[string]RulesManager
+	// syncMtx serialises calls to SyncRuleGroups. It is held for the whole
+	// sync, including the calls to RulesManager.Update, which can be slow.
+	syncMtx sync.Mutex
+
+	// userManagerMtx protects userManagers and stopped. It is only held while
+	// reading or changing the map, never across RulesManager.Update or
+	// RulesManager.Stop, so a slow update for one tenant doesn't block
+	// GetRules for the others.
+	userManagerMtx sync.RWMutex
+	userManagers   map[string]RulesManager
+	// stopped is set by Stop. Once it is set, no new managers are created.
+	stopped bool
+
 	userManagerMetrics *ManagerMetrics
 
 	// Per-user notifiers with separate queues.
@@ -109,29 +118,77 @@ func NewDefaultMultiTenantManager(cfg Config, managerFactory ManagerFactory, reg
 func (r *DefaultMultiTenantManager) SyncRuleGroups(ctx context.Context, ruleGroups map[string]rulespb.RuleGroupList) {
 	// A lock is taken to ensure if this function is called concurrently, then each call
 	// returns after the call map files and check for updates
-	r.userManagerMtx.Lock()
-	defer r.userManagerMtx.Unlock()
+	r.syncMtx.Lock()
+	defer r.syncMtx.Unlock()
+
+	if r.isStopped() {
+		return
+	}
 
 	for userID, ruleGroup := range ruleGroups {
 		r.syncRulesToManager(ctx, userID, ruleGroup)
 	}
 
 	// Check for deleted users and remove them
+	removed := map[string]RulesManager{}
+	r.userManagerMtx.Lock()
 	for userID, mngr := range r.userManagers {
 		if _, exists := ruleGroups[userID]; !exists {
-			go mngr.Stop()
+			removed[userID] = mngr
 			delete(r.userManagers, userID)
-
-			r.mapper.cleanupUser(userID)
-			r.lastReloadSuccessful.DeleteLabelValues(userID)
-			r.lastReloadSuccessfulTimestamp.DeleteLabelValues(userID)
-			r.configUpdatesTotal.DeleteLabelValues(userID)
-			r.userManagerMetrics.RemoveUserRegistry(userID)
-			level.Info(r.logger).Log("msg", "deleted rule manager and local rule files", "user", userID)
 		}
 	}
-
 	r.managersTotal.Set(float64(len(r.userManagers)))
+	r.userManagerMtx.Unlock()
+
+	for userID, mngr := range removed {
+		go mngr.Stop()
+
+		r.mapper.cleanupUser(userID)
+		r.lastReloadSuccessful.DeleteLabelValues(userID)
+		r.lastReloadSuccessfulTimestamp.DeleteLabelValues(userID)
+		r.configUpdatesTotal.DeleteLabelValues(userID)
+		r.userManagerMetrics.RemoveUserRegistry(userID)
+		level.Info(r.logger).Log("msg", "deleted rule manager and local rule files", "user", userID)
+	}
+}
+
+func (r *DefaultMultiTenantManager) isStopped() bool {
+	r.userManagerMtx.RLock()
+	defer r.userManagerMtx.RUnlock()
+	return r.stopped
+}
+
+func (r *DefaultMultiTenantManager) getManager(user string) (RulesManager, bool) {
+	r.userManagerMtx.RLock()
+	defer r.userManagerMtx.RUnlock()
+	mngr, exists := r.userManagers[user]
+	return mngr, exists
+}
+
+// createManager creates and starts a manager for the user and adds it to
+// userManagers. It returns false without creating anything if Stop has run.
+func (r *DefaultMultiTenantManager) createManager(ctx context.Context, user string) (RulesManager, bool, error) {
+	// Hold the lock while creating the manager, so Stop can't run in between
+	// the stopped check and the insert. Creating a manager is cheap. It
+	// doesn't load or evaluate any rules.
+	r.userManagerMtx.Lock()
+	defer r.userManagerMtx.Unlock()
+
+	if r.stopped {
+		return nil, false, nil
+	}
+
+	manager, err := r.newManager(ctx, user)
+	if err != nil {
+		return nil, false, err
+	}
+	// manager.Run() starts running the manager and blocks until Stop() is called.
+	// Hence run it as another goroutine.
+	go manager.Run()
+	r.userManagers[user] = manager
+	r.managersTotal.Set(float64(len(r.userManagers)))
+	return manager, true, nil
 }
 
 // syncRulesToManager maps the rule files to disk, detects any changes and will create/update the
@@ -146,23 +203,27 @@ func (r *DefaultMultiTenantManager) syncRulesToManager(ctx context.Context, user
 		return
 	}
 
-	manager, exists := r.userManagers[user]
+	manager, exists := r.getManager(user)
 	if !exists || update {
 		level.Debug(r.logger).Log("msg", "updating rules", "user", user)
 		r.configUpdatesTotal.WithLabelValues(user).Inc()
 		if !exists {
 			level.Debug(r.logger).Log("msg", "creating rule manager for user", "user", user)
-			manager, err = r.newManager(ctx, user)
+			var created bool
+			manager, created, err = r.createManager(ctx, user)
 			if err != nil {
 				r.lastReloadSuccessful.WithLabelValues(user).Set(0)
 				level.Error(r.logger).Log("msg", "unable to create rule manager", "user", user, "err", err)
 				return
 			}
-			// manager.Run() starts running the manager and blocks until Stop() is called.
-			// Hence run it as another goroutine.
-			go manager.Run()
-			r.userManagers[user] = manager
+			if !created {
+				level.Debug(r.logger).Log("msg", "not creating rule manager, the multi-tenant manager is stopped", "user", user)
+				return
+			}
 		}
+		// Update can take a long time, for example while rule groups wait
+		// for alert state to be restored. It must run without
+		// userManagerMtx held.
 		err = manager.Update(r.cfg.EvaluationInterval, files, r.cfg.ExternalLabels, r.cfg.ExternalURL.String(), nil)
 		if err != nil {
 			r.lastReloadSuccessful.WithLabelValues(user).Set(0)
@@ -254,16 +315,27 @@ func (r *DefaultMultiTenantManager) getOrCreateNotifier(userID string) (*notifie
 }
 
 func (r *DefaultMultiTenantManager) GetRules(userID string) []*promRules.Group {
-	var groups []*promRules.Group
-	r.userManagerMtx.Lock()
-	if mngr, exists := r.userManagers[userID]; exists {
-		groups = mngr.RuleGroups()
+	mngr, exists := r.getManager(userID)
+	if !exists {
+		return nil
 	}
-	r.userManagerMtx.Unlock()
-	return groups
+	// RuleGroups takes the manager's own lock, so it can still wait for an
+	// Update that is running for this user. It doesn't block other users.
+	return mngr.RuleGroups()
 }
 
 func (r *DefaultMultiTenantManager) Stop() {
+	// Mark the manager as stopped before stopping the notifiers, so a sync
+	// running at the same time can't create a new manager, or a new notifier,
+	// after this point.
+	r.userManagerMtx.Lock()
+	r.stopped = true
+	managers := make(map[string]RulesManager, len(r.userManagers))
+	for user, manager := range r.userManagers {
+		managers[user] = manager
+	}
+	r.userManagerMtx.Unlock()
+
 	r.notifiersMtx.Lock()
 	for _, n := range r.notifiers {
 		n.stop()
@@ -272,8 +344,7 @@ func (r *DefaultMultiTenantManager) Stop() {
 
 	level.Info(r.logger).Log("msg", "stopping user managers")
 	wg := sync.WaitGroup{}
-	r.userManagerMtx.Lock()
-	for user, manager := range r.userManagers {
+	for user, manager := range managers {
 		level.Debug(r.logger).Log("msg", "shutting down user  manager", "user", user)
 		wg.Add(1)
 		go func(manager RulesManager, user string) {
@@ -283,7 +354,6 @@ func (r *DefaultMultiTenantManager) Stop() {
 		}(manager, user)
 	}
 	wg.Wait()
-	r.userManagerMtx.Unlock()
 	level.Info(r.logger).Log("msg", "all user managers stopped")
 
 	// cleanup user rules directories
