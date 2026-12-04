@@ -8,6 +8,7 @@ import (
 	"io"
 	"log"
 	"os"
+	"strings"
 	"sync"
 	"time"
 
@@ -22,6 +23,7 @@ import (
 	"github.com/grafana/loki/v3/pkg/loghttp"
 	"github.com/grafana/loki/v3/pkg/logproto"
 	"github.com/grafana/loki/v3/pkg/logql"
+	logqlerr "github.com/grafana/loki/v3/pkg/logql/errors"
 	"github.com/grafana/loki/v3/pkg/loki"
 	"github.com/grafana/loki/v3/pkg/storage"
 	chunk "github.com/grafana/loki/v3/pkg/storage/chunk/client"
@@ -34,7 +36,10 @@ import (
 	"github.com/grafana/loki/v3/pkg/validation"
 )
 
-const schemaConfigFilename = "schemaconfig"
+const (
+	schemaConfigFilename = "schemaconfig"
+	stdinSelector        = `{source="logcli"}`
+)
 
 // Query contains all necessary fields to execute instant and range queries and print the results.
 type Query struct {
@@ -82,6 +87,25 @@ type Query struct {
 	// If MergeParts is false, this parameter has no effect, part files will be kept.
 	// Otherwise, if this is true, the part files will not be deleted once they have been merged.
 	KeepParts bool
+
+	addedStdinSelector bool
+}
+
+// AddStdinSelector supplies the file client's stream selector for a stdin range
+// query that starts with a pipeline or a negated line filter.
+func (q *Query) AddStdinSelector() {
+	trimmed := strings.TrimSpace(q.QueryString)
+	if strings.HasPrefix(trimmed, "|") || strings.HasPrefix(trimmed, "!") {
+		q.QueryString = stdinSelector + q.QueryString
+		q.addedStdinSelector = true
+	}
+}
+
+func (q *Query) adjustStdinParseError(err error) error {
+	if parseErr, ok := err.(logqlerr.ParseError); ok && q.addedStdinSelector {
+		return parseErr.WithoutFirstLinePrefix(len(stdinSelector))
+	}
+	return err
 }
 
 // DoQuery executes the query and prints out the results
@@ -92,7 +116,7 @@ func (q *Query) DoQuery(c client.Client, out output.LogOutput, statistics bool) 
 			orgID = "fake"
 		}
 		if err := q.DoLocalQuery(out, statistics, orgID, q.FetchSchemaFromStorage); err != nil {
-			return fmt.Errorf("query failed: %w", err)
+			return fmt.Errorf("query failed: %w", q.adjustStdinParseError(err))
 		}
 		return nil
 	}
@@ -163,7 +187,7 @@ func (q *Query) DoQuery(c client.Client, out output.LogOutput, statistics bool) 
 			}
 			resp, err = c.QueryRange(q.QueryString, bs, start, end, d, q.Step, q.Interval, q.Quiet)
 			if err != nil {
-				return fmt.Errorf("query failed: %w", err)
+				return fmt.Errorf("query failed: %w", q.adjustStdinParseError(err))
 			}
 			if q.ShowWarnings {
 				result.PrintWarnings(resp.Warnings)
