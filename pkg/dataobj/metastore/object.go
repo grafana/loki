@@ -755,7 +755,7 @@ func (m *ObjectMetastore) openIndexObjects(ctx context.Context, entries []IndexE
 			if err != nil {
 				return fmt.Errorf("prepare obj %s: %w", entry.Path, err)
 			}
-			objects[i] = indexObject{obj: obj, shardBuckets: entry.ShardBuckets}
+			objects[i] = indexObject{obj: obj, path: entry.Path, shardBuckets: entry.ShardBuckets}
 			return nil
 		})
 	}

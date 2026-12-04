@@ -84,6 +84,8 @@ func (r Row) LabelRow() LabelRow {
 		StreamIDBitmap: memory.BitmapFrom(r.StreamIDBitmap, 8*len(r.StreamIDBitmap), 0),
 		MinNS:          r.MinTimestamp,
 		MaxNS:          r.MaxTimestamp,
+		MinShardBucket: r.MinShardBucket,
+		MaxShardBucket: r.MaxShardBucket,
 	}
 }
 

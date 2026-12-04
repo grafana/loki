@@ -2,6 +2,7 @@ package postings_test
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"testing"
 	"time"
@@ -26,6 +27,25 @@ func TestCompileMatcher_PreservesMatcherAndCompilesRegex(t *testing.T) {
 }
 
 func TestScanner_ForEachMatchingLabelRow(t *testing.T) {
+	t.Run("stops at the first row and returns the error of the callback", func(t *testing.T) {
+		secs, closer := buildLabelBloomSection(t, []labelPosting{
+			{name: "env", value: "prod", streamID: 1, obj: "/o", section: 0, minTs: 10, maxTs: 20},
+			{name: "env", value: "dev", streamID: 2, obj: "/o", section: 0, minTs: 30, maxTs: 40},
+		}, nil)
+		defer closer()
+		cms := compileAllT(t, labels.MustNewMatcher(labels.MatchRegexp, "env", "prod|dev"))
+		scanner := scannerFactory(t.Context(), t, cms, nil, nil)(secs[0])
+		calls := 0
+
+		err := scanner.ForEachMatchingLabelRow(t.Context(), func(postings.LabelRow, int) error {
+			calls++
+			return errors.New("callback failed")
+		})
+
+		require.EqualError(t, err, "callback failed")
+		require.Equal(t, 1, calls)
+	})
+
 	t.Run("reports the rows whose value satisfies the matcher", func(t *testing.T) {
 		secs, closer := buildLabelBloomSection(t, []labelPosting{
 			{name: "env", value: "prod", streamID: 1, obj: "/o", section: 0, minTs: 10, maxTs: 20},
@@ -141,6 +161,21 @@ func TestScanner_ForEachMatchingLabelRow(t *testing.T) {
 		require.ElementsMatch(t, []matchedRow{{LabelRow: wantRow("env", "prod", 10, 40, 1, 70), matcherIndex: 0}}, rows)
 	})
 
+	t.Run("reports the shard bucket span of the row", func(t *testing.T) {
+		secs, closer := buildLabelBloomSection(t, []labelPosting{
+			{name: "env", value: "prod", streamID: 1, obj: "/o", section: 0, minTs: 10, maxTs: 20, shardBuckets: 16, shardBucket: 2},
+			{name: "env", value: "prod", streamID: 2, obj: "/o", section: 0, minTs: 10, maxTs: 20, shardBuckets: 16, shardBucket: 5},
+		}, nil)
+		defer closer()
+		cms := compileAllT(t, labels.MustNewMatcher(labels.MatchEqual, "env", "prod"))
+
+		rows := matchedLabelRows(t, secs, cms)
+
+		require.Len(t, rows, 1)
+		require.Equal(t, uint32(2), rows[0].MinShardBucket)
+		require.Equal(t, uint32(5), rows[0].MaxShardBucket)
+	})
+
 	t.Run("returns an error when the readers were built without matchers", func(t *testing.T) {
 		secs, closer := buildLabelBloomSection(t, []labelPosting{
 			{name: "env", value: "prod", streamID: 1, obj: "/o", section: 0, minTs: 10, maxTs: 20},
@@ -148,7 +183,7 @@ func TestScanner_ForEachMatchingLabelRow(t *testing.T) {
 		defer closer()
 		scanner := scannerFactory(t.Context(), t, nil, nil, nil)(secs[0])
 
-		err := scanner.ForEachMatchingLabelRow(t.Context(), func(postings.LabelRow, int) {})
+		err := scanner.ForEachMatchingLabelRow(t.Context(), func(postings.LabelRow, int) error { return nil })
 
 		require.EqualError(t, err, "match labels reader not provided")
 	})
@@ -159,19 +194,37 @@ func TestScanner_ForEachMatchingLabelRow(t *testing.T) {
 		}, nil)
 		defer closer()
 		cms := compileAllT(t, labels.MustNewMatcher(labels.MatchEqual, "env", "prod"))
-		readers, err := postings.NewScannerReaders(secs[0], cms, nil, nil, nil, nil, nil)
+		readers, err := postings.NewScannerReaders(secs[0], cms, nil, nil, nil, nil, nil, false)
 		require.NoError(t, err)
 		require.NoError(t, readers.Open(t.Context()))
 		t.Cleanup(func() { require.NoError(t, readers.Close()) })
 		scanner := postings.NewScanner(secs[0], &postings.ScannerReaders{MatchLabels: readers.MatchLabels})
 
-		err = scanner.ForEachMatchingLabelRow(t.Context(), func(postings.LabelRow, int) {})
+		err = scanner.ForEachMatchingLabelRow(t.Context(), func(postings.LabelRow, int) error { return nil })
 
 		require.EqualError(t, err, "match labels reader has no matchers")
 	})
 }
 
 func TestScanner_ForEachLabelRow(t *testing.T) {
+	t.Run("stops at the first row and returns the error of the callback", func(t *testing.T) {
+		secs, closer := buildLabelBloomSection(t, []labelPosting{
+			{name: "env", value: "prod", streamID: 1, obj: "/o", section: 0, minTs: 10, maxTs: 20},
+			{name: "env", value: "dev", streamID: 2, obj: "/o", section: 0, minTs: 30, maxTs: 40},
+		}, nil)
+		defer closer()
+		scanner := scannerFactory(t.Context(), t, nil, filtersNamed(t, "env"), nil)(secs[0])
+		calls := 0
+
+		err := scanner.ForEachLabelRow(t.Context(), func(postings.LabelRow) error {
+			calls++
+			return errors.New("callback failed")
+		})
+
+		require.EqualError(t, err, "callback failed")
+		require.Equal(t, 1, calls)
+	})
+
 	t.Run("reports the rows of every value of the name of a filter", func(t *testing.T) {
 		secs, closer := buildLabelBloomSection(t, []labelPosting{
 			{name: "env", value: "prod", streamID: 1, obj: "/o", section: 0, minTs: 10, maxTs: 20},
@@ -242,6 +295,20 @@ func TestScanner_ForEachLabelRow(t *testing.T) {
 		require.ElementsMatch(t, []postings.LabelRow{wantRow("env", "prod", 10, 40, 1, 70)}, rows)
 	})
 
+	t.Run("reports the shard bucket span of the row", func(t *testing.T) {
+		secs, closer := buildLabelBloomSection(t, []labelPosting{
+			{name: "env", value: "prod", streamID: 1, obj: "/o", section: 0, minTs: 10, maxTs: 20, shardBuckets: 16, shardBucket: 3},
+			{name: "env", value: "prod", streamID: 2, obj: "/o", section: 0, minTs: 10, maxTs: 20, shardBuckets: 16, shardBucket: 9},
+		}, nil)
+		defer closer()
+
+		rows := labelRows(t, secs, "env")
+
+		require.Len(t, rows, 1)
+		require.Equal(t, uint32(3), rows[0].MinShardBucket)
+		require.Equal(t, uint32(9), rows[0].MaxShardBucket)
+	})
+
 	t.Run("returns an error when the readers were built without filters", func(t *testing.T) {
 		secs, closer := buildLabelBloomSection(t, []labelPosting{
 			{name: "env", value: "prod", streamID: 1, obj: "/o", section: 0, minTs: 10, maxTs: 20},
@@ -249,7 +316,7 @@ func TestScanner_ForEachLabelRow(t *testing.T) {
 		defer closer()
 		scanner := scannerFactory(t.Context(), t, nil, nil, nil)(secs[0])
 
-		err := scanner.ForEachLabelRow(t.Context(), func(postings.LabelRow) {})
+		err := scanner.ForEachLabelRow(t.Context(), func(postings.LabelRow) error { return nil })
 
 		require.EqualError(t, err, "label streams reader not provided")
 	})
@@ -271,7 +338,7 @@ func compileAllT(t *testing.T, matchers ...*labels.Matcher) []postings.CompiledM
 func scannerFactory(ctx context.Context, t *testing.T, matchers []postings.CompiledMatcher, filters []postings.CompiledMatcher, predicates []*labels.Matcher) func(*postings.Section) *postings.Scanner {
 	t.Helper()
 	return func(sec *postings.Section) *postings.Scanner {
-		readers, err := postings.NewScannerReaders(sec, matchers, filters, predicates, nil, nil, nil)
+		readers, err := postings.NewScannerReaders(sec, matchers, filters, predicates, nil, nil, nil, true)
 		require.NoError(t, err)
 		require.NoError(t, readers.Open(ctx))
 		t.Cleanup(func() { require.NoError(t, readers.Close()) })
@@ -475,7 +542,7 @@ func TestNewScannerReaders_PredicateNames(t *testing.T) {
 			_, err := postings.NewScannerReaders(sec, nil, nil, []*labels.Matcher{
 				labels.MustNewMatcher(labels.MatchEqual, "app", "foo"),
 				labels.MustNewMatcher(labels.MatchEqual, "app", "bar"),
-			}, nil, nil, nil)
+			}, nil, nil, nil, false)
 
 			require.EqualError(t, err, `duplicate equal-predicate name "app" ("foo", "bar"); PredicateBloomHits assumes distinct names`)
 		}
@@ -486,7 +553,7 @@ func TestNewScannerReaders_PredicateNames(t *testing.T) {
 			_, err := postings.NewScannerReaders(sec, nil, nil, []*labels.Matcher{
 				labels.MustNewMatcher(labels.MatchEqual, "trace_id", "abc"),
 				labels.MustNewMatcher(labels.MatchEqual, "trace_id", ""),
-			}, nil, nil, nil)
+			}, nil, nil, nil, false)
 
 			require.NoError(t, err)
 		}
@@ -496,7 +563,7 @@ func TestNewScannerReaders_PredicateNames(t *testing.T) {
 		for _, sec := range secs {
 			readers, err := postings.NewScannerReaders(sec, nil, nil, []*labels.Matcher{
 				labels.MustNewMatcher(labels.MatchEqual, "trace_id", ""),
-			}, nil, nil, nil)
+			}, nil, nil, nil, false)
 
 			require.NoError(t, err)
 			require.Nil(t, readers.BloomMatches)
@@ -509,7 +576,7 @@ func TestNewScannerReaders_PredicateNames(t *testing.T) {
 			_, err := postings.NewScannerReaders(sec, nil, nil, []*labels.Matcher{
 				labels.MustNewMatcher(labels.MatchEqual, "trace_id", "abc"),
 				labels.MustNewMatcher(labels.MatchRegexp, "trace_id", "a.*"),
-			}, nil, nil, nil)
+			}, nil, nil, nil, false)
 
 			require.NoError(t, err)
 		}
@@ -520,7 +587,7 @@ func TestNewScannerReaders_PredicateNames(t *testing.T) {
 			_, err := postings.NewScannerReaders(sec, nil, nil, []*labels.Matcher{
 				labels.MustNewMatcher(labels.MatchRegexp, "provider", "a.*"),
 				labels.MustNewMatcher(labels.MatchNotEqual, "provider", "b"),
-			}, nil, nil, nil)
+			}, nil, nil, nil, false)
 
 			require.NoError(t, err)
 		}
@@ -538,7 +605,7 @@ func TestNewScannerReaders(t *testing.T) {
 		cms        = compileAllT(t, labels.MustNewMatcher(labels.MatchEqual, "env", "prod"))
 		predicates = []*labels.Matcher{labels.MustNewMatcher(labels.MatchEqual, "trace_id", "abc")}
 
-		streamScan = []postings.ColumnType{
+		streamScanWithoutShardBuckets = []postings.ColumnType{
 			postings.ColumnTypeObjectPath,
 			postings.ColumnTypeSectionIndex,
 			postings.ColumnTypeColumnName,
@@ -554,25 +621,42 @@ func TestNewScannerReaders(t *testing.T) {
 		}
 	)
 
+	streamScanWithShardBuckets := append(slices.Clone(streamScanWithoutShardBuckets), postings.ColumnTypeMinShardBucket, postings.ColumnTypeMaxShardBucket)
+
 	for _, tc := range []struct {
-		name        string
-		bucketRange *postings.ShardBucketRange
+		name                    string
+		bucketRange             *postings.ShardBucketRange
+		projectShardBucketSpans bool
+		wantStreamScan          []postings.ColumnType
 	}{
 		{
-			name: "projects only the columns that each scan reads when no shard bucket range is set",
+			name:           "projects only the columns that each scan reads when no shard bucket range is set",
+			wantStreamScan: streamScanWithoutShardBuckets,
 		},
 		{
-			name:        "projects only the columns that each scan reads when a shard bucket range is set",
-			bucketRange: &postings.ShardBucketRange{From: 0, To: 3},
+			name:           "projects only the columns that each scan reads when a shard bucket range is set",
+			bucketRange:    &postings.ShardBucketRange{From: 0, To: 3},
+			wantStreamScan: streamScanWithoutShardBuckets,
+		},
+		{
+			name:                    "projects the shard bucket span of the label rows when the span projection is on",
+			projectShardBucketSpans: true,
+			wantStreamScan:          streamScanWithShardBuckets,
+		},
+		{
+			name:                    "projects the shard bucket span of the label rows when a shard bucket range is set and the span projection is on",
+			bucketRange:             &postings.ShardBucketRange{From: 0, To: 3},
+			projectShardBucketSpans: true,
+			wantStreamScan:          streamScanWithShardBuckets,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			for _, sec := range secs {
-				readers, err := postings.NewScannerReaders(sec, cms, cms, predicates, nil, nil, tc.bucketRange)
+				readers, err := postings.NewScannerReaders(sec, cms, cms, predicates, nil, nil, tc.bucketRange, tc.projectShardBucketSpans)
 				require.NoError(t, err)
 
-				requireProjection(t, "MatchLabels", readers.MatchLabels, streamScan)
-				requireProjection(t, "LabelStreams", readers.LabelStreams, streamScan)
+				requireProjection(t, "MatchLabels", readers.MatchLabels, tc.wantStreamScan)
+				requireProjection(t, "LabelStreams", readers.LabelStreams, tc.wantStreamScan)
 				requireProjection(t, "LabelNames", readers.LabelNames, nameScan)
 				requireProjection(t, "BloomMatches", readers.BloomMatches, nameScan)
 			}
@@ -586,6 +670,10 @@ type labelPosting struct {
 	obj          string
 	section      int64
 	minTs, maxTs int64 // unix nanos
+
+	// shardBuckets and shardBucket are zero when the fixture does not care about shard buckets.
+	shardBuckets int64
+	shardBucket  uint32
 }
 
 type bloomPosting struct {
@@ -613,6 +701,7 @@ func buildLabelBloomSection(t *testing.T, labelsIn []labelPosting, bloomsIn []bl
 		b.ObserveLabelPosting(postings.LabelObservation{
 			ObjectPath: lp.obj, SectionIndex: lp.section, ColumnName: lp.name, LabelValue: lp.value,
 			StreamID: lp.streamID, UncompressedSize: 0,
+			ShardBuckets: lp.shardBuckets, ShardBucket: lp.shardBucket,
 			Time: postings.At(time.Unix(0, lp.minTs).UTC()).Extend(time.Unix(0, lp.maxTs).UTC()),
 		})
 	}
@@ -708,8 +797,9 @@ func matchedLabelRows(t *testing.T, secs []*postings.Section, cms []postings.Com
 	var rows []matchedRow
 	newScanner := scannerFactory(t.Context(), t, cms, nil, nil)
 	for _, sec := range secs {
-		err := newScanner(sec).ForEachMatchingLabelRow(t.Context(), func(row postings.LabelRow, matcherIndex int) {
+		err := newScanner(sec).ForEachMatchingLabelRow(t.Context(), func(row postings.LabelRow, matcherIndex int) error {
 			rows = append(rows, matchedRow{LabelRow: row, matcherIndex: matcherIndex})
+			return nil
 		})
 		require.NoError(t, err)
 	}
@@ -723,7 +813,10 @@ func labelRows(t *testing.T, secs []*postings.Section, names ...string) []postin
 	var rows []postings.LabelRow
 	newScanner := scannerFactory(t.Context(), t, nil, filtersNamed(t, names...), nil)
 	for _, sec := range secs {
-		err := newScanner(sec).ForEachLabelRow(t.Context(), func(row postings.LabelRow) { rows = append(rows, row) })
+		err := newScanner(sec).ForEachLabelRow(t.Context(), func(row postings.LabelRow) error {
+			rows = append(rows, row)
+			return nil
+		})
 		require.NoError(t, err)
 	}
 	return rows

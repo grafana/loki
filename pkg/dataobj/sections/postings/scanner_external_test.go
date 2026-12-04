@@ -34,7 +34,10 @@ func BenchmarkScanner(b *testing.B) {
 		)
 		scanSections(b, secs, matchers, nil, nil, func(ctx context.Context, scanner *postings.Scanner) (int, error) {
 			var rows int
-			err := scanner.ForEachMatchingLabelRow(ctx, func(postings.LabelRow, int) { rows++ })
+			err := scanner.ForEachMatchingLabelRow(ctx, func(postings.LabelRow, int) error {
+				rows++
+				return nil
+			})
 			return rows, err
 		})
 	})
@@ -43,7 +46,10 @@ func BenchmarkScanner(b *testing.B) {
 		filters := compileMatchers(b, labels.MustNewMatcher(labels.MatchNotEqual, "pod", "x"))
 		scanSections(b, secs, nil, filters, nil, func(ctx context.Context, scanner *postings.Scanner) (int, error) {
 			var rows int
-			err := scanner.ForEachLabelRow(ctx, func(postings.LabelRow) { rows++ })
+			err := scanner.ForEachLabelRow(ctx, func(postings.LabelRow) error {
+				rows++
+				return nil
+			})
 			return rows, err
 		})
 	})
@@ -107,7 +113,7 @@ func scanSections(
 	for b.Loop() {
 		var found int
 		for _, sec := range secs {
-			readers, err := postings.NewScannerReaders(sec, matchers, filters, predicates, nil, nil, nil)
+			readers, err := postings.NewScannerReaders(sec, matchers, filters, predicates, nil, nil, nil, false)
 			require.NoError(b, err)
 			require.NoError(b, readers.Open(ctx))
 
@@ -210,7 +216,7 @@ func benchSections(b *testing.B) ([]*postings.Section, string) {
 		if !postings.CheckSection(section) {
 			continue
 		}
-		sec, err := postings.Open(b.Context(), section)
+		sec, err := postings.Open(b.Context(), section, postings.SectionRef{})
 		require.NoError(b, err)
 		secs = append(secs, sec)
 	}

@@ -97,6 +97,7 @@ term**.
 
 The scan of steps 2 and 3 does not depend on the time window or on the predicates.
 It depends on the shard bucket range, which limits the label rows that it reads.
+The bucketed scan in Shard buckets has no such range.
 The answers of step 4 do not depend on the stream selector.
 Only step 5 uses the time window.
 
@@ -141,3 +142,83 @@ One row group for each selector and logs section would need a wider time range.
 It would keep sections that the window may drop.
 
 Row groups with a slightly different time range do not merge.
+
+## Shard buckets
+
+The shard layout puts each stream in a shard bucket, by the hash of its labels.
+A label row has a **shard bucket span**: the first and the last shard bucket of its streams.
+A request can ask for a hash range, an inclusive range of stream hashes.
+The range covers the shard buckets from the bucket of its first hash to the bucket of its last hash.
+
+Two scans read the label rows:
+
+| | Unbucketed scan (steps 2 and 3) | Bucketed scan |
+|---|---|---|
+| Label rows it reads | Those that overlap the shard bucket range of one request | All, with no shard bucket range |
+| Scans it keeps | One | One for each shard bucket |
+| Requests it answers | Any time window and equality predicates, for the shard bucket range that it read | Any hash range, time window and equality predicates |
+
+The bucketed scan adds a label row to the scan of every shard bucket that its span covers.
+A request unions the shard buckets that its hash range covers:
+
+```text
+                      ┌─► scan of shard bucket 2 ─┐
+label row, span 2-4 ──┼─► scan of shard bucket 3 ─┼─► union of the shard buckets ─► sections
+                      └─► scan of shard bucket 4 ─┘   of the hash range             of the request
+```
+
+### Filters
+
+A shard bucket scan sees only the label rows that cover it.
+A filter such as `env!="dev"` needs the rows of all shard buckets. For example:
+
+| Label row | Span | Streams |
+|---|---|---|
+| `app="a"` | 3 to 20 | S in bucket 20, T in bucket 3 |
+| `env="dev"` | 20 to 20 | S |
+
+| Rows that the scan of shard bucket 3 uses | Streams with the label `env` | Result of `env!="dev"` |
+|---|---|---|
+| Its own: `app="a"` | None | S and T. S is wrong, because it has `env="dev"`. |
+| Those of all shard buckets: `app="a"`, `env="dev"` | S | T |
+
+So the scan combines the filter rows of all shard buckets before it evaluates them:
+
+```text
+filter rows of shard bucket 3  ──┐
+filter rows of shard bucket 4  ──┤        for each logs section and filter:
+...                              ├─► OR ─► the streams that have the label, ─► every shard bucket scan
+filter rows of shard bucket 20 ──┘         the streams whose value satisfies the filter
+```
+
+A filter row counts in two ways:
+
+| Part of the row | Where it counts |
+|---|---|
+| Its streams | In every shard bucket scan, through the combination |
+| Its time range | Only in the shard buckets that its span covers |
+
+The scan skips a filter row when no shard bucket of its span selects its logs section:
+
+- If some shard bucket selects a stream, the shard bucket of that stream selects it too.
+- Every row that lists the stream covers the shard bucket of the stream.
+- So a skipped row holds no stream that matters.
+
+### Result
+
+- It is a subset of what the unbucketed scan lists for the same hash range.
+  The unbucketed scan misses the filter rows outside its range, so it can keep a stream that they
+  drop.
+- It lists every stream that is in a shard bucket of the hash range and matches the stream selector.
+  The stream also needs a label row of a selector whose time range overlaps the time window.
+  This holds in each logs section that stays after step 4.
+- It can list streams outside the hash range.
+  The range can cover only part of its first and last shard buckets.
+  A label row can also list streams of shard buckets that the range does not cover.
+
+### Memory of the bucketed scan
+
+| What grows | Effect on the memory of the scan |
+|---|---|
+| Span of a label row | The row adds its streams to a row group of each shard bucket that it covers. A row that covers every shard bucket costs that many times. |
+| Filter rows | The scan keeps them only for the logs sections that some shard bucket selects. Building the result adds one pair of bitmaps for each logs section and filter. |

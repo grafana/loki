@@ -75,7 +75,7 @@ func TestRowReader_RoundTrip(t *testing.T) {
 		if !postings.CheckSection(s) {
 			continue
 		}
-		sec, err := postings.Open(ctx, s)
+		sec, err := postings.Open(ctx, s, postings.SectionRef{})
 		require.NoError(t, err)
 
 		reader := newRowReader(ctx, t, sec, nil)
@@ -140,7 +140,7 @@ func TestRowReader_RoundTrip_BitLevelAssertion(t *testing.T) {
 		if !postings.CheckSection(s) {
 			continue
 		}
-		sec, err := postings.Open(ctx, s)
+		sec, err := postings.Open(ctx, s, postings.SectionRef{})
 		require.NoError(t, err)
 
 		reader := newRowReader(ctx, t, sec, nil)
@@ -216,7 +216,7 @@ func TestRowReader_CloseIdempotent(t *testing.T) {
 		if !postings.CheckSection(s) {
 			continue
 		}
-		sec, err = postings.Open(ctx, s)
+		sec, err = postings.Open(ctx, s, postings.SectionRef{})
 		require.NoError(t, err)
 		break
 	}
@@ -259,7 +259,7 @@ func TestRowReader_BloomMatchPredicate(t *testing.T) {
 		if !postings.CheckSection(s) {
 			continue
 		}
-		sec, err = postings.Open(ctx, s)
+		sec, err = postings.Open(ctx, s, postings.SectionRef{})
 		require.NoError(t, err)
 		break
 	}
@@ -311,7 +311,7 @@ func TestRowReader_NotBloomMatchPredicate(t *testing.T) {
 		if !postings.CheckSection(s) {
 			continue
 		}
-		sec, err = postings.Open(ctx, s)
+		sec, err = postings.Open(ctx, s, postings.SectionRef{})
 		require.NoError(t, err)
 		break
 	}
@@ -386,7 +386,7 @@ func TestRowReader_RegexMatchPredicate(t *testing.T) {
 		if !postings.CheckSection(s) {
 			continue
 		}
-		sec, err = postings.Open(ctx, s)
+		sec, err = postings.Open(ctx, s, postings.SectionRef{})
 		require.NoError(t, err)
 		break
 	}
@@ -441,7 +441,7 @@ func TestRowReader_NotRegexMatchPredicate(t *testing.T) {
 		if !postings.CheckSection(s) {
 			continue
 		}
-		sec, err = postings.Open(ctx, s)
+		sec, err = postings.Open(ctx, s, postings.SectionRef{})
 		require.NoError(t, err)
 		break
 	}
@@ -546,7 +546,7 @@ func TestRowReader_ReadsRowsAfterBatchesWithNoMatch(t *testing.T) {
 		if !postings.CheckSection(s) {
 			continue
 		}
-		sec, err = postings.Open(ctx, s)
+		sec, err = postings.Open(ctx, s, postings.SectionRef{})
 		require.NoError(t, err)
 		break
 	}
