@@ -252,6 +252,30 @@ func TestPublisherReplace(t *testing.T) {
 		})
 	})
 
+	t.Run("ignores calls of unlock after the first and keeps the lock usable", func(t *testing.T) {
+		p := &tocPublisher{}
+		unlock, err := p.locks.lock(context.Background(), "toc")
+		require.NoError(t, err)
+
+		done := make(chan error, 1)
+		go func() {
+			unlock()
+			unlock()
+			again, err := p.locks.lock(context.Background(), "toc")
+			if err == nil {
+				again()
+			}
+			done <- err
+		}()
+		select {
+		case err := <-done:
+			require.NoError(t, err)
+		case <-time.After(5 * time.Second):
+			require.Fail(t, "unlock or lock blocked after a second call of unlock")
+		}
+		require.Zero(t, lockCount(p))
+	})
+
 	t.Run("drops the lock of a ToC once no swap holds or waits for it", func(t *testing.T) {
 		p := &tocPublisher{writer: &fakeReplacer{swapped: true}, timeout: time.Second}
 

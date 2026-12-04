@@ -113,8 +113,8 @@ type tocLock struct {
 // ctx is done. If the lock is free at the call, lock takes it even if ctx is
 // done.
 //
-// On success the caller must call unlock once. A second call blocks or
-// releases the lock of another swap. On error the caller holds no lock.
+// On success the caller must call unlock. Calls of unlock after the first do
+// nothing. On error the caller holds no lock.
 func (l *tocLocks) lock(ctx context.Context, tocPath string) (unlock func(), err error) {
 	l.locksMu.Lock()
 	if l.locks == nil {
@@ -128,10 +128,10 @@ func (l *tocLocks) lock(ctx context.Context, tocPath string) (unlock func(), err
 	pathLock.users++
 	l.locksMu.Unlock()
 
-	unlock = func() {
+	unlock = sync.OnceFunc(func() {
 		<-pathLock.held
 		l.leave(tocPath, pathLock)
-	}
+	})
 
 	// Try the lock before the wait. A select with a done ctx and a free lock
 	// picks either case at random.
