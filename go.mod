@@ -28,7 +28,7 @@ require (
 	github.com/aws/aws-sdk-go-v2/config v1.33.25
 	github.com/aws/aws-sdk-go-v2/credentials v1.21.7
 	github.com/aws/aws-sdk-go-v2/service/s3 v1.117.1
-	github.com/aws/smithy-go v1.28.12
+	github.com/aws/smithy-go v1.28.13
 	github.com/axiomhq/hyperloglog v0.3.0
 	github.com/baidubce/bce-sdk-go v0.9.279
 	github.com/bits-and-blooms/bloom/v3 v3.7.2
