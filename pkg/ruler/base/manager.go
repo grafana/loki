@@ -3,6 +3,7 @@ package base
 import (
 	"context"
 	"fmt"
+	"maps"
 	"net/http"
 	"sync"
 
@@ -36,7 +37,7 @@ type DefaultMultiTenantManager struct {
 
 	mapper *mapper
 
-	// syncMtx serialises calls to SyncRuleGroups and Stop.
+	// syncMtx serialises calls to SyncRuleGroups.
 	// It is held for the whole sync, including the calls to
 	// RulesManager.Update, which can be slow.
 	syncMtx sync.Mutex
@@ -296,11 +297,8 @@ func (r *DefaultMultiTenantManager) GetRules(userID string) []*promRules.Group {
 }
 
 func (r *DefaultMultiTenantManager) Stop() {
-	// The ruler only calls Stop after its run loop, and so its last sync, has
-	// returned, so this lock isn't contended. Holding it means no one else
-	// writes to userManagers, so it can be read below without userManagerMtx.
-	r.syncMtx.Lock()
-	defer r.syncMtx.Unlock()
+	// The ruler only calls Stop after its run loop has returned, so no sync
+	// is running and Stop doesn't need syncMtx.
 
 	r.notifiersMtx.Lock()
 	for _, n := range r.notifiers {
@@ -308,9 +306,16 @@ func (r *DefaultMultiTenantManager) Stop() {
 	}
 	r.notifiersMtx.Unlock()
 
+	// Stopping a manager waits for its rule groups to stop, which can take a
+	// long time, for example while they restore alert state. Stop them
+	// without userManagerMtx held, so GetRules isn't blocked meanwhile.
+	r.userManagerMtx.RLock()
+	managers := maps.Clone(r.userManagers)
+	r.userManagerMtx.RUnlock()
+
 	level.Info(r.logger).Log("msg", "stopping user managers")
 	wg := sync.WaitGroup{}
-	for user, manager := range r.userManagers {
+	for user, manager := range managers {
 		level.Debug(r.logger).Log("msg", "shutting down user  manager", "user", user)
 		wg.Add(1)
 		go func(manager RulesManager, user string) {
