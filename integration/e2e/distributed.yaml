@@ -51,6 +51,9 @@ pattern_ingester:
 limits_config:
   allow_structured_metadata: true
   volume_enabled: true
+  # With aggregation on, the read APIs leave out streams that carry the pattern and aggregated
+  # metric labels, and the internal stream the tests read would not show up.
+  metric_aggregation_enabled: false
   otlp_config:
     resource_attributes:
       attributes_config:

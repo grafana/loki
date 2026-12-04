@@ -29,7 +29,8 @@ var (
 	}
 
 	// internalStream carries every label that Loki sets for its own use. The label, series and
-	// detected label APIs hide these labels.
+	// detected label APIs hide these labels. It is only readable because the test configs turn
+	// metric aggregation off.
 	internalStream = stream{
 		labels: map[string]string{
 			"job":                   "internal",
@@ -230,7 +231,8 @@ func testInternalLabels(t *testing.T, r *client.Client, now time.Time) {
 
 	// The series API returns the labels of every stream that matches, minus the ones the
 	// distributor adds when it divides a stream. It keeps the labels that tell apart the streams
-	// the pattern ingester writes, because the API leaves those streams out unless asked.
+	// the pattern ingester writes. The test configs turn metric aggregation off, so the API does
+	// not leave those streams out.
 	t.Run("series", func(t *testing.T) {
 		status, body := get(t, r, "/loki/api/v1/series", url.Values{
 			"match[]": {`{job="internal"}`}, "start": {nanos(now.Add(-time.Hour))}, "end": {nanos(now.Add(time.Minute))},
