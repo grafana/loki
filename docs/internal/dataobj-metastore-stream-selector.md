@@ -218,16 +218,20 @@ The scan skips a filter row when no shard bucket of its span selects its logs se
 
 ### Resolving one index run
 
+An index run is a set of index objects that the metastore reads as one index.
 `ObjectMetastore.SectionsFromIndexRun` lists the logs sections of one index run with the bucketed
 scan.
-An index run is a set of index objects that the metastore reads as one index.
-It does not cache its result, so each call reads the postings again.
+The method does not cache its result, so each call reads the postings again.
 
 1. It opens the postings sections of the tenant in the index objects of the run.
 2. It takes the shard layout that the index objects share.
    It returns an error when they record different layouts.
 3. It runs the bucketed scan and answers the equality predicates.
 4. It applies the hash range and the time window of the request.
+
+The result is a subset of what `ObjectMetastore.Sections` lists for the same request.
+The bucketed scan applies the time window to each shard bucket alone.
+So a logs section can list fewer streams and can have a narrower time range.
 
 A label row whose span does not fit the layout gives an error that wraps `ErrCorruptIndex`.
 

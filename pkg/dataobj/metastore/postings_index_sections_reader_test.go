@@ -16,6 +16,7 @@ import (
 	"github.com/grafana/loki/v3/pkg/dataobj/index/indexobj"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/indexpointers"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/postings"
+	"github.com/grafana/loki/v3/pkg/dataobj/sections/stats"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/streams"
 	"github.com/grafana/loki/v3/pkg/memory"
 )
@@ -172,6 +173,25 @@ func TestPostingsIndexSectionsReader_Open(t *testing.T) {
 			{ObjectPath: "index/obj-a", SectionIndex: 0},
 			{ObjectPath: "index/obj-a", SectionIndex: 1},
 		}, sectionRefsOf(reader.selector.scanners))
+	})
+}
+
+func TestOpenPostingsFromIndexRun(t *testing.T) {
+	t.Run("names the index object and the section of a section that is not a postings section", func(t *testing.T) {
+		obj, closer := buildIndexObject(t, tenantID,
+			[]postings.LabelObservation{{ObjectPath: "src-obj", SectionIndex: 0, ColumnName: "app", LabelValue: "foo", StreamID: 1, Time: postings.At(now)}},
+			streams.NewLayout(streams.DefaultShardLayout(), nil))
+		t.Cleanup(closer)
+		var notPostings objectSection
+		for _, section := range obj.Sections().Filter(stats.CheckSection) {
+			notPostings = objectSection{section: section, ref: postings.SectionRef{ObjectPath: "index-1", SectionIndex: 4}}
+			break
+		}
+		require.NotNil(t, notPostings.section)
+
+		_, _, err := openPostingsFromIndexRun(t.Context(), tenantID, []objectSection{notPostings}, nil)
+
+		require.ErrorContains(t, err, "index object index-1 section 4: opening postings section: section type mismatch")
 	})
 }
 

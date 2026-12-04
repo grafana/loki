@@ -1980,6 +1980,7 @@ func TestObjectMetastore_SectionsFromIndexRun(t *testing.T) {
 		observeLabelPostings(b, "obj-1", 0, 2, devFoo, now.Add(-80*time.Minute), 1)
 		observeLabelPostings(b, "obj-1", 0, 3, prodBar, now.Add(-70*time.Minute), 1)
 		observeBloomPostings(t, b, "obj-1", 0, 1, now.Add(-100*time.Minute), "traceID", "abcd", "efgh")
+		observeBloomPostings(t, b, "obj-1", 0, 1, now.Add(-100*time.Minute), "spanID", "s1")
 		observeLabelPostings(b, "obj-2", 0, 1, stagingFoo, now.Add(-50*time.Minute), 1)
 		observeLabelPostings(b, "obj-2", 0, 2, prodBar, now.Add(-40*time.Minute), 1)
 	})
@@ -2073,6 +2074,12 @@ func TestObjectMetastore_SectionsFromIndexRun(t *testing.T) {
 			store:   labelsAndBloomsStore,
 			request: withRequest(wide, []*labels.Matcher{appFoo}, match(labels.MatchRegexp, "traceID", "ab.*")),
 			want:    map[string][]int64{"obj-1/0": {1, 2}, "obj-2/0": {1}},
+		},
+		{
+			name:    "lists the same sections as Sections for equality predicates on different label names",
+			store:   labelsAndBloomsStore,
+			request: withRequest(wide, []*labels.Matcher{appFoo}, match(labels.MatchEqual, "traceID", "abcd"), match(labels.MatchEqual, "spanID", "s1")),
+			want:    map[string][]int64{"obj-1/0": {1, 2}},
 		},
 		{
 			name:    "lists the same sections as Sections for several predicates on one label name when only one is a non-empty equality",
@@ -2239,6 +2246,20 @@ func TestObjectMetastore_SectionsFromIndexRun(t *testing.T) {
 			wantErr: "invalid request: extracting org ID: multiple org IDs present",
 		},
 		{
+			name:    "returns an invalid request error when several index objects are in no run",
+			ctx:     ctx,
+			request: withRequest(wide, []*labels.Matcher{appFoo}),
+			run:     []IndexEntry{{Path: "index-a"}, {Path: "index-b"}},
+			wantErr: `invalid request: index objects "index-a" and "index-b" are in no run, so each is a run of its own`,
+		},
+		{
+			name:    "returns an invalid request error when only the last index object is in another run",
+			ctx:     ctx,
+			request: withRequest(wide, []*labels.Matcher{appFoo}),
+			run:     []IndexEntry{{Path: "index-a", RunID: 1}, {Path: "index-b", RunID: 1}, {Path: "index-c", RunID: 2}},
+			wantErr: `invalid request: index objects "index-a" and "index-c" are not in the same run`,
+		},
+		{
 			name:    "returns an invalid request error when the index objects have different run IDs",
 			ctx:     ctx,
 			request: withRequest(wide, []*labels.Matcher{appFoo}),
@@ -2270,13 +2291,14 @@ func TestObjectMetastore_SectionsFromIndexRun(t *testing.T) {
 		request := withRequest(wide, []*labels.Matcher{match(labels.MatchRegexp, "app", "foo-.*")})
 		run := slices.Clone(prunedRunOf(ctx, t, store, request))
 		require.Len(t, run, 2)
+		run[0].RunID, run[1].RunID = 1, 1
 		run[0].ShardBuckets = indexpointers.NewShardBuckets(streams.MustShardLayoutFromBuckets(8))
 		run[1].ShardBuckets = indexpointers.NewShardBuckets(streams.MustShardLayoutFromBuckets(16))
 
 		_, _, err := store.SectionsFromIndexRun(ctx, request, run)
 
 		require.ErrorIs(t, err, streams.ErrMixedShardLayouts)
-		require.EqualError(t, err, fmt.Sprintf("resolving %s: %s: 8 and 16 buckets", run[0].Path, streams.ErrMixedShardLayouts))
+		require.EqualError(t, err, fmt.Sprintf("resolving run 1 of %s [%s %s]: %s: 8 and 16 buckets", run[0].TableOfContentsPath, run[0].Path, run[1].Path, streams.ErrMixedShardLayouts))
 	})
 
 	t.Run("returns no section and no error when no index object of the run has a postings section of the tenant", func(t *testing.T) {
@@ -2316,14 +2338,32 @@ func TestObjectMetastore_SectionsFromIndexRun(t *testing.T) {
 		})
 		store := newTestObjectMetastore(bucket)
 		eightBuckets := indexpointers.NewShardBuckets(streams.MustShardLayoutFromBuckets(8))
-		run := []IndexEntry{{Path: first, ShardBuckets: eightBuckets}, {Path: second, ShardBuckets: eightBuckets}}
+		run := []IndexEntry{
+			{Path: first, TableOfContentsPath: "toc", RunID: 1, ShardBuckets: eightBuckets},
+			{Path: second, TableOfContentsPath: "toc", RunID: 1, ShardBuckets: eightBuckets},
+		}
 		request := withRequest(wide, []*labels.Matcher{match(labels.MatchRegexp, "app", "foo-.*")})
 		corruptBucket := streams.DefaultShardLayout().BucketFromLabels(corrupt)
 
 		_, _, err := store.SectionsFromIndexRun(ctx, request, run)
 
 		require.ErrorIs(t, err, ErrCorruptIndex)
-		require.EqualError(t, err, fmt.Sprintf(`resolving %s: index object %s section 1: corrupt index: label row for the label name "app" in obj-2 section 0 has shard bucket span [%d, %d], which does not fit the 8 buckets of the layout`, first, second, corruptBucket, corruptBucket))
+		require.EqualError(t, err, fmt.Sprintf(`resolving run 1 of toc [%s %s]: index object %s section 1: corrupt index: label row for the label name "app" in obj-2 section 0 has shard bucket span [%d, %d], which does not fit the 8 buckets of the layout`, first, second, second, corruptBucket, corruptBucket))
+	})
+
+	t.Run("names the index object when its shard layout cannot be read", func(t *testing.T) {
+		bucket := objstore.NewInMemBucket()
+		t.Cleanup(func() { require.NoError(t, bucket.Close()) })
+		path := createIndexObject(ctx, t, bucket,
+			[]postings.LabelObservation{{ObjectPath: "obj-1", SectionIndex: 0, ColumnName: "app", LabelValue: "foo", StreamID: 1, Time: postings.At(now), ShardBucket: 1}},
+			streams.NewLayout(streams.MustShardLayoutFromBuckets(8), nil), streams.NewLayout(streams.MustShardLayoutFromBuckets(16), nil))
+		store := newTestObjectMetastore(bucket)
+		request := withRequest(wide, []*labels.Matcher{appFoo})
+
+		_, _, err := store.SectionsFromIndexRun(ctx, request, prunedRunOf(ctx, t, store, request))
+
+		require.ErrorIs(t, err, indexobj.ErrMixedLayouts)
+		require.ErrorContains(t, err, fmt.Sprintf("resolving %[1]s: reading the shard layout of index object %[1]s: ", path))
 	})
 
 	t.Run("names the run when an index object of the run cannot be read", func(t *testing.T) {
