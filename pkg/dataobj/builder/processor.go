@@ -268,23 +268,11 @@ func (p *processor) processRecord(ctx context.Context, rec *kgo.Record) error {
 	now := time.Now()
 	p.observeRecord(rec, now)
 
-	if p.shouldCommitDroppedRecords(now) {
-		// No builder holds a record, so the flush writes nothing and only commits the offset.
-		if enqueued := p.enqueueFlush(ctx, flushReasonDroppedRecords); !enqueued {
-			return errStopProcessing
-		}
+	if err := p.maybeFlushAndCommit(ctx, now); err != nil {
+		return err
 	}
 
-	// Check the max age before the limit. A disabled record returns early, so a
-	// run of them would skip this check and hold back a buffered record of an
-	// enabled tenant.
-	if p.shouldFlushDueToMaxAge() {
-		if enqueued := p.enqueueFlush(ctx, flushReasonMaxAge); !enqueued {
-			return errStopProcessing
-		}
-	}
-
-	// Check the limit before the decode, so a disabled tenant costs no decode,
+	// Check the setting before the decode, so a disabled tenant costs no decode,
 	// ToC read or append. Do not cache the lookup, because a cache would delay a
 	// change of the limit.
 	tenant := string(rec.Key)
@@ -303,12 +291,6 @@ func (p *processor) processRecord(ctx context.Context, rec *kgo.Record) error {
 		return fmt.Errorf("failed to decode stream: %w", err)
 	}
 
-	if p.builder.IsFull() {
-		if enqueued := p.enqueueFlush(ctx, flushReasonBuilderFull); !enqueued {
-			return errStopProcessing
-		}
-	}
-
 	res, err := p.builder.Append(ctx, tenant, stream, rec.Timestamp, rec.Offset)
 	p.metrics.droppedRecords.Add(float64(res.Dropped))
 	if err != nil {
@@ -324,6 +306,29 @@ func (p *processor) processRecord(ctx context.Context, rec *kgo.Record) error {
 	}
 	p.metrics.sizeEstimate.Set(float64(p.builder.GetEstimatedSize()))
 	p.markProcessed(rec, now)
+
+	return nil
+}
+
+func (p *processor) maybeFlushAndCommit(ctx context.Context, now time.Time) error {
+	if p.shouldCommitDroppedRecords(now) {
+		// No builder holds a record, so the flush writes nothing and only commits the offset.
+		if enqueued := p.enqueueFlush(ctx, flushReasonDroppedRecords); !enqueued {
+			return errStopProcessing
+		}
+	}
+
+	if p.shouldFlushDueToMaxAge() {
+		if enqueued := p.enqueueFlush(ctx, flushReasonMaxAge); !enqueued {
+			return errStopProcessing
+		}
+	}
+
+	if p.builder.IsFull() {
+		if enqueued := p.enqueueFlush(ctx, flushReasonBuilderFull); !enqueued {
+			return errStopProcessing
+		}
+	}
 
 	return nil
 }
