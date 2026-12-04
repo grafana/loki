@@ -210,7 +210,7 @@ func (r *postingsIndexSectionsReader) Open(ctx context.Context) error {
 	}
 
 	// Open readers of the sections, configured with the input predicates
-	selector := newStreamSelector(r.matchers, r.predicates, bucketRange)
+	selector := newUnbucketedStreamSelector(r.matchers, r.predicates, bucketRange)
 	if err := selector.open(ctx, opened, maxConcurrentSectionOpens); err != nil {
 		return fmt.Errorf("opening postings readers: %w", err)
 	}

@@ -38,7 +38,7 @@ func openAndSelectStreams(ctx context.Context, t *testing.T, selector *streamSel
 }
 
 func TestStreamSelector_ZeroMatchers(t *testing.T) {
-	r := newStreamSelector(nil, nil, nil)
+	r := newUnbucketedStreamSelector(nil, nil, nil)
 	res, err := openAndSelectStreams(context.Background(), t, r, time.Unix(0, 0), time.Unix(0, 100), nil)
 	require.NoError(t, err)
 	require.Empty(t, res)
@@ -53,7 +53,7 @@ func TestStreamSelector_SingleSectionLabelMatch(t *testing.T) {
 	defer closer()
 
 	m := labels.MustNewMatcher(labels.MatchEqual, "app", "nginx")
-	r := newStreamSelector([]*labels.Matcher{m}, nil, nil)
+	r := newUnbucketedStreamSelector([]*labels.Matcher{m}, nil, nil)
 	res, err := openAndSelectStreams(ctx, t, r, time.Unix(0, 0), time.Unix(0, 1000), secs)
 	require.NoError(t, err)
 	require.Len(t, res, 1)
@@ -75,7 +75,7 @@ func TestStreamSelector_MatcherANDViaBitmap(t *testing.T) {
 	}, nil)
 	defer closer()
 
-	r := newStreamSelector([]*labels.Matcher{
+	r := newUnbucketedStreamSelector([]*labels.Matcher{
 		labels.MustNewMatcher(labels.MatchEqual, "job", "distributor"),
 		labels.MustNewMatcher(labels.MatchEqual, "namespace", "dev"),
 	}, nil, nil)
@@ -102,7 +102,7 @@ func TestStreamSelector_ANDAcrossPhysicalSections(t *testing.T) {
 	defer closer()
 	require.Len(t, secs, 2, "fixture must produce two physical postings sections")
 
-	r := newStreamSelector([]*labels.Matcher{
+	r := newUnbucketedStreamSelector([]*labels.Matcher{
 		labels.MustNewMatcher(labels.MatchEqual, "app", "foo"),
 		labels.MustNewMatcher(labels.MatchEqual, "env", "prod"),
 	}, nil, nil)
@@ -126,7 +126,7 @@ func TestStreamSelector_CrossStreamNoFalsePositive(t *testing.T) {
 	}, nil)
 	defer closer()
 
-	r := newStreamSelector([]*labels.Matcher{
+	r := newUnbucketedStreamSelector([]*labels.Matcher{
 		labels.MustNewMatcher(labels.MatchEqual, "job", "worker"),
 		labels.MustNewMatcher(labels.MatchEqual, "namespace", "dev"),
 	}, nil, nil)
@@ -142,7 +142,7 @@ func TestStreamSelector_TimePruning(t *testing.T) {
 		{name: "app", value: "nginx", streamID: 1, obj: "obj-a", section: 0, minTs: 10, maxTs: 20},
 	}, nil)
 	defer closer()
-	r := newStreamSelector(
+	r := newUnbucketedStreamSelector(
 		[]*labels.Matcher{labels.MustNewMatcher(labels.MatchEqual, "app", "nginx")},
 		nil, // no overlap with [10,20]
 		nil)
@@ -159,7 +159,7 @@ func TestStreamSelector_MissingLabelSemantics(t *testing.T) {
 		{name: "app", value: "nginx", streamID: 1, obj: "obj-a", section: 0, minTs: 10, maxTs: 20},
 	}, nil)
 	defer closer()
-	r := newStreamSelector(
+	r := newUnbucketedStreamSelector(
 		[]*labels.Matcher{
 			labels.MustNewMatcher(labels.MatchEqual, "app", "nginx"),
 			labels.MustNewMatcher(labels.MatchNotEqual, "team", "bar"),
@@ -183,7 +183,7 @@ func TestStreamSelector_MissingLabelViaAndNot(t *testing.T) {
 	}, nil)
 	defer closer()
 
-	r := newStreamSelector([]*labels.Matcher{
+	r := newUnbucketedStreamSelector([]*labels.Matcher{
 		labels.MustNewMatcher(labels.MatchEqual, "app", "loki"),
 		labels.MustNewMatcher(labels.MatchEqual, "job", ""),
 	}, nil, nil)
@@ -203,7 +203,7 @@ func TestStreamSelector_SectionWideTimestampEnvelope(t *testing.T) {
 		{name: "app", value: "loki", streamID: 1, obj: "obj-a", section: 0, minTs: 400, maxTs: 400},
 	}, nil)
 	defer closer()
-	r := newStreamSelector(
+	r := newUnbucketedStreamSelector(
 		[]*labels.Matcher{labels.MustNewMatcher(labels.MatchEqual, "app", "loki")},
 		nil,
 		nil)
@@ -226,10 +226,10 @@ func TestStreamSelector_OrderIndependent(t *testing.T) {
 	defer closeB()
 	m := []*labels.Matcher{labels.MustNewMatcher(labels.MatchEqual, "app", "nginx")}
 
-	r1 := newStreamSelector(m, nil, nil)
+	r1 := newUnbucketedStreamSelector(m, nil, nil)
 	res1, err := openAndSelectStreams(ctx, t, r1, time.Unix(0, 0), time.Unix(0, 1000), append(append([]*postings.Section{}, secsA...), secsB...))
 	require.NoError(t, err)
-	r2 := newStreamSelector(m, nil, nil)
+	r2 := newUnbucketedStreamSelector(m, nil, nil)
 	res2, err := openAndSelectStreams(ctx, t, r2, time.Unix(0, 0), time.Unix(0, 1000), append(append([]*postings.Section{}, secsB...), secsA...))
 	require.NoError(t, err)
 
@@ -288,7 +288,7 @@ func TestStreamSelector_StreamLabelPredicateAdmission(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			r := newStreamSelector(ms, tt.preds, nil)
+			r := newUnbucketedStreamSelector(ms, tt.preds, nil)
 			res, err := openAndSelectStreams(context.Background(), t, r, time.Unix(0, 0), time.Unix(0, 1000), secs)
 			require.NoError(t, err)
 			require.Len(t, res, tt.want)
@@ -308,7 +308,7 @@ func TestStreamSelector_PredicateAdmission(t *testing.T) {
 		}
 		predicates := []*labels.Matcher{labels.MustNewMatcher(labels.MatchEqual, "team", "x")}
 
-		res, err := openAndSelectStreams(t.Context(), t, newStreamSelector(matchers, predicates, nil), time.Unix(0, 0), time.Unix(0, 1000), secs)
+		res, err := openAndSelectStreams(t.Context(), t, newUnbucketedStreamSelector(matchers, predicates, nil), time.Unix(0, 0), time.Unix(0, 1000), secs)
 
 		require.NoError(t, err)
 		require.Empty(t, res)
@@ -327,7 +327,7 @@ func TestStreamSelector_PredicateAdmission(t *testing.T) {
 		}
 		predicates := []*labels.Matcher{labels.MustNewMatcher(labels.MatchEqual, "team", "x")}
 
-		res, err := openAndSelectStreams(t.Context(), t, newStreamSelector(matchers, predicates, nil), time.Unix(0, 0), time.Unix(0, 1000), secs)
+		res, err := openAndSelectStreams(t.Context(), t, newUnbucketedStreamSelector(matchers, predicates, nil), time.Unix(0, 0), time.Unix(0, 1000), secs)
 
 		require.NoError(t, err)
 		require.Empty(t, res)
@@ -348,7 +348,7 @@ func TestStreamSelector_PredicateAdmission(t *testing.T) {
 		}
 		predicates := []*labels.Matcher{labels.MustNewMatcher(labels.MatchEqual, "team", "x")}
 
-		res, err := openAndSelectStreams(t.Context(), t, newStreamSelector(matchers, predicates, nil), time.Unix(0, 0), time.Unix(0, 1000), secs)
+		res, err := openAndSelectStreams(t.Context(), t, newUnbucketedStreamSelector(matchers, predicates, nil), time.Unix(0, 0), time.Unix(0, 1000), secs)
 
 		require.NoError(t, err)
 		require.Equal(t, []postings.SectionRef{{ObjectPath: "obj-a", SectionIndex: 0}}, sectionRefs(res))
@@ -366,7 +366,7 @@ func TestStreamSelector_PredicateAdmission(t *testing.T) {
 		}
 		predicates := []*labels.Matcher{labels.MustNewMatcher(labels.MatchEqual, "team", "x")}
 
-		res, err := openAndSelectStreams(t.Context(), t, newStreamSelector(matchers, predicates, nil), time.Unix(0, 0), time.Unix(0, 1000), secs)
+		res, err := openAndSelectStreams(t.Context(), t, newUnbucketedStreamSelector(matchers, predicates, nil), time.Unix(0, 0), time.Unix(0, 1000), secs)
 
 		require.NoError(t, err)
 		require.Equal(t, []postings.SectionRef{{ObjectPath: "obj-a", SectionIndex: 0}}, sectionRefs(res))
@@ -385,7 +385,7 @@ func TestStreamSelector_PredicateAdmission(t *testing.T) {
 		}
 		predicates := []*labels.Matcher{labels.MustNewMatcher(labels.MatchEqual, "team", "x")}
 
-		res, err := openAndSelectStreams(t.Context(), t, newStreamSelector(matchers, predicates, nil), time.Unix(0, 0), time.Unix(0, 1000), secs)
+		res, err := openAndSelectStreams(t.Context(), t, newUnbucketedStreamSelector(matchers, predicates, nil), time.Unix(0, 0), time.Unix(0, 1000), secs)
 
 		require.NoError(t, err)
 		require.Equal(t, []postings.SectionRef{{ObjectPath: "obj-b", SectionIndex: 1}}, sectionRefs(res))
@@ -407,7 +407,7 @@ func TestStreamSelector_PredicateAdmission(t *testing.T) {
 			labels.MustNewMatcher(labels.MatchEqual, "region", "y"),
 		}
 
-		res, err := openAndSelectStreams(t.Context(), t, newStreamSelector(matchers, predicates, nil), time.Unix(0, 0), time.Unix(0, 1000), secs)
+		res, err := openAndSelectStreams(t.Context(), t, newUnbucketedStreamSelector(matchers, predicates, nil), time.Unix(0, 0), time.Unix(0, 1000), secs)
 
 		require.NoError(t, err)
 		require.Empty(t, res)
@@ -431,7 +431,7 @@ func TestStreamSelector_PredicateAdmission(t *testing.T) {
 			labels.MustNewMatcher(labels.MatchEqual, "region", "y"),
 		}
 
-		res, err := openAndSelectStreams(t.Context(), t, newStreamSelector(matchers, predicates, nil), time.Unix(0, 0), time.Unix(0, 1000), secs)
+		res, err := openAndSelectStreams(t.Context(), t, newUnbucketedStreamSelector(matchers, predicates, nil), time.Unix(0, 0), time.Unix(0, 1000), secs)
 
 		require.NoError(t, err)
 		require.Equal(t, []postings.SectionRef{{ObjectPath: "obj-a", SectionIndex: 0}}, sectionRefs(res))
@@ -455,7 +455,7 @@ func TestStreamSelector_PredicateAdmission(t *testing.T) {
 			labels.MustNewMatcher(labels.MatchEqual, "region", "y"),
 		}
 
-		res, err := openAndSelectStreams(t.Context(), t, newStreamSelector(matchers, predicates, nil), time.Unix(0, 0), time.Unix(0, 1000), secs)
+		res, err := openAndSelectStreams(t.Context(), t, newUnbucketedStreamSelector(matchers, predicates, nil), time.Unix(0, 0), time.Unix(0, 1000), secs)
 
 		require.NoError(t, err)
 		require.Empty(t, res)
@@ -474,7 +474,7 @@ func TestStreamSelector_PredicateAdmission(t *testing.T) {
 			labels.MustNewMatcher(labels.MatchEqual, "region", "y"),
 		}
 
-		res, err := openAndSelectStreams(t.Context(), t, newStreamSelector(matchers, predicates, nil), time.Unix(0, 0), time.Unix(0, 1000), secs)
+		res, err := openAndSelectStreams(t.Context(), t, newUnbucketedStreamSelector(matchers, predicates, nil), time.Unix(0, 0), time.Unix(0, 1000), secs)
 
 		require.NoError(t, err)
 		require.Equal(t, []postings.SectionRef{{ObjectPath: "obj-a", SectionIndex: 0}}, sectionRefs(res))
@@ -494,7 +494,7 @@ func TestStreamSelector_PredicateAdmission(t *testing.T) {
 			labels.MustNewMatcher(labels.MatchEqual, "region", "y"),
 		}
 
-		res, err := openAndSelectStreams(t.Context(), t, newStreamSelector(matchers, predicates, nil), time.Unix(0, 0), time.Unix(0, 1000), secs)
+		res, err := openAndSelectStreams(t.Context(), t, newUnbucketedStreamSelector(matchers, predicates, nil), time.Unix(0, 0), time.Unix(0, 1000), secs)
 
 		require.NoError(t, err)
 		require.Equal(t, []postings.SectionRef{{ObjectPath: "obj-a", SectionIndex: 0}}, sectionRefs(res))
@@ -512,7 +512,7 @@ func TestStreamSelector_PredicateAdmission(t *testing.T) {
 			labels.MustNewMatcher(labels.MatchEqual, "region", "y"),
 		}
 
-		res, err := openAndSelectStreams(t.Context(), t, newStreamSelector(matchers, predicates, nil), time.Unix(0, 0), time.Unix(0, 1000), secs)
+		res, err := openAndSelectStreams(t.Context(), t, newUnbucketedStreamSelector(matchers, predicates, nil), time.Unix(0, 0), time.Unix(0, 1000), secs)
 
 		require.NoError(t, err)
 		require.Empty(t, res)
@@ -531,7 +531,7 @@ func TestStreamSelector_PredicateAdmission(t *testing.T) {
 			labels.MustNewMatcher(labels.MatchEqual, "region", "y"),
 		}
 
-		res, err := openAndSelectStreams(t.Context(), t, newStreamSelector(matchers, predicates, nil), time.Unix(0, 0), time.Unix(0, 1000), secs)
+		res, err := openAndSelectStreams(t.Context(), t, newUnbucketedStreamSelector(matchers, predicates, nil), time.Unix(0, 0), time.Unix(0, 1000), secs)
 
 		require.NoError(t, err)
 		require.Empty(t, res)
@@ -555,7 +555,7 @@ func TestStreamSelector_PredicateAdmission(t *testing.T) {
 			labels.MustNewMatcher(labels.MatchEqual, "region", "y"),
 		}
 
-		res, err := openAndSelectStreams(t.Context(), t, newStreamSelector(matchers, predicates, nil), time.Unix(0, 0), time.Unix(0, 1000), secs)
+		res, err := openAndSelectStreams(t.Context(), t, newUnbucketedStreamSelector(matchers, predicates, nil), time.Unix(0, 0), time.Unix(0, 1000), secs)
 
 		require.NoError(t, err)
 		require.Equal(t, []postings.SectionRef{{ObjectPath: "obj-a", SectionIndex: 0}}, sectionRefs(res))
@@ -578,7 +578,7 @@ func TestStreamSelector_PredicateAdmission(t *testing.T) {
 			labels.MustNewMatcher(labels.MatchEqual, "region", "y"),
 		}
 
-		res, err := openAndSelectStreams(t.Context(), t, newStreamSelector(matchers, predicates, nil), time.Unix(0, 0), time.Unix(0, 1000), append(teamSecs, regionSecs...))
+		res, err := openAndSelectStreams(t.Context(), t, newUnbucketedStreamSelector(matchers, predicates, nil), time.Unix(0, 0), time.Unix(0, 1000), append(teamSecs, regionSecs...))
 
 		require.NoError(t, err)
 		require.Equal(t, []postings.SectionRef{{ObjectPath: "obj-a", SectionIndex: 0}}, sectionRefs(res))
@@ -601,7 +601,7 @@ func TestStreamSelector_PredicateAdmission(t *testing.T) {
 			labels.MustNewMatcher(labels.MatchEqual, "region", "y"),
 		}
 
-		res, err := openAndSelectStreams(t.Context(), t, newStreamSelector(matchers, predicates, nil), time.Unix(0, 0), time.Unix(0, 1000), secs)
+		res, err := openAndSelectStreams(t.Context(), t, newUnbucketedStreamSelector(matchers, predicates, nil), time.Unix(0, 0), time.Unix(0, 1000), secs)
 
 		require.NoError(t, err)
 		require.Equal(t, []postings.SectionRef{{ObjectPath: "obj-a", SectionIndex: 0}, {ObjectPath: "obj-b", SectionIndex: 1}}, sectionRefs(res))
@@ -617,7 +617,7 @@ func TestStreamSelector_PredicateAdmission(t *testing.T) {
 		matchers := []*labels.Matcher{labels.MustNewMatcher(labels.MatchEqual, "app", "a")}
 		predicates := []*labels.Matcher{labels.MustNewMatcher(labels.MatchEqual, "team", "x")}
 
-		res, err := openAndSelectStreams(t.Context(), t, newStreamSelector(matchers, predicates, nil), time.Unix(0, 0), time.Unix(0, 1000), secs)
+		res, err := openAndSelectStreams(t.Context(), t, newUnbucketedStreamSelector(matchers, predicates, nil), time.Unix(0, 0), time.Unix(0, 1000), secs)
 
 		require.NoError(t, err)
 		require.Equal(t, []postings.SectionRef{{ObjectPath: "obj-a", SectionIndex: 0}}, sectionRefs(res))
@@ -633,7 +633,7 @@ func TestStreamSelector_PredicateAdmission(t *testing.T) {
 		matchers := []*labels.Matcher{labels.MustNewMatcher(labels.MatchEqual, "app", "a")}
 		predicates := []*labels.Matcher{labels.MustNewMatcher(labels.MatchEqual, "team", "x")}
 
-		res, err := openAndSelectStreams(t.Context(), t, newStreamSelector(matchers, predicates, nil), time.Unix(0, 0), time.Unix(0, 1000), secs)
+		res, err := openAndSelectStreams(t.Context(), t, newUnbucketedStreamSelector(matchers, predicates, nil), time.Unix(0, 0), time.Unix(0, 1000), secs)
 
 		require.NoError(t, err)
 		require.Equal(t, []postings.SectionRef{{ObjectPath: "obj-a", SectionIndex: 1}}, sectionRefs(res))
@@ -650,7 +650,7 @@ func TestStreamSelector_PredicateAdmission(t *testing.T) {
 		matchers := []*labels.Matcher{labels.MustNewMatcher(labels.MatchEqual, "app", "a")}
 		predicates := []*labels.Matcher{labels.MustNewMatcher(labels.MatchEqual, "team", "x")}
 
-		res, err := openAndSelectStreams(t.Context(), t, newStreamSelector(matchers, predicates, nil), time.Unix(0, 0), time.Unix(0, 1000), secs)
+		res, err := openAndSelectStreams(t.Context(), t, newUnbucketedStreamSelector(matchers, predicates, nil), time.Unix(0, 0), time.Unix(0, 1000), secs)
 
 		require.NoError(t, err)
 		require.Equal(t, []postings.SectionRef{{ObjectPath: "obj-a", SectionIndex: 0}}, sectionRefs(res))
@@ -667,7 +667,7 @@ func TestStreamSelector_PredicateAdmission(t *testing.T) {
 		matchers := []*labels.Matcher{labels.MustNewMatcher(labels.MatchEqual, "app", "a")}
 		predicates := []*labels.Matcher{labels.MustNewMatcher(labels.MatchEqual, "team", "x")}
 
-		res, err := openAndSelectStreams(t.Context(), t, newStreamSelector(matchers, predicates, nil), time.Unix(0, 0), time.Unix(0, 1000), secs)
+		res, err := openAndSelectStreams(t.Context(), t, newUnbucketedStreamSelector(matchers, predicates, nil), time.Unix(0, 0), time.Unix(0, 1000), secs)
 
 		require.NoError(t, err)
 		require.Equal(t, []postings.SectionRef{{ObjectPath: "obj-a", SectionIndex: 1}}, sectionRefs(res))
@@ -721,7 +721,7 @@ func TestStreamSelector_NonEqualityPredicatesAndAdmission(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			r := newStreamSelector(ms, tt.preds, nil)
+			r := newUnbucketedStreamSelector(ms, tt.preds, nil)
 			res, err := openAndSelectStreams(context.Background(), t, r, time.Unix(0, 0), time.Unix(0, 1000), secs)
 			require.NoError(t, err)
 			require.Len(t, res, tt.want)
@@ -739,7 +739,7 @@ func TestStreamSelector_EqualityPredicateWithEmptyValue(t *testing.T) {
 		secs, closer := buildLabelBloomSection(t, []labelPosting{appRow}, nil)
 		defer closer()
 
-		selector := newStreamSelector([]*labels.Matcher{matchApp}, []*labels.Matcher{emptyTeam}, nil)
+		selector := newUnbucketedStreamSelector([]*labels.Matcher{matchApp}, []*labels.Matcher{emptyTeam}, nil)
 		res, err := openAndSelectStreams(t.Context(), t, selector, time.Unix(0, 0), time.Unix(0, 1000), secs)
 
 		require.NoError(t, err)
@@ -752,7 +752,7 @@ func TestStreamSelector_EqualityPredicateWithEmptyValue(t *testing.T) {
 		})
 		defer closer()
 
-		selector := newStreamSelector([]*labels.Matcher{matchApp}, []*labels.Matcher{emptyTeam, traceID}, nil)
+		selector := newUnbucketedStreamSelector([]*labels.Matcher{matchApp}, []*labels.Matcher{emptyTeam, traceID}, nil)
 		res, err := openAndSelectStreams(t.Context(), t, selector, time.Unix(0, 0), time.Unix(0, 1000), secs)
 
 		require.NoError(t, err)
@@ -765,7 +765,7 @@ func TestStreamSelector_EqualityPredicateWithEmptyValue(t *testing.T) {
 		})
 		defer closer()
 
-		selector := newStreamSelector([]*labels.Matcher{matchApp}, []*labels.Matcher{emptyTeam, traceID}, nil)
+		selector := newUnbucketedStreamSelector([]*labels.Matcher{matchApp}, []*labels.Matcher{emptyTeam, traceID}, nil)
 		res, err := openAndSelectStreams(t.Context(), t, selector, time.Unix(0, 0), time.Unix(0, 1000), secs)
 
 		require.NoError(t, err)
@@ -787,14 +787,14 @@ func TestStreamSelector_BloomFilters(t *testing.T) {
 	ms := []*labels.Matcher{labels.MustNewMatcher(labels.MatchEqual, "app", "nginx")}
 
 	// Predicate present in bloom -> section kept.
-	rHit := newStreamSelector(ms,
+	rHit := newUnbucketedStreamSelector(ms,
 		[]*labels.Matcher{labels.MustNewMatcher(labels.MatchEqual, "trace_id", "abc")}, nil)
 	res, err := openAndSelectStreams(ctx, t, rHit, time.Unix(0, 0), time.Unix(0, 1000), secs)
 	require.NoError(t, err)
 	require.Len(t, res, 1)
 
 	// Predicate absent from bloom -> section dropped.
-	rMiss := newStreamSelector(ms,
+	rMiss := newUnbucketedStreamSelector(ms,
 		[]*labels.Matcher{labels.MustNewMatcher(labels.MatchEqual, "trace_id", "zzz")}, nil)
 	res, err = openAndSelectStreams(ctx, t, rMiss, time.Unix(0, 0), time.Unix(0, 1000), secs)
 	require.NoError(t, err)
@@ -813,7 +813,7 @@ func TestStreamSelector_StreamLabelPredicateDropped(t *testing.T) {
 	)
 	defer closer()
 	ms := []*labels.Matcher{labels.MustNewMatcher(labels.MatchEqual, "app", "nginx")}
-	r := newStreamSelector(ms,
+	r := newUnbucketedStreamSelector(ms,
 		[]*labels.Matcher{labels.MustNewMatcher(labels.MatchEqual, "app", "nginx")}, nil)
 	res, err := openAndSelectStreams(ctx, t, r, time.Unix(0, 0), time.Unix(0, 1000), secs)
 	require.NoError(t, err)
@@ -833,7 +833,7 @@ func TestStreamSelector_PerObjectStreamIDReuse(t *testing.T) {
 	}, nil)
 	defer closeB()
 
-	r := newStreamSelector(
+	r := newUnbucketedStreamSelector(
 		[]*labels.Matcher{labels.MustNewMatcher(labels.MatchEqual, "app", "loki")},
 		nil,
 		nil)
@@ -859,7 +859,7 @@ func TestStreamSelector_InterleavedLogicalSections(t *testing.T) {
 	}, nil)
 	defer closer()
 
-	r := newStreamSelector(
+	r := newUnbucketedStreamSelector(
 		[]*labels.Matcher{labels.MustNewMatcher(labels.MatchEqual, "app", "loki")},
 		nil,
 		nil)
@@ -887,7 +887,7 @@ func TestStreamSelector_SecondMatcherOnlyKeyDropped(t *testing.T) {
 	}, nil)
 	defer closer()
 
-	r := newStreamSelector([]*labels.Matcher{
+	r := newUnbucketedStreamSelector([]*labels.Matcher{
 		labels.MustNewMatcher(labels.MatchEqual, "app", "loki"),
 		labels.MustNewMatcher(labels.MatchEqual, "team", "x"),
 	}, nil, nil)
@@ -911,7 +911,7 @@ func TestStreamSelector_MatchAllRegexpDoesNotPanic(t *testing.T) {
 	}, nil)
 	defer closer()
 
-	r := newStreamSelector(
+	r := newUnbucketedStreamSelector(
 		[]*labels.Matcher{labels.MustNewMatcher(labels.MatchRegexp, "app", ".*")},
 		nil,
 		nil)
@@ -931,7 +931,7 @@ func TestStreamSelector_OnlyFiltersErrors(t *testing.T) {
 	}, nil)
 	defer closer()
 
-	r := newStreamSelector(
+	r := newUnbucketedStreamSelector(
 		[]*labels.Matcher{labels.MustNewMatcher(labels.MatchNotEqual, "team", "bar")},
 		nil,
 		nil)
@@ -951,7 +951,7 @@ func TestStreamSelector_TimePruningConservativeEnvelope(t *testing.T) {
 	}, nil)
 	defer closer()
 
-	r := newStreamSelector(
+	r := newUnbucketedStreamSelector(
 		[]*labels.Matcher{labels.MustNewMatcher(labels.MatchEqual, "app", "loki")},
 		nil,
 		nil)
@@ -976,7 +976,7 @@ func TestStreamSelector_MatchNotRegexp(t *testing.T) {
 	}, nil)
 	defer closer()
 
-	r := newStreamSelector([]*labels.Matcher{
+	r := newUnbucketedStreamSelector([]*labels.Matcher{
 		labels.MustNewMatcher(labels.MatchEqual, "app", "web"),
 		labels.MustNewMatcher(labels.MatchNotRegexp, "env", "prod.*"),
 	}, nil, nil)
@@ -1011,7 +1011,7 @@ func TestStreamSelector_LogicalSectionAcrossPhysicalSections(t *testing.T) {
 	defer closer()
 	require.Len(t, secs, 3, "fixture must produce three physical postings sections")
 
-	r := newStreamSelector([]*labels.Matcher{
+	r := newUnbucketedStreamSelector([]*labels.Matcher{
 		labels.MustNewMatcher(labels.MatchEqual, "app", "web"),
 		labels.MustNewMatcher(labels.MatchEqual, "env", "prod"),
 		labels.MustNewMatcher(labels.MatchEqual, "region", "us"),
@@ -1051,7 +1051,7 @@ func TestStreamSelector_MixedMatcherTypes(t *testing.T) {
 	}, nil)
 	defer closer()
 
-	r := newStreamSelector([]*labels.Matcher{
+	r := newUnbucketedStreamSelector([]*labels.Matcher{
 		labels.MustNewMatcher(labels.MatchEqual, "app", "web"),
 		labels.MustNewMatcher(labels.MatchRegexp, "job", "api.*"),
 		labels.MustNewMatcher(labels.MatchNotEqual, "team", "sre"),
@@ -1072,7 +1072,7 @@ func TestStreamSelector_SelectStreams(t *testing.T) {
 		selectIn := func(t *testing.T, sections []*postings.Section, matchers []*labels.Matcher, start, end time.Time) []SectionStreams {
 			t.Helper()
 
-			result, err := openAndSelectStreams(t.Context(), t, newStreamSelector(matchers, nil, nil), start, end, sections)
+			result, err := openAndSelectStreams(t.Context(), t, newUnbucketedStreamSelector(matchers, nil, nil), start, end, sections)
 			require.NoError(t, err)
 			return result
 		}
@@ -1311,7 +1311,7 @@ func TestStreamSelector_SelectStreams(t *testing.T) {
 			sections, closer := buildLabelBloomSection(t, labelsIn, nil)
 			t.Cleanup(closer)
 			matchers := []*labels.Matcher{newMatcher(labels.MatchRegexp, "app", "a|b|c"), newMatcher(labels.MatchEqual, "team", "x")}
-			result, err := openAndSelectStreams(t.Context(), t, newStreamSelector(matchers, nil, nil), time.Unix(0, 0), time.Unix(0, 1000), sections)
+			result, err := openAndSelectStreams(t.Context(), t, newUnbucketedStreamSelector(matchers, nil, nil), time.Unix(0, 0), time.Unix(0, 1000), sections)
 			require.NoError(t, err)
 			return result
 		}
@@ -1338,7 +1338,7 @@ func TestStreamSelector_SelectStreams(t *testing.T) {
 			sections, closer := buildLabelBloomSection(t, labelsIn, bloomsIn)
 			t.Cleanup(closer)
 			matchers := []*labels.Matcher{newMatcher(labels.MatchEqual, "app", "a")}
-			result, err := openAndSelectStreams(t.Context(), t, newStreamSelector(matchers, predicates, nil), time.Unix(0, 0), time.Unix(0, 1000), sections)
+			result, err := openAndSelectStreams(t.Context(), t, newUnbucketedStreamSelector(matchers, predicates, nil), time.Unix(0, 0), time.Unix(0, 1000), sections)
 			require.NoError(t, err)
 			return result
 		}
@@ -1392,7 +1392,7 @@ func TestStreamSelector_SelectStreams(t *testing.T) {
 			matchers := []*labels.Matcher{newMatcher(labels.MatchEqual, "app", "a"), newMatcher(labels.MatchNotEqual, "team", "b")}
 			predicates := []*labels.Matcher{newMatcher(labels.MatchEqual, "team", "x")}
 
-			result, err := openAndSelectStreams(t.Context(), t, newStreamSelector(matchers, predicates, nil), time.Unix(0, 0), time.Unix(0, 1000), sections)
+			result, err := openAndSelectStreams(t.Context(), t, newUnbucketedStreamSelector(matchers, predicates, nil), time.Unix(0, 0), time.Unix(0, 1000), sections)
 
 			require.NoError(t, err)
 			require.Empty(t, result)
@@ -1407,7 +1407,7 @@ func TestStreamSelector_SelectStreams(t *testing.T) {
 			selectors := []*labels.Matcher{newMatcher(labels.MatchEqual, "app", "a"), newMatcher(labels.MatchNotEqual, "env", "dev"), newMatcher(labels.MatchNotEqual, "team", "b")}
 			predicates := []*labels.Matcher{newMatcher(labels.MatchEqual, "team", "x")}
 
-			result, err := openAndSelectStreams(t.Context(), t, newStreamSelector(selectors, predicates, nil), time.Unix(0, 0), time.Unix(0, 1000), sections)
+			result, err := openAndSelectStreams(t.Context(), t, newUnbucketedStreamSelector(selectors, predicates, nil), time.Unix(0, 0), time.Unix(0, 1000), sections)
 
 			require.NoError(t, err)
 			require.Empty(t, result)
@@ -1424,7 +1424,7 @@ func TestStreamSelector_SelectStreams(t *testing.T) {
 			selectors := []*labels.Matcher{newMatcher(labels.MatchEqual, "app", "a"), newMatcher(labels.MatchNotEqual, "env", "dev"), newMatcher(labels.MatchNotEqual, "team", "b")}
 			predicates := []*labels.Matcher{newMatcher(labels.MatchEqual, "team", "x")}
 
-			result, err := openAndSelectStreams(t.Context(), t, newStreamSelector(selectors, predicates, nil), time.Unix(0, 0), time.Unix(0, 1000), sections)
+			result, err := openAndSelectStreams(t.Context(), t, newUnbucketedStreamSelector(selectors, predicates, nil), time.Unix(0, 0), time.Unix(0, 1000), sections)
 
 			require.NoError(t, err)
 			require.Len(t, result, 1)
@@ -1467,7 +1467,7 @@ func TestStreamSelector_SelectStreams(t *testing.T) {
 		t.Helper()
 
 		require.NoError(t, selector.scanners[0].Close())
-		readers, err := postings.NewScannerReaders(section, matchers, filters, nil, nil, nil, nil)
+		readers, err := postings.NewScannerReaders(section, matchers, filters, nil, nil, nil, nil, false)
 		require.NoError(t, err)
 		require.NoError(t, readers.Open(t.Context()))
 		selector.scanners[0] = postings.NewScanner(section, readers)
@@ -1506,7 +1506,7 @@ func TestStreamSelector_SelectStreams(t *testing.T) {
 			defer closer()
 			selectors := []*labels.Matcher{newMatcher(labels.MatchEqual, "app", "a"), newMatcher(labels.MatchNotEqual, "env", "dev")}
 			predicates := []*labels.Matcher{newMatcher(labels.MatchEqual, "trace_id", "abc")}
-			selector := newStreamSelector(selectors, predicates, nil)
+			selector := newUnbucketedStreamSelector(selectors, predicates, nil)
 			require.NoError(t, selector.open(t.Context(), secs, maxConcurrentSectionOpens))
 			t.Cleanup(func() { require.NoError(t, selector.close()) })
 
@@ -1526,7 +1526,7 @@ func TestStreamSelector_SelectStreams(t *testing.T) {
 	}
 }
 
-func TestStreamSelector_ScanRows(t *testing.T) {
+func TestStreamSelector_ScanUnbucketedRows(t *testing.T) {
 	t.Run("reads no filter rows when no section has a stream that matches every matcher", func(t *testing.T) {
 		sections, closer := buildLabelBloomSection(t, []labelPosting{
 			{name: "app", value: "a", streamID: 1, obj: "obj-a", section: 0, minTs: 10, maxTs: 20},
@@ -1536,11 +1536,11 @@ func TestStreamSelector_ScanRows(t *testing.T) {
 		defer closer()
 		matchers := []*labels.Matcher{newMatcher(labels.MatchEqual, "app", "a"), newMatcher(labels.MatchEqual, "team", "x"), newMatcher(labels.MatchNotEqual, "env", "dev")}
 
-		selector := newStreamSelector(matchers, nil, nil)
+		selector := newUnbucketedStreamSelector(matchers, nil, nil)
 		require.NoError(t, selector.open(t.Context(), sections, maxConcurrentSectionOpens))
 		t.Cleanup(func() { require.NoError(t, selector.close()) })
 
-		rs, err := selector.scanRows(t.Context())
+		rs, err := selector.scanUnbucketedRows(t.Context())
 
 		require.NoError(t, err)
 		require.NotEmpty(t, rs.matcherGroups.groups())
@@ -1558,16 +1558,346 @@ func TestStreamSelector_ScanRows(t *testing.T) {
 		defer closer()
 		matchers := []*labels.Matcher{newMatcher(labels.MatchEqual, "app", "a"), newMatcher(labels.MatchNotEqual, "env", "dev")}
 
-		selector := newStreamSelector(matchers, nil, nil)
+		selector := newUnbucketedStreamSelector(matchers, nil, nil)
 		require.NoError(t, selector.open(t.Context(), sections, maxConcurrentSectionOpens))
 		t.Cleanup(func() { require.NoError(t, selector.close()) })
 
-		rs, err := selector.scanRows(t.Context())
+		rs, err := selector.scanUnbucketedRows(t.Context())
 
 		require.NoError(t, err)
 		groups := rs.filterGroups.groups()
 		require.Len(t, groups, 1)
 		require.Equal(t, postings.SectionRef{ObjectPath: "obj-a", SectionIndex: 0}, groups[0].section)
+	})
+
+	t.Run("returns an error when the selector is not open", func(t *testing.T) {
+		_, err := newUnbucketedStreamSelector(nil, nil, nil).scanUnbucketedRows(t.Context())
+
+		require.EqualError(t, err, "stream selector not opened")
+	})
+
+	t.Run("returns an error when the selector is bucketed", func(t *testing.T) {
+		sections, closer := buildLabelBloomSection(t, []labelPosting{
+			{name: "app", value: "a", streamID: 1, obj: "obj-a", section: 0, minTs: 10, maxTs: 20, shardBucket: 3},
+		}, nil)
+		defer closer()
+		selector := newBucketedStreamSelector([]*labels.Matcher{newMatcher(labels.MatchEqual, "app", "a")}, nil)
+		require.NoError(t, selector.open(t.Context(), sections, maxConcurrentSectionOpens))
+		t.Cleanup(func() { require.NoError(t, selector.close()) })
+
+		_, err := selector.scanUnbucketedRows(t.Context())
+
+		require.EqualError(t, err, "stream selector not built for an unbucketed scan")
+	})
+}
+
+func TestStreamSelector_ScanBucketedRows(t *testing.T) {
+	layout := streams.DefaultShardLayout()
+	scan := func(t *testing.T, sections []*postings.Section, matchers ...*labels.Matcher) *bucketedSelectorSectionMatches {
+		t.Helper()
+
+		selector := newBucketedStreamSelector(matchers, nil)
+		require.NoError(t, selector.open(t.Context(), sections, maxConcurrentSectionOpens))
+		t.Cleanup(func() { require.NoError(t, selector.close()) })
+
+		matches, err := selector.scanBucketedRows(t.Context(), layout)
+		require.NoError(t, err)
+		return matches
+	}
+	scanError := func(ctx context.Context, t *testing.T, layout streams.ShardLayout, sections []*postings.Section, matchers ...*labels.Matcher) error {
+		t.Helper()
+
+		selector := newBucketedStreamSelector(matchers, nil)
+		require.NoError(t, selector.open(t.Context(), sections, maxConcurrentSectionOpens))
+		t.Cleanup(func() { require.NoError(t, selector.close()) })
+
+		_, err := selector.scanBucketedRows(ctx, layout)
+		return err
+	}
+	inBuckets := func(matches *bucketedSelectorSectionMatches, from, to uint32) []SectionStreams {
+		return mustSectionStreams(matches, nil, hashRangeOfBuckets(layout, &postings.ShardBucketRange{From: from, To: to}), requestTimeWindow{})
+	}
+
+	t.Run("lists the streams of the rows that cover each shard bucket", func(t *testing.T) {
+		sections, closer := buildLabelBloomSection(t, []labelPosting{
+			{name: "app", value: "a", streamID: 1, obj: "obj-a", section: 0, minTs: 10, maxTs: 20, shardBucket: 3},
+			{name: "app", value: "b", streamID: 2, obj: "obj-a", section: 0, minTs: 10, maxTs: 20, shardBucket: 20},
+		}, nil)
+		defer closer()
+
+		matches := scan(t, sections, newMatcher(labels.MatchRegexp, "app", "a|b"))
+
+		require.Equal(t, []int64{1}, streamIDs(inBuckets(matches, 3, 3)[0]))
+		require.Equal(t, []int64{2}, streamIDs(inBuckets(matches, 20, 20)[0]))
+		require.Empty(t, inBuckets(matches, 4, 19))
+		require.Equal(t, []int64{1, 2}, streamIDs(inBuckets(matches, 0, 31)[0]))
+	})
+
+	t.Run("lists the streams that a read of the same bucket range lists", func(t *testing.T) {
+		sections, closer := buildLabelBloomSection(t, []labelPosting{
+			{name: "app", value: "a", streamID: 1, obj: "obj-a", section: 0, minTs: 10, maxTs: 20, shardBucket: 3},
+			{name: "env", value: "prod", streamID: 1, obj: "obj-a", section: 0, minTs: 10, maxTs: 20, shardBucket: 3},
+			{name: "app", value: "b", streamID: 2, obj: "obj-a", section: 0, minTs: 10, maxTs: 20, shardBucket: 20},
+			{name: "env", value: "prod", streamID: 2, obj: "obj-a", section: 0, minTs: 10, maxTs: 20, shardBucket: 20},
+		}, nil)
+		defer closer()
+		matchers := []*labels.Matcher{newMatcher(labels.MatchRegexp, "app", "a|b"), newMatcher(labels.MatchNotEqual, "env", "dev")}
+		matches := scan(t, sections, matchers...)
+
+		for _, bucketRange := range []postings.ShardBucketRange{{From: 3, To: 3}, {From: 20, To: 20}, {From: 0, To: 31}} {
+			read, err := openAndSelectStreams(t.Context(), t, newUnbucketedStreamSelector(matchers, nil, &bucketRange), time.Time{}, time.Time{}, sections)
+			require.NoError(t, err)
+			require.Len(t, read, 1)
+
+			got := inBuckets(matches, bucketRange.From, bucketRange.To)
+
+			require.Len(t, got, 1, "bucket range %v", bucketRange)
+			require.Equal(t, streamIDs(read[0]), streamIDs(got[0]), "bucket range %v", bucketRange)
+		}
+	})
+
+	t.Run("drops a stream that fails a filter row of another shard bucket in a bucket with no filter row", func(t *testing.T) {
+		sections, closer := buildLabelBloomSection(t, []labelPosting{
+			{name: "app", value: "a", streamID: 1, obj: "obj-a", section: 0, minTs: 10, maxTs: 20, shardBucket: 3},
+			{name: "app", value: "a", streamID: 2, obj: "obj-a", section: 0, minTs: 10, maxTs: 20, shardBucket: 20},
+			{name: "env", value: "dev", streamID: 1, obj: "obj-a", section: 0, minTs: 10, maxTs: 20, shardBucket: 3},
+		}, nil)
+		defer closer()
+
+		matches := scan(t, sections, newMatcher(labels.MatchEqual, "app", "a"), newMatcher(labels.MatchNotEqual, "env", "dev"))
+
+		for _, bucket := range []uint32{3, 20} {
+			got := inBuckets(matches, bucket, bucket)
+
+			require.Len(t, got, 1, "bucket %d", bucket)
+			require.Equal(t, []int64{2}, streamIDs(got[0]), "bucket %d", bucket)
+		}
+	})
+
+	t.Run("keeps only the streams of the rows in the window when the rows lie in two postings sections", func(t *testing.T) {
+		const hour = int64(time.Hour)
+		sections, closer := buildSplitPostingsSections(t,
+			[]labelPosting{
+				{name: "app", value: "a", streamID: 1, obj: "o", section: 0, minTs: 10 * hour, maxTs: 10 * hour},
+				{name: "env", value: "prod", streamID: 1, obj: "o", section: 0, minTs: 10 * hour, maxTs: 10 * hour},
+			},
+			[]labelPosting{
+				{name: "app", value: "b", streamID: 2, obj: "o", section: 0, minTs: 13 * hour, maxTs: 13 * hour},
+				{name: "env", value: "prod", streamID: 3, obj: "o", section: 0, minTs: 13 * hour, maxTs: 13 * hour},
+			},
+		)
+		defer closer()
+		app := newMatcher(labels.MatchRegexp, "app", "a|b")
+
+		for _, matchers := range [][]*labels.Matcher{{app}, {app, newMatcher(labels.MatchNotEqual, "env", "dev")}} {
+			matches := scan(t, sections, matchers...)
+
+			got := mustSectionStreams(matches, nil, nil, requestTimeWindow{startNS: 12 * hour, endNS: 14 * hour})
+
+			require.Len(t, got, 1)
+			require.Equal(t, []int64{2}, streamIDs(got[0]))
+		}
+	})
+
+	t.Run("returns an error that names the postings section and the label name when a row has a span outside the layout", func(t *testing.T) {
+		sections, closer := buildLabelBloomSection(t, []labelPosting{
+			{name: "app", value: "a", streamID: 1, obj: "obj-a", section: 0, minTs: 10, maxTs: 20, shardBucket: 40},
+		}, nil)
+		defer closer()
+
+		err := scanError(t.Context(), t, layout, sections, newMatcher(labels.MatchEqual, "app", "a"))
+
+		require.ErrorIs(t, err, ErrCorruptIndex)
+		require.EqualError(t, err, `postings section 0 of 1: corrupt index: label row for the label name "app" in obj-a section 0 has shard bucket span [40, 40], which does not fit the 32 buckets of the layout`)
+	})
+
+	t.Run("returns an error when a row has a span outside a layout with fewer buckets", func(t *testing.T) {
+		sections, closer := buildLabelBloomSection(t, []labelPosting{
+			{name: "app", value: "a", streamID: 1, obj: "obj-a", section: 0, minTs: 10, maxTs: 20, shardBucket: 20},
+		}, nil)
+		defer closer()
+
+		err := scanError(t.Context(), t, streams.MustShardLayoutFromBuckets(8), sections, newMatcher(labels.MatchEqual, "app", "a"))
+
+		require.ErrorIs(t, err, ErrCorruptIndex)
+		require.EqualError(t, err, `postings section 0 of 1: corrupt index: label row for the label name "app" in obj-a section 0 has shard bucket span [20, 20], which does not fit the 8 buckets of the layout`)
+	})
+
+	t.Run("returns an error when a filter row has a span outside the layout", func(t *testing.T) {
+		sections, closer := buildLabelBloomSection(t, []labelPosting{
+			{name: "app", value: "a", streamID: 1, obj: "obj-a", section: 0, minTs: 10, maxTs: 20, shardBucket: 3},
+			{name: "env", value: "dev", streamID: 1, obj: "obj-a", section: 0, minTs: 10, maxTs: 20, shardBucket: 40},
+		}, nil)
+		defer closer()
+
+		err := scanError(t.Context(), t, layout, sections, newMatcher(labels.MatchEqual, "app", "a"), newMatcher(labels.MatchNotEqual, "env", "dev"))
+
+		require.ErrorIs(t, err, ErrCorruptIndex)
+		require.EqualError(t, err, `postings section 0 of 1: corrupt index: label row for the label name "env" in obj-a section 0 has shard bucket span [40, 40], which does not fit the 32 buckets of the layout`)
+	})
+
+	t.Run("returns the error of the context when it is canceled", func(t *testing.T) {
+		sections, closer := buildLabelBloomSection(t, []labelPosting{
+			{name: "app", value: "a", streamID: 1, obj: "obj-a", section: 0, minTs: 10, maxTs: 20, shardBucket: 3},
+			{name: "env", value: "prod", streamID: 1, obj: "obj-a", section: 0, minTs: 10, maxTs: 20, shardBucket: 3},
+		}, nil)
+		defer closer()
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+
+		err := scanError(ctx, t, layout, sections, newMatcher(labels.MatchEqual, "app", "a"), newMatcher(labels.MatchNotEqual, "env", "dev"))
+
+		require.ErrorIs(t, err, context.Canceled)
+	})
+
+	t.Run("returns an error when a postings scanner has no reader for the rows that the scan needs", func(t *testing.T) {
+		for _, test := range []struct {
+			name         string
+			withMatchers bool
+			wantErr      string
+		}{
+			{name: "returns the matcher reader error when the scanner has no matcher reader", wantErr: "match labels reader not provided"},
+			{name: "returns the filter reader error when the scanner has no filter reader", withMatchers: true, wantErr: "label streams reader not provided"},
+		} {
+			t.Run(test.name, func(t *testing.T) {
+				sections, closer := buildLabelBloomSection(t, []labelPosting{
+					{name: "app", value: "a", streamID: 1, obj: "obj-a", section: 0, minTs: 10, maxTs: 20, shardBucket: 3},
+					{name: "env", value: "dev", streamID: 1, obj: "obj-a", section: 0, minTs: 10, maxTs: 20, shardBucket: 3},
+				}, nil)
+				defer closer()
+				selector := newBucketedStreamSelector([]*labels.Matcher{newMatcher(labels.MatchEqual, "app", "a"), newMatcher(labels.MatchNotEqual, "env", "dev")}, nil)
+				require.NoError(t, selector.open(t.Context(), sections, maxConcurrentSectionOpens))
+				t.Cleanup(func() { require.NoError(t, selector.close()) })
+				var matchers []postings.CompiledMatcher
+				if test.withMatchers {
+					matchers = selector.compiledMatchers
+				}
+				require.NoError(t, selector.scanners[0].Close())
+				readers, err := postings.NewScannerReaders(sections[0], matchers, nil, nil, nil, nil, nil, true)
+				require.NoError(t, err)
+				require.NoError(t, readers.Open(t.Context()))
+				selector.scanners[0] = postings.NewScanner(sections[0], readers)
+
+				_, err = selector.scanBucketedRows(t.Context(), layout)
+
+				require.EqualError(t, err, test.wantErr)
+			})
+		}
+	})
+
+	t.Run("lists only the streams that every matcher and every filter keeps when the selector has several of each", func(t *testing.T) {
+		sections, closer := buildLabelBloomSection(t, []labelPosting{
+			{name: "app", value: "a", streamID: 1, obj: "obj-a", section: 0, minTs: 10, maxTs: 20, shardBucket: 3},
+			{name: "app", value: "a", streamID: 2, obj: "obj-a", section: 0, minTs: 10, maxTs: 20, shardBucket: 3},
+			{name: "app", value: "a", streamID: 3, obj: "obj-a", section: 0, minTs: 10, maxTs: 20, shardBucket: 3},
+			{name: "app", value: "a", streamID: 4, obj: "obj-a", section: 0, minTs: 10, maxTs: 20, shardBucket: 3},
+			{name: "region", value: "eu", streamID: 1, obj: "obj-a", section: 0, minTs: 10, maxTs: 20, shardBucket: 3},
+			{name: "region", value: "eu", streamID: 2, obj: "obj-a", section: 0, minTs: 10, maxTs: 20, shardBucket: 3},
+			{name: "region", value: "eu", streamID: 3, obj: "obj-a", section: 0, minTs: 10, maxTs: 20, shardBucket: 3},
+			{name: "env", value: "dev", streamID: 1, obj: "obj-a", section: 0, minTs: 10, maxTs: 20, shardBucket: 3},
+			{name: "team", value: "y", streamID: 2, obj: "obj-a", section: 0, minTs: 10, maxTs: 20, shardBucket: 3},
+		}, nil)
+		defer closer()
+
+		matches := scan(t, sections,
+			newMatcher(labels.MatchEqual, "app", "a"), newMatcher(labels.MatchEqual, "region", "eu"),
+			newMatcher(labels.MatchNotEqual, "env", "dev"), newMatcher(labels.MatchNotEqual, "team", "y"))
+
+		got := mustSectionStreams(matches, nil, nil, requestTimeWindow{})
+		require.Len(t, got, 1)
+		require.Equal(t, []int64{3}, streamIDs(got[0]))
+	})
+
+	t.Run("applies the equality predicates of the selector to the sections that it keeps", func(t *testing.T) {
+		for _, test := range []struct {
+			name         string
+			value        string
+			wantSections int
+		}{
+			{name: "keeps the section when the bloom holds the value", value: "abc", wantSections: 1},
+			{name: "drops the section when the bloom lacks the value", value: "xyz", wantSections: 0},
+		} {
+			t.Run(test.name, func(t *testing.T) {
+				sections, closer := buildLabelBloomSection(t,
+					[]labelPosting{{name: "app", value: "a", streamID: 1, obj: "obj-a", section: 0, minTs: 10, maxTs: 20, shardBucket: 3}},
+					[]bloomPosting{{columnName: "trace_id", values: []string{"abc"}, streamID: 1, obj: "obj-a", section: 0}})
+				defer closer()
+				selector := newBucketedStreamSelector(
+					[]*labels.Matcher{newMatcher(labels.MatchEqual, "app", "a")},
+					[]*labels.Matcher{newMatcher(labels.MatchEqual, "trace_id", test.value)})
+				require.NoError(t, selector.open(t.Context(), sections, maxConcurrentSectionOpens))
+				t.Cleanup(func() { require.NoError(t, selector.close()) })
+				matches, err := selector.scanBucketedRows(t.Context(), layout)
+				require.NoError(t, err)
+				admissions, err := selector.scanPredicateAdmissions(t.Context())
+				require.NoError(t, err)
+
+				got := mustSectionStreams(matches, admissions, nil, requestTimeWindow{})
+
+				require.Len(t, got, test.wantSections)
+			})
+		}
+	})
+
+	t.Run("names the second postings section when its matcher row has a corrupt span", func(t *testing.T) {
+		sections, closer := buildSplitPostingsSections(t,
+			[]labelPosting{{name: "app", value: "a", streamID: 1, obj: "obj-a", section: 0, minTs: 10, maxTs: 20, shardBucket: 3}},
+			[]labelPosting{{name: "app", value: "b", streamID: 2, obj: "obj-a", section: 0, minTs: 10, maxTs: 20, shardBucket: 40}})
+		defer closer()
+
+		err := scanError(t.Context(), t, layout, sections, newMatcher(labels.MatchRegexp, "app", "a|b"))
+
+		require.EqualError(t, err, `postings section 1 of 2: corrupt index: label row for the label name "app" in obj-a section 0 has shard bucket span [40, 40], which does not fit the 32 buckets of the layout`)
+	})
+
+	t.Run("names the second postings section when its filter row has a corrupt span", func(t *testing.T) {
+		sections, closer := buildSplitPostingsSections(t,
+			[]labelPosting{{name: "app", value: "a", streamID: 1, obj: "obj-a", section: 0, minTs: 10, maxTs: 20, shardBucket: 3}},
+			[]labelPosting{{name: "env", value: "dev", streamID: 1, obj: "obj-a", section: 0, minTs: 10, maxTs: 20, shardBucket: 40}})
+		defer closer()
+
+		err := scanError(t.Context(), t, layout, sections, newMatcher(labels.MatchEqual, "app", "a"), newMatcher(labels.MatchNotEqual, "env", "dev"))
+
+		require.EqualError(t, err, `postings section 1 of 2: corrupt index: label row for the label name "env" in obj-a section 0 has shard bucket span [40, 40], which does not fit the 32 buckets of the layout`)
+	})
+
+	t.Run("lists no section when there is no matcher", func(t *testing.T) {
+		sections, closer := buildLabelBloomSection(t, []labelPosting{
+			{name: "app", value: "a", streamID: 1, obj: "obj-a", section: 0, minTs: 10, maxTs: 20, shardBucket: 3},
+		}, nil)
+		defer closer()
+
+		matches := scan(t, sections)
+
+		require.Empty(t, inBuckets(matches, 0, 31))
+	})
+
+	t.Run("returns an error when the selector is not open", func(t *testing.T) {
+		_, err := newBucketedStreamSelector(nil, nil).scanBucketedRows(t.Context(), layout)
+
+		require.EqualError(t, err, "stream selector not opened")
+	})
+
+	t.Run("returns an error when the selector is unbucketed", func(t *testing.T) {
+		sections, closer := buildLabelBloomSection(t, []labelPosting{
+			{name: "app", value: "a", streamID: 1, obj: "obj-a", section: 0, minTs: 10, maxTs: 20, shardBucket: 3},
+		}, nil)
+		defer closer()
+		matchers := []*labels.Matcher{newMatcher(labels.MatchEqual, "app", "a")}
+
+		for name, selector := range map[string]*streamSelector{
+			"returns an error when the selector is unbucketed and has a bucket range":  newUnbucketedStreamSelector(matchers, nil, &postings.ShardBucketRange{From: 0, To: 31}),
+			"returns an error when the selector is unbucketed and has no bucket range": newUnbucketedStreamSelector(matchers, nil, nil),
+		} {
+			t.Run(name, func(t *testing.T) {
+				require.NoError(t, selector.open(t.Context(), sections, maxConcurrentSectionOpens))
+				t.Cleanup(func() { require.NoError(t, selector.close()) })
+
+				_, err := selector.scanBucketedRows(t.Context(), layout)
+
+				require.EqualError(t, err, "stream selector not built for a bucketed scan")
+			})
+		}
 	})
 }
 
@@ -1656,7 +1986,7 @@ func benchmarkSelectStreams(b *testing.B, sections []*postings.Section, matchers
 	ctx := context.Background()
 
 	selectOnce := func() {
-		r := newStreamSelector(matchers, nil, nil)
+		r := newUnbucketedStreamSelector(matchers, nil, nil)
 		require.NoError(b, r.open(ctx, sections, maxConcurrentSectionOpens))
 		_, err := r.selectStreams(ctx, time.Unix(0, 0), time.Unix(0, 2000))
 		require.NoError(b, err)
@@ -1828,7 +2158,7 @@ func TestStreamSelector_ShardBucketRange(t *testing.T) {
 		secs, closer := buildLabelBloomSection(t, bucketedPostings(), nil)
 		defer closer()
 
-		selector := newStreamSelector(matchers, nil, bucketRange)
+		selector := newUnbucketedStreamSelector(matchers, nil, bucketRange)
 		results, err := openAndSelectStreams(ctx, t, selector, time.Unix(0, 0), time.Unix(0, 1000), secs)
 		require.NoError(t, err)
 
@@ -1978,12 +2308,12 @@ func TestStreamSelector_ShardBucketRange(t *testing.T) {
 		defer closer()
 		matchers := []*labels.Matcher{labels.MustNewMatcher(labels.MatchRegexp, "app", "a|b")}
 
-		unpruned, err := openAndSelectStreams(ctx, t, newStreamSelector(matchers, nil, nil), time.Unix(0, 0), time.Unix(0, 1000), secs)
+		unpruned, err := openAndSelectStreams(ctx, t, newUnbucketedStreamSelector(matchers, nil, nil), time.Unix(0, 0), time.Unix(0, 1000), secs)
 		require.NoError(t, err)
 		require.Len(t, unpruned, 1)
 		require.Equal(t, []int64{1, 2}, streamIDs(unpruned[0]), "the unpruned selection keeps the stream, because the envelope of the matcher overlaps the window")
 
-		pruned, err := openAndSelectStreams(ctx, t, newStreamSelector(matchers, nil, &postings.ShardBucketRange{From: 0, To: 0}), time.Unix(0, 0), time.Unix(0, 1000), secs)
+		pruned, err := openAndSelectStreams(ctx, t, newUnbucketedStreamSelector(matchers, nil, &postings.ShardBucketRange{From: 0, To: 0}), time.Unix(0, 0), time.Unix(0, 1000), secs)
 		require.NoError(t, err)
 		require.Empty(t, pruned)
 	})
@@ -2000,7 +2330,7 @@ func TestStreamSelector_ShardBucketRange(t *testing.T) {
 		sectionsFor := func(bucketRange *postings.ShardBucketRange) []int64 {
 			secs, closer := build()
 			defer closer()
-			results, err := openAndSelectStreams(ctx, t, newStreamSelector(matchers, nil, bucketRange), time.Unix(0, 0), time.Unix(0, 1000), secs)
+			results, err := openAndSelectStreams(ctx, t, newUnbucketedStreamSelector(matchers, nil, bucketRange), time.Unix(0, 0), time.Unix(0, 1000), secs)
 			require.NoError(t, err)
 
 			var out []int64
@@ -2030,7 +2360,7 @@ func TestStreamSelector_ShardBucketRange(t *testing.T) {
 		matchers := []*labels.Matcher{labels.MustNewMatcher(labels.MatchEqual, "app", "nginx")}
 		bucketRange := &postings.ShardBucketRange{From: bucket, To: bucket}
 		sectionsFor := func(predicate *labels.Matcher) []SectionStreams {
-			selector := newStreamSelector(matchers, []*labels.Matcher{predicate}, bucketRange)
+			selector := newUnbucketedStreamSelector(matchers, []*labels.Matcher{predicate}, bucketRange)
 			results, err := openAndSelectStreams(ctx, t, selector, time.Unix(0, 0), time.Unix(0, 1000), secs)
 			require.NoError(t, err)
 			return results
@@ -2050,12 +2380,12 @@ func TestStreamSelector_ShardBucketRange(t *testing.T) {
 		defer closer()
 		selectors := []*labels.Matcher{labels.MustNewMatcher(labels.MatchEqual, "app", "a"), labels.MustNewMatcher(labels.MatchNotEqual, "env", "dev")}
 
-		unpruned, err := openAndSelectStreams(ctx, t, newStreamSelector(selectors, nil, nil), time.Unix(0, 0), time.Unix(0, 1000), secs)
+		unpruned, err := openAndSelectStreams(ctx, t, newUnbucketedStreamSelector(selectors, nil, nil), time.Unix(0, 0), time.Unix(0, 1000), secs)
 		require.NoError(t, err)
 		require.Len(t, unpruned, 1)
 		require.Equal(t, []int64{1}, streamIDs(unpruned[0]), "the filter drops the stream whose row has the value that fails it")
 
-		pruned, err := openAndSelectStreams(ctx, t, newStreamSelector(selectors, nil, &postings.ShardBucketRange{From: 3, To: 3}), time.Unix(0, 0), time.Unix(0, 1000), secs)
+		pruned, err := openAndSelectStreams(ctx, t, newUnbucketedStreamSelector(selectors, nil, &postings.ShardBucketRange{From: 3, To: 3}), time.Unix(0, 0), time.Unix(0, 1000), secs)
 		require.NoError(t, err)
 		require.Len(t, pruned, 1)
 		require.Equal(t, []int64{1, 2}, streamIDs(pruned[0]), "the range skips the row of the stream outside it, so that stream passes the filter")
@@ -2071,7 +2401,7 @@ func TestStreamSelector_ShardBucketRange(t *testing.T) {
 		matchers := []*labels.Matcher{labels.MustNewMatcher(labels.MatchEqual, "app", "a")}
 		predicates := []*labels.Matcher{labels.MustNewMatcher(labels.MatchEqual, "team", "x")}
 
-		got, err := openAndSelectStreams(ctx, t, newStreamSelector(matchers, predicates, &postings.ShardBucketRange{From: 3, To: 3}), time.Unix(0, 0), time.Unix(0, 1000), secs)
+		got, err := openAndSelectStreams(ctx, t, newUnbucketedStreamSelector(matchers, predicates, &postings.ShardBucketRange{From: 3, To: 3}), time.Unix(0, 0), time.Unix(0, 1000), secs)
 
 		require.NoError(t, err)
 		require.Len(t, got, 1)
@@ -2107,7 +2437,7 @@ func selectPostings(t *testing.T, labelsIn []labelPosting, matchers ...*labels.M
 
 	sections, closer := buildLabelBloomSection(t, labelsIn, nil)
 	t.Cleanup(closer)
-	result, err := openAndSelectStreams(t.Context(), t, newStreamSelector(matchers, nil, nil), time.Unix(0, 0), time.Unix(0, 1000), sections)
+	result, err := openAndSelectStreams(t.Context(), t, newUnbucketedStreamSelector(matchers, nil, nil), time.Unix(0, 0), time.Unix(0, 1000), sections)
 	require.NoError(t, err)
 	return result
 }

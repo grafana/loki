@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/apache/arrow-go/v18/arrow/scalar"
 	"github.com/prometheus/prometheus/model/labels"
@@ -36,6 +37,13 @@ var (
 		ColumnTypeMaxTimestamp,
 	}
 
+	// shardBucketSpanProjectedColumns are the columns of the shard bucket span of a label row. They
+	// hold the first and the last shard bucket of its streams.
+	shardBucketSpanProjectedColumns = []ColumnType{
+		ColumnTypeMinShardBucket,
+		ColumnTypeMaxShardBucket,
+	}
+
 	// nameScanProjectedColumns are the columns that hold the logs section of a
 	// row and the column name.
 	nameScanProjectedColumns = []ColumnType{
@@ -61,6 +69,10 @@ type LabelRow struct {
 	// MinNS and MaxNS bound the timestamps of the records that the row indexes, in Unix
 	// nanoseconds.
 	MinNS, MaxNS int64
+
+	// MinShardBucket and MaxShardBucket bound the shard buckets of the streams of the row. They are
+	// zero when the readers do not project them (see [NewScannerReaders]).
+	MinShardBucket, MaxShardBucket uint32
 }
 
 // ScannerReaders contains the readers used by a [Scanner].
@@ -108,6 +120,13 @@ type ShardBucketRange struct {
 // A non-nil bucketRange limits the matcher and filter readers to the label
 // rows whose bucket range overlaps it.
 //
+// The matcher and filter readers project the shard bucket span of the label
+// rows only when projectShardBucketSpans is true. Otherwise [LabelRow] reports
+// zero for the span. The projection reads two more columns of every label row.
+//
+// A section without the span columns also reports zero, and the readers return no error.
+// [ValidateShardBucketSpans] tells whether a section has them.
+//
 // A scan with these readers keeps every matching stream inside the range. It
 // can also return streams outside the range, for two reasons:
 //
@@ -126,6 +145,7 @@ func NewScannerReaders(
 	labelStats dataset.RowReaderStatsTracker,
 	bloomStats dataset.RowReaderStatsTracker,
 	bucketRange *ShardBucketRange,
+	projectShardBucketSpans bool,
 ) (*ScannerReaders, error) {
 	readers := &ScannerReaders{}
 
@@ -139,6 +159,11 @@ func NewScannerReaders(
 		return nil, err
 	}
 
+	streamColumns := streamScanProjectedColumns
+	if projectShardBucketSpans {
+		streamColumns = slices.Concat(streamScanProjectedColumns, shardBucketSpanProjectedColumns)
+	}
+
 	// Only the MatchLabels and LabelStreams readers prune, because they select streams. Bloom
 	// rows have no bucket range, and the label-name reader only feeds section admission.
 	withBucketRange := func(p Predicate) Predicate {
@@ -149,12 +174,12 @@ func NewScannerReaders(
 	}
 
 	if len(matchers) > 0 && kindCol != nil && nameCol != nil && valueCol != nil {
-		readers.MatchLabels = newScannerReader(sec, streamScanProjectedColumns, withBucketRange(matchLabelsPredicate(kindCol, nameCol, valueCol, matchers)), labelStats)
+		readers.MatchLabels = newScannerReader(sec, streamColumns, withBucketRange(matchLabelsPredicate(kindCol, nameCol, valueCol, matchers)), labelStats)
 		readers.matchers = matchers
 		readers.matcherIndexesByName = compiledMatchersByName(matchers)
 	}
 	if len(filters) > 0 && kindCol != nil && nameCol != nil {
-		readers.LabelStreams = newScannerReader(sec, streamScanProjectedColumns, withBucketRange(labelNamesPredicate(kindCol, nameCol, compiledMatchersByName(filters))), labelStats)
+		readers.LabelStreams = newScannerReader(sec, streamColumns, withBucketRange(labelNamesPredicate(kindCol, nameCol, compiledMatchersByName(filters))), labelStats)
 	}
 
 	equal := equalNonEmptyPredicates(predicates)
@@ -332,13 +357,15 @@ func (s *Scanner) Close() error {
 // position of that matcher in the matchers argument. A row that satisfies
 // several matchers reaches fn once for each of them.
 //
+// If fn returns an error, the scan stops and the method returns that error.
+//
 // The memory of the scan does not depend on the number of rows.
 //
 // The method returns nil when the section lacks the columns of a label row. It
 // returns an error when the readers have no matcher reader, which happens when
 // [NewScannerReaders] received no matcher. It also returns an error when the
 // readers hold a matcher reader but no matchers.
-func (s *Scanner) ForEachMatchingLabelRow(ctx context.Context, fn func(row LabelRow, matcherIndex int)) error {
+func (s *Scanner) ForEachMatchingLabelRow(ctx context.Context, fn func(row LabelRow, matcherIndex int) error) error {
 	kindCol := sectionColumn(s.sec, ColumnTypeKind)
 	nameCol := sectionColumn(s.sec, ColumnTypeColumnName)
 	valueCol := sectionColumn(s.sec, ColumnTypeLabelValue)
@@ -356,12 +383,15 @@ func (s *Scanner) ForEachMatchingLabelRow(ctx context.Context, fn func(row Label
 
 	// The reader scans the OR of the matchers, so a row can satisfy the name of a matcher and fail
 	// its value. Matches filters those rows out. The scan passes each row to fn and keeps none.
-	return s.eachRow(ctx, s.readers.MatchLabels, func(row Row) {
+	return s.eachRow(ctx, s.readers.MatchLabels, func(row Row) error {
 		for _, i := range s.readers.matcherIndexesByName[row.ColumnName] {
 			if s.readers.matchers[i].matcher.Matches(row.LabelValue) {
-				fn(row.LabelRow(), i)
+				if err := fn(row.LabelRow(), i); err != nil {
+					return err
+				}
 			}
 		}
+		return nil
 	})
 }
 
@@ -390,12 +420,14 @@ func matchLabelsPredicate(kindCol, nameCol, valueCol *Column, cms []CompiledMatc
 // name of a filter that [NewScannerReaders] received, whatever the label value.
 // A row reaches fn once, even when several filters have its name.
 //
+// If fn returns an error, the scan stops and the method returns that error.
+//
 // The memory of the scan does not depend on the number of rows.
 //
 // The method returns nil when the section lacks the columns of a label row. It
 // returns an error when the readers have no filter reader, which happens when
 // [NewScannerReaders] received no filter.
-func (s *Scanner) ForEachLabelRow(ctx context.Context, fn func(LabelRow)) error {
+func (s *Scanner) ForEachLabelRow(ctx context.Context, fn func(LabelRow) error) error {
 	kindCol := sectionColumn(s.sec, ColumnTypeKind)
 	nameCol := sectionColumn(s.sec, ColumnTypeColumnName)
 	if kindCol == nil || nameCol == nil {
@@ -407,8 +439,8 @@ func (s *Scanner) ForEachLabelRow(ctx context.Context, fn func(LabelRow)) error 
 
 	// The reader reads only the rows with the name of a filter. The scan passes each row to fn and
 	// keeps none.
-	return s.eachRow(ctx, s.readers.LabelStreams, func(row Row) {
-		fn(row.LabelRow())
+	return s.eachRow(ctx, s.readers.LabelStreams, func(row Row) error {
+		return fn(row.LabelRow())
 	})
 }
 
@@ -425,7 +457,7 @@ func labelNamesPredicate(kindCol, nameCol *Column, names map[string][]int) Predi
 	}
 }
 
-func (s *Scanner) eachRow(ctx context.Context, reader *Reader, fn func(Row)) error {
+func (s *Scanner) eachRow(ctx context.Context, reader *Reader, fn func(Row) error) error {
 	if reader == nil {
 		return nil
 	}
@@ -435,7 +467,9 @@ func (s *Scanner) eachRow(ctx context.Context, reader *Reader, fn func(Row)) err
 		if len(row.StreamIDBitmap) == 0 {
 			continue
 		}
-		fn(row)
+		if err := fn(row); err != nil {
+			return err
+		}
 	}
 	return rr.Err()
 }
@@ -557,6 +591,28 @@ func matcherLabelNamesPredicate(kindCol, nameCol *Column, matchers []*labels.Mat
 		Left:  EqualPredicate{Column: kindCol, Value: scalar.NewInt64Scalar(int64(KindLabel))},
 		Right: InPredicate{Column: nameCol, Values: names},
 	}
+}
+
+// ValidateShardBucketSpans returns an error when sec has label rows and a span column is missing or
+// does not hold one value for each label row. It does not check the span values. A section with no
+// label row passes.
+//
+// A section that fails reports no usable [LabelRow.MinShardBucket] and [LabelRow.MaxShardBucket].
+func ValidateShardBucketSpans(sec *Section) error {
+	col := sectionColumn(sec, ColumnTypeLabelValue)
+	if col == nil {
+		return nil
+	}
+	labelRows := col.inner.Metadata().ValuesCount
+	if labelRows == 0 {
+		return nil
+	}
+	for _, ct := range []ColumnType{ColumnTypeMinShardBucket, ColumnTypeMaxShardBucket} {
+		if _, err := sectionColumnWithRowsCheck(sec, ct, labelRows); err != nil {
+			return fmt.Errorf("validate shard bucket spans: %w", err)
+		}
+	}
+	return nil
 }
 
 // sectionColumn returns the section's column of the given type, or nil if absent.

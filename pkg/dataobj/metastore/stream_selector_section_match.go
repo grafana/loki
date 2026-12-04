@@ -1,9 +1,22 @@
 package metastore
 
 import (
+	"errors"
+	"sort"
+
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/postings"
+	"github.com/grafana/loki/v3/pkg/dataobj/sections/streams"
 	"github.com/grafana/loki/v3/pkg/memory"
 )
+
+// ErrCorruptIndex marks an index object with a label row that has an invalid shard bucket span. A
+// span is invalid when its first bucket is after its last bucket. It is also invalid when its last
+// bucket is not in the shard layout.
+//
+// An index object written with another shard layout can also give an invalid span.
+//
+// The index object does not change between reads, so a retry fails the same way.
+var ErrCorruptIndex = errors.New("corrupt index")
 
 // selectorSectionMatches are the sections whose streams match a stream selector, in the index
 // objects that the stream selector reads. They do not depend on the time window or on the equality
@@ -85,4 +98,103 @@ func (m *selectorSectionMatch) streamsInTimeWindow(window requestTimeWindow) (st
 		return *m.streams.Clone(nil), startNS, endNS, m.streams.SetCount() > 0
 	}
 	return keptUnion, startNS, endNS, keptUnion.SetCount() > 0
+}
+
+// bucketedSelectorSectionMatches holds what a stream selector matches in the index objects that it
+// reads. Those index objects share one shard layout. It has one selectorSectionMatches for each
+// shard bucket of the layout.
+//
+// It does not depend on the time window, the hash range, or the equality predicates of a request.
+// One value answers every request with the same stream selector.
+//
+// Bucket b holds the label rows whose shard bucket span covers b. A row that spans several buckets
+// sits in each of them. The value is immutable once built.
+type bucketedSelectorSectionMatches struct {
+	layout streams.ShardLayout
+
+	// byBucket has one element for each bucket of the layout. A bucket where no section matches
+	// holds the zero value.
+	byBucket []selectorSectionMatches
+}
+
+// sectionStreams returns the sections that a request keeps. A nil hashRange covers every shard
+// bucket.
+//
+// It applies the equality predicates and the time window to each shard bucket of the hash range
+// alone. Then it unions the shard buckets.
+//
+// A shard bucket sees only the label rows that cover it. A stream is kept when some shard bucket of
+// the hash range lists it, and the stream:
+//
+//   - Passes every selector. A stream that lacks the label of a filter passes it without a label row.
+//   - Has a label row of a selector whose time range overlaps the time window.
+//
+// The result can include streams outside the hash range. A label row that covers a shard bucket of
+// the range can list streams of other shard buckets.
+//
+// The result is a subset of what [streamSelector.selectStreams] returns when its bucket range
+// covers the same shard buckets.
+//
+// It returns an error when the first hash of hashRange is after its last hash.
+func (m *bucketedSelectorSectionMatches) sectionStreams(admissions predicateAdmissions, hashRange *streams.HashRange, window requestTimeWindow) ([]SectionStreams, error) {
+	from, to := uint32(0), m.layout.Buckets()-1
+	if hashRange != nil {
+		if err := hashRange.Validate(); err != nil {
+			return nil, err
+		}
+		from, to = m.layout.BucketRange(*hashRange)
+	}
+
+	var perBucket [][]SectionStreams
+	for bucket := from; bucket <= to; bucket++ {
+		result := newSelectorResult(m.byBucket[bucket], admissions)
+		if sections := result.sectionStreamsInTimeWindow(window); len(sections) > 0 {
+			perBucket = append(perBucket, sections)
+		}
+	}
+	return unionSectionStreams(perBucket), nil
+}
+
+// unionSectionStreams merges the sections of several shard buckets. A section that several buckets
+// list gets the union of their streams. It gets the earliest minimum time and the latest maximum
+// time. The result is ordered by object path and section index.
+//
+// It takes ownership of perBucket, and writes into the stream bitmaps of its sections. The result
+// can share memory with it.
+func unionSectionStreams(perBucket [][]SectionStreams) []SectionStreams {
+	switch len(perBucket) {
+	case 0:
+		return nil
+	case 1:
+		return perBucket[0]
+	}
+
+	var (
+		merged   []SectionStreams
+		position = make(map[postings.SectionRef]int)
+	)
+	for _, sections := range perBucket {
+		for _, section := range sections {
+			i, ok := position[section.Section]
+			if !ok {
+				position[section.Section] = len(merged)
+				merged = append(merged, section)
+				continue
+			}
+
+			into := &merged[i]
+			into.StreamBitmap.Or(section.StreamBitmap)
+			into.MinTimestamp = min(into.MinTimestamp, section.MinTimestamp)
+			into.MaxTimestamp = max(into.MaxTimestamp, section.MaxTimestamp)
+		}
+	}
+
+	sort.Slice(merged, func(i, j int) bool {
+		a, b := merged[i].Section, merged[j].Section
+		if a.ObjectPath != b.ObjectPath {
+			return a.ObjectPath < b.ObjectPath
+		}
+		return a.SectionIndex < b.SectionIndex
+	})
+	return merged
 }

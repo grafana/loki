@@ -1,13 +1,50 @@
 package metastore
 
 import (
+	"context"
+	"fmt"
 	"sort"
 
 	"github.com/prometheus/prometheus/model/labels"
 
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/postings"
+	"github.com/grafana/loki/v3/pkg/dataobj/sections/streams"
 	"github.com/grafana/loki/v3/pkg/memory"
 )
+
+// labelRowScanner reads the label rows of one postings section. [postings.Scanner] implements it.
+type labelRowScanner interface {
+	// ForEachMatchingLabelRow calls fn for each label row that satisfies a matcher, with the
+	// position of the matcher. It stops at the first error of fn and returns it.
+	ForEachMatchingLabelRow(ctx context.Context, fn func(row postings.LabelRow, matcherIndex int) error) error
+
+	// ForEachLabelRow calls fn for each label row that has the label name of a filter. It stops at
+	// the first error of fn and returns it.
+	ForEachLabelRow(ctx context.Context, fn func(row postings.LabelRow) error) error
+}
+
+// rowScan reads the label rows of the postings sections of a stream selector into row groups.
+type rowScan interface {
+	// scanMatcherRows reads the label rows of the matchers that one postings section holds. Call it
+	// for every postings section before matchersSelectAnySection and scanFilterRows.
+	scanMatcherRows(ctx context.Context, scanner labelRowScanner) error
+
+	// scanFilterRows reads the label rows that have the label name of a filter in one postings
+	// section. Call it after scanMatcherRows has read every postings section.
+	scanFilterRows(ctx context.Context, scanner labelRowScanner) error
+
+	// matchersSelectAnySection reports whether some logs section has a stream that every matcher
+	// matches. It uses the label rows that the scan has read so far.
+	matchersSelectAnySection() bool
+}
+
+// rowGroupAdder adds label rows to row groups.
+type rowGroupAdder interface {
+	// add adds a label row to the row group of the matcher or filter at matcherIndex. matches
+	// tells whether the label value of the row satisfies it. It returns an error when the label
+	// row is invalid, and adds nothing then.
+	add(row postings.LabelRow, matcherIndex int, matches bool) error
+}
 
 // selectorRowScan holds what the label rows of the matchers and the filters say about the streams
 // of each logs section. It does not depend on the time window of a request.
@@ -32,6 +69,40 @@ func newSelectorRowScan(matcherCount int, filters selectorFilters) *selectorRowS
 		matcherCount: matcherCount,
 		filters:      filters,
 	}
+}
+
+// scanMatcherRows reads the label rows of the matchers that one postings section holds into the
+// groups of the matchers.
+func (rs *selectorRowScan) scanMatcherRows(ctx context.Context, scanner labelRowScanner) error {
+	rows := newPostingsSectionGroups(false)
+	err := scanner.ForEachMatchingLabelRow(ctx, func(row postings.LabelRow, matcherIndex int) error {
+		return rows.add(row, matcherIndex, true)
+	})
+	if err != nil {
+		return err
+	}
+	rs.mergeMatcherRows(rows)
+	return nil
+}
+
+// scanFilterRows reads the label rows with the label name of a filter in one postings section. It
+// adds them to the groups of the filters, except the rows of a logs section that has no stream that
+// every matcher matches.
+func (rs *selectorRowScan) scanFilterRows(ctx context.Context, scanner labelRowScanner) error {
+	rows := newPostingsSectionGroups(true)
+	err := scanner.ForEachLabelRow(ctx, func(row postings.LabelRow) error {
+		// A row of a logs section that has no stream that every matcher matches adds nothing.
+		// Skipping it keeps the groups of that section out of the memory of the scan.
+		if !rs.matchersSelectSection(row.Section) {
+			return nil
+		}
+		return rs.filters.addRow(rows, row)
+	})
+	if err != nil {
+		return err
+	}
+	rs.mergeFilterRows(rows)
+	return nil
 }
 
 // mergeMatcherRows merges the groups of a postings section into the groups of the matchers. It
@@ -106,6 +177,16 @@ func (rs *selectorRowScan) accumulateMatchers() map[postings.SectionRef]*section
 // selectorMatches returns the sections whose streams match the stream selector, from the row groups
 // that the scan merged. The sections are in the order of their object path and section index.
 func (rs *selectorRowScan) selectorMatches() selectorSectionMatches {
+	return rs.selectorMatchesWithPresence(nil)
+}
+
+// selectorMatchesWithPresence is like selectorMatches, with one change. It reads the streams that
+// have the label of a filter, and the streams that pass it, from crossBucketPresence. The row
+// groups of the filters in the scan then supply only the time terms. A nil crossBucketPresence
+// means that they supply both.
+//
+// crossBucketPresence must combine the label rows of the filters in every shard bucket.
+func (rs *selectorRowScan) selectorMatchesWithPresence(crossBucketPresence filterPresenceGroups) selectorSectionMatches {
 	var matches selectorSectionMatches
 	if rs.matcherCount == 0 {
 		return matches
@@ -119,17 +200,36 @@ func (rs *selectorRowScan) selectorMatches() selectorSectionMatches {
 	// Filters. They only narrow the sections that the matchers found. A stream that lacks the
 	// label of a filter passes it.
 	if len(rs.filters.names) > 0 {
-		for _, group := range rs.filterGroups.groups() {
-			acc, ok := accumulators[group.section]
-			if !ok {
-				continue
-			}
+		addFilterStreams := func(acc *sectionAccumulator, matcherIndex int, present, matching memory.Bitmap) {
 			if acc.passingByFilter == nil {
 				acc.initFilters(len(rs.filters.names))
 			}
-			acc.timeTerms = append(acc.timeTerms, rawMatcherTimeTerm{group.minNS, group.maxNS, group.presentStreamIDBitmap})
-			acc.presentByFilter[group.matcherIndex].Or(group.presentStreamIDBitmap)
-			acc.passingByFilter[group.matcherIndex].Or(group.matchingStreamIDBitmap)
+			acc.presentByFilter[matcherIndex].Or(present)
+			acc.passingByFilter[matcherIndex].Or(matching)
+		}
+
+		// A shard bucket sees only the label rows that cover it. A label row of the bucket can list a
+		// stream of another bucket. The other label rows of that stream can lie only in the other
+		// bucket. The stream then looks as if it lacks the label, and env!="dev" would keep it. So
+		// crossBucketPresence tells which streams have the label.
+		if crossBucketPresence != nil {
+			for groupKey, crossBucket := range crossBucketPresence {
+				if acc, ok := accumulators[groupKey.section]; ok {
+					addFilterStreams(acc, groupKey.matcherIndex, crossBucket.presentStreamIDBitmap, crossBucket.matchingStreamIDBitmap)
+				}
+			}
+		} else {
+			for _, group := range rs.filterGroups.groups() {
+				if acc, ok := accumulators[group.section]; ok {
+					addFilterStreams(acc, group.matcherIndex, group.presentStreamIDBitmap, group.matchingStreamIDBitmap)
+				}
+			}
+		}
+		// The time terms of a shard bucket come only from the label rows that cover it.
+		for _, group := range rs.filterGroups.groups() {
+			if acc, ok := accumulators[group.section]; ok {
+				acc.timeTerms = append(acc.timeTerms, rawMatcherTimeTerm{group.minNS, group.maxNS, group.presentStreamIDBitmap})
+			}
 		}
 		for i := range rs.filters.names {
 			for section, acc := range accumulators {
@@ -208,11 +308,14 @@ func newSelectorFilters(compiledFilters []postings.CompiledMatcher) selectorFilt
 }
 
 // addRow adds a label row that has the label name of a filter to rows. It adds the row once for
-// each filter with that name.
-func (f selectorFilters) addRow(rows *postingsSectionGroups, row postings.LabelRow) {
+// each filter with that name. It returns the first error of rows.
+func (f selectorFilters) addRow(rows rowGroupAdder, row postings.LabelRow) error {
 	for _, matcherIndex := range f.byName[row.Name] {
-		rows.add(row, matcherIndex, f.filters[matcherIndex].Matches(row.Value))
+		if err := rows.add(row, matcherIndex, f.filters[matcherIndex].Matches(row.Value)); err != nil {
+			return err
+		}
 	}
+	return nil
 }
 
 // rawMatcherTimeTerm is a time term before it is cut to the streams of the section.
@@ -249,6 +352,46 @@ func newSectionAccumulator(matcherCount int) *sectionAccumulator {
 func (acc *sectionAccumulator) initFilters(count int) {
 	acc.presentByFilter = make([]memory.Bitmap, count)
 	acc.passingByFilter = make([]memory.Bitmap, count)
+}
+
+// filterPresence are the streams that the label rows of one filter list in one logs section.
+type filterPresence struct {
+	// presentStreamIDBitmap holds the streams of all the label rows of the filter, whether their
+	// label value satisfies it or not.
+	presentStreamIDBitmap memory.Bitmap
+
+	// matchingStreamIDBitmap holds the streams of the label rows whose label value satisfies the
+	// filter.
+	matchingStreamIDBitmap memory.Bitmap
+}
+
+// filterPresenceGroups holds, for each logs section and filter, the streams that have the label of the
+// filter and the streams that pass it. The key holds the position of the filter in matcherIndex.
+type filterPresenceGroups map[rowGroupKey]*filterPresence
+
+// newFilterPresenceGroups returns the filterPresenceGroups that combines the label rows of the filters in the
+// scans of all shard buckets. A label row that covers several shard buckets sits in each of their
+// scans. Combining it more than once changes nothing.
+//
+// The result holds copies of the bitmaps, so it does not share memory with the scans.
+func newFilterPresenceGroups(scans []*selectorRowScan) filterPresenceGroups {
+	presence := filterPresenceGroups{}
+	for _, scan := range scans {
+		if scan == nil {
+			continue
+		}
+		for _, group := range scan.filterGroups.groups() {
+			key := rowGroupKey{group.section, group.matcherIndex}
+			streams := presence[key]
+			if streams == nil {
+				streams = &filterPresence{}
+				presence[key] = streams
+			}
+			streams.presentStreamIDBitmap.Or(group.presentStreamIDBitmap)
+			streams.matchingStreamIDBitmap.Or(group.matchingStreamIDBitmap)
+		}
+	}
+	return presence
 }
 
 // rowGroup is the union of the label rows of one matcher or filter in one logs section. Its rows
@@ -336,7 +479,9 @@ func newPostingsSectionGroups(trackPresent bool) *postingsSectionGroups {
 
 // add adds a label row of the postings section to the group of the matcher or filter at
 // matcherIndex. matches tells whether the label value of the row satisfies it.
-func (p *postingsSectionGroups) add(row postings.LabelRow, matcherIndex int, matches bool) {
+//
+// It always returns nil. The result lets the type implement [rowGroupAdder].
+func (p *postingsSectionGroups) add(row postings.LabelRow, matcherIndex int, matches bool) error {
 	// A group keeps the union of its label rows, not the rows. So the memory follows the number of
 	// groups and the size of their bitmaps, not the number of label rows.
 	key := rowGroupKey{row.Section, matcherIndex}
@@ -358,4 +503,203 @@ func (p *postingsSectionGroups) add(row postings.LabelRow, matcherIndex int, mat
 	if matches {
 		group.matchingStreamIDBitmap.Or(row.StreamIDBitmap)
 	}
+	return nil
+}
+
+// bucketedPostingsSectionGroups holds the row groups of one postings section for each shard bucket.
+// A label row goes to every shard bucket that its shard bucket span covers.
+type bucketedPostingsSectionGroups struct {
+	layout       streams.ShardLayout
+	trackPresent bool
+
+	// groupsByBucket holds the row groups of each shard bucket that has a label row.
+	groupsByBucket map[uint32]*postingsSectionGroups
+}
+
+func newBucketedPostingsSectionGroups(layout streams.ShardLayout, trackPresent bool) *bucketedPostingsSectionGroups {
+	return &bucketedPostingsSectionGroups{
+		layout:         layout,
+		trackPresent:   trackPresent,
+		groupsByBucket: map[uint32]*postingsSectionGroups{},
+	}
+}
+
+// add adds a label row to the row group of the matcher or filter at matcherIndex. It does so in
+// every shard bucket that the span of the row covers. A span that does not fit the layout returns
+// an error that wraps [ErrCorruptIndex].
+func (g *bucketedPostingsSectionGroups) add(row postings.LabelRow, matcherIndex int, matches bool) error {
+	if err := validateRowSpan(g.layout, row); err != nil {
+		return err
+	}
+
+	for bucket := row.MinShardBucket; bucket <= row.MaxShardBucket; bucket++ {
+		groups := g.groupsByBucket[bucket]
+		if groups == nil {
+			groups = newPostingsSectionGroups(g.trackPresent)
+			g.groupsByBucket[bucket] = groups
+		}
+		if err := groups.add(row, matcherIndex, matches); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// validateRowSpan returns an error that wraps [ErrCorruptIndex] when the shard bucket span of the
+// label row does not fit the layout.
+func validateRowSpan(layout streams.ShardLayout, row postings.LabelRow) error {
+	if row.MinShardBucket > row.MaxShardBucket || row.MaxShardBucket >= layout.Buckets() {
+		return fmt.Errorf("%w: label row for the label name %q in %s section %d has shard bucket span [%d, %d], which does not fit the %d buckets of the layout",
+			ErrCorruptIndex, row.Name, row.Section.ObjectPath, row.Section.SectionIndex, row.MinShardBucket, row.MaxShardBucket, layout.Buckets())
+	}
+	return nil
+}
+
+// bucketedSelectorRowScan reads the label rows of a stream selector into one selectorRowScan for
+// each shard bucket. It expects label rows that no bucket range pruned. Its result then covers
+// every hash range.
+type bucketedSelectorRowScan struct {
+	layout       streams.ShardLayout
+	matcherCount int
+	filters      selectorFilters
+
+	// byBucket holds a scan for each shard bucket that has at least one label row. The other
+	// elements are nil, and so are all of them after selectorMatches took the scans.
+	byBucket []*selectorRowScan
+
+	// taken is true after selectorMatches took the scans. A taken scan holds no rows, so a later
+	// matchersSelectAnySection or merge call would give a wrong answer and no error. Those calls
+	// panic instead.
+	taken bool
+}
+
+func newBucketedSelectorRowScan(layout streams.ShardLayout, matcherCount int, filters selectorFilters) *bucketedSelectorRowScan {
+	return &bucketedSelectorRowScan{
+		layout:       layout,
+		matcherCount: matcherCount,
+		filters:      filters,
+		byBucket:     make([]*selectorRowScan, layout.Buckets()),
+	}
+}
+
+// scanMatcherRows reads the label rows of the matchers that one postings section holds. It adds each
+// row to the scan of every shard bucket that the row covers.
+func (s *bucketedSelectorRowScan) scanMatcherRows(ctx context.Context, scanner labelRowScanner) error {
+	rows := newBucketedPostingsSectionGroups(s.layout, false)
+	err := scanner.ForEachMatchingLabelRow(ctx, func(row postings.LabelRow, matcherIndex int) error {
+		return rows.add(row, matcherIndex, true)
+	})
+	if err != nil {
+		return err
+	}
+	for bucket, groups := range rows.groupsByBucket {
+		s.selectorRowScanOf(bucket).mergeMatcherRows(groups)
+	}
+	return nil
+}
+
+// scanFilterRows reads the label rows that have the label name of a filter in one postings section.
+// It adds each row to the scan of every shard bucket that the row covers.
+//
+// It skips a row when the matchers select its logs section in no shard bucket that the row covers.
+// It still returns [ErrCorruptIndex] for a skipped row with an invalid span.
+func (s *bucketedSelectorRowScan) scanFilterRows(ctx context.Context, scanner labelRowScanner) error {
+	rows := newBucketedPostingsSectionGroups(s.layout, true)
+	err := scanner.ForEachLabelRow(ctx, func(row postings.LabelRow) error {
+		// The span check comes first. The skip below loops over the span, and a corrupt row must
+		// fail whatever its logs section.
+		if err := validateRowSpan(s.layout, row); err != nil {
+			return err
+		}
+
+		// A row adds nothing when the matchers select its logs section in no bucket of its span.
+		// A stream that a bucket selects is also selected in the bucket of the stream. Every row
+		// that lists the stream covers that bucket. So the skipped rows hold no stream that matters.
+		// Skipping them keeps the groups of that section out of the memory of the scan.
+		if !s.matchersSelectSectionInShardBucketSpan(row.Section, row.MinShardBucket, row.MaxShardBucket) {
+			return nil
+		}
+		return s.filters.addRow(rows, row)
+	})
+	if err != nil {
+		return err
+	}
+	for bucket, groups := range rows.groupsByBucket {
+		s.selectorRowScanOf(bucket).mergeFilterRows(groups)
+	}
+	return nil
+}
+
+func (s *bucketedSelectorRowScan) selectorRowScanOf(bucket uint32) *selectorRowScan {
+	s.assertNotTaken()
+
+	scan := s.byBucket[bucket]
+	if scan == nil {
+		scan = newSelectorRowScan(s.matcherCount, s.filters)
+		s.byBucket[bucket] = scan
+	}
+	return scan
+}
+
+// matchersSelectSectionInShardBucketSpan reports whether the matchers select the logs section in some
+// shard bucket from minShardBucket to maxShardBucket. Both must fit the layout.
+func (s *bucketedSelectorRowScan) matchersSelectSectionInShardBucketSpan(section postings.SectionRef, minShardBucket, maxShardBucket uint32) bool {
+	s.assertNotTaken()
+
+	for bucket := minShardBucket; bucket <= maxShardBucket; bucket++ {
+		if scan := s.byBucket[bucket]; scan != nil && scan.matchersSelectSection(section) {
+			return true
+		}
+	}
+	return false
+}
+
+// matchersSelectAnySection reports whether some logs section has a stream that every matcher
+// matches in some shard bucket.
+func (s *bucketedSelectorRowScan) matchersSelectAnySection() bool {
+	s.assertNotTaken()
+
+	for _, scan := range s.byBucket {
+		if scan != nil && scan.matchersSelectAnySection() {
+			return true
+		}
+	}
+	return false
+}
+
+// assertNotTaken panics when selectorMatches already took the scans. A scan that was taken has no
+// rows. A later call would give a wrong answer without an error.
+func (s *bucketedSelectorRowScan) assertNotTaken() {
+	if s.taken {
+		panic("the bucketed scan was used after it built its matches")
+	}
+}
+
+// selectorMatches returns the matches of every shard bucket. It takes the scans, so it panics when
+// it runs a second time.
+func (s *bucketedSelectorRowScan) selectorMatches() *bucketedSelectorSectionMatches {
+	if s.taken {
+		panic("the bucketed scan built its matches twice")
+	}
+	s.taken = true
+
+	// Each shard bucket scan reads the combination to tell whether a stream has the label of a
+	// filter. It is built before the loop below, which drops the scans one by one.
+	var crossBucketPresence filterPresenceGroups
+	if len(s.filters.names) > 0 {
+		crossBucketPresence = newFilterPresenceGroups(s.byBucket)
+	}
+
+	matches := &bucketedSelectorSectionMatches{
+		layout:   s.layout,
+		byBucket: make([]selectorSectionMatches, len(s.byBucket)),
+	}
+	for bucket, scan := range s.byBucket {
+		if scan == nil {
+			continue
+		}
+		matches.byBucket[bucket] = scan.selectorMatchesWithPresence(crossBucketPresence)
+		s.byBucket[bucket] = nil
+	}
+	return matches
 }

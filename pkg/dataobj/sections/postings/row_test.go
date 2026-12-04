@@ -83,6 +83,8 @@ func TestRow_LabelRow(t *testing.T) {
 			StreamIDBitmap: []byte{0b101},
 			MinTimestamp:   10,
 			MaxTimestamp:   20,
+			MinShardBucket: 3,
+			MaxShardBucket: 5,
 		}
 
 		require.Equal(t, LabelRow{
@@ -92,6 +94,8 @@ func TestRow_LabelRow(t *testing.T) {
 			StreamIDBitmap: memory.BitmapFrom([]byte{0b101}, 8, 0),
 			MinNS:          10,
 			MaxNS:          20,
+			MinShardBucket: 3,
+			MaxShardBucket: 5,
 		}, row.LabelRow())
 	})
 }
