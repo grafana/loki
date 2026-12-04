@@ -199,9 +199,7 @@ nanosecond timestamps:
 Ingesters can flush chunks to the filesystem when Loki uses TSDB as the index
 store. TSDB ships its index files to object storage, including a filesystem
 object store, so [queriers](#querier) running in a separate process can read
-the same data, as long as every process can reach the same directory. This
-differs from the removed BoltDB index store, which only allowed
-one process to hold a lock on the database file at a time.
+the same data, as long as every process can reach the same directory. 
 
 {{< admonition type="note" >}}
 When [Kafka-based ingestion](#kafka-based-ingestion-experimental) is enabled, ingesters consume log streams from a Kafka partition instead of, or in addition to, receiving them directly from the distributor over gRPC. Refer to [Kafka-based ingestion](#kafka-based-ingestion-experimental) for details.

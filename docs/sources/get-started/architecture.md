@@ -14,11 +14,11 @@ The system has multiple components that can run separately and in parallel. The
 Grafana Loki design compiles the code for all components into a single binary or Docker image.
 The `-target` command-line flag controls which component(s) that binary will behave as.
 
-To get started easily, run Grafana Loki in "single binary" mode with all components running simultaneously in one process, or in "simple scalable deployment" mode, which groups components into read, write, and backend parts.
+To get started easily, run Grafana Loki in "monolithic" mode with all components running simultaneously in one process. For high availability without the complexity of microservices, use "HA monolithic" mode, which runs multiple all-in-one replicas with shared storage. For fine-grained, per-component scaling, use "microservices" (distributed) mode.
 
 Grafana Loki is designed to easily redeploy a cluster under a different mode as your needs change, with no configuration changes or minimal configuration changes.
 
-For more information, refer to [Deployment modes](../deployment-modes/) and [Components](../components/).
+For more information, refer to [Deployment modes](https://grafana.com/docs/loki/<LOKI_VERSION>/get-started/deployment-modes/) and [Components](https://grafana.com/docs/loki/<LOKI_VERSION>/get-started/components/).
 
 ![Loki components](../loki_architecture_components.svg "Loki components")
 
@@ -27,8 +27,6 @@ For more information, refer to [Deployment modes](../deployment-modes/) and [Com
 Loki stores all data in a single object storage backend, such as Amazon Simple Storage Service (S3), Google Cloud Storage (GCS), Azure Blob Storage, among others.
 This mode uses an adapter called **index shipper** (or short **shipper**) to store index (TSDB) files the same way we store chunk files in object storage.
 This mode of operation became generally available with Loki 2.0 and is fast, cost-effective, and simple. It is where all current and future development lies.
-
-Prior to 2.0, Loki had different storage backends for indexes and chunks. For more information, refer to [Legacy storage](../../operations/storage/legacy-storage/).
 
 ### Data format
 
@@ -43,14 +41,11 @@ The diagram above shows the high-level overview of the data that is stored in th
 
 #### Index format
 
-There is one index format that is currently supported as single store with index shipper:
+Loki uses [TSDB](https://grafana.com/docs/loki/<LOKI_VERSION>/operations/storage/tsdb/) as its index format with the single store index shipper.
 
-- [TSDB](../../operations/storage/tsdb/)
+Time Series Database (or short TSDB) is an [index format](https://github.com/prometheus/prometheus/blob/main/tsdb/docs/format/index.md) originally developed by the maintainers of [Prometheus](https://github.com/prometheus/prometheus) for time series (metric) data. It is extensible, and new storage features in Loki are solely available when using TSDB.
 
-  Time Series Database (or short TSDB) is an [index format](https://github.com/prometheus/prometheus/blob/main/tsdb/docs/format/index.md) originally developed by the maintainers of [Prometheus](https://github.com/prometheus/prometheus) for time series (metric) data.
-
-  It is extensible and has many advantages over the deprecated BoltDB index.
-  New storage features in Loki are solely available when using TSDB.
+Loki also offers an experimental secondary index, the [Full-Text Index](https://grafana.com/docs/loki/<LOKI_VERSION>/operations/logline/), that accelerates "needle in a haystack" log searches, such as looking up a specific trace ID or request ID across a large volume of logs. The Full-Text Index builds an n-gram index from Kafka records and uses it to narrow the time ranges a query needs to scan; it does not replace the TSDB index or change how label-based lookups work. The Full-Text Index requires [Kafka-based ingestion](#kafka-based-write-path-experimental) and a microservices deployment, and is disabled by default.
 
 
 #### Chunk format
@@ -103,7 +98,7 @@ The following ASCII diagram describes the chunk format in detail.
 respectively.
 
 The `structuredMetadata` section stores non-repeated strings. It is used to store label names and label values from
-[structured metadata](../labels/structured-metadata/).
+[structured metadata](https://grafana.com/docs/loki/<LOKI_VERSION>/get-started/labels/structured-metadata/).
 Note that the labels strings and lengths within the `structuredMetadata` section are stored compressed.
 
 #### Block format
@@ -144,7 +139,7 @@ On a high level, the write path in Loki works as follows:
 1. The distributor responds with a success (2xx status code) in case it received at least a quorum of acknowledged writes.
    or with an error (4xx or 5xx status code) in case write operations failed.
 
-Refer to [Components](../components/) for a more detailed description of the components involved in the write path.
+Refer to [Components](https://grafana.com/docs/loki/<LOKI_VERSION>/get-started/components/) for a more detailed description of the components involved in the write path.
 
 ### Kafka-based write path (experimental)
 
@@ -163,16 +158,16 @@ Enabling Kafka-based ingestion primarily changes the write path. The read path s
 On a high level, the read path in Loki works as follows:
 
 1. The query frontend receives an HTTP GET request with a LogQL query.
-1. The query frontend splits the query into sub-queries and passes them to the query scheduler.
+1. The query frontend splits the query into sub-queries and passes them to the query scheduler (or queues them internally if no scheduler is deployed).
 1. The querier pulls sub-queries from the scheduler.
 1. The querier passes the query to all ingesters for in-memory data.
 1. The ingesters return in-memory data matching the query, if any.
-1. The querier lazily loads data from the backing store and runs the query against it if ingesters returned no or insufficient data.
+1. The querier also queries the backing store for the overlapping time range, bounded by the `query_ingesters_within` setting, running both lookups together rather than waiting on the ingester result.
 1. The querier iterates over all received data and deduplicates, returning the result of the sub-query to the query frontend.
 1. The query frontend waits for all sub-queries of a query to be finished and returned by the queriers.
-1. The query frontend merges the individual results into a final result and return it to the client.
+1. The query frontend merges the individual results into a final result and returns it to the client.
 
-Refer to [Components](../components/) for a more detailed description of the components involved in the read path.
+Refer to [Components](https://grafana.com/docs/loki/<LOKI_VERSION>/get-started/components/) for a more detailed description of the components involved in the read path.
 
 
 ## Multi-tenancy
