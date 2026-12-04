@@ -580,10 +580,14 @@ func (d *Distributor) pushWithResolver(ctx context.Context, req *logproto.Intern
 		return nil, err
 	}
 
+	// Demotion runs before sharding, so that the shards and the stream limit
+	// see the merged streams.
+	demoted := d.demoteLabels(tenantID, validated.streams)
+
 	// Sharding waits for the rate limit, so that a rejected push does not
 	// advance the shard rotation. The stream limit is checked after it, as in
 	// the ingesters, and on the sharded streams, which are what they count.
-	streams := d.shardStreams(tenantID, now, validated.streams)
+	streams := d.shardStreams(tenantID, now, demoted)
 	streams, limitsErr := d.enforceStreamLimits(ctx, tenantID, streams, vCtx, streamResolver, format)
 	if limitsErr != nil {
 		limitsErr = httpgrpc.Error(http.StatusTooManyRequests, limitsErr.Error())

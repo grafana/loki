@@ -233,6 +233,7 @@ type Limits struct {
 	BlockIngestionPolicyUntil map[string]dskit_flagext.Time `yaml:"block_ingestion_policy_until" json:"block_ingestion_policy_until" category:"experimental" doc:"description=Block ingestion for policy until the configured date. The policy '*' is the global policy, which is applied to all streams not matching a policy and can be overridden by other policies. The time should be in RFC3339 format. The policy is based on the policy_stream_mapping configuration."`
 	BlockIngestionUntil       dskit_flagext.Time            `yaml:"block_ingestion_until" json:"block_ingestion_until" category:"experimental"`
 	BlockIngestionStatusCode  int                           `yaml:"block_ingestion_status_code" json:"block_ingestion_status_code"`
+	AggregatedLabels          []string                      `yaml:"aggregated_labels" json:"aggregated_labels" category:"experimental"`
 	EnforcedLabels            []string                      `yaml:"enforced_labels" json:"enforced_labels" category:"experimental"`
 	PolicyEnforcedLabels      map[string][]string           `yaml:"policy_enforced_labels" json:"policy_enforced_labels" category:"experimental" doc:"description=Map of policies to enforced labels. The policy '*' is the global policy, which is applied to all streams and can be extended by other policies. Example:\n policy_enforced_labels: \n  policy1: \n    - label1 \n    - label2 \n  policy2: \n    - label3 \n    - label4\n  '*':\n    - label5"`
 	PolicyStreamMapping       PolicyStreamMapping           `yaml:"policy_stream_mapping" json:"policy_stream_mapping" category:"experimental" doc:"description=Map of policies to stream selectors with a priority. Experimental.  Example:\n policy_stream_mapping: \n  finance: \n    - selector: '{namespace=\"prod\", container=\"billing\"}' \n      priority: 2 \n  ops: \n    - selector: '{namespace=\"prod\", container=\"ops\"}' \n      priority: 1 \n  staging: \n    - selector: '{namespace=\"staging\"}' \n      priority: 1"`
@@ -606,6 +607,7 @@ func (l *Limits) RegisterFlags(f *flag.FlagSet) {
 	f.IntVar(&l.BlockIngestionStatusCode, "limits.block-ingestion-status-code", defaultBlockedIngestionStatusCode, "HTTP status code to return when ingestion is blocked. If 200, the ingestion will be blocked without returning an error to the client. By Default, a custom status code (260) is returned to the client along with an error message.")
 	f.Var((*dskit_flagext.StringSlice)(&l.EnforcedLabels), "validation.enforced-labels", "List of labels that must be present in the stream. If any of the labels are missing, the stream will be discarded. This flag configures it globally for all tenants. Experimental.")
 	l.PolicyEnforcedLabels = make(map[string][]string)
+	f.Var((*dskit_flagext.StringSlice)(&l.AggregatedLabels), "distributor.aggregated-labels", fmt.Sprintf("Stream labels that the distributor moves to structured metadata, to merge streams that differ only in labels with many distinct values. A stream with any of these labels loses them from its stream labels, and gets the label %s instead. Labels with the prefix '__' cannot be demoted. Experimental.", constants.AggregatedLabel))
 
 	f.IntVar(&l.IngestionPartitionsTenantShardSize, "limits.ingestion-partition-tenant-shard-size", 0, "The number of partitions a tenant's data should be sharded to when using kafka ingestion. Tenants are sharded across partitions using shuffle-sharding. 0 disables shuffle sharding and tenant is sharded across all partitions.")
 
@@ -743,6 +745,12 @@ func (l *Limits) Validate() error {
 
 	if err := l.ShardStreams.Validate(); err != nil {
 		return err
+	}
+
+	for _, name := range l.AggregatedLabels {
+		if strings.HasPrefix(name, "__") {
+			return fmt.Errorf("aggregated_labels: label %q has the reserved prefix '__'", name)
+		}
 	}
 
 	for policy, pl := range l.PolicyOverrideLimits {
@@ -1343,6 +1351,10 @@ func (o *Overrides) BlockIngestionPolicyUntil(userID string, policy string) time
 
 func (o *Overrides) EnforcedLabels(userID string) []string {
 	return o.getOverridesForUser(userID).EnforcedLabels
+}
+
+func (o *Overrides) AggregatedLabels(userID string) []string {
+	return o.getOverridesForUser(userID).AggregatedLabels
 }
 
 // PolicyEnforcedLabels returns the labels enforced by the policy for a given user.
