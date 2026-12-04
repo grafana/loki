@@ -27,8 +27,11 @@ or individually (in microservices mode). For more information see [Deployment mo
 | [Bloom Planner (Deprecated)](#bloom-planner)       | x            |   |
 | [Bloom Builder (Deprecated)](#bloom-builder)       | x            |   |
 | [Bloom Gateway (Deprecated)](#bloom-gateway)       | x            |   |
-| [Ingest Limits (Experimental - Kafka)](#kafka-based-ingestion-experimental) | x  |   |
-| [Ingest Limits Frontend (Experimental - Kafka)](#kafka-based-ingestion-experimental) | x  |   |
+| [Ingest Limits (Experimental - Kafka)](#ingest-limits-experimental) | x  |   |
+| [Ingest Limits Frontend (Experimental - Kafka)](#ingest-limits-experimental) | x  |   |
+| [Logline Index Builder (Experimental - Kafka)](#logline-full-text-index-experimental) | x |   |
+| [Logline Scheduler (Experimental - Kafka)](#logline-full-text-index-experimental) | x |   |
+| [Logline Compactor (Experimental - Kafka)](#logline-full-text-index-experimental) | x |   |
 
 This page describes the responsibilities of each of these components.
 
@@ -50,7 +53,7 @@ In Kubernetes, the service load balancer provides this service.
 
 The distributor is a stateless component. This makes it easy to scale and offload as much work as possible from the ingesters, which are the most critical component on the write path.
 The ability to independently scale these validation operations means that Loki can also protect itself against denial of service attacks that could otherwise overload the ingesters.
-It also allows us to fan-out writes according to the [replication factor](#replication-factor).
+It also allows Loki to fan-out writes according to the [replication factor](#replication-factor).
 
 ### Validation
 
@@ -62,7 +65,7 @@ Currently, the only way the distributor mutates incoming data is by normalizing 
 
 ### Rate limiting
 
-The distributor can also rate-limit incoming logs based on the maximum data ingest rate per tenant. It does this by checking a per-tenant limit and dividing it by the current number of distributors. This allows the rate limit to be specified per tenant at the cluster level and enables us to scale the distributors up or down and have the per-distributor limit adjust accordingly. For instance, say we have 10 distributors and tenant A has a 10MB rate limit. Each distributor will allow up to 1MB/s before limiting. Now, say another large tenant joins the cluster and we need to spin up 10 more distributors. The now 20 distributors will adjust their rate limits for tenant A to `(10MB / 20 distributors) = 500KB/s`. This is how global limits allow much simpler and safer operation of the Loki cluster.
+The distributor can also rate-limit incoming logs based on the maximum data ingest rate per tenant. It does this by checking a per-tenant limit and dividing it by the current number of distributors. This allows the rate limit to be specified per tenant at the cluster level and enables Loki to scale the distributors up or down and have the per-distributor limit adjust accordingly. For instance, say we have 10 distributors and tenant A has a 10MB rate limit. Each distributor will allow up to 1MB/s before limiting. Now, say another large tenant joins the cluster and we need to spin up 10 more distributors. The now 20 distributors will adjust their rate limits for tenant A to `(10MB / 20 distributors) = 500KB/s`. This is how global limits allow much simpler and safer operation of the Loki cluster.
 
 {{< admonition type="note" >}}
 The distributor uses the `ring` component under the hood to register itself amongst its peers and get the total number of active distributors. This is a different "key" than the ingesters use in the ring and comes from the distributor's own [ring configuration](https://grafana.com/docs/loki/<LOKI_VERSION>/configure/#distributor).
@@ -74,13 +77,13 @@ Once the distributor has performed all of its validation duties, it forwards dat
 
 #### Replication factor
 
-In order to mitigate the chance of _losing_ data on any single ingester, the distributor will forward writes to a _replication factor_ of them. Generally, the replication factor is `3`. Replication allows for ingester restarts and rollouts without failing writes and adds additional protection from data loss for some scenarios. Loosely, for each label set (called a _stream_) that is pushed to a distributor, it will hash the labels and use the resulting value to look up `replication_factor` ingesters in the `ring` (which is a subcomponent that exposes a [distributed hash table](https://en.wikipedia.org/wiki/Distributed_hash_table)). It will then try to write the same data to all of them. This will generate an error if less than a _quorum_ of writes succeeds. A quorum is defined as `floor( replication_factor / 2 ) + 1`. So, for our `replication_factor` of `3`, we require that two writes succeed. If less than two writes succeed, the distributor returns an error and the write operation will be retried.
+In order to mitigate the chance of _losing_ data on any single ingester, the distributor will forward writes to a _replication factor_ of them. Generally, the replication factor is `3`. Replication allows for ingester restarts and rollouts without failing writes and adds additional protection from data loss for some scenarios. Loosely, for each label set (called a _stream_) that is pushed to a distributor, it will hash the labels and use the resulting value to look up `replication_factor` ingesters in the `ring` (which is a subcomponent that exposes a [distributed hash table](https://en.wikipedia.org/wiki/Distributed_hash_table)). It will then try to write the same data to all of them. This will generate an error if less than a _quorum_ of writes succeeds. A quorum is defined as `floor( replication_factor / 2 ) + 1`. With a `replication_factor` of `3`, we require that two writes succeed. If less than two writes succeed, the distributor returns an error and the write operation will be retried.
 
 {{< admonition type="caution" >}}
 If a write is acknowledged by 2 out of 3 ingesters, we can tolerate the loss of one ingester but not two, as this would result in data loss.
 {{< /admonition >}}
 
-The replication factor is not the only thing that prevents data loss, though, and its main purpose is to allow writes to continue uninterrupted during rollouts and restarts. The [ingester component](#ingester) now includes a [write ahead log](https://en.wikipedia.org/wiki/Write-ahead_logging) (WAL) which persists incoming writes to disk to ensures they are not lost as long as the disk isn't corrupted. The complementary nature of the replication factor and WAL ensures data isn't lost unless there are significant failures in both mechanisms (that is, multiple ingesters die and lose/corrupt their disks).
+The replication factor is not the only thing that prevents data loss, though, and its main purpose is to allow writes to continue uninterrupted during rollouts and restarts. The [ingester component](#ingester) includes a [write ahead log](https://en.wikipedia.org/wiki/Write-ahead_logging) (WAL) which persists incoming writes to disk to ensure they are not lost as long as the disk isn't corrupted. The complementary nature of the replication factor and WAL ensures data isn't lost unless there are significant failures in both mechanisms (that is, multiple ingesters die and lose/corrupt their disks).
 
 ### Hashing
 
@@ -137,12 +140,8 @@ Ingesters contain a _lifecycler_ which manages the lifecycle of an ingester in
 the hash ring. Each ingester has a state of either `PENDING`, `JOINING`,
 `ACTIVE`, `LEAVING`, or `UNHEALTHY`:
 
-1. `PENDING` is an Ingester's state when it is waiting for a [handoff](#handoff) from
-   another ingester that is `LEAVING`. This only applies for legacy deployment modes.
-
-   {{< admonition type="note" >}}
-   Handoff is a deprecated behavior mainly used in stateless deployments of ingesters, which is discouraged. Instead, it's recommended using a stateful deployment model together with the [write ahead log](https://grafana.com/docs/loki/<LOKI_VERSION>/operations/storage/wal/).
-   {{< /admonition >}}
+1. `PENDING` is an Ingester's state before it joins the hash ring. After a configurable
+   timeout, it inserts a new set of tokens and transitions to `JOINING`.
 
 1. `JOINING` is an Ingester's state when it is currently inserting its tokens
    into the ring and initializing itself. It may receive write requests for
@@ -170,9 +169,8 @@ Chunks are compressed and marked as read-only when:
 Whenever a chunk is compressed and marked as read-only, a writable chunk takes
 its place.
 
-If an ingester process crashes or exits abruptly, all the data that has not yet
-been flushed will be lost. Loki is usually configured to replicate multiple
-replicas (usually 3) of each log to mitigate this risk.
+Ingesters maintain a [write ahead log](https://grafana.com/docs/loki/<LOKI_VERSION>/operations/storage/wal/) (WAL) that persists incoming writes to disk before they are acknowledged. If an ingester process crashes or exits abruptly, chunk data that has not yet been flushed to long-term storage is recovered by replaying the WAL on restart, as long as the local disk isn't corrupted. Loki is also usually configured to replicate multiple
+replicas (usually 3) of each log, which provides additional protection if a disk is lost entirely.
 
 When a flush occurs to a persistent storage provider, the chunk is hashed based
 on its tenant, labels, and contents. This means that multiple ingesters with the
@@ -183,55 +181,18 @@ deduplicated.
 
 ### Timestamp Ordering
 
-Loki is configured to [accept out-of-order writes](https://grafana.com/docs/loki/<LOKI_VERSION>/configure/#accept-out-of-order-writes) by default.
+Loki [accepts out-of-order writes](https://grafana.com/docs/loki/<LOKI_VERSION>/configure/#accept-out-of-order-writes) for a given stream (a unique combination of labels). How far into the past an out-of-order log line may be and still be accepted is controlled by `max_chunk_age`, which defaults to 2 hours: Loki calculates the earliest acceptable timestamp as `time_of_most_recent_line - (max_chunk_age / 2)`. Log lines with a timestamp earlier than that point are rejected with a `too_far_behind` error.
 
-When not configured to accept out-of-order writes, the ingester validates that ingested log lines are in order. When an
-ingester receives a log line that doesn't follow the expected order, the line
-is rejected and an error is returned to the user.
-
-The ingester validates that log lines are received in
-timestamp-ascending order. Each log has a timestamp that occurs at a later
-time than the log before it. When the ingester receives a log that does not
-follow this order, the log line is rejected and an error is returned.
-
-Logs from each unique set of labels are built up into "chunks" in memory and
-then flushed to the backing storage backend.
-
-If an ingester process crashes or exits abruptly, all the data that has not yet
-been flushed could be lost. Loki is usually configured with a [Write Ahead Log](https://grafana.com/docs/loki/<LOKI_VERSION>/operations/storage/wal/) which can be _replayed_ on restart as well as with a `replication_factor` (usually 3) of each log to mitigate this risk.
-
-When not configured to accept out-of-order writes,
-all lines pushed to Loki for a given stream (unique combination of
-labels) must have a newer timestamp than the line received before it. There are,
-however, two cases for handling logs for the same stream with identical
+There are two cases for handling logs for the same stream with identical
 nanosecond timestamps:
 
 1. If the incoming line exactly matches the previously received line (matching
-   both the previous timestamp and log text), the incoming line will be treated
+   the previous timestamp, log text, and structured metadata), the incoming line is treated
    as an exact duplicate and ignored.
 
 2. If the incoming line has the same timestamp as the previous line but
    different content, the log line is accepted. This means it is possible to
    have two different log lines for the same timestamp.
-
-### Handoff
-
-{{< admonition type="warning" >}}
-Handoff is deprecated behavior mainly used in stateless deployments of ingesters, which is discouraged. Instead, it's recommended using a stateful deployment model together with the [write ahead log](https://grafana.com/docs/loki/<LOKI_VERSION>/operations/storage/wal/).
-{{< /admonition >}}
-
-By default, when an ingester is shutting down and tries to leave the hash ring,
-it will wait to see if a new ingester tries to enter before flushing and will
-try to initiate a handoff. The handoff will transfer all of the tokens and
-in-memory chunks owned by the leaving ingester to the new ingester.
-
-Before joining the hash ring, ingesters will wait in `PENDING` state for a
-handoff to occur. After a configurable timeout, ingesters in the `PENDING` state
-that have not received a transfer will join the ring normally, inserting a new
-set of tokens.
-
-This process is used to avoid flushing all chunks when shutting down, which is a
-slow process.
 
 ### Filesystem support
 
@@ -239,7 +200,7 @@ Ingesters can flush chunks to the filesystem when Loki uses TSDB as the index
 store. TSDB ships its index files to object storage, including a filesystem
 object store, so [queriers](#querier) running in a separate process can read
 the same data, as long as every process can reach the same directory. This
-differs from the deprecated, non-shipped BoltDB index store, which only allows
+differs from the removed BoltDB index store, which only allowed
 one process to hold a lock on the database file at a time.
 
 {{< admonition type="note" >}}
@@ -316,11 +277,13 @@ The querier can handle HTTP requests from the client directly (in monolithic mod
 or pull subqueries from the query frontend or query scheduler (in microservices mode).
 
 It fetches log data from both the ingesters and from long-term storage.
-Queriers query all ingesters for in-memory data before falling back to
-running the same query against the backend store. Because of the replication
+Queriers split each query's time range based on the `query_ingesters_within` setting
+(3 hours by default): the portion of the range inside that window is queried from the
+ingesters' in-memory data, and the rest is queried concurrently from the backend store.
+Because of the replication
 factor, it is possible that the querier may receive duplicate data. To resolve
 this, the querier internally **deduplicates** data that has the same nanosecond
-timestamp, label set, and log message.
+timestamp, label set, log message, and structured metadata.
 
 ## Index Gateway
 
@@ -350,7 +313,8 @@ The **ruler** service manages and evaluates rule and/or alert expressions provid
 is stored in object storage (or alternatively on local file system) and can be managed via the ruler API or directly by uploading
 the files to object storage.
 
-Alternatively, the ruler can also delegate rule evaluation to the query frontend.
+Alternatively, the ruler can also delegate rule evaluation to the query frontend by setting
+`ruler.evaluation.mode` to `remote` (the default is `local`).
 This mode is called remote rule evaluation and is used to gain the advantages of query splitting, query sharding, and caching
 from the query frontend.
 
@@ -358,13 +322,13 @@ When running multiple rulers, they use a consistent hash ring to distribute rule
 
 ## Pattern ingester
 
-The optional **pattern ingester** component receives log data from the ingesters and scans the logs to detect and aggregate patterns. This can be useful for understanding the structure of your logs at scale. The pattern ingester is used by the pattern feature in Logs Drilldown, which lets you detect similar log lines and add or exclude them from your search.
+The optional **pattern ingester** component receives log data directly from the [distributor](#distributor), which tees the write path to it independently of the ingesters, and scans the logs to detect and aggregate patterns. This can be useful for understanding the structure of your logs at scale. The pattern ingester is used by the pattern feature in Logs Drilldown, which lets you detect similar log lines and add or exclude them from your search.
 
-The ingester uses a drain algorithm to identify related logs that share the same pattern, and maintain their counts over time. Patterns consist of a number, a string, and a Loki series identifier.
+The pattern ingester uses a drain algorithm to identify related logs that share the same pattern, and maintain their counts over time. Patterns consist of a number, a string, and a Loki series identifier.
 
 The pattern ingester exposes a query API, so you can fetch detected patterns. This API is used by the Patterns tab in the Grafana Logs Drilldown plugin.
 
-This component is disabled by default and must be enabled in your [Loki config file](https://grafana.com/docs/loki/latest/configure/#supported-contents-and-default-values-of-lokiyaml).
+This component is disabled by default and must be enabled in your [Loki config file](https://grafana.com/docs/loki/<LOKI_VERSION>/configure/#supported-contents-and-default-values-of-lokiyaml).
 
 ## Kafka-based ingestion (experimental)
 
@@ -386,6 +350,56 @@ Because Kafka durably stores records until an ingester consumes them, ingesters 
 Enabling Kafka-based ingestion primarily changes the write path. The read path still works the same way, but the querier must be configured to look up ingesters using the partition ring instead of the classic hash ring. For details, refer to [Kafka-based ingestion](https://grafana.com/docs/loki/<LOKI_VERSION>/operations/kafka/#read-path).
 
 For configuration, monitoring, and migration guidance, refer to [Kafka-based ingestion](https://grafana.com/docs/loki/<LOKI_VERSION>/operations/kafka/).
+
+## Ingest Limits (experimental)
+
+{{< admonition type="warning" >}}
+This feature is an [experimental feature](https://grafana.com/docs/release-life-cycle/). Engineering and on-call support is not available.
+No SLA is provided.
+{{< /admonition >}}
+
+Ingest Limits is a separate experimental feature from [Kafka-based ingestion](#kafka-based-ingestion-experimental)
+that enforces per-tenant stream and ingestion-rate limits. It adds two components:
+
+- The **ingest limits** service tracks active streams and ingestion rate per tenant.
+- The **ingest limits frontend** receives requests from distributors asking whether a set of
+  streams exceeds configured limits, and forwards them to the appropriate ingest limits
+  instances.
+
+Enabling this feature lets the [distributor](#distributor) check tenant stream and rate limits
+against the ingest limits service before accepting a write, instead of relying only on the
+simpler per-distributor limit math described in [Rate limiting](#rate-limiting). Ingest Limits
+uses its own Kafka topic and its own hash ring to track state across replicas; this is
+independent of the Kafka topic and partition ring used by [Kafka-based ingestion](#kafka-based-ingestion-experimental)
+for log data itself.
+
+## Logline (Full-Text Index, experimental)
+
+{{< admonition type="warning" >}}
+This feature is an [experimental feature](https://grafana.com/docs/release-life-cycle/). Engineering and on-call support is not available.
+No SLA is provided. The Full-Text Index requires [Kafka-based ingestion](#kafka-based-ingestion-experimental).
+{{< /admonition >}}
+
+The Full-Text Index, internally identified by the `logline` name, accelerates "needle in a
+haystack" log searches: queries that search large volumes of logs for a small number of
+matches, such as a specific trace ID, request ID, or error message. It builds an additional
+index from Kafka log records and uses it to narrow eligible LogQL queries down to candidate
+time ranges, so Loki can skip time ranges that can't contain a match.
+
+The feature adds three components:
+
+- The **Logline Index Builder** (`logline-index-builder`) reads log records from Kafka and
+  writes the resulting index files to object storage.
+- The **Logline Scheduler** (`logline-scheduler`) plans index compaction and retention, and
+  assigns compaction jobs to compactors.
+- The **Logline Compactor** (`logline-compactor`) merges index files assigned to it by the
+  scheduler and uploads the result.
+
+Query frontends and queriers use the resulting index to narrow down candidate time ranges for
+eligible queries; there is no separate query-serving component for the Full-Text Index.
+
+For architecture details, configuration, tuning, and troubleshooting, refer to
+[Full-Text Index](https://grafana.com/docs/loki/<LOKI_VERSION>/operations/full-text-index/).
 
 ## Bloom Planner
 

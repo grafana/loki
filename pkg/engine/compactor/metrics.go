@@ -126,7 +126,7 @@ func newCoordinatorMetrics(reg prometheus.Registerer) *coordinatorMetrics {
 		}, []string{labelTenant}),
 		pairJobsTotal: f.NewCounterVec(prometheus.CounterOpts{
 			Name: "loki_dataobj_compaction_pair_jobs_total",
-			Help: "Jobs of the coupled planner by kind and outcome. kind = merge (K pairs into one pair) or split (one index run into one pair per log run). outcome = committed (the ToC swap applied), noop (dry run, or the ToC already held the swap), stale (the ToC no longer listed every source index when the job started), or failed. A job that a shutdown or disabled compaction stops before its first task records no outcome.",
+			Help: "Jobs of the coupled planner by kind and outcome. kind = merge (K pairs into one pair) or split (one index run into one pair per log run). outcome = committed (the ToC swap applied), noop (dry run, or the ToC already held the swap), stale (the ToC no longer listed every source index when the job started), stopped (a shutdown or disabled compaction stopped the job after its tasks, while its swap waited for the lock of the ToC), or failed. A job that a shutdown or disabled compaction stops before its first task records no outcome.",
 		}, []string{labelTenant, labelKind, labelOutcome}),
 		pairSkippedIndexesTotal: f.NewCounterVec(prometheus.CounterOpts{
 			Name: "loki_dataobj_compaction_pair_skipped_indexes_total",

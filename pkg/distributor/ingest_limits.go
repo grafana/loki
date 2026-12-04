@@ -5,9 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"math/rand/v2"
+	"sync"
+	"time"
 
 	"github.com/grafana/dskit/ring"
 	ring_client "github.com/grafana/dskit/ring/client"
+	"github.com/grafana/dskit/user"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
 
@@ -44,14 +47,14 @@ func (c *ingestLimitsFrontendRingClient) ExceedsLimits(ctx context.Context, req 
 	var (
 		err  error
 		resp *proto.ExceedsLimitsResponse
-		// doExceedsLimitsFn is used as a closure to call [ExceedsLimits] and then
-		// update the [resp] variable which we can then return to the caller.
-		doExceedsLimitsFn = func(ctx context.Context, client proto.IngestLimitsFrontendClient) error {
-			var clientErr error
-			resp, clientErr = client.ExceedsLimits(ctx, req)
-			return clientErr
-		}
 	)
+	// doExceedsLimitsFn is used as a closure to call [ExceedsLimits] and then
+	// update the [resp] variable which we can then return to the caller.
+	doExceedsLimitsFn := func(ctx context.Context, client proto.IngestLimitsFrontendClient) error {
+		var clientErr error
+		resp, clientErr = client.ExceedsLimits(ctx, req)
+		return clientErr
+	}
 	if c.shuffleShardEnabled {
 		err = c.withTenantShuffleShard(ctx, req.Tenant, doExceedsLimitsFn)
 	} else {
@@ -119,15 +122,82 @@ func (c *ingestLimitsFrontendRingClient) walkInstances(ctx context.Context, inst
 	return lastErr
 }
 
+// exceedsLimitsBatch collects the streams of the callers for a tenant so they
+// can be sent to the limits service in one request.
+//
+// The first caller creates the batch and starts doBatch in its own goroutine.
+// Until the batch is closed, every other caller for the tenant adds its streams
+// to the batch and increments callers. Each caller then waits for done to be
+// closed, or for its own context to be canceled, in which case it decrements
+// callers.
+//
+// doBatch sleeps for the batch interval and then one of two things happens:
+//
+//  1. All callers left while it slept. The last caller to leave set closed to
+//     true and removed the batch from the map, so doBatch exits, setting err
+//     and closing done.
+//  2. Otherwise doBatch sets closed to true and removes the batch from the map,
+//     so no more callers can join it, and sends the request. It sets results
+//     and err from the response and then closes done, which wakes the callers
+//     still waiting. A caller that leaves after this point has no effect on
+//     the request, which runs to completion.
+//
+// All fields are protected by batchesMtx, except for results and err. These are
+// written by doBatch before it closes done and must not be read until done is
+// closed, so closing done is what makes them safe to read without the mutex.
+type exceedsLimitsBatch struct {
+	tenant string
+	// streams contains the metadata of the streams of all callers. Nothing is
+	// deduplicated, this happens later when the batch is sent. It holds
+	// copies, not the streams of the callers, so the batch never reads the
+	// entries of a caller that has left.
+	streams []proto.StreamMetadata
+	// callers is the total number of callers still waiting for the batch.
+	// It is incremented when a caller is added to the batch and decremented
+	// when a caller aborts (i.e. its context was canceled). If callers
+	// reaches 0 then the entire batch is abandoned.
+	callers int
+	// closed is true once the batch has been removed from the map of batches,
+	// after which no more callers can join it. A batch is closed for one of two
+	// reasons: doBatch closed it to send it, or the last caller aborted and
+	// closed it to abandon it, in which case callers is zero. As doBatch runs
+	// once per batch, if it finds the batch closed when the timer elapses then
+	// it was abandoned.
+	closed bool
+	// results and err must not be read until done is closed.
+	results []*proto.ExceedsLimitsResult
+	err     error
+	done    chan struct{}
+}
+
 type ingestLimits struct {
 	client         ingestLimitsFrontendClient
 	requests       *prometheus.CounterVec
 	requestsFailed *prometheus.CounterVec
+	// batchingEnabled is true if concurrent calls for the same tenant are sent
+	// as one request. If false, each call sends its own request.
+	batchingEnabled bool
+	// batchInterval is how long a batch waits for more callers.
+	batchInterval time.Duration
+	// batchRequestTimeout bounds the ExceedsLimits request sent for a batch,
+	// in addition to the batch interval. The request is not tied to the
+	// context of any one caller, as the results are shared between callers.
+	batchRequestTimeout time.Duration
+	batchesMtx          sync.Mutex
+	batches             map[string]*exceedsLimitsBatch
 }
 
-func newIngestLimits(client ingestLimitsFrontendClient, r prometheus.Registerer) *ingestLimits {
+// If batchingEnabled is true, calls to EnforceLimits for the same tenant within
+// batchInterval of each other are sent as one request, and each request is given
+// batchRequestTimeout to complete. If batchingEnabled is false, batchInterval and
+// batchRequestTimeout are unused.
+func newIngestLimits(client ingestLimitsFrontendClient, batchingEnabled bool, batchInterval, batchRequestTimeout time.Duration, r prometheus.Registerer) *ingestLimits {
 	return &ingestLimits{
-		client: client,
+		client:              client,
+		batchingEnabled:     batchingEnabled,
+		batchInterval:       batchInterval,
+		batchRequestTimeout: batchRequestTimeout,
+		batches:             make(map[string]*exceedsLimitsBatch),
 		requests: promauto.With(r).NewCounterVec(prometheus.CounterOpts{
 			Name: "loki_distributor_ingest_limits_requests_total",
 			Help: "The total number of requests.",
@@ -186,11 +256,23 @@ func (l *ingestLimits) EnforceLimits(ctx context.Context, tenant string, streams
 	return accepted, rejected, nil
 }
 
-// ExceedsLimits checks all streams against the per-tenant limits. It returns
-// an error if the client failed to send the request or receive a response
-// from the server. Any streams that could not have their limits checked
-// and returned in the results with the reason "ReasonFailed".
+// ExceedsLimits checks all streams against the per-tenant limits. If batching
+// is enabled, the streams are sent to the limits service together with the
+// streams of other calls for the same tenant, but only the results for the
+// streams passed in are returned.
 func (l *ingestLimits) ExceedsLimits(ctx context.Context, tenant string, streams []KeyedStream) ([]*proto.ExceedsLimitsResult, error) {
+	metadata := newStreamMetadata(streams)
+	if l.batchingEnabled {
+		return l.exceedsLimitsBatched(ctx, tenant, metadata)
+	}
+	return l.exceedsLimits(ctx, tenant, metadata)
+}
+
+// exceedsLimits sends the streams to the limits service. It returns an error
+// if the client failed to send the request or receive a response from the
+// server. Any streams that could not have their limits checked and returned in
+// the results with the reason "ReasonFailed".
+func (l *ingestLimits) exceedsLimits(ctx context.Context, tenant string, streams []proto.StreamMetadata) ([]*proto.ExceedsLimitsResult, error) {
 	l.requests.WithLabelValues("ExceedsLimits").Inc()
 	req, err := newExceedsLimitsRequest(tenant, streams)
 	if err != nil {
@@ -205,22 +287,162 @@ func (l *ingestLimits) ExceedsLimits(ctx context.Context, tenant string, streams
 	return resp.Results, nil
 }
 
-func newExceedsLimitsRequest(tenant string, streams []KeyedStream) (*proto.ExceedsLimitsRequest, error) {
-	// The distributor sends the hashes of all streams in the request to the
-	// limits-frontend. The limits-frontend is responsible for deciding if
-	// the request would exceed the tenants limits, and if so, which streams
-	// from the request caused it to exceed its limits.
-	streamMetadata := make([]*proto.StreamMetadata, 0, len(streams))
+// exceedsLimitsBatched adds the streams to the next batch for the tenant,
+// and returns the results for the streams of the caller. The results for the
+// streams of other callers in the batch are not returned.
+//
+// A new goroutine is spawned for each batch: it waits for the batch interval,
+// sends the request, and wakes the callers. Callers can abandon their call at
+// any time. When the last caller leaves, the entire batch is abandoned.
+func (l *ingestLimits) exceedsLimitsBatched(ctx context.Context, tenant string, streams []proto.StreamMetadata) ([]*proto.ExceedsLimitsResult, error) {
+	b := l.nextBatch(tenant, streams)
+	select {
+	case <-b.done:
+		if b.err != nil {
+			return nil, b.err
+		}
+		return resultsForStreams(b.results, streams), nil
+	case <-ctx.Done():
+		l.batchCallerCanceled(b)
+		return nil, context.Cause(ctx)
+	}
+}
+
+// nextBatch adds the streams to the next batch for the tenant and registers
+// itself as a caller. If no batch exists, it creates one and spawns the
+// goroutine that sends it.
+func (l *ingestLimits) nextBatch(tenant string, streams []proto.StreamMetadata) *exceedsLimitsBatch {
+	l.batchesMtx.Lock()
+	defer l.batchesMtx.Unlock()
+	b, ok := l.batches[tenant]
+	if !ok {
+		b = &exceedsLimitsBatch{
+			tenant: tenant,
+			done:   make(chan struct{}),
+		}
+		l.batches[tenant] = b
+		go l.doBatch(b)
+	}
+	b.streams = append(b.streams, streams...)
+	b.callers++
+	return b
+}
+
+// batchCallerCanceled removes a caller whose context was canceled from the
+// batch. If it was the last caller, the batch is abandoned.
+func (l *ingestLimits) batchCallerCanceled(b *exceedsLimitsBatch) {
+	l.batchesMtx.Lock()
+	defer l.batchesMtx.Unlock()
+	b.callers--
+	if b.callers == 0 && !b.closed {
+		// This is the last caller and the batch is still open, so no one is
+		// waiting for it and doBatch has not sent it. Close it and remove it
+		// from the map so no one else can join it, which also tells doBatch
+		// to exit without sending.
+		//
+		// If the batch is already closed we must not remove anything from
+		// the map. doBatch closed it to send it, and by now the map can hold
+		// a newer batch for the same tenant, which is not ours to delete.
+		b.closed = true
+		delete(l.batches, b.tenant)
+	}
+}
+
+// resultsForStreams returns the results for the streams, dropping the results
+// for the streams of other callers.
+func resultsForStreams(results []*proto.ExceedsLimitsResult, streams []proto.StreamMetadata) []*proto.ExceedsLimitsResult {
+	if len(results) == 0 {
+		return nil
+	}
+	hashes := make(map[uint64]struct{}, len(streams))
+	for _, s := range streams {
+		hashes[s.StreamHash] = struct{}{}
+	}
+	filtered := make([]*proto.ExceedsLimitsResult, 0, len(results))
+	for _, res := range results {
+		if _, ok := hashes[res.StreamHash]; ok {
+			filtered = append(filtered, res)
+		}
+	}
+	return filtered
+}
+
+// doBatch closes the batch after the batch interval, sends the request, and
+// publishes the results to all callers. The batch is not sent if its last
+// caller leaves before the interval has elapsed. Once the request has been
+// sent, it runs to completion or until the request timeout, even if all
+// callers leave.
+func (l *ingestLimits) doBatch(b *exceedsLimitsBatch) {
+	defer close(b.done)
+	time.Sleep(l.batchInterval)
+	// Close the batch. Once removed, no more callers can join it.
+	l.batchesMtx.Lock()
+	if b.closed {
+		// The last caller left, and removed the batch when it did.
+		l.batchesMtx.Unlock()
+		b.err = context.Canceled
+		return
+	}
+	b.closed = true
+	delete(l.batches, b.tenant)
+	streams := b.streams
+	l.batchesMtx.Unlock()
+	// The batch is closed, so its streams are no longer modified. The context
+	// is not derived from the context of any caller, so it does not carry the
+	// org ID that the client sends to the limits service.
+	ctx, cancel := context.WithTimeout(
+		user.InjectOrgID(context.Background(), b.tenant),
+		l.batchRequestTimeout,
+	)
+	defer cancel()
+	b.results, b.err = l.exceedsLimits(ctx, b.tenant, streams)
+}
+
+// newStreamMetadata returns the metadata for each stream, in order. Streams are
+// not deduplicated.
+func newStreamMetadata(streams []KeyedStream) []proto.StreamMetadata {
+	metadata := make([]proto.StreamMetadata, 0, len(streams))
 	for _, stream := range streams {
 		entriesSize, structuredMetadataSize := calculateStreamSizes(stream.Stream)
-		streamMetadata = append(streamMetadata, &proto.StreamMetadata{
+		metadata = append(metadata, proto.StreamMetadata{
 			StreamHash:      stream.HashKeyNoShard,
 			TotalSize:       entriesSize + structuredMetadataSize,
 			IngestionPolicy: stream.Policy,
 		})
 	}
+	return metadata
+}
+
+// newExceedsLimitsRequest returns the request for the streams. The same stream
+// can appear more than once, such as when the streams of a batch of requests
+// are sent together. It is sent once, with the sizes added together as all of
+// them are being ingested, and with the policy of its first occurrence. The
+// streams are in the order of their first occurrence.
+//
+// The streams are copied into one backing slice, which the request points
+// into, instead of allocating each one.
+func newExceedsLimitsRequest(tenant string, streams []proto.StreamMetadata) (*proto.ExceedsLimitsRequest, error) {
+	// The backing slice must never grow, or the pointers would point at the old
+	// slice. Its capacity is len(streams), so it should not.
+	//
+	// This trades lots of small allocations, one per unique stream, for 3 larger
+	// allocations.
+	backing := make([]proto.StreamMetadata, 0, len(streams))
+	index := make(map[uint64]int, len(streams))
+	for _, stream := range streams {
+		if i, ok := index[stream.StreamHash]; ok {
+			backing[i].TotalSize += stream.TotalSize
+			continue
+		}
+		index[stream.StreamHash] = len(backing)
+		backing = append(backing, stream)
+	}
+	tmp := make([]*proto.StreamMetadata, len(backing))
+	for i := range backing {
+		tmp[i] = &backing[i]
+	}
 	return &proto.ExceedsLimitsRequest{
 		Tenant:  tenant,
-		Streams: streamMetadata,
+		Streams: tmp,
 	}, nil
 }

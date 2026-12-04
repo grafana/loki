@@ -942,7 +942,7 @@ func Test_DiscardAccounting(t *testing.T) {
 						t:                            t,
 						expectedExceedsLimitsRequest: &limitsproto.ExceedsLimitsRequest{Tenant: "test", Streams: []*limitsproto.StreamMetadata{{StreamHash: hash, TotalSize: streamBytes}}},
 						exceedsLimitsResponse:        &limitsproto.ExceedsLimitsResponse{Results: []*limitsproto.ExceedsLimitsResult{{StreamHash: hash, Reason: uint32(limits.ReasonMaxStreams)}}},
-					}, prometheus.NewRegistry())
+					}, false, 0, 0, prometheus.NewRegistry())
 				}
 				var err error
 				if nested {
@@ -1035,7 +1035,7 @@ func TestDistributor_StreamLimitDiscardsShardsAtLabelLimit(t *testing.T) {
 	distributors, ingesters := prepare(t, 1, 3, lim, nil)
 	d := distributors[0]
 	d.cfg.IngestLimitsEnabled = true
-	d.ingestLimits = newIngestLimits(rejectAllStreamsLimitsClient{}, prometheus.NewRegistry())
+	d.ingestLimits = newIngestLimits(rejectAllStreamsLimitsClient{}, false, 0, 0, prometheus.NewRegistry())
 
 	// Older than time_sharding_ignore_recent, so the stream is time-sharded.
 	ts := time.Now().Add(-2 * time.Hour)
@@ -4547,7 +4547,7 @@ func TestDistributor_PushIngestLimits(t *testing.T) {
 				exceedsLimitsResponse:        test.limitsResponse,
 				exceedsLimitsResponseErr:     test.limitsResponseErr,
 			}
-			l := newIngestLimits(&mockClient, prometheus.NewRegistry())
+			l := newIngestLimits(&mockClient, false, 0, 0, prometheus.NewRegistry())
 			d.ingestLimits = l
 
 			ctx = user.InjectOrgID(context.Background(), test.tenant)

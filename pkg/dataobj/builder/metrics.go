@@ -8,14 +8,15 @@ import (
 )
 
 type metrics struct {
-	lastOffset     prometheus.Gauge
-	consumptionLag prometheus.Gauge
-	receivedBytes  prometheus.Counter
-	discardedBytes prometheus.Counter
-	records        prometheus.Counter
-	recordFailures prometheus.Counter
-	droppedRecords prometheus.Counter
-	sizeEstimate   prometheus.Gauge
+	lastOffset            prometheus.Gauge
+	consumptionLag        prometheus.Gauge
+	receivedBytes         prometheus.Counter
+	discardedBytes        prometheus.Counter
+	records               prometheus.Counter
+	recordFailures        prometheus.Counter
+	droppedRecords        prometheus.Counter
+	disabledTenantRecords prometheus.Counter
+	sizeEstimate          prometheus.Gauge
 
 	flushWaitSeconds prometheus.Counter
 }
@@ -49,6 +50,10 @@ func newMetrics(r prometheus.Registerer) *metrics {
 		droppedRecords: promauto.With(r).NewCounter(prometheus.CounterOpts{
 			Name: "loki_dataobj_builder_toc_watermark_dropped_records_total",
 			Help: "Total number of records that the builder dropped because the ToC of their tenant and window already holds them. A record that spans several windows counts once for each window it dropped.",
+		}),
+		disabledTenantRecords: promauto.With(r).NewCounter(prometheus.CounterOpts{
+			Name: "loki_dataobj_builder_disabled_tenant_records_total",
+			Help: "Total number of records that the builder dropped because their tenant has the dataobj-builder disabled.",
 		}),
 		sizeEstimate: promauto.With(r).NewGauge(prometheus.GaugeOpts{
 			Name: "loki_dataobj_builder_size_estimate_bytes",

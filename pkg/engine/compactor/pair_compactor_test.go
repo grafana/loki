@@ -7,6 +7,7 @@ import (
 	"slices"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/grafana/dskit/flagext"
@@ -29,7 +30,7 @@ const pairTestSchema = "label:service_name"
 
 // newPairTestCoordinator returns a coordinator of the coupled planner for
 // tenant acme, with compaction enabled.
-func newPairTestCoordinator(t *testing.T, bucket objstore.Bucket, runner *fakeRunner, replacer *fakeReplacer) *coordinator {
+func newPairTestCoordinator(t *testing.T, bucket objstore.Bucket, runner *fakeRunner, replacer tocReplacer) *coordinator {
 	t.Helper()
 	return newTestCoordinator(t, bucket, runner, replacer, fixedClock(imWindow().Add(time.Hour)), newFakeLimits("acme"))
 }
@@ -541,6 +542,56 @@ func TestPairCompactorPlanAndStart(t *testing.T) {
 
 		require.Equal(t, []string{"log-merge", "log-merge", "index-merge"}, actorsOf(runner.snapshot()))
 		require.Len(t, replacer.snapshot(), 1)
+	})
+
+	t.Run("at shutdown a job whose swap waits for the lock records stopped, releases its leases and is planned again", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			bucket := objstore.NewInMemBucket()
+			sources := []string{"indexes/a", "indexes/b", "indexes/c", "indexes/d"}
+			seedPairs(t, bucket, sources...)
+			seedTaskIndex(t, bucket, "indexes/out", map[string]int64{"logs/out": 400})
+			responder := &pairResponder{logMerges: []string{"indexes/out", "indexes/out"}}
+			replacer := newBlockingReplacer(t)
+			c := newPairTestCoordinator(t, bucket, &fakeRunner{respond: responder.respond}, replacer)
+			c.cfg.MaxRunningCompactionTasks = 2
+			p := c.newPairCompactor("acme")
+			scanCtx, cancel := context.WithCancel(t.Context())
+
+			require.Equal(t, 2, p.planAndStart(scanCtx))
+			synctest.Wait()
+			require.Equal(t, 1, replacer.running())
+			cancel()
+			synctest.Wait()
+			replacer.release <- struct{}{}
+			jobsDone := make(chan struct{})
+			go func() {
+				defer close(jobsDone)
+				p.runningJobs.Wait()
+			}()
+			synctest.Wait()
+			select {
+			case <-jobsDone:
+			default:
+				require.Fail(t, "a job still runs after the shutdown")
+			}
+
+			require.Equal(t, 1, replacer.callCount())
+			require.Equal(t, float64(1), pairJobsCount(c, pairJobKindMerge, pairJobOutcomeCommitted))
+			require.Equal(t, float64(1), pairJobsCount(c, pairJobKindMerge, pairJobOutcomeStopped))
+			require.Zero(t, pairJobsCount(c, pairJobKindMerge, pairJobOutcomeFailed))
+			leased := p.leases.snapshot()
+			for _, source := range sources {
+				require.False(t, leased.holdsIndex(source), "lease of %s", source)
+			}
+
+			plan, err := p.planner.planWindow(t.Context(), "acme", imWindow(), leased, ignoreLegacy)
+			require.NoError(t, err)
+			var planned []string
+			for _, job := range plan.jobs {
+				planned = append(planned, job.replaces().sourcePaths()...)
+			}
+			require.ElementsMatch(t, sources, planned)
+		})
 	})
 
 	t.Run("a second scan reads no stats of index runs that it read before", func(t *testing.T) {
