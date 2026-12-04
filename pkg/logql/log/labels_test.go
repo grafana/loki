@@ -824,6 +824,7 @@ func BenchmarkLabelsBuilder_Add(b *testing.B) {
 			for i := 0; i < size; i++ {
 				newB.Add(fmt.Sprintf("label_%d", i), fmt.Sprintf("value_%d", i))
 			}
+			newB.Sort()
 			newLabels := newB.Labels()
 
 			lbs := labels.FromStrings("already", "in")

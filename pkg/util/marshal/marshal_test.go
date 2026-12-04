@@ -1024,6 +1024,7 @@ func randLabels(rand *rand.Rand) labels.Labels {
 		b.Add(l.Name, l.Value)
 	}
 
+	b.Sort()
 	return b.Labels()
 }
 
