@@ -2075,6 +2075,12 @@ func TestObjectMetastore_SectionsFromIndexRun(t *testing.T) {
 			want:    map[string][]int64{"obj-1/0": {1, 2}, "obj-2/0": {1}},
 		},
 		{
+			name:    "lists the same sections as Sections for several predicates on one label name when only one is a non-empty equality",
+			store:   labelsAndBloomsStore,
+			request: withRequest(wide, []*labels.Matcher{appFoo}, match(labels.MatchEqual, "traceID", "abcd"), match(labels.MatchNotEqual, "traceID", "wxyz"), match(labels.MatchEqual, "traceID", "")),
+			want:    map[string][]int64{"obj-1/0": {1, 2}},
+		},
+		{
 			name:    "lists the same sections as Sections for matchers whose labels sit in different index objects of the run",
 			store:   splitRun,
 			request: withRequest(runWindow, []*labels.Matcher{match(labels.MatchEqual, "app", "api"), match(labels.MatchEqual, "env", "prod")}),
@@ -2123,6 +2129,19 @@ func TestObjectMetastore_SectionsFromIndexRun(t *testing.T) {
 
 		require.Equal(t, map[string][]int64{"obj-a/0": {1, 2}}, streamsOf(local.Sections))
 		require.Equal(t, map[string][]int64{"obj-a/0": {1}}, resolvedStreamsOf(got))
+		require.Equal(t, 1, readRows)
+	})
+
+	t.Run("lists only the streams of the rows after the start of the time window", func(t *testing.T) {
+		request := withRequest(
+			SectionsRequest{Start: now.Add(-15 * time.Second), End: now.Add(time.Minute)},
+			[]*labels.Matcher{match(labels.MatchRegexp, "app", "foo-.*")},
+		)
+
+		got, readRows, err := twoBucketsStore.SectionsFromIndexRun(ctx, request, prunedRunOf(ctx, t, twoBucketsStore, request))
+		require.NoError(t, err)
+
+		require.Equal(t, map[string][]int64{"obj-a/0": {2}}, resolvedStreamsOf(got))
 		require.Equal(t, 1, readRows)
 	})
 
@@ -2212,6 +2231,27 @@ func TestObjectMetastore_SectionsFromIndexRun(t *testing.T) {
 			run:     validRun,
 			wantErr: "invalid request: extracting org ID: no org id",
 		},
+		{
+			name:    "returns an invalid request error when the context has more than one tenant",
+			ctx:     user.InjectOrgID(t.Context(), "tenant-a|tenant-b"),
+			request: withRequest(wide, []*labels.Matcher{appFoo}),
+			run:     validRun,
+			wantErr: "invalid request: extracting org ID: multiple org IDs present",
+		},
+		{
+			name:    "returns an invalid request error when the index objects have different run IDs",
+			ctx:     ctx,
+			request: withRequest(wide, []*labels.Matcher{appFoo}),
+			run:     []IndexEntry{{Path: "index-a", RunID: 1}, {Path: "index-b", RunID: 2}},
+			wantErr: `invalid request: index objects "index-a" and "index-b" are not in the same run`,
+		},
+		{
+			name:    "returns an invalid request error when the index objects have the same run ID in different tables of contents",
+			ctx:     ctx,
+			request: withRequest(wide, []*labels.Matcher{appFoo}),
+			run:     []IndexEntry{{Path: "index-a", RunID: 1, TableOfContentsPath: "toc-a"}, {Path: "index-b", RunID: 1, TableOfContentsPath: "toc-b"}},
+			wantErr: `invalid request: index objects "index-a" and "index-b" are not in the same run`,
+		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			_, _, err := labelsAndBloomsStore.SectionsFromIndexRun(test.ctx, test.request, test.run)
@@ -2284,6 +2324,22 @@ func TestObjectMetastore_SectionsFromIndexRun(t *testing.T) {
 
 		require.ErrorIs(t, err, ErrCorruptIndex)
 		require.EqualError(t, err, fmt.Sprintf(`resolving %s: index object %s section 1: corrupt index: label row for the label name "app" in obj-2 section 0 has shard bucket span [%d, %d], which does not fit the 8 buckets of the layout`, first, second, corruptBucket, corruptBucket))
+	})
+
+	t.Run("names the run when an index object of the run cannot be read", func(t *testing.T) {
+		store := newRunMetastore(t,
+			runFile{observations: streamObservations(1, "app", "api")},
+			runFile{observations: streamObservations(1, "env", "prod"), missing: true},
+		)
+		request := withRequest(runWindow, []*labels.Matcher{match(labels.MatchEqual, "app", "api")})
+		indexes, err := store.GetIndexes(ctx, GetIndexesRequest{Start: request.Start, End: request.End})
+		require.NoError(t, err)
+		require.Len(t, indexes.Indexes, 2)
+		first, second := indexes.Indexes[0], indexes.Indexes[1]
+
+		_, _, err = store.SectionsFromIndexRun(ctx, request, indexes.Indexes)
+
+		require.ErrorContains(t, err, fmt.Sprintf("resolving run %d of %s [%s %s]: prepare obj %s: ", first.RunID, first.TableOfContentsPath, first.Path, second.Path, second.Path))
 	})
 
 	t.Run("returns an error that wraps the cancellation when the context is canceled", func(t *testing.T) {

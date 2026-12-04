@@ -19,7 +19,6 @@ import (
 	"github.com/go-kit/log/level"
 	"github.com/grafana/dskit/services"
 	"github.com/grafana/dskit/tenant"
-	"github.com/grafana/dskit/user"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/prometheus/model/labels"
 	"github.com/thanos-io/objstore"
@@ -60,8 +59,8 @@ var (
 	// sections without one, and an empty result would hide the mistake.
 	errNoMatchers = errors.New("at least one stream matcher is required")
 
-	// ErrInvalidRequest is the error of a request that no retry can fix, such as a request without a
-	// stream matcher.
+	// ErrInvalidRequest marks a request that the caller must change, such as a request with an empty
+	// stream selector.
 	ErrInvalidRequest = errors.New("invalid request")
 
 	// errDifferentSectionStatistics is the error of a lookup that finds one section described by more
@@ -706,32 +705,45 @@ func (m *ObjectMetastore) readIndexSections(ctx context.Context, req SectionsReq
 	return sections, int(sp.stats().ReadRows), nil
 }
 
-// SectionsFromIndexRun lists the logs sections of the index objects in run that hold a stream of
-// req, in the order of their object path and section index. It also returns the number of streams
-// that the sections list. The context must carry the tenant.
+// SectionsFromIndexRun lists the logs sections of one index run that have a stream that req
+// selects. The sections are in the order of their object path and section index. The context must
+// carry the tenant.
 //
-// It reads every index object of run as one index, with the bucketed scan, and it has no cache. The
-// result is a subset of what [ObjectMetastore.Sections] lists for the same run. The bucketed scan
-// applies the hash range and the time window to each shard bucket alone, so a section can list
-// fewer streams and a narrower time range.
+// run holds the index objects of one index run. The method reads them as one index. It must hold
+// every index object of the run that can hold a posting that req reads. The method does not check
+// this. With fewer index objects, it can miss streams and return no error.
+//
+// It also returns the number of streams that the sections list, as the sum of the streams of each
+// section.
+//
+// It does not cache its result. The result is a subset of what [ObjectMetastore.Sections] lists for
+// the same run. The bucketed scan applies the time window to each shard bucket alone. So a section
+// can list fewer streams, and can have a narrower time range.
 //
 // It returns no section and no error when no index object of run has a postings section of the
-// tenant. It returns an error that wraps [ErrInvalidRequest] when no retry can fix the request. It
-// returns an error that wraps [ErrCorruptIndex] when a label row has a shard bucket span that does
-// not fit the shard layout of the run. It also returns an error when the index objects of run
-// record different shard layouts, and when a postings section has no shard bucket spans.
+// tenant.
+//
+// It returns an error that wraps [ErrInvalidRequest] when the request is invalid, or when the
+// entries of run do not share one table of contents and one run ID. It returns an error that wraps
+// [ErrCorruptIndex] when a label row has a shard bucket span outside the shard layout of run. It
+// also returns an error in two cases:
+//
+//   - The index objects of run record different shard layouts. The error wraps
+//     [streams.ErrMixedShardLayouts].
+//   - A postings section that has label rows lacks a valid shard bucket span column.
 //
 // SectionsFromIndexRun is safe for concurrent use.
 func (m *ObjectMetastore) SectionsFromIndexRun(ctx context.Context, req SectionsRequest, run []IndexEntry) (sections []SectionStreams, readRows int, err error) {
 	if err := validateSectionsFromIndexRunRequest(req, run); err != nil {
 		return nil, 0, fmt.Errorf("%w: %w", ErrInvalidRequest, err)
 	}
-	tenantID, err := user.ExtractOrgID(ctx)
+	tenantID, err := tenant.TenantID(ctx)
 	if err != nil {
 		return nil, 0, fmt.Errorf("%w: extracting org ID: %w", ErrInvalidRequest, err)
 	}
 
-	// The request errors above hold for every run, so only the errors below name the run.
+	// The errors above do not depend on the content of the run, and an empty run has no name. Only
+	// the errors below name the run.
 	defer func() {
 		if err != nil {
 			sections, readRows = nil, 0
@@ -979,6 +991,11 @@ func validateSectionsFromIndexRunRequest(req SectionsRequest, run []IndexEntry) 
 	}
 	if len(run) == 0 {
 		return errors.New("at least one index object is required")
+	}
+	for _, entry := range run[1:] {
+		if entry.TableOfContentsPath != run[0].TableOfContentsPath || entry.RunID != run[0].RunID {
+			return fmt.Errorf("index objects %q and %q are not in the same run", run[0].Path, entry.Path)
+		}
 	}
 	if req.StreamHashRange != nil {
 		if err := req.StreamHashRange.Validate(); err != nil {

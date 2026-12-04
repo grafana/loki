@@ -188,9 +188,10 @@ func (r *postingsIndexSectionsReader) Open(ctx context.Context) error {
 	return nil
 }
 
-// shardBucketRange maps hashRange to the shard buckets of layouts. It returns nil if hashRange is
-// nil, if layouts is empty, or if the range covers every bucket of the layout, because such a range
-// prunes nothing.
+// shardBucketRange maps hashRange to the shard buckets of layouts. It returns nil when hashRange
+// is nil, because the request has no range to prune. It returns nil when layouts is empty, because
+// no postings section exists. It returns nil when the range covers every shard bucket, because such
+// a range prunes nothing.
 //
 // Every layout must be the same. It returns an error that wraps [streams.ErrMixedShardLayouts]
 // otherwise. Writers never produce such a run.
@@ -267,7 +268,7 @@ func openPostingsFromIndexRun(ctx context.Context, tenant string, sections []obj
 		g.Go(func() error {
 			sec, err := postings.Open(groupCtx, section.section, section.ref)
 			if err != nil {
-				return fmt.Errorf("opening postings section: %w", err)
+				return wrapErrWithPostingsSection(fmt.Errorf("opening postings section: %w", err), section.ref)
 			}
 			opened[i] = sec
 			return nil
@@ -288,7 +289,7 @@ func (o indexObject) shardLayout(ctx context.Context, tenant string) (streams.Sh
 	}
 	layout, err := indexobj.TenantShardLayout(ctx, o.obj, tenant)
 	if err != nil {
-		return streams.ShardLayout{}, fmt.Errorf("reading the shard layout of the index object: %w", err)
+		return streams.ShardLayout{}, fmt.Errorf("reading the shard layout of index object %s: %w", o.path, err)
 	}
 	return layout, nil
 }
