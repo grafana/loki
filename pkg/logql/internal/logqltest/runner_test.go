@@ -38,6 +38,31 @@ func TestLogQLScripts(t *testing.T) {
 	}
 }
 
+// TestLogQLScripts_InstantQuerySplitting runs scripts on the sharded query-frontend stack with
+// instant metric queries split by range, as split_instant_metric_queries_by_interval does in
+// production. A 20s interval splits the [1m] range vectors of the scripts into 3 sub-queries.
+//
+// Only the scripts listed here run. The others have evals that return different results with
+// splitting on: quantile_over_time() sketch values, labels with empty values, and __error__ counts.
+func TestLogQLScripts_InstantQuerySplitting(t *testing.T) {
+	for _, f := range []string{"functions.logqltest"} {
+		t.Run(f, func(t *testing.T) {
+			t.Parallel()
+
+			b, err := os.ReadFile(filepath.Join("testdata", f))
+			require.NoError(t, err)
+
+			stack, err := newQueryFrontendTimestampFirstStack(t, "query-frontend + query-scheduler (sharding, timestamp-first, instant query splitting)", withQuerySharding(), withInstantQuerySplitting(20*time.Second))
+			require.NoError(t, err)
+
+			stacks := []executionStack{stack}
+			runScriptWith(t, f, string(b), stacks, func(cmd evalCmd, exp expectations) {
+				runEval(t, f, stacks, cmd, exp)
+			})
+		})
+	}
+}
+
 // TestLogQLScripts_ShouldEndEveryEvalTheSameWayOnTheDirectAndUnshardedQueryFrontendStacks runs
 // every script under a low series limit on the direct stack and the query-frontend stack without
 // query sharding, and checks that every eval ends the same way on both. The limit makes many evals

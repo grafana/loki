@@ -323,6 +323,11 @@ each eval ends on two stacks instead, with `runScript`, as
 `TestLogQLScripts_ShouldNotChangeAnyOutcomeWithTheMaxQuerySeriesCutoff` does the same with
 max query series cutoff disabled and enabled.
 
+Every stack above runs with instant metric query splitting off. `TestLogQLScripts_InstantQuerySplitting`
+runs the scripts it lists on the sharded query-frontend stack with splitting on (`withInstantQuerySplitting`),
+as `split_instant_metric_queries_by_interval` does in production. Add a script to that list once all of
+its evals pass there.
+
 ## Example
 
 ```
