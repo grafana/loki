@@ -221,11 +221,14 @@ func (q *SingleTenantQuerier) SelectLogs(ctx context.Context, params logql.Selec
 	// Create a new partition context for the query
 	// This is used to track which ingesters were used in the query and reuse the same ingesters for consecutive queries
 	ctx = NewPartitionContext(ctx)
-	var err error
-	params.Start, params.End, err = querier_limits.ValidateQueryRequest(ctx, params, q.limits)
+	start, end, err := querier_limits.ValidateQueryRequest(ctx, params, q.limits)
 	if err != nil {
 		return nil, err
 	}
+	// Work on a copy from here on. MultiTenantQuerier passes the same request
+	// to every tenant, so writing to params would leak this tenant's time
+	// range and deletes into the next tenant's query.
+	params = params.WithTimeRange(start, end)
 
 	err = querier_limits.ValidateAggregatedMetricQuery(ctx, params)
 	if err != nil {
@@ -246,14 +249,7 @@ func (q *SingleTenantQuerier) SelectLogs(ctx context.Context, params logql.Selec
 	sp := trace.SpanFromContext(ctx)
 	iters := []iter.EntryIterator{}
 	if !q.cfg.QueryStoreOnly && ingesterQueryInterval != nil && hintRanges.Overlaps(ingesterQueryInterval.start, ingesterQueryInterval.end) {
-		// Make a copy of the request before modifying
-		// because the initial request is used below to query stores
-		queryRequestCopy := *params.QueryRequest
-		newParams := logql.SelectLogParams{
-			QueryRequest: &queryRequestCopy,
-		}
-		newParams.Start = ingesterQueryInterval.start
-		newParams.End = ingesterQueryInterval.end
+		newParams := params.WithTimeRange(ingesterQueryInterval.start, ingesterQueryInterval.end)
 		sp.AddEvent("querying ingester", trace.WithAttributes(
 			attribute.Stringer("params", newParams),
 		))
@@ -266,14 +262,7 @@ func (q *SingleTenantQuerier) SelectLogs(ctx context.Context, params logql.Selec
 	}
 
 	if !q.cfg.QueryIngesterOnly && storeQueryInterval != nil && hintRanges.Overlaps(storeQueryInterval.start, storeQueryInterval.end) {
-		// Narrow a copy so the caller's request keeps its original range.
-		// MultiTenantQuerier passes the same request to every tenant.
-		queryRequestCopy := *params.QueryRequest
-		storeParams := logql.SelectLogParams{
-			QueryRequest: &queryRequestCopy,
-		}
-		storeParams.Start = storeQueryInterval.start
-		storeParams.End = storeQueryInterval.end
+		storeParams := params.WithTimeRange(storeQueryInterval.start, storeQueryInterval.end)
 		sp.AddEvent("querying store", trace.WithAttributes(
 			attribute.Stringer("params", storeParams),
 		))
@@ -300,11 +289,14 @@ func (q *SingleTenantQuerier) SelectSamples(ctx context.Context, params logql.Se
 	// Create a new partition context for the query
 	// This is used to track which ingesters were used in the query and reuse the same ingesters for consecutive queries
 	ctx = NewPartitionContext(ctx)
-	var err error
-	params.Start, params.End, err = querier_limits.ValidateQueryRequest(ctx, params, q.limits)
+	start, end, err := querier_limits.ValidateQueryRequest(ctx, params, q.limits)
 	if err != nil {
 		return nil, err
 	}
+	// Work on a copy from here on. MultiTenantQuerier passes the same request
+	// to every tenant, so writing to params would leak this tenant's time
+	// range and deletes into the next tenant's query.
+	params = params.WithTimeRange(start, end)
 
 	err = querier_limits.ValidateAggregatedMetricQuery(ctx, params)
 	if err != nil {
@@ -336,14 +328,7 @@ func (q *SingleTenantQuerier) SelectSamples(ctx context.Context, params logql.Se
 	}()
 
 	if !q.cfg.QueryStoreOnly && ingesterQueryInterval != nil && hintRanges.Overlaps(ingesterQueryInterval.start, ingesterQueryInterval.end) {
-		// Make a copy of the request before modifying
-		// because the initial request is used below to query stores
-		queryRequestCopy := *params.SampleQueryRequest
-		newParams := logql.SelectSampleParams{
-			SampleQueryRequest: &queryRequestCopy,
-		}
-		newParams.Start = ingesterQueryInterval.start
-		newParams.End = ingesterQueryInterval.end
+		newParams := params.WithTimeRange(ingesterQueryInterval.start, ingesterQueryInterval.end)
 
 		ingesterIters, err := q.ingesterQuerier.SelectSample(ctx, newParams)
 		if err != nil {
@@ -354,14 +339,7 @@ func (q *SingleTenantQuerier) SelectSamples(ctx context.Context, params logql.Se
 	}
 
 	if !q.cfg.QueryIngesterOnly && storeQueryInterval != nil && hintRanges.Overlaps(storeQueryInterval.start, storeQueryInterval.end) {
-		// Narrow a copy so the caller's request keeps its original range.
-		// MultiTenantQuerier passes the same request to every tenant.
-		queryRequestCopy := *params.SampleQueryRequest
-		storeParams := logql.SelectSampleParams{
-			SampleQueryRequest: &queryRequestCopy,
-		}
-		storeParams.Start = storeQueryInterval.start
-		storeParams.End = storeQueryInterval.end
+		storeParams := params.WithTimeRange(storeQueryInterval.start, storeQueryInterval.end)
 
 		store, err := q.storeForSelectSamples(ctx, storeParams)
 		if err != nil {

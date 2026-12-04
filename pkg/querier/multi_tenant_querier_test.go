@@ -7,13 +7,16 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 	"unicode"
 
 	"github.com/axiomhq/hyperloglog"
 	"github.com/go-kit/log"
+	"github.com/grafana/dskit/tenant"
 	"github.com/grafana/dskit/user"
+	"github.com/prometheus/common/model"
 	"github.com/prometheus/prometheus/model/labels"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
@@ -1113,20 +1116,38 @@ func TestMultiTenantQuerierPatterns(t *testing.T) {
 	}
 }
 
+// tenantLimitsFake returns per-tenant limits from a map.
+type tenantLimitsFake map[string]*validation.Limits
+
+func (f tenantLimitsFake) TenantLimits(userID string) *validation.Limits { return f[userID] }
+func (f tenantLimitsFake) AllByUserID() map[string]*validation.Limits    { return f }
+
 // Regression test: the multi-tenant querier passes the same request to the
 // single-tenant querier once per tenant. The single-tenant querier must not
-// narrow that shared request to the store interval, otherwise every tenant
-// after the first skips the ingesters and loses its most recent data.
-func TestMultiTenantQuerier_QueriesIngestersForEveryTenant(t *testing.T) {
-	limits, err := validation.NewOverrides(defaultLimitsTestConfig(), nil)
+// write to that shared request. Otherwise one tenant's max_query_lookback
+// clamp or store interval leaks into the next tenant's query, which then
+// reads a narrower range or skips the ingesters and loses its recent data.
+func TestMultiTenantQuerier_DoesNotLeakTimeRangeBetweenTenants(t *testing.T) {
+	// Tenant 1 may only look back 2h, tenant 2 has no lookback limit.
+	tenant1Limits := defaultLimitsTestConfig()
+	tenant1Limits.MaxQueryLookback = model.Duration(2 * time.Hour)
+	limits, err := validation.NewOverrides(defaultLimitsTestConfig(), tenantLimitsFake{"1": &tenant1Limits})
 	require.NoError(t, err)
 
 	conf := mockQuerierConfig()
 	conf.QueryIngestersWithin = time.Hour
 	conf.IngesterQueryStoreMaxLookback = time.Hour
 
-	// Ingesters and store return no data, so the mocks can be shared by all tenants.
-	newQuerierWithEmptyMocks := func(t *testing.T) (*querierClientMock, *MultiTenantQuerier) {
+	end := time.Now()
+	start := end.Add(-6 * time.Hour)
+	ctx := user.InjectOrgID(context.Background(), "1|2")
+
+	// The time range each tenant's store query covers.
+	type timeRange struct{ start, end time.Time }
+
+	// Ingesters and store return no data, so the mocks can be shared by all
+	// tenants. The store mock records the range it gets for each tenant.
+	newQuerierWithEmptyMocks := func(t *testing.T) (*querierClientMock, *MultiTenantQuerier, map[string]timeRange) {
 		queryClient := newQueryClientMock()
 		queryClient.On("Recv").Return(nil, io.EOF)
 		querySampleClient := newQuerySampleClientMock()
@@ -1136,9 +1157,25 @@ func TestMultiTenantQuerier_QueriesIngestersForEveryTenant(t *testing.T) {
 		ingesterClient.On("Query", mock.Anything, mock.Anything, mock.Anything).Return(queryClient, nil)
 		ingesterClient.On("QuerySample", mock.Anything, mock.Anything, mock.Anything).Return(querySampleClient, nil)
 
+		var mtx sync.Mutex
+		storeRanges := map[string]timeRange{}
+		record := func(ctx context.Context, start, end time.Time) {
+			tenantID, err := tenant.TenantID(ctx)
+			require.NoError(t, err)
+			mtx.Lock()
+			defer mtx.Unlock()
+			storeRanges[tenantID] = timeRange{start, end}
+		}
+
 		store := newStoreMock()
-		store.On("SelectLogs", mock.Anything, mock.Anything).Return(iter.NoopEntryIterator, nil)
-		store.On("SelectSamples", mock.Anything, mock.Anything).Return(iter.NoopSampleIterator, nil)
+		store.On("SelectLogs", mock.Anything, mock.Anything).Run(func(args mock.Arguments) {
+			params := args.Get(1).(logql.SelectLogParams)
+			record(args.Get(0).(context.Context), params.Start, params.End)
+		}).Return(iter.NoopEntryIterator, nil)
+		store.On("SelectSamples", mock.Anything, mock.Anything).Run(func(args mock.Arguments) {
+			params := args.Get(1).(logql.SelectSampleParams)
+			record(args.Get(0).(context.Context), params.Start, params.End)
+		}).Return(iter.NoopSampleIterator, nil)
 
 		querier, err := newQuerier(
 			conf,
@@ -1148,50 +1185,67 @@ func TestMultiTenantQuerier_QueriesIngestersForEveryTenant(t *testing.T) {
 			&mockDeleteGettter{},
 			store, limits)
 		require.NoError(t, err)
-		return ingesterClient, NewMultiTenantQuerier(querier, log.NewNopLogger())
+		return ingesterClient, NewMultiTenantQuerier(querier, log.NewNopLogger()), storeRanges
 	}
 
-	end := time.Now()
-	start := end.Add(-6 * time.Hour)
-	ctx := user.InjectOrgID(context.Background(), "1|2")
+	// Each tenant queries the store from its own start up to the
+	// ingester boundary, and the ingesters for the rest.
+	assertStoreRanges := func(t *testing.T, storeRanges map[string]timeRange) {
+		require.Len(t, storeRanges, 2)
+		require.WithinDuration(t, end.Add(-2*time.Hour), storeRanges["1"].start, 5*time.Second)
+		require.Equal(t, start, storeRanges["2"].start)
+		for _, id := range []string{"1", "2"} {
+			require.WithinDuration(t, end.Add(-time.Hour), storeRanges[id].end, 5*time.Second)
+		}
+	}
+
+	// Tenants are queried in map order, which is random. Repeat so the leak
+	// shows up whichever tenant goes first.
+	const runs = 10
 
 	t.Run("SelectLogs", func(t *testing.T) {
-		ingesterClient, multiTenantQuerier := newQuerierWithEmptyMocks(t)
+		for range runs {
+			ingesterClient, multiTenantQuerier, storeRanges := newQuerierWithEmptyMocks(t)
 
-		selector := `{app="foo"}`
-		req := &logproto.QueryRequest{
-			Selector:  selector,
-			Limit:     1000,
-			Start:     start,
-			End:       end,
-			Direction: logproto.FORWARD,
-			Plan:      testutil.MustPlan(selector),
+			selector := `{app="foo"}`
+			req := &logproto.QueryRequest{
+				Selector:  selector,
+				Limit:     1000,
+				Start:     start,
+				End:       end,
+				Direction: logproto.FORWARD,
+				Plan:      testutil.MustPlan(selector),
+			}
+			it, err := multiTenantQuerier.SelectLogs(ctx, logql.SelectLogParams{QueryRequest: req})
+			require.NoError(t, err)
+			require.NoError(t, it.Close())
+
+			ingesterClient.AssertNumberOfCalls(t, "Query", 2)
+			assertStoreRanges(t, storeRanges)
+			require.Equal(t, start, req.Start)
+			require.Equal(t, end, req.End)
 		}
-		it, err := multiTenantQuerier.SelectLogs(ctx, logql.SelectLogParams{QueryRequest: req})
-		require.NoError(t, err)
-		defer it.Close()
-
-		ingesterClient.AssertNumberOfCalls(t, "Query", 2)
-		require.Equal(t, start, req.Start)
-		require.Equal(t, end, req.End)
 	})
 
 	t.Run("SelectSamples", func(t *testing.T) {
-		ingesterClient, multiTenantQuerier := newQuerierWithEmptyMocks(t)
+		for range runs {
+			ingesterClient, multiTenantQuerier, storeRanges := newQuerierWithEmptyMocks(t)
 
-		selector := `count_over_time({app="foo"}[1m])`
-		req := &logproto.SampleQueryRequest{
-			Selector: selector,
-			Start:    start,
-			End:      end,
-			Plan:     testutil.MustPlan(selector),
+			selector := `count_over_time({app="foo"}[1m])`
+			req := &logproto.SampleQueryRequest{
+				Selector: selector,
+				Start:    start,
+				End:      end,
+				Plan:     testutil.MustPlan(selector),
+			}
+			it, err := multiTenantQuerier.SelectSamples(ctx, logql.SelectSampleParams{SampleQueryRequest: req})
+			require.NoError(t, err)
+			require.NoError(t, it.Close())
+
+			ingesterClient.AssertNumberOfCalls(t, "QuerySample", 2)
+			assertStoreRanges(t, storeRanges)
+			require.Equal(t, start, req.Start)
+			require.Equal(t, end, req.End)
 		}
-		it, err := multiTenantQuerier.SelectSamples(ctx, logql.SelectSampleParams{SampleQueryRequest: req})
-		require.NoError(t, err)
-		defer it.Close()
-
-		ingesterClient.AssertNumberOfCalls(t, "QuerySample", 2)
-		require.Equal(t, start, req.Start)
-		require.Equal(t, end, req.End)
 	})
 }
