@@ -11,7 +11,7 @@ keywords:
 
 # Install the simple scalable Helm chart
 
-This Helm Chart deploys Grafana Loki in [simple scalable mode](https://grafana.com/docs/loki/<LOKI_VERSION>/get-started/deployment-modes/#simple-scalable) within a Kubernetes cluster.
+This Helm Chart deploys Grafana Loki in [simple scalable mode](https://grafana.com/docs/loki/v3.7.x/get-started/deployment-modes/#simple-scalable) within a Kubernetes cluster.
 
 {{< admonition type="note" >}}
 As of March 16, 2026, the Loki Helm Chart is being maintained by Grafana Champions and the Grafana Community in the [Grafana-community/helm-charts repository](https://github.com/grafana-community/helm-charts). Please open issues and pull requests for the chart against the Grafana-community repo. Simple Scalable Deployment (SSD) mode is being deprecated and removed in Loki 4.0.
@@ -21,7 +21,7 @@ As of March 16, 2026, the Loki Helm Chart is being maintained by Grafana Champio
 With the move to the Grafana-community repository, the chart numbering has changed. Major version updates signal breaking changes in the chart. For more information, refer to the [README](https://github.com/grafana-community/helm-charts/blob/main/charts/loki/README.md#upgrading).
 {{< /admonition >}}
 
-This chart configures Loki to run `read`, `write`, and `backend` targets in a [scalable mode](https://grafana.com/docs/loki/<LOKI_VERSION>/get-started/deployment-modes/#simple-scalable). Loki’s simple scalable deployment mode separates execution paths into read, write, and backend targets.
+This chart configures Loki to run `read`, `write`, and `backend` targets in a [scalable mode](https://grafana.com/docs/loki/v3.7.x/get-started/deployment-modes/#simple-scalable). Loki’s simple scalable deployment mode separates execution paths into read, write, and backend targets.
 
 When you deploy with `deploymentMode: SimpleScalable` and object storage configured, the chart deploys these components with default replica counts:
 
