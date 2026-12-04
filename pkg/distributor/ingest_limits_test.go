@@ -225,7 +225,7 @@ func TestIngestLimits_EnforceLimits(t *testing.T) {
 		response: &proto.ExceedsLimitsResponse{
 			Results: []*proto.ExceedsLimitsResult{
 				{StreamHash: 1, Reason: uint32(limits.ReasonUnknown)},
-				{StreamHash: 2, Reason: uint32(limits.ReasonNotOwned)},
+				{StreamHash: 2, Reason: 3},
 				{StreamHash: 3, Reason: 99},
 				{StreamHash: 4, Reason: uint32(limits.ReasonMaxStreams)},
 			},
