@@ -1,0 +1,36 @@
+// Package grpccodec registers a gRPC "proto" codec that marshals gogo/protobuf
+// messages with their generated Marshal method.
+//
+// grpc's default codec handles gogo messages through protobuf-go's legacy
+// wrapper, which ignores their Size method, so proto.Size does a full Marshal
+// before the real one. Unmarshal and other messages go to the "proto" codec
+// registered before this one.
+//
+// Importing this package registers the codec; pkg/logproto imports it.
+package grpccodec
+
+import (
+	"google.golang.org/grpc/encoding"
+	"google.golang.org/grpc/encoding/proto"
+	"google.golang.org/grpc/mem"
+)
+
+type codec struct {
+	encoding.CodecV2 // the previously registered "proto" codec
+}
+
+func init() {
+	encoding.RegisterCodecV2(codec{encoding.GetCodecV2(proto.Name)})
+}
+
+func (c codec) Marshal(v any) (mem.BufferSlice, error) {
+	m, ok := v.(interface{ Marshal() ([]byte, error) })
+	if !ok {
+		return c.CodecV2.Marshal(v)
+	}
+	b, err := m.Marshal()
+	if err != nil {
+		return nil, err
+	}
+	return mem.BufferSlice{mem.SliceBuffer(b)}, nil
+}
