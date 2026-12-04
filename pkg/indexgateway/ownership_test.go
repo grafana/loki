@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"math/rand"
 	"slices"
 	"testing"
@@ -15,7 +16,12 @@ import (
 	"github.com/grafana/dskit/ring"
 	"github.com/grafana/dskit/services"
 	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/common/model"
 	"github.com/stretchr/testify/require"
+
+	"github.com/grafana/loki/v3/pkg/storage/config"
+	"github.com/grafana/loki/v3/pkg/storage/stores/shipper/indexshipper/storage"
+	"github.com/grafana/loki/v3/pkg/storage/stores/shipper/indexshipper/tsdb/index"
 )
 
 type testInstance struct {
@@ -93,7 +99,7 @@ func ownersOf(t *testing.T, r ring.ReadRing, keys []indexKey, op ring.Operation)
 	o := NewIndexOwnership(r)
 	out := make(map[indexKey][]string, len(keys))
 	for _, k := range keys {
-		rs, err := o.Owners(k.tenant, k.table, op)
+		rs, err := o.Owners(k.tenant, k.table, WholeIndexShard, op)
 		require.NoError(t, err)
 		addrs := rs.GetAddresses()
 		slices.Sort(addrs)
@@ -103,30 +109,49 @@ func ownersOf(t *testing.T, r ring.ReadRing, keys []indexKey, op ring.Operation)
 }
 
 func TestIndexOwnershipKey(t *testing.T) {
-	require.Equal(t, IndexOwnershipKey("tenant-a", "index_19500"), IndexOwnershipKey("tenant-a", "index_19500"))
-	require.NotEqual(t, IndexOwnershipKey("tenant-a", "index_19500"), IndexOwnershipKey("tenant-a", "index_19501"))
-	require.NotEqual(t, IndexOwnershipKey("ab", "c"), IndexOwnershipKey("a", "bc"))
+	whole := WholeIndexShard
+	require.Equal(t, IndexOwnershipKey("tenant-a", "index_19500", whole), IndexOwnershipKey("tenant-a", "index_19500", whole))
+	require.NotEqual(t, IndexOwnershipKey("tenant-a", "index_19500", whole), IndexOwnershipKey("tenant-a", "index_19501", whole))
+	require.NotEqual(t, IndexOwnershipKey("ab", "c", whole), IndexOwnershipKey("a", "bc", whole))
+
+	require.Equal(t, IndexOwnershipKey("tenant-a", "index_19500", whole), IndexOwnershipKey("tenant-a", "index_19500", index.ShardAnnotation{}))
+	require.Equal(t, IndexOwnershipKey("tenant-a", "index_19500", whole), IndexOwnershipKey("tenant-a", "index_19500", index.NewShard(0, 1)))
+
+	keys := map[uint32]struct{}{}
+	for _, shard := range IndexShards(8) {
+		keys[IndexOwnershipKey("tenant-a", "index_19500", shard)] = struct{}{}
+	}
+	require.Len(t, keys, 8)
+	require.NotEqual(t, IndexOwnershipKey("tenant-a", "index_19500", index.NewShard(0, 8)), IndexOwnershipKey("tenant-a", "index_19500", whole))
+	require.NotEqual(t, IndexOwnershipKey("tenant-a", "index_19500", index.NewShard(0, 8)), IndexOwnershipKey("tenant-a", "index_19500", index.NewShard(0, 4)))
 }
 
 func TestIndexOwnership_Spread(t *testing.T) {
 	const n = 6
 	instances := newTestInstances(0, n)
 	keys := testIndexKeys()
-	owners := ownersOf(t, newTestRing(t, instances), keys, IndexOwnersRead)
+	ownership := NewIndexOwnership(newTestRing(t, instances))
 
-	perInstance := map[string]int{}
-	for _, addrs := range owners {
-		require.Len(t, addrs, ReplicationFactor)
-		for _, a := range addrs {
-			perInstance[a]++
-		}
-	}
+	for _, k := range []int{1, 8} {
+		t.Run(fmt.Sprintf("factor %d", k), func(t *testing.T) {
+			shards := IndexShards(k)
+			perInstance := map[string]int{}
+			for _, key := range keys {
+				for _, shard := range shards {
+					owners, err := ownership.Owners(key.tenant, key.table, shard, IndexOwnersRead)
+					require.NoError(t, err)
+					require.Len(t, owners.Instances, ReplicationFactor)
+					for _, owner := range owners.Instances {
+						perInstance[owner.Addr]++
+					}
+				}
+			}
 
-	// Every instance owns about RF/n of the indexes.
-	expected := float64(len(keys)) * ReplicationFactor / n
-	for _, inst := range instances {
-		got := float64(perInstance[inst.id])
-		require.InDelta(t, expected, got, 0.3*expected, "instance %s", inst.id)
+			expected := float64(len(keys)*len(shards)) * ReplicationFactor / n
+			for _, inst := range instances {
+				require.InDelta(t, expected, perInstance[inst.id], 0.3*expected, "instance %s", inst.id)
+			}
+		})
 	}
 }
 
@@ -216,13 +241,17 @@ func TestIndexOwnershipFilter(t *testing.T) {
 	}
 
 	const table = "index_19510"
+	files := []storage.IndexFile{{Name: "1760000000000000000-compactor-1-10-ff.tsdb.gz"}}
 	count := map[string]int{}
 	for _, inst := range instances {
-		got, err := NewIndexOwnershipFilter(r, inst.id).FilterTenants(table, tenants)
-		require.NoError(t, err)
-		for _, tenant := range got {
-			require.Contains(t, owners[indexKey{tenant: tenant, table: table}], inst.id)
-			count[tenant]++
+		f := NewIndexOwnershipFilter(r, inst.id, nil, nil)
+		for _, tenant := range tenants {
+			got, err := f.FilterFiles(table, tenant, files)
+			require.NoError(t, err)
+			if len(got) > 0 {
+				require.Contains(t, owners[indexKey{tenant: tenant, table: table}], inst.id)
+				count[tenant]++
+			}
 		}
 	}
 	// Every tenant's index in the table is kept by exactly RF instances.
@@ -231,7 +260,7 @@ func TestIndexOwnershipFilter(t *testing.T) {
 	}
 
 	t.Run("instance not in the ring", func(t *testing.T) {
-		_, err := NewIndexOwnershipFilter(r, "index-gateway-99").FilterTenants(table, tenants)
+		_, err := NewIndexOwnershipFilter(r, "index-gateway-99", nil, nil).FilterFiles(table, tenants[0], files)
 		require.ErrorIs(t, err, errGatewayUnhealthy)
 	})
 }
@@ -333,4 +362,211 @@ func TestPerIndexOwnershipConfig_Validate(t *testing.T) {
 	require.Error(t, bad.Validate(RingMode))
 
 	require.NoError(t, (&PerIndexOwnershipConfig{}).Validate(SimpleMode))
+}
+
+func shardTestTables() config.TableRanges {
+	period := func(shardedPathPrefix string) *config.PeriodConfig {
+		return &config.PeriodConfig{IndexTables: config.IndexPeriodicTableConfig{
+			ShardedPathPrefix:   shardedPathPrefix,
+			PeriodicTableConfig: config.PeriodicTableConfig{Prefix: "index_", Period: 24 * time.Hour},
+		}}
+	}
+	return config.TableRanges{
+		{Start: 0, End: 19999, PeriodConfig: period("index_sharded/")},
+		{Start: 20000, End: math.MaxInt64, PeriodConfig: period("")},
+	}
+}
+
+type shardFactorLimits int
+
+func (l shardFactorLimits) TSDBShardedIndexShardFactor(string) int { return int(l) }
+
+func TestIndexShards(t *testing.T) {
+	require.Equal(t, []index.ShardAnnotation{WholeIndexShard}, IndexShards(0))
+	require.Equal(t, []index.ShardAnnotation{WholeIndexShard}, IndexShards(1))
+	require.Equal(t, []index.ShardAnnotation{index.NewShard(0, 2), index.NewShard(1, 2)}, IndexShards(2))
+	require.Len(t, IndexShards(8), 8)
+}
+
+func TestShardsOverlapping(t *testing.T) {
+	shard := func(x, of uint32) index.ShardAnnotation { return index.NewShard(x, of) }
+	for _, tc := range []struct {
+		desc          string
+		k             int
+		from, through model.Fingerprint
+		want          []index.ShardAnnotation
+	}{
+		{desc: "unsplit index, any range", k: 1, from: 1 << 62, through: 1<<62 + 10, want: []index.ShardAnnotation{WholeIndexShard}},
+		{desc: "whole space", k: 4, from: 0, through: math.MaxUint64, want: IndexShards(4)},
+		{desc: "power of two shard of the same factor", k: 4, from: 2 << 62, through: 3 << 62, want: []index.ShardAnnotation{shard(2, 4)}},
+		{desc: "power of two shard of a smaller factor", k: 4, from: 1 << 63, through: math.MaxUint64, want: []index.ShardAnnotation{shard(2, 4), shard(3, 4)}},
+		{desc: "power of two shard of a larger factor", k: 4, from: 5 << 61, through: 6 << 61, want: []index.ShardAnnotation{shard(2, 4)}},
+		{desc: "bounded range inside one shard", k: 4, from: 100, through: 200, want: []index.ShardAnnotation{shard(0, 4)}},
+		{desc: "bounded range across a shard boundary", k: 4, from: 1<<62 - 1, through: 1<<62 + 1, want: []index.ShardAnnotation{shard(0, 4), shard(1, 4)}},
+		{desc: "bounded range ending at a boundary is exclusive", k: 4, from: 10, through: 1 << 62, want: []index.ShardAnnotation{shard(0, 4)}},
+		{desc: "empty range", k: 4, from: 10, through: 10, want: nil},
+	} {
+		t.Run(tc.desc, func(t *testing.T) {
+			require.Equal(t, tc.want, ShardsOverlapping(tc.k, tc.from, tc.through))
+		})
+	}
+}
+
+func TestIndexFileFingerprintBounds(t *testing.T) {
+	full := model.Fingerprint(math.MaxUint64)
+	for _, tc := range []struct {
+		name          string
+		from, through model.Fingerprint
+	}{
+		{name: "1760000000000000000-compactor-1-10-ff.tsdb.gz", from: 0, through: full},
+		{name: "1760000000000000000-compactor-1-10-ff.tsdb", from: 0, through: full},
+		{name: "1760000000000000000-compactor-1-10-ff-0_of_4.tsdb.gz", from: 0, through: 1 << 62},
+		{name: "1760000000000000000-compactor-1-10-ff-3_of_4.tsdb.gz", from: 3 << 62, through: full},
+		{name: "some/dir/1760000000000000000-compactor-1-10-ff-1_of_2.tsdb", from: 1 << 63, through: full},
+		{name: "1760000000000000000-compactor-1-10-ff-0_of_1.tsdb.gz", from: 0, through: full},
+		{name: "1700000000-ingester-0.tsdb.gz", from: 0, through: full},
+		{name: "not-an-index-file", from: 0, through: full},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			from, through := IndexFileFingerprintBounds(tc.name)
+			require.Equal(t, tc.from, from)
+			require.Equal(t, tc.through, through)
+		})
+	}
+}
+
+func TestIndexOwnershipFilter_Shards(t *testing.T) {
+	const (
+		tenant       = "tenant-29"
+		table        = "index_19500"
+		unsplitTable = "index_20000"
+		k            = 8
+	)
+	instances := newTestInstances(0, 6)
+	r := newTestRing(t, instances)
+	tables := shardTestTables()
+	ownership := NewIndexOwnership(r)
+
+	file := func(shard string) storage.IndexFile {
+		name := "1760000000000000000-compactor-1-10-ff"
+		if shard != "" {
+			name += "-" + shard
+		}
+		return storage.IndexFile{Name: name + ".tsdb.gz"}
+	}
+	unsplit := file("")
+	shardFiles := make([]storage.IndexFile, 0, k)
+	for _, shard := range IndexShards(k) {
+		shardFiles = append(shardFiles, file(shard.String()))
+	}
+	files := append([]storage.IndexFile{unsplit}, shardFiles...)
+
+	keptBy := map[string]int{}
+	var tenantOwners, droppers int
+	for _, inst := range instances {
+		f := NewIndexOwnershipFilter(r, inst.id, tables, shardFactorLimits(k))
+		owned, err := ownership.OwnedShards(inst.id, tenant, table, k, IndexesSync)
+		require.NoError(t, err)
+
+		ownsWhole, err := ownership.Owns(inst.id, tenant, unsplitTable, WholeIndexShard, IndexesSync)
+		require.NoError(t, err)
+		keptWhole, err := f.FilterFiles(unsplitTable, tenant, []storage.IndexFile{unsplit})
+		require.NoError(t, err)
+		require.Equal(t, ownsWhole, len(keptWhole) > 0)
+
+		drop, err := f.FilterTenantsToDrop(table, []string{tenant})
+		require.NoError(t, err)
+		keptFiles, err := f.FilterFiles(table, tenant, files)
+		require.NoError(t, err)
+
+		if len(owned) == 0 {
+			require.Equal(t, []string{tenant}, drop)
+			require.Empty(t, keptFiles)
+			droppers++
+			continue
+		}
+		tenantOwners++
+		require.Empty(t, drop)
+
+		require.Contains(t, keptFiles, unsplit)
+		require.Len(t, keptFiles, len(owned)+1)
+		for _, shard := range owned {
+			require.Contains(t, keptFiles, file(shard.String()))
+			keptBy[shard.String()]++
+		}
+	}
+
+	require.Len(t, keptBy, k)
+	for shard, n := range keptBy {
+		require.Equal(t, ReplicationFactor, n, shard)
+	}
+	require.Greater(t, tenantOwners, ReplicationFactor)
+	require.Equal(t, len(instances), tenantOwners+droppers)
+}
+
+func TestIndexOwnershipFilter_FilesPreloadWithoutActiveGateways(t *testing.T) {
+	instances := newTestInstances(0, 1)
+	instances[0].state = ring.JOINING
+	r := newTestRing(t, instances)
+	filter := NewIndexOwnershipFilter(r, instances[0].id, shardTestTables(), shardFactorLimits(2))
+	files := []storage.IndexFile{
+		{Name: "1760000000000000000-compactor-1-10-ff-0_of_2.tsdb.gz"},
+		{Name: "1760000000000000000-compactor-1-10-ff-1_of_2.tsdb.gz"},
+	}
+	kept, err := filter.FilterFiles("index_19500", "tenant", files)
+	require.NoError(t, err)
+	require.Equal(t, files, kept)
+}
+
+func TestIndexOwnershipFilter_FilesOfReplacedOwnerAreKept(t *testing.T) {
+	const (
+		tenant = "tenant"
+		table  = "index_19500"
+		k      = 4
+	)
+	tables := shardTestTables()
+	before := newTestInstances(0, 6)
+	joining := newTestInstances(6, 1)[0]
+	joining.state = ring.JOINING
+	after := append(append([]testInstance(nil), before...), joining)
+
+	rBefore := newTestRing(t, before)
+	rAfter := newTestRing(t, after)
+	after[len(after)-1].state = ring.ACTIVE
+	rActive := newTestRing(t, after)
+	ownershipBefore, ownershipAfter := NewIndexOwnership(rBefore), NewIndexOwnership(rAfter)
+
+	var checked int
+	for _, shard := range IndexShards(k) {
+		ownsForSync, err := ownershipAfter.Owns(joining.id, tenant, table, shard, IndexesSync)
+		require.NoError(t, err)
+		if !ownsForSync {
+			continue
+		}
+		rsBefore, err := ownershipBefore.Owners(tenant, table, shard, IndexesSync)
+		require.NoError(t, err)
+		rsAfterSync, err := ownershipAfter.Owners(tenant, table, shard, IndexesSync)
+		require.NoError(t, err)
+		for _, addr := range rsBefore.GetAddresses() {
+			if rsAfterSync.Includes(addr) {
+				continue
+			}
+			checked++
+			f := NewIndexOwnershipFilter(rAfter, addr, tables, shardFactorLimits(k))
+			name := "1760000000000000000-compactor-1-10-ff-" + shard.String() + ".tsdb.gz"
+			kept, err := f.FilterFiles(table, tenant, []storage.IndexFile{{Name: name}})
+			require.NoError(t, err)
+			require.Len(t, kept, 1, "%s should keep %s while %s is joining", addr, name, joining.id)
+
+			f = NewIndexOwnershipFilter(rActive, addr, tables, shardFactorLimits(k))
+			kept, err = f.FilterFiles(table, tenant, []storage.IndexFile{{Name: name}})
+			require.NoError(t, err)
+			require.Empty(t, kept, "%s should release %s once %s is active", addr, name, joining.id)
+		}
+	}
+	require.Greater(t, checked, 0, "the joining instance should take over at least one shard")
+}
+
+func TestMaximumFingerprintOverlapsLastShard(t *testing.T) {
+	require.Equal(t, []index.ShardAnnotation{index.NewShard(3, 4)}, ShardsOverlapping(4, math.MaxUint64, math.MaxUint64))
 }

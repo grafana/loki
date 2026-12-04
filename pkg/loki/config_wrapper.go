@@ -152,7 +152,8 @@ func lastTSDBConfig(configs []config.PeriodConfig) int {
 // config section.
 //
 // The list of components making usage of these instance-related configurations are: compactor's ring,
-// ruler's ring, distributor's ring, ingester's ring, query scheduler's ring, and the query frontend.
+// ruler's ring, distributor's ring, ingester's ring, query scheduler's ring, the dataobj metastore gateway's ring,
+// and the query frontend.
 //
 // The list of implement common configurations are:
 // - "instance-addr", the address advertised to be used by other components.
@@ -164,6 +165,7 @@ func applyInstanceConfigs(r, defaults *ConfigWrapper) {
 		}
 		r.Frontend.FrontendV2.Addr = r.Common.InstanceAddr
 		r.IndexGateway.Ring.InstanceAddr = r.Common.InstanceAddr
+		r.DataObj.MetastoreGateway.Ring.InstanceAddr = r.Common.InstanceAddr
 		r.MemberlistKV.AdvertiseAddr = r.Common.InstanceAddr
 	}
 
@@ -173,6 +175,7 @@ func applyInstanceConfigs(r, defaults *ConfigWrapper) {
 		}
 		r.Frontend.FrontendV2.InfNames = r.Common.InstanceInterfaceNames
 		r.IndexGateway.Ring.InstanceInterfaceNames = r.Common.InstanceInterfaceNames
+		r.DataObj.MetastoreGateway.Ring.InstanceInterfaceNames = r.Common.InstanceInterfaceNames
 	}
 }
 
@@ -357,6 +360,20 @@ func applyConfigToRings(r, defaults *ConfigWrapper, rc lokiring.RingConfig, merg
 		r.IndexGateway.Ring.KVStore = rc.KVStore
 		r.IndexGateway.Ring.EnableIPv6 = rc.EnableIPv6
 	}
+
+	// Dataobj metastore gateway
+	if mergeWithExisting || reflect.DeepEqual(r.DataObj.MetastoreGateway.Ring, defaults.DataObj.MetastoreGateway.Ring) {
+		r.DataObj.MetastoreGateway.Ring.HeartbeatTimeout = rc.HeartbeatTimeout
+		r.DataObj.MetastoreGateway.Ring.HeartbeatPeriod = rc.HeartbeatPeriod
+		r.DataObj.MetastoreGateway.Ring.InstancePort = rc.InstancePort
+		r.DataObj.MetastoreGateway.Ring.InstanceAddr = rc.InstanceAddr
+		r.DataObj.MetastoreGateway.Ring.InstanceID = rc.InstanceID
+		r.DataObj.MetastoreGateway.Ring.InstanceInterfaceNames = rc.InstanceInterfaceNames
+		r.DataObj.MetastoreGateway.Ring.InstanceZone = rc.InstanceZone
+		r.DataObj.MetastoreGateway.Ring.ZoneAwarenessEnabled = rc.ZoneAwarenessEnabled
+		r.DataObj.MetastoreGateway.Ring.KVStore = rc.KVStore
+		r.DataObj.MetastoreGateway.Ring.EnableIPv6 = rc.EnableIPv6
+	}
 }
 
 func applyTokensFilePath(cfg *ConfigWrapper) error {
@@ -507,9 +524,13 @@ func appendLoopbackInterface(cfg, defaults *ConfigWrapper) {
 	if reflect.DeepEqual(cfg.IndexGateway.Ring.InstanceInterfaceNames, defaults.IndexGateway.Ring.InstanceInterfaceNames) {
 		cfg.IndexGateway.Ring.InstanceInterfaceNames = append(cfg.IndexGateway.Ring.InstanceInterfaceNames, loopbackIface)
 	}
+
+	if reflect.DeepEqual(cfg.DataObj.MetastoreGateway.Ring.InstanceInterfaceNames, defaults.DataObj.MetastoreGateway.Ring.InstanceInterfaceNames) {
+		cfg.DataObj.MetastoreGateway.Ring.InstanceInterfaceNames = append(cfg.DataObj.MetastoreGateway.Ring.InstanceInterfaceNames, loopbackIface)
+	}
 }
 
-// applyMemberlistConfig will change the default ingester, distributor, ruler, and query scheduler ring configurations to use memberlist.
+// applyMemberlistConfig will change the default ring configurations of all components to use memberlist.
 // The idea here is that if a user explicitly configured the memberlist configuration section, they probably want to be using memberlist
 // for all their ring configurations. Since a user can still explicitly override a specific ring configuration
 // (for example, use consul for the distributor), it seems harmless to take a guess at better defaults here.
@@ -523,6 +544,7 @@ func applyMemberlistConfig(r *ConfigWrapper) {
 	r.QueryScheduler.SchedulerRing.KVStore.Store = memberlistStr
 	r.CompactorConfig.CompactorRing.KVStore.Store = memberlistStr
 	r.IndexGateway.Ring.KVStore.Store = memberlistStr
+	r.DataObj.MetastoreGateway.Ring.KVStore.Store = memberlistStr
 }
 
 var ErrTooManyStorageConfigs = errors.New("too many storage configs provided in the common config, please only define one storage backend")

@@ -720,3 +720,23 @@ func TestLogSectionFolderSortPrefix(t *testing.T) {
 		require.Equal(t, []string{"x", "\x00y"}, second.labels)
 	})
 }
+
+func TestLogSectionsReadWithoutKeys(t *testing.T) {
+	t.Run("returns the sections without keys and leaves the keys of the read", func(t *testing.T) {
+		key := newLogSortPrefix(0, []string{"api"})
+		read := logSectionsRead{sections: []v2.Section[logSortPrefix]{{
+			Ref:  &compactionv2pb.SectionRef{ObjectPath: "logs/a", UncompressedSize: 10},
+			Min:  key,
+			Max:  key,
+			Keys: []v2.KeySize[logSortPrefix]{{Key: key, UncompressedSize: 10}},
+		}}}
+
+		summary := read.withoutKeys()
+
+		require.Len(t, summary.sections, 1)
+		require.Empty(t, summary.sections[0].Keys)
+		require.Same(t, read.sections[0].Ref, summary.sections[0].Ref)
+		require.Equal(t, key, summary.sections[0].Min)
+		require.Len(t, read.sections[0].Keys, 1)
+	})
+}

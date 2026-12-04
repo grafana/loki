@@ -9,7 +9,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gorilla/mux"
 	"github.com/grafana/dskit/flagext"
+	"github.com/grafana/dskit/server"
 	"github.com/grafana/dskit/services"
 	"github.com/prometheus/common/model"
 	"github.com/stretchr/testify/require"
@@ -533,24 +535,102 @@ func TestInitDataObjMetastore(t *testing.T) {
 }
 
 func TestInitDataObjMetastoreGateway(t *testing.T) {
-	t.Run("returns the gateway service", func(t *testing.T) {
-		l, err := New(minimalWorkingConfig(t, t.TempDir(), DataObjMetastoreGateway))
+	newTestLokiForDataObjMetastoreGateway := func(t *testing.T, instanceID string) *Loki {
+		t.Helper()
+
+		l, err := New(minimalWorkingConfig(t, t.TempDir(), DataObjMetastoreGateway, func(cfg *Config) {
+			cfg.DataObj.Enabled = true
+			cfg.DataObj.MetastoreGateway.Ring.KVStore.Store = "inmemory"
+			cfg.DataObj.MetastoreGateway.Ring.InstanceID = instanceID
+		}))
 		require.NoError(t, err)
+		l.Server = &server.Server{HTTP: mux.NewRouter()}
+		return l
+	}
+
+	t.Run("returns the gateway service and serves its ring page", func(t *testing.T) {
+		l := newTestLokiForDataObjMetastoreGateway(t, "gateway-0")
 
 		svc, err := l.initDataObjMetastoreGateway()
 
 		require.NoError(t, err)
 		require.IsType(t, &gateway.Gateway{}, svc)
+		rec := httptest.NewRecorder()
+		l.Server.HTTP.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/dataobj-metastore-gateway/ring", nil))
+		require.Equal(t, http.StatusOK, rec.Code)
+	})
+
+	t.Run("serves the ring page for a POST request", func(t *testing.T) {
+		l := newTestLokiForDataObjMetastoreGateway(t, "gateway-0")
+
+		_, err := l.initDataObjMetastoreGateway()
+
+		require.NoError(t, err)
+		rec := httptest.NewRecorder()
+		l.Server.HTTP.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/dataobj-metastore-gateway/ring", nil))
+		require.NotEqual(t, http.StatusMethodNotAllowed, rec.Code)
+	})
+
+	t.Run("serves the ring page on the internal server when it is enabled", func(t *testing.T) {
+		l := newTestLokiForDataObjMetastoreGateway(t, "gateway-0")
+		l.Cfg.InternalServer.Enable = true
+		l.InternalServer = &server.Server{HTTP: mux.NewRouter()}
+
+		_, err := l.initDataObjMetastoreGateway()
+
+		require.NoError(t, err)
+		rec := httptest.NewRecorder()
+		l.InternalServer.HTTP.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/dataobj-metastore-gateway/ring", nil))
+		require.Equal(t, http.StatusOK, rec.Code)
+	})
+
+	t.Run("advertises the gRPC listen port in the ring", func(t *testing.T) {
+		l := newTestLokiForDataObjMetastoreGateway(t, "gateway-0")
+		l.Cfg.Server.GRPCListenPort = 9095
+
+		_, err := l.initDataObjMetastoreGateway()
+
+		require.NoError(t, err)
+		require.Equal(t, 9095, l.Cfg.DataObj.MetastoreGateway.Ring.ListenPort)
+	})
+
+	t.Run("gives the ring the memberlist KV when the memberlist module initializes", func(t *testing.T) {
+		prepareGlobalMetricsRegistry(t)
+		l := newTestLokiForDataObjMetastoreGateway(t, "gateway-0")
+
+		_, err := l.initMemberlistKV()
+
+		require.NoError(t, err)
+		require.NotNil(t, l.Cfg.DataObj.MetastoreGateway.Ring.KVStore.MemberlistKV)
+	})
+
+	t.Run("gives the ring the runtime config provider when the runtime config module initializes", func(t *testing.T) {
+		prepareGlobalMetricsRegistry(t)
+		l := newTestLokiForDataObjMetastoreGateway(t, "gateway-0")
+		l.Cfg.RuntimeConfig.LoadPath = []string{filepath.Join(t.TempDir(), "config.yaml")}
+
+		_, err := l.initRuntimeConfig()
+
+		require.NoError(t, err)
+		require.NotNil(t, l.Cfg.DataObj.MetastoreGateway.Ring.KVStore.Multi.ConfigProvider)
+	})
+
+	t.Run("returns an error when the instance ID does not end with a number", func(t *testing.T) {
+		l := newTestLokiForDataObjMetastoreGateway(t, "gateway")
+
+		_, err := l.initDataObjMetastoreGateway()
+
+		require.EqualError(t, err, `new dataobj metastore gateway: -dataobj.metastore-gateway.ring.instance-id "gateway" must end with a dash and a number, for example gateway-0`)
 	})
 }
 
 func TestSetupModuleManager(t *testing.T) {
-	t.Run("registers the dataobj-metastore-gateway as a hidden target that depends on the server and the metastore", func(t *testing.T) {
+	t.Run("registers the dataobj-metastore-gateway as a hidden target that depends on the server, the metastore, the runtime config and memberlist", func(t *testing.T) {
 		l, err := New(minimalWorkingConfig(t, t.TempDir(), DataObjMetastoreGateway))
 		require.NoError(t, err)
 
 		require.True(t, l.ModuleManager.IsTargetableModule(DataObjMetastoreGateway))
 		require.False(t, l.ModuleManager.IsUserVisibleModule(DataObjMetastoreGateway))
-		require.Equal(t, []string{DataObjCache, DataObjMetastore, Server}, l.ModuleManager.DependenciesForModule(DataObjMetastoreGateway))
+		require.Equal(t, []string{DataObjCache, DataObjMetastore, MemberlistKV, RuntimeConfig, Server}, l.ModuleManager.DependenciesForModule(DataObjMetastoreGateway))
 	})
 }
