@@ -2,6 +2,7 @@ package compactor
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"time"
@@ -20,6 +21,11 @@ type tocReplacer interface {
 		newRuns []metastore.IndexRunEntries,
 	) (bool, error)
 }
+
+// errSwapWaitStopped means that ctx ended while Replace waited for the lock of
+// the ToC, so Replace did not swap. The error that Replace returns also wraps
+// ctx.Err().
+var errSwapWaitStopped = errors.New("ToC swap stopped while it waited for the lock")
 
 // tocPublisher swaps compaction outputs into a window's ToC. The calls of one
 // tocPublisher run at most one swap of each ToC at a time. Other writers of the
@@ -51,9 +57,9 @@ type tocPublisher struct {
 //
 // Replace waits until no other call of this tocPublisher swaps the same ToC.
 // ctx bounds only this wait. If ctx is done before the lock is free, Replace
-// returns an error that wraps ctx.Err(). If the lock is free at the call,
-// Replace swaps even if ctx is done, so a finished job can still commit at
-// shutdown.
+// returns an error that wraps errSwapWaitStopped and ctx.Err(). If the lock is
+// free at the call, Replace swaps even if ctx is done, so a finished job can
+// still commit at shutdown.
 //
 // The swap does not stop when ctx is done. Only the timeout bounds it, and the
 // timeout starts after the wait. So a DeadlineExceeded error from the swap
@@ -72,7 +78,7 @@ func (p *tocPublisher) Replace(
 	tocPath := metastore.TableOfContentsPath(tenant, window.UTC().Truncate(metastore.MetastoreWindowSize))
 	unlock, err := p.locks.lock(ctx, tocPath)
 	if err != nil {
-		return false, fmt.Errorf("wait for the swap lock of ToC %s: %w", tocPath, err)
+		return false, fmt.Errorf("%w: ToC %s: %w", errSwapWaitStopped, tocPath, err)
 	}
 	defer unlock()
 

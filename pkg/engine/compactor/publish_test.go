@@ -188,7 +188,7 @@ func TestPublisherReplace(t *testing.T) {
 		})
 	})
 
-	t.Run("returns a wrapped context error without calling the writer when ctx ends during the wait", func(t *testing.T) {
+	t.Run("returns errSwapWaitStopped and the context error without calling the writer when ctx ends during the wait", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			writer := newBlockingReplacer(t)
 			p := &tocPublisher{writer: writer, timeout: time.Minute}
@@ -203,7 +203,7 @@ func TestPublisherReplace(t *testing.T) {
 
 			result := <-waiter
 			require.ErrorIs(t, result.err, context.Canceled)
-			require.ErrorContains(t, result.err, "wait for the swap lock of ToC")
+			require.ErrorIs(t, result.err, errSwapWaitStopped)
 			require.False(t, result.swapped)
 			require.Equal(t, 1, writer.callCount())
 

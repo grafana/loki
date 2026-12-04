@@ -2,6 +2,7 @@ package compactor
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -21,6 +22,7 @@ const (
 	pairJobOutcomeNoop      = "noop"
 	pairJobOutcomeStale     = "stale"
 	pairJobOutcomeFailed    = "failed"
+	pairJobOutcomeStopped   = "stopped"
 )
 
 // pairCompactor runs the coupled compaction of one tenant.
@@ -257,7 +259,12 @@ func (p *pairCompactor) runJob(ctx context.Context, job pairJob, planOrder uint6
 	// A swap that waits behind another one stops, so a long queue of swaps
 	// cannot hold up the shutdown.
 	swapped, err := p.publisher.Replace(ctx, p.tenant, scope.window, paths, newRuns)
-	if err != nil {
+	switch {
+	case errors.Is(err, errSwapWaitStopped):
+		level.Info(logger).Log("msg", "pair-compaction: job stopped before its swap, so the next scan plans its indexes again", "tasks", tasks)
+		p.metrics.pairJobsTotal.WithLabelValues(p.tenant, job.kind(), pairJobOutcomeStopped).Inc()
+		return
+	case err != nil:
 		p.jobFailed(logger, job, err)
 		return
 	}
