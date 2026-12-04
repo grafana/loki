@@ -6,8 +6,12 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/metadata"
 
+	"github.com/grafana/loki/v3/pkg/util/grpcmeta"
 	"github.com/grafana/loki/v3/pkg/util/httpreq"
 )
+
+// Lowercase so metadata lookups take the exact-match path.
+const lowerQueryTagsHeaderName = "x-query-tags"
 
 func getQueryTags(ctx context.Context) string {
 	v, _ := ctx.Value(httpreq.QueryTagsHTTPHeader).(string)
@@ -20,25 +24,11 @@ func injectIntoGRPCRequest(ctx context.Context) context.Context {
 		return ctx
 	}
 
-	// inject into GRPC metadata
-	md, ok := metadata.FromOutgoingContext(ctx)
-	if !ok {
-		md = metadata.New(map[string]string{})
-	}
-	md = md.Copy()
-	md.Set(string(httpreq.QueryTagsHTTPHeader), queryTags)
-
-	return metadata.NewOutgoingContext(ctx, md)
+	return grpcmeta.SetOutgoing(ctx, lowerQueryTagsHeaderName, queryTags)
 }
 
 func extractFromGRPCRequest(ctx context.Context) context.Context {
-	md, ok := metadata.FromIncomingContext(ctx)
-	if !ok {
-		// No metadata, just return as is
-		return ctx
-	}
-
-	headerValues := md.Get(string(httpreq.QueryTagsHTTPHeader))
+	headerValues := metadata.ValueFromIncomingContext(ctx, lowerQueryTagsHeaderName)
 	if len(headerValues) == 0 {
 		return ctx
 	}
