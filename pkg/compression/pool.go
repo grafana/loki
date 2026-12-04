@@ -3,6 +3,7 @@ package compression
 import (
 	"bufio"
 	"io"
+	"math"
 	"runtime"
 	"sync"
 
@@ -213,7 +214,13 @@ func (pool *ZstdPool) GetReader(src io.Reader) (io.Reader, error) {
 		}
 		return reader, nil
 	}
-	reader, err := zstdlib.NewReader(src)
+	// Chunk blocks are handed to the decoder whole, in a *bytes.Buffer.
+	// Decode such buffers in one go regardless of size:
+	// the streaming decoder allocates a history ring the size of the frame
+	// window (8 MiB for frames written by our encoder) and keeps it while
+	// the decoder sits in the pool, whereas decoding in one go only needs
+	// the decompressed block.
+	reader, err := zstdlib.NewReader(src, zstdlib.WithDecodeBuffersBelow(math.MaxInt))
 	if err != nil {
 		return nil, err
 	}
