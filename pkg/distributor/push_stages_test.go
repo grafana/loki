@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/c2h5oh/datasize"
+	"github.com/go-kit/log"
 	"github.com/grafana/dskit/flagext"
 	"github.com/grafana/dskit/httpgrpc"
 	"github.com/grafana/dskit/user"
@@ -242,7 +243,7 @@ func TestDistributor_PushErrorPrecedence(t *testing.T) {
 				exceedsReasons: tc.exceedsReasons,
 				exceedsErr:     tc.exceedsErr,
 			}
-			d.ingestLimits = newIngestLimits(client, prometheus.NewRegistry())
+			d.ingestLimits = newIngestLimits(client, false, 0, 0, log.NewNopLogger(), prometheus.NewRegistry())
 
 			resp, err := d.Push(user.InjectOrgID(context.Background(), "test"), tc.request())
 			require.Equal(t, success, resp)
@@ -297,7 +298,7 @@ func TestDistributor_PushRejectPartialWritesOnStreamLimit(t *testing.T) {
 					labels.StableHash(limited): uint32(limits.ReasonMaxStreams),
 				},
 			}
-			d.ingestLimits = newIngestLimits(client, prometheus.NewRegistry())
+			d.ingestLimits = newIngestLimits(client, false, 0, 0, log.NewNopLogger(), prometheus.NewRegistry())
 
 			resp, err := d.Push(user.InjectOrgID(context.Background(), "test"), &logproto.PushRequest{
 				Streams: []logproto.Stream{
@@ -351,7 +352,7 @@ func TestDistributor_PushShardsOnlyPastTheRateLimit(t *testing.T) {
 			d.cfg.IngestLimitsEnabled = true
 			d.rateStore = &fakeRateStore{rate: 30, pushRate: 1}
 			client := &recordingLimitsClient{}
-			d.ingestLimits = newIngestLimits(client, prometheus.NewRegistry())
+			d.ingestLimits = newIngestLimits(client, false, 0, 0, log.NewNopLogger(), prometheus.NewRegistry())
 
 			_, err := d.Push(user.InjectOrgID(context.Background(), "test"), makeWriteRequestWithLabels(4, 60, []string{stream.String()}, false, false, false))
 			if !tc.rateLimited {
