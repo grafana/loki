@@ -235,6 +235,23 @@ func (c *Client) Get(path string) (*http.Response, error) {
 	return c.httpClient.Do(req)
 }
 
+// RawGet sends a GET request for path with the query parameters and returns the status code and
+// the body of the response, whatever the status.
+func (c *Client) RawGet(ctx context.Context, path string, params url.Values, extraHeaders ...Header) (int, string, error) {
+	ctx, cancelFunc := context.WithTimeout(ctx, requestTimeout)
+	defer cancelFunc()
+
+	u := c.baseURL + path
+	if len(params) > 0 {
+		u += "?" + params.Encode()
+	}
+	buf, statusCode, err := c.run(ctx, u, extraHeaders...)
+	if err != nil {
+		return 0, "", err
+	}
+	return statusCode, string(buf), nil
+}
+
 // Get all the metrics
 func (c *Client) Metrics() (string, error) {
 	url := fmt.Sprintf("%s/metrics", c.baseURL)
