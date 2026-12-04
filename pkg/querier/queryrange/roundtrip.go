@@ -681,6 +681,10 @@ func NewLogFilterTripperware(cfg Config, engineOpts logql.EngineOpts, log log.Lo
 		cacheMiddleware = queryCacheMiddleware
 	}
 
+	// The size limiter and the split middleware share one splitter, so a recheck
+	// counts a sub-request the filter scans in full the same way the split that runs does.
+	logSplitter := newDefaultSplitter(limits, iqo)
+
 	return base.MiddlewareFunc(func(next base.Handler) base.Handler {
 		statsHandler := indexStatsTripperware.Wrap(next)
 		retryNextHandler := next
@@ -694,12 +698,12 @@ func NewLogFilterTripperware(cfg Config, engineOpts logql.EngineOpts, log log.Lo
 			QueryMetricsMiddleware(metrics.QueryMetrics),
 			StatsCollectorMiddleware(),
 			NewLimitsMiddleware(limits),
-			NewQuerySizeLimiterMiddleware(engineOpts, log, limits, statsHandler),
+			newLogQuerySizeLimiterMiddleware(engineOpts, log, limits, logSplitter, statsHandler),
 		}
 
 		queryRangeMiddleware = append(queryRangeMiddleware,
 			base.InstrumentMiddleware("split_by_interval", metrics.InstrumentMiddlewareMetrics),
-			SplitByIntervalMiddleware(schema.Configs, limits, merger, newDefaultSplitter(limits, iqo), metrics.SplitByMetrics),
+			SplitByIntervalMiddleware(schema.Configs, limits, merger, logSplitter, metrics.SplitByMetrics),
 		)
 
 		if cfg.CacheResults && cacheMiddleware != nil {

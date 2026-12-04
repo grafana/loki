@@ -5896,3 +5896,107 @@ func TestPrefetch_QueryGroupIgnoresInvalidHeaders(t *testing.T) {
 		})
 	}
 }
+
+func TestPrefetch_PublishesHintLookupForTheQuerySizeLimiter(t *testing.T) {
+	now := time.Now().Truncate(time.Millisecond)
+	hintStart := now.Add(-45 * time.Minute)
+	hintEnd := now.Add(-30 * time.Minute)
+	query := `{job="test"} |= "timeout"`
+
+	lookupFrom := func(hp *mockHintProvider, cfg Config, limits mockLimits, ctx context.Context) (queryrange.LoglineHintResult, error, bool) {
+		t.Helper()
+		var got queryrange.LoglineHintResult
+		var lookupErr error
+		published := false
+		next := queryrangebase.HandlerFunc(func(ctx context.Context, req queryrangebase.Request) (queryrangebase.Response, error) {
+			if _, ok := req.(*logproto.IndexStatsRequest); ok {
+				return &queryrange.IndexStatsResponse{Response: &logproto.IndexStatsResponse{Bytes: 1000}}, nil
+			}
+			lookup := queryrange.LoglineHintLookupFromContext(ctx)
+			published = lookup != nil
+			if lookup != nil {
+				got, lookupErr = lookup(ctx)
+			}
+			return emptyStreamResponse(), nil
+		})
+		handler := prefetchMiddlewareForTest(hp, cfg, limits, newTestMetrics(), nil).Wrap(next)
+		_, err := handler.Do(ctx, newTestLokiRequest(query, now.Add(-time.Hour), now))
+		require.NoError(t, err)
+		return got, lookupErr, published
+	}
+
+	cfg := Config{NgramLength: 6, HintTimeout: time.Second}
+	live := mockLimits{modes: map[string]Mode{"test": ModeLive}, defaultMinQueryBytes: 1}
+
+	t.Run("live lookup", func(t *testing.T) {
+		minDate := now.Add(-24 * time.Hour)
+		hp := &mockHintProvider{
+			minDate: minDate,
+			hints: &hintprovider.Hints{TimeRanges: []hintprovider.HintTimeRange{{
+				Start: hintStart, End: hintEnd, DocumentShard: 3, DocumentShardBits: 5,
+			}}},
+		}
+		liveCfg := cfg
+		liveCfg.MaxHintRangesPerRequest = 7
+		got, err, published := lookupFrom(hp, liveCfg, live, testTenantContext())
+		require.True(t, published)
+		require.NoError(t, err)
+		require.Equal(t, &logproto.HintTimeRanges{Ranges: []logproto.HintTimeRange{{
+			Start: hintStart, End: hintEnd, DocumentShard: 3, DocumentShardBits: 5,
+		}}}, got.Ranges)
+		require.Equal(t, now.UTC(), got.IngesterCutoff)
+		require.Equal(t, minDate.UTC(), got.MinDate)
+		require.Equal(t, 7, got.MaxRanges)
+		require.Equal(t, 1, hp.Calls())
+	})
+
+	t.Run("no matches is an empty set", func(t *testing.T) {
+		hp := &mockHintProvider{hints: &hintprovider.Hints{}}
+		got, err, published := lookupFrom(hp, cfg, live, testTenantContext())
+		require.True(t, published)
+		require.NoError(t, err)
+		require.NotNil(t, got.Ranges)
+		require.Empty(t, got.Ranges.Ranges)
+	})
+
+	t.Run("dry-run does not publish", func(t *testing.T) {
+		hp := &mockHintProvider{hints: &hintprovider.Hints{TimeRanges: []hintprovider.HintTimeRange{{Start: hintStart, End: hintEnd}}}}
+		_, _, published := lookupFrom(hp, Config{DryRun: true, NgramLength: 6, HintTimeout: time.Second}, mockLimits{defaultMinQueryBytes: 1}, testTenantContext())
+		require.False(t, published)
+	})
+
+	t.Run("below the byte threshold does not publish", func(t *testing.T) {
+		hp := &mockHintProvider{hints: &hintprovider.Hints{TimeRanges: []hintprovider.HintTimeRange{{Start: hintStart, End: hintEnd}}}}
+		_, _, published := lookupFrom(hp, cfg, mockLimits{modes: map[string]Mode{"test": ModeLive}, defaultMinQueryBytes: 5000}, testTenantContext())
+		require.False(t, published)
+		require.Zero(t, hp.Calls())
+	})
+
+	t.Run("a group's first split without its own indexed days does not publish", func(t *testing.T) {
+		hp := &mockHintProvider{hints: &hintprovider.Hints{}}
+		groupCfg := Config{NgramLength: 6, HintTimeout: time.Second, QueryIngestersWithin: 2 * time.Hour}
+		groupLimits := mockLimits{modes: map[string]Mode{"test": ModeLive}, defaultMinQueryBytes: 1, groupPlanning: true}
+		_, _, published := lookupFrom(hp, groupCfg, groupLimits, queryGroupContext(now.Add(-72*time.Hour), now, ""))
+		require.False(t, published)
+		require.Eventually(t, func() bool { return hp.Calls() == 1 }, 5*time.Second, 10*time.Millisecond, "the group lookup still runs")
+	})
+
+	t.Run("a failed lookup leaves the unfiltered estimate", func(t *testing.T) {
+		hp := &mockHintProvider{err: errors.New("lookup failed")}
+		got, err, published := lookupFrom(hp, cfg, live, testTenantContext())
+		require.True(t, published)
+		require.Error(t, err)
+		require.Nil(t, got.Ranges)
+	})
+
+	t.Run("a timed out lookup leaves the unfiltered estimate", func(t *testing.T) {
+		hp := &mockHintProvider{
+			hints:   &hintprovider.Hints{TimeRanges: []hintprovider.HintTimeRange{{Start: hintStart, End: hintEnd}}},
+			release: make(chan struct{}),
+		}
+		got, err, published := lookupFrom(hp, Config{NgramLength: 6, HintTimeout: 20 * time.Millisecond}, live, testTenantContext())
+		require.True(t, published)
+		require.NoError(t, err)
+		require.Nil(t, got.Ranges)
+	})
+}
