@@ -178,3 +178,41 @@ func TestMustShardLayoutFromBuckets(t *testing.T) {
 		})
 	})
 }
+
+func TestCommonShardLayout(t *testing.T) {
+	eight, sixteen := MustShardLayoutFromBuckets(8), MustShardLayoutFromBuckets(16)
+
+	t.Run("returns the only layout when there is one", func(t *testing.T) {
+		got, err := CommonShardLayout([]ShardLayout{eight})
+
+		require.NoError(t, err)
+		require.Equal(t, eight, got)
+	})
+
+	t.Run("returns the layout when every layout is the same", func(t *testing.T) {
+		got, err := CommonShardLayout([]ShardLayout{eight, eight, eight})
+
+		require.NoError(t, err)
+		require.Equal(t, eight, got)
+	})
+
+	t.Run("returns an error that wraps ErrMixedShardLayouts when the second layout differs", func(t *testing.T) {
+		_, err := CommonShardLayout([]ShardLayout{eight, sixteen})
+
+		require.ErrorIs(t, err, ErrMixedShardLayouts)
+		require.EqualError(t, err, "shard layouts are not all the same: 8 and 16 buckets")
+	})
+
+	t.Run("returns an error that wraps ErrMixedShardLayouts when only the last layout differs", func(t *testing.T) {
+		_, err := CommonShardLayout([]ShardLayout{eight, eight, sixteen})
+
+		require.ErrorIs(t, err, ErrMixedShardLayouts)
+		require.EqualError(t, err, "shard layouts are not all the same: 8 and 16 buckets")
+	})
+
+	t.Run("returns an error when there is no layout", func(t *testing.T) {
+		_, err := CommonShardLayout(nil)
+
+		require.EqualError(t, err, "no shard layout")
+	})
+}

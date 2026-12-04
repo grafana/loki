@@ -19,6 +19,7 @@ import (
 	"github.com/go-kit/log/level"
 	"github.com/grafana/dskit/services"
 	"github.com/grafana/dskit/tenant"
+	"github.com/grafana/dskit/user"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/prometheus/model/labels"
 	"github.com/thanos-io/objstore"
@@ -28,6 +29,7 @@ import (
 	"github.com/grafana/loki/v3/pkg/dataobj"
 	"github.com/grafana/loki/v3/pkg/dataobj/metadata"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/indexpointers"
+	"github.com/grafana/loki/v3/pkg/dataobj/sections/streams"
 	utillog "github.com/grafana/loki/v3/pkg/util/log"
 	serverutil "github.com/grafana/loki/v3/pkg/util/server"
 	"github.com/grafana/loki/v3/pkg/xcap"
@@ -57,6 +59,10 @@ var (
 	// errNoMatchers is the error of a lookup without a stream matcher. The metastore cannot select
 	// sections without one, and an empty result would hide the mistake.
 	errNoMatchers = errors.New("at least one stream matcher is required")
+
+	// ErrInvalidRequest is the error of a request that no retry can fix, such as a request without a
+	// stream matcher.
+	ErrInvalidRequest = errors.New("invalid request")
 
 	// errDifferentSectionStatistics is the error of a lookup that finds one section described by more
 	// than one index object, with different statistics.
@@ -700,6 +706,83 @@ func (m *ObjectMetastore) readIndexSections(ctx context.Context, req SectionsReq
 	return sections, int(sp.stats().ReadRows), nil
 }
 
+// SectionsFromIndexRun lists the logs sections of the index objects in run that hold a stream of
+// req, in the order of their object path and section index. It also returns the number of streams
+// that the sections list. The context must carry the tenant.
+//
+// It reads every index object of run as one index, with the bucketed scan, and it has no cache. The
+// result is a subset of what [ObjectMetastore.Sections] lists for the same run. The bucketed scan
+// applies the hash range and the time window to each shard bucket alone, so a section can list
+// fewer streams and a narrower time range.
+//
+// It returns no section and no error when no index object of run has a postings section of the
+// tenant. It returns an error that wraps [ErrInvalidRequest] when no retry can fix the request. It
+// returns an error that wraps [ErrCorruptIndex] when a label row has a shard bucket span that does
+// not fit the shard layout of the run. It also returns an error when the index objects of run
+// record different shard layouts, and when a postings section has no shard bucket spans.
+//
+// SectionsFromIndexRun is safe for concurrent use.
+func (m *ObjectMetastore) SectionsFromIndexRun(ctx context.Context, req SectionsRequest, run []IndexEntry) (sections []SectionStreams, readRows int, err error) {
+	if err := validateSectionsFromIndexRunRequest(req, run); err != nil {
+		return nil, 0, fmt.Errorf("%w: %w", ErrInvalidRequest, err)
+	}
+	tenantID, err := user.ExtractOrgID(ctx)
+	if err != nil {
+		return nil, 0, fmt.Errorf("%w: extracting org ID: %w", ErrInvalidRequest, err)
+	}
+
+	// The request errors above hold for every run, so only the errors below name the run.
+	defer func() {
+		if err != nil {
+			sections, readRows = nil, 0
+			err = fmt.Errorf("resolving %s: %w", indexRun{entries: run}, err)
+		}
+	}()
+
+	objects, err := m.openIndexObjects(ctx, run, indexPrefetchBytes)
+	if err != nil {
+		return nil, 0, err
+	}
+
+	matchingPostings, matchingIndexes := postingsSectionsOf(objects, tenantID)
+	if len(matchingPostings) == 0 {
+		return nil, 0, nil
+	}
+
+	opened, layouts, err := openPostingsFromIndexRun(ctx, tenantID, matchingPostings, matchingIndexes)
+	if err != nil {
+		return nil, 0, err
+	}
+	layout, err := streams.CommonShardLayout(layouts)
+	if err != nil {
+		return nil, 0, err
+	}
+
+	selector := newBucketedStreamSelector(req.Matchers, req.Predicates)
+	if err := selector.open(ctx, opened, maxConcurrentSectionOpens); err != nil {
+		return nil, 0, fmt.Errorf("opening postings readers: %w", err)
+	}
+	defer func() { err = errors.Join(err, selector.close()) }()
+
+	matches, err := selector.scanBucketedRows(ctx, layout)
+	if err != nil {
+		return nil, 0, err
+	}
+	admissions, err := selector.scanPredicateAdmissions(ctx)
+	if err != nil {
+		return nil, 0, err
+	}
+	sections, err = matches.sectionStreams(admissions, req.StreamHashRange, newRequestTimeWindow(req.Start, req.End))
+	if err != nil {
+		return nil, 0, err
+	}
+
+	for _, section := range sections {
+		readRows += section.StreamBitmap.SetCount()
+	}
+	return sections, readRows, nil
+}
+
 func (m *ObjectMetastore) IndexSectionsReader(ctx context.Context, req IndexSectionsReaderRequest) (IndexSectionsReaderResponse, error) {
 	if len(req.SectionsRequest.Matchers) == 0 {
 		// At least one stream matcher is required
@@ -887,4 +970,33 @@ const IndexStoragePrefix = "index/v0"
 // unwrapped bucket.
 func NewIndexBucket(b objstore.Bucket) objstore.Bucket {
 	return objstore.NewPrefixedBucket(b, IndexStoragePrefix)
+}
+
+// validateSectionsFromIndexRunRequest returns an error when no retry of the request can succeed.
+func validateSectionsFromIndexRunRequest(req SectionsRequest, run []IndexEntry) error {
+	if len(req.Matchers) == 0 {
+		return errNoMatchers
+	}
+	if len(run) == 0 {
+		return errors.New("at least one index object is required")
+	}
+	if req.StreamHashRange != nil {
+		if err := req.StreamHashRange.Validate(); err != nil {
+			return err
+		}
+	}
+	if _, matchers := newBucketedStreamSelector(req.Matchers, nil).splitFiltersAndMatchers(); len(matchers) == 0 {
+		return errNoNonFilterMatcher
+	}
+
+	// The postings scanner rejects the same request, but only for an index object with a postings
+	// section. Checking here gives the same answer for every run.
+	seen := make(map[string]*labels.Matcher)
+	for _, predicate := range equalNonEmptyPredicates(req.Predicates) {
+		if existing, duplicate := seen[predicate.Name]; duplicate {
+			return fmt.Errorf("duplicate equal-predicate name %q (%q, %q)", predicate.Name, existing.Value, predicate.Value)
+		}
+		seen[predicate.Name] = predicate
+	}
+	return nil
 }

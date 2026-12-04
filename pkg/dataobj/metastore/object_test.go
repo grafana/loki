@@ -1961,6 +1961,343 @@ func TestObjectMetastore_readIndexSections(t *testing.T) {
 	})
 }
 
+func TestObjectMetastore_SectionsFromIndexRun(t *testing.T) {
+	ctx := user.InjectOrgID(t.Context(), tenantID)
+	layout := streams.DefaultShardLayout()
+
+	var (
+		prodFoo    = labels.FromStrings("app", "foo", "env", "prod")
+		devFoo     = labels.FromStrings("app", "foo", "env", "dev")
+		stagingFoo = labels.FromStrings("app", "foo", "env", "staging")
+		prodBar    = labels.FromStrings("app", "bar", "env", "prod")
+	)
+
+	// Two logs sections of two data objects. Only the first one has bloom filters.
+	labelsAndBlooms := objstore.NewInMemBucket()
+	t.Cleanup(func() { require.NoError(t, labelsAndBlooms.Close()) })
+	addObservedIndexObject(t, labelsAndBlooms, func(b *indexobj.Builder) {
+		observeLabelPostings(b, "obj-1", 0, 1, prodFoo, now.Add(-100*time.Minute), 1)
+		observeLabelPostings(b, "obj-1", 0, 2, devFoo, now.Add(-80*time.Minute), 1)
+		observeLabelPostings(b, "obj-1", 0, 3, prodBar, now.Add(-70*time.Minute), 1)
+		observeBloomPostings(t, b, "obj-1", 0, 1, now.Add(-100*time.Minute), "traceID", "abcd", "efgh")
+		observeLabelPostings(b, "obj-2", 0, 1, stagingFoo, now.Add(-50*time.Minute), 1)
+		observeLabelPostings(b, "obj-2", 0, 2, prodBar, now.Add(-40*time.Minute), 1)
+	})
+	labelsAndBloomsStore := newTestObjectMetastore(labelsAndBlooms)
+
+	// One run of two index objects. The labels of a stream sit in different index objects.
+	splitRun := newRunMetastore(t,
+		runFile{observations: slices.Concat(
+			streamObservations(1, "app", "api"),
+			streamObservations(2, "app", "api"),
+			streamObservations(3, "app", "web"),
+		)},
+		runFile{observations: slices.Concat(
+			streamObservations(1, "env", "prod"),
+			streamObservations(2, "env", "dev"),
+			streamObservations(3, "env", "prod"),
+		)},
+	)
+
+	// Stream 1 lies in shard bucket 3 and stream 2 in shard bucket 20. They have different label
+	// values, so they have different label rows.
+	observe := func(value string, streamID int64, bucket uint32, at time.Time) postings.LabelObservation {
+		return postings.LabelObservation{
+			ObjectPath: "obj-a", SectionIndex: 0, ColumnName: "app", LabelValue: value,
+			StreamID: streamID, Time: postings.At(at), ShardBucket: bucket,
+		}
+	}
+	twoBuckets := objstore.NewInMemBucket()
+	t.Cleanup(func() { require.NoError(t, twoBuckets.Close()) })
+	createIndexObject(ctx, t, twoBuckets, []postings.LabelObservation{
+		observe("foo-1", 1, 3, now.Add(-30*time.Second)),
+		observe("foo-2", 2, 20, now.Add(30*time.Second)),
+	})
+	twoBucketsStore := newTestObjectMetastore(twoBuckets)
+
+	match := func(typ labels.MatchType, name, value string) *labels.Matcher {
+		return labels.MustNewMatcher(typ, name, value)
+	}
+	wide := SectionsRequest{Start: now.Add(-3 * time.Hour), End: now.Add(time.Hour)}
+	runWindow := SectionsRequest{Start: runTestTime.Add(-time.Minute), End: runTestTime.Add(2 * time.Minute)}
+	withRequest := func(request SectionsRequest, matchers []*labels.Matcher, predicates ...*labels.Matcher) SectionsRequest {
+		request.Matchers, request.Predicates = matchers, predicates
+		return request
+	}
+	appFoo := match(labels.MatchEqual, "app", "foo")
+
+	for _, test := range []struct {
+		name    string
+		store   *ObjectMetastore
+		request SectionsRequest
+		want    map[string][]int64
+	}{
+		{
+			name:    "lists the same sections as Sections for a matcher and a filter",
+			store:   labelsAndBloomsStore,
+			request: withRequest(wide, []*labels.Matcher{appFoo, match(labels.MatchNotEqual, "env", "dev")}),
+			want:    map[string][]int64{"obj-1/0": {1}, "obj-2/0": {1}},
+		},
+		{
+			name:    "lists the same sections as Sections for a regular expression matcher",
+			store:   labelsAndBloomsStore,
+			request: withRequest(wide, []*labels.Matcher{match(labels.MatchRegexp, "app", "foo|bar")}),
+			want:    map[string][]int64{"obj-1/0": {1, 2, 3}, "obj-2/0": {1, 2}},
+		},
+		{
+			name:    "lists the same sections as Sections for a filter on a label that no stream has",
+			store:   labelsAndBloomsStore,
+			request: withRequest(wide, []*labels.Matcher{appFoo, match(labels.MatchNotEqual, "region", "eu")}),
+			want:    map[string][]int64{"obj-1/0": {1, 2}, "obj-2/0": {1}},
+		},
+		{
+			name:    "lists the same sections as Sections for a matcher that no stream satisfies",
+			store:   labelsAndBloomsStore,
+			request: withRequest(wide, []*labels.Matcher{match(labels.MatchEqual, "app", "missing")}),
+			want:    map[string][]int64{},
+		},
+		{
+			name:    "lists the same sections as Sections for an equality predicate that a bloom filter holds",
+			store:   labelsAndBloomsStore,
+			request: withRequest(wide, []*labels.Matcher{appFoo}, match(labels.MatchEqual, "traceID", "abcd")),
+			want:    map[string][]int64{"obj-1/0": {1, 2}},
+		},
+		{
+			name:    "lists the same sections as Sections for an equality predicate that no bloom filter holds",
+			store:   labelsAndBloomsStore,
+			request: withRequest(wide, []*labels.Matcher{appFoo}, match(labels.MatchEqual, "traceID", "wxyz")),
+			want:    map[string][]int64{},
+		},
+		{
+			name:    "lists the same sections as Sections for a predicate that is not an equality",
+			store:   labelsAndBloomsStore,
+			request: withRequest(wide, []*labels.Matcher{appFoo}, match(labels.MatchRegexp, "traceID", "ab.*")),
+			want:    map[string][]int64{"obj-1/0": {1, 2}, "obj-2/0": {1}},
+		},
+		{
+			name:    "lists the same sections as Sections for matchers whose labels sit in different index objects of the run",
+			store:   splitRun,
+			request: withRequest(runWindow, []*labels.Matcher{match(labels.MatchEqual, "app", "api"), match(labels.MatchEqual, "env", "prod")}),
+			want:    map[string][]int64{"obj-a/0": {1}},
+		},
+		{
+			name:    "lists the same sections as Sections for a filter whose label sits in another index object of the run",
+			store:   splitRun,
+			request: withRequest(runWindow, []*labels.Matcher{match(labels.MatchEqual, "app", "api"), match(labels.MatchNotEqual, "env", "dev")}),
+			want:    map[string][]int64{"obj-a/0": {1}},
+		},
+		{
+			name:    "lists the same sections as Sections for a hash range that covers every shard bucket",
+			store:   twoBucketsStore,
+			request: withHashRange(withRequest(wide, []*labels.Matcher{match(labels.MatchRegexp, "app", "foo-.*")}), hashRangeOfBuckets(layout, &postings.ShardBucketRange{From: 0, To: 31})),
+			want:    map[string][]int64{"obj-a/0": {1, 2}},
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			local, err := test.store.Sections(ctx, test.request)
+			require.NoError(t, err)
+			got, readRows, err := test.store.SectionsFromIndexRun(ctx, test.request, prunedRunOf(ctx, t, test.store, test.request))
+			require.NoError(t, err)
+
+			require.Equal(t, test.want, streamsOf(local.Sections))
+			require.Equal(t, test.want, resolvedStreamsOf(got))
+			require.Equal(t, countStreamIDs(test.want), readRows)
+			for _, section := range local.Sections {
+				resolved := sectionStreamsOf(t, got, section.SectionKey)
+				require.GreaterOrEqual(t, resolved.MinTimestamp, section.Start.UnixNano(), "start of section %v", section.SectionKey)
+				require.LessOrEqual(t, resolved.MaxTimestamp, section.End.UnixNano(), "end of section %v", section.SectionKey)
+			}
+		})
+	}
+
+	t.Run("lists only the streams of the rows in the time window where Sections lists every stream of the logs section", func(t *testing.T) {
+		request := withRequest(
+			SectionsRequest{Start: now.Add(-45 * time.Second), End: now},
+			[]*labels.Matcher{match(labels.MatchRegexp, "app", "foo-.*")},
+		)
+
+		local, err := twoBucketsStore.Sections(ctx, request)
+		require.NoError(t, err)
+		got, readRows, err := twoBucketsStore.SectionsFromIndexRun(ctx, request, prunedRunOf(ctx, t, twoBucketsStore, request))
+		require.NoError(t, err)
+
+		require.Equal(t, map[string][]int64{"obj-a/0": {1, 2}}, streamsOf(local.Sections))
+		require.Equal(t, map[string][]int64{"obj-a/0": {1}}, resolvedStreamsOf(got))
+		require.Equal(t, 1, readRows)
+	})
+
+	t.Run("lists the streams of the shard buckets of the hash range", func(t *testing.T) {
+		request := withHashRange(
+			withRequest(wide, []*labels.Matcher{match(labels.MatchRegexp, "app", "foo-.*")}),
+			hashRangeOfBuckets(layout, &postings.ShardBucketRange{From: 20, To: 20}),
+		)
+
+		local, err := twoBucketsStore.Sections(ctx, request)
+		require.NoError(t, err)
+		got, readRows, err := twoBucketsStore.SectionsFromIndexRun(ctx, request, prunedRunOf(ctx, t, twoBucketsStore, request))
+		require.NoError(t, err)
+
+		require.Equal(t, map[string][]int64{"obj-a/0": {2}}, streamsOf(local.Sections))
+		require.Equal(t, map[string][]int64{"obj-a/0": {2}}, resolvedStreamsOf(got))
+		require.Equal(t, 1, readRows)
+	})
+
+	t.Run("reads the shard layout from the index object when the entry records none", func(t *testing.T) {
+		sharded := objstore.NewInMemBucket()
+		t.Cleanup(func() { require.NoError(t, sharded.Close()) })
+		bucketOf8 := func(objectPath string, bucket uint32) postings.LabelObservation {
+			return postings.LabelObservation{
+				ObjectPath: objectPath, SectionIndex: 0, ColumnName: "app", LabelValue: "foo",
+				StreamID: 1, Time: postings.At(now), ShardBucket: bucket,
+			}
+		}
+		createIndexObject(ctx, t, sharded, []postings.LabelObservation{bucketOf8("obj-lower", 1), bucketOf8("obj-upper", 5)},
+			streams.NewLayout(streams.MustShardLayoutFromBuckets(8), nil))
+		store := newTestObjectMetastore(sharded)
+		request := withHashRange(withRequest(wide, []*labels.Matcher{appFoo}), &streams.HashRange{From: 1 << 63, To: math.MaxUint64})
+
+		got, _, err := store.SectionsFromIndexRun(ctx, request, prunedRunOf(ctx, t, store, request))
+		require.NoError(t, err)
+
+		require.Equal(t, map[string][]int64{"obj-upper/0": {1}}, resolvedStreamsOf(got))
+	})
+
+	validRun := prunedRunOf(ctx, t, labelsAndBloomsStore, withRequest(wide, []*labels.Matcher{appFoo}))
+
+	for _, test := range []struct {
+		name    string
+		ctx     context.Context
+		request SectionsRequest
+		run     []IndexEntry
+		wantErr string
+	}{
+		{
+			name:    "returns an invalid request error when the request has no matcher",
+			ctx:     ctx,
+			request: wide,
+			run:     validRun,
+			wantErr: "invalid request: at least one stream matcher is required",
+		},
+		{
+			name:    "returns an invalid request error when the run has no index object",
+			ctx:     ctx,
+			request: withRequest(wide, []*labels.Matcher{appFoo}),
+			wantErr: "invalid request: at least one index object is required",
+		},
+		{
+			name:    "returns an invalid request error when the hash range starts after it ends",
+			ctx:     ctx,
+			request: withHashRange(withRequest(wide, []*labels.Matcher{appFoo}), &streams.HashRange{From: 5, To: 1}),
+			run:     validRun,
+			wantErr: "invalid request: invalid hash range [5, 1]",
+		},
+		{
+			name:    "returns an invalid request error when the stream selector has only filters",
+			ctx:     ctx,
+			request: withRequest(wide, []*labels.Matcher{match(labels.MatchNotEqual, "env", "dev")}),
+			run:     validRun,
+			wantErr: "invalid request: stream selector requires at least one non-filter matcher",
+		},
+		{
+			name:    "returns an invalid request error when two equality predicates have the same name",
+			ctx:     ctx,
+			request: withRequest(wide, []*labels.Matcher{appFoo}, match(labels.MatchEqual, "traceID", "a"), match(labels.MatchEqual, "traceID", "b")),
+			run:     validRun,
+			wantErr: `invalid request: duplicate equal-predicate name "traceID" ("a", "b")`,
+		},
+		{
+			name:    "returns an invalid request error when the context has no tenant",
+			ctx:     t.Context(),
+			request: withRequest(wide, []*labels.Matcher{appFoo}),
+			run:     validRun,
+			wantErr: "invalid request: extracting org ID: no org id",
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			_, _, err := labelsAndBloomsStore.SectionsFromIndexRun(test.ctx, test.request, test.run)
+
+			require.ErrorIs(t, err, ErrInvalidRequest)
+			require.EqualError(t, err, test.wantErr)
+		})
+	}
+
+	t.Run("returns an error that wraps ErrMixedShardLayouts when the index objects of the run record different shard layouts", func(t *testing.T) {
+		bucket := objstore.NewInMemBucket()
+		t.Cleanup(func() { require.NoError(t, bucket.Close()) })
+		createIndexObject(ctx, t, bucket, []postings.LabelObservation{observe("foo-1", 1, 1, now)})
+		createIndexObject(ctx, t, bucket, []postings.LabelObservation{observe("foo-2", 2, 1, now)})
+		store := newTestObjectMetastore(bucket)
+		request := withRequest(wide, []*labels.Matcher{match(labels.MatchRegexp, "app", "foo-.*")})
+		run := slices.Clone(prunedRunOf(ctx, t, store, request))
+		require.Len(t, run, 2)
+		run[0].ShardBuckets = indexpointers.NewShardBuckets(streams.MustShardLayoutFromBuckets(8))
+		run[1].ShardBuckets = indexpointers.NewShardBuckets(streams.MustShardLayoutFromBuckets(16))
+
+		_, _, err := store.SectionsFromIndexRun(ctx, request, run)
+
+		require.ErrorIs(t, err, streams.ErrMixedShardLayouts)
+		require.EqualError(t, err, fmt.Sprintf("resolving %s: %s: 8 and 16 buckets", run[0].Path, streams.ErrMixedShardLayouts))
+	})
+
+	t.Run("returns no section and no error when no index object of the run has a postings section of the tenant", func(t *testing.T) {
+		request := withRequest(wide, []*labels.Matcher{appFoo})
+		otherTenant := user.InjectOrgID(t.Context(), "other-tenant")
+
+		got, readRows, err := labelsAndBloomsStore.SectionsFromIndexRun(otherTenant, request, prunedRunOf(ctx, t, labelsAndBloomsStore, request))
+
+		require.NoError(t, err)
+		require.Nil(t, got)
+		require.Zero(t, readRows)
+	})
+
+	t.Run("returns an error that wraps ErrCorruptIndex when a label row has a shard bucket span outside the layout", func(t *testing.T) {
+		request := withRequest(wide, []*labels.Matcher{match(labels.MatchRegexp, "app", "foo-.*")})
+		run := slices.Clone(prunedRunOf(ctx, t, twoBucketsStore, request))
+		require.Len(t, run, 1)
+		run[0].ShardBuckets = indexpointers.NewShardBuckets(streams.MustShardLayoutFromBuckets(8))
+
+		_, _, err := twoBucketsStore.SectionsFromIndexRun(ctx, request, run)
+
+		require.ErrorIs(t, err, ErrCorruptIndex)
+		require.EqualError(t, err, fmt.Sprintf(`resolving %[1]s: index object %[1]s section 0: corrupt index: label row for the label name "app" in obj-a section 0 has shard bucket span [20, 20], which does not fit the 8 buckets of the layout`, run[0].Path))
+	})
+
+	t.Run("names the index object and the section of the postings section that has a corrupt label row", func(t *testing.T) {
+		bucket := objstore.NewInMemBucket()
+		t.Cleanup(func() { require.NoError(t, bucket.Close()) })
+		valid, corrupt := labelsInShardBuckets(t, 0, 7), labelsInShardBuckets(t, 8, 31)
+		first := addObservedIndexObject(t, bucket, func(b *indexobj.Builder) {
+			observeLabelPostings(b, "obj-1", 0, 1, valid, now, 1)
+		})
+		second := addObservedIndexObject(t, bucket, func(b *indexobj.Builder) {
+			require.NoError(t, b.SetLayout(streams.NewLayout(streams.MustShardLayoutFromBuckets(8), nil)))
+			require.NoError(t, b.AppendStat("obj-2", 0, 0, nil, now, now, 1, 1))
+			observeLabelPostings(b, "obj-2", 0, 1, corrupt, now, 1)
+		})
+		store := newTestObjectMetastore(bucket)
+		eightBuckets := indexpointers.NewShardBuckets(streams.MustShardLayoutFromBuckets(8))
+		run := []IndexEntry{{Path: first, ShardBuckets: eightBuckets}, {Path: second, ShardBuckets: eightBuckets}}
+		request := withRequest(wide, []*labels.Matcher{match(labels.MatchRegexp, "app", "foo-.*")})
+		corruptBucket := streams.DefaultShardLayout().BucketFromLabels(corrupt)
+
+		_, _, err := store.SectionsFromIndexRun(ctx, request, run)
+
+		require.ErrorIs(t, err, ErrCorruptIndex)
+		require.EqualError(t, err, fmt.Sprintf(`resolving %s: index object %s section 1: corrupt index: label row for the label name "app" in obj-2 section 0 has shard bucket span [%d, %d], which does not fit the 8 buckets of the layout`, first, second, corruptBucket, corruptBucket))
+	})
+
+	t.Run("returns an error that wraps the cancellation when the context is canceled", func(t *testing.T) {
+		request := withRequest(wide, []*labels.Matcher{appFoo})
+		run := prunedRunOf(ctx, t, labelsAndBloomsStore, request)
+		canceled, cancel := context.WithCancel(ctx)
+		cancel()
+
+		_, _, err := labelsAndBloomsStore.SectionsFromIndexRun(canceled, request, run)
+
+		require.ErrorIs(t, err, context.Canceled)
+	})
+}
+
 func TestObjectMetastore_openIndexObjects(t *testing.T) {
 	t.Run("keeps the path of each entry", func(t *testing.T) {
 		ctx := user.InjectOrgID(t.Context(), tenantID)
@@ -2352,4 +2689,107 @@ func readObject(t *testing.T, bucket objstore.BucketReader, name string) string 
 	got, err := io.ReadAll(reader)
 	require.NoError(t, err)
 	return string(got)
+}
+
+// addObservedIndexObject builds an index object for the tenant with the observations that observe
+// records, uploads it under the index prefix of bucket, adds it to the ToC and returns its path.
+func addObservedIndexObject(t *testing.T, bucket objstore.Bucket, observe func(*indexobj.Builder)) string {
+	t.Helper()
+
+	builder, err := indexobj.NewBuilder(tenantID, logsobj.BuilderBaseConfig{
+		TargetPageSize:          1024 * 1024,
+		TargetObjectSize:        10 * 1024 * 1024,
+		TargetSectionSize:       128,
+		BufferSize:              1024 * 1024,
+		SectionStripeMergeLimit: 2,
+	}, nil, indexobj.NewBuilderMetrics(nil), nil)
+	require.NoError(t, err)
+	observe(builder)
+
+	timeRanges := []dataobj.TimeRange{builder.TimeRange()}
+	obj, closer, err := builder.Flush()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = closer.Close() })
+
+	indexBucket := NewIndexBucket(bucket)
+	up := uploader.New(uploader.Config{SHAPrefixSize: 2}, indexBucket, log.NewNopLogger())
+	require.NoError(t, up.RegisterMetrics(prometheus.NewPedanticRegistry()))
+	path, err := up.Upload(t.Context(), obj)
+	require.NoError(t, err)
+
+	toc := NewTableOfContentsWriter(indexBucket, DefaultTocWriterBackoffConfig, DefaultTocBuilderConfig, log.NewNopLogger(), NewTocWriterMetrics(nil), indexobj.NewBuilderMetrics(nil))
+	require.NoError(t, writeTimeRanges(t.Context(), toc, path, timeRanges))
+	return path
+}
+
+// prunedRunOf returns the index objects that the ToC lists for the time range of request as one run,
+// without the index objects that cannot hold a posting of the request.
+func prunedRunOf(ctx context.Context, t *testing.T, m *ObjectMetastore, request SectionsRequest) []IndexEntry {
+	t.Helper()
+
+	indexes, err := m.GetIndexes(ctx, GetIndexesRequest{Start: request.Start, End: request.End})
+	require.NoError(t, err)
+	run := indexRun{entries: indexes.Indexes}
+	require.NotEmpty(t, run.entries)
+	require.NoError(t, run.checkLength())
+
+	kept, ok := run.withPostingsFor(request.Matchers, request.Predicates)
+	require.True(t, ok)
+	return kept.entries
+}
+
+func withHashRange(request SectionsRequest, hashRange *streams.HashRange) SectionsRequest {
+	request.StreamHashRange = hashRange
+	return request
+}
+
+// resolvedStreamsOf returns the stream IDs of every section, keyed by object path and section index
+// as streamsOf does.
+func resolvedStreamsOf(sections []SectionStreams) map[string][]int64 {
+	out := make(map[string][]int64, len(sections))
+	for _, section := range sections {
+		var ids []int64
+		for id := range section.StreamBitmap.IterValues(true) {
+			ids = append(ids, int64(id))
+		}
+		out[fmt.Sprintf("%s/%d", section.Section.ObjectPath, section.Section.SectionIndex)] = ids
+	}
+	return out
+}
+
+func sectionStreamsOf(t *testing.T, sections []SectionStreams, key SectionKey) SectionStreams {
+	t.Helper()
+
+	for _, section := range sections {
+		if section.Section.ObjectPath == key.ObjectPath && section.Section.SectionIndex == key.SectionIdx {
+			return section
+		}
+	}
+	require.FailNow(t, "section not listed", "%v", key)
+	return SectionStreams{}
+}
+
+// countStreamIDs returns the number of stream IDs in streamsByKey.
+func countStreamIDs(streamsByKey map[string][]int64) int {
+	total := 0
+	for _, ids := range streamsByKey {
+		total += len(ids)
+	}
+	return total
+}
+
+// labelsInShardBuckets returns labels with the name app whose shard bucket in the default layout is
+// between from and to.
+func labelsInShardBuckets(t testing.TB, from, to uint32) labels.Labels {
+	t.Helper()
+
+	layout := streams.DefaultShardLayout()
+	for i := range 1000 {
+		lbls := labels.FromStrings("app", fmt.Sprintf("foo-%d", i))
+		if bucket := layout.BucketFromLabels(lbls); bucket >= from && bucket <= to {
+			return lbls
+		}
+	}
+	require.FailNow(t, "no labels in the shard buckets", "[%d, %d]", from, to)
+	return labels.EmptyLabels()
 }

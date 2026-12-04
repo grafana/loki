@@ -216,6 +216,19 @@ The scan skips a filter row when no shard bucket of its span selects its logs se
   The range can cover only part of its first and last shard buckets.
   A label row can also list streams of shard buckets that the range does not cover.
 
+### Resolving one index run
+
+`ObjectMetastore.SectionsFromIndexRun` lists the logs sections of one index run with the bucketed scan.
+It has no cache, so each call reads the postings again.
+
+1. It opens the postings sections of the tenant in the index objects of the run.
+2. It takes the shard layout that the index objects share.
+   It returns an error when they record different layouts.
+3. It runs the bucketed scan and answers the equality predicates.
+4. It applies the hash range and the time window of the request.
+
+A label row whose span does not fit the layout gives an error that wraps `ErrCorruptIndex`.
+
 ### Memory of the bucketed scan
 
 | What grows | Effect on the memory of the scan |

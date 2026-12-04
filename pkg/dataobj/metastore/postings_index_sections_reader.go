@@ -91,10 +91,6 @@ type indexObject struct {
 	shardBuckets indexpointers.ShardBuckets
 }
 
-// errRunShardLayouts reports a run whose index objects record different shard
-// layouts. Writers never produce such a run.
-var errRunShardLayouts = errors.New("index objects of one run record different shard layouts")
-
 // postingsIndexSectionsReader resolves matching streams from the postings
 // sections of the index objects of one index run via one streamSelector,
 // expands each result's stream-ID bitmap into one resolvedRow per stream, and
@@ -165,52 +161,19 @@ func (r *postingsIndexSectionsReader) Open(ctx context.Context) error {
 		return fmt.Errorf("extracting org ID: %w", err)
 	}
 
-	var (
-		matching    []*dataobj.Section
-		refs        []postings.SectionRef
-		withPosting []indexObject
-	)
-	for _, object := range r.objects {
-		objectHasPostings := false
-		for index, section := range object.obj.Sections() {
-			if section.Tenant != tenant || !postings.CheckSection(section) {
-				continue
-			}
-			matching = append(matching, section)
-			refs = append(refs, postings.SectionRef{ObjectPath: object.path, SectionIndex: int64(index)})
-			objectHasPostings = true
-		}
-		if objectHasPostings {
-			withPosting = append(withPosting, object)
-		}
-	}
+	matchingPostings, matchingIndexes := postingsSectionsOf(r.objects, tenant)
 
-	opened := make([]*postings.Section, len(matching))
-	g, groupCtx := errgroup.WithContext(ctx)
-	g.SetLimit(maxConcurrentSectionOpens)
-
-	// Read the layout in parallel with the postings sections, so the two reads overlap. An index
-	// object with no postings section of the tenant has nothing to prune.
-	var bucketRange *postings.ShardBucketRange
-	if len(withPosting) > 0 {
-		g.Go(func() error {
-			var err error
-			bucketRange, err = r.shardBucketRange(groupCtx, tenant, withPosting)
-			return err
-		})
+	// A request without a hash range has nothing to prune, so it reads no layout.
+	var layoutObjects []indexObject
+	if r.hashRange != nil {
+		layoutObjects = matchingIndexes
 	}
-
-	for i, section := range matching {
-		g.Go(func() error {
-			sec, err := postings.Open(groupCtx, section, refs[i])
-			if err != nil {
-				return fmt.Errorf("opening postings section: %w", err)
-			}
-			opened[i] = sec
-			return nil
-		})
+	opened, layouts, err := openPostingsFromIndexRun(ctx, tenant, matchingPostings, layoutObjects)
+	if err != nil {
+		return err
 	}
-	if err := g.Wait(); err != nil {
+	bucketRange, err := shardBucketRange(r.hashRange, layouts)
+	if err != nil {
 		return err
 	}
 
@@ -225,36 +188,96 @@ func (r *postingsIndexSectionsReader) Open(ctx context.Context) error {
 	return nil
 }
 
-// shardBucketRange maps the hash range of the request to the shard buckets of tenant in objects. It
-// returns nil if the request has no hash range, or if the range covers every bucket of the layout,
-// because such a range prunes nothing.
+// shardBucketRange maps hashRange to the shard buckets of layouts. It returns nil if hashRange is
+// nil, if layouts is empty, or if the range covers every bucket of the layout, because such a range
+// prunes nothing.
 //
-// Every index object must have the same shard layout. It returns an error that wraps
-// errRunShardLayouts otherwise.
-func (r *postingsIndexSectionsReader) shardBucketRange(ctx context.Context, tenant string, objects []indexObject) (*postings.ShardBucketRange, error) {
-	if r.hashRange == nil {
+// Every layout must be the same. It returns an error that wraps [streams.ErrMixedShardLayouts]
+// otherwise. Writers never produce such a run.
+func shardBucketRange(hashRange *streams.HashRange, layouts []streams.ShardLayout) (*postings.ShardBucketRange, error) {
+	if hashRange == nil || len(layouts) == 0 {
 		return nil, nil
 	}
 
-	layout, err := objects[0].shardLayout(ctx, tenant)
+	layout, err := streams.CommonShardLayout(layouts)
 	if err != nil {
 		return nil, err
 	}
-	for _, object := range objects[1:] {
-		other, err := object.shardLayout(ctx, tenant)
-		if err != nil {
-			return nil, err
-		}
-		if other != layout {
-			return nil, fmt.Errorf("%w: %d and %d buckets", errRunShardLayouts, layout.Buckets(), other.Buckets())
-		}
-	}
 
-	from, to := layout.BucketRange(*r.hashRange)
+	from, to := layout.BucketRange(*hashRange)
 	if layout.CoversAllShardBuckets(from, to) {
 		return nil, nil
 	}
 	return &postings.ShardBucketRange{From: from, To: to}, nil
+}
+
+// objectSection is a section of an index object, with its reference: the path of the object and the
+// position of the section in it.
+type objectSection struct {
+	section *dataobj.Section
+	ref     postings.SectionRef
+}
+
+// postingsSectionsOf returns the postings sections of tenant in objects, and the objects that hold
+// at least one of them. Both keep the order of objects.
+func postingsSectionsOf(objects []indexObject, tenant string) (matchingPostings []objectSection, matchingIndexes []indexObject) {
+	for _, object := range objects {
+		objectHasPostings := false
+		for index, section := range object.obj.Sections() {
+			if section.Tenant != tenant || !postings.CheckSection(section) {
+				continue
+			}
+			matchingPostings = append(matchingPostings, objectSection{
+				section: section,
+				ref:     postings.SectionRef{ObjectPath: object.path, SectionIndex: int64(index)},
+			})
+			objectHasPostings = true
+		}
+		if objectHasPostings {
+			matchingIndexes = append(matchingIndexes, object)
+		}
+	}
+	return matchingPostings, matchingIndexes
+}
+
+// openPostingsFromIndexRun opens sections in parallel, and returns them in their order. It also
+// reads the shard layout of tenant in each of layoutObjects, one after another, and returns the
+// layouts in their order. A failed read or open cancels the others.
+func openPostingsFromIndexRun(ctx context.Context, tenant string, sections []objectSection, layoutObjects []indexObject) ([]*postings.Section, []streams.ShardLayout, error) {
+	opened := make([]*postings.Section, len(sections))
+	layouts := make([]streams.ShardLayout, len(layoutObjects))
+	g, groupCtx := errgroup.WithContext(ctx)
+	g.SetLimit(maxConcurrentSectionOpens)
+
+	// Read the layout in parallel with the postings sections, so the two reads overlap.
+	if len(layoutObjects) > 0 {
+		g.Go(func() error {
+			for i, object := range layoutObjects {
+				layout, err := object.shardLayout(groupCtx, tenant)
+				if err != nil {
+					return err
+				}
+				layouts[i] = layout
+			}
+			return nil
+		})
+	}
+
+	for i, section := range sections {
+		g.Go(func() error {
+			sec, err := postings.Open(groupCtx, section.section, section.ref)
+			if err != nil {
+				return fmt.Errorf("opening postings section: %w", err)
+			}
+			opened[i] = sec
+			return nil
+		})
+	}
+
+	if err := g.Wait(); err != nil {
+		return nil, nil, err
+	}
+	return opened, layouts, nil
 }
 
 // shardLayout returns the shard layout of tenant in o. It takes the layout from
