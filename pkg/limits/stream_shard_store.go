@@ -188,9 +188,9 @@ func (s *streamShardStore) checkAndShard(ctx context.Context, tenant string, met
 			if ctx.Err() != nil {
 				return
 			}
-			partition := s.getPartitionForHash(m.StreamHash)
+			partition := s.getPartitionForTenant(tenant)
 			shardCfg, _ := s.limits.PolicyShardStreams(tenant, m.IngestionPolicy)
-			policyBucket, maxStreams := getPolicyBucketAndStreamsLimit(s.limits, s.numPartitions, tenant, m.IngestionPolicy)
+			policyBucket, maxStreams := getPolicyBucketAndStreamsLimit(s.limits, tenant, m.IngestionPolicy)
 			bucket := s.checkInitMap(i, tenant, partition, policyBucket)
 
 			if !shardCfg.Enabled {
@@ -393,7 +393,7 @@ func (s *streamShardStore) merge(tenant string, rec *proto.StreamMetadataRecord)
 		now             = s.clock.Now()
 		bucketStart     = rec.ShardRateBucket.BucketStart
 		cutoff          = now.Add(-s.activeWindow).UnixNano()
-		policyBucket, _ = getPolicyBucketAndStreamsLimit(s.limits, s.numPartitions, tenant, rec.Metadata.IngestionPolicy)
+		policyBucket, _ = getPolicyBucketAndStreamsLimit(s.limits, tenant, rec.Metadata.IngestionPolicy)
 	)
 
 	admissionCutoff := cutoff
@@ -405,7 +405,7 @@ func (s *streamShardStore) merge(tenant string, rec *proto.StreamMetadataRecord)
 	}
 	var (
 		hash             = rec.Metadata.StreamHash
-		partition        = s.getPartitionForHash(hash)
+		partition        = s.getPartitionForTenant(tenant)
 		withinRateWindow = bucketStart >= now.Add(-s.rateWindow).UnixNano()
 	)
 	s.withLock(tenant, func(i int) {
@@ -606,8 +606,9 @@ func (s *streamShardStore) updateRateBucket(stream *streamShardUsage, sizeDelta 
 	stream.rateBuckets[bucketIdx] = b
 }
 
-func (s *streamShardStore) getPartitionForHash(hash uint64) int32 {
-	return int32(hash % uint64(s.numPartitions))
+// getPartitionForTenant returns the partition for the tenant.
+func (s *streamShardStore) getPartitionForTenant(tenant string) int32 {
+	return PartitionForTenant(tenant, s.numPartitions)
 }
 
 func (s *streamShardStore) getStripe(tenant string) int {

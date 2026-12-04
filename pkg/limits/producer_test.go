@@ -76,3 +76,19 @@ func TestProducer_ProduceRecord(t *testing.T) {
 	}}
 	require.Equal(t, expectedRecords, kafka.produced)
 }
+
+func TestProducer_Produce_PartitionsByTenant(t *testing.T) {
+	kafka := mockKafka{}
+	const numPartitions = 16
+	p := newProducer(&kafka, "topic", numPartitions, "zone1", log.NewNopLogger(), prometheus.NewRegistry())
+	// Streams with different hashes of the same tenant must be produced to
+	// the same partition, the one of the tenant.
+	for hash := uint64(0); hash < 32; hash++ {
+		require.NoError(t, p.Produce(context.Background(), "tenant", &proto.StreamMetadata{StreamHash: hash, TotalSize: 100}))
+	}
+	require.Len(t, kafka.produced, 32)
+	expected := PartitionForTenant("tenant", numPartitions)
+	for _, rec := range kafka.produced {
+		require.Equal(t, expected, rec.Partition)
+	}
+}

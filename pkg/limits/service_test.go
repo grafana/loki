@@ -231,8 +231,45 @@ func TestService_CheckLimitsAndShard(t *testing.T) {
 	}
 	require.NoError(t, limits.ShardStreamsConfig.DesiredRate.Set("1KB"))
 
-	// Stream 0x1 hashes to partition 1, stream 0x2 to partition 0.
+	// The tenant "test" is in partition 1 of 2.
 	s, _ := newTestService(t, limits, 2)
+	require.Equal(t, int32(1), PartitionForTenant("test", 2))
+	s.partitionManager.Assign([]int32{1})
+
+	req := &proto.CheckLimitsAndShardRequest{
+		Tenant: "test",
+		Streams: []*proto.StreamMetadata{
+			{StreamHash: 0x1, TotalSize: 100},
+			{StreamHash: 0x2, TotalSize: 100},
+		},
+	}
+	resp, err := s.CheckLimitsAndShard(t.Context(), req)
+	require.NoError(t, err)
+
+	// This instance consumes the partition of the tenant, so it owns all of
+	// its streams. Both are brand new, so they get one shard each.
+	require.Equal(t, []*proto.StreamShardResult{{
+		StreamHash: 0x1,
+		Shards:     1,
+		Stats:      &proto.ShardStats{},
+	}, {
+		StreamHash: 0x2,
+		Shards:     1,
+		Stats:      &proto.ShardStats{},
+	}}, resp.Results)
+	require.Equal(t, float64(0), testutil.ToFloat64(s.metrics.streamShardStreamsNotOwnedTotal.WithLabelValues("1")))
+}
+
+func TestService_CheckLimitsAndShard_NotOwned(t *testing.T) {
+	limits := &mockLimits{
+		ShardStreamsConfig: shardstreams.Config{Enabled: true},
+	}
+	require.NoError(t, limits.ShardStreamsConfig.DesiredRate.Set("1KB"))
+
+	// The tenant "test" is in partition 1 of 2, which this instance does not
+	// consume.
+	s, _ := newTestService(t, limits, 2)
+	require.Equal(t, int32(1), PartitionForTenant("test", 2))
 	s.partitionManager.Assign([]int32{0})
 
 	req := &proto.CheckLimitsAndShardRequest{
@@ -245,9 +282,7 @@ func TestService_CheckLimitsAndShard(t *testing.T) {
 	resp, err := s.CheckLimitsAndShard(t.Context(), req)
 	require.NoError(t, err)
 
-	// The stream whose partition is not assigned is reported as not owned,
-	// and is not evaluated. The other stream is brand new, so it gets one
-	// shard.
+	// All of the streams are reported as not owned, and are not evaluated.
 	require.Equal(t, []*proto.StreamShardResult{{
 		StreamHash: 0x1,
 		Shards:     1,
@@ -255,12 +290,12 @@ func TestService_CheckLimitsAndShard(t *testing.T) {
 	}, {
 		StreamHash: 0x2,
 		Shards:     1,
-		Stats:      &proto.ShardStats{},
+		Stats:      &proto.ShardStats{ShardDecisionContext: uint32(ReasonNotOwned)},
 	}}, resp.Results)
 
-	// The stream that reached the wrong instance is counted, per partition, so
-	// that misrouting can be told apart from an unreachable instance.
-	require.Equal(t, float64(1), testutil.ToFloat64(s.metrics.streamShardStreamsNotOwnedTotal.WithLabelValues("1")))
+	// The streams that reached the wrong instance are counted, per partition,
+	// so that misrouting can be told apart from an unreachable instance.
+	require.Equal(t, float64(2), testutil.ToFloat64(s.metrics.streamShardStreamsNotOwnedTotal.WithLabelValues("1")))
 	require.Equal(t, float64(0), testutil.ToFloat64(s.metrics.streamShardStreamsNotOwnedTotal.WithLabelValues("0")))
 
 	// The request's streams are left as they were: the caller owns that slice.

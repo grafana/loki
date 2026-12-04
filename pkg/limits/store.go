@@ -40,17 +40,19 @@ var (
 // for a given tenant and policy. Returns the policy bucket name and the max streams limit.
 // The policy bucket will be the input policy name only if the max streams limit is overridden for the policy.
 //
+// The limit is returned as configured. All streams of a tenant are in the
+// same partition, so the partition holds everything the limit applies to and
+// it is not divided between partitions.
+//
 // It is shared by usageStore and streamShardStore so both derive the same
-// per-partition budget and policy bucket.
-func getPolicyBucketAndStreamsLimit(limits Limits, numPartitions int, tenant, policy string) (policyBucket string, maxStreams uint64) {
-	defaultMaxStreams := uint64(limits.MaxGlobalStreamsPerUser(tenant) / numPartitions)
-
+// policy bucket.
+func getPolicyBucketAndStreamsLimit(limits Limits, tenant, policy string) (policyBucket string, maxStreams uint64) {
 	if policy != noPolicy {
 		if policyMaxStreams, exists := limits.PolicyMaxGlobalStreamsPerUser(tenant, policy); exists {
-			return policy, uint64(policyMaxStreams / numPartitions) // Use policy-specific bucket
+			return policy, uint64(policyMaxStreams) // Use policy-specific bucket
 		}
 	}
-	return noPolicy, defaultMaxStreams // Use default bucket (noPolicy)
+	return noPolicy, uint64(limits.MaxGlobalStreamsPerUser(tenant)) // Use default bucket (noPolicy)
 }
 
 // resolveIdleExpiry returns how long a stream in the policy bucket may go
@@ -255,7 +257,7 @@ func (s *usageStore) TenantActiveStreams(tenant string) iter.Seq2[string, stream
 }
 
 func (s *usageStore) Update(tenant string, metadata *proto.StreamMetadata, seenAt time.Time) error {
-	policyBucket, _ := getPolicyBucketAndStreamsLimit(s.limits, s.numPartitions, tenant, metadata.IngestionPolicy)
+	policyBucket, _ := getPolicyBucketAndStreamsLimit(s.limits, tenant, metadata.IngestionPolicy)
 	expiry := resolveIdleExpiry(s.limits, tenant, policyBucket)
 
 	cutOff := s.activeWindow
@@ -266,7 +268,7 @@ func (s *usageStore) Update(tenant string, metadata *proto.StreamMetadata, seenA
 		return errOutsideActiveWindow
 	}
 
-	partition := s.getPartitionForHash(metadata.StreamHash)
+	partition := s.getPartitionForTenant(tenant)
 	s.withLock(tenant, func(i int) {
 		s.update(i, tenant, partition, policyBucket, metadata, seenAt)
 	})
@@ -286,10 +288,10 @@ func (s *usageStore) UpdateCond(tenant string, metadata []*proto.StreamMetadata,
 	)
 	s.withLock(tenant, func(i int) {
 		for _, m := range metadata {
-			partition := s.getPartitionForHash(m.StreamHash)
+			partition := s.getPartitionForTenant(tenant)
 
 			// Determine which policy bucket to use and the max streams limit
-			policyBucket, maxStreams := getPolicyBucketAndStreamsLimit(s.limits, s.numPartitions, tenant, m.IngestionPolicy)
+			policyBucket, maxStreams := getPolicyBucketAndStreamsLimit(s.limits, tenant, m.IngestionPolicy)
 
 			s.checkInitMap(i, tenant, partition, policyBucket)
 			streams := s.stripes[i][tenant][partition][policyBucket]
@@ -343,8 +345,8 @@ func (s *usageStore) UpdateCond(tenant string, metadata []*proto.StreamMetadata,
 // would count towards the stream limits with a zero lastSeenAt until it is
 // evicted.
 func (s *usageStore) markProduced(tenant string, metadata *proto.StreamMetadata, now time.Time) bool {
-	partition := s.getPartitionForHash(metadata.StreamHash)
-	policyBucket, _ := getPolicyBucketAndStreamsLimit(s.limits, s.numPartitions, tenant, metadata.IngestionPolicy)
+	partition := s.getPartitionForTenant(tenant)
+	policyBucket, _ := getPolicyBucketAndStreamsLimit(s.limits, tenant, metadata.IngestionPolicy)
 	var marked bool
 	s.withLock(tenant, func(i int) {
 		if _, ok := s.stripes[i][tenant][partition][policyBucket][metadata.StreamHash]; !ok {
@@ -535,9 +537,9 @@ func (s *usageStore) getStripe(tenant string) int {
 	return int(h.Sum32() % uint32(len(s.locks)))
 }
 
-// getPartitionForHash returns the partition for the hash.
-func (s *usageStore) getPartitionForHash(hash uint64) int32 {
-	return int32(hash % uint64(s.numPartitions))
+// getPartitionForTenant returns the partition for the tenant.
+func (s *usageStore) getPartitionForTenant(tenant string) int32 {
+	return PartitionForTenant(tenant, s.numPartitions)
 }
 
 // withinActiveWindow returns true if t is within the active window.
@@ -585,7 +587,7 @@ func (s *usageStore) checkInitMap(i int, tenant string, partition int32, policy 
 
 // Used in tests. Is not goroutine-safe.
 func (s *usageStore) setForTests(tenant string, stream streamUsage) {
-	partition := s.getPartitionForHash(stream.hash)
+	partition := s.getPartitionForTenant(tenant)
 	s.withLock(tenant, func(i int) {
 		s.checkInitMap(i, tenant, partition, stream.policy)
 		s.stripes[i][tenant][partition][stream.policy][stream.hash] = stream

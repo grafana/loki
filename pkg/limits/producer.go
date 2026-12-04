@@ -59,6 +59,9 @@ func newProducer(client kafkaProducer, topic string, numPartitions int, zone str
 // Produce encodes the metadata in a [proto.StreamMetadataRecord] record
 // and pushes it to the metadata topic. It does not wait for the push to
 // complete.
+//
+// The record is produced to the partition of the tenant, so the state of a
+// tenant is replicated and recovered from a single partition.
 func (p *producer) Produce(ctx context.Context, tenant string, metadata *proto.StreamMetadata) error {
 	return p.ProduceRecord(ctx, &proto.StreamMetadataRecord{
 		Tenant:   tenant,
@@ -75,9 +78,9 @@ func (p *producer) ProduceRecord(ctx context.Context, rec *proto.StreamMetadataR
 		return fmt.Errorf("failed to marshal proto: %w", err)
 	}
 	// The stream metadata topic expects a fixed number of partitions,
-	// the size of which is determined ahead of time. Streams are
-	// sharded over partitions using a simple mod.
-	partition := int32(rec.Metadata.StreamHash % uint64(p.numPartitions))
+	// the size of which is determined ahead of time. Tenants are sharded over
+	// partitions, so all of the streams of a tenant are in one partition.
+	partition := PartitionForTenant(rec.Tenant, p.numPartitions)
 	r := kgo.Record{
 		Key:       []byte(rec.Tenant),
 		Value:     b,

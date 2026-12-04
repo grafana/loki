@@ -46,7 +46,7 @@ func newTestStreamShardStore(t *testing.T, maxGlobalStreams int, desiredRate str
 func track(t *testing.T, s *streamShardStore, stream streamShardUsage, now time.Time) {
 	t.Helper()
 	s.withLock("test", func(i int) {
-		s.checkInitMap(i, "test", s.getPartitionForHash(stream.hash), noPolicy).
+		s.checkInitMap(i, "test", s.getPartitionForTenant("test"), noPolicy).
 			put(stream, now.Add(-s.activeWindow).UnixNano())
 	})
 }
@@ -282,7 +282,7 @@ func trackedStream(t *testing.T, s *streamShardStore, streamHash uint64) streamS
 	t.Helper()
 	var stream streamShardUsage
 	s.withLock("test", func(i int) {
-		bucket := s.stripes[i]["test"][s.getPartitionForHash(streamHash)][noPolicy]
+		bucket := s.stripes[i]["test"][s.getPartitionForTenant("test")][noPolicy]
 		require.NotNil(t, bucket)
 		stream = bucket.streams[streamHash]
 	})

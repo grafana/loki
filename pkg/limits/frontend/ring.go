@@ -165,7 +165,7 @@ func newFanout[Req, Resp any](
 ) rpcFanoutFunc {
 	return func(ctx context.Context, tenant string, streams []*proto.StreamMetadata, zone string, consumers map[int32]string) ([]uint64, error) {
 		errg, ctx := errgroup.WithContext(ctx)
-		instancesForStreams := r.instancesForStreams(streams, zone, consumers)
+		instancesForStreams := r.instancesForStreams(tenant, streams, zone, consumers)
 		responseCh := make(chan []Resp, len(instancesForStreams))
 		answeredCh := make(chan uint64, len(streams))
 		for addr, streams := range instancesForStreams {
@@ -399,17 +399,13 @@ func (r *ringLimitsClient) getPartitionConsumers(ctx context.Context, instances 
 	return partitionConsumers, nil
 }
 
-func (r *ringLimitsClient) instancesForStreams(streams []*proto.StreamMetadata, zone string, instances map[int32]string) map[string][]*proto.StreamMetadata {
-	// For each stream, figure out which instance consume its partition.
-	instancesForStreams := make(map[string][]*proto.StreamMetadata)
-	for _, stream := range streams {
-		partition := int32(stream.StreamHash % uint64(r.numPartitions))
-		addr, ok := instances[partition]
-		if !ok {
-			r.partitionsMissing.WithLabelValues(zone).Inc()
-			continue
-		}
-		instancesForStreams[addr] = append(instancesForStreams[addr], stream)
+func (r *ringLimitsClient) instancesForStreams(tenant string, streams []*proto.StreamMetadata, zone string, instances map[int32]string) map[string][]*proto.StreamMetadata {
+	// All streams of a tenant are in the partition of the tenant, so one
+	// instance consumes all of them.
+	addr, ok := instances[limits.PartitionForTenant(tenant, r.numPartitions)]
+	if !ok {
+		r.partitionsMissing.WithLabelValues(zone).Add(float64(len(streams)))
+		return nil
 	}
-	return instancesForStreams
+	return map[string][]*proto.StreamMetadata{addr: streams}
 }

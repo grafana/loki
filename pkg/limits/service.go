@@ -242,20 +242,21 @@ func (s *Service) CheckLimitsAndShard(
 	// Answering explicitly, rather than leaving the stream out of the response,
 	// keeps the two cases apart: a stream that reached an instance that does
 	// not own its partition, and an instance that could not be reached at all.
-	owned := make([]*proto.StreamMetadata, 0, len(req.Streams))
+	//
+	// All streams of a tenant are in the same partition, so either this
+	// instance owns all of them or none of them.
+	owned := req.Streams
 	results := make([]*proto.StreamShardResult, 0, len(req.Streams))
-	for _, stream := range req.Streams {
-		partition := s.streamShards.getPartitionForHash(stream.StreamHash)
-		if !s.partitionManager.Has(partition) {
-			s.metrics.streamShardStreamsNotOwnedTotal.WithLabelValues(strconv.Itoa(int(partition))).Inc()
+	if partition := s.streamShards.getPartitionForTenant(req.Tenant); !s.partitionManager.Has(partition) {
+		s.metrics.streamShardStreamsNotOwnedTotal.WithLabelValues(strconv.Itoa(int(partition))).Add(float64(len(req.Streams)))
+		for _, stream := range req.Streams {
 			results = append(results, &proto.StreamShardResult{
 				StreamHash: stream.StreamHash,
 				Shards:     1,
 				Stats:      &proto.ShardStats{ShardDecisionContext: uint32(ReasonNotOwned)},
 			})
-			continue
 		}
-		owned = append(owned, stream)
+		owned = nil
 	}
 	now := s.clock.Now()
 	shardResults, toProduce := s.streamShards.checkAndShard(ctx, req.Tenant, owned, now)

@@ -249,30 +249,19 @@ func TestFrontend_CheckLimitsAndShard_FailsOpenToOneShard(t *testing.T) {
 		require.Equal(t, expected, resp.Results)
 	})
 
-	t.Run("no instance consumes the stream's partition, so the backend is never asked", func(t *testing.T) {
+	t.Run("no instance consumes the tenant's partition, so the backend is never asked", func(t *testing.T) {
 		// Two partitions, but the only instance consumes partition 0, so the
-		// stream hashing to partition 1 has no consumer.
+		// tenant "test", which is in partition 1, has no consumer. All of its
+		// streams are in that partition, so none can be answered.
+		require.Equal(t, int32(1), limits.PartitionForTenant("test", 2))
 		instances := []ring.InstanceDesc{{Addr: "instance-0"}}
-		ownedStream := &proto.StreamMetadata{StreamHash: 0x2}
-		ownedResult := &proto.StreamShardResult{
-			StreamHash: 0x2,
-			Shards:     4,
-			Stats:      &proto.ShardStats{EvaluatedRate: 0x100},
-		}
 		mockClient := &mockLimitsProtoClient{
 			t: t,
 			getAssignedPartitionsResponse: &proto.GetAssignedPartitionsResponse{
 				AssignedPartitions: map[int32]int64{0: time.Now().UnixNano()},
 			},
-			expectedNumAssignedPartitionsRequests: 1,
-			expectedCheckLimitsAndShardRequest: &proto.CheckLimitsAndShardRequest{
-				Tenant:  "test",
-				Streams: []*proto.StreamMetadata{ownedStream},
-			},
-			checkLimitsAndShardResponse: &proto.CheckLimitsAndShardResponse{
-				Results: []*proto.StreamShardResult{ownedResult},
-			},
-			expectedNumCheckLimitsAndShardRequests: 1,
+			expectedNumAssignedPartitionsRequests:  1,
+			expectedNumCheckLimitsAndShardRequests: 0,
 		}
 		t.Cleanup(mockClient.Finished)
 		readRing, clientPool := newMockRingWithClientPool(t, "test", []*mockLimitsProtoClient{mockClient}, instances)
@@ -282,10 +271,14 @@ func TestFrontend_CheckLimitsAndShard_FailsOpenToOneShard(t *testing.T) {
 		f.limitsClient = newRingLimitsClient(readRing, clientPool, 2, cache, log.NewNopLogger(), prometheus.NewRegistry())
 		resp, err := f.CheckLimitsAndShard(t.Context(), &proto.CheckLimitsAndShardRequest{
 			Tenant:  "test",
-			Streams: []*proto.StreamMetadata{{StreamHash: 0x1}, ownedStream},
+			Streams: []*proto.StreamMetadata{{StreamHash: 0x1}, {StreamHash: 0x2}},
 		})
 		require.NoError(t, err)
-		require.Equal(t, append([]*proto.StreamShardResult{ownedResult}, expected...), resp.Results)
+		require.Equal(t, append(expected, &proto.StreamShardResult{
+			StreamHash: 0x2,
+			Shards:     1,
+			Stats:      &proto.ShardStats{ShardDecisionContext: uint32(limits.ReasonFailed)},
+		}), resp.Results)
 	})
 }
 

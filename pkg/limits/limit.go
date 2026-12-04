@@ -68,20 +68,14 @@ func newLimitsChecker(store *usageStore, producer *producer, partitionManager *p
 
 func (c *limitsChecker) ExceedsLimits(ctx context.Context, req *proto.ExceedsLimitsRequest) (*proto.ExceedsLimitsResponse, error) {
 	streams := req.Streams
-	valid := 0
-	for _, stream := range streams {
-		partition := int32(stream.StreamHash % uint64(c.numPartitions))
-
-		// TODO(periklis): Do we need to report this as an error to the frontend?
-		if assigned := c.partitionManager.Has(partition); !assigned {
-			c.streamDiscardedTotal.WithLabelValues(strconv.Itoa(int(partition))).Inc()
-			continue
-		}
-
-		streams[valid] = stream
-		valid++
+	// All streams of a tenant are in the same partition, so either this
+	// instance consumes it and owns all of the streams, or it owns none.
+	partition := PartitionForTenant(req.Tenant, c.numPartitions)
+	// TODO(periklis): Do we need to report this as an error to the frontend?
+	if assigned := c.partitionManager.Has(partition); !assigned {
+		c.streamDiscardedTotal.WithLabelValues(strconv.Itoa(int(partition))).Add(float64(len(streams)))
+		streams = nil
 	}
-	streams = streams[:valid]
 
 	toProduce, accepted, rejected, err := c.store.UpdateCond(req.Tenant, streams, c.clock.Now())
 	if err != nil {

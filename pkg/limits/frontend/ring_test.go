@@ -206,17 +206,17 @@ func TestRingLimitsClient_ExceedsLimits(t *testing.T) {
 			}},
 		},
 	}, {
-		// When there are two streams and two instances, and each stream
-		// shards to different partitions, all instances should be called
-		// called to enforce limits.
-		name: "two streams, two instances, one stream each",
+		// All streams of a tenant are in the partition of the tenant, so even
+		// when there are two instances only the instance that consumes that
+		// partition is called, and it is sent all of the streams.
+		name: "two streams, two instances, one instance owns the tenant",
 		request: &proto.ExceedsLimitsRequest{
 			Tenant: "test",
 			Streams: []*proto.StreamMetadata{{
-				StreamHash: 0x1, // 0x1 is assigned to partition 1.
+				StreamHash: 0x1,
 				TotalSize:  0x5,
 			}, {
-				StreamHash: 0x2, // 0x2 is also assigned to partition 0.
+				StreamHash: 0x2,
 				TotalSize:  0x9,
 			}},
 		},
@@ -226,6 +226,7 @@ func TestRingLimitsClient_ExceedsLimits(t *testing.T) {
 			Addr: "instance-1",
 		}},
 		numPartitions: 2,
+		// The tenant "test" is assigned to partition 1.
 		getAssignedPartitionsResponses: []*proto.GetAssignedPartitionsResponse{{
 			AssignedPartitions: map[int32]int64{
 				0: time.Now().UnixNano(),
@@ -236,27 +237,22 @@ func TestRingLimitsClient_ExceedsLimits(t *testing.T) {
 			},
 		}},
 		getAssignedPartitionsResponseErrs: []error{nil, nil},
-		expectedExceedsLimitsRequests: []*proto.ExceedsLimitsRequest{{
-			Tenant: "test",
-			Streams: []*proto.StreamMetadata{{
-				StreamHash: 0x2,
-				TotalSize:  0x9,
-			}},
-		}, {
+		expectedExceedsLimitsRequests: []*proto.ExceedsLimitsRequest{nil, {
 			Tenant: "test",
 			Streams: []*proto.StreamMetadata{{
 				StreamHash: 0x1,
 				TotalSize:  0x5,
+			}, {
+				StreamHash: 0x2,
+				TotalSize:  0x9,
 			}},
 		}},
-		exceedsLimitsResponses: []*proto.ExceedsLimitsResponse{{
-			Results: []*proto.ExceedsLimitsResult{{
-				StreamHash: 0x2,
-				Reason:     uint32(limits.ReasonMaxStreams),
-			}},
-		}, {
+		exceedsLimitsResponses: []*proto.ExceedsLimitsResponse{nil, {
 			Results: []*proto.ExceedsLimitsResult{{
 				StreamHash: 0x1,
+				Reason:     uint32(limits.ReasonMaxStreams),
+			}, {
+				StreamHash: 0x2,
 				Reason:     uint32(limits.ReasonMaxStreams),
 			}},
 		}},
@@ -271,16 +267,17 @@ func TestRingLimitsClient_ExceedsLimits(t *testing.T) {
 			}},
 		},
 	}, {
-		// When one instance returns an error, the streams for that instance
-		// are failed.
-		name: "two streams, two instances, one instance returns error",
+		// When the instance that owns the tenant returns an error, all of
+		// the streams are failed, as there is no other instance or zone to
+		// ask.
+		name: "two streams, two instances, the instance that owns the tenant returns an error",
 		request: &proto.ExceedsLimitsRequest{
 			Tenant: "test",
 			Streams: []*proto.StreamMetadata{{
-				StreamHash: 0x1, // 0x1 is assigned to partition 1.
+				StreamHash: 0x1,
 				TotalSize:  0x5,
 			}, {
-				StreamHash: 0x2, // 0x2 is also assigned to partition 0.
+				StreamHash: 0x2,
 				TotalSize:  0x9,
 			}},
 		},
@@ -300,25 +297,17 @@ func TestRingLimitsClient_ExceedsLimits(t *testing.T) {
 			},
 		}},
 		getAssignedPartitionsResponseErrs: []error{nil, nil},
-		expectedExceedsLimitsRequests: []*proto.ExceedsLimitsRequest{{
-			Tenant: "test",
-			Streams: []*proto.StreamMetadata{{
-				StreamHash: 0x2,
-				TotalSize:  0x9,
-			}},
-		}, {
+		expectedExceedsLimitsRequests: []*proto.ExceedsLimitsRequest{nil, {
 			Tenant: "test",
 			Streams: []*proto.StreamMetadata{{
 				StreamHash: 0x1,
 				TotalSize:  0x5,
+			}, {
+				StreamHash: 0x2,
+				TotalSize:  0x9,
 			}},
 		}},
-		exceedsLimitsResponses: []*proto.ExceedsLimitsResponse{{
-			Results: []*proto.ExceedsLimitsResult{{
-				StreamHash: 0x2,
-				Reason:     uint32(limits.ReasonMaxStreams),
-			}},
-		}, nil},
+		exceedsLimitsResponses:    []*proto.ExceedsLimitsResponse{nil, nil},
 		exceedsLimitsResponseErrs: []error{nil, errors.New("an unexpected error occurred")},
 		expected: &proto.ExceedsLimitsResponse{
 			Results: []*proto.ExceedsLimitsResult{{
@@ -326,7 +315,7 @@ func TestRingLimitsClient_ExceedsLimits(t *testing.T) {
 				Reason:     uint32(limits.ReasonFailed),
 			}, {
 				StreamHash: 0x2,
-				Reason:     uint32(limits.ReasonMaxStreams),
+				Reason:     uint32(limits.ReasonFailed),
 			}},
 		},
 	}, {

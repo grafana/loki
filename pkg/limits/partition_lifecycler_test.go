@@ -1,6 +1,7 @@
 package limits
 
 import (
+	"fmt"
 	"testing"
 	"time"
 
@@ -27,12 +28,18 @@ func TestPartitionLifecycler_RevokeEvictsBothStores(t *testing.T) {
 
 	l := newPartitionLifecycler(partitionManager, nil, usage, streamShards, time.Hour, log.NewNopLogger())
 
-	// Stream 0x2 hashes to partition 0, stream 0x1 to partition 1.
+	// Find a tenant in partition 0 and a tenant in partition 1, as all of the
+	// streams of a tenant are in the partition of the tenant.
+	tenants := make(map[int32]string)
+	for i := 0; len(tenants) < numPartitions; i++ {
+		tenant := fmt.Sprintf("tenant-%d", i)
+		tenants[PartitionForTenant(tenant, numPartitions)] = tenant
+	}
 	now := time.Now()
-	for _, streamHash := range []uint64{0x1, 0x2} {
-		metadata := &proto.StreamMetadata{StreamHash: streamHash, TotalSize: 100}
-		require.NoError(t, usage.Update("test", metadata, now))
-		streamShards.checkAndShard(t.Context(), "test", []*proto.StreamMetadata{metadata}, now)
+	for _, tenant := range tenants {
+		metadata := &proto.StreamMetadata{StreamHash: 0x1, TotalSize: 100}
+		require.NoError(t, usage.Update(tenant, metadata, now))
+		streamShards.checkAndShard(t.Context(), tenant, []*proto.StreamMetadata{metadata}, now)
 	}
 	require.Equal(t, 2, countTrackedStreams(streamShards))
 
@@ -42,13 +49,17 @@ func TestPartitionLifecycler_RevokeEvictsBothStores(t *testing.T) {
 	l.Revoke(t.Context(), nil, map[string][]int32{"topic": {0}})
 
 	require.Equal(t, 1, countTrackedStreams(streamShards))
-	streamShards.withLock("test", func(i int) {
-		require.NotContains(t, streamShards.stripes[i]["test"], int32(0))
-		require.Contains(t, streamShards.stripes[i]["test"], int32(1))
+	streamShards.withLock(tenants[0], func(i int) {
+		require.NotContains(t, streamShards.stripes[i][tenants[0]], int32(0))
 	})
-	usage.withRLock("test", func(i int) {
-		require.NotContains(t, usage.stripes[i]["test"], int32(0))
-		require.Contains(t, usage.stripes[i]["test"], int32(1))
+	streamShards.withLock(tenants[1], func(i int) {
+		require.Contains(t, streamShards.stripes[i][tenants[1]], int32(1))
+	})
+	usage.withRLock(tenants[0], func(i int) {
+		require.NotContains(t, usage.stripes[i][tenants[0]], int32(0))
+	})
+	usage.withRLock(tenants[1], func(i int) {
+		require.Contains(t, usage.stripes[i][tenants[1]], int32(1))
 	})
 }
 

@@ -2,6 +2,7 @@ package limits
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -152,7 +153,7 @@ func TestUsageStore_RateBucketsAreNotUsed(t *testing.T) {
 	}
 	require.NoError(t, s.Update("tenant", metadata, clock.Now()))
 
-	partition := s.getPartitionForHash(0x1)
+	partition := s.getPartitionForTenant("tenant")
 	i := s.getStripe("tenant")
 	stream, ok := s.stripes[i]["tenant"][partition][noPolicy][0x1]
 	require.True(t, ok)
@@ -261,23 +262,24 @@ func TestUsageStore_UpdateCond(t *testing.T) {
 			{StreamHash: 0x0, TotalSize: 1000},
 			{StreamHash: 0x2, TotalSize: 1000},
 		},
+		// All streams of a tenant are in one partition, so the limit is not
+		// divided and the two seeded streams use all of it.
 		streams: []*proto.StreamMetadata{
-			{StreamHash: 0x0, TotalSize: 1000}, // existing, partition 0
-			{StreamHash: 0x1, TotalSize: 1000}, // new, partition 1
-			{StreamHash: 0x2, TotalSize: 1000}, // existing, partition 0
-			{StreamHash: 0x4, TotalSize: 1000}, // new, partition 0
+			{StreamHash: 0x0, TotalSize: 1000}, // existing
+			{StreamHash: 0x1, TotalSize: 1000}, // new
+			{StreamHash: 0x2, TotalSize: 1000}, // existing
+			{StreamHash: 0x4, TotalSize: 1000}, // new
 		},
 		expectedToProduce: []*proto.StreamMetadata{
 			{StreamHash: 0x0, TotalSize: 1000},
-			{StreamHash: 0x1, TotalSize: 1000},
 			{StreamHash: 0x2, TotalSize: 1000},
 		},
 		expectedAccepted: []*proto.StreamMetadata{
 			{StreamHash: 0x0, TotalSize: 1000},
-			{StreamHash: 0x1, TotalSize: 1000},
 			{StreamHash: 0x2, TotalSize: 1000},
 		},
 		expectedRejected: []*proto.StreamMetadata{
+			{StreamHash: 0x1, TotalSize: 1000},
 			{StreamHash: 0x4, TotalSize: 1000},
 		},
 	}}
@@ -410,22 +412,37 @@ func TestUsageStore_Evict(t *testing.T) {
 
 func TestUsageStore_EvictPartitions(t *testing.T) {
 	// Create a store with 10 partitions.
-	s, err := newUsageStore(DefaultActiveWindow, DefaultRateWindow, DefaultBucketSize, 10, &mockLimits{}, prometheus.NewRegistry())
+	const numPartitions = 10
+	s, err := newUsageStore(DefaultActiveWindow, DefaultRateWindow, DefaultBucketSize, numPartitions, &mockLimits{}, prometheus.NewRegistry())
 	require.NoError(t, err)
 	clock := quartz.NewMock(t)
 	s.clock = clock
-	// Create 10 streams. Since we use i as the hash, we can expect the
-	// streams to be sharded over all 10 partitions.
-	for i := 0; i < 10; i++ {
-		s.setForTests("tenant", streamUsage{hash: uint64(i), lastSeenAt: clock.Now().UnixNano()})
+	// All streams of a tenant are in the partition of the tenant, so create
+	// one stream for each of many tenants to spread them over the partitions.
+	var tenants []string
+	for i := 0; i < 50; i++ {
+		tenant := fmt.Sprintf("tenant-%d", i)
+		tenants = append(tenants, tenant)
+		s.setForTests(tenant, streamUsage{hash: uint64(i), lastSeenAt: clock.Now().UnixNano()})
 	}
 	// Evict the first 5 partitions.
-	s.EvictPartitions([]int32{0, 1, 2, 3, 4})
-	// The streams for the last 5 partitions should not have been evicted.
-	expected := []uint64{5, 6, 7, 8, 9}
-	actual := make([]uint64, 0, len(expected))
-	for _, stream := range s.ActiveStreams() {
-		actual = append(actual, stream.hash)
+	evicted := []int32{0, 1, 2, 3, 4}
+	s.EvictPartitions(evicted)
+	// Only the tenants in the last 5 partitions should not have been evicted.
+	var expected, evictedTenants []string
+	for _, tenant := range tenants {
+		if slices.Contains(evicted, PartitionForTenant(tenant, numPartitions)) {
+			evictedTenants = append(evictedTenants, tenant)
+		} else {
+			expected = append(expected, tenant)
+		}
+	}
+	// Guard against a vacuous test where all tenants fall on one side.
+	require.NotEmpty(t, expected)
+	require.NotEmpty(t, evictedTenants)
+	actual := make([]string, 0, len(expected))
+	for tenant := range s.ActiveStreams() {
+		actual = append(actual, tenant)
 	}
 	require.ElementsMatch(t, expected, actual)
 }
@@ -653,4 +670,22 @@ func (m *mockLimitsWithPolicy) PolicyMaxGlobalStreamsPerUser(_, policy string) (
 		return limit, true
 	}
 	return 0, false // No custom limit for this policy
+}
+
+// The limit is applied as configured, as all streams of a tenant are in the
+// same partition. It must not be divided by the number of partitions, which
+// here would make it 0 (unlimited) and accept all of the streams.
+func TestUsageStore_UpdateCond_DoesNotDivideLimit(t *testing.T) {
+	s, err := newUsageStore(DefaultActiveWindow, DefaultRateWindow, DefaultBucketSize, 4, &mockLimits{MaxGlobalStreams: 2}, prometheus.NewRegistry())
+	require.NoError(t, err)
+	clock := quartz.NewMock(t)
+	s.clock = clock
+	streams := make([]*proto.StreamMetadata, 0, 5)
+	for hash := uint64(1); hash <= 5; hash++ {
+		streams = append(streams, &proto.StreamMetadata{StreamHash: hash, TotalSize: 1000})
+	}
+	_, accepted, rejected, err := s.UpdateCond("tenant", streams, clock.Now())
+	require.NoError(t, err)
+	require.Len(t, accepted, 2)
+	require.Len(t, rejected, 3)
 }
