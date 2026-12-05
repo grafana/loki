@@ -53,7 +53,11 @@ import (
 // SplitByInterval handles direction ordering, LIMIT early-exit, and
 // interval-level caching. Filter does not change request bounds.
 //
-//	Prefetch MW → [Loki: limits → SplitByInterval → cache → shard → ...] → Filter MW → queriers
+// The query size limiter of a log query rechecks an estimate over
+// max_query_bytes_read with the hint ranges the filter will attach (see
+// splitHintResolver).
+//
+//	Prefetch MW → [Loki: limits → query size limiter → SplitByInterval → cache → shard → ...] → Filter MW → queriers
 
 // LoglineIndexHeader enables logline index narrowing for a query.
 // Accepted values:
@@ -104,7 +108,7 @@ type hintPrefetchResult struct {
 	minDate        time.Time     // data before this has no index coverage; zero if unknown
 	lookupDuration time.Duration // wall time of the lookup, set before done is closed
 	done           chan struct{} // closed when lookup completes
-	wait           waitTracker   // time sub-requests spent waiting for done
+	wait           waitTracker   // time sub-requests and the query size limiter spent waiting for done
 	// maxRangesPerRequest is the most ranges attached to one sub-request
 	// (Config.MaxHintRangesPerRequest). 0 is no cap.
 	maxRangesPerRequest int
@@ -134,9 +138,9 @@ func (r *hintPrefetchResult) waitForLookup(ctx context.Context, timeout time.Dur
 	}
 }
 
-// waitTracker measures the wall time during which at least one sub-request
-// waits for the hint lookup. Sub-requests wait in parallel and in waves, so
-// this is the union of their wait intervals, not the sum.
+// waitTracker measures the wall time during which at least one sub-request,
+// or the query size limiter, waits for the hint lookup. They wait in parallel
+// and in waves, so this is the union of their wait intervals, not the sum.
 type waitTracker struct {
 	mu      sync.Mutex
 	waiters int
@@ -1223,6 +1227,9 @@ func (h *loglinePrefetchHandler) Do(ctx context.Context, req queryrangebase.Requ
 	}
 	if lookupEnd.After(maxTime(lookupStart, result.minDate)) {
 		go h.lookupHints(prefetchCtx, logger, tenant, expr, lookupStart, lookupEnd, result)
+		// The query size limiter rechecks an estimate over max_query_bytes_read
+		// with what the filter will read.
+		ctx = queryrange.WithSplitHintResolver(ctx, splitHintResolver{result: result, hintTimeout: h.hintTimeout})
 	} else {
 		// Every sub-request passes through, so nothing reads the lookup. When
 		// the stored part of the query predates the index, report the range the

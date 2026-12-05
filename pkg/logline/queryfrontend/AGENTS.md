@@ -9,7 +9,7 @@ or attach hint ranges for time intervals that the logline index proves contain n
 ## Architecture: Two-layer middleware
 
 ```
-  Prefetch MW → [Loki: limits → SplitByInterval → cache → shard → ...] → Filter MW → queriers
+  Prefetch MW → [Loki: limits → query size limiter → SplitByInterval → cache → shard → ...] → Filter MW → queriers
 ```
 
 1. **Prefetch middleware** (`loglinePrefetchHandler`): Sits *above* `SplitByInterval`.
@@ -204,6 +204,26 @@ The timeout applies to each sub-request, not to the lookup. A live lookup keeps
 running, so sub-requests that reach the filter in a later wave wait up to
 `HintTimeout` again.
 
+### Query size limiter
+
+Loki checks `max_query_bytes_read` above `SplitByInterval`, before the filter runs. When
+the prefetch middleware starts a live lookup, it puts `splitHintResolver` in the context
+(`queryrange.WithSplitHintResolver`). When the estimate of a log query is over the limit,
+the limiter splits the query with the splitter `SplitByInterval` uses and asks
+`splitHintResolver.Resolve` which hint ranges the filter will attach to each split.
+`Resolve` runs the filter's planners, `planBeforeLookup` and `planWithLookup`, so the
+limiter has no copy of the filter's rules. The limiter then makes one index-stats call
+limited to the hint ranges, counting a split that passes through in full.
+
+- `Resolve` waits up to `HintTimeout`, like a sub-request. A lookup that fails or times
+  out, or one after which every split passes through, narrows nothing, so the
+  unfiltered rejection stands. `Resolve` returns an error only when the query's
+  context is done, because the query was canceled or timed out.
+- The limiter plans unsharded splits. A split keeps the ranges of every document shard,
+  and coarsening shares the cap between them, so the estimate is an upper bound on what
+  the shard sub-requests read.
+- Metric queries don't recheck. Their limiters don't ask for `splitHintResolver`.
+
 ### Hint wait
 
 The hint wait is the wall time during which at least one sub-request was held at the
@@ -211,7 +231,9 @@ filter for the lookup. It is the latency Logline adds by holding sub-requests, w
 isn't all of the latency Logline adds: it leaves out the index-stats call that checks
 the byte threshold. `X-Logline-Index: live` does not make that call. The filter runs
 once per split and shard sub-request, and those wait in parallel and in waves, so
-`waitTracker` records the union of their wait intervals rather than the sum.
+`waitTracker` records the union of their wait intervals rather than the sum. The query
+size limiter's wait in `splitHintResolver.Resolve` counts too, because it also holds the
+query for the lookup.
 
 The prefetch middleware reports the wait once per live query that starts a hint
 lookup: on the response as `Logline.HintWaitTime` (`logline_hint_wait_time` on the
@@ -278,6 +300,7 @@ why it didn't:
 |------|---------|
 | `middleware.go` | Prefetch + filter middleware handlers, `emptyLokiResponse`, `clipHintRangesForInterval` |
 | `plan.go` | `planBeforeLookup`, `planWithLookup`: the filter's decision for a sub-request (pass through, skip, narrow), without side effects |
+| `split_hint_resolver.go` | `splitHintResolver`: the hint ranges the filter will attach to each split, for the query size limiter (`queryrange.SplitHintResolver`) |
 | `coarsen.go` | `overlappingSpans`, `hintRangesForSpans`: a sub-request's hint ranges, coarsened to `max_hint_ranges_per_request` |
 | `integration.go` | `WrapMiddleware` / `WrapMiddlewareWithStore` — builds and composes the full stack |
 | `config.go` | `Config`, the `logline.query` section: enable switch, parallelism, timeouts, cache settings, hint range cap |
