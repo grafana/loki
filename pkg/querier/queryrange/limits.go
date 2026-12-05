@@ -333,7 +333,23 @@ func newSplitQuerySizeLimiterMiddleware(
 	})
 }
 
-// getBytesReadForRequest returns the number of bytes that would be read for the query in r.
+// sizeEstimate is the limiter's estimate of the bytes a query reads.
+type sizeEstimate struct {
+	// request is the estimate for the request itself.
+	request uint64
+	// context is the estimate for the query limits context, or 0 when the request has
+	// none.
+	context uint64
+}
+
+// bytes returns the estimate the limit applies to. A query limits context describes the
+// whole query that the client sends in parts, so the larger of the two counts.
+func (e sizeEstimate) bytes() uint64 {
+	return max(e.request, e.context)
+}
+
+// getBytesReadForRequest estimates the bytes that the query in r reads, and the bytes that
+// the query of its query limits context reads.
 // Since the query expression may contain multiple stream matchers, this function sums up the
 // bytes that will be read for each stream.
 // E.g. for the following query:
@@ -356,41 +372,41 @@ func newSplitQuerySizeLimiterMiddleware(
 // splits cover the same range, and the limiter does not split the part of the context range
 // before the lookback start. The estimate does not count a context range that ends before
 // the lookback start.
-func (q *querySizeLimiter) getBytesReadForRequest(ctx context.Context, tenantIDs []string, r queryrangebase.Request) (uint64, error) {
+//
+// An index stats failure returns a zero estimate, so a stats outage does not reject the
+// query.
+func (q *querySizeLimiter) getBytesReadForRequest(ctx context.Context, tenantIDs []string, r queryrangebase.Request) (sizeEstimate, error) {
 	ctx, sp := tracer.Start(ctx, "querySizeLimiter.getBytesReadForRequest")
 	defer sp.End()
 
 	lookbackStart := q.lookbackStart(ctx, tenantIDs)
 
+	var estimate sizeEstimate
 	queryLimitCtx := querylimits.ExtractQueryLimitsContextFromContext(ctx)
-	fullCtxBytes := uint64(0)
 	if queryLimitCtx != nil && queryLimitCtx.Expr != "" && !queryLimitCtx.From.IsZero() && !queryLimitCtx.To.IsZero() {
 		if limitsCtx, ok := withinMaxQueryLookback(*queryLimitCtx, lookbackStart); ok {
 			var err error
-			fullCtxBytes, err = q.getBytesForQueryAndRange(ctx, limitsCtx.Expr, limitsCtx.From, limitsCtx.To, lookbackStart, func() []queryrangebase.Request {
+			estimate.context, err = q.getBytesForQueryAndRange(ctx, limitsCtx.Expr, limitsCtx.From, limitsCtx.To, lookbackStart, func() []queryrangebase.Request {
 				if ctxReq := contextRequest(r, &limitsCtx); ctxReq != nil {
 					return q.split(tenantIDs, ctxReq)
 				}
 				return nil
 			})
 			if err != nil {
-				return 0, nil
+				return sizeEstimate{}, nil
 			}
 		}
 	}
 
-	queryBytes, err := q.getBytesForQueryAndRange(ctx, r.GetQuery(), r.GetStart(), r.GetEnd(), lookbackStart, func() []queryrangebase.Request {
+	var err error
+	estimate.request, err = q.getBytesForQueryAndRange(ctx, r.GetQuery(), r.GetStart(), r.GetEnd(), lookbackStart, func() []queryrangebase.Request {
 		return q.split(tenantIDs, r)
 	})
 	if err != nil {
-		return 0, nil
+		return sizeEstimate{}, nil
 	}
 
-	if fullCtxBytes > queryBytes {
-		return fullCtxBytes, nil
-	}
-
-	return queryBytes, nil
+	return estimate, nil
 }
 
 // split returns the splits that the splitter makes of r, or nil when r is not split.
@@ -538,11 +554,12 @@ func (q *querySizeLimiter) Do(ctx context.Context, r queryrangebase.Request) (qu
 
 	limitFuncCapture := func(id string) int { return q.limitFunc(ctx, id) }
 	if maxBytesRead := validation.SmallestPositiveNonZeroIntPerTenant(tenantIDs, limitFuncCapture); maxBytesRead > 0 {
-		bytesRead, err := q.getBytesReadForRequest(ctx, tenantIDs, r)
+		estimate, err := q.getBytesReadForRequest(ctx, tenantIDs, r)
 		if err != nil {
 			return nil, httpgrpc.Errorf(http.StatusInternalServerError, "Failed to get bytes read stats for query: %s", err.Error())
 		}
 
+		bytesRead := estimate.bytes()
 		statsBytesStr := humanize.IBytes(bytesRead)
 		maxBytesReadStr := humanize.IBytes(uint64(maxBytesRead))
 
