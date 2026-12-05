@@ -1732,6 +1732,17 @@ func TestQuerySizeLimiter_RecheckReturnsCancellation(t *testing.T) {
 			},
 		},
 		{
+			// The lookup failed because the query was canceled, and finished
+			// before the wait saw ctx end.
+			name: "no hints after the query is canceled",
+			resolver: func(cancel context.CancelFunc) SplitHintResolver {
+				return splitHintResolverFunc(func(context.Context, []queryrangebase.Request) ([]SplitHints, bool, error) {
+					cancel()
+					return nil, false, nil
+				})
+			},
+		},
+		{
 			// A canceled gRPC call fails with a status error, not ctx.Err().
 			name: "a canceled hinted stats call",
 			resolver: func(context.CancelFunc) SplitHintResolver {

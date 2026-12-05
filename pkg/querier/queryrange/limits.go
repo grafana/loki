@@ -658,6 +658,10 @@ func (q *querySizeLimiter) recheckWithHints(ctx context.Context, tenantIDs []str
 		splits = []queryrangebase.Request{r}
 	}
 	hints, ok, err := resolver.Resolve(ctx, splits)
+	if err == nil {
+		// A lookup that the cancellation ended reports no hints instead of ctx.Err().
+		err = ctx.Err()
+	}
 	if err != nil || !ok || len(hints) != len(splits) {
 		return estimate, err
 	}
