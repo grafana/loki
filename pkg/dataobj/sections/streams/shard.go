@@ -1,6 +1,7 @@
 package streams
 
 import (
+	"errors"
 	"fmt"
 	"math/bits"
 
@@ -66,6 +67,24 @@ func MustShardLayoutFromBuckets(buckets uint32) ShardLayout {
 	return layout
 }
 
+// ErrMixedShardLayouts reports shard layouts that are not all the same.
+var ErrMixedShardLayouts = errors.New("shard layouts are not all the same")
+
+// CommonShardLayout returns the shard layout that every element of layouts equals. It returns an
+// error if layouts is empty. It returns an error that wraps [ErrMixedShardLayouts] if two layouts
+// differ.
+func CommonShardLayout(layouts []ShardLayout) (ShardLayout, error) {
+	if len(layouts) == 0 {
+		return ShardLayout{}, errors.New("no shard layout")
+	}
+	for _, other := range layouts[1:] {
+		if other != layouts[0] {
+			return ShardLayout{}, fmt.Errorf("%w: %d and %d buckets", ErrMixedShardLayouts, layouts[0].Buckets(), other.Buckets())
+		}
+	}
+	return layouts[0], nil
+}
+
 // Bits returns the number of high hash bits that select a bucket.
 func (l ShardLayout) Bits() int { return int(l.bits) }
 
@@ -111,3 +130,11 @@ func (l ShardLayout) NewSortKey(streamLabels labels.Labels, schemaKey string) So
 // HashRange is an inclusive range of labels.StableHash values. From must not
 // exceed To.
 type HashRange struct{ From, To uint64 }
+
+// Validate returns an error when From exceeds To.
+func (r HashRange) Validate() error {
+	if r.From > r.To {
+		return fmt.Errorf("invalid hash range [%d, %d]", r.From, r.To)
+	}
+	return nil
+}

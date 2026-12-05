@@ -10,11 +10,14 @@ import (
 	"time"
 
 	"github.com/go-kit/log"
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/thanos-io/objstore"
 
 	"github.com/grafana/loki/v3/pkg/dataobj"
 	"github.com/grafana/loki/v3/pkg/dataobj/index"
 	"github.com/grafana/loki/v3/pkg/dataobj/logsobj"
 	"github.com/grafana/loki/v3/pkg/dataobj/metastore"
+	"github.com/grafana/loki/v3/pkg/dataobj/sections/indexpointers"
 	"github.com/grafana/loki/v3/pkg/logproto"
 	"github.com/grafana/loki/v3/pkg/scratch"
 )
@@ -52,12 +55,12 @@ type mockBuilder struct {
 	flushCloser *countingCloser
 }
 
-func (m *mockBuilder) Append(tenant string, stream logproto.Stream, recTime time.Time) error {
+func (m *mockBuilder) Append(stream logproto.Stream, recTime time.Time) error {
 	if err := m.nextErr; err != nil {
 		m.nextErr = nil
 		return err
 	}
-	return m.builder.Append(tenant, stream, recTime)
+	return m.builder.Append(stream, recTime)
 }
 
 func (m *mockBuilder) GetEarliestRecordTime() time.Time {
@@ -85,8 +88,8 @@ func (m *mockBuilder) FlushAndSort(ctx context.Context) (*dataobj.Object, io.Clo
 	return obj, m.flushCloser, nil
 }
 
-func (m *mockBuilder) TimeRanges() []dataobj.TimeRange {
-	return m.builder.TimeRanges()
+func (m *mockBuilder) TimeRange() dataobj.TimeRange {
+	return m.builder.TimeRange()
 }
 
 // A mockCommitter implements the committer interface for tests.
@@ -123,10 +126,10 @@ type mockFlusher struct {
 	// lock, so it must be safe for concurrent use.
 	onFlush func()
 	// builders holds the builder of each Flush call, in call order.
-	builders []builder
+	builders []logsBuilder
 }
 
-func (m *mockFlusher) Flush(_ context.Context, b builder, _ string) (*dataobj.Object, io.Closer, string, error) {
+func (m *mockFlusher) Flush(_ context.Context, b logsBuilder, _ class, _ string) (*dataobj.Object, io.Closer, string, error) {
 	m.mtx.Lock()
 	m.flushes++
 	m.builders = append(m.builders, b)
@@ -166,6 +169,8 @@ type mockIndexer struct {
 	// delay is how long each call sleeps before it indexes. In a synctest
 	// bubble, the sleep advances the fake clock.
 	delay time.Duration
+	// shardBuckets is the shard layout of every successful result.
+	shardBuckets indexpointers.ShardBuckets
 }
 
 func (m *mockIndexer) Index(_ context.Context, obj *dataobj.Object, objPath string) (index.Result, error) {
@@ -180,18 +185,27 @@ func (m *mockIndexer) Index(_ context.Context, obj *dataobj.Object, objPath stri
 		return index.Result{}, err
 	}
 	return index.Result{
-		Path:      "index/" + objPath,
-		TimeRange: dataobj.TimeRange{Tenant: "test"},
+		Path:         "index/" + objPath,
+		TimeRange:    dataobj.TimeRange{Tenant: "test"},
+		ShardBuckets: m.shardBuckets,
 	}, nil
 }
 
 // mockTOCWriter implements the tocWriter interface, recording the entries it
 // was asked to write. It is safe for concurrent use.
 type mockTOCWriter struct {
-	mtx     sync.Mutex
-	paths   []string
-	tenants []string
-	err     error
+	mtx          sync.Mutex
+	paths        []string
+	tenants      []string
+	shardBuckets []indexpointers.ShardBuckets
+	// updates holds the watermark updates of the successful
+	// WriteEntriesWithWatermark calls.
+	updates []metastore.WatermarkUpdate
+	// writes counts the successful WriteEntriesWithWatermark calls, and calls
+	// holds the entry paths of each of them.
+	writes int
+	calls  [][]string
+	err    error
 	// afterWrite, if set, runs after an entry is recorded, letting tests act
 	// between updating the ToC and committing the offset.
 	afterWrite func()
@@ -208,6 +222,27 @@ func (m *mockTOCWriter) WriteEntry(_ context.Context, tenant string, entry metas
 	}
 	m.paths = append(m.paths, entry.Path)
 	m.tenants = append(m.tenants, tenant)
+	m.shardBuckets = append(m.shardBuckets, entry.ShardBuckets)
+	return nil
+}
+
+// WriteEntriesWithWatermark records the entries like WriteEntry and records
+// the update once.
+func (m *mockTOCWriter) WriteEntriesWithWatermark(ctx context.Context, tenant string, entries []metastore.TableOfContentsEntry, update metastore.WatermarkUpdate) error {
+	for _, entry := range entries {
+		if err := m.WriteEntry(ctx, tenant, entry); err != nil {
+			return err
+		}
+	}
+	m.mtx.Lock()
+	defer m.mtx.Unlock()
+	m.updates = append(m.updates, update)
+	m.writes++
+	paths := make([]string, len(entries))
+	for i, entry := range entries {
+		paths[i] = entry.Path
+	}
+	m.calls = append(m.calls, paths)
 	return nil
 }
 
@@ -221,7 +256,7 @@ type mockFlushCommitter struct {
 	lastOffset       int64
 }
 
-func (m *mockFlushCommitter) Flush(_ context.Context, builders []builder, reason string, offset int64) error {
+func (m *mockFlushCommitter) Flush(_ context.Context, builders []*tocScopedBuilders, reason string, offset int64) error {
 	m.flushes++
 	m.lastBuilderCount = len(builders)
 	m.lastReason = reason
@@ -240,7 +275,7 @@ type gatedFlushCommitter struct {
 	mtx        sync.Mutex
 	offsets    []int64
 	reasons    []string
-	builders   [][]builder
+	builders   [][]*tocScopedBuilders
 	running    int
 	maxRunning int
 }
@@ -249,7 +284,7 @@ func newGatedFlushCommitter() *gatedFlushCommitter {
 	return &gatedFlushCommitter{results: make(chan error)}
 }
 
-func (m *gatedFlushCommitter) Flush(ctx context.Context, builders []builder, reason string, offset int64) error {
+func (m *gatedFlushCommitter) Flush(ctx context.Context, builders []*tocScopedBuilders, reason string, offset int64) error {
 	m.mtx.Lock()
 	m.offsets = append(m.offsets, offset)
 	m.reasons = append(m.reasons, reason)
@@ -287,7 +322,7 @@ func (m *gatedFlushCommitter) startedReasons() []string {
 }
 
 // startedBuilders returns the builders of the flushes that started, in order.
-func (m *gatedFlushCommitter) startedBuilders() [][]builder {
+func (m *gatedFlushCommitter) startedBuilders() [][]*tocScopedBuilders {
 	m.mtx.Lock()
 	defer m.mtx.Unlock()
 	return slices.Clone(m.builders)
@@ -308,7 +343,7 @@ func (m *gatedFlushCommitter) maxConcurrentFlushes() int {
 type testBuilderFactory struct {
 	metrics *logsobj.BuilderMetrics
 	// created counts how many builders have been handed out. Tests use it to
-	// assert that builders are reused per scope rather than recreated.
+	// assert that builders are reused per ToC rather than recreated.
 	created int
 	// failAt, when non-negative, makes NewBuilder fail once created reaches
 	// this value. A value of -1 (the default) never fails.
@@ -319,12 +354,12 @@ func newTestBuilderFactory() *testBuilderFactory {
 	return &testBuilderFactory{metrics: logsobj.NewBuilderMetrics(), failAt: -1}
 }
 
-func (f *testBuilderFactory) NewBuilder() (*logsobj.Builder, error) {
+func (f *testBuilderFactory) NewBuilder(tenant string) (*logsobj.Builder, error) {
 	if f.failAt >= 0 && f.created >= f.failAt {
 		return nil, errors.New("boom")
 	}
 	f.created++
-	return logsobj.NewBuilder(testBuilderCfg, scratch.NewMemory(), f.metrics, log.NewNopLogger(), logsobj.NoTenantOverrides{})
+	return logsobj.NewBuilder(tenant, testBuilderCfg, scratch.NewMemory(), f.metrics, log.NewNopLogger(), logsobj.NoTenantOverrides{})
 }
 
 // mockMultiBuilder wraps the production [MultiObjectBuilder] so processor
@@ -352,25 +387,25 @@ type fixedCountMultiBuilder struct {
 
 var _ multiBuilder = (*fixedCountMultiBuilder)(nil)
 
-func (m *fixedCountMultiBuilder) Append(tenant string, stream logproto.Stream, recTime time.Time) error {
+func (m *fixedCountMultiBuilder) Append(ctx context.Context, tenant string, stream logproto.Stream, recTime time.Time, offset int64) (AppendResult, error) {
 	m.appends++
-	return m.MultiObjectBuilder.Append(tenant, stream, recTime)
+	return m.MultiObjectBuilder.Append(ctx, tenant, stream, recTime, offset)
 }
 
 func (m *fixedCountMultiBuilder) IsFull() bool {
 	return m.appends >= m.fullAfter
 }
 
-func (m *fixedCountMultiBuilder) Reset() {
+func (m *fixedCountMultiBuilder) Reset(flushOffset int64) {
 	m.appends = 0
-	m.MultiObjectBuilder.Reset()
+	m.MultiObjectBuilder.Reset(flushOffset)
 }
 
-// newTestMultiBuilder returns a multiBuilder backed by real per-scope
+// newTestMultiBuilder returns a multiBuilder backed by real per-ToC
 // builders, suitable for driving the processor in tests.
 func newTestMultiBuilder() *mockMultiBuilder {
 	return &mockMultiBuilder{
-		MultiObjectBuilder: NewMultiObjectBuilder(newTestBuilderFactory(), int(testBuilderCfg.TargetObjectSize)),
+		MultiObjectBuilder: NewMultiObjectBuilder(newTestBuilderFactory(), int(testBuilderCfg.TargetObjectSize), newTestWatermarks(), testOverrides{}),
 	}
 }
 
@@ -391,4 +426,10 @@ type failureUploader struct{}
 
 func (f *failureUploader) Upload(_ context.Context, _ *dataobj.Object) (string, error) {
 	return "", errors.New("mock error")
+}
+
+// newTestWatermarks returns a watermarkCache that reads ToCs from an empty
+// in-memory bucket, so no ToC holds a watermark.
+func newTestWatermarks() *watermarkCache {
+	return newWatermarkCache("test-topic", 0, objstore.NewInMemBucket(), NewWatermarkMetrics(prometheus.NewRegistry()))
 }

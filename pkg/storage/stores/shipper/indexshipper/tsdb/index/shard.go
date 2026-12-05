@@ -4,6 +4,9 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"math/bits"
+	"strconv"
+	"strings"
 
 	"github.com/prometheus/common/model"
 )
@@ -58,6 +61,10 @@ func (shard ShardAnnotation) String() string {
 	return fmt.Sprintf(ShardLabelFmt, shard.Shard, shard.Of)
 }
 
+func (shard ShardAnnotation) IsSharded() bool {
+	return shard.Of > 1
+}
+
 func (shard ShardAnnotation) RequiredBits() uint64 {
 	// The minimum number of bits required to represent shard.Of
 	return uint64(math.Log2(float64(shard.Of)))
@@ -80,6 +87,30 @@ func (shard ShardAnnotation) Validate() error {
 	return nil
 }
 
+// ParseShardString parses a shard in the ShardLabelFmt form `<x>_of_<K>`. K
+// must be a power of two and x < K.
+func ParseShardString(s string) (ShardAnnotation, error) {
+	parts := strings.Split(s, "_of_")
+	if len(parts) != 2 {
+		return ShardAnnotation{}, fmt.Errorf("invalid shard %q: want <shard>_of_<factor>", s)
+	}
+	x, err := strconv.ParseUint(parts[0], 10, 32)
+	if err != nil {
+		return ShardAnnotation{}, fmt.Errorf("invalid shard %q: %w", s, err)
+	}
+	of, err := strconv.ParseUint(parts[1], 10, 32)
+	if err != nil {
+		return ShardAnnotation{}, fmt.Errorf("invalid factor %q: %w", s, err)
+	}
+	if bits.OnesCount64(of) != 1 {
+		return ShardAnnotation{}, fmt.Errorf("invalid shard %q: factor must be a power of two", s)
+	}
+	if x >= of {
+		return ShardAnnotation{}, fmt.Errorf("invalid shard %q: shard must be below the factor", s)
+	}
+	return NewShard(uint32(x), uint32(of)), nil
+}
+
 // GetFromThrough shows the [minimum, maximum) fingerprints. If there is no maximum
 // fingerprint (for example the last shard), math.MaxUint64 is used as the maximum.
 func (shard ShardAnnotation) GetFromThrough() (model.Fingerprint, model.Fingerprint) {
@@ -90,4 +121,22 @@ func (shard ShardAnnotation) GetFromThrough() (model.Fingerprint, model.Fingerpr
 		return from, model.Fingerprint(math.MaxUint64)
 	}
 	return from, model.Fingerprint(shard.Shard+1) << (64 - requiredBits)
+}
+
+// FingerprintRangesOverlap checks half-open ranges. An upper bound of MaxUint64
+// is inclusive.
+func FingerprintRangesOverlap(aFrom, aThrough, bFrom, bThrough model.Fingerprint) bool {
+	if aThrough != math.MaxUint64 {
+		if aFrom >= aThrough {
+			return false
+		}
+		aThrough--
+	}
+	if bThrough != math.MaxUint64 {
+		if bFrom >= bThrough {
+			return false
+		}
+		bThrough--
+	}
+	return aFrom <= aThrough && bFrom <= bThrough && aFrom <= bThrough && bFrom <= aThrough
 }

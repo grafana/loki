@@ -15,15 +15,11 @@ type ChunkMeta struct {
 
 	MinTime, MaxTime int64
 
-	// IngestedAt is the time the chunk was ingested into storage, stamped at flush
-	// time (not the time the original log lines were received). It is recorded only
-	// for backfilled chunks — those whose stream carries the __backfill__="true"
-	// label — and is zero for all other (live) chunks. In TSDB FormatV4 it is
-	// encoded as a day-precision delta against MaxTime, rounded up to the next UTC
-	// day boundary so retention measured from ingestion never expires a chunk early.
-	//
-	// It is also zero when the index version predates FormatV4 and does not carry
-	// this field.
+	// IngestedAt is the time the chunk was ingested (as opposed to the timestamps of its log
+	// lines): the highest timestamp of the Kafka records that fed it. It is recorded only for
+	// backfilled chunks (streams with __backfill__="true" label) ingested from Kafka.
+	// In TSDB FormatV4 it is encoded as a day-precision delta against MaxTime, rounded up to
+	// the next UTC day boundary so retention measured from ingestion never expires a chunk early.
 	//
 	// Example: MaxTime is 2026-01-10 14:30 UTC and the chunk was ingested on
 	// 2026-01-12 08:00 UTC. The ingestion time rounds up to 2026-01-13 00:00 UTC
@@ -264,6 +260,21 @@ const DefaultMaxChunksToBypassMarkerLookup = 64
 
 type chunkPageMarkers []chunkPageMarker
 
+// ChunkFilter selects the chunks of the series with fingerprint fp by time.
+// Bounds are inclusive milliseconds.
+type ChunkFilter interface {
+	// Overlaps reports whether some chunk within [minT, maxT] may be included.
+	Overlaps(fp uint64, minT, maxT int64) bool
+	// Covers reports whether every chunk within [minT, maxT] is included.
+	Covers(fp uint64, minT, maxT int64) bool
+}
+
+// filterIncludes reports whether filter includes a chunk of the series with
+// fingerprint fp. A nil filter includes every chunk.
+func filterIncludes(filter ChunkFilter, fp uint64, minT, maxT int64) bool {
+	return filter == nil || filter.Overlaps(fp, minT, maxT)
+}
+
 type ChunkStats struct {
 	Chunks, KB, Entries uint64
 }
@@ -279,4 +290,12 @@ func (cs *ChunkStats) AddChunk(chk *ChunkMeta, from, through int64) {
 	kb := uint32(float64(chk.KB) * factor)
 	entries := uint32(float64(chk.Entries) * factor)
 	cs.addRaw(1, kb, entries)
+}
+
+// Stats returns the number, KB and lines of the chunk entries in c.
+func (c ChunkMetas) Stats() (s ChunkStats) {
+	for _, chk := range c {
+		s.addRaw(1, chk.KB, chk.Entries)
+	}
+	return s
 }

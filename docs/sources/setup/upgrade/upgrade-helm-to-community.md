@@ -13,9 +13,9 @@ keywords:
 
 # Upgrade from the Loki Helm chart to the Community Helm chart
 
-The Loki Helm chart has moved from the [Loki repository](https://github.com/grafana/loki) to the [Grafana Community Helm Charts repository](https://github.com/grafana-community/helm-charts). Chart version 6.55.0 (appVersion 3.6.7) was the last release from the Loki repository. Chart version 18.7.6 (appVersion 3.7.6) is the current release from the community repository at the time this topic was published.
+The Loki Helm chart has moved from the [Loki repository](https://github.com/grafana/loki) to the [Grafana Community Helm Charts repository](https://github.com/grafana-community/helm-charts). Chart version 6.55.0 (appVersion 3.6.7) was the last release from the Loki repository. Chart version 21.6.5 (appVersion 3.7.11) is the current release from the community repository at the time this topic was last updated.
 
-This guide walks you through upgrading from 6.55.0 to the current community chart version, which spans twelve major chart versions (7 through 18), each with breaking changes.
+This guide walks you through upgrading from 6.55.0 to the current community chart version, which spans fifteen major chart versions (7 through 21), each with breaking changes.
 
 {{< admonition type="warning" >}}
 Grafana Enterprise Logs (GEL) support was removed from the community chart in version 8.0.0. If you are a GEL user, **do not migrate** to the community chart. The `grafana/loki` chart remains available for GEL users.
@@ -55,13 +55,13 @@ New location for 7.x and later from the community repository:
 ```bash
 helm repo add grafana-community https://grafana-community.github.io/helm-charts
 helm repo update
-helm upgrade <RELEASE_NAME> grafana-community/loki -f values.yaml --version 18.7.6
+helm upgrade <RELEASE_NAME> grafana-community/loki -f values.yaml --version 21.6.5
 ```
 
 Or if you are using OCI for 7.x and later:
 
 ```bash
-helm upgrade <RELEASE_NAME> oci://ghcr.io/grafana-community/helm-charts/loki -f values.yaml --version 18.7.6
+helm upgrade <RELEASE_NAME> oci://ghcr.io/grafana-community/helm-charts/loki -f values.yaml --version 21.6.5
 ```
 
 ## Update your values file for breaking changes
@@ -391,14 +391,18 @@ If you did not set any `loki.annotations`, `loki.serviceAnnotations`, or `loki.s
 
 ### 16.x to 17.0: Built-in MinIO subchart deprecated
 
-The built-in MinIO subchart is officially deprecated and **will be removed on 2026-10-31**. Setting `minio.enabled=true` now fails chart rendering unless the workaround `ignoreMinioDeprecation: true` is also set.
+The built-in MinIO subchart was deprecated in this release. Setting `minio.enabled=true` failed chart rendering unless the workaround `ignoreMinioDeprecation: true` was also set.
+
+{{< admonition type="note" >}}
+The workaround period has ended. The MinIO subchart, the `minio:` values block, and `ignoreMinioDeprecation` have been removed entirely in chart 20.0.0. If you are upgrading from 16.x or earlier directly to chart 20.0.0 or later, complete the migration steps below before upgrading past chart 19.x. See [19.x to 20.0](#19x-to-200-built-in-minio-subchart-removed) for details on the final removal.
+{{< /admonition >}}
 
 #### Temporary workaround (not for new deployments)
 
-If you need to continue using the built-in MinIO subchart temporarily while you plan a migration:
+If you need to continue using the built-in MinIO subchart temporarily while you plan a migration, this workaround is valid on chart versions 17.x through 19.x only:
 
 ```yaml
-ignoreMinioDeprecation: true  # Remove before 2026-10-31
+ignoreMinioDeprecation: true  # Valid on chart 17.x-19.x only; removed in chart 20.0.0
 minio:
   enabled: true
 ```
@@ -579,6 +583,101 @@ Recording rule `record:` names now use the `cluster_job:`, `cluster_job_route:`,
 
 Dashboards are now generated into individual ConfigMap resources (one per dashboard) instead of a single ConfigMap containing all dashboards. If you reference the dashboard ConfigMap by name in any tooling or GitOps manifests, update those references.
 
+### 18.x to 19.0: Headless service labels and annotations separated
+
+Headless services no longer inherit labels and annotations from the primary service. New `.Values.loki.service.headlessService`, `.Values.defaults.service.headlessService`, and `.Values.<component>.service.headlessService` blocks have been introduced for headless service metadata.
+
+If your headless services relied on annotations from `loki.serviceAnnotations`, `defaults.service.annotations`, or `<component>.service.annotations`, those annotations are now only applied to the primary service.
+
+To continue applying the same annotations to both the primary and headless service, copy them into the corresponding `headlessService` block:
+
+Before (18.x):
+
+```yaml
+loki:
+  serviceAnnotations:
+    prometheus.io/scrape: "true"
+```
+
+After (19.x):
+
+```yaml
+loki:
+  serviceAnnotations:
+    prometheus.io/scrape: "true"
+  service:
+    headlessService:
+      annotations:
+        prometheus.io/scrape: "true"
+```
+
+The same applies to labels (`loki.serviceLabels` / `defaults.service.labels` / `<component>.service.labels`).
+
+{{< admonition type="note" >}}
+Starting in chart 19.3.0 ([#809](https://github.com/grafana-community/helm-charts/pull/809)), pod templates no longer carry `helm.sh/chart` or `app.kubernetes.io/version` labels. This prevents unnecessary pod rollouts on every chart version bump. If you group metrics by the pod-level `app.kubernetes.io/version` label, use the object-level label instead, or add the value you need through `commonLabels` or a component `podLabels` block.
+{{< /admonition >}}
+
+### 19.x to 20.0: Built-in MinIO subchart removed
+
+The `minio` dependency, the `minio:` values block, `ignoreMinioDeprecation`, and the `loki.minio` template helper have been removed entirely. Setting `minio.enabled: true` no longer has any effect. The values schema also now forbids unknown top-level keys (`additionalProperties: false`). Any leftover `minio:` or `ignoreMinioDeprecation:` key in your values file causes `helm install`, `helm upgrade`, or `helm template` to fail with an error similar to:
+
+```text
+values don't meet the specifications of the schema(s) in the following chart(s):
+loki:
+- additional properties 'minio' not allowed
+```
+
+{{< admonition type="caution" >}}
+If you are still using the built-in MinIO subchart on chart 19.x, complete your migration to external object storage before upgrading to chart 20.0.0 or later. Follow the migration steps in [16.x to 17.0](#16x-to-170-built-in-minio-subchart-deprecated), and wait until the retention window for existing MinIO data has elapsed before upgrading past chart 19.x.
+{{< /admonition >}}
+
+**Before (chart 19.x, using the deprecated workaround):**
+
+```yaml
+ignoreMinioDeprecation: true
+minio:
+  enabled: true
+```
+
+**After (chart 20.0.0 or later):**
+
+Remove the `minio:` and `ignoreMinioDeprecation` keys entirely, and configure an external object storage backend:
+
+```yaml
+loki:
+  storage:
+    type: s3
+    bucketNames:
+      chunks: FIXME
+      ruler: FIXME
+    s3:
+      endpoint: FIXME
+      accessKeyId: FIXME
+      secretAccessKey: FIXME
+```
+
+Replace the `FIXME` placeholders with your own S3-compatible endpoint and credentials, or configure GCS or Azure Blob Storage instead. For more information, see [Configure storage](https://grafana.com/docs/loki/<LOKI_VERSION>/setup/install/helm/configure-storage/).
+
+### 20.x to 21.0: Rollout operator webhook failure policy
+
+`rollout_operator.webhooks.failurePolicy` now defaults to `Fail` instead of `Ignore`, matching the rollout-operator chart. Previously, when the rollout-operator was unreachable or a webhook call timed out, the API server skipped its webhooks, so ingesters could be scaled down without preparing for shutdown.
+
+Who is affected: installations with `rollout_operator.enabled: true` that do not set `rollout_operator.webhooks.failurePolicy` explicitly. While the rollout-operator is unreachable, StatefulSet updates in the release namespace (including `helm upgrade` and HPA/KEDA scaling) and pod evictions (for example `kubectl drain`) are now rejected instead of allowed.
+
+No action is needed if the rollout-operator runs reliably. To keep the previous behavior, set:
+
+```yaml
+rollout_operator:
+  webhooks:
+    failurePolicy: Ignore
+```
+
+The new `ingester.zoneAwareReplication.zone[A-C].prepareDownscale`, `noDownscale`, and `downscaleLeader` values are opt-in and do not change the rendered manifests by default.
+
+{{< admonition type="note" >}}
+Starting in chart 20.0.3 ([#941](https://github.com/grafana-community/helm-charts/pull/941)), the memberlist Service only selects components that always run a memberlist listener. `query-frontend`, `query-scheduler`, `index-gateway`, the bloom components, and `overrides-exporter` no longer carry the `app.kubernetes.io/part-of: memberlist` pod label. If you run custom NetworkPolicies that allow port 7946 only between pods labeled `app.kubernetes.io/part-of: memberlist`, also allow components that listen conditionally: `query-frontend` and `query-scheduler` with `loki.query_scheduler.use_scheduler_ring`, `index-gateway` and bloom components with `loki.index_gateway.mode: ring`, and all components with `loki.ui.enabled`.
+{{< /admonition >}}
+
 ## Review additional deprecations
 
 Several per-component fields have been deprecated in favor of unified blocks. These deprecated per-component service fields apply to indexGateway, compactor, and others.
@@ -607,7 +706,7 @@ global:
 ```
 
 {{< admonition type="note" >}}
-As of chart 18.3.0, `singleBinary.persistence.enableStatefulSetAutoDeletePVC` defaults to `false` (it defaulted to `true` before). Since you're upgrading straight to 18.7.6, your deployment starts on the new default: persistent volume claims (PVCs) for the single binary StatefulSet are retained, not automatically deleted, when the StatefulSet is deleted or scaled down. If you rely on the old auto-delete behavior, set `singleBinary.persistence.enableStatefulSetAutoDeletePVC: true` explicitly in your values file.
+As of chart 18.3.0, `singleBinary.persistence.enableStatefulSetAutoDeletePVC` defaults to `false` (it defaulted to `true` before). Since you're upgrading straight to 21.6.5, your deployment starts on the new default: persistent volume claims (PVCs) for the single binary StatefulSet are retained, not automatically deleted, when the StatefulSet is deleted or scaled down. If you rely on the old auto-delete behavior, set `singleBinary.persistence.enableStatefulSetAutoDeletePVC: true` explicitly in your values file.
 {{< /admonition >}}
 
 ## Perform the upgrade
@@ -617,7 +716,7 @@ After updating your values file, run the upgrade:
 ```bash
 helm upgrade <RELEASE_NAME> grafana-community/loki \
   -f your-updated-values.yaml \
-  --version 18.7.6
+  --version 21.6.5
 ```
 
 Or using OCI:
@@ -625,7 +724,7 @@ Or using OCI:
 ```bash
 helm upgrade <RELEASE_NAME> oci://ghcr.io/grafana-community/helm-charts/loki \
   -f your-updated-values.yaml \
-  --version 18.7.6
+  --version 21.6.5
 ```
 
 ### Verify the upgrade
@@ -692,13 +791,14 @@ After a successful upgrade:
 
 **Fix:** Replace `persistence.ephemeralDataVolume.enabled: true` with `persistence.enabled: true` and `persistence.type: ephemeral`, and move all nested fields directly under `persistence` as described in [12.x to 13.0](#12x-to-130-ephemeral-volume-persistence-flattened).
 
-### `minio.enabled=true` fails chart rendering
+### `minio.enabled=true` fails chart rendering, or `additional properties 'minio' not allowed`
 
-**Cause:** The built-in MinIO subchart was deprecated in 17.0.0. Setting `minio.enabled=true` without `ignoreMinioDeprecation: true` causes chart rendering to fail with the error:
+**Cause:** The built-in MinIO subchart was deprecated in 17.0.0 and removed entirely in 20.0.0.
 
-`The Loki chart builtin MinIO dependency is deprecated and will be removed 2026-10-31.`
+- On chart 17.x through 19.x, setting `minio.enabled=true` without `ignoreMinioDeprecation: true` causes chart rendering to fail with the error: `The Loki chart builtin MinIO dependency is deprecated and will be removed 2026-10-31.`
+- On chart 20.0.0 or later, the `minio` and `ignoreMinioDeprecation` keys no longer exist. Any leftover `minio:` or `ignoreMinioDeprecation:` key in your values file causes Helm to reject the values with `additional properties 'minio' not allowed`.
 
-**Fix:** Either set `ignoreMinioDeprecation: true` as a temporary workaround while you plan a migration, or migrate to an external object storage backend. See [16.x to 17.0](#16x-to-170-built-in-minio-subchart-deprecated) for migration steps.
+**Fix:** On chart 20.0.0 or later, the only fix is to remove the `minio:` and `ignoreMinioDeprecation` keys and migrate to an external object storage backend. See [19.x to 20.0](#19x-to-200-built-in-minio-subchart-removed) for details. Users still on chart 17.x through 19.x can use `ignoreMinioDeprecation: true` as a temporary workaround while they plan a migration; see [16.x to 17.0](#16x-to-170-built-in-minio-subchart-deprecated) for migration steps.
 
 ### Monitoring values rejected or dashboards missing after upgrade to 18.x
 
@@ -727,6 +827,18 @@ After a successful upgrade:
 **Cause:** The `loki-canary` workload no longer inherits metadata from the shared `loki.*` pod template values. Settings such as `loki.annotations` and `loki.serviceAnnotations` are no longer applied to the canary.
 
 **Fix:** Move canary-specific metadata to the `lokiCanary.*` section as described in [15.x to 16.0](#15x-to-160-loki-canary-pod-template-isolated).
+
+### Headless services missing annotations after upgrade to 19.x
+
+**Cause:** Headless services no longer inherit annotations from `loki.serviceAnnotations`, `defaults.service.annotations`, or `<component>.service.annotations` as of chart 19.0.0.
+
+**Fix:** Copy the annotations you need on headless services into the corresponding `.headlessService.annotations` block. See [18.x to 19.0](#18x-to-190-headless-service-labels-and-annotations-separated).
+
+### StatefulSet updates or pod evictions rejected after upgrade to 21.x
+
+**Cause:** `rollout_operator.webhooks.failurePolicy` changed from `Ignore` to `Fail` in chart 21.0.0. While the rollout-operator is unreachable, the API server rejects StatefulSet updates and pod evictions.
+
+**Fix:** Ensure the rollout-operator is running and healthy. To revert to the previous behavior, set `rollout_operator.webhooks.failurePolicy: Ignore`. See [20.x to 21.0](#20x-to-210-rollout-operator-webhook-failure-policy).
 
 ## Further reading
 

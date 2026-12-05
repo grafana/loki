@@ -1,3 +1,64 @@
+# Release (2026-12-01.2)
+
+## General Highlights
+* **Dependency Update**: Updated to the latest SDK module versions
+
+## Module Highlights
+* `github.com/aws/smithy-go`: v1.28.13
+  * **Bug Fix**: Return a generic API error instead of a deserialization error when a query or restXml error response has an empty body.
+
+# Release (2026-12-01)
+
+## General Highlights
+* **Dependency Update**: Updated to the latest SDK module versions
+
+## Module Highlights
+* `github.com/aws/smithy-go`: v1.28.12
+  * **Bug Fix**: Fix a panic in rpcv2 when a response for an operation with no output has a non-empty body.
+  * **Bug Fix**: Fix rpcv2Cbor deserialization of indefinite-length byte strings.
+  * **Bug Fix**: Fix testing.CompareCBOR rejecting floats and epoch timestamps that use a different but equivalent numeric encoding.
+
+# Release (2026-11-27)
+
+## General Highlights
+* **Dependency Update**: Updated to the latest SDK module versions
+
+## Module Highlights
+* `github.com/aws/smithy-go`: v1.28.11
+  * **Bug Fix**: Fix JSON blob test error comparison on Go 1.27.
+
+# Release (2026-11-24)
+
+## General Highlights
+* **Dependency Update**: Updated to the latest SDK module versions
+
+## Module Highlights
+* `github.com/aws/smithy-go`: v1.28.10
+  * **Bug Fix**: Reduce JSON blob deserialization CPU time and allocations by decoding unescaped base64 directly from the input.
+  * **Bug Fix**: Return an error when encoding an event stream message too long for its 32-bit length field instead of writing a truncated length.
+  * **Bug Fix**: Validate event stream message prelude lengths when decoding.
+
+# Release (2026-11-09)
+
+## General Highlights
+* **Dependency Update**: Updated to the latest SDK module versions
+
+## Module Highlights
+* `github.com/aws/smithy-go`: v1.28.9
+  * **Bug Fix**: Fix schema serde serializing struct members marked with the SDK-internal NoSerialize trait.
+  * **Bug Fix**: Fix unions inside lists and maps being serialized with the wrong element names or keys under schema serde for awsQuery and XML protocols.
+* `github.com/aws/smithy-go/aws-http-auth`: [v1.2.2](aws-http-auth/CHANGELOG.md#v122-2026-11-09)
+  * **Bug Fix**: Sort canonical query parameters after URI-encoding them, as required by SigV4.
+
+# Release (2026-11-03)
+
+## General Highlights
+* **Dependency Update**: Updated to the latest SDK module versions
+
+## Module Highlights
+* `github.com/aws/smithy-go`: v1.28.8
+  * **Bug Fix**: Preserve the exact value of numbers in JSON codec instead of automatically parsing to float64.
+
 # Release (2026-10-27)
 
 ## General Highlights

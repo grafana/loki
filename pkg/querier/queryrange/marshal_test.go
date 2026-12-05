@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/grafana/dskit/user"
+	"github.com/prometheus/common/model"
 	"github.com/prometheus/prometheus/promql"
 	"github.com/stretchr/testify/require"
 
@@ -126,27 +127,86 @@ func TestQueryRequestWrapUnwrap_EncodingFlags(t *testing.T) {
 
 func TestQueryRequestWrapUnwrap_HintRanges(t *testing.T) {
 	start := time.Date(2026, 9, 17, 12, 0, 0, 0, time.UTC)
-	req := &LokiRequest{
-		Query:   `{app="a"} |= "error"`,
-		StartTs: start,
-		EndTs:   start.Add(time.Hour),
-		HintRanges: []logproto.HintTimeRange{
-			{Start: start.Add(5 * time.Minute), End: start.Add(6 * time.Minute)},
-			{Start: start.Add(30 * time.Minute), End: start.Add(32 * time.Minute)},
-		},
+	hintRanges := []logproto.HintTimeRange{
+		{Start: start.Add(5 * time.Minute), End: start.Add(6 * time.Minute)},
+		{Start: start.Add(30 * time.Minute), End: start.Add(32 * time.Minute), DocumentShard: 17, DocumentShardBits: 5},
 	}
 	ctx := user.InjectOrgID(context.Background(), "fake")
 
-	wrapped, err := (Codec{}).QueryRequestWrap(ctx, req)
-	require.NoError(t, err)
-	data, err := wrapped.Marshal()
-	require.NoError(t, err)
+	for _, tc := range []struct {
+		name string
+		req  queryrangebase.Request
+	}{
+		{
+			name: "range",
+			req: &LokiRequest{
+				Query:      `{app="a"} |= "error"`,
+				StartTs:    start,
+				EndTs:      start.Add(time.Hour),
+				HintRanges: hintRanges,
+			},
+		},
+		{
+			name: "instant",
+			req: &LokiInstantRequest{
+				Query:      `sum(count_over_time({app="a"} |= "error" [1h]))`,
+				TimeTs:     start.Add(time.Hour),
+				HintRanges: hintRanges,
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			wrapped, err := (Codec{}).QueryRequestWrap(ctx, tc.req)
+			require.NoError(t, err)
+			data, err := wrapped.Marshal()
+			require.NoError(t, err)
 
-	var decoded QueryRequest
-	require.NoError(t, decoded.Unmarshal(data))
-	unwrapped, _, err := (Codec{}).QueryRequestUnwrap(context.Background(), &decoded)
-	require.NoError(t, err)
-	require.Equal(t, req.HintRanges, unwrapped.(*LokiRequest).HintRanges)
+			var decoded QueryRequest
+			require.NoError(t, decoded.Unmarshal(data))
+			unwrapped, _, err := (Codec{}).QueryRequestUnwrap(context.Background(), &decoded)
+			require.NoError(t, err)
+			require.IsType(t, tc.req, unwrapped)
+			require.Equal(t, hintRanges, unwrapped.(interface {
+				GetHintRanges() []logproto.HintTimeRange
+			}).GetHintRanges())
+		})
+	}
+}
+
+func TestQueryRequestWrapUnwrap_IndexStatsHintRanges(t *testing.T) {
+	start := time.Date(2026, 9, 17, 12, 0, 0, 0, time.UTC)
+	ctx := user.InjectOrgID(context.Background(), "fake")
+
+	for _, tc := range []struct {
+		name  string
+		hints *logproto.HintTimeRanges
+	}{
+		{name: "nil", hints: nil},
+		{name: "empty", hints: &logproto.HintTimeRanges{}},
+		{name: "with ranges", hints: &logproto.HintTimeRanges{Ranges: []logproto.HintTimeRange{
+			{Start: start.Add(5 * time.Minute), End: start.Add(6 * time.Minute)},
+			{Start: start.Add(30 * time.Minute), End: start.Add(32 * time.Minute)},
+		}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := &logproto.IndexStatsRequest{
+				From:       model.TimeFromUnixNano(start.UnixNano()),
+				Through:    model.TimeFromUnixNano(start.Add(time.Hour).UnixNano()),
+				Matchers:   `{app="a"}`,
+				HintRanges: tc.hints,
+			}
+			wrapped, err := (Codec{}).QueryRequestWrap(ctx, req)
+			require.NoError(t, err)
+			data, err := wrapped.Marshal()
+			require.NoError(t, err)
+
+			var decoded QueryRequest
+			require.NoError(t, decoded.Unmarshal(data))
+			unwrapped, _, err := (Codec{}).QueryRequestUnwrap(context.Background(), &decoded)
+			require.NoError(t, err)
+			require.Equal(t, tc.hints, unwrapped.(*logproto.IndexStatsRequest).HintRanges)
+		})
+	}
 }
 
 func TestQueryRequestWrapUnwrap_DataObjOptions(t *testing.T) {

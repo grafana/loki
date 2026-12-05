@@ -19,7 +19,6 @@ import (
 
 	"github.com/c2h5oh/datasize"
 	"github.com/go-kit/log"
-	"github.com/gogo/status"
 	"github.com/grafana/dskit/flagext"
 	"github.com/grafana/dskit/httpgrpc"
 	"github.com/grafana/dskit/kv"
@@ -37,10 +36,8 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/twmb/franz-go/pkg/kgo"
 	"google.golang.org/grpc"
-	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/health/grpc_health_v1"
 
-	"github.com/grafana/loki/v3/pkg/distributor/shardstreams"
 	"github.com/grafana/loki/v3/pkg/ingester"
 	"github.com/grafana/loki/v3/pkg/ingester/client"
 	"github.com/grafana/loki/v3/pkg/kafka"
@@ -99,25 +96,22 @@ func TestDistributor(t *testing.T) {
 			expectedErrors: []error{httpgrpc.Errorf(http.StatusTooManyRequests, validation.RateLimitedErrorMsg, "test", ingestionRateLimit, 100, 100*lineSize)},
 		},
 		{
-			lines:            100,
-			streams:          1,
-			maxLineSize:      1,
-			expectedResponse: success,
-			expectedErrors:   []error{httpgrpc.Errorf(http.StatusBadRequest, "100 errors like: %s", fmt.Sprintf(validation.LineTooLongErrorMsg, 1, "{foo=\"bar\"}", 10))},
+			lines:          100,
+			streams:        1,
+			maxLineSize:    1,
+			expectedErrors: []error{httpgrpc.Errorf(http.StatusBadRequest, "100 errors like: %s", fmt.Sprintf(validation.LineTooLongErrorMsg, 1, "{foo=\"bar\"}", 10))},
 		},
 		{
-			lines:            100,
-			streams:          1,
-			mangleLabels:     1,
-			expectedResponse: success,
-			expectedErrors:   []error{httpgrpc.Errorf(http.StatusBadRequest, validation.InvalidLabelsErrorMsg, "{ab\"", "1:4: parse error: unterminated quoted string")},
+			lines:          100,
+			streams:        1,
+			mangleLabels:   1,
+			expectedErrors: []error{httpgrpc.Errorf(http.StatusBadRequest, validation.InvalidLabelsErrorMsg, "{ab\"", "1:4: parse error: unterminated quoted string")},
 		},
 		{
-			lines:            10,
-			streams:          2,
-			mangleLabels:     1,
-			maxLineSize:      1,
-			expectedResponse: success,
+			lines:        10,
+			streams:      2,
+			mangleLabels: 1,
+			maxLineSize:  1,
 			expectedErrors: []error{
 				httpgrpc.Errorf(http.StatusBadRequest, ""),
 				fmt.Errorf("1 errors like: %s", fmt.Sprintf(validation.InvalidLabelsErrorMsg, "{ab\"", "1:4: parse error: unterminated quoted string")),
@@ -612,6 +606,10 @@ func Test_PushInternalRequest(t *testing.T) {
 			ing := &mockIngester{}
 			distributors, _ := prepare(t, 1, 3, limits, func(_ string) (ring_client.PoolClient, error) { return ing, nil })
 			d := distributors[0]
+			// The tee sees the streams handed to the write path with their nested structure, which
+			// the ingesters' flat push requests do not keep.
+			tee := &mockTee{}
+			d.tee = tee
 
 			req := &logproto.InternalPushRequest{Streams: []logproto.InternalStreamAdapter{{
 				Labels: `{job="internal"}`, ResourceLogs: tc.groups,
@@ -625,13 +623,16 @@ func Test_PushInternalRequest(t *testing.T) {
 
 			got := ing.Peek()
 			if len(tc.want) == 0 {
-				require.Empty(t, req.Streams)
+				require.Empty(t, tee.duplicated)
 				require.Nil(t, got)
 				return
 			}
-			require.Len(t, req.Streams, 1)
-			require.Len(t, req.Streams[0].ResourceLogs, len(tc.wantScopes))
-			for i, resource := range req.Streams[0].ResourceLogs {
+			// The written stream has its emptied scopes and resources removed.
+			require.Len(t, tee.duplicated, 1)
+			require.Len(t, tee.duplicated[0], 1)
+			written := tee.duplicated[0][0].Stream
+			require.Len(t, written.ResourceLogs, len(tc.wantScopes))
+			for i, resource := range written.ResourceLogs {
 				require.Len(t, resource.ScopeLogs, tc.wantScopes[i])
 				for _, scope := range resource.ScopeLogs {
 					require.NotEmpty(t, scope.Entries)
@@ -682,13 +683,9 @@ func Test_DiscardAccounting(t *testing.T) {
 			wantDiscards: map[string]discard{validation.InvalidLabels: wholeStreamDiscard},
 		},
 		{
-			name:   "missing labels",
-			labels: "{}",
-			// Preserve the existing missing-label sample counter alongside invalid-label accounting.
-			wantDiscards: map[string]discard{
-				validation.MissingLabels: {samples: 1},
-				validation.InvalidLabels: wholeStreamDiscard,
-			},
+			name:         "missing labels",
+			labels:       "{}",
+			wantDiscards: map[string]discard{validation.MissingLabels: wholeStreamDiscard},
 		},
 		{
 			name:   "too many labels",
@@ -696,7 +693,6 @@ func Test_DiscardAccounting(t *testing.T) {
 			limits: func(l *validation.Limits) { l.MaxLabelNamesPerSeries = 1 },
 			wantDiscards: map[string]discard{
 				validation.MaxLabelNamesPerSeries: wholeStreamDiscard,
-				validation.InvalidLabels:          wholeStreamDiscard,
 			},
 		},
 		{
@@ -704,7 +700,6 @@ func Test_DiscardAccounting(t *testing.T) {
 			limits: func(l *validation.Limits) { l.MaxLabelNameLength = 2 },
 			wantDiscards: map[string]discard{
 				validation.LabelNameTooLong: wholeStreamDiscard,
-				validation.InvalidLabels:    wholeStreamDiscard,
 			},
 		},
 		{
@@ -712,7 +707,6 @@ func Test_DiscardAccounting(t *testing.T) {
 			limits: func(l *validation.Limits) { l.MaxLabelValueLength = 2 },
 			wantDiscards: map[string]discard{
 				validation.LabelValueTooLong: wholeStreamDiscard,
-				validation.InvalidLabels:     wholeStreamDiscard,
 			},
 		},
 		{
@@ -720,7 +714,6 @@ func Test_DiscardAccounting(t *testing.T) {
 			labels: `{foo="bar", foo="baz"}`,
 			wantDiscards: map[string]discard{
 				validation.DuplicateLabelNames: wholeStreamDiscard,
-				validation.InvalidLabels:       wholeStreamDiscard,
 			},
 		},
 		{
@@ -949,7 +942,7 @@ func Test_DiscardAccounting(t *testing.T) {
 						t:                            t,
 						expectedExceedsLimitsRequest: &limitsproto.ExceedsLimitsRequest{Tenant: "test", Streams: []*limitsproto.StreamMetadata{{StreamHash: hash, TotalSize: streamBytes}}},
 						exceedsLimitsResponse:        &limitsproto.ExceedsLimitsResponse{Results: []*limitsproto.ExceedsLimitsResult{{StreamHash: hash, Reason: uint32(limits.ReasonMaxStreams)}}},
-					}, prometheus.NewRegistry())
+					}, false, 0, 0, prometheus.NewRegistry())
 				}
 				var err error
 				if nested {
@@ -990,8 +983,78 @@ func Test_DiscardAccounting(t *testing.T) {
 					require.Equal(t, wantBytes, testutil.ToFloat64(validation.DiscardedBytes.WithLabelValues(reason, "test", "0", tc.policy, constants.Loki)), "%s bytes", reason)
 					require.Equal(t, counts.samples, testutil.ToFloat64(validation.DiscardedSamples.WithLabelValues(reason, "test", "0", tc.policy, constants.Loki)), "%s samples", reason)
 				}
+				// Nothing is discarded under any other reason, so no data is counted twice.
+				for _, vec := range []*prometheus.CounterVec{validation.DiscardedSamples, validation.DiscardedBytes} {
+					ch := make(chan prometheus.Metric, 16)
+					go func() { vec.Collect(ch); close(ch) }()
+					for m := range ch {
+						var pb dto.Metric
+						require.NoError(t, m.Write(&pb))
+						if pb.GetCounter().GetValue() == 0 {
+							continue
+						}
+						for _, lp := range pb.GetLabel() {
+							if lp.GetName() == "reason" {
+								require.Contains(t, tc.wantDiscards, lp.GetValue(), "unexpected discard reason")
+							}
+						}
+					}
+				}
 			})
 		}
+	}
+}
+
+// rejectAllStreamsLimitsClient is an ingest-limits frontend that rejects every stream for the stream
+// limit.
+type rejectAllStreamsLimitsClient struct{}
+
+func (rejectAllStreamsLimitsClient) ExceedsLimits(_ context.Context, r *limitsproto.ExceedsLimitsRequest) (*limitsproto.ExceedsLimitsResponse, error) {
+	resp := &limitsproto.ExceedsLimitsResponse{}
+	for _, s := range r.Streams {
+		resp.Results = append(resp.Results, &limitsproto.ExceedsLimitsResult{StreamHash: s.StreamHash, Reason: uint32(limits.ReasonMaxStreams)})
+	}
+	return resp, nil
+}
+
+// A shard's labels carry one label more than its stream. When the stream limit rejects the shards of
+// a stream at max_label_names_per_series, they must still be reported as discarded for the stream
+// limit, rather than failing validation again, and their labels must stay out of the label cache.
+func TestDistributor_StreamLimitDiscardsShardsAtLabelLimit(t *testing.T) {
+	validation.DiscardedBytes.Reset()
+	validation.DiscardedSamples.Reset()
+	t.Cleanup(validation.DiscardedBytes.Reset)
+	t.Cleanup(validation.DiscardedSamples.Reset)
+
+	lim := &validation.Limits{}
+	flagext.DefaultValues(lim)
+	lim.MaxLabelNamesPerSeries = 2
+	lim.RejectOldSamples = false
+	lim.ShardStreams.Enabled = true
+	lim.ShardStreams.TimeShardingEnabled = true
+	distributors, ingesters := prepare(t, 1, 3, lim, nil)
+	d := distributors[0]
+	d.cfg.IngestLimitsEnabled = true
+	d.ingestLimits = newIngestLimits(rejectAllStreamsLimitsClient{}, false, 0, 0, prometheus.NewRegistry())
+
+	// Older than time_sharding_ignore_recent, so the stream is time-sharded.
+	ts := time.Now().Add(-2 * time.Hour)
+	_, err := d.Push(ctx, &logproto.PushRequest{Streams: []logproto.Stream{{
+		Labels:  `{app="a", env="b"}`,
+		Entries: []logproto.Entry{{Timestamp: ts, Line: "one"}, {Timestamp: ts.Add(time.Second), Line: "two"}},
+	}}})
+	resp, ok := httpgrpc.HTTPResponseFromError(err)
+	require.True(t, ok)
+	require.Equal(t, int32(http.StatusTooManyRequests), resp.Code)
+
+	require.Equal(t, float64(2), testutil.ToFloat64(validation.DiscardedSamples.WithLabelValues(validation.StreamLimit, "test", "0", "", constants.Loki)))
+	require.Equal(t, float64(len("one")+len("two")), testutil.ToFloat64(validation.DiscardedBytes.WithLabelValues(validation.StreamLimit, "test", "0", "", constants.Loki)))
+	require.Zero(t, testutil.ToFloat64(validation.DiscardedSamples.WithLabelValues(validation.MaxLabelNamesPerSeries, "test", "0", "", constants.Loki)))
+	for _, key := range d.labelCache.Keys() {
+		require.NotContains(t, key, constants.TimeShardLabel)
+	}
+	for i := range ingesters {
+		require.Nil(t, ingesters[i].Peek())
 	}
 }
 
@@ -1012,7 +1075,7 @@ func TestDistributor_PushRateLimitsOnlyValidatedStreams(t *testing.T) {
 		{
 			name:           "too many labels",
 			rejectedLabels: `{app="rejected", extra="label"}`,
-			reason:         validation.InvalidLabels,
+			reason:         validation.MaxLabelNamesPerSeries,
 			limits:         func(l *validation.Limits) { l.MaxLabelNamesPerSeries = 1 },
 		},
 		{
@@ -1845,72 +1908,59 @@ func TestStreamShard(t *testing.T) {
 		streamSize int
 
 		wantDerivedStreamSize int
-		wantShardCount        int
 	}{
 		{
 			name:                  "zero shard because no entries",
 			entries:               nil,
 			streamSize:            50,
 			wantDerivedStreamSize: 1,
-			wantShardCount:        1,
 		},
 		{
 			name:                  "one shard with one entry",
 			streamSize:            1,
 			entries:               totalEntries[0:1],
 			wantDerivedStreamSize: 1,
-			wantShardCount:        1,
 		},
 		{
 			name:                  "two shards with 3 entries",
 			streamSize:            desiredRate.Val() + 1, // pass the desired rate by 1 byte to force two shards.
 			entries:               totalEntries[0:3],
 			wantDerivedStreamSize: 2,
-			wantShardCount:        2,
 		},
 		{
 			name:                  "two shards with 5 entries",
 			entries:               totalEntries[0:5],
 			streamSize:            desiredRate.Val() + 1, // pass the desired rate for 1 byte to force two shards.
 			wantDerivedStreamSize: 2,
-			wantShardCount:        2,
 		},
 		{
 			name:                  "one shard with 20 entries",
 			entries:               totalEntries[0:20],
 			streamSize:            1,
 			wantDerivedStreamSize: 1,
-			wantShardCount:        1,
 		},
 		{
 			name:                  "two shards with 20 entries",
 			entries:               totalEntries[0:20],
 			streamSize:            desiredRate.Val() + 1, // pass desired rate by 1 to force two shards.
 			wantDerivedStreamSize: 2,
-			wantShardCount:        2,
 		},
 		{
 			name:                  "four shards with 20 entries",
 			entries:               totalEntries[0:20],
 			streamSize:            1 + (desiredRate.Val() * 3), // force 4 shards.
 			wantDerivedStreamSize: 4,
-			wantShardCount:        4,
 		},
 		{
-			// The recommendation stays at 4 even though only 2 physical
-			// shards are created, as shardNested limits the shards to the
-			// number of entries. Shadow mode compares the recommendation.
 			name:                  "size for four shards with 2 entries, ends up with 4 shards ",
 			streamSize:            1 + (desiredRate.Val() * 3), // force 4 shards.
 			entries:               totalEntries[0:2],
 			wantDerivedStreamSize: 2,
-			wantShardCount:        4,
 		},
 		{
 			name:                  "four shards with 1 entry, ends up with 1 shard only",
 			entries:               totalEntries[0:1],
 			wantDerivedStreamSize: 1,
-			wantShardCount:        1,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1933,9 +1983,8 @@ func TestStreamShard(t *testing.T) {
 				shardTracker: NewShardTracker(),
 			}
 
-			derivedStreams, shardCount := d.shardStream(*logproto.FromStream(baseStream), mustParseLabels(baseStream.Labels), tc.streamSize, "fake", "", d.validator.ShardStreams("fake"))
+			derivedStreams := d.shardStream(*logproto.FromStream(baseStream), mustParseLabels(baseStream.Labels), tc.streamSize, "fake", "", d.validator.ShardStreams("fake"))
 			require.Len(t, derivedStreams, tc.wantDerivedStreamSize)
-			require.Equal(t, tc.wantShardCount, shardCount)
 
 			// Each shard must have its own ring token.
 			ringKeys := map[uint32]struct{}{}
@@ -1983,7 +2032,7 @@ func TestStreamShardAcrossCalls(t *testing.T) {
 			shardTracker: NewShardTracker(),
 		}
 
-		derivedStreams, _ := d.shardStream(*logproto.FromStream(baseStream), mustParseLabels(baseStream.Labels), streamRate, "fake", "", d.validator.ShardStreams("fake"))
+		derivedStreams := d.shardStream(*logproto.FromStream(baseStream), mustParseLabels(baseStream.Labels), streamRate, "fake", "", d.validator.ShardStreams("fake"))
 		require.Len(t, derivedStreams, 2)
 
 		for i, s := range derivedStreams {
@@ -1994,7 +2043,7 @@ func TestStreamShardAcrossCalls(t *testing.T) {
 			require.Equal(t, lbls.Get(constants.StreamShardLabel), fmt.Sprint(i))
 		}
 
-		derivedStreams, _ = d.shardStream(*logproto.FromStream(baseStream), mustParseLabels(baseStream.Labels), streamRate, "fake", "", d.validator.ShardStreams("fake"))
+		derivedStreams = d.shardStream(*logproto.FromStream(baseStream), mustParseLabels(baseStream.Labels), streamRate, "fake", "", d.validator.ShardStreams("fake"))
 		require.Len(t, derivedStreams, 2)
 
 		for i, s := range derivedStreams {
@@ -2103,14 +2152,14 @@ func Benchmark_SortLabelsOnPush(b *testing.B) {
 	for n := 0; n < b.N; n++ {
 		stream := request.Streams[0]
 		stream.Labels = `{buzz="f", a="b"}`
-		_, _, _, _, _, err := d.parseStreamLabels(context.Background(), vCtx, stream.Labels, *logproto.FromStream(stream), streamResolver, constants.Loki)
+		_, _, err := d.parseAndValidateStreamLabels(context.Background(), vCtx, stream.Labels, *logproto.FromStream(stream), streamResolver)
 		if err != nil {
-			panic("parseStreamLabels fail,err:" + err.Error())
+			panic("parseAndValidateStreamLabels fail,err:" + err.Error())
 		}
 	}
 }
 
-func TestParseStreamLabels(t *testing.T) {
+func TestParseAndValidateStreamLabels(t *testing.T) {
 	defaultLimit := &validation.Limits{}
 	flagext.DefaultValues(defaultLimit)
 
@@ -2143,17 +2192,17 @@ func TestParseStreamLabels(t *testing.T) {
 		vCtx := d.validator.getValidationContextForTime(testTime, "123")
 		streamResolver := newRequestScopedStreamResolver("123", d.validator.Limits, nil)
 		t.Run(tc.name, func(t *testing.T) {
-			lbs, lbsString, hash, _, _, err := d.parseStreamLabels(context.Background(), vCtx, tc.origLabels, *logproto.FromStream(logproto.Stream{
+			parsed, _, err := d.parseAndValidateStreamLabels(context.Background(), vCtx, tc.origLabels, *logproto.FromStream(logproto.Stream{
 				Labels: tc.origLabels,
-			}), streamResolver, constants.Loki)
+			}), streamResolver)
 			if tc.expectedErr != nil {
 				require.Equal(t, tc.expectedErr, err)
 				return
 			}
 			require.NoError(t, err)
-			require.Equal(t, tc.expectedLabels.String(), lbsString)
-			require.Equal(t, tc.expectedLabels, lbs)
-			require.Equal(t, labels.StableHash(tc.expectedLabels), hash)
+			require.Equal(t, tc.expectedLabels.String(), parsed.labelsString)
+			require.Equal(t, tc.expectedLabels, parsed.lbs)
+			require.Equal(t, labels.StableHash(tc.expectedLabels), parsed.hash)
 		})
 	}
 }
@@ -4372,8 +4421,8 @@ func TestDistributor_PushIngestLimits(t *testing.T) {
 				Reason:     uint32(limits.ReasonMaxStreams),
 			}},
 		},
-		// Note: When some streams are rejected, validationErr is set and returned.
-		// The request will succeed (streams are written) but validationErr is returned.
+		// The stream-limit 429 is returned with the response, as the other
+		// streams are still written.
 		expectedErr:              fmt.Sprintf("rpc error: code = Code(429) desc = %s", fmt.Sprintf(validation.StreamLimitErrorMsg, "{foo=\"bar\"}", "test")),
 		expectedResponse:         success, // Response is returned even when some streams are rejected
 		expectedDiscardedSamples: 1,       // 1 entry from "{foo=\"bar\"}" stream is discarded
@@ -4498,7 +4547,7 @@ func TestDistributor_PushIngestLimits(t *testing.T) {
 				exceedsLimitsResponse:        test.limitsResponse,
 				exceedsLimitsResponseErr:     test.limitsResponseErr,
 			}
-			l := newIngestLimits(&mockClient, prometheus.NewRegistry())
+			l := newIngestLimits(&mockClient, false, 0, 0, prometheus.NewRegistry())
 			d.ingestLimits = l
 
 			ctx = user.InjectOrgID(context.Background(), test.tenant)
@@ -4528,580 +4577,71 @@ func TestDistributor_PushIngestLimits(t *testing.T) {
 	}
 }
 
-// TestDistributor_NestedLimitsServiceShard pushes a nested request whose
-// shard counts the two sides agree on, so both modes have to produce the same
-// streams: the local rate store's count in shadow mode, the limits service's
-// in live mode.
-func TestDistributor_NestedLimitsServiceShard(t *testing.T) {
+// TestDistributor_NestedShard pushes a nested request through the push path, rate sharding it with
+// and without time sharding.
+func TestDistributor_NestedShard(t *testing.T) {
 	old := time.Now().Add(-3 * time.Hour).Truncate(time.Hour).Add(10 * time.Minute)
-	modes := []string{
-		shardstreams.LimitsServiceStreamShardingModeShadow,
-		shardstreams.LimitsServiceStreamShardingModeLive,
-	}
-	for _, mode := range modes {
-		for _, timeSharding := range []bool{false, true} {
-			t.Run(fmt.Sprintf("mode=%s/time-sharding=%t", mode, timeSharding), func(t *testing.T) {
-				lim := &validation.Limits{}
-				flagext.DefaultValues(lim)
-				lim.RejectOldSamples = false
-				lim.DiscoverLogLevels = false
-				lim.ShardStreams.Enabled = true
-				lim.ShardStreams.DesiredRate = 10
-				lim.ShardStreams.TimeShardingEnabled = timeSharding
-				lim.ShardStreams.TimeShardingIgnoreRecent = 40 * time.Minute
-				lim.ShardStreams.LimitsServiceStreamShardingMode = mode
-
-				ing := &mockIngester{}
-				distributors, _ := prepare(t, 1, 3, lim, func(_ string) (ring_client.PoolClient, error) { return ing, nil })
-				d := distributors[0]
-				d.cfg.IngestLimitsEnabled = true
-				d.rateStore = &fakeRateStore{rate: 30, pushRate: 1}
-
-				entries := []logproto.Entry{
-					{Timestamp: old, Line: "aa", StructuredMetadata: buildNestedAttrs("e", "ee")},
-					{Timestamp: old.Add(time.Second), Line: "bb", StructuredMetadata: buildNestedAttrs("e", "ee")},
-					{Timestamp: time.Now(), Line: "cc", StructuredMetadata: buildNestedAttrs("e", "ee")},
-				}
-				lbls := labels.FromStrings("job", "internal")
-				req := &logproto.InternalPushRequest{Streams: []logproto.InternalStreamAdapter{{
-					Labels: lbls.String(),
-					ResourceLogs: []logproto.ResourceLogs{{
-						Attrs: buildNestedAttrs("r", "rr"),
-						ScopeLogs: []logproto.ScopeLogs{{
-							Attrs: buildNestedAttrs("s", "ss"), Entries: entries,
-						}},
-					}},
-				}}}
-
-				// Each expanded entry is 11 bytes: 2 line bytes and 3 bytes at each metadata level.
-				metadata := []*limitsproto.StreamMetadata{{StreamHash: labels.StableHash(lbls), TotalSize: 33}}
-				results := []*limitsproto.StreamShardResult{{StreamHash: labels.StableHash(lbls), Shards: 7}}
-				entryLabels := []labels.Labels{lbls, lbls, lbls}
-				shardNumbers := []string{"0", "1", "2"}
-				if timeSharding {
-					start := old.Truncate(time.Hour)
-					window := fmt.Sprintf("%d_%d", start.Unix(), start.Add(time.Hour).Unix())
-					oldLabels := labels.NewBuilder(lbls).Set(constants.TimeShardLabel, window).Labels()
-					metadata = []*limitsproto.StreamMetadata{
-						{StreamHash: labels.StableHash(oldLabels), TotalSize: 22},
-						{StreamHash: labels.StableHash(lbls), TotalSize: 11},
-					}
-					results = []*limitsproto.StreamShardResult{
-						{StreamHash: labels.StableHash(oldLabels), Shards: 6},
-						{StreamHash: labels.StableHash(lbls), Shards: 5},
-					}
-					entryLabels = []labels.Labels{oldLabels, oldLabels, lbls}
-					shardNumbers[2] = "0"
-				}
-				mockClient := mockIngestLimitsFrontendClient{
-					t:                                  t,
-					expectedCheckLimitsAndShardRequest: &limitsproto.CheckLimitsAndShardRequest{Tenant: "test", Streams: metadata},
-					checkLimitsAndShardResponse:        &limitsproto.CheckLimitsAndShardResponse{Results: results},
-					exceedsLimitsResponse:              &limitsproto.ExceedsLimitsResponse{},
-				}
-				d.ingestLimits = newIngestLimits(&mockClient, prometheus.NewRegistry())
-
-				pushCtx := user.InjectOrgID(context.Background(), "test")
-				_, err := d.pushWithResolver(pushCtx, req, newRequestScopedStreamResolver("test", d.validator.Limits, nil), constants.Loki)
-				require.NoError(t, err)
-				// Shadow mode calls both RPCs, live mode only
-				// CheckLimitsAndShard: it already enforces the limits.
-				wantCalls := uint64(2)
-				if mode == shardstreams.LimitsServiceStreamShardingModeLive {
-					wantCalls = 1
-				}
-				require.Equal(t, wantCalls, mockClient.calls.Load())
-				require.Equal(t, float64(len(results)), sumCounterVec(t, d.m.limitsServiceShardShadowCompared))
-				// Compare recommendations even when entry count limits the number of physical shards.
-				require.Zero(t, sumCounterVec(t, d.m.limitsServiceShardShadowDivergence))
-
-				want := make([]logproto.Stream, len(entries))
-				for i, e := range entries {
-					shardedLabels := labels.NewBuilder(entryLabels[i]).Set(constants.StreamShardLabel, shardNumbers[i]).Labels()
-					e.StructuredMetadata = buildNestedAttrs("e", "ee", "s", "ss", "r", "rr")
-					want[i] = logproto.Stream{Labels: shardedLabels.String(), Hash: labels.StableHash(shardedLabels), Entries: []logproto.Entry{e}}
-				}
-				got := ing.Peek()
-				require.NotNil(t, got)
-				require.ElementsMatch(t, want, got.Streams)
-			})
-		}
-	}
-}
-
-// TestDistributor_LimitsServiceShardLive covers which shard count live mode
-// shards with when the ingest-limits service's answer and the local rate
-// store's recommendation differ.
-func TestDistributor_LimitsServiceShardLive(t *testing.T) {
-	lbls := labels.FromStrings("job", "internal")
-	streamHash := labels.StableHash(lbls)
-
-	// Four two-byte lines: enough that a multi-shard answer actually splits
-	// them, and enough to check that entries are neither dropped nor
-	// duplicated by it.
-	entries := make([]logproto.Entry, 4)
-	for i := range entries {
-		entries[i] = logproto.Entry{Timestamp: time.Now().Add(time.Duration(i) * time.Millisecond), Line: "aa"}
-	}
-
-	tests := []struct {
-		name        string
-		response    *limitsproto.CheckLimitsAndShardResponse
-		responseErr error
-		// wantShards is the number of physical streams the push produces.
-		wantShards int
-		// wantErr is the error the push returns, if any.
-		wantErr string
-	}{{
-		name: "the service asks for fewer shards than the rate store: its count is used",
-		response: &limitsproto.CheckLimitsAndShardResponse{
-			Results: []*limitsproto.StreamShardResult{{StreamHash: streamHash, Shards: 2}},
-		},
-		wantShards: 2,
-	}, {
-		name: "the service asks for a single shard: the stream is not sharded",
-		response: &limitsproto.CheckLimitsAndShardResponse{
-			Results: []*limitsproto.StreamShardResult{{StreamHash: streamHash, Shards: 1}},
-		},
-		wantShards: 1,
-	}, {
-		// A limits-service outage has no decision to enforce, so the stream is
-		// written unsharded rather than falling back to the rate store's
-		// recommendation.
-		name:        "the whole call fails: it is written unsharded",
-		responseErr: errors.New("limits service unavailable"),
-		wantShards:  1,
-	}, {
-		// No decision from the service means nothing to enforce, so the
-		// stream is written unsharded rather than dropped (fail open).
-		name:       "the stream has no result: it is written unsharded",
-		response:   &limitsproto.CheckLimitsAndShardResponse{},
-		wantShards: 1,
-	}, {
-		// The shard count of an answer the service could not decide on carries
-		// no decision, so it must not be used either; the rate store's count is
-		// not used here, only the service's.
-		name: "the service could not check the stream: it is written unsharded",
-		response: &limitsproto.CheckLimitsAndShardResponse{
-			Results: []*limitsproto.StreamShardResult{{
-				StreamHash: streamHash,
-				Shards:     1,
-				Stats:      &limitsproto.ShardStats{ShardDecisionContext: uint32(limits.ReasonFailed)},
-			}},
-		},
-		wantShards: 1,
-	}, {
-		name: "the answer has no shard count, and there is no reject reason: this should/must not happen",
-		response: &limitsproto.CheckLimitsAndShardResponse{
-			Results: []*limitsproto.StreamShardResult{
-				{StreamHash: streamHash, Shards: 0},
-			},
-		},
-		wantShards: 1,
-	}, {
-		// The tenant has no stream count budget left, not even for a single
-		// shard, so the stream is not written at all. It is the only stream in
-		// this push, so the push itself fails.
-		name: "the service rejects the stream: the stream is not written",
-		response: &limitsproto.CheckLimitsAndShardResponse{
-			Results: []*limitsproto.StreamShardResult{{
-				StreamHash:   streamHash,
-				Shards:       0,
-				RejectReason: limits.ReasonMaxStreams.String(),
-			}},
-		},
-		wantShards: 0,
-		wantErr:    "maximum active stream limit exceeded",
-	}}
-
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
+	for _, timeSharding := range []bool{false, true} {
+		t.Run(fmt.Sprintf("time-sharding=%t", timeSharding), func(t *testing.T) {
 			lim := &validation.Limits{}
 			flagext.DefaultValues(lim)
+			lim.RejectOldSamples = false
 			lim.DiscoverLogLevels = false
 			lim.ShardStreams.Enabled = true
 			lim.ShardStreams.DesiredRate = 10
-			lim.ShardStreams.LimitsServiceStreamShardingMode = shardstreams.LimitsServiceStreamShardingModeLive
+			lim.ShardStreams.TimeShardingEnabled = timeSharding
+			lim.ShardStreams.TimeShardingIgnoreRecent = 40 * time.Minute
 
 			ing := &mockIngester{}
 			distributors, _ := prepare(t, 1, 3, lim, func(_ string) (ring_client.PoolClient, error) { return ing, nil })
 			d := distributors[0]
-			d.cfg.IngestLimitsEnabled = true
 			d.rateStore = &fakeRateStore{rate: 30, pushRate: 1}
 
-			mockClient := mockIngestLimitsFrontendClient{
-				t: t,
-				// The limits service is asked about the logical stream, with the
-				// push size the rate store used.
-				expectedCheckLimitsAndShardRequest: &limitsproto.CheckLimitsAndShardRequest{
-					Tenant:  "test",
-					Streams: []*limitsproto.StreamMetadata{{StreamHash: streamHash, TotalSize: 8}},
-				},
-				checkLimitsAndShardResponse:    test.response,
-				checkLimitsAndShardResponseErr: test.responseErr,
-				exceedsLimitsResponse:          &limitsproto.ExceedsLimitsResponse{},
+			entries := []logproto.Entry{
+				{Timestamp: old, Line: "aa", StructuredMetadata: buildNestedAttrs("e", "ee")},
+				{Timestamp: old.Add(time.Second), Line: "bb", StructuredMetadata: buildNestedAttrs("e", "ee")},
+				{Timestamp: time.Now(), Line: "cc", StructuredMetadata: buildNestedAttrs("e", "ee")},
 			}
-			d.ingestLimits = newIngestLimits(&mockClient, prometheus.NewRegistry())
+			lbls := labels.FromStrings("job", "internal")
+			req := &logproto.InternalPushRequest{Streams: []logproto.InternalStreamAdapter{{
+				Labels: lbls.String(),
+				ResourceLogs: []logproto.ResourceLogs{{
+					Attrs: buildNestedAttrs("r", "rr"),
+					ScopeLogs: []logproto.ScopeLogs{{
+						Attrs: buildNestedAttrs("s", "ss"), Entries: entries,
+					}},
+				}},
+			}}}
+
+			// Each expanded entry is 11 bytes: 2 line bytes and 3 bytes at each metadata level. At
+			// a rate of 30 and a desired rate of 10, the 33 byte push asks for 7 shards, and as many
+			// as its 3 entries are used. Time sharding splits it into a 22 byte push of old entries,
+			// for 6 shards, and an 11 byte one, for 5.
+			entryLabels := []labels.Labels{lbls, lbls, lbls}
+			shardNumbers := []string{"0", "1", "2"}
+			if timeSharding {
+				start := old.Truncate(time.Hour)
+				window := fmt.Sprintf("%d_%d", start.Unix(), start.Add(time.Hour).Unix())
+				oldLabels := labels.NewBuilder(lbls).Set(constants.TimeShardLabel, window).Labels()
+				entryLabels = []labels.Labels{oldLabels, oldLabels, lbls}
+				shardNumbers[2] = "0"
+			}
 
 			pushCtx := user.InjectOrgID(context.Background(), "test")
-			resp, err := d.Push(pushCtx, &logproto.PushRequest{
-				Streams: []logproto.Stream{{Labels: lbls.String(), Entries: entries}},
-			})
-			if test.wantErr != "" {
-				require.ErrorContains(t, err, test.wantErr)
-				require.Nil(t, ing.Peek())
-				return
-			}
+			_, err := d.pushWithResolver(pushCtx, req, newRequestScopedStreamResolver("test", d.validator.Limits, nil), constants.Loki)
 			require.NoError(t, err)
-			require.Equal(t, success, resp)
 
+			want := make([]logproto.Stream, len(entries))
+			for i, e := range entries {
+				shardedLabels := labels.NewBuilder(entryLabels[i]).Set(constants.StreamShardLabel, shardNumbers[i]).Labels()
+				e.StructuredMetadata = buildNestedAttrs("e", "ee", "s", "ss", "r", "rr")
+				want[i] = logproto.Stream{Labels: shardedLabels.String(), Hash: labels.StableHash(shardedLabels), Entries: []logproto.Entry{e}}
+			}
 			got := ing.Peek()
 			require.NotNil(t, got)
-			shards := make(map[string]int, len(got.Streams))
-			for _, s := range got.Streams {
-				shards[s.Labels] += len(s.Entries)
-			}
-			require.Len(t, shards, test.wantShards)
-			// Sharding must neither drop nor duplicate entries.
-			total := 0
-			for _, count := range shards {
-				total += count
-			}
-			require.Equal(t, len(entries), total)
+			require.ElementsMatch(t, want, got.Streams)
 		})
 	}
-}
-
-// TestDistributor_LimitsServiceShardLiveEnforcement covers what live mode
-// enforces on its own and which streams it leaves to the ExceedsLimits check.
-func TestDistributor_LimitsServiceShardLiveEnforcement(t *testing.T) {
-	newLimits := func(t *testing.T) *validation.Limits {
-		lim := &validation.Limits{}
-		flagext.DefaultValues(lim)
-		lim.DiscoverLogLevels = false
-		lim.ShardStreams.Enabled = true
-		lim.ShardStreams.DesiredRate = 10
-		lim.ShardStreams.LimitsServiceStreamShardingMode = shardstreams.LimitsServiceStreamShardingModeLive
-		require.NoError(t, lim.Validate())
-		return lim
-	}
-
-	t.Run("a rejected stream is dropped and the rest of the push is written", func(t *testing.T) {
-		written := labels.FromStrings("job", "written")
-		rejected := labels.FromStrings("job", "rejected")
-		entries := []logproto.Entry{
-			{Timestamp: time.Now(), Line: "aa"},
-			{Timestamp: time.Now().Add(time.Millisecond), Line: "aa"},
-		}
-
-		ing := &mockIngester{}
-		distributors, _ := prepare(t, 1, 3, newLimits(t), func(_ string) (ring_client.PoolClient, error) { return ing, nil })
-		d := distributors[0]
-		d.cfg.IngestLimitsEnabled = true
-		d.rateStore = &fakeRateStore{rate: 30, pushRate: 1}
-
-		mockClient := mockIngestLimitsFrontendClient{
-			t: t,
-			checkLimitsAndShardResponse: &limitsproto.CheckLimitsAndShardResponse{
-				Results: []*limitsproto.StreamShardResult{{
-					StreamHash: labels.StableHash(written),
-					Shards:     2,
-				}, {
-					StreamHash:   labels.StableHash(rejected),
-					Shards:       0,
-					RejectReason: limits.ReasonMaxStreams.String(),
-				}},
-			},
-			exceedsLimitsResponse: &limitsproto.ExceedsLimitsResponse{},
-		}
-		d.ingestLimits = newIngestLimits(&mockClient, prometheus.NewRegistry())
-
-		pushCtx := user.InjectOrgID(context.Background(), "test")
-		_, err := d.Push(pushCtx, &logproto.PushRequest{
-			Streams: []logproto.Stream{
-				{Labels: written.String(), Entries: entries},
-				{Labels: rejected.String(), Entries: entries},
-			},
-		})
-		// The rejection is reported even though the other stream was written.
-		require.ErrorContains(t, err, "maximum active stream limit exceeded")
-
-		// Only CheckLimitsAndShard is called: it decided both streams.
-		require.Equal(t, uint64(1), mockClient.calls.Load())
-
-		got := ing.Peek()
-		require.NotNil(t, got)
-		shards := make(map[string]int, len(got.Streams))
-		for _, s := range got.Streams {
-			require.Contains(t, s.Labels, `job="written"`)
-			shards[s.Labels] += len(s.Entries)
-		}
-		require.Len(t, shards, 2)
-	})
-
-	t.Run("streams that live mode does not shard are still checked by ExceedsLimits", func(t *testing.T) {
-		unsharded := labels.FromStrings("app", "unsharded")
-		live := labels.FromStrings("app", "live")
-		entries := []logproto.Entry{{Timestamp: time.Now(), Line: "aa"}}
-
-		// Stream sharding, and with it live mode, is turned off for the
-		// "unsharded" policy only, so one push carries both kinds of stream.
-		lim := newLimits(t)
-		lim.PolicyStreamMapping = validation.PolicyStreamMapping{
-			"unsharded": []*validation.PriorityStream{{Selector: `{app="unsharded"}`, Priority: 1}},
-		}
-		shardingOff := false
-		lim.PolicyOverrideLimits = map[string]validation.PolicyOverridableLimits{
-			"unsharded": {ShardStreams: &validation.PerPolicyConfigOverride{Enabled: &shardingOff}},
-		}
-		require.NoError(t, lim.Validate())
-
-		ing := &mockIngester{}
-		distributors, _ := prepare(t, 1, 3, lim, func(_ string) (ring_client.PoolClient, error) { return ing, nil })
-		d := distributors[0]
-		d.cfg.IngestLimitsEnabled = true
-		d.rateStore = &fakeRateStore{rate: 30, pushRate: 1}
-
-		mockClient := mockIngestLimitsFrontendClient{
-			t: t,
-			// Each call sees its own streams: the live-mode stream must not be
-			// checked twice, and the unsharded one must still be checked.
-			expectedCheckLimitsAndShardRequest: &limitsproto.CheckLimitsAndShardRequest{
-				Tenant:  "test",
-				Streams: []*limitsproto.StreamMetadata{{StreamHash: labels.StableHash(live), TotalSize: 2}},
-			},
-			checkLimitsAndShardResponse: &limitsproto.CheckLimitsAndShardResponse{
-				Results: []*limitsproto.StreamShardResult{{StreamHash: labels.StableHash(live), Shards: 1}},
-			},
-			expectedExceedsLimitsRequest: &limitsproto.ExceedsLimitsRequest{
-				Tenant: "test",
-				Streams: []*limitsproto.StreamMetadata{{
-					StreamHash:      labels.StableHash(unsharded),
-					TotalSize:       2,
-					IngestionPolicy: "unsharded",
-				}},
-			},
-			exceedsLimitsResponse: &limitsproto.ExceedsLimitsResponse{},
-		}
-		d.ingestLimits = newIngestLimits(&mockClient, prometheus.NewRegistry())
-
-		pushCtx := user.InjectOrgID(context.Background(), "test")
-		resp, err := d.Push(pushCtx, &logproto.PushRequest{
-			Streams: []logproto.Stream{
-				{Labels: unsharded.String(), Entries: entries},
-				{Labels: live.String(), Entries: entries},
-			},
-		})
-		require.NoError(t, err)
-		require.Equal(t, success, resp)
-		require.Equal(t, uint64(2), mockClient.calls.Load())
-
-		got := ing.Peek()
-		require.NotNil(t, got)
-		pushed := make([]string, 0, len(got.Streams))
-		for _, s := range got.Streams {
-			pushed = append(pushed, s.Labels)
-		}
-		require.ElementsMatch(t, []string{unsharded.String(), live.String()}, pushed)
-	})
-}
-
-// TestDistributor_LimitsServiceShardObservations covers how the ingest-limits
-// service's answer is classified. The push has a single entry, so the number
-// of physical shards is one whatever count is used, which keeps the cases
-// about the observations alone and lets both modes share them.
-func TestDistributor_LimitsServiceShardObservations(t *testing.T) {
-	// The hash of {foo="bar"}, the stream pushed below.
-	const streamHash = 0x90eb45def17f924
-
-	tests := []struct {
-		name string
-		// shardStreamsEnabled controls the local rate store's sharding. It has
-		// to be true for candidates to be collected at all, see
-		// maybeShardByRate: there is nothing to compare against otherwise.
-		shardStreamsEnabled            bool
-		checkLimitsAndShardResponse    *limitsproto.CheckLimitsAndShardResponse
-		checkLimitsAndShardResponseErr error
-		expectDivergence               bool
-		expectUnimplemented            bool
-		expectFailed                   bool
-		expectRejected                 bool
-		expectCompared                 bool
-		expectCapped                   bool
-	}{{
-		// Neither mode may fail a push: it succeeds as it would with the mode
-		// disabled, whatever the RPC does.
-		name:                           "the whole call fails: the push still succeeds",
-		shardStreamsEnabled:            true,
-		checkLimitsAndShardResponseErr: errors.New("shadow RPC unavailable"),
-		// No candidate was observed, which still has to count against the
-		// coverage metrics rather than disappear from them.
-		expectFailed: true,
-	}, {
-		name:                           "the service does not support the RPC: reported separately",
-		shardStreamsEnabled:            true,
-		checkLimitsAndShardResponseErr: status.Error(codes.Unimplemented, "unknown method CheckLimitsAndShard"),
-		expectUnimplemented:            true,
-		expectFailed:                   true,
-	}, {
-		// The local rate store says one shard, as it has no history for this
-		// stream yet, and the service says three.
-		name:                "the service asks for a different shard count: recorded as a divergence",
-		shardStreamsEnabled: true,
-		checkLimitsAndShardResponse: &limitsproto.CheckLimitsAndShardResponse{
-			Results: []*limitsproto.StreamShardResult{{StreamHash: streamHash, Shards: 3}},
-		},
-		expectDivergence: true,
-		expectCompared:   true,
-	}, {
-		name:                        "the stream has no result: not compared",
-		shardStreamsEnabled:         true,
-		checkLimitsAndShardResponse: &limitsproto.CheckLimitsAndShardResponse{},
-		expectFailed:                true,
-	}, {
-		name:                "the service could not check the stream: not compared",
-		shardStreamsEnabled: true,
-		checkLimitsAndShardResponse: &limitsproto.CheckLimitsAndShardResponse{
-			Results: []*limitsproto.StreamShardResult{{
-				StreamHash: streamHash,
-				Shards:     1,
-				Stats:      &limitsproto.ShardStats{ShardDecisionContext: uint32(limits.ReasonFailed)},
-			}},
-		},
-		expectFailed: true,
-	}, {
-		// A difference in kind rather than in shard count, as the local rate
-		// store never rejects a stream.
-		name:                "the service rejects the stream: counted separately",
-		shardStreamsEnabled: true,
-		checkLimitsAndShardResponse: &limitsproto.CheckLimitsAndShardResponse{
-			Results: []*limitsproto.StreamShardResult{{
-				StreamHash:   streamHash,
-				Shards:       0,
-				RejectReason: limits.ReasonMaxStreams.String(),
-			}},
-		},
-		expectRejected: true,
-	}, {
-		// A capped count that still matches is a real observation: counted as
-		// compared and capped, but not as a divergence.
-		name:                "the service caps the count but still agrees: compared and capped",
-		shardStreamsEnabled: true,
-		checkLimitsAndShardResponse: &limitsproto.CheckLimitsAndShardResponse{
-			Results: []*limitsproto.StreamShardResult{{
-				StreamHash: streamHash,
-				Shards:     1,
-				Stats:      &limitsproto.ShardStats{ShardDecisionContext: uint32(limits.ReasonStreamShardsCapped)},
-			}},
-		},
-		expectCompared: true,
-		expectCapped:   true,
-	}}
-
-	modes := []string{
-		shardstreams.LimitsServiceStreamShardingModeShadow,
-		shardstreams.LimitsServiceStreamShardingModeLive,
-	}
-	for _, mode := range modes {
-		for _, test := range tests {
-			t.Run(fmt.Sprintf("mode=%s/%s", mode, test.name), func(t *testing.T) {
-				validationLimits := &validation.Limits{}
-				flagext.DefaultValues(validationLimits)
-				validationLimits.ShardStreams.LimitsServiceStreamShardingMode = mode
-				validationLimits.ShardStreams.Enabled = test.shardStreamsEnabled
-				distributors, _ := prepare(t, 1, 3, validationLimits, nil)
-				d := distributors[0]
-				// Both modes share this switch with the ExceedsLimits check.
-				d.cfg.IngestLimitsEnabled = true
-
-				mockClient := mockIngestLimitsFrontendClient{
-					t: t,
-					// Non-nil so that the ExceedsLimits call, which the same
-					// switch enables, accepts every stream instead of failing on a
-					// nil response.
-					exceedsLimitsResponse:          &limitsproto.ExceedsLimitsResponse{},
-					checkLimitsAndShardResponse:    test.checkLimitsAndShardResponse,
-					checkLimitsAndShardResponseErr: test.checkLimitsAndShardResponseErr,
-				}
-				d.ingestLimits = newIngestLimits(&mockClient, prometheus.NewRegistry())
-
-				pushCtx := user.InjectOrgID(context.Background(), "test")
-				resp, err := d.Push(pushCtx, &logproto.PushRequest{
-					Streams: []logproto.Stream{{
-						Labels: `{foo="bar"}`,
-						Entries: []logproto.Entry{{
-							Timestamp: time.Now(),
-							Line:      "baz",
-						}},
-					}},
-				})
-				// Live mode does not write a rejected stream, and this push has
-				// no other stream to write, so it fails. The only reject reason
-				// in the table is the stream limit.
-				live := mode == shardstreams.LimitsServiceStreamShardingModeLive
-				if live && test.expectRejected {
-					require.ErrorContains(t, err, "maximum active stream limit exceeded")
-				} else {
-					require.NoError(t, err)
-					require.Equal(t, success, resp)
-				}
-
-				// Every counter is asserted, not just the one this case expects to
-				// increment. A stream is failed, rejected or compared, never more
-				// than one, so double counting has to fail here.
-				want := func(b bool) float64 {
-					if b {
-						return 1
-					}
-					return 0
-				}
-				for _, c := range []struct {
-					name    string
-					counter *prometheus.CounterVec
-					expect  bool
-				}{
-					{"divergence", d.m.limitsServiceShardShadowDivergence, test.expectDivergence},
-					{"failed", d.m.limitsServiceShardShadowFailed, test.expectFailed},
-					{"rejected", d.m.limitsServiceShardShadowRejected, test.expectRejected},
-					{"compared", d.m.limitsServiceShardShadowCompared, test.expectCompared},
-					{"capped", d.m.limitsServiceShardShadowCapped, test.expectCapped},
-				} {
-					require.Equal(t, want(c.expect), sumCounterVec(t, c.counter), "counter %s", c.name)
-				}
-
-				// The CheckLimitsAndShard call records the latency it adds
-				// whatever its outcome, once per push. In shadow mode the
-				// ExceedsLimits call is timed alongside it so the two can be
-				// compared; live mode does not call it.
-				var shard dto.Metric
-				require.NoError(t, d.m.limitsServiceShardDuration.Write(&shard))
-				require.Equal(t, uint64(1), shard.GetHistogram().GetSampleCount())
-				wantExceeds := uint64(1)
-				if live {
-					wantExceeds = 0
-				}
-				var exceeds dto.Metric
-				require.NoError(t, d.m.limitsServiceExceedsLimitsDuration.Write(&exceeds))
-				require.Equal(t, wantExceeds, exceeds.GetHistogram().GetSampleCount())
-			})
-		}
-	}
-}
-
-// sumCounterVec sums a counter vector over all of its series, and returns 0
-// when none were incremented.
-func sumCounterVec(t *testing.T, c prometheus.Collector) float64 {
-	t.Helper()
-	ch := make(chan prometheus.Metric, 16)
-	c.Collect(ch)
-	close(ch)
-	var total float64
-	for m := range ch {
-		var dm dto.Metric
-		require.NoError(t, m.Write(&dm))
-		total += dm.GetCounter().GetValue()
-	}
-	return total
 }
 
 func ptr[T any](v T) *T { return &v }

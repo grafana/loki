@@ -23,6 +23,7 @@ import (
 	"github.com/grafana/loki/v3/pkg/logql/syntax"
 	"github.com/grafana/loki/v3/pkg/querier/plan"
 	"github.com/grafana/loki/v3/pkg/querier/queryrange"
+	"github.com/grafana/loki/v3/pkg/querier/queryrange/queryrangebase"
 	"github.com/grafana/loki/v3/pkg/querytee/comparator"
 )
 
@@ -42,15 +43,19 @@ func TestFanOutHandler_Do(t *testing.T) {
 		Limit:   100,
 	}
 
+	newHandlerWithConfig := func(cfg FanOutHandlerConfig, backends ...*ProxyBackend) *FanOutHandler {
+		cfg.Backends = backends
+		cfg.Codec = queryrange.DefaultCodec
+		cfg.Metrics = NewProxyMetrics(prometheus.NewRegistry())
+		cfg.RouteName = routeName
+		if cfg.Logger == nil {
+			cfg.Logger = log.NewNopLogger()
+		}
+		return NewFanOutHandler(cfg)
+	}
+
 	newHandlerWithLogger := func(logger log.Logger, comp comparator.ResponsesComparator, backends ...*ProxyBackend) *FanOutHandler {
-		return NewFanOutHandler(FanOutHandlerConfig{
-			Backends:   backends,
-			Codec:      queryrange.DefaultCodec,
-			Logger:     logger,
-			Metrics:    NewProxyMetrics(prometheus.NewRegistry()),
-			RouteName:  routeName,
-			Comparator: comp,
-		})
+		return newHandlerWithConfig(FanOutHandlerConfig{Logger: logger, Comparator: comp}, backends...)
 	}
 
 	newHandler := func(comp comparator.ResponsesComparator, backends ...*ProxyBackend) *FanOutHandler {
@@ -73,14 +78,27 @@ func TestFanOutHandler_Do(t *testing.T) {
 		return fmt.Sprintf(`{"status":"success","data":{"resultType":"streams","result":[{"stream":{"app":"test"},"values":[["1000000000","line"]]}],"stats":{"summary":%s,"querier":{"querierExecTime":%v}}}}`, summary, querierWallTime)
 	}
 
-	// statRatio returns the count and the sum of the observed ratios of a stat.
-	statRatio := func(t *testing.T, handler *FanOutHandler, stat, primaryBucket, queriersLoadStatus, resultCacheStatus string) (uint64, float64) {
+	// statRatio returns the count and the sum of the observed ratios of a stat, bucketed by the
+	// primary value of primaryBucketStat. It also checks the label names of the series.
+	statRatio := func(t *testing.T, handler *FanOutHandler, stat, primaryBucketStat, primaryBucket, queriersLoadStatus, resultCacheStatus string) (uint64, float64) {
 		t.Helper()
 
-		ratio, err := handler.metrics.secondaryBackendStatsRatio.GetMetricWithLabelValues(routeName, stat, primaryBucket, queriersLoadStatus, resultCacheStatus)
+		ratio, err := handler.metrics.secondaryBackendStatsRatio.GetMetricWithLabelValues(routeName, stat, primaryBucketStat, primaryBucket, queriersLoadStatus, resultCacheStatus)
 		require.NoError(t, err)
 		var observed dto.Metric
 		require.NoError(t, ratio.(prometheus.Metric).Write(&observed))
+		labels := map[string]string{}
+		for _, label := range observed.GetLabel() {
+			labels[label.GetName()] = label.GetValue()
+		}
+		require.Equal(t, map[string]string{
+			"route":                routeName,
+			"stat":                 stat,
+			"primary_bucket_stat":  primaryBucketStat,
+			"primary_bucket":       primaryBucket,
+			"queriers_load_status": queriersLoadStatus,
+			"result_cache_status":  resultCacheStatus,
+		}, labels)
 		return observed.GetHistogram().GetSampleCount(), observed.GetHistogram().GetSampleSum()
 	}
 
@@ -186,11 +204,14 @@ func TestFanOutHandler_Do(t *testing.T) {
 			"exec_time":         {primaryBucket: "1s_to_5s", expectedRatio: 0.5},
 			"querier_wall_time": {primaryBucket: "10s_to_30s", expectedRatio: 0.25},
 		} {
-			count, sum := statRatio(t, handler, stat, tc.primaryBucket, "both_idle", "both_miss")
+			count, sum := statRatio(t, handler, stat, stat, tc.primaryBucket, "both_idle", "both_miss")
 			require.Equal(t, uint64(1), count, stat)
 			require.InDelta(t, tc.expectedRatio, sum, 1e-9, stat)
 		}
-		require.Equal(t, 3, prom_testutil.CollectAndCount(handler.metrics.secondaryBackendStatsRatio))
+		count, sum := statRatio(t, handler, "exec_time", "bytes_processed", "less_than_1gb", "both_idle", "both_miss")
+		require.Equal(t, uint64(1), count)
+		require.InDelta(t, 0.5, sum, 1e-9)
+		require.Equal(t, 4, prom_testutil.CollectAndCount(handler.metrics.secondaryBackendStatsRatio))
 	})
 
 	for name, tc := range map[string]struct {
@@ -222,7 +243,7 @@ func TestFanOutHandler_Do(t *testing.T) {
 
 			require.NoError(t, err)
 			require.Eventually(t, func() bool { return comparedCount(handler, secondary, comparisonMatch, "") == 1 }, 5*time.Second, 10*time.Millisecond)
-			count, sum := statRatio(t, handler, "querier_wall_time", tc.bucket, "both_idle", "both_miss")
+			count, sum := statRatio(t, handler, "querier_wall_time", "querier_wall_time", tc.bucket, "both_idle", "both_miss")
 			require.Equal(t, uint64(1), count)
 			require.InDelta(t, 1, sum, 1e-9)
 			require.Equal(t, 1, prom_testutil.CollectAndCount(handler.metrics.secondaryBackendStatsRatio))
@@ -261,10 +282,49 @@ func TestFanOutHandler_Do(t *testing.T) {
 
 			require.NoError(t, err)
 			require.Eventually(t, func() bool { return comparedCount(handler, secondary, comparisonMatch, "") == 1 }, 5*time.Second, 10*time.Millisecond)
-			count, sum := statRatio(t, handler, tc.stat, tc.bucket, "both_idle", "both_miss")
+			count, sum := statRatio(t, handler, tc.stat, tc.stat, tc.bucket, "both_idle", "both_miss")
 			require.Equal(t, uint64(1), count)
 			require.InDelta(t, 1, sum, 1e-9)
-			require.Equal(t, 1, prom_testutil.CollectAndCount(handler.metrics.secondaryBackendStatsRatio))
+			expectedSeries := 1
+			if tc.stat == "exec_time" {
+				expectedSeries = 2
+			}
+			require.Equal(t, expectedSeries, prom_testutil.CollectAndCount(handler.metrics.secondaryBackendStatsRatio))
+		})
+	}
+
+	for name, tc := range map[string]struct {
+		primarySummary, secondarySummary string
+		bucket                           string
+		expectedRatio                    float64
+		expectedSeries                   int
+	}{
+		"puts the execution time ratio in the bucket of the primary bytes and not of the secondary bytes": {
+			primarySummary:   `{"totalBytesProcessed":50000000000,"execTime":1}`,
+			secondarySummary: `{"totalBytesProcessed":500000000,"execTime":1}`,
+			bucket:           "10gb_to_100gb", expectedRatio: 1, expectedSeries: 3,
+		},
+		"puts the execution time ratio in the zero bucket and skips the bytes ratio when the primary processed no bytes": {
+			primarySummary:   `{"execTime":2}`,
+			secondarySummary: `{"totalBytesProcessed":500000000,"execTime":1}`,
+			bucket:           "zero", expectedRatio: 0.5, expectedSeries: 2,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			secondary := newTestBackend(t, "backend-2", RoleSecondary, 0, http.StatusOK, bodyWithSummary(tc.secondarySummary, 0))
+			handler := newHandler(staticComparator{summary: &comparator.ComparisonSummary{}},
+				newTestBackend(t, "backend-1", RolePrimary, 0, http.StatusOK, bodyWithSummary(tc.primarySummary, 0)),
+				secondary,
+			)
+
+			_, err := handler.Do(user.InjectOrgID(t.Context(), tenantID), req)
+
+			require.NoError(t, err)
+			require.Eventually(t, func() bool { return comparedCount(handler, secondary, comparisonMatch, "") == 1 }, 5*time.Second, 10*time.Millisecond)
+			count, sum := statRatio(t, handler, "exec_time", "bytes_processed", tc.bucket, "both_idle", "both_miss")
+			require.Equal(t, uint64(1), count)
+			require.InDelta(t, tc.expectedRatio, sum, 1e-9)
+			require.Equal(t, tc.expectedSeries, prom_testutil.CollectAndCount(handler.metrics.secondaryBackendStatsRatio))
 		})
 	}
 
@@ -284,8 +344,8 @@ func TestFanOutHandler_Do(t *testing.T) {
 			primaryBody: bodyWithStats(1000, 1, "result", 1), secondaryBody: bodyWithStats(500, 1, "result", 1),
 			expectedLoad: "both_busy", expectedCache: "both_hit",
 		},
-		"labels the ratios both_hit when the primary found an entry in the instant metric results cache and the secondary in the log results cache": {
-			primaryBody: bodyWithStats(1000, 0, "instantMetricResult", 1), secondaryBody: bodyWithStats(500, 0, "logResult", 1),
+		"labels the ratios both_hit when the primary found an entry in the instant metric results cache and the secondary in the range results cache": {
+			primaryBody: bodyWithStats(1000, 0, "instantMetricResult", 1), secondaryBody: bodyWithStats(500, 0, "result", 1),
 			expectedLoad: "both_idle", expectedCache: "both_hit",
 		},
 	} {
@@ -300,7 +360,7 @@ func TestFanOutHandler_Do(t *testing.T) {
 
 			require.NoError(t, err)
 			require.Eventually(t, func() bool { return comparedCount(handler, secondary, comparisonMatch, "") == 1 }, 5*time.Second, 10*time.Millisecond)
-			count, sum := statRatio(t, handler, "bytes_processed", "less_than_1gb", tc.expectedLoad, tc.expectedCache)
+			count, sum := statRatio(t, handler, "bytes_processed", "bytes_processed", "less_than_1gb", tc.expectedLoad, tc.expectedCache)
 			require.Equal(t, uint64(1), count)
 			require.InDelta(t, 0.5, sum, 1e-9)
 		})
@@ -331,7 +391,7 @@ func TestFanOutHandler_Do(t *testing.T) {
 
 		require.NoError(t, err)
 		require.Eventually(t, func() bool { return comparedCount(handler, secondary, comparisonFailed, "http_4xx") == 1 }, 5*time.Second, 10*time.Millisecond)
-		count, _ := statRatio(t, handler, "bytes_processed", "less_than_1gb", "both_idle", "both_miss")
+		count, _ := statRatio(t, handler, "bytes_processed", "bytes_processed", "less_than_1gb", "both_idle", "both_miss")
 		require.Zero(t, count)
 		require.Contains(t, logs.String(), "secondary_err=")
 		require.Contains(t, logs.String(), "desc = invalid query")
@@ -394,12 +454,13 @@ func TestFanOutHandler_Do(t *testing.T) {
 			"tenant=test-tenant",
 			"result=mismatch",
 			"cause=sample_value_mismatch",
+			"returned_backend=primary",
 			"primary_bytes_processed=1000",
 			"secondary_bytes_processed=500",
 		} {
 			require.Contains(t, output, expected)
 		}
-		count, sum := statRatio(t, handler, "bytes_processed", "less_than_1gb", "both_idle", "both_miss")
+		count, sum := statRatio(t, handler, "bytes_processed", "bytes_processed", "less_than_1gb", "both_idle", "both_miss")
 		require.Equal(t, uint64(1), count)
 		require.InDelta(t, 0.5, sum, 1e-9)
 	})
@@ -425,9 +486,173 @@ func TestFanOutHandler_Do(t *testing.T) {
 
 		require.NoError(t, err)
 		require.Eventually(t, func() bool { return comparedCount(handler, secondary, comparisonMatch, "") == 1 }, 5*time.Second, 10*time.Millisecond)
-		count, sum := statRatio(t, handler, "bytes_processed", "less_than_1gb", "both_idle", "both_miss")
+		count, sum := statRatio(t, handler, "bytes_processed", "bytes_processed", "less_than_1gb", "both_idle", "both_miss")
 		require.Equal(t, uint64(1), count)
 		require.InDelta(t, 0.5, sum, 1e-9)
+	})
+
+	type answer struct {
+		delay  time.Duration
+		status int
+	}
+	const slow = 250 * time.Millisecond
+	// bodyOf returns the body of an answer. An answer with a status other than 200 has no body.
+	bodyOf := func(a answer, successBody string) string {
+		if a.status == http.StatusOK {
+			return successBody
+		}
+		return ""
+	}
+	var (
+		fastOK       = answer{delay: 0, status: http.StatusOK}
+		slowOK       = answer{delay: slow, status: http.StatusOK}
+		fast400      = answer{delay: 0, status: http.StatusBadRequest}
+		fast500      = answer{delay: 0, status: http.StatusInternalServerError}
+		fast503      = answer{delay: 0, status: http.StatusServiceUnavailable}
+		slow500      = answer{delay: slow, status: http.StatusInternalServerError}
+		primaryErr   = "failed to decode response from backend-1: rpc error: code = Code(500) desc = "
+		secondaryErr = "failed to decode response from backend-2: rpc error: code = Code(500) desc = "
+	)
+	for name, tc := range map[string]struct {
+		strategy                   ResponseSelectionStrategy
+		secondaryBackendStrategy   SelectionStrategy
+		primary, secondary         answer
+		expectedLine, expectedFail string
+		expectedStatus             int
+	}{
+		"returns the secondary response when the strategy is secondary and the primary backend answers first": {
+			strategy: secondaryResponseStrategy{}, primary: fastOK, secondary: slowOK,
+			expectedLine: "secondary line",
+		},
+		"returns the secondary error when the strategy is secondary and the secondary backend fails": {
+			strategy: secondaryResponseStrategy{}, primary: fastOK, secondary: fast500,
+			expectedFail: secondaryErr, expectedStatus: http.StatusInternalServerError,
+		},
+		"returns the secondary response when the strategy is fastest and the primary backend fails before the secondary backend answers": {
+			strategy: fastestResponseStrategy{}, primary: fast500, secondary: slowOK,
+			expectedLine: "secondary line",
+		},
+		"returns the primary response when the strategy is fastest and the secondary backend answers with a 4xx before the primary backend answers": {
+			strategy: fastestResponseStrategy{}, primary: slowOK, secondary: fast400,
+			expectedLine: "primary line",
+		},
+		"returns the primary error when the strategy is fastest and both backends fail and the primary backend fails last": {
+			strategy: fastestResponseStrategy{}, primary: slow500, secondary: fast503,
+			expectedFail: primaryErr, expectedStatus: http.StatusInternalServerError,
+		},
+		"returns the primary error when the strategy is fastest and both backends fail and the primary backend fails first": {
+			strategy: fastestResponseStrategy{}, primary: fast500, secondary: slow500,
+			expectedFail: primaryErr, expectedStatus: http.StatusInternalServerError,
+		},
+		"returns the primary error when the strategy is fastest, the secondary backend strategy keeps the request off the secondary backend and the primary backend fails": {
+			strategy: fastestResponseStrategy{}, secondaryBackendStrategy: declineAllStrategy{}, primary: fast500, secondary: fastOK,
+			expectedFail: primaryErr, expectedStatus: http.StatusInternalServerError,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			handler := newHandlerWithConfig(FanOutHandlerConfig{
+				ResponseSelectionStrategy: tc.strategy,
+				SecondaryBackendStrategy:  tc.secondaryBackendStrategy,
+			},
+				newTestBackend(t, "backend-1", RolePrimary, tc.primary.delay, tc.primary.status, bodyOf(tc.primary, primaryBody)),
+				newTestBackend(t, "backend-2", RoleSecondary, tc.secondary.delay, tc.secondary.status, bodyOf(tc.secondary, secondaryBody)),
+			)
+
+			resp, err := handler.Do(user.InjectOrgID(t.Context(), tenantID), req)
+
+			if tc.expectedFail != "" {
+				require.EqualError(t, err, tc.expectedFail)
+				failure, ok := resp.(*NonDecodableResponse)
+				require.True(t, ok)
+				require.Equal(t, tc.expectedStatus, failure.StatusCode)
+				return
+			}
+			require.NoError(t, err)
+			lokiResp, ok := resp.(*queryrange.LokiResponse)
+			require.True(t, ok)
+			require.Equal(t, tc.expectedLine, lokiResp.Data.Result[0].Entries[0].Line)
+		})
+	}
+
+	t.Run("returns the first success without waiting for a blocked backend when the strategy is fastest", func(t *testing.T) {
+		release := make(chan struct{})
+		unblock := sync.OnceFunc(func() { close(release) })
+		defer unblock()
+		primary := newTestBackendWithHandler(t, "backend-1", RolePrimary, func(w http.ResponseWriter, _ *http.Request) {
+			<-release
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(primaryBody))
+		})
+		handler := newHandlerWithConfig(FanOutHandlerConfig{ResponseSelectionStrategy: fastestResponseStrategy{}},
+			primary,
+			newTestBackend(t, "backend-2", RoleSecondary, 0, http.StatusOK, secondaryBody),
+		)
+
+		type outcome struct {
+			resp queryrangebase.Response
+			err  error
+		}
+		done := make(chan outcome, 1)
+		go func() {
+			resp, err := handler.Do(user.InjectOrgID(t.Context(), tenantID), req)
+			done <- outcome{resp: resp, err: err}
+		}()
+
+		select {
+		case got := <-done:
+			require.NoError(t, got.err)
+			lokiResp, ok := got.resp.(*queryrange.LokiResponse)
+			require.True(t, ok)
+			require.Equal(t, "secondary line", lokiResp.Data.Result[0].Entries[0].Line)
+		case <-time.After(3 * time.Second):
+			t.Fatal("Do did not return while the primary backend was blocked")
+		}
+	})
+
+	t.Run("compares the secondary response with the primary response and logs returned_backend=secondary when the strategy is secondary", func(t *testing.T) {
+		logs := &syncBuffer{}
+		comp := &recordingComparator{}
+		secondary := newTestBackend(t, "backend-2", RoleSecondary, 0, http.StatusOK, secondaryBody)
+		handler := newHandlerWithConfig(FanOutHandlerConfig{
+			ResponseSelectionStrategy: secondaryResponseStrategy{},
+			Comparator:                comp,
+			Logger:                    log.NewLogfmtLogger(logs),
+		},
+			newTestBackend(t, "backend-1", RolePrimary, 0, http.StatusOK, primaryBody),
+			secondary,
+		)
+
+		_, err := handler.Do(user.InjectOrgID(t.Context(), tenantID), req)
+
+		require.NoError(t, err)
+		require.Eventually(t, func() bool { return comparedCount(handler, secondary, comparisonMatch, "") == 1 }, 5*time.Second, 10*time.Millisecond)
+		require.Equal(t, []comparedBodies{{expected: primaryBody, actual: secondaryBody}}, comp.recorded())
+		require.Contains(t, logs.String(), "returned_backend=secondary")
+	})
+
+	t.Run("counts only the picked response in the responses total when the strategy is fastest and a backend with the \"other\" role answers first", func(t *testing.T) {
+		release := make(chan struct{})
+		unblock := sync.OnceFunc(func() { close(release) })
+		defer unblock()
+		secondary := newTestBackend(t, "backend-2", RoleSecondary, 50*time.Millisecond, http.StatusOK, secondaryBody)
+		primary := newTestBackendWithHandler(t, "backend-1", RolePrimary, func(w http.ResponseWriter, _ *http.Request) {
+			<-release
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(primaryBody))
+		})
+		other := newTestBackend(t, "backend-3", RoleOther, 0, http.StatusOK, otherBody)
+		handler := newHandlerWithConfig(FanOutHandlerConfig{ResponseSelectionStrategy: fastestResponseStrategy{}, Comparator: &recordingComparator{}},
+			primary, secondary, other,
+		)
+
+		_, err := handler.Do(user.InjectOrgID(t.Context(), tenantID), req)
+		unblock()
+
+		require.NoError(t, err)
+		require.Eventually(t, func() bool { return comparedCount(handler, secondary, comparisonMatch, "") == 1 }, 5*time.Second, 10*time.Millisecond)
+		for backend, expected := range map[*ProxyBackend]float64{primary: 0, secondary: 1, other: 0} {
+			require.Equal(t, expected, prom_testutil.ToFloat64(handler.metrics.responsesTotal.WithLabelValues(backend.name, backend.Alias(), http.MethodGet, routeName, unknownIssuer)), backend.name)
+		}
 	})
 }
 
@@ -526,4 +751,11 @@ type staticComparator struct {
 
 func (c staticComparator) Compare(_, _ []byte, _ time.Time) (*comparator.ComparisonSummary, error) {
 	return c.summary, c.err
+}
+
+// declineAllStrategy keeps every request off the secondary backend.
+type declineAllStrategy struct{}
+
+func (declineAllStrategy) Select(_ []string, _ queryrangebase.Request) Selection {
+	return Selection{Selected: false, Reason: "declined"}
 }

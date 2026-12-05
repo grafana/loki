@@ -2,6 +2,7 @@ package bucket
 
 import (
 	"context"
+	"errors"
 	"io"
 	"strings"
 	"testing"
@@ -9,6 +10,7 @@ import (
 	"github.com/grafana/dskit/flagext"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/thanos-io/objstore"
 	yaml "go.yaml.in/yaml/v4"
 
 	util_log "github.com/grafana/loki/v3/pkg/util/log"
@@ -92,4 +94,58 @@ func TestNewClient(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestSizedGetAndReplaceBucket(t *testing.T) {
+	t.Run("gives the bucket a body that reports its size when the callback body has no size", func(t *testing.T) {
+		inner := &sizeRecordingBucket{Bucket: objstore.NewInMemBucket()}
+		bucket := newSizedGetAndReplaceBucket(inner)
+
+		err := bucket.GetAndReplace(t.Context(), "obj", func(io.ReadCloser) (io.ReadCloser, error) {
+			return io.NopCloser(strings.NewReader("content")), nil
+		})
+		require.NoError(t, err)
+		require.NoError(t, inner.sizeErr)
+		require.Equal(t, int64(len("content")), inner.size)
+
+		rc, err := inner.Get(t.Context(), "obj")
+		require.NoError(t, err)
+		defer rc.Close()
+		stored, err := io.ReadAll(rc)
+		require.NoError(t, err)
+		require.Equal(t, "content", string(stored))
+	})
+
+	t.Run("returns the callback error without a write", func(t *testing.T) {
+		inner := objstore.NewInMemBucket()
+		bucket := newSizedGetAndReplaceBucket(inner)
+		callbackErr := errors.New("callback failed")
+
+		err := bucket.GetAndReplace(t.Context(), "obj", func(io.ReadCloser) (io.ReadCloser, error) {
+			return nil, callbackErr
+		})
+		require.ErrorIs(t, err, callbackErr)
+		exists, err := inner.Exists(t.Context(), "obj")
+		require.NoError(t, err)
+		require.False(t, exists)
+	})
+}
+
+// sizeRecordingBucket records the size that objstore.TryToGetSize reads from
+// the body of the last GetAndReplace write.
+type sizeRecordingBucket struct {
+	objstore.Bucket
+	size    int64
+	sizeErr error
+}
+
+func (b *sizeRecordingBucket) GetAndReplace(ctx context.Context, name string, fn func(io.ReadCloser) (io.ReadCloser, error)) error {
+	return b.Bucket.GetAndReplace(ctx, name, func(existing io.ReadCloser) (io.ReadCloser, error) {
+		body, err := fn(existing)
+		if err != nil {
+			return nil, err
+		}
+		b.size, b.sizeErr = objstore.TryToGetSize(body)
+		return body, nil
+	})
 }

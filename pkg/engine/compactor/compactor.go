@@ -19,15 +19,22 @@ import (
 // Config.Enabled is the user-facing YAML/CLI gate consulted by the Loki
 // module-init wiring: when false, the planner module returns a nil service
 // and [New] is never called. [New] therefore treats every Planner it
-// constructs as enabled — Bucket and MetastoreWriter are unconditionally
+// constructs as enabled — IndexBucket and MetastoreWriter are unconditionally
 // required.
 type PlannerParams struct {
-	Config          Config
-	Bucket          objstore.Bucket                  // required
+	Config Config
+	// IndexBucket is the index storage. It is prefixed with
+	// metastore.IndexStoragePrefix and holds the ToCs and the index objects.
+	IndexBucket objstore.Bucket // required
+	// DataBucket is the root of the data object storage. It is required if
+	// the deletion sweep is enabled.
+	DataBucket      objstore.BucketReader
 	MetastoreWriter *metastore.TableOfContentsWriter // required
 	Limits          Limits                           // required
-	Logger          log.Logger
-	Registerer      prometheus.Registerer
+	// Logger must not carry a component key, because each part of the
+	// planner sets its own.
+	Logger     log.Logger
+	Registerer prometheus.Registerer
 }
 
 // Planner is the dataobj-compaction-planner target service. It hosts an
@@ -54,8 +61,8 @@ func New(params PlannerParams) (*Planner, error) {
 		logger = log.NewNopLogger()
 	}
 
-	if params.Bucket == nil {
-		return nil, errors.New("dataobj compaction planner: bucket is required")
+	if params.IndexBucket == nil {
+		return nil, errors.New("dataobj compaction planner: index bucket is required")
 	}
 	if params.MetastoreWriter == nil {
 		return nil, errors.New("dataobj compaction planner: metastore writer is required")
@@ -63,10 +70,13 @@ func New(params PlannerParams) (*Planner, error) {
 	if params.Limits == nil {
 		return nil, errors.New("dataobj compaction planner: limits is required")
 	}
+	if params.Config.DeletionSweep.Enabled && params.DataBucket == nil {
+		return nil, errors.New("dataobj compaction planner: data bucket is required when the deletion sweep is enabled")
+	}
 
 	sched, err := newScheduler(
 		params.Config.Scheduler,
-		log.With(logger, "component", "dataobj-compaction-scheduler"),
+		log.With(logger, "component", "compaction-scheduler"),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("dataobj compaction planner: construct scheduler: %w", err)
@@ -74,8 +84,9 @@ func New(params PlannerParams) (*Planner, error) {
 
 	coord, err := newCoordinator(
 		params.Config,
-		log.With(logger, "component", "dataobj-compaction-coordinator"),
-		params.Bucket,
+		logger,
+		params.IndexBucket,
+		params.DataBucket,
 		sched.inner,
 		params.MetastoreWriter,
 		params.Registerer,
@@ -87,7 +98,7 @@ func New(params PlannerParams) (*Planner, error) {
 
 	p := &Planner{
 		cfg:         params.Config,
-		logger:      logger,
+		logger:      log.With(logger, "component", "compaction-planner"),
 		scheduler:   sched,
 		coordinator: coord,
 	}

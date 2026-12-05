@@ -5,18 +5,17 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"testing"
 	"time"
 
-	"github.com/apache/arrow-go/v18/arrow"
-	"github.com/apache/arrow-go/v18/arrow/array"
-	"github.com/apache/arrow-go/v18/arrow/memory"
+	"github.com/apache/arrow-go/v18/arrow/scalar"
 	"github.com/stretchr/testify/require"
 
 	"github.com/grafana/loki/v3/pkg/dataobj"
 	"github.com/grafana/loki/v3/pkg/dataobj/internal/dataset"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/internal/columnar"
-	"github.com/grafana/loki/v3/pkg/util/arrowtest"
+	"github.com/grafana/loki/v3/pkg/memory"
 	"github.com/grafana/loki/v3/pkg/xcap"
 )
 
@@ -47,45 +46,38 @@ func TestBuilder_LabelPostingRoundTrip(t *testing.T) {
 	b := NewBuilder(nil, 0, 0, 1<<20)
 
 	ts := time.Unix(0, 1000).UTC()
-	b.ObserveLabelPosting(LabelObservation{ObjectPath: "/tenant/abc/obj1", ShardBuckets: 16, SectionIndex: 0, ColumnName: "env", LabelValue: "value1", StreamID: 3, Timestamp: ts, UncompressedSize: 4096, ShardBucket: 2})
-	b.ObserveLabelPosting(LabelObservation{ObjectPath: "/tenant/abc/obj1", ShardBuckets: 16, SectionIndex: 0, ColumnName: "env", LabelValue: "value1", StreamID: 7, Timestamp: ts, UncompressedSize: 0, ShardBucket: 7})
-	b.ObserveLabelPosting(LabelObservation{ObjectPath: "/tenant/abc/obj1", ShardBuckets: 16, SectionIndex: 0, ColumnName: "env", LabelValue: "value1", StreamID: 15, Timestamp: ts, UncompressedSize: 0, ShardBucket: 4})
+	b.ObserveLabelPosting(LabelObservation{ObjectPath: "/tenant/abc/obj1", ShardBuckets: 16, SectionIndex: 0, ColumnName: "env", LabelValue: "value1", StreamID: 3, Time: At(ts), UncompressedSize: 4096, ShardBucket: 2})
+	b.ObserveLabelPosting(LabelObservation{ObjectPath: "/tenant/abc/obj1", ShardBuckets: 16, SectionIndex: 0, ColumnName: "env", LabelValue: "value1", StreamID: 7, Time: At(ts), UncompressedSize: 0, ShardBucket: 7})
+	b.ObserveLabelPosting(LabelObservation{ObjectPath: "/tenant/abc/obj1", ShardBuckets: 16, SectionIndex: 0, ColumnName: "env", LabelValue: "value1", StreamID: 15, Time: At(ts), UncompressedSize: 0, ShardBucket: 4})
 
 	sections := flushAndOpenSections(t, b)
 	require.Len(t, sections, 1)
 
-	rows, tbl := readAllRows(t, sections[0])
+	rows := readAllRows(t, sections[0])
 	require.Len(t, rows, 1)
 
-	// stream_id_bitmap.binary is intentionally omitted here; verified below via extractBinaryColumn + checkBit.
-	expected := arrowtest.Rows{
-		{
-			"kind.int64":              int64(KindLabel),
-			"object_path.utf8":        "/tenant/abc/obj1",
-			"shard_buckets.int64":     int64(16),
-			"section_index.int64":     int64(0),
-			"column_name.utf8":        "env",
-			"label_value.utf8":        "value1",
-			"bloom_filter.binary":     nil,
-			"uncompressed_size.int64": int64(4096),
-			"min_timestamp.timestamp": ts,
-			"max_timestamp.timestamp": ts,
-			"min_shard_bucket.int64":  int64(2),
-			"max_shard_bucket.int64":  int64(7),
-		},
-	}
+	// Verify stream IDs 3, 7, 15 are set in the bitmap. The bit checks cover the
+	// bitmap, so the comparison below leaves it out.
+	bitmap := rows[0].StreamIDBitmap
+	require.True(t, checkBit(bitmap, 3), "bit 3 should be set")
+	require.True(t, checkBit(bitmap, 7), "bit 7 should be set")
+	require.True(t, checkBit(bitmap, 15), "bit 15 should be set")
+	require.False(t, checkBit(bitmap, 0), "bit 0 should not be set")
+	rows[0].StreamIDBitmap = nil
 
-	strictRows := stripOpaqueBinaryColumns(rows, "stream_id_bitmap.binary")
-	strictExpected := stripOpaqueBinaryColumns(expected, "stream_id_bitmap.binary")
-	require.Equal(t, strictExpected, strictRows)
-
-	// Extract and verify the bitmap separately since it's opaque
-	bitmaps := extractBinaryColumn(t, tbl, "stream_id_bitmap.binary")
-	// Verify stream IDs 3, 7, 15 are set in the bitmap.
-	require.True(t, checkBit(bitmaps[0], 3), "bit 3 should be set")
-	require.True(t, checkBit(bitmaps[0], 7), "bit 7 should be set")
-	require.True(t, checkBit(bitmaps[0], 15), "bit 15 should be set")
-	require.False(t, checkBit(bitmaps[0], 0), "bit 0 should not be set")
+	require.Equal(t, Row{
+		Kind:             KindLabel,
+		ObjectPath:       "/tenant/abc/obj1",
+		ShardBuckets:     16,
+		SectionIndex:     0,
+		ColumnName:       "env",
+		LabelValue:       "value1",
+		UncompressedSize: 4096,
+		MinTimestamp:     ts.UnixNano(),
+		MaxTimestamp:     ts.UnixNano(),
+		MinShardBucket:   2,
+		MaxShardBucket:   7,
+	}, rows[0])
 }
 
 // TestBuilder_BloomPostingRoundTrip verifies a bloom posting round-trips correctly.
@@ -104,42 +96,39 @@ func TestBuilder_BloomPostingRoundTrip(t *testing.T) {
 	sections := flushAndOpenSections(t, b)
 	require.Len(t, sections, 1)
 
-	rows, tbl := readAllRows(t, sections[0])
+	rows := readAllRows(t, sections[0])
 	require.Len(t, rows, 1)
 
-	bitmaps := extractBinaryColumn(t, tbl, "stream_id_bitmap.binary")
-	bloomFilters := extractBinaryColumn(t, tbl, "bloom_filter.binary")
+	// A bloom row has no label value and no shard bucket range. A row decodes a
+	// null as the zero value, so check the nulls in the batch.
+	batch := readBatch(t, sections[0])
+	require.True(t, batch.LabelValue.IsNull(0), "bloom posting should have a null label value")
+	require.True(t, batch.MinShardBucket.IsNull(0), "bloom posting should have a null min shard bucket")
+	require.True(t, batch.MaxShardBucket.IsNull(0), "bloom posting should have a null max shard bucket")
 
-	// stream_id_bitmap.binary and bloom_filter.binary are intentionally omitted here; verified below via extractBinaryColumn.
-	expected := arrowtest.Rows{
-		{
-			"kind.int64":              int64(KindBloom),
-			"object_path.utf8":        "/tenant/abc/obj2",
-			"shard_buckets.int64":     int64(16),
-			"section_index.int64":     int64(1),
-			"column_name.utf8":        "service_name",
-			"label_value.utf8":        nil,
-			"bloom_filter.binary":     bloomFilters[0], // Use actual bloom from test
-			"uncompressed_size.int64": int64(8192),
-			"min_timestamp.timestamp": ts,
-			"max_timestamp.timestamp": ts,
-			"min_shard_bucket.int64":  nil,
-			"max_shard_bucket.int64":  nil,
-		},
-	}
-
-	strictRows := stripOpaqueBinaryColumns(rows, "stream_id_bitmap.binary", "bloom_filter.binary")
-	strictExpected := stripOpaqueBinaryColumns(expected, "stream_id_bitmap.binary", "bloom_filter.binary")
-	require.Equal(t, strictExpected, strictRows)
-
-	// Verify bloom filter is non-nil
-	require.NotNil(t, bloomFilters[0], "Bloom posting should have non-nil BloomFilter")
+	// The checks below cover the bloom filter and the bitmap, so the comparison
+	// after them leaves both out.
+	require.NotEmpty(t, rows[0].BloomFilter, "Bloom posting should have a BloomFilter")
+	rows[0].BloomFilter = nil
 
 	// Verify stream IDs 0, 2, 8 are set.
-	require.True(t, checkBit(bitmaps[0], 0), "bit 0 should be set")
-	require.True(t, checkBit(bitmaps[0], 2), "bit 2 should be set")
-	require.True(t, checkBit(bitmaps[0], 8), "bit 8 should be set")
-	require.False(t, checkBit(bitmaps[0], 1), "bit 1 should not be set")
+	bitmap := rows[0].StreamIDBitmap
+	require.True(t, checkBit(bitmap, 0), "bit 0 should be set")
+	require.True(t, checkBit(bitmap, 2), "bit 2 should be set")
+	require.True(t, checkBit(bitmap, 8), "bit 8 should be set")
+	require.False(t, checkBit(bitmap, 1), "bit 1 should not be set")
+	rows[0].StreamIDBitmap = nil
+
+	require.Equal(t, Row{
+		Kind:             KindBloom,
+		ObjectPath:       "/tenant/abc/obj2",
+		ShardBuckets:     16,
+		SectionIndex:     1,
+		ColumnName:       "service_name",
+		UncompressedSize: 8192,
+		MinTimestamp:     ts.UnixNano(),
+		MaxTimestamp:     ts.UnixNano(),
+	}, rows[0])
 }
 
 // TestBuilder_MixedPostings verifies both Bloom and Label postings work together.
@@ -152,26 +141,21 @@ func TestBuilder_MixedPostings(t *testing.T) {
 	err := b.ObserveBloomPosting(BloomObservation{ObjectPath: "/obj1", SectionIndex: 0, ColumnName: "col_a", Value: "val", StreamID: 0, Timestamp: ts, UncompressedSize: 0})
 	require.NoError(t, err)
 
-	b.ObserveLabelPosting(LabelObservation{ObjectPath: "/obj2", SectionIndex: 0, ColumnName: "col_b", LabelValue: "myval", StreamID: 1, Timestamp: ts2, UncompressedSize: 0})
-	b.ObserveLabelPosting(LabelObservation{ObjectPath: "/obj2", SectionIndex: 0, ColumnName: "col_b", LabelValue: "myval", StreamID: 3, Timestamp: ts2, UncompressedSize: 0})
+	b.ObserveLabelPosting(LabelObservation{ObjectPath: "/obj2", SectionIndex: 0, ColumnName: "col_b", LabelValue: "myval", StreamID: 1, Time: At(ts2), UncompressedSize: 0})
+	b.ObserveLabelPosting(LabelObservation{ObjectPath: "/obj2", SectionIndex: 0, ColumnName: "col_b", LabelValue: "myval", StreamID: 3, Time: At(ts2), UncompressedSize: 0})
 
 	sections := flushAndOpenSections(t, b)
 	require.Greater(t, len(sections), 0)
 
-	// Collect all rows from all sections
-	var allRows arrowtest.Rows
-	for _, sec := range sections {
-		rows, _ := readAllRows(t, sec)
-		allRows = append(allRows, rows...)
-	}
+	allRows := readAllRows(t, sections...)
 	require.Len(t, allRows, 2)
 
 	// Bloom (KindBloom=0) sorts before Label (KindLabel=1).
-	require.Equal(t, int64(KindBloom), allRows[0]["kind.int64"])
-	require.Equal(t, nil, allRows[0]["label_value.utf8"])
+	require.Equal(t, KindBloom, allRows[0].Kind)
+	require.Empty(t, allRows[0].LabelValue)
 
-	require.Equal(t, int64(KindLabel), allRows[1]["kind.int64"])
-	require.NotNil(t, allRows[1]["label_value.utf8"])
+	require.Equal(t, KindLabel, allRows[1].Kind)
+	require.NotEmpty(t, allRows[1].LabelValue)
 }
 
 // TestBuilder_SortOrder verifies the sort order: bloom entries before label
@@ -188,19 +172,14 @@ func TestBuilder_SortOrder(t *testing.T) {
 	_ = b.ObserveBloomPosting(BloomObservation{ObjectPath: "", SectionIndex: 0, ColumnName: "col_b", Value: "v", StreamID: 0, Timestamp: time.Unix(0, 10), UncompressedSize: 0})
 
 	// Label entries.
-	b.ObserveLabelPosting(LabelObservation{ObjectPath: "", SectionIndex: 0, ColumnName: "col_a", LabelValue: "beta", StreamID: 0, Timestamp: time.Unix(0, 200), UncompressedSize: 0})
-	b.ObserveLabelPosting(LabelObservation{ObjectPath: "", SectionIndex: 0, ColumnName: "col_a", LabelValue: "alpha", StreamID: 0, Timestamp: time.Unix(0, 100), UncompressedSize: 0})
-	b.ObserveLabelPosting(LabelObservation{ObjectPath: "", SectionIndex: 0, ColumnName: "col_a", LabelValue: "alpha", StreamID: 0, Timestamp: time.Unix(0, 50), UncompressedSize: 0})
+	b.ObserveLabelPosting(LabelObservation{ObjectPath: "", SectionIndex: 0, ColumnName: "col_a", LabelValue: "beta", StreamID: 0, Time: At(time.Unix(0, 200)), UncompressedSize: 0})
+	b.ObserveLabelPosting(LabelObservation{ObjectPath: "", SectionIndex: 0, ColumnName: "col_a", LabelValue: "alpha", StreamID: 0, Time: At(time.Unix(0, 100)), UncompressedSize: 0})
+	b.ObserveLabelPosting(LabelObservation{ObjectPath: "", SectionIndex: 0, ColumnName: "col_a", LabelValue: "alpha", StreamID: 0, Time: At(time.Unix(0, 50)), UncompressedSize: 0})
 
 	sections := flushAndOpenSections(t, b)
 	require.Greater(t, len(sections), 0)
 
-	// Collect all rows from all sections
-	var allRows arrowtest.Rows
-	for _, sec := range sections {
-		rows, _ := readAllRows(t, sec)
-		allRows = append(allRows, rows...)
-	}
+	allRows := readAllRows(t, sections...)
 	require.Len(t, allRows, 4) // 2 bloom + 2 label (alpha aggregated into 1, beta into 1)
 
 	// Expected order:
@@ -208,21 +187,21 @@ func TestBuilder_SortOrder(t *testing.T) {
 	// 1: KindBloom, col_b
 	// 2: KindLabel, col_a, alpha (aggregated)
 	// 3: KindLabel, col_a, beta (aggregated)
-	require.Equal(t, int64(KindBloom), allRows[0]["kind.int64"])
-	require.Equal(t, "col_a", allRows[0]["column_name.utf8"])
-	require.Equal(t, nil, allRows[0]["label_value.utf8"])
+	require.Equal(t, KindBloom, allRows[0].Kind)
+	require.Equal(t, "col_a", allRows[0].ColumnName)
+	require.Empty(t, allRows[0].LabelValue)
 
-	require.Equal(t, int64(KindBloom), allRows[1]["kind.int64"])
-	require.Equal(t, "col_b", allRows[1]["column_name.utf8"])
-	require.Equal(t, nil, allRows[1]["label_value.utf8"])
+	require.Equal(t, KindBloom, allRows[1].Kind)
+	require.Equal(t, "col_b", allRows[1].ColumnName)
+	require.Empty(t, allRows[1].LabelValue)
 
-	require.Equal(t, int64(KindLabel), allRows[2]["kind.int64"])
-	require.Equal(t, "col_a", allRows[2]["column_name.utf8"])
-	require.Equal(t, "alpha", allRows[2]["label_value.utf8"])
+	require.Equal(t, KindLabel, allRows[2].Kind)
+	require.Equal(t, "col_a", allRows[2].ColumnName)
+	require.Equal(t, "alpha", allRows[2].LabelValue)
 
-	require.Equal(t, int64(KindLabel), allRows[3]["kind.int64"])
-	require.Equal(t, "col_a", allRows[3]["column_name.utf8"])
-	require.Equal(t, "beta", allRows[3]["label_value.utf8"])
+	require.Equal(t, KindLabel, allRows[3].Kind)
+	require.Equal(t, "col_a", allRows[3].ColumnName)
+	require.Equal(t, "beta", allRows[3].LabelValue)
 }
 
 // TestBuilder_SortOrder_TimeBeforeObject verifies that within a
@@ -233,18 +212,18 @@ func TestBuilder_SortOrder_TimeBeforeObject(t *testing.T) {
 
 	// Same column_name=env, label_value=prod. The earlier-timestamp row has the
 	// LARGER ObjectPath, so only MinTimestamp-before-ObjectPath yields this order.
-	b.ObserveLabelPosting(LabelObservation{ObjectPath: "/a", SectionIndex: 0, ColumnName: "env", LabelValue: "prod", StreamID: 1, Timestamp: timeUnix(0, 300), UncompressedSize: 0})
-	b.ObserveLabelPosting(LabelObservation{ObjectPath: "/z", SectionIndex: 0, ColumnName: "env", LabelValue: "prod", StreamID: 2, Timestamp: timeUnix(0, 100), UncompressedSize: 0})
+	b.ObserveLabelPosting(LabelObservation{ObjectPath: "/a", SectionIndex: 0, ColumnName: "env", LabelValue: "prod", StreamID: 1, Time: At(timeUnix(0, 300)), UncompressedSize: 0})
+	b.ObserveLabelPosting(LabelObservation{ObjectPath: "/z", SectionIndex: 0, ColumnName: "env", LabelValue: "prod", StreamID: 2, Time: At(timeUnix(0, 100)), UncompressedSize: 0})
 
 	sections := flushAndOpenSections(t, b)
 	require.Len(t, sections, 1)
-	rows, _ := readAllRows(t, sections[0])
+	rows := readAllRows(t, sections[0])
 	require.Len(t, rows, 2)
 
 	// Earlier MinTimestamp (100, on "/z") sorts before later MinTimestamp (300,
 	// on "/a"), even though "/z" > "/a".
-	require.Equal(t, "/z", rows[0]["object_path.utf8"])
-	require.Equal(t, "/a", rows[1]["object_path.utf8"])
+	require.Equal(t, "/z", rows[0].ObjectPath)
+	require.Equal(t, "/a", rows[1].ObjectPath)
 }
 
 // TestBuilder_NullableHandling verifies nullable column correctness.
@@ -256,30 +235,25 @@ func TestBuilder_NullableHandling(t *testing.T) {
 	b.PrepareBloomColumn("", 0, "col", 10, 0)
 	_ = b.ObserveBloomPosting(BloomObservation{ObjectPath: "", SectionIndex: 0, ColumnName: "col", Value: "val", StreamID: 0, Timestamp: ts, UncompressedSize: 0})
 
-	b.ObserveLabelPosting(LabelObservation{ObjectPath: "", SectionIndex: 0, ColumnName: "col", LabelValue: "val", StreamID: 0, Timestamp: ts, UncompressedSize: 0})
+	b.ObserveLabelPosting(LabelObservation{ObjectPath: "", SectionIndex: 0, ColumnName: "col", LabelValue: "val", StreamID: 0, Time: At(ts), UncompressedSize: 0})
 
+	// Blooms are encoded before labels, so sections[0] holds the bloom row and
+	// sections[1] the label row.
 	sections := flushAndOpenSections(t, b)
-	require.Greater(t, len(sections), 0)
+	require.Len(t, sections, 2)
 
-	// Collect all rows from all sections
-	var allRows arrowtest.Rows
-	for _, sec := range sections {
-		rows, _ := readAllRows(t, sec)
-		allRows = append(allRows, rows...)
-	}
-	require.Len(t, allRows, 2)
+	// A row decodes a null as the zero value, so check the nulls in the batches.
+	bloom := readBatch(t, sections[0])
+	require.Equal(t, 1, bloom.Rows)
+	require.Equal(t, int64(KindBloom), bloom.Kind.Get(0))
+	require.True(t, bloom.LabelValue.IsNull(0), "Bloom posting should have a null LabelValue")
+	require.False(t, bloom.BloomFilter.IsNull(0), "Bloom posting should have a non-null BloomFilter")
 
-	// Bloom posting: label_value is nil, bloom_filter is non-null
-	bloom := allRows[0]
-	require.Equal(t, int64(KindBloom), bloom["kind.int64"])
-	require.Nil(t, bloom["label_value.utf8"], "Bloom posting should have nil LabelValue")
-	require.NotNil(t, bloom["bloom_filter.binary"], "Bloom posting should have non-nil BloomFilter")
-
-	// Label posting: bloom_filter is null, label_value is non-nil
-	label := allRows[1]
-	require.Equal(t, int64(KindLabel), label["kind.int64"])
-	require.NotNil(t, label["label_value.utf8"], "Label posting should have non-nil LabelValue")
-	require.Nil(t, label["bloom_filter.binary"], "Label posting should have nil BloomFilter")
+	label := readBatch(t, sections[1])
+	require.Equal(t, 1, label.Rows)
+	require.Equal(t, int64(KindLabel), label.Kind.Get(0))
+	require.False(t, label.LabelValue.IsNull(0), "Label posting should have a non-null LabelValue")
+	require.True(t, label.BloomFilter.IsNull(0), "Label posting should have a null BloomFilter")
 }
 
 // TestBuilder_BitmapCorrectness verifies that stream ID bitmaps are LSB-encoded correctly.
@@ -296,21 +270,21 @@ func TestBuilder_BitmapCorrectness(t *testing.T) {
 	sections := flushAndOpenSections(t, b)
 	require.Len(t, sections, 1)
 
-	rows, tbl := readAllRows(t, sections[0])
+	rows := readAllRows(t, sections[0])
 	require.Len(t, rows, 1)
 
-	bitmaps := extractBinaryColumn(t, tbl, "stream_id_bitmap.binary")
-	require.NotEmpty(t, bitmaps[0])
+	bitmap := rows[0].StreamIDBitmap
+	require.NotEmpty(t, bitmap)
 
 	// Verify LSB encoding: bit N at byte N/8, position N%8.
-	require.True(t, checkBit(bitmaps[0], 0), "bit 0 should be set")
-	require.False(t, checkBit(bitmaps[0], 1), "bit 1 should not be set")
-	require.False(t, checkBit(bitmaps[0], 2), "bit 2 should not be set")
-	require.True(t, checkBit(bitmaps[0], 3), "bit 3 should be set")
-	require.False(t, checkBit(bitmaps[0], 4), "bit 4 should not be set")
-	require.False(t, checkBit(bitmaps[0], 5), "bit 5 should not be set")
-	require.False(t, checkBit(bitmaps[0], 6), "bit 6 should not be set")
-	require.True(t, checkBit(bitmaps[0], 7), "bit 7 should be set")
+	require.True(t, checkBit(bitmap, 0), "bit 0 should be set")
+	require.False(t, checkBit(bitmap, 1), "bit 1 should not be set")
+	require.False(t, checkBit(bitmap, 2), "bit 2 should not be set")
+	require.True(t, checkBit(bitmap, 3), "bit 3 should be set")
+	require.False(t, checkBit(bitmap, 4), "bit 4 should not be set")
+	require.False(t, checkBit(bitmap, 5), "bit 5 should not be set")
+	require.False(t, checkBit(bitmap, 6), "bit 6 should not be set")
+	require.True(t, checkBit(bitmap, 7), "bit 7 should be set")
 }
 
 // TestBuilder_BitmapSizes verifies that each bitmap is stored at its natural
@@ -323,23 +297,22 @@ func TestBuilder_BitmapSizes(t *testing.T) {
 
 	ts := time.Unix(0, 0).UTC()
 	// "a": stream ID 0 → 1-byte bitmap
-	b.ObserveLabelPosting(LabelObservation{ObjectPath: "", SectionIndex: 0, ColumnName: "col", LabelValue: "a", StreamID: 0, Timestamp: ts, UncompressedSize: 0})
+	b.ObserveLabelPosting(LabelObservation{ObjectPath: "", SectionIndex: 0, ColumnName: "col", LabelValue: "a", StreamID: 0, Time: At(ts), UncompressedSize: 0})
 	// "b": stream ID 23 → 3-byte bitmap
-	b.ObserveLabelPosting(LabelObservation{ObjectPath: "", SectionIndex: 0, ColumnName: "col", LabelValue: "b", StreamID: 23, Timestamp: ts, UncompressedSize: 0})
+	b.ObserveLabelPosting(LabelObservation{ObjectPath: "", SectionIndex: 0, ColumnName: "col", LabelValue: "b", StreamID: 23, Time: At(ts), UncompressedSize: 0})
 
 	sections := flushAndOpenSections(t, b)
 	require.Len(t, sections, 1)
 
-	rows, tbl := readAllRows(t, sections[0])
+	rows := readAllRows(t, sections[0])
 	require.Len(t, rows, 2)
 
-	bitmaps := extractBinaryColumn(t, tbl, "stream_id_bitmap.binary")
 	// Rows are sorted by (kind, column_name, label_value): "a" (stream 0) then
 	// "b" (stream 23). Each keeps its natural byte length.
-	require.Len(t, bitmaps[0], 1, "bitmap for stream ID 0 should be 1 byte")
-	require.Len(t, bitmaps[1], 3, "bitmap for stream ID 23 should be 3 bytes")
-	require.True(t, checkBit(bitmaps[0], 0), "bit 0 should be set for stream 0")
-	require.True(t, checkBit(bitmaps[1], 23), "bit 23 should be set for stream 23")
+	require.Len(t, rows[0].StreamIDBitmap, 1, "bitmap for stream ID 0 should be 1 byte")
+	require.Len(t, rows[1].StreamIDBitmap, 3, "bitmap for stream ID 23 should be 3 bytes")
+	require.True(t, checkBit(rows[0].StreamIDBitmap, 0), "bit 0 should be set for stream 0")
+	require.True(t, checkBit(rows[1].StreamIDBitmap, 23), "bit 23 should be set for stream 23")
 }
 
 // TestBuilder_SectionSplitting verifies that a small targetSectionSize causes
@@ -350,14 +323,14 @@ func TestBuilder_SectionSplitting(t *testing.T) {
 
 	ts := time.Unix(0, 0).UTC()
 	for i := range 6 {
-		b.ObserveLabelPosting(LabelObservation{ColumnName: "col", LabelValue: fmt.Sprintf("val%d", i), Timestamp: ts})
+		b.ObserveLabelPosting(LabelObservation{ColumnName: "col", LabelValue: fmt.Sprintf("val%d", i), Time: At(ts)})
 	}
 
 	sections := flushAndOpenSections(t, b)
 	require.Len(t, sections, 1, "all postings go in one section")
 
 	// Collect all rows.
-	rows, _ := readAllRows(t, sections[0])
+	rows := readAllRows(t, sections[0])
 	require.Len(t, rows, 6)
 }
 
@@ -375,12 +348,13 @@ func TestBuilder_AllBloom(t *testing.T) {
 	sections := flushAndOpenSections(t, b)
 	require.Len(t, sections, 1)
 
-	rows, _ := readAllRows(t, sections[0])
-	require.Len(t, rows, 3)
-	for _, row := range rows {
-		require.Equal(t, int64(KindBloom), row["kind.int64"])
-		require.Nil(t, row["label_value.utf8"])
-		require.NotNil(t, row["bloom_filter.binary"])
+	// A row decodes a null as the zero value, so check the nulls in the batch.
+	batch := readBatch(t, sections[0])
+	require.Equal(t, 3, batch.Rows)
+	for i := range batch.Rows {
+		require.Equal(t, int64(KindBloom), batch.Kind.Get(i))
+		require.True(t, batch.LabelValue.IsNull(i))
+		require.False(t, batch.BloomFilter.IsNull(i))
 	}
 }
 
@@ -391,18 +365,19 @@ func TestBuilder_AllLabel(t *testing.T) {
 	ts := time.Unix(0, 0).UTC()
 	for i := range 3 {
 		lv := fmt.Sprintf("val%d", i)
-		b.ObserveLabelPosting(LabelObservation{ObjectPath: "", SectionIndex: 0, ColumnName: "col", LabelValue: lv, StreamID: 0, Timestamp: ts, UncompressedSize: 0})
+		b.ObserveLabelPosting(LabelObservation{ObjectPath: "", SectionIndex: 0, ColumnName: "col", LabelValue: lv, StreamID: 0, Time: At(ts), UncompressedSize: 0})
 	}
 
 	sections := flushAndOpenSections(t, b)
 	require.Len(t, sections, 1)
 
-	rows, _ := readAllRows(t, sections[0])
-	require.Len(t, rows, 3)
-	for _, row := range rows {
-		require.Equal(t, int64(KindLabel), row["kind.int64"])
-		require.NotNil(t, row["label_value.utf8"])
-		require.Nil(t, row["bloom_filter.binary"])
+	// A row decodes a null as the zero value, so check the nulls in the batch.
+	batch := readBatch(t, sections[0])
+	require.Equal(t, 3, batch.Rows)
+	for i := range batch.Rows {
+		require.Equal(t, int64(KindLabel), batch.Kind.Get(i))
+		require.False(t, batch.LabelValue.IsNull(i))
+		require.True(t, batch.BloomFilter.IsNull(i))
 	}
 }
 
@@ -411,7 +386,7 @@ func TestBuilder_FlushResetsBuilder(t *testing.T) {
 	b := NewBuilder(nil, 0, 0, 1<<20)
 
 	ts := time.Unix(0, 0).UTC()
-	b.ObserveLabelPosting(LabelObservation{ObjectPath: "", SectionIndex: 0, ColumnName: "col", LabelValue: "v", StreamID: 0, Timestamp: ts, UncompressedSize: 0})
+	b.ObserveLabelPosting(LabelObservation{ObjectPath: "", SectionIndex: 0, ColumnName: "col", LabelValue: "v", StreamID: 0, Time: At(ts), UncompressedSize: 0})
 
 	obj, closer := flushToObject(t, b)
 	closer.Close()
@@ -434,7 +409,7 @@ func TestBuilder_KindColumnRangeStats(t *testing.T) {
 	ts := time.Unix(0, 1000).UTC()
 	b.PrepareBloomColumn("/a", 0, "svc", 16, 0)
 	require.NoError(t, b.ObserveBloomPosting(BloomObservation{ObjectPath: "/a", SectionIndex: 0, ColumnName: "svc", Value: "v", StreamID: 1, Timestamp: ts}))
-	b.ObserveLabelPosting(LabelObservation{ObjectPath: "/a", SectionIndex: 0, ColumnName: "env", LabelValue: "x", StreamID: 2, Timestamp: ts})
+	b.ObserveLabelPosting(LabelObservation{ObjectPath: "/a", SectionIndex: 0, ColumnName: "env", LabelValue: "x", StreamID: 2, Time: At(ts)})
 
 	// Blooms are encoded before labels, so each section is single-kind and the
 	// kind column's range stats pin that kind (min == max).
@@ -489,7 +464,7 @@ func TestBuilder_KindColumnPruning(t *testing.T) {
 	ts := time.Unix(0, 1000).UTC()
 	b.PrepareBloomColumn("/a", 0, "svc", 16, 0)
 	require.NoError(t, b.ObserveBloomPosting(BloomObservation{ObjectPath: "/a", SectionIndex: 0, ColumnName: "svc", Value: "v", StreamID: 1, Timestamp: ts}))
-	b.ObserveLabelPosting(LabelObservation{ObjectPath: "/a", SectionIndex: 0, ColumnName: "env", LabelValue: "x", StreamID: 2, Timestamp: ts})
+	b.ObserveLabelPosting(LabelObservation{ObjectPath: "/a", SectionIndex: 0, ColumnName: "env", LabelValue: "x", StreamID: 2, Time: At(ts)})
 
 	// Blooms are encoded before labels: sections[0] is the bloom section,
 	// sections[1] is the label section.
@@ -603,37 +578,147 @@ func TestCheckSection(t *testing.T) {
 	})
 }
 
-func TestReader_SmallBatchSize(t *testing.T) {
+func TestValidateShardBucketSpans(t *testing.T) {
+	t.Run("accepts a section that has a span for every label row", func(t *testing.T) {
+		section := openLabelSection(t, true)
+
+		require.NoError(t, ValidateShardBucketSpans(section))
+	})
+
+	t.Run("accepts a section that has no label row", func(t *testing.T) {
+		section := openLabelSection(t, false)
+
+		require.NoError(t, ValidateShardBucketSpans(section))
+	})
+
+	t.Run("accepts a section that has no label row and lacks the columns of the spans", func(t *testing.T) {
+		section := withoutColumns(openLabelSection(t, false), ColumnTypeMinShardBucket, ColumnTypeMaxShardBucket)
+
+		require.NoError(t, ValidateShardBucketSpans(section))
+	})
+
+	t.Run("accepts a section that lacks the column of the label values", func(t *testing.T) {
+		section := withoutColumns(openLabelSection(t, false), ColumnTypeLabelValue)
+
+		require.NoError(t, ValidateShardBucketSpans(section))
+	})
+
+	t.Run("rejects a section that lacks the columns of the spans", func(t *testing.T) {
+		section := withoutColumns(openLabelSection(t, true), ColumnTypeMinShardBucket, ColumnTypeMaxShardBucket)
+
+		require.EqualError(t, ValidateShardBucketSpans(section), "validate shard bucket spans: postings section has no min_shard_bucket column")
+	})
+
+	t.Run("rejects a section that lacks the column of the maximum bucket", func(t *testing.T) {
+		section := withoutColumns(openLabelSection(t, true), ColumnTypeMaxShardBucket)
+
+		require.EqualError(t, ValidateShardBucketSpans(section), "validate shard bucket spans: postings section has no max_shard_bucket column")
+	})
+
+	t.Run("rejects a section whose span columns hold fewer values than it has label rows", func(t *testing.T) {
+		twoRows := openSectionWithLabelRows(t, 2)
+		oneRow := openSectionWithLabelRows(t, 1)
+		mixed := &Section{inner: twoRows.inner}
+		for _, column := range twoRows.columns {
+			if column.Type == ColumnTypeMinShardBucket || column.Type == ColumnTypeMaxShardBucket {
+				column = sectionColumn(oneRow, column.Type)
+			}
+			mixed.columns = append(mixed.columns, column)
+		}
+
+		err := ValidateShardBucketSpans(mixed)
+
+		require.EqualError(t, err, "validate shard bucket spans: postings section min_shard_bucket column holds 1 values for 2 rows")
+	})
+}
+
+func TestOpen(t *testing.T) {
+	t.Run("keeps the reference that it receives", func(t *testing.T) {
+		b := NewBuilder(nil, 0, 0, 1<<20)
+		b.ObserveLabelPosting(LabelObservation{ObjectPath: "/o", SectionIndex: 0, ColumnName: "env", LabelValue: "prod", StreamID: 1, Time: At(time.Unix(0, 0).UTC())})
+		obj, closer := flushToObject(t, b)
+		t.Cleanup(func() { _ = closer.Close() })
+		ref := SectionRef{ObjectPath: "index/obj-a", SectionIndex: 4}
+
+		var section *dataobj.Section
+		for _, s := range obj.Sections() {
+			if CheckSection(s) {
+				section = s
+				break
+			}
+		}
+		require.NotNil(t, section)
+
+		got, err := Open(t.Context(), section, ref)
+
+		require.NoError(t, err)
+		require.Equal(t, ref, got.Ref())
+	})
+}
+
+func TestNewScannerReaders_ShardBucketSpans(t *testing.T) {
+	t.Run("returns an error when it projects the spans of a section that lacks the span columns", func(t *testing.T) {
+		section := withoutColumns(openLabelSection(t, true), ColumnTypeMinShardBucket, ColumnTypeMaxShardBucket)
+
+		_, err := NewScannerReaders(section, nil, nil, nil, nil, nil, nil, true)
+
+		require.EqualError(t, err, "validate shard bucket spans: postings section has no min_shard_bucket column")
+	})
+
+	t.Run("returns no error when it does not project the spans of a section that lacks the span columns", func(t *testing.T) {
+		section := withoutColumns(openLabelSection(t, true), ColumnTypeMinShardBucket, ColumnTypeMaxShardBucket)
+
+		_, err := NewScannerReaders(section, nil, nil, nil, nil, nil, nil, false)
+
+		require.NoError(t, err)
+	})
+}
+
+func TestReader_Open(t *testing.T) {
 	b := NewBuilder(nil, 0, 0, 1<<20)
 	ts := time.Unix(0, 0)
 	for i := range 5 {
-		b.ObserveLabelPosting(LabelObservation{ColumnName: "col", LabelValue: fmt.Sprintf("val%d", i), Timestamp: ts})
+		b.ObserveLabelPosting(LabelObservation{ColumnName: "col", LabelValue: fmt.Sprintf("val%d", i), Time: At(ts), ShardBuckets: 8, ShardBucket: uint32(i)})
 	}
 
 	sections := flushAndOpenSections(t, b)
 	require.Len(t, sections, 1)
+	section := sections[0]
 
-	r := NewReader(ReaderOptions{
-		Columns:   sections[0].Columns(),
-		Allocator: memory.DefaultAllocator,
-	})
-	require.NoError(t, r.Open(context.Background()))
-	t.Cleanup(func() { _ = r.Close() })
+	t.Run("returns only the matching rows and the projected columns when a predicate reads a column outside Columns", func(t *testing.T) {
+		r := NewReader(ReaderOptions{
+			ProjectedColumns: []*Column{sectionColumn(section, ColumnTypeLabelValue)},
+			Predicates: []Predicate{
+				EqualPredicate{Column: sectionColumn(section, ColumnTypeMaxShardBucket), Value: scalar.NewInt64Scalar(3)},
+			},
+		})
+		require.NoError(t, r.Open(t.Context()))
+		t.Cleanup(func() { require.NoError(t, r.Close()) })
 
-	// Read in batches of 2 and accumulate rows to verify streaming behavior.
-	var totalRows int64
-	for {
-		batch, err := r.Read(context.Background(), 2)
-		if batch != nil {
-			require.LessOrEqual(t, batch.NumRows(), int64(2), "batch should not exceed batchSize")
-			totalRows += batch.NumRows()
-		}
-		if errors.Is(err, io.EOF) {
-			break
-		}
+		alloc := memory.NewAllocator(nil)
+		t.Cleanup(alloc.Free)
+
+		batch, err := r.ReadRecordBatch(t.Context(), alloc, 10)
 		require.NoError(t, err)
-	}
-	require.Equal(t, int64(5), totalRows, "should read all 5 rows across batches")
+		require.Equal(t, 1, batch.Rows)
+		require.Equal(t, "val3", string(batch.LabelValue.Get(0)))
+		require.Nil(t, batch.MaxShardBucket, "the batch holds only the projected columns")
+	})
+
+	t.Run("leaves the columns of the section unchanged when Columns is a prefix of them and a predicate reads another column", func(t *testing.T) {
+		before := slices.Clone(section.Columns())
+
+		r := NewReader(ReaderOptions{
+			ProjectedColumns: section.Columns()[:1],
+			Predicates: []Predicate{
+				EqualPredicate{Column: sectionColumn(section, ColumnTypeMaxShardBucket), Value: scalar.NewInt64Scalar(3)},
+			},
+		})
+		require.NoError(t, r.Open(t.Context()))
+		t.Cleanup(func() { require.NoError(t, r.Close()) })
+
+		require.True(t, slices.Equal(before, section.Columns()), "Open changed the columns of the section")
+	})
 }
 
 // TestBuilder_ObserveLabelPosting verifies that multiple stream IDs for the
@@ -645,46 +730,37 @@ func TestBuilder_ObserveLabelPosting(t *testing.T) {
 	midTs := time.Unix(0, 200).UTC()
 	maxTs := time.Unix(0, 300).UTC()
 
-	b.ObserveLabelPosting(LabelObservation{ObjectPath: "/obj", SectionIndex: 0, ColumnName: "env", LabelValue: "prod", StreamID: 1, Timestamp: minTs, UncompressedSize: 100, ShardBucket: 1})
-	b.ObserveLabelPosting(LabelObservation{ObjectPath: "/obj", SectionIndex: 0, ColumnName: "env", LabelValue: "prod", StreamID: 5, Timestamp: midTs, UncompressedSize: 200, ShardBucket: 5})
-	b.ObserveLabelPosting(LabelObservation{ObjectPath: "/obj", SectionIndex: 0, ColumnName: "env", LabelValue: "prod", StreamID: 10, Timestamp: maxTs, UncompressedSize: 300, ShardBucket: 3})
+	b.ObserveLabelPosting(LabelObservation{ObjectPath: "/obj", SectionIndex: 0, ColumnName: "env", LabelValue: "prod", StreamID: 1, Time: At(minTs), UncompressedSize: 100, ShardBucket: 1})
+	b.ObserveLabelPosting(LabelObservation{ObjectPath: "/obj", SectionIndex: 0, ColumnName: "env", LabelValue: "prod", StreamID: 5, Time: At(midTs), UncompressedSize: 200, ShardBucket: 5})
+	b.ObserveLabelPosting(LabelObservation{ObjectPath: "/obj", SectionIndex: 0, ColumnName: "env", LabelValue: "prod", StreamID: 10, Time: At(maxTs), UncompressedSize: 300, ShardBucket: 3})
 
 	sections := flushAndOpenSections(t, b)
 	require.Len(t, sections, 1)
 
-	rows, tbl := readAllRows(t, sections[0])
+	rows := readAllRows(t, sections[0])
 	require.Len(t, rows, 1, "three observations for same key should aggregate to one posting")
 
-	bitmaps := extractBinaryColumn(t, tbl, "stream_id_bitmap.binary")
+	// Verify stream IDs 1, 5, 10 are set. The bit checks cover the bitmap, so the
+	// comparison below leaves it out.
+	bitmap := rows[0].StreamIDBitmap
+	require.True(t, checkBit(bitmap, 1))
+	require.True(t, checkBit(bitmap, 5))
+	require.True(t, checkBit(bitmap, 10))
+	require.False(t, checkBit(bitmap, 0))
+	require.False(t, checkBit(bitmap, 2))
+	rows[0].StreamIDBitmap = nil
 
-	// stream_id_bitmap.binary is intentionally omitted here; verified below via extractBinaryColumn + checkBit.
-	expected := arrowtest.Rows{
-		{
-			"kind.int64":              int64(KindLabel),
-			"object_path.utf8":        "/obj",
-			"shard_buckets.int64":     int64(0),
-			"section_index.int64":     int64(0),
-			"column_name.utf8":        "env",
-			"label_value.utf8":        "prod",
-			"bloom_filter.binary":     nil,
-			"uncompressed_size.int64": int64(600),
-			"min_timestamp.timestamp": minTs,
-			"max_timestamp.timestamp": maxTs,
-			"min_shard_bucket.int64":  int64(1),
-			"max_shard_bucket.int64":  int64(5),
-		},
-	}
-
-	strictRows := stripOpaqueBinaryColumns(rows, "stream_id_bitmap.binary")
-	strictExpected := stripOpaqueBinaryColumns(expected, "stream_id_bitmap.binary")
-	require.Equal(t, strictExpected, strictRows)
-
-	// Verify stream IDs 1, 5, 10 are set.
-	require.True(t, checkBit(bitmaps[0], 1))
-	require.True(t, checkBit(bitmaps[0], 5))
-	require.True(t, checkBit(bitmaps[0], 10))
-	require.False(t, checkBit(bitmaps[0], 0))
-	require.False(t, checkBit(bitmaps[0], 2))
+	require.Equal(t, Row{
+		Kind:             KindLabel,
+		ObjectPath:       "/obj",
+		ColumnName:       "env",
+		LabelValue:       "prod",
+		UncompressedSize: 600,
+		MinTimestamp:     minTs.UnixNano(),
+		MaxTimestamp:     maxTs.UnixNano(),
+		MinShardBucket:   1,
+		MaxShardBucket:   5,
+	}, rows[0])
 }
 
 // TestBuilder_ObserveBloomPosting verifies bloom observation: prepare, observe, check membership and bitmap.
@@ -716,21 +792,19 @@ func TestBuilder_ObserveBloomPosting(t *testing.T) {
 	sections := flushAndOpenSections(t, b)
 	require.Len(t, sections, 1)
 
-	rows, tbl := readAllRows(t, sections[0])
+	rows := readAllRows(t, sections[0])
 	require.Len(t, rows, 1)
 
-	bitmaps := extractBinaryColumn(t, tbl, "stream_id_bitmap.binary")
-
 	row := rows[0]
-	require.Equal(t, int64(KindBloom), row["kind.int64"])
-	require.Equal(t, "service_name", row["column_name.utf8"])
-	require.NotNil(t, row["bloom_filter.binary"])
+	require.Equal(t, KindBloom, row.Kind)
+	require.Equal(t, "service_name", row.ColumnName)
+	require.NotEmpty(t, row.BloomFilter)
 
 	// Verify stream IDs 0, 1, 2 are set in the bitmap.
-	require.True(t, checkBit(bitmaps[0], 0))
-	require.True(t, checkBit(bitmaps[0], 1))
-	require.True(t, checkBit(bitmaps[0], 2))
-	require.False(t, checkBit(bitmaps[0], 3))
+	require.True(t, checkBit(row.StreamIDBitmap, 0))
+	require.True(t, checkBit(row.StreamIDBitmap, 1))
+	require.True(t, checkBit(row.StreamIDBitmap, 2))
+	require.False(t, checkBit(row.StreamIDBitmap, 3))
 }
 
 // TestBuilder_MixedObservations verifies bloom and label observations produce
@@ -741,7 +815,7 @@ func TestBuilder_MixedObservations(t *testing.T) {
 	ts := time.Unix(0, 100).UTC()
 
 	// Add label first (out of order relative to expected output).
-	b.ObserveLabelPosting(LabelObservation{ObjectPath: "/obj", SectionIndex: 0, ColumnName: "col_b", LabelValue: "v", StreamID: 0, Timestamp: ts, UncompressedSize: 0})
+	b.ObserveLabelPosting(LabelObservation{ObjectPath: "/obj", SectionIndex: 0, ColumnName: "col_b", LabelValue: "v", StreamID: 0, Time: At(ts), UncompressedSize: 0})
 
 	// Add bloom second.
 	b.PrepareBloomColumn("/obj", 0, "col_a", 10, 0)
@@ -750,17 +824,12 @@ func TestBuilder_MixedObservations(t *testing.T) {
 	sections := flushAndOpenSections(t, b)
 	require.Greater(t, len(sections), 0)
 
-	// Collect all rows from all sections
-	var allRows arrowtest.Rows
-	for _, sec := range sections {
-		rows, _ := readAllRows(t, sec)
-		allRows = append(allRows, rows...)
-	}
+	allRows := readAllRows(t, sections...)
 	require.Len(t, allRows, 2)
 
 	// Bloom should be first regardless of observation order.
-	require.Equal(t, int64(KindBloom), allRows[0]["kind.int64"], "bloom should sort before label")
-	require.Equal(t, int64(KindLabel), allRows[1]["kind.int64"])
+	require.Equal(t, KindBloom, allRows[0].Kind, "bloom should sort before label")
+	require.Equal(t, KindLabel, allRows[1].Kind)
 }
 
 // TestBuilder_ObserveBloomUnprepared verifies that observing an unprepared bloom
@@ -783,19 +852,17 @@ func TestBuilder_MultipleObjectContexts(t *testing.T) {
 	ts := time.Unix(0, 0).UTC()
 
 	// Same column/label, different object paths.
-	b.ObserveLabelPosting(LabelObservation{ObjectPath: "/obj1", SectionIndex: 0, ColumnName: "env", LabelValue: "prod", StreamID: 0, Timestamp: ts, UncompressedSize: 100})
-	b.ObserveLabelPosting(LabelObservation{ObjectPath: "/obj2", SectionIndex: 0, ColumnName: "env", LabelValue: "prod", StreamID: 1, Timestamp: ts, UncompressedSize: 200})
+	b.ObserveLabelPosting(LabelObservation{ObjectPath: "/obj1", SectionIndex: 0, ColumnName: "env", LabelValue: "prod", StreamID: 0, Time: At(ts), UncompressedSize: 100})
+	b.ObserveLabelPosting(LabelObservation{ObjectPath: "/obj2", SectionIndex: 0, ColumnName: "env", LabelValue: "prod", StreamID: 1, Time: At(ts), UncompressedSize: 200})
 
 	// Same column/label, same path but different section index.
-	b.ObserveLabelPosting(LabelObservation{ObjectPath: "/obj1", SectionIndex: 1, ColumnName: "env", LabelValue: "prod", StreamID: 2, Timestamp: ts, UncompressedSize: 300})
+	b.ObserveLabelPosting(LabelObservation{ObjectPath: "/obj1", SectionIndex: 1, ColumnName: "env", LabelValue: "prod", StreamID: 2, Time: At(ts), UncompressedSize: 300})
 
 	sections := flushAndOpenSections(t, b)
 	require.Len(t, sections, 1)
 
-	rows, tbl := readAllRows(t, sections[0])
+	rows := readAllRows(t, sections[0])
 	require.Len(t, rows, 3, "different (objectPath, sectionIndex) should produce distinct postings")
-
-	bitmaps := extractBinaryColumn(t, tbl, "stream_id_bitmap.binary")
 
 	// Collect all (objectPath, sectionIndex) pairs from results.
 	type key struct {
@@ -804,7 +871,7 @@ func TestBuilder_MultipleObjectContexts(t *testing.T) {
 	}
 	seen := make(map[key]bool)
 	for _, row := range rows {
-		k := key{row["object_path.utf8"].(string), row["section_index.int64"].(int64)}
+		k := key{row.ObjectPath, row.SectionIndex}
 		require.False(t, seen[k], "duplicate (objectPath, sectionIndex) found")
 		seen[k] = true
 	}
@@ -814,21 +881,17 @@ func TestBuilder_MultipleObjectContexts(t *testing.T) {
 	require.True(t, seen[key{"/obj1", 1}])
 
 	// Each posting should only have the stream IDs for that context.
-	for i, row := range rows {
-		path := row["object_path.utf8"].(string)
-		secIdx := row["section_index.int64"].(int64)
-		usize := row["uncompressed_size.int64"].(int64)
-
+	for _, row := range rows {
 		switch {
-		case path == "/obj1" && secIdx == 0:
-			require.True(t, checkBit(bitmaps[i], 0), "obj1/0 should have stream 0")
-			require.Equal(t, int64(100), usize)
-		case path == "/obj2" && secIdx == 0:
-			require.True(t, checkBit(bitmaps[i], 1), "obj2/0 should have stream 1")
-			require.Equal(t, int64(200), usize)
-		case path == "/obj1" && secIdx == 1:
-			require.True(t, checkBit(bitmaps[i], 2), "obj1/1 should have stream 2")
-			require.Equal(t, int64(300), usize)
+		case row.ObjectPath == "/obj1" && row.SectionIndex == 0:
+			require.True(t, checkBit(row.StreamIDBitmap, 0), "obj1/0 should have stream 0")
+			require.Equal(t, int64(100), row.UncompressedSize)
+		case row.ObjectPath == "/obj2" && row.SectionIndex == 0:
+			require.True(t, checkBit(row.StreamIDBitmap, 1), "obj2/0 should have stream 1")
+			require.Equal(t, int64(200), row.UncompressedSize)
+		case row.ObjectPath == "/obj1" && row.SectionIndex == 1:
+			require.True(t, checkBit(row.StreamIDBitmap, 2), "obj1/1 should have stream 2")
+			require.Equal(t, int64(300), row.UncompressedSize)
 		}
 	}
 }
@@ -910,94 +973,11 @@ func flushAndOpenSections(t *testing.T, b *Builder) []*Section {
 		if !CheckSection(s) {
 			continue
 		}
-		sec, err := Open(context.Background(), s)
+		sec, err := Open(context.Background(), s, SectionRef{})
 		require.NoError(t, err)
 		sections = append(sections, sec)
 	}
 	return sections
-}
-
-// readTable drains a Reader into an arrow.Table, mirroring streams/reader_test.go.
-func readTable(ctx context.Context, r *Reader) (arrow.Table, error) {
-	var recs []arrow.RecordBatch
-	for {
-		rec, err := r.Read(ctx, 128)
-		if rec != nil && rec.NumRows() > 0 {
-			recs = append(recs, rec)
-		}
-		if err != nil && errors.Is(err, io.EOF) {
-			break
-		} else if err != nil {
-			return nil, err
-		}
-	}
-	if len(recs) == 0 {
-		return nil, io.EOF
-	}
-	return array.NewTableFromRecords(recs[0].Schema(), recs), nil
-}
-
-// readAllRows opens all columns from sec, reads them via the new columnar
-// Reader, and returns both the row maps and the underlying table (needed for
-// extractBinaryColumn calls on opaque columns).
-func readAllRows(t *testing.T, sec *Section) (arrowtest.Rows, arrow.Table) {
-	t.Helper()
-	r := NewReader(ReaderOptions{
-		Columns:   sec.Columns(),
-		Allocator: memory.DefaultAllocator,
-	})
-	require.NoError(t, r.Open(context.Background()))
-	t.Cleanup(func() { _ = r.Close() })
-
-	tbl, err := readTable(context.Background(), r)
-	require.NoError(t, err)
-
-	rows, err := arrowtest.TableRows(memory.DefaultAllocator, tbl)
-	require.NoError(t, err)
-	return rows, tbl
-}
-
-// stripOpaqueBinaryColumns returns a copy of rows with the named keys removed
-// from every row map. Use when the test intent is structural (e.g., "bit N is
-// set") rather than byte-exact, with those columns asserted separately.
-func stripOpaqueBinaryColumns(rows arrowtest.Rows, keys ...string) arrowtest.Rows {
-	out := make(arrowtest.Rows, len(rows))
-	for i, row := range rows {
-		cp := make(arrowtest.Row, len(row))
-		for k, v := range row {
-			cp[k] = v
-		}
-		for _, k := range keys {
-			delete(cp, k)
-		}
-		out[i] = cp
-	}
-	return out
-}
-
-// extractBinaryColumn extracts a named Binary arrow column from a table as
-// [][]byte, copying bytes out of arrow-owned memory.
-func extractBinaryColumn(t *testing.T, table arrow.Table, field string) [][]byte {
-	t.Helper()
-	idx := table.Schema().FieldIndices(field)
-	require.Len(t, idx, 1, "field %q not found in schema", field)
-	col := table.Column(idx[0])
-	var out [][]byte
-	for _, chunk := range col.Data().Chunks() {
-		bin, ok := chunk.(*array.Binary)
-		require.True(t, ok, "field %q is not a Binary column", field)
-		for i := 0; i < bin.Len(); i++ {
-			if bin.IsNull(i) {
-				out = append(out, nil)
-				continue
-			}
-			src := bin.Value(i)
-			cp := make([]byte, len(src))
-			copy(cp, src)
-			out = append(out, cp)
-		}
-	}
-	return out
 }
 
 // TestBuilder_SplitsIntoMultipleSections verifies Flush emits multiple sections
@@ -1006,7 +986,7 @@ func TestBuilder_SplitsIntoMultipleSections(t *testing.T) {
 	b := NewBuilder(nil, 0, 0, 64)
 	ts := time.Unix(0, 0).UTC()
 	for _, lv := range []string{"a", "b", "c", "d", "e"} {
-		b.ObserveLabelPosting(LabelObservation{ObjectPath: "/o", SectionIndex: 0, ColumnName: "env", LabelValue: lv, StreamID: 0, Timestamp: ts, UncompressedSize: 0})
+		b.ObserveLabelPosting(LabelObservation{ObjectPath: "/o", SectionIndex: 0, ColumnName: "env", LabelValue: lv, StreamID: 0, Time: At(ts), UncompressedSize: 0})
 	}
 
 	sections := flushAndOpenSections(t, b)
@@ -1015,13 +995,9 @@ func TestBuilder_SplitsIntoMultipleSections(t *testing.T) {
 	// Collect label values per section to verify deterministic splitting.
 	sectionValues := [][]string{}
 	for _, sec := range sections {
-		rows, _ := readAllRows(t, sec)
 		var values []string
-		for _, row := range rows {
-			lv, ok := row["label_value.utf8"].(string)
-			if ok {
-				values = append(values, lv)
-			}
+		for _, row := range readAllRows(t, sec) {
+			values = append(values, row.LabelValue)
 		}
 		sectionValues = append(sectionValues, values)
 	}
@@ -1047,7 +1023,7 @@ func TestBuilder_SplitsBloomAndLabelIntoSeparateSections(t *testing.T) {
 		require.NoError(t, b.ObserveBloomPosting(BloomObservation{ObjectPath: "/o", SectionIndex: 0, ColumnName: col, Value: "v", StreamID: 0, Timestamp: ts, UncompressedSize: 0}))
 	}
 	for _, lv := range []string{"a", "b", "c", "d"} {
-		b.ObserveLabelPosting(LabelObservation{ObjectPath: "/o", SectionIndex: 0, ColumnName: "env", LabelValue: lv, StreamID: 0, Timestamp: ts, UncompressedSize: 0})
+		b.ObserveLabelPosting(LabelObservation{ObjectPath: "/o", SectionIndex: 0, ColumnName: "env", LabelValue: lv, StreamID: 0, Time: At(ts), UncompressedSize: 0})
 	}
 
 	sections := flushAndOpenSections(t, b)
@@ -1055,36 +1031,31 @@ func TestBuilder_SplitsBloomAndLabelIntoSeparateSections(t *testing.T) {
 
 	// Verify each section contains only one kind and collect which values are in which section.
 	type sectionInfo struct {
-		kind   int64
+		kind   PostingKind
 		values []string
 	}
 	sectionInfos := []sectionInfo{}
 
 	for si, sec := range sections {
-		rows, _ := readAllRows(t, sec)
+		rows := readAllRows(t, sec)
 		require.NotEmpty(t, rows)
 
-		kinds := map[int64]struct{}{}
+		kinds := map[PostingKind]struct{}{}
 		var values []string
 		for _, row := range rows {
-			kind := row["kind.int64"].(int64)
-			kinds[kind] = struct{}{}
+			kinds[row.Kind] = struct{}{}
 
 			// Collect bloom column names or label values
-			if kind == 0 { // Bloom
-				if col, ok := row["column_name.utf8"].(string); ok {
-					values = append(values, col)
-				}
-			} else { // Label
-				if lv, ok := row["label_value.utf8"].(string); ok {
-					values = append(values, lv)
-				}
+			if row.Kind == KindBloom {
+				values = append(values, row.ColumnName)
+			} else {
+				values = append(values, row.LabelValue)
 			}
 		}
 		require.Len(t, kinds, 1, "section %d mixes bloom and label rows", si)
 
 		// Get the kind
-		var kind int64
+		var kind PostingKind
 		for k := range kinds {
 			kind = k
 		}
@@ -1092,12 +1063,12 @@ func TestBuilder_SplitsBloomAndLabelIntoSeparateSections(t *testing.T) {
 	}
 
 	expectedSections := []sectionInfo{
-		{kind: 0, values: []string{"bcol0"}},
-		{kind: 0, values: []string{"bcol1"}},
-		{kind: 0, values: []string{"bcol2"}},
-		{kind: 0, values: []string{"bcol3"}},
-		{kind: 1, values: []string{"a", "b"}},
-		{kind: 1, values: []string{"c", "d"}},
+		{kind: KindBloom, values: []string{"bcol0"}},
+		{kind: KindBloom, values: []string{"bcol1"}},
+		{kind: KindBloom, values: []string{"bcol2"}},
+		{kind: KindBloom, values: []string{"bcol3"}},
+		{kind: KindLabel, values: []string{"a", "b"}},
+		{kind: KindLabel, values: []string{"c", "d"}},
 	}
 	require.Equal(t, expectedSections, sectionInfos, "section splits should be deterministic")
 }
@@ -1120,16 +1091,16 @@ func TestBuilder_LargeEntryExceedsTarget(t *testing.T) {
 		ColumnName:   "env",
 		LabelValue:   "prod",
 		StreamID:     0,
-		Timestamp:    ts,
+		Time:         At(ts),
 	})
 
 	sections := flushAndOpenSections(t, b)
 	// Even though the entry is larger than target, it still creates exactly 1 section.
 	require.Len(t, sections, 1, "single large entry should become its own section")
 
-	rows, _ := readAllRows(t, sections[0])
+	rows := readAllRows(t, sections[0])
 	require.Len(t, rows, 1, "section should contain the single entry")
-	require.Equal(t, longPath, rows[0]["object_path.utf8"].(string))
+	require.Equal(t, longPath, rows[0].ObjectPath)
 }
 
 // TestBuilder_SplitPreservesAllEntries verifies that when entries are split
@@ -1147,7 +1118,7 @@ func TestBuilder_SplitPreservesAllEntries(t *testing.T) {
 			ColumnName:   "env",
 			LabelValue:   val,
 			StreamID:     0,
-			Timestamp:    ts,
+			Time:         At(ts),
 		})
 	}
 
@@ -1156,13 +1127,8 @@ func TestBuilder_SplitPreservesAllEntries(t *testing.T) {
 
 	// Collect all label values across all sections.
 	var allValues []string
-	for _, sec := range sections {
-		rows, _ := readAllRows(t, sec)
-		for _, row := range rows {
-			if lv, ok := row["label_value.utf8"].(string); ok {
-				allValues = append(allValues, lv)
-			}
-		}
+	for _, row := range readAllRows(t, sections...) {
+		allValues = append(allValues, row.LabelValue)
 	}
 
 	// All values should be preserved in sorted order.
@@ -1180,7 +1146,7 @@ func TestBuilder_TimeRange(t *testing.T) {
 	base := time.Unix(5000, 0).UTC()
 
 	// Label-only.
-	b.ObserveLabelPosting(LabelObservation{ObjectPath: "/a", SectionIndex: 0, ColumnName: "app", LabelValue: "x", StreamID: 1, Timestamp: base})
+	b.ObserveLabelPosting(LabelObservation{ObjectPath: "/a", SectionIndex: 0, ColumnName: "app", LabelValue: "x", StreamID: 1, Time: At(base)})
 	gotMin, gotMax = b.TimeRange()
 	require.Equal(t, base, gotMin)
 	require.Equal(t, base, gotMax)
@@ -1219,11 +1185,105 @@ func TestBuilder_TimeRange_PreparedBloomNoObservation(t *testing.T) {
 	base := time.Unix(7000, 0).UTC()
 
 	// Label observation sets the range.
-	b.ObserveLabelPosting(LabelObservation{ObjectPath: "/a", SectionIndex: 0, ColumnName: "app", LabelValue: "x", StreamID: 1, Timestamp: base})
+	b.ObserveLabelPosting(LabelObservation{ObjectPath: "/a", SectionIndex: 0, ColumnName: "app", LabelValue: "x", StreamID: 1, Time: At(base)})
 	// Prepared-but-unobserved bloom column must not widen the range.
 	b.PrepareBloomColumn("/a", 0, "svc", 16, 0)
 
 	gotMin, gotMax := b.TimeRange()
 	require.Equal(t, base, gotMin)
 	require.Equal(t, base, gotMax)
+}
+
+// readAllRows reads every column of the sections with a [RowReader], and
+// returns the rows in the order of the sections.
+func readAllRows(t *testing.T, sections ...*Section) []Row {
+	t.Helper()
+
+	var rows []Row
+	for _, sec := range sections {
+		r := NewReader(ReaderOptions{ProjectedColumns: sec.Columns()})
+		require.NoError(t, r.Open(t.Context()))
+
+		rr := NewRowReader(t.Context(), r)
+		for rr.Next() {
+			rows = append(rows, rr.At())
+		}
+		require.NoError(t, rr.Err())
+		require.NoError(t, rr.Close())
+	}
+	return rows
+}
+
+// readBatch returns all rows of sec as one batch with every column. It fails the
+// test if sec holds more than 1024 rows. The batch stays valid until the test
+// ends. A [Row] decodes a null as the zero value, so a test that checks a null
+// needs the batch.
+func readBatch(t *testing.T, sec *Section) *RecordBatch {
+	t.Helper()
+
+	r := NewReader(ReaderOptions{ProjectedColumns: sec.Columns()})
+	require.NoError(t, r.Open(t.Context()))
+	t.Cleanup(func() { require.NoError(t, r.Close()) })
+
+	alloc := memory.NewAllocator(nil)
+	t.Cleanup(alloc.Free)
+
+	batch, err := r.ReadRecordBatch(t.Context(), alloc, 1024)
+	require.NoError(t, err)
+
+	_, err = r.ReadRecordBatch(t.Context(), alloc, 1)
+	require.Equal(t, io.EOF, err, "sec holds more than 1024 rows")
+	return batch
+}
+
+// openLabelSection returns a postings section with one label row. When withLabelRow is false, it
+// holds one bloom row and no label row.
+func openLabelSection(t *testing.T, withLabelRow bool) *Section {
+	t.Helper()
+
+	b := NewBuilder(nil, 0, 0, 1<<20)
+	ts := time.Unix(0, 0).UTC()
+	if withLabelRow {
+		b.ObserveLabelPosting(LabelObservation{
+			ObjectPath: "/obj", SectionIndex: 0, ColumnName: "env", LabelValue: "prod",
+			StreamID: 1, Time: At(ts), UncompressedSize: 100, ShardBucket: 3,
+		})
+	} else {
+		b.PrepareBloomColumn("/obj", 0, "trace_id", 1000, 0)
+		require.NoError(t, b.ObserveBloomPosting(BloomObservation{
+			ObjectPath: "/obj", SectionIndex: 0, ColumnName: "trace_id",
+			StreamID: 2, Timestamp: ts, UncompressedSize: 200,
+		}))
+	}
+
+	return flushAndOpenSections(t, b)[0]
+}
+
+// openSectionWithLabelRows returns a postings section with the given number of label rows.
+func openSectionWithLabelRows(t *testing.T, rows int) *Section {
+	t.Helper()
+
+	b := NewBuilder(nil, 0, 0, 1<<20)
+	for i := range rows {
+		b.ObserveLabelPosting(LabelObservation{
+			ObjectPath: "/obj", SectionIndex: 0, ColumnName: "env", LabelValue: fmt.Sprintf("value-%d", i),
+			StreamID: int64(i), Time: At(time.Unix(0, 0).UTC()), UncompressedSize: 100, ShardBucket: 3,
+		})
+	}
+	return flushAndOpenSections(t, b)[0]
+}
+
+// withoutColumns returns a copy of the section that lacks the columns of the given types.
+func withoutColumns(section *Section, types ...ColumnType) *Section {
+	legacy := &Section{inner: section.inner}
+	for _, column := range section.columns {
+		drop := false
+		for _, t := range types {
+			drop = drop || column.Type == t
+		}
+		if !drop {
+			legacy.columns = append(legacy.columns, column)
+		}
+	}
+	return legacy
 }

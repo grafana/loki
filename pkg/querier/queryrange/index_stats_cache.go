@@ -4,6 +4,7 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"math"
 	"time"
 
 	"github.com/go-kit/log"
@@ -40,9 +41,9 @@ func (p IndexStatsExtractor) Extract(start, end int64, res resultscache.Response
 	return &IndexStatsResponse{
 		Response: &logproto.IndexStatsResponse{
 			Streams: statsRes.Response.GetStreams(),
-			Chunks:  statsRes.Response.GetChunks(),
-			Bytes:   uint64(float64(statsRes.Response.GetBytes()) * factor),
-			Entries: uint64(float64(statsRes.Response.GetEntries()) * factor),
+			Chunks:  uint64(math.Ceil(float64(statsRes.Response.GetChunks()) * factor)),
+			Bytes:   uint64(math.Ceil(float64(statsRes.Response.GetBytes()) * factor)),
+			Entries: uint64(math.Ceil(float64(statsRes.Response.GetEntries()) * factor)),
 		},
 	}
 }
@@ -110,6 +111,11 @@ func NewIndexStatsCacheMiddleware(
 		cacheGenNumberLoader,
 		func(ctx context.Context, r queryrangebase.Request) bool {
 			if shouldCache != nil && !shouldCache(ctx, r) {
+				return false
+			}
+			// IndexStatsExtractor prorates cached stats by time, which is wrong for stats
+			// that only count the chunks overlapping hint ranges.
+			if req, ok := r.(*logproto.IndexStatsRequest); ok && req.HintRanges != nil {
 				return false
 			}
 

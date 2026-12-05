@@ -5,9 +5,10 @@ import (
 	"iter"
 	"time"
 
-	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/prometheus/prometheus/model/labels"
 
+	"github.com/grafana/loki/v3/pkg/dataobj/sections/indexpointers"
+	"github.com/grafana/loki/v3/pkg/dataobj/sections/postings"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/streams"
 )
 
@@ -17,13 +18,15 @@ type Metastore interface {
 	Sections(ctx context.Context, req SectionsRequest) (SectionsResponse, error)
 
 	// SectionsStream yields the sections that Sections returns, in batches. It yields the sections
-	// of an index object when its read ends, without waiting for the slowest one.
+	// of an index run when its read ends, without waiting for the slowest one. An index run is the
+	// index objects of one run, which the metastore reads as one index. An index object of no run is
+	// a run of its own.
 	//
 	// The reads do not wait for the caller. The batches wait in memory until the caller receives
 	// them.
 	//
-	// Each section appears in at most one batch. A batch holds the sections of one index object
-	// that no earlier batch listed. A batch is never empty, so an index object that lists no new
+	// Each section appears in at most one batch. A batch holds the sections of one index run
+	// that no earlier batch listed. A batch is never empty, so an index run that lists no new
 	// section yields no batch. The sections of one data object can span several batches. The order
 	// of the batches, and of the sections in a batch, is unspecified.
 	//
@@ -35,13 +38,11 @@ type Metastore interface {
 	// Breaking out of the loop cancels the reads and waits for them to end.
 	//
 	// The caller owns each batch slice and may modify it. The caller must not modify a yielded
-	// descriptor, including its StreamIDs and AmbiguousPredicates, until the sequence ends. The
-	// sequence still reads the descriptors. Reading them from other goroutines is safe.
+	// descriptor, including its StreamIDs, until the sequence ends. The sequence still reads the
+	// descriptors. Reading them from other goroutines is safe.
 	SectionsStream(ctx context.Context, req SectionsRequest) iter.Seq2[DataobjSectionDescriptors, error]
 
 	GetIndexes(ctx context.Context, req GetIndexesRequest) (GetIndexesResponse, error)
-	IndexSectionsReader(ctx context.Context, req IndexSectionsReaderRequest) (IndexSectionsReaderResponse, error)
-	CollectSections(ctx context.Context, req CollectSectionsRequest) (CollectSectionsResponse, error)
 }
 
 type SectionsRequest struct {
@@ -83,35 +84,26 @@ type IndexEntry struct {
 	Path  string
 	Start time.Time
 	End   time.Time
+
+	// ShardBuckets is the shard layout of the tenant in the index object.
+	ShardBuckets indexpointers.ShardBuckets
+
+	// TableOfContentsPath is the path of the ToC that lists the index object.
+	TableOfContentsPath string
+	// RunID is the run that holds the index object. The zero value means the
+	// index object is in no run. A run ID is unique within one ToC only, so the
+	// index objects of one run share TableOfContentsPath and RunID.
+	RunID indexpointers.RunID
+	// RunLength is the number of index objects of the run that holds the
+	// index object, as the ToC writer recorded it. The zero value means the
+	// length is unknown, for example in a ToC that predates the column.
+	RunLength int32
+	// PostingKeys bounds the posting keys of the index object. The zero value
+	// means the index object can hold any posting key.
+	PostingKeys postings.KeyRange
 }
 
 type GetIndexesResponse struct {
 	TableOfContentsPaths []string
 	Indexes              []IndexEntry
-}
-
-type IndexSectionsReaderRequest struct {
-	IndexPath       string
-	SectionsRequest SectionsRequest
-	PrefetchBytes   int64
-	BatchSize       int
-}
-
-type IndexSectionsReaderResponse struct {
-	Reader ArrowRecordBatchReader
-}
-
-type CollectSectionsRequest struct {
-	// Reader must emit the batches of IndexSectionsReader.
-	Reader ArrowRecordBatchReader
-}
-
-type CollectSectionsResponse struct {
-	SectionsResponse SectionsResponse
-}
-
-type ArrowRecordBatchReader interface {
-	Open(ctx context.Context) error
-	Read(ctx context.Context) (arrow.RecordBatch, error)
-	Close()
 }

@@ -323,7 +323,7 @@ func TestStreamSampleExtractor_Process(t *testing.T) {
 
 			sse := ex.ForStream(lbs)
 			for range 2 {
-				sample, ok := sse.Process(0, append([]byte{}, tt.line...), labels.EmptyLabels())
+				sample, ok := sse.Process(0, log.UnsafeBytes{UnsafeData: append([]byte{}, tt.line...)}, labels.EmptyLabels())
 				require.Equal(t, tt.expectOk, ok)
 
 				var lbsResString string
@@ -395,7 +395,7 @@ func TestStreamSampleExtractor_Process(t *testing.T) {
 
 			sse := ex.ForStream(tt.stream)
 			for range 2 {
-				sample, ok := sse.Process(0, append([]byte{}, tt.line...), tt.structuredMetadata)
+				sample, ok := sse.Process(0, log.UnsafeBytes{UnsafeData: append([]byte{}, tt.line...)}, tt.structuredMetadata)
 				require.True(t, ok)
 				require.Equal(t, 1.0, sample.Value)
 				require.Equal(t, tt.expectLbs, sample.Labels.String())
@@ -493,7 +493,7 @@ func TestLabelFiltersInParseHints(t *testing.T) {
 }
 
 // stagesFor parses a plain log-selector query and returns its stages list
-func stagesFor(t *testing.T, query string) []log.Stage {
+func stagesFor(t testing.TB, query string) []log.Stage {
 	t.Helper()
 	expr, err := syntax.ParseLogSelector(query, true)
 	require.NoError(t, err)
@@ -574,7 +574,6 @@ func TestNewLabelFilterHints_Boundary(t *testing.T) {
 			`{app="foo"} | logfmt | unpack | foo="bar"`,
 
 			// multi-label filters are not supported
-			`{app="foo"} | logfmt | foo > 5 and bar="baz"`,
 			`{app="foo"} | logfmt | foo > 5 and bar > 3`,
 			`{app="foo"} | logfmt | foo > 5 or bar < 3`,
 		} {
@@ -583,6 +582,20 @@ func TestNewLabelFilterHints_Boundary(t *testing.T) {
 				require.Equal(t, log.NoLabelFilterHints(), h, "expected the optimization to be disabled for %q", query)
 			})
 		}
+	})
+
+	t.Run("a multi-label filter only lets the parser skip lines", func(t *testing.T) {
+		h := log.NewLabelFilterHints(stagesFor(t, `{app="foo"} | logfmt | foo > 5 and bar="bazz"`))
+
+		lb := log.NewBaseLabelsBuilder().ForLabels(labels.FromStrings("app", "foo"), 0)
+		lb.Set(log.ParsedLabel, "foo", "1")
+		lb.Set(log.ParsedLabel, "bar", "nope")
+		require.True(t, h.ShouldContinueParsingLine("foo", lb))
+		require.True(t, h.ShouldContinueParsingLine("bar", lb))
+
+		lb.Reset()
+		require.False(t, h.ShouldParseLine(log.UnsafeBytes{UnsafeData: []byte("foo=1 bar=nope")}, lb))
+		require.True(t, h.ShouldParseLine(log.UnsafeBytes{UnsafeData: []byte("foo=1 bar=bazz")}, lb))
 	})
 }
 

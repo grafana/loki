@@ -66,14 +66,22 @@ func buildTestTable(t *testing.T, path string) (*table, stopFunc) {
 	storageClient := buildTestStorageClient(t, path)
 	cachePath := filepath.Join(path, cacheDirName)
 
-	table := NewTable(tableName, cachePath, storageClient, func(path string) (index.Index, error) {
+	table := newTable(tableName, cachePath, storageClient, func(path string) (index.Index, error) {
 		return openMockIndexFile(t, path), nil
-	}, newMetrics(nil), testDownloadTimeout).(*table)
+	}, newMetrics(nil), testDownloadTimeout, tableOptions{}).(*table)
 	_, usersWithIndex, err := table.storageClient.ListFiles(context.Background(), tableName, false)
 	require.NoError(t, err)
-	require.NoError(t, table.EnsureQueryReadiness(context.Background(), usersWithIndex))
+	require.NoError(t, table.EnsureQueryReadiness(context.Background(), tenantPreloads(usersWithIndex...)))
 
 	return table, table.Close
+}
+
+func tenantPreloads(userIDs ...string) []tenantPreload {
+	users := make([]tenantPreload, 0, len(userIDs))
+	for _, id := range userIDs {
+		users = append(users, tenantPreload{tenantID: id})
+	}
+	return users
 }
 
 type mockIndexSet struct {
@@ -258,15 +266,15 @@ func TestTable_EnsureQueryReadiness(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cachePath := t.TempDir()
-			table := NewTable(tableName, cachePath, storageClient, func(path string) (index.Index, error) {
+			table := newTable(tableName, cachePath, storageClient, func(path string) (index.Index, error) {
 				return openMockIndexFile(t, path), nil
-			}, newMetrics(nil), testDownloadTimeout).(*table)
+			}, newMetrics(nil), testDownloadTimeout, tableOptions{}).(*table)
 			defer func() {
 				table.Close()
 			}()
 
 			// EnsureQueryReadiness should update the last used at time of common index set
-			require.NoError(t, table.EnsureQueryReadiness(context.Background(), tc.usersToDoQueryReadinessFor))
+			require.NoError(t, table.EnsureQueryReadiness(context.Background(), tenantPreloads(tc.usersToDoQueryReadinessFor...)))
 			require.Len(t, table.indexSets, len(tc.usersToDoQueryReadinessFor)+1)
 			for _, userID := range append(tc.usersToDoQueryReadinessFor, "") {
 				ensureIndexSetExistsInTable(t, table, userID)
@@ -280,7 +288,7 @@ func TestTable_EnsureQueryReadiness(t *testing.T) {
 
 			// Running it multiple times should not have an impact other than updating last used at time
 			for i := 0; i < 2; i++ {
-				require.NoError(t, table.EnsureQueryReadiness(context.Background(), tc.usersToDoQueryReadinessFor))
+				require.NoError(t, table.EnsureQueryReadiness(context.Background(), tenantPreloads(tc.usersToDoQueryReadinessFor...)))
 				require.Len(t, table.indexSets, len(tc.usersToDoQueryReadinessFor)+1)
 				for _, userID := range append(tc.usersToDoQueryReadinessFor, "") {
 					ensureIndexSetExistsInTable(t, table, userID)
@@ -403,9 +411,9 @@ func TestLoadTable(t *testing.T) {
 	storageClient = newStorageClientWithFakeObjectsInList(storageClient)
 
 	// try loading the table.
-	table, err := LoadTable(tableName, tablePathInCache, storageClient, func(path string) (index.Index, error) {
+	table, err := loadTable(tableName, tablePathInCache, storageClient, func(path string) (index.Index, error) {
 		return openMockIndexFile(t, path), nil
-	}, newMetrics(nil), testDownloadTimeout)
+	}, newMetrics(nil), testDownloadTimeout, tableOptions{})
 	require.NoError(t, err)
 	require.NotNil(t, table)
 
@@ -423,9 +431,9 @@ func TestLoadTable(t *testing.T) {
 	setupIndexesAtPath(t, userID, filepath.Join(tablePathInStorage, userID), 5, 10)
 
 	// try loading the table, it should skip loading corrupt file and reload it from storage.
-	table, err = LoadTable(tableName, tablePathInCache, storageClient, func(path string) (index.Index, error) {
+	table, err = loadTable(tableName, tablePathInCache, storageClient, func(path string) (index.Index, error) {
 		return openMockIndexFile(t, path), nil
-	}, newMetrics(nil), testDownloadTimeout)
+	}, newMetrics(nil), testDownloadTimeout, tableOptions{})
 	require.NoError(t, err)
 	require.NotNil(t, table)
 

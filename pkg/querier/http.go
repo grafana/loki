@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -170,12 +171,12 @@ func (q *QuerierAPI) SeriesHandler(ctx context.Context, req *logproto.SeriesRequ
 
 	resLength := 0
 	if resp != nil {
-		resLength = len(resp.Series)
-
 		// filter the response to catch the empty matcher case
 		if !aggMetricsRequestedInAnyGroup && q.metricAggregationEnabled(ctx) {
 			resp = q.filterAggregatedMetricsFromSeriesResp(resp)
 		}
+		resp = removeShardLabelsFromSeriesResp(resp)
+		resLength = len(resp.Series)
 	}
 
 	statResult := statsCtx.Result(time.Since(start), queueTime, resLength)
@@ -188,8 +189,9 @@ func (q *QuerierAPI) SeriesHandler(ctx context.Context, req *logproto.SeriesRequ
 	return resp, statResult, err
 }
 
-// IndexStatsHandler queries the index for the data statistics related to a query
-func (q *QuerierAPI) IndexStatsHandler(ctx context.Context, req *loghttp.RangeQuery) (*logproto.IndexStatsResponse, error) {
+// IndexStatsHandler queries the index for the data statistics related to a query.
+// If hints is not nil, only chunks overlapping one of its ranges are counted.
+func (q *QuerierAPI) IndexStatsHandler(ctx context.Context, req *loghttp.RangeQuery, hints *logproto.HintTimeRanges) (*logproto.IndexStatsResponse, error) {
 	timer := prometheus.NewTimer(logql.QueryTime.WithLabelValues(logql.QueryTypeStats))
 	defer timer.ObserveDuration()
 
@@ -197,7 +199,7 @@ func (q *QuerierAPI) IndexStatsHandler(ctx context.Context, req *loghttp.RangeQu
 	statsCtx, ctx := stats.NewContext(ctx)
 
 	// TODO(karsten): we might want to change IndexStats to receive a logproto.IndexStatsRequest instead
-	resp, err := q.querier.IndexStats(ctx, req)
+	resp, err := q.querier.IndexStats(ctx, req, hints)
 	if resp == nil {
 		// Some stores don't implement this
 		resp = &index_stats.Stats{}
@@ -292,7 +294,7 @@ func (q *QuerierAPI) VolumeHandler(ctx context.Context, req *logproto.VolumeRequ
 	sp.SetAttributes(tracing.KeyValuesToOTelAttributes(statResult.KVList())...)
 
 	status, _ := serverutil.ClientHTTPStatusAndError(err)
-	logql.RecordVolumeQueryMetrics(ctx, utillog.Logger, req.From.Time(), req.Through.Time(), req.GetQuery(), uint32(req.GetLimit()), time.Duration(req.GetStep()), strconv.Itoa(status), statResult)
+	logql.RecordVolumeQueryMetrics(ctx, utillog.Logger, req.From.Time(), req.Through.Time(), req.GetQuery(), uint32(req.GetLimit()), time.Duration(req.GetStep())*time.Millisecond, strconv.Itoa(status), statResult)
 
 	return resp, nil
 }
@@ -359,6 +361,46 @@ func (q *QuerierAPI) filterAggregatedMetrics(groups []string) ([]string, bool, e
 func (q *QuerierAPI) filterAggregatedMetricsFromSeriesResp(resp *logproto.SeriesResponse) *logproto.SeriesResponse {
 	resp.Series = slices.DeleteFunc(resp.Series, isPatternIngesterSeries)
 	return resp
+}
+
+// removeShardLabelsFromSeriesResp removes the labels that the distributor adds when it divides a
+// stream, so the series API returns the labels the client wrote. Streams that then have the same
+// labels, such as the shards of one stream, become one series.
+//
+// It keeps __aggregated_metric__ and __pattern__, which tell apart the streams the pattern ingester
+// writes. The series API leaves those streams out unless a matcher asks for them.
+func removeShardLabelsFromSeriesResp(resp *logproto.SeriesResponse) *logproto.SeriesResponse {
+	seen := make(map[string]struct{}, len(resp.Series))
+	series := resp.Series[:0]
+	for _, s := range resp.Series {
+		s.Labels = slices.DeleteFunc(s.Labels, func(l logproto.SeriesIdentifier_LabelsEntry) bool {
+			return l.Key == constants.TimeShardLabel || l.Key == constants.StreamShardLabel
+		})
+		key := seriesKey(s)
+		if _, ok := seen[key]; ok {
+			continue
+		}
+		seen[key] = struct{}{}
+		series = append(series, s)
+	}
+	resp.Series = series
+	return resp
+}
+
+// seriesKey identifies a series by its labels, whatever their order.
+func seriesKey(s logproto.SeriesIdentifier) string {
+	labels := slices.Clone(s.Labels)
+	slices.SortFunc(labels, func(a, b logproto.SeriesIdentifier_LabelsEntry) int {
+		return strings.Compare(a.Key, b.Key)
+	})
+	var b strings.Builder
+	for _, l := range labels {
+		b.WriteString(l.Key)
+		b.WriteByte(0)
+		b.WriteString(l.Value)
+		b.WriteByte(0)
+	}
+	return b.String()
 }
 
 func isPatternIngesterSeries(s logproto.SeriesIdentifier) bool {

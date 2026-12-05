@@ -55,7 +55,7 @@ The distributor writes each stream as one or more Kafka records to a topic. The 
 Every ingester process always registers in the classic hash ring it uses for gRPC writes, whether or not Kafka-based ingestion is enabled. When you also enable `ingester.kafka_ingestion.enabled`, that same process additionally joins the partition ring. Loki supports two ways to deploy this:
 
 - **A single, shared ingester pool**: the same ingester replicas serve both the classic hash ring and the partition ring at once. This is the simplest setup, and works well if you're experimenting with Kafka-based ingestion or plan to cut over quickly.
-- **Two separate ingester pools**: a new, dedicated pool of Kafka-consuming ingesters runs alongside your existing ingesters, isolated from the classic hash ring by giving it a distinct `ingester.ring.kvstore.prefix`. This is the only path Grafana Labs has tested in production, and is the approach documented in [Migrate to Kafka-based ingestion](https://grafana.com/docs/loki/<LOKI_VERSION>/setup/migrate/migrate-to-kafka/).
+- **Two separate ingester pools**: a new, dedicated pool of Kafka-consuming ingesters runs alongside your existing ingesters, isolated from the classic hash ring by giving it a distinct `ingester.lifecycler.ring.kvstore.prefix`. This is the only path Grafana Labs has tested in production, and is the approach documented in [Migrate to Kafka-based ingestion](https://grafana.com/docs/loki/<LOKI_VERSION>/setup/migrate/migrate-to-kafka/).
 
 Because the two rings assign ownership of a tenant's streams differently (token-hash with replication, compared to shuffle-sharded partitions with a single owner), the querier has to be told explicitly which ring to use when it looks up ingesters. See [Read path](#read-path) and `querier.query_partition_ingesters` under [Configuration overview](#configuration-overview).
 
@@ -82,7 +82,22 @@ This section groups the relevant configuration blocks at a high level. For the f
 
 ## Authentication limitations
 
-The only Kafka authentication mechanism Loki supports today is **SASL PLAIN**, configured with `kafka_config.sasl_username` and `kafka_config.sasl_password`. Both fields must be set together, or both left empty.
+Loki supports the following Kafka SASL authentication mechanisms, selected with `kafka_config.sasl_mechanism` (CLI flag: `-kafka.sasl-mechanism`):
+
+- `PLAIN` (default)
+- `SCRAM-SHA-256`
+- `SCRAM-SHA-512`
+
+Set `kafka_config.sasl_username` and `kafka_config.sasl_password` together to enable SASL authentication, or leave both empty to disable it. Choose a mechanism that your Kafka brokers support. If you don't set `sasl_mechanism`, Loki uses `PLAIN`, preserving existing configurations.
+
+For example, to use SCRAM-SHA-512, add the following settings to your `kafka_config` block:
+
+```yaml
+kafka_config:
+  sasl_mechanism: SCRAM-SHA-512
+  sasl_username: <username>
+  sasl_password: <password>
+```
 
 Loki has no built-in Transport Layer Security (TLS) or mutual TLS (mTLS) configuration for the Kafka connection. If your organization requires an encrypted connection to Kafka, you must terminate TLS at the network layer, for example with a sidecar proxy or a load balancer in front of your Kafka brokers.
 

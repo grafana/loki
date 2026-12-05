@@ -1,4 +1,4 @@
-//go:build !purego
+//go:build !purego && (!goexperiment.simd || go1.27)
 
 #include "textflag.h"
 
@@ -216,16 +216,18 @@ TEXT ·dictionaryBoundsFloat32(SB), NOSPLIT, $0-64
     MOVSS (AX)(DI*4), X3
     MOVAPS X3, X4
 
+    UCOMISS X3, X3
+    JP findNonNaN
+
     CMPQ DX, $8
-    JB test
+    JB initSSE2
 
     CMPB ·hasAVX512VL(SB), $0
-    JE test
+    JE initSSE2
 
     MOVQ DX, DI
-    SHRQ $3, DI
-    SHLQ $3, DI
-
+    ANDQ $-8, DI
+initAVX512:
     MOVQ $0xFFFF, R8
     KMOVW R8, K1
 
@@ -239,8 +241,9 @@ loopAVX512:
     CMPB R9, $0xFF
     JNE indexOutOfBounds
     VPGATHERDD (AX)(Y0*4), K1, Y1
-    VMINPS Y1, Y3, Y3
-    VMAXPS Y1, Y4, Y4
+    // Keep non-NaN accumulators in SRC2 so NaN lanes preserve Y3 and Y4.
+    VMINPS Y3, Y1, Y3
+    VMAXPS Y4, Y1, Y4
     KMOVW R8, K1
     ADDQ $8, SI
     CMPQ SI, DI
@@ -263,19 +266,70 @@ loopAVX512:
 
     VZEROUPPER
     JMP test
+    PCALIGN $32
+initSSE2:
+    INCQ SI
+    MOVQ DX, R11
+    SUBQ SI, R11
+    CMPQ R11, $4
+    JB test
+    ANDQ $-4, R11
+    ADDQ SI, R11
+    SHUFPS $0, X3, X3
+    MOVAPS X3, X4
+    PCALIGN $16
+loopSSE2:
+    MOVL (CX)(SI*4), DI
+    MOVL 4(CX)(SI*4), R8
+    MOVL 8(CX)(SI*4), R9
+    MOVL 12(CX)(SI*4), R10
+    CMPL DI, BX
+    JAE indexOutOfBounds
+    CMPL R8, BX
+    JAE indexOutOfBounds
+    CMPL R9, BX
+    JAE indexOutOfBounds
+    CMPL R10, BX
+    JAE indexOutOfBounds
+    MOVSS (AX)(DI*4), X1
+    MOVSS (AX)(R8*4), X2
+    UNPCKLPS X2, X1
+    MOVSS (AX)(R9*4), X5
+    MOVSS (AX)(R10*4), X6
+    UNPCKLPS X6, X5
+    MOVLHPS X5, X1
+    MOVAPS X1, X2
+    // Keep non-NaN accumulators in SRC2 so NaN lanes preserve X3 and X4.
+    MINPS X3, X1
+    MAXPS X4, X2
+    MOVAPS X1, X3
+    MOVAPS X2, X4
+    ADDQ $4, SI
+    CMPQ SI, R11
+    JNE loopSSE2
+
+    MOVHLPS X3, X1
+    MOVHLPS X4, X2
+    MINPS X1, X3
+    MAXPS X2, X4
+    PSHUFD $1, X3, X1
+    PSHUFD $1, X4, X2
+    MINSS X1, X3
+    MAXSS X2, X4
+    JMP test
+indexOutOfBounds:
+    MOVQ $errnoIndexOutOfBounds, R12
+    JMP return
 loop:
     MOVL (CX)(SI*4), DI
     CMPL DI, BX
     JAE indexOutOfBounds
     MOVSS (AX)(DI*4), X1
-    UCOMISS X3, X1
-    JAE skipAssignMin
+    MOVAPS X1, X2
+    MINSS X3, X1
+    MAXSS X4, X2
     MOVAPS X1, X3
-skipAssignMin:
-    UCOMISS X4, X1
-    JBE skipAssignMax
-    MOVAPS X1, X4
-skipAssignMax:
+    MOVAPS X2, X4
     INCQ SI
 test:
     CMPQ SI, DX
@@ -285,9 +339,26 @@ return:
     MOVSS X4, max+52(FP)
     MOVQ R12, err+56(FP)
     RET
-indexOutOfBounds:
-    MOVQ $errnoIndexOutOfBounds, R12
-    JMP return
+findNonNaN:
+    INCQ SI
+    CMPQ SI, DX
+    JE return
+    MOVL (CX)(SI*4), DI
+    CMPL DI, BX
+    JAE indexOutOfBounds
+    MOVSS (AX)(DI*4), X1
+    UCOMISS X1, X1
+    JP findNonNaN
+    MOVAPS X1, X3
+    MOVAPS X1, X4
+    CMPB ·hasAVX512VL(SB), $0
+    JE initSSE2
+    MOVQ DX, DI
+    ANDQ $-8, DI
+    CMPQ SI, DI
+    JAE initSSE2
+    ANDQ $-8, SI
+    JMP initAVX512
 
 // func dictionaryBoundsFloat64(dict []float64, indexes []int32) (min, max float64, err errno)
 TEXT ·dictionaryBoundsFloat64(SB), NOSPLIT, $0-72
@@ -309,18 +380,20 @@ TEXT ·dictionaryBoundsFloat64(SB), NOSPLIT, $0-72
     CMPL DI, BX
     JAE indexOutOfBounds
     MOVSD (AX)(DI*8), X3
-    MOVAPS X3, X4
+    MOVAPD X3, X4
+
+    UCOMISD X3, X3
+    JP findNonNaN
 
     CMPQ DX, $8
-    JB test
+    JB initSSE2
 
     CMPB ·hasAVX512VL(SB), $0
-    JE test
+    JE initSSE2
 
     MOVQ DX, DI
-    SHRQ $3, DI
-    SHLQ $3, DI
-
+    ANDQ $-8, DI
+initAVX512:
     MOVQ $0xFFFF, R8
     KMOVW R8, K1
 
@@ -334,8 +407,9 @@ loopAVX512:
     CMPB R9, $0xFF
     JNE indexOutOfBounds
     VPGATHERDQ (AX)(Y0*8), K1, Z1
-    VMINPD Z1, Z3, Z3
-    VMAXPD Z1, Z4, Z4
+    // Keep non-NaN accumulators in SRC2 so NaN lanes preserve Z3 and Z4.
+    VMINPD Z3, Z1, Z3
+    VMAXPD Z4, Z1, Z4
     KMOVW R8, K1
     ADDQ $8, SI
     CMPQ SI, DI
@@ -358,19 +432,72 @@ loopAVX512:
 
     VZEROUPPER
     JMP test
+    PCALIGN $32
+initSSE2:
+    INCQ SI
+    MOVQ DX, R11
+    SUBQ SI, R11
+    CMPQ R11, $4
+    JB test
+    ANDQ $-4, R11
+    ADDQ SI, R11
+    UNPCKLPD X3, X3
+    MOVAPD X3, X4
+    MOVAPD X3, X5
+    MOVAPD X3, X6
+    PCALIGN $16
+loopSSE2:
+    MOVL (CX)(SI*4), DI
+    MOVL 4(CX)(SI*4), R8
+    MOVL 8(CX)(SI*4), R9
+    MOVL 12(CX)(SI*4), R10
+    CMPL DI, BX
+    JAE indexOutOfBounds
+    CMPL R8, BX
+    JAE indexOutOfBounds
+    CMPL R9, BX
+    JAE indexOutOfBounds
+    CMPL R10, BX
+    JAE indexOutOfBounds
+    MOVSD (AX)(DI*8), X1
+    MOVHPD (AX)(R8*8), X1
+    MOVSD (AX)(R9*8), X7
+    MOVHPD (AX)(R10*8), X7
+    MOVAPD X1, X2
+    MOVAPD X7, X0
+    // Keep non-NaN accumulators in SRC2 so NaN lanes preserve X3..X6.
+    MINPD X3, X1
+    MAXPD X4, X2
+    MINPD X5, X7
+    MAXPD X6, X0
+    MOVAPD X1, X3
+    MOVAPD X2, X4
+    MOVAPD X7, X5
+    MOVAPD X0, X6
+    ADDQ $4, SI
+    CMPQ SI, R11
+    JNE loopSSE2
+
+    MINPD X5, X3
+    MAXPD X6, X4
+    MOVHLPS X3, X1
+    MOVHLPS X4, X2
+    MINSD X1, X3
+    MAXSD X2, X4
+    JMP test
+indexOutOfBounds:
+    MOVQ $errnoIndexOutOfBounds, R12
+    JMP return
 loop:
     MOVL (CX)(SI*4), DI
     CMPL DI, BX
     JAE indexOutOfBounds
     MOVSD (AX)(DI*8), X1
-    UCOMISD X3, X1
-    JAE skipAssignMin
+    MOVAPD X1, X2
+    MINSD X3, X1
+    MAXSD X4, X2
     MOVAPD X1, X3
-skipAssignMin:
-    UCOMISD X4, X1
-    JBE skipAssignMax
-    MOVAPD X1, X4
-skipAssignMax:
+    MOVAPD X2, X4
     INCQ SI
 test:
     CMPQ SI, DX
@@ -380,9 +507,26 @@ return:
     MOVSD X4, max+56(FP)
     MOVQ R12, err+64(FP)
     RET
-indexOutOfBounds:
-    MOVQ $errnoIndexOutOfBounds, R12
-    JMP return
+findNonNaN:
+    INCQ SI
+    CMPQ SI, DX
+    JE return
+    MOVL (CX)(SI*4), DI
+    CMPL DI, BX
+    JAE indexOutOfBounds
+    MOVSD (AX)(DI*8), X1
+    UCOMISD X1, X1
+    JP findNonNaN
+    MOVAPD X1, X3
+    MOVAPD X1, X4
+    CMPB ·hasAVX512VL(SB), $0
+    JE initSSE2
+    MOVQ DX, DI
+    ANDQ $-8, DI
+    CMPQ SI, DI
+    JAE initSSE2
+    ANDQ $-8, SI
+    JMP initAVX512
 
 // func dictionaryBoundsUint32(dict []uint32, indexes []int32) (min, max uint32, err errno)
 TEXT ·dictionaryBoundsUint32(SB), NOSPLIT, $0-64
@@ -575,89 +719,6 @@ indexOutOfBounds:
     JMP return
 
 // func dictionaryBoundsBE128(dict [][16]byte, indexes []int32) (min, max *[16]byte, err errno)
-TEXT ·dictionaryBoundsBE128(SB), NOSPLIT, $0-72
-    MOVQ dict_base+0(FP), AX
-    MOVQ dict_len+8(FP), BX
-
-    MOVQ indexes_base+24(FP), CX
-    MOVQ indexes_len+32(FP), DX
-    SHLQ $2, DX // x 4
-    ADDQ CX, DX // end
-
-    XORQ R8, R8 // min (pointer)
-    XORQ R9, R9 // max (pointer)
-    XORQ SI, SI // err
-    XORQ DI, DI
-
-    CMPQ DX, $0
-    JE return
-
-    MOVL (CX), DI
-    CMPL DI, BX
-    JAE indexOutOfBounds
-    SHLQ $4, DI // the dictionary contains 16 byte words
-    LEAQ (AX)(DI*1), R8
-    MOVQ R8, R9
-    MOVQ 0(AX)(DI*1), R10 // min (high)
-    MOVQ 8(AX)(DI*1), R11 // min (low)
-    BSWAPQ R10
-    BSWAPQ R11
-    MOVQ R10, R12 // max (high)
-    MOVQ R11, R13 // max (low)
-
-    JMP next
-loop:
-    MOVL (CX), DI
-    CMPL DI, BX
-    JAE indexOutOfBounds
-    SHLQ $4, DI
-    MOVQ 0(AX)(DI*1), R14
-    MOVQ 8(AX)(DI*1), R15
-    BSWAPQ R14
-    BSWAPQ R15
-testLessThan:
-    CMPQ R14, R10
-    JA testGreaterThan
-    JB lessThan
-    CMPQ R15, R11
-    JAE testGreaterThan
-lessThan:
-    LEAQ (AX)(DI*1), R8
-    MOVQ R14, R10
-    MOVQ R15, R11
-    JMP next
-testGreaterThan:
-    CMPQ R14, R12
-    JB next
-    JA greaterThan
-    CMPQ R15, R13
-    JBE next
-greaterThan:
-    LEAQ (AX)(DI*1), R9
-    MOVQ R14, R12
-    MOVQ R15, R13
-next:
-    ADDQ $4, CX
-    CMPQ CX, DX
-    JNE loop
-return:
-    MOVQ R8, min+48(FP)
-    MOVQ R9, max+56(FP)
-    MOVQ SI, err+64(FP)
-    RET
-indexOutOfBounds:
-    MOVQ $errnoIndexOutOfBounds, SI
-    JMP return
-
-// The lookup functions provide optimized versions of the dictionary index
-// lookup logic.
-//
-// When AVX512 is available, the AVX512 versions of the functions are used
-// which use the VPGATHER* instructions to perform 8 parallel lookups of the
-// values in the dictionary, then VPSCATTER* to do 8 parallel writes to the
-// sparse output buffer.
-
-// func dictionaryLookup32(dict []uint32, indexes []int32, rows sparse.Array) errno
 TEXT ·dictionaryLookup32(SB), NOSPLIT, $0-80
     MOVQ dict_base+0(FP), AX
     MOVQ dict_len+8(FP), BX
@@ -792,143 +853,6 @@ return:
 indexOutOfBounds:
     MOVQ $errnoIndexOutOfBounds, AX
     JMP return
-
-// func dictionaryLookupByteArrayString(dict []uint32, page []byte, indexes []int32, rows sparse.Array) errno
-TEXT ·dictionaryLookupByteArrayString(SB), NOSPLIT, $0-104
-    MOVQ dict_base+0(FP), AX
-    MOVQ dict_len+8(FP), BX
-    DECQ BX // the offsets have the total length as last element
-
-    MOVQ page_base+24(FP), CX
-
-    MOVQ indexes_base+48(FP), R8
-    MOVQ indexes_len+56(FP), R9
-
-    MOVQ rows_array_ptr+72(FP), R10
-    MOVQ rows_array_off+88(FP), R11
-
-    XORQ DI, DI
-    XORQ SI, SI
-loop:
-    // Load the index that we want to read the value from. This may come from
-    // user input so we must validate that the indexes are within the bounds of
-    // the dictionary.
-    MOVL (R8)(SI*4), DI
-    CMPL DI, BX
-    JAE indexOutOfBounds
-
-    // Load the offsets within the dictionary page where the value is stored.
-    // We trust the offsets to be correct since they are generated internally by
-    // the dictionary code, there is no need to check that they are within the
-    // bounds of the dictionary page.
-    MOVL 0(AX)(DI*4), DX
-    MOVL 4(AX)(DI*4), DI
-
-    // Compute the length of the value (the difference between two consecutive
-    // offsets), and the pointer to the first byte of the string value.
-    SUBL DX, DI
-    LEAQ (CX)(DX*1), DX
-
-    // Store the length and pointer to the value into the output location.
-    // The memory layout is expected to hold a pointer and length, which are
-    // both 64 bits words. This is the layout used by parquet.Value and the Go
-    // string value type.
-    MOVQ DX, (R10)
-    MOVQ DI, 8(R10)
-
-    ADDQ R11, R10
-    INCQ SI
-test:
-    CMPQ SI, R9
-    JNE loop
-    XORQ AX, AX
-return:
-    MOVQ AX, ret+96(FP)
-    RET
-indexOutOfBounds:
-    MOVQ $errnoIndexOutOfBounds, AX
-    JMP return
-
-// func dictionaryLookupFixedLenByteArrayString(dict []byte, len int, indexes []int32, rows sparse.Array) errno
-TEXT ·dictionaryLookupFixedLenByteArrayString(SB), NOSPLIT, $0-88
-    MOVQ dict_base+0(FP), AX
-    MOVQ dict_len+8(FP), BX
-
-    MOVQ len+24(FP), CX
-
-    MOVQ indexes_base+32(FP), DX
-    MOVQ indexes_len+40(FP), R8
-
-    MOVQ rows_array_ptr+56(FP), R9
-    MOVQ rows_array_off+72(FP), R10
-
-    XORQ DI, DI
-    XORQ SI, SI
-loop:
-    MOVL (DX)(SI*4), DI
-    IMULQ CX, DI
-    CMPL DI, BX
-    JAE indexOutOfBounds
-
-    ADDQ AX, DI
-    MOVQ DI, (R9)
-    MOVQ CX, 8(R9)
-
-    ADDQ R10, R9
-    INCQ SI
-test:
-    CMPQ SI, R8
-    JNE loop
-    XORQ AX, AX
-return:
-    MOVQ AX, ret+80(FP)
-    RET
-indexOutOfBounds:
-    MOVQ $errnoIndexOutOfBounds, AX
-    JMP return
-
-// This is the same algorithm as dictionaryLookupFixedLenByteArrayString but we
-// only store the pointer to the location holding the value instead of storing
-// the pair of pointer and length. Since the length is fixed for this dictionary
-// type, the application can assume it at the call site.
-//
-// func dictionaryLookupFixedLenByteArrayPointer(dict []byte, len int, indexes []int32, rows sparse.Array) errno
-TEXT ·dictionaryLookupFixedLenByteArrayPointer(SB), NOSPLIT, $0-88
-    MOVQ dict_base+0(FP), AX
-    MOVQ dict_len+8(FP), BX
-
-    MOVQ len+24(FP), CX
-
-    MOVQ indexes_base+32(FP), DX
-    MOVQ indexes_len+40(FP), R8
-
-    MOVQ rows_array_ptr+56(FP), R9
-    MOVQ rows_array_off+72(FP), R10
-
-    XORQ DI, DI
-    XORQ SI, SI
-loop:
-    MOVL (DX)(SI*4), DI
-    IMULQ CX, DI
-    CMPL DI, BX
-    JAE indexOutOfBounds
-
-    ADDQ AX, DI
-    MOVQ DI, (R9)
-
-    ADDQ R10, R9
-    INCQ SI
-test:
-    CMPQ SI, R8
-    JNE loop
-    XORQ AX, AX
-return:
-    MOVQ AX, ret+80(FP)
-    RET
-indexOutOfBounds:
-    MOVQ $errnoIndexOutOfBounds, AX
-    JMP return
-
 GLOBL ·range0n8(SB), RODATA|NOPTR, $40
 DATA ·range0n8+0(SB)/4, $0
 DATA ·range0n8+4(SB)/4, $1

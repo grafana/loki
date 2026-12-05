@@ -1,7 +1,6 @@
 package metastore
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -12,61 +11,105 @@ import (
 
 	"github.com/grafana/loki/v3/pkg/dataobj/internal/dataset"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/postings"
+	"github.com/grafana/loki/v3/pkg/dataobj/sections/streams"
 	"github.com/grafana/loki/v3/pkg/memory"
 	"github.com/grafana/loki/v3/pkg/xcap"
 )
 
+// errNoNonFilterMatcher is the error of a stream selector that holds only filters. A filter also
+// matches the streams that lack its label, and the postings cannot list those streams.
+var errNoNonFilterMatcher = errors.New("stream selector requires at least one non-filter matcher")
+
 // SectionStreams holds the matching streams within one logs section
 type SectionStreams struct {
-	Section        postings.SectionRef
-	StreamBitmap   []byte // bit i set => stream i matches
-	MinTimestamp   int64  // unix nanos; 0 means unknown
-	MaxTimestamp   int64  // unix nanos; 0 means unknown
-	AmbiguousNames []string
+	Section      postings.SectionRef
+	StreamBitmap memory.Bitmap // bit i set => stream i matches
+	MinTimestamp int64         // unix nanos; 0 means unknown
+	MaxTimestamp int64         // unix nanos; 0 means unknown
 }
 
-// streamSelector evaluates a LogQL stream selector against one or more postings
-// sections via postings.Scanner
+// streamSelector evaluates a LogQL stream selector against one or more postings sections.
+//
+// A stream selector is a list of selectors, which are label matchers. As LogQL does, the code
+// splits them into filters and matchers. A filter matches the empty value, so it also matches the
+// streams that lack its label: env!="dev" is a filter. A matcher is any other selector. It selects
+// the streams that have its label with a matching value. A filter is not a LogQL label filter.
+//
+// The streamSelector reads the label rows of the matchers and the filters, and the answers to the
+// equality predicates, via postings.Scanner. It does not depend on the time window of a request:
+// [streamSelector.selectStreams] takes the time window.
+//
+// A streamSelector works in one of two modes:
+//
+//   - An unbucketed stream selector reads the label rows that overlap an optional shard bucket
+//     range. [streamSelector.scanUnbucketedRows] accepts only it.
+//   - A bucketed stream selector reads every label row with its shard bucket span.
+//     [streamSelector.scanBucketedRows] accepts only it.
+//
+// Each scan reads the label rows or the predicate admissions once. A second scan returns an error.
+// A scan with nothing to read is the exception. That is the label row scan without selectors, and
+// the admission scan without equality predicates. Close and open the stream selector to scan again.
 type streamSelector struct {
-	matchers []*labels.Matcher
-	// equalPredicates holds the equality predicates of the request.
-	equalPredicates []*labels.Matcher
-	start, end      time.Time
+	// selectors are the filters and the matchers of the stream selector.
+	selectors []*labels.Matcher
+	// equalNonEmptyPredicates holds the equality predicates of the request that can
+	// prune a section.
+	equalNonEmptyPredicates []*labels.Matcher
 
-	// bucketRange prunes the label rows to read. A nil range does not filter by bucket range.
+	// bucketRange prunes the label rows to read. A nil range reads every label row. A bucketed
+	// stream selector has no shard bucket range.
 	bucketRange *postings.ShardBucketRange
+
+	// bucketed selects the bucketed mode. The readers then read the shard bucket span of the label
+	// rows.
+	bucketed bool
 
 	compiledMatchers []postings.CompiledMatcher
 	compiledFilters  []postings.CompiledMatcher
 	scanners         []*postings.Scanner
 	stats            *statsTracker
 	opened           bool
+
+	// rowsScanned is true after a scan of the label rows starts. admissionsScanned is the same for
+	// the predicate admissions. Each stays true when its scan fails. A scan consumes the readers of
+	// the scanners, so a second scan would give an incomplete answer and no error. close resets both.
+	rowsScanned, admissionsScanned bool
 }
 
-func newStreamSelector(matchers, predicates []*labels.Matcher, start, end time.Time, bucketRange *postings.ShardBucketRange) *streamSelector {
-	// Only an equality can prune a section, because a bloom filter proves that a value is absent
-	// and nothing else.
-	var equal []*labels.Matcher
-	for _, p := range predicates {
-		if p != nil && p.Type == labels.MatchEqual {
-			equal = append(equal, p)
-		}
-	}
-	return &streamSelector{matchers: matchers, equalPredicates: equal, start: start, end: end, bucketRange: bucketRange}
+// newUnbucketedStreamSelector returns an unbucketed streamSelector. A nil bucketRange reads every
+// label row. [streamSelector.scanUnbucketedRows] accepts only such a stream selector.
+func newUnbucketedStreamSelector(selectors, predicates []*labels.Matcher, bucketRange *postings.ShardBucketRange) *streamSelector {
+	return &streamSelector{selectors: selectors, equalNonEmptyPredicates: equalNonEmptyPredicates(predicates), bucketRange: bucketRange}
 }
 
+// newBucketedStreamSelector returns a bucketed streamSelector. It has no shard bucket range, and its
+// readers project the shard bucket span of the label rows. [streamSelector.scanBucketedRows]
+// accepts only such a stream selector.
+func newBucketedStreamSelector(selectors, predicates []*labels.Matcher) *streamSelector {
+	return &streamSelector{selectors: selectors, equalNonEmptyPredicates: equalNonEmptyPredicates(predicates), bucketed: true}
+}
+
+// open creates and opens the readers of each postings section. It does nothing when the stream
+// selector is open already.
+//
+// It returns an error for a postings section with an invalid shard bucket span column. A span
+// column is invalid when it is missing. It is also invalid when it does not hold one value for each
+// label row. A section without label rows is always valid.
+//
+// A bucketed stream selector reads the span columns. An unbucketed one reads them when it has a
+// shard bucket range. A stream selector that does not read them accepts any section.
 func (s *streamSelector) open(ctx context.Context, sections []*postings.Section, maxConcurrency int) error {
 	if s.opened {
 		return nil
 	}
-	if len(s.matchers) == 0 {
+	if len(s.selectors) == 0 {
 		s.opened = true
 		return nil
 	}
 
 	filters, matchers := s.splitFiltersAndMatchers()
 	if len(matchers) == 0 {
-		return fmt.Errorf("stream selector requires at least one non-filter matcher")
+		return errNoNonFilterMatcher
 	}
 
 	var err error
@@ -97,16 +140,17 @@ func (s *streamSelector) open(ctx context.Context, sections []*postings.Section,
 				section,
 				s.compiledMatchers,
 				s.compiledFilters,
-				s.equalPredicates,
+				s.equalNonEmptyPredicates,
 				labelStats[i],
 				bloomStats[i],
 				s.bucketRange,
+				s.bucketed,
 			)
 			if err != nil {
-				return fmt.Errorf("creating postings scanner readers: %w", err)
+				return wrapErrWithPostingsSection(fmt.Errorf("creating scanner readers: %w", err), section.Ref())
 			}
 			if err := readers.Open(groupCtx); err != nil {
-				return fmt.Errorf("opening postings scanner readers: %w", err)
+				return wrapErrWithPostingsSection(fmt.Errorf("opening scanner readers: %w", err), section.Ref())
 			}
 			s.scanners[i] = postings.NewScanner(section, readers)
 			return nil
@@ -130,373 +174,160 @@ func (s *streamSelector) close() error {
 	}
 	s.scanners = nil
 	s.opened = false
+	s.rowsScanned, s.admissionsScanned = false, false
 	return errors.Join(errs...)
 }
 
-// accum holds the per-logs-section state. result is the running intersection of
-// every matcher's hit; timeOverlap is the streams whose rows fall within the
-// query window. The timestamp envelope spans the overlapping rows.
-type accum struct {
-	result       *memory.Bitmap
-	streamLabels map[string]struct{}
-	timeOverlap  *memory.Bitmap
-	minTS, maxTS int64
-	hasTS        bool
-}
-
-// selectStreams scans it's attached readers and returns matching
-// SectionStreams, one per logs section with at least one matching stream. The
-// caller owns opening and closing the selector.
-func (s *streamSelector) selectStreams(ctx context.Context) ([]SectionStreams, error) {
+// selectStreams returns one SectionStreams for each logs section. A section needs at least one
+// stream that matches the stream selector between start and end. It also drops the sections that
+// the equality predicates exclude. The sections are in the order of their object path and section
+// index. The caller owns opening and closing the stream selector.
+func (s *streamSelector) selectStreams(ctx context.Context, start, end time.Time) ([]SectionStreams, error) {
 	if !s.opened {
 		return nil, fmt.Errorf("stream selector not opened")
 	}
-	if len(s.matchers) == 0 {
+	if len(s.selectors) == 0 {
 		return nil, nil
 	}
 
 	defer s.stats.Report(ctx)
 
-	startNanos, endNanos := s.start.UnixNano(), s.end.UnixNano()
-
-	accums, err := s.eval(ctx, s.compiledMatchers, s.compiledFilters, startNanos, endNanos)
+	rs, err := s.scanUnbucketedRows(ctx)
+	if err != nil {
+		return nil, err
+	}
+	admissions, err := s.scanPredicateAdmissions(ctx)
 	if err != nil {
 		return nil, err
 	}
 
-	survivors, ambiguousNamesByRef, err := s.admitSections(ctx, accums)
-	if err != nil {
+	result := newSelectorResult(rs.selectorMatches(), admissions)
+	return result.sectionStreamsInTimeWindow(newRequestTimeWindow(start, end)), nil
+}
+
+// scanUnbucketedRows reads the label rows of the matchers and the filters of the stream selector. It
+// does not depend on the time window or on the equality predicates.
+//
+// It returns an error when the stream selector comes from [newBucketedStreamSelector]. It returns
+// an error when the stream selector already scanned the label rows, even when that scan failed.
+func (s *streamSelector) scanUnbucketedRows(ctx context.Context) (*selectorRowScan, error) {
+	if !s.opened {
+		return nil, fmt.Errorf("stream selector not opened")
+	}
+	if s.bucketed {
+		return nil, fmt.Errorf("stream selector not built for an unbucketed scan")
+	}
+
+	rs := newSelectorRowScan(len(s.compiledMatchers), newSelectorFilters(s.compiledFilters))
+	if err := s.scanRows(ctx, rs); err != nil {
 		return nil, err
 	}
-
-	var out []SectionStreams
-	for ref, acc := range accums {
-		if survivors != nil {
-			if _, ok := survivors[ref]; !ok {
-				continue
-			}
-		}
-		for name := range ambiguousNamesByRef[ref] {
-			acc.streamLabels[name] = struct{}{}
-		}
-		if result, ok := s.finalize(ref, acc, startNanos, endNanos); ok {
-			out = append(out, result)
-		}
-	}
-	return out, nil
+	return rs, nil
 }
 
-// eval evaluates the matchers against every physical section and returns the
-// surviving accumulators keyed by logs SectionRef.
-func (s *streamSelector) eval(
-	ctx context.Context,
-	matchers []postings.CompiledMatcher,
-	filters []postings.CompiledMatcher,
-	startNanos, endNanos int64,
-) (map[postings.SectionRef]*accum, error) {
-	accums := make(map[postings.SectionRef]*accum)
-
-	if len(matchers) > 0 {
-		if err := s.matchMatchers(ctx, matchers, accums, startNanos, endNanos); err != nil {
-			return nil, err
-		}
-		if len(accums) == 0 {
-			return nil, nil
-		}
+// scanBucketedRows reads the label rows of the matchers and the filters of the stream selector. It
+// returns what they match in each shard bucket of layout.
+//
+// It returns an error when the stream selector does not come from [newBucketedStreamSelector]. It
+// returns an error when the stream selector already scanned the label rows, even when that scan
+// failed. It returns [ErrCorruptIndex] when a label row has an invalid shard bucket span.
+//
+// The layout must be the shard layout of the index objects. With another layout, a hash range
+// selects the wrong shard buckets. The scan detects this only when a span does not fit the layout.
+func (s *streamSelector) scanBucketedRows(ctx context.Context, layout streams.ShardLayout) (*bucketedSelectorSectionMatches, error) {
+	if !s.opened {
+		return nil, fmt.Errorf("stream selector not opened")
+	}
+	if !s.bucketed {
+		return nil, fmt.Errorf("stream selector not built for a bucketed scan")
 	}
 
-	if len(filters) > 0 {
-		if err := s.matchFilters(ctx, filters, accums, startNanos, endNanos); err != nil {
-			return nil, err
-		}
-		if len(accums) == 0 {
-			return nil, nil
-		}
+	rs := newBucketedSelectorRowScan(layout, len(s.compiledMatchers), newSelectorFilters(s.compiledFilters))
+	if err := s.scanRows(ctx, rs); err != nil {
+		return nil, err
 	}
-
-	return accums, nil
+	return rs.selectorMatches(), nil
 }
 
-// matchMatchers scans every physical section once for all value-selecting
-// matchers (name AND value), attributing each row to every matcher it satisfies,
-// then intersects the per-matcher hit bitmaps within each ref. Refs that fail any
-// matcher are pruned from accums.
-func (s *streamSelector) matchMatchers(
-	ctx context.Context,
-	cms []postings.CompiledMatcher,
-	accums map[postings.SectionRef]*accum,
-	startNanos, endNanos int64,
-) error {
-	perMatcherHits := make([]map[postings.SectionRef]*memory.Bitmap, len(cms))
-	for i := range perMatcherHits {
-		perMatcherHits[i] = make(map[postings.SectionRef]*memory.Bitmap)
+// scanRows reads the label rows of the matchers and the filters of the stream selector into rs. It
+// does not depend on the time window or on the equality predicates.
+func (s *streamSelector) scanRows(ctx context.Context, rs rowScan) error {
+	if len(s.compiledMatchers) == 0 {
+		return nil
 	}
+	if s.rowsScanned {
+		return fmt.Errorf("stream selector already scanned the label rows")
+	}
+	s.rowsScanned = true
 
 	for _, scanner := range s.scanners {
-		matches, err := scanner.MatchLabels(ctx, nil, cms)
-		if err != nil {
-			return err
-		}
-		for ref, perMatcher := range matches {
-			acc := accumFor(accums, ref)
-			for i := range cms {
-				ms := perMatcher[i]
-				acc.streamLabels[cms[i].Matcher().Name] = struct{}{}
-				foldTimeOverlap(acc, ms.Matched, ms.MinNS, ms.MaxNS, ms.Has, startNanos, endNanos)
-				perMatcherHits[i][ref] = unionBitmaps(perMatcherHits[i][ref], ms.Matched)
-			}
+		if err := rs.scanMatcherRows(ctx, scanner); err != nil {
+			return wrapErrWithPostingsSection(err, scanner.SectionRef())
 		}
 	}
 
-	for i := range cms {
-		combine(accums, perMatcherHits[i], i == 0)
-		if len(accums) == 0 {
-			return nil
+	// A filter only narrows the sections that the matchers found. Its label rows add nothing when
+	// no section has a stream that every matcher matches.
+	if len(s.compiledFilters) == 0 || !rs.matchersSelectAnySection() {
+		return nil
+	}
+	for _, scanner := range s.scanners {
+		if err := rs.scanFilterRows(ctx, scanner); err != nil {
+			return wrapErrWithPostingsSection(err, scanner.SectionRef())
 		}
 	}
 	return nil
 }
 
-// matchFilters scans every physical section once for all filter matchers' names
-// (no value pushdown), gathering the present and matched bitmaps per
-// (ref, matcher). Because a filter also matches streams lacking the label, it
-// then intersects each filter's hit (matched streams plus streams lacking the
-// label) into the running result sequentially. Refs that fail any filter are
-// pruned from accums.
-func (s *streamSelector) matchFilters(
-	ctx context.Context,
-	cms []postings.CompiledMatcher,
-	accums map[postings.SectionRef]*accum,
-	startNanos, endNanos int64,
-) error {
-	present := make([]map[postings.SectionRef]*memory.Bitmap, len(cms))
-	matched := make([]map[postings.SectionRef]*memory.Bitmap, len(cms))
-	for i := range cms {
-		present[i] = make(map[postings.SectionRef]*memory.Bitmap)
-		matched[i] = make(map[postings.SectionRef]*memory.Bitmap)
-	}
-
-	for _, scanner := range s.scanners {
-		streams, err := scanner.LabelStreams(ctx, nil, cms)
-		if err != nil {
-			return err
-		}
-		for ref, perMatcher := range streams {
-			if _, tracked := accums[ref]; !tracked {
-				continue
-			}
-			acc := accums[ref]
-			for i := range cms {
-				ls := perMatcher[i]
-				acc.streamLabels[cms[i].Matcher().Name] = struct{}{}
-				foldTimeOverlap(acc, ls.Present, ls.MinNS, ls.MaxNS, ls.Has, startNanos, endNanos)
-				present[i][ref] = unionBitmaps(present[i][ref], ls.Present)
-				matched[i][ref] = unionBitmaps(matched[i][ref], ls.Matched)
-			}
-		}
-	}
-
-	for i := range cms {
-		hits := make(map[postings.SectionRef]*memory.Bitmap, len(accums))
-		for ref, acc := range accums {
-			missing := differenceBitmaps(acc.result, present[i][ref])
-			hits[ref] = unionBitmaps(matched[i][ref], missing)
-		}
-		combine(accums, hits, false)
-		if len(accums) == 0 {
-			return nil
-		}
-	}
-	return nil
+// wrapErrWithPostingsSection adds the index object and the position in it of the postings section
+// with the reference ref to err. The sections that [streamSelector.open] received must have a
+// reference.
+func wrapErrWithPostingsSection(err error, ref postings.SectionRef) error {
+	return fmt.Errorf("index object %s section %d: %w", ref.ObjectPath, ref.SectionIndex, err)
 }
 
-// accumFor returns ref's accumulator, creating it on first use.
-func accumFor(accums map[postings.SectionRef]*accum, ref postings.SectionRef) *accum {
-	acc, ok := accums[ref]
-	if !ok {
-		acc = &accum{streamLabels: make(map[string]struct{})}
-		accums[ref] = acc
+// scanPredicateAdmissions reads the answer of the postings sections to each equality predicate of
+// the request. It does not depend on the selectors or on the time window.
+//
+// It returns an error when the stream selector already scanned the predicate admissions, even when
+// that scan failed.
+func (s *streamSelector) scanPredicateAdmissions(ctx context.Context) (predicateAdmissions, error) {
+	if !s.opened {
+		return nil, fmt.Errorf("stream selector not opened")
 	}
-	return acc
-}
+	if len(s.equalNonEmptyPredicates) == 0 {
+		return nil, nil
+	}
+	if s.admissionsScanned {
+		return nil, fmt.Errorf("stream selector already scanned the predicate admissions")
+	}
+	s.admissionsScanned = true
 
-// combine intersects each ref's running result with this round's hits, pruning
-// refs that drop to empty. Deleting from accums mid-range is safe and the
-// pruning is intentional (dead ref).
-func combine(accums map[postings.SectionRef]*accum, hits map[postings.SectionRef]*memory.Bitmap, first bool) {
-	for ref, acc := range accums {
-		hit := hits[ref]
-		if hit == nil || hit.SetCount() == 0 {
-			delete(accums, ref)
-			continue
-		}
-		if first {
-			acc.result = hit
-			continue
-		}
-		if acc.result == nil {
-			delete(accums, ref)
-			continue
-		}
-		acc.result = intersectBitmaps(acc.result, hit)
-		if acc.result.SetCount() == 0 {
-			delete(accums, ref)
-		}
-	}
-}
-
-// foldTimeOverlap folds overlap into acc's time-overlap bitmap, and the scanned
-// rows' [min,max] bounds into acc's bounds, when that aggregated envelope
-// overlaps the query window. has reports whether the scan visited any row.
-func foldTimeOverlap(acc *accum, overlap *memory.Bitmap, minNS, maxNS int64, has bool, startNanos, endNanos int64) {
-	if !has {
-		return
-	}
-	if maxNS < startNanos || minNS > endNanos {
-		return
-	}
-	acc.timeOverlap = unionBitmaps(acc.timeOverlap, overlap)
-	if !acc.hasTS {
-		acc.minTS, acc.maxTS, acc.hasTS = minNS, maxNS, true
-		return
-	}
-	if minNS < acc.minTS {
-		acc.minTS = minNS
-	}
-	if maxNS > acc.maxTS {
-		acc.maxTS = maxNS
-	}
-}
-
-// finalize applies time pruning and emits the SectionStreams for one section.
-func (s *streamSelector) finalize(ref postings.SectionRef, acc *accum, startNanos, endNanos int64) (SectionStreams, bool) {
-	result := acc.result
-	if result == nil || result.SetCount() == 0 {
-		return SectionStreams{}, false
-	}
-	if startNanos > 0 || endNanos > 0 {
-		if acc.timeOverlap == nil {
-			return SectionStreams{}, false
-		}
-		result = intersectBitmaps(result, acc.timeOverlap)
-		if result.SetCount() == 0 {
-			return SectionStreams{}, false
-		}
-	}
-	data, _ := result.BytesTrimmed()
-	return SectionStreams{
-		Section:        ref,
-		StreamBitmap:   bytes.Clone(data),
-		MinTimestamp:   acc.minTS,
-		MaxTimestamp:   acc.maxTS,
-		AmbiguousNames: s.ambiguousNames(acc),
-	}, true
-}
-
-// admitSections applies blooms and collects ambiguous names in a single pass.
-func (s *streamSelector) admitSections(ctx context.Context, accums map[postings.SectionRef]*accum) (map[postings.SectionRef]struct{}, map[postings.SectionRef]map[string]struct{}, error) {
-	if len(s.equalPredicates) == 0 {
-		return nil, nil, nil
-	}
-
-	streamLabelsByRef := make(map[postings.SectionRef]map[string]struct{}, len(accums))
-	for ref, acc := range accums {
-		streamLabelsByRef[ref] = acc.streamLabels
-	}
-
-	bloomHits := make([]map[postings.SectionRef]map[postings.PredicateValue]struct{}, len(s.scanners))
-	ambiguousHits := make([]map[postings.SectionRef]map[string]struct{}, len(s.scanners))
+	predicateBloomHits := make([]map[postings.SectionRef]map[postings.PredicateValue]struct{}, len(s.scanners))
+	predicateLabelNameHits := make([]map[postings.SectionRef]map[string]struct{}, len(s.scanners))
 	g, groupCtx := errgroup.WithContext(ctx)
 	for i := range s.scanners {
-		g.Go(func() error {
-			matched, ambiguous, err := s.scanners[i].MatcherHits(groupCtx, s.equalPredicates)
-			if err != nil {
+		g.Go(func() (err error) {
+			if predicateBloomHits[i], err = s.scanners[i].PredicateBloomHits(groupCtx); err != nil {
 				return err
 			}
-			bloomHits[i] = matched
-			ambiguousHits[i] = ambiguous
-			return nil
+			predicateLabelNameHits[i], err = s.scanners[i].PredicateLabelNameHits(groupCtx)
+			return err
 		})
 	}
 	if err := g.Wait(); err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-
-	bloomHitsByRef := make(map[postings.SectionRef]map[postings.PredicateValue]struct{})
-	for _, matched := range bloomHits {
-		for ref, values := range matched {
-			dst := bloomHitsByRef[ref]
-			if dst == nil {
-				dst = make(map[postings.PredicateValue]struct{})
-				bloomHitsByRef[ref] = dst
-			}
-			for pv := range values {
-				dst[pv] = struct{}{}
-			}
-		}
-	}
-
-	ambiguousNamesByRef := make(map[postings.SectionRef]map[string]struct{})
-	for _, names := range ambiguousHits {
-		for ref, set := range names {
-			dst := ambiguousNamesByRef[ref]
-			if dst == nil {
-				dst = make(map[string]struct{})
-				ambiguousNamesByRef[ref] = dst
-			}
-			for name := range set {
-				dst[name] = struct{}{}
-			}
-		}
-	}
-
-	keep := make(map[postings.SectionRef]struct{})
-	for ref := range streamLabelsByRef {
-		if s.refAdmitsPredicates(combineLabels(streamLabelsByRef[ref], ambiguousNamesByRef[ref]), bloomHitsByRef[ref]) {
-			keep[ref] = struct{}{}
-		}
-	}
-	return keep, ambiguousNamesByRef, nil
+	return newPredicateAdmissions(s.equalNonEmptyPredicates, predicateBloomHits, predicateLabelNameHits), nil
 }
 
-// combineLabels combines the matcher-recorded stream labels with the ambiguous
-// names without mutating either input.
-func combineLabels(streamLabels, ambiguousNames map[string]struct{}) map[string]struct{} {
-	if len(ambiguousNames) == 0 {
-		return streamLabels
-	}
-	out := make(map[string]struct{}, len(streamLabels)+len(ambiguousNames))
-	for name := range streamLabels {
-		out[name] = struct{}{}
-	}
-	for name := range ambiguousNames {
-		out[name] = struct{}{}
-	}
-	return out
-}
-
-// refAdmitsPredicates reports whether a section can satisfy every equality
-// predicate. A predicate passes when its name is a stream label in the section.
-// Blooms index only structured metadata, so they cannot judge a stream label.
-// Otherwise the predicate value must hit the bloom for that name.
-func (s *streamSelector) refAdmitsPredicates(streamLabels map[string]struct{}, bloomHits map[postings.PredicateValue]struct{}) bool {
-	for _, p := range s.equalPredicates {
-		if _, isStreamLabel := streamLabels[p.Name]; isStreamLabel {
-			continue
-		}
-		if _, hit := bloomHits[postings.PredicateValue{Name: p.Name, Value: p.Value}]; !hit {
-			return false
-		}
-	}
-	return true
-}
-
-// splitFiltersAndMatchers splits matchers into filters (empty-matching, also
-// select streams lacking the label name) and matchers (value-selecting, seed the
-// result). Mirrors LogQL's syntax.SplitFiltersAndMatchers, treating a `.*` regex as
-// a value-selecting matcher.
+// splitFiltersAndMatchers splits the selectors into filters (they match the empty value, so they
+// also match the streams that lack the label) and matchers (they select the streams that have the
+// label with a matching value, and seed the result). It mirrors LogQL's
+// syntax.SplitFiltersAndMatchers, except that it keeps a `.*` regex as a matcher, where LogQL
+// drops it.
 func (s *streamSelector) splitFiltersAndMatchers() (filters, matchers []*labels.Matcher) {
-	for _, m := range s.matchers {
+	for _, m := range s.selectors {
 		if m == nil {
 			continue
 		}
@@ -509,10 +340,9 @@ func (s *streamSelector) splitFiltersAndMatchers() (filters, matchers []*labels.
 	return filters, matchers
 }
 
-// isFilter reports whether a matcher is treated as a filter: one that also
-// matches streams lacking its label name. Mirrors syntax.SplitFiltersAndMatchers: a
-// matcher that matches "" is a filter, except a `.*` regex which selects every
-// stream and is a value-selecting matcher.
+// isFilter reports whether a selector is a filter: one that also matches the streams that lack its
+// label name. Like syntax.SplitFiltersAndMatchers, it calls a selector that matches "" a filter.
+// The exception is a `.*` regex, which selects every stream and counts as a matcher.
 func isFilter(m *labels.Matcher) bool {
 	if m.Type == labels.MatchRegexp && m.Value == ".*" {
 		return false
@@ -520,7 +350,7 @@ func isFilter(m *labels.Matcher) bool {
 	return m.Matches("")
 }
 
-// compileAll compiles every matcher once for reuse across sections.
+// compileAll compiles every selector once for reuse across sections.
 func compileAll(matchers []*labels.Matcher) ([]postings.CompiledMatcher, error) {
 	out := make([]postings.CompiledMatcher, 0, len(matchers))
 	for _, m := range matchers {
@@ -531,18 +361,6 @@ func compileAll(matchers []*labels.Matcher) ([]postings.CompiledMatcher, error) 
 		out = append(out, cm)
 	}
 	return out, nil
-}
-
-// ambiguousNames returns the equality predicate names that are also stream
-// labels in the section.
-func (s *streamSelector) ambiguousNames(acc *accum) []string {
-	var out []string
-	for _, p := range s.equalPredicates {
-		if _, ok := acc.streamLabels[p.Name]; ok {
-			out = append(out, p.Name)
-		}
-	}
-	return out
 }
 
 type statsTracker struct {
@@ -613,3 +431,5 @@ func (st *sectionStatsTracker) OnColumnPredicateBuilt(c dataset.Column, pages da
 	st.columnNamePages.Total = pages.Total
 	st.columnNamePages.Relevant += pages.Relevant
 }
+
+func (st *sectionStatsTracker) OnPagesDownloaded(int64, int64) {}

@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/prometheus/model/labels"
 	"github.com/prometheus/prometheus/promql"
 	"github.com/stretchr/testify/require"
@@ -66,6 +67,123 @@ func TestLogQLScripts_ShouldEndEveryEvalTheSameWayOnTheDirectAndUnshardedQueryFr
 			outcomes := runScript(t, filepath.Base(f), string(b), []executionStack{direct, queryFrontend})
 			requireSameOutcomes(t, outcomes[direct.name()], outcomes[queryFrontend.name()])
 		})
+	}
+}
+
+// TestLogQLScripts_ShouldNotChangeAnyOutcomeWithTheMaxQuerySeriesCutoff runs every script
+// with a low series limit and compares eval outcomes with the cutoff disabled and enabled.
+// Each eval must have the same success/failure and series-limit status, except that a
+// series-limit failure with the cutoff enabled may replace a pipeline error with it disabled.
+func TestLogQLScripts_ShouldNotChangeAnyOutcomeWithTheMaxQuerySeriesCutoff(t *testing.T) {
+	const maxQuerySeries = 2
+
+	files, err := filepath.Glob("testdata/*.logqltest")
+	require.NoError(t, err)
+	require.NotEmpty(t, files, "no .logqltest scripts found under testdata/")
+
+	for name, newStack := range map[string]func(t *testing.T, stackName string, opts ...stackOption) executionStack{
+		"direct": func(t *testing.T, stackName string, opts ...stackOption) executionStack {
+			return newDirectTimestampFirstStack(t, stackName, opts...)
+		},
+		"query-frontend without sharding": func(t *testing.T, stackName string, opts ...stackOption) executionStack {
+			stack, err := newQueryFrontendTimestampFirstStack(t, stackName, opts...)
+			require.NoError(t, err)
+			return stack
+		},
+		"query-frontend with sharding": func(t *testing.T, stackName string, opts ...stackOption) executionStack {
+			stack, err := newQueryFrontendTimestampFirstStack(t, stackName, append([]stackOption{withQuerySharding()}, opts...)...)
+			require.NoError(t, err)
+			return stack
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			for _, f := range files {
+				t.Run(filepath.Base(f), func(t *testing.T) {
+					t.Parallel()
+
+					b, err := os.ReadFile(f)
+					require.NoError(t, err)
+
+					disabled := newStack(t, "max query series cutoff disabled", withMaxQuerySeries(maxQuerySeries))
+					enabled := newStack(t, "max query series cutoff enabled", withMaxQuerySeries(maxQuerySeries), withMaxQuerySeriesCutoff())
+
+					outcomes := runScript(t, filepath.Base(f), string(b), []executionStack{disabled, enabled})
+					requireSameOutcomesWithMaxQuerySeriesCutoff(t, outcomes[disabled.name()], outcomes[enabled.name()])
+				})
+			}
+		})
+	}
+}
+
+// TestLogQLScripts_ShouldNeverMismatchInTheMaxQuerySeriesCutoffDryRun runs every script with a low
+// series limit with the cutoff off and in dry-run mode. Every eval must end exactly the same way,
+// and no query where the cut-off would have fired may succeed.
+func TestLogQLScripts_ShouldNeverMismatchInTheMaxQuerySeriesCutoffDryRun(t *testing.T) {
+	const maxQuerySeries = 2
+
+	files, err := filepath.Glob("testdata/*.logqltest")
+	require.NoError(t, err)
+	require.NotEmpty(t, files, "no .logqltest scripts found under testdata/")
+
+	before := cutoffDryRunMismatches(t)
+	t.Cleanup(func() {
+		require.Equal(t, before, cutoffDryRunMismatches(t), "the dry-run cut-off would have failed a query that succeeded")
+	})
+
+	for _, f := range files {
+		t.Run(filepath.Base(f), func(t *testing.T) {
+			b, err := os.ReadFile(f)
+			require.NoError(t, err)
+
+			disabled := newDirectTimestampFirstStack(t, "max query series cutoff disabled", withMaxQuerySeries(maxQuerySeries))
+			dryRun := newDirectTimestampFirstStack(t, "max query series cutoff dry run", withMaxQuerySeries(maxQuerySeries), withMaxQuerySeriesCutoffDryRun())
+
+			outcomes := runScript(t, filepath.Base(f), string(b), []executionStack{disabled, dryRun})
+			requireSameOutcomes(t, outcomes[disabled.name()], outcomes[dryRun.name()])
+		})
+	}
+}
+
+// cutoffDryRunMismatches returns the number of queries where the dry-run cut-off would have failed
+// a query that went on to succeed.
+func cutoffDryRunMismatches(t *testing.T) float64 {
+	t.Helper()
+
+	families, err := prometheus.DefaultGatherer.Gather()
+	require.NoError(t, err)
+	for _, family := range families {
+		if family.GetName() != "loki_logql_series_cutoff_dry_run_total" {
+			continue
+		}
+		for _, m := range family.GetMetric() {
+			for _, l := range m.GetLabel() {
+				if l.GetName() == "outcome" && l.GetValue() == "mismatch" {
+					return m.GetCounter().GetValue()
+				}
+			}
+		}
+	}
+	return 0
+}
+
+// requireSameOutcomesWithMaxQuerySeriesCutoff checks that every eval that neither skipped ends the
+// same way without max query series cutoff (disabled) and with it (enabled), as requireSameOutcomes does,
+// except that enabled may fail on the series limit where disabled fails on a pipeline error.
+func requireSameOutcomesWithMaxQuerySeriesCutoff(t *testing.T, disabled, enabled []evalOutcome) {
+	t.Helper()
+
+	require.Len(t, enabled, len(disabled))
+	for i := range disabled {
+		require.Equal(t, disabled[i].eval, enabled[i].eval)
+		if disabled[i].skipped || enabled[i].skipped {
+			continue
+		}
+		require.Equalf(t, disabled[i].err == nil, enabled[i].err == nil, "%s: without the cut-off error %v, with it %v", disabled[i].eval, disabled[i].err, enabled[i].err)
+		if enabled[i].isSeriesLimitFailure() && disabled[i].isPipelineFailure() {
+			t.Logf("%s: tie, the cut-off fails on the series limit where the query without it fails on %v", disabled[i].eval, disabled[i].err)
+			continue
+		}
+		require.Equalf(t, disabled[i].isSeriesLimitFailure(), enabled[i].isSeriesLimitFailure(), "%s: without the cut-off error %v, with it %v", disabled[i].eval, disabled[i].err, enabled[i].err)
 	}
 }
 
@@ -137,6 +255,46 @@ load
 eval instant at 60s count_over_time({app=~"foo|bar"}[1m])
   {app="bar"} 1
 `)
+}
+
+func TestRunScript_ShouldRefreshLoglineStoresAfterLoadAndClear(t *testing.T) {
+	stack, err := newQueryFrontendTimestampFirstStack(t, queryFrontendShardLoglineTimestampFirstStackName, withQuerySharding(), withLogline())
+	require.NoError(t, err)
+	stacks := []executionStack{stack}
+
+	// Keep the chunk bounds fixed and the matches in distinct 16s documents so stale indexes miss new data.
+	const script = `
+load
+  {app="logline"} "background" @ 0s
+  {app="logline"} "needle initial" @ 20s
+  {app="logline"} "background" @ 120s
+
+eval select from 0s to 121s forward {app="logline"} |= "needle"
+  {app="logline"} "needle initial" @ 20s
+
+load
+  {app="logline"} "needle added" @ 60s
+
+eval select from 0s to 121s forward {app="logline"} |= "needle"
+  {app="logline"} "needle initial" @ 20s
+  {app="logline"} "needle added" @ 60s
+
+clear
+
+eval select from 0s to 121s forward {app="logline"} |= "needle"
+  expect empty
+
+load
+  {app="logline"} "background" @ 0s
+  {app="logline"} "needle reloaded" @ 100s
+  {app="logline"} "background" @ 120s
+
+eval select from 0s to 121s forward {app="logline"} |= "needle"
+  {app="logline"} "needle reloaded" @ 100s
+`
+	runScriptWith(t, "logline refresh", script, stacks, func(cmd evalCmd, exp expectations) {
+		runEval(t, "logline refresh", stacks, cmd, exp)
+	})
 }
 
 func TestParseLoadBlock(t *testing.T) {
