@@ -277,6 +277,7 @@ why it didn't:
 | File | Purpose |
 |------|---------|
 | `middleware.go` | Prefetch + filter middleware handlers, `emptyLokiResponse`, `clipHintRangesForInterval` |
+| `plan.go` | `planBeforeLookup`, `planWithLookup`: the filter's decision for a sub-request (pass through, skip, narrow), without side effects |
 | `coarsen.go` | `overlappingSpans`, `hintRangesForSpans`: a sub-request's hint ranges, coarsened to `max_hint_ranges_per_request` |
 | `integration.go` | `WrapMiddleware` / `WrapMiddlewareWithStore` — builds and composes the full stack |
 | `config.go` | `Config`, the `logline.query` section: enable switch, parallelism, timeouts, cache settings, hint range cap |

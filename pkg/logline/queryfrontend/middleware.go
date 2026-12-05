@@ -1366,101 +1366,73 @@ func (h *loglineFilterHandler) Do(ctx context.Context, req queryrangebase.Reques
 	default:
 		return h.next.Do(ctx, req)
 	}
-	logger := util_log.WithContext(ctx, h.logger)
 
 	result := hintPrefetchFromContext(ctx)
 	if result == nil {
 		return h.next.Do(ctx, req)
 	}
 
-	intervalStart := req.GetStart().UTC()
-	intervalEnd := req.GetEnd().UTC()
+	plan, w := planBeforeLookup(result, req)
+	if plan.action == actionWait {
+		timedOut, err := result.waitForLookup(ctx, h.hintTimeout)
+		if err != nil {
+			return nil, err
+		}
+		result.stats.ObservePrefetchCall(timedOut)
+		if timedOut {
+			plan = passthroughPlan(reasonTimeout, nil)
+		} else {
+			plan = planWithLookup(result, req, w)
+		}
+	}
 
-	// A metric sub-request reads before its start. Overlap and clipping use that window
-	// so a lookback match is not treated as a miss. Log queries widen by zero.
-	// Shard requests store internal operations in Query. Those strings do not
-	// parse, so the plan is read first. A request that cannot be read at all
-	// passes through, because a nil expression would be treated as a log query.
-	expr, err := requestExpr(req)
-	if err != nil {
+	switch plan.action {
+	case actionSkip:
+		return h.skip(req, w.expr)
+	case actionNarrow:
+		return h.narrow(ctx, req, plan)
+	default:
+		h.observePassthrough(ctx, req, plan)
+		return h.passthrough(ctx, req)
+	}
+}
+
+// observePassthrough counts a pass-through sub-request under its reason and
+// logs the reasons that point to a problem.
+func (h *loglineFilterHandler) observePassthrough(ctx context.Context, req queryrangebase.Request, plan subRequestPlan) {
+	logger := util_log.WithContext(ctx, h.logger)
+	switch plan.reason {
+	case reasonUnparseableQuery:
 		h.metrics.passthroughSubRequests.WithLabelValues("unparseable_query").Inc()
-		level.Warn(logger).Log("msg", "cannot read the request expression, passing through", "err", err, "query", req.GetQuery())
-		return h.passthrough(ctx, req)
-	}
-	readStart, readEnd := intervalStart, intervalEnd
-	if groups, err := syntax.MatcherGroups(expr); err == nil && len(groups) == 1 {
-		readStart, readEnd = groups[0].Widen(intervalStart, intervalEnd)
-	}
-
-	// These intervals pass through whatever the lookup returns, so they run
-	// without waiting for it.
-	if readEnd.After(result.ingesterCutoff) {
+		level.Warn(logger).Log("msg", "cannot read the request expression, passing through", "err", plan.err, "query", req.GetQuery())
+	case reasonUnparseableShards:
+		h.metrics.passthroughSubRequests.WithLabelValues("unparseable_query").Inc()
+		level.Warn(logger).Log("msg", "cannot read the request's query shards, passing through", "err", plan.err, "query_shards", requestQueryShards(req))
+	case reasonIngesterWindow:
 		h.metrics.passthroughSubRequests.WithLabelValues("ingester_window").Inc()
-		return h.passthrough(ctx, req)
-	}
-	if !readEnd.After(result.minDate) {
+	case reasonPreMinDate:
 		h.metrics.passthroughSubRequests.WithLabelValues("pre_min_date").Inc()
-		return h.passthrough(ctx, req)
-	}
-
-	// Metric overlap uses the exclusive end of rangeVectorReadWindow and
-	// selectSampleParamsFor. Log splits and the cutoff checks above stay on readEnd.
-	overlapEnd := readEnd
-	if _, isMetric := expr.(syntax.SampleExpr); isMetric {
-		overlapEnd = readEnd.Add(time.Nanosecond)
-	}
-
-	timedOut, err := result.waitForLookup(ctx, h.hintTimeout)
-	if err != nil {
-		return nil, err
-	}
-	result.stats.ObservePrefetchCall(timedOut)
-	if timedOut {
+	case reasonSketchShard:
+		h.metrics.passthroughSubRequests.WithLabelValues("sketch_shard").Inc()
+	case reasonTimeout:
 		h.metrics.hintPassthrough.WithLabelValues("timeout").Inc()
 		level.Warn(logger).Log("msg", "hint prefetch timeout, falling back to passthrough", "timeout", h.hintTimeout)
-		return h.passthrough(ctx, req)
+	case reasonUnsupported:
+		h.metrics.hintPassthrough.WithLabelValues("unsupported").Inc()
+	case reasonLookupError:
+		h.metrics.hintPassthrough.WithLabelValues("error").Inc()
+		level.Warn(logger).Log("msg", "hint provider error, passing through", "err", plan.err)
 	}
+}
 
-	if result.err != nil {
-		if errors.Is(result.err, hintprovider.ErrUnsupported) {
-			h.metrics.hintPassthrough.WithLabelValues("unsupported").Inc()
-		} else {
-			h.metrics.hintPassthrough.WithLabelValues("error").Inc()
-			level.Warn(logger).Log("msg", "hint provider error, passing through", "err", result.err)
-		}
-		return h.passthrough(ctx, req)
-	}
-
-	queryShards, _, err := logql.ParseShards(requestQueryShards(req))
-	if err != nil {
-		h.metrics.passthroughSubRequests.WithLabelValues("unparseable_query").Inc()
-		level.Warn(logger).Log("msg", "cannot read the request's query shards, passing through", "err", err, "query_shards", requestQueryShards(req))
-		return h.passthrough(ctx, req)
-	}
-
-	spans := overlappingSpans(result.ranges, queryShards, readStart, overlapEnd)
-	if len(spans) == 0 {
-		return h.skip(ctx, req, expr)
-	}
-
-	hints, coarsened := hintRangesForSpans(result.ranges, spans, readStart, overlapEnd, result.maxRangesPerRequest)
-	if len(hints) == 0 {
-		return h.skip(ctx, req, expr)
-	}
-
-	// A pre-min-date-only interval has no indexed coverage. Leave hints off so
-	// the querier scans the interval normally.
-	if passthroughCoversInterval(result.ranges, spans, hints, readStart, overlapEnd) {
-		h.metrics.passthroughSubRequests.WithLabelValues("pre_min_date").Inc()
-		return h.passthrough(ctx, req)
-	}
-
-	if coarsened {
+// narrow sends the sub-request on with the plan's hint ranges.
+func (h *loglineFilterHandler) narrow(ctx context.Context, req queryrangebase.Request, plan subRequestPlan) (queryrangebase.Response, error) {
+	if plan.coarsened {
 		h.metrics.coarsenedSubRequests.Inc()
 	}
-	h.metrics.subRequestHintRanges.Observe(float64(len(hints)))
+	h.metrics.subRequestHintRanges.Observe(float64(len(plan.hints)))
 	h.metrics.hintSubRequests.WithLabelValues("narrowed").Inc()
-	resp, err := h.next.Do(ctx, withHintRanges(req, hints))
+	resp, err := h.next.Do(ctx, withHintRanges(req, plan.hints))
 	// The count travels on the sub-request's response, so the split and shard
 	// merges add it up and discarded responses (retries) drop it.
 	if err == nil {
@@ -1486,14 +1458,9 @@ func (h *loglineFilterHandler) passthrough(ctx context.Context, req queryrangeba
 	return resp, nil
 }
 
-// skip answers a sub-request with an empty response. Quantile sketch shards and
-// count-min sketch shards cannot take that response: each merger accepts only
-// its sketch. Those shards run unchanged.
-func (h *loglineFilterHandler) skip(ctx context.Context, req queryrangebase.Request, expr syntax.Expr) (queryrangebase.Response, error) {
-	if isQuantileSketch(expr) || isCountMinSketch(expr) {
-		h.metrics.passthroughSubRequests.WithLabelValues("sketch_shard").Inc()
-		return h.passthrough(ctx, req)
-	}
+// skip answers a sub-request with an empty response. A sketch shard cannot take
+// that response, so skipPlan never skips one.
+func (h *loglineFilterHandler) skip(req queryrangebase.Request, expr syntax.Expr) (queryrangebase.Response, error) {
 	resp := skippedResponse(req, expr)
 	if isAbsentOverTimeAgg(expr) {
 		if err := setAbsentSeries(resp.(*queryrange.LokiPromResponse), req, expr); err != nil {
