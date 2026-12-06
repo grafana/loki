@@ -252,7 +252,7 @@ These errors occur when queries exceed configured resource limits. They return H
 
 **Error message:**
 
-`maximum number of series (<limit>) reached for a single query; consider reducing query cardinality by adding more specific stream selectors, reducing the time range, or aggregating results with functions like sum(), count() or topk()`
+`maximum number of series (<limit>) reached for a single query; consider reducing query cardinality by adding more specific stream selectors, reducing the time range, selecting only needed parser fields, or aggregating with sum by (<labels>)`
 
 {{< admonition type="note" >}}
 This limit has two different enforcement behaviors depending on where it is hit. The Query Frontend enforces it up front and fails the query with the error above. In some execution paths, the querier instead returns the partial results computed so far along with a warning: `maximum number of series (<limit>) reached for a single query; returning partial results`. If you see results accompanied by this warning instead of a hard failure, the query succeeded but may be incomplete.
