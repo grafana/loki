@@ -23,6 +23,7 @@ import (
 	"github.com/grafana/loki/v3/pkg/chunkenc"
 	"github.com/grafana/loki/v3/pkg/ingester/wal"
 	"github.com/grafana/loki/v3/pkg/logproto"
+	"github.com/grafana/loki/v3/pkg/util"
 	util_log "github.com/grafana/loki/v3/pkg/util/log"
 	"github.com/grafana/loki/v3/pkg/util/pool"
 )
@@ -711,7 +712,11 @@ func (c *Checkpointer) PerformCheckpoint() (err error) {
 }
 
 func (c *Checkpointer) Run() {
-	ticker := time.NewTicker(c.dur)
+	// Add +/- 20% of the checkpoint interval as jitter, following the flush
+	// loop pattern in ingester.go. Without this, ingesters started at the
+	// same time checkpoint in lockstep and spike node CPU every interval.
+	j := c.dur / 5
+	ticker := util.NewTickerWithJitter(c.dur, j)
 	defer ticker.Stop()
 	defer c.iter.Stop()
 
