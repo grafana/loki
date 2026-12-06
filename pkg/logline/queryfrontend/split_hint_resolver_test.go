@@ -25,6 +25,13 @@ func TestSplitHintResolver(t *testing.T) {
 	}
 	cutoff := ts.Add(-30 * time.Minute)
 	hint := hintprovider.HintTimeRange{Start: ts.Add(-150 * time.Minute), End: ts.Add(-140 * time.Minute)}
+	// lookup returns a running lookup that searches from the first split's start
+	// to the cutoff.
+	lookup := func(r *hintPrefetchResult) *hintPrefetchResult {
+		r.ingesterCutoff, r.lookupStart, r.lookupEnd = cutoff, ts.Add(-3*time.Hour), cutoff
+		r.done = make(chan struct{})
+		return r
+	}
 	done := func(r *hintPrefetchResult) *hintPrefetchResult {
 		close(r.done)
 		return r
@@ -43,7 +50,7 @@ func TestSplitHintResolver(t *testing.T) {
 	}{
 		{
 			name:   "narrows, skips, and reads the ingester window in full",
-			result: done(&hintPrefetchResult{ingesterCutoff: cutoff, ranges: []hintprovider.HintTimeRange{hint}, done: make(chan struct{})}),
+			result: done(lookup(&hintPrefetchResult{ranges: []hintprovider.HintTimeRange{hint}})),
 			want: []queryrange.SplitHints{
 				{Ranges: []logproto.HintTimeRange{{Start: hint.Start, End: hint.End}}},
 				{},
@@ -52,27 +59,39 @@ func TestSplitHintResolver(t *testing.T) {
 			wantOK: true,
 		},
 		{
+			// A split of a wider query limits context can start before the lookup.
+			// A missing hint there is not a miss.
+			name: "a split outside the lookup is read in full",
+			result: done(func() *hintPrefetchResult {
+				r := lookup(&hintPrefetchResult{ranges: []hintprovider.HintTimeRange{hint}})
+				r.lookupStart = ts.Add(-2 * time.Hour)
+				return r
+			}()),
+			want:   []queryrange.SplitHints{{Full: true}, {}, {Full: true}},
+			wantOK: true,
+		},
+		{
 			name:   "splits that pass through before the lookup do not wait for it",
 			result: &hintPrefetchResult{ingesterCutoff: ts.Add(-4 * time.Hour), done: make(chan struct{})},
 		},
 		{
 			name:   "a lookup error narrows nothing",
-			result: done(&hintPrefetchResult{ingesterCutoff: cutoff, err: errors.New("lookup failed"), done: make(chan struct{})}),
+			result: done(lookup(&hintPrefetchResult{err: errors.New("lookup failed")})),
 		},
 		{
 			// The first split of a query group looks up the group with a deadline of
 			// its own, which can pass while the query still runs.
 			name:   "a group lookup past its deadline narrows nothing",
-			result: done(&hintPrefetchResult{ingesterCutoff: cutoff, err: context.DeadlineExceeded, done: make(chan struct{})}),
+			result: done(lookup(&hintPrefetchResult{err: context.DeadlineExceeded})),
 		},
 		{
 			name:     "a lookup that times out narrows nothing",
-			result:   &hintPrefetchResult{ingesterCutoff: cutoff, done: make(chan struct{})},
+			result:   lookup(&hintPrefetchResult{}),
 			wantWait: true,
 		},
 		{
 			name:     "a canceled query returns the cancellation",
-			result:   &hintPrefetchResult{ingesterCutoff: cutoff, done: make(chan struct{})},
+			result:   lookup(&hintPrefetchResult{}),
 			canceled: true,
 			wantErr:  context.Canceled,
 			wantWait: true,
@@ -151,5 +170,62 @@ func TestPrefetch_PublishesSplitHintResolver(t *testing.T) {
 		_, _, published := resolveFrom(t, hp, cfg, live, now.Add(-48*time.Hour), now.Add(-30*time.Hour))
 		require.False(t, published)
 		require.Zero(t, hp.Calls())
+	})
+}
+
+func TestPrefetch_QueryGroupSplitHintResolver(t *testing.T) {
+	now := time.Now().Truncate(time.Millisecond)
+	groupFrom := now.Add(-72 * time.Hour)
+	query := `{job="test"} |= "timeout"`
+	cfg := Config{NgramLength: 6, HintTimeout: time.Second, QueryIngestersWithin: 2 * time.Hour}
+	limits := mockLimits{modes: map[string]Mode{"test": ModeLive}, defaultMinQueryBytes: 1, groupPlanning: true}
+	hint := hintprovider.HintTimeRange{Start: now.Add(-60 * time.Hour), End: now.Add(-59 * time.Hour)}
+	// The splits of a query limits context that covers the group. The request
+	// is the last of them.
+	days := []queryrangebase.Request{
+		newTestLokiRequest(query, groupFrom, now.Add(-48*time.Hour)),
+		newTestLokiRequest(query, now.Add(-48*time.Hour), now.Add(-24*time.Hour)),
+		newTestLokiRequest(query, now.Add(-24*time.Hour), now),
+	}
+
+	// resolve runs the group's most recent day through the prefetch handler and
+	// asks the resolver it publishes about every day of the group.
+	resolve := func(t *testing.T, estimate string) ([]queryrange.SplitHints, bool) {
+		t.Helper()
+		var hints []queryrange.SplitHints
+		var ok bool
+		next := queryrangebase.HandlerFunc(func(ctx context.Context, req queryrangebase.Request) (queryrangebase.Response, error) {
+			if _, isStats := req.(*logproto.IndexStatsRequest); isStats {
+				return &queryrange.IndexStatsResponse{Response: &logproto.IndexStatsResponse{Bytes: 1000}}, nil
+			}
+			resolver := queryrange.SplitHintResolverFromContext(ctx)
+			require.NotNil(t, resolver)
+			var err error
+			hints, ok, err = resolver.Resolve(ctx, days)
+			require.NoError(t, err)
+			return emptyStreamResponse(), nil
+		})
+		// The mock returns its hints for any window, as if each lookup covered
+		// the whole group.
+		hp := &mockHintProvider{hints: &hintprovider.Hints{TimeRanges: []hintprovider.HintTimeRange{hint}}}
+		_, err := prefetchMiddlewareForTest(hp, cfg, limits, newTestMetrics(), nil).Wrap(next).Do(queryGroupContext(groupFrom, now, estimate), newTestLokiRequest(query, now.Add(-24*time.Hour), now))
+		require.NoError(t, err)
+		return hints, ok
+	}
+
+	t.Run("the first split resolves the days of the group", func(t *testing.T) {
+		hints, ok := resolve(t, "")
+		require.True(t, ok)
+		require.Equal(t, []queryrange.SplitHints{
+			{Ranges: []logproto.HintTimeRange{{Start: hint.Start, End: hint.End}}},
+			{},
+			{Full: true},
+		}, hints)
+	})
+
+	t.Run("a later split reads the days outside its own lookup in full", func(t *testing.T) {
+		hints, ok := resolve(t, "1000")
+		require.False(t, ok)
+		require.Nil(t, hints)
 	})
 }

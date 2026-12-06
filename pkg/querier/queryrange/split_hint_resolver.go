@@ -13,6 +13,9 @@ type SplitHintResolver interface {
 	// Resolve returns the hints of each split. ok is false when nothing narrows the
 	// splits, so the estimate without hints stands. err is non-nil only when ctx is
 	// done.
+	//
+	// The splits can also be those of a wider query limits context with the same
+	// query. A split that the running lookup does not cover runs in full.
 	Resolve(ctx context.Context, splits []queryrangebase.Request) (hints []SplitHints, ok bool, err error)
 }
 

@@ -372,6 +372,10 @@ type sizeEstimate struct {
 	// contextCoversMore reports that the context reads data the request does not: it has
 	// a wider range or a different query.
 	contextCoversMore bool
+	// widerContext is the context as a request when it covers more than the request with
+	// the same query, so the request's Logline lookup can narrow it too. It is nil
+	// otherwise.
+	widerContext queryrangebase.Request
 }
 
 // bytes returns the estimate the limit applies to. A query limits context describes the
@@ -427,7 +431,13 @@ func (q *querySizeLimiter) getBytesReadForRequest(ctx context.Context, tenantIDs
 			if err != nil {
 				return sizeEstimate{}, nil
 			}
-			estimate.contextCoversMore = limitsCtx.From.Before(r.GetStart()) || limitsCtx.To.After(r.GetEnd()) || !sameQuery(limitsCtx.Expr, r.GetQuery())
+			same := sameQuery(limitsCtx.Expr, r.GetQuery())
+			estimate.contextCoversMore = limitsCtx.From.Before(r.GetStart()) || limitsCtx.To.After(r.GetEnd()) || !same
+			if estimate.contextCoversMore && same {
+				if ctxReq := contextRequest(r, &limitsCtx); ctxReq != nil {
+					estimate.widerContext = ctxReq
+				}
+			}
 		}
 	}
 
@@ -633,23 +643,55 @@ func (q *querySizeLimiter) Do(ctx context.Context, r queryrangebase.Request) (qu
 	return q.next.Do(ctx, r)
 }
 
-// recheckWithHints replaces the request bytes of an estimate over limit with the bytes of
-// the chunks that the queriers will read once Logline narrows the splits of r. It returns
-// the estimate unchanged when nothing narrows r or the hinted stats call fails, and when a
-// context that covers more than r is over the limit on its own, because hints for r cannot
-// lower it.
+// recheckWithHints lowers an estimate over limit to the bytes of the chunks that the
+// queriers will read once Logline narrows the splits of r. It keeps the estimate when
+// nothing narrows the query or a hinted stats call fails.
+//
+// A context that covers more than r and is over the limit on its own is rechecked first,
+// with its own splits, and only when it has the query of r. Logline narrows the splits
+// inside the window its lookup searched and counts the others in full. The lookup of the
+// first split of a query group searches the group's indexed days, so it can narrow all of
+// the context's earlier splits. While the context stays over the limit, r is not
+// rechecked.
 //
 // It returns an error only when ctx is done, because the query was canceled or timed out.
 // That is not a byte-limit rejection.
 func (q *querySizeLimiter) recheckWithHints(ctx context.Context, tenantIDs []string, r queryrangebase.Request, estimate sizeEstimate, limit uint64) (sizeEstimate, error) {
-	if estimate.contextCoversMore && estimate.context > limit {
-		return estimate, nil
-	}
 	resolver := SplitHintResolverFromContext(ctx)
 	if resolver == nil {
 		return estimate, nil
 	}
 
+	if estimate.contextCoversMore && estimate.context > limit {
+		if estimate.widerContext == nil {
+			return estimate, nil
+		}
+		hinted, ok, err := q.hintedBytes(ctx, tenantIDs, estimate.widerContext, resolver)
+		if err != nil || !ok {
+			return estimate, err
+		}
+		estimate.context = hinted
+		if hinted > limit || estimate.request <= limit {
+			return estimate, nil
+		}
+	}
+
+	hinted, ok, err := q.hintedBytes(ctx, tenantIDs, r, resolver)
+	if err != nil || !ok {
+		return estimate, err
+	}
+	estimate.request = hinted
+	if !estimate.contextCoversMore {
+		// The hinted request bytes cover everything the context reads.
+		estimate.context = 0
+	}
+	return estimate, nil
+}
+
+// hintedBytes estimates the bytes of the chunks that the queriers will read for r once
+// Logline narrows its splits. ok is false when nothing narrows them or the hinted stats
+// call fails. It returns an error only when ctx is done.
+func (q *querySizeLimiter) hintedBytes(ctx context.Context, tenantIDs []string, r queryrangebase.Request, resolver SplitHintResolver) (uint64, bool, error) {
 	var splits []queryrangebase.Request
 	if q.hintSplitter != nil {
 		splits, _ = q.hintSplitter.split(time.Now().UTC(), tenantIDs, r)
@@ -663,20 +705,15 @@ func (q *querySizeLimiter) recheckWithHints(ctx context.Context, tenantIDs []str
 		err = ctx.Err()
 	}
 	if err != nil || !ok || len(hints) != len(splits) {
-		return estimate, err
+		return 0, false, err
 	}
 
 	hinted, err := q.getBytesForQueryAndRange(ctx, r.GetQuery(), r.GetStart(), r.GetEnd(), q.lookbackStart(ctx, tenantIDs), nil, resolvedHintRanges(splits, hints, q.maxLookBackPeriod))
 	if err != nil {
 		// A canceled stats call can fail with a status error instead of ctx.Err().
-		return estimate, ctx.Err()
+		return 0, false, ctx.Err()
 	}
-	estimate.request = hinted
-	if !estimate.contextCoversMore {
-		// The hinted request bytes cover everything the context reads.
-		estimate.context = 0
-	}
-	return estimate, nil
+	return hinted, true, nil
 }
 
 // resolvedHintRanges returns the hint ranges that limit index stats to what the queriers

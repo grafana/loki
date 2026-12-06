@@ -219,6 +219,13 @@ limited to the hint ranges, counting a split that passes through in full.
   out, or one after which every split passes through, narrows nothing, so the
   unfiltered rejection stands. `Resolve` returns an error only when the query's
   context is done, because the query was canceled or timed out.
+- A query limits context that reads more than the request and is over the limit on
+  its own is rechecked first, with its own splits, and only when it has the request's
+  query. `Resolve` narrows the splits inside the lookup's window (`lookupStart`,
+  `lookupEnd`) and counts the others in full, because a missing hint outside it is not
+  a miss. The first split of a query group looks up the group's indexed days, so its
+  lookup can narrow every earlier split of the group. While the context stays over the
+  limit, the limiter doesn't recheck the request.
 - The limiter plans unsharded splits. A split keeps the ranges of every document shard,
   and coarsening shares the cap between them, so the estimate is an upper bound on what
   the shard sub-requests read.

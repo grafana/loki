@@ -1536,6 +1536,7 @@ func TestQuerySizeLimiter_RechecksWithSplitHintResolver(t *testing.T) {
 	hint := logproto.HintTimeRange{Start: testTime.Add(-time.Minute), End: testTime}
 	narrowed := hintsFor(SplitHints{Ranges: []logproto.HintTimeRange{hint}})
 	narrowedHints := &logproto.HintTimeRanges{Ranges: []logproto.HintTimeRange{hint}}
+	once := []*logproto.HintTimeRanges{narrowedHints}
 	wider := &querylimits.Context{Expr: query, From: start.Add(-time.Hour), To: testTime}
 
 	for _, tc := range []struct {
@@ -1543,15 +1544,17 @@ func TestQuerySizeLimiter_RechecksWithSplitHintResolver(t *testing.T) {
 		limit int
 		// limitsCtx is the query limits context of the request.
 		limitsCtx *querylimits.Context
-		// contextBytes are the bytes of a context wider than the request.
-		contextBytes uint64
-		resolver     SplitHintResolver
-		hintedBytes  uint64
-		hintedErr    error
+		// contextBytes and hintedContextBytes are the bytes of a context wider
+		// than the request, without and with hints.
+		contextBytes       uint64
+		hintedContextBytes uint64
+		resolver           SplitHintResolver
+		hintedBytes        uint64
+		hintedErr          error
 
 		wantResolve int
-		// wantHints are the hints of the hinted stats call, or nil when there is none.
-		wantHints    *logproto.HintTimeRanges
+		// wantHints are the hints of each hinted stats call.
+		wantHints    []*logproto.HintTimeRanges
 		wantRejected bool
 		wantErrMsg   string
 	}{
@@ -1570,13 +1573,13 @@ func TestQuerySizeLimiter_RechecksWithSplitHintResolver(t *testing.T) {
 			resolver:    narrowed,
 			hintedBytes: hintedBytes,
 			wantResolve: 1,
-			wantHints:   narrowedHints,
+			wantHints:   once,
 		},
 		{
 			name:        "skipped splits count no chunks",
 			resolver:    hintsFor(SplitHints{}),
 			wantResolve: 1,
-			wantHints:   &logproto.HintTimeRanges{},
+			wantHints:   []*logproto.HintTimeRanges{{}},
 		},
 		{
 			name: "hints that narrow nothing keep the rejection",
@@ -1599,7 +1602,7 @@ func TestQuerySizeLimiter_RechecksWithSplitHintResolver(t *testing.T) {
 			resolver:     narrowed,
 			hintedErr:    errors.New("stats failed"),
 			wantResolve:  1,
-			wantHints:    narrowedHints,
+			wantHints:    once,
 			wantRejected: true,
 		},
 		{
@@ -1607,16 +1610,52 @@ func TestQuerySizeLimiter_RechecksWithSplitHintResolver(t *testing.T) {
 			resolver:     narrowed,
 			hintedBytes:  200,
 			wantResolve:  1,
-			wantHints:    narrowedHints,
+			wantHints:    once,
 			wantRejected: true,
 			wantErrMsg:   "200 B",
 		},
 		{
-			name:         "a wider context over the limit does not ask for hints",
+			name:               "a wider context over the limit is rechecked before the request",
+			limitsCtx:          wider,
+			contextBytes:       5000,
+			hintedContextBytes: hintedBytes,
+			resolver:           narrowed,
+			hintedBytes:        hintedBytes,
+			wantResolve:        2,
+			wantHints:          []*logproto.HintTimeRanges{narrowedHints, narrowedHints},
+		},
+		{
+			name:               "a wider context under the limit with hints passes a request under the limit",
+			limit:              2 * unfilteredBytes,
+			limitsCtx:          wider,
+			contextBytes:       5000,
+			hintedContextBytes: hintedBytes,
+			resolver:           narrowed,
+			wantResolve:        1,
+			wantHints:          once,
+		},
+		{
+			// The request keeps its unfiltered bytes, which are larger than the
+			// hinted context bytes.
+			name:               "a wider context over the limit with hints rejects without rechecking the request",
+			limitsCtx:          wider,
+			contextBytes:       5000,
+			hintedContextBytes: 200,
+			resolver:           narrowed,
+			hintedBytes:        hintedBytes,
+			wantResolve:        1,
+			wantHints:          once,
+			wantRejected:       true,
+			wantErrMsg:         "query: 1000 B",
+		},
+		{
+			name:         "a wider context that hints do not narrow keeps the rejection",
 			limitsCtx:    wider,
 			contextBytes: 5000,
-			resolver:     narrowed,
-			wantResolve:  0,
+			resolver: splitHintResolverFunc(func(context.Context, []queryrangebase.Request) ([]SplitHints, bool, error) {
+				return nil, false, nil
+			}),
+			wantResolve:  1,
 			wantRejected: true,
 		},
 		{
@@ -1626,7 +1665,7 @@ func TestQuerySizeLimiter_RechecksWithSplitHintResolver(t *testing.T) {
 			resolver:     narrowed,
 			hintedBytes:  hintedBytes,
 			wantResolve:  1,
-			wantHints:    narrowedHints,
+			wantHints:    once,
 		},
 		{
 			// The context differs from the request only in spacing, so the hinted
@@ -1636,7 +1675,7 @@ func TestQuerySizeLimiter_RechecksWithSplitHintResolver(t *testing.T) {
 			resolver:    narrowed,
 			hintedBytes: hintedBytes,
 			wantResolve: 1,
-			wantHints:   narrowedHints,
+			wantHints:   once,
 		},
 		{
 			name:         "a context with another query over the limit does not ask for hints",
@@ -1659,6 +1698,9 @@ func TestQuerySizeLimiter_RechecksWithSplitHintResolver(t *testing.T) {
 					mu.Unlock()
 					if tc.hintedErr != nil {
 						return nil, tc.hintedErr
+					}
+					if r.Through.Sub(r.From) > 2*time.Hour {
+						return indexStatsBytes(tc.hintedContextBytes), nil
 					}
 					return indexStatsBytes(tc.hintedBytes), nil
 				}
@@ -1693,11 +1735,7 @@ func TestQuerySizeLimiter_RechecksWithSplitHintResolver(t *testing.T) {
 			).Do(ctx, request)
 
 			require.Equal(t, tc.wantResolve, resolveCalls)
-			if tc.wantHints == nil {
-				require.Empty(t, hintedCalls)
-			} else {
-				require.Equal(t, []*logproto.HintTimeRanges{tc.wantHints}, hintedCalls)
-			}
+			require.Equal(t, tc.wantHints, hintedCalls)
 			if !tc.wantRejected {
 				require.NoError(t, err)
 				require.True(t, ran)
@@ -1823,6 +1861,55 @@ func TestQuerySizeLimiter_RecheckAsksAboutTheSplits(t *testing.T) {
 		Start: splits[0].GetStart().Add(-testEngineOpts.MaxLookBackPeriod),
 		End:   splits[0].GetEnd(),
 	}}}, hinted)
+}
+
+func TestQuerySizeLimiter_RecheckAsksAboutTheSplitsOfAWiderContext(t *testing.T) {
+	limits := fakeLimits{
+		maxQueryBytesRead: 100,
+		splitDuration:     map[string]time.Duration{"foo": time.Hour},
+	}
+	splitter := newDefaultSplitter(limits, nil)
+	query := `{app="foo"} |= "foo"`
+	request := &LokiRequest{Query: query, StartTs: testTime.Add(-time.Hour), EndTs: testTime, Path: "/query_range"}
+	limitsCtx := querylimits.Context{Expr: query, From: testTime.Add(-3 * time.Hour), To: testTime}
+	contextSplits, _ := splitter.split(time.Now().UTC(), []string{"foo"}, &LokiRequest{Query: query, StartTs: limitsCtx.From, EndTs: limitsCtx.To, Path: "/query_range"})
+	requestSplits, _ := splitter.split(time.Now().UTC(), []string{"foo"}, request)
+	require.Greater(t, len(contextSplits), len(requestSplits))
+
+	var asked [][]queryrangebase.Request
+	resolver := splitHintResolverFunc(func(_ context.Context, got []queryrangebase.Request) ([]SplitHints, bool, error) {
+		asked = append(asked, got)
+		return make([]SplitHints, len(got)), true, nil
+	})
+	var hintedFrom []model.Time
+	stats := queryrangebase.HandlerFunc(func(_ context.Context, req queryrangebase.Request) (queryrangebase.Response, error) {
+		if r := req.(*logproto.IndexStatsRequest); r.HintRanges != nil {
+			hintedFrom = append(hintedFrom, r.From)
+			return indexStatsBytes(10), nil
+		}
+		return indexStatsBytes(1000), nil
+	})
+
+	ctx := querylimits.InjectQueryLimitsContextIntoContext(user.InjectOrgID(context.Background(), "foo"), limitsCtx)
+	ctx = WithSplitHintResolver(ctx, resolver)
+	_, err := newLogQuerySizeLimiterMiddleware(testEngineOpts, util_log.Logger, limits, splitter, stats).Wrap(
+		queryrangebase.HandlerFunc(func(context.Context, queryrangebase.Request) (queryrangebase.Response, error) {
+			return &LokiResponse{Status: "success"}, nil
+		}),
+	).Do(ctx, request)
+	require.NoError(t, err)
+
+	// The context is rechecked with its own splits, then the request with its own.
+	require.Len(t, asked, 2)
+	for i, want := range [][]queryrangebase.Request{contextSplits, requestSplits} {
+		require.Len(t, asked[i], len(want))
+		for j := range want {
+			require.Equal(t, want[j].GetStart(), asked[i][j].GetStart())
+			require.Equal(t, want[j].GetEnd(), asked[i][j].GetEnd())
+		}
+	}
+	require.Len(t, hintedFrom, 2)
+	require.True(t, hintedFrom[0].Before(hintedFrom[1]), "the context's hinted stats call starts before the request's")
 }
 
 func TestQuerySizeLimiter_OnlyTheLogQueryLimiterRechecks(t *testing.T) {

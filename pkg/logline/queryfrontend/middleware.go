@@ -112,6 +112,9 @@ type hintPrefetchResult struct {
 	// maxRangesPerRequest is the most ranges attached to one sub-request
 	// (Config.MaxHintRangesPerRequest). 0 is no cap.
 	maxRangesPerRequest int
+	// lookupStart and lookupEnd are the window the lookup searches. Outside
+	// it, a missing hint does not mean that the query matches nothing.
+	lookupStart, lookupEnd time.Time
 }
 
 // waitForLookup blocks until the lookup is done, ctx ends or timeout passes,
@@ -1226,6 +1229,7 @@ func (h *loglinePrefetchHandler) Do(ctx context.Context, req queryrangebase.Requ
 		prefetchCtx = groupCtx
 	}
 	if lookupEnd.After(maxTime(lookupStart, result.minDate)) {
+		result.lookupStart, result.lookupEnd = lookupStart, lookupEnd
 		go h.lookupHints(prefetchCtx, logger, tenant, expr, lookupStart, lookupEnd, result)
 		// The query size limiter rechecks an estimate over max_query_bytes_read
 		// with what the filter will read.
