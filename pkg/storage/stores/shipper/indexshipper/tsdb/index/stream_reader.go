@@ -243,7 +243,8 @@ func (s *StreamReader) Postings(labelName string, fpFilter FingerprintFilter, la
 	if err != nil {
 		return nil, err
 	}
-	if fpFilter != nil {
+	// Keep empty postings recognisable by IsEmptyPostingsType: there is nothing to shard.
+	if fpFilter != nil && !IsEmptyPostingsType(postings) {
 		return NewShardedPostings(postings, fpFilter, s.fingerprintOffsets), nil
 	}
 	return postings, nil

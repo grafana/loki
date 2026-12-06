@@ -88,12 +88,34 @@ func PostingsForMatchers(ix IndexReader, fpFilter index.FingerprintFilter, ms ..
 	// Optimization for case like {l=~".", l!="1"}.
 	labelMustBeSet := make(map[string]bool, len(ms))
 	for _, m := range ms {
+		if m.Type == labels.MatchNotRegexp && m.Value == ".*" {
+			// !~".*" matches no value at all, so nothing can match.
+			return index.EmptyPostings(), nil
+		}
 		if !m.Matches("") {
 			labelMustBeSet[m.Name] = true
 		}
 	}
 
+	// emptyResult releases the postings gathered so far and returns empty postings.
+	emptyResult := func() index.Postings {
+		for _, p := range its {
+			p.Close()
+		}
+		for _, p := range notIts {
+			p.Close()
+		}
+		its, notIts = nil, nil
+		return index.EmptyPostings()
+	}
+
+	skippedMatchAll := false
 	for _, m := range ms {
+		if m.Type == labels.MatchRegexp && m.Value == ".*" {
+			// =~".*" matches any value, including none: it adds no constraint.
+			skippedMatchAll = true
+			continue
+		}
 		if labelMustBeSet[m.Name] {
 			// If this matcher must be non-empty, we can be smarter.
 			matchesEmpty := m.Matches("")
@@ -123,12 +145,18 @@ func PostingsForMatchers(ix IndexReader, fpFilter index.FingerprintFilter, ms ..
 				if err != nil {
 					return nil, err
 				}
+				if index.IsEmptyPostingsType(it) {
+					return emptyResult(), nil
+				}
 				its = append(its, it)
 			} else { // l="a"
 				// Non-Not matcher, use normal postingsForMatcher.
 				it, err := postingsForMatcher(ix, fpFilter, m)
 				if err != nil {
 					return nil, err
+				}
+				if index.IsEmptyPostingsType(it) {
+					return emptyResult(), nil
 				}
 				its = append(its, it)
 			}
@@ -146,7 +174,8 @@ func PostingsForMatchers(ix IndexReader, fpFilter index.FingerprintFilter, ms ..
 	}
 
 	// If there's nothing to subtract from, add in everything and remove the notIts later.
-	if len(its) == 0 && len(notIts) != 0 {
+	// Skipped match-all matchers select everything too.
+	if len(its) == 0 && (len(notIts) != 0 || skippedMatchAll) {
 		k, v := index.AllPostingsKey()
 		allPostings, err := ix.Postings(k, fpFilter, v)
 		if err != nil {
@@ -186,7 +215,7 @@ func postingsForMatcher(ix IndexReader, fpFilter index.FingerprintFilter, m *lab
 		return nil, err
 	}
 
-	var res []string
+	res := make([]string, 0, len(vals))
 	lastVal, isSorted := "", true
 	for _, val := range vals {
 		if m.Matches(val) {
@@ -231,7 +260,7 @@ func inversePostingsForMatcher(ix IndexReader, fpFilter index.FingerprintFilter,
 		return nil, err
 	}
 
-	var res []string
+	res := make([]string, 0, len(vals))
 	lastVal, isSorted := "", true
 	for _, val := range vals {
 		if !m.Matches(val) {
