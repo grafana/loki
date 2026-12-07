@@ -548,7 +548,7 @@ func TestObjectMetastore_Sections_ShardBucketRange(t *testing.T) {
 		createIndexObject(ctx, t, bucketClient, []postings.LabelObservation{observation("test-path", 2, 0)})
 
 		_, err := newTestObjectMetastore(bucketClient).Sections(ctx, requestWithBucketRange(&postings.ShardBucketRange{From: 0, To: 0}))
-		require.ErrorIs(t, err, errDifferentSectionStatistics)
+		require.ErrorIs(t, err, errDifferentSectionStreams)
 	})
 
 	t.Run("a range that starts after it ends fails and names an index object", func(t *testing.T) {
@@ -736,8 +736,6 @@ func TestObjectMetastore_Sections_DuplicateSections(t *testing.T) {
 
 		duplicatedSection := byKey[want.Sections[0].SectionKey]
 		require.NotNil(t, duplicatedSection)
-		require.Equal(t, want.Sections[0].RowCount, duplicatedSection.RowCount)
-		require.Equal(t, want.Sections[0].Size, duplicatedSection.Size)
 		require.ElementsMatch(t, want.Sections[0].StreamIDs, duplicatedSection.StreamIDs)
 		requireDuplicateSections(t, duplicatedReg, 1, 0)
 		require.Contains(t, logs.String(), "level=info")
@@ -804,7 +802,7 @@ func TestObjectMetastore_Sections_DuplicateSections(t *testing.T) {
 
 		_, err := mstore.Sections(ctx, request)
 
-		require.ErrorIs(t, err, errDifferentSectionStatistics)
+		require.ErrorIs(t, err, errDifferentSectionStreams)
 		require.Contains(t, logs.String(), "level=error")
 		require.Contains(t, logs.String(), "object=src-obj")
 		require.Contains(t, logs.String(), "section=0")
@@ -833,7 +831,7 @@ func TestObjectMetastore_Sections(t *testing.T) {
 
 		resp, err := m.Sections(ctx, request)
 
-		require.ErrorIs(t, err, errDifferentSectionStatistics)
+		require.ErrorIs(t, err, errDifferentSectionStreams)
 		require.Empty(t, resp.Sections)
 	})
 
@@ -1278,7 +1276,7 @@ func TestObjectMetastore_SectionsStream(t *testing.T) {
 
 		_, err := collectSectionBatches(t, m.SectionsStream(ctx, request))
 
-		require.ErrorIs(t, err, errDifferentSectionStatistics)
+		require.ErrorIs(t, err, errDifferentSectionStreams)
 		require.Equal(t, float64(1), testutil.ToFloat64(m.metrics.duplicateSectionsTotal.WithLabelValues(divergedTrue)))
 		require.Equal(t, 1, strings.Count(logs.String(), "level=error"))
 	})
@@ -1524,8 +1522,12 @@ func newTestDataBuilder(t testing.TB) *testDataBuilder {
 	}
 }
 
-func newTestObjectMetastore(bucket objstore.Bucket) *ObjectMetastore {
-	return NewObjectMetastore(bucket, Config{}, log.NewNopLogger(), prometheus.NewRegistry())
+func newTestObjectMetastore(bucket objstore.Bucket, opts ...ObjectMetastoreOption) *ObjectMetastore {
+	return newTestObjectMetastoreWithConfig(bucket, Config{}, opts...)
+}
+
+func newTestObjectMetastoreWithConfig(bucket objstore.Bucket, cfg Config, opts ...ObjectMetastoreOption) *ObjectMetastore {
+	return NewObjectMetastore(bucket, cfg, log.NewNopLogger(), prometheus.NewRegistry(), opts...)
 }
 
 // uploadIndexObject uploads obj to a fresh in-memory bucket and returns a
@@ -2143,6 +2145,18 @@ func TestObjectMetastore_SectionsFromIndexRun(t *testing.T) {
 			want:    map[string][]int64{"obj-1/0": {1, 2}},
 		},
 		{
+			name:    "lists the same sections as Sections for equality predicates when the second one rejects the sections",
+			store:   labelsAndBloomsStore,
+			request: withRequest(wide, []*labels.Matcher{appFoo}, match(labels.MatchEqual, "traceID", "abcd"), match(labels.MatchEqual, "spanID", "wxyz")),
+			want:    map[string][]int64{},
+		},
+		{
+			name:    "lists the same sections as Sections for equality predicates when the first one rejects the sections",
+			store:   labelsAndBloomsStore,
+			request: withRequest(wide, []*labels.Matcher{appFoo}, match(labels.MatchEqual, "traceID", "wxyz"), match(labels.MatchEqual, "spanID", "s1")),
+			want:    map[string][]int64{},
+		},
+		{
 			name:    "lists the same sections as Sections for several predicates on one label name when only one is a non-empty equality",
 			store:   labelsAndBloomsStore,
 			request: withRequest(wide, []*labels.Matcher{appFoo}, match(labels.MatchEqual, "traceID", "abcd"), match(labels.MatchNotEqual, "traceID", "wxyz"), match(labels.MatchEqual, "traceID", "")),
@@ -2460,6 +2474,315 @@ func TestObjectMetastore_SectionsFromIndexRun(t *testing.T) {
 
 		require.ErrorIs(t, err, context.Canceled)
 	})
+
+	t.Run("with a sections resolver cache", func(t *testing.T) {
+		cacheConfig := Config{SectionsResolverCache: SectionsResolverCacheConfig{Enabled: true, MaxMemoryBytes: 1 << 30, ResolveTimeout: time.Minute}}
+		traceID := func(value string) *labels.Matcher { return match(labels.MatchEqual, "traceID", value) }
+		fooApps := []*labels.Matcher{match(labels.MatchRegexp, "app", "foo-.*")}
+
+		t.Run("lists the same sections as without it, and reads no index object for a repeated request", func(t *testing.T) {
+			recording := &getRecordingBucket{Bucket: labelsAndBlooms}
+			cached := newTestObjectMetastoreWithConfig(recording, cacheConfig)
+			request := withRequest(wide, []*labels.Matcher{appFoo, match(labels.MatchNotEqual, "env", "dev")}, traceID("abcd"))
+			run := prunedRunOf(ctx, t, cached, request)
+			want, wantListed, err := labelsAndBloomsStore.SectionsFromIndexRun(ctx, request, run)
+			require.NoError(t, err)
+			require.NotEmpty(t, want)
+
+			first, firstListed, err := cached.SectionsFromIndexRun(ctx, request, run)
+			require.NoError(t, err)
+			reads := recording.rangeReads.Load()
+			second, secondListed, err := cached.SectionsFromIndexRun(ctx, request, run)
+			require.NoError(t, err)
+
+			requireSameSections(t, want, first)
+			requireSameSections(t, want, second)
+			require.Equal(t, wantListed, firstListed)
+			require.Equal(t, wantListed, secondListed)
+			require.Positive(t, reads)
+			require.Equal(t, reads, recording.rangeReads.Load())
+		})
+
+		t.Run("reads no index object for requests with another time window or another hash range", func(t *testing.T) {
+			recording := &getRecordingBucket{Bucket: twoBuckets}
+			cached := newTestObjectMetastoreWithConfig(recording, cacheConfig)
+			requests := []SectionsRequest{
+				withRequest(wide, fooApps),
+				withRequest(SectionsRequest{Start: now.Add(-45 * time.Second), End: now}, fooApps),
+				withHashRange(withRequest(wide, fooApps), hashRangeOfBuckets(layout, &postings.ShardBucketRange{From: 16, To: 31})),
+				withHashRange(withRequest(SectionsRequest{Start: now.Add(-10 * time.Second), End: now.Add(time.Minute)}, fooApps), hashRangeOfBuckets(layout, &postings.ShardBucketRange{From: 0, To: 7})),
+			}
+			run := prunedRunOf(ctx, t, cached, requests[0])
+			wanted := make([][]SectionStreams, len(requests))
+			wantedListed := make([]int, len(requests))
+			for i, request := range requests {
+				var err error
+				wanted[i], wantedListed[i], err = twoBucketsStore.SectionsFromIndexRun(ctx, request, run)
+				require.NoError(t, err)
+			}
+
+			var reads int64
+			for i, request := range requests {
+				got, listed, err := cached.SectionsFromIndexRun(ctx, request, run)
+				require.NoError(t, err)
+
+				requireSameSections(t, wanted[i], got)
+				require.Equal(t, wantedListed[i], listed)
+				if i == 0 {
+					reads = recording.rangeReads.Load()
+					require.Positive(t, reads)
+				}
+			}
+			require.Equal(t, reads, recording.rangeReads.Load())
+		})
+
+		t.Run("reuses the matches for requests with other predicates, and the admission for requests with other matchers", func(t *testing.T) {
+			cached := newTestObjectMetastoreWithConfig(labelsAndBlooms, cacheConfig)
+			for _, test := range []struct {
+				matchers   []*labels.Matcher
+				predicates []*labels.Matcher
+			}{
+				{[]*labels.Matcher{appFoo}, []*labels.Matcher{traceID("abcd")}},
+				{[]*labels.Matcher{appFoo}, []*labels.Matcher{traceID("efgh")}},
+				{[]*labels.Matcher{appFoo}, []*labels.Matcher{traceID("abcd"), match(labels.MatchEqual, "spanID", "s1")}},
+				{[]*labels.Matcher{match(labels.MatchEqual, "app", "bar")}, []*labels.Matcher{traceID("abcd")}},
+			} {
+				request := withRequest(wide, test.matchers, test.predicates...)
+				run := prunedRunOf(ctx, t, cached, request)
+				want, _, err := labelsAndBloomsStore.SectionsFromIndexRun(ctx, request, run)
+				require.NoError(t, err)
+
+				got, _, err := cached.SectionsFromIndexRun(ctx, request, run)
+
+				require.NoError(t, err)
+				requireSameSections(t, want, got)
+			}
+			require.Equal(t, 2.0, testutil.ToFloat64(cached.sectionsResolverCache.lookups.WithLabelValues("matches", "miss")), "app=foo and app=bar")
+			require.Equal(t, 2.0, testutil.ToFloat64(cached.sectionsResolverCache.lookups.WithLabelValues("matches", "hit")))
+			require.Equal(t, 3.0, testutil.ToFloat64(cached.sectionsResolverCache.lookups.WithLabelValues("admission", "miss")), "traceID=abcd, traceID=efgh and spanID=s1")
+			require.Equal(t, 2.0, testutil.ToFloat64(cached.sectionsResolverCache.lookups.WithLabelValues("admission", "hit")))
+		})
+
+		t.Run("keeps the sections of a tenant apart from the sections of another tenant", func(t *testing.T) {
+			cached := newTestObjectMetastoreWithConfig(labelsAndBlooms, cacheConfig)
+			request := withRequest(wide, []*labels.Matcher{appFoo})
+			run := prunedRunOf(ctx, t, cached, request)
+			otherTenant := user.InjectOrgID(t.Context(), "other-tenant")
+
+			owner, ownerListed, err := cached.SectionsFromIndexRun(ctx, request, run)
+			require.NoError(t, err)
+			stranger, strangerListed, err := cached.SectionsFromIndexRun(otherTenant, request, run)
+			require.NoError(t, err)
+			ownerAgain, _, err := cached.SectionsFromIndexRun(ctx, request, run)
+			require.NoError(t, err)
+
+			require.NotEmpty(t, owner)
+			require.Positive(t, ownerListed)
+			require.Empty(t, stranger)
+			require.Zero(t, strangerListed)
+			requireSameSections(t, owner, ownerAgain)
+		})
+
+		t.Run("keeps the sections of an index run apart from the sections of another index run", func(t *testing.T) {
+			bucket := objstore.NewInMemBucket()
+			t.Cleanup(func() { require.NoError(t, bucket.Close()) })
+			first := addObservedIndexObject(t, bucket, func(b *indexobj.Builder) {
+				observeLabelPostings(b, "obj-1", 0, 1, prodFoo, now, 1)
+				observeBloomPostings(t, b, "obj-1", 0, 1, now, "traceID", "abcd")
+			})
+			second := addObservedIndexObject(t, bucket, func(b *indexobj.Builder) {
+				observeLabelPostings(b, "obj-2", 0, 1, prodFoo, now, 1)
+				observeBloomPostings(t, b, "obj-2", 0, 1, now, "traceID", "abcd")
+			})
+			cached := newTestObjectMetastoreWithConfig(bucket, cacheConfig)
+			request := withRequest(wide, []*labels.Matcher{appFoo}, traceID("abcd"))
+
+			gotFirst, _, err := cached.SectionsFromIndexRun(ctx, request, []IndexEntry{{Path: first, TableOfContentsPath: "toc", RunID: 1}})
+			require.NoError(t, err)
+			gotSecond, _, err := cached.SectionsFromIndexRun(ctx, request, []IndexEntry{{Path: second, TableOfContentsPath: "toc", RunID: 2}})
+			require.NoError(t, err)
+
+			require.Equal(t, map[string][]int64{"obj-1/0": {1}}, resolvedStreamsOf(gotFirst))
+			require.Equal(t, map[string][]int64{"obj-2/0": {1}}, resolvedStreamsOf(gotSecond))
+		})
+
+		t.Run("keeps the admission of a predicate for a tenant apart from the admission for another tenant", func(t *testing.T) {
+			bucket := objstore.NewInMemBucket()
+			t.Cleanup(func() { require.NoError(t, bucket.Close()) })
+			observe := func(objectPath string) []postings.LabelObservation {
+				return []postings.LabelObservation{
+					{ObjectPath: objectPath, SectionIndex: 0, ColumnName: "app", LabelValue: "foo", StreamID: 1, Time: postings.At(now)},
+					{ObjectPath: objectPath, SectionIndex: 0, ColumnName: "traceID", LabelValue: "x", StreamID: 1, Time: postings.At(now)},
+				}
+			}
+			otherTenant := user.InjectOrgID(t.Context(), "other-tenant")
+			first := createIndexObject(ctx, t, bucket, observe("obj-1"))
+			otherTenantObject, closeObject := buildIndexObject(t, "other-tenant", observe("obj-2"))
+			t.Cleanup(closeObject)
+			second := uploadAndRegisterIndexObject(otherTenant, t, NewIndexBucket(bucket), otherTenantObject)
+			run := []IndexEntry{{Path: first, TableOfContentsPath: "toc", RunID: 1}, {Path: second, TableOfContentsPath: "toc", RunID: 1}}
+			request := withRequest(wide, []*labels.Matcher{appFoo}, traceID("abcd"))
+			cached := newTestObjectMetastoreWithConfig(bucket, cacheConfig)
+
+			stranger, _, err := cached.SectionsFromIndexRun(otherTenant, request, run)
+			require.NoError(t, err)
+			owner, _, err := cached.SectionsFromIndexRun(ctx, request, run)
+			require.NoError(t, err)
+
+			require.Equal(t, map[string][]int64{"obj-2/0": {1}}, resolvedStreamsOf(stranger))
+			require.Equal(t, map[string][]int64{"obj-1/0": {1}}, resolvedStreamsOf(owner))
+		})
+
+		t.Run("returns no section and no error for an index run without a postings section of the tenant, whatever the predicate and the hash range", func(t *testing.T) {
+			cached := newTestObjectMetastoreWithConfig(labelsAndBlooms, cacheConfig)
+			request := withHashRange(withRequest(wide, []*labels.Matcher{appFoo}, traceID("abcd")), hashRangeOfBuckets(layout, &postings.ShardBucketRange{From: 0, To: 3}))
+			run := prunedRunOf(ctx, t, cached, request)
+			otherTenant := user.InjectOrgID(t.Context(), "other-tenant")
+
+			for _, store := range []*ObjectMetastore{labelsAndBloomsStore, cached, cached} {
+				got, listed, err := store.SectionsFromIndexRun(otherTenant, request, run)
+
+				require.NoError(t, err)
+				require.Nil(t, got)
+				require.Zero(t, listed)
+			}
+		})
+
+		t.Run("does not let a request change the values that the next requests share", func(t *testing.T) {
+			cached := newTestObjectMetastoreWithConfig(twoBuckets, cacheConfig)
+			for _, hashRange := range []*streams.HashRange{
+				nil,
+				hashRangeOfBuckets(layout, &postings.ShardBucketRange{From: 0, To: 7}),
+				hashRangeOfBuckets(layout, &postings.ShardBucketRange{From: 0, To: 31}),
+			} {
+				request := withHashRange(withRequest(wide, fooApps), hashRange)
+				run := prunedRunOf(ctx, t, cached, request)
+				want, _, err := twoBucketsStore.SectionsFromIndexRun(ctx, request, run)
+				require.NoError(t, err)
+
+				first, _, err := cached.SectionsFromIndexRun(ctx, request, run)
+				require.NoError(t, err)
+				for i := range first {
+					streamBitmap := &first[i].StreamBitmap
+					for bit := range streamBitmap.Len() {
+						streamBitmap.Set(bit, !streamBitmap.Get(bit))
+					}
+				}
+				second, _, err := cached.SectionsFromIndexRun(ctx, request, run)
+				require.NoError(t, err)
+
+				requireSameSections(t, want, second)
+			}
+		})
+
+		t.Run("returns an error that wraps ErrCorruptIndex and keeps nothing when the recorded shard layout is too small for a label row", func(t *testing.T) {
+			cached := newTestObjectMetastoreWithConfig(twoBuckets, cacheConfig)
+			request := withRequest(wide, fooApps, traceID("abcd"))
+			run := slices.Clone(prunedRunOf(ctx, t, cached, request))
+			run[0].ShardBuckets = indexpointers.NewShardBuckets(streams.MustShardLayoutFromBuckets(8))
+
+			for range 2 {
+				_, _, err := cached.SectionsFromIndexRun(ctx, request, run)
+				require.ErrorIs(t, err, ErrCorruptIndex)
+			}
+
+			require.Equal(t, 2.0, testutil.ToFloat64(cached.sectionsResolverCache.lookups.WithLabelValues("matches", "miss")))
+			require.Zero(t, testutil.ToFloat64(cached.sectionsResolverCache.lookups.WithLabelValues("matches", "hit")))
+		})
+
+		t.Run("does not keep the result of a failed read", func(t *testing.T) {
+			gated := newGatedBucket(labelsAndBlooms)
+			cached := newTestObjectMetastoreWithConfig(gated, cacheConfig)
+			request := withRequest(wide, []*labels.Matcher{appFoo})
+			run := prunedRunOf(ctx, t, cached, request)
+			failure := errors.New("object store is down")
+			gated.hold(run[0].Path, failure).open()
+
+			_, _, err := cached.SectionsFromIndexRun(ctx, request, run)
+			require.ErrorIs(t, err, failure)
+			require.ErrorContains(t, err, "object store is down")
+			gated.hold(run[0].Path, nil).open()
+			got, _, err := cached.SectionsFromIndexRun(ctx, request, run)
+
+			require.NoError(t, err)
+			require.NotEmpty(t, got)
+			require.Equal(t, 2.0, testutil.ToFloat64(cached.sectionsResolverCache.lookups.WithLabelValues("matches", "miss")))
+			require.Zero(t, testutil.ToFloat64(cached.sectionsResolverCache.lookups.WithLabelValues("matches", "hit")))
+		})
+
+		t.Run("keeps the matches and the admission that a call started, when the call ends and its arguments change", func(t *testing.T) {
+			gated := newGatedBucket(labelsAndBlooms)
+			cached := newTestObjectMetastoreWithConfig(gated, cacheConfig)
+			matchers := []*labels.Matcher{appFoo}
+			request := withRequest(wide, matchers, traceID("abcd"))
+			run := prunedRunOf(ctx, t, cached, request)
+			want, _, err := labelsAndBloomsStore.SectionsFromIndexRun(ctx, request, run)
+			require.NoError(t, err)
+			gate := gated.hold(run[0].Path, nil)
+
+			leaving, cancel := context.WithCancel(ctx)
+			var wg sync.WaitGroup
+			wg.Go(func() {
+				_, _, err := cached.SectionsFromIndexRun(leaving, request, run)
+				require.ErrorIs(t, err, context.Canceled)
+			})
+			gate.waitUntilHeld(t)
+			cancel()
+			wg.Wait()
+			matchers[0] = match(labels.MatchEqual, "app", "bar")
+			gate.open()
+			require.Eventually(t, func() bool {
+				return loadCount(t, cached.sectionsResolverCache, "matches", "success") == 1 && loadCount(t, cached.sectionsResolverCache, "admission", "success") == 1
+			}, 10*time.Second, time.Millisecond)
+
+			got, _, err := cached.SectionsFromIndexRun(ctx, withRequest(wide, []*labels.Matcher{appFoo}, traceID("abcd")), run)
+
+			require.NoError(t, err)
+			requireSameSections(t, want, got)
+			require.Equal(t, 1.0, testutil.ToFloat64(cached.sectionsResolverCache.lookups.WithLabelValues("matches", "miss")))
+			require.Equal(t, 1.0, testutil.ToFloat64(cached.sectionsResolverCache.lookups.WithLabelValues("admission", "miss")))
+		})
+
+		t.Run("exports the metrics of the cache and logs a load that failed", func(t *testing.T) {
+			gated := newGatedBucket(labelsAndBlooms)
+			reg := prometheus.NewRegistry()
+			var logs bytes.Buffer
+			cached := NewObjectMetastore(gated, cacheConfig, log.NewLogfmtLogger(&logs), reg)
+			request := withRequest(wide, []*labels.Matcher{appFoo})
+			run := prunedRunOf(ctx, t, cached, request)
+			gated.hold(run[0].Path, errors.New("object store is down")).open()
+
+			_, _, err := cached.SectionsFromIndexRun(ctx, request, run)
+
+			require.ErrorContains(t, err, "object store is down")
+			metrics, err := testutil.GatherAndCount(reg, "loki_metastore_sections_resolver_cache_lookups_total")
+			require.NoError(t, err)
+			require.Positive(t, metrics)
+			require.Contains(t, logs.String(), "the sections resolver cache failed to load a value")
+		})
+
+		for _, test := range []struct {
+			name   string
+			config SectionsResolverCacheConfig
+		}{
+			{name: "the size limit holds no value", config: SectionsResolverCacheConfig{Enabled: true, MaxMemoryBytes: 1, ResolveTimeout: time.Minute}},
+		} {
+			t.Run("reads the index objects again for a repeated request when "+test.name, func(t *testing.T) {
+				recording := &getRecordingBucket{Bucket: labelsAndBlooms}
+				cached := newTestObjectMetastoreWithConfig(recording, Config{SectionsResolverCache: test.config})
+				request := withRequest(wide, []*labels.Matcher{appFoo})
+				run := prunedRunOf(ctx, t, cached, request)
+
+				_, _, err := cached.SectionsFromIndexRun(ctx, request, run)
+				require.NoError(t, err)
+				reads := recording.rangeReads.Load()
+				_, _, err = cached.SectionsFromIndexRun(ctx, request, run)
+				require.NoError(t, err)
+
+				require.Greater(t, recording.rangeReads.Load(), reads)
+			})
+		}
+	})
 }
 
 func TestObjectMetastore_openIndexObjects(t *testing.T) {
@@ -2519,6 +2842,14 @@ func TestNewObjectMetastore(t *testing.T) {
 		return cfg
 	}
 
+	t.Run("builds the sections resolver cache only when the config enables it", func(t *testing.T) {
+		enabled := Config{SectionsResolverCache: SectionsResolverCacheConfig{Enabled: true, MaxMemoryBytes: 1 << 20, ResolveTimeout: time.Minute}}
+		disabled := Config{SectionsResolverCache: SectionsResolverCacheConfig{Enabled: false, MaxMemoryBytes: 1 << 20, ResolveTimeout: time.Minute}}
+
+		require.NotNil(t, NewObjectMetastore(objstore.NewInMemBucket(), enabled, nil, prometheus.NewRegistry()).sectionsResolverCache)
+		require.Nil(t, NewObjectMetastore(objstore.NewInMemBucket(), disabled, nil, prometheus.NewRegistry()).sectionsResolverCache)
+	})
+
 	t.Run("resolves index objects stored under the index/v0 prefix of the bucket", func(t *testing.T) {
 		ctx := user.InjectOrgID(t.Context(), tenantID)
 		bucket := objstore.NewInMemBucket()
@@ -2551,7 +2882,7 @@ func TestNewObjectMetastore(t *testing.T) {
 			WithTOCResolverCache(newTestMetadataCache(mock, 0)))
 		m.tocResolver.now = clock.Now
 
-		entries, err := m.listObjects(ctx, tocPath, timestampScalar(tocTestWindow), timestampScalar(tocTestWindow.Add(time.Hour)))
+		entries, err := m.listObjects(ctx, tocPath, tocTestWindow, tocTestWindow.Add(time.Hour))
 		require.NoError(t, err)
 		require.Len(t, entries, 1)
 		require.Equal(t, 1, bucket.reads(IndexStoragePrefix+"/"+tocPath))
@@ -2919,6 +3250,19 @@ func resolvedStreamsOf(sections []SectionStreams) map[string][]int64 {
 		out[fmt.Sprintf("%s/%d", section.Section.ObjectPath, section.Section.SectionIndex)] = ids
 	}
 	return out
+}
+
+// requireSameSections requires that got lists the same sections as want, with the same streams and
+// the same time ranges.
+func requireSameSections(t *testing.T, want, got []SectionStreams) {
+	t.Helper()
+
+	require.Equal(t, resolvedStreamsOf(want), resolvedStreamsOf(got))
+	for _, section := range want {
+		resolved := sectionStreamsOf(t, got, SectionKey{ObjectPath: section.Section.ObjectPath, SectionIdx: section.Section.SectionIndex})
+		require.Equal(t, section.MinTimestamp, resolved.MinTimestamp)
+		require.Equal(t, section.MaxTimestamp, resolved.MaxTimestamp)
+	}
 }
 
 func sectionStreamsOf(t *testing.T, sections []SectionStreams, key SectionKey) SectionStreams {
