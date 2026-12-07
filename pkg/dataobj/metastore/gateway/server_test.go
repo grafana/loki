@@ -274,7 +274,6 @@ func TestStatusOf(t *testing.T) {
 	})
 }
 
-// resolverFunc is a sections resolver that calls a function.
 type resolverFunc func(ctx context.Context, req metastore.SectionsRequest, run []metastore.IndexEntry) ([]metastore.SectionStreams, int, error)
 
 func (f resolverFunc) SectionsFromIndexRun(ctx context.Context, req metastore.SectionsRequest, run []metastore.IndexEntry) ([]metastore.SectionStreams, int, error) {

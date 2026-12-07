@@ -71,9 +71,9 @@ type SectionsFromIndexRunsRequest struct {
 	// Both are zero when the request has no time window.
 	StartUnixNanos int64 `protobuf:"varint,2,opt,name=start_unix_nanos,json=startUnixNanos,proto3" json:"start_unix_nanos,omitempty"`
 	EndUnixNanos   int64 `protobuf:"varint,3,opt,name=end_unix_nanos,json=endUnixNanos,proto3" json:"end_unix_nanos,omitempty"`
-	// matchers select the streams. At least one must select a value: it must not match the empty
-	// string, except the regular expression .*, which counts as one that selects a value. The gateway
-	// rejects other requests with INVALID_ARGUMENT.
+	// matchers select the streams. At least one matcher must select a value. A matcher selects a
+	// value when it does not match the empty string. The regular expression matcher .* also selects a
+	// value. The gateway rejects a request without such a matcher with INVALID_ARGUMENT.
 	Matchers []*Matcher `protobuf:"bytes,4,rep,name=matchers,proto3" json:"matchers,omitempty"`
 	// predicates are matchers on a label name or a structured metadata key. The gateway prunes only
 	// with the equality predicates that have a value, and ignores the others.
@@ -285,7 +285,7 @@ type IndexRun struct {
 	// contents only. Zero means that the index object is in no run, and the run has exactly one index
 	// object. The gateway rejects a run of several index objects with the ID zero.
 	RunId int64 `protobuf:"varint,2,opt,name=run_id,json=runId,proto3" json:"run_id,omitempty"`
-	// index_entries are the index objects of the run. The gateway reads all of them. The run needs at
+	// index_entries are the index objects of the run. The gateway uses all of them. The run needs at
 	// least one.
 	IndexEntries []*IndexEntry `protobuf:"bytes,3,rep,name=index_entries,json=indexEntries,proto3" json:"index_entries,omitempty"`
 }
@@ -981,7 +981,7 @@ const _ = grpc.SupportPackageIsVersion4
 // For semantics around ctx use and closing/ending streaming RPCs, please refer to https://godoc.org/google.golang.org/grpc#ClientConn.NewStream.
 type DataObjMetastoreGatewayClient interface {
 	// SectionsFromIndexRuns lists the logs sections of index runs. An index run is a set of index
-	// objects that the metastore reads as one index. The gateway reads every index object that the
+	// objects that the metastore reads as one index. The gateway uses every index object that the
 	// request names.
 	//
 	// The response has one answer for each run, in the order in which the runs end. An answer takes
@@ -1034,7 +1034,7 @@ func (x *dataObjMetastoreGatewaySectionsFromIndexRunsClient) Recv() (*SectionsFr
 // DataObjMetastoreGatewayServer is the server API for DataObjMetastoreGateway service.
 type DataObjMetastoreGatewayServer interface {
 	// SectionsFromIndexRuns lists the logs sections of index runs. An index run is a set of index
-	// objects that the metastore reads as one index. The gateway reads every index object that the
+	// objects that the metastore reads as one index. The gateway uses every index object that the
 	// request names.
 	//
 	// The response has one answer for each run, in the order in which the runs end. An answer takes

@@ -437,7 +437,6 @@ func TestFromProtoStreamIDs(t *testing.T) {
 	})
 }
 
-// bitmapOf returns a bitmap with the bits of ids set.
 func bitmapOf(ids ...int) memory.Bitmap {
 	var bitmap memory.Bitmap
 	for _, id := range ids {
@@ -468,7 +467,6 @@ func idsOf(bitmap *memory.Bitmap) []int {
 	return slices.Collect(bitmap.IterValues(true))
 }
 
-// matcherStrings returns the text of each matcher.
 func matcherStrings(matchers []*labels.Matcher) []string {
 	out := make([]string, len(matchers))
 	for i, matcher := range matchers {

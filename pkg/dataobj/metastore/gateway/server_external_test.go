@@ -31,7 +31,8 @@ import (
 	utiltest "github.com/grafana/loki/v3/pkg/util/test"
 )
 
-// testNow is the time of the data that generateFixtures writes.
+// testNow is the reference time of the test data. The log lines that generateFixtures writes are one
+// hour before it.
 var testNow = time.Date(2025, 1, 1, 15, 0, 0, 0, time.UTC)
 
 func TestServer_SectionsFromIndexRuns(t *testing.T) {
@@ -409,7 +410,7 @@ func countStreams(sections []metastore.SectionStreams) int {
 	return count
 }
 
-// twoObjectRun returns a run of two index objects.
+// twoObjectRun returns a and b as one run, with the same table of contents path and run ID.
 func twoObjectRun(a, b metastore.IndexEntry) []metastore.IndexEntry {
 	a.TableOfContentsPath, a.RunID = "toc", 1
 	b.TableOfContentsPath, b.RunID = "toc", 1

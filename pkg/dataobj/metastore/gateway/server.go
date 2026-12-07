@@ -26,8 +26,8 @@ const (
 	maxParallelIndexRunsPerRequest = 64
 
 	// maxResponseMessageBytes is the estimated size at which the server starts a new response
-	// message. A message can exceed it by one section. The value leaves room under the 4 MiB default
-	// message limit of gRPC.
+	// message. A message can exceed it by one section. The value leaves room for that section under
+	// the 4 MiB default message limit of gRPC.
 	maxResponseMessageBytes = 1 << 20
 )
 
