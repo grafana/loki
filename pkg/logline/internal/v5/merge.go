@@ -193,7 +193,7 @@ func mergeIndexes(ctx context.Context, w mergeWriter, iterators []*IndexTermIter
 		}
 
 		if matchesAll {
-			if err := w.WriteTermDocIDs(minTerm, nil, 0); err != nil {
+			if err := w.WriteTermBitmap(minTerm, format.Bitmap{MatchesAll: true}); err != nil {
 				return err
 			}
 		} else {

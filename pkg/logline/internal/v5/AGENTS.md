@@ -36,6 +36,15 @@ v4 files are footer 4.
 - The density cutoff counts cells: `(24h / DocumentInterval) ×
   2^DocumentShardBits × DensityThreshold` (`IndexWriteConfig.sentinelCutoff`).
 
+## MatchesAll in the term dictionary
+
+A decompressed term block is its 6-byte keys followed by a bitmap of
+`ceil(TermCount / 8)` bytes, least significant bit first, with bit `i` set
+when term `i` is MatchesAll. Only this bitmap marks MatchesAll: `GetBitmap`
+answers from it without reading postings, and the postings keep an empty
+payload for these terms so term IDs stay aligned. The writer rejects a term
+with no documents, which would otherwise read back as matching nothing.
+
 ## Reading
 
 `OpenIndexAtWithHeader` takes `meta.json`'s index_header, which does not record

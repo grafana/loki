@@ -46,6 +46,7 @@ type StreamingIndexWriter struct {
 	cells       []uint64
 	cellsPerDay uint64
 	terms       [][NgramLength]byte
+	matchesAll  []byte // bit i is set when terms[i] is MatchesAll
 	lastTerm    [NgramLength]byte
 	started     bool
 	closed      bool
@@ -115,6 +116,17 @@ func (w *StreamingIndexWriter) recordCell(cell uint32) error {
 	return nil
 }
 
+// flagLastTerm records whether the last term appended to terms is MatchesAll.
+func (w *StreamingIndexWriter) flagLastTerm(matchesAll bool) {
+	i := len(w.terms) - 1
+	if i%8 == 0 {
+		w.matchesAll = append(w.matchesAll, 0)
+	}
+	if matchesAll {
+		w.matchesAll[i/8] |= 1 << (i % 8)
+	}
+}
+
 func (w *StreamingIndexWriter) documentCount() uint32 {
 	var n int
 	for _, word := range w.cells {
@@ -153,6 +165,10 @@ func (w *StreamingIndexWriter) WriteTermBitmap(term [8]byte, bm format.Bitmap) e
 		w.err = fmt.Errorf("WriteTerm: out-of-order term %x after %x", key, w.lastTerm)
 		return w.err
 	}
+	if !bm.MatchesAll && (bm.Roaring == nil || bm.Roaring.IsEmpty()) {
+		w.err = fmt.Errorf("WriteTerm: term %x has no documents", key)
+		return w.err
+	}
 
 	if !bm.MatchesAll && bm.Roaring != nil {
 		var cellErr error
@@ -177,6 +193,7 @@ func (w *StreamingIndexWriter) WriteTermBitmap(term [8]byte, bm format.Bitmap) e
 			bm = format.Bitmap{MatchesAll: true}
 		}
 	}
+	w.flagLastTerm(bm.MatchesAll)
 
 	if err := w.encoder.writeTerm(term, bm); err != nil {
 		w.err = fmt.Errorf("write term postings: %w", err)
@@ -207,6 +224,10 @@ func (w *StreamingIndexWriter) WriteTermDocIDs(term [8]byte, docIDs []uint32, ca
 		w.err = fmt.Errorf("WriteTermDocIDs: out-of-order term %x after %x", key, w.lastTerm)
 		return w.err
 	}
+	if len(docIDs) == 0 {
+		w.err = fmt.Errorf("WriteTermDocIDs: term %x has no documents", key)
+		return w.err
+	}
 
 	for _, cell := range docIDs {
 		if err := w.recordCell(cell); err != nil {
@@ -220,6 +241,7 @@ func (w *StreamingIndexWriter) WriteTermDocIDs(term [8]byte, docIDs []uint32, ca
 	// Density filter: same logic as WriteTermBitmap.
 	cutoff, ok := w.config.sentinelCutoff()
 	matchesAll := ok && uint64(cardinality) > cutoff
+	w.flagLastTerm(matchesAll)
 
 	if err := w.encoder.writeTermDocIDs(term, docIDs, matchesAll); err != nil {
 		w.err = fmt.Errorf("write term postings: %w", err)
@@ -281,7 +303,7 @@ func (w *StreamingIndexWriter) Close() (retErr error) {
 	// Terms arrive pre-sorted from the k-way merge. Do NOT call normalizeTermBitmaps:
 	// sorting would reassign term IDs and corrupt the postings section, which was
 	// already flushed in sorted order.
-	termData, termDir, err := buildTermData(w.terms)
+	termData, termDir, err := buildTermData(w.terms, w.matchesAll)
 	if err != nil {
 		return fmt.Errorf("build term data: %w", err)
 	}

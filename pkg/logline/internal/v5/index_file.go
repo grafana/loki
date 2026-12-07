@@ -696,6 +696,9 @@ func (r *IndexReader) FindTerm(term string) (int, error) {
 // GetBitmap returns the bitmap for a term index.
 // When the result has MatchesAll set, the term is density-filtered and matches all documents.
 func (r *IndexReader) GetBitmap(termIndex int) (format.Bitmap, error) {
+	if matchesAll, err := r.terms.isMatchesAll(termIndex); err != nil || matchesAll {
+		return format.Bitmap{MatchesAll: matchesAll}, err
+	}
 	return r.postings.GetBitmap(termIndex)
 }
 
@@ -747,11 +750,11 @@ func (r *IndexReader) Close() error {
 
 type IndexTermIterator struct {
 	reader      *IndexReader
-	idx         *termBlockIndex     // term block index; used for lazy decoding and eviction
-	blockIdx    int                 // index into idx.dir for the current block
-	blockTerms  [][NgramLength]byte // decoded terms for the current block only
-	posInBlock  int                 // position within blockTerms
-	globalPos   int                 // position across all terms; passed to GetDocIDs
+	idx         *termBlockIndex // term block index; used for lazy decoding and eviction
+	blockIdx    int             // index into idx.dir for the current block
+	block       *termBlock      // decoded current block only
+	posInBlock  int             // position within block
+	globalPos   int             // position across all terms; passed to GetDocIDs
 	currentTerm [8]byte
 	// currentDocIDs holds decoded postings for the current term (reused across Next).
 	// matchesAll is the density-filter sentinel. Bitmap() builds roaring lazily.
@@ -780,11 +783,11 @@ func (r *IndexReader) newTermIterator() (*IndexTermIterator, error) {
 	}
 	// Decode block 0 eagerly so construction errors surface immediately,
 	// consistent with the previous behaviour where AllTerms() errors surfaced here.
-	blockTerms, err := r.terms.decodeBlock(0)
+	block, err := r.terms.decodeBlock(0)
 	if err != nil {
 		return nil, err
 	}
-	it.blockTerms = blockTerms
+	it.block = block
 	return it, nil
 }
 
@@ -801,31 +804,31 @@ func (it *IndexTermIterator) Next() bool {
 	it.globalPos++
 
 	// Advance to next block when current block is exhausted.
-	for it.posInBlock >= len(it.blockTerms) {
+	for it.posInBlock >= len(it.block.terms) {
 		it.idx.evictBlock(it.blockIdx)
 		it.blockIdx++
 		if it.blockIdx >= len(it.idx.dir) {
 			// All blocks exhausted.
 			return false
 		}
-		blockTerms, err := it.idx.decodeBlock(it.blockIdx)
+		block, err := it.idx.decodeBlock(it.blockIdx)
 		if err != nil {
 			it.err = err
 			return false
 		}
-		it.blockTerms = blockTerms
+		it.block = block
 		it.posInBlock = 0
 	}
 
 	it.currentTerm = [8]byte{}
-	copy(it.currentTerm[:NgramLength], it.blockTerms[it.posInBlock][:])
-	ids, matchesAll, err := it.reader.postings.GetDocIDs(it.globalPos, it.currentDocIDs)
+	copy(it.currentTerm[:NgramLength], it.block.terms[it.posInBlock][:])
+	ids, err := it.reader.postings.GetDocIDs(it.globalPos, it.currentDocIDs)
 	if err != nil {
 		it.err = err
 		return false
 	}
 	it.currentDocIDs = ids
-	it.matchesAll = matchesAll
+	it.matchesAll = it.block.isMatchesAll(it.posInBlock)
 	it.bmValid = false
 	it.currentBM = format.Bitmap{}
 	return true
@@ -890,7 +893,9 @@ type termBlockDirEntry struct {
 	TermCount      uint32
 }
 
-func buildTermData(terms [][NgramLength]byte) ([]byte, []termBlockDirEntry, error) {
+// buildTermData writes each block's keys followed by its slice of matchesAll,
+// where bit i (least significant first) is set when terms[i] is MatchesAll.
+func buildTermData(terms [][NgramLength]byte, matchesAll []byte) ([]byte, []termBlockDirEntry, error) {
 	encoder, err := zstd.NewWriter(nil, zstd.WithEncoderLevel(zstd.SpeedBetterCompression))
 	if err != nil {
 		return nil, nil, fmt.Errorf("create term zstd encoder: %w", err)
@@ -907,6 +912,7 @@ func buildTermData(terms [][NgramLength]byte) ([]byte, []termBlockDirEntry, erro
 		for i, term := range blockTerms {
 			copy(raw[i*NgramLength:(i+1)*NgramLength], term[:])
 		}
+		raw = append(raw, matchesAll[start/8:(end+7)/8]...)
 		compressed := encoder.EncodeAll(raw, nil)
 		blockOffset := out.Len()
 		entry := termBlockDirEntry{
@@ -1038,7 +1044,17 @@ type termBlockIndex struct {
 	decoder       *zstd.Decoder
 
 	cacheMu sync.Mutex
-	cache   map[int][][NgramLength]byte
+	cache   map[int]*termBlock
+}
+
+// termBlock is a decoded term block.
+type termBlock struct {
+	terms      [][NgramLength]byte
+	matchesAll []byte // bit i is set when terms[i] is MatchesAll
+}
+
+func (b *termBlock) isMatchesAll(i int) bool {
+	return b.matchesAll[i/8]&(1<<(i%8)) != 0
 }
 
 func openTermBlockIndex(
@@ -1059,7 +1075,7 @@ func openTermBlockIndex(
 		termCount:     termCount,
 		dir:           dir,
 		decoder:       decoder,
-		cache:         make(map[int][][NgramLength]byte),
+		cache:         make(map[int]*termBlock),
 	}, nil
 }
 
@@ -1074,10 +1090,11 @@ func (idx *termBlockIndex) FindTerm(term [NgramLength]byte) (int, error) {
 		return -1, nil
 	}
 
-	terms, err := idx.decodeBlock(blockIdx)
+	block, err := idx.decodeBlock(blockIdx)
 	if err != nil {
 		return -1, err
 	}
+	terms := block.terms
 	pos := sort.Search(len(terms), func(i int) bool {
 		return bytes.Compare(terms[i][:], term[:]) >= 0
 	})
@@ -1087,7 +1104,27 @@ func (idx *termBlockIndex) FindTerm(term [NgramLength]byte) (int, error) {
 	return int(idx.dir[blockIdx].FirstTermID) + pos, nil
 }
 
-func (idx *termBlockIndex) decodeBlock(blockIdx int) ([][NgramLength]byte, error) {
+// isMatchesAll reports whether the term at termIndex is MatchesAll. Its block
+// is usually cached by FindTerm.
+func (idx *termBlockIndex) isMatchesAll(termIndex int) (bool, error) {
+	blockIdx := sort.Search(len(idx.dir), func(i int) bool {
+		return uint64(termIndex) < uint64(idx.dir[i].FirstTermID)+uint64(idx.dir[i].TermCount)
+	})
+	if blockIdx == len(idx.dir) {
+		return false, fmt.Errorf("term index out of bounds: %d", termIndex)
+	}
+	block, err := idx.decodeBlock(blockIdx)
+	if err != nil {
+		return false, err
+	}
+	i := termIndex - int(idx.dir[blockIdx].FirstTermID)
+	if i < 0 {
+		return false, fmt.Errorf("invalid term directory for term: %d", termIndex)
+	}
+	return block.isMatchesAll(i), nil
+}
+
+func (idx *termBlockIndex) decodeBlock(blockIdx int) (*termBlock, error) {
 	idx.cacheMu.Lock()
 	if cached, ok := idx.cache[blockIdx]; ok {
 		idx.cacheMu.Unlock()
@@ -1121,7 +1158,7 @@ func (idx *termBlockIndex) decodeBlock(blockIdx int) ([][NgramLength]byte, error
 	if err != nil {
 		return nil, fmt.Errorf("decompress term block: %w", err)
 	}
-	expected := int(entry.TermCount) * NgramLength
+	expected := int(entry.TermCount)*NgramLength + (int(entry.TermCount)+7)/8
 	if len(raw) != expected {
 		return nil, fmt.Errorf("term block size mismatch: got=%d expected=%d", len(raw), expected)
 	}
@@ -1130,11 +1167,12 @@ func (idx *termBlockIndex) decodeBlock(blockIdx int) ([][NgramLength]byte, error
 	for i := range terms {
 		copy(terms[i][:], raw[i*NgramLength:(i+1)*NgramLength])
 	}
+	block := &termBlock{terms: terms, matchesAll: bytes.Clone(raw[len(terms)*NgramLength:])}
 
 	idx.cacheMu.Lock()
-	idx.cache[blockIdx] = terms
+	idx.cache[blockIdx] = block
 	idx.cacheMu.Unlock()
-	return terms, nil
+	return block, nil
 }
 
 // evictBlock removes blockIdx from the decoded block cache. This is called by the
