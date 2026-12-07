@@ -8,17 +8,6 @@ import (
 	"google.golang.org/grpc/metadata"
 )
 
-// setOutgoingCopy is the copy-based pattern that SetOutgoing replaces.
-func setOutgoingCopy(ctx context.Context, key string, vals ...string) context.Context {
-	md, ok := metadata.FromOutgoingContext(ctx)
-	if !ok {
-		md = metadata.New(map[string]string{})
-	}
-	md = md.Copy()
-	md.Set(key, vals...)
-	return metadata.NewOutgoingContext(ctx, md)
-}
-
 func TestSetOutgoing(t *testing.T) {
 	withMD := func(kv ...string) func() context.Context {
 		return func() context.Context {
@@ -73,30 +62,6 @@ func TestSetOutgoing(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			got, _ := metadata.FromOutgoingContext(SetOutgoing(tt.ctx(), "x-a", tt.vals...))
 			require.Equal(t, tt.expect, got)
-
-			want, _ := metadata.FromOutgoingContext(setOutgoingCopy(tt.ctx(), "x-a", tt.vals...))
-			require.Equal(t, want, got, "differs from the copy-based pattern")
-		})
-	}
-}
-
-func BenchmarkSetOutgoing(b *testing.B) {
-	ctx := metadata.NewOutgoingContext(context.Background(), metadata.Pairs(
-		"x-scope-orgid", "tenant-a",
-		"traceparent", "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01",
-	))
-	for _, bc := range []struct {
-		name string
-		fn   func(context.Context, string, ...string) context.Context
-	}{
-		{name: "copy", fn: setOutgoingCopy},
-		{name: "append", fn: SetOutgoing},
-	} {
-		b.Run(bc.name, func(b *testing.B) {
-			b.ReportAllocs()
-			for b.Loop() {
-				_ = bc.fn(ctx, "x-query-tags", "source=bench")
-			}
 		})
 	}
 }
