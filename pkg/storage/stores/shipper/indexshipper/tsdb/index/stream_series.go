@@ -55,7 +55,9 @@ func (s *StreamReader) NewSeriesScan() SeriesScan {
 }
 
 // NewOrderedChunkScan opens a chunk scan that keeps the underlying file open
-// through cache eviction. Series data and label symbol reads share its handle.
+// through cache eviction. A resync after compaction can remove the cached file
+// while a cursor is still reading it. Series data and label symbol reads share
+// the scan's file handle.
 // The caller must open the scan while the reader's file is still present and
 // close the scan when it is done.
 func (s *StreamReader) NewOrderedChunkScan() (*OrderedChunkScan, error) {

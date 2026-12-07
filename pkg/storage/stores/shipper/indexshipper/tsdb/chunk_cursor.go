@@ -3,6 +3,7 @@ package tsdb
 import (
 	"container/heap"
 	"context"
+	"errors"
 	"io/fs"
 
 	"github.com/prometheus/common/model"
@@ -33,7 +34,7 @@ func (f *TSDBFile) openChunkCursors(ctx context.Context, tenant string, from, th
 		f.releaseCursor()
 		return nil, err
 	}
-	// Files without matching series need neither a scan nor a file handle.
+	// Skip opening a scan when there are no candidate postings.
 	if !postings.Next() {
 		err := postings.Err()
 		f.releaseCursor()
@@ -49,11 +50,21 @@ func (f *TSDBFile) openChunkCursors(ctx context.Context, tenant string, from, th
 	if requestFilter := tsdb.getChunkFilter(); requestFilter != nil {
 		filterer = requestFilter.ForRequest(ctx)
 	}
-	return []sharding.ChunkCursor{&fileChunkCursor{
+	cursor := &fileChunkCursor{
 		ctx: ctx, file: f, tenant: tenant, from: int64(from), through: int64(through),
 		postings: postings, scan: scan, fpFilter: filter,
-		filterer: filterer, firstPostingReady: true,
-	}}, nil
+		filterer: filterer,
+	}
+	if cursor.err = ctx.Err(); cursor.err == nil {
+		cursor.err = cursor.readLookahead()
+	}
+	if cursor.err == nil && !cursor.hasSeries {
+		cursor.advanceSeries()
+	}
+	if !cursor.hasSeries {
+		return nil, errors.Join(cursor.err, cursor.Close())
+	}
+	return []sharding.ChunkCursor{cursor}, nil
 }
 
 type fileChunkCursor struct {
@@ -67,17 +78,14 @@ type fileChunkCursor struct {
 	filterer      chunk.Filterer
 	labels        labels.Labels
 
-	fp      uint64
-	chunks  []index.ChunkMeta
-	next    int
-	lists   chunkListHeap
-	current index.ChunkMeta
+	fp          uint64            // Fingerprint whose chunks this cursor is emitting from its index file.
+	chunkBuffer []index.ChunkMeta // Reused when decoding the first non-empty chunk list for each fingerprint.
+	lists       chunkListHeap     // Min-heap of the remaining chunk lists for fp.
+	current     index.ChunkMeta   // Chunk selected by the last successful Next call.
 
-	lookaheadFP       uint64
-	firstPostingReady bool
-	hasSeries         bool
-	exhausted         bool
-	err               error
+	lookaheadFP uint64 // Fingerprint of the next posting that passes fpFilter. Valid when hasSeries is true.
+	hasSeries   bool
+	err         error
 }
 
 func (c *fileChunkCursor) Next() bool {
@@ -88,26 +96,22 @@ func (c *fileChunkCursor) Next() bool {
 		if len(c.lists) > 0 {
 			head := &c.lists[0]
 			c.current = head.chunks[0]
-			if len(head.chunks) == 1 {
-				heap.Pop(&c.lists)
-			} else {
-				head.chunks = head.chunks[1:]
+			head.chunks = head.chunks[1:]
+			if len(head.chunks) == 0 {
+				// Fill the empty root with the last list before restoring heap order.
+				*head = c.lists[len(c.lists)-1]
+				c.lists.Pop()
+			}
+			if len(c.lists) > 1 {
 				heap.Fix(&c.lists, 0)
 			}
-			return true
-		}
-		if c.next < len(c.chunks) {
-			c.current = c.chunks[c.next]
-			c.next++
 			return true
 		}
 		if c.err = c.ctx.Err(); c.err != nil {
 			return false
 		}
 		if !c.hasSeries {
-			if c.exhausted || !c.advanceSeries() {
-				return false
-			}
+			return false
 		}
 		if c.err = c.readFingerprint(); c.err != nil {
 			return false
@@ -121,28 +125,32 @@ func (c *fileChunkCursor) advanceSeries() bool {
 		if c.err = c.ctx.Err(); c.err != nil {
 			return false
 		}
-		if !c.firstPostingReady && !c.postings.Next() {
+		if !c.postings.Next() {
 			c.err = c.postings.Err()
-			c.exhausted = true
 			return false
 		}
-		c.firstPostingReady = false
-		fp, err := c.scan.SeriesFingerprint(c.postings.At())
-		if err != nil {
-			c.err = err
+		if c.err = c.readLookahead(); c.err != nil {
 			return false
 		}
-		if c.fpFilter == nil || c.fpFilter.Match(model.Fingerprint(fp)) {
-			c.lookaheadFP, c.hasSeries = fp, true
+		if c.hasSeries {
 			return true
 		}
 	}
 }
 
+func (c *fileChunkCursor) readLookahead() error {
+	fp, err := c.scan.SeriesFingerprint(c.postings.At())
+	if err != nil {
+		return err
+	}
+	c.lookaheadFP = fp
+	c.hasSeries = c.fpFilter == nil || c.fpFilter.Match(model.Fingerprint(fp))
+	return nil
+}
+
 func (c *fileChunkCursor) readFingerprint() error {
 	c.fp = c.lookaheadFP
-	c.chunks = c.chunks[:0]
-	c.next = 0
+	chunks := c.chunkBuffer
 	var seriesLabels *labels.Labels
 	if c.filterer != nil {
 		seriesLabels = &c.labels
@@ -150,46 +158,41 @@ func (c *fileChunkCursor) readFingerprint() error {
 	// Series sharing a fingerprint can have overlapping chunk lists. Keep
 	// their lists until the fingerprint changes, then merge them in order.
 	for {
-		var extra []index.ChunkMeta
-		dst := &c.chunks
-		if len(c.chunks) > 0 {
-			dst = &extra
-		}
-		if _, err := c.scan.Series(c.postings.At(), c.from, c.through, seriesLabels, dst); err != nil {
+		if _, err := c.scan.Series(c.postings.At(), c.from, c.through, seriesLabels, &chunks); err != nil {
 			return err
 		}
 		if c.filterer != nil && c.filterer.ShouldFilter(c.labels) {
-			*dst = (*dst)[:0]
+			chunks = chunks[:0]
 		}
-		if len(extra) > 0 {
-			if len(c.lists) == 0 {
-				c.lists = append(c.lists, chunkList{chunks: c.chunks})
-			}
-			c.lists = append(c.lists, chunkList{chunks: extra, order: len(c.lists)})
+		if len(chunks) > 0 {
+			c.lists = append(c.lists, chunkList{chunks: chunks, order: len(c.lists)})
+			chunks = nil
 		}
 		if !c.advanceSeries() || c.lookaheadFP != c.fp {
 			break
 		}
 	}
 	if len(c.lists) > 0 {
-		c.next = len(c.chunks)
-		heap.Init(&c.lists)
+		// Save the first list's backing array before heap.Init reorders the lists.
+		chunks = c.lists[0].chunks
+		if len(c.lists) > 1 {
+			heap.Init(&c.lists)
+		}
 	}
+	c.chunkBuffer = chunks[:0]
 	return c.err
 }
 
 func (c *fileChunkCursor) At() logproto.ChunkRefWithSizingInfo {
 	meta := c.current
 	return logproto.ChunkRefWithSizingInfo{
-		ChunkRef: logproto.ChunkRef{
-			Fingerprint: c.fp,
-			UserID:      c.tenant,
-			From:        meta.From(),
-			Through:     meta.Through(),
-			Checksum:    meta.Checksum,
-		},
-		KB:      meta.KB,
-		Entries: meta.Entries,
+		Fingerprint: c.fp,
+		UserID:      c.tenant,
+		From:        meta.From(),
+		Through:     meta.Through(),
+		Checksum:    meta.Checksum,
+		KB:          meta.KB,
+		Entries:     meta.Entries,
 	}
 }
 
@@ -201,7 +204,7 @@ func (c *fileChunkCursor) Close() error {
 	}
 	err := c.scan.Close()
 	c.file.releaseCursor()
-	c.file, c.scan, c.postings, c.chunks = nil, nil, nil, nil
+	c.file, c.scan, c.postings, c.chunkBuffer = nil, nil, nil, nil
 	c.lists = nil
 	return err
 }

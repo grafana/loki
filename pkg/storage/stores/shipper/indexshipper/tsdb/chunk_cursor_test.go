@@ -67,6 +67,13 @@ func testFileChunkCursorSurvivesIndexRemoval(t *testing.T, opts index.ReaderOpti
 	require.Empty(t, empty)
 	require.Zero(t, file.leases)
 
+	// The sampled postings range includes candidates, but their fingerprints all fall in shard 0.
+	noMatch, err := common.openChunkCursors(t.Context(), "synthetic-a", 15, 45, index.NewShard(1, 2))
+	t.Cleanup(func() { require.NoError(t, sharding.CloseChunkCursors(noMatch)) })
+	require.NoError(t, err)
+	require.Empty(t, noMatch)
+	require.Zero(t, file.leases)
+
 	gap, err := common.openChunkCursors(t.Context(), "synthetic-a", 21, 29, nil,
 		labels.MustNewMatcher(labels.MatchEqual, "instance", "two"),
 		labels.MustNewMatcher(labels.MatchEqual, "variant", ""),
@@ -75,10 +82,10 @@ func testFileChunkCursorSurvivesIndexRemoval(t *testing.T, opts index.ReaderOpti
 	require.Len(t, gap, 1)
 	t.Cleanup(func() { require.NoError(t, sharding.CloseChunkCursors(gap)) })
 	gapCursor := gap[0].(*fileChunkCursor)
-	require.Zero(t, cap(gapCursor.chunks))
+	require.Zero(t, cap(gapCursor.chunkBuffer))
 	require.False(t, gapCursor.Next())
 	require.NoError(t, gapCursor.Err())
-	require.Zero(t, cap(gapCursor.chunks))
+	require.Zero(t, cap(gapCursor.chunkBuffer))
 	require.NoError(t, gapCursor.Close())
 
 	cursors, err := client.OpenChunkCursors(t.Context(), "synthetic-a", 15, 45, labels.MustNewMatcher(labels.MatchEqual, "app", "test"))

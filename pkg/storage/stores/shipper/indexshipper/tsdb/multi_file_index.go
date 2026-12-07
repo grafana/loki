@@ -422,6 +422,10 @@ func (i *MultiIndex) openChunkCursors(ctx context.Context, userID string, from, 
 	var mu sync.Mutex
 	var cursors []sharding.ChunkCursor
 	err := i.forMatchingIndices(ctx, from, through, filter, func(_ context.Context, idx Index) error {
+		// For shipped indexes, the index-set read lock covers opening the
+		// cursors. Each cursor keeps its file alive after the lock is released,
+		// so resync can remove cached files while the merge still reads them.
+		//
 		// The iterator may cancel its worker context once all callbacks finish.
 		// The cursor reads using the request context after iteration returns.
 		opened, err := idx.openChunkCursors(ctx, userID, from, through, filter, matchers...)

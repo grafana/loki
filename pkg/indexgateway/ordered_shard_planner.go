@@ -12,8 +12,8 @@ import (
 )
 
 type cursorChunk struct {
-	file int
-	ref  logproto.ChunkRefWithSizingInfo
+	cursorIndex int
+	ref         logproto.ChunkRefWithSizingInfo
 }
 
 type chunkMergeHeap []cursorChunk
@@ -29,13 +29,13 @@ func (h *chunkMergeHeap) Pop() any {
 	return x
 }
 
-func chunkAt(file int, cursor sharding.ChunkCursor) cursorChunk {
-	return cursorChunk{file: file, ref: cursor.At()}
-}
-
-// planShardsFromCursors takes ownership of cursors and merges one chunk from
-// each active file at a time. Each cursor holds the chunk lists for one
-// fingerprint. The planner needs only the last key to deduplicate exact refs.
+// planShardsFromCursors takes ownership of the cursors and merges their ordered
+// chunk refs. Each cursor walks all matching chunks in one index file and
+// buffers decoded chunk lists for one fingerprint at a time. The merge heap
+// holds one ref from each active cursor. After consuming the smallest ref, the
+// planner advances the cursor that supplied it. Duplicate chunk refs are
+// adjacent in the merged order, so the planner only needs to remember the last
+// chunk ref it saw.
 func planShardsFromCursors(ctx context.Context, req *logproto.ShardsRequest, precompute bool, cursors []sharding.ChunkCursor) (resp *logproto.ShardsResponse, err error) {
 	defer func() {
 		if closeErr := sharding.CloseChunkCursors(cursors); closeErr != nil {
@@ -47,7 +47,7 @@ func planShardsFromCursors(ctx context.Context, req *logproto.ShardsRequest, pre
 		h := make(chunkMergeHeap, 0, len(cursors))
 		for i, cursor := range cursors {
 			if cursor.Next() {
-				h = append(h, chunkAt(i, cursor))
+				h = append(h, cursorChunk{cursorIndex: i, ref: cursor.At()})
 				continue
 			}
 			if err := cursor.Err(); err != nil {
@@ -75,15 +75,15 @@ func planShardsFromCursors(ctx context.Context, req *logproto.ShardsRequest, pre
 				}
 				last, haveLast = head.ref.ChunkRef, true
 			}
-			cursor := cursors[head.file]
+			cursor := cursors[head.cursorIndex]
 			if cursor.Next() {
-				h[0] = chunkAt(head.file, cursor)
+				h[0].ref = cursor.At()
 				heap.Fix(&h, 0)
 			} else {
 				if err := cursor.Err(); err != nil {
 					return err
 				}
-				cursors[head.file] = nil
+				cursors[head.cursorIndex] = nil
 				if err := cursor.Close(); err != nil {
 					return err
 				}
@@ -98,7 +98,10 @@ func planShardResponse(ctx context.Context, req *logproto.ShardsRequest, precomp
 	resp := &logproto.ShardsResponse{}
 	acc := sharding.NewShardAccumulator(req.TargetBytesPerShard)
 	var current sharding.SizedFP
-	// With precompute enabled, the response owns every unique chunk reference.
+	// With precompute enabled, the response retains every unique chunk ref, so
+	// memory for these refs grows with the total number of matching chunks.
+	// TODO: Send precomputed refs in batches over the GetShards stream so the
+	// gateway can release refs after sending each batch.
 	var precomputed []*logproto.ChunkRef
 	err := walk(func(ref logproto.ChunkRefWithSizingInfo) error {
 		if err := ctx.Err(); err != nil {
