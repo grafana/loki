@@ -2551,7 +2551,7 @@ func TestNewObjectMetastore(t *testing.T) {
 			WithTOCResolverCache(newTestMetadataCache(mock, 0)))
 		m.tocResolver.now = clock.Now
 
-		entries, err := m.listObjects(ctx, tocPath, timestampScalar(tocTestWindow), timestampScalar(tocTestWindow.Add(time.Hour)))
+		entries, err := m.listObjects(ctx, tocPath, tocTestWindow, tocTestWindow.Add(time.Hour))
 		require.NoError(t, err)
 		require.Len(t, entries, 1)
 		require.Equal(t, 1, bucket.reads(IndexStoragePrefix+"/"+tocPath))

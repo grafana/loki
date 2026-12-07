@@ -12,8 +12,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/apache/arrow-go/v18/arrow"
-	"github.com/apache/arrow-go/v18/arrow/scalar"
 	"github.com/go-kit/log"
 	"github.com/go-kit/log/level"
 	"github.com/grafana/dskit/services"
@@ -347,14 +345,11 @@ func (m *ObjectMetastore) listObjectsFromTables(ctx context.Context, tablePaths 
 	objects := make([][]IndexEntry, len(tablePaths))
 	g, ctx := errgroup.WithContext(ctx)
 
-	sStart := scalar.NewTimestampScalar(arrow.Timestamp(start.UnixNano()), arrow.FixedWidthTypes.Timestamp_ns)
-	sEnd := scalar.NewTimestampScalar(arrow.Timestamp(end.UnixNano()), arrow.FixedWidthTypes.Timestamp_ns)
-
 	for i, path := range tablePaths {
 		g.Go(func() error {
 			var err error
 			// A missing ToC means the window holds no data, so listObjects returns no entries and no error.
-			objects[i], err = m.listObjects(ctx, path, sStart, sEnd)
+			objects[i], err = m.listObjects(ctx, path, start, end)
 			if err != nil {
 				return fmt.Errorf("listing objects from metastore %s: %w", path, err)
 			}
@@ -369,9 +364,9 @@ func (m *ObjectMetastore) listObjectsFromTables(ctx context.Context, tablePaths 
 	return dedupeAndSortEntries(objects), nil
 }
 
-// listObjects returns the entries of the ToC at path that overlap [sStart, sEnd] and belong to the tenant in ctx. A
+// listObjects returns the entries of the ToC at path that overlap [start, end] and belong to the tenant in ctx. A
 // missing ToC yields no entries.
-func (m *ObjectMetastore) listObjects(ctx context.Context, path string, sStart, sEnd *scalar.Timestamp) ([]IndexEntry, error) {
+func (m *ObjectMetastore) listObjects(ctx context.Context, path string, start, end time.Time) ([]IndexEntry, error) {
 	data, err := m.tocResolver.ReadTOC(ctx, path)
 	if err != nil {
 		return nil, err
@@ -388,7 +383,7 @@ func (m *ObjectMetastore) listObjects(ctx context.Context, path string, sStart, 
 	}
 	var entries []IndexEntry
 
-	err = forEachIndexPointer(ctx, object, sStart, sEnd, func(indexPointer indexpointers.IndexPointer) {
+	err = forEachIndexPointer(ctx, object, start, end, func(indexPointer indexpointers.IndexPointer) {
 		entries = append(entries, IndexEntry{
 			Path:                indexPointer.Path,
 			Start:               indexPointer.StartTs,

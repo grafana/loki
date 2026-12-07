@@ -12,8 +12,6 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/apache/arrow-go/v18/arrow"
-	"github.com/apache/arrow-go/v18/arrow/scalar"
 	"github.com/go-kit/log"
 	"github.com/grafana/dskit/services"
 	"github.com/grafana/dskit/user"
@@ -1306,13 +1304,13 @@ func TestObjectMetastore_listObjects(t *testing.T) {
 	}
 
 	t.Run("returns no entries and no error when the ToC does not exist", func(t *testing.T) {
-		entries, err := newMetastore(t, nil).listObjects(ctx, path, timestampScalar(tocTestWindow), timestampScalar(tocTestWindow.Add(12*time.Hour)))
+		entries, err := newMetastore(t, nil).listObjects(ctx, path, tocTestWindow, tocTestWindow.Add(12*time.Hour))
 		require.NoError(t, err)
 		require.Empty(t, entries)
 	})
 
 	t.Run("returns an error when the object is not a data object", func(t *testing.T) {
-		_, err := newMetastore(t, []byte("not a ToC")).listObjects(ctx, path, timestampScalar(tocTestWindow), timestampScalar(tocTestWindow.Add(12*time.Hour)))
+		_, err := newMetastore(t, []byte("not a ToC")).listObjects(ctx, path, tocTestWindow, tocTestWindow.Add(12*time.Hour))
 		require.EqualError(t, err, `getting object from reader: reading metadata: reading header: scanning header: unexpected magic: got="not " want="DOBJ"`)
 	})
 
@@ -1322,8 +1320,8 @@ func TestObjectMetastore_listObjects(t *testing.T) {
 			writer = newTableOfContentsWriter(t, NewIndexBucket(bucket))
 			clock  = newTestClock()
 			m      = NewObjectMetastore(bucket, Config{TOCResolver: testResolverConfig()}, nil, prometheus.NewRegistry())
-			start  = timestampScalar(tocTestWindow)
-			end    = timestampScalar(tocTestWindow.Add(12 * time.Hour))
+			start  = tocTestWindow
+			end    = tocTestWindow.Add(12 * time.Hour)
 		)
 		m.tocResolver.now = clock.Now
 
@@ -1608,10 +1606,6 @@ func newTOCBytes(t *testing.T, tenant string, pointers ...indexpointers.IndexPoi
 	data, err := io.ReadAll(rc)
 	require.NoError(t, err)
 	return data
-}
-
-func timestampScalar(t time.Time) *scalar.Timestamp {
-	return scalar.NewTimestampScalar(arrow.Timestamp(t.UnixNano()), arrow.FixedWidthTypes.Timestamp_ns)
 }
 
 // testResolverConfig returns an enabled config with the default intervals and a 1 MiB size limit.
