@@ -3,6 +3,7 @@ package metastore
 import (
 	"errors"
 	"sort"
+	"unsafe"
 
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/postings"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/streams"
@@ -24,6 +25,20 @@ var ErrCorruptIndex = errors.New("corrupt index")
 // the scan.
 type selectorSectionMatches []selectorSectionMatch
 
+// sizeBytes estimates the memory that the matches hold, including the slice header.
+func (s selectorSectionMatches) sizeBytes() int64 {
+	size := int64(unsafe.Sizeof(s))
+
+	// The slots after the last match hold no match, so no match counts them.
+	spareMatches := int64(cap(s) - len(s))
+	size += spareMatches * int64(unsafe.Sizeof(selectorSectionMatch{}))
+
+	for i := range s {
+		size += s[i].sizeBytes()
+	}
+	return size
+}
+
 // selectorSectionMatch is the match of a stream selector in one logs section.
 type selectorSectionMatch struct {
 	// section is the logs section of the match.
@@ -34,6 +49,21 @@ type selectorSectionMatch struct {
 
 	// timeTerms has one term for each time range of each matcher or filter in this logs section.
 	timeTerms []matcherTimeTerm
+}
+
+// sizeBytes estimates the memory that the match holds, including the match itself. It does not
+// count the string of the object path, which the sections of one object share.
+func (m *selectorSectionMatch) sizeBytes() int64 {
+	size := int64(unsafe.Sizeof(*m)) + int64(m.streams.BytesSize())
+
+	// The slots after the last term hold no term, so no term counts them.
+	spareTerms := int64(cap(m.timeTerms) - len(m.timeTerms))
+	size += spareTerms * int64(unsafe.Sizeof(matcherTimeTerm{}))
+
+	for i := range m.timeTerms {
+		size += m.timeTerms[i].sizeBytes()
+	}
+	return size
 }
 
 // matcherTimeTerm is what the label rows of one matcher or filter add to a logs section, for one
@@ -48,6 +78,11 @@ type matcherTimeTerm struct {
 	// keptStreams has the streams that a term keeps when keepsAllStreams is false. They are a subset
 	// of the streams of the section, and can be empty.
 	keptStreams memory.Bitmap
+}
+
+// sizeBytes estimates the memory that the term holds, including the term itself.
+func (t *matcherTimeTerm) sizeBytes() int64 {
+	return int64(unsafe.Sizeof(*t)) + int64(t.keptStreams.BytesSize())
 }
 
 // streamsInTimeWindow returns the streams of the section that the time window keeps. It also
@@ -118,6 +153,36 @@ type bucketedSelectorSectionMatches struct {
 	// byBucket has one element for each bucket of the layout. A bucket where no section matches
 	// holds the zero value.
 	byBucket []selectorSectionMatches
+}
+
+// newEmptyBucketedSelectorSectionMatches returns matches without any section, for index objects
+// that have no postings section to scan. It has one shard bucket, because the index objects record
+// no layout.
+func newEmptyBucketedSelectorSectionMatches() *bucketedSelectorSectionMatches {
+	return &bucketedSelectorSectionMatches{byBucket: make([]selectorSectionMatches, 1)}
+}
+
+// sizeBytes estimates the memory that m holds. It counts the string of an object path once, because
+// the sections of one object share it.
+func (m *bucketedSelectorSectionMatches) sizeBytes() int64 {
+	size := int64(unsafe.Sizeof(*m))
+
+	// The slots after the last bucket hold no bucket, so no bucket counts them.
+	spareBuckets := int64(cap(m.byBucket) - len(m.byBucket))
+	size += spareBuckets * int64(unsafe.Sizeof(selectorSectionMatches{}))
+
+	objectPaths := make(map[string]struct{})
+	for _, bucket := range m.byBucket {
+		size += bucket.sizeBytes()
+		for i := range bucket {
+			objectPath := bucket[i].section.ObjectPath
+			if _, ok := objectPaths[objectPath]; !ok {
+				objectPaths[objectPath] = struct{}{}
+				size += int64(len(objectPath))
+			}
+		}
+	}
+	return size
 }
 
 // sectionStreams returns the sections that a request keeps. A nil hashRange covers every shard
