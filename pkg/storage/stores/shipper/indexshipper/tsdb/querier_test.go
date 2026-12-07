@@ -3,8 +3,13 @@ package tsdb
 import (
 	"context"
 	"errors"
+	"io"
 	"math"
+	"os"
+	"path/filepath"
+	"syscall"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/go-kit/log"
@@ -13,7 +18,13 @@ import (
 	"github.com/prometheus/prometheus/model/labels"
 	"github.com/stretchr/testify/require"
 
+	"github.com/grafana/loki/v3/pkg/logproto"
 	"github.com/grafana/loki/v3/pkg/logql/syntax"
+	"github.com/grafana/loki/v3/pkg/storage/chunk"
+	"github.com/grafana/loki/v3/pkg/storage/chunk/client/local"
+	"github.com/grafana/loki/v3/pkg/storage/stores/shipper/indexshipper/downloads"
+	shipperindex "github.com/grafana/loki/v3/pkg/storage/stores/shipper/indexshipper/index"
+	"github.com/grafana/loki/v3/pkg/storage/stores/shipper/indexshipper/storage"
 	"github.com/grafana/loki/v3/pkg/storage/stores/shipper/indexshipper/tsdb/index"
 )
 
@@ -131,6 +142,85 @@ func TestQueryIndex(t *testing.T) {
 	mint, maxt := reader.Bounds()
 	require.Equal(t, int64(1), mint)
 	require.Equal(t, int64(50), maxt)
+}
+
+func TestIndexClient_RejectsIncompleteChunkRefsAfterFailedSync(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+	objectClient, err := local.NewFSObjectClient(local.FSConfig{Directory: filepath.Join(dir, "objects")})
+	require.NoError(t, err)
+	objectStorage := storage.NewIndexStorageClient(objectClient, "")
+	t.Cleanup(objectStorage.Stop)
+
+	const tableName, userID = "index_0", "tenant"
+	stream := labels.FromStrings("app", "test")
+	fingerprint := labels.StableHash(stream)
+	cached := logproto.ChunkRef{UserID: userID, Fingerprint: fingerprint, From: 1, Through: 2, Checksum: 1}
+	newlyShipped := logproto.ChunkRef{UserID: userID, Fingerprint: fingerprint, From: 1, Through: 2, Checksum: 2}
+	ship := func(ref logproto.ChunkRef) string {
+		t.Helper()
+		file := BuildIndex(t, dir, []LoadableSeries{{
+			Labels: stream,
+			Chunks: []index.ChunkMeta{{MinTime: int64(ref.From), MaxTime: int64(ref.Through), Checksum: ref.Checksum}},
+		}})
+		require.NoError(t, file.Close())
+		f, err := os.Open(file.Path())
+		require.NoError(t, err)
+		defer func() { require.NoError(t, f.Close()) }()
+		name := filepath.Base(file.Path())
+		require.NoError(t, objectStorage.PutUserFile(ctx, tableName, userID, name, f))
+		return name
+	}
+	ship(cached)
+
+	source := &mockFailingIndexSet{IndexSet: storage.NewIndexSet(objectStorage, true)}
+	logger := log.NewNopLogger()
+	indexSet, err := downloads.NewIndexSet(tableName, userID, filepath.Join(dir, "cache"), source,
+		func(path string) (shipperindex.Index, error) {
+			return OpenShippableTSDB(path, index.MmapOptions{})
+		}, logger, time.Minute)
+	require.NoError(t, err)
+	t.Cleanup(indexSet.Close)
+	require.NoError(t, indexSet.Init(true, logger))
+
+	indices := NewMultiIndex(indexIterFunc(func(visit func(context.Context, Index) error) error {
+		return indexSet.ForEachConcurrent(ctx, func(_ bool, file shipperindex.Index) error {
+			return visit(ctx, file.(Index))
+		})
+	}))
+	reader := NewIndexClient(indices, DefaultIndexClientOptions(), &zeroValueLimits{})
+	predicate := chunk.NewPredicate([]*labels.Matcher{labels.MustNewMatcher(labels.MatchEqual, "app", "test")}, nil)
+
+	refs, err := reader.GetChunkRefs(ctx, userID, cached.From, cached.Through, predicate)
+	require.NoError(t, err)
+	require.Equal(t, []logproto.ChunkRef{cached}, refs)
+
+	// Publish another chunk for the same time range after warming the cache.
+	source.failedFile = ship(newlyShipped)
+	objectStorage.RefreshIndexTableCache(ctx, tableName)
+	require.ErrorIs(t, indexSet.Sync(ctx), syscall.ENOSPC)
+
+	refs, err = reader.GetChunkRefs(ctx, userID, cached.From, cached.Through, predicate)
+	require.ErrorIs(t, err, syscall.ENOSPC, "lookup returned chunk refs %+v", refs)
+	require.Empty(t, refs)
+
+	source.failedFile = ""
+	require.NoError(t, indexSet.Sync(ctx))
+	refs, err = reader.GetChunkRefs(ctx, userID, cached.From, cached.Through, predicate)
+	require.NoError(t, err)
+	require.ElementsMatch(t, []logproto.ChunkRef{cached, newlyShipped}, refs)
+}
+
+type mockFailingIndexSet struct {
+	storage.IndexSet
+	failedFile string
+}
+
+func (s *mockFailingIndexSet) GetFile(ctx context.Context, tableName, userID, fileName string) (io.ReadCloser, error) {
+	if fileName == s.failedFile {
+		return io.NopCloser(iotest.ErrReader(syscall.ENOSPC)), nil
+	}
+	return s.IndexSet.GetFile(ctx, tableName, userID, fileName)
 }
 
 // closeTrackingReader wraps every postings list its reader hands out, to
