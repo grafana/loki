@@ -27,3 +27,6 @@ A clear and concise description of what you expected to happen.
 
 **Screenshots, Alloy config, or terminal output**
 If applicable, add any output to help explain your problem.
+
+**Profiling data**
+If your issue involves high CPU usage, high memory consumption, OOMs, or slow performance, attach Go `pprof` profiles (for example, `cpu`, `heap`, or `goroutine`) from the affected Loki component(s) and specify which component was profiled. See [Capture Go pprof profiles](https://grafana.com/docs/loki/latest/operations/troubleshooting/troubleshoot-profiling/) for instructions.

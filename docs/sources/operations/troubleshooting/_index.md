@@ -15,3 +15,4 @@ The section provides information to help you troubleshoot issues with Grafana Lo
 * [Troubleshoot Logs Drilldown](https://grafana.com/docs/loki/<LOKI_VERSION>/operations/troubleshooting/troubleshoot-drilldown/)
 * [Troubleshoot querying (read)](https://grafana.com/docs/loki/<LOKI_VERSION>/operations/troubleshooting/troubleshoot-query/)
 * [Troubleshoot the Full-Text Index](https://grafana.com/docs/loki/<LOKI_VERSION>/operations/troubleshooting/troubleshoot-full-text-index/)
+* [Capture Go pprof profiles](https://grafana.com/docs/loki/<LOKI_VERSION>/operations/troubleshooting/troubleshoot-profiling/)
