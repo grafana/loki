@@ -62,9 +62,9 @@ var (
 	// arguments fails the same way. An example is a request without a stream matcher.
 	ErrInvalidRequest = errors.New("invalid request")
 
-	// errDifferentSectionStatistics is the error of a lookup that finds one section described by more
-	// than one index object, with different statistics.
-	errDifferentSectionStatistics = errors.New("the same section was found in multiple index objects with different statistics")
+	// errDifferentSectionStreams is the error of a lookup that finds one section described by more
+	// than one index object, with different streams.
+	errDifferentSectionStreams = errors.New("the same section was found in multiple index objects with different streams")
 )
 
 // ObjectMetastoreOption customizes an ObjectMetastore.
@@ -121,8 +121,6 @@ type DataobjSectionDescriptor struct {
 	SectionKey
 
 	StreamIDs []int64
-	RowCount  int
-	Size      int64
 	Start     time.Time
 	End       time.Time
 }
@@ -177,8 +175,7 @@ func (d DataobjSectionDescriptors) StreamIDs() []int64 {
 // Each descriptor lists the streams of its section in ascending order. Its Start and End are the
 // time range of the result, which can be narrower than the section.
 //
-// A timestamp of 0 means unknown. Start or End is then the Unix epoch. RowCount and Size stay
-// zero, because the postings sections report neither.
+// A timestamp of 0 means unknown. Start or End is then the Unix epoch.
 //
 // It does not merge the results of one section. A result with no stream gives a descriptor with no
 // stream ID.
@@ -203,13 +200,9 @@ func newSectionDescriptors(results []SectionStreams) DataobjSectionDescriptors {
 	return descriptors
 }
 
-// sameStreamAndStatistics reports whether two descriptors of one section have the same streams,
-// row count and size.
-func (d *DataobjSectionDescriptor) sameStreamAndStatistics(other *DataobjSectionDescriptor) bool {
-	// The postings flow reports no row count and no size, so it skips a zero value.
-	return slices.Equal(sortedIDs(d.StreamIDs), sortedIDs(other.StreamIDs)) &&
-		(d.RowCount == 0 || other.RowCount == 0 || d.RowCount == other.RowCount) &&
-		(d.Size == 0 || other.Size == 0 || d.Size == other.Size)
+// sameStreams reports whether two descriptors of one section list the same streams.
+func (d *DataobjSectionDescriptor) sameStreams(other *DataobjSectionDescriptor) bool {
+	return slices.Equal(sortedIDs(d.StreamIDs), sortedIDs(other.StreamIDs))
 }
 
 // DataobjSectionDescriptorWithIndex is a section descriptor with the index run that listed
