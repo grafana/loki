@@ -11,15 +11,78 @@ import (
 
 	"github.com/grafana/loki/v3/pkg/logline/hintprovider"
 	"github.com/grafana/loki/v3/pkg/logproto"
+	"github.com/grafana/loki/v3/pkg/logql/syntax"
 	"github.com/grafana/loki/v3/pkg/querier/queryrange"
 	"github.com/grafana/loki/v3/pkg/querier/queryrange/queryrangebase"
+	"github.com/grafana/loki/v3/pkg/util/httpreq"
 )
 
-const hintedStatsBytes = uint64(42)
+const (
+	hintedStatsBytes = uint64(42)
+	filteredQuery    = `{app="api"} |= "timeout"`
+	selectorQuery    = `{app="api"}`
+)
 
-func TestIndexStats_RefinesOnlyWhenLiveAndLargeEnough(t *testing.T) {
+func TestIndexStats_PassesThroughUnchanged(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Millisecond)
+
+	tests := []struct {
+		name         string
+		query        string
+		mode         Mode
+		requireOptIn bool
+		dryRun       bool
+		ctx          context.Context
+		// wantErr is set when the queriers reject the query, as they do for
+		// anything but a bare selector.
+		wantErr bool
+	}{
+		{name: "dry-run", query: filteredQuery, dryRun: true, wantErr: true},
+		{name: "tenant mode off", query: filteredQuery, mode: ModeOff, wantErr: true},
+		{name: "header off", query: filteredQuery, ctx: testTenantContextWithForceDisable(), wantErr: true},
+		{name: "opt-in required and no header", query: filteredQuery, requireOptIn: true, wantErr: true},
+		{name: "bare selector", query: selectorQuery},
+		{name: "metric query", query: `count_over_time({app="api"} |= "timeout" [5m])`, wantErr: true},
+		{name: "unparseable query", query: `???`, wantErr: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			hp := &mockHintProvider{hints: &hintprovider.Hints{}}
+			stats := &recordingStatsHandler{plainBytes: 5000, hintedBytes: hintedStatsBytes}
+			handler := prefetchMiddlewareForTest(hp, Config{
+				NgramLength:          6,
+				QueryIngestersWithin: 3 * time.Hour,
+				HintTimeout:          time.Second,
+				DryRun:               tt.dryRun,
+				RequireOptInHeader:   tt.requireOptIn,
+			}, mockLimits{
+				modes:                map[string]Mode{"test": tt.mode},
+				defaultMinQueryBytes: 1000,
+			}, newTestMetrics(), nil).Wrap(stats)
+
+			ctx := tt.ctx
+			if ctx == nil {
+				ctx = testTenantContext()
+			}
+			resp, err := handler.Do(ctx, indexStatsRequest(tt.query, now.Add(-24*time.Hour), now.Add(-4*time.Hour)))
+			if tt.wantErr {
+				require.Error(t, err)
+			} else {
+				require.NoError(t, err)
+				require.Equal(t, uint64(5000), resp.(*queryrange.IndexStatsResponse).Response.Bytes)
+			}
+			require.Equal(t, 0, hp.Calls())
+			require.Len(t, stats.reqs, 1)
+			require.Equal(t, tt.query, stats.reqs[0].Matchers)
+			require.Nil(t, stats.reqs[0].HintRanges)
+		})
+	}
+}
+
+func TestIndexStats_RefinesOnlyWhenLargeEnough(t *testing.T) {
 	// Index stats bounds are milliseconds, so a hint has to use the same
-	// precision to cover a request exactly.
+	// precision to match a request exactly.
 	now := time.Now().UTC().Truncate(time.Millisecond)
 	from := now.Add(-24 * time.Hour)
 	through := now.Add(-4 * time.Hour)
@@ -33,9 +96,7 @@ func TestIndexStats_RefinesOnlyWhenLiveAndLargeEnough(t *testing.T) {
 		query          string
 		bytes          uint64
 		threshold      int64
-		mode           Mode
 		requireOptIn   bool
-		dryRun         bool
 		ctx            context.Context
 		hints          *hintprovider.Hints
 		hintErr        error
@@ -101,66 +162,8 @@ func TestIndexStats_RefinesOnlyWhenLiveAndLargeEnough(t *testing.T) {
 			wantBytes:      hintedStatsBytes,
 		},
 		{
-			name:           "dry-run",
-			bytes:          5000,
-			threshold:      1000,
-			dryRun:         true,
-			wantStatsCalls: 1,
-			wantBytes:      5000,
-		},
-		{
-			name:           "tenant mode off",
-			bytes:          5000,
-			threshold:      1000,
-			mode:           ModeOff,
-			wantStatsCalls: 1,
-			wantBytes:      5000,
-		},
-		{
-			name:           "header off",
-			bytes:          5000,
-			threshold:      1000,
-			ctx:            testTenantContextWithForceDisable(),
-			wantStatsCalls: 1,
-			wantBytes:      5000,
-		},
-		{
-			name:           "opt-in required and no header",
-			bytes:          5000,
-			threshold:      1000,
-			requireOptIn:   true,
-			wantStatsCalls: 1,
-			wantBytes:      5000,
-		},
-		{
-			name:           "selector without a line filter",
-			query:          `{app="api"}`,
-			bytes:          5000,
-			threshold:      1000,
-			wantStatsCalls: 1,
-			wantBytes:      5000,
-		},
-		{
-			name:           "wrapped absent_over_time",
-			query:          `sum(absent_over_time({app="api"} |= "timeout" [5m]))`,
-			bytes:          5000,
-			threshold:      1000,
-			wantStatsCalls: 1,
-			wantBytes:      5000,
-		},
-		{
-			name:           "metric query live mode would narrow",
-			query:          `count_over_time({app="api"} |= "timeout" [5m])`,
-			bytes:          5000,
-			threshold:      1000,
-			hints:          partial,
-			wantHintCalls:  1,
-			wantStatsCalls: 2,
-			wantBytes:      hintedStatsBytes,
-		},
-		{
-			name:           "unparseable query",
-			query:          `???`,
+			name:           "pipeline live mode would not narrow",
+			query:          `{app="api"} | json`,
 			bytes:          5000,
 			threshold:      1000,
 			wantStatsCalls: 1,
@@ -189,14 +192,6 @@ func TestIndexStats_RefinesOnlyWhenLiveAndLargeEnough(t *testing.T) {
 			bytes:          5000,
 			threshold:      1000,
 			hintErr:        hintprovider.ErrUnconstrained,
-			wantHintCalls:  1,
-			wantStatsCalls: 1,
-			wantBytes:      5000,
-		},
-		{
-			name:           "nil hints",
-			bytes:          5000,
-			threshold:      1000,
 			wantHintCalls:  1,
 			wantStatsCalls: 1,
 			wantBytes:      5000,
@@ -231,21 +226,12 @@ func TestIndexStats_RefinesOnlyWhenLiveAndLargeEnough(t *testing.T) {
 			wantBytes:      5000,
 		},
 		{
-			name:           "hints cover the stored range",
-			bytes:          5000,
-			threshold:      1000,
-			hints:          &hintprovider.Hints{TimeRanges: []hintprovider.HintTimeRange{{Start: from, End: through}}},
-			wantHintCalls:  1,
-			wantStatsCalls: 1,
-			wantBytes:      5000,
-		},
-		{
 			name:      "unset ngram length lets the provider decide",
 			bytes:     5000,
 			threshold: 1000,
-			// A selector without a filter is unsupported once n-grams are
+			// A pipeline without a line filter is unsupported once n-grams are
 			// configured. With the length unset, the provider's result is used.
-			query:          `{app="api"}`,
+			query:          `{app="api"} | json`,
 			ngramLength:    -1,
 			hints:          partial,
 			wantHintCalls:  1,
@@ -258,7 +244,7 @@ func TestIndexStats_RefinesOnlyWhenLiveAndLargeEnough(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			query := tt.query
 			if query == "" {
-				query = `{app="api"} |= "timeout"`
+				query = filteredQuery
 			}
 			reqFrom, reqThrough := from, through
 			if !tt.from.IsZero() {
@@ -278,12 +264,8 @@ func TestIndexStats_RefinesOnlyWhenLiveAndLargeEnough(t *testing.T) {
 				NgramLength:          ngram,
 				QueryIngestersWithin: 3 * time.Hour,
 				HintTimeout:          timeout,
-				DryRun:               tt.dryRun,
 				RequireOptInHeader:   tt.requireOptIn,
-			}, mockLimits{
-				modes:                map[string]Mode{"test": tt.mode},
-				defaultMinQueryBytes: tt.threshold,
-			}, newTestMetrics(), nil).Wrap(stats)
+			}, mockLimits{defaultMinQueryBytes: tt.threshold}, newTestMetrics(), nil).Wrap(stats)
 
 			ctx := tt.ctx
 			if ctx == nil {
@@ -295,13 +277,17 @@ func TestIndexStats_RefinesOnlyWhenLiveAndLargeEnough(t *testing.T) {
 			require.Equal(t, tt.wantBytes, resp.(*queryrange.IndexStatsResponse).Response.Bytes)
 			require.Equal(t, tt.wantHintCalls, hp.Calls())
 			require.Len(t, stats.reqs, tt.wantStatsCalls)
-			require.Nil(t, req.HintRanges)
+			for _, statsReq := range stats.reqs {
+				require.Equal(t, selectorQuery, statsReq.Matchers)
+			}
 			require.Nil(t, stats.reqs[0].HintRanges)
+			require.Equal(t, query, req.Matchers)
+			require.Nil(t, req.HintRanges)
 		})
 	}
 }
 
-func TestIndexStats_SecondCallCarriesClippedHintRanges(t *testing.T) {
+func TestIndexStats_SecondCallCarriesTheFilterHints(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Millisecond)
 	from := now.Add(-24 * time.Hour)
 	through := now.Add(-4 * time.Hour)
@@ -316,27 +302,29 @@ func TestIndexStats_SecondCallCarriesClippedHintRanges(t *testing.T) {
 
 	tests := []struct {
 		name  string
-		hints []hintprovider.HintTimeRange
+		hints *hintprovider.Hints
 		want  []logproto.HintTimeRange
 	}{
 		{
 			name:  "partial range keeps its document shard",
-			hints: []hintprovider.HintTimeRange{shard},
+			hints: &hintprovider.Hints{TimeRanges: []hintprovider.HintTimeRange{shard}},
 			want: []logproto.HintTimeRange{{
 				Start: shard.Start, End: shard.End, DocumentShard: 3, DocumentShardBits: 4,
 			}},
 		},
 		{
-			name:  "empty hints count no stored chunk",
+			// The filter skips every split of a query whose lookup finds
+			// nothing, so the queriers read no stored chunk.
+			name:  "no hints count no stored chunk",
 			hints: nil,
 			want:  []logproto.HintTimeRange{},
 		},
 		{
 			name: "pre-min-date sentinel becomes the overlap it covers",
-			hints: []hintprovider.HintTimeRange{
+			hints: &hintprovider.Hints{TimeRanges: []hintprovider.HintTimeRange{
 				{End: passthroughEnd},
 				indexed,
-			},
+			}},
 			want: []logproto.HintTimeRange{
 				{Start: from, End: passthroughEnd},
 				{Start: indexed.Start, End: indexed.End},
@@ -346,20 +334,15 @@ func TestIndexStats_SecondCallCarriesClippedHintRanges(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			hp := &mockHintProvider{hints: &hintprovider.Hints{TimeRanges: tt.hints}}
+			hp := &mockHintProvider{hints: tt.hints}
 			stats := &recordingStatsHandler{plainBytes: 5000, hintedBytes: hintedStatsBytes}
-			handler := indexStatsTestHandler(hp, stats, Config{
-				NgramLength:          6,
-				QueryIngestersWithin: 3 * time.Hour,
-				HintTimeout:          time.Second,
-			}, 1000)
+			handler := indexStatsTestHandler(hp, stats)
 
-			req := indexStatsRequest(`{app="api"} |= "timeout"`, from, through)
+			req := indexStatsRequest(filteredQuery, from, through)
 			resp, err := handler.Do(testTenantContext(), req)
 			require.NoError(t, err)
 			require.Equal(t, hintedStatsBytes, resp.(*queryrange.IndexStatsResponse).Response.Bytes)
 			require.Len(t, stats.reqs, 2)
-			require.Nil(t, stats.reqs[0].HintRanges)
 			require.NotNil(t, stats.reqs[1].HintRanges)
 			requireHintRanges(t, stats.reqs[1].HintRanges.Ranges, tt.want)
 
@@ -370,35 +353,45 @@ func TestIndexStats_SecondCallCarriesClippedHintRanges(t *testing.T) {
 	}
 }
 
-func TestIndexStats_LookupStopsAtTheIngesterCutoff(t *testing.T) {
+func TestIndexStats_IngesterWindowCountsInFull(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Millisecond)
 	from := now.Add(-24 * time.Hour)
-	// The request runs into the ingester window. Hints cover that stored part,
-	// so a second call would not change the estimate: the tripperware adds the
-	// ingester window itself.
-	hp := &mockHintProvider{hints: &hintprovider.Hints{TimeRanges: []hintprovider.HintTimeRange{{
-		Start: from,
-		End:   now,
-	}}}}
+	hint := hintprovider.HintTimeRange{Start: from.Add(time.Hour), End: from.Add(2 * time.Hour)}
+	hp := &mockHintProvider{hints: &hintprovider.Hints{TimeRanges: []hintprovider.HintTimeRange{hint}}}
 	stats := &recordingStatsHandler{plainBytes: 5000, hintedBytes: hintedStatsBytes}
-	handler := indexStatsTestHandler(hp, stats, Config{
-		NgramLength:          6,
-		QueryIngestersWithin: 3 * time.Hour,
-		HintTimeout:          time.Second,
-	}, 1000)
+	handler := indexStatsTestHandler(hp, stats)
 
-	req := indexStatsRequest(`{app="api"} |= "timeout"`, from, now)
+	req := indexStatsRequest(filteredQuery, from, now)
 	resp, err := handler.Do(testTenantContext(), req)
 	require.NoError(t, err)
-	require.Equal(t, uint64(5000), resp.(*queryrange.IndexStatsResponse).Response.Bytes)
-	require.Equal(t, 1, hp.Calls())
-	require.Len(t, stats.reqs, 1)
+	require.Equal(t, hintedStatsBytes, resp.(*queryrange.IndexStatsResponse).Response.Bytes)
 
+	// The lookup stops at the ingester cutoff.
+	cutoff := now.Add(-3 * time.Hour)
 	gotFrom, gotThrough := hp.Window()
-	cutoff := model.TimeFromUnixNano(now.Add(-3 * time.Hour).UnixNano())
 	require.Equal(t, req.From, gotFrom)
-	require.Greater(t, gotThrough, cutoff-model.Time(time.Second/time.Millisecond))
-	require.Less(t, gotThrough, cutoff+model.Time(time.Second/time.Millisecond))
+	require.WithinDuration(t, cutoff, gotThrough.Time(), time.Second)
+
+	// The filter passes the rest through, so it counts in full, also when the
+	// queriers read it from the store.
+	require.Len(t, stats.reqs, 2)
+	ranges := stats.reqs[1].HintRanges.Ranges
+	require.Len(t, ranges, 2)
+	requireHintRanges(t, ranges[:1], []logproto.HintTimeRange{{Start: hint.Start, End: hint.End}})
+	require.WithinDuration(t, cutoff, ranges[1].Start, time.Second)
+	require.True(t, ranges[1].End.Equal(now), "end: got %s want %s", ranges[1].End, now)
+}
+
+func TestIndexStats_SkipCacheHeaderReachesTheLookup(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	hp := &mockHintProvider{hints: &hintprovider.Hints{}}
+	handler := indexStatsTestHandler(hp, &recordingStatsHandler{plainBytes: 5000, hintedBytes: hintedStatsBytes})
+
+	ctx := httpreq.InjectHeader(testTenantContext(), LoglineSkipCacheHeader, "true")
+	_, err := handler.Do(ctx, indexStatsRequest(filteredQuery, now.Add(-24*time.Hour), now.Add(-4*time.Hour)))
+	require.NoError(t, err)
+	require.Equal(t, 1, hp.Calls())
+	require.True(t, hp.SawSkipCache())
 }
 
 func TestIndexStats_CanceledLookupReturnsTheCancel(t *testing.T) {
@@ -406,53 +399,27 @@ func TestIndexStats_CanceledLookupReturnsTheCancel(t *testing.T) {
 	release := make(chan struct{})
 	hp := &mockHintProvider{release: release}
 	stats := &recordingStatsHandler{plainBytes: 5000}
-	handler := indexStatsTestHandler(hp, stats, Config{
-		NgramLength:          6,
-		QueryIngestersWithin: 3 * time.Hour,
-		HintTimeout:          time.Second,
-	}, 1000)
+	handler := indexStatsTestHandler(hp, stats)
 
 	ctx, cancel := context.WithCancel(testTenantContext())
 	defer cancel()
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		for hp.Calls() == 0 {
+		// The deadline makes a lookup that never starts fail the test instead
+		// of hanging it.
+		deadline := time.Now().Add(5 * time.Second)
+		for hp.Calls() == 0 && time.Now().Before(deadline) {
 			time.Sleep(time.Millisecond)
 		}
 		cancel()
 	}()
 
-	resp, err := handler.Do(ctx, indexStatsRequest(`{app="api"} |= "timeout"`, now.Add(-24*time.Hour), now.Add(-4*time.Hour)))
+	resp, err := handler.Do(ctx, indexStatsRequest(filteredQuery, now.Add(-24*time.Hour), now.Add(-4*time.Hour)))
 	<-done
 	require.ErrorIs(t, err, context.Canceled)
 	require.Nil(t, resp)
 	require.Len(t, stats.reqs, 1)
-}
-
-func TestIndexStats_ExistingHintRangesPassThrough(t *testing.T) {
-	now := time.Now().UTC().Truncate(time.Millisecond)
-	from := now.Add(-24 * time.Hour)
-	through := now.Add(-4 * time.Hour)
-	hp := &mockHintProvider{hints: &hintprovider.Hints{TimeRanges: []hintprovider.HintTimeRange{{
-		Start: from.Add(time.Hour),
-		End:   from.Add(2 * time.Hour),
-	}}}}
-	stats := &recordingStatsHandler{plainBytes: 5000, hintedBytes: hintedStatsBytes}
-	handler := indexStatsTestHandler(hp, stats, Config{
-		NgramLength:          6,
-		QueryIngestersWithin: 3 * time.Hour,
-		HintTimeout:          time.Second,
-	}, 1000)
-
-	req := indexStatsRequest(`{app="api"} |= "timeout"`, from, through)
-	req.HintRanges = &logproto.HintTimeRanges{Ranges: []logproto.HintTimeRange{{Start: from, End: through}}}
-	resp, err := handler.Do(testTenantContext(), req)
-	require.NoError(t, err)
-	require.Equal(t, hintedStatsBytes, resp.(*queryrange.IndexStatsResponse).Response.Bytes)
-	require.Equal(t, 0, hp.Calls())
-	require.Len(t, stats.reqs, 1)
-	require.Equal(t, req.HintRanges, stats.reqs[0].HintRanges)
 }
 
 func TestIndexStats_FirstCallErrorSkipsTheLookup(t *testing.T) {
@@ -460,19 +427,17 @@ func TestIndexStats_FirstCallErrorSkipsTheLookup(t *testing.T) {
 	hp := &mockHintProvider{}
 	statsErr := errors.New("stats failed")
 	stats := &recordingStatsHandler{err: statsErr}
-	handler := indexStatsTestHandler(hp, stats, Config{
-		NgramLength:          6,
-		QueryIngestersWithin: 3 * time.Hour,
-		HintTimeout:          time.Second,
-	}, 1000)
+	handler := indexStatsTestHandler(hp, stats)
 
-	resp, err := handler.Do(testTenantContext(), indexStatsRequest(`{app="api"} |= "timeout"`, now.Add(-24*time.Hour), now.Add(-4*time.Hour)))
+	resp, err := handler.Do(testTenantContext(), indexStatsRequest(filteredQuery, now.Add(-24*time.Hour), now.Add(-4*time.Hour)))
 	require.ErrorIs(t, err, statsErr)
 	require.Nil(t, resp)
 	require.Equal(t, 0, hp.Calls())
 	require.Len(t, stats.reqs, 1)
 }
 
+// recordingStatsHandler records index stats requests and answers them. Like
+// the querier, it rejects a query that is not a bare selector.
 type recordingStatsHandler struct {
 	plainBytes  uint64
 	hintedBytes uint64
@@ -493,6 +458,9 @@ func (h *recordingStatsHandler) Do(_ context.Context, req queryrangebase.Request
 	if h.err != nil {
 		return nil, h.err
 	}
+	if _, err := syntax.ParseMatchers(statsReq.Matchers, true); err != nil {
+		return nil, err
+	}
 	bytes := h.plainBytes
 	if statsReq.HintRanges != nil {
 		if h.hintedErr != nil {
@@ -503,8 +471,12 @@ func (h *recordingStatsHandler) Do(_ context.Context, req queryrangebase.Request
 	return &queryrange.IndexStatsResponse{Response: &logproto.IndexStatsResponse{Bytes: bytes}}, nil
 }
 
-func indexStatsTestHandler(hp *mockHintProvider, next queryrangebase.Handler, cfg Config, threshold int64) queryrangebase.Handler {
-	return prefetchMiddlewareForTest(hp, cfg, mockLimits{defaultMinQueryBytes: threshold}, newTestMetrics(), nil).Wrap(next)
+func indexStatsTestHandler(hp *mockHintProvider, next queryrangebase.Handler) queryrangebase.Handler {
+	return prefetchMiddlewareForTest(hp, Config{
+		NgramLength:          6,
+		QueryIngestersWithin: 3 * time.Hour,
+		HintTimeout:          time.Second,
+	}, mockLimits{defaultMinQueryBytes: 1000}, newTestMetrics(), nil).Wrap(next)
 }
 
 func indexStatsRequest(query string, from, through time.Time) *logproto.IndexStatsRequest {

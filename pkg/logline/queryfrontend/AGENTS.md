@@ -48,16 +48,19 @@ instead: the querier returns a matrix for one, and its merge accepts only a matr
 prefetch middleware skips the lookup for a log selector on the instant endpoint, because
 the querier rejects it.
 
-`/loki/api/v1/index/stats` is answered here too. The handler runs the cached stats
-request first. In live mode, when those bytes are at least
-`logline_query_min_query_bytes_for_index` and the query is one live mode would
-narrow, it looks up hints and runs the stats request again with `hint_ranges`.
-A smaller estimate, a dry-run, or a failed lookup returns the unfiltered number.
-The second request goes through the index-stats tripperware, which adds the
-ingester window and skips the results cache. An empty hint set counts no stored
-chunk. A request that already carries hint ranges is passed through, so the
-second call does not look up again. `X-Logline-Index: live` does not skip the
-byte threshold on this endpoint.
+`/loki/api/v1/index/stats` is answered here too, in live mode, for a log query with a
+pipeline. The queriers read the stats of a bare selector only, so the handler sends the
+cached stats request with the query's selector. When those bytes are at least
+`logline_query_min_query_bytes_for_index` and the query is one live mode would narrow,
+it looks up the stored part of the request and plans it with `splitHintResolver`, like
+the query size limiter plans a split. The part in the ingester window is a split of its
+own, which the filter passes through, so it counts in full. The handler then runs the
+stats request again with `queryrange.ResolvedHintRanges` of the two splits. A smaller
+estimate or a failed lookup returns the selector's number. A bare selector, a metric
+query, a dry-run, and a passthrough request go on unchanged. The second request goes
+through the index-stats tripperware, which adds the ingester window and skips the
+results cache. An empty hint set counts no stored chunk. `X-Logline-Index: live` does
+not skip the byte threshold on this endpoint.
 
 ## Key integration points
 
@@ -319,7 +322,7 @@ why it didn't:
 | `middleware.go` | Prefetch + filter middleware handlers, `emptyLokiResponse`, `clipHintRangesForInterval` |
 | `plan.go` | `planBeforeLookup`, `planWithLookup`: the filter's decision for a sub-request (pass through, skip, narrow), without side effects |
 | `split_hint_resolver.go` | `splitHintResolver`: the hint ranges the filter will attach to each split, for the query size limiter (`queryrange.SplitHintResolver`) |
-| `index_stats.go` | Live index/stats estimate: cached stats, then a hinted re-run when the estimate is large enough |
+| `index_stats.go` | Live index/stats estimate: the selector's cached stats, then a re-run with the hints `splitHintResolver` plans when the estimate is large enough |
 | `coarsen.go` | `overlappingSpans`, `hintRangesForSpans`: a sub-request's hint ranges, coarsened to `max_hint_ranges_per_request` |
 | `integration.go` | `WrapMiddleware` / `WrapMiddlewareWithStore` — builds and composes the full stack |
 | `config.go` | `Config`, the `logline.query` section: enable switch, parallelism, timeouts, cache settings, hint range cap |

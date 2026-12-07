@@ -1057,13 +1057,8 @@ func recordEstimatedBytes(ctx context.Context, expr syntax.Expr, from, through t
 }
 
 func (h *loglinePrefetchHandler) Do(ctx context.Context, req queryrangebase.Request) (resp queryrangebase.Response, err error) {
-	// index/stats is the estimate Grafana shows. Refine it with hint ranges
-	// before the round tripper logs it as its own query.
-	if statsReq, ok := req.(*logproto.IndexStatsRequest); ok {
-		return h.doIndexStats(ctx, statsReq)
-	}
 	switch req.(type) {
-	case *queryrange.LokiRequest, *queryrange.LokiInstantRequest, *queryrange.DetectedFieldsRequest:
+	case *queryrange.LokiRequest, *queryrange.LokiInstantRequest, *queryrange.DetectedFieldsRequest, *logproto.IndexStatsRequest:
 	default:
 		return h.next.Do(ctx, req)
 	}
@@ -1082,6 +1077,13 @@ func (h *loglinePrefetchHandler) Do(ctx context.Context, req queryrangebase.Requ
 	mode, passthrough := resolveMode(header, tenantMode, h.defaultMode, h.requireOptInHeader)
 	if passthrough {
 		return h.next.Do(ctx, req)
+	}
+	// index/stats is the estimate Grafana shows. Dry-run leaves it alone.
+	if statsReq, ok := req.(*logproto.IndexStatsRequest); ok {
+		if mode != ModeLive {
+			return h.next.Do(ctx, req)
+		}
+		return h.doIndexStats(ctx, logger, tenant, statsReq, minQueryBytes)
 	}
 	// Dry-run verifies hints against the log lines or samples in the response.
 	// A detected fields response has neither, so the lookup would be wasted.
