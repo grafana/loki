@@ -2,6 +2,62 @@
 
 package types
 
+type InvalidAttestationDocumentReason string
+
+// Enum values for InvalidAttestationDocumentReason
+const (
+	InvalidAttestationDocumentReasonProviderNotFound           InvalidAttestationDocumentReason = "providerNotFound"
+	InvalidAttestationDocumentReasonCannotParse                InvalidAttestationDocumentReason = "cannotParse"
+	InvalidAttestationDocumentReasonDuplicateKey               InvalidAttestationDocumentReason = "duplicateKey"
+	InvalidAttestationDocumentReasonInvalidKey                 InvalidAttestationDocumentReason = "invalidKey"
+	InvalidAttestationDocumentReasonInvalidValue               InvalidAttestationDocumentReason = "invalidValue"
+	InvalidAttestationDocumentReasonTooLarge                   InvalidAttestationDocumentReason = "tooLarge"
+	InvalidAttestationDocumentReasonUnexpectedAttestation      InvalidAttestationDocumentReason = "unexpectedAttestation"
+	InvalidAttestationDocumentReasonUnresolvedTemplateVariable InvalidAttestationDocumentReason = "unresolvedTemplateVariable"
+)
+
+// Values returns all known values for InvalidAttestationDocumentReason. Note that
+// this can be expanded in the future, and so it is only as up to date as the
+// client.
+//
+// The ordering of this slice is not guaranteed to be stable across updates.
+func (InvalidAttestationDocumentReason) Values() []InvalidAttestationDocumentReason {
+	return []InvalidAttestationDocumentReason{
+		"providerNotFound",
+		"cannotParse",
+		"duplicateKey",
+		"invalidKey",
+		"invalidValue",
+		"tooLarge",
+		"unexpectedAttestation",
+		"unresolvedTemplateVariable",
+	}
+}
+
+type InvalidWorkloadIdentityConfigurationReason string
+
+// Enum values for InvalidWorkloadIdentityConfigurationReason
+const (
+	InvalidWorkloadIdentityConfigurationReasonUnrenderableTemplate        InvalidWorkloadIdentityConfigurationReason = "unrenderableTemplate"
+	InvalidWorkloadIdentityConfigurationReasonIdentifierTooLarge          InvalidWorkloadIdentityConfigurationReason = "identifierTooLarge"
+	InvalidWorkloadIdentityConfigurationReasonCaseOnlyDuplicateTagKeys    InvalidWorkloadIdentityConfigurationReason = "caseOnlyDuplicateTagKeys"
+	InvalidWorkloadIdentityConfigurationReasonUnsupportedTagKeyCharacters InvalidWorkloadIdentityConfigurationReason = "unsupportedTagKeyCharacters"
+)
+
+// Values returns all known values for InvalidWorkloadIdentityConfigurationReason.
+// Note that this can be expanded in the future, and so it is only as up to date as
+// the client.
+//
+// The ordering of this slice is not guaranteed to be stable across updates.
+func (InvalidWorkloadIdentityConfigurationReason) Values() []InvalidWorkloadIdentityConfigurationReason {
+	return []InvalidWorkloadIdentityConfigurationReason{
+		"unrenderableTemplate",
+		"identifierTooLarge",
+		"caseOnlyDuplicateTagKeys",
+		"unsupportedTagKeyCharacters",
+	}
+}
+
 type WebIdentityTokenSubjectModeType string
 
 // Enum values for WebIdentityTokenSubjectModeType
@@ -19,5 +75,24 @@ func (WebIdentityTokenSubjectModeType) Values() []WebIdentityTokenSubjectModeTyp
 	return []WebIdentityTokenSubjectModeType{
 		"AWSIdentity",
 		"OriginIdentity",
+	}
+}
+
+type WebIdentityTokenTypeType string
+
+// Enum values for WebIdentityTokenTypeType
+const (
+	WebIdentityTokenTypeTypeAwsIdentity WebIdentityTokenTypeType = "AWSIdentity"
+	WebIdentityTokenTypeTypeJwtSvid     WebIdentityTokenTypeType = "JWT_SVID"
+)
+
+// Values returns all known values for WebIdentityTokenTypeType. Note that this
+// can be expanded in the future, and so it is only as up to date as the client.
+//
+// The ordering of this slice is not guaranteed to be stable across updates.
+func (WebIdentityTokenTypeType) Values() []WebIdentityTokenTypeType {
+	return []WebIdentityTokenTypeType{
+		"AWSIdentity",
+		"JWT_SVID",
 	}
 }

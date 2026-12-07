@@ -3,16 +3,17 @@ package postings
 import (
 	"fmt"
 
-	"github.com/apache/arrow-go/v18/arrow/scalar"
 	"github.com/bits-and-blooms/bloom/v3"
 	"github.com/prometheus/prometheus/model/labels"
 
-	"github.com/grafana/loki/v3/pkg/dataobj/internal/arrowconv"
 	"github.com/grafana/loki/v3/pkg/dataobj/internal/dataset"
 	"github.com/grafana/loki/v3/pkg/dataobj/internal/metadata/datasetmd"
 )
 
 // Predicate is an expression used to filter rows in a [Reader].
+//
+// A [dataset.Value] in a predicate must have the physical type of its Column. A
+// string column holds a binary value: use [dataset.BinaryValue].
 type Predicate interface{ isPredicate() }
 
 // Supported predicates.
@@ -39,28 +40,28 @@ type (
 	// included if the Value of the Column is equal to the Value.
 	EqualPredicate struct {
 		Column *Column       // Column to check.
-		Value  scalar.Scalar // Value to check equality for.
+		Value  dataset.Value // Value to check equality for.
 	}
 
 	// An InPredicate is a [Predicate] which asserts that a row may only be
 	// included if the Value of the Column is present in the provided Values.
 	InPredicate struct {
 		Column *Column         // Column to check.
-		Values []scalar.Scalar // Values to check for inclusion.
+		Values []dataset.Value // Values to check for inclusion.
 	}
 
 	// A GreaterThanPredicate asserts a row is included only if Column's value is
 	// greater than Value.
 	GreaterThanPredicate struct {
 		Column *Column       // Column to check.
-		Value  scalar.Scalar // Value to compare against.
+		Value  dataset.Value // Value to compare against.
 	}
 
 	// A LessThanPredicate asserts a row is included only if Column's value is less
 	// than Value.
 	LessThanPredicate struct {
 		Column *Column       // Column to check.
-		Value  scalar.Scalar // Value to compare against.
+		Value  dataset.Value // Value to compare against.
 	}
 
 	// BloomMatchPredicate asserts a row is included only if the bloom filter in
@@ -218,46 +219,26 @@ func mapPredicate(p Predicate, columnLookup map[*Column]dataset.Column) (dataset
 	case FalsePredicate:
 		return dataset.FalsePredicate{}, nil
 	case EqualPredicate:
-		value, err := convertScalar(p.Value)
-		if err != nil {
-			return nil, err
-		}
-		return dataset.EqualPredicate{Column: lookupColumn(p.Column, columnLookup), Value: value}, nil
+		return dataset.EqualPredicate{Column: lookupColumn(p.Column, columnLookup), Value: p.Value}, nil
 	case InPredicate:
 		col := lookupColumn(p.Column, columnLookup)
-		vals := make([]dataset.Value, len(p.Values))
-		for i := range p.Values {
-			value, err := convertScalar(p.Values[i])
-			if err != nil {
-				return nil, err
-			}
-			vals[i] = value
-		}
 
 		var valueSet dataset.ValueSet
 		switch physical := col.ColumnDesc().Type.Physical; physical {
 		case datasetmd.PHYSICAL_TYPE_INT64:
-			valueSet = dataset.NewInt64ValueSet(vals)
+			valueSet = dataset.NewInt64ValueSet(p.Values)
 		case datasetmd.PHYSICAL_TYPE_UINT64:
-			valueSet = dataset.NewUint64ValueSet(vals)
+			valueSet = dataset.NewUint64ValueSet(p.Values)
 		case datasetmd.PHYSICAL_TYPE_BINARY:
-			valueSet = dataset.NewBinaryValueSet(vals)
+			valueSet = dataset.NewBinaryValueSet(p.Values)
 		default:
 			return nil, fmt.Errorf("InPredicate not supported for physical type %s", physical)
 		}
 		return dataset.InPredicate{Column: col, Values: valueSet}, nil
 	case GreaterThanPredicate:
-		value, err := convertScalar(p.Value)
-		if err != nil {
-			return nil, err
-		}
-		return dataset.GreaterThanPredicate{Column: lookupColumn(p.Column, columnLookup), Value: value}, nil
+		return dataset.GreaterThanPredicate{Column: lookupColumn(p.Column, columnLookup), Value: p.Value}, nil
 	case LessThanPredicate:
-		value, err := convertScalar(p.Value)
-		if err != nil {
-			return nil, err
-		}
-		return dataset.LessThanPredicate{Column: lookupColumn(p.Column, columnLookup), Value: value}, nil
+		return dataset.LessThanPredicate{Column: lookupColumn(p.Column, columnLookup), Value: p.Value}, nil
 	case BloomMatchPredicate:
 		col := lookupColumn(p.Column, columnLookup)
 		return dataset.FuncPredicate{Column: col, Keep: bloomKeep(col, p.Value)}, nil
@@ -299,12 +280,4 @@ func lookupColumn(col *Column, columnLookup map[*Column]dataset.Column) dataset.
 		panic(fmt.Sprintf("column %p not found in column lookup", col))
 	}
 	return dc
-}
-
-func convertScalar(s scalar.Scalar) (dataset.Value, error) {
-	toType, ok := arrowconv.DatasetType(s.DataType())
-	if !ok {
-		return dataset.Value{}, fmt.Errorf("unsupported dataset type %s", s.DataType())
-	}
-	return arrowconv.FromScalar(s, toType), nil
 }

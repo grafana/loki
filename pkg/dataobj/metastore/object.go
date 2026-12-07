@@ -12,8 +12,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/apache/arrow-go/v18/arrow"
-	"github.com/apache/arrow-go/v18/arrow/scalar"
 	"github.com/go-kit/log"
 	"github.com/go-kit/log/level"
 	"github.com/grafana/dskit/services"
@@ -62,9 +60,9 @@ var (
 	// arguments fails the same way. An example is a request without a stream matcher.
 	ErrInvalidRequest = errors.New("invalid request")
 
-	// errDifferentSectionStatistics is the error of a lookup that finds one section described by more
-	// than one index object, with different statistics.
-	errDifferentSectionStatistics = errors.New("the same section was found in multiple index objects with different statistics")
+	// errDifferentSectionStreams is the error of a lookup that finds one section described by more
+	// than one index object, with different streams.
+	errDifferentSectionStreams = errors.New("the same section was found in multiple index objects with different streams")
 )
 
 // ObjectMetastoreOption customizes an ObjectMetastore.
@@ -121,8 +119,6 @@ type DataobjSectionDescriptor struct {
 	SectionKey
 
 	StreamIDs []int64
-	RowCount  int
-	Size      int64
 	Start     time.Time
 	End       time.Time
 }
@@ -177,8 +173,7 @@ func (d DataobjSectionDescriptors) StreamIDs() []int64 {
 // Each descriptor lists the streams of its section in ascending order. Its Start and End are the
 // time range of the result, which can be narrower than the section.
 //
-// A timestamp of 0 means unknown. Start or End is then the Unix epoch. RowCount and Size stay
-// zero, because the postings sections report neither.
+// A timestamp of 0 means unknown. Start or End is then the Unix epoch.
 //
 // It does not merge the results of one section. A result with no stream gives a descriptor with no
 // stream ID.
@@ -203,13 +198,9 @@ func newSectionDescriptors(results []SectionStreams) DataobjSectionDescriptors {
 	return descriptors
 }
 
-// sameStreamAndStatistics reports whether two descriptors of one section have the same streams,
-// row count and size.
-func (d *DataobjSectionDescriptor) sameStreamAndStatistics(other *DataobjSectionDescriptor) bool {
-	// The postings flow reports no row count and no size, so it skips a zero value.
-	return slices.Equal(sortedIDs(d.StreamIDs), sortedIDs(other.StreamIDs)) &&
-		(d.RowCount == 0 || other.RowCount == 0 || d.RowCount == other.RowCount) &&
-		(d.Size == 0 || other.Size == 0 || d.Size == other.Size)
+// sameStreams reports whether two descriptors of one section list the same streams.
+func (d *DataobjSectionDescriptor) sameStreams(other *DataobjSectionDescriptor) bool {
+	return slices.Equal(sortedIDs(d.StreamIDs), sortedIDs(other.StreamIDs))
 }
 
 // DataobjSectionDescriptorWithIndex is a section descriptor with the index run that listed
@@ -347,14 +338,11 @@ func (m *ObjectMetastore) listObjectsFromTables(ctx context.Context, tablePaths 
 	objects := make([][]IndexEntry, len(tablePaths))
 	g, ctx := errgroup.WithContext(ctx)
 
-	sStart := scalar.NewTimestampScalar(arrow.Timestamp(start.UnixNano()), arrow.FixedWidthTypes.Timestamp_ns)
-	sEnd := scalar.NewTimestampScalar(arrow.Timestamp(end.UnixNano()), arrow.FixedWidthTypes.Timestamp_ns)
-
 	for i, path := range tablePaths {
 		g.Go(func() error {
 			var err error
 			// A missing ToC means the window holds no data, so listObjects returns no entries and no error.
-			objects[i], err = m.listObjects(ctx, path, sStart, sEnd)
+			objects[i], err = m.listObjects(ctx, path, start, end)
 			if err != nil {
 				return fmt.Errorf("listing objects from metastore %s: %w", path, err)
 			}
@@ -369,9 +357,9 @@ func (m *ObjectMetastore) listObjectsFromTables(ctx context.Context, tablePaths 
 	return dedupeAndSortEntries(objects), nil
 }
 
-// listObjects returns the entries of the ToC at path that overlap [sStart, sEnd] and belong to the tenant in ctx. A
+// listObjects returns the entries of the ToC at path that overlap [start, end] and belong to the tenant in ctx. A
 // missing ToC yields no entries.
-func (m *ObjectMetastore) listObjects(ctx context.Context, path string, sStart, sEnd *scalar.Timestamp) ([]IndexEntry, error) {
+func (m *ObjectMetastore) listObjects(ctx context.Context, path string, start, end time.Time) ([]IndexEntry, error) {
 	data, err := m.tocResolver.ReadTOC(ctx, path)
 	if err != nil {
 		return nil, err
@@ -388,7 +376,7 @@ func (m *ObjectMetastore) listObjects(ctx context.Context, path string, sStart, 
 	}
 	var entries []IndexEntry
 
-	err = forEachIndexPointer(ctx, object, sStart, sEnd, func(indexPointer indexpointers.IndexPointer) {
+	err = forEachIndexPointer(ctx, object, start, end, func(indexPointer indexpointers.IndexPointer) {
 		entries = append(entries, IndexEntry{
 			Path:                indexPointer.Path,
 			Start:               indexPointer.StartTs,

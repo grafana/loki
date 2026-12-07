@@ -9,7 +9,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/apache/arrow-go/v18/arrow/scalar"
 	"github.com/stretchr/testify/require"
 
 	"github.com/grafana/loki/v3/pkg/dataobj"
@@ -689,7 +688,7 @@ func TestReader_Open(t *testing.T) {
 		r := NewReader(ReaderOptions{
 			ProjectedColumns: []*Column{sectionColumn(section, ColumnTypeLabelValue)},
 			Predicates: []Predicate{
-				EqualPredicate{Column: sectionColumn(section, ColumnTypeMaxShardBucket), Value: scalar.NewInt64Scalar(3)},
+				EqualPredicate{Column: sectionColumn(section, ColumnTypeMaxShardBucket), Value: dataset.Int64Value(3)},
 			},
 		})
 		require.NoError(t, r.Open(t.Context()))
@@ -711,7 +710,7 @@ func TestReader_Open(t *testing.T) {
 		r := NewReader(ReaderOptions{
 			ProjectedColumns: section.Columns()[:1],
 			Predicates: []Predicate{
-				EqualPredicate{Column: sectionColumn(section, ColumnTypeMaxShardBucket), Value: scalar.NewInt64Scalar(3)},
+				EqualPredicate{Column: sectionColumn(section, ColumnTypeMaxShardBucket), Value: dataset.Int64Value(3)},
 			},
 		})
 		require.NoError(t, r.Open(t.Context()))

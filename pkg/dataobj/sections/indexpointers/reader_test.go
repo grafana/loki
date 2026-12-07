@@ -7,11 +7,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/apache/arrow-go/v18/arrow"
-	"github.com/apache/arrow-go/v18/arrow/scalar"
 	"github.com/stretchr/testify/require"
 
 	"github.com/grafana/loki/v3/pkg/dataobj"
+	"github.com/grafana/loki/v3/pkg/dataobj/internal/dataset"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/indexpointers"
 	"github.com/grafana/loki/v3/pkg/memory"
 )
@@ -73,16 +72,14 @@ func TestReaderWithoutPredicate(t *testing.T) {
 // TestReaderWithTimestampPredicates tests reading with timestamp predicates.
 func TestReaderWithTimestampPredicates(t *testing.T) {
 	var (
-		t10  = unixTime(10)
-		t20  = unixTime(20)
-		t25  = unixTime(25)
-		t25s = scalar.NewTimestampScalar(arrow.Timestamp(t25.UnixNano()), &arrow.TimestampType{Unit: arrow.Nanosecond})
-		t30  = unixTime(30)
-		t40  = unixTime(40)
-		t50  = unixTime(50)
-		t55  = unixTime(55)
-		t55s = scalar.NewTimestampScalar(arrow.Timestamp(t55.UnixNano()), &arrow.TimestampType{Unit: arrow.Nanosecond})
-		t60  = unixTime(60)
+		t10 = unixTime(10)
+		t20 = unixTime(20)
+		t25 = unixTime(25)
+		t30 = unixTime(30)
+		t40 = unixTime(40)
+		t50 = unixTime(50)
+		t55 = unixTime(55)
+		t60 = unixTime(60)
 	)
 	sec := buildSection(t, []indexpointers.IndexPointer{
 		{Path: "path1", StartTs: t10, EndTs: t20},
@@ -99,7 +96,7 @@ func TestReaderWithTimestampPredicates(t *testing.T) {
 	r := indexpointers.NewReader(indexpointers.ReaderOptions{
 		ProjectedColumns: []*indexpointers.Column{pathCol, minTimestampCol, maxTimestampCol},
 		Predicates: []indexpointers.Predicate{
-			indexpointers.WhereTimeRangeOverlapsWith(minTimestampCol, maxTimestampCol, t25s, t55s),
+			indexpointers.WhereTimeRangeOverlapsWith(minTimestampCol, maxTimestampCol, t25, t55),
 		},
 	})
 	t.Cleanup(func() { require.NoError(t, r.Close()) })
@@ -199,8 +196,9 @@ func TestReader_ReadRecordBatch(t *testing.T) {
 			Predicates: []indexpointers.Predicate{
 				indexpointers.FuncPredicate{
 					Column: pathCol,
-					Keep: func(_ *indexpointers.Column, value scalar.Scalar) bool {
-						return scalar.Equals(value, scalar.NewStringScalar("path2")) || scalar.Equals(value, scalar.NewStringScalar("path6"))
+					Keep: func(_ *indexpointers.Column, value dataset.Value) bool {
+						path := string(value.Binary())
+						return path == "path2" || path == "path6"
 					},
 				},
 			},
