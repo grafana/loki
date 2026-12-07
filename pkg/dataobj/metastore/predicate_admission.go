@@ -2,11 +2,19 @@ package metastore
 
 import (
 	"fmt"
+	"unsafe"
 
 	"github.com/prometheus/prometheus/model/labels"
 
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/postings"
 )
+
+// sectionSetEntryBytes estimates the memory of one entry of a map from a [postings.SectionRef] to
+// an empty struct. It counts the key, the control byte, and the spare slots that the map keeps.
+//
+// On 64-bit platforms the measured size is between 50 and 90 bytes. It changes with the load of
+// the map. The constant lies near the typical size of 66 bytes.
+const sectionSetEntryBytes = 64
 
 // predicateAdmission is the answer of the index objects that a stream selector reads to one
 // equality predicate. It does not depend on the stream selector, on the shard, or on the time
@@ -21,6 +29,24 @@ type predicateAdmission struct {
 
 	// labelNameHitSections are the sections that have a label row for the predicate name.
 	labelNameHitSections map[postings.SectionRef]struct{}
+}
+
+// sizeBytes estimates the memory that a holds. It counts each distinct object path once, because
+// the sections of one object share the string.
+func (a *predicateAdmission) sizeBytes() int64 {
+	size := int64(unsafe.Sizeof(*a)) + int64(unsafe.Sizeof(*a.predicate)) + int64(len(a.predicate.Name)+len(a.predicate.Value))
+	size += int64(len(a.bloomHitSections)+len(a.labelNameHitSections)) * sectionSetEntryBytes
+
+	objectPaths := make(map[string]struct{})
+	for _, sections := range []map[postings.SectionRef]struct{}{a.bloomHitSections, a.labelNameHitSections} {
+		for ref := range sections {
+			if _, ok := objectPaths[ref.ObjectPath]; !ok {
+				objectPaths[ref.ObjectPath] = struct{}{}
+				size += int64(len(ref.ObjectPath))
+			}
+		}
+	}
+	return size
 }
 
 // predicateAdmissions has one admission for each equality predicate with a non-empty value, in the

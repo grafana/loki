@@ -1154,6 +1154,28 @@ dataobj:
       # CLI flag: -dataobj-metastore.toc-resolver.max-memory-cache-bytes
       [max_memory_cache_bytes: <int> | default = 64MB]
 
+    sections_resolver_cache:
+      # Experimental: Keep in memory what the metastore reads from the index
+      # objects of an index run, so a repeated lookup reads no index object. It
+      # has no effect unless -dataobj.enabled is set.
+      # CLI flag: -dataobj-metastore.sections-resolver-cache.enabled
+      [enabled: <boolean> | default = true]
+
+      # Size limit of the memory that the sections resolver cache uses for its
+      # values. The cache estimates the size of each value and adds the overhead
+      # of the cache. When a new value does not fit, the cache drops the least
+      # recently used values. It does not keep a value whose size, with the
+      # overhead of the cache, exceeds the limit. It must be positive.
+      # CLI flag: -dataobj-metastore.sections-resolver-cache.max-memory-bytes
+      [max_memory_bytes: <int> | default = 1GB]
+
+      # Maximum time of one load of a value from the index objects of an index
+      # run. When the time ends, the lookups that wait for the value get an
+      # error. The load runs until it ends or the time ends, even when no lookup
+      # waits for it any more. It must be positive.
+      # CLI flag: -dataobj-metastore.sections-resolver-cache.resolve-timeout
+      [resolve_timeout: <duration> | default = 2m]
+
   # Experimental. Configures the dataobj-metastore-gateway.
   metastore_gateway:
     # Defines the ring of the dataobj-metastore-gateway. The gateways register

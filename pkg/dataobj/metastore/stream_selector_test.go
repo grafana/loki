@@ -1524,6 +1524,20 @@ func TestStreamSelector_SelectStreams(t *testing.T) {
 			require.EqualError(t, err, test.wantErr)
 		})
 	}
+
+	t.Run("returns an error when the selector reads only the predicate admissions", func(t *testing.T) {
+		sections, closer := buildLabelBloomSection(t, []labelPosting{
+			{name: "app", value: "a", streamID: 1, obj: "obj-a", section: 0, minTs: 10, maxTs: 20},
+		}, nil)
+		defer closer()
+		selector := newPredicateAdmissionsStreamSelector(newMatcher(labels.MatchEqual, "trace_id", "abc"))
+		require.NoError(t, selector.open(t.Context(), sections, maxConcurrentSectionOpens))
+		t.Cleanup(func() { require.NoError(t, selector.close()) })
+
+		_, err := selector.selectStreams(t.Context(), time.Time{}, time.Time{})
+
+		require.EqualError(t, err, "stream selector not built for an unbucketed scan")
+	})
 }
 
 func TestStreamSelector_Open(t *testing.T) {
@@ -1606,9 +1620,79 @@ func TestStreamSelector_ScanUnbucketedRows(t *testing.T) {
 
 		require.EqualError(t, err, "stream selector not built for an unbucketed scan")
 	})
+
+	t.Run("returns an error when the selector reads only the predicate admissions", func(t *testing.T) {
+		sections, closer := buildLabelBloomSection(t, []labelPosting{
+			{name: "app", value: "a", streamID: 1, obj: "obj-a", section: 0, minTs: 10, maxTs: 20},
+		}, nil)
+		defer closer()
+		selector := newPredicateAdmissionsStreamSelector(newMatcher(labels.MatchEqual, "trace_id", "abc"))
+		require.NoError(t, selector.open(t.Context(), sections, maxConcurrentSectionOpens))
+		t.Cleanup(func() { require.NoError(t, selector.close()) })
+
+		_, err := selector.scanUnbucketedRows(t.Context())
+
+		require.EqualError(t, err, "stream selector not built for an unbucketed scan")
+	})
+}
+
+func TestNewPredicateAdmissionsStreamSelector(t *testing.T) {
+	for _, test := range []struct {
+		name      string
+		predicate *labels.Matcher
+		message   string
+	}{
+		{
+			name:      "panics when the predicate is a negative equality",
+			predicate: newMatcher(labels.MatchNotEqual, "trace_id", "abc"),
+			message:   `predicate admissions stream selector needs an equality predicate with a non-empty value, got trace_id!="abc"`,
+		},
+		{
+			name:      "panics when the predicate is a regular expression",
+			predicate: newMatcher(labels.MatchRegexp, "trace_id", "abc.*"),
+			message:   `predicate admissions stream selector needs an equality predicate with a non-empty value, got trace_id=~"abc.*"`,
+		},
+		{
+			name:      "panics when the predicate is an equality with an empty value",
+			predicate: newMatcher(labels.MatchEqual, "trace_id", ""),
+			message:   `predicate admissions stream selector needs an equality predicate with a non-empty value, got trace_id=""`,
+		},
+		{
+			name:    "panics when the predicate is nil",
+			message: `predicate admissions stream selector needs an equality predicate with a non-empty value, got <nil>`,
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			require.PanicsWithValue(t, test.message, func() { newPredicateAdmissionsStreamSelector(test.predicate) })
+		})
+	}
 }
 
 func TestStreamSelector_ScanPredicateAdmissions(t *testing.T) {
+	t.Run("answers the predicate of a stream selector that has no selectors", func(t *testing.T) {
+		sections, closer := buildLabelBloomSection(t,
+			[]labelPosting{
+				{name: "app", value: "a", streamID: 1, obj: "obj-a", section: 0, minTs: 10, maxTs: 20},
+				{name: "app", value: "a", streamID: 1, obj: "obj-a", section: 1, minTs: 10, maxTs: 20},
+			},
+			[]bloomPosting{
+				{columnName: "trace_id", values: []string{"abc"}, streamID: 1, obj: "obj-a", section: 0},
+				{columnName: "trace_id", values: []string{"xyz"}, streamID: 1, obj: "obj-a", section: 1},
+			},
+		)
+		defer closer()
+		selector := newPredicateAdmissionsStreamSelector(newMatcher(labels.MatchEqual, "trace_id", "abc"))
+		require.NoError(t, selector.open(t.Context(), sections, maxConcurrentSectionOpens))
+		t.Cleanup(func() { require.NoError(t, selector.close()) })
+
+		admissions, err := selector.scanPredicateAdmissions(t.Context())
+
+		require.NoError(t, err)
+		require.Len(t, admissions, 1)
+		require.True(t, admissions.admitSection(postings.SectionRef{ObjectPath: "obj-a", SectionIndex: 0}))
+		require.False(t, admissions.admitSection(postings.SectionRef{ObjectPath: "obj-a", SectionIndex: 1}))
+	})
+
 	t.Run("returns an error when the selector scanned the predicate admissions already", func(t *testing.T) {
 		sections, closer := buildLabelBloomSection(t,
 			[]labelPosting{{name: "app", value: "a", streamID: 1, obj: "obj-a", section: 0, minTs: 10, maxTs: 20}},
@@ -2037,6 +2121,20 @@ func TestStreamSelector_ScanBucketedRows(t *testing.T) {
 
 		require.NoError(t, err)
 		require.Len(t, inBuckets(again, 3, 3), 1)
+	})
+
+	t.Run("returns an error when the selector reads only the predicate admissions", func(t *testing.T) {
+		sections, closer := buildLabelBloomSection(t, []labelPosting{
+			{name: "app", value: "a", streamID: 1, obj: "obj-a", section: 0, minTs: 10, maxTs: 20},
+		}, nil)
+		defer closer()
+		selector := newPredicateAdmissionsStreamSelector(newMatcher(labels.MatchEqual, "trace_id", "abc"))
+		require.NoError(t, selector.open(t.Context(), sections, maxConcurrentSectionOpens))
+		t.Cleanup(func() { require.NoError(t, selector.close()) })
+
+		_, err := selector.scanBucketedRows(t.Context(), streams.DefaultShardLayout())
+
+		require.EqualError(t, err, "stream selector not built for a bucketed scan")
 	})
 }
 
