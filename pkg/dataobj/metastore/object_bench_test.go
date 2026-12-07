@@ -303,10 +303,9 @@ func BenchmarkObjectMetastore_SectionsFromIndexRun(b *testing.B) {
 			require.NoError(b, err)
 
 			b.ReportAllocs()
-			b.ResetTimer()
 
 			var sections int
-			for range b.N {
+			for b.Loop() {
 				got, _, err := m.SectionsFromIndexRun(ctx, request, indexes.Indexes)
 				require.NoError(b, err)
 				require.NotEmpty(b, got)

@@ -133,8 +133,9 @@ func (k sectionsResolverCacheKey) bytesSize() int64 {
 // getKeyString returns text that is the same for equal keys only. It holds binary data, so it is
 // not fit for a log line.
 func (k sectionsResolverCacheKey) getKeyString() string {
-	// The length of the tenant and the length of the run text make the encoding unambiguous. The
-	// query comes last and takes the rest.
+	// A length prefix on the tenant and on the run text keeps two different keys from giving the same
+	// text. Without the prefixes, the tenant "ab" with the run text "c" would match the tenant "a"
+	// with the run text "bc". The query comes last, so it needs no prefix.
 	runText := k.run.text.Value()
 	text := binary.AppendUvarint([]byte{byte(k.kind)}, uint64(len(k.tenant)))
 	text = append(text, k.tenant...)
