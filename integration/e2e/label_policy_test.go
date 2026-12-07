@@ -21,7 +21,10 @@ func devPolicy() string {
 	return tenant + ":" + url.PathEscape(`{env="dev"}`)
 }
 
-// TestLabelPolicies checks that every read API returns only the data a label policy allows.
+// TestLabelPolicies checks that the read APIs return only the data a label policy allows. Most
+// APIs have text in their response that belongs to the prod stream, which must be absent. Index
+// shards and patterns have none, so for those the test only checks that they answer. TestReadAPIs
+// shows that the text the policy removes is there without one.
 func TestLabelPolicies(t *testing.T) {
 	forEachMode(t, func(t *testing.T, h *harness) {
 		now := time.Now()
@@ -33,6 +36,12 @@ func TestLabelPolicies(t *testing.T) {
 				status, body := e.get(t, r, now)
 				require.Equal(t, http.StatusOK, status, body)
 				for _, s := range e.allow {
+					require.Contains(t, body, s)
+				}
+				if !e.strict(h) {
+					return
+				}
+				for _, s := range e.policyAllow {
 					require.Contains(t, body, s)
 				}
 				for _, s := range e.deny {

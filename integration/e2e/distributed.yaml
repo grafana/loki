@@ -10,13 +10,9 @@ common:
   replication_factor: 1
   compactor_address: http://{{ .Compactor }}:3100
   storage:
-    object_store:
-      s3:
-        endpoint: {{ .Minio }}
-        bucket_name: loki
-        access_key_id: {{ .MinioAccessKey }}
-        secret_access_key: {{ .MinioSecretKey }}
-        insecure: true
+    filesystem:
+      chunks_directory: {{ .Storage }}/chunks
+      rules_directory: {{ .Storage }}/rules
   ring:
     kvstore:
       store: memberlist
@@ -30,7 +26,7 @@ schema_config:
   configs:
     - from: 2020-10-24
       store: tsdb
-      object_store: s3
+      object_store: filesystem
       schema: v13
       index:
         prefix: index_
@@ -51,9 +47,6 @@ pattern_ingester:
 limits_config:
   allow_structured_metadata: true
   volume_enabled: true
-  # With aggregation on, the read APIs leave out streams that carry the pattern and aggregated
-  # metric labels, and the internal stream the tests read would not show up.
-  metric_aggregation_enabled: false
   otlp_config:
     resource_attributes:
       attributes_config:

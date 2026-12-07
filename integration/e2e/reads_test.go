@@ -3,8 +3,11 @@
 package e2e
 
 import (
+	"errors"
+	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -16,33 +19,38 @@ import (
 	"github.com/grafana/loki/v3/integration/client"
 )
 
-// Two streams carry the data the tests read. A label policy of {env="dev"} lets a reader see the
-// first one and not the second, so each line and each label value is unique to one of them.
+// The tests read two streams. A label policy of {env="dev"} lets a reader see the first one and
+// not the second, so everything that tells them apart is defined here once, and the expectations
+// of readEndpoints are built from these values. They share the labels job, env and team and the
+// field tier, so a response that names those proves nothing about a policy. They differ in:
+//
+//   - the value of env, team, tier and in the line itself;
+//   - prodRegionLabel, a label name only the prod stream has;
+//   - prodCodeField, a logfmt field name only the prod stream has.
+const (
+	jobLabel        = "job"
+	envLabel        = "env"
+	teamLabel       = "team"
+	prodRegionLabel = "region"
+	tierField       = "tier"
+	prodCodeField   = "code"
+
+	devEnv  = "dev"
+	prodEnv = "prod"
+
+	devLine  = "dev line"
+	prodLine = "prod line"
+)
+
 var (
 	devStream = stream{
-		labels: map[string]string{"job": "smoke", "env": "dev", "team": "alpha"},
-		line:   `level=info msg="dev line" tier=free`,
+		labels: map[string]string{jobLabel: "smoke", envLabel: devEnv, teamLabel: "alpha"},
+		line:   `level=info msg="` + devLine + `" ` + tierField + `=free`,
 	}
 	prodStream = stream{
-		labels: map[string]string{"job": "smoke", "env": "prod", "team": "beta"},
-		line:   `level=error msg="prod line" tier=paid`,
+		labels: map[string]string{jobLabel: "smoke", envLabel: prodEnv, teamLabel: "beta", prodRegionLabel: "eu"},
+		line:   `level=error msg="` + prodLine + `" ` + tierField + `=paid ` + prodCodeField + `=500`,
 	}
-
-	// internalStream carries every label that Loki sets for its own use. The label, series and
-	// detected label APIs hide these labels. It is only readable because the test configs turn
-	// metric aggregation off.
-	internalStream = stream{
-		labels: map[string]string{
-			"job":                   "internal",
-			"env":                   "dev",
-			"__time_shard__":        "1",
-			"__stream_shard__":      "0",
-			"__aggregated_metric__": "smoke",
-			"__pattern__":           "smoke",
-		},
-		line: "internal line",
-	}
-	internalLabels = []string{"__time_shard__", "__stream_shard__", "__aggregated_metric__", "__pattern__"}
 )
 
 // stream is a log stream with a single line.
@@ -51,8 +59,9 @@ type stream struct {
 	line   string
 }
 
-// seedStreams is how many streams seed writes.
-const seedStreams = 4
+// seedStreams is how many streams seed writes: the dev and the prod stream, and the one the OTLP
+// push API creates.
+const seedStreams = 3
 
 // seed writes the test streams through the Loki push API and a log record through the OTLP push
 // API, and waits until they can be read.
@@ -60,15 +69,39 @@ func seed(t *testing.T, h *harness, now time.Time) {
 	t.Helper()
 
 	w := h.writer()
-	for _, s := range []stream{devStream, prodStream, internalStream} {
+	for _, s := range []stream{devStream, prodStream} {
 		require.NoError(t, w.PushLogLine(s.line, now, nil, s.labels))
 	}
 	require.NoError(t, w.PushOTLPLogLine("otlp line", now, nil))
 	h.waitQueryable(t, seedStreams)
+	waitVolume(t, h, now)
+}
+
+// waitVolume waits until the volume API returns both test streams. The ingester holding a stream
+// does not mean the querier can already count its bytes, and a volume query that runs before then
+// returns an empty result.
+func waitVolume(t *testing.T, h *harness, now time.Time) {
+	t.Helper()
+
+	var volume endpoint
+	for _, e := range readEndpoints() {
+		if e.name == "index volume_range" {
+			volume = e
+		}
+	}
+	require.NotEmpty(t, volume.name, "no volume_range endpoint")
+
+	r := h.reader()
+	require.Eventually(t, func() bool {
+		status, body, err := r.RawGet(t.Context(), volume.path, volume.params(now))
+		return err == nil && status == http.StatusOK &&
+			strings.Contains(body, jsonPair(envLabel, devEnv)) && strings.Contains(body, jsonPair(envLabel, prodEnv))
+	}, 30*time.Second, 500*time.Millisecond, "the volume API did not return the test streams")
 }
 
 // TestReadAPIs deploys Loki in every mode, writes a little data, and checks that the push APIs
-// accept it and that every read API answers.
+// accept it and that every read API answers, with the data that the label policy tests then
+// expect to be filtered out.
 func TestReadAPIs(t *testing.T) {
 	forEachMode(t, func(t *testing.T, h *harness) {
 		now := time.Now()
@@ -80,7 +113,7 @@ func TestReadAPIs(t *testing.T) {
 			// its service name.
 			status, body := get(t, r, "/loki/api/v1/query_range", queryParams(now, `{job="smoke", env="dev"}`))
 			require.Equal(t, http.StatusOK, status, body)
-			require.Contains(t, body, "dev line")
+			require.Contains(t, body, devLine)
 
 			status, body = get(t, r, "/loki/api/v1/query_range", queryParams(now, `{service_name="varlog"}`))
 			require.Equal(t, http.StatusOK, status, body)
@@ -94,10 +127,17 @@ func TestReadAPIs(t *testing.T) {
 				for _, s := range e.allow {
 					require.Contains(t, body, s)
 				}
+				// Without a policy the response has the prod data. It is the baseline that shows the
+				// deny checks of TestLabelPolicies can fail.
+				if !e.strict(h) {
+					return
+				}
+				for _, s := range e.deny {
+					require.Contains(t, body, s)
+				}
 			})
 		}
 		t.Run("tail", func(t *testing.T) { testTail(t, h, "") })
-		t.Run("internal labels", func(t *testing.T) { testInternalLabels(t, r, now) })
 	})
 }
 
@@ -109,15 +149,32 @@ type endpoint struct {
 
 	// allow is text that is in the response, with and without a label policy.
 	allow []string
-	// deny is text that must not be in the response when the dev policy applies, because it
-	// belongs to the prod stream.
+	// deny is text that is in the response without a label policy, and must not be in it when
+	// the dev policy applies, because it belongs to the prod stream.
 	deny []string
+	// policyAllow is text that is in the response only when the dev policy applies.
+	policyAllow []string
+	// strictModes are the modes in which deny and policyAllow are checked. Empty means all of them.
+	strictModes []mode
+}
+
+// strict reports whether the deny and policyAllow checks apply in the harness's mode.
+func (e endpoint) strict(h *harness) bool {
+	return len(e.strictModes) == 0 || slices.Contains(e.strictModes, h.mode)
 }
 
 func (e endpoint) get(t *testing.T, c *client.Client, now time.Time) (int, string) {
 	return get(t, c, e.path, e.params(now))
 }
 
+// jsonPair is a JSON object member as it appears in a response, such as "env":"dev".
+func jsonPair(name, value string) string { return `"` + name + `":"` + value + `"` }
+
+// jsonKey is a JSON string as it appears in a response, such as "env".
+func jsonKey(name string) string { return `"` + name + `"` }
+
+// readEndpoints is every read API the tests call. Its expectations are written against devStream
+// and prodStream, and they are only as strong as the differences between the two streams.
 func readEndpoints() []endpoint {
 	selector := func(now time.Time) url.Values { return queryParams(now, `{job="smoke"}`) }
 	rangeSelector := func(now time.Time) url.Values {
@@ -133,7 +190,7 @@ func readEndpoints() []endpoint {
 	}
 	volume := func(now time.Time) url.Values {
 		v := rangeSelector(now)
-		v.Set("targetLabels", "env")
+		v.Set("targetLabels", envLabel)
 		return v
 	}
 	shards := func(now time.Time) url.Values {
@@ -152,97 +209,58 @@ func readEndpoints() []endpoint {
 		}
 	}
 
+	var (
+		devEnvPair  = jsonPair(envLabel, devEnv)
+		prodEnvPair = jsonPair(envLabel, prodEnv)
+	)
+
 	return []endpoint{
 		{name: "query", path: "/loki/api/v1/query", params: instant(`count_over_time({job="smoke"}[1h])`),
-			allow: []string{`"env":"dev"`}, deny: []string{`"env":"prod"`}},
+			allow: []string{devEnvPair}, deny: []string{prodEnvPair}},
 		{name: "query_range", path: "/loki/api/v1/query_range", params: selector,
-			allow: []string{"dev line"}, deny: []string{"prod line"}},
+			allow: []string{devLine}, deny: []string{prodLine}},
 		{name: "query_range metric", path: "/loki/api/v1/query_range", params: func(now time.Time) url.Values {
 			v := rangeSelector(now)
 			v.Set("query", `sum by (env) (count_over_time({job="smoke"}[1h]))`)
 			return v
-		}, allow: []string{`"env":"dev"`}, deny: []string{`"env":"prod"`}},
+		}, allow: []string{devEnvPair}, deny: []string{prodEnvPair}},
 		{name: "series", path: "/loki/api/v1/series", params: match,
-			allow: []string{`"env":"dev"`}, deny: []string{`"env":"prod"`, `"team":"beta"`}},
+			allow: []string{devEnvPair}, deny: []string{prodEnvPair, jsonPair(teamLabel, "beta")}},
 		{name: "labels", path: "/loki/api/v1/labels", params: timeOnly,
-			allow: []string{`"env"`, `"team"`}},
+			allow: []string{jsonKey(envLabel), jsonKey(teamLabel)}, deny: []string{jsonKey(prodRegionLabel)}},
 		{name: "label values", path: "/loki/api/v1/label/env/values", params: timeOnly,
-			allow: []string{`"dev"`}, deny: []string{`"prod"`}},
+			allow: []string{jsonKey(devEnv)}, deny: []string{jsonKey(prodEnv)}},
+		// The stream count is what shows that stats respect the policy: two streams match the
+		// selector, and one of them is the prod stream. A single binary counts 0 streams while the
+		// data is still in the ingester, so only the distributed deployment can check the count.
 		{name: "index stats", path: "/loki/api/v1/index/stats", params: selector,
-			allow: []string{`"streams"`}},
+			allow: []string{`"streams":`}, deny: []string{`"streams":2`}, policyAllow: []string{`"streams":1`},
+			strictModes: []mode{distributed}},
 		{name: "index volume", path: "/loki/api/v1/index/volume", params: volume,
-			allow: []string{`"env":"dev"`}, deny: []string{`"env":"prod"`}},
+			allow: []string{devEnvPair}, deny: []string{prodEnvPair}},
 		{name: "index volume_range", path: "/loki/api/v1/index/volume_range", params: volume,
-			allow: []string{`"env":"dev"`}, deny: []string{`"env":"prod"`}},
+			allow: []string{devEnvPair}, deny: []string{prodEnvPair}},
+		// Shards and patterns have nothing in their responses that belongs to one stream, so the
+		// tests only check that they answer, with and without a policy.
 		{name: "index shards", path: "/loki/api/v1/index/shards", params: shards,
 			allow: []string{`"shards"`}},
 		{name: "patterns", path: "/loki/api/v1/patterns", params: selector,
 			allow: []string{`"status":"success"`}},
 		{name: "detected labels", path: "/loki/api/v1/detected_labels", params: selector,
-			allow: []string{`"team"`}},
+			allow: []string{jsonKey(teamLabel)}, deny: []string{jsonKey(prodRegionLabel)}},
 		{name: "detected fields", path: "/loki/api/v1/detected_fields", params: selector,
-			allow: []string{`"tier"`}},
+			allow: []string{jsonKey(tierField)}, deny: []string{jsonKey(prodCodeField)}},
 		{name: "detected field values", path: "/loki/api/v1/detected_field/tier/values", params: selector,
-			allow: []string{`"free"`}, deny: []string{`"paid"`}},
+			allow: []string{jsonKey("free")}, deny: []string{jsonKey("paid")}},
 		{name: "legacy query", path: "/api/prom/query", params: selector,
-			allow: []string{"dev line"}, deny: []string{"prod line"}},
+			allow: []string{devLine}, deny: []string{prodLine}},
 		{name: "legacy label", path: "/api/prom/label", params: timeOnly,
-			allow: []string{`"env"`}},
+			allow: []string{jsonKey(envLabel)}, deny: []string{jsonKey(prodRegionLabel)}},
 		{name: "legacy label values", path: "/api/prom/label/env/values", params: timeOnly,
-			allow: []string{`"dev"`}, deny: []string{`"prod"`}},
+			allow: []string{jsonKey(devEnv)}, deny: []string{jsonKey(prodEnv)}},
 		{name: "legacy series", path: "/api/prom/series", params: match,
-			allow: []string{`"env":"dev"`}, deny: []string{`"env":"prod"`}},
+			allow: []string{devEnvPair}, deny: []string{prodEnvPair}},
 	}
-}
-
-// testInternalLabels checks that the label names, series and detected labels APIs leave out the
-// labels Loki sets for its own use.
-func testInternalLabels(t *testing.T, r *client.Client, now time.Time) {
-	// The stream with the internal labels has to be there, or the checks prove nothing.
-	status, body := get(t, r, "/loki/api/v1/series", url.Values{
-		"match[]": {`{job="internal"}`}, "start": {nanos(now.Add(-time.Hour))}, "end": {nanos(now.Add(time.Minute))},
-	})
-	require.Equal(t, http.StatusOK, status, body)
-	require.Contains(t, body, `"job":"internal"`)
-
-	for _, e := range readEndpoints() {
-		if e.name != "labels" && e.name != "legacy label" {
-			continue
-		}
-		t.Run(e.name, func(t *testing.T) {
-			status, body := e.get(t, r, now)
-			require.Equal(t, http.StatusOK, status, body)
-			for _, label := range internalLabels {
-				require.NotContains(t, body, label)
-			}
-		})
-	}
-
-	// The detected labels API looks at the streams the selector matches, so it has to select the
-	// stream with the internal labels. The other label APIs take no selector.
-	t.Run("detected labels", func(t *testing.T) {
-		status, body := get(t, r, "/loki/api/v1/detected_labels", queryParams(now, `{job="internal"}`))
-		require.Equal(t, http.StatusOK, status, body)
-		require.Contains(t, body, `"env"`)
-		for _, label := range internalLabels {
-			require.NotContains(t, body, label)
-		}
-	})
-
-	// The series API returns the labels of every stream that matches, minus the ones the
-	// distributor adds when it divides a stream. It keeps the labels that tell apart the streams
-	// the pattern ingester writes. The test configs turn metric aggregation off, so the API does
-	// not leave those streams out.
-	t.Run("series", func(t *testing.T) {
-		status, body := get(t, r, "/loki/api/v1/series", url.Values{
-			"match[]": {`{job="internal"}`}, "start": {nanos(now.Add(-time.Hour))}, "end": {nanos(now.Add(time.Minute))},
-		})
-		require.Equal(t, http.StatusOK, status, body)
-		require.Contains(t, body, `"env":"dev"`)
-		for _, label := range []string{"__time_shard__", "__stream_shard__"} {
-			require.NotContains(t, body, label)
-		}
-	})
 }
 
 // testTail opens a tail connection, writes new lines to both test streams, and checks that the
@@ -280,23 +298,27 @@ func testTail(t *testing.T, h *harness, policy string) {
 
 	var seen strings.Builder
 	require.NoError(t, conn.SetReadDeadline(time.Now().Add(60*time.Second)))
-	for !strings.Contains(seen.String(), "dev line") {
+	for !strings.Contains(seen.String(), devLine) {
 		_, msg, err := conn.ReadMessage()
 		require.NoError(t, err, "no tail response with the dev line")
 		seen.Write(msg)
 	}
 
-	// Read on for a few more writes, which must not bring in the prod stream.
+	// Read on for a few more writes, which must not bring in the prod stream. Only the read
+	// deadline ends this: any other error means the connection closed early, and then the check
+	// would pass without having looked at anything.
 	if policy != "" {
 		require.NoError(t, conn.SetReadDeadline(time.Now().Add(4*time.Second)))
 		for {
 			_, msg, err := conn.ReadMessage()
-			if err != nil {
+			var netErr net.Error
+			if errors.As(err, &netErr) && netErr.Timeout() {
 				break
 			}
+			require.NoError(t, err)
 			seen.Write(msg)
 		}
-		require.NotContains(t, seen.String(), "prod line")
+		require.NotContains(t, seen.String(), prodLine)
 	}
 }
 

@@ -29,8 +29,12 @@ const (
 	httpPort   = 3100
 	grpcPort   = 9095
 	memberPort = 7946
-	minioPort  = 9000
 	kafkaPort  = 9092
+
+	// storageDir is where the services of the distributed deployment keep chunks and index files. It
+	// is inside the directory the scenario shares with every container, so they all see the same
+	// files, as they would see the same bucket.
+	storageDir = e2e.ContainerSharedDir + "/storage"
 
 	// tenant is the tenant the tests write to and read from.
 	tenant = "smoke"
@@ -136,6 +140,7 @@ func (h *harness) startSingleBinary(t *testing.T) {
 	writeConfig(t, h.scenario, singleConfig, nil)
 
 	loki := newLoki("loki", "-target=all", "-lbac.enabled=true")
+	loki.build()
 	require.NoError(t, h.scenario.StartAndWaitReady(loki))
 
 	h.writeURL = "http://" + loki.Endpoint(httpPort)
@@ -145,8 +150,7 @@ func (h *harness) startSingleBinary(t *testing.T) {
 
 func (h *harness) startDistributed(t *testing.T) {
 	kafka := e2edb.NewKafka()
-	minio := e2edb.NewMinio(minioPort, "loki")
-	require.NoError(t, h.scenario.StartAndWaitReady(kafka, minio))
+	require.NoError(t, h.scenario.StartAndWaitReady(kafka))
 	waitForKafkaCoordinator(t, kafka.Endpoint(kafkaPort))
 
 	var (
@@ -158,13 +162,15 @@ func (h *harness) startDistributed(t *testing.T) {
 		querier         = newLoki("querier")
 		frontend        = newLoki("query-frontend")
 	)
+	// The containers run as a user other than the one running the tests, so open the directory up.
+	storage := filepath.Join(h.scenario.SharedDir(), "storage")
+	require.NoError(t, os.MkdirAll(storage, 0o777))
+	require.NoError(t, os.Chmod(storage, 0o777))
 	writeConfig(t, h.scenario, distributedConfig, map[string]string{
-		"Minio":          minio.NetworkEndpoint(minioPort),
-		"MinioAccessKey": e2edb.MinioAccessKey,
-		"MinioSecretKey": e2edb.MinioSecretKey,
-		"Compactor":      compactor.host(h.scenario),
-		"Ingester":       ingester.host(h.scenario),
-		"Scheduler":      scheduler.host(h.scenario),
+		"Storage":   storageDir,
+		"Compactor": compactor.host(h.scenario),
+		"Ingester":  ingester.host(h.scenario),
+		"Scheduler": scheduler.host(h.scenario),
 	})
 
 	kafkaAddr := kafka.NetworkEndpoint(kafkaPort)
@@ -188,7 +194,9 @@ func (h *harness) startDistributed(t *testing.T) {
 	}, kafkaFlags...)
 	patternIngester.args = []string{"-target=pattern-ingester"}
 	scheduler.args = []string{"-target=query-scheduler"}
-	querier.args = append([]string{"-target=querier"}, kafkaFlags...)
+	// The querier reads recent data through the partition ring only with query-partition-ingesters,
+	// and otherwise through the classic ingester ring, which this deployment does not use.
+	querier.args = append([]string{"-target=querier", "-querier.query-partition-ingesters=true"}, kafkaFlags...)
 	// The query-frontend cannot tail on its own, so it forwards tail requests to a querier.
 	frontend.args = []string{"-target=query-frontend", "-frontend.tail-proxy-url=http://" + querier.host(h.scenario) + ":3100"}
 
@@ -244,7 +252,8 @@ func asServices(ls []*lokiService) []e2e.Service {
 }
 
 // lokiService is a Loki container. Its command line is filled in after it is created, because
-// the config and the command lines of some services refer to the hostnames of others.
+// the config and the command lines of some services refer to the hostnames of others, so the
+// container is created by build once the arguments are final.
 type lokiService struct {
 	*e2e.HTTPService
 	name string
@@ -252,9 +261,7 @@ type lokiService struct {
 }
 
 func newLoki(name string, args ...string) *lokiService {
-	l := &lokiService{name: name, args: args}
-	l.build()
-	return l
+	return &lokiService{name: name, args: args}
 }
 
 // build creates the container from the current arguments.
