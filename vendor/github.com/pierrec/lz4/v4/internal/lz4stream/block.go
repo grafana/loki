@@ -144,7 +144,7 @@ func (b *Blocks) ErrorR() error {
 //
 // If not in concurrent mode, the uncompressed block is b.Block and the returned error
 // needs to be checked.
-func (b *Blocks) initR(f *Frame, num int, src io.Reader) (chan []byte, error) {
+func (b *Blocks) initR(f *Frame, num int, src io.Reader, dict []byte) (chan []byte, error) {
 	size := f.BlockSizeIndex()
 	if num == 1 {
 		b.Blocks = nil
@@ -184,7 +184,7 @@ func (b *Blocks) initR(f *Frame, num int, src io.Reader) (chan []byte, error) {
 			go func() {
 				defer block.Close(f)
 				dst := size.Get()
-				buf, err := block.Uncompress(f, dst, nil, false)
+				buf, err := block.Uncompress(f, dst, dict, false)
 				if err != nil {
 					lz4block.Put(dst)
 					r.fail(err)
@@ -295,26 +295,34 @@ func (b *FrameDataBlock) Compress(f *Frame, src []byte, level lz4block.Compressi
 }
 
 // CompressWithDict compresses src with dict, if set, using c, which must then
-// be non-nil and is reused across blocks so that dict is indexed once.
-func (b *FrameDataBlock) CompressWithDict(f *Frame, src []byte, level lz4block.CompressionLevel, c *lz4block.Compressor, dict []byte) *FrameDataBlock {
+// be non-nil and is reused across blocks so that dict is indexed once. level
+// must not be CCompatFast or a CCompatHC level with dict.
+func (b *FrameDataBlock) CompressWithDict(f *Frame, src []byte, level lz4block.CompressionLevel, c *lz4block.DictCompressor, dict []byte) *FrameDataBlock {
 	data := b.data
 	if f.isLegacy() {
 		data = data[:cap(data)]
 	} else {
 		data = data[:len(src)] // trigger the incompressible flag in CompressBlock
+		if level == lz4block.CCompatFast || level.IsCCompatHC() {
+			// As in the C library's LZ4F_makeBlock, which stores a block
+			// raw unless it compresses to less than its size.
+			data = data[:len(src)-1]
+		}
 	}
 	var n int
-	switch level {
-	case lz4block.Fast:
-		if len(dict) > 0 {
-			n, _ = c.CompressBlockWithDict(src, data, dict)
-		} else {
-			n, _ = lz4block.CompressBlock(src, data)
-		}
-	case lz4block.CCompatFast:
+	switch {
+	case len(dict) > 0:
+		n, _ = c.CompressBlock(src, data, dict, level)
+	case level == lz4block.Fast:
+		n, _ = lz4block.CompressBlock(src, data)
+	case level == lz4block.CCompatFast:
 		n, _ = lz4block.CompressBlockCCompat(src, data)
 	default:
-		n, _ = lz4block.CompressBlockHC(src, data, level)
+		if level.IsCCompatHC() {
+			n, _ = lz4block.CompressBlockCCompatHC(src, data, int(level))
+		} else {
+			n, _ = lz4block.CompressBlockHC(src, data, level)
+		}
 	}
 	if n == 0 {
 		b.Size.UncompressedSet(true)
