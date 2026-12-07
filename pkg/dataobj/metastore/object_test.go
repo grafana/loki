@@ -548,7 +548,7 @@ func TestObjectMetastore_Sections_ShardBucketRange(t *testing.T) {
 		createIndexObject(ctx, t, bucketClient, []postings.LabelObservation{observation("test-path", 2, 0)})
 
 		_, err := newTestObjectMetastore(bucketClient).Sections(ctx, requestWithBucketRange(&postings.ShardBucketRange{From: 0, To: 0}))
-		require.ErrorIs(t, err, errDifferentSectionStatistics)
+		require.ErrorIs(t, err, errDifferentSectionStreams)
 	})
 
 	t.Run("a range that starts after it ends fails and names an index object", func(t *testing.T) {
@@ -736,8 +736,6 @@ func TestObjectMetastore_Sections_DuplicateSections(t *testing.T) {
 
 		duplicatedSection := byKey[want.Sections[0].SectionKey]
 		require.NotNil(t, duplicatedSection)
-		require.Equal(t, want.Sections[0].RowCount, duplicatedSection.RowCount)
-		require.Equal(t, want.Sections[0].Size, duplicatedSection.Size)
 		require.ElementsMatch(t, want.Sections[0].StreamIDs, duplicatedSection.StreamIDs)
 		requireDuplicateSections(t, duplicatedReg, 1, 0)
 		require.Contains(t, logs.String(), "level=info")
@@ -804,7 +802,7 @@ func TestObjectMetastore_Sections_DuplicateSections(t *testing.T) {
 
 		_, err := mstore.Sections(ctx, request)
 
-		require.ErrorIs(t, err, errDifferentSectionStatistics)
+		require.ErrorIs(t, err, errDifferentSectionStreams)
 		require.Contains(t, logs.String(), "level=error")
 		require.Contains(t, logs.String(), "object=src-obj")
 		require.Contains(t, logs.String(), "section=0")
@@ -833,7 +831,7 @@ func TestObjectMetastore_Sections(t *testing.T) {
 
 		resp, err := m.Sections(ctx, request)
 
-		require.ErrorIs(t, err, errDifferentSectionStatistics)
+		require.ErrorIs(t, err, errDifferentSectionStreams)
 		require.Empty(t, resp.Sections)
 	})
 
@@ -1278,7 +1276,7 @@ func TestObjectMetastore_SectionsStream(t *testing.T) {
 
 		_, err := collectSectionBatches(t, m.SectionsStream(ctx, request))
 
-		require.ErrorIs(t, err, errDifferentSectionStatistics)
+		require.ErrorIs(t, err, errDifferentSectionStreams)
 		require.Equal(t, float64(1), testutil.ToFloat64(m.metrics.duplicateSectionsTotal.WithLabelValues(divergedTrue)))
 		require.Equal(t, 1, strings.Count(logs.String(), "level=error"))
 	})
