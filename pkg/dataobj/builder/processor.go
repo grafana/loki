@@ -110,6 +110,11 @@ type processor struct {
 	// The flush loop closes flushLoopDone when it stops.
 	flushLoopDone chan struct{}
 
+	// expiredByTenant counts the expired lines of each tenant since the last
+	// flush. The flush logs and clears it. It is a log and not a metric label,
+	// so a tenant that stops sending lines leaves no series behind.
+	expiredByTenant map[string]int
+
 	metrics *metrics
 	logger  log.Logger
 }
@@ -150,6 +155,7 @@ func newProcessor(
 		flushes:          make(chan flushRequest),
 		flushFailed:      make(chan error, 1),
 		flushLoopDone:    make(chan struct{}),
+		expiredByTenant:  make(map[string]int),
 		metrics:          newMetrics(reg),
 		logger:           logger,
 
@@ -293,6 +299,10 @@ func (p *processor) processRecord(ctx context.Context, rec *kgo.Record) error {
 
 	res, err := p.builder.Append(ctx, tenant, stream, rec.Timestamp, rec.Offset)
 	p.metrics.droppedRecords.Add(float64(res.Dropped))
+	p.metrics.expiredLines.Add(float64(res.Expired))
+	if res.Expired > 0 {
+		p.expiredByTenant[tenant] += res.Expired
+	}
 	if err != nil {
 		// The processor skips a failed record, so the record counts as processed. If
 		// part of it is in the builders already, the next flush raises the ToC
@@ -385,6 +395,7 @@ func (p *processor) enqueueFlush(ctx context.Context, reason string) bool {
 	p.firstRecordProcessedAt = time.Time{}
 	p.lastRecordProcessedAt = time.Time{}
 	p.builder.Reset(p.lastOffset)
+	p.logExpiredLines()
 
 	// The size estimate includes these builders until the flush loop takes
 	// them.
@@ -400,6 +411,15 @@ func (p *processor) enqueueFlush(ctx context.Context, reason string) bool {
 	case <-ctx.Done():
 		return false
 	}
+}
+
+// logExpiredLines logs the expired lines of each tenant since the last flush,
+// and clears the counts.
+func (p *processor) logExpiredLines() {
+	for tenant, lines := range p.expiredByTenant {
+		level.Warn(p.logger).Log("msg", "dropped log lines past the retention period of the tenant", "tenant", tenant, "lines", lines)
+	}
+	clear(p.expiredByTenant)
 }
 
 // startFlushLoop starts the goroutine that runs the flushes from p.flushes,

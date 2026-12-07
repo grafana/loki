@@ -78,6 +78,9 @@ type TenantOverrides interface {
 	// DataObjBloomDenyList returns the columns of the tenant that get no bloom
 	// filter in the index.
 	DataObjBloomDenyList(tenant string) []string
+	// RetentionPeriod returns the default retention period of the tenant,
+	// without per-stream retention. A period of 0 or less means no retention.
+	RetentionPeriod(tenant string) time.Duration
 }
 
 func New(kafkaCfg kafka.Config, cfg Config, uploaderCfg dataobj_uploader.Config, bucket objstore.Bucket, scratchStore scratch.Store, reg prometheus.Registerer, logger log.Logger, overrides TenantOverrides) (*Service, error) {
