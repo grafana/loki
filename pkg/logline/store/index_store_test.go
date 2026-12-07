@@ -1859,6 +1859,14 @@ func TestStore_Poll_PropagatesIterError(t *testing.T) {
 	require.Error(t, err)
 }
 
+func TestStore_CheckBucket(t *testing.T) {
+	ok := newTestStore(t, objstore.NewInMemBucket())
+	require.NoError(t, ok.CheckBucket(context.Background()))
+
+	failing := newTestStore(t, &errorBucket{Bucket: objstore.NewInMemBucket(), failIter: true})
+	require.ErrorContains(t, failing.CheckBucket(context.Background()), "injected iter error")
+}
+
 func TestStore_Poll_PropagatesGetError(t *testing.T) {
 	inner := objstore.NewInMemBucket()
 
