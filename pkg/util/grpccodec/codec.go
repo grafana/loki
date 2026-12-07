@@ -20,7 +20,11 @@ type codec struct {
 }
 
 func init() {
-	encoding.RegisterCodecV2(codec{encoding.GetCodecV2(proto.Name)})
+	delegate := encoding.GetCodecV2(proto.Name)
+	if delegate == nil {
+		panic("grpccodec: no CodecV2 registered for " + proto.Name)
+	}
+	encoding.RegisterCodecV2(codec{delegate})
 }
 
 func (c codec) Marshal(v any) (mem.BufferSlice, error) {
