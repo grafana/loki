@@ -59,6 +59,7 @@ local weeklyImageJobs = {
       skipArm=false,
       skipValidation=false,
       versioningStrategy='always-bump-patch',
+      goVersion=goVersion,
     ) + {
       name: 'Prepare Patch Release PR',
     }, false, false
@@ -79,6 +80,7 @@ local weeklyImageJobs = {
       skipArm=false,
       skipValidation=false,
       versioningStrategy='always-bump-minor',
+      goVersion=goVersion,
     ) + {
       name: 'Prepare Minor Release PR from Weekly',
     }, false, false
