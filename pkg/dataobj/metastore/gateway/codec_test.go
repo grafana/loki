@@ -90,6 +90,40 @@ func TestEncodeSectionsFromIndexRunsRequest(t *testing.T) {
 		_, err = EncodeSectionsFromIndexRunsRequest(metastore.SectionsRequest{Predicates: []*labels.Matcher{unknown}}, nil)
 		require.EqualError(t, err, "match type 99 has no protobuf equivalent")
 	})
+
+	for _, test := range []struct {
+		name string
+		runs [][]metastore.IndexEntry
+		want string
+	}{
+		{
+			name: "returns an error for a run without index objects",
+			runs: [][]metastore.IndexEntry{{{Path: "index-a"}}, {}},
+			want: "index run 1: at least one index object is required",
+		},
+		{
+			name: "returns an error for index objects of different runs of the same table of contents",
+			runs: [][]metastore.IndexEntry{{
+				{Path: "index-a", TableOfContentsPath: "toc-1", RunID: 5},
+				{Path: "index-b", TableOfContentsPath: "toc-1", RunID: 6},
+			}},
+			want: `index run 0: index objects "index-a" and "index-b" are not in the same run`,
+		},
+		{
+			name: "returns an error for index objects of different tables of contents",
+			runs: [][]metastore.IndexEntry{{
+				{Path: "index-a", TableOfContentsPath: "toc-1", RunID: 5},
+				{Path: "index-b", TableOfContentsPath: "toc-2", RunID: 5},
+			}},
+			want: `index run 0: index objects "index-a" and "index-b" are not in the same run`,
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			_, err := EncodeSectionsFromIndexRunsRequest(metastore.SectionsRequest{}, test.runs)
+
+			require.EqualError(t, err, test.want)
+		})
+	}
 }
 
 func TestFromProtoSectionsFromIndexRunsRequest(t *testing.T) {
@@ -314,11 +348,31 @@ func TestDecodeSectionsFromIndexRunsResponse(t *testing.T) {
 		require.Empty(t, got)
 	})
 
-	t.Run("returns an error for an empty section", func(t *testing.T) {
-		_, err := DecodeSectionsFromIndexRunsResponse(&gatewaypb.SectionsFromIndexRunsResponse{Sections: []*gatewaypb.SectionStreams{nil}})
+	for _, test := range []struct {
+		name    string
+		section *gatewaypb.SectionStreams
+		want    string
+	}{
+		{name: "returns an error for a nil section", section: nil, want: "empty section"},
+		{name: "returns an error for a section without fields", section: &gatewaypb.SectionStreams{}, want: "section without a data object path"},
+		{name: "returns an error for a section without a data object path", section: &gatewaypb.SectionStreams{StreamIds: []uint64{1}}, want: "section without a data object path"},
+		{
+			name:    "returns an error for a negative section index",
+			section: &gatewaypb.SectionStreams{DataObjectPath: "obj-a", LogsSectionIndex: -1, StreamIds: []uint64{1}},
+			want:    `section of "obj-a" has the negative index -1`,
+		},
+		{
+			name:    "returns an error for a section without streams",
+			section: &gatewaypb.SectionStreams{DataObjectPath: "obj-a", LogsSectionIndex: 2},
+			want:    `section 2 of "obj-a" lists no stream`,
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			_, err := DecodeSectionsFromIndexRunsResponse(&gatewaypb.SectionsFromIndexRunsResponse{Sections: []*gatewaypb.SectionStreams{test.section}})
 
-		require.EqualError(t, err, "empty section")
-	})
+			require.EqualError(t, err, test.want)
+		})
+	}
 
 	t.Run("returns an error for a stream ID that no logs section can hold", func(t *testing.T) {
 		_, err := DecodeSectionsFromIndexRunsResponse(&gatewaypb.SectionsFromIndexRunsResponse{
@@ -365,7 +419,7 @@ func TestFromProtoStreamIDs(t *testing.T) {
 		{name: "returns an error for an ID below the one before it in the middle of the list", ids: []uint64{1, 5, 3, 9}, want: "stream IDs are not in ascending order at position 2"},
 		{name: "returns an error for an ID above the last one", ids: []uint64{1, 9, 3}, want: "stream IDs are not in ascending order at position 1"},
 		{name: "returns an error for the ID 0 after another ID", ids: []uint64{2, 0}, want: "stream IDs are not in ascending order at position 0"},
-		{name: "returns an error for a huge ID before the last one, and allocates nothing for it", ids: []uint64{math.MaxUint64, 1}, want: "stream IDs are not in ascending order at position 0"},
+		{name: "returns an error for a huge ID before the last one", ids: []uint64{math.MaxUint64, 1}, want: "stream IDs are not in ascending order at position 0"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			_, err := fromProtoStreamIDs(test.ids)
@@ -374,7 +428,7 @@ func TestFromProtoStreamIDs(t *testing.T) {
 		})
 	}
 
-	t.Run("returns an error before it allocates for an ID above the largest stream ID", func(t *testing.T) {
+	t.Run("returns an error for an ID above the largest stream ID", func(t *testing.T) {
 		_, err := fromProtoStreamIDs([]uint64{maxStreamID + 1})
 		require.EqualError(t, err, "stream ID 2147483647 is out of range")
 

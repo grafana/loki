@@ -15,10 +15,8 @@ import (
 // StartGRPCServer serves a gRPC service on a free local port and returns the address of the server.
 // The server stops when the test ends.
 //
-// register registers the service on the server. serverOptions apply to the server.
-//
 // The server puts the tenant of a call in the context of the handler, as a Loki server with
-// authentication does. [DialGRPC] returns a connection that sends the tenant.
+// authentication does.
 func StartGRPCServer(t testing.TB, register func(*grpc.Server), serverOptions ...grpc.ServerOption) (address string) {
 	t.Helper()
 
@@ -39,8 +37,7 @@ func StartGRPCServer(t testing.TB, register func(*grpc.Server), serverOptions ..
 // DialGRPC returns a connection to the gRPC server at address. The connection closes when the test
 // ends.
 //
-// The connection sends the tenant of the context of a call, which a server that [StartGRPCServer]
-// started reads.
+// The connection sends the tenant of the context of each call. A call without a tenant fails.
 func DialGRPC(t testing.TB, address string) *grpc.ClientConn {
 	t.Helper()
 
@@ -50,16 +47,14 @@ func DialGRPC(t testing.TB, address string) *grpc.ClientConn {
 		grpc.WithChainStreamInterceptor(middleware.StreamClientUserHeaderInterceptor),
 	)
 	require.NoError(t, err)
-	t.Cleanup(func() { _ = conn.Close() })
+	t.Cleanup(func() { require.NoError(t, conn.Close()) })
 	return conn
 }
 
-// RecvAll reads the stream until it ends, and returns the error that ended it. It returns nil when
-// the stream ends with [io.EOF].
-//
-// It takes the results of the call that opens the stream, so a test can write
-// RecvAll(client.Method(ctx, req)). It returns err, when the call failed to open the stream.
-func RecvAll[M any](stream interface{ Recv() (M, error) }, err error) error {
+// RecvAndDiscardAll reads and discards the messages of the stream until it ends. It returns the
+// error that ended the stream, or nil when the stream ends with [io.EOF]. When err is not nil, it
+// returns err and reads nothing.
+func RecvAndDiscardAll[M any](stream interface{ Recv() (M, error) }, err error) error {
 	if err != nil {
 		return err
 	}

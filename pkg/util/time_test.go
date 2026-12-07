@@ -39,6 +39,10 @@ func TestTimeToNanos(t *testing.T) {
 	t.Run("returns a negative value for a time before the Unix epoch", func(t *testing.T) {
 		require.Equal(t, int64(-1_000_000_000), TimeToNanos(time.Unix(-1, 0)))
 	})
+
+	t.Run("returns zero for the Unix epoch, as for the zero time", func(t *testing.T) {
+		require.Equal(t, int64(0), TimeToNanos(time.Unix(0, 0)))
+	})
 }
 
 func TestTimeFromNanos(t *testing.T) {

@@ -18,7 +18,7 @@ import (
 
 const (
 	// protocolVersion is the version of the matching rules of the gateway. The gateway rejects a
-	// request of another version. Change it when the rules change.
+	// request of another version.
 	protocolVersion = 1
 
 	// ProtocolMismatchTrailer is the trailer key that the gateway sets when it rejects a request of
@@ -27,15 +27,16 @@ const (
 	// middleware.
 	ProtocolMismatchTrailer = "x-dataobj-metastore-gateway-protocol-mismatch"
 
-	// maxStreamID is the largest stream ID that the decoder accepts. A larger ID would make the
-	// decoder allocate a bitmap that no logs section needs. The length of the bitmap, maxStreamID
-	// plus one, must fit in an int on a 32-bit platform.
+	// maxStreamID is the largest stream ID that the decoder accepts. It bounds the bitmap that the
+	// decoder allocates for one section. The length of the bitmap, maxStreamID plus one, must fit in
+	// an int on a 32-bit platform.
 	maxStreamID = math.MaxInt32 - 1
 )
 
 // EncodeSectionsFromIndexRunsRequest returns the request that asks the gateway for the logs sections
 // of runs. The request has the protocol version of this package. The function returns an error for a
-// matcher of a type that the protocol does not know.
+// matcher of a type that the protocol does not know, for a run without an index object, and for a
+// run whose index objects are not in the same run.
 func EncodeSectionsFromIndexRunsRequest(req metastore.SectionsRequest, runs [][]metastore.IndexEntry) (*gatewaypb.SectionsFromIndexRunsRequest, error) {
 	matchers, err := toProtoMatchers(req.Matchers)
 	if err != nil {
@@ -57,27 +58,39 @@ func EncodeSectionsFromIndexRunsRequest(req metastore.SectionsRequest, runs [][]
 	if req.StreamHashRange != nil {
 		out.StreamHashRange = &gatewaypb.HashRange{From: req.StreamHashRange.From, To: req.StreamHashRange.To}
 	}
-	for _, run := range runs {
-		out.IndexRuns = append(out.IndexRuns, toProtoIndexRun(run))
+	for i, run := range runs {
+		indexRun, err := toProtoIndexRun(run)
+		if err != nil {
+			return nil, fmt.Errorf("index run %d: %w", i, err)
+		}
+		out.IndexRuns = append(out.IndexRuns, indexRun)
 	}
 	return out, nil
 }
 
 // toProtoIndexRun returns the message of a run. The index objects of a run share the table of contents
-// and the run ID, so the message carries them once.
-func toProtoIndexRun(run []metastore.IndexEntry) *gatewaypb.IndexRun {
-	out := &gatewaypb.IndexRun{IndexEntries: make([]*gatewaypb.IndexEntry, 0, len(run))}
-	if len(run) > 0 {
-		out.TableOfContentsPath = run[0].TableOfContentsPath
-		out.RunId = int64(run[0].RunID)
+// and the run ID, so the message carries them once. The message cannot hold index objects of
+// different runs, so the function returns an error for them.
+func toProtoIndexRun(run []metastore.IndexEntry) (*gatewaypb.IndexRun, error) {
+	if len(run) == 0 {
+		return nil, errors.New("at least one index object is required")
+	}
+
+	out := &gatewaypb.IndexRun{
+		TableOfContentsPath: run[0].TableOfContentsPath,
+		RunId:               int64(run[0].RunID),
+		IndexEntries:        make([]*gatewaypb.IndexEntry, 0, len(run)),
 	}
 	for _, entry := range run {
+		if entry.TableOfContentsPath != run[0].TableOfContentsPath || entry.RunID != run[0].RunID {
+			return nil, fmt.Errorf("index objects %q and %q are not in the same run", run[0].Path, entry.Path)
+		}
 		out.IndexEntries = append(out.IndexEntries, &gatewaypb.IndexEntry{
 			Path:         entry.Path,
 			ShardBuckets: shardBucketCount(entry.ShardBuckets),
 		})
 	}
-	return out
+	return out, nil
 }
 
 // fromProtoSectionsFromIndexRunsRequest returns the metastore request of a message, and the runs that
@@ -203,8 +216,8 @@ func fromProtoMatchers(matchers []*gatewaypb.Matcher) ([]*labels.Matcher, error)
 // toProtoSectionsResponses returns the messages that carry the sections of the run at
 // position indexRun of the request.
 //
-// A message holds sections until its size reaches maxMessageBytes. So none exceeds the limit by
-// more than one section. A run without a section still gets one message.
+// A message takes sections until its size reaches maxMessageBytes, so it can exceed the limit by one
+// section. A run without a section still gets one message.
 func toProtoSectionsResponses(indexRun int, sections []metastore.SectionStreams, maxMessageBytes int) []*gatewaypb.SectionsFromIndexRunsResponse {
 	var (
 		responses []*gatewaypb.SectionsFromIndexRunsResponse
@@ -238,13 +251,23 @@ func toProtoSectionsResponses(indexRun int, sections []metastore.SectionStreams,
 }
 
 // DecodeSectionsFromIndexRunsResponse returns the sections that a response message holds. It
-// returns an error for a section that is empty, for a stream ID that no logs section can hold, and
-// for stream IDs that do not ascend.
+// returns an error for a nil section, for a section without a data object path or without a stream
+// ID, for a negative section index, for a stream ID that is out of range, and for stream IDs that do
+// not strictly ascend.
 func DecodeSectionsFromIndexRunsResponse(resp *gatewaypb.SectionsFromIndexRunsResponse) ([]metastore.SectionStreams, error) {
 	sections := make([]metastore.SectionStreams, 0, len(resp.Sections))
 	for _, section := range resp.Sections {
 		if section == nil {
 			return nil, errors.New("empty section")
+		}
+		if section.DataObjectPath == "" {
+			return nil, errors.New("section without a data object path")
+		}
+		if section.LogsSectionIndex < 0 {
+			return nil, fmt.Errorf("section of %q has the negative index %d", section.DataObjectPath, section.LogsSectionIndex)
+		}
+		if len(section.StreamIds) == 0 {
+			return nil, fmt.Errorf("section %d of %q lists no stream", section.LogsSectionIndex, section.DataObjectPath)
 		}
 
 		bitmap, err := fromProtoStreamIDs(section.StreamIds)
@@ -270,9 +293,9 @@ func toProtoStreamIDs(bitmap *memory.Bitmap) []uint64 {
 	return ids
 }
 
-// fromProtoStreamIDs is the inverse of toProtoStreamIDs. The IDs must ascend, without repeats. It
-// returns an error for a list in another order, and for an ID above maxStreamID, so a corrupt
-// message cannot make the function allocate without bound.
+// fromProtoStreamIDs is the inverse of toProtoStreamIDs. The IDs must strictly ascend. It returns an
+// error for a list in another order, and for an ID above maxStreamID, which bounds the bitmap that
+// the function allocates.
 func fromProtoStreamIDs(ids []uint64) (memory.Bitmap, error) {
 	var bitmap memory.Bitmap
 	if len(ids) == 0 {
@@ -286,8 +309,8 @@ func fromProtoStreamIDs(ids []uint64) (memory.Bitmap, error) {
 	}
 	bitmap.AppendCount(false, int(highest)+1)
 	for i, id := range ids {
-		// A list that ascends and ends at highest has no ID above highest, and no ID that is not above
-		// the one before it.
+		// The last ID bounds the bitmap. An ID above it, or not above the ID before it, shows that the
+		// list does not strictly ascend.
 		if id > highest || (i > 0 && id <= ids[i-1]) {
 			return memory.Bitmap{}, fmt.Errorf("stream IDs are not in ascending order at position %d", i)
 		}

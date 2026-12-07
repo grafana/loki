@@ -21,27 +21,23 @@ import (
 )
 
 const (
-	// maxParallelIndexRunsPerRequest is the number of index runs that one request reads at the same
-	// time. A request can name many index runs, so the limit bounds the work that one request starts
-	// at once.
+	// maxParallelIndexRunsPerRequest is the most index runs that one request reads at the same time.
+	// A request can name many index runs, so the limit bounds the work that the request starts.
 	maxParallelIndexRunsPerRequest = 64
 
 	// maxResponseMessageBytes is the estimated size at which the server starts a new response
-	// message. It stays below the 4 MiB default message limit of gRPC.
+	// message. A message can exceed it by one section. The value leaves room under the 4 MiB default
+	// message limit of gRPC.
 	maxResponseMessageBytes = 1 << 20
 )
 
-// sectionsResolver lists the logs sections of one index run. [metastore.ObjectMetastore]
-// implements it.
+// sectionsResolver lists the logs sections of one index run.
 type sectionsResolver interface {
 	SectionsFromIndexRun(ctx context.Context, req metastore.SectionsRequest, run []metastore.IndexEntry) (sections []metastore.SectionStreams, listedStreams int, err error)
 }
 
 // Server is the gRPC server of the dataobj-metastore-gateway. It serves the logs sections of index
-// runs.
-//
-// The server limits neither the requests that run at the same time nor the time that a request
-// waits. A request fails when its context ends, or when the metastore fails.
+// runs. A request fails as a whole when one of its runs fails.
 type Server struct {
 	resolver sectionsResolver
 
@@ -79,13 +75,18 @@ func NewServer(resolver sectionsResolver, reg prometheus.Registerer) *Server {
 }
 
 // SectionsFromIndexRuns implements [gatewaypb.DataObjMetastoreGatewayServer].
-func (s *Server) SectionsFromIndexRuns(req *gatewaypb.SectionsFromIndexRunsRequest, stream gatewaypb.DataObjMetastoreGateway_SectionsFromIndexRunsServer) (err error) {
+func (s *Server) SectionsFromIndexRuns(req *gatewaypb.SectionsFromIndexRunsRequest, stream gatewaypb.DataObjMetastoreGateway_SectionsFromIndexRunsServer) error {
 	start := time.Now()
-	defer func() {
-		s.requests.WithLabelValues(status.Code(err).String()).Inc()
-		s.requestDuration.Observe(time.Since(start).Seconds())
-	}()
+	err := s.sectionsFromIndexRuns(req, stream)
 
+	// A deferred call would record a request that panicked as OK, because the error is still nil
+	// while the panic unwinds the stack.
+	s.requests.WithLabelValues(status.Code(err).String()).Inc()
+	s.requestDuration.Observe(time.Since(start).Seconds())
+	return err
+}
+
+func (s *Server) sectionsFromIndexRuns(req *gatewaypb.SectionsFromIndexRunsRequest, stream gatewaypb.DataObjMetastoreGateway_SectionsFromIndexRunsServer) error {
 	if req.ProtocolVersion != protocolVersion {
 		stream.SetTrailer(metadata.Pairs(ProtocolMismatchTrailer, strconv.Itoa(protocolVersion)))
 		return status.Errorf(codes.FailedPrecondition, "the gateway speaks protocol version %d, and the request has version %d", protocolVersion, req.ProtocolVersion)
@@ -130,7 +131,7 @@ func (s *Server) SectionsFromIndexRuns(req *gatewaypb.SectionsFromIndexRunsReque
 	err = g.Wait()
 	if err == nil && ctx.Err() != nil {
 		// The request ended before every run finished.
-		err = context.Cause(ctx)
+		err = ctx.Err()
 	}
 	return statusOf(ctx, err)
 }
@@ -153,8 +154,7 @@ func statusOf(ctx context.Context, err error) error {
 	case errors.Is(err, metastore.ErrCorruptIndex):
 		return status.Error(codes.DataLoss, err.Error())
 	case errors.Is(err, metastore.ErrResolveTimeout):
-		// The request is alive, so a load that ran out of time caused the error. Another gateway
-		// can try again.
+		// The load ran out of time, not the request. UNAVAILABLE marks the error as transient.
 		return status.Error(codes.Unavailable, err.Error())
 	case ctx.Err() != nil && errors.Is(err, context.DeadlineExceeded):
 		return status.Error(codes.DeadlineExceeded, err.Error())

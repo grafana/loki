@@ -27,7 +27,7 @@ func TestStartGRPCServer(t *testing.T) {
 		service := &tenantRecorder{tenants: make(chan string, 1)}
 		client := startHealthService(t, service)
 
-		require.NoError(t, RecvAll(client.Watch(user.InjectOrgID(t.Context(), "tenant-b"), &healthpb.HealthCheckRequest{})))
+		require.NoError(t, RecvAndDiscardAll(client.Watch(user.InjectOrgID(t.Context(), "tenant-b"), &healthpb.HealthCheckRequest{})))
 
 		require.Equal(t, "tenant-b", <-service.tenants)
 	})
@@ -41,19 +41,19 @@ func TestStartGRPCServer(t *testing.T) {
 	})
 }
 
-func TestRecvAll(t *testing.T) {
+func TestRecvAndDiscardAll(t *testing.T) {
 	errBoom := errors.New("boom")
 
 	t.Run("returns nil when the stream ends", func(t *testing.T) {
-		require.NoError(t, RecvAll(&fakeStream{messages: 2, end: io.EOF}, nil))
+		require.NoError(t, RecvAndDiscardAll(&fakeStream{messages: 2, end: io.EOF}, nil))
 	})
 
 	t.Run("returns the error that ended the stream", func(t *testing.T) {
-		require.ErrorIs(t, RecvAll(&fakeStream{messages: 2, end: errBoom}, nil), errBoom)
+		require.ErrorIs(t, RecvAndDiscardAll(&fakeStream{messages: 2, end: errBoom}, nil), errBoom)
 	})
 
 	t.Run("returns the error of the call that failed to open the stream", func(t *testing.T) {
-		require.ErrorIs(t, RecvAll[string](nil, errBoom), errBoom)
+		require.ErrorIs(t, RecvAndDiscardAll[string](nil, errBoom), errBoom)
 	})
 }
 

@@ -25,8 +25,8 @@ func TimeFromMillis(ms int64) time.Time {
 
 // TimeToNanos returns the Unix nanoseconds of t, or zero when t is the zero time.
 //
-// The zero time has no valid Unix nanosecond value, so the function maps it to zero.
-// TimeFromNanos is the inverse.
+// The zero time has no valid Unix nanosecond value, so the function maps it to zero. The Unix epoch
+// also maps to zero, so [TimeFromNanos] returns the zero time for it.
 func TimeToNanos(t time.Time) int64 {
 	if t.IsZero() {
 		return 0

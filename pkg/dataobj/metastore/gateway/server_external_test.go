@@ -42,11 +42,12 @@ func TestServer_SectionsFromIndexRuns(t *testing.T) {
 	}
 
 	// generateFixtures returns a metastore with indexObjects index objects, and the runs that read
-	// them, one run for each index object. Each index object has one logs section that holds the
-	// streams app="foo" with env "prod" and "dev", and the stream app="bar" with env "prod".
+	// them, one run for each index object. Each index object covers one logs object. Its logs section
+	// holds the streams app="foo" with env "prod" and "dev", and the stream app="bar" with env
+	// "prod".
 	//
-	// The metastore has the settings that its flags default to, so the sections resolver cache is
-	// on, as in a gateway. It registers its metrics in metastoreReg, which may be nil.
+	// The sections resolver cache has the default settings of its flags, so it is on, as in a
+	// gateway. The metastore registers its metrics in metastoreReg, which may be nil.
 	generateFixtures := func(t *testing.T, indexObjects int, metastoreReg prometheus.Registerer) (*metastore.ObjectMetastore, [][]metastore.IndexEntry) {
 		t.Helper()
 
@@ -84,8 +85,8 @@ func TestServer_SectionsFromIndexRuns(t *testing.T) {
 		store, indexRuns := generateFixtures(t, 3, nil)
 		reg := prometheus.NewRegistry()
 		client := startServer(t, gateway.NewServer(store, reg))
-		// The third run holds two index objects, as a run that the compactor wrote.
-		runs := [][]metastore.IndexEntry{indexRuns[0], indexRuns[1], twoObjectRun(indexRuns[1][0], indexRuns[2][0])}
+		compactedRun := twoObjectRun(indexRuns[1][0], indexRuns[2][0])
+		runs := [][]metastore.IndexEntry{indexRuns[0], indexRuns[1], compactedRun}
 
 		answers, err := callSectionsFromIndexRuns(t, client, runs, request)
 
@@ -252,27 +253,48 @@ func TestServer_SectionsFromIndexRuns(t *testing.T) {
 		}
 	})
 
-	t.Run("rejects a request of another protocol version, and sets the trailer that tells the caller", func(t *testing.T) {
-		store, runs := generateFixtures(t, 1, nil)
-		reg := prometheus.NewRegistry()
-		client := startServer(t, gateway.NewServer(store, reg))
-		req, err := gateway.EncodeSectionsFromIndexRunsRequest(request, runs)
-		require.NoError(t, err)
-		gatewayVersion := req.ProtocolVersion
-		req.ProtocolVersion++
+	for _, test := range []struct {
+		name   string
+		change func(*gatewaypb.SectionsFromIndexRunsRequest)
+	}{
+		{
+			name:   "rejects a request of a newer protocol version, and sets the protocol mismatch trailer",
+			change: func(r *gatewaypb.SectionsFromIndexRunsRequest) { r.ProtocolVersion++ },
+		},
+		{
+			name:   "rejects a request of an older protocol version, and sets the protocol mismatch trailer",
+			change: func(r *gatewaypb.SectionsFromIndexRunsRequest) { r.ProtocolVersion-- },
+		},
+		{
+			name: "rejects a request of another protocol version before it reads the other fields, and sets the protocol mismatch trailer",
+			change: func(r *gatewaypb.SectionsFromIndexRunsRequest) {
+				r.ProtocolVersion++
+				r.Matchers = []*gatewaypb.Matcher{{Type: 99, Name: "app", Value: "foo"}}
+			},
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			store, runs := generateFixtures(t, 1, nil)
+			reg := prometheus.NewRegistry()
+			client := startServer(t, gateway.NewServer(store, reg))
+			req, err := gateway.EncodeSectionsFromIndexRunsRequest(request, runs)
+			require.NoError(t, err)
+			gatewayVersion := req.ProtocolVersion
+			test.change(req)
 
-		stream, err := client.SectionsFromIndexRuns(user.InjectOrgID(t.Context(), objtest.Tenant), req)
-		require.NoError(t, err)
-		_, err = stream.Recv()
+			stream, err := client.SectionsFromIndexRuns(user.InjectOrgID(t.Context(), objtest.Tenant), req)
+			require.NoError(t, err)
+			_, err = stream.Recv()
 
-		require.Equal(t, codes.FailedPrecondition, status.Code(err), "error: %v", err)
-		require.Equal(t, []string{strconv.FormatUint(uint64(gatewayVersion), 10)}, stream.Trailer().Get(gateway.ProtocolMismatchTrailer))
-		require.NoError(t, promtest.GatherAndCompare(reg, strings.NewReader(`
-			# HELP loki_dataobj_metastore_gateway_requests_total Number of requests that the dataobj metastore gateway served, by gRPC code.
-			# TYPE loki_dataobj_metastore_gateway_requests_total counter
-			loki_dataobj_metastore_gateway_requests_total{code="FailedPrecondition"} 1
-		`), "loki_dataobj_metastore_gateway_requests_total"))
-	})
+			require.Equal(t, codes.FailedPrecondition, status.Code(err), "error: %v", err)
+			require.Equal(t, []string{strconv.FormatUint(uint64(gatewayVersion), 10)}, stream.Trailer().Get(gateway.ProtocolMismatchTrailer))
+			require.NoError(t, promtest.GatherAndCompare(reg, strings.NewReader(`
+				# HELP loki_dataobj_metastore_gateway_requests_total Number of requests that the dataobj metastore gateway served, by gRPC code.
+				# TYPE loki_dataobj_metastore_gateway_requests_total counter
+				loki_dataobj_metastore_gateway_requests_total{code="FailedPrecondition"} 1
+			`), "loki_dataobj_metastore_gateway_requests_total"))
+		})
+	}
 
 	for _, test := range []struct {
 		name   string
@@ -325,7 +347,7 @@ func TestServer_SectionsFromIndexRuns(t *testing.T) {
 			require.NoError(t, err)
 			test.change(req)
 
-			err = utiltest.RecvAll(client.SectionsFromIndexRuns(user.InjectOrgID(t.Context(), objtest.Tenant), req))
+			err = utiltest.RecvAndDiscardAll(client.SectionsFromIndexRuns(user.InjectOrgID(t.Context(), objtest.Tenant), req))
 
 			require.Equal(t, test.want, status.Code(err), "error: %v", err)
 			require.NoError(t, promtest.GatherAndCompare(reg, strings.NewReader(fmt.Sprintf(`

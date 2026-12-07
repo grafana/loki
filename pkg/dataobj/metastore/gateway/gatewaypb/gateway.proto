@@ -42,9 +42,8 @@ message SectionsFromIndexRunsRequest {
   // with the equality predicates that have a value, and ignores the others.
   repeated Matcher predicates = 5;
 
-  // stream_hash_range makes the gateway omit the streams whose hash lies outside the range. Absent
-  // means every stream. The gateway prunes by shard bucket, so the response can list streams outside
-  // the range.
+  // stream_hash_range limits the response to the shard buckets that the range covers. The response
+  // can list streams whose hash lies outside the range. Absent means every stream.
   HashRange stream_hash_range = 6;
 
   // index_runs are the runs to read. The request needs at least one.
@@ -73,7 +72,7 @@ message HashRange {
   uint64 to = 2;
 }
 
-// IndexRun is the index objects that the metastore reads as one index.
+// IndexRun is a set of index objects that the metastore reads as one index.
 message IndexRun {
   // table_of_contents_path is the path of the table of contents that lists the index objects.
   string table_of_contents_path = 1;
@@ -105,7 +104,8 @@ message SectionsFromIndexRunsResponse {
   repeated SectionStreams sections = 2;
 }
 
-// SectionStreams lists the streams of one logs section that match the request.
+// SectionStreams lists the streams of one logs section that match the request. The gateway sends
+// a section only when it has a data object path and at least one stream.
 message SectionStreams {
   // data_object_path is the object storage path of the data object that holds the logs section.
   string data_object_path = 1;
@@ -116,8 +116,8 @@ message SectionStreams {
   // order and without repeats.
   repeated uint64 stream_ids = 3;
 
-  // min_unix_nanos and max_unix_nanos are the time range of the rows that matched, in Unix
-  // nanoseconds. Zero means unknown.
+  // min_unix_nanos and max_unix_nanos are the time range of the label rows that matched, in Unix
+  // nanoseconds. Zero means unknown, for example when the request has no time window.
   int64 min_unix_nanos = 4;
   int64 max_unix_nanos = 5;
 }

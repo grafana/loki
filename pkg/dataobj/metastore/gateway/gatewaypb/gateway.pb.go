@@ -78,9 +78,8 @@ type SectionsFromIndexRunsRequest struct {
 	// predicates are matchers on a label name or a structured metadata key. The gateway prunes only
 	// with the equality predicates that have a value, and ignores the others.
 	Predicates []*Matcher `protobuf:"bytes,5,rep,name=predicates,proto3" json:"predicates,omitempty"`
-	// stream_hash_range makes the gateway omit the streams whose hash lies outside the range. Absent
-	// means every stream. The gateway prunes by shard bucket, so the response can list streams outside
-	// the range.
+	// stream_hash_range limits the response to the shard buckets that the range covers. The response
+	// can list streams whose hash lies outside the range. Absent means every stream.
 	StreamHashRange *HashRange `protobuf:"bytes,6,opt,name=stream_hash_range,json=streamHashRange,proto3" json:"stream_hash_range,omitempty"`
 	// index_runs are the runs to read. The request needs at least one.
 	IndexRuns []*IndexRun `protobuf:"bytes,7,rep,name=index_runs,json=indexRuns,proto3" json:"index_runs,omitempty"`
@@ -278,7 +277,7 @@ func (m *HashRange) GetTo() uint64 {
 	return 0
 }
 
-// IndexRun is the index objects that the metastore reads as one index.
+// IndexRun is a set of index objects that the metastore reads as one index.
 type IndexRun struct {
 	// table_of_contents_path is the path of the table of contents that lists the index objects.
 	TableOfContentsPath string `protobuf:"bytes,1,opt,name=table_of_contents_path,json=tableOfContentsPath,proto3" json:"table_of_contents_path,omitempty"`
@@ -451,7 +450,8 @@ func (m *SectionsFromIndexRunsResponse) GetSections() []*SectionStreams {
 	return nil
 }
 
-// SectionStreams lists the streams of one logs section that match the request.
+// SectionStreams lists the streams of one logs section that match the request. The gateway sends
+// a section only when it has a data object path and at least one stream.
 type SectionStreams struct {
 	// data_object_path is the object storage path of the data object that holds the logs section.
 	DataObjectPath   string `protobuf:"bytes,1,opt,name=data_object_path,json=dataObjectPath,proto3" json:"data_object_path,omitempty"`
@@ -459,8 +459,8 @@ type SectionStreams struct {
 	// stream_ids are the IDs of the streams of the section that match the request, in ascending
 	// order and without repeats.
 	StreamIds []uint64 `protobuf:"varint,3,rep,packed,name=stream_ids,json=streamIds,proto3" json:"stream_ids,omitempty"`
-	// min_unix_nanos and max_unix_nanos are the time range of the rows that matched, in Unix
-	// nanoseconds. Zero means unknown.
+	// min_unix_nanos and max_unix_nanos are the time range of the label rows that matched, in Unix
+	// nanoseconds. Zero means unknown, for example when the request has no time window.
 	MinUnixNanos int64 `protobuf:"varint,4,opt,name=min_unix_nanos,json=minUnixNanos,proto3" json:"min_unix_nanos,omitempty"`
 	MaxUnixNanos int64 `protobuf:"varint,5,opt,name=max_unix_nanos,json=maxUnixNanos,proto3" json:"max_unix_nanos,omitempty"`
 }
