@@ -6,11 +6,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/apache/arrow-go/v18/arrow/scalar"
 	"github.com/prometheus/prometheus/model/labels"
 	"github.com/stretchr/testify/require"
 
 	"github.com/grafana/loki/v3/pkg/dataobj"
+	"github.com/grafana/loki/v3/pkg/dataobj/internal/dataset"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/postings"
 )
 
@@ -177,7 +177,7 @@ func TestRowReader_KindPredicate(t *testing.T) {
 				kindCol := getSectionColumn(t, sec, postings.ColumnTypeKind)
 				rr := newRowReader(ctx, t, sec, []postings.Predicate{postings.EqualPredicate{
 					Column: kindCol,
-					Value:  scalar.NewInt64Scalar(int64(tc.kind)),
+					Value:  dataset.Int64Value(int64(tc.kind)),
 				}})
 				for rr.Next() {
 					require.Equal(t, tc.kind, rr.At().Kind)
@@ -556,7 +556,7 @@ func TestRowReader_ReadsRowsAfterBatchesWithNoMatch(t *testing.T) {
 	require.NotNil(t, lvCol)
 
 	rr := newRowReader(ctx, t, sec, []postings.Predicate{
-		postings.EqualPredicate{Column: lvCol, Value: scalar.MakeScalar("pod-z")},
+		postings.EqualPredicate{Column: lvCol, Value: dataset.BinaryValue([]byte("pod-z"))},
 	})
 	defer func() { _ = rr.Close() }()
 

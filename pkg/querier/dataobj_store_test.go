@@ -774,7 +774,6 @@ func TestDataObjStore_SelectSamples(t *testing.T) {
 		ms := &fixedMetastore{descriptors: metastore.DataobjSectionDescriptors{{
 			SectionKey: metastore.SectionKey{ObjectPath: path, SectionIdx: 1},
 			StreamIDs:  []int64{mine.Streams()[0].ID},
-			RowCount:   len(mine.Logs()),
 			Start:      at(1),
 			End:        at(3),
 		}}}
