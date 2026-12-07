@@ -225,9 +225,10 @@ func (q *SingleTenantQuerier) SelectLogs(ctx context.Context, params logql.Selec
 	if err != nil {
 		return nil, err
 	}
-	// Work on a copy from here on. MultiTenantQuerier passes the same request
-	// to every tenant, so writing to params would leak this tenant's time
-	// range and deletes into the next tenant's query.
+	// Work on a copy from here on, so the caller's request stays unchanged.
+	// MultiTenantQuerier passes the same request to every tenant, and
+	// narrowing it in place would leak this tenant's time range into the
+	// next tenant's query.
 	params = params.WithTimeRange(start, end)
 
 	err = querier_limits.ValidateAggregatedMetricQuery(ctx, params)
@@ -293,9 +294,10 @@ func (q *SingleTenantQuerier) SelectSamples(ctx context.Context, params logql.Se
 	if err != nil {
 		return nil, err
 	}
-	// Work on a copy from here on. MultiTenantQuerier passes the same request
-	// to every tenant, so writing to params would leak this tenant's time
-	// range and deletes into the next tenant's query.
+	// Work on a copy from here on, so the caller's request stays unchanged.
+	// MultiTenantQuerier passes the same request to every tenant, and
+	// narrowing it in place would leak this tenant's time range into the
+	// next tenant's query.
 	params = params.WithTimeRange(start, end)
 
 	err = querier_limits.ValidateAggregatedMetricQuery(ctx, params)
