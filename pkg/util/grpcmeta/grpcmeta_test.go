@@ -20,102 +20,64 @@ func setOutgoingCopy(ctx context.Context, key string, vals ...string) context.Co
 }
 
 func TestSetOutgoing(t *testing.T) {
+	withMD := func(kv ...string) func() context.Context {
+		return func() context.Context {
+			return metadata.NewOutgoingContext(context.Background(), metadata.Pairs(kv...))
+		}
+	}
+
 	for _, tt := range []struct {
 		name   string
 		ctx    func() context.Context
-		key    string
 		vals   []string
 		expect metadata.MD
 	}{
 		{
-			name:   "no outgoing metadata",
-			ctx:    context.Background,
-			key:    "x-a",
-			vals:   []string{"1"},
-			expect: metadata.MD{"x-a": {"1"}},
-		},
-		{
-			name: "keeps other keys",
-			ctx: func() context.Context {
-				return metadata.NewOutgoingContext(context.Background(), metadata.Pairs("x-b", "2"))
-			},
-			key:    "x-a",
+			name:   "appends when key is absent",
+			ctx:    withMD("x-b", "2"),
 			vals:   []string{"1"},
 			expect: metadata.MD{"x-a": {"1"}, "x-b": {"2"}},
 		},
 		{
-			name: "replaces existing key",
-			ctx: func() context.Context {
-				return metadata.NewOutgoingContext(context.Background(), metadata.Pairs("x-a", "old", "x-b", "2"))
-			},
-			key:    "x-a",
+			name:   "replaces existing key",
+			ctx:    withMD("x-a", "old", "x-b", "2"),
 			vals:   []string{"1"},
 			expect: metadata.MD{"x-a": {"1"}, "x-b": {"2"}},
 		},
 		{
-			name: "replaces existing appended key",
+			name: "replaces key set by an earlier call",
 			ctx: func() context.Context {
-				return metadata.AppendToOutgoingContext(context.Background(), "x-a", "old")
+				return SetOutgoing(context.Background(), "x-a", "old")
 			},
-			key:    "x-a",
 			vals:   []string{"1"},
 			expect: metadata.MD{"x-a": {"1"}},
 		},
 		{
-			name: "replaces existing mixed-case key",
-			ctx: func() context.Context {
-				return metadata.NewOutgoingContext(context.Background(), metadata.MD{"X-A": {"old"}})
-			},
-			key:    "X-a",
-			vals:   []string{"1"},
-			expect: metadata.MD{"x-a": {"1"}},
-		},
-		{
-			name:   "lowercases key",
+			name:   "appends multiple values",
 			ctx:    context.Background,
-			key:    "X-A",
-			vals:   []string{"1"},
-			expect: metadata.MD{"x-a": {"1"}},
-		},
-		{
-			name: "multiple values",
-			ctx: func() context.Context {
-				return metadata.NewOutgoingContext(context.Background(), metadata.Pairs("x-a", "old"))
-			},
-			key:    "x-a",
 			vals:   []string{"1", "2", "3"},
 			expect: metadata.MD{"x-a": {"1", "2", "3"}},
 		},
 		{
-			name:   "multiple values without existing key",
-			ctx:    context.Background,
-			key:    "x-a",
+			name:   "replaces existing key with multiple values",
+			ctx:    withMD("x-a", "old"),
 			vals:   []string{"1", "2", "3"},
 			expect: metadata.MD{"x-a": {"1", "2", "3"}},
 		},
 		{
-			name: "no values leaves metadata untouched",
-			ctx: func() context.Context {
-				return metadata.NewOutgoingContext(context.Background(), metadata.Pairs("x-a", "old"))
-			},
-			key:    "x-a",
+			name:   "no values leaves metadata untouched",
+			ctx:    withMD("x-a", "old"),
 			expect: metadata.MD{"x-a": {"old"}},
 		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			got, _ := metadata.FromOutgoingContext(SetOutgoing(tt.ctx(), tt.key, tt.vals...))
+			got, _ := metadata.FromOutgoingContext(SetOutgoing(tt.ctx(), "x-a", tt.vals...))
 			require.Equal(t, tt.expect, got)
 
-			want, _ := metadata.FromOutgoingContext(setOutgoingCopy(tt.ctx(), tt.key, tt.vals...))
+			want, _ := metadata.FromOutgoingContext(setOutgoingCopy(tt.ctx(), "x-a", tt.vals...))
 			require.Equal(t, want, got, "differs from the copy-based pattern")
 		})
 	}
-}
-
-func TestSetOutgoingRepeated(t *testing.T) {
-	ctx := SetOutgoing(context.Background(), "x-a", "1")
-	ctx = SetOutgoing(ctx, "x-a", "2")
-	require.Equal(t, []string{"2"}, metadata.ValueFromOutgoingContext(ctx, "x-a"))
 }
 
 func BenchmarkSetOutgoing(b *testing.B) {

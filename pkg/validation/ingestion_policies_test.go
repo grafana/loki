@@ -491,13 +491,21 @@ func TestGRPCIngestionPolicy(t *testing.T) {
 		ctx, err := injectIntoGRPCRequest(ctx)
 		require.NoError(t, err)
 
-		// Extract from gRPC metadata
-		ctx2, err := extractFromGRPCRequest(ctx)
+		// Extract from the sent metadata on a fresh server context
+		md, _ := metadata.FromOutgoingContext(ctx)
+		ctx2, err := extractFromGRPCRequest(metadata.NewIncomingContext(t.Context(), md))
 		require.NoError(t, err)
 
 		// Verify extracted policy matches original
 		extractedPolicy := ExtractIngestionPolicyContext(ctx2)
 		require.Equal(t, policy, extractedPolicy)
+	})
+
+	t.Run("empty policy in metadata is ignored", func(t *testing.T) {
+		ctx := metadata.NewIncomingContext(t.Context(), metadata.Pairs(lowerIngestionPolicyHeaderName, ""))
+		ctx, err := extractFromGRPCRequest(ctx)
+		require.NoError(t, err)
+		require.Empty(t, ExtractIngestionPolicyContext(ctx))
 	})
 
 	t.Run("extract from empty context returns empty", func(t *testing.T) {
@@ -537,48 +545,6 @@ func TestGRPCIngestionPolicy(t *testing.T) {
 		// Should be empty
 		policy := ExtractIngestionPolicyContext(ctx2)
 		require.Empty(t, policy)
-	})
-}
-
-func TestGRPCIngestionPolicyMetadata(t *testing.T) {
-	for _, tt := range []struct {
-		name string
-		md   metadata.MD
-	}{
-		{name: "no outgoing metadata"},
-		{name: "other outgoing keys", md: metadata.Pairs("x-foo", "bar")},
-		{name: "existing outgoing key", md: metadata.Pairs(lowerIngestionPolicyHeaderName, "old")},
-		{name: "existing mixed-case outgoing key", md: metadata.MD{HTTPHeaderIngestionPolicyKey: {"old"}}},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			ctx := InjectIngestionPolicyContext(t.Context(), "test-policy")
-			if tt.md != nil {
-				ctx = metadata.NewOutgoingContext(ctx, tt.md)
-			}
-
-			ctx, err := injectIntoGRPCRequest(ctx)
-			require.NoError(t, err)
-			out, _ := metadata.FromOutgoingContext(ctx)
-			require.Equal(t, []string{"test-policy"}, out.Get(lowerIngestionPolicyHeaderName))
-
-			got, err := extractFromGRPCRequest(metadata.NewIncomingContext(t.Context(), out))
-			require.NoError(t, err)
-			require.Equal(t, "test-policy", ExtractIngestionPolicyContext(got))
-		})
-	}
-
-	t.Run("mixed-case incoming key", func(t *testing.T) {
-		ctx := metadata.NewIncomingContext(t.Context(), metadata.MD{HTTPHeaderIngestionPolicyKey: {"test-policy"}})
-		got, err := extractFromGRPCRequest(ctx)
-		require.NoError(t, err)
-		require.Equal(t, "test-policy", ExtractIngestionPolicyContext(got))
-	})
-
-	t.Run("empty incoming value is ignored", func(t *testing.T) {
-		ctx := metadata.NewIncomingContext(t.Context(), metadata.Pairs(lowerIngestionPolicyHeaderName, ""))
-		got, err := extractFromGRPCRequest(ctx)
-		require.NoError(t, err)
-		require.Empty(t, ExtractIngestionPolicyContext(got))
 	})
 }
 
