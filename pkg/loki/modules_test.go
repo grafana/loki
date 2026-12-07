@@ -15,12 +15,15 @@ import (
 	"github.com/grafana/dskit/services"
 	"github.com/prometheus/common/model"
 	"github.com/stretchr/testify/require"
+	"github.com/thanos-io/objstore"
 	"go.uber.org/atomic"
+	"google.golang.org/grpc"
 
 	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/grafana/loki/v3/pkg/compactor"
 	"github.com/grafana/loki/v3/pkg/dataobj/metadata"
+	"github.com/grafana/loki/v3/pkg/dataobj/metastore"
 	"github.com/grafana/loki/v3/pkg/dataobj/metastore/gateway"
 	"github.com/grafana/loki/v3/pkg/indexgateway"
 	loglinestore "github.com/grafana/loki/v3/pkg/logline/store"
@@ -544,9 +547,24 @@ func TestInitDataObjMetastoreGateway(t *testing.T) {
 			cfg.DataObj.MetastoreGateway.Ring.InstanceID = instanceID
 		}))
 		require.NoError(t, err)
-		l.Server = &server.Server{HTTP: mux.NewRouter()}
+		l.Server = &server.Server{HTTP: mux.NewRouter(), GRPC: grpc.NewServer()}
+		l.dataObjMetastore = metastore.NewObjectMetastore(objstore.NewInMemBucket(), metastore.Config{}, nil, prometheus.NewRegistry())
 		return l
 	}
+
+	t.Run("registers the SectionsFromIndexRuns RPC on the gRPC server", func(t *testing.T) {
+		prepareGlobalMetricsRegistry(t)
+		l := newTestLokiForDataObjMetastoreGateway(t, "gateway-0")
+
+		_, err := l.initDataObjMetastoreGateway()
+
+		require.NoError(t, err)
+		info, ok := l.Server.GRPC.GetServiceInfo()["dataobjmetastoregatewaypb.DataObjMetastoreGateway"]
+		require.True(t, ok)
+		require.Len(t, info.Methods, 1)
+		require.Equal(t, "SectionsFromIndexRuns", info.Methods[0].Name)
+		require.True(t, info.Methods[0].IsServerStream)
+	})
 
 	t.Run("returns the gateway service and serves its ring page", func(t *testing.T) {
 		l := newTestLokiForDataObjMetastoreGateway(t, "gateway-0")

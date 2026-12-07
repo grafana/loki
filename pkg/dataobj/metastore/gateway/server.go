@@ -1,0 +1,165 @@
+package gateway
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strconv"
+	"sync"
+	"time"
+
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/promauto"
+	"golang.org/x/sync/errgroup"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/status"
+
+	"github.com/grafana/loki/v3/pkg/dataobj/metastore"
+	"github.com/grafana/loki/v3/pkg/dataobj/metastore/gateway/gatewaypb"
+	"github.com/grafana/loki/v3/pkg/util/constants"
+)
+
+const (
+	// maxParallelIndexRunsPerRequest is the number of index runs that one request reads at the same
+	// time. A request can name many index runs, so the limit bounds the work that one request starts
+	// at once.
+	maxParallelIndexRunsPerRequest = 64
+
+	// maxResponseMessageBytes is the estimated size at which the server starts a new response
+	// message. It stays below the 4 MiB default message limit of gRPC.
+	maxResponseMessageBytes = 1 << 20
+)
+
+// sectionsResolver lists the logs sections of one index run. [metastore.ObjectMetastore]
+// implements it.
+type sectionsResolver interface {
+	SectionsFromIndexRun(ctx context.Context, req metastore.SectionsRequest, run []metastore.IndexEntry) (sections []metastore.SectionStreams, listedStreams int, err error)
+}
+
+// Server is the gRPC server of the dataobj-metastore-gateway. It serves the logs sections of index
+// runs.
+//
+// The server limits neither the requests that run at the same time nor the time that a request
+// waits. A request fails when its context ends, or when the metastore fails.
+type Server struct {
+	resolver sectionsResolver
+
+	requests        *prometheus.CounterVec
+	requestDuration prometheus.Histogram
+	responseBytes   prometheus.Counter
+}
+
+var _ gatewaypb.DataObjMetastoreGatewayServer = (*Server)(nil)
+
+// NewServer returns a server that reads runs with resolver. It registers its metrics in reg, which
+// may be nil.
+func NewServer(resolver sectionsResolver, reg prometheus.Registerer) *Server {
+	return &Server{
+		resolver: resolver,
+		requests: promauto.With(reg).NewCounterVec(prometheus.CounterOpts{
+			Namespace: constants.Loki,
+			Name:      "dataobj_metastore_gateway_requests_total",
+			Help:      "Number of requests that the dataobj metastore gateway served, by gRPC code.",
+		}, []string{"code"}),
+		requestDuration: promauto.With(reg).NewHistogram(prometheus.HistogramOpts{
+			Namespace:                       constants.Loki,
+			Name:                            "dataobj_metastore_gateway_request_duration_seconds",
+			Help:                            "Time that the dataobj metastore gateway takes to serve a request.",
+			NativeHistogramBucketFactor:     1.1,
+			NativeHistogramMaxBucketNumber:  100,
+			NativeHistogramMinResetDuration: time.Hour,
+		}),
+		responseBytes: promauto.With(reg).NewCounter(prometheus.CounterOpts{
+			Namespace: constants.Loki,
+			Name:      "dataobj_metastore_gateway_response_bytes_total",
+			Help:      "Size of the response messages that the dataobj metastore gateway sent, in bytes.",
+		}),
+	}
+}
+
+// SectionsFromIndexRuns implements [gatewaypb.DataObjMetastoreGatewayServer].
+func (s *Server) SectionsFromIndexRuns(req *gatewaypb.SectionsFromIndexRunsRequest, stream gatewaypb.DataObjMetastoreGateway_SectionsFromIndexRunsServer) (err error) {
+	start := time.Now()
+	defer func() {
+		s.requests.WithLabelValues(status.Code(err).String()).Inc()
+		s.requestDuration.Observe(time.Since(start).Seconds())
+	}()
+
+	if req.ProtocolVersion != protocolVersion {
+		stream.SetTrailer(metadata.Pairs(ProtocolMismatchTrailer, strconv.Itoa(protocolVersion)))
+		return status.Errorf(codes.FailedPrecondition, "the gateway speaks protocol version %d, and the request has version %d", protocolVersion, req.ProtocolVersion)
+	}
+	sectionsReq, runs, err := fromProtoSectionsFromIndexRunsRequest(req)
+	if err != nil {
+		return status.Error(codes.InvalidArgument, err.Error())
+	}
+	if len(runs) == 0 {
+		return status.Error(codes.InvalidArgument, "at least one index run is required")
+	}
+
+	ctx := stream.Context()
+
+	// sendMu serializes stream.Send, which is not safe for concurrent use. It also keeps the messages
+	// of one run next to each other in the stream.
+	var sendMu sync.Mutex
+
+	g, groupCtx := errgroup.WithContext(ctx)
+	g.SetLimit(maxParallelIndexRunsPerRequest)
+	for i, run := range runs {
+		if groupCtx.Err() != nil {
+			break
+		}
+		g.Go(func() error {
+			sections, _, err := s.resolver.SectionsFromIndexRun(groupCtx, sectionsReq, run)
+			if err != nil {
+				return err
+			}
+
+			sendMu.Lock()
+			defer sendMu.Unlock()
+			for _, response := range toProtoSectionsResponses(i, sections, maxResponseMessageBytes) {
+				if err := stream.Send(response); err != nil {
+					return status.Convert(err).Err()
+				}
+				s.responseBytes.Add(float64(response.Size()))
+			}
+			return nil
+		})
+	}
+	err = g.Wait()
+	if err == nil && ctx.Err() != nil {
+		// The request ended before every run finished.
+		err = context.Cause(ctx)
+	}
+	return statusOf(ctx, err)
+}
+
+// statusOf maps the error of a request to a gRPC status. ctx is the context of the request.
+//
+// It returns a status error unchanged, because the status already says what happened. It checks
+// the error itself and not the errors that it wraps. The metastore wraps every error of a run, and
+// the gateway must not pass on the status that an object store client put in one of them.
+func statusOf(ctx context.Context, err error) error {
+	if _, ok := err.(interface{ GRPCStatus() *status.Status }); ok {
+		return err
+	}
+
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, metastore.ErrInvalidRequest):
+		return status.Error(codes.InvalidArgument, err.Error())
+	case errors.Is(err, metastore.ErrCorruptIndex):
+		return status.Error(codes.DataLoss, err.Error())
+	case errors.Is(err, metastore.ErrResolveTimeout):
+		// The request is alive, so a load that ran out of time caused the error. Another gateway
+		// can try again.
+		return status.Error(codes.Unavailable, err.Error())
+	case ctx.Err() != nil && errors.Is(err, context.DeadlineExceeded):
+		return status.Error(codes.DeadlineExceeded, err.Error())
+	case ctx.Err() != nil && errors.Is(err, context.Canceled):
+		return status.Error(codes.Canceled, err.Error())
+	}
+	return status.Error(codes.Internal, fmt.Sprintf("reading index runs: %v", err))
+}
