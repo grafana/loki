@@ -1337,7 +1337,7 @@ dataobj:
       # Experimental: Run a retention task for each tenant once an hour, five
       # minutes before the deletion sweep of the tenant. The task deletes the
       # table of contents (ToC) files of the windows that end at or before now
-      # minus the retention_period limit of the tenant. It ignores
+      # minus the retention_period limit of the tenant and 24h. It ignores
       # -compactor.retention-enabled and the retention_stream limit. Only
       # tenants with the dataobj_retention_enabled limit
       # (-dataobj-compaction.retention.enable) and the
@@ -4729,11 +4729,11 @@ shard_streams:
 
 # Experimental. Whether the dataobj retention task runs for the tenant. The task
 # deletes the table of contents (ToC) files of the windows that end at or before
-# now minus -store.retention. It ignores -compactor.retention-enabled and the
-# retention_stream limit. The task does not run if -store.retention is 0. It
-# skips a -store.retention below 24h. The task deletes the ToCs, or only logs a
-# summary of them if -dataobj.compaction.retention.dry-run is true. The task
-# also needs -dataobj.compaction.retention.enabled and
+# now minus -store.retention and 24h. It ignores -compactor.retention-enabled
+# and the retention_stream limit. The task does not run if -store.retention is
+# 0. It skips a -store.retention below 24h. The task deletes the ToCs, or only
+# logs a summary of them if -dataobj.compaction.retention.dry-run is true. The
+# task also needs -dataobj.compaction.retention.enabled and
 # -dataobj-compaction.enable.
 # CLI flag: -dataobj-compaction.retention.enable
 [dataobj_retention_enabled: <boolean> | default = false]

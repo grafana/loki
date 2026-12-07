@@ -21,6 +21,15 @@ import (
 // objects of the deleted ToCs unreachable.
 const retentionLeadMinutes = 5
 
+// retentionBuffer is how long after the end of the retention period of a
+// tenant the task waits before it deletes a ToC.
+//
+// The dataobj builder keeps a line until it is a little more than the
+// retention period old, and writes it into the ToC of its window up to the
+// maximum builder age later. A write into a deleted ToC fails the flush, so
+// the buffer must be larger than both together.
+const retentionBuffer = 24 * time.Hour
+
 // retentionScheduler dispatches one retention task per enabled tenant every
 // hour, retentionLeadMinutes before the deletion sweep of the tenant.
 //
@@ -153,7 +162,7 @@ func (s *retentionScheduler) run(ctx context.Context, tenant string) {
 		level.Warn(s.logger).Log("msg", "skipping retention task; the retention period is too short", "tenant", tenant, "retention_period", period, "min_retention_period", physical.MinRetentionPeriod)
 		return
 	}
-	cutoff := s.clock().Add(-period)
+	cutoff := s.clock().Add(-period).Add(-retentionBuffer)
 	level.Info(s.logger).Log("msg", "dispatching retention task", "tenant", tenant, "minute", retentionMinute(tenant), "cutoff", cutoff)
 
 	// Each delete of a ToC stands alone, and the next task deletes the ToCs

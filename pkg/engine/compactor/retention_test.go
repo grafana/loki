@@ -75,7 +75,7 @@ func TestRetentionScheduler_RunTenant(t *testing.T) {
 				root, err := plan.Root()
 				require.NoError(t, err)
 				require.Equal(t, tenant, root.(*physical.Retention).Tenant)
-				require.Equal(t, recorder.times[i].Add(-24*time.Hour), root.(*physical.Retention).Cutoff)
+				require.Equal(t, recorder.times[i].Add(-24*time.Hour-retentionBuffer), root.(*physical.Retention).Cutoff)
 				require.Equal(t, tenant, recorder.opts[i].Tenant)
 				require.Equal(t, []string{"compaction", "retention"}, recorder.opts[i].Actor)
 			}
@@ -152,7 +152,7 @@ func TestRetentionScheduler_Run(t *testing.T) {
 
 		s.run(t.Context(), "a")
 
-		require.Contains(t, logs.String(), fmt.Sprintf(`msg="dispatching retention task" tenant=a minute=%d cutoff=2026-11-03T12:00:00Z`, retentionMinute("a")))
+		require.Contains(t, logs.String(), fmt.Sprintf(`msg="dispatching retention task" tenant=a minute=%d cutoff=2026-11-02T12:00:00Z`, retentionMinute("a")))
 	})
 
 	for _, tc := range []struct {
@@ -179,7 +179,7 @@ func TestRetentionScheduler_Run(t *testing.T) {
 			require.Len(t, recorder.plans, 1)
 			root, err := recorder.plans[0].Root()
 			require.NoError(t, err)
-			require.Equal(t, &physical.Retention{NodeID: root.ID(), Tenant: "a", Cutoff: now.Add(-24 * time.Hour), Delete: tc.wantDelete}, root)
+			require.Equal(t, &physical.Retention{NodeID: root.ID(), Tenant: "a", Cutoff: now.Add(-24*time.Hour - retentionBuffer), Delete: tc.wantDelete}, root)
 		})
 	}
 

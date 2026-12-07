@@ -168,7 +168,7 @@ type DeletionSweepConfig struct {
 // When enabled, the planner runs the task for each tenant once an hour, five
 // minutes before the deletion sweep of the tenant. The task deletes the ToCs
 // of the tenant whose windows end at or before now minus the retention_period
-// limit of the tenant. It ignores the retention_enabled setting of the
+// limit of the tenant and 24 hours. It ignores the retention_enabled setting of the
 // compactor and the retention_stream limit.
 //
 // Only tenants with the dataobj_retention_enabled and
@@ -319,7 +319,7 @@ func (cfg *Config) RegisterFlagsWithPrefix(prefix string, f *flag.FlagSet) {
 	f.BoolVar(&cfg.DeletionSweep.DryRun, prefix+"deletion-sweep.dry-run", true,
 		"Experimental: Log a summary and examples of the deletion candidates, instead of deleting them. If false, delete the candidates. A candidate is an object that no table of contents (ToC) file could reach in two sweeps, at least 23 hours apart.")
 	f.BoolVar(&cfg.Retention.Enabled, prefix+"retention.enabled", false,
-		"Experimental: Run a retention task for each tenant once an hour, five minutes before the deletion sweep of the tenant. The task deletes the table of contents (ToC) files of the windows that end at or before now minus the retention_period limit of the tenant. It ignores -compactor.retention-enabled and the retention_stream limit. Only tenants with the dataobj_retention_enabled limit (-dataobj-compaction.retention.enable) and the dataobj_compaction_enabled limit set to true get the task. The task skips a tenant whose retention_period is below 24h. The deletion sweep, if enabled, later deletes the objects that no ToC reaches. Requires dataobj compaction to be enabled.")
+		"Experimental: Run a retention task for each tenant once an hour, five minutes before the deletion sweep of the tenant. The task deletes the table of contents (ToC) files of the windows that end at or before now minus the retention_period limit of the tenant and 24h. It ignores -compactor.retention-enabled and the retention_stream limit. Only tenants with the dataobj_retention_enabled limit (-dataobj-compaction.retention.enable) and the dataobj_compaction_enabled limit set to true get the task. The task skips a tenant whose retention_period is below 24h. The deletion sweep, if enabled, later deletes the objects that no ToC reaches. Requires dataobj compaction to be enabled.")
 	f.IntVar(&cfg.Retention.MaxConcurrentTasks, prefix+"retention.max-concurrent-tasks", defaultMaxConcurrentRetentionTasks,
 		"Experimental: Maximum number of retention tasks that run at the same time, across all tenants. Each task lists the table of contents (ToC) windows and deletes the expired ToC files of the tenant. Must be at least 1 when the retention task is enabled.")
 	f.BoolVar(&cfg.Retention.DryRun, prefix+"retention.dry-run", true,
