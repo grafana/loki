@@ -59,6 +59,7 @@ local weeklyImageJobs = {
       skipArm=false,
       skipValidation=false,
       versioningStrategy='always-bump-patch',
+      goVersion=goVersion,
     ) + {
       name: 'Prepare Patch Release PR',
     }, false, false
@@ -79,6 +80,7 @@ local weeklyImageJobs = {
       skipArm=false,
       skipValidation=false,
       versioningStrategy='always-bump-minor',
+      goVersion=goVersion,
     ) + {
       name: 'Prepare Minor Release PR from Weekly',
     }, false, false
@@ -180,7 +182,7 @@ local weeklyImageJobs = {
         })
         + job.withSteps([
           step.new('Set up Docker buildx', 'docker/setup-buildx-action@b5ca514318bd6ebac0fb2aedd5d36ec1b5c232a2'),  // v3
-          step.new('Login to DockerHub', 'grafana/shared-workflows/actions/dockerhub-login@ef3a62a3ca4c1a15505b4235a5a51493194da3c7'),  // v1.0.4
+          step.new('Login to DockerHub', 'grafana/shared-workflows/actions/dockerhub-login@3e6b757dee9d45b7c1b16d7f53b8cab2c9532ccb'),  // dockerhub-login/v3.0.0
           step.new('Login to GAR', 'grafana/shared-workflows/actions/login-to-gar@12c87e5aa323694c820c1ff3d8e47e8237e05136')  // v1.0.2
           + step.with({ registry: weeklyImageRegistry }),
           step.new('Publish multi-arch manifest')
