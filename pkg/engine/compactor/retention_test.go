@@ -148,7 +148,7 @@ func TestRetentionScheduler_Run(t *testing.T) {
 		s := newTestRetentionScheduler(1, objstore.NewInMemBucket(), limits, (&sweepRecorder{}).run)
 		s.logger = log.NewLogfmtLogger(log.NewSyncWriter(&logs))
 		now := time.Date(2026, 11, 4, 12, 0, 0, 0, time.UTC)
-		s.clock = func() time.Time { return now }
+		s.now = func() time.Time { return now }
 
 		s.run(t.Context(), "a")
 
@@ -172,7 +172,7 @@ func TestRetentionScheduler_Run(t *testing.T) {
 			bucket := objstore.NewInMemBucket()
 			s := newRetentionScheduler(cfg, log.NewNopLogger(), bucket, bucket, limits, recorder.run, metrics.taskAttemptsTotal)
 			now := time.Date(2026, 11, 4, 12, 0, 0, 0, time.UTC)
-			s.clock = func() time.Time { return now }
+			s.now = func() time.Time { return now }
 
 			s.run(t.Context(), "a")
 
@@ -312,7 +312,7 @@ func TestRetentionScheduler_Discover(t *testing.T) {
 		putToC(t, bucket, "d", current.Add(-metastore.MetastoreWindowSize))
 		putToC(t, bucket, "e", current.Add(-2*metastore.MetastoreWindowSize))
 		s := newTestRetentionScheduler(1, bucket, newFakeLimits(), (&sweepRecorder{}).run)
-		s.clock = func() time.Time { return now }
+		s.now = func() time.Time { return now }
 
 		tenants, err := s.discover(t.Context())
 		require.NoError(t, err)
@@ -330,14 +330,14 @@ func TestRetentionScheduler_Discover(t *testing.T) {
 	t.Run("returns an error when the listing of recent ToCs fails", func(t *testing.T) {
 		s := newTestRetentionScheduler(1, objstore.NewInMemBucket(), newFakeLimits(), (&sweepRecorder{}).run)
 		s.indexBucket = errBucket{Bucket: objstore.NewInMemBucket()}
-		s.clock = func() time.Time { return now }
+		s.now = func() time.Time { return now }
 
 		_, err := s.discover(t.Context())
 		require.ErrorContains(t, err, "list ToCs for window")
 	})
 }
 
-func TestRetentionScheduler_Enabled(t *testing.T) {
+func TestRetentionScheduler_EnabledFor(t *testing.T) {
 	limits := newFakeLimits("on", "no-period", "off")
 	limits.setRetention("on", true, 24*time.Hour)
 	limits.setRetention("no-period", true, 0)
@@ -346,18 +346,23 @@ func TestRetentionScheduler_Enabled(t *testing.T) {
 	s := newTestRetentionScheduler(1, objstore.NewInMemBucket(), limits, (&sweepRecorder{}).run)
 
 	t.Run("returns false for a tenant without compaction", func(t *testing.T) {
-		require.False(t, s.enabled("no-compaction"))
+		_, ok := s.enabledFor("no-compaction")
+		require.False(t, ok)
 	})
 
-	t.Run("returns true for a tenant with the limit, compaction, and a positive retention period", func(t *testing.T) {
-		require.True(t, s.enabled("on"))
+	t.Run("returns the retention period and true for a tenant with the limit, compaction, and a positive retention period", func(t *testing.T) {
+		period, ok := s.enabledFor("on")
+		require.True(t, ok)
+		require.Equal(t, 24*time.Hour, period)
 	})
 
 	t.Run("returns false for a tenant without a retention period", func(t *testing.T) {
-		require.False(t, s.enabled("no-period"))
+		_, ok := s.enabledFor("no-period")
+		require.False(t, ok)
 	})
 
 	t.Run("returns false for a tenant without the limit", func(t *testing.T) {
-		require.False(t, s.enabled("off"))
+		_, ok := s.enabledFor("off")
+		require.False(t, ok)
 	})
 }

@@ -53,7 +53,7 @@ type retentionScheduler struct {
 	// slots holds one token for each task that runs. Its capacity caps the
 	// tasks that run at the same time, across all tenants.
 	slots chan struct{}
-	clock func() time.Time
+	now   func() time.Time
 	sleep func(ctx context.Context, d time.Duration)
 }
 
@@ -78,16 +78,20 @@ func newRetentionScheduler(
 		dispatcher:    newPlanDispatcher(logger, run, 1, 0, backoff.Config{}, attempts),
 		deleteExpired: !cfg.DryRun,
 		slots:         make(chan struct{}, cfg.MaxConcurrentTasks),
-		clock:         time.Now,
+		now:           time.Now,
 		sleep:         sleepUntil,
 	}
 }
 
 // supervisor returns a tenantsSupervisor that keeps one retention loop
-// running for each discovered tenant that enabled accepts. It discovers
+// running for each discovered tenant that enabledFor accepts. It discovers
 // tenants every pollInterval.
 func (s *retentionScheduler) supervisor(pollInterval time.Duration) *tenantsSupervisor {
-	return newTenantsSupervisor(s.logger, pollInterval, s.discover, s.enabled, s.runTenant)
+	enabled := func(tenant string) bool {
+		_, ok := s.enabledFor(tenant)
+		return ok
+	}
+	return newTenantsSupervisor(s.logger, pollInterval, s.discover, enabled, s.runTenant)
 }
 
 // discover returns the tenants with compacted objects or with a ToC in the
@@ -103,7 +107,7 @@ func (s *retentionScheduler) discover(ctx context.Context) (map[string]struct{},
 	if err != nil {
 		return nil, fmt.Errorf("list tenants with compacted objects: %w", err)
 	}
-	current := s.clock().UTC().Truncate(metastore.MetastoreWindowSize)
+	current := s.now().UTC().Truncate(metastore.MetastoreWindowSize)
 	for _, window := range []time.Time{current, current.Add(-metastore.MetastoreWindowSize)} {
 		listed, err := metastore.ListTableOfContentsTenants(ctx, s.indexBucket, window)
 		if err != nil {
@@ -116,15 +120,16 @@ func (s *retentionScheduler) discover(ctx context.Context) (map[string]struct{},
 	return tenants, nil
 }
 
-// enabled reports whether the retention task runs for tenant. The task needs
-// compaction, because only compaction keeps the tenant in discover after it
-// stops writing data. It also needs a positive retention period.
-func (s *retentionScheduler) enabled(tenant string) bool {
-	return s.gatesOpen(tenant) && s.limits.RetentionPeriod(tenant) > 0
-}
-
-func (s *retentionScheduler) gatesOpen(tenant string) bool {
-	return s.limits.DataObjRetentionEnabled(tenant) && s.limits.CompactionEnabled(tenant)
+// enabledFor returns the retention period of tenant, and reports whether the
+// retention task runs for tenant. The task needs compaction, because only
+// compaction keeps the tenant in discover after it stops writing data. It
+// also needs a positive retention period.
+func (s *retentionScheduler) enabledFor(tenant string) (time.Duration, bool) {
+	if !s.limits.DataObjRetentionEnabled(tenant) || !s.limits.CompactionEnabled(tenant) {
+		return 0, false
+	}
+	period := s.limits.RetentionPeriod(tenant)
+	return period, period > 0
 }
 
 // runTenant runs the retention task of tenant at its minute of every hour
@@ -134,7 +139,7 @@ func (s *retentionScheduler) gatesOpen(tenant string) bool {
 func (s *retentionScheduler) runTenant(ctx context.Context, tenant string) {
 	minute := retentionMinute(tenant)
 	for {
-		now := s.clock()
+		now := s.now()
 		s.sleep(ctx, nextSweepTime(now, minute).Sub(now))
 		if ctx.Err() != nil {
 			return
@@ -154,15 +159,15 @@ func (s *retentionScheduler) run(ctx context.Context, tenant string) {
 	// The supervisor stops the loop only at its next poll, so the limits can
 	// already disable the task. A period of 0 or less turns retention off, so
 	// the task skips it without a warning.
-	period := s.limits.RetentionPeriod(tenant)
-	if !s.gatesOpen(tenant) || period <= 0 {
+	period, ok := s.enabledFor(tenant)
+	if !ok {
 		return
 	}
 	if period < physical.MinRetentionPeriod {
 		level.Warn(s.logger).Log("msg", "skipping retention task; the retention period is too short", "tenant", tenant, "retention_period", period, "min_retention_period", physical.MinRetentionPeriod)
 		return
 	}
-	cutoff := s.clock().Add(-period).Add(-retentionBuffer)
+	cutoff := s.now().Add(-period).Add(-retentionBuffer)
 	level.Info(s.logger).Log("msg", "dispatching retention task", "tenant", tenant, "minute", retentionMinute(tenant), "cutoff", cutoff)
 
 	// Each delete of a ToC stands alone, and the next task deletes the ToCs
