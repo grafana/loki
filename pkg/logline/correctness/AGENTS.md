@@ -39,6 +39,16 @@ Continuously verifies that queryable terms in Loki are reflected by overlapping 
      already exist as stream or SM labels are skipped (`| json` extracts
      those as `name_extracted`, so `| name="..."` would filter the stream/SM
      label and can return zero hits).
+     The JSON arm falls back to a line filter, and logs
+     `msg="json hint query disabled; falling back to line filter"`, when any
+     label name that `/labels` returns for the range ends in `_extracted`
+     (`hasLabelNameWithExtractedSuffix`). `/labels` is called without a
+     selector, so a label on any stream in the tenant counts.
+     `| json` renames a key that clashes with a stream or SM label to
+     `<key>_extracted` without checking whether it is taken, so it can
+     overwrite an existing stream label. The categorized response then leaves
+     the label out of the stream labels, so the fingerprint above hashes a
+     different stream and can put the result in the wrong document shard.
      Loki query requests must send
      `X-Loki-Response-Encoding-Flags: categorize-labels` so SM appears on
      entries (otherwise Loki folds it into stream labels). Loki and ProvideHints
