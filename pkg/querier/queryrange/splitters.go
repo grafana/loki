@@ -255,7 +255,9 @@ func (s *metricQuerySplitter) split(execTime time.Time, tenantIDs []string, r qu
 
 	lokiReq := r.(*LokiRequest)
 
-	interval := s.policy(tenantIDs, lokiReq).rangeQueryInterval(tenantIDs, lokiReq)
+	expr, _ := planExpr(lokiReq.Plan, lokiReq.Query)
+	maxRange, _ := maxRangeVectorAndOffsetDuration(expr)
+	interval := s.policy(tenantIDs, lokiReq).rangeQueryInterval(tenantIDs, maxRange)
 	if interval == 0 {
 		return nil, false
 	}
