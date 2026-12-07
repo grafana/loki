@@ -27,17 +27,17 @@ func TestExecuteRetention(t *testing.T) {
 
 	t.Run("fails a plan without a tenant as malformed", func(t *testing.T) {
 		err := run(t, &physical.Retention{Cutoff: cutoff})
-		require.ErrorContains(t, err, "Retention: malformed plan: empty tenant")
+		require.ErrorContains(t, err, "retention: malformed plan: empty tenant")
 	})
 
 	t.Run("fails a plan without a cutoff as malformed", func(t *testing.T) {
 		err := run(t, &physical.Retention{Tenant: "t1"})
-		require.ErrorContains(t, err, "Retention: malformed plan: no cutoff")
+		require.ErrorContains(t, err, "retention: malformed plan: no cutoff")
 	})
 
 	t.Run("fails a plan with a cutoff in the future as malformed", func(t *testing.T) {
 		err := run(t, &physical.Retention{Tenant: "t1", Cutoff: time.Now().Add(time.Hour), Delete: true})
-		require.ErrorContains(t, err, "Retention: malformed plan: cutoff")
+		require.ErrorContains(t, err, "retention: malformed plan: cutoff")
 	})
 
 	t.Run("fails a well-formed plan as not implemented", func(t *testing.T) {

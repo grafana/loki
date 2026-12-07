@@ -778,7 +778,7 @@ func TestRetentionDispatch(t *testing.T) {
 
 		_, err := c.retention.dispatcher.RunCancellable(ctx, "acme", []*physical.Plan{buildRetentionPlan("acme", time.Now().Add(-7*24*time.Hour), false)})
 		require.ErrorContains(t, err, "retention job:")
-		require.ErrorContains(t, err, "Retention: not implemented")
+		require.ErrorContains(t, err, "retention: not implemented")
 	})
 }
 
