@@ -749,6 +749,33 @@ func TestIndexStatsTripperware(t *testing.T) {
 	require.Equal(t, response.Entries*4, res.Response.Entries)
 }
 
+func TestIndexStatsTripperware_LogQuery(t *testing.T) {
+	tpw, stopper, err := NewMiddleware(testConfig, testEngineOpts, nil, util_log.Logger, fakeLimits{maxQueryLength: 48 * time.Hour, maxQueryParallelism: 1}, config.SchemaConfig{Configs: testSchemas}, nil, false, nil, constants.Loki)
+	if stopper != nil {
+		defer stopper.Stop()
+	}
+	require.NoError(t, err)
+
+	var mtx sync.Mutex
+	var got []string
+	h := base.HandlerFunc(func(_ context.Context, r base.Request) (base.Response, error) {
+		mtx.Lock()
+		defer mtx.Unlock()
+		got = append(got, r.(*logproto.IndexStatsRequest).Matchers)
+		return &IndexStatsResponse{Response: &logproto.IndexStatsResponse{Bytes: 1}}, nil
+	})
+	_, err = tpw.Wrap(h).Do(user.InjectOrgID(context.Background(), "1"), &logproto.IndexStatsRequest{
+		Matchers: `{job="varlogs"} |= "timeout"`,
+		From:     model.TimeFromUnixNano(testTime.Add(-time.Hour).UnixNano()),
+		Through:  model.TimeFromUnixNano(testTime.UnixNano()),
+	})
+	require.NoError(t, err)
+	require.NotEmpty(t, got)
+	for _, matchers := range got {
+		require.Equal(t, `{job="varlogs"}`, matchers)
+	}
+}
+
 func TestIndexShardsTripperware(t *testing.T) {
 	tpw, stopper, err := NewMiddleware(testConfig, testEngineOpts, nil, util_log.Logger, fakeLimits{maxQueryLength: 48 * time.Hour, maxQueryParallelism: 1}, config.SchemaConfig{Configs: testSchemas}, nil, false, nil, constants.Loki)
 	if stopper != nil {

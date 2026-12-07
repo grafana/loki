@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prometheus/common/model"
 	"github.com/stretchr/testify/require"
 
 	"github.com/grafana/loki/v3/pkg/logline/hintprovider"
@@ -169,6 +170,72 @@ func TestPrefetch_PublishesSplitHintResolver(t *testing.T) {
 		hp := &mockHintProvider{minDate: now.Add(-24 * time.Hour)}
 		_, _, published := resolveFrom(t, hp, cfg, live, now.Add(-48*time.Hour), now.Add(-30*time.Hour))
 		require.False(t, published)
+		require.Zero(t, hp.Calls())
+	})
+}
+
+func TestPrefetch_IndexStatsSplitHintResolver(t *testing.T) {
+	now := time.Now().Truncate(time.Millisecond)
+	hint := hintprovider.HintTimeRange{Start: now.Add(-45 * time.Minute), End: now.Add(-30 * time.Minute)}
+	cfg := Config{NgramLength: 6, HintTimeout: time.Second}
+	live := mockLimits{modes: map[string]Mode{"test": ModeLive}, defaultMinQueryBytes: 1}
+
+	// resolve sends an index stats request for query through the prefetch
+	// handler. The gate's stats calls report 1000 bytes. When the handler
+	// publishes a resolver, it asks it about the whole request.
+	resolve := func(t *testing.T, cfg Config, limits mockLimits, query string) (hints []queryrange.SplitHints, published bool, hp *mockHintProvider, gateCalls int) {
+		t.Helper()
+		hp = &mockHintProvider{hints: &hintprovider.Hints{TimeRanges: []hintprovider.HintTimeRange{hint}}}
+		req := &logproto.IndexStatsRequest{
+			From:     model.TimeFromUnixNano(now.Add(-time.Hour).UnixNano()),
+			Through:  model.TimeFromUnixNano(now.UnixNano()),
+			Matchers: query,
+		}
+		next := queryrangebase.HandlerFunc(func(ctx context.Context, r queryrangebase.Request) (queryrangebase.Response, error) {
+			if r != req {
+				gateCalls++
+				return &queryrange.IndexStatsResponse{Response: &logproto.IndexStatsResponse{Bytes: 1000}}, nil
+			}
+			resolver := queryrange.SplitHintResolverFromContext(ctx)
+			published = resolver != nil
+			if published {
+				var ok bool
+				var err error
+				hints, ok, err = resolver.Resolve(ctx, []queryrangebase.Request{r})
+				require.NoError(t, err)
+				require.True(t, ok)
+			}
+			return &queryrange.IndexStatsResponse{Response: &logproto.IndexStatsResponse{}}, nil
+		})
+		_, err := prefetchMiddlewareForTest(hp, cfg, limits, newTestMetrics(), nil).Wrap(next).Do(testTenantContext(), req)
+		require.NoError(t, err)
+		return hints, published, hp, gateCalls
+	}
+
+	t.Run("a live log query publishes the hints the filter plans", func(t *testing.T) {
+		hints, published, _, _ := resolve(t, cfg, live, `{job="test"} |= "timeout"`)
+		require.True(t, published)
+		require.Equal(t, []queryrange.SplitHints{{Ranges: []logproto.HintTimeRange{{Start: hint.Start, End: hint.End}}}}, hints)
+	})
+
+	t.Run("a query below the byte threshold does not publish", func(t *testing.T) {
+		_, published, hp, _ := resolve(t, cfg, mockLimits{modes: map[string]Mode{"test": ModeLive}, defaultMinQueryBytes: 5000}, `{job="test"} |= "timeout"`)
+		require.False(t, published)
+		require.Zero(t, hp.Calls())
+	})
+
+	// The dry-run lookup would run after the gate, without waiting for it.
+	t.Run("dry-run passes through without a gate or a lookup", func(t *testing.T) {
+		_, published, hp, gateCalls := resolve(t, Config{DryRun: true, NgramLength: 6, HintTimeout: time.Second}, mockLimits{defaultMinQueryBytes: 1}, `{job="test"} |= "timeout"`)
+		require.False(t, published)
+		require.Zero(t, gateCalls)
+		require.Zero(t, hp.Calls())
+	})
+
+	t.Run("a metric query passes through without a gate or a lookup", func(t *testing.T) {
+		_, published, hp, gateCalls := resolve(t, cfg, live, `count_over_time({job="test"} |= "timeout" [5m])`)
+		require.False(t, published)
+		require.Zero(t, gateCalls)
 		require.Zero(t, hp.Calls())
 	})
 }

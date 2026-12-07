@@ -708,7 +708,7 @@ func (q *querySizeLimiter) hintedBytes(ctx context.Context, tenantIDs []string, 
 		return 0, false, err
 	}
 
-	hinted, err := q.getBytesForQueryAndRange(ctx, r.GetQuery(), r.GetStart(), r.GetEnd(), q.lookbackStart(ctx, tenantIDs), nil, ResolvedHintRanges(splits, hints, q.maxLookBackPeriod))
+	hinted, err := q.getBytesForQueryAndRange(ctx, r.GetQuery(), r.GetStart(), r.GetEnd(), q.lookbackStart(ctx, tenantIDs), nil, resolvedHintRanges(splits, hints, q.maxLookBackPeriod))
 	if err != nil {
 		// A canceled stats call can fail with a status error instead of ctx.Err().
 		return 0, false, ctx.Err()
@@ -716,10 +716,10 @@ func (q *querySizeLimiter) hintedBytes(ctx context.Context, tenantIDs []string, 
 	return hinted, true, nil
 }
 
-// ResolvedHintRanges returns the hint ranges that limit index stats to what the queriers
+// resolvedHintRanges returns the hint ranges that limit index stats to what the queriers
 // read for splits. A Full split counts in whole, from its start minus lookback, as its
 // index stats window does.
-func ResolvedHintRanges(splits []queryrangebase.Request, hints []SplitHints, lookback time.Duration) *logproto.HintTimeRanges {
+func resolvedHintRanges(splits []queryrangebase.Request, hints []SplitHints, lookback time.Duration) *logproto.HintTimeRanges {
 	var ranges []logproto.HintTimeRange
 	for i, h := range hints {
 		if h.Full {

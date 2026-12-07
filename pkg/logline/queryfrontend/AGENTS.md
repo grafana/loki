@@ -48,19 +48,13 @@ instead: the querier returns a matrix for one, and its merge accepts only a matr
 prefetch middleware skips the lookup for a log selector on the instant endpoint, because
 the querier rejects it.
 
-`/loki/api/v1/index/stats` is answered here too, in live mode, for a log query with a
-pipeline. The queriers read the stats of a bare selector only, so the handler sends the
-cached stats request with the query's selector. When those bytes are at least
-`logline_query_min_query_bytes_for_index` and the query is one live mode would narrow,
-it looks up the stored part of the request and plans it with `splitHintResolver`, like
-the query size limiter plans a split. The part in the ingester window is a split of its
-own, which the filter passes through, so it counts in full. The handler then runs the
-stats request again with `queryrange.ResolvedHintRanges` of the two splits. A smaller
-estimate or a failed lookup returns the selector's number. A bare selector, a metric
-query, a dry-run, and a passthrough request go on unchanged. The second request goes
-through the index-stats tripperware, which adds the ingester window and skips the
-results cache. An empty hint set counts no stored chunk. `X-Logline-Index: live` does
-not skip the byte threshold on this endpoint.
+`/loki/api/v1/index/stats` takes a log query with a pipeline. The queriers read the
+stats of a bare selector only, so `indexStatsQueryMiddleware` in `pkg/querier/queryrange`
+sends the query's selector. The prefetch middleware gates and looks up a live index stats
+request like a query, and publishes the `splitHintResolver` that the query size limiter
+reads. `indexStatsQueryMiddleware` asks it about the request's splits, so the estimate
+counts only the chunks the filter would read. A split in the ingester window counts in
+full. A bare selector, a metric query, and a dry-run request do no lookup.
 
 ## Key integration points
 
@@ -68,9 +62,9 @@ not skip the byte threshold on this endpoint.
   store, hint provider, optional cache, and compose the middleware stack.
 - **Per-tenant settings are limits.** The mode and the minimum query bytes are
   `limits_config` fields (`logline_query_mode`, `logline_query_min_query_bytes_for_index`),
-  so a tenant overrides them in the runtime config like any other limit. A log or
-  metric request with `X-Logline-Index: live` skips that byte threshold. Dry-run,
-  and live mode from the tenant limit or the `logline.query` settings, still apply it.
+  so a tenant overrides them in the runtime config like any other limit. A request
+  with `X-Logline-Index: live` skips that byte threshold. Dry-run, and live mode from
+  the tenant limit or the `logline.query` settings, still apply it.
 - **Hint provider**: `pkg/logline/hintprovider` does the actual index lookups.
 - **`max_conjunctions`** (default 1) bounds the needle sets a query is planned
   into. The frontend uses it for the eligibility check, the hint cache key and
@@ -321,8 +315,7 @@ why it didn't:
 |------|---------|
 | `middleware.go` | Prefetch + filter middleware handlers, `emptyLokiResponse`, `clipHintRangesForInterval` |
 | `plan.go` | `planBeforeLookup`, `planWithLookup`: the filter's decision for a sub-request (pass through, skip, narrow), without side effects |
-| `split_hint_resolver.go` | `splitHintResolver`: the hint ranges the filter will attach to each split, for the query size limiter (`queryrange.SplitHintResolver`) |
-| `index_stats.go` | Live index/stats estimate: the selector's cached stats, then a re-run with the hints `splitHintResolver` plans when the estimate is large enough |
+| `split_hint_resolver.go` | `splitHintResolver`: the hint ranges the filter will attach to each split, for the query size limiter and the index/stats estimate (`queryrange.SplitHintResolver`) |
 | `coarsen.go` | `overlappingSpans`, `hintRangesForSpans`: a sub-request's hint ranges, coarsened to `max_hint_ranges_per_request` |
 | `integration.go` | `WrapMiddleware` / `WrapMiddlewareWithStore` — builds and composes the full stack |
 | `config.go` | `Config`, the `logline.query` section: enable switch, parallelism, timeouts, cache settings, hint range cap |

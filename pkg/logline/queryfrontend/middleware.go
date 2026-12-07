@@ -1078,17 +1078,14 @@ func (h *loglinePrefetchHandler) Do(ctx context.Context, req queryrangebase.Requ
 	if passthrough {
 		return h.next.Do(ctx, req)
 	}
-	// index/stats is the estimate Grafana shows. Dry-run leaves it alone.
-	if statsReq, ok := req.(*logproto.IndexStatsRequest); ok {
+	// Dry-run verifies hints against the log lines or samples in the response.
+	// A detected fields or index stats response has neither, so the lookup
+	// would be wasted.
+	switch req.(type) {
+	case *queryrange.DetectedFieldsRequest, *logproto.IndexStatsRequest:
 		if mode != ModeLive {
 			return h.next.Do(ctx, req)
 		}
-		return h.doIndexStats(ctx, logger, tenant, statsReq, minQueryBytes)
-	}
-	// Dry-run verifies hints against the log lines or samples in the response.
-	// A detected fields response has neither, so the lookup would be wasted.
-	if _, ok := req.(*queryrange.DetectedFieldsRequest); ok && mode != ModeLive {
-		return h.next.Do(ctx, req)
 	}
 
 	expr, err := syntax.ParseExpr(req.GetQuery())
@@ -1101,10 +1098,11 @@ func (h *loglinePrefetchHandler) Do(ctx context.Context, req queryrangebase.Requ
 			return h.next.Do(ctx, req)
 		}
 		if mode == ModeLive {
-			// The detected fields handler rejects a metric query, so no
-			// sub-request can use the hints. A lookup would only add an
-			// index-stats call and a canceled lookup to a failed request.
-			if _, isDetectedFields := req.(*queryrange.DetectedFieldsRequest); isDetectedFields {
+			// The detected fields and index stats handlers reject a metric
+			// query, so no sub-request can use the hints. A lookup would only
+			// add an index-stats call and a canceled lookup to a failed request.
+			switch req.(type) {
+			case *queryrange.DetectedFieldsRequest, *logproto.IndexStatsRequest:
 				return h.next.Do(ctx, req)
 			}
 		}
