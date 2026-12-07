@@ -23,7 +23,6 @@ func TestFileChunkCursorSurvivesIndexRemoval(t *testing.T) {
 		version int
 	}{
 		{name: "mmap", opts: index.MmapOptions{}, version: index.FormatV3},
-		// Force the streaming reader to reopen by path unless it pins a handle.
 		{name: "stream v2", opts: index.StreamOptions{}, version: index.FormatV2},
 		{name: "stream v3", opts: index.StreamOptions{}, version: index.FormatV3},
 		{name: "stream v4", opts: index.StreamOptions{}, version: index.FormatV4},
@@ -36,6 +35,11 @@ func TestFileChunkCursorSurvivesIndexRemoval(t *testing.T) {
 
 func testFileChunkCursorSurvivesIndexRemoval(t *testing.T, opts index.ReaderOptions, version int) {
 	t.Helper()
+	initialPinnedFiles := index.PinnedFileCount()
+	pinnedFilesWithCursors := initialPinnedFiles
+	if _, streaming := opts.(index.StreamOptions); streaming {
+		pinnedFilesWithCursors++
+	}
 	dir := t.TempDir()
 	builder := NewBuilder(version)
 	chunks := []index.ChunkMeta{
@@ -73,6 +77,7 @@ func testFileChunkCursorSurvivesIndexRemoval(t *testing.T, opts index.ReaderOpti
 	require.NoError(t, err)
 	require.Empty(t, noMatch)
 	require.Zero(t, file.leases)
+	require.Equal(t, initialPinnedFiles, index.PinnedFileCount())
 
 	gap, err := common.openChunkCursors(t.Context(), "synthetic-a", 21, 29, nil,
 		labels.MustNewMatcher(labels.MatchEqual, "instance", "two"),
@@ -98,6 +103,7 @@ func testFileChunkCursorSurvivesIndexRemoval(t *testing.T, opts index.ReaderOpti
 	require.NoError(t, err)
 	require.Len(t, filtered, 2)
 	t.Cleanup(func() { require.NoError(t, sharding.CloseChunkCursors(filtered)) })
+	require.Equal(t, pinnedFilesWithCursors, index.PinnedFileCount())
 
 	require.NoError(t, file.Close())
 	require.NoError(t, os.Remove(id.Path()))
@@ -115,6 +121,7 @@ func testFileChunkCursorSurvivesIndexRemoval(t *testing.T, opts index.ReaderOpti
 		require.Equal(t, []uint64{5, 9, 9, 9}, fingerprints)
 	}
 	require.NoError(t, sharding.CloseChunkCursors(filtered))
+	require.Equal(t, pinnedFilesWithCursors, index.PinnedFileCount())
 
 	for _, cursor := range cursors {
 		var fingerprints []uint64
@@ -131,6 +138,7 @@ func testFileChunkCursorSurvivesIndexRemoval(t *testing.T, opts index.ReaderOpti
 	}
 	require.NoError(t, sharding.CloseChunkCursors(cursors))
 	require.Zero(t, file.leases)
+	require.Equal(t, initialPinnedFiles, index.PinnedFileCount())
 }
 
 type onlySecondInstance struct{}

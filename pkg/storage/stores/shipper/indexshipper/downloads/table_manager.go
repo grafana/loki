@@ -41,16 +41,16 @@ type Limits interface {
 	VolumeMaxSeries(userID string) int
 }
 
-// TenantFilter is invoked by an IndexGateway instance and answers which
-// tenants from the given list of tenants have their index in table assigned
-// to this instance.
-//
-// It is only relevant by an IndexGateway in the ring mode and if its result
-// does not contain a given tenant, that tenant will be ignored by this
-// IndexGateway during query readiness of that table.
-//
-// It requires the same function signature as indexgateway.(*IndexOwnershipFilter).FilterTenants
-type TenantFilter func(table string, tenants []string) ([]string, error)
+// DropFilter selects tenant index sets to evict.
+type DropFilter func(table string, tenants []string) ([]string, error)
+
+// FileFilter selects the files to keep in a query-ready tenant index set.
+type FileFilter func(table, tenant string, files []storage.IndexFile) ([]storage.IndexFile, error)
+
+type tenantPreload struct {
+	tenantID      string
+	selectedFiles []storage.IndexFile // nil when no file filter is configured
+}
 
 type TableManager interface {
 	Stop()
@@ -73,10 +73,12 @@ type Config struct {
 	// its files from object storage.
 	DownloadTimeout time.Duration
 	Limits          Limits
-	// SkipInitialQueryReadiness skips the query readiness run in
-	// NewTableManager, for a TenantFilter that cannot answer yet. Query
-	// readiness still runs periodically and on EnsureQueryReadiness.
+	// SkipInitialQueryReadiness skips preload during table manager construction.
 	SkipInitialQueryReadiness bool
+	// DropFilter selects preloaded tenant index sets to evict after readiness runs.
+	DropFilter DropFilter
+	// FileFilter is optional and applies during preload and sync.
+	FileFilter FileFilter
 }
 
 type tableManager struct {
@@ -94,8 +96,6 @@ type tableManager struct {
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
 
-	tenantFilter TenantFilter
-
 	queryReadinessMtx sync.Mutex
 
 	// syncManager serializes periodic and on-demand index syncs and tracks their
@@ -104,7 +104,7 @@ type tableManager struct {
 }
 
 func NewTableManager(cfg Config, openIndexFileFunc index.OpenIndexFileFunc, indexStorageClient storage.Client,
-	tenantFilter TenantFilter, tableRangeToHandle config.TableRange, reg prometheus.Registerer, logger log.Logger) (TableManager, error) {
+	tableRangeToHandle config.TableRange, reg prometheus.Registerer, logger log.Logger) (TableManager, error) {
 	if err := util.EnsureDirectory(cfg.CacheDir); err != nil {
 		return nil, err
 	}
@@ -115,7 +115,6 @@ func NewTableManager(cfg Config, openIndexFileFunc index.OpenIndexFileFunc, inde
 		openIndexFileFunc:  openIndexFileFunc,
 		indexStorageClient: indexStorageClient,
 		tableRangeToHandle: tableRangeToHandle,
-		tenantFilter:       tenantFilter,
 		tables:             make(map[string]Table),
 		metrics:            newMetrics(reg),
 		logger:             logger,
@@ -127,6 +126,12 @@ func NewTableManager(cfg Config, openIndexFileFunc index.OpenIndexFileFunc, inde
 	// since it touches the tables map, storage client, and metrics; the
 	// syncManager owns the serialization, status tracking, and async triggering.
 	tm.syncManager = newSyncManager(logger, func(ctx context.Context, trigger string) error {
+		if tm.cfg.FileFilter != nil {
+			// Preload applies a cached file selection. Serialize it with sync so
+			// an older selection cannot overwrite a newer one.
+			tm.queryReadinessMtx.Lock()
+			defer tm.queryReadinessMtx.Unlock()
+		}
 		if trigger == syncTriggerManual {
 			tm.refreshListCache(ctx)
 		}
@@ -280,7 +285,7 @@ func (tm *tableManager) getOrCreateTable(tableName string) (Table, error) {
 				return nil, err
 			}
 
-			table = NewTable(tableName, filepath.Join(tm.cfg.CacheDir, tableName), tm.indexStorageClient, tm.openIndexFileFunc, tm.metrics, tm.cfg.DownloadTimeout)
+			table = newTable(tableName, filepath.Join(tm.cfg.CacheDir, tableName), tm.indexStorageClient, tm.openIndexFileFunc, tm.metrics, tm.cfg.DownloadTimeout, tm.tableOptions())
 			tm.tables[tableName] = table
 		}
 	}
@@ -357,9 +362,14 @@ func (tm *tableManager) cleanupCache() error {
 	return nil
 }
 
-// EnsureQueryReadiness implements TableManager. Stop cancels it and waits for
-// it to return, and it does nothing once the table manager is stopped, so it
-// never downloads into closed tables.
+func (tm *tableManager) tableOptions() tableOptions {
+	return tableOptions{fileFilter: tm.cfg.FileFilter}
+}
+
+// EnsureQueryReadiness implements TableManager. With Config.DropFilter, it
+// evicts the query ready index sets this instance no longer owns. Stop
+// cancels it and waits for it to return, and it does nothing once the table
+// manager is stopped, so it never downloads into closed tables.
 func (tm *tableManager) EnsureQueryReadiness(ctx context.Context) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -370,7 +380,37 @@ func (tm *tableManager) EnsureQueryReadiness(ctx context.Context) error {
 	if err := tm.ctx.Err(); err != nil {
 		return err
 	}
-	return tm.ensureQueryReadiness(ctx)
+	err := tm.ensureQueryReadiness(ctx)
+	// Evict even if loading failed: an error loading one table must not keep
+	// every other table's no longer owned index sets in memory.
+	if tm.cfg.DropFilter != nil {
+		tm.dropNotOwned(ctx)
+	}
+	return err
+}
+
+// dropNotOwned evicts, in every table, the query ready user index sets that
+// Config.DropFilter says this instance no longer owns. Errors are logged per
+// table, and leave that table's index sets in place until the next run.
+func (tm *tableManager) dropNotOwned(ctx context.Context) {
+	tm.tablesMtx.RLock()
+	names := slices.Collect(maps.Keys(tm.tables))
+	tm.tablesMtx.RUnlock()
+
+	for _, name := range names {
+		if ctx.Err() != nil {
+			return
+		}
+		tm.tablesMtx.RLock()
+		table, ok := tm.tables[name]
+		tm.tablesMtx.RUnlock()
+		if !ok {
+			continue
+		}
+		if err := table.DropNotOwned(ctx, tm.cfg.DropFilter); err != nil {
+			level.Error(tm.logger).Log("msg", "failed to evict index sets no longer owned", "table", name, "err", err)
+		}
+	}
 }
 
 // ensureQueryReadiness compares tables required for being query ready with the tables we already have and downloads the missing ones.
@@ -449,7 +489,7 @@ func (tm *tableManager) ensureQueryReadiness(ctx context.Context) error {
 		listFilesDuration := time.Since(operationStart)
 
 		// find the users whos index we need to keep ready for querying from this table
-		usersToBeQueryReadyFor, err := tm.findUsersInTableForQueryReadiness(tableName, tableNumber, usersWithIndex, queryReadinessNumByUserID)
+		usersToBeQueryReadyFor, err := tm.findUsersInTableForQueryReadiness(ctx, tableName, tableNumber, usersWithIndex, queryReadinessNumByUserID)
 		if err != nil {
 			return err
 		}
@@ -466,8 +506,10 @@ func (tm *tableManager) ensureQueryReadiness(ctx context.Context) error {
 		}
 		createTableDuration := time.Since(operationStart)
 
-		for _, u := range usersToBeQueryReadyFor {
-			distinctUsers[u] = struct{}{}
+		users := make([]string, 0, len(usersToBeQueryReadyFor))
+		for _, user := range usersToBeQueryReadyFor {
+			users = append(users, user.tenantID)
+			distinctUsers[user.tenantID] = struct{}{}
 		}
 
 		operationStart = time.Now()
@@ -479,7 +521,7 @@ func (tm *tableManager) ensureQueryReadiness(ctx context.Context) error {
 		level.Info(tm.logger).Log(
 			"msg", "index pre-download for query readiness completed",
 			"users_len", len(usersToBeQueryReadyFor),
-			"users", strings.Join(usersToBeQueryReadyFor, ","),
+			"users", strings.Join(users, ","),
 			"query_readiness_duration", ensureQueryReadinessDuration,
 			"table", tableName,
 			"create_table_duration", createTableDuration,
@@ -490,11 +532,10 @@ func (tm *tableManager) ensureQueryReadiness(ctx context.Context) error {
 	return nil
 }
 
-// findUsersInTableForQueryReadiness returns the users that needs their index to be query ready based on the tableNumber and
-// query readiness number provided per user
-func (tm *tableManager) findUsersInTableForQueryReadiness(tableName string, tableNumber int64, usersWithIndexInTable []string, queryReadinessNumByUserID map[string]int) ([]string, error) {
+// findUsersInTableForQueryReadiness selects tenants and their files for preload.
+func (tm *tableManager) findUsersInTableForQueryReadiness(ctx context.Context, tableName string, tableNumber int64, usersWithIndexInTable []string, queryReadinessNumByUserID map[string]int) ([]tenantPreload, error) {
 	activeTableNumber := getActiveTableNumber()
-	usersToBeQueryReadyFor := []string{}
+	usersToBeQueryReadyFor := []tenantPreload{}
 
 	for _, userID := range usersWithIndexInTable {
 		// use the query readiness config for the user if it exists or use the default config
@@ -503,16 +544,26 @@ func (tm *tableManager) findUsersInTableForQueryReadiness(tableName string, tabl
 			queryReadyNumDays = tm.cfg.Limits.DefaultLimits().QueryReadyIndexNumDays
 		}
 
-		if queryReadyNumDays == 0 {
+		if queryReadyNumDays == 0 || activeTableNumber-tableNumber > int64(queryReadyNumDays) {
 			continue
 		}
 
-		if activeTableNumber-tableNumber <= int64(queryReadyNumDays) {
-			usersToBeQueryReadyFor = append(usersToBeQueryReadyFor, userID)
+		user := tenantPreload{tenantID: userID}
+		if tm.cfg.FileFilter != nil {
+			// Reuse the table listing cached by ListFiles above.
+			files, err := tm.indexStorageClient.ListUserFiles(ctx, tableName, userID, false)
+			if err != nil {
+				return nil, err
+			}
+			user.selectedFiles, err = tm.cfg.FileFilter(tableName, userID, files)
+			if err != nil {
+				return nil, fmt.Errorf("filter index files of table %s for user %s: %w", tableName, userID, err)
+			}
+			if len(user.selectedFiles) == 0 {
+				continue
+			}
 		}
-	}
-	if tm.tenantFilter != nil {
-		return tm.tenantFilter(tableName, usersToBeQueryReadyFor)
+		usersToBeQueryReadyFor = append(usersToBeQueryReadyFor, user)
 	}
 	return usersToBeQueryReadyFor, nil
 }
@@ -541,8 +592,8 @@ func (tm *tableManager) loadLocalTables() error {
 
 		level.Info(tm.logger).Log("msg", fmt.Sprintf("loading local table %s", entry.Name()))
 
-		table, err := LoadTable(entry.Name(), filepath.Join(tm.cfg.CacheDir, entry.Name()),
-			tm.indexStorageClient, tm.openIndexFileFunc, tm.metrics, tm.cfg.DownloadTimeout)
+		table, err := loadTable(entry.Name(), filepath.Join(tm.cfg.CacheDir, entry.Name()),
+			tm.indexStorageClient, tm.openIndexFileFunc, tm.metrics, tm.cfg.DownloadTimeout, tm.tableOptions())
 		if err != nil {
 			return err
 		}

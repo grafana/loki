@@ -15,113 +15,233 @@ import (
 )
 
 type builderFactory interface {
-	NewBuilder() (*logsobj.Builder, error)
+	NewBuilder(tenant string) (*logsobj.Builder, error)
 }
 
-// MultiObjectBuilder keeps one [logsobj.Builder] per tenant and ToC window.
+// MultiObjectBuilder keeps the builders of each ToC (tenant and window). A
+// tenant with a late log threshold can get a second builder per window, for the
+// late lines of that window.
 type MultiObjectBuilder struct {
-	builders         map[builderScope]WatermarkedBuilder
+	buildersByToc    map[tocKey]*tocScopedBuilders
 	builderFactory   builderFactory
 	maxBufferedBytes int
 	watermarks       *watermarkCache
+	overrides        TenantOverrides
 }
 
-// builderScope identifies the entries a single builder in a
-// [MultiObjectBuilder] accepts.
-type builderScope struct {
+// tocKey identifies one ToC: the ToC of a tenant and a time window. The ToC
+// watermark belongs to this ToC.
+type tocKey struct {
 	tenant string
 	window time.Time
 }
 
-func (s builderScope) String() string {
-	return fmt.Sprintf("{tenant=%s, window=%s}", s.tenant, s.window.Format(time.RFC3339))
+func (k tocKey) String() string {
+	return fmt.Sprintf("{tenant=%s, window=%s}", k.tenant, k.window.Format(time.RFC3339))
 }
 
-func compareScopes(a, b builderScope) int {
+func compareTocKeys(a, b tocKey) int {
 	return cmp.Or(strings.Compare(a.tenant, b.tenant), a.window.Compare(b.window))
 }
 
-// NewMultiObjectBuilder creates a new builder group scoped by tenant and ToC
-// window. maxBufferedBytes is the combined upper bound across all builders.
-// The group drops the records that the ToC watermarks already cover.
-func NewMultiObjectBuilder(builderFactory builderFactory, maxBufferedBytes int, watermarks *watermarkCache) *MultiObjectBuilder {
+// tocScopedBuilders holds the builders whose indexes go to the same ToC: the
+// builder of the in-time lines and the builder of the late lines of one tenant
+// and window. A builder is nil if the ToC has no lines of its kind.
+//
+// Both builders share the initial watermark: the ToC watermark that the first
+// record of the ToC was checked against. The flush expects the ToC to hold it
+// when it adds the indexes. Nil means the ToC holds no watermark for the
+// partition.
+type tocScopedBuilders struct {
+	toc              tocKey
+	initialWatermark *int64
+	inTime, late     logsBuilder
+}
+
+// A class says whether a builder holds in-time lines or late lines.
+type class int
+
+const (
+	classInTime class = iota
+	classLate
+	// numClasses is the number of classes. It is not a class.
+	numClasses
+)
+
+// String returns the label value of the class in the metrics.
+func (c class) String() string {
+	switch c {
+	case classInTime:
+		return "in_time"
+	case classLate:
+		return "late"
+	default:
+		return fmt.Sprintf("class(%d)", int(c))
+	}
+}
+
+// classedBuilder lets a flush loop over the builders of a ToC and still know
+// the class of each one.
+type classedBuilder struct {
+	logsBuilder
+	cls class
+}
+
+// all returns the builders that exist, in-time first. It allocates, so the
+// append path does not call it.
+func (t *tocScopedBuilders) all() []classedBuilder {
+	var result []classedBuilder
+	if t.inTime != nil {
+		result = append(result, classedBuilder{logsBuilder: t.inTime, cls: classInTime})
+	}
+	if t.late != nil {
+		result = append(result, classedBuilder{logsBuilder: t.late, cls: classLate})
+	}
+	return result
+}
+
+func (t *tocScopedBuilders) estimatedSize() int {
+	size := 0
+	if t.inTime != nil {
+		size += t.inTime.GetEstimatedSize()
+	}
+	if t.late != nil {
+		size += t.late.GetEstimatedSize()
+	}
+	return size
+}
+
+// NewMultiObjectBuilder creates a builder group. It keeps the builders of each
+// ToC (tenant and window). maxBufferedBytes is the combined upper bound across
+// all builders. The group drops the records that the ToC watermarks already
+// cover.
+//
+// The group puts a line in a separate builder if its record reached Kafka more
+// than the late threshold of the tenant after the line timestamp. It reads the
+// threshold for each record, so the threshold can change at runtime.
+func NewMultiObjectBuilder(builderFactory builderFactory, maxBufferedBytes int, watermarks *watermarkCache, overrides TenantOverrides) *MultiObjectBuilder {
 	return &MultiObjectBuilder{
 		watermarks:       watermarks,
-		builders:         make(map[builderScope]WatermarkedBuilder),
+		buildersByToc:    make(map[tocKey]*tocScopedBuilders),
 		builderFactory:   builderFactory,
 		maxBufferedBytes: maxBufferedBytes,
+		overrides:        overrides,
 	}
 }
 
 var _ multiBuilder = (*MultiObjectBuilder)(nil)
 
-// AppendResult counts what Append did with the scopes of a record.
+// AppendResult counts what Append did with the ToCs of a record.
 type AppendResult struct {
-	// Appended is the number of builders that were appended to.
+	// Appended is the number of builders that received lines.
 	Appended int
-	// Dropped is the number of dropped substreams due to duplication.
+	// Dropped is the number of ToCs whose watermark already covers the offset of
+	// the record. A ToC counts once, whatever its number of builders.
 	Dropped int
 }
 
+// splitStreams holds the in-time and the late lines of a stream.
+type splitStreams struct {
+	inTime, late logproto.Stream
+}
+
+// Append appends the lines of stream to the builders of their ToCs.
+//
+// If an error follows a successful append of the same record, the lines that
+// were appended stay in their builders.
+//
+// If the error does not wrap errUnrecoverable, the caller skips the record and
+// treats it as processed. The next flush then raises the ToC watermark over the
+// lines that were appended, and a restart does not append them again.
+//
+// If the error wraps errUnrecoverable, the caller must stop and read the record
+// again. The record is not complete in the builders, so the caller must not
+// raise the offset over it.
 func (m *MultiObjectBuilder) Append(ctx context.Context, tenant string, stream logproto.Stream, recTime time.Time, offset int64) (AppendResult, error) {
 	var res AppendResult
 
-	// [stream] might contain entries for multiple time windows => we need to split them to multiple streams, where
-	// each one only contains the entries for a single time window
-	streamsByTimeWindows := make(map[time.Time]logproto.Stream, 1)
+	// A record can hold entries for several time windows. Split it into one
+	// stream for each window. Each window has an in-time stream and a late
+	// stream, if it has lines of that kind.
+	//
+	// A line is late if recTime is more than the late threshold after the line
+	// timestamp. Every other line is in-time. A record without a timestamp has
+	// the zero time, so none of its lines is late. Use recTime, not the wall
+	// clock. The split then does not depend on how far the builder lags behind
+	// Kafka.
+	threshold := m.overrides.DataObjLateLogsThreshold(tenant)
+	streamsByToc := make(map[tocKey]splitStreams, 1)
 	for _, e := range stream.Entries {
-		w := e.Timestamp.UTC().Truncate(metastore.MetastoreWindowSize)
-		if _, ok := streamsByTimeWindows[w]; !ok {
-			streamsByTimeWindows[w] = logproto.Stream{
-				Labels: stream.Labels,
-			}
+		toc := tocKey{tenant: tenant, window: e.Timestamp.UTC().Truncate(metastore.MetastoreWindowSize)}
+		streams, ok := streamsByToc[toc]
+		if !ok {
+			streams = splitStreams{inTime: logproto.Stream{Labels: stream.Labels}, late: logproto.Stream{Labels: stream.Labels}}
 		}
-		windowedStream := streamsByTimeWindows[w]
-		windowedStream.Entries = append(windowedStream.Entries, e)
-		streamsByTimeWindows[w] = windowedStream
+		if threshold > 0 && recTime.Sub(e.Timestamp) > threshold {
+			streams.late.Entries = append(streams.late.Entries, e)
+		} else {
+			streams.inTime.Entries = append(streams.inTime.Entries, e)
+		}
+		streamsByToc[toc] = streams
 	}
 
-	for w, stream := range streamsByTimeWindows {
-		scope := builderScope{tenant: tenant, window: w}
-		initialWatermark, err := m.initialWatermark(ctx, scope)
-		if err != nil {
-			return res, fmt.Errorf("%w: %w", errUnrecoverable, err)
+	for toc, streams := range streamsByToc {
+		sb, exists := m.buildersByToc[toc]
+		if !exists {
+			initialWatermark, err := m.watermarks.get(ctx, toc)
+			if err != nil {
+				return res, fmt.Errorf("%w: %w", errUnrecoverable, err)
+			}
+			sb = &tocScopedBuilders{toc: toc, initialWatermark: initialWatermark}
 		}
-		if initialWatermark != nil && offset <= *initialWatermark {
+		// The ToC watermark covers the whole window, so a record is dropped or kept
+		// as a whole, whether its lines are late or in-time.
+		if sb.initialWatermark != nil && offset <= *sb.initialWatermark {
 			res.Dropped++
 			continue
 		}
-		b, exists := m.builders[scope]
-		if !exists {
-			nb, err := m.builderFactory.NewBuilder()
-			if err != nil {
-				return res, fmt.Errorf("error creating logsobj builder for scope %s: %w", scope, err)
-			}
-			b = WatermarkedBuilder{logsBuilder: nb, initialWatermark: initialWatermark}
-		}
-		if err := b.Append(tenant, stream, recTime); err != nil {
-			return res, fmt.Errorf("append for scope %s: %w", scope, err)
-		}
 
-		if !exists {
-			// Only store a new builder into the map if append succeeded to avoid empty builders added to the map
-			// on Append errors.
-			m.builders[scope] = b
+		// The order of the appends does not change the result. The in-time builder goes first to make a failure
+		// reproducible and easier to debug.
+		inTimeAppended, err := m.appendTo(&sb.inTime, "in-time", toc, streams.inTime, recTime, offset)
+		lateAppended := false
+		if err == nil {
+			lateAppended, err = m.appendTo(&sb.late, "late", toc, streams.late, recTime, offset)
 		}
-		res.Appended++
+		// Only store a new group if an append succeeded to avoid empty groups on Append errors.
+		if (inTimeAppended || lateAppended) && !exists {
+			m.buildersByToc[toc] = sb
+		}
+		if inTimeAppended {
+			res.Appended++
+		}
+		if lateAppended {
+			res.Appended++
+		}
+		if err != nil {
+			return res, err
+		}
 	}
 
 	return res, nil
 }
 
-// initialWatermark returns the ToC watermark that a record of the scope is
-// checked against: the initial watermark of the scope's builder if it exists, or
-// else the cached watermark.
-func (m *MultiObjectBuilder) initialWatermark(ctx context.Context, scope builderScope) (*int64, error) {
-	if b, ok := m.builders[scope]; ok {
-		return b.initialWatermark, nil
+func (m *MultiObjectBuilder) appendTo(builder *logsBuilder, kind string, toc tocKey, stream logproto.Stream, recTime time.Time, offset int64) (bool, error) {
+	if len(stream.Entries) == 0 {
+		return false, nil
 	}
-	return m.watermarks.get(ctx, scope)
+	b := *builder
+	if b == nil {
+		var err error
+		if b, err = m.builderFactory.NewBuilder(toc.tenant); err != nil {
+			return false, fmt.Errorf("error creating %s logsobj builder for %s, offset %d: %w", kind, toc, offset, err)
+		}
+	}
+	if err := b.Append(stream, recTime); err != nil {
+		return false, fmt.Errorf("append to %s builder for %s, offset %d: %w", kind, toc, offset, err)
+	}
+	*builder = b
+	return true, nil
 }
 
 // IsFull reports whether the combined buffered size across all builders has
@@ -135,59 +255,50 @@ func (m *MultiObjectBuilder) IsFull() bool {
 	return m.GetEstimatedSize() > m.maxBufferedBytes
 }
 
+// IsEmpty reports whether no builder holds a record. A builder enters the map
+// only after an append succeeded, so the check does not sum the sizes.
+func (m *MultiObjectBuilder) IsEmpty() bool {
+	return len(m.buildersByToc) == 0
+}
+
 func (m *MultiObjectBuilder) GetEstimatedSize() int {
 	size := 0
-	for _, b := range m.builders {
-		size += b.GetEstimatedSize()
+	for _, t := range m.buildersByToc {
+		size += t.estimatedSize()
 	}
 	return size
 }
 
 // Reset drops the builders after their flush was handed off.
 //
-// The flush raises the ToC watermark of each scope to flushOffset (inclusive).
-// Reset stores flushOffset in the watermark cache, so the next record of a scope
+// The flush raises the ToC watermark of each ToC to flushOffset (inclusive).
+// Reset stores flushOffset in the watermark cache, so the next record of a ToC
 // does not read the ToC from the bucket again. This assumes that only one
 // process handles the partition.
 //
 // If a flush fails, the processor stops and its restart discards the cache. If
-// another process changes a watermark, the next flush of that scope fails,
+// another process changes a watermark, the next flush of that ToC fails,
 // because the ToC no longer holds the expected watermark. The builder then
 // restarts and reads the watermarks again.
 func (m *MultiObjectBuilder) Reset(flushOffset int64) {
-	for scope := range m.builders {
-		m.watermarks.set(scope, flushOffset)
+	for toc := range m.buildersByToc {
+		m.watermarks.set(toc, flushOffset)
 	}
-	clear(m.builders)
+	clear(m.buildersByToc)
 }
 
-// WatermarkedBuilder decorates a builder with the ToC watermark that its first
-// record was checked against. The flush expects the ToC to hold this watermark
-// when it adds the builder's index. Nil means the ToC holds no watermark for the
-// partition. A WatermarkedBuilder is immutable.
-type WatermarkedBuilder struct {
-	logsBuilder
-	initialWatermark *int64
-}
-
-// InitialWatermark returns the ToC watermark that the first record of the
-// builder was checked against.
-func (b WatermarkedBuilder) InitialWatermark() *int64 {
-	return b.initialWatermark
-}
-
-// getBuilders returns all builders, sorted by tenant and then by ascending
-// window start time.
+// getBuilders returns the builders of all ToCs, sorted by tenant and then by
+// ascending window start time.
 //
 // The order does not depend on Go's map iteration, so the same builders always
 // come back in the same order. This makes tests and operational reasoning
 // simpler.
-func (m *MultiObjectBuilder) getBuilders() []builder {
-	scopes := slices.SortedFunc(maps.Keys(m.builders), compareScopes)
+func (m *MultiObjectBuilder) getBuilders() []*tocScopedBuilders {
+	tocs := slices.SortedFunc(maps.Keys(m.buildersByToc), compareTocKeys)
 
-	result := make([]builder, 0, len(scopes))
-	for _, s := range scopes {
-		result = append(result, m.builders[s])
+	result := make([]*tocScopedBuilders, 0, len(tocs))
+	for _, toc := range tocs {
+		result = append(result, m.buildersByToc[toc])
 	}
 	return result
 }

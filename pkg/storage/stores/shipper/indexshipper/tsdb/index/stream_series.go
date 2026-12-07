@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"hash/crc32"
 	"sort"
+	"sync/atomic"
 
 	"github.com/prometheus/prometheus/model/labels"
 	"github.com/prometheus/prometheus/storage"
@@ -27,11 +28,8 @@ func seriesOffset(id storage.SeriesRef) int {
 // It is how StreamReader reads the postings list.
 // A seriesScan is not safe for concurrent use.
 type seriesScan struct {
-	reader       *StreamReader
-	factory      streamenc.DecbufFactory
-	decbuf       streamenc.Decbuf
-	lookupSymbol func(uint32) (string, error)
-	pinned       bool
+	reader *StreamReader
+	decbuf streamenc.Decbuf
 	// scratch backs the content slice handed to the decoder.
 	// The decoder never retains it, so it is reused across records rather
 	// than allocated per readSeriesRecord.
@@ -46,51 +44,60 @@ type seriesScan struct {
 
 // NewSeriesScan implements Reader.
 func (s *StreamReader) NewSeriesScan() SeriesScan {
+	return s.newSeriesScan()
+}
+
+func (s *StreamReader) newSeriesScan() *seriesScan {
 	return &seriesScan{
-		reader:       s,
-		factory:      s.factory,
-		decbuf:       s.factory.NewRawDecbuf(context.Background()),
-		lookupSymbol: s.decoder.LookupSymbol,
+		reader: s,
+		decbuf: s.factory.NewRawDecbuf(context.Background()),
 	}
 }
 
-// NewOrderedChunkScan opens a chunk scan that keeps the underlying file open
-// through cache eviction. A resync after compaction can remove the cached file
-// while a cursor is still reading it. Series data and label symbol reads share
-// the scan's file handle.
-// The caller must open the scan while the reader's file is still present and
-// close the scan when it is done.
+var pinnedFiles atomic.Int64
+
+// PinnedFileCount returns the number of streaming index file handles in use
+// by ordered scans.
+func PinnedFileCount() int64 {
+	return pinnedFiles.Load()
+}
+
+// NewOrderedChunkScan uses the reader's shared file handle for both series
+// records and label symbols, so removing the file does not interrupt the scan.
 func (s *StreamReader) NewOrderedChunkScan() (*OrderedChunkScan, error) {
-	factory, err := s.factory.Pin()
-	if err != nil {
-		return nil, err
-	}
-	scan := &seriesScan{
-		reader:  s,
-		factory: factory,
-		decbuf:  factory.NewRawDecbuf(context.Background()),
-		lookupSymbol: func(n uint32) (string, error) {
-			return s.symbols.lookupWithFactory(n, factory)
-		},
-		pinned: true,
-	}
+	scan := s.newSeriesScan()
 	if err := scan.decbuf.Err(); err != nil {
 		return nil, errors.Join(err, scan.Close())
 	}
+
+	s.orderedScansMu.Lock()
+	s.orderedScans++
+	if s.orderedScans == 1 {
+		pinnedFiles.Add(1)
+	}
+	s.orderedScansMu.Unlock()
+
 	return &OrderedChunkScan{
 		readRecord: func(id storage.SeriesRef) ([]byte, error) {
 			return scan.readSeriesRecord(seriesOffset(id))
 		},
-		close: scan.Close, version: s.version, decoder: s.decoder, lookupSymbol: scan.lookupSymbol,
+		close: func() error {
+			err := scan.Close()
+			s.orderedScansMu.Lock()
+			s.orderedScans--
+			if s.orderedScans == 0 {
+				pinnedFiles.Add(-1)
+			}
+			s.orderedScansMu.Unlock()
+			return err
+		},
+		version: s.version,
+		decoder: s.decoder,
 	}, nil
 }
 
 func (sc *seriesScan) Close() error {
-	err := sc.decbuf.Close()
-	if sc.pinned {
-		return errors.Join(err, sc.factory.Close())
-	}
-	return err
+	return sc.decbuf.Close()
 }
 
 // seek positions the scan's reader at the given absolute file offset.
@@ -110,7 +117,7 @@ func (sc *seriesScan) seek(offset int) {
 func (sc *seriesScan) readSeriesRecord(offset int) ([]byte, error) {
 	if sc.reopen {
 		_ = sc.decbuf.Close()
-		sc.decbuf = sc.factory.NewRawDecbuf(context.Background())
+		sc.decbuf = sc.reader.factory.NewRawDecbuf(context.Background())
 		sc.reopen = false
 	}
 	if err := sc.decbuf.Err(); err != nil {
@@ -203,24 +210,24 @@ func (sc *seriesScan) LabelNamesFor(ids ...storage.SeriesRef) ([]string, error) 
 	return names, nil
 }
 
-func (sc *seriesScan) Series(id storage.SeriesRef, from int64, through int64, lbls *labels.Labels, chks *[]ChunkMeta) (uint64, error) {
+func (sc *seriesScan) Series(id storage.SeriesRef, from int64, through int64, lbls *labels.Labels, chks *[]ChunkMeta, by map[string]struct{}) (uint64, error) {
 	content, err := sc.readSeriesRecord(seriesOffset(id))
 	if err != nil {
 		return 0, err
 	}
 
-	fingerprint, err := sc.reader.decoder.seriesWithSymbolLookup(sc.reader.version, content, id, from, through, lbls, chks, sc.lookupSymbol)
+	fingerprint, err := sc.reader.decoder.Series(sc.reader.version, content, id, from, through, lbls, chks, by)
 	if err != nil {
 		return 0, fmt.Errorf("decode series: %w", err)
 	}
 	return fingerprint, nil
 }
 
-func (sc *seriesScan) ChunkStats(id storage.SeriesRef, from, through int64, lbls *labels.Labels, by map[string]struct{}) (uint64, ChunkStats, error) {
+func (sc *seriesScan) ChunkStats(id storage.SeriesRef, from, through int64, lbls *labels.Labels, by map[string]struct{}, filter ChunkFilter) (uint64, ChunkStats, error) {
 	content, err := sc.readSeriesRecord(seriesOffset(id))
 	if err != nil {
 		return 0, ChunkStats{}, err
 	}
 
-	return sc.reader.decoder.ChunkStats(sc.reader.version, content, id, from, through, lbls, by)
+	return sc.reader.decoder.ChunkStats(sc.reader.version, content, id, from, through, lbls, by, filter)
 }

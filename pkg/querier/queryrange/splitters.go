@@ -63,7 +63,7 @@ func (s *defaultSplitter) split(execTime time.Time, tenantIDs []string, req quer
 				EndTs:          end,
 				Plan:           r.Plan,
 				CachingOptions: r.CachingOptions,
-				HintRanges:     clipHintTimeRanges(r.HintRanges, start, end),
+				HintRanges:     logproto.ClipHintTimeRanges(r.HintRanges, start, end),
 			})
 		}
 	case *LokiSeriesRequest:
@@ -88,10 +88,12 @@ func (s *defaultSplitter) split(execTime time.Time, tenantIDs []string, req quer
 		}
 	case *logproto.IndexStatsRequest:
 		factory = func(start, end time.Time) {
+			from, through := model.TimeFromUnix(start.Unix()), model.TimeFromUnix(end.Unix())
 			reqs = append(reqs, &logproto.IndexStatsRequest{
-				From:     model.TimeFromUnix(start.Unix()),
-				Through:  model.TimeFromUnix(end.Unix()),
-				Matchers: r.GetMatchers(),
+				From:       from,
+				Through:    through,
+				Matchers:   r.GetMatchers(),
+				HintRanges: splitIndexStatsHintRanges(r.HintRanges, from.Time(), through.Time()),
 			})
 		}
 	case *logproto.ShardsRequest:
@@ -274,7 +276,7 @@ func (s *metricQuerySplitter) split(execTime time.Time, tenantIDs []string, r qu
 			EndTs:          end,
 			Plan:           lokiReq.Plan,
 			CachingOptions: lokiReq.CachingOptions,
-			HintRanges:     clipHintTimeRanges(lokiReq.HintRanges, start, end),
+			HintRanges:     logproto.ClipHintTimeRanges(lokiReq.HintRanges, start, end),
 		})
 	}
 

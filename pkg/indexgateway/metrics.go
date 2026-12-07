@@ -6,7 +6,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
 
-	"github.com/grafana/loki/v3/pkg/storage/stores/shipper/indexshipper/tsdb/index/streamenc"
+	"github.com/grafana/loki/v3/pkg/storage/stores/shipper/indexshipper/tsdb/index"
 	"github.com/grafana/loki/v3/pkg/util/constants"
 )
 
@@ -27,8 +27,8 @@ func NewMetrics(r prometheus.Registerer) *Metrics {
 		Namespace: constants.Loki,
 		Subsystem: "tsdb_streaming",
 		Name:      "pinned_files",
-		Help:      "Open file handles shared by ordered streaming TSDB scans.",
-	}, func() float64 { return float64(streamenc.PinnedFileCount()) })
+		Help:      "Streaming TSDB index file handles in use by ordered scans.",
+	}, func() float64 { return float64(index.PinnedFileCount()) })
 	return &Metrics{
 		preFilterChunks: metrics.NewHistogramVec(prometheus.HistogramOpts{
 			Namespace: constants.Loki,

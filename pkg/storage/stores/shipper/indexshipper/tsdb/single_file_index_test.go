@@ -6,6 +6,7 @@ import (
 	"math"
 	"math/rand"
 	"os"
+	"slices"
 	"sort"
 	"testing"
 	"time"
@@ -15,6 +16,7 @@ import (
 	"github.com/prometheus/prometheus/model/labels"
 	"github.com/stretchr/testify/require"
 
+	"github.com/grafana/loki/v3/pkg/logline"
 	"github.com/grafana/loki/v3/pkg/logproto"
 	"github.com/grafana/loki/v3/pkg/storage/chunk"
 	"github.com/grafana/loki/v3/pkg/storage/stores/index/seriesvolume"
@@ -69,12 +71,16 @@ func TestSingleIdx(t *testing.T) {
 	for _, variant := range []struct {
 		desc string
 		fn   func() Index
+		// partialLabels is whether a chunk filterer is only given the labels it requires.
+		// The head ignores this and hands out all labels, which it already holds in memory.
+		partialLabels bool
 	}{
 		{
 			desc: "file",
 			fn: func() Index {
 				return BuildIndex(t, t.TempDir(), cases)
 			},
+			partialLabels: true,
 		},
 		{
 			desc: "head",
@@ -133,6 +139,34 @@ func TestSingleIdx(t *testing.T) {
 					},
 				}
 				require.Equal(t, expected, refs)
+			})
+
+			t.Run("GetChunkRefsWithFilterer", func(t *testing.T) {
+				// The first series has no bazz label, so it reads as "" and is kept.
+				filterer := &policyFilterer{
+					policies: [][]*labels.Matcher{{labels.MustNewMatcher(labels.MatchNotEqual, "bazz", "buzz")}},
+					record:   true,
+				}
+				idx.SetChunkFilterer(filterer)
+				defer idx.SetChunkFilterer(nil)
+
+				refs, err := idx.GetChunkRefs(context.Background(), "fake", 1, 10, nil, nil, labels.MustNewMatcher(labels.MatchRegexp, "foo", "bar.*"))
+				require.NoError(t, err)
+
+				var checksums []uint32
+				for _, ref := range refs {
+					checksums = append(checksums, ref.Checksum)
+				}
+				require.ElementsMatch(t, []uint32{0, 1, 2, 4}, checksums)
+
+				require.Len(t, filterer.seen, len(cases))
+				if variant.partialLabels {
+					for _, ls := range filterer.seen {
+						ls.Range(func(l labels.Label) {
+							require.Equal(t, "bazz", l.Name, "filterer got a label it doesn't require: %s", ls)
+						})
+					}
+				}
 			})
 
 			t.Run("GetChunkRefsSharded", func(t *testing.T) {
@@ -439,6 +473,164 @@ func TestTSDBIndex_Stats(t *testing.T) {
 			require.Equal(t, tc.expectedErr, err)
 			require.Equal(t, tc.expected, *acc)
 		})
+	}
+}
+
+func TestTSDBIndex_StatsWithHints(t *testing.T) {
+	series := []LoadableSeries{
+		{
+			Labels: mustParseLabels(`{foo="bar", fizz="buzz"}`),
+			Chunks: []index.ChunkMeta{
+				{MinTime: 0, MaxTime: 9, Checksum: 1, Entries: 10, KB: 10},
+				{MinTime: 10, MaxTime: 19, Checksum: 2, Entries: 20, KB: 20},
+			},
+		},
+		{
+			Labels: mustParseLabels(`{foo="bar", ping="pong"}`),
+			Chunks: []index.ChunkMeta{
+				{MinTime: 30, MaxTime: 39, Checksum: 3, Entries: 30, KB: 30},
+				{MinTime: 40, MaxTime: 49, Checksum: 4, Entries: 40, KB: 40},
+			},
+		},
+	}
+	variants := map[string]func() Index{
+		"file": func() Index { return BuildIndex(t, t.TempDir(), series) },
+		"head": func() Index {
+			head := NewHead("fake", NewMetrics(nil), log.NewNopLogger())
+			for _, s := range series {
+				_, _ = head.Append(s.Labels, labels.StableHash(s.Labels), s.Chunks)
+			}
+			return NewTSDBIndex(head.Index())
+		},
+	}
+
+	hint := func(startMs, endMs int64) *logproto.HintTimeRanges {
+		return &logproto.HintTimeRanges{Ranges: []logproto.HintTimeRange{{Start: time.UnixMilli(startMs), End: time.UnixMilli(endMs)}}}
+	}
+	entries := func(streams, chunks, entries uint64) stats.Stats {
+		return stats.Stats{Streams: streams, Chunks: chunks, Entries: entries, Bytes: entries * 1024}
+	}
+
+	for _, tc := range []struct {
+		name     string
+		hints    *logproto.HintTimeRanges
+		expected stats.Stats
+	}{
+		{name: "no hints counts every chunk", hints: nil, expected: entries(2, 4, 100)},
+		{name: "empty hints count nothing", hints: &logproto.HintTimeRanges{}, expected: stats.Stats{}},
+		{name: "hint inside a chunk", hints: hint(5, 6), expected: entries(1, 1, 10)},
+		{name: "hint across both series", hints: hint(15, 35), expected: entries(2, 2, 50)},
+		{name: "series without a hinted chunk is not a stream", hints: hint(40, 41), expected: entries(1, 1, 40)},
+		{name: "hint starting at a chunk's last millisecond", hints: hint(19, 20), expected: entries(1, 1, 20)},
+		{name: "hint ending at a chunk's first millisecond", hints: hint(25, 30), expected: stats.Stats{}},
+	} {
+		for variant, build := range variants {
+			t.Run(fmt.Sprintf("%s/%s", variant, tc.name), func(t *testing.T) {
+				acc := &stats.Stats{}
+				filter := newHintChunkFilter(tc.hints, 0, 50)
+				err := build().Stats(context.Background(), "fake", 0, 50, acc, nil, filter, labels.MustNewMatcher(labels.MatchEqual, "foo", "bar"))
+				require.NoError(t, err)
+				require.Equal(t, tc.expected, *acc)
+			})
+		}
+	}
+}
+
+func TestTSDBIndex_StatsWithDocumentShardHints(t *testing.T) {
+	// Every series has a chunk in [0, 10) and one in [10, 20). The hints cover
+	// [0, 10) for document shard 1 of 2 and [10, 20) for every stream.
+	chunks := index.ChunkMetas{
+		{MinTime: 0, MaxTime: 9, Checksum: 1, Entries: 1, KB: 1},
+		{MinTime: 10, MaxTime: 19, Checksum: 2, Entries: 1, KB: 1},
+	}
+	series := []LoadableSeries{
+		{Labels: mustParseLabels(`{foo="bar", shard="0"}`), Chunks: chunks, Fingerprint: 1 << 62},
+		{Labels: mustParseLabels(`{foo="bar", shard="1"}`), Chunks: chunks, Fingerprint: 1<<63 | 1<<62},
+		// The ingester may have remapped this fingerprint, so its document shard is unknown.
+		{Labels: mustParseLabels(`{foo="bar", shard="remapped"}`), Chunks: chunks, Fingerprint: logline.MaxMappedFingerprint},
+	}
+	hints := &logproto.HintTimeRanges{Ranges: []logproto.HintTimeRange{
+		{Start: time.UnixMilli(0), End: time.UnixMilli(10), DocumentShard: 1, DocumentShardBits: 1},
+		{Start: time.UnixMilli(10), End: time.UnixMilli(20)},
+	}}
+	variants := map[string]func() Index{
+		"file": func() Index { return BuildIndex(t, t.TempDir(), series) },
+		"head": func() Index {
+			head := NewHead("fake", NewMetrics(nil), log.NewNopLogger())
+			for _, s := range series {
+				_, _ = head.Append(s.Labels, uint64(s.Fingerprint), s.Chunks)
+			}
+			return NewTSDBIndex(head.Index())
+		},
+	}
+
+	for variant, build := range variants {
+		idx := build()
+		for shard, wantChunks := range map[string]uint64{"0": 1, "1": 2, "remapped": 2} {
+			t.Run(fmt.Sprintf("%s/%s", variant, shard), func(t *testing.T) {
+				var got stats.Stats
+				filter := newHintChunkFilter(hints, 0, 20)
+				require.NoError(t, idx.Stats(context.Background(), "fake", 0, 20, &got, nil, filter, labels.MustNewMatcher(labels.MatchEqual, "shard", shard)))
+				require.Equal(t, wantChunks, got.Chunks)
+			})
+		}
+	}
+}
+
+func TestTSDBIndex_StatsWithHintsAcrossChunkPages(t *testing.T) {
+	// The series has enough chunks for the index to write chunk pages, so the
+	// page-level shortcuts run.
+	const numChunks = 300
+	metas := make([]index.ChunkMeta, 0, numChunks)
+	for i := range numChunks {
+		metas = append(metas, index.ChunkMeta{MinTime: int64(i) * 10, MaxTime: int64(i)*10 + 9, Checksum: uint32(i), Entries: 1, KB: 1})
+	}
+	through := model.Time(numChunks * 10)
+
+	hints := func(msRanges ...[2]int64) *logproto.HintTimeRanges {
+		h := &logproto.HintTimeRanges{}
+		for _, r := range msRanges {
+			h.Ranges = append(h.Ranges, logproto.HintTimeRange{Start: time.UnixMilli(r[0]), End: time.UnixMilli(r[1])})
+		}
+		return h
+	}
+	cases := map[string]*logproto.HintTimeRanges{
+		"empty":                hints(),
+		"everything":           hints([2]int64{0, int64(through)}),
+		"page aligned":         hints([2]int64{640, 1280}),
+		"across page bounds":   hints([2]int64{635, 1285}),
+		"one chunk":            hints([2]int64{1000, 1001}),
+		"several ranges":       hints([2]int64{5, 6}, [2]int64{700, 2000}, [2]int64{2995, 3000}),
+		"sub-millisecond edge": {Ranges: []logproto.HintTimeRange{{Start: time.UnixMilli(1999).Add(time.Microsecond), End: time.UnixMilli(2000)}}},
+		"document shards": {Ranges: []logproto.HintTimeRange{
+			{Start: time.UnixMilli(700), End: time.UnixMilli(2000), DocumentShard: 1, DocumentShardBits: 1},
+			{Start: time.UnixMilli(0), End: through.Time(), DocumentShard: 0, DocumentShardBits: 1},
+		}},
+	}
+	// The first fingerprint is in document shard 1 of 2. The ingester may have
+	// remapped the second, so every document shard's ranges cover it.
+	for _, fp := range []uint64{1 << 63, logline.MaxMappedFingerprint} {
+		idx := BuildIndex(t, t.TempDir(), []LoadableSeries{{Labels: mustParseLabels(`{foo="bar"}`), Chunks: metas, Fingerprint: model.Fingerprint(fp)}})
+		for name, h := range cases {
+			t.Run(fmt.Sprintf("fp=%d/%s", fp, name), func(t *testing.T) {
+				filter := newHintChunkFilter(h, 0, through)
+				var want stats.Stats
+				for _, m := range metas {
+					if filter.Overlaps(fp, m.MinTime, m.MaxTime) {
+						want.Chunks++
+						want.Entries++
+						want.Bytes += 1024
+					}
+				}
+				if want.Chunks > 0 {
+					want.Streams = 1
+				}
+
+				var got stats.Stats
+				require.NoError(t, idx.Stats(context.Background(), "fake", 0, through, &got, nil, filter, labels.MustNewMatcher(labels.MatchEqual, "foo", "bar")))
+				require.Equal(t, want, got)
+			})
+		}
 	}
 }
 
@@ -879,4 +1071,115 @@ func (f *filterAllFilterer) RequiredLabelNames() []string {
 func (f *filterAllFilterer) PushableLabelMatchers() []*labels.Matcher {
 	// Pushing down matchers is not supported.
 	return nil
+}
+
+// policyFilterer is a chunk.Filterer with the same semantics as the LBAC filterer: a series is kept
+// if it matches every matcher of at least one policy, and nothing is filtered without policies.
+// If record is set, it records every label set ShouldFilter is given.
+type policyFilterer struct {
+	policies [][]*labels.Matcher
+	record   bool
+	seen     []labels.Labels
+}
+
+func (f *policyFilterer) ForRequest(_ context.Context) chunk.Filterer { return f }
+
+func (f *policyFilterer) ShouldFilter(ls labels.Labels) bool {
+	if f.record {
+		f.seen = append(f.seen, ls)
+	}
+	return !f.matches(ls)
+}
+
+func (f *policyFilterer) matches(ls labels.Labels) bool {
+	if len(f.policies) == 0 {
+		return true
+	}
+	for _, policy := range f.policies {
+		matching := true
+		for _, m := range policy {
+			if !m.Matches(ls.Get(m.Name)) {
+				matching = false
+				break
+			}
+		}
+		if matching {
+			return true
+		}
+	}
+	return false
+}
+
+func (f *policyFilterer) RequiredLabelNames() []string {
+	var names []string
+	for _, policy := range f.policies {
+		for _, m := range policy {
+			if !slices.Contains(names, m.Name) {
+				names = append(names, m.Name)
+			}
+		}
+	}
+	return names
+}
+
+func (f *policyFilterer) PushableLabelMatchers() []*labels.Matcher { return nil }
+
+// BenchmarkTSDBIndex_GetChunkRefsWithFilterer measures GetChunkRefs with a chunk filterer, as LBAC
+// requests use, over many series with a realistic number of labels and a selector matching all of them.
+func BenchmarkTSDBIndex_GetChunkRefsWithFilterer(b *testing.B) {
+	const numSeries = 10_000
+	series := make([]LoadableSeries, 0, numSeries)
+	for i := range numSeries {
+		series = append(series, LoadableSeries{
+			Labels: labels.FromStrings(
+				"app", fmt.Sprintf("app-%d", i%50),
+				"container", fmt.Sprintf("container-%d", i%20),
+				"env", []string{"dev", "prod", "staging"}[i%3],
+				"host", fmt.Sprintf("host-%d", i%500),
+				"job", fmt.Sprintf("job-%d", i%100),
+				"level", []string{"debug", "info", "warn", "error"}[i%4],
+				"pod", fmt.Sprintf("pod-%d", i),
+				"region", fmt.Sprintf("region-%d", i%5),
+				"service", fmt.Sprintf("service-%d", i%200),
+				"stream", []string{"stdout", "stderr"}[i%2],
+				"team", fmt.Sprintf("team-%d", i%10),
+				"zone", fmt.Sprintf("zone-%d", i%15),
+			),
+			Chunks: []index.ChunkMeta{
+				{MinTime: 0, MaxTime: 10, Checksum: uint32(i)},
+				{MinTime: 10, MaxTime: 20, Checksum: uint32(i) + 1},
+			},
+		})
+	}
+
+	f := BuildIndex(b, b.TempDir(), series)
+	defer f.Close()
+	idx := f.TSDBIndex
+
+	for _, tc := range []struct {
+		name     string
+		policies [][]*labels.Matcher
+	}{
+		{"one policy", [][]*labels.Matcher{
+			{labels.MustNewMatcher(labels.MatchRegexp, "team", "team-[0-4]")},
+		}},
+		{"two policies", [][]*labels.Matcher{
+			{labels.MustNewMatcher(labels.MatchEqual, "env", "prod")},
+			{labels.MustNewMatcher(labels.MatchEqual, "team", "team-1"), labels.MustNewMatcher(labels.MatchNotEqual, "level", "debug")},
+		}},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			idx.SetChunkFilterer(&policyFilterer{policies: tc.policies})
+			defer idx.SetChunkFilterer(nil)
+			matcher := labels.MustNewMatcher(labels.MatchRegexp, "app", ".+")
+
+			b.ReportAllocs()
+			for b.Loop() {
+				refs, err := idx.GetChunkRefs(context.Background(), "fake", 0, 20, nil, nil, matcher)
+				require.NoError(b, err)
+				require.NotEmpty(b, refs)
+				ChunkRefsPool.Put(refs)
+			}
+		})
+	}
 }

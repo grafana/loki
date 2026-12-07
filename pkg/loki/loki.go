@@ -121,13 +121,7 @@ type Config struct {
 	MemberlistKV        memberlist.KVConfig        `yaml:"memberlist"`
 	KafkaConfig         kafka.Config               `yaml:"kafka_config,omitempty" category:"experimental"`
 	DataObj             dataobjconfig.Config       `yaml:"dataobj,omitempty" category:"experimental"`
-	// TODO(segflow): restore `yaml:"logline,omitempty"` once the logline
-	// configuration is settled. Until then the section is flags-only and left
-	// out of the config reference. Every field is reachable through
-	// -logline-index.*, -logline-store.*, -logline-builder.*,
-	// -logline-query.*, -logline-correctness.*, -logline-compaction.* and
-	// -logline-retention.*.
-	Logline loglineconfig.Config `yaml:"-" category:"experimental"`
+	Logline             loglineconfig.Config       `yaml:"logline,omitempty" category:"experimental"`
 
 	IngestLimits               limits.Config                 `yaml:"ingest_limits,omitempty" category:"experimental"`
 	IngestLimitsFrontend       limits_frontend.Config        `yaml:"ingest_limits_frontend,omitempty" category:"experimental"`
@@ -378,6 +372,18 @@ func (c *Config) Validate() error {
 	if c.DataObj.Enabled {
 		if err := c.DataObj.Metastore.Validate(c.DataObj.StorageLag); err != nil {
 			errs = append(errs, errors.Wrap(err, "CONFIG ERROR: invalid dataobj metastore config"))
+		}
+	}
+	// The gateway target needs the metastore. The metastore module builds nothing when data objects are disabled.
+	if c.isTarget(DataObjMetastoreGateway) && !c.DataObj.Enabled {
+		errs = append(errs, errors.New("CONFIG ERROR: the dataobj-metastore-gateway target needs -dataobj.enabled"))
+	}
+	// Validate the gateway ring options only for the gateway target. The default
+	// instance ID is the hostname. ValidateServer rejects a hostname that does not
+	// end with a dash and a number.
+	if c.isTarget(DataObjMetastoreGateway) && c.DataObj.Enabled {
+		if err := c.DataObj.MetastoreGateway.ValidateServer(); err != nil {
+			errs = append(errs, errors.Wrap(err, "CONFIG ERROR: invalid dataobj metastore gateway config"))
 		}
 	}
 	// Only validated for the selected target. The builder's config has required
@@ -860,10 +866,11 @@ func (t *Loki) setupModuleManager() error {
 	mm.RegisterModule(PatternIngester, t.initPatternIngester)
 	mm.RegisterModule(PartitionRing, t.initPartitionRing, modules.UserInvisibleModule)
 
-	// Thor related modules: keep targets invisible
+	// Dataobj related modules: keep targets invisible
 	mm.RegisterModule(DataObjBuilder, t.initDataObjBuilder, modules.UserInvisibleTargetableModule)
 	mm.RegisterModule(DataObjCompactionPlanner, t.initDataObjCompactionPlanner, modules.UserInvisibleTargetableModule)
 	mm.RegisterModule(DataObjCompactionWorker, t.initDataObjCompactionWorker, modules.UserInvisibleTargetableModule)
+	mm.RegisterModule(DataObjMetastoreGateway, t.initDataObjMetastoreGateway, modules.UserInvisibleTargetableModule)
 
 	// Logline: keep the target invisible while it is experimental.
 	mm.RegisterModule(LoglineIndexBuilder, t.initLoglineIndexBuilder, modules.UserInvisibleTargetableModule)
@@ -893,6 +900,7 @@ func (t *Loki) setupModuleManager() error {
 		Ingester:                 {Store, Server, MemberlistKV, TenantConfigs, Analytics, PartitionRing},
 		DataObjCache:             {},
 		DataObjMetastore:         {DataObjCache},
+		DataObjMetastoreGateway:  {Server, DataObjMetastore, RuntimeConfig, MemberlistKV},
 		Querier:                  {Store, Ring, Server, IngesterQuerier, PatternRingClient, Overrides, Analytics, CacheGenerationLoader, QuerySchedulerRing, DataObjCache, DataObjMetastore},
 		QueryFrontendTripperware: {Server, Overrides, TenantConfigs},
 		QueryFrontend:            {QueryFrontendTripperware, LoglineQueryFrontendTripperware, Analytics, CacheGenerationLoader, QuerySchedulerRing},
@@ -916,7 +924,7 @@ func (t *Loki) setupModuleManager() error {
 		DataObjExplorer:          {Server},
 		DataObjBuilder:           {ScratchStore, Server, Overrides},
 		DataObjCompactionPlanner: {Server, Overrides},
-		DataObjCompactionWorker:  {ScratchStore, Server},
+		DataObjCompactionWorker:  {ScratchStore, Server, Overrides},
 		ScratchStore:             {},
 
 		LoglineIndexBuilder:             {LoglineBuilderPartitionRing, Server},

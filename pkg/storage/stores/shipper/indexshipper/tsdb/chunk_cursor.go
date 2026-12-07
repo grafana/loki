@@ -37,12 +37,14 @@ func (f *TSDBFile) openChunkCursors(ctx context.Context, tenant string, from, th
 	// Skip opening a scan when there are no candidate postings.
 	if !postings.Next() {
 		err := postings.Err()
+		postings.Close()
 		f.releaseCursor()
 		return nil, err
 	}
 
 	scan, err := f.fileReader.NewOrderedChunkScan()
 	if err != nil {
+		postings.Close()
 		f.releaseCursor()
 		return nil, err
 	}
@@ -203,6 +205,7 @@ func (c *fileChunkCursor) Close() error {
 		return nil
 	}
 	err := c.scan.Close()
+	c.postings.Close()
 	c.file.releaseCursor()
 	c.file, c.scan, c.postings, c.chunkBuffer = nil, nil, nil, nil
 	c.lists = nil

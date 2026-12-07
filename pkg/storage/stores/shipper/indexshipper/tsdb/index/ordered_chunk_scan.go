@@ -13,11 +13,10 @@ import (
 // fingerprint and decoding it. A streaming reader can therefore look ahead
 // without rereading or decoding the next series.
 type OrderedChunkScan struct {
-	readRecord   func(storage.SeriesRef) ([]byte, error)
-	close        func() error
-	version      int
-	decoder      *Decoder
-	lookupSymbol func(uint32) (string, error)
+	readRecord func(storage.SeriesRef) ([]byte, error)
+	close      func() error
+	version    int
+	decoder    *Decoder
 
 	ref     storage.SeriesRef
 	content []byte
@@ -55,7 +54,7 @@ func (s *OrderedChunkScan) Series(id storage.SeriesRef, from, through int64, lbl
 	if err != nil {
 		return 0, err
 	}
-	return s.decoder.seriesWithSymbolLookup(s.version, content, id, from, through, lbls, chks, s.lookupSymbol)
+	return s.decoder.Series(s.version, content, id, from, through, lbls, chks, nil)
 }
 
 // Close releases resources held by the scan.

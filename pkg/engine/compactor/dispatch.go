@@ -78,20 +78,29 @@ type planRun struct {
 	retryCtx context.Context
 }
 
-// RunToCompletion executes every plan and returns the artifacts of each plan,
-// in plan order. Each plan runs under the actor of its root node.
+// admitFunc blocks until a plan may start, or until ctx is done. The plan
+// calls release when it finishes, after its last attempt.
+type admitFunc func(ctx context.Context) (release func(), err error)
+
+// RunAdmitted executes every plan and returns the artifacts of each plan, in
+// plan order. Each plan runs under the actor of its root node. A nil admit
+// adds no wait.
+//
+// Each plan waits for admit before its first attempt. Cancelling ctx does not
+// stop the wait, so every plan of the call still runs. A failed plan stops the
+// waits of the plans that did not start.
 //
 // A failed plan runs again up to maxRetries times, after an exponential
 // backoff. Failures often come in bursts, for example while the scheduler or
 // a worker restarts, and the backoff lets a later attempt outlast the burst.
 //
-// RunToCompletion returns an error if any plan fails with no retry left, and
-// then returns no artifacts. The first such failure cancels the running
-// plans, and the plans that did not start yet do not run.
+// RunAdmitted returns an error if any plan fails with no retry left, and then
+// returns no artifacts. The first such failure cancels the running plans, and
+// the plans that did not start yet do not run.
 //
 // Cancelling ctx, at shutdown or when the tenant stops, does not stop the
 // plans. Compaction needs this, because a cancelled plan wastes the work of
-// a long merge. Plans that did not start yet still start, so RunToCompletion
+// a long merge. Plans that did not start yet still start, so RunAdmitted
 // returns only after every plan finishes. Cancelling ctx stops only the
 // retries: a plan that fails after ctx is done fails the run at once.
 //
@@ -105,23 +114,24 @@ type planRun struct {
 //     fails the attempt.
 //
 // No-work decisions belong to planning, before dispatch.
-func (d *planDispatcher) RunToCompletion(ctx context.Context, tenant string, plans []*physical.Plan) ([][]v2.ResultArtifact, error) {
-	return d.run(ctx, context.WithoutCancel(ctx), tenant, plans)
+func (d *planDispatcher) RunAdmitted(ctx context.Context, tenant string, plans []*physical.Plan, admit admitFunc) ([][]v2.ResultArtifact, error) {
+	return d.run(ctx, context.WithoutCancel(ctx), tenant, plans, admit)
 }
 
-// RunCancellable is like RunToCompletion, but cancelling ctx also stops the
-// plans. A running plan fails, and the plans that did not start yet do not
-// run. RunCancellable then returns an error and no artifacts.
+// RunCancellable is like RunAdmitted with no admit, but cancelling ctx also
+// stops the plans. A running plan fails, and the plans that did not start yet
+// do not run. RunCancellable then returns an error and no artifacts.
 //
 // Use RunCancellable for plans that are safe to stop at any time and cheap
 // to run again.
 func (d *planDispatcher) RunCancellable(ctx context.Context, tenant string, plans []*physical.Plan) ([][]v2.ResultArtifact, error) {
-	return d.run(ctx, ctx, tenant, plans)
+	return d.run(ctx, ctx, tenant, plans, nil)
 }
 
 // run executes plans under planCtx. The run stops when planCtx is done or a
-// plan fails. Retries stop when ctx is done.
-func (d *planDispatcher) run(ctx, planCtx context.Context, tenant string, plans []*physical.Plan) ([][]v2.ResultArtifact, error) {
+// plan fails. Retries stop when ctx is done. A nil admit adds no wait beyond
+// d.limit.
+func (d *planDispatcher) run(ctx, planCtx context.Context, tenant string, plans []*physical.Plan, admit admitFunc) ([][]v2.ResultArtifact, error) {
 	artifacts := make([][]v2.ResultArtifact, len(plans))
 	g, siblingCtx := errgroup.WithContext(planCtx)
 	if d.limit > 0 {
@@ -130,6 +140,13 @@ func (d *planDispatcher) run(ctx, planCtx context.Context, tenant string, plans 
 	run := planRun{tenant: tenant, siblingCtx: siblingCtx, retryCtx: ctx}
 	for i, plan := range plans {
 		g.Go(func() error {
+			if admit != nil {
+				release, err := admit(siblingCtx)
+				if err != nil {
+					return err
+				}
+				defer release()
+			}
 			logger := log.With(d.logger, "tenant", tenant, "plan", i, "plans", len(plans))
 			planArtifacts, err := d.runPlanWithRetries(run, logger, plan)
 			if err != nil {
@@ -237,20 +254,13 @@ func (d *planDispatcher) runOne(ctx context.Context, tenant, actor string, plan 
 	return artifacts, nil
 }
 
-// rootActor returns the scheduler actor for a compaction plan, based on the
-// type of its root node. The scheduler uses the actor to queue tasks fairly,
-// so each kind of compaction task gets its own queue.
+// rootActor returns the scheduler actor for a compaction plan. The actor is
+// the task name of its root node. The scheduler uses the actor to queue tasks
+// fairly, so each kind of compaction task gets its own queue.
 func rootActor(root physical.Node) (string, error) {
-	switch root.(type) {
-	case *physical.IndexMerge:
-		return "index-merge", nil
-	case *physical.LogMerge:
-		return "log-merge", nil
-	case *physical.IndexFilter:
-		return "index-filter", nil
-	case *physical.DeletionSweep:
-		return "deletion-sweep", nil
-	default:
+	name, ok := physical.TaskName(root)
+	if !ok {
 		return "", fmt.Errorf("unsupported compaction plan root %T", root)
 	}
+	return name, nil
 }
