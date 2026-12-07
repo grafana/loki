@@ -110,7 +110,7 @@ type processor struct {
 	// The flush loop closes flushLoopDone when it stops.
 	flushLoopDone chan struct{}
 
-	// expiredByTenant counts the expired lines of each tenant since the last
+	// expiredByTenant counts the expired entries of each tenant since the last
 	// flush. The flush logs and clears it. It is a log and not a metric label,
 	// so a tenant that stops sending lines leaves no series behind.
 	expiredByTenant map[string]int
@@ -299,7 +299,7 @@ func (p *processor) processRecord(ctx context.Context, rec *kgo.Record) error {
 
 	res, err := p.builder.Append(ctx, tenant, stream, rec.Timestamp, rec.Offset)
 	p.metrics.droppedRecords.Add(float64(res.Dropped))
-	p.metrics.expiredLines.Add(float64(res.Expired))
+	p.metrics.expiredEntries.Add(float64(res.Expired))
 	if res.Expired > 0 {
 		p.expiredByTenant[tenant] += res.Expired
 	}
@@ -395,7 +395,7 @@ func (p *processor) enqueueFlush(ctx context.Context, reason string) bool {
 	p.firstRecordProcessedAt = time.Time{}
 	p.lastRecordProcessedAt = time.Time{}
 	p.builder.Reset(p.lastOffset)
-	p.logExpiredLines()
+	p.logExpiredEntries()
 
 	// The size estimate includes these builders until the flush loop takes
 	// them.
@@ -413,11 +413,11 @@ func (p *processor) enqueueFlush(ctx context.Context, reason string) bool {
 	}
 }
 
-// logExpiredLines logs the expired lines of each tenant since the last flush,
+// logExpiredEntries logs the expired entries of each tenant since the last flush,
 // and clears the counts.
-func (p *processor) logExpiredLines() {
-	for tenant, lines := range p.expiredByTenant {
-		level.Warn(p.logger).Log("msg", "dropped log lines past the retention period of the tenant", "tenant", tenant, "lines", lines)
+func (p *processor) logExpiredEntries() {
+	for tenant, entries := range p.expiredByTenant {
+		level.Warn(p.logger).Log("msg", "dropped log entries past the retention period of the tenant", "tenant", tenant, "entries", entries)
 	}
 	clear(p.expiredByTenant)
 }

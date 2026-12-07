@@ -24,7 +24,8 @@ import (
 // buffer behind Kafka.
 //
 // Append uses the default retention period of the tenant and ignores
-// per-stream retention. So Append drops a line of a stream with a longer
+// per-stream retention. The builder applies it only if the compactor has
+// retention enabled. So Append drops a line of a stream with a longer
 // retention once the line passes the default period.
 const expiredLineBuffer = time.Hour
 
