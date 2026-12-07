@@ -1868,7 +1868,7 @@ func (r *ByteSliceReader) Postings(name string, fpFilter FingerprintFilter, valu
 	}
 
 	merged := Merge(res...)
-	// Keep empty postings recognisable by IsEmptyPostingsType: there is nothing to shard.
+	// don't wrap empty postings, nothing to shard
 	if fpFilter != nil && !IsEmptyPostingsType(merged) {
 		return NewShardedPostings(merged, fpFilter, r.fingerprintOffsets), nil
 	}
