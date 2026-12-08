@@ -200,7 +200,7 @@ func seedLegacyIndexRun(ctx context.Context, t *testing.T, stored *compactortest
 	sourcePaths = slices.Compact(sourcePaths)
 	require.Greater(t, len(sourcePaths), 1)
 
-	builder, err := indexobj.NewBuilder(tenant, defaultIndexobjConfig(t), nil, indexobj.NewBuilderMetrics(nil), nil, dataobj.SizeLeveledCompaction{})
+	builder, err := indexobj.NewBuilder(tenant, defaultIndexobjConfig(t), nil, indexobj.NewBuilderMetrics(nil), nil, dataobj.Uncompacted)
 	require.NoError(t, err)
 	calculator := dataobjindex.NewCalculator(builder, dataobjindex.NewCalculatorMetrics(nil))
 	for _, path := range sourcePaths {

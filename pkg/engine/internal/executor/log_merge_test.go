@@ -1421,7 +1421,7 @@ func TestDoLogObjectMerge(t *testing.T) {
 		}
 	})
 
-	t.Run("records level 1 in the file metadata of the index object", func(t *testing.T) {
+	t.Run("records the output level in the file metadata of the index object", func(t *testing.T) {
 		dataBucket, runs := splitSources(t)
 		indexBucket := objstore.NewInMemBucket()
 		c := newSmallObjectExecutorContext(t, indexBucket)
@@ -1434,7 +1434,7 @@ func TestDoLogObjectMerge(t *testing.T) {
 		require.NoError(t, err)
 		got, ok := indexObj.SizeLeveledCompaction()
 		require.True(t, ok)
-		require.Equal(t, dataobj.SizeLeveledCompaction{Level: 1}, got)
+		require.Equal(t, dataobj.SizeLeveledCompaction{Level: 2}, got)
 	})
 }
 

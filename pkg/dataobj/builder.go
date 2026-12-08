@@ -76,6 +76,10 @@ type SizeLeveledCompaction struct {
 	Level uint32
 }
 
+// Uncompacted is the compaction of an object that no compaction placed. It is
+// level 0. A table of contents object always has it.
+var Uncompacted = SizeLeveledCompaction{Level: 0}
+
 // WithSizeLeveledCompaction writes c into the file metadata of every object
 // that the builder flushes, also after [Builder.Reset].
 func WithSizeLeveledCompaction(c SizeLeveledCompaction) BuilderOption {

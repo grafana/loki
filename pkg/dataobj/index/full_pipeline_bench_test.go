@@ -47,7 +47,7 @@ func BenchmarkFullPostingsPipeline(b *testing.B) {
 			stats := makePipelineBenchStats(metaCols, tc.metaCardinality)
 
 			for b.Loop() {
-				builder, err := indexobj.NewBuilder("bench-tenant", testCalculatorConfig, nil, indexobj.NewBuilderMetrics(nil), nil, dataobj.SizeLeveledCompaction{})
+				builder, err := indexobj.NewBuilder("bench-tenant", testCalculatorConfig, nil, indexobj.NewBuilderMetrics(nil), nil, dataobj.Uncompacted)
 				if err != nil {
 					b.Fatal(err)
 				}

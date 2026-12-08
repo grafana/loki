@@ -252,7 +252,7 @@ func NewBuilder(tenant string, cfg BuilderBaseConfig, scratchStore scratch.Store
 		labelCache: labelCache,
 		builder: dataobj.NewBuilder(scratchStore, append([]dataobj.BuilderOption{
 			dataobj.WithPrioritySections(streams.SectionType()),
-			dataobj.WithSizeLeveledCompaction(dataobj.SizeLeveledCompaction{}),
+			dataobj.WithSizeLeveledCompaction(dataobj.Uncompacted),
 		}, opts...)...),
 
 		sortLogsMetrics:    logs.NewMetrics(),

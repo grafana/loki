@@ -54,7 +54,7 @@ func TestBuilder(t *testing.T) {
 	}
 
 	t.Run("builds one section of each appended kind, all for the builder's tenant", func(t *testing.T) {
-		builder, err := NewBuilder(testTenant, testBuilderConfig, nil, NewBuilderMetrics(nil), nil, dataobj.SizeLeveledCompaction{})
+		builder, err := NewBuilder(testTenant, testBuilderConfig, nil, NewBuilderMetrics(nil), nil, dataobj.Uncompacted)
 		require.NoError(t, err)
 
 		for _, obs := range testPostings {
@@ -75,13 +75,13 @@ func TestBuilder(t *testing.T) {
 
 func TestNewBuilder(t *testing.T) {
 	t.Run("returns a builder bound to the tenant", func(t *testing.T) {
-		builder, err := NewBuilder(testTenant, testBuilderConfig, nil, NewBuilderMetrics(nil), nil, dataobj.SizeLeveledCompaction{})
+		builder, err := NewBuilder(testTenant, testBuilderConfig, nil, NewBuilderMetrics(nil), nil, dataobj.Uncompacted)
 		require.NoError(t, err)
 		require.Equal(t, testTenant, builder.Tenant())
 	})
 
 	t.Run("returns an error when the tenant is empty", func(t *testing.T) {
-		_, err := NewBuilder("", testBuilderConfig, nil, NewBuilderMetrics(nil), nil, dataobj.SizeLeveledCompaction{})
+		_, err := NewBuilder("", testBuilderConfig, nil, NewBuilderMetrics(nil), nil, dataobj.Uncompacted)
 		require.ErrorContains(t, err, "tenant must not be empty")
 	})
 
@@ -103,9 +103,9 @@ func TestNewBuilder(t *testing.T) {
 	})
 
 	t.Run("records level 0 when the caller passes the zero value", func(t *testing.T) {
-		got, ok := flushOne(t, dataobj.SizeLeveledCompaction{}).SizeLeveledCompaction()
+		got, ok := flushOne(t, dataobj.Uncompacted).SizeLeveledCompaction()
 		require.True(t, ok)
-		require.Equal(t, dataobj.SizeLeveledCompaction{}, got)
+		require.Equal(t, dataobj.Uncompacted, got)
 	})
 }
 
@@ -113,7 +113,7 @@ func TestBuilder_AppendIndexPointer(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 
-	builder, err := NewBuilder(testTenant, testBuilderConfig, nil, NewBuilderMetrics(nil), nil, dataobj.SizeLeveledCompaction{})
+	builder, err := NewBuilder(testTenant, testBuilderConfig, nil, NewBuilderMetrics(nil), nil, dataobj.Uncompacted)
 	require.NoError(t, err)
 
 	for i := range 300 {
@@ -145,7 +145,7 @@ func TestBuilder_AppendWatermark(t *testing.T) {
 
 	newBuilder := func(t *testing.T) *Builder {
 		t.Helper()
-		builder, err := NewBuilder(testTenant, testBuilderConfig, nil, NewBuilderMetrics(nil), nil, dataobj.SizeLeveledCompaction{})
+		builder, err := NewBuilder(testTenant, testBuilderConfig, nil, NewBuilderMetrics(nil), nil, dataobj.Uncompacted)
 		require.NoError(t, err)
 		return builder
 	}
@@ -279,14 +279,14 @@ func TestBuilder_AppendWatermark(t *testing.T) {
 
 func TestBuilder_TimeRange(t *testing.T) {
 	t.Run("returns the builder's tenant and zero times when the builder is empty", func(t *testing.T) {
-		b, err := NewBuilder(testTenant, testBuilderConfig, nil, NewBuilderMetrics(nil), nil, dataobj.SizeLeveledCompaction{})
+		b, err := NewBuilder(testTenant, testBuilderConfig, nil, NewBuilderMetrics(nil), nil, dataobj.Uncompacted)
 		require.NoError(t, err)
 
 		require.Equal(t, dataobj.TimeRange{Tenant: testTenant}, b.TimeRange())
 	})
 
 	t.Run("returns the range of the postings when the builder holds postings", func(t *testing.T) {
-		b, err := NewBuilder(testTenant, testBuilderConfig, nil, NewBuilderMetrics(nil), nil, dataobj.SizeLeveledCompaction{})
+		b, err := NewBuilder(testTenant, testBuilderConfig, nil, NewBuilderMetrics(nil), nil, dataobj.Uncompacted)
 		require.NoError(t, err)
 
 		base := time.Unix(8000, 0).UTC()
@@ -307,7 +307,7 @@ func TestBuilder_TimeRange(t *testing.T) {
 	})
 
 	t.Run("returns zero times after Reset", func(t *testing.T) {
-		b, err := NewBuilder(testTenant, testBuilderConfig, nil, NewBuilderMetrics(nil), nil, dataobj.SizeLeveledCompaction{})
+		b, err := NewBuilder(testTenant, testBuilderConfig, nil, NewBuilderMetrics(nil), nil, dataobj.Uncompacted)
 		require.NoError(t, err)
 
 		b.ObserveLabelPosting(postings.LabelObservation{
@@ -361,7 +361,7 @@ func newBuilderWithSections(t *testing.T, store scratch.Store, n int) *Builder {
 
 	cfg := testBuilderConfig
 	cfg.TargetSectionSize = 1
-	builder, err := NewBuilder(testTenant, cfg, store, NewBuilderMetrics(nil), nil, dataobj.SizeLeveledCompaction{})
+	builder, err := NewBuilder(testTenant, cfg, store, NewBuilderMetrics(nil), nil, dataobj.Uncompacted)
 	require.NoError(t, err)
 
 	for i := range n {
@@ -379,7 +379,7 @@ func newBuilderWithSections(t *testing.T, store scratch.Store, n int) *Builder {
 // stop at the error, so Flush must hand back nothing when it fails.
 func TestBuilder_FlushReturnsNoCloserOnError(t *testing.T) {
 	t.Run("when the builder is empty", func(t *testing.T) {
-		builder, err := NewBuilder(testTenant, testBuilderConfig, scratch.NewMemory(), NewBuilderMetrics(nil), nil, dataobj.SizeLeveledCompaction{})
+		builder, err := NewBuilder(testTenant, testBuilderConfig, scratch.NewMemory(), NewBuilderMetrics(nil), nil, dataobj.Uncompacted)
 		require.NoError(t, err)
 
 		obj, closer, err := builder.Flush()
@@ -468,7 +468,7 @@ func TestBuilder_BloomDenyList(t *testing.T) {
 	denyObservedTimestamp := []string{"observed_timestamp"}
 
 	t.Run("writes a filter that matches every value for a denied column", func(t *testing.T) {
-		b, err := NewBuilder(testTenant, testBuilderConfig, nil, NewBuilderMetrics(nil), denyObservedTimestamp, dataobj.SizeLeveledCompaction{})
+		b, err := NewBuilder(testTenant, testBuilderConfig, nil, NewBuilderMetrics(nil), denyObservedTimestamp, dataobj.Uncompacted)
 		require.NoError(t, err)
 
 		b.PrepareBloomColumn("/obj", 0, "observed_timestamp", 1000, 0)
@@ -483,7 +483,7 @@ func TestBuilder_BloomDenyList(t *testing.T) {
 	})
 
 	t.Run("keeps a pruning filter for a column that is not denied", func(t *testing.T) {
-		b, err := NewBuilder(testTenant, testBuilderConfig, nil, NewBuilderMetrics(nil), denyObservedTimestamp, dataobj.SizeLeveledCompaction{})
+		b, err := NewBuilder(testTenant, testBuilderConfig, nil, NewBuilderMetrics(nil), denyObservedTimestamp, dataobj.Uncompacted)
 		require.NoError(t, err)
 
 		b.PrepareBloomColumn("/obj", 0, "trace_id", 100, 0)
@@ -495,7 +495,7 @@ func TestBuilder_BloomDenyList(t *testing.T) {
 	})
 
 	t.Run("keeps a pruning filter for every column when the deny list is empty", func(t *testing.T) {
-		b, err := NewBuilder(testTenant, testBuilderConfig, nil, NewBuilderMetrics(nil), nil, dataobj.SizeLeveledCompaction{})
+		b, err := NewBuilder(testTenant, testBuilderConfig, nil, NewBuilderMetrics(nil), nil, dataobj.Uncompacted)
 		require.NoError(t, err)
 
 		b.PrepareBloomColumn("/obj", 0, "observed_timestamp", 100, 0)

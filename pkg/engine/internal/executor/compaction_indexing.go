@@ -28,10 +28,10 @@ func (c *Context) uploadAndIndexObject(
 	return size, nil
 }
 
-// compactedIndex is the compaction that the compactor writes into every index
-// object. An index object has no size level of its own, so the value is level 1,
-// the lowest level that the compactor writes. The index builders and the table
-// of contents writer write level 0, so a level above 0 marks a compacted object.
+// compactedIndex is the compaction that the index merge and the index filter
+// write into their output objects. Their output has no size level of its own,
+// so the value is level 1, the lowest level that the compactor writes. A log
+// merge writes the level of its node into its index object instead.
 var compactedIndex = dataobj.SizeLeveledCompaction{Level: 1}
 
 // flushAndUploadIndex flushes calc, uploads the index to the content-addressed

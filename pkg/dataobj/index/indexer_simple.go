@@ -108,7 +108,7 @@ func (s *SimpleIndexer) index(ctx context.Context, obj *dataobj.Object, objPath 
 		return Result{}, fmt.Errorf("%w: %w", ErrUnprocessableObject, err)
 	}
 
-	builder, err := indexobj.NewBuilder(tenant, s.cfg, s.scratchStore, s.indexObjBuilderMetrics, s.tenantOverrides.DataObjBloomDenyList(tenant), dataobj.SizeLeveledCompaction{})
+	builder, err := indexobj.NewBuilder(tenant, s.cfg, s.scratchStore, s.indexObjBuilderMetrics, s.tenantOverrides.DataObjBloomDenyList(tenant), dataobj.Uncompacted)
 	if err != nil {
 		return Result{}, fmt.Errorf("failed to create index object builder: %w", err)
 	}

@@ -58,7 +58,7 @@ func (c *Context) doLogObjectMerge(ctx context.Context, node *physical.LogMerge)
 		return nil, err
 	}
 
-	indexBuilder, err := indexobj.NewBuilder(node.Tenant, c.indexobjCfg, c.scratchStore, indexobj.NewBuilderMetrics(nil), c.tenantOverrides.DataObjBloomDenyList(node.Tenant), compactedIndex)
+	indexBuilder, err := indexobj.NewBuilder(node.Tenant, c.indexobjCfg, c.scratchStore, indexobj.NewBuilderMetrics(nil), c.tenantOverrides.DataObjBloomDenyList(node.Tenant), dataobj.SizeLeveledCompaction{Level: node.OutputLevel})
 	if err != nil {
 		return nil, fmt.Errorf("creating index builder: %w", err)
 	}

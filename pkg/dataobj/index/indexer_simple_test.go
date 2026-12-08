@@ -94,7 +94,7 @@ func TestSimpleIndexer_Index(t *testing.T) {
 		require.NoError(t, err)
 		got, ok := idxObj.SizeLeveledCompaction()
 		require.True(t, ok)
-		require.Equal(t, dataobj.SizeLeveledCompaction{}, got)
+		require.Equal(t, dataobj.Uncompacted, got)
 	})
 
 	t.Run("should report the shard layout that a reader finds in the uploaded index", func(t *testing.T) {
