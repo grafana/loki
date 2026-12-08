@@ -196,6 +196,48 @@ func TestDuplicateTracker_MatchesLinearScan(t *testing.T) {
 	}
 }
 
+func TestDuplicateTracker_IndexKeyCollisions(t *testing.T) {
+	ts := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+
+	var c DuplicateTracker
+	c.startGroup(testRecord(1, ts, ""))
+	// add does what IsDuplicate does, for a record whose line hash is forced.
+	add := func(r trackedRecord) bool {
+		if c.seenInGroup(r) {
+			return false
+		}
+		c.groupRecords = append(c.groupRecords, r)
+		return true
+	}
+	colliding := func(line string) trackedRecord {
+		r := newTrackedRecord(testRecord(1, ts, line))
+		r.lineHash = 42
+		return r
+	}
+
+	for _, rec := range distinctRecords(1, ts, indexThreshold) {
+		require.True(t, add(newTrackedRecord(rec)))
+	}
+	require.True(t, add(colliding("a")))
+	require.True(t, add(colliding("b")))
+	require.False(t, add(colliding("a")), "a duplicate behind another record with its key")
+	require.False(t, add(colliding("b")))
+	require.NotEmpty(t, c.index)
+}
+
+func TestDuplicateTracker_IndexesMetadata(t *testing.T) {
+	ts := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+
+	// One line with many metadata values must not put every record under one
+	// key, or the check is quadratic again.
+	var c DuplicateTracker
+	for i := range 1000 {
+		require.False(t, c.IsDuplicate(testRecord(1, ts, "a", "trace_id", fmt.Sprint(i))))
+	}
+	require.NotEmpty(t, c.prev)
+	require.Len(t, c.index, len(c.prev))
+}
+
 func TestDuplicateTracker_ReleasesLargeIndex(t *testing.T) {
 	ts := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 
