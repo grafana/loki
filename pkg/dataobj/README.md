@@ -482,6 +482,8 @@ The builder (the `dataobj-builder` target) reads log data from Kafka and builds 
 - Flushes based on size or idle timeout
 - Commits offsets after successful upload
 - Builds an index object for each uploaded data object and records it in the Table of Contents.
+- Uploads each data object to the directory of its tenant: `objects/tenants/<tenant>/<prefix>/<rest>`. `<prefix>` is the first `-dataobj.uploader.sha-prefix-size` characters of the SHA-224 of the object, and `<rest>` is the remainder. The compactor uses the same layout.
+- Uploads each index object to `indexes/tenants/<tenant>/<h2>/<rest>` in the index storage. `<h2>` is always the first two characters of the SHA-224.
 
 ### Metastore
 
@@ -513,10 +515,10 @@ HTTP service for inspecting data objects.
 
 ```bash
 # Inspect data object structure
-go run ./pkg/dataobj/tools/inspect.go -path objects/ab/cd123...
+go run ./pkg/dataobj/tools/inspect.go -path objects/tenants/<tenant>/ab/cd123...
 
 # Show statistics
-go run ./pkg/dataobj/tools/stats.go -path objects/ab/cd123...
+go run ./pkg/dataobj/tools/stats.go -path objects/tenants/<tenant>/ab/cd123...
 ```
 
 ### Explorer Service

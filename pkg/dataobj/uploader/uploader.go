@@ -2,11 +2,8 @@ package uploader
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"flag"
 	"fmt"
-	"io"
 	"time"
 
 	"github.com/go-kit/log"
@@ -19,13 +16,14 @@ import (
 )
 
 type Config struct {
-	// SHAPrefixSize is the size of the SHA prefix used for splitting object storage keys
+	// SHAPrefixSize is the number of hash characters in the directory name below the tenant
+	// directory of an object.
 	SHAPrefixSize int `yaml:"sha_prefix_size"`
 }
 
 // RegisterFlagsWithPrefix registers flags with the given prefix.
 func (cfg *Config) RegisterFlagsWithPrefix(prefix string, f *flag.FlagSet) {
-	f.IntVar(&cfg.SHAPrefixSize, prefix+"sha-prefix-size", 2, "The size of the SHA prefix to use for generating object storage keys for data objects.")
+	f.IntVar(&cfg.SHAPrefixSize, prefix+"sha-prefix-size", dataobj.ObjectKeyPrefixSize, "The size of the SHA prefix to use for generating object storage keys for data objects.")
 }
 
 func (cfg *Config) Validate() error {
@@ -61,30 +59,26 @@ func (d *Uploader) UnregisterMetrics(reg prometheus.Registerer) {
 	d.metrics.unregister(reg)
 }
 
-// getKey returns the object storage key of object: objects/<prefix>/<rest>,
-// where prefix is the first SHAPrefixSize hex characters of the SHA-224 of
-// object.
+// getKey returns the object storage key of object:
+// objects/tenants/<tenant>/<prefix>/<rest>, where tenant is the tenant of object and prefix is the
+// first SHAPrefixSize hex characters of the SHA-224 of object.
+//
+// getKey returns an error if object does not hold exactly one tenant, or if the tenant is not a
+// valid tenant ID.
 func (d *Uploader) getKey(ctx context.Context, object *dataobj.Object) (string, error) {
-	hash := sha256.New224()
-
-	reader, err := object.Reader(ctx)
+	tenant, err := object.Tenant()
 	if err != nil {
 		return "", err
 	}
-	defer reader.Close()
 
-	if _, err := io.Copy(hash, reader); err != nil {
-		return "", err
-	}
-
-	var sumBytes [sha256.Size224]byte
-	sum := hash.Sum(sumBytes[:0])
-	sumStr := hex.EncodeToString(sum)
-
-	return fmt.Sprintf("objects/%s/%s", sumStr[:d.SHAPrefixSize], sumStr[d.SHAPrefixSize:]), nil
+	return object.TenantKey(ctx, dataobj.ObjectsDirectory, tenant, d.SHAPrefixSize)
 }
 
-// Upload uploads an object to the configured bucket and returns the key.
+// Upload uploads an object to the configured bucket and returns the key. The key is in the
+// directory of the tenant of the object.
+//
+// Upload returns an error, and uploads nothing, if the object does not hold exactly one tenant or
+// the tenant is not a valid tenant ID.
 func (d *Uploader) Upload(ctx context.Context, object *dataobj.Object) (key string, err error) {
 	start := time.Now()
 

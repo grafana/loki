@@ -243,23 +243,17 @@ func TestCalculator_Calculate(t *testing.T) {
 				require.Greater(t, obj.Sections().Count(stats.CheckSection), 1)
 			}
 
-			key, err := ObjectKey(context.Background(), obj)
+			reader, err := obj.Reader(context.Background())
 			require.NoError(t, err)
+			key, err := dataobj.ContentDigest(reader)
+			require.NoError(t, err)
+			require.NoError(t, reader.Close())
 			if i == 0 {
 				wantKey = key
 				continue
 			}
 			require.Equal(t, wantKey, key, "object key differs on rebuild %d", i)
 		}
-	})
-
-	t.Run("builds an index object key that IsCompactedObjectPath rejects, because a builder wrote the object", func(t *testing.T) {
-		obj := calculateConcurrently(t, newMultiSectionSource(t))
-
-		key, err := ObjectKey(t.Context(), obj)
-		require.NoError(t, err)
-
-		require.False(t, dataobj.IsCompactedObjectPath(key))
 	})
 
 	t.Run("writes the stats rows of a multi-section object in ascending section order", func(t *testing.T) {

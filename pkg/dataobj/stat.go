@@ -24,8 +24,11 @@ var (
 	// pages skipped".
 	StatDatasetPagesPruned = xcap.NewStatisticInt64("dataobj.dataset.pages.pruned", xcap.AggregationTypeSum)
 
-	// StatObjectsOpened* count the objects that [FromBucket] opened. The compaction state of the key
-	// picks the statistic. See [IsCompactedObjectPath].
+	// StatObjectsOpened* count the objects that [FromBucket] opened. The file metadata picks the
+	// statistic: an object that records a size-leveled compaction above level 0 counts as
+	// compacted. See [Object.SizeLeveledCompaction]. The compactor records one in the log objects
+	// and the index objects that it writes. The builders and the table of contents writer record
+	// level 0. Objects that an older version wrote record none. All of these count as uncompacted.
 	//
 	// An open counts once it has read the object metadata, even when a cache served the read. A failed
 	// open counts nothing. Opening one key twice counts twice.

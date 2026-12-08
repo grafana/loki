@@ -157,7 +157,7 @@ func NewSweeper(bucket objstore.Bucket, logger log.Logger) (*Sweeper, error) {
 //
 // Sweep returns an error, and stores no list, if the scan found objects but
 // no ToC reaches any of them. A missing ToC, a wrong bucket root, or ToCs
-// that list only uncompacted or newly written objects give this result.
+// that list only newly written objects give this result.
 // Storing every object as unreachable would then make every object a
 // deletion candidate. No list is stored, so the next hourly sweep scans
 // again.
@@ -299,14 +299,13 @@ func (s *Sweeper) findStoredCandidates(ctx context.Context, previous fileListHea
 	return cands, nil
 }
 
-// ListCompactedTenants returns the tenants that have a directory of compacted
-// log objects or compacted index objects in bucket. bucket is the root of the
-// data object storage.
+// ListTenants returns the tenants that have a tenant directory of log objects
+// or index objects in bucket. bucket is the root of the data object storage.
 //
-// It lists the directory names only, so a tenant whose compacted objects were
-// all deleted can still appear. It skips a directory name that is not a valid
+// It lists the directory names only, so a tenant whose objects were all
+// deleted can still appear. It skips a directory name that is not a valid
 // tenant ID, and logs it.
-func ListCompactedTenants(ctx context.Context, bucket objstore.BucketReader, logger log.Logger) (map[string]struct{}, error) {
+func ListTenants(ctx context.Context, bucket objstore.BucketReader, logger log.Logger) (map[string]struct{}, error) {
 	tenants := make(map[string]struct{})
 	for _, root := range []string{"objects", path.Join(metastore.IndexStoragePrefix, dataobj.IndexDirectory)} {
 		dir := tenantsDir(root)

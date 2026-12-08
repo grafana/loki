@@ -7,7 +7,6 @@ import (
 	"github.com/grafana/loki/v3/pkg/dataobj"
 	v2 "github.com/grafana/loki/v3/pkg/dataobj/compaction/v2"
 	dataobjindex "github.com/grafana/loki/v3/pkg/dataobj/index"
-	"github.com/grafana/loki/v3/pkg/util"
 )
 
 // uploadAndIndexObject uploads a logs object, adds it to calc, and closes its
@@ -54,7 +53,7 @@ func (c *Context) flushAndUploadIndex(
 		}
 	}()
 
-	path, err := compactedIndexPath(ctx, tenant, obj)
+	path, err := obj.TenantKey(ctx, dataobj.IndexDirectory, tenant, dataobj.ObjectKeyPrefixSize)
 	if err != nil {
 		return v2.ResultArtifact{}, fmt.Errorf("generating index path: %w", err)
 	}
@@ -62,13 +61,4 @@ func (c *Context) flushAndUploadIndex(
 		return v2.ResultArtifact{}, fmt.Errorf("uploading index %q: %w", path, err)
 	}
 	return v2.ResultArtifact{Path: path}, nil
-}
-
-func compactedIndexPath(ctx context.Context, tenant string, obj *dataobj.Object) (path string, returnErr error) {
-	reader, err := obj.Reader(ctx)
-	if err != nil {
-		return "", err
-	}
-	defer util.CloseAndHandleError(reader, &returnErr)
-	return v2.CompactedIndexPath(tenant, reader)
 }

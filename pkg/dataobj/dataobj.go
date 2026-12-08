@@ -197,7 +197,7 @@ func FromBucket(ctx context.Context, bucket objstore.BucketReader, path string, 
 	}
 
 	opened := StatObjectsOpenedUncompacted
-	if IsCompactedObjectPath(path) {
+	if sizeLeveled, ok := obj.SizeLeveledCompaction(); ok && sizeLeveled.Level > 0 {
 		opened = StatObjectsOpenedCompacted
 	}
 	xcap.RegionFromContext(ctx).Record(opened.Observe(1))

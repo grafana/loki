@@ -27,6 +27,46 @@ var (
 	pointersSectionType = dataobj.SectionType{Namespace: "github.com/grafana/loki", Kind: "pointers"}
 )
 
+func TestFromBucket(t *testing.T) {
+	// upload builds an object with one section and stores it at key. The builder options decide
+	// whether the file metadata records a compaction.
+	upload := func(t *testing.T, bucket objstore.Bucket, key string, opts ...dataobj.BuilderOption) {
+		t.Helper()
+		builder := dataobj.NewBuilder(nil, opts...)
+		require.NoError(t, builder.Append(fakeSectionBuilder{SectionType: logsSectionType}))
+		obj, closer, err := builder.Flush()
+		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, closer.Close()) })
+		reader, err := obj.Reader(t.Context())
+		require.NoError(t, err)
+		defer reader.Close()
+		require.NoError(t, bucket.Upload(t.Context(), key, reader))
+	}
+	compacted := dataobj.WithSizeLeveledCompaction(dataobj.SizeLeveledCompaction{Level: 1})
+	level0 := dataobj.WithSizeLeveledCompaction(dataobj.Uncompacted)
+
+	for name, tc := range map[string]struct {
+		opts                         []dataobj.BuilderOption
+		wantCompacted, wantUncompact int64
+	}{
+		"counts an object that records a compaction as compacted": {opts: []dataobj.BuilderOption{compacted}, wantCompacted: 1},
+		"counts an object that records level 0 as uncompacted":    {opts: []dataobj.BuilderOption{level0}, wantUncompact: 1},
+		"counts an object without a compaction as uncompacted":    {wantUncompact: 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			bucket := objstore.NewInMemBucket()
+			upload(t, bucket, "objects/tenants/a/aa/x", tc.opts...)
+			ctx, recorded := xcaptest.NewRegion(t)
+
+			_, err := dataobj.FromBucket(ctx, bucket, "objects/tenants/a/aa/x", 0)
+			require.NoError(t, err)
+
+			require.Equal(t, tc.wantCompacted, recorded(dataobj.StatObjectsOpenedCompacted))
+			require.Equal(t, tc.wantUncompact, recorded(dataobj.StatObjectsOpenedUncompacted))
+		})
+	}
+}
+
 func TestFromBucket_MetadataCache(t *testing.T) {
 	// dataBeyondPrefetchWindow exceeds the minimum prefetch window, so an object with this much data is
 	// not tiny.
