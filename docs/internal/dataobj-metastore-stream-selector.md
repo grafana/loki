@@ -216,6 +216,100 @@ The scan skips a filter row when no shard bucket of its span selects its logs se
   The range can cover only part of its first and last shard buckets.
   A label row can also list streams of shard buckets that the range does not cover.
 
+### Resolving one index run
+
+An index run is a set of index objects that the metastore reads as one index.
+`ObjectMetastore.SectionsFromIndexRun` lists the logs sections of one index run with the bucketed
+scan.
+It reads every index object of the run and does not prune the run by posting key range.
+
+The method reads two kinds of value from the index objects.
+Neither kind depends on the time window or on the hash range of the request.
+
+| Value | What it holds | Depends on |
+|---|---|---|
+| Matches | For each shard bucket, the logs sections whose streams match the stream selector | The tenant, the index objects and the stream selector |
+| Admission | The logs sections that can hold the value of one equality predicate | The tenant, the index objects and the predicate |
+
+1. It reads the matches of the stream selector.
+   It opens the postings sections of the tenant in the index objects of the run.
+   It takes the shard layout that the index objects share, and returns an error when they record
+   different layouts.
+   Then it runs the bucketed scan.
+2. It reads the admission of each equality predicate.
+   It opens the postings sections of the tenant again for each predicate.
+   A stream selector that reads no label row reads the answer to that predicate.
+   It needs no shard layout.
+3. It applies the admissions, the hash range and the time window of the request to the matches.
+
+Steps 1 and 2 run in parallel.
+
+The result is a subset of what `ObjectMetastore.Sections` lists for the same request.
+The method applies the time window to each shard bucket alone.
+A shard bucket uses only the time ranges of the label rows that cover it.
+So a logs section can list fewer streams and can have a narrower time range.
+
+A label row whose span does not fit the layout gives an error that wraps `ErrCorruptIndex`.
+
+### Sections resolver cache
+
+The sections resolver is the part of the metastore that turns a stream selector and equality
+predicates into logs sections.
+`ObjectMetastore.SectionsFromIndexRun` is its entry point for one index run.
+
+The `sections_resolver_cache` block of the metastore config gives the metastore a cache in memory.
+The cache is on by default.
+`SectionsFromIndexRun` keeps its matches and its admissions in the cache.
+With the cache off, it runs the same loads and keeps nothing.
+`Sections` does not use the cache.
+
+| Setting | Flag | Default | Meaning |
+|---|---|---|---|
+| `enabled` | `-dataobj-metastore.sections-resolver-cache.enabled` | `true` | Turns the cache on. |
+| `max_memory_bytes` | `-dataobj-metastore.sections-resolver-cache.max-memory-bytes` | `1GB` | The size limit of the values, with their keys and overhead. It must be positive. |
+| `resolve_timeout` | `-dataobj-metastore.sections-resolver-cache.resolve-timeout` | `2m` | The time limit of one load. It must be positive. |
+
+The cache never expires a value by age.
+A key names the exact index objects, and an index object does not change, so a stored value stays
+right.
+Only the size limit drops a value.
+
+#### One entry for each predicate admission
+
+The cache loads and keeps the admission of each equality predicate on its own.
+A request runs one load for the matches, and one load for each admission that misses.
+The loads run in parallel.
+
+Each admission has its own entry for these reasons:
+
+- An admission depends on the tenant, the index objects and the predicate.
+  It does not depend on the stream selector, the time window or the other predicates.
+- A predicate that comes back with another selector, another window or other predicates still hits.
+- Each predicate hits or misses alone.
+  A request that adds one new predicate loads only that predicate.
+
+The cost is on a miss.
+Each load opens the index objects and their postings sections again.
+Before the cache, one open served the matches and every predicate.
+A hit reads no index object, so only cold values pay the cost.
+A cold value is a new run, an entry that the size limit dropped, or a predicate value that no request used before.
+A predicate on a unique ID, such as a trace ID, is always a cold value.
+
+The table shows a request that misses every value, compared with the single pass before the cache.
+
+| Predicates | CPU | Peak heap | Reads from the object store | Bytes read |
+|---|---|---|---|---|
+| 0 | same | same | same | same |
+| 1 | +7% | +15% | 1.25x | 1.6x |
+| 2 | +55% | +69% | 2.0x | 2.4x |
+| 4 | +154% | +160% | 3.5x | 3.9x |
+| 8 | +310% | +360% | 6.3x | 6.9x |
+
+The numbers come from a benchmark with 4 index objects, 160 postings sections and 8 bloom columns.
+It used an in-memory bucket and no index metadata cache.
+Use the ratios as a guide.
+A request without predicates costs the same as before the cache.
+
 ### Memory of the bucketed scan
 
 | What grows | Effect on the memory of the scan |

@@ -10,6 +10,7 @@ import (
 	"maps"
 	"math"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -1106,6 +1107,43 @@ func disabledFor(tenants ...string) testOverrides {
 	return testOverrides{enabled: func(tenant string) bool {
 		return !slices.Contains(tenants, tenant)
 	}}
+}
+
+func TestProcessor_ExpiredEntries(t *testing.T) {
+	newProc := func(logger log.Logger) (*processor, *MultiObjectBuilder) {
+		m := NewMultiObjectBuilder(newTestBuilderFactory(), 1<<20, newTestWatermarks(), testOverrides{retention: time.Hour})
+		return newProcessor(m, nil, &mockFlushCommitter{}, testOverrides{}, time.Hour, 0, 0, logger, prometheus.NewRegistry()), m
+	}
+	expiredRecord := func(t *testing.T, tenant string) *kgo.Record {
+		return newTestRecord(t, tenant, time.Now().Add(-time.Hour-expiredLineBuffer-time.Minute))
+	}
+
+	t.Run("counts the expired entries and marks the record processed", func(t *testing.T) {
+		p, m := newProc(log.NewNopLogger())
+
+		rec := expiredRecord(t, "tenant")
+		require.NoError(t, p.processRecord(t.Context(), rec))
+
+		require.Equal(t, 1.0, testutil.ToFloat64(p.metrics.expiredEntries))
+		require.Equal(t, rec.Offset, p.lastOffset)
+		require.True(t, m.IsEmpty())
+	})
+
+	t.Run("logs the expired entries of each tenant once at the next flush", func(t *testing.T) {
+		var logs bytes.Buffer
+		p, _ := newProc(log.NewLogfmtLogger(log.NewSyncWriter(&logs)))
+		p.startFlushLoop(t.Context())
+		for _, tenant := range []string{"a", "a", "b"} {
+			require.NoError(t, p.processRecord(t.Context(), expiredRecord(t, tenant)))
+		}
+
+		require.True(t, p.enqueueFlush(t.Context(), flushReasonIdle))
+		require.True(t, p.enqueueFlush(t.Context(), flushReasonIdle))
+		require.NoError(t, p.stopFlushLoop())
+
+		require.Equal(t, 1, strings.Count(logs.String(), `msg="dropped log entries past the retention period of the tenant" tenant=a entries=2`))
+		require.Equal(t, 1, strings.Count(logs.String(), `msg="dropped log entries past the retention period of the tenant" tenant=b entries=1`))
+	})
 }
 
 func TestProcessor_DisabledTenant(t *testing.T) {

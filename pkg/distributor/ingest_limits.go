@@ -125,17 +125,20 @@ func (c *ingestLimitsFrontendRingClient) walkInstances(ctx context.Context, inst
 // exceedsLimitsBatch collects the streams of the callers for a tenant so they
 // can be sent to the limits service in one request.
 //
-// The first caller creates the batch and starts doBatch in its own goroutine.
-// Until the batch is closed, every other caller for the tenant adds its streams
+// The first caller creates the batch and starts a timer that calls doBatch,
+// in its own goroutine, once the batch interval has elapsed. Until the batch
+// is closed, every other caller for the tenant adds its streams
 // to the batch and increments callers. Each caller then waits for done to be
 // closed, or for its own context to be canceled, in which case it decrements
 // callers.
 //
-// doBatch sleeps for the batch interval and then one of two things happens:
+// Then one of two things happens:
 //
-//  1. All callers left while it slept. The last caller to leave set closed to
-//     true and removed the batch from the map, so doBatch exits, setting err
-//     and closing done.
+//  1. All callers left before the interval elapsed. The last caller to leave
+//     set closed to true, removed the batch from the map and stopped the
+//     timer, so doBatch does not run and done is never closed, as no one is
+//     waiting for it. If the timer has fired, doBatch still runs, finds
+//     the batch closed, sets err and closes done without sending.
 //  2. Otherwise doBatch sets closed to true and removes the batch from the map,
 //     so no more callers can join it, and sends the request. It sets results
 //     and err from the response and then closes done, which wakes the callers
@@ -164,6 +167,9 @@ type exceedsLimitsBatch struct {
 	// once per batch, if it finds the batch closed when the timer elapses then
 	// it was abandoned.
 	closed bool
+	// timer calls doBatch when the batch interval elapses. It is set when the
+	// batch is created and stopped by the last caller to leave.
+	timer *time.Timer
 	// results and err must not be read until done is closed.
 	results []*proto.ExceedsLimitsResult
 	err     error
@@ -321,7 +327,10 @@ func (l *ingestLimits) nextBatch(tenant string, streams []proto.StreamMetadata) 
 			done:   make(chan struct{}),
 		}
 		l.batches[tenant] = b
-		go l.doBatch(b)
+		// doBatch takes batchesMtx before it reads anything, so it cannot
+		// observe the batch until we release the lock, by which time timer is
+		// set.
+		b.timer = time.AfterFunc(l.batchInterval, func() { l.doBatch(b) })
 	}
 	b.streams = append(b.streams, streams...)
 	b.callers++
@@ -337,14 +346,17 @@ func (l *ingestLimits) batchCallerCanceled(b *exceedsLimitsBatch) {
 	if b.callers == 0 && !b.closed {
 		// This is the last caller and the batch is still open, so no one is
 		// waiting for it and doBatch has not sent it. Close it and remove it
-		// from the map so no one else can join it, which also tells doBatch
-		// to exit without sending.
+		// from the map so no one else can join it, and stop the timer so
+		// doBatch does not run. If the timer already fired, Stop returns false
+		// and doBatch runs, but it finds the batch closed and exits without
+		// sending.
 		//
 		// If the batch is already closed we must not remove anything from
 		// the map. doBatch closed it to send it, and by now the map can hold
 		// a newer batch for the same tenant, which is not ours to delete.
 		b.closed = true
 		delete(l.batches, b.tenant)
+		b.timer.Stop()
 	}
 }
 
@@ -367,14 +379,13 @@ func resultsForStreams(results []*proto.ExceedsLimitsResult, streams []proto.Str
 	return filtered
 }
 
-// doBatch closes the batch after the batch interval, sends the request, and
-// publishes the results to all callers. The batch is not sent if its last
-// caller leaves before the interval has elapsed. Once the request has been
+// doBatch is called when the batch interval elapses. It closes the batch,
+// sends the request, and publishes the results to all callers. The batch is
+// not sent if its last caller left before the interval elapsed. Once the request has been
 // sent, it runs to completion or until the request timeout, even if all
 // callers leave.
 func (l *ingestLimits) doBatch(b *exceedsLimitsBatch) {
 	defer close(b.done)
-	time.Sleep(l.batchInterval)
 	// Close the batch. Once removed, no more callers can join it.
 	l.batchesMtx.Lock()
 	if b.closed {

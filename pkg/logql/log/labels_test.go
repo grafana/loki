@@ -390,12 +390,17 @@ func sortLabelSlice(l []labels.Label) {
 	})
 }
 
-// A future vendor
-// bump that changes StableHash's internal separator byte would only be
-// caught here, not by the compiler - see the comment on hashSep in
-// labels_stringlabels.go.
-func TestHashSorted_MatchesStableHash(t *testing.T) {
+// TestHashSorted checks that HashSorted returns the same hash as labels.StableHash of the same label set.
+// It also checks that a hasher that has hashed many times allocates nothing.
+//
+// The compiler cannot catch a vendor bump that changes the separator byte of StableHash.
+// In the default (stringlabels) build, hashSep is a copy of that byte, so this test fails after a bump.
+func TestHashSorted(t *testing.T) {
+	// Hash many times first, so that the cases below run on the reused buffer.
 	h := newHasher()
+	for range 100 {
+		h.HashSorted(nil)
+	}
 
 	cases := map[string][]labels.Label{
 		"empty": {},
@@ -432,6 +437,105 @@ func TestHashSorted_MatchesStableHash(t *testing.T) {
 			want := labels.StableHash(labels.New(buf...))
 			got := h.HashSorted(buf)
 			require.Equal(t, want, got)
+		})
+	}
+
+	t.Run("matches StableHash when shorter and longer label sets alternate on one hasher", func(t *testing.T) {
+		h := newHasher()
+		long := cases["typical"]
+		short := cases["single"]
+		sortLabelSlice(long)
+		sortLabelSlice(short)
+
+		for i := range 100 {
+			buf := long
+			if i%3 == 0 {
+				buf = short
+			}
+			require.Equal(t, labels.StableHash(labels.New(buf...)), h.HashSorted(buf))
+		}
+	})
+
+	t.Run("does not allocate once the hasher has hashed many times", func(t *testing.T) {
+		for name, buf := range cases {
+			t.Run(name, func(t *testing.T) {
+				h := newHasher()
+				sortLabelSlice(buf)
+				for range 100 {
+					h.HashSorted(buf)
+				}
+
+				require.Zero(t, testing.AllocsPerRun(100, func() { h.HashSorted(buf) }))
+			})
+		}
+	})
+}
+
+func BenchmarkHasher_HashSorted(b *testing.B) {
+	sorted := func(n int) []labels.Label {
+		buf := make([]labels.Label, n)
+		for i := range buf {
+			buf[i] = labels.Label{Name: fmt.Sprintf("label_%02d", i), Value: fmt.Sprintf("value-%d", i)}
+		}
+		return buf
+	}
+
+	// In the default build (stringlabels), 55 labels encode to 980 bytes and use the buffer.
+	// 100 labels encode to 1790 bytes and use the Write API.
+	for _, n := range []int{1, 2, 8, 20, 55, 100} {
+		b.Run(fmt.Sprintf("labels=%d", n), func(b *testing.B) {
+			buf := sorted(n)
+			h := newHasher()
+
+			b.ReportAllocs()
+			for b.Loop() {
+				h.HashSorted(buf)
+			}
+		})
+	}
+
+	// A builder that serves one log line has a short-lived hasher, so each iteration starts with a new one.
+	for _, calls := range []int{1, 4, 8, 16, 32, 64} {
+		b.Run(fmt.Sprintf("labels=8 calls=%d on a new hasher", calls), func(b *testing.B) {
+			buf := sorted(8)
+
+			b.ReportAllocs()
+			for b.Loop() {
+				h := newHasher()
+				for range calls {
+					h.HashSorted(buf)
+				}
+			}
+		})
+	}
+}
+
+// BenchmarkLabelsBuilder_NewBuilderLabelsResult creates a new base builder for each iteration,
+// so the cost of the builder and its hasher counts. The sub-benchmarks change how many times
+// the builder hashes. That number is how many calls the hasher serves.
+func BenchmarkLabelsBuilder_NewBuilderLabelsResult(b *testing.B) {
+	lbs := labels.FromStrings(
+		"cluster", "prod-cluster-0",
+		"container", "example-querier",
+		"instance", "example-ns-1/example-querier-abc",
+		"job", "example-ns-1/example-querier",
+		"namespace", "example-ns-1",
+		"pod", "example-querier-tl8gzfxk7r-2tc4j",
+		"service_name", "example-querier",
+		"stream", "stderr",
+	)
+
+	for _, hashes := range []int{1, 2, 4, 8, 16, 32, 64} {
+		b.Run(fmt.Sprintf("hashes=%d", hashes), func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				builder := NewBaseLabelsBuilder().ForLabels(lbs, 0)
+				for range hashes {
+					builder.Reset()
+					builder.Del("pod")
+					builder.LabelsResult()
+				}
+			}
 		})
 	}
 }

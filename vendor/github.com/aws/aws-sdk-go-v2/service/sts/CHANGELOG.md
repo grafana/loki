@@ -1,3 +1,11 @@
+# v1.54.0 (2026-12-01.2)
+
+* **Feature**: Adds support for agent and workload identity (preview). AWS services can attest workloads and obtain verified identities for them from AWS STS. These identities are carried into role sessions, can be used to request JWT-SVIDs and X.509-SVIDs, and can be referenced in IAM policy conditions.
+
+# v1.53.3 (2026-12-01)
+
+* **Dependency Update**: Updated to the latest SDK module versions
+
 # v1.53.2 (2026-11-27)
 
 * **Dependency Update**: Update smithy-go to v1.28.11

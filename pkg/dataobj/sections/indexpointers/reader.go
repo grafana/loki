@@ -7,12 +7,9 @@ import (
 	"io"
 	"slices"
 
-	"github.com/apache/arrow-go/v18/arrow"
-	"github.com/apache/arrow-go/v18/arrow/scalar"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/trace"
 
-	"github.com/grafana/loki/v3/pkg/dataobj/internal/arrowconv"
 	"github.com/grafana/loki/v3/pkg/dataobj/internal/dataset"
 	"github.com/grafana/loki/v3/pkg/dataobj/internal/metadata/datasetmd"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/internal/columnar"
@@ -40,8 +37,6 @@ type ReaderOptions struct {
 //   - Each [Column] in ProjectedColumns belongs to the same [Section].
 //   - Each [Predicate] in Predicates references a [Column] from
 //     ProjectedColumns.
-//   - Scalar values used in predicates are of a supported type: an int64,
-//     uint64, timestamp, or a byte array.
 func (opts *ReaderOptions) Validate() error {
 	columnLookup := make(map[*Column]struct{}, len(opts.ProjectedColumns))
 
@@ -69,17 +64,8 @@ func (opts *ReaderOptions) Validate() error {
 		}
 	}
 
-	validateScalar := func(s scalar.Scalar) {
-		_, ok := arrowconv.DatasetType(s.DataType())
-		if !ok {
-			errs = append(errs, fmt.Errorf("unsupported scalar type %s", s.DataType()))
-		}
-	}
-
 	for _, p := range opts.Predicates {
 		walkPredicate(p, func(p Predicate) bool {
-			// Validate that predicates reference valid columns and use valid
-			// scalars.
 			switch p := p.(type) {
 			case nil: // End of walk; nothing to do.
 
@@ -91,21 +77,15 @@ func (opts *ReaderOptions) Validate() error {
 
 			case EqualPredicate:
 				validateColumn(p.Column)
-				validateScalar(p.Value)
 
 			case InPredicate:
 				validateColumn(p.Column)
-				for _, val := range p.Values {
-					validateScalar(val)
-				}
 
 			case GreaterThanPredicate:
 				validateColumn(p.Column)
-				validateScalar(p.Value)
 
 			case LessThanPredicate:
 				validateColumn(p.Column)
-				validateScalar(p.Value)
 
 			case FuncPredicate:
 				validateColumn(p.Column)
@@ -262,12 +242,18 @@ func (r *Reader) init(ctx context.Context) error {
 }
 
 func mapPredicates(ps []Predicate, columnLookup map[*Column]dataset.Column) (predicates []dataset.Predicate, err error) {
-	// For simplicity, [mapPredicate] and the functions it calls panic if they
-	// encounter an unsupported conversion.
+	// [mapPredicate] and the functions it calls panic in these cases:
 	//
-	// These should normally be handled by [ReaderOptions.Validate], but we catch
-	// any panics here to gracefully return an error to the caller instead of
-	// potentially crashing the goroutine.
+	//   - A column is not in columnLookup.
+	//   - A predicate is nil or has an unknown type.
+	//   - An InPredicate column has an unsupported physical type.
+	//   - An InPredicate value has a different physical type from its column.
+	//
+	// [ReaderOptions.Validate] rejects a column that is not in ProjectedColumns.
+	// It does not catch the other cases.
+	//
+	// The recover turns such a panic into an error, so a bad predicate does not
+	// crash the goroutine.
 	defer func() {
 		if r := recover(); r == nil {
 			return
@@ -316,7 +302,7 @@ func mapPredicate(p Predicate, columnLookup map[*Column]dataset.Column) dataset.
 		}
 		return dataset.EqualPredicate{
 			Column: col,
-			Value:  arrowconv.FromScalar(p.Value, mustConvertType(p.Value.DataType())),
+			Value:  p.Value,
 		}
 
 	case InPredicate:
@@ -325,19 +311,14 @@ func mapPredicate(p Predicate, columnLookup map[*Column]dataset.Column) dataset.
 			panic(fmt.Sprintf("column %p not found in column lookup", p.Column))
 		}
 
-		vals := make([]dataset.Value, len(p.Values))
-		for i := range p.Values {
-			vals[i] = arrowconv.FromScalar(p.Values[i], mustConvertType(p.Values[i].DataType()))
-		}
-
 		var valueSet dataset.ValueSet
 		switch col.ColumnDesc().Type.Physical {
 		case datasetmd.PHYSICAL_TYPE_INT64:
-			valueSet = dataset.NewInt64ValueSet(vals)
+			valueSet = dataset.NewInt64ValueSet(p.Values)
 		case datasetmd.PHYSICAL_TYPE_UINT64:
-			valueSet = dataset.NewUint64ValueSet(vals)
+			valueSet = dataset.NewUint64ValueSet(p.Values)
 		case datasetmd.PHYSICAL_TYPE_BINARY:
-			valueSet = dataset.NewBinaryValueSet(vals)
+			valueSet = dataset.NewBinaryValueSet(p.Values)
 		default:
 			panic("InPredicate not implemented for datatype")
 		}
@@ -354,7 +335,7 @@ func mapPredicate(p Predicate, columnLookup map[*Column]dataset.Column) dataset.
 		}
 		return dataset.GreaterThanPredicate{
 			Column: col,
-			Value:  arrowconv.FromScalar(p.Value, mustConvertType(p.Value.DataType())),
+			Value:  p.Value,
 		}
 
 	case LessThanPredicate:
@@ -364,7 +345,7 @@ func mapPredicate(p Predicate, columnLookup map[*Column]dataset.Column) dataset.
 		}
 		return dataset.LessThanPredicate{
 			Column: col,
-			Value:  arrowconv.FromScalar(p.Value, mustConvertType(p.Value.DataType())),
+			Value:  p.Value,
 		}
 
 	case FuncPredicate:
@@ -373,29 +354,16 @@ func mapPredicate(p Predicate, columnLookup map[*Column]dataset.Column) dataset.
 			panic(fmt.Sprintf("column %p not found in column lookup", p.Column))
 		}
 
-		fieldType, ok := columnDatatypes[p.Column.Type]
-		if !ok {
-			fieldType = arrow.Null
-		}
-
 		return dataset.FuncPredicate{
 			Column: col,
 			Keep: func(_ dataset.Column, value dataset.Value) bool {
-				return p.Keep(p.Column, arrowconv.ToScalar(value, fieldType))
+				return p.Keep(p.Column, value)
 			},
 		}
 
 	default:
 		panic(fmt.Sprintf("unsupported predicate type %T", p))
 	}
-}
-
-func mustConvertType(dtype arrow.DataType) datasetmd.PhysicalType {
-	toType, ok := arrowconv.DatasetType(dtype)
-	if !ok {
-		panic(fmt.Sprintf("unsupported dataset type %s", dtype))
-	}
-	return toType
 }
 
 // Reset reuses the Reader with new options.
@@ -429,18 +397,4 @@ func (r *Reader) Close() error {
 	}
 
 	return nil
-}
-
-// columnDatatypes maps a column type to the Arrow type of the scalars that a
-// [FuncPredicate] on a column of that type receives.
-var columnDatatypes = map[ColumnType]arrow.DataType{
-	ColumnTypeInvalid:       arrow.Null,
-	ColumnTypePath:          arrow.BinaryTypes.String,
-	ColumnTypeMinTimestamp:  arrow.FixedWidthTypes.Timestamp_ns,
-	ColumnTypeMaxTimestamp:  arrow.FixedWidthTypes.Timestamp_ns,
-	ColumnTypeRunID:         arrow.PrimitiveTypes.Int64,
-	ColumnTypeMinPostingKey: arrow.BinaryTypes.Binary,
-	ColumnTypeMaxPostingKey: arrow.BinaryTypes.Binary,
-	ColumnTypeShardBuckets:  arrow.PrimitiveTypes.Int64,
-	ColumnTypeRunLength:     arrow.PrimitiveTypes.Int64,
 }

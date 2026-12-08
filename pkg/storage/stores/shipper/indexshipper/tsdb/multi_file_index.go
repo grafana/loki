@@ -2,6 +2,7 @@ package tsdb
 
 import (
 	"context"
+	"errors"
 	"math"
 	"runtime"
 	"sort"
@@ -14,6 +15,7 @@ import (
 	"github.com/grafana/loki/v3/pkg/logproto"
 	"github.com/grafana/loki/v3/pkg/storage/chunk"
 	"github.com/grafana/loki/v3/pkg/storage/stores/shipper/indexshipper/tsdb/index"
+	"github.com/grafana/loki/v3/pkg/storage/stores/shipper/indexshipper/tsdb/sharding"
 )
 
 type MultiIndex struct {
@@ -414,4 +416,29 @@ func (i *MultiIndex) ForSeries(ctx context.Context, userID string, fpFilter inde
 	return i.forMatchingIndices(ctx, from, through, fpFilter, func(ctx context.Context, idx Index) error {
 		return idx.ForSeries(ctx, userID, fpFilter, from, through, fn, matchers...)
 	})
+}
+
+func (i *MultiIndex) openChunkCursors(ctx context.Context, userID string, from, through model.Time, filter index.FingerprintFilter, matchers ...*labels.Matcher) ([]sharding.ChunkCursor, error) {
+	var mu sync.Mutex
+	var cursors []sharding.ChunkCursor
+	err := i.forMatchingIndices(ctx, from, through, filter, func(_ context.Context, idx Index) error {
+		// For shipped indexes, the index-set read lock covers opening the
+		// cursors. Each cursor keeps its file alive after the lock is released,
+		// so resync can remove cached files while the merge still reads them.
+		//
+		// The iterator may cancel its worker context once all callbacks finish.
+		// The cursor reads using the request context after iteration returns.
+		opened, err := idx.openChunkCursors(ctx, userID, from, through, filter, matchers...)
+		if err != nil {
+			return err
+		}
+		mu.Lock()
+		cursors = append(cursors, opened...)
+		mu.Unlock()
+		return nil
+	})
+	if err != nil {
+		return nil, errors.Join(err, sharding.CloseChunkCursors(cursors))
+	}
+	return cursors, nil
 }

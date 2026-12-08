@@ -204,6 +204,18 @@ func (c *storeEntry) HasChunkSizingInfo(from, through model.Time) bool {
 	return c.indexReader.HasChunkSizingInfo(from, through)
 }
 
+// OpenChunkCursors validates the query range before opening index cursors.
+func (c *storeEntry) OpenChunkCursors(ctx context.Context, userID string, from, through model.Time, matchers ...*labels.Matcher) ([]sharding.ChunkCursor, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	shortcut, err := c.validateQueryTimeRange(ctx, userID, &from, &through)
+	if err != nil || shortcut {
+		return nil, err
+	}
+	return c.indexReader.OpenChunkCursors(ctx, userID, from, through, matchers...)
+}
+
 func (c *storeEntry) GetChunkRefsWithSizingInfo(ctx context.Context, userID string, from, through model.Time, predicate chunk.Predicate) ([]logproto.ChunkRefWithSizingInfo, error) {
 	if ctx.Err() != nil {
 		return nil, ctx.Err()

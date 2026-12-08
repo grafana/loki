@@ -1902,7 +1902,18 @@ func (t *Loki) initIndexGateway() (services.Service, error) {
 		bloomQuerier = bloomgateway.NewQuerier(t.bloomGatewayClient, querierCfg, t.Overrides, resolver, prometheus.DefaultRegisterer, logger)
 	}
 
-	gateway, err := indexgateway.NewIndexGateway(t.Cfg.IndexGateway, t.Overrides, logger, prometheus.DefaultRegisterer, t.Store, nil, bloomQuerier)
+	gateway, err := indexgateway.NewIndexGateway(indexgateway.NewIndexGatewayArgs{
+		Config:       t.Cfg.IndexGateway,
+		Limits:       t.Overrides,
+		Logger:       logger,
+		Registerer:   prometheus.DefaultRegisterer,
+		IndexQuerier: t.Store,
+		// Chunk cursors require series to be ordered by fingerprint. Writable
+		// stores can contain in-memory heads whose series are not ordered by
+		// fingerprint.
+		UseChunkCursors: t.Cfg.StorageConfig.TSDBShipperConfig.Mode == indexshipper.ModeReadOnly,
+		BloomQuerier:    bloomQuerier,
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -2185,6 +2196,7 @@ func (t *Loki) initDataObjBuilder() (services.Service, error) {
 		prometheus.DefaultRegisterer,
 		util_log.Logger,
 		t.Overrides,
+		t.Cfg.CompactorConfig.RetentionEnabled,
 	)
 	if err != nil {
 		return nil, err

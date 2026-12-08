@@ -53,15 +53,20 @@ type coordinator struct {
 	// sweeps dispatches the deletion sweeps. It is nil if the deletion sweep
 	// is disabled.
 	sweeps *sweepScheduler
+	// retention dispatches the retention tasks. It is nil if the retention
+	// task is disabled.
+	retention *retentionScheduler
 }
 
 // newCoordinator constructs a coordinator wired to a real
 // *metastore.TableOfContentsWriter and a workflow.Runner. indexBucket is the
 // index storage. dataBucket is the root of the data object storage. Only the
-// deletion sweep uses dataBucket, so it may be nil if the sweep is disabled.
+// deletion sweep and the retention task use dataBucket, so it may be nil if
+// both are disabled.
 //
 // baseLogger must not carry a component key. newCoordinator sets a different
-// component for the coordinator, the coupled planner, and the sweep scheduler.
+// component for the coordinator, the coupled planner, the sweep scheduler,
+// and the retention scheduler.
 func newCoordinator(
 	cfg Config,
 	baseLogger log.Logger,
@@ -107,6 +112,10 @@ func newCoordinator(
 		sweepLogger := log.With(baseLogger, "component", "deletion-sweep-scheduler")
 		c.sweeps = newSweepScheduler(cfg.DeletionSweep, sweepLogger, dataBucket, limits, runWith(sweepLogger), metrics.taskAttemptsTotal)
 	}
+	if cfg.Retention.Enabled {
+		retentionLogger := log.With(baseLogger, "component", "retention-scheduler")
+		c.retention = newRetentionScheduler(cfg.Retention, retentionLogger, dataBucket, indexBucket, limits, runWith(retentionLogger), metrics.taskAttemptsTotal)
+	}
 	return c, nil
 }
 
@@ -128,14 +137,15 @@ func sleepUntil(ctx context.Context, d time.Duration) {
 // window's ToC and is enabled for compaction. It re-checks every
 // PollingInterval until ctx is cancelled, then waits for all workers to exit.
 //
-// If the deletion sweep is enabled, Run also keeps one sweep loop running for
-// each tenant that the sweep scheduler discovers and that has the sweep
-// enabled.
+// If the deletion sweep or the retention task is enabled, Run also keeps one
+// loop running for each tenant that the scheduler of that task discovers and
+// that has the task enabled.
 //
-// Cancelling ctx stops new dispatches and retries. A dispatch in progress
-// runs its tasks to completion, then swaps the ToC if every task succeeded.
-// Run returns after the slowest one finishes. Nothing bounds that wait, so
-// the process supervisor must allow for it.
+// Cancelling ctx stops new dispatches and retries. A compaction dispatch in
+// progress runs its tasks to completion, then swaps the ToC if every task
+// succeeded. Cancelling ctx stops a running sweep or retention task. Run
+// returns after the slowest compaction dispatch finishes. Nothing bounds that
+// wait, so the process supervisor must allow for it.
 func (c *coordinator) Run(ctx context.Context) error {
 	level.Info(c.logger).Log(
 		"msg", "starting dataobj compaction coordinator",
@@ -150,6 +160,12 @@ func (c *coordinator) Run(ctx context.Context) error {
 			return nil
 		}
 		return c.sweeps.supervisor(c.cfg.PollingInterval).Run(gctx)
+	})
+	g.Go(func() error {
+		if c.retention == nil {
+			return nil
+		}
+		return c.retention.supervisor(c.cfg.PollingInterval).Run(gctx)
 	})
 	return g.Wait()
 }
