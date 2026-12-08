@@ -123,7 +123,8 @@ so the filter dispatches them without waiting. This changes what some signals co
 
 - `logline_query_frontend_passthrough_sub_requests_total` counts these intervals even
   when the lookup fails or times out. `logline_query_frontend_hint_passthrough_total`
-  and `QueryStats.PrefetchCalls` only count sub-requests that waited for the lookup.
+  (`caller="filter"`) and `QueryStats.PrefetchCalls` only count sub-requests that
+  waited for the lookup.
 - A lookup still running when the query returns is canceled. It counts in
   `logline_query_frontend_hint_lookups_canceled_total` and not in
   `logline_query_frontend_hint_provider_duration_seconds`, which only observes
@@ -219,6 +220,12 @@ limited to the hint ranges, counting a split that passes through in full.
   out, or one after which every split passes through, narrows nothing, so the
   unfiltered rejection stands. `Resolve` returns an error only when the query's
   context is done, because the query was canceled or timed out.
+- The limiter asks only about a query over the limit, so a lookup that times out, does
+  not support the query, or fails blocks it, and the filter never runs. `Resolve`
+  counts that lookup in `logline_query_frontend_hint_passthrough_total` with
+  `caller="limiter"`, and like the filter logs a warning on a timeout or a lookup error.
+  A query the limiter lets through is counted by the filter, with `caller="filter"`. A
+  canceled query counts nothing.
 - A query limits context that reads more than the request and is over the limit on
   its own is rechecked first, with its own splits, and only when it has the request's
   query. `Resolve` narrows the splits inside the lookup's window (`lookupStart`,

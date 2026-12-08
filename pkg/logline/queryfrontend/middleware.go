@@ -1233,7 +1233,7 @@ func (h *loglinePrefetchHandler) Do(ctx context.Context, req queryrangebase.Requ
 		go h.lookupHints(prefetchCtx, logger, tenant, expr, lookupStart, lookupEnd, result)
 		// The query size limiter rechecks an estimate over max_query_bytes_read
 		// with what the filter will read.
-		ctx = queryrange.WithSplitHintResolver(ctx, splitHintResolver{result: result, hintTimeout: h.hintTimeout})
+		ctx = queryrange.WithSplitHintResolver(ctx, splitHintResolver{result: result, hintTimeout: h.hintTimeout, metrics: h.metrics, logger: h.logger})
 	} else {
 		// Every sub-request passes through, so nothing reads the lookup. When
 		// the stored part of the query predates the index, report the range the
@@ -1426,12 +1426,12 @@ func (h *loglineFilterHandler) observePassthrough(ctx context.Context, req query
 	case reasonSketchShard:
 		h.metrics.passthroughSubRequests.WithLabelValues("sketch_shard").Inc()
 	case reasonTimeout:
-		h.metrics.hintPassthrough.WithLabelValues("timeout").Inc()
+		h.metrics.hintPassthrough.WithLabelValues("filter", "timeout").Inc()
 		level.Warn(logger).Log("msg", "hint prefetch timeout, falling back to passthrough", "timeout", h.hintTimeout)
 	case reasonUnsupported:
-		h.metrics.hintPassthrough.WithLabelValues("unsupported").Inc()
+		h.metrics.hintPassthrough.WithLabelValues("filter", "unsupported").Inc()
 	case reasonLookupError:
-		h.metrics.hintPassthrough.WithLabelValues("error").Inc()
+		h.metrics.hintPassthrough.WithLabelValues("filter", "error").Inc()
 		level.Warn(logger).Log("msg", "hint provider error, passing through", "err", plan.err)
 	}
 }

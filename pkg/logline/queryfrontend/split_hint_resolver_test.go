@@ -1,11 +1,14 @@
 package queryfrontend
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"testing"
 	"time"
 
+	"github.com/go-kit/log"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/require"
 
 	"github.com/grafana/loki/v3/pkg/logline/hintprovider"
@@ -47,6 +50,11 @@ func TestSplitHintResolver(t *testing.T) {
 		wantErr  error
 		// wantWait reports that Resolve waits for the running lookup.
 		wantWait bool
+		// wantPassthrough is the reason Resolve counts in hintPassthrough. Empty
+		// counts none.
+		wantPassthrough string
+		// wantWarning reports that Resolve logs a warning.
+		wantWarning bool
 	}{
 		{
 			name:   "narrows, skips, and reads the ingester window in full",
@@ -75,19 +83,30 @@ func TestSplitHintResolver(t *testing.T) {
 			result: &hintPrefetchResult{ingesterCutoff: ts.Add(-4 * time.Hour), done: make(chan struct{})},
 		},
 		{
-			name:   "a lookup error narrows nothing",
-			result: done(lookup(&hintPrefetchResult{err: errors.New("lookup failed")})),
+			name:            "a lookup error narrows nothing",
+			result:          done(lookup(&hintPrefetchResult{err: errors.New("lookup failed")})),
+			wantPassthrough: "error",
+			wantWarning:     true,
+		},
+		{
+			name:            "an unsupported query narrows nothing",
+			result:          done(lookup(&hintPrefetchResult{err: hintprovider.ErrUnsupported})),
+			wantPassthrough: "unsupported",
 		},
 		{
 			// The first split of a query group looks up the group with a deadline of
 			// its own, which can pass while the query still runs.
-			name:   "a group lookup past its deadline narrows nothing",
-			result: done(lookup(&hintPrefetchResult{err: context.DeadlineExceeded})),
+			name:            "a group lookup past its deadline narrows nothing",
+			result:          done(lookup(&hintPrefetchResult{err: context.DeadlineExceeded})),
+			wantPassthrough: "error",
+			wantWarning:     true,
 		},
 		{
-			name:     "a lookup that times out narrows nothing",
-			result:   lookup(&hintPrefetchResult{}),
-			wantWait: true,
+			name:            "a lookup that times out narrows nothing",
+			result:          lookup(&hintPrefetchResult{}),
+			wantWait:        true,
+			wantPassthrough: "timeout",
+			wantWarning:     true,
 		},
 		{
 			name:     "a canceled query returns the cancellation",
@@ -95,6 +114,12 @@ func TestSplitHintResolver(t *testing.T) {
 			canceled: true,
 			wantErr:  context.Canceled,
 			wantWait: true,
+		},
+		{
+			name:     "a lookup that the cancellation ended returns the cancellation",
+			result:   done(lookup(&hintPrefetchResult{err: context.Canceled})),
+			canceled: true,
+			wantErr:  context.Canceled,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -104,13 +129,23 @@ func TestSplitHintResolver(t *testing.T) {
 				cancel()
 			}
 
-			hints, ok, err := splitHintResolver{result: tc.result, hintTimeout: 10 * time.Millisecond}.Resolve(ctx, splits)
+			metrics := newTestMetrics()
+			var logs bytes.Buffer
+			resolver := splitHintResolver{result: tc.result, hintTimeout: 10 * time.Millisecond, metrics: metrics, logger: log.NewLogfmtLogger(&logs)}
+			hints, ok, err := resolver.Resolve(ctx, splits)
 			require.ErrorIs(t, err, tc.wantErr)
 			require.Equal(t, tc.wantOK, ok)
 			if tc.wantOK {
 				require.Equal(t, tc.want, hints)
 			}
 			require.Equal(t, tc.wantWait, tc.result.wait.duration(time.Now()) > 0, "waits for the lookup")
+			if tc.wantPassthrough == "" {
+				require.Zero(t, testutil.CollectAndCount(metrics.hintPassthrough))
+			} else {
+				require.Equal(t, 1, testutil.CollectAndCount(metrics.hintPassthrough))
+				require.Equal(t, 1.0, testutil.ToFloat64(metrics.hintPassthrough.WithLabelValues("limiter", tc.wantPassthrough)))
+			}
+			require.Equal(t, tc.wantWarning, bytes.Contains(logs.Bytes(), []byte("level=warn")), logs.String())
 		})
 	}
 }
