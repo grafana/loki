@@ -699,7 +699,11 @@ func (r *IndexReader) GetBitmap(termIndex int) (format.Bitmap, error) {
 	if matchesAll, err := r.terms.isMatchesAll(termIndex); err != nil || matchesAll {
 		return format.Bitmap{MatchesAll: matchesAll}, err
 	}
-	return r.postings.GetBitmap(termIndex)
+	ids, err := r.postings.GetDocIDs(termIndex, nil)
+	if err != nil {
+		return format.Bitmap{}, err
+	}
+	return format.Bitmap{Roaring: roaring.BitmapOf(ids...)}, nil
 }
 
 // query returns the document IDs of term, or matchesAll for a density

@@ -9,7 +9,6 @@ import (
 	"sort"
 	"sync"
 
-	"github.com/RoaringBitmap/roaring"
 	"github.com/klauspost/compress/zstd"
 	"github.com/zeebo/xxh3"
 
@@ -41,7 +40,6 @@ type StreamingPostingsEncoder interface {
 
 // PostingsReader supports random access retrieval by term position.
 type PostingsReader interface {
-	GetBitmap(termIndex int) (format.Bitmap, error)
 	// GetDocIDs returns decoded doc IDs for termIndex, reusing buf capacity when
 	// possible.
 	GetDocIDs(termIndex int, buf []uint32) (ids []uint32, err error)
@@ -463,16 +461,6 @@ func openFastPostingsReaderFromDir(
 		decoder:    decoder,
 		cache:      make(map[int]*decodedFastBlock),
 	}, nil
-}
-
-func (r *fastPostingsReader) GetBitmap(termIndex int) (format.Bitmap, error) {
-	docIDs, err := r.GetDocIDs(termIndex, nil)
-	if err != nil {
-		return format.Bitmap{}, err
-	}
-	bm := roaring.New()
-	bm.AddMany(docIDs)
-	return format.Bitmap{Roaring: bm}, nil
 }
 
 // GetDocIDs returns decoded doc IDs for termIndex without building a roaring
