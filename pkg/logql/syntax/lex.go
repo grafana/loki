@@ -253,6 +253,14 @@ func (l *lexer) Lex(lval *syntaxSymType) int {
 		return tok
 	}
 
+	if tokenTextLower == OpOffset {
+		la := newLookahead(&l.Scanner)
+		if !isOffset(&la) {
+			lval.str = tokenText
+			return IDENTIFIER
+		}
+	}
+
 	if tok, ok := tokens[tokenTextLower]; ok {
 		return tok
 	}
@@ -319,6 +327,28 @@ func isBytesSizeRune(r rune) bool {
 	default:
 		return unicode.IsNumber(r)
 	}
+}
+
+// isOffset reports whether a duration follows. The offset keyword is always
+// followed by one, so anywhere else `offset` is an identifier. This allows
+// `offset` to be used as a label name, e.g. `| unwrap offset`.
+func isOffset(la *lookahead) bool {
+	for {
+		la.trimSpace()
+		if len(la.rest) == 0 || la.rest[0] != '#' {
+			break
+		}
+		// Skip comments the same way Lex does.
+		la.takeWhile(func(r rune) bool { return r != '\n' })
+	}
+
+	sign := ""
+	if len(la.rest) > 0 && la.rest[0] == '-' {
+		la.next()
+		sign = "-"
+	}
+	_, err := parseDuration(sign + string(la.takeWhile(isDurationRune)))
+	return err == nil
 }
 
 // isFunction check if the next runes are either an open parenthesis
