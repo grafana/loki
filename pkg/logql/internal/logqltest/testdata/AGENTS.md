@@ -1,7 +1,7 @@
 # Authoring LogQL `.logqltest` scripts
 
 Guide for **writing** the `testdata/*.logqltest` correctness scripts. For DSL **syntax**
-(`load` / `clear` / `eval`, timestamps, sample notation) see [`README.md`](../README.md).
+(`load` / `clear` / `limits` / `eval`, timestamps, sample notation) see [`README.md`](../README.md).
 
 ## Scenario
 

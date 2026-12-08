@@ -115,6 +115,7 @@ func runScriptWith(t *testing.T, name, script string, stacks []executionStack, r
 	}
 
 	lines := strings.Split(script, "\n")
+	var limits pendingLimits
 
 	for i := 0; i < len(lines); {
 		trimmed := strings.TrimSpace(stripComment(lines[i]))
@@ -124,7 +125,21 @@ func runScriptWith(t *testing.T, name, script string, stacks []executionStack, r
 		}
 
 		fields := strings.Fields(trimmed)
+		if fields[0] != "eval" && fields[0] != "limits" {
+			if err := limits.checkNoneBefore("`" + fields[0] + "`"); err != nil {
+				t.Fatalf("%s: %v", name, err)
+			}
+		}
 		switch fields[0] {
+		case "limits":
+			l, err := parseLimits(trimmed)
+			if err != nil {
+				t.Fatalf("%s: %v", name, err)
+			}
+			if err := limits.set(l); err != nil {
+				t.Fatalf("%s: %v", name, err)
+			}
+			i++
 		case "clear":
 			// Reset the loaded streams so the next scenario starts from a clean slate.
 			streams = newStreamsParser()
@@ -142,6 +157,7 @@ func runScriptWith(t *testing.T, name, script string, stacks []executionStack, r
 			if err != nil {
 				t.Fatalf("%s: %v", name, err)
 			}
+			cmd.limits = limits.take()
 			i++
 			expected := newExpectationsParser()
 			i = consumeBlock(lines, i, func(content string) {
@@ -159,6 +175,43 @@ func runScriptWith(t *testing.T, name, script string, stacks []executionStack, r
 			t.Fatalf("%s: unexpected command %q", name, fields[0])
 		}
 	}
+	if err := limits.checkNoneBefore("the end of the script"); err != nil {
+		t.Fatalf("%s: %v", name, err)
+	}
+}
+
+// pendingLimits holds the limits of a `limits` directive until the eval it applies to. The
+// directive must come right before that eval, so a stray one is an error rather than a limit that
+// silently applies to some later eval, or to none.
+type pendingLimits struct {
+	limits *evalLimits
+}
+
+// set holds limits for the next eval. It returns an error when a directive is already waiting.
+func (p *pendingLimits) set(limits evalLimits) error {
+	if p.limits != nil {
+		return fmt.Errorf("a second `limits` directive before an eval: put all the limits of one eval on one line")
+	}
+	p.limits = &limits
+	return nil
+}
+
+// take returns the held limits, or the zero evalLimits when there are none, and stops holding them.
+func (p *pendingLimits) take() evalLimits {
+	if p.limits == nil {
+		return evalLimits{}
+	}
+	limits := *p.limits
+	p.limits = nil
+	return limits
+}
+
+// checkNoneBefore returns an error when limits are held at next, which isn't an eval.
+func (p *pendingLimits) checkNoneBefore(next string) error {
+	if p.limits != nil {
+		return fmt.Errorf("a `limits` directive must come right before an eval, not before %s", next)
+	}
+	return nil
 }
 
 // newExecutionStacks builds the execution stacks a script runs on. Each stack owns its querier.

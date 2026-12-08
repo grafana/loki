@@ -14,7 +14,7 @@ in the `grafana/loki-toolbox` repository.
 
 ## Commands
 
-A script is a sequence of `load`, `clear`, and `eval` commands. Blank lines separate blocks, and
+A script is a sequence of `load`, `clear`, `limits` and `eval` commands. Blank lines separate blocks, and
 `#` starts a comment (ignored to end of line, except inside `"…"` or `` `…` `` quotes).
 
 ### `clear`
@@ -71,6 +71,23 @@ eval select from <t0> to <t1> <forward|backward> <logql>
   below).
 - Expected results follow on indented lines. The block ends at a blank line, a dedented line,
   or EOF.
+
+### `limits`
+
+Sets per-tenant limits for the `eval` that follows it, and that eval only:
+
+```
+limits max_query_series=2
+eval instant at 60s count_over_time({app=~"a|b|c"}[1m])
+  expect fail msg: maximum number of series (2) reached
+```
+
+- Pairs are `<key>=<value>`, space-separated, all on one line. Every value is a positive integer.
+- Known keys: `max_query_series`.
+- The limits apply on every stack, in the querier and in the query-frontend, and replace the
+  stack's own limit for that eval.
+- `limits` must come right before its `eval`. An unknown or repeated key, a second `limits`
+  line, or any other command between `limits` and its `eval` fails the script.
 
 ## Expected results
 
