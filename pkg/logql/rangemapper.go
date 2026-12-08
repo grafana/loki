@@ -159,20 +159,22 @@ func (m RangeMapper) mapsExactly(expr syntax.SampleExpr, vectorAggrPushdown *syn
 		}
 		return m.mapsExactly(e.Left, pushdownVectorAggr(e))
 	case *syntax.RangeAggregationExpr:
-		if vectorAggrPushdown == nil || e.Left.Interval <= m.splitByInterval {
+		if e.Left.Interval <= m.splitByInterval {
 			return true
 		}
+		var merge string
 		switch e.Operation {
 		case syntax.OpRangeTypeSum, syntax.OpRangeTypeBytes, syntax.OpRangeTypeCount, syntax.OpRangeTypeRate, syntax.OpRangeTypeBytesRate:
-			return vectorAggrPushdown.Operation == syntax.OpTypeSum
+			merge = syntax.OpTypeSum
 		case syntax.OpRangeTypeMax:
-			return vectorAggrPushdown.Operation == syntax.OpTypeMax
+			merge = syntax.OpTypeMax
 		case syntax.OpRangeTypeMin:
-			return vectorAggrPushdown.Operation == syntax.OpTypeMin
+			merge = syntax.OpTypeMin
 		default:
-			// Map does not split other range aggregations.
-			return true
+			// A range aggregation is not mapped until it is listed here, even if Map can split it.
+			return false
 		}
+		return vectorAggrPushdown == nil || vectorAggrPushdown.Operation == merge
 	case *syntax.BinOpExpr:
 		return m.mapsExactly(e.SampleExpr, vectorAggrPushdown) && m.mapsExactly(e.RHS, vectorAggrPushdown)
 	case *syntax.LabelReplaceExpr:

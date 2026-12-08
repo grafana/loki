@@ -2101,6 +2101,22 @@ func Test_ParseExact(t *testing.T) {
 	}
 }
 
+func Test_ParseExact_SplittableRangeVectorOp(t *testing.T) {
+	rvm, err := NewRangeMapper(time.Minute, nilRangeMetrics, NewMapperStats())
+	require.NoError(t, err)
+
+	for op := range splittableRangeVectorOp {
+		expr := &syntax.RangeAggregationExpr{
+			Left: &syntax.LogRangeExpr{
+				Left:     syntax.MustParseExpr(`{app="foo"}`).(syntax.LogSelectorExpr),
+				Interval: 3 * time.Minute,
+			},
+			Operation: op,
+		}
+		require.True(t, rvm.mapsExactly(expr, nil), "list %s in mapsExactly", op)
+	}
+}
+
 func Test_FailQuery(t *testing.T) {
 	rvm, err := NewRangeMapper(2*time.Minute, nilShardMetrics, NewMapperStats())
 	require.NoError(t, err)
