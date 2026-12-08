@@ -40,11 +40,7 @@ func (c codec) Marshal(v any) (mem.BufferSlice, error) {
 	return mem.BufferSlice{mem.SliceBuffer(b)}, nil
 }
 
-// isProtoMessage reports whether v is a protobuf message, using the same test
-// as grpc's default codec (and Mimir's): it must implement either the legacy
-// (protoadapt.MessageV1) or the protobuf-go (protoadapt.MessageV2) interface.
-// Having a Marshal method alone isn't enough, so anything else is left to the
-// delegate, which returns the appropriate error.
+// strict type check as found in grpc's default codec and in Mimir
 func isProtoMessage(v any) bool {
 	switch v.(type) {
 	case protoadapt.MessageV1, protoadapt.MessageV2:
