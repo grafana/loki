@@ -5,7 +5,6 @@ import (
 	"iter"
 	"time"
 
-	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/prometheus/prometheus/model/labels"
 
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/indexpointers"
@@ -39,13 +38,11 @@ type Metastore interface {
 	// Breaking out of the loop cancels the reads and waits for them to end.
 	//
 	// The caller owns each batch slice and may modify it. The caller must not modify a yielded
-	// descriptor, including its StreamIDs and AmbiguousPredicates, until the sequence ends. The
-	// sequence still reads the descriptors. Reading them from other goroutines is safe.
+	// descriptor, including its StreamIDs, until the sequence ends. The sequence still reads the
+	// descriptors. Reading them from other goroutines is safe.
 	SectionsStream(ctx context.Context, req SectionsRequest) iter.Seq2[DataobjSectionDescriptors, error]
 
 	GetIndexes(ctx context.Context, req GetIndexesRequest) (GetIndexesResponse, error)
-	IndexSectionsReader(ctx context.Context, req IndexSectionsReaderRequest) (IndexSectionsReaderResponse, error)
-	CollectSections(ctx context.Context, req CollectSectionsRequest) (CollectSectionsResponse, error)
 }
 
 type SectionsRequest struct {
@@ -109,33 +106,4 @@ type IndexEntry struct {
 type GetIndexesResponse struct {
 	TableOfContentsPaths []string
 	Indexes              []IndexEntry
-}
-
-type IndexSectionsReaderRequest struct {
-	// Indexes are the index objects of one index run. The reader reads them as
-	// one index. An index object of no run is a run of its own. An entry with the zero ShardBuckets makes the reader read the
-	// layout from its index object.
-	Indexes         []IndexEntry
-	SectionsRequest SectionsRequest
-	PrefetchBytes   int64
-	BatchSize       int
-}
-
-type IndexSectionsReaderResponse struct {
-	Reader ArrowRecordBatchReader
-}
-
-type CollectSectionsRequest struct {
-	// Reader must emit the batches of IndexSectionsReader.
-	Reader ArrowRecordBatchReader
-}
-
-type CollectSectionsResponse struct {
-	SectionsResponse SectionsResponse
-}
-
-type ArrowRecordBatchReader interface {
-	Open(ctx context.Context) error
-	Read(ctx context.Context) (arrow.RecordBatch, error)
-	Close()
 }

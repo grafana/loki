@@ -34,9 +34,6 @@ import (
 // fakeLimits exposes SortSchemaLabels and DataObjShardLayout to logs builders.
 type fakeLimits struct{}
 
-func (fakeLimits) CompactionPhases(_ string) (runIndex, runLog bool) {
-	return true, true
-}
 func (fakeLimits) SortSchemaLabels(string) []string {
 	return fakeSchema
 }
@@ -149,16 +146,16 @@ func TestCalculator_Calculate_StatsShardBuckets(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = indexCloser.Close() })
 
-	rows := readAllStatsRows(t, indexObj)
+	rows := readAllStats(t, indexObj)
 	require.Len(t, rows, 2)
-	gotShards := make(map[int64]struct{}, len(rows))
+	gotShards := make(map[uint32]struct{}, len(rows))
 	for _, row := range rows {
-		require.Equal(t, "api", row["service_name.label.utf8"])
-		gotShards[row["__shard_bucket__.int64"].(int64)] = struct{}{}
+		require.Equal(t, "api", row.Labels["service_name"])
+		gotShards[row.ShardBucket] = struct{}{}
 	}
-	require.Equal(t, map[int64]struct{}{
-		int64(firstShard): {},
-		int64(streams.DefaultShardLayout().BucketFromLabels(second)): {},
+	require.Equal(t, map[uint32]struct{}{
+		firstShard: {},
+		streams.DefaultShardLayout().BucketFromLabels(second): {},
 	}, gotShards)
 }
 
@@ -268,11 +265,11 @@ func TestCalculator_Calculate(t *testing.T) {
 	t.Run("writes the stats rows of a multi-section object in ascending section order", func(t *testing.T) {
 		obj := calculateConcurrently(t, newMultiSectionSource(t))
 
-		rows := readAllStatsRows(t, obj)
+		rows := readAllStats(t, obj)
 		require.NotEmpty(t, rows)
 		sectionIndexes := make([]int64, 0, len(rows))
 		for _, row := range rows {
-			sectionIndexes = append(sectionIndexes, row["section_index.int64"].(int64))
+			sectionIndexes = append(sectionIndexes, row.SectionIndex)
 		}
 		require.True(t, slices.IsSorted(sectionIndexes), "section indexes are not sorted: %v", sectionIndexes)
 	})
@@ -444,9 +441,9 @@ func TestCalculator_Calculate_SectionIndexesCountOnlyLogs(t *testing.T) {
 	want := map[int64]bool{0: true, 1: true}
 	postingIndexes := map[int64]bool{}
 	for _, section := range obj.Sections().Filter(postings.CheckSection) {
-		sec, err := postings.Open(ctx, section)
+		sec, err := postings.Open(ctx, section, postings.SectionRef{})
 		require.NoError(t, err)
-		inner := postings.NewReader(postings.ReaderOptions{Columns: sec.Columns()})
+		inner := postings.NewReader(postings.ReaderOptions{ProjectedColumns: sec.Columns()})
 		require.NoError(t, inner.Open(ctx))
 		reader := postings.NewRowReader(ctx, inner)
 		for reader.Next() {
@@ -520,18 +517,18 @@ func TestCalculator_Calculate_StreamsLayout(t *testing.T) {
 		indexObj, err := calculate(t, buildSource(t, layout, true))
 		require.NoError(t, err)
 
-		statsRows := readAllStatsRows(t, indexObj)
+		statsRows := readAllStats(t, indexObj)
 		require.NotEmpty(t, statsRows)
 		for _, row := range statsRows {
-			require.Equal(t, "label:app", row["sort_schema.utf8"])
-			require.Less(t, row["__shard_bucket__.int64"].(int64), int64(4))
+			require.Equal(t, "label:app", row.SortSchema)
+			require.Less(t, row.ShardBucket, uint32(4))
 		}
 
 		var labelRows, bloomRows int
 		for _, section := range indexObj.Sections().Filter(postings.CheckSection) {
-			sec, err := postings.Open(t.Context(), section)
+			sec, err := postings.Open(t.Context(), section, postings.SectionRef{})
 			require.NoError(t, err)
-			inner := postings.NewReader(postings.ReaderOptions{Columns: sec.Columns()})
+			inner := postings.NewReader(postings.ReaderOptions{ProjectedColumns: sec.Columns()})
 			require.NoError(t, inner.Open(t.Context()))
 			reader := postings.NewRowReader(t.Context(), inner)
 			for reader.Next() {

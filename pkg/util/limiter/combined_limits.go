@@ -40,8 +40,11 @@ type CombinedLimits interface {
 	SortSchemaLabels(userID string) []string
 	DataObjShardLayout(userID string) streams.ShardLayout
 	DataObjBloomDenyList(userID string) []string
-	CompactionPhases(userID string) (runIndex, runLog bool)
+	DataObjLateLogsThreshold(userID string) time.Duration
+	DataObjBuilderEnabled(userID string) bool
+	CompactionEnabled(userID string) bool
 	DeletionSweepEnabled(userID string) bool
+	DataObjRetentionEnabled(userID string) bool
 	MaxLogsRunSizeUncompressedBytes(userID string) uint64
 	PolicyLimitsServiceStreamsExpiry(userID, policy string) (time.Duration, bool)
 }

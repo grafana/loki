@@ -29,7 +29,7 @@ func TestOpen_SectionVersion(t *testing.T) {
 			return err
 		}},
 		{format.PostingsSectionKind, func(ctx context.Context, sec *dataobj.Section) error {
-			_, err := postings.Open(ctx, sec)
+			_, err := postings.Open(ctx, sec, postings.SectionRef{})
 			return err
 		}},
 		{format.StatsSectionKind, func(ctx context.Context, sec *dataobj.Section) error {

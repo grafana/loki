@@ -670,6 +670,26 @@ func (m *validateOpGetBucketCors) HandleInitialize(ctx context.Context, in middl
 	return next.HandleInitialize(ctx, in)
 }
 
+type validateOpGetBucketDefaultStorageClass struct {
+}
+
+func (*validateOpGetBucketDefaultStorageClass) ID() string {
+	return "OperationInputValidation"
+}
+
+func (m *validateOpGetBucketDefaultStorageClass) HandleInitialize(ctx context.Context, in middleware.InitializeInput, next middleware.InitializeHandler) (
+	out middleware.InitializeOutput, metadata middleware.Metadata, err error,
+) {
+	input, ok := in.Parameters.(*GetBucketDefaultStorageClassInput)
+	if !ok {
+		return out, metadata, fmt.Errorf("unknown input parameters type %T", in.Parameters)
+	}
+	if err := validateOpGetBucketDefaultStorageClassInput(input); err != nil {
+		return out, metadata, err
+	}
+	return next.HandleInitialize(ctx, in)
+}
+
 type validateOpGetBucketEncryption struct {
 }
 
@@ -1210,6 +1230,26 @@ func (m *validateOpGetObjectTorrent) HandleInitialize(ctx context.Context, in mi
 	return next.HandleInitialize(ctx, in)
 }
 
+type validateOpGetPart struct {
+}
+
+func (*validateOpGetPart) ID() string {
+	return "OperationInputValidation"
+}
+
+func (m *validateOpGetPart) HandleInitialize(ctx context.Context, in middleware.InitializeInput, next middleware.InitializeHandler) (
+	out middleware.InitializeOutput, metadata middleware.Metadata, err error,
+) {
+	input, ok := in.Parameters.(*GetPartInput)
+	if !ok {
+		return out, metadata, fmt.Errorf("unknown input parameters type %T", in.Parameters)
+	}
+	if err := validateOpGetPartInput(input); err != nil {
+		return out, metadata, err
+	}
+	return next.HandleInitialize(ctx, in)
+}
+
 type validateOpGetPublicAccessBlock struct {
 }
 
@@ -1565,6 +1605,26 @@ func (m *validateOpPutBucketCors) HandleInitialize(ctx context.Context, in middl
 		return out, metadata, fmt.Errorf("unknown input parameters type %T", in.Parameters)
 	}
 	if err := validateOpPutBucketCorsInput(input); err != nil {
+		return out, metadata, err
+	}
+	return next.HandleInitialize(ctx, in)
+}
+
+type validateOpPutBucketDefaultStorageClass struct {
+}
+
+func (*validateOpPutBucketDefaultStorageClass) ID() string {
+	return "OperationInputValidation"
+}
+
+func (m *validateOpPutBucketDefaultStorageClass) HandleInitialize(ctx context.Context, in middleware.InitializeInput, next middleware.InitializeHandler) (
+	out middleware.InitializeOutput, metadata middleware.Metadata, err error,
+) {
+	input, ok := in.Parameters.(*PutBucketDefaultStorageClassInput)
+	if !ok {
+		return out, metadata, fmt.Errorf("unknown input parameters type %T", in.Parameters)
+	}
+	if err := validateOpPutBucketDefaultStorageClassInput(input); err != nil {
 		return out, metadata, err
 	}
 	return next.HandleInitialize(ctx, in)
@@ -2342,6 +2402,10 @@ func addOpGetBucketCorsValidationMiddleware(stack *middleware.Stack) error {
 	return stack.Initialize.Add(&validateOpGetBucketCors{}, middleware.After)
 }
 
+func addOpGetBucketDefaultStorageClassValidationMiddleware(stack *middleware.Stack) error {
+	return stack.Initialize.Add(&validateOpGetBucketDefaultStorageClass{}, middleware.After)
+}
+
 func addOpGetBucketEncryptionValidationMiddleware(stack *middleware.Stack) error {
 	return stack.Initialize.Add(&validateOpGetBucketEncryption{}, middleware.After)
 }
@@ -2450,6 +2514,10 @@ func addOpGetObjectTorrentValidationMiddleware(stack *middleware.Stack) error {
 	return stack.Initialize.Add(&validateOpGetObjectTorrent{}, middleware.After)
 }
 
+func addOpGetPartValidationMiddleware(stack *middleware.Stack) error {
+	return stack.Initialize.Add(&validateOpGetPart{}, middleware.After)
+}
+
 func addOpGetPublicAccessBlockValidationMiddleware(stack *middleware.Stack) error {
 	return stack.Initialize.Add(&validateOpGetPublicAccessBlock{}, middleware.After)
 }
@@ -2520,6 +2588,10 @@ func addOpPutBucketAnalyticsConfigurationValidationMiddleware(stack *middleware.
 
 func addOpPutBucketCorsValidationMiddleware(stack *middleware.Stack) error {
 	return stack.Initialize.Add(&validateOpPutBucketCors{}, middleware.After)
+}
+
+func addOpPutBucketDefaultStorageClassValidationMiddleware(stack *middleware.Stack) error {
+	return stack.Initialize.Add(&validateOpPutBucketDefaultStorageClass{}, middleware.After)
 }
 
 func addOpPutBucketEncryptionValidationMiddleware(stack *middleware.Stack) error {
@@ -2926,6 +2998,21 @@ func validateCreateBucketConfiguration(v *types.CreateBucketConfiguration) error
 		if err := validateTagSet(v.Tags); err != nil {
 			invalidParams.AddNested("Tags", err.(smithy.InvalidParamsError))
 		}
+	}
+	if invalidParams.Len() > 0 {
+		return invalidParams
+	} else {
+		return nil
+	}
+}
+
+func validateDefaultStorageClassConfiguration(v *types.DefaultStorageClassConfiguration) error {
+	if v == nil {
+		return nil
+	}
+	invalidParams := smithy.InvalidParamsError{Context: "DefaultStorageClassConfiguration"}
+	if len(v.DefaultStorageClass) == 0 {
+		invalidParams.Add(smithy.NewErrParamRequired("DefaultStorageClass"))
 	}
 	if invalidParams.Len() > 0 {
 		return invalidParams
@@ -5188,6 +5275,21 @@ func validateOpGetBucketCorsInput(v *GetBucketCorsInput) error {
 	}
 }
 
+func validateOpGetBucketDefaultStorageClassInput(v *GetBucketDefaultStorageClassInput) error {
+	if v == nil {
+		return nil
+	}
+	invalidParams := smithy.InvalidParamsError{Context: "GetBucketDefaultStorageClassInput"}
+	if v.Bucket == nil {
+		invalidParams.Add(smithy.NewErrParamRequired("Bucket"))
+	}
+	if invalidParams.Len() > 0 {
+		return invalidParams
+	} else {
+		return nil
+	}
+}
+
 func validateOpGetBucketEncryptionInput(v *GetBucketEncryptionInput) error {
 	if v == nil {
 		return nil
@@ -5632,6 +5734,30 @@ func validateOpGetObjectTorrentInput(v *GetObjectTorrentInput) error {
 	}
 }
 
+func validateOpGetPartInput(v *GetPartInput) error {
+	if v == nil {
+		return nil
+	}
+	invalidParams := smithy.InvalidParamsError{Context: "GetPartInput"}
+	if v.Bucket == nil {
+		invalidParams.Add(smithy.NewErrParamRequired("Bucket"))
+	}
+	if v.Key == nil {
+		invalidParams.Add(smithy.NewErrParamRequired("Key"))
+	}
+	if v.UploadId == nil {
+		invalidParams.Add(smithy.NewErrParamRequired("UploadId"))
+	}
+	if v.PartNumber == nil {
+		invalidParams.Add(smithy.NewErrParamRequired("PartNumber"))
+	}
+	if invalidParams.Len() > 0 {
+		return invalidParams
+	} else {
+		return nil
+	}
+}
+
 func validateOpGetPublicAccessBlockInput(v *GetPublicAccessBlockInput) error {
 	if v == nil {
 		return nil
@@ -5933,6 +6059,28 @@ func validateOpPutBucketCorsInput(v *PutBucketCorsInput) error {
 	} else if v.CORSConfiguration != nil {
 		if err := validateCORSConfiguration(v.CORSConfiguration); err != nil {
 			invalidParams.AddNested("CORSConfiguration", err.(smithy.InvalidParamsError))
+		}
+	}
+	if invalidParams.Len() > 0 {
+		return invalidParams
+	} else {
+		return nil
+	}
+}
+
+func validateOpPutBucketDefaultStorageClassInput(v *PutBucketDefaultStorageClassInput) error {
+	if v == nil {
+		return nil
+	}
+	invalidParams := smithy.InvalidParamsError{Context: "PutBucketDefaultStorageClassInput"}
+	if v.Bucket == nil {
+		invalidParams.Add(smithy.NewErrParamRequired("Bucket"))
+	}
+	if v.DefaultStorageClassConfiguration == nil {
+		invalidParams.Add(smithy.NewErrParamRequired("DefaultStorageClassConfiguration"))
+	} else if v.DefaultStorageClassConfiguration != nil {
+		if err := validateDefaultStorageClassConfiguration(v.DefaultStorageClassConfiguration); err != nil {
+			invalidParams.AddNested("DefaultStorageClassConfiguration", err.(smithy.InvalidParamsError))
 		}
 	}
 	if invalidParams.Len() > 0 {

@@ -24,7 +24,7 @@ func TestDataObjEligibilityMiddleware(t *testing.T) {
 		insideStart = dataObjRoutingNow.Add(-24 * time.Hour)
 		insideEnd   = dataObjRoutingNow.Add(-12 * time.Hour)
 		ctx         = user.InjectOrgID(t.Context(), "1")
-		cfg         = Config{DataObjEnabled: true, DataObjStorageLag: dataObjRoutingLag, now: func() time.Time { return dataObjRoutingNow }}
+		cfg         = dataObjTestConfig
 	)
 
 	newMiddleware := func(limits fakeLimits, rec *requestRecorder) (queryrangebase.Handler, *prometheus.Registry) {

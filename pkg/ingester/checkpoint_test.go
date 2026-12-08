@@ -741,15 +741,16 @@ func TestCheckpointCleanupOldCheckpoints(t *testing.T) {
 	_, err = i.Push(ctx, &req)
 	require.NoError(t, err)
 
-	// Wait for another checkpoint to be created (this triggers cleanup via deleteCheckpoints())
-	time.Sleep(ingesterConfig.WAL.CheckpointDuration * 2)
+	// Phase 4: Wait for the next checkpoint to complete and delete the old one via deleteCheckpoints().
+	// Poll instead of sleeping for a fixed time, because the checkpoint finishes close to
+	// 2x CheckpointDuration and stopping the ingester earlier aborts it.
+	require.Eventually(t, func() bool {
+		_, err := os.Stat(oldCheckpointDir)
+		return os.IsNotExist(err)
+	}, ingesterConfig.WAL.CheckpointDuration*10, 100*time.Millisecond, "old checkpoint should be deleted after new checkpoint completes")
 
 	// Stop the ingester
 	require.Nil(t, services.StopAndAwaitTerminated(context.Background(), i))
-
-	// Phase 4: Verify the old checkpoint has been cleaned up
-	_, err = os.Stat(oldCheckpointDir)
-	require.True(t, os.IsNotExist(err), "old checkpoint should be deleted after new checkpoint completes")
 
 	// Double-check by listing directory
 	files, err := os.ReadDir(walDir)

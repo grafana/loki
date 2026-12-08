@@ -497,7 +497,7 @@ func postingsRowsOf(t *testing.T, sections dataobj.Sections) []postings.Row {
 	t.Helper()
 	var rows []postings.Row
 	for _, sec := range sections.Filter(postings.CheckSection) {
-		section, err := postings.Open(t.Context(), sec)
+		section, err := postings.Open(t.Context(), sec, postings.SectionRef{})
 		require.NoError(t, err)
 		rows = append(rows, readAllPostingsRows(t.Context(), t, section)...)
 	}

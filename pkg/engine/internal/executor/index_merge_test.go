@@ -1226,14 +1226,14 @@ func readPostingsRowsFromBucket(ctx context.Context, t *testing.T, bucket objsto
 			continue
 		}
 		var err error
-		sec, err = postings.Open(ctx, s)
+		sec, err = postings.Open(ctx, s, postings.SectionRef{})
 		require.NoError(t, err)
 		break
 	}
 
 	require.NotNil(t, sec, "expected postings section in output object")
 
-	inner := postings.NewReader(postings.ReaderOptions{Columns: sec.Columns()})
+	inner := postings.NewReader(postings.ReaderOptions{ProjectedColumns: sec.Columns()})
 	require.NoError(t, inner.Open(ctx))
 	reader := postings.NewRowReader(ctx, inner)
 	defer reader.Close()
@@ -1262,9 +1262,9 @@ func readAllPostingsRowsFromBucket(ctx context.Context, t *testing.T, bucket obj
 		if !postings.CheckSection(s) {
 			continue
 		}
-		sec, err := postings.Open(ctx, s)
+		sec, err := postings.Open(ctx, s, postings.SectionRef{})
 		require.NoError(t, err)
-		inner := postings.NewReader(postings.ReaderOptions{Columns: sec.Columns()})
+		inner := postings.NewReader(postings.ReaderOptions{ProjectedColumns: sec.Columns()})
 		require.NoError(t, inner.Open(ctx))
 		reader := postings.NewRowReader(ctx, inner)
 		for reader.Next() {
@@ -2322,7 +2322,7 @@ func indexPageBytes(t *testing.T, bucket objstore.Bucket, tenant, path string) (
 		}
 		switch {
 		case postings.CheckSection(section):
-			opened, err := postings.Open(t.Context(), section)
+			opened, err := postings.Open(t.Context(), section, postings.SectionRef{})
 			require.NoError(t, err)
 			sectionStats, err := postings.ReadStats(t.Context(), opened)
 			require.NoError(t, err)

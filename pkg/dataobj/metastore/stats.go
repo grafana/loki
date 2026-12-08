@@ -1,8 +1,6 @@
 package metastore
 
 import (
-	"sync"
-
 	"github.com/grafana/loki/v3/pkg/xcap"
 )
 
@@ -63,34 +61,3 @@ var (
 		xcap.AggregationTypeSum,
 	)
 )
-
-type readerStats struct {
-	// Initialized is false when the reader never performed a read, in which case
-	// ReadRows is meaningless and must not be observed.
-	Initialized bool
-	ReadRows    uint64
-}
-
-type statsProvider interface {
-	stats() readerStats
-}
-
-type instrumentedReader struct {
-	ArrowRecordBatchReader
-	metrics *ObjectMetastoreMetrics
-	once    sync.Once
-}
-
-func (r *instrumentedReader) stats() readerStats {
-	return r.ArrowRecordBatchReader.(statsProvider).stats()
-}
-
-func (r *instrumentedReader) Close() {
-	r.once.Do(func() {
-		s := r.stats()
-		if s.Initialized {
-			r.metrics.indexReadRowsPerObject.Observe(float64(s.ReadRows))
-		}
-	})
-	r.ArrowRecordBatchReader.Close()
-}

@@ -21,11 +21,12 @@ import (
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/stats"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/streams"
 	"github.com/grafana/loki/v3/pkg/util"
+	"github.com/grafana/loki/v3/pkg/util/symbolizer"
 )
 
 // prefetchBytes is the prefetch window that each opened index object reads
 // from its start and keeps. Each open object holds a buffer of this full size,
-// even when the object is smaller. The memory of a phase is about
+// even when the object is smaller. The memory of a scan is about
 // prefetchBytes times its open objects.
 const prefetchBytes = 1 * 1024 * 1024
 
@@ -94,11 +95,11 @@ func loadTenantIndexes(ctx context.Context, bucket objstore.Bucket, window time.
 	return out, nil
 }
 
-// indexReadConcurrency is the number of index runs that IndexMerge planning
+// indexReadConcurrency is the number of index runs that planning
 // reads from the bucket at once.
 const indexReadConcurrency = 16
 
-// indexRunRead is what IndexMerge planning needs from the index objects of one
+// indexRunRead is what an IndexMerge job needs from the index objects of one
 // index run.
 type indexRunRead struct {
 	run indexRun
@@ -158,19 +159,19 @@ func readIndexRun(ctx context.Context, bucket objstore.Bucket, tenant string, ru
 
 // runBoundsReader reads the postings bounds of the index objects of one index
 // run. It is not safe for concurrent use.
-//
-// The strings of a decoded postings row point into the buffers of its page.
-// The reader interns the strings of each bound, so a bound does not keep a
-// page alive after the read. Planning holds the bounds of every run of a
-// window at once.
 type runBoundsReader struct {
 	tenant       string
 	planningUnit string
-	interned     map[string]string
+
+	// interned holds one string for each distinct value of the bounds. Planning
+	// holds the bounds of every run of a window at once, so equal values share
+	// one string. The rows of the postings reader own their strings, so interned
+	// keeps them without a copy.
+	interned *symbolizer.Symbolizer
 }
 
 func newRunBoundsReader(tenant string, run indexRun) *runBoundsReader {
-	return &runBoundsReader{tenant: tenant, planningUnit: run.planningUnit(), interned: make(map[string]string)}
+	return &runBoundsReader{tenant: tenant, planningUnit: run.planningUnit(), interned: &symbolizer.Symbolizer{}}
 }
 
 // objectSectionRefs returns one bounded reference per postings section of the
@@ -198,7 +199,7 @@ func (r *runBoundsReader) objectSectionRefs(ctx context.Context, index openedInd
 // It returns an error that wraps errCorruptIndex if section has no bound
 // column or its bounds are out of order. No retry can fix either case.
 func (r *runBoundsReader) sectionRef(ctx context.Context, objectPath string, sectionIndex int64, section *dataobj.Section) (ref v2.Section[indexSortKey], hasRows bool, err error) {
-	postingsSection, err := postings.Open(ctx, section)
+	postingsSection, err := postings.Open(ctx, section, postings.SectionRef{ObjectPath: objectPath, SectionIndex: sectionIndex})
 	if err != nil {
 		return v2.Section[indexSortKey]{}, false, fmt.Errorf("open postings section: %w", err)
 	}
@@ -207,7 +208,7 @@ func (r *runBoundsReader) sectionRef(ctx context.Context, objectPath string, sec
 		return v2.Section[indexSortKey]{}, false, fmt.Errorf("%w: %w", errCorruptIndex, err)
 	}
 
-	reader := postings.NewReader(postings.ReaderOptions{Columns: columns})
+	reader := postings.NewReader(postings.ReaderOptions{ProjectedColumns: columns})
 	if err := reader.Open(ctx); err != nil {
 		return v2.Section[indexSortKey]{}, false, fmt.Errorf("open postings reader: %w", err)
 	}
@@ -255,8 +256,8 @@ func (r *runBoundsReader) sectionRef(ctx context.Context, objectPath string, sec
 func (r *runBoundsReader) key(row postings.Row) indexSortKey {
 	return indexSortKey{
 		kind:         row.Kind,
-		columnName:   intern(r.interned, row.ColumnName),
-		labelValue:   intern(r.interned, row.LabelValue),
+		columnName:   r.interned.GetStringUnsafe(row.ColumnName),
+		labelValue:   r.interned.GetStringUnsafe(row.LabelValue),
 		minTimestamp: row.MinTimestamp,
 		maxTimestamp: row.MaxTimestamp,
 	}
@@ -277,7 +278,7 @@ type keySamples struct {
 
 	// interned holds the strings of the keys, shared with the bounds of the
 	// run.
-	interned map[string]string
+	interned *symbolizer.Symbolizer
 }
 
 // keySample is the key of the first row of a group of rows.
@@ -296,13 +297,13 @@ func (s *keySamples) add(row postings.Row) {
 		s.samples[n-1].rows++
 		return
 	}
-	// The decoded strings of row point into the buffers of a record batch, so
-	// the sample keeps interned copies.
+	// The sample keeps interned strings, so equal values of many samples share
+	// one string.
 	s.samples = append(s.samples, keySample{
 		key: indexSortKey{
 			kind:       row.Kind,
-			columnName: intern(s.interned, row.ColumnName),
-			labelValue: intern(s.interned, row.LabelValue),
+			columnName: s.interned.GetStringUnsafe(row.ColumnName),
+			labelValue: s.interned.GetStringUnsafe(row.LabelValue),
 		},
 		rows: 1,
 	})
@@ -425,19 +426,6 @@ func indexLayoutOfRun(ctx context.Context, tenant string, run []openedIndex) (la
 	return layout, hasLayout, nil
 }
 
-// logSectionRefsFor returns one bounded reference per log section in the
-// stats rows of run, and the shard buckets of run.
-//
-// It returns no references and the zero ShardBuckets if run has no stats
-// section for tenant. It returns the errors of [readLogSections].
-func logSectionRefsFor(ctx context.Context, bucket objstore.Bucket, tenant string, run indexRun) ([]v2.Section[logSortPrefix], indexpointers.ShardBuckets, error) {
-	read, err := readLogSections(ctx, bucket, tenant, run)
-	if err != nil || !read.hasLayout {
-		return nil, indexpointers.ShardBuckets{}, err
-	}
-	return read.sections, indexpointers.NewShardBuckets(read.layout.ShardLayout()), nil
-}
-
 // logSectionsRead is what the stats sections of one index run say about the
 // log sections that the run indexes.
 type logSectionsRead struct {
@@ -450,6 +438,19 @@ type logSectionsRead struct {
 	// sections has one bounded reference per log section, sorted by log
 	// object path and section index.
 	sections []v2.Section[logSortPrefix]
+}
+
+// withoutKeys returns a copy of r whose sections hold no keys. It keeps the
+// bounds, sizes and references of the sections, which planning needs for
+// every index run, and drops the keys, which only the sources of a merge need.
+func (r logSectionsRead) withoutKeys() logSectionsRead {
+	sections := make([]v2.Section[logSortPrefix], len(r.sections))
+	for i, section := range r.sections {
+		section.Keys = nil
+		sections[i] = section
+	}
+	r.sections = sections
+	return r
 }
 
 // readLogSections reads the stats sections of run for tenant.
@@ -501,7 +502,10 @@ type logSectionFolder struct {
 	// labelNames are the label names of the sort schema, in schema order.
 	labelNames []string
 	bySection  map[logSectionID]*v2.Section[logSortPrefix]
-	interned   map[string]string
+
+	// interned holds one string for each distinct object path and label value.
+	// The stats rows own their strings, so interned keeps them without a copy.
+	interned *symbolizer.Symbolizer
 
 	// schemaKeys holds one shared schema key and label values slice for
 	// each distinct set of label values, keyed by the schema key.
@@ -523,7 +527,7 @@ func newLogSectionFolder(labelNames []string) *logSectionFolder {
 	return &logSectionFolder{
 		labelNames: labelNames,
 		bySection:  make(map[logSectionID]*v2.Section[logSortPrefix]),
-		interned:   make(map[string]string),
+		interned:   &symbolizer.Symbolizer{},
 		schemaKeys: make(map[string]sharedSchemaKey),
 		scratch:    make([]string, len(labelNames)),
 	}
@@ -544,9 +548,7 @@ func (f *logSectionFolder) sortPrefix(stat stats.Stat) logSortPrefix {
 	shared, ok := f.schemaKeys[encoded]
 	switch {
 	case !ok:
-		// The key of one label is the value itself, which points into the
-		// buffers of a record batch, so the folder keeps a copy.
-		shared = sharedSchemaKey{key: strings.Clone(encoded), labels: f.internedScratch()}
+		shared = sharedSchemaKey{key: encoded, labels: f.internedScratch()}
 		f.schemaKeys[shared.key] = shared
 	case !slices.Equal(shared.labels, f.scratch):
 		// Values with a NUL byte can encode to the key of other values. Such
@@ -563,7 +565,7 @@ func (f *logSectionFolder) sortPrefix(stat stats.Stat) logSortPrefix {
 func (f *logSectionFolder) internedScratch() []string {
 	labels := make([]string, len(f.scratch))
 	for i, value := range f.scratch {
-		labels[i] = intern(f.interned, value)
+		labels[i] = f.interned.GetStringUnsafe(value)
 	}
 	return labels
 }
@@ -583,16 +585,11 @@ func (f *logSectionFolder) addSection(ctx context.Context, section *dataobj.Sect
 }
 
 // add folds stat into the reference of its log section.
-//
-// The decoded strings of stat point into the buffers of a record batch. The
-// plans and the bySection keys keep the label values and object paths for the
-// whole LogMerge phase. Without a copy, they keep every batch in memory.
-// Interning copies each distinct value once.
 func (f *logSectionFolder) add(stat stats.Stat) {
 	key := f.sortPrefix(stat)
 	keySize := v2.KeySize[logSortPrefix]{Key: key, UncompressedSize: uint64(stat.UncompressedSize)}
 
-	path := intern(f.interned, stat.ObjectPath)
+	path := f.interned.GetStringUnsafe(stat.ObjectPath)
 	id := logSectionID{path: path, index: stat.SectionIndex}
 	bounded, ok := f.bySection[id]
 	if !ok {
@@ -649,17 +646,6 @@ func (f *logSectionFolder) refs() []v2.Section[logSortPrefix] {
 		return cmp.Compare(a.Ref.SectionIndex, b.Ref.SectionIndex)
 	})
 	return refs
-}
-
-// intern returns the copy of s in interned. It adds a copy of s on the
-// first call for each distinct value.
-func intern(interned map[string]string, s string) string {
-	if v, ok := interned[s]; ok {
-		return v
-	}
-	v := strings.Clone(s)
-	interned[v] = v
-	return v
 }
 
 // schemaLabelNames returns the label names of the fully-qualified schema
