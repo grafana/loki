@@ -319,6 +319,10 @@ func (s *Store) Merge(m Store) {
 	s.Dataobj.IndexUncompactedObjectsCount += m.Dataobj.IndexUncompactedObjectsCount
 	s.Dataobj.LogsDownloadedBytes += m.Dataobj.LogsDownloadedBytes
 	s.Dataobj.IndexDownloadedBytes += m.Dataobj.IndexDownloadedBytes
+	s.Dataobj.EqualityPagesEvaluated += m.Dataobj.EqualityPagesEvaluated
+	s.Dataobj.EqualityPagesEvaluatedBytes += m.Dataobj.EqualityPagesEvaluatedBytes
+	s.Dataobj.EqualityPagesMatched += m.Dataobj.EqualityPagesMatched
+	s.Dataobj.EqualityPagesMatchedBytes += m.Dataobj.EqualityPagesMatchedBytes
 	s.ChunkFetchFailures += m.ChunkFetchFailures
 	s.TotalChunksScanned += m.TotalChunksScanned
 	if m.QueryReferencedStructured {
@@ -775,6 +779,20 @@ func (c *Context) AddDataobjLogsDownloadedBytes(i int64) {
 // AddDataobjIndexDownloadedBytes adds i to the bytes the query downloaded from index data objects.
 func (c *Context) AddDataobjIndexDownloadedBytes(i int64) {
 	atomic.AddInt64(&c.store.Dataobj.IndexDownloadedBytes, i)
+}
+
+// AddDataobjEqualityPagesEvaluated adds pages and their compressed bytes to the structured metadata
+// column pages where an equality filter tested a row.
+func (c *Context) AddDataobjEqualityPagesEvaluated(pages, bytes int64) {
+	atomic.AddInt64(&c.store.Dataobj.EqualityPagesEvaluated, pages)
+	atomic.AddInt64(&c.store.Dataobj.EqualityPagesEvaluatedBytes, bytes)
+}
+
+// AddDataobjEqualityPagesMatched adds pages and their compressed bytes to the structured metadata
+// column pages where an equality filter kept a row.
+func (c *Context) AddDataobjEqualityPagesMatched(pages, bytes int64) {
+	atomic.AddInt64(&c.store.Dataobj.EqualityPagesMatched, pages)
+	atomic.AddInt64(&c.store.Dataobj.EqualityPagesMatchedBytes, bytes)
 }
 
 func (c *Context) AddPrePredicateDecompressedRows(i int64) {

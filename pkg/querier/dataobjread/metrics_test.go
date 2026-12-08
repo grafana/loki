@@ -7,7 +7,6 @@ import (
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/require"
 
-	"github.com/grafana/loki/v3/pkg/dataobj"
 	"github.com/grafana/loki/v3/pkg/dataobj/bucketstat"
 	"github.com/grafana/loki/v3/pkg/dataobj/metadata"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/logs"
@@ -23,12 +22,6 @@ func TestNewMetrics(t *testing.T) {
 		require.Equal(t, 4, testutil.CollectAndCount(m.fetchedCompressedBytes))
 		require.Equal(t, 4*4, testutil.CollectAndCount(m.metadataBytes))
 		require.Equal(t, 4*4, testutil.CollectAndCount(m.metadataRequests))
-		require.Equal(t, 2, testutil.CollectAndCount(m.equalityPages))
-		require.Equal(t, 2, testutil.CollectAndCount(m.equalityPageBytes))
-		for _, outcome := range []string{"evaluated", "matched"} {
-			require.Zero(t, testutil.ToFloat64(m.equalityPages.WithLabelValues(outcome)))
-			require.Zero(t, testutil.ToFloat64(m.equalityPageBytes.WithLabelValues(outcome)))
-		}
 		metadataSeries := [][2]string{{"cache", "prefetch"}, {"storage", "prefetch"}, {"cache", "on_demand"}, {"storage", "on_demand"}}
 		for _, component := range []string{"metastore", "streams-reader", "logs-reader", "other"} {
 			require.Zero(t, testutil.ToFloat64(m.fetchedCompressedBytes.WithLabelValues(component)))
@@ -257,27 +250,6 @@ func TestMetrics_Record(t *testing.T) {
 
 		require.Equal(t, 2.0, requests(m, "other", "get"))
 		require.Equal(t, 11.0, fetched(m, "other"))
-	})
-
-	t.Run("it adds up the metadata equality pages of every region by outcome", func(t *testing.T) {
-		ctx, capture := xcap.NewCapture(t.Context(), nil)
-
-		logsCtx, logsRegion := xcap.StartRegion(ctx, logs.RegionRead)
-		logsRegion.Record(dataobj.StatDatasetEqualityPagesEvaluated.Observe(3))
-		logsRegion.Record(dataobj.StatDatasetEqualityPagesEvaluatedBytes.Observe(300))
-		logsRegion.Record(dataobj.StatDatasetEqualityPagesMatched.Observe(1))
-		logsRegion.Record(dataobj.StatDatasetEqualityPagesMatchedBytes.Observe(100))
-		_, nested := xcap.StartRegion(logsCtx, "nested")
-		nested.Record(dataobj.StatDatasetEqualityPagesEvaluated.Observe(2))
-		nested.Record(dataobj.StatDatasetEqualityPagesEvaluatedBytes.Observe(50))
-
-		m := NewMetrics(nil)
-		m.Record(capture)
-
-		require.Equal(t, 5.0, testutil.ToFloat64(m.equalityPages.WithLabelValues("evaluated")))
-		require.Equal(t, 350.0, testutil.ToFloat64(m.equalityPageBytes.WithLabelValues("evaluated")))
-		require.Equal(t, 1.0, testutil.ToFloat64(m.equalityPages.WithLabelValues("matched")))
-		require.Equal(t, 100.0, testutil.ToFloat64(m.equalityPageBytes.WithLabelValues("matched")))
 	})
 
 	t.Run("a nil capture and a nil receiver do nothing", func(t *testing.T) {

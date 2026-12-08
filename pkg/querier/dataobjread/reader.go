@@ -354,6 +354,7 @@ func (r *LogReader) Close() error {
 //
 // The query stats get:
 //   - the decompressed row and byte counts
+//   - the structured metadata pages that equality filters evaluated and matched
 //   - the section resolution time
 //   - the counts of logs objects and of index objects opened
 //   - the downloaded bytes of logs objects and of index objects
@@ -369,6 +370,14 @@ func (r *LogReader) recordStats() {
 	r.statsCtx.AddPostPredicateDecompressedBytes(xcap.ValueFromRegion[int64](r.capture, logs.RegionRead, dataobj.StatDatasetSecondaryRowBytes))
 	r.statsCtx.AddPrePredicateDecompressedRows(xcap.ValueFromRegion[int64](r.capture, logs.RegionRead, dataobj.StatDatasetPrimaryRowsRead))
 	r.statsCtx.AddPostFilterRows(xcap.ValueFromRegion[int64](r.capture, logs.RegionRead, dataobj.StatDatasetSecondaryRowsRead))
+	r.statsCtx.AddDataobjEqualityPagesEvaluated(
+		xcap.ValueFromRegion[int64](r.capture, logs.RegionRead, dataobj.StatDatasetEqualityPagesEvaluated),
+		xcap.ValueFromRegion[int64](r.capture, logs.RegionRead, dataobj.StatDatasetEqualityPagesEvaluatedBytes),
+	)
+	r.statsCtx.AddDataobjEqualityPagesMatched(
+		xcap.ValueFromRegion[int64](r.capture, logs.RegionRead, dataobj.StatDatasetEqualityPagesMatched),
+		xcap.ValueFromRegion[int64](r.capture, logs.RegionRead, dataobj.StatDatasetEqualityPagesMatchedBytes),
+	)
 	r.statsCtx.RecordDataobjSectionsResolutionTime(time.Duration(xcap.ValueFromRegion[int64](r.capture, metastore.RegionSections, metastore.StatMetastoreSectionsDuration)))
 
 	// End first: it freezes the set of regions the code below reads. Every goroutine that recorded

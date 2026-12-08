@@ -337,6 +337,20 @@ message Dataobj {
   // object store, including metadata. It counts nothing for a request that the metadata cache
   // answers. It leaves out the table-of-contents objects.
   int64 indexDownloadedBytes = 21 [(gogoproto.jsontag) = "indexDownloadedBytes,omitempty"];
+
+  // Number of structured metadata column pages where an equality filter tested a row.
+  int64 equalityPagesEvaluated = 22 [(gogoproto.jsontag) = "equalityPagesEvaluated,omitempty"];
+
+  // Compressed bytes of the pages that equalityPagesEvaluated counts.
+  int64 equalityPagesEvaluatedBytes = 23 [(gogoproto.jsontag) = "equalityPagesEvaluatedBytes,omitempty"];
+
+  // Number of structured metadata column pages where an equality filter kept a row. The pages
+  // evaluated minus the pages matched is an upper bound of the pages that an index from values to
+  // pages could skip.
+  int64 equalityPagesMatched = 24 [(gogoproto.jsontag) = "equalityPagesMatched,omitempty"];
+
+  // Compressed bytes of the pages that equalityPagesMatched counts.
+  int64 equalityPagesMatchedBytes = 25 [(gogoproto.jsontag) = "equalityPagesMatchedBytes,omitempty"];
 }
 
 message Chunk {

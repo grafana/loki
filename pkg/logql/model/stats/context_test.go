@@ -422,6 +422,24 @@ func TestResultMerge_DataobjSectionsResolutionMaxTime(t *testing.T) {
 	})
 }
 
+func TestContext_AddDataobjEqualityPages(t *testing.T) {
+	t.Run("it adds the pages and bytes of every call to the result and sums them on merge", func(t *testing.T) {
+		statsCtx, _ := NewContext(context.Background())
+		statsCtx.AddDataobjEqualityPagesEvaluated(3, 300)
+		statsCtx.AddDataobjEqualityPagesEvaluated(2, 50)
+		statsCtx.AddDataobjEqualityPagesMatched(1, 100)
+
+		merged := statsCtx.Result(0, 0, 0)
+		merged.Merge(statsCtx.Result(0, 0, 0))
+
+		got := merged.Querier.Store.Dataobj
+		require.Equal(t, int64(10), got.EqualityPagesEvaluated)
+		require.Equal(t, int64(700), got.EqualityPagesEvaluatedBytes)
+		require.Equal(t, int64(2), got.EqualityPagesMatched)
+		require.Equal(t, int64(200), got.EqualityPagesMatchedBytes)
+	})
+}
+
 func TestResult_Merge_LoglineStats(t *testing.T) {
 	lookup := &Logline{
 		Outcome:            "data_skipped",

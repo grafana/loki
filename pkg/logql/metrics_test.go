@@ -236,12 +236,17 @@ func TestRecordRangeAndInstantQueryMetrics(t *testing.T) {
 			Dataobj: stats.Dataobj{
 				LogsCompactedObjectsCount: 7, LogsUncompactedObjectsCount: 4, IndexCompactedObjectsCount: 3, IndexUncompactedObjectsCount: 9,
 				LogsDownloadedBytes: 123456789, IndexDownloadedBytes: 2048,
+				EqualityPagesEvaluated: 5, EqualityPagesEvaluatedBytes: 5000, EqualityPagesMatched: 2, EqualityPagesMatchedBytes: 2000,
 			},
 		}}}
 
 		RecordRangeAndInstantQueryMetrics(ctx, log.NewLogfmtLogger(buf), params, "200", result, nil, nil)
 
 		out := buf.String()
+		require.Contains(t, out, " dataobj_equality_pages_evaluated=5 ")
+		require.Contains(t, out, " dataobj_equality_pages_evaluated_bytes=5000 ")
+		require.Contains(t, out, " dataobj_equality_pages_matched=2 ")
+		require.Contains(t, out, " dataobj_equality_pages_matched_bytes=2000 ")
 		require.Contains(t, out, " dataobj_logs_compacted_objects_count=7 ")
 		require.Contains(t, out, " dataobj_logs_uncompacted_objects_count=4 ")
 		require.Contains(t, out, " dataobj_index_compacted_objects_count=3 ")
@@ -259,6 +264,8 @@ func TestRecordRangeAndInstantQueryMetrics(t *testing.T) {
 		require.Contains(t, out, "dataobj_index_uncompacted_objects_count=0")
 		require.Contains(t, out, "dataobj_logs_downloaded_bytes=0")
 		require.Contains(t, out, "dataobj_index_downloaded_bytes=0")
+		require.Contains(t, out, "dataobj_equality_pages_evaluated=0")
+		require.Contains(t, out, "dataobj_equality_pages_matched=0")
 	})
 }
 
