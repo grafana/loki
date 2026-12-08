@@ -8,6 +8,7 @@ import (
 
 	"github.com/grafana/dskit/flagext"
 	"github.com/prometheus/prometheus/promql"
+	"go.uber.org/atomic"
 
 	"github.com/grafana/loki/v3/pkg/logql"
 	logqlmodel "github.com/grafana/loki/v3/pkg/logql/model"
@@ -177,15 +178,82 @@ func newDataObjQuerierFunc(dataObjQueryStart time.Time, opts ...scriptQuerierOpt
 	}
 }
 
+// runningEvalLimits holds the limits of the eval an execution stack is running. The stack sets
+// them before it runs the eval and clears them after. A query-frontend stack's querier reads them
+// from other goroutines meanwhile.
+type runningEvalLimits struct {
+	limits atomic.Pointer[evalLimits]
+}
+
+// newRunningEvalLimits returns a runningEvalLimits with no eval running.
+func newRunningEvalLimits() *runningEvalLimits {
+	return &runningEvalLimits{}
+}
+
+// set makes limits the limits of the running eval, and returns the function that clears them once
+// the eval ends.
+func (r *runningEvalLimits) set(limits evalLimits) (reset func()) {
+	r.limits.Store(&limits)
+	return func() { r.limits.Store(nil) }
+}
+
+// get returns the limits of the running eval, or the zero evalLimits when no eval is running or r
+// is nil.
+func (r *runningEvalLimits) get() evalLimits {
+	if r == nil {
+		return evalLimits{}
+	}
+	if l := r.limits.Load(); l != nil {
+		return *l
+	}
+	return evalLimits{}
+}
+
+// inflightQueries counts the queries a querier is running, so an eval can wait for them to end
+// before it clears its limits.
+type inflightQueries struct {
+	running atomic.Int64
+}
+
+// begin counts one more running query, and returns the function that ends it.
+func (q *inflightQueries) begin() (end func()) {
+	q.running.Inc()
+	return func() { q.running.Dec() }
+}
+
+// wait blocks until no query is running, or until timeout passes. It returns whether no query is
+// running.
+func (q *inflightQueries) wait(timeout time.Duration) bool {
+	deadline := time.Now().Add(timeout)
+	for q.running.Load() > 0 {
+		if time.Now().After(deadline) {
+			return false
+		}
+		time.Sleep(time.Millisecond)
+	}
+	return true
+}
+
 // execLimits are the limits an execution stack runs queries with. They apply to every tenant. The
-// query timeout is high enough that no script reaches it. The series limit is the default limit of
-// a tenant, unless maxQuerySeries sets another.
+// query timeout is high enough that no script reaches it. The series limit is the limit the
+// running eval sets, else the limit maxQuerySeries sets for the stack, else the default limit of a
+// tenant.
 type execLimits struct {
 	streamFirstExecutionEnabled bool
 	maxQuerySeries              int
+	runningEval                 *runningEvalLimits
+}
+
+// newExecLimits returns the limits of a stack built with o, which read the limits of the running
+// eval from runningEval.
+func newExecLimits(o stackOptions, streamFirstExecutionEnabled bool, runningEval *runningEvalLimits) execLimits {
+	return execLimits{streamFirstExecutionEnabled: streamFirstExecutionEnabled, maxQuerySeries: o.maxQuerySeries, runningEval: runningEval}
 }
 
 func (l execLimits) MaxQuerySeries(string) int {
+	if v := l.runningEval.get().maxQuerySeries; v > 0 {
+		return v
+	}
 	if l.maxQuerySeries > 0 {
 		return l.maxQuerySeries
 	}

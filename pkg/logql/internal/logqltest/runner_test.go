@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/grafana/dskit/flagext"
 	"github.com/prometheus/prometheus/model/labels"
 	"github.com/prometheus/prometheus/promql"
 	"github.com/stretchr/testify/require"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/grafana/loki/v3/pkg/logproto"
 	logqlmodel "github.com/grafana/loki/v3/pkg/logql/model"
+	"github.com/grafana/loki/v3/pkg/validation"
 )
 
 // TestLogQLScripts runs every declarative `.logqltest` script under testdata/ through the
@@ -187,6 +189,89 @@ func requireSameOutcomes(t *testing.T, want, got []evalOutcome) {
 		require.Equalf(t, want[i].err == nil, got[i].err == nil, "%s: want error %v, got %v", want[i].eval, want[i].err, got[i].err)
 		require.Equalf(t, want[i].isSeriesLimitFailure(), got[i].isSeriesLimitFailure(), "%s: want error %v, got %v", want[i].eval, want[i].err, got[i].err)
 	}
+}
+
+func TestRunScript_ShouldApplyALimitsDirectiveToTheNextEvalOnly(t *testing.T) {
+	RunScript(t, "limits", `
+load
+  {app="a"} "x" @ 30s
+  {app="b"} "x" @ 30s
+  {app="c"} "x" @ 30s
+
+limits max_query_series=2
+eval instant at 60s count_over_time({app=~"a|b|c"}[1m])
+  expect fail msg: maximum number of series (2) reached
+
+eval instant at 60s count_over_time({app=~"a|b|c"}[1m])
+  {app="a"} 1
+  {app="b"} 1
+  {app="c"} 1
+
+limits max_query_series=3
+eval range from 0s to 60s step 30s count_over_time({app=~"a|b|c"}[1m])
+  {app="a"} _ 1 1
+  {app="b"} _ 1 1
+  {app="c"} _ 1 1
+`)
+}
+
+func TestRunScriptOutcomes_ShouldLetALimitsDirectiveOverrideTheStackSeriesLimit(t *testing.T) {
+	const script = `
+load
+  {app="a"} "x" @ 30s
+  {app="b"} "x" @ 30s
+  {app="c"} "x" @ 30s
+
+limits max_query_series=3
+eval instant at 60s count_over_time({app=~"a|b|c"}[1m])
+  {app="a"} 1
+  {app="b"} 1
+  {app="c"} 1
+
+eval instant at 60s count_over_time({app=~"a|b|c"}[1m])
+  {app="a"} 1
+  {app="b"} 1
+  {app="c"} 1
+`
+	queryFrontend, err := newQueryFrontendTimestampFirstStack(t, "query-frontend", withQuerySharding(), withMaxQuerySeries(2))
+	require.NoError(t, err)
+	stacks := []executionStack{
+		newDirectTimestampFirstStack(t, "direct", withMaxQuerySeries(2)),
+		queryFrontend,
+	}
+
+	outcomes := runScript(t, "limits override", script, stacks)
+	for _, stack := range stacks {
+		got := outcomes[stack.name()]
+		require.Len(t, got, 2, stack.name())
+		require.NoError(t, got[0].err, stack.name())
+		require.ErrorContains(t, got[1].err, "maximum number of series (2) reached", stack.name())
+	}
+}
+
+func TestPendingLimits_ShouldHoldTheLimitsForTheNextEvalOnly(t *testing.T) {
+	var p pendingLimits
+	require.NoError(t, p.checkNoneBefore("`load`"))
+	require.Equal(t, evalLimits{}, p.take())
+
+	require.NoError(t, p.set(evalLimits{maxQuerySeries: 5}))
+	require.Equal(t, evalLimits{maxQuerySeries: 5}, p.take())
+	require.Equal(t, evalLimits{}, p.take())
+	require.NoError(t, p.checkNoneBefore("`load`"))
+}
+
+func TestPendingLimits_ShouldRejectADirectiveThatIsNotRightBeforeAnEval(t *testing.T) {
+	t.Run("another command in between", func(t *testing.T) {
+		var p pendingLimits
+		require.NoError(t, p.set(evalLimits{maxQuerySeries: 5}))
+		require.ErrorContains(t, p.checkNoneBefore("`load`"), "must come right before an eval, not before `load`")
+	})
+
+	t.Run("a second directive", func(t *testing.T) {
+		var p pendingLimits
+		require.NoError(t, p.set(evalLimits{maxQuerySeries: 5}))
+		require.ErrorContains(t, p.set(evalLimits{maxQuerySeries: 6}), "a second `limits` directive")
+	})
 }
 
 func TestRunScript_ShouldSupportClear(t *testing.T) {
@@ -760,4 +845,61 @@ func TestFloatsEqual(t *testing.T) {
 
 func oneSeries(val float64) expectations {
 	return expectations{series: []expectedSeries{{labels: `{app="a"}`, samples: []sample{{present: true, value: val}}}}}
+}
+
+func TestInflightQueries_ShouldWaitForRunningQueriesToEnd(t *testing.T) {
+	var q inflightQueries
+	require.True(t, q.wait(time.Millisecond))
+
+	end := q.begin()
+	require.False(t, q.wait(10*time.Millisecond))
+
+	released := make(chan struct{})
+	go func() {
+		<-released
+		end()
+	}()
+	close(released)
+	require.True(t, q.wait(5*time.Second))
+}
+
+func TestRunScript_ShouldClearTheLimitsOfAnEvalThatFails(t *testing.T) {
+	queryFrontend, err := newQueryFrontendTimestampFirstStack(t, "query-frontend", withQuerySharding())
+	require.NoError(t, err)
+
+	direct := newDirectTimestampFirstStack(t, "direct")
+	stores := newScriptStores(t)
+	stores.setStreams(nil)
+	direct.setStores(stores)
+	queryFrontend.setStores(stores)
+	for _, tc := range []struct {
+		stack   executionStack
+		running *runningEvalLimits
+	}{
+		{stack: direct, running: direct.runningEval},
+		{stack: queryFrontend, running: queryFrontend.runningEval},
+	} {
+		t.Run(tc.stack.name(), func(t *testing.T) {
+			_, err := tc.stack.eval(evalCmd{mode: evalInstant, query: `count_over_time({app="a"}[`, limits: evalLimits{maxQuerySeries: 2}})
+			require.Error(t, err)
+			require.Equal(t, evalLimits{}, tc.running.get())
+		})
+	}
+}
+
+func TestRunScript_ShouldRejectALimitsDirectiveAtTheEndOfTheScript(t *testing.T) {
+	var p pendingLimits
+	require.NoError(t, p.set(evalLimits{maxQuerySeries: 5}))
+	require.ErrorContains(t, p.checkNoneBefore("the end of the script"), "must come right before an eval, not before the end of the script")
+}
+
+func TestQueryFrontendTenantLimits_ShouldOnlyChangeTheSeriesLimit(t *testing.T) {
+	var defaults validation.Limits
+	flagext.DefaultValues(&defaults)
+	tenantLimits := queryFrontendTenantLimits{defaults: defaults, querierLimits: execLimits{maxQuerySeries: 7}}
+
+	want := defaults
+	want.MaxQuerySeries = 7
+	require.Equal(t, &want, tenantLimits.TenantLimits(tenant))
+	require.Equal(t, map[string]*validation.Limits{tenant: &want}, tenantLimits.AllByUserID())
 }
