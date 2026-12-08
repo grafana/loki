@@ -1762,6 +1762,76 @@ func Test_BuildPredicateRanges(t *testing.T) {
 			})
 		}
 	})
+
+	t.Run("page that holds only nulls", func(t *testing.T) {
+		dset := FromMemory([]*MemColumn{{
+			Desc: ColumnDesc{Tag: "env", Type: ColumnType{Physical: datasetmd.PHYSICAL_TYPE_BINARY, Logical: "metadata"}, RowsCount: 15},
+			Pages: []*MemPage{
+				{Desc: PageDesc{RowCount: 10, ValuesCount: 0}},
+				{Desc: PageDesc{RowCount: 5, ValuesCount: 5}},
+			},
+		}})
+		columns, err := result.Collect(dset.ListColumns(t.Context()))
+		require.NoError(t, err)
+
+		valuesPage := rangeset.From(rangeset.Range{Start: 10, End: 15})
+		everyPage := rangeset.From(rangeset.Range{Start: 0, End: 15})
+
+		for _, tc := range []struct {
+			name      string
+			predicate Predicate
+			want      rangeset.Set
+		}{
+			{"equal to a non-empty value prunes the null page", EqualPredicate{Column: columns[0], Value: BinaryValue([]byte("prod"))}, valuesPage},
+			{"in prunes the null page", InPredicate{Column: columns[0], Values: NewBinaryValueSet([]Value{BinaryValue([]byte("prod"))})}, valuesPage},
+			{"equal to an empty value keeps the null page", EqualPredicate{Column: columns[0], Value: BinaryValue(nil)}, everyPage},
+			{"equal to a nil value keeps the null page", EqualPredicate{Column: columns[0], Value: Value{}}, everyPage},
+			{"less than keeps the null page", LessThanPredicate{Column: columns[0], Value: BinaryValue([]byte("prod"))}, everyPage},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				r := NewRowReader(RowReaderOptions{Dataset: dset, ProjectedColumns: columns, Predicates: []Predicate{tc.predicate}})
+				t.Cleanup(func() { require.NoError(t, r.Close()) })
+				require.NoError(t, r.Open(t.Context()))
+
+				got, err := r.buildPredicateRanges(t.Context(), tc.predicate)
+				require.NoError(t, err)
+				require.Equal(t, tc.want, got)
+			})
+		}
+	})
+
+	t.Run("prunes the null page that a column builder writes for an equality", func(t *testing.T) {
+		builder, err := NewColumnBuilder("env", BuilderOptions{
+			PageMaxRowCount: 4,
+			Type:            ColumnType{Physical: datasetmd.PHYSICAL_TYPE_BINARY, Logical: "metadata"},
+			Compression:     datasetmd.COMPRESSION_TYPE_NONE,
+			Encoding:        datasetmd.ENCODING_TYPE_PLAIN,
+			Statistics:      StatisticsOptions{StoreRangeStats: true},
+		})
+		require.NoError(t, err)
+		for row := range 12 {
+			value := BinaryValue([]byte("prod"))
+			if row >= 4 && row < 8 {
+				value = Value{}
+			}
+			require.NoError(t, builder.Append(row, value))
+		}
+		dset, columns := memDatasetOf(t, builder)
+
+		pages, err := result.Collect(columns[0].ListPages(t.Context()))
+		require.NoError(t, err)
+		require.Len(t, pages, 3)
+		require.Equal(t, 0, pages[1].PageDesc().ValuesCount)
+
+		predicate := EqualPredicate{Column: columns[0], Value: BinaryValue([]byte("prod"))}
+		r := NewRowReader(RowReaderOptions{Dataset: dset, ProjectedColumns: columns, Predicates: []Predicate{predicate}})
+		t.Cleanup(func() { require.NoError(t, r.Close()) })
+		require.NoError(t, r.Open(t.Context()))
+
+		got, err := r.buildPredicateRanges(t.Context(), predicate)
+		require.NoError(t, err)
+		require.Equal(t, rangeset.From(rangeset.Range{Start: 0, End: 4}, rangeset.Range{Start: 8, End: 12}), got)
+	})
 }
 
 // buildMemDatasetWithStats creates a test dataset with only column and page stats.

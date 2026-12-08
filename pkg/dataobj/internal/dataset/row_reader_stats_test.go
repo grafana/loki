@@ -30,9 +30,9 @@ func (r *recordingStatsTracker) OnPagesDownloaded(int64, int64) {}
 
 // TestBuildColumnPredicateRanges_ReportsPageStats verifies that the stats
 // tracker receives the column's total page count and only the pages that
-// survive page-level pruning as relevant. Pages that lack min/max stats are
-// always relevant, so they are counted even when the predicate would otherwise
-// prune them.
+// survive page-level pruning as relevant. Pages that hold values but lack
+// min/max stats are always relevant, so they are counted even when the
+// predicate would otherwise prune them.
 func TestBuildColumnPredicateRanges_ReportsPageStats(t *testing.T) {
 	ctx := context.Background()
 	ds, cols := buildSingleColumnStatsDataset(t)
@@ -100,7 +100,7 @@ func TestBuildColumnPredicateRanges_NilStatsTracker(t *testing.T) {
 }
 
 // buildSingleColumnStatsDataset builds a one-column dataset with three pages:
-// two carry min/max stats and the middle page carries none.
+// two carry min/max stats and the middle page holds values but carries no stats.
 func buildSingleColumnStatsDataset(t *testing.T) (Dataset, []Column) {
 	t.Helper()
 
@@ -124,7 +124,8 @@ func buildSingleColumnStatsDataset(t *testing.T) (Dataset, []Column) {
 				},
 				{
 					Desc: PageDesc{
-						RowCount: 500, // 250 - 749, no stats
+						RowCount:    500, // 250 - 749, no stats
+						ValuesCount: 500,
 					},
 				},
 				{

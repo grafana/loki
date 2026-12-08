@@ -976,7 +976,8 @@ func simplifyNotPredicate(p NotPredicate) (Predicate, error) {
 }
 
 // buildColumnPredicateRanges returns the row ranges of the pages of column c
-// where p may be true. A page without statistics is always kept.
+// where p may be true. A page without statistics is kept, unless it holds only
+// nulls and p is an EqualPredicate or InPredicate that no null can pass.
 //
 // p must be an EqualPredicate, an InPredicate, or one of the four ordering
 // predicates. Any other type panics.
@@ -1025,6 +1026,15 @@ func (r *RowReader) buildColumnPredicateRanges(ctx context.Context, c Column, p 
 		if err != nil {
 			return rangeset.Set{}, fmt.Errorf("failed to read page stats: %w", err)
 		} else if minValue.IsNil() || maxValue.IsNil() {
+			// A page with no values holds only nulls, so writers leave its
+			// min/max unset. Without this check, a sparse column keeps every
+			// all-null page for an equality that no null can pass.
+			if pageInfo.ValuesCount == 0 && !nullMayPassEquality(p) {
+				region.Record(dataobj.StatDatasetPagesPruned.Observe(1))
+				prevPageIncluded = false
+				continue
+			}
+
 			// No stats, so we add the whole range.
 			ranges.Add(pageRange)
 			relevantPages++
@@ -1093,8 +1103,7 @@ func (r *RowReader) buildColumnPredicateRanges(ctx context.Context, c Column, p 
 		} else {
 			// Page-level stats were present and the predicate ruled out the page,
 			// so the page will not be downloaded for this predicate. Pages without
-			// stats short-circuit above (they are always included) and are not
-			// counted here.
+			// stats short-circuit above and are counted there if they are pruned.
 			region.Record(dataobj.StatDatasetPagesPruned.Observe(1))
 		}
 
@@ -1106,6 +1115,23 @@ func (r *RowReader) buildColumnPredicateRanges(ctx context.Context, c Column, p 
 	}
 
 	return ranges, nil
+}
+
+// nullMayPassEquality reports whether a null value can pass p. It follows the
+// row evaluation:
+//   - an EqualPredicate passes a null for a nil or empty binary value,
+//   - an InPredicate never passes a null.
+//
+// It reports true for every other predicate type, so callers keep the page.
+func nullMayPassEquality(p Predicate) bool {
+	switch p := p.(type) {
+	case EqualPredicate:
+		return p.Value.IsNil() || isEmptyBinary(p.Value)
+	case InPredicate:
+		return false
+	default:
+		return true
+	}
 }
 
 // isEmptyBinary reports whether v is a binary value of length zero. It reports

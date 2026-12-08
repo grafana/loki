@@ -15,8 +15,8 @@ var (
 	StatDatasetPagesTotal = xcap.NewStatisticInt64("dataobj.dataset.pages.total", xcap.AggregationTypeSum)
 
 	// StatDatasetPagesPruned counts pages that a task's [dataset.RowReader]
-	// eliminated using page-level metadata statistics (min/max) before any page
-	// data was downloaded.
+	// eliminated using page-level metadata (min/max, or a values count of zero)
+	// before any page data was downloaded.
 	//
 	// The counter is incremented per (page, leaf-predicate) rejection, so a
 	// page that is rejected by multiple predicates contributes more than once.
