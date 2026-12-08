@@ -4,12 +4,15 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"maps"
 	"math/rand" //#nosec G404 -- Test sampling is not security-sensitive. -- nosemgrep: math-random-used
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -19,6 +22,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/prometheus/common/model"
+	"github.com/prometheus/prometheus/model/labels"
 	"github.com/stretchr/testify/require"
 	"github.com/thanos-io/objstore"
 	"go.uber.org/atomic"
@@ -140,6 +144,83 @@ func TestRunVerificationCycle_UnsupportedQuery(t *testing.T) {
 	require.Equal(t, skipQueryUnsupported, report.SkippedReason)
 }
 
+func TestRunVerificationCycle_ExtractedLabelDisablesJSON(t *testing.T) {
+	base := time.Date(2026, 2, 26, 10, 0, 0, 0, time.UTC)
+	ts := base.Add(time.Minute)
+	line := `{"message":"needle123","level":"debug"}`
+
+	// Both streams have three labels, so a seed picks the same query type on
+	// either server.
+	plain := newJSONTestLokiServer(t, map[string]string{"job": "api", "level": "info", "pod": "api-0"}, ts, line)
+	extracted := newJSONTestLokiServer(t, map[string]string{"job": "api", "level": "info", "level_extracted": "original"}, ts, line)
+
+	jsonSeeds := 0
+	for seed := int64(0); seed < 50; seed++ {
+		report := runSeededCycle(t, plain.URL, base, seed, nil)
+		if report.HintQueryType != string(hintQueryTypeJSONLabelFilter) {
+			continue
+		}
+		jsonSeeds++
+		require.True(t, strings.HasSuffix(report.HintQuery, ` | json | message="needle123"`), report.HintQuery)
+
+		report = runSeededCycle(t, extracted.URL, base, seed, nil)
+		require.Equal(t, string(hintQueryTypeLineFilter), report.HintQueryType, "seed %d", seed)
+		require.NotContains(t, report.HintQuery, "| json")
+	}
+	require.NotZero(t, jsonSeeds, "expected some seeds to pick json_label_filter")
+}
+
+func TestRunVerificationCycle_JSONChecksDocumentShards(t *testing.T) {
+	base := time.Date(2026, 2, 26, 10, 0, 0, 0, time.UTC)
+	ts := base.Add(time.Minute)
+	stream := map[string]string{"job": "api", "level": "info", "pod": "api-0"}
+	loki := newJSONTestLokiServer(t, stream, ts, `{"message":"needle123","level":"debug"}`)
+
+	fp, _ := logline.StreamFingerprint(labels.FromMap(stream), nil)
+	shard := logline.DocumentShard(fp, 5)
+	shardRanges := func(shard uint32) []hintprovider.HintTimeRange {
+		return []hintprovider.HintTimeRange{{
+			Start: ts.Add(-time.Second), End: ts.Add(time.Second), DocumentShard: shard, DocumentShardBits: 5,
+		}}
+	}
+
+	seed := int64(0)
+	for ; seed < 50; seed++ {
+		if runSeededCycle(t, loki.URL, base, seed, nil).HintQueryType == string(hintQueryTypeJSONLabelFilter) {
+			break
+		}
+	}
+	require.Less(t, seed, int64(50), "expected a seed to pick json_label_filter")
+
+	report := runSeededCycle(t, loki.URL, base, seed, shardRanges(shard))
+	require.Equal(t, string(hintQueryTypeJSONLabelFilter), report.HintQueryType)
+	require.True(t, report.Correct)
+	require.Zero(t, report.FalseNegatives)
+
+	report = runSeededCycle(t, loki.URL, base, seed, shardRanges(shard^1))
+	require.Equal(t, string(hintQueryTypeJSONLabelFilter), report.HintQueryType)
+	require.False(t, report.Correct, "a range of another document shard misses the stream")
+	require.Equal(t, 1, report.FalseNegatives)
+}
+
+func TestHasLabelNameWithExtractedSuffix(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		names []string
+		want  bool
+	}{
+		{name: "no names"},
+		{name: "plain names", names: []string{"job", "level"}},
+		{name: "renamed key", names: []string{"job", "level_extracted"}, want: true},
+		{name: "renamed nested key", names: []string{"a_b_extracted"}, want: true},
+		{name: "suffix without separator", names: []string{"extracted", "unextracted"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require.Equal(t, tc.want, hasLabelNameWithExtractedSuffix(tc.names))
+		})
+	}
+}
+
 func TestPickNeedle(t *testing.T) {
 	entries := []logproto.Entry{
 		{Line: "stable token hellohello"},
@@ -249,7 +330,7 @@ func TestPickHintQuery_ShortValueUsesLineFilter(t *testing.T) {
 	logs := []queryEntry{{Entry: logproto.Entry{Line: "request trace=9fA81cD2Ef0077aa completed"}}}
 	start, end := usableMetricPickRange(svc)
 	for i := 0; i < 20; i++ {
-		h, ok := svc.pickHintQuery(`{job="api"}`, "job", "api", logs, start, end)
+		h, ok := svc.pickHintQuery(`{job="api"}`, "job", "api", logs, start, end, false)
 		require.True(t, ok)
 		require.NotNil(t, h.expr)
 		require.Equal(t, "9fA81cD2Ef0077aa", h.needle)
@@ -280,7 +361,7 @@ func TestPickHintQuery_LongValueCanUseLabelFilter(t *testing.T) {
 		svc.rand = rand.New(rand.NewSource(seed))
 		svc.randMu.Unlock()
 
-		h, ok := svc.pickHintQuery(`{job="checkout-service"}`, "job", value, logs, start, end)
+		h, ok := svc.pickHintQuery(`{job="checkout-service"}`, "job", value, logs, start, end, false)
 		require.True(t, ok)
 		require.NotNil(t, h.expr)
 		switch h.queryType {
@@ -330,7 +411,7 @@ func TestPickHintQuery_FiveWayWhenAllEligible(t *testing.T) {
 		svc.rand = rand.New(rand.NewSource(seed))
 		svc.randMu.Unlock()
 
-		h, ok := svc.pickHintQuery(`{job="checkout-service"}`, "job", streamValue, logs, start, end)
+		h, ok := svc.pickHintQuery(`{job="checkout-service"}`, "job", streamValue, logs, start, end, false)
 		require.True(t, ok)
 		require.NotNil(t, h.expr)
 		switch h.queryType {
@@ -380,7 +461,7 @@ func TestPickHintQuery_CanUseJSONLabelFilter(t *testing.T) {
 		svc.rand = rand.New(rand.NewSource(seed))
 		svc.randMu.Unlock()
 
-		h, ok := svc.pickHintQuery(`{job="api"}`, "job", "api", logs, start, end)
+		h, ok := svc.pickHintQuery(`{job="api"}`, "job", "api", logs, start, end, false)
 		require.True(t, ok)
 		require.NotNil(t, h.expr)
 		switch h.queryType {
@@ -424,7 +505,7 @@ func TestPickHintQuery_CanUseStructuredMetadata(t *testing.T) {
 		svc.rand = rand.New(rand.NewSource(seed))
 		svc.randMu.Unlock()
 
-		h, ok := svc.pickHintQuery(`{job="api"}`, "job", "api", logs, start, end)
+		h, ok := svc.pickHintQuery(`{job="api"}`, "job", "api", logs, start, end, false)
 		require.True(t, ok)
 		require.NotNil(t, h.expr)
 		switch h.queryType {
@@ -474,7 +555,7 @@ func TestPickHintQuery_IneligibleSMFallsBackToLineNotLabel(t *testing.T) {
 		svc.rand = rand.New(rand.NewSource(seed))
 		svc.randMu.Unlock()
 
-		h, ok := svc.pickHintQuery(`{job="checkout-service"}`, "job", streamValue, logs, start, end)
+		h, ok := svc.pickHintQuery(`{job="checkout-service"}`, "job", streamValue, logs, start, end, false)
 		require.True(t, ok)
 		require.Equal(t, hintQueryTypeLineFilter, h.queryType,
 			"SM-first with ineligible SM must fall back to line_filter, not label_filter")
@@ -627,7 +708,7 @@ func TestPickHintQuery_MetricWindow(t *testing.T) {
 				Timestamp: tc.needleTs,
 				Line:      "request trace=" + needle + " completed",
 			}}}
-			h, ok := svc.pickHintQuery(`{job="api"}`, "job", "api", logs, tc.start, tc.end)
+			h, ok := svc.pickHintQuery(`{job="api"}`, "job", "api", logs, tc.start, tc.end, false)
 			require.True(t, ok)
 			require.Equal(t, needle, h.needle)
 			if tc.wantMetric {
@@ -1186,6 +1267,65 @@ func newTestLokiServer(t *testing.T, witnessTS time.Time, needle string) *httpte
 			return
 		}
 	}))
+}
+
+// newJSONTestLokiServer serves one stream with one line at ts. /labels returns
+// sorted names so a fixed seed picks the same label across runs.
+func newJSONTestLokiServer(t *testing.T, stream map[string]string, ts time.Time, line string) *httptest.Server {
+	t.Helper()
+
+	writeEnvelope := func(w http.ResponseWriter, data any) {
+		w.Header().Set("Content-Type", "application/json")
+		require.NoError(t, json.NewEncoder(w).Encode(map[string]any{
+			"status": "success",
+			"data":   data,
+		}))
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		require.Equal(t, "test-tenant", r.Header.Get("X-Scope-OrgID"))
+
+		switch {
+		case r.URL.Path == "/loki/api/v1/labels":
+			writeEnvelope(w, slices.Sorted(maps.Keys(stream)))
+		case strings.HasPrefix(r.URL.Path, "/loki/api/v1/label/") && strings.HasSuffix(r.URL.Path, "/values"):
+			name := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/loki/api/v1/label/"), "/values")
+			writeEnvelope(w, []string{stream[name]})
+		case r.URL.Path == "/loki/api/v1/query_range":
+			if r.URL.Query().Get("step") != "" {
+				writeEnvelope(w, map[string]any{"resultType": "matrix", "result": []any{}})
+				return
+			}
+			startNS, err := strconv.ParseInt(r.URL.Query().Get("start"), 10, 64)
+			require.NoError(t, err)
+			endNS, err := strconv.ParseInt(r.URL.Query().Get("end"), 10, 64)
+			require.NoError(t, err)
+
+			result := []map[string]any{}
+			if ts.UnixNano() >= startNS && ts.UnixNano() <= endNS {
+				result = append(result, map[string]any{
+					"stream": stream,
+					"values": [][]string{{strconv.FormatInt(ts.UnixNano(), 10), line}},
+				})
+			}
+			writeEnvelope(w, map[string]any{"resultType": "streams", "result": result})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+func runSeededCycle(t *testing.T, endpoint string, base time.Time, seed int64, ranges []hintprovider.HintTimeRange) CycleReport {
+	t.Helper()
+	svc := newTestService(t, newTestStore(t), endpoint, base)
+	svc.hintProvider = staticHintProvider{hints: &hintprovider.Hints{TimeRanges: ranges}}
+	svc.rand = rand.New(rand.NewSource(seed)) //#nosec G404 -- Test sampling is not security-sensitive. -- nosemgrep: math-random-used
+	report, err := svc.runVerificationCycle(context.Background())
+	require.NoError(t, err)
+	require.Empty(t, report.SkippedReason)
+	return report
 }
 
 func TestPickRandomRange_ClampsToMaxLookback(t *testing.T) {

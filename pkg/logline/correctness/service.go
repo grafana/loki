@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"reflect"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -26,6 +27,7 @@ import (
 	lokiclient "github.com/grafana/loki/v3/pkg/logcli/client"
 	"github.com/grafana/loki/v3/pkg/loghttp"
 	"github.com/grafana/loki/v3/pkg/logproto"
+	logqllog "github.com/grafana/loki/v3/pkg/logql/log"
 	logqlstats "github.com/grafana/loki/v3/pkg/logql/model/stats"
 	"github.com/grafana/loki/v3/pkg/logql/syntax"
 	"github.com/grafana/loki/v3/pkg/util/httpreq"
@@ -275,7 +277,7 @@ func (s *Service) runVerificationCycle(ctx context.Context) (CycleReport, error)
 		"range_end", rangeEnd,
 	)
 
-	label, value, err := s.pickRandomLabelValue(ctx, rangeStart, rangeEnd)
+	label, value, hasConflictingLabelName, err := s.pickRandomLabelValue(ctx, rangeStart, rangeEnd)
 	if err != nil {
 		if reason, ok := skipReasonFromErr(err); ok {
 			report.SkippedReason = reason
@@ -321,7 +323,7 @@ func (s *Service) runVerificationCycle(ctx context.Context) (CycleReport, error)
 		return report, nil
 	}
 
-	hq, ok := s.pickHintQuery(selector, label, value, logs, rangeStart, rangeEnd)
+	hq, ok := s.pickHintQuery(selector, label, value, logs, rangeStart, rangeEnd, hasConflictingLabelName)
 	if !ok {
 		report.SkippedReason = skipNoNeedle
 		s.recordSkipped(skipNoNeedle)
@@ -632,31 +634,34 @@ func (s *Service) pickRandomRange(now time.Time) (time.Time, time.Time, string) 
 	return start, end, ""
 }
 
-func (s *Service) pickRandomLabelValue(ctx context.Context, start, end time.Time) (string, string, error) {
+// pickRandomLabelValue picks a stream label and value in [start, end]. The bool
+// is hasLabelNameWithExtractedSuffix for the label names in that range.
+func (s *Service) pickRandomLabelValue(ctx context.Context, start, end time.Time) (string, string, bool, error) {
 	labels, _, err := s.fetchLabels(ctx, start, end)
 	if err != nil {
-		return "", "", err
+		return "", "", false, err
 	}
+	hasConflictingLabelName := hasLabelNameWithExtractedSuffix(labels)
 
 	labels = filterQueryableLabels(labels)
 	if len(labels) == 0 {
-		return "", "", skipErr(skipNoLabels)
+		return "", "", hasConflictingLabelName, skipErr(skipNoLabels)
 	}
 
 	s.shuffleStrings(labels)
 	for _, label := range labels {
 		values, _, valuesErr := s.fetchLabelValues(ctx, label, start, end)
 		if valuesErr != nil {
-			return "", "", valuesErr
+			return "", "", hasConflictingLabelName, valuesErr
 		}
 		if len(values) == 0 {
 			continue
 		}
 		value := values[s.randIntn(len(values))]
-		return label, value, nil
+		return label, value, hasConflictingLabelName, nil
 	}
 
-	return "", "", skipErr(skipNoLabelValues)
+	return "", "", hasConflictingLabelName, skipErr(skipNoLabelValues)
 }
 
 func (s *Service) fetchLabels(ctx context.Context, start, end time.Time) ([]string, string, error) {
@@ -1005,6 +1010,20 @@ func usableHintValue(value string, ngramLength int) bool {
 	return len(value) >= ngramLength
 }
 
+const extractedLabelFallbackReason = "stream label name ends in " + logqllog.DuplicateSuffix
+
+// hasLabelNameWithExtractedSuffix reports whether any name ends in
+// logqllog.DuplicateSuffix. `| json` renames a key that clashes with a stream
+// or structured metadata label to <key>_extracted without checking whether it
+// is taken, so it can overwrite an existing stream label. The categorized
+// response then omits that label from the stream labels, so verifyHints hashes
+// a different stream than the builder indexed.
+func hasLabelNameWithExtractedSuffix(names []string) bool {
+	return slices.ContainsFunc(names, func(name string) bool {
+		return strings.HasSuffix(name, logqllog.DuplicateSuffix)
+	})
+}
+
 func filterQueryableLabels(labels []string) []string {
 	if len(labels) == 0 {
 		return nil
@@ -1087,6 +1106,7 @@ func (s *Service) pickHintQuery(
 	selector, label, value string,
 	logs []queryEntry,
 	start, end time.Time,
+	hasConflictingLabelName bool,
 ) (hintQuery, bool) {
 	switch s.randIntn(5) {
 	case 0:
@@ -1098,7 +1118,13 @@ func (s *Service) pickHintQuery(
 			return hq, true
 		}
 	case 2:
-		if hq, ok := s.tryJSONLabelFilterHintQuery(selector, logs); ok {
+		if hasConflictingLabelName {
+			level.Info(s.logger).Log(
+				"msg", "json hint query disabled; falling back to line filter",
+				"reason", extractedLabelFallbackReason,
+				"selector", selector,
+			)
+		} else if hq, ok := s.tryJSONLabelFilterHintQuery(selector, logs); ok {
 			return hq, true
 		}
 	case 3:
