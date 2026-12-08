@@ -88,11 +88,13 @@ func (q *MultiTenantQuerier) SelectLogs(ctx context.Context, params logql.Select
 	for id := range matchedTenants {
 		singleContext := user.InjectOrgID(ctx, id)
 
-		tenantParams := params
-
+		// Give each tenant its own copy of the request. The querier narrows the request's time
+		// range for its tenant, and the next tenant must still query the whole range.
+		tenantReq := *params.QueryRequest
 		if tenantChunkOverrides, ok := storeOverridesByTenant[id]; ok {
-			tenantParams = tenantParams.WithStoreChunks(&logproto.ChunkRefGroup{Refs: tenantChunkOverrides})
+			tenantReq.StoreChunks = &logproto.ChunkRefGroup{Refs: tenantChunkOverrides}
 		}
+		tenantParams := logql.SelectLogParams{QueryRequest: &tenantReq}
 
 		iter, err := q.Querier.SelectLogs(singleContext, tenantParams)
 		if err != nil {
@@ -151,11 +153,13 @@ func (q *MultiTenantQuerier) SelectSamples(ctx context.Context, params logql.Sel
 
 	for id := range matchedTenants {
 		singleContext := user.InjectOrgID(ctx, id)
-		tenantParams := params
-
+		// Give each tenant its own copy of the request. The querier narrows the request's time
+		// range for its tenant, and the next tenant must still query the whole range.
+		tenantReq := *params.SampleQueryRequest
 		if tenantChunkOverrides, ok := storeOverridesByTenant[id]; ok {
-			tenantParams = tenantParams.WithStoreChunks(&logproto.ChunkRefGroup{Refs: tenantChunkOverrides})
+			tenantReq.StoreChunks = &logproto.ChunkRefGroup{Refs: tenantChunkOverrides}
 		}
+		tenantParams := logql.SelectSampleParams{SampleQueryRequest: &tenantReq}
 
 		tenantIter, err := q.Querier.SelectSamples(singleContext, tenantParams)
 		if err != nil {

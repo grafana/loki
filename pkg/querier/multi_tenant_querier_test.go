@@ -3,9 +3,11 @@ package querier
 import (
 	"context"
 	"fmt"
+	"io"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 	"unicode"
@@ -23,6 +25,7 @@ import (
 	"github.com/grafana/loki/v3/pkg/logql"
 	"github.com/grafana/loki/v3/pkg/logql/syntax"
 	"github.com/grafana/loki/v3/pkg/querier/testutil"
+	"github.com/grafana/loki/v3/pkg/validation"
 )
 
 func TestMultiTenantQuerier_SelectLogs(t *testing.T) {
@@ -1106,6 +1109,130 @@ func TestMultiTenantQuerierPatterns(t *testing.T) {
 			}
 			for _, expectedPattern := range tc.expectedPatterns {
 				require.True(t, foundPatterns[expectedPattern], "Expected pattern %s not found", expectedPattern)
+			}
+		})
+	}
+}
+
+type queriedRange struct {
+	start, end time.Time
+}
+
+type queriedRangesByTenant struct {
+	mu              sync.Mutex
+	ingester, store map[string][]queriedRange
+}
+
+func (r *queriedRangesByTenant) record(ctx context.Context, t *testing.T, into map[string][]queriedRange, start, end time.Time) {
+	id, err := user.ExtractOrgID(ctx)
+	require.NoError(t, err)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	into[id] = append(into[id], queriedRange{start: start, end: end})
+}
+
+// newMultiTenantQuerierSplittingIngestersAndStore returns a MultiTenantQuerier that queries the
+// ingesters for the last hour and the store for anything older, and records the time ranges each
+// tenant queries.
+func newMultiTenantQuerierSplittingIngestersAndStore(t *testing.T) (*MultiTenantQuerier, *queriedRangesByTenant) {
+	ranges := &queriedRangesByTenant{ingester: map[string][]queriedRange{}, store: map[string][]queriedRange{}}
+
+	logsClient := newQueryClientMock()
+	logsClient.On("Recv").Return(nil, io.EOF)
+	samplesClient := newQuerySampleClientMock()
+	samplesClient.On("Recv").Return(nil, io.EOF)
+	ingesterClient := newQuerierClientMock()
+	ingesterClient.On("Query", mock.Anything, mock.Anything, mock.Anything).Run(func(args mock.Arguments) {
+		req := args.Get(1).(*logproto.QueryRequest)
+		ranges.record(args.Get(0).(context.Context), t, ranges.ingester, req.Start, req.End)
+	}).Return(logsClient, nil)
+	ingesterClient.On("QuerySample", mock.Anything, mock.Anything, mock.Anything).Run(func(args mock.Arguments) {
+		req := args.Get(1).(*logproto.SampleQueryRequest)
+		ranges.record(args.Get(0).(context.Context), t, ranges.ingester, req.Start, req.End)
+	}).Return(samplesClient, nil)
+
+	store := newStoreMock()
+	store.On("SelectLogs", mock.Anything, mock.Anything).Run(func(args mock.Arguments) {
+		req := args.Get(1).(logql.SelectLogParams)
+		ranges.record(args.Get(0).(context.Context), t, ranges.store, req.Start, req.End)
+	}).Return(iter.NoopEntryIterator, nil)
+	store.On("SelectSamples", mock.Anything, mock.Anything).Run(func(args mock.Arguments) {
+		req := args.Get(1).(logql.SelectSampleParams)
+		ranges.record(args.Get(0).(context.Context), t, ranges.store, req.Start, req.End)
+	}).Return(iter.NoopSampleIterator, nil)
+
+	cfg := mockQuerierConfig()
+	cfg.QueryIngestersWithin = 3 * time.Hour
+	cfg.IngesterQueryStoreMaxLookback = time.Hour
+
+	limits, err := validation.NewOverrides(defaultLimitsTestConfig(), nil)
+	require.NoError(t, err)
+
+	q, err := newQuerier(
+		cfg,
+		mockIngesterClientConfig(),
+		newIngesterClientMockFactory(ingesterClient),
+		mockReadRingWithOneActiveIngester(),
+		&mockDeleteGettter{}, store, limits)
+	require.NoError(t, err)
+	return NewMultiTenantQuerier(q, log.NewNopLogger()), ranges
+}
+
+func TestMultiTenantQuerier_EveryTenantQueriesFullRange(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		selector string
+		query    func(ctx context.Context, q *MultiTenantQuerier, selector string, start, end time.Time) (interface{ Close() error }, error)
+	}{
+		{
+			name:     "logs",
+			selector: `{type="test"}`,
+			query: func(ctx context.Context, q *MultiTenantQuerier, selector string, start, end time.Time) (interface{ Close() error }, error) {
+				return q.SelectLogs(ctx, logql.SelectLogParams{QueryRequest: &logproto.QueryRequest{
+					Selector:  selector,
+					Limit:     10,
+					Start:     start,
+					End:       end,
+					Direction: logproto.FORWARD,
+					Plan:      testutil.MustPlan(selector),
+				}})
+			},
+		},
+		{
+			name:     "samples",
+			selector: `count_over_time({type="test"}[1m])`,
+			query: func(ctx context.Context, q *MultiTenantQuerier, selector string, start, end time.Time) (interface{ Close() error }, error) {
+				return q.SelectSamples(ctx, logql.SelectSampleParams{SampleQueryRequest: &logproto.SampleQueryRequest{
+					Selector: selector,
+					Start:    start,
+					End:      end,
+					Plan:     testutil.MustPlan(selector),
+					Order:    logproto.SAMPLE_ORDER_BY_TIMESTAMP,
+				}})
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			q, ranges := newMultiTenantQuerierSplittingIngestersAndStore(t)
+
+			end := time.Now()
+			start := end.Add(-2 * time.Hour)
+			tenants := []string{"tenant-a", "tenant-b"}
+			ctx := user.InjectOrgID(context.Background(), strings.Join(tenants, "|"))
+
+			it, err := tc.query(ctx, q, tc.selector, start, end)
+			require.NoError(t, err)
+			require.NoError(t, it.Close())
+
+			// Every tenant queries the store from the start of the range up to the split point,
+			// and the ingesters from the split point to the end of the range.
+			for _, tenant := range tenants {
+				store, ingester := ranges.store[tenant], ranges.ingester[tenant]
+				require.Len(t, store, 1, "store requests of %s", tenant)
+				require.Len(t, ingester, 1, "ingester requests of %s", tenant)
+				require.Equal(t, start, store[0].start, "store request of %s", tenant)
+				require.Equal(t, store[0].end, ingester[0].start, "split point of %s", tenant)
+				require.Equal(t, end, ingester[0].end, "ingester request of %s", tenant)
 			}
 		})
 	}
