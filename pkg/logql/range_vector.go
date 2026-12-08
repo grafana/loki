@@ -153,7 +153,13 @@ func (r *batchRangeVectorIterator) Next() bool {
 	return r.err == nil
 }
 
+// Close releases the series the iterator reserved, so the query counter reflects what is held now,
+// and drops the samples it buffered. Calling it again releases nothing more.
 func (r *batchRangeVectorIterator) Close() error {
+	r.limits.counter.Release(len(r.metrics))
+	clear(r.metrics)
+	clear(r.window)
+	r.at = nil
 	return r.iter.Close()
 }
 
@@ -215,6 +221,9 @@ func (r *batchRangeVectorIterator) load(start, end int64) {
 				metric, err = syntax.ParseMetric(lbs)
 				if err != nil {
 					r.err = fmt.Errorf("failed to parse metric %q: %w", lbs, err)
+					return
+				}
+				if r.err = r.limits.counter.Reserve(1); r.err != nil {
 					return
 				}
 				r.metrics[lbs] = metric
