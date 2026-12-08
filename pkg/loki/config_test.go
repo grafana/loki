@@ -86,6 +86,72 @@ func TestCrossComponentValidation(t *testing.T) {
 				c.DataObj.MetadataCache.Cache = cache.NewMockCache()
 			},
 		},
+		{
+			desc: "dataobj-metastore-gateway target with data objects disabled",
+			setup: func(c *Config) {
+				c.Target = []string{DataObjMetastoreGateway}
+			},
+			err: "CONFIG ERROR: the dataobj-metastore-gateway target needs -dataobj.enabled",
+		},
+		{
+			desc: "dataobj-metastore-gateway target with data objects enabled",
+			setup: func(c *Config) {
+				c.Target = []string{DataObjMetastoreGateway}
+				c.DataObj.Enabled = true
+				c.DataObj.MetastoreGateway.Ring.InstanceID = "gateway-0"
+			},
+		},
+		{
+			desc: "dataobj-metastore-gateway target with an instance ID that does not end with a number",
+			setup: func(c *Config) {
+				c.Target = []string{DataObjMetastoreGateway}
+				c.DataObj.Enabled = true
+				c.DataObj.MetastoreGateway.Ring.InstanceID = "gateway"
+			},
+			err: `CONFIG ERROR: invalid dataobj metastore gateway config: -dataobj.metastore-gateway.ring.instance-id "gateway" must end with a dash and a number, for example gateway-0`,
+		},
+		{
+			desc: "target other than dataobj-metastore-gateway with an instance ID that does not end with a number",
+			setup: func(c *Config) {
+				c.Target = []string{Querier}
+				c.DataObj.Enabled = true
+				c.DataObj.MetastoreGateway.Ring.InstanceID = "querier"
+			},
+		},
+		{
+			desc: "dataobj-metastore-gateway target with a heartbeat timeout of 0",
+			setup: func(c *Config) {
+				c.Target = []string{DataObjMetastoreGateway}
+				c.DataObj.Enabled = true
+				c.DataObj.MetastoreGateway.Ring.InstanceID = "gateway-0"
+				c.DataObj.MetastoreGateway.Ring.HeartbeatTimeout = 0
+			},
+			err: "CONFIG ERROR: invalid dataobj metastore gateway config: -dataobj.metastore-gateway.ring.heartbeat-timeout must be greater than 0",
+		},
+		{
+			desc: "dataobj-metastore-gateway target with zone awareness and no instance zone",
+			setup: func(c *Config) {
+				c.Target = []string{DataObjMetastoreGateway}
+				c.DataObj.Enabled = true
+				c.DataObj.MetastoreGateway.Ring.InstanceID = "gateway-0"
+				c.DataObj.MetastoreGateway.Ring.ZoneAwarenessEnabled = true
+			},
+			err: "CONFIG ERROR: invalid dataobj metastore gateway config: -dataobj.metastore-gateway.ring.instance-availability-zone is required when -dataobj.metastore-gateway.ring.zone-awareness-enabled is true",
+		},
+		{
+			desc: "target other than dataobj-metastore-gateway with zone awareness and no instance zone",
+			setup: func(c *Config) {
+				c.Target = []string{Querier}
+				c.DataObj.Enabled = true
+				c.DataObj.MetastoreGateway.Ring.ZoneAwarenessEnabled = true
+			},
+		},
+		{
+			desc: "target other than dataobj-metastore-gateway with data objects disabled",
+			setup: func(c *Config) {
+				c.Target = []string{Querier}
+			},
+		},
 	} {
 		cfg := &Config{
 			Ingester: ingester.Config{

@@ -12,6 +12,7 @@ import (
 	v2 "github.com/grafana/loki/v3/pkg/dataobj/compaction/v2"
 	"github.com/grafana/loki/v3/pkg/dataobj/deletion"
 	"github.com/grafana/loki/v3/pkg/engine/internal/planner/physical"
+	"github.com/grafana/loki/v3/pkg/xcap"
 )
 
 // executeDeletionSweep returns a pipeline that sweeps the tenant of node when
@@ -26,6 +27,7 @@ func (c *Context) executeDeletionSweep(node *physical.DeletionSweep) Pipeline {
 	return newLazyPipeline(func(ctx context.Context) Pipeline {
 		artifact, err := c.doDeletionSweep(ctx, node)
 		if err != nil {
+			level.Error(c.logger).Log("msg", "deletion sweep failed", "tenant", node.Tenant, "err", err)
 			return errorPipeline(ctx, err)
 		}
 		rec, err := v2.EncodeResultArtifacts(memory.DefaultAllocator, []v2.ResultArtifact{*artifact})
@@ -57,6 +59,13 @@ func (c *Context) doDeletionSweep(ctx context.Context, node *physical.DeletionSw
 	if err != nil {
 		return nil, err
 	}
+
+	// The sweep opens a reader for every section of every index object of the
+	// tenant, and each reader starts Regions. The task Capture would hold all
+	// of them until the sweep ends. Without the Capture, the sweep records its
+	// statistics in the Region of ctx. The task summary and the worker
+	// counters still read the totals, but not the statistics of each reader.
+	ctx = xcap.ContextWithoutCapture(ctx)
 	logger := log.With(c.logger, "tenant", node.Tenant)
 	start := time.Now()
 	result, err := sweeper.Sweep(ctx, node.Tenant, start)

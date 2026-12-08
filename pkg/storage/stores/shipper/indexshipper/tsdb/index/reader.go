@@ -50,6 +50,11 @@ type Reader interface {
 	// The caller owns the returned scan and must Close it.
 	NewSeriesScan() SeriesScan
 
+	// NewOrderedChunkScan opens a scan over immutable, fingerprint-ordered
+	// series records. The scan must remain readable after the file is removed
+	// from the cache. The caller must Close it before closing the reader.
+	NewOrderedChunkScan() (*OrderedChunkScan, error)
+
 	// Size returns the size of the underlying index in bytes.
 	Size() int64
 
@@ -79,7 +84,8 @@ type SeriesScan interface {
 
 	// ChunkStats returns aggregated chunk statistics for the series
 	// identified by id. lbls follows the same ownership rule as Series.
-	ChunkStats(id storage.SeriesRef, from, through int64, lbls *labels.Labels, by map[string]struct{}) (uint64, ChunkStats, error)
+	// If filter is not nil, only the chunks it includes are counted.
+	ChunkStats(id storage.SeriesRef, from, through int64, lbls *labels.Labels, by map[string]struct{}, filter ChunkFilter) (uint64, ChunkStats, error)
 
 	// LabelValueFor returns the value of the given label name for the series
 	// referred to by id.

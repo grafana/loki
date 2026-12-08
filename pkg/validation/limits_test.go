@@ -1244,16 +1244,28 @@ func TestOverrides_DataObjMaxBytesPerShard(t *testing.T) {
 	})
 }
 
-func TestDataObjCompaction_DefaultsFalse(t *testing.T) {
-	var defaults Limits
-	defaults.RegisterFlags(flag.NewFlagSet("test", flag.PanicOnError))
+func TestDataObjCompaction_CompactionEnabled(t *testing.T) {
+	t.Run("returns false by default", func(t *testing.T) {
+		var defaults Limits
+		defaults.RegisterFlags(flag.NewFlagSet("test", flag.PanicOnError))
 
-	ov, err := NewOverrides(defaults, nil)
-	require.NoError(t, err)
+		ov, err := NewOverrides(defaults, nil)
+		require.NoError(t, err)
+		require.False(t, ov.CompactionEnabled("tenant-a"))
+	})
 
-	runIndex, runLog := ov.CompactionPhases("tenant-29")
-	require.False(t, runIndex)
-	require.False(t, runLog)
+	t.Run("returns the tenant override parsed from YAML and the default for other tenants", func(t *testing.T) {
+		var defaults Limits
+		defaults.RegisterFlags(flag.NewFlagSet("test", flag.PanicOnError))
+
+		var tenant Limits
+		require.NoError(t, yaml.Unmarshal([]byte("dataobj_compaction_enabled: true"), &tenant))
+		ov, err := NewOverrides(defaults, newMockTenantLimits(map[string]*Limits{"tenant-a": &tenant}))
+		require.NoError(t, err)
+
+		require.True(t, ov.CompactionEnabled("tenant-a"))
+		require.False(t, ov.CompactionEnabled("tenant-b"))
+	})
 }
 
 func TestDataObjCompaction_MaxLogsRunSizeUncompressedBytes(t *testing.T) {
@@ -1278,72 +1290,6 @@ func TestDataObjCompaction_MaxLogsRunSizeUncompressedBytes(t *testing.T) {
 		require.Equal(t, uint64(1<<40), ov.MaxLogsRunSizeUncompressedBytes("tenant-a"))
 		require.Equal(t, uint64(8<<40), ov.MaxLogsRunSizeUncompressedBytes("tenant-b"))
 	})
-}
-
-func TestDataObjCompaction_IndexOnlyOverride(t *testing.T) {
-	var defaults Limits
-	defaults.RegisterFlags(flag.NewFlagSet("test", flag.PanicOnError))
-
-	tenantLimits := map[string]*Limits{
-		"tenant-29": {DataObjIndexCompactionEnabled: true},
-	}
-	ov, err := NewOverrides(defaults, newMockTenantLimits(tenantLimits))
-	require.NoError(t, err)
-
-	runIndex, runLog := ov.CompactionPhases("tenant-29")
-	require.True(t, runIndex, "index compaction runs")
-	require.False(t, runLog, "log compaction does not run when only index is enabled")
-
-	runIndex, runLog = ov.CompactionPhases("tenant-1")
-	require.False(t, runIndex)
-	require.False(t, runLog)
-}
-
-func TestDataObjCompaction_LogImpliesIndex(t *testing.T) {
-	var defaults Limits
-	defaults.RegisterFlags(flag.NewFlagSet("test", flag.PanicOnError))
-
-	tenantLimits := map[string]*Limits{
-		"tenant-29": {
-			DataObjIndexCompactionEnabled: true,
-			DataObjLogCompactionEnabled:   true,
-		},
-	}
-	ov, err := NewOverrides(defaults, newMockTenantLimits(tenantLimits))
-	require.NoError(t, err)
-
-	runIndex, runLog := ov.CompactionPhases("tenant-29")
-	require.True(t, runIndex, "log compaction implies index compaction")
-	require.True(t, runLog, "log compaction runs")
-}
-
-func TestDataObjCompaction_ValidateRejectsLogWithoutIndex(t *testing.T) {
-	var l Limits
-	l.RegisterFlags(flag.NewFlagSet("test", flag.PanicOnError))
-	l.DataObjLogCompactionEnabled = true
-	l.DataObjIndexCompactionEnabled = false
-	require.ErrorIs(t, l.Validate(), errLogCompactionRequiresIndex)
-}
-
-func TestDataObjCompaction_ValidateAcceptsValidCombinations(t *testing.T) {
-	// Build from RegisterFlags defaults so the other required Validate() fields
-	// (TSDBMaxBytesPerShard, etc.) are
-	// already satisfied; toggle only the two compaction booleans.
-	combos := []struct{ index, log bool }{
-		{false, false},
-		{true, false},
-		{true, true},
-	}
-	for _, c := range combos {
-		t.Run(fmt.Sprintf("index=%v_log=%v", c.index, c.log), func(t *testing.T) {
-			var l Limits
-			l.RegisterFlags(flag.NewFlagSet("test", flag.PanicOnError))
-			l.DataObjIndexCompactionEnabled = c.index
-			l.DataObjLogCompactionEnabled = c.log
-			require.NotErrorIs(t, l.Validate(), errLogCompactionRequiresIndex,
-				"index=%v log=%v is a valid combination", c.index, c.log)
-		})
-	}
 }
 
 func TestOverrides_SortSchemaLabelsDefault(t *testing.T) {
@@ -1442,17 +1388,20 @@ func Test_LoglineQueryLimits(t *testing.T) {
 	require.NoError(t, yaml.Unmarshal([]byte(`
 logline_query_mode: live
 logline_query_min_query_bytes_for_index: 0
+logline_query_group_planning: true
 `), &tenant))
 	overrides, err := NewOverrides(defaults, newMockTenantLimits(map[string]*Limits{"live-tenant": &tenant}))
 	require.NoError(t, err)
 
 	require.Equal(t, "live", overrides.LoglineQueryMode("live-tenant"))
 	require.Equal(t, int64(0), overrides.LoglineQueryMinQueryBytesForIndex("live-tenant"), "an explicit 0 disables the check for that tenant")
+	require.True(t, overrides.LoglineQueryGroupPlanning("live-tenant"))
 
 	// A tenant without an entry, including a multi-tenant query, gets the defaults.
 	for _, other := range []string{"other", "live-tenant|other"} {
 		require.Equal(t, "", overrides.LoglineQueryMode(other))
 		require.Equal(t, int64(defaultLoglineQueryMinQueryBytesForIndex), overrides.LoglineQueryMinQueryBytesForIndex(other))
+		require.False(t, overrides.LoglineQueryGroupPlanning(other))
 	}
 
 	t.Run("validation", func(t *testing.T) {
@@ -1749,5 +1698,102 @@ func TestOverrides_DataObjBloomDenyList(t *testing.T) {
 		ov, err := NewOverrides(newDefaults(), newMockTenantLimits(map[string]*Limits{"custom": custom}))
 		require.NoError(t, err)
 		require.Empty(t, ov.DataObjBloomDenyList("custom"))
+	})
+}
+
+func TestLimits_DataObjLateLogsThreshold(t *testing.T) {
+	newDefaults := func() Limits {
+		var defaults Limits
+		defaults.RegisterFlags(flag.NewFlagSet("test", flag.PanicOnError))
+		return defaults
+	}
+
+	t.Run("is off by default", func(t *testing.T) {
+		ov, err := NewOverrides(newDefaults(), nil)
+		require.NoError(t, err)
+		require.Zero(t, ov.DataObjLateLogsThreshold("any-tenant"))
+	})
+
+	t.Run("reads the flag", func(t *testing.T) {
+		var l Limits
+		fs := flag.NewFlagSet("test", flag.ContinueOnError)
+		l.RegisterFlags(fs)
+		require.NoError(t, fs.Parse([]string{"-limits.dataobj-late-logs-threshold=45m"}))
+		require.NoError(t, l.Validate())
+		require.Equal(t, 45*time.Minute, time.Duration(l.DataObjLateLogsThreshold))
+	})
+
+	t.Run("returns the threshold of the tenant's own override", func(t *testing.T) {
+		tenantLimits := newDefaults()
+		tenantLimits.DataObjLateLogsThreshold = model.Duration(time.Hour)
+		ov, err := NewOverrides(newDefaults(), newMockTenantLimits(map[string]*Limits{"custom": &tenantLimits}))
+		require.NoError(t, err)
+		require.Equal(t, time.Hour, ov.DataObjLateLogsThreshold("custom"))
+		require.Zero(t, ov.DataObjLateLogsThreshold("other"))
+	})
+
+	t.Run("validation rejects a negative threshold", func(t *testing.T) {
+		l := newDefaults()
+		l.DataObjLateLogsThreshold = model.Duration(-time.Minute)
+		require.ErrorContains(t, l.Validate(), "dataobj_late_logs_threshold")
+	})
+}
+
+func TestLimits_DataObjBuilderEnabled(t *testing.T) {
+	newDefaults := func() Limits {
+		var defaults Limits
+		defaults.RegisterFlags(flag.NewFlagSet("test", flag.PanicOnError))
+		return defaults
+	}
+
+	t.Run("is off by default", func(t *testing.T) {
+		ov, err := NewOverrides(newDefaults(), nil)
+		require.NoError(t, err)
+		require.False(t, ov.DataObjBuilderEnabled("any-tenant"))
+	})
+
+	t.Run("is true when the flag sets it to true", func(t *testing.T) {
+		var l Limits
+		fs := flag.NewFlagSet("test", flag.ContinueOnError)
+		l.RegisterFlags(fs)
+		require.NoError(t, fs.Parse([]string{"-limits.dataobj-builder-enabled=true"}))
+		require.True(t, l.DataObjBuilderEnabled)
+	})
+
+	t.Run("is true when the YAML field sets it to true", func(t *testing.T) {
+		l := newDefaults()
+		require.NoError(t, yaml.Unmarshal([]byte("dataobj_builder_enabled: true\n"), &l))
+		require.True(t, l.DataObjBuilderEnabled)
+	})
+
+	t.Run("is true when the JSON field sets it to true", func(t *testing.T) {
+		l := newDefaults()
+		require.NoError(t, json.Unmarshal([]byte(`{"dataobj_builder_enabled": true}`), &l))
+		require.True(t, l.DataObjBuilderEnabled)
+	})
+
+	t.Run("keeps the default when the YAML field is missing", func(t *testing.T) {
+		l := newDefaults()
+		require.NoError(t, yaml.Unmarshal([]byte("dataobj_late_logs_threshold: 1h\n"), &l))
+		require.False(t, l.DataObjBuilderEnabled)
+	})
+
+	t.Run("returns the value of the tenant's own override", func(t *testing.T) {
+		tenantLimits := newDefaults()
+		tenantLimits.DataObjBuilderEnabled = true
+		ov, err := NewOverrides(newDefaults(), newMockTenantLimits(map[string]*Limits{"custom": &tenantLimits}))
+		require.NoError(t, err)
+		require.True(t, ov.DataObjBuilderEnabled("custom"))
+		require.False(t, ov.DataObjBuilderEnabled("other"))
+	})
+
+	t.Run("returns false for a tenant that overrides an enabled default", func(t *testing.T) {
+		defaults := newDefaults()
+		defaults.DataObjBuilderEnabled = true
+		tenantLimits := newDefaults()
+		ov, err := NewOverrides(defaults, newMockTenantLimits(map[string]*Limits{"custom": &tenantLimits}))
+		require.NoError(t, err)
+		require.False(t, ov.DataObjBuilderEnabled("custom"))
+		require.True(t, ov.DataObjBuilderEnabled("other"))
 	})
 }

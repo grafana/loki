@@ -31,6 +31,10 @@ var TypeRegistry = &smithy.TypeRegistry{
 			Schema: schemas.InsufficientSessionLifetimeException,
 			New:    func() any { return &types.InsufficientSessionLifetimeException{} },
 		},
+		"com.amazonaws.sts#InvalidAttestationDocumentException": {
+			Schema: schemas.InvalidAttestationDocumentException,
+			New:    func() any { return &types.InvalidAttestationDocumentException{} },
+		},
 		"com.amazonaws.sts#InvalidAuthorizationMessageException": {
 			Schema: schemas.InvalidAuthorizationMessageException,
 			New:    func() any { return &types.InvalidAuthorizationMessageException{} },
@@ -47,9 +51,17 @@ var TypeRegistry = &smithy.TypeRegistry{
 			Schema: schemas.InvalidSubjectCredentialsException,
 			New:    func() any { return &types.InvalidSubjectCredentialsException{} },
 		},
+		"com.amazonaws.sts#InvalidWorkloadIdentityConfigurationException": {
+			Schema: schemas.InvalidWorkloadIdentityConfigurationException,
+			New:    func() any { return &types.InvalidWorkloadIdentityConfigurationException{} },
+		},
 		"com.amazonaws.sts#JWTPayloadSizeExceededException": {
 			Schema: schemas.JWTPayloadSizeExceededException,
 			New:    func() any { return &types.JWTPayloadSizeExceededException{} },
+		},
+		"com.amazonaws.sts#MalformedCertificateSigningRequestException": {
+			Schema: schemas.MalformedCertificateSigningRequestException,
+			New:    func() any { return &types.MalformedCertificateSigningRequestException{} },
 		},
 		"com.amazonaws.sts#MalformedPolicyDocumentException": {
 			Schema: schemas.MalformedPolicyDocumentException,
@@ -63,13 +75,25 @@ var TypeRegistry = &smithy.TypeRegistry{
 			Schema: schemas.PackedPolicyTooLargeException,
 			New:    func() any { return &types.PackedPolicyTooLargeException{} },
 		},
+		"com.amazonaws.sts#RegionalSignerUnavailableException": {
+			Schema: schemas.RegionalSignerUnavailableException,
+			New:    func() any { return &types.RegionalSignerUnavailableException{} },
+		},
 		"com.amazonaws.sts#RegionDisabledException": {
 			Schema: schemas.RegionDisabledException,
 			New:    func() any { return &types.RegionDisabledException{} },
 		},
+		"com.amazonaws.sts#ResourceNotFoundException": {
+			Schema: schemas.ResourceNotFoundException,
+			New:    func() any { return &types.ResourceNotFoundException{} },
+		},
 		"com.amazonaws.sts#SessionDurationEscalationException": {
 			Schema: schemas.SessionDurationEscalationException,
 			New:    func() any { return &types.SessionDurationEscalationException{} },
+		},
+		"com.amazonaws.sts#SignerNotConfiguredException": {
+			Schema: schemas.SignerNotConfiguredException,
+			New:    func() any { return &types.SignerNotConfiguredException{} },
 		},
 	},
 }

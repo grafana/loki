@@ -5,18 +5,18 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"sync"
 
 	"github.com/prometheus/prometheus/model/labels"
 
 	"github.com/grafana/loki/v3/pkg/storage/stores/shipper/indexshipper/tsdb/index/streamenc"
-	"github.com/grafana/loki/v3/pkg/storage/stores/shipper/indexshipper/tsdb/index/streamenc/filepool"
 )
 
 // StreamReader is the file-streaming counterpart to ByteSliceReader.
 //
-// It serves every read through a pool of file handles rather than a memory
-// mapping, so the Go scheduler can observe a blocking read and run other work
-// while it completes. A page fault on a memory mapping is invisible to the
+// It serves every read with file read system calls rather than through a
+// memory mapping, so the Go scheduler can observe a blocking read and run other
+// work while it completes. A page fault on a memory mapping is invisible to the
 // runtime and blocks the whole OS thread instead.
 //
 // The sections that are small enough to hold in memory — the TOC and the
@@ -26,7 +26,7 @@ import (
 // and read only a bounded window.
 // Series records are read on demand, one per lookup.
 type StreamReader struct {
-	factory *streamenc.FilePoolDecbufFactory
+	factory *streamenc.FileDecbufFactory
 	path    string
 	size    int64
 	version int
@@ -36,20 +36,16 @@ type StreamReader struct {
 	postings           *streamPostings
 	fingerprintOffsets FingerprintOffsets
 	decoder            *Decoder
+
+	orderedScansMu sync.Mutex
+	orderedScans   int
 }
 
-const DefaultMaxIdleFileHandles = 16
-
-// StreamOptions selects the streaming reader and tunes it.
-type StreamOptions struct {
-	// MaxIdleFileHandles is the number of idle file handles the reader keeps
-	// open for its index file.
-	// Zero disables pooling entirely: every read opens and closes the file.
-	MaxIdleFileHandles uint
-}
+// StreamOptions selects the streaming reader.
+type StreamOptions struct{}
 
 func DefaultStreamOptions() StreamOptions {
-	return StreamOptions{MaxIdleFileHandles: DefaultMaxIdleFileHandles}
+	return StreamOptions{}
 }
 
 // OpenReader implements ReaderOptions.
@@ -62,8 +58,8 @@ func (o StreamOptions) OpenReader(path string) (Reader, error) {
 }
 
 // NewStreamFileReader constructs a StreamReader against the given index file.
-func NewStreamFileReader(path string, opts StreamOptions) (*StreamReader, error) {
-	factory, err := streamenc.NewFilePoolDecbufFactory(path, opts.MaxIdleFileHandles, filepool.NewFilePoolMetrics(nil))
+func NewStreamFileReader(path string, _ StreamOptions) (*StreamReader, error) {
+	factory, err := streamenc.NewFileDecbufFactory(path)
 	if err != nil {
 		return nil, fmt.Errorf("index file decbuf factory: %w", err)
 	}

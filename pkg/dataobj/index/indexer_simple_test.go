@@ -329,8 +329,8 @@ func indexedObjectPaths(t *testing.T, obj *dataobj.Object) []string {
 	t.Helper()
 
 	seen := make(map[string]struct{})
-	for _, row := range readAllStatsRows(t, obj) {
-		seen[row["object_path.utf8"].(string)] = struct{}{}
+	for _, row := range readAllStats(t, obj) {
+		seen[row.ObjectPath] = struct{}{}
 	}
 
 	paths := make([]string, 0, len(seen))
@@ -386,9 +386,9 @@ func TestSimpleIndexer_BloomDenyList(t *testing.T) {
 			}
 			seen := map[string]bool{}
 			for _, sec := range idxObj.Sections().Filter(postings.CheckSection) {
-				section, err := postings.Open(t.Context(), sec)
+				section, err := postings.Open(t.Context(), sec, postings.SectionRef{})
 				require.NoError(t, err)
-				r := postings.NewReader(postings.ReaderOptions{Columns: section.Columns()})
+				r := postings.NewReader(postings.ReaderOptions{ProjectedColumns: section.Columns()})
 				require.NoError(t, r.Open(t.Context()))
 				t.Cleanup(func() { _ = r.Close() })
 				rows := postings.NewRowReader(t.Context(), r)
