@@ -485,7 +485,7 @@ func (l *Limits) RegisterFlags(f *flag.FlagSet) {
 
 	_ = l.MaxQueryLength.Set("721h")
 	f.Var(&l.MaxQueryLength, "store.max-query-length", "The limit to length of chunk store queries. 0 to disable.")
-	f.IntVar(&l.MaxQueryIntermediateSeries, "querier.max-query-intermediate-series", 0, "Experimental: Limit the maximum number of intermediate series that a query may hold while it evaluates a metric query. 0 to disable. Otherwise it must be at least -querier.max-query-series.")
+	f.IntVar(&l.MaxQueryIntermediateSeries, "querier.max-query-intermediate-series", 0, "Experimental: Limit the maximum number of intermediate series that a query may hold while it evaluates a metric query. 0 to disable. Otherwise a query is never limited below -querier.max-query-series.")
 	f.IntVar(&l.MaxQuerySeries, "querier.max-query-series", 500, "Limit the maximum of unique series that is returned by a metric query. When the limit is reached an error is returned.")
 	_ = l.MaxQueryRange.Set("0s")
 	f.Var(&l.MaxQueryRange, "querier.max-query-range", "Limit the length of the [range] inside a range query. Default is 0 or unlimited")
@@ -733,9 +733,6 @@ func (l *Limits) Validate() error {
 
 	if l.MaxQueryIntermediateSeries < 0 {
 		return fmt.Errorf("max_query_intermediate_series must be >= 0, got %d", l.MaxQueryIntermediateSeries)
-	}
-	if l.MaxQueryIntermediateSeries > 0 && l.MaxQueryIntermediateSeries < l.MaxQuerySeries {
-		return fmt.Errorf("max_query_intermediate_series (%d) must be 0 or at least max_query_series (%d)", l.MaxQueryIntermediateSeries, l.MaxQuerySeries)
 	}
 
 	if l.StreamRetention != nil {

@@ -1798,7 +1798,7 @@ func TestLimits_DataObjBuilderEnabled(t *testing.T) {
 	})
 }
 
-func TestLimitsValidate_ShouldRejectAnInvalidIntermediateSeriesLimit(t *testing.T) {
+func TestLimitsValidate_ShouldOnlyRejectANegativeIntermediateSeriesLimit(t *testing.T) {
 	var defaults Limits
 	defaults.RegisterFlags(flag.NewFlagSet("test", flag.PanicOnError))
 
@@ -1810,8 +1810,8 @@ func TestLimitsValidate_ShouldRejectAnInvalidIntermediateSeriesLimit(t *testing.
 		"off":                       {maxSeries: 500, maxIntermediateSeries: 0},
 		"equal to the series limit": {maxSeries: 500, maxIntermediateSeries: 500},
 		"above the series limit":    {maxSeries: 500, maxIntermediateSeries: 50_000},
-		"below the series limit":    {maxSeries: 500, maxIntermediateSeries: 499, wantErr: true},
-		"negative":                  {maxSeries: 500, maxIntermediateSeries: -1, wantErr: true},
+		"below the series limit, as when a tenant raises only max_query_series": {maxSeries: 500, maxIntermediateSeries: 499},
+		"negative": {maxSeries: 500, maxIntermediateSeries: -1, wantErr: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			l := defaults

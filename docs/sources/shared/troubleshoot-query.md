@@ -320,7 +320,7 @@ While evaluating a metric query, Loki holds every series it aggregates, even whe
 
 - `max_query_intermediate_series`: 0 (disabled)
 
-When you set a value, it must be 0 or at least `max_query_series`. When tenants have different values, the smallest positive value applies to the query.
+When you set a value below `max_query_series`, Loki applies `max_query_series` instead. When tenants have different values, the smallest positive value applies to the query.
 
 **Resolution:**
 
