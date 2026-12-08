@@ -54,6 +54,24 @@ type Service struct {
 	subservicesWatcher *services.FailureWatcher
 }
 
+// retentionOverrides returns overrides if retentionEnabled is true. Otherwise
+// it returns overrides with no retention period for any tenant.
+func retentionOverrides(overrides TenantOverrides, retentionEnabled bool) TenantOverrides {
+	if retentionEnabled {
+		return overrides
+	}
+	return withoutRetention{TenantOverrides: overrides}
+}
+
+// withoutRetention is a [TenantOverrides] that gives every tenant no
+// retention period.
+type withoutRetention struct {
+	TenantOverrides
+}
+
+// RetentionPeriod returns 0.
+func (withoutRetention) RetentionPeriod(string) time.Duration { return 0 }
+
 // logsobjBuilderConfig returns the config of the logsobj builder that builds
 // the data objects of the dataobj-builder. It sets the options that have no
 // YAML key or flag in the logsobj config.
@@ -78,9 +96,17 @@ type TenantOverrides interface {
 	// DataObjBloomDenyList returns the columns of the tenant that get no bloom
 	// filter in the index.
 	DataObjBloomDenyList(tenant string) []string
+	// RetentionPeriod returns the default retention period of the tenant,
+	// without per-stream retention. A period of 0 or less means no retention.
+	RetentionPeriod(tenant string) time.Duration
 }
 
-func New(kafkaCfg kafka.Config, cfg Config, uploaderCfg dataobj_uploader.Config, bucket objstore.Bucket, scratchStore scratch.Store, reg prometheus.Registerer, logger log.Logger, overrides TenantOverrides) (*Service, error) {
+// New returns the dataobj-builder service of the partition of this instance.
+//
+// retentionEnabled is the retention_enabled setting of the compactor. The
+// builder drops lines past the retention period of their tenant only if it is
+// true, because the retention_period limit applies only then.
+func New(kafkaCfg kafka.Config, cfg Config, uploaderCfg dataobj_uploader.Config, bucket objstore.Bucket, scratchStore scratch.Store, reg prometheus.Registerer, logger log.Logger, overrides TenantOverrides, retentionEnabled bool) (*Service, error) {
 	const componentName = "dataobj-builder"
 	logger = log.With(logger, "component", componentName)
 
@@ -189,7 +215,7 @@ func New(kafkaCfg kafka.Config, cfg Config, uploaderCfg dataobj_uploader.Config,
 	)
 	watermarks := newWatermarkCache(cfg.Topic, partitionID, idxBucket, NewWatermarkMetrics(reg))
 	processor := newProcessor(
-		NewMultiObjectBuilder(builderFactory, int(cfg.LogsobjBuilder.TargetObjectSize), watermarks, overrides),
+		NewMultiObjectBuilder(builderFactory, int(cfg.LogsobjBuilder.TargetObjectSize), watermarks, retentionOverrides(overrides, retentionEnabled)),
 		records,
 		flushCommitter,
 		overrides,

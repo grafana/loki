@@ -2185,6 +2185,7 @@ func (t *Loki) initDataObjBuilder() (services.Service, error) {
 		prometheus.DefaultRegisterer,
 		util_log.Logger,
 		t.Overrides,
+		t.Cfg.CompactorConfig.RetentionEnabled,
 	)
 	if err != nil {
 		return nil, err
