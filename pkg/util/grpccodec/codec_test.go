@@ -96,6 +96,25 @@ func TestCodec_NonGogoDelegates(t *testing.T) {
 	require.Equal(t, "hello", out.GetValue())
 }
 
+// marshalOnly has a Marshal method but isn't a protobuf message.
+type marshalOnly struct{ marshals int }
+
+func (m *marshalOnly) Marshal() ([]byte, error) {
+	m.marshals++
+	return []byte("x"), nil
+}
+
+func TestCodec_MarshalerThatIsNotAMessageDelegates(t *testing.T) {
+	fallback := &recordingCodec{CodecV2: initCodec()}
+	c := codec{fallback}
+
+	m := &marshalOnly{}
+	_, err := c.Marshal(m)
+	require.Error(t, err)
+	require.Equal(t, 1, fallback.marshals)
+	require.Zero(t, m.marshals)
+}
+
 func TestRegistration(t *testing.T) {
 	// pdata is a dependency of this test, so its init ran first and this
 	// package's init wrapped it.

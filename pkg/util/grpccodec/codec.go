@@ -13,6 +13,7 @@ import (
 	"google.golang.org/grpc/encoding"
 	"google.golang.org/grpc/encoding/proto"
 	"google.golang.org/grpc/mem"
+	"google.golang.org/protobuf/protoadapt"
 )
 
 type codec struct {
@@ -29,7 +30,7 @@ func init() {
 
 func (c codec) Marshal(v any) (mem.BufferSlice, error) {
 	m, ok := v.(interface{ Marshal() ([]byte, error) })
-	if !ok {
+	if !ok || !isProtoMessage(v) {
 		return c.CodecV2.Marshal(v)
 	}
 	b, err := m.Marshal()
@@ -37,4 +38,17 @@ func (c codec) Marshal(v any) (mem.BufferSlice, error) {
 		return nil, err
 	}
 	return mem.BufferSlice{mem.SliceBuffer(b)}, nil
+}
+
+// isProtoMessage reports whether v is a protobuf message, using the same test
+// as grpc's default codec (and Mimir's): it must implement either the legacy
+// (protoadapt.MessageV1) or the protobuf-go (protoadapt.MessageV2) interface.
+// Having a Marshal method alone isn't enough, so anything else is left to the
+// delegate, which returns the appropriate error.
+func isProtoMessage(v any) bool {
+	switch v.(type) {
+	case protoadapt.MessageV1, protoadapt.MessageV2:
+		return true
+	}
+	return false
 }
