@@ -1058,7 +1058,7 @@ func recordEstimatedBytes(ctx context.Context, expr syntax.Expr, from, through t
 
 func (h *loglinePrefetchHandler) Do(ctx context.Context, req queryrangebase.Request) (resp queryrangebase.Response, err error) {
 	switch req.(type) {
-	case *queryrange.LokiRequest, *queryrange.LokiInstantRequest, *queryrange.DetectedFieldsRequest:
+	case *queryrange.LokiRequest, *queryrange.LokiInstantRequest, *queryrange.DetectedFieldsRequest, *logproto.IndexStatsRequest:
 	default:
 		return h.next.Do(ctx, req)
 	}
@@ -1079,9 +1079,13 @@ func (h *loglinePrefetchHandler) Do(ctx context.Context, req queryrangebase.Requ
 		return h.next.Do(ctx, req)
 	}
 	// Dry-run verifies hints against the log lines or samples in the response.
-	// A detected fields response has neither, so the lookup would be wasted.
-	if _, ok := req.(*queryrange.DetectedFieldsRequest); ok && mode != ModeLive {
-		return h.next.Do(ctx, req)
+	// A detected fields or index stats response has neither, so the lookup
+	// would be wasted.
+	switch req.(type) {
+	case *queryrange.DetectedFieldsRequest, *logproto.IndexStatsRequest:
+		if mode != ModeLive {
+			return h.next.Do(ctx, req)
+		}
 	}
 
 	expr, err := syntax.ParseExpr(req.GetQuery())
@@ -1094,10 +1098,11 @@ func (h *loglinePrefetchHandler) Do(ctx context.Context, req queryrangebase.Requ
 			return h.next.Do(ctx, req)
 		}
 		if mode == ModeLive {
-			// The detected fields handler rejects a metric query, so no
-			// sub-request can use the hints. A lookup would only add an
-			// index-stats call and a canceled lookup to a failed request.
-			if _, isDetectedFields := req.(*queryrange.DetectedFieldsRequest); isDetectedFields {
+			// The detected fields and index stats handlers reject a metric
+			// query, so no sub-request can use the hints. A lookup would only
+			// add an index-stats call and a canceled lookup to a failed request.
+			switch req.(type) {
+			case *queryrange.DetectedFieldsRequest, *logproto.IndexStatsRequest:
 				return h.next.Do(ctx, req)
 			}
 		}

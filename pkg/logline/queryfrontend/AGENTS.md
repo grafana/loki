@@ -48,6 +48,14 @@ instead: the querier returns a matrix for one, and its merge accepts only a matr
 prefetch middleware skips the lookup for a log selector on the instant endpoint, because
 the querier rejects it.
 
+`/loki/api/v1/index/stats` takes a log query with a pipeline. The queriers read the
+stats of a bare selector only, so `indexStatsQueryMiddleware` in `pkg/querier/queryrange`
+sends the query's selector. The prefetch middleware gates and looks up a live index stats
+request like a query, and publishes the `splitHintResolver` that the query size limiter
+reads. `indexStatsQueryMiddleware` asks it about the request's splits, so the estimate
+counts only the chunks the filter would read. A split in the ingester window counts in
+full. A bare selector, a metric query, and a dry-run request do no lookup.
+
 ## Key integration points
 
 - **Wiring**: `WrapMiddleware` / `WrapMiddlewareWithStore` in `integration.go` create the
@@ -307,7 +315,7 @@ why it didn't:
 |------|---------|
 | `middleware.go` | Prefetch + filter middleware handlers, `emptyLokiResponse`, `clipHintRangesForInterval` |
 | `plan.go` | `planBeforeLookup`, `planWithLookup`: the filter's decision for a sub-request (pass through, skip, narrow), without side effects |
-| `split_hint_resolver.go` | `splitHintResolver`: the hint ranges the filter will attach to each split, for the query size limiter (`queryrange.SplitHintResolver`) |
+| `split_hint_resolver.go` | `splitHintResolver`: the hint ranges the filter will attach to each split, for the query size limiter and the index/stats estimate (`queryrange.SplitHintResolver`) |
 | `coarsen.go` | `overlappingSpans`, `hintRangesForSpans`: a sub-request's hint ranges, coarsened to `max_hint_ranges_per_request` |
 | `integration.go` | `WrapMiddleware` / `WrapMiddlewareWithStore` — builds and composes the full stack |
 | `config.go` | `Config`, the `logline.query` section: enable switch, parallelism, timeouts, cache settings, hint range cap |
