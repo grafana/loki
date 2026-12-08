@@ -40,7 +40,7 @@ var splitOutputLayout = streams.NewLayout(streams.DefaultShardLayout(), []string
 func TestIndexOutput_AppendPostingsRow(t *testing.T) {
 	newOutput := func(t *testing.T) *indexOutput {
 		t.Helper()
-		out, err := newTestExecutorContext(t, objstore.NewInMemBucket()).newIndexOutput("acme", streams.Layout{})
+		out, err := newTestExecutorContext(t, objstore.NewInMemBucket()).newIndexOutput("acme", streams.Layout{}, compactedIndex)
 		require.NoError(t, err)
 		t.Cleanup(out.reset)
 		return out
@@ -85,7 +85,7 @@ func TestIndexOutput_AppendPostingsRow(t *testing.T) {
 	})
 
 	t.Run("returns an error when a postings row follows a stats row", func(t *testing.T) {
-		out, err := newTestExecutorContext(t, objstore.NewInMemBucket()).newIndexOutput("acme", splitOutputLayout)
+		out, err := newTestExecutorContext(t, objstore.NewInMemBucket()).newIndexOutput("acme", splitOutputLayout, compactedIndex)
 		require.NoError(t, err)
 		t.Cleanup(out.reset)
 		require.NoError(t, out.appendStat(stats.Stat{ObjectPath: "logs/a", SortSchema: "label:service", Labels: map[string]string{"service": "a"}}))
@@ -99,7 +99,7 @@ func TestIndexOutput_AppendPostingsRow(t *testing.T) {
 	})
 
 	t.Run("returns an error when a row sorts before the keys of an index object that it already uploaded", func(t *testing.T) {
-		out, err := newSplittingContext(t, objstore.NewInMemBucket()).newIndexOutput("acme", streams.Layout{})
+		out, err := newSplittingContext(t, objstore.NewInMemBucket()).newIndexOutput("acme", streams.Layout{}, compactedIndex)
 		require.NoError(t, err)
 		t.Cleanup(out.reset)
 		for i := 0; len(out.artifacts) == 0; i++ {
@@ -134,7 +134,7 @@ func TestIndexOutput_Finish(t *testing.T) {
 
 	t.Run("returns one index object when the output never gets full", func(t *testing.T) {
 		bucket := objstore.NewInMemBucket()
-		out, err := newTestExecutorContext(t, bucket).newIndexOutput("acme", splitOutputLayout)
+		out, err := newTestExecutorContext(t, bucket).newIndexOutput("acme", splitOutputLayout, compactedIndex)
 		require.NoError(t, err)
 		t.Cleanup(out.reset)
 		appendRows(t, out, columns(50), []string{"logs/a"})
@@ -146,7 +146,7 @@ func TestIndexOutput_Finish(t *testing.T) {
 
 	t.Run("records level 1 in the file metadata of every index object of a split output", func(t *testing.T) {
 		bucket := objstore.NewInMemBucket()
-		out, err := newSplittingContext(t, bucket).newIndexOutput("acme", splitOutputLayout)
+		out, err := newSplittingContext(t, bucket).newIndexOutput("acme", splitOutputLayout, compactedIndex)
 		require.NoError(t, err)
 		t.Cleanup(out.reset)
 		appendRows(t, out, columns(300), []string{"logs/a"})
@@ -165,7 +165,7 @@ func TestIndexOutput_Finish(t *testing.T) {
 
 	t.Run("cuts index objects with disjoint key ranges in key order that together hold every postings row", func(t *testing.T) {
 		bucket := objstore.NewInMemBucket()
-		out, err := newSplittingContext(t, bucket).newIndexOutput("acme", splitOutputLayout)
+		out, err := newSplittingContext(t, bucket).newIndexOutput("acme", splitOutputLayout, compactedIndex)
 		require.NoError(t, err)
 		t.Cleanup(out.reset)
 		appendRows(t, out, columns(300), []string{"logs/a"})
@@ -200,7 +200,7 @@ func TestIndexOutput_Finish(t *testing.T) {
 
 	t.Run("never cuts inside one posting key", func(t *testing.T) {
 		bucket := objstore.NewInMemBucket()
-		out, err := newSplittingContext(t, bucket).newIndexOutput("acme", splitOutputLayout)
+		out, err := newSplittingContext(t, bucket).newIndexOutput("acme", splitOutputLayout, compactedIndex)
 		require.NoError(t, err)
 		t.Cleanup(out.reset)
 		for i := range 300 {
@@ -219,7 +219,7 @@ func TestIndexOutput_Finish(t *testing.T) {
 
 	t.Run("puts every stats row in the last index object and records the layout in every index object", func(t *testing.T) {
 		bucket := objstore.NewInMemBucket()
-		out, err := newSplittingContext(t, bucket).newIndexOutput("acme", splitOutputLayout)
+		out, err := newSplittingContext(t, bucket).newIndexOutput("acme", splitOutputLayout, compactedIndex)
 		require.NoError(t, err)
 		t.Cleanup(out.reset)
 		appendRows(t, out, columns(300), []string{"logs/a", "logs/b"})
@@ -245,7 +245,7 @@ func TestIndexOutput_Finish(t *testing.T) {
 
 	t.Run("writes no stats section in any index object when the output has the zero layout", func(t *testing.T) {
 		bucket := objstore.NewInMemBucket()
-		out, err := newSplittingContext(t, bucket).newIndexOutput("acme", streams.Layout{})
+		out, err := newSplittingContext(t, bucket).newIndexOutput("acme", streams.Layout{}, compactedIndex)
 		require.NoError(t, err)
 		t.Cleanup(out.reset)
 		appendRows(t, out, columns(300), nil)
@@ -260,7 +260,7 @@ func TestIndexOutput_Finish(t *testing.T) {
 
 	t.Run("reports only the rows appended after a finish", func(t *testing.T) {
 		bucket := objstore.NewInMemBucket()
-		out, err := newTestExecutorContext(t, bucket).newIndexOutput("acme", splitOutputLayout)
+		out, err := newTestExecutorContext(t, bucket).newIndexOutput("acme", splitOutputLayout, compactedIndex)
 		require.NoError(t, err)
 		t.Cleanup(out.reset)
 		appendRows(t, out, []string{"env"}, []string{"logs/a"})
@@ -277,7 +277,7 @@ func TestIndexOutput_Finish(t *testing.T) {
 
 	t.Run("returns the error of an upload at a cut", func(t *testing.T) {
 		bucket := &failingUploadBucket{Bucket: objstore.NewInMemBucket(), failOn: 1}
-		out, err := newSplittingContext(t, bucket).newIndexOutput("acme", splitOutputLayout)
+		out, err := newSplittingContext(t, bucket).newIndexOutput("acme", splitOutputLayout, compactedIndex)
 		require.NoError(t, err)
 		t.Cleanup(out.reset)
 

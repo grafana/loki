@@ -33,7 +33,14 @@ var filterSourceLayout = streams.NewLayout(streams.DefaultShardLayout(), []strin
 // postings into several sections.
 func buildFilterSourceIndex(t *testing.T, bucket objstore.Bucket, path string, postingsSectionSize int, objectsByTenant map[string][]string) {
 	t.Helper()
-	objBuilder := dataobj.NewBuilder(nil)
+	buildFilterSourceIndexWithOptions(t, bucket, path, postingsSectionSize, objectsByTenant, nil)
+}
+
+// buildFilterSourceIndexWithOptions is buildFilterSourceIndex with options for
+// the object builder.
+func buildFilterSourceIndexWithOptions(t *testing.T, bucket objstore.Bucket, path string, postingsSectionSize int, objectsByTenant map[string][]string, opts []dataobj.BuilderOption) {
+	t.Helper()
+	objBuilder := dataobj.NewBuilder(nil, opts...)
 	for tenant, objects := range objectsByTenant {
 		appendFilterPostings(t, objBuilder, tenant, postingsSectionSize, objects, false)
 		var rows []stats.Stat
@@ -668,7 +675,7 @@ func TestExecuteIndexFilter(t *testing.T) {
 		require.Equal(t, wantPath, artifact.Path)
 	})
 
-	t.Run("records level 1 in the file metadata of the uploaded index", func(t *testing.T) {
+	t.Run("records level 1 when the source index records no level", func(t *testing.T) {
 		ctx := context.Background()
 		bucket := objstore.NewInMemBucket()
 		buildFilterSourceIndex(t, bucket, "indexes/source", 1<<20, map[string][]string{"acme": {"logs/a", "logs/b"}})
@@ -690,5 +697,30 @@ func TestExecuteIndexFilter(t *testing.T) {
 		got, ok := obj.SizeLeveledCompaction()
 		require.True(t, ok)
 		require.Equal(t, dataobj.SizeLeveledCompaction{Level: 1}, got)
+	})
+
+	t.Run("records the level of the source index in the file metadata of the uploaded index", func(t *testing.T) {
+		ctx := context.Background()
+		bucket := objstore.NewInMemBucket()
+		buildFilterSourceIndexWithOptions(t, bucket, "indexes/source", 1<<20, map[string][]string{"acme": {"logs/a", "logs/b"}},
+			[]dataobj.BuilderOption{dataobj.WithSizeLeveledCompaction(dataobj.SizeLeveledCompaction{Level: 2})})
+
+		pipeline := newTestExecutorContext(t, bucket).executeIndexFilter(&physical.IndexFilter{
+			NodeID: ulid.Make(), Tenant: "acme", SourceIndexPaths: []string{"indexes/source"},
+			ObjectPaths: []string{"logs/a"},
+		})
+		reader := TranslateEOF(pipeline)
+		defer reader.Close()
+		require.NoError(t, reader.Open(ctx))
+		rec, err := reader.Read(ctx)
+		require.NoError(t, err)
+		artifact, err := oneArtifact(t)(v2.DecodeResultArtifacts(rec))
+		require.NoError(t, err)
+
+		obj, err := dataobj.FromBucket(ctx, bucket, artifact.Path, 0)
+		require.NoError(t, err)
+		got, ok := obj.SizeLeveledCompaction()
+		require.True(t, ok)
+		require.Equal(t, dataobj.SizeLeveledCompaction{Level: 2}, got)
 	})
 }
