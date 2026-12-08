@@ -145,9 +145,11 @@ func (m *CompactionInfo) GetSizeLeveled() *SizeLeveledCompaction {
 }
 
 type SizeLeveledCompaction struct {
-	// Level 1 holds compacted runs below the base of the strategy. Level 0 means
-	// uncompacted. The compactor never places an object at level 0. The logs
-	// builder, the index builders and the table of contents writer record it.
+	// Level 1 holds compacted runs below the base of the strategy.
+	//
+	//   - Uncompacted log and index objects have level 0.
+	//   - Compacted log and index objects have a level above 0.
+	//   - Table of contents objects always have level 0.
 	//
 	// The planner computes level from the base and ratio of the strategy at plan
 	// time. A later planner can compute a different level for the same run.

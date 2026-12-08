@@ -69,10 +69,6 @@ const (
 )
 
 // NewBuilder returns a [Builder] that builds index objects for tenant.
-//
-// The builder writes compaction into the file metadata of every object that it
-// flushes. Pass the zero value for an object that no compaction produced. The
-// record then holds level 0.
 func NewBuilder(tenant string, cfg logsobj.BuilderBaseConfig, scratchStore scratch.Store, metrics *BuilderMetrics, bloomDenyList []string, compaction dataobj.SizeLeveledCompaction) (*Builder, error) {
 	if tenant == "" {
 		return nil, errors.New("tenant must not be empty")
