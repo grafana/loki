@@ -72,14 +72,15 @@ type RowReader struct {
 	opts  RowReaderOptions
 	ready bool // ready is true if the RowReader has been initialized.
 
-	columns              []Column              // opts.ProjectedColumns, then the columns that only predicates read.
-	projectedColumns     []Column              // Prefix of columns: the columns that Read keeps in Row.Values.
-	columnsLookup        map[Column]int        // Find the index of a column in columns. The keys are the columns of the options, not the wrapped ones of the downloader.
-	primaryColumnIndexes []int                 // Indexes of primary columns in columns.
-	compiledPredicates   []compiledPredicate   // opts.Predicates with column indexes resolved, one per predicate.
-	keepBatchPredicates  []*keepBatchPredicate // One per predicate, nil for a row by row predicate.
-	keepScratch          []int32               // Scratch for the indexes that KeepBatch returns.
-	firstIsStreamID      bool                  // Whether the first predicate is a stream ID predicate.
+	columns              []Column               // opts.ProjectedColumns, then the columns that only predicates read.
+	projectedColumns     []Column               // Prefix of columns: the columns that Read keeps in Row.Values.
+	columnsLookup        map[Column]int         // Find the index of a column in columns. The keys are the columns of the options, not the wrapped ones of the downloader.
+	primaryColumnIndexes []int                  // Indexes of primary columns in columns.
+	compiledPredicates   []compiledPredicate    // opts.Predicates with column indexes resolved, one per predicate.
+	keepBatchPredicates  []*keepBatchPredicate  // One per predicate, nil for a row by row predicate.
+	keepScratch          []int32                // Scratch for the indexes that KeepBatch returns.
+	equalityPages        []*equalityPageTracker // One per predicate, nil for a predicate that is not a metadata equality.
+	firstIsStreamID      bool                   // Whether the first predicate is a stream ID predicate.
 
 	dl     *rowReaderDownloader // Bulk page download manager.
 	row    int64                // The current row being read.
@@ -525,6 +526,29 @@ func (r *RowReader) initKeepBatchPredicates() {
 	}
 }
 
+// initEqualityPageTrackers builds a tracker for each predicate that is an
+// equality on a metadata column. It reads the columns of the downloader, so
+// call initDownloader first.
+func (r *RowReader) initEqualityPageTrackers(ctx context.Context) error {
+	r.equalityPages = make([]*equalityPageTracker, len(r.opts.Predicates))
+	for i, p := range r.opts.Predicates {
+		column, ok := metadataEqualityColumn(p)
+		if !ok {
+			continue
+		}
+		idx, ok := r.columnsLookup[column]
+		if !ok {
+			return fmt.Errorf("column %q of predicate %d not found in RowReader columns", column.ColumnDesc().Tag, i)
+		}
+		tracker, err := newEqualityPageTracker(ctx, r.allColumns()[idx])
+		if err != nil {
+			return err
+		}
+		r.equalityPages[i] = tracker
+	}
+	return nil
+}
+
 // keepBatchPredicate is a predicate that the reader tests on an array of values at once.
 type keepBatchPredicate struct {
 	predicate FuncPredicate
@@ -614,6 +638,7 @@ func (r *RowReader) clearInitState() {
 	r.primaryColumnIndexes = sliceclear.Clear(r.primaryColumnIndexes)
 	r.compiledPredicates = sliceclear.Clear(r.compiledPredicates)
 	r.keepBatchPredicates = sliceclear.Clear(r.keepBatchPredicates)
+	r.equalityPages = sliceclear.Clear(r.equalityPages)
 }
 
 func (r *RowReader) init(ctx context.Context) error {
@@ -637,6 +662,9 @@ func (r *RowReader) init(ctx context.Context) error {
 	r.firstIsStreamID = len(r.opts.Predicates) > 0 && isStreamIDPredicate(r.opts.Predicates[0])
 
 	if err := r.initDownloader(ctx); err != nil {
+		return err
+	}
+	if err := r.initEqualityPageTrackers(ctx); err != nil {
 		return err
 	}
 	if err := r.prefetchPages(ctx); err != nil {

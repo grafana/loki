@@ -60,6 +60,23 @@ var (
 	// Dataset read operation statistics.
 	StatDatasetReadCalls = xcap.NewStatisticInt64("dataset.read.calls", xcap.AggregationTypeSum, xcap.Local())
 
+	// StatDatasetEqualityPages* count the pages of structured metadata columns
+	// that an equality or in predicate reads with [dataset.RowReader.ReadRecordBatch].
+	// Only a predicate at the top level of the predicate list counts, not one
+	// inside And, Or or Not.
+	//
+	// Evaluated counts the pages where the predicate tested at least one row.
+	// Matched counts the pages where it kept at least one row. The bytes are
+	// the compressed page sizes. Each page counts once per open of a reader.
+	//
+	// Evaluated minus matched estimates the pages that an index from values to
+	// pages could skip. It is an upper bound, because a page can hold the value
+	// in a row that an earlier predicate dropped.
+	StatDatasetEqualityPagesEvaluated      = xcap.NewStatisticInt64("dataobj.dataset.equality.pages.evaluated", xcap.AggregationTypeSum)
+	StatDatasetEqualityPagesEvaluatedBytes = xcap.NewStatisticInt64("dataobj.dataset.equality.pages.evaluated.bytes", xcap.AggregationTypeSum)
+	StatDatasetEqualityPagesMatched        = xcap.NewStatisticInt64("dataobj.dataset.equality.pages.matched", xcap.AggregationTypeSum)
+	StatDatasetEqualityPagesMatchedBytes   = xcap.NewStatisticInt64("dataobj.dataset.equality.pages.matched.bytes", xcap.AggregationTypeSum)
+
 	// -- Following stats are added to understand how data locality affects a query --
 	//
 	// A row is considered relevant to the query if it matches the stream selector.

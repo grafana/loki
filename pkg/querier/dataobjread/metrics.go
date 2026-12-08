@@ -6,6 +6,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
 
+	"github.com/grafana/loki/v3/pkg/dataobj"
 	"github.com/grafana/loki/v3/pkg/dataobj/bucketstat"
 	"github.com/grafana/loki/v3/pkg/dataobj/metadata"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/logs"
@@ -73,6 +74,20 @@ var metadataStats = []metadataStat{
 	{metadataSourceStorage, metadataPhaseOnDemand, metadata.StatMetadataBytesFromStorage, metadata.StatMetadataRequestsToStorage},
 }
 
+// equalityPageStat ties the statistics of the pages that structured metadata equalities read, for one
+// outcome, to the outcome label of the equality page metrics. The values of the label are part of the
+// metrics API.
+type equalityPageStat struct {
+	outcome string
+	pages   xcap.Statistic
+	bytes   xcap.Statistic
+}
+
+var equalityPageStats = []equalityPageStat{
+	{"evaluated", dataobj.StatDatasetEqualityPagesEvaluated, dataobj.StatDatasetEqualityPagesEvaluatedBytes},
+	{"matched", dataobj.StatDatasetEqualityPagesMatched, dataobj.StatDatasetEqualityPagesMatchedBytes},
+}
+
 // Metrics are the read path's metrics. One set is shared by every query a store serves.
 type Metrics struct {
 	taskWaitSeconds prometheus.Counter
@@ -84,6 +99,9 @@ type Metrics struct {
 
 	metadataBytes    *prometheus.CounterVec
 	metadataRequests *prometheus.CounterVec
+
+	equalityPages     *prometheus.CounterVec
+	equalityPageBytes *prometheus.CounterVec
 }
 
 // NewMetrics registers the read path's metrics on reg.
@@ -117,9 +135,21 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 			Name: "loki_querier_dataobj_metadata_requests_total",
 			Help: "Requests that data-object queries sent to the cache or to object storage to read metadata, by read-path component, source (cache, storage) and phase (prefetch, on_demand). A cache request is one lookup, whatever the number of keys. A request counts when it is sent, whether or not it fails. Every storage request is also counted in loki_querier_dataobj_object_store_requests_total.",
 		}, []string{"component", "source", "phase"}),
+		equalityPages: promauto.With(reg).NewCounterVec(prometheus.CounterOpts{
+			Name: "loki_querier_dataobj_structured_metadata_equality_pages_total",
+			Help: "Pages of structured metadata columns that an equality filter read, by outcome. Evaluated counts the pages where the filter tested a row. Matched counts the pages where it kept a row. Evaluated minus matched is an upper bound of the pages that an index from values to pages could skip.",
+		}, []string{"outcome"}),
+		equalityPageBytes: promauto.With(reg).NewCounterVec(prometheus.CounterOpts{
+			Name: "loki_querier_dataobj_structured_metadata_equality_page_bytes_total",
+			Help: "Compressed bytes of the pages counted in loki_querier_dataobj_structured_metadata_equality_pages_total, by outcome.",
+		}, []string{"outcome"}),
 	}
 
 	// Create every series at 0, so rate and increase see the first increment of a series.
+	for _, s := range equalityPageStats {
+		m.equalityPages.WithLabelValues(s.outcome)
+		m.equalityPageBytes.WithLabelValues(s.outcome)
+	}
 	for _, component := range components {
 		m.fetchedCompressedBytes.WithLabelValues(component)
 		for _, s := range metadataStats {
@@ -137,7 +167,8 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 
 // Record adds the object-store requests, downloaded bytes, metadata reads and metadata prefetches of
 // a finished query to the per-component counters. The object-store request counter includes the
-// failed requests, and the failed counter holds those alone.
+// failed requests, and the failed counter holds those alone. It also adds the pages that structured
+// metadata equalities read, which have no component.
 //
 // It attributes each region to the component of its root region, not of its own name. The metastore
 // reads index objects through nested postings and streams regions, and the root keeps their requests
@@ -145,6 +176,18 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 func (m *Metrics) Record(capture *xcap.Capture) {
 	if m == nil || capture == nil {
 		return
+	}
+
+	for _, s := range equalityPageStats {
+		var pages, bytes int64
+		for _, r := range capture.Regions() {
+			pages += r.Int64Value(s.pages)
+			bytes += r.Int64Value(s.bytes)
+		}
+		if pages > 0 {
+			m.equalityPages.WithLabelValues(s.outcome).Add(float64(pages))
+			m.equalityPageBytes.WithLabelValues(s.outcome).Add(float64(bytes))
+		}
 	}
 
 	type totals struct {
