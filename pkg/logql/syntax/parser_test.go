@@ -2000,6 +2000,18 @@ var ParseTestCases = []struct {
 		),
 	},
 	{
+		// The first offset is a label name, the second one is the offset keyword.
+		in: `max_over_time({app="foo"} | unwrap offset [5m] offset 5m) without (foo,bar)`,
+		exp: newRangeAggregationExpr(
+			newLogRange(
+				newMatcherExpr([]*labels.Matcher{{Type: labels.MatchEqual, Name: "app", Value: "foo"}}),
+				5*time.Minute,
+				newUnwrapExpr("offset", ""),
+				newOffsetExpr(5*time.Minute)),
+			OpRangeTypeMax, &Grouping{Without: true, Groups: []string{"foo", "bar"}}, nil,
+		),
+	},
+	{
 		in: `max_over_time(({app="foo"} |= "bar" | json | latency >= 250ms or ( status_code < 500 and status_code > 200)
 			| line_format "blip{{ .foo }}blop {{.status_code}}" | label_format foo=bar,status_code="buzz{{.bar}}" | unwrap foo )[5m])`,
 		exp: newRangeAggregationExpr(
@@ -3789,6 +3801,28 @@ func TestParseUnreservedWordsAsLabelNames(t *testing.T) {
 		t.Run(query, func(t *testing.T) {
 			_, err := ParseExpr(query)
 			require.NoError(t, err)
+		})
+	}
+}
+
+// TestParseOffsetAsLabelName pins that `offset` is usable as a label name: it
+// is only the offset keyword when a duration follows it.
+func TestParseOffsetAsLabelName(t *testing.T) {
+	for _, query := range []string{
+		`max_over_time({pod="block-builder-0"} |= "committed offset" | logfmt | unwrap offset [1m])`,
+		`sum_over_time({foo="bar"} | logfmt | unwrap duration(offset) [5m] offset -5m)`,
+		`sum by (offset) (count_over_time({offset="a"}[5m] offset 1h))`,
+		`{foo="bar"} | logfmt | offset > 5 | drop offset`,
+		`{foo="bar"} | json offset="data.offset" | keep offset | label_format lag=offset`,
+	} {
+		t.Run(query, func(t *testing.T) {
+			expr, err := ParseExpr(query)
+			require.NoError(t, err)
+
+			// The formatted query must parse back to the same query.
+			reparsed, err := ParseExpr(expr.String())
+			require.NoError(t, err)
+			require.Equal(t, expr.String(), reparsed.String())
 		})
 	}
 }

@@ -139,6 +139,11 @@ func TestLex(t *testing.T) {
 		// The histogram function names are only keywords when a parenthesis follows.
 		{`{buckets="a"} | histogram_sum="b"`, []int{OPEN_BRACE, IDENTIFIER, EQ, STRING, CLOSE_BRACE, PIPE, IDENTIFIER, EQ, STRING}},
 		{`sum by (histogram_quantile, buckets) (x)`, []int{SUM, BY, OPEN_PARENTHESIS, IDENTIFIER, COMMA, IDENTIFIER, CLOSE_PARENTHESIS, OPEN_PARENTHESIS, IDENTIFIER, CLOSE_PARENTHESIS}},
+		// offset is only a keyword when a duration follows.
+		{`{offset="a"}`, []int{OPEN_BRACE, IDENTIFIER, EQ, STRING, CLOSE_BRACE}},
+		{`{foo="bar"} | unwrap offset [5m] offset 5m`, []int{OPEN_BRACE, IDENTIFIER, EQ, STRING, CLOSE_BRACE, PIPE, UNWRAP, IDENTIFIER, RANGE, OFFSET, DURATION}},
+		{`{foo="bar"}[5m] OFFSET -5m`, []int{OPEN_BRACE, IDENTIFIER, EQ, STRING, CLOSE_BRACE, RANGE, OFFSET, DURATION}},
+		{"{foo=\"bar\"}[5m] offset # comment\n 5m", []int{OPEN_BRACE, IDENTIFIER, EQ, STRING, CLOSE_BRACE, RANGE, OFFSET, DURATION}},
 	} {
 		t.Run(tc.input, func(t *testing.T) {
 			actual := []int{}
