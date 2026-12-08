@@ -55,9 +55,13 @@ type MergeBuilder struct {
 // NewMergeBuilder creates a new [MergeBuilder] for merging pre-aggregated
 // posting and stats entries of tenant, whose data objects have layout.
 //
+// The builder writes compaction into the file metadata of every object that it
+// flushes. Pass the zero value for an object that no compaction produced. The
+// record then holds level 0.
+//
 // NewMergeBuilder returns an error if the provided config is invalid or
 // tenant is empty.
-func NewMergeBuilder(cfg logsobj.BuilderBaseConfig, scratchStore scratch.Store, tenant string, layout streams.Layout, bloomDenyList []string) (*MergeBuilder, error) {
+func NewMergeBuilder(cfg logsobj.BuilderBaseConfig, scratchStore scratch.Store, tenant string, layout streams.Layout, bloomDenyList []string, compaction dataobj.SizeLeveledCompaction) (*MergeBuilder, error) {
 	if tenant == "" {
 		return nil, errors.New("tenant must not be empty")
 	}
@@ -78,7 +82,7 @@ func NewMergeBuilder(cfg logsobj.BuilderBaseConfig, scratchStore scratch.Store, 
 		metrics: metrics,
 		tenant:  tenant,
 
-		builder:  dataobj.NewBuilder(scratchStore),
+		builder:  dataobj.NewBuilder(scratchStore, dataobj.WithSizeLeveledCompaction(compaction)),
 		stats:    statsBuilder,
 		layout:   layout,
 		postings: postingsBuilder,

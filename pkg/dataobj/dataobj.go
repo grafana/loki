@@ -288,8 +288,11 @@ func (o *Object) Tenant() (string, error) {
 }
 
 // SizeLeveledCompaction returns where the size-leveled compaction strategy
-// placed the object. The bool is false for index objects, log objects from an
-// older compactor, and objects that another strategy placed.
+// placed the object. Level 0 means that no compaction placed the object.
+//
+// The bool is false when the object has no size-leveled record. Log objects
+// from the logs builder have none. Objects that an older version wrote and
+// objects that another strategy placed also have none.
 func (o *Object) SizeLeveledCompaction() (SizeLeveledCompaction, bool) {
 	sizeLeveled := o.metadata.GetCompaction().GetSizeLeveled()
 	if sizeLeveled == nil {

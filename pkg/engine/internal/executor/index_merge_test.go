@@ -569,6 +569,17 @@ func TestDoIndexMerge(t *testing.T) {
 		require.ErrorContains(t, err, "records no stream layout")
 	})
 
+	t.Run("records level 1 in the file metadata of its output", func(t *testing.T) {
+		artifact, err := oneArtifact(t)(newTestExecutorContext(t, bucket).doIndexMerge(t.Context(), node))
+		require.NoError(t, err)
+
+		obj, err := dataobj.FromBucket(t.Context(), bucket, artifact.Path, 0)
+		require.NoError(t, err)
+		got, ok := obj.SizeLeveledCompaction()
+		require.True(t, ok)
+		require.Equal(t, dataobj.SizeLeveledCompaction{Level: 1}, got)
+	})
+
 	t.Run("reports the posting key bounds of the postings rows of its output", func(t *testing.T) {
 		bucket := objstore.NewInMemBucket()
 		observe := func(column string, ts int64) postings.LabelObservation {

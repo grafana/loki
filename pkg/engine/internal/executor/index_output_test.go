@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/thanos-io/objstore"
 
+	"github.com/grafana/loki/v3/pkg/dataobj"
 	"github.com/grafana/loki/v3/pkg/dataobj/index/indexobj"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/postings"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/stats"
@@ -141,6 +142,25 @@ func TestIndexOutput_Finish(t *testing.T) {
 		artifacts, _, err := out.finish(ctx)
 		require.NoError(t, err)
 		require.Len(t, artifacts, 1)
+	})
+
+	t.Run("records level 1 in the file metadata of every index object of a split output", func(t *testing.T) {
+		bucket := objstore.NewInMemBucket()
+		out, err := newSplittingContext(t, bucket).newIndexOutput("acme", splitOutputLayout)
+		require.NoError(t, err)
+		t.Cleanup(out.reset)
+		appendRows(t, out, columns(300), []string{"logs/a"})
+
+		artifacts, _, err := out.finish(ctx)
+		require.NoError(t, err)
+		require.Greater(t, len(artifacts), 1)
+		for _, artifact := range artifacts {
+			obj, err := dataobj.FromBucket(ctx, bucket, artifact.Path, 0)
+			require.NoError(t, err)
+			got, ok := obj.SizeLeveledCompaction()
+			require.True(t, ok, artifact.Path)
+			require.Equal(t, dataobj.SizeLeveledCompaction{Level: 1}, got, artifact.Path)
+		}
 	})
 
 	t.Run("cuts index objects with disjoint key ranges in key order that together hold every postings row", func(t *testing.T) {

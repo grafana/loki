@@ -72,7 +72,7 @@ func benchmarkReadSections(b *testing.B, bm readSectionsBenchmarkParams) {
 				TargetSectionSize:       128,
 				BufferSize:              1024 * 1024,
 				SectionStripeMergeLimit: 2,
-			}, nil, indexobj.NewBuilderMetrics(nil), nil)
+			}, nil, indexobj.NewBuilderMetrics(nil), nil, dataobj.SizeLeveledCompaction{})
 
 			require.NoError(b, err)
 
@@ -180,7 +180,7 @@ func BenchmarkSections_PredicateMatchers(b *testing.B) {
 				TargetSectionSize:       128,
 				BufferSize:              1024 * 1024,
 				SectionStripeMergeLimit: 2,
-			}, nil, indexobj.NewBuilderMetrics(nil), nil)
+			}, nil, indexobj.NewBuilderMetrics(nil), nil, dataobj.SizeLeveledCompaction{})
 
 			require.NoError(b, err)
 

@@ -83,6 +83,20 @@ func TestSimpleIndexer_Index(t *testing.T) {
 		require.Equal(t, []string{objPath}, indexedObjectPaths(t, idxObj))
 	})
 
+	t.Run("should record level 0 in the file metadata of the uploaded index", func(t *testing.T) {
+		bucket := objstore.NewInMemBucket()
+		idx, _ := newTestSimpleIndexer(t, bucket)
+
+		res, err := idx.Index(t.Context(), createTestLogObject(t, 1), "objects/test")
+		require.NoError(t, err)
+
+		idxObj, err := dataobj.FromBucket(t.Context(), bucket, res.Path, 0)
+		require.NoError(t, err)
+		got, ok := idxObj.SizeLeveledCompaction()
+		require.True(t, ok)
+		require.Equal(t, dataobj.SizeLeveledCompaction{}, got)
+	})
+
 	t.Run("should report the shard layout that a reader finds in the uploaded index", func(t *testing.T) {
 		bucket := objstore.NewInMemBucket()
 		idx, _ := newTestSimpleIndexer(t, bucket)

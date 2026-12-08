@@ -667,4 +667,28 @@ func TestExecuteIndexFilter(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, wantPath, artifact.Path)
 	})
+
+	t.Run("records level 1 in the file metadata of the uploaded index", func(t *testing.T) {
+		ctx := context.Background()
+		bucket := objstore.NewInMemBucket()
+		buildFilterSourceIndex(t, bucket, "indexes/source", 1<<20, map[string][]string{"acme": {"logs/a", "logs/b"}})
+
+		pipeline := newTestExecutorContext(t, bucket).executeIndexFilter(&physical.IndexFilter{
+			NodeID: ulid.Make(), Tenant: "acme", SourceIndexPaths: []string{"indexes/source"},
+			ObjectPaths: []string{"logs/a"},
+		})
+		reader := TranslateEOF(pipeline)
+		defer reader.Close()
+		require.NoError(t, reader.Open(ctx))
+		rec, err := reader.Read(ctx)
+		require.NoError(t, err)
+		artifact, err := oneArtifact(t)(v2.DecodeResultArtifacts(rec))
+		require.NoError(t, err)
+
+		obj, err := dataobj.FromBucket(ctx, bucket, artifact.Path, 0)
+		require.NoError(t, err)
+		got, ok := obj.SizeLeveledCompaction()
+		require.True(t, ok)
+		require.Equal(t, dataobj.SizeLeveledCompaction{Level: 1}, got)
+	})
 }
