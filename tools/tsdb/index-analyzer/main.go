@@ -36,7 +36,6 @@ func main() {
 		conf.StorageConfig.TSDBShipperConfig,
 		objectClient,
 		overrides,
-		nil,
 		func(p string) (shipperindex.Index, error) {
 			return tsdb.OpenShippableTSDB(p, readerOpts)
 		},

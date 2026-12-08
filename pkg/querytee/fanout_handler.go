@@ -30,19 +30,21 @@ var errNoPrimaryBackend = errors.New("no primary backend")
 
 // FanOutHandler implements queryrangebase.Handler and fans out requests to multiple backends.
 // It sends each request to every backend, except that the secondary backend strategy decides
-// whether the secondary backend gets it. It returns the primary backend's response as soon as it is
-// ready. When it has a comparator, it compares the secondary backend's response with the primary's
-// in the background. It never returns the secondary backend's response.
+// whether the secondary backend receives it. The response selection strategy decides which
+// backend's response it returns. It returns that response as soon as the strategy picks it. When it
+// has a comparator, it compares the secondary backend's response with the primary's in the
+// background. The comparison does not depend on the response it returned.
 type FanOutHandler struct {
-	backends                 []*ProxyBackend
-	backendsWithoutSecondary []*ProxyBackend
-	secondaryBackendRouter   *secondaryBackendRouter
-	codec                    queryrangebase.Codec
-	logger                   log.Logger
-	metrics                  *ProxyMetrics
-	routeName                string
-	comparator               comparator.ResponsesComparator
-	reportMissingSeries      bool
+	backends                  []*ProxyBackend
+	backendsWithoutSecondary  []*ProxyBackend
+	secondaryBackendRouter    *secondaryBackendRouter
+	responseSelectionStrategy ResponseSelectionStrategy
+	codec                     queryrangebase.Codec
+	logger                    log.Logger
+	metrics                   *ProxyMetrics
+	routeName                 string
+	comparator                comparator.ResponsesComparator
+	reportMissingSeries       bool
 }
 
 // FanOutHandlerConfig holds configuration for creating a FanOutHandler.
@@ -55,23 +57,34 @@ type FanOutHandlerConfig struct {
 	Comparator          comparator.ResponsesComparator
 	ReportMissingSeries bool
 
-	// SecondaryBackendStrategy picks the requests that the secondary backend receives. Without a
+	// SecondaryBackendStrategy selects the requests that the secondary backend receives. Without a
 	// strategy, the secondary backend receives every request.
 	SecondaryBackendStrategy SelectionStrategy
+
+	// ResponseSelectionStrategy picks the backend whose response the handler returns. Without a
+	// strategy, the handler returns the primary backend's response. When the secondary backend does
+	// not receive a request, the handler always returns the primary backend's response.
+	ResponseSelectionStrategy ResponseSelectionStrategy
 }
 
 // NewFanOutHandler creates a new FanOutHandler.
 func NewFanOutHandler(cfg FanOutHandlerConfig) *FanOutHandler {
+	responseSelectionStrategy := cfg.ResponseSelectionStrategy
+	if responseSelectionStrategy == nil {
+		responseSelectionStrategy = primaryResponseStrategy{}
+	}
+
 	return &FanOutHandler{
-		backends:                 cfg.Backends,
-		backendsWithoutSecondary: slices.DeleteFunc(slices.Clone(cfg.Backends), (*ProxyBackend).isSecondary),
-		secondaryBackendRouter:   newSecondaryBackendRouter(cfg.SecondaryBackendStrategy, cfg.Metrics, cfg.RouteName, cfg.Logger),
-		codec:                    cfg.Codec,
-		logger:                   cfg.Logger,
-		metrics:                  cfg.Metrics,
-		routeName:                cfg.RouteName,
-		comparator:               cfg.Comparator,
-		reportMissingSeries:      cfg.ReportMissingSeries,
+		backends:                  cfg.Backends,
+		backendsWithoutSecondary:  slices.DeleteFunc(slices.Clone(cfg.Backends), (*ProxyBackend).isSecondary),
+		secondaryBackendRouter:    newSecondaryBackendRouter(cfg.SecondaryBackendStrategy, cfg.Metrics, cfg.RouteName, cfg.Logger),
+		responseSelectionStrategy: responseSelectionStrategy,
+		codec:                     cfg.Codec,
+		logger:                    cfg.Logger,
+		metrics:                   cfg.Metrics,
+		routeName:                 cfg.RouteName,
+		comparator:                cfg.Comparator,
+		reportMissingSeries:       cfg.ReportMissingSeries,
 	}
 }
 
@@ -84,9 +97,9 @@ type backendResult struct {
 }
 
 // Do implements queryrangebase.Handler. It sends the request to every backend, except that the
-// secondary backend strategy decides whether the secondary backend gets it. It returns the primary
-// backend's response. In the background, when it has a comparator, it compares the secondary
-// backend's response with the primary's.
+// secondary backend strategy decides whether the secondary backend receives it. It returns the
+// response that the response selection strategy picks. In the background, when it has a comparator,
+// it compares the secondary backend's response with the primary's.
 func (h *FanOutHandler) Do(ctx context.Context, req queryrangebase.Request) (queryrangebase.Response, error) {
 	httpReq, err := h.codec.EncodeRequest(ctx, req)
 	if err != nil {
@@ -125,13 +138,12 @@ func (h *FanOutHandler) Do(ctx context.Context, req queryrangebase.Request) (que
 
 	backends := h.backendsForRequest(ctx, req)
 	results := h.makeBackendRequests(ctx, backends, httpReq, body, req, issuer)
-	collected := make([]*backendResult, 0, len(backends))
 
-	return h.doWithPrimary(ctx, req, len(backends), results, collected, httpReq)
+	return h.awaitResponse(ctx, req, backends, results, httpReq, issuer)
 }
 
-// backendsForRequest returns the backends that get the request. The secondary backend gets it only
-// when the secondary backend strategy selects it. The strategy decision is counted in the metrics.
+// backendsForRequest returns the backends that receive the request. The secondary backend receives
+// it only when the secondary backend strategy selects it. The metrics count the strategy decision.
 func (h *FanOutHandler) backendsForRequest(ctx context.Context, req queryrangebase.Request) []*ProxyBackend {
 	if h.secondaryBackendRouter.shouldRoute(ctx, req) {
 		return h.backends
@@ -139,29 +151,46 @@ func (h *FanOutHandler) backendsForRequest(ctx context.Context, req queryrangeba
 	return h.backendsWithoutSecondary
 }
 
-func (h *FanOutHandler) doWithPrimary(ctx context.Context, req queryrangebase.Request, numBackends int, results <-chan *backendResult, collected []*backendResult, httpReq *http.Request) (queryrangebase.Response, error) {
-	for i := 0; i < numBackends; i++ {
-		result := <-results
-		collected = append(collected, result)
+// awaitResponse reads the backend results until the response selection strategy picks one. It
+// returns the response of the picked result. When that result failed, it returns the error and a
+// NonDecodableResponse with the status and body of the backend.
+//
+// When the secondary backend did not receive the request, the primary strategy picks the result.
+//
+// After it picks, it counts the picked response in the responses total metric. Then it starts
+// collectRemainingAndCompare in the background. It returns errNoPrimaryBackend when the backends
+// returned no result that the strategy can pick.
+func (h *FanOutHandler) awaitResponse(ctx context.Context, req queryrangebase.Request, backends []*ProxyBackend, results <-chan *backendResult, httpReq *http.Request, issuer string) (queryrangebase.Response, error) {
+	strategy := h.responseSelectionStrategy
+	if !slices.ContainsFunc(backends, (*ProxyBackend).isSecondary) {
+		strategy = primaryResponseStrategy{}
+	}
+	tenantID := tenantLabel(ctx)
+	collected := make([]*backendResult, 0, len(backends))
 
-		if result.backend.isPrimary() {
-			remaining := numBackends - i - 1
-			tenantID := tenantLabel(ctx)
-			go func() {
-				h.collectRemainingAndCompare(req, remaining, httpReq, results, collected, tenantID)
-			}()
+	for len(collected) < len(backends) {
+		collected = append(collected, <-results)
 
-			// The primary backend failed or returned an error status. The client gets that
-			// response. The proxy does not fall back to another backend.
-			if result.err != nil {
-				return &NonDecodableResponse{
-					StatusCode: result.backendResp.status,
-					Body:       result.backendResp.body,
-				}, result.err
-			}
-
-			return result.response, nil
+		picked := strategy.Pick(collected)
+		if picked == nil {
+			continue
 		}
+
+		h.recordResponse(picked, httpReq.Method, issuer)
+
+		remaining := len(backends) - len(collected)
+		go func() {
+			h.collectRemainingAndCompare(req, remaining, httpReq, results, collected, tenantID, picked.backend.Alias())
+		}()
+
+		if picked.err != nil {
+			return &NonDecodableResponse{
+				StatusCode: picked.backendResp.status,
+				Body:       picked.backendResp.body,
+			}, picked.err
+		}
+
+		return picked.response, nil
 	}
 
 	return nil, errNoPrimaryBackend
@@ -179,8 +208,9 @@ func tenantLabel(ctx context.Context) string {
 
 // collectRemainingAndCompare collects the remaining backend results. When the handler has a
 // comparator, it also compares the secondary result with the primary one, and records the outcome.
-// Call it asynchronously, so it does not block the primary response.
-func (h *FanOutHandler) collectRemainingAndCompare(req queryrangebase.Request, remaining int, httpReq *http.Request, results <-chan *backendResult, collected []*backendResult, tenantID string) {
+// The comparison does not depend on which backend's response the client got. It blocks until every
+// remaining backend has answered.
+func (h *FanOutHandler) collectRemainingAndCompare(req queryrangebase.Request, remaining int, httpReq *http.Request, results <-chan *backendResult, collected []*backendResult, tenantID, returnedBackend string) {
 	for range remaining {
 		collected = append(collected, <-results)
 	}
@@ -226,7 +256,7 @@ func (h *FanOutHandler) collectRemainingAndCompare(req queryrangebase.Request, r
 		).Observe(float64(summary.MissingMetrics))
 	}
 
-	h.compareStats(req, primary, secondary, tenantID, result, cause)
+	h.compareStats(req, primary, secondary, tenantID, returnedBackend, result, cause)
 
 	h.metrics.responsesComparedTotal.WithLabelValues(
 		secondary.backend.name, secondary.backend.Alias(), h.routeName, result, cause, issuer, tenantID,
@@ -234,8 +264,9 @@ func (h *FanOutHandler) collectRemainingAndCompare(req queryrangebase.Request, r
 }
 
 // compareStats observes the ratios of the stats of the secondary over the stats of the primary, and
-// logs the pair of responses with the stats of each backend.
-func (h *FanOutHandler) compareStats(req queryrangebase.Request, primary, secondary *backendResult, tenantID, result, cause string) {
+// logs the pair of responses. The log line has the stats of each backend and the alias of the
+// backend whose response the client got.
+func (h *FanOutHandler) compareStats(req queryrangebase.Request, primary, secondary *backendResult, tenantID, returnedBackend, result, cause string) {
 	statsLogFields := func(prefix string, s stats.Result) []any {
 		dataobj := s.Querier.Store.Dataobj
 		cacheEntriesFound, cacheEntriesRequested := resultCacheEntries(s.Caches)
@@ -273,6 +304,7 @@ func (h *FanOutHandler) compareStats(req queryrangebase.Request, primary, second
 		"tenant", tenantID,
 		"result", result,
 		"cause", cause,
+		"returned_backend", returnedBackend,
 		"query", query,
 		"primary_status", primary.backendResp.status,
 		"secondary_status", secondary.backendResp.status,
@@ -375,8 +407,8 @@ func (h *FanOutHandler) executeBackendRequest(
 	return result
 }
 
-// recordMetrics records request duration metrics.
-func (h *FanOutHandler) recordMetrics(result *backendResult, method, issuer string) {
+// recordResponse counts the response that the handler returns to the client.
+func (h *FanOutHandler) recordResponse(result *backendResult, method, issuer string) {
 	if h.metrics == nil {
 		return
 	}
@@ -388,6 +420,13 @@ func (h *FanOutHandler) recordMetrics(result *backendResult, method, issuer stri
 		h.routeName,
 		issuer,
 	).Inc()
+}
+
+// recordDuration records the duration of the request to a backend.
+func (h *FanOutHandler) recordDuration(result *backendResult, method, issuer string) {
+	if h.metrics == nil {
+		return
+	}
 
 	h.metrics.requestDuration.WithLabelValues(
 		result.backend.name,
@@ -427,8 +466,7 @@ func (h *FanOutHandler) makeBackendRequests(
 
 			results <- result
 
-			// Record metrics
-			h.recordMetrics(result, httpReq.Method, issuer)
+			h.recordDuration(result, httpReq.Method, issuer)
 		}(i, backend)
 	}
 

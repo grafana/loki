@@ -11,11 +11,12 @@ import (
 func TestConfig_Validate(t *testing.T) {
 	const storageLag = 3 * time.Hour
 
-	t.Run("accepts the defaults of the flags, which enable the resolver", func(t *testing.T) {
+	t.Run("accepts the defaults of the flags, which enable the resolver and the cache", func(t *testing.T) {
 		var cfg Config
 		cfg.RegisterFlags(flag.NewFlagSet("test", flag.PanicOnError))
 
 		require.True(t, cfg.TOCResolver.Enabled)
+		require.True(t, cfg.SectionsResolverCache.Enabled)
 		require.NoError(t, cfg.Validate(storageLag))
 	})
 
@@ -24,6 +25,12 @@ func TestConfig_Validate(t *testing.T) {
 		cfg := Config{TOCResolver: testResolverConfig()}
 
 		require.EqualError(t, cfg.Validate(shortStorageLag), "twice the refresh interval of the ToC resolver (2m0s) must not exceed a tenth of the storage lag (10m0s)")
+	})
+
+	t.Run("returns the error of the sections resolver cache config", func(t *testing.T) {
+		cfg := Config{SectionsResolverCache: SectionsResolverCacheConfig{Enabled: true, ResolveTimeout: time.Minute}}
+
+		require.EqualError(t, cfg.Validate(storageLag), "the size limit of the sections resolver cache must be positive")
 	})
 }
 

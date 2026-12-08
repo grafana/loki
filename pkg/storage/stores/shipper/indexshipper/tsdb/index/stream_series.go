@@ -2,12 +2,14 @@ package index
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"hash/crc32"
 	"sort"
 
 	"github.com/prometheus/prometheus/model/labels"
 	"github.com/prometheus/prometheus/storage"
+	"go.uber.org/atomic"
 
 	"github.com/grafana/loki/v3/pkg/storage/stores/shipper/indexshipper/tsdb/index/streamenc"
 )
@@ -42,10 +44,56 @@ type seriesScan struct {
 
 // NewSeriesScan implements Reader.
 func (s *StreamReader) NewSeriesScan() SeriesScan {
+	return s.newSeriesScan()
+}
+
+func (s *StreamReader) newSeriesScan() *seriesScan {
 	return &seriesScan{
 		reader: s,
 		decbuf: s.factory.NewRawDecbuf(context.Background()),
 	}
+}
+
+var pinnedFiles atomic.Int64
+
+// PinnedFileCount returns the number of streaming index file handles in use
+// by ordered scans.
+func PinnedFileCount() int64 {
+	return pinnedFiles.Load()
+}
+
+// NewOrderedChunkScan uses the reader's shared file handle for both series
+// records and label symbols, so removing the file does not interrupt the scan.
+func (s *StreamReader) NewOrderedChunkScan() (*OrderedChunkScan, error) {
+	scan := s.newSeriesScan()
+	if err := scan.decbuf.Err(); err != nil {
+		return nil, errors.Join(err, scan.Close())
+	}
+
+	s.orderedScansMu.Lock()
+	s.orderedScans++
+	if s.orderedScans == 1 {
+		pinnedFiles.Add(1)
+	}
+	s.orderedScansMu.Unlock()
+
+	return &OrderedChunkScan{
+		readRecord: func(id storage.SeriesRef) ([]byte, error) {
+			return scan.readSeriesRecord(seriesOffset(id))
+		},
+		close: func() error {
+			err := scan.Close()
+			s.orderedScansMu.Lock()
+			s.orderedScans--
+			if s.orderedScans == 0 {
+				pinnedFiles.Add(-1)
+			}
+			s.orderedScansMu.Unlock()
+			return err
+		},
+		version: s.version,
+		decoder: s.decoder,
+	}, nil
 }
 
 func (sc *seriesScan) Close() error {
@@ -162,24 +210,24 @@ func (sc *seriesScan) LabelNamesFor(ids ...storage.SeriesRef) ([]string, error) 
 	return names, nil
 }
 
-func (sc *seriesScan) Series(id storage.SeriesRef, from int64, through int64, lbls *labels.Labels, chks *[]ChunkMeta) (uint64, error) {
+func (sc *seriesScan) Series(id storage.SeriesRef, from int64, through int64, lbls *labels.Labels, chks *[]ChunkMeta, by map[string]struct{}) (uint64, error) {
 	content, err := sc.readSeriesRecord(seriesOffset(id))
 	if err != nil {
 		return 0, err
 	}
 
-	fingerprint, err := sc.reader.decoder.Series(sc.reader.version, content, id, from, through, lbls, chks)
+	fingerprint, err := sc.reader.decoder.Series(sc.reader.version, content, id, from, through, lbls, chks, by)
 	if err != nil {
 		return 0, fmt.Errorf("decode series: %w", err)
 	}
 	return fingerprint, nil
 }
 
-func (sc *seriesScan) ChunkStats(id storage.SeriesRef, from, through int64, lbls *labels.Labels, by map[string]struct{}) (uint64, ChunkStats, error) {
+func (sc *seriesScan) ChunkStats(id storage.SeriesRef, from, through int64, lbls *labels.Labels, by map[string]struct{}, filter ChunkFilter) (uint64, ChunkStats, error) {
 	content, err := sc.readSeriesRecord(seriesOffset(id))
 	if err != nil {
 		return 0, ChunkStats{}, err
 	}
 
-	return sc.reader.decoder.ChunkStats(sc.reader.version, content, id, from, through, lbls, by)
+	return sc.reader.decoder.ChunkStats(sc.reader.version, content, id, from, through, lbls, by, filter)
 }

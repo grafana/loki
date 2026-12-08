@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/grafana/loki/v3/pkg/ingester"
+	"github.com/grafana/loki/v3/pkg/storage/chunk/cache"
 	"github.com/grafana/loki/v3/pkg/storage/config"
 	"github.com/grafana/loki/v3/pkg/storage/types"
 )
@@ -58,6 +59,98 @@ func TestCrossComponentValidation(t *testing.T) {
 				c.DataObj.Enabled = true
 			},
 			err: "CONFIG ERROR: invalid dataobj config: topic is required",
+		},
+		{
+			desc: "metadata prefetcher without a metadata cache",
+			setup: func(c *Config) {
+				c.DataObj.Enabled = true
+				c.DataObj.MetadataPrefetcher.Enabled = true
+			},
+			err: "CONFIG ERROR: invalid dataobj config: the metadata prefetcher needs the metadata cache: configure dataobj.metadata_cache",
+		},
+		{
+			desc: "metadata prefetcher with an invalid config",
+			setup: func(c *Config) {
+				c.DataObj.Enabled = true
+				c.DataObj.MetadataPrefetcher.Enabled = true
+				c.DataObj.MetadataPrefetcher.HeadBytes = 1
+				c.DataObj.MetadataCache.Cache = cache.NewMockCache()
+			},
+			err: "CONFIG ERROR: invalid dataobj config: the metadata prefetcher head bytes must be at least 16384",
+		},
+		{
+			desc: "metadata prefetcher with a metadata cache",
+			setup: func(c *Config) {
+				c.DataObj.Enabled = true
+				c.DataObj.MetadataPrefetcher.Enabled = true
+				c.DataObj.MetadataCache.Cache = cache.NewMockCache()
+			},
+		},
+		{
+			desc: "dataobj-metastore-gateway target with data objects disabled",
+			setup: func(c *Config) {
+				c.Target = []string{DataObjMetastoreGateway}
+			},
+			err: "CONFIG ERROR: the dataobj-metastore-gateway target needs -dataobj.enabled",
+		},
+		{
+			desc: "dataobj-metastore-gateway target with data objects enabled",
+			setup: func(c *Config) {
+				c.Target = []string{DataObjMetastoreGateway}
+				c.DataObj.Enabled = true
+				c.DataObj.MetastoreGateway.Ring.InstanceID = "gateway-0"
+			},
+		},
+		{
+			desc: "dataobj-metastore-gateway target with an instance ID that does not end with a number",
+			setup: func(c *Config) {
+				c.Target = []string{DataObjMetastoreGateway}
+				c.DataObj.Enabled = true
+				c.DataObj.MetastoreGateway.Ring.InstanceID = "gateway"
+			},
+			err: `CONFIG ERROR: invalid dataobj metastore gateway config: -dataobj.metastore-gateway.ring.instance-id "gateway" must end with a dash and a number, for example gateway-0`,
+		},
+		{
+			desc: "target other than dataobj-metastore-gateway with an instance ID that does not end with a number",
+			setup: func(c *Config) {
+				c.Target = []string{Querier}
+				c.DataObj.Enabled = true
+				c.DataObj.MetastoreGateway.Ring.InstanceID = "querier"
+			},
+		},
+		{
+			desc: "dataobj-metastore-gateway target with a heartbeat timeout of 0",
+			setup: func(c *Config) {
+				c.Target = []string{DataObjMetastoreGateway}
+				c.DataObj.Enabled = true
+				c.DataObj.MetastoreGateway.Ring.InstanceID = "gateway-0"
+				c.DataObj.MetastoreGateway.Ring.HeartbeatTimeout = 0
+			},
+			err: "CONFIG ERROR: invalid dataobj metastore gateway config: -dataobj.metastore-gateway.ring.heartbeat-timeout must be greater than 0",
+		},
+		{
+			desc: "dataobj-metastore-gateway target with zone awareness and no instance zone",
+			setup: func(c *Config) {
+				c.Target = []string{DataObjMetastoreGateway}
+				c.DataObj.Enabled = true
+				c.DataObj.MetastoreGateway.Ring.InstanceID = "gateway-0"
+				c.DataObj.MetastoreGateway.Ring.ZoneAwarenessEnabled = true
+			},
+			err: "CONFIG ERROR: invalid dataobj metastore gateway config: -dataobj.metastore-gateway.ring.instance-availability-zone is required when -dataobj.metastore-gateway.ring.zone-awareness-enabled is true",
+		},
+		{
+			desc: "target other than dataobj-metastore-gateway with zone awareness and no instance zone",
+			setup: func(c *Config) {
+				c.Target = []string{Querier}
+				c.DataObj.Enabled = true
+				c.DataObj.MetastoreGateway.Ring.ZoneAwarenessEnabled = true
+			},
+		},
+		{
+			desc: "target other than dataobj-metastore-gateway with data objects disabled",
+			setup: func(c *Config) {
+				c.Target = []string{Querier}
+			},
 		},
 	} {
 		cfg := &Config{

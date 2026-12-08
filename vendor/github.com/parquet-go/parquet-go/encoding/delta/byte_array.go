@@ -2,14 +2,13 @@ package delta
 
 import (
 	"bytes"
+	"math/bits"
 	"sort"
 
+	"github.com/parquet-go/bitpack/unsafecast"
 	"github.com/parquet-go/parquet-go/encoding"
 	"github.com/parquet-go/parquet-go/format"
-)
-
-const (
-	maxLinearSearchPrefixLength = 64 // arbitrary
+	"golang.org/x/sys/cpu"
 )
 
 type ByteArrayEncoding struct {
@@ -42,11 +41,7 @@ func (e *ByteArrayEncoding) EncodeByteArray(dst []byte, src []byte, offsets []ui
 			p := 0
 			baseOffset = endOffset
 
-			if len(v) <= maxLinearSearchPrefixLength {
-				p = linearSearchPrefixLength(lastValue, v)
-			} else {
-				p = binarySearchPrefixLength(lastValue, v)
-			}
+			p = searchPrefixLength(lastValue, v)
 
 			prefix.values = append(prefix.values, int32(p))
 			length.values = append(length.values, int32(n-p))
@@ -60,21 +55,38 @@ func (e *ByteArrayEncoding) EncodeByteArray(dst []byte, src []byte, offsets []ui
 	dst = encodeInt32(dst, length.values)
 	dst = resize(dst, len(dst)+totalSize)
 
-	if len(offsets) > 0 {
+	if len(offsets) > 1 {
 		b := dst[len(dst)-totalSize:]
 		i := int(offsets[0])
 		j := 0
 
-		_ = length.values[:len(prefix.values)]
+		prefixValues := prefix.values
+		lengthValues := length.values[:len(prefixValues)]
 
-		for k, p := range prefix.values {
-			n := p + length.values[k]
-			j += copy(b[j:], src[i+int(p):i+int(n)])
-			i += int(n)
+		// Amortize the assembly call over a batch of short suffixes.
+		if len(prefixValues) >= 32 && cpu.X86.HasAVX2 && totalSize > 128 && lengthValues[0] <= 128 {
+			copyByteArraySuffixes(b, src, prefixValues, lengthValues, i)
+		} else {
+			for k, p := range prefixValues {
+				n := p + lengthValues[k]
+				j += copy(b[j:], src[i+int(p):i+int(n)])
+				i += int(n)
+			}
 		}
 	}
 
 	return dst, nil
+}
+
+func copyByteArraySuffixes(dst, src []byte, prefix, suffix []int32, start int) {
+	i, j, k := encodeByteArraySuffixes(dst, src, prefix, suffix, start)
+	prefix = prefix[k:]
+	suffix = suffix[k:][:len(prefix)]
+	for k, p := range prefix {
+		n := p + suffix[k]
+		j += copy(dst[j:], src[i+int(p):i+int(n)])
+		i += int(n)
+	}
 }
 
 func (e *ByteArrayEncoding) EncodeFixedLenByteArray(dst []byte, src []byte, size int) ([]byte, error) {
@@ -100,7 +112,7 @@ func (e *ByteArrayEncoding) EncodeFixedLenByteArray(dst []byte, src []byte, size
 
 	for i := size; i <= len(src); i += size {
 		v := src[i-size : i : i]
-		p := linearSearchPrefixLength(lastValue, v)
+		p := searchPrefixLength(lastValue, v)
 		n := size - p
 		prefix.values = append(prefix.values, int32(p))
 		length.values = append(length.values, int32(n))
@@ -178,12 +190,21 @@ func (e *ByteArrayEncoding) DecodeFixedLenByteArray(dst []byte, src []byte, size
 }
 
 func (e *ByteArrayEncoding) EstimateDecodeByteArraySize(src []byte) int {
-	length := getInt32Buffer()
-	defer putInt32Buffer(length)
-	src, _ = length.decode(src)
-	sum := int(length.sum())
-	length.decode(src)
-	return sum + int(length.sum())
+	prefix := getInt32Buffer()
+	defer putInt32Buffer(prefix)
+	rest, err := prefix.decode(src)
+	if err != nil {
+		return 0
+	}
+	suffix := getInt32Buffer()
+	defer putInt32Buffer(suffix)
+	// The bytes left after both length lists are the suffix payload. Decode
+	// bounds suffix lengths against that, not against the whole page.
+	payload, err := suffix.decode(rest)
+	if err != nil {
+		return 0
+	}
+	return reconstructedByteArraySize(prefix.values, suffix.values, len(payload))
 }
 
 func (e *ByteArrayEncoding) wrap(err error) error {
@@ -202,6 +223,33 @@ func linearSearchPrefixLength(base, data []byte) (n int) {
 		n++
 	}
 	return n
+}
+
+// wordSearchPrefixLength returns the length of the longest common prefix of
+// base and data, comparing 8 bytes at a time and locating the first mismatch
+// with a zero count of the xored words.
+func wordSearchPrefixLength(base, data []byte) int {
+	n := min(len(base), len(data))
+	nw := n / 8
+	bw := unsafecast.Slice[uint64](base)[:nw]
+	dw := unsafecast.Slice[uint64](data)[:nw]
+
+	for i := range bw {
+		if x := bw[i] ^ dw[i]; x != 0 {
+			if cpu.IsBigEndian {
+				return i*8 + bits.LeadingZeros64(x)/8
+			}
+			return i*8 + bits.TrailingZeros64(x)/8
+		}
+	}
+
+	i := nw * 8
+	for ; i < n; i++ {
+		if base[i] != data[i] {
+			break
+		}
+	}
+	return i
 }
 
 func binarySearchPrefixLength(base, data []byte) int {

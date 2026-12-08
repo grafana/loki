@@ -117,6 +117,9 @@ func categoriesContain(categories []LabelCategory, category LabelCategory) bool 
 
 // BaseLabelsBuilder is a label builder used by pipeline and stages.
 // Only one base builder is used and it contains cache for each LabelsBuilders.
+//
+// A BaseLabelsBuilder and the LabelsBuilders created from it share the result cache and the hasher.
+// They are not safe for concurrent use.
 type BaseLabelsBuilder struct {
 	del []string
 	add [numValidCategories][]labels.Label
@@ -129,13 +132,13 @@ type BaseLabelsBuilder struct {
 	groups                       []string
 	baseMap                      map[string]string
 	parserKeyHints               ParserHint       // label key hints for metric queries that allows to limit parser extractions to only this list of labels.
-	labelFilterHints             LabelFilterHints // lets a parser stop early once a label it just extracted already fails a filter positioned later in the pipeline.
+	labelFilterHints             LabelFilterHints // lets a parser skip a line that cannot pass a filter positioned later in the pipeline, or stop early once a label it just extracted already fails one.
 	without, noLabels            bool
 	referencedStructuredMetadata bool
 	jsonPaths                    map[string][]string // Maps label names to their original JSON paths
 
 	resultCache map[uint64]LabelsResult
-	*hasher
+	hasher
 }
 
 // LabelsBuilder is the same as labels.Builder but tailored for this package.
@@ -178,9 +181,10 @@ func NewBaseLabelsBuilder() *BaseLabelsBuilder {
 	return NewBaseLabelsBuilderWithGrouping(nil, NoParserHints(), false, false)
 }
 
-// WithLabelFilterHints sets the hints that let a parser stop extracting a
-// line early once a label it just extracted already fails a filter
-// positioned later in the pipeline. Returns b for chaining.
+// WithLabelFilterHints sets the hints that let a parser skip a line that
+// cannot pass a filter positioned later in the pipeline, or stop extracting
+// a line early once a label it just extracted already fails one. Returns b
+// for chaining.
 func (b *BaseLabelsBuilder) WithLabelFilterHints(h LabelFilterHints) *BaseLabelsBuilder {
 	if h == nil {
 		h = NoLabelFilterHints()
@@ -230,9 +234,9 @@ func (b *BaseLabelsBuilder) ParserLabelHints() ParserHint {
 	return b.parserKeyHints
 }
 
-// LabelFilterHints returns the hints that let a parser stop extracting a
-// line early once a label it just extracted already fails a filter
-// positioned later in the pipeline.
+// LabelFilterHints returns the hints that let a parser skip a line that
+// cannot pass a filter positioned later in the pipeline, or stop extracting
+// a line early once a label it just extracted already fails one.
 func (b *BaseLabelsBuilder) LabelFilterHints() LabelFilterHints {
 	return b.labelFilterHints
 }
