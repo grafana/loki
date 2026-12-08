@@ -67,7 +67,8 @@ func WithPrioritySections(types ...SectionType) BuilderOption {
 type SizeLeveledCompaction struct {
 	// Level 1 holds compacted runs below the base of the strategy. Level 0
 	// means uncompacted. The compactor never places an object at level 0. The
-	// index builders and the table of contents writer record it.
+	// logs builder, the index builders and the table of contents writer record
+	// it.
 	//
 	// The planner computes Level from the base and ratio of the strategy at
 	// plan time. A later planner can compute a different level for the same run.

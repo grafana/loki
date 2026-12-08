@@ -144,9 +144,10 @@ func TestNewBuilder(t *testing.T) {
 		return obj
 	}
 
-	t.Run("builds objects with no size-leveled compaction when it has no options", func(t *testing.T) {
-		_, ok := flush(t).SizeLeveledCompaction()
-		require.False(t, ok)
+	t.Run("builds objects that record level 0 when it has no options", func(t *testing.T) {
+		info, ok := flush(t).SizeLeveledCompaction()
+		require.True(t, ok)
+		require.Equal(t, dataobj.SizeLeveledCompaction{}, info)
 	})
 
 	t.Run("builds objects with the size-leveled compaction of the options", func(t *testing.T) {

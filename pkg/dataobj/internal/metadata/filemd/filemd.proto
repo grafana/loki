@@ -24,7 +24,7 @@ message Metadata {
 
   reserved 4; // Previously object_size (sfixed64)
 
-  // Absent on log objects of a builder and on objects that an older version wrote.
+  // Absent on objects that an older version wrote.
   CompactionInfo compaction = 5;
 }
 
@@ -37,8 +37,8 @@ message CompactionInfo {
 
 message SizeLeveledCompaction {
   // Level 1 holds compacted runs below the base of the strategy. Level 0 means
-  // uncompacted. The compactor never places an object at level 0. The index
-  // builders and the table of contents writer record it.
+  // uncompacted. The compactor never places an object at level 0. The logs
+  // builder, the index builders and the table of contents writer record it.
   //
   // The planner computes level from the base and ratio of the strategy at plan
   // time. A later planner can compute a different level for the same run.

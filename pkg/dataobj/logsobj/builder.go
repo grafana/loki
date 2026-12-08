@@ -227,8 +227,10 @@ const (
 // NewBuilder also returns an error if overrides is nil, so a caller cannot forget to set it. Use
 // [NoTenantOverrides] to give the tenant the default layout.
 //
-// NewBuilder passes opts to the underlying [dataobj.Builder], after its own
-// options.
+// NewBuilder records level 0 in the file metadata of every object, which marks
+// an uncompacted object. NewBuilder passes opts to the underlying
+// [dataobj.Builder], after its own options. So an option can record another
+// compaction.
 func NewBuilder(tenant string, cfg BuilderBaseConfig, scratchStore scratch.Store, metrics *BuilderMetrics, logger log.Logger, overrides TenantOverrides, opts ...dataobj.BuilderOption) (*Builder, error) {
 	if tenant == "" {
 		return nil, errEmptyTenant
@@ -250,7 +252,10 @@ func NewBuilder(tenant string, cfg BuilderBaseConfig, scratchStore scratch.Store
 		scratch:    scratchStore,
 		overrides:  overrides,
 		labelCache: labelCache,
-		builder:    dataobj.NewBuilder(scratchStore, append([]dataobj.BuilderOption{dataobj.WithPrioritySections(streams.SectionType())}, opts...)...),
+		builder: dataobj.NewBuilder(scratchStore, append([]dataobj.BuilderOption{
+			dataobj.WithPrioritySections(streams.SectionType()),
+			dataobj.WithSizeLeveledCompaction(dataobj.SizeLeveledCompaction{}),
+		}, opts...)...),
 
 		sortLogsMetrics:    logs.NewMetrics(),
 		sortStreamsMetrics: streams.NewMetrics(),
