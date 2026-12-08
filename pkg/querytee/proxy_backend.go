@@ -22,13 +22,17 @@ const (
 	// RoleOther is a backend that is neither the primary nor the secondary. It receives every
 	// request on a registered route. The proxy never returns its response and never compares it.
 	RoleOther BackendRole = iota
-	// RolePrimary is the backend whose response the proxy returns to the client, even when the
-	// response is an error. The proxy does not fall back to another backend.
+	// RolePrimary is the backend whose response the proxy returns to the client by default, even
+	// when the response is an error. The proxy always returns its response for a write and for a
+	// passthrough request. For a read, the response selection strategy can pick the secondary's
+	// response instead.
 	RolePrimary
 	// RoleSecondary is the backend whose responses the proxy compares with the primary's. It
-	// receives every write on a registered route. It receives a read only when the selection
-	// strategy picks it. The proxy never returns its response. When -proxy.compare-responses is
-	// set, the proxy compares its response with the primary's on routes that have a comparator.
+	// receives every write on a registered route. It receives a read only when the secondary
+	// backend strategy selects it. For a read on a registered route, the proxy returns its response
+	// only when the response selection strategy picks it. The proxy never returns its response for a
+	// write. When -proxy.compare-responses is set, the proxy compares its response with the
+	// primary's on routes that have a comparator.
 	RoleSecondary
 )
 

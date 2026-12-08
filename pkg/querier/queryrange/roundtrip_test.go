@@ -22,6 +22,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/grafana/loki/v3/pkg/dataobj/metastore"
 	dataobjstreams "github.com/grafana/loki/v3/pkg/dataobj/sections/streams"
 	"github.com/grafana/loki/v3/pkg/loghttp"
 	"github.com/grafana/loki/v3/pkg/logproto"
@@ -62,8 +63,10 @@ var (
 				},
 			},
 		},
-		Transformer:            nil,
-		CacheIndexStatsResults: true,
+		Transformer:              nil,
+		DataObjMaxOverReadFactor: defaultDataObjMaxOverReadFactor,
+		DataObjMinSplitInterval:  metastore.MetastoreWindowSize,
+		CacheIndexStatsResults:   true,
 		StatsCacheConfig: IndexStatsCacheConfig{
 			ResultsCacheConfig: base.ResultsCacheConfig{
 				Config: resultscache.Config{
@@ -223,12 +226,12 @@ func TestMetricsTripperware(t *testing.T) {
 	h := getQueryAndStatsHandler(queryHandler, statsHandler)
 	_, err = tpw.Wrap(h).Do(ctx, lreq)
 	require.Error(t, err)
-	require.Equal(t, 1, *statsCount)
+	require.Equal(t, 2, *statsCount)
 	require.Equal(t, 0, *queryCount)
 
 	// Test that MaxQueryBytesRead counts the data that the splits of a range aggregation
 	// read again. The query splits at 08:00, and the 2h range vector makes the two splits
-	// read 8h of data, but the index stats cover 6h. 800 bytes scale to about 1066.
+	// read 8h of data, but the index stats cover 6h. 2*400 bytes scale to about 1066.
 	rangeReq := &LokiRequest{
 		Query:     `count_over_time({app="foo"} |= "foo"[2h])`,
 		Limit:     1000,
@@ -239,12 +242,12 @@ func TestMetricsTripperware(t *testing.T) {
 		Path:      "/query_range",
 		Plan:      testutil.MustPlan(`count_over_time({app="foo"} |= "foo"[2h])`),
 	}
-	statsCount, statsHandler = indexStatsResult(logproto.IndexStatsResponse{Bytes: 800})
+	statsCount, statsHandler = indexStatsResult(logproto.IndexStatsResponse{Bytes: 400})
 	queryCount, queryHandler = counter()
 	h = getQueryAndStatsHandler(queryHandler, statsHandler)
 	_, err = tpw.Wrap(h).Do(ctx, rangeReq)
 	require.ErrorIs(t, err, logqlerr.ErrMaxQueryBytesRead)
-	require.Equal(t, 1, *statsCount)
+	require.Equal(t, 2, *statsCount)
 	require.Equal(t, 0, *queryCount)
 
 	// Test MaxQuerierBytesRead limit
@@ -254,7 +257,7 @@ func TestMetricsTripperware(t *testing.T) {
 	_, err = tpw.Wrap(h).Do(ctx, lreq)
 	require.ErrorContains(t, err, "query too large to execute on a single querier")
 	require.Equal(t, 0, *queryCount)
-	require.Equal(t, 2, *statsCount)
+	require.Equal(t, 3, *statsCount)
 
 	// testing retry
 	_, statsHandler = indexStatsResult(logproto.IndexStatsResponse{Bytes: 10})
@@ -345,7 +348,7 @@ func TestLogFilterTripperware(t *testing.T) {
 	h = getQueryAndStatsHandler(queryHandler, statsHandler)
 	_, err = tpw.Wrap(h).Do(ctx, lreq)
 	require.Error(t, err)
-	require.Equal(t, 1, *statsCount)
+	require.Equal(t, 2, *statsCount)
 	require.Equal(t, 0, *queryCount)
 
 	// Test MaxQuerierBytesRead limit
@@ -354,7 +357,7 @@ func TestLogFilterTripperware(t *testing.T) {
 	h = getQueryAndStatsHandler(queryHandler, statsHandler)
 	_, err = tpw.Wrap(h).Do(ctx, lreq)
 	require.Error(t, err)
-	require.Equal(t, 2, *statsCount)
+	require.Equal(t, 4, *statsCount)
 	require.Equal(t, 0, *queryCount)
 }
 
@@ -653,8 +656,8 @@ func TestIndexStatsTripperware(t *testing.T) {
 
 	count, h := indexStatsResult(response)
 	_, err = tpw.Wrap(h).Do(ctx, lreq)
-	// 2 queries
-	require.Equal(t, 2, *count)
+	// 4 queries
+	require.Equal(t, 4, *count)
 	require.NoError(t, err)
 
 	// Test the cache.
@@ -667,10 +670,174 @@ func TestIndexStatsTripperware(t *testing.T) {
 	// Test the response is the expected
 	res, ok := indexStatsResponse.(*IndexStatsResponse)
 	require.Equal(t, true, ok)
-	require.Equal(t, response.Streams*2, res.Response.Streams)
-	require.Equal(t, response.Chunks*2, res.Response.Chunks)
-	require.Equal(t, response.Bytes*2, res.Response.Bytes)
-	require.Equal(t, response.Entries*2, res.Response.Entries)
+	require.Equal(t, response.Streams*4, res.Response.Streams)
+	require.Equal(t, response.Chunks*4, res.Response.Chunks)
+	require.Equal(t, response.Bytes*4, res.Response.Bytes)
+	require.Equal(t, response.Entries*4, res.Response.Entries)
+}
+
+func TestIndexShardsTripperware(t *testing.T) {
+	tpw, stopper, err := NewMiddleware(testConfig, testEngineOpts, nil, util_log.Logger, fakeLimits{maxQueryLength: 48 * time.Hour, maxQueryParallelism: 1}, config.SchemaConfig{Configs: testSchemas}, nil, false, nil, constants.Loki)
+	if stopper != nil {
+		defer stopper.Stop()
+	}
+	require.NoError(t, err)
+
+	lreq := &logproto.ShardsRequest{
+		Query:   `{job="varlogs"}`,
+		From:    model.TimeFromUnixNano(testTime.Add(-25 * time.Hour).UnixNano()), // bigger than the index stats split
+		Through: model.TimeFromUnixNano(testTime.UnixNano()),
+	}
+
+	count := 0
+	h := base.HandlerFunc(func(context.Context, base.Request) (base.Response, error) {
+		count++
+		return &ShardsResponse{Response: &logproto.ShardsResponse{}}, nil
+	})
+	_, err = tpw.Wrap(h).Do(user.InjectOrgID(context.Background(), "1"), lreq)
+	require.NoError(t, err)
+	require.Equal(t, 1, count)
+}
+
+// countingCache counts the fetches and stores of a cache.
+type countingCache struct {
+	cache.Cache
+	mtx             sync.Mutex
+	fetches, stores int
+}
+
+func (c *countingCache) Fetch(ctx context.Context, keys []string, opts ...cache.Option) ([]string, [][]byte, []string, error) {
+	c.mtx.Lock()
+	c.fetches++
+	c.mtx.Unlock()
+	return c.Cache.Fetch(ctx, keys, opts...)
+}
+
+func (c *countingCache) Store(ctx context.Context, keys []string, bufs [][]byte, opts ...cache.Option) error {
+	c.mtx.Lock()
+	c.stores++
+	c.mtx.Unlock()
+	return c.Cache.Store(ctx, keys, bufs, opts...)
+}
+
+// hintedIndexStatsTripperware wraps a stats tripperware around a handler that
+// records the hints it receives and answers every request with response.
+type hintedIndexStatsTripperware struct {
+	handler base.Handler
+	cache   *countingCache
+
+	mtx      sync.Mutex
+	gotHints []*logproto.HintTimeRanges
+}
+
+func newHintedIndexStatsTripperware(t *testing.T, response logproto.IndexStatsResponse) *hintedIndexStatsTripperware {
+	h := &hintedIndexStatsTripperware{cache: &countingCache{Cache: cache.NewMockCache()}}
+	tpw, err := NewIndexStatsTripperware(testConfig, util_log.Logger, fakeLimits{maxQueryLength: 48 * time.Hour, maxQueryParallelism: 1}, config.SchemaConfig{Configs: testSchemas}, DefaultCodec, nil, h.cache, nil, false, NewMetrics(nil, constants.Loki), constants.Loki)
+	require.NoError(t, err)
+	h.handler = tpw.Wrap(base.HandlerFunc(func(_ context.Context, r base.Request) (base.Response, error) {
+		h.mtx.Lock()
+		defer h.mtx.Unlock()
+		h.gotHints = append(h.gotHints, r.(*logproto.IndexStatsRequest).HintRanges)
+		resp := response
+		return &IndexStatsResponse{Response: &resp}, nil
+	}))
+	return h
+}
+
+func (h *hintedIndexStatsTripperware) do(t *testing.T, from, through time.Time, hints *logproto.HintTimeRanges) logproto.IndexStatsResponse {
+	t.Helper()
+	h.gotHints = nil
+	resp, err := h.handler.Do(user.InjectOrgID(context.Background(), "1"), &logproto.IndexStatsRequest{
+		Matchers:   `{job="varlogs"}`,
+		From:       model.TimeFromUnixNano(from.UnixNano()),
+		Through:    model.TimeFromUnixNano(through.UnixNano()),
+		HintRanges: hints,
+	})
+	require.NoError(t, err)
+	return *resp.(*IndexStatsResponse).Response
+}
+
+func TestIndexStatsTripperware_HintRanges(t *testing.T) {
+	// The request spans three 8h splits: [01:00, 08:00), [08:00, 16:00) and [16:00, 23:00].
+	day := time.Date(2019, 12, 1, 0, 0, 0, 0, time.UTC)
+	at := func(hour int) time.Time { return day.Add(time.Duration(hour) * time.Hour) }
+	from, through := at(1), at(23)
+	hints := func(ranges ...logproto.HintTimeRange) *logproto.HintTimeRanges {
+		return &logproto.HintTimeRanges{Ranges: ranges}
+	}
+	response := logproto.IndexStatsResponse{Streams: 1, Chunks: 2, Bytes: 3, Entries: 4}
+	times := func(n uint64) logproto.IndexStatsResponse {
+		return logproto.IndexStatsResponse{Streams: n, Chunks: 2 * n, Bytes: 3 * n, Entries: 4 * n}
+	}
+
+	for _, tc := range []struct {
+		desc        string
+		hints       *logproto.HintTimeRanges
+		wantHints   []*logproto.HintTimeRanges
+		wantFetches int
+		want        logproto.IndexStatsResponse
+	}{
+		{
+			desc:        "without hints every split goes downstream through the cache",
+			wantHints:   []*logproto.HintTimeRanges{nil, nil, nil},
+			wantFetches: 3,
+			want:        times(3),
+		},
+		{
+			desc:      "splits without hints are zero and the hinted split skips the cache",
+			hints:     hints(logproto.HintTimeRange{Start: at(10), End: at(11)}),
+			wantHints: []*logproto.HintTimeRanges{hints(logproto.HintTimeRange{Start: at(10), End: at(11)})},
+			want:      response,
+		},
+		{
+			desc:  "a covered split goes downstream without hints through the cache",
+			hints: hints(logproto.HintTimeRange{Start: at(7), End: at(17)}),
+			wantHints: []*logproto.HintTimeRanges{
+				hints(logproto.HintTimeRange{Start: at(7), End: at(8).Add(-time.Second)}),
+				nil,
+				hints(logproto.HintTimeRange{Start: at(16), End: at(17)}),
+			},
+			wantFetches: 1,
+			want:        times(3),
+		},
+		{
+			desc:  "hints outside the request are zero without calls",
+			hints: hints(logproto.HintTimeRange{Start: through.Add(time.Hour), End: through.Add(2 * time.Hour)}),
+		},
+		{
+			desc:  "empty hints are zero without calls",
+			hints: hints(),
+		},
+	} {
+		t.Run(tc.desc, func(t *testing.T) {
+			h := newHintedIndexStatsTripperware(t, response)
+			require.Equal(t, tc.want, h.do(t, from, through, tc.hints))
+			require.ElementsMatch(t, tc.wantHints, h.gotHints)
+			require.Equal(t, tc.wantFetches, h.cache.fetches)
+		})
+	}
+
+	t.Run("hinted requests don't reuse each other's results", func(t *testing.T) {
+		h := newHintedIndexStatsTripperware(t, response)
+		hint := hints(logproto.HintTimeRange{Start: at(2), End: at(3)})
+
+		require.Equal(t, response, h.do(t, at(1), at(7), hint))
+		require.Equal(t, response, h.do(t, at(1), at(15), hint))
+		require.Equal(t, response, h.do(t, at(1), at(3), hint))
+		require.Len(t, h.gotHints, 1, "every hinted split goes downstream")
+		require.Zero(t, h.cache.stores)
+	})
+
+	t.Run("a covered split reuses the results of a request without hints", func(t *testing.T) {
+		h := newHintedIndexStatsTripperware(t, response)
+		require.Equal(t, times(3), h.do(t, from, through, nil))
+
+		require.Equal(t, times(3), h.do(t, from, through, hints(logproto.HintTimeRange{Start: at(7), End: at(17)})))
+		require.Len(t, h.gotHints, 2, "only the partially hinted splits go downstream")
+		for _, got := range h.gotHints {
+			require.NotNil(t, got)
+		}
+	})
 }
 
 func TestVolumeTripperware(t *testing.T) {
@@ -965,9 +1132,9 @@ func TestNewMiddleware_ShouldSupportDataObjQuerying(t *testing.T) {
 	)
 
 	ctx := user.InjectOrgID(t.Context(), "1")
-	// The clock stands at 12:00 UTC, so that no range below crosses a UTC midnight. A stats request
+	// The clock stands at 13:00 UTC, so that no range below crosses an 8h stats split. A stats request
 	// that crosses one splits in two, and the fake index answers both halves.
-	now := time.Now().UTC().Truncate(24 * time.Hour).Add(-12 * time.Hour)
+	now := time.Now().UTC().Truncate(24 * time.Hour).Add(-11 * time.Hour)
 	heldEnd := now.Add(-storageLag)
 
 	newLimits := func(opts ...func(*fakeLimits)) Limits {
@@ -1050,10 +1217,10 @@ func TestNewMiddleware_ShouldSupportDataObjQuerying(t *testing.T) {
 			Path:      "/loki/api/v1/query_range",
 		}
 	}
-	// The range sits inside one UTC day and starts after 00:00.
+	// The range sits inside the 08:00 to 16:00 stats split and crosses the 12:00 data-object split.
 	yesterday := now.Truncate(24 * time.Hour).Add(-24 * time.Hour)
 	insideRange := func(query string) *LokiRequest {
-		return rangeRequest(query, yesterday.Add(time.Hour), yesterday.Add(14*time.Hour))
+		return rangeRequest(query, yesterday.Add(9*time.Hour), yesterday.Add(15*time.Hour))
 	}
 	instantRequest := func() *LokiInstantRequest {
 		const query = `sum(count_over_time({app="a"}[2h]))`
@@ -1135,7 +1302,7 @@ func TestNewMiddleware_ShouldSupportDataObjQuerying(t *testing.T) {
 		_, err := handler.Do(ctx, insideRange(streamFirstQuery))
 
 		require.NoError(t, err)
-		require.GreaterOrEqual(t, len(requests.requestsBySplit()), 12)
+		require.GreaterOrEqual(t, len(requests.requestsBySplit()), 6)
 		for _, shards := range requests.requestsBySplit() {
 			require.Equal(t, 128, shards)
 		}
@@ -1151,7 +1318,7 @@ func TestNewMiddleware_ShouldSupportDataObjQuerying(t *testing.T) {
 		_, err := handler.Do(ctx, insideRange(`rate({app="a"}[1m])`))
 
 		require.NoError(t, err)
-		require.GreaterOrEqual(t, len(requests.requestsBySplit()), 12)
+		require.GreaterOrEqual(t, len(requests.requestsBySplit()), 6)
 		for _, shards := range requests.requestsBySplit() {
 			require.Equal(t, 128, shards)
 		}

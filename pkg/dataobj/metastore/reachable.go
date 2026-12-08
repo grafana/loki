@@ -12,8 +12,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/apache/arrow-go/v18/arrow"
-	"github.com/apache/arrow-go/v18/arrow/array"
 	"github.com/grafana/dskit/tenant"
 	"github.com/thanos-io/objstore"
 	"golang.org/x/sync/errgroup"
@@ -22,7 +20,9 @@ import (
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/indexpointers"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/postings"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/stats"
+	"github.com/grafana/loki/v3/pkg/dataobj/sections/streams"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/watermarks"
+	"github.com/grafana/loki/v3/pkg/memory"
 	"github.com/grafana/loki/v3/pkg/util"
 )
 
@@ -75,59 +75,101 @@ func ListTableOfContentsWindows(ctx context.Context, bucket objstore.BucketReade
 // does not make the object garbage: a new log object stays unreachable until
 // an index object references it.
 //
-// A missing ToC is not an error. ReachableObjects returns an error, and no
-// paths, if it cannot read a ToC or an index object. It also returns an error
-// for any content that it cannot interpret, for example a section of an
-// unknown type, a ToC of another tenant, or a path that is not clean and
-// relative. A partial result would make reachable objects look unreachable.
+// A missing ToC is not an error. A missing index object that a ToC points to
+// is not an error either. The index builder stores an index object before it
+// adds it to a ToC, so a process outside Loki removed it. No query can read
+// the objects that it referenced. ReachableObjects returns
+// the index object itself as reachable, and counts it in the stats.
+//
+// ReachableObjects reads only the stats sections of an index object. It
+// skips the postings sections, and the streams and pointers sections of old
+// index objects. Queries read the postings sections only, and the index
+// builder computes the postings and the stats from the same rows. So these
+// sections reference no log object that a query can read.
+//
+// ReachableObjects returns an error, and no paths, if it cannot read a ToC or
+// an index object for another reason. It also returns an error for any
+// content that it cannot interpret, for example a section of an unknown
+// type, a ToC of another tenant, or a path that is not clean and relative. A
+// partial result would make reachable objects look unreachable.
 //
 // maxOpenFiles limits the index objects that ReachableObjects opens at the
 // same time. It must be at least 1.
+//
+// If progressFn is not nil, ReachableObjects calls it every
+// reachabilityProgressInterval with the number of reachable paths found so
+// far. It calls progressFn from another goroutine.
 //
 // The result is not a consistent snapshot. ReachableObjects reads each ToC at
 // a different time, and index builders and compaction change the ToCs during
 // the call. An object can become reachable or unreachable during or after the
 // call.
-func ReachableObjects(ctx context.Context, bucket objstore.Bucket, tenantID string, maxOpenFiles int) ([]string, error) {
+func ReachableObjects(ctx context.Context, bucket objstore.Bucket, tenantID string, maxOpenFiles int, progressFn func(int)) ([]string, ReachabilityStats, error) {
 	if tenantID == "" {
-		return nil, errors.New("tenant must not be empty")
+		return nil, ReachabilityStats{}, errors.New("tenant must not be empty")
 	}
 	if err := tenant.ValidTenantID(tenantID); err != nil {
-		return nil, fmt.Errorf("invalid tenant %q: %w", tenantID, err)
+		return nil, ReachabilityStats{}, fmt.Errorf("invalid tenant %q: %w", tenantID, err)
 	}
 	if maxOpenFiles < 1 {
-		return nil, fmt.Errorf("max open files must be at least 1, got %d", maxOpenFiles)
+		return nil, ReachabilityStats{}, fmt.Errorf("max open files must be at least 1, got %d", maxOpenFiles)
 	}
 	indexBucket := NewIndexBucket(bucket)
 
 	windows, err := ListTableOfContentsWindows(ctx, indexBucket)
 	if err != nil {
-		return nil, err
+		return nil, ReachabilityStats{}, err
 	}
 
 	walk := &reachabilityWalk{
 		indexBucket: indexBucket,
 		tenant:      tenantID,
 		reachable:   make(map[string]struct{}),
+		progressFn:  progressFn,
 	}
 	return walk.run(ctx, windows, maxOpenFiles)
 }
 
+// ReachabilityStats counts the index objects that ReachableObjects skipped.
+type ReachabilityStats struct {
+	// MissingIndexObjects is the number of index objects that a ToC points
+	// to, but that do not exist.
+	MissingIndexObjects int
+}
+
+// legacyPointersSectionType is the type of the pointers sections of old index
+// objects. Loki no longer reads or writes them. [dataobj.SectionType.Equals]
+// ignores the version, so it matches pointers sections of every version.
+var legacyPointersSectionType = dataobj.SectionType{
+	Namespace: "github.com/grafana/loki",
+	Kind:      "pointers",
+	Version:   2,
+}
+
 // reachabilityWalk holds the state of one ReachableObjects call. The index
-// goroutines add paths, so reachableMu guards reachable. Call run at most
-// once.
+// goroutines add paths and update the stats, so reachableMu guards reachable
+// and stats. Call run at most once.
 type reachabilityWalk struct {
 	indexBucket objstore.BucketReader
 	tenant      string
+	progressFn  func(int)
 
 	reachableMu sync.Mutex
-	reachable   map[string]struct{}
+
+	// reachable holds only paths that checkObjectPath accepts, so addBatchPaths
+	// skips the check for a path that it holds.
+	reachable map[string]struct{}
+	stats     ReachabilityStats
 }
 
 // run reads the ToC of the tenant in each window, and the index objects that
 // it points to. It opens each index object once, and at most maxOpenFiles of
-// them at the same time. It returns the sorted reachable paths.
-func (w *reachabilityWalk) run(ctx context.Context, windows []time.Time, maxOpenFiles int) ([]string, error) {
+// them at the same time. It returns the sorted reachable paths and the stats.
+func (w *reachabilityWalk) run(ctx context.Context, windows []time.Time, maxOpenFiles int) ([]string, ReachabilityStats, error) {
+	progressCtx, progressCancel := context.WithCancel(ctx)
+	defer progressCancel()
+	go w.monitor(progressCtx)
+
 	g, gctx := errgroup.WithContext(ctx)
 	g.SetLimit(maxOpenFiles)
 	opened := make(map[string]struct{})
@@ -138,9 +180,9 @@ func (w *reachabilityWalk) run(ctx context.Context, windows []time.Time, maxOpen
 			// context error. Return the error of the index read first, because
 			// it is the cause.
 			if waitErr := g.Wait(); waitErr != nil {
-				return nil, waitErr
+				return nil, ReachabilityStats{}, waitErr
 			}
-			return nil, err
+			return nil, ReachabilityStats{}, err
 		}
 		for _, indexPath := range indexPaths {
 			if _, ok := opened[indexPath]; ok {
@@ -152,7 +194,7 @@ func (w *reachabilityWalk) run(ctx context.Context, windows []time.Time, maxOpen
 		}
 	}
 	if err := g.Wait(); err != nil {
-		return nil, err
+		return nil, ReachabilityStats{}, err
 	}
 
 	paths := make([]string, 0, len(w.reachable))
@@ -160,9 +202,31 @@ func (w *reachabilityWalk) run(ctx context.Context, windows []time.Time, maxOpen
 		paths = append(paths, p)
 	}
 	slices.Sort(paths)
-	return paths, nil
+	return paths, w.stats, nil
 }
 
+// reachabilityProgressInterval is the time between two calls of the progress
+// function of ReachableObjects.
+const reachabilityProgressInterval = 10 * time.Second
+
+func (w *reachabilityWalk) monitor(ctx context.Context) {
+	if w.progressFn == nil {
+		return
+	}
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(reachabilityProgressInterval):
+			w.reachableMu.Lock()
+			discovered := len(w.reachable)
+			w.reachableMu.Unlock()
+			w.progressFn(discovered)
+		}
+	}
+}
+
+// add stores p in the reachable set. checkObjectPath must accept p.
 func (w *reachabilityWalk) add(p string) {
 	w.reachableMu.Lock()
 	defer w.reachableMu.Unlock()
@@ -207,8 +271,8 @@ func (w *reachabilityWalk) tocIndexPaths(ctx context.Context, window time.Time) 
 		// Every index object is below indexes/. A pointer elsewhere, for
 		// example one that holds IndexStoragePrefix, would get the prefix
 		// twice and match no object key.
-		if !strings.HasPrefix(pointer.Path, "indexes/") {
-			return fmt.Errorf("index pointer %q is not in indexes/", pointer.Path)
+		if !strings.HasPrefix(pointer.Path, dataobj.IndexDirectory) {
+			return fmt.Errorf("index pointer %q is not in %s", pointer.Path, dataobj.IndexDirectory)
 		}
 		paths = append(paths, pointer.Path)
 		return nil
@@ -249,13 +313,29 @@ func (w *reachabilityWalk) readToC(ctx context.Context, tocPath string) (data []
 // can have no tenant. A filter by tenant could drop paths that the tenant can
 // read. The paths of other tenants only make the result larger.
 //
-// It returns an error for a section that it does not know. A new section type
-// could reference log objects, and skipping it would make them look
-// unreachable.
+// It skips postings sections, and the streams and pointers sections of old
+// index objects. It returns an error for a section of any other type. A new
+// section type could reference log objects, and skipping it would make them
+// look unreachable.
+//
+// It counts a missing index object, and adds nothing for it. It asks the
+// bucket with Exists instead of checking the open error. That error wraps the
+// bucket error with fmt.Errorf, and some buckets detect a missing object only
+// in an unwrapped error.
 func (w *reachabilityWalk) addReferencedObjects(ctx context.Context, indexPath string) error {
 	obj, err := dataobj.FromBucket(ctx, w.indexBucket, indexPath, indexPrefetchBytes)
 	if err != nil {
-		return fmt.Errorf("opening index object %s: %w", indexPath, err)
+		exists, existsErr := w.indexBucket.Exists(ctx, indexPath)
+		if existsErr != nil {
+			return fmt.Errorf("opening index object %s: %w", indexPath, errors.Join(err, existsErr))
+		}
+		if exists {
+			return fmt.Errorf("opening index object %s: %w", indexPath, err)
+		}
+		w.reachableMu.Lock()
+		defer w.reachableMu.Unlock()
+		w.stats.MissingIndexObjects++
+		return nil
 	}
 
 	for i, section := range obj.Sections() {
@@ -264,7 +344,7 @@ func (w *reachabilityWalk) addReferencedObjects(ctx context.Context, indexPath s
 			if err := w.addStatsObjectPaths(ctx, section); err != nil {
 				return fmt.Errorf("reading object paths of section %d of index object %s: %w", i, indexPath, err)
 			}
-		case postings.CheckSection(section), watermarks.CheckSection(section):
+		case postings.CheckSection(section), streams.CheckSection(section), legacyPointersSectionType.Equals(section.Type):
 		default:
 			return fmt.Errorf("index object %s: section %d has unknown type %s, so the log objects that it references are unknown", indexPath, i, section.Type)
 		}
@@ -272,87 +352,84 @@ func (w *reachabilityWalk) addReferencedObjects(ctx context.Context, indexPath s
 	return nil
 }
 
-// addStatsObjectPaths adds the object paths of a stats section. It returns an
-// error if the section has no object_path column or more than one, because
-// reading only one of several columns could miss object paths.
+// addStatsObjectPaths adds the object paths of a stats section. It adds
+// nothing for an empty section, which has no rows. It returns an error for any
+// other section that has no object_path column or more than one, because a
+// missed object path makes its log object look unreachable.
 func (w *reachabilityWalk) addStatsObjectPaths(ctx context.Context, section *dataobj.Section) (err error) {
 	sec, err := stats.Open(ctx, section)
 	if err != nil {
 		return err
 	}
-	var columns []*stats.Column
-	for _, c := range sec.Columns() {
-		if c.Type == stats.ColumnTypeObjectPath {
-			columns = append(columns, c)
-		}
+	column, ok, err := sec.ObjectPathColumn()
+	if err != nil {
+		return err
 	}
-	if len(columns) != 1 {
-		return fmt.Errorf("stats section has %d object_path columns, want 1", len(columns))
+	if !ok {
+		// An empty section records only the layout of an index object of a
+		// run that holds no stats rows. It references no log objects.
+		return nil
 	}
-	reader := stats.NewReader(stats.ReaderOptions{Columns: columns})
+	reader := stats.NewReader(stats.ReaderOptions{ProjectedColumns: []*stats.Column{column}})
 	defer util.CloseAndHandleError(reader, &err)
 	if err := reader.Open(ctx); err != nil {
 		return err
 	}
-	return w.addObjectPaths(ctx, reader.Read)
+	return w.addObjectPaths(ctx, reader)
 }
 
-// addObjectPaths adds the paths of the single string column that read
-// returns, until read returns io.EOF.
-func (w *reachabilityWalk) addObjectPaths(ctx context.Context, read func(context.Context, int) (arrow.RecordBatch, error)) error {
+// addObjectPaths adds the paths that reader reads, until the end of the section.
+// The reader must project the object_path column.
+func (w *reachabilityWalk) addObjectPaths(ctx context.Context, reader *stats.Reader) error {
 	const batchSize = 1024
+	alloc := memory.NewAllocator(nil)
+	defer alloc.Free()
 	for {
-		rec, readErr := read(ctx, batchSize)
-		if readErr != nil && !errors.Is(readErr, io.EOF) {
-			if rec != nil {
-				rec.Release()
-			}
-			return readErr
-		}
-		if rec != nil {
-			if err := w.addRecordPaths(rec); err != nil {
-				return err
-			}
-		}
-		if errors.Is(readErr, io.EOF) {
+		alloc.Reclaim()
+		batch, err := reader.ReadRecordBatch(ctx, alloc, batchSize)
+		if errors.Is(err, io.EOF) {
 			return nil
+		} else if err != nil {
+			return err
+		}
+		if err := w.addBatchPaths(batch); err != nil {
+			return err
 		}
 	}
 }
 
-// addRecordPaths adds the paths of the object_path column of rec, and
-// releases rec.
+// addBatchPaths adds the paths of the object_path column of batch.
 //
 // It returns an error for a null or empty value, and for a path that is not
 // clean and relative. Writers never store either, so such a value means a
 // corrupt section or a reader bug. Skipping it could drop a reachable object.
-func (w *reachabilityWalk) addRecordPaths(rec arrow.RecordBatch) error {
-	defer rec.Release()
-	if n := rec.NumCols(); n != 1 {
-		return fmt.Errorf("object_path record has %d columns, want 1", n)
-	}
-	column, ok := rec.Column(0).(*array.String)
-	if !ok {
-		return fmt.Errorf("object_path column has type %s, want string", rec.Column(0).DataType())
-	}
-	for i := range column.Len() {
-		if column.IsNull(i) || column.Value(i) == "" {
-			return errors.New("object_path column holds a null or empty value")
-		}
-		if err := checkObjectPath(column.Value(i)); err != nil {
-			return err
-		}
+func (w *reachabilityWalk) addBatchPaths(batch *stats.RecordBatch) error {
+	column := batch.ObjectPath
+	if column == nil {
+		return errors.New("object_path batch has no object_path column")
 	}
 
-	// The values point into the buffer of the whole batch. Clone a new path
-	// so that the set does not keep every batch alive. Many rows reference
-	// the same log object, so check the set before the clone.
 	w.reachableMu.Lock()
 	defer w.reachableMu.Unlock()
-	for i := range column.Len() {
-		if _, ok := w.reachable[column.Value(i)]; !ok {
-			w.reachable[strings.Clone(column.Value(i))] = struct{}{}
+	for i := range batch.Rows {
+		if column.IsNull(i) || len(column.Get(i)) == 0 {
+			return errors.New("object_path column holds a null or empty value")
 		}
+
+		// Many rows reference the same log object. The check gives the same result
+		// for the same path, so run it once for each distinct path. The lookup does
+		// not allocate.
+		if _, ok := w.reachable[string(column.Get(i))]; ok {
+			continue
+		}
+
+		// The allocator reuses the memory of the value after Reclaim, so the set
+		// stores a copy.
+		p := string(column.Get(i))
+		if err := checkObjectPath(p); err != nil {
+			return err
+		}
+		w.reachable[p] = struct{}{}
 	}
 	return nil
 }

@@ -22,9 +22,9 @@ func optionalFieldPointers(t *testing.T) []IndexPointer {
 	buckets := NewShardBuckets(streams.MustShardLayoutFromBuckets(64))
 
 	return []IndexPointer{
-		{Path: "indexes/a", StartTs: unixTime(10).UTC(), EndTs: unixTime(20).UTC(), RunID: 1, PostingKeys: keys, ShardBuckets: buckets},
+		{Path: "indexes/a", StartTs: unixTime(10).UTC(), EndTs: unixTime(20).UTC(), RunID: 1, RunLength: 2, PostingKeys: keys, ShardBuckets: buckets},
 		{Path: "indexes/b", StartTs: unixTime(30).UTC(), EndTs: unixTime(40).UTC(), ShardBuckets: buckets},
-		{Path: "indexes/c", StartTs: unixTime(50).UTC(), EndTs: unixTime(60).UTC(), RunID: 1, PostingKeys: keys},
+		{Path: "indexes/c", StartTs: unixTime(50).UTC(), EndTs: unixTime(60).UTC(), RunID: 1, RunLength: 2, PostingKeys: keys},
 		{Path: "indexes/d", StartTs: unixTime(70).UTC(), EndTs: unixTime(80).UTC()},
 	}
 }
@@ -61,6 +61,7 @@ func TestIter(t *testing.T) {
 			pointer, err := res.Value()
 			require.NoError(t, err)
 			require.Zero(t, pointer.RunID)
+			require.Zero(t, pointer.RunLength)
 			require.True(t, pointer.PostingKeys.IsZero())
 			require.Zero(t, pointer.ShardBuckets)
 		}
@@ -123,6 +124,55 @@ func TestRunIDFromValue(t *testing.T) {
 	t.Run("returns an error when the value is negative", func(t *testing.T) {
 		_, err := RunIDFromValue(-1)
 		require.Error(t, err)
+	})
+}
+
+func TestRunLengthFromValue(t *testing.T) {
+	t.Run("returns the run length for a positive value", func(t *testing.T) {
+		size, err := RunLengthFromValue(3)
+		require.NoError(t, err)
+		require.Equal(t, int32(3), size)
+	})
+
+	t.Run("returns an error when the value is zero", func(t *testing.T) {
+		_, err := RunLengthFromValue(0)
+		require.Error(t, err)
+	})
+
+	t.Run("returns an error when the value is negative", func(t *testing.T) {
+		_, err := RunLengthFromValue(-1)
+		require.Error(t, err)
+	})
+
+	t.Run("returns an error when the value does not fit in 32 bits", func(t *testing.T) {
+		_, err := RunLengthFromValue(1 << 40)
+		require.Error(t, err)
+	})
+}
+
+func TestCheckRunLength(t *testing.T) {
+	pointer := func(runLength int32) IndexPointer {
+		return IndexPointer{Path: "indexes/a", RunID: 1, RunLength: runLength}
+	}
+
+	t.Run("accepts a pointer that records the number of index pointers that the ToC lists", func(t *testing.T) {
+		require.NoError(t, CheckRunLength(pointer(2), 2))
+	})
+
+	t.Run("accepts a pointer that records no run length whatever the ToC lists", func(t *testing.T) {
+		require.NoError(t, CheckRunLength(pointer(0), 5))
+	})
+
+	t.Run("accepts an index pointer of no run", func(t *testing.T) {
+		require.NoError(t, CheckRunLength(IndexPointer{Path: "indexes/legacy"}, 1))
+	})
+
+	t.Run("returns an error that names the pointer when the ToC lists fewer index pointers than it records", func(t *testing.T) {
+		require.ErrorContains(t, CheckRunLength(pointer(3), 2), "index indexes/a records a run of 3 index objects, but the ToC lists 2")
+	})
+
+	t.Run("returns an error when the ToC lists more index pointers than it records", func(t *testing.T) {
+		require.Error(t, CheckRunLength(pointer(2), 3))
 	})
 }
 
