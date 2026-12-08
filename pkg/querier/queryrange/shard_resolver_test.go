@@ -26,7 +26,7 @@ func TestDynamicShardResolver_ShardingRanges(t *testing.T) {
 			logger:           log.NewNopLogger(),
 			retryNextHandler: index,
 			chunkPolicy:      newChunkShardingPolicy(fakeLimits{}),
-			dataObjPolicy:    newDataObjShardingPolicy(Config{}, fakeLimits{}),
+			dataObjPolicy:    newDataObjShardingPolicy(Config{DataObjMaxOverReadFactor: defaultDataObjMaxOverReadFactor}, fakeLimits{}),
 		}
 
 		gotShards, gotChunkGroups, err := resolver.ShardingRanges(syntax.MustParseExpr(`{app="a"}`), 1<<20)
@@ -37,7 +37,7 @@ func TestDynamicShardResolver_ShardingRanges(t *testing.T) {
 	})
 
 	t.Run("merges the shards of a query that reads data objects into at most 8 times the buckets of the tenant", func(t *testing.T) {
-		cfg := Config{DataObjEnabled: true, DataObjStorageLag: dataObjRoutingLag, now: func() time.Time { return dataObjRoutingNow }}
+		cfg := dataObjTestConfig
 		limits := shardLayoutLimits{
 			bytesPerShardLimits: bytesPerShardLimits{fakeLimits: dataObjTenantLimits("1")},
 			layouts:             map[string]dataobjstreams.ShardLayout{"1": dataobjstreams.MustShardLayoutFromBuckets(8)},
@@ -62,10 +62,44 @@ func TestDynamicShardResolver_ShardingRanges(t *testing.T) {
 		require.LessOrEqual(t, len(gotShards), 64)
 		require.Empty(t, gotChunkGroups)
 	})
+
+	t.Run("merges the shards of a query that reads data objects into at most 16 shards for an over-read factor of 2 and a tenant that has 8 buckets", func(t *testing.T) {
+		cfg := dataObjTestConfig
+		cfg.DataObjMaxOverReadFactor = 2
+		limits := shardLayoutLimits{
+			bytesPerShardLimits: bytesPerShardLimits{fakeLimits: dataObjTenantLimits("1")},
+			layouts:             map[string]dataobjstreams.ShardLayout{"1": dataobjstreams.MustShardLayoutFromBuckets(8)},
+		}
+		shards, chunkGroups := boundedShards(1000, 10)
+		index := queryrangebase.HandlerFunc(func(context.Context, queryrangebase.Request) (queryrangebase.Response, error) {
+			return &ShardsResponse{Response: &logproto.ShardsResponse{Shards: shards, ChunkGroups: chunkGroups}}, nil
+		})
+		resolver, ok := newDynamicShardResolver(
+			user.InjectOrgID(t.Context(), "1"),
+			cfg,
+			0,
+			log.NewNopLogger(),
+			1,
+			0,
+			newRangeRequest(streamFirstQuery, dataObjRoutingBandEnd.Add(-24*time.Hour), dataObjRoutingBandEnd.Add(-12*time.Hour)),
+			nil,
+			nil,
+			index,
+			limits,
+		)
+		require.True(t, ok)
+
+		gotShards, gotChunkGroups, err := resolver.ShardingRanges(syntax.MustParseExpr(streamFirstQuery), 1<<20)
+
+		require.NoError(t, err)
+		require.LessOrEqual(t, len(gotShards), 16)
+		require.Greater(t, len(gotShards), 8, "the merge must keep more than half of the cap")
+		require.Empty(t, gotChunkGroups)
+	})
 }
 
 func TestDynamicShardResolver_policy(t *testing.T) {
-	cfg := Config{DataObjEnabled: true, DataObjStorageLag: dataObjRoutingLag, now: func() time.Time { return dataObjRoutingNow }}
+	cfg := dataObjTestConfig
 	limits := dataObjTenantLimits("1")
 	tenants := []string{"1"}
 	expr := syntax.MustParseExpr(streamFirstQuery)

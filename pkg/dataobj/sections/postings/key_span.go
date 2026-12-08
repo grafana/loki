@@ -3,7 +3,7 @@ package postings
 import (
 	"fmt"
 
-	"github.com/apache/arrow-go/v18/arrow/scalar"
+	"github.com/grafana/loki/v3/pkg/dataobj/internal/dataset"
 )
 
 // KeySpan is the half-open range [start, end) of posting keys. A span without
@@ -149,14 +149,14 @@ func (s KeySpan) Predicate(section *Section) (Predicate, error) {
 	// Key.Compare does.
 	fromKey := func(key Key) Predicate {
 		return OrPredicate{
-			Left: GreaterThanPredicate{Column: kind, Value: scalar.NewInt64Scalar(int64(key.Kind))},
+			Left: GreaterThanPredicate{Column: kind, Value: dataset.Int64Value(int64(key.Kind))},
 			Right: AndPredicate{
-				Left: EqualPredicate{Column: kind, Value: scalar.NewInt64Scalar(int64(key.Kind))},
+				Left: EqualPredicate{Column: kind, Value: dataset.Int64Value(int64(key.Kind))},
 				Right: OrPredicate{
-					Left: GreaterThanPredicate{Column: name, Value: scalar.NewStringScalar(key.ColumnName)},
+					Left: GreaterThanPredicate{Column: name, Value: dataset.BinaryValue([]byte(key.ColumnName))},
 					Right: AndPredicate{
-						Left:  EqualPredicate{Column: name, Value: scalar.NewStringScalar(key.ColumnName)},
-						Right: NotPredicate{Inner: LessThanPredicate{Column: value, Value: scalar.NewStringScalar(key.LabelValue)}},
+						Left:  EqualPredicate{Column: name, Value: dataset.BinaryValue([]byte(key.ColumnName))},
+						Right: NotPredicate{Inner: LessThanPredicate{Column: value, Value: dataset.BinaryValue([]byte(key.LabelValue))}},
 					},
 				},
 			},
@@ -164,14 +164,14 @@ func (s KeySpan) Predicate(section *Section) (Predicate, error) {
 	}
 	belowKey := func(key Key) Predicate {
 		return OrPredicate{
-			Left: LessThanPredicate{Column: kind, Value: scalar.NewInt64Scalar(int64(key.Kind))},
+			Left: LessThanPredicate{Column: kind, Value: dataset.Int64Value(int64(key.Kind))},
 			Right: AndPredicate{
-				Left: EqualPredicate{Column: kind, Value: scalar.NewInt64Scalar(int64(key.Kind))},
+				Left: EqualPredicate{Column: kind, Value: dataset.Int64Value(int64(key.Kind))},
 				Right: OrPredicate{
-					Left: LessThanPredicate{Column: name, Value: scalar.NewStringScalar(key.ColumnName)},
+					Left: LessThanPredicate{Column: name, Value: dataset.BinaryValue([]byte(key.ColumnName))},
 					Right: AndPredicate{
-						Left:  EqualPredicate{Column: name, Value: scalar.NewStringScalar(key.ColumnName)},
-						Right: LessThanPredicate{Column: value, Value: scalar.NewStringScalar(key.LabelValue)},
+						Left:  EqualPredicate{Column: name, Value: dataset.BinaryValue([]byte(key.ColumnName))},
+						Right: LessThanPredicate{Column: value, Value: dataset.BinaryValue([]byte(key.LabelValue))},
 					},
 				},
 			},

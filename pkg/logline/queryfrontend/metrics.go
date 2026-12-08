@@ -32,8 +32,11 @@ type Metrics struct {
 	// hintPassthrough counts sub-requests that waited for the hint lookup and
 	// then passed through without hint narrowing. Ingester-window and
 	// pre-min-date sub-requests don't wait, so they are counted in
-	// passthroughSubRequests whatever the lookup returns.
-	// Labels: reason — "timeout", "unsupported", "error".
+	// passthroughSubRequests whatever the lookup returns. It also counts log
+	// queries that the query size limiter blocks because the lookup it waited
+	// for narrowed nothing.
+	// Labels: caller — "filter", "limiter"; reason — "timeout", "unsupported",
+	// "error".
 	hintPassthrough *prometheus.CounterVec
 	// hintSubRequests counts sub-requests dispatched for hint-narrowed queries.
 	// Labels: status — "narrowed", "skipped".
@@ -101,7 +104,7 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 		hintPassthrough: promauto.With(reg).NewCounterVec(prometheus.CounterOpts{
 			Name: "logline_query_frontend_hint_passthrough_total",
 			Help: "Total queries passed through without hint narrowing",
-		}, []string{"reason"}),
+		}, []string{"caller", "reason"}),
 		hintSubRequests: promauto.With(reg).NewCounterVec(prometheus.CounterOpts{
 			Name: "logline_query_frontend_hint_sub_requests_total",
 			Help: "Total hint-narrowed sub-requests dispatched",

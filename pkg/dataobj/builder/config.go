@@ -20,8 +20,14 @@ type Config struct {
 	IdleFlushTimeout time.Duration `yaml:"idle_flush_timeout"`
 	MaxBuilderAge    time.Duration `yaml:"max_builder_age"`
 
-	// FlushConcurrency is the maximum number of data objects that one flush
-	// builds, uploads and indexes at the same time. It must be at least 1.
+	// DroppedRecordsCommitInterval is how long the builder holds the offset of
+	// dropped records before it commits it, while it buffers no record. Zero turns
+	// it off.
+	DroppedRecordsCommitInterval time.Duration `yaml:"dropped_records_commit_interval"`
+
+	// FlushConcurrency is the maximum number of ToCs (tenant and window) that one
+	// flush works on at the same time. The builders of one ToC run one after the
+	// other. It must be at least 1.
 	FlushConcurrency int `yaml:"flush_concurrency"`
 
 	// SortParallelism is the maximum number of goroutines that sort the logs of
@@ -50,6 +56,9 @@ func (cfg *Config) Validate() error {
 	}
 	if cfg.Topic == "" {
 		return errors.New("topic is required")
+	}
+	if cfg.DroppedRecordsCommitInterval < 0 {
+		return errors.New("dropped records commit interval must not be negative")
 	}
 	if cfg.FlushConcurrency < 1 {
 		return errors.New("flush concurrency must be at least 1")
@@ -103,11 +112,16 @@ func (cfg *Config) RegisterFlagsWithPrefix(prefix string, f *flag.FlagSet) {
 		time.Hour,
 		"The maximum amount of time to accumulate data in a builder before flushing it. Defaults to 1 hour.",
 	)
+	f.DurationVar(&cfg.DroppedRecordsCommitInterval,
+		prefix+"dropped-records-commit-interval",
+		time.Minute,
+		"How long the builder holds the offset of dropped records before it commits it, while it buffers no record. 0 turns it off.",
+	)
 	f.IntVar(
 		&cfg.FlushConcurrency,
 		prefix+"flush-concurrency",
 		1,
-		"The maximum number of data objects that one flush builds, uploads and indexes at the same time. Each extra object in progress adds the memory to sort, upload and index it. If one object fails, the flush cancels the others. The builder commits the Kafka offset only after every object succeeds.",
+		"The maximum number of ToCs (a tenant and a time window) that one flush builds, uploads and indexes at the same time. The in-time and the late data object of one ToC run one after the other, so a value above the number of ToCs in a flush gives no speed-up. Each extra ToC in progress adds the memory to sort, upload and index one object. If one ToC fails, the flush cancels the others. The builder commits the Kafka offset only after every ToC succeeds.",
 	)
 	f.IntVar(
 		&cfg.SortParallelism,

@@ -177,7 +177,7 @@ func (cmd *dumpCommand) dumpLogsSection(ctx context.Context, offset int, sec *da
 }
 
 func (cmd *dumpCommand) dumpPostingsSection(ctx context.Context, offset int, sec *dataobj.Section) {
-	postingsSec, err := postings.Open(ctx, sec)
+	postingsSec, err := postings.Open(ctx, sec, postings.SectionRef{})
 	if err != nil {
 		exitWithErr(err)
 	}
@@ -185,7 +185,7 @@ func (cmd *dumpCommand) dumpPostingsSection(ctx context.Context, offset int, sec
 	bold.Println("Postings section:")
 	bold.Printf("\toffset: %d, tenant: %s\n", offset, sec.Tenant)
 
-	reader := postings.NewReader(postings.ReaderOptions{Columns: postingsSec.Columns()})
+	reader := postings.NewReader(postings.ReaderOptions{ProjectedColumns: postingsSec.Columns()})
 	if err := reader.Open(ctx); err != nil {
 		exitWithErr(err)
 	}

@@ -21,16 +21,8 @@ func (cfg *PerIndexOwnershipConfig) registerReconcileFlags(prefix string, f *fla
 		"Experimental. How often the index gateway checks the ring for changes. When the ring changes, it loads the indexes it now owns and evicts the ones it no longer owns, instead of waiting for the next resync. 0 disables the check, so ownership changes are applied on resync only.")
 }
 
-// FilterTenantsToDrop returns the tenants whose index in table this instance
-// no longer serves, so it can evict them. It matches downloads.TenantFilter.
-//
-// It returns no tenants unless this instance is ACTIVE in the ring: while it
-// is JOINING (preloading), LEAVING (shutting down) or missing from the ring it
-// keeps everything. A tenant is returned only if this instance is an owner of
-// its index neither for routing (IndexOwnersRead) nor for loading
-// (IndexesSync). IndexOwnersRead skips owners that are not ACTIVE yet and
-// extends to the next instance, so while a new owner is JOINING and
-// preloading, this instance still counts as an owner and keeps the index.
+// FilterTenantsToDrop selects tenants with no shards left to load or serve.
+// Only ACTIVE gateways evict index sets.
 func (f *IndexOwnershipFilter) FilterTenantsToDrop(table string, tenantIDs []string) ([]string, error) {
 	set, err := f.r.GetAllHealthy(IndexOwnersRead)
 	if err != nil {
@@ -42,15 +34,16 @@ func (f *IndexOwnershipFilter) FilterTenantsToDrop(table string, tenantIDs []str
 
 	var drop []string
 	for _, tenantID := range tenantIDs {
-		ownedForRead, err := f.ownership.Owns(f.instanceAddr, tenantID, table, IndexOwnersRead)
+		k := f.shardFactor(table, tenantID)
+		ownedForRead, err := f.ownership.OwnedShards(f.instanceAddr, tenantID, table, k, IndexOwnersRead)
 		if err != nil {
 			return nil, err
 		}
-		ownedForSync, err := f.ownership.Owns(f.instanceAddr, tenantID, table, IndexesSync)
+		ownedForSync, err := f.ownership.OwnedShards(f.instanceAddr, tenantID, table, k, IndexesSync)
 		if err != nil {
 			return nil, err
 		}
-		if !ownedForRead && !ownedForSync {
+		if len(ownedForRead) == 0 && len(ownedForSync) == 0 {
 			drop = append(drop, tenantID)
 		}
 	}

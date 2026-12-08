@@ -1,4 +1,4 @@
-FROM logstash:9.5.5@sha256:553b09a32c788ace7c204a68feb7d0a406b7d700a059a318c00c2ca72e626c30
+FROM logstash:9.5.7@sha256:22bf21f31715e0fe0830805c9fea1ac12bd535634f1197f8bf977804278bd8f2
 
 USER logstash
 ENV PATH /usr/share/logstash/vendor/jruby/bin:/usr/share/logstash/vendor/bundle/jruby/3.1.0/bin:/usr/share/logstash/jdk/bin:$PATH

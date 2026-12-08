@@ -32,6 +32,7 @@ import (
 	"github.com/grafana/loki/v3/pkg/distributor/clientpool"
 	"github.com/grafana/loki/v3/pkg/logproto"
 	"github.com/grafana/loki/v3/pkg/storage/config"
+	"github.com/grafana/loki/v3/pkg/storage/stores/index/seriesvolume"
 	"github.com/grafana/loki/v3/pkg/util/constants"
 	"github.com/grafana/loki/v3/pkg/util/discovery"
 	"github.com/grafana/loki/v3/pkg/util/jumphash"
@@ -96,8 +97,7 @@ type ClientConfig struct {
 	// routes to table owners for schema periods with a sharded index copy.
 	PerIndexOwnership bool `yaml:"-"`
 
-	// PerIndexMaxConcurrentParts caps how many parts of one request are in flight
-	// at once when routing to table owners.
+	// PerIndexMaxConcurrentParts caps concurrent RPCs per request to index owners.
 	PerIndexMaxConcurrentParts int `yaml:"per_index_max_concurrent_parts" category:"experimental" doc:"hidden"`
 
 	// TableRange is the range of index tables of the schema period this client
@@ -126,7 +126,7 @@ func (i *ClientConfig) RegisterFlagsWithPrefix(prefix string, f *flag.FlagSet) {
 	f.IntVar(&i.MaxRetries, prefix+".max-retries", -1, "Experimental: Maximum number of other index gateway instances a failed request is retried against. Each instance is tried at most once, so a request makes at most this many retries plus one attempt in total. Bounding this stops a single request from walking every replica, which can otherwise block the calling goroutine for the sum of every replica's timeout. -1 preserves the existing behavior: up to 2 retries for GetShards and all candidate instances for other requests. 0 disables retries.")
 
 	// Routing in ring mode.
-	f.IntVar(&i.PerIndexMaxConcurrentParts, prefix+".per-index-max-concurrent-parts", 8, "Experimental: Maximum number of parts of one request sent at once when routing to table owners. Applies to schema periods with a sharded_path_prefix when -index-gateway.per-index-ownership.enabled is set in ring mode. The request reserves up to this many RPC slots under -"+prefix+".max-in-flight-requests and reuses them until it finishes.")
+	f.IntVar(&i.PerIndexMaxConcurrentParts, prefix+".per-index-max-concurrent-parts", 8, "Experimental: Maximum number of parts of one request sent at once when routing to index owners. Applies to schema periods with a sharded_path_prefix when -index-gateway.per-index-ownership.enabled is set in ring mode. The request reserves up to this many RPC slots under -"+prefix+".max-in-flight-requests and reuses them until it finishes.")
 }
 
 func (i *ClientConfig) RegisterFlags(f *flag.FlagSet) {
@@ -329,97 +329,181 @@ func (s *GatewayClient) Stop() {
 }
 
 func (s *GatewayClient) GetChunkRef(ctx context.Context, in *logproto.GetChunkRefRequest) (*logproto.GetChunkRefResponse, error) {
-	return callIndexGateway(ctx, s, "GetChunkRef", in, in.From, in.Through,
-		func(r *logproto.GetChunkRefRequest, from, through model.Time) { r.From, r.Through = from, through },
-		logproto.IndexGatewayClient.GetChunkRef, mergeChunkRefResponses)
-}
-
-func (s *GatewayClient) GetSeries(ctx context.Context, in *logproto.GetSeriesRequest) (*logproto.GetSeriesResponse, error) {
-	return callIndexGateway(ctx, s, "GetSeries", in, in.From, in.Through,
-		func(r *logproto.GetSeriesRequest, from, through model.Time) { r.From, r.Through = from, through },
-		logproto.IndexGatewayClient.GetSeries, mergeSeriesResponses)
-}
-
-func (s *GatewayClient) LabelNamesForMetricName(ctx context.Context, in *logproto.LabelNamesForMetricNameRequest) (*logproto.LabelResponse, error) {
-	return callIndexGateway(ctx, s, "LabelNamesForMetricName", in, in.From, in.Through,
-		func(r *logproto.LabelNamesForMetricNameRequest, from, through model.Time) {
-			r.From, r.Through = from, through
-		},
-		logproto.IndexGatewayClient.LabelNamesForMetricName, mergeLabelResponses)
-}
-
-func (s *GatewayClient) LabelValuesForMetricName(ctx context.Context, in *logproto.LabelValuesForMetricNameRequest) (*logproto.LabelResponse, error) {
-	return callIndexGateway(ctx, s, "LabelValuesForMetricName", in, in.From, in.Through,
-		func(r *logproto.LabelValuesForMetricNameRequest, from, through model.Time) {
-			r.From, r.Through = from, through
-		},
-		logproto.IndexGatewayClient.LabelValuesForMetricName, mergeLabelResponses)
-}
-
-func (s *GatewayClient) GetStats(ctx context.Context, in *logproto.IndexStatsRequest) (*logproto.IndexStatsResponse, error) {
-	return callIndexGateway(ctx, s, "GetStats", in, in.From, in.Through,
-		func(r *logproto.IndexStatsRequest, from, through model.Time) { r.From, r.Through = from, through },
-		logproto.IndexGatewayClient.GetStats, mergeStatsResponses)
-}
-
-func (s *GatewayClient) GetVolume(ctx context.Context, in *logproto.VolumeRequest) (*logproto.VolumeResponse, error) {
-	return callIndexGateway(ctx, s, "GetVolume", in, in.From, in.Through,
-		func(r *logproto.VolumeRequest, from, through model.Time) { r.From, r.Through = from, through },
-		logproto.IndexGatewayClient.GetVolume,
-		func(resps []*logproto.VolumeResponse) *logproto.VolumeResponse {
-			return mergeVolumeResponses(resps, in.Limit)
-		})
-}
-
-// callIndexGateway sends a unary gRPC request covering [from, through]. When
-// routing to table owners, each part gets a copy of in with its range set by
-// setRange, and the answers are combined with merge.
-// Otherwise, or when the range reads no table of this client's period, in is
-// sent to one gateway as it is.
-func callIndexGateway[Req, Resp any](
-	ctx context.Context,
-	s *GatewayClient,
-	op string,
-	in *Req,
-	from, through model.Time,
-	setRange func(r *Req, from, through model.Time),
-	call func(c logproto.IndexGatewayClient, ctx context.Context, in *Req, opts ...grpc.CallOption) (Resp, error),
-	merge func([]Resp) Resp,
-) (Resp, error) {
-	var zero Resp
 	if s.cfg.perIndex() {
-		resps, ok, err := fanOut(ctx, s, op, from, through, func(ctx context.Context, client logproto.IndexGatewayClient, partFrom, partThrough model.Time) (Resp, error) {
-			req := in
-			if partFrom != from || partThrough != through {
-				part := *in
-				setRange(&part, partFrom, partThrough)
-				req = &part
-			}
-			return call(client, ctx, req)
+		req := fanOutRequest{
+			op: "GetChunkRef", from: in.From, through: in.Through,
+			rawMatchers: in.Matchers, validateMatchers: true, narrowByShard: true,
+		}
+		resps, ok, err := fanOut(ctx, s, req, func(ctx context.Context, client logproto.IndexGatewayClient, p requestPart) (*logproto.GetChunkRefResponse, error) {
+			part := *in
+			part.From, part.Through = p.From, p.Through
+			part.Matchers = p.Matchers
+			return client.GetChunkRef(ctx, &part)
 		})
 		if ok {
 			if err != nil {
-				return zero, err
+				return nil, err
 			}
-			return merge(resps), nil
+			return mergeChunkRefResponses(resps), nil
 		}
 	}
 
-	resp := zero
-	err := s.poolDo(ctx, func(client logproto.IndexGatewayClient) error {
-		r, err := call(client, ctx, in)
-		if err != nil {
-			return err
+	var (
+		resp *logproto.GetChunkRefResponse
+		err  error
+	)
+	err = s.poolDo(ctx, func(client logproto.IndexGatewayClient) error {
+		resp, err = client.GetChunkRef(ctx, in)
+		return err
+	}, s.addrsForQueryEnd(in.Through))
+	return resp, err
+}
+
+func (s *GatewayClient) GetSeries(ctx context.Context, in *logproto.GetSeriesRequest) (*logproto.GetSeriesResponse, error) {
+	if s.cfg.perIndex() {
+		req := fanOutRequest{
+			op: "GetSeries", from: in.From, through: in.Through,
+			rawMatchers: in.Matchers, validateMatchers: true, narrowByShard: true,
 		}
-		resp = r
-		return nil
-	}, func(addrs []string) []string {
-		return addressesForQueryEndTime(addrs, through.Time(), s.buckets, time.Now().UTC())
-	})
-	if err != nil {
-		return zero, err
+		resps, ok, err := fanOut(ctx, s, req, func(ctx context.Context, client logproto.IndexGatewayClient, p requestPart) (*logproto.GetSeriesResponse, error) {
+			part := *in
+			part.From, part.Through = p.From, p.Through
+			part.Matchers = p.Matchers
+			return client.GetSeries(ctx, &part)
+		})
+		if ok {
+			if err != nil {
+				return nil, err
+			}
+			return mergeSeriesResponses(resps), nil
+		}
 	}
-	return resp, nil
+
+	var (
+		resp *logproto.GetSeriesResponse
+		err  error
+	)
+	err = s.poolDo(ctx, func(client logproto.IndexGatewayClient) error {
+		resp, err = client.GetSeries(ctx, in)
+		return err
+	}, s.addrsForQueryEnd(in.Through))
+	return resp, err
+}
+
+func (s *GatewayClient) LabelNamesForMetricName(ctx context.Context, in *logproto.LabelNamesForMetricNameRequest) (*logproto.LabelResponse, error) {
+	if s.cfg.perIndex() {
+		req := fanOutRequest{op: "LabelNamesForMetricName", from: in.From, through: in.Through, rawMatchers: in.Matchers}
+		resps, ok, err := fanOut(ctx, s, req, func(ctx context.Context, client logproto.IndexGatewayClient, p requestPart) (*logproto.LabelResponse, error) {
+			part := *in
+			part.From, part.Through = p.From, p.Through
+			return client.LabelNamesForMetricName(ctx, &part)
+		})
+		if ok {
+			if err != nil {
+				return nil, err
+			}
+			return mergeLabelResponses(resps), nil
+		}
+	}
+
+	var (
+		resp *logproto.LabelResponse
+		err  error
+	)
+	err = s.poolDo(ctx, func(client logproto.IndexGatewayClient) error {
+		resp, err = client.LabelNamesForMetricName(ctx, in)
+		return err
+	}, s.addrsForQueryEnd(in.Through))
+	return resp, err
+}
+
+func (s *GatewayClient) LabelValuesForMetricName(ctx context.Context, in *logproto.LabelValuesForMetricNameRequest) (*logproto.LabelResponse, error) {
+	if s.cfg.perIndex() {
+		req := fanOutRequest{op: "LabelValuesForMetricName", from: in.From, through: in.Through, rawMatchers: in.Matchers}
+		resps, ok, err := fanOut(ctx, s, req, func(ctx context.Context, client logproto.IndexGatewayClient, p requestPart) (*logproto.LabelResponse, error) {
+			part := *in
+			part.From, part.Through = p.From, p.Through
+			return client.LabelValuesForMetricName(ctx, &part)
+		})
+		if ok {
+			if err != nil {
+				return nil, err
+			}
+			return mergeLabelResponses(resps), nil
+		}
+	}
+
+	var (
+		resp *logproto.LabelResponse
+		err  error
+	)
+	err = s.poolDo(ctx, func(client logproto.IndexGatewayClient) error {
+		resp, err = client.LabelValuesForMetricName(ctx, in)
+		return err
+	}, s.addrsForQueryEnd(in.Through))
+	return resp, err
+}
+
+func (s *GatewayClient) GetStats(ctx context.Context, in *logproto.IndexStatsRequest) (*logproto.IndexStatsResponse, error) {
+	if s.cfg.perIndex() {
+		req := fanOutRequest{
+			op: "GetStats", from: in.From, through: in.Through,
+			rawMatchers: in.Matchers, validateMatchers: true, narrowByShard: true,
+		}
+		resps, ok, err := fanOut(ctx, s, req, func(ctx context.Context, client logproto.IndexGatewayClient, p requestPart) (*logproto.IndexStatsResponse, error) {
+			part := *in
+			part.From, part.Through = p.From, p.Through
+			part.Matchers = p.Matchers
+			return client.GetStats(ctx, &part)
+		})
+		if ok {
+			if err != nil {
+				return nil, err
+			}
+			return mergeStatsResponses(resps), nil
+		}
+	}
+
+	var (
+		resp *logproto.IndexStatsResponse
+		err  error
+	)
+	err = s.poolDo(ctx, func(client logproto.IndexGatewayClient) error {
+		resp, err = client.GetStats(ctx, in)
+		return err
+	}, s.addrsForQueryEnd(in.Through))
+	return resp, err
+}
+
+func (s *GatewayClient) GetVolume(ctx context.Context, in *logproto.VolumeRequest) (*logproto.VolumeResponse, error) {
+	if s.cfg.perIndex() {
+		req := fanOutRequest{
+			op: "GetVolume", from: in.From, through: in.Through,
+			rawMatchers: in.Matchers, validateMatchers: in.Matchers != seriesvolume.MatchAny, narrowByShard: true,
+		}
+		resps, ok, err := fanOut(ctx, s, req, func(ctx context.Context, client logproto.IndexGatewayClient, p requestPart) (*logproto.VolumeResponse, error) {
+			part := *in
+			part.From, part.Through = p.From, p.Through
+			part.Matchers = p.Matchers
+			return client.GetVolume(ctx, &part)
+		})
+		if ok {
+			if err != nil {
+				return nil, err
+			}
+			return mergeVolumeResponses(resps, in.Limit), nil
+		}
+	}
+
+	var (
+		resp *logproto.VolumeResponse
+		err  error
+	)
+	err = s.poolDo(ctx, func(client logproto.IndexGatewayClient) error {
+		resp, err = client.GetVolume(ctx, in)
+		return err
+	}, s.addrsForQueryEnd(in.Through))
+	return resp, err
 }
 
 func (s *GatewayClient) GetShards(ctx context.Context, in *logproto.ShardsRequest) (res *logproto.ShardsResponse, err error) {
@@ -461,6 +545,9 @@ func (s *GatewayClient) GetShards(ctx context.Context, in *logproto.ShardsReques
 			if err != nil {
 				return nil, errors.Wrap(err, "index gateway client get tenant ID")
 			}
+			if s.shardFactor(tenantID) > 1 {
+				return nil, errors.New("GetShards with fingerprint-sharded ownership is not supported yet")
+			}
 			// TODO(twhitney): For now, we are just tracking how often a request spans
 			// table boundaries. Shards are not merged across tables, a request
 			// spanning tables goes to the owners of its first table. They
@@ -479,7 +566,7 @@ func (s *GatewayClient) GetShards(ctx context.Context, in *logproto.ShardsReques
 				return nil, mapInFlightGateError(err)
 			}
 			defer s.inFlight.release(1)
-			if err := s.doOnIndexOwners(tenantID, parts[0].Table, maxRetries, callback); err != nil {
+			if err := s.doOnIndexOwners(tenantID, parts[0].Table, WholeIndexShard, maxRetries, callback); err != nil {
 				return nil, err
 			}
 			return res, nil
@@ -490,9 +577,7 @@ func (s *GatewayClient) GetShards(ctx context.Context, in *logproto.ShardsReques
 		ctx,
 		maxRetries,
 		callback,
-		func(addrs []string) []string {
-			return addressesForQueryEndTime(addrs, in.Through.Time(), s.buckets, time.Now().UTC())
-		},
+		s.addrsForQueryEnd(in.Through),
 	); err != nil {
 		return nil, err
 	}
@@ -686,6 +771,12 @@ func instrumentation(cfg ClientConfig, clientRequestDuration *prometheus.Histogr
 	return unaryInterceptors, streamInterceptors
 }
 
+func (s *GatewayClient) addrsForQueryEnd(through model.Time) func([]string) []string {
+	return func(addrs []string) []string {
+		return addressesForQueryEndTime(addrs, through.Time(), s.buckets, time.Now().UTC())
+	}
+}
+
 func addressesForQueryEndTime(addrs []string, t time.Time, buckets []time.Duration, now time.Time) []string {
 	n := len(addrs)
 	m := len(buckets)
@@ -726,6 +817,7 @@ func addressesForQueryEndTime(addrs []string, t time.Time, buckets []time.Durati
 
 // fanoutMetrics are the metrics of per-index routing.
 type fanoutMetrics struct {
+	requestParts               *prometheus.HistogramVec
 	requestTables              *prometheus.HistogramVec
 	boundaryParts              *prometheus.CounterVec
 	getShardsRequests          *prometheus.CounterVec
@@ -738,12 +830,18 @@ func newFanoutMetrics(r prometheus.Registerer) *fanoutMetrics {
 		requestTables: promauto.With(r).NewHistogramVec(prometheus.HistogramOpts{
 			Namespace: constants.Loki,
 			Name:      "index_gateway_client_request_tables",
-			Help:      "Number of index tables a request is split into with per-index routing. Each table is a separate index gateway request.",
+			Help:      "Number of index tables a request is split into with per-index routing.",
 			Buckets:   []float64{1, 2, 3, 4, 7, 14, 31},
 
 			NativeHistogramBucketFactor:     1.1,
 			NativeHistogramMaxBucketNumber:  100,
 			NativeHistogramMinResetDuration: time.Hour,
+		}, []string{"operation"}),
+		requestParts: promauto.With(r).NewHistogramVec(prometheus.HistogramOpts{
+			Namespace: constants.Loki,
+			Name:      "index_gateway_client_request_parts",
+			Help:      "Number of parts a request is split into with per-index routing: one per index table and per fingerprint-range shard of the tenant's index. Each part is a separate index gateway request.",
+			Buckets:   []float64{1, 2, 4, 8, 16, 32, 64, 128, 256},
 		}, []string{"operation"}),
 		boundaryParts: promauto.With(r).NewCounterVec(prometheus.CounterOpts{
 			Namespace: constants.Loki,

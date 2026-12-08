@@ -173,6 +173,36 @@ func TestHandleDebug_JSONLabelFilter(t *testing.T) {
 	require.True(t, resp.Summary.Correct)
 }
 
+func TestHandleDebug_JSONLabelFilterFallsBackWithExtractedLabel(t *testing.T) {
+	base := time.Date(2026, 2, 26, 10, 0, 0, 0, time.UTC)
+	ts := base.Add(1 * time.Minute)
+	stream := map[string]string{"job": "api", "level": "info", "level_extracted": "original"}
+	loki := newJSONTestLokiServer(t, stream, ts, `{"message":"needle123","level":"debug"}`)
+
+	svc := newTestService(t, newTestStore(t), loki.URL, base)
+	svc.hintProvider = staticHintProvider{
+		hints: &hintprovider.Hints{
+			TimeRanges: []hintprovider.HintTimeRange{
+				{Start: ts.Add(-5 * time.Second), End: ts.Add(5 * time.Second), Source: "line"},
+			},
+		},
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/correctness/debug?start=2026-02-26T10:00:00Z&end=2026-02-26T10:02:00Z&selector=%7Bjob%3D%22api%22%7D&needle=needle123&query_type=json_label_filter&label=message", nil)
+	rec := httptest.NewRecorder()
+
+	svc.handleDebug(rec, req)
+
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	var resp debugResponse
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+	require.Equal(t, `{job="api"} |= "needle123"`, resp.HintQuery)
+	require.Equal(t, string(hintQueryTypeLineFilter), resp.HintQueryType)
+	require.Equal(t, extractedLabelFallbackReason, resp.FallbackReason)
+	require.True(t, resp.Summary.Correct)
+}
+
 func TestHandleDebug_BadRequest(t *testing.T) {
 	svc := &Service{}
 

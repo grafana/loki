@@ -9,6 +9,7 @@ import (
 	"github.com/go-kit/log"
 	"github.com/go-kit/log/level"
 	"github.com/grafana/dskit/kv"
+	"github.com/grafana/dskit/multierror"
 	"github.com/grafana/dskit/ring"
 	"github.com/grafana/dskit/services"
 	"github.com/pkg/errors"
@@ -35,6 +36,40 @@ const (
 	ServerMode
 )
 
+// RingManagerOption sets one optional setting of a RingManager.
+type RingManagerOption func(*ringManagerOptions) // nolint:revive
+
+type ringManagerOptions struct {
+	key            string
+	tokenGenerator ring.TokenGenerator
+}
+
+// WithTokenGenerator makes the RingManager in server mode create the tokens
+// of its instance with gen. The default is a random token generator.
+func WithTokenGenerator(gen ring.TokenGenerator) RingManagerOption {
+	return func(o *ringManagerOptions) {
+		o.tokenGenerator = gen
+	}
+}
+
+// WithRingKey sets the key of the ring in the key-value store. The default is
+// the name of the RingManager.
+func WithRingKey(key string) RingManagerOption {
+	return func(o *ringManagerOptions) {
+		o.key = key
+	}
+}
+
+// applyRingManagerOptions applies opts over the defaults of the RingManager
+// called name.
+func applyRingManagerOptions(name string, opts []RingManagerOption) ringManagerOptions {
+	options := ringManagerOptions{key: name}
+	for _, opt := range opts {
+		opt(&options)
+	}
+	return options
+}
+
 // RingManager is a component instantiated before all the others and is responsible for the ring setup.
 //
 // All Loki components that are involved with the Bloom Gateway (including the Bloom Gateway itself) will
@@ -46,8 +81,15 @@ type RingManager struct { // nolint:revive
 	Mode ManagerMode
 
 	name   string
+	key    string
 	rf     int
 	tokens int
+
+	tokenGenerator ring.TokenGenerator
+	// replaceTokens makes the instance take all its tokens from tokenGenerator
+	// each time it registers. When it is false, the instance keeps the tokens it
+	// has in the ring, and the generator adds only the missing ones.
+	replaceTokens bool
 
 	cfg    RingConfig
 	logger log.Logger
@@ -76,9 +118,16 @@ func (rm *RingManager) SetBeforeActive(fn func(context.Context) error) {
 
 // NewRingManager instantiates a new RingManager instance.
 // The other functions will assume the RingManager was instantiated through this function.
-func NewRingManager(name string, mode ManagerMode, cfg RingConfig, rf int, tokens int, logger log.Logger, registerer prometheus.Registerer) (*RingManager, error) {
+func NewRingManager(name string, mode ManagerMode, cfg RingConfig, rf int, tokens int, logger log.Logger, registerer prometheus.Registerer, opts ...RingManagerOption) (*RingManager, error) {
+	options := applyRingManagerOptions(name, opts)
+
 	rm := &RingManager{
-		cfg: cfg, logger: logger, Mode: mode, name: name, tokens: tokens, rf: rf,
+		cfg: cfg, logger: logger, Mode: mode, name: name, key: options.key, tokens: tokens, rf: rf,
+		tokenGenerator: options.tokenGenerator,
+		replaceTokens:  options.tokenGenerator != nil,
+	}
+	if rm.tokenGenerator == nil {
+		rm.tokenGenerator = ring.NewRandomTokenGenerator()
 	}
 
 	// instantiate kv store for both modes.
@@ -97,7 +146,7 @@ func NewRingManager(name string, mode ManagerMode, cfg RingConfig, rf int, token
 	rm.Ring, err = ring.NewWithStoreClientAndStrategy(
 		ringCfg,
 		name,
-		name,
+		rm.key,
 		ringStore,
 		ring.NewIgnoreUnhealthyInstancesReplicationStrategy(),
 		prometheus.WrapRegistererWithPrefix("loki_", registerer),
@@ -128,13 +177,14 @@ func (rm *RingManager) startServerMode(ringStore kv.Client, registerer prometheu
 	if err != nil {
 		return errors.Wrap(err, "invalid ring lifecycler config")
 	}
+	lifecyclerCfg.RingTokenGenerator = rm.tokenGenerator
 
 	delegate := ring.BasicLifecyclerDelegate(rm)
 	delegate = ring.NewLeaveOnStoppingDelegate(delegate, rm.logger)
 	delegate = ring.NewTokensPersistencyDelegate(rm.cfg.TokensFilePath, ring.JOINING, delegate, rm.logger)
 	delegate = ring.NewAutoForgetDelegate(ringAutoForgetUnhealthyPeriods*rm.cfg.HeartbeatTimeout, delegate, rm.logger)
 
-	rm.RingLifecycler, err = ring.NewBasicLifecycler(lifecyclerCfg, rm.name, rm.name, ringStore, delegate, rm.logger, registerer)
+	rm.RingLifecycler, err = ring.NewBasicLifecycler(lifecyclerCfg, rm.name, rm.key, ringStore, delegate, rm.logger, registerer)
 	if err != nil {
 		return errors.Wrapf(err, "%s ring manager create ring lifecycler", rm.name)
 	}
@@ -246,26 +296,53 @@ func (rm *RingManager) running(ctx context.Context) error {
 // stopping implements the Lifecycler interface and is one of the lifecycle hooks.
 func (rm *RingManager) stopping(_ error) error {
 	level.Debug(rm.logger).Log("msg", fmt.Sprintf("stopping %s ring manager", rm.name))
-	return services.StopManagerAndAwaitStopped(context.Background(), rm.subservices)
+
+	if err := services.StopManagerAndAwaitStopped(context.Background(), rm.subservices); err != nil {
+		return err
+	}
+
+	// StopManagerAndAwaitStopped does not report a subservice that ends in the
+	// Failed state. The lifecycler ends in that state when it cannot remove its
+	// instance from the ring.
+	var failures multierror.MultiError
+	for _, svc := range rm.subservices.ServicesByState()[services.Failed] {
+		failures.Add(svc.FailureCase())
+	}
+	return errors.Wrapf(failures.Err(), "stop %s ring manager subservices", rm.name)
 }
 
-// ServeHTTP serves the HTTP route /bloomgateway/ring.
+// ServiceName returns the name of the RingManager. The failure watcher of dskit
+// prints a service without a name with the %v verb, and that prints the whole
+// config of the RingManager, including the credentials of the key-value store.
+func (rm *RingManager) ServiceName() string {
+	return rm.name + " ring manager"
+}
+
+// ServeHTTP serves the ring page.
 func (rm *RingManager) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	rm.Ring.ServeHTTP(w, req)
 }
 
 func (rm *RingManager) OnRingInstanceRegister(_ *ring.BasicLifecycler, ringDesc ring.Desc, instanceExists bool, _ string, instanceDesc ring.InstanceDesc) (ring.InstanceState, ring.Tokens) {
-	// When we initialize the index gateway instance in the ring we want to start from
-	// a clean situation, so whatever is the state we set it JOINING, while we keep existing
-	// tokens (if any) or the ones loaded from file.
+	// Register the instance as JOINING, whatever its state in the ring.
+	//
+	// By default, the instance keeps its tokens from the ring or from the tokens file, and the
+	// random generator adds only the missing ones.
+	//
+	// With a token generator, the instance asks the generator for all its tokens.
 	var tokens []uint32
+	takenTokens := ringDesc.GetTokens()
 	if instanceExists {
-		tokens = instanceDesc.GetTokens()
+		// The generator skips the taken tokens. Remove the tokens of this instance from
+		// them, or the generator would skip its own tokens and return other ones.
+		if rm.replaceTokens {
+			takenTokens = withoutTokens(takenTokens, instanceDesc.GetTokens())
+		} else {
+			tokens = instanceDesc.GetTokens()
+		}
 	}
 
-	takenTokens := ringDesc.GetTokens()
-	gen := ring.NewRandomTokenGenerator()
-	newTokens := gen.GenerateTokens(rm.tokens-len(tokens), takenTokens)
+	newTokens := rm.tokenGenerator.GenerateTokens(max(rm.tokens-len(tokens), 0), takenTokens)
 
 	// Tokens sorting will be enforced by the parent caller.
 	tokens = append(tokens, newTokens...)
@@ -280,4 +357,19 @@ func (rm *RingManager) OnRingInstanceStopping(_ *ring.BasicLifecycler) {
 }
 
 func (rm *RingManager) OnRingInstanceHeartbeat(_ *ring.BasicLifecycler, _ *ring.Desc, _ *ring.InstanceDesc) {
+}
+
+func withoutTokens(taken, remove []uint32) []uint32 {
+	drop := make(map[uint32]struct{}, len(remove))
+	for _, token := range remove {
+		drop[token] = struct{}{}
+	}
+
+	kept := make([]uint32, 0, len(taken))
+	for _, token := range taken {
+		if _, found := drop[token]; !found {
+			kept = append(kept, token)
+		}
+	}
+	return kept
 }

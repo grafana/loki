@@ -137,7 +137,9 @@ type Querier interface {
 	logql.Querier
 	Label(ctx context.Context, req *logproto.LabelRequest) (*logproto.LabelResponse, error)
 	Series(ctx context.Context, req *logproto.SeriesRequest) (*logproto.SeriesResponse, error)
-	IndexStats(ctx context.Context, req *loghttp.RangeQuery) (*stats.Stats, error)
+	// IndexStats returns the index stats of a query. If hints is not nil, only
+	// chunks overlapping one of its ranges are counted.
+	IndexStats(ctx context.Context, req *loghttp.RangeQuery, hints *logproto.HintTimeRanges) (*stats.Stats, error)
 	LoglineIndex(ctx context.Context, req *logproto.LoglineIndexRequest) (*logproto.LoglineIndexResponse, error)
 	IndexShards(ctx context.Context, req *loghttp.RangeQuery, targetBytesPerShard uint64) (*logproto.ShardsResponse, error)
 	Volume(ctx context.Context, req *logproto.VolumeRequest) (*logproto.VolumeResponse, error)
@@ -154,7 +156,7 @@ type Store interface {
 	SelectSeries(ctx context.Context, req logql.SelectLogParams) ([]logproto.SeriesIdentifier, error)
 	LabelValuesForMetricName(ctx context.Context, userID string, from, through model.Time, metricName string, labelName string, matchers ...*labels.Matcher) ([]string, error)
 	LabelNamesForMetricName(ctx context.Context, userID string, from, through model.Time, metricName string, matchers ...*labels.Matcher) ([]string, error)
-	Stats(ctx context.Context, userID string, from, through model.Time, matchers ...*labels.Matcher) (*stats.Stats, error)
+	Stats(ctx context.Context, userID string, from, through model.Time, hints *logproto.HintTimeRanges, matchers ...*labels.Matcher) (*stats.Stats, error)
 	Volume(ctx context.Context, userID string, from, through model.Time, limit int32, targetLabels []string, aggregateBy string, matchers ...*labels.Matcher) (*logproto.VolumeResponse, error)
 	GetShards(
 		ctx context.Context,
@@ -209,7 +211,8 @@ func New(cfg Config, chunkStore Store, dataObjStore Store, ingesterQuerier *Inge
 			0,
 			observeQueryMultipleTermBatches,
 			logger,
-			prometheus.DefaultRegisterer,
+			// No metadata cache. Evicting it was the only reason this store polled.
+			nil,
 		)
 		if err != nil {
 			return nil, err
@@ -225,11 +228,15 @@ func (q *SingleTenantQuerier) SelectLogs(ctx context.Context, params logql.Selec
 	// Create a new partition context for the query
 	// This is used to track which ingesters were used in the query and reuse the same ingesters for consecutive queries
 	ctx = NewPartitionContext(ctx)
-	var err error
-	params.Start, params.End, err = querier_limits.ValidateQueryRequest(ctx, params, q.limits)
+	start, end, err := querier_limits.ValidateQueryRequest(ctx, params, q.limits)
 	if err != nil {
 		return nil, err
 	}
+	// Work on a copy from here on, so the caller's request stays unchanged.
+	// MultiTenantQuerier passes the same request to every tenant, and
+	// narrowing it in place would leak this tenant's time range into the
+	// next tenant's query.
+	params = params.WithTimeRange(start, end)
 
 	err = querier_limits.ValidateAggregatedMetricQuery(ctx, params)
 	if err != nil {
@@ -250,14 +257,7 @@ func (q *SingleTenantQuerier) SelectLogs(ctx context.Context, params logql.Selec
 	sp := trace.SpanFromContext(ctx)
 	iters := []iter.EntryIterator{}
 	if !q.cfg.QueryStoreOnly && ingesterQueryInterval != nil && hintRanges.Overlaps(ingesterQueryInterval.start, ingesterQueryInterval.end) {
-		// Make a copy of the request before modifying
-		// because the initial request is used below to query stores
-		queryRequestCopy := *params.QueryRequest
-		newParams := logql.SelectLogParams{
-			QueryRequest: &queryRequestCopy,
-		}
-		newParams.Start = ingesterQueryInterval.start
-		newParams.End = ingesterQueryInterval.end
+		newParams := params.WithTimeRange(ingesterQueryInterval.start, ingesterQueryInterval.end)
 		sp.AddEvent("querying ingester", trace.WithAttributes(
 			attribute.Stringer("params", newParams),
 		))
@@ -270,12 +270,11 @@ func (q *SingleTenantQuerier) SelectLogs(ctx context.Context, params logql.Selec
 	}
 
 	if !q.cfg.QueryIngesterOnly && storeQueryInterval != nil && hintRanges.Overlaps(storeQueryInterval.start, storeQueryInterval.end) {
-		params.Start = storeQueryInterval.start
-		params.End = storeQueryInterval.end
+		storeParams := params.WithTimeRange(storeQueryInterval.start, storeQueryInterval.end)
 		sp.AddEvent("querying store", trace.WithAttributes(
-			attribute.Stringer("params", params),
+			attribute.Stringer("params", storeParams),
 		))
-		storeIter, err := q.chunkStore.SelectLogs(ctx, params)
+		storeIter, err := q.chunkStore.SelectLogs(ctx, storeParams)
 		if err != nil {
 			return nil, err
 		}
@@ -298,11 +297,15 @@ func (q *SingleTenantQuerier) SelectSamples(ctx context.Context, params logql.Se
 	// Create a new partition context for the query
 	// This is used to track which ingesters were used in the query and reuse the same ingesters for consecutive queries
 	ctx = NewPartitionContext(ctx)
-	var err error
-	params.Start, params.End, err = querier_limits.ValidateQueryRequest(ctx, params, q.limits)
+	start, end, err := querier_limits.ValidateQueryRequest(ctx, params, q.limits)
 	if err != nil {
 		return nil, err
 	}
+	// Work on a copy from here on, so the caller's request stays unchanged.
+	// MultiTenantQuerier passes the same request to every tenant, and
+	// narrowing it in place would leak this tenant's time range into the
+	// next tenant's query.
+	params = params.WithTimeRange(start, end)
 
 	err = querier_limits.ValidateAggregatedMetricQuery(ctx, params)
 	if err != nil {
@@ -334,14 +337,7 @@ func (q *SingleTenantQuerier) SelectSamples(ctx context.Context, params logql.Se
 	}()
 
 	if !q.cfg.QueryStoreOnly && ingesterQueryInterval != nil && hintRanges.Overlaps(ingesterQueryInterval.start, ingesterQueryInterval.end) {
-		// Make a copy of the request before modifying
-		// because the initial request is used below to query stores
-		queryRequestCopy := *params.SampleQueryRequest
-		newParams := logql.SelectSampleParams{
-			SampleQueryRequest: &queryRequestCopy,
-		}
-		newParams.Start = ingesterQueryInterval.start
-		newParams.End = ingesterQueryInterval.end
+		newParams := params.WithTimeRange(ingesterQueryInterval.start, ingesterQueryInterval.end)
 
 		ingesterIters, err := q.ingesterQuerier.SelectSample(ctx, newParams)
 		if err != nil {
@@ -352,14 +348,13 @@ func (q *SingleTenantQuerier) SelectSamples(ctx context.Context, params logql.Se
 	}
 
 	if !q.cfg.QueryIngesterOnly && storeQueryInterval != nil && hintRanges.Overlaps(storeQueryInterval.start, storeQueryInterval.end) {
-		params.Start = storeQueryInterval.start
-		params.End = storeQueryInterval.end
+		storeParams := params.WithTimeRange(storeQueryInterval.start, storeQueryInterval.end)
 
-		store, err := q.storeForSelectSamples(ctx, params)
+		store, err := q.storeForSelectSamples(ctx, storeParams)
 		if err != nil {
 			return nil, err
 		}
-		storeIter, err := store.SelectSamples(ctx, params)
+		storeIter, err := store.SelectSamples(ctx, storeParams)
 		if err != nil {
 			return nil, err
 		}
@@ -671,7 +666,7 @@ func (q *SingleTenantQuerier) seriesForMatcher(ctx context.Context, from, throug
 	return ids, nil
 }
 
-func (q *SingleTenantQuerier) IndexStats(ctx context.Context, req *loghttp.RangeQuery) (*stats.Stats, error) {
+func (q *SingleTenantQuerier) IndexStats(ctx context.Context, req *loghttp.RangeQuery, hints *logproto.HintTimeRanges) (*stats.Stats, error) {
 	userID, err := tenant.TenantID(ctx)
 	if err != nil {
 		return nil, err
@@ -697,6 +692,7 @@ func (q *SingleTenantQuerier) IndexStats(ctx context.Context, req *loghttp.Range
 		userID,
 		model.TimeFromUnixNano(start.UnixNano()),
 		model.TimeFromUnixNano(end.UnixNano()),
+		hints,
 		matchers...,
 	)
 }

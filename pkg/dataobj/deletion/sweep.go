@@ -61,7 +61,7 @@ var errStoredListChanged = errors.New("stored file list changed during the sweep
 // sweepMaxOpenIndexes limits the index objects that one sweep opens at the
 // same time to find the reachable objects. A worker can run several sweeps
 // at once, so the limit is per sweep.
-const sweepMaxOpenIndexes = 16
+const sweepMaxOpenIndexes = 128
 
 var sweepWriterBackoff = backoff.Config{
 	MinBackoff: 100 * time.Millisecond,
@@ -178,7 +178,11 @@ func (s *Sweeper) Sweep(ctx context.Context, tenant string, now time.Time) (Swee
 	if err != nil {
 		return SweepResult{}, fmt.Errorf("scanning objects of tenant %q: %w", tenant, err)
 	}
-	reachable, reachability, err := metastore.ReachableObjects(ctx, s.bucket, tenant, sweepMaxOpenIndexes)
+
+	reachabilityStart := time.Now()
+	reachable, reachability, err := metastore.ReachableObjects(ctx, s.bucket, tenant, sweepMaxOpenIndexes, func(discovered int) {
+		level.Debug(logger).Log("msg", "finding reachable objects", "discovered", discovered, "duration", time.Since(reachabilityStart))
+	})
 	if err != nil {
 		return SweepResult{}, fmt.Errorf("finding reachable objects of tenant %q: %w", tenant, err)
 	}

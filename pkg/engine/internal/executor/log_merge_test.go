@@ -348,9 +348,9 @@ func readCompactedObjectsFromIndex(ctx context.Context, t *testing.T, dataBucket
 		if sec.Tenant != tenant {
 			continue
 		}
-		ps, err := postings.Open(ctx, sec)
+		ps, err := postings.Open(ctx, sec, postings.SectionRef{})
 		require.NoError(t, err)
-		reader := postings.NewReader(postings.ReaderOptions{Columns: ps.Columns()})
+		reader := postings.NewReader(postings.ReaderOptions{ProjectedColumns: ps.Columns()})
 		require.NoError(t, reader.Open(ctx))
 		rr := postings.NewRowReader(ctx, reader)
 		for rr.Next() {
@@ -843,9 +843,9 @@ func TestDoLogObjectMerge_IndexCoversAllSplitObjects(t *testing.T) {
 		if sec.Tenant != tenant {
 			continue
 		}
-		ps, err := postings.Open(ctx, sec)
+		ps, err := postings.Open(ctx, sec, postings.SectionRef{})
 		require.NoError(t, err)
-		reader := postings.NewReader(postings.ReaderOptions{Columns: ps.Columns()})
+		reader := postings.NewReader(postings.ReaderOptions{ProjectedColumns: ps.Columns()})
 		require.NoError(t, reader.Open(ctx))
 		rr := postings.NewRowReader(ctx, reader)
 		for rr.Next() {
@@ -1542,9 +1542,9 @@ func readCompactedStreamAggs(ctx context.Context, t *testing.T, dataBucket, inde
 		if sec.Tenant != tenant {
 			continue
 		}
-		ps, err := postings.Open(ctx, sec)
+		ps, err := postings.Open(ctx, sec, postings.SectionRef{})
 		require.NoError(t, err)
-		reader := postings.NewReader(postings.ReaderOptions{Columns: ps.Columns()})
+		reader := postings.NewReader(postings.ReaderOptions{ProjectedColumns: ps.Columns()})
 		require.NoError(t, reader.Open(ctx))
 		rr := postings.NewRowReader(ctx, reader)
 		for rr.Next() {

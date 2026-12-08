@@ -9,8 +9,8 @@ type hasher struct {
 }
 
 // newHasher returns a hasher that computes hashes for labels by reusing the same buffer.
-func newHasher() *hasher {
-	return &hasher{
+func newHasher() hasher {
+	return hasher{
 		buf: make([]byte, 0, 1024),
 	}
 }

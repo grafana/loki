@@ -5,7 +5,6 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"math"
 	"slices"
 	"strings"
 	"testing"
@@ -28,6 +27,7 @@ import (
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/postings"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/stats"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/streams"
+	"github.com/grafana/loki/v3/pkg/util/symbolizer"
 )
 
 func TestLoadTenantIndexes_ReadsTenantToC(t *testing.T) {
@@ -207,31 +207,7 @@ func layoutOfStats(shardBuckets uint32, rows []stats.Stat) streams.Layout {
 	return streams.NewLayout(streams.MustShardLayoutFromBuckets(shardBuckets), schemaLabels)
 }
 
-func buildIndexWithPostingsSections(ctx context.Context, t *testing.T, bucket objstore.Bucket, tenant, path string, sections ...[]postings.Row) {
-	t.Helper()
-	builder := dataobj.NewBuilder(nil)
-	for _, rows := range sections {
-		postingsBuilder := postings.NewMergeBuilder(nil, 2048, 10000, math.MaxInt)
-		postingsBuilder.SetTenant(tenant)
-		for _, row := range rows {
-			require.Equal(t, postings.KindLabel, row.Kind)
-			require.NoError(t, postingsBuilder.AppendLabelEntry(row.LabelEntry()))
-		}
-		require.NoError(t, builder.Append(postingsBuilder))
-	}
-
-	obj, closer, err := builder.Flush()
-	require.NoError(t, err)
-	defer closer.Close()
-	reader, err := obj.Reader(ctx)
-	require.NoError(t, err)
-	defer reader.Close()
-	objBytes, err := io.ReadAll(reader)
-	require.NoError(t, err)
-	require.NoError(t, bucket.Upload(ctx, path, io.NopCloser(bytes.NewReader(objBytes))))
-}
-
-func TestLogSectionRefsFor_AggregatesStatsRows(t *testing.T) {
+func TestReadLogSections_AggregatesStatsRows(t *testing.T) {
 	ctx := context.Background()
 	bucket := objstore.NewInMemBucket()
 	path := "indexes/aa/converged"
@@ -243,8 +219,9 @@ func TestLogSectionRefsFor_AggregatesStatsRows(t *testing.T) {
 			Labels: map[string]string{"service_name": "billing"}, MinTimestamp: 100, MaxTimestamp: 900, RowCount: 2, UncompressedSize: 200},
 	})
 
-	refs, _, err := logSectionRefsFor(ctx, bucket, "acme", runOfPath(path))
+	read, err := readLogSections(ctx, bucket, "acme", runOfPath(path))
 	require.NoError(t, err)
+	refs := read.sections
 	require.Equal(t, []v2.Section[logSortPrefix]{
 		{
 			Ref: &compactionv2pb.SectionRef{
@@ -267,7 +244,7 @@ func TestLogSectionRefsFor_AggregatesStatsRows(t *testing.T) {
 	}, refs)
 }
 
-func TestLogSectionRefsFor_OrdersPhysicalSections(t *testing.T) {
+func TestReadLogSections_OrdersPhysicalSections(t *testing.T) {
 	ctx := context.Background()
 	bucket := objstore.NewInMemBucket()
 	path := "indexes/aa/objects"
@@ -281,8 +258,9 @@ func TestLogSectionRefsFor_OrdersPhysicalSections(t *testing.T) {
 			Labels: map[string]string{"service_name": "alpha"}, MinTimestamp: 10, MaxTimestamp: 20, UncompressedSize: 100},
 	})
 
-	sections, _, err := logSectionRefsFor(ctx, bucket, "acme", runOfPath(path))
+	read, err := readLogSections(ctx, bucket, "acme", runOfPath(path))
 	require.NoError(t, err)
+	sections := read.sections
 	require.Len(t, sections, 3)
 	require.Equal(t, []string{"logs/log-a", "logs/log-b", "logs/log-b"}, []string{
 		sections[0].Ref.ObjectPath,
@@ -296,7 +274,7 @@ func TestLogSectionRefsFor_OrdersPhysicalSections(t *testing.T) {
 	})
 }
 
-func TestLogSectionRefsFor_MultiKeySchemaOrdersValuesAndReturnsFQN(t *testing.T) {
+func TestReadLogSections_MultiKeySchemaOrdersValuesAndReturnsFQN(t *testing.T) {
 	ctx := context.Background()
 	bucket := objstore.NewInMemBucket()
 	path := "indexes/aa/multikey"
@@ -306,8 +284,9 @@ func TestLogSectionRefsFor_MultiKeySchemaOrdersValuesAndReturnsFQN(t *testing.T)
 			Labels: map[string]string{"service_name": "auth", "namespace": "eu"}, MinTimestamp: 10, MaxTimestamp: 20, RowCount: 1, UncompressedSize: 100},
 	})
 
-	refs, _, err := logSectionRefsFor(ctx, bucket, "acme", runOfPath(path))
+	read, err := readLogSections(ctx, bucket, "acme", runOfPath(path))
 	require.NoError(t, err)
+	refs := read.sections
 	require.Equal(t, []v2.Section[logSortPrefix]{
 		{
 			Ref: &compactionv2pb.SectionRef{
@@ -326,7 +305,7 @@ func TestLogSectionRefsFor_MultiKeySchemaOrdersValuesAndReturnsFQN(t *testing.T)
 	}, refs)
 }
 
-func TestLogSectionRefsFor_EmptySortSchema(t *testing.T) {
+func TestReadLogSections_EmptySortSchema(t *testing.T) {
 	ctx := context.Background()
 	bucket := objstore.NewInMemBucket()
 	path := "indexes/aa/emptyschema"
@@ -336,8 +315,9 @@ func TestLogSectionRefsFor_EmptySortSchema(t *testing.T) {
 			Labels: map[string]string{}, MinTimestamp: 10, MaxTimestamp: 20, RowCount: 1, UncompressedSize: 100},
 	})
 
-	refs, _, err := logSectionRefsFor(ctx, bucket, "acme", runOfPath(path))
+	read, err := readLogSections(ctx, bucket, "acme", runOfPath(path))
 	require.NoError(t, err)
+	refs := read.sections
 	require.Len(t, refs, 1)
 	require.Equal(t, logSortPrefix{}, refs[0].Min)
 	require.Equal(t, logSortPrefix{}, refs[0].Max)
@@ -383,7 +363,7 @@ func TestIndexLayout(t *testing.T) {
 		require.ErrorIs(t, err, indexobj.ErrMixedLayouts)
 
 		uploadObject(ctx, t, bucket, path, obj)
-		_, _, err = logSectionRefsFor(ctx, bucket, tenant, runOfPath(path))
+		_, err = readLogSections(ctx, bucket, tenant, runOfPath(path))
 		require.ErrorIs(t, err, errCorruptIndex)
 	})
 }
@@ -589,7 +569,7 @@ func indexLayoutAt(ctx context.Context, bucket objstore.Bucket, tenant, idxPath 
 	return indexLayout(ctx, obj, tenant, idxPath)
 }
 
-func TestLogSectionRefsFor(t *testing.T) {
+func TestReadLogSections(t *testing.T) {
 	ctx := context.Background()
 	runOf := func(paths ...string) indexRun {
 		var run indexRun
@@ -611,15 +591,15 @@ func TestLogSectionRefsFor(t *testing.T) {
 		buildIndexWithStats(ctx, t, bucket, "acme", "indexes/run/a", []stats.Stat{stat("auth", 300)})
 		buildIndexWithStats(ctx, t, bucket, "acme", "indexes/run/b", []stats.Stat{stat("billing", 200)})
 
-		refs, buckets, err := logSectionRefsFor(ctx, bucket, "acme", runOf("indexes/run/a", "indexes/run/b"))
+		read, err := readLogSections(ctx, bucket, "acme", runOf("indexes/run/a", "indexes/run/b"))
 		require.NoError(t, err)
+		refs := read.sections
 		require.Len(t, refs, 1)
 		require.Equal(t, int64(500), refs[0].Ref.UncompressedSize)
 		require.Equal(t, []string{"auth"}, refs[0].Ref.MinKey)
 		require.Equal(t, []string{"billing"}, refs[0].Ref.MaxKey)
-		layout, ok := buckets.Layout()
-		require.True(t, ok)
-		require.Equal(t, streams.DefaultShardLayout(), layout)
+		require.True(t, read.hasLayout)
+		require.Equal(t, streams.DefaultShardLayout(), read.layout.ShardLayout())
 	})
 
 	t.Run("ignores the stats rows of another tenant in an index object that holds both tenants", func(t *testing.T) {
@@ -638,8 +618,9 @@ func TestLogSectionRefsFor(t *testing.T) {
 		t.Cleanup(func() { require.NoError(t, closer.Close()) })
 		uploadObject(ctx, t, bucket, "indexes/run/a", obj)
 
-		refs, _, err := logSectionRefsFor(ctx, bucket, "acme", runOf("indexes/run/a"))
+		read, err := readLogSections(ctx, bucket, "acme", runOf("indexes/run/a"))
 		require.NoError(t, err)
+		refs := read.sections
 		require.Len(t, refs, 1)
 		require.Equal(t, "logs/acme", refs[0].Ref.ObjectPath)
 	})
@@ -653,13 +634,13 @@ func TestLogSectionRefsFor(t *testing.T) {
 			layoutWithoutStats: streams.NewLayout(streams.DefaultShardLayout(), []string{"label:service_name"}),
 		})
 
-		refs, buckets, err := logSectionRefsFor(ctx, bucket, "acme", runOf("indexes/run/a", "indexes/run/b"))
+		read, err := readLogSections(ctx, bucket, "acme", runOf("indexes/run/a", "indexes/run/b"))
 		require.NoError(t, err)
+		refs := read.sections
 		require.Len(t, refs, 1)
 		require.Equal(t, int64(300), refs[0].Ref.UncompressedSize)
-		layout, ok := buckets.Layout()
-		require.True(t, ok)
-		require.Equal(t, streams.DefaultShardLayout(), layout)
+		require.True(t, read.hasLayout)
+		require.Equal(t, streams.DefaultShardLayout(), read.layout.ShardLayout())
 	})
 
 	t.Run("returns a corrupt index error when an index object of a run records no layout and another does", func(t *testing.T) {
@@ -667,7 +648,7 @@ func TestLogSectionRefsFor(t *testing.T) {
 		buildIndexWithStats(ctx, t, bucket, "acme", "indexes/run/a", []stats.Stat{stat("auth", 300)})
 		buildIndexWithPostings(ctx, t, bucket, "acme", "indexes/run/b", 1<<20, []postings.Row{{Kind: postings.KindLabel, ObjectPath: "logs/log-0", ColumnName: "app", LabelValue: "api"}})
 
-		_, _, err := logSectionRefsFor(ctx, bucket, "acme", runOf("indexes/run/a", "indexes/run/b"))
+		_, err := readLogSections(ctx, bucket, "acme", runOf("indexes/run/a", "indexes/run/b"))
 		require.ErrorIs(t, err, errCorruptIndex)
 	})
 }
@@ -678,7 +659,7 @@ func TestKeySamples(t *testing.T) {
 	}
 
 	t.Run("samples the first row of each group of rows and shares the section size by rows", func(t *testing.T) {
-		samples := keySamples{interned: make(map[string]string)}
+		samples := keySamples{interned: &symbolizer.Symbolizer{}}
 		for i := range 2*indexKeySampleRows + 2 {
 			column := "a"
 			switch {
@@ -737,5 +718,25 @@ func TestLogSectionFolderSortPrefix(t *testing.T) {
 		require.Equal(t, first.prefix, second.prefix)
 		require.Equal(t, []string{"x\x00", "y"}, first.labels)
 		require.Equal(t, []string{"x", "\x00y"}, second.labels)
+	})
+}
+
+func TestLogSectionsReadWithoutKeys(t *testing.T) {
+	t.Run("returns the sections without keys and leaves the keys of the read", func(t *testing.T) {
+		key := newLogSortPrefix(0, []string{"api"})
+		read := logSectionsRead{sections: []v2.Section[logSortPrefix]{{
+			Ref:  &compactionv2pb.SectionRef{ObjectPath: "logs/a", UncompressedSize: 10},
+			Min:  key,
+			Max:  key,
+			Keys: []v2.KeySize[logSortPrefix]{{Key: key, UncompressedSize: 10}},
+		}}}
+
+		summary := read.withoutKeys()
+
+		require.Len(t, summary.sections, 1)
+		require.Empty(t, summary.sections[0].Keys)
+		require.Same(t, read.sections[0].Ref, summary.sections[0].Ref)
+		require.Equal(t, key, summary.sections[0].Min)
+		require.Len(t, read.sections[0].Keys, 1)
 	})
 }
