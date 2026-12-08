@@ -939,7 +939,12 @@ type ShardedPostings struct {
 // For example (below), given a shard, we'll likely return a slight superset of offsets surrounding the shard.
 // ---[shard0]--- # Shard membership
 // -[--shard0--]- # Series returned by shardedPostings
-func NewShardedPostings(p Postings, fpFilter FingerprintFilter, offsets FingerprintOffsets) *ShardedPostings {
+//
+// Empty postings are returned unchanged so callers can still recognise them with IsEmptyPostingsType.
+func NewShardedPostings(p Postings, fpFilter FingerprintFilter, offsets FingerprintOffsets) Postings {
+	if IsEmptyPostingsType(p) {
+		return p
+	}
 	minVal, maxVal := offsets.Range(fpFilter)
 	return &ShardedPostings{
 		p:         p,

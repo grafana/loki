@@ -74,16 +74,15 @@ type IndexReader interface {
 // The caller must Close them once done iterating.
 func PostingsForMatchers(ix IndexReader, fpFilter index.FingerprintFilter, ms ...*labels.Matcher) (_ index.Postings, err error) {
 	var its, notIts []index.Postings
-	defer func() {
-		if err != nil {
-			for _, p := range its {
-				p.Close()
-			}
-			for _, p := range notIts {
-				p.Close()
-			}
+	closePostingsLists := func() {
+		for _, p := range its {
+			p.Close()
 		}
-	}()
+		for _, p := range notIts {
+			p.Close()
+		}
+	}
+	defer closePostingsLists()
 	// See which label must be non-empty.
 	// Optimization for case like {l=~".", l!="1"}.
 	labelMustBeSet := make(map[string]bool, len(ms))
@@ -99,13 +98,7 @@ func PostingsForMatchers(ix IndexReader, fpFilter index.FingerprintFilter, ms ..
 
 	// emptyResult releases the postings gathered so far and returns empty postings.
 	emptyResult := func() index.Postings {
-		for _, p := range its {
-			p.Close()
-		}
-		for _, p := range notIts {
-			p.Close()
-		}
-		its, notIts = nil, nil
+		closePostingsLists()
 		return index.EmptyPostings()
 	}
 
