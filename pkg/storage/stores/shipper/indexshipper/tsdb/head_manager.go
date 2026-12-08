@@ -28,6 +28,7 @@ import (
 	"github.com/grafana/loki/v3/pkg/storage/chunk"
 	"github.com/grafana/loki/v3/pkg/storage/chunk/client/util"
 	"github.com/grafana/loki/v3/pkg/storage/stores/shipper/indexshipper/tsdb/index"
+	"github.com/grafana/loki/v3/pkg/storage/stores/shipper/indexshipper/tsdb/sharding"
 	util_log "github.com/grafana/loki/v3/pkg/util/log"
 	"github.com/grafana/loki/v3/pkg/util/wal"
 )
@@ -959,4 +960,10 @@ func (t *tenantHeads) forAll(fn func(user string, ls labels.Labels, fp uint64, c
 	}
 
 	return nil
+}
+
+func (*tenantHeads) openChunkCursors(context.Context, string, model.Time, model.Time, index.FingerprintFilter, ...*labels.Matcher) ([]sharding.ChunkCursor, error) {
+	// Read-only stores never contain heads. Head series references follow
+	// insertion order, so calling this bypasses the store-mode capability guard.
+	return nil, errors.New("ordered chunk cursors cannot read in-memory heads")
 }
