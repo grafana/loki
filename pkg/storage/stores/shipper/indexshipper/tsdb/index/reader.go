@@ -50,6 +50,11 @@ type Reader interface {
 	// The caller owns the returned scan and must Close it.
 	NewSeriesScan() SeriesScan
 
+	// NewOrderedChunkScan opens a scan over immutable, fingerprint-ordered
+	// series records. The scan must remain readable after the file is removed
+	// from the cache. The caller must Close it before closing the reader.
+	NewOrderedChunkScan() (*OrderedChunkScan, error)
+
 	// Size returns the size of the underlying index in bytes.
 	Size() int64
 

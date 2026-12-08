@@ -36,7 +36,7 @@ type sweepScheduler struct {
 	// slots holds one token for each sweep that runs. Its capacity caps the
 	// sweeps that run at the same time, across all tenants.
 	slots chan struct{}
-	clock func() time.Time
+	now   func() time.Time
 	sleep func(ctx context.Context, d time.Duration)
 }
 
@@ -59,7 +59,7 @@ func newSweepScheduler(
 		dispatcher:       newPlanDispatcher(logger, run, 1, 0, backoff.Config{}, attempts),
 		deleteCandidates: !cfg.DryRun,
 		slots:            make(chan struct{}, cfg.MaxConcurrentSweeps),
-		clock:            time.Now,
+		now:              time.Now,
 		sleep:            sleepUntil,
 	}
 }
@@ -92,7 +92,7 @@ func (s *sweepScheduler) enabled(tenant string) bool {
 func (s *sweepScheduler) runTenant(ctx context.Context, tenant string) {
 	minute := sweepMinute(tenant)
 	for {
-		now := s.clock()
+		now := s.now()
 		s.sleep(ctx, nextSweepTime(now, minute).Sub(now))
 		if ctx.Err() != nil {
 			return

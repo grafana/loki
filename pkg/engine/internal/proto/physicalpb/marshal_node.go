@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/oklog/ulid/v2"
 
@@ -143,6 +144,27 @@ func (n *DeletionSweep) MarshalPhysical(nodeID ulid.ULID) (physical.Node, error)
 	return &physical.DeletionSweep{
 		NodeID: nodeID,
 		Tenant: n.Tenant,
+		Delete: n.Delete,
+	}, nil
+}
+
+// MarshalPhysical converts a protobuf Retention into a physical plan node.
+func (n *Node_Retention) MarshalPhysical(nodeID ulid.ULID) (physical.Node, error) {
+	return n.Retention.MarshalPhysical(nodeID)
+}
+
+// MarshalPhysical converts a protobuf Retention into a physical plan node. A
+// cutoff of 0 becomes the zero time, so that the worker rejects a plan
+// without a cutoff.
+func (n *Retention) MarshalPhysical(nodeID ulid.ULID) (physical.Node, error) {
+	var cutoff time.Time
+	if n.CutoffUnixNanos != 0 {
+		cutoff = time.Unix(0, n.CutoffUnixNanos).UTC()
+	}
+	return &physical.Retention{
+		NodeID: nodeID,
+		Tenant: n.Tenant,
+		Cutoff: cutoff,
 		Delete: n.Delete,
 	}, nil
 }

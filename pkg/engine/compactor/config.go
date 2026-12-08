@@ -106,6 +106,10 @@ type Config struct {
 	// tenant.
 	DeletionSweep DeletionSweepConfig `yaml:"deletion_sweep" category:"experimental"`
 
+	// Retention holds the settings of the hourly retention task of each
+	// tenant.
+	Retention RetentionConfig `yaml:"retention" category:"experimental"`
+
 	// Worker holds the worker-side knobs for the dataobj-compaction-worker
 	// target. Independent of Scheduler: a process can be a planner-only
 	// (scheduler+coordinator) or worker-only deployment, selected via
@@ -156,6 +160,32 @@ type DeletionSweepConfig struct {
 	// DryRun makes sweeps log a summary and examples of the deletion
 	// candidates, and delete nothing. If DryRun is false, sweeps delete the
 	// candidates.
+	DryRun bool `yaml:"dry_run"`
+}
+
+// RetentionConfig holds the settings of the retention task.
+//
+// When enabled, the planner runs the task for each tenant once an hour, five
+// minutes before the deletion sweep of the tenant. The task deletes the ToCs
+// of the tenant whose windows end at or before now minus the retention_period
+// limit of the tenant and 24 hours. It ignores the retention_enabled setting of the
+// compactor and the retention_stream limit.
+//
+// Only tenants with the dataobj_retention_enabled and
+// dataobj_compaction_enabled limits get the task. The task skips a tenant
+// whose retention_period is below 24 hours.
+type RetentionConfig struct {
+	// Enabled starts the retention task in the planner.
+	Enabled bool `yaml:"enabled"`
+
+	// MaxConcurrentTasks caps the retention tasks that run at the same time,
+	// across all tenants. Each task lists the ToC windows and deletes ToCs, so
+	// the cap limits the load on object storage. It must be at least 1 when
+	// the task is enabled.
+	MaxConcurrentTasks int `yaml:"max_concurrent_tasks"`
+
+	// DryRun makes the tasks log a summary of the expired ToCs, and delete
+	// nothing. If DryRun is false, the tasks delete the expired ToCs.
 	DryRun bool `yaml:"dry_run"`
 }
 
@@ -234,6 +264,8 @@ const (
 	defaultRescanInterval        = 5 * time.Minute
 
 	defaultMaxConcurrentSweeps = 4
+
+	defaultMaxConcurrentRetentionTasks = 4
 )
 
 // RegisterFlags registers the compaction config flags under the given
@@ -286,6 +318,12 @@ func (cfg *Config) RegisterFlagsWithPrefix(prefix string, f *flag.FlagSet) {
 		"Experimental: Maximum number of deletion sweeps that run at the same time, across all tenants. Each sweep lists the tenant directories and reads the table of contents (ToC) files and index objects of the tenant.")
 	f.BoolVar(&cfg.DeletionSweep.DryRun, prefix+"deletion-sweep.dry-run", true,
 		"Experimental: Log a summary and examples of the deletion candidates, instead of deleting them. If false, delete the candidates. A candidate is an object that no table of contents (ToC) file could reach in two sweeps, at least 23 hours apart.")
+	f.BoolVar(&cfg.Retention.Enabled, prefix+"retention.enabled", false,
+		"Experimental: Run a retention task for each tenant once an hour, five minutes before the deletion sweep of the tenant. The task deletes the table of contents (ToC) files of the windows that end at or before now minus the retention_period limit of the tenant and 24h. It ignores -compactor.retention-enabled and the retention_stream limit. Only tenants with the dataobj_retention_enabled limit (-dataobj-compaction.retention.enable) and the dataobj_compaction_enabled limit set to true get the task. The task skips a tenant whose retention_period is below 24h. The deletion sweep, if enabled, later deletes the objects that no ToC reaches. Requires dataobj compaction to be enabled.")
+	f.IntVar(&cfg.Retention.MaxConcurrentTasks, prefix+"retention.max-concurrent-tasks", defaultMaxConcurrentRetentionTasks,
+		"Experimental: Maximum number of retention tasks that run at the same time, across all tenants. Each task lists the table of contents (ToC) windows and deletes the expired ToC files of the tenant. Must be at least 1 when the retention task is enabled.")
+	f.BoolVar(&cfg.Retention.DryRun, prefix+"retention.dry-run", true,
+		"Experimental: Log a summary of the expired table of contents (ToC) files, instead of deleting them. If false, delete them.")
 
 	// These configs do not have defaults in the flagset so default values must be Set before registering
 	// the flags to be documented correctly.
@@ -320,13 +358,18 @@ func (cfg *WorkerConfig) RegisterFlagsWithPrefix(prefix string, f *flag.FlagSet)
 		"Experimental: HTTP path the embedded compaction worker registers its frame handler on.")
 }
 
-// Validate checks the config. It checks only the deletion sweep gate while
-// compaction is disabled, because the other settings have no effect then.
+// Validate checks the config. It checks only the deletion sweep and retention
+// gates while compaction is disabled, because the other settings have no
+// effect then.
 func (cfg *Config) Validate() error {
 	if !cfg.Enabled {
-		// The sweep runs in the compaction planner, so it would never run.
+		// The sweep and the retention task run in the compaction planner, so
+		// they would never run.
 		if cfg.DeletionSweep.Enabled {
 			return errDeletionSweepRequiresCompaction
+		}
+		if cfg.Retention.Enabled {
+			return errRetentionRequiresCompaction
 		}
 		return nil
 	}
@@ -364,6 +407,9 @@ func (cfg *Config) Validate() error {
 	if cfg.DeletionSweep.Enabled && cfg.DeletionSweep.MaxConcurrentSweeps < 1 {
 		return errInvalidMaxConcurrentSweeps
 	}
+	if cfg.Retention.Enabled && cfg.Retention.MaxConcurrentTasks < 1 {
+		return errInvalidMaxConcurrentRetentionTasks
+	}
 
 	if err := cfg.IndexobjBuilder.Validate(); err != nil {
 		return fmt.Errorf("invalid indexobj builder config: %w", err)
@@ -389,4 +435,7 @@ var (
 	errInvalidRescanInterval            = errors.New("dataobj.compaction.rescan_interval must be > 0 when compaction is enabled")
 	errInvalidMaxConcurrentSweeps       = errors.New("dataobj.compaction.deletion_sweep.max_concurrent_sweeps must be >= 1 when the deletion sweep is enabled")
 	errDeletionSweepRequiresCompaction  = errors.New("dataobj.compaction.deletion_sweep.enabled requires dataobj.compaction.enabled")
+
+	errInvalidMaxConcurrentRetentionTasks = errors.New("dataobj.compaction.retention.max_concurrent_tasks must be >= 1 when the retention task is enabled")
+	errRetentionRequiresCompaction        = errors.New("dataobj.compaction.retention.enabled requires dataobj.compaction.enabled")
 )

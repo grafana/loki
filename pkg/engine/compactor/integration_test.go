@@ -750,6 +750,7 @@ func newIntegrationCoordinatorWithIndexConfig(ctx context.Context, t *testing.T,
 		logMergePlanningStrategy: newTestLogMergePlanningStrategy(t, compactionCfg.MaxRunsPerTask),
 	}
 	c.sweeps = newSweepScheduler(DeletionSweepConfig{MaxConcurrentSweeps: 1, DryRun: true}, log.NewNopLogger(), bucket, integrationLimits{}, run, metrics.taskAttemptsTotal)
+	c.retention = newRetentionScheduler(RetentionConfig{MaxConcurrentTasks: 1, DryRun: true}, log.NewNopLogger(), bucket, bucket, integrationLimits{}, run, metrics.taskAttemptsTotal)
 	return c
 }
 
@@ -766,6 +767,18 @@ func TestDeletionSweepDispatch(t *testing.T) {
 		require.NoError(t, err)
 		require.NoError(t, r.Close())
 		require.Equal(t, "acme", r.Tenant())
+	})
+}
+
+func TestRetentionDispatch(t *testing.T) {
+	t.Run("worker runs a dispatched Retention task and reports not implemented", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+		defer cancel()
+		c := newIntegrationCoordinator(ctx, t, objstore.NewInMemBucket(), time.Now(), nil)
+
+		_, err := c.retention.dispatcher.RunCancellable(ctx, "acme", []*physical.Plan{buildRetentionPlan("acme", time.Now().Add(-7*24*time.Hour), false)})
+		require.ErrorContains(t, err, "retention job:")
+		require.ErrorContains(t, err, "retention: not implemented")
 	})
 }
 
@@ -827,8 +840,9 @@ func recordActors(dispatcher *planDispatcher) func() []string {
 	}
 }
 
-// integrationLimits enables compaction and the deletion sweep for every
-// tenant, with no maximum run size.
+// integrationLimits enables compaction, the deletion sweep, and the retention
+// task for every tenant, with no maximum run size and a retention period of
+// one week.
 type integrationLimits struct{}
 
 func (integrationLimits) MaxLogsRunSizeUncompressedBytes(string) uint64 {
@@ -841,6 +855,14 @@ func (integrationLimits) CompactionEnabled(string) bool {
 
 func (integrationLimits) DeletionSweepEnabled(string) bool {
 	return true
+}
+
+func (integrationLimits) DataObjRetentionEnabled(string) bool {
+	return true
+}
+
+func (integrationLimits) RetentionPeriod(string) time.Duration {
+	return 7 * 24 * time.Hour
 }
 
 // mustLoadTenantIndexes loads the ToC of every tenant in the window, keyed by tenant.
