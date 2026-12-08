@@ -203,6 +203,11 @@ func (w *StreamingIndexWriter) WriteTermBitmap(term [8]byte, bm format.Bitmap) e
 	return nil
 }
 
+// WriteMatchesAllTerm writes a term that matches all documents.
+func (w *StreamingIndexWriter) WriteMatchesAllTerm(term [8]byte) error {
+	return w.WriteTermBitmap(term, format.Bitmap{MatchesAll: true})
+}
+
 // WriteTermDocIDs accepts pre-extracted sorted docIDs directly, bypassing
 // roaring bitmap construction.
 func (w *StreamingIndexWriter) WriteTermDocIDs(term [8]byte, docIDs []uint32, cardinality int) error {

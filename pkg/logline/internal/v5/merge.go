@@ -13,7 +13,7 @@ import (
 // mergeWriter is the interface for writing merged index output.
 // StreamingIndexWriter satisfies it.
 type mergeWriter interface {
-	WriteTermBitmap(term [8]byte, bm format.Bitmap) error
+	WriteMatchesAllTerm(term [8]byte) error
 	WriteTermDocIDs(term [8]byte, docIDs []uint32, cardinality int) error
 	Close() error
 }
@@ -193,7 +193,7 @@ func mergeIndexes(ctx context.Context, w mergeWriter, iterators []*IndexTermIter
 		}
 
 		if matchesAll {
-			if err := w.WriteTermBitmap(minTerm, format.Bitmap{MatchesAll: true}); err != nil {
+			if err := w.WriteMatchesAllTerm(minTerm); err != nil {
 				return err
 			}
 		} else {
