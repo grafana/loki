@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"sync"
 
 	"github.com/prometheus/prometheus/model/labels"
 
@@ -35,6 +36,9 @@ type StreamReader struct {
 	postings           *streamPostings
 	fingerprintOffsets FingerprintOffsets
 	decoder            *Decoder
+
+	orderedScansMu sync.Mutex
+	orderedScans   int
 }
 
 // StreamOptions selects the streaming reader.

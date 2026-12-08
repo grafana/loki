@@ -1,5 +1,7 @@
 package compactor
 
+import "time"
+
 // Limits is the per-tenant configuration the compaction coordinator consults.
 // *github.com/grafana/loki/v3/pkg/validation.Overrides satisfies it.
 type Limits interface {
@@ -9,6 +11,15 @@ type Limits interface {
 	// DeletionSweepEnabled reports whether the deletion sweep runs for the
 	// tenant.
 	DeletionSweepEnabled(userID string) bool
+
+	// DataObjRetentionEnabled reports whether the tenant allows the retention
+	// task. The task also needs compaction and a retention period of at
+	// least physical.MinRetentionPeriod.
+	DataObjRetentionEnabled(userID string) bool
+
+	// RetentionPeriod returns the retention period of the tenant. A period of
+	// 0 or less disables retention.
+	RetentionPeriod(userID string) time.Duration
 
 	// MaxLogsRunSizeUncompressedBytes returns the exclusive upper bound of the
 	// uncompressed size of a run that log compaction writes for the tenant,
