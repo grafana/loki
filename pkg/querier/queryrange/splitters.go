@@ -339,6 +339,8 @@ func (s *metricQuerySplitter) split(execTime time.Time, tenantIDs []string, r qu
 	return reqs, true
 }
 
+// alignStartEnd aligns start and end to multiples of step. The step is in milliseconds and must be
+// greater than 0.
 func alignStartEnd(step int64, start, end time.Time) (time.Time, time.Time) {
 	// step align start and end time of the query. Start time is rounded down and end time is rounded up.
 	stepNs := step * 1e6
