@@ -647,12 +647,18 @@ func (q *querySizeLimiter) Do(ctx context.Context, r queryrangebase.Request) (qu
 // queriers will read once Logline narrows the splits of r. It keeps the estimate when
 // nothing narrows the query or a hinted stats call fails.
 //
-// A context that covers more than r and is over the limit on its own is rechecked first,
-// with its own splits, and only when it has the query of r. Logline narrows the splits
-// inside the window its lookup searched and counts the others in full. The lookup of the
-// first split of a query group searches the group's indexed days, so it can narrow all of
-// the context's earlier splits. While the context stays over the limit, r is not
-// rechecked.
+// The limit applies to estimate.bytes(), the larger of the request and query limits
+// context estimates, so both have to be at or under the limit for the query to pass:
+//
+//   - A context can cover more than r. For example, Grafana sends a 7-day query as seven
+//     1-day requests, and sends the 7-day context only with the first of them.
+//   - When that wider context is over the limit, it is rechecked first, with its own
+//     splits. A context with a different query cannot be narrowed and stays over.
+//   - Logline narrows only the splits inside the window its lookup searched and counts
+//     the others in full. With query group planning, the first request's lookup searches
+//     every indexed day of the group.
+//   - If the context is still over the limit, r is not rechecked. Otherwise, r is
+//     rechecked when it is over the limit too.
 //
 // It returns an error only when ctx is done, because the query was canceled or timed out.
 // That is not a byte-limit rejection.

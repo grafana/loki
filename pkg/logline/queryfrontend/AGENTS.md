@@ -226,13 +226,16 @@ limited to the hint ranges, counting a split that passes through in full.
   `caller="limiter"`, and like the filter logs a warning on a timeout or a lookup error.
   A query the limiter lets through is counted by the filter, with `caller="filter"`. A
   canceled query counts nothing.
-- A query limits context that reads more than the request and is over the limit on
-  its own is rechecked first, with its own splits, and only when it has the request's
-  query. `Resolve` narrows the splits inside the lookup's window (`lookupStart`,
-  `lookupEnd`) and counts the others in full, because a missing hint outside it is not
-  a miss. The first split of a query group looks up the group's indexed days, so its
-  lookup can narrow every earlier split of the group. While the context stays over the
-  limit, the limiter doesn't recheck the request.
+- The limit applies to the larger of the request's and the query limits context's
+  estimates, so both have to be at or under it. A context can cover more than the
+  request: Grafana sends a 7-day query as seven 1-day requests, and sends the 7-day
+  context only with the first. When a wider context is over the limit, the limiter
+  rechecks it first, with its own splits, and only when it has the request's query.
+  `Resolve` narrows the splits inside the lookup's window (`lookupStart`, `lookupEnd`)
+  and counts the others in full, because a missing hint outside it is not a miss. With
+  query group planning, the first split looks up the group's indexed days, so it can
+  narrow every split of the context. While the context stays over the limit, the
+  limiter doesn't recheck the request.
 - The limiter plans unsharded splits. A split keeps the ranges of every document shard,
   and coarsening shares the cap between them, so the estimate is an upper bound on what
   the shard sub-requests read.
