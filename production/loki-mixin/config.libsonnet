@@ -23,6 +23,8 @@
     // Regex prefix of the job label value, ahead of the component name. The default matches
     // jobs named <namespace>/<component>. The Loki Helm chart's ServiceMonitor names jobs
     // <namespace>/<release>-<component>, which '($namespace)/loki-' matches for release loki.
+    // The prefix also goes before the loki-single-binary job that meta_monitoring adds. To match
+    // both, make it optional: '($namespace)/(loki-)?'.
     job_prefix: '($namespace)/',
 
     // The Log Formater that is used within the Dashboards (logfmt,json)
