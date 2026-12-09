@@ -432,17 +432,9 @@ local utils = import 'mixin-utils/utils.libsonnet';
     if !$._config.autoscaling_metrics then
       { panels: [], spans: [] }
     else
-      {
-        panels: [
-          legacy.panel(panel)
-          for panel in [
-            $._databases.autoscaling.panels[component].replicas,
-            $._databases.autoscaling.panels[component].desiredReplicas,
-            $._databases.autoscaling.panels[component].failures,
-          ]
-        ],
-        spans: [4, 4, 4],
-      },
+      local panels = legacy.rowPanels($._databases.autoscaling.rows[component]);
+      local count = std.length(panels);
+      { panels: panels, spans: std.makeArray(count, function(_) 12 / count) },
 
   diskWritesPanel(matcher)::
     $.newQueryPanel('Disk write throughput', 'Bps') +
