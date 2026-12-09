@@ -69,12 +69,13 @@ a compelling reason to use a different key-value store type.
 to propagate information to all the nodes
 to guarantee the eventual consistency of the key-value store contents.
 
-There are additional configuration options for distributor, ingester, ruler, query scheduler, and index gateway rings.
+There are additional configuration options for distributor, ingester, ruler, compactor, query scheduler, and index gateway rings.
 These options are for advanced, specialized use only.
 These options are defined within the `distributor.ring` block for distributors,
 the `ingester.lifecycler.ring` block for ingesters,
 the `ruler.ring` block for rulers,
 the `query_scheduler.scheduler_ring` block for query schedulers,
+the `compactor.compactor_ring` block for compactors,
 and the `index_gateway.ring` block for the index gateway.
 
 ## About the distributor ring
@@ -104,6 +105,8 @@ Compactors use the information in the key-value store to identify
 a single compactor instance that will be responsible for compaction.
 The compactor is only enabled on the responsible instance,
 despite the compactor target being on multiple instances.
+
+In horizontally scalable compactor mode the `main` compactor  still uses the compactor ring for leader election. `worker` compactors do not join that ring or receive work through it, since they connect to the main compactor using the configured `common.compactor_grpc_address`.
 
 ## About the ruler ring
 
