@@ -108,7 +108,7 @@ func (c *DuplicateTracker) seenInGroup(r trackedRecord) bool {
 	}
 
 	if c.index == nil {
-		c.index = make(map[uint64]int32)
+		c.index = make(map[uint64]int32, indexThreshold)
 	}
 	// Index the records added since the last call.
 	for i := len(c.prev); i < len(c.groupRecords); i++ {
