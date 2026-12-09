@@ -3,6 +3,8 @@ package logqltest
 import (
 	"context"
 	"fmt"
+	"strconv"
+	"sync"
 	"testing"
 	"time"
 
@@ -13,6 +15,7 @@ import (
 	"github.com/grafana/loki/v3/pkg/logql"
 	logqlmodel "github.com/grafana/loki/v3/pkg/logql/model"
 	"github.com/grafana/loki/v3/pkg/logql/syntax"
+	"github.com/grafana/loki/v3/pkg/util/httpreq"
 	"github.com/grafana/loki/v3/pkg/util/validation"
 )
 
@@ -209,29 +212,58 @@ func (r *runningEvalLimits) get() evalLimits {
 	return evalLimits{}
 }
 
-// inflightQueries counts the queries a querier is running, so an eval can wait for them to end
-// before it clears its limits.
-type inflightQueries struct {
-	running atomic.Int64
+// evalTagKey is the key of the query tag that names the eval a request belongs to. A
+// query-frontend stack sends it with every eval, and its querier reads the limits of the eval from
+// the tag, so a request keeps the limits of its own eval.
+const evalTagKey = "logqltest_eval"
+
+// evalRegistry holds the limits of the evals a query-frontend stack is running, by eval.
+type evalRegistry struct {
+	mu     sync.Mutex
+	next   int
+	limits map[string]evalLimits
 }
 
-// begin counts one more running query, and returns the function that ends it.
-func (q *inflightQueries) begin() (end func()) {
-	q.running.Inc()
-	return func() { q.running.Dec() }
+// newEvalRegistry returns an evalRegistry with no eval.
+func newEvalRegistry() *evalRegistry {
+	return &evalRegistry{limits: map[string]evalLimits{}}
 }
 
-// wait blocks until no query is running, or until timeout passes. It returns whether no query is
-// running.
-func (q *inflightQueries) wait(timeout time.Duration) bool {
-	deadline := time.Now().Add(timeout)
-	for q.running.Load() > 0 {
-		if time.Now().After(deadline) {
-			return false
-		}
-		time.Sleep(time.Millisecond)
+// register holds limits for one eval, and returns the query tag that names the eval and the
+// function that drops the eval once it ends.
+func (r *evalRegistry) register(limits evalLimits) (tag string, release func()) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	r.next++
+	id := strconv.Itoa(r.next)
+	r.limits[id] = limits
+	return evalTagKey + "=" + id, func() {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		delete(r.limits, id)
 	}
-	return true
+}
+
+// lookup returns the limits of the eval that tags name. It returns an error when tags name no eval,
+// or an eval that has ended.
+func (r *evalRegistry) lookup(tags string) (evalLimits, error) {
+	kvs := httpreq.TagsToKeyValues(tags)
+	for i := 0; i+1 < len(kvs); i += 2 {
+		if key, _ := kvs[i].(string); key != evalTagKey {
+			continue
+		}
+		id, _ := kvs[i+1].(string)
+
+		r.mu.Lock()
+		limits, ok := r.limits[id]
+		r.mu.Unlock()
+		if !ok {
+			return evalLimits{}, fmt.Errorf("the request names eval %q, which is not running", id)
+		}
+		return limits, nil
+	}
+	return evalLimits{}, fmt.Errorf("the request has no %q query tag (tags: %q)", evalTagKey, tags)
 }
 
 // execLimits are the limits an execution stack runs queries with. They apply to every tenant. The
@@ -242,6 +274,7 @@ type execLimits struct {
 	streamFirstExecutionEnabled bool
 	maxQuerySeries              int
 	runningEval                 *runningEvalLimits
+	pinnedEval                  *evalLimits
 }
 
 // newExecLimits returns the limits of a stack built with o, which read the limits of the running
@@ -250,8 +283,18 @@ func newExecLimits(o stackOptions, streamFirstExecutionEnabled bool, runningEval
 	return execLimits{streamFirstExecutionEnabled: streamFirstExecutionEnabled, maxQuerySeries: o.maxQuerySeries, runningEval: runningEval}
 }
 
+// withEval returns the limits with the limits of one eval pinned: they replace the running eval's.
+func (l execLimits) withEval(eval evalLimits) execLimits {
+	l.pinnedEval = &eval
+	return l
+}
+
 func (l execLimits) MaxQuerySeries(string) int {
-	if v := l.runningEval.get().maxQuerySeries; v > 0 {
+	eval := l.runningEval.get()
+	if l.pinnedEval != nil {
+		eval = *l.pinnedEval
+	}
+	if v := eval.maxQuerySeries; v > 0 {
 		return v
 	}
 	if l.maxQuerySeries > 0 {

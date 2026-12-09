@@ -1,6 +1,7 @@
 package logqltest
 
 import (
+	"context"
 	"fmt"
 	"math"
 	"os"
@@ -8,7 +9,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-kit/log"
 	"github.com/grafana/dskit/flagext"
+	"github.com/grafana/dskit/user"
 	"github.com/prometheus/prometheus/model/labels"
 	"github.com/prometheus/prometheus/promql"
 	"github.com/stretchr/testify/require"
@@ -17,6 +20,8 @@ import (
 
 	"github.com/grafana/loki/v3/pkg/logproto"
 	logqlmodel "github.com/grafana/loki/v3/pkg/logql/model"
+	"github.com/grafana/loki/v3/pkg/querier/queryrange"
+	"github.com/grafana/loki/v3/pkg/util/httpreq"
 	"github.com/grafana/loki/v3/pkg/validation"
 )
 
@@ -847,22 +852,6 @@ func oneSeries(val float64) expectations {
 	return expectations{series: []expectedSeries{{labels: `{app="a"}`, samples: []sample{{present: true, value: val}}}}}
 }
 
-func TestInflightQueries_ShouldWaitForRunningQueriesToEnd(t *testing.T) {
-	var q inflightQueries
-	require.True(t, q.wait(time.Millisecond))
-
-	end := q.begin()
-	require.False(t, q.wait(10*time.Millisecond))
-
-	released := make(chan struct{})
-	go func() {
-		<-released
-		end()
-	}()
-	close(released)
-	require.True(t, q.wait(5*time.Second))
-}
-
 func TestRunScript_ShouldClearTheLimitsOfAnEvalThatFails(t *testing.T) {
 	queryFrontend, err := newQueryFrontendTimestampFirstStack(t, "query-frontend", withQuerySharding())
 	require.NoError(t, err)
@@ -872,19 +861,20 @@ func TestRunScript_ShouldClearTheLimitsOfAnEvalThatFails(t *testing.T) {
 	stores.setStreams(nil)
 	direct.setStores(stores)
 	queryFrontend.setStores(stores)
-	for _, tc := range []struct {
-		stack   executionStack
-		running *runningEvalLimits
-	}{
-		{stack: direct, running: direct.runningEval},
-		{stack: queryFrontend, running: queryFrontend.runningEval},
-	} {
-		t.Run(tc.stack.name(), func(t *testing.T) {
-			_, err := tc.stack.eval(evalCmd{mode: evalInstant, query: `count_over_time({app="a"}[`, limits: evalLimits{maxQuerySeries: 2}})
-			require.Error(t, err)
-			require.Equal(t, evalLimits{}, tc.running.get())
-		})
-	}
+	cmd := evalCmd{mode: evalInstant, query: `count_over_time({app="a"}[`, limits: evalLimits{maxQuerySeries: 2}}
+
+	t.Run("direct", func(t *testing.T) {
+		_, err := direct.eval(cmd)
+		require.Error(t, err)
+		require.Equal(t, evalLimits{}, direct.runningEval.get())
+	})
+
+	t.Run("query-frontend", func(t *testing.T) {
+		_, err := queryFrontend.eval(cmd)
+		require.Error(t, err)
+		require.Nil(t, queryFrontend.tenantLimits.eval.Load())
+		require.Empty(t, queryFrontend.evals.limits)
+	})
 }
 
 func TestRunScript_ShouldRejectALimitsDirectiveAtTheEndOfTheScript(t *testing.T) {
@@ -893,13 +883,70 @@ func TestRunScript_ShouldRejectALimitsDirectiveAtTheEndOfTheScript(t *testing.T)
 	require.ErrorContains(t, p.checkNoneBefore("the end of the script"), "must come right before an eval, not before the end of the script")
 }
 
-func TestQueryFrontendTenantLimits_ShouldOnlyChangeTheSeriesLimit(t *testing.T) {
-	var defaults validation.Limits
-	flagext.DefaultValues(&defaults)
-	tenantLimits := queryFrontendTenantLimits{defaults: defaults, querierLimits: execLimits{maxQuerySeries: 7}}
+func TestQueryFrontendTenantLimits_ShouldOnlyChangeTheSeriesLimitOfAnEval(t *testing.T) {
+	var base validation.Limits
+	flagext.DefaultValues(&base)
+	base.MaxQuerySeries = 7
+	tenantLimits := newQueryFrontendTenantLimits(base)
 
-	want := defaults
-	want.MaxQuerySeries = 7
+	require.Equal(t, &base, tenantLimits.TenantLimits(tenant))
+
+	reset := tenantLimits.set(evalLimits{maxQuerySeries: 3})
+	want := base
+	want.MaxQuerySeries = 3
 	require.Equal(t, &want, tenantLimits.TenantLimits(tenant))
 	require.Equal(t, map[string]*validation.Limits{tenant: &want}, tenantLimits.AllByUserID())
+
+	reset()
+	require.Equal(t, &base, tenantLimits.TenantLimits(tenant))
+
+	tenantLimits.set(evalLimits{})()
+	require.Equal(t, &base, tenantLimits.TenantLimits(tenant), "an eval with no series limit leaves the base limits")
+}
+
+func TestEvalRegistry_ShouldFindTheLimitsOfARunningEvalOnly(t *testing.T) {
+	r := newEvalRegistry()
+	tagA, releaseA := r.register(evalLimits{maxQuerySeries: 2})
+	tagB, releaseB := r.register(evalLimits{maxQuerySeries: 3})
+	defer releaseB()
+
+	got, err := r.lookup("source=grafana," + tagA)
+	require.NoError(t, err)
+	require.Equal(t, evalLimits{maxQuerySeries: 2}, got)
+
+	got, err = r.lookup(tagB)
+	require.NoError(t, err)
+	require.Equal(t, evalLimits{maxQuerySeries: 3}, got)
+
+	releaseA()
+	_, err = r.lookup(tagA)
+	require.ErrorContains(t, err, "which is not running")
+
+	_, err = r.lookup("source=grafana")
+	require.ErrorContains(t, err, "no \"logqltest_eval\" query tag")
+
+	_, err = r.lookup("")
+	require.ErrorContains(t, err, "no \"logqltest_eval\" query tag")
+}
+
+func TestQueryFrontendStack_ShouldFailARequestOfAnEvalThatEnded(t *testing.T) {
+	stack, err := newQueryFrontendTimestampFirstStack(t, "query-frontend")
+	require.NoError(t, err)
+	stores := newScriptStores(t)
+	stores.setStreams(nil)
+	stack.setStores(stores)
+
+	run := func(ctx context.Context) error {
+		req := &queryrange.LokiInstantRequest{Query: `count_over_time({app="a"}[1m])`, Limit: 1000, TimeTs: epoch, Path: "/loki/api/v1/query"}
+		_, err := stack.queryHandler(log.NewNopLogger())(user.InjectOrgID(ctx, tenant), req)
+		return err
+	}
+
+	tagA, releaseA := stack.evals.register(evalLimits{maxQuerySeries: 2})
+	releaseA()
+	_, releaseB := stack.evals.register(evalLimits{maxQuerySeries: 3})
+	defer releaseB()
+
+	require.ErrorContains(t, run(httpreq.InjectQueryTags(context.Background(), tagA)), "which is not running")
+	require.ErrorContains(t, run(context.Background()), "no \"logqltest_eval\" query tag")
 }
