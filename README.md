@@ -100,9 +100,8 @@ Codex:
 
 ```sh
 codex plugin marketplace add grafana/loki
+codex plugin add loki@loki
 ```
-
-Then install the `loki` plugin from the Grafana Loki marketplace in `/plugins`.
 
 Claude Code:
 
