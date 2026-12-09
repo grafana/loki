@@ -430,16 +430,9 @@ local utils = import 'mixin-utils/utils.libsonnet';
     if !$._config.autoscaling_metrics then
       { panels: [], spans: [] }
     else
-      local mode = $._config.autoscaling_mode;
-      assert std.member(['keda', 'hpa'], mode) : 'autoscaling_mode must be keda or hpa';
-      local panels = $._databases.autoscaling.panels[component];
-      if mode == 'hpa' then
-        { panels: [legacy.panel(panels.replicas)], spans: [12] }
-      else
-        {
-          panels: [legacy.panel(panel) for panel in [panels.replicas, panels.desiredReplicas, panels.failures]],
-          spans: [4, 4, 4],
-        },
+      local panels = legacy.rowPanels($._databases.autoscaling.rows[component]);
+      local count = std.length(panels);
+      { panels: panels, spans: std.makeArray(count, function(_) 12 / count) },
 
   diskWritesPanel(matcher)::
     $.newQueryPanel('Disk write throughput', 'Bps') +
