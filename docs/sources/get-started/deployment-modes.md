@@ -39,9 +39,9 @@ flowchart LR
         Compactor
     end
     Ingester -->|"write"| Storage[("Object storage")]
-    Querier -->|"read"| Storage
-    Ruler -->|"rule storage"| Storage
-    Compactor -->|"compacts index"| Storage
+    Storage -->|"read"| Querier
+    Ruler <-->|"rule storage"| Storage
+    Compactor <-->|"compacts index"| Storage
 {{< /mermaid >}}
 
 Monolithic mode is useful for getting started quickly to experiment with Loki, as well as for small read/write volumes of up to approximately 20GB per day.
