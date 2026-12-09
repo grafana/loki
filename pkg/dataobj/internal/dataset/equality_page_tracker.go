@@ -53,9 +53,9 @@ func metadataEqualityColumn(p Predicate) (Column, bool) {
 }
 
 // newPageTrackingPredicate wraps inner to count the pages of column where
-// inner tests and keeps rows. inner must read only column. column must be the
-// downloader column, so that listing its pages uses the page cache of the
-// reader.
+// inner tests a row, and the pages where it keeps a row. inner must read only
+// column. column must be the downloader column, so that listing its pages
+// uses the page cache of the reader.
 func newPageTrackingPredicate(ctx context.Context, inner compiledPredicate, column Column) (*pageTrackingPredicate, error) {
 	p := pageTrackingPredicate{compiledPredicate: inner}
 
