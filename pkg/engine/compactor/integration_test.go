@@ -1143,7 +1143,7 @@ func TestReadLogSections_KeysMatchWorkerSortPrefixes(t *testing.T) {
 // writeToCWithIndexes, it can write pointers of a run.
 func writeToCWithPointers(ctx context.Context, t *testing.T, bucket objstore.Bucket, tenant string, window time.Time, pointers ...indexpointers.IndexPointer) {
 	t.Helper()
-	builder, err := indexobj.NewBuilder(tenant, metastore.DefaultTocBuilderConfig, nil, indexobj.NewBuilderMetrics(nil), nil)
+	builder, err := indexobj.NewBuilder(tenant, metastore.DefaultTocBuilderConfig, nil, indexobj.NewBuilderMetrics(nil), nil, dataobj.Uncompacted)
 	require.NoError(t, err)
 	for _, pointer := range pointers {
 		require.NoError(t, builder.AppendIndexPointer(pointer))

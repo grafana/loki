@@ -65,13 +65,20 @@ func WithPrioritySections(types ...SectionType) BuilderOption {
 // SizeLeveledCompaction records where the size-leveled compaction strategy
 // placed an object.
 type SizeLeveledCompaction struct {
-	// Level 1 holds compacted runs below the base of the strategy. Level 0
-	// means uncompacted, so the compactor never writes it.
+	// Level 1 holds compacted runs below the base of the strategy.
+	//
+	//   - Uncompacted log and index objects have level 0.
+	//   - Compacted log and index objects have a level above 0.
+	//   - Table of contents objects always have level 0.
 	//
 	// The planner computes Level from the base and ratio of the strategy at
 	// plan time. A later planner can compute a different level for the same run.
 	Level uint32
 }
+
+// Uncompacted is the compaction of an object that no compaction placed. It is
+// level 0. A table of contents object always has it.
+var Uncompacted = SizeLeveledCompaction{Level: 0}
 
 // WithSizeLeveledCompaction writes c into the file metadata of every object
 // that the builder flushes, also after [Builder.Reset].

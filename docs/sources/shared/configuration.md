@@ -1176,6 +1176,24 @@ dataobj:
       # CLI flag: -dataobj-metastore.sections-resolver-cache.resolve-timeout
       [resolve_timeout: <duration> | default = 2m]
 
+    # Experimental: Configures how the metastore resolves the logs sections of
+    # index runs via the dataobj-metastore-gateway.
+    remote_sections_resolver:
+      # Experimental: Resolve the logs sections of the index runs that a data
+      # object query reads via the dataobj-metastore-gateway. The metastore
+      # finds the gateways in the ring that -dataobj.metastore-gateway.ring.*
+      # configures. It does not read an index run itself, so a query fails when
+      # the gateways cannot resolve a run. It has no effect unless
+      # -dataobj.enabled is set.
+      # CLI flag: -dataobj-metastore.remote-sections-resolver.enabled
+      [enabled: <boolean> | default = false]
+
+      # Experimental: Configures the gRPC connections from the metastore to the
+      # dataobj-metastore-gateways.
+      # The CLI flags prefix for this block configuration is:
+      # dataobj-metastore.remote-sections-resolver.grpc
+      [grpc_client_config: <grpc_client>]
+
   # Experimental. Configures the dataobj-metastore-gateway.
   metastore_gateway:
     # Defines the ring of the dataobj-metastore-gateway. The gateways register
@@ -3677,6 +3695,7 @@ The `grpc_client` block configures the gRPC client used to communicate between a
 - `bloom-build.builder.grpc`
 - `bloom-gateway-client.grpc`
 - `compactor.grpc-client`
+- `dataobj-metastore.remote-sections-resolver.grpc`
 - `frontend.grpc-client-config`
 - `ingest-limits-frontend-client`
 - `ingest-limits-frontend.limits-client`
@@ -4494,6 +4513,11 @@ discover_generic_fields:
 # the limit is reached an error is returned.
 # CLI flag: -querier.max-query-series
 [max_query_series: <int> | default = 500]
+
+# Experimental: Limit the maximum number of intermediate series that a query may
+# hold while it evaluates a metric query. 0 to disable. Not enforced yet.
+# CLI flag: -querier.max-query-intermediate-series
+[max_query_intermediate_series: <int> | default = 0]
 
 # Limit how far back in time series data and metadata can be queried, up until
 # lookback duration ago. This limit is enforced in the query frontend, the
@@ -7933,6 +7957,7 @@ The TLS configuration. The supported CLI flags `<prefix>` used to reference this
 - `common.storage.ring.etcd`
 - `compactor.grpc-client`
 - `compactor.ring.etcd`
+- `dataobj-metastore.remote-sections-resolver.grpc`
 - `dataobj.metadata-cache.memcached`
 - `dataobj.metastore-gateway.ring.etcd`
 - `distributor.ring.etcd`

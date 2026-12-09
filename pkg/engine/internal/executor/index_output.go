@@ -6,6 +6,7 @@ import (
 
 	"github.com/thanos-io/objstore"
 
+	"github.com/grafana/loki/v3/pkg/dataobj"
 	v2 "github.com/grafana/loki/v3/pkg/dataobj/compaction/v2"
 	"github.com/grafana/loki/v3/pkg/dataobj/index/indexobj"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/postings"
@@ -89,10 +90,11 @@ func (b keyBounds) keyRange() (postings.KeyRange, error) {
 }
 
 // newIndexOutput returns an empty output for tenant that uploads to the
-// bucket of c. The log objects of its rows must have layout. The caller must
-// call reset when it is done with the output.
-func (c *Context) newIndexOutput(tenant string, layout streams.Layout) (*indexOutput, error) {
-	builder, err := indexobj.NewMergeBuilder(c.indexobjCfg, c.scratchStore, tenant, layout, c.tenantOverrides.DataObjBloomDenyList(tenant))
+// bucket of c. The log objects of its rows must have layout. The output records
+// compaction in the file metadata of every index object. The caller must call
+// reset when it is done with the output.
+func (c *Context) newIndexOutput(tenant string, layout streams.Layout, compaction dataobj.SizeLeveledCompaction) (*indexOutput, error) {
+	builder, err := indexobj.NewMergeBuilder(c.indexobjCfg, c.scratchStore, tenant, layout, c.tenantOverrides.DataObjBloomDenyList(tenant), compaction)
 	if err != nil {
 		return nil, fmt.Errorf("creating index builder: %w", err)
 	}

@@ -38,7 +38,7 @@ Query parallelization is limited by the number of instances and the setting `max
 
 ## HA Monolithic mode
 
-Sometimes also referred to as **HA single binary** deployment. This mode replaces the deprecated Simple Scalable Deployment (SSD), which will be removed in Loki 4.0.
+Sometimes also referred to as **HA single binary** deployment. This mode replaces Simple Scalable Deployment (SSD) mode, which was removed in Loki 4.0.
 
 HA monolithic mode sits between [monolithic mode](#monolithic-mode) and [microservices mode](#microservices-mode): it provides high availability and moderate horizontal scalability without the operational complexity of managing individual microservices.
 If you need fine-grained, per-component scaling, use microservices mode instead.
