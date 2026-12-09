@@ -515,7 +515,7 @@ func TestDataObjStore_SelectSamples(t *testing.T) {
 		require.Equal(t, got.EqualityPagesEvaluatedBytes, got.EqualityPagesMatchedBytes)
 	})
 
-	t.Run("a metadata equality that matches only rows of another stream reports the page as evaluated but not matched", func(t *testing.T) {
+	t.Run("a metadata equality on a value that only another stream holds reports the page as evaluated but not matched", func(t *testing.T) {
 		fatalStream := logproto.Stream{
 			Labels:  `{app="d"}`,
 			Entries: []push.Entry{entry(t, 4, "fatal", "level", "fatal")},

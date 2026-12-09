@@ -15,14 +15,15 @@ import (
 // counts the pages of the column where it tests a row and where it keeps a
 // row.
 //
-// A page where the predicate tests rows but keeps none can hold no row with
-// the value. An index from values to pages could skip such a page. Among the
-// pages that the predicate tests, the difference between the two counts is an
-// upper bound of the pages that the index could skip, because a page can hold
-// the value in a row that an earlier predicate dropped.
+// A page where the predicate tests rows but keeps none holds the value in no
+// tested row. An index from values to pages could skip such a page. The
+// difference between the two counts is an upper bound of the pages that the
+// index could skip, because a page can hold the value in a row that an
+// earlier predicate dropped.
 //
-// Only [RowReader.ReadRecordBatch] counts pages. Each page counts once per
-// open of the reader, so a retry of a record batch does not count it twice.
+// evalRow does not count pages, so only [RowReader.ReadRecordBatch] counts
+// them. Each page counts once per open of the reader, so a retry of a record
+// batch does not count it twice.
 type pageTrackingPredicate struct {
 	compiledPredicate
 	pages []trackedPage // The pages of the column, in row order.
@@ -51,9 +52,10 @@ func metadataEqualityColumn(p Predicate) (Column, bool) {
 	return column, column.ColumnDesc().Type.Logical == format.LogsColumnMetadata
 }
 
-// newPageTrackingPredicate returns inner, which must read only column, with
-// page counting. column must be the column of the downloader, so that
-// listing its pages uses the page cache of the reader.
+// newPageTrackingPredicate wraps inner to count the pages of column where
+// inner tests and keeps rows. inner must read only column. column must be the
+// downloader column, so that listing its pages uses the page cache of the
+// reader.
 func newPageTrackingPredicate(ctx context.Context, inner compiledPredicate, column Column) (*pageTrackingPredicate, error) {
 	p := pageTrackingPredicate{compiledPredicate: inner}
 
@@ -83,9 +85,9 @@ func (p *pageTrackingPredicate) evalRecordBatch(ctx context.Context, rb *recordB
 	return kept, nil
 }
 
-// observe records the pages of the dataset rows [row, row+evaluated.n) where
-// the predicate tested a row of evaluated and kept a row of kept. evaluated and
-// kept are selections of the same rows.
+// observe records each page of the dataset rows [row, row+evaluated.n) where
+// evaluated selects a row and each page where kept selects a row. It panics
+// if evaluated and kept select from a different number of rows.
 func (p *pageTrackingPredicate) observe(region *xcap.Region, row int64, evaluated, kept selection) {
 	evaluated.checkRows(kept)
 

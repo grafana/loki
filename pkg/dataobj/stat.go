@@ -71,8 +71,9 @@ var (
 	// the compressed page sizes. Each page counts once per open of a reader.
 	//
 	// Among the evaluated pages, evaluated minus matched is an upper bound of
-	// the pages that an index from values to pages could skip. A page can hold
-	// the value in a row that an earlier predicate dropped.
+	// the pages that an index from values to pages could skip. It is an upper
+	// bound because a page can hold the value in a row that an earlier
+	// predicate dropped.
 	StatDatasetEqualityPagesEvaluated      = xcap.NewStatisticInt64("dataobj.dataset.equality.pages.evaluated", xcap.AggregationTypeSum)
 	StatDatasetEqualityPagesEvaluatedBytes = xcap.NewStatisticInt64("dataobj.dataset.equality.pages.evaluated.bytes", xcap.AggregationTypeSum)
 	StatDatasetEqualityPagesMatched        = xcap.NewStatisticInt64("dataobj.dataset.equality.pages.matched", xcap.AggregationTypeSum)

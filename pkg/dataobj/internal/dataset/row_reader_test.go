@@ -1871,7 +1871,7 @@ func Test_BuildPredicateRanges(t *testing.T) {
 			predicate Predicate
 		}{
 			{"equal to a non-empty value returns only the rows with the value", EqualPredicate{Column: columns[1], Value: BinaryValue([]byte("prod"))}},
-			{"equal to an empty value returns the null rows of the null page", EqualPredicate{Column: columns[1], Value: BinaryValue([]byte(""))}},
+			{"equal to an empty value returns the rows of the null page", EqualPredicate{Column: columns[1], Value: BinaryValue([]byte(""))}},
 			{"in returns only the rows with a value of the set", InPredicate{Column: columns[1], Values: binarySet("prod")}},
 			{"in with an empty value returns no null row", InPredicate{Column: columns[1], Values: binarySet("", "prod")}},
 		} {

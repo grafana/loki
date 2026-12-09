@@ -104,7 +104,7 @@ func TestRowReader_EqualityPageStats(t *testing.T) {
 			wantPages:  []int{1},
 		},
 		{
-			name:       "does not count a page that the page ranges of an earlier predicate exclude",
+			name:       "does not count a page that the min/max of an earlier predicate prune",
 			predicates: func(c []Column) []Predicate { return []Predicate{idAtLeast(c[0], 4), equalB(c[1])} },
 			wantPages:  []int{1},
 		},
