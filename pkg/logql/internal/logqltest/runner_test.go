@@ -883,25 +883,60 @@ func TestRunScript_ShouldRejectALimitsDirectiveAtTheEndOfTheScript(t *testing.T)
 	require.ErrorContains(t, p.checkNoneBefore("the end of the script"), "must come right before an eval, not before the end of the script")
 }
 
-func TestQueryFrontendTenantLimits_ShouldOnlyChangeTheSeriesLimitOfAnEval(t *testing.T) {
+func TestQueryFrontendTenantLimits_ShouldOnlyChangeTheSeriesLimitsOfAnEval(t *testing.T) {
 	var base validation.Limits
 	flagext.DefaultValues(&base)
 	base.MaxQuerySeries = 7
+	base.MaxQueryIntermediateSeries = 9
 	tenantLimits := newQueryFrontendTenantLimits(base)
 
 	require.Equal(t, &base, tenantLimits.TenantLimits(tenant))
 
-	reset := tenantLimits.set(evalLimits{maxQuerySeries: 3})
-	want := base
-	want.MaxQuerySeries = 3
-	require.Equal(t, &want, tenantLimits.TenantLimits(tenant))
-	require.Equal(t, map[string]*validation.Limits{tenant: &want}, tenantLimits.AllByUserID())
+	for name, tc := range map[string]struct {
+		eval                      evalLimits
+		wantMaxQuerySeries        int
+		wantMaxIntermediateSeries int
+	}{
+		"series only":              {eval: evalLimits{maxQuerySeries: 3}, wantMaxQuerySeries: 3, wantMaxIntermediateSeries: 9},
+		"intermediate series only": {eval: evalLimits{maxQueryIntermediateSeries: 4}, wantMaxQuerySeries: 7, wantMaxIntermediateSeries: 4},
+		"both":                     {eval: evalLimits{maxQuerySeries: 3, maxQueryIntermediateSeries: 4}, wantMaxQuerySeries: 3, wantMaxIntermediateSeries: 4},
+	} {
+		t.Run(name, func(t *testing.T) {
+			reset := tenantLimits.set(tc.eval)
+			want := base
+			want.MaxQuerySeries = tc.wantMaxQuerySeries
+			want.MaxQueryIntermediateSeries = tc.wantMaxIntermediateSeries
+			require.Equal(t, &want, tenantLimits.TenantLimits(tenant))
+			require.Equal(t, map[string]*validation.Limits{tenant: &want}, tenantLimits.AllByUserID())
 
-	reset()
-	require.Equal(t, &base, tenantLimits.TenantLimits(tenant))
+			reset()
+			require.Equal(t, &base, tenantLimits.TenantLimits(tenant))
+		})
+	}
 
 	tenantLimits.set(evalLimits{})()
 	require.Equal(t, &base, tenantLimits.TenantLimits(tenant), "an eval with no series limit leaves the base limits")
+}
+
+func TestExecLimits_ShouldTakeTheLimitsOfTheEvalPinnedOrRunning(t *testing.T) {
+	running := newRunningEvalLimits()
+	limits := newExecLimits(newStackOptions(withMaxQuerySeries(11)), false, running)
+
+	require.Equal(t, 11, limits.MaxQuerySeries(tenant))
+	require.Zero(t, limits.MaxQueryIntermediateSeries(tenant))
+
+	reset := running.set(evalLimits{maxQuerySeries: 2, maxQueryIntermediateSeries: 3})
+	require.Equal(t, 2, limits.MaxQuerySeries(tenant))
+	require.Equal(t, 3, limits.MaxQueryIntermediateSeries(tenant))
+
+	pinned := limits.withEval(evalLimits{maxQuerySeries: 4, maxQueryIntermediateSeries: 5})
+	require.Equal(t, 4, pinned.MaxQuerySeries(tenant), "the pinned eval wins over the running one")
+	require.Equal(t, 5, pinned.MaxQueryIntermediateSeries(tenant))
+
+	reset()
+	require.Equal(t, 11, limits.MaxQuerySeries(tenant))
+	require.Zero(t, limits.MaxQueryIntermediateSeries(tenant))
+	require.Equal(t, 4, pinned.MaxQuerySeries(tenant), "a pinned eval outlives the running one")
 }
 
 func TestEvalRegistry_ShouldFindTheLimitsOfARunningEvalOnly(t *testing.T) {

@@ -349,10 +349,13 @@ type evalLimits struct {
 	// maxQuerySeries, when positive, is the series limit of the eval, in the querier and in the
 	// query-frontend.
 	maxQuerySeries int
+	// maxQueryIntermediateSeries, when positive, is the intermediate series limit of the eval, in
+	// the querier and in the query-frontend.
+	maxQueryIntermediateSeries int
 }
 
 // limitNames are the keys a `limits` directive accepts.
-var limitNames = []string{"max_query_series"}
+var limitNames = []string{"max_query_series", "max_query_intermediate_series"}
 
 // parseLimits parses a `limits <key>=<value> ...` directive. It returns an error for an unknown or
 // repeated key, and for a value that is not a positive integer, so a typo can't silently leave a
@@ -380,6 +383,8 @@ func parseLimits(line string) (evalLimits, error) {
 		switch key {
 		case "max_query_series":
 			target = &limits.maxQuerySeries
+		case "max_query_intermediate_series":
+			target = &limits.maxQueryIntermediateSeries
 		default:
 			return evalLimits{}, fmt.Errorf("unknown limit %q (known: %s)", key, strings.Join(limitNames, ", "))
 		}
