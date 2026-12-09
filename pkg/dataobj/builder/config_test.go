@@ -110,4 +110,41 @@ func TestConfig_Validate(t *testing.T) {
 		cfg := newConfig(t, "-dataobj.builder.sort-parallelism=-1")
 		require.EqualError(t, cfg.Validate(), "sort parallelism must be at least 1")
 	})
+	t.Run("turns the backfill off by default", func(t *testing.T) {
+		cfg := newConfig(t)
+		require.NoError(t, cfg.Validate())
+		require.False(t, cfg.BackfillEnabled())
+		require.Equal(t, int64(-1), cfg.BackfillStartOffset)
+		require.Equal(t, int64(-1), cfg.BackfillEndOffset)
+	})
+
+	t.Run("accepts a backfill range read from the flags, also a range of one offset", func(t *testing.T) {
+		cfg := newConfig(t, "-dataobj.builder.backfill-start-offset=10", "-dataobj.builder.backfill-end-offset=20", "-dataobj.builder.backfill-skip-tenants=a,b")
+		require.NoError(t, cfg.Validate())
+		require.True(t, cfg.BackfillEnabled())
+		require.Equal(t, int64(10), cfg.BackfillStartOffset)
+		require.Equal(t, int64(20), cfg.BackfillEndOffset)
+		require.Equal(t, []string{"a", "b"}, []string(cfg.BackfillSkipTenants))
+
+		cfg = newConfig(t, "-dataobj.builder.backfill-start-offset=0", "-dataobj.builder.backfill-end-offset=0")
+		require.NoError(t, cfg.Validate())
+		require.True(t, cfg.BackfillEnabled())
+	})
+
+	t.Run("rejects a backfill with only one offset", func(t *testing.T) {
+		for _, arg := range []string{"-dataobj.builder.backfill-start-offset=10", "-dataobj.builder.backfill-end-offset=20"} {
+			cfg := newConfig(t, arg)
+			require.EqualError(t, cfg.Validate(), "backfill start offset and end offset must be set together")
+		}
+	})
+
+	t.Run("rejects a backfill range that ends before it starts", func(t *testing.T) {
+		cfg := newConfig(t, "-dataobj.builder.backfill-start-offset=20", "-dataobj.builder.backfill-end-offset=10")
+		require.EqualError(t, cfg.Validate(), "backfill start offset 20 is after end offset 10")
+	})
+
+	t.Run("rejects skipped tenants without a backfill range", func(t *testing.T) {
+		cfg := newConfig(t, "-dataobj.builder.backfill-skip-tenants=a")
+		require.EqualError(t, cfg.Validate(), "backfill skip tenants needs a backfill start and end offset")
+	})
 }

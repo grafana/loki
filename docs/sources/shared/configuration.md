@@ -1116,6 +1116,27 @@ dataobj:
     # CLI flag: -dataobj.builder.required-replicas-refresh-interval
     [required_replicas_refresh_interval: <duration> | default = 30s]
 
+    # Experimental: the first offset of a backfill run. A negative value turns
+    # the backfill off. A backfill run reads the offsets from the start offset
+    # to the end offset of its partition and ignores the ToC watermark of the
+    # partition. It tracks its own progress in a separate ToC watermark and a
+    # separate consumer group, and it never changes the watermark or the
+    # committed offset of the normal builder. Run it in a separate pod, never
+    # together with the normal builder of the same partition.
+    # CLI flag: -dataobj.builder.backfill-start-offset
+    [backfill_start_offset: <int> | default = -1]
+
+    # Experimental: the last offset of a backfill run, inclusive. A negative
+    # value turns the backfill off. It must be set together with the start
+    # offset.
+    # CLI flag: -dataobj.builder.backfill-end-offset
+    [backfill_end_offset: <int> | default = -1]
+
+    # Experimental: a comma-separated list of tenants that a backfill run does
+    # not build. The setting applies only to the backfill run.
+    # CLI flag: -dataobj.builder.backfill-skip-tenants
+    [backfill_skip_tenants: <string> | default = ""]
+
   uploader:
     # The size of the SHA prefix to use for generating object storage keys for
     # data objects.

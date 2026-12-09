@@ -20,6 +20,8 @@ type metrics struct {
 	sizeEstimate          prometheus.Gauge
 
 	flushWaitSeconds prometheus.Counter
+
+	backfillFinished prometheus.Gauge
 }
 
 func newMetrics(r prometheus.Registerer) *metrics {
@@ -67,6 +69,10 @@ func newMetrics(r prometheus.Registerer) *metrics {
 		flushWaitSeconds: promauto.With(r).NewCounter(prometheus.CounterOpts{
 			Name: "loki_dataobj_builder_flush_wait_seconds_total",
 			Help: "Total time in seconds that the processor waited for the previous flush to end before it started the next flush. The processor appends no records while it waits.",
+		}),
+		backfillFinished: promauto.With(r).NewGauge(prometheus.GaugeOpts{
+			Name: "loki_dataobj_builder_backfill_finished",
+			Help: "1 after a backfill run read a record past its end offset and its last flush committed, 0 otherwise. A builder that does not run a backfill always reports 0.",
 		}),
 	}
 }
