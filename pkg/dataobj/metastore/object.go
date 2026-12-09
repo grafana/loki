@@ -538,7 +538,10 @@ func (m *ObjectMetastore) streamSections(ctx context.Context, span *xcap.Span, r
 			// compares each later copy with that descriptor, which the caller can already hold.
 			deduplicator = newSectionsDeduplicator(m.logger, m.metrics)
 
-			failed         bool
+			failed bool
+
+			// totalSections counts the sections that the runs list, before deduplication.
+			// uniqueSections counts the sections that remain after it.
 			totalSections  int
 			uniqueSections int
 		)
@@ -578,7 +581,7 @@ func (m *ObjectMetastore) streamSections(ctx context.Context, span *xcap.Span, r
 					}
 				}()
 
-				sections, listedStreams, err := m.readIndexSections(readCtx, req, run)
+				sections, _, err := m.readIndexSections(readCtx, req, run)
 
 				mu.Lock()
 				defer mu.Unlock()
@@ -600,7 +603,7 @@ func (m *ObjectMetastore) streamSections(ctx context.Context, span *xcap.Span, r
 					return nil
 				}
 
-				totalSections += listedStreams
+				totalSections += len(sections)
 				if len(indexUniqueSections) == 0 {
 					return nil
 				}

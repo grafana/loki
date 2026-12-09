@@ -1262,6 +1262,25 @@ func TestObjectMetastore_SectionsStream(t *testing.T) {
 		require.LessOrEqual(t, firstIndex, total)
 	})
 
+	t.Run("counts sections, not the streams that they list, in the total and the ratio when two index objects list the same section", func(t *testing.T) {
+		bucket := objstore.NewInMemBucket()
+		var shared []postings.LabelObservation
+		for streamID := 1; streamID <= 3; streamID++ {
+			shared = append(shared, postings.LabelObservation{ObjectPath: "src-obj", SectionIndex: 0, ColumnName: "app", LabelValue: "foo", StreamID: int64(streamID), Time: postings.At(now)})
+		}
+		unmatched := postings.LabelObservation{ObjectPath: "other-obj", SectionIndex: 0, ColumnName: "app", LabelValue: "bar", StreamID: 4, Time: postings.At(now)}
+		createIndexObject(ctx, t, bucket, shared)
+		createIndexObject(ctx, t, bucket, append(slices.Clone(shared), unmatched))
+		m, reg, _ := newTestMetastore(bucket)
+
+		_, err := collectSectionBatches(t, m.SectionsStream(ctx, request))
+
+		require.NoError(t, err)
+		require.Equal(t, float64(1), gatherHistogram(t, reg, "loki_metastore_resolved_sections_total").GetSampleSum())
+		require.Equal(t, float64(2), gatherHistogram(t, reg, "loki_metastore_stream_filter_sections_total").GetSampleSum())
+		require.InDelta(t, 0.5, gatherHistogram(t, reg, "loki_metastore_resolved_sections_ratio").GetSampleSum(), 1e-9)
+	})
+
 	t.Run("fails once and counts one diverged duplicate when several index objects list different streams of a section", func(t *testing.T) {
 		bucket := objstore.NewInMemBucket()
 		for streams := 1; streams <= 4; streams++ {
