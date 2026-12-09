@@ -20,15 +20,14 @@ import (
 	"go.opentelemetry.io/collector/pdata/plog"
 	"go.opentelemetry.io/collector/pdata/plog/plogotlp"
 
-	"github.com/grafana/loki/v3/pkg/loghttp/push/otlpattrs"
-	"github.com/grafana/loki/v3/pkg/loghttp/push/otlplabels"
-	"github.com/grafana/loki/v3/pkg/util/constants"
-
 	"github.com/grafana/loki/pkg/push"
 
+	"github.com/grafana/loki/v3/pkg/loghttp/push/limits"
+	"github.com/grafana/loki/v3/pkg/loghttp/push/otlpattrs"
+	"github.com/grafana/loki/v3/pkg/loghttp/push/otlplabels"
 	"github.com/grafana/loki/v3/pkg/logproto"
-	"github.com/grafana/loki/v3/pkg/runtime"
 	loki_util "github.com/grafana/loki/v3/pkg/util"
+	"github.com/grafana/loki/v3/pkg/util/constants"
 )
 
 const (
@@ -48,14 +47,14 @@ const (
 // internal push requests and collects ingestion statistics. If deferAttributeExpansion
 // is true, resource and scope attributes remain on their groups.
 func NewOTLPRequestParser(deferAttributeExpansion bool) RequestParser {
-	return func(userID string, r *http.Request, limits Limits, tenantConfigs *runtime.TenantConfigs, maxRecvMsgSize int, maxDecompressedSize int64, tracker UsageTracker, streamResolver StreamResolver, logger log.Logger) (*logproto.InternalPushRequest, *Stats, error) {
+	return func(userID string, r *http.Request, limits limits.PushLimits, maxRecvMsgSize int, maxDecompressedSize int64, tracker UsageTracker, streamResolver StreamResolver, logger log.Logger) (*logproto.InternalPushRequest, *Stats, error) {
 		stats := NewPushStats()
 		otlpLogs, err := extractLogs(r, maxRecvMsgSize, maxDecompressedSize, stats)
 		if err != nil {
 			return nil, nil, err
 		}
 
-		req, err := otlpToLokiPushRequest(r.Context(), otlpLogs, userID, limits.OTLPConfig(userID), tenantConfigs, limits.DiscoverServiceName(userID), tracker, stats, logger, streamResolver, constants.OTLP, deferAttributeExpansion)
+		req, err := otlpToLokiPushRequest(r.Context(), otlpLogs, userID, limits.OTLPConfig(userID), limits, tracker, stats, logger, streamResolver, constants.OTLP, deferAttributeExpansion)
 		return req, stats, err
 	}
 }
@@ -148,7 +147,7 @@ func extractLogs(r *http.Request, maxRecvMsgSize int, maxDecompressedSize int64,
 	return req.Logs(), nil
 }
 
-func otlpToLokiPushRequest(ctx context.Context, ld plog.Logs, userID string, otlpConfig OTLPConfig, tenantConfigs *runtime.TenantConfigs, discoverServiceName []string, tracker UsageTracker, stats *Stats, logger log.Logger, streamResolver StreamResolver, format string, deferAttributeExpansion bool) (*logproto.InternalPushRequest, error) {
+func otlpToLokiPushRequest(ctx context.Context, ld plog.Logs, userID string, otlpConfig OTLPConfig, tenantLimits limits.PushLimits, tracker UsageTracker, stats *Stats, logger log.Logger, streamResolver StreamResolver, format string, deferAttributeExpansion bool) (*logproto.InternalPushRequest, error) {
 	if ld.LogRecordCount() == 0 {
 		return &logproto.InternalPushRequest{}, nil
 	}
@@ -181,14 +180,10 @@ func otlpToLokiPushRequest(ctx context.Context, ld plog.Logs, userID string, otl
 	// Track if request used the Loki OTLP exporter label
 	var usingLokiExporter bool
 
-	logServiceNameDiscovery := false
-	logPushRequestStreams := false
-	logOTLPAttributeExpansion := false
-	if tenantConfigs != nil {
-		logServiceNameDiscovery = tenantConfigs.LogServiceNameDiscovery(userID)
-		logPushRequestStreams = tenantConfigs.LogPushRequestStreams(userID)
-		logOTLPAttributeExpansion = tenantConfigs.LogOTLPAttributeExpansion(userID)
-	}
+	discoverServiceName := tenantLimits.DiscoverServiceName(userID)
+	logServiceNameDiscovery := tenantLimits.LogServiceNameDiscovery(userID)
+	logPushRequestStreams := tenantLimits.LogPushRequestStreams(userID)
+	logOTLPAttributeExpansion := tenantLimits.LogOTLPAttributeExpansion(userID)
 
 	var attrAccumulator *otlpattrs.Accumulator
 	if logOTLPAttributeExpansion {

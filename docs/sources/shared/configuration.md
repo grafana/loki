@@ -2008,11 +2008,6 @@ ingest_limits_frontend_client:
 # configuration file.
 [runtime_config: <runtime_config>]
 
-# These are values which allow you to control aspects of Loki's operation, most
-# commonly used for controlling types of higher verbosity logging, the values
-# here can be overridden in the `configs` section of the `runtime_config` file.
-[operational_config: <operational_config>]
-
 # Configuration for tracing.
 [tracing: <tracing>]
 
@@ -5089,6 +5084,56 @@ otlp_config:
 # this default.
 # CLI flag: -limits.dataobj-builder-enabled
 [dataobj_builder_enabled: <boolean> | default = false]
+
+# Log every new stream created by a push request (very verbose, recommend to
+# enable via runtime config only).
+# CLI flag: -operation-config.log-stream-creation
+[log_stream_creation: <boolean> | default = false]
+
+# Log every push request (very verbose, recommend to enable via runtime config
+# only).
+# CLI flag: -operation-config.log-push-request
+[log_push_request: <boolean> | default = false]
+
+# Log a commutative hash of the labels for all streams in a push request. In
+# some cases this can potentially be used as an identifier of the agent sending
+# the stream. Calculating hashes is epensive so only enable as needed.
+# CLI flag: -operation-config.log-hash-of-labels
+[log_hash_of_labels: <boolean> | default = false]
+
+# Log every stream in a push request (very verbose, recommend to enable via
+# runtime config only).
+# CLI flag: -operation-config.log-push-request-streams
+[log_push_request_streams: <boolean> | default = false]
+
+# Only show streams that match a provided IP address, LogPushRequestStreams must
+# be enabled. Can be used multiple times to filter by multiple IPs.
+# CLI flag: -operation-config.filter-push-request-streams-ips
+[filter_push_request_streams_ips: <list of strings> | default = []]
+
+# Log service name discovery (very verbose, recommend to enable via runtime
+# config only).
+# CLI flag: -operation-config.log-service-name-discovery
+[log_service_name_discovery: <boolean> | default = false]
+
+# Log metrics for duplicate lines received.
+# CLI flag: -operation-config.log-duplicate-metrics
+[log_duplicate_metrics: <boolean> | default = false]
+
+# Log stream info for duplicate lines received
+# CLI flag: -operation-config.log-duplicate-stream-info
+[log_duplicate_stream_info: <boolean> | default = false]
+
+# Log which OTLP resource and scope attributes are expanded into structured
+# metadata, for a rate limited subset of push requests. Only attribute names and
+# sizes are logged, never values.
+# CLI flag: -operation-config.log-otlp-attribute-expansion
+[log_otlp_attribute_expansion: <boolean> | default = false]
+
+# Log push errors with a rate limited logger, will show client push errors
+# without overly spamming logs.
+# CLI flag: -operation-config.limited-log-push-errors
+[limited_log_push_errors: <boolean> | default = true]
 ```
 
 ### local_storage_config
@@ -5715,62 +5760,6 @@ Named store from this example can be used by setting object_store to store-1 in 
 [swift: <map of string to swift_storage_config>]
 
 [cos: <map of string to cos_storage_config>]
-```
-
-### operational_config
-
-These are values which allow you to control aspects of Loki's operation, most commonly used for controlling types of higher verbosity logging, the values here can be overridden in the `configs` section of the `runtime_config` file.
-
-```yaml
-# Log every new stream created by a push request (very verbose, recommend to
-# enable via runtime config only).
-# CLI flag: -operation-config.log-stream-creation
-[log_stream_creation: <boolean> | default = false]
-
-# Log every push request (very verbose, recommend to enable via runtime config
-# only).
-# CLI flag: -operation-config.log-push-request
-[log_push_request: <boolean> | default = false]
-
-# Log a commutative hash of the labels for all streams in a push request. In
-# some cases this can potentially be used as an identifier of the agent sending
-# the stream. Calculating hashes is epensive so only enable as needed.
-# CLI flag: -operation-config.log-hash-of-labels
-[log_hash_of_labels: <boolean> | default = false]
-
-# Log every stream in a push request (very verbose, recommend to enable via
-# runtime config only).
-# CLI flag: -operation-config.log-push-request-streams
-[log_push_request_streams: <boolean> | default = false]
-
-# Only show streams that match a provided IP address, LogPushRequestStreams must
-# be enabled. Can be used multiple times to filter by multiple IPs.
-# CLI flag: -operation-config.filter-push-request-streams-ips
-[filter_push_request_streams_ips: <list of strings> | default = []]
-
-# Log service name discovery (very verbose, recommend to enable via runtime
-# config only).
-# CLI flag: -operation-config.log-service-name-discovery
-[log_service_name_discovery: <boolean> | default = false]
-
-# Log metrics for duplicate lines received.
-# CLI flag: -operation-config.log-duplicate-metrics
-[log_duplicate_metrics: <boolean> | default = false]
-
-# Log stream info for duplicate lines received
-# CLI flag: -operation-config.log-duplicate-stream-info
-[log_duplicate_stream_info: <boolean> | default = false]
-
-# Log which OTLP resource and scope attributes are expanded into structured
-# metadata, for a rate limited subset of push requests. Only attribute names and
-# sizes are logged, never values.
-# CLI flag: -operation-config.log-otlp-attribute-expansion
-[log_otlp_attribute_expansion: <boolean> | default = false]
-
-# Log push errors with a rate limited logger, will show client push errors
-# without overly spamming logs.
-# CLI flag: -operation-config.limited-log-push-errors
-[limited_log_push_errors: <boolean> | default = true]
 ```
 
 ### period_config

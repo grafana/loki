@@ -4,6 +4,8 @@
 
 legacy-read-mode: "Legacy read SSD mode is deprecated and will be eventually removed. Use the new read and backend targets."
 
+operational_config: "This block is removed. Move its options to limits_config. They can be overridden per tenant under overrides in the runtime configuration file."
+
 distributor:
   max_recv_msg_size: "Replaced by max_push_size_bytes which includes both max_recv_msg_size and max_decompressed_size."
   max_decompressed_size: "Replaced by max_push_size_bytes which includes both max_recv_msg_size and max_decompressed_size."

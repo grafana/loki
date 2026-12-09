@@ -16,8 +16,9 @@ local k = import 'ksonnet-util/kausal.libsonnet';
       //   },
     },
 
+    // Deprecated: use `overrides` instead.
     runtimeConfigs: {
-      // insert runtime configs here. see pkg/runtime/config.go
+      // runtime configs have been merged into overrides
       //
       // tenant_x: {
       //   log_stream_creation: true,
@@ -33,8 +34,7 @@ local k = import 'ksonnet-util/kausal.libsonnet';
     configMap.withData({
       'overrides.yaml': k.util.manifestYaml(
         {
-          overrides: $._config.overrides,
-          configs: $._config.runtimeConfigs,
+          overrides: $._config.overrides + $._config.runtimeConfigs,
         }
         + (if std.length($._config.multi_kv_config) > 0 then { multi_kv_config: $._config.multi_kv_config } else {}),
       ),

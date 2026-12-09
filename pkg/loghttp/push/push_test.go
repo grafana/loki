@@ -372,7 +372,6 @@ func TestParseRequest(t *testing.T) {
 				"fake",
 				request,
 				test.fakeLimits,
-				nil,
 				100<<20,
 				100<<20,
 				tracker,
@@ -460,7 +459,7 @@ func Test_ServiceDetection(t *testing.T) {
 
 		limits := &fakeLimits{enabled: true, labels: []string{"foo"}}
 		streamResolver := newMockStreamResolver("fake", limits)
-		data, _, err := ParseLokiRequest("fake", request, limits, nil, 100<<20, 100<<20, tracker, streamResolver, util_log.Logger)
+		data, _, err := ParseLokiRequest("fake", request, limits, 100<<20, 100<<20, tracker, streamResolver, util_log.Logger)
 
 		require.NoError(t, err)
 		require.Equal(t, labels.FromStrings("foo", "bar", LabelServiceName, "bar").String(), data.Streams[0].Labels)
@@ -472,7 +471,7 @@ func Test_ServiceDetection(t *testing.T) {
 
 		limits := &fakeLimits{enabled: true}
 		streamResolver := newMockStreamResolver("fake", limits)
-		data, _, err := NewOTLPRequestParser(false)("fake", request, limits, nil, 100<<20, 100<<20, tracker, streamResolver, util_log.Logger)
+		data, _, err := NewOTLPRequestParser(false)("fake", request, limits, 100<<20, 100<<20, tracker, streamResolver, util_log.Logger)
 		require.NoError(t, err)
 		require.Equal(t, labels.FromStrings("k8s_job_name", "bar", LabelServiceName, "bar").String(), data.Streams[0].Labels)
 	})
@@ -487,7 +486,7 @@ func Test_ServiceDetection(t *testing.T) {
 			indexAttributes: []string{"special"},
 		}
 		streamResolver := newMockStreamResolver("fake", limits)
-		data, _, err := NewOTLPRequestParser(false)("fake", request, limits, nil, 100<<20, 100<<20, tracker, streamResolver, util_log.Logger)
+		data, _, err := NewOTLPRequestParser(false)("fake", request, limits, 100<<20, 100<<20, tracker, streamResolver, util_log.Logger)
 		require.NoError(t, err)
 		require.Equal(t, labels.FromStrings("special", "sauce", LabelServiceName, "sauce").String(), data.Streams[0].Labels)
 	})
@@ -502,7 +501,7 @@ func Test_ServiceDetection(t *testing.T) {
 			indexAttributes: []string{},
 		}
 		streamResolver := newMockStreamResolver("fake", limits)
-		data, _, err := NewOTLPRequestParser(false)("fake", request, limits, nil, 100<<20, 100<<20, tracker, streamResolver, util_log.Logger)
+		data, _, err := NewOTLPRequestParser(false)("fake", request, limits, 100<<20, 100<<20, tracker, streamResolver, util_log.Logger)
 		require.NoError(t, err)
 		require.Equal(t, labels.FromStrings(LabelServiceName, ServiceUnknown).String(), data.Streams[0].Labels)
 	})
@@ -566,7 +565,7 @@ func BenchmarkParseLokiRequest(b *testing.B) {
 
 				for b.Loop() {
 					body.Reset(tc.body)
-					_, _, err := ParseLokiRequest("fake", request, limits, nil, 100<<20, 100<<20, nil, streamResolver, util_log.Logger)
+					_, _, err := ParseLokiRequest("fake", request, limits, 100<<20, 100<<20, nil, streamResolver, util_log.Logger)
 					if err != nil {
 						b.Fatal(err)
 					}
@@ -742,7 +741,6 @@ func TestParseRequestWithZeroMaxDecompressedSize(t *testing.T) {
 				"fake",
 				request,
 				&fakeLimits{},
-				nil,
 				tc.maxRecvMsgSize,
 				tc.maxDecompressedSize,
 				NewMockTracker(),
@@ -762,7 +760,22 @@ func TestParseRequestWithZeroMaxDecompressedSize(t *testing.T) {
 	}
 }
 
+// noPushConfig reports every push logging option as disabled.
+type noPushConfig struct{}
+
+func (noPushConfig) LogStreamCreation(string) bool               { return false }
+func (noPushConfig) LogPushRequest(string) bool                  { return false }
+func (noPushConfig) LogHashOfLabels(string) bool                 { return false }
+func (noPushConfig) LogPushRequestStreams(string) bool           { return false }
+func (noPushConfig) FilterPushRequestStreamsIPs(string) []string { return nil }
+func (noPushConfig) LogServiceNameDiscovery(string) bool         { return false }
+func (noPushConfig) LogDuplicateMetrics(string) bool             { return false }
+func (noPushConfig) LogDuplicateStreamInfo(string) bool          { return false }
+func (noPushConfig) LogOTLPAttributeExpansion(string) bool       { return false }
+func (noPushConfig) LimitedLogPushErrors(string) bool            { return false }
+
 type fakeLimits struct {
+	noPushConfig
 	enabled         bool
 	labels          []string
 	indexAttributes []string
@@ -907,7 +920,6 @@ func TestRequestParser_StreamLabelsExceed16MB(t *testing.T) {
 			"fake",
 			request,
 			limits,
-			nil,     // tenantConfigs
 			100<<20, // maxRecvMsgSize (100MB - high so transport checks don't trigger first)
 			100<<20, // maxDecompressedSize (100MB)
 			nil,     // tracker

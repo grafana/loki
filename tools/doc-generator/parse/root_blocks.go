@@ -31,7 +31,6 @@ import (
 	"github.com/grafana/loki/v3/pkg/querier/queryrange"
 	querier_worker "github.com/grafana/loki/v3/pkg/querier/worker"
 	"github.com/grafana/loki/v3/pkg/ruler"
-	"github.com/grafana/loki/v3/pkg/runtime"
 	"github.com/grafana/loki/v3/pkg/scheduler"
 	"github.com/grafana/loki/v3/pkg/storage"
 	"github.com/grafana/loki/v3/pkg/storage/bucket"
@@ -154,11 +153,6 @@ var (
 			Name:       "runtime_config",
 			StructType: []reflect.Type{reflect.TypeFor[runtimeconfig.Config]()},
 			Desc:       "Configuration for 'runtime config' module, responsible for reloading runtime configuration file.",
-		},
-		{
-			Name:       "operational_config",
-			StructType: []reflect.Type{reflect.TypeFor[runtime.Config]()},
-			Desc:       "These are values which allow you to control aspects of Loki's operation, most commonly used for controlling types of higher verbosity logging, the values here can be overridden in the `configs` section of the `runtime_config` file.",
 		},
 		{
 			Name:       "tracing",

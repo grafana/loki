@@ -70,6 +70,62 @@ The following changes affect rolling back to Loki 3.x:
 
 ## Main / Unreleased
 
+### Breaking change: The operational configuration moves into `limits_config`
+
+The `operational_config` block in the Loki configuration file and the `configs` key in the runtime configuration file are removed. Loki rejects a configuration file that contains `operational_config`, and a runtime configuration file that contains `configs`.
+
+The options of both are now part of `limits_config`. You can override them per tenant under `overrides` in the runtime configuration file, like any other limit:
+
+- `log_stream_creation`
+- `log_push_request`
+- `log_hash_of_labels`
+- `log_push_request_streams`
+- `filter_push_request_streams_ips`
+- `log_service_name_discovery`
+- `log_duplicate_metrics`
+- `log_duplicate_stream_info`
+- `log_otlp_attribute_expansion`
+- `limited_log_push_errors`
+
+The command line flags keep their names, for example `-operation-config.log-push-request`.
+
+To upgrade:
+
+1. Move the options from `operational_config` to `limits_config` in the Loki configuration file.
+1. Move each tenant entry from `configs` to the entry of the same tenant under `overrides` in the runtime configuration file.
+1. Remove `operational_config` and `configs`.
+
+For example, this configuration:
+
+```yaml
+# Loki configuration file
+operational_config:
+  log_push_request: true
+
+# Runtime configuration file
+configs:
+  tenant-a:
+    log_push_request_streams: true
+```
+
+becomes:
+
+```yaml
+# Loki configuration file
+limits_config:
+  log_push_request: true
+
+# Runtime configuration file
+overrides:
+  tenant-a:
+    log_push_request_streams: true
+```
+
+A tenant entry now inherits the options that it doesn't set from `limits_config`. Before, an option that a `configs` entry left out was `false`, regardless of the `operational_config` value or the flag default. Check your tenant entries for the following cases:
+
+- `limited_log_push_errors` defaults to `true`. A tenant entry that doesn't set it now logs push errors with the rate limited logger. Set `limited_log_push_errors: false` for the tenant to keep the old behavior.
+- An option that you enable for all tenants in `limits_config` is now also enabled for a tenant entry that doesn't set it. Set the option to `false` for the tenant to keep the old behavior.
+
 ### Experimental per-push stream packing
 
 The new `distributor.pack_streams` setting defaults to `false`. Enabling it changes rate-shard assignments and packs each push toward the byte value of `shard_streams.desired_rate`. See [automatic stream sharding](../../operations/automatic-stream-sharding/#limit-the-number-of-shards-used-by-each-push) for sizing and ordering considerations.
