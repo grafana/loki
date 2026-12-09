@@ -27,11 +27,11 @@ func TestIndexRuns(t *testing.T) {
 		tocA = "tocs/a/tenant/toc.toc"
 		tocB = "tocs/b/tenant/toc.toc"
 	)
-	paths := func(runs []indexRun) [][]string {
+	paths := func(runs []IndexRun) [][]string {
 		var out [][]string
 		for _, run := range runs {
 			var group []string
-			for _, entry := range run.entries {
+			for _, entry := range run {
 				group = append(group, entry.Path)
 			}
 			out = append(out, group)
@@ -68,16 +68,16 @@ func TestIndexRuns(t *testing.T) {
 
 func TestIndexRun_String(t *testing.T) {
 	const toc = "tocs/a/tenant/toc.toc"
-	runOf := func(n int) indexRun {
-		var run indexRun
+	runOf := func(n int) IndexRun {
+		var run IndexRun
 		for i := range n {
-			run.entries = append(run.entries, IndexEntry{Path: fmt.Sprintf("indexes/%02d", i), TableOfContentsPath: toc, RunID: 3})
+			run = append(run, IndexEntry{Path: fmt.Sprintf("indexes/%02d", i), TableOfContentsPath: toc, RunID: 3})
 		}
 		return run
 	}
 
 	t.Run("returns the path of an index object of no run", func(t *testing.T) {
-		require.Equal(t, "indexes/a", indexRun{entries: []IndexEntry{{Path: "indexes/a"}}}.String())
+		require.Equal(t, "indexes/a", IndexRun{{Path: "indexes/a"}}.String())
 	})
 
 	t.Run("lists every path of a run of at most eight index objects", func(t *testing.T) {
@@ -89,6 +89,26 @@ func TestIndexRun_String(t *testing.T) {
 			"run 3 of tocs/a/tenant/toc.toc [indexes/00 indexes/01 indexes/02 indexes/03 indexes/04 indexes/05 indexes/06 indexes/07 and 2 more]",
 			runOf(10).String(),
 		)
+	})
+}
+
+func TestIndexRun_CheckLength(t *testing.T) {
+	run := func(runLengths ...int32) IndexRun {
+		var r IndexRun
+		for i, runLength := range runLengths {
+			r = append(r, IndexEntry{Path: fmt.Sprintf("indexes/%d", i), TableOfContentsPath: "toc", RunID: 1, RunLength: runLength})
+		}
+		return r
+	}
+
+	t.Run("accepts a run whose index objects record the number of index objects that the ToC lists", func(t *testing.T) {
+		require.NoError(t, run(2, 2).checkLength())
+	})
+
+	t.Run("returns an incomplete run error that names the run when an index object records another length", func(t *testing.T) {
+		err := run(3, 3).checkLength()
+		require.ErrorIs(t, err, errIncompleteRun)
+		require.ErrorContains(t, err, "run 1 of toc")
 	})
 }
 
@@ -104,11 +124,11 @@ func TestIndexRun_WithPostingsFor(t *testing.T) {
 	}
 	bloom := func(name string) postings.Key { return postings.Key{Kind: postings.KindBloom, ColumnName: name} }
 
-	run := indexRun{entries: []IndexEntry{
+	run := IndexRun{
 		{Path: "blooms", PostingKeys: keyRange(t, bloom("trace_id"), bloom("trace_id"))},
 		{Path: "app", PostingKeys: keyRange(t, label("app", "api"), label("app", "web"))},
 		{Path: "env", PostingKeys: keyRange(t, label("env", "dev"), label("env", "prod"))},
-	}}
+	}
 	keptPaths := func(t *testing.T, matchers, predicates []*labels.Matcher) []string {
 		t.Helper()
 		kept, ok := run.withPostingsFor(matchers, predicates)
@@ -116,7 +136,7 @@ func TestIndexRun_WithPostingsFor(t *testing.T) {
 			return nil
 		}
 		var out []string
-		for _, entry := range kept.entries {
+		for _, entry := range kept {
 			out = append(out, entry.Path)
 		}
 		return out
@@ -149,13 +169,18 @@ func TestIndexRun_WithPostingsFor(t *testing.T) {
 		require.Equal(t, []string{"env"}, got)
 	})
 
+	t.Run("keeps no index object for an equality predicate with an empty value", func(t *testing.T) {
+		got := keptPaths(t, []*labels.Matcher{matcher(labels.MatchEqual, "env", "prod")}, []*labels.Matcher{matcher(labels.MatchEqual, "trace_id", "")})
+		require.Equal(t, []string{"env"}, got)
+	})
+
 	t.Run("returns false when no index object holds a label of the request", func(t *testing.T) {
 		_, ok := run.withPostingsFor([]*labels.Matcher{matcher(labels.MatchEqual, "namespace", "x")}, nil)
 		require.False(t, ok)
 	})
 
 	t.Run("keeps an index object with unknown posting key bounds", func(t *testing.T) {
-		unknown := indexRun{entries: []IndexEntry{{Path: "legacy"}}}
+		unknown := IndexRun{{Path: "legacy"}}
 		kept, ok := unknown.withPostingsFor([]*labels.Matcher{matcher(labels.MatchEqual, "namespace", "x")}, nil)
 		require.True(t, ok)
 		require.Equal(t, unknown, kept)
@@ -177,6 +202,10 @@ type runFile struct {
 
 	// unknownKeys makes the ToC record no posting key bounds for the index object.
 	unknownKeys bool
+
+	// runLength is the run length that the ToC records for the index object.
+	// Zero records none.
+	runLength int32
 }
 
 // newRunMetastore returns a metastore whose ToC lists files as the index objects of one run. The ToC
@@ -193,6 +222,7 @@ func newRunMetastore(t *testing.T, files ...runFile) *ObjectMetastore {
 			StartTs:      runTestTime,
 			EndTs:        runTestTime.Add(time.Minute),
 			RunID:        1,
+			RunLength:    file.runLength,
 			ShardBuckets: file.shardBuckets,
 		}
 		if !file.unknownKeys {
@@ -345,6 +375,45 @@ func TestObjectMetastore_Sections_Runs(t *testing.T) {
 		require.Empty(t, resp.Sections)
 	})
 
+	withRunLength := func(file runFile, runLength int32) runFile {
+		file.runLength = runLength
+		return file
+	}
+
+	t.Run("matches a stream across the index objects of a run that records its length", func(t *testing.T) {
+		m := newRunMetastore(t, withRunLength(appFile, 2), withRunLength(envFile, 2))
+
+		resp, err := m.Sections(ctx, request(
+			labels.MustNewMatcher(labels.MatchEqual, "app", "api"),
+			labels.MustNewMatcher(labels.MatchEqual, "env", "prod"),
+		))
+		require.NoError(t, err)
+		require.Equal(t, map[string][]int64{"obj-a/0": {1}}, streamsOf(resp.Sections))
+	})
+
+	t.Run("reads a run that records its length when key pruning skips some of its index objects", func(t *testing.T) {
+		m := newRunMetastore(t, withRunLength(appFile, 2), withRunLength(envFile, 2))
+
+		resp, err := m.Sections(ctx, request(labels.MustNewMatcher(labels.MatchEqual, "app", "web")))
+		require.NoError(t, err)
+		require.Equal(t, map[string][]int64{"obj-a/0": {3}}, streamsOf(resp.Sections))
+	})
+
+	t.Run("fails when the ToC lists fewer index objects than the run records", func(t *testing.T) {
+		m := newRunMetastore(t, withRunLength(appFile, 3), withRunLength(envFile, 3))
+
+		_, err := m.Sections(ctx, request(labels.MustNewMatcher(labels.MatchEqual, "app", "api")))
+		require.ErrorIs(t, err, errIncompleteRun)
+		require.ErrorContains(t, err, "records a run of 3 index objects, but the ToC lists 2")
+	})
+
+	t.Run("fails when the ToC lists only the index object of a run that the request reads", func(t *testing.T) {
+		m := newRunMetastore(t, withRunLength(appFile, 2))
+
+		_, err := m.Sections(ctx, request(labels.MustNewMatcher(labels.MatchEqual, "app", "api")))
+		require.ErrorIs(t, err, errIncompleteRun)
+	})
+
 	t.Run("fails when the index objects of the run record different shard layouts", func(t *testing.T) {
 		eight, sixteen := appFile, envFile
 		eight.shardBuckets = indexpointers.NewShardBuckets(streams.MustShardLayoutFromBuckets(8))
@@ -357,7 +426,7 @@ func TestObjectMetastore_Sections_Runs(t *testing.T) {
 		)
 		req.StreamHashRange = &streams.HashRange{From: 1 << 63, To: math.MaxUint64}
 		_, err := m.Sections(ctx, req)
-		require.ErrorIs(t, err, errRunShardLayouts)
+		require.ErrorIs(t, err, streams.ErrMixedShardLayouts)
 	})
 }
 
@@ -479,8 +548,6 @@ func normalizeSections(sections DataobjSectionDescriptors) []DataobjSectionDescr
 		out[i] = *section
 		out[i].StreamIDs = slices.Clone(section.StreamIDs)
 		slices.Sort(out[i].StreamIDs)
-		out[i].AmbiguousPredicates = slices.Clone(section.AmbiguousPredicates)
-		slices.Sort(out[i].AmbiguousPredicates)
 		out[i].Start, out[i].End = out[i].Start.UTC(), out[i].End.UTC()
 	}
 	slices.SortFunc(out, func(a, b DataobjSectionDescriptor) int {

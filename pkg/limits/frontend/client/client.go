@@ -4,6 +4,7 @@
 package client
 
 import (
+	"context"
 	"flag"
 	"fmt"
 	"io"
@@ -35,10 +36,32 @@ var (
 	})
 	frontendRequestDuration = promauto.NewHistogramVec(prometheus.HistogramOpts{
 		Name:    "loki_ingest_limits_frontend_client_request_duration_seconds",
-		Help:    "Time spent doing ingest limits frontend requests.",
+		Help:    "The duration of requests to the ingest limits frontend.",
 		Buckets: prometheus.ExponentialBuckets(0.001, 4, 6),
 	}, []string{"operation", "status_code"})
+	frontendRequestSize = promauto.NewHistogramVec(prometheus.HistogramOpts{
+		Name:    "loki_ingest_limits_frontend_client_request_size_bytes",
+		Help:    "The size requests to the ingest limits frontend.",
+		Buckets: prometheus.ExponentialBuckets(1024, 4, 8), // 1KiB to 16MiB
+	}, []string{"operation"})
 )
+
+// sizer is implemented by generated protobuf messages.
+type sizer interface {
+	Size() int
+}
+
+// unaryClientRequestSizeInterceptor observes the size of the request for each
+// unary call. The size is observed before the call is made, so it is recorded
+// for calls that fail as well as those that succeed.
+func unaryClientRequestSizeInterceptor(hist *prometheus.HistogramVec) grpc.UnaryClientInterceptor {
+	return func(ctx context.Context, method string, req, reply any, cc *grpc.ClientConn, invoker grpc.UnaryInvoker, opts ...grpc.CallOption) error {
+		if m, ok := req.(sizer); ok {
+			hist.WithLabelValues(method).Observe(float64(m.Size()))
+		}
+		return invoker(ctx, method, req, reply, cc, opts...)
+	}
+}
 
 // Config contains the config for an ingest-limits-frontend client.
 type Config struct {
@@ -140,6 +163,7 @@ func getGRPCInterceptors(cfg *Config) ([]grpc.UnaryClientInterceptor, []grpc.Str
 	if !cfg.Internal {
 		unaryInterceptors = append(unaryInterceptors, middleware.ClientUserHeaderInterceptor)
 	}
+	unaryInterceptors = append(unaryInterceptors, unaryClientRequestSizeInterceptor(frontendRequestSize))
 	unaryInterceptors = append(unaryInterceptors, middleware.UnaryClientInstrumentInterceptor(frontendRequestDuration))
 
 	streamInterceptors = append(streamInterceptors, cfg.GRCPStreamClientInterceptors...)

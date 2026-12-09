@@ -19,47 +19,55 @@ import (
 )
 
 type multiBuilder interface {
+	// Append appends the lines of a record. After an error that does not wrap
+	// errUnrecoverable, the caller skips the record and treats it as processed,
+	// also if Append added part of it. After an error that wraps errUnrecoverable,
+	// the caller must stop and read the record again.
 	Append(ctx context.Context, tenant string, stream logproto.Stream, recTime time.Time, offset int64) (AppendResult, error)
 	GetEstimatedSize() int
+	// IsEmpty reports whether no builder holds a record.
+	IsEmpty() bool
 	IsFull() bool
 	// Reset drops the builders. It must not change them, because a flush can
 	// still use the builders that getBuilders returned. flushOffset is the offset
 	// that the flush of these builders raises the ToC watermarks to.
 	Reset(flushOffset int64)
-	getBuilders() []builder
+	getBuilders() []*tocScopedBuilders
 }
 
 // A logsBuilder allows mocking of [logsobj.Builder] in tests.
 type logsBuilder interface {
-	Append(tenant string, stream logproto.Stream, recTime time.Time) error
+	Append(stream logproto.Stream, recTime time.Time) error
 	GetEstimatedSize() int
 	IsFull() bool
 	FlushAndSort(ctx context.Context) (*dataobj.Object, io.Closer, error)
-	TimeRanges() []dataobj.TimeRange
+	TimeRange() dataobj.TimeRange
 	GetEarliestRecordTime() time.Time
 }
 
-// A builder is a logsBuilder that knows the ToC watermark its first record was
-// checked against.
-type builder interface {
-	logsBuilder
-	// InitialWatermark returns the ToC watermark that the first record of the
-	// builder was checked against. Nil means the ToC held no watermark.
-	InitialWatermark() *int64
-}
+// flushReasonDroppedRecords is the reason of a flush that has no builders and
+// only commits the offset of dropped records. A record is dropped if the ToC
+// already holds it, or if its tenant has the dataobj-builder disabled.
+const flushReasonDroppedRecords = "dropped_records"
 
 // A flushCommitter allows mocking of flushes in tests.
 type flushCommitter interface {
-	Flush(ctx context.Context, builder []builder, reason string, offset int64) error
+	Flush(ctx context.Context, scopedBuilders []*tocScopedBuilders, reason string, offset int64) error
 }
 
 // A processor receives records and builds data objects from them.
 type processor struct {
 	*services.BasicService
-	builder        multiBuilder
-	decoder        *kafka.Decoder
-	records        chan *kgo.Record
-	flushCommitter flushCommitter
+	builder         multiBuilder
+	decoder         *kafka.Decoder
+	records         chan *kgo.Record
+	flushCommitter  flushCommitter
+	tenantOverrides TenantOverrides
+
+	// droppedRecordsCommitInterval is how long the processor holds the offset of
+	// dropped records before it commits it, while it buffers no record. Zero
+	// turns it off.
+	droppedRecordsCommitInterval time.Duration
 
 	// lastOffset contains the offset of the last record processed (appended or
 	// dropped). A flush commits it and raises the ToC watermarks to it.
@@ -80,8 +88,8 @@ type processor struct {
 	maxBuilderAge time.Duration
 
 	// firstRecordProcessedAt tracks the wall clock time of the first record that
-	// the processor appended or dropped. It is used to know if the builder has
-	// exceeded the maximum age. It must be reset after each flush.
+	// the processor appended or dropped. It starts the maximum builder age and the
+	// dropped records commit interval. It must be reset after each flush.
 	firstRecordProcessedAt time.Time
 
 	// lastRecordProcessedAt tracks the wall clock time of the last record that
@@ -102,13 +110,18 @@ type processor struct {
 	// The flush loop closes flushLoopDone when it stops.
 	flushLoopDone chan struct{}
 
+	// expiredByTenant counts the expired entries of each tenant since the last
+	// flush. The flush logs and clears it. It is a log and not a metric label,
+	// so a tenant that stops sending lines leaves no series behind.
+	expiredByTenant map[string]int
+
 	metrics *metrics
 	logger  log.Logger
 }
 
 // A flushRequest asks the flush loop to flush builders and commit offset.
 type flushRequest struct {
-	builders []builder
+	builders []*tocScopedBuilders
 	reason   string
 	// offset is the offset of the last record that the processor processed. The
 	// flush commits it and raises the ToC watermarks to it. The builders can be
@@ -120,8 +133,10 @@ func newProcessor(
 	builder multiBuilder,
 	records chan *kgo.Record,
 	flushCommitter flushCommitter,
+	tenantOverrides TenantOverrides,
 	idleFlushTimeout time.Duration,
 	maxBuilderAge time.Duration,
+	droppedRecordsCommitInterval time.Duration,
 	logger log.Logger,
 	reg prometheus.Registerer,
 ) *processor {
@@ -134,13 +149,17 @@ func newProcessor(
 		decoder:          decoder,
 		records:          records,
 		flushCommitter:   flushCommitter,
+		tenantOverrides:  tenantOverrides,
 		idleFlushTimeout: idleFlushTimeout,
 		maxBuilderAge:    maxBuilderAge,
 		flushes:          make(chan flushRequest),
 		flushFailed:      make(chan error, 1),
 		flushLoopDone:    make(chan struct{}),
+		expiredByTenant:  make(map[string]int),
 		metrics:          newMetrics(reg),
 		logger:           logger,
+
+		droppedRecordsCommitInterval: droppedRecordsCommitInterval,
 	}
 	p.BasicService = services.NewBasicService(p.starting, p.running, p.stopping).WithName("dataobj-builder-processor")
 	return p
@@ -255,12 +274,58 @@ func (p *processor) processRecord(ctx context.Context, rec *kgo.Record) error {
 	now := time.Now()
 	p.observeRecord(rec, now)
 
-	// Try to decode the stream in the record.
+	if err := p.maybeFlushAndCommit(ctx, now); err != nil {
+		return err
+	}
+
+	// Check the setting before the decode, so a disabled tenant costs no decode,
+	// ToC read or append. Do not cache the lookup, because a cache would delay a
+	// change of the limit.
 	tenant := string(rec.Key)
+	if !p.tenantOverrides.DataObjBuilderEnabled(tenant) {
+		// A disabled record counts as processed, so the next flush commits its offset.
+		p.metrics.disabledTenantRecords.Inc()
+		p.markProcessed(rec, now)
+		return nil
+	}
+
+	// Try to decode the stream in the record.
 	stream, err := p.decoder.DecodeWithoutLabels(rec.Value)
 	if err != nil {
 		// Retries cannot fix a decode failure, so the processor skips the record.
+		p.markProcessed(rec, now)
 		return fmt.Errorf("failed to decode stream: %w", err)
+	}
+
+	res, err := p.builder.Append(ctx, tenant, stream, rec.Timestamp, rec.Offset)
+	p.metrics.droppedRecords.Add(float64(res.Dropped))
+	p.metrics.expiredEntries.Add(float64(res.Expired))
+	if res.Expired > 0 {
+		p.expiredByTenant[tenant] += res.Expired
+	}
+	if err != nil {
+		// The processor skips a failed record, so the record counts as processed. If
+		// part of it is in the builders already, the next flush raises the ToC
+		// watermark over these lines, so a restart does not append them again. An
+		// unrecoverable error stops the processor, and a restart reads the record
+		// again.
+		if !errors.Is(err, errUnrecoverable) {
+			p.markProcessed(rec, now)
+		}
+		return fmt.Errorf("failed to append stream: %w", err)
+	}
+	p.metrics.sizeEstimate.Set(float64(p.builder.GetEstimatedSize()))
+	p.markProcessed(rec, now)
+
+	return nil
+}
+
+func (p *processor) maybeFlushAndCommit(ctx context.Context, now time.Time) error {
+	if p.shouldCommitDroppedRecords(now) {
+		// No builder holds a record, so the flush writes nothing and only commits the offset.
+		if enqueued := p.enqueueFlush(ctx, flushReasonDroppedRecords); !enqueued {
+			return errStopProcessing
+		}
 	}
 
 	if p.shouldFlushDueToMaxAge() {
@@ -275,26 +340,33 @@ func (p *processor) processRecord(ctx context.Context, rec *kgo.Record) error {
 		}
 	}
 
-	res, err := p.builder.Append(ctx, tenant, stream, rec.Timestamp, rec.Offset)
-	p.metrics.droppedRecords.Add(float64(res.Dropped))
-	if err != nil {
-		return fmt.Errorf("failed to append stream: %w", err)
-	}
-	p.metrics.sizeEstimate.Set(float64(p.builder.GetEstimatedSize()))
+	return nil
+}
 
+// markProcessed counts rec as processed. The processor also counts a skipped
+// record, so that a flush can raise the ToC watermark over it.
+func (p *processor) markProcessed(rec *kgo.Record, now time.Time) {
 	if p.firstRecordProcessedAt.IsZero() {
 		p.firstRecordProcessedAt = now
 	}
 	p.lastRecordProcessedAt = now
 	p.lastOffset = rec.Offset
-
-	return nil
 }
 
 func (p *processor) shouldFlushDueToMaxAge() bool {
 	return p.maxBuilderAge > 0 &&
 		!p.firstRecordProcessedAt.IsZero() &&
 		time.Since(p.firstRecordProcessedAt) > p.maxBuilderAge
+}
+
+// shouldCommitDroppedRecords reports whether the dropped records commit interval
+// passed since the first processed record of this flush cycle. The builders
+// must be empty, so that the commit cannot pass a buffered record.
+func (p *processor) shouldCommitDroppedRecords(now time.Time) bool {
+	return p.droppedRecordsCommitInterval > 0 &&
+		!p.firstRecordProcessedAt.IsZero() &&
+		now.Sub(p.firstRecordProcessedAt) > p.droppedRecordsCommitInterval &&
+		p.builder.IsEmpty()
 }
 
 func (p *processor) needsIdleFlush() bool {
@@ -323,6 +395,7 @@ func (p *processor) enqueueFlush(ctx context.Context, reason string) bool {
 	p.firstRecordProcessedAt = time.Time{}
 	p.lastRecordProcessedAt = time.Time{}
 	p.builder.Reset(p.lastOffset)
+	p.logExpiredEntries()
 
 	// The size estimate includes these builders until the flush loop takes
 	// them.
@@ -338,6 +411,15 @@ func (p *processor) enqueueFlush(ctx context.Context, reason string) bool {
 	case <-ctx.Done():
 		return false
 	}
+}
+
+// logExpiredEntries logs the expired entries of each tenant since the last flush,
+// and clears the counts.
+func (p *processor) logExpiredEntries() {
+	for tenant, entries := range p.expiredByTenant {
+		level.Warn(p.logger).Log("msg", "dropped log entries past the retention period of the tenant", "tenant", tenant, "entries", entries)
+	}
+	clear(p.expiredByTenant)
 }
 
 // startFlushLoop starts the goroutine that runs the flushes from p.flushes,
@@ -358,6 +440,9 @@ func (p *processor) startFlushLoop(ctx context.Context) {
 				// them again. A restart reads the records again from Kafka.
 				p.flushFailed <- fmt.Errorf("%s flush up to offset %d: %w", req.reason, req.offset, err)
 				return
+			}
+			if len(req.builders) == 0 {
+				level.Info(p.logger).Log("msg", "committed offset without data objects", "reason", req.reason, "offset", req.offset)
 			}
 		}
 	}()

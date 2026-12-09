@@ -4,6 +4,7 @@ package schemas
 
 import (
 	smithy "github.com/aws/smithy-go"
+	smithyprelude "github.com/aws/smithy-go/prelude"
 	smithytraits "github.com/aws/smithy-go/traits"
 )
 
@@ -42,6 +43,11 @@ var GetCallerIdentity = smithy.NewSchema(smithy.ShapeID{
 	Name:      "GetCallerIdentity",
 }, smithy.ShapeTypeOperation, 0)
 
+var GetCertificate = smithy.NewSchema(smithy.ShapeID{
+	Namespace: "com.amazonaws.sts",
+	Name:      "GetCertificate",
+}, smithy.ShapeTypeOperation, 0)
+
 var GetDelegatedAccessToken = smithy.NewSchema(smithy.ShapeID{
 	Namespace: "com.amazonaws.sts",
 	Name:      "GetDelegatedAccessToken",
@@ -52,14 +58,29 @@ var GetFederationToken = smithy.NewSchema(smithy.ShapeID{
 	Name:      "GetFederationToken",
 }, smithy.ShapeTypeOperation, 0)
 
+var GetScopedCredentials = smithy.NewSchema(smithy.ShapeID{
+	Namespace: "com.amazonaws.sts",
+	Name:      "GetScopedCredentials",
+}, smithy.ShapeTypeOperation, 0)
+
 var GetSessionToken = smithy.NewSchema(smithy.ShapeID{
 	Namespace: "com.amazonaws.sts",
 	Name:      "GetSessionToken",
 }, smithy.ShapeTypeOperation, 0)
 
+var GetTrustBundles = smithy.NewSchema(smithy.ShapeID{
+	Namespace: "com.amazonaws.sts",
+	Name:      "GetTrustBundles",
+}, smithy.ShapeTypeOperation, 0)
+
 var GetWebIdentityToken = smithy.NewSchema(smithy.ShapeID{
 	Namespace: "com.amazonaws.sts",
 	Name:      "GetWebIdentityToken",
+}, smithy.ShapeTypeOperation, 0)
+
+var IssueWorkloadIdentityContext = smithy.NewSchema(smithy.ShapeID{
+	Namespace: "com.amazonaws.sts",
+	Name:      "IssueWorkloadIdentityContext",
 }, smithy.ShapeTypeOperation, 0)
 
 var _AWSSecurityTokenServiceV20110615 = smithy.NewSchema(smithy.ShapeID{
@@ -89,6 +110,11 @@ var _arnType = smithy.NewSchema(smithy.ShapeID{
 	Name:      "arnType",
 }, smithy.ShapeTypeString, 0)
 
+var _assertionAudienceType = smithy.NewSchema(smithy.ShapeID{
+	Namespace: "com.amazonaws.sts",
+	Name:      "assertionAudienceType",
+}, smithy.ShapeTypeString, 0)
+
 var _assumedRoleIdType = smithy.NewSchema(smithy.ShapeID{
 	Namespace: "com.amazonaws.sts",
 	Name:      "assumedRoleIdType",
@@ -102,9 +128,24 @@ var AssumedRoleUser_AssumedRoleId *smithy.Schema
 
 var AssumedRoleUser_Arn *smithy.Schema
 
+var _attestationDocumentType = smithy.NewSchema(smithy.ShapeID{
+	Namespace: "com.amazonaws.sts",
+	Name:      "attestationDocumentType",
+}, smithy.ShapeTypeString, 0)
+
 var _Audience = smithy.NewSchema(smithy.ShapeID{
 	Namespace: "com.amazonaws.sts",
 	Name:      "Audience",
+}, smithy.ShapeTypeString, 0)
+
+var _certificateBodyType = smithy.NewSchema(smithy.ShapeID{
+	Namespace: "com.amazonaws.sts",
+	Name:      "certificateBodyType",
+}, smithy.ShapeTypeString, 0)
+
+var _certificateSigningRequestType = smithy.NewSchema(smithy.ShapeID{
+	Namespace: "com.amazonaws.sts",
+	Name:      "certificateSigningRequestType",
 }, smithy.ShapeTypeString, 0)
 
 var _clientTokenType = smithy.NewSchema(smithy.ShapeID{
@@ -223,6 +264,56 @@ var _idpRejectedClaimMessage = smithy.NewSchema(smithy.ShapeID{
 	Name:      "idpRejectedClaimMessage",
 }, smithy.ShapeTypeString, 0)
 
+var InsufficientSessionLifetimeException = smithy.NewSchema(smithy.ShapeID{
+	Namespace: "com.amazonaws.sts",
+	Name:      "InsufficientSessionLifetimeException",
+}, smithy.ShapeTypeStructure, 1, &smithytraits.Error{Type: "client"},
+	&smithytraits.HTTPError{Code: 400},
+	&smithytraits.AWSQueryError{ErrorCode: "InsufficientSessionLifetime",
+		StatusCode: 400})
+var InsufficientSessionLifetimeException_message *smithy.Schema
+
+var _insufficientSessionLifetimeMessage = smithy.NewSchema(smithy.ShapeID{
+	Namespace: "com.amazonaws.sts",
+	Name:      "insufficientSessionLifetimeMessage",
+}, smithy.ShapeTypeString, 0)
+
+var InvalidAttestationDocumentException = smithy.NewSchema(smithy.ShapeID{
+	Namespace: "com.amazonaws.sts",
+	Name:      "InvalidAttestationDocumentException",
+}, smithy.ShapeTypeStructure, 2, &smithytraits.Error{Type: "client"},
+	&smithytraits.HTTPError{Code: 400},
+	&smithytraits.AWSQueryError{ErrorCode: "InvalidAttestationDocument",
+		StatusCode: 400})
+var InvalidAttestationDocumentException_message *smithy.Schema
+
+var InvalidAttestationDocumentException_reason *smithy.Schema
+
+var _invalidAttestationDocumentMessage = smithy.NewSchema(smithy.ShapeID{
+	Namespace: "com.amazonaws.sts",
+	Name:      "invalidAttestationDocumentMessage",
+}, smithy.ShapeTypeString, 0)
+
+var invalidAttestationDocumentReason = smithy.NewSchema(smithy.ShapeID{
+	Namespace: "com.amazonaws.sts",
+	Name:      "invalidAttestationDocumentReason",
+}, smithy.ShapeTypeEnum, 8)
+var invalidAttestationDocumentReason_PROVIDER_NOT_FOUND *smithy.Schema
+
+var invalidAttestationDocumentReason_CANNOT_PARSE *smithy.Schema
+
+var invalidAttestationDocumentReason_DUPLICATE_KEY *smithy.Schema
+
+var invalidAttestationDocumentReason_INVALID_KEY *smithy.Schema
+
+var invalidAttestationDocumentReason_INVALID_VALUE *smithy.Schema
+
+var invalidAttestationDocumentReason_TOO_LARGE *smithy.Schema
+
+var invalidAttestationDocumentReason_UNEXPECTED_ATTESTATION *smithy.Schema
+
+var invalidAttestationDocumentReason_UNRESOLVED_TEMPLATE_VARIABLE *smithy.Schema
+
 var _invalidAuthorizationMessage = smithy.NewSchema(smithy.ShapeID{
 	Namespace: "com.amazonaws.sts",
 	Name:      "invalidAuthorizationMessage",
@@ -237,6 +328,20 @@ var InvalidAuthorizationMessageException = smithy.NewSchema(smithy.ShapeID{
 		StatusCode: 400})
 var InvalidAuthorizationMessageException_message *smithy.Schema
 
+var InvalidContextAssertionException = smithy.NewSchema(smithy.ShapeID{
+	Namespace: "com.amazonaws.sts",
+	Name:      "InvalidContextAssertionException",
+}, smithy.ShapeTypeStructure, 1, &smithytraits.Error{Type: "client"},
+	&smithytraits.HTTPError{Code: 400},
+	&smithytraits.AWSQueryError{ErrorCode: "InvalidContextAssertion",
+		StatusCode: 400})
+var InvalidContextAssertionException_message *smithy.Schema
+
+var _InvalidContextAssertionMessage = smithy.NewSchema(smithy.ShapeID{
+	Namespace: "com.amazonaws.sts",
+	Name:      "InvalidContextAssertionMessage",
+}, smithy.ShapeTypeString, 0)
+
 var InvalidIdentityTokenException = smithy.NewSchema(smithy.ShapeID{
 	Namespace: "com.amazonaws.sts",
 	Name:      "InvalidIdentityTokenException",
@@ -250,6 +355,48 @@ var _invalidIdentityTokenMessage = smithy.NewSchema(smithy.ShapeID{
 	Namespace: "com.amazonaws.sts",
 	Name:      "invalidIdentityTokenMessage",
 }, smithy.ShapeTypeString, 0)
+
+var InvalidSubjectCredentialsException = smithy.NewSchema(smithy.ShapeID{
+	Namespace: "com.amazonaws.sts",
+	Name:      "InvalidSubjectCredentialsException",
+}, smithy.ShapeTypeStructure, 1, &smithytraits.Error{Type: "client"},
+	&smithytraits.HTTPError{Code: 400},
+	&smithytraits.AWSQueryError{ErrorCode: "InvalidSubjectCredentials",
+		StatusCode: 400})
+var InvalidSubjectCredentialsException_message *smithy.Schema
+
+var _InvalidSubjectCredentialsMessage = smithy.NewSchema(smithy.ShapeID{
+	Namespace: "com.amazonaws.sts",
+	Name:      "InvalidSubjectCredentialsMessage",
+}, smithy.ShapeTypeString, 0)
+
+var InvalidWorkloadIdentityConfigurationException = smithy.NewSchema(smithy.ShapeID{
+	Namespace: "com.amazonaws.sts",
+	Name:      "InvalidWorkloadIdentityConfigurationException",
+}, smithy.ShapeTypeStructure, 2, &smithytraits.Error{Type: "client"},
+	&smithytraits.HTTPError{Code: 400},
+	&smithytraits.AWSQueryError{ErrorCode: "InvalidWorkloadIdentityConfiguration",
+		StatusCode: 400})
+var InvalidWorkloadIdentityConfigurationException_message *smithy.Schema
+
+var InvalidWorkloadIdentityConfigurationException_reason *smithy.Schema
+
+var _invalidWorkloadIdentityConfigurationMessage = smithy.NewSchema(smithy.ShapeID{
+	Namespace: "com.amazonaws.sts",
+	Name:      "invalidWorkloadIdentityConfigurationMessage",
+}, smithy.ShapeTypeString, 0)
+
+var invalidWorkloadIdentityConfigurationReason = smithy.NewSchema(smithy.ShapeID{
+	Namespace: "com.amazonaws.sts",
+	Name:      "invalidWorkloadIdentityConfigurationReason",
+}, smithy.ShapeTypeEnum, 4)
+var invalidWorkloadIdentityConfigurationReason_UNRENDERABLE_TEMPLATE *smithy.Schema
+
+var invalidWorkloadIdentityConfigurationReason_IDENTIFIER_TOO_LARGE *smithy.Schema
+
+var invalidWorkloadIdentityConfigurationReason_CASE_ONLY_DUPLICATE_TAG_KEYS *smithy.Schema
+
+var invalidWorkloadIdentityConfigurationReason_UNSUPPORTED_TAG_KEY_CHARACTERS *smithy.Schema
 
 var _Issuer = smithy.NewSchema(smithy.ShapeID{
 	Namespace: "com.amazonaws.sts",
@@ -273,6 +420,20 @@ var JWTPayloadSizeExceededException_message *smithy.Schema
 var _JWTPayloadSizeExceededException2 = smithy.NewSchema(smithy.ShapeID{
 	Namespace: "com.amazonaws.sts",
 	Name:      "JWTPayloadSizeExceededException2",
+}, smithy.ShapeTypeString, 0)
+
+var MalformedCertificateSigningRequestException = smithy.NewSchema(smithy.ShapeID{
+	Namespace: "com.amazonaws.sts",
+	Name:      "MalformedCertificateSigningRequestException",
+}, smithy.ShapeTypeStructure, 1, &smithytraits.Error{Type: "client"},
+	&smithytraits.HTTPError{Code: 400},
+	&smithytraits.AWSQueryError{ErrorCode: "MalformedCertificateSigningRequestException",
+		StatusCode: 400})
+var MalformedCertificateSigningRequestException_message *smithy.Schema
+
+var _malformedCertificateSigningRequestMessage = smithy.NewSchema(smithy.ShapeID{
+	Namespace: "com.amazonaws.sts",
+	Name:      "malformedCertificateSigningRequestMessage",
 }, smithy.ShapeTypeString, 0)
 
 var MalformedPolicyDocumentException = smithy.NewSchema(smithy.ShapeID{
@@ -303,6 +464,33 @@ var _nonNegativeIntegerType = smithy.NewSchema(smithy.ShapeID{
 	Namespace: "com.amazonaws.sts",
 	Name:      "nonNegativeIntegerType",
 }, smithy.ShapeTypeInteger, 0)
+
+var OriginIdentity = smithy.NewSchema(smithy.ShapeID{
+	Namespace: "com.amazonaws.sts",
+	Name:      "OriginIdentity",
+}, smithy.ShapeTypeStructure, 4)
+var OriginIdentity_Subject *smithy.Schema
+
+var OriginIdentity_SubjectType *smithy.Schema
+
+var OriginIdentity_Issuer *smithy.Schema
+
+var OriginIdentity_FederatedProviderArn *smithy.Schema
+
+var _originIdentityIssuerType = smithy.NewSchema(smithy.ShapeID{
+	Namespace: "com.amazonaws.sts",
+	Name:      "originIdentityIssuerType",
+}, smithy.ShapeTypeString, 0, &smithytraits.Sensitive{})
+
+var _originIdentitySubjectType = smithy.NewSchema(smithy.ShapeID{
+	Namespace: "com.amazonaws.sts",
+	Name:      "originIdentitySubjectType",
+}, smithy.ShapeTypeString, 0, &smithytraits.Sensitive{})
+
+var _originIdentitySubjectTypeType = smithy.NewSchema(smithy.ShapeID{
+	Namespace: "com.amazonaws.sts",
+	Name:      "originIdentitySubjectTypeType",
+}, smithy.ShapeTypeString, 0, &smithytraits.Sensitive{})
 
 var OutboundWebIdentityFederationDisabledException = smithy.NewSchema(smithy.ShapeID{
 	Namespace: "com.amazonaws.sts",
@@ -358,6 +546,20 @@ var _ProvidedContextsListType = smithy.NewSchema(smithy.ShapeID{
 }, smithy.ShapeTypeList, 1)
 var _ProvidedContextsListType_member *smithy.Schema
 
+var RegionalSignerUnavailableException = smithy.NewSchema(smithy.ShapeID{
+	Namespace: "com.amazonaws.sts",
+	Name:      "RegionalSignerUnavailableException",
+}, smithy.ShapeTypeStructure, 1, &smithytraits.Error{Type: "client"},
+	&smithytraits.HTTPError{Code: 404},
+	&smithytraits.AWSQueryError{ErrorCode: "RegionalSignerUnavailableException",
+		StatusCode: 404})
+var RegionalSignerUnavailableException_message *smithy.Schema
+
+var _regionalSignerUnavailableMessage = smithy.NewSchema(smithy.ShapeID{
+	Namespace: "com.amazonaws.sts",
+	Name:      "regionalSignerUnavailableMessage",
+}, smithy.ShapeTypeString, 0)
+
 var RegionDisabledException = smithy.NewSchema(smithy.ShapeID{
 	Namespace: "com.amazonaws.sts",
 	Name:      "RegionDisabledException",
@@ -370,6 +572,34 @@ var RegionDisabledException_message *smithy.Schema
 var _regionDisabledMessage = smithy.NewSchema(smithy.ShapeID{
 	Namespace: "com.amazonaws.sts",
 	Name:      "regionDisabledMessage",
+}, smithy.ShapeTypeString, 0)
+
+var _resourceIdType = smithy.NewSchema(smithy.ShapeID{
+	Namespace: "com.amazonaws.sts",
+	Name:      "resourceIdType",
+}, smithy.ShapeTypeString, 0)
+
+var ResourceNotFoundException = smithy.NewSchema(smithy.ShapeID{
+	Namespace: "com.amazonaws.sts",
+	Name:      "ResourceNotFoundException",
+}, smithy.ShapeTypeStructure, 3, &smithytraits.Error{Type: "client"},
+	&smithytraits.HTTPError{Code: 404},
+	&smithytraits.AWSQueryError{ErrorCode: "ResourceNotFoundException",
+		StatusCode: 404})
+var ResourceNotFoundException_message *smithy.Schema
+
+var ResourceNotFoundException_ResourceId *smithy.Schema
+
+var ResourceNotFoundException_ResourceType *smithy.Schema
+
+var _resourceNotFoundMessage = smithy.NewSchema(smithy.ShapeID{
+	Namespace: "com.amazonaws.sts",
+	Name:      "resourceNotFoundMessage",
+}, smithy.ShapeTypeString, 0)
+
+var _resourceTypeType = smithy.NewSchema(smithy.ShapeID{
+	Namespace: "com.amazonaws.sts",
+	Name:      "resourceTypeType",
 }, smithy.ShapeTypeString, 0)
 
 var _roleDurationSecondsType = smithy.NewSchema(smithy.ShapeID{
@@ -391,6 +621,34 @@ var _SAMLAssertionType = smithy.NewSchema(smithy.ShapeID{
 	Namespace: "com.amazonaws.sts",
 	Name:      "SAMLAssertionType",
 }, smithy.ShapeTypeString, 0, &smithytraits.Sensitive{})
+
+var _scopedCredentialDurationSecondsType = smithy.NewSchema(smithy.ShapeID{
+	Namespace: "com.amazonaws.sts",
+	Name:      "scopedCredentialDurationSecondsType",
+}, smithy.ShapeTypeInteger, 0)
+
+var _scopedPoliciesCountType = smithy.NewSchema(smithy.ShapeID{
+	Namespace: "com.amazonaws.sts",
+	Name:      "scopedPoliciesCountType",
+}, smithy.ShapeTypeInteger, 0)
+
+var ScopedSession = smithy.NewSchema(smithy.ShapeID{
+	Namespace: "com.amazonaws.sts",
+	Name:      "ScopedSession",
+}, smithy.ShapeTypeStructure, 2)
+var ScopedSession_ScopedSessionId *smithy.Schema
+
+var ScopedSession_Arn *smithy.Schema
+
+var _scopedSessionDescriptionType = smithy.NewSchema(smithy.ShapeID{
+	Namespace: "com.amazonaws.sts",
+	Name:      "scopedSessionDescriptionType",
+}, smithy.ShapeTypeString, 0)
+
+var _scopedSessionIdType = smithy.NewSchema(smithy.ShapeID{
+	Namespace: "com.amazonaws.sts",
+	Name:      "scopedSessionIdType",
+}, smithy.ShapeTypeString, 0)
 
 var _serialNumberType = smithy.NewSchema(smithy.ShapeID{
 	Namespace: "com.amazonaws.sts",
@@ -425,6 +683,20 @@ var _sessionTokenUtilizationType = smithy.NewSchema(smithy.ShapeID{
 	Namespace: "com.amazonaws.sts",
 	Name:      "sessionTokenUtilizationType",
 }, smithy.ShapeTypeInteger, 0)
+
+var SignerNotConfiguredException = smithy.NewSchema(smithy.ShapeID{
+	Namespace: "com.amazonaws.sts",
+	Name:      "SignerNotConfiguredException",
+}, smithy.ShapeTypeStructure, 1, &smithytraits.Error{Type: "client"},
+	&smithytraits.HTTPError{Code: 404},
+	&smithytraits.AWSQueryError{ErrorCode: "SignerNotConfiguredException",
+		StatusCode: 404})
+var SignerNotConfiguredException_message *smithy.Schema
+
+var _signerNotConfiguredMessage = smithy.NewSchema(smithy.ShapeID{
+	Namespace: "com.amazonaws.sts",
+	Name:      "signerNotConfiguredMessage",
+}, smithy.ShapeTypeString, 0)
 
 var _sourceIdentityType = smithy.NewSchema(smithy.ShapeID{
 	Namespace: "com.amazonaws.sts",
@@ -491,6 +763,62 @@ var _tradeInTokenType = smithy.NewSchema(smithy.ShapeID{
 	Name:      "tradeInTokenType",
 }, smithy.ShapeTypeString, 0, &smithytraits.Sensitive{})
 
+var TransactionContext = smithy.NewSchema(smithy.ShapeID{
+	Namespace: "com.amazonaws.sts",
+	Name:      "TransactionContext",
+}, smithy.ShapeTypeStructure, 1)
+var TransactionContext_IdentityProvider *smithy.Schema
+
+var _transactionContextIdentityProviderMapType = smithy.NewSchema(smithy.ShapeID{
+	Namespace: "com.amazonaws.sts",
+	Name:      "transactionContextIdentityProviderMapType",
+}, smithy.ShapeTypeMap, 2)
+var _transactionContextIdentityProviderMapType_key *smithy.Schema
+
+var _transactionContextIdentityProviderMapType_value *smithy.Schema
+
+var _transactionContextKeyType = smithy.NewSchema(smithy.ShapeID{
+	Namespace: "com.amazonaws.sts",
+	Name:      "transactionContextKeyType",
+}, smithy.ShapeTypeString, 0)
+
+var _transactionContextValueType = smithy.NewSchema(smithy.ShapeID{
+	Namespace: "com.amazonaws.sts",
+	Name:      "transactionContextValueType",
+}, smithy.ShapeTypeString, 0, &smithytraits.Sensitive{})
+
+var _trustBundleDocumentType = smithy.NewSchema(smithy.ShapeID{
+	Namespace: "com.amazonaws.sts",
+	Name:      "trustBundleDocumentType",
+}, smithy.ShapeTypeString, 0)
+
+var TrustBundleEntry = smithy.NewSchema(smithy.ShapeID{
+	Namespace: "com.amazonaws.sts",
+	Name:      "TrustBundleEntry",
+}, smithy.ShapeTypeStructure, 2)
+var TrustBundleEntry_TrustDomain *smithy.Schema
+
+var TrustBundleEntry_Bundle *smithy.Schema
+
+var _trustBundleListType = smithy.NewSchema(smithy.ShapeID{
+	Namespace: "com.amazonaws.sts",
+	Name:      "trustBundleListType",
+}, smithy.ShapeTypeList, 1)
+var _trustBundleListType_member *smithy.Schema
+
+var _trustDomainType = smithy.NewSchema(smithy.ShapeID{
+	Namespace: "com.amazonaws.sts",
+	Name:      "trustDomainType",
+}, smithy.ShapeTypeString, 0)
+
+var TrustedIdentityPropagationContext = smithy.NewSchema(smithy.ShapeID{
+	Namespace: "com.amazonaws.sts",
+	Name:      "TrustedIdentityPropagationContext",
+}, smithy.ShapeTypeStructure, 2, &smithytraits.Sensitive{})
+var TrustedIdentityPropagationContext_OriginIdentity *smithy.Schema
+
+var TrustedIdentityPropagationContext_TransactionContext *smithy.Schema
+
 var _unrestrictedSessionPolicyDocumentType = smithy.NewSchema(smithy.ShapeID{
 	Namespace: "com.amazonaws.sts",
 	Name:      "unrestrictedSessionPolicyDocumentType",
@@ -532,10 +860,56 @@ var _webIdentityTokenDurationSecondsType = smithy.NewSchema(smithy.ShapeID{
 	Name:      "webIdentityTokenDurationSecondsType",
 }, smithy.ShapeTypeInteger, 0)
 
+var _webIdentityTokenScopeType = smithy.NewSchema(smithy.ShapeID{
+	Namespace: "com.amazonaws.sts",
+	Name:      "webIdentityTokenScopeType",
+}, smithy.ShapeTypeString, 0)
+
+var webIdentityTokenSubjectModeType = smithy.NewSchema(smithy.ShapeID{
+	Namespace: "com.amazonaws.sts",
+	Name:      "webIdentityTokenSubjectModeType",
+}, smithy.ShapeTypeEnum, 2)
+var webIdentityTokenSubjectModeType_AWS_IDENTITY *smithy.Schema
+
+var webIdentityTokenSubjectModeType_ORIGIN_IDENTITY *smithy.Schema
+
 var _webIdentityTokenType = smithy.NewSchema(smithy.ShapeID{
 	Namespace: "com.amazonaws.sts",
 	Name:      "webIdentityTokenType",
 }, smithy.ShapeTypeString, 0, &smithytraits.Sensitive{})
+
+var webIdentityTokenTypeType = smithy.NewSchema(smithy.ShapeID{
+	Namespace: "com.amazonaws.sts",
+	Name:      "webIdentityTokenTypeType",
+}, smithy.ShapeTypeEnum, 2)
+var webIdentityTokenTypeType_AWS_IDENTITY *smithy.Schema
+
+var webIdentityTokenTypeType_JWT_SVID *smithy.Schema
+
+var _workloadIdentityCertificateMaxDurationSecondsType = smithy.NewSchema(smithy.ShapeID{
+	Namespace: "com.amazonaws.sts",
+	Name:      "workloadIdentityCertificateMaxDurationSecondsType",
+}, smithy.ShapeTypeInteger, 0)
+
+var _workloadIdentityContextDurationSecondsType = smithy.NewSchema(smithy.ShapeID{
+	Namespace: "com.amazonaws.sts",
+	Name:      "workloadIdentityContextDurationSecondsType",
+}, smithy.ShapeTypeInteger, 0)
+
+var _workloadIdentitySessionDurationSecondsType = smithy.NewSchema(smithy.ShapeID{
+	Namespace: "com.amazonaws.sts",
+	Name:      "workloadIdentitySessionDurationSecondsType",
+}, smithy.ShapeTypeInteger, 0)
+
+var _workloadIdentitySubjectType = smithy.NewSchema(smithy.ShapeID{
+	Namespace: "com.amazonaws.sts",
+	Name:      "workloadIdentitySubjectType",
+}, smithy.ShapeTypeString, 0)
+
+var _workloadIdentityTemplateArnType = smithy.NewSchema(smithy.ShapeID{
+	Namespace: "com.amazonaws.sts",
+	Name:      "workloadIdentityTemplateArnType",
+}, smithy.ShapeTypeString, 0)
 
 var AssumeRoleRequest = smithy.NewSchema(smithy.ShapeID{
 	Namespace: "com.amazonaws.sts",
@@ -604,7 +978,7 @@ var AssumeRoleWithSAMLRequest_MinimumSessionTokenSize *smithy.Schema
 var AssumeRoleWithSAMLResponse = smithy.NewSchema(smithy.ShapeID{
 	Namespace: "com.amazonaws.sts",
 	Name:      "AssumeRoleWithSAMLResponse",
-}, smithy.ShapeTypeStructure, 11)
+}, smithy.ShapeTypeStructure, 12)
 var AssumeRoleWithSAMLResponse_Credentials *smithy.Schema
 
 var AssumeRoleWithSAMLResponse_AssumedRoleUser *smithy.Schema
@@ -626,6 +1000,8 @@ var AssumeRoleWithSAMLResponse_SourceIdentity *smithy.Schema
 var AssumeRoleWithSAMLResponse_SessionTokenUtilization *smithy.Schema
 
 var AssumeRoleWithSAMLResponse_SessionTokenSize *smithy.Schema
+
+var AssumeRoleWithSAMLResponse_TrustedIdentityPropagationContext *smithy.Schema
 
 var AssumeRoleWithWebIdentityRequest = smithy.NewSchema(smithy.ShapeID{
 	Namespace: "com.amazonaws.sts",
@@ -650,7 +1026,7 @@ var AssumeRoleWithWebIdentityRequest_MinimumSessionTokenSize *smithy.Schema
 var AssumeRoleWithWebIdentityResponse = smithy.NewSchema(smithy.ShapeID{
 	Namespace: "com.amazonaws.sts",
 	Name:      "AssumeRoleWithWebIdentityResponse",
-}, smithy.ShapeTypeStructure, 9)
+}, smithy.ShapeTypeStructure, 10)
 var AssumeRoleWithWebIdentityResponse_Credentials *smithy.Schema
 
 var AssumeRoleWithWebIdentityResponse_SubjectFromWebIdentityToken *smithy.Schema
@@ -668,6 +1044,8 @@ var AssumeRoleWithWebIdentityResponse_SourceIdentity *smithy.Schema
 var AssumeRoleWithWebIdentityResponse_SessionTokenUtilization *smithy.Schema
 
 var AssumeRoleWithWebIdentityResponse_SessionTokenSize *smithy.Schema
+
+var AssumeRoleWithWebIdentityResponse_TrustedIdentityPropagationContext *smithy.Schema
 
 var AssumeRootRequest = smithy.NewSchema(smithy.ShapeID{
 	Namespace: "com.amazonaws.sts",
@@ -732,6 +1110,28 @@ var GetCallerIdentityResponse_Account *smithy.Schema
 
 var GetCallerIdentityResponse_Arn *smithy.Schema
 
+var GetCertificateRequest = smithy.NewSchema(smithy.ShapeID{
+	Namespace: "com.amazonaws.sts",
+	Name:      "GetCertificateRequest",
+}, smithy.ShapeTypeStructure, 2)
+var GetCertificateRequest_CertificateSigningRequest *smithy.Schema
+
+var GetCertificateRequest_MaxDurationSeconds *smithy.Schema
+
+var GetCertificateResponse = smithy.NewSchema(smithy.ShapeID{
+	Namespace: "com.amazonaws.sts",
+	Name:      "GetCertificateResponse",
+}, smithy.ShapeTypeStructure, 5)
+var GetCertificateResponse_Certificate *smithy.Schema
+
+var GetCertificateResponse_CertificateChain *smithy.Schema
+
+var GetCertificateResponse_NotBefore *smithy.Schema
+
+var GetCertificateResponse_NotAfter *smithy.Schema
+
+var GetCertificateResponse_Subject *smithy.Schema
+
 var GetDelegatedAccessTokenRequest = smithy.NewSchema(smithy.ShapeID{
 	Namespace: "com.amazonaws.sts",
 	Name:      "GetDelegatedAccessTokenRequest",
@@ -778,6 +1178,34 @@ var GetFederationTokenResponse_SessionTokenUtilization *smithy.Schema
 
 var GetFederationTokenResponse_SessionTokenSize *smithy.Schema
 
+var GetScopedCredentialsRequest = smithy.NewSchema(smithy.ShapeID{
+	Namespace: "com.amazonaws.sts",
+	Name:      "GetScopedCredentialsRequest",
+}, smithy.ShapeTypeStructure, 4)
+var GetScopedCredentialsRequest_Policy *smithy.Schema
+
+var GetScopedCredentialsRequest_DurationSeconds *smithy.Schema
+
+var GetScopedCredentialsRequest_MinimumSessionTokenSize *smithy.Schema
+
+var GetScopedCredentialsRequest_ScopedSessionDescription *smithy.Schema
+
+var GetScopedCredentialsResponse = smithy.NewSchema(smithy.ShapeID{
+	Namespace: "com.amazonaws.sts",
+	Name:      "GetScopedCredentialsResponse",
+}, smithy.ShapeTypeStructure, 6)
+var GetScopedCredentialsResponse_Credentials *smithy.Schema
+
+var GetScopedCredentialsResponse_SessionInfo *smithy.Schema
+
+var GetScopedCredentialsResponse_SessionTokenUtilization *smithy.Schema
+
+var GetScopedCredentialsResponse_SessionTokenSize *smithy.Schema
+
+var GetScopedCredentialsResponse_ScopedPoliciesCount *smithy.Schema
+
+var GetScopedCredentialsResponse_SourceIdentity *smithy.Schema
+
 var GetSessionTokenRequest = smithy.NewSchema(smithy.ShapeID{
 	Namespace: "com.amazonaws.sts",
 	Name:      "GetSessionTokenRequest",
@@ -800,17 +1228,35 @@ var GetSessionTokenResponse_SessionTokenUtilization *smithy.Schema
 
 var GetSessionTokenResponse_SessionTokenSize *smithy.Schema
 
+var GetTrustBundlesRequest = smithy.NewSchema(smithy.ShapeID{
+	Namespace: "com.amazonaws.sts",
+	Name:      "GetTrustBundlesRequest",
+}, smithy.ShapeTypeStructure, 1)
+var GetTrustBundlesRequest_ProviderArn *smithy.Schema
+
+var GetTrustBundlesResponse = smithy.NewSchema(smithy.ShapeID{
+	Namespace: "com.amazonaws.sts",
+	Name:      "GetTrustBundlesResponse",
+}, smithy.ShapeTypeStructure, 1)
+var GetTrustBundlesResponse_TrustBundles *smithy.Schema
+
 var GetWebIdentityTokenRequest = smithy.NewSchema(smithy.ShapeID{
 	Namespace: "com.amazonaws.sts",
 	Name:      "GetWebIdentityTokenRequest",
-}, smithy.ShapeTypeStructure, 4)
+}, smithy.ShapeTypeStructure, 7)
 var GetWebIdentityTokenRequest_Audience *smithy.Schema
 
 var GetWebIdentityTokenRequest_DurationSeconds *smithy.Schema
 
 var GetWebIdentityTokenRequest_SigningAlgorithm *smithy.Schema
 
+var GetWebIdentityTokenRequest_Scope *smithy.Schema
+
+var GetWebIdentityTokenRequest_SubjectMode *smithy.Schema
+
 var GetWebIdentityTokenRequest_Tags *smithy.Schema
+
+var GetWebIdentityTokenRequest_TokenType *smithy.Schema
 
 var GetWebIdentityTokenResponse = smithy.NewSchema(smithy.ShapeID{
 	Namespace: "com.amazonaws.sts",
@@ -819,6 +1265,34 @@ var GetWebIdentityTokenResponse = smithy.NewSchema(smithy.ShapeID{
 var GetWebIdentityTokenResponse_WebIdentityToken *smithy.Schema
 
 var GetWebIdentityTokenResponse_Expiration *smithy.Schema
+
+var IssueWorkloadIdentityContextRequest = smithy.NewSchema(smithy.ShapeID{
+	Namespace: "com.amazonaws.sts",
+	Name:      "IssueWorkloadIdentityContextRequest",
+}, smithy.ShapeTypeStructure, 5)
+var IssueWorkloadIdentityContextRequest_WorkloadIdentityTemplateArn *smithy.Schema
+
+var IssueWorkloadIdentityContextRequest_AttestationDocument *smithy.Schema
+
+var IssueWorkloadIdentityContextRequest_TargetRoleArn *smithy.Schema
+
+var IssueWorkloadIdentityContextRequest_DurationSeconds *smithy.Schema
+
+var IssueWorkloadIdentityContextRequest_SessionDurationSeconds *smithy.Schema
+
+var IssueWorkloadIdentityContextResponse = smithy.NewSchema(smithy.ShapeID{
+	Namespace: "com.amazonaws.sts",
+	Name:      "IssueWorkloadIdentityContextResponse",
+}, smithy.ShapeTypeStructure, 5)
+var IssueWorkloadIdentityContextResponse_ProvidedContext *smithy.Schema
+
+var IssueWorkloadIdentityContextResponse_Subject *smithy.Schema
+
+var IssueWorkloadIdentityContextResponse_Audience *smithy.Schema
+
+var IssueWorkloadIdentityContextResponse_Expiration *smithy.Schema
+
+var IssueWorkloadIdentityContextResponse_SessionExpiration *smithy.Schema
 
 // Initialize schema members after all schemas are declared to avoid
 // initialization cycles
@@ -847,13 +1321,61 @@ func init() {
 
 	IDPRejectedClaimException_message = IDPRejectedClaimException.AddMember("message", _idpRejectedClaimMessage)
 
+	InsufficientSessionLifetimeException_message = InsufficientSessionLifetimeException.AddMember("message", _insufficientSessionLifetimeMessage)
+
+	invalidAttestationDocumentReason_PROVIDER_NOT_FOUND = invalidAttestationDocumentReason.AddMember("PROVIDER_NOT_FOUND", smithyprelude.Unit)
+
+	invalidAttestationDocumentReason_CANNOT_PARSE = invalidAttestationDocumentReason.AddMember("CANNOT_PARSE", smithyprelude.Unit)
+
+	invalidAttestationDocumentReason_DUPLICATE_KEY = invalidAttestationDocumentReason.AddMember("DUPLICATE_KEY", smithyprelude.Unit)
+
+	invalidAttestationDocumentReason_INVALID_KEY = invalidAttestationDocumentReason.AddMember("INVALID_KEY", smithyprelude.Unit)
+
+	invalidAttestationDocumentReason_INVALID_VALUE = invalidAttestationDocumentReason.AddMember("INVALID_VALUE", smithyprelude.Unit)
+
+	invalidAttestationDocumentReason_TOO_LARGE = invalidAttestationDocumentReason.AddMember("TOO_LARGE", smithyprelude.Unit)
+
+	invalidAttestationDocumentReason_UNEXPECTED_ATTESTATION = invalidAttestationDocumentReason.AddMember("UNEXPECTED_ATTESTATION", smithyprelude.Unit)
+
+	invalidAttestationDocumentReason_UNRESOLVED_TEMPLATE_VARIABLE = invalidAttestationDocumentReason.AddMember("UNRESOLVED_TEMPLATE_VARIABLE", smithyprelude.Unit)
+
+	InvalidAttestationDocumentException_message = InvalidAttestationDocumentException.AddMember("message", _invalidAttestationDocumentMessage, &smithytraits.XMLName{Name: "Message"})
+
+	InvalidAttestationDocumentException_reason = InvalidAttestationDocumentException.AddMember("reason", invalidAttestationDocumentReason)
+
 	InvalidAuthorizationMessageException_message = InvalidAuthorizationMessageException.AddMember("message", _invalidAuthorizationMessage)
+
+	InvalidContextAssertionException_message = InvalidContextAssertionException.AddMember("message", _InvalidContextAssertionMessage)
 
 	InvalidIdentityTokenException_message = InvalidIdentityTokenException.AddMember("message", _invalidIdentityTokenMessage)
 
+	InvalidSubjectCredentialsException_message = InvalidSubjectCredentialsException.AddMember("message", _InvalidSubjectCredentialsMessage)
+
+	invalidWorkloadIdentityConfigurationReason_UNRENDERABLE_TEMPLATE = invalidWorkloadIdentityConfigurationReason.AddMember("UNRENDERABLE_TEMPLATE", smithyprelude.Unit)
+
+	invalidWorkloadIdentityConfigurationReason_IDENTIFIER_TOO_LARGE = invalidWorkloadIdentityConfigurationReason.AddMember("IDENTIFIER_TOO_LARGE", smithyprelude.Unit)
+
+	invalidWorkloadIdentityConfigurationReason_CASE_ONLY_DUPLICATE_TAG_KEYS = invalidWorkloadIdentityConfigurationReason.AddMember("CASE_ONLY_DUPLICATE_TAG_KEYS", smithyprelude.Unit)
+
+	invalidWorkloadIdentityConfigurationReason_UNSUPPORTED_TAG_KEY_CHARACTERS = invalidWorkloadIdentityConfigurationReason.AddMember("UNSUPPORTED_TAG_KEY_CHARACTERS", smithyprelude.Unit)
+
+	InvalidWorkloadIdentityConfigurationException_message = InvalidWorkloadIdentityConfigurationException.AddMember("message", _invalidWorkloadIdentityConfigurationMessage, &smithytraits.XMLName{Name: "Message"})
+
+	InvalidWorkloadIdentityConfigurationException_reason = InvalidWorkloadIdentityConfigurationException.AddMember("reason", invalidWorkloadIdentityConfigurationReason)
+
 	JWTPayloadSizeExceededException_message = JWTPayloadSizeExceededException.AddMember("message", _JWTPayloadSizeExceededException2)
 
+	MalformedCertificateSigningRequestException_message = MalformedCertificateSigningRequestException.AddMember("message", _malformedCertificateSigningRequestMessage)
+
 	MalformedPolicyDocumentException_message = MalformedPolicyDocumentException.AddMember("message", _malformedPolicyDocumentMessage)
+
+	OriginIdentity_Subject = OriginIdentity.AddMember("Subject", _originIdentitySubjectType)
+
+	OriginIdentity_SubjectType = OriginIdentity.AddMember("SubjectType", _originIdentitySubjectTypeType)
+
+	OriginIdentity_Issuer = OriginIdentity.AddMember("Issuer", _originIdentityIssuerType)
+
+	OriginIdentity_FederatedProviderArn = OriginIdentity.AddMember("FederatedProviderArn", _arnType)
 
 	OutboundWebIdentityFederationDisabledException_message = OutboundWebIdentityFederationDisabledException.AddMember("message", _OutboundWebIdentityFederationDisabledException2)
 
@@ -869,9 +1391,23 @@ func init() {
 
 	_ProvidedContextsListType_member = _ProvidedContextsListType.AddMember("member", ProvidedContext)
 
+	RegionalSignerUnavailableException_message = RegionalSignerUnavailableException.AddMember("message", _regionalSignerUnavailableMessage)
+
 	RegionDisabledException_message = RegionDisabledException.AddMember("message", _regionDisabledMessage)
 
+	ResourceNotFoundException_message = ResourceNotFoundException.AddMember("message", _resourceNotFoundMessage)
+
+	ResourceNotFoundException_ResourceId = ResourceNotFoundException.AddMember("ResourceId", _resourceIdType)
+
+	ResourceNotFoundException_ResourceType = ResourceNotFoundException.AddMember("ResourceType", _resourceTypeType)
+
+	ScopedSession_ScopedSessionId = ScopedSession.AddMember("ScopedSessionId", _scopedSessionIdType)
+
+	ScopedSession_Arn = ScopedSession.AddMember("Arn", _arnType)
+
 	SessionDurationEscalationException_message = SessionDurationEscalationException.AddMember("message", _SessionDurationEscalationException2)
+
+	SignerNotConfiguredException_message = SignerNotConfiguredException.AddMember("message", _signerNotConfiguredMessage)
 
 	Tag_Key = Tag.AddMember("Key", _tagKeyType)
 
@@ -881,7 +1417,31 @@ func init() {
 
 	_tagListType_member = _tagListType.AddMember("member", Tag)
 
+	_transactionContextIdentityProviderMapType_key = _transactionContextIdentityProviderMapType.AddMember("key", _transactionContextKeyType)
+
+	_transactionContextIdentityProviderMapType_value = _transactionContextIdentityProviderMapType.AddMember("value", _transactionContextValueType)
+
+	TransactionContext_IdentityProvider = TransactionContext.AddMember("IdentityProvider", _transactionContextIdentityProviderMapType)
+
+	TrustBundleEntry_TrustDomain = TrustBundleEntry.AddMember("TrustDomain", _trustDomainType)
+
+	TrustBundleEntry_Bundle = TrustBundleEntry.AddMember("Bundle", _trustBundleDocumentType)
+
+	_trustBundleListType_member = _trustBundleListType.AddMember("member", TrustBundleEntry)
+
+	TrustedIdentityPropagationContext_OriginIdentity = TrustedIdentityPropagationContext.AddMember("OriginIdentity", OriginIdentity)
+
+	TrustedIdentityPropagationContext_TransactionContext = TrustedIdentityPropagationContext.AddMember("TransactionContext", TransactionContext)
+
 	_webIdentityTokenAudienceListType_member = _webIdentityTokenAudienceListType.AddMember("member", _webIdentityTokenAudienceStringType)
+
+	webIdentityTokenSubjectModeType_AWS_IDENTITY = webIdentityTokenSubjectModeType.AddMember("AWS_IDENTITY", smithyprelude.Unit)
+
+	webIdentityTokenSubjectModeType_ORIGIN_IDENTITY = webIdentityTokenSubjectModeType.AddMember("ORIGIN_IDENTITY", smithyprelude.Unit)
+
+	webIdentityTokenTypeType_AWS_IDENTITY = webIdentityTokenTypeType.AddMember("AWS_IDENTITY", smithyprelude.Unit)
+
+	webIdentityTokenTypeType_JWT_SVID = webIdentityTokenTypeType.AddMember("JWT_SVID", smithyprelude.Unit)
 
 	AssumeRoleRequest_RoleArn = AssumeRoleRequest.AddMember("RoleArn", _arnType)
 
@@ -957,6 +1517,8 @@ func init() {
 
 	AssumeRoleWithSAMLResponse_SessionTokenSize = AssumeRoleWithSAMLResponse.AddMember("SessionTokenSize", _sessionTokenSizeType)
 
+	AssumeRoleWithSAMLResponse_TrustedIdentityPropagationContext = AssumeRoleWithSAMLResponse.AddMember("TrustedIdentityPropagationContext", TrustedIdentityPropagationContext)
+
 	AssumeRoleWithWebIdentityRequest_RoleArn = AssumeRoleWithWebIdentityRequest.AddMember("RoleArn", _arnType)
 
 	AssumeRoleWithWebIdentityRequest_RoleSessionName = AssumeRoleWithWebIdentityRequest.AddMember("RoleSessionName", _roleSessionNameType)
@@ -991,6 +1553,8 @@ func init() {
 
 	AssumeRoleWithWebIdentityResponse_SessionTokenSize = AssumeRoleWithWebIdentityResponse.AddMember("SessionTokenSize", _sessionTokenSizeType)
 
+	AssumeRoleWithWebIdentityResponse_TrustedIdentityPropagationContext = AssumeRoleWithWebIdentityResponse.AddMember("TrustedIdentityPropagationContext", TrustedIdentityPropagationContext)
+
 	AssumeRootRequest_TargetPrincipal = AssumeRootRequest.AddMember("TargetPrincipal", _TargetPrincipalType)
 
 	AssumeRootRequest_TaskPolicyArn = AssumeRootRequest.AddMember("TaskPolicyArn", PolicyDescriptorType)
@@ -1020,6 +1584,20 @@ func init() {
 	GetCallerIdentityResponse_Account = GetCallerIdentityResponse.AddMember("Account", _accountType)
 
 	GetCallerIdentityResponse_Arn = GetCallerIdentityResponse.AddMember("Arn", _arnType)
+
+	GetCertificateRequest_CertificateSigningRequest = GetCertificateRequest.AddMember("CertificateSigningRequest", _certificateSigningRequestType)
+
+	GetCertificateRequest_MaxDurationSeconds = GetCertificateRequest.AddMember("MaxDurationSeconds", _workloadIdentityCertificateMaxDurationSecondsType)
+
+	GetCertificateResponse_Certificate = GetCertificateResponse.AddMember("Certificate", _certificateBodyType)
+
+	GetCertificateResponse_CertificateChain = GetCertificateResponse.AddMember("CertificateChain", _certificateBodyType)
+
+	GetCertificateResponse_NotBefore = GetCertificateResponse.AddMember("NotBefore", _dateType)
+
+	GetCertificateResponse_NotAfter = GetCertificateResponse.AddMember("NotAfter", _dateType)
+
+	GetCertificateResponse_Subject = GetCertificateResponse.AddMember("Subject", _workloadIdentitySubjectType)
 
 	GetDelegatedAccessTokenRequest_TradeInToken = GetDelegatedAccessTokenRequest.AddMember("TradeInToken", _tradeInTokenType)
 
@@ -1051,6 +1629,26 @@ func init() {
 
 	GetFederationTokenResponse_SessionTokenSize = GetFederationTokenResponse.AddMember("SessionTokenSize", _sessionTokenSizeType)
 
+	GetScopedCredentialsRequest_Policy = GetScopedCredentialsRequest.AddMember("Policy", _sessionPolicyDocumentType)
+
+	GetScopedCredentialsRequest_DurationSeconds = GetScopedCredentialsRequest.AddMember("DurationSeconds", _scopedCredentialDurationSecondsType)
+
+	GetScopedCredentialsRequest_MinimumSessionTokenSize = GetScopedCredentialsRequest.AddMember("MinimumSessionTokenSize", _minimumSessionTokenSizeType)
+
+	GetScopedCredentialsRequest_ScopedSessionDescription = GetScopedCredentialsRequest.AddMember("ScopedSessionDescription", _scopedSessionDescriptionType)
+
+	GetScopedCredentialsResponse_Credentials = GetScopedCredentialsResponse.AddMember("Credentials", Credentials)
+
+	GetScopedCredentialsResponse_SessionInfo = GetScopedCredentialsResponse.AddMember("SessionInfo", ScopedSession)
+
+	GetScopedCredentialsResponse_SessionTokenUtilization = GetScopedCredentialsResponse.AddMember("SessionTokenUtilization", _sessionTokenUtilizationType)
+
+	GetScopedCredentialsResponse_SessionTokenSize = GetScopedCredentialsResponse.AddMember("SessionTokenSize", _sessionTokenSizeType)
+
+	GetScopedCredentialsResponse_ScopedPoliciesCount = GetScopedCredentialsResponse.AddMember("ScopedPoliciesCount", _scopedPoliciesCountType)
+
+	GetScopedCredentialsResponse_SourceIdentity = GetScopedCredentialsResponse.AddMember("SourceIdentity", _sourceIdentityType)
+
 	GetSessionTokenRequest_DurationSeconds = GetSessionTokenRequest.AddMember("DurationSeconds", _durationSecondsType)
 
 	GetSessionTokenRequest_SerialNumber = GetSessionTokenRequest.AddMember("SerialNumber", _serialNumberType)
@@ -1065,16 +1663,46 @@ func init() {
 
 	GetSessionTokenResponse_SessionTokenSize = GetSessionTokenResponse.AddMember("SessionTokenSize", _sessionTokenSizeType)
 
+	GetTrustBundlesRequest_ProviderArn = GetTrustBundlesRequest.AddMember("ProviderArn", _arnType)
+
+	GetTrustBundlesResponse_TrustBundles = GetTrustBundlesResponse.AddMember("TrustBundles", _trustBundleListType)
+
 	GetWebIdentityTokenRequest_Audience = GetWebIdentityTokenRequest.AddMember("Audience", _webIdentityTokenAudienceListType)
 
 	GetWebIdentityTokenRequest_DurationSeconds = GetWebIdentityTokenRequest.AddMember("DurationSeconds", _webIdentityTokenDurationSecondsType)
 
 	GetWebIdentityTokenRequest_SigningAlgorithm = GetWebIdentityTokenRequest.AddMember("SigningAlgorithm", _jwtAlgorithmType)
 
+	GetWebIdentityTokenRequest_Scope = GetWebIdentityTokenRequest.AddMember("Scope", _webIdentityTokenScopeType)
+
+	GetWebIdentityTokenRequest_SubjectMode = GetWebIdentityTokenRequest.AddMember("SubjectMode", webIdentityTokenSubjectModeType)
+
 	GetWebIdentityTokenRequest_Tags = GetWebIdentityTokenRequest.AddMember("Tags", _tagListType)
+
+	GetWebIdentityTokenRequest_TokenType = GetWebIdentityTokenRequest.AddMember("TokenType", webIdentityTokenTypeType)
 
 	GetWebIdentityTokenResponse_WebIdentityToken = GetWebIdentityTokenResponse.AddMember("WebIdentityToken", _webIdentityTokenType)
 
 	GetWebIdentityTokenResponse_Expiration = GetWebIdentityTokenResponse.AddMember("Expiration", _dateType)
+
+	IssueWorkloadIdentityContextRequest_WorkloadIdentityTemplateArn = IssueWorkloadIdentityContextRequest.AddMember("WorkloadIdentityTemplateArn", _workloadIdentityTemplateArnType)
+
+	IssueWorkloadIdentityContextRequest_AttestationDocument = IssueWorkloadIdentityContextRequest.AddMember("AttestationDocument", _attestationDocumentType)
+
+	IssueWorkloadIdentityContextRequest_TargetRoleArn = IssueWorkloadIdentityContextRequest.AddMember("TargetRoleArn", _arnType)
+
+	IssueWorkloadIdentityContextRequest_DurationSeconds = IssueWorkloadIdentityContextRequest.AddMember("DurationSeconds", _workloadIdentityContextDurationSecondsType)
+
+	IssueWorkloadIdentityContextRequest_SessionDurationSeconds = IssueWorkloadIdentityContextRequest.AddMember("SessionDurationSeconds", _workloadIdentitySessionDurationSecondsType)
+
+	IssueWorkloadIdentityContextResponse_ProvidedContext = IssueWorkloadIdentityContextResponse.AddMember("ProvidedContext", ProvidedContext)
+
+	IssueWorkloadIdentityContextResponse_Subject = IssueWorkloadIdentityContextResponse.AddMember("Subject", _Subject)
+
+	IssueWorkloadIdentityContextResponse_Audience = IssueWorkloadIdentityContextResponse.AddMember("Audience", _assertionAudienceType)
+
+	IssueWorkloadIdentityContextResponse_Expiration = IssueWorkloadIdentityContextResponse.AddMember("Expiration", _dateType)
+
+	IssueWorkloadIdentityContextResponse_SessionExpiration = IssueWorkloadIdentityContextResponse.AddMember("SessionExpiration", _dateType)
 
 }

@@ -40,7 +40,7 @@ Each entry can carry these optional columns:
 | Column | Meaning | Missing value means |
 | --- | --- | --- |
 | `run_id` | The run that holds the index object. | The index object is a run of its own. |
-| `run_length` | The number of index objects of the run. | Unknown: planning skips the length check. |
+| `run_length` | The number of index objects of the run. | Unknown: planning and queries skip the length check. |
 | `min_posting_key` | The smallest posting key of the index object. | Unbounded: the object can hold any key. |
 | `max_posting_key` | The largest posting key of the index object. | Unbounded. |
 | `shard_buckets` | The shard bucket count of the tenant's shard layout in the index object. | Unknown: read it from the stats. |
@@ -71,9 +71,13 @@ These rules hold for every run of more than one index object.
 3. **Whole runs only.**
    A change must remove all index objects of a run or none of them.
    The kept index objects would miss the postings of the removed ones.
-   A new run must not reuse a path that the ToC keeps, or a path that the change removes.
-   The kept entry would keep its own run ID, and a retry after a lost response would remove part of
-   the new run.
+   A new run must not reuse a path that the ToC keeps.
+   The ToC holds one pointer for each path, so that pointer would stay in its old run, and the new
+   run would lack one of its index objects.
+   A new run can reuse a path that the change removes.
+   Paths are content hashes, so the reused path names the same index object.
+   A single change may move its pointer to the new run.
+   This happens when a merge writes a copy of one of its sources.
 4. **One layout, recorded by every index object.**
    Every index object of a run records the stream layout of the run in a stats section, even if it
    holds no stats rows.
@@ -89,9 +93,8 @@ The ToC writer checks rules 1 to 3 when a change adds or removes a run.
 See `validateNewRuns`, `errPartialRun` and `errRunPathInToC` in `pkg/dataobj/metastore/toc_writer.go`.
 Compaction planning checks rules 3 to 5 on the index objects, and skips a run that breaks one of them
 as corrupt.
-See `indexRun.checkLength` in `pkg/engine/compactor/index_run.go`, `indexLayoutOfRun` in
-`pkg/engine/compactor/sections.go` and `dropRunsWithoutPostings` in
-`pkg/engine/compactor/coordinator.go`.
+See `indexRun.checkLength` in `pkg/engine/compactor/index_run.go`, and `indexLayoutOfRun` and
+`readIndexRun` in `pkg/engine/compactor/sections.go`.
 Only index merge planning checks rule 5.
 Nothing checks that the entries of a run have the same `shard_buckets`.
 A query fails on a mismatch.
@@ -104,6 +107,14 @@ A stream matches only if each matcher matches one of its labels, and those label
 different index objects of the run.
 See `indexRuns` in `pkg/dataobj/metastore/index_run.go`.
 
+The query fails with `errIncompleteRun` if an index object records a `run_length` other than the
+number of index objects that the ToC lists for its run.
+A query over part of a run would miss streams whose labels sit in the missing index objects, and
+return wrong results without an error.
+The entries of a run share one time range, so the time filter keeps all of them or none, and the
+query checks the length before it prunes by key.
+See `indexRun.checkLength` in the same file.
+
 Before it reads, the query drops the index objects whose key range cannot hold a column that a
 matcher or an equality predicate names.
 This is the only case where a query reads part of a run.
@@ -115,7 +126,7 @@ A query never reads stats rows.
 A sharded query takes the shard layout of each index object from `shard_buckets`.
 If the entry has none, the query reads the layout from the stats section metadata of the index
 object.
-The query fails with `errRunShardLayouts` if the index objects that it reads disagree.
+The query fails with `streams.ErrMixedShardLayouts` if the index objects that it reads disagree.
 
 ## How an index merge cuts a run
 
@@ -124,13 +135,13 @@ They cut a new index object when the current one reaches the target object size 
 builder and the posting key changes.
 So no posting key spans two index objects, and every index object holds postings.
 
-The stats rows come after the postings in the merge.
-All of them go into the last index object of the run, which is still open when the postings end.
-The earlier index objects get an empty stats section, which records only the layout.
+The stats rows come after the postings in each task.
+All stats rows of a task go into its last index object, which is still open when the postings end.
+The earlier index objects of the task get an empty stats section, which records only the layout.
 The last index object can exceed the target size by the size of the stats, which is small next to
 the postings.
 
-Each index object is uploaded when it is cut, so the merge holds only one index object open.
+Each index object is uploaded when it is cut, so the task holds only one index object open.
 The task reports one artifact for each index object.
 
 ## How compaction handles a run
@@ -138,20 +149,31 @@ The task reports one artifact for each index object.
 Planning reads the entries of a ToC and groups them into runs.
 See `groupIndexRuns` in `pkg/engine/compactor/index_run.go`.
 
-- **Index merge** plans each run as one planning unit, so one task merges the whole run.
-- **Log merge** plans one source run at a time.
-  It folds the stats rows of every index object of the run into one reference for each log section.
-  Before it dispatches the tasks, it checks that the ToC still lists every index object of the run.
+The planner treats an index run and the one log run that it indexes as a pair.
+
+- **Log merge** rewrites the log runs of K pairs of one size level into one log run.
+  Planning folds the stats rows of every index object of a run into one reference for each log
+  section.
+  Before a job runs its first task, it checks that the ToC still lists every index object of its
+  source runs.
   The ToC swap checks this again, because it applies only if the ToC holds every old path.
-- **Index filter** keeps the index rows of the log objects that a log merge did not rewrite.
+- **Index merge** merges the indexes that the log merge tasks wrote into the one index run of the
+  new pair.
+  It runs only if the log merge wrote more than one index.
+  A large merge can split into parallel tasks by posting key span, which together write one run.
+- **Index filter** splits a legacy index run, which indexes more than one log run, into one pair per
+  log run.
+  Planner version 1 wrote such runs.
+  The planner splits them only in the current window, and leaves them in older windows.
+  Each filter keeps the index rows of the log objects of one log run.
   It reads every index object of the source run.
 
 A task reports the index objects that it wrote: the path and the posting key bounds of each.
 These are the only facts that the task decides while it runs.
-Planning already knows the time range of the task, which is the time range of its inputs.
+Planning already knows the time range of the merge, which is the time range of its inputs.
 It also knows the shard layout, which is the layout of its inputs.
-The coordinator gives every entry of the run of the task those values.
-It replaces the source runs with one new run for each task in one conditional write.
+The coordinator gives every entry of the run of the merge those values.
+It replaces the source runs with the new runs of the job in one conditional write.
 See `plannedRun` in `pkg/engine/compactor/coordinator.go` and `DecodeResultArtifacts` in
 `pkg/dataobj/compaction/v2/result_record.go`.
 
@@ -163,7 +185,8 @@ Only the compactor and the deletion sweep read stats rows.
 Each of them combines the rows of the whole run:
 
 - Log merge planning folds the rows by log section.
-- The index merge and the index filter merge the rows of all index objects with a K-way merge.
+- The index filter merges the rows of all index objects with a K-way merge.
+  An index merge task does the same for the index objects that planning gives it.
 - The deletion sweep takes the union of the log object paths in all rows.
 
 Within one index object, the stats sections still form one sorted stream.

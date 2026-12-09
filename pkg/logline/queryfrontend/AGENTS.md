@@ -9,7 +9,7 @@ or attach hint ranges for time intervals that the logline index proves contain n
 ## Architecture: Two-layer middleware
 
 ```
-  Prefetch MW → [Loki: limits → SplitByInterval → cache → shard → ...] → Filter MW → queriers
+  Prefetch MW → [Loki: limits → query size limiter → SplitByInterval → cache → shard → ...] → Filter MW → queriers
 ```
 
 1. **Prefetch middleware** (`loglinePrefetchHandler`): Sits *above* `SplitByInterval`.
@@ -92,6 +92,30 @@ limit or the `logline.query` settings, still make the call. A live-header query 
 only reads the ingester window still skips the lookup and records `recent_data_only`,
 because the check that starts the lookup doesn't depend on the byte threshold.
 
+### Query groups
+
+Grafana's Loki datasource splits a long query by time and sends the group's range
+with every split (`X-Query-Group-Id`, `X-Loki-Query-Group-From` and `-To`). With the
+`logline_query_group_planning` limit, live mode uses it:
+
+- The first split gates on the whole group's index-stats bytes and returns them in
+  `X-Loki-Query-Group-Estimated-Bytes`, which `Codec.EncodeResponse` copies to the
+  HTTP response. It looks up the whole group, which fills the hint cache, except the
+  day of the ingester cutoff at the group's end and later days. Only the splits that
+  read those days look them up.
+- `max_query_length` also limits index-stats requests, so the first split estimates
+  a longer group in pieces no longer than the smallest limit of the query's tenants.
+  It stops once the pieces reach the size threshold and prorates their bytes over
+  the rest of the group by time.
+- Later splits send the estimate back. They gate on it without an index-stats call
+  and look up their own window, which the hint cache serves until its TTL ends. A
+  split that runs after that looks its days up again.
+- A first split that only reads the ingester window still gates on and looks up the
+  group. Without a size gate (a 0 threshold or the `live` header) no estimate goes
+  back, so every split acts as the first, and the hint cache answers the days that
+  earlier splits looked up.
+- The filter still uses each split's own ingester cutoff.
+
 ### Pass-through intervals don't wait for the lookup
 
 Ingester-window and pre-min-date intervals pass through whatever the lookup returns,
@@ -99,15 +123,65 @@ so the filter dispatches them without waiting. This changes what some signals co
 
 - `logline_query_frontend_passthrough_sub_requests_total` counts these intervals even
   when the lookup fails or times out. `logline_query_frontend_hint_passthrough_total`
-  and `QueryStats.PrefetchCalls` only count sub-requests that waited for the lookup.
+  (`caller="filter"`) and `QueryStats.PrefetchCalls` only count sub-requests that
+  waited for the lookup.
 - A lookup still running when the query returns is canceled. It counts in
   `logline_query_frontend_hint_lookups_canceled_total` and not in
   `logline_query_frontend_hint_provider_duration_seconds`, which only observes
-  lookups that finished.
+  lookups that finished. The lookup of a query group's first split keeps running,
+  up to `hint_timeout`, so the group's later splits find its days in the hint cache.
 - When no sub-request can use the lookup, the prefetch middleware doesn't start it.
   If the part of the query outside the ingester window predates the index, the
   middleware records the pre-min-date range the lookup would have returned, so the
   hint status, ranges and outcome match a query that ran the lookup.
+
+### Document shards
+
+v5 hint ranges belong to one document shard: the top bits of a stream's
+fingerprint (`hintprovider` invariant 15). A shard sub-request reads only the
+streams in its query shards' fingerprint bounds (`GetFromThrough`), so the
+filter keeps the ranges whose document shard lies in those bounds, plus every
+range without a shard. A request without shards keeps every range, and so
+does a query shard starting at or below `logline.MaxMappedFingerprint`: the
+ingester remaps colliding streams into that space, so they can belong to any
+document shard. Prefetched
+ranges are grouped by document shard, and ranges of different shards overlap
+in time, so `overlappingSpans` searches each group on its own.
+
+The hint range duration in the query stats and the dry-run report use the
+time union (`hintprovider.TimeUnion`). Dry-run verifies entries by time
+alone, and a per-shard sum would count the same time once per shard.
+
+### Hint range cap
+
+Every split and shard sub-request carries its own copy of the hint ranges in its
+window. With v3 and v4 hints, every shard sub-request of a split carries the same
+full list, so a lookup with many ranges is copied once per sub-request in the
+frontend, the scheduler and the querier. `max_hint_ranges_per_request` (default
+100,000, 0 disables it) caps the ranges the filter attaches to one sub-request. The
+cap is fixed rather than scaled by query parallelism: it bounds one sub-request,
+and the parallelism limit bounds how many are in flight.
+
+Over the cap, `coarsenHintRanges` merges the smallest gaps between a document
+shard's ranges. The wider ranges still cover every match, so a coarsened
+sub-request reads more chunks but doesn't miss lines.
+
+- Ranges of different document shards never merge, and every range keeps its
+  shard. `iter.NewHintTimeRanges` copies a range without a shard into every
+  shard's list, so dropping the shard would multiply the list on the querier.
+- Each overlapping document shard keeps at least one range, so a sub-request that
+  overlaps more document shards than the cap gets one range per shard.
+- The gaps equal to the smallest kept gap are kept evenly spread in time. v5
+  documents have a fixed width, so many gaps can be equal, and keeping the first
+  ones would merge the rest of the window into one range.
+- Memory is bounded by the cap, not by the lookup. `overlappingSpans` finds each
+  group's overlapping ranges by index without copying them, and `selectGaps` keeps
+  the largest gaps in a min-heap of at most cap entries. Picking the gaps takes two
+  passes over the ranges, and emitting the result a third.
+
+`logline_query_frontend_sub_request_hint_ranges` observes the ranges attached to
+each narrowed sub-request, after coarsening, and
+`logline_query_frontend_coarsened_sub_requests_total` counts the coarsened ones.
 
 ### Detected fields
 
@@ -131,6 +205,42 @@ The timeout applies to each sub-request, not to the lookup. A live lookup keeps
 running, so sub-requests that reach the filter in a later wave wait up to
 `HintTimeout` again.
 
+### Query size limiter
+
+Loki checks `max_query_bytes_read` above `SplitByInterval`, before the filter runs. When
+the prefetch middleware starts a live lookup, it puts `splitHintResolver` in the context
+(`queryrange.WithSplitHintResolver`). When the estimate of a log query is over the limit,
+the limiter splits the query with the splitter `SplitByInterval` uses and asks
+`splitHintResolver.Resolve` which hint ranges the filter will attach to each split.
+`Resolve` runs the filter's planners, `planBeforeLookup` and `planWithLookup`, so the
+limiter has no copy of the filter's rules. The limiter then makes one index-stats call
+limited to the hint ranges, counting a split that passes through in full.
+
+- `Resolve` waits up to `HintTimeout`, like a sub-request. A lookup that fails or times
+  out, or one after which every split passes through, narrows nothing, so the
+  unfiltered rejection stands. `Resolve` returns an error only when the query's
+  context is done, because the query was canceled or timed out.
+- The limiter asks only about a query over the limit, so a lookup that times out, does
+  not support the query, or fails blocks it, and the filter never runs. `Resolve`
+  counts that lookup in `logline_query_frontend_hint_passthrough_total` with
+  `caller="limiter"`, and like the filter logs a warning on a timeout or a lookup error.
+  A query the limiter lets through is counted by the filter, with `caller="filter"`. A
+  canceled query counts nothing.
+- The limit applies to the larger of the request's and the query limits context's
+  estimates, so both have to be at or under it. A context can cover more than the
+  request: Grafana sends a 7-day query as seven 1-day requests, and sends the 7-day
+  context only with the first. When a wider context is over the limit, the limiter
+  rechecks it first, with its own splits, and only when it has the request's query.
+  `Resolve` narrows the splits inside the lookup's window (`lookupStart`, `lookupEnd`)
+  and counts the others in full, because a missing hint outside it is not a miss. With
+  query group planning, the first split looks up the group's indexed days, so it can
+  narrow every split of the context. While the context stays over the limit, the
+  limiter doesn't recheck the request.
+- The limiter plans unsharded splits. A split keeps the ranges of every document shard,
+  and coarsening shares the cap between them, so the estimate is an upper bound on what
+  the shard sub-requests read.
+- Metric queries don't recheck. Their limiters don't ask for `splitHintResolver`.
+
 ### Hint wait
 
 The hint wait is the wall time during which at least one sub-request was held at the
@@ -138,7 +248,9 @@ filter for the lookup. It is the latency Logline adds by holding sub-requests, w
 isn't all of the latency Logline adds: it leaves out the index-stats call that checks
 the byte threshold. `X-Logline-Index: live` does not make that call. The filter runs
 once per split and shard sub-request, and those wait in parallel and in waves, so
-`waitTracker` records the union of their wait intervals rather than the sum.
+`waitTracker` records the union of their wait intervals rather than the sum. The query
+size limiter's wait in `splitHintResolver.Resolve` counts too, because it also holds the
+query for the lookup.
 
 The prefetch middleware reports the wait once per live query that starts a hint
 lookup: on the response as `Logline.HintWaitTime` (`logline_hint_wait_time` on the
@@ -183,11 +295,13 @@ why it didn't:
    reads only the ingester window skips the size estimate, so it never records the
    last two. `X-Logline-Index: live` also skips the estimate, so only live mode from
    the tenant limit or the `logline.query` settings records `size_estimate_failed`
-   and `query_too_small`. Metric queries that `SupportedMetricQuery` rejects, and
-   `absent_over_time` queries, return before these skips. They get no `Logline` stats,
-   so outcome counts leave them out. `absent_over_time` stays unhinted because a skipped
-   sub-request returns an empty matrix or vector, which drops the 1 that an empty window
-   returns.
+   and `query_too_small`. Metric queries that `SupportedMetricQuery` rejects return
+   before these skips. They get no `Logline` stats, so outcome counts leave them out.
+   `SupportedMetricQuery` rejects an `absent_over_time` wrapped in a vector
+   aggregation, because a skipped sub-request would need the wrapper applied to its
+   answer. A bare `absent_over_time` is hinted: a skipped sub-request answers 1 on
+   every step, labeled by `logql.AbsentLabels`, so it merges with the narrowed
+   sub-requests into one series.
 2. A lookup that didn't end `ok` maps to `unsupported_query`, `lookup_failed`,
    `lookup_timeout`, `answered_before_lookup`, `canceled` or `recent_data_only`.
    A lookup still running when the query returns is `lookup_timeout` if a
@@ -201,11 +315,14 @@ why it didn't:
 
 | File | Purpose |
 |------|---------|
-| `middleware.go` | Prefetch + filter middleware handlers, `emptyLokiResponse`, `rangesOverlapping` |
+| `middleware.go` | Prefetch + filter middleware handlers, `emptyLokiResponse`, `clipHintRangesForInterval` |
+| `plan.go` | `planBeforeLookup`, `planWithLookup`: the filter's decision for a sub-request (pass through, skip, narrow), without side effects |
+| `split_hint_resolver.go` | `splitHintResolver`: the hint ranges the filter will attach to each split, for the query size limiter (`queryrange.SplitHintResolver`) |
+| `coarsen.go` | `overlappingSpans`, `hintRangesForSpans`: a sub-request's hint ranges, coarsened to `max_hint_ranges_per_request` |
 | `integration.go` | `WrapMiddleware` / `WrapMiddlewareWithStore` — builds and composes the full stack |
-| `config.go` | `Config`, the `logline.query` section: enable switch, parallelism, timeouts, cache settings |
+| `config.go` | `Config`, the `logline.query` section: enable switch, parallelism, timeouts, cache settings, hint range cap |
 | `limits/definitions.go` | The per-tenant `Limits` interface |
-| `metrics.go` | Prometheus metrics for hint provider duration, canceled lookups, hint wait, ranges returned, passthrough/skip/narrow counts |
+| `metrics.go` | Prometheus metrics for hint provider duration, canceled lookups, hint wait, ranges returned, ranges per sub-request, coarsened sub-requests, passthrough/skip/narrow counts |
 
 ## Running tests
 

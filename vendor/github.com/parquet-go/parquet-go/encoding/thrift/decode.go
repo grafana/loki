@@ -49,7 +49,7 @@ func (d *Decoder) Decode(v any) error {
 	t := reflect.TypeOf(v)
 	p := reflect.ValueOf(v)
 
-	if t.Kind() != reflect.Ptr {
+	if t.Kind() != reflect.Pointer {
 		panic("thrift.(*Decoder).Decode: expected pointer type but got " + t.String())
 	}
 
@@ -147,7 +147,7 @@ func DecodeFuncOf(t reflect.Type, seen DecodeFuncCache) DecodeFunc {
 		f = decodeFuncMapOf(t, seen)
 	case reflect.Struct:
 		f = decodeFuncStructOf(t, seen)
-	case reflect.Ptr:
+	case reflect.Pointer:
 		f = decodeFuncPtrOf(t, seen)
 	default:
 		panic("type cannot be decoded in thrift: " + t.String())
@@ -248,6 +248,11 @@ func decodeFuncSliceOf(t reflect.Type, seen DecodeFuncCache) DecodeFunc {
 			l.Type = BOOL
 		}
 
+		size := int(l.Size)
+		if err := checkCount(r, "list size", size, 1); err != nil {
+			return err
+		}
+
 		// TODO: implement type conversions?
 		if typ != l.Type {
 			if flags.Have(Strict) {
@@ -256,23 +261,43 @@ func decodeFuncSliceOf(t reflect.Type, seen DecodeFuncCache) DecodeFunc {
 			return skipListItems(r, l)
 		}
 
-		size := int(l.Size)
-		if v.IsNil() {
-			v.Set(reflect.MakeSlice(t, size, size))
-		} else if v.Cap() >= size {
-			v.SetLen(size)
-		} else {
-			v.Grow(size - v.Len())
-			v.SetLen(size)
-		}
 		flags = flags.Only(decodeFlags)
+		if size <= maxContainerPrealloc || v.Cap() >= size {
+			if v.IsNil() {
+				v.Set(reflect.MakeSlice(t, size, size))
+			} else if v.Cap() >= size {
+				v.SetLen(size)
+			} else {
+				v.Grow(size - v.Len())
+				v.SetLen(size)
+			}
+			for i := range size {
+				if err := dec(r, v.Index(i), flags); err != nil {
+					return with(dontExpectEOF(err), &decodeErrorList{cause: l, index: i})
+				}
+			}
+			return nil
+		}
 
+		hint := maxContainerPrealloc
+		if v.Cap() > hint {
+			hint = v.Cap()
+		}
+		if v.IsNil() || v.Cap() < hint {
+			v.Set(reflect.MakeSlice(t, 0, hint))
+		} else {
+			v.SetLen(0)
+		}
 		for i := range size {
+			if v.Len() == v.Cap() {
+				extra := max(v.Cap(), 1)
+				v.Grow(extra)
+			}
+			v.SetLen(v.Len() + 1)
 			if err := dec(r, v.Index(i), flags); err != nil {
 				return with(dontExpectEOF(err), &decodeErrorList{cause: l, index: i})
 			}
 		}
-
 		return nil
 	}
 }
@@ -297,9 +322,14 @@ func decodeFuncMapOf(t reflect.Type, seen DecodeFuncCache) DecodeFunc {
 			return err
 		}
 
-		v.Set(reflect.MakeMapWithSize(mapType, int(m.Size)))
+		size := int(m.Size)
+		if err := checkCount(r, "map size", size, 2); err != nil {
+			return err
+		}
+		hint := min(size, maxContainerPrealloc)
+		v.Set(reflect.MakeMapWithSize(mapType, hint))
 
-		if m.Size == 0 { // empty map
+		if size == 0 { // empty map
 			return nil
 		}
 
@@ -322,7 +352,7 @@ func decodeFuncMapOf(t reflect.Type, seen DecodeFuncCache) DecodeFunc {
 		tmpElem := reflect.New(elem).Elem()
 		flags = flags.Only(decodeFlags)
 
-		for i := range int(m.Size) {
+		for i := range size {
 			if err := decodeKey(r, tmpKey, flags); err != nil {
 				return with(dontExpectEOF(err), &decodeErrorMap{cause: m, index: i})
 			}
@@ -358,9 +388,14 @@ func decodeFuncMapAsSetOf(t reflect.Type, seen DecodeFuncCache) DecodeFunc {
 			s.Type = BOOL
 		}
 
-		v.Set(reflect.MakeMapWithSize(t, int(s.Size)))
+		size := int(s.Size)
+		if err := checkCount(r, "set size", size, 1); err != nil {
+			return err
+		}
+		hint := min(size, maxContainerPrealloc)
+		v.Set(reflect.MakeMapWithSize(t, hint))
 
-		if s.Size == 0 {
+		if size == 0 {
 			return nil
 		}
 
@@ -375,7 +410,7 @@ func decodeFuncMapAsSetOf(t reflect.Type, seen DecodeFuncCache) DecodeFunc {
 		tmp := reflect.New(key).Elem()
 		flags = flags.Only(decodeFlags)
 
-		for i := range int(s.Size) {
+		for i := range size {
 			if err := dec(r, tmp, flags); err != nil {
 				return with(dontExpectEOF(err), &decodeErrorSet{cause: s, index: i})
 			}
@@ -462,10 +497,10 @@ decodeFields:
 
 		x := v
 		for _, i := range field.index {
-			if x.Kind() == reflect.Ptr {
+			if x.Kind() == reflect.Pointer {
 				x = x.Elem()
 			}
-			if x = x.Field(i); x.Kind() == reflect.Ptr {
+			if x = x.Field(i); x.Kind() == reflect.Pointer {
 				if x.IsNil() {
 					x.Set(reflect.New(x.Type().Elem()))
 				}
@@ -473,7 +508,7 @@ decodeFields:
 		}
 
 		if coalesceBool && (f.Type == TRUE || f.Type == FALSE) {
-			for x.Kind() == reflect.Ptr {
+			for x.Kind() == reflect.Pointer {
 				if x.IsNil() {
 					x.Set(reflect.New(x.Type().Elem()))
 				}
@@ -519,7 +554,7 @@ clearUnseen:
 		}
 		x := v
 		for _, j := range dec.fields[i].index {
-			if x.Kind() == reflect.Ptr {
+			if x.Kind() == reflect.Pointer {
 				if x.IsNil() {
 					continue clearUnseen
 				}
@@ -529,7 +564,7 @@ clearUnseen:
 		}
 		// x is either a pointer field or a union struct; zeroing a union
 		// nils its member interface, marking the union unset.
-		if x.Kind() != reflect.Ptr || !x.IsNil() {
+		if x.Kind() != reflect.Pointer || !x.IsNil() {
 			x.SetZero()
 		}
 	}
@@ -558,7 +593,7 @@ func decodeFuncStructOf(t reflect.Type, seen DecodeFuncCache) DecodeFunc {
 			id:     f.id,
 			flags:  f.flags,
 			typ:    TypeOf(f.typ),
-			isPtr:  f.typ.Kind() == reflect.Ptr,
+			isPtr:  f.typ.Kind() == reflect.Pointer,
 			decode: decodeFuncStructFieldOf(f, seen),
 		})
 	})
@@ -628,6 +663,9 @@ func readBinary(r Reader, f func(io.Reader) error) error {
 	if err != nil {
 		return err
 	}
+	if rem := remainingOf(r); rem >= 0 && n > rem {
+		return io.ErrUnexpectedEOF
+	}
 	return dontExpectEOF(f(io.LimitReader(r.Reader(), int64(n))))
 }
 
@@ -684,6 +722,9 @@ func skipBinary(r Reader) error {
 	}
 	if n == 0 {
 		return nil
+	}
+	if rem := remainingOf(r); rem >= 0 && n > rem {
+		return io.ErrUnexpectedEOF
 	}
 	_, err = discard(r, int(n))
 	return dontExpectEOF(err)
@@ -751,6 +792,9 @@ func skipItem(r Reader, t Type) error {
 // reader would desynchronize from the stream.
 
 func skipListItems(r Reader, l List) error {
+	if err := checkCount(r, "list size", int(l.Size), 1); err != nil {
+		return err
+	}
 	for i := range int(l.Size) {
 		if err := skipItem(r, l.Type); err != nil {
 			return with(dontExpectEOF(err), &decodeErrorList{cause: l, index: i})
@@ -760,6 +804,9 @@ func skipListItems(r Reader, l List) error {
 }
 
 func skipSetItems(r Reader, s Set) error {
+	if err := checkCount(r, "set size", int(s.Size), 1); err != nil {
+		return err
+	}
 	for i := range int(s.Size) {
 		if err := skipItem(r, s.Type); err != nil {
 			return with(dontExpectEOF(err), &decodeErrorSet{cause: s, index: i})
@@ -769,6 +816,9 @@ func skipSetItems(r Reader, s Set) error {
 }
 
 func skipMapItems(r Reader, m Map) error {
+	if err := checkCount(r, "map size", int(m.Size), 2); err != nil {
+		return err
+	}
 	for i := range int(m.Size) {
 		if err := skipItem(r, m.Key); err != nil {
 			return with(dontExpectEOF(err), &decodeErrorMap{cause: m, index: i})

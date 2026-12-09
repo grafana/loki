@@ -49,12 +49,12 @@ func openPostingsSections(ctx context.Context, t *testing.T, b *postings.Builder
 		if !postings.CheckSection(s) {
 			continue
 		}
-		sec, err := postings.Open(ctx, s)
+		sec, err := postings.Open(ctx, s, postings.SectionRef{})
 		require.NoError(t, err)
 		secs = append(secs, sec)
 	}
 	require.NotEmpty(t, secs, "no postings section in object")
-	return secs, func() { _ = closer.Close() }
+	return secs, func() { require.NoError(t, closer.Close()) }
 }
 
 // getSectionColumn returns the section column of the requested exported type.

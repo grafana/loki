@@ -418,7 +418,7 @@ The `storage_config.aws.storage_class` field (or the equivalent field on a named
 
 **Resolution:**
 
-- **Use a supported storage class**:`STANDARD` or `STANDARD_IA`.
+- **Use a supported storage class**: `STANDARD`, `STANDARD_IA`, `GLACIER_IR`, or `INTELLIGENT_TIERING`. Grafana Labs has only tested `STANDARD` and `STANDARD_IA`; use `GLACIER_IR` and `INTELLIGENT_TIERING` at your own risk.
 
 **Properties:**
 
@@ -4016,6 +4016,43 @@ Only one of the Simple Authentication and Security Layer (SASL) username or pass
 **Properties:**
 
 - Enforced by: Configuration validation
+- Retryable: No
+- HTTP status: N/A (startup failure)
+- Configurable per tenant: No
+
+### Error: Unsupported SASL mechanism
+
+**Error message:**
+
+```text
+unsupported sasl_mechanism: must be one of SASLMechanismPlain, SASLMechanismScramSHA256, SASLMechanismScramSHA512
+```
+
+**Cause:**
+
+Loki attempted to authenticate with a SASL mechanism that the Kafka broker does not support.
+This typically occurs when the broker is configured with only SCRAM-SHA-256 or SCRAM-SHA-512
+(common on managed Kafka services such as AWS MSK or Confluent Cloud) while Loki is configured
+to use the `PLAIN` mechanism (the default).
+
+**Resolution:**
+
+Set the `sasl_mechanism` configuration parameter to match the mechanism required by the broker:
+
+```yaml
+kafka:
+  sasl_username: my-user
+  sasl_password: ${KAFKA_PASSWORD}
+  sasl_mechanism: SCRAM-SHA-256  # or SCRAM-SHA-512, or PLAIN (default)
+```
+
+Equivalently, use the CLI flag `-kafka.sasl-mechanism`.
+
+Supported values: `PLAIN`, `SCRAM-SHA-256`, `SCRAM-SHA-512`.
+
+**Properties:**
+
+- Enforced by: Kafka broker during SASL handshake
 - Retryable: No
 - HTTP status: N/A (startup failure)
 - Configurable per tenant: No

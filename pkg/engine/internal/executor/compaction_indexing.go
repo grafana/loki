@@ -18,7 +18,7 @@ func (c *Context) uploadAndIndexObject(
 	uploadDestination string,
 	calc *dataobjindex.Calculator,
 ) (int64, error) {
-	size, err := uploadObject(ctx, c.dataObjectBucket(), uploadDestination, obj)
+	size, err := uploadObject(ctx, c.dataBucket, uploadDestination, obj)
 	if err != nil {
 		return 0, fmt.Errorf("uploading %q: %w", uploadDestination, err)
 	}
@@ -27,6 +27,12 @@ func (c *Context) uploadAndIndexObject(
 	}
 	return size, nil
 }
+
+// compactedIndex is the compaction that the index merge and the index filter
+// write into their output when no source index object records a level. That is
+// the case for the indexes that an older compactor wrote. The value is level 1,
+// the lowest level that the compactor writes.
+var compactedIndex = dataobj.SizeLeveledCompaction{Level: 1}
 
 // flushAndUploadIndex flushes calc, uploads the index to the content-addressed
 // compacted index path of tenant, and releases the flushed object. It returns
@@ -52,7 +58,7 @@ func (c *Context) flushAndUploadIndex(
 	if err != nil {
 		return v2.ResultArtifact{}, fmt.Errorf("generating index path: %w", err)
 	}
-	if _, err := uploadObject(ctx, c.bucket, path, obj); err != nil {
+	if _, err := uploadObject(ctx, c.indexBucket, path, obj); err != nil {
 		return v2.ResultArtifact{}, fmt.Errorf("uploading index %q: %w", path, err)
 	}
 	return v2.ResultArtifact{Path: path}, nil

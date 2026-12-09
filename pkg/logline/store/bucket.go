@@ -20,9 +20,6 @@ const DefaultClientName = "logline-objstore"
 
 // New validates cfg, builds the object-storage bucket described by the schema
 // and object-store configs, and returns a Store backed by it.
-//
-// Config is validated before any object storage is touched so that a bad
-// configuration fails without a network round trip.
 func New(
 	ctx context.Context,
 	schemaCfg config.SchemaConfig,
@@ -81,13 +78,5 @@ func NewBucket(
 		return nil, err
 	}
 
-	bkt = objstore.NewPrefixedBucket(bkt, prefix)
-
-	// Smoke-test the bucket so a misconfigured backend fails at startup rather
-	// than on the first query.
-	if err := bkt.Iter(ctx, "", func(_ string) error { return nil }); err != nil {
-		return nil, fmt.Errorf("failed to list object store bucket: %w", err)
-	}
-
-	return bkt, nil
+	return objstore.NewPrefixedBucket(bkt, prefix), nil
 }

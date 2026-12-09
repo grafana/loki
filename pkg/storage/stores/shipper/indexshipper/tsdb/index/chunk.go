@@ -65,16 +65,20 @@ func (c ChunkMetas) Bounds() (mint, maxt model.Time) {
 
 // Sort by (MinTime, MaxTime, Checksum)
 func (c ChunkMetas) Less(i, j int) bool {
-	a, b := c[i], c[j]
-	if a.MinTime != b.MinTime {
-		return a.MinTime < b.MinTime
+	return c[i].Less(c[j])
+}
+
+// Less reports whether c sorts before other by (MinTime, MaxTime, Checksum).
+func (c ChunkMeta) Less(other ChunkMeta) bool {
+	if c.MinTime != other.MinTime {
+		return c.MinTime < other.MinTime
 	}
 
-	if a.MaxTime != b.MaxTime {
-		return a.MaxTime < b.MaxTime
+	if c.MaxTime != other.MaxTime {
+		return c.MaxTime < other.MaxTime
 	}
 
-	return a.Checksum < b.Checksum
+	return c.Checksum < other.Checksum
 }
 
 // Finalize sorts and dedupes
@@ -260,6 +264,21 @@ const DefaultMaxChunksToBypassMarkerLookup = 64
 
 type chunkPageMarkers []chunkPageMarker
 
+// ChunkFilter selects the chunks of the series with fingerprint fp by time.
+// Bounds are inclusive milliseconds.
+type ChunkFilter interface {
+	// Overlaps reports whether some chunk within [minT, maxT] may be included.
+	Overlaps(fp uint64, minT, maxT int64) bool
+	// Covers reports whether every chunk within [minT, maxT] is included.
+	Covers(fp uint64, minT, maxT int64) bool
+}
+
+// filterIncludes reports whether filter includes a chunk of the series with
+// fingerprint fp. A nil filter includes every chunk.
+func filterIncludes(filter ChunkFilter, fp uint64, minT, maxT int64) bool {
+	return filter == nil || filter.Overlaps(fp, minT, maxT)
+}
+
 type ChunkStats struct {
 	Chunks, KB, Entries uint64
 }
@@ -275,4 +294,12 @@ func (cs *ChunkStats) AddChunk(chk *ChunkMeta, from, through int64) {
 	kb := uint32(float64(chk.KB) * factor)
 	entries := uint32(float64(chk.Entries) * factor)
 	cs.addRaw(1, kb, entries)
+}
+
+// Stats returns the number, KB and lines of the chunk entries in c.
+func (c ChunkMetas) Stats() (s ChunkStats) {
+	for _, chk := range c {
+		s.addRaw(1, chk.KB, chk.Entries)
+	}
+	return s
 }

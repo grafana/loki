@@ -217,6 +217,13 @@ func (d *queryData) recordEstimatedQueryBytes(req *logproto.IndexStatsRequest, r
 	d.estimatedQueryBytes = sumIndexStatsBytes(d.indexStatsRanges)
 }
 
+// RecordEstimatedQueryBytes records bytes as the index stats for req on the
+// query in ctx, for a caller that knows them without sending req.
+func RecordEstimatedQueryBytes(ctx context.Context, req *logproto.IndexStatsRequest, bytes uint64) {
+	data, _ := ctx.Value(ctxKey).(*queryData)
+	data.recordEstimatedQueryBytes(req, bytes)
+}
+
 func IndexStatsContextCollectorMiddleware() queryrangebase.Middleware {
 	return queryrangebase.MiddlewareFunc(func(next queryrangebase.Handler) queryrangebase.Handler {
 		return queryrangebase.HandlerFunc(func(ctx context.Context, req queryrangebase.Request) (queryrangebase.Response, error) {

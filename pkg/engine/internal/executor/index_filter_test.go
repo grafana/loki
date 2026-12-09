@@ -33,7 +33,14 @@ var filterSourceLayout = streams.NewLayout(streams.DefaultShardLayout(), []strin
 // postings into several sections.
 func buildFilterSourceIndex(t *testing.T, bucket objstore.Bucket, path string, postingsSectionSize int, objectsByTenant map[string][]string) {
 	t.Helper()
-	objBuilder := dataobj.NewBuilder(nil)
+	buildFilterSourceIndexWithOptions(t, bucket, path, postingsSectionSize, objectsByTenant, nil)
+}
+
+// buildFilterSourceIndexWithOptions is buildFilterSourceIndex with options for
+// the object builder.
+func buildFilterSourceIndexWithOptions(t *testing.T, bucket objstore.Bucket, path string, postingsSectionSize int, objectsByTenant map[string][]string, opts []dataobj.BuilderOption) {
+	t.Helper()
+	objBuilder := dataobj.NewBuilder(nil, opts...)
 	for tenant, objects := range objectsByTenant {
 		appendFilterPostings(t, objBuilder, tenant, postingsSectionSize, objects, false)
 		var rows []stats.Stat
@@ -109,7 +116,7 @@ func readAllStatsRowsFromBucket(t *testing.T, bucket objstore.Bucket, path strin
 		}
 		statsSec, err := stats.Open(ctx, sec)
 		require.NoError(t, err)
-		reader := stats.NewRowReader(ctx, statsSec)
+		reader := stats.NewRowReader(ctx, statsSec, nil)
 		for reader.Next() {
 			rows = append(rows, reader.At())
 		}
@@ -195,14 +202,14 @@ func TestDoIndexFilter(t *testing.T) {
 		uploadFilterSourceIndex(t, bucket, path, objBuilder)
 	}
 
-	t.Run("keeps the rows of the listed objects from every index object of a run, in key order", func(t *testing.T) {
+	t.Run("keeps the rows of the listed objects from every index object of a run in key order", func(t *testing.T) {
 		bucket := objstore.NewInMemBucket()
 		objects := []string{"logs/a", "logs/b", "logs/c"}
 		runSource(t, bucket, "indexes/run/z", "zone", objects, []string{"logs/b", "logs/c"})
 		runSource(t, bucket, "indexes/run/a", "app", objects, []string{"logs/a"})
 
 		artifact, err := oneArtifact(t)(newTestExecutorContext(t, bucket).doIndexFilter(ctx, &physical.IndexFilter{
-			NodeID: ulid.Make(), Tenant: "acme", SourceIndexPaths: []string{"indexes/run/z", "indexes/run/a"},
+			NodeID: ulid.Make(), Tenant: "acme", SourceIndexPaths: []string{"indexes/run/a", "indexes/run/z"}, SourcesInKeyOrder: true,
 			ObjectPaths: []string{"logs/a", "logs/c"},
 		}))
 		require.NoError(t, err)
@@ -219,6 +226,35 @@ func TestDoIndexFilter(t *testing.T) {
 		require.Equal(t, []string{"logs/a", "logs/c"}, statsPaths)
 	})
 
+	t.Run("merges the index objects of the run in any order when the plan does not say they are in key order", func(t *testing.T) {
+		bucket := objstore.NewInMemBucket()
+		objects := []string{"logs/a", "logs/b"}
+		runSource(t, bucket, "indexes/run/z", "zone", objects, []string{"logs/b"})
+		runSource(t, bucket, "indexes/run/a", "app", objects, []string{"logs/a"})
+
+		artifact, err := oneArtifact(t)(newTestExecutorContext(t, bucket).doIndexFilter(ctx, &physical.IndexFilter{
+			NodeID: ulid.Make(), Tenant: "acme", SourceIndexPaths: []string{"indexes/run/z", "indexes/run/a"},
+			ObjectPaths: []string{"logs/a"},
+		}))
+		require.NoError(t, err)
+		rows := readAllPostingsRowsFromBucket(ctx, t, bucket, artifact.Path)
+		require.Len(t, rows, 2)
+		require.True(t, slices.IsSortedFunc(rows, postings.CompareRows))
+	})
+
+	t.Run("returns an error when the index objects of the run are not in key order", func(t *testing.T) {
+		bucket := objstore.NewInMemBucket()
+		objects := []string{"logs/a", "logs/b"}
+		runSource(t, bucket, "indexes/run/z", "zone", objects, []string{"logs/b"})
+		runSource(t, bucket, "indexes/run/a", "app", objects, []string{"logs/a"})
+
+		_, err := newTestExecutorContext(t, bucket).doIndexFilter(ctx, &physical.IndexFilter{
+			NodeID: ulid.Make(), Tenant: "acme", SourceIndexPaths: []string{"indexes/run/z", "indexes/run/a"}, SourcesInKeyOrder: true,
+			ObjectPaths: []string{"logs/a"},
+		})
+		require.ErrorContains(t, err, `a row of section 1/2 of the sequence, of object "indexes/run/a", sorts below the row before it, of object "indexes/run/z"`)
+	})
+
 	t.Run("reports the posting key bounds of the kept postings rows only", func(t *testing.T) {
 		bucket := objstore.NewInMemBucket()
 		objects := []string{"logs/a", "logs/b", "logs/c"}
@@ -226,7 +262,7 @@ func TestDoIndexFilter(t *testing.T) {
 		runSource(t, bucket, "indexes/run/a", "app", objects, []string{"logs/a"})
 
 		artifact, err := oneArtifact(t)(newTestExecutorContext(t, bucket).doIndexFilter(ctx, &physical.IndexFilter{
-			NodeID: ulid.Make(), Tenant: "acme", SourceIndexPaths: []string{"indexes/run/z", "indexes/run/a"},
+			NodeID: ulid.Make(), Tenant: "acme", SourceIndexPaths: []string{"indexes/run/a", "indexes/run/z"}, SourcesInKeyOrder: true,
 			ObjectPaths: []string{"logs/a", "logs/b"},
 		}))
 		require.NoError(t, err)
@@ -269,7 +305,7 @@ func TestDoIndexFilter(t *testing.T) {
 		runSource(t, bucket, "indexes/run/z", "zone", objects, []string{"logs/a"})
 
 		_, err := newTestExecutorContext(t, bucket).doIndexFilter(ctx, &physical.IndexFilter{
-			NodeID: ulid.Make(), Tenant: "acme", SourceIndexPaths: []string{"indexes/run/a", "indexes/run/z"},
+			NodeID: ulid.Make(), Tenant: "acme", SourceIndexPaths: []string{"indexes/run/a", "indexes/run/z"}, SourcesInKeyOrder: true,
 			ObjectPaths: []string{"logs/b"},
 		})
 		require.ErrorContains(t, err, "no stats rows for object \"logs/b\"")
@@ -485,7 +521,7 @@ func TestDoIndexFilter(t *testing.T) {
 			NodeID: ulid.Make(), Tenant: "acme", SourceIndexPaths: []string{sourcePath},
 			ObjectPaths: []string{"logs/a"},
 		})
-		require.EqualError(t, err, `filtering source index "indexes/source": unknown section "github.com/grafana/loki/indexpointers@v2"`)
+		require.EqualError(t, err, `filtering source index "indexes/source": unknown section "github.com/grafana/loki/indexpointers@v4"`)
 	})
 
 	t.Run("does not copy rows of other tenants", func(t *testing.T) {
@@ -637,5 +673,54 @@ func TestExecuteIndexFilter(t *testing.T) {
 		wantPath, err := v2.CompactedIndexPath("acme", uploaded)
 		require.NoError(t, err)
 		require.Equal(t, wantPath, artifact.Path)
+	})
+
+	t.Run("records level 1 when the source index records no level", func(t *testing.T) {
+		ctx := context.Background()
+		bucket := objstore.NewInMemBucket()
+		buildFilterSourceIndex(t, bucket, "indexes/source", 1<<20, map[string][]string{"acme": {"logs/a", "logs/b"}})
+
+		pipeline := newTestExecutorContext(t, bucket).executeIndexFilter(&physical.IndexFilter{
+			NodeID: ulid.Make(), Tenant: "acme", SourceIndexPaths: []string{"indexes/source"},
+			ObjectPaths: []string{"logs/a"},
+		})
+		reader := TranslateEOF(pipeline)
+		defer reader.Close()
+		require.NoError(t, reader.Open(ctx))
+		rec, err := reader.Read(ctx)
+		require.NoError(t, err)
+		artifact, err := oneArtifact(t)(v2.DecodeResultArtifacts(rec))
+		require.NoError(t, err)
+
+		obj, err := dataobj.FromBucket(ctx, bucket, artifact.Path, 0)
+		require.NoError(t, err)
+		got, ok := obj.SizeLeveledCompaction()
+		require.True(t, ok)
+		require.Equal(t, dataobj.SizeLeveledCompaction{Level: 1}, got)
+	})
+
+	t.Run("records the level of the source index in the file metadata of the uploaded index", func(t *testing.T) {
+		ctx := context.Background()
+		bucket := objstore.NewInMemBucket()
+		buildFilterSourceIndexWithOptions(t, bucket, "indexes/source", 1<<20, map[string][]string{"acme": {"logs/a", "logs/b"}},
+			[]dataobj.BuilderOption{dataobj.WithSizeLeveledCompaction(dataobj.SizeLeveledCompaction{Level: 2})})
+
+		pipeline := newTestExecutorContext(t, bucket).executeIndexFilter(&physical.IndexFilter{
+			NodeID: ulid.Make(), Tenant: "acme", SourceIndexPaths: []string{"indexes/source"},
+			ObjectPaths: []string{"logs/a"},
+		})
+		reader := TranslateEOF(pipeline)
+		defer reader.Close()
+		require.NoError(t, reader.Open(ctx))
+		rec, err := reader.Read(ctx)
+		require.NoError(t, err)
+		artifact, err := oneArtifact(t)(v2.DecodeResultArtifacts(rec))
+		require.NoError(t, err)
+
+		obj, err := dataobj.FromBucket(ctx, bucket, artifact.Path, 0)
+		require.NoError(t, err)
+		got, ok := obj.SizeLeveledCompaction()
+		require.True(t, ok)
+		require.Equal(t, dataobj.SizeLeveledCompaction{Level: 2}, got)
 	})
 }
