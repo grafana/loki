@@ -325,11 +325,15 @@ func (c *Config) Validate() error {
 		errs = append(errs, errors.Wrap(err, "CONFIG ERROR: invalid limits_config config"))
 	}
 	if c.IngestLimits.Enabled {
-		if err := c.IngestLimits.Validate(); err != nil {
-			errs = append(errs, errors.Wrap(err, "CONFIG ERROR: invalid ingest_limits config"))
+		if c.isTarget(IngestLimits) || c.isTarget(All) {
+			if err := c.IngestLimits.Validate(); err != nil {
+				errs = append(errs, errors.Wrap(err, "CONFIG ERROR: invalid ingest_limits config"))
+			}
 		}
-		if err := c.IngestLimitsFrontend.Validate(); err != nil {
-			errs = append(errs, errors.Wrap(err, "CONFIG ERROR: invalid ingest_limits_frontend config"))
+		if c.isTarget(IngestLimitsFrontend) || c.isTarget(All) {
+			if err := c.IngestLimitsFrontend.Validate(); err != nil {
+				errs = append(errs, errors.Wrap(err, "CONFIG ERROR: invalid ingest_limits_frontend config"))
+			}
 		}
 	}
 	if (c.LimitsConfig.DelegateStreamLimits || c.Ingester.DelegateStreamLimits) && !c.IngestLimits.Enabled {

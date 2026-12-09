@@ -24,6 +24,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	internalserver "github.com/grafana/loki/v3/pkg/server"
+	"github.com/grafana/loki/v3/pkg/storage/config"
 )
 
 func TestFlagDefaults(t *testing.T) {
@@ -405,6 +406,38 @@ func TestNoAuthTenantValidation(t *testing.T) {
 				require.Contains(t, err.Error(), "no_auth_tenant")
 			} else {
 				require.NoError(t, err)
+			}
+		})
+	}
+}
+
+func TestIngestLimitsValidationIsTargetScoped(t *testing.T) {
+	tests := []struct {
+		name    string
+		target  []string
+		wantErr bool
+	}{
+		{name: "ingest-limits target", target: []string{IngestLimits}, wantErr: true},
+		{name: "all target", target: []string{All}, wantErr: true},
+		{name: "unrelated target", target: []string{Querier}, wantErr: false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := Config{}
+			f := flag.NewFlagSet("test", flag.PanicOnError)
+			cfg.RegisterFlags(f)
+			cfg.Target = tt.target
+			cfg.SchemaConfig.Configs = []config.PeriodConfig{{Schema: "v13"}}
+			// Enabled with an empty topic makes the ingest limits config invalid.
+			cfg.IngestLimits.Enabled = true
+			cfg.IngestLimits.Topic = ""
+
+			err := cfg.Validate()
+			if tt.wantErr {
+				require.ErrorContains(t, err, "invalid ingest_limits config")
+			} else if err != nil {
+				require.NotContains(t, err.Error(), "invalid ingest_limits config")
 			}
 		})
 	}
