@@ -32,6 +32,8 @@ type RangeStreamingAgg interface {
 // To fetch the current vector use `At` with a `BatchRangeVectorAggregator` or `RangeStreamingAgg`.
 type RangeVectorIterator interface {
 	Next() bool
+	// At returns the timestamp and the result of the step Next last advanced to. The result is valid
+	// until the next call to Next or At, which may overwrite it; Close does not invalidate it.
 	At() (int64, StepResult)
 	Close() error
 	Error() error
