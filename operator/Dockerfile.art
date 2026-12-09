@@ -30,4 +30,4 @@ LABEL com.redhat.component="loki-operator-container" \
       url="https://catalog.redhat.com/en/software/containers/openshift-logging/loki-rhel9-operator/64479927e1820602a81cdf13" \
       vendor="Red Hat, Inc." \
       version_minor="v6.6" \
-      version="6.6.3"
+      version="6.6.4"

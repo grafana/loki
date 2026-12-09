@@ -2,4 +2,4 @@
 packageName: loki-operator
 channels:
 - name: stable-6.6
-  currentCSV: loki-operator.v6.6.3
+  currentCSV: loki-operator.v6.6.4

@@ -4,6 +4,6 @@ updates:
 - file: "openshift/manifests/loki-operator.clusterserviceversion.yaml"
   update_list:
   - search: "0.1.0"
-    replace: "6.6.3"
+    replace: "6.6.4"
   - search: "olm.skipRange: '>=6.0.0-0 <6.2.0'"
-    replace: "olm.skipRange: '>=6.2.0-0 <6.6.3'"
+    replace: "olm.skipRange: '>=6.2.0-0 <6.6.4'"
