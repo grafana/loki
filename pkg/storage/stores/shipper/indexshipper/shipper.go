@@ -149,9 +149,7 @@ func (cfg *Config) RegisterFlagsWithPrefix(prefix string, f *flag.FlagSet) {
 	f.StringVar((*string)(&cfg.IndexReaderMode), prefix+"shipper.index-reader-mode", string(DefaultIndexReaderMode),
 		"Experimental. Implementation used to read TSDB index files off disk. Supported values: mmap (memory-map the file, the historical default) or stream (experimental, not yet fully implemented).")
 	f.IntVar(&cfg.StreamingIndexSeriesReadWorkers, prefix+"shipper.streaming-index-series-read-workers", 1,
-		"Experimental. Maximum number of series-read workers per chunk-ref scan in stream mode. "+
-			"Each scan gets one worker. Concurrent scans share a pool of extra workers equal to this setting minus one. "+
-			"Set to 1 for serial scans.")
+		"Experimental. Maximum workers per chunk-ref scan in stream mode. Set to 1 for serial scans.")
 }
 
 // InitSeriesReadWorkerSlots initializes the budget before splitting the config into schema periods.
