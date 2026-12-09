@@ -14,7 +14,7 @@ func TestChunkMtxReleasedOnPanic(t *testing.T) {
 	ctx := context.Background()
 	streamLabels := `{host="agent"}`
 
-	newPanickingInstance := func(t *testing.T) (*instance, *stream) {
+	newPanickingInstance := func(t *testing.T, middleNil bool) (*instance, *stream) {
 		t.Helper()
 		inst := newEmptyInstance(t)
 		err := inst.Push(ctx, &logproto.PushRequest{
@@ -37,13 +37,20 @@ func TestChunkMtxReleasedOnPanic(t *testing.T) {
 		require.NotNil(t, target)
 
 		target.chunkMtx.Lock()
-		target.chunks = append(target.chunks, &chunkDesc{chunk: nil})
+		if middleNil {
+			// Keep first and last chunks valid so stream.Bounds() in shouldConsiderStream
+			// succeeds, then panic inside the locked loop in GetStats / GetVolume.
+			realChunk := target.chunks[0]
+			target.chunks = []*chunkDesc{realChunk, {chunk: nil}, realChunk}
+		} else {
+			target.chunks = append(target.chunks, &chunkDesc{chunk: nil})
+		}
 		target.chunkMtx.Unlock()
 		return inst, target
 	}
 
 	t.Run("PushWithTimestamp", func(t *testing.T) {
-		inst, s := newPanickingInstance(t)
+		inst, s := newPanickingInstance(t, false)
 		var recovered any
 		func() {
 			defer func() {
@@ -66,7 +73,7 @@ func TestChunkMtxReleasedOnPanic(t *testing.T) {
 	})
 
 	t.Run("GetStats", func(t *testing.T) {
-		inst, s := newPanickingInstance(t)
+		inst, s := newPanickingInstance(t, true)
 		var recovered any
 		func() {
 			defer func() {
@@ -84,7 +91,7 @@ func TestChunkMtxReleasedOnPanic(t *testing.T) {
 	})
 
 	t.Run("GetVolume", func(t *testing.T) {
-		inst, s := newPanickingInstance(t)
+		inst, s := newPanickingInstance(t, true)
 		var recovered any
 		func() {
 			defer func() {
