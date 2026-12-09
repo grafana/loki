@@ -69,12 +69,16 @@ func TenantObjectKey(directory, tenantID string, r io.Reader, prefixSize int) (s
 //
 // TenantKey hashes every byte of o, so its cost grows with the size of o. The caller reads o a
 // second time to upload it.
-func (o *Object) TenantKey(ctx context.Context, directory, tenantID string, prefixSize int) (string, error) {
+func (o *Object) TenantKey(ctx context.Context, directory, tenantID string, prefixSize int) (key string, err error) {
 	reader, err := o.Reader(ctx)
 	if err != nil {
 		return "", err
 	}
-	defer reader.Close()
+	defer func() {
+		if closeErr := reader.Close(); closeErr != nil {
+			key, err = "", errors.Join(err, closeErr)
+		}
+	}()
 
 	return TenantObjectKey(directory, tenantID, reader, prefixSize)
 }

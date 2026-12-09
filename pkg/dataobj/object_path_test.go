@@ -1,6 +1,9 @@
 package dataobj
 
 import (
+	"context"
+	"errors"
+	"io"
 	"path"
 	"strings"
 	"testing"
@@ -67,4 +70,67 @@ func TestTenantObjectKey(t *testing.T) {
 			require.Empty(t, key)
 		})
 	}
+}
+
+type closeErrReader struct {
+	io.Reader
+	closeErr error
+}
+
+func (r closeErrReader) Close() error { return r.closeErr }
+
+type fakeReadRangeReader struct {
+	rangeReader
+	read func() (io.ReadCloser, error)
+}
+
+func (r fakeReadRangeReader) Read(context.Context) (io.ReadCloser, error) { return r.read() }
+
+func TestObject_TenantKey(t *testing.T) {
+	const content = "hello"
+	objectOf := func(read func() (io.ReadCloser, error)) *Object {
+		return &Object{rr: fakeReadRangeReader{read: read}}
+	}
+
+	t.Run("returns the key of the bytes of the object", func(t *testing.T) {
+		obj := objectOf(func() (io.ReadCloser, error) {
+			return closeErrReader{Reader: strings.NewReader(content)}, nil
+		})
+
+		key, err := obj.TenantKey(t.Context(), ObjectsDirectory, "acme", 2)
+		require.NoError(t, err)
+		want, err := TenantObjectKey(ObjectsDirectory, "acme", strings.NewReader(content), 2)
+		require.NoError(t, err)
+		require.Equal(t, want, key)
+	})
+
+	t.Run("returns an error when closing the reader fails", func(t *testing.T) {
+		closeErr := errors.New("close failed")
+		obj := objectOf(func() (io.ReadCloser, error) {
+			return closeErrReader{Reader: strings.NewReader(content), closeErr: closeErr}, nil
+		})
+
+		key, err := obj.TenantKey(t.Context(), ObjectsDirectory, "acme", 2)
+		require.ErrorIs(t, err, closeErr)
+		require.Empty(t, key)
+	})
+
+	t.Run("returns both errors when the key and closing the reader fail", func(t *testing.T) {
+		closeErr := errors.New("close failed")
+		obj := objectOf(func() (io.ReadCloser, error) {
+			return closeErrReader{Reader: strings.NewReader(content), closeErr: closeErr}, nil
+		})
+
+		_, err := obj.TenantKey(t.Context(), ObjectsDirectory, "a/b", 2)
+		require.ErrorIs(t, err, closeErr)
+		require.ErrorContains(t, err, "invalid tenant")
+	})
+
+	t.Run("returns an error when opening the reader fails", func(t *testing.T) {
+		openErr := errors.New("open failed")
+		obj := objectOf(func() (io.ReadCloser, error) { return nil, openErr })
+
+		_, err := obj.TenantKey(t.Context(), ObjectsDirectory, "acme", 2)
+		require.ErrorIs(t, err, openErr)
+	})
 }

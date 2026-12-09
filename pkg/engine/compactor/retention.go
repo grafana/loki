@@ -97,9 +97,9 @@ func (s *retentionScheduler) supervisor(pollInterval time.Duration) *tenantsSupe
 // discover returns the tenants with objects or with a ToC in the current or the
 // previous window.
 //
-// The objects find a tenant that stopped writing data, so its last
-// ToCs still expire. The recent ToCs find a new tenant before its first
-// compaction, so its task starts before its oldest ToC expires. The previous
+// The tenant directories find a tenant that stopped writing data, so its last
+// ToCs still expire. The recent ToCs find a tenant whose objects are all
+// outside tenant directories, where older builders wrote them. The previous
 // window covers the time after a window boundary, when the current window
 // has no ToCs yet.
 func (s *retentionScheduler) discover(ctx context.Context) (map[string]struct{}, error) {
@@ -121,9 +121,8 @@ func (s *retentionScheduler) discover(ctx context.Context) (map[string]struct{},
 }
 
 // enabledFor returns the retention period of tenant, and reports whether the
-// retention task runs for tenant. The task needs compaction, because only
-// compaction keeps the tenant in discover after it stops writing data. It
-// also needs a positive retention period.
+// retention task runs for tenant. The task needs retention and compaction to be
+// on for the tenant, and a positive retention period.
 func (s *retentionScheduler) enabledFor(tenant string) (time.Duration, bool) {
 	if !s.limits.DataObjRetentionEnabled(tenant) || !s.limits.CompactionEnabled(tenant) {
 		return 0, false

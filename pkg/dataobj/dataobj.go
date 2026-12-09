@@ -78,6 +78,7 @@ import (
 	"fmt"
 	"io"
 	"reflect"
+	"strings"
 
 	"github.com/go-kit/log"
 	"github.com/thanos-io/objstore"
@@ -197,12 +198,23 @@ func FromBucket(ctx context.Context, bucket objstore.BucketReader, path string, 
 	}
 
 	opened := StatObjectsOpenedUncompacted
-	if sizeLeveled, ok := obj.SizeLeveledCompaction(); ok && sizeLeveled.Level > 0 {
+	if isCompacted(obj, path) {
 		opened = StatObjectsOpenedCompacted
 	}
 	xcap.RegionFromContext(ctx).Record(opened.Observe(1))
 
 	return obj, nil
+}
+
+// isCompacted reports whether the object at path counts as compacted. The compaction in the file
+// metadata decides. An object without one comes from an older version. Of those, only the
+// compactor wrote into a tenant directory, so the key decides.
+func isCompacted(obj *Object, path string) bool {
+	if sizeLeveled, ok := obj.SizeLeveledCompaction(); ok {
+		return sizeLeveled.Level > 0
+	}
+	_, rest, found := strings.Cut(path, "/")
+	return found && strings.HasPrefix(rest, tenantsDirectory)
 }
 
 // FromReadSeeker opens an Object from the given ReaderAt. The size argument

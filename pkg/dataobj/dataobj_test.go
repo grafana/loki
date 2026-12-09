@@ -2,6 +2,7 @@ package dataobj_test
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/binary"
 	"errors"
@@ -46,19 +47,23 @@ func TestFromBucket(t *testing.T) {
 	level0 := dataobj.WithSizeLeveledCompaction(dataobj.Uncompacted)
 
 	for name, tc := range map[string]struct {
+		key                          string
 		opts                         []dataobj.BuilderOption
 		wantCompacted, wantUncompact int64
 	}{
-		"counts an object that records a compaction as compacted": {opts: []dataobj.BuilderOption{compacted}, wantCompacted: 1},
-		"counts an object that records level 0 as uncompacted":    {opts: []dataobj.BuilderOption{level0}, wantUncompact: 1},
-		"counts an object without a compaction as uncompacted":    {wantUncompact: 1},
+		"counts an object that records a compaction as compacted":                         {opts: []dataobj.BuilderOption{compacted}, wantCompacted: 1},
+		"counts an object that records level 0 as uncompacted":                            {opts: []dataobj.BuilderOption{level0}, wantUncompact: 1},
+		"counts an object without a compaction outside a tenant directory as uncompacted": {key: "objects/aa/x", wantUncompact: 1},
+		"counts an object without a compaction in a tenant directory as compacted":        {wantCompacted: 1},
+		"counts an object that records level 0 in a tenant directory as uncompacted":      {opts: []dataobj.BuilderOption{level0}, wantUncompact: 1},
 	} {
 		t.Run(name, func(t *testing.T) {
+			key := cmp.Or(tc.key, "objects/tenants/a/aa/x")
 			bucket := objstore.NewInMemBucket()
-			upload(t, bucket, "objects/tenants/a/aa/x", tc.opts...)
+			upload(t, bucket, key, tc.opts...)
 			ctx, recorded := xcaptest.NewRegion(t)
 
-			_, err := dataobj.FromBucket(ctx, bucket, "objects/tenants/a/aa/x", 0)
+			_, err := dataobj.FromBucket(ctx, bucket, key, 0)
 			require.NoError(t, err)
 
 			require.Equal(t, tc.wantCompacted, recorded(dataobj.StatObjectsOpenedCompacted))
