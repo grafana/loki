@@ -19,6 +19,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/common/model"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/atomic"
 	"google.golang.org/grpc"
 
 	"github.com/grafana/loki/v3/pkg/logline"
@@ -42,11 +43,7 @@ import (
 	"github.com/grafana/loki/v3/pkg/validation"
 )
 
-const (
-	loglineMaxConjunctions = 4
-
-	inflightQueriesTimeout = 10 * time.Second
-)
+const loglineMaxConjunctions = 4
 
 // queryFrontendExecutionStack runs queries through a query-frontend + query-scheduler +
 // querier-worker loop over gRPC.
@@ -55,9 +52,9 @@ type queryFrontendExecutionStack struct {
 	stackName            string
 	queryShardingEnabled bool
 	loglineEnabled       bool
-	limits               logql.Limits
-	runningEval          *runningEvalLimits
-	inflight             inflightQueries
+	limits               execLimits
+	evals                *evalRegistry
+	tenantLimits         *queryFrontendTenantLimits
 	engineOpts           logql.EngineOpts
 	newQuerier           newScriptQuerierFunc
 	handler              http.Handler
@@ -130,12 +127,11 @@ func newQueryFrontendStack(t *testing.T, stackName string, o stackOptions, strea
 		logger       = log.NewNopLogger()
 		ctx          = context.Background()
 		schemaConfig = newQueryFrontendSchemaConfig()
-		runningEval  = newRunningEvalLimits()
-		limits       = newExecLimits(o, streamFirstExecutionEnabled, runningEval)
+		limits       = newExecLimits(o, streamFirstExecutionEnabled, nil)
 		engineOpts   = newEngineOpts(o)
 	)
 
-	s := &queryFrontendExecutionStack{t: t, queryShardingEnabled: o.queryShardingEnabled, loglineEnabled: o.loglineEnabled, stackName: stackName, limits: limits, runningEval: runningEval, engineOpts: engineOpts, newQuerier: newQuerier, dataObjQueryStart: dataObjQueryStart}
+	s := &queryFrontendExecutionStack{t: t, queryShardingEnabled: o.queryShardingEnabled, loglineEnabled: o.loglineEnabled, stackName: stackName, limits: limits, evals: newEvalRegistry(), engineOpts: engineOpts, newQuerier: newQuerier, dataObjQueryStart: dataObjQueryStart}
 
 	var shutdown []func()
 	stop := func() {
@@ -148,10 +144,11 @@ func newQueryFrontendStack(t *testing.T, stackName string, o stackOptions, strea
 		return nil, err
 	}
 
-	overrides, err := newQueryFrontendOverrides(limits, dataObjQueryStart, o.loglineEnabled)
+	overrides, tenantLimits, err := newQueryFrontendOverrides(limits, dataObjQueryStart, o.loglineEnabled)
 	if err != nil {
 		return abort(err)
 	}
+	s.tenantLimits = tenantLimits
 
 	// Start the query-scheduler.
 	schedulerReg := prometheus.NewRegistry()
@@ -302,10 +299,9 @@ func (s *queryFrontendExecutionStack) setStores(stores *scriptStores) {
 }
 
 func (s *queryFrontendExecutionStack) eval(cmd evalCmd) (logqlmodel.Result, error) {
-	defer s.runningEval.set(cmd.limits)()
-	// A cancelled eval can return before its querier work ends. Wait for that work before the
-	// limits clear, so it can't read the limits of the next eval.
-	defer s.waitForInflightQueries()
+	defer s.tenantLimits.set(cmd.limits)()
+	evalTag, release := s.evals.register(cmd.limits)
+	defer release()
 
 	var lokiReq queryrangebase.Request
 	if cmd.mode == evalInstant {
@@ -330,7 +326,9 @@ func (s *queryFrontendExecutionStack) eval(cmd evalCmd) (logqlmodel.Result, erro
 
 	baseCtx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
-	userCtx := user.InjectOrgID(baseCtx, tenant)
+	// The harness calls the handler directly, so it sets the query tag on the context as the HTTP
+	// server's middleware would.
+	userCtx := httpreq.InjectQueryTags(user.InjectOrgID(baseCtx, tenant), evalTag)
 
 	// EncodeRequest only serialises the query string and range into a URL; it never parses, so
 	// even a malformed query reaches the server, where DecodeRequest parses it and surfaces the
@@ -359,19 +357,9 @@ func (s *queryFrontendExecutionStack) eval(cmd evalCmd) (logqlmodel.Result, erro
 	return res, checkDataObjReads(cmd.query, res, s.dataObjQueryStart)
 }
 
-// waitForInflightQueries fails the test when a query of the stack is still running after
-// inflightQueriesTimeout.
-func (s *queryFrontendExecutionStack) waitForInflightQueries() {
-	if !s.inflight.wait(inflightQueriesTimeout) {
-		s.t.Errorf("%s: a query was still running %s after its eval ended", s.stackName, inflightQueriesTimeout)
-	}
-}
-
 // queryHandler creates and returns a query handler function.
 func (s *queryFrontendExecutionStack) queryHandler(logger log.Logger) queryrangebase.HandlerFunc {
 	return func(ctx context.Context, req queryrangebase.Request) (queryrangebase.Response, error) {
-		defer s.inflight.begin()()
-
 		if _, ok := req.(*logproto.IndexStatsRequest); ok {
 			return &queryrange.IndexStatsResponse{
 				// Answer index-stats probes with a synthetic byte count that – in conjunction with
@@ -403,7 +391,11 @@ func (s *queryFrontendExecutionStack) queryHandler(logger log.Logger) queryrange
 			return &queryrange.LoglineIndexResponse{Response: res}, nil
 		}
 
-		engine := logql.NewEngine(s.engineOpts, q, s.limits, logger)
+		eval, err := s.evals.lookup(httpreq.ExtractQueryTagsFromContext(ctx))
+		if err != nil {
+			return nil, fmt.Errorf("logqltest: %w", err)
+		}
+		engine := logql.NewEngine(s.engineOpts, q, s.limits.withEval(eval), logger)
 
 		params, err := queryrange.ParamsFromRequest(req)
 		if err != nil {
@@ -429,9 +421,9 @@ var defaultMaxQuerySeries = sync.OnceValue(func() int {
 
 // newQueryFrontendOverrides returns the limits of the query-frontend. They take the series limit and
 // stream-first execution from querierLimits, so the query-frontend and the querier agree. The
-// series limit is read again on every lookup, so it follows a limit the running eval sets. The
-// tenant reads data objects from dataObjQueryStart on. A zero dataObjQueryStart turns them off.
-func newQueryFrontendOverrides(querierLimits logql.Limits, dataObjQueryStart time.Time, loglineEnabled bool) (*validation.Overrides, error) {
+// returned queryFrontendTenantLimits changes the series limit for one eval. The tenant reads data
+// objects from dataObjQueryStart on. A zero dataObjQueryStart turns them off.
+func newQueryFrontendOverrides(querierLimits logql.Limits, dataObjQueryStart time.Time, loglineEnabled bool) (*validation.Overrides, *queryFrontendTenantLimits, error) {
 	var limits validation.Limits
 	flagext.DefaultValues(&limits)
 
@@ -447,10 +439,10 @@ func newQueryFrontendOverrides(querierLimits logql.Limits, dataObjQueryStart tim
 	// Set both bytes-per-shard limits to a low value to deterministically fan out each query into a
 	// handful of shards.
 	if err := limits.TSDBMaxBytesPerShard.Set("1024"); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if err := limits.DataObjMaxBytesPerShard.Set("1024"); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	// Disable split-by-interval. The metric query splitter aligns sub-query boundaries to the
@@ -458,23 +450,43 @@ func newQueryFrontendOverrides(querierLimits logql.Limits, dataObjQueryStart tim
 	_ = limits.QuerySplitDuration.Set("0")
 	_ = limits.InstantMetricQuerySplitDuration.Set("0")
 
-	return validation.NewOverrides(limits, queryFrontendTenantLimits{defaults: limits, querierLimits: querierLimits})
+	tenantLimits := newQueryFrontendTenantLimits(limits)
+	overrides, err := validation.NewOverrides(limits, tenantLimits)
+	return overrides, tenantLimits, err
 }
 
-// queryFrontendTenantLimits are the limits of the query-frontend for the tenant: defaults, with
-// the series limit querierLimits has at the time of the lookup.
+// queryFrontendTenantLimits are the limits of the query-frontend for the tenant: base, or, while an
+// eval sets its own series limit, base with that limit.
 type queryFrontendTenantLimits struct {
-	defaults      validation.Limits
-	querierLimits logql.Limits
+	base *validation.Limits
+	eval atomic.Pointer[validation.Limits]
 }
 
-func (l queryFrontendTenantLimits) TenantLimits(userID string) *validation.Limits {
-	limits := l.defaults
-	limits.MaxQuerySeries = l.querierLimits.MaxQuerySeries(userID)
-	return &limits
+// newQueryFrontendTenantLimits returns the tenant limits of the query-frontend, with base as they
+// are when no eval sets a limit.
+func newQueryFrontendTenantLimits(base validation.Limits) *queryFrontendTenantLimits {
+	return &queryFrontendTenantLimits{base: &base}
 }
 
-func (l queryFrontendTenantLimits) AllByUserID() map[string]*validation.Limits {
+// set makes the series limit of eval the tenant's series limit, when eval sets one, and returns the
+// function that restores the base limits once the eval ends.
+func (l *queryFrontendTenantLimits) set(eval evalLimits) (reset func()) {
+	if eval.maxQuerySeries > 0 {
+		limits := *l.base
+		limits.MaxQuerySeries = eval.maxQuerySeries
+		l.eval.Store(&limits)
+	}
+	return func() { l.eval.Store(nil) }
+}
+
+func (l *queryFrontendTenantLimits) TenantLimits(string) *validation.Limits {
+	if limits := l.eval.Load(); limits != nil {
+		return limits
+	}
+	return l.base
+}
+
+func (l *queryFrontendTenantLimits) AllByUserID() map[string]*validation.Limits {
 	return map[string]*validation.Limits{tenant: l.TenantLimits(tenant)}
 }
 
