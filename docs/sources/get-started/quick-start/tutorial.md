@@ -433,6 +433,11 @@ pattern_ingester:
 ruler:
   enable_alertmanager_discovery: true
   enable_api: true
+
+ruler_storage:
+  backend: filesystem
+  filesystem:
+    dir: /tmp/loki/rules
   
 frontend:
   encoding: protobuf
@@ -453,6 +458,7 @@ To summarize the configuration file:
 * **schema_config**: Defines the schema configuration for Loki. This includes the schema version, the object store, and the index configuration.
 * **pattern_ingester**: Enables pattern ingesters which are used to discover log patterns. Mostly used by Grafana Logs Drilldown.
 * **ruler**: Enables the ruler component of Loki. This is used to create alerts based on log queries.
+* **ruler_storage**: Explicitly configures the ruler's rule storage backend. This is required when both `common.storage.filesystem` and `common.storage.object_store` are configured, because Loki's automatic storage mapping does not propagate ruler settings when `object_store` is present. The `filesystem.dir` points to the same rules directory defined in `common.storage.filesystem.rules_directory`.
 * **frontend**: Defines the encoding format for the frontend. In this case it is set to `protobuf`.
 * **compactor**: Defines the compactor configuration. Used to compact the index and manage chunk retention.
 
