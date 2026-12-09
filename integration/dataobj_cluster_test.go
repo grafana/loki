@@ -18,17 +18,19 @@ import (
 // dataObjCluster is a cluster that writes through Kafka to the chunk store, by an ingester, and to
 // data objects, by a dataobj-builder. It reads through a query-frontend and a querier.
 type dataObjCluster struct {
-	distributor    *cluster.Component
-	ingester       *cluster.Component
-	indexGateway   *cluster.Component
-	querier        *cluster.Component
-	queryFrontend  *cluster.Component
-	queryStartTime string
+	distributor      *cluster.Component
+	ingester         *cluster.Component
+	indexGateway     *cluster.Component
+	metastoreGateway *cluster.Component // nil unless withMetastoreGateway is set
+	querier          *cluster.Component
+	queryFrontend    *cluster.Component
+	queryStartTime   string
 }
 
 type dataObjClusterSettings struct {
 	extraFlags        []string
 	chunksOnlyQuerier bool
+	metastoreGateway  bool
 }
 
 // dataObjClusterOption changes how startDataObjCluster starts the cluster.
@@ -46,6 +48,15 @@ func withExtraFlags(flags ...string) dataObjClusterOption {
 func withChunksOnlyQuerier() dataObjClusterOption {
 	return func(settings *dataObjClusterSettings) {
 		settings.chunksOnlyQuerier = true
+	}
+}
+
+// withMetastoreGateway starts a dataobj-metastore-gateway and makes the querier resolve the sections
+// of index runs via it. The querier then reads no index object itself. The flag of the querier has
+// no effect while the querier does not read data objects.
+func withMetastoreGateway() dataObjClusterOption {
+	return func(settings *dataObjClusterSettings) {
+		settings.metastoreGateway = true
 	}
 }
 
@@ -148,8 +159,24 @@ func startDataObjCluster(t *testing.T, options ...dataObjClusterOption) *dataObj
 	)
 	require.NoError(t, clu.Run())
 
-	// Start querier and query-frontend.
 	queryStartTime := time.Now().Add(-48 * time.Hour).UTC().Format(time.RFC3339)
+
+	// Start the dataobj-metastore-gateway. It joins the ring that the querier reads.
+	var tMetastoreGateway *cluster.Component
+	if settings.metastoreGateway {
+		tMetastoreGateway = clu.AddComponent(
+			"dataobj-metastore-gateway",
+			flags(
+				"-target=dataobj-metastore-gateway",
+				"-dataobj.enabled=true",
+				"-dataobj-metastore.toc-resolver.enabled=false",
+				"-dataobj.metastore-gateway.ring.instance-id=gateway-0",
+			)...,
+		)
+		require.NoError(t, clu.Run())
+	}
+
+	// Start querier and query-frontend.
 	querierFlags := []string{
 		"-target=querier",
 		"-querier.scheduler-address=" + tQueryScheduler.GRPCURL(),
@@ -157,6 +184,9 @@ func startDataObjCluster(t *testing.T, options ...dataObjClusterOption) *dataObj
 		"-querier.stream-first-execution-enabled=true",
 		"-common.compactor-address=" + tCompactor.HTTPURL(),
 		"-tsdb.shipper.index-gateway-client.server-address=" + tIndexGateway.GRPCURL(),
+	}
+	if settings.metastoreGateway {
+		querierFlags = append(querierFlags, "-dataobj-metastore.remote-sections-resolver.enabled=true")
 	}
 	if !settings.chunksOnlyQuerier {
 		querierFlags = append(querierFlags, dataObjReadFlags(queryStartTime)...)
@@ -179,12 +209,13 @@ func startDataObjCluster(t *testing.T, options ...dataObjClusterOption) *dataObj
 	require.NoError(t, clu.Run())
 
 	return &dataObjCluster{
-		distributor:    tDistributor,
-		ingester:       tIngester,
-		indexGateway:   tIndexGateway,
-		querier:        tQuerier,
-		queryFrontend:  tQueryFrontend,
-		queryStartTime: queryStartTime,
+		distributor:      tDistributor,
+		ingester:         tIngester,
+		indexGateway:     tIndexGateway,
+		metastoreGateway: tMetastoreGateway,
+		querier:          tQuerier,
+		queryFrontend:    tQueryFrontend,
+		queryStartTime:   queryStartTime,
 	}
 }
 
