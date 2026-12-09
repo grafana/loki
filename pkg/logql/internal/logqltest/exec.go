@@ -289,12 +289,16 @@ func (l execLimits) withEval(eval evalLimits) execLimits {
 	return l
 }
 
-func (l execLimits) MaxQuerySeries(string) int {
-	eval := l.runningEval.get()
+// currentEval returns the limits of the eval: the pinned ones, else those of the running eval.
+func (l execLimits) currentEval() evalLimits {
 	if l.pinnedEval != nil {
-		eval = *l.pinnedEval
+		return *l.pinnedEval
 	}
-	if v := eval.maxQuerySeries; v > 0 {
+	return l.runningEval.get()
+}
+
+func (l execLimits) MaxQuerySeries(string) int {
+	if v := l.currentEval().maxQuerySeries; v > 0 {
 		return v
 	}
 	if l.maxQuerySeries > 0 {
@@ -303,7 +307,9 @@ func (l execLimits) MaxQuerySeries(string) int {
 	return defaultMaxQuerySeries()
 }
 
-func (execLimits) MaxQueryIntermediateSeries(string) int { return 0 }
+func (l execLimits) MaxQueryIntermediateSeries(string) int {
+	return l.currentEval().maxQueryIntermediateSeries
+}
 
 func (execLimits) MaxQueryRange(context.Context, string) time.Duration { return 0 }
 

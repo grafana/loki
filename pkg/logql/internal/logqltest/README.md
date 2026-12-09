@@ -83,7 +83,8 @@ eval instant at 60s count_over_time({app=~"a|b|c"}[1m])
 ```
 
 - Pairs are `<key>=<value>`, space-separated, all on one line. Every value is a positive integer.
-- Known keys: `max_query_series`.
+- Known keys: `max_query_series` and `max_query_intermediate_series`. Loki doesn't enforce
+  `max_query_intermediate_series` yet, so it can't make a query fail until it does.
 - The limits apply on every stack, in the querier and in the query-frontend, and replace the
   stack's own limit for that eval.
 - `limits` must come right before its `eval`. An unknown or repeated key, a second `limits`

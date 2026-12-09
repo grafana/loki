@@ -245,9 +245,20 @@ func TestParseEval_SelectDirection(t *testing.T) {
 }
 
 func TestParseLimits_ShouldReadEachKnownLimit(t *testing.T) {
-	limits, err := parseLimits(`limits max_query_series=5`)
-	require.NoError(t, err)
-	require.Equal(t, evalLimits{maxQuerySeries: 5}, limits)
+	for name, tc := range map[string]struct {
+		line string
+		want evalLimits
+	}{
+		"max_query_series":              {line: `limits max_query_series=5`, want: evalLimits{maxQuerySeries: 5}},
+		"max_query_intermediate_series": {line: `limits max_query_intermediate_series=6`, want: evalLimits{maxQueryIntermediateSeries: 6}},
+		"both, in either order":         {line: `limits max_query_intermediate_series=6 max_query_series=5`, want: evalLimits{maxQuerySeries: 5, maxQueryIntermediateSeries: 6}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			limits, err := parseLimits(tc.line)
+			require.NoError(t, err)
+			require.Equal(t, tc.want, limits)
+		})
+	}
 }
 
 func TestParseLimits_ShouldRejectAMalformedDirective(t *testing.T) {
@@ -259,6 +270,8 @@ func TestParseLimits_ShouldRejectAMalformedDirective(t *testing.T) {
 		"unknown key":                  {line: `limits max_query_serie=5`, wantErr: `unknown limit "max_query_serie"`},
 		"unknown key with a bad value": {line: `limits nope=x`, wantErr: `unknown limit "nope"`},
 		"repeated key":                 {line: `limits max_query_series=5 max_query_series=6`, wantErr: "duplicate limit"},
+		"repeated intermediate key":    {line: `limits max_query_intermediate_series=5 max_query_intermediate_series=6`, wantErr: "duplicate limit"},
+		"zero intermediate":            {line: `limits max_query_intermediate_series=0`, wantErr: "must be a positive integer"},
 		"no value":                     {line: `limits max_query_series`, wantErr: "expected <key>=<value>"},
 		"no key":                       {line: `limits =5`, wantErr: "expected <key>=<value>"},
 		"empty value":                  {line: `limits max_query_series=`, wantErr: "must be a positive integer"},

@@ -428,6 +428,7 @@ func newQueryFrontendOverrides(querierLimits logql.Limits, dataObjQueryStart tim
 	flagext.DefaultValues(&limits)
 
 	limits.MaxQuerySeries = querierLimits.MaxQuerySeries(tenant)
+	limits.MaxQueryIntermediateSeries = querierLimits.MaxQueryIntermediateSeries(tenant)
 	limits.StreamFirstExecutionEnabled = querierLimits.StreamFirstExecutionEnabled(tenant)
 	limits.DataObjQueryStartTime = flagext.Time(dataObjQueryStart)
 	if loglineEnabled {
@@ -468,12 +469,18 @@ func newQueryFrontendTenantLimits(base validation.Limits) *queryFrontendTenantLi
 	return &queryFrontendTenantLimits{base: &base}
 }
 
-// set makes the series limit of eval the tenant's series limit, when eval sets one, and returns the
-// function that restores the base limits once the eval ends.
+// set makes the series limits that eval sets the tenant's series limits, and returns the function
+// that restores the base limits once the eval ends. An eval that sets no limit leaves the base
+// limits as they are.
 func (l *queryFrontendTenantLimits) set(eval evalLimits) (reset func()) {
-	if eval.maxQuerySeries > 0 {
+	if eval.maxQuerySeries > 0 || eval.maxQueryIntermediateSeries > 0 {
 		limits := *l.base
-		limits.MaxQuerySeries = eval.maxQuerySeries
+		if eval.maxQuerySeries > 0 {
+			limits.MaxQuerySeries = eval.maxQuerySeries
+		}
+		if eval.maxQueryIntermediateSeries > 0 {
+			limits.MaxQueryIntermediateSeries = eval.maxQueryIntermediateSeries
+		}
 		l.eval.Store(&limits)
 	}
 	return func() { l.eval.Store(nil) }
