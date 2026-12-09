@@ -14,6 +14,7 @@ import (
 
 	dataobj_uploader "github.com/grafana/loki/v3/pkg/dataobj/uploader"
 	"github.com/grafana/loki/v3/pkg/kafka"
+	"github.com/grafana/loki/v3/pkg/kafkav2"
 )
 
 func TestNew(t *testing.T) {
@@ -129,6 +130,35 @@ func TestService(t *testing.T) {
 	})
 }
 
+func TestService_InitResumeOffset(t *testing.T) {
+	// resume returns the offset that the consumer got, after the service read
+	// lastCommitted from the consumer group and applied minResumeOffset.
+	resume := func(t *testing.T, resumeOffset, minResumeOffset int64) int64 {
+		t.Helper()
+		consumer := &recordingConsumer{fakeSubservice: newFakeSubservice("consumer")}
+		s := newService(consumer, fixedResumeOffsetReader{offset: resumeOffset}, newFakeSubservice("processor"), nil, 0, "test-consumer-group", log.NewNopLogger())
+		s.minResumeOffset = minResumeOffset
+		require.NoError(t, s.initResumeOffset(testContext(t)))
+		return consumer.initialOffset
+	}
+
+	t.Run("starts a normal builder at the offset after its last commit", func(t *testing.T) {
+		require.Equal(t, int64(500), resume(t, 500, -1))
+	})
+
+	t.Run("starts a backfill run at its start offset when the group has no commit", func(t *testing.T) {
+		require.Equal(t, int64(100), resume(t, kafkav2.OffsetStart, 100))
+	})
+
+	t.Run("resumes a backfill run after its last commit", func(t *testing.T) {
+		require.Equal(t, int64(150), resume(t, 150, 100))
+	})
+
+	t.Run("never starts a backfill run below its start offset", func(t *testing.T) {
+		require.Equal(t, int64(100), resume(t, 50, 100))
+	})
+}
+
 func testContext(t *testing.T) context.Context {
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	t.Cleanup(cancel)
@@ -162,6 +192,23 @@ func (f *fakeSubservice) running(ctx context.Context) error {
 
 func (f *fakeSubservice) SetInitialOffset(int64) error {
 	return nil
+}
+
+// recordingConsumer keeps the initial offset that it got.
+type recordingConsumer struct {
+	*fakeSubservice
+	initialOffset int64
+}
+
+func (c *recordingConsumer) SetInitialOffset(offset int64) error {
+	c.initialOffset = offset
+	return nil
+}
+
+type fixedResumeOffsetReader struct{ offset int64 }
+
+func (r fixedResumeOffsetReader) ResumeOffset(context.Context, string, int32) (int64, error) {
+	return r.offset, nil
 }
 
 type fakeResumeOffsetReader struct{}

@@ -44,6 +44,9 @@ type resumeOffsetReader interface {
 
 type Service struct {
 	services.Service
+	// minResumeOffset is the lowest offset that the consumer starts from. It is
+	// the start offset of a backfill run, and -1 for a normal builder.
+	minResumeOffset    int64
 	consumer           partitionConsumer
 	offsetReader       resumeOffsetReader
 	partition          int32
@@ -141,8 +144,20 @@ func New(kafkaCfg kafka.Config, cfg Config, uploaderCfg dataobj_uploader.Config,
 		return nil, fmt.Errorf("failed to create client for data topic: %w", err)
 	}
 
+	// A backfill run commits to its own consumer group and keeps its own ToC
+	// watermark row, so it never changes the state of the normal builder.
+	consumerGroup := builderConsumerGroup
+	tocTopic := cfg.Topic
+	processorOverrides := overrides
+	if cfg.BackfillEnabled() {
+		consumerGroup = backfillConsumerGroup(cfg.BackfillStartOffset)
+		tocTopic = backfillTocTopic(cfg.Topic, cfg.BackfillStartOffset)
+		processorOverrides = newBackfillOverrides(overrides, cfg.BackfillSkipTenants)
+		level.Info(logger).Log("msg", "running a backfill", "partition", partitionID, "start_offset", cfg.BackfillStartOffset, "end_offset", cfg.BackfillEndOffset, "consumer_group", consumerGroup, "toc_watermark_topic", tocTopic, "skip_tenants", len(cfg.BackfillSkipTenants))
+	}
+
 	offsetReader := kafkav2.NewOffsetReader(readerClient, cfg.Topic)
-	committer := kafkav2.NewGroupCommitter(kadm.NewClient(readerClient), cfg.Topic, builderConsumerGroup)
+	committer := kafkav2.NewGroupCommitter(kadm.NewClient(readerClient), cfg.Topic, consumerGroup)
 	records := make(chan *kgo.Record)
 	consumer := kafkav2.NewSinglePartitionConsumer(
 		readerClient,
@@ -207,18 +222,18 @@ func New(kafkaCfg kafka.Config, cfg Config, uploaderCfg dataobj_uploader.Config,
 		committer,
 		indexer,
 		tocWriter,
-		cfg.Topic,
+		tocTopic,
 		partitionID,
 		cfg.FlushConcurrency,
 		logger,
 		reg,
 	)
-	watermarks := newWatermarkCache(cfg.Topic, partitionID, idxBucket, NewWatermarkMetrics(reg))
+	watermarks := newWatermarkCache(tocTopic, partitionID, idxBucket, NewWatermarkMetrics(reg))
 	processor := newProcessor(
 		NewMultiObjectBuilder(builderFactory, int(cfg.LogsobjBuilder.TargetObjectSize), watermarks, retentionOverrides(overrides, retentionEnabled)),
 		records,
 		flushCommitter,
-		overrides,
+		processorOverrides,
 		cfg.IdleFlushTimeout,
 		cfg.MaxBuilderAge,
 		cfg.DroppedRecordsCommitInterval,
@@ -227,9 +242,10 @@ func New(kafkaCfg kafka.Config, cfg Config, uploaderCfg dataobj_uploader.Config,
 	)
 
 	// Partition 0 always has a builder, so its builder reports how many
-	// builders the other partitions need.
+	// builders the other partitions need. A backfill run does not report,
+	// because the normal builder of the partition does.
 	var reporter services.Service
-	if partitionID == 0 {
+	if partitionID == 0 && !cfg.BackfillEnabled() {
 		reporter = newRequiredReplicasReporter(
 			offsetReader,
 			builderConsumerGroup,
@@ -238,7 +254,12 @@ func New(kafkaCfg kafka.Config, cfg Config, uploaderCfg dataobj_uploader.Config,
 			reg,
 		)
 	}
-	return newService(consumer, offsetReader, processor, reporter, partitionID, builderConsumerGroup, logger), nil
+	svc := newService(consumer, offsetReader, processor, reporter, partitionID, consumerGroup, logger)
+	if cfg.BackfillEnabled() {
+		svc.minResumeOffset = cfg.BackfillStartOffset
+		processor.stopAfterOffset(cfg.BackfillEndOffset)
+	}
+	return svc, nil
 }
 
 // newService returns a Service that runs consumer and processor for the
@@ -254,6 +275,7 @@ func newService(
 	logger log.Logger,
 ) *Service {
 	s := &Service{
+		minResumeOffset:    -1,
 		consumer:           consumer,
 		offsetReader:       offsetReader,
 		partition:          partition,
@@ -336,6 +358,10 @@ func (s *Service) initResumeOffset(ctx context.Context) error {
 	for b.Ongoing() {
 		initialOffset, err := s.offsetReader.ResumeOffset(ctx, s.consumerGroup, s.partition)
 		if err == nil {
+			// A backfill run never reads below its range. The group has no commit
+			// before the first flush of the run, and ResumeOffset then returns the
+			// start of the partition.
+			initialOffset = max(initialOffset, s.minResumeOffset)
 			lastErr = s.consumer.SetInitialOffset(initialOffset)
 			break
 		}
