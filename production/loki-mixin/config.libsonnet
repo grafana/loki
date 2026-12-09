@@ -95,7 +95,7 @@
       querier: 'querier.*',
       index_gateway: 'index-gateway',
       bloom_gateway: 'bloom-gateway',
-      ingester: 'partition-ingester.*',
+      ingester: '(partition-)?ingester.*',
       ruler: 'ruler',
     },
   },

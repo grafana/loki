@@ -30,6 +30,12 @@ set `_config.autoscaling_metrics: true` to show HPA replicas and bounds,
 per-trigger desired replicas, and scaler failures. The default mode uses the
 hosted Loki KEDA names.
 
+Both modes require the `kube_horizontalpodautoscaler_*` metrics from
+kube-state-metrics. The per-trigger and failure panels in KEDA mode also
+require `keda_scaler_*` metrics from KEDA. If you already set
+`autoscaling_metrics: true`, these metrics replace the `loki_autoscaler_*`
+metrics previously used by the autoscaling panels.
+
 For a native Kubernetes HPA, set the mode to `hpa` and supply the complete HPA
 name regex for each component you monitor. Use the HPA's rendered
 `metadata.name`, including any Helm fullname override. For example, if Helm
