@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"slices"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -32,10 +33,10 @@ import (
 //     on revoke (otherwise dashboards keep reporting stale lag/bytes series
 //     for partitions we no longer consume).
 //
-//   - onPartitionsRevoked must strip revoked partitions from lastConsumedOffsets
-//     and pendingFlushOffsets so a background flush cannot zombie-commit them.
+//   - onPartitionsRevoked must strip revoked partitions from lastConsumedRecords
+//     and pendingFlushRecords so a background flush cannot zombie-commit them.
 //
-//   - onPartitionsAssigned must clear lastConsumedOffsets for newly-assigned
+//   - onPartitionsAssigned must clear lastConsumedRecords for newly-assigned
 //     partitions so a post-revoke stale re-add cannot rewind after reassign.
 //
 //   - commitOffsets must filter to currently-owned partitions and must NOT
@@ -65,7 +66,7 @@ func newServiceForPartitionCallbackTests(t *testing.T) *Service {
 		},
 		logger:              log.NewNopLogger(),
 		metrics:             NewMetrics(prometheus.NewRegistry()),
-		lastConsumedOffsets: make(map[kafka.PartitionID]kafka.Offset),
+		lastConsumedRecords: make(map[kafka.PartitionID]consumedRecord),
 	}
 	empty := []kafka.PartitionID{}
 	svc.ownedPartitions.Store(&empty)
@@ -154,21 +155,21 @@ func TestOnPartitionsAssigned_ClearsStaleOffsets(t *testing.T) {
 	svc.onPartitionsAssigned(context.Background(), nil, map[string][]int32{
 		testTopic: {0, 1},
 	})
-	svc.lastConsumedOffsets = map[kafka.PartitionID]kafka.Offset{
-		0: 10, 1: 20,
+	svc.lastConsumedRecords = map[kafka.PartitionID]consumedRecord{
+		0: {offset: 10}, 1: {offset: 20},
 	}
 
 	svc.onPartitionsLostOrRevoked(context.Background(), nil, map[string][]int32{
 		testTopic: {1},
 	})
-	require.Equal(t, map[kafka.PartitionID]kafka.Offset{0: 10}, svc.lastConsumedOffsets)
+	require.Equal(t, map[kafka.PartitionID]consumedRecord{0: {offset: 10}}, svc.lastConsumedRecords)
 
 	// Simulate the stale-batch re-add that processRecordBatch can perform
 	// after revoke strips the partition, followed by a builder swap that
 	// moves the stale offset into the in-flight commit set.
-	svc.lastConsumedOffsets[1] = 100
-	svc.pendingFlushOffsets = map[kafka.PartitionID]kafka.Offset{
-		0: 5, 1: 100,
+	svc.lastConsumedRecords[1] = consumedRecord{offset: 100}
+	svc.pendingFlushRecords = map[kafka.PartitionID]consumedRecord{
+		0: {offset: 5}, 1: {offset: 100},
 	}
 
 	// Partition 1 comes back — any pre-existing offset is stale; kgo will
@@ -176,10 +177,10 @@ func TestOnPartitionsAssigned_ClearsStaleOffsets(t *testing.T) {
 	svc.onPartitionsAssigned(context.Background(), nil, map[string][]int32{
 		testTopic: {1},
 	})
-	require.Equal(t, map[kafka.PartitionID]kafka.Offset{0: 10}, svc.lastConsumedOffsets,
-		"newly-assigned partition must drop stale lastConsumedOffsets entry")
-	require.Equal(t, map[kafka.PartitionID]kafka.Offset{0: 5}, svc.pendingFlushOffsets,
-		"newly-assigned partition must drop stale pendingFlushOffsets entry")
+	require.Equal(t, map[kafka.PartitionID]consumedRecord{0: {offset: 10}}, svc.lastConsumedRecords,
+		"newly-assigned partition must drop stale lastConsumedRecords entry")
+	require.Equal(t, map[kafka.PartitionID]consumedRecord{0: {offset: 5}}, svc.pendingFlushRecords,
+		"newly-assigned partition must drop stale pendingFlushRecords entry")
 	require.Equal(t, []kafka.PartitionID{0, 1}, svc.snapshotOwnedPartitions())
 }
 
@@ -193,12 +194,12 @@ func TestOnPartitionsRevoked_StripsPendingCommitSets(t *testing.T) {
 	svc.onPartitionsAssigned(context.Background(), nil, map[string][]int32{
 		testTopic: {0, 1, 2},
 	})
-	svc.lastConsumedOffsets = map[kafka.PartitionID]kafka.Offset{
-		0: 10, 1: 20, 2: 30,
+	svc.lastConsumedRecords = map[kafka.PartitionID]consumedRecord{
+		0: {offset: 10}, 1: {offset: 20}, 2: {offset: 30},
 	}
 	// Simulate an in-flight flush that snapshotted offsets at swap time.
-	svc.pendingFlushOffsets = map[kafka.PartitionID]kafka.Offset{
-		0: 5, 1: 15, 2: 25,
+	svc.pendingFlushRecords = map[kafka.PartitionID]consumedRecord{
+		0: {offset: 5}, 1: {offset: 15}, 2: {offset: 25},
 	}
 
 	svc.onPartitionsLostOrRevoked(context.Background(), nil, map[string][]int32{
@@ -206,17 +207,17 @@ func TestOnPartitionsRevoked_StripsPendingCommitSets(t *testing.T) {
 	})
 
 	require.Equal(t, []kafka.PartitionID{0, 2}, svc.snapshotOwnedPartitions())
-	require.Equal(t, map[kafka.PartitionID]kafka.Offset{0: 10, 2: 30}, svc.lastConsumedOffsets,
-		"revoked partition must be stripped from active lastConsumedOffsets")
-	require.Equal(t, map[kafka.PartitionID]kafka.Offset{0: 5, 2: 25}, svc.pendingFlushOffsets,
+	require.Equal(t, map[kafka.PartitionID]consumedRecord{0: {offset: 10}, 2: {offset: 30}}, svc.lastConsumedRecords,
+		"revoked partition must be stripped from active lastConsumedRecords")
+	require.Equal(t, map[kafka.PartitionID]consumedRecord{0: {offset: 5}, 2: {offset: 25}}, svc.pendingFlushRecords,
 		"revoked partition must be stripped from in-flight flush snapshot")
 
 	// Revoking the rest clears both maps.
 	svc.onPartitionsLostOrRevoked(context.Background(), nil, map[string][]int32{
 		testTopic: {0, 2},
 	})
-	require.Empty(t, svc.lastConsumedOffsets)
-	require.Empty(t, svc.pendingFlushOffsets)
+	require.Empty(t, svc.lastConsumedRecords)
+	require.Empty(t, svc.pendingFlushRecords)
 }
 
 func TestIsMembershipErr(t *testing.T) {
@@ -325,7 +326,7 @@ func TestCommitOffsets_MembershipErrorPropagates(t *testing.T) {
 
 	// Drive the commit directly: a real flush cycle wouldn't be reliable
 	// here because we don't actually have records to consume.
-	err = svc.commitOffsets(ctx, map[kafka.PartitionID]kafka.Offset{0: 42})
+	err = svc.commitOffsets(ctx, map[kafka.PartitionID]consumedRecord{0: {offset: 42}})
 	require.Error(t, err, "membership error must propagate so flush does not log success")
 	require.Contains(t, err.Error(), "offsets NOT committed for partitions")
 	require.Contains(t, err.Error(), "0")
@@ -360,6 +361,7 @@ func TestCommitOffsets_FiltersToOwnedPartitions(t *testing.T) {
 	svc.storeOwnedPartitions([]kafka.PartitionID{0})
 
 	var committed []int32
+	var gotMeta string
 	var injected atomic.Bool
 	cluster.ControlKey(int16(kmsg.OffsetCommit), func(kreq kmsg.Request) (kmsg.Response, error, bool) {
 		if injected.Swap(true) {
@@ -370,6 +372,9 @@ func TestCommitOffsets_FiltersToOwnedPartitions(t *testing.T) {
 		for _, rt := range req.Topics {
 			for _, rp := range rt.Partitions {
 				committed = append(committed, rp.Partition)
+				if rp.Partition == 0 && rp.Metadata != nil {
+					gotMeta = *rp.Metadata
+				}
 			}
 		}
 		resp := req.ResponseKind().(*kmsg.OffsetCommitResponse)
@@ -391,13 +396,15 @@ func TestCommitOffsets_FiltersToOwnedPartitions(t *testing.T) {
 		return resp, nil, true
 	})
 
-	err = svc.commitOffsets(ctx, map[kafka.PartitionID]kafka.Offset{
-		0: 42,
-		1: 99, // revoked / unowned — must not appear in the request
+	recordTime := time.Date(2026, 12, 3, 9, 0, 0, 0, time.UTC)
+	err = svc.commitOffsets(ctx, map[kafka.PartitionID]consumedRecord{
+		0: {offset: 42, timestamp: recordTime},
+		1: {offset: 99}, // revoked / unowned — must not appear in the request
 	})
 	require.NoError(t, err)
 	require.Equal(t, []int32{0}, committed,
 		"CommitOffsetsSync must only include currently-owned partitions")
+	require.Equal(t, strconv.FormatInt(recordTime.UnixNano(), 10), gotMeta)
 }
 
 // blockingUploadBucket wraps a bucket and blocks the first Upload until
@@ -440,7 +447,7 @@ func (b *blockingUploadBucket) Upload(ctx context.Context, name string, r io.Rea
 // TestRevokeDuringFlushThenShutdown covers the two races the fence must
 // survive together:
 //
-//  1. revoke concurrent with an in-flight flush (strips pendingFlushOffsets
+//  1. revoke concurrent with an in-flight flush (strips pendingFlushRecords
 //     while executeFlush is mid-upload; commit must not see a half-stripped
 //     map or commit the revoked partition), and
 //  2. shutdown while that flush is still uploading — stopping must not hold
@@ -502,8 +509,8 @@ func TestRevokeDuringFlushThenShutdown(t *testing.T) {
 	}
 
 	svc.builderMtx.Lock()
-	require.NotNil(t, svc.pendingFlushOffsets, "in-flight flush must publish its offset snapshot")
-	require.Contains(t, svc.pendingFlushOffsets, kafka.PartitionID(1))
+	require.NotNil(t, svc.pendingFlushRecords, "in-flight flush must publish its offset snapshot")
+	require.Contains(t, svc.pendingFlushRecords, kafka.PartitionID(1))
 	svc.builderMtx.Unlock()
 
 	// Revoke while upload is parked — must strip the in-flight snapshot
@@ -522,11 +529,11 @@ func TestRevokeDuringFlushThenShutdown(t *testing.T) {
 	}
 
 	svc.builderMtx.Lock()
-	require.NotContains(t, svc.pendingFlushOffsets, kafka.PartitionID(1),
+	require.NotContains(t, svc.pendingFlushRecords, kafka.PartitionID(1),
 		"revoked partition must be stripped from in-flight flush snapshot")
-	require.NotContains(t, svc.lastConsumedOffsets, kafka.PartitionID(1),
+	require.NotContains(t, svc.lastConsumedRecords, kafka.PartitionID(1),
 		"revoked partition must be stripped from active offsets")
-	require.Contains(t, svc.pendingFlushOffsets, kafka.PartitionID(0))
+	require.Contains(t, svc.pendingFlushRecords, kafka.PartitionID(0))
 	svc.builderMtx.Unlock()
 
 	// Start shutdown while upload is still blocked. With the old code
