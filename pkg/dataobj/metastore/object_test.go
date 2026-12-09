@@ -1317,6 +1317,223 @@ func TestObjectMetastore_SectionsStream(t *testing.T) {
 	})
 }
 
+func TestObjectMetastore_SectionsStream_RemoteSectionsResolver(t *testing.T) {
+	// waitTimeout bounds a wait for the resolution to react, so a regression fails the test and does
+	// not hang it.
+	const waitTimeout = 10 * time.Second
+
+	ctx := user.InjectOrgID(t.Context(), tenantID)
+	request := SectionsRequest{
+		Start:    now.Add(-time.Hour),
+		End:      now.Add(time.Hour),
+		Matchers: []*labels.Matcher{labels.MustNewMatcher(labels.MatchEqual, "app", "foo")},
+	}
+
+	// Three index objects, each in a run of its own, that list one section each.
+	bucket := objstore.NewInMemBucket()
+	t.Cleanup(func() { require.NoError(t, bucket.Close()) })
+	indexPaths := make(map[string]string)
+	for _, object := range []string{"obj-a", "obj-b", "obj-c"} {
+		path := addObservedIndexObject(t, bucket, func(b *indexobj.Builder) {
+			observeLabelPostings(b, object, 0, 1, labels.FromStrings("app", "foo", "env", "prod"), now, 1)
+		})
+		indexPaths[path] = object
+	}
+
+	// answerWithGateway answers a run like a gateway that reads the same bucket does.
+	gateway := newTestObjectMetastore(bucket)
+	answerWithGateway := func(ctx context.Context, req SectionsRequest, run []IndexEntry) ([]DataobjSectionDescriptorWithIndex, error) {
+		sections, _, err := gateway.SectionsFromIndexRun(ctx, req, run)
+		return NewDataobjSectionDescriptorsWithIndex(run, sections), err
+	}
+
+	// resolve ranges over the sections of one resolution. It returns the object paths and the error
+	// that ended the resolution.
+	resolve := func(t *testing.T, m *ObjectMetastore) ([]string, error) {
+		t.Helper()
+
+		var paths []string
+		for batch, err := range m.SectionsStream(ctx, request) {
+			if err != nil {
+				return nil, err
+			}
+			paths = append(paths, objectPathsOf(batch)...)
+		}
+		slices.Sort(paths)
+		return paths, nil
+	}
+
+	t.Run("resolves the runs with the sections that the remote resolver gives", func(t *testing.T) {
+		m := newTestObjectMetastore(bucket, WithRemoteSectionsResolver(remoteResolverFunc(func(_ context.Context, _ SectionsRequest, runs []IndexRun) iter.Seq2[[]DataobjSectionDescriptorWithIndex, error] {
+			return func(yield func([]DataobjSectionDescriptorWithIndex, error) bool) {
+				for i, run := range runs {
+					sections := []SectionStreams{{Section: postings.SectionRef{ObjectPath: "remote-object", SectionIndex: int64(i)}, StreamBitmap: bitmapOfStreams(1)}}
+					if !yield(NewDataobjSectionDescriptorsWithIndex(run, sections), nil) {
+						return
+					}
+				}
+			}
+		})))
+
+		paths, err := resolve(t, m)
+
+		require.NoError(t, err)
+		require.Equal(t, []string{"remote-object", "remote-object", "remote-object"}, paths, "the metastore read no index object")
+	})
+
+	t.Run("passes the request and the index objects of each run to the remote resolver", func(t *testing.T) {
+		var (
+			gotRequest SectionsRequest
+			gotRuns    []IndexRun
+		)
+		m := newTestObjectMetastore(bucket, WithRemoteSectionsResolver(remoteResolverFunc(func(ctx context.Context, req SectionsRequest, runs []IndexRun) iter.Seq2[[]DataobjSectionDescriptorWithIndex, error] {
+			gotRequest, gotRuns = req, runs
+			return func(yield func([]DataobjSectionDescriptorWithIndex, error) bool) {
+				for _, run := range runs {
+					answer, err := answerWithGateway(ctx, req, run)
+					if !yield(answer, err) {
+						return
+					}
+				}
+			}
+		})))
+
+		paths, err := resolve(t, m)
+
+		require.NoError(t, err)
+		require.Equal(t, []string{"obj-a", "obj-b", "obj-c"}, paths)
+		require.Equal(t, request, gotRequest)
+		var gotObjects []string
+		for _, run := range gotRuns {
+			require.Len(t, run, 1)
+			gotObjects = append(gotObjects, indexPaths[run[0].Path])
+		}
+		require.ElementsMatch(t, []string{"obj-a", "obj-b", "obj-c"}, gotObjects)
+	})
+
+	t.Run("returns a section once when two runs of the remote resolver give it", func(t *testing.T) {
+		shared := objstore.NewInMemBucket()
+		t.Cleanup(func() { require.NoError(t, shared.Close()) })
+		for _, own := range []string{"obj-x", "obj-y"} {
+			addObservedIndexObject(t, shared, func(b *indexobj.Builder) {
+				observeLabelPostings(b, "obj-shared", 0, 1, labels.FromStrings("app", "foo", "env", "prod"), now, 1)
+				observeLabelPostings(b, own, 0, 1, labels.FromStrings("app", "foo", "env", "prod"), now, 1)
+			})
+		}
+		sharedGateway := newTestObjectMetastore(shared)
+		m := newTestObjectMetastore(shared, WithRemoteSectionsResolver(remoteResolverFunc(func(ctx context.Context, req SectionsRequest, runs []IndexRun) iter.Seq2[[]DataobjSectionDescriptorWithIndex, error] {
+			return func(yield func([]DataobjSectionDescriptorWithIndex, error) bool) {
+				for _, run := range runs {
+					sections, _, err := sharedGateway.SectionsFromIndexRun(ctx, req, run)
+					if !yield(NewDataobjSectionDescriptorsWithIndex(run, sections), err) {
+						return
+					}
+				}
+			}
+		})))
+
+		paths, err := resolve(t, m)
+
+		require.NoError(t, err)
+		require.Equal(t, []string{"obj-shared", "obj-x", "obj-y"}, paths)
+	})
+
+	t.Run("does not call the remote resolver when the ToC lists no index object for the time window", func(t *testing.T) {
+		var called bool
+		m := newTestObjectMetastore(bucket, WithRemoteSectionsResolver(remoteResolverFunc(func(context.Context, SectionsRequest, []IndexRun) iter.Seq2[[]DataobjSectionDescriptorWithIndex, error] {
+			called = true
+			return func(func([]DataobjSectionDescriptorWithIndex, error) bool) {}
+		})))
+		oldWindow := request
+		oldWindow.Start, oldWindow.End = now.Add(-72*time.Hour), now.Add(-48*time.Hour)
+
+		for batch, err := range m.SectionsStream(ctx, oldWindow) {
+			require.NoError(t, err)
+			require.Empty(t, batch)
+		}
+
+		require.False(t, called)
+	})
+
+	t.Run("cancels the remote resolver when the caller leaves the loop", func(t *testing.T) {
+		canceled := make(chan struct{})
+		m := newTestObjectMetastore(bucket, WithRemoteSectionsResolver(remoteResolverFunc(func(ctx context.Context, req SectionsRequest, runs []IndexRun) iter.Seq2[[]DataobjSectionDescriptorWithIndex, error] {
+			return func(yield func([]DataobjSectionDescriptorWithIndex, error) bool) {
+				answer, err := answerWithGateway(ctx, req, runs[0])
+				if !yield(answer, err) {
+					return
+				}
+				<-ctx.Done()
+				close(canceled)
+				yield(nil, ctx.Err())
+			}
+		})))
+
+		left := make(chan struct{})
+		go func() {
+			defer close(left)
+			for range m.SectionsStream(ctx, request) {
+				break
+			}
+		}()
+
+		select {
+		case <-left:
+		case <-time.After(waitTimeout):
+			t.Fatal("the resolution did not return after the caller left the loop")
+		}
+		select {
+		case <-canceled:
+		default:
+			t.Fatal("the remote resolver did not stop before the resolution returned")
+		}
+	})
+
+	t.Run("stops the remote resolver and returns the error that fails the resolution", func(t *testing.T) {
+		section := postings.SectionRef{ObjectPath: "remote-object"}
+		stopped := make(chan struct{})
+		m := newTestObjectMetastore(bucket, WithRemoteSectionsResolver(remoteResolverFunc(func(_ context.Context, _ SectionsRequest, runs []IndexRun) iter.Seq2[[]DataobjSectionDescriptorWithIndex, error] {
+			return func(yield func([]DataobjSectionDescriptorWithIndex, error) bool) {
+				if !yield(NewDataobjSectionDescriptorsWithIndex(runs[0], []SectionStreams{{Section: section, StreamBitmap: bitmapOfStreams(1)}}), nil) {
+					return
+				}
+				if !yield(NewDataobjSectionDescriptorsWithIndex(runs[1], []SectionStreams{{Section: section, StreamBitmap: bitmapOfStreams(2)}}), nil) {
+					close(stopped)
+					return
+				}
+				yield(nil, errors.New("the resolution did not stop the resolver"))
+			}
+		})))
+
+		var got error
+		for _, err := range m.SectionsStream(ctx, request) {
+			if err != nil {
+				got = err
+			}
+		}
+
+		require.ErrorIs(t, got, errDifferentSectionStreams)
+		select {
+		case <-stopped:
+		default:
+			t.Fatal("the remote resolver kept running after the resolution failed")
+		}
+	})
+
+	t.Run("fails with the error that the remote resolver yields", func(t *testing.T) {
+		m := newTestObjectMetastore(bucket, WithRemoteSectionsResolver(remoteResolverFunc(func(context.Context, SectionsRequest, []IndexRun) iter.Seq2[[]DataobjSectionDescriptorWithIndex, error] {
+			return func(yield func([]DataobjSectionDescriptorWithIndex, error) bool) {
+				yield(nil, errors.New("boom"))
+			}
+		})))
+
+		paths, err := resolve(t, m)
+
+		require.Nil(t, paths)
+		require.EqualError(t, err, "boom")
+	})
+}
+
 func TestObjectMetastore_Sections_PredicatesOnStreamLabels(t *testing.T) {
 	ctx := user.InjectOrgID(context.Background(), tenantID)
 
@@ -1857,6 +2074,20 @@ func TestObjectMetastore_readIndexSections(t *testing.T) {
 		require.Equal(t, uint64(1), streamsRead.GetSampleCount())
 		require.Zero(t, streamsRead.GetSampleSum())
 		require.Zero(t, gatherHistogram(t, reg, "loki_metastore_resolved_sections_per_object").GetSampleCount())
+	})
+
+	t.Run("returns an error that names the index run when the read panics", func(t *testing.T) {
+		bucket := objstore.NewInMemBucket()
+		indexPath := createIndexObject(ctx, t, bucket, []postings.LabelObservation{
+			{ObjectPath: "object-a", SectionIndex: 0, ColumnName: "app", LabelValue: "foo", StreamID: 1, Time: postings.At(now)},
+		})
+		m := newTestObjectMetastore(bucket)
+		m.metrics = nil // The read observes its metrics when it ends, so a nil value makes it panic.
+
+		sections, err := m.readIndexSections(ctx, request, IndexRun{{Path: indexPath}})
+
+		require.ErrorContains(t, err, "resolving "+indexPath+": panic: ")
+		require.Empty(t, sections)
 	})
 
 	t.Run("returns only the sections with a row in the time range of the request", func(t *testing.T) {
@@ -3334,4 +3565,11 @@ func (b *cancelAfterReadBucket) GetRange(ctx context.Context, name string, off, 
 	}
 	b.cancel()
 	return io.NopCloser(bytes.NewReader(data)), nil
+}
+
+// remoteResolverFunc is a remote sections resolver that calls a function.
+type remoteResolverFunc func(ctx context.Context, req SectionsRequest, runs []IndexRun) iter.Seq2[[]DataobjSectionDescriptorWithIndex, error]
+
+func (f remoteResolverFunc) SectionsFromIndexRuns(ctx context.Context, req SectionsRequest, runs []IndexRun) iter.Seq2[[]DataobjSectionDescriptorWithIndex, error] {
+	return f(ctx, req, runs)
 }
