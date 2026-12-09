@@ -155,6 +155,7 @@ const (
 	DataObjCache                    = "dataobj-cache"
 	DataObjMetastore                = "dataobj-metastore"
 	DataObjMetastoreGateway         = "dataobj-metastore-gateway"
+	DataObjMetastoreGatewayClient   = "dataobj-metastore-gateway-client"
 	DataObjBuilder                  = "dataobj-builder"
 	DataObjCompactionPlanner        = "dataobj-compaction-planner"
 	DataObjCompactionWorker         = "dataobj-compaction-worker"
@@ -857,9 +858,35 @@ func (t *Loki) initDataObjMetastore() (services.Service, error) {
 		metastoreOpts = append(metastoreOpts, metastore.WithIndexMetadataCache(t.dataObjIndexCache))
 	}
 
+	// A nil client must not reach WithRemoteSectionsResolver. It takes an interface, so a nil pointer
+	// would give the metastore a resolver that is not nil.
+	if t.dataObjMetastoreGatewayClient != nil {
+		metastoreOpts = append(metastoreOpts, metastore.WithRemoteSectionsResolver(t.dataObjMetastoreGatewayClient))
+	}
+
 	t.dataObjBucket = bucket
 	t.dataObjMetastore = metastore.NewObjectMetastore(bucket, t.Cfg.DataObj.Metastore, log.With(util_log.Logger, "component", component), prometheus.DefaultRegisterer, metastoreOpts...)
 	return t.dataObjMetastore, nil
+}
+
+// initDataObjMetastoreGatewayClient builds the client of the dataobj-metastore-gateway. It returns no service when data
+// objects or the client are disabled. It also returns no service in a process that runs the gateway and no querier.
+// The gateway reads index runs itself and never asks a client.
+func (t *Loki) initDataObjMetastoreGatewayClient() (services.Service, error) {
+	cfg := t.Cfg.DataObj.Metastore.RemoteSectionsResolver
+	if !t.Cfg.DataObj.Enabled || !cfg.Enabled {
+		return nil, nil
+	}
+	if t.isModuleActive(DataObjMetastoreGateway) && !t.isModuleActive(Querier) {
+		return nil, nil
+	}
+
+	client, err := gateway.NewClient(t.Cfg.DataObj.MetastoreGateway.Ring, cfg, log.With(util_log.Logger, "component", DataObjMetastoreGatewayClient), prometheus.DefaultRegisterer)
+	if err != nil {
+		return nil, gerrors.Wrap(err, "new dataobj metastore gateway client")
+	}
+	t.dataObjMetastoreGatewayClient = client
+	return client, nil
 }
 
 func (t *Loki) initDataObjMetastoreGateway() (services.Service, error) {

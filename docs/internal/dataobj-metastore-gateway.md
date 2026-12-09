@@ -78,3 +78,66 @@ The gateway has these limits:
 | Index runs that one request reads at the same time | 64 | The work that one request starts at once. |
 | Size of a response message | 1 MiB, plus up to one section | The message limit of the transport. A message above it fails the request. |
 | Time of a load | The resolve timeout of the cache | A load that hangs. |
+
+## The client
+
+A querier calls the gateways with a client.
+The client is off by default. `-dataobj-metastore.remote-sections-resolver.enabled` turns it on.
+A process that runs the gateway and no querier builds no client.
+
+The querier does not read an index run itself when the client is on. A query fails when the
+gateways cannot resolve a run. So run the gateways before you turn the client on. To go back to
+the local read, turn the client off and restart the queriers.
+
+The client reads the gateway ring and does not join it.
+A gateway does not need to know about the clients.
+
+| Setting | Block | What it configures |
+|---|---|---|
+| `-dataobj-metastore.remote-sections-resolver.*` | `dataobj.metastore.remote_sections_resolver` | Whether the metastore resolves index runs via the gateways, and the gRPC connections to them. |
+| `-dataobj.metastore-gateway.ring.*` | `dataobj.metastore_gateway.ring` | The ring where the client finds the gateways. The gateways register in the same ring. |
+
+### How the client finds the gateways
+
+- The ring key of a run holds the tenant and the identity of the run. An index object that is in
+  no run is a run of its own, and its path is its identity. Every index object of a run gives the
+  same key.
+- The owners of a run are the healthy gateways that the ring lists for its key, in ring order.
+  The replication factor of the ring is 3, so a run has at most 3 owners. When zone awareness is
+  on, there is at most one for each zone.
+- The client works in rounds. A round sends each run without an answer to its first owner that is
+  not excluded. It makes one call for each gateway. The client looks the owners up in the ring
+  again for each round, so a change of the ring takes effect.
+- A gateway that fails is excluded for the rest of the resolution, for every run. It would
+  probably fail for the other runs too. The exclusion lasts for one resolution.
+- The client does not try the next owner when the next owner would probably fail the same way. The
+  resolution then fails. The Failures table lists all the failures that end a resolution.
+- The connection pool checks the health of each gateway with the standard gRPC health service. It
+  drops the connection to a gateway that fails the check or is no longer healthy in the ring.
+
+### How the metastore uses the client
+
+1. The metastore lists the index objects of the time window and groups them in runs.
+2. It drops the index objects that cannot hold a posting that the request reads.
+   The gateway cannot check that, because it does not read the ToC.
+3. It asks the client for the sections of all the runs.
+4. It handles each answer when it arrives, while the client still works on the other runs.
+   The sections of an answer go to the deduplication.
+
+The metastore fails the resolution with the error of the client. Without an error, the client
+returns the sections of each run exactly once. The metastore relies on this and does not check it.
+
+### Failures
+
+The resolution fails, and the error names the cause, in these cases:
+
+| Cause | Why the client does not try again |
+|---|---|
+| The ring failed to give owners, for example because it is empty. | No gateway is known. |
+| The ring has no owner for a run. | No gateway is known. |
+| The client could not build the request. | No gateway can answer it. |
+| A gateway rejected the request as invalid, with `INVALID_ARGUMENT`. | The next owner would probably reject it too. |
+| A gateway found a corrupt index object, with `DATA_LOSS`. | The next owner would find it too. |
+| A gateway speaks another protocol version. | The next owner can run another version too. |
+| Every owner of a run failed, for this run or for another run. | No owner is left. |
+| The resolution needs more than 6 rounds. | The replication factor is 3, so a run has at most 3 owners. Each failed round excludes a gateway, so only a bug can cause this. |
