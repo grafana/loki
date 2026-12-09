@@ -16,8 +16,8 @@ service DataObjMetastoreGateway {
   //
   // The response has one answer for each run, in the order in which the runs end. An answer takes
   // one message, or several when the run has many sections. The messages of a run follow each other
-  // and share the index_run field. Each run has at least one message. The call fails as a whole when
-  // one run fails.
+  // and share the index_run_position field. Each run has at least one message. The call fails as a
+  // whole when one run fails.
   rpc SectionsFromIndexRuns(SectionsFromIndexRunsRequest) returns (stream SectionsFromIndexRunsResponse);
 }
 
@@ -97,8 +97,9 @@ message IndexEntry {
 }
 
 message SectionsFromIndexRunsResponse {
-  // index_run is the position of the run in the request.
-  uint32 index_run = 1;
+  // index_run_position is the position of the index run in the request, counted from zero. It is
+  // an index into index_runs, and it is not a run ID.
+  uint32 index_run_position = 1;
 
   // sections are the logs sections of the run that hold a stream of the request.
   repeated SectionStreams sections = 2;
@@ -110,6 +111,7 @@ message SectionStreams {
   // data_object_path is the object storage path of the data object that holds the logs section.
   string data_object_path = 1;
 
+  // logs_section_index is the index of the logs section in the data object.
   int64 logs_section_index = 2;
 
   // stream_ids are the IDs of the streams of the section that match the request, in ascending

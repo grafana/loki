@@ -273,7 +273,7 @@ func TestToProtoSectionsResponses(t *testing.T) {
 	t.Run("sends one message without sections for a run without sections", func(t *testing.T) {
 		got := toProtoSectionsResponses(3, nil, maxResponseMessageBytes)
 
-		require.Equal(t, []*gatewaypb.SectionsFromIndexRunsResponse{{IndexRun: 3}}, got)
+		require.Equal(t, []*gatewaypb.SectionsFromIndexRunsResponse{{IndexRunPosition: 3}}, got)
 	})
 
 	t.Run("sends the sections of a small run in one message, each with its object path and its stream IDs in ascending order", func(t *testing.T) {
@@ -286,7 +286,7 @@ func TestToProtoSectionsResponses(t *testing.T) {
 		got := toProtoSectionsResponses(2, sections, maxResponseMessageBytes)
 
 		require.Equal(t, []*gatewaypb.SectionsFromIndexRunsResponse{{
-			IndexRun: 2,
+			IndexRunPosition: 2,
 			Sections: []*gatewaypb.SectionStreams{
 				{DataObjectPath: "obj-a", LogsSectionIndex: 0, StreamIds: []uint64{1, 4}, MinUnixNanos: 10, MaxUnixNanos: 20},
 				{DataObjectPath: "obj-a", LogsSectionIndex: 1, StreamIds: []uint64{0}, MinUnixNanos: 11, MaxUnixNanos: 21},
@@ -303,7 +303,7 @@ func TestToProtoSectionsResponses(t *testing.T) {
 
 		require.Len(t, got, 3)
 		for _, response := range got {
-			require.Equal(t, uint32(5), response.IndexRun)
+			require.Equal(t, uint32(5), response.IndexRunPosition)
 			require.Len(t, response.Sections, 1)
 		}
 	})
@@ -317,7 +317,7 @@ func TestToProtoSectionsResponses(t *testing.T) {
 		require.Len(t, got, 2)
 		require.Len(t, got[0].Sections, 2)
 		require.Len(t, got[1].Sections, 2)
-		require.Equal(t, uint32(5), got[1].IndexRun)
+		require.Equal(t, uint32(5), got[1].IndexRunPosition)
 	})
 }
 

@@ -66,10 +66,10 @@ func TestServer_SectionsFromIndexRunsWithFakeResolver(t *testing.T) {
 				break
 			}
 			require.NoError(t, err)
-			if len(order) == 0 || order[len(order)-1] != response.IndexRun {
-				order = append(order, response.IndexRun)
+			if len(order) == 0 || order[len(order)-1] != response.IndexRunPosition {
+				order = append(order, response.IndexRunPosition)
 			}
-			messages[response.IndexRun]++
+			messages[response.IndexRunPosition]++
 		}
 
 		require.Len(t, order, runs, "each run appears in one block of messages")

@@ -387,10 +387,10 @@ func callSectionsFromIndexRuns(t *testing.T, client gatewaypb.DataObjMetastoreGa
 			return nil, err
 		}
 
-		a, ok := answers[int(response.IndexRun)]
+		a, ok := answers[int(response.IndexRunPosition)]
 		if !ok {
 			a = &answer{}
-			answers[int(response.IndexRun)] = a
+			answers[int(response.IndexRunPosition)] = a
 		}
 		a.messages++
 		a.bytes += response.Size()

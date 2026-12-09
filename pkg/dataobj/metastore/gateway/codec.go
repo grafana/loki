@@ -225,7 +225,7 @@ func toProtoSectionsResponses(indexRun int, sections []metastore.SectionStreams,
 		size      int
 	)
 	start := func() {
-		current = &gatewaypb.SectionsFromIndexRunsResponse{IndexRun: uint32(indexRun)}
+		current = &gatewaypb.SectionsFromIndexRunsResponse{IndexRunPosition: uint32(indexRun)}
 		responses = append(responses, current)
 		size = 0
 	}
