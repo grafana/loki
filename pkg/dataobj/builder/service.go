@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/go-kit/log"
@@ -44,13 +45,13 @@ type resumeOffsetReader interface {
 
 type Service struct {
 	services.Service
+	consumer      partitionConsumer
+	offsetReader  resumeOffsetReader
+	partition     int32
+	consumerGroup string
 	// minResumeOffset is the lowest offset that the consumer starts from. It is
-	// the start offset of a backfill run, and -1 for a normal builder.
+	// the start offset of a backfill run. A negative value means no floor.
 	minResumeOffset    int64
-	consumer           partitionConsumer
-	offsetReader       resumeOffsetReader
-	partition          int32
-	consumerGroup      string
 	processor          services.Service
 	reporter           services.Service
 	logger             log.Logger
@@ -145,15 +146,13 @@ func New(kafkaCfg kafka.Config, cfg Config, uploaderCfg dataobj_uploader.Config,
 	}
 
 	// A backfill run commits to its own consumer group and keeps its own ToC
-	// watermark row, so it never changes the state of the normal builder.
-	consumerGroup := builderConsumerGroup
-	tocTopic := cfg.Topic
+	// watermark row, so it never changes the committed offset or the ToC
+	// watermarks of the normal builder.
+	consumerGroup, tocTopic := backfillState(&cfg)
 	processorOverrides := overrides
 	if cfg.BackfillEnabled() {
-		consumerGroup = backfillConsumerGroup(cfg.BackfillStartOffset)
-		tocTopic = backfillTocTopic(cfg.Topic, cfg.BackfillStartOffset)
 		processorOverrides = newBackfillOverrides(overrides, cfg.BackfillSkipTenants)
-		level.Info(logger).Log("msg", "running a backfill", "partition", partitionID, "start_offset", cfg.BackfillStartOffset, "end_offset", cfg.BackfillEndOffset, "consumer_group", consumerGroup, "toc_watermark_topic", tocTopic, "skip_tenants", len(cfg.BackfillSkipTenants))
+		level.Info(logger).Log("msg", "running a backfill", "partition", partitionID, "start_offset", cfg.BackfillStartOffset, "end_offset", cfg.BackfillEndOffset, "consumer_group", consumerGroup, "toc_watermark_topic", tocTopic, "skip_tenants", strings.Join(cfg.BackfillSkipTenants, ","))
 	}
 
 	offsetReader := kafkav2.NewOffsetReader(readerClient, cfg.Topic)
@@ -354,18 +353,23 @@ func (s *Service) initResumeOffset(ctx context.Context) error {
 		MaxBackoff: 10 * time.Second,
 		MaxRetries: 3,
 	})
-	var lastErr error
+	// The loop does not run if ctx is already canceled. The consumer must not
+	// start from its default offset then.
+	lastErr := ctx.Err()
 	for b.Ongoing() {
 		initialOffset, err := s.offsetReader.ResumeOffset(ctx, s.consumerGroup, s.partition)
 		if err == nil {
 			// A backfill run never reads below its range. The group has no commit
 			// before the first flush of the run, and ResumeOffset then returns the
-			// start of the partition.
-			initialOffset = max(initialOffset, s.minResumeOffset)
+			// start of the partition. A normal builder has no floor: the negative
+			// offsets are markers (start and end of the partition), not positions.
+			if s.minResumeOffset >= 0 {
+				initialOffset = max(initialOffset, s.minResumeOffset)
+			}
 			lastErr = s.consumer.SetInitialOffset(initialOffset)
 			break
 		}
-		lastErr = fmt.Errorf("failed to fetch resume offset: %w", err)
+		lastErr = fmt.Errorf("failed to fetch resume offset of group %q, partition %d: %w", s.consumerGroup, s.partition, err)
 		b.Wait()
 	}
 	return lastErr

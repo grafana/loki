@@ -1335,11 +1335,12 @@ func TestProcessor_BackfillEnd(t *testing.T) {
 
 	t.Run("processes the records up to the end offset without a flush", func(t *testing.T) {
 		p, fc := newProc(nil)
-		startTestFlushLoop(t.Context(), t, p)
+		stop := startTestFlushLoop(t.Context(), t, p)
 
 		for _, offset := range []int64{8, 9, endOffset} {
 			require.NoError(t, p.processRecord(t.Context(), record(t, offset)))
 		}
+		require.NoError(t, stop())
 
 		require.Zero(t, fc.flushes)
 		require.Equal(t, int64(endOffset), p.lastOffset)
@@ -1365,7 +1366,7 @@ func TestProcessor_BackfillEnd(t *testing.T) {
 		require.Equal(t, 3.0, testutil.ToFloat64(p.metrics.records), "the record above the end offset is not counted")
 	})
 
-	t.Run("flushes nothing when an earlier flush already covered every processed record", func(t *testing.T) {
+	t.Run("flushes nothing when no record was processed before the first record above the end offset", func(t *testing.T) {
 		p, fc := newProc(nil)
 		stop := startTestFlushLoop(t.Context(), t, p)
 
@@ -1374,6 +1375,60 @@ func TestProcessor_BackfillEnd(t *testing.T) {
 		require.NoError(t, stop())
 
 		require.Zero(t, fc.flushes)
+	})
+
+	t.Run("flushes nothing when an earlier flush already covered every processed record", func(t *testing.T) {
+		p, fc := newProc(nil)
+		stop := startTestFlushLoop(t.Context(), t, p)
+		require.NoError(t, p.processRecord(t.Context(), record(t, 9)))
+		require.True(t, p.enqueueFlush(t.Context(), flushReasonIdle))
+
+		err := p.processRecord(t.Context(), record(t, endOffset+1))
+		require.ErrorIs(t, err, errBackfillFinished)
+		require.NoError(t, stop())
+
+		require.Equal(t, 1, fc.flushes)
+		require.Equal(t, flushReasonIdle, fc.lastReason)
+	})
+
+	t.Run("commits the offset of the skipped records when the range holds no other record", func(t *testing.T) {
+		fc := &mockFlushCommitter{}
+		overrides := newBackfillOverrides(testOverrides{}, []string{"flood"})
+		p := newProcessor(newTestMultiBuilder(), nil, fc, overrides, 5*time.Minute, time.Hour, 0, log.NewNopLogger(), prometheus.NewRegistry())
+		p.stopAfterOffset(endOffset)
+		stop := startTestFlushLoop(t.Context(), t, p)
+		for _, offset := range []int64{8, 9} {
+			rec := newTestRecord(t, "flood", testWindow1.Add(time.Minute))
+			rec.Offset = offset
+			require.NoError(t, p.processRecord(t.Context(), rec))
+		}
+
+		err := p.processRecord(t.Context(), record(t, endOffset+1))
+		require.ErrorIs(t, err, errBackfillFinished)
+		require.NoError(t, stop())
+
+		require.Equal(t, 1, fc.flushes)
+		require.Equal(t, 0, fc.lastBuilderCount)
+		require.Equal(t, int64(9), fc.lastOffset)
+	})
+
+	t.Run("builds the records of the tenants that the run does not skip", func(t *testing.T) {
+		fc := &mockFlushCommitter{}
+		overrides := newBackfillOverrides(testOverrides{}, []string{"flood"})
+		p := newProcessor(newTestMultiBuilder(), nil, fc, overrides, 5*time.Minute, time.Hour, 0, log.NewNopLogger(), prometheus.NewRegistry())
+		p.stopAfterOffset(endOffset)
+		stop := startTestFlushLoop(t.Context(), t, p)
+		flood := newTestRecord(t, "flood", testWindow1.Add(time.Minute))
+		flood.Offset = 8
+		require.NoError(t, p.processRecord(t.Context(), flood))
+		require.NoError(t, p.processRecord(t.Context(), record(t, 9)))
+
+		require.ErrorIs(t, p.processRecord(t.Context(), record(t, endOffset+1)), errBackfillFinished)
+		require.NoError(t, stop())
+
+		require.Equal(t, 1, fc.flushes)
+		require.Equal(t, 1, fc.lastBuilderCount)
+		require.Equal(t, int64(9), fc.lastOffset)
 	})
 
 	t.Run("returns from Run without an error and reports the backfill as finished after the last flush", func(t *testing.T) {
@@ -1389,6 +1444,42 @@ func TestProcessor_BackfillEnd(t *testing.T) {
 		require.Equal(t, int64(endOffset), fc.lastOffset)
 		require.Equal(t, 1.0, testutil.ToFloat64(p.metrics.backfillFinished))
 		require.Len(t, records, 1, "Run leaves the records after the first one above the end offset")
+	})
+
+	t.Run("returns the error of the last flush from Run and does not report the backfill as finished", func(t *testing.T) {
+		records := make(chan *kgo.Record, 3)
+		fc := newGatedFlushCommitter()
+		p := newProcessor(newTestMultiBuilder(), records, fc, testOverrides{}, 5*time.Minute, time.Hour, 0, log.NewNopLogger(), prometheus.NewRegistry())
+		p.stopAfterOffset(endOffset)
+		for _, offset := range []int64{9, endOffset, endOffset + 1} {
+			records <- record(t, offset)
+		}
+		errRun := make(chan error, 1)
+		go func() { errRun <- p.Run(t.Context()) }()
+
+		fc.results <- errors.New("upload failed")
+
+		require.ErrorContains(t, <-errRun, "upload failed")
+		require.Zero(t, testutil.ToFloat64(p.metrics.backfillFinished))
+	})
+
+	t.Run("does not report the backfill as finished when a shutdown cancels the last flush", func(t *testing.T) {
+		records := make(chan *kgo.Record, 3)
+		fc := newGatedFlushCommitter()
+		p := newProcessor(newTestMultiBuilder(), records, fc, testOverrides{}, 5*time.Minute, time.Hour, 0, log.NewNopLogger(), prometheus.NewRegistry())
+		p.stopAfterOffset(endOffset)
+		for _, offset := range []int64{9, endOffset, endOffset + 1} {
+			records <- record(t, offset)
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		errRun := make(chan error, 1)
+		go func() { errRun <- p.Run(ctx) }()
+		require.Eventually(t, func() bool { return len(fc.startedOffsets()) == 1 }, 10*time.Second, time.Millisecond)
+
+		cancel()
+
+		require.NoError(t, <-errRun)
+		require.Zero(t, testutil.ToFloat64(p.metrics.backfillFinished))
 	})
 
 	t.Run("never stops a normal builder", func(t *testing.T) {

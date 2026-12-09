@@ -49,9 +49,11 @@ type Config struct {
 	// partition 0 uses it.
 	RequiredReplicasRefreshInterval time.Duration `yaml:"required_replicas_refresh_interval"`
 
-	// BackfillStartOffset and BackfillEndOffset turn the builder into a one-off
+	// BackfillStartOffset and BackfillEndOffset turn the builder into a
 	// backfill run over the inclusive offset range of its partition. Both
-	// default to -1, which turns the backfill off. See [Config.BackfillEnabled].
+	// default to -1, which turns the backfill off. A Config that does not come
+	// from RegisterFlags must set them to -1. The zero value is the range 0 to
+	// 0. See [Config.BackfillEnabled].
 	BackfillStartOffset int64 `yaml:"backfill_start_offset" category:"experimental"`
 	BackfillEndOffset   int64 `yaml:"backfill_end_offset" category:"experimental"`
 
@@ -102,6 +104,9 @@ func (cfg *Config) validateBackfill() error {
 	}
 	if cfg.BackfillStartOffset > cfg.BackfillEndOffset {
 		return fmt.Errorf("backfill start offset %d is after end offset %d", cfg.BackfillStartOffset, cfg.BackfillEndOffset)
+	}
+	if cfg.PartitionID < 0 {
+		return errors.New("a backfill needs the partition to read, so set the partition id")
 	}
 	return nil
 }
@@ -179,17 +184,17 @@ func (cfg *Config) RegisterFlagsWithPrefix(prefix string, f *flag.FlagSet) {
 		&cfg.BackfillStartOffset,
 		prefix+"backfill-start-offset",
 		-1,
-		"Experimental: the first offset of a backfill run. A negative value turns the backfill off. A backfill run reads the offsets from the start offset to the end offset of its partition and ignores the ToC watermark of the partition. It tracks its own progress in a separate ToC watermark and a separate consumer group, and it never changes the watermark or the committed offset of the normal builder. Run it as its own process, apart from the normal builder of the partition.",
+		"Experimental: the first offset of a backfill run. Set it together with the end offset and the partition id. The value -1 for both offsets turns the backfill off. The run reads the offsets from the start offset to the end offset of the partition. It ignores the table of contents (ToC) watermark of the normal builder. It keeps its own ToC watermark and its own consumer group, so it never changes the watermark or the committed offset of the normal builder. Run it as its own process, because it reads the same partition as the normal builder.",
 	)
 	f.Int64Var(
 		&cfg.BackfillEndOffset,
 		prefix+"backfill-end-offset",
 		-1,
-		"Experimental: the last offset of a backfill run, inclusive. A negative value turns the backfill off. It must be set together with the start offset.",
+		"Experimental: the last offset of a backfill run, inclusive. Set it together with the start offset. The run flushes and stops when it reads a record above this offset, and then sets loki_dataobj_builder_backfill_finished to 1.",
 	)
 	f.Var(
 		&cfg.BackfillSkipTenants,
 		prefix+"backfill-skip-tenants",
-		"Experimental: a comma-separated list of tenants that a backfill run does not build. The setting applies only to the backfill run.",
+		"Experimental: a comma-separated list of tenants that a backfill run does not build. It needs the start and end offsets.",
 	)
 }

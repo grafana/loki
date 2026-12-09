@@ -131,12 +131,12 @@ func TestService(t *testing.T) {
 }
 
 func TestService_InitResumeOffset(t *testing.T) {
-	// resume returns the offset that the consumer got, after the service read
-	// lastCommitted from the consumer group and applied minResumeOffset.
+	// resume returns the offset that the consumer got, when the offset reader
+	// returns resumeOffset and the service applies minResumeOffset.
 	resume := func(t *testing.T, resumeOffset, minResumeOffset int64) int64 {
 		t.Helper()
 		consumer := &recordingConsumer{fakeSubservice: newFakeSubservice("consumer")}
-		s := newService(consumer, fixedResumeOffsetReader{offset: resumeOffset}, newFakeSubservice("processor"), nil, 0, "test-consumer-group", log.NewNopLogger())
+		s := newService(consumer, &fixedResumeOffsetReader{offset: resumeOffset}, newFakeSubservice("processor"), nil, 0, "test-consumer-group", log.NewNopLogger())
 		s.minResumeOffset = minResumeOffset
 		require.NoError(t, s.initResumeOffset(testContext(t)))
 		return consumer.initialOffset
@@ -144,6 +144,31 @@ func TestService_InitResumeOffset(t *testing.T) {
 
 	t.Run("starts a normal builder at the offset after its last commit", func(t *testing.T) {
 		require.Equal(t, int64(500), resume(t, 500, -1))
+	})
+
+	t.Run("starts a normal builder at the start of the partition when the group has no commit", func(t *testing.T) {
+		require.Equal(t, kafkav2.OffsetStart, resume(t, kafkav2.OffsetStart, -1))
+	})
+
+	t.Run("reads the resume offset of the consumer group and the partition of the service", func(t *testing.T) {
+		reader := &fixedResumeOffsetReader{offset: 500}
+		consumer := &recordingConsumer{fakeSubservice: newFakeSubservice("consumer")}
+		s := newService(consumer, reader, newFakeSubservice("processor"), nil, 3, "test-consumer-group", log.NewNopLogger())
+
+		require.NoError(t, s.initResumeOffset(testContext(t)))
+
+		require.Equal(t, "test-consumer-group", reader.group)
+		require.Equal(t, int32(3), reader.partition)
+	})
+
+	t.Run("fails and sets no offset when the context is canceled", func(t *testing.T) {
+		consumer := &recordingConsumer{fakeSubservice: newFakeSubservice("consumer"), initialOffset: -7}
+		s := newService(consumer, &fixedResumeOffsetReader{offset: 500}, newFakeSubservice("processor"), nil, 0, "test-consumer-group", log.NewNopLogger())
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+
+		require.ErrorIs(t, s.initResumeOffset(ctx), context.Canceled)
+		require.Equal(t, int64(-7), consumer.initialOffset)
 	})
 
 	t.Run("starts a backfill run at its start offset when the group has no commit", func(t *testing.T) {
@@ -205,9 +230,16 @@ func (c *recordingConsumer) SetInitialOffset(offset int64) error {
 	return nil
 }
 
-type fixedResumeOffsetReader struct{ offset int64 }
+// fixedResumeOffsetReader returns offset and keeps the consumer group and the
+// partition of its last call.
+type fixedResumeOffsetReader struct {
+	offset    int64
+	group     string
+	partition int32
+}
 
-func (r fixedResumeOffsetReader) ResumeOffset(context.Context, string, int32) (int64, error) {
+func (r *fixedResumeOffsetReader) ResumeOffset(_ context.Context, group string, partition int32) (int64, error) {
+	r.group, r.partition = group, partition
 	return r.offset, nil
 }
 

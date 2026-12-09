@@ -77,8 +77,8 @@ type processor struct {
 	// The processor flushes and stops at the first record above it.
 	endOffset *int64
 
-	// rangeFinished is true after the processor read a record above endOffset.
-	// Run reads it after the flush loop stopped.
+	// rangeFinished is true after the processor read a record above endOffset
+	// and enqueued its last flush.
 	rangeFinished bool
 
 	// idleFlushTimeout is the maximum amount of time to wait for more data. If no
@@ -221,19 +221,22 @@ func (p *processor) Run(ctx context.Context) error {
 		return runErr
 	}
 
-	if p.rangeFinished {
-		// stopFlushLoop returned after the last flush committed.
+	// A canceled ctx can stop the flush loop before the last flush commits, and
+	// the loop reports no error then. The range is not finished in that case.
+	if p.rangeFinished && ctx.Err() == nil {
 		level.Info(p.logger).Log("msg", "backfill range finished", "end_offset", *p.endOffset, "last_offset", p.lastOffset)
 		p.metrics.backfillFinished.Set(1)
 	}
 
-	// Run returns nil after a shutdown cancels ctx. Returning ctx.Err() would
-	// fail the service while it stops.
+	// Run returns nil after the range of a backfill finished or after a
+	// shutdown cancels ctx. Returning ctx.Err() would fail the service while it
+	// stops.
 	return nil
 }
 
 // runUntilStopped processes records until ctx is canceled, the records channel
-// closes, or the flush loop stops. It returns an error if a record failed in a
+// closes, the flush loop stops, or a backfill run reads a record above its end
+// offset. It returns an error if a record failed in a
 // way that the processor must not skip.
 func (p *processor) runUntilStopped(ctx context.Context) error {
 	for {
@@ -252,7 +255,11 @@ func (p *processor) runUntilStopped(ctx context.Context) error {
 			}
 			if err := p.processRecord(ctx, rec); err != nil {
 				// This record will be reprocessed on the restart, so it's not lost.
-				if errors.Is(err, errStopProcessing) || errors.Is(err, errBackfillFinished) {
+				if errors.Is(err, errStopProcessing) {
+					return nil
+				}
+				// The record is above the range, so the run does not process it.
+				if errors.Is(err, errBackfillFinished) {
 					return nil
 				}
 				if errors.Is(err, errUnrecoverable) {
@@ -270,6 +277,10 @@ func (p *processor) runUntilStopped(ctx context.Context) error {
 			// This partition is idle, flush any buffered data.
 			p.metrics.setConsumptionLag(0)
 
+			if p.endOffset != nil && !p.rangeFinished {
+				level.Info(p.logger).Log("msg", "backfill waits for a record above the end offset", "end_offset", *p.endOffset, "last_offset", p.lastOffset)
+			}
+
 			if !p.needsIdleFlush() {
 				continue
 			}
@@ -283,16 +294,18 @@ func (p *processor) runUntilStopped(ctx context.Context) error {
 }
 
 // stopAfterOffset makes the processor flush and stop without an error when it
-// reads a record above offset. A backfill run uses it to end its range.
+// reads a record above offset.
 func (p *processor) stopAfterOffset(offset int64) {
 	p.endOffset = &offset
 }
 
-// finishRange flushes the records of the range that the processor holds and
-// returns errBackfillFinished. The flush commits the offset of the last
-// processed record, which is at or below the end offset.
+// finishRange enqueues the last flush of a backfill run and returns
+// errBackfillFinished. The flush commits the offset of the last processed
+// record, which is at or below the end offset. It returns errStopProcessing if
+// the flush loop stopped or ctx is canceled.
 func (p *processor) finishRange(ctx context.Context) error {
-	// Nothing is left to flush if the processor flushed every record already.
+	// The processor holds no record if it read none, or if it flushed every
+	// record already.
 	if !p.firstRecordProcessedAt.IsZero() {
 		if !p.enqueueFlush(ctx, flushReasonBackfillEnd) {
 			return errStopProcessing

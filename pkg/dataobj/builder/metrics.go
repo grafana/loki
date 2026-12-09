@@ -72,7 +72,7 @@ func newMetrics(r prometheus.Registerer) *metrics {
 		}),
 		backfillFinished: promauto.With(r).NewGauge(prometheus.GaugeOpts{
 			Name: "loki_dataobj_builder_backfill_finished",
-			Help: "1 after a backfill run read a record past its end offset and its last flush committed, 0 otherwise. A builder that does not run a backfill always reports 0.",
+			Help: "1 after a backfill run read a record above its end offset and its last flush committed. 0 otherwise.",
 		}),
 	}
 }

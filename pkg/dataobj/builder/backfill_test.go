@@ -16,20 +16,43 @@ import (
 	"github.com/grafana/loki/pkg/push"
 )
 
-func TestBackfillNames(t *testing.T) {
-	t.Run("uses a consumer group and a ToC topic that differ from the normal builder", func(t *testing.T) {
-		require.NotEqual(t, builderConsumerGroup, backfillConsumerGroup(100))
-		require.NotEqual(t, "ingest", backfillTocTopic("ingest", 100))
+func TestBackfillConsumerGroup(t *testing.T) {
+	t.Run("names the group after the builder group and the start offset", func(t *testing.T) {
+		require.Equal(t, builderConsumerGroup+"-backfill-100", backfillConsumerGroup(100))
 	})
 
-	t.Run("gives each start offset its own state", func(t *testing.T) {
+	t.Run("gives each start offset its own group", func(t *testing.T) {
 		require.NotEqual(t, backfillConsumerGroup(100), backfillConsumerGroup(101))
+	})
+}
+
+func TestBackfillTocTopic(t *testing.T) {
+	t.Run("names the topic after the Kafka topic and the start offset", func(t *testing.T) {
+		require.Equal(t, "ingest-backfill-100", backfillTocTopic("ingest", 100))
+	})
+
+	t.Run("gives each start offset its own topic", func(t *testing.T) {
 		require.NotEqual(t, backfillTocTopic("ingest", 100), backfillTocTopic("ingest", 101))
 	})
+}
 
-	t.Run("gives a rerun with the same start offset the same state", func(t *testing.T) {
-		require.Equal(t, backfillConsumerGroup(100), backfillConsumerGroup(100))
-		require.Equal(t, backfillTocTopic("ingest", 100), backfillTocTopic("ingest", 100))
+func TestBackfillState(t *testing.T) {
+	t.Run("keeps the group and the ToC topic of the normal builder when no backfill runs", func(t *testing.T) {
+		cfg := Config{Topic: "ingest", BackfillStartOffset: -1, BackfillEndOffset: -1}
+
+		group, tocTopic := backfillState(&cfg)
+
+		require.Equal(t, builderConsumerGroup, group)
+		require.Equal(t, "ingest", tocTopic)
+	})
+
+	t.Run("uses the group and the ToC topic of the backfill run when a backfill runs", func(t *testing.T) {
+		cfg := Config{Topic: "ingest", BackfillStartOffset: 100, BackfillEndOffset: 200}
+
+		group, tocTopic := backfillState(&cfg)
+
+		require.Equal(t, backfillConsumerGroup(100), group)
+		require.Equal(t, backfillTocTopic("ingest", 100), tocTopic)
 	})
 }
 

@@ -118,28 +118,44 @@ func TestConfig_Validate(t *testing.T) {
 		require.Equal(t, int64(-1), cfg.BackfillEndOffset)
 	})
 
-	t.Run("accepts a backfill range read from the flags, also a range of one offset", func(t *testing.T) {
-		cfg := newConfig(t, "-dataobj.builder.backfill-start-offset=10", "-dataobj.builder.backfill-end-offset=20", "-dataobj.builder.backfill-skip-tenants=a,b")
+	t.Run("accepts a backfill range read from the flags", func(t *testing.T) {
+		cfg := newConfig(t, "-dataobj.builder.partition-id=7", "-dataobj.builder.backfill-start-offset=10", "-dataobj.builder.backfill-end-offset=20", "-dataobj.builder.backfill-skip-tenants=a,b")
 		require.NoError(t, cfg.Validate())
 		require.True(t, cfg.BackfillEnabled())
 		require.Equal(t, int64(10), cfg.BackfillStartOffset)
 		require.Equal(t, int64(20), cfg.BackfillEndOffset)
 		require.Equal(t, []string{"a", "b"}, []string(cfg.BackfillSkipTenants))
+	})
 
-		cfg = newConfig(t, "-dataobj.builder.backfill-start-offset=0", "-dataobj.builder.backfill-end-offset=0")
+	t.Run("accepts a backfill range of one offset", func(t *testing.T) {
+		cfg := newConfig(t, "-dataobj.builder.partition-id=7", "-dataobj.builder.backfill-start-offset=15", "-dataobj.builder.backfill-end-offset=15")
 		require.NoError(t, cfg.Validate())
 		require.True(t, cfg.BackfillEnabled())
 	})
 
-	t.Run("rejects a backfill with only one offset", func(t *testing.T) {
-		for _, arg := range []string{"-dataobj.builder.backfill-start-offset=10", "-dataobj.builder.backfill-end-offset=20"} {
-			cfg := newConfig(t, arg)
-			require.EqualError(t, cfg.Validate(), "backfill start offset and end offset must be set together")
-		}
+	t.Run("rejects a backfill with only a start offset", func(t *testing.T) {
+		cfg := newConfig(t, "-dataobj.builder.backfill-start-offset=10")
+		require.EqualError(t, cfg.Validate(), "backfill start offset and end offset must be set together")
+	})
+
+	t.Run("rejects a backfill with only an end offset", func(t *testing.T) {
+		cfg := newConfig(t, "-dataobj.builder.backfill-end-offset=20")
+		require.EqualError(t, cfg.Validate(), "backfill start offset and end offset must be set together")
+	})
+
+	t.Run("rejects a backfill without a partition id", func(t *testing.T) {
+		cfg := newConfig(t, "-dataobj.builder.backfill-start-offset=10", "-dataobj.builder.backfill-end-offset=20")
+		require.EqualError(t, cfg.Validate(), "a backfill needs the partition to read, so set the partition id")
+	})
+
+	t.Run("turns the backfill off when both offsets are negative", func(t *testing.T) {
+		cfg := newConfig(t, "-dataobj.builder.backfill-start-offset=-5", "-dataobj.builder.backfill-end-offset=-3")
+		require.NoError(t, cfg.Validate())
+		require.False(t, cfg.BackfillEnabled())
 	})
 
 	t.Run("rejects a backfill range that ends before it starts", func(t *testing.T) {
-		cfg := newConfig(t, "-dataobj.builder.backfill-start-offset=20", "-dataobj.builder.backfill-end-offset=10")
+		cfg := newConfig(t, "-dataobj.builder.partition-id=7", "-dataobj.builder.backfill-start-offset=20", "-dataobj.builder.backfill-end-offset=10")
 		require.EqualError(t, cfg.Validate(), "backfill start offset 20 is after end offset 10")
 	})
 
