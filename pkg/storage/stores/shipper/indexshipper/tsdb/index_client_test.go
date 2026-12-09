@@ -15,6 +15,7 @@ import (
 
 	"github.com/grafana/loki/v3/pkg/logproto"
 	"github.com/grafana/loki/v3/pkg/querier/astmapper"
+	"github.com/grafana/loki/v3/pkg/storage/chunk"
 	"github.com/grafana/loki/v3/pkg/storage/config"
 	"github.com/grafana/loki/v3/pkg/storage/stores/index/seriesvolume"
 	shipperindex "github.com/grafana/loki/v3/pkg/storage/stores/shipper/indexshipper/index"
@@ -563,4 +564,49 @@ func TestIndexClient_OpenChunkCursorsMaximumFingerprint(t *testing.T) {
 	require.EqualValues(t, uint64(math.MaxUint64), cursor.At().Fingerprint)
 	require.False(t, cursor.Next())
 	require.NoError(t, cursor.Err())
+}
+
+func TestIndexClient_GetShards(t *testing.T) {
+	tableRange := config.TableRange{
+		Start: 0,
+		End:   math.MaxInt64,
+		PeriodConfig: &config.PeriodConfig{
+			IndexTables: config.IndexPeriodicTableConfig{
+				PeriodicTableConfig: config.PeriodicTableConfig{
+					Period: config.ObjectStorageIndexRequiredPeriod,
+				}},
+		},
+	}
+	var series []LoadableSeries
+	for i := range 16 {
+		series = append(series, LoadableSeries{
+			Labels: mustParseLabels(fmt.Sprintf(`{foo="bar", i="%d"}`, i)),
+			Chunks: buildChunkMetas(0, 99, 10),
+		})
+	}
+	tables := map[string][]*TSDBFile{
+		tableRange.PeriodConfig.IndexTables.TableFor(0): {BuildIndex(t, t.TempDir(), series)},
+	}
+	idx := newIndexShipperQuerier(mockIndexShipperIndexIterator{tables: tables}, tableRange)
+	indexClient := NewIndexClient(idx, IndexClientOptions{}, &fakeLimits{})
+
+	streams := func(ms ...*labels.Matcher) uint64 {
+		resp, err := indexClient.GetShards(context.Background(), "", 0, 99, math.MaxUint64, chunk.NewPredicate(ms, nil))
+		require.NoError(t, err)
+		var n uint64
+		for _, s := range resp.Shards {
+			n += s.Stats.Streams
+		}
+		return n
+	}
+	foo := labels.MustNewMatcher(labels.MatchEqual, "foo", "bar")
+	shard := func(s string) *labels.Matcher {
+		return labels.MustNewMatcher(labels.MatchEqual, astmapper.ShardLabel, s)
+	}
+
+	lower, upper := streams(foo, shard("0_of_2")), streams(foo, shard("1_of_2"))
+	require.Equal(t, uint64(len(series)), streams(foo))
+	require.Equal(t, uint64(len(series)), lower+upper)
+	require.Less(t, lower, uint64(len(series)))
+	require.Less(t, upper, uint64(len(series)))
 }
