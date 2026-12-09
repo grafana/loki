@@ -174,10 +174,10 @@ flowchart LR
     QueryFrontend["Query Frontend"] --> QueryScheduler["Query Scheduler"]
     QueryScheduler --> Querier
     Querier --> IndexGateway["Index Gateway"]
-    Querier -->|"read"| Storage
+    Storage -->|"read"| Querier
     IndexGateway --> Storage
-    Compactor -->|"compacts index"| Storage
-    Ruler -->|"rule storage"| Storage
+    Compactor <-->|"compacts index"| Storage
+    Ruler <-->|"rule storage"| Storage
 {{< /mermaid >}}
 
 Running components as individual microservices provides more granularity, letting you scale each component as individual microservices, to better match your specific use case.
