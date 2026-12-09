@@ -1735,21 +1735,20 @@ func TestObjectMetastore_readIndexSections(t *testing.T) {
 		Matchers: []*labels.Matcher{labels.MustNewMatcher(labels.MatchEqual, "app", "foo")},
 	}
 
-	t.Run("returns the sections of the index object with its path and the number of streams read", func(t *testing.T) {
+	t.Run("returns the sections of the index object with its path", func(t *testing.T) {
 		bucket := objstore.NewInMemBucket()
 		indexPath := createIndexObject(ctx, t, bucket, []postings.LabelObservation{
 			{ObjectPath: "object-a", SectionIndex: 0, ColumnName: "app", LabelValue: "foo", StreamID: 1, Time: postings.At(now)},
 			{ObjectPath: "object-b", SectionIndex: 0, ColumnName: "app", LabelValue: "foo", StreamID: 1, Time: postings.At(now)},
 		})
 
-		sections, listedStreams, err := newTestObjectMetastore(bucket).readIndexSections(ctx, request, indexRun{entries: []IndexEntry{{Path: indexPath}}})
+		sections, err := newTestObjectMetastore(bucket).readIndexSections(ctx, request, indexRun{entries: []IndexEntry{{Path: indexPath}}})
 
 		require.NoError(t, err)
 		require.Len(t, sections, 2)
 		require.Equal(t, []string{"object-a", "object-b"}, []string{sections[0].ObjectPath, sections[1].ObjectPath})
 		require.Equal(t, indexPath, sections[0].IndexRun)
 		require.Equal(t, indexPath, sections[1].IndexRun)
-		require.Equal(t, 2, listedStreams)
 	})
 
 	t.Run("returns the sections in the order of the object path and the section index", func(t *testing.T) {
@@ -1761,7 +1760,7 @@ func TestObjectMetastore_readIndexSections(t *testing.T) {
 			{ObjectPath: "object-a", SectionIndex: 0, ColumnName: "app", LabelValue: "foo", StreamID: 1, Time: postings.At(now)},
 		})
 
-		sections, listedStreams, err := newTestObjectMetastore(bucket).readIndexSections(ctx, request, indexRun{entries: []IndexEntry{{Path: indexPath}}})
+		sections, err := newTestObjectMetastore(bucket).readIndexSections(ctx, request, indexRun{entries: []IndexEntry{{Path: indexPath}}})
 
 		require.NoError(t, err)
 		var got []DataobjSectionDescriptor
@@ -1773,7 +1772,6 @@ func TestObjectMetastore_readIndexSections(t *testing.T) {
 			{SectionKey: SectionKey{ObjectPath: "object-a", SectionIdx: 1}, StreamIDs: []int64{2}},
 			{SectionKey: SectionKey{ObjectPath: "object-b", SectionIdx: 0}, StreamIDs: []int64{1}},
 		}, got)
-		require.Equal(t, 4, listedStreams)
 	})
 
 	t.Run("observes the streams read and the sections resolved once for the index run", func(t *testing.T) {
@@ -1785,7 +1783,7 @@ func TestObjectMetastore_readIndexSections(t *testing.T) {
 		})
 		m, reg, _ := newTestMetastore(bucket)
 
-		_, _, err := m.readIndexSections(ctx, request, indexRun{entries: []IndexEntry{{Path: indexPath}}})
+		_, err := m.readIndexSections(ctx, request, indexRun{entries: []IndexEntry{{Path: indexPath}}})
 
 		require.NoError(t, err)
 		streamsRead := gatherHistogram(t, reg, "loki_metastore_index_read_rows_per_object")
@@ -1803,11 +1801,10 @@ func TestObjectMetastore_readIndexSections(t *testing.T) {
 		})
 		m, reg, _ := newTestMetastore(bucket)
 
-		sections, listedStreams, err := m.readIndexSections(ctx, request, indexRun{entries: []IndexEntry{{Path: indexPath}}})
+		sections, err := m.readIndexSections(ctx, request, indexRun{entries: []IndexEntry{{Path: indexPath}}})
 
 		require.NoError(t, err)
 		require.Empty(t, sections)
-		require.Zero(t, listedStreams)
 		streamsRead := gatherHistogram(t, reg, "loki_metastore_index_read_rows_per_object")
 		require.Equal(t, uint64(1), streamsRead.GetSampleCount())
 		require.Zero(t, streamsRead.GetSampleSum())
@@ -1823,11 +1820,10 @@ func TestObjectMetastore_readIndexSections(t *testing.T) {
 		})
 		m, reg, _ := newTestMetastore(bucket)
 
-		sections, listedStreams, err := m.readIndexSections(t.Context(), request, indexRun{entries: []IndexEntry{{Path: indexPath}}})
+		sections, err := m.readIndexSections(t.Context(), request, indexRun{entries: []IndexEntry{{Path: indexPath}}})
 
 		require.EqualError(t, err, "resolving "+indexPath+": extracting org ID: no org id")
 		require.Empty(t, sections)
-		require.Zero(t, listedStreams)
 		require.Zero(t, gatherHistogram(t, reg, "loki_metastore_index_read_rows_per_object").GetSampleCount())
 		require.Zero(t, gatherHistogram(t, reg, "loki_metastore_resolved_sections_per_object").GetSampleCount())
 	})
@@ -1835,11 +1831,10 @@ func TestObjectMetastore_readIndexSections(t *testing.T) {
 	t.Run("returns an error that names the index object when the index object does not exist", func(t *testing.T) {
 		m, reg, _ := newTestMetastore(objstore.NewInMemBucket())
 
-		sections, listedStreams, err := m.readIndexSections(ctx, request, indexRun{entries: []IndexEntry{{Path: "missing-index-object"}}})
+		sections, err := m.readIndexSections(ctx, request, indexRun{entries: []IndexEntry{{Path: "missing-index-object"}}})
 
 		require.ErrorContains(t, err, "resolving missing-index-object: ")
 		require.Empty(t, sections)
-		require.Zero(t, listedStreams)
 		require.Zero(t, gatherHistogram(t, reg, "loki_metastore_index_read_rows_per_object").GetSampleCount())
 		require.Zero(t, gatherHistogram(t, reg, "loki_metastore_resolved_sections_per_object").GetSampleCount())
 	})
@@ -1853,12 +1848,11 @@ func TestObjectMetastore_readIndexSections(t *testing.T) {
 		t.Cleanup(cancel)
 		m, reg, _ := newTestMetastore(&cancelAfterReadBucket{Bucket: bucket, cancel: cancel})
 
-		sections, listedStreams, err := m.readIndexSections(readCtx, request, indexRun{entries: []IndexEntry{{Path: indexPath}}})
+		sections, err := m.readIndexSections(readCtx, request, indexRun{entries: []IndexEntry{{Path: indexPath}}})
 
 		require.ErrorIs(t, err, context.Canceled)
 		require.ErrorContains(t, err, "resolving "+indexPath+": ")
 		require.Empty(t, sections)
-		require.Zero(t, listedStreams)
 		streamsRead := gatherHistogram(t, reg, "loki_metastore_index_read_rows_per_object")
 		require.Equal(t, uint64(1), streamsRead.GetSampleCount())
 		require.Zero(t, streamsRead.GetSampleSum())
@@ -1874,14 +1868,13 @@ func TestObjectMetastore_readIndexSections(t *testing.T) {
 			{ObjectPath: "object-c", SectionIndex: 0, ColumnName: "app", LabelValue: "foo", StreamID: 3, Time: postings.At(after)},
 		})
 
-		sections, listedStreams, err := newTestObjectMetastore(bucket).readIndexSections(ctx, request, indexRun{entries: []IndexEntry{{Path: indexPath}}})
+		sections, err := newTestObjectMetastore(bucket).readIndexSections(ctx, request, indexRun{entries: []IndexEntry{{Path: indexPath}}})
 
 		require.NoError(t, err)
 		require.Len(t, sections, 1)
 		require.Equal(t, "object-b", sections[0].ObjectPath)
 		require.Equal(t, inside.UnixNano(), sections[0].Start.UnixNano())
 		require.Equal(t, inside.UnixNano(), sections[0].End.UnixNano())
-		require.Equal(t, 1, listedStreams)
 	})
 
 	t.Run("prunes sections on the blooms of structured metadata columns only", func(t *testing.T) {
@@ -1955,7 +1948,7 @@ func TestObjectMetastore_readIndexSections(t *testing.T) {
 
 		for _, tt := range tests {
 			t.Run(tt.name, func(t *testing.T) {
-				sections, _, err := mstore.readIndexSections(ctx, SectionsRequest{
+				sections, err := mstore.readIndexSections(ctx, SectionsRequest{
 					Start:      now.Add(-4 * time.Hour),
 					End:        now.Add(time.Hour),
 					Matchers:   tt.matchers,
@@ -1996,7 +1989,7 @@ func TestObjectMetastore_readIndexSections(t *testing.T) {
 
 		sectionsFor := func(t *testing.T, mstore *ObjectMetastore, path string, predicates ...*labels.Matcher) []int64 {
 			t.Helper()
-			sections, _, err := mstore.readIndexSections(ctx, SectionsRequest{
+			sections, err := mstore.readIndexSections(ctx, SectionsRequest{
 				Start:      now.Add(-4 * time.Hour),
 				End:        now.Add(time.Hour),
 				Matchers:   []*labels.Matcher{labels.MustNewMatcher(labels.MatchEqual, "app", "foo")},
