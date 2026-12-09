@@ -54,6 +54,7 @@ const (
 	LHS                 = "lhs"
 	Literal             = "literal"
 	LogSelector         = "log_selector"
+	MACField            = "mac"
 	Name                = "name"
 	Numeric             = "numeric"
 	MatchingLabels      = "matching_labels"
@@ -667,6 +668,25 @@ func encodeLabelFilter(s *jsoniter.Stream, filter log.LabelFilterer) {
 		s.WriteObjectEnd()
 
 		s.WriteObjectEnd()
+	case *log.MACLabelFilter:
+		s.WriteObjectStart()
+		s.WriteObjectField(MACField)
+
+		s.WriteObjectStart()
+		s.WriteObjectField(Type)
+		s.WriteInt(int(concrete.Ty))
+
+		s.WriteMore()
+		s.WriteObjectField(Label)
+		s.WriteString(concrete.Label)
+
+		s.WriteMore()
+		s.WriteObjectField(Pattern)
+		s.WriteString(concrete.Pattern)
+
+		s.WriteObjectEnd()
+
+		s.WriteObjectEnd()
 	}
 }
 
@@ -776,6 +796,21 @@ func decodeLabelFilter(iter *jsoniter.Iterator) log.LabelFilterer {
 				}
 			}
 			filter = log.NewIPLabelFilter(pattern, label, t)
+		case MACField:
+			var label string
+			var pattern string
+			var t log.LabelFilterType
+			for k := iter.ReadObject(); k != ""; k = iter.ReadObject() {
+				switch k {
+				case Pattern:
+					pattern = iter.ReadString()
+				case Label:
+					label = iter.ReadString()
+				case Type:
+					t = log.LabelFilterType(iter.ReadInt())
+				}
+			}
+			filter = log.NewMACLabelFilter(pattern, label, t)
 		}
 	}
 
