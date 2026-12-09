@@ -130,7 +130,7 @@ func newQueryFrontendStack(t *testing.T, stackName string, o stackOptions, limit
 		return nil, err
 	}
 
-	overrides, err := newQueryFrontendOverrides(limits, dataObjQueryStart, o.loglineEnabled)
+	overrides, err := newQueryFrontendOverrides(limits, dataObjQueryStart, o.loglineEnabled, o.instantQuerySplitDuration)
 	if err != nil {
 		return abort(err)
 	}
@@ -397,7 +397,8 @@ func defaultMaxQuerySeries() int {
 // newQueryFrontendOverrides returns the limits of the query-frontend. They take the series limit and
 // stream-first execution from querierLimits, so the query-frontend and the querier agree. The
 // tenant reads data objects from dataObjQueryStart on. A zero dataObjQueryStart turns them off.
-func newQueryFrontendOverrides(querierLimits logql.Limits, dataObjQueryStart time.Time, loglineEnabled bool) (*validation.Overrides, error) {
+// A positive instantQuerySplitDuration splits instant metric queries by that interval.
+func newQueryFrontendOverrides(querierLimits logql.Limits, dataObjQueryStart time.Time, loglineEnabled bool, instantQuerySplitDuration time.Duration) (*validation.Overrides, error) {
 	var limits validation.Limits
 	flagext.DefaultValues(&limits)
 
@@ -422,7 +423,9 @@ func newQueryFrontendOverrides(querierLimits logql.Limits, dataObjQueryStart tim
 	// Disable split-by-interval. The metric query splitter aligns sub-query boundaries to the
 	// absolute step grid, which shifts range-query points, and then causes mismatches with assertions.
 	_ = limits.QuerySplitDuration.Set("0")
-	_ = limits.InstantMetricQuerySplitDuration.Set("0")
+
+	// Splitting instant metric queries by range has no step grid, so a stack can turn it on.
+	limits.InstantMetricQuerySplitDuration = model.Duration(instantQuerySplitDuration)
 
 	return validation.NewOverrides(limits, nil)
 }

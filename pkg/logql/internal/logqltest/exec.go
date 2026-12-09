@@ -118,6 +118,10 @@ type stackOptions struct {
 
 	// loglineEnabled turns on frontend hint lookups over the script's Logline index.
 	loglineEnabled bool
+
+	// instantQuerySplitDuration, when positive, splits instant metric queries by this interval in
+	// the query-frontend. The direct stacks ignore it.
+	instantQuerySplitDuration time.Duration
 }
 
 // stackOption changes one aspect of an execution stack from its default.
@@ -142,6 +146,12 @@ func withQuerySharding() stackOption {
 // withLogline returns the stackOption that turns Logline filtering on in the query-frontend.
 func withLogline() stackOption {
 	return func(o *stackOptions) { o.loglineEnabled = true }
+}
+
+// withInstantQuerySplitting returns the stackOption that splits instant metric queries by interval
+// in the query-frontend.
+func withInstantQuerySplitting(interval time.Duration) stackOption {
+	return func(o *stackOptions) { o.instantQuerySplitDuration = interval }
 }
 
 // withMaxQuerySeriesCutoffDryRun returns the stackOption that turns on MaxQuerySeriesCutoffDryRun
