@@ -1121,8 +1121,8 @@ dataobj:
     # to the end offset of its partition and ignores the ToC watermark of the
     # partition. It tracks its own progress in a separate ToC watermark and a
     # separate consumer group, and it never changes the watermark or the
-    # committed offset of the normal builder. Run it in a separate pod, never
-    # together with the normal builder of the same partition.
+    # committed offset of the normal builder. Run it as its own process, apart
+    # from the normal builder of the partition.
     # CLI flag: -dataobj.builder.backfill-start-offset
     [backfill_start_offset: <int> | default = -1]
 

@@ -179,7 +179,7 @@ func (cfg *Config) RegisterFlagsWithPrefix(prefix string, f *flag.FlagSet) {
 		&cfg.BackfillStartOffset,
 		prefix+"backfill-start-offset",
 		-1,
-		"Experimental: the first offset of a backfill run. A negative value turns the backfill off. A backfill run reads the offsets from the start offset to the end offset of its partition and ignores the ToC watermark of the partition. It tracks its own progress in a separate ToC watermark and a separate consumer group, and it never changes the watermark or the committed offset of the normal builder. Run it in a separate pod, never together with the normal builder of the same partition.",
+		"Experimental: the first offset of a backfill run. A negative value turns the backfill off. A backfill run reads the offsets from the start offset to the end offset of its partition and ignores the ToC watermark of the partition. It tracks its own progress in a separate ToC watermark and a separate consumer group, and it never changes the watermark or the committed offset of the normal builder. Run it as its own process, apart from the normal builder of the partition.",
 	)
 	f.Int64Var(
 		&cfg.BackfillEndOffset,
