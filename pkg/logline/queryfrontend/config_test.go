@@ -3,8 +3,11 @@ package queryfrontend
 import (
 	"flag"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/grafana/loki/v3/pkg/logline/builder"
 )
 
 func TestMaxConjunctionsDefaultsAndOptIn(t *testing.T) {
@@ -79,4 +82,62 @@ func TestDeprecatedShardPlanningFlagsStillParse(t *testing.T) {
 		fs := register()
 		require.NoError(t, fs.Parse([]string{"-logline-query.shard-planning.enabled"}))
 	})
+}
+
+func TestAvailabilityHorizonDefaults(t *testing.T) {
+	require.Equal(t, builder.DefaultConsumerGroupName, defaultHorizonConsumerGroup)
+
+	var cfg Config
+	fs := flag.NewFlagSet("test", flag.ContinueOnError)
+	cfg.RegisterFlagsWithPrefix("logline-query", fs)
+	require.NoError(t, fs.Parse(nil))
+	require.NoError(t, cfg.Validate())
+
+	h := cfg.AvailabilityHorizon
+	require.False(t, h.Enabled)
+	require.Equal(t, defaultHorizonBuffer, h.Buffer)
+	require.Equal(t, defaultHorizonPollInterval, h.PollInterval)
+	require.Equal(t, defaultHorizonMaxAge, h.MaxAge)
+	require.Equal(t, 0, h.MaxIndexesPerShard)
+	require.Equal(t, defaultHorizonConsumerGroup, h.ConsumerGroup)
+}
+
+func TestAvailabilityHorizonFlags(t *testing.T) {
+	var cfg Config
+	fs := flag.NewFlagSet("test", flag.ContinueOnError)
+	cfg.RegisterFlagsWithPrefix("logline-query", fs)
+	require.NoError(t, fs.Parse([]string{
+		"-logline-query.availability-horizon.enabled",
+		"-logline-query.availability-horizon.buffer=5m",
+		"-logline-query.availability-horizon.poll-interval=10s",
+		"-logline-query.availability-horizon.max-age=30s",
+		"-logline-query.availability-horizon.max-indexes-per-shard=40",
+		"-logline-query.availability-horizon.consumer-group=logline-builders",
+	}))
+	require.NoError(t, cfg.Validate())
+
+	h := cfg.AvailabilityHorizon
+	require.True(t, h.Enabled)
+	require.Equal(t, 5*time.Minute, h.Buffer)
+	require.Equal(t, 10*time.Second, h.PollInterval)
+	require.Equal(t, 30*time.Second, h.MaxAge)
+	require.Equal(t, 40, h.MaxIndexesPerShard)
+	require.Equal(t, "logline-builders", h.ConsumerGroup)
+}
+
+func TestAvailabilityHorizonRejectsBadValues(t *testing.T) {
+	for _, arg := range []string{
+		"-logline-query.availability-horizon.buffer=-1s",
+		"-logline-query.availability-horizon.poll-interval=-1s",
+		"-logline-query.availability-horizon.max-age=-1s",
+		"-logline-query.availability-horizon.max-indexes-per-shard=-1",
+	} {
+		t.Run(arg, func(t *testing.T) {
+			var cfg Config
+			fs := flag.NewFlagSet("test", flag.ContinueOnError)
+			cfg.RegisterFlagsWithPrefix("logline-query", fs)
+			require.NoError(t, fs.Parse([]string{arg}))
+			require.Error(t, cfg.Validate())
+		})
+	}
 }

@@ -18,6 +18,21 @@ const (
 	defaultMaxConjunctions         = 1
 	defaultHintTimeout             = 15 * time.Second
 	defaultMaxHintRangesPerRequest = 100_000
+
+	// defaultHorizonBuffer is slack subtracted from the Kafka read time. One
+	// store poll, so a commit can be visible to the hint lookup.
+	defaultHorizonBuffer = 15 * time.Minute
+	// defaultHorizonPollInterval is how often the query frontend reads the
+	// builder group's committed offsets.
+	defaultHorizonPollInterval = 15 * time.Second
+	// defaultHorizonMaxAge is how long a read may be used. A few missed polls
+	// and the cutoff stays at query_ingesters_within.
+	defaultHorizonMaxAge = time.Minute
+
+	// defaultHorizonConsumerGroup is the builder group whose commits are read.
+	// It matches builder.DefaultConsumerGroupName. It is not inherited from
+	// kafka_config.consumer_group, which belongs to the ingesters.
+	defaultHorizonConsumerGroup = "logline-index-builder"
 )
 
 // Config is logline's read path configuration.
@@ -69,6 +84,37 @@ type Config struct {
 	// before the splitter rounds the end up. Populated from
 	// query_range.align_queries_with_step at assembly time.
 	AlignQueriesWithStep bool `yaml:"-"`
+
+	// AvailabilityHorizon replaces the fixed query_ingesters_within cutoff
+	// when enabled. While disabled, a poll still records the horizon it would
+	// have used.
+	AvailabilityHorizon AvailabilityHorizonConfig `yaml:"availability_horizon"`
+}
+
+// AvailabilityHorizonConfig is how far the logline index may be trusted past
+// the fixed query_ingesters_within cutoff, and how that decision is refreshed.
+type AvailabilityHorizonConfig struct {
+	// Enabled uses the computed horizon as the query cutoff. Default off, so
+	// the cutoff stays at query_ingesters_within.
+	Enabled bool `yaml:"enabled"`
+	// Buffer is subtracted from the Kafka read. It covers the delay until the
+	// querier's store snapshot sees an uploaded index.
+	Buffer time.Duration `yaml:"buffer"`
+	// PollInterval is how often the builder group's offsets are read.
+	PollInterval time.Duration `yaml:"poll_interval"`
+	// MaxAge is how old a read may be before the cutoff stays at the fallback.
+	MaxAge time.Duration `yaml:"max_age"`
+	// MaxIndexesPerShard is the most active indexes one shard may overlap a
+	// read. Unsharded indexes are one shard. 0 leaves the cutoff at the
+	// builder horizon.
+	MaxIndexesPerShard int `yaml:"max_indexes_per_shard"`
+
+	// ConsumerGroup is the builder group whose commits are read. The reader
+	// does not join it. Brokers, topic and credentials come from the root
+	// kafka_config, not from the builder's Kafka config when that overrides
+	// them. The group is never inherited from kafka_config.consumer_group,
+	// which belongs to the ingesters.
+	ConsumerGroup string `yaml:"consumer_group"`
 }
 
 // RegisterFlagsWithPrefix registers the section's flags under prefix.
@@ -91,6 +137,8 @@ func (c *Config) RegisterFlagsWithPrefix(prefix string, f *flag.FlagSet) {
 		"Max size in MB for embedded hint cache when no external backend is configured (default 100)")
 	f.IntVar(&c.MaxHintRangesPerRequest, prefix+".max-hint-ranges-per-request", defaultMaxHintRangesPerRequest,
 		"Maximum number of hint ranges attached to one split or shard sub-request. When a sub-request has more hint ranges than this limit, Loki merges the smallest gaps between each document shard's ranges until it fits. The merged ranges still cover every match. 0 disables the limit.")
+
+	c.AvailabilityHorizon.RegisterFlagsWithPrefix(prefix+".availability-horizon", f)
 
 	// Cancel-and-rerun no longer reads these. Keep them so existing
 	// deployments still start, and remove them in a follow-up.
@@ -144,6 +192,54 @@ func (c *Config) Validate() error {
 	}
 	if c.MaxHintRangesPerRequest < 0 {
 		return fmt.Errorf("max_hint_ranges_per_request must be >= 0")
+	}
+	if err := c.AvailabilityHorizon.Validate(); err != nil {
+		return fmt.Errorf("availability_horizon: %w", err)
+	}
+	return nil
+}
+
+// RegisterFlagsWithPrefix registers the horizon flags under prefix.
+func (c *AvailabilityHorizonConfig) RegisterFlagsWithPrefix(prefix string, f *flag.FlagSet) {
+	f.BoolVar(&c.Enabled, prefix+".enabled", false,
+		"Use the builder's committed offsets as the logline availability cutoff. While false, the cutoff stays at query_ingesters_within and the computed horizon is only recorded.")
+	f.DurationVar(&c.Buffer, prefix+".buffer", defaultHorizonBuffer,
+		"Time subtracted from a Kafka offset read before it is used as the availability horizon. Covers the delay until an uploaded index is visible to the querier.")
+	f.DurationVar(&c.PollInterval, prefix+".poll-interval", defaultHorizonPollInterval,
+		"How often to read the builder consumer group's committed offsets.")
+	f.DurationVar(&c.MaxAge, prefix+".max-age", defaultHorizonMaxAge,
+		"How old an offset read may be before the availability cutoff stays at query_ingesters_within.")
+	f.IntVar(&c.MaxIndexesPerShard, prefix+".max-indexes-per-shard", 0,
+		"Most active indexes one shard may overlap a read. Unsharded indexes count as one shard. 0 leaves the cutoff at the builder horizon, which can be newer or older than query_ingesters_within.")
+	f.StringVar(&c.ConsumerGroup, prefix+".consumer-group", defaultHorizonConsumerGroup,
+		"Builder consumer group whose committed offsets are read. The reader does not join the group. Not inherited from kafka_config.consumer_group, which belongs to the ingesters. Brokers, topic and credentials come from the root kafka_config, not from a builder Kafka override.")
+}
+
+// Validate applies defaults and checks the horizon settings.
+func (c *AvailabilityHorizonConfig) Validate() error {
+	if c.Buffer < 0 {
+		return fmt.Errorf("buffer must be >= 0, got %v", c.Buffer)
+	}
+	if c.Buffer == 0 {
+		c.Buffer = defaultHorizonBuffer
+	}
+	if c.PollInterval < 0 {
+		return fmt.Errorf("poll_interval must be >= 0, got %v", c.PollInterval)
+	}
+	if c.PollInterval == 0 {
+		c.PollInterval = defaultHorizonPollInterval
+	}
+	if c.MaxAge < 0 {
+		return fmt.Errorf("max_age must be >= 0, got %v", c.MaxAge)
+	}
+	if c.MaxAge == 0 {
+		c.MaxAge = defaultHorizonMaxAge
+	}
+	if c.MaxIndexesPerShard < 0 {
+		return fmt.Errorf("max_indexes_per_shard must be >= 0, got %d", c.MaxIndexesPerShard)
+	}
+	if c.ConsumerGroup == "" {
+		c.ConsumerGroup = defaultHorizonConsumerGroup
 	}
 	return nil
 }
