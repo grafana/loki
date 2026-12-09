@@ -18,6 +18,7 @@ type progressSnapshot struct {
 // partitionProgress is one partition in a progressSnapshot.
 // committed is the group's next offset, so the last indexed record is committed-1.
 type partitionProgress struct {
+	partition     int32
 	logStart      int64
 	highWatermark int64
 	hasCommit     bool
