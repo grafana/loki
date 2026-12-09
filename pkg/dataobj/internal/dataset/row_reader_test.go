@@ -1784,6 +1784,7 @@ func Test_BuildPredicateRanges(t *testing.T) {
 		}{
 			{"equal to a non-empty value prunes the null page", EqualPredicate{Column: columns[0], Value: BinaryValue([]byte("prod"))}, valuesPage},
 			{"in prunes the null page", InPredicate{Column: columns[0], Values: NewBinaryValueSet([]Value{BinaryValue([]byte("prod"))})}, valuesPage},
+			{"in with an empty value prunes the null page", InPredicate{Column: columns[0], Values: NewBinaryValueSet([]Value{BinaryValue([]byte("")), BinaryValue([]byte("prod"))})}, valuesPage},
 			{"equal to an empty value keeps the null page", EqualPredicate{Column: columns[0], Value: BinaryValue(nil)}, everyPage},
 			{"equal to a nil value keeps the null page", EqualPredicate{Column: columns[0], Value: Value{}}, everyPage},
 			{"less than keeps the null page", LessThanPredicate{Column: columns[0], Value: BinaryValue([]byte("prod"))}, everyPage},
@@ -1831,6 +1832,63 @@ func Test_BuildPredicateRanges(t *testing.T) {
 		got, err := r.buildPredicateRanges(t.Context(), predicate)
 		require.NoError(t, err)
 		require.Equal(t, rangeset.From(rangeset.Range{Start: 0, End: 4}, rangeset.Range{Start: 8, End: 12}), got)
+	})
+
+	t.Run("pruning a null page returns the same rows as evaluating every row", func(t *testing.T) {
+		newBuilder := func(name string, typ ColumnType, encoding datasetmd.EncodingType) *ColumnBuilder {
+			builder, err := NewColumnBuilder(name, BuilderOptions{
+				PageMaxRowCount: 4,
+				Type:            typ,
+				Compression:     datasetmd.COMPRESSION_TYPE_NONE,
+				Encoding:        encoding,
+				Statistics:      StatisticsOptions{StoreRangeStats: true},
+			})
+			require.NoError(t, err)
+			return builder
+		}
+		ids := newBuilder("id", ColumnType{Physical: datasetmd.PHYSICAL_TYPE_INT64, Logical: "number"}, datasetmd.ENCODING_TYPE_DELTA)
+		env := newBuilder("env", ColumnType{Physical: datasetmd.PHYSICAL_TYPE_BINARY, Logical: "metadata"}, datasetmd.ENCODING_TYPE_PLAIN)
+		envValues := make([]Value, 12)
+		for row := range envValues {
+			require.NoError(t, ids.Append(row, Int64Value(int64(row))))
+			if row < 4 || row >= 8 {
+				envValues[row] = BinaryValue([]byte("prod"))
+				require.NoError(t, env.Append(row, envValues[row]))
+			}
+		}
+		dset, columns := memDatasetOf(t, ids, env)
+
+		binarySet := func(values ...string) ValueSet {
+			set := make([]Value, len(values))
+			for i, v := range values {
+				set[i] = BinaryValue([]byte(v))
+			}
+			return NewBinaryValueSet(set)
+		}
+
+		for _, tc := range []struct {
+			name      string
+			predicate Predicate
+		}{
+			{"equal to a non-empty value returns only the rows with the value", EqualPredicate{Column: columns[1], Value: BinaryValue([]byte("prod"))}},
+			{"equal to an empty value returns the null rows of the null page", EqualPredicate{Column: columns[1], Value: BinaryValue([]byte(""))}},
+			{"in returns only the rows with a value of the set", InPredicate{Column: columns[1], Values: binarySet("prod")}},
+			{"in with an empty value returns no null row", InPredicate{Column: columns[1], Values: binarySet("", "prod")}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				compiled, err := compilePredicate(tc.predicate, map[Column]int{columns[1]: 0})
+				require.NoError(t, err)
+				var want [][]string
+				for row, value := range envValues {
+					if compiled.evalRow(Row{Values: []Value{value}}) {
+						want = append(want, []string{valueText(Int64Value(int64(row))), valueText(value)})
+					}
+				}
+
+				got := readAllRecordBatches(t.Context(), t, RowReaderOptions{Dataset: dset, ProjectedColumns: columns, Predicates: []Predicate{tc.predicate}}, 5)
+				require.Equal(t, want, got)
+			})
+		}
 	})
 }
 

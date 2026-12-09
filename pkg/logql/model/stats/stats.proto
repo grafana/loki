@@ -345,8 +345,8 @@ message Dataobj {
   int64 equalityPagesEvaluatedBytes = 23 [(gogoproto.jsontag) = "equalityPagesEvaluatedBytes,omitempty"];
 
   // Number of structured metadata column pages where an equality filter kept a row. The pages
-  // evaluated minus the pages matched is an upper bound of the pages that an index from values to
-  // pages could skip.
+  // evaluated minus the pages matched is an upper bound of the evaluated pages that an index from
+  // values to pages could skip.
   int64 equalityPagesMatched = 24 [(gogoproto.jsontag) = "equalityPagesMatched,omitempty"];
 
   // Compressed bytes of the pages that equalityPagesMatched counts.

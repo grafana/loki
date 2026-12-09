@@ -15,8 +15,9 @@ var (
 	StatDatasetPagesTotal = xcap.NewStatisticInt64("dataobj.dataset.pages.total", xcap.AggregationTypeSum)
 
 	// StatDatasetPagesPruned counts pages that a task's [dataset.RowReader]
-	// eliminated using page-level metadata (min/max, or a values count of zero)
-	// before any page data was downloaded.
+	// eliminated using page-level metadata before any page data was downloaded.
+	// The metadata is min/max, or a values count of zero for an equality that
+	// no null can pass.
 	//
 	// The counter is incremented per (page, leaf-predicate) rejection, so a
 	// page that is rejected by multiple predicates contributes more than once.
@@ -61,7 +62,7 @@ var (
 	StatDatasetReadCalls = xcap.NewStatisticInt64("dataset.read.calls", xcap.AggregationTypeSum, xcap.Local())
 
 	// StatDatasetEqualityPages* count the pages of structured metadata columns
-	// that an equality or in predicate reads with [dataset.RowReader.ReadRecordBatch].
+	// that an equality or in predicate evaluates in [dataset.RowReader.ReadRecordBatch].
 	// Only a predicate at the top level of the predicate list counts, not one
 	// inside And, Or or Not.
 	//
@@ -69,9 +70,9 @@ var (
 	// Matched counts the pages where it kept at least one row. The bytes are
 	// the compressed page sizes. Each page counts once per open of a reader.
 	//
-	// Evaluated minus matched estimates the pages that an index from values to
-	// pages could skip. It is an upper bound, because a page can hold the value
-	// in a row that an earlier predicate dropped.
+	// Among the evaluated pages, evaluated minus matched is an upper bound of
+	// the pages that an index from values to pages could skip. A page can hold
+	// the value in a row that an earlier predicate dropped.
 	StatDatasetEqualityPagesEvaluated      = xcap.NewStatisticInt64("dataobj.dataset.equality.pages.evaluated", xcap.AggregationTypeSum)
 	StatDatasetEqualityPagesEvaluatedBytes = xcap.NewStatisticInt64("dataobj.dataset.equality.pages.evaluated.bytes", xcap.AggregationTypeSum)
 	StatDatasetEqualityPagesMatched        = xcap.NewStatisticInt64("dataobj.dataset.equality.pages.matched", xcap.AggregationTypeSum)

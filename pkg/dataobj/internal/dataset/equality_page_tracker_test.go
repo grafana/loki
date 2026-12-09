@@ -72,6 +72,11 @@ func TestRowReader_EqualityPageStats(t *testing.T) {
 	idAtLeast := func(c Column, id int64) Predicate {
 		return GreaterThanOrEqualPredicate{Column: c, Value: Int64Value(id)}
 	}
+	// A func predicate has no page pruning, so it drops rows only when the
+	// reader evaluates them.
+	idAtLeastByRow := func(c Column, id int64) Predicate {
+		return FuncPredicate{Column: c, Keep: func(_ Column, v Value) bool { return v.Int64() >= id }}
+	}
 
 	for _, tc := range []struct {
 		name       string
@@ -95,6 +100,11 @@ func TestRowReader_EqualityPageStats(t *testing.T) {
 		},
 		{
 			name:       "does not count a page whose rows an earlier predicate dropped",
+			predicates: func(c []Column) []Predicate { return []Predicate{idAtLeastByRow(c[0], 4), equalB(c[1])} },
+			wantPages:  []int{1},
+		},
+		{
+			name:       "does not count a page that the page ranges of an earlier predicate exclude",
 			predicates: func(c []Column) []Predicate { return []Predicate{idAtLeast(c[0], 4), equalB(c[1])} },
 			wantPages:  []int{1},
 		},

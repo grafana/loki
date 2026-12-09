@@ -1030,8 +1030,8 @@ type Dataobj struct {
 	// Compressed bytes of the pages that equalityPagesEvaluated counts.
 	EqualityPagesEvaluatedBytes int64 `protobuf:"varint,23,opt,name=equalityPagesEvaluatedBytes,proto3" json:"equalityPagesEvaluatedBytes,omitempty"`
 	// Number of structured metadata column pages where an equality filter kept a row. The pages
-	// evaluated minus the pages matched is an upper bound of the pages that an index from values to
-	// pages could skip.
+	// evaluated minus the pages matched is an upper bound of the evaluated pages that an index from
+	// values to pages could skip.
 	EqualityPagesMatched int64 `protobuf:"varint,24,opt,name=equalityPagesMatched,proto3" json:"equalityPagesMatched,omitempty"`
 	// Compressed bytes of the pages that equalityPagesMatched counts.
 	EqualityPagesMatchedBytes int64 `protobuf:"varint,25,opt,name=equalityPagesMatchedBytes,proto3" json:"equalityPagesMatchedBytes,omitempty"`

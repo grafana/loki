@@ -425,9 +425,12 @@ func TestResultMerge_DataobjSectionsResolutionMaxTime(t *testing.T) {
 func TestContext_AddDataobjEqualityPages(t *testing.T) {
 	t.Run("it adds the pages and bytes of every call to the result and sums them on merge", func(t *testing.T) {
 		statsCtx, _ := NewContext(context.Background())
-		statsCtx.AddDataobjEqualityPagesEvaluated(3, 300)
-		statsCtx.AddDataobjEqualityPagesEvaluated(2, 50)
-		statsCtx.AddDataobjEqualityPagesMatched(1, 100)
+		statsCtx.AddDataobjEqualityPagesEvaluated(3)
+		statsCtx.AddDataobjEqualityPagesEvaluatedBytes(300)
+		statsCtx.AddDataobjEqualityPagesEvaluated(2)
+		statsCtx.AddDataobjEqualityPagesEvaluatedBytes(50)
+		statsCtx.AddDataobjEqualityPagesMatched(1)
+		statsCtx.AddDataobjEqualityPagesMatchedBytes(100)
 
 		merged := statsCtx.Result(0, 0, 0)
 		merged.Merge(statsCtx.Result(0, 0, 0))

@@ -515,6 +515,24 @@ func TestDataObjStore_SelectSamples(t *testing.T) {
 		require.Equal(t, got.EqualityPagesEvaluatedBytes, got.EqualityPagesMatchedBytes)
 	})
 
+	t.Run("a metadata equality that matches only rows of another stream reports the page as evaluated but not matched", func(t *testing.T) {
+		fatalStream := logproto.Stream{
+			Labels:  `{app="d"}`,
+			Entries: []push.Entry{entry(t, 4, "fatal", "level", "fatal")},
+		}
+		store := newTestDataObjStore(t, []logproto.Stream{metadataStream, fatalStream})
+		statsCtx, ctx := stats.NewContext(testCtx(t))
+
+		got := store.selectSamples(ctx, `sum by (level) (count_over_time({app="c"} | level="fatal" [1m]))`, at(0), at(10))
+		require.Empty(t, got)
+
+		pages := statsCtx.Result(0, 0, 0).Querier.Store.Dataobj
+		require.Equal(t, int64(1), pages.EqualityPagesEvaluated)
+		require.Positive(t, pages.EqualityPagesEvaluatedBytes)
+		require.Zero(t, pages.EqualityPagesMatched)
+		require.Zero(t, pages.EqualityPagesMatchedBytes)
+	})
+
 	t.Run("a metadata negation keeps the rows whose value is empty", func(t *testing.T) {
 		store := newTestDataObjStore(t, []logproto.Stream{metadataStream})
 		got := store.selectSamples(testCtx(t), `sum by (level) (count_over_time({app="c"} | level!="error" [1m]))`, at(0), at(10))

@@ -11,22 +11,29 @@ import (
 	"github.com/grafana/loki/v3/pkg/xcap"
 )
 
-// An equalityPageTracker counts the pages of a metadata column that an
-// equality predicate on that column evaluates, and the pages where it keeps a
+// A pageTrackingPredicate is a compiled equality on a metadata column that
+// counts the pages of the column where it tests a row and where it keeps a
 // row.
 //
-// A page that the predicate evaluates but where it keeps no row is a page that
-// an index from values to pages could skip. The difference between the two
-// counts is an upper bound of that saving, because a page can hold the value
-// in a row that an earlier predicate dropped.
+// A page where the predicate tests rows but keeps none can hold no row with
+// the value. An index from values to pages could skip such a page. Among the
+// pages that the predicate tests, the difference between the two counts is an
+// upper bound of the pages that the index could skip, because a page can hold
+// the value in a row that an earlier predicate dropped.
 //
-// The tracker counts each page once per open of the reader, so a retry of a
-// record batch does not count its pages twice.
-type equalityPageTracker struct {
-	pageRanges []rangeset.Range // Row range of each page of the column.
-	pageBytes  []int64          // Compressed size of each page of the column.
-	evaluated  []bool           // Pages where the predicate evaluated a row.
-	matched    []bool           // Pages where the predicate kept a row.
+// Only [RowReader.ReadRecordBatch] counts pages. Each page counts once per
+// open of the reader, so a retry of a record batch does not count it twice.
+type pageTrackingPredicate struct {
+	compiledPredicate
+	pages []trackedPage // The pages of the column, in row order.
+}
+
+// A trackedPage is a page of the column of a [pageTrackingPredicate].
+type trackedPage struct {
+	rows            rangeset.Range // Rows of the dataset that the page holds.
+	compressedBytes int64
+	evaluated       bool // Whether the predicate tested a row of the page.
+	matched         bool // Whether the predicate kept a row of the page.
 }
 
 // metadataEqualityColumn returns the column of p if p is an EqualPredicate or
@@ -44,14 +51,13 @@ func metadataEqualityColumn(p Predicate) (Column, bool) {
 	return column, column.ColumnDesc().Type.Logical == format.LogsColumnMetadata
 }
 
-// newEqualityPageTracker returns a tracker for the pages of column. Pass the
-// column that the reader reads, so that listing its pages uses the page cache
-// of the reader.
-func newEqualityPageTracker(ctx context.Context, column Column) (*equalityPageTracker, error) {
-	var (
-		tracker equalityPageTracker
-		start   uint64
-	)
+// newPageTrackingPredicate returns inner, which must read only column, with
+// page counting. column must be the column of the downloader, so that
+// listing its pages uses the page cache of the reader.
+func newPageTrackingPredicate(ctx context.Context, inner compiledPredicate, column Column) (*pageTrackingPredicate, error) {
+	p := pageTrackingPredicate{compiledPredicate: inner}
+
+	var start uint64
 	for result := range column.ListPages(ctx) {
 		page, err := result.Value()
 		if err != nil {
@@ -59,38 +65,50 @@ func newEqualityPageTracker(ctx context.Context, column Column) (*equalityPageTr
 		}
 		desc := page.PageDesc()
 		end := start + uint64(desc.RowCount)
-		tracker.pageRanges = append(tracker.pageRanges, rangeset.Range{Start: start, End: end})
-		tracker.pageBytes = append(tracker.pageBytes, int64(desc.CompressedSize))
+		p.pages = append(p.pages, trackedPage{
+			rows:            rangeset.Range{Start: start, End: end},
+			compressedBytes: int64(desc.CompressedSize),
+		})
 		start = end
 	}
-	tracker.evaluated = make([]bool, len(tracker.pageRanges))
-	tracker.matched = make([]bool, len(tracker.pageRanges))
-	return &tracker, nil
+	return &p, nil
 }
 
-// observe records the pages of the record batch rows [row, row+evaluated.n)
-// where the predicate evaluated a row and where it kept a row. evaluated and
+func (p *pageTrackingPredicate) evalRecordBatch(ctx context.Context, rb *recordBatch, sel selection) (selection, error) {
+	kept, err := p.compiledPredicate.evalRecordBatch(ctx, rb, sel)
+	if err != nil {
+		return kept, err
+	}
+	p.observe(xcap.RegionFromContext(ctx), rb.row, sel, kept)
+	return kept, nil
+}
+
+// observe records the pages of the dataset rows [row, row+evaluated.n) where
+// the predicate tested a row of evaluated and kept a row of kept. evaluated and
 // kept are selections of the same rows.
-func (t *equalityPageTracker) observe(region *xcap.Region, row int64, evaluated, kept selection) {
+func (p *pageTrackingPredicate) observe(region *xcap.Region, row int64, evaluated, kept selection) {
+	evaluated.checkRows(kept)
+
 	var (
 		start = uint64(row)
 		end   = start + uint64(evaluated.n)
-		first = sort.Search(len(t.pageRanges), func(i int) bool { return t.pageRanges[i].End > start })
+		first = sort.Search(len(p.pages), func(i int) bool { return p.pages[i].rows.End > start })
 	)
-	for page := first; page < len(t.pageRanges) && t.pageRanges[page].Start < end; page++ {
+	for i := first; i < len(p.pages) && p.pages[i].rows.Start < end; i++ {
 		var (
-			segmentStart = int(max(t.pageRanges[page].Start, start) - start)
-			segmentEnd   = int(min(t.pageRanges[page].End, end) - start)
+			page         = &p.pages[i]
+			segmentStart = int(max(page.rows.Start, start) - start)
+			segmentEnd   = int(min(page.rows.End, end) - start)
 		)
-		if !t.evaluated[page] && !evaluated.slice(segmentStart, segmentEnd).empty() {
-			t.evaluated[page] = true
+		if !page.evaluated && !evaluated.slice(segmentStart, segmentEnd).empty() {
+			page.evaluated = true
 			region.Record(dataobj.StatDatasetEqualityPagesEvaluated.Observe(1))
-			region.Record(dataobj.StatDatasetEqualityPagesEvaluatedBytes.Observe(t.pageBytes[page]))
+			region.Record(dataobj.StatDatasetEqualityPagesEvaluatedBytes.Observe(page.compressedBytes))
 		}
-		if !t.matched[page] && !kept.slice(segmentStart, segmentEnd).empty() {
-			t.matched[page] = true
+		if !page.matched && !kept.slice(segmentStart, segmentEnd).empty() {
+			page.matched = true
 			region.Record(dataobj.StatDatasetEqualityPagesMatched.Observe(1))
-			region.Record(dataobj.StatDatasetEqualityPagesMatchedBytes.Observe(t.pageBytes[page]))
+			region.Record(dataobj.StatDatasetEqualityPagesMatchedBytes.Observe(page.compressedBytes))
 		}
 	}
 }

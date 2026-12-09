@@ -198,13 +198,9 @@ func (r *RowReader) readFilteredRecordBatch(ctx context.Context, outAlloc *memor
 func (r *RowReader) evalRecordBatchPredicates(ctx context.Context, rb *recordBatch) (sel selection, firstPassCount int, err error) {
 	sel = newSelectionAllRows(rb.n)
 	for i, p := range r.compiledPredicates {
-		evaluated := sel
 		sel, err = p.evalRecordBatch(ctx, rb, sel)
 		if err != nil {
 			return selection{}, 0, fmt.Errorf("evaluating predicate %d: %w", i, err)
-		}
-		if tracker := r.equalityPages[i]; tracker != nil {
-			tracker.observe(xcap.RegionFromContext(ctx), rb.row, evaluated, sel)
 		}
 
 		if i == 0 {

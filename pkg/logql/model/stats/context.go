@@ -781,18 +781,28 @@ func (c *Context) AddDataobjIndexDownloadedBytes(i int64) {
 	atomic.AddInt64(&c.store.Dataobj.IndexDownloadedBytes, i)
 }
 
-// AddDataobjEqualityPagesEvaluated adds pages and their compressed bytes to the structured metadata
-// column pages where an equality filter tested a row.
-func (c *Context) AddDataobjEqualityPagesEvaluated(pages, bytes int64) {
-	atomic.AddInt64(&c.store.Dataobj.EqualityPagesEvaluated, pages)
-	atomic.AddInt64(&c.store.Dataobj.EqualityPagesEvaluatedBytes, bytes)
+// AddDataobjEqualityPagesEvaluated adds i to the number of structured metadata column pages where an
+// equality filter tested a row.
+func (c *Context) AddDataobjEqualityPagesEvaluated(i int64) {
+	atomic.AddInt64(&c.store.Dataobj.EqualityPagesEvaluated, i)
 }
 
-// AddDataobjEqualityPagesMatched adds pages and their compressed bytes to the structured metadata
-// column pages where an equality filter kept a row.
-func (c *Context) AddDataobjEqualityPagesMatched(pages, bytes int64) {
-	atomic.AddInt64(&c.store.Dataobj.EqualityPagesMatched, pages)
-	atomic.AddInt64(&c.store.Dataobj.EqualityPagesMatchedBytes, bytes)
+// AddDataobjEqualityPagesEvaluatedBytes adds i to the compressed bytes of the pages that
+// AddDataobjEqualityPagesEvaluated counts.
+func (c *Context) AddDataobjEqualityPagesEvaluatedBytes(i int64) {
+	atomic.AddInt64(&c.store.Dataobj.EqualityPagesEvaluatedBytes, i)
+}
+
+// AddDataobjEqualityPagesMatched adds i to the number of structured metadata column pages where an
+// equality filter kept a row.
+func (c *Context) AddDataobjEqualityPagesMatched(i int64) {
+	atomic.AddInt64(&c.store.Dataobj.EqualityPagesMatched, i)
+}
+
+// AddDataobjEqualityPagesMatchedBytes adds i to the compressed bytes of the pages that
+// AddDataobjEqualityPagesMatched counts.
+func (c *Context) AddDataobjEqualityPagesMatchedBytes(i int64) {
+	atomic.AddInt64(&c.store.Dataobj.EqualityPagesMatchedBytes, i)
 }
 
 func (c *Context) AddPrePredicateDecompressedRows(i int64) {
