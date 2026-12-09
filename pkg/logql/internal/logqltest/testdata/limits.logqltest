@@ -1,9 +1,9 @@
 # count_over_time() with a `limits` directive.
 clear
 load
-  {app="a"} "x" @ 20s    # 1 series
-  {app="b"} "x" @ 20s    # 1 series
-  {app="c"} "x" @ 20s    # 1 series
+  {app="a"} "x" @ 20s
+  {app="b"} "x" @ 20s
+  {app="c"} "x" @ 20s
 
 # The query returns three series. A limit of two fails it, on every stack.
 limits max_query_series=2
@@ -25,7 +25,7 @@ eval range from 40s to 60s step 20s count_over_time({app=~"a|b|c"}[1m])
   {app="b"} 1 1
   {app="c"} 1 1
 
-# The limit applies to the next eval only. The eval below runs with the default limit.
+# Without a limits directive, this eval uses the stack's limits.
 eval instant at 60s count_over_time({app=~"a|b|c"}[1m])
   {app="a"} 1
   {app="b"} 1

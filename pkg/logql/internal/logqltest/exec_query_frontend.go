@@ -116,9 +116,9 @@ func newQueryFrontendDataObjStackFrom(t *testing.T, stackName string, dataObjQue
 	return newQueryFrontendStack(t, stackName, o, true, newDataObjQuerierFunc(dataObjQueryStart), dataObjQueryStart)
 }
 
-// newQueryFrontendStack builds a self-contained query-frontend + query-scheduler +
-// querier-worker loop wired over gRPC, changed by o. The querier runs queries over the querier that
-// newQuerier builds, in stream-first order when streamFirstExecutionEnabled is set.
+// newQueryFrontendStack builds a gRPC-connected frontend, scheduler, and querier worker using o.
+// newQuerier supplies the querier. streamFirstExecutionEnabled enables stream-first execution for
+// eligible expressions.
 //
 // A non-zero dataObjQueryStart turns data objects on in the query-frontend from that time on. The
 // query-frontend then marks the queries that a querier may read from data objects.
@@ -421,8 +421,8 @@ var defaultMaxQuerySeries = sync.OnceValue(func() int {
 
 // newQueryFrontendOverrides returns the limits of the query-frontend. They take the series limit and
 // stream-first execution from querierLimits, so the query-frontend and the querier agree. The
-// returned queryFrontendTenantLimits changes the series limit for one eval. The tenant reads data
-// objects from dataObjQueryStart on. A zero dataObjQueryStart turns them off.
+// returned overrides read per-eval series limits from the returned queryFrontendTenantLimits. The
+// tenant reads data objects from dataObjQueryStart on. A zero dataObjQueryStart turns them off.
 func newQueryFrontendOverrides(querierLimits logql.Limits, dataObjQueryStart time.Time, loglineEnabled bool) (*validation.Overrides, *queryFrontendTenantLimits, error) {
 	var limits validation.Limits
 	flagext.DefaultValues(&limits)
@@ -468,9 +468,8 @@ func newQueryFrontendTenantLimits(base validation.Limits) *queryFrontendTenantLi
 	return &queryFrontendTenantLimits{base: &base}
 }
 
-// set makes the series limits that eval sets the tenant's series limits, and returns the function
-// that restores the base limits once the eval ends. An eval that sets no limit leaves the base
-// limits as they are.
+// set publishes base limits with positive eval fields applied. If neither field is positive, the
+// current override remains unchanged. The returned function clears the current override.
 func (l *queryFrontendTenantLimits) set(eval evalLimits) (reset func()) {
 	if eval.maxQuerySeries > 0 || eval.maxQueryIntermediateSeries > 0 {
 		limits := *l.base

@@ -191,8 +191,7 @@ func newRunningEvalLimits() *runningEvalLimits {
 	return &runningEvalLimits{}
 }
 
-// set makes limits the limits of the running eval, and returns the function that clears them once
-// the eval ends.
+// set replaces the current limits and returns a function that clears them unconditionally.
 func (r *runningEvalLimits) set(limits evalLimits) (reset func()) {
 	r.limits.Store(&limits)
 	return func() { r.limits.Store(nil) }
@@ -210,8 +209,7 @@ func (r *runningEvalLimits) get() evalLimits {
 	return evalLimits{}
 }
 
-// evalTagKey is the key of the query tag that names the eval a request belongs to. The querier of a
-// query-frontend stack reads it to find the limits of the request's own eval.
+// evalTagKey identifies the originating eval in request query tags.
 const evalTagKey = "logqltest_eval"
 
 // evalRegistry holds the limits of the evals a query-frontend stack is running, by eval.
@@ -226,8 +224,8 @@ func newEvalRegistry() *evalRegistry {
 	return &evalRegistry{limits: map[string]evalLimits{}}
 }
 
-// register holds limits for one eval, and returns the query tag that names the eval and the
-// function that drops the eval once it ends.
+// register stores limits under a new eval ID. It returns the identifying query tag and a function
+// that removes that registration.
 func (r *evalRegistry) register(limits evalLimits) (tag string, release func()) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -264,9 +262,9 @@ func (r *evalRegistry) lookup(tags string) (evalLimits, error) {
 }
 
 // execLimits are the limits an execution stack runs queries with. They apply to every tenant. The
-// query timeout is high enough that no script reaches it. The series limit is the limit the
-// running eval sets, else the limit maxQuerySeries sets for the stack, else the default limit of a
-// tenant.
+// query timeout is high enough that no script reaches it. MaxQuerySeries uses the selected eval's
+// positive override, then the positive stack limit, then the tenant default. A pinned eval replaces
+// the running eval.
 type execLimits struct {
 	streamFirstExecutionEnabled bool
 	maxQuerySeries              int
@@ -280,7 +278,7 @@ func newExecLimits(o stackOptions, streamFirstExecutionEnabled bool, runningEval
 	return execLimits{streamFirstExecutionEnabled: streamFirstExecutionEnabled, maxQuerySeries: o.maxQuerySeries, runningEval: runningEval}
 }
 
-// withEval returns the limits with the limits of one eval pinned: they replace the running eval's.
+// withEval returns a copy of the limits that uses eval in place of the running eval's limits.
 func (l execLimits) withEval(eval evalLimits) execLimits {
 	l.pinnedEval = &eval
 	return l
