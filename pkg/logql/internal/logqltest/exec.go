@@ -181,9 +181,7 @@ func newDataObjQuerierFunc(dataObjQueryStart time.Time, opts ...scriptQuerierOpt
 	}
 }
 
-// runningEvalLimits holds the limits of the eval an execution stack is running. The stack sets
-// them before it runs the eval and clears them after. A query-frontend stack's querier reads them
-// from other goroutines meanwhile.
+// runningEvalLimits holds the limits of the eval that is running. It is safe for concurrent use.
 type runningEvalLimits struct {
 	limits atomic.Pointer[evalLimits]
 }
@@ -212,9 +210,8 @@ func (r *runningEvalLimits) get() evalLimits {
 	return evalLimits{}
 }
 
-// evalTagKey is the key of the query tag that names the eval a request belongs to. A
-// query-frontend stack sends it with every eval, and its querier reads the limits of the eval from
-// the tag, so a request keeps the limits of its own eval.
+// evalTagKey is the key of the query tag that names the eval a request belongs to. The querier of a
+// query-frontend stack reads it to find the limits of the request's own eval.
 const evalTagKey = "logqltest_eval"
 
 // evalRegistry holds the limits of the evals a query-frontend stack is running, by eval.
@@ -277,7 +274,7 @@ type execLimits struct {
 	pinnedEval                  *evalLimits
 }
 
-// newExecLimits returns the limits of a stack built with o, which read the limits of the running
+// newExecLimits returns the limits of a stack built with o. They take the limits of the running
 // eval from runningEval.
 func newExecLimits(o stackOptions, streamFirstExecutionEnabled bool, runningEval *runningEvalLimits) execLimits {
 	return execLimits{streamFirstExecutionEnabled: streamFirstExecutionEnabled, maxQuerySeries: o.maxQuerySeries, runningEval: runningEval}
