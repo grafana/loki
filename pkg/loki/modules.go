@@ -38,6 +38,7 @@ import (
 	"github.com/grafana/loki/v3/pkg/dataobj/metadata"
 	"github.com/grafana/loki/v3/pkg/dataobj/metastore"
 	"github.com/grafana/loki/v3/pkg/dataobj/metastore/gateway"
+	"github.com/grafana/loki/v3/pkg/dataobj/metastore/gateway/gatewaypb"
 
 	"github.com/grafana/loki/v3/pkg/analytics"
 	"github.com/grafana/loki/v3/pkg/bloombuild/builder"
@@ -873,6 +874,9 @@ func (t *Loki) initDataObjMetastoreGateway() (services.Service, error) {
 	if t.Cfg.InternalServer.Enable {
 		t.InternalServer.HTTP.Path("/dataobj-metastore-gateway/ring").Methods("GET", "POST").Handler(g)
 	}
+
+	// The metastore module runs first, because the gateway module depends on it.
+	gatewaypb.RegisterDataObjMetastoreGatewayServer(t.Server.GRPC, gateway.NewServer(t.dataObjMetastore, prometheus.DefaultRegisterer))
 
 	return g, nil
 }

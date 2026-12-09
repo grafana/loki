@@ -34,10 +34,10 @@ import (
 // of the map. The constant lies near the typical size of 265 bytes.
 const sectionsResolverCacheItemOverheadBytes = 272
 
-// errLoadTimeout is the error of a load that did not end within the resolve timeout. It does not
-// wrap [context.DeadlineExceeded]. So a lookup cannot mistake it for the deadline error of its own
-// context.
-var errLoadTimeout = errors.New("the sections resolver cache took too long to load a value")
+// ErrResolveTimeout marks the error of a load that did not end within the resolve timeout of the
+// sections resolver cache. The error does not wrap [context.DeadlineExceeded]. So a lookup cannot
+// mistake it for the deadline error of its own context.
+var ErrResolveTimeout = errors.New("the sections resolver cache took too long to load a value")
 
 // SectionsResolverCacheConfig configures the sections resolver cache of an [ObjectMetastore].
 //
@@ -384,7 +384,7 @@ func (c *sectionsResolverCache) loadAndStore(key sectionsResolverCacheKey, load 
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			result = "timeout"
 			// Format err with %v, not %w. The error must not match context.DeadlineExceeded.
-			err = fmt.Errorf("%w: loading the %s took longer than %s: %v", errLoadTimeout, key.kind, c.cfg.ResolveTimeout, err)
+			err = fmt.Errorf("%w: loading the %s took longer than %s: %v", ErrResolveTimeout, key.kind, c.cfg.ResolveTimeout, err)
 		}
 
 		// Every lookup can have left by now, so the load reports its own failure.

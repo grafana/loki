@@ -2,6 +2,7 @@ package loki
 
 import (
 	"flag"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -11,17 +12,25 @@ import (
 
 	"github.com/gorilla/mux"
 	"github.com/grafana/dskit/flagext"
+	"github.com/grafana/dskit/middleware"
 	"github.com/grafana/dskit/server"
 	"github.com/grafana/dskit/services"
+	"github.com/grafana/dskit/user"
+	promtest "github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/prometheus/common/model"
+	"github.com/prometheus/prometheus/model/labels"
 	"github.com/stretchr/testify/require"
+	"github.com/thanos-io/objstore"
 	"go.uber.org/atomic"
+	"google.golang.org/grpc"
 
 	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/grafana/loki/v3/pkg/compactor"
 	"github.com/grafana/loki/v3/pkg/dataobj/metadata"
+	"github.com/grafana/loki/v3/pkg/dataobj/metastore"
 	"github.com/grafana/loki/v3/pkg/dataobj/metastore/gateway"
+	"github.com/grafana/loki/v3/pkg/dataobj/metastore/gateway/gatewaypb"
 	"github.com/grafana/loki/v3/pkg/indexgateway"
 	loglinestore "github.com/grafana/loki/v3/pkg/logline/store"
 	"github.com/grafana/loki/v3/pkg/storage"
@@ -31,6 +40,7 @@ import (
 	bloomshipperconfig "github.com/grafana/loki/v3/pkg/storage/stores/shipper/bloomshipper/config"
 	"github.com/grafana/loki/v3/pkg/storage/stores/shipper/indexshipper"
 	"github.com/grafana/loki/v3/pkg/storage/types"
+	utiltest "github.com/grafana/loki/v3/pkg/util/test"
 )
 
 func Test_calculateMaxLookBack(t *testing.T) {
@@ -544,9 +554,35 @@ func TestInitDataObjMetastoreGateway(t *testing.T) {
 			cfg.DataObj.MetastoreGateway.Ring.InstanceID = instanceID
 		}))
 		require.NoError(t, err)
-		l.Server = &server.Server{HTTP: mux.NewRouter()}
+		l.Server = &server.Server{HTTP: mux.NewRouter(), GRPC: grpc.NewServer()}
+		l.dataObjMetastore = metastore.NewObjectMetastore(objstore.NewInMemBucket(), metastore.Config{}, nil, prometheus.NewRegistry())
 		return l
 	}
+
+	t.Run("serves the SectionsFromIndexRuns RPC on the gRPC server and records its requests in the global metrics registry", func(t *testing.T) {
+		prepareGlobalMetricsRegistry(t)
+		l := newTestLokiForDataObjMetastoreGateway(t, "gateway-0")
+		l.Server.GRPC = grpc.NewServer(grpc.ChainStreamInterceptor(middleware.StreamServerUserHeaderInterceptor))
+		_, err := l.initDataObjMetastoreGateway()
+		require.NoError(t, err)
+		listener, err := net.Listen("tcp", "127.0.0.1:0")
+		require.NoError(t, err)
+		go func() { _ = l.Server.GRPC.Serve(listener) }()
+		t.Cleanup(l.Server.GRPC.Stop)
+		client := gatewaypb.NewDataObjMetastoreGatewayClient(utiltest.DialGRPC(t, listener.Addr().String()))
+		req, err := gateway.EncodeSectionsFromIndexRunsRequest(
+			metastore.SectionsRequest{Matchers: []*labels.Matcher{labels.MustNewMatcher(labels.MatchEqual, "app", "foo")}},
+			[][]metastore.IndexEntry{{{Path: "missing-index-object"}}},
+		)
+		require.NoError(t, err)
+
+		err = utiltest.RecvAndDiscardAll(client.SectionsFromIndexRuns(user.InjectOrgID(t.Context(), "tenant-a"), req))
+
+		require.Error(t, err, "the index object does not exist")
+		requests, err := promtest.GatherAndCount(prometheus.DefaultGatherer, "loki_dataobj_metastore_gateway_requests_total")
+		require.NoError(t, err)
+		require.Equal(t, 1, requests)
+	})
 
 	t.Run("returns the gateway service and serves its ring page", func(t *testing.T) {
 		l := newTestLokiForDataObjMetastoreGateway(t, "gateway-0")
