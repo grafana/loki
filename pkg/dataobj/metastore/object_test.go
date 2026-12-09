@@ -233,7 +233,7 @@ func TestObjectMetastore_Sections_StreamMatchers(t *testing.T) {
 		TargetSectionSize:       128,
 		BufferSize:              1024 * 1024,
 		SectionStripeMergeLimit: 2,
-	}, nil, indexobj.NewBuilderMetrics(nil), nil)
+	}, nil, indexobj.NewBuilderMetrics(nil), nil, dataobj.Uncompacted)
 
 	require.NoError(t, err)
 
@@ -357,7 +357,7 @@ func TestObjectMetastore_Sections_PredicateMatchers(t *testing.T) {
 		TargetSectionSize:       128,
 		BufferSize:              1024 * 1024,
 		SectionStripeMergeLimit: 2,
-	}, nil, indexobj.NewBuilderMetrics(nil), nil)
+	}, nil, indexobj.NewBuilderMetrics(nil), nil, dataobj.Uncompacted)
 
 	require.NoError(t, err)
 
@@ -629,7 +629,7 @@ func addIndexObject(t *testing.T, bucket objstore.Bucket, lines []indexedLine) s
 		TargetSectionSize:       128,
 		BufferSize:              1024 * 1024,
 		SectionStripeMergeLimit: 2,
-	}, nil, indexobj.NewBuilderMetrics(nil), nil)
+	}, nil, indexobj.NewBuilderMetrics(nil), nil, dataobj.Uncompacted)
 
 	require.NoError(t, err)
 
@@ -1326,7 +1326,7 @@ func TestObjectMetastore_Sections_PredicatesOnStreamLabels(t *testing.T) {
 		TargetSectionSize:       128,
 		BufferSize:              1024 * 1024,
 		SectionStripeMergeLimit: 2,
-	}, nil, indexobj.NewBuilderMetrics(nil), nil)
+	}, nil, indexobj.NewBuilderMetrics(nil), nil, dataobj.Uncompacted)
 
 	require.NoError(t, err)
 
@@ -1884,7 +1884,7 @@ func TestObjectMetastore_readIndexSections(t *testing.T) {
 			TargetSectionSize:       128,
 			BufferSize:              1024 * 1024,
 			SectionStripeMergeLimit: 2,
-		}, nil, indexobj.NewBuilderMetrics(nil), nil)
+		}, nil, indexobj.NewBuilderMetrics(nil), nil, dataobj.Uncompacted)
 
 		require.NoError(t, err)
 
@@ -1971,7 +1971,7 @@ func TestObjectMetastore_readIndexSections(t *testing.T) {
 				BufferSize:              1024 * 1024,
 				SectionStripeMergeLimit: 2,
 			}, nil, indexobj.NewBuilderMetrics(nil),
-				denyList)
+				denyList, dataobj.Uncompacted)
 			require.NoError(t, err)
 
 			for section, observed := range []string{"1700000000000000001", "1700000000000000002"} {
@@ -3209,7 +3209,7 @@ func addObservedIndexObject(t *testing.T, bucket objstore.Bucket, observe func(*
 		TargetSectionSize:       128,
 		BufferSize:              1024 * 1024,
 		SectionStripeMergeLimit: 2,
-	}, nil, indexobj.NewBuilderMetrics(nil), nil)
+	}, nil, indexobj.NewBuilderMetrics(nil), nil, dataobj.Uncompacted)
 	require.NoError(t, err)
 	observe(builder)
 
