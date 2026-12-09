@@ -140,18 +140,43 @@ func (r *OffsetReader) listedOffsets(listed kadm.ListedOffsets, err error) (map[
 // with no committed offset.
 const noCommittedOffset = int64(-1)
 
+// CommittedOffset is one partition's committed offset and the metadata stored
+// with it. Offset is -1 when the group has no commit. Metadata is empty when
+// none was stored.
+type CommittedOffset struct {
+	Offset   int64
+	Metadata string
+}
+
 // LastCommittedOffsets returns the last committed offset of consumerGroup for
 // each of the partitions, keyed by partition.
 //
 // The offset is -1 if the group has no committed offset for the partition.
+// Metadata stored with the commit is available from CommittedOffsets.
 func (r *OffsetReader) LastCommittedOffsets(ctx context.Context, consumerGroup string, partitions []int32) (map[int32]int64, error) {
-	offsets := make(map[int32]int64, len(partitions))
+	commits, err := r.CommittedOffsets(ctx, consumerGroup, partitions)
+	if err != nil {
+		return nil, err
+	}
+	offsets := make(map[int32]int64, len(commits))
+	for partition, commit := range commits {
+		offsets[partition] = commit.Offset
+	}
+	return offsets, nil
+}
+
+// CommittedOffsets returns the last committed offset and metadata of
+// consumerGroup for each of the partitions, keyed by partition.
+//
+// The offset is -1 if the group has no committed offset for the partition.
+func (r *OffsetReader) CommittedOffsets(ctx context.Context, consumerGroup string, partitions []int32) (map[int32]CommittedOffset, error) {
+	offsets := make(map[int32]CommittedOffset, len(partitions))
 	if len(partitions) == 0 {
 		return offsets, nil
 	}
 	// The broker omits the partitions of a group that does not exist.
 	for _, partition := range partitions {
-		offsets[partition] = noCommittedOffset
+		offsets[partition] = CommittedOffset{Offset: noCommittedOffset}
 	}
 	// Name the partitions rather than ask for every committed offset of the
 	// group. That keeps the load on the broker low.
@@ -181,7 +206,11 @@ func (r *OffsetReader) LastCommittedOffsets(ctx context.Context, consumerGroup s
 					if err := kerr.ErrorForCode(partitionRes.ErrorCode); err != nil {
 						return nil, fmt.Errorf("failed to fetch offset of group %s: %w", group.Group, err)
 					}
-					offsets[partitionRes.Partition] = partitionRes.Offset
+					commit := CommittedOffset{Offset: partitionRes.Offset}
+					if partitionRes.Metadata != nil {
+						commit.Metadata = *partitionRes.Metadata
+					}
+					offsets[partitionRes.Partition] = commit
 				}
 			}
 		}
