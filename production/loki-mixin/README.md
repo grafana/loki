@@ -23,6 +23,33 @@ jb install
 * On your Grafana instance create an API key with role 'Admin' under Configuration > API keys.
 Copy this key for the next step.
 
+### Autoscaling panels
+
+The Resources dashboards omit autoscaling panels by default. If you use KEDA,
+set `_config.autoscaling_metrics: true` to show HPA replicas and bounds,
+per-trigger desired replicas, and scaler failures. The default mode uses the
+hosted Loki KEDA names.
+
+For a native Kubernetes HPA, set the mode to `hpa` and supply the complete HPA
+name regex for each component you monitor. Use the HPA's rendered
+`metadata.name`, including any Helm fullname override. For example, if Helm
+rendered the querier HPA as `logs-prod-querier`, add this overlay to your mixin:
+
+```jsonnet
+{
+  _config+:: {
+    autoscaling_metrics: true,
+    autoscaling_mode: 'hpa',
+    autoscaling_native_hpa_names+: {
+      querier: 'logs-prod-querier',
+    },
+  },
+}
+```
+
+Native mode shows the minimum, maximum, current, and desired replica counts from
+kube-state-metrics. Components without a matching HPA display "Not auto-scaled".
+
 ### Testing dashboards
 
 To test the dashboard in your local grafana instance, in directory `production/loki-mixin` run the command:

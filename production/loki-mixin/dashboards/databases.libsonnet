@@ -15,7 +15,16 @@ local dblib = import 'grafana-databases-lib/main.libsonnet';
     + dblib.autoscaling.withConfigMixin({
       hpaPrefix: $._config.autoscaling_hpa_prefix,
       components: {
-        [name]: { hpaName: $._config.autoscaling_hpa_prefix + $._config.autoscaling_hpa_names[name] }
+        [name]: {
+          hpaName:
+            if $._config.autoscaling_mode == 'hpa' then
+              local matcher = std.get($._config.autoscaling_native_hpa_names, name, '^$');
+              // The shared panel builder adds the PromQL quotes around the matcher.
+              local quoted = std.escapeStringJson(matcher);
+              std.substr(quoted, 1, std.length(quoted) - 2)
+            else
+              $._config.autoscaling_hpa_prefix + $._config.autoscaling_hpa_names[name],
+        }
         for name in std.objectFields($._config.autoscaling_hpa_names)
       },
     }),

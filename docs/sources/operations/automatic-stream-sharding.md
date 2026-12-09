@@ -78,6 +78,32 @@ but the result is that some data is lost. The per-stream limit also needs human 
 Loki uses automatic stream sharding to avoid rate limiting and large streams for any log stream by ensuring it is close
 to a configured `desired_rate`.
 
+### Considerations for monolithic deployments
+
+In [monolithic mode](https://grafana.com/docs/loki/<LOKI_VERSION>/get-started/deployment-modes/#monolithic-mode) with a single ingester, rate-based sharding can't spread a high-volume stream across ingesters, because there is only one ingester to receive all shards.
+Each shard is still a separate stream in that ingester, with its own chunks in memory.
+As a result, sharding a burst of high-volume streams multiplies the number of in-memory streams and increases ingester memory usage.
+The only remaining benefit is that sharded streams avoid the per-stream rate limit.
+
+Such bursts are common when a log collector starts on a node for the first time and reads existing log files from the beginning, or during a backfill.
+In these cases the ingestion rate can be many times higher than the steady-state rate, and the number of streams can grow by several times in a few minutes.
+
+To keep memory usage predictable in a single-ingester deployment:
+
+- Monitor `loki_ingester_memory_streams` and `loki_ingester_memory_stream_shards` to see how many in-memory streams sharding creates.
+- Set `max_shard_count` to cap the number of shards for each stream.
+- If you don't need sharding to avoid the per-stream rate limit, disable it and size the per-stream rate limit for your expected peak instead:
+
+  ```yaml
+  limits_config:
+    shard_streams:
+      enabled: false
+    per_stream_rate_limit: 8MB
+    per_stream_rate_limit_burst: 32MB
+  ```
+
+  If you later scale out to multiple ingesters, re-enable automatic stream sharding so that Loki can distribute high-volume streams across them.
+
 ## How automatic stream sharding works
 
 Loki supports two independent sharding mechanisms, rate-based sharding and time-based sharding. You can enable either one on its own, or enable both together.
@@ -98,6 +124,18 @@ The query interval is a Distributor setting, not a `shard_streams` limit. Use th
 Because rate-based sharding is reactive and relies on successive calls to Ingesters, the view of current rates is
 always somewhat behind. As a result, the actual size of sharded streams will always be higher than the `desired_rate`.
 In practice, this is still sufficient to keep log producers from being rate limited by per-stream rate limits.
+
+#### Limit the number of shards used by each push
+
+The experimental `distributor.pack_streams` setting defaults to `false` and applies to all tenants. Without packing, Loki spreads each push across all shards, even if that produces many small outputs. Packing groups consecutive entries into fewer outputs when their byte size allows it, reducing number of sharded push requests sent to downstream components.
+
+The **packing target** is the amount of data Loki aims to put in each output shard for one push. It starts at the byte value of the effective `desired_rate`, including tenant and policy overrides. For example, `desired_rate: 128KB` gives a packing target of 128 KB per output shard. A zero `desired_rate` disables packing.
+
+[Rate-based sharding](#rate-based-sharding) determines how many shards the stream needs from its ingestion rate. If set, `max_shard_count` caps that number. Packing can use fewer shards for an individual push, but cannot exceed this calculated count. Successive pushes rotate across the available shard numbers to distribute the load.
+
+Since, Loki does not split log lines across shards, outputs can exceed the packing target when an entry is larger than the target or when the available shards cannot hold the push at that size. For example, a 512 KB push with only two available shards needs outputs averaging 256 KB, even if the initial target is 128 KB. Loki increases the target for that push and chooses entry boundaries that balance the remaining data.
+
+Exceeding the packing target does not itself reject entries or require corrective action; other ingestion limits still apply. If you see `per_stream_rate_limit` rejections, refer to [rate-limit troubleshooting](../request-validation-rate-limits/#per_stream_rate_limit) and [sharding metrics](#automatic-stream-sharding-metrics).
 
 ### Time-based sharding
 

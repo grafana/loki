@@ -12,8 +12,9 @@ Queries use these pointers to find the log objects.
 
 A flush in the builder has three steps.
 
-1. It uploads one log object for each tenant and ToC window.
-2. It adds an index pointer for each log object to the ToC of that tenant and window.
+1. It uploads the log objects of each tenant and ToC window.
+   A window usually gets one log object. A tenant that separates late logs can get a second one (see Late logs).
+2. It adds the index pointers of these log objects to the ToC of that tenant and window.
 3. It commits the Kafka offset of the last record.
 
 The builder can stop between step 2 and step 3.
@@ -34,7 +35,7 @@ The builder follows two rules.
   The builder drops a record when its offset is at or below the watermark of its tenant and window.
   It still counts the record as read, so the commit moves past it.
 - **Write rule.**
-  The builder raises the watermark in the same write that adds the index pointer.
+  The builder raises the watermark in the same write that adds the index pointers of the tenant and window.
   The write works only if the ToC still holds the watermark that the builder expected.
 
 The first rule removes the duplicates.
@@ -50,23 +51,41 @@ A ToC never has the pointer without the watermark, and never has the watermark w
    See `watermarkCache` in `pkg/dataobj/builder/watermarks.go`.
 2. **Each record.**
    The builder compares the record offset with the watermark.
-   It drops the record or appends it to the builder of its tenant and window.
+   It drops the record or appends it to the builders of its tenant and window.
    See `MultiObjectBuilder.Append` in `pkg/dataobj/builder/multi_builder.go`.
 3. **Initial watermark.**
-   The first record of a tenant and window decides the watermark of its builder.
-   The builder keeps it as the _initial watermark_ until its flush ends.
-   See `WatermarkedBuilder` in `pkg/dataobj/builder/multi_builder.go`.
+   The first record of a tenant and window decides the watermark of its builders.
+   The builders keep it as the _initial watermark_ until their flush ends.
+   See `tocScopedBuilders` in `pkg/dataobj/builder/multi_builder.go`.
 4. **Flush.**
-   The flush adds the index pointer and sets the watermark to the offset of the last record of the flush.
-   It expects the ToC to hold the initial watermark of the builder.
+   The flush adds the index pointers and sets the watermark to the offset of the last record of the flush.
+   It expects the ToC to hold the initial watermark of the builders.
    If it does not, the write fails.
-   See `writeToC` in `pkg/dataobj/builder/flush_committer.go` and `WriteEntryWithWatermark` in `pkg/dataobj/metastore/toc_writer.go`.
+   See `writeToC` in `pkg/dataobj/builder/flush_committer.go` and `WriteEntriesWithWatermark` in `pkg/dataobj/metastore/toc_writer.go`.
 5. **After a flush.**
-   The cache stores the flush offset, so the next builder of the same tenant and window starts from it.
+   The cache stores the flush offset, so the next builders of the same tenant and window start from it.
    See `MultiObjectBuilder.Reset` in `pkg/dataobj/builder/multi_builder.go`.
 
 When a write fails because the watermark is not the expected one, the builder stops and restarts.
 It reads the real watermarks again and goes on from the last commit.
+
+## Commit of dropped records
+
+The builder drops records that the watermarks already cover in a replay.
+It also drops records of tenants that have the builder disabled.
+If it drops all records of a flush cycle, it buffers nothing, so the builder-full flush never runs.
+The idle timeout and the maximum builder age still flush and commit, but both default to 1 hour.
+A restart before then reads the dropped records again.
+
+While the builder buffers no record, it commits the offset of the last processed record.
+It does this once `-dataobj.builder.dropped-records-commit-interval` passes since the first record of the flush cycle.
+This flush has no data object builders, so it writes no object, index or ToC entry.
+The idle timeout and the maximum builder age stay as fallbacks.
+
+The builder never does this while it buffers a record.
+Every flush takes all buffered records and the offset of the last processed record together.
+The flush loop runs the flushes in order and stops at the first failure.
+So a commit never passes a record that is still buffered, and it waits for an earlier flush that is still running.
 
 ## Example scenarios
 
@@ -127,9 +146,9 @@ The commit is still 4.
 
 After the restart, the builder reads from offset 5.
 It drops all four records.
-Its builders stay empty, so it has nothing to flush.
-After the idle timeout, an empty flush commits offset 8.
-A long replay of dropped records also commits after the maximum age of a builder.
+Its builders stay empty, so it has no data to write.
+After `-dataobj.builder.dropped-records-commit-interval`, an empty flush commits offset 8.
+The idle timeout and the maximum builder age are the fallbacks.
 
 **Result:** every line appears once, and the commit catches up.
 
@@ -168,6 +187,35 @@ It drops the part for window 1, and it keeps the part for window 2.
 
 **Result:** no line appears twice, and no line is lost.
 
+### Scenario 8: a tenant with late logs
+
+The tenant has a late log threshold.
+A record at offset 9 holds lines of the window that are older than the threshold, and newer lines.
+The builder puts the old lines in the late builder and the new lines in the in-time builder.
+The flush uploads two log objects for the window, one for each builder.
+It adds both index pointers and the watermark 12 in one write.
+
+Suppose the builder stops after it uploaded both objects and before the write.
+The ToC holds neither pointer and still holds the watermark 8.
+After the restart, the builder reads the record at offset 9 again and keeps it.
+It can build other objects from the records. The first two objects have no pointer, so nothing finds them.
+
+If the write were one for each object, a stop after the first write would leave the watermark 12 and one pointer.
+The restart would then drop the record and lose the lines of the second object.
+One write for all pointers of a window prevents this.
+
+**Result:** every line appears once.
+
+## Late logs
+
+A tenant with a late log threshold gets one builder for in-time lines and one for late lines in each window. A window gets a builder only for a kind of line that it has.
+A line is late if its Kafka record was written more than the threshold after the line timestamp.
+The setting is the limit `dataobj_late_logs_threshold`. Zero turns the separation off.
+
+The watermark belongs to the window, not to a builder.
+The builders of one window share the initial watermark, and the builder drops or keeps a record as a whole for the window.
+The flush writes the pointers of both builders and the watermark in one ToC write.
+
 ## What the watermark does not cover
 
 - **Old ToCs.**
@@ -187,12 +235,16 @@ It drops the part for window 1, and it keeps the part for window 2.
 
 ## What to watch
 
-| Metric                                                     | Meaning                                                    |
-| ---------------------------------------------------------- | ---------------------------------------------------------- |
-| `loki_dataobj_builder_toc_watermark_dropped_records_total` | Records that the builder dropped. It grows after a replay. |
-| `loki_dataobj_builder_toc_watermark_cache_lookups_total`   | Cache hits and misses. A miss reads a ToC.                 |
-| `loki_dataobj_builder_toc_watermark_read_duration_seconds` | Time to read one watermark, by result.                     |
-| `loki_dataobj_builder_toc_watermark_cache_entries`         | Number of watermarks in the cache.                         |
+| Metric                                                     | Meaning                                                                                      |
+| ---------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
+| `loki_dataobj_builder_toc_watermark_dropped_records_total` | Records that the builder dropped because the watermarks cover them. It grows after a replay. |
+| `loki_dataobj_builder_toc_watermark_cache_lookups_total`   | Cache hits and misses. A miss reads a ToC.                                                   |
+| `loki_dataobj_builder_toc_watermark_read_duration_seconds` | Time to read one watermark, by result.                                                       |
+| `loki_dataobj_builder_toc_watermark_cache_entries`         | Number of watermarks in the cache.                                                           |
+| `loki_dataobj_builder_disabled_tenant_records_total`       | Records that the builder dropped for disabled tenants.                                       |
+
+A flush with no data object builders has no metric.
+It logs `committed offset without data objects`, with its reason and offset.
 
 A watermark mismatch has no metric, because the builder exits right after it.
 Look for the error log of the flush and for the restart count of the pod.

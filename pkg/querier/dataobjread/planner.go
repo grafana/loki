@@ -268,10 +268,6 @@ func (p *Planner) planSection(descriptor *metastore.DataobjSectionDescriptor, st
 
 	// Decide pushdown against this section's stream labels alone, so the gate stays as narrow
 	// as it can be: a key that is a stream label in another section can still be pushed here.
-	//
-	// The descriptor's AmbiguousPredicates answers almost the same question, but over every
-	// stream the metastore matched rather than the ones that survived filtering, so using it
-	// would suppress pushdown this can keep.
 	columns, metadataNames, predicates := query.Projection.forStreams(labelNames)
 	return ReadTask{
 		objectPath:        descriptor.ObjectPath,

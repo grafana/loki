@@ -65,7 +65,7 @@ func Test_EncodingChunks(t *testing.T) {
 					require.Nil(t, c.Close())
 				}
 
-				from := []chunkDesc{
+				from := []*chunkDesc{
 					{
 						chunk: c,
 					},
@@ -85,7 +85,7 @@ func Test_EncodingChunks(t *testing.T) {
 				for _, c := range there {
 					// Go through the wire format, like the checkpointer does, so the generated code of
 					// every field is covered and not only the in-memory conversion.
-					b, err := c.Chunk.Marshal()
+					b, err := c.Marshal()
 					require.NoError(t, err)
 					var wire Chunk
 					require.NoError(t, wire.Unmarshal(b))

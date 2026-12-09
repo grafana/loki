@@ -367,7 +367,7 @@ local utils = import 'mixin-utils/utils.libsonnet';
   },
 
   p99LatencyByPod(metric, selectorStr)::
-    $.newQueryPanel('Per Pod Latency (p99)', 'ms') +
+    $.newQueryPanel('Per pod p99 request latency', 'ms') +
     latencyPanelWithExtraGrouping(metric, selectorStr, '1e3', 'pod'),
 
   //
@@ -408,7 +408,7 @@ local utils = import 'mixin-utils/utils.libsonnet';
   // namespace is already a dashboard variable), so strip it for the legend.
   // Series whose job has no prefix are left untouched by label_replace.
   runningPodsPanel(matcher)::
-    $.newQueryPanel('Running Pods') +
+    $.newQueryPanel('Running pods') +
     $.queryPanel(
       'label_replace(count by (%(job)s) (up{%(ns)s, %(m)s}), "%(job)s", "$1", "%(job)s", ".*/(.*)")' % {
         job: $._config.per_job_label,
@@ -418,10 +418,8 @@ local utils = import 'mixin-utils/utils.libsonnet';
       '{{%s}}' % $._config.per_job_label
     ),
 
-  // autoscalingPanels returns the leading Replicas / Desired replicas /
-  // Autoscaler failures panels + spans for a component's row, or nothing at
-  // all when autoscaling_metrics is disabled. The panels come from the shared
-  // grafana-databases-lib instance in databases.libsonnet.
+  // Both modes show HPA replica counts and bounds. KEDA mode also shows
+  // per-trigger desired replicas and the scaler failure rate.
   //
   // The panels are rendered whether or not the component is actually
   // auto-scaled: without an HPA the library's panels display "Not auto-scaled"
@@ -432,20 +430,19 @@ local utils = import 'mixin-utils/utils.libsonnet';
     if !$._config.autoscaling_metrics then
       { panels: [], spans: [] }
     else
-      {
-        panels: [
-          legacy.panel(panel)
-          for panel in [
-            $._databases.autoscaling.panels[component].replicas,
-            $._databases.autoscaling.panels[component].desiredReplicas,
-            $._databases.autoscaling.panels[component].failures,
-          ]
-        ],
-        spans: [4, 4, 4],
-      },
+      local mode = $._config.autoscaling_mode;
+      assert std.member(['keda', 'hpa'], mode) : 'autoscaling_mode must be keda or hpa';
+      local panels = $._databases.autoscaling.panels[component];
+      if mode == 'hpa' then
+        { panels: [legacy.panel(panels.replicas)], spans: [12] }
+      else
+        {
+          panels: [legacy.panel(panel) for panel in [panels.replicas, panels.desiredReplicas, panels.failures]],
+          spans: [4, 4, 4],
+        },
 
   diskWritesPanel(matcher)::
-    $.newQueryPanel('Disk Writes', 'Bps') +
+    $.newQueryPanel('Disk write throughput', 'Bps') +
     $.queryPanel(
       'sum by(%s, %s, device) (rate(node_disk_written_bytes_total[$__rate_interval])) + %s' % [$._config.per_node_label, $._config.per_instance_label, $.filterNodeDisk(matcher)],
       '{{%s}} - {{device}}' % $._config.per_instance_label
@@ -453,7 +450,7 @@ local utils = import 'mixin-utils/utils.libsonnet';
     $.withStacking,
 
   diskReadsPanel(matcher)::
-    $.newQueryPanel('Disk Reads', 'Bps') +
+    $.newQueryPanel('Disk read throughput', 'Bps') +
     $.queryPanel(
       'sum by(%s, %s, device) (rate(node_disk_read_bytes_total[$__rate_interval])) + %s' % [$._config.per_node_label, $._config.per_instance_label, $.filterNodeDisk(matcher)],
       '{{%s}} - {{device}}' % $._config.per_instance_label
@@ -468,8 +465,8 @@ local utils = import 'mixin-utils/utils.libsonnet';
   //     Line 1: [RunningPods=4, OOMs=4, CPU=4]
   //     Line 2: [Memory ws=6, Memory heap=6]
   //   autoscaling_metrics on adds a leading line:
-  //     Line 1: [Replicas=4, Desired replicas=4, Autoscaler failures=4]
-  //     then the same two lines as above.
+  //     KEDA mode: [Replicas=4, Desired replicas=4, Autoscaler failures=4]
+  //     Native HPA mode: [Replicas=12]
   // trailingPanels/trailingSpans are appended after the core panels (e.g.
   // Disk Writes/Reads/Space, Rules), and are expected to add up to 12.
   componentRow(

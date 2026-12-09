@@ -18,6 +18,8 @@ import (
 	"time"
 
 	"github.com/go-kit/log"
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/prometheus/common/model"
 	"github.com/prometheus/prometheus/model/labels"
 	"github.com/stretchr/testify/require"
@@ -241,6 +243,16 @@ type recordingIndexWriter struct {
 func (w *recordingIndexWriter) Append(_ string, _ labels.Labels, _ uint64, chks index.ChunkMetas) error {
 	w.metas = append(w.metas, chks...)
 	return nil
+}
+
+func streamsKB(streams []streamConfig) uint64 {
+	var kb uint64
+	for _, s := range streams {
+		for _, chk := range s.chunkMetas {
+			kb += uint64(chk.KB)
+		}
+	}
+	return kb
 }
 
 func buildUserID(i int) string {
@@ -600,6 +612,7 @@ func TestCompactor_Compact(t *testing.T) {
 					require.NoError(t, err)
 
 					// build TableCompactor and compact the index
+					dedupe := newDedupeMetrics(prometheus.NewRegistry())
 					tCompactor := newTableCompactor(context.Background(), commonIndexSet, existingUserIndexSets, func(userID string) (compactor.IndexSet, error) {
 						idxSet, err := newMockIndexSet(userID, tableName.Prefix, filepath.Join(tableWorkingDirectory, userID), objectClient)
 						require.NoError(t, err)
@@ -608,9 +621,19 @@ func TestCompactor_Compact(t *testing.T) {
 						defer initializedIndexSetsMtx.Unlock()
 						initializedIndexSets[userID] = idxSet
 						return idxSet, nil
-					}, periodConfig)
+					}, periodConfig, dedupe)
 
 					require.NoError(t, tCompactor.CompactTable())
+
+					// Every stream config is indexed twice per user, with and without the user_id label.
+					if len(tc.multiTenantIndexConfigs) > 0 {
+						var existing uint64
+						for _, c := range tc.perTenantIndexConfigs {
+							existing += streamsKB(c.streamsConfig)
+						}
+						n := uint64(2 * numUsers)
+						require.Equal(t, float64(n*(streamsKB(tc.expectedStreams)-existing)*1024), testutil.ToFloat64(dedupe.distinctBytes))
+					}
 
 					// verify that we have CompactedIndex for numUsers
 					require.Len(t, tCompactor.compactedIndexes, tc.expectedNumCompactedIndexes)
@@ -639,7 +662,7 @@ func TestCompactor_Compact(t *testing.T) {
 						require.NoError(t, err)
 
 						actualChunks = map[string]index.ChunkMetas{}
-						err = indexFile.(*TSDBFile).Index.(*TSDBIndex).ForSeries(context.Background(), "", nil, 0, math.MaxInt64, func(lbls labels.Labels, _ model.Fingerprint, chks []index.ChunkMeta) (stop bool) {
+						err = indexFile.(*TSDBFile).ForSeries(context.Background(), "", nil, 0, math.MaxInt64, func(lbls labels.Labels, _ model.Fingerprint, chks []index.ChunkMeta) (stop bool) {
 							actualChunks[lbls.String()] = chks
 							return false
 						}, labels.MustNewMatcher(labels.MatchEqual, "", ""))
@@ -932,7 +955,7 @@ func TestCompactedIndex(t *testing.T) {
 			require.NoError(t, err)
 
 			foundChunks := map[string][]retention.Chunk{}
-			err = indexFile.(*TSDBFile).Index.(*TSDBIndex).ForSeries(context.Background(), "", nil, 0, math.MaxInt64, func(lbls labels.Labels, _ model.Fingerprint, chks []index.ChunkMeta) (stop bool) {
+			err = indexFile.(*TSDBFile).ForSeries(context.Background(), "", nil, 0, math.MaxInt64, func(lbls labels.Labels, _ model.Fingerprint, chks []index.ChunkMeta) (stop bool) {
 				foundChunks[lbls.String()] = chunkMetasToRetentionChunk(testCtx.schemaCfg, testCtx.userID, lbls, chks)
 				return false
 			}, labels.MustNewMatcher(labels.MatchEqual, "", ""))
@@ -1216,7 +1239,7 @@ func TestSetupBuilder_ManyFiles(t *testing.T) {
 	// This should complete without errors even with many files
 	// because files are closed immediately after processing
 	ctx := context.Background()
-	builder, err := setupBuilder(ctx, indexFormat, "user1", idxSet, []Index{})
+	builder, _, _, err := setupBuilder(ctx, indexFormat, "user1", idxSet, []Index{})
 	require.NoError(t, err)
 	require.NotNil(t, builder)
 
@@ -1279,6 +1302,7 @@ func TestCompactTable_ClosesFilesOnError(t *testing.T) {
 				filepath.Join(tableWorkingDirectory, userID), objectClient)
 		},
 		periodConfig,
+		newDedupeMetrics(nil),
 	)
 
 	// CompactTable should return an error due to the corrupt file.
@@ -1534,7 +1558,7 @@ func verifyRoundTripIndex(t *testing.T, c *compactedIndex, series map[string]*ro
 	defer idx.Close()
 
 	actual := map[string]index.ChunkMetas{}
-	err = idx.(*TSDBFile).Index.(*TSDBIndex).ForSeries(context.Background(), "", nil, 0, math.MaxInt64, func(ls labels.Labels, fp model.Fingerprint, chks []index.ChunkMeta) (stop bool) {
+	err = idx.(*TSDBFile).ForSeries(context.Background(), "", nil, 0, math.MaxInt64, func(ls labels.Labels, fp model.Fingerprint, chks []index.ChunkMeta) (stop bool) {
 		rs := series[ls.String()]
 		require.NotNil(t, rs, "unexpected series %s", ls)
 		require.Equal(t, rs.fp, fp)
@@ -1654,7 +1678,7 @@ func BenchmarkSetupBuilder(b *testing.B) {
 		before := heapAlloc()
 		b.StartTimer()
 
-		builder, err := setupBuilder(ctx, s.indexFormat, s.userID, s.idxSet, s.multiTenant)
+		builder, _, _, err := setupBuilder(ctx, s.indexFormat, s.userID, s.idxSet, s.multiTenant)
 		require.NoError(b, err)
 
 		b.StopTimer()
@@ -1763,7 +1787,7 @@ func fileFingerprints(t *testing.T, files ...*TSDBFile) []model.Fingerprint {
 	t.Helper()
 	var fps []model.Fingerprint
 	for _, f := range files {
-		err := f.Index.(*TSDBIndex).ForSeries(context.Background(), "", nil, 0, math.MaxInt64, func(_ labels.Labels, fp model.Fingerprint, _ []index.ChunkMeta) (stop bool) {
+		err := f.ForSeries(context.Background(), "", nil, 0, math.MaxInt64, func(_ labels.Labels, fp model.Fingerprint, _ []index.ChunkMeta) (stop bool) {
 			fps = append(fps, fp)
 			return false
 		}, labels.MustNewMatcher(labels.MatchEqual, "", ""))
@@ -1913,12 +1937,11 @@ func TestShardedFiles_SeriesMatchesUnsplit(t *testing.T) {
 
 func TestShardedFiles_StatsMatchesUnsplit(t *testing.T) {
 	sharded, unsplit, streams := shardedAndUnsplit(t)
-	includeAll := func(index.ChunkMeta) bool { return true }
 	for name, fpFilter := range shardQueryFilters(streams) {
 		t.Run(name, func(t *testing.T) {
 			want, got := &stats.Stats{}, &stats.Stats{}
-			require.NoError(t, unsplit.Stats(context.Background(), "tenant", 0, 10, want, fpFilter, includeAll, shardTestMatcher))
-			require.NoError(t, sharded.Stats(context.Background(), "tenant", 0, 10, got, fpFilter, includeAll, shardTestMatcher))
+			require.NoError(t, unsplit.Stats(context.Background(), "tenant", 0, 10, want, fpFilter, nil, shardTestMatcher))
+			require.NoError(t, sharded.Stats(context.Background(), "tenant", 0, 10, got, fpFilter, nil, shardTestMatcher))
 			require.Equal(t, want.Stats(), got.Stats())
 		})
 	}
