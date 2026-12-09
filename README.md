@@ -89,6 +89,30 @@ Your feedback is always welcome.
 [kccna18-slides]: https://speakerdeck.com/davkal/on-the-path-to-full-observability-with-oss-and-launch-of-loki
 [kccna18-video]: https://www.youtube.com/watch?v=U7C5SpRtK74&list=PLj6h78yzYM2PZf9eA7bhWnIh_mK1vyOfU&index=346
 
+## Agent skills
+
+This repository ships an agent-agnostic skills plugin for coding agents that
+contribute to Loki or query Loki deployments. The marketplace entry lives at
+[`.agents/plugins/marketplace.json`](.agents/plugins/marketplace.json); skills
+are under [`plugins/loki/skills/`](plugins/loki/skills/).
+
+Codex:
+
+```sh
+codex plugin marketplace add grafana/loki
+```
+
+Then install the `loki` plugin from the Grafana Loki marketplace in `/plugins`.
+
+Claude Code:
+
+```sh
+claude plugin marketplace add grafana/loki
+claude plugin install loki@loki
+```
+
+More detail: [`plugins/loki/README.md`](plugins/loki/README.md).
+
 ## Contributing
 
 Refer to [CONTRIBUTING.md](CONTRIBUTING.md)

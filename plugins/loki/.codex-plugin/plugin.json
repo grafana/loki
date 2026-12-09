@@ -1,0 +1,35 @@
+{
+  "name": "loki",
+  "version": "0.1.0",
+  "description": "Skills for contributing to Grafana Loki, writing LogQL, querying with LogCLI, and using the Loki HTTP API.",
+  "author": {
+    "name": "Grafana Labs",
+    "url": "https://grafana.com"
+  },
+  "homepage": "https://grafana.com/oss/loki/",
+  "repository": "https://github.com/grafana/loki",
+  "license": "AGPL-3.0-only",
+  "keywords": [
+    "loki",
+    "logql",
+    "logcli",
+    "observability",
+    "logging",
+    "grafana"
+  ],
+  "skills": "./skills/",
+  "interface": {
+    "displayName": "Grafana Loki",
+    "shortDescription": "Contribute to Loki and query logs with LogQL, LogCLI, and the HTTP API",
+    "longDescription": "Install this plugin when an agent needs to work in the Grafana Loki repository or operate a Loki cluster. It teaches conventional Go contribution workflows (make targets, tests, lint, PR conventions), how to write LogQL log and metric queries, how to use LogCLI against a Loki address, and how to call the documented Loki HTTP ingest and query endpoints. Guidance is grounded in the project's README, CONTRIBUTING.md, AGENTS.md, and published docs—not invented CLI flags or APIs.",
+    "developerName": "Grafana Labs",
+    "category": "Developer Tools",
+    "capabilities": ["Read", "Write"],
+    "websiteURL": "https://grafana.com/docs/loki/latest/",
+    "logo": "https://github.com/grafana.png",
+    "defaultPrompt": [
+      "Use the Loki skills to build and test a change in this repository.",
+      "Write a LogQL query and run it with LogCLI against my Loki instance."
+    ]
+  }
+}
