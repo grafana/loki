@@ -460,11 +460,11 @@ The following changes pertain to upgrading Loki.
 
 #### The single binary no longer runs a table-manager
 
-Single binary Loki means running loki with `-target=all` which is the default if no `-target` flag is passed.
+Single-binary Loki means running loki with `-target=all` which is the default if no `-target` flag is passed.
 
 This will impact anyone in the following scenarios:
 
-1. Running a single binary Loki with any index type other than `boltdb-shipper` or `boltdb`
+1. Running a single-binary Loki with any index type other than `boltdb-shipper` or `boltdb`
 2. Relying on retention with the configs `retention_deletes_enabled` and `retention_period`
 
 Anyone in situation #1 who is not using `boltdb-shipper` or `boltdb` (e.g. `cassandra` or `bigtable`) should modify their Loki command to include `-target=all,table-manager` this will instruct Loki to run a table-manager for you.
