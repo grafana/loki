@@ -456,15 +456,14 @@ func newQueryFrontendOverrides(querierLimits logql.Limits, dataObjQueryStart tim
 	return overrides, tenantLimits, err
 }
 
-// queryFrontendTenantLimits are the limits of the query-frontend for the tenant: base, or, while an
-// eval sets its own series limit, base with that limit.
+// queryFrontendTenantLimits are the query-frontend's limits for the tenant. They are base, with the
+// series limits of the running eval applied when it sets any. They are safe for concurrent use.
 type queryFrontendTenantLimits struct {
 	base *validation.Limits
 	eval atomic.Pointer[validation.Limits]
 }
 
-// newQueryFrontendTenantLimits returns the tenant limits of the query-frontend, with base as they
-// are when no eval sets a limit.
+// newQueryFrontendTenantLimits returns tenant limits that are base until an eval sets a limit.
 func newQueryFrontendTenantLimits(base validation.Limits) *queryFrontendTenantLimits {
 	return &queryFrontendTenantLimits{base: &base}
 }

@@ -346,11 +346,9 @@ func parseEval(line string) (evalCmd, error) {
 // evalLimits are the limits a `limits` directive sets for the eval after it. A zero field leaves
 // the limit of the stack as it is.
 type evalLimits struct {
-	// maxQuerySeries, when positive, is the series limit of the eval, in the querier and in the
-	// query-frontend.
+	// maxQuerySeries, when positive, is the series limit of the eval.
 	maxQuerySeries int
-	// maxQueryIntermediateSeries, when positive, is the intermediate series limit of the eval, in
-	// the querier and in the query-frontend.
+	// maxQueryIntermediateSeries, when positive, is the intermediate series limit of the eval.
 	maxQueryIntermediateSeries int
 }
 
