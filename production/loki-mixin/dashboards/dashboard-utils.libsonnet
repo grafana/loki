@@ -418,10 +418,8 @@ local utils = import 'mixin-utils/utils.libsonnet';
       '{{%s}}' % $._config.per_job_label
     ),
 
-  // autoscalingPanels returns the leading Replicas / Desired replicas /
-  // Autoscaler failures panels + spans for a component's row, or nothing at
-  // all when autoscaling_metrics is disabled. The panels come from the shared
-  // grafana-databases-lib instance in databases.libsonnet.
+  // Both modes show HPA replica counts and bounds. KEDA mode also shows
+  // per-trigger desired replicas and the scaler failure rate.
   //
   // The panels are rendered whether or not the component is actually
   // auto-scaled: without an HPA the library's panels display "Not auto-scaled"
@@ -460,8 +458,8 @@ local utils = import 'mixin-utils/utils.libsonnet';
   //     Line 1: [RunningPods=4, OOMs=4, CPU=4]
   //     Line 2: [Memory ws=6, Memory heap=6]
   //   autoscaling_metrics on adds a leading line:
-  //     Line 1: [Replicas=4, Desired replicas=4, Autoscaler failures=4]
-  //     then the same two lines as above.
+  //     KEDA mode: [Replicas=4, Desired replicas=4, Autoscaler failures=4]
+  //     Native HPA mode: [Replicas=12]
   // trailingPanels/trailingSpans are appended after the core panels (e.g.
   // Disk Writes/Reads/Space, Rules), and are expected to add up to 12.
   componentRow(

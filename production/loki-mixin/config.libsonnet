@@ -75,6 +75,13 @@
     // kube_horizontalpodautoscaler_*).
     autoscaling_metrics: false,
 
+    // 'keda' adds trigger and failure panels; 'hpa' shows only HPA replica metrics.
+    autoscaling_mode: 'keda',
+
+    // Native HPA name regexes keyed by component. Match the complete rendered
+    // HPA name, including the Helm fullname. Omitted components match no HPA.
+    autoscaling_native_hpa_names: {},
+
     // KEDA names the HPA behind a ScaledObject "keda-hpa-<ScaledObject name>".
     autoscaling_hpa_prefix: 'keda-hpa-',
 
@@ -88,7 +95,7 @@
       querier: 'querier.*',
       index_gateway: 'index-gateway',
       bloom_gateway: 'bloom-gateway',
-      ingester: 'partition-ingester.*',
+      ingester: '(partition-)?ingester.*',
       ruler: 'ruler',
     },
   },
