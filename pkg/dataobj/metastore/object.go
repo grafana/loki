@@ -484,7 +484,7 @@ func (m *ObjectMetastore) streamSections(ctx context.Context, span *xcap.Span, r
 	// Read each index run with one reader, and only its index objects that can hold a posting
 	// that the request reads.
 	var (
-		toRead  []indexRun
+		toRead  []IndexRun
 		skipped int
 	)
 	for _, run := range indexRuns(indexes.Indexes) {
@@ -493,7 +493,7 @@ func (m *ObjectMetastore) streamSections(ctx context.Context, span *xcap.Span, r
 			return
 		}
 		kept, ok := run.withPostingsFor(req.Matchers, req.Predicates)
-		skipped += len(run.entries) - len(kept.entries)
+		skipped += len(run) - len(kept)
 		if ok {
 			toRead = append(toRead, kept)
 		}
@@ -683,7 +683,7 @@ func (m *ObjectMetastore) streamSections(ctx context.Context, span *xcap.Span, r
 // the postings cannot list the streams that lack a label.
 //
 // It returns no section when it fails. The error names the run.
-func (m *ObjectMetastore) readIndexSections(ctx context.Context, req SectionsRequest, run indexRun) (sections []DataobjSectionDescriptorWithIndex, err error) {
+func (m *ObjectMetastore) readIndexSections(ctx context.Context, req SectionsRequest, run IndexRun) (sections []DataobjSectionDescriptorWithIndex, err error) {
 	defer func() {
 		if err != nil {
 			sections = nil
@@ -691,7 +691,7 @@ func (m *ObjectMetastore) readIndexSections(ctx context.Context, req SectionsReq
 		}
 	}()
 
-	objects, err := m.openIndexObjects(ctx, run.entries, indexPrefetchBytes)
+	objects, err := m.openIndexObjects(ctx, run, indexPrefetchBytes)
 	if err != nil {
 		return nil, err
 	}
@@ -771,7 +771,7 @@ func (m *ObjectMetastore) readIndexSections(ctx context.Context, req SectionsReq
 // span column. It returns an error when a read fails.
 //
 // SectionsFromIndexRun is safe for concurrent use.
-func (m *ObjectMetastore) SectionsFromIndexRun(ctx context.Context, req SectionsRequest, run []IndexEntry) (sections []SectionStreams, listedStreams int, err error) {
+func (m *ObjectMetastore) SectionsFromIndexRun(ctx context.Context, req SectionsRequest, run IndexRun) (sections []SectionStreams, listedStreams int, err error) {
 	if err := validateSectionsFromIndexRunRequest(req, run); err != nil {
 		return nil, 0, fmt.Errorf("%w: %w", ErrInvalidRequest, err)
 	}
@@ -780,13 +780,13 @@ func (m *ObjectMetastore) SectionsFromIndexRun(ctx context.Context, req Sections
 		return nil, 0, fmt.Errorf("%w: extracting org ID: %w", ErrInvalidRequest, err)
 	}
 
-	// indexRun.String names only a valid run. The checks above reject an empty run. They also
+	// IndexRun.String names only a valid run. The checks above reject an empty run. They also
 	// reject a run of several entries that are in different index runs or in no index run. So their
 	// errors do not name the run. The errors below name it.
 	defer func() {
 		if err != nil {
 			sections, listedStreams = nil, 0
-			err = fmt.Errorf("resolving %s: %w", indexRun{entries: run}, err)
+			err = fmt.Errorf("resolving %s: %w", run, err)
 		}
 	}()
 
@@ -809,7 +809,7 @@ func (m *ObjectMetastore) SectionsFromIndexRun(ctx context.Context, req Sections
 // stream selector, and the admission of each equality predicate with a non-empty value. It reads
 // the values in parallel. With the sections resolver cache enabled, it gets each value from the
 // cache, which loads a value that it lacks with one read of the index objects for each value.
-func (m *ObjectMetastore) scanFromIndexRun(ctx context.Context, tenantID string, req SectionsRequest, run []IndexEntry) (*bucketedSelectorSectionMatches, predicateAdmissions, error) {
+func (m *ObjectMetastore) scanFromIndexRun(ctx context.Context, tenantID string, req SectionsRequest, run IndexRun) (*bucketedSelectorSectionMatches, predicateAdmissions, error) {
 	selectors := req.Matchers
 	predicates := equalNonEmptyPredicates(req.Predicates)
 
@@ -864,7 +864,7 @@ func (m *ObjectMetastore) scanFromIndexRun(ctx context.Context, tenantID string,
 //
 // It returns matches without any section when no index object of run has a postings section of the
 // tenant.
-func (m *ObjectMetastore) scanSelectorMatchesFromIndexRun(ctx context.Context, tenantID string, run []IndexEntry, selectors []*labels.Matcher) (matches *bucketedSelectorSectionMatches, err error) {
+func (m *ObjectMetastore) scanSelectorMatchesFromIndexRun(ctx context.Context, tenantID string, run IndexRun, selectors []*labels.Matcher) (matches *bucketedSelectorSectionMatches, err error) {
 	opened, layouts, err := m.openTenantPostingsFromIndexRun(ctx, tenantID, run, true)
 	if err != nil {
 		return nil, err
@@ -889,7 +889,7 @@ func (m *ObjectMetastore) scanSelectorMatchesFromIndexRun(ctx context.Context, t
 // scanPredicateAdmissionFromIndexRun reads the answer of the index objects of run to the equality
 // predicate. The answer does not depend on the stream selector, the shard layout or the time window
 // of a request.
-func (m *ObjectMetastore) scanPredicateAdmissionFromIndexRun(ctx context.Context, tenantID string, run []IndexEntry, predicate *labels.Matcher) (admission *predicateAdmission, err error) {
+func (m *ObjectMetastore) scanPredicateAdmissionFromIndexRun(ctx context.Context, tenantID string, run IndexRun, predicate *labels.Matcher) (admission *predicateAdmission, err error) {
 	opened, _, err := m.openTenantPostingsFromIndexRun(ctx, tenantID, run, false)
 	if err != nil {
 		return nil, err
@@ -914,7 +914,7 @@ func (m *ObjectMetastore) scanPredicateAdmissionFromIndexRun(ctx context.Context
 // openTenantPostingsFromIndexRun opens the postings sections of tenantID in the index objects of
 // run. With readLayouts, it also returns the shard layout of each index object that has such a
 // section.
-func (m *ObjectMetastore) openTenantPostingsFromIndexRun(ctx context.Context, tenantID string, run []IndexEntry, readLayouts bool) ([]*postings.Section, []streams.ShardLayout, error) {
+func (m *ObjectMetastore) openTenantPostingsFromIndexRun(ctx context.Context, tenantID string, run IndexRun, readLayouts bool) ([]*postings.Section, []streams.ShardLayout, error) {
 	objects, err := m.openIndexObjects(ctx, run, indexPrefetchBytes)
 	if err != nil {
 		return nil, nil, err
@@ -1027,7 +1027,7 @@ func NewIndexBucket(b objstore.Bucket) objstore.Bucket {
 
 // validateSectionsFromIndexRunRequest returns an error when req or run is invalid. It reads no
 // index object.
-func validateSectionsFromIndexRunRequest(req SectionsRequest, run []IndexEntry) error {
+func validateSectionsFromIndexRunRequest(req SectionsRequest, run IndexRun) error {
 	if len(req.Matchers) == 0 {
 		return errNoMatchers
 	}

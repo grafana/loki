@@ -64,7 +64,7 @@ func TestEncodeSectionsFromIndexRunsRequest(t *testing.T) {
 
 	t.Run("carries the table of contents path and the run ID once for each run, and the shard buckets of each index object", func(t *testing.T) {
 		buckets := indexpointers.NewShardBuckets(streams.MustShardLayoutFromBuckets(8))
-		runs := [][]metastore.IndexEntry{
+		runs := []metastore.IndexRun{
 			{
 				{Path: "index-a", TableOfContentsPath: "toc-1", RunID: 7, ShardBuckets: buckets},
 				{Path: "index-b", TableOfContentsPath: "toc-1", RunID: 7},
@@ -93,17 +93,17 @@ func TestEncodeSectionsFromIndexRunsRequest(t *testing.T) {
 
 	for _, test := range []struct {
 		name string
-		runs [][]metastore.IndexEntry
+		runs []metastore.IndexRun
 		want string
 	}{
 		{
 			name: "returns an error for a run without index objects",
-			runs: [][]metastore.IndexEntry{{{Path: "index-a"}}, {}},
+			runs: []metastore.IndexRun{{{Path: "index-a"}}, {}},
 			want: "index run 1: at least one index object is required",
 		},
 		{
 			name: "returns an error for index objects of different runs of the same table of contents",
-			runs: [][]metastore.IndexEntry{{
+			runs: []metastore.IndexRun{{
 				{Path: "index-a", TableOfContentsPath: "toc-1", RunID: 5},
 				{Path: "index-b", TableOfContentsPath: "toc-1", RunID: 6},
 			}},
@@ -111,7 +111,7 @@ func TestEncodeSectionsFromIndexRunsRequest(t *testing.T) {
 		},
 		{
 			name: "returns an error for index objects of different tables of contents",
-			runs: [][]metastore.IndexEntry{{
+			runs: []metastore.IndexRun{{
 				{Path: "index-a", TableOfContentsPath: "toc-1", RunID: 5},
 				{Path: "index-b", TableOfContentsPath: "toc-2", RunID: 5},
 			}},
@@ -128,7 +128,7 @@ func TestEncodeSectionsFromIndexRunsRequest(t *testing.T) {
 
 func TestFromProtoSectionsFromIndexRunsRequest(t *testing.T) {
 	buckets := indexpointers.NewShardBuckets(streams.MustShardLayoutFromBuckets(8))
-	wantRuns := [][]metastore.IndexEntry{
+	wantRuns := []metastore.IndexRun{
 		{
 			{Path: "index-a", TableOfContentsPath: "toc-1", RunID: 7, ShardBuckets: buckets},
 			{Path: "index-b", TableOfContentsPath: "toc-1", RunID: 7},
@@ -190,7 +190,7 @@ func TestFromProtoSectionsFromIndexRunsRequest(t *testing.T) {
 		_, runs, err := fromProtoSectionsFromIndexRunsRequest(req)
 
 		require.NoError(t, err)
-		require.Equal(t, [][]metastore.IndexEntry{{
+		require.Equal(t, []metastore.IndexRun{{
 			{Path: "index-a", TableOfContentsPath: "toc-1", RunID: 7},
 			{Path: "index-b", TableOfContentsPath: "toc-1", RunID: 7},
 		}}, runs)

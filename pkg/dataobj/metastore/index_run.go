@@ -12,45 +12,43 @@ import (
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/postings"
 )
 
-// indexRun is the index objects of one run, which a query reads as one index.
+// IndexRun is the index objects of one run, which a query reads as one index.
 // An index object of no run is a run of its own.
 //
 // A run splits the postings of one logs section across its index objects. A
 // stream matches only if each matcher matches one of its labels, and the labels
 // can sit in different index objects. So a query must read all index objects of
 // a run with one stream selector.
-type indexRun struct {
-	// entries is never empty. Its entries share TableOfContentsPath and
-	// RunID.
-	entries []IndexEntry
-}
+//
+// A run is never empty. Its entries share TableOfContentsPath and RunID.
+type IndexRun []IndexEntry
 
 // indexRuns groups entries into index runs. Each entry of no run is a run of
 // its own. The runs and their entries keep the order of entries. The order
 // does not matter to a query, because the stream selector unions the postings
 // of every index object of a run.
-func indexRuns(entries []IndexEntry) []indexRun {
+func indexRuns(entries []IndexEntry) []IndexRun {
 	type runKey struct {
 		tocPath string
 		runID   indexpointers.RunID
 	}
 
 	var (
-		out  []indexRun
+		out  []IndexRun
 		runs = make(map[runKey]int)
 	)
 	for _, entry := range entries {
 		if entry.RunID == 0 {
-			out = append(out, indexRun{entries: []IndexEntry{entry}})
+			out = append(out, IndexRun{entry})
 			continue
 		}
 		key := runKey{tocPath: entry.TableOfContentsPath, runID: entry.RunID}
 		if i, ok := runs[key]; ok {
-			out[i].entries = append(out[i].entries, entry)
+			out[i] = append(out[i], entry)
 			continue
 		}
 		runs[key] = len(out)
-		out = append(out, indexRun{entries: []IndexEntry{entry}})
+		out = append(out, IndexRun{entry})
 	}
 	return out
 }
@@ -68,10 +66,10 @@ var errIncompleteRun = errors.New("the ToC lists only part of an index run")
 // Call it before pruning r by posting key. The entries of a run share one
 // time range, so a time filter keeps all of them or none, and only a ToC that
 // lists part of the run gives fewer entries than the recorded length.
-func (r indexRun) checkLength() error {
-	for _, entry := range r.entries {
+func (r IndexRun) checkLength() error {
+	for _, entry := range r {
 		pointer := indexpointers.IndexPointer{Path: entry.Path, RunID: entry.RunID, RunLength: entry.RunLength}
-		if err := indexpointers.CheckRunLength(pointer, len(r.entries)); err != nil {
+		if err := indexpointers.CheckRunLength(pointer, len(r)); err != nil {
 			return fmt.Errorf("%w: %s: %w", errIncompleteRun, r, err)
 		}
 	}
@@ -79,25 +77,25 @@ func (r indexRun) checkLength() error {
 }
 
 // maxLoggedRunPaths is the largest number of index object paths that
-// [indexRun.String] lists, so a log line of a large run stays short.
+// [IndexRun.String] lists, so a log line of a large run stays short.
 const maxLoggedRunPaths = 8
 
 // String describes r for logs and errors. It names the paths of up to
 // maxLoggedRunPaths index objects of r.
-func (r indexRun) String() string {
-	first := r.entries[0]
+func (r IndexRun) String() string {
+	first := r[0]
 	if first.RunID == 0 {
 		return first.Path
 	}
 
 	var paths strings.Builder
-	for i, entry := range r.entries[:min(len(r.entries), maxLoggedRunPaths)] {
+	for i, entry := range r[:min(len(r), maxLoggedRunPaths)] {
 		if i > 0 {
 			paths.WriteString(" ")
 		}
 		paths.WriteString(entry.Path)
 	}
-	if more := len(r.entries) - maxLoggedRunPaths; more > 0 {
+	if more := len(r) - maxLoggedRunPaths; more > 0 {
 		fmt.Fprintf(&paths, " and %d more", more)
 	}
 	return fmt.Sprintf("run %d of %s [%s]", first.RunID, first.TableOfContentsPath, paths.String())
@@ -118,7 +116,7 @@ func (r indexRun) String() string {
 //
 // An index object with unknown posting key bounds can hold any posting, so it
 // stays.
-func (r indexRun) withPostingsFor(matchers, predicates []*labels.Matcher) (_ indexRun, ok bool) {
+func (r IndexRun) withPostingsFor(matchers, predicates []*labels.Matcher) (_ IndexRun, ok bool) {
 	type column struct {
 		kind postings.PostingKind
 		name string
@@ -135,16 +133,16 @@ func (r indexRun) withPostingsFor(matchers, predicates []*labels.Matcher) (_ ind
 		)
 	}
 
-	kept := make([]IndexEntry, 0, len(r.entries))
-	for _, entry := range r.entries {
+	kept := make(IndexRun, 0, len(r))
+	for _, entry := range r {
 		if slices.ContainsFunc(columns, func(c column) bool { return entry.PostingKeys.OverlapsColumn(c.kind, c.name) }) {
 			kept = append(kept, entry)
 		}
 	}
 	if len(kept) == 0 {
-		return indexRun{}, false
+		return nil, false
 	}
-	return indexRun{entries: kept}, true
+	return kept, true
 }
 
 // equalNonEmptyPredicates returns the equality predicates of predicates. A bloom

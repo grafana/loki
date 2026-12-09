@@ -572,7 +572,7 @@ func TestInitDataObjMetastoreGateway(t *testing.T) {
 		client := gatewaypb.NewDataObjMetastoreGatewayClient(utiltest.DialGRPC(t, listener.Addr().String()))
 		req, err := gateway.EncodeSectionsFromIndexRunsRequest(
 			metastore.SectionsRequest{Matchers: []*labels.Matcher{labels.MustNewMatcher(labels.MatchEqual, "app", "foo")}},
-			[][]metastore.IndexEntry{{{Path: "missing-index-object"}}},
+			[]metastore.IndexRun{{{Path: "missing-index-object"}}},
 		)
 		require.NoError(t, err)
 
