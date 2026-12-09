@@ -38,14 +38,14 @@ func TestServer_SectionsFromIndexRunsWithFakeResolver(t *testing.T) {
 		const runs = 16
 		var allRunsStarted sync.WaitGroup
 		allRunsStarted.Add(runs)
-		resolver := resolverFunc(func(_ context.Context, _ metastore.SectionsRequest, run []metastore.IndexEntry) ([]metastore.SectionStreams, int, error) {
+		resolver := resolverFunc(func(_ context.Context, _ metastore.SectionsRequest, run metastore.IndexRun) ([]metastore.SectionStreams, int, error) {
 			allRunsStarted.Done()
 			allRunsStarted.Wait()
 			return wideSections(run[0].Path, 3), 1, nil
 		})
 		client := startServer(t, NewServer(resolver, prometheus.NewRegistry()))
 
-		var requestRuns [][]metastore.IndexEntry
+		var requestRuns []metastore.IndexRun
 		for i := range runs {
 			requestRuns = append(requestRuns, []metastore.IndexEntry{{Path: fmt.Sprintf("index-%d", i)}})
 		}
@@ -81,7 +81,7 @@ func TestServer_SectionsFromIndexRunsWithFakeResolver(t *testing.T) {
 
 	t.Run("reads at most maxParallelIndexRunsPerRequest index runs of a request at the same time", func(t *testing.T) {
 		var running, peak atomic.Int32
-		resolver := resolverFunc(func(_ context.Context, _ metastore.SectionsRequest, _ []metastore.IndexEntry) ([]metastore.SectionStreams, int, error) {
+		resolver := resolverFunc(func(_ context.Context, _ metastore.SectionsRequest, _ metastore.IndexRun) ([]metastore.SectionStreams, int, error) {
 			now := running.Inc()
 			defer running.Dec()
 			for {
@@ -94,7 +94,7 @@ func TestServer_SectionsFromIndexRunsWithFakeResolver(t *testing.T) {
 			return nil, 0, nil
 		})
 		client := startServer(t, NewServer(resolver, prometheus.NewRegistry()))
-		var requestRuns [][]metastore.IndexEntry
+		var requestRuns []metastore.IndexRun
 		for i := range 4 * maxParallelIndexRunsPerRequest {
 			requestRuns = append(requestRuns, []metastore.IndexEntry{{Path: fmt.Sprintf("index-%d", i)}})
 		}
@@ -117,7 +117,7 @@ func TestServer_SectionsFromIndexRunsWithFakeResolver(t *testing.T) {
 	t.Run("stops the other runs and returns the error of the run that failed", func(t *testing.T) {
 		otherRunStarted := make(chan struct{})
 		stopped := make(chan struct{}, 1)
-		resolver := resolverFunc(func(ctx context.Context, _ metastore.SectionsRequest, run []metastore.IndexEntry) ([]metastore.SectionStreams, int, error) {
+		resolver := resolverFunc(func(ctx context.Context, _ metastore.SectionsRequest, run metastore.IndexRun) ([]metastore.SectionStreams, int, error) {
 			if run[0].Path == "index-0" {
 				<-otherRunStarted
 				return nil, 0, fmt.Errorf("resolving run: %w", metastore.ErrCorruptIndex)
@@ -131,7 +131,7 @@ func TestServer_SectionsFromIndexRunsWithFakeResolver(t *testing.T) {
 		client := startServer(t, server)
 		req, err := EncodeSectionsFromIndexRunsRequest(
 			metastore.SectionsRequest{Matchers: []*labels.Matcher{labels.MustNewMatcher(labels.MatchEqual, "app", "foo")}},
-			[][]metastore.IndexEntry{{{Path: "index-0"}}, {{Path: "index-1"}}},
+			[]metastore.IndexRun{{{Path: "index-0"}}, {{Path: "index-1"}}},
 		)
 		require.NoError(t, err)
 
@@ -150,7 +150,7 @@ func TestServer_SectionsFromIndexRunsWithFakeResolver(t *testing.T) {
 
 	t.Run("ends with the code Canceled when the caller cancels the request", func(t *testing.T) {
 		reading := make(chan struct{})
-		resolver := resolverFunc(func(ctx context.Context, _ metastore.SectionsRequest, _ []metastore.IndexEntry) ([]metastore.SectionStreams, int, error) {
+		resolver := resolverFunc(func(ctx context.Context, _ metastore.SectionsRequest, _ metastore.IndexRun) ([]metastore.SectionStreams, int, error) {
 			close(reading)
 			<-ctx.Done()
 			return nil, 0, fmt.Errorf("resolving run: %w", ctx.Err())
@@ -160,7 +160,7 @@ func TestServer_SectionsFromIndexRunsWithFakeResolver(t *testing.T) {
 		client := startServer(t, server)
 		req, err := EncodeSectionsFromIndexRunsRequest(
 			metastore.SectionsRequest{Matchers: []*labels.Matcher{labels.MustNewMatcher(labels.MatchEqual, "app", "foo")}},
-			[][]metastore.IndexEntry{{{Path: "index-0"}}},
+			[]metastore.IndexRun{{{Path: "index-0"}}},
 		)
 		require.NoError(t, err)
 
@@ -180,14 +180,14 @@ func TestServer_SectionsFromIndexRunsWithFakeResolver(t *testing.T) {
 
 	t.Run("ends with the code Canceled without reading a run when the request ended before the first run started", func(t *testing.T) {
 		var reads atomic.Int32
-		resolver := resolverFunc(func(_ context.Context, _ metastore.SectionsRequest, _ []metastore.IndexEntry) ([]metastore.SectionStreams, int, error) {
+		resolver := resolverFunc(func(_ context.Context, _ metastore.SectionsRequest, _ metastore.IndexRun) ([]metastore.SectionStreams, int, error) {
 			reads.Inc()
 			return nil, 0, nil
 		})
 		server := NewServer(resolver, prometheus.NewRegistry())
 		req, err := EncodeSectionsFromIndexRunsRequest(
 			metastore.SectionsRequest{Matchers: []*labels.Matcher{labels.MustNewMatcher(labels.MatchEqual, "app", "foo")}},
-			[][]metastore.IndexEntry{{{Path: "index-0"}}, {{Path: "index-1"}}, {{Path: "index-2"}}},
+			[]metastore.IndexRun{{{Path: "index-0"}}, {{Path: "index-1"}}, {{Path: "index-2"}}},
 		)
 		require.NoError(t, err)
 		ctx, cancel := context.WithCancel(t.Context())
@@ -213,14 +213,14 @@ func TestServer_SectionsFromIndexRunsWithFakeResolver(t *testing.T) {
 	})
 
 	t.Run("ends with the status of the send when the response does not fit the message limit of the transport", func(t *testing.T) {
-		resolver := resolverFunc(func(_ context.Context, _ metastore.SectionsRequest, run []metastore.IndexEntry) ([]metastore.SectionStreams, int, error) {
+		resolver := resolverFunc(func(_ context.Context, _ metastore.SectionsRequest, run metastore.IndexRun) ([]metastore.SectionStreams, int, error) {
 			return wideSections(run[0].Path, 1), 1, nil
 		})
 		server := NewServer(resolver, prometheus.NewRegistry())
 		client := startServer(t, server, grpc.MaxSendMsgSize(maxResponseMessageBytes))
 		req, err := EncodeSectionsFromIndexRunsRequest(
 			metastore.SectionsRequest{Matchers: []*labels.Matcher{labels.MustNewMatcher(labels.MatchEqual, "app", "foo")}},
-			[][]metastore.IndexEntry{{{Path: "index-0"}}},
+			[]metastore.IndexRun{{{Path: "index-0"}}},
 		)
 		require.NoError(t, err)
 
@@ -274,9 +274,9 @@ func TestStatusOf(t *testing.T) {
 	})
 }
 
-type resolverFunc func(ctx context.Context, req metastore.SectionsRequest, run []metastore.IndexEntry) ([]metastore.SectionStreams, int, error)
+type resolverFunc func(ctx context.Context, req metastore.SectionsRequest, run metastore.IndexRun) ([]metastore.SectionStreams, int, error)
 
-func (f resolverFunc) SectionsFromIndexRun(ctx context.Context, req metastore.SectionsRequest, run []metastore.IndexEntry) ([]metastore.SectionStreams, int, error) {
+func (f resolverFunc) SectionsFromIndexRun(ctx context.Context, req metastore.SectionsRequest, run metastore.IndexRun) ([]metastore.SectionStreams, int, error) {
 	return f(ctx, req, run)
 }
 

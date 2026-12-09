@@ -49,7 +49,7 @@ func TestServer_SectionsFromIndexRuns(t *testing.T) {
 	//
 	// The sections resolver cache has the default settings of its flags, so it is on, as in a
 	// gateway. The metastore registers its metrics in metastoreReg, which may be nil.
-	generateFixtures := func(t *testing.T, indexObjects int, metastoreReg prometheus.Registerer) (*metastore.ObjectMetastore, [][]metastore.IndexEntry) {
+	generateFixtures := func(t *testing.T, indexObjects int, metastoreReg prometheus.Registerer) (*metastore.ObjectMetastore, []metastore.IndexRun) {
 		t.Helper()
 
 		// One logs object for each index, so each index object is a run of its own.
@@ -74,11 +74,11 @@ func TestServer_SectionsFromIndexRuns(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, indexes.Indexes, indexObjects)
 
-		var runs [][]metastore.IndexEntry
+		var runs []metastore.IndexRun
 		for _, entry := range indexes.Indexes {
 			runs = append(runs, []metastore.IndexEntry{entry})
 		}
-		slices.SortFunc(runs, func(a, b []metastore.IndexEntry) int { return strings.Compare(a[0].Path, b[0].Path) })
+		slices.SortFunc(runs, func(a, b metastore.IndexRun) int { return strings.Compare(a[0].Path, b[0].Path) })
 		return store, runs
 	}
 
@@ -87,7 +87,7 @@ func TestServer_SectionsFromIndexRuns(t *testing.T) {
 		reg := prometheus.NewRegistry()
 		client := startServer(t, gateway.NewServer(store, reg))
 		compactedRun := twoObjectRun(indexRuns[1][0], indexRuns[2][0])
-		runs := [][]metastore.IndexEntry{indexRuns[0], indexRuns[1], compactedRun}
+		runs := []metastore.IndexRun{indexRuns[0], indexRuns[1], compactedRun}
 
 		answers, err := callSectionsFromIndexRuns(t, client, runs, request)
 
@@ -369,7 +369,7 @@ type answer struct {
 
 // callSectionsFromIndexRuns sends the request for runs and returns the answer of each run, by the
 // position of the run.
-func callSectionsFromIndexRuns(t *testing.T, client gatewaypb.DataObjMetastoreGatewayClient, runs [][]metastore.IndexEntry, req metastore.SectionsRequest) (map[int]*answer, error) {
+func callSectionsFromIndexRuns(t *testing.T, client gatewaypb.DataObjMetastoreGatewayClient, runs []metastore.IndexRun, req metastore.SectionsRequest) (map[int]*answer, error) {
 	t.Helper()
 
 	msg, err := gateway.EncodeSectionsFromIndexRunsRequest(req, runs)
@@ -411,7 +411,7 @@ func countStreams(sections []metastore.SectionStreams) int {
 }
 
 // twoObjectRun returns a and b as one run, with the same table of contents path and run ID.
-func twoObjectRun(a, b metastore.IndexEntry) []metastore.IndexEntry {
+func twoObjectRun(a, b metastore.IndexEntry) metastore.IndexRun {
 	a.TableOfContentsPath, a.RunID = "toc", 1
 	b.TableOfContentsPath, b.RunID = "toc", 1
 	return []metastore.IndexEntry{a, b}

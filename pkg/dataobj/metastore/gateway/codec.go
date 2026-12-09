@@ -37,7 +37,7 @@ const (
 // of runs. The request has the protocol version of this package. The function returns an error for a
 // matcher of a type that the protocol does not know, for a run without an index object, and for a
 // run whose index objects are not in the same run.
-func EncodeSectionsFromIndexRunsRequest(req metastore.SectionsRequest, runs [][]metastore.IndexEntry) (*gatewaypb.SectionsFromIndexRunsRequest, error) {
+func EncodeSectionsFromIndexRunsRequest(req metastore.SectionsRequest, runs []metastore.IndexRun) (*gatewaypb.SectionsFromIndexRunsRequest, error) {
 	matchers, err := toProtoMatchers(req.Matchers)
 	if err != nil {
 		return nil, err
@@ -71,7 +71,7 @@ func EncodeSectionsFromIndexRunsRequest(req metastore.SectionsRequest, runs [][]
 // toProtoIndexRun returns the message of a run. The index objects of a run share the table of contents
 // and the run ID, so the message carries them once. The message cannot hold index objects of
 // different runs, so the function returns an error for them.
-func toProtoIndexRun(run []metastore.IndexEntry) (*gatewaypb.IndexRun, error) {
+func toProtoIndexRun(run metastore.IndexRun) (*gatewaypb.IndexRun, error) {
 	if len(run) == 0 {
 		return nil, errors.New("at least one index object is required")
 	}
@@ -95,7 +95,7 @@ func toProtoIndexRun(run []metastore.IndexEntry) (*gatewaypb.IndexRun, error) {
 
 // fromProtoSectionsFromIndexRunsRequest returns the metastore request of a message, and the runs that
 // the message names. It does not check that the request is valid for the metastore.
-func fromProtoSectionsFromIndexRunsRequest(req *gatewaypb.SectionsFromIndexRunsRequest) (metastore.SectionsRequest, [][]metastore.IndexEntry, error) {
+func fromProtoSectionsFromIndexRunsRequest(req *gatewaypb.SectionsFromIndexRunsRequest) (metastore.SectionsRequest, []metastore.IndexRun, error) {
 	matchers, err := fromProtoMatchers(req.Matchers)
 	if err != nil {
 		return metastore.SectionsRequest{}, nil, err
@@ -115,7 +115,7 @@ func fromProtoSectionsFromIndexRunsRequest(req *gatewaypb.SectionsFromIndexRunsR
 		out.StreamHashRange = &streams.HashRange{From: req.StreamHashRange.From, To: req.StreamHashRange.To}
 	}
 
-	runs := make([][]metastore.IndexEntry, len(req.IndexRuns))
+	runs := make([]metastore.IndexRun, len(req.IndexRuns))
 	for i, run := range req.IndexRuns {
 		if run == nil {
 			return metastore.SectionsRequest{}, nil, fmt.Errorf("index run %d is empty", i)
@@ -124,7 +124,7 @@ func fromProtoSectionsFromIndexRunsRequest(req *gatewaypb.SectionsFromIndexRunsR
 			return metastore.SectionsRequest{}, nil, fmt.Errorf("index run %d has the negative run ID %d", i, run.RunId)
 		}
 
-		runs[i] = make([]metastore.IndexEntry, 0, len(run.IndexEntries))
+		runs[i] = make(metastore.IndexRun, 0, len(run.IndexEntries))
 		for _, entry := range run.IndexEntries {
 			if entry == nil {
 				return metastore.SectionsRequest{}, nil, fmt.Errorf("index run %d has an empty index entry", i)

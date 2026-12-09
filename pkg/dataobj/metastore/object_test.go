@@ -1742,7 +1742,7 @@ func TestObjectMetastore_readIndexSections(t *testing.T) {
 			{ObjectPath: "object-b", SectionIndex: 0, ColumnName: "app", LabelValue: "foo", StreamID: 1, Time: postings.At(now)},
 		})
 
-		sections, err := newTestObjectMetastore(bucket).readIndexSections(ctx, request, indexRun{entries: []IndexEntry{{Path: indexPath}}})
+		sections, err := newTestObjectMetastore(bucket).readIndexSections(ctx, request, IndexRun{{Path: indexPath}})
 
 		require.NoError(t, err)
 		require.Len(t, sections, 2)
@@ -1760,7 +1760,7 @@ func TestObjectMetastore_readIndexSections(t *testing.T) {
 			{ObjectPath: "object-a", SectionIndex: 0, ColumnName: "app", LabelValue: "foo", StreamID: 1, Time: postings.At(now)},
 		})
 
-		sections, err := newTestObjectMetastore(bucket).readIndexSections(ctx, request, indexRun{entries: []IndexEntry{{Path: indexPath}}})
+		sections, err := newTestObjectMetastore(bucket).readIndexSections(ctx, request, IndexRun{{Path: indexPath}})
 
 		require.NoError(t, err)
 		var got []DataobjSectionDescriptor
@@ -1783,7 +1783,7 @@ func TestObjectMetastore_readIndexSections(t *testing.T) {
 		})
 		m, reg, _ := newTestMetastore(bucket)
 
-		_, err := m.readIndexSections(ctx, request, indexRun{entries: []IndexEntry{{Path: indexPath}}})
+		_, err := m.readIndexSections(ctx, request, IndexRun{{Path: indexPath}})
 
 		require.NoError(t, err)
 		streamsRead := gatherHistogram(t, reg, "loki_metastore_index_read_rows_per_object")
@@ -1801,7 +1801,7 @@ func TestObjectMetastore_readIndexSections(t *testing.T) {
 		})
 		m, reg, _ := newTestMetastore(bucket)
 
-		sections, err := m.readIndexSections(ctx, request, indexRun{entries: []IndexEntry{{Path: indexPath}}})
+		sections, err := m.readIndexSections(ctx, request, IndexRun{{Path: indexPath}})
 
 		require.NoError(t, err)
 		require.Empty(t, sections)
@@ -1820,7 +1820,7 @@ func TestObjectMetastore_readIndexSections(t *testing.T) {
 		})
 		m, reg, _ := newTestMetastore(bucket)
 
-		sections, err := m.readIndexSections(t.Context(), request, indexRun{entries: []IndexEntry{{Path: indexPath}}})
+		sections, err := m.readIndexSections(t.Context(), request, IndexRun{{Path: indexPath}})
 
 		require.EqualError(t, err, "resolving "+indexPath+": extracting org ID: no org id")
 		require.Empty(t, sections)
@@ -1831,7 +1831,7 @@ func TestObjectMetastore_readIndexSections(t *testing.T) {
 	t.Run("returns an error that names the index object when the index object does not exist", func(t *testing.T) {
 		m, reg, _ := newTestMetastore(objstore.NewInMemBucket())
 
-		sections, err := m.readIndexSections(ctx, request, indexRun{entries: []IndexEntry{{Path: "missing-index-object"}}})
+		sections, err := m.readIndexSections(ctx, request, IndexRun{{Path: "missing-index-object"}})
 
 		require.ErrorContains(t, err, "resolving missing-index-object: ")
 		require.Empty(t, sections)
@@ -1848,7 +1848,7 @@ func TestObjectMetastore_readIndexSections(t *testing.T) {
 		t.Cleanup(cancel)
 		m, reg, _ := newTestMetastore(&cancelAfterReadBucket{Bucket: bucket, cancel: cancel})
 
-		sections, err := m.readIndexSections(readCtx, request, indexRun{entries: []IndexEntry{{Path: indexPath}}})
+		sections, err := m.readIndexSections(readCtx, request, IndexRun{{Path: indexPath}})
 
 		require.ErrorIs(t, err, context.Canceled)
 		require.ErrorContains(t, err, "resolving "+indexPath+": ")
@@ -1868,7 +1868,7 @@ func TestObjectMetastore_readIndexSections(t *testing.T) {
 			{ObjectPath: "object-c", SectionIndex: 0, ColumnName: "app", LabelValue: "foo", StreamID: 3, Time: postings.At(after)},
 		})
 
-		sections, err := newTestObjectMetastore(bucket).readIndexSections(ctx, request, indexRun{entries: []IndexEntry{{Path: indexPath}}})
+		sections, err := newTestObjectMetastore(bucket).readIndexSections(ctx, request, IndexRun{{Path: indexPath}})
 
 		require.NoError(t, err)
 		require.Len(t, sections, 1)
@@ -1953,7 +1953,7 @@ func TestObjectMetastore_readIndexSections(t *testing.T) {
 					End:        now.Add(time.Hour),
 					Matchers:   tt.matchers,
 					Predicates: tt.predicates,
-				}, indexRun{entries: []IndexEntry{{Path: path}}})
+				}, IndexRun{{Path: path}})
 				require.NoError(t, err)
 
 				require.Equal(t, tt.expectResults, len(sections) > 0)
@@ -1994,7 +1994,7 @@ func TestObjectMetastore_readIndexSections(t *testing.T) {
 				End:        now.Add(time.Hour),
 				Matchers:   []*labels.Matcher{labels.MustNewMatcher(labels.MatchEqual, "app", "foo")},
 				Predicates: predicates,
-			}, indexRun{entries: []IndexEntry{{Path: path}}})
+			}, IndexRun{{Path: path}})
 			require.NoError(t, err)
 
 			var sectionIndexes []int64
@@ -3231,18 +3231,18 @@ func addObservedIndexObject(t *testing.T, bucket objstore.Bucket, observe func(*
 
 // prunedRunOf returns the index objects that the ToC lists for the time range of request as one run,
 // without the index objects that cannot hold a posting of the request.
-func prunedRunOf(ctx context.Context, t *testing.T, m *ObjectMetastore, request SectionsRequest) []IndexEntry {
+func prunedRunOf(ctx context.Context, t *testing.T, m *ObjectMetastore, request SectionsRequest) IndexRun {
 	t.Helper()
 
 	indexes, err := m.GetIndexes(ctx, GetIndexesRequest{Start: request.Start, End: request.End})
 	require.NoError(t, err)
-	run := indexRun{entries: indexes.Indexes}
-	require.NotEmpty(t, run.entries)
+	run := IndexRun(indexes.Indexes)
+	require.NotEmpty(t, run)
 	require.NoError(t, run.checkLength())
 
 	kept, ok := run.withPostingsFor(request.Matchers, request.Predicates)
 	require.True(t, ok)
-	return kept.entries
+	return kept
 }
 
 func withHashRange(request SectionsRequest, hashRange *streams.HashRange) SectionsRequest {

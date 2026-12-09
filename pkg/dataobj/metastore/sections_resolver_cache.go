@@ -159,7 +159,7 @@ type indexRunCacheKey struct {
 
 // newIndexRunCacheKey returns the key of run. It does not change run. It costs a sort and a copy of
 // the paths, so a request builds it once.
-func newIndexRunCacheKey(run []IndexEntry) indexRunCacheKey {
+func newIndexRunCacheKey(run IndexRun) indexRunCacheKey {
 	// shardBucketCount returns the number of shard buckets that the ToC records for the index
 	// object. A layout that the ToC does not record gives zero.
 	shardBucketCount := func(entry IndexEntry) uint32 {
