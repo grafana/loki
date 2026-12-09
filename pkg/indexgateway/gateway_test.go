@@ -621,6 +621,170 @@ func TestGetShards(t *testing.T) {
 	}
 }
 
+func TestGetShardsStreamSizing(t *testing.T) {
+	const (
+		tenant = "fake"
+		query  = `{service_name=~".+"}`
+	)
+	from, through := model.Time(1000), model.Time(2000)
+
+	mkRef := func(fp uint64, checksum, kb, entries uint32) logproto.ChunkRefWithSizingInfo {
+		return logproto.ChunkRefWithSizingInfo{
+			ChunkRef: logproto.ChunkRef{Fingerprint: fp, UserID: tenant, From: from, Through: through, Checksum: checksum},
+			KB:       kb,
+			Entries:  entries,
+		}
+	}
+	refs := []logproto.ChunkRefWithSizingInfo{mkRef(1, 1, 10, 1), mkRef(1, 2, 20, 2), mkRef(2, 3, 30, 3)}
+	manyStreams := make([]logproto.ChunkRefWithSizingInfo, 2*sizingStreamsPerMessage+1)
+	for i := range manyStreams {
+		manyStreams[i] = mkRef(uint64(i), 1, 1, 1)
+	}
+	manyChunks := make([]logproto.ChunkRefWithSizingInfo, 2*sizingChunksPerMessage+1)
+	for i := range manyChunks {
+		manyChunks[i] = mkRef(1, uint32(i), 1, 1)
+	}
+
+	for _, tc := range []struct {
+		desc             string
+		refs             []logproto.ChunkRefWithSizingInfo
+		precomputeChunks bool
+		expected         *logproto.ShardsSizing
+		messages         int
+		streams, chunks  int
+	}{
+		{
+			desc:     "without precomputing, per-stream totals",
+			refs:     refs,
+			expected: &logproto.ShardsSizing{Streams: []logproto.StreamSizing{{Fingerprint: 1, Chunks: 2, Entries: 3, Bytes: 30 << 10}, {Fingerprint: 2, Chunks: 1, Entries: 3, Bytes: 30 << 10}}},
+			messages: 1,
+			streams:  2,
+		},
+		{
+			desc:             "with precomputing, the chunks",
+			refs:             refs,
+			precomputeChunks: true,
+			expected: &logproto.ShardsSizing{AllChunks: true, Chunks: []logproto.ChunkSizing{
+				{Ref: refs[0].ChunkRef, Kb: 10, Entries: 1},
+				{Ref: refs[1].ChunkRef, Kb: 20, Entries: 2},
+				{Ref: refs[2].ChunkRef, Kb: 30, Entries: 3},
+			}},
+			messages: 1,
+			chunks:   3,
+		},
+		{
+			desc:     "no refs still answers with sizing",
+			expected: &logproto.ShardsSizing{},
+			messages: 1,
+		},
+		{
+			desc:     "many streams are split into messages",
+			refs:     manyStreams,
+			messages: 3,
+			streams:  len(manyStreams),
+		},
+		{
+			desc:             "many chunks are split into messages",
+			refs:             manyChunks,
+			precomputeChunks: true,
+			messages:         3,
+			chunks:           len(manyChunks),
+		},
+	} {
+		t.Run(tc.desc, func(t *testing.T) {
+			indexQuerier := newIngesterQuerierMock()
+			indexQuerier.On("HasChunkSizingInfo", from, through).Return(true)
+			indexQuerier.On("GetChunkRefsWithSizingInfo", tenant, from, through).Return(tc.refs, nil)
+
+			gateway, err := NewIndexGateway(NewIndexGatewayArgs{
+				Limits:       mockLimits{precomputeChunks: tc.precomputeChunks},
+				Logger:       util_log.Logger,
+				IndexQuerier: indexQuerier,
+			})
+			require.NoError(t, err)
+			server := &mockGetShardsServer{ctx: user.InjectOrgID(context.Background(), tenant)}
+			require.NoError(t, gateway.GetShards(&logproto.ShardsRequest{From: from, Through: through, Query: query, TargetBytesPerShard: 100 << 10, StreamSizing: true}, server))
+
+			require.Len(t, server.sent, tc.messages)
+			require.NotNil(t, server.sent[0].Sizing)
+			require.Positive(t, server.sent[0].Statistics.Index.ShardsDuration)
+			merged := &logproto.ShardsResponse{}
+			for _, resp := range server.sent {
+				require.Empty(t, resp.Shards)
+				require.Empty(t, resp.ChunkGroups)
+				merged.Merge(resp)
+			}
+			if tc.expected != nil {
+				require.Equal(t, tc.expected, merged.Sizing)
+			}
+			require.Equal(t, tc.precomputeChunks, merged.Sizing.AllChunks)
+			require.Len(t, merged.Sizing.Streams, tc.streams)
+			require.Len(t, merged.Sizing.Chunks, tc.chunks)
+		})
+	}
+}
+
+func TestPerIndex_GetShardsAtMidnightWithoutPrecompute(t *testing.T) {
+	const tenant = "tenant"
+	midnight := dayStart(20001)
+	req := &logproto.ShardsRequest{
+		From: midnight - 1000, Through: midnight, Query: `{app="test"}`, TargetBytesPerShard: 1000 << 10,
+	}
+	ref := func(fp uint64, from, through model.Time, kb uint32) logproto.ChunkRefWithSizingInfo {
+		return logproto.ChunkRefWithSizingInfo{
+			ChunkRef: logproto.ChunkRef{Fingerprint: fp, UserID: tenant, From: from, Through: through},
+			KB:       kb,
+			Entries:  uint32(fp),
+		}
+	}
+	crossing := ref(2, midnight-100, midnight, 300)
+	first := []logproto.ChunkRefWithSizingInfo{ref(1, midnight-200, midnight-100, 700), crossing}
+	second := []logproto.ChunkRefWithSizingInfo{crossing, ref(3, midnight, midnight+100, 300)}
+
+	ctx := user.InjectOrgID(t.Context(), tenant)
+	want, err := planShardsFromCursors(ctx, req, false, []sharding.ChunkCursor{
+		&TestChunkCursor{Refs: first}, &TestChunkCursor{Refs: second},
+	})
+	require.NoError(t, err)
+	require.Len(t, want.Shards, 2)
+	require.EqualValues(t, 3, want.Statistics.Index.TotalChunks)
+
+	f := newFanoutFixture(t, nil)
+	responses := make(map[model.Time]*logproto.ShardsResponse)
+	for _, part := range []struct {
+		from, through model.Time
+		refs          []logproto.ChunkRefWithSizingInfo
+	}{
+		{req.From, midnight - 1, first},
+		{midnight, req.Through, second},
+	} {
+		limits := mockLimits{}
+		source := &orderedIndexReader{cursor: &TestChunkCursor{Refs: part.refs}}
+		store := stores.NewCompositeStore(limits)
+		store.AddStore(0, nil, index.NewMonitoredReaderWriter(source, nil), nil, nil)
+		gateway, err := NewIndexGateway(NewIndexGatewayArgs{
+			Limits: limits, Logger: util_log.Logger, IndexQuerier: store, UseChunkCursors: true,
+		})
+		require.NoError(t, err)
+		server := &mockGetShardsServer{ctx: ctx}
+		partReq := *req
+		partReq.From, partReq.Through, partReq.StreamSizing = part.from, part.through, true
+		require.NoError(t, gateway.GetShards(&partReq, server))
+		require.Len(t, server.sent, 1)
+		require.True(t, source.cursor.Closed)
+		require.Zero(t, source.legacyCalls)
+		responses[part.from] = server.sent[0]
+	}
+	f.gateways.shards = func(part *logproto.ShardsRequest) *logproto.ShardsResponse {
+		return responses[part.From]
+	}
+	got, err := f.client.GetShards(ctx, req)
+	require.NoError(t, err)
+	require.Positive(t, got.Statistics.Index.ShardsDuration)
+	want.Statistics.Index.ShardsDuration = got.Statistics.Index.ShardsDuration
+	require.Equal(t, want, got)
+}
+
 // When the index has no chunk sizing info the gateway can't compute shards itself, so it
 // delegates to the index querier and forwards that response untouched.
 func TestGetShardsWithoutChunkSizingInfo(t *testing.T) {
@@ -778,6 +942,8 @@ type orderedIndexReader struct {
 	legacyRefs  []logproto.ChunkRefWithSizingInfo
 	legacyCalls int
 }
+
+func (q *orderedIndexReader) HasChunkSizingInfo(_, _ model.Time) bool { return true }
 
 func (q *orderedIndexReader) OpenChunkCursors(context.Context, string, model.Time, model.Time, ...*labels.Matcher) ([]sharding.ChunkCursor, error) {
 	if q.openErr != nil {

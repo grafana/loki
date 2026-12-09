@@ -507,81 +507,109 @@ func (s *GatewayClient) GetVolume(ctx context.Context, in *logproto.VolumeReques
 }
 
 func (s *GatewayClient) GetShards(ctx context.Context, in *logproto.ShardsRequest) (res *logproto.ShardsResponse, err error) {
-	maxRetries := s.cfg.MaxRetries
-	if maxRetries < 0 {
-		// Keep the legacy GetShards ceiling when disabled
-		maxRetries = 2
-	}
-	callback := func(client logproto.IndexGatewayClient) error {
-		perReplicaResult := &logproto.ShardsResponse{}
-		streamer, err := client.GetShards(ctx, in)
-		if err != nil {
-			return errors.Wrap(err, "get shards")
-		}
-
-		// TODO(owen-d): stream currently unused (buffered) because query planning doesn't expect a streamed response,
-		// but can be improved easily in the future by using a stream here.
-		for {
-			resp, err := streamer.Recv()
-			if err == io.EOF {
-				break
-			}
-			if err != nil {
-				return errors.WithStack(err)
-			}
-			perReplicaResult.Merge(resp)
-		}
-
-		// Since `poolDo` retries on error, we only want to set the response if we got a successful response.
-		// This avoids cases where we add duplicates to the response on retries.
-		res = perReplicaResult
-
-		return nil
-	}
-
 	if s.cfg.perIndex() {
-		if parts := splitByTable(in.From, in.Through, s.cfg.TableRange); len(parts) > 0 {
-			tenantID, err := tenant.TenantID(ctx)
-			if err != nil {
-				return nil, errors.Wrap(err, "index gateway client get tenant ID")
-			}
-			if s.shardFactor(tenantID) > 1 {
-				return nil, errors.New("GetShards with fingerprint-sharded ownership is not supported yet")
-			}
-			// TODO(twhitney): For now, we are just tracking how often a request spans
-			// table boundaries. Shards are not merged across tables, a request
-			// spanning tables goes to the owners of its first table. They
-			// answer it correctly, but have to load the other tables as any non-owner
-			// would, so it is slower. A request spans tables when its split crosses
-			// or ends at midnight, or its range vector reaches back into the previous
-			// day. If this proves problematic we will need to either a) clip the
-			// boundaries, b) speed it up through other means (caching?), or c)
-			// introduce a new mergable response type.
-			tables := "single"
-			if len(parts) > 1 {
-				tables = "multi"
-			}
-			s.fanoutMetrics.getShardsRequests.WithLabelValues(tables).Inc()
-			if _, err := s.inFlight.reserve(ctx, 1); err != nil {
-				return nil, mapInFlightGateError(err)
-			}
-			defer s.inFlight.release(1)
-			if err := s.doOnIndexOwners(tenantID, parts[0].Table, WholeIndexShard, maxRetries, callback); err != nil {
-				return nil, err
-			}
-			return res, nil
+		if res, ok, err := s.getShardsPerIndex(ctx, in); ok {
+			return res, err
 		}
 	}
 
 	if err := s.poolDoWithMaxRetries(
 		ctx,
-		maxRetries,
-		callback,
+		s.maxRetries("GetShards"),
+		func(client logproto.IndexGatewayClient) error {
+			r, err := receiveShards(ctx, client, in)
+			if err != nil {
+				return err
+			}
+			// Since `poolDo` retries on error, we only want to set the response if we got a successful response.
+			// This avoids cases where we add duplicates to the response on retries.
+			res = r
+			return nil
+		},
 		s.addrsForQueryEnd(in.Through),
 	); err != nil {
 		return nil, err
 	}
 	return res, nil
+}
+
+// getShardsPerIndex plans with the owners of the index tables the request
+// reads. It returns ok=false if the request reads no tables in this period.
+//
+// Requests that read a single unsplit table go to its owners. Other requests
+// gather sizing across their tables and shards. During a rolling upgrade, a
+// gateway may return shards in place of sizing. The client then sends the whole
+// request to the first table's owners for an unsplit index or fails for a split
+// index, whose owners only hold parts of the index.
+func (s *GatewayClient) getShardsPerIndex(ctx context.Context, in *logproto.ShardsRequest) (res *logproto.ShardsResponse, ok bool, err error) {
+	tables := splitByTable(in.From, in.Through, s.cfg.TableRange)
+	if len(tables) == 0 {
+		return nil, false, nil
+	}
+	tenantID, err := tenant.TenantID(ctx)
+	if err != nil {
+		return nil, true, errors.Wrap(err, "index gateway client get tenant ID")
+	}
+
+	kind := "single"
+	if len(tables) > 1 {
+		kind = "multi"
+	}
+	s.fanoutMetrics.getShardsRequests.WithLabelValues(kind).Inc()
+
+	shardFactor := s.shardFactor(tenantID)
+	if shardFactor > 1 || len(tables) > 1 {
+		res, planned, err := s.getShardsFromSizing(ctx, in, shardFactor)
+		if err != nil {
+			return nil, true, err
+		}
+		if planned {
+			return res, true, nil
+		}
+		s.fanoutMetrics.getShardsFallbacks.Inc()
+		if shardFactor > 1 {
+			return nil, true, errors.New("GetShards with fingerprint-sharded ownership needs index gateways that return shard sizing: upgrade all index gateways")
+		}
+	}
+
+	if _, err := s.inFlight.reserve(ctx, 1); err != nil {
+		return nil, true, mapInFlightGateError(err)
+	}
+	defer s.inFlight.release(1)
+	err = s.doOnIndexOwners(tenantID, tables[0].Table, WholeIndexShard, s.maxRetries("GetShards"), func(client logproto.IndexGatewayClient) error {
+		r, err := receiveShards(ctx, client, in)
+		if err != nil {
+			return err
+		}
+		res = r
+		return nil
+	})
+	if err != nil {
+		return nil, true, err
+	}
+	return res, true, nil
+}
+
+// receiveShards sends in to client and merges the messages of the response.
+func receiveShards(ctx context.Context, client logproto.IndexGatewayClient, in *logproto.ShardsRequest) (*logproto.ShardsResponse, error) {
+	streamer, err := client.GetShards(ctx, in)
+	if err != nil {
+		return nil, errors.Wrap(err, "get shards")
+	}
+
+	// Collect one replica's response before returning it to the caller. A
+	// failed attempt must discard its partial response.
+	res := &logproto.ShardsResponse{}
+	for {
+		resp, err := streamer.Recv()
+		if err == io.EOF {
+			return res, nil
+		}
+		if err != nil {
+			return nil, errors.WithStack(err)
+		}
+		res.Merge(resp)
+	}
 }
 
 // poolDo tries each gateway once, up to cfg.MaxRetries retries when configured.
@@ -823,6 +851,7 @@ type fanoutMetrics struct {
 	getShardsRequests          *prometheus.CounterVec
 	activeRPCs                 prometheus.Gauge
 	concurrencyLimitedRequests prometheus.Gauge
+	getShardsFallbacks         prometheus.Counter
 }
 
 func newFanoutMetrics(r prometheus.Registerer) *fanoutMetrics {
@@ -851,8 +880,13 @@ func newFanoutMetrics(r prometheus.Registerer) *fanoutMetrics {
 		getShardsRequests: promauto.With(r).NewCounterVec(prometheus.CounterOpts{
 			Namespace: constants.Loki,
 			Name:      "index_gateway_client_get_shards_requests_total",
-			Help:      "GetShards requests sent with per-index routing, by whether they read a single index table or several. A request that reads several tables is sent whole to the owners of its first table.",
+			Help:      "GetShards requests sent with per-index routing, by whether they read a single index table or several.",
 		}, []string{"tables"}),
+		getShardsFallbacks: promauto.With(r).NewCounter(prometheus.CounterOpts{
+			Namespace: constants.Loki,
+			Name:      "index_gateway_client_get_shards_fallbacks_total",
+			Help:      "GetShards requests sent with per-index routing that encountered a gateway without sizing support.",
+		}),
 		activeRPCs: promauto.With(r).NewGauge(prometheus.GaugeOpts{
 			Namespace: constants.Loki,
 			Name:      "index_gateway_client_active_rpcs",
