@@ -24,6 +24,7 @@ func TestTaskName(t *testing.T) {
 		{name: "returns log-merge for a LogMerge", node: &LogMerge{}, wantName: "log-merge", wantOK: true},
 		{name: "returns index-filter for an IndexFilter", node: &IndexFilter{}, wantName: "index-filter", wantOK: true},
 		{name: "returns deletion-sweep for a DeletionSweep", node: &DeletionSweep{}, wantName: "deletion-sweep", wantOK: true},
+		{name: "returns retention for a Retention", node: &Retention{}, wantName: "retention", wantOK: true},
 		{name: "returns false for a node type without a task name", node: unnamedNode{}, wantName: "", wantOK: false},
 		{name: "returns false for a nil node", node: nil, wantName: "", wantOK: false},
 	}

@@ -662,7 +662,7 @@ func TestCompactor_Compact(t *testing.T) {
 						require.NoError(t, err)
 
 						actualChunks = map[string]index.ChunkMetas{}
-						err = indexFile.(*TSDBFile).Index.(*TSDBIndex).ForSeries(context.Background(), "", nil, 0, math.MaxInt64, func(lbls labels.Labels, _ model.Fingerprint, chks []index.ChunkMeta) (stop bool) {
+						err = indexFile.(*TSDBFile).ForSeries(context.Background(), "", nil, 0, math.MaxInt64, func(lbls labels.Labels, _ model.Fingerprint, chks []index.ChunkMeta) (stop bool) {
 							actualChunks[lbls.String()] = chks
 							return false
 						}, labels.MustNewMatcher(labels.MatchEqual, "", ""))
@@ -955,7 +955,7 @@ func TestCompactedIndex(t *testing.T) {
 			require.NoError(t, err)
 
 			foundChunks := map[string][]retention.Chunk{}
-			err = indexFile.(*TSDBFile).Index.(*TSDBIndex).ForSeries(context.Background(), "", nil, 0, math.MaxInt64, func(lbls labels.Labels, _ model.Fingerprint, chks []index.ChunkMeta) (stop bool) {
+			err = indexFile.(*TSDBFile).ForSeries(context.Background(), "", nil, 0, math.MaxInt64, func(lbls labels.Labels, _ model.Fingerprint, chks []index.ChunkMeta) (stop bool) {
 				foundChunks[lbls.String()] = chunkMetasToRetentionChunk(testCtx.schemaCfg, testCtx.userID, lbls, chks)
 				return false
 			}, labels.MustNewMatcher(labels.MatchEqual, "", ""))
@@ -1558,7 +1558,7 @@ func verifyRoundTripIndex(t *testing.T, c *compactedIndex, series map[string]*ro
 	defer idx.Close()
 
 	actual := map[string]index.ChunkMetas{}
-	err = idx.(*TSDBFile).Index.(*TSDBIndex).ForSeries(context.Background(), "", nil, 0, math.MaxInt64, func(ls labels.Labels, fp model.Fingerprint, chks []index.ChunkMeta) (stop bool) {
+	err = idx.(*TSDBFile).ForSeries(context.Background(), "", nil, 0, math.MaxInt64, func(ls labels.Labels, fp model.Fingerprint, chks []index.ChunkMeta) (stop bool) {
 		rs := series[ls.String()]
 		require.NotNil(t, rs, "unexpected series %s", ls)
 		require.Equal(t, rs.fp, fp)
@@ -1787,7 +1787,7 @@ func fileFingerprints(t *testing.T, files ...*TSDBFile) []model.Fingerprint {
 	t.Helper()
 	var fps []model.Fingerprint
 	for _, f := range files {
-		err := f.Index.(*TSDBIndex).ForSeries(context.Background(), "", nil, 0, math.MaxInt64, func(_ labels.Labels, fp model.Fingerprint, _ []index.ChunkMeta) (stop bool) {
+		err := f.ForSeries(context.Background(), "", nil, 0, math.MaxInt64, func(_ labels.Labels, fp model.Fingerprint, _ []index.ChunkMeta) (stop bool) {
 			fps = append(fps, fp)
 			return false
 		}, labels.MustNewMatcher(labels.MatchEqual, "", ""))

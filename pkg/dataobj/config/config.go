@@ -3,6 +3,7 @@ package config
 import (
 	"errors"
 	"flag"
+	"fmt"
 	"time"
 
 	"github.com/grafana/loki/v3/pkg/dataobj/builder"
@@ -76,6 +77,13 @@ func (cfg *Config) Validate(kafkaIngestionEnabled bool) error {
 	if !cfg.Enabled {
 		// Do not validate configuration if disabled.
 		return nil
+	}
+
+	// The remote sections resolver finds the gateways in their ring.
+	if cfg.Metastore.RemoteSectionsResolver.Enabled {
+		if err := cfg.MetastoreGateway.Ring.Validate(); err != nil {
+			return fmt.Errorf("the remote sections resolver needs a valid ring of the dataobj-metastore-gateway: %w", err)
+		}
 	}
 	if kafkaIngestionEnabled {
 		if err := cfg.Builder.Validate(); err != nil {

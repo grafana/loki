@@ -21,6 +21,7 @@ import (
 // its shard rotation by the number of shards it produces, and time sharding sorts each scope's
 // entries by timestamp in place, even when it then does not time-shard.
 func (d *Distributor) shardStreams(tenantID string, now time.Time, accepted []acceptedStream) []KeyedStream {
+	logger := util_log.WithUserID(tenantID, d.logger)
 	streams := make([]KeyedStream, 0, len(accepted))
 	for _, a := range accepted {
 		shardStreamsCfg, _ := d.validator.PolicyShardStreams(tenantID, a.policy)
@@ -32,24 +33,24 @@ func (d *Distributor) shardStreams(tenantID string, now time.Time, accepted []ac
 			ignoreRecentFrom := now.Add(-shardStreamsCfg.TimeShardingIgnoreRecent)
 			if timeShards, sharded := timeShardNested(a.stream, a.lbs, d.ingesterCfg.MaxChunkAge/2, ignoreRecentFrom); sharded {
 				for _, ts := range timeShards {
-					streams = d.appendRateShards(streams, ts.stream, ts.lbls, ts.expandedSize, tenantID, a.policy, shardStreamsCfg)
+					streams = d.appendRateShards(logger, streams, ts.stream, ts.lbls, ts.expandedSize, tenantID, a.policy, shardStreamsCfg)
 				}
 				continue
 			}
 		}
 
-		streams = d.appendRateShards(streams, a.stream, a.lbs, a.stats.expandedSize, tenantID, a.policy, shardStreamsCfg)
+		streams = d.appendRateShards(logger, streams, a.stream, a.lbs, a.stats.expandedSize, tenantID, a.policy, shardStreamsCfg)
 	}
 	return streams
 }
 
 // appendRateShards appends stream to streams, sharded by its rate if sharding is enabled for it. It
 // appends at least one stream.
-func (d *Distributor) appendRateShards(streams []KeyedStream, stream logproto.InternalStreamAdapter, lbls labels.Labels, pushSize int, tenantID string, policy string, shardStreamsCfg shardstreams.Config) []KeyedStream {
+func (d *Distributor) appendRateShards(logger log.Logger, streams []KeyedStream, stream logproto.InternalStreamAdapter, lbls labels.Labels, pushSize int, tenantID string, policy string, shardStreamsCfg shardstreams.Config) []KeyedStream {
 	if !shardStreamsCfg.Enabled {
 		return append(streams, unshardedStream(stream, tenantID, policy))
 	}
-	return append(streams, d.shardStream(stream, lbls, pushSize, tenantID, policy, shardStreamsCfg)...)
+	return append(streams, d.shardStream(logger, stream, lbls, pushSize, tenantID, policy, shardStreamsCfg)...)
 }
 
 // shardStream shards (divides) the given stream into N smaller streams, where
@@ -57,8 +58,7 @@ func (d *Distributor) appendRateShards(streams []KeyedStream, stream logproto.In
 // streams and their associated keys for hashing to ingesters. Entry count and
 // packing can leave fewer streams than N, but it always returns at least one:
 // a stream that is not sharded is returned whole.
-func (d *Distributor) shardStream(stream logproto.InternalStreamAdapter, lbls labels.Labels, pushSize int, tenantID string, policy string, shardStreamsCfg shardstreams.Config) []KeyedStream {
-	logger := log.With(util_log.WithUserID(tenantID, d.logger), "stream", stream.Labels)
+func (d *Distributor) shardStream(logger log.Logger, stream logproto.InternalStreamAdapter, lbls labels.Labels, pushSize int, tenantID string, policy string, shardStreamsCfg shardstreams.Config) []KeyedStream {
 	shardCount := d.shardCountFor(logger, stream, pushSize, tenantID, shardStreamsCfg)
 	if shardCount <= 1 {
 		return []KeyedStream{unshardedStream(stream, tenantID, policy)}
@@ -66,7 +66,7 @@ func (d *Distributor) shardStream(stream logproto.InternalStreamAdapter, lbls la
 
 	d.m.streamShardCount.Inc()
 	if shardStreamsCfg.LoggingEnabled {
-		level.Info(logger).Log("msg", "sharding request", "shard_count", shardCount)
+		level.Info(logger).Log("msg", "sharding request", "stream", stream.Labels, "shard_count", shardCount)
 	}
 
 	return d.divideEntriesBetweenShards(tenantID, lbls, shardCount, shardStreamsCfg, stream, policy, pushSize)
@@ -132,7 +132,7 @@ func (d *Distributor) divideEntriesBetweenShards(tenantID string, lbls labels.La
 func (d *Distributor) shardCountFor(logger log.Logger, stream logproto.InternalStreamAdapter, pushSize int, tenantID string, streamShardcfg shardstreams.Config) int {
 	if streamShardcfg.DesiredRate.Val() <= 0 {
 		if streamShardcfg.LoggingEnabled {
-			level.Error(logger).Log("msg", "invalid desired rate", "desired_rate", streamShardcfg.DesiredRate.String())
+			level.Error(logger).Log("msg", "invalid desired rate", "stream", stream.Labels, "desired_rate", streamShardcfg.DesiredRate.String())
 		}
 		return 1
 	}

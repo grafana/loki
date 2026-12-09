@@ -1,6 +1,9 @@
 package xml
 
-import "encoding/xml"
+import (
+	"encoding/xml"
+	"io"
+)
 
 type protocolError struct {
 	Code    string `xml:"Code"`
@@ -18,6 +21,10 @@ func GetProtocolErrorInfo(payload []byte) (code, message string, errorBody []byt
 	message = code
 
 	errorBody, err = ExtractElement(payload, "Error")
+	if err == io.EOF {
+		err = nil
+		return
+	}
 	if err != nil || len(errorBody) == 0 {
 		return
 	}

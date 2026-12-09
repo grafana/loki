@@ -9,11 +9,8 @@ import (
 	"slices"
 	"sort"
 	"strings"
-	"sync"
 	"time"
 
-	"github.com/apache/arrow-go/v18/arrow"
-	"github.com/apache/arrow-go/v18/arrow/scalar"
 	"github.com/go-kit/log"
 	"github.com/go-kit/log/level"
 	"github.com/grafana/dskit/services"
@@ -27,6 +24,7 @@ import (
 	"github.com/grafana/loki/v3/pkg/dataobj"
 	"github.com/grafana/loki/v3/pkg/dataobj/metadata"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/indexpointers"
+	"github.com/grafana/loki/v3/pkg/dataobj/sections/postings"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/streams"
 	utillog "github.com/grafana/loki/v3/pkg/util/log"
 	serverutil "github.com/grafana/loki/v3/pkg/util/server"
@@ -62,9 +60,9 @@ var (
 	// arguments fails the same way. An example is a request without a stream matcher.
 	ErrInvalidRequest = errors.New("invalid request")
 
-	// errDifferentSectionStatistics is the error of a lookup that finds one section described by more
-	// than one index object, with different statistics.
-	errDifferentSectionStatistics = errors.New("the same section was found in multiple index objects with different statistics")
+	// errDifferentSectionStreams is the error of a lookup that finds one section described by more
+	// than one index object, with different streams.
+	errDifferentSectionStreams = errors.New("the same section was found in multiple index objects with different streams")
 )
 
 // ObjectMetastoreOption customizes an ObjectMetastore.
@@ -80,6 +78,41 @@ func WithIndexMetadataCache(cache dataobj.MetadataCache) ObjectMetastoreOption {
 // disables it.
 func WithTOCResolverCache(cache *metadata.Cache) ObjectMetastoreOption {
 	return func(m *ObjectMetastore) { m.tocCache = cache }
+}
+
+// WithRemoteSectionsResolver makes the metastore ask resolver for the sections of the index runs
+// of each resolution. The metastore does not read an index run itself then. A resolution fails
+// when resolver fails. A nil resolver disables it.
+func WithRemoteSectionsResolver(resolver RemoteSectionsResolver) ObjectMetastoreOption {
+	return func(m *ObjectMetastore) { m.remoteSectionsResolver = resolver }
+}
+
+// RemoteSectionsResolver resolves the logs sections of index runs outside the metastore. See
+// [WithRemoteSectionsResolver].
+type RemoteSectionsResolver interface {
+	// SectionsFromIndexRuns resolves the logs sections of each run that holds a stream that req selects.
+	// Each run holds at least one index object. The index objects of a run share the table of
+	// contents path and the run ID. An index object that has no run ID is a run of its own. The
+	// context must carry exactly one tenant ID.
+	//
+	// The sequence yields the sections of each run when they are ready, in any order. It yields the
+	// sections of one run together, in one slice. They are the sections that
+	// [ObjectMetastore.SectionsFromIndexRun] gives for the run, with the name of the run in
+	// IndexRun. [NewDataobjSectionDescriptorsWithIndex] builds them. A run with no section yields
+	// nothing.
+	//
+	// The sequence yields at most one error. The error ends the sequence, and the resolution fails
+	// with it. A sequence that ends without an error has yielded the sections of every run exactly
+	// once. The resolver must give this guarantee, because nothing checks it. A sequence that ends
+	// because ctx ended, while yield still accepts values, yields an error that wraps the error of
+	// ctx.
+	//
+	// When yield returns false, the sequence cancels its work, waits for it to end, and returns. It
+	// does not call yield again.
+	//
+	// The resolver can read runs until the sequence ends, so the caller must not modify them. The
+	// caller owns the sections that the sequence yields.
+	SectionsFromIndexRuns(ctx context.Context, req SectionsRequest, runs []IndexRun) iter.Seq2[[]DataobjSectionDescriptorWithIndex, error]
 }
 
 // ObjectMetastore is a metastore that stores data objects in object storage.
@@ -108,6 +141,14 @@ type ObjectMetastore struct {
 	// It must never serve a ToC. The writer rewrites a ToC at the same path, so a cached copy would go
 	// stale.
 	indexMetadataCache dataobj.MetadataCache
+
+	// sectionsResolverCache keeps the values that index runs give for a stream selector or an
+	// equality predicate. It is nil when the cache is disabled in the config.
+	sectionsResolverCache *sectionsResolverCache
+
+	// remoteSectionsResolver resolves the sections of the index runs of a resolution. It is nil when no
+	// remote resolver is configured. The metastore then reads every index run itself.
+	remoteSectionsResolver RemoteSectionsResolver
 }
 
 // SectionKey is a unique identifier for a section of a data object.
@@ -121,8 +162,6 @@ type DataobjSectionDescriptor struct {
 	SectionKey
 
 	StreamIDs []int64
-	RowCount  int
-	Size      int64
 	Start     time.Time
 	End       time.Time
 }
@@ -177,8 +216,7 @@ func (d DataobjSectionDescriptors) StreamIDs() []int64 {
 // Each descriptor lists the streams of its section in ascending order. Its Start and End are the
 // time range of the result, which can be narrower than the section.
 //
-// A timestamp of 0 means unknown. Start or End is then the Unix epoch. RowCount and Size stay
-// zero, because the postings sections report neither.
+// A timestamp of 0 means unknown. Start or End is then the Unix epoch.
 //
 // It does not merge the results of one section. A result with no stream gives a descriptor with no
 // stream ID.
@@ -203,13 +241,9 @@ func newSectionDescriptors(results []SectionStreams) DataobjSectionDescriptors {
 	return descriptors
 }
 
-// sameStreamAndStatistics reports whether two descriptors of one section have the same streams,
-// row count and size.
-func (d *DataobjSectionDescriptor) sameStreamAndStatistics(other *DataobjSectionDescriptor) bool {
-	// The postings flow reports no row count and no size, so it skips a zero value.
-	return slices.Equal(sortedIDs(d.StreamIDs), sortedIDs(other.StreamIDs)) &&
-		(d.RowCount == 0 || other.RowCount == 0 || d.RowCount == other.RowCount) &&
-		(d.Size == 0 || other.Size == 0 || d.Size == other.Size)
+// sameStreams reports whether two descriptors of one section list the same streams.
+func (d *DataobjSectionDescriptor) sameStreams(other *DataobjSectionDescriptor) bool {
+	return slices.Equal(sortedIDs(d.StreamIDs), sortedIDs(other.StreamIDs))
 }
 
 // DataobjSectionDescriptorWithIndex is a section descriptor with the index run that listed
@@ -219,6 +253,19 @@ type DataobjSectionDescriptorWithIndex struct {
 
 	// IndexRun describes the index run that listed the section, for logs.
 	IndexRun string
+}
+
+// NewDataobjSectionDescriptorsWithIndex returns one descriptor for each element of results, in the
+// same order. Each descriptor lists the streams of its section in ascending order, and names run
+// as the index run that listed the section. run must hold at least one index object.
+func NewDataobjSectionDescriptorsWithIndex(run IndexRun, results []SectionStreams) []DataobjSectionDescriptorWithIndex {
+	name := run.String()
+	descriptors := newSectionDescriptors(results)
+	sections := make([]DataobjSectionDescriptorWithIndex, 0, len(descriptors))
+	for _, descriptor := range descriptors {
+		sections = append(sections, DataobjSectionDescriptorWithIndex{descriptor, name})
+	}
+	return sections
 }
 
 // sortedIDs returns the IDs in ascending order. It returns ids itself when they already are, so
@@ -280,8 +327,9 @@ func IterTableOfContentsPaths(tenant string, start, end time.Time) iter.Seq[stri
 }
 
 // NewObjectMetastore returns a metastore that reads tables of contents and index objects under [IndexStoragePrefix] in
-// b. It registers its metrics, and those of its ToC resolver, on reg. reg may be nil, and a registerer accepts one
-// metastore.
+// b. It registers its metrics, those of its ToC resolver and those of its sections resolver cache,
+// on reg. reg may be nil, and a registerer accepts one metastore. [Config.Validate] must have
+// accepted cfg.
 func NewObjectMetastore(b objstore.Bucket, cfg Config, logger log.Logger, reg prometheus.Registerer, opts ...ObjectMetastoreOption) *ObjectMetastore {
 	if logger == nil {
 		logger = log.NewNopLogger()
@@ -295,6 +343,9 @@ func NewObjectMetastore(b objstore.Bucket, cfg Config, logger log.Logger, reg pr
 	}
 	for _, opt := range opts {
 		opt(store)
+	}
+	if cfg.SectionsResolverCache.Enabled {
+		store.sectionsResolverCache = newSectionsResolverCache(cfg.SectionsResolverCache, logger, reg)
 	}
 
 	// The resolver reads the bucket of the metastore. Its cache keys carry the same index storage prefix.
@@ -347,14 +398,11 @@ func (m *ObjectMetastore) listObjectsFromTables(ctx context.Context, tablePaths 
 	objects := make([][]IndexEntry, len(tablePaths))
 	g, ctx := errgroup.WithContext(ctx)
 
-	sStart := scalar.NewTimestampScalar(arrow.Timestamp(start.UnixNano()), arrow.FixedWidthTypes.Timestamp_ns)
-	sEnd := scalar.NewTimestampScalar(arrow.Timestamp(end.UnixNano()), arrow.FixedWidthTypes.Timestamp_ns)
-
 	for i, path := range tablePaths {
 		g.Go(func() error {
 			var err error
 			// A missing ToC means the window holds no data, so listObjects returns no entries and no error.
-			objects[i], err = m.listObjects(ctx, path, sStart, sEnd)
+			objects[i], err = m.listObjects(ctx, path, start, end)
 			if err != nil {
 				return fmt.Errorf("listing objects from metastore %s: %w", path, err)
 			}
@@ -369,9 +417,9 @@ func (m *ObjectMetastore) listObjectsFromTables(ctx context.Context, tablePaths 
 	return dedupeAndSortEntries(objects), nil
 }
 
-// listObjects returns the entries of the ToC at path that overlap [sStart, sEnd] and belong to the tenant in ctx. A
+// listObjects returns the entries of the ToC at path that overlap [start, end] and belong to the tenant in ctx. A
 // missing ToC yields no entries.
-func (m *ObjectMetastore) listObjects(ctx context.Context, path string, sStart, sEnd *scalar.Timestamp) ([]IndexEntry, error) {
+func (m *ObjectMetastore) listObjects(ctx context.Context, path string, start, end time.Time) ([]IndexEntry, error) {
 	data, err := m.tocResolver.ReadTOC(ctx, path)
 	if err != nil {
 		return nil, err
@@ -388,7 +436,7 @@ func (m *ObjectMetastore) listObjects(ctx context.Context, path string, sStart, 
 	}
 	var entries []IndexEntry
 
-	err = forEachIndexPointer(ctx, object, sStart, sEnd, func(indexPointer indexpointers.IndexPointer) {
+	err = forEachIndexPointer(ctx, object, start, end, func(indexPointer indexpointers.IndexPointer) {
 		entries = append(entries, IndexEntry{
 			Path:                indexPointer.Path,
 			Start:               indexPointer.StartTs,
@@ -487,7 +535,7 @@ func (m *ObjectMetastore) streamSections(ctx context.Context, span *xcap.Span, r
 	// Read each index run with one reader, and only its index objects that can hold a posting
 	// that the request reads.
 	var (
-		toRead  []indexRun
+		toRead  []IndexRun
 		skipped int
 	)
 	for _, run := range indexRuns(indexes.Indexes) {
@@ -496,7 +544,7 @@ func (m *ObjectMetastore) streamSections(ctx context.Context, span *xcap.Span, r
 			return
 		}
 		kept, ok := run.withPostingsFor(req.Matchers, req.Predicates)
-		skipped += len(run.entries) - len(kept.entries)
+		skipped += len(run) - len(kept)
 		if ok {
 			toRead = append(toRead, kept)
 		}
@@ -522,108 +570,62 @@ func (m *ObjectMetastore) streamSections(ctx context.Context, span *xcap.Span, r
 	// The resolution runs in the background and never waits for the caller. So its duration excludes
 	// the time the caller spends on the batches.
 	//
-	// The channel holds one batch for each index run, so no send waits for the caller. The
-	// batches stay in memory until the caller receives them. The channel closes after the resolution
-	// ends.
+	// The channel holds one batch for each index run and one batch for the error, so no send waits
+	// for the caller. The batches stay in memory until the caller receives them. The channel closes
+	// after the resolution ends.
 	readCtx, cancelReads := context.WithCancel(ctx)
-	batches := make(chan batch, len(toRead))
+	batches := make(chan batch, len(toRead)+1)
 
 	go func() {
 		defer close(batches)
 
 		var (
-			g errgroup.Group
-
-			// mu guards the variables below.
-			mu sync.Mutex
-
 			// deduplicator keeps the first descriptor of each section until the resolution ends. It
 			// compares each later copy with that descriptor, which the caller can already hold.
 			deduplicator = newSectionsDeduplicator(m.logger, m.metrics)
 
-			failed         bool
+			// totalSections counts the sections that the runs list, before deduplication.
+			// uniqueSections counts the sections that remain after it.
 			totalSections  int
 			uniqueSections int
 		)
 
-		// fail ends the resolution with err. It does nothing when an earlier read already failed. Call
-		// it with mu held.
-		fail := func(err error) {
-			if failed {
+		resolve := m.resolveSectionsFromIndexRunsLocally
+		if m.remoteSectionsResolver != nil {
+			resolve = m.resolveSectionsFromIndexRunsRemotely
+		}
+
+		// Returning from the loop stops the reads that still run, so an error ends the resolution.
+		for sections, err := range resolve(readCtx, req, toRead) {
+			if err != nil {
+				batches <- batch{err: err}
 				return
 			}
-			failed = true
 
-			// The check above makes err the only error in the channel.
-			batches <- batch{err: err}
-			cancelReads()
+			indexUniqueSections, err := deduplicator.deduplicate(ctx, sections)
+			if err != nil {
+				batches <- batch{err: err}
+				return
+			}
+
+			totalSections += len(sections)
+			if len(indexUniqueSections) == 0 {
+				continue
+			}
+
+			if uniqueSections == 0 {
+				firstIndex := time.Since(start)
+				m.metrics.resolvedSectionsFirstIndexDuration.Observe(firstIndex.Seconds())
+				span.Record(StatMetastoreSectionsFirstIndexDuration.Observe(int64(firstIndex)))
+			}
+			uniqueSections += len(indexUniqueSections)
+
+			batches <- batch{sections: indexUniqueSections}
 		}
 
-		g.SetLimit(m.parallelism)
-		for _, run := range toRead {
-			g.Go(func() error {
-				// The caller cannot recover a panic on this goroutine, and the panic would end the
-				// process. End the resolution with an error instead. The deferred Unlock below runs
-				// first, so mu is free here.
-				defer func() {
-					if panicked := recover(); panicked != nil {
-						serverutil.RecordPanic()
-						level.Error(utillog.WithContext(ctx, m.logger)).Log(
-							"msg", "panic reading the sections of an index object",
-							"index", run.String(),
-							"panic", panicked,
-							"stack", string(debug.Stack()),
-						)
-
-						mu.Lock()
-						defer mu.Unlock()
-						fail(fmt.Errorf("reading the sections of %s: %v", run, panicked))
-					}
-				}()
-
-				sections, listedStreams, err := m.readIndexSections(readCtx, req, run)
-
-				mu.Lock()
-				defer mu.Unlock()
-
-				// An earlier read failed. The deduplicator must not run again after an error, and the
-				// caller drops the batches that follow.
-				if failed {
-					return nil
-				}
-
-				if err != nil {
-					fail(err)
-					return nil
-				}
-
-				indexUniqueSections, err := deduplicator.deduplicate(ctx, sections)
-				if err != nil {
-					fail(err)
-					return nil
-				}
-
-				totalSections += listedStreams
-				if len(indexUniqueSections) == 0 {
-					return nil
-				}
-
-				if uniqueSections == 0 {
-					firstIndex := time.Since(start)
-					m.metrics.resolvedSectionsFirstIndexDuration.Observe(firstIndex.Seconds())
-					span.Record(StatMetastoreSectionsFirstIndexDuration.Observe(int64(firstIndex)))
-				}
-				uniqueSections += len(indexUniqueSections)
-
-				batches <- batch{sections: indexUniqueSections}
-				return nil
-			})
-		}
-		_ = g.Wait()
-
-		// A failed or canceled resolution skips the totals below. A read can succeed after the cancel,
-		// so check the context as well as the failed flag.
-		if failed || readCtx.Err() != nil {
+		// A canceled resolution skips the totals below. A read can succeed after the cancel, so the
+		// resolution can end without an error.
+		if readCtx.Err() != nil {
 			return
 		}
 
@@ -676,31 +678,105 @@ func (m *ObjectMetastore) streamSections(ctx context.Context, span *xcap.Span, r
 	}
 }
 
-// readIndexSections reads the sections that one index run lists. It returns them with the number
-// of streams that they list, before deduplication. A stream in several sections counts once for
-// each section. The sections are in the order of their object path and section index.
+// resolveSectionsFromIndexRunsLocally returns the sections of each of runs, which the metastore
+// reads itself with readIndexSections. It reads at most m.parallelism index runs at once.
+//
+// The sequence yields the sections of a run when its read ends, in any order. A run with no section
+// yields nothing. The sequence yields at most one error, which ends it. Returning from the loop
+// cancels the reads that still run, and waits for them.
+func (m *ObjectMetastore) resolveSectionsFromIndexRunsLocally(ctx context.Context, req SectionsRequest, runs []IndexRun) iter.Seq2[[]DataobjSectionDescriptorWithIndex, error] {
+	// readResult is the result of the read of one index run.
+	type readResult struct {
+		sections []DataobjSectionDescriptorWithIndex
+		err      error
+	}
+
+	return func(yield func([]DataobjSectionDescriptorWithIndex, error) bool) {
+		ctx, cancel := context.WithCancel(ctx)
+
+		// Each read sends one result, so no read waits for the caller.
+		results := make(chan readResult, len(runs))
+		go func() {
+			defer close(results)
+
+			var g errgroup.Group
+			g.SetLimit(m.parallelism)
+			for _, run := range runs {
+				g.Go(func() error {
+					sections, err := m.readIndexSections(ctx, req, run)
+					results <- readResult{sections: sections, err: err}
+					return nil
+				})
+			}
+			_ = g.Wait()
+		}()
+
+		defer func() {
+			cancel()
+			for range results {
+			}
+		}()
+
+		for result := range results {
+			if result.err != nil {
+				yield(nil, result.err)
+				return
+			}
+			if len(result.sections) == 0 {
+				continue
+			}
+			if !yield(result.sections, nil) {
+				return
+			}
+		}
+	}
+}
+
+// resolveSectionsFromIndexRunsRemotely returns the sections of each of runs, which the remote
+// sections resolver resolves. The sequence is the one of [RemoteSectionsResolver].
+func (m *ObjectMetastore) resolveSectionsFromIndexRunsRemotely(ctx context.Context, req SectionsRequest, runs []IndexRun) iter.Seq2[[]DataobjSectionDescriptorWithIndex, error] {
+	return m.remoteSectionsResolver.SectionsFromIndexRuns(ctx, req, runs)
+}
+
+// readIndexSections reads the sections that one index run lists. The sections are in the order of
+// their object path and section index.
 //
 // A request with no matcher gives no section. A request with only filters gives an error, because
 // the postings cannot list the streams that lack a label.
 //
-// It returns no section and a zero count when it fails. The error names the run.
-func (m *ObjectMetastore) readIndexSections(ctx context.Context, req SectionsRequest, run indexRun) (sections []DataobjSectionDescriptorWithIndex, listedStreams int, err error) {
+// It returns no section when it fails. The error names the run. A panic of the read is a failure.
+func (m *ObjectMetastore) readIndexSections(ctx context.Context, req SectionsRequest, run IndexRun) (sections []DataobjSectionDescriptorWithIndex, err error) {
 	defer func() {
+		// Nothing recovers the goroutine that calls this function, so a panic would end the process.
+		if panicked := recover(); panicked != nil {
+			serverutil.RecordPanic()
+			level.Error(utillog.WithContext(ctx, m.logger)).Log(
+				"msg", "panic reading the sections of an index object",
+				"index", run.String(),
+				"panic", panicked,
+				"stack", string(debug.Stack()),
+			)
+			err = fmt.Errorf("panic: %v", panicked)
+		}
 		if err != nil {
-			sections, listedStreams = nil, 0
+			sections = nil
 			err = fmt.Errorf("resolving %s: %w", run, err)
 		}
 	}()
 
-	objects, err := m.openIndexObjects(ctx, run.entries, indexPrefetchBytes)
+	objects, err := m.openIndexObjects(ctx, run, indexPrefetchBytes)
 	if err != nil {
-		return nil, 0, err
+		return nil, err
 	}
 
 	reader := newPostingsIndexSectionsReader(m.logger, objects, req.Start, req.End, req.Matchers, req.Predicates, req.StreamHashRange)
 	if err := reader.Open(ctx); err != nil {
-		return nil, 0, err
+		return nil, err
 	}
+
+	// listedStreams is the number of streams that the sections list. A stream in several sections
+	// counts once for each section.
+	var listedStreams int
 
 	// The Close defer below runs before this one. So a Close error counts as a failed read, which
 	// observes zero listed streams and no section count. A run that fails before the reader opens
@@ -717,19 +793,13 @@ func (m *ObjectMetastore) readIndexSections(ctx context.Context, req SectionsReq
 
 	results, err := reader.selectStreams(ctx)
 	if err != nil {
-		return nil, 0, err
+		return nil, err
 	}
 
-	name := run.String()
-	descriptors := newSectionDescriptors(results)
-	sections = make([]DataobjSectionDescriptorWithIndex, 0, len(descriptors))
-	for _, descriptor := range descriptors {
-		sections = append(sections, DataobjSectionDescriptorWithIndex{descriptor, name})
-	}
 	for _, result := range results {
 		listedStreams += result.StreamBitmap.SetCount()
 	}
-	return sections, listedStreams, nil
+	return NewDataobjSectionDescriptorsWithIndex(run, results), nil
 }
 
 // SectionsFromIndexRun lists the logs sections of one index run that hold a stream that req
@@ -745,8 +815,14 @@ func (m *ObjectMetastore) readIndexSections(ctx context.Context, req SectionsReq
 // It also returns listedStreams, the number of streams that the sections list. A stream that is in
 // several sections counts once for each section.
 //
-// It does not cache its result. The result is a subset of what [ObjectMetastore.Sections] lists
-// for req. A section can list fewer streams, and can have a narrower time range.
+// The result is a subset of what [ObjectMetastore.Sections] lists for req. A section can list
+// fewer streams, and can have a narrower time range.
+//
+// With the sections resolver cache enabled (see [SectionsResolverCacheConfig]), a call reuses what
+// an earlier call read. The earlier call must have the same tenant, the same index objects, and the same
+// stream selector or predicate. The time window and the hash range of the call do not matter. A
+// read that outlasts the resolve timeout of the cache gives an error that does not wrap
+// [context.DeadlineExceeded].
 //
 // It returns no section and no error when no index object of run has a postings section of the
 // tenant.
@@ -762,7 +838,7 @@ func (m *ObjectMetastore) readIndexSections(ctx context.Context, req SectionsReq
 // span column. It returns an error when a read fails.
 //
 // SectionsFromIndexRun is safe for concurrent use.
-func (m *ObjectMetastore) SectionsFromIndexRun(ctx context.Context, req SectionsRequest, run []IndexEntry) (sections []SectionStreams, listedStreams int, err error) {
+func (m *ObjectMetastore) SectionsFromIndexRun(ctx context.Context, req SectionsRequest, run IndexRun) (sections []SectionStreams, listedStreams int, err error) {
 	if err := validateSectionsFromIndexRunRequest(req, run); err != nil {
 		return nil, 0, fmt.Errorf("%w: %w", ErrInvalidRequest, err)
 	}
@@ -771,46 +847,17 @@ func (m *ObjectMetastore) SectionsFromIndexRun(ctx context.Context, req Sections
 		return nil, 0, fmt.Errorf("%w: extracting org ID: %w", ErrInvalidRequest, err)
 	}
 
-	// indexRun.String names only a valid run. The checks above reject an empty run. They also
+	// IndexRun.String names only a valid run. The checks above reject an empty run. They also
 	// reject a run of several entries that are in different index runs or in no index run. So their
 	// errors do not name the run. The errors below name it.
 	defer func() {
 		if err != nil {
 			sections, listedStreams = nil, 0
-			err = fmt.Errorf("resolving %s: %w", indexRun{entries: run}, err)
+			err = fmt.Errorf("resolving %s: %w", run, err)
 		}
 	}()
 
-	objects, err := m.openIndexObjects(ctx, run, indexPrefetchBytes)
-	if err != nil {
-		return nil, 0, err
-	}
-
-	matchingPostings, matchingIndexes := postingsSectionsOf(objects, tenantID)
-	if len(matchingPostings) == 0 {
-		return nil, 0, nil
-	}
-
-	opened, layouts, err := openPostingsFromIndexRun(ctx, tenantID, matchingPostings, matchingIndexes)
-	if err != nil {
-		return nil, 0, err
-	}
-	layout, err := streams.CommonShardLayout(layouts)
-	if err != nil {
-		return nil, 0, err
-	}
-
-	selector := newBucketedStreamSelector(req.Matchers, req.Predicates)
-	if err := selector.open(ctx, opened, maxConcurrentSectionOpens); err != nil {
-		return nil, 0, fmt.Errorf("opening postings readers: %w", err)
-	}
-	defer func() { err = errors.Join(err, selector.close()) }()
-
-	matches, err := selector.scanBucketedRows(ctx, layout)
-	if err != nil {
-		return nil, 0, err
-	}
-	admissions, err := selector.scanPredicateAdmissions(ctx)
+	matches, admissions, err := m.scanFromIndexRun(ctx, tenantID, req, run)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -823,6 +870,128 @@ func (m *ObjectMetastore) SectionsFromIndexRun(ctx context.Context, req Sections
 		listedStreams += section.StreamBitmap.SetCount()
 	}
 	return sections, listedStreams, nil
+}
+
+// scanFromIndexRun returns what the index objects of run hold for req. That is the matches of its
+// stream selector, and the admission of each equality predicate with a non-empty value. It reads
+// the values in parallel. With the sections resolver cache enabled, it gets each value from the
+// cache, which loads a value that it lacks with one read of the index objects for each value.
+func (m *ObjectMetastore) scanFromIndexRun(ctx context.Context, tenantID string, req SectionsRequest, run IndexRun) (*bucketedSelectorSectionMatches, predicateAdmissions, error) {
+	selectors := req.Matchers
+	predicates := equalNonEmptyPredicates(req.Predicates)
+
+	// Building the key costs a sort of the run, so only the cache builds it.
+	var runKey indexRunCacheKey
+	if m.sectionsResolverCache != nil {
+		// A load can outlive this call, because other calls can join it. The load must not share the
+		// slices of the arguments of this call.
+		run = slices.Clone(run)
+		selectors = slices.Clone(selectors)
+		runKey = newIndexRunCacheKey(run)
+	}
+
+	var (
+		matches    *bucketedSelectorSectionMatches
+		admissions = make(predicateAdmissions, len(predicates))
+	)
+	loadMatches := func(ctx context.Context) (*bucketedSelectorSectionMatches, error) {
+		return m.scanSelectorMatchesFromIndexRun(ctx, tenantID, run, selectors)
+	}
+	g, groupCtx := errgroup.WithContext(ctx)
+	g.Go(func() (err error) {
+		if m.sectionsResolverCache == nil {
+			matches, err = loadMatches(groupCtx)
+		} else {
+			matches, err = m.sectionsResolverCache.getOrLoadSelectorMatches(groupCtx, tenantID, runKey, selectors, loadMatches)
+		}
+		return err
+	})
+	for i, predicate := range predicates {
+		loadAdmission := func(ctx context.Context) (*predicateAdmission, error) {
+			return m.scanPredicateAdmissionFromIndexRun(ctx, tenantID, run, predicate)
+		}
+		g.Go(func() (err error) {
+			if m.sectionsResolverCache == nil {
+				admissions[i], err = loadAdmission(groupCtx)
+			} else {
+				admissions[i], err = m.sectionsResolverCache.getOrLoadPredicateAdmission(groupCtx, tenantID, runKey, predicate, loadAdmission)
+			}
+			return err
+		})
+	}
+	if err := g.Wait(); err != nil {
+		return nil, nil, err
+	}
+	return matches, admissions, nil
+}
+
+// scanSelectorMatchesFromIndexRun reads what the stream selector matches in the index objects of
+// run. It does not depend on the time window, the hash range or the equality predicates of a
+// request.
+//
+// It returns matches without any section when no index object of run has a postings section of the
+// tenant.
+func (m *ObjectMetastore) scanSelectorMatchesFromIndexRun(ctx context.Context, tenantID string, run IndexRun, selectors []*labels.Matcher) (matches *bucketedSelectorSectionMatches, err error) {
+	opened, layouts, err := m.openTenantPostingsFromIndexRun(ctx, tenantID, run, true)
+	if err != nil {
+		return nil, err
+	}
+	if len(opened) == 0 {
+		return newEmptyBucketedSelectorSectionMatches(), nil
+	}
+	layout, err := streams.CommonShardLayout(layouts)
+	if err != nil {
+		return nil, err
+	}
+
+	selector := newBucketedStreamSelector(selectors, nil)
+	if err := selector.open(ctx, opened, maxConcurrentSectionOpens); err != nil {
+		return nil, fmt.Errorf("opening postings readers: %w", err)
+	}
+	defer func() { err = errors.Join(err, selector.close()) }()
+
+	return selector.scanBucketedRows(ctx, layout)
+}
+
+// scanPredicateAdmissionFromIndexRun reads the answer of the index objects of run to the equality
+// predicate. The answer does not depend on the stream selector, the shard layout or the time window
+// of a request.
+func (m *ObjectMetastore) scanPredicateAdmissionFromIndexRun(ctx context.Context, tenantID string, run IndexRun, predicate *labels.Matcher) (admission *predicateAdmission, err error) {
+	opened, _, err := m.openTenantPostingsFromIndexRun(ctx, tenantID, run, false)
+	if err != nil {
+		return nil, err
+	}
+
+	selector := newPredicateAdmissionsStreamSelector(predicate)
+	if err := selector.open(ctx, opened, maxConcurrentSectionOpens); err != nil {
+		return nil, fmt.Errorf("opening postings readers: %w", err)
+	}
+	defer func() { err = errors.Join(err, selector.close()) }()
+
+	admissions, err := selector.scanPredicateAdmissions(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if len(admissions) != 1 {
+		return nil, fmt.Errorf("the scan of the predicate %s returned %d admissions, want 1", predicate, len(admissions))
+	}
+	return admissions[0], nil
+}
+
+// openTenantPostingsFromIndexRun opens the postings sections of tenantID in the index objects of
+// run. With readLayouts, it also returns the shard layout of each index object that has such a
+// section.
+func (m *ObjectMetastore) openTenantPostingsFromIndexRun(ctx context.Context, tenantID string, run IndexRun, readLayouts bool) ([]*postings.Section, []streams.ShardLayout, error) {
+	objects, err := m.openIndexObjects(ctx, run, indexPrefetchBytes)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	matchingPostings, matchingIndexes := postingsSectionsOf(objects, tenantID)
+	if !readLayouts {
+		matchingIndexes = nil
+	}
+	return openPostingsFromIndexRun(ctx, tenantID, matchingPostings, matchingIndexes)
 }
 
 // openIndexObjects opens the index objects of entries in parallel.
@@ -925,7 +1094,7 @@ func NewIndexBucket(b objstore.Bucket) objstore.Bucket {
 
 // validateSectionsFromIndexRunRequest returns an error when req or run is invalid. It reads no
 // index object.
-func validateSectionsFromIndexRunRequest(req SectionsRequest, run []IndexEntry) error {
+func validateSectionsFromIndexRunRequest(req SectionsRequest, run IndexRun) error {
 	if len(req.Matchers) == 0 {
 		return errNoMatchers
 	}
