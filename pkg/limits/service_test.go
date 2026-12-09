@@ -7,11 +7,17 @@ import (
 
 	"github.com/coder/quartz"
 	"github.com/go-kit/log"
+	"github.com/grafana/dskit/flagext"
+	"github.com/grafana/dskit/services"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/require"
+	"github.com/twmb/franz-go/pkg/kerr"
+	"github.com/twmb/franz-go/pkg/kfake"
+	"github.com/twmb/franz-go/pkg/kmsg"
 
 	"github.com/grafana/loki/v3/pkg/distributor/shardstreams"
+	"github.com/grafana/loki/v3/pkg/kafka/testkafka"
 	"github.com/grafana/loki/v3/pkg/limits/proto"
 )
 
@@ -45,6 +51,64 @@ func newTestService(t *testing.T, limits Limits, numPartitions int) (*Service, *
 		logger:           logger,
 		clock:            clock,
 	}, clock
+}
+
+func TestService_StartupMetadataTopic(t *testing.T) {
+	const topic = "ingest.metadata"
+	const numPartitions = 3
+	for _, tc := range []struct {
+		name               string
+		existingPartitions int32
+		denyCreate         bool
+		wantError          string
+	}{
+		{name: "create topic with configured partitions"},
+		{name: "accept existing topic", existingPartitions: numPartitions},
+		{name: "reject partition mismatch", existingPartitions: 2, wantError: `metadata topic "ingest.metadata" has 2 partitions, expected 3`},
+		{name: "reject denied creation", denyCreate: true, wantError: "TOPIC_AUTHORIZATION_FAILED"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			opts := []kfake.Opt{kfake.DefaultNumPartitions(7)}
+			if tc.existingPartitions > 0 {
+				opts = append(opts, kfake.SeedTopics(tc.existingPartitions, topic))
+			}
+
+			cluster, kafkaCfg := testkafka.CreateCluster(t, 1, "ingest", opts...)
+			if tc.denyCreate {
+				cluster.ControlKey(kmsg.CreateTopics.Int16(), func(req kmsg.Request) (kmsg.Response, error, bool) {
+					resp := req.ResponseKind().(*kmsg.CreateTopicsResponse)
+					resp.Topics = []kmsg.CreateTopicsResponseTopic{{Topic: topic, ErrorCode: kerr.TopicAuthorizationFailed.Code}}
+					return resp, nil, true
+				})
+			}
+
+			var cfg Config
+			flagext.DefaultValues(&cfg)
+			cfg.KafkaConfig = kafkaCfg
+			cfg.Topic = topic
+			cfg.NumPartitions = numPartitions
+			cfg.LifecyclerConfig.Addr = "127.0.0.1"
+			cfg.LifecyclerConfig.RingConfig.KVStore.Store = "inmemory"
+			service, err := New(cfg, &mockLimits{}, log.NewNopLogger(), prometheus.NewRegistry())
+			require.NoError(t, err)
+			t.Cleanup(func() {
+				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+				defer cancel()
+				_ = services.StopAndAwaitTerminated(ctx, service)
+			})
+
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			err = services.StartAndAwaitRunning(ctx, service)
+			if tc.wantError != "" {
+				require.ErrorContains(t, err, tc.wantError)
+				return
+			}
+
+			require.NoError(t, err)
+			require.Len(t, cluster.PartitionInfos(topic), numPartitions)
+		})
+	}
 }
 
 func TestService_CheckLimitsAndShard_ProducesRateBuckets(t *testing.T) {
