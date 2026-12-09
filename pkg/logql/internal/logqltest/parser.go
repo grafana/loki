@@ -343,21 +343,18 @@ func parseEval(line string) (evalCmd, error) {
 	}
 }
 
-// evalLimits are the limits a `limits` directive sets for the eval after it. A zero field leaves
-// the limit of the stack as it is.
+// evalLimits holds overrides for the next eval. Positive fields override stack limits; zero fields
+// retain them.
 type evalLimits struct {
-	// maxQuerySeries, when positive, is the series limit of the eval.
-	maxQuerySeries int
-	// maxQueryIntermediateSeries, when positive, is the intermediate series limit of the eval.
+	maxQuerySeries             int
 	maxQueryIntermediateSeries int
 }
 
 // limitNames are the keys a `limits` directive accepts.
 var limitNames = []string{"max_query_series", "max_query_intermediate_series"}
 
-// parseLimits parses a `limits <key>=<value> ...` directive. It returns an error for an unknown or
-// repeated key, and for a value that is not a positive integer, so a typo can't silently leave a
-// limit unset.
+// parseLimits parses a `limits <key>=<value> ...` directive. It returns zero limits and an error for
+// missing or malformed pairs, unknown or duplicate keys, or values that are not positive integers.
 func parseLimits(line string) (evalLimits, error) {
 	var (
 		limits evalLimits

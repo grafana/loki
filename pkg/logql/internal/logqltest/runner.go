@@ -180,9 +180,8 @@ func runScriptWith(t *testing.T, name, script string, stacks []executionStack, r
 	}
 }
 
-// pendingLimits holds the limits of a `limits` directive until the eval it applies to. The
-// directive must come right before that eval, so a stray one is an error rather than a limit that
-// silently applies to some later eval, or to none.
+// pendingLimits holds one directive's limits until take clears them. The zero value has no pending
+// limits.
 type pendingLimits struct {
 	limits *evalLimits
 }
@@ -206,7 +205,8 @@ func (p *pendingLimits) take() evalLimits {
 	return limits
 }
 
-// checkNoneBefore returns an error when limits are held at next, which isn't an eval.
+// checkNoneBefore returns an error if limits are pending. The error identifies next as the following
+// command or script boundary.
 func (p *pendingLimits) checkNoneBefore(next string) error {
 	if p.limits != nil {
 		return fmt.Errorf("a `limits` directive must come right before an eval, not before %s", next)
