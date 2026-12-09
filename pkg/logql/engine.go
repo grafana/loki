@@ -192,8 +192,6 @@ type EngineOpts struct {
 	// A query that uses one fails while this is off. The functions are in development, so they are off by default.
 	EnableHistograms bool `yaml:"enable_histograms" category:"experimental"`
 
-	MaxQuerySeriesCutoffDryRun bool `yaml:"max_query_series_cutoff_dry_run" category:"experimental" doc:"hidden"`
-
 	// IntermediateSeriesBreadcrumbs are the counts of intermediate series at which a query logs a line
 	// while it is still running, so that a query killed by OOM leaves a trace.
 	IntermediateSeriesBreadcrumbs flagext.StringSliceCSV `yaml:"intermediate_series_breadcrumbs" category:"experimental"`
@@ -208,7 +206,6 @@ func (opts *EngineOpts) RegisterFlagsWithPrefix(prefix string, f *flag.FlagSet) 
 	f.IntVar(&opts.MaxCountMinSketchHeapSize, prefix+"max-count-min-sketch-heap-size", 10_000, "The maximum number of labels the heap of a topk query using a count min sketch can track.")
 	f.BoolVar(&opts.MaxQuerySeriesCutoff, prefix+"max-query-series-cutoff", false, "Experimental: Fail a query on max_query_series as soon as a range iterator or vector aggregation holds more series than the limit, where the query's output cannot be smaller. Logs Drilldown requests are exempt.")
 	f.BoolVar(&opts.EnableHistograms, prefix+"enable-histograms", false, "Experimental: Enable the histogram functions, histogram_over_time and the functions that read its result, such as histogram_quantile. The functions are in development, so a query that uses one fails while this is disabled. Enable it on the queriers, on the query frontends, and on the rulers that evaluate rules themselves, because each of them refuses a query that uses histograms without it.")
-	f.BoolVar(&opts.MaxQuerySeriesCutoffDryRun, prefix+"max-query-series-cutoff-dry-run", false, "Experimental: Evaluate the max_query_series cut-off without failing queries early, and count the queries where it would have fired in loki_logql_series_cutoff_dry_run_total. Has no effect when max_query_series_cutoff is enabled.")
 
 	opts.IntermediateSeriesBreadcrumbs = flagext.StringSliceCSV{"10000", "50000", "100000", "500000"}
 	f.Var(&opts.IntermediateSeriesBreadcrumbs, prefix+"intermediate-series-breadcrumbs", "Experimental: Comma-separated counts of intermediate series. A query logs a line the first time the series its range iterators hold reach each count. Set empty to turn off.")
@@ -248,8 +245,6 @@ type queryOpts struct {
 	// histogramsEnabled controls if the histogram functions are allowed. A query that uses them fails
 	// without it.
 	histogramsEnabled bool
-	// maxQuerySeriesCutoffDryRun controls if the early cut-off only reports that it would have fired.
-	maxQuerySeriesCutoffDryRun bool
 	// intermediateSeriesBreadcrumbs are the counts of intermediate series a query logs a line at.
 	intermediateSeriesBreadcrumbs []int
 }
@@ -262,7 +257,6 @@ func newQueryOpts(opts EngineOpts) queryOpts {
 		logExecutingQuery:             opts.LogExecutingQuery,
 		histogramsEnabled:             opts.EnableHistograms,
 		maxQuerySeriesCutoff:          opts.MaxQuerySeriesCutoff,
-		maxQuerySeriesCutoffDryRun:    opts.MaxQuerySeriesCutoffDryRun,
 		intermediateSeriesBreadcrumbs: breadcrumbs,
 	}
 }
@@ -386,11 +380,7 @@ func (q *query) Exec(ctx context.Context) (logqlmodel.Result, error) {
 	statsCtx, ctx := stats.NewContext(ctx)
 	metadataCtx, ctx := metadata.NewContext(ctx)
 
-	cutoffTracker, ctx := q.newCutoffTrackerWithContext(ctx)
-
 	data, err := q.Eval(ctx)
-
-	cutoffTracker.report(ctx, q.logger, q.params, err)
 
 	queueTime, _ := ctx.Value(httpreq.QueryQueueTimeHTTPHeader).(time.Duration)
 
@@ -531,7 +521,7 @@ func (q *query) evalSample(ctx context.Context, expr syntax.SampleExpr) (promql_
 	counter := q.newIntermediateSeriesCounter(ctx, tenantIDs, expr, intermediateSeriesLimitFor(tenantIDs, q.limits, maxSeries))
 	ctx = withIntermediateSeriesCounter(ctx, counter)
 	defer func() { stats.FromContext(ctx).RecordIntermediateSeriesPeak(counter.Peak()) }()
-	stepEvaluator, err := q.evaluator.NewStepEvaluator(ctx, q.evaluator, expr, q.params, RootContext(expr, q.maxQuerySeriesCutoffLimit(ctx, maxSeries)).withCutoffTracker(cutoffTrackerFromContext(ctx)))
+	stepEvaluator, err := q.evaluator.NewStepEvaluator(ctx, q.evaluator, expr, q.params, RootContext(expr, q.maxQuerySeriesCutoffLimit(ctx, maxSeries)))
 	if err != nil {
 		return nil, err
 	}
@@ -603,23 +593,11 @@ func vectorsToSeriesWithLimit(vec promql.Vector, sm map[uint64]promql.Series, ma
 	return limitExceeded
 }
 
-// newCutoffTrackerWithContext returns the tracker that records where the early cut-off would have
-// fired, and a context that carries it. Unless the cut-off only runs as a dry run, the tracker is
-// nil and the context is returned unchanged.
-func (q *query) newCutoffTrackerWithContext(ctx context.Context) (*cutoffTracker, context.Context) {
-	if q.opts.maxQuerySeriesCutoff || !q.opts.maxQuerySeriesCutoffDryRun {
-		return nil, ctx
-	}
-	t := newCutoffTracker()
-	return t, contextWithCutoffTracker(ctx, t)
-}
-
 // maxQuerySeriesCutoffLimit returns the limit that preserving expressions may fail on before the
-// query's output is built, or zero when the early cut-off is off. A dry run gets the limit too, and the cutoffTracker
-// stops it from failing the query. Logs Drilldown requests are
+// query's output is built, or zero when the early cut-off is off. Logs Drilldown requests are
 // exempt, so they still get partial results and a warning from JoinSampleVector.
 func (q *query) maxQuerySeriesCutoffLimit(ctx context.Context, maxSeries int) int {
-	if !(q.opts.maxQuerySeriesCutoff || q.opts.maxQuerySeriesCutoffDryRun) || httpreq.IsLogsDrilldownRequest(ctx) {
+	if !q.opts.maxQuerySeriesCutoff || httpreq.IsLogsDrilldownRequest(ctx) {
 		return 0
 	}
 	// vector() steps in whole milliseconds and the range iterators in nanoseconds, so below a
