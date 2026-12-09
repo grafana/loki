@@ -538,7 +538,10 @@ func (m *ObjectMetastore) streamSections(ctx context.Context, span *xcap.Span, r
 			// compares each later copy with that descriptor, which the caller can already hold.
 			deduplicator = newSectionsDeduplicator(m.logger, m.metrics)
 
-			failed         bool
+			failed bool
+
+			// totalSections counts the sections that the runs list, before deduplication.
+			// uniqueSections counts the sections that remain after it.
 			totalSections  int
 			uniqueSections int
 		)
@@ -578,7 +581,7 @@ func (m *ObjectMetastore) streamSections(ctx context.Context, span *xcap.Span, r
 					}
 				}()
 
-				sections, listedStreams, err := m.readIndexSections(readCtx, req, run)
+				sections, err := m.readIndexSections(readCtx, req, run)
 
 				mu.Lock()
 				defer mu.Unlock()
@@ -600,7 +603,7 @@ func (m *ObjectMetastore) streamSections(ctx context.Context, span *xcap.Span, r
 					return nil
 				}
 
-				totalSections += listedStreams
+				totalSections += len(sections)
 				if len(indexUniqueSections) == 0 {
 					return nil
 				}
@@ -673,31 +676,34 @@ func (m *ObjectMetastore) streamSections(ctx context.Context, span *xcap.Span, r
 	}
 }
 
-// readIndexSections reads the sections that one index run lists. It returns them with the number
-// of streams that they list, before deduplication. A stream in several sections counts once for
-// each section. The sections are in the order of their object path and section index.
+// readIndexSections reads the sections that one index run lists. The sections are in the order of
+// their object path and section index.
 //
 // A request with no matcher gives no section. A request with only filters gives an error, because
 // the postings cannot list the streams that lack a label.
 //
-// It returns no section and a zero count when it fails. The error names the run.
-func (m *ObjectMetastore) readIndexSections(ctx context.Context, req SectionsRequest, run indexRun) (sections []DataobjSectionDescriptorWithIndex, listedStreams int, err error) {
+// It returns no section when it fails. The error names the run.
+func (m *ObjectMetastore) readIndexSections(ctx context.Context, req SectionsRequest, run indexRun) (sections []DataobjSectionDescriptorWithIndex, err error) {
 	defer func() {
 		if err != nil {
-			sections, listedStreams = nil, 0
+			sections = nil
 			err = fmt.Errorf("resolving %s: %w", run, err)
 		}
 	}()
 
 	objects, err := m.openIndexObjects(ctx, run.entries, indexPrefetchBytes)
 	if err != nil {
-		return nil, 0, err
+		return nil, err
 	}
 
 	reader := newPostingsIndexSectionsReader(m.logger, objects, req.Start, req.End, req.Matchers, req.Predicates, req.StreamHashRange)
 	if err := reader.Open(ctx); err != nil {
-		return nil, 0, err
+		return nil, err
 	}
+
+	// listedStreams is the number of streams that the sections list. A stream in several sections
+	// counts once for each section.
+	var listedStreams int
 
 	// The Close defer below runs before this one. So a Close error counts as a failed read, which
 	// observes zero listed streams and no section count. A run that fails before the reader opens
@@ -714,7 +720,7 @@ func (m *ObjectMetastore) readIndexSections(ctx context.Context, req SectionsReq
 
 	results, err := reader.selectStreams(ctx)
 	if err != nil {
-		return nil, 0, err
+		return nil, err
 	}
 
 	name := run.String()
@@ -726,7 +732,7 @@ func (m *ObjectMetastore) readIndexSections(ctx context.Context, req SectionsReq
 	for _, result := range results {
 		listedStreams += result.StreamBitmap.SetCount()
 	}
-	return sections, listedStreams, nil
+	return sections, nil
 }
 
 // SectionsFromIndexRun lists the logs sections of one index run that hold a stream that req
