@@ -109,6 +109,10 @@ The logline index builder inherits the SASL mechanism from the root `kafka_confi
 
 The query-frontend splits a metric range query by time. Each split of a range aggregation, for example `count_over_time({app="foo"}[1h])`, also reads the range vector interval before it, so the splits read some data more than once. The `max_query_bytes_read` estimate now includes this data, also for the full query range that a client sends in the `X-Loki-Query-Limits-Context` header. Metric queries with a long range vector, for example `[1h]` or `[6h]`, can now exceed the limit when they did not before.
 
+### `max_query_bytes_read` counts the chunks that Logline lets a log query read
+
+When the Logline Full-Text Index narrows a log query, `max_query_bytes_read` now counts only the chunks that the queriers read instead of every chunk in the time range, so the query can pass the limit when it did not before. A query with the `X-Loki-Query-Limits-Context` header can still be rejected based on every chunk in its time range.
+
 ### `max_query_bytes_read` estimates use 8-hour index stats splits
 
 The query size estimate that Loki checks against `max_query_bytes_read` now comes from index stats split into 8-hour intervals instead of 24-hour intervals. When a query covers only part of an interval, Loki estimates its size as if log volume were constant across that interval. Log volume usually follows a daily pattern, so estimating from a full day underestimated busy hours and overestimated quiet hours. Estimating from 8 hours gives more accurate estimates for queries over part of a day. As a result, a short query over a busy period can now exceed `max_query_bytes_read` when it did not before, and a query over a quiet period can pass when it did not before.
