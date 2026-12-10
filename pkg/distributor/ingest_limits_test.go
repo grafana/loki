@@ -776,4 +776,20 @@ func TestIngestLimitsFrontendRingClient_TimeoutMaxRetries(t *testing.T) {
 		require.Error(t, err)
 		require.Equal(t, int64(4), clients[0].calls.Load())
 	})
+
+	t.Run("canceled context returns err", func(t *testing.T) {
+		clients := []*mockIngestLimitsFrontendPoolClient{{wait: time.Second}}
+		client := newMockFrontendRingClient(clients, 100*time.Millisecond, 1)
+		// Cancel the context before calling the client.
+		canceledCtx, cancelFunc := context.WithCancel(t.Context())
+		cancelFunc()
+		_, err := client.ExceedsLimits(canceledCtx, &proto.ExceedsLimitsRequest{
+			Tenant: "foo",
+			Streams: []*proto.StreamMetadata{{
+				StreamHash: 0x1,
+			}},
+		})
+		require.EqualError(t, err, "context canceled")
+		require.Equal(t, int64(0), clients[0].calls.Load())
+	})
 }

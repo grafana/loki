@@ -147,6 +147,10 @@ func (c *ingestLimitsFrontendRingClient) walkInstances(ctx context.Context, inst
 		}
 		return nil
 	}
+	// If the context was canceled then b.Err() is non-nil.
+	if err := b.Err(); err != nil {
+		return err
+	}
 	return lastErr
 }
 
