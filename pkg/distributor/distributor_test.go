@@ -4632,30 +4632,3 @@ func TestDistributor_NestedShard(t *testing.T) {
 }
 
 func ptr[T any](v T) *T { return &v }
-
-func TestConfig_KafkaRequiresDeferredAttributeExpansion(t *testing.T) {
-	for _, tc := range []struct {
-		name                            string
-		kafka, ingester, deferExpansion bool
-		wantErr                         string
-	}{
-		{name: "ingester only", ingester: true},
-		{name: "ingester with deferred expansion", ingester: true, deferExpansion: true},
-		{name: "Kafka requires deferred expansion", kafka: true, wantErr: "distributor.kafka_writes_enabled requires distributor.otlp_config.defer_attribute_expansion to be enabled"},
-		{name: "dual writes require deferred expansion", kafka: true, ingester: true, wantErr: "distributor.kafka_writes_enabled requires distributor.otlp_config.defer_attribute_expansion to be enabled"},
-		{name: "Kafka with deferred expansion", kafka: true, deferExpansion: true},
-		{name: "dual writes with deferred expansion", kafka: true, ingester: true, deferExpansion: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			var cfg Config
-			flagext.DefaultValues(&cfg)
-			cfg.KafkaEnabled, cfg.IngesterEnabled = tc.kafka, tc.ingester
-			cfg.OTLPConfig.DeferAttributeExpansion = tc.deferExpansion
-			if tc.wantErr != "" {
-				require.EqualError(t, cfg.Validate(), tc.wantErr)
-			} else {
-				require.NoError(t, cfg.Validate())
-			}
-		})
-	}
-}

@@ -80,7 +80,7 @@ func TestIngesterConsumesFromKafka(t *testing.T) {
 		Labels:  `{service_name="svc"}`,
 		Entries: []logproto.Entry{{Timestamp: time.Now(), Line: "ts=1 msg=hello"}},
 	}
-	records, err := kafka.EncodeWithTopic(topic, 0, "tenant-1", stream, 1<<20)
+	records, err := kafka.EncodeInternalWithTopic(topic, 0, "tenant-1", *logproto.FromStream(stream), 1<<20)
 	require.NoError(t, err)
 
 	// The consumer starts from the end of the topic, so produce until it has

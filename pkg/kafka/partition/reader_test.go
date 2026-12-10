@@ -109,7 +109,7 @@ func TestPartitionReader_BasicFunctionality(t *testing.T) {
 		Entries: []logproto.Entry{{Timestamp: time.Now(), Line: "test"}},
 	}
 
-	records, err := kafka.Encode(0, "test-tenant", stream, 10<<20)
+	records, err := kafka.EncodeInternal(0, "test-tenant", *logproto.FromStream(stream), 10<<20)
 	require.NoError(t, err)
 	require.Len(t, records, 1)
 
@@ -169,7 +169,7 @@ func TestPartitionReader_ProcessCatchUpAtStartup(t *testing.T) {
 		Entries: []logproto.Entry{{Timestamp: time.Now(), Line: "test"}},
 	}
 
-	records, err := kafka.Encode(0, "test-tenant", stream, 10<<20)
+	records, err := kafka.EncodeInternal(0, "test-tenant", *logproto.FromStream(stream), 10<<20)
 	require.NoError(t, err)
 	require.Len(t, records, 1)
 
@@ -230,7 +230,7 @@ func TestPartitionReader_ProcessCommits(t *testing.T) {
 		Entries: []logproto.Entry{{Timestamp: time.Now(), Line: "test"}},
 	}
 
-	records, err := kafka.Encode(partitionID, "test-tenant", stream, 10<<20)
+	records, err := kafka.EncodeInternal(partitionID, "test-tenant", *logproto.FromStream(stream), 10<<20)
 	require.NoError(t, err)
 	require.Len(t, records, 1)
 
@@ -288,7 +288,7 @@ func TestPartitionReader_StartsAtNextOffset(t *testing.T) {
 	}
 	for i := 0; i < 5; i++ {
 		stream.Entries = []logproto.Entry{{Timestamp: time.Now(), Line: fmt.Sprintf("test-%d", i)}}
-		records, err := kafka.Encode(0, "test-tenant", stream, 10<<20)
+		records, err := kafka.EncodeInternal(0, "test-tenant", *logproto.FromStream(stream), 10<<20)
 		require.NoError(t, err)
 		require.Len(t, records, 1)
 
@@ -350,7 +350,7 @@ func TestPartitionReader_StartsUpIfNoNewRecordsAreAvailable(t *testing.T) {
 	}
 	for i := 0; i < 5; i++ {
 		stream.Entries = []logproto.Entry{{Timestamp: time.Now(), Line: fmt.Sprintf("test-%d", i)}}
-		records, err := kafka.Encode(0, "test-tenant", stream, 10<<20)
+		records, err := kafka.EncodeInternal(0, "test-tenant", *logproto.FromStream(stream), 10<<20)
 		require.NoError(t, err)
 		require.Len(t, records, 1)
 

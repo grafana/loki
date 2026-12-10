@@ -6,31 +6,13 @@ import (
 	"fmt"
 	math_bits "math/bits"
 
-	"github.com/twmb/franz-go/pkg/kgo"
-	"google.golang.org/protobuf/encoding/protowire"
-
 	lru "github.com/hashicorp/golang-lru/v2"
 	"github.com/prometheus/prometheus/model/labels"
+	"google.golang.org/protobuf/encoding/protowire"
 
 	"github.com/grafana/loki/v3/pkg/logproto"
 	"github.com/grafana/loki/v3/pkg/logql/syntax"
 )
-
-// Encode encodes a flat stream into nested Kafka records, splitting between entries
-// when necessary to keep each record within maxSize.
-func Encode(partitionID int32, tenantID string, stream logproto.Stream, maxSize int) ([]*kgo.Record, error) {
-	return EncodeWithTopic("", partitionID, tenantID, stream, maxSize)
-}
-
-// EncodeWithTopic is Encode for a caller that names the topic. An empty topic
-// leaves it to the client's default.
-func EncodeWithTopic(topic string, partitionID int32, tenantID string, stream logproto.Stream, maxSize int) ([]*kgo.Record, error) {
-	nested := logproto.FromStream(stream)
-	if len(stream.Entries) == 0 {
-		nested.ResourceLogs = nil
-	}
-	return EncodeInternalWithTopic(topic, partitionID, tenantID, *nested, maxSize)
-}
 
 // Decoder decodes nested Kafka records into flat logproto.Stream values.
 // It caches parsed labels for efficiency.

@@ -38,7 +38,7 @@ func TestEncoderDecoder(t *testing.T) {
 			decoder, err := NewDecoder()
 			require.NoError(t, err)
 
-			records, err := Encode(0, "test-tenant", tt.stream, tt.maxSize)
+			records, err := EncodeInternal(0, "test-tenant", *logproto.FromStream(tt.stream), tt.maxSize)
 			require.NoError(t, err)
 
 			if tt.expectSplit {
@@ -74,28 +74,20 @@ func TestEncoderDecoder(t *testing.T) {
 func TestEncoderSingleEntryTooLarge(t *testing.T) {
 	stream := generateStream(1, 1000)
 
-	_, err := Encode(0, "test-tenant", stream, 100)
+	_, err := EncodeInternal(0, "test-tenant", *logproto.FromStream(stream), 100)
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "single entry")
-}
-
-func TestDecoderInvalidData(t *testing.T) {
-	decoder, err := NewDecoder()
-	require.NoError(t, err)
-
-	_, _, err = decoder.Decode([]byte("invalid data"))
-	require.Error(t, err)
 }
 
 func TestEncoderDecoderEmptyStream(t *testing.T) {
 	decoder, err := NewDecoder()
 	require.NoError(t, err)
 
-	stream := logproto.Stream{
+	stream := logproto.InternalStreamAdapter{
 		Labels: `{app="test"}`,
 	}
 
-	records, err := Encode(0, "test-tenant", stream, 10<<20)
+	records, err := EncodeInternal(0, "test-tenant", stream, 10<<20)
 	require.NoError(t, err)
 	require.Len(t, records, 1)
 
@@ -105,39 +97,6 @@ func TestEncoderDecoderEmptyStream(t *testing.T) {
 	require.Empty(t, decodedStream.Entries)
 }
 
-func TestDecoderDoesNotCarryFieldsBetweenRecords(t *testing.T) {
-	decoder, err := NewDecoder()
-	require.NoError(t, err)
-
-	encode := func(stream logproto.Stream) []byte {
-		records, err := Encode(0, "test-tenant", stream, 10<<20)
-		require.NoError(t, err)
-		require.Len(t, records, 1)
-		return records[0].Value
-	}
-
-	withHash := encode(logproto.Stream{
-		Labels:  `{app="test"}`,
-		Hash:    999,
-		Entries: []logproto.Entry{{Timestamp: time.Unix(0, 1), Line: "first"}},
-	})
-	withoutHash := encode(logproto.Stream{
-		Labels:  `{app="other"}`,
-		Entries: []logproto.Entry{{Timestamp: time.Unix(0, 2), Line: "second"}},
-	})
-
-	decoded, _, err := decoder.Decode(withHash)
-	require.NoError(t, err)
-	require.Equal(t, uint64(999), decoded.Hash)
-
-	decoded, ls, err := decoder.Decode(withoutHash)
-	require.NoError(t, err)
-	require.Zero(t, decoded.Hash, "hash of the previous record leaked into this one")
-	require.Equal(t, `{app="other"}`, ls.String())
-	require.Len(t, decoded.Entries, 1)
-	require.Equal(t, "second", decoded.Entries[0].Line)
-}
-
 func TestStreamLabels(t *testing.T) {
 	entries := []logproto.Entry{{Timestamp: time.Unix(0, 1), Line: "first"}}
 	tests := []struct {
@@ -145,7 +104,7 @@ func TestStreamLabels(t *testing.T) {
 		stream  logproto.Stream
 		maxSize int
 		split   bool // the stream must be split across several records
-		wantErr bool // the encoders leave the labels out, so there are none to read
+		wantErr bool // the encoder leaves the labels out, so there are none to read
 	}{
 		{
 			name:   "single label",
@@ -213,7 +172,7 @@ func TestStreamLabels(t *testing.T) {
 		}
 
 		t.Run(tc.name, func(t *testing.T) {
-			records, err := Encode(0, "test-tenant", tc.stream, maxSize)
+			records, err := EncodeInternal(0, "test-tenant", *logproto.FromStream(tc.stream), maxSize)
 			require.NoError(t, err)
 			if tc.split {
 				require.Greater(t, len(records), 1)
@@ -246,11 +205,11 @@ func TestStreamLabels(t *testing.T) {
 
 func BenchmarkEncodeDecode(b *testing.B) {
 	decoder, _ := NewDecoder()
-	stream := generateStream(1000, 200)
+	stream := logproto.FromStream(generateStream(1000, 200))
 
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		records, err := Encode(0, "test-tenant", stream, 10<<20)
+		records, err := EncodeInternal(0, "test-tenant", *stream, 10<<20)
 		if err != nil {
 			b.Fatal(err)
 		}

@@ -602,7 +602,7 @@ func BenchmarkConsume(b *testing.B) {
 							Line:      fmt.Sprintf("level=info caller=bench.go:42 msg=\"request done\" duration=%dms status=200 trace_id=%016x", rnd.Intn(1000), rnd.Uint64()),
 						})
 					}
-					encoded, err := kafka.Encode(0, tenantID, stream, 10000)
+					encoded, err := kafka.EncodeInternal(0, tenantID, *logproto.FromStream(stream), 10000)
 					require.NoError(b, err)
 					offset++
 					records = append(records, partition.Record{Ctx: context.Background(), TenantID: tenantID, Content: encoded[0].Value, Offset: offset})
@@ -625,7 +625,7 @@ func BenchmarkConsume(b *testing.B) {
 
 func encodeStream(t *testing.T, stream logproto.Stream) []*kgo.Record {
 	t.Helper()
-	records, err := kafka.Encode(0, tenantID, stream, 10000)
+	records, err := kafka.EncodeInternal(0, tenantID, *logproto.FromStream(stream), 10000)
 	require.NoError(t, err)
 	return records
 }
