@@ -130,7 +130,7 @@ func TestChunkFlushingPolicyIdle(t *testing.T) {
 }
 
 func TestShouldFlushChunk(t *testing.T) {
-	ing := &Ingester{cfg: Config{MaxChunkAge: time.Hour}}
+	ing := &Ingester{}
 	newChunk := func(t *testing.T, lastUpdated time.Time, entries ...time.Time) *chunkDesc {
 		c := &chunkDesc{chunk: chunkenc.NewMemChunk(chunkenc.ChunkFormatV4, compression.Snappy, chunkenc.UnorderedWithStructuredMetadataHeadBlockFmt, 256*1024, 1500*1024), lastUpdated: lastUpdated}
 		for _, ts := range entries {
@@ -161,8 +161,8 @@ func TestShouldFlushChunk(t *testing.T) {
 			expectedReason: flushReasonIdle,
 		},
 		{
-			name:           "max age",
-			chunk:          newChunk(t, now, now.Add(-2*time.Hour), now),
+			name:           "closed by a max age cut reports max age",
+			chunk:          &chunkDesc{closed: true, maxAgeCut: true, lastUpdated: now},
 			maxIdle:        5 * time.Minute,
 			expectedFlush:  true,
 			expectedReason: flushReasonMaxAge,
@@ -669,10 +669,11 @@ func TestFlushMaxAge(t *testing.T) {
 
 	time.Sleep(2 * cfg.FlushCheckPeriod)
 
-	// assert stream is now both batches
+	// The second batch would make the chunk older than max age, so it starts a new chunk
+	// and only the first chunk is flushed.
 	store.checkData(t, map[string][]logproto.Stream{
 		userID: {
-			{Labels: model.LabelSet{"app": "l"}.String(), Entries: append(firstEntries, secondEntries...)},
+			{Labels: model.LabelSet{"app": "l"}.String(), Entries: firstEntries},
 		},
 	})
 
