@@ -75,11 +75,13 @@ type IndexReader interface {
 func PostingsForMatchers(ix IndexReader, fpFilter index.FingerprintFilter, ms ...*labels.Matcher) (_ index.Postings, err error) {
 	var its, notIts []index.Postings
 	closePostingsLists := func() {
-		for _, p := range its {
-			p.Close()
-		}
-		for _, p := range notIts {
-			p.Close()
+		if err != nil {
+			for _, p := range its {
+				p.Close()
+			}
+			for _, p := range notIts {
+				p.Close()
+			}
 		}
 	}
 	defer closePostingsLists()
