@@ -62,7 +62,7 @@ require (
 	github.com/grafana/dskit v0.0.0-20261126092325-91e4d6e9ad64
 	github.com/grafana/gomemcache v0.0.0-20261125152902-0d86d0d01144
 	github.com/grafana/loki/pkg/push v0.0.0-20261021195341-fdeb199c5b0a
-	github.com/grafana/regexp v0.0.0-20250905093917-f7b3be9d1853
+	github.com/grafana/regexp v0.0.0-20261126101604-92b3ad53b05f
 	github.com/grpc-ecosystem/go-grpc-middleware/v2 v2.3.4
 	github.com/hashicorp/golang-lru/v2 v2.0.7
 	github.com/influxdata/tdigest v0.0.2-0.20210216194612-fc98d27c9e8b
@@ -408,7 +408,7 @@ exclude k8s.io/client-go v8.0.0+incompatible
 replace github.com/hashicorp/memberlist => github.com/grafana/memberlist v0.3.1-0.20260921102813-8c522db348af
 
 // Insist on the optimised version of grafana/regexp
-replace github.com/grafana/regexp => github.com/grafana/regexp v0.0.0-20250905093917-f7b3be9d1853
+replace github.com/grafana/regexp => github.com/grafana/regexp v0.0.0-20261126101604-92b3ad53b05f
 
 replace github.com/grafana/loki/pkg/push => ./pkg/push
 
