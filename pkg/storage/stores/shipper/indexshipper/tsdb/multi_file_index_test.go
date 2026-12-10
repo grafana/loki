@@ -2,10 +2,6 @@ package tsdb
 
 import (
 	"context"
-	"fmt"
-	"math/rand"
-	"slices"
-	"sort"
 	"sync"
 	"testing"
 
@@ -196,108 +192,52 @@ func TestMultiIndex_ConcurrentChunkFilterer(t *testing.T) {
 	wg.Wait()
 }
 
-// mergeChunkRefsMap is the previous map-based implementation, kept as a
-// reference for equivalence tests and benchmarks.
-func mergeChunkRefsMap(res []logproto.ChunkRefWithSizingInfo, groups [][]logproto.ChunkRefWithSizingInfo) []logproto.ChunkRefWithSizingInfo {
-	seen := make(map[logproto.ChunkRef]struct{})
-	for _, g := range groups {
-		for _, ref := range g {
-			if _, ok := seen[ref.ChunkRef]; ok {
-				continue
-			}
-			seen[ref.ChunkRef] = struct{}{}
-			res = append(res, ref)
-		}
-	}
-	sort.Slice(res, func(i, j int) bool { return res[i].Less(res[j].ChunkRef) })
-	return res
-}
-
-// genChunkRefGroups builds `groups` overlapping groups of `perGroup` refs, so
-// that roughly dupRatio of the refs in each group also appear in the first one.
-func genChunkRefGroups(groups, perGroup int, dupRatio float64) [][]logproto.ChunkRefWithSizingInfo {
-	rnd := rand.New(rand.NewSource(1))
-	mk := func(n int) logproto.ChunkRefWithSizingInfo {
-		return logproto.ChunkRefWithSizingInfo{
-			ChunkRef: logproto.ChunkRef{
-				UserID:      "fake",
-				Fingerprint: uint64(n % 997),
-				From:        model.Time(n),
-				Through:     model.Time(n + 10),
-				Checksum:    uint32(n),
-			},
-			KB:      uint32(n % 64),
-			Entries: uint32(n % 1000),
-		}
-	}
-	out := make([][]logproto.ChunkRefWithSizingInfo, groups)
-	for g := range out {
-		out[g] = make([]logproto.ChunkRefWithSizingInfo, perGroup)
-		for i := range out[g] {
-			n := g*perGroup + i
-			if g > 0 && rnd.Float64() < dupRatio {
-				n = i // same ref as in group 0
-			}
-			out[g][i] = mk(n)
-		}
-		// Each index returns its refs ordered by fingerprint, like TSDB does.
-		sort.Sort(chunkRefsByRef(out[g]))
-	}
-	return out
-}
-
-func cloneGroups(in [][]logproto.ChunkRefWithSizingInfo) [][]logproto.ChunkRefWithSizingInfo {
-	out := make([][]logproto.ChunkRefWithSizingInfo, len(in))
-	for i := range in {
-		out[i] = slices.Clone(in[i])
-	}
-	return out
-}
-
 func TestMergeChunkRefs(t *testing.T) {
+	ref := func(fp uint64, from, through model.Time, checksum uint32, kb uint32) logproto.ChunkRefWithSizingInfo {
+		return logproto.ChunkRefWithSizingInfo{
+			ChunkRef: logproto.ChunkRef{UserID: "fake", Fingerprint: fp, From: from, Through: through, Checksum: checksum},
+			KB:       kb,
+			Entries:  kb * 10,
+		}
+	}
+
 	for _, tc := range []struct {
-		name             string
-		groups, perGroup int
-		dupRatio         float64
+		name     string
+		groups   [][]logproto.ChunkRefWithSizingInfo
+		expected []logproto.ChunkRefWithSizingInfo
 	}{
-		{"empty", 0, 0, 0},
-		{"single group", 1, 100, 0},
-		{"no duplicates", 3, 100, 0},
-		{"some duplicates", 3, 100, 0.5},
-		{"all duplicates", 5, 100, 1},
+		{
+			name:     "no groups",
+			expected: []logproto.ChunkRefWithSizingInfo{},
+		},
+		{
+			name: "single group is sorted",
+			groups: [][]logproto.ChunkRefWithSizingInfo{
+				{ref(2, 0, 1, 1, 1), ref(1, 5, 6, 2, 2), ref(1, 0, 1, 3, 3)},
+			},
+			expected: []logproto.ChunkRefWithSizingInfo{ref(1, 0, 1, 3, 3), ref(1, 5, 6, 2, 2), ref(2, 0, 1, 1, 1)},
+		},
+		{
+			name: "duplicates across groups are removed",
+			groups: [][]logproto.ChunkRefWithSizingInfo{
+				{ref(1, 0, 1, 1, 1), ref(2, 0, 1, 2, 2)},
+				{ref(2, 0, 1, 2, 2), ref(3, 0, 1, 3, 3)},
+				{ref(1, 0, 1, 1, 1), ref(3, 0, 1, 3, 3)},
+			},
+			expected: []logproto.ChunkRefWithSizingInfo{ref(1, 0, 1, 1, 1), ref(2, 0, 1, 2, 2), ref(3, 0, 1, 3, 3)},
+		},
+		{
+			name: "refs differing only by checksum are kept",
+			groups: [][]logproto.ChunkRefWithSizingInfo{
+				{ref(1, 0, 1, 2, 1)},
+				{ref(1, 0, 1, 1, 1)},
+			},
+			expected: []logproto.ChunkRefWithSizingInfo{ref(1, 0, 1, 1, 1), ref(1, 0, 1, 2, 1)},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			groups := genChunkRefGroups(tc.groups, tc.perGroup, tc.dupRatio)
-			expected := mergeChunkRefsMap(nil, cloneGroups(groups))
-			got := mergeChunkRefs(nil, cloneGroups(groups))
-			require.Equal(t, len(expected), len(got))
-			// Duplicates carry identical sizing info in the generator, so the
-			// result must match exactly regardless of which duplicate is kept.
-			require.Equal(t, expected, got)
-		})
-	}
-}
-
-func BenchmarkMergeChunkRefs(b *testing.B) {
-	for _, n := range []int{1_000, 10_000, 100_000} {
-		groups := genChunkRefGroups(4, n/4, 0.5)
-		b.Run(fmt.Sprintf("map/n=%d", n), func(b *testing.B) {
-			b.ReportAllocs()
-			for b.Loop() {
-				b.StopTimer()
-				in := cloneGroups(groups)
-				b.StartTimer()
-				_ = mergeChunkRefsMap(make([]logproto.ChunkRefWithSizingInfo, 0, n), in)
-			}
-		})
-		b.Run(fmt.Sprintf("sort-compact/n=%d", n), func(b *testing.B) {
-			b.ReportAllocs()
-			for b.Loop() {
-				b.StopTimer()
-				in := cloneGroups(groups)
-				b.StartTimer()
-				_ = mergeChunkRefs(make([]logproto.ChunkRefWithSizingInfo, 0, n), in)
-			}
+			got := mergeChunkRefs(make([]logproto.ChunkRefWithSizingInfo, 0), tc.groups)
+			require.Equal(t, tc.expected, got)
 		})
 	}
 }
