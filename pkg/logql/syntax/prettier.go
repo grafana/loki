@@ -95,6 +95,7 @@ func (e *LineFilterExpr) Pretty(level int) string {
 	// We re-use LineFilterExpr's String() implementation to avoid duplication.
 	// We create new LineFilterExpr without `Left`.
 	ne := newLineFilterExpr(e.Ty, e.Op, e.Match)
+	ne.Or = e.Or // keep the "or" alternatives of this filter
 	s += ne.String()
 
 	return s
@@ -357,13 +358,62 @@ func (e *BinOpExpr) Pretty(level int) string {
 		return s + e.String()
 	}
 
-	s = e.SampleExpr.Pretty(level+1) + "\n"
+	s = prettyBinOpOperand(e.SampleExpr, e.Op, false, level+1) + "\n"
 
 	op := formatBinaryOp(e.Op, e.Opts)
 	s += Indent(level) + op + "\n"
-	s += e.RHS.Pretty(level + 1)
+	s += prettyBinOpOperand(e.RHS, e.Op, true, level+1)
 
 	return s
+}
+
+// prettyBinOpOperand formats one operand of a binary operation with operator
+// parentOp. The AST does not keep parentheses, so a nested binary operation
+// that is split over several lines must be wrapped in parentheses when the
+// operator precedence alone would group it differently, e.g. `a / (b / c)` or
+// `(a + b) * c`. A nested binary operation that fits on one line is already
+// parenthesized by its String method.
+func prettyBinOpOperand(e SampleExpr, parentOp string, isRHS bool, level int) string {
+	be, ok := e.(*BinOpExpr)
+	if !ok || !NeedSplit(be) || !binOpOperandNeedsParens(be.Op, parentOp, isRHS) {
+		return e.Pretty(level)
+	}
+	return Indent(level) + "(\n" + be.Pretty(level+1) + "\n" + Indent(level) + ")"
+}
+
+// binOpOperandNeedsParens reports whether a binary operation with operator
+// childOp needs parentheses as the left (isRHS false) or right operand of a
+// binary operation with operator parentOp. It follows the precedence and
+// associativity rules in syntax.y.
+func binOpOperandNeedsParens(childOp, parentOp string, isRHS bool) bool {
+	child, parent := binOpPrecedence(childOp), binOpPrecedence(parentOp)
+	if child != parent {
+		return child < parent
+	}
+	if parentOp == OpTypePow { // right associative
+		return !isRHS
+	}
+	return isRHS // left associative
+}
+
+// binOpPrecedence returns how tightly op binds (higher binds tighter). Keep it
+// in sync with the %left/%right declarations in syntax.y.
+func binOpPrecedence(op string) int {
+	switch op {
+	case OpTypeOr:
+		return 1
+	case OpTypeAnd, OpTypeUnless:
+		return 2
+	case OpTypeCmpEQ, OpTypeNEQ, OpTypeLT, OpTypeLTE, OpTypeGT, OpTypeGTE:
+		return 3
+	case OpTypeAdd, OpTypeSub:
+		return 4
+	case OpTypeMul, OpTypeDiv, OpTypeMod:
+		return 5
+	case OpTypePow:
+		return 6
+	}
+	return 0
 }
 
 // e.g: 4.6
