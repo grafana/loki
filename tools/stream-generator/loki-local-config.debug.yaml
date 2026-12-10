@@ -40,6 +40,8 @@ ingester:
 
 distributor:
   kafka_writes_enabled: true
+  otlp_config:
+    defer_attribute_expansion: true
   ingester_writes_enabled: false
 
 query_range:

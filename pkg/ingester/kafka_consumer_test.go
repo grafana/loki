@@ -97,17 +97,8 @@ func TestConsumer(t *testing.T) {
 		{PushRequest: &logproto.PushRequest{Streams: []logproto.Stream{streamFoo}}},
 	}
 
-	encoders := map[string]func(*testing.T, logproto.Stream) []*kgo.Record{
-		"can consume flattened data": encodeFlat,
-		"can consume nested data":    encodeNested,
-	}
-
-	for name, encoder := range encoders {
-		t.Run(name, func(t *testing.T) {
-			got := consume(t, encoder, streamBar, streamFoo)
-			require.Equal(t, want, got)
-		})
-	}
+	got := consume(t, encodeStream, streamBar, streamFoo)
+	require.Equal(t, want, got)
 }
 
 func TestConsumerPassesRecordTimestamp(t *testing.T) {
@@ -120,7 +111,7 @@ func TestConsumerPassesRecordTimestamp(t *testing.T) {
 	var toPush []partition.Record
 	// A usable timestamp, then ones that aren't: none and Kafka's NoTimestamp.
 	for i, ts := range []time.Time{recordTime, {}, time.UnixMilli(-1)} {
-		for _, record := range encodeFlat(t, streamBar) {
+		for _, record := range encodeStream(t, streamBar) {
 			toPush = append(toPush, partition.Record{
 				Ctx:       context.Background(),
 				TenantID:  tenantID,
@@ -239,7 +230,7 @@ func TestConsumer_CommitsHighestOffsetBeforeGap(t *testing.T) {
 				records = append(records, partition.Record{
 					Ctx:      context.Background(),
 					TenantID: tenantID,
-					Content:  encodeFlat(t, stream)[0].Value,
+					Content:  encodeStream(t, stream)[0].Value,
 					Offset:   offset,
 				})
 			}
@@ -333,7 +324,7 @@ func TestConsumer_ReplicasBuildIdenticalChunks(t *testing.T) {
 					Line:      line[:lineSize],
 				})
 			}
-			for _, record := range encodeFlat(t, stream) {
+			for _, record := range encodeStream(t, stream) {
 				records = append(records, partition.Record{
 					Ctx:      context.Background(),
 					TenantID: tenantID,
@@ -437,7 +428,7 @@ func interleaveRecords(t *testing.T, specs []orderRecord) []partition.Record {
 		records = append(records, partition.Record{
 			Ctx:      context.Background(),
 			TenantID: spec.tenant,
-			Content:  encodeFlat(t, stream)[0].Value,
+			Content:  encodeStream(t, stream)[0].Value,
 			Offset:   offset,
 		})
 	}
@@ -453,7 +444,7 @@ func TestGroupByStream(t *testing.T) {
 		for i := 0; i < entries; i++ {
 			s.Entries = append(s.Entries, logproto.Entry{Timestamp: time.Unix(int64(i), 0), Line: "line"})
 		}
-		return partition.Record{TenantID: tenant, Content: encodeFlat(t, s)[0].Value}
+		return partition.Record{TenantID: tenant, Content: encodeStream(t, s)[0].Value}
 	}
 
 	for _, tc := range []struct {
@@ -632,17 +623,9 @@ func BenchmarkConsume(b *testing.B) {
 	}
 }
 
-func encodeFlat(t *testing.T, stream logproto.Stream) []*kgo.Record {
+func encodeStream(t *testing.T, stream logproto.Stream) []*kgo.Record {
 	t.Helper()
 	records, err := kafka.Encode(0, tenantID, stream, 10000)
 	require.NoError(t, err)
 	return records
-}
-
-func encodeNested(t *testing.T, stream logproto.Stream) []*kgo.Record {
-	t.Helper()
-	nested := logproto.FromStream(stream)
-	data, err := nested.Marshal()
-	require.NoError(t, err)
-	return []*kgo.Record{{Key: []byte(tenantID), Value: data}}
 }

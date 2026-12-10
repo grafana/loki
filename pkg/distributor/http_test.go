@@ -581,6 +581,9 @@ func TestOTLPPushHandlerAttributeExpansion(t *testing.T) {
 		{name: "shared metadata exceeds count limit", metadataSize: 1024, metadataCount: 2, status: http.StatusBadRequest},
 	} {
 		for _, deferExpansion := range []bool{false, true} {
+			if tc.kafkaEnabled && !deferExpansion {
+				continue // Kafka requires deferred attribute expansion.
+			}
 			t.Run(fmt.Sprintf("%s/deferExpansion=%t", tc.name, deferExpansion), func(t *testing.T) {
 				// set the configurations
 				var cfg Config

@@ -313,7 +313,7 @@ func newCrashRecords(t *testing.T, count int) []*kgo.Record {
 			entries = append(entries, push.Entry{Timestamp: other.Add(time.Duration(offset+1) * time.Minute), Line: fmt.Sprintf("line-%d-b", offset)})
 		}
 		stream := logproto.Stream{Labels: `{foo="bar"}`, Entries: entries}
-		value, err := stream.Marshal()
+		value, err := logproto.FromStream(stream).Marshal()
 		require.NoError(t, err)
 		records = append(records, &kgo.Record{
 			Key:       []byte([]string{"a", "b"}[offset%2]),
@@ -532,7 +532,7 @@ func newLateCrashRecords(t *testing.T, count int) []*kgo.Record {
 			}
 		}
 		stream := logproto.Stream{Labels: `{foo="bar"}`, Entries: entries}
-		value, err := stream.Marshal()
+		value, err := logproto.FromStream(stream).Marshal()
 		require.NoError(t, err)
 		records = append(records, &kgo.Record{
 			Key:       []byte([]string{"a", "b"}[offset%2]),

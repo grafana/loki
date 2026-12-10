@@ -3382,7 +3382,8 @@ otlp_config:
 # Default policy stream mappings that are merged with per-tenant mappings.
 [default_policy_stream_mappings: <map of string to list of PriorityStreams>]
 
-# Enable writes to Kafka during Push requests.
+# Enable writes to Kafka during Push requests. Requires
+# distributor.otlp.defer-attribute-expansion.
 # CLI flag: -distributor.kafka-writes-enabled
 [kafka_writes_enabled: <boolean> | default = false]
 

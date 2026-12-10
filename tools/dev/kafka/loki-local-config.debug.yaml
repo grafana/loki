@@ -55,6 +55,8 @@ ingester:
 
 distributor:
   kafka_writes_enabled: true
+  otlp_config:
+    defer_attribute_expansion: true
   ingester_writes_enabled: false
   ingest_limits_enabled: true
   ingest_limits_dry_run_enabled: true

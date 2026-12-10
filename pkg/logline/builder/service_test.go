@@ -516,7 +516,7 @@ func TestService_FlushTickerTriggersMaxAge(t *testing.T) {
 		Labels:  `{job="test"}`,
 		Entries: []logproto.Entry{{Timestamp: time.Now(), Line: "test line for flush ticker"}},
 	}
-	data, err := stream.Marshal()
+	data, err := logproto.FromStream(stream).Marshal()
 	require.NoError(t, err)
 	record := &kgo.Record{Value: data}
 	results := producer.ProduceSync(ctx, record)
@@ -574,7 +574,7 @@ func TestService_PreMinDateOffsetCommit(t *testing.T) {
 			},
 		},
 	}
-	data, err := stream.Marshal()
+	data, err := logproto.FromStream(stream).Marshal()
 	require.NoError(t, err)
 
 	produceCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
@@ -801,7 +801,7 @@ func mustMarshalStream(t *testing.T, line string) []byte {
 		Labels:  `{job="test"}`,
 		Entries: []logproto.Entry{{Timestamp: time.Now(), Line: line}},
 	}
-	data, err := s.Marshal()
+	data, err := logproto.FromStream(s).Marshal()
 	require.NoError(t, err)
 	return data
 }

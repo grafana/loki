@@ -94,7 +94,7 @@ func TestGenerateSyntheticRandom(t *testing.T) {
 			}
 		}
 		stream := logproto.Stream{Labels: `{job="synthetic"}`, Entries: entries}
-		val, err := stream.Marshal()
+		val, err := logproto.FromStream(stream).Marshal()
 		require.NoError(t, err)
 
 		require.NoError(t, binary.Write(w, binary.LittleEndian, now.UnixNano()))

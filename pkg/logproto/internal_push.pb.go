@@ -87,14 +87,8 @@ type InternalStreamAdapter struct {
 	Labels string `protobuf:"bytes,1,opt,name=labels,proto3" json:"labels"`
 	// hash contains the original hash of the stream.
 	//
-	// The numbering here is deliberately incompatible with StreamAdapter rather than aligned
-	// with it. hash is a varint at field 2, where StreamAdapter holds its length delimited
-	// entries, and resourceLogs is length delimited at field 3, where StreamAdapter holds its
-	// varint hash. A record of either format therefore fails to decode as the other with a
-	// wire type error, instead of decoding to a stream with no entries and silently
-	// discarding every line. That is what allows a consumer to attempt this message first and
-	// fall back on error, which is how records written before the rollout are read without a
-	// version marker.
+	// Fields 2 and 3 use different wire types from StreamAdapter so legacy records
+	// with entries fail decoding instead of silently losing their logs.
 	Hash uint64 `protobuf:"varint,2,opt,name=hash,proto3" json:"-"`
 	// resourceLogs carries every entry of the stream, so a stream that shares nothing still
 	// carries one group whose attribute lists are both empty.

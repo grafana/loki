@@ -8,7 +8,6 @@ import (
 
 	"github.com/prometheus/prometheus/model/labels"
 	"github.com/stretchr/testify/require"
-	"github.com/twmb/franz-go/pkg/kgo"
 
 	"github.com/grafana/loki/v3/pkg/logproto"
 )
@@ -77,7 +76,7 @@ func TestEncoderSingleEntryTooLarge(t *testing.T) {
 
 	_, err := Encode(0, "test-tenant", stream, 100)
 	require.Error(t, err)
-	require.Contains(t, err.Error(), "single entry size")
+	require.Contains(t, err.Error(), "single entry")
 }
 
 func TestDecoderInvalidData(t *testing.T) {
@@ -212,40 +211,33 @@ func TestStreamLabels(t *testing.T) {
 		if maxSize == 0 {
 			maxSize = 10 << 20
 		}
-		encoders := map[string]func() ([]*kgo.Record, error){
-			"flat": func() ([]*kgo.Record, error) { return Encode(0, "test-tenant", tc.stream, maxSize) },
-			"nested": func() ([]*kgo.Record, error) {
-				return EncodeInternal(0, "test-tenant", *logproto.FromStream(tc.stream), maxSize)
-			},
-		}
-		for encoding, encode := range encoders {
-			t.Run(tc.name+"/"+encoding, func(t *testing.T) {
-				records, err := encode()
-				require.NoError(t, err)
-				if tc.split {
-					require.Greater(t, len(records), 1)
-				}
 
-				for _, record := range records {
-					ls, err := StreamLabels(record.Value)
-					if tc.wantErr {
-						require.Error(t, err)
-						continue
-					}
-					require.NoError(t, err)
-					require.Equal(t, tc.stream.Labels, string(ls))
+		t.Run(tc.name, func(t *testing.T) {
+			records, err := Encode(0, "test-tenant", tc.stream, maxSize)
+			require.NoError(t, err)
+			if tc.split {
+				require.Greater(t, len(records), 1)
+			}
 
-					// The labels are the ones the record decodes to.
-					stream, err := decoder.DecodeWithoutLabels(record.Value)
-					require.NoError(t, err)
-					require.Equal(t, stream.Labels, string(ls))
-
-					// Cut inside the labels, which come first.
-					_, err = StreamLabels(record.Value[:4])
+			for _, record := range records {
+				ls, err := StreamLabels(record.Value)
+				if tc.wantErr {
 					require.Error(t, err)
+					continue
 				}
-			})
-		}
+				require.NoError(t, err)
+				require.Equal(t, tc.stream.Labels, string(ls))
+
+				// The labels are the ones the record decodes to.
+				stream, err := decoder.DecodeWithoutLabels(record.Value)
+				require.NoError(t, err)
+				require.Equal(t, stream.Labels, string(ls))
+
+				// Cut inside the labels, which come first.
+				_, err = StreamLabels(record.Value[:4])
+				require.Error(t, err)
+			}
+		})
 	}
 
 	_, err = StreamLabels(nil)

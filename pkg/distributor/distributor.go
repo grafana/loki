@@ -127,7 +127,7 @@ func (cfg *Config) RegisterFlags(fs *flag.FlagSet) {
 	fs.IntVar(&cfg.MaxInflightBytes, "distributor.max-inflight-bytes", 0, "The maximum number of inflight bytes at a time. 0 means disabled.")
 	fs.BoolVar(&cfg.PackStreams, "distributor.pack-streams", false, "Experimental. Pack each push into contiguous shards using the effective shard_streams.desired_rate as the expanded-byte target per output shard, capped by the recommended shard count. Applies to all tenants. Not a hard size or rate limit. A zero desired_rate disables packing.")
 	fs.IntVar(&cfg.PushWorkerCount, "distributor.push-worker-count", 256, "Number of workers to push batches to ingesters.")
-	fs.BoolVar(&cfg.KafkaEnabled, "distributor.kafka-writes-enabled", false, "Enable writes to Kafka during Push requests.")
+	fs.BoolVar(&cfg.KafkaEnabled, "distributor.kafka-writes-enabled", false, "Enable writes to Kafka during Push requests. Requires distributor.otlp.defer-attribute-expansion.")
 	fs.BoolVar(&cfg.IngesterEnabled, "distributor.ingester-writes-enabled", true, "Enable writes to Ingesters during Push requests. Defaults to true.")
 	fs.BoolVar(&cfg.IngestLimitsEnabled, "distributor.ingest-limits-enabled", false, "Enable checking limits against the ingest-limits service. Defaults to false.")
 	fs.BoolVar(&cfg.IngestLimitsDryRunEnabled, "distributor.ingest-limits-dry-run-enabled", false, "Enable dry-run mode where limits are checked the ingest-limits service, but not enforced. Defaults to false.")
@@ -139,6 +139,9 @@ func (cfg *Config) RegisterFlags(fs *flag.FlagSet) {
 func (cfg *Config) Validate() error {
 	if !cfg.KafkaEnabled && !cfg.IngesterEnabled {
 		return errors.New("at least one of kafka and ingester writes must be enabled")
+	}
+	if cfg.KafkaEnabled && !cfg.OTLPConfig.DeferAttributeExpansion {
+		return errors.New("distributor.kafka_writes_enabled requires distributor.otlp_config.defer_attribute_expansion to be enabled")
 	}
 	if err := cfg.CircuitBreaker.Validate(); err != nil {
 		return err
@@ -1430,13 +1433,7 @@ func (d *Distributor) recordsForStreams(
 		if err != nil {
 			return nil, fmt.Errorf("failed to find partition for stream: %w", err)
 		}
-		var streamRecords []*kgo.Record
-		if d.cfg.OTLPConfig.DeferAttributeExpansion {
-			streamRecords, err = kafka.EncodeInternal(partition, tenant, stream.Stream, d.cfg.KafkaConfig.ProducerMaxRecordSizeBytes)
-		} else {
-			// Encode reads the view synchronously without modifying it.
-			streamRecords, err = kafka.Encode(partition, tenant, stream.Stream.FlatView(), d.cfg.KafkaConfig.ProducerMaxRecordSizeBytes)
-		}
+		streamRecords, err := kafka.EncodeInternal(partition, tenant, stream.Stream, d.cfg.KafkaConfig.ProducerMaxRecordSizeBytes)
 		if err != nil {
 			return nil, fmt.Errorf("failed to marshal streams to records: %w", err)
 		}
