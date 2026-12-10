@@ -431,9 +431,10 @@ func TestEngine_ShouldReportTheIntermediateSeriesPeakInTheStatistics(t *testing.
 	for name, tc := range map[string]struct {
 		maxSeries int
 		wantErr   bool
+		wantPeak  int64
 	}{
-		"success": {maxSeries: 100},
-		"failure": {maxSeries: 2, wantErr: true},
+		"success": {maxSeries: 100, wantPeak: numSeries},
+		"failure": {maxSeries: 2, wantErr: true, wantPeak: numSeries},
 	} {
 		t.Run(name, func(t *testing.T) {
 			eng := NewEngine(EngineOpts{}, NewMockQuerier(1, distinctStreams(numSeries, end)), &fakeLimits{maxSeries: tc.maxSeries, timeout: time.Minute}, log.NewNopLogger())
@@ -447,8 +448,7 @@ func TestEngine_ShouldReportTheIntermediateSeriesPeakInTheStatistics(t *testing.
 			} else {
 				require.NoError(t, err)
 			}
-			require.Positive(t, res.Statistics.Summary.IntermediateSeriesPeak)
-			require.LessOrEqual(t, res.Statistics.Summary.IntermediateSeriesPeak, int64(numSeries))
+			require.Equal(t, tc.wantPeak, res.Statistics.Summary.IntermediateSeriesPeak)
 		})
 	}
 }
