@@ -118,9 +118,9 @@ func TestExtractLabelMatchers(t *testing.T) {
 			expect: []v1.LabelMatcher{
 				buildOrMatchers(
 					v1.KeyValueMatcher{Key: "detected_level", Value: "debug"},
+					v1.KeyValueMatcher{Key: "detected_level", Value: "error"},
 					v1.KeyValueMatcher{Key: "detected_level", Value: "info"},
 					v1.KeyValueMatcher{Key: "detected_level", Value: "warn"},
-					v1.KeyValueMatcher{Key: "detected_level", Value: "error"},
 				),
 			},
 		},

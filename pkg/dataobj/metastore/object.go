@@ -532,8 +532,8 @@ func (m *ObjectMetastore) streamSections(ctx context.Context, span *xcap.Span, r
 		return
 	}
 
-	// Read each index run with one reader, and only its index objects that can hold a posting
-	// that the request reads.
+	// Keep only the index objects of each index run that can hold a posting that the request reads.
+	// The read below treats each index run as one index.
 	var (
 		toRead  []IndexRun
 		skipped int
@@ -769,8 +769,8 @@ func (m *ObjectMetastore) readIndexSections(ctx context.Context, req SectionsReq
 		return nil, err
 	}
 
-	reader := newPostingsIndexSectionsReader(m.logger, objects, req.Start, req.End, req.Matchers, req.Predicates, req.StreamHashRange)
-	if err := reader.Open(ctx); err != nil {
+	selector, err := openUnbucketedStreamSelector(ctx, req, objects)
+	if err != nil {
 		return nil, err
 	}
 
@@ -778,9 +778,9 @@ func (m *ObjectMetastore) readIndexSections(ctx context.Context, req SectionsReq
 	// counts once for each section.
 	var listedStreams int
 
-	// The Close defer below runs before this one. So a Close error counts as a failed read, which
-	// observes zero listed streams and no section count. A run that fails before the reader opens
-	// observes nothing.
+	// The close defer below runs before this one. So a close error counts as a failed read, which
+	// observes zero listed streams and no section count. A run that fails before the stream
+	// selector opens observes nothing.
 	defer func() {
 		if err != nil {
 			m.metrics.indexReadRowsPerObject.Observe(0)
@@ -789,9 +789,9 @@ func (m *ObjectMetastore) readIndexSections(ctx context.Context, req SectionsReq
 		m.metrics.indexReadRowsPerObject.Observe(float64(listedStreams))
 		m.metrics.resolvedSectionsPerObject.Observe(float64(len(sections)))
 	}()
-	defer func() { err = errors.Join(err, reader.Close()) }()
+	defer func() { err = errors.Join(err, selector.close()) }()
 
-	results, err := reader.selectStreams(ctx)
+	results, err := selector.selectStreams(ctx, req.Start, req.End)
 	if err != nil {
 		return nil, err
 	}

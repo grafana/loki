@@ -12,7 +12,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/grafana/dskit/tenant"
 	"github.com/thanos-io/objstore"
 	"golang.org/x/sync/errgroup"
 
@@ -105,11 +104,8 @@ func ListTableOfContentsWindows(ctx context.Context, bucket objstore.BucketReade
 // the call. An object can become reachable or unreachable during or after the
 // call.
 func ReachableObjects(ctx context.Context, bucket objstore.Bucket, tenantID string, maxOpenFiles int, progressFn func(int)) ([]string, ReachabilityStats, error) {
-	if tenantID == "" {
-		return nil, ReachabilityStats{}, errors.New("tenant must not be empty")
-	}
-	if err := tenant.ValidTenantID(tenantID); err != nil {
-		return nil, ReachabilityStats{}, fmt.Errorf("invalid tenant %q: %w", tenantID, err)
+	if err := dataobj.ValidateTenantID(tenantID); err != nil {
+		return nil, ReachabilityStats{}, err
 	}
 	if maxOpenFiles < 1 {
 		return nil, ReachabilityStats{}, fmt.Errorf("max open files must be at least 1, got %d", maxOpenFiles)
@@ -271,8 +267,8 @@ func (w *reachabilityWalk) tocIndexPaths(ctx context.Context, window time.Time) 
 		// Every index object is below indexes/. A pointer elsewhere, for
 		// example one that holds IndexStoragePrefix, would get the prefix
 		// twice and match no object key.
-		if !strings.HasPrefix(pointer.Path, dataobj.IndexDirectory) {
-			return fmt.Errorf("index pointer %q is not in %s", pointer.Path, dataobj.IndexDirectory)
+		if !strings.HasPrefix(pointer.Path, dataobj.IndexDirectory.Prefix()) {
+			return fmt.Errorf("index pointer %q is not in %s", pointer.Path, dataobj.IndexDirectory.Prefix())
 		}
 		paths = append(paths, pointer.Path)
 		return nil
