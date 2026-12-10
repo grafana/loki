@@ -311,14 +311,16 @@ func (b *Builder) IsTargetSizeReached() bool {
 	return b.currentSizeEstimate > int(b.cfg.TargetObjectSize)
 }
 
-// GetEstimatedHeapBytes returns the estimated heap in bytes of the log
-// records that the logs section builder still buffers. It excludes records
-// already moved into stripes or sections.
+// GetEstimatedHeapBytes returns the estimated heap in bytes that the builder
+// holds: the encoded sections, the streams, and the log records that the logs
+// section builder still buffers. It excludes the buffers that the encoder uses
+// while it cuts a section.
 func (b *Builder) GetEstimatedHeapBytes() int {
-	if b.logs == nil {
-		return 0
+	size := b.builder.Bytes()
+	if b.streams != nil {
+		size += b.streams.EstimatedSize() + b.logs.EstimatedHeapBytes()
 	}
-	return b.logs.EstimatedHeapBytes()
+	return size
 }
 
 // Append buffers a stream to be written to a data object.

@@ -2232,18 +2232,31 @@ func TestBuilder_GetEstimatedHeapBytes(t *testing.T) {
 		limit := int(cfg.TargetSectionSize)
 		probe := newBuilder(t, cfg)
 		appendBatch(t, probe, 1, 1000)
-		batchHeap := probe.GetEstimatedHeapBytes()
+		batchHeap := probe.logs.EstimatedHeapBytes()
 
 		var maxHeap, maxUncompressed int
 		for i := 0; i < 400; i++ {
 			appendBatch(t, b, 1, 1000)
-			maxHeap = max(maxHeap, b.GetEstimatedHeapBytes())
+			maxHeap = max(maxHeap, b.logs.EstimatedHeapBytes())
 			maxUncompressed = max(maxUncompressed, b.logs.UncompressedSize())
 		}
 
 		require.LessOrEqual(t, maxHeap, limit+batchHeap)
 		require.Less(t, maxUncompressed, limit)
 		require.Positive(t, b.builder.Bytes())
+	})
+
+	t.Run("adds the encoded sections and the streams to the buffered records", func(t *testing.T) {
+		b := newBuilder(t, cfg)
+		for i := 0; i < 400; i++ {
+			appendBatch(t, b, 1, 1000)
+		}
+		require.Positive(t, b.builder.Bytes())
+		require.Positive(t, b.streams.EstimatedSize())
+
+		want := b.logs.EstimatedHeapBytes() + b.builder.Bytes() + b.streams.EstimatedSize()
+
+		require.Equal(t, want, b.GetEstimatedHeapBytes())
 	})
 
 	t.Run("does not cut a section on the estimated heap when the heap limit is off", func(t *testing.T) {

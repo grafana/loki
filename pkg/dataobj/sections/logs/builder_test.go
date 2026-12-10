@@ -465,9 +465,9 @@ func TestBuilder_EstimatedHeapBytes(t *testing.T) {
 		{name: "counts only the struct for an empty record", want: structSize},
 		{name: "adds the line length", line: "0123456789", want: structSize + 10},
 		{
-			name:     "adds the name and value bytes of every label",
+			name:     "adds the byte size of the labels",
 			metadata: labels.FromStrings("a", "1", "trace_id", "0123456789abcdef"),
-			want:     structSize + (1 + 1) + (8 + 16),
+			want:     structSize + int(labels.FromStrings("a", "1", "trace_id", "0123456789abcdef").ByteSize()),
 		},
 	}
 	for _, tc := range exactCases {

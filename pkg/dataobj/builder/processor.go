@@ -41,8 +41,8 @@ type logsBuilder interface {
 	// GetEstimatedBytes returns the estimated size in bytes of the encoded
 	// object, after compression.
 	GetEstimatedBytes() int
-	// GetEstimatedHeapBytes returns the estimated heap in bytes of the log
-	// records that the builder buffers before it encodes them.
+	// GetEstimatedHeapBytes returns the estimated heap in bytes that the
+	// builder holds, including the log records that it has not encoded yet.
 	GetEstimatedHeapBytes() int
 	FlushAndSort(ctx context.Context) (*dataobj.Object, io.Closer, error)
 	TimeRange() dataobj.TimeRange

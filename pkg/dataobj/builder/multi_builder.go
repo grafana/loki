@@ -147,11 +147,14 @@ func (t *tocScopedBuilders) estimatedBytes() int {
 
 // MultiObjectBuilderLimits are the limits of a [MultiObjectBuilder] across all
 // its builders.
+//
+// BufferedBytes tunes the maximum object size. BufferedHeapBytes limits the
+// memory use to protect against out-of-memory kills. Both are best-effort
+// estimates.
 type MultiObjectBuilderLimits struct {
-	// BufferedBytes limits the sum of the size estimates of all builders.
+	// BufferedBytes limits the size of the objects.
 	BufferedBytes int
-	// BufferedHeapBytes limits the sum of the estimated heap of the log records
-	// that all builders buffer.
+	// BufferedHeapBytes limits the memory used by the builder.
 	BufferedHeapBytes int
 }
 
@@ -332,8 +335,7 @@ func (m *MultiObjectBuilder) IsFull() bool {
 	return m.GetEstimatedBytes() > m.maxBufferedBytes || m.GetEstimatedHeapBytes() > m.maxBufferedHeapBytes
 }
 
-// GetEstimatedHeapBytes returns the combined estimated heap of the buffered
-// log records of all builders.
+// GetEstimatedHeapBytes returns the combined estimated heap of all builders.
 func (m *MultiObjectBuilder) GetEstimatedHeapBytes() int {
 	size := 0
 	for _, t := range m.buildersByToc {

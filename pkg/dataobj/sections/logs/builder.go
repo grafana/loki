@@ -246,15 +246,13 @@ func recordSize(record Record) int {
 }
 
 // recordHeapBytes estimates the heap of a buffered record from the bytes that
-// the record holds: the [Record] struct, the line, and the label names and
-// values. It ignores allocator rounding and the spare capacity of the records
+// the record holds: the [Record] struct, the line, and the labels. It ignores
+// allocator rounding and the spare capacity of the records
 // slice, so it can undercount the heap. It ignores SchemaKey, because the
 // records of a stream share it.
 func recordHeapBytes(record Record) int {
 	size := int(unsafe.Sizeof(record)) + len(record.Line)
-	record.Metadata.Range(func(l labels.Label) {
-		size += len(l.Name) + len(l.Value)
-	})
+	size += int(record.Metadata.ByteSize())
 	return size
 }
 
