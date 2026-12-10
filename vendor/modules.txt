@@ -450,7 +450,7 @@ github.com/aws/smithy-go/waiter
 # github.com/axiomhq/hyperloglog v0.3.0
 ## explicit; go 1.23
 github.com/axiomhq/hyperloglog
-# github.com/baidubce/bce-sdk-go v0.9.279
+# github.com/baidubce/bce-sdk-go v0.9.280
 ## explicit; go 1.11
 github.com/baidubce/bce-sdk-go/auth
 github.com/baidubce/bce-sdk-go/bce
@@ -971,8 +971,8 @@ github.com/grafana/otel-profiling-go
 github.com/grafana/pyroscope-go/godeltaprof
 github.com/grafana/pyroscope-go/godeltaprof/http/pprof
 github.com/grafana/pyroscope-go/godeltaprof/internal/pprof
-# github.com/grafana/regexp v0.0.0-20250905093917-f7b3be9d1853 => github.com/grafana/regexp v0.0.0-20250905093917-f7b3be9d1853
-## explicit; go 1.21
+# github.com/grafana/regexp v0.0.0-20261126101604-92b3ad53b05f => github.com/grafana/regexp v0.0.0-20261126101604-92b3ad53b05f
+## explicit; go 1.26.0
 github.com/grafana/regexp
 github.com/grafana/regexp/syntax
 # github.com/grpc-ecosystem/go-grpc-middleware/v2 v2.3.4
@@ -2436,7 +2436,7 @@ zombiezen.com/go/sqlite/sqlitex
 # github.com/Azure/azure-storage-blob-go => github.com/MasslessParticle/azure-storage-blob-go v0.14.1-0.20240322194317-344980fda573
 # github.com/gocql/gocql => github.com/grafana/gocql v0.0.0-20200605141915-ba5dc39ece85
 # github.com/hashicorp/memberlist => github.com/grafana/memberlist v0.3.1-0.20260921102813-8c522db348af
-# github.com/grafana/regexp => github.com/grafana/regexp v0.0.0-20250905093917-f7b3be9d1853
+# github.com/grafana/regexp => github.com/grafana/regexp v0.0.0-20261126101604-92b3ad53b05f
 # github.com/grafana/loki/pkg/push => ./pkg/push
 # github.com/influxdata/go-syslog/v3 => github.com/leodido/go-syslog/v4 v4.6.0
 # github.com/thanos-io/objstore => github.com/grafana/objstore v0.0.0-20261110104038-705ddbfb2bf3

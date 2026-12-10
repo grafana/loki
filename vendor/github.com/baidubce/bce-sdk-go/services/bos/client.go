@@ -3467,3 +3467,55 @@ func (c *Client) DeleteUserQuota(options ...api.Option) error {
 	bosContext := c.NewBosContext(context.Background())
 	return api.DeleteUserQuota(c, bosContext, options...)
 }
+
+func (c *Client) PutBucketObjectSetConfiguration(bucket string, args *api.BucketObjectSetConfigurationArgs,
+	options ...api.Option) error {
+	bosContext := c.NewBosContext(context.Background())
+	return api.PutBucketObjectSetConfiguration(c, bucket, args, bosContext, options...)
+}
+
+func (c *Client) GetBucketObjectSetConfiguration(bucket string,
+	options ...api.Option) (*api.BucketObjectSetConfigurationResult, error) {
+	bosContext := c.NewBosContext(context.Background())
+	return api.GetBucketObjectSetConfiguration(c, bucket, bosContext, options...)
+}
+
+func (c *Client) PutObjectSet(bucket, objectSetName string, args *api.PutObjectSetArgs,
+	options ...api.Option) error {
+	bosContext := c.NewBosContext(context.Background())
+	return api.PutObjectSet(c, bucket, objectSetName, args, bosContext, options...)
+}
+
+func (c *Client) GetObjectSet(bucket, objectSetName string, options ...api.Option) (*api.GetObjectSetResult, error) {
+	bosContext := c.NewBosContext(context.Background())
+	return api.GetObjectSet(c, bucket, objectSetName, bosContext, options...)
+}
+
+func (c *Client) DeleteObjectSet(bucket, objectSetName string, options ...api.Option) error {
+	bosContext := c.NewBosContext(context.Background())
+	return api.DeleteObjectSet(c, bucket, objectSetName, bosContext, options...)
+}
+
+func (c *Client) ListObjectSet(bucket string, args *api.ListObjectSetArgs,
+	options ...api.Option) (*api.ListObjectSetResult, error) {
+	bosContext := c.NewBosContext(context.Background())
+	return api.ListObjectSet(c, bucket, args, bosContext, options...)
+}
+
+func (c *Client) GetObjectSetStorage(bucket, objectSetName string,
+	options ...api.Option) (*api.GetObjectSetStorageResult, error) {
+	bosContext := c.NewBosContext(context.Background())
+	return api.GetObjectSetStorage(c, bucket, objectSetName, bosContext, options...)
+}
+
+func (c *Client) PutObjectSetQuota(bucket, objectSetName string, args *api.ObjectSetQuotaArgs,
+	options ...api.Option) error {
+	bosContext := c.NewBosContext(context.Background())
+	return api.PutObjectSetQuota(c, bucket, objectSetName, args, bosContext, options...)
+}
+
+func (c *Client) GetObjectSetQuota(bucket, objectSetName string,
+	options ...api.Option) (*api.ObjectSetQuotaResult, error) {
+	bosContext := c.NewBosContext(context.Background())
+	return api.GetObjectSetQuota(c, bucket, objectSetName, bosContext, options...)
+}

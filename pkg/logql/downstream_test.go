@@ -5,6 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"math/rand"
+	"slices"
+	"sort"
+	"strings"
 	"testing"
 	"time"
 
@@ -806,6 +810,151 @@ func TestRangeMappingEquivalence(t *testing.T) {
 			require.Equal(t, res.Data, rangeRes.Data)
 		})
 	}
+}
+
+// unevenStreams returns streams whose number of entries, line sizes and values differ between
+// streams and over time, so that a different stream has the most entries in different seconds.
+// Streams start and stop at different times in [0, seconds).
+func unevenStreams(nStreams, seconds int) []logproto.Stream {
+	r := rand.New(rand.NewSource(7)) //#nosec G404 -- Generation of test data only, no need for a cryptographic PRNG -- nosemgrep: math-random-used
+	msgs := []string{"a", "bbbbbbbbbb", "cccccccccccccccccccccccccccccc"}
+
+	streams := make([]logproto.Stream, 0, nStreams)
+	for i := 0; i < nStreams; i++ {
+		ls := labels.FromStrings("app", fmt.Sprint(i%3), "index", fmt.Sprint(i))
+		stream := logproto.Stream{Labels: ls.String(), Hash: labels.StableHash(ls)}
+
+		from, through := r.Intn(seconds/2), seconds/2+r.Intn(seconds/2)
+		for sec := from; sec < through; sec++ {
+			nanos := make([]int64, r.Intn(4))
+			for j := range nanos {
+				nanos[j] = r.Int63n(time.Second.Nanoseconds())
+			}
+			slices.Sort(nanos)
+			for _, n := range nanos {
+				stream.Entries = append(stream.Entries, logproto.Entry{
+					Timestamp: time.Unix(int64(sec), n),
+					Line:      fmt.Sprintf("v=%d msg=%s", r.Intn(10), msgs[r.Intn(len(msgs))]),
+				})
+			}
+		}
+		streams = append(streams, stream)
+	}
+	return streams
+}
+
+func TestRangeMappingEquivalenceRangeQueries(t *testing.T) {
+	streams := unevenStreams(12, 60)
+	regularEngine := NewEngine(EngineOpts{}, NewMockQuerier(3, streams), NoLimits, log.NewNopLogger())
+	downstreamEngine := NewDownstreamEngine(EngineOpts{}, MockDownstreamer{regularEngine}, NoLimits, log.NewNopLogger())
+
+	const unwrap = `| regexp "v=(?P<v>[0-9]+)" | unwrap v`
+	rangeAggs := []string{
+		`count_over_time({app=~".+"} %s)`,
+		`bytes_over_time({app=~".+"} %s)`,
+		`rate({app=~".+"} %s)`,
+		`bytes_rate({app=~".+"} %s)`,
+		`sum_over_time({app=~".+"} ` + unwrap + ` %s)`,
+		`rate({app=~".+"} ` + unwrap + ` %s)`,
+		`max_over_time({app=~".+"} ` + unwrap + ` %s)`,
+		`max_over_time({app=~".+"} ` + unwrap + ` %s) by (app)`,
+		`min_over_time({app=~".+"} ` + unwrap + ` %s)`,
+		`avg_over_time({app=~".+"} ` + unwrap + ` %s)`,
+		`count_over_time({app=~".+"} | logfmt %s)`,
+		`bytes_over_time({app=~".+"} | logfmt %s)`,
+		`rate({app=~".+"} | logfmt %s)`,
+		`sum_over_time({app=~".+"} | logfmt | unwrap v %s)`,
+		`max_over_time({app=~".+"} | logfmt | unwrap v %s)`,
+	}
+	vectorAggs := []string{
+		`%s`,
+		`sum(%s)`,
+		`sum by (app) (%s)`,
+		`count(%s)`,
+		`count by (app) (%s)`,
+		`max(%s)`,
+		`max by (app) (%s)`,
+		`min(%s)`,
+		`min without (index) (%s)`,
+		`avg(%s)`,
+		`avg by (app) (%s)`,
+		`topk(2, %s)`,
+		`sort_desc(%s)`,
+		`stddev(%s) * 1`,
+		`bottomk(2, %s) * 1`,
+		`max(sum by (app) (%s))`,
+		`sum(max by (app) (%s))`,
+		`label_replace(%s, "dst", "$1", "app", "(.*)")`,
+		`sum by (dst) (label_replace(%s, "dst", "$1", "app", "(.*)"))`,
+	}
+	ranges := []string{`[6s]`, `[7s]`, `[6s] offset 3s`}
+
+	// The steps of these windows do not read the same data: the range vectors are no longer than
+	// the step, or there is a single step.
+	for _, p := range []struct {
+		name                       string
+		start, end, step, interval time.Duration
+	}{
+		{"range vectors as long as the step", 21 * time.Second, 49 * time.Second, 7 * time.Second, 2 * time.Second},
+		{"gaps between the steps", 20 * time.Second, 50 * time.Second, 10 * time.Second, 2 * time.Second},
+		{"split interval that does not divide the range vectors", 20 * time.Second, 52 * time.Second, 8 * time.Second, 4 * time.Second},
+		{"one step", 30 * time.Second, 30 * time.Second, time.Second, 2 * time.Second},
+	} {
+		mapped := 0
+		for _, rangeAgg := range rangeAggs {
+			for _, vectorAgg := range vectorAggs {
+				for _, rng := range ranges {
+					query := fmt.Sprintf(vectorAgg, fmt.Sprintf(rangeAgg, rng))
+					t.Run(fmt.Sprintf("%s/%s", p.name, query), func(t *testing.T) {
+						ctx := user.InjectOrgID(context.Background(), "fake")
+						params, err := NewLiteralParams(query, time.Unix(0, int64(p.start)), time.Unix(0, int64(p.end)), p.step, 0, logproto.FORWARD, 1000, nil, nil)
+						require.NoError(t, err)
+
+						rangeMapper, err := NewRangeMapper(p.interval, nilRangeMetrics, NewMapperStats())
+						require.NoError(t, err)
+						noop, rangeExpr, err := rangeMapper.ParseExact(syntax.MustParseExpr(query))
+						require.NoError(t, err)
+						if noop {
+							return
+						}
+						mapped++
+
+						res, err := regularEngine.Query(params).Exec(ctx)
+						require.NoError(t, err)
+						rangeRes, err := downstreamEngine.Query(ctx, ParamsWithExpressionOverride{Params: params, ExpressionOverride: rangeExpr}).Exec(ctx)
+						require.NoError(t, err)
+
+						want, got := res.Data.(promql.Matrix), rangeRes.Data.(promql.Matrix)
+						if strings.HasPrefix(query, "topk") {
+							// topk picks any of the series whose values tie, so only its values are
+							// deterministic.
+							require.Equal(t, valuesByTimestamp(want), valuesByTimestamp(got))
+							return
+						}
+						sort.Sort(want)
+						sort.Sort(got)
+						approximatelyEquals(t, want, got)
+					})
+				}
+			}
+		}
+		// Guards against a test that passes because nothing is mapped.
+		require.Greater(t, mapped, len(rangeAggs)*len(ranges), p.name)
+	}
+}
+
+// valuesByTimestamp returns the sorted values of the series of m at every timestamp.
+func valuesByTimestamp(m promql.Matrix) map[int64][]float64 {
+	values := map[int64][]float64{}
+	for _, s := range m {
+		for _, p := range s.Floats {
+			values[p.T] = append(values[p.T], math.Round(p.F*1e6)/1e6)
+		}
+	}
+	for _, vs := range values {
+		slices.Sort(vs)
+	}
+	return values
 }
 
 // approximatelyEquals ensures two responses are approximately equal,

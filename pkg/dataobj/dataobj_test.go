@@ -2,6 +2,7 @@ package dataobj_test
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/binary"
 	"errors"
@@ -26,6 +27,50 @@ var (
 	streamsSectionType  = dataobj.SectionType{Namespace: "github.com/grafana/loki", Kind: "streams"}
 	pointersSectionType = dataobj.SectionType{Namespace: "github.com/grafana/loki", Kind: "pointers"}
 )
+
+func TestFromBucket(t *testing.T) {
+	// upload builds an object with one section and stores it at key. The builder options decide
+	// whether the file metadata records a compaction.
+	upload := func(t *testing.T, bucket objstore.Bucket, key string, opts ...dataobj.BuilderOption) {
+		t.Helper()
+		builder := dataobj.NewBuilder(nil, opts...)
+		require.NoError(t, builder.Append(fakeSectionBuilder{SectionType: logsSectionType}))
+		obj, closer, err := builder.Flush()
+		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, closer.Close()) })
+		reader, err := obj.Reader(t.Context())
+		require.NoError(t, err)
+		defer reader.Close()
+		require.NoError(t, bucket.Upload(t.Context(), key, reader))
+	}
+	compacted := dataobj.WithSizeLeveledCompaction(dataobj.SizeLeveledCompaction{Level: 1})
+	level0 := dataobj.WithSizeLeveledCompaction(dataobj.Uncompacted)
+
+	for name, tc := range map[string]struct {
+		key                          string
+		opts                         []dataobj.BuilderOption
+		wantCompacted, wantUncompact int64
+	}{
+		"counts an object that records a compaction as compacted":                            {opts: []dataobj.BuilderOption{compacted}, wantCompacted: 1},
+		"counts an object that records level 0 as uncompacted":                               {opts: []dataobj.BuilderOption{level0}, wantUncompact: 1},
+		"counts an object without a compaction outside a tenant directory as uncompacted":    {key: "objects/aa/x", wantUncompact: 1},
+		"counts an object without a compaction in a tenant directory as compacted":           {wantCompacted: 1},
+		"counts an object that records a compaction outside a tenant directory as compacted": {key: "objects/aa/x", opts: []dataobj.BuilderOption{compacted}, wantCompacted: 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			key := cmp.Or(tc.key, "objects/tenants/a/aa/x")
+			bucket := objstore.NewInMemBucket()
+			upload(t, bucket, key, tc.opts...)
+			ctx, recorded := xcaptest.NewRegion(t)
+
+			_, err := dataobj.FromBucket(ctx, bucket, key, 0)
+			require.NoError(t, err)
+
+			require.Equal(t, tc.wantCompacted, recorded(dataobj.StatObjectsOpenedCompacted))
+			require.Equal(t, tc.wantUncompact, recorded(dataobj.StatObjectsOpenedUncompacted))
+		})
+	}
+}
 
 func TestFromBucket_MetadataCache(t *testing.T) {
 	// dataBeyondPrefetchWindow exceeds the minimum prefetch window, so an object with this much data is

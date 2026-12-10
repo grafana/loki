@@ -11,7 +11,7 @@ keywords:
 
 # Migrate from SSD to highly available monolithic deployment
 
-This guide provides instructions for migrating from a [simple scalable deployment (SSD)](https://grafana.com/docs/loki/<LOKI_VERSION>/get-started/deployment-modes/#simple-scalable) to a highly available (HA) monolithic deployment of Loki. Before starting the migration, make sure you have read the [planning](#planning-your-migration) section.
+This guide provides instructions for migrating from a [simple scalable deployment (SSD)](https://grafana.com/docs/loki/v3.7.x/get-started/deployment-modes/#simple-scalable) to a highly available (HA) monolithic deployment of Loki. Before starting the migration, make sure you have read the [planning](#planning-your-migration) section.
 
 {{< admonition type="warning" >}}
 Loki 4.0 removes Simple Scalable Deployment (SSD) mode. Migrate from SSD to a microservices or HA monolithic deployment before you upgrade to Loki 4.0. You can't run Loki 4.0 in SSD mode.
