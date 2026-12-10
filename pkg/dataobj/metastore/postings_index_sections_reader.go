@@ -3,11 +3,8 @@ package metastore
 import (
 	"context"
 	"fmt"
-	"time"
 
-	"github.com/go-kit/log"
 	"github.com/grafana/dskit/user"
-	"github.com/prometheus/prometheus/model/labels"
 	"golang.org/x/sync/errgroup"
 
 	"github.com/grafana/loki/v3/pkg/dataobj"
@@ -18,8 +15,8 @@ import (
 	"github.com/grafana/loki/v3/pkg/xcap"
 )
 
-// maxConcurrentSectionOpens caps how many postings sections are opened
-// concurrently in Open. Hardcoded for now.
+// maxConcurrentSectionOpens caps how many postings sections open at the same time. It also caps
+// how many postings sections a stream selector opens readers for at the same time.
 const maxConcurrentSectionOpens = 64
 
 // indexObject is one index object of an index run, with the shard layout
@@ -30,124 +27,49 @@ type indexObject struct {
 	// path is the path of obj in the bucket. It names the object in the errors of its sections.
 	path string
 
-	// shardBuckets is the shard layout from the ToC. The zero value means the
-	// reader reads the layout from obj.
+	// shardBuckets is the shard layout from the ToC. The zero value means that shardLayout reads
+	// the layout from obj.
 	shardBuckets indexpointers.ShardBuckets
 }
 
-// postingsIndexSectionsReader selects the streams that its matchers match. It reads the postings
-// sections of one index run through one streamSelector.
+// openUnbucketedStreamSelector returns an open unbucketed stream selector over the postings
+// sections in objects. It uses only the postings sections of the tenant of ctx. The stream
+// selector holds req.Matchers and the equality predicates of req.Predicates. When
+// req.StreamHashRange is set, it reads only the label rows that overlap the shard buckets of that
+// range.
 //
-// The reader works in one pass: Open, then selectStreams, then Close. It is not safe for
-// concurrent use.
-//
-// A postings section lives as long as its *dataobj.Object, so the reader does not close it.
-type postingsIndexSectionsReader struct {
-	logger  log.Logger
-	objects []indexObject
-
-	matchers   []*labels.Matcher
-	predicates []*labels.Matcher
-	start, end time.Time
-	hashRange  *streams.HashRange
-
-	initialized bool
-	selector    *streamSelector
-}
-
-func newPostingsIndexSectionsReader(
-	logger log.Logger,
-	objects []indexObject,
-	start, end time.Time,
-	matchers []*labels.Matcher,
-	predicates []*labels.Matcher,
-	hashRange *streams.HashRange,
-) *postingsIndexSectionsReader {
-	return &postingsIndexSectionsReader{
-		logger:     logger,
-		objects:    objects,
-		matchers:   matchers,
-		predicates: predicates,
-		start:      start,
-		end:        end,
-		hashRange:  hashRange,
-	}
-}
-
-// Open opens the postings sections of the index objects, and the stream selector over them.
-//
-// It returns an error in these cases:
-//
-//   - The context has no tenant ID.
-//   - A read of a postings section or of a shard layout fails.
-//   - The index objects have different shard layouts.
-//   - Every matcher is a filter, so the postings cannot list the streams.
-//
-// A call after a successful call does nothing, even after Close.
-func (r *postingsIndexSectionsReader) Open(ctx context.Context) error {
-	if r.initialized {
-		return nil
-	}
-
-	ctx, sp := xcap.StartSpan(ctx, tracer, "metastore.postingsIndexSectionsReader.Open")
+// The close method of the stream selector closes its scanners, not the postings sections. A
+// postings section lives as long as its *dataobj.Object.
+func openUnbucketedStreamSelector(ctx context.Context, req SectionsRequest, objects []indexObject) (*streamSelector, error) {
+	ctx, sp := xcap.StartSpan(ctx, tracer, "metastore.openUnbucketedStreamSelector")
 	defer sp.End()
 
 	tenant, err := user.ExtractOrgID(ctx)
 	if err != nil {
-		return fmt.Errorf("extracting org ID: %w", err)
+		return nil, fmt.Errorf("extracting org ID: %w", err)
 	}
 
-	matchingPostings, matchingIndexes := postingsSectionsOf(r.objects, tenant)
+	matchingPostings, matchingIndexes := postingsSectionsOf(objects, tenant)
 
 	// A request without a hash range has nothing to prune, so it reads no layout.
 	var layoutObjects []indexObject
-	if r.hashRange != nil {
+	if req.StreamHashRange != nil {
 		layoutObjects = matchingIndexes
 	}
 	opened, layouts, err := openPostingsFromIndexRun(ctx, tenant, matchingPostings, layoutObjects)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	bucketRange, err := shardBucketRange(r.hashRange, layouts)
+	bucketRange, err := shardBucketRange(req.StreamHashRange, layouts)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
-	// Open readers of the sections, configured with the input predicates
-	selector := newUnbucketedStreamSelector(r.matchers, r.predicates, bucketRange)
+	selector := newUnbucketedStreamSelector(req.Matchers, req.Predicates, bucketRange)
 	if err := selector.open(ctx, opened, maxConcurrentSectionOpens); err != nil {
-		return fmt.Errorf("opening postings readers: %w", err)
+		return nil, fmt.Errorf("opening postings readers: %w", err)
 	}
-	r.selector = selector
-
-	r.initialized = true
-	return nil
-}
-
-// selectStreams returns one SectionStreams for each logs section with a stream that the matchers
-// select in the time range. An equality predicate drops a section that cannot hold its value. The
-// sections are in the order of their object path and section index.
-//
-// A hash range prunes by shard bucket, so a section can list streams outside the range.
-//
-// selectStreams panics unless Open succeeded. It scans the postings sections once, so a second
-// call returns an error. A reader with no matcher scans nothing, so every call returns no section.
-func (r *postingsIndexSectionsReader) selectStreams(ctx context.Context) ([]SectionStreams, error) {
-	// The selector gets ctx, not the context of the span. It records its statistics in the region
-	// of ctx.
-	_, sp := xcap.StartSpan(ctx, tracer, "metastore.postingsIndexSectionsReader.selectStreams")
-	defer sp.End()
-
-	return r.selector.selectStreams(ctx, r.start, r.end)
-}
-
-// Close closes the scanners that Open created, and returns their joined close errors. It does
-// nothing when Open did not succeed.
-func (r *postingsIndexSectionsReader) Close() error {
-	if r.selector == nil {
-		return nil
-	}
-	return r.selector.close()
+	return selector, nil
 }
 
 // shardBucketRange maps hashRange to the shard buckets of layouts. It returns nil when hashRange

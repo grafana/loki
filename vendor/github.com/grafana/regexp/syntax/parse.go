@@ -5,8 +5,10 @@
 package syntax
 
 import (
+	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"unicode"
 	"unicode/utf8"
 )
@@ -588,6 +590,31 @@ func (p *parser) collapse(subs []*Regexp, op Op) *Regexp {
 func (p *parser) factor(sub []*Regexp) []*Regexp {
 	if len(sub) < 2 {
 		return sub
+	}
+
+	// Sort literals, to bring similar strings nearer to each other.
+	if len(sub) > 2 {
+		// Only sort where all subexpressions have a leading string and all have the same case-sensitivity.
+		okToSort := true
+		_, firstFold := p.leadingString(sub[0])
+		for i := range sub {
+			istr, iflags := p.leadingString(sub[i])
+			if istr == nil || iflags != firstFold {
+				okToSort = false
+				break
+			}
+		}
+		if okToSort {
+			// Where one string is a prefix of the other we want to keep the ordering the same,
+			// because earlier choices are preferred. So use stable sort, and only compare up
+			// to the length of the shorter string.
+			slices.SortStableFunc(sub, func(a, b *Regexp) int {
+				lsa, _ := p.leadingString(a)
+				lsb, _ := p.leadingString(b)
+				pref := min(len(lsa), len(lsb))
+				return slices.Compare(lsa[:pref], lsb[:pref])
+			})
+		}
 	}
 
 	// Round 1: Factor out common literal prefixes.
@@ -1639,20 +1666,118 @@ var anyTable = &unicode.RangeTable{
 	R32: []unicode.Range32{{Lo: 1 << 16, Hi: unicode.MaxRune, Stride: 1}},
 }
 
+var asciiTable = &unicode.RangeTable{
+	R16: []unicode.Range16{{Lo: 0, Hi: 0x7F, Stride: 1}},
+}
+
+var asciiFoldTable = &unicode.RangeTable{
+	R16: []unicode.Range16{
+		{Lo: 0, Hi: 0x7F, Stride: 1},
+		{Lo: 0x017F, Hi: 0x017F, Stride: 1}, // Old English long s (ſ), folds to S/s.
+		{Lo: 0x212A, Hi: 0x212A, Stride: 1}, // Kelvin K, folds to K/k.
+	},
+}
+
+// aliases is a lazily constructed copy of unicode.CategoryAliases and unicode.Scripts
+// but with the keys passed through canonicalName, to support inexact matches.
+var aliases struct {
+	once       sync.Once
+	categories map[string]string
+	scripts    map[string]string
+}
+
+// initAliases initializes categoryAliases by canonicalizing unicode.CategoryAliases.
+func initAliases() {
+	aliases.categories = make(map[string]string)
+	aliases.scripts = make(map[string]string)
+	for name, actual := range unicode.CategoryAliases {
+		aliases.categories[canonicalName(name)] = actual
+	}
+	for name := range unicode.Scripts {
+		aliases.scripts[canonicalName(name)] = name
+	}
+}
+
+// canonicalName returns the canonical lookup string for name.
+// The canonical name has a leading uppercase letter and then lowercase letters,
+// and it omits all underscores, spaces, and hyphens.
+// (We could have used all lowercase, but this way most package unicode
+// map keys are already canonical.)
+func canonicalName(name string) string {
+	var b []byte
+	first := true
+	for i := range len(name) {
+		c := name[i]
+		switch {
+		case c == '_' || c == '-' || c == ' ':
+			c = ' '
+		case first:
+			if 'a' <= c && c <= 'z' {
+				c -= 'a' - 'A'
+			}
+			first = false
+		default:
+			if 'A' <= c && c <= 'Z' {
+				c += 'a' - 'A'
+			}
+		}
+		if b == nil {
+			if c == name[i] && c != ' ' {
+				// No changes so far, avoid allocating b.
+				continue
+			}
+			b = make([]byte, i, len(name))
+			copy(b, name[:i])
+		}
+		if c == ' ' {
+			continue
+		}
+		b = append(b, c)
+	}
+	if b == nil {
+		return name
+	}
+	return string(b)
+}
+
 // unicodeTable returns the unicode.RangeTable identified by name
 // and the table of additional fold-equivalent code points.
-func unicodeTable(name string) (*unicode.RangeTable, *unicode.RangeTable) {
-	// Special case: "Any" means any.
-	if name == "Any" {
-		return anyTable, anyTable
+// If sign < 0, the result should be inverted.
+func unicodeTable(name string) (tab, fold *unicode.RangeTable, sign int) {
+	name = canonicalName(name)
+
+	// Special cases: Any, Assigned, and ASCII.
+	// Also LC is the only non-canonical Categories key, so handle it here.
+	switch name {
+	case "Any":
+		return anyTable, anyTable, +1
+	case "Assigned":
+		return unicode.Cn, unicode.Cn, -1 // invert Cn (unassigned).
+	case "Ascii":
+		return asciiTable, asciiFoldTable, +1
+	case "Lc":
+		return unicode.Categories["LC"], unicode.FoldCategory["LC"], +1
 	}
 	if t := unicode.Categories[name]; t != nil {
-		return t, unicode.FoldCategory[name]
+		return t, unicode.FoldCategory[name], +1
 	}
 	if t := unicode.Scripts[name]; t != nil {
-		return t, unicode.FoldScript[name]
+		return t, unicode.FoldScript[name], +1
 	}
-	return nil, nil
+
+	// unicode.CategoryAliases makes liberal use of underscores in its names
+	// (they are defined that way by Unicode), but we want to match ignoring
+	// the underscores, so make our own map with canonical names.
+	aliases.once.Do(initAliases)
+	if actual := aliases.categories[name]; actual != "" {
+		t := unicode.Categories[actual]
+		return t, unicode.FoldCategory[actual], +1
+	}
+	if actual := aliases.scripts[name]; actual != "" {
+		t := unicode.Scripts[actual]
+		return t, unicode.FoldScript[actual], +1
+	}
+	return nil, nil, 0
 }
 
 // parseUnicodeClass parses a leading Unicode character class like \p{Han}
@@ -1700,9 +1825,12 @@ func (p *parser) parseUnicodeClass(s string, r []rune) (out []rune, rest string,
 		name = name[1:]
 	}
 
-	tab, fold := unicodeTable(name)
+	tab, fold, tsign := unicodeTable(name)
 	if tab == nil {
 		return nil, "", &Error{ErrInvalidCharRange, seq}
+	}
+	if tsign < 0 {
+		sign = -sign
 	}
 
 	if p.flags&FoldCase == 0 || fold == nil {
