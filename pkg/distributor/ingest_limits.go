@@ -121,7 +121,7 @@ func (c *ingestLimitsFrontendRingClient) walkInstances(ctx context.Context, inst
 	// retries but the number of attempts.
 	maxRetries := c.maxRetries
 	if maxRetries > 0 {
-		maxRetries += 1
+		maxRetries++
 	}
 	b := backoff.New(ctx, backoff.Config{
 		MinBackoff: time.Millisecond,
