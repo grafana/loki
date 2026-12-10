@@ -297,12 +297,24 @@ func (mb *MergeBuilder) processNextSeries(
 	)
 
 	if nextInBlocks != nil && nextInBlocks.Series.Fingerprint == nextInStore.Fingerprint {
-		// if the series already exists in the block, we only need to add the new chunks
-		chunksToAdd = nextInStore.Chunks.Unless(nextInBlocks.Series.Chunks)
-		chunksCopied += len(nextInStore.Chunks) - len(chunksToAdd)
-		preExistingBlooms = nextInBlocks.Blooms
-		// we also need to carry over existing indexed fields from the series metadata
-		info.indexedFields.Union(nextInBlocks.Series.Fields)
+		if unloadable, ok := nextInBlocks.Blooms.(interface{ HasUnloadableBlooms() bool }); ok && unloadable.HasUnloadableBlooms() {
+			// Some existing blooms are too large to be read back, so they can't be
+			// extended. Re-index every chunk of the series instead. Extending only
+			// the readable blooms would record the previously indexed chunks without
+			// their tokens, and queries would wrongly filter those chunks out.
+			level.Warn(mb.logger).Log(
+				"msg", "existing blooms too large to load, re-indexing all chunks of series",
+				"fingerprint", nextInStore.Fingerprint,
+				"chunks", len(nextInStore.Chunks),
+			)
+		} else {
+			// if the series already exists in the block, we only need to add the new chunks
+			chunksToAdd = nextInStore.Chunks.Unless(nextInBlocks.Series.Chunks)
+			chunksCopied += len(nextInStore.Chunks) - len(chunksToAdd)
+			preExistingBlooms = nextInBlocks.Blooms
+			// we also need to carry over existing indexed fields from the series metadata
+			info.indexedFields.Union(nextInBlocks.Series.Fields)
+		}
 	}
 
 	chunksIndexed += len(chunksToAdd)
