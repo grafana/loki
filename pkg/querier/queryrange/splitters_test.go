@@ -409,10 +409,18 @@ func TestSplitByRange_policy(t *testing.T) {
 		require.Equal(t, splitter.chunkPolicy, got)
 	})
 
-	t.Run("returns the chunk policy for a request that is not an instant request", func(t *testing.T) {
+	t.Run("returns the data-object policy for a range request that prefers data objects", func(t *testing.T) {
 		splitter := NewSplitByRangeMiddleware(log.NewNopLogger(), cfg, testEngineOpts, limits, false, nilShardingMetrics).Wrap(noop).(*splitByRange)
 
-		got := splitter.policy(tenants, &LokiRequest{})
+		got := splitter.policy(tenants, newRangeRequest(`sum(count_over_time({app="a"}[24h]))`, dataObjRoutingNow.Add(-7*time.Hour), dataObjRoutingNow.Add(-6*time.Hour)))
+
+		require.Same(t, splitter.dataObjPolicy, got)
+	})
+
+	t.Run("returns the chunk policy for a request that is neither an instant nor a range request", func(t *testing.T) {
+		splitter := NewSplitByRangeMiddleware(log.NewNopLogger(), cfg, testEngineOpts, limits, false, nilShardingMetrics).Wrap(noop).(*splitByRange)
+
+		got := splitter.policy(tenants, &LokiSeriesRequest{})
 
 		require.Equal(t, splitter.chunkPolicy, got)
 	})
