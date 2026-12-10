@@ -13,6 +13,7 @@ import (
 	"github.com/grafana/loki/v3/pkg/dataobj/uploader"
 	"github.com/grafana/loki/v3/pkg/engine/compactor"
 	"github.com/grafana/loki/v3/pkg/storage/chunk/cache"
+	"github.com/grafana/loki/v3/pkg/storage/chunk/client/hedging"
 )
 
 // DefaultStorageLag is the default of -dataobj.storage-lag.
@@ -32,6 +33,10 @@ type Config struct {
 	// MetadataPrefetcher serves the metadata of log objects from entries that MetadataCache holds in
 	// pieces.
 	MetadataPrefetcher metadata.PrefetcherConfig `yaml:"metadata_prefetcher" category:"experimental"`
+	// ReadHedging hedges the object-storage reads of the querier and the dataobj-metastore-gateway:
+	// a read with no response after ReadHedging.At gets another request, and the first response
+	// wins. It is off when ReadHedging.At is 0.
+	ReadHedging hedging.Config `yaml:"querier_read_hedging" category:"experimental" doc:"description=Experimental. Hedges the object-storage reads of data objects by the querier and the dataobj-metastore-gateway. A read of an object or of a range of an object that has no response headers after the delay gets another request, and the first response wins. A response that stalls in its body is not hedged. Writes, deletes, listings and existence checks are not hedged. Hedging needs an S3, GCS, Azure or Swift backend."`
 	// Compaction is the dataobj-compaction-planner target's configuration.
 	// Disabled by default; setting Compaction.Enabled = true in addition
 	// to the top-level Enabled flag opts the deployment in.
@@ -50,6 +55,9 @@ func (cfg *Config) RegisterFlags(f *flag.FlagSet) {
 	cfg.MetadataCache.RegisterFlagsWithPrefix("dataobj.metadata-cache.", "", f)
 	cfg.MetadataPrefetcher.RegisterFlagsWithPrefix("dataobj.metadata-prefetcher.", f)
 	cfg.Compaction.RegisterFlags(f)
+	// Stalled reads come in bursts, and one query reads many ranges in parallel, so the limit of
+	// hedged requests is higher than the default of the chunk store.
+	cfg.ReadHedging.RegisterFlagsWithPrefixAndDefaults("dataobj.querier.read-", hedging.Config{UpTo: 2, MaxPerSecond: 50}, f)
 	f.StringVar(
 		&cfg.StorageBucketPrefix,
 		"dataobj-storage-bucket-prefix",
