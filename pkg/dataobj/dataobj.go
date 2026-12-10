@@ -103,16 +103,17 @@ type Object struct {
 // do not cache a ToC. Implementations must be safe for concurrent use.
 type MetadataCache interface {
 	// GetOrLoadMetadataRegion returns the metadata region for key. On a miss it calls load, stores the
-	// result, and returns it; concurrent calls for the same key share a single load. A load error is
-	// returned unchanged, or wrapped with %w, so a caller can still match a sentinel in it via errors.Is.
+	// result, and returns it. Concurrent calls for the same key share one call of load. Only the load of
+	// the call that starts the shared work runs. A load error is returned unchanged, or wrapped with %w,
+	// so a caller can still match a sentinel in it via errors.Is.
 	//
 	// The key must uniquely identify the object across whatever scope a single cache instance is shared
 	// over. A bucket-relative path is enough as long as one cache instance serves one bucket. A caller
-	// that shares one instance more broadly, across buckets or tenants whose paths can collide, must fold
-	// that scope into the key.
+	// that shares one instance more broadly, across buckets or tenants whose paths can collide, must add
+	// that scope to the key.
 	//
-	// The returned slice is read-only and may be shared between concurrent callers (a coalesced miss
-	// hands them the same backing array). Callers may retain it but must not mutate it; clone first to
+	// The returned slice is read-only and may be shared between concurrent callers (calls that share a
+	// result get the same backing array). Callers may retain it but must not mutate it; clone first to
 	// modify.
 	GetOrLoadMetadataRegion(ctx context.Context, key string, load func(ctx context.Context) ([]byte, error)) ([]byte, error)
 

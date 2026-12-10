@@ -3,6 +3,7 @@ package config
 import (
 	"flag"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -88,6 +89,20 @@ func TestConfig_Validate(t *testing.T) {
 		cfg.MetadataPrefetcher.Enabled = true
 
 		require.EqualError(t, cfg.Validate(false), "the metadata prefetcher needs the metadata cache: configure dataobj.metadata_cache")
+	})
+
+	t.Run("rejects a metadata cache lookup timeout that is not positive", func(t *testing.T) {
+		cfg := enabledConfig()
+		cfg.MetadataCache.LookupTimeout = 0
+
+		require.EqualError(t, cfg.Validate(false), "the metadata cache lookup timeout must be positive")
+	})
+
+	t.Run("rejects a metadata cache load timeout that is not positive", func(t *testing.T) {
+		cfg := enabledConfig()
+		cfg.MetadataCache.LoadTimeout = -time.Second
+
+		require.EqualError(t, cfg.Validate(false), "the metadata cache load timeout must be positive")
 	})
 
 	t.Run("rejects an invalid config of the metadata prefetcher", func(t *testing.T) {

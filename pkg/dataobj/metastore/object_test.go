@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/go-kit/log"
+	"github.com/grafana/dskit/flagext"
 	dskitmetrics "github.com/grafana/dskit/metrics"
 	"github.com/grafana/dskit/services"
 	"github.com/grafana/dskit/user"
@@ -3414,7 +3415,9 @@ func (g *readGate) open() {
 // backend.
 func newTestMetastoreWithCache(bucket objstore.Bucket) (*ObjectMetastore, cache.MockCache) {
 	memoryCache := cache.NewMockCache()
-	metadataCache := metadata.NewCache(memoryCache, 0, metadata.KindIndexCache, metadata.NewCacheMetrics(nil), nil)
+	var cfg metadata.CacheConfig
+	flagext.DefaultValues(&cfg)
+	metadataCache := metadata.NewCache(memoryCache, cfg, 0, metadata.KindIndexCache, metadata.NewCacheMetrics(nil), nil)
 	return NewObjectMetastore(bucket, Config{}, log.NewNopLogger(), prometheus.NewRegistry(), WithIndexMetadataCache(metadataCache)), memoryCache
 }
 

@@ -1302,8 +1302,24 @@ dataobj:
   # backend is configured. Entries are keyed by object path, so the cache cannot
   # differentiate entries between different buckets and clusters. Multiple
   # installations must not share the same cache backend.
-  # The CLI flags prefix for this block configuration is: dataobj.metadata-cache
-  [metadata_cache: <cache_config>]
+  metadata_cache:
+    # The cache_config block configures the cache backend for a specific Loki
+    # component.
+    # The CLI flags prefix for this block configuration is:
+    # dataobj.metadata-cache
+    [<cache_config>]
+
+    # Experimental: The time limit of a lookup in the cache. When a lookup takes
+    # longer, the querier reads the object from object storage. The timeout of
+    # the cache backend, for example memcached.timeout, applies as well.
+    # CLI flag: -dataobj.metadata-cache.lookup-timeout
+    [lookup_timeout: <duration> | default = 2s]
+
+    # Experimental: The time limit of the read from object storage after a cache
+    # miss, including the write of the result to the cache. Concurrent queries
+    # for one object share the read.
+    # CLI flag: -dataobj.metadata-cache.load-timeout
+    [load_timeout: <duration> | default = 15s]
 
   metadata_prefetcher:
     # Experimental: Serve the metadata of log objects from separate cache items,
