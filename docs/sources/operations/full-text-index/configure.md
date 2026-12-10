@@ -190,7 +190,7 @@ Monitor both index coverage and query effectiveness:
 | `logline_index_store_poll_errors_total` | Failed discovery can leave query components using stale index snapshots. |
 | `logline_query_frontend_dry_run_verified_total{result="false_negative"}` | Investigate any increase before expanding live usage. |
 | `logline_query_frontend_hint_wait_seconds` | Measure time live queries spend waiting for hints, not total query overhead. |
-| `logline_query_frontend_hint_passthrough_total` | Check why lookups did not narrow queries. |
+| `logline_query_frontend_hint_passthrough_total` | Check why lookups did not narrow queries. `caller="limiter"` counts log queries that `max_query_bytes_read` rejected because the lookup did not narrow them. |
 | `logline_query_frontend_hint_skipped_small_query_total` | Check whether the minimum query-size threshold is excluding test queries. |
 
 ## Next steps

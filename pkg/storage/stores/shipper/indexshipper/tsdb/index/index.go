@@ -1697,6 +1697,14 @@ func (r *ByteSliceReader) NewSeriesScan() SeriesScan {
 	return byteSliceSeriesScan{r}
 }
 
+// NewOrderedChunkScan returns a scan that can look ahead at the fingerprint
+// before decoding the current series.
+func (r *ByteSliceReader) NewOrderedChunkScan() (*OrderedChunkScan, error) {
+	return &OrderedChunkScan{
+		readRecord: r.seriesRecord, version: r.version, decoder: r.dec,
+	}, nil
+}
+
 // byteSliceSeriesScan forwards straight to its ByteSliceReader.
 type byteSliceSeriesScan struct{ *ByteSliceReader }
 
@@ -1767,18 +1775,24 @@ func (r *ByteSliceReader) LabelValueFor(id storage.SeriesRef, label string) (str
 // Series reads the series with the given ID and writes its labels and chunks into lbls and chks.
 // If by is non-nil, only the label names it contains are decoded into lbls.
 func (r *ByteSliceReader) Series(id storage.SeriesRef, from int64, through int64, lbls *labels.Labels, chks *[]ChunkMeta, by map[string]struct{}) (uint64, error) {
-	// Series IDs are 16-byte padded and ID is the multiple of 16 of the actual position
-	offset := id * 16
-	d := encoding.DecWrap(tsdb_enc.NewDecbufUvarintAt(r.b, int(offset), castagnoliTable))
-	if d.Err() != nil {
-		return 0, d.Err()
+	content, err := r.seriesRecord(id)
+	if err != nil {
+		return 0, err
 	}
 
-	fprint, err := r.dec.Series(r.version, d.Get(), id, from, through, lbls, chks, by)
+	fprint, err := r.dec.Series(r.version, content, id, from, through, lbls, chks, by)
 	if err != nil {
 		return 0, errors.Wrap(err, "read series")
 	}
 	return fprint, nil
+}
+
+func (r *ByteSliceReader) seriesRecord(id storage.SeriesRef) ([]byte, error) {
+	d := encoding.DecWrap(tsdb_enc.NewDecbufUvarintAt(r.b, seriesOffset(id), castagnoliTable))
+	if err := d.Err(); err != nil {
+		return nil, err
+	}
+	return d.Get(), nil
 }
 
 func (r *ByteSliceReader) ChunkStats(id storage.SeriesRef, from, through int64, lbls *labels.Labels, by map[string]struct{}, filter ChunkFilter) (uint64, ChunkStats, error) {

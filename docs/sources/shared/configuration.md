@@ -1176,6 +1176,24 @@ dataobj:
       # CLI flag: -dataobj-metastore.sections-resolver-cache.resolve-timeout
       [resolve_timeout: <duration> | default = 2m]
 
+    # Experimental: Configures how the metastore resolves the logs sections of
+    # index runs via the dataobj-metastore-gateway.
+    remote_sections_resolver:
+      # Experimental: Resolve the logs sections of the index runs that a data
+      # object query reads via the dataobj-metastore-gateway. The metastore
+      # finds the gateways in the ring that -dataobj.metastore-gateway.ring.*
+      # configures. It does not read an index run itself, so a query fails when
+      # the gateways cannot resolve a run. It has no effect unless
+      # -dataobj.enabled is set.
+      # CLI flag: -dataobj-metastore.remote-sections-resolver.enabled
+      [enabled: <boolean> | default = false]
+
+      # Experimental: Configures the gRPC connections from the metastore to the
+      # dataobj-metastore-gateways.
+      # The CLI flags prefix for this block configuration is:
+      # dataobj-metastore.remote-sections-resolver.grpc
+      [grpc_client_config: <grpc_client>]
+
   # Experimental. Configures the dataobj-metastore-gateway.
   metastore_gateway:
     # Defines the ring of the dataobj-metastore-gateway. The gateways register
@@ -1454,6 +1472,33 @@ dataobj:
       # is an object that no table of contents (ToC) file could reach in two
       # sweeps, at least 23 hours apart.
       # CLI flag: -dataobj.compaction.deletion-sweep.dry-run
+      [dry_run: <boolean> | default = true]
+
+    retention:
+      # Experimental: Run a retention task for each tenant once an hour, five
+      # minutes before the deletion sweep of the tenant. The task deletes the
+      # table of contents (ToC) files of the windows that end at or before now
+      # minus the retention_period limit of the tenant and 24h. It ignores
+      # -compactor.retention-enabled and the retention_stream limit. Only
+      # tenants with the dataobj_retention_enabled limit
+      # (-dataobj-compaction.retention.enable) and the
+      # dataobj_compaction_enabled limit set to true get the task. The task
+      # skips a tenant whose retention_period is below 24h. The deletion sweep,
+      # if enabled, later deletes the objects that no ToC reaches. Requires
+      # dataobj compaction to be enabled.
+      # CLI flag: -dataobj.compaction.retention.enabled
+      [enabled: <boolean> | default = false]
+
+      # Experimental: Maximum number of retention tasks that run at the same
+      # time, across all tenants. Each task lists the table of contents (ToC)
+      # windows and deletes the expired ToC files of the tenant. Must be at
+      # least 1 when the retention task is enabled.
+      # CLI flag: -dataobj.compaction.retention.max-concurrent-tasks
+      [max_concurrent_tasks: <int> | default = 4]
+
+      # Experimental: Log a summary of the expired table of contents (ToC)
+      # files, instead of deleting them. If false, delete them.
+      # CLI flag: -dataobj.compaction.retention.dry-run
       [dry_run: <boolean> | default = true]
 
     worker:
@@ -3650,6 +3695,7 @@ The `grpc_client` block configures the gRPC client used to communicate between a
 - `bloom-build.builder.grpc`
 - `bloom-gateway-client.grpc`
 - `compactor.grpc-client`
+- `dataobj-metastore.remote-sections-resolver.grpc`
 - `frontend.grpc-client-config`
 - `ingest-limits-frontend-client`
 - `ingest-limits-frontend.limits-client`
@@ -4468,6 +4514,11 @@ discover_generic_fields:
 # CLI flag: -querier.max-query-series
 [max_query_series: <int> | default = 500]
 
+# Experimental: Limit the maximum number of intermediate series that a query may
+# hold while it evaluates a metric query. 0 to disable. Not enforced yet.
+# CLI flag: -querier.max-query-intermediate-series
+[max_query_intermediate_series: <int> | default = 0]
+
 # Limit how far back in time series data and metadata can be queried, up until
 # lookback duration ago. This limit is enforced in the query frontend, the
 # querier and the ruler. If the requested time range is outside the allowed
@@ -4839,6 +4890,17 @@ shard_streams:
 # needs -dataobj.compaction.deletion-sweep.enabled.
 # CLI flag: -dataobj-compaction.deletion-sweep.enable
 [dataobj_deletion_sweep_enabled: <boolean> | default = false]
+
+# Experimental. Whether the dataobj retention task runs for the tenant. The task
+# deletes the table of contents (ToC) files of the windows that end at or before
+# now minus -store.retention and 24h. It ignores -compactor.retention-enabled
+# and the retention_stream limit. The task does not run if -store.retention is
+# 0. It skips a -store.retention below 24h. The task deletes the ToCs, or only
+# logs a summary of them if -dataobj.compaction.retention.dry-run is true. The
+# task also needs -dataobj.compaction.retention.enabled and
+# -dataobj-compaction.enable.
+# CLI flag: -dataobj-compaction.retention.enable
+[dataobj_retention_enabled: <boolean> | default = false]
 
 # Experimental. Exclusive upper bound of the uncompressed size of a run that
 # dataobj log compaction writes for the tenant. Log compaction merges runs of a
@@ -7895,6 +7957,7 @@ The TLS configuration. The supported CLI flags `<prefix>` used to reference this
 - `common.storage.ring.etcd`
 - `compactor.grpc-client`
 - `compactor.ring.etcd`
+- `dataobj-metastore.remote-sections-resolver.grpc`
 - `dataobj.metadata-cache.memcached`
 - `dataobj.metastore-gateway.ring.etcd`
 - `distributor.ring.etcd`

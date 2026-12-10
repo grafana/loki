@@ -83,6 +83,7 @@ func TestPlanDispatcherRunAdmitted(t *testing.T) {
 			buildLogMergePlan("acme", time.Time{}, &compactionv2pb.TaskSpec{}),
 			buildIndexFilterPlan("acme", []string{"indexes/source"}, []string{"logs/a"}),
 			buildDeletionSweepPlan("acme", false),
+			buildRetentionPlan("acme", time.Unix(0, 1), false),
 		}
 
 		_, err := d.RunAdmitted(t.Context(), "acme", mixed, nil)
@@ -96,6 +97,7 @@ func TestPlanDispatcherRunAdmitted(t *testing.T) {
 			{"compaction", "log-merge"},
 			{"compaction", "index-filter"},
 			{"compaction", "deletion-sweep"},
+			{"compaction", "retention"},
 		}, actors)
 	})
 

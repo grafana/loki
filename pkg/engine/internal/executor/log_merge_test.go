@@ -1420,6 +1420,22 @@ func TestDoLogObjectMerge(t *testing.T) {
 			require.Equal(t, dataobj.SizeLeveledCompaction{Level: 2}, o.sizeLeveled)
 		}
 	})
+
+	t.Run("records the output level in the file metadata of the index object", func(t *testing.T) {
+		dataBucket, runs := splitSources(t)
+		indexBucket := objstore.NewInMemBucket()
+		c := newSmallObjectExecutorContext(t, indexBucket)
+		c.dataBucket = dataBucket
+
+		arts, err := oneArtifact(t)(c.doLogObjectMerge(ctx, &physical.LogMerge{Tenant: tenant, Runs: runs, OutputLevel: 2}))
+		require.NoError(t, err)
+
+		indexObj, err := dataobj.FromBucket(ctx, indexBucket, arts.Path, 0)
+		require.NoError(t, err)
+		got, ok := indexObj.SizeLeveledCompaction()
+		require.True(t, ok)
+		require.Equal(t, dataobj.SizeLeveledCompaction{Level: 2}, got)
+	})
 }
 
 func TestDropStreamsOutsideRange(t *testing.T) {
