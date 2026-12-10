@@ -438,36 +438,3 @@ func setupWithOverrides(overrides *fakeOverrides) *testContext {
 		reg:        reg,
 	}
 }
-
-func BenchmarkCleanupExpired(b *testing.B) {
-	const (
-		tenants          = 20
-		streamsPerTenant = 10_000
-	)
-
-	rs := &rateStore{
-		rates:         make(map[string]map[uint64]expiringRate, tenants),
-		rateKeepAlive: 10 * time.Minute,
-		metrics:       newRateStoreMetrics(nil),
-	}
-	updated := make(perTenantExpiringRate, tenants)
-	for t := 0; t < tenants; t++ {
-		id := fmt.Sprintf("tenant-%d", t)
-		rs.rates[id] = make(map[uint64]expiringRate, streamsPerTenant)
-		updated[id] = make(map[uint64]expiringRate, streamsPerTenant/2)
-		for s := uint64(0); s < streamsPerTenant; s++ {
-			r := expiringRate{createdAt: time.Now(), rate: 1000, shards: 2, pushes: 3}
-			rs.rates[id][s] = r
-			// Half of the streams were part of the most recent update.
-			if s%2 == 0 {
-				updated[id][s] = r
-			}
-		}
-	}
-
-	b.ReportAllocs()
-	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
-		rs.cleanupExpired(updated)
-	}
-}
