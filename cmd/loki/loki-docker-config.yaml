@@ -10,6 +10,9 @@ common:
     filesystem:
       chunks_directory: /loki/chunks
       rules_directory: /loki/rules
+    object_store:
+      filesystem:
+        dir: /loki/chunks
   replication_factor: 1
   ring:
     kvstore:
@@ -27,6 +30,11 @@ schema_config:
 
 ruler:
   alertmanager_url: http://localhost:9093
+
+ruler_storage:
+  backend: local
+  local:
+    directory: /loki/rules
 
 # By default, Loki will send anonymous, but uniquely-identifiable usage and configuration
 # analytics to Grafana Labs. These statistics are sent to https://stats.grafana.org/
