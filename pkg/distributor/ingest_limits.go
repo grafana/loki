@@ -31,18 +31,24 @@ type ingestLimitsFrontendRingClient struct {
 	pool                *ring_client.Pool
 	shuffleShardEnabled bool
 	shuffleShardSize    int
+
 	// requestTimeout is the amount of time to wait before failing over to another
 	// frontend. If zero then no timeout other than the callers context.
 	requestTimeout time.Duration
+	requests       prometheus.Counter
+	requestsFailed prometheus.Counter
+
 	// maxRetries is the maximum number of other frontends a failed request is
 	// retried against, so a request makes at most maxRetries+1 attempts.
 	// If zero then it retries until all frontends are exhausted.
 	maxRetries int
+	retries    prometheus.Counter
+
 	// shuffle is a [rand.Shuffle] which can be replaced in tests.
 	shuffle func(n int, swap func(i, j int))
 }
 
-func newIngestLimitsFrontendRingClient(ring ring.ReadRing, pool *ring_client.Pool, shuffleShardEnabled bool, shuffleShardSize int, requestTimeout time.Duration, maxRetries int) *ingestLimitsFrontendRingClient {
+func newIngestLimitsFrontendRingClient(ring ring.ReadRing, pool *ring_client.Pool, shuffleShardEnabled bool, shuffleShardSize int, requestTimeout time.Duration, maxRetries int, r prometheus.Registerer) *ingestLimitsFrontendRingClient {
 	return &ingestLimitsFrontendRingClient{
 		ring:                ring,
 		pool:                pool,
@@ -51,6 +57,18 @@ func newIngestLimitsFrontendRingClient(ring ring.ReadRing, pool *ring_client.Poo
 		requestTimeout:      requestTimeout,
 		maxRetries:          maxRetries,
 		shuffle:             rand.Shuffle,
+		requests: promauto.With(r).NewCounter(prometheus.CounterOpts{
+			Name: "loki_distributor_ingest_limits_requests_total",
+			Help: "The total number of requests.",
+		}),
+		requestsFailed: promauto.With(r).NewCounter(prometheus.CounterOpts{
+			Name: "loki_distributor_ingest_limits_requests_failed_total",
+			Help: "The total number of requests that failed.",
+		}),
+		retries: promauto.With(r).NewCounter(prometheus.CounterOpts{
+			Name: "loki_distributor_ingest_limits_retries_total",
+			Help: "The total number of requests retried.",
+		}),
 	}
 }
 
@@ -126,13 +144,12 @@ func (c *ingestLimitsFrontendRingClient) walkInstances(ctx context.Context, inst
 		if c.maxRetries >= 0 && i > c.maxRetries {
 			return fmt.Errorf("max retries exceeded: %d", c.maxRetries)
 		}
-		pc, err := c.pool.GetClientFor(instance.Addr)
-		if err != nil {
-			lastErr = err
-			continue
+		c.requests.Inc()
+		if i > 0 {
+			c.retries.Inc()
 		}
-		client := pc.(proto.IngestLimitsFrontendClient)
-		if err = c.attemptInstance(ctx, client, f); err != nil {
+		if err := c.attemptInstance(ctx, instance, f); err != nil {
+			c.requestsFailed.Inc()
 			lastErr = err
 			continue
 		}
@@ -142,7 +159,12 @@ func (c *ingestLimitsFrontendRingClient) walkInstances(ctx context.Context, inst
 }
 
 // attemptInstance calls f with the client, bounded by requestTimeout.
-func (c *ingestLimitsFrontendRingClient) attemptInstance(ctx context.Context, client proto.IngestLimitsFrontendClient, f func(ctx context.Context, client proto.IngestLimitsFrontendClient) error) error {
+func (c *ingestLimitsFrontendRingClient) attemptInstance(ctx context.Context, instance ring.InstanceDesc, f func(ctx context.Context, client proto.IngestLimitsFrontendClient) error) error {
+	pc, err := c.pool.GetClientFor(instance.Addr)
+	if err != nil {
+		return err
+	}
+	client := pc.(proto.IngestLimitsFrontendClient)
 	if c.requestTimeout > 0 {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, c.requestTimeout)
@@ -206,9 +228,9 @@ type exceedsLimitsBatch struct {
 }
 
 type ingestLimits struct {
-	client         ingestLimitsFrontendClient
-	requests       *prometheus.CounterVec
-	requestsFailed *prometheus.CounterVec
+	client      ingestLimitsFrontendClient
+	calls       *prometheus.CounterVec
+	callsFailed *prometheus.CounterVec
 	// batchingEnabled is true if concurrent calls for the same tenant are sent
 	// as one request. If false, each call sends its own request.
 	batchingEnabled bool
@@ -233,13 +255,13 @@ func newIngestLimits(client ingestLimitsFrontendClient, batchingEnabled bool, ba
 		batchInterval:       batchInterval,
 		batchRequestTimeout: batchRequestTimeout,
 		batches:             make(map[string]*exceedsLimitsBatch),
-		requests: promauto.With(r).NewCounterVec(prometheus.CounterOpts{
-			Name: "loki_distributor_ingest_limits_requests_total",
-			Help: "The total number of requests.",
+		calls: promauto.With(r).NewCounterVec(prometheus.CounterOpts{
+			Name: "loki_distributor_ingest_limits_calls_total",
+			Help: "The total number of calls.",
 		}, []string{"operation"}),
-		requestsFailed: promauto.With(r).NewCounterVec(prometheus.CounterOpts{
-			Name: "loki_distributor_ingest_limits_requests_failed_total",
-			Help: "The total number of requests that failed.",
+		callsFailed: promauto.With(r).NewCounterVec(prometheus.CounterOpts{
+			Name: "loki_distributor_ingest_limits_calls_failed_total",
+			Help: "The total number of calls that failed.",
 		}, []string{"operation"}),
 	}
 }
@@ -308,15 +330,15 @@ func (l *ingestLimits) ExceedsLimits(ctx context.Context, tenant string, streams
 // server. Any streams that could not have their limits checked and returned in
 // the results with the reason "ReasonFailed".
 func (l *ingestLimits) exceedsLimits(ctx context.Context, tenant string, streams []proto.StreamMetadata) ([]*proto.ExceedsLimitsResult, error) {
-	l.requests.WithLabelValues("ExceedsLimits").Inc()
+	l.calls.WithLabelValues("ExceedsLimits").Inc()
 	req, err := newExceedsLimitsRequest(tenant, streams)
 	if err != nil {
-		l.requestsFailed.WithLabelValues("ExceedsLimits").Inc()
+		l.callsFailed.WithLabelValues("ExceedsLimits").Inc()
 		return nil, err
 	}
 	resp, err := l.client.ExceedsLimits(ctx, req)
 	if err != nil {
-		l.requestsFailed.WithLabelValues("ExceedsLimits").Inc()
+		l.callsFailed.WithLabelValues("ExceedsLimits").Inc()
 		return nil, err
 	}
 	return resp.Results, nil
