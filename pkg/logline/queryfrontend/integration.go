@@ -63,6 +63,10 @@ type Deps struct {
 	ResultsCache cache.Config
 	// QueryIngestersWithin is querier.query_ingesters_within.
 	QueryIngestersWithin time.Duration
+	// BuilderConsumerGroup is the consumer group the logline builders commit
+	// to (logline.builder.kafka.consumer_group_name). The ingester cutoff
+	// reads its committed offsets.
+	BuilderConsumerGroup string
 }
 
 type identityMiddleware struct{}
