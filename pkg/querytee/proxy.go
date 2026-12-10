@@ -28,19 +28,21 @@ import (
 
 var errMinBackends = errors.New("at least 1 backend is required")
 
-// PrimaryBackendConfig configures the backend whose response the proxy returns to the client.
+// PrimaryBackendConfig configures the backend whose response the proxy returns to the client by
+// default.
 type PrimaryBackendConfig struct {
 	Hostname string
 }
 
 // RegisterFlags registers the flags of the primary backend.
 func (cfg *PrimaryBackendConfig) RegisterFlags(f *flag.FlagSet) {
-	f.StringVar(&cfg.Hostname, "primary-backend.hostname", "", "The hostname of the primary backend. Required. The proxy always returns its response to the client.")
+	f.StringVar(&cfg.Hostname, "primary-backend.hostname", "", "The hostname of the primary backend. Required. The proxy returns its response to the client by default. For a read on a registered route, -proxy.response-selection-strategy can pick the secondary backend's response instead.")
 }
 
 // SecondaryBackendConfig configures the backend whose responses the proxy compares with the
-// primary backend's responses when -proxy.compare-responses is set. The proxy never returns its
-// responses to the client.
+// primary backend's responses when -proxy.compare-responses is set. The proxy returns its
+// response to the client only for a read, and only when -proxy.response-selection-strategy picks
+// it.
 type SecondaryBackendConfig struct {
 	Hostname          string
 	SelectionStrategy string
@@ -48,12 +50,12 @@ type SecondaryBackendConfig struct {
 
 // RegisterFlags registers the flags of the secondary backend.
 func (cfg *SecondaryBackendConfig) RegisterFlags(f *flag.FlagSet) {
-	f.StringVar(&cfg.Hostname, "secondary-backend.hostname", "", "The hostname of the secondary backend. When -proxy.compare-responses is set, the proxy compares its responses with the primary's. The proxy never returns its responses to the client. Empty means no secondary backend.")
-	f.StringVar(&cfg.SelectionStrategy, "secondary-backend.selection-strategy", selectionStrategyAll, "How the proxy picks the read requests that the secondary backend receives. Supported: "+selectionStrategyAll+" (every request) and "+selectionStrategyDataObj+" (the range and instant queries that the secondary backend reads from data objects).")
+	f.StringVar(&cfg.Hostname, "secondary-backend.hostname", "", "The hostname of the secondary backend. When -proxy.compare-responses is set, the proxy compares its responses with the primary's. The proxy returns its responses to the client only when -proxy.response-selection-strategy picks them. Empty means no secondary backend.")
+	f.StringVar(&cfg.SelectionStrategy, "secondary-backend.selection-strategy", selectionStrategyAll, "How the proxy selects the read requests that the secondary backend receives. Supported: "+selectionStrategyAll+" (every request) and "+selectionStrategyDataObj+" (the range and instant queries that the secondary backend reads from data objects).")
 }
 
-// Validate checks that the selection strategy is a known one, and that a strategy other than the
-// default has a secondary backend.
+// Validate checks that the secondary backend strategy is a known one, and that a strategy other
+// than the default has a secondary backend.
 func (cfg *SecondaryBackendConfig) Validate() error {
 	switch cfg.SelectionStrategy {
 	case selectionStrategyAll:
@@ -67,7 +69,7 @@ func (cfg *SecondaryBackendConfig) Validate() error {
 	return nil
 }
 
-// newSelectionStrategy builds the selection strategy that the config names.
+// newSelectionStrategy builds the secondary backend strategy that the config names.
 func newSelectionStrategy(cfg SecondaryBackendConfig, dataObjCfg DataObjConfig, lokiLimits *LokiLimits) (SelectionStrategy, error) {
 	switch cfg.SelectionStrategy {
 	case selectionStrategyAll:
@@ -104,10 +106,27 @@ type ProxyConfig struct {
 	SkipRecentSamples              time.Duration
 	SkipSamplesBefore              flagext.Time
 	ReportMissingSeries            bool
+	ResponseSelectionStrategy      string
 
 	PrimaryBackend   PrimaryBackendConfig
 	SecondaryBackend SecondaryBackendConfig
 	DataObj          DataObjConfig
+}
+
+// Validate validates the secondary backend config. It also checks that the response selection
+// strategy is a known one, and that a strategy other than primary has a secondary backend.
+func (cfg *ProxyConfig) Validate() error {
+	if err := cfg.SecondaryBackend.Validate(); err != nil {
+		return err
+	}
+
+	if _, err := newResponseSelectionStrategy(cfg.ResponseSelectionStrategy); err != nil {
+		return err
+	}
+	if cfg.ResponseSelectionStrategy != responseStrategyPrimary && cfg.SecondaryBackend.Hostname == "" {
+		return fmt.Errorf("-proxy.response-selection-strategy=%s needs -secondary-backend.hostname", cfg.ResponseSelectionStrategy)
+	}
+	return nil
 }
 
 // backendRole returns the role of the backend at the given index of the backend list. It returns
@@ -142,13 +161,14 @@ func (cfg *ProxyConfig) backendRole(name string, idx int) (BackendRole, error) {
 
 func (cfg *ProxyConfig) RegisterFlags(f *flag.FlagSet) {
 	f.IntVar(&cfg.ServerServicePort, "server.service-port", 80, "The port where the query-tee service listens to.")
-	f.StringVar(&cfg.BackendEndpoints, "backend.endpoints", "", "Comma separated list of backend endpoints. The proxy sends every write to every backend. It sends every read to every backend, except that the secondary backend receives only the reads that its selection strategy picks.")
+	f.StringVar(&cfg.BackendEndpoints, "backend.endpoints", "", "Comma separated list of backend endpoints. The proxy sends every write to every backend. It sends every read to every backend, except that the secondary backend receives only the reads that the secondary backend strategy selects.")
 
 	cfg.PrimaryBackend.RegisterFlags(f)
 	cfg.SecondaryBackend.RegisterFlags(f)
 	cfg.DataObj.RegisterFlags(f)
 
 	f.DurationVar(&cfg.BackendReadTimeout, "backend.read-timeout", 90*time.Second, "The timeout when reading the response from a backend.")
+	f.StringVar(&cfg.ResponseSelectionStrategy, "proxy.response-selection-strategy", responseStrategyPrimary, "The strategy that picks the backend whose response the proxy returns for a read request. Supported: "+strings.Join(responseStrategies, ", ")+".")
 	f.BoolVar(&cfg.CompareResponses, "proxy.compare-responses", false, "Compare the responses of the secondary backend with the responses of the primary backend on supported routes. Requires a secondary backend.")
 	f.BoolVar(&cfg.ReportMissingSeries, "proxy.compare-report-missing-series", false, "Report, in the loki_querytee_missing_metrics_series metric, how many series of the primary backend's vector response the secondary backend's response lacks. Requires -proxy.compare-responses.")
 	f.Float64Var(&cfg.ValueComparisonTolerance, "proxy.value-comparison-tolerance", 0.000001, "The tolerance to apply when comparing floating point values in the responses. 0 to disable tolerance and require exact match (not recommended).")
@@ -173,6 +193,7 @@ type Proxy struct {
 	readRoutes               []Route
 	writeRoutes              []Route
 	secondaryBackendStrategy SelectionStrategy
+	responseStrategy         ResponseSelectionStrategy
 
 	// The HTTP server used to run the proxy service.
 	srv         *http.Server
@@ -194,7 +215,12 @@ func NewProxy(
 	registerer prometheus.Registerer,
 	lokiLimits *LokiLimits,
 ) (*Proxy, error) {
-	if err := cfg.SecondaryBackend.Validate(); err != nil {
+	if err := cfg.Validate(); err != nil {
+		return nil, err
+	}
+
+	responseStrategy, err := newResponseSelectionStrategy(cfg.ResponseSelectionStrategy)
+	if err != nil {
 		return nil, err
 	}
 
@@ -203,11 +229,12 @@ func NewProxy(
 	}
 
 	p := &Proxy{
-		cfg:         cfg,
-		logger:      logger,
-		metrics:     NewProxyMetrics(registerer),
-		readRoutes:  readRoutes,
-		writeRoutes: writeRoutes,
+		cfg:              cfg,
+		logger:           logger,
+		metrics:          NewProxyMetrics(registerer),
+		readRoutes:       readRoutes,
+		writeRoutes:      writeRoutes,
+		responseStrategy: responseStrategy,
 	}
 
 	// Parse the backend endpoints (comma separated).
@@ -307,12 +334,13 @@ func (p *Proxy) Start() error {
 		endpoint := NewProxyEndpoint(p.backends, route.RouteName, p.metrics, p.logger)
 
 		routeHandlerFactory := NewHandlerFactory(HandlerFactoryConfig{
-			Backends:                 p.backends,
-			Codec:                    queryrange.DefaultCodec,
-			Logger:                   p.logger,
-			Metrics:                  p.metrics,
-			ReportMissingSeries:      p.cfg.ReportMissingSeries,
-			SecondaryBackendStrategy: p.secondaryBackendStrategy,
+			Backends:                  p.backends,
+			Codec:                     queryrange.DefaultCodec,
+			Logger:                    p.logger,
+			Metrics:                   p.metrics,
+			ReportMissingSeries:       p.cfg.ReportMissingSeries,
+			SecondaryBackendStrategy:  p.secondaryBackendStrategy,
+			ResponseSelectionStrategy: p.responseStrategy,
 		})
 		endpoint.WithQueryHandler(routeHandlerFactory.CreateHandler(route.RouteName, comp))
 		level.Info(p.logger).Log(

@@ -117,6 +117,9 @@ func categoriesContain(categories []LabelCategory, category LabelCategory) bool 
 
 // BaseLabelsBuilder is a label builder used by pipeline and stages.
 // Only one base builder is used and it contains cache for each LabelsBuilders.
+//
+// A BaseLabelsBuilder and the LabelsBuilders created from it share the result cache and the hasher.
+// They are not safe for concurrent use.
 type BaseLabelsBuilder struct {
 	del []string
 	add [numValidCategories][]labels.Label
@@ -135,7 +138,7 @@ type BaseLabelsBuilder struct {
 	jsonPaths                    map[string][]string // Maps label names to their original JSON paths
 
 	resultCache map[uint64]LabelsResult
-	*hasher
+	hasher
 }
 
 // LabelsBuilder is the same as labels.Builder but tailored for this package.

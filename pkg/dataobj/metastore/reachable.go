@@ -96,11 +96,15 @@ func ListTableOfContentsWindows(ctx context.Context, bucket objstore.BucketReade
 // maxOpenFiles limits the index objects that ReachableObjects opens at the
 // same time. It must be at least 1.
 //
+// If progressFn is not nil, ReachableObjects calls it every
+// reachabilityProgressInterval with the number of reachable paths found so
+// far. It calls progressFn from another goroutine.
+//
 // The result is not a consistent snapshot. ReachableObjects reads each ToC at
 // a different time, and index builders and compaction change the ToCs during
 // the call. An object can become reachable or unreachable during or after the
 // call.
-func ReachableObjects(ctx context.Context, bucket objstore.Bucket, tenantID string, maxOpenFiles int) ([]string, ReachabilityStats, error) {
+func ReachableObjects(ctx context.Context, bucket objstore.Bucket, tenantID string, maxOpenFiles int, progressFn func(int)) ([]string, ReachabilityStats, error) {
 	if tenantID == "" {
 		return nil, ReachabilityStats{}, errors.New("tenant must not be empty")
 	}
@@ -121,6 +125,7 @@ func ReachableObjects(ctx context.Context, bucket objstore.Bucket, tenantID stri
 		indexBucket: indexBucket,
 		tenant:      tenantID,
 		reachable:   make(map[string]struct{}),
+		progressFn:  progressFn,
 	}
 	return walk.run(ctx, windows, maxOpenFiles)
 }
@@ -147,6 +152,7 @@ var legacyPointersSectionType = dataobj.SectionType{
 type reachabilityWalk struct {
 	indexBucket objstore.BucketReader
 	tenant      string
+	progressFn  func(int)
 
 	reachableMu sync.Mutex
 
@@ -160,6 +166,10 @@ type reachabilityWalk struct {
 // it points to. It opens each index object once, and at most maxOpenFiles of
 // them at the same time. It returns the sorted reachable paths and the stats.
 func (w *reachabilityWalk) run(ctx context.Context, windows []time.Time, maxOpenFiles int) ([]string, ReachabilityStats, error) {
+	progressCtx, progressCancel := context.WithCancel(ctx)
+	defer progressCancel()
+	go w.monitor(progressCtx)
+
 	g, gctx := errgroup.WithContext(ctx)
 	g.SetLimit(maxOpenFiles)
 	opened := make(map[string]struct{})
@@ -193,6 +203,27 @@ func (w *reachabilityWalk) run(ctx context.Context, windows []time.Time, maxOpen
 	}
 	slices.Sort(paths)
 	return paths, w.stats, nil
+}
+
+// reachabilityProgressInterval is the time between two calls of the progress
+// function of ReachableObjects.
+const reachabilityProgressInterval = 10 * time.Second
+
+func (w *reachabilityWalk) monitor(ctx context.Context) {
+	if w.progressFn == nil {
+		return
+	}
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(reachabilityProgressInterval):
+			w.reachableMu.Lock()
+			discovered := len(w.reachable)
+			w.reachableMu.Unlock()
+			w.progressFn(discovered)
+		}
+	}
 }
 
 // add stores p in the reachable set. checkObjectPath must accept p.
@@ -339,7 +370,7 @@ func (w *reachabilityWalk) addStatsObjectPaths(ctx context.Context, section *dat
 		// run that holds no stats rows. It references no log objects.
 		return nil
 	}
-	reader := stats.NewReader(stats.ReaderOptions{Columns: []*stats.Column{column}})
+	reader := stats.NewReader(stats.ReaderOptions{ProjectedColumns: []*stats.Column{column}})
 	defer util.CloseAndHandleError(reader, &err)
 	if err := reader.Open(ctx); err != nil {
 		return err

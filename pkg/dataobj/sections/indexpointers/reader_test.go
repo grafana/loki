@@ -7,11 +7,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/apache/arrow-go/v18/arrow"
-	"github.com/apache/arrow-go/v18/arrow/scalar"
 	"github.com/stretchr/testify/require"
 
 	"github.com/grafana/loki/v3/pkg/dataobj"
+	"github.com/grafana/loki/v3/pkg/dataobj/internal/dataset"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/indexpointers"
 	"github.com/grafana/loki/v3/pkg/memory"
 )
@@ -62,7 +61,7 @@ func TestReaderWithoutPredicate(t *testing.T) {
 		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			r := indexpointers.NewReader(indexpointers.ReaderOptions{Columns: tt.columns})
+			r := indexpointers.NewReader(indexpointers.ReaderOptions{ProjectedColumns: tt.columns})
 			t.Cleanup(func() { require.NoError(t, r.Close()) })
 
 			require.Equal(t, tt.expected, readPointers(t, r))
@@ -73,16 +72,14 @@ func TestReaderWithoutPredicate(t *testing.T) {
 // TestReaderWithTimestampPredicates tests reading with timestamp predicates.
 func TestReaderWithTimestampPredicates(t *testing.T) {
 	var (
-		t10  = unixTime(10)
-		t20  = unixTime(20)
-		t25  = unixTime(25)
-		t25s = scalar.NewTimestampScalar(arrow.Timestamp(t25.UnixNano()), &arrow.TimestampType{Unit: arrow.Nanosecond})
-		t30  = unixTime(30)
-		t40  = unixTime(40)
-		t50  = unixTime(50)
-		t55  = unixTime(55)
-		t55s = scalar.NewTimestampScalar(arrow.Timestamp(t55.UnixNano()), &arrow.TimestampType{Unit: arrow.Nanosecond})
-		t60  = unixTime(60)
+		t10 = unixTime(10)
+		t20 = unixTime(20)
+		t25 = unixTime(25)
+		t30 = unixTime(30)
+		t40 = unixTime(40)
+		t50 = unixTime(50)
+		t55 = unixTime(55)
+		t60 = unixTime(60)
 	)
 	sec := buildSection(t, []indexpointers.IndexPointer{
 		{Path: "path1", StartTs: t10, EndTs: t20},
@@ -97,9 +94,9 @@ func TestReaderWithTimestampPredicates(t *testing.T) {
 	)
 
 	r := indexpointers.NewReader(indexpointers.ReaderOptions{
-		Columns: []*indexpointers.Column{pathCol, minTimestampCol, maxTimestampCol},
+		ProjectedColumns: []*indexpointers.Column{pathCol, minTimestampCol, maxTimestampCol},
 		Predicates: []indexpointers.Predicate{
-			indexpointers.WhereTimeRangeOverlapsWith(minTimestampCol, maxTimestampCol, t25s, t55s),
+			indexpointers.WhereTimeRangeOverlapsWith(minTimestampCol, maxTimestampCol, t25, t55),
 		},
 	})
 	t.Cleanup(func() { require.NoError(t, r.Close()) })
@@ -116,7 +113,7 @@ func TestReader_ReadRecordBatch(t *testing.T) {
 		sec := buildSection(t, []indexpointers.IndexPointer{
 			{Path: "path1", StartTs: unixTime(10), EndTs: unixTime(20)},
 		})
-		r := indexpointers.NewReader(indexpointers.ReaderOptions{Columns: sec.Columns()})
+		r := indexpointers.NewReader(indexpointers.ReaderOptions{ProjectedColumns: sec.Columns()})
 
 		batch, err := r.ReadRecordBatch(t.Context(), newAllocator(t), 128)
 		require.Nil(t, batch)
@@ -127,7 +124,7 @@ func TestReader_ReadRecordBatch(t *testing.T) {
 		sec := buildSection(t, []indexpointers.IndexPointer{
 			{Path: "path1", StartTs: unixTime(10), EndTs: unixTime(20)},
 		})
-		r := indexpointers.NewReader(indexpointers.ReaderOptions{Columns: sec.Columns()})
+		r := indexpointers.NewReader(indexpointers.ReaderOptions{ProjectedColumns: sec.Columns()})
 		require.NoError(t, r.Open(t.Context()))
 		t.Cleanup(func() { require.NoError(t, r.Close()) })
 
@@ -143,7 +140,7 @@ func TestReader_ReadRecordBatch(t *testing.T) {
 		sec := buildSection(t, []indexpointers.IndexPointer{
 			{Path: "path1", StartTs: unixTime(10), EndTs: unixTime(20)},
 		})
-		r := indexpointers.NewReader(indexpointers.ReaderOptions{Columns: sec.Columns()})
+		r := indexpointers.NewReader(indexpointers.ReaderOptions{ProjectedColumns: sec.Columns()})
 		require.NoError(t, r.Open(t.Context()))
 		t.Cleanup(func() { require.NoError(t, r.Close()) })
 
@@ -162,7 +159,7 @@ func TestReader_ReadRecordBatch(t *testing.T) {
 			pointers[i] = indexpointers.IndexPointer{Path: fmt.Sprintf("path%d", i), StartTs: unixTime(int64(20 * i)), EndTs: unixTime(int64(20*i + 10))}
 		}
 		sec := buildSection(t, pointers)
-		r := indexpointers.NewReader(indexpointers.ReaderOptions{Columns: sec.Columns()})
+		r := indexpointers.NewReader(indexpointers.ReaderOptions{ProjectedColumns: sec.Columns()})
 		require.NoError(t, r.Open(t.Context()))
 		t.Cleanup(func() { require.NoError(t, r.Close()) })
 
@@ -195,12 +192,13 @@ func TestReader_ReadRecordBatch(t *testing.T) {
 		pathCol := sec.Columns()[0]
 
 		r := indexpointers.NewReader(indexpointers.ReaderOptions{
-			Columns: []*indexpointers.Column{pathCol},
+			ProjectedColumns: []*indexpointers.Column{pathCol},
 			Predicates: []indexpointers.Predicate{
 				indexpointers.FuncPredicate{
 					Column: pathCol,
-					Keep: func(_ *indexpointers.Column, value scalar.Scalar) bool {
-						return scalar.Equals(value, scalar.NewStringScalar("path2")) || scalar.Equals(value, scalar.NewStringScalar("path6"))
+					Keep: func(_ *indexpointers.Column, value dataset.Value) bool {
+						path := string(value.Binary())
+						return path == "path2" || path == "path6"
 					},
 				},
 			},
@@ -227,7 +225,7 @@ func TestReader_ReadRecordBatch(t *testing.T) {
 		sec := buildSection(t, []indexpointers.IndexPointer{
 			{Path: "path1", StartTs: unixTime(10), EndTs: unixTime(20)},
 		})
-		r := indexpointers.NewReader(indexpointers.ReaderOptions{Columns: sec.Columns()})
+		r := indexpointers.NewReader(indexpointers.ReaderOptions{ProjectedColumns: sec.Columns()})
 		require.NoError(t, r.Open(t.Context()))
 		t.Cleanup(func() { require.NoError(t, r.Close()) })
 
@@ -255,12 +253,12 @@ func TestReader_Reset(t *testing.T) {
 			{Path: "second1", StartTs: unixTime(50), EndTs: unixTime(60)},
 		})
 
-		r := indexpointers.NewReader(indexpointers.ReaderOptions{Columns: first.Columns()[:1]})
+		r := indexpointers.NewReader(indexpointers.ReaderOptions{ProjectedColumns: first.Columns()[:1]})
 		t.Cleanup(func() { require.NoError(t, r.Close()) })
 
 		require.Equal(t, []indexpointers.IndexPointer{{Path: "first1"}, {Path: "first2"}}, readPointers(t, r))
 
-		r.Reset(indexpointers.ReaderOptions{Columns: second.Columns()[:1]})
+		r.Reset(indexpointers.ReaderOptions{ProjectedColumns: second.Columns()[:1]})
 		require.Equal(t, []indexpointers.IndexPointer{{Path: "second1"}}, readPointers(t, r))
 	})
 
@@ -270,7 +268,7 @@ func TestReader_Reset(t *testing.T) {
 		})
 		columns := []*indexpointers.Column{sec.Columns()[1], sec.Columns()[2]}
 
-		r := indexpointers.NewReader(indexpointers.ReaderOptions{Columns: columns})
+		r := indexpointers.NewReader(indexpointers.ReaderOptions{ProjectedColumns: columns})
 		require.NoError(t, r.Open(t.Context()))
 		t.Cleanup(func() { require.NoError(t, r.Close()) })
 		columns[0], columns[1] = columns[1], columns[0]

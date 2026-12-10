@@ -14,6 +14,21 @@ import (
 	"github.com/grafana/loki/v3/pkg/logproto"
 )
 
+// expiredLineBuffer is how much older than the retention period of its tenant
+// a line can be before Append drops it.
+//
+// A line past retention is a candidate for removal as soon as it is stored,
+// so the builder does not ingest it. The cutoff uses the wall clock, so a line
+// ages while it waits in Kafka. The buffer keeps a line that was within
+// retention when it reached Kafka, while the builder lags less than the
+// buffer behind Kafka.
+//
+// Append uses the default retention period of the tenant and ignores
+// per-stream retention. The builder applies it only if the compactor has
+// retention enabled. So Append drops a line of a stream with a longer
+// retention once the line passes the default period.
+const expiredLineBuffer = time.Hour
+
 type builderFactory interface {
 	NewBuilder(tenant string) (*logsobj.Builder, error)
 }
@@ -27,6 +42,13 @@ type MultiObjectBuilder struct {
 	maxBufferedBytes int
 	watermarks       *watermarkCache
 	overrides        TenantOverrides
+	// cutoffByTenant holds the retention cutoff of each tenant that Append saw
+	// after the last Reset. Append computes it for the first record of the
+	// tenant, so the cutoff does not move while the builders of the tenant
+	// fill. The zero time means that the tenant has no retention.
+	cutoffByTenant map[string]time.Time
+	// now returns the wall clock time.
+	now func() time.Time
 }
 
 // tocKey identifies one ToC: the ToC of a tenant and a time window. The ToC
@@ -58,15 +80,44 @@ type tocScopedBuilders struct {
 	inTime, late     logsBuilder
 }
 
+// A class says whether a builder holds in-time lines or late lines.
+type class int
+
+const (
+	classInTime class = iota
+	classLate
+	// numClasses is the number of classes. It is not a class.
+	numClasses
+)
+
+// String returns the label value of the class in the metrics.
+func (c class) String() string {
+	switch c {
+	case classInTime:
+		return "in_time"
+	case classLate:
+		return "late"
+	default:
+		return fmt.Sprintf("class(%d)", int(c))
+	}
+}
+
+// classedBuilder lets a flush loop over the builders of a ToC and still know
+// the class of each one.
+type classedBuilder struct {
+	logsBuilder
+	cls class
+}
+
 // all returns the builders that exist, in-time first. It allocates, so the
 // append path does not call it.
-func (t *tocScopedBuilders) all() []logsBuilder {
-	var result []logsBuilder
+func (t *tocScopedBuilders) all() []classedBuilder {
+	var result []classedBuilder
 	if t.inTime != nil {
-		result = append(result, t.inTime)
+		result = append(result, classedBuilder{logsBuilder: t.inTime, cls: classInTime})
 	}
 	if t.late != nil {
-		result = append(result, t.late)
+		result = append(result, classedBuilder{logsBuilder: t.late, cls: classLate})
 	}
 	return result
 }
@@ -88,27 +139,35 @@ func (t *tocScopedBuilders) estimatedSize() int {
 // cover.
 //
 // The group puts a line in a separate builder if its record reached Kafka more
-// than the late threshold of the tenant after the line timestamp. It reads the
-// threshold for each record, so the threshold can change at runtime.
+// than the late threshold of the tenant after the line timestamp. It drops a
+// line older than the retention period of the tenant plus expiredLineBuffer,
+// unless the period is 0 or less. It reads the late threshold for each
+// record. It computes the retention cutoff once for each tenant between two
+// calls to Reset, so the cutoff does not move in the middle of an object.
 func NewMultiObjectBuilder(builderFactory builderFactory, maxBufferedBytes int, watermarks *watermarkCache, overrides TenantOverrides) *MultiObjectBuilder {
 	return &MultiObjectBuilder{
 		watermarks:       watermarks,
 		buildersByToc:    make(map[tocKey]*tocScopedBuilders),
+		cutoffByTenant:   make(map[string]time.Time),
 		builderFactory:   builderFactory,
 		maxBufferedBytes: maxBufferedBytes,
 		overrides:        overrides,
+		now:              time.Now,
 	}
 }
 
 var _ multiBuilder = (*MultiObjectBuilder)(nil)
 
-// AppendResult counts what Append did with the ToCs of a record.
+// AppendResult counts what Append did with a record.
 type AppendResult struct {
 	// Appended is the number of builders that received lines.
 	Appended int
 	// Dropped is the number of ToCs whose watermark already covers the offset of
 	// the record. A ToC counts once, whatever its number of builders.
 	Dropped int
+	// Expired is the number of lines that Append dropped because they are
+	// older than the retention period of the tenant plus expiredLineBuffer.
+	Expired int
 }
 
 // splitStreams holds the in-time and the late lines of a stream.
@@ -141,8 +200,14 @@ func (m *MultiObjectBuilder) Append(ctx context.Context, tenant string, stream l
 	// clock. The split then does not depend on how far the builder lags behind
 	// Kafka.
 	threshold := m.overrides.DataObjLateLogsThreshold(tenant)
+
+	cutoff := m.retentionCutoff(tenant)
 	streamsByToc := make(map[tocKey]splitStreams, 1)
 	for _, e := range stream.Entries {
+		if !cutoff.IsZero() && e.Timestamp.Before(cutoff) {
+			res.Expired++
+			continue
+		}
 		toc := tocKey{tenant: tenant, window: e.Timestamp.UTC().Truncate(metastore.MetastoreWindowSize)}
 		streams, ok := streamsByToc[toc]
 		if !ok {
@@ -197,6 +262,25 @@ func (m *MultiObjectBuilder) Append(ctx context.Context, tenant string, stream l
 	return res, nil
 }
 
+// retentionCutoff returns the time before which Append drops the lines of
+// tenant, until the next Reset. It returns the zero time if the tenant has no
+// retention.
+//
+// The cutoff is the wall clock time minus the retention period of the tenant
+// and expiredLineBuffer. Unlike the late split, it uses the wall clock. The
+// two calls to Add stop a period near the maximum duration from overflowing
+// into a future cutoff.
+func (m *MultiObjectBuilder) retentionCutoff(tenant string) time.Time {
+	cutoff, ok := m.cutoffByTenant[tenant]
+	if !ok {
+		if period := m.overrides.RetentionPeriod(tenant); period > 0 {
+			cutoff = m.now().Add(-period).Add(-expiredLineBuffer)
+		}
+		m.cutoffByTenant[tenant] = cutoff
+	}
+	return cutoff
+}
+
 func (m *MultiObjectBuilder) appendTo(builder *logsBuilder, kind string, toc tocKey, stream logproto.Stream, recTime time.Time, offset int64) (bool, error) {
 	if len(stream.Entries) == 0 {
 		return false, nil
@@ -226,6 +310,12 @@ func (m *MultiObjectBuilder) IsFull() bool {
 	return m.GetEstimatedSize() > m.maxBufferedBytes
 }
 
+// IsEmpty reports whether no builder holds a record. A builder enters the map
+// only after an append succeeded, so the check does not sum the sizes.
+func (m *MultiObjectBuilder) IsEmpty() bool {
+	return len(m.buildersByToc) == 0
+}
+
 func (m *MultiObjectBuilder) GetEstimatedSize() int {
 	size := 0
 	for _, t := range m.buildersByToc {
@@ -234,7 +324,8 @@ func (m *MultiObjectBuilder) GetEstimatedSize() int {
 	return size
 }
 
-// Reset drops the builders after their flush was handed off.
+// Reset drops the builders after their flush was handed off. The next record
+// of each tenant computes its retention cutoff again.
 //
 // The flush raises the ToC watermark of each ToC to flushOffset (inclusive).
 // Reset stores flushOffset in the watermark cache, so the next record of a ToC
@@ -250,6 +341,7 @@ func (m *MultiObjectBuilder) Reset(flushOffset int64) {
 		m.watermarks.set(toc, flushOffset)
 	}
 	clear(m.buildersByToc)
+	clear(m.cutoffByTenant)
 }
 
 // getBuilders returns the builders of all ToCs, sorted by tenant and then by

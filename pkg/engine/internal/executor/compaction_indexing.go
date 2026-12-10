@@ -28,6 +28,12 @@ func (c *Context) uploadAndIndexObject(
 	return size, nil
 }
 
+// compactedIndex is the compaction that the index merge and the index filter
+// write into their output when no source index object records a level. That is
+// the case for the indexes that an older compactor wrote. The value is level 1,
+// the lowest level that the compactor writes.
+var compactedIndex = dataobj.SizeLeveledCompaction{Level: 1}
+
 // flushAndUploadIndex flushes calc, uploads the index to the content-addressed
 // compacted index path of tenant, and releases the flushed object. It returns
 // the artifact of the index. The artifact has no posting key bounds, because

@@ -216,6 +216,7 @@ func (s *symbolizer) Lookup(syms symbols, buf *labels.ScratchBuilder) (labels.La
 		buf.Add(name, s.lookup(symbol.Value))
 	}
 
+	buf.Sort()
 	return buf.Labels(), nil
 }
 

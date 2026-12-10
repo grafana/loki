@@ -34,8 +34,7 @@ type Metadata struct {
 	// A list of types used by sections. The zero index is reserved for an
 	// invalid type.
 	Types []*SectionType `protobuf:"bytes,3,rep,name=types,proto3" json:"types,omitempty"`
-	// Absent on objects that the compactor did not place, such as index
-	// objects.
+	// Absent on objects that an older version wrote.
 	Compaction *CompactionInfo `protobuf:"bytes,5,opt,name=compaction,proto3" json:"compaction,omitempty"`
 }
 
@@ -146,8 +145,11 @@ func (m *CompactionInfo) GetSizeLeveled() *SizeLeveledCompaction {
 }
 
 type SizeLeveledCompaction struct {
-	// Level 1 holds compacted runs below the base of the strategy. Level 0 means
-	// uncompacted, so the compactor never writes it.
+	// Level 1 holds compacted runs below the base of the strategy.
+	//
+	//   - Uncompacted log and index objects have level 0.
+	//   - Compacted log and index objects have a level above 0.
+	//   - Table of contents objects always have level 0.
 	//
 	// The planner computes level from the base and ratio of the strategy at plan
 	// time. A later planner can compute a different level for the same run.

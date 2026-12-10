@@ -10,7 +10,6 @@ import (
 	"github.com/thanos-io/objstore"
 
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/indexpointers"
-	"github.com/grafana/loki/v3/pkg/dataobj/sections/streams"
 )
 
 func TestGroupIndexRuns(t *testing.T) {
@@ -82,23 +81,6 @@ func TestIndexRun_CheckLength(t *testing.T) {
 
 	t.Run("returns a corrupt index error when a later index object records another size than the first", func(t *testing.T) {
 		require.ErrorIs(t, run(2, 3).checkLength(), errCorruptIndex)
-	})
-}
-
-func TestLayoutGroup_CountRuns(t *testing.T) {
-	group := newLayoutGroup(streams.Layout{}, false)
-	group.add(indexRunRead{run: indexRun{entries: []indexpointers.IndexPointer{{Path: "run/a", RunID: 1}, {Path: "run/b", RunID: 1}}}})
-	group.add(indexRunRead{run: runOfPath("plain")})
-
-	t.Run("counts the index objects of one run as one run", func(t *testing.T) {
-		got, err := group.countRuns([]string{"run/a", "run/b", "plain"})
-		require.NoError(t, err)
-		require.Equal(t, 2, got)
-	})
-
-	t.Run("returns an error for an index object outside the group", func(t *testing.T) {
-		_, err := group.countRuns([]string{"unknown"})
-		require.Error(t, err)
 	})
 }
 

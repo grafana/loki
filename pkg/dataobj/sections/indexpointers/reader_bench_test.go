@@ -49,7 +49,7 @@ func benchmarkReaderRead(b *testing.B, params readerBenchParams) {
 	columns := sec.Columns()
 
 	opts := indexpointers.ReaderOptions{
-		Columns: columns,
+		ProjectedColumns: columns,
 	}
 
 	reader := indexpointers.NewReader(opts)

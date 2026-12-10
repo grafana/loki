@@ -46,8 +46,9 @@ type flusher interface {
 	// Flush builds, sorts and uploads the builder's data object. On success the
 	// caller owns the returned [io.Closer] and must close it once it is done
 	// reading the object; reads of the object fail after that. If an error is
-	// returned the closer is always nil.
-	Flush(ctx context.Context, builder logsBuilder, reason string) (*dataobj.Object, io.Closer, string, error)
+	// returned the closer is always nil. cls is the class of the lines that the
+	// builder holds.
+	Flush(ctx context.Context, builder logsBuilder, cls class, reason string) (*dataobj.Object, io.Closer, string, error)
 }
 
 // A flushCommitterImpl manages the flushing of data objects and commits.
@@ -208,7 +209,7 @@ func (c *flushCommitterImpl) flushAll(ctx context.Context, scopedBuilders []*toc
 func (c *flushCommitterImpl) flushLogsIndexAndTOC(ctx context.Context, sb *tocScopedBuilders, reason string, offset int64) error {
 	var entries []metastore.TableOfContentsEntry
 	for _, b := range sb.all() {
-		entry, err := c.flushLogsAndIndex(ctx, b, reason)
+		entry, err := c.flushLogsAndIndex(ctx, b.logsBuilder, b.cls, reason)
 		if err != nil {
 			return fmt.Errorf("ToC %s: %w", sb.toc, err)
 		}
@@ -225,8 +226,8 @@ func (c *flushCommitterImpl) flushLogsIndexAndTOC(ctx context.Context, sb *tocSc
 
 // flushLogsAndIndex uploads and indexes the object of one builder. It returns
 // the ToC entry of the index. It releases the object before it returns.
-func (c *flushCommitterImpl) flushLogsAndIndex(ctx context.Context, b logsBuilder, reason string) (metastore.TableOfContentsEntry, error) {
-	obj, objCloser, objPath, err := c.flusher.Flush(ctx, b, reason)
+func (c *flushCommitterImpl) flushLogsAndIndex(ctx context.Context, b logsBuilder, cls class, reason string) (metastore.TableOfContentsEntry, error) {
+	obj, objCloser, objPath, err := c.flusher.Flush(ctx, b, cls, reason)
 	if err != nil {
 		return metastore.TableOfContentsEntry{}, fmt.Errorf("failed to flush data object: %w", err)
 	}

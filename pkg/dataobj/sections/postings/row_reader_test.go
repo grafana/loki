@@ -6,11 +6,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/apache/arrow-go/v18/arrow/scalar"
 	"github.com/prometheus/prometheus/model/labels"
 	"github.com/stretchr/testify/require"
 
 	"github.com/grafana/loki/v3/pkg/dataobj"
+	"github.com/grafana/loki/v3/pkg/dataobj/internal/dataset"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/postings"
 )
 
@@ -29,8 +29,8 @@ var columnNames = []string{"a", "env", "service_name"}
 func newRowReader(ctx context.Context, t *testing.T, sec *postings.Section, predicates []postings.Predicate) *postings.RowReader {
 	t.Helper()
 	reader := postings.NewReader(postings.ReaderOptions{
-		Columns:    sec.Columns(),
-		Predicates: predicates,
+		ProjectedColumns: sec.Columns(),
+		Predicates:       predicates,
 	})
 	require.NoError(t, reader.Open(ctx))
 	return postings.NewRowReader(ctx, reader)
@@ -75,7 +75,7 @@ func TestRowReader_RoundTrip(t *testing.T) {
 		if !postings.CheckSection(s) {
 			continue
 		}
-		sec, err := postings.Open(ctx, s)
+		sec, err := postings.Open(ctx, s, postings.SectionRef{})
 		require.NoError(t, err)
 
 		reader := newRowReader(ctx, t, sec, nil)
@@ -140,7 +140,7 @@ func TestRowReader_RoundTrip_BitLevelAssertion(t *testing.T) {
 		if !postings.CheckSection(s) {
 			continue
 		}
-		sec, err := postings.Open(ctx, s)
+		sec, err := postings.Open(ctx, s, postings.SectionRef{})
 		require.NoError(t, err)
 
 		reader := newRowReader(ctx, t, sec, nil)
@@ -177,7 +177,7 @@ func TestRowReader_KindPredicate(t *testing.T) {
 				kindCol := getSectionColumn(t, sec, postings.ColumnTypeKind)
 				rr := newRowReader(ctx, t, sec, []postings.Predicate{postings.EqualPredicate{
 					Column: kindCol,
-					Value:  scalar.NewInt64Scalar(int64(tc.kind)),
+					Value:  dataset.Int64Value(int64(tc.kind)),
 				}})
 				for rr.Next() {
 					require.Equal(t, tc.kind, rr.At().Kind)
@@ -216,7 +216,7 @@ func TestRowReader_CloseIdempotent(t *testing.T) {
 		if !postings.CheckSection(s) {
 			continue
 		}
-		sec, err = postings.Open(ctx, s)
+		sec, err = postings.Open(ctx, s, postings.SectionRef{})
 		require.NoError(t, err)
 		break
 	}
@@ -259,7 +259,7 @@ func TestRowReader_BloomMatchPredicate(t *testing.T) {
 		if !postings.CheckSection(s) {
 			continue
 		}
-		sec, err = postings.Open(ctx, s)
+		sec, err = postings.Open(ctx, s, postings.SectionRef{})
 		require.NoError(t, err)
 		break
 	}
@@ -311,7 +311,7 @@ func TestRowReader_NotBloomMatchPredicate(t *testing.T) {
 		if !postings.CheckSection(s) {
 			continue
 		}
-		sec, err = postings.Open(ctx, s)
+		sec, err = postings.Open(ctx, s, postings.SectionRef{})
 		require.NoError(t, err)
 		break
 	}
@@ -386,7 +386,7 @@ func TestRowReader_RegexMatchPredicate(t *testing.T) {
 		if !postings.CheckSection(s) {
 			continue
 		}
-		sec, err = postings.Open(ctx, s)
+		sec, err = postings.Open(ctx, s, postings.SectionRef{})
 		require.NoError(t, err)
 		break
 	}
@@ -441,7 +441,7 @@ func TestRowReader_NotRegexMatchPredicate(t *testing.T) {
 		if !postings.CheckSection(s) {
 			continue
 		}
-		sec, err = postings.Open(ctx, s)
+		sec, err = postings.Open(ctx, s, postings.SectionRef{})
 		require.NoError(t, err)
 		break
 	}
@@ -546,7 +546,7 @@ func TestRowReader_ReadsRowsAfterBatchesWithNoMatch(t *testing.T) {
 		if !postings.CheckSection(s) {
 			continue
 		}
-		sec, err = postings.Open(ctx, s)
+		sec, err = postings.Open(ctx, s, postings.SectionRef{})
 		require.NoError(t, err)
 		break
 	}
@@ -556,7 +556,7 @@ func TestRowReader_ReadsRowsAfterBatchesWithNoMatch(t *testing.T) {
 	require.NotNil(t, lvCol)
 
 	rr := newRowReader(ctx, t, sec, []postings.Predicate{
-		postings.EqualPredicate{Column: lvCol, Value: scalar.MakeScalar("pod-z")},
+		postings.EqualPredicate{Column: lvCol, Value: dataset.BinaryValue([]byte("pod-z"))},
 	})
 	defer func() { _ = rr.Close() }()
 

@@ -541,9 +541,9 @@ type sizeDelayFlusher struct {
 	*mockFlusher
 }
 
-func (f sizeDelayFlusher) Flush(ctx context.Context, b logsBuilder, reason string) (*dataobj.Object, io.Closer, string, error) {
+func (f sizeDelayFlusher) Flush(ctx context.Context, b logsBuilder, cls class, reason string) (*dataobj.Object, io.Closer, string, error) {
 	time.Sleep(time.Duration(b.GetEstimatedSize()) * time.Second)
-	return f.mockFlusher.Flush(ctx, b, reason)
+	return f.mockFlusher.Flush(ctx, b, cls, reason)
 }
 
 // blockingIndexer fails to index the object at failPath. Every other call
@@ -670,7 +670,7 @@ type flushingMockFlusher struct {
 	closer  countingCloser
 }
 
-func (m *flushingMockFlusher) Flush(ctx context.Context, b logsBuilder, _ string) (*dataobj.Object, io.Closer, string, error) {
+func (m *flushingMockFlusher) Flush(ctx context.Context, b logsBuilder, _ class, _ string) (*dataobj.Object, io.Closer, string, error) {
 	m.flushes++
 	obj, closer, err := b.FlushAndSort(ctx)
 	if err != nil {
@@ -799,10 +799,10 @@ type failNthFlusher struct {
 	calls  int
 }
 
-func (f *failNthFlusher) Flush(ctx context.Context, b logsBuilder, reason string) (*dataobj.Object, io.Closer, string, error) {
+func (f *failNthFlusher) Flush(ctx context.Context, b logsBuilder, cls class, reason string) (*dataobj.Object, io.Closer, string, error) {
 	f.calls++
 	if f.calls == f.failAt {
 		return nil, nil, "", errors.New("mock error")
 	}
-	return f.mockFlusher.Flush(ctx, b, reason)
+	return f.mockFlusher.Flush(ctx, b, cls, reason)
 }

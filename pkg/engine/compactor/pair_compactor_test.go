@@ -7,6 +7,7 @@ import (
 	"slices"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/grafana/dskit/flagext"
@@ -28,14 +29,10 @@ import (
 const pairTestSchema = "label:service_name"
 
 // newPairTestCoordinator returns a coordinator of the coupled planner for
-// tenant acme, with log compaction enabled.
-func newPairTestCoordinator(t *testing.T, bucket objstore.Bucket, runner *fakeRunner, replacer *fakeReplacer) *coordinator {
+// tenant acme, with compaction enabled.
+func newPairTestCoordinator(t *testing.T, bucket objstore.Bucket, runner *fakeRunner, replacer tocReplacer) *coordinator {
 	t.Helper()
-	limits := newFakeLimits("acme")
-	limits.setLog("acme", true)
-	c := newTestCoordinator(t, bucket, runner, replacer, fixedClock(imWindow().Add(time.Hour)), limits)
-	c.cfg.PlannerVersion = plannerVersionCoupled
-	return c
+	return newTestCoordinator(t, bucket, runner, replacer, fixedClock(imWindow().Add(time.Hour)), newFakeLimits("acme"))
 }
 
 // seedPairs adds a pair to the ToC of imWindow for each path. The log object
@@ -197,7 +194,7 @@ func TestPairCompactorPlanAndStart(t *testing.T) {
 		runner := &fakeRunner{respond: responder.respond}
 		replacer := &fakeReplacer{swapped: true}
 		c := newPairTestCoordinator(t, bucket, runner, replacer)
-		c.cfg.LogMaxTaskSize = flagext.Bytes(200)
+		c.cfg.MaxLogTaskSize = flagext.Bytes(200)
 		p := c.newPairCompactor("acme")
 
 		require.Equal(t, 1, p.planAndStart(t.Context()))
@@ -226,7 +223,7 @@ func TestPairCompactorPlanAndStart(t *testing.T) {
 		runner := &fakeRunner{respond: responder.respond}
 		replacer := &fakeReplacer{swapped: true}
 		c := newPairTestCoordinator(t, bucket, runner, replacer)
-		c.cfg.LogMaxTaskSize = flagext.Bytes(200)
+		c.cfg.MaxLogTaskSize = flagext.Bytes(200)
 		p := c.newPairCompactor("acme")
 
 		require.Equal(t, 1, p.planAndStart(t.Context()))
@@ -245,7 +242,7 @@ func TestPairCompactorPlanAndStart(t *testing.T) {
 		runner := &fakeRunner{respond: responder.respond}
 		replacer := &fakeReplacer{swapped: true}
 		c := newPairTestCoordinator(t, bucket, runner, replacer)
-		c.cfg.LogMaxTaskSize = flagext.Bytes(200)
+		c.cfg.MaxLogTaskSize = flagext.Bytes(200)
 		p := c.newPairCompactor("acme")
 
 		require.Equal(t, 1, p.planAndStart(t.Context()))
@@ -476,7 +473,7 @@ func TestPairCompactorPlanAndStart(t *testing.T) {
 		}}
 		c := newPairTestCoordinator(t, bucket, runner, &fakeReplacer{swapped: true})
 		c.cfg.MaxRunningCompactionTasks = 1
-		c.cfg.LogMaxTaskSize = flagext.Bytes(200)
+		c.cfg.MaxLogTaskSize = flagext.Bytes(200)
 		p = c.newPairCompactor("acme")
 
 		require.Equal(t, 2, p.planAndStart(t.Context()))
@@ -537,7 +534,7 @@ func TestPairCompactorPlanAndStart(t *testing.T) {
 		replacer := &fakeReplacer{swapped: true}
 		c := newPairTestCoordinator(t, bucket, runner, replacer)
 		c.cfg.MaxRunningCompactionTasks = 1
-		c.cfg.LogMaxTaskSize = flagext.Bytes(200)
+		c.cfg.MaxLogTaskSize = flagext.Bytes(200)
 		p := c.newPairCompactor("acme")
 
 		require.Equal(t, 1, p.planAndStart(scanCtx))
@@ -545,6 +542,56 @@ func TestPairCompactorPlanAndStart(t *testing.T) {
 
 		require.Equal(t, []string{"log-merge", "log-merge", "index-merge"}, actorsOf(runner.snapshot()))
 		require.Len(t, replacer.snapshot(), 1)
+	})
+
+	t.Run("at shutdown a job whose swap waits for the lock records stopped, releases its leases and is planned again", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			bucket := objstore.NewInMemBucket()
+			sources := []string{"indexes/a", "indexes/b", "indexes/c", "indexes/d"}
+			seedPairs(t, bucket, sources...)
+			seedTaskIndex(t, bucket, "indexes/out", map[string]int64{"logs/out": 400})
+			responder := &pairResponder{logMerges: []string{"indexes/out", "indexes/out"}}
+			replacer := newBlockingReplacer(t)
+			c := newPairTestCoordinator(t, bucket, &fakeRunner{respond: responder.respond}, replacer)
+			c.cfg.MaxRunningCompactionTasks = 2
+			p := c.newPairCompactor("acme")
+			scanCtx, cancel := context.WithCancel(t.Context())
+
+			require.Equal(t, 2, p.planAndStart(scanCtx))
+			synctest.Wait()
+			require.Equal(t, 1, replacer.running())
+			cancel()
+			synctest.Wait()
+			replacer.release <- struct{}{}
+			jobsDone := make(chan struct{})
+			go func() {
+				defer close(jobsDone)
+				p.runningJobs.Wait()
+			}()
+			synctest.Wait()
+			select {
+			case <-jobsDone:
+			default:
+				require.Fail(t, "a job still runs after the shutdown")
+			}
+
+			require.Equal(t, 1, replacer.callCount())
+			require.Equal(t, float64(1), pairJobsCount(c, pairJobKindMerge, pairJobOutcomeCommitted))
+			require.Equal(t, float64(1), pairJobsCount(c, pairJobKindMerge, pairJobOutcomeStopped))
+			require.Zero(t, pairJobsCount(c, pairJobKindMerge, pairJobOutcomeFailed))
+			leased := p.leases.snapshot()
+			for _, source := range sources {
+				require.False(t, leased.holdsIndex(source), "lease of %s", source)
+			}
+
+			plan, err := p.planner.planWindow(t.Context(), "acme", imWindow(), leased, ignoreLegacy)
+			require.NoError(t, err)
+			var planned []string
+			for _, job := range plan.jobs {
+				planned = append(planned, job.replaces().sourcePaths()...)
+			}
+			require.ElementsMatch(t, sources, planned)
+		})
 	})
 
 	t.Run("a second scan reads no stats of index runs that it read before", func(t *testing.T) {
@@ -629,14 +676,79 @@ func TestPairCompactorPlanAndStart(t *testing.T) {
 		uncached := c.newPairPlanner(newLogSectionsCache("acme", newCoordinatorMetrics(prometheus.NewRegistry())))
 		cached := c.newPairPlanner(newLogSectionsCache("acme", c.metrics))
 
+		withoutKeys := func(plan pairWindowPlan) pairWindowPlan {
+			for i, source := range plan.pairs {
+				plan.pairs[i].logSections = logSectionsRead{sections: source.logSections}.withoutKeys().sections
+			}
+			return plan
+		}
+
 		want, err := uncached.planWindow(t.Context(), "acme", imWindow(), leaseSnapshot{}, splitLegacy)
 		require.NoError(t, err)
 		for range 2 {
 			got, err := cached.planWindow(t.Context(), "acme", imWindow(), leaseSnapshot{}, splitLegacy)
 			require.NoError(t, err)
-			require.Equal(t, want, got)
+			require.Equal(t, withoutKeys(want), withoutKeys(got))
 		}
 		require.Equal(t, float64(4), cacheRequests(c, statsCacheHit))
+	})
+
+	// seedOldPairs adds a pair for each path to the ToC of the window before
+	// the key windows of the stats cache.
+	seedOldPairs := func(t *testing.T, bucket objstore.Bucket, paths ...string) {
+		t.Helper()
+		old := imWindow().Add(-statsCacheKeyWindows * metastore.MetastoreWindowSize)
+		for _, path := range paths {
+			buildIndexWithStatsAndPostings(t.Context(), t, bucket, "acme", path, pairStats(pairTestSchema, testLogObject{path + ".log", "a", "z"}))
+			writeToCReferencing(t.Context(), t, bucket, "acme", old, path)
+		}
+	}
+
+	t.Run("a scan reads the keys of a merge again only in a window older than the key windows", func(t *testing.T) {
+		bucket := objstore.NewInMemBucket()
+		seedPairs(t, bucket, "indexes/a", "indexes/b")
+		seedOldPairs(t, bucket, "indexes/old-a", "indexes/old-b")
+		c := newPairTestCoordinator(t, bucket, &fakeRunner{err: errors.New("worker failed")}, &fakeReplacer{swapped: true})
+		c.cfg.Lookback = statsCacheKeyWindows * metastore.MetastoreWindowSize
+		p := c.newPairCompactor("acme")
+		keyReads := func() float64 { return testutil.ToFloat64(c.metrics.pairStatsKeyReadsTotal.WithLabelValues("acme")) }
+		require.Equal(t, 2, p.planAndStart(t.Context()))
+		p.runningJobs.Wait()
+		require.Zero(t, keyReads())
+
+		require.Equal(t, 2, p.planAndStart(t.Context()))
+		p.runningJobs.Wait()
+
+		require.Equal(t, float64(2), keyReads())
+		require.Equal(t, float64(4), testutil.ToFloat64(c.metrics.pairStatsCacheKeys.WithLabelValues("acme")))
+		require.Equal(t, float64(4), testutil.ToFloat64(c.metrics.pairStatsCacheIndexRuns.WithLabelValues("acme")))
+	})
+
+	t.Run("a scan whose merge fails to read its keys does not set the last plan timestamp", func(t *testing.T) {
+		bucket := objstore.NewInMemBucket()
+		seedOldPairs(t, bucket, "indexes/old-a", "indexes/old-b")
+		var failReads atomic.Bool
+		failing := indexReadBucket{Bucket: bucket, onRead: func(_ context.Context, name string) error {
+			if failReads.Load() && name == "indexes/old-a" {
+				return errors.New("read failed")
+			}
+			return nil
+		}}
+		c := newPairTestCoordinator(t, failing, &fakeRunner{err: errors.New("worker failed")}, &fakeReplacer{swapped: true})
+		c.cfg.Lookback = statsCacheKeyWindows * metastore.MetastoreWindowSize
+		p := c.newPairCompactor("acme")
+		lastPlan := func() float64 { return testutil.ToFloat64(c.metrics.lastPlanTimestampSeconds.WithLabelValues("acme")) }
+		require.Equal(t, 1, p.planAndStart(t.Context()))
+		p.runningJobs.Wait()
+		require.NotZero(t, lastPlan())
+		c.metrics.lastPlanTimestampSeconds.Reset()
+
+		failReads.Store(true)
+		require.Zero(t, p.planAndStart(t.Context()))
+		p.runningJobs.Wait()
+
+		require.Zero(t, lastPlan())
+		require.Equal(t, float64(2), testutil.ToFloat64(c.metrics.pairSkippedIndexesTotal.WithLabelValues("acme", pairSkipReasonReadFailed)))
 	})
 
 	t.Run("a scan sets the last plan timestamp only when it read every index run", func(t *testing.T) {
@@ -726,12 +838,12 @@ func TestPairCompactorRun(t *testing.T) {
 		p.run(ctx)
 	}
 
-	t.Run("run returns without a job while log compaction is disabled", func(t *testing.T) {
+	t.Run("run returns without a job while compaction is disabled", func(t *testing.T) {
 		bucket := objstore.NewInMemBucket()
 		seedPairs(t, bucket, "indexes/a", "indexes/b")
 		runner := &fakeRunner{}
 		c := newPairTestCoordinator(t, bucket, runner, &fakeReplacer{swapped: true})
-		c.limits = newFakeLimits("acme")
+		c.limits = newFakeLimits()
 		p := c.newPairCompactor("acme")
 		p.sleep = func(context.Context, time.Duration) { t.Fatal("run must return before its first sleep") }
 
@@ -740,7 +852,7 @@ func TestPairCompactorRun(t *testing.T) {
 		require.Empty(t, runner.snapshot())
 	})
 
-	t.Run("run commits a merge while log compaction is enabled", func(t *testing.T) {
+	t.Run("run commits a merge while compaction is enabled", func(t *testing.T) {
 		bucket := objstore.NewInMemBucket()
 		seedPairs(t, bucket, "indexes/a", "indexes/b")
 		seedTaskIndex(t, bucket, "indexes/out", map[string]int64{"logs/out": 400})
@@ -753,7 +865,7 @@ func TestPairCompactorRun(t *testing.T) {
 		require.Len(t, replacer.snapshot(), 1)
 	})
 
-	t.Run("disabling log compaction makes run return, after the started job commits and the jobs that did not start stop", func(t *testing.T) {
+	t.Run("disabling compaction makes run return, after the started job commits and the jobs that did not start stop", func(t *testing.T) {
 		bucket := objstore.NewInMemBucket()
 		seedPairs(t, bucket, "indexes/a", "indexes/b", "indexes/c", "indexes/d")
 		seedTaskIndex(t, bucket, "indexes/out", map[string]int64{"logs/out": 400})
@@ -770,7 +882,6 @@ func TestPairCompactorRun(t *testing.T) {
 		c := newPairTestCoordinator(t, bucket, runner, replacer)
 		c.cfg.MaxRunningCompactionTasks = 1
 		limits := newFakeLimits("acme")
-		limits.setLog("acme", true)
 		c.limits = limits
 		p := c.newPairCompactor("acme")
 		var sleeps int
@@ -778,7 +889,7 @@ func TestPairCompactorRun(t *testing.T) {
 			sleeps++
 			<-started
 			waitForQueuedWaits(p.slots, 1)
-			limits.setLog("acme", false)
+			limits.setEnabled("acme", false)
 			// Unblock the started job only after run stopped the job that
 			// waits for its slot. Otherwise that job could take the slot
 			// first.

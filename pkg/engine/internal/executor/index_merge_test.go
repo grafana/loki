@@ -569,6 +569,77 @@ func TestDoIndexMerge(t *testing.T) {
 		require.ErrorContains(t, err, "records no stream layout")
 	})
 
+	atLevel := func(level uint32) []dataobj.BuilderOption {
+		return []dataobj.BuilderOption{dataobj.WithSizeLeveledCompaction(dataobj.SizeLeveledCompaction{Level: level})}
+	}
+	statsLayout := streams.NewLayout(streams.DefaultShardLayout(), []string{"label:service"})
+
+	t.Run("records the level of its source indexes in the file metadata of its output", func(t *testing.T) {
+		bucket := objstore.NewInMemBucket()
+		for _, path := range []string{"source/index-a.dat", "source/index-b.dat"} {
+			buildSourceStatsObjectWithOptions(t, bucket, tenant, path, statsLayout, []stats.Stat{statRow("label:service", map[string]string{"service": path})}, atLevel(3))
+		}
+
+		artifact, err := oneArtifact(t)(newTestExecutorContext(t, bucket).doIndexMerge(t.Context(), twoSources("source/index-a.dat", "source/index-b.dat")))
+		require.NoError(t, err)
+
+		obj, err := dataobj.FromBucket(t.Context(), bucket, artifact.Path, 0)
+		require.NoError(t, err)
+		got, ok := obj.SizeLeveledCompaction()
+		require.True(t, ok)
+		require.Equal(t, dataobj.SizeLeveledCompaction{Level: 3}, got)
+	})
+
+	t.Run("records the level of the source indexes that record one when others record none", func(t *testing.T) {
+		bucket := objstore.NewInMemBucket()
+		buildSourceStatsObjectWithOptions(t, bucket, tenant, "source/index-a.dat", statsLayout, []stats.Stat{statRow("label:service", map[string]string{"service": "a"})}, atLevel(3))
+		buildSourceStatsObject(t, bucket, tenant, "source/index-b.dat", statsLayout, []stats.Stat{statRow("label:service", map[string]string{"service": "b"})})
+
+		artifact, err := oneArtifact(t)(newTestExecutorContext(t, bucket).doIndexMerge(t.Context(), twoSources("source/index-a.dat", "source/index-b.dat")))
+		require.NoError(t, err)
+
+		obj, err := dataobj.FromBucket(t.Context(), bucket, artifact.Path, 0)
+		require.NoError(t, err)
+		got, ok := obj.SizeLeveledCompaction()
+		require.True(t, ok)
+		require.Equal(t, dataobj.SizeLeveledCompaction{Level: 3}, got)
+	})
+
+	t.Run("records level 1 when the source indexes record level 0", func(t *testing.T) {
+		bucket := objstore.NewInMemBucket()
+		buildSourceStatsObjectWithOptions(t, bucket, tenant, "source/index-a.dat", statsLayout, []stats.Stat{statRow("label:service", map[string]string{"service": "a"})}, atLevel(0))
+		buildSourceStatsObjectWithOptions(t, bucket, tenant, "source/index-b.dat", statsLayout, []stats.Stat{statRow("label:service", map[string]string{"service": "b"})}, atLevel(0))
+
+		artifact, err := oneArtifact(t)(newTestExecutorContext(t, bucket).doIndexMerge(t.Context(), twoSources("source/index-a.dat", "source/index-b.dat")))
+		require.NoError(t, err)
+
+		obj, err := dataobj.FromBucket(t.Context(), bucket, artifact.Path, 0)
+		require.NoError(t, err)
+		got, ok := obj.SizeLeveledCompaction()
+		require.True(t, ok)
+		require.Equal(t, dataobj.SizeLeveledCompaction{Level: 1}, got)
+	})
+
+	t.Run("returns an error when the source indexes record different levels", func(t *testing.T) {
+		bucket := objstore.NewInMemBucket()
+		buildSourceStatsObjectWithOptions(t, bucket, tenant, "source/index-a.dat", statsLayout, []stats.Stat{statRow("label:service", map[string]string{"service": "a"})}, atLevel(2))
+		buildSourceStatsObjectWithOptions(t, bucket, tenant, "source/index-b.dat", statsLayout, []stats.Stat{statRow("label:service", map[string]string{"service": "b"})}, atLevel(3))
+
+		_, err := newTestExecutorContext(t, bucket).doIndexMerge(t.Context(), twoSources("source/index-a.dat", "source/index-b.dat"))
+		require.ErrorContains(t, err, "has size level")
+	})
+
+	t.Run("records level 1 when no source index records a level", func(t *testing.T) {
+		artifact, err := oneArtifact(t)(newTestExecutorContext(t, bucket).doIndexMerge(t.Context(), node))
+		require.NoError(t, err)
+
+		obj, err := dataobj.FromBucket(t.Context(), bucket, artifact.Path, 0)
+		require.NoError(t, err)
+		got, ok := obj.SizeLeveledCompaction()
+		require.True(t, ok)
+		require.Equal(t, dataobj.SizeLeveledCompaction{Level: 1}, got)
+	})
+
 	t.Run("reports the posting key bounds of the postings rows of its output", func(t *testing.T) {
 		bucket := objstore.NewInMemBucket()
 		observe := func(column string, ts int64) postings.LabelObservation {
@@ -1119,8 +1190,14 @@ func openObjectFromBucket(ctx context.Context, t *testing.T, bucket objstore.Buc
 // and uploads it to the bucket at path.
 func uploadSections(t testing.TB, bucket objstore.Bucket, path string, sections ...dataobj.SectionBuilder) {
 	t.Helper()
+	uploadSectionsWithOptions(t, bucket, path, nil, sections...)
+}
 
-	objBuilder := dataobj.NewBuilder(nil)
+// uploadSectionsWithOptions is uploadSections with options for the object builder.
+func uploadSectionsWithOptions(t testing.TB, bucket objstore.Bucket, path string, opts []dataobj.BuilderOption, sections ...dataobj.SectionBuilder) {
+	t.Helper()
+
+	objBuilder := dataobj.NewBuilder(nil, opts...)
 	for _, sec := range sections {
 		require.NoError(t, objBuilder.Append(sec))
 	}
@@ -1203,6 +1280,13 @@ func buildSourcePostingsObjectSized(t *testing.T, bucket objstore.Bucket, tenant
 // holds statsRows and records layout, then uploads it to the bucket.
 func buildSourceStatsObject(t *testing.T, bucket objstore.Bucket, tenant, path string, layout streams.Layout, statsRows []stats.Stat) {
 	t.Helper()
+	buildSourceStatsObjectWithOptions(t, bucket, tenant, path, layout, statsRows, nil)
+}
+
+// buildSourceStatsObjectWithOptions is buildSourceStatsObject with options for
+// the object builder.
+func buildSourceStatsObjectWithOptions(t *testing.T, bucket objstore.Bucket, tenant, path string, layout streams.Layout, statsRows []stats.Stat, opts []dataobj.BuilderOption) {
+	t.Helper()
 
 	statsBuilder := stats.NewBuilder(nil, stats.ColumnarSectionEncoder(2048, 1000), layout)
 	statsBuilder.SetTenant(tenant)
@@ -1210,7 +1294,7 @@ func buildSourceStatsObject(t *testing.T, bucket objstore.Bucket, tenant, path s
 		statsBuilder.Append(row)
 	}
 
-	uploadSections(t, bucket, path, statsBuilder)
+	uploadSectionsWithOptions(t, bucket, path, opts, statsBuilder)
 }
 
 // readPostingsRowsFromBucket downloads an object from the bucket, finds its
@@ -1226,14 +1310,14 @@ func readPostingsRowsFromBucket(ctx context.Context, t *testing.T, bucket objsto
 			continue
 		}
 		var err error
-		sec, err = postings.Open(ctx, s)
+		sec, err = postings.Open(ctx, s, postings.SectionRef{})
 		require.NoError(t, err)
 		break
 	}
 
 	require.NotNil(t, sec, "expected postings section in output object")
 
-	inner := postings.NewReader(postings.ReaderOptions{Columns: sec.Columns()})
+	inner := postings.NewReader(postings.ReaderOptions{ProjectedColumns: sec.Columns()})
 	require.NoError(t, inner.Open(ctx))
 	reader := postings.NewRowReader(ctx, inner)
 	defer reader.Close()
@@ -1262,9 +1346,9 @@ func readAllPostingsRowsFromBucket(ctx context.Context, t *testing.T, bucket obj
 		if !postings.CheckSection(s) {
 			continue
 		}
-		sec, err := postings.Open(ctx, s)
+		sec, err := postings.Open(ctx, s, postings.SectionRef{})
 		require.NoError(t, err)
-		inner := postings.NewReader(postings.ReaderOptions{Columns: sec.Columns()})
+		inner := postings.NewReader(postings.ReaderOptions{ProjectedColumns: sec.Columns()})
 		require.NoError(t, inner.Open(ctx))
 		reader := postings.NewRowReader(ctx, inner)
 		for reader.Next() {
@@ -2322,7 +2406,7 @@ func indexPageBytes(t *testing.T, bucket objstore.Bucket, tenant, path string) (
 		}
 		switch {
 		case postings.CheckSection(section):
-			opened, err := postings.Open(t.Context(), section)
+			opened, err := postings.Open(t.Context(), section, postings.SectionRef{})
 			require.NoError(t, err)
 			sectionStats, err := postings.ReadStats(t.Context(), opened)
 			require.NoError(t, err)

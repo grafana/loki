@@ -44,6 +44,16 @@ func serializetagListType(s smithy.ShapeSerializer, schema *smithy.Schema, v []T
 	s.CloseList()
 }
 
+func serializetrustBundleListType(s smithy.ShapeSerializer, schema *smithy.Schema, v []TrustBundleEntry) {
+	s.WriteList(schema)
+	for _, vv := range v {
+		s.WriteStruct(schema.ListMember())
+		vv.SerializeMembers(s)
+		s.CloseStruct()
+	}
+	s.CloseList()
+}
+
 func serializewebIdentityTokenAudienceListType(s smithy.ShapeSerializer, schema *smithy.Schema, v []string) {
 	s.WriteList(schema)
 	for _, vv := range v {
@@ -130,6 +140,28 @@ func deserializetagListType(d smithy.ShapeDeserializer, s *smithy.Schema, v *[]T
 		}
 
 		vv = Tag{}
+		if err := vv.Deserialize(d); err != nil {
+			return err
+		}
+
+		*v = append(*v, vv)
+		return nil
+	})
+}
+
+func deserializetrustBundleListType(d smithy.ShapeDeserializer, s *smithy.Schema, v *[]TrustBundleEntry) error {
+	*v = make([]TrustBundleEntry, 0)
+	var vv TrustBundleEntry
+	return smithy.ReadList(d, s, func() error {
+		if isNil, err := d.ReadNil(s.ListMember()); err != nil {
+			return err
+		} else if isNil {
+			var zero TrustBundleEntry
+			*v = append(*v, zero)
+			return nil
+		}
+
+		vv = TrustBundleEntry{}
 		if err := vv.Deserialize(d); err != nil {
 			return err
 		}

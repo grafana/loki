@@ -83,7 +83,7 @@ func TestReader_ReadRecordBatch(t *testing.T) {
 		t.Cleanup(closer)
 		require.Len(t, secs, 1)
 
-		r := postings.NewReader(postings.ReaderOptions{Columns: secs[0].Columns()})
+		r := postings.NewReader(postings.ReaderOptions{ProjectedColumns: secs[0].Columns()})
 		require.NoError(t, r.Open(t.Context()))
 		t.Cleanup(func() { require.NoError(t, r.Close()) })
 
@@ -126,7 +126,7 @@ func TestReader_ReadRecordBatch(t *testing.T) {
 			getSectionColumn(t, secs[0], postings.ColumnTypeMinTimestamp),
 			getSectionColumn(t, secs[0], postings.ColumnTypeMaxTimestamp),
 		}
-		r := postings.NewReader(postings.ReaderOptions{Columns: columns})
+		r := postings.NewReader(postings.ReaderOptions{ProjectedColumns: columns})
 		require.NoError(t, r.Open(t.Context()))
 		t.Cleanup(func() { require.NoError(t, r.Close()) })
 
@@ -159,7 +159,7 @@ func openReader(t *testing.T, rows int) *postings.Reader {
 	t.Cleanup(closer)
 	require.Len(t, secs, 1)
 
-	r := postings.NewReader(postings.ReaderOptions{Columns: secs[0].Columns()})
+	r := postings.NewReader(postings.ReaderOptions{ProjectedColumns: secs[0].Columns()})
 	require.NoError(t, r.Open(t.Context()))
 	t.Cleanup(func() { require.NoError(t, r.Close()) })
 	return r

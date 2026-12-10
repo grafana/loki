@@ -20,6 +20,7 @@ import (
 	"github.com/grafana/loki/v3/pkg/storage/stores/index/seriesvolume"
 	shipperindex "github.com/grafana/loki/v3/pkg/storage/stores/shipper/indexshipper/index"
 	"github.com/grafana/loki/v3/pkg/storage/stores/shipper/indexshipper/tsdb/index"
+	"github.com/grafana/loki/v3/pkg/storage/stores/shipper/indexshipper/tsdb/sharding"
 	"github.com/grafana/loki/v3/pkg/util"
 	util_log "github.com/grafana/loki/v3/pkg/util/log"
 )
@@ -51,13 +52,13 @@ func RebuildWithVersion(ctx context.Context, path string, desiredVer int) (shipp
 		}
 	}()
 
-	currVer := indexFile.(*TSDBFile).Index.(*TSDBIndex).reader.(index.Reader).Version()
+	currVer := indexFile.(*TSDBFile).fileReader.Version()
 	if currVer == desiredVer {
 		return nil, ErrAlreadyOnDesiredVersion
 	}
 
 	builder := NewBuilder(desiredVer)
-	err = indexFile.(*TSDBFile).Index.(*TSDBIndex).ForSeries(ctx, "", nil, 0, math.MaxInt64, func(lbls labels.Labels, fp model.Fingerprint, chks []index.ChunkMeta) (stop bool) {
+	err = indexFile.(*TSDBFile).ForSeries(ctx, "", nil, 0, math.MaxInt64, func(lbls labels.Labels, fp model.Fingerprint, chks []index.ChunkMeta) (stop bool) {
 		builder.AddSeries(lbls, fp, chks)
 		return false
 	}, labels.MustNewMatcher(labels.MatchEqual, "", ""))
@@ -89,15 +90,20 @@ type TSDBFile struct {
 	// reuse Identifier for resolving locations
 	Identifier
 
-	// reuse TSDBIndex for reading
-	Index
-
-	// to sastisfy Reader() and Close() methods
-	getRawFileReader GetRawFileReaderFunc
+	// Every shipped file contains an immutable TSDB index. Keep the on-disk
+	// reader contract, which includes ordered scans, separate from head readers.
+	*TSDBIndex
+	fileReader index.Reader
 
 	// shard is the fingerprint range of the file when its name says it is one
 	// of several shards of its table (see SingleTenantTSDBIdentifier.Shard).
 	shard index.ShardAnnotation
+
+	// Close stops new cursors from opening. If any cursors are still open,
+	// the last one to close releases the reader.
+	leaseMu sync.Mutex
+	leases  int
+	closed  bool
 }
 
 // FingerprintBounds returns the [from, through) fingerprint range the file
@@ -153,27 +159,53 @@ func openShippableTSDBWithPostingsCache(p string, opts index.ReaderOptions, post
 }
 
 func newShippableTSDBFile(id Identifier, opts index.ReaderOptions, postingsCache *postingsCache, identity string) (*TSDBFile, error) {
-	idx, getRawFileReader, err := NewTSDBIndexFromFile(id.Path(), opts)
+	reader, err := opts.OpenReader(id.Path())
 	if err != nil {
 		return nil, err
 	}
+	idx := NewTSDBIndex(reader)
 	idx.setPostingsCache(postingsCache, identity)
 
 	file := &TSDBFile{
-		Identifier:       id,
-		Index:            idx,
-		getRawFileReader: getRawFileReader,
+		Identifier: id,
+		TSDBIndex:  idx,
+		fileReader: reader,
 	}
 	file.shard = shardOfIdentifier(id)
 	return file, err
 }
 
 func (f *TSDBFile) Close() error {
-	return f.Index.Close()
+	f.leaseMu.Lock()
+	if f.closed {
+		f.leaseMu.Unlock()
+		return nil
+	}
+	f.closed = true
+	closeReader := f.leases == 0
+	f.leaseMu.Unlock()
+	if !closeReader {
+		return nil
+	}
+	return f.TSDBIndex.Close()
+}
+
+func (f *TSDBFile) releaseCursor() {
+	f.leaseMu.Lock()
+	f.leases--
+	closeReader := f.closed && f.leases == 0
+	f.leaseMu.Unlock()
+	if closeReader {
+		// The file owner already requested closure. Report a shutdown error
+		// here since that Close call has returned.
+		if err := f.TSDBIndex.Close(); err != nil {
+			level.Error(util_log.Logger).Log("msg", "failed to close retired TSDB index reader", "err", err)
+		}
+	}
 }
 
 func (f *TSDBFile) Reader() (io.ReadSeekCloser, error) {
-	return f.getRawFileReader()
+	return f.fileReader.RawFileReader()
 }
 
 // nolint
@@ -339,6 +371,15 @@ func (i *TSDBIndex) forPostings(
 	matchers []*labels.Matcher,
 	fn func(index.Postings) error,
 ) error {
+	p, err := i.postings(ctx, fpFilter, matchers)
+	if err != nil {
+		return err
+	}
+	defer p.Close()
+	return fn(p)
+}
+
+func (i *TSDBIndex) postings(ctx context.Context, fpFilter index.FingerprintFilter, matchers []*labels.Matcher) (index.Postings, error) {
 	var p index.Postings
 	var err error
 	postingsCache, postingsID := i.postingsCache, i.postingsID
@@ -352,11 +393,7 @@ func (i *TSDBIndex) forPostings(
 	} else {
 		p, err = PostingsForMatchers(i.reader, fpFilter, matchers...)
 	}
-	if err != nil {
-		return err
-	}
-	defer p.Close()
-	return fn(p)
+	return p, err
 }
 
 func (i *TSDBIndex) GetChunkRefs(ctx context.Context, userID string, from, through model.Time, res []logproto.ChunkRefWithSizingInfo, fpFilter index.FingerprintFilter, matchers ...*labels.Matcher) ([]logproto.ChunkRefWithSizingInfo, error) {
@@ -448,7 +485,10 @@ func (i *TSDBIndex) Identifier(string) SingleTenantTSDBIdentifier {
 	}
 }
 
-func (i *TSDBIndex) Stats(ctx context.Context, _ string, from, through model.Time, acc IndexStatsAccumulator, fpFilter index.FingerprintFilter, _ shouldIncludeChunk, matchers ...*labels.Matcher) error {
+// Stats adds the stats of the series matching matchers to acc. If timeFilter is
+// not nil, only the chunks it includes are counted, so a series whose chunks
+// are all excluded does not count as a stream.
+func (i *TSDBIndex) Stats(ctx context.Context, _ string, from, through model.Time, acc IndexStatsAccumulator, fpFilter index.FingerprintFilter, timeFilter index.ChunkFilter, matchers ...*labels.Matcher) error {
 	return i.forPostings(ctx, fpFilter, from, through, matchers, func(p index.Postings) error {
 		// TODO(owen-d): use pool
 		var ls labels.Labels
@@ -467,7 +507,7 @@ func (i *TSDBIndex) Stats(ctx context.Context, _ string, from, through model.Tim
 		defer scan.Close()
 
 		for p.Next() {
-			fp, stats, err := scan.ChunkStats(p.At(), int64(from), int64(through), &ls, by)
+			fp, stats, err := scan.ChunkStats(p.At(), int64(from), int64(through), &ls, by, timeFilter)
 			if err != nil {
 				return err
 			}
@@ -517,7 +557,7 @@ func (i *TSDBIndex) Volume(
 	from, through model.Time,
 	acc VolumeAccumulator,
 	fpFilter index.FingerprintFilter,
-	_ shouldIncludeChunk,
+	_ index.ChunkFilter,
 	targetLabels []string,
 	aggregateBy string,
 	matchers ...*labels.Matcher,
@@ -556,7 +596,7 @@ func (i *TSDBIndex) Volume(
 		defer scan.Close()
 
 		for p.Next() {
-			fp, stats, err := scan.ChunkStats(p.At(), int64(from), int64(through), &ls, by)
+			fp, stats, err := scan.ChunkStats(p.At(), int64(from), int64(through), &ls, by, nil)
 			if err != nil {
 				return fmt.Errorf("series volume: %w", err)
 			}
@@ -630,4 +670,10 @@ func cloneStringList(strs []string) []string {
 		res = append(res, strings.Clone(str))
 	}
 	return res
+}
+
+func (*TSDBIndex) openChunkCursors(context.Context, string, model.Time, model.Time, index.FingerprintFilter, ...*labels.Matcher) ([]sharding.ChunkCursor, error) {
+	// A bare TSDBIndex can wrap a mutable head and has no file lease. Only
+	// TSDBFile exposes ordered cursors with the required lifetime guarantees.
+	return nil, errors.New("ordered chunk cursors require a TSDBFile")
 }
