@@ -31,14 +31,26 @@ type ingestLimitsFrontendRingClient struct {
 	pool                *ring_client.Pool
 	shuffleShardEnabled bool
 	shuffleShardSize    int
+	// requestTimeout is the amount of time to wait before failing over to another
+	// frontend. If zero then no timeout other than the callers context.
+	requestTimeout time.Duration
+	// maxRetries is the maximum number of other frontends a failed request is
+	// retried against, so a request makes at most maxRetries+1 attempts.
+	// If zero then it retries until all frontends are exhausted.
+	maxRetries int
+	// shuffle is a [rand.Shuffle] which can be replaced in tests.
+	shuffle func(n int, swap func(i, j int))
 }
 
-func newIngestLimitsFrontendRingClient(ring ring.ReadRing, pool *ring_client.Pool, shuffleShardEnabled bool, shuffleShardSize int) *ingestLimitsFrontendRingClient {
+func newIngestLimitsFrontendRingClient(ring ring.ReadRing, pool *ring_client.Pool, shuffleShardEnabled bool, shuffleShardSize int, requestTimeout time.Duration, maxRetries int) *ingestLimitsFrontendRingClient {
 	return &ingestLimitsFrontendRingClient{
 		ring:                ring,
 		pool:                pool,
 		shuffleShardEnabled: shuffleShardEnabled,
 		shuffleShardSize:    shuffleShardSize,
+		requestTimeout:      requestTimeout,
+		maxRetries:          maxRetries,
+		shuffle:             rand.Shuffle,
 	}
 }
 
@@ -74,7 +86,7 @@ func (c *ingestLimitsFrontendRingClient) withTenantShuffleShard(ctx context.Cont
 		return errors.New("no healthy instances found")
 	}
 	// Randomly shuffle instances to evenly distribute requests amongst the shards.
-	rand.Shuffle(len(rs.Instances), func(i, j int) {
+	c.shuffle(len(rs.Instances), func(i, j int) {
 		rs.Instances[i], rs.Instances[j] = rs.Instances[j], rs.Instances[i]
 	})
 	return c.walkInstances(ctx, rs.Instances, f)
@@ -91,35 +103,52 @@ func (c *ingestLimitsFrontendRingClient) withRandomShuffle(ctx context.Context, 
 		return errors.New("no healthy instances found")
 	}
 	// Randomly shuffle instances to evenly distribute requests.
-	rand.Shuffle(len(rs.Instances), func(i, j int) {
+	c.shuffle(len(rs.Instances), func(i, j int) {
 		rs.Instances[i], rs.Instances[j] = rs.Instances[j], rs.Instances[i]
 	})
 	return c.walkInstances(ctx, rs.Instances, f)
 }
 
+// walkInstances calls f with each instance in turn until one succeeds. If f
+// fails, or takes longer than requestTimeout, it fails over to the next
+// instance. It gives up when there are no more instances, or after maxRetries
+// retries.
 func (c *ingestLimitsFrontendRingClient) walkInstances(ctx context.Context, instances []ring.InstanceDesc, f func(ctx context.Context, client proto.IngestLimitsFrontendClient) error) error {
 	var lastErr error
 	// Pass the instance to f. If it fails, failover to the next instance.
 	// Repeat until there are no more instances.
-	for _, instance := range instances {
+	for i, instance := range instances {
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
 		default:
 		}
-		c, err := c.pool.GetClientFor(instance.Addr)
+		if c.maxRetries >= 0 && i > c.maxRetries {
+			return fmt.Errorf("max retries exceeded: %d", c.maxRetries)
+		}
+		pc, err := c.pool.GetClientFor(instance.Addr)
 		if err != nil {
 			lastErr = err
 			continue
 		}
-		client := c.(proto.IngestLimitsFrontendClient)
-		if err = f(ctx, client); err != nil {
+		client := pc.(proto.IngestLimitsFrontendClient)
+		if err = c.attemptInstance(ctx, client, f); err != nil {
 			lastErr = err
 			continue
 		}
 		return nil
 	}
 	return lastErr
+}
+
+// attemptInstance calls f with the client, bounded by requestTimeout.
+func (c *ingestLimitsFrontendRingClient) attemptInstance(ctx context.Context, client proto.IngestLimitsFrontendClient, f func(ctx context.Context, client proto.IngestLimitsFrontendClient) error) error {
+	if c.requestTimeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, c.requestTimeout)
+		defer cancel()
+	}
+	return f(ctx, client)
 }
 
 // exceedsLimitsBatch collects the streams of the callers for a tenant so they

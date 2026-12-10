@@ -5,6 +5,7 @@ package client
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -71,6 +72,14 @@ type Config struct {
 	GRCPStreamClientInterceptors []grpc.StreamClientInterceptor `yaml:"-"`
 	ShuffleShardEnabled          bool                           `yaml:"shuffle_shard_enabled"`
 	ShuffleShardSize             int                            `yaml:"shuffle_shard_size"`
+	// RequestTimeout is the timeout for a request to one instance. When it
+	// elapses the request fails over to the next instance. Zero means no
+	// timeout.
+	RequestTimeout time.Duration `yaml:"request_timeout"`
+	// MaxRetries is the maximum number of other instances a failed request is
+	// retried against. A request makes at most MaxRetries plus one attempts in
+	// total. -1 means no limit: every instance is tried at most once.
+	MaxRetries int `yaml:"max_retries"`
 
 	// Internal is used to indicate that this client communicates on behalf of
 	// a machine and not a user. When Internal = true, the client won't attempt
@@ -92,6 +101,18 @@ func (cfg *Config) RegisterFlags(f *flag.FlagSet) {
 		1,
 		"[Experimental]: The number of shards per tenant.",
 	)
+	f.DurationVar(
+		&cfg.RequestTimeout,
+		"ingest-limits-frontend-client.request-timeout",
+		0,
+		"The timeout for a request to one ingest-limits-frontend instance. When it elapses, the request fails over to the next instance. 0 means no timeout.",
+	)
+	f.IntVar(
+		&cfg.MaxRetries,
+		"ingest-limits-frontend-client.max-retries",
+		-1,
+		"The maximum number of other ingest-limits-frontend instances a failed request is retried against. Each instance is tried at most once, so a request makes at most this many retries plus one attempt in total. -1 means no limit, and 0 disables retries.",
+	)
 }
 
 func (cfg *Config) RegisterFlagsWithPrefix(prefix string, f *flag.FlagSet) {
@@ -102,6 +123,12 @@ func (cfg *Config) RegisterFlagsWithPrefix(prefix string, f *flag.FlagSet) {
 func (cfg *Config) Validate() error {
 	if err := cfg.GRPCClientConfig.Validate(); err != nil {
 		return fmt.Errorf("invalid gRPC client config: %w", err)
+	}
+	if cfg.RequestTimeout < 0 {
+		return errors.New("request timeout cannot be negative")
+	}
+	if cfg.MaxRetries < -1 {
+		return errors.New("max retries cannot be less than -1")
 	}
 	return nil
 }
