@@ -711,7 +711,7 @@ func newMockFrontendRingClient(clients []*mockIngestLimitsFrontendPoolClient, re
 		prometheus.NewGauge(prometheus.GaugeOpts{Name: "mock-ingest-limits-frontend"}),
 		log.NewNopLogger(),
 	)
-	return newIngestLimitsFrontendRingClient(&fakeRing, pool, false, 0, requestTimeout, maxRetries)
+	return newIngestLimitsFrontendRingClient(&fakeRing, pool, false, 0, requestTimeout, maxRetries, log.NewNopLogger())
 }
 
 func TestIngestLimitsFrontendRingClient_TimeoutMaxRetries(t *testing.T) {

@@ -8,6 +8,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/go-kit/log"
+	"github.com/go-kit/log/level"
 	"github.com/grafana/dskit/backoff"
 	"github.com/grafana/dskit/ring"
 	ring_client "github.com/grafana/dskit/ring/client"
@@ -42,9 +44,10 @@ type ingestLimitsFrontendRingClient struct {
 	maxRetries int
 	// shuffle is a [rand.Shuffle] which can be replaced in tests.
 	shuffle func(n int, swap func(i, j int))
+	logger  log.Logger
 }
 
-func newIngestLimitsFrontendRingClient(ring ring.ReadRing, pool *ring_client.Pool, shuffleShardEnabled bool, shuffleShardSize int, requestTimeout time.Duration, maxRetries int) *ingestLimitsFrontendRingClient {
+func newIngestLimitsFrontendRingClient(ring ring.ReadRing, pool *ring_client.Pool, shuffleShardEnabled bool, shuffleShardSize int, requestTimeout time.Duration, maxRetries int, logger log.Logger) *ingestLimitsFrontendRingClient {
 	return &ingestLimitsFrontendRingClient{
 		ring:                ring,
 		pool:                pool,
@@ -53,6 +56,7 @@ func newIngestLimitsFrontendRingClient(ring ring.ReadRing, pool *ring_client.Poo
 		requestTimeout:      requestTimeout,
 		maxRetries:          maxRetries,
 		shuffle:             rand.Shuffle,
+		logger:              logger,
 	}
 }
 
@@ -72,37 +76,25 @@ func (c *ingestLimitsFrontendRingClient) ExceedsLimits(ctx context.Context, req 
 	if c.shuffleShardEnabled {
 		err = c.withTenantShuffleShard(ctx, req.Tenant, doExceedsLimitsFn)
 	} else {
-		err = c.withRandomShuffle(ctx, doExceedsLimitsFn)
+		err = c.withRandomShuffle(ctx, c.ring, doExceedsLimitsFn)
 	}
 	return resp, err
 }
 
 // withTenantShuffleShard shuffle shards the tenant over [shuffleShardSize] frontends.
 func (c *ingestLimitsFrontendRingClient) withTenantShuffleShard(ctx context.Context, tenant string, f func(ctx context.Context, client proto.IngestLimitsFrontendClient) error) error {
-	subring := c.ring.ShuffleShard(tenant, c.shuffleShardSize)
-	rs, err := subring.GetAllHealthy(limits_frontend_client.LimitsRead)
-	if err != nil {
-		return fmt.Errorf("failed to get limits-frontend instances from ring: %w", err)
-	}
-	if len(rs.Instances) == 0 {
-		return errors.New("no healthy instances found")
-	}
-	// Randomly shuffle instances to evenly distribute requests amongst the shards.
-	c.shuffle(len(rs.Instances), func(i, j int) {
-		rs.Instances[i], rs.Instances[j] = rs.Instances[j], rs.Instances[i]
-	})
-	return c.walkInstances(ctx, rs.Instances, f)
+	return c.withRandomShuffle(ctx, c.ring.ShuffleShard(tenant, c.shuffleShardSize), f)
 }
 
 // withRandomShuffle gets all healthy frontends in the ring, randomly shuffles
 // them, and then calls f.
-func (c *ingestLimitsFrontendRingClient) withRandomShuffle(ctx context.Context, f func(ctx context.Context, client proto.IngestLimitsFrontendClient) error) error {
-	rs, err := c.ring.GetAllHealthy(limits_frontend_client.LimitsRead)
+func (c *ingestLimitsFrontendRingClient) withRandomShuffle(ctx context.Context, r ring.ReadRing, f func(ctx context.Context, client proto.IngestLimitsFrontendClient) error) error {
+	rs, err := r.GetAllHealthy(limits_frontend_client.LimitsRead)
 	if err != nil {
 		return fmt.Errorf("failed to get limits-frontend instances from ring: %w", err)
 	}
 	if len(rs.Instances) == 0 {
-		return errors.New("no healthy instances found")
+		return errors.New("no instances found")
 	}
 	// Randomly shuffle instances to evenly distribute requests.
 	c.shuffle(len(rs.Instances), func(i, j int) {
@@ -147,11 +139,10 @@ func (c *ingestLimitsFrontendRingClient) walkInstances(ctx context.Context, inst
 		}
 		return nil
 	}
-	// If the context was canceled then b.Err() is non-nil.
-	if err := b.Err(); err != nil {
-		return err
+	if lastErr != nil {
+		level.Error(c.logger).Log("msg", "failed to send request to limits frontend", "err", lastErr, "attempts", b.NumRetries())
 	}
-	return lastErr
+	return b.Err()
 }
 
 // attemptInstance calls f with the client, bounded by requestTimeout.
