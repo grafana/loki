@@ -33,7 +33,7 @@ type ingestLimitsFrontendRingClient struct {
 	shuffleShardSize    int
 
 	// requestTimeout is the amount of time to wait before failing over to another
-	// frontend. If zero then no timeout other than the callers context.
+	// frontend. If zero then there is no timeout other than the caller's context.
 	requestTimeout time.Duration
 	requests       prometheus.Counter
 	requestsFailed prometheus.Counter
@@ -128,7 +128,7 @@ func (c *ingestLimitsFrontendRingClient) withRandomShuffle(ctx context.Context, 
 }
 
 // walkInstances calls f with each instance in turn until one succeeds. If f
-// fails, or takes longer than requestTimeout, it fails over to the next
+// fails, or takes longer than the request timeout, it fails over to the next
 // instance. It gives up when there are no more instances, or after maxRetries
 // retries.
 func (c *ingestLimitsFrontendRingClient) walkInstances(ctx context.Context, instances []ring.InstanceDesc, f func(ctx context.Context, client proto.IngestLimitsFrontendClient) error) error {
