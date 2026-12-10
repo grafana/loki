@@ -28,7 +28,7 @@ func Test_SimplifiedRegex(t *testing.T) {
 		{"not", true, NewNotFilter(newContainsFilter([]byte("not"), false)), false},
 		{"(foo)", true, newContainsFilter([]byte("foo"), false), true},
 		{"(foo|ba)", true, newOrFilter(newContainsFilter([]byte("foo"), false), newContainsFilter([]byte("ba"), false)), true},
-		{"(foo|ba|ar)", true, newOrFilter(newOrFilter(newContainsFilter([]byte("foo"), false), newContainsFilter([]byte("ba"), false)), newContainsFilter([]byte("ar"), false)), true},
+		{"(foo|ba|ar)", true, newOrFilter(newOrFilter(newContainsFilter([]byte("ar"), false), newContainsFilter([]byte("ba"), false)), newContainsFilter([]byte("foo"), false)), true},
 		{"(foo|(ba|ar))", true, newOrFilter(newContainsFilter([]byte("foo"), false), newOrFilter(newContainsFilter([]byte("ba"), false), newContainsFilter([]byte("ar"), false))), true},
 		{"foo.*", true, newContainsFilter([]byte("foo"), false), true},
 		{".*foo", true, NewNotFilter(newContainsFilter([]byte("foo"), false)), false},
@@ -47,7 +47,7 @@ func Test_SimplifiedRegex(t *testing.T) {
 		// parsed as (?-s:.)*foo(?-s:.)*|bar|uzz
 		{".*foo.*|bar|uzz", true, newOrFilter(newOrFilter(newContainsFilter([]byte("foo"), false), newContainsFilter([]byte("bar"), false)), newContainsFilter([]byte("uzz"), false)), true},
 		// parsed as foo|b(?:ar|(?:)|uzz)|zz
-		{"foo|bar|b|buzz|zz", true, newOrFilter(newOrFilter(newContainsFilter([]byte("foo"), false), newOrFilter(newOrFilter(newContainsFilter([]byte("bar"), false), newContainsFilter([]byte("b"), false)), newContainsFilter([]byte("buzz"), false))), newContainsFilter([]byte("zz"), false)), true},
+		{"foo|bar|b|buzz|zz", true, newOrFilter(newOrFilter(newOrFilter(newOrFilter(newContainsFilter([]byte("bar"), false), newContainsFilter([]byte("b"), false)), newContainsFilter([]byte("buzz"), false)), newContainsFilter([]byte("foo"), false)), newContainsFilter([]byte("zz"), false)), true},
 		// parsed as f(?:(?:)|oo(?:(?:)|bar))
 		{"f|foo|foobar", true, newOrFilter(newContainsFilter([]byte("f"), false), newOrFilter(newContainsFilter([]byte("foo"), false), newContainsFilter([]byte("foobar"), false))), true},
 		// parsed as f(?:(?-s:.)*|oobar(?-s:.)*)|(?-s:.)*buzz
@@ -62,9 +62,9 @@ func Test_SimplifiedRegex(t *testing.T) {
 		{"(?i)界", true, newContainsFilter([]byte("界"), true), true},
 		{"(?i)ïB", true, newContainsFilter([]byte("ïB"), true), true},
 		{"(?:)foo|fatal|exception", true, newOrFilter(newOrFilter(newContainsFilter([]byte("foo"), false), newContainsFilter([]byte("fatal"), false)), newContainsFilter([]byte("exception"), false)), true},
-		{"(?i)foo|fatal|exception", true, newOrFilter(newOrFilter(newContainsFilter([]byte("FOO"), true), newContainsFilter([]byte("FATAL"), true)), newContainsFilter([]byte("exception"), true)), true},
+		{"(?i)foo|fatal|exception", true, newOrFilter(newContainsFilter([]byte("exception"), true), newOrFilter(newContainsFilter([]byte("FATAL"), true), newContainsFilter([]byte("FOO"), true))), true},
 		{"(?i)f|foo|foobar", true, newOrFilter(newContainsFilter([]byte("F"), true), newOrFilter(newContainsFilter([]byte("FOO"), true), newContainsFilter([]byte("FOOBAR"), true))), true},
-		{"(?i)f|fatal|e.*", true, newOrFilter(newOrFilter(newContainsFilter([]byte("F"), true), newContainsFilter([]byte("FATAL"), true)), newContainsFilter([]byte("E"), true)), true},
+		{"(?i)f|fatal|e.*", true, newOrFilter(newContainsFilter([]byte("E"), true), newOrFilter(newContainsFilter([]byte("F"), true), newContainsFilter([]byte("FATAL"), true))), true},
 		{"(?i).*foo.*", true, newContainsFilter([]byte("FOO"), true), true},
 		{".+", true, ExistsFilter, true},
 

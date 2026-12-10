@@ -7,7 +7,6 @@ import (
 	"github.com/grafana/loki/v3/pkg/dataobj"
 	v2 "github.com/grafana/loki/v3/pkg/dataobj/compaction/v2"
 	dataobjindex "github.com/grafana/loki/v3/pkg/dataobj/index"
-	"github.com/grafana/loki/v3/pkg/util"
 )
 
 // uploadAndIndexObject uploads a logs object, adds it to calc, and closes its
@@ -28,13 +27,18 @@ func (c *Context) uploadAndIndexObject(
 	return size, nil
 }
 
-// flushAndUploadIndex flushes calc, uploads the index to the content-addressed
-// compacted index path of tenant, and releases the flushed object. It returns
-// the artifact of the index. The artifact has no posting key bounds, because
-// calc does not track them.
+// compactedIndex is the compaction that the index merge and the index filter
+// write into their output when no source index object records a level. That is
+// the case for the indexes that an older compactor wrote. The value is level 1,
+// the lowest level that the compactor writes.
+var compactedIndex = dataobj.SizeLeveledCompaction{Level: 1}
+
+// flushAndUploadIndex flushes calc, uploads the index to the index directory of
+// its tenant, and releases the flushed object. It returns the artifact of the
+// index. The artifact has no posting key bounds, because calc does not track
+// them.
 func (c *Context) flushAndUploadIndex(
 	ctx context.Context,
-	tenant string,
 	calc *dataobjindex.Calculator,
 ) (artifact v2.ResultArtifact, flushErr error) {
 	obj, closer, _, err := calc.Flush()
@@ -48,7 +52,7 @@ func (c *Context) flushAndUploadIndex(
 		}
 	}()
 
-	path, err := compactedIndexPath(ctx, tenant, obj)
+	path, err := obj.Key(ctx, dataobj.IndexDirectory, dataobj.ObjectKeyPrefixSize)
 	if err != nil {
 		return v2.ResultArtifact{}, fmt.Errorf("generating index path: %w", err)
 	}
@@ -56,13 +60,4 @@ func (c *Context) flushAndUploadIndex(
 		return v2.ResultArtifact{}, fmt.Errorf("uploading index %q: %w", path, err)
 	}
 	return v2.ResultArtifact{Path: path}, nil
-}
-
-func compactedIndexPath(ctx context.Context, tenant string, obj *dataobj.Object) (path string, returnErr error) {
-	reader, err := obj.Reader(ctx)
-	if err != nil {
-		return "", err
-	}
-	defer util.CloseAndHandleError(reader, &returnErr)
-	return v2.CompactedIndexPath(tenant, reader)
 }

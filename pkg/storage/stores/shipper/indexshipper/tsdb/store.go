@@ -107,6 +107,7 @@ func (s *store) init(params storeInitParams) error {
 	if err != nil {
 		return err
 	}
+	params.indexShipperCfg.InitSeriesReadWorkerSlots()
 
 	s.indexShipper, err = indexshipper.NewIndexShipper(
 		params.prefix,
@@ -114,7 +115,7 @@ func (s *store) init(params storeInitParams) error {
 		params.objectClient,
 		params.limits,
 		func(p string) (shipperindex.Index, error) {
-			return openShippableTSDBWithPostingsCache(p, readerOpts, s.postingsCache, params.prefix, params.indexShipperCfg.CacheLocation)
+			return openShippableTSDBWithPostingsCache(p, readerOpts, s.postingsCache, params.prefix, params.indexShipperCfg.CacheLocation, params.indexShipperCfg.SeriesReadWorkerSlots)
 		},
 		params.tableRange,
 		prometheus.WrapRegistererWithPrefix("loki_tsdb_shipper_", params.reg),

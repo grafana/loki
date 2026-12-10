@@ -41,7 +41,7 @@ const retentionBuffer = 24 * time.Hour
 type retentionScheduler struct {
 	logger log.Logger
 	// dataBucket is the root of the data object storage. discover lists the
-	// tenants with compacted objects in it.
+	// tenants with objects in it.
 	dataBucket objstore.BucketReader
 	// indexBucket is the index storage. discover lists the tenants with recent
 	// ToCs in it.
@@ -94,18 +94,18 @@ func (s *retentionScheduler) supervisor(pollInterval time.Duration) *tenantsSupe
 	return newTenantsSupervisor(s.logger, pollInterval, s.discover, enabled, s.runTenant)
 }
 
-// discover returns the tenants with compacted objects or with a ToC in the
-// current or the previous window.
+// discover returns the tenants with objects or with a ToC in the current or the
+// previous window.
 //
-// The compacted objects find a tenant that stopped writing data, so its last
-// ToCs still expire. The recent ToCs find a new tenant before its first
-// compaction, so its task starts before its oldest ToC expires. The previous
+// The tenant directories find a tenant that stopped writing data, so its last
+// ToCs still expire. The recent ToCs find a tenant that has no tenant
+// directory, because ListTenants sees tenant directories only. The previous
 // window covers the time after a window boundary, when the current window
 // has no ToCs yet.
 func (s *retentionScheduler) discover(ctx context.Context) (map[string]struct{}, error) {
-	tenants, err := deletion.ListCompactedTenants(ctx, s.dataBucket, s.logger)
+	tenants, err := deletion.ListTenants(ctx, s.dataBucket, s.logger)
 	if err != nil {
-		return nil, fmt.Errorf("list tenants with compacted objects: %w", err)
+		return nil, fmt.Errorf("list tenants with objects: %w", err)
 	}
 	current := s.now().UTC().Truncate(metastore.MetastoreWindowSize)
 	for _, window := range []time.Time{current, current.Add(-metastore.MetastoreWindowSize)} {
@@ -121,9 +121,8 @@ func (s *retentionScheduler) discover(ctx context.Context) (map[string]struct{},
 }
 
 // enabledFor returns the retention period of tenant, and reports whether the
-// retention task runs for tenant. The task needs compaction, because only
-// compaction keeps the tenant in discover after it stops writing data. It
-// also needs a positive retention period.
+// retention task runs for tenant. The task needs retention and compaction to be
+// on for the tenant, and a positive retention period.
 func (s *retentionScheduler) enabledFor(tenant string) (time.Duration, bool) {
 	if !s.limits.DataObjRetentionEnabled(tenant) || !s.limits.CompactionEnabled(tenant) {
 		return 0, false

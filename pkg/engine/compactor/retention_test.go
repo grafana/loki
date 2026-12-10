@@ -304,7 +304,7 @@ func TestRetentionScheduler_Discover(t *testing.T) {
 		require.NoError(t, bucket.Upload(t.Context(), path, bytes.NewReader([]byte("toc"))))
 	}
 
-	t.Run("returns the tenants with compacted objects or a ToC in the current or the previous window", func(t *testing.T) {
+	t.Run("returns the tenants with objects or a ToC in the current or the previous window", func(t *testing.T) {
 		bucket := objstore.NewInMemBucket()
 		require.NoError(t, bucket.Upload(t.Context(), "objects/tenants/a/aa/compacted", bytes.NewReader([]byte("x"))))
 		require.NoError(t, bucket.Upload(t.Context(), "index/v0/indexes/tenants/b/bb/compacted", bytes.NewReader([]byte("x"))))
@@ -319,12 +319,12 @@ func TestRetentionScheduler_Discover(t *testing.T) {
 		require.Equal(t, map[string]struct{}{"a": {}, "b": {}, "c": {}, "d": {}}, tenants)
 	})
 
-	t.Run("returns an error when the listing of compacted tenants fails", func(t *testing.T) {
+	t.Run("returns an error when the listing of tenants fails", func(t *testing.T) {
 		bucket := errBucket{Bucket: objstore.NewInMemBucket()}
 		s := newTestRetentionScheduler(1, bucket, newFakeLimits(), (&sweepRecorder{}).run)
 
 		_, err := s.discover(t.Context())
-		require.ErrorContains(t, err, "list tenants with compacted objects")
+		require.ErrorContains(t, err, "list tenants with objects")
 	})
 
 	t.Run("returns an error when the listing of recent ToCs fails", func(t *testing.T) {

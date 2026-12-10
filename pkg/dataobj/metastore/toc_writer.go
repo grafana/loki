@@ -515,7 +515,7 @@ func (m *TableOfContentsWriter) applyChange(ctx context.Context, op tocOp, tenan
 	}()
 
 	tocPath := TableOfContentsPath(tenant, window)
-	builder, err := indexobj.NewBuilder(tenant, m.builderCfg, nil, m.builderMetrics, nil)
+	builder, err := indexobj.NewBuilder(tenant, m.builderCfg, nil, m.builderMetrics, nil, dataobj.Uncompacted)
 	if err != nil {
 		return err
 	}

@@ -16,16 +16,17 @@ import (
 )
 
 const (
-	directTimestampFirstStackName                     = "direct (timestamp-first)"
-	directStreamFirstStackName                        = "direct (stream-first)"
-	queryFrontendNoShardTimestampFirstStackName       = "query-frontend + query-scheduler (no sharding, timestamp-first)"
-	queryFrontendShardTimestampFirstStackName         = "query-frontend + query-scheduler (sharding, timestamp-first)"
-	queryFrontendShardLoglineTimestampFirstStackName  = "query-frontend + query-scheduler (sharding, timestamp-first, logline)"
-	queryFrontendShardStreamFirstStackName            = "query-frontend + query-scheduler (sharding, stream-first)"
-	directDataObjStackName                            = "direct (dataobj)"
-	queryFrontendShardDataObjStackName                = "query-frontend + query-scheduler (sharding, dataobj)"
-	queryFrontendShardDataObjAndChunkStackName        = "query-frontend + query-scheduler (sharding, dataobj and chunk)"
-	queryFrontendNoShardMaxQuerySeriesCutoffStackName = "query-frontend + query-scheduler (no sharding, timestamp-first, max query series cutoff)"
+	directTimestampFirstStackName                      = "direct (timestamp-first)"
+	directStreamFirstStackName                         = "direct (stream-first)"
+	queryFrontendNoShardTimestampFirstStackName        = "query-frontend + query-scheduler (no sharding, timestamp-first)"
+	queryFrontendShardTimestampFirstStackName          = "query-frontend + query-scheduler (sharding, timestamp-first)"
+	queryFrontendShardLoglineTimestampFirstStackName   = "query-frontend + query-scheduler (sharding, timestamp-first, logline)"
+	queryFrontendShardStreamFirstStackName             = "query-frontend + query-scheduler (sharding, stream-first)"
+	directDataObjStackName                             = "direct (dataobj)"
+	queryFrontendShardDataObjStackName                 = "query-frontend + query-scheduler (sharding, dataobj)"
+	queryFrontendShardDataObjAndChunkStackName         = "query-frontend + query-scheduler (sharding, dataobj and chunk)"
+	queryFrontendShardDataObjMetastoreGatewayStackName = "query-frontend + query-scheduler (sharding, dataobj, metastore gateway)"
+	queryFrontendNoShardMaxQuerySeriesCutoffStackName  = "query-frontend + query-scheduler (no sharding, timestamp-first, max query series cutoff)"
 )
 
 var (
@@ -39,6 +40,7 @@ var (
 		directDataObjStackName,
 		queryFrontendShardDataObjStackName,
 		queryFrontendShardDataObjAndChunkStackName,
+		queryFrontendShardDataObjMetastoreGatewayStackName,
 		queryFrontendNoShardMaxQuerySeriesCutoffStackName,
 	}
 )
@@ -178,10 +180,10 @@ func newChunkQuerier(t *testing.T, stores *scriptStores) logql.Querier {
 
 // newDataObjQuerierFunc returns a newScriptQuerierFunc whose querier reads the streams of
 // stream-first requests from data objects, from dataObjQueryStart on. It does so only for requests
-// that the caller marked eligible.
-func newDataObjQuerierFunc(dataObjQueryStart time.Time) newScriptQuerierFunc {
+// that the caller marked eligible. opts change the querier.
+func newDataObjQuerierFunc(dataObjQueryStart time.Time, opts ...scriptQuerierOption) newScriptQuerierFunc {
 	return func(t *testing.T, stores *scriptStores) logql.Querier {
-		return newScriptQuerier(t, stores, dataObjQueryStart)
+		return newScriptQuerier(t, stores, dataObjQueryStart, opts...)
 	}
 }
 
