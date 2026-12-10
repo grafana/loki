@@ -169,6 +169,7 @@ func NewStore(cfg Config, storeCfg config.ChunkStoreConfig, schemaCfg config.Sch
 		return nil, errors.Wrap(err, "error loading schema config")
 	}
 	stores := stores.NewCompositeStore(limits)
+	cfg.TSDBShipperConfig.InitSeriesReadWorkerSlots()
 
 	s := &LokiStore{
 		Store:     stores,
