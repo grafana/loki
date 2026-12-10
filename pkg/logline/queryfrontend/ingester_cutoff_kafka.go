@@ -19,7 +19,7 @@ import (
 
 const progressReadTimeout = 10 * time.Second
 
-func newHorizonKafkaClient(cfg kafka.Config, logger log.Logger, reg prometheus.Registerer) (*kgo.Client, error) {
+func newIngesterCutoffKafkaClient(cfg kafka.Config, logger log.Logger, reg prometheus.Registerer) (*kgo.Client, error) {
 	cfg.AutoCreateTopicEnabled = false
 	return kclient.NewReaderClient("logline-query-frontend", cfg, logger, reg)
 }

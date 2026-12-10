@@ -124,13 +124,13 @@ func TestReadProgress(t *testing.T) {
 	})
 }
 
-func TestNewHorizonKafkaClientLeavesCallerConfig(t *testing.T) {
+func TestNewIngesterCutoffKafkaClientLeavesCallerConfig(t *testing.T) {
 	var cfg kafka.Config
 	cfg.RegisterFlags(flag.NewFlagSet("test", flag.PanicOnError))
 	cfg.ReaderConfig.Address = "127.0.0.1:1"
 	cfg.AutoCreateTopicEnabled = true
 
-	client, err := newHorizonKafkaClient(cfg, log.NewNopLogger(), prometheus.NewPedanticRegistry())
+	client, err := newIngesterCutoffKafkaClient(cfg, log.NewNopLogger(), prometheus.NewPedanticRegistry())
 	require.NoError(t, err)
 	client.Close()
 	require.True(t, cfg.AutoCreateTopicEnabled)
@@ -145,7 +145,7 @@ func progressCluster(t *testing.T, partitions int32) (*kgo.Client, string, func(
 	cfg.RegisterFlags(flag.NewFlagSet("test", flag.PanicOnError))
 	cfg.ReaderConfig.Address = addr
 	cfg.ReaderConfig.ClientID = "logline-query-frontend"
-	client, err := newHorizonKafkaClient(cfg, log.NewNopLogger(), prometheus.NewPedanticRegistry())
+	client, err := newIngesterCutoffKafkaClient(cfg, log.NewNopLogger(), prometheus.NewPedanticRegistry())
 	require.NoError(t, err)
 	return client, addr, func() {
 		client.Close()
