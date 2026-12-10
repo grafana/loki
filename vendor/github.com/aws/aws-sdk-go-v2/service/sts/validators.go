@@ -385,9 +385,6 @@ func validateOpAssumeRoleWithWebIdentityInput(v *AssumeRoleWithWebIdentityInput)
 	if v.RoleArn == nil {
 		invalidParams.Add(smithy.NewErrParamRequired("RoleArn"))
 	}
-	if v.RoleSessionName == nil {
-		invalidParams.Add(smithy.NewErrParamRequired("RoleSessionName"))
-	}
 	if v.WebIdentityToken == nil {
 		invalidParams.Add(smithy.NewErrParamRequired("WebIdentityToken"))
 	}
