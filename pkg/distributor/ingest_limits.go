@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/grafana/dskit/backoff"
 	"github.com/grafana/dskit/ring"
 	ring_client "github.com/grafana/dskit/ring/client"
 	"github.com/grafana/dskit/user"
@@ -31,14 +32,27 @@ type ingestLimitsFrontendRingClient struct {
 	pool                *ring_client.Pool
 	shuffleShardEnabled bool
 	shuffleShardSize    int
+	// requestTimeout is the amount of time to wait before failing over to another
+	// frontend. If zero then no timeout other than the caller's context.
+	requestTimeout time.Duration
+	// maxRetries is the maximum number of times a failed request is retried.
+	// Retries wrap around to the first frontend once all have been tried.
+	// If zero then it retries until the request succeeds or the caller's context
+	// is canceled.
+	maxRetries int
+	// shuffle is a [rand.Shuffle] which can be replaced in tests.
+	shuffle func(n int, swap func(i, j int))
 }
 
-func newIngestLimitsFrontendRingClient(ring ring.ReadRing, pool *ring_client.Pool, shuffleShardEnabled bool, shuffleShardSize int) *ingestLimitsFrontendRingClient {
+func newIngestLimitsFrontendRingClient(ring ring.ReadRing, pool *ring_client.Pool, shuffleShardEnabled bool, shuffleShardSize int, requestTimeout time.Duration, maxRetries int) *ingestLimitsFrontendRingClient {
 	return &ingestLimitsFrontendRingClient{
 		ring:                ring,
 		pool:                pool,
 		shuffleShardEnabled: shuffleShardEnabled,
 		shuffleShardSize:    shuffleShardSize,
+		requestTimeout:      requestTimeout,
+		maxRetries:          maxRetries,
+		shuffle:             rand.Shuffle,
 	}
 }
 
@@ -74,7 +88,7 @@ func (c *ingestLimitsFrontendRingClient) withTenantShuffleShard(ctx context.Cont
 		return errors.New("no healthy instances found")
 	}
 	// Randomly shuffle instances to evenly distribute requests amongst the shards.
-	rand.Shuffle(len(rs.Instances), func(i, j int) {
+	c.shuffle(len(rs.Instances), func(i, j int) {
 		rs.Instances[i], rs.Instances[j] = rs.Instances[j], rs.Instances[i]
 	})
 	return c.walkInstances(ctx, rs.Instances, f)
@@ -91,35 +105,59 @@ func (c *ingestLimitsFrontendRingClient) withRandomShuffle(ctx context.Context, 
 		return errors.New("no healthy instances found")
 	}
 	// Randomly shuffle instances to evenly distribute requests.
-	rand.Shuffle(len(rs.Instances), func(i, j int) {
+	c.shuffle(len(rs.Instances), func(i, j int) {
 		rs.Instances[i], rs.Instances[j] = rs.Instances[j], rs.Instances[i]
 	})
 	return c.walkInstances(ctx, rs.Instances, f)
 }
 
+// walkInstances calls f with each instance in turn until one succeeds. If f
+// fails, or takes longer than the request timeout, it fails over to the next
+// instance, wrapping around to the first instance when all have been tried,
+// with backoff between attempts. It gives up after maxRetries retries, or never
+// if maxRetries is zero, until the context is canceled.
 func (c *ingestLimitsFrontendRingClient) walkInstances(ctx context.Context, instances []ring.InstanceDesc, f func(ctx context.Context, client proto.IngestLimitsFrontendClient) error) error {
-	var lastErr error
+	// There is a bug in dskit/backoff where MaxRetries is not the number of
+	// retries but the number of attempts.
+	maxRetries := c.maxRetries
+	if maxRetries > 0 {
+		maxRetries += 1
+	}
+	b := backoff.New(ctx, backoff.Config{
+		MinBackoff: time.Millisecond,
+		MaxBackoff: time.Second,
+		MaxRetries: maxRetries,
+	})
 	// Pass the instance to f. If it fails, failover to the next instance.
-	// Repeat until there are no more instances.
-	for _, instance := range instances {
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		default:
-		}
-		c, err := c.pool.GetClientFor(instance.Addr)
+	// Repeat until max attempts or the context is canceled.
+	var lastErr error
+	for b.Ongoing() {
+		inst := instances[b.NumRetries()%len(instances)]
+		pc, err := c.pool.GetClientFor(inst.Addr)
 		if err != nil {
 			lastErr = err
+			b.Wait()
 			continue
 		}
-		client := c.(proto.IngestLimitsFrontendClient)
-		if err = f(ctx, client); err != nil {
+		client := pc.(proto.IngestLimitsFrontendClient)
+		if err = c.attemptInstance(ctx, client, f); err != nil {
 			lastErr = err
+			b.Wait()
 			continue
 		}
 		return nil
 	}
 	return lastErr
+}
+
+// attemptInstance calls f with the client, bounded by requestTimeout.
+func (c *ingestLimitsFrontendRingClient) attemptInstance(ctx context.Context, client proto.IngestLimitsFrontendClient, f func(ctx context.Context, client proto.IngestLimitsFrontendClient) error) error {
+	if c.requestTimeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, c.requestTimeout)
+		defer cancel()
+	}
+	return f(ctx, client)
 }
 
 // exceedsLimitsBatch collects the streams of the callers for a tenant so they

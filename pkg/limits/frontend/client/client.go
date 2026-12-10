@@ -5,6 +5,7 @@ package client
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -71,6 +72,16 @@ type Config struct {
 	GRCPStreamClientInterceptors []grpc.StreamClientInterceptor `yaml:"-"`
 	ShuffleShardEnabled          bool                           `yaml:"shuffle_shard_enabled"`
 	ShuffleShardSize             int                            `yaml:"shuffle_shard_size"`
+	// RequestTimeout is the timeout for a request to one instance. When it
+	// elapses the request fails over to the next instance. Zero means no
+	// timeout.
+	RequestTimeout time.Duration `yaml:"request_timeout"`
+	// MaxRetries is the maximum number of times a failed request is retried.
+	// Retries walk the instances in turn and wrap around to the first instance
+	// once all have been tried. A request makes at most MaxRetries plus one
+	// attempts in total. Zero means retry until the request succeeds or its
+	// context is canceled.
+	MaxRetries int `yaml:"max_retries"`
 
 	// Internal is used to indicate that this client communicates on behalf of
 	// a machine and not a user. When Internal = true, the client won't attempt
@@ -92,6 +103,18 @@ func (cfg *Config) RegisterFlags(f *flag.FlagSet) {
 		1,
 		"[Experimental]: The number of shards per tenant.",
 	)
+	f.DurationVar(
+		&cfg.RequestTimeout,
+		"ingest-limits-frontend-client.request-timeout",
+		5*time.Second,
+		"The request timeout. A zero duration means infinite timeout.",
+	)
+	f.IntVar(
+		&cfg.MaxRetries,
+		"ingest-limits-frontend-client.max-retries",
+		3,
+		"The maximum number of times a failed request is retried. Retries a different instance each time and then repeats. 0 means infinite retries until a request succeeds or its context is canceled.",
+	)
 }
 
 func (cfg *Config) RegisterFlagsWithPrefix(prefix string, f *flag.FlagSet) {
@@ -102,6 +125,12 @@ func (cfg *Config) RegisterFlagsWithPrefix(prefix string, f *flag.FlagSet) {
 func (cfg *Config) Validate() error {
 	if err := cfg.GRPCClientConfig.Validate(); err != nil {
 		return fmt.Errorf("invalid gRPC client config: %w", err)
+	}
+	if cfg.RequestTimeout < 0 {
+		return errors.New("request timeout cannot be negative")
+	}
+	if cfg.MaxRetries < 0 {
+		return errors.New("max retries cannot be negative")
 	}
 	return nil
 }

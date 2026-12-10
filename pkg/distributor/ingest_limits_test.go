@@ -3,15 +3,21 @@ package distributor
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/coder/quartz"
+	"github.com/go-kit/log"
+	"github.com/grafana/dskit/ring"
+	ring_client "github.com/grafana/dskit/ring/client"
 	"github.com/grafana/dskit/user"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/atomic"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/health/grpc_health_v1"
 
 	"github.com/grafana/loki/pkg/push"
 	"github.com/grafana/loki/v3/pkg/limits"
@@ -647,4 +653,127 @@ func TestNewStreamMetadata(t *testing.T) {
 		{StreamHash: 1, TotalSize: 10, IngestionPolicy: "b"},
 		{StreamHash: 2, TotalSize: 10, IngestionPolicy: "a"},
 	}, actual)
+}
+
+// mockIngestLimitsFrontendPoolClient is a pool client for an instance of a mockFrontend.
+type mockIngestLimitsFrontendPoolClient struct {
+	calls atomic.Int64
+	wait  time.Duration
+}
+
+func (c *mockIngestLimitsFrontendPoolClient) ExceedsLimits(ctx context.Context, _ *proto.ExceedsLimitsRequest, _ ...grpc.CallOption) (*proto.ExceedsLimitsResponse, error) {
+	c.calls.Inc()
+	if c.wait > 0 {
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(c.wait):
+		}
+	}
+	return &proto.ExceedsLimitsResponse{}, nil
+}
+
+func (c *mockIngestLimitsFrontendPoolClient) Check(context.Context, *grpc_health_v1.HealthCheckRequest, ...grpc.CallOption) (*grpc_health_v1.HealthCheckResponse, error) {
+	return &grpc_health_v1.HealthCheckResponse{Status: grpc_health_v1.HealthCheckResponse_SERVING}, nil
+}
+
+func (c *mockIngestLimitsFrontendPoolClient) List(context.Context, *grpc_health_v1.HealthListRequest, ...grpc.CallOption) (*grpc_health_v1.HealthListResponse, error) {
+	return nil, errors.New("not implemented")
+}
+
+func (c *mockIngestLimitsFrontendPoolClient) Watch(context.Context, *grpc_health_v1.HealthCheckRequest, ...grpc.CallOption) (grpc_health_v1.Health_WatchClient, error) {
+	return nil, errors.New("not implemented")
+}
+
+func (c *mockIngestLimitsFrontendPoolClient) Close() error { return nil }
+
+// newMockFrontendRingClient returns a ring client for a ring with one instance
+// for each of the clients. The tests own the clients, so they can set how long
+// each instance waits to respond and check which instances were called.
+func newMockFrontendRingClient(clients []*mockIngestLimitsFrontendPoolClient, requestTimeout time.Duration, maxRetries int) *ingestLimitsFrontendRingClient {
+	// Set up the fake ring.
+	rs := ring.ReplicationSet{}
+	byAddr := make(map[string]*mockIngestLimitsFrontendPoolClient)
+	for i := range clients {
+		addr := fmt.Sprintf("frontend-%d", i)
+		rs.Instances = append(rs.Instances, ring.InstanceDesc{Addr: addr})
+		byAddr[addr] = clients[i]
+	}
+	fakeRing := fakeRing{replicationSet: rs}
+	// Set up a fake gRPC client pool containing all the fake clients.
+	pool := ring_client.NewPool(
+		"mock-ingest-limits-frontend",
+		ring_client.PoolConfig{},
+		nil,
+		ring_client.PoolAddrFunc(func(addr string) (ring_client.PoolClient, error) {
+			return byAddr[addr], nil
+		}),
+		prometheus.NewGauge(prometheus.GaugeOpts{Name: "mock-ingest-limits-frontend"}),
+		log.NewNopLogger(),
+	)
+	return newIngestLimitsFrontendRingClient(&fakeRing, pool, false, 0, requestTimeout, maxRetries)
+}
+
+func TestIngestLimitsFrontendRingClient_TimeoutMaxRetries(t *testing.T) {
+	t.Run("request timeout fails over to the next instance", func(t *testing.T) {
+		clients := []*mockIngestLimitsFrontendPoolClient{{wait: time.Minute}, {wait: 0}}
+		client := newMockFrontendRingClient(clients, time.Second, 1)
+		// Do not random shuffle the clients.
+		client.shuffle = func(int, func(i, j int)) {}
+		_, err := client.ExceedsLimits(t.Context(), &proto.ExceedsLimitsRequest{
+			Tenant: "foo",
+			Streams: []*proto.StreamMetadata{{
+				StreamHash: 0x1,
+			}},
+		})
+		require.NoError(t, err)
+		// Both frontends were called as the first client timed out.
+		require.Equal(t, int64(1), clients[0].calls.Load())
+		require.Equal(t, int64(1), clients[1].calls.Load())
+	})
+
+	t.Run("zero means infinite retries", func(t *testing.T) {
+		clients := []*mockIngestLimitsFrontendPoolClient{{wait: time.Second}, {wait: time.Second}, {wait: time.Second}, {wait: 0}}
+		client := newMockFrontendRingClient(clients, 100*time.Millisecond, 0)
+		client.shuffle = func(int, func(i, j int)) {}
+		_, err := client.ExceedsLimits(t.Context(), &proto.ExceedsLimitsRequest{
+			Tenant: "foo",
+			Streams: []*proto.StreamMetadata{{
+				StreamHash: 0x1,
+			}},
+		})
+		require.NoError(t, err)
+		for _, c := range clients {
+			require.Equal(t, int64(1), c.calls.Load())
+		}
+	})
+
+	t.Run("stops after max retries", func(t *testing.T) {
+		clients := []*mockIngestLimitsFrontendPoolClient{{wait: time.Minute}, {wait: time.Minute}, {wait: 0}}
+		client := newMockFrontendRingClient(clients, 100*time.Millisecond, 1)
+		client.shuffle = func(int, func(i, j int)) {}
+		_, err := client.ExceedsLimits(t.Context(), &proto.ExceedsLimitsRequest{
+			Tenant: "foo",
+			Streams: []*proto.StreamMetadata{{
+				StreamHash: 0x1,
+			}},
+		})
+		require.Error(t, err)
+		require.Equal(t, int64(1), clients[0].calls.Load())
+		require.Equal(t, int64(1), clients[1].calls.Load())
+		require.Zero(t, clients[2].calls.Load())
+	})
+
+	t.Run("wraps around if exhausted all instances", func(t *testing.T) {
+		clients := []*mockIngestLimitsFrontendPoolClient{{wait: time.Second}}
+		client := newMockFrontendRingClient(clients, 100*time.Millisecond, 3)
+		_, err := client.ExceedsLimits(t.Context(), &proto.ExceedsLimitsRequest{
+			Tenant: "foo",
+			Streams: []*proto.StreamMetadata{{
+				StreamHash: 0x1,
+			}},
+		})
+		require.Error(t, err)
+		require.Equal(t, int64(4), clients[0].calls.Load())
+	})
 }
