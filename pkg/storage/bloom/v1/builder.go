@@ -302,6 +302,8 @@ func (mb *MergeBuilder) processNextSeries(
 			// extended. Re-index every chunk of the series instead. Extending only
 			// the readable blooms would record the previously indexed chunks without
 			// their tokens, and queries would wrongly filter those chunks out.
+			chunksToAdd = nextInStore.Chunks
+			preExistingBlooms = iter.NewEmptyIter[*Bloom]()
 			level.Warn(mb.logger).Log(
 				"msg", "existing blooms too large to load, re-indexing all chunks of series",
 				"fingerprint", nextInStore.Fingerprint,
