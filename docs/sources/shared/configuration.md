@@ -7280,6 +7280,11 @@ tsdb_shipper:
     # CLI flag: -tsdb.shipper.index-gateway-client.max-retries
     [max_retries: <int> | default = -1]
 
+  # Experimental. Maximum workers per chunk-ref scan in stream mode. Set to 1
+  # for serial scans.
+  # CLI flag: -tsdb.shipper.streaming-index-series-read-workers
+  [streaming_index_series_read_workers: <int> | default = 1]
+
   # Experimental. Caches expanded postings for downloaded per-tenant TSDB index
   # files.
   # The CLI flags prefix for this block configuration is:
