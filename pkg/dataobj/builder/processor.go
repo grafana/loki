@@ -24,7 +24,7 @@ type multiBuilder interface {
 	// also if Append added part of it. After an error that wraps errUnrecoverable,
 	// the caller must stop and read the record again.
 	Append(ctx context.Context, tenant string, stream logproto.Stream, recTime time.Time, offset int64) (AppendResult, error)
-	GetEstimatedSize() int
+	GetEstimatedBytes() int
 	// IsEmpty reports whether no builder holds a record.
 	IsEmpty() bool
 	IsFull() bool
@@ -38,8 +38,12 @@ type multiBuilder interface {
 // A logsBuilder allows mocking of [logsobj.Builder] in tests.
 type logsBuilder interface {
 	Append(stream logproto.Stream, recTime time.Time) error
-	GetEstimatedSize() int
-	IsFull() bool
+	// GetEstimatedBytes returns the estimated size in bytes of the encoded
+	// object, after compression.
+	GetEstimatedBytes() int
+	// GetEstimatedHeapBytes returns the estimated heap in bytes of the log
+	// records that the builder buffers before it encodes them.
+	GetEstimatedHeapBytes() int
 	FlushAndSort(ctx context.Context) (*dataobj.Object, io.Closer, error)
 	TimeRange() dataobj.TimeRange
 	GetEarliestRecordTime() time.Time
@@ -314,7 +318,7 @@ func (p *processor) processRecord(ctx context.Context, rec *kgo.Record) error {
 		}
 		return fmt.Errorf("failed to append stream: %w", err)
 	}
-	p.metrics.sizeEstimate.Set(float64(p.builder.GetEstimatedSize()))
+	p.metrics.sizeEstimate.Set(float64(p.builder.GetEstimatedBytes()))
 	p.markProcessed(rec, now)
 
 	return nil

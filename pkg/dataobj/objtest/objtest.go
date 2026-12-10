@@ -216,7 +216,7 @@ func (b *Builder) Append(ctx context.Context, streams ...logproto.Stream) {
 	require.False(b.t, b.closed, "append before Close: logs appended afterwards reach no index, so a query would not see them")
 
 	for _, stream := range streams {
-		if b.logsBuilder.IsFull() {
+		if b.logsBuilder.IsTargetSizeReached() {
 			require.NoError(b.t, b.flush(ctx), "failed to flush logs builder")
 		}
 

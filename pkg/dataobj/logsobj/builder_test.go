@@ -172,7 +172,7 @@ func TestBuilder_Append(t *testing.T) {
 		require.NoError(t, ctx.Err())
 
 		// Append until the builder reports that it is full.
-		if builder.IsFull() {
+		if builder.IsTargetSizeReached() {
 			break
 		}
 
@@ -218,7 +218,7 @@ func TestBuilder_AppendRecord(t *testing.T) {
 			require.NoError(t, ctx.Err())
 
 			// Append until the builder reports that it is full.
-			if builder.IsFull() {
+			if builder.IsTargetSizeReached() {
 				break
 			}
 
@@ -1708,7 +1708,7 @@ func TestBuilder_FlushResetsBuilder(t *testing.T) {
 				defer closer.Close()
 			}
 
-			require.Zero(t, builder.GetEstimatedSize())
+			require.Zero(t, builder.GetEstimatedBytes())
 			_, _, err = builder.flushWithoutLayout()
 			require.ErrorIs(t, err, ErrBuilderEmpty)
 		})
@@ -1881,7 +1881,7 @@ func testFlushAndSortErrors(t *testing.T) {
 		require.Nil(t, obj)
 		require.Nil(t, closer)
 		require.Equal(t, 1.0, testutil.ToFloat64(metrics.flushFailures))
-		require.Zero(t, b.GetEstimatedSize())
+		require.Zero(t, b.GetEstimatedBytes())
 		require.Nil(t, b.streams)
 		require.Nil(t, b.logs)
 		_, _, err = b.FlushAndSort(t.Context())
@@ -2190,4 +2190,135 @@ func (m tenantLayouts) DataObjShardLayout(tenant string) streams.ShardLayout {
 		return streams.DefaultShardLayout()
 	}
 	return layout.ShardLayout()
+}
+
+func TestBuilder_GetEstimatedHeapBytes(t *testing.T) {
+	cfg := testBuilderConfig
+	cfg.TargetSectionSize = 1 << 20
+	cfg.LimitSectionHeap = true
+
+	newBuilder := func(t *testing.T, cfg BuilderBaseConfig) *Builder {
+		t.Helper()
+		b, err := NewBuilder(testTenant, cfg, nil, NewBuilderMetrics(), log.NewNopLogger(), NoTenantOverrides{})
+		require.NoError(t, err)
+		return b
+	}
+	appendBatch := func(t *testing.T, b *Builder, lineSize, entries int) {
+		t.Helper()
+		batch := make([]push.Entry, entries)
+		for i := range batch {
+			batch[i] = push.Entry{Timestamp: time.Now().UTC(), Line: strings.Repeat("a", lineSize)}
+		}
+		require.NoError(t, b.Append(logproto.Stream{Labels: `{app="foo"}`, Entries: batch}, time.Now()))
+	}
+
+	t.Run("returns zero for a builder that never appended", func(t *testing.T) {
+		require.Zero(t, newBuilder(t, cfg).GetEstimatedHeapBytes())
+	})
+
+	t.Run("returns zero after a flush discards the logs builder", func(t *testing.T) {
+		b := newBuilder(t, cfg)
+		appendBatch(t, b, 1, 100)
+
+		_, closer, err := b.flushWithoutLayout()
+		require.NoError(t, err)
+		require.NoError(t, closer.Close())
+
+		require.Zero(t, b.GetEstimatedHeapBytes())
+	})
+
+	t.Run("cuts a section on the estimated heap for tiny lines", func(t *testing.T) {
+		b := newBuilder(t, cfg)
+		limit := int(cfg.TargetSectionSize)
+		probe := newBuilder(t, cfg)
+		appendBatch(t, probe, 1, 1000)
+		batchHeap := probe.GetEstimatedHeapBytes()
+
+		var maxHeap, maxUncompressed int
+		for i := 0; i < 400; i++ {
+			appendBatch(t, b, 1, 1000)
+			maxHeap = max(maxHeap, b.GetEstimatedHeapBytes())
+			maxUncompressed = max(maxUncompressed, b.logs.UncompressedSize())
+		}
+
+		require.LessOrEqual(t, maxHeap, limit+batchHeap)
+		require.Less(t, maxUncompressed, limit)
+		require.Positive(t, b.builder.Bytes())
+	})
+
+	t.Run("does not cut a section on the estimated heap when the heap limit is off", func(t *testing.T) {
+		noLimit := cfg
+		noLimit.LimitSectionHeap = false
+		b := newBuilder(t, noLimit)
+
+		for i := 0; i < 40; i++ {
+			appendBatch(t, b, 1, 1000)
+		}
+
+		require.Greater(t, b.GetEstimatedHeapBytes(), int(cfg.TargetSectionSize))
+		require.Zero(t, b.builder.Bytes())
+	})
+
+	t.Run("does not cut a section on the estimated heap for large lines under the limit", func(t *testing.T) {
+		b := newBuilder(t, cfg)
+
+		appendBatch(t, b, 4096, 100)
+
+		require.Positive(t, b.GetEstimatedHeapBytes())
+		require.Zero(t, b.builder.Bytes())
+	})
+}
+
+func TestBuilder_FlushAndSortLimitSectionHeap(t *testing.T) {
+	const batches, batchSize = 30, 1000
+
+	build := func(t *testing.T, limitHeap bool) (sections, rows int, sorted bool) {
+		t.Helper()
+		cfg := testBuilderConfig
+		cfg.TargetSectionSize = 1 << 20
+		cfg.LimitSectionHeap = limitHeap
+		b, err := NewBuilder(testTenant, cfg, nil, NewBuilderMetrics(), log.NewNopLogger(), NoTenantOverrides{})
+		require.NoError(t, err)
+
+		base := time.Date(2025, time.September, 17, 0, 0, 0, 0, time.UTC)
+		for i := 0; i < batches; i++ {
+			batch := make([]push.Entry, batchSize)
+			for j := range batch {
+				batch[j] = push.Entry{Timestamp: base.Add(time.Duration(i*batchSize+j) * time.Second), Line: "a"}
+			}
+			require.NoError(t, b.Append(logproto.Stream{Labels: `{app="foo"}`, Entries: batch}, base))
+		}
+
+		obj, closer, err := b.FlushAndSort(t.Context())
+		require.NoError(t, err)
+		defer closer.Close()
+
+		sorted = true
+		prev := time.Unix(0, 1<<62)
+		for _, sec := range obj.Sections().Filter(logs.CheckSection) {
+			sections++
+			for res := range iterLogsSection(t, sec) {
+				rec, err := res.Value()
+				require.NoError(t, err)
+				rows++
+				sorted = sorted && !rec.Timestamp.After(prev)
+				prev = rec.Timestamp
+			}
+		}
+		return sections, rows, sorted
+	}
+
+	t.Run("keeps every row in timestamp order when the heap limit cuts sections", func(t *testing.T) {
+		_, rows, sorted := build(t, true)
+
+		require.Equal(t, batches*batchSize, rows)
+		require.True(t, sorted)
+	})
+
+	t.Run("writes more sections with the heap limit than without it for tiny lines", func(t *testing.T) {
+		limited, _, _ := build(t, true)
+		unlimited, _, _ := build(t, false)
+
+		require.Greater(t, limited, unlimited)
+	})
 }

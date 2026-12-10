@@ -84,6 +84,11 @@ type BuilderBaseConfig struct {
 	// FlushAndSort. A value of 1 or less sorts the stream ranges one at a time.
 	SortParallelism int `yaml:"-"`
 
+	// LimitSectionHeap makes the builder cut a logs section when its estimated
+	// heap exceeds TargetSectionSize, in addition to the limit on uncompressed
+	// bytes.
+	LimitSectionHeap bool `yaml:"-"`
+
 	// DropDuplicates indicates whether duplicate Log records should be dropped or retained during FlushAndSort.
 	// Log records are considered duplicates if they have the same stream ID, timestamp, metadata, and line bytes.
 	// Flush returns an error if DropDuplicates is set.
@@ -295,17 +300,30 @@ func (b *Builder) GetEarliestRecordTime() time.Time {
 	return b.earliestRecordTime
 }
 
-func (b *Builder) GetEstimatedSize() int {
+func (b *Builder) GetEstimatedBytes() int {
 	return b.currentSizeEstimate
 }
 
-func (b *Builder) IsFull() bool {
+// IsTargetSizeReached reports whether the size estimate of the builder exceeds
+// TargetObjectSize. It ignores the estimated heap. Use GetEstimatedHeapBytes
+// for that.
+func (b *Builder) IsTargetSizeReached() bool {
 	return b.currentSizeEstimate > int(b.cfg.TargetObjectSize)
 }
 
+// GetEstimatedHeapBytes returns the estimated heap in bytes of the log
+// records that the logs section builder still buffers. It excludes records
+// already moved into stripes or sections.
+func (b *Builder) GetEstimatedHeapBytes() int {
+	if b.logs == nil {
+		return 0
+	}
+	return b.logs.EstimatedHeapBytes()
+}
+
 // Append buffers a stream to be written to a data object.
-// Callers are expected to poll [Builder.IsFull] before appending and
-// to flush the builder once it reports full. Appending entries to a full
+// Callers are expected to poll [Builder.IsTargetSizeReached] before appending
+// and to flush the builder once it reports true. Appending entries to a full
 // builder is permitted.
 func (b *Builder) Append(stream logproto.Stream, recTime time.Time) error {
 	b.metrics.appends.Inc()
@@ -336,8 +354,8 @@ func (b *Builder) Append(stream logproto.Stream, recTime time.Time) error {
 }
 
 // AppendRecord buffers a pre-existing log record to be written to a data object.
-// Callers are expected to poll [Builder.IsFull] before appending and
-// to flush the builder once it reports full. Appending entries to a full
+// Callers are expected to poll [Builder.IsTargetSizeReached] before appending
+// and to flush the builder once it reports true. Appending entries to a full
 // builder is permitted.
 // The SchemaKey, ShardBucket, StreamHash, and StreamID fields of the given
 // record are ignored and re-calculated.
@@ -391,11 +409,21 @@ func (b *Builder) targetFor(ls labels.Labels) (*streamTarget, error) {
 	return b.lastTarget, nil
 }
 
+// sectionFull reports whether lb holds enough records to cut a section: its
+// uncompressed size or, with LimitSectionHeap, its estimated heap exceeds
+// TargetSectionSize.
+func (b *Builder) sectionFull(lb *logs.Builder) bool {
+	if lb.UncompressedSize() > int(b.cfg.TargetSectionSize) {
+		return true
+	}
+	return b.cfg.LimitSectionHeap && lb.EstimatedHeapBytes() > int(b.cfg.TargetSectionSize)
+}
+
 // appendTo appends rec to the logs builder and records its stream. It replaces
 // the stream fields of rec with the values of t.
 //
-// appendTo flushes the logs builder as a section when it exceeds
-// TargetSectionSize.
+// appendTo flushes the logs builder as a section when [Builder.sectionFull]
+// reports true.
 func (b *Builder) appendTo(t *streamTarget, rec logs.Record) error {
 	rec.SchemaKey = t.schemaKey
 	rec.ShardBucket = t.shard
@@ -404,7 +432,7 @@ func (b *Builder) appendTo(t *streamTarget, rec logs.Record) error {
 
 	b.logs.Append(rec)
 
-	if b.logs.UncompressedSize() > int(b.cfg.TargetSectionSize) {
+	if b.sectionFull(b.logs) {
 		if err := b.builder.Append(b.logs); err != nil {
 			return err
 		}

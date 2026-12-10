@@ -37,11 +37,12 @@ type builderFactory interface {
 // tenant with a late log threshold can get a second builder per window, for the
 // late lines of that window.
 type MultiObjectBuilder struct {
-	buildersByToc    map[tocKey]*tocScopedBuilders
-	builderFactory   builderFactory
-	maxBufferedBytes int
-	watermarks       *watermarkCache
-	overrides        TenantOverrides
+	buildersByToc        map[tocKey]*tocScopedBuilders
+	builderFactory       builderFactory
+	maxBufferedBytes     int
+	maxBufferedHeapBytes int
+	watermarks           *watermarkCache
+	overrides            TenantOverrides
 	// cutoffByTenant holds the retention cutoff of each tenant that Append saw
 	// after the last Reset. Append computes it for the first record of the
 	// tenant, so the cutoff does not move while the builders of the tenant
@@ -122,21 +123,41 @@ func (t *tocScopedBuilders) all() []classedBuilder {
 	return result
 }
 
-func (t *tocScopedBuilders) estimatedSize() int {
+func (t *tocScopedBuilders) estimatedHeapBytes() int {
 	size := 0
 	if t.inTime != nil {
-		size += t.inTime.GetEstimatedSize()
+		size += t.inTime.GetEstimatedHeapBytes()
 	}
 	if t.late != nil {
-		size += t.late.GetEstimatedSize()
+		size += t.late.GetEstimatedHeapBytes()
 	}
 	return size
 }
 
+func (t *tocScopedBuilders) estimatedBytes() int {
+	size := 0
+	if t.inTime != nil {
+		size += t.inTime.GetEstimatedBytes()
+	}
+	if t.late != nil {
+		size += t.late.GetEstimatedBytes()
+	}
+	return size
+}
+
+// MultiObjectBuilderLimits are the limits of a [MultiObjectBuilder] across all
+// its builders.
+type MultiObjectBuilderLimits struct {
+	// BufferedBytes limits the sum of the size estimates of all builders.
+	BufferedBytes int
+	// BufferedHeapBytes limits the sum of the estimated heap of the log records
+	// that all builders buffer.
+	BufferedHeapBytes int
+}
+
 // NewMultiObjectBuilder creates a builder group. It keeps the builders of each
-// ToC (tenant and window). maxBufferedBytes is the combined upper bound across
-// all builders. The group drops the records that the ToC watermarks already
-// cover.
+// ToC (tenant and window). The group drops the records that the ToC watermarks
+// already cover.
 //
 // The group puts a line in a separate builder if its record reached Kafka more
 // than the late threshold of the tenant after the line timestamp. It drops a
@@ -144,15 +165,16 @@ func (t *tocScopedBuilders) estimatedSize() int {
 // unless the period is 0 or less. It reads the late threshold for each
 // record. It computes the retention cutoff once for each tenant between two
 // calls to Reset, so the cutoff does not move in the middle of an object.
-func NewMultiObjectBuilder(builderFactory builderFactory, maxBufferedBytes int, watermarks *watermarkCache, overrides TenantOverrides) *MultiObjectBuilder {
+func NewMultiObjectBuilder(builderFactory builderFactory, limits MultiObjectBuilderLimits, watermarks *watermarkCache, overrides TenantOverrides) *MultiObjectBuilder {
 	return &MultiObjectBuilder{
-		watermarks:       watermarks,
-		buildersByToc:    make(map[tocKey]*tocScopedBuilders),
-		cutoffByTenant:   make(map[string]time.Time),
-		builderFactory:   builderFactory,
-		maxBufferedBytes: maxBufferedBytes,
-		overrides:        overrides,
-		now:              time.Now,
+		watermarks:           watermarks,
+		buildersByToc:        make(map[tocKey]*tocScopedBuilders),
+		cutoffByTenant:       make(map[string]time.Time),
+		builderFactory:       builderFactory,
+		maxBufferedBytes:     limits.BufferedBytes,
+		maxBufferedHeapBytes: limits.BufferedHeapBytes,
+		overrides:            overrides,
+		now:                  time.Now,
 	}
 }
 
@@ -299,15 +321,25 @@ func (m *MultiObjectBuilder) appendTo(builder *logsBuilder, kind string, toc toc
 	return true, nil
 }
 
-// IsFull reports whether the combined buffered size across all builders has
-// exceeded the configured target object size.
+// IsFull reports whether the combined size estimate or the combined heap
+// estimate across all builders has exceeded its limit.
 //
 // We intentionally compare the *sum* (rather than each individual builder's
 // IsFull) so that a partition that receives records spanning many tenants and
 // windows is still bounded to roughly MaxBufferedBytes of buffered memory,
 // rather than K*MaxBufferedBytes.
 func (m *MultiObjectBuilder) IsFull() bool {
-	return m.GetEstimatedSize() > m.maxBufferedBytes
+	return m.GetEstimatedBytes() > m.maxBufferedBytes || m.GetEstimatedHeapBytes() > m.maxBufferedHeapBytes
+}
+
+// GetEstimatedHeapBytes returns the combined estimated heap of the buffered
+// log records of all builders.
+func (m *MultiObjectBuilder) GetEstimatedHeapBytes() int {
+	size := 0
+	for _, t := range m.buildersByToc {
+		size += t.estimatedHeapBytes()
+	}
+	return size
 }
 
 // IsEmpty reports whether no builder holds a record. A builder enters the map
@@ -316,10 +348,10 @@ func (m *MultiObjectBuilder) IsEmpty() bool {
 	return len(m.buildersByToc) == 0
 }
 
-func (m *MultiObjectBuilder) GetEstimatedSize() int {
+func (m *MultiObjectBuilder) GetEstimatedBytes() int {
 	size := 0
 	for _, t := range m.buildersByToc {
-		size += t.estimatedSize()
+		size += t.estimatedBytes()
 	}
 	return size
 }

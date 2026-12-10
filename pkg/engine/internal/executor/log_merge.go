@@ -527,7 +527,7 @@ func (w *logObjectWriter) startNewObject() error {
 // size, and re-basing stream IDs to 1..M within each object.
 func (w *logObjectWriter) add(ctx context.Context, rec logs.Record) error {
 	gs := w.table.ByID(rec.StreamID)
-	if w.logsBuilder.IsFull() && w.haveLast && (gs.SchemaKey != w.lastSchemaKey || gs.ShardBucket != w.lastShard) {
+	if w.logsBuilder.IsTargetSizeReached() && w.haveLast && (gs.SchemaKey != w.lastSchemaKey || gs.ShardBucket != w.lastShard) {
 		if err := w.finalizeAndUpload(ctx); err != nil {
 			return err
 		}
@@ -553,7 +553,7 @@ func (w *logObjectWriter) add(ctx context.Context, rec logs.Record) error {
 // finish flushes and uploads the last in-progress object (if any) and returns the
 // accumulated stats.
 func (w *logObjectWriter) finish(ctx context.Context) (logMergeStats, error) {
-	if w.logsBuilder.GetEstimatedSize() > 0 {
+	if w.logsBuilder.GetEstimatedBytes() > 0 {
 		if err := w.finalizeAndUpload(ctx); err != nil {
 			return w.stats, err
 		}

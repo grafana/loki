@@ -4,9 +4,11 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
+	"unsafe"
 
 	"github.com/prometheus/prometheus/model/labels"
 	"github.com/stretchr/testify/require"
@@ -407,4 +409,138 @@ func getRecords() []logs.Record {
 		records = append(records, megaRecord)
 	}
 	return records
+}
+
+func TestBuilder_EstimatedHeapBytes(t *testing.T) {
+	structSize := int(unsafe.Sizeof(logs.Record{}))
+
+	newBuilder := func(strategy logs.AppendStrategy, bufferSize int) *logs.Builder {
+		return logs.NewBuilder(nil, logs.BuilderOptions{
+			PageSizeHint:     2 << 20,
+			PageMaxRowCount:  10000,
+			BufferSize:       bufferSize,
+			StripeMergeLimit: 2,
+			AppendStrategy:   strategy,
+			SortOrder:        logs.SortSchemaASC,
+		})
+	}
+	appendRecords := func(b *logs.Builder, n, lineSize int, metadata func(i int) labels.Labels) {
+		base := time.Unix(0, 0)
+		for i := 0; i < n; i++ {
+			rec := logs.Record{
+				StreamID:  int64(i % 8),
+				Timestamp: base.Add(time.Duration(i)),
+				Line:      make([]byte, lineSize),
+			}
+			if metadata != nil {
+				rec.Metadata = metadata(i)
+			}
+			b.Append(rec)
+		}
+	}
+	collect := func() {
+		runtime.GC()
+		runtime.GC()
+	}
+	heapOf := func(build func() *logs.Builder) (b *logs.Builder, held int64) {
+		collect()
+		var before runtime.MemStats
+		runtime.ReadMemStats(&before)
+
+		b = build()
+
+		collect()
+		var after runtime.MemStats
+		runtime.ReadMemStats(&after)
+		runtime.KeepAlive(b)
+		return b, int64(after.HeapAlloc) - int64(before.HeapAlloc)
+	}
+
+	exactCases := []struct {
+		name     string
+		line     string
+		metadata labels.Labels
+		want     int
+	}{
+		{name: "counts only the struct for an empty record", want: structSize},
+		{name: "adds the line length", line: "0123456789", want: structSize + 10},
+		{
+			name:     "adds the name and value bytes of every label",
+			metadata: labels.FromStrings("a", "1", "trace_id", "0123456789abcdef"),
+			want:     structSize + (1 + 1) + (8 + 16),
+		},
+	}
+	for _, tc := range exactCases {
+		t.Run(tc.name, func(t *testing.T) {
+			b := newBuilder(logs.AppendOrdered, 1<<20)
+
+			b.Append(logs.Record{Line: []byte(tc.line), Metadata: tc.metadata})
+
+			require.Equal(t, tc.want, b.EstimatedHeapBytes())
+		})
+	}
+
+	oneLabel := func(i int) labels.Labels { return labels.FromStrings("trace_id", fmt.Sprintf("%016x", i)) }
+	fiveLabels := func(i int) labels.Labels {
+		return labels.FromStrings("a", "value-a", "b", "value-b", "c", "value-c", "d", "value-d", "trace_id", fmt.Sprintf("%016x", i))
+	}
+	heapCases := []struct {
+		name     string
+		records  int
+		lineSize int
+		metadata func(i int) labels.Labels
+	}{
+		{name: "stays within 25 percent under the heap for 1000 byte lines", records: 16000, lineSize: 1000},
+		{name: "stays within 25 percent under the heap for 100 byte lines", records: 100000, lineSize: 100},
+		{name: "stays within 25 percent under the heap for 10 byte lines", records: 200000, lineSize: 10},
+		{name: "stays within 25 percent under the heap for 10 byte lines with one metadata label", records: 200000, lineSize: 10, metadata: oneLabel},
+		{name: "stays within 25 percent under the heap for 10 byte lines with five metadata labels", records: 200000, lineSize: 10, metadata: fiveLabels},
+	}
+	for _, tc := range heapCases {
+		t.Run(tc.name, func(t *testing.T) {
+			b, held := heapOf(func() *logs.Builder {
+				b := newBuilder(logs.AppendOrdered, 1<<20)
+				appendRecords(b, tc.records, tc.lineSize, tc.metadata)
+				return b
+			})
+
+			estimated := int64(b.EstimatedHeapBytes())
+			require.LessOrEqual(t, estimated, held)
+			require.GreaterOrEqual(t, estimated, held*3/4)
+		})
+	}
+
+	t.Run("returns zero after Reset", func(t *testing.T) {
+		b := newBuilder(logs.AppendOrdered, 1<<20)
+		appendRecords(b, 100, 10, nil)
+		require.Positive(t, b.EstimatedHeapBytes())
+
+		b.Reset()
+
+		require.Zero(t, b.EstimatedHeapBytes())
+	})
+
+	t.Run("returns zero after the records flush into a section in ordered mode", func(t *testing.T) {
+		b := newBuilder(logs.AppendOrdered, 1<<20)
+		appendRecords(b, 100, 10, nil)
+		require.Positive(t, b.EstimatedHeapBytes())
+
+		_, closer, err := buildObject(b)
+		require.NoError(t, err)
+		require.NoError(t, closer.Close())
+
+		require.Zero(t, b.EstimatedHeapBytes())
+	})
+
+	t.Run("counts only the unflushed records after a buffer flush in unordered mode", func(t *testing.T) {
+		const total, lineSize = 200, 100
+		perRecord := structSize + lineSize
+		b := newBuilder(logs.AppendUnordered, 4<<10)
+
+		appendRecords(b, total, lineSize, nil)
+
+		require.Positive(t, b.EstimatedHeapBytes())
+		require.Less(t, b.EstimatedHeapBytes(), total*perRecord)
+		require.Zero(t, b.EstimatedHeapBytes()%perRecord)
+	})
 }

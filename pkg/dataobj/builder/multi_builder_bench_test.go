@@ -2,7 +2,6 @@ package builder
 
 import (
 	"fmt"
-	"math"
 	"slices"
 	"testing"
 	"time"
@@ -50,7 +49,7 @@ func BenchmarkMultiObjectBuilder_Append(b *testing.B) {
 		{name: "separation on, 100% late lines", overrides: constThreshold(testLateThreshold), stream: ageEntries(inTime, 1)},
 	} {
 		b.Run(bc.name, func(b *testing.B) {
-			m := NewMultiObjectBuilder(newTestBuilderFactory(), math.MaxInt, newTestWatermarks(), bc.overrides)
+			m := NewMultiObjectBuilder(newTestBuilderFactory(), noLimits, newTestWatermarks(), bc.overrides)
 			b.ReportAllocs()
 			b.ResetTimer()
 			for i := 0; b.Loop(); i++ {

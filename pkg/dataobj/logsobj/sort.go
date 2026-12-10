@@ -335,7 +335,7 @@ func (b *Builder) drainLogsIter(
 		sr.stream.Rows++
 		sr.stream.UncompressedSize += sr.UncompressedSize()
 		lb.Append(sr.Record)
-		if lb.UncompressedSize() > int(b.cfg.TargetSectionSize) {
+		if b.sectionFull(lb) {
 			if err := flushAndReset(); err != nil {
 				return rowsRead, err
 			}

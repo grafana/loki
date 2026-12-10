@@ -80,6 +80,7 @@ func logsobjBuilderConfig(cfg Config) logsobj.BuilderBaseConfig {
 	// The dataobj-builder always drops duplicates for new objects
 	logsCfg.DropDuplicates = true
 	logsCfg.SortParallelism = cfg.SortParallelism
+	logsCfg.LimitSectionHeap = true
 	return logsCfg
 }
 
@@ -215,7 +216,7 @@ func New(kafkaCfg kafka.Config, cfg Config, uploaderCfg dataobj_uploader.Config,
 	)
 	watermarks := newWatermarkCache(cfg.Topic, partitionID, idxBucket, NewWatermarkMetrics(reg))
 	processor := newProcessor(
-		NewMultiObjectBuilder(builderFactory, int(cfg.LogsobjBuilder.TargetObjectSize), watermarks, retentionOverrides(overrides, retentionEnabled)),
+		NewMultiObjectBuilder(builderFactory, bufferLimits(cfg.LogsobjBuilder), watermarks, retentionOverrides(overrides, retentionEnabled)),
 		records,
 		flushCommitter,
 		overrides,
@@ -343,4 +344,24 @@ func (s *Service) initResumeOffset(ctx context.Context) error {
 		b.Wait()
 	}
 	return lastErr
+}
+
+// bufferLimits returns the limits of the group of builders.
+//
+// The heap limit is TargetObjectSize times the compression ratio, times two. A
+// ratio below one counts as one.
+//
+// The factor of two lets ordinary traffic reach the size limit first. A record
+// of 100 bytes has a heap estimate of about 1.9 times its uncompressed size.
+// The mean record in the Kafka traffic that we measured was 65 to 145 bytes.
+// Only records under about 85 bytes reach the heap limit first.
+//
+// With the default config, the limit is 8 GiB of estimated heap. The estimate
+// undercounts by up to 17%, so the real heap can reach about 10 GiB.
+func bufferLimits(cfg logsobj.BuilderBaseConfig) MultiObjectBuilderLimits {
+	target := int(cfg.TargetObjectSize)
+	return MultiObjectBuilderLimits{
+		BufferedBytes:     target,
+		BufferedHeapBytes: target * max(cfg.EstimatedCompressionRatio, 1) * 2,
+	}
 }

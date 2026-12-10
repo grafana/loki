@@ -3,7 +3,6 @@ package builder
 import (
 	"context"
 	"errors"
-	"math"
 	"strings"
 	"testing"
 	"time"
@@ -239,7 +238,7 @@ func TestFlusher_ObjectMetrics(t *testing.T) {
 		tocWriter := &mockTOCWriter{err: context.DeadlineExceeded}
 		fc := newFlushCommitter(flusher, &mockCommitter{}, &mockIndexer{}, tocWriter, "test-topic", 0, 1, log.NewNopLogger(), prometheus.NewRegistry())
 		newBuilders := func() []*tocScopedBuilders {
-			m := NewMultiObjectBuilder(newTestBuilderFactory(), math.MaxInt, newTestWatermarks(), constThreshold(testLateThreshold))
+			m := NewMultiObjectBuilder(newTestBuilderFactory(), noLimits, newTestWatermarks(), constThreshold(testLateThreshold))
 			_, err := m.Append(t.Context(), "tenant", lateAndFreshStream(rec, "1"), rec, 1)
 			require.NoError(t, err)
 			return m.getBuilders()
@@ -255,7 +254,7 @@ func TestFlusher_ObjectMetrics(t *testing.T) {
 
 	t.Run("counts an object of each class when late and in-time lines flush", func(t *testing.T) {
 		bf := newBenchFlush(t, benchBucketLatency{}, 1)
-		m := NewMultiObjectBuilder(bf.factory, math.MaxInt, newTestWatermarks(), constThreshold(testLateThreshold))
+		m := NewMultiObjectBuilder(bf.factory, noLimits, newTestWatermarks(), constThreshold(testLateThreshold))
 		_, err := m.Append(t.Context(), "tenant", lateAndFreshStream(rec, "1"), rec, 1)
 		require.NoError(t, err)
 
@@ -268,7 +267,7 @@ func TestFlusher_ObjectMetrics(t *testing.T) {
 		bf := newBenchFlush(t, benchBucketLatency{}, 1)
 		watermarks := newTestWatermarks()
 		watermarks.set(tocKey{tenant: "tenant", window: rec.UTC().Truncate(metastore.MetastoreWindowSize)}, 5)
-		m := NewMultiObjectBuilder(bf.factory, math.MaxInt, watermarks, constThreshold(testLateThreshold))
+		m := NewMultiObjectBuilder(bf.factory, noLimits, watermarks, constThreshold(testLateThreshold))
 
 		res, err := m.Append(t.Context(), "tenant", lateAndFreshStream(rec, "1"), rec, 3)
 		require.NoError(t, err)

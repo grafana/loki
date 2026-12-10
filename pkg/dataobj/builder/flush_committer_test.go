@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -510,7 +509,9 @@ type fixedSizeBuilder struct {
 	size int
 }
 
-func (b *fixedSizeBuilder) GetEstimatedSize() int { return b.size }
+func (b *fixedSizeBuilder) GetEstimatedBytes() int { return b.size }
+
+func (b *fixedSizeBuilder) GetEstimatedHeapBytes() int { return 0 }
 
 func (b *fixedSizeBuilder) GetEarliestRecordTime() time.Time { return time.Time{} }
 
@@ -542,7 +543,7 @@ type sizeDelayFlusher struct {
 }
 
 func (f sizeDelayFlusher) Flush(ctx context.Context, b logsBuilder, cls class, reason string) (*dataobj.Object, io.Closer, string, error) {
-	time.Sleep(time.Duration(b.GetEstimatedSize()) * time.Second)
+	time.Sleep(time.Duration(b.GetEstimatedBytes()) * time.Second)
 	return f.mockFlusher.Flush(ctx, b, cls, reason)
 }
 
@@ -695,7 +696,7 @@ func TestFlushCommitter_LateLogs(t *testing.T) {
 	}
 	newBuilders := func(t *testing.T) []*tocScopedBuilders {
 		t.Helper()
-		m := NewMultiObjectBuilder(newTestBuilderFactory(), math.MaxInt, newTestWatermarks(), constThreshold(testLateThreshold))
+		m := NewMultiObjectBuilder(newTestBuilderFactory(), noLimits, newTestWatermarks(), constThreshold(testLateThreshold))
 		for i, tenant := range []string{"a", "b"} {
 			_, err := m.Append(t.Context(), tenant, lateAndFreshStream(rec, tenant), rec, int64(i))
 			require.NoError(t, err)

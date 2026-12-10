@@ -12,6 +12,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/stretchr/testify/require"
 
+	"github.com/grafana/loki/v3/pkg/dataobj/logsobj"
 	dataobj_uploader "github.com/grafana/loki/v3/pkg/dataobj/uploader"
 	"github.com/grafana/loki/v3/pkg/kafka"
 )
@@ -49,6 +50,14 @@ func TestLogsobjBuilderConfig(t *testing.T) {
 		require.Equal(t, 4, logsobjBuilderConfig(cfg).SortParallelism)
 	})
 
+	t.Run("limits the heap of a logs section", func(t *testing.T) {
+		var cfg Config
+		cfg.RegisterFlags(flag.NewFlagSet("test", flag.PanicOnError))
+
+		require.True(t, logsobjBuilderConfig(cfg).LimitSectionHeap)
+		require.False(t, cfg.LogsobjBuilder.LimitSectionHeap, "the helper must not change the config that it receives")
+	})
+
 	t.Run("always drops duplicates", func(t *testing.T) {
 		var cfg Config
 		cfg.RegisterFlags(flag.NewFlagSet("test", flag.PanicOnError))
@@ -56,6 +65,37 @@ func TestLogsobjBuilderConfig(t *testing.T) {
 		require.True(t, logsobjBuilderConfig(cfg).DropDuplicates)
 		require.False(t, cfg.LogsobjBuilder.DropDuplicates, "the helper must not change the config that it receives")
 	})
+}
+
+func TestBufferLimits(t *testing.T) {
+	tests := []struct {
+		name  string
+		ratio int
+		want  MultiObjectBuilderLimits
+	}{
+		{
+			name:  "sets the heap limit to twice the target object size when the compression ratio is zero",
+			ratio: 0,
+			want:  MultiObjectBuilderLimits{BufferedBytes: 1 << 20, BufferedHeapBytes: 2 << 20},
+		},
+		{
+			name:  "sets the heap limit to twice the target object size when the compression ratio is one",
+			ratio: 1,
+			want:  MultiObjectBuilderLimits{BufferedBytes: 1 << 20, BufferedHeapBytes: 2 << 20},
+		},
+		{
+			name:  "scales the heap limit by the compression ratio",
+			ratio: 8,
+			want:  MultiObjectBuilderLimits{BufferedBytes: 1 << 20, BufferedHeapBytes: 16 << 20},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := logsobj.BuilderBaseConfig{TargetObjectSize: 1 << 20, EstimatedCompressionRatio: tc.ratio}
+
+			require.Equal(t, tc.want, bufferLimits(cfg))
+		})
+	}
 }
 
 func TestService(t *testing.T) {

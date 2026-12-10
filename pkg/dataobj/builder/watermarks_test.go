@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -209,7 +210,7 @@ func TestProcessor_Watermarks(t *testing.T) {
 		for toc, offset := range watermarks {
 			writeTestWatermark(t, bucket, toc.tenant, toc.window, offset)
 		}
-		m := &mockMultiBuilder{MultiObjectBuilder: NewMultiObjectBuilder(newTestBuilderFactory(), int(testBuilderCfg.TargetObjectSize), newBucketWatermarks(bucket), testOverrides{})}
+		m := &mockMultiBuilder{MultiObjectBuilder: NewMultiObjectBuilder(newTestBuilderFactory(), bufferLimits(testBuilderCfg), newBucketWatermarks(bucket), testOverrides{})}
 		return newProcessor(m, nil, &mockFlushCommitter{}, testOverrides{}, time.Hour, time.Hour, 0, log.NewNopLogger(), prometheus.NewRegistry()), m
 	}
 	tocA1 := tocKey{tenant: "a", window: testWindow1}
@@ -241,7 +242,7 @@ func TestProcessor_Watermarks(t *testing.T) {
 			bucket := objstore.NewInMemBucket()
 			writeTestWatermark(t, bucket, "a", testWindow1, 20)
 			flushCommitter := &mockFlushCommitter{}
-			m := &mockMultiBuilder{MultiObjectBuilder: NewMultiObjectBuilder(newTestBuilderFactory(), int(testBuilderCfg.TargetObjectSize), newBucketWatermarks(bucket), testOverrides{})}
+			m := &mockMultiBuilder{MultiObjectBuilder: NewMultiObjectBuilder(newTestBuilderFactory(), bufferLimits(testBuilderCfg), newBucketWatermarks(bucket), testOverrides{})}
 			proc := newProcessor(m, nil, flushCommitter, testOverrides{}, 5*time.Minute, 30*time.Minute, 0, log.NewNopLogger(), prometheus.NewRegistry())
 			startTestFlushLoop(t.Context(), t, proc)
 			process := func(offset int64) {
@@ -273,7 +274,7 @@ func TestProcessor_Watermarks(t *testing.T) {
 			writeTestWatermark(t, bucket, "a", testWindow1, 20)
 			flushCommitter := &mockFlushCommitter{}
 			records := make(chan *kgo.Record)
-			m := &mockMultiBuilder{MultiObjectBuilder: NewMultiObjectBuilder(newTestBuilderFactory(), int(testBuilderCfg.TargetObjectSize), newBucketWatermarks(bucket), testOverrides{})}
+			m := &mockMultiBuilder{MultiObjectBuilder: NewMultiObjectBuilder(newTestBuilderFactory(), bufferLimits(testBuilderCfg), newBucketWatermarks(bucket), testOverrides{})}
 			proc := newProcessor(m, records, flushCommitter, testOverrides{}, 5*time.Minute, 30*time.Minute, 0, log.NewNopLogger(), prometheus.NewRegistry())
 			ctx, cancel := context.WithCancel(t.Context())
 			ran := make(chan error, 1)
@@ -312,7 +313,7 @@ func TestProcessor_Watermarks(t *testing.T) {
 	t.Run("fails the flush when another process raised the ToC watermark after the first record", func(t *testing.T) {
 		stack := newRealStack(t)
 		m := &fixedCountMultiBuilder{
-			MultiObjectBuilder: NewMultiObjectBuilder(stack.factory, stack.targetSize, stack.watermarks, testOverrides{}),
+			MultiObjectBuilder: NewMultiObjectBuilder(stack.factory, MultiObjectBuilderLimits{BufferedBytes: stack.targetSize, BufferedHeapBytes: math.MaxInt}, stack.watermarks, testOverrides{}),
 			fullAfter:          2,
 		}
 		proc := newProcessor(m, nil, stack.flushCommitter, testOverrides{}, time.Hour, 0, 0, log.NewNopLogger(), prometheus.NewRegistry())
@@ -340,7 +341,7 @@ func TestProcessor_Watermarks(t *testing.T) {
 		bucket := &blockingBucket{Bucket: objstore.NewInMemBucket(), started: make(chan struct{}), release: make(chan struct{})}
 		flushCommitter := &mockFlushCommitter{}
 		records := make(chan *kgo.Record, 1)
-		m := &mockMultiBuilder{MultiObjectBuilder: NewMultiObjectBuilder(newTestBuilderFactory(), int(testBuilderCfg.TargetObjectSize), newBucketWatermarks(bucket), testOverrides{})}
+		m := &mockMultiBuilder{MultiObjectBuilder: NewMultiObjectBuilder(newTestBuilderFactory(), bufferLimits(testBuilderCfg), newBucketWatermarks(bucket), testOverrides{})}
 		proc := newProcessor(m, records, flushCommitter, testOverrides{}, time.Hour, time.Hour, 0, log.NewNopLogger(), prometheus.NewRegistry())
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
@@ -361,7 +362,7 @@ func TestProcessor_Watermarks(t *testing.T) {
 		w := newBucketWatermarks(failingBucket{Bucket: objstore.NewInMemBucket(), err: readErr})
 		flushCommitter := &mockFlushCommitter{}
 		records := make(chan *kgo.Record, 2)
-		m := &mockMultiBuilder{MultiObjectBuilder: NewMultiObjectBuilder(newTestBuilderFactory(), int(testBuilderCfg.TargetObjectSize), w, testOverrides{})}
+		m := &mockMultiBuilder{MultiObjectBuilder: NewMultiObjectBuilder(newTestBuilderFactory(), bufferLimits(testBuilderCfg), w, testOverrides{})}
 		proc := newProcessor(m, records, flushCommitter, testOverrides{}, time.Hour, time.Hour, 0, log.NewNopLogger(), prometheus.NewRegistry())
 
 		for offset := int64(4); offset < 6; offset++ {

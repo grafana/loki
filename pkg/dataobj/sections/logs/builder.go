@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unsafe"
 
 	"github.com/klauspost/compress/zstd"
 	"github.com/prometheus/client_golang/prometheus"
@@ -180,6 +181,9 @@ type Builder struct {
 	records     []Record // Buffered records to flush to a group.
 	recordsSize int      // Byte size of all buffered records (uncompressed).
 
+	// recordsHeapBytes is the estimated heap in bytes of the buffered records.
+	recordsHeapBytes int
+
 	stripes                 []*table // In-progress section; flushed with [mergeTables] into a single table.
 	stripeBuffer            tableBuffer
 	stripesUncompressedSize int // Estimated byte size of all elements in stripes (uncompressed).
@@ -218,6 +222,7 @@ func (b *Builder) Append(entry Record) {
 
 	b.records = append(b.records, entry)
 	b.recordsSize += recordSize(entry)
+	b.recordsHeapBytes += recordHeapBytes(entry)
 
 	// Shortcut for when logs are appending in strict sort order.
 	// We skip building temporarily compressed stripes in favour of a speed
@@ -238,6 +243,29 @@ const RecordOverhead = 9
 
 func recordSize(record Record) int {
 	return RecordOverhead + int(record.UncompressedSize())
+}
+
+// recordHeapBytes estimates the heap of a buffered record from the bytes that
+// the record holds: the [Record] struct, the line, and the label names and
+// values. It ignores allocator rounding and the spare capacity of the records
+// slice, so it can undercount the heap. It ignores SchemaKey, because the
+// records of a stream share it.
+func recordHeapBytes(record Record) int {
+	size := int(unsafe.Sizeof(record)) + len(record.Line)
+	record.Metadata.Range(func(l labels.Label) {
+		size += len(l.Name) + len(l.Value)
+	})
+	return size
+}
+
+// EstimatedHeapBytes returns the estimated heap of the buffered records. It is
+// much larger than UncompressedSize for small records, because it also counts
+// the Record structs.
+//
+// The estimate drops to zero after a flush, although the records slice keeps
+// its capacity. It excludes stripes and encoded sections.
+func (b *Builder) EstimatedHeapBytes() int {
+	return b.recordsHeapBytes
 }
 
 func (b *Builder) flushRecords(encLevel zstd.EncoderLevel) {
@@ -266,6 +294,7 @@ func (b *Builder) flushRecords(encLevel zstd.EncoderLevel) {
 
 	b.records = sliceclear.Clear(b.records)
 	b.recordsSize = 0
+	b.recordsHeapBytes = 0
 }
 
 func (b *Builder) flushSection() *table {
@@ -467,6 +496,7 @@ func (b *Builder) Reset() {
 
 	b.records = sliceclear.Clear(b.records)
 	b.recordsSize = 0
+	b.recordsHeapBytes = 0
 
 	b.stripes = sliceclear.Clear(b.stripes)
 	b.stripeBuffer.Reset()
