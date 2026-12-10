@@ -207,8 +207,14 @@ func (s *streamSelector) close() error {
 // the equality predicates exclude. The sections are in the order of their object path and section
 // index. The caller owns opening and closing the stream selector.
 //
-// It returns an error when the stream selector comes from [newPredicateAdmissionsStreamSelector].
+// It returns no section when the stream selector has no selectors. It returns an error when the
+// stream selector comes from [newPredicateAdmissionsStreamSelector].
 func (s *streamSelector) selectStreams(ctx context.Context, start, end time.Time) ([]SectionStreams, error) {
+	// The span only times the selection. The statistics use ctx, not the context of the span, so
+	// they go to the region of ctx.
+	_, sp := xcap.StartSpan(ctx, tracer, "metastore.streamSelector.selectStreams")
+	defer sp.End()
+
 	if !s.opened {
 		return nil, fmt.Errorf("stream selector not opened")
 	}

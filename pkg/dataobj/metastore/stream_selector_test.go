@@ -1538,6 +1538,56 @@ func TestStreamSelector_SelectStreams(t *testing.T) {
 
 		require.EqualError(t, err, "stream selector not built for an unbucketed scan")
 	})
+
+	t.Run("returns an error when the selector is not open", func(t *testing.T) {
+		results, err := newUnbucketedStreamSelector(nil, nil, nil).selectStreams(t.Context(), time.Unix(0, 0), time.Unix(0, 1000))
+
+		require.EqualError(t, err, "stream selector not opened")
+		require.Empty(t, results)
+	})
+
+	t.Run("returns no section and no error when the stream selector has no selectors", func(t *testing.T) {
+		selector := newUnbucketedStreamSelector(nil, nil, nil)
+		require.NoError(t, selector.open(t.Context(), nil, maxConcurrentSectionOpens))
+		t.Cleanup(func() { require.NoError(t, selector.close()) })
+
+		results, err := selector.selectStreams(t.Context(), time.Unix(0, 0), time.Unix(0, 1000))
+
+		require.NoError(t, err)
+		require.Empty(t, results)
+	})
+
+	t.Run("returns an error when the selector is closed before the selection", func(t *testing.T) {
+		sections, closer := buildLabelBloomSection(t, []labelPosting{
+			{name: "app", value: "a", streamID: 1, obj: "obj-a", section: 0, minTs: 10, maxTs: 20},
+		}, nil)
+		t.Cleanup(closer)
+		selector := newUnbucketedStreamSelector([]*labels.Matcher{newMatcher(labels.MatchEqual, "app", "a")}, nil, nil)
+		require.NoError(t, selector.open(t.Context(), sections, maxConcurrentSectionOpens))
+		require.NoError(t, selector.close())
+
+		results, err := selector.selectStreams(t.Context(), time.Unix(0, 0), time.Unix(0, 1000))
+
+		require.EqualError(t, err, "stream selector not opened")
+		require.Empty(t, results)
+	})
+
+	t.Run("returns the context error when the context is canceled after the selector opens", func(t *testing.T) {
+		sections, closer := buildLabelBloomSection(t, []labelPosting{
+			{name: "app", value: "a", streamID: 1, obj: "obj-a", section: 0, minTs: 10, maxTs: 20},
+		}, nil)
+		t.Cleanup(closer)
+		selector := newUnbucketedStreamSelector([]*labels.Matcher{newMatcher(labels.MatchEqual, "app", "a")}, nil, nil)
+		require.NoError(t, selector.open(t.Context(), sections, maxConcurrentSectionOpens))
+		t.Cleanup(func() { require.NoError(t, selector.close()) })
+		canceled, cancel := context.WithCancel(t.Context())
+		cancel()
+
+		results, err := selector.selectStreams(canceled, time.Unix(0, 0), time.Unix(0, 1000))
+
+		require.ErrorIs(t, err, context.Canceled)
+		require.Empty(t, results)
+	})
 }
 
 func TestStreamSelector_Open(t *testing.T) {

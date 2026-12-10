@@ -2030,7 +2030,7 @@ func TestObjectMetastore_readIndexSections(t *testing.T) {
 		require.Zero(t, resolved.GetSampleSum())
 	})
 
-	t.Run("returns an error that names the index run and observes no metric when the reader fails to open", func(t *testing.T) {
+	t.Run("returns an error that names the index run and observes no metric when the context has no tenant ID", func(t *testing.T) {
 		bucket := objstore.NewInMemBucket()
 		indexPath := createIndexObject(ctx, t, bucket, []postings.LabelObservation{
 			{ObjectPath: "object-a", SectionIndex: 0, ColumnName: "app", LabelValue: "foo", StreamID: 1, Time: postings.At(now)},
@@ -3547,8 +3547,9 @@ func labelsInShardBuckets(t testing.TB, from, to uint32) labels.Labels {
 
 // cancelAfterReadBucket cancels a context after it serves a range read.
 //
-// The first read prefetches a small index object whole. The reader then opens without another
-// read of the bucket. The cancel fails the later scan of the postings pages.
+// The first read prefetches a small index object whole. The postings sections and the stream
+// selector then open without another read of the bucket. The cancel fails the later scan of the
+// postings pages.
 type cancelAfterReadBucket struct {
 	objstore.Bucket
 	cancel context.CancelFunc
