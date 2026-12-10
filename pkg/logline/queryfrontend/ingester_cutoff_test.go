@@ -23,8 +23,8 @@ func TestLastIndexedCutoff(t *testing.T) {
 	behindAt := func(ts time.Time) partitionProgress {
 		return partitionProgress{logStart: 0, highWatermark: 10, committed: 6, lastRecordTs: ts}
 	}
-	at := func(hour, min int) time.Time {
-		return time.Date(2026, 12, 3, hour, min, 0, 0, time.UTC)
+	at := func(hour, minute int) time.Time {
+		return time.Date(2026, 12, 3, hour, minute, 0, 0, time.UTC)
 	}
 
 	tests := []struct {
@@ -134,8 +134,8 @@ func TestLastIndexedCutoff(t *testing.T) {
 func TestActiveIndexesCutoff(t *testing.T) {
 	readStart := time.Date(2026, 12, 3, 0, 0, 0, 0, time.UTC)
 	readEnd := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
-	at := func(hour, min int) time.Time {
-		return time.Date(2026, 12, 3, hour, min, 0, 0, time.UTC)
+	at := func(hour, minute int) time.Time {
+		return time.Date(2026, 12, 3, hour, minute, 0, 0, time.UTC)
 	}
 	// log spans the whole read, so overlap is not what these cases vary.
 	index := func(count, value, recHour int) store.Meta {
