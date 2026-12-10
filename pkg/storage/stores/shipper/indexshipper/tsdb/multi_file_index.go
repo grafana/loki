@@ -4,6 +4,7 @@ import (
 	"context"
 	"math"
 	"runtime"
+	"slices"
 	"sort"
 	"sync"
 
@@ -143,36 +144,41 @@ func (i *MultiIndex) forMatchingIndices(ctx context.Context, from, through model
 
 }
 
+// chunkRefsByRef sorts chunk refs by (fingerprint, from, through, checksum).
+type chunkRefsByRef []logproto.ChunkRefWithSizingInfo
+
+func (s chunkRefsByRef) Len() int           { return len(s) }
+func (s chunkRefsByRef) Swap(i, j int)      { s[i], s[j] = s[j], s[i] }
+func (s chunkRefsByRef) Less(i, j int) bool { return s[i].ChunkRef.Less(s[j].ChunkRef) }
+
+// mergeChunkRefs appends all refs in groups to res, sorts them and removes
+// duplicates. Groups are returned to ChunkRefsPool. UserID is ignored when
+// comparing because a call only covers a single tenant.
+//
+// When the same ChunkRef appears in more than one group, an arbitrary one is
+// kept; KB and Entries are expected to match across indices.
+func mergeChunkRefs(res []logproto.ChunkRefWithSizingInfo, groups [][]logproto.ChunkRefWithSizingInfo) []logproto.ChunkRefWithSizingInfo {
+	for _, g := range groups {
+		res = append(res, g...)
+		ChunkRefsPool.Put(g)
+	}
+
+	sort.Sort(chunkRefsByRef(res))
+
+	return slices.CompactFunc(res, func(a, b logproto.ChunkRefWithSizingInfo) bool {
+		return a.Fingerprint == b.Fingerprint &&
+			a.From == b.From &&
+			a.Through == b.Through &&
+			a.Checksum == b.Checksum
+	})
+}
+
 func (i *MultiIndex) GetChunkRefs(ctx context.Context, userID string, from, through model.Time, res []logproto.ChunkRefWithSizingInfo, fpFilter index.FingerprintFilter, matchers ...*labels.Matcher) ([]logproto.ChunkRefWithSizingInfo, error) {
 	acc := newResultAccumulator(func(xs [][]logproto.ChunkRefWithSizingInfo) ([]logproto.ChunkRefWithSizingInfo, error) {
 		if res == nil {
 			res = ChunkRefsPool.Get()
 		}
-		res = res[:0]
-
-		// keep track of duplicates
-		seen := make(map[logproto.ChunkRef]struct{})
-
-		// TODO(owen-d): Do this more efficiently,
-		// not all indices overlap each other
-		// TODO(owen-d): loser-tree or some other heap?
-
-		for _, group := range xs {
-			g := group
-			for _, ref := range g {
-
-				_, ok := seen[ref.ChunkRef]
-				if ok {
-					continue
-				}
-				seen[ref.ChunkRef] = struct{}{}
-				res = append(res, ref)
-			}
-			ChunkRefsPool.Put(g)
-		}
-
-		sort.Slice(res, func(i, j int) bool { return res[i].Less(res[j].ChunkRef) })
-
+		res = mergeChunkRefs(res[:0], xs)
 		return res, nil
 	})
 
