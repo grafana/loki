@@ -537,7 +537,7 @@ func TestService_FlushTickerTriggersMaxAge(t *testing.T) {
 // TestService_PreMinDateOffsetCommit verifies that Kafka offsets are committed
 // even when all records in a flush cycle are filtered by the minDate check
 // (i.e., executeFlush produces zero index files). Before the bug fix, the
-// early-return in executeFlush discarded lastConsumedRecords without committing,
+// early-return in executeFlush discarded lastConsumedOffsets without committing,
 // causing infinite re-consumption on restart.
 func TestService_PreMinDateOffsetCommit(t *testing.T) {
 	cluster, cfg := setupKafkaTest(t)
@@ -658,8 +658,8 @@ func snapshotLastConsumedRecords(svc *Service) map[kafka.PartitionID]consumedRec
 	svc.builderMtx.Lock()
 	defer svc.builderMtx.Unlock()
 
-	offsets := make(map[kafka.PartitionID]consumedRecord, len(svc.lastConsumedRecords))
-	maps.Copy(offsets, svc.lastConsumedRecords)
+	offsets := make(map[kafka.PartitionID]consumedRecord, len(svc.lastConsumedOffsets))
+	maps.Copy(offsets, svc.lastConsumedOffsets)
 	return offsets
 }
 
