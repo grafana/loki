@@ -86,7 +86,7 @@ type Service struct {
 	metrics *Metrics
 
 	// builderMtx guards activeBuilder, lastConsumedOffsets, pendingFlush,
-	// and pendingFlushRecords. It serialises record processing
+	// and pendingFlushOffsets. It serialises record processing
 	// (processRecordBatch) and builder swaps (swapBuilder) on the poll
 	// goroutine with shutdown (stopping) on the dskit service goroutine,
 	// and with revoke-time stripping of pending commit sets
@@ -95,10 +95,10 @@ type Service struct {
 	activeBuilder       *Builder
 	lastConsumedOffsets map[kafka.PartitionID]consumedRecord // highest record indexed per partition in the current builder
 	pendingFlush        chan struct{}                        // closed by flush goroutine on completion; nil when idle
-	// pendingFlushRecords is the record snapshot held by an in-flight
+	// pendingFlushOffsets is the record snapshot held by an in-flight
 	// executeFlush. Nil when idle. Revoke strips partitions from this map
 	// under builderMtx so a commit issued after revoke cannot contain them.
-	pendingFlushRecords map[kafka.PartitionID]consumedRecord
+	pendingFlushOffsets map[kafka.PartitionID]consumedRecord
 
 	// queue
 	client        *kgo.Client
@@ -217,14 +217,14 @@ func (s *Service) onPartitionsAssigned(_ context.Context, _ *kgo.Client, assigne
 	// (typical source: a PollRecords batch already in hand when revoke
 	// fired, which processRecordBatch re-adds). Delete-before-publish
 	// closes a tiny window where swapBuilder could move the stale entry
-	// into pendingFlushRecords after ownership is visible to the
+	// into pendingFlushOffsets after ownership is visible to the
 	// owned-filter. Cooperative assign callbacks only deliver the delta,
 	// so continuously-owned partitions are untouched.
 	s.builderMtx.Lock()
 	for _, p := range parts {
 		delete(s.lastConsumedOffsets, p)
-		if s.pendingFlushRecords != nil {
-			delete(s.pendingFlushRecords, p)
+		if s.pendingFlushOffsets != nil {
+			delete(s.pendingFlushOffsets, p)
 		}
 	}
 	s.builderMtx.Unlock()
@@ -279,8 +279,8 @@ func (s *Service) onPartitionsLostOrRevoked(_ context.Context, _ *kgo.Client, lo
 	s.builderMtx.Lock()
 	for _, p := range parts {
 		delete(s.lastConsumedOffsets, p)
-		if s.pendingFlushRecords != nil {
-			delete(s.pendingFlushRecords, p)
+		if s.pendingFlushOffsets != nil {
+			delete(s.pendingFlushOffsets, p)
 		}
 	}
 	s.builderMtx.Unlock()
@@ -657,7 +657,7 @@ func (s *Service) processRecordBatch(records []rawRecord) error {
 }
 
 // hasPendingFlush reports whether a background flush is still in progress.
-// If the flush has completed, it clears pendingFlush / pendingFlushRecords
+// If the flush has completed, it clears pendingFlush / pendingFlushOffsets
 // and returns false.
 // Caller must hold builderMtx.
 func (s *Service) hasPendingFlush() bool {
@@ -667,7 +667,7 @@ func (s *Service) hasPendingFlush() bool {
 	select {
 	case <-s.pendingFlush:
 		s.pendingFlush = nil
-		s.pendingFlushRecords = nil
+		s.pendingFlushOffsets = nil
 		return false
 	default:
 		return true
@@ -707,7 +707,7 @@ func (s *Service) waitForFlushBackpressure(ctx context.Context) {
 
 // awaitPendingFlush blocks until the in-progress flush completes or the
 // timeout elapses. Returns true if the flush completed (or there was none),
-// false on timeout. Clears pendingFlush / pendingFlushRecords on completion.
+// false on timeout. Clears pendingFlush / pendingFlushOffsets on completion.
 //
 // Must NOT be called while holding builderMtx: the flush goroutine's
 // commitOffsets acquires that lock, so waiting under it deadlocks. Mirrors
@@ -737,7 +737,7 @@ func (s *Service) awaitPendingFlush(timeout time.Duration) bool {
 		// flushAndCommit after running() returns, but be precise.)
 		if s.pendingFlush == pending {
 			s.pendingFlush = nil
-			s.pendingFlushRecords = nil
+			s.pendingFlushOffsets = nil
 		}
 		s.builderMtx.Unlock()
 		return true
@@ -796,12 +796,12 @@ func (s *Service) flushAndCommit(force bool) {
 		return
 	}
 
-	// Launch background flush of the old builder. pendingFlushRecords aliases
+	// Launch background flush of the old builder. pendingFlushOffsets aliases
 	// the same map executeFlush will commit from, so revoke can strip keys
 	// out from under an in-flight flush.
 	done := make(chan struct{})
 	s.pendingFlush = done
-	s.pendingFlushRecords = offsetsToCommit
+	s.pendingFlushOffsets = offsetsToCommit
 	go s.executeFlush(context.Background(), oldBuilder, offsetsToCommit, reason, done)
 }
 
@@ -847,7 +847,7 @@ func (s *Service) executeFlush(ctx context.Context, builder *Builder, lastConsum
 		// the docID window panic at ingest rather than being dropped).
 		// commitOffsets is a no-op when the (possibly revoke-stripped) map is
 		// empty — do not len()-guard here; that would race with revoke's
-		// concurrent delete on the aliased pendingFlushRecords map.
+		// concurrent delete on the aliased pendingFlushOffsets map.
 		level.Info(s.logger).Log("msg", "no index files produced, committing offsets")
 		retryTilSuccess("commit_offsets", func(ctx context.Context) error {
 			return s.commitOffsets(ctx, lastConsumedOffsets)
