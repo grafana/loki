@@ -47,11 +47,12 @@ func benchmarkReadSections(b *testing.B, bm readSectionsBenchmarkParams) {
 	b.Run(bm.name, func(b *testing.B) {
 		ctx := context.Background()
 		bucket := objstore.NewInMemBucket()
+		indexBucket := NewIndexBucket(bucket)
 
-		objUploader := uploader.New(uploader.Config{SHAPrefixSize: 2}, bucket, log.NewNopLogger())
+		objUploader := uploader.New(uploader.Config{SHAPrefixSize: 2}, indexBucket, log.NewNopLogger())
 		require.NoError(b, objUploader.RegisterMetrics(prometheus.DefaultRegisterer))
 
-		metastoreTocWriter := NewTableOfContentsWriter(bucket, DefaultTocWriterBackoffConfig, DefaultTocBuilderConfig, log.NewNopLogger(), NewTocWriterMetrics(nil), indexobj.NewBuilderMetrics(nil))
+		metastoreTocWriter := NewTableOfContentsWriter(indexBucket, DefaultTocWriterBackoffConfig, DefaultTocBuilderConfig, log.NewNopLogger(), NewTocWriterMetrics(nil), indexobj.NewBuilderMetrics(nil))
 
 		// Calculate how many streams per index file
 		streamsPerIndex := len(testStreams) / bm.indexFilesNum
@@ -71,7 +72,8 @@ func benchmarkReadSections(b *testing.B, bm readSectionsBenchmarkParams) {
 				TargetSectionSize:       128,
 				BufferSize:              1024 * 1024,
 				SectionStripeMergeLimit: 2,
-			}, nil, indexobj.NewBuilderMetrics(nil))
+			}, nil, indexobj.NewBuilderMetrics(nil), nil, dataobj.Uncompacted)
+
 			require.NoError(b, err)
 
 			// Determine which streams to add to this index file
@@ -178,7 +180,8 @@ func BenchmarkSections_PredicateMatchers(b *testing.B) {
 				TargetSectionSize:       128,
 				BufferSize:              1024 * 1024,
 				SectionStripeMergeLimit: 2,
-			}, nil, indexobj.NewBuilderMetrics(nil))
+			}, nil, indexobj.NewBuilderMetrics(nil), nil, dataobj.Uncompacted)
+
 			require.NoError(b, err)
 
 			lbls := labels.New(labels.Label{Name: "app", Value: "foo"})
@@ -196,14 +199,15 @@ func BenchmarkSections_PredicateMatchers(b *testing.B) {
 			b.Cleanup(func() { _ = closer.Close() })
 
 			bucket := objstore.NewInMemBucket()
+			indexBucket := NewIndexBucket(bucket)
 
-			objUploader := uploader.New(uploader.Config{SHAPrefixSize: 2}, bucket, log.NewNopLogger())
+			objUploader := uploader.New(uploader.Config{SHAPrefixSize: 2}, indexBucket, log.NewNopLogger())
 			require.NoError(b, objUploader.RegisterMetrics(prometheus.DefaultRegisterer))
 
 			path, err := objUploader.Upload(context.Background(), obj)
 			require.NoError(b, err)
 
-			metastoreTocWriter := NewTableOfContentsWriter(bucket, DefaultTocWriterBackoffConfig, DefaultTocBuilderConfig, log.NewNopLogger(), NewTocWriterMetrics(nil), indexobj.NewBuilderMetrics(nil))
+			metastoreTocWriter := NewTableOfContentsWriter(indexBucket, DefaultTocWriterBackoffConfig, DefaultTocBuilderConfig, log.NewNopLogger(), NewTocWriterMetrics(nil), indexobj.NewBuilderMetrics(nil))
 			err = writeTimeRanges(context.Background(), metastoreTocWriter, path, timeRanges)
 			require.NoError(b, err)
 
@@ -235,9 +239,86 @@ func BenchmarkSections_PredicateMatchers(b *testing.B) {
 	}
 }
 
-// BenchmarkSections_ShardBucketRange resolves sections with and without a shard bucket range. Each
-// log object holds two adjacent buckets.
+// BenchmarkSections_ShardBucketRange resolves sections with and without a stream hash range. Each
+// log object holds two adjacent buckets. The index records its layout in a stats section, so a
+// resolution with a range also reads that layout.
 func BenchmarkSections_ShardBucketRange(b *testing.B) {
+	ctx, bucket := newShardBucketBenchmarkBucket(b)
+	m := newTestObjectMetastore(bucket)
+
+	for _, test := range []struct {
+		name        string
+		bucketRange *postings.ShardBucketRange
+	}{
+		{name: "no range", bucketRange: nil},
+		{name: "a range of one bucket", bucketRange: &postings.ShardBucketRange{From: 5, To: 5}},
+		{name: "a range of a quarter of the buckets", bucketRange: &postings.ShardBucketRange{From: 0, To: streams.DefaultShardLayout().Buckets()/4 - 1}},
+	} {
+		b.Run(test.name, func(b *testing.B) {
+			request := SectionsRequest{
+				Start:           now.Add(-time.Hour),
+				End:             now.Add(time.Hour),
+				Matchers:        []*labels.Matcher{labels.MustNewMatcher(labels.MatchEqual, "app", "foo")},
+				StreamHashRange: hashRangeOfBuckets(streams.DefaultShardLayout(), test.bucketRange),
+			}
+
+			b.ReportAllocs()
+			b.ResetTimer()
+
+			var sections int
+			for range b.N {
+				resp, err := m.Sections(ctx, request)
+				require.NoError(b, err)
+				require.NotEmpty(b, resp.Sections)
+				sections = len(resp.Sections)
+			}
+			b.ReportMetric(float64(sections), "sections")
+		})
+	}
+}
+
+// BenchmarkObjectMetastore_SectionsFromIndexRun resolves one index run for a stream hash range. It
+// runs without a sections resolver cache, and with a cache that already holds the matches.
+func BenchmarkObjectMetastore_SectionsFromIndexRun(b *testing.B) {
+	ctx, bucket := newShardBucketBenchmarkBucket(b)
+	request := SectionsRequest{
+		Start:           now.Add(-time.Hour),
+		End:             now.Add(time.Hour),
+		Matchers:        []*labels.Matcher{labels.MustNewMatcher(labels.MatchEqual, "app", "foo")},
+		StreamHashRange: hashRangeOfBuckets(streams.DefaultShardLayout(), &postings.ShardBucketRange{From: 5, To: 5}),
+	}
+
+	for _, test := range []struct {
+		name   string
+		config Config
+	}{
+		{name: "without a cache"},
+		{name: "with a cache that holds the matches", config: Config{SectionsResolverCache: SectionsResolverCacheConfig{Enabled: true, MaxMemoryBytes: 1 << 30, ResolveTimeout: time.Minute}}},
+	} {
+		b.Run(test.name, func(b *testing.B) {
+			m := newTestObjectMetastoreWithConfig(bucket, test.config)
+			indexes, err := m.GetIndexes(ctx, GetIndexesRequest{Start: request.Start, End: request.End})
+			require.NoError(b, err)
+			_, _, err = m.SectionsFromIndexRun(ctx, request, indexes.Indexes)
+			require.NoError(b, err)
+
+			b.ReportAllocs()
+
+			var sections int
+			for b.Loop() {
+				got, _, err := m.SectionsFromIndexRun(ctx, request, indexes.Indexes)
+				require.NoError(b, err)
+				require.NotEmpty(b, got)
+				sections = len(got)
+			}
+			b.ReportMetric(float64(sections), "sections")
+		})
+	}
+}
+
+// newShardBucketBenchmarkBucket returns a bucket with one index object. Its streams spread over
+// shard buckets, so a benchmark can read a part of them.
+func newShardBucketBenchmarkBucket(b *testing.B) (context.Context, objstore.Bucket) {
 	const (
 		objects           = 256
 		sectionsPerObject = 4
@@ -264,43 +345,13 @@ func BenchmarkSections_ShardBucketRange(b *testing.B) {
 						ColumnName:   label.Name,
 						LabelValue:   label.Value,
 						StreamID:     int64(stream + 1),
-						Timestamp:    now,
+						Time:         postings.At(now),
 						ShardBucket:  firstBucket + uint32(stream%2),
 					})
 				}
 			}
 		}
 	}
-	createIndexObjectWithPostings(ctx, b, bucket, observations)
-	m := newTestObjectMetastore(bucket)
-
-	for _, test := range []struct {
-		name        string
-		bucketRange *postings.ShardBucketRange
-	}{
-		{name: "no range", bucketRange: nil},
-		{name: "a range of one bucket", bucketRange: &postings.ShardBucketRange{From: 5, To: 5}},
-		{name: "a range of a quarter of the buckets", bucketRange: &postings.ShardBucketRange{From: 0, To: streams.DefaultShardLayout().Buckets()/4 - 1}},
-	} {
-		b.Run(test.name, func(b *testing.B) {
-			request := SectionsRequest{
-				Start:            now.Add(-time.Hour),
-				End:              now.Add(time.Hour),
-				Matchers:         []*labels.Matcher{labels.MustNewMatcher(labels.MatchEqual, "app", "foo")},
-				ShardBucketRange: test.bucketRange,
-			}
-
-			b.ReportAllocs()
-			b.ResetTimer()
-
-			var sections int
-			for range b.N {
-				resp, err := m.Sections(ctx, request)
-				require.NoError(b, err)
-				require.NotEmpty(b, resp.Sections)
-				sections = len(resp.Sections)
-			}
-			b.ReportMetric(float64(sections), "sections")
-		})
-	}
+	createIndexObject(ctx, b, bucket, observations, streams.NewLayout(streams.DefaultShardLayout(), nil))
+	return ctx, bucket
 }

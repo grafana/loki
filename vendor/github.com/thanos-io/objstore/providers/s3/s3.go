@@ -5,6 +5,7 @@
 package s3
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"io"
@@ -96,6 +97,10 @@ const (
 
 	// Storage class header.
 	amzStorageClass = "X-Amz-Storage-Class"
+
+	// maxSinglePutObjectSize is the largest body in bytes that AWS S3 accepts
+	// in a single PutObject call. Some S3-compatible stores accept less.
+	maxSinglePutObjectSize = 5 * 1024 * 1024 * 1024
 )
 
 var DefaultConfig = Config{
@@ -247,12 +252,14 @@ func NewBucketWithConfig(logger log.Logger, config Config, component string, wra
 	// Check if a roundtripper has been set in the config
 	// otherwise build the default transport.
 	var tpt http.RoundTripper
-	tpt, err := exthttp.DefaultTransport(config.HTTPConfig)
-	if err != nil {
-		return nil, err
-	}
 	if config.HTTPConfig.Transport != nil {
 		tpt = config.HTTPConfig.Transport
+	} else {
+		var err error
+		tpt, err = exthttp.DefaultTransport(config.HTTPConfig)
+		if err != nil {
+			return nil, err
+		}
 	}
 	if wrapRoundtripper != nil {
 		tpt = wrapRoundtripper(tpt)
@@ -533,7 +540,14 @@ func (b *Bucket) GetRange(ctx context.Context, name string, off, length int64) (
 
 // Exists checks if the given object exists.
 func (b *Bucket) Exists(ctx context.Context, name string) (bool, error) {
-	_, err := b.client.StatObject(ctx, b.name, name, minio.StatObjectOptions{})
+	sse, err := b.getServerSideEncryption(ctx)
+	if err != nil {
+		return false, err
+	}
+
+	_, err = b.client.StatObject(ctx, b.name, name, minio.StatObjectOptions{
+		ServerSideEncryption: sse,
+	})
 	if err != nil {
 		if b.IsObjNotFoundErr(err) {
 			return false, nil
@@ -545,52 +559,38 @@ func (b *Bucket) Exists(ctx context.Context, name string) (bool, error) {
 }
 
 // Upload the contents of the reader as an object into the bucket.
-func (b *Bucket) Upload(ctx context.Context, name string, r io.Reader) error {
-	return b.upload(ctx, name, r, "", false)
-}
-
-func (b *Bucket) upload(ctx context.Context, name string, r io.Reader, etag string, requireNewObject bool) error {
+func (b *Bucket) Upload(ctx context.Context, name string, r io.Reader, opts ...objstore.ObjectUploadOption) error {
+	if err := objstore.ValidateUploadOptions(b.SupportedObjectUploadOptions(), opts...); err != nil {
+		return err
+	}
 	sse, err := b.getServerSideEncryption(ctx)
 	if err != nil {
 		return err
 	}
 
+	uploadOpts := objstore.ApplyObjectUploadOptions(opts...)
+	conditional := isConditionalUpload(uploadOpts)
+
 	// TODO(https://github.com/thanos-io/thanos/issues/678): Remove guessing length when minio provider will support multipart upload without this.
 	size, err := objstore.TryToGetSize(r)
-	if err != nil {
+	if err != nil && conditional {
+		// A conditional write must use a single PutObject call, and minio-go
+		// needs the size for that call. This buffers the whole body in memory.
+		level.Warn(b.logger).Log("msg", "could not guess file size for conditional upload; buffering the whole object in memory", "name", name, "err", err)
+		data, err := io.ReadAll(io.LimitReader(r, maxSinglePutObjectSize+1))
+		if err != nil {
+			return errors.Wrap(err, "read body of conditional upload")
+		}
+		r = bytes.NewReader(data)
+		size = int64(len(data))
+	} else if err != nil {
 		level.Warn(b.logger).Log("msg", "could not guess file size for multipart upload; upload might be not optimized", "name", name, "err", err)
 		size = -1
 	}
 
-	partSize := b.partSize
-	if size < int64(partSize) {
-		partSize = 0
-	}
-
-	// Cloning map since minio may modify it
-	userMetadata := make(map[string]string, len(b.putUserMetadata))
-	for k, v := range b.putUserMetadata {
-		userMetadata[k] = v
-	}
-
-	putOpts := minio.PutObjectOptions{
-		DisableMultipart:     b.disableMultipart,
-		PartSize:             partSize,
-		ServerSideEncryption: sse,
-		UserMetadata:         userMetadata,
-		StorageClass:         b.storageClass,
-		SendContentMd5:       b.sendContentMd5,
-		// 4 is what minio-go have as the default. To be certain we do micro benchmark before any changes we
-		// ensure we pin this number to four.
-		// TODO(bwplotka): Consider adjusting this number to GOMAXPROCS or to expose this in config if it becomes bottleneck.
-		NumThreads: 4,
-	}
-	if etag != "" {
-		if requireNewObject {
-			putOpts.SetMatchETagExcept(etag)
-		} else {
-			putOpts.SetMatchETag(etag)
-		}
+	putOpts, err := b.putObjectOptions(size, uploadOpts, sse)
+	if err != nil {
+		return err
 	}
 
 	if _, err := b.client.PutObject(
@@ -601,10 +601,74 @@ func (b *Bucket) upload(ctx context.Context, name string, r io.Reader, etag stri
 		size,
 		putOpts,
 	); err != nil {
+		if conditional && minio.ToErrorResponse(errors.Cause(err)).Code == "EntityTooLarge" {
+			return errors.Wrap(err, "upload s3 object: a conditional write must fit in a single PutObject call")
+		}
 		return errors.Wrap(err, "upload s3 object")
 	}
 
 	return nil
+}
+
+// isConditionalUpload reports whether the upload must only succeed if the
+// current object matches a condition.
+func isConditionalUpload(uploadOpts objstore.UploadObjectParams) bool {
+	return uploadOpts.IfNotExists || uploadOpts.Condition != nil
+}
+
+// putObjectOptions returns the PutObject options for a body of the given
+// size. A negative size means that the size is unknown.
+//
+// A conditional write always uses a single PutObject call, so it needs a
+// known size of at most maxSinglePutObjectSize. For a multipart upload, S3
+// checks the condition only on CompleteMultipartUpload. minio-go does not
+// send the condition headers with that call, so a multipart write would
+// succeed unconditionally.
+func (b *Bucket) putObjectOptions(size int64, uploadOpts objstore.UploadObjectParams, sse encrypt.ServerSide) (minio.PutObjectOptions, error) {
+	// Cloning map since minio may modify it
+	userMetadata := make(map[string]string, len(b.putUserMetadata))
+	for k, v := range b.putUserMetadata {
+		userMetadata[k] = v
+	}
+
+	putOpts := minio.PutObjectOptions{
+		DisableMultipart:     b.disableMultipart,
+		PartSize:             b.partSize,
+		ServerSideEncryption: sse,
+		UserMetadata:         userMetadata,
+		StorageClass:         b.storageClass,
+		SendContentMd5:       b.sendContentMd5,
+		// 4 is what minio-go have as the default. To be certain we do micro benchmark before any changes we
+		// ensure we pin this number to four.
+		// TODO(bwplotka): Consider adjusting this number to GOMAXPROCS or to expose this in config if it becomes bottleneck.
+		NumThreads:  4,
+		ContentType: uploadOpts.ContentType,
+	}
+	if size < int64(b.partSize) {
+		putOpts.PartSize = 0
+	}
+
+	if isConditionalUpload(uploadOpts) {
+		if size < 0 {
+			return minio.PutObjectOptions{}, errors.New("conditional upload needs a known object size")
+		}
+		if size > maxSinglePutObjectSize {
+			return minio.PutObjectOptions{}, errors.Errorf("conditional upload of %d bytes exceeds the single PutObject limit of %d bytes", size, int64(maxSinglePutObjectSize))
+		}
+		putOpts.DisableMultipart = true
+	}
+
+	if uploadOpts.IfNotExists {
+		putOpts.SetMatchETagExcept("*")
+	} else if uploadOpts.Condition != nil {
+		// If-None-Match with header values other than "*" is not supported by AWS yet.
+		if uploadOpts.IfNotMatch {
+			return minio.PutObjectOptions{}, fmt.Errorf("%w: IfNotMatch with a specific ETag is not supported by S3", objstore.ErrUploadOptionNotSupported)
+		}
+		putOpts.SetMatchETag(uploadOpts.Condition.Value)
+	}
+
+	return putOpts, nil
 }
 
 // Upload the contents of the reader as an object into the bucket.
@@ -636,19 +700,43 @@ func (b *Bucket) GetAndReplace(ctx context.Context, name string, f func(io.ReadC
 		defer newContent.Close()
 	}
 
-	return b.upload(ctx, name, newContent, etag, originalContent == nil)
+	if etag != "" {
+		ver := &objstore.ObjectVersion{Type: objstore.ETag, Value: etag}
+		return b.Upload(ctx, name, newContent, objstore.WithIfMatch(ver))
+	}
+	return b.Upload(ctx, name, newContent, objstore.WithIfNotExists())
+}
+
+func (b *Bucket) SupportedObjectUploadOptions() []objstore.ObjectUploadOptionType {
+	return []objstore.ObjectUploadOptionType{objstore.ContentType, objstore.IfNotExists, objstore.IfMatch}
 }
 
 // Attributes returns information about the specified object.
 func (b *Bucket) Attributes(ctx context.Context, name string) (objstore.ObjectAttributes, error) {
-	objInfo, err := b.client.StatObject(ctx, b.name, name, minio.StatObjectOptions{})
+	sse, err := b.getServerSideEncryption(ctx)
 	if err != nil {
 		return objstore.ObjectAttributes{}, err
+	}
+
+	objInfo, err := b.client.StatObject(ctx, b.name, name, minio.StatObjectOptions{
+		ServerSideEncryption: sse,
+	})
+	if err != nil {
+		return objstore.ObjectAttributes{}, err
+	}
+
+	var ver *objstore.ObjectVersion
+	if objInfo.ETag != "" {
+		ver = &objstore.ObjectVersion{
+			Type:  objstore.ETag,
+			Value: objInfo.ETag,
+		}
 	}
 
 	return objstore.ObjectAttributes{
 		Size:         objInfo.Size,
 		LastModified: objInfo.LastModified,
+		Version:      ver,
 	}, nil
 }
 
@@ -665,6 +753,19 @@ func (b *Bucket) IsObjNotFoundErr(err error) bool {
 // IsAccessDeniedErr returns true if access to object is denied.
 func (b *Bucket) IsAccessDeniedErr(err error) bool {
 	return minio.ToErrorResponse(errors.Cause(err)).Code == "AccessDenied"
+}
+
+// IsConditionNotMetErr returns true if the given conditions (e.g. the given ETag matches) were not met.
+func (b *Bucket) IsConditionNotMetErr(err error) bool {
+	if minio.ToErrorResponse(err).Code == "PreconditionFailed" {
+		return true
+	}
+	cause := errors.Cause(err)
+	if cause != nil && minio.ToErrorResponse(cause).Code == "PreconditionFailed" {
+		return true
+	}
+	return false
+
 }
 
 func (b *Bucket) Close() error { return nil }

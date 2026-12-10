@@ -7,32 +7,37 @@ import (
 	"io"
 	"time"
 
-	"github.com/apache/arrow-go/v18/arrow/array"
-	"github.com/apache/arrow-go/v18/arrow/scalar"
 	"github.com/grafana/dskit/user"
 
 	"github.com/grafana/loki/v3/pkg/dataobj"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/indexpointers"
+	"github.com/grafana/loki/v3/pkg/memory"
+	"github.com/grafana/loki/v3/pkg/util"
 )
 
 func forEachIndexPointer(
 	ctx context.Context,
 	object *dataobj.Object,
-	sStart, sEnd *scalar.Timestamp,
+	start, end time.Time,
 	f func(pointer indexpointers.IndexPointer),
-) error {
+) (err error) {
 	targetTenant, err := user.ExtractOrgID(ctx)
 	if err != nil {
 		return fmt.Errorf("extracting org ID: %w", err)
 	}
 	var reader indexpointers.Reader
-	defer reader.Close()
+	defer util.CloseAndHandleError(&reader, &err)
 
 	const batchSize = 1024
 	buf := make([]indexpointers.IndexPointer, batchSize)
 
-	// iterate over the sections and fill buf column by column
-	// once the read operation is over invoke client's [f] on every read row (numRows not always the same as len(buf))
+	// The arrays of a batch use memory from alloc. The allocator reuses that
+	// memory after Reclaim, so a pointer must own its strings.
+	alloc := memory.NewAllocator(nil)
+	defer alloc.Free()
+
+	// Read each section in batches. DecodePointers fills buf, and f receives every
+	// row of the batch. A batch can hold fewer rows than len(buf).
 	for _, section := range object.Sections().Filter(indexpointers.CheckSection) {
 		if section.Tenant != targetTenant {
 			continue
@@ -69,9 +74,9 @@ func forEachIndexPointer(
 		}
 
 		reader.Reset(indexpointers.ReaderOptions{
-			Columns: sec.Columns(),
+			ProjectedColumns: sec.Columns(),
 			Predicates: []indexpointers.Predicate{
-				indexpointers.WhereTimeRangeOverlapsWith(colMinTimestamp, colMaxTimestamp, sStart, sEnd),
+				indexpointers.WhereTimeRangeOverlapsWith(colMinTimestamp, colMaxTimestamp, start, end),
 			},
 		})
 		if err := reader.Open(ctx); err != nil {
@@ -79,55 +84,19 @@ func forEachIndexPointer(
 		}
 
 		for {
-			rec, readErr := reader.Read(ctx, batchSize)
-			if readErr != nil && !errors.Is(readErr, io.EOF) {
-				return fmt.Errorf("reading recordBatch: %w", readErr)
-			}
-			numRows := int(rec.NumRows())
-			if numRows == 0 && errors.Is(readErr, io.EOF) {
-				break
-			}
-
-			for colIdx := range int(rec.NumCols()) {
-				col := rec.Column(colIdx)
-				pointerCol := sec.Columns()[colIdx]
-
-				switch pointerCol.Type {
-				case indexpointers.ColumnTypePath:
-					values := col.(*array.String)
-					for rIdx := range numRows {
-						if col.IsNull(rIdx) {
-							continue
-						}
-						buf[rIdx].Path = values.Value(rIdx)
-					}
-				case indexpointers.ColumnTypeMinTimestamp:
-					values := col.(*array.Timestamp)
-					for rIdx := range numRows {
-						if col.IsNull(rIdx) {
-							continue
-						}
-						buf[rIdx].StartTs = time.Unix(0, int64(values.Value(rIdx)))
-					}
-				case indexpointers.ColumnTypeMaxTimestamp:
-					values := col.(*array.Timestamp)
-					for rIdx := range numRows {
-						if col.IsNull(rIdx) {
-							continue
-						}
-						buf[rIdx].EndTs = time.Unix(0, int64(values.Value(rIdx)))
-					}
-				default:
-					continue
-				}
-			}
-
-			for rowIdx := range numRows {
-				f(buf[rowIdx])
-			}
-
+			alloc.Reclaim()
+			batch, readErr := reader.ReadRecordBatch(ctx, alloc, batchSize)
 			if errors.Is(readErr, io.EOF) {
 				break
+			} else if readErr != nil {
+				return fmt.Errorf("reading recordBatch: %w", readErr)
+			}
+
+			if err := batch.DecodePointers(buf); err != nil {
+				return err
+			}
+			for rowIdx := range batch.Rows {
+				f(buf[rowIdx])
 			}
 		}
 	}

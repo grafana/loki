@@ -7,7 +7,8 @@ import (
 	"github.com/prometheus/prometheus/model/labels"
 	"github.com/stretchr/testify/require"
 
-	"github.com/grafana/loki/v3/pkg/logqlmodel"
+	logqlerr "github.com/grafana/loki/v3/pkg/logql/errors"
+	"github.com/grafana/loki/v3/pkg/logql/log"
 )
 
 func Test_Extractor(t *testing.T) {
@@ -179,7 +180,7 @@ func TestLabelAggregationExtractorGrouping(t *testing.T) {
 			require.NoError(t, err)
 			ex, err := expr.Extractor()
 			require.NoError(t, err)
-			sample, ok := ex.ForStream(stream).Process(0, []byte("line"), labels.EmptyLabels())
+			sample, ok := ex.ForStream(stream).Process(0, log.UnsafeBytes{UnsafeData: []byte("line")}, labels.EmptyLabels())
 			require.True(t, ok)
 			require.Equal(t, tc.want, sample.Labels.Labels())
 		})
@@ -204,7 +205,7 @@ func TestCountDistinctSketchExprValidatesMatchers(t *testing.T) {
 		Left:     newMatcherExpr(nil),
 		Interval: time.Hour,
 	}, &Grouping{Groups: []string{"version"}})
-	require.Equal(t, logqlmodel.NewParseError(errAtleastOneEqualityMatcherRequired, 0, 0), validateSampleExpr(invalid))
+	require.Equal(t, logqlerr.NewParseError(errAtleastOneEqualityMatcherRequired, 0, 0), validateSampleExpr(invalid))
 
 	valid := NewCountDistinctSketchExpr("mac", &LogRangeExpr{
 		Left:     newMatcherExpr([]*labels.Matcher{mustNewMatcher(labels.MatchEqual, "foo", "bar")}),

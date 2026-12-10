@@ -25,7 +25,7 @@ type tenantsSupervisor struct {
 	// discover returns the tenants that have work. It returns an error when it
 	// cannot read the complete set.
 	discover func(ctx context.Context) (map[string]struct{}, error)
-	// enabled reports whether tenant may run any compaction phase.
+	// enabled reports whether tenant may run compaction.
 	enabled func(tenant string) bool
 	// runTenant runs one tenant's worker until ctx is cancelled. It may also
 	// return earlier, in which case the supervisor restarts it on a later pass.
@@ -140,6 +140,7 @@ func (s *tenantsSupervisor) stop(tenant string) {
 
 func (s *tenantsSupervisor) stopAll() {
 	s.workersMu.Lock()
+	level.Info(s.logger).Log("msg", "stopping tenant workers and waiting for them to exit", "workers", len(s.runningWorkers))
 	for _, cancel := range s.runningWorkers {
 		cancel()
 	}

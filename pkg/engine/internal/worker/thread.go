@@ -21,6 +21,8 @@ import (
 	"go.opentelemetry.io/otel/trace"
 
 	"github.com/grafana/loki/v3/pkg/dataobj"
+	"github.com/grafana/loki/v3/pkg/dataobj/bucketstat"
+	"github.com/grafana/loki/v3/pkg/dataobj/deletion"
 	"github.com/grafana/loki/v3/pkg/dataobj/logsobj"
 	"github.com/grafana/loki/v3/pkg/engine/internal/executor"
 	"github.com/grafana/loki/v3/pkg/engine/internal/metrictimer"
@@ -86,19 +88,24 @@ func (s threadState) String() string {
 
 // thread represents a worker thread that executes one task at a time.
 type thread struct {
-	Bucket         objstore.Bucket
-	DataBucket     objstore.Bucket
-	Logger         log.Logger
-	ScratchStore   scratch.Store
-	IndexobjCfg    logsobj.BuilderBaseConfig
-	LogsobjCfg     logsobj.BuilderBaseConfig
-	BuilderMetrics *logsobj.BuilderMetrics
+	IndexBucket     objstore.Bucket
+	DataBucket      objstore.Bucket
+	Logger          log.Logger
+	ScratchStore    scratch.Store
+	IndexobjCfg     logsobj.BuilderBaseConfig
+	TenantOverrides executor.TenantOverrides
+	LogsobjCfg      logsobj.BuilderBaseConfig
+	BuilderMetrics  *logsobj.BuilderMetrics
 
 	// IndexMergeObserver is optional; nil disables observation.
 	IndexMergeObserver executor.IndexMergeObserver
 
 	// LogMergeObserver is optional; nil disables observation.
 	LogMergeObserver executor.LogMergeObserver
+
+	// DeletionSweepMetrics is optional. A DeletionSweep task that deletes
+	// fails if it is nil.
+	DeletionSweepMetrics *deletion.SweepMetrics
 
 	Metrics    *metrics
 	JobManager *jobManager
@@ -186,6 +193,12 @@ func (t *thread) runJob(ctx context.Context, job *threadJob) {
 		slotOutcome = t.sendTaskResult(ctx, job, taskType, result, slotPhase, logger)
 		return
 	}
+	// A root without a task name gets no task key, because node_type on the
+	// "starting task" line identifies it.
+	if name, ok := physical.TaskName(root); ok {
+		logger = log.With(logger, "task", name)
+	}
+
 	defer pprof.SetGoroutineLabels(ctx)
 	ctx = pprof.WithLabels(ctx, pprof.Labels("node_type", root.Type().String()))
 	pprof.SetGoroutineLabels(ctx)
@@ -199,23 +212,28 @@ func (t *thread) runJob(ctx context.Context, job *threadJob) {
 		countSinks += len(streams)
 	}
 
-	level.Info(logger).Log(
+	startFields := []any{
 		"msg", "starting task",
 		"node_type", root.Type().String(),
+		"tenant", job.Task.TenantID,
 		"external_sources", countSources,
 		"external_sinks", countSinks,
-	)
+	}
+	startFields = append(startFields, physical.LogFields(root)...)
+	level.Info(logger).Log(startFields...)
 
 	cfg := executor.Config{
-		Bucket:         t.Bucket,
-		DataBucket:     t.DataBucket,
-		ScratchStore:   t.ScratchStore,
-		IndexobjCfg:    t.IndexobjCfg,
-		LogsobjCfg:     t.LogsobjCfg,
-		BuilderMetrics: t.BuilderMetrics,
+		IndexBucket:     t.IndexBucket,
+		DataBucket:      t.DataBucket,
+		ScratchStore:    t.ScratchStore,
+		IndexobjCfg:     t.IndexobjCfg,
+		TenantOverrides: t.TenantOverrides,
+		LogsobjCfg:      t.LogsobjCfg,
+		BuilderMetrics:  t.BuilderMetrics,
 
-		IndexMergeObserver: t.IndexMergeObserver,
-		LogMergeObserver:   t.LogMergeObserver,
+		IndexMergeObserver:   t.IndexMergeObserver,
+		LogMergeObserver:     t.LogMergeObserver,
+		DeletionSweepMetrics: t.DeletionSweepMetrics,
 
 		GetExternalInputs: func(_ context.Context, node physical.Node) []executor.Pipeline {
 			streams := job.Task.Sources[node]
@@ -324,7 +342,7 @@ func (t *thread) runJob(ctx context.Context, job *threadJob) {
 		xcap.Value[int64](capture, dataobj.StatDatasetSecondaryPagesDownloaded)
 	t.Metrics.pagesDownloadedTotal.Add(float64(pagesDownloaded))
 	t.Metrics.pagesPrunedTotal.Add(float64(xcap.Value[int64](capture, dataobj.StatDatasetPagesPruned)))
-	t.Metrics.bytesDownloadedTotal.Add(float64(xcap.Value[int64](capture, dataobj.StatObjectBytesDownloaded)))
+	t.Metrics.bytesDownloadedTotal.Add(float64(xcap.Value[int64](capture, bucketstat.StatObjectBytesDownloaded)))
 
 	duration := time.Since(startTime)
 

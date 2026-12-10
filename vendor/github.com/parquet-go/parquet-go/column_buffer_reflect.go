@@ -13,6 +13,7 @@ import (
 	"reflect"
 	"sort"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 	"unsafe"
@@ -37,6 +38,7 @@ import (
 // This handles various types that can represent null including:
 // - Invalid reflect values
 // - Nil pointers/interfaces/slices/maps
+// - Interfaces holding a nil pointer
 // - json.RawMessage containing "null"
 // - *jsonlite.Value with Kind == jsonlite.Null
 // - *structpb.Value with NullValue kind
@@ -46,9 +48,14 @@ func isNullValue(value reflect.Value) bool {
 	case reflect.Invalid:
 		return true
 
-	case reflect.Pointer, reflect.Interface:
+	case reflect.Pointer:
 		if value.IsNil() {
 			return true
+		}
+		if value.Kind() == reflect.Interface {
+			if e := value.Elem(); e.Kind() == reflect.Pointer && e.IsNil() {
+				return true
+			}
 		}
 		switch v := value.Interface().(type) {
 		case *jsonlite.Value:
@@ -58,6 +65,40 @@ func isNullValue(value reflect.Value) bool {
 			return isNull
 		}
 		return false
+
+	case reflect.Interface:
+		if value.IsNil() {
+			return true
+		}
+		// A typed nil pointer is null. This has to happen before the type
+		// switch: (*jsonlite.Value)(nil) matches that case and Kind panics.
+		elem := value.Elem()
+		if elem.Kind() == reflect.Pointer && elem.IsNil() {
+			return true
+		}
+		switch v := value.Interface().(type) {
+		case *jsonlite.Value:
+			return v.Kind() == jsonlite.Null
+		case *structpb.Value:
+			_, isNull := v.GetKind().(*structpb.Value_NullValue)
+			return isNull
+		}
+		// map[string]any stores a nil slice as a non-nil interface. The slice
+		// itself is still null. json.RawMessage is a slice too: nil and the
+		// text "null" are null, same as a RawMessage field.
+		switch elem.Kind() {
+		case reflect.Map, reflect.Pointer:
+			return elem.IsNil()
+		case reflect.Slice:
+			if elem.Type() == reflect.TypeFor[json.RawMessage]() {
+				return isNullValue(elem)
+			}
+			return elem.IsNil()
+		case reflect.Interface:
+			return isNullValue(elem)
+		default:
+			return false
+		}
 
 	case reflect.Slice:
 		if value.IsNil() {
@@ -342,7 +383,10 @@ func writeValueFuncOfOptional(columnIndex uint16, node Node) (uint16, writeValue
 	nextColumnIndex, writeValue := writeValueFuncOf(columnIndex, Required(node))
 	return nextColumnIndex, func(columns []ColumnBuffer, levels columnLevels, value reflect.Value) {
 		if isNullValue(value) {
-			writeValue(columns, levels, value)
+			// An invalid value makes every writer below write a null at this
+			// level, which some of them do not do for the values isNullValue
+			// accepts.
+			writeValue(columns, levels, reflect.Value{})
 		} else {
 			levels.definitionLevel++
 			writeValue(columns, levels, value)
@@ -504,24 +548,40 @@ func writeValueFuncOfMap(columnIndex uint16, node Node) (uint16, writeValueFunc)
 	nextColumnIndex, writeValue := writeValueFuncOf(columnIndex, schemaOf(keyValueElem))
 	zeroKeyValue := reflect.Zero(keyValueElem)
 
-	return nextColumnIndex, func(columns []ColumnBuffer, levels columnLevels, mapValue reflect.Value) {
-		if mapValue.Kind() == reflect.Pointer {
-			// Return early in the nil case to avoid dealing later with a zero value returned by Elem()
-			if mapValue.IsNil() {
-				writeValue(columns, levels, zeroKeyValue)
-				return
-			}
-			mapValue = mapValue.Elem()
-		}
+	// JSON objects are not Go maps. The key-value writer reads whatever the
+	// struct fields hold, so the value field can be a *jsonlite.Value.
+	jsonKey := keyValueElem.Field(0)
+	jsonValue := keyValueElem.Field(1)
+	jsonElem := reflect.New(reflect.StructOf([]reflect.StructField{
+		{Name: jsonKey.Name, Type: reflect.TypeFor[string](), Tag: jsonKey.Tag},
+		{Name: jsonValue.Name, Type: reflect.TypeFor[*jsonlite.Value](), Tag: jsonValue.Tag},
+	})).Elem()
 
-		// Check for invalid or nil map first to avoid panic on Interface() or Len()
-		if !mapValue.IsValid() || mapValue.IsNil() {
+	return nextColumnIndex, func(columns []ColumnBuffer, levels columnLevels, mapValue reflect.Value) {
+		// A map stored in an interface, or a pointer to a map stored there,
+		// has no Len until it is unwrapped. json.RawMessage is handled below.
+		mapValue = unwrapMapValue(mapValue)
+		if !mapValue.IsValid() {
 			writeValue(columns, levels, zeroKeyValue)
 			return
 		}
 
 		switch m := mapValue.Interface().(type) {
+		case json.RawMessage:
+			val, err := jsonParse(m)
+			if err != nil {
+				panic(fmt.Errorf("failed to parse JSON: %w", err))
+			}
+			writeJSONToMap(columns, levels, val, writeValue, zeroKeyValue, jsonElem)
+			return
+		case *jsonlite.Value:
+			writeJSONToMap(columns, levels, m, writeValue, zeroKeyValue, jsonElem)
+			return
 		case protoreflect.Map:
+			if m == nil {
+				writeValue(columns, levels, zeroKeyValue)
+				return
+			}
 			n := m.Len()
 			if n == 0 {
 				writeValue(columns, levels, zeroKeyValue)
@@ -555,7 +615,10 @@ func writeValueFuncOfMap(columnIndex uint16, node Node) (uint16, writeValueFunc)
 			return
 		}
 
-		if mapValue.Len() == 0 {
+		if mapValue.Kind() != reflect.Map {
+			panic(fmt.Sprintf("cannot write value of type %s to map column", mapValue.Type()))
+		}
+		if mapValue.IsNil() || mapValue.Len() == 0 {
 			writeValue(columns, levels, zeroKeyValue)
 			return
 		}
@@ -574,15 +637,64 @@ func writeValueFuncOfMap(columnIndex uint16, node Node) (uint16, writeValueFunc)
 		for it := mapValue.MapRange(); it.Next(); {
 			mapKey.SetIterKey(it)
 			mapElem.SetIterValue(it)
-			k.Set(mapKey.Convert(k.Type()))
-			v.Set(mapElem.Convert(v.Type()))
+			// Interface and pointer entries are stored in map[string]any.
+			// Convert does not unwrap them.
+			k.Set(mapValueForDeconstruct(mapKey, k.Type()))
+			v.Set(mapValueForDeconstruct(mapElem, v.Type()))
 			writeValue(columns, levels, elem)
 			levels.repetitionLevel = levels.repetitionDepth
 		}
 	}
 }
 
+// unwrapMapValue exposes the map or JSON value stored in an interface or
+// pointer. A nil interface or pointer is invalid. *jsonlite.Value and
+// protoreflect.Map stay as they are: a proto map is a pointer, and
+// dereferencing it drops the interface the writer type-switches on.
+func unwrapMapValue(value reflect.Value) reflect.Value {
+	for value.IsValid() {
+		if value.CanInterface() {
+			if _, ok := reflect.TypeAssert[*jsonlite.Value](value); ok {
+				return value
+			}
+			if _, ok := reflect.TypeAssert[json.RawMessage](value); ok {
+				return value
+			}
+			// A proto map is *impl.mapReflect. Dereferencing it drops the
+			// interface the writer type-switches on.
+			if _, ok := reflect.TypeAssert[protoreflect.Map](value); ok {
+				return value
+			}
+		}
+		switch value.Kind() {
+		case reflect.Interface, reflect.Pointer:
+			if value.IsNil() {
+				return reflect.Value{}
+			}
+			value = value.Elem()
+		default:
+			return value
+		}
+	}
+	return value
+}
+
 var structFieldsCache atomic.Value // map[reflect.Type]map[string][]int
+
+// writeAdaptedSingleField writes value as the only field of a group when the
+// value is that field rather than the group struct. This is how a Go slice is
+// stored in List(Repeated(T)).
+func writeAdaptedSingleField(columns []ColumnBuffer, levels columnLevels, fields []Field, writers []fieldWriter, value reflect.Value) bool {
+	if len(fields) != 1 || len(writers) != 1 || !value.IsValid() {
+		return false
+	}
+	adapted, ok := adaptSingleFieldValue(fields[0].GoType(), value)
+	if !ok {
+		return false
+	}
+	writers[0].writeValue(columns, levels, adapted)
+	return true
+}
 
 func writeValueFuncOfGroup(columnIndex uint16, node Node) (uint16, writeValueFunc) {
 	fields := node.Fields()
@@ -703,12 +815,18 @@ func writeValueFuncOfGroup(columnIndex uint16, node Node) (uint16, writeValueFun
 					panic(fmt.Errorf("failed to parse JSON: %w", err))
 				}
 				writeJSONToGroup(columns, levels, val, node, writers)
-			} else {
-				value = reflect.Value{}
-				goto writeGroupValue
+				return
 			}
+			if writeAdaptedSingleField(columns, levels, fields, writers, value) {
+				return
+			}
+			value = reflect.Value{}
+			goto writeGroupValue
 
 		default:
+			if writeAdaptedSingleField(columns, levels, fields, writers, value) {
+				return
+			}
 			value = reflect.Value{}
 			goto writeGroupValue
 		}
@@ -772,7 +890,7 @@ func writeValueFuncOfLeaf(columnIndex uint16, node Node) (uint16, writeValueFunc
 			case geom.T:
 				writeGeometry(col, levels, msg, node)
 			case *big.Float:
-				writeBigFloat(col, levels, msg, node)
+				writeBigFloat(col, levels, msg, node.Type())
 			default:
 				value = value.Elem()
 				goto writeValue
@@ -857,6 +975,14 @@ func writeValueFuncOfLeaf(columnIndex uint16, node Node) (uint16, writeValueFunc
 			}
 
 		case reflect.Array:
+			// reflect.Value.Bytes panics on unaddressable arrays; values
+			// extracted from an interface or a map are never addressable,
+			// so they must be copied to an addressable value first.
+			if !value.CanAddr() {
+				u := reflect.New(value.Type()).Elem()
+				u.Set(value)
+				value = u
+			}
 			col.writeByteArray(levels, value.Bytes())
 			return
 
@@ -948,7 +1074,30 @@ func writeInterval(col ColumnBuffer, levels columnLevels, iv Interval) {
 }
 
 func decimalValue(col ColumnBuffer, levels columnLevels, typ Type, value reflect.Value, scale int32) {
-	val := int64(math.Round(value.Float() * math.Pow10(int(scale))))
+	f := value.Float()
+	if typ.Kind() == FixedLenByteArray {
+		// Fixed-length columns scale with big.Float so integers wider than
+		// int64 keep their low digits. The int64 conversion below is unused
+		// on this path.
+		if math.IsNaN(f) || math.IsInf(f, 0) {
+			// SetFloat64 panics on NaN, and Float.Int returns nil for
+			// infinities. The int32, int64, and byte-array paths store
+			// floatToDecimalInt64 instead, which is MinInt64 for every
+			// non-finite input where that conversion yields the indefinite
+			// integer.
+			writeFixedWidthInt64(col, levels, typ.Length(), floatToDecimalInt64(f, scale))
+			return
+		}
+		s := borrowDecimalFloatScratch()
+		defer decimalFloatScratchPool.Put(s)
+		// A fresh Float has precision 0, and SetFloat64 then selects 53.
+		// Clear a reused scratch so it takes that same path.
+		s.input.SetPrec(0)
+		s.input.SetFloat64(f)
+		encodeBigFloat(col, levels, &s.input, typ, s)
+		return
+	}
+	val := floatToDecimalInt64(f, scale)
 	switch typ.Kind() {
 	case Int32:
 		col.writeInt32(levels, int32(val))
@@ -957,6 +1106,10 @@ func decimalValue(col ColumnBuffer, levels columnLevels, typ Type, value reflect
 	case ByteArray:
 		col.writeByteArray(levels, numberToByteArray(val))
 	}
+}
+
+func floatToDecimalInt64(f float64, scale int32) int64 {
+	return int64(math.Round(f * math.Pow10(int(scale))))
 }
 
 func numberToByteArray(data any) []byte {
@@ -968,8 +1121,44 @@ func numberToByteArray(data any) []byte {
 	return buf.Bytes()
 }
 
-func writeBigFloat(col ColumnBuffer, levels columnLevels, f *big.Float, node Node) {
-	typ := node.Type()
+type decimalFloatScratch struct {
+	input    big.Float
+	scale    big.Float
+	scaled   big.Float
+	half     big.Float
+	ten      big.Int
+	exp      big.Int
+	pow      big.Int
+	unscaled big.Int
+	raw      []byte
+	fixed    []byte
+}
+
+var decimalFloatScratchPool sync.Pool
+
+func borrowDecimalFloatScratch() *decimalFloatScratch {
+	if v := decimalFloatScratchPool.Get(); v != nil {
+		return v.(*decimalFloatScratch)
+	}
+	return &decimalFloatScratch{}
+}
+
+func writeBigFloat(col ColumnBuffer, levels columnLevels, f *big.Float, typ Type) {
+	if typ.Kind() == FixedLenByteArray && f.IsInf() {
+		sign := 1
+		if f.Sign() < 0 {
+			sign = -1
+		}
+		// Same integer the float64 path stores for an infinity of this sign.
+		writeFixedWidthInt64(col, levels, typ.Length(), int64(math.Inf(sign)))
+		return
+	}
+	s := borrowDecimalFloatScratch()
+	defer decimalFloatScratchPool.Put(s)
+	encodeBigFloat(col, levels, f, typ, s)
+}
+
+func encodeBigFloat(col ColumnBuffer, levels columnLevels, f *big.Float, typ Type, s *decimalFloatScratch) {
 	decimal, ok := logicalTypeOf[*format.DecimalType](typ.LogicalType())
 	if !ok {
 		panic("writeBigFloat requires a decimal logical type")
@@ -980,47 +1169,105 @@ func writeBigFloat(col ColumnBuffer, levels columnLevels, f *big.Float, node Nod
 	// We use precision * 4 + 64 for safety margin
 	minPrec := uint(decimal.Precision)*4 + 64
 	prec := max(f.Prec(), minPrec)
-	scaleFactor := new(big.Float).SetPrec(prec)
-	scaleFactor.SetInt(new(big.Int).Exp(big.NewInt(10), big.NewInt(int64(scale)), nil))
-	scaled := new(big.Float).SetPrec(prec).Mul(f, scaleFactor)
+	s.ten.SetInt64(10)
+	s.exp.SetInt64(int64(scale))
+	s.pow.Exp(&s.ten, &s.exp, nil)
+	s.scale.SetPrec(prec)
+	s.scale.SetInt(&s.pow)
+	s.scaled.SetPrec(prec)
+	s.scaled.Mul(f, &s.scale)
 	// Round to nearest integer (add 0.5 and truncate for positive, subtract 0.5 for negative)
-	half := new(big.Float).SetPrec(prec).SetFloat64(0.5)
-	if scaled.Sign() >= 0 {
-		scaled.Add(scaled, half)
+	s.half.SetPrec(prec)
+	s.half.SetFloat64(0.5)
+	if s.scaled.Sign() >= 0 {
+		s.scaled.Add(&s.scaled, &s.half)
 	} else {
-		scaled.Sub(scaled, half)
+		s.scaled.Sub(&s.scaled, &s.half)
 	}
-	unscaled, _ := scaled.Int(nil)
+	unscaled, _ := s.scaled.Int(&s.unscaled)
+	if unscaled == nil {
+		if typ.Kind() == FixedLenByteArray {
+			sign := 1
+			if s.scaled.Sign() < 0 {
+				sign = -1
+			}
+			writeFixedWidthInt64(col, levels, typ.Length(), int64(math.Inf(sign)))
+			return
+		}
+		panic("writeBigFloat: non-finite decimal value")
+	}
 
-	b := bigIntToByteArray(unscaled)
+	b := bigIntToByteArray(s.raw, unscaled)
+	s.raw = b
 	if typ.Kind() == FixedLenByteArray {
-		b = padToFixedLen(b, typ.Length(), unscaled.Sign() < 0)
+		out := padToFixedLen(s.fixed, b, typ.Length(), unscaled.Sign() < 0)
+		if len(b) != typ.Length() {
+			s.fixed = out
+		}
+		b = out
 	}
 	col.writeByteArray(levels, b)
 }
 
-func bigIntToByteArray(i *big.Int) []byte {
-	if i.Sign() >= 0 {
-		b := i.Bytes()
-		// Add leading zero byte if high bit is set to avoid being interpreted as negative
-		if len(b) > 0 && b[0]&0x80 != 0 {
-			b = append([]byte{0}, b...)
+// writeFixedWidthInt64 stores value as big-endian two's complement of exactly
+// width bytes. Wider columns are sign-extended. Narrower columns keep the low
+// bytes, matching int32(value) when width is 4.
+func writeFixedWidthInt64(col ColumnBuffer, levels columnLevels, width int, value int64) {
+	var stack [16]byte
+	var buf []byte
+	if width > len(stack) {
+		buf = make([]byte, width)
+	} else {
+		buf = stack[:width]
+	}
+	if width > 8 && value < 0 {
+		for i := range width - 8 {
+			buf[i] = 0xFF
 		}
-		return b
 	}
-	// Negative: convert to two's complement
-	// Get the absolute value bytes
-	abs := new(big.Int).Abs(i)
-	b := abs.Bytes()
-	// Add a leading zero byte to ensure we have room for sign
-	if len(b) == 0 || b[0]&0x80 != 0 {
-		b = append([]byte{0}, b...)
+	var tmp [8]byte
+	binary.BigEndian.PutUint64(tmp[:], uint64(value))
+	if width >= 8 {
+		copy(buf[width-8:], tmp[:])
+	} else {
+		copy(buf, tmp[8-width:])
 	}
-	// Invert all bits
+	col.writeByteArray(levels, buf)
+}
+
+func bigIntToByteArray(dst []byte, i *big.Int) []byte {
+	if i.Sign() >= 0 {
+		if i.BitLen() == 0 {
+			return dst[:0]
+		}
+		n := (i.BitLen() + 7) / 8
+		// A bit length that is a multiple of 8 means the high bit is set.
+		// A leading zero keeps the value from being read as negative.
+		extra := 0
+		if i.BitLen()%8 == 0 {
+			extra = 1
+		}
+		dst = growBytes(dst, n+extra)
+		i.FillBytes(dst[extra : extra+n])
+		if extra == 1 {
+			dst[0] = 0
+		}
+		return dst[:n+extra]
+	}
+	// Negative: two's complement of the absolute value. A leading zero is
+	// added when the high bit is set so the inverted form stays negative,
+	// except where padToFixedLen drops that byte as redundant sign extension.
+	n := (i.BitLen() + 7) / 8
+	dst = growBytes(dst, n+1)
+	i.FillBytes(dst[1 : 1+n])
+	b := dst[1 : 1+n]
+	if b[0]&0x80 != 0 {
+		dst[0] = 0
+		b = dst[:1+n]
+	}
 	for j := range b {
 		b[j] = ^b[j]
 	}
-	// Add 1
 	carry := byte(1)
 	for j := len(b) - 1; j >= 0 && carry > 0; j-- {
 		sum := b[j] + carry
@@ -1029,25 +1276,43 @@ func bigIntToByteArray(i *big.Int) []byte {
 			carry = 0
 		}
 	}
-	return b
+	if len(b) > 0 && &b[0] != &dst[0] {
+		copy(dst, b)
+	}
+	return dst[:len(b)]
 }
 
-func padToFixedLen(b []byte, length int, negative bool) []byte {
-	if len(b) == length {
-		return b
-	}
-	if len(b) > length {
+func padToFixedLen(dst, b []byte, length int, negative bool) []byte {
+	// Drop redundant sign extension before deciding the value does not fit.
+	// -2^(8*k-1) is encoded with an extra 0xFF, but its minimal form is k
+	// bytes starting with 0x80 and does fit a column of that width.
+	origLen := len(b)
+	for len(b) > length {
+		if len(b) > 1 && ((b[0] == 0xFF && b[1]&0x80 != 0) || (b[0] == 0x00 && b[1]&0x80 == 0)) {
+			b = b[1:]
+			continue
+		}
 		panic(fmt.Sprintf("decimal value requires %d bytes but fixed length is %d", len(b), length))
 	}
+	if len(b) == length && origLen == length {
+		return b
+	}
+	dst = growBytes(dst, length)
 	padByte := byte(0x00)
 	if negative {
 		padByte = 0xFF
 	}
-	result := make([]byte, length)
 	padding := length - len(b)
 	for i := range padding {
-		result[i] = padByte
+		dst[i] = padByte
 	}
-	copy(result[padding:], b)
-	return result
+	copy(dst[padding:], b)
+	return dst
+}
+
+func growBytes(b []byte, n int) []byte {
+	if cap(b) < n {
+		return make([]byte, n)
+	}
+	return b[:n]
 }

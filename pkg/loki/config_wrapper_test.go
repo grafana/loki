@@ -1532,6 +1532,7 @@ ingester:
 		assert.Equal(t, "etcd", config.QueryScheduler.SchedulerRing.KVStore.Store)
 		assert.Equal(t, "etcd", config.CompactorConfig.CompactorRing.KVStore.Store)
 		assert.Equal(t, "etcd", config.IndexGateway.Ring.KVStore.Store)
+		assert.Equal(t, "etcd", config.DataObj.MetastoreGateway.Ring.KVStore.Store)
 	})
 
 	t.Run("memberlist configuration takes precedence over copying ingester config", func(t *testing.T) {
@@ -1557,6 +1558,7 @@ ingester:
 		assert.Equal(t, "memberlist", config.QueryScheduler.SchedulerRing.KVStore.Store)
 		assert.Equal(t, "memberlist", config.CompactorConfig.CompactorRing.KVStore.Store)
 		assert.Equal(t, "memberlist", config.IndexGateway.Ring.KVStore.Store)
+		assert.Equal(t, "memberlist", config.DataObj.MetastoreGateway.Ring.KVStore.Store)
 	})
 }
 
@@ -1717,6 +1719,57 @@ func Test_tokensFile(t *testing.T) {
 	}
 }
 
+func TestDataObjMetastoreGatewayRingInheritance(t *testing.T) {
+	t.Run("copies the ring and instance options of the common ring", func(t *testing.T) {
+		yamlContent := `common:
+  ring:
+    heartbeat_period: 7s
+    heartbeat_timeout: 3m
+    zone_awareness_enabled: true
+    instance_id: gateway-4
+    instance_availability_zone: zone-b
+    instance_port: 7777
+    instance_addr: 10.1.2.3
+    instance_enable_ipv6: true
+    instance_interface_names:
+    - eth7
+    kvstore:
+      store: inmemory
+dataobj:
+  metastore_gateway:
+    ring:
+      spread_minimizing_zones: zone-a,zone-b,zone-c`
+
+		config, _, err := configWrapperFromYAML(t, yamlContent, nil)
+
+		require.NoError(t, err)
+		ring := config.DataObj.MetastoreGateway.Ring
+		require.Equal(t, 7*time.Second, ring.HeartbeatPeriod)
+		require.Equal(t, 3*time.Minute, ring.HeartbeatTimeout)
+		require.True(t, ring.ZoneAwarenessEnabled)
+		require.Equal(t, "gateway-4", ring.InstanceID)
+		require.Equal(t, "zone-b", ring.InstanceZone)
+		require.Equal(t, 7777, ring.InstancePort)
+		require.Equal(t, "10.1.2.3", ring.InstanceAddr)
+		require.True(t, ring.EnableIPv6)
+		require.Equal(t, []string{"eth7"}, ring.InstanceInterfaceNames)
+		require.Equal(t, "inmemory", ring.KVStore.Store)
+		require.Equal(t, flagext.StringSliceCSV{"zone-a", "zone-b", "zone-c"}, ring.SpreadMinimizingZones)
+	})
+
+	t.Run("uses the same default interface names as the index gateway ring", func(t *testing.T) {
+		yamlContent := `common:
+  ring:
+    kvstore:
+      store: inmemory`
+
+		config, _, err := configWrapperFromYAML(t, yamlContent, nil)
+
+		require.NoError(t, err)
+		require.Equal(t, config.IndexGateway.Ring.InstanceInterfaceNames, config.DataObj.MetastoreGateway.Ring.InstanceInterfaceNames)
+	})
+}
+
 func TestCommonRingConfigSection(t *testing.T) {
 	t.Run("if only common ring is provided, reuse it for all rings", func(t *testing.T) {
 		yamlContent := `common:
@@ -1734,6 +1787,20 @@ func TestCommonRingConfigSection(t *testing.T) {
 		assert.Equal(t, "etcd", config.QueryScheduler.SchedulerRing.KVStore.Store)
 		assert.Equal(t, "etcd", config.CompactorConfig.CompactorRing.KVStore.Store)
 		assert.Equal(t, "etcd", config.IndexGateway.Ring.KVStore.Store)
+	})
+
+	t.Run("common zone awareness reaches the dataobj-metastore-gateway ring and does not make the dataobj config invalid", func(t *testing.T) {
+		yamlContent := `common:
+  ring:
+    zone_awareness_enabled: true
+dataobj:
+  enabled: true`
+
+		config, _, err := configWrapperFromYAML(t, yamlContent, nil)
+
+		require.NoError(t, err)
+		require.True(t, config.DataObj.MetastoreGateway.Ring.ZoneAwarenessEnabled)
+		require.NoError(t, config.DataObj.Validate(false))
 	})
 
 	t.Run("if common ring is provided, reuse it for all rings that aren't explicitly set", func(t *testing.T) {
@@ -1816,6 +1883,9 @@ ingester:
 
 		assert.Equal(t, "inmemory", config.IndexGateway.Ring.KVStore.Store)
 		assert.Equal(t, 5*time.Minute, config.IndexGateway.Ring.HeartbeatPeriod)
+
+		assert.Equal(t, "inmemory", config.DataObj.MetastoreGateway.Ring.KVStore.Store)
+		assert.Equal(t, 5*time.Minute, config.DataObj.MetastoreGateway.Ring.HeartbeatPeriod)
 	})
 
 	t.Run("if a ring is explicitly configured, merge common config with unconfigured parts of explicitly configured ring", func(t *testing.T) {
@@ -1856,6 +1926,9 @@ distributor:
 
 		assert.Equal(t, "inmemory", config.IndexGateway.Ring.KVStore.Store)
 		assert.Equal(t, 5*time.Minute, config.IndexGateway.Ring.HeartbeatPeriod)
+
+		assert.Equal(t, "inmemory", config.DataObj.MetastoreGateway.Ring.KVStore.Store)
+		assert.Equal(t, 5*time.Minute, config.DataObj.MetastoreGateway.Ring.HeartbeatPeriod)
 	})
 
 	t.Run("ring configs provided via command line take precedence", func(t *testing.T) {
@@ -1983,6 +2056,58 @@ limits_config:
 	})
 }
 
+func TestLoglineConfig(t *testing.T) {
+	const yamlContent = `logline:
+  index:
+    ngram_length: 7
+  query:
+    enabled: true`
+
+	for _, tc := range []struct {
+		name        string
+		yaml        string
+		args        []string
+		ngramLength int
+		enabled     bool
+	}{
+		{
+			name:        "loads YAML config",
+			yaml:        yamlContent,
+			ngramLength: 7,
+			enabled:     true,
+		},
+		{
+			name:        "preserves flags-only config",
+			yaml:        minimalConfig,
+			args:        []string{"-logline-index.ngram-length=8", "-logline-query.enabled=true"},
+			ngramLength: 8,
+			enabled:     true,
+		},
+		{
+			name:        "flags override YAML config",
+			yaml:        yamlContent,
+			args:        []string{"-logline-index.ngram-length=8", "-logline-query.enabled=false"},
+			ngramLength: 8,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			config, _, err := configWrapperFromYAML(t, tc.yaml, tc.args)
+			require.NoError(t, err)
+			require.Equal(t, tc.ngramLength, config.Logline.Index.NgramLength)
+			require.Equal(t, tc.enabled, config.Logline.Query.Enabled)
+			require.Equal(t, config.Logline.Index, config.Logline.Builder.Index)
+		})
+	}
+}
+
+func TestLoglineConfigRejectsIngesterWindowOverride(t *testing.T) {
+	const yamlContent = `logline:
+  query:
+    query_ingesters_within: 1h`
+	_, _, err := configWrapperFromYAML(t, yamlContent, nil)
+	require.ErrorContains(t, err, "field query_ingesters_within not found")
+}
+
 func Test_applyQuerierDataObjConfig(t *testing.T) {
 	t.Run("copies the data-object settings into the querier config", func(t *testing.T) {
 		yamlContent := `dataobj:
@@ -2018,6 +2143,35 @@ func Test_applyQueryRangeDataObjConfig(t *testing.T) {
 		require.NoError(t, err)
 		require.False(t, config.QueryRange.DataObjEnabled)
 		require.Equal(t, 3*time.Hour, config.QueryRange.DataObjStorageLag)
+	})
+}
+
+func TestQueryRangeDataObjSettings(t *testing.T) {
+	t.Run("reads the over-read factor and the minimum split interval from YAML", func(t *testing.T) {
+		yamlContent := `query_range:
+  dataobj_max_over_read_factor: 4
+  dataobj_min_split_interval: 6h`
+		config, _, err := configWrapperFromYAML(t, yamlContent, nil)
+		require.NoError(t, err)
+		require.Equal(t, 4, config.QueryRange.DataObjMaxOverReadFactor)
+		require.Equal(t, 6*time.Hour, config.QueryRange.DataObjMinSplitInterval)
+	})
+
+	t.Run("reads the over-read factor and the minimum split interval from the command line", func(t *testing.T) {
+		config, _, err := configWrapperFromYAML(t, minimalConfig, []string{
+			"-querier.dataobj-max-over-read-factor=16",
+			"-querier.dataobj-min-split-interval=24h",
+		})
+		require.NoError(t, err)
+		require.Equal(t, 16, config.QueryRange.DataObjMaxOverReadFactor)
+		require.Equal(t, 24*time.Hour, config.QueryRange.DataObjMinSplitInterval)
+	})
+
+	t.Run("defaults the over-read factor to 8 and the minimum split interval to 12 hours", func(t *testing.T) {
+		config, _, err := configWrapperFromYAML(t, minimalConfig, nil)
+		require.NoError(t, err)
+		require.Equal(t, 8, config.QueryRange.DataObjMaxOverReadFactor)
+		require.Equal(t, 12*time.Hour, config.QueryRange.DataObjMinSplitInterval)
 	})
 }
 
@@ -2078,6 +2232,10 @@ compactor:
 index_gateway:
   ring:
     instance_addr: myindexgateway
+dataobj:
+  metastore_gateway:
+    ring:
+      instance_addr: mymetastoregateway
 common:
   instance_addr: 99.99.99.99
   ring:
@@ -2094,6 +2252,7 @@ common:
 		assert.Equal(t, "myqueryfrontend", config.Frontend.FrontendV2.Addr)
 		assert.Equal(t, "mycompactor", config.CompactorConfig.CompactorRing.InstanceAddr)
 		assert.Equal(t, "myindexgateway", config.IndexGateway.Ring.InstanceAddr)
+		assert.Equal(t, "mymetastoregateway", config.DataObj.MetastoreGateway.Ring.InstanceAddr)
 	})
 
 	t.Run("common instance addr is applied when addresses are not explicitly set", func(t *testing.T) {
@@ -2111,6 +2270,7 @@ common:
 		assert.Equal(t, "99.99.99.99", config.Frontend.FrontendV2.Addr)
 		assert.Equal(t, "99.99.99.99", config.CompactorConfig.CompactorRing.InstanceAddr)
 		assert.Equal(t, "99.99.99.99", config.IndexGateway.Ring.InstanceAddr)
+		assert.Equal(t, "99.99.99.99", config.DataObj.MetastoreGateway.Ring.InstanceAddr)
 	})
 
 	t.Run("common instance addr doesn't supersede instance addr from common ring", func(t *testing.T) {
@@ -2131,6 +2291,7 @@ common:
 		assert.Equal(t, "99.99.99.99", config.Frontend.FrontendV2.Addr) // not a ring.
 		assert.Equal(t, "22.22.22.22", config.CompactorConfig.CompactorRing.InstanceAddr)
 		assert.Equal(t, "22.22.22.22", config.IndexGateway.Ring.InstanceAddr)
+		assert.Equal(t, "22.22.22.22", config.DataObj.MetastoreGateway.Ring.InstanceAddr)
 	})
 }
 
@@ -2164,6 +2325,11 @@ index_gateway:
   ring:
     instance_interface_names:
     - myindexgateway
+dataobj:
+  metastore_gateway:
+    ring:
+      instance_interface_names:
+      - mymetastoregateway
 frontend:
   instance_interface_names:
   - myfrontend
@@ -2188,6 +2354,7 @@ common:
 		assert.Equal(t, []string{"myfrontend"}, config.Frontend.FrontendV2.InfNames)
 		assert.Equal(t, []string{"mycompactor"}, config.CompactorConfig.CompactorRing.InstanceInterfaceNames)
 		assert.Equal(t, []string{"myindexgateway"}, config.IndexGateway.Ring.InstanceInterfaceNames)
+		assert.Equal(t, []string{"mymetastoregateway"}, config.DataObj.MetastoreGateway.Ring.InstanceInterfaceNames)
 	})
 
 	t.Run("common instance net interfaces is applied when others net interfaces are not explicitly set", func(t *testing.T) {
@@ -2205,6 +2372,7 @@ common:
 		assert.Equal(t, []string{"commoninterface"}, config.Frontend.FrontendV2.InfNames)
 		assert.Equal(t, []string{"commoninterface"}, config.CompactorConfig.CompactorRing.InstanceInterfaceNames)
 		assert.Equal(t, []string{"commoninterface"}, config.IndexGateway.Ring.InstanceInterfaceNames)
+		assert.Equal(t, []string{"commoninterface"}, config.DataObj.MetastoreGateway.Ring.InstanceInterfaceNames)
 	})
 
 	t.Run("common instance net interface doesn't supersede net interface from common ring", func(t *testing.T) {
@@ -2226,6 +2394,7 @@ common:
 		assert.Equal(t, []string{"ringsshouldntusethis"}, config.Frontend.FrontendV2.InfNames) // not a ring.
 		assert.Equal(t, []string{"ringsshouldusethis"}, config.CompactorConfig.CompactorRing.InstanceInterfaceNames)
 		assert.Equal(t, []string{"ringsshouldusethis"}, config.IndexGateway.Ring.InstanceInterfaceNames)
+		assert.Equal(t, []string{"ringsshouldusethis"}, config.DataObj.MetastoreGateway.Ring.InstanceInterfaceNames)
 	})
 
 	t.Run("common instance net interface doesn't get overwritten by common ring config", func(t *testing.T) {
@@ -2505,4 +2674,48 @@ func TestBucketNamedStores_applyDefaults(t *testing.T) {
 
 		assert.Equal(t, expected, (swift.Config)(nsCfg.Swift["store-5"]))
 	})
+}
+
+// TestLoglineBuilderAPIVersionsMaxVersion checks that the logline builder inherits
+// the root ApiVersions cap unless its own flag is set.
+func TestLoglineBuilderAPIVersionsMaxVersion(t *testing.T) {
+	tests := []struct {
+		name        string
+		args        []string
+		wantRoot    int
+		wantLogline int
+	}{
+		{
+			name:        "defaults",
+			wantRoot:    4,
+			wantLogline: 4,
+		},
+		{
+			name:        "root cap disabled",
+			args:        []string{"-kafka.api-versions-max-version=0"},
+			wantRoot:    0,
+			wantLogline: 0,
+		},
+		{
+			name:        "root cap lowered",
+			args:        []string{"-kafka.api-versions-max-version=3"},
+			wantRoot:    3,
+			wantLogline: 3,
+		},
+		{
+			name:        "logline builder flag wins",
+			args:        []string{"-kafka.api-versions-max-version=0", "-logline-builder.kafka.api-versions-max-version=2"},
+			wantRoot:    0,
+			wantLogline: 2,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg, _, err := configWrapperFromYAML(t, "", tt.args)
+			require.NoError(t, err)
+
+			assert.Equal(t, tt.wantRoot, cfg.KafkaConfig.APIVersionsMaxVersion)
+			assert.Equal(t, tt.wantLogline, cfg.Logline.Builder.Kafka.APIVersionsMaxVersion)
+		})
+	}
 }

@@ -10,8 +10,8 @@ import (
 	"github.com/prometheus/prometheus/model/labels"
 
 	"github.com/grafana/loki/v3/pkg/logproto"
+	statscontext "github.com/grafana/loki/v3/pkg/logql/model/stats"
 	"github.com/grafana/loki/v3/pkg/logql/syntax"
-	statscontext "github.com/grafana/loki/v3/pkg/logqlmodel/stats"
 	"github.com/grafana/loki/v3/pkg/storage/chunk"
 	"github.com/grafana/loki/v3/pkg/storage/stores/index/stats"
 	"github.com/grafana/loki/v3/pkg/storage/stores/shipper/indexshipper/tsdb/sharding"
@@ -115,11 +115,12 @@ func (c *IndexGatewayClientStore) LabelValuesForMetricName(ctx context.Context, 
 	return resp.Values, nil
 }
 
-func (c *IndexGatewayClientStore) Stats(ctx context.Context, _ string, from, through model.Time, matchers ...*labels.Matcher) (*stats.Stats, error) {
+func (c *IndexGatewayClientStore) Stats(ctx context.Context, _ string, from, through model.Time, hints *logproto.HintTimeRanges, matchers ...*labels.Matcher) (*stats.Stats, error) {
 	return c.client.GetStats(ctx, &logproto.IndexStatsRequest{
-		From:     from,
-		Through:  through,
-		Matchers: (&syntax.MatchersExpr{Mts: matchers}).String(),
+		From:       from,
+		Through:    through,
+		Matchers:   (&syntax.MatchersExpr{Mts: matchers}).String(),
+		HintRanges: hints,
 	})
 }
 
@@ -160,4 +161,9 @@ func (c *IndexGatewayClientStore) HasForSeries(_, _ model.Time) (sharding.ForSer
 
 func (c *IndexGatewayClientStore) HasChunkSizingInfo(_, _ model.Time) bool {
 	return false
+}
+
+// OpenChunkCursors is unavailable over RPC; shard planning runs on the gateway.
+func (*IndexGatewayClientStore) OpenChunkCursors(context.Context, string, model.Time, model.Time, ...*labels.Matcher) ([]sharding.ChunkCursor, error) {
+	return nil, fmt.Errorf("ordered chunk cursors must be opened on the index gateway")
 }

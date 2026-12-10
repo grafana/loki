@@ -10,10 +10,12 @@ import (
 type NodeType uint32
 
 const (
-	NodeTypeInvalid     NodeType = iota // NodeTypeInvalid is an illegal NodeType.
-	NodeTypeIndexMerge                  // NodeTypeIndexMerge represents an [IndexMerge].
-	NodeTypeLogMerge                    // NodeTypeLogMerge represents a [LogMerge].
-	NodeTypeIndexFilter                 // NodeTypeIndexFilter represents an [IndexFilter].
+	NodeTypeInvalid       NodeType = iota // NodeTypeInvalid is an illegal NodeType.
+	NodeTypeIndexMerge                    // NodeTypeIndexMerge represents an [IndexMerge].
+	NodeTypeLogMerge                      // NodeTypeLogMerge represents a [LogMerge].
+	NodeTypeIndexFilter                   // NodeTypeIndexFilter represents an [IndexFilter].
+	NodeTypeDeletionSweep                 // NodeTypeDeletionSweep represents a [DeletionSweep].
+	NodeTypeRetention                     // NodeTypeRetention represents a [Retention].
 )
 
 // String returns a string representation of the NodeType.
@@ -25,6 +27,10 @@ func (t NodeType) String() string {
 		return "LogMerge"
 	case NodeTypeIndexFilter:
 		return "IndexFilter"
+	case NodeTypeDeletionSweep:
+		return "DeletionSweep"
+	case NodeTypeRetention:
+		return "Retention"
 	default:
 		return "Invalid"
 	}
@@ -46,10 +52,14 @@ type Node interface {
 var _ Node = (*IndexMerge)(nil)
 var _ Node = (*LogMerge)(nil)
 var _ Node = (*IndexFilter)(nil)
+var _ Node = (*DeletionSweep)(nil)
+var _ Node = (*Retention)(nil)
 
-func (*IndexMerge) isNode()  {}
-func (*LogMerge) isNode()    {}
-func (*IndexFilter) isNode() {}
+func (*IndexMerge) isNode()    {}
+func (*LogMerge) isNode()      {}
+func (*IndexFilter) isNode()   {}
+func (*DeletionSweep) isNode() {}
+func (*Retention) isNode()     {}
 
 // Plan represents a physical execution plan as a directed acyclic graph (DAG).
 // It maintains the parent-child relationships between nodes.

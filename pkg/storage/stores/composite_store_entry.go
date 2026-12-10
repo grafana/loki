@@ -90,10 +90,11 @@ func (c *storeEntry) GetChunks(
 func filterForTimeRange(refs []*logproto.ChunkRef, from, through model.Time) []chunk.Chunk {
 	filtered := make([]chunk.Chunk, 0, len(refs))
 	for _, ref := range refs {
-		// Only include chunks where the query start time (from) is < the chunk end time (ref.Through)
-		// and the query end time (through) is >= the chunk start time (ref.From)
-		// A special case also exists where a chunk can contain a single log line which results in ref.From being equal to ref.Through, and that is equal to the from time.
-		if (through >= ref.From && from < ref.Through) || (ref.From == from && ref.Through == from) {
+		// A chunk ref's From and Through are both inclusive: Through is the timestamp
+		// of the chunk's last entry. Keep a chunk when [ref.From, ref.Through]
+		// overlaps [from, through], including a chunk whose last entry is exactly at
+		// from. That also covers a single-entry chunk, where ref.From == ref.Through.
+		if through >= ref.From && from <= ref.Through {
 			filtered = append(filtered, chunk.Chunk{
 				ChunkRef: *ref,
 			})
@@ -141,7 +142,7 @@ func (c *storeEntry) LabelValuesForMetricName(ctx context.Context, userID string
 	return c.indexReader.LabelValuesForMetricName(ctx, userID, from, through, metricName, labelName, matchers...)
 }
 
-func (c *storeEntry) Stats(ctx context.Context, userID string, from, through model.Time, matchers ...*labels.Matcher) (*stats.Stats, error) {
+func (c *storeEntry) Stats(ctx context.Context, userID string, from, through model.Time, hints *logproto.HintTimeRanges, matchers ...*labels.Matcher) (*stats.Stats, error) {
 	shortcut, err := c.validateQueryTimeRange(ctx, userID, &from, &through)
 	if err != nil {
 		return nil, err
@@ -149,7 +150,7 @@ func (c *storeEntry) Stats(ctx context.Context, userID string, from, through mod
 		return nil, nil
 	}
 
-	return c.indexReader.Stats(ctx, userID, from, through, matchers...)
+	return c.indexReader.Stats(ctx, userID, from, through, hints, matchers...)
 }
 
 func (c *storeEntry) Volume(ctx context.Context, userID string, from, through model.Time, limit int32, targetLabels []string, aggregateBy string, matchers ...*labels.Matcher) (*logproto.VolumeResponse, error) {
@@ -201,6 +202,18 @@ func (c *storeEntry) HasForSeries(from, through model.Time) (sharding.ForSeries,
 
 func (c *storeEntry) HasChunkSizingInfo(from, through model.Time) bool {
 	return c.indexReader.HasChunkSizingInfo(from, through)
+}
+
+// OpenChunkCursors validates the query range before opening index cursors.
+func (c *storeEntry) OpenChunkCursors(ctx context.Context, userID string, from, through model.Time, matchers ...*labels.Matcher) ([]sharding.ChunkCursor, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	shortcut, err := c.validateQueryTimeRange(ctx, userID, &from, &through)
+	if err != nil || shortcut {
+		return nil, err
+	}
+	return c.indexReader.OpenChunkCursors(ctx, userID, from, through, matchers...)
 }
 
 func (c *storeEntry) GetChunkRefsWithSizingInfo(ctx context.Context, userID string, from, through model.Time, predicate chunk.Predicate) ([]logproto.ChunkRefWithSizingInfo, error) {

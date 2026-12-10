@@ -1,3 +1,33 @@
+# v1.7.29 (2026-11-27)
+
+* **Dependency Update**: Update smithy-go to v1.28.11
+
+# v1.7.28 (2026-11-25)
+
+* **Bug Fix**: Return an error when encoding an event stream message too long for its 32-bit length field instead of writing a truncated length.
+* **Bug Fix**: Validate event stream message prelude lengths when decoding.
+* **Dependency Update**: Update to smithy-go v1.28.10.
+
+# v1.7.27 (2026-11-10)
+
+* **Dependency Update**: Update to smithy-go v1.28.9.
+
+# v1.7.26 (2026-11-04)
+
+* **Dependency Update**: Update to smithy-go v1.28.8.
+
+# v1.7.25 (2026-10-27)
+
+* **Dependency Update**: Update to smithy-go v1.28.7.
+
+# v1.7.24 (2026-10-22)
+
+* **Bug Fix**: Update smithy-go to v1.28.6
+
+# v1.7.23 (2026-10-21)
+
+* **Bug Fix**: Enforce event stream header key value length limit instead of truncating
+
 # v1.7.22 (2026-10-09.2)
 
 * **Dependency Update**: Update to smithy-go v1.28.5.

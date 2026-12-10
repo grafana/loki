@@ -2,16 +2,16 @@ package marshal
 
 import (
 	"bytes"
+	"encoding/json/v2"
 	"log"
 	"testing"
 	"time"
 
-	json "github.com/json-iterator/go"
 	"github.com/stretchr/testify/require"
 
 	loghttp "github.com/grafana/loki/v3/pkg/loghttp/legacy"
 	"github.com/grafana/loki/v3/pkg/logproto"
-	"github.com/grafana/loki/v3/pkg/logqlmodel"
+	logqlmodel "github.com/grafana/loki/v3/pkg/logql/model"
 )
 
 // covers responses from /api/prom/query
@@ -222,26 +222,6 @@ var queryTests = []struct {
 						"queryLengthServed": 0
 					},
 					"result": {
-						"entriesFound": 0,
-						"entriesRequested": 0,
-						"entriesStored": 0,
-						"bytesReceived": 0,
-						"bytesSent": 0,
-						"requests": 0,
-						"downloadTime": 0,
-						"queryLengthServed": 0
-					},
-					"logResult": {
-						"entriesFound": 0,
-						"entriesRequested": 0,
-						"entriesStored": 0,
-						"bytesReceived": 0,
-						"bytesSent": 0,
-						"requests": 0,
-						"downloadTime": 0,
-						"queryLengthServed": 0
-					},
-					"taskResult": {
 						"entriesFound": 0,
 						"entriesRequested": 0,
 						"entriesStored": 0,

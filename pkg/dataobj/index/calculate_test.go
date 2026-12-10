@@ -31,14 +31,14 @@ import (
 	"github.com/grafana/loki/pkg/push"
 )
 
-// Used to expose SortSchemaLabels to logs builders
+// fakeLimits exposes SortSchemaLabels and DataObjShardLayout to logs builders.
 type fakeLimits struct{}
 
-func (fakeLimits) CompactionPhases(_ string) (runIndex, runLog bool) {
-	return true, true
-}
 func (fakeLimits) SortSchemaLabels(string) []string {
 	return fakeSchema
+}
+func (fakeLimits) DataObjShardLayout(string) streams.ShardLayout {
+	return streams.DefaultShardLayout()
 }
 
 var testCalculatorConfig = logsobj.BuilderBaseConfig{
@@ -113,7 +113,7 @@ func TestCalculator_Calculate_StatsShardBuckets(t *testing.T) {
 	}
 	require.NotEmpty(t, second)
 
-	logBuilder, err := logsobj.NewBuilder(logsobj.BuilderBaseConfig{
+	logBuilder, err := logsobj.NewBuilder("tenant-1", logsobj.BuilderBaseConfig{
 		TargetPageSize:          2048,
 		TargetObjectSize:        1 << 22,
 		TargetSectionSize:       1 << 21,
@@ -124,7 +124,7 @@ func TestCalculator_Calculate_StatsShardBuckets(t *testing.T) {
 
 	ts := time.Unix(10, 0).UTC()
 	for _, lbls := range []labels.Labels{first, second} {
-		require.NoError(t, logBuilder.Append("tenant-1", logproto.Stream{
+		require.NoError(t, logBuilder.Append(logproto.Stream{
 			Labels: lbls.String(),
 			Entries: []push.Entry{{
 				Timestamp: ts,
@@ -137,7 +137,7 @@ func TestCalculator_Calculate_StatsShardBuckets(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = logCloser.Close() })
 
-	indexBuilder, err := indexobj.NewBuilder("tenant-1", testCalculatorConfig, nil, indexobj.NewBuilderMetrics(nil))
+	indexBuilder, err := indexobj.NewBuilder("tenant-1", testCalculatorConfig, nil, indexobj.NewBuilderMetrics(nil), nil, dataobj.Uncompacted)
 	require.NoError(t, err)
 	calculator := NewCalculator(indexBuilder, NewCalculatorMetrics(nil))
 	require.NoError(t, calculator.Calculate(context.Background(), log.NewNopLogger(), logObj, "test/path/obj1"))
@@ -146,16 +146,16 @@ func TestCalculator_Calculate_StatsShardBuckets(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = indexCloser.Close() })
 
-	rows := readAllStatsRows(t, indexObj)
+	rows := readAllStats(t, indexObj)
 	require.Len(t, rows, 2)
-	gotShards := make(map[int64]struct{}, len(rows))
+	gotShards := make(map[uint32]struct{}, len(rows))
 	for _, row := range rows {
-		require.Equal(t, "api", row["service_name.label.utf8"])
-		gotShards[row["__shard_bucket__.int64"].(int64)] = struct{}{}
+		require.Equal(t, "api", row.Labels["service_name"])
+		gotShards[row.ShardBucket] = struct{}{}
 	}
-	require.Equal(t, map[int64]struct{}{
-		int64(firstShard): {},
-		int64(streams.DefaultShardLayout().BucketFromLabels(second)): {},
+	require.Equal(t, map[uint32]struct{}{
+		firstShard: {},
+		streams.DefaultShardLayout().BucketFromLabels(second): {},
 	}, gotShards)
 }
 
@@ -167,7 +167,7 @@ func TestCalculator_Calculate(t *testing.T) {
 	)
 
 	t.Run("indexes several objects from readerAt into one range", func(t *testing.T) {
-		indexBuilder, err := indexobj.NewBuilder(tenant, testCalculatorConfig, nil, indexobj.NewBuilderMetrics(nil))
+		indexBuilder, err := indexobj.NewBuilder(tenant, testCalculatorConfig, nil, indexobj.NewBuilderMetrics(nil), nil, dataobj.Uncompacted)
 		require.NoError(t, err)
 
 		calculator := NewCalculator(indexBuilder, NewCalculatorMetrics(nil))
@@ -194,7 +194,7 @@ func TestCalculator_Calculate(t *testing.T) {
 	})
 
 	t.Run("indexes several objects from an FS bucket into one range", func(t *testing.T) {
-		indexBuilder, err := indexobj.NewBuilder(tenant, testCalculatorConfig, nil, indexobj.NewBuilderMetrics(nil))
+		indexBuilder, err := indexobj.NewBuilder(tenant, testCalculatorConfig, nil, indexobj.NewBuilderMetrics(nil), nil, dataobj.Uncompacted)
 		require.NoError(t, err)
 
 		bucket, err := filesystem.NewBucket(t.TempDir())
@@ -243,8 +243,11 @@ func TestCalculator_Calculate(t *testing.T) {
 				require.Greater(t, obj.Sections().Count(stats.CheckSection), 1)
 			}
 
-			key, err := ObjectKey(context.Background(), obj)
+			reader, err := obj.Reader(context.Background())
 			require.NoError(t, err)
+			key, err := dataobj.ContentDigest(reader)
+			require.NoError(t, err)
+			require.NoError(t, reader.Close())
 			if i == 0 {
 				wantKey = key
 				continue
@@ -256,17 +259,17 @@ func TestCalculator_Calculate(t *testing.T) {
 	t.Run("writes the stats rows of a multi-section object in ascending section order", func(t *testing.T) {
 		obj := calculateConcurrently(t, newMultiSectionSource(t))
 
-		rows := readAllStatsRows(t, obj)
+		rows := readAllStats(t, obj)
 		require.NotEmpty(t, rows)
 		sectionIndexes := make([]int64, 0, len(rows))
 		for _, row := range rows {
-			sectionIndexes = append(sectionIndexes, row["section_index.int64"].(int64))
+			sectionIndexes = append(sectionIndexes, row.SectionIndex)
 		}
 		require.True(t, slices.IsSorted(sectionIndexes), "section indexes are not sorted: %v", sectionIndexes)
 	})
 
 	t.Run("returns ErrNotSingleTenant and leaves the builder empty when the object holds several tenants", func(t *testing.T) {
-		indexBuilder, err := indexobj.NewBuilder(tenant, testCalculatorConfig, nil, indexobj.NewBuilderMetrics(nil))
+		indexBuilder, err := indexobj.NewBuilder(tenant, testCalculatorConfig, nil, indexobj.NewBuilderMetrics(nil), nil, dataobj.Uncompacted)
 		require.NoError(t, err)
 		calculator := NewCalculator(indexBuilder, NewCalculatorMetrics(nil))
 
@@ -276,7 +279,7 @@ func TestCalculator_Calculate(t *testing.T) {
 	})
 
 	t.Run("returns an error and leaves the builder empty when the object holds another tenant", func(t *testing.T) {
-		indexBuilder, err := indexobj.NewBuilder("other-tenant", testCalculatorConfig, nil, indexobj.NewBuilderMetrics(nil))
+		indexBuilder, err := indexobj.NewBuilder("other-tenant", testCalculatorConfig, nil, indexobj.NewBuilderMetrics(nil), nil, dataobj.Uncompacted)
 		require.NoError(t, err)
 		calculator := NewCalculator(indexBuilder, NewCalculatorMetrics(nil))
 
@@ -286,7 +289,7 @@ func TestCalculator_Calculate(t *testing.T) {
 	})
 
 	t.Run("returns ErrUnprocessableObject and leaves the builder empty when the object holds two streams sections", func(t *testing.T) {
-		indexBuilder, err := indexobj.NewBuilder(tenant, testCalculatorConfig, nil, indexobj.NewBuilderMetrics(nil))
+		indexBuilder, err := indexobj.NewBuilder(tenant, testCalculatorConfig, nil, indexobj.NewBuilderMetrics(nil), nil, dataobj.Uncompacted)
 		require.NoError(t, err)
 		calculator := NewCalculator(indexBuilder, NewCalculatorMetrics(nil))
 
@@ -305,7 +308,7 @@ func TestCalculator_Calculate(t *testing.T) {
 	})
 
 	t.Run("returns ErrUnprocessableObject and leaves the builder empty when the object holds logs sections without a streams section", func(t *testing.T) {
-		indexBuilder, err := indexobj.NewBuilder(tenant, testCalculatorConfig, nil, indexobj.NewBuilderMetrics(nil))
+		indexBuilder, err := indexobj.NewBuilder(tenant, testCalculatorConfig, nil, indexobj.NewBuilderMetrics(nil), nil, dataobj.Uncompacted)
 		require.NoError(t, err)
 		calculator := NewCalculator(indexBuilder, NewCalculatorMetrics(nil))
 
@@ -319,7 +322,7 @@ func TestCalculator_Calculate(t *testing.T) {
 	})
 
 	t.Run("returns ErrUnprocessableObject and leaves the builder empty when the object holds a streams section without logs sections", func(t *testing.T) {
-		indexBuilder, err := indexobj.NewBuilder(tenant, testCalculatorConfig, nil, indexobj.NewBuilderMetrics(nil))
+		indexBuilder, err := indexobj.NewBuilder(tenant, testCalculatorConfig, nil, indexobj.NewBuilderMetrics(nil), nil, dataobj.Uncompacted)
 		require.NoError(t, err)
 		calculator := NewCalculator(indexBuilder, NewCalculatorMetrics(nil))
 
@@ -333,14 +336,14 @@ func TestCalculator_Calculate(t *testing.T) {
 	})
 
 	t.Run("returns ErrUnprocessableObject and leaves the builder empty when the object holds neither streams nor logs sections", func(t *testing.T) {
-		indexBuilder, err := indexobj.NewBuilder(tenant, testCalculatorConfig, nil, indexobj.NewBuilderMetrics(nil))
+		indexBuilder, err := indexobj.NewBuilder(tenant, testCalculatorConfig, nil, indexobj.NewBuilderMetrics(nil), nil, dataobj.Uncompacted)
 		require.NoError(t, err)
 		calculator := NewCalculator(indexBuilder, NewCalculatorMetrics(nil))
 
 		postingsBuilder := postings.NewBuilder(nil, 0, 0, 1<<20)
 		postingsBuilder.SetTenant(tenant)
 		postingsBuilder.ObserveLabelPosting(postings.LabelObservation{
-			ObjectPath: "src-obj", ColumnName: "app", LabelValue: "foo", StreamID: 1, Timestamp: time.Unix(10, 0).UTC(),
+			ObjectPath: "src-obj", ColumnName: "app", LabelValue: "foo", StreamID: 1, Time: postings.At(time.Unix(10, 0).UTC()),
 		})
 		obj, closer := fixtures.DataObject(t, postingsBuilder)
 		t.Cleanup(func() { require.NoError(t, closer.Close()) })
@@ -379,7 +382,7 @@ func calculateConcurrently(t *testing.T, source *dataobj.Object) *dataobj.Object
 
 	cfg := testCalculatorConfig
 	cfg.TargetSectionSize = 1
-	indexBuilder, err := indexobj.NewBuilder(benchTenant, cfg, nil, indexobj.NewBuilderMetrics(nil))
+	indexBuilder, err := indexobj.NewBuilder(benchTenant, cfg, nil, indexobj.NewBuilderMetrics(nil), nil, dataobj.Uncompacted)
 	require.NoError(t, err)
 	calculator := NewCalculator(indexBuilder, NewCalculatorMetrics(nil))
 	require.NoError(t, calculator.Calculate(context.Background(), log.NewNopLogger(), source, "test/path"))
@@ -421,7 +424,7 @@ func TestCalculator_Calculate_SectionIndexesCountOnlyLogs(t *testing.T) {
 	require.True(t, streams.CheckSection(source.Sections()[1]))
 	require.True(t, logs.CheckSection(source.Sections()[2]))
 
-	builder, err := indexobj.NewBuilder(tenant, testCalculatorConfig, nil, indexobj.NewBuilderMetrics(nil))
+	builder, err := indexobj.NewBuilder(tenant, testCalculatorConfig, nil, indexobj.NewBuilderMetrics(nil), nil, dataobj.Uncompacted)
 	require.NoError(t, err)
 	calculator := NewCalculator(builder, NewCalculatorMetrics(nil))
 	require.NoError(t, calculator.Calculate(ctx, log.NewNopLogger(), source, path))
@@ -432,9 +435,9 @@ func TestCalculator_Calculate_SectionIndexesCountOnlyLogs(t *testing.T) {
 	want := map[int64]bool{0: true, 1: true}
 	postingIndexes := map[int64]bool{}
 	for _, section := range obj.Sections().Filter(postings.CheckSection) {
-		sec, err := postings.Open(ctx, section)
+		sec, err := postings.Open(ctx, section, postings.SectionRef{})
 		require.NoError(t, err)
-		inner := postings.NewReader(postings.ReaderOptions{Columns: sec.Columns()})
+		inner := postings.NewReader(postings.ReaderOptions{ProjectedColumns: sec.Columns()})
 		require.NoError(t, inner.Open(ctx))
 		reader := postings.NewRowReader(ctx, inner)
 		for reader.Next() {
@@ -452,7 +455,7 @@ func TestCalculator_Calculate_SectionIndexesCountOnlyLogs(t *testing.T) {
 	for _, section := range obj.Sections().Filter(stats.CheckSection) {
 		sec, err := stats.Open(ctx, section)
 		require.NoError(t, err)
-		reader := stats.NewRowReader(ctx, sec)
+		reader := stats.NewRowReader(ctx, sec, nil)
 		for reader.Next() {
 			row := reader.At()
 			require.Equal(t, path, row.ObjectPath)
@@ -489,7 +492,7 @@ func TestCalculator_Calculate_StreamsLayout(t *testing.T) {
 	}
 	calculate := func(t *testing.T, source *dataobj.Object) (*dataobj.Object, error) {
 		t.Helper()
-		builder, err := indexobj.NewBuilder(tenant, testCalculatorConfig, nil, indexobj.NewBuilderMetrics(nil))
+		builder, err := indexobj.NewBuilder(tenant, testCalculatorConfig, nil, indexobj.NewBuilderMetrics(nil), nil, dataobj.Uncompacted)
 		require.NoError(t, err)
 		calculator := NewCalculator(builder, NewCalculatorMetrics(nil))
 		if err := calculator.Calculate(t.Context(), log.NewNopLogger(), source, "objects/source"); err != nil {
@@ -508,18 +511,18 @@ func TestCalculator_Calculate_StreamsLayout(t *testing.T) {
 		indexObj, err := calculate(t, buildSource(t, layout, true))
 		require.NoError(t, err)
 
-		statsRows := readAllStatsRows(t, indexObj)
+		statsRows := readAllStats(t, indexObj)
 		require.NotEmpty(t, statsRows)
 		for _, row := range statsRows {
-			require.Equal(t, "label:app", row["sort_schema.utf8"])
-			require.Less(t, row["__shard_bucket__.int64"].(int64), int64(4))
+			require.Equal(t, "label:app", row.SortSchema)
+			require.Less(t, row.ShardBucket, uint32(4))
 		}
 
 		var labelRows, bloomRows int
 		for _, section := range indexObj.Sections().Filter(postings.CheckSection) {
-			sec, err := postings.Open(t.Context(), section)
+			sec, err := postings.Open(t.Context(), section, postings.SectionRef{})
 			require.NoError(t, err)
-			inner := postings.NewReader(postings.ReaderOptions{Columns: sec.Columns()})
+			inner := postings.NewReader(postings.ReaderOptions{ProjectedColumns: sec.Columns()})
 			require.NoError(t, inner.Open(t.Context()))
 			reader := postings.NewRowReader(t.Context(), inner)
 			for reader.Next() {
@@ -547,14 +550,14 @@ func TestCalculator_Calculate_StreamsLayout(t *testing.T) {
 		source, err := dataobj.FromReaderAt(bytes.NewReader(data), int64(len(data)))
 		require.NoError(t, err)
 
-		builder, err := indexobj.NewBuilder("T", testCalculatorConfig, nil, indexobj.NewBuilderMetrics(nil))
+		builder, err := indexobj.NewBuilder("T", testCalculatorConfig, nil, indexobj.NewBuilderMetrics(nil), nil, dataobj.Uncompacted)
 		require.NoError(t, err)
 		err = NewCalculator(builder, NewCalculatorMetrics(nil)).Calculate(t.Context(), log.NewNopLogger(), source, "objects/legacy")
 		require.ErrorIs(t, err, ErrUnprocessableObject)
 	})
 
 	t.Run("returns an error for an object with another layout than the objects already in the index", func(t *testing.T) {
-		builder, err := indexobj.NewBuilder(tenant, testCalculatorConfig, nil, indexobj.NewBuilderMetrics(nil))
+		builder, err := indexobj.NewBuilder(tenant, testCalculatorConfig, nil, indexobj.NewBuilderMetrics(nil), nil, dataobj.Uncompacted)
 		require.NoError(t, err)
 		calculator := NewCalculator(builder, NewCalculatorMetrics(nil))
 		appSource := buildSource(t, streams.NewLayout(streams.DefaultShardLayout(), []string{"label:app"}), true)

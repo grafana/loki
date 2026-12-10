@@ -227,6 +227,15 @@ func TestMergeChunkRefs(t *testing.T) {
 			expected: []logproto.ChunkRefWithSizingInfo{ref(1, 0, 1, 1, 1), ref(2, 0, 1, 2, 2), ref(3, 0, 1, 3, 3)},
 		},
 		{
+			name: "first duplicate wins when sizing differs",
+			groups: [][]logproto.ChunkRefWithSizingInfo{
+				{ref(1, 0, 1, 1, 10), ref(2, 0, 1, 1, 1)},
+				{ref(1, 0, 1, 1, 20)},
+				{ref(1, 0, 1, 1, 30), ref(1, 0, 1, 1, 40)},
+			},
+			expected: []logproto.ChunkRefWithSizingInfo{ref(1, 0, 1, 1, 10), ref(2, 0, 1, 1, 1)},
+		},
+		{
 			name: "refs differing only by checksum are kept",
 			groups: [][]logproto.ChunkRefWithSizingInfo{
 				{ref(1, 0, 1, 2, 1)},

@@ -2,6 +2,7 @@ package queryrange
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"reflect"
@@ -17,12 +18,16 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.uber.org/atomic"
 	"go.yaml.in/yaml/v4"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	"github.com/grafana/loki/v3/pkg/logproto"
 	"github.com/grafana/loki/v3/pkg/logql"
-	"github.com/grafana/loki/v3/pkg/logqlmodel"
-	"github.com/grafana/loki/v3/pkg/logqlmodel/metadata"
-	"github.com/grafana/loki/v3/pkg/logqlmodel/stats"
+	logqlerr "github.com/grafana/loki/v3/pkg/logql/errors"
+	logqlmodel "github.com/grafana/loki/v3/pkg/logql/model"
+	"github.com/grafana/loki/v3/pkg/logql/model/metadata"
+	"github.com/grafana/loki/v3/pkg/logql/model/stats"
+	"github.com/grafana/loki/v3/pkg/logql/syntax"
 	"github.com/grafana/loki/v3/pkg/querier/queryrange/queryrangebase"
 	"github.com/grafana/loki/v3/pkg/querier/testutil"
 	"github.com/grafana/loki/v3/pkg/storage/config"
@@ -435,7 +440,7 @@ func Test_MaxQueryParallelismDisableClassification(t *testing.T) {
 	).Do(ctx, &LokiRequest{Query: query, StartTs: testTime.Add(-time.Hour), EndTs: testTime})
 	require.Error(t, err)
 
-	requireSentinelClassification(t, err, logqlmodel.ErrMaxQueryParallelism,
+	requireSentinelClassification(t, err, logqlerr.ErrMaxQueryParallelism,
 		server.FailureThrottled, "max_query_parallelism",
 		http.StatusTooManyRequests, "querying is disabled, please contact your Loki operator")
 
@@ -475,7 +480,7 @@ func Test_MaxQueryParallelismNoUsageLineForMetadataQuery(t *testing.T) {
 		}),
 	).Do(ctx, &LokiSeriesRequest{Match: []string{`{app="foo"}`}, StartTs: testTime.Add(-time.Hour), EndTs: testTime})
 
-	requireSentinelClassification(t, err, logqlmodel.ErrMaxQueryParallelism,
+	requireSentinelClassification(t, err, logqlerr.ErrMaxQueryParallelism,
 		server.FailureThrottled, "max_query_parallelism",
 		http.StatusTooManyRequests, "querying is disabled, please contact your Loki operator")
 	require.Empty(t, lines.all())
@@ -501,7 +506,7 @@ func Test_MaxQueryLengthClassification(t *testing.T) {
 	require.Error(t, err)
 	require.False(t, called)
 
-	requireSentinelClassification(t, err, logqlmodel.ErrMaxQueryLength,
+	requireSentinelClassification(t, err, logqlerr.ErrMaxQueryLength,
 		server.FailureLimit, "max_query_length",
 		http.StatusBadRequest, "the query time range exceeds the limit (query length: 48h0m0s, limit: 1d)")
 }
@@ -870,6 +875,260 @@ func Test_MaxQuerySize(t *testing.T) {
 			require.Equal(t, tc.expectedQuerierStatsHits, *querierStatsHits)
 		})
 	}
+
+	const bytesPerHour = 1000
+
+	// bytesIn returns the bytes stored in a time range at a constant rate of bytesPerHour.
+	bytesIn := func(from, through time.Time) uint64 {
+		return uint64(through.Sub(from) * bytesPerHour / time.Hour)
+	}
+
+	// splitQuery is a metric range query with a 14s step that the size limiter checks
+	// before the split middleware splits it. It is 1h long unless length is set. The
+	// configured split interval is 30m, and a longer range vector makes the split interval
+	// as long as the range vector.
+	type splitQuery struct {
+		query            string
+		start            time.Time
+		length           time.Duration
+		limit            int
+		iqo              util.IngesterQueryOptions
+		ingesterSplit    time.Duration
+		limitsContext    *querylimits.Context
+		maxQueryLookback time.Duration
+	}
+
+	// runSplitQuery runs q through the size limiter and the split middleware. It returns the
+	// bytes that the splits read. The index stats go through limitsMiddleware, so they do not
+	// cover data before the lookback start. Each split reads its own time range, shifted back
+	// by the offset of each matcher group, plus the range vector interval before it. Like a
+	// querier, a split does not read data before the lookback start.
+	runSplitQuery := func(q splitQuery) (uint64, error) {
+		limits := fakeLimits{
+			maxQueryBytesRead:     q.limit,
+			maxQueryParallelism:   1,
+			maxQueryLength:        30 * 24 * time.Hour,
+			maxQueryLookback:      q.maxQueryLookback,
+			splitDuration:         map[string]time.Duration{"foo": 30 * time.Minute},
+			ingesterSplitDuration: map[string]time.Duration{"foo": q.ingesterSplit},
+		}
+
+		statsHandler := NewLimitsMiddleware(limits).Wrap(queryrangebase.HandlerFunc(func(_ context.Context, req queryrangebase.Request) (queryrangebase.Response, error) {
+			return &IndexStatsResponse{Response: &logproto.IndexStatsResponse{
+				Bytes: bytesIn(req.GetStart(), req.GetEnd()),
+			}}, nil
+		}))
+
+		bytesRead := atomic.NewUint64(0)
+		splitHandler := queryrangebase.HandlerFunc(func(_ context.Context, req queryrangebase.Request) (queryrangebase.Response, error) {
+			groups, err := syntax.MatcherGroups(syntax.MustParseExpr(req.GetQuery()))
+			if err != nil {
+				return nil, err
+			}
+			for _, grp := range groups {
+				windowStart := req.GetStart().Add(-grp.Interval - grp.Offset)
+				if q.maxQueryLookback > 0 {
+					if lookbackStart := time.Now().Add(-q.maxQueryLookback); windowStart.Before(lookbackStart) {
+						windowStart = lookbackStart
+					}
+				}
+				bytesRead.Add(bytesIn(windowStart, req.GetEnd().Add(-grp.Offset)))
+			}
+
+			params, err := ParamsFromRequest(req)
+			if err != nil {
+				return nil, err
+			}
+			return ResultToResponse(logqlmodel.Result{Data: promql.Matrix{}}, params)
+		})
+
+		splitter := newMetricQuerySplitter(Config{}, limits, q.iqo)
+		handler := queryrangebase.MergeMiddlewares(
+			newSplitQuerySizeLimiterMiddleware(testEngineOpts, util_log.Logger, limits, splitter, statsHandler),
+			SplitByIntervalMiddleware(testSchemas, limits, DefaultCodec, splitter, nilMetrics),
+		).Wrap(splitHandler)
+
+		length := q.length
+		if length == 0 {
+			length = time.Hour
+		}
+
+		ctx := user.InjectOrgID(context.Background(), "foo")
+		if q.limitsContext != nil {
+			ctx = querylimits.InjectQueryLimitsContextIntoContext(ctx, *q.limitsContext)
+		}
+		_, err := handler.Do(ctx, &LokiRequest{
+			Query:     q.query,
+			StartTs:   q.start,
+			EndTs:     q.start.Add(length),
+			Step:      (14 * time.Second).Milliseconds(),
+			Direction: logproto.BACKWARD,
+			Path:      "/query_range",
+			Plan:      testutil.MustPlan(q.query),
+		})
+		return bytesRead.Load(), err
+	}
+
+	// requireLimitAtBytesRead checks that the size limiter rejects q with a limit 1% below the
+	// bytes that the splits of q read, and accepts q with a limit 1% above them. It returns
+	// the bytes that the splits read.
+	requireLimitAtBytesRead := func(t *testing.T, q splitQuery) uint64 {
+		q.limit = 0
+		bytesRead, err := runSplitQuery(q)
+		require.NoError(t, err)
+
+		q.limit = int(bytesRead * 99 / 100)
+		_, err = runSplitQuery(q)
+		require.ErrorIs(t, err, logqlerr.ErrMaxQueryBytesRead)
+
+		q.limit = int(bytesRead * 101 / 100)
+		_, err = runSplitQuery(q)
+		require.NoError(t, err)
+
+		return bytesRead
+	}
+
+	storeStart := time.Date(2026, 10, 9, 16, 40, 0, 0, time.UTC)
+
+	t.Run("rejects a split metric query below the bytes that its splits read again", func(t *testing.T) {
+		bytesRead := requireLimitAtBytesRead(t, splitQuery{
+			query: `sum by (env) (count_over_time({dataset="production"} |= "needle" [1h]))`,
+			start: storeStart,
+		})
+		require.Greater(t, bytesRead, uint64(2*bytesPerHour))
+	})
+
+	t.Run("counts the re-reads of each matcher group with its own range interval and offset", func(t *testing.T) {
+		requireLimitAtBytesRead(t, splitQuery{
+			query: `sum(count_over_time({app="foo"} |= "needle" [1h])) / sum(count_over_time({app="bar"} |= "needle" [5m] offset 30m))`,
+			start: storeStart,
+		})
+	})
+
+	t.Run("counts the re-reads of ingester splits that the range interval does not widen", func(t *testing.T) {
+		bytesRead := requireLimitAtBytesRead(t, splitQuery{
+			query:         `sum by (env) (count_over_time({dataset="production"} |= "needle" [1h]))`,
+			start:         time.Now().UTC().Truncate(time.Minute).Add(-time.Hour),
+			iqo:           ingesterQueryOpts{queryIngestersWithin: 3 * time.Hour},
+			ingesterSplit: 15 * time.Minute,
+		})
+		require.Greater(t, bytesRead, uint64(4*bytesPerHour))
+	})
+
+	t.Run("counts the reads of a split metric query whose range vector reaches before the lookback start", func(t *testing.T) {
+		start := time.Now().UTC().Truncate(6 * time.Hour).Add(-24 * time.Hour)
+		requireLimitAtBytesRead(t, splitQuery{
+			query:            `sum by (env) (count_over_time({dataset="production"} |= "needle" [6h]))`,
+			start:            start,
+			length:           24 * time.Hour,
+			maxQueryLookback: time.Since(start) + 3*time.Hour,
+		})
+	})
+
+	t.Run("checks the query limits context with the data that its splits read again", func(t *testing.T) {
+		const query = `sum by (env) (count_over_time({dataset="production"} |= "needle" [6h]))`
+		day := time.Date(2026, 10, 5, 0, 0, 0, 0, time.UTC)
+		piece := splitQuery{
+			query:  query,
+			start:  day,
+			length: 24 * time.Hour,
+			limitsContext: &querylimits.Context{
+				Expr: query,
+				From: day,
+				To:   day.Add(48 * time.Hour),
+			},
+		}
+
+		piece.limit = 70 * bytesPerHour
+		_, err := runSplitQuery(piece)
+		require.ErrorIs(t, err, logqlerr.ErrMaxQueryBytesRead)
+
+		piece.limit = 110 * bytesPerHour
+		_, err = runSplitQuery(piece)
+		require.NoError(t, err)
+	})
+
+	t.Run("does not split a query limits context whose index stats lookup fails", func(t *testing.T) {
+		const query = `sum(count_over_time({app="foo"} |= "needle" [5m]))`
+		limits := fakeLimits{maxQueryBytesRead: 1000, maxQueryLength: time.Hour}
+		_, statsResult := indexStatsResult(logproto.IndexStatsResponse{Bytes: 10})
+		statsHandler := NewLimitsMiddleware(limits).Wrap(statsResult)
+		splitter := newRecordingSplitter()
+		_, promHandler := promqlResult(matrix)
+
+		handler := newSplitQuerySizeLimiterMiddleware(testEngineOpts, util_log.Logger, limits, splitter, statsHandler).Wrap(promHandler)
+
+		ctx := querylimits.InjectQueryLimitsContextIntoContext(user.InjectOrgID(context.Background(), "foo"), querylimits.Context{
+			Expr: query,
+			From: testTime.Add(-25 * 365 * 24 * time.Hour),
+			To:   testTime,
+		})
+		_, err := handler.Do(ctx, &LokiRequest{
+			Query:     query,
+			StartTs:   testTime.Add(-30 * time.Minute),
+			EndTs:     testTime,
+			Step:      (time.Minute).Milliseconds(),
+			Direction: logproto.FORWARD,
+			Path:      "/query_range",
+			Plan:      testutil.MustPlan(query),
+		})
+		require.NoError(t, err)
+		require.Empty(t, *splitter.requests)
+	})
+
+	// runWithLimitsContext runs a 30m metric query that ends now through the split size
+	// limiter, with a query limits context. The index stats go through limitsMiddleware, so
+	// they apply max_query_lookback and max_query_length. It returns the requests that the
+	// splitter got.
+	runWithLimitsContext := func(t *testing.T, limits fakeLimits, limitsCtx querylimits.Context) []queryrangebase.Request {
+		const query = `sum(count_over_time({app="foo"} |= "needle" [5m]))`
+		_, statsResult := indexStatsResult(logproto.IndexStatsResponse{Bytes: 10})
+		statsHandler := NewLimitsMiddleware(limits).Wrap(statsResult)
+		splitter := newRecordingSplitter()
+		_, promHandler := promqlResult(matrix)
+
+		handler := newSplitQuerySizeLimiterMiddleware(testEngineOpts, util_log.Logger, limits, splitter, statsHandler).Wrap(promHandler)
+
+		limitsCtx.Expr = query
+		now := time.Now().UTC()
+		ctx := querylimits.InjectQueryLimitsContextIntoContext(user.InjectOrgID(context.Background(), "foo"), limitsCtx)
+		_, err := handler.Do(ctx, &LokiRequest{
+			Query:     query,
+			StartTs:   now.Add(-30 * time.Minute),
+			EndTs:     now,
+			Step:      (time.Minute).Milliseconds(),
+			Direction: logproto.FORWARD,
+			Path:      "/query_range",
+			Plan:      testutil.MustPlan(query),
+		})
+		require.NoError(t, err)
+		return *splitter.requests
+	}
+
+	t.Run("splits the query limits context only inside the max query lookback", func(t *testing.T) {
+		limits := fakeLimits{maxQueryBytesRead: 1 << 30, maxQueryLookback: 24 * time.Hour, maxQueryLength: 48 * time.Hour}
+		now := time.Now().UTC()
+
+		requests := runWithLimitsContext(t, limits, querylimits.Context{
+			From: now.Add(-25 * 365 * 24 * time.Hour),
+			To:   now,
+		})
+		require.Len(t, requests, 2)
+		require.False(t, requests[0].GetStart().Before(now.Add(-24*time.Hour)))
+	})
+
+	t.Run("does not count a query limits context that ends before the max query lookback", func(t *testing.T) {
+		limits := fakeLimits{maxQueryBytesRead: 1 << 30, maxQueryLookback: 24 * time.Hour, maxQueryLength: 48 * time.Hour}
+		now := time.Now().UTC()
+
+		requests := runWithLimitsContext(t, limits, querylimits.Context{
+			From: now.Add(-72 * time.Hour),
+			To:   now.Add(-48 * time.Hour),
+		})
+		require.Len(t, requests, 1)
+		require.Equal(t, `sum(count_over_time({app="foo"} |= "needle" [5m]))`, requests[0].GetQuery())
+		require.False(t, requests[0].GetStart().Before(now.Add(-time.Hour)))
+	})
 }
 
 func Test_MaxQuerySize_WithQueryLimitsContext(t *testing.T) {
@@ -1058,6 +1317,63 @@ func Test_MaxQuerySize_MaxLookBackPeriod(t *testing.T) {
 	}
 }
 
+func TestSplitBytesRead(t *testing.T) {
+	from := time.Date(2026, 10, 9, 16, 40, 0, 0, time.UTC)
+	to := from.Add(time.Hour)
+	twoSplits := []queryrangebase.Request{
+		&LokiRequest{StartTs: from, EndTs: from.Add(20 * time.Minute)},
+		&LokiRequest{StartTs: from.Add(20 * time.Minute), EndTs: to},
+	}
+
+	t.Run("returns the bytes unchanged when the request has one split", func(t *testing.T) {
+		oneSplit := []queryrangebase.Request{&LokiRequest{StartTs: from, EndTs: to}}
+		require.Equal(t, uint64(1000), splitBytesRead(1000, syntax.MatcherRange{Interval: time.Hour}, from, to, time.Time{}, oneSplit))
+	})
+
+	t.Run("returns the bytes unchanged when the matcher group has no range vector interval", func(t *testing.T) {
+		require.Equal(t, uint64(1000), splitBytesRead(1000, syntax.MatcherRange{}, from, to, time.Time{}, twoSplits))
+	})
+
+	t.Run("returns the bytes unchanged when the request is not split", func(t *testing.T) {
+		require.Equal(t, uint64(1000), splitBytesRead(1000, syntax.MatcherRange{Interval: time.Hour}, from, to, time.Time{}, nil))
+	})
+
+	t.Run("returns the bytes unchanged when the split windows do not overlap", func(t *testing.T) {
+		gappedSplits := []queryrangebase.Request{
+			&LokiRequest{StartTs: from, EndTs: from.Add(time.Minute)},
+			&LokiRequest{StartTs: to.Add(-time.Minute), EndTs: to},
+		}
+		require.Equal(t, uint64(1000), splitBytesRead(1000, syntax.MatcherRange{Interval: time.Minute}, from, to, time.Time{}, gappedSplits))
+	})
+
+	t.Run("scales the bytes by the time that the overlapping split windows read", func(t *testing.T) {
+		require.Equal(t, uint64(1500), splitBytesRead(1000, syntax.MatcherRange{Interval: time.Hour}, from, to, time.Time{}, twoSplits))
+	})
+
+	t.Run("clips the stats and the split windows at the lookback start", func(t *testing.T) {
+		lookbackStart := from.Add(-40 * time.Minute)
+		require.Equal(t, uint64(1600), splitBytesRead(1000, syntax.MatcherRange{Interval: time.Hour}, from, to, lookbackStart, twoSplits))
+	})
+
+	t.Run("applies the lookback start to the windows that the offset shifts back", func(t *testing.T) {
+		lookbackStart := from.Add(-40 * time.Minute)
+		grp := syntax.MatcherRange{Interval: time.Hour, Offset: 20 * time.Minute}
+		require.Equal(t, uint64(1600), splitBytesRead(1000, grp, from.Add(20*time.Minute), to.Add(20*time.Minute), lookbackStart, []queryrangebase.Request{
+			&LokiRequest{StartTs: from.Add(20 * time.Minute), EndTs: from.Add(40 * time.Minute)},
+			&LokiRequest{StartTs: from.Add(40 * time.Minute), EndTs: to.Add(20 * time.Minute)},
+		}))
+	})
+
+	t.Run("scales the bytes by the read time when 1h splits each read a 24h range interval", func(t *testing.T) {
+		dayTo := from.Add(24 * time.Hour)
+		hourlySplits := make([]queryrangebase.Request, 0, 24)
+		for start := from; start.Before(dayTo); start = start.Add(time.Hour) {
+			hourlySplits = append(hourlySplits, &LokiRequest{StartTs: start, EndTs: start.Add(time.Hour)})
+		}
+		require.Equal(t, uint64(12500), splitBytesRead(1000, syntax.MatcherRange{Interval: 24 * time.Hour}, from, dayTo, time.Time{}, hourlySplits))
+	})
+}
+
 func TestAcquireWithTiming(t *testing.T) {
 	ctx := context.Background()
 	sem := NewSemaphoreWithTiming(2)
@@ -1169,4 +1485,465 @@ func TestSeriesLimiterPreservesRejectedUsage(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, response)
 	require.Zero(t, discardedWork.Result().Summary.TotalBytesProcessed)
+}
+
+// recordingSplitter records the requests it gets and never splits. It is not safe for
+// concurrent use.
+type recordingSplitter struct {
+	requests *[]queryrangebase.Request
+}
+
+func newRecordingSplitter() recordingSplitter {
+	return recordingSplitter{requests: &[]queryrangebase.Request{}}
+}
+
+func (s recordingSplitter) split(_ time.Time, _ []string, r queryrangebase.Request) ([]queryrangebase.Request, bool) {
+	*s.requests = append(*s.requests, r)
+	return nil, false
+}
+
+// splitHintResolverFunc adapts a function to SplitHintResolver.
+type splitHintResolverFunc func(context.Context, []queryrangebase.Request) ([]SplitHints, bool, error)
+
+func (f splitHintResolverFunc) Resolve(ctx context.Context, splits []queryrangebase.Request) ([]SplitHints, bool, error) {
+	return f(ctx, splits)
+}
+
+// hintsFor returns a SplitHintResolver that gives every split h.
+func hintsFor(h SplitHints) splitHintResolverFunc {
+	return func(_ context.Context, splits []queryrangebase.Request) ([]SplitHints, bool, error) {
+		hints := make([]SplitHints, len(splits))
+		for i := range hints {
+			hints[i] = h
+		}
+		return hints, true, nil
+	}
+}
+
+func indexStatsBytes(bytes uint64) *IndexStatsResponse {
+	return &IndexStatsResponse{Response: &logproto.IndexStatsResponse{Bytes: bytes}}
+}
+
+func TestQuerySizeLimiter_RechecksWithSplitHintResolver(t *testing.T) {
+	const (
+		limit           = 100
+		unfilteredBytes = 1000
+		hintedBytes     = 10
+	)
+	query := `{app="foo"} |= "foo"`
+	start := testTime.Add(-time.Hour)
+	request := &LokiRequest{Query: query, StartTs: start, EndTs: testTime, Path: "/query_range"}
+	hint := logproto.HintTimeRange{Start: testTime.Add(-time.Minute), End: testTime}
+	narrowed := hintsFor(SplitHints{Ranges: []logproto.HintTimeRange{hint}})
+	narrowedHints := &logproto.HintTimeRanges{Ranges: []logproto.HintTimeRange{hint}}
+	once := []*logproto.HintTimeRanges{narrowedHints}
+	wider := &querylimits.Context{Expr: query, From: start.Add(-time.Hour), To: testTime}
+
+	for _, tc := range []struct {
+		name  string
+		limit int
+		// limitsCtx is the query limits context of the request.
+		limitsCtx *querylimits.Context
+		// contextBytes and hintedContextBytes are the bytes of a context wider
+		// than the request, without and with hints.
+		contextBytes       uint64
+		hintedContextBytes uint64
+		resolver           SplitHintResolver
+		hintedBytes        uint64
+		hintedErr          error
+
+		wantResolve int
+		// wantHints are the hints of each hinted stats call.
+		wantHints    []*logproto.HintTimeRanges
+		wantRejected bool
+		wantErrMsg   string
+	}{
+		{
+			name:        "under the limit does not ask for hints",
+			limit:       unfilteredBytes,
+			resolver:    narrowed,
+			wantResolve: 0,
+		},
+		{
+			name:         "without a resolver the rejection stands",
+			wantRejected: true,
+		},
+		{
+			name:        "narrowing hints bring the query under the limit",
+			resolver:    narrowed,
+			hintedBytes: hintedBytes,
+			wantResolve: 1,
+			wantHints:   once,
+		},
+		{
+			name:        "skipped splits count no chunks",
+			resolver:    hintsFor(SplitHints{}),
+			wantResolve: 1,
+			wantHints:   []*logproto.HintTimeRanges{{}},
+		},
+		{
+			name: "hints that narrow nothing keep the rejection",
+			resolver: splitHintResolverFunc(func(context.Context, []queryrangebase.Request) ([]SplitHints, bool, error) {
+				return nil, false, nil
+			}),
+			wantResolve:  1,
+			wantRejected: true,
+		},
+		{
+			name: "hints that do not match the splits keep the rejection",
+			resolver: splitHintResolverFunc(func(context.Context, []queryrangebase.Request) ([]SplitHints, bool, error) {
+				return nil, true, nil
+			}),
+			wantResolve:  1,
+			wantRejected: true,
+		},
+		{
+			name:         "a failed hinted stats call keeps the rejection",
+			resolver:     narrowed,
+			hintedErr:    errors.New("stats failed"),
+			wantResolve:  1,
+			wantHints:    once,
+			wantRejected: true,
+		},
+		{
+			name:         "hinted bytes over the limit reject with the hinted bytes",
+			resolver:     narrowed,
+			hintedBytes:  200,
+			wantResolve:  1,
+			wantHints:    once,
+			wantRejected: true,
+			wantErrMsg:   "200 B",
+		},
+		{
+			name:               "a wider context over the limit is rechecked before the request",
+			limitsCtx:          wider,
+			contextBytes:       5000,
+			hintedContextBytes: hintedBytes,
+			resolver:           narrowed,
+			hintedBytes:        hintedBytes,
+			wantResolve:        2,
+			wantHints:          []*logproto.HintTimeRanges{narrowedHints, narrowedHints},
+		},
+		{
+			name:               "a wider context under the limit with hints passes a request under the limit",
+			limit:              2 * unfilteredBytes,
+			limitsCtx:          wider,
+			contextBytes:       5000,
+			hintedContextBytes: hintedBytes,
+			resolver:           narrowed,
+			wantResolve:        1,
+			wantHints:          once,
+		},
+		{
+			// The request keeps its unfiltered bytes, which are larger than the
+			// hinted context bytes.
+			name:               "a wider context over the limit with hints rejects without rechecking the request",
+			limitsCtx:          wider,
+			contextBytes:       5000,
+			hintedContextBytes: 200,
+			resolver:           narrowed,
+			hintedBytes:        hintedBytes,
+			wantResolve:        1,
+			wantHints:          once,
+			wantRejected:       true,
+			wantErrMsg:         "query: 1000 B",
+		},
+		{
+			name:         "a wider context that hints do not narrow keeps the rejection",
+			limitsCtx:    wider,
+			contextBytes: 5000,
+			resolver: splitHintResolverFunc(func(context.Context, []queryrangebase.Request) ([]SplitHints, bool, error) {
+				return nil, false, nil
+			}),
+			wantResolve:  1,
+			wantRejected: true,
+		},
+		{
+			name:         "a wider context under the limit still rechecks",
+			limitsCtx:    wider,
+			contextBytes: limit - 1,
+			resolver:     narrowed,
+			hintedBytes:  hintedBytes,
+			wantResolve:  1,
+			wantHints:    once,
+		},
+		{
+			// The context differs from the request only in spacing, so the hinted
+			// request bytes count all it reads.
+			name:        "an equal context rechecks",
+			limitsCtx:   &querylimits.Context{Expr: `{app="foo"}|="foo"`, From: start, To: testTime},
+			resolver:    narrowed,
+			hintedBytes: hintedBytes,
+			wantResolve: 1,
+			wantHints:   once,
+		},
+		{
+			name:         "a context with another query over the limit does not ask for hints",
+			limitsCtx:    &querylimits.Context{Expr: `{app="bar"} |= "foo"`, From: start, To: testTime},
+			resolver:     narrowed,
+			wantResolve:  0,
+			wantRejected: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var (
+				mu          sync.Mutex
+				hintedCalls []*logproto.HintTimeRanges
+			)
+			stats := queryrangebase.HandlerFunc(func(_ context.Context, req queryrangebase.Request) (queryrangebase.Response, error) {
+				r := req.(*logproto.IndexStatsRequest)
+				if r.HintRanges != nil {
+					mu.Lock()
+					hintedCalls = append(hintedCalls, r.HintRanges)
+					mu.Unlock()
+					if tc.hintedErr != nil {
+						return nil, tc.hintedErr
+					}
+					if r.Through.Sub(r.From) > 2*time.Hour {
+						return indexStatsBytes(tc.hintedContextBytes), nil
+					}
+					return indexStatsBytes(tc.hintedBytes), nil
+				}
+				if r.Through.Sub(r.From) > 2*time.Hour {
+					return indexStatsBytes(tc.contextBytes), nil
+				}
+				return indexStatsBytes(unfilteredBytes), nil
+			})
+
+			ctx := user.InjectOrgID(context.Background(), "foo")
+			if tc.limitsCtx != nil {
+				ctx = querylimits.InjectQueryLimitsContextIntoContext(ctx, *tc.limitsCtx)
+			}
+			resolveCalls := 0
+			if tc.resolver != nil {
+				ctx = WithSplitHintResolver(ctx, splitHintResolverFunc(func(ctx context.Context, splits []queryrangebase.Request) ([]SplitHints, bool, error) {
+					resolveCalls++
+					return tc.resolver.Resolve(ctx, splits)
+				}))
+			}
+			maxBytesRead := tc.limit
+			if maxBytesRead == 0 {
+				maxBytesRead = limit
+			}
+
+			ran := false
+			_, err := newLogQuerySizeLimiterMiddleware(testEngineOpts, util_log.Logger, fakeLimits{maxQueryBytesRead: maxBytesRead}, nil, stats).Wrap(
+				queryrangebase.HandlerFunc(func(context.Context, queryrangebase.Request) (queryrangebase.Response, error) {
+					ran = true
+					return &LokiResponse{Status: "success"}, nil
+				}),
+			).Do(ctx, request)
+
+			require.Equal(t, tc.wantResolve, resolveCalls)
+			require.Equal(t, tc.wantHints, hintedCalls)
+			if !tc.wantRejected {
+				require.NoError(t, err)
+				require.True(t, ran)
+				return
+			}
+			require.ErrorIs(t, err, logqlerr.ErrMaxQueryBytesRead)
+			require.False(t, ran)
+			if tc.wantErrMsg != "" {
+				require.ErrorContains(t, err, tc.wantErrMsg)
+			}
+		})
+	}
+}
+
+func TestQuerySizeLimiter_RecheckReturnsCancellation(t *testing.T) {
+	request := &LokiRequest{Query: `{app="foo"} |= "foo"`, StartTs: testTime.Add(-time.Hour), EndTs: testTime, Path: "/query_range"}
+	hint := logproto.HintTimeRange{Start: testTime.Add(-time.Minute), End: testTime}
+
+	for _, tc := range []struct {
+		name string
+		// resolver and hinted get cancel, which cancels the query context.
+		resolver func(cancel context.CancelFunc) SplitHintResolver
+		hinted   func(cancel context.CancelFunc) error
+	}{
+		{
+			name: "canceled resolve",
+			resolver: func(cancel context.CancelFunc) SplitHintResolver {
+				return splitHintResolverFunc(func(ctx context.Context, _ []queryrangebase.Request) ([]SplitHints, bool, error) {
+					cancel()
+					return nil, false, ctx.Err()
+				})
+			},
+		},
+		{
+			// The lookup failed because the query was canceled, and finished
+			// before the wait saw ctx end.
+			name: "no hints after the query is canceled",
+			resolver: func(cancel context.CancelFunc) SplitHintResolver {
+				return splitHintResolverFunc(func(context.Context, []queryrangebase.Request) ([]SplitHints, bool, error) {
+					cancel()
+					return nil, false, nil
+				})
+			},
+		},
+		{
+			// A canceled gRPC call fails with a status error, not ctx.Err().
+			name: "a canceled hinted stats call",
+			resolver: func(context.CancelFunc) SplitHintResolver {
+				return hintsFor(SplitHints{Ranges: []logproto.HintTimeRange{hint}})
+			},
+			hinted: func(cancel context.CancelFunc) error {
+				cancel()
+				return status.Error(codes.Canceled, "context canceled")
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(user.InjectOrgID(context.Background(), "foo"))
+			defer cancel()
+			ctx = WithSplitHintResolver(ctx, tc.resolver(cancel))
+			stats := queryrangebase.HandlerFunc(func(_ context.Context, req queryrangebase.Request) (queryrangebase.Response, error) {
+				if req.(*logproto.IndexStatsRequest).HintRanges != nil && tc.hinted != nil {
+					return nil, tc.hinted(cancel)
+				}
+				return indexStatsBytes(1000), nil
+			})
+
+			_, err := newLogQuerySizeLimiterMiddleware(testEngineOpts, util_log.Logger, fakeLimits{maxQueryBytesRead: 100}, nil, stats).Wrap(
+				queryrangebase.HandlerFunc(func(context.Context, queryrangebase.Request) (queryrangebase.Response, error) {
+					return &LokiResponse{Status: "success"}, nil
+				}),
+			).Do(ctx, request)
+			require.ErrorIs(t, err, context.Canceled)
+			require.NotErrorIs(t, err, logqlerr.ErrMaxQueryBytesRead)
+		})
+	}
+}
+
+func TestQuerySizeLimiter_RecheckAsksAboutTheSplits(t *testing.T) {
+	limits := fakeLimits{
+		maxQueryBytesRead: 100,
+		splitDuration:     map[string]time.Duration{"foo": time.Hour},
+	}
+	splitter := newDefaultSplitter(limits, nil)
+	request := &LokiRequest{Query: `{app="foo"} |= "foo"`, StartTs: testTime.Add(-3 * time.Hour), EndTs: testTime, Path: "/query_range"}
+	splits, enabled := splitter.split(time.Now().UTC(), []string{"foo"}, request)
+	require.True(t, enabled)
+	require.Len(t, splits, 4)
+
+	var asked []queryrangebase.Request
+	// The first split runs in full and the others are skipped.
+	resolver := splitHintResolverFunc(func(_ context.Context, got []queryrangebase.Request) ([]SplitHints, bool, error) {
+		asked = got
+		hints := make([]SplitHints, len(got))
+		hints[0].Full = true
+		return hints, true, nil
+	})
+	var hinted *logproto.HintTimeRanges
+	stats := queryrangebase.HandlerFunc(func(_ context.Context, req queryrangebase.Request) (queryrangebase.Response, error) {
+		if r := req.(*logproto.IndexStatsRequest); r.HintRanges != nil {
+			hinted = r.HintRanges
+			return indexStatsBytes(10), nil
+		}
+		return indexStatsBytes(1000), nil
+	})
+
+	ctx := WithSplitHintResolver(user.InjectOrgID(context.Background(), "foo"), resolver)
+	_, err := newLogQuerySizeLimiterMiddleware(testEngineOpts, util_log.Logger, limits, splitter, stats).Wrap(
+		queryrangebase.HandlerFunc(func(context.Context, queryrangebase.Request) (queryrangebase.Response, error) {
+			return &LokiResponse{Status: "success"}, nil
+		}),
+	).Do(ctx, request)
+	require.NoError(t, err)
+
+	require.Len(t, asked, len(splits))
+	for i := range splits {
+		require.Equal(t, splits[i].GetStart(), asked[i].GetStart())
+		require.Equal(t, splits[i].GetEnd(), asked[i].GetEnd())
+	}
+	// A Full split counts from its start minus the lookback, as the index stats of
+	// the split do.
+	require.Equal(t, &logproto.HintTimeRanges{Ranges: []logproto.HintTimeRange{{
+		Start: splits[0].GetStart().Add(-testEngineOpts.MaxLookBackPeriod),
+		End:   splits[0].GetEnd(),
+	}}}, hinted)
+}
+
+func TestQuerySizeLimiter_RecheckAsksAboutTheSplitsOfAWiderContext(t *testing.T) {
+	limits := fakeLimits{
+		maxQueryBytesRead: 100,
+		splitDuration:     map[string]time.Duration{"foo": time.Hour},
+	}
+	splitter := newDefaultSplitter(limits, nil)
+	query := `{app="foo"} |= "foo"`
+	request := &LokiRequest{Query: query, StartTs: testTime.Add(-time.Hour), EndTs: testTime, Path: "/query_range"}
+	limitsCtx := querylimits.Context{Expr: query, From: testTime.Add(-3 * time.Hour), To: testTime}
+	contextSplits, _ := splitter.split(time.Now().UTC(), []string{"foo"}, &LokiRequest{Query: query, StartTs: limitsCtx.From, EndTs: limitsCtx.To, Path: "/query_range"})
+	requestSplits, _ := splitter.split(time.Now().UTC(), []string{"foo"}, request)
+	require.Greater(t, len(contextSplits), len(requestSplits))
+
+	var asked [][]queryrangebase.Request
+	resolver := splitHintResolverFunc(func(_ context.Context, got []queryrangebase.Request) ([]SplitHints, bool, error) {
+		asked = append(asked, got)
+		return make([]SplitHints, len(got)), true, nil
+	})
+	var hintedFrom []model.Time
+	stats := queryrangebase.HandlerFunc(func(_ context.Context, req queryrangebase.Request) (queryrangebase.Response, error) {
+		if r := req.(*logproto.IndexStatsRequest); r.HintRanges != nil {
+			hintedFrom = append(hintedFrom, r.From)
+			return indexStatsBytes(10), nil
+		}
+		return indexStatsBytes(1000), nil
+	})
+
+	ctx := querylimits.InjectQueryLimitsContextIntoContext(user.InjectOrgID(context.Background(), "foo"), limitsCtx)
+	ctx = WithSplitHintResolver(ctx, resolver)
+	_, err := newLogQuerySizeLimiterMiddleware(testEngineOpts, util_log.Logger, limits, splitter, stats).Wrap(
+		queryrangebase.HandlerFunc(func(context.Context, queryrangebase.Request) (queryrangebase.Response, error) {
+			return &LokiResponse{Status: "success"}, nil
+		}),
+	).Do(ctx, request)
+	require.NoError(t, err)
+
+	// The context is rechecked with its own splits, then the request with its own.
+	require.Len(t, asked, 2)
+	for i, want := range [][]queryrangebase.Request{contextSplits, requestSplits} {
+		require.Len(t, asked[i], len(want))
+		for j := range want {
+			require.Equal(t, want[j].GetStart(), asked[i][j].GetStart())
+			require.Equal(t, want[j].GetEnd(), asked[i][j].GetEnd())
+		}
+	}
+	require.Len(t, hintedFrom, 2)
+	require.True(t, hintedFrom[0].Before(hintedFrom[1]), "the context's hinted stats call starts before the request's")
+}
+
+func TestQuerySizeLimiter_OnlyTheLogQueryLimiterRechecks(t *testing.T) {
+	limits := fakeLimits{maxQueryBytesRead: 100, maxQuerierBytesRead: 100}
+	request := &LokiRequest{Query: `{app="foo"} |= "foo"`, StartTs: testTime.Add(-time.Hour), EndTs: testTime, Path: "/query_range"}
+
+	for name, middleware := range map[string]func(queryrangebase.Handler) queryrangebase.Middleware{
+		"querier limiter": func(stats queryrangebase.Handler) queryrangebase.Middleware {
+			return NewQuerierSizeLimiterMiddleware(testEngineOpts, util_log.Logger, limits, stats)
+		},
+		"instant metric query limiter": func(stats queryrangebase.Handler) queryrangebase.Middleware {
+			return NewQuerySizeLimiterMiddleware(testEngineOpts, util_log.Logger, limits, stats)
+		},
+		"split metric query limiter": func(stats queryrangebase.Handler) queryrangebase.Middleware {
+			return newSplitQuerySizeLimiterMiddleware(testEngineOpts, util_log.Logger, limits, nil, stats)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			resolveCalls := 0
+			ctx := WithSplitHintResolver(user.InjectOrgID(context.Background(), "foo"), splitHintResolverFunc(func(ctx context.Context, splits []queryrangebase.Request) ([]SplitHints, bool, error) {
+				resolveCalls++
+				return hintsFor(SplitHints{}).Resolve(ctx, splits)
+			}))
+			stats := queryrangebase.HandlerFunc(func(context.Context, queryrangebase.Request) (queryrangebase.Response, error) {
+				return indexStatsBytes(1000), nil
+			})
+
+			_, err := middleware(stats).Wrap(
+				queryrangebase.HandlerFunc(func(context.Context, queryrangebase.Request) (queryrangebase.Response, error) {
+					return &LokiResponse{Status: "success"}, nil
+				}),
+			).Do(ctx, request)
+			require.Error(t, err)
+			require.Zero(t, resolveCalls)
+		})
+	}
 }

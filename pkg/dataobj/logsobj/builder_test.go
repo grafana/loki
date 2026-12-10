@@ -2,7 +2,9 @@ package logsobj
 
 import (
 	"bytes"
+	"cmp"
 	"context"
+	"encoding/binary"
 	"errors"
 	"flag"
 	"fmt"
@@ -10,6 +12,7 @@ import (
 	"math"
 	"math/rand"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -18,6 +21,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/prometheus/prometheus/model/labels"
 	"github.com/stretchr/testify/require"
+	"github.com/thanos-io/objstore"
 
 	"github.com/grafana/loki/pkg/push"
 
@@ -38,6 +42,8 @@ var testBuilderConfig = BuilderBaseConfig{
 	BufferSize:              2048 * 8,
 	SectionStripeMergeLimit: 2,
 }
+
+const testTenant = "t1"
 
 func TestBuilder(t *testing.T) {
 	testStreams := []logproto.Stream{
@@ -84,11 +90,11 @@ func TestBuilder(t *testing.T) {
 	}
 
 	t.Run("Build", func(t *testing.T) {
-		builder, err := NewBuilder(testBuilderConfig, nil, NewBuilderMetrics(), log.NewNopLogger(), nil)
+		builder, err := NewBuilder(testTenant, testBuilderConfig, nil, NewBuilderMetrics(), log.NewNopLogger(), NoTenantOverrides{})
 		require.NoError(t, err)
 
 		for _, entry := range testStreams {
-			require.NoError(t, builder.Append("tenant", entry, time.Now()))
+			require.NoError(t, builder.Append(entry, time.Now()))
 		}
 		obj, closer, err := builder.flushWithoutLayout()
 		require.NoError(t, err)
@@ -111,16 +117,56 @@ func TestBuilder(t *testing.T) {
 	})
 }
 
+func TestNewBuilder(t *testing.T) {
+	t.Run("returns an error when the overrides are nil", func(t *testing.T) {
+		builder, err := NewBuilder(testTenant, testBuilderConfig, nil, NewBuilderMetrics(), log.NewNopLogger(), nil)
+		require.EqualError(t, err, "tenant overrides must not be nil")
+		require.Nil(t, builder)
+	})
+
+	t.Run("returns an error when the tenant is empty", func(t *testing.T) {
+		builder, err := NewBuilder("", testBuilderConfig, nil, NewBuilderMetrics(), log.NewNopLogger(), NoTenantOverrides{})
+		require.EqualError(t, err, "tenant must not be empty")
+		require.Nil(t, builder)
+	})
+
+	flush := func(t *testing.T, opts ...dataobj.BuilderOption) *dataobj.Object {
+		t.Helper()
+		builder, err := NewBuilder(testTenant, testBuilderConfig, nil, NewBuilderMetrics(), log.NewNopLogger(), NoTenantOverrides{}, opts...)
+		require.NoError(t, err)
+		require.NoError(t, builder.Append(logproto.Stream{
+			Labels:  `{app="foo"}`,
+			Entries: []push.Entry{{Timestamp: time.Unix(10, 0).UTC(), Line: "hello"}},
+		}, time.Now()))
+		obj, closer, err := builder.Flush()
+		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, closer.Close()) })
+		return obj
+	}
+
+	t.Run("builds objects that record level 0 when it has no options", func(t *testing.T) {
+		info, ok := flush(t).SizeLeveledCompaction()
+		require.True(t, ok)
+		require.Equal(t, dataobj.Uncompacted, info)
+	})
+
+	t.Run("builds objects with the size-leveled compaction of the options", func(t *testing.T) {
+		info, ok := flush(t, dataobj.WithSizeLeveledCompaction(dataobj.SizeLeveledCompaction{Level: 1})).SizeLeveledCompaction()
+		require.True(t, ok)
+		require.Equal(t, dataobj.SizeLeveledCompaction{Level: 1}, info)
+	})
+}
+
 // TestBuilder_Append ensures that appending to the buffer eventually reports
 // that the buffer is full.
 func TestBuilder_Append(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 
-	builder, err := NewBuilder(testBuilderConfig, nil, NewBuilderMetrics(), log.NewNopLogger(), nil)
+	builder, err := NewBuilder(testTenant, testBuilderConfig, nil, NewBuilderMetrics(), log.NewNopLogger(), NoTenantOverrides{})
 	require.NoError(t, err)
 
-	tenant := "test"
+	tenant := testTenant
 
 	for {
 		require.NoError(t, ctx.Err())
@@ -130,7 +176,7 @@ func TestBuilder_Append(t *testing.T) {
 			break
 		}
 
-		require.NoError(t, builder.Append(tenant, logproto.Stream{
+		require.NoError(t, builder.Append(logproto.Stream{
 			Labels: `{cluster="test",app="foo"}`,
 			Entries: []push.Entry{{
 				Timestamp: time.Now().UTC(),
@@ -155,48 +201,350 @@ func TestBuilder_Append(t *testing.T) {
 	}
 }
 
-// TestBuilder_AppendRecord ensures that appending to the buffer eventually reports
-// that the buffer is full via the AppendRecord call.
 func TestBuilder_AppendRecord(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-	defer cancel()
+	t.Run("reports full and sets the tenant on every logs section", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		defer cancel()
 
-	builder, err := NewBuilder(testBuilderConfig, nil, NewBuilderMetrics(), log.NewNopLogger(), nil)
-	require.NoError(t, err)
+		builder, err := NewBuilder(testTenant, testBuilderConfig, nil, NewBuilderMetrics(), log.NewNopLogger(), NoTenantOverrides{})
+		require.NoError(t, err)
 
-	tenant := "test"
+		tenant := testTenant
 
-	lbs, err := syntax.ParseLabels(`{cluster="test",app="foo"}`)
-	require.NoError(t, err)
+		lbs, err := syntax.ParseLabels(`{cluster="test",app="foo"}`)
+		require.NoError(t, err)
 
-	for {
-		require.NoError(t, ctx.Err())
+		for {
+			require.NoError(t, ctx.Err())
 
-		// Append until the builder reports that it is full.
-		if builder.IsFull() {
-			break
+			// Append until the builder reports that it is full.
+			if builder.IsFull() {
+				break
+			}
+
+			require.NoError(t, builder.AppendRecord(lbs, logs.Record{
+				Timestamp: time.Now().UTC(),
+				Line:      bytes.Repeat([]byte("a"), 1024),
+			}, time.Now()))
 		}
 
-		require.NoError(t, builder.AppendRecord(tenant, lbs, logs.Record{
-			Timestamp: time.Now().UTC(),
-			Line:      bytes.Repeat([]byte("a"), 1024),
-		}, time.Now()))
+		obj, closer, err := builder.flushWithoutLayout()
+		require.NoError(t, err)
+		defer closer.Close()
+
+		// When a section builder is reset, which happens on flush, the
+		// tenant is reset too. We must check that the tenant is added back
+		// to the section builder otherwise tenant will be absent from successive
+		// sections.
+		secs := obj.Sections()
+		require.Equal(t, 1, secs.Count(streams.CheckSection))
+		require.Greater(t, secs.Count(logs.CheckSection), 1)
+		for _, section := range secs.Filter(logs.CheckSection) {
+			require.Equal(t, tenant, section.Tenant)
+		}
+	})
+
+	t.Run("records the rows, size and time range of each stream", func(t *testing.T) {
+		builder, err := NewBuilder(testTenant, testBuilderConfig, nil, NewBuilderMetrics(), log.NewNopLogger(), NoTenantOverrides{})
+		require.NoError(t, err)
+
+		base := time.Unix(100, 0).UTC()
+		x := labels.FromStrings("app", "x")
+		y := labels.FromStrings("app", "y")
+		type stats struct {
+			rows     int
+			size     int64
+			min, max time.Time
+		}
+		want := make(map[string]stats)
+		for _, step := range []struct {
+			ls   labels.Labels
+			ts   time.Time
+			line string
+		}{
+			{x, base.Add(2 * time.Second), "x-middle"},
+			{x, base, "x-first"},
+			{y, base.Add(time.Second), "y-only"},
+			{x, base.Add(5 * time.Second), "x-last"},
+		} {
+			rec := logs.Record{Timestamp: step.ts, Line: []byte(step.line)}
+			require.NoError(t, builder.AppendRecord(step.ls, rec, step.ts))
+
+			app := step.ls.Get("app")
+			s := want[app]
+			if s.rows == 0 || step.ts.Before(s.min) {
+				s.min = step.ts
+			}
+			if s.rows == 0 || step.ts.After(s.max) {
+				s.max = step.ts
+			}
+			s.rows++
+			s.size += rec.UncompressedSize()
+			want[app] = s
+		}
+
+		obj, closer, err := builder.flushWithoutLayout()
+		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, closer.Close()) })
+
+		got := make(map[string]stats)
+		for _, sec := range obj.Sections().Filter(streams.CheckSection) {
+			streamSec, err := streams.Open(t.Context(), sec)
+			require.NoError(t, err)
+			for res := range streams.IterSection(t.Context(), streamSec) {
+				val, err := res.Value()
+				require.NoError(t, err)
+				got[val.Labels.Get("app")] = stats{
+					rows: val.Rows,
+					size: val.UncompressedSize,
+					min:  val.MinTimestamp.UTC(),
+					max:  val.MaxTimestamp.UTC(),
+				}
+			}
+		}
+		require.Equal(t, want, got)
+	})
+}
+
+func TestBuilder_TimeRange(t *testing.T) {
+	newBuilder := func(t *testing.T) *Builder {
+		t.Helper()
+		builder, err := NewBuilder(testTenant, testBuilderConfig, nil, NewBuilderMetrics(), log.NewNopLogger(), NoTenantOverrides{})
+		require.NoError(t, err)
+		return builder
+	}
+	appendAt := func(t *testing.T, builder *Builder, ls labels.Labels, ts time.Time) {
+		t.Helper()
+		require.NoError(t, builder.AppendRecord(ls, logs.Record{Timestamp: ts, Line: []byte("line")}, ts))
 	}
 
-	obj, closer, err := builder.flushWithoutLayout()
-	require.NoError(t, err)
-	defer closer.Close()
+	t.Run("returns the tenant and a zero range on an empty builder", func(t *testing.T) {
+		require.Equal(t, dataobj.TimeRange{Tenant: testTenant}, newBuilder(t).TimeRange())
+	})
 
-	// When a section builder is reset, which happens on flush, the
-	// tenant is reset too. We must check that the tenant is added back
-	// to the section builder otherwise tenant will be absent from successive
-	// sections.
-	secs := obj.Sections()
-	require.Equal(t, 1, secs.Count(streams.CheckSection))
-	require.Greater(t, secs.Count(logs.CheckSection), 1)
-	for _, section := range secs.Filter(logs.CheckSection) {
-		require.Equal(t, tenant, section.Tenant)
+	t.Run("spans the entries of every stream", func(t *testing.T) {
+		builder := newBuilder(t)
+		appendAt(t, builder, labels.FromStrings("app", "x"), time.Unix(200, 0).UTC())
+		appendAt(t, builder, labels.FromStrings("app", "y"), time.Unix(100, 0).UTC())
+		appendAt(t, builder, labels.FromStrings("app", "x"), time.Unix(300, 0).UTC())
+
+		require.Equal(t, dataobj.TimeRange{
+			Tenant:  testTenant,
+			MinTime: time.Unix(100, 0).UTC(),
+			MaxTime: time.Unix(300, 0).UTC(),
+		}, builder.TimeRange())
+	})
+
+	t.Run("returns a zero range after a flush", func(t *testing.T) {
+		builder := newBuilder(t)
+		appendAt(t, builder, labels.FromStrings("app", "x"), time.Unix(200, 0).UTC())
+		_, closer, err := builder.FlushAndSort(t.Context())
+		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, closer.Close()) })
+
+		require.Equal(t, dataobj.TimeRange{Tenant: testTenant}, builder.TimeRange())
+	})
+}
+
+func TestBuilder_DropDuplicates(t *testing.T) {
+	const tenant = "t1"
+	ts := time.Unix(100, 0).UTC()
+
+	// The sort assigns stream IDs in sort key order. appendedFirst sorts after
+	// appendedSecond, so the sort swaps their IDs.
+	sortKey := func(ls labels.Labels) streams.SortKey {
+		key, err := streamSortKey(ls, nil, streams.DefaultShardLayout())
+		require.NoError(t, err)
+		return key
 	}
+	appendedFirst, appendedSecond := labels.FromStrings("app", "x"), labels.FromStrings("app", "y")
+	if streams.CompareSortKey(sortKey(appendedFirst), sortKey(appendedSecond)) < 0 {
+		appendedFirst, appendedSecond = appendedSecond, appendedFirst
+	}
+
+	firstDuplicate := logs.Record{
+		Timestamp: ts,
+		Metadata:  labels.FromStrings("trace_id", "123"),
+		Line:      []byte("first stream duplicate"),
+	}
+	secondDuplicate := logs.Record{
+		Timestamp: ts,
+		Line:      []byte("second stream duplicate, with a longer line"),
+	}
+	secondUnique := logs.Record{
+		Timestamp: ts.Add(time.Second),
+		Line:      []byte("second stream unique"),
+	}
+
+	type stats struct {
+		rows int
+		size int64
+	}
+	statsOf := func(recs ...logs.Record) stats {
+		s := stats{rows: len(recs)}
+		for _, rec := range recs {
+			s.size += rec.UncompressedSize()
+		}
+		return s
+	}
+
+	newBuilder := func(t *testing.T, dropDuplicates bool) *Builder {
+		cfg := testBuilderConfig
+		cfg.DropDuplicates = dropDuplicates
+		builder, err := NewBuilder(testTenant, cfg, nil, NewBuilderMetrics(), log.NewNopLogger(), NoTenantOverrides{})
+		require.NoError(t, err)
+		return builder
+	}
+
+	appendRecords := func(t *testing.T, builder *Builder, ls labels.Labels, recs ...logs.Record) {
+		for _, rec := range recs {
+			require.NoError(t, builder.AppendRecord(ls, rec.Copy(), rec.Timestamp))
+		}
+	}
+
+	// appendDuplicates appends firstDuplicate twice to appendedFirst, and
+	// secondDuplicate three times plus secondUnique to appendedSecond. The
+	// streams alternate, so each stream is appended to more than once.
+	appendDuplicates := func(t *testing.T, builder *Builder) {
+		appendRecords(t, builder, appendedFirst, firstDuplicate)
+		appendRecords(t, builder, appendedSecond, secondDuplicate, secondUnique)
+		appendRecords(t, builder, appendedFirst, firstDuplicate)
+		appendRecords(t, builder, appendedSecond, secondDuplicate, secondDuplicate)
+	}
+
+	// appendSplitDuplicates appends firstDuplicate, then enough unique records
+	// to exceed TargetSectionSize, then firstDuplicate again, all to
+	// appendedFirst. It returns the records that a drop of duplicates keeps.
+	appendSplitDuplicates := func(t *testing.T, builder *Builder) []logs.Record {
+		kept := []logs.Record{firstDuplicate}
+		appendRecords(t, builder, appendedFirst, firstDuplicate)
+		for i := range int(testBuilderConfig.TargetSectionSize)/1024 + 1 {
+			rec := logs.Record{Timestamp: ts.Add(time.Duration(i+1) * time.Second), Line: bytes.Repeat([]byte("a"), 1024)}
+			appendRecords(t, builder, appendedFirst, rec)
+			kept = append(kept, rec)
+		}
+		appendRecords(t, builder, appendedFirst, firstDuplicate)
+		return kept
+	}
+
+	flushAndSort := func(t *testing.T, builder *Builder) *dataobj.Object {
+		obj, closer, err := builder.FlushAndSort(t.Context())
+		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, closer.Close()) })
+		return obj
+	}
+
+	readStreams := func(t *testing.T, obj *dataobj.Object) map[string]streams.Stream {
+		got := make(map[string]streams.Stream)
+		for _, sec := range obj.Sections().Filter(streams.CheckSection) {
+			streamSec, err := streams.Open(t.Context(), sec)
+			require.NoError(t, err)
+			for res := range streams.IterSection(t.Context(), streamSec) {
+				val, err := res.Value()
+				require.NoError(t, err)
+				got[val.Labels.String()] = val
+			}
+		}
+		return got
+	}
+
+	readStats := func(t *testing.T, obj *dataobj.Object) map[string]stats {
+		got := make(map[string]stats)
+		for key, stream := range readStreams(t, obj) {
+			got[key] = stats{rows: stream.Rows, size: stream.UncompressedSize}
+		}
+		return got
+	}
+
+	t.Run("FlushAndSort excludes dropped duplicates from the stats of each stream", func(t *testing.T) {
+		builder := newBuilder(t, true)
+		appendDuplicates(t, builder)
+
+		obj := flushAndSort(t, builder)
+
+		require.ElementsMatch(t, []string{
+			string(firstDuplicate.Line),
+			string(secondDuplicate.Line),
+			string(secondUnique.Line),
+		}, recordLines(t, obj, tenant))
+
+		got := readStreams(t, obj)
+		require.Equal(t, int64(2), got[appendedFirst.String()].ID, "the sort must swap the stream IDs")
+		require.Equal(t, map[string]stats{
+			appendedFirst.String():  statsOf(firstDuplicate),
+			appendedSecond.String(): statsOf(secondDuplicate, secondUnique),
+		}, readStats(t, obj))
+		require.Equal(t, ts, got[appendedFirst.String()].MinTimestamp.UTC())
+		require.Equal(t, ts, got[appendedFirst.String()].MaxTimestamp.UTC())
+		require.Equal(t, ts, got[appendedSecond.String()].MinTimestamp.UTC())
+		require.Equal(t, secondUnique.Timestamp, got[appendedSecond.String()].MaxTimestamp.UTC())
+	})
+
+	t.Run("FlushAndSort excludes a duplicate split across logs sections from the stream stats", func(t *testing.T) {
+		unsorted := newBuilder(t, true)
+		appendSplitDuplicates(t, unsorted)
+		unsortedObj, closer, err := unsorted.flushWithoutLayout()
+		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, closer.Close()) })
+		var sectionsWithDuplicate int
+		for _, sec := range unsortedObj.Sections().Filter(logs.CheckSection) {
+			for res := range iterLogsSection(t, sec) {
+				val, err := res.Value()
+				require.NoError(t, err)
+				if bytes.Equal(val.Line, firstDuplicate.Line) {
+					sectionsWithDuplicate++
+				}
+			}
+		}
+		require.Equal(t, 2, sectionsWithDuplicate, "each copy of the duplicate must start in its own logs section")
+
+		builder := newBuilder(t, true)
+		kept := appendSplitDuplicates(t, builder)
+		appendRecords(t, builder, appendedSecond, secondDuplicate, secondDuplicate)
+
+		obj := flushAndSort(t, builder)
+
+		require.Len(t, recordLines(t, obj, tenant), len(kept)+1)
+		require.Equal(t, map[string]stats{
+			appendedFirst.String():  statsOf(kept...),
+			appendedSecond.String(): statsOf(secondDuplicate),
+		}, readStats(t, obj))
+	})
+
+	t.Run("FlushAndSort keeps and counts duplicates when DropDuplicates is unset", func(t *testing.T) {
+		builder := newBuilder(t, false)
+		appendDuplicates(t, builder)
+
+		obj := flushAndSort(t, builder)
+
+		require.Len(t, recordLines(t, obj, tenant), 6)
+		require.Equal(t, map[string]stats{
+			appendedFirst.String():  statsOf(firstDuplicate, firstDuplicate),
+			appendedSecond.String(): statsOf(secondDuplicate, secondDuplicate, secondDuplicate, secondUnique),
+		}, readStats(t, obj))
+	})
+
+	t.Run("Flush returns an error, counts a failure and resets the builder when DropDuplicates is set", func(t *testing.T) {
+		builder := newBuilder(t, true)
+		appendRecords(t, builder, appendedFirst, firstDuplicate)
+
+		obj, closer, err := builder.Flush()
+		require.ErrorIs(t, err, ErrFlushDropDuplicates)
+		require.Nil(t, obj)
+		require.Nil(t, closer)
+		require.Equal(t, 1.0, testutil.ToFloat64(builder.metrics.flushFailures))
+
+		_, _, err = builder.FlushAndSort(t.Context())
+		require.ErrorIs(t, err, ErrBuilderEmpty)
+	})
+
+	t.Run("Flush returns ErrBuilderEmpty on an empty builder when DropDuplicates is set", func(t *testing.T) {
+		builder := newBuilder(t, true)
+
+		_, _, err := builder.Flush()
+		require.ErrorIs(t, err, ErrBuilderEmpty)
+		require.Zero(t, testutil.ToFloat64(builder.metrics.flushFailures))
+	})
 }
 
 // TestBuilder_EarliestRecordTime ensures the builder tracks the earliest
@@ -210,47 +558,47 @@ func TestBuilder_EarliestRecordTime(t *testing.T) {
 	}
 
 	t.Run("zero on an empty builder", func(t *testing.T) {
-		builder, err := NewBuilder(testBuilderConfig, nil, NewBuilderMetrics(), log.NewNopLogger(), nil)
+		builder, err := NewBuilder(testTenant, testBuilderConfig, nil, NewBuilderMetrics(), log.NewNopLogger(), NoTenantOverrides{})
 		require.NoError(t, err)
 		require.True(t, builder.GetEarliestRecordTime().IsZero())
 	})
 
 	t.Run("set on first append", func(t *testing.T) {
-		builder, err := NewBuilder(testBuilderConfig, nil, NewBuilderMetrics(), log.NewNopLogger(), nil)
+		builder, err := NewBuilder(testTenant, testBuilderConfig, nil, NewBuilderMetrics(), log.NewNopLogger(), NoTenantOverrides{})
 		require.NoError(t, err)
 
 		recTime := time.Unix(100, 0).UTC()
-		require.NoError(t, builder.Append("tenant", newStream(), recTime))
+		require.NoError(t, builder.Append(newStream(), recTime))
 		require.Equal(t, recTime, builder.GetEarliestRecordTime())
 	})
 
 	t.Run("tracks the minimum across appends", func(t *testing.T) {
-		builder, err := NewBuilder(testBuilderConfig, nil, NewBuilderMetrics(), log.NewNopLogger(), nil)
+		builder, err := NewBuilder(testTenant, testBuilderConfig, nil, NewBuilderMetrics(), log.NewNopLogger(), NoTenantOverrides{})
 		require.NoError(t, err)
 
-		require.NoError(t, builder.Append("tenant", newStream(), time.Unix(100, 0).UTC()))
+		require.NoError(t, builder.Append(newStream(), time.Unix(100, 0).UTC()))
 		// A later record must not move the earliest time forward.
-		require.NoError(t, builder.Append("tenant", newStream(), time.Unix(200, 0).UTC()))
+		require.NoError(t, builder.Append(newStream(), time.Unix(200, 0).UTC()))
 		require.Equal(t, time.Unix(100, 0).UTC(), builder.GetEarliestRecordTime())
 		// An earlier record must move the earliest time backward.
-		require.NoError(t, builder.Append("tenant", newStream(), time.Unix(50, 0).UTC()))
+		require.NoError(t, builder.Append(newStream(), time.Unix(50, 0).UTC()))
 		require.Equal(t, time.Unix(50, 0).UTC(), builder.GetEarliestRecordTime())
 	})
 
 	t.Run("reset on Reset", func(t *testing.T) {
-		builder, err := NewBuilder(testBuilderConfig, nil, NewBuilderMetrics(), log.NewNopLogger(), nil)
+		builder, err := NewBuilder(testTenant, testBuilderConfig, nil, NewBuilderMetrics(), log.NewNopLogger(), NoTenantOverrides{})
 		require.NoError(t, err)
 
-		require.NoError(t, builder.Append("tenant", newStream(), time.Unix(100, 0).UTC()))
+		require.NoError(t, builder.Append(newStream(), time.Unix(100, 0).UTC()))
 		builder.Reset()
 		require.True(t, builder.GetEarliestRecordTime().IsZero())
 	})
 
 	t.Run("reset on Flush", func(t *testing.T) {
-		builder, err := NewBuilder(testBuilderConfig, nil, NewBuilderMetrics(), log.NewNopLogger(), nil)
+		builder, err := NewBuilder(testTenant, testBuilderConfig, nil, NewBuilderMetrics(), log.NewNopLogger(), NoTenantOverrides{})
 		require.NoError(t, err)
 
-		require.NoError(t, builder.Append("tenant", newStream(), time.Unix(100, 0).UTC()))
+		require.NoError(t, builder.Append(newStream(), time.Unix(100, 0).UTC()))
 		_, closer, err := builder.flushWithoutLayout()
 		require.NoError(t, err)
 		defer closer.Close()
@@ -259,56 +607,52 @@ func TestBuilder_EarliestRecordTime(t *testing.T) {
 }
 
 func testFlushAndSortOrder(t *testing.T) {
-	builder, _ := NewBuilder(testBuilderConfig, nil, NewBuilderMetrics(), log.NewNopLogger(), nil)
-	sortBuilder, _ := NewBuilder(testBuilderConfig, nil, NewBuilderMetrics(), log.NewNopLogger(), nil)
+	builder, _ := NewBuilder(testTenant, testBuilderConfig, nil, NewBuilderMetrics(), log.NewNopLogger(), NoTenantOverrides{})
+	sortBuilder, _ := NewBuilder(testTenant, testBuilderConfig, nil, NewBuilderMetrics(), log.NewNopLogger(), NoTenantOverrides{})
 
 	type copiedRecord struct {
-		tenant    string
 		timestamp int64
 		line      string
 		metadata  string
 	}
 
 	now := time.Date(2025, time.September, 17, 0, 0, 0, 0, time.UTC)
-	numRows := 16 // 16 rows with 1KiB each line and 8KiB section size ~> 2 logs sections per tenant
+	numRows := 16 // 16 rows with 1KiB each line and 8KiB section size ~> 2 logs sections
 	expectedRecords := make(map[copiedRecord]int)
 
-	for _, tenant := range []string{"tenant-a", "tenant-b", "tenant-c"} {
-		appendRecord := func(i int) {
-			timestamp := now.Add(time.Duration(i%8) * time.Second)
-			line := fmt.Sprintf("%s/%02d/", tenant, i) + strings.Repeat("a", 1024)
-			metadata := fmt.Sprintf("metadata-%02d", i)
-			record := copiedRecord{
-				tenant:    tenant,
-				timestamp: timestamp.UnixNano(),
-				line:      line,
-				metadata:  metadata,
-			}
-			for _, b := range []*Builder{builder, sortBuilder} {
-				err := b.Append(tenant, logproto.Stream{
-					Labels: `{cluster="test",app="foo"}`,
-					Entries: []push.Entry{{
-						Timestamp: timestamp,
-						Line:      line,
-						StructuredMetadata: []push.LabelAdapter{{
-							Name:  "sequence",
-							Value: metadata,
-						}},
+	appendRecord := func(i int) {
+		timestamp := now.Add(time.Duration(i%8) * time.Second)
+		line := fmt.Sprintf("%02d/", i) + strings.Repeat("a", 1024)
+		metadata := fmt.Sprintf("metadata-%02d", i)
+		record := copiedRecord{
+			timestamp: timestamp.UnixNano(),
+			line:      line,
+			metadata:  metadata,
+		}
+		for _, b := range []*Builder{builder, sortBuilder} {
+			err := b.Append(logproto.Stream{
+				Labels: `{cluster="test",app="foo"}`,
+				Entries: []push.Entry{{
+					Timestamp: timestamp,
+					Line:      line,
+					StructuredMetadata: []push.LabelAdapter{{
+						Name:  "sequence",
+						Value: metadata,
 					}},
-				}, timestamp)
-				require.NoError(t, err)
-			}
-			expectedRecords[record]++
+				}},
+			}, timestamp)
+			require.NoError(t, err)
 		}
-
-		for i := range numRows {
-			appendRecord(i)
-		}
-
-		// Repeat a row after enough data has been appended to place the two
-		// copies in different source sections.
-		appendRecord(0)
+		expectedRecords[record]++
 	}
+
+	for i := range numRows {
+		appendRecord(i)
+	}
+
+	// Repeat a row after enough data has been appended to place the two
+	// copies in different source sections.
+	appendRecord(0)
 
 	obj1, closer1, err := builder.flushWithoutLayout()
 	require.NoError(t, err)
@@ -331,25 +675,20 @@ func testFlushAndSortOrder(t *testing.T) {
 		"objects have different amount of logs sections",
 	)
 
-	// Assert DESC timestamp ordering across sections of a tenant
+	// Assert DESC timestamp ordering across the sections
 	actualRecords := make(map[copiedRecord]int)
-	for _, tenant := range []string{"tenant-a", "tenant-b", "tenant-c"} {
-		prevTs := time.Unix(0, math.MaxInt64)
-		for _, sec := range obj2.Sections().Filter(func(s *dataobj.Section) bool {
-			return logs.CheckSection(s) && s.Tenant == tenant
-		}) {
-			for res := range iterLogsSection(t, sec) {
-				val, err := res.Value()
-				require.NoError(t, err)
-				require.LessOrEqual(t, val.Timestamp, prevTs)
-				prevTs = val.Timestamp
-				actualRecords[copiedRecord{
-					tenant:    tenant,
-					timestamp: val.Timestamp.UnixNano(),
-					line:      string(val.Line),
-					metadata:  val.Metadata.Get("sequence"),
-				}]++
-			}
+	prevTs := time.Unix(0, math.MaxInt64)
+	for _, sec := range obj2.Sections().Filter(logs.CheckSection) {
+		for res := range iterLogsSection(t, sec) {
+			val, err := res.Value()
+			require.NoError(t, err)
+			require.LessOrEqual(t, val.Timestamp, prevTs)
+			prevTs = val.Timestamp
+			actualRecords[copiedRecord{
+				timestamp: val.Timestamp.UnixNano(),
+				line:      string(val.Line),
+				metadata:  val.Metadata.Get("sequence"),
+			}]++
 		}
 	}
 	require.Equal(t, expectedRecords, actualRecords)
@@ -363,12 +702,12 @@ func testFlushAndSortShardBuckets(t *testing.T) {
 	now := time.Date(2025, time.September, 17, 0, 0, 0, 0, time.UTC)
 	overrides := tenantOverrides{tenant: {"label:app"}}
 
-	newFilledBuilder := func(t *testing.T) *Builder {
+	newFilledBuilder := func(t *testing.T, builderOverrides TenantOverrides) *Builder {
 		t.Helper()
-		builder, err := NewBuilder(testBuilderConfig, nil, NewBuilderMetrics(), log.NewNopLogger(), overrides)
+		builder, err := NewBuilder(testTenant, testBuilderConfig, nil, NewBuilderMetrics(), log.NewNopLogger(), builderOverrides)
 		require.NoError(t, err)
 		for i := range streamCount {
-			require.NoError(t, builder.Append(tenant, logproto.Stream{
+			require.NoError(t, builder.Append(logproto.Stream{
 				Labels:  fmt.Sprintf(`{app="app-%d", cluster="test"}`, i),
 				Entries: []push.Entry{{Timestamp: now, Line: "line"}},
 			}, now))
@@ -392,10 +731,10 @@ func testFlushAndSortShardBuckets(t *testing.T) {
 	}
 
 	t.Run("keeps the bucket that the build gave every stream, without computing it again", func(t *testing.T) {
-		built, builtCloser, err := newFilledBuilder(t).flushWithoutLayout()
+		built, builtCloser, err := newFilledBuilder(t, overrides).flushWithoutLayout()
 		require.NoError(t, err)
 		t.Cleanup(func() { require.NoError(t, builtCloser.Close()) })
-		sorted, sortedCloser, err := newFilledBuilder(t).FlushAndSort(t.Context())
+		sorted, sortedCloser, err := newFilledBuilder(t, overrides).FlushAndSort(t.Context())
 		require.NoError(t, err)
 		t.Cleanup(func() { require.NoError(t, sortedCloser.Close()) })
 
@@ -409,13 +748,108 @@ func testFlushAndSortShardBuckets(t *testing.T) {
 		}
 		require.Greater(t, len(distinctBuckets), 1, "the streams must span several buckets, or a wrong bucket could go unseen")
 	})
+
+	t.Run("gives every stream the bucket of the shard layout of the tenant and records that layout", func(t *testing.T) {
+		shardLayout := streams.MustShardLayoutFromBuckets(8)
+		shardOverrides := &mutableOverrides{schema: []string{"label:app"}, shardLayout: &shardLayout}
+		obj, closer, err := newFilledBuilder(t, shardOverrides).FlushAndSort(t.Context())
+		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, closer.Close()) })
+
+		requireStreamsLayout(t, obj, tenant, streams.NewLayout(shardLayout, []string{"label:app"}))
+
+		got := bucketsByLabels(t, obj)
+		require.Len(t, got, streamCount)
+		distinctBuckets := map[int64]struct{}{}
+		for streamLabels, bucket := range got {
+			parsed, err := syntax.ParseLabels(streamLabels)
+			require.NoError(t, err)
+			require.Equal(t, int64(shardLayout.BucketFromLabels(parsed)), bucket, "bucket of stream %s", streamLabels)
+			distinctBuckets[bucket] = struct{}{}
+		}
+		require.Greater(t, len(distinctBuckets), 1, "the streams must span several buckets, or a wrong bucket could go unseen")
+	})
+
+	t.Run("orders stream IDs by the sort key of the shard layout of the tenant", func(t *testing.T) {
+		shardLayout := streams.MustShardLayoutFromBuckets(4)
+		schema := []string{"label:app"}
+		obj, closer, err := newFilledBuilder(t, &mutableOverrides{schema: schema, shardLayout: &shardLayout}).FlushAndSort(t.Context())
+		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, closer.Close()) })
+
+		var sorted []streams.Stream
+		for _, sec := range obj.Sections().Filter(streams.CheckSection) {
+			streamsSection, err := streams.Open(t.Context(), sec)
+			require.NoError(t, err)
+			for res := range streams.IterSection(t.Context(), streamsSection) {
+				stream, err := res.Value()
+				require.NoError(t, err)
+				sorted = append(sorted, stream)
+			}
+		}
+		require.Len(t, sorted, streamCount)
+		slices.SortFunc(sorted, func(a, b streams.Stream) int { return cmp.Compare(a.ID, b.ID) })
+
+		sortKey := func(streamLabels labels.Labels) streams.SortKey {
+			schemaKey, err := ComputeSchemaKey(streamLabels, schema)
+			require.NoError(t, err)
+			return shardLayout.NewSortKey(streamLabels, schemaKey)
+		}
+		for i := 1; i < len(sorted); i++ {
+			require.LessOrEqual(t, streams.CompareSortKey(sortKey(sorted[i-1].Labels), sortKey(sorted[i].Labels)), 0,
+				"stream %d must not sort after stream %d", sorted[i-1].ID, sorted[i].ID)
+		}
+	})
+}
+
+func BenchmarkBuilder_Append(b *testing.B) {
+	const (
+		streamCount = 64
+		appends     = 1000
+	)
+	now := time.Date(2025, time.September, 17, 0, 0, 0, 0, time.UTC)
+	cfg := testBuilderConfig
+	cfg.TargetSectionSize = 1 << 30
+	cfg.TargetObjectSize = 1 << 31
+	cfg.BufferSize = 1 << 30
+
+	streamsToAppend := make([]logproto.Stream, streamCount)
+	for i := range streamsToAppend {
+		streamsToAppend[i] = logproto.Stream{
+			Labels:  fmt.Sprintf(`{cluster="test",app="app-%d",instance="i-%d"}`, i%8, i),
+			Entries: []push.Entry{{Timestamp: now, Line: "a line of log text"}},
+		}
+	}
+
+	// A batch of appends that switches stream on every call misses the cache of
+	// the last stream. A batch of runs hits it.
+	for _, bc := range []struct {
+		name   string
+		stream func(i int) logproto.Stream
+	}{
+		{"alternating streams", func(i int) logproto.Stream { return streamsToAppend[i%streamCount] }},
+		{"runs of one stream", func(i int) logproto.Stream { return streamsToAppend[i/(appends/streamCount)%streamCount] }},
+	} {
+		b.Run(bc.name, func(b *testing.B) {
+			builder, err := NewBuilder(testTenant, cfg, nil, NewBuilderMetrics(), log.NewNopLogger(), NoTenantOverrides{})
+			require.NoError(b, err)
+
+			for b.Loop() {
+				for i := range appends {
+					require.NoError(b, builder.Append(bc.stream(i), now))
+				}
+				b.StopTimer()
+				builder.Reset()
+				b.StartTimer()
+			}
+		})
+	}
 }
 
 func BenchmarkBuilder_FlushAndSort(b *testing.B) {
 	now := time.Date(2025, time.September, 17, 0, 0, 0, 0, time.UTC)
-	numRows := 768 << 10 // 786432 rows per tenant
+	numRows := 768 << 10 // 786432 rows
 	sizeOfRow := 1024
-	tenants := []string{"tenant-a", "tenant-b", "tenant-c"}
 	apps := []string{"alpha", "bravo", "charlie", "delta"}
 	instances := []string{"i-0", "i-1", "i-2"}
 
@@ -435,7 +869,7 @@ func BenchmarkBuilder_FlushAndSort(b *testing.B) {
 	}
 
 	// Need ~128K rows per section to reach target size of 128 MiB.
-	// ~6 logs sections per tenant would require ~768K rows per tenant.
+	// ~6 logs sections would require ~768K rows.
 	benchBaseCfg := BuilderBaseConfig{
 		TargetPageSize:          2 << 20,   // 2 MiB
 		TargetObjectSize:        128 << 20, // 128 MiB (compressed)
@@ -448,26 +882,23 @@ func BenchmarkBuilder_FlushAndSort(b *testing.B) {
 		name      string
 		cfg       BuilderBaseConfig
 		overrides TenantOverrides
-		labels    func(tenant string, i int) string
+		labels    func(i int) string
 	}{
 		{
-			name: "default_sort_schema",
-			cfg:  benchBaseCfg,
-			labels: func(_ string, i int) string {
+			name:      "default_sort_schema",
+			cfg:       benchBaseCfg,
+			overrides: NoTenantOverrides{},
+			labels: func(i int) string {
 				app := apps[i%len(apps)]
 				inst := instances[i%len(instances)]
 				return fmt.Sprintf(`{cluster="test",app=%q,instance=%q}`, app, inst)
 			},
 		},
 		{
-			name: "custom_sort_schema",
-			cfg:  benchBaseCfg,
-			overrides: tenantOverrides{
-				"tenant-a": {"label:app"},
-				"tenant-b": {"label:app"},
-				"tenant-c": {"label:app"},
-			},
-			labels: func(_ string, i int) string {
+			name:      "custom_sort_schema",
+			cfg:       benchBaseCfg,
+			overrides: tenantOverrides{testTenant: {"label:app"}},
+			labels: func(i int) string {
 				app := apps[i%len(apps)]
 				inst := instances[i%len(instances)]
 				return fmt.Sprintf(`{cluster="test",app=%q,instance=%q}`, app, inst)
@@ -477,23 +908,21 @@ func BenchmarkBuilder_FlushAndSort(b *testing.B) {
 
 	for _, bc := range benchCases {
 		b.Run(bc.name, func(b *testing.B) {
-			builder, _ := NewBuilder(bc.cfg, nil, NewBuilderMetrics(), log.NewNopLogger(), bc.overrides)
+			builder, _ := NewBuilder(testTenant, bc.cfg, nil, NewBuilderMetrics(), log.NewNopLogger(), bc.overrides)
 			fill := func() {
-				for _, tenant := range tenants {
-					for i := range numRows {
-						err := builder.Append(tenant, logproto.Stream{
-							Labels: bc.labels(tenant, i),
-							Entries: []push.Entry{{
-								Timestamp: now.Add(time.Duration(i%8) * time.Second),
-								Line:      linePool[i%numLines],
-							}},
-						}, now.Add(time.Duration(i%8)*time.Second))
-						require.NoError(b, err)
-					}
+				for i := range numRows {
+					err := builder.Append(logproto.Stream{
+						Labels: bc.labels(i),
+						Entries: []push.Entry{{
+							Timestamp: now.Add(time.Duration(i%8) * time.Second),
+							Line:      linePool[i%numLines],
+						}},
+					}, now.Add(time.Duration(i%8)*time.Second))
+					require.NoError(b, err)
 				}
 			}
 
-			dataSize := numRows * sizeOfRow * len(tenants)
+			dataSize := numRows * sizeOfRow
 			b.SetBytes(int64(dataSize))
 
 			fill()
@@ -514,10 +943,43 @@ func BenchmarkBuilder_FlushAndSort(b *testing.B) {
 	}
 }
 
-// tenantOverrides maps tenant IDs to their schema labels.
+// tenantOverrides maps tenant IDs to their schema labels. Every tenant has the
+// default shard layout.
 type tenantOverrides map[string][]string
 
 func (m tenantOverrides) SortSchemaLabels(tenant string) []string { return m[tenant] }
+
+func (m tenantOverrides) DataObjShardLayout(string) streams.ShardLayout {
+	return streams.DefaultShardLayout()
+}
+
+// oneShardOverrides maps tenant IDs to their schema labels. Every tenant has
+// one shard bucket, so logs sections order records by schema key, then by
+// stream hash and stream ID, then by timestamp descending.
+type oneShardOverrides map[string][]string
+
+func (m oneShardOverrides) SortSchemaLabels(tenant string) []string { return m[tenant] }
+
+func (m oneShardOverrides) DataObjShardLayout(string) streams.ShardLayout {
+	return streams.MustShardLayoutFromBuckets(1)
+}
+
+// recordLines returns the lines of the records of tenant in obj, in the order
+// of the logs sections.
+func recordLines(t *testing.T, obj *dataobj.Object, tenant string) []string {
+	t.Helper()
+	var lines []string
+	for _, sec := range obj.Sections().Filter(func(s *dataobj.Section) bool {
+		return logs.CheckSection(s) && s.Tenant == tenant
+	}) {
+		for res := range iterLogsSection(t, sec) {
+			val, err := res.Value()
+			require.NoError(t, err)
+			lines = append(lines, string(val.Line))
+		}
+	}
+	return lines
+}
 
 // limitsByTenant implements validation.TenantLimits for builder tests that
 // need the real Overrides defaulting path.
@@ -541,11 +1003,11 @@ func testFlushAndSortSchema(t *testing.T) {
 
 	build := func(t *testing.T, cfg BuilderBaseConfig, tenant string, appVals []string, overrides TenantOverrides, sorted bool) *dataobj.Object {
 		t.Helper()
-		b, err := NewBuilder(cfg, nil, NewBuilderMetrics(), log.NewNopLogger(), overrides)
+		b, err := NewBuilder(tenant, cfg, nil, NewBuilderMetrics(), log.NewNopLogger(), overrides)
 		require.NoError(t, err)
 		for _, app := range appVals {
 			for i := range 4 {
-				require.NoError(t, b.Append(tenant, logproto.Stream{
+				require.NoError(t, b.Append(logproto.Stream{
 					Labels: fmt.Sprintf(`{app=%q}`, app),
 					Entries: []push.Entry{{
 						Timestamp: now.Add(time.Duration(i) * time.Second),
@@ -635,69 +1097,81 @@ func testFlushAndSortSchema(t *testing.T) {
 		}
 	}
 
-	t.Run("sorts a tenant with a custom schema by app and a tenant without one by service_name", func(t *testing.T) {
-		cfg := makeCfg()
+	newLimits := func(t *testing.T) TenantOverrides {
+		t.Helper()
 		var defaults validation.Limits
 		defaults.RegisterFlags(flag.NewFlagSet("test", flag.PanicOnError))
 		overrides, err := validation.NewOverrides(defaults, limitsByTenant{
 			"schema-tenant": {SortSchema: validation.SortSchema{"label:app"}},
 		})
 		require.NoError(t, err)
+		return overrides
+	}
 
-		b, err := NewBuilder(cfg, nil, NewBuilderMetrics(), log.NewNopLogger(), overrides)
-		require.NoError(t, err)
-		for _, name := range []string{"zoo", "alpha", "middle"} {
-			for i := range 4 {
-				ts := now.Add(time.Duration(i) * time.Second)
-				require.NoError(t, b.Append("schema-tenant", logproto.Stream{
-					Labels:  fmt.Sprintf(`{app=%q}`, name),
-					Entries: []push.Entry{{Timestamp: ts, Line: name}},
-				}, ts))
-				require.NoError(t, b.Append("default-tenant", logproto.Stream{
-					Labels:  fmt.Sprintf(`{service_name=%q}`, name),
-					Entries: []push.Entry{{Timestamp: ts, Line: name}},
-				}, ts))
-			}
-		}
-		obj2, closer2, err := b.FlushAndSort(t.Context())
-		require.NoError(t, err)
-		defer closer2.Close()
-
-		requireStreamsLayout(t, obj2, "schema-tenant", streams.NewLayout(streams.DefaultShardLayout(), []string{"label:app"}))
-		requireStreamsLayout(t, obj2, "default-tenant", streams.NewLayout(streams.DefaultShardLayout(), []string{"label:service_name"}))
-		require.Equal(t, expectedLabelOrder(t, []string{"zoo", "alpha", "middle"}, "app", []string{"label:app"}), appOrder(t, obj2, "schema-tenant"))
-		timestampsDescWithinGroups(t, obj2, "schema-tenant")
-
-		// default-tenant has no per-tenant override, so Overrides.SortSchemaLabels
-		// returns the limits default (label:service_name).
-		streamToSvc := make(map[int64]string)
-		for _, sec := range obj2.Sections().Filter(func(s *dataobj.Section) bool {
-			return streams.CheckSection(s) && s.Tenant == "default-tenant"
-		}) {
+	// labelOrder returns the values of label name in the order that the logs
+	// sections of obj list them.
+	labelOrder := func(t *testing.T, obj *dataobj.Object, name string) []string {
+		t.Helper()
+		streamToValue := make(map[int64]string)
+		for _, sec := range obj.Sections().Filter(streams.CheckSection) {
 			streamSec, err := streams.Open(t.Context(), sec)
 			require.NoError(t, err)
 			for res := range streams.IterSection(t.Context(), streamSec) {
 				val, err := res.Value()
 				require.NoError(t, err)
-				streamToSvc[val.ID] = val.Labels.Get("service_name")
+				streamToValue[val.ID] = val.Labels.Get(name)
 			}
 		}
 		seen := make(map[string]bool)
-		var svcOrder []string
-		for _, sec := range obj2.Sections().Filter(func(s *dataobj.Section) bool {
-			return logs.CheckSection(s) && s.Tenant == "default-tenant"
-		}) {
+		var order []string
+		for _, sec := range obj.Sections().Filter(logs.CheckSection) {
 			for res := range iterLogsSection(t, sec) {
 				val, err := res.Value()
 				require.NoError(t, err)
-				svc := streamToSvc[val.StreamID]
-				if !seen[svc] {
-					seen[svc] = true
-					svcOrder = append(svcOrder, svc)
+				value := streamToValue[val.StreamID]
+				if !seen[value] {
+					seen[value] = true
+					order = append(order, value)
 				}
 			}
 		}
-		require.Equal(t, expectedLabelOrder(t, []string{"alpha", "middle", "zoo"}, "service_name", []string{"label:service_name"}), svcOrder)
+		return order
+	}
+
+	buildWithLimits := func(t *testing.T, tenant, labelName string) *dataobj.Object {
+		t.Helper()
+		b, err := NewBuilder(tenant, makeCfg(), nil, NewBuilderMetrics(), log.NewNopLogger(), newLimits(t))
+		require.NoError(t, err)
+		for _, name := range []string{"zoo", "alpha", "middle"} {
+			for i := range 4 {
+				ts := now.Add(time.Duration(i) * time.Second)
+				require.NoError(t, b.Append(logproto.Stream{
+					Labels:  fmt.Sprintf(`{%s=%q}`, labelName, name),
+					Entries: []push.Entry{{Timestamp: ts, Line: name}},
+				}, ts))
+			}
+		}
+		obj, closer, err := b.FlushAndSort(t.Context())
+		require.NoError(t, err)
+		t.Cleanup(func() { closer.Close() })
+		return obj
+	}
+
+	t.Run("sorts a tenant with a custom schema by app", func(t *testing.T) {
+		obj := buildWithLimits(t, "schema-tenant", "app")
+
+		requireStreamsLayout(t, obj, "schema-tenant", streams.NewLayout(streams.DefaultShardLayout(), []string{"label:app"}))
+		require.Equal(t, expectedLabelOrder(t, []string{"zoo", "alpha", "middle"}, "app", []string{"label:app"}), appOrder(t, obj, "schema-tenant"))
+		timestampsDescWithinGroups(t, obj, "schema-tenant")
+	})
+
+	t.Run("sorts a tenant without a custom schema by service_name", func(t *testing.T) {
+		obj := buildWithLimits(t, "default-tenant", "service_name")
+
+		// default-tenant has no per-tenant override, so Overrides.SortSchemaLabels
+		// returns the limits default (label:service_name).
+		requireStreamsLayout(t, obj, "default-tenant", streams.NewLayout(streams.DefaultShardLayout(), []string{"label:service_name"}))
+		require.Equal(t, expectedLabelOrder(t, []string{"alpha", "middle", "zoo"}, "service_name", []string{"label:service_name"}), labelOrder(t, obj, "service_name"))
 	})
 
 	t.Run("records the layout of the tenant in the streams section", func(t *testing.T) {
@@ -767,15 +1241,59 @@ func testFlushAndSortSchema(t *testing.T) {
 		}
 	})
 
+	t.Run("AppendRecord writes logs sections in schema order", func(t *testing.T) {
+		b, err := NewBuilder(testTenant, makeCfg(), nil, NewBuilderMetrics(), log.NewNopLogger(), oneShardOverrides{"t1": {"label:app"}})
+		require.NoError(t, err)
+
+		for _, app := range []string{"zoo", "alpha", "middle"} {
+			ls := labels.FromStrings("app", app)
+			for i := range 2 {
+				ts := now.Add(time.Duration(i) * time.Second)
+				require.NoError(t, b.AppendRecord(ls, logs.Record{Timestamp: ts, Line: fmt.Appendf(nil, "%s-%d", app, i)}, ts))
+			}
+		}
+
+		obj, closer, err := b.flushWithoutLayout()
+		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, closer.Close()) })
+		require.Equal(t, []string{"alpha-1", "alpha-0", "middle-1", "middle-0", "zoo-1", "zoo-0"}, recordLines(t, obj, "t1"))
+	})
+
+	t.Run("orders streams with the same schema key by stream hash", func(t *testing.T) {
+		b, err := NewBuilder(testTenant, makeCfg(), nil, NewBuilderMetrics(), log.NewNopLogger(), oneShardOverrides{"t1": {"label:app"}})
+		require.NoError(t, err)
+
+		streamLabels := make([]labels.Labels, 0, 8)
+		for i := range 8 {
+			streamLabels = append(streamLabels, labels.FromStrings("app", "same", "id", strconv.Itoa(i)))
+		}
+		slices.SortFunc(streamLabels, func(a, b labels.Labels) int {
+			return cmp.Compare(labels.StableHash(b), labels.StableHash(a))
+		})
+		for _, ls := range streamLabels {
+			require.NoError(t, b.AppendRecord(ls, logs.Record{Timestamp: now, Line: []byte(ls.Get("id"))}, now))
+		}
+
+		want := make([]string, 0, len(streamLabels))
+		for _, ls := range slices.Backward(streamLabels) {
+			want = append(want, ls.Get("id"))
+		}
+
+		obj, closer, err := b.flushWithoutLayout()
+		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, closer.Close()) })
+		require.Equal(t, want, recordLines(t, obj, "t1"))
+	})
+
 	t.Run("orders streams by every label of a compound schema in order", func(t *testing.T) {
 		cfg := makeCfg()
-		overrides := tenantOverrides{"t1": {"label:namespace", "label:app"}}
-		b, err := NewBuilder(cfg, nil, NewBuilderMetrics(), log.NewNopLogger(), overrides)
+		overrides := tenantOverrides{testTenant: {"label:namespace", "label:app"}}
+		b, err := NewBuilder(testTenant, cfg, nil, NewBuilderMetrics(), log.NewNopLogger(), overrides)
 		require.NoError(t, err)
 
 		type entry struct{ ns, app string }
 		for _, e := range []entry{{"ns-b", "app-z"}, {"ns-a", "app-z"}, {"ns-a", "app-a"}, {"ns-b", "app-a"}} {
-			require.NoError(t, b.Append("t1", logproto.Stream{
+			require.NoError(t, b.Append(logproto.Stream{
 				Labels:  fmt.Sprintf(`{namespace=%q,app=%q}`, e.ns, e.app),
 				Entries: []push.Entry{{Timestamp: now, Line: e.ns + "/" + e.app}},
 			}, now))
@@ -828,9 +1346,9 @@ func testFlushAndSortSchema(t *testing.T) {
 		overrides := tenantOverrides{"t1": {"label:app"}}
 		schemaLabels := []string{"label:app"}
 
-		b, err := NewBuilder(cfg, nil, NewBuilderMetrics(), log.NewNopLogger(), overrides)
+		b, err := NewBuilder(testTenant, cfg, nil, NewBuilderMetrics(), log.NewNopLogger(), overrides)
 		require.NoError(t, err)
-		sortBuilder, err := NewBuilder(cfg, nil, NewBuilderMetrics(), log.NewNopLogger(), overrides)
+		sortBuilder, err := NewBuilder(testTenant, cfg, nil, NewBuilderMetrics(), log.NewNopLogger(), overrides)
 		require.NoError(t, err)
 
 		streamsToAppend := []struct {
@@ -858,7 +1376,7 @@ func testFlushAndSortSchema(t *testing.T) {
 				})
 			}
 			for _, builder := range []*Builder{b, sortBuilder} {
-				require.NoError(t, builder.Append("t1", logproto.Stream{
+				require.NoError(t, builder.Append(logproto.Stream{
 					Labels:  fmt.Sprintf(`{app=%q,instance=%q}`, stream.app, stream.instance),
 					Entries: entries,
 				}, now))
@@ -1140,9 +1658,9 @@ func (s *failingReadStore) Remove(h scratch.Handle) error {
 
 func TestBuilder_FlushReturnsNoCloserOnError(t *testing.T) {
 	store := &failingReadStore{inner: scratch.NewMemory()}
-	builder, err := NewBuilder(testBuilderConfig, store, NewBuilderMetrics(), log.NewNopLogger(), nil)
+	builder, err := NewBuilder(testTenant, testBuilderConfig, store, NewBuilderMetrics(), log.NewNopLogger(), NoTenantOverrides{})
 	require.NoError(t, err)
-	require.NoError(t, builder.Append("tenant", logproto.Stream{
+	require.NoError(t, builder.Append(logproto.Stream{
 		Labels:  `{cluster="test",app="foo"}`,
 		Entries: []push.Entry{{Timestamp: time.Unix(10, 0).UTC(), Line: "hello"}},
 	}, time.Now()))
@@ -1178,9 +1696,9 @@ func TestBuilder_FlushResetsBuilder(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			builder, err := NewBuilder(testBuilderConfig, tt.store, NewBuilderMetrics(), log.NewNopLogger(), nil)
+			builder, err := NewBuilder(testTenant, testBuilderConfig, tt.store, NewBuilderMetrics(), log.NewNopLogger(), NoTenantOverrides{})
 			require.NoError(t, err)
-			require.NoError(t, builder.Append("tenant", stream, time.Now()))
+			require.NoError(t, builder.Append(stream, time.Now()))
 
 			_, closer, err := builder.flushWithoutLayout()
 			if tt.wantErr != "" {
@@ -1197,16 +1715,29 @@ func TestBuilder_FlushResetsBuilder(t *testing.T) {
 	}
 }
 
-// mutableOverrides gives every tenant the same sort schema, which a test can
-// change between appends.
+// mutableOverrides gives every tenant the same sort schema and shard layout.
+// A test can change them between appends.
+//
+// A nil shardLayout means the default shard layout. The field is a pointer
+// because the zero ShardLayout has one bucket, not the default count.
 type mutableOverrides struct {
-	schema []string
-	calls  int
+	schema      []string
+	shardLayout *streams.ShardLayout
+	schemaCalls int
+	shardCalls  int
 }
 
 func (o *mutableOverrides) SortSchemaLabels(string) []string {
-	o.calls++
+	o.schemaCalls++
 	return o.schema
+}
+
+func (o *mutableOverrides) DataObjShardLayout(string) streams.ShardLayout {
+	o.shardCalls++
+	if o.shardLayout == nil {
+		return streams.DefaultShardLayout()
+	}
+	return *o.shardLayout
 }
 
 func testFlushAndSortLayoutPerObject(t *testing.T) {
@@ -1214,7 +1745,7 @@ func testFlushAndSortLayoutPerObject(t *testing.T) {
 	appendStreams := func(t *testing.T, b *Builder, overrides *mutableOverrides, changeTo []string) {
 		t.Helper()
 		for i := range 4 {
-			require.NoError(t, b.Append("t1", logproto.Stream{
+			require.NoError(t, b.Append(logproto.Stream{
 				Labels:  fmt.Sprintf(`{app="app-%d",cluster="c-%d"}`, i, 3-i),
 				Entries: []push.Entry{{Timestamp: now, Line: "line"}},
 			}, now))
@@ -1230,16 +1761,16 @@ func testFlushAndSortLayoutPerObject(t *testing.T) {
 
 	t.Run("keeps the sort schema of the open object when the overrides change, and applies the change to the next object", func(t *testing.T) {
 		overrides := &mutableOverrides{schema: []string{"label:app"}}
-		b, err := NewBuilder(testBuilderConfig, nil, NewBuilderMetrics(), log.NewNopLogger(), overrides)
+		b, err := NewBuilder(testTenant, testBuilderConfig, nil, NewBuilderMetrics(), log.NewNopLogger(), overrides)
 		require.NoError(t, err)
 
 		appendStreams(t, b, overrides, []string{"label:cluster"})
-		require.Equal(t, 1, overrides.calls, "the builder must read the overrides once per tenant per object")
+		require.Equal(t, 1, overrides.schemaCalls, "the builder must read the overrides once per object")
 		first, firstCloser, err := b.FlushAndSort(t.Context())
 		require.NoError(t, err)
 		t.Cleanup(func() { require.NoError(t, firstCloser.Close()) })
 		requireSchema(t, first, []string{"label:app"})
-		require.Equal(t, 1, overrides.calls, "the sort must not read the overrides")
+		require.Equal(t, 1, overrides.schemaCalls, "the sort must not read the overrides")
 
 		appendStreams(t, b, overrides, []string{"label:cluster"})
 		second, secondCloser, err := b.FlushAndSort(t.Context())
@@ -1250,7 +1781,7 @@ func testFlushAndSortLayoutPerObject(t *testing.T) {
 
 	t.Run("sorts with the layout of the build when the overrides change before the flush", func(t *testing.T) {
 		overrides := &mutableOverrides{schema: []string{"label:app"}}
-		b, err := NewBuilder(testBuilderConfig, nil, NewBuilderMetrics(), log.NewNopLogger(), overrides)
+		b, err := NewBuilder(testTenant, testBuilderConfig, nil, NewBuilderMetrics(), log.NewNopLogger(), overrides)
 		require.NoError(t, err)
 
 		appendStreams(t, b, overrides, nil)
@@ -1261,6 +1792,64 @@ func testFlushAndSortLayoutPerObject(t *testing.T) {
 		requireSchema(t, obj, []string{"label:app"})
 	})
 
+	t.Run("keeps the shard layout of the open object when the overrides change, and applies the change to the next object", func(t *testing.T) {
+		first, second := streams.MustShardLayoutFromBuckets(8), streams.MustShardLayoutFromBuckets(16)
+		overrides := &mutableOverrides{schema: []string{"label:app"}, shardLayout: &first}
+		b, err := NewBuilder(testTenant, testBuilderConfig, nil, NewBuilderMetrics(), log.NewNopLogger(), overrides)
+		require.NoError(t, err)
+
+		for i := range 4 {
+			require.NoError(t, b.Append(logproto.Stream{
+				Labels:  fmt.Sprintf(`{app="app-%d"}`, i),
+				Entries: []push.Entry{{Timestamp: now, Line: "line"}},
+			}, now))
+			if i == 1 {
+				overrides.shardLayout = &second
+			}
+		}
+		require.Equal(t, 1, overrides.shardCalls, "the builder must read the shard layout once per object")
+		firstObj, firstCloser, err := b.FlushAndSort(t.Context())
+		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, firstCloser.Close()) })
+		requireStreamsLayout(t, firstObj, "t1", streams.NewLayout(first, []string{"label:app"}))
+		require.Equal(t, 1, overrides.shardCalls, "the sort must not read the shard layout")
+
+		require.NoError(t, b.Append(logproto.Stream{
+			Labels:  `{app="app-0"}`,
+			Entries: []push.Entry{{Timestamp: now, Line: "line"}},
+		}, now))
+		secondObj, secondCloser, err := b.FlushAndSort(t.Context())
+		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, secondCloser.Close()) })
+		requireStreamsLayout(t, secondObj, "t1", streams.NewLayout(second, []string{"label:app"}))
+	})
+
+	t.Run("applies a schema change to a stream that continues across the flush", func(t *testing.T) {
+		oneShard := streams.MustShardLayoutFromBuckets(1)
+		overrides := &mutableOverrides{schema: []string{"label:app"}, shardLayout: &oneShard}
+		b, err := NewBuilder(testTenant, testBuilderConfig, nil, NewBuilderMetrics(), log.NewNopLogger(), overrides)
+		require.NoError(t, err)
+
+		x := labels.FromStrings("app", "a", "cluster", "z")
+		y := labels.FromStrings("app", "m", "cluster", "m")
+		appendLine := func(ls labels.Labels, ts time.Time, line string) {
+			require.NoError(t, b.AppendRecord(ls, logs.Record{Timestamp: ts, Line: []byte(line)}, ts))
+		}
+
+		appendLine(x, now, "first-object")
+		_, firstCloser, err := b.flushWithoutLayout()
+		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, firstCloser.Close()) })
+
+		overrides.schema = []string{"label:cluster"}
+		appendLine(x, now, "x-0")
+		appendLine(y, now, "y")
+		appendLine(x, now.Add(time.Second), "x-1")
+		obj, closer, err := b.flushWithoutLayout()
+		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, closer.Close()) })
+		require.Equal(t, []string{"y", "x-1", "x-0"}, recordLines(t, obj, "t1"))
+	})
 }
 
 func testFlushAndSortErrors(t *testing.T) {
@@ -1270,7 +1859,7 @@ func testFlushAndSortErrors(t *testing.T) {
 	}
 
 	t.Run("returns ErrBuilderEmpty when nothing was appended", func(t *testing.T) {
-		b, err := NewBuilder(testBuilderConfig, nil, NewBuilderMetrics(), log.NewNopLogger(), nil)
+		b, err := NewBuilder(testTenant, testBuilderConfig, nil, NewBuilderMetrics(), log.NewNopLogger(), NoTenantOverrides{})
 		require.NoError(t, err)
 
 		obj, closer, err := b.FlushAndSort(t.Context())
@@ -1281,9 +1870,9 @@ func testFlushAndSortErrors(t *testing.T) {
 
 	t.Run("returns nothing, counts the failure, and resets the builder when the sort fails", func(t *testing.T) {
 		metrics := NewBuilderMetrics()
-		b, err := NewBuilder(testBuilderConfig, nil, metrics, log.NewNopLogger(), tenantOverrides{"tenant": {"label:app"}})
+		b, err := NewBuilder(testTenant, testBuilderConfig, nil, metrics, log.NewNopLogger(), tenantOverrides{testTenant: {"label:app"}})
 		require.NoError(t, err)
-		require.NoError(t, b.Append("tenant", stream, time.Now()))
+		require.NoError(t, b.Append(stream, time.Now()))
 
 		ctx, cancel := context.WithCancel(t.Context())
 		cancel()
@@ -1293,16 +1882,17 @@ func testFlushAndSortErrors(t *testing.T) {
 		require.Nil(t, closer)
 		require.Equal(t, 1.0, testutil.ToFloat64(metrics.flushFailures))
 		require.Zero(t, b.GetEstimatedSize())
-		require.Empty(t, b.layouts)
+		require.Nil(t, b.streams)
+		require.Nil(t, b.logs)
 		_, _, err = b.FlushAndSort(t.Context())
 		require.ErrorIs(t, err, ErrBuilderEmpty)
 	})
 
 	t.Run("returns the sorted object and counts a release failure when releasing the built object fails", func(t *testing.T) {
 		metrics := NewBuilderMetrics()
-		b, err := NewBuilder(testBuilderConfig, &failingRemoveStore{Store: scratch.NewMemory()}, metrics, log.NewNopLogger(), nil)
+		b, err := NewBuilder(testTenant, testBuilderConfig, &failingRemoveStore{Store: scratch.NewMemory()}, metrics, log.NewNopLogger(), NoTenantOverrides{})
 		require.NoError(t, err)
-		require.NoError(t, b.Append("tenant", stream, time.Now()))
+		require.NoError(t, b.Append(stream, time.Now()))
 
 		obj, closer, err := b.FlushAndSort(t.Context())
 		require.NoError(t, err)
@@ -1314,9 +1904,9 @@ func testFlushAndSortErrors(t *testing.T) {
 
 	t.Run("returns nothing and releases the buffered sections when the build fails", func(t *testing.T) {
 		store := &failingReadStore{inner: scratch.NewMemory()}
-		b, err := NewBuilder(testBuilderConfig, store, NewBuilderMetrics(), log.NewNopLogger(), nil)
+		b, err := NewBuilder(testTenant, testBuilderConfig, store, NewBuilderMetrics(), log.NewNopLogger(), NoTenantOverrides{})
 		require.NoError(t, err)
-		require.NoError(t, b.Append("tenant", stream, time.Now()))
+		require.NoError(t, b.Append(stream, time.Now()))
 
 		obj, closer, err := b.FlushAndSort(t.Context())
 		require.ErrorContains(t, err, "building object")
@@ -1329,9 +1919,9 @@ func testFlushAndSortErrors(t *testing.T) {
 }
 
 func TestBuilder_FlushAndSort(t *testing.T) {
-	t.Run("sorts the records of every tenant object-wide and keeps every record", testFlushAndSortOrder)
+	t.Run("sorts the records object-wide and keeps every record", testFlushAndSortOrder)
 	t.Run("keeps the shard bucket of every stream", testFlushAndSortShardBuckets)
-	t.Run("orders streams by the sort schema of each tenant", testFlushAndSortSchema)
+	t.Run("orders streams by the sort schema of the tenant", testFlushAndSortSchema)
 	t.Run("reads the layout once per object", testFlushAndSortLayoutPerObject)
 	t.Run("returns errors and leaves the builder empty on failure", testFlushAndSortErrors)
 }
@@ -1367,49 +1957,237 @@ func requireStreamsLayout(t *testing.T, obj *dataobj.Object, tenant string, want
 
 func TestBuilder_FlushRecordsLayout(t *testing.T) {
 	now := time.Date(2025, time.September, 17, 0, 0, 0, 0, time.UTC)
-	newFilledBuilder := func(t *testing.T) *Builder {
+	layouts := tenantLayouts{
+		"t1": streams.NewLayout(streams.MustShardLayoutFromBuckets(8), []string{"label:app"}),
+		"t2": streams.NewLayout(streams.MustShardLayoutFromBuckets(16), []string{"label:cluster"}),
+	}
+	newFilledBuilder := func(t *testing.T, tenant string) *Builder {
 		t.Helper()
-		b, err := NewBuilder(testBuilderConfig, nil, NewBuilderMetrics(), log.NewNopLogger(), tenantOverrides{"t1": {"label:app"}, "t2": {"label:cluster"}})
+		b, err := NewBuilder(tenant, testBuilderConfig, nil, NewBuilderMetrics(), log.NewNopLogger(), layouts)
 		require.NoError(t, err)
-		for _, tenant := range []string{"t1", "t2"} {
-			require.NoError(t, b.Append(tenant, logproto.Stream{
-				Labels:  `{app="a",cluster="c"}`,
-				Entries: []push.Entry{{Timestamp: now, Line: "line"}},
-			}, now))
-		}
+		require.NoError(t, b.Append(logproto.Stream{
+			Labels:  `{app="a",cluster="c"}`,
+			Entries: []push.Entry{{Timestamp: now, Line: "line"}},
+		}, now))
 		return b
 	}
 
-	t.Run("flushWithoutLayout records no layout in any streams section", func(t *testing.T) {
-		obj, closer, err := newFilledBuilder(t).flushWithoutLayout()
+	for tenant, layout := range layouts {
+		t.Run("tenant "+tenant, func(t *testing.T) {
+			t.Run("flushWithoutLayout records no layout in the streams section", func(t *testing.T) {
+				obj, closer, err := newFilledBuilder(t, tenant).flushWithoutLayout()
+				require.NoError(t, err)
+				t.Cleanup(func() { require.NoError(t, closer.Close()) })
+
+				require.Equal(t, 1, obj.Sections().Count(streams.CheckSection))
+				for _, sec := range obj.Sections().Filter(streams.CheckSection) {
+					opened, err := streams.Open(t.Context(), sec)
+					require.NoError(t, err)
+					_, ok, err := opened.Layout()
+					require.NoError(t, err)
+					require.False(t, ok)
+				}
+			})
+
+			t.Run("Flush records the shard layout and the schema labels of the tenant", func(t *testing.T) {
+				obj, closer, err := newFilledBuilder(t, tenant).Flush()
+				require.NoError(t, err)
+				t.Cleanup(func() { require.NoError(t, closer.Close()) })
+
+				requireStreamsLayout(t, obj, tenant, layout)
+			})
+
+			t.Run("FlushAndSort records the shard layout and the schema labels of the tenant", func(t *testing.T) {
+				obj, closer, err := newFilledBuilder(t, tenant).FlushAndSort(t.Context())
+				require.NoError(t, err)
+				t.Cleanup(func() { require.NoError(t, closer.Close()) })
+
+				requireStreamsLayout(t, obj, tenant, layout)
+			})
+		})
+	}
+
+	t.Run("Flush keeps the rows in stream ID order when the streams arrive in the sort key order of a non-default shard layout", func(t *testing.T) {
+		layout := layouts["t1"]
+		require.NotEqual(t, streams.DefaultShardLayout(), layout.ShardLayout(), "the tenant must have a non-default shard layout")
+
+		// Flush expects the caller to append streams in sort key order. This is the sort key of the
+		// layout of t1.
+		sortKey := func(streamLabels labels.Labels) streams.SortKey {
+			schemaKey, err := ComputeSchemaKey(streamLabels, layout.SchemaLabels())
+			require.NoError(t, err)
+			return layout.ShardLayout().NewSortKey(streamLabels, schemaKey)
+		}
+		var appended []labels.Labels
+		for i := range 16 {
+			appended = append(appended, labels.FromStrings("app", fmt.Sprintf("app-%d", i), "cluster", "test"))
+		}
+
+		// The builder numbers streams in append order, so the stream IDs ascend with the sort key.
+		slices.SortFunc(appended, func(a, b labels.Labels) int { return streams.CompareSortKey(sortKey(a), sortKey(b)) })
+
+		b, err := NewBuilder(testTenant, testBuilderConfig, nil, NewBuilderMetrics(), log.NewNopLogger(), layouts)
+		require.NoError(t, err)
+		for _, streamLabels := range appended {
+			require.NoError(t, b.AppendRecord(streamLabels, logs.Record{Timestamp: now, Line: []byte("line")}, now))
+		}
+		obj, closer, err := b.Flush()
 		require.NoError(t, err)
 		t.Cleanup(func() { require.NoError(t, closer.Close()) })
 
-		require.Equal(t, 2, obj.Sections().Count(streams.CheckSection))
-		for _, sec := range obj.Sections().Filter(streams.CheckSection) {
-			opened, err := streams.Open(t.Context(), sec)
-			require.NoError(t, err)
-			_, ok, err := opened.Layout()
-			require.NoError(t, err)
-			require.False(t, ok)
+		// Flush orders the rows by the stream key of each record, which starts with the shard bucket.
+		// A bucket from another layout moves rows out of the append order, and so out of the stream
+		// ID order.
+		var streamIDs []int64
+		for _, sec := range obj.Sections().Filter(logs.CheckSection) {
+			for res := range iterLogsSection(t, sec) {
+				record, err := res.Value()
+				require.NoError(t, err)
+				streamIDs = append(streamIDs, record.StreamID)
+			}
 		}
+		require.Len(t, streamIDs, len(appended))
+		require.True(t, slices.IsSorted(streamIDs), "rows must follow stream ID order: %v", streamIDs)
 	})
+}
 
-	t.Run("Flush records the layout of each tenant", func(t *testing.T) {
+func TestBuilder_SectionOrder(t *testing.T) {
+	now := time.Date(2025, time.September, 17, 0, 0, 0, 0, time.UTC)
+
+	// fill appends enough records of one stream to b to fill several logs
+	// sections.
+	fill := func(t *testing.T, b *Builder) {
+		t.Helper()
+
+		streamLabels := labels.FromStrings("app", "a", "cluster", "c")
+		for i := range 2000 {
+			line := fmt.Sprintf("line %d %s", i, strings.Repeat("x", 64))
+			require.NoError(t, b.AppendRecord(streamLabels, logs.Record{Timestamp: now.Add(time.Duration(i) * time.Second), Line: []byte(line)}, now))
+		}
+	}
+
+	newFilledBuilder := func(t *testing.T) *Builder {
+		t.Helper()
+		b, err := NewBuilder(testTenant, testBuilderConfig, nil, NewBuilderMetrics(), log.NewNopLogger(), NoTenantOverrides{})
+		require.NoError(t, err)
+		fill(t, b)
+		return b
+	}
+
+	// sectionTag is the kind and tenant of a section, for comparing orders.
+	type sectionTag struct{ kind, tenant string }
+
+	// requireSectionOrder checks that obj lists the streams section first,
+	// then the logs sections.
+	requireSectionOrder := func(t *testing.T, obj *dataobj.Object) {
+		t.Helper()
+
+		count := obj.Sections().Count(logs.CheckSection)
+		require.Greater(t, count, 1, "the object must have several logs sections")
+		want := []sectionTag{{"streams", testTenant}}
+		for range count {
+			want = append(want, sectionTag{"logs", testTenant})
+		}
+
+		var got []sectionTag
+		for _, sec := range obj.Sections() {
+			got = append(got, sectionTag{sec.Type.Kind, sec.Tenant})
+		}
+		require.Equal(t, want, got)
+	}
+
+	// requireCachedPrefixEndsAfterStreamsMetadata checks that the metadata
+	// cache stores only the header, the file metadata, and the streams
+	// metadata. This is true only when the streams metadata comes before all
+	// logs metadata.
+	requireCachedPrefixEndsAfterStreamsMetadata := func(t *testing.T, obj *dataobj.Object) {
+		t.Helper()
+
+		rc, err := obj.Reader(t.Context())
+		require.NoError(t, err)
+		raw, err := io.ReadAll(rc)
+		require.NoError(t, err)
+		require.NoError(t, rc.Close())
+
+		bucket := objstore.NewInMemBucket()
+		require.NoError(t, bucket.Upload(t.Context(), "obj", bytes.NewReader(raw)))
+
+		cache := &recordingMetadataCache{}
+		opened, err := dataobj.FromBucket(t.Context(), bucket, "obj", 0, dataobj.WithMetadataCache(cache))
+		require.NoError(t, err)
+
+		var streamsMetadataSize int64
+		for _, sec := range opened.Sections().Filter(streams.CheckSection) {
+			streamsMetadataSize += sec.Reader.MetadataSize()
+		}
+
+		// The header is the magic and a 32-bit size. The size covers the
+		// version and the file metadata that follow the header.
+		fileMetadataEnd := 8 + int64(binary.LittleEndian.Uint32(raw[4:8]))
+		require.Equal(t, fileMetadataEnd+streamsMetadataSize, int64(len(cache.region)))
+	}
+
+	t.Run("Flush puts the streams section before the logs sections appended earlier", func(t *testing.T) {
 		obj, closer, err := newFilledBuilder(t).Flush()
 		require.NoError(t, err)
 		t.Cleanup(func() { require.NoError(t, closer.Close()) })
 
-		requireStreamsLayout(t, obj, "t1", streams.NewLayout(streams.DefaultShardLayout(), []string{"label:app"}))
-		requireStreamsLayout(t, obj, "t2", streams.NewLayout(streams.DefaultShardLayout(), []string{"label:cluster"}))
+		requireSectionOrder(t, obj)
+		requireCachedPrefixEndsAfterStreamsMetadata(t, obj)
 	})
 
-	t.Run("FlushAndSort records the layout of each tenant", func(t *testing.T) {
+	t.Run("FlushAndSort puts the streams section before the logs sections", func(t *testing.T) {
 		obj, closer, err := newFilledBuilder(t).FlushAndSort(t.Context())
 		require.NoError(t, err)
 		t.Cleanup(func() { require.NoError(t, closer.Close()) })
 
-		requireStreamsLayout(t, obj, "t1", streams.NewLayout(streams.DefaultShardLayout(), []string{"label:app"}))
-		requireStreamsLayout(t, obj, "t2", streams.NewLayout(streams.DefaultShardLayout(), []string{"label:cluster"}))
+		requireSectionOrder(t, obj)
+		requireCachedPrefixEndsAfterStreamsMetadata(t, obj)
 	})
+
+	t.Run("Flush on a reused builder still puts the streams section first", func(t *testing.T) {
+		b := newFilledBuilder(t)
+		_, closer, err := b.Flush()
+		require.NoError(t, err)
+		require.NoError(t, closer.Close())
+
+		fill(t, b)
+		obj, closer, err := b.Flush()
+		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, closer.Close()) })
+
+		requireSectionOrder(t, obj)
+		requireCachedPrefixEndsAfterStreamsMetadata(t, obj)
+	})
+}
+
+// recordingMetadataCache stores no entries. It records the last metadata
+// region that it loaded.
+type recordingMetadataCache struct {
+	region []byte
+}
+
+func (c *recordingMetadataCache) GetOrLoadMetadataRegion(ctx context.Context, _ string, load func(context.Context) ([]byte, error)) ([]byte, error) {
+	region, err := load(ctx)
+	if err != nil {
+		return nil, err
+	}
+	c.region = region
+	return region, nil
+}
+
+func (c *recordingMetadataCache) MaxItemBytes() int64 { return 64 << 20 }
+
+// tenantLayouts maps tenant IDs to their layout. A tenant that is not in the map has the default
+// shard layout and no schema labels.
+type tenantLayouts map[string]streams.Layout
+
+func (m tenantLayouts) SortSchemaLabels(tenant string) []string { return m[tenant].SchemaLabels() }
+
+func (m tenantLayouts) DataObjShardLayout(tenant string) streams.ShardLayout {
+	layout, ok := m[tenant]
+	if !ok {
+		return streams.DefaultShardLayout()
+	}
+	return layout.ShardLayout()
 }

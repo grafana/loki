@@ -28,11 +28,17 @@ import (
 // the multipart upload request. For more information about multipart uploads, see [Multipart Upload Overview]
 // in the Amazon S3 User Guide.
 //
-// After you initiate a multipart upload and upload one or more parts, to stop
-// being charged for storing the uploaded parts, you must either complete or abort
-// the multipart upload. Amazon S3 frees up the space used to store the parts and
-// stops charging you for storing them only after you either complete or abort a
-// multipart upload.
+//   - After you initiate a multipart upload and upload one or more parts, to stop
+//     being charged for storing the uploaded parts, you must either complete or abort
+//     the multipart upload. Amazon S3 frees up the space used to store the parts and
+//     stops charging you for storing them only after you either complete or abort a
+//     multipart upload.
+//
+//   - When you initiate a multipart upload, Amazon S3 records the bucket
+//     configuration in place at that time and uses it for the rest of the upload.
+//     Changes that you make to the bucket configuration after you initiate the upload
+//     don't apply to that upload. To apply new bucket configuration to uploads in
+//     progress, use [ListMultipartUploads]to find them and [AbortMultipartUpload]to stop them. Then start the uploads again.
 //
 // If you have configured a lifecycle rule to abort incomplete multipart uploads,
 // the created multipart upload must be completed within the number of days
@@ -227,8 +233,8 @@ import (
 // [Authenticating Requests (Amazon Web Services Signature Version 4)]: https://docs.aws.amazon.com/AmazonS3/latest/API/sig-v4-authenticating-requests.html
 // [AbortMultipartUpload]: https://docs.aws.amazon.com/AmazonS3/latest/API/API_AbortMultipartUpload.html
 // [Multipart Upload Overview]: https://docs.aws.amazon.com/AmazonS3/latest/dev/mpuoverview.html
-// [Protecting data using server-side encryption with Amazon Web Services KMS]: https://docs.aws.amazon.com/AmazonS3/latest/userguide/UsingKMSEncryption.html
 // [ListMultipartUploads]: https://docs.aws.amazon.com/AmazonS3/latest/API/API_ListMultipartUploads.html
+// [Protecting data using server-side encryption with Amazon Web Services KMS]: https://docs.aws.amazon.com/AmazonS3/latest/userguide/UsingKMSEncryption.html
 // [Regional and Zonal endpoints for directory buckets in Availability Zones]: https://docs.aws.amazon.com/AmazonS3/latest/userguide/endpoint-directory-buckets-AZ.html
 //
 // [Specifying server-side encryption with KMS for new object uploads]: https://docs.aws.amazon.com/AmazonS3/latest/userguide/s3-express-specifying-kms-encryption.html
@@ -748,10 +754,13 @@ type CreateMultipartUploadInput struct {
 	// [UploadPartCopy]: https://docs.aws.amazon.com/AmazonS3/latest/API/API_UploadPartCopy.html
 	ServerSideEncryption types.ServerSideEncryption
 
-	// By default, Amazon S3 uses the STANDARD Storage Class to store newly created
-	// objects. The STANDARD storage class provides high durability and high
-	// availability. Depending on performance needs, you can specify a different
-	// Storage Class. For more information, see [Storage Classes]in the Amazon S3 User Guide.
+	// If you don't specify a storage class, Amazon S3 uses the bucket's default
+	// storage class, which is STANDARD unless you set a different default. For more
+	// information, see [Setting the default storage class for a bucket]in the Amazon S3 User Guide. A storage class that you specify
+	// on the request takes precedence over the bucket default. The STANDARD storage
+	// class provides high durability and high availability. Depending on performance
+	// needs, you can specify a different Storage Class. For more information, see [Storage Classes]in
+	// the Amazon S3 User Guide.
 	//
 	//   - Directory buckets only support EXPRESS_ONEZONE (the S3 Express One Zone
 	//   storage class) in Availability Zones and ONEZONE_IA (the S3 One
@@ -760,6 +769,7 @@ type CreateMultipartUploadInput struct {
 	//   - Amazon S3 on Outposts only uses the OUTPOSTS Storage Class.
 	//
 	// [Storage Classes]: https://docs.aws.amazon.com/AmazonS3/latest/dev/storage-class-intro.html
+	// [Setting the default storage class for a bucket]: https://docs.aws.amazon.com/AmazonS3/latest/userguide/bucket-default-storage-class.html
 	StorageClass types.StorageClass
 
 	// The tag-set for the object. The tag-set must be encoded as URL Query parameters.
@@ -869,6 +879,14 @@ type CreateMultipartUploadOutput struct {
 
 	// ID for the initiated multipart upload.
 	UploadId *string
+
+	// Version ID of the object.
+	//
+	// Returns the Version ID of the object for the initiated multipart upload, if
+	// bucket versioning is enabled.
+	//
+	// This functionality is not supported for directory buckets.
+	VersionId *string
 
 	// Metadata pertaining to the operation's result.
 	ResultMetadata middleware.Metadata

@@ -51,7 +51,7 @@ func BenchmarkCalculator_Calculate(b *testing.B) {
 	b.ReportAllocs()
 
 	for i := range b.N {
-		indexBuilder, err := indexobj.NewBuilder(benchTenant, benchCalculatorConfig, scratch.NewMemory(), indexobj.NewBuilderMetrics(nil))
+		indexBuilder, err := indexobj.NewBuilder(benchTenant, benchCalculatorConfig, scratch.NewMemory(), indexobj.NewBuilderMetrics(nil), nil, dataobj.Uncompacted)
 		require.NoError(b, err)
 
 		calc := NewCalculator(indexBuilder, NewCalculatorMetrics(nil))
@@ -93,13 +93,13 @@ func buildBenchDataobj(tb testing.TB, streamCount, entriesPerStream int) (*datao
 func buildSyntheticDataobj(tb testing.TB, logsSectionSize flagext.Bytes, streamCount, entriesPerStream int) (*dataobj.Object, func()) {
 	tb.Helper()
 
-	builder, err := logsobj.NewBuilder(logsobj.BuilderBaseConfig{
+	builder, err := logsobj.NewBuilder(benchTenant, logsobj.BuilderBaseConfig{
 		TargetPageSize:          128 * 1024,
 		TargetObjectSize:        1 << 30, // 1 GiB ceiling
 		TargetSectionSize:       logsSectionSize,
 		BufferSize:              4 << 20,
 		SectionStripeMergeLimit: 2,
-	}, scratch.NewMemory(), logsobj.NewBuilderMetrics(), log.NewNopLogger(), nil)
+	}, scratch.NewMemory(), logsobj.NewBuilderMetrics(), log.NewNopLogger(), logsobj.NoTenantOverrides{})
 	require.NoError(tb, err)
 
 	// Deterministic so iteration-to-iteration variance is only from scheduling.
@@ -148,7 +148,7 @@ func buildSyntheticDataobj(tb testing.TB, logsSectionSize flagext.Bytes, streamC
 			}
 		}
 
-		require.NoError(tb, builder.Append(benchTenant, logproto.Stream{Labels: lbls, Entries: entries}, entries[0].Timestamp))
+		require.NoError(tb, builder.Append(logproto.Stream{Labels: lbls, Entries: entries}, entries[0].Timestamp))
 	}
 
 	obj, closer, err := builder.FlushAndSort(context.Background())

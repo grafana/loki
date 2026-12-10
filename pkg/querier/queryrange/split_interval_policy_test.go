@@ -1,43 +1,46 @@
 package queryrange
 
 import (
+	"math"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/grafana/loki/v3/pkg/dataobj/metastore"
 	"github.com/grafana/loki/v3/pkg/querier/testutil"
 )
 
 func TestChunkSplitIntervalPolicy_rangeQueryInterval(t *testing.T) {
-	const query = `sum(count_over_time({app="a"}[1m]))`
-	start := time.Date(2026, 10, 9, 0, 0, 0, 0, time.UTC)
-	end := start.Add(12 * time.Hour)
 	limits := fakeLimits{splitDuration: map[string]time.Duration{"1": time.Hour, "2": 30 * time.Minute, "3": 0}}
 	policy := newChunkSplitIntervalPolicy(limits)
 
 	t.Run("returns the query split duration of the tenant", func(t *testing.T) {
-		got := policy.rangeQueryInterval([]string{"1"}, newRangeRequest(query, start, end))
+		got := policy.rangeQueryInterval([]string{"1"}, time.Minute)
 
 		require.Equal(t, time.Hour, got)
 	})
 
 	t.Run("returns the smallest positive query split duration of the tenants", func(t *testing.T) {
-		got := policy.rangeQueryInterval([]string{"1", "2", "3"}, newRangeRequest(query, start, end))
+		got := policy.rangeQueryInterval([]string{"1", "2", "3"}, time.Minute)
 
 		require.Equal(t, 30*time.Minute, got)
 	})
 
 	t.Run("returns 0 when the tenant turns splitting off", func(t *testing.T) {
-		got := policy.rangeQueryInterval([]string{"3"}, newRangeRequest(query, start, end))
+		got := policy.rangeQueryInterval([]string{"3"}, time.Minute)
 
 		require.Zero(t, got)
 	})
 
 	t.Run("widens the interval to a longer range vector", func(t *testing.T) {
-		got := policy.rangeQueryInterval([]string{"1"}, newRangeRequest(`rate({app="a"}[3h])`, start, end))
+		got := policy.rangeQueryInterval([]string{"1"}, 3*time.Hour)
 
 		require.Equal(t, 3*time.Hour, got)
+	})
+
+	t.Run("returns the query split duration without a range vector", func(t *testing.T) {
+		require.Equal(t, time.Hour, policy.rangeQueryInterval([]string{"1"}, 0))
 	})
 }
 
@@ -58,58 +61,107 @@ func TestChunkSplitIntervalPolicy_instantQueryInterval(t *testing.T) {
 	})
 }
 
-func TestDataObjSplitIntervalPolicy_alignIntervalToMetastoreWindow(t *testing.T) {
-	policy := newDataObjSplitIntervalPolicy(Config{}, fakeLimits{})
+func TestDataObjSplitIntervalPolicy_alignInterval(t *testing.T) {
+	policy := newDataObjSplitIntervalPolicy(Config{DataObjMinSplitInterval: metastore.MetastoreWindowSize}, fakeLimits{})
 
-	t.Run("raises an interval below the window to the window", func(t *testing.T) {
-		require.Equal(t, 12*time.Hour, policy.alignIntervalToMetastoreWindow(time.Hour))
-		require.Equal(t, 12*time.Hour, policy.alignIntervalToMetastoreWindow(time.Nanosecond))
-		require.Equal(t, 12*time.Hour, policy.alignIntervalToMetastoreWindow(0))
+	t.Run("raises an interval below the minimum to the minimum", func(t *testing.T) {
+		require.Equal(t, 12*time.Hour, policy.alignInterval(time.Hour))
+		require.Equal(t, 12*time.Hour, policy.alignInterval(time.Nanosecond))
+		require.Equal(t, 12*time.Hour, policy.alignInterval(0))
 	})
 
-	t.Run("keeps an interval that is already a multiple of the window", func(t *testing.T) {
-		require.Equal(t, 12*time.Hour, policy.alignIntervalToMetastoreWindow(12*time.Hour))
-		require.Equal(t, 24*time.Hour, policy.alignIntervalToMetastoreWindow(24*time.Hour))
-		require.Equal(t, 72*time.Hour, policy.alignIntervalToMetastoreWindow(72*time.Hour))
+	t.Run("keeps an interval that is already a multiple of the minimum", func(t *testing.T) {
+		require.Equal(t, 12*time.Hour, policy.alignInterval(12*time.Hour))
+		require.Equal(t, 24*time.Hour, policy.alignInterval(24*time.Hour))
+		require.Equal(t, 72*time.Hour, policy.alignInterval(72*time.Hour))
 	})
 
-	t.Run("rounds an interval above the window up to a multiple of the window", func(t *testing.T) {
-		require.Equal(t, 24*time.Hour, policy.alignIntervalToMetastoreWindow(18*time.Hour))
-		require.Equal(t, 24*time.Hour, policy.alignIntervalToMetastoreWindow(12*time.Hour+time.Nanosecond))
-		require.Equal(t, 36*time.Hour, policy.alignIntervalToMetastoreWindow(30*time.Hour))
+	t.Run("rounds an interval above the minimum up to a multiple of the minimum", func(t *testing.T) {
+		require.Equal(t, 24*time.Hour, policy.alignInterval(18*time.Hour))
+		require.Equal(t, 24*time.Hour, policy.alignInterval(12*time.Hour+time.Nanosecond))
+		require.Equal(t, 36*time.Hour, policy.alignInterval(30*time.Hour))
+	})
+
+	t.Run("raises 1h to 6h and rounds 7h up to 12h and 13h up to 18h for a minimum of 6h", func(t *testing.T) {
+		policy := newDataObjSplitIntervalPolicy(Config{DataObjMinSplitInterval: 6 * time.Hour}, fakeLimits{})
+
+		require.Equal(t, 6*time.Hour, policy.alignInterval(time.Hour))
+		require.Equal(t, 12*time.Hour, policy.alignInterval(7*time.Hour))
+		require.Equal(t, 18*time.Hour, policy.alignInterval(13*time.Hour))
+	})
+
+	t.Run("raises 12h to 24h and rounds 25h up to 48h for a minimum of 24h", func(t *testing.T) {
+		policy := newDataObjSplitIntervalPolicy(Config{DataObjMinSplitInterval: 24 * time.Hour}, fakeLimits{})
+
+		require.Equal(t, 24*time.Hour, policy.alignInterval(12*time.Hour))
+		require.Equal(t, 48*time.Hour, policy.alignInterval(25*time.Hour))
+	})
+
+	t.Run("raises 1h to 5h and rounds 11h up to 15h for a minimum of 5h that does not divide 12h", func(t *testing.T) {
+		policy := newDataObjSplitIntervalPolicy(Config{DataObjMinSplitInterval: 5 * time.Hour}, fakeLimits{})
+
+		require.Equal(t, 5*time.Hour, policy.alignInterval(time.Hour))
+		require.Equal(t, 15*time.Hour, policy.alignInterval(11*time.Hour))
+	})
+
+	t.Run("returns the minimum without overflowing when the minimum is the largest duration", func(t *testing.T) {
+		policy := newDataObjSplitIntervalPolicy(Config{DataObjMinSplitInterval: math.MaxInt64}, fakeLimits{})
+
+		require.Equal(t, time.Duration(math.MaxInt64), policy.alignInterval(time.Hour))
+	})
+
+	t.Run("rounds an interval up to a multiple of a very large minimum when the multiple fits in a duration", func(t *testing.T) {
+		policy := newDataObjSplitIntervalPolicy(Config{DataObjMinSplitInterval: 1 << 61}, fakeLimits{})
+
+		require.Equal(t, time.Duration(3<<61), policy.alignInterval(1<<62+1))
+	})
+
+	t.Run("returns the interval unchanged when the next multiple of a very large minimum does not fit in a duration", func(t *testing.T) {
+		const twoHundredYears = 200 * 365 * 24 * time.Hour
+		policy := newDataObjSplitIntervalPolicy(Config{DataObjMinSplitInterval: 1 << 62}, fakeLimits{})
+
+		require.Equal(t, twoHundredYears, policy.alignInterval(twoHundredYears))
+	})
+
+	t.Run("returns the interval unchanged when the interval is the largest duration", func(t *testing.T) {
+		require.Equal(t, time.Duration(math.MaxInt64), policy.alignInterval(math.MaxInt64))
 	})
 }
 
 func TestDataObjSplitIntervalPolicy_rangeQueryInterval(t *testing.T) {
+	cfg := Config{DataObjMinSplitInterval: metastore.MetastoreWindowSize}
 	tenants := []string{"1"}
-	insideStart, insideEnd := dataObjRoutingNow.Add(-24*time.Hour), dataObjRoutingNow.Add(-12*time.Hour)
 
 	t.Run("returns 0 when the tenant turns splitting off", func(t *testing.T) {
 		limits := newSplitTestLimits("1")
 		limits.splitDuration["1"] = 0
 
-		got := newDataObjSplitIntervalPolicy(Config{}, limits).rangeQueryInterval(tenants, newRangeRequest(streamFirstQuery, insideStart, insideEnd))
+		got := newDataObjSplitIntervalPolicy(cfg, limits).rangeQueryInterval(tenants, time.Minute)
 
 		require.Zero(t, got)
 	})
 
-	t.Run("raises an interval below the window to the window", func(t *testing.T) {
-		got := newDataObjSplitIntervalPolicy(Config{}, newSplitTestLimits("1")).rangeQueryInterval(tenants, newRangeRequest(streamFirstQuery, insideStart, insideEnd))
+	t.Run("raises an interval below the minimum to the minimum", func(t *testing.T) {
+		got := newDataObjSplitIntervalPolicy(cfg, newSplitTestLimits("1")).rangeQueryInterval(tenants, time.Minute)
 
 		require.Equal(t, 12*time.Hour, got)
 	})
 
-	t.Run("rounds an interval above the window up to a multiple of the window", func(t *testing.T) {
+	t.Run("raises the interval to the minimum without a range vector", func(t *testing.T) {
+		require.Equal(t, 12*time.Hour, newDataObjSplitIntervalPolicy(cfg, newSplitTestLimits("1")).rangeQueryInterval(tenants, 0))
+	})
+
+	t.Run("rounds an interval above the minimum up to a multiple of the minimum", func(t *testing.T) {
 		limits := newSplitTestLimits("1")
 		limits.splitDuration["1"] = 18 * time.Hour
 
-		got := newDataObjSplitIntervalPolicy(Config{}, limits).rangeQueryInterval(tenants, newRangeRequest(streamFirstQuery, insideStart, insideEnd))
+		got := newDataObjSplitIntervalPolicy(cfg, limits).rangeQueryInterval(tenants, time.Minute)
 
 		require.Equal(t, 24*time.Hour, got)
 	})
 
-	t.Run("widens to the range vector first and then rounds up to a multiple of the window", func(t *testing.T) {
-		got := newDataObjSplitIntervalPolicy(Config{}, newSplitTestLimits("1")).rangeQueryInterval(tenants, newRangeRequest(`sum(count_over_time({app="a"}[30h]))`, insideStart, insideEnd))
+	t.Run("widens to the range vector first and then rounds up to a multiple of the minimum", func(t *testing.T) {
+		got := newDataObjSplitIntervalPolicy(cfg, newSplitTestLimits("1")).rangeQueryInterval(tenants, 30*time.Hour)
 
 		require.Equal(t, 36*time.Hour, got)
 	})
@@ -120,31 +172,38 @@ func TestDataObjSplitIntervalPolicy_rangeQueryInterval(t *testing.T) {
 		limits.splitDuration["2"] = 6 * time.Hour
 		limits.splitDuration["3"] = 0
 
-		got := newDataObjSplitIntervalPolicy(Config{}, limits).rangeQueryInterval([]string{"1", "2", "3"}, newRangeRequest(streamFirstQuery, insideStart, insideEnd))
+		got := newDataObjSplitIntervalPolicy(cfg, limits).rangeQueryInterval([]string{"1", "2", "3"}, time.Minute)
 
 		require.Equal(t, 12*time.Hour, got)
+	})
+
+	t.Run("raises an interval to a configured minimum below 12 hours", func(t *testing.T) {
+		got := newDataObjSplitIntervalPolicy(Config{DataObjMinSplitInterval: 6 * time.Hour}, newSplitTestLimits("1")).rangeQueryInterval(tenants, time.Minute)
+
+		require.Equal(t, 6*time.Hour, got)
 	})
 }
 
 func TestDataObjSplitIntervalPolicy_instantQueryInterval(t *testing.T) {
+	cfg := Config{DataObjMinSplitInterval: metastore.MetastoreWindowSize}
 	tenants := []string{"1"}
 
 	t.Run("returns 0 when the tenant turns instant splitting off", func(t *testing.T) {
 		limits := newSplitTestLimits("1")
 		limits.instantMetricSplitDuration["1"] = 0
 
-		require.Zero(t, newDataObjSplitIntervalPolicy(Config{}, limits).instantQueryInterval(tenants))
+		require.Zero(t, newDataObjSplitIntervalPolicy(cfg, limits).instantQueryInterval(tenants))
 	})
 
-	t.Run("raises an interval below the window to the window", func(t *testing.T) {
-		require.Equal(t, 12*time.Hour, newDataObjSplitIntervalPolicy(Config{}, newSplitTestLimits("1")).instantQueryInterval(tenants))
+	t.Run("raises an interval below the minimum to the minimum", func(t *testing.T) {
+		require.Equal(t, 12*time.Hour, newDataObjSplitIntervalPolicy(cfg, newSplitTestLimits("1")).instantQueryInterval(tenants))
 	})
 
-	t.Run("rounds an interval above the window up to a multiple of the window", func(t *testing.T) {
+	t.Run("rounds an interval above the minimum up to a multiple of the minimum", func(t *testing.T) {
 		limits := newSplitTestLimits("1")
 		limits.instantMetricSplitDuration["1"] = 18 * time.Hour
 
-		require.Equal(t, 24*time.Hour, newDataObjSplitIntervalPolicy(Config{}, limits).instantQueryInterval(tenants))
+		require.Equal(t, 24*time.Hour, newDataObjSplitIntervalPolicy(cfg, limits).instantQueryInterval(tenants))
 	})
 
 	t.Run("rounds up the smallest positive interval of the tenants", func(t *testing.T) {
@@ -153,7 +212,11 @@ func TestDataObjSplitIntervalPolicy_instantQueryInterval(t *testing.T) {
 		limits.instantMetricSplitDuration["2"] = 6 * time.Hour
 		limits.instantMetricSplitDuration["3"] = 0
 
-		require.Equal(t, 12*time.Hour, newDataObjSplitIntervalPolicy(Config{}, limits).instantQueryInterval([]string{"1", "2", "3"}))
+		require.Equal(t, 12*time.Hour, newDataObjSplitIntervalPolicy(cfg, limits).instantQueryInterval([]string{"1", "2", "3"}))
+	})
+
+	t.Run("raises an interval to a configured minimum below 12 hours", func(t *testing.T) {
+		require.Equal(t, 6*time.Hour, newDataObjSplitIntervalPolicy(Config{DataObjMinSplitInterval: 6 * time.Hour}, newSplitTestLimits("1")).instantQueryInterval(tenants))
 	})
 }
 

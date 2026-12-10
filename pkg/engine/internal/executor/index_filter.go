@@ -4,29 +4,29 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
 
 	"github.com/apache/arrow-go/v18/arrow/memory"
 
 	"github.com/grafana/loki/v3/pkg/dataobj"
 	v2 "github.com/grafana/loki/v3/pkg/dataobj/compaction/v2"
-	"github.com/grafana/loki/v3/pkg/dataobj/index/indexobj"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/postings"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/stats"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/streams"
 	"github.com/grafana/loki/v3/pkg/engine/internal/planner/physical"
-	iter "github.com/grafana/loki/v3/pkg/iter/v2"
 )
 
 // executeIndexFilter copies the rows of the node's log objects from the
-// source index into a new index object, and emits a record that reports the
-// content-hash path of the new index.
+// source index into a new index run, and emits a result record that reports
+// the index objects of the run.
 func (c *Context) executeIndexFilter(node *physical.IndexFilter) Pipeline {
 	return newLazyPipeline(func(ctx context.Context) Pipeline {
-		artifact, err := c.doIndexFilter(ctx, node)
+		artifacts, err := c.doIndexFilter(ctx, node)
 		if err != nil {
 			return errorPipeline(ctx, err)
 		}
-		rec, err := artifact.ToRecordBatch(memory.DefaultAllocator)
+		rec, err := v2.EncodeResultArtifacts(memory.DefaultAllocator, artifacts)
 		if err != nil {
 			return errorPipeline(ctx, err)
 		}
@@ -34,60 +34,49 @@ func (c *Context) executeIndexFilter(node *physical.IndexFilter) Pipeline {
 	})
 }
 
-func (c *Context) doIndexFilter(ctx context.Context, node *physical.IndexFilter) (*v2.ResultArtifact, error) {
-	if c.bucket == nil {
+func (c *Context) doIndexFilter(ctx context.Context, node *physical.IndexFilter) ([]v2.ResultArtifact, error) {
+	if c.indexBucket == nil {
 		return nil, errors.New("no object store bucket configured")
 	}
-	if node.Tenant == "" || node.SourceIndexPath == "" {
-		return nil, fmt.Errorf("IndexFilter: malformed plan: tenant %q, source index %q", node.Tenant, node.SourceIndexPath)
+	if node.Tenant == "" || len(node.SourceIndexPaths) == 0 || slices.Contains(node.SourceIndexPaths, "") {
+		return nil, fmt.Errorf("IndexFilter: malformed plan: tenant %q, source index %q", node.Tenant, node.SourceIndexPaths)
 	}
 	if len(node.ObjectPaths) == 0 {
 		return nil, errors.New("IndexFilter: no object paths to keep")
 	}
+	source := strings.Join(node.SourceIndexPaths, ",")
 
-	keep := make(map[string]struct{}, len(node.ObjectPaths))
+	sources, traits, err := c.openFilterSources(ctx, node)
+	if err != nil {
+		return nil, err
+	}
+	out, err := c.newIndexOutput(node.Tenant, traits.layout, traits.compaction)
+	if err != nil {
+		return nil, err
+	}
+	defer out.reset()
+
+	keepSet := make(map[string]struct{}, len(node.ObjectPaths))
 	for _, path := range node.ObjectPaths {
-		keep[path] = struct{}{}
+		keepSet[path] = struct{}{}
+	}
+	keep := func(found map[string]struct{}) func(string) bool {
+		return func(path string) bool {
+			if _, ok := keepSet[path]; !ok {
+				return false
+			}
+			found[path] = struct{}{}
+			return true
+		}
 	}
 
-	source, err := dataobj.FromBucket(ctx, c.bucket, node.SourceIndexPath, 0)
-	if err != nil {
-		return nil, fmt.Errorf("opening source index %q: %w", node.SourceIndexPath, err)
+	foundPostings := make(map[string]struct{}, len(keepSet))
+	if err := c.mergePostingsInto(ctx, filterRuns(node, sources), postings.KeySpan{}, keep(foundPostings), out, nil); err != nil {
+		return nil, fmt.Errorf("filtering postings of source index %q: %w", source, err)
 	}
-
-	// A source without stats sections has no layout. The builder then gets
-	// the zero layout, and rejects any stat, so it never records that layout.
-	layout, _, err := indexobj.TenantLayout(ctx, source, node.Tenant)
-	if err != nil {
-		return nil, fmt.Errorf("reading stream layout of source index %q: %w", node.SourceIndexPath, err)
-	}
-	builder, err := indexobj.NewMergeBuilder(c.indexobjCfg, c.scratchStore, node.Tenant, layout)
-	if err != nil {
-		return nil, fmt.Errorf("creating index builder: %w", err)
-	}
-	defer builder.Reset()
-
-	foundPostings := make(map[string]struct{}, len(keep))
-	foundStats := make(map[string]struct{}, len(keep))
-	for _, sec := range source.Sections() {
-		if sec.Tenant != node.Tenant {
-			continue
-		}
-		switch {
-		case postings.CheckSection(sec):
-			err = copyRows(ctx, sec, openPostingsReader, keep, foundPostings, func(row postings.Row) string { return row.ObjectPath },
-				func(row postings.Row) error { return c.writePostingsRow(builder, node.Tenant, row) })
-		case stats.CheckSection(sec):
-			err = copyRows(ctx, sec, openStatsReader, keep, foundStats, func(row stats.Stat) string { return row.ObjectPath },
-				func(row stats.Stat) error { return builder.AppendStat(node.Tenant, row) })
-		case streams.CheckSection(sec):
-			continue
-		default:
-			return nil, fmt.Errorf("filtering source index %q: unknown section %q", node.SourceIndexPath, sec.Type)
-		}
-		if err != nil {
-			return nil, fmt.Errorf("filtering source index %q: %w", node.SourceIndexPath, err)
-		}
+	foundStats := make(map[string]struct{}, len(keepSet))
+	if err := c.mergeStatsInto(ctx, sources, keep(foundStats), out, nil); err != nil {
+		return nil, fmt.Errorf("filtering stats of source index %q: %w", source, err)
 	}
 
 	// A kept object without postings rows or without stats rows means the
@@ -95,44 +84,87 @@ func (c *Context) doIndexFilter(ctx context.Context, node *physical.IndexFilter)
 	// index that cannot find the object, or cannot plan it.
 	for _, path := range node.ObjectPaths {
 		if _, ok := foundPostings[path]; !ok {
-			return nil, fmt.Errorf("source index %q has no postings rows for object %q", node.SourceIndexPath, path)
+			return nil, fmt.Errorf("source index %q has no postings rows for object %q", source, path)
 		}
 		if _, ok := foundStats[path]; !ok {
-			return nil, fmt.Errorf("source index %q has no stats rows for object %q", node.SourceIndexPath, path)
+			return nil, fmt.Errorf("source index %q has no stats rows for object %q", source, path)
 		}
 	}
 
-	artifact, _, _, err := c.uploadIndex(ctx, node.Tenant, builder)
+	artifacts, _, err := out.finish(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("index filter output for source index %q: %w", node.SourceIndexPath, err)
+		return nil, fmt.Errorf("index filter output for source index %q: %w", source, err)
 	}
-	return artifact, nil
+	return artifacts, nil
 }
 
-// copyRows passes each row of sec whose object path is in keep to write, and
-// records that object path in found.
-func copyRows[R any](
-	ctx context.Context,
-	sec *dataobj.Section,
-	open func(context.Context, *dataobj.Section) (iter.CloseIterator[R], error),
-	keep, found map[string]struct{},
-	objectPath func(R) string,
-	write func(R) error,
-) error {
-	rows, err := open(ctx, sec)
+// filterRuns returns the runs of postings sections that the filter merges.
+// Sources in key order form one run, so the merge holds one postings section
+// reader at a time. The merge then fails if they are not in key order.
+// Otherwise each source is a run of its own, and the merge accepts any order.
+func filterRuns(node *physical.IndexFilter, sources []objectSections) [][]sourceSection {
+	if !node.SourcesInKeyOrder {
+		runs := make([][]sourceSection, len(sources))
+		for i, source := range sources {
+			runs[i] = sectionsOf(source.path, source.postings)
+		}
+		return runs
+	}
+	var run []sourceSection
+	for _, source := range sources {
+		run = append(run, sectionsOf(source.path, source.postings)...)
+	}
+	return [][]sourceSection{run}
+}
+
+// openFilterSources opens the source index objects of node and returns their
+// postings and stats sections of the tenant, and their stream layout.
+//
+// It returns an error if a source index object holds a section of the tenant
+// of another type than postings, stats or streams. It also returns an error if
+// the sources record different layouts, or if only some record one.
+//
+// If no source index object records a layout, the sources hold no stats
+// sections of the tenant, and the layout is the zero layout.
+func (c *Context) openFilterSources(ctx context.Context, node *physical.IndexFilter) ([]objectSections, sourceTraits, error) {
+	var (
+		sources    []objectSections
+		layout     sourceLayout
+		compaction sourceCompaction
+	)
+	for _, path := range node.SourceIndexPaths {
+		obj, err := dataobj.FromBucket(ctx, c.indexBucket, path, indexPrefetchBytes)
+		if err != nil {
+			return nil, sourceTraits{}, fmt.Errorf("opening source index %q: %w", path, err)
+		}
+
+		group := objectSections{path: path}
+		for _, sec := range obj.Sections() {
+			if sec.Tenant != node.Tenant {
+				continue
+			}
+			switch {
+			case postings.CheckSection(sec):
+				group.postings = append(group.postings, sec)
+			case stats.CheckSection(sec):
+				group.stats = append(group.stats, sec)
+			case streams.CheckSection(sec):
+			default:
+				return nil, sourceTraits{}, fmt.Errorf("filtering source index %q: unknown section %q", path, sec.Type)
+			}
+		}
+
+		if err := layout.add(ctx, path, obj, node.Tenant); err != nil {
+			return nil, sourceTraits{}, err
+		}
+		if err := compaction.add(path, obj); err != nil {
+			return nil, sourceTraits{}, err
+		}
+		sources = append(sources, group)
+	}
+	shared, err := layout.shared()
 	if err != nil {
-		return err
+		return nil, sourceTraits{}, err
 	}
-	for rows.Next() {
-		row := rows.At()
-		path := objectPath(row)
-		if _, ok := keep[path]; !ok {
-			continue
-		}
-		found[path] = struct{}{}
-		if err := write(row); err != nil {
-			return errors.Join(err, rows.Close())
-		}
-	}
-	return errors.Join(rows.Err(), rows.Close())
+	return sources, sourceTraits{layout: shared, compaction: compaction.shared()}, nil
 }

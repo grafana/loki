@@ -42,7 +42,9 @@ type RangeVectorIterator interface {
 func newTimestampFirstRangeVectorIterator(
 	it iter.PeekingSampleIterator,
 	expr *syntax.RangeAggregationExpr,
-	selRange, step, start, end, offset int64) (RangeVectorIterator, error) {
+	selRange, step, start, end, offset int64,
+	limits iteratorLimits,
+) (RangeVectorIterator, error) {
 	// forces at least one step.
 	if step == 0 {
 		step = 1
@@ -69,6 +71,7 @@ func newTimestampFirstRangeVectorIterator(
 			r:        expr,
 			current:  start - step, // first loop iteration will set it to start
 			offset:   offset,
+			limits:   limits,
 		}, nil
 	}
 	vectorAggregator, err := aggregator(expr)
@@ -85,6 +88,7 @@ func newTimestampFirstRangeVectorIterator(
 		agg:      vectorAggregator,
 		current:  start - step, // first loop iteration will set it to start
 		offset:   offset,
+		limits:   limits,
 	}, nil
 }
 
@@ -97,7 +101,39 @@ type batchRangeVectorIterator struct {
 	metrics                              map[string]labels.Labels
 	at                                   []promql.Sample
 	agg                                  BatchRangeVectorAggregator
+	limits                               iteratorLimits
 	err                                  error
+}
+
+// newBatchRangeVectorIterator returns an iterator of the windows of a range aggregation, without an
+// aggregator: the iterator that wraps it aggregates the window in its At or Next. The input iterator must
+// return samples in global timestamp order.
+func newBatchRangeVectorIterator(
+	it iter.PeekingSampleIterator,
+	selRange, step, start, end, offset int64,
+	limits iteratorLimits,
+) *batchRangeVectorIterator {
+	// forces at least one step.
+	if step == 0 {
+		step = 1
+	}
+	if offset != 0 {
+		start = start - offset
+		end = end - offset
+	}
+
+	return &batchRangeVectorIterator{
+		iter:     it,
+		step:     step,
+		end:      end,
+		selRange: selRange,
+		metrics:  map[string]labels.Labels{},
+		window:   map[string]*promql.Series{},
+		agg:      nil,
+		current:  start - step, // first loop iteration will set it to start
+		offset:   offset,
+		limits:   limits,
+	}
 }
 
 func (r *batchRangeVectorIterator) Next() bool {
@@ -117,7 +153,13 @@ func (r *batchRangeVectorIterator) Next() bool {
 	return r.err == nil
 }
 
+// Close releases the series the iterator reserved, so the query counter reflects what is held now,
+// and drops the samples it buffered. Calling it again releases nothing more.
 func (r *batchRangeVectorIterator) Close() error {
+	r.limits.counter.Release(len(r.metrics))
+	clear(r.metrics)
+	clear(r.window)
+	r.at = nil
 	return r.iter.Close()
 }
 
@@ -172,10 +214,16 @@ func (r *batchRangeVectorIterator) load(start, end int64) {
 		if !ok {
 			var metric labels.Labels
 			if metric, ok = r.metrics[lbs]; !ok {
+				if r.err = r.limits.validateMaxSeries(len(r.metrics) + 1); r.err != nil {
+					return
+				}
 				var err error
 				metric, err = syntax.ParseMetric(lbs)
 				if err != nil {
 					r.err = fmt.Errorf("failed to parse metric %q: %w", lbs, err)
+					return
+				}
+				if r.err = r.limits.counter.Reserve(1); r.err != nil {
 					return
 				}
 				r.metrics[lbs] = metric
@@ -199,7 +247,7 @@ func (r *batchRangeVectorIterator) At() (int64, StepResult) {
 	}
 	r.at = r.at[:0]
 	// convert ts from nano to milli seconds as the iterator work with nanoseconds
-	ts := r.current/1e+6 + r.offset/1e+6
+	ts := (r.current + r.offset) / 1e+6
 	for _, series := range r.window {
 		r.at = append(r.at, promql.Sample{
 			F:      r.agg(series.Floats, r.current),
@@ -401,28 +449,18 @@ func minOverTime(samples []promql.FPoint, _ int64) float64 {
 	return minVal
 }
 
-// stdvarOverTime calculates the variance using Welford's online algorithm.
-// See https://en.wikipedia.org/wiki/Algorithms_for_calculating_variance#Welford's_online_algorithm
+// stdvarOverTime computes the population variance of the samples with kahanVariance.
 func stdvarOverTime(samples []promql.FPoint, _ int64) float64 {
-	var aux, count, mean float64
-	for _, v := range samples {
-		count++
-		delta := v.F - mean
-		mean += delta / count
-		aux += delta * (v.F - mean)
-	}
-	return aux / count
+	var variance kahanVariance
+	variance.addPoints(samples)
+	return variance.result()
 }
 
+// stddevOverTime computes the population standard deviation of the samples with kahanVariance.
 func stddevOverTime(samples []promql.FPoint, _ int64) float64 {
-	var aux, count, mean float64
-	for _, v := range samples {
-		count++
-		delta := v.F - mean
-		mean += delta / count
-		aux += delta * (v.F - mean)
-	}
-	return math.Sqrt(aux / count)
+	var variance kahanVariance
+	variance.addPoints(samples)
+	return math.Sqrt(variance.result())
 }
 
 func quantileOverTime(q float64) BatchRangeVectorAggregator {
@@ -491,7 +529,12 @@ type streamRangeVectorIterator struct {
 	r                                    *syntax.RangeAggregationExpr
 	metrics                              map[string]labels.Labels
 	at                                   []promql.Sample
-	err                                  error
+	limits                               iteratorLimits
+	// counterReserved is the number of series held for the current step, to be released before the next step.
+	// It contributes to the query's intermediate series counter, limits.counter. That counter is shared by all
+	// iterators in the query's evaluator tree.
+	counterReserved int
+	err             error
 }
 
 func (r *streamRangeVectorIterator) Next() bool {
@@ -507,6 +550,7 @@ func (r *streamRangeVectorIterator) Next() bool {
 	rangeStart := rangeEnd - r.selRange
 	// load samples
 
+	r.releaseReserved()
 	r.windowRangeAgg = make(map[string]RangeStreamingAgg, 0)
 	r.metrics = map[string]labels.Labels{}
 	r.load(rangeStart, rangeEnd)
@@ -514,7 +558,15 @@ func (r *streamRangeVectorIterator) Next() bool {
 }
 
 func (r *streamRangeVectorIterator) Close() error {
+	r.releaseReserved()
 	return r.iter.Close()
+}
+
+// releaseReserved releases the series the iterator has reserved from the counter and forgets them, so
+// the count remains per step.
+func (r *streamRangeVectorIterator) releaseReserved() {
+	r.limits.counter.Release(r.counterReserved)
+	r.counterReserved = 0
 }
 
 func (r *streamRangeVectorIterator) Error() error {
@@ -541,6 +593,9 @@ func (r *streamRangeVectorIterator) load(start, end int64) {
 		var ok bool
 		rangeAgg, ok = r.windowRangeAgg[lbs]
 		if !ok {
+			if r.err = r.limits.validateMaxSeries(len(r.windowRangeAgg) + 1); r.err != nil {
+				return
+			}
 			var metric labels.Labels
 			if _, ok = r.metrics[lbs]; !ok {
 				var err error
@@ -549,6 +604,10 @@ func (r *streamRangeVectorIterator) load(start, end int64) {
 					r.err = fmt.Errorf("failed to parse metric %q: %w", lbs, err)
 					return
 				}
+				if r.err = r.limits.counter.Reserve(1); r.err != nil {
+					return
+				}
+				r.counterReserved++
 				r.metrics[lbs] = metric
 			}
 
@@ -571,7 +630,7 @@ func (r *streamRangeVectorIterator) At() (int64, StepResult) {
 	}
 	r.at = r.at[:0]
 	// convert ts from nano to milli seconds as the iterator work with nanoseconds
-	ts := r.current/1e+6 + r.offset/1e+6
+	ts := (r.current + r.offset) / 1e+6
 	for lbs, rangeAgg := range r.windowRangeAgg {
 		r.at = append(r.at, promql.Sample{
 			F:      rangeAgg.at(),
@@ -745,34 +804,30 @@ func (a *MinOverTime) at() float64 {
 	return a.min
 }
 
+// StdvarOverTime is the streaming counterpart of stdvarOverTime.
 type StdvarOverTime struct {
-	aux, count, mean float64
+	variance kahanVariance
 }
 
 func (a *StdvarOverTime) agg(sample promql.FPoint) {
-	a.count++
-	delta := sample.F - a.mean
-	a.mean += delta / a.count
-	a.aux += delta * (sample.F - a.mean)
+	a.variance.addValue(sample.F)
 }
 
 func (a *StdvarOverTime) at() float64 {
-	return a.aux / a.count
+	return a.variance.result()
 }
 
+// StddevOverTime is the streaming counterpart of stddevOverTime.
 type StddevOverTime struct {
-	aux, count, mean float64
+	variance kahanVariance
 }
 
 func (a *StddevOverTime) agg(sample promql.FPoint) {
-	a.count++
-	delta := sample.F - a.mean
-	a.mean += delta / a.count
-	a.aux += delta * (sample.F - a.mean)
+	a.variance.addValue(sample.F)
 }
 
 func (a *StddevOverTime) at() float64 {
-	return math.Sqrt(a.aux / a.count)
+	return math.Sqrt(a.variance.result())
 }
 
 type QuantileOverTime struct {

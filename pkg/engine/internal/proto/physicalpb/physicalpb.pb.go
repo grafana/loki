@@ -4,6 +4,7 @@
 package physicalpb
 
 import (
+	bytes "bytes"
 	fmt "fmt"
 	_ "github.com/gogo/protobuf/gogoproto"
 	proto "github.com/gogo/protobuf/proto"
@@ -177,6 +178,8 @@ type Node struct {
 	//	*Node_IndexMerge
 	//	*Node_LogMerge
 	//	*Node_IndexFilter
+	//	*Node_DeletionSweep
+	//	*Node_Retention
 	Kind isNode_Kind `protobuf_oneof:"kind"`
 }
 
@@ -228,10 +231,18 @@ type Node_LogMerge struct {
 type Node_IndexFilter struct {
 	IndexFilter *IndexFilter `protobuf:"bytes,20,opt,name=index_filter,json=indexFilter,proto3,oneof"`
 }
+type Node_DeletionSweep struct {
+	DeletionSweep *DeletionSweep `protobuf:"bytes,21,opt,name=deletion_sweep,json=deletionSweep,proto3,oneof"`
+}
+type Node_Retention struct {
+	Retention *Retention `protobuf:"bytes,22,opt,name=retention,proto3,oneof"`
+}
 
-func (*Node_IndexMerge) isNode_Kind()  {}
-func (*Node_LogMerge) isNode_Kind()    {}
-func (*Node_IndexFilter) isNode_Kind() {}
+func (*Node_IndexMerge) isNode_Kind()    {}
+func (*Node_LogMerge) isNode_Kind()      {}
+func (*Node_IndexFilter) isNode_Kind()   {}
+func (*Node_DeletionSweep) isNode_Kind() {}
+func (*Node_Retention) isNode_Kind()     {}
 
 func (m *Node) GetKind() isNode_Kind {
 	if m != nil {
@@ -268,12 +279,28 @@ func (m *Node) GetIndexFilter() *IndexFilter {
 	return nil
 }
 
+func (m *Node) GetDeletionSweep() *DeletionSweep {
+	if x, ok := m.GetKind().(*Node_DeletionSweep); ok {
+		return x.DeletionSweep
+	}
+	return nil
+}
+
+func (m *Node) GetRetention() *Retention {
+	if x, ok := m.GetKind().(*Node_Retention); ok {
+		return x.Retention
+	}
+	return nil
+}
+
 // XXX_OneofWrappers is for the internal use of the proto package.
 func (*Node) XXX_OneofWrappers() []interface{} {
 	return []interface{}{
 		(*Node_IndexMerge)(nil),
 		(*Node_LogMerge)(nil),
 		(*Node_IndexFilter)(nil),
+		(*Node_DeletionSweep)(nil),
+		(*Node_Retention)(nil),
 	}
 }
 
@@ -284,8 +311,24 @@ type IndexMerge struct {
 	// Start of the metastore ToC window this task compacts, in Unix nanoseconds.
 	// Pinned at plan time so the executor and pointer swap target the
 	// same window regardless of clock drift between planning and execution.
-	TocWindowStartUnixNanos int64            `protobuf:"varint,2,opt,name=toc_window_start_unix_nanos,json=tocWindowStartUnixNanos,proto3" json:"toc_window_start_unix_nanos,omitempty"`
-	Runs                    []*proto1.RunRef `protobuf:"bytes,3,rep,name=runs,proto3" json:"runs,omitempty"`
+	TocWindowStartUnixNanos int64 `protobuf:"varint,2,opt,name=toc_window_start_unix_nanos,json=tocWindowStartUnixNanos,proto3" json:"toc_window_start_unix_nanos,omitempty"`
+	// runs holds the runs of a merge over every posting key. A merge with a
+	// posting key bound holds its runs in bounded_runs instead.
+	Runs []*proto1.RunRef `protobuf:"bytes,3,rep,name=runs,proto3" json:"runs,omitempty"`
+	// start_posting_key and end_posting_key limit the merge to the postings
+	// rows whose posting key is in [start, end). Each holds an encoded posting
+	// key. An empty bound is open.
+	StartPostingKey []byte `protobuf:"bytes,4,opt,name=start_posting_key,json=startPostingKey,proto3" json:"start_posting_key,omitempty"`
+	EndPostingKey   []byte `protobuf:"bytes,5,opt,name=end_posting_key,json=endPostingKey,proto3" json:"end_posting_key,omitempty"`
+	// bounded_runs holds the runs of a merge with a posting key bound. A worker
+	// that does not know the bounds then finds no runs and fails the task. It
+	// does not merge every key, which would repeat the rows of the other tasks
+	// of the merge.
+	BoundedRuns []*proto1.RunRef `protobuf:"bytes,6,rep,name=bounded_runs,json=boundedRuns,proto3" json:"bounded_runs,omitempty"`
+	// stats_source_paths are the source index objects whose stats rows a merge
+	// with a posting key bound merges. A merge without bounds merges the stats
+	// rows of every source.
+	StatsSourcePaths []string `protobuf:"bytes,7,rep,name=stats_source_paths,json=statsSourcePaths,proto3" json:"stats_source_paths,omitempty"`
 }
 
 func (m *IndexMerge) Reset()      { *m = IndexMerge{} }
@@ -341,12 +384,49 @@ func (m *IndexMerge) GetRuns() []*proto1.RunRef {
 	return nil
 }
 
+func (m *IndexMerge) GetStartPostingKey() []byte {
+	if m != nil {
+		return m.StartPostingKey
+	}
+	return nil
+}
+
+func (m *IndexMerge) GetEndPostingKey() []byte {
+	if m != nil {
+		return m.EndPostingKey
+	}
+	return nil
+}
+
+func (m *IndexMerge) GetBoundedRuns() []*proto1.RunRef {
+	if m != nil {
+		return m.BoundedRuns
+	}
+	return nil
+}
+
+func (m *IndexMerge) GetStatsSourcePaths() []string {
+	if m != nil {
+		return m.StatsSourcePaths
+	}
+	return nil
+}
+
 // LogMerge represents one K-way sort-merge task over LOG sections
 // for a single tenant within one ToC window.
 type LogMerge struct {
 	Tenant                  string           `protobuf:"bytes,1,opt,name=tenant,proto3" json:"tenant,omitempty"`
 	TocWindowStartUnixNanos int64            `protobuf:"varint,2,opt,name=toc_window_start_unix_nanos,json=tocWindowStartUnixNanos,proto3" json:"toc_window_start_unix_nanos,omitempty"`
 	Runs                    []*proto1.RunRef `protobuf:"bytes,3,rep,name=runs,proto3" json:"runs,omitempty"`
+	// key_range limits the merge to the streams in the range. A missing
+	// key_range means the full key space.
+	KeyRange *proto1.KeyRange `protobuf:"bytes,5,opt,name=key_range,json=keyRange,proto3" json:"key_range,omitempty"`
+	// input_bytes is the uncompressed size of the log records in key_range
+	// across the sections of runs, from the index stats. It is 0 if the size is
+	// unknown, and then the merge does not check the size of what it reads.
+	InputBytes int64 `protobuf:"varint,6,opt,name=input_bytes,json=inputBytes,proto3" json:"input_bytes,omitempty"`
+	// The merge records output_level as the size level of each output object.
+	OutputLevel uint32 `protobuf:"varint,7,opt,name=output_level,json=outputLevel,proto3" json:"output_level,omitempty"`
 }
 
 func (m *LogMerge) Reset()      { *m = LogMerge{} }
@@ -402,13 +482,42 @@ func (m *LogMerge) GetRuns() []*proto1.RunRef {
 	return nil
 }
 
+func (m *LogMerge) GetKeyRange() *proto1.KeyRange {
+	if m != nil {
+		return m.KeyRange
+	}
+	return nil
+}
+
+func (m *LogMerge) GetInputBytes() int64 {
+	if m != nil {
+		return m.InputBytes
+	}
+	return 0
+}
+
+func (m *LogMerge) GetOutputLevel() uint32 {
+	if m != nil {
+		return m.OutputLevel
+	}
+	return 0
+}
+
 // IndexFilter copies the postings and stats rows of the listed log objects
 // from one tenant's index into a new index object. It reads only the source
-// index.
+// index, which is one index object or the index objects of one index run.
 type IndexFilter struct {
-	Tenant          string   `protobuf:"bytes,1,opt,name=tenant,proto3" json:"tenant,omitempty"`
-	SourceIndexPath string   `protobuf:"bytes,2,opt,name=source_index_path,json=sourceIndexPath,proto3" json:"source_index_path,omitempty"`
-	ObjectPaths     []string `protobuf:"bytes,3,rep,name=object_paths,json=objectPaths,proto3" json:"object_paths,omitempty"`
+	Tenant      string   `protobuf:"bytes,1,opt,name=tenant,proto3" json:"tenant,omitempty"`
+	ObjectPaths []string `protobuf:"bytes,3,rep,name=object_paths,json=objectPaths,proto3" json:"object_paths,omitempty"`
+	// source_index_paths lists the paths of every index object of the source
+	// index.
+	SourceIndexPaths []string `protobuf:"bytes,4,rep,name=source_index_paths,json=sourceIndexPaths,proto3" json:"source_index_paths,omitempty"`
+	// source_index_paths_in_key_order is true if source_index_paths lists the
+	// index objects in posting key order, with ranges that do not overlap. The
+	// worker then reads them as one sequence. A coordinator that predates the
+	// field leaves it false, and the worker merges the index objects in any
+	// order.
+	SourceIndexPathsInKeyOrder bool `protobuf:"varint,5,opt,name=source_index_paths_in_key_order,json=sourceIndexPathsInKeyOrder,proto3" json:"source_index_paths_in_key_order,omitempty"`
 }
 
 func (m *IndexFilter) Reset()      { *m = IndexFilter{} }
@@ -450,18 +559,152 @@ func (m *IndexFilter) GetTenant() string {
 	return ""
 }
 
-func (m *IndexFilter) GetSourceIndexPath() string {
-	if m != nil {
-		return m.SourceIndexPath
-	}
-	return ""
-}
-
 func (m *IndexFilter) GetObjectPaths() []string {
 	if m != nil {
 		return m.ObjectPaths
 	}
 	return nil
+}
+
+func (m *IndexFilter) GetSourceIndexPaths() []string {
+	if m != nil {
+		return m.SourceIndexPaths
+	}
+	return nil
+}
+
+func (m *IndexFilter) GetSourceIndexPathsInKeyOrder() bool {
+	if m != nil {
+		return m.SourceIndexPathsInKeyOrder
+	}
+	return false
+}
+
+// DeletionSweep finds the objects of one tenant that no ToC can reach, and
+// acts on the deletion candidates.
+type DeletionSweep struct {
+	Tenant string `protobuf:"bytes,1,opt,name=tenant,proto3" json:"tenant,omitempty"`
+	// delete makes the sweep delete its deletion candidates. If it is false,
+	// the sweep only logs them. A planner that does not know the field sends
+	// false, so an older planner gets a dry run. An older worker ignores the
+	// field and does a dry run.
+	Delete bool `protobuf:"varint,2,opt,name=delete,proto3" json:"delete,omitempty"`
+}
+
+func (m *DeletionSweep) Reset()      { *m = DeletionSweep{} }
+func (*DeletionSweep) ProtoMessage() {}
+func (*DeletionSweep) Descriptor() ([]byte, []int) {
+	return fileDescriptor_d1fdbb44b95b211f, []int{7}
+}
+func (m *DeletionSweep) XXX_Unmarshal(b []byte) error {
+	return m.Unmarshal(b)
+}
+func (m *DeletionSweep) XXX_Marshal(b []byte, deterministic bool) ([]byte, error) {
+	if deterministic {
+		return xxx_messageInfo_DeletionSweep.Marshal(b, m, deterministic)
+	} else {
+		b = b[:cap(b)]
+		n, err := m.MarshalToSizedBuffer(b)
+		if err != nil {
+			return nil, err
+		}
+		return b[:n], nil
+	}
+}
+func (m *DeletionSweep) XXX_Merge(src proto.Message) {
+	xxx_messageInfo_DeletionSweep.Merge(m, src)
+}
+func (m *DeletionSweep) XXX_Size() int {
+	return m.Size()
+}
+func (m *DeletionSweep) XXX_DiscardUnknown() {
+	xxx_messageInfo_DeletionSweep.DiscardUnknown(m)
+}
+
+var xxx_messageInfo_DeletionSweep proto.InternalMessageInfo
+
+func (m *DeletionSweep) GetTenant() string {
+	if m != nil {
+		return m.Tenant
+	}
+	return ""
+}
+
+func (m *DeletionSweep) GetDelete() bool {
+	if m != nil {
+		return m.Delete
+	}
+	return false
+}
+
+// Retention finds the ToCs of one tenant whose windows hold no data that the
+// tenant retains, and deletes them if delete is true. A worker that does not
+// know this node fails the task.
+type Retention struct {
+	// tenant is the tenant whose ToCs the task deletes. It must not be empty.
+	Tenant string `protobuf:"bytes,1,opt,name=tenant,proto3" json:"tenant,omitempty"`
+	// cutoff_unix_nanos is the start of the time range that the tenant
+	// retains, in Unix nanoseconds. The task deletes the ToC of a window only
+	// if the window ends at or before the cutoff. 0 means no cutoff, and the
+	// worker rejects the task.
+	CutoffUnixNanos int64 `protobuf:"varint,2,opt,name=cutoff_unix_nanos,json=cutoffUnixNanos,proto3" json:"cutoff_unix_nanos,omitempty"`
+	// delete makes the task delete the expired ToCs. If it is false, the task
+	// only logs a summary of them. The default is false, so a task without the
+	// field does a dry run.
+	Delete bool `protobuf:"varint,3,opt,name=delete,proto3" json:"delete,omitempty"`
+}
+
+func (m *Retention) Reset()      { *m = Retention{} }
+func (*Retention) ProtoMessage() {}
+func (*Retention) Descriptor() ([]byte, []int) {
+	return fileDescriptor_d1fdbb44b95b211f, []int{8}
+}
+func (m *Retention) XXX_Unmarshal(b []byte) error {
+	return m.Unmarshal(b)
+}
+func (m *Retention) XXX_Marshal(b []byte, deterministic bool) ([]byte, error) {
+	if deterministic {
+		return xxx_messageInfo_Retention.Marshal(b, m, deterministic)
+	} else {
+		b = b[:cap(b)]
+		n, err := m.MarshalToSizedBuffer(b)
+		if err != nil {
+			return nil, err
+		}
+		return b[:n], nil
+	}
+}
+func (m *Retention) XXX_Merge(src proto.Message) {
+	xxx_messageInfo_Retention.Merge(m, src)
+}
+func (m *Retention) XXX_Size() int {
+	return m.Size()
+}
+func (m *Retention) XXX_DiscardUnknown() {
+	xxx_messageInfo_Retention.DiscardUnknown(m)
+}
+
+var xxx_messageInfo_Retention proto.InternalMessageInfo
+
+func (m *Retention) GetTenant() string {
+	if m != nil {
+		return m.Tenant
+	}
+	return ""
+}
+
+func (m *Retention) GetCutoffUnixNanos() int64 {
+	if m != nil {
+		return m.CutoffUnixNanos
+	}
+	return 0
+}
+
+func (m *Retention) GetDelete() bool {
+	if m != nil {
+		return m.Delete
+	}
+	return false
 }
 
 func init() {
@@ -472,6 +715,8 @@ func init() {
 	proto.RegisterType((*IndexMerge)(nil), "loki.physical.IndexMerge")
 	proto.RegisterType((*LogMerge)(nil), "loki.physical.LogMerge")
 	proto.RegisterType((*IndexFilter)(nil), "loki.physical.IndexFilter")
+	proto.RegisterType((*DeletionSweep)(nil), "loki.physical.DeletionSweep")
+	proto.RegisterType((*Retention)(nil), "loki.physical.Retention")
 }
 
 func init() {
@@ -479,55 +724,73 @@ func init() {
 }
 
 var fileDescriptor_d1fdbb44b95b211f = []byte{
-	// 762 bytes of a gzipped FileDescriptorProto
-	0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0xff, 0xc4, 0x94, 0x41, 0x6f, 0xe3, 0x44,
-	0x14, 0xc7, 0xed, 0xc4, 0x8e, 0x9c, 0xf1, 0x46, 0x9b, 0x7a, 0x0b, 0x0d, 0x45, 0xf2, 0xee, 0xe6,
-	0xb4, 0x0b, 0xc2, 0x56, 0x53, 0xc1, 0xa9, 0xa2, 0x52, 0x54, 0xaa, 0xb6, 0x2a, 0x55, 0x35, 0xa8,
-	0x42, 0xe2, 0x62, 0x26, 0xf6, 0x74, 0x3c, 0x8d, 0x33, 0x63, 0x8d, 0xc7, 0x69, 0xe1, 0x02, 0x17,
-	0xee, 0x9c, 0xf8, 0x0c, 0xf0, 0x4d, 0x7a, 0xec, 0xb1, 0xe2, 0x50, 0xd1, 0xf4, 0xc2, 0xb1, 0x1f,
-	0x01, 0x79, 0xc6, 0x21, 0x6d, 0xd5, 0x02, 0xe2, 0xb2, 0x97, 0xc8, 0xf3, 0xe6, 0xf7, 0x7f, 0xff,
-	0x37, 0x6f, 0xde, 0x04, 0x7c, 0x9a, 0x8f, 0x49, 0x88, 0x19, 0xa1, 0x0c, 0x87, 0x94, 0x49, 0x2c,
-	0x18, 0xca, 0xc2, 0x5c, 0x70, 0xc9, 0xc3, 0x3c, 0xfd, 0xae, 0xa0, 0x31, 0xca, 0xf2, 0xd1, 0x9d,
-	0xcf, 0x40, 0xed, 0x79, 0x9d, 0x8c, 0x8f, 0x69, 0x30, 0x0f, 0xaf, 0x2e, 0x13, 0x4e, 0xb8, 0x56,
-	0x55, 0x5f, 0x1a, 0x5a, 0x1d, 0x54, 0xb9, 0x13, 0x24, 0x11, 0x1f, 0x9d, 0x84, 0x31, 0x9f, 0xe4,
-	0x28, 0x96, 0x94, 0xb3, 0x70, 0x3a, 0xa8, 0x1d, 0x16, 0xb1, 0xe9, 0xa0, 0xd6, 0xbc, 0x7d, 0xba,
-	0x9e, 0x32, 0xa3, 0x89, 0xfa, 0xd1, 0x68, 0xff, 0x5b, 0x60, 0x1d, 0x66, 0x88, 0x79, 0x6f, 0x81,
-	0xcd, 0x78, 0x82, 0x8b, 0x9e, 0xf9, 0xaa, 0xf9, 0xc6, 0x1d, 0xbc, 0x08, 0xee, 0xd5, 0x16, 0x1c,
-	0xf0, 0x04, 0x43, 0x4d, 0x78, 0x9f, 0x00, 0x1b, 0x27, 0x04, 0x17, 0xbd, 0x86, 0x42, 0x57, 0x1e,
-	0xa0, 0x55, 0xba, 0x2f, 0x12, 0x82, 0xa1, 0xa6, 0xfa, 0x02, 0x38, 0xf3, 0x90, 0xb7, 0x0e, 0x5a,
-	0x39, 0x12, 0x98, 0xc9, 0x9e, 0xf9, 0xca, 0x7c, 0xe3, 0x0e, 0xde, 0x7b, 0xc4, 0x66, 0x77, 0x6b,
-	0x68, 0x9d, 0x5f, 0xbd, 0x34, 0x60, 0x8d, 0x7a, 0x6b, 0xc0, 0x8e, 0x53, 0x9a, 0x25, 0xbd, 0xc6,
-	0xbf, 0x6b, 0x34, 0xd9, 0xff, 0x01, 0xb4, 0x74, 0xd8, 0x2b, 0x81, 0x3d, 0x45, 0x59, 0x89, 0x6b,
-	0xc3, 0x95, 0x40, 0x9d, 0x5d, 0x65, 0x98, 0xae, 0x05, 0x87, 0x55, 0x0f, 0x8e, 0xf6, 0x77, 0xb7,
-	0x86, 0xdb, 0x95, 0xfc, 0xf7, 0xab, 0x97, 0x9f, 0x13, 0x2a, 0xd3, 0x72, 0x14, 0xc4, 0x7c, 0x12,
-	0x12, 0x81, 0x8e, 0x11, 0x43, 0x61, 0x45, 0x87, 0xd3, 0xf5, 0xf0, 0x9f, 0xbb, 0x1a, 0x54, 0x79,
-	0xa0, 0x76, 0xeb, 0xff, 0xd6, 0x04, 0x56, 0x55, 0x81, 0xf7, 0x31, 0x68, 0xd0, 0xe4, 0xbf, 0x9c,
-	0xb6, 0x41, 0x13, 0x6f, 0x03, 0xb8, 0x94, 0x25, 0xf8, 0x2c, 0x9a, 0x60, 0x41, 0x70, 0x6f, 0x49,
-	0xa9, 0x3e, 0x78, 0xa0, 0xda, 0xad, 0x88, 0x2f, 0x2b, 0x60, 0xc7, 0x80, 0x80, 0xfe, 0xbd, 0xf2,
-	0x3e, 0x03, 0xed, 0x8c, 0x93, 0x5a, 0xeb, 0xd5, 0xc7, 0xbd, 0xaf, 0xdd, 0xe7, 0x64, 0xae, 0x74,
-	0xb2, 0xfa, 0xdb, 0xdb, 0x04, 0xcf, 0xb4, 0xeb, 0x31, 0xcd, 0x24, 0x16, 0xbd, 0x65, 0x25, 0x5d,
-	0x7d, 0xcc, 0x76, 0x5b, 0x11, 0x3b, 0x06, 0x74, 0xe9, 0x62, 0x39, 0x6c, 0x01, 0x6b, 0x4c, 0x59,
-	0xb2, 0x67, 0x39, 0x8d, 0xee, 0xd2, 0x9e, 0xe5, 0xbc, 0xe8, 0x2e, 0xc3, 0xe7, 0x88, 0x10, 0x81,
-	0x09, 0x92, 0x38, 0x12, 0x88, 0x11, 0x0c, 0xbb, 0x8b, 0xc0, 0x14, 0xc7, 0x92, 0x0b, 0x68, 0x15,
-	0x31, 0x62, 0xb0, 0xa5, 0x5d, 0xa1, 0x9d, 0xd1, 0x09, 0x95, 0x10, 0xe4, 0x82, 0x9f, 0x60, 0x35,
-	0xce, 0xb0, 0x13, 0xf3, 0xac, 0x9c, 0xb0, 0x48, 0x4d, 0xb8, 0x84, 0x4e, 0xc5, 0x47, 0x05, 0x96,
-	0xd0, 0x96, 0x3c, 0x8f, 0xc6, 0xd0, 0xcd, 0x91, 0x40, 0x59, 0x86, 0x33, 0xfa, 0x3d, 0x86, 0xd6,
-	0x09, 0xa7, 0x0c, 0xda, 0xea, 0xf4, 0xb0, 0x93, 0x73, 0x75, 0x43, 0x45, 0xa4, 0x3c, 0x9c, 0x11,
-	0x92, 0x71, 0x4a, 0x19, 0x81, 0x76, 0x8c, 0xe2, 0x14, 0x43, 0xb7, 0xe0, 0x42, 0x46, 0x7c, 0x54,
-	0x39, 0xf5, 0x7f, 0x32, 0x01, 0x58, 0x34, 0xd5, 0x7b, 0x1f, 0xb4, 0x24, 0x66, 0xa8, 0x9e, 0xd1,
-	0x36, 0xac, 0x57, 0xde, 0x06, 0xf8, 0x50, 0xf2, 0x38, 0x3a, 0xa5, 0x2c, 0xe1, 0xa7, 0x51, 0x21,
-	0x91, 0x90, 0x51, 0xc9, 0xe8, 0x59, 0xc4, 0x10, 0xe3, 0x85, 0x1a, 0xce, 0x26, 0x5c, 0x91, 0x3c,
-	0xfe, 0x5a, 0x11, 0x5f, 0x55, 0xc0, 0x11, 0xa3, 0x67, 0x07, 0xd5, 0xb6, 0xf7, 0x1a, 0x58, 0xa2,
-	0x64, 0x45, 0xaf, 0xa9, 0xde, 0x4c, 0x47, 0xbf, 0xbe, 0x00, 0x96, 0x0c, 0xe2, 0x63, 0xa8, 0xb6,
-	0xfa, 0xbf, 0x98, 0xc0, 0x99, 0x5f, 0xd0, 0x3b, 0xab, 0x62, 0xcf, 0x72, 0xac, 0xae, 0x5d, 0x37,
-	0xa8, 0x88, 0x53, 0x3c, 0x41, 0x7d, 0x09, 0xdc, 0x3b, 0xb7, 0xff, 0x64, 0x69, 0x1f, 0x81, 0xa5,
-	0x82, 0x97, 0x22, 0xc6, 0x91, 0x1e, 0xa7, 0x1c, 0xc9, 0x54, 0x15, 0xd4, 0x86, 0xcf, 0xf5, 0x86,
-	0xca, 0x72, 0x88, 0x64, 0xea, 0xbd, 0x06, 0xcf, 0x74, 0xf7, 0x15, 0xa5, 0x0b, 0x6a, 0x43, 0x57,
-	0xc7, 0x2a, 0xa2, 0x18, 0x96, 0x17, 0xd7, 0xbe, 0x71, 0x79, 0xed, 0x1b, 0xb7, 0xd7, 0xbe, 0xf9,
-	0xe3, 0xcc, 0x37, 0x7f, 0x9d, 0xf9, 0xe6, 0xf9, 0xcc, 0x37, 0x2f, 0x66, 0xbe, 0xf9, 0xc7, 0xcc,
-	0x37, 0xff, 0x9c, 0xf9, 0xc6, 0xed, 0xcc, 0x37, 0x7f, 0xbe, 0xf1, 0x8d, 0x8b, 0x1b, 0xdf, 0xb8,
-	0xbc, 0xf1, 0x8d, 0x6f, 0x36, 0xff, 0xd7, 0xfb, 0x5d, 0xfc, 0x35, 0x8f, 0x5a, 0x2a, 0xb2, 0xfe,
-	0xd7, 0x00, 0x52, 0xf1, 0x3a, 0x0e, 0xd4, 0x05, 0x00, 0x00,
+	// 1047 bytes of a gzipped FileDescriptorProto
+	0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0xff, 0xc4, 0x96, 0xcf, 0x6f, 0x1b, 0x45,
+	0x14, 0xc7, 0xbd, 0xf6, 0xda, 0x5d, 0xcf, 0xc6, 0x24, 0xd9, 0xa6, 0xc9, 0x12, 0xd0, 0x26, 0xf5,
+	0x01, 0xa5, 0xa5, 0xd8, 0xd4, 0x11, 0x88, 0x43, 0x45, 0xa4, 0x90, 0x56, 0xf9, 0x45, 0x89, 0x26,
+	0xaa, 0x90, 0xb8, 0x2c, 0xe3, 0xdd, 0x97, 0xf5, 0xc4, 0xeb, 0x99, 0xd5, 0xee, 0xac, 0x13, 0x73,
+	0x81, 0x23, 0x47, 0xfe, 0x0c, 0xc4, 0x7f, 0xc0, 0x7f, 0xd0, 0x63, 0x0e, 0x1c, 0x2a, 0x0e, 0x15,
+	0x71, 0x2e, 0x1c, 0xfb, 0x27, 0xa0, 0x99, 0xd9, 0xd4, 0xf9, 0x09, 0x88, 0x0b, 0x97, 0x68, 0xe7,
+	0xfb, 0x3e, 0xef, 0xbd, 0x99, 0x37, 0xef, 0x4d, 0x8c, 0x3e, 0x49, 0xfa, 0x51, 0x1b, 0x58, 0x44,
+	0x19, 0xb4, 0x29, 0x13, 0x90, 0x32, 0x12, 0xb7, 0x93, 0x94, 0x0b, 0xde, 0x4e, 0x7a, 0xa3, 0x8c,
+	0x06, 0x24, 0x4e, 0xba, 0x17, 0x3e, 0x5b, 0xca, 0xe6, 0x34, 0x62, 0xde, 0xa7, 0xad, 0x73, 0x79,
+	0x71, 0x2e, 0xe2, 0x11, 0xd7, 0x5e, 0xf2, 0x4b, 0x43, 0x8b, 0x1d, 0x19, 0x3b, 0x24, 0x82, 0xf0,
+	0xee, 0x61, 0x3b, 0xe0, 0x83, 0x84, 0x04, 0x82, 0x72, 0xd6, 0x1e, 0x76, 0x8a, 0x0c, 0x13, 0x6d,
+	0xd8, 0x29, 0x7c, 0x1e, 0xdc, 0xbe, 0x9f, 0x3c, 0xa6, 0xa1, 0xfa, 0xa3, 0xd1, 0xe6, 0xb7, 0xc8,
+	0xdc, 0x8b, 0x09, 0x73, 0x1e, 0xa0, 0x2a, 0xe3, 0x21, 0x64, 0xae, 0xb1, 0x5c, 0x59, 0xb1, 0x3b,
+	0x77, 0x5b, 0x97, 0xf6, 0xd6, 0x7a, 0xce, 0x43, 0xc0, 0x9a, 0x70, 0x3e, 0x42, 0x55, 0x08, 0x23,
+	0xc8, 0xdc, 0xb2, 0x42, 0x17, 0xae, 0xa0, 0x32, 0xdc, 0xd3, 0x30, 0x02, 0xac, 0xa9, 0x66, 0x8a,
+	0xac, 0x73, 0xc9, 0x59, 0x45, 0xb5, 0x84, 0xa4, 0xc0, 0x84, 0x6b, 0x2c, 0x1b, 0x2b, 0x76, 0xe7,
+	0xde, 0x0d, 0x69, 0xb6, 0x36, 0xd6, 0xcd, 0x97, 0xaf, 0x97, 0x4a, 0xb8, 0x40, 0x9d, 0xc7, 0xa8,
+	0x1a, 0xf4, 0x68, 0x1c, 0xba, 0xe5, 0x7f, 0xf6, 0xd1, 0x64, 0xf3, 0x7b, 0x54, 0xd3, 0xb2, 0x93,
+	0xa3, 0xea, 0x90, 0xc4, 0x39, 0x14, 0x09, 0x17, 0x5a, 0xea, 0xec, 0x2a, 0xc2, 0xf0, 0x71, 0x6b,
+	0x4f, 0xd6, 0xe0, 0xc5, 0xee, 0xd6, 0xc6, 0xfa, 0x33, 0xe9, 0xfe, 0xfb, 0xeb, 0xa5, 0xcf, 0x23,
+	0x2a, 0x7a, 0x79, 0xb7, 0x15, 0xf0, 0x41, 0x3b, 0x4a, 0xc9, 0x01, 0x61, 0xa4, 0x2d, 0xe9, 0xf6,
+	0x70, 0xb5, 0xfd, 0xf7, 0x55, 0x6d, 0xc9, 0x38, 0x58, 0x67, 0x6b, 0xfe, 0x62, 0x22, 0x53, 0xee,
+	0xc0, 0xf9, 0x10, 0x95, 0x69, 0xf8, 0x6f, 0x4e, 0x5b, 0xa6, 0xa1, 0xf3, 0x04, 0xd9, 0x94, 0x85,
+	0x70, 0xec, 0x0f, 0x20, 0x8d, 0xc0, 0x9d, 0x55, 0x5e, 0xef, 0x5e, 0xf1, 0xda, 0x92, 0xc4, 0x97,
+	0x12, 0xd8, 0x2c, 0x61, 0x44, 0xdf, 0xae, 0x9c, 0x4f, 0x51, 0x3d, 0xe6, 0x51, 0xe1, 0xeb, 0x14,
+	0xc7, 0xbd, 0xec, 0xbb, 0xcb, 0xa3, 0x73, 0x4f, 0x2b, 0x2e, 0xbe, 0x9d, 0x35, 0x34, 0xa5, 0xb3,
+	0x1e, 0xd0, 0x58, 0x40, 0xea, 0xce, 0x29, 0xd7, 0xc5, 0x9b, 0xd2, 0x3e, 0x53, 0xc4, 0x66, 0x09,
+	0xdb, 0x74, 0xb2, 0x74, 0x9e, 0xa2, 0x77, 0x42, 0x88, 0x41, 0xb6, 0xa0, 0x9f, 0x1d, 0x01, 0x24,
+	0xee, 0x3d, 0x15, 0xe2, 0xfd, 0x2b, 0x21, 0x36, 0x0a, 0x68, 0x5f, 0x32, 0x9b, 0x25, 0xdc, 0x08,
+	0x2f, 0x0a, 0xce, 0x67, 0xa8, 0x9e, 0x82, 0x00, 0x26, 0x15, 0x77, 0x5e, 0x45, 0x70, 0xaf, 0x44,
+	0xc0, 0xe7, 0xf6, 0xcd, 0x12, 0x9e, 0xc0, 0xeb, 0x35, 0x64, 0xf6, 0x29, 0x0b, 0xb7, 0x4d, 0xab,
+	0x3c, 0x33, 0xbb, 0x6d, 0x5a, 0x77, 0x67, 0xe6, 0xf0, 0x34, 0x89, 0xa2, 0x14, 0x22, 0x22, 0xc0,
+	0x4f, 0x09, 0x8b, 0x00, 0xcf, 0x4c, 0x84, 0x21, 0x04, 0x82, 0xa7, 0xd8, 0xcc, 0x02, 0xc2, 0x70,
+	0x4d, 0x1f, 0x1b, 0x57, 0x63, 0x3a, 0xa0, 0x02, 0xa3, 0x24, 0xe5, 0x87, 0xa0, 0xe6, 0x09, 0x37,
+	0x02, 0x1e, 0xe7, 0x03, 0xe6, 0xab, 0x11, 0x13, 0xd8, 0x92, 0xbc, 0x9f, 0x81, 0xc0, 0x55, 0xc1,
+	0x13, 0xbf, 0x8f, 0xed, 0x84, 0xa4, 0x24, 0x8e, 0x21, 0xa6, 0xdf, 0x01, 0x36, 0x0f, 0x39, 0x65,
+	0xb8, 0xaa, 0xca, 0x8f, 0x1b, 0x09, 0x57, 0x2d, 0x92, 0xf9, 0x2a, 0x87, 0xd5, 0x25, 0x22, 0xe8,
+	0x51, 0x16, 0xe1, 0x6a, 0x40, 0x82, 0x1e, 0x60, 0x3b, 0xe3, 0xa9, 0xf0, 0x79, 0x57, 0x66, 0x6a,
+	0xfe, 0x5a, 0x46, 0x68, 0x72, 0xab, 0xce, 0x3c, 0xaa, 0x09, 0x60, 0xa4, 0x18, 0x92, 0x3a, 0x2e,
+	0x56, 0xce, 0x13, 0xf4, 0x9e, 0xe0, 0x81, 0x7f, 0x44, 0x59, 0xc8, 0x8f, 0xfc, 0x4c, 0x90, 0x54,
+	0xf8, 0x39, 0xa3, 0xc7, 0x3e, 0x23, 0x8c, 0x67, 0x6a, 0x3a, 0x2a, 0x78, 0x41, 0xf0, 0xe0, 0x6b,
+	0x45, 0xec, 0x4b, 0xe0, 0x05, 0xa3, 0xc7, 0xcf, 0xa5, 0xd9, 0xb9, 0x8f, 0xcc, 0x34, 0x67, 0x99,
+	0x5b, 0x51, 0x43, 0xdb, 0xd0, 0xe3, 0xdf, 0xc2, 0x39, 0xc3, 0x70, 0x80, 0x95, 0xc9, 0x79, 0x88,
+	0x66, 0x75, 0xd4, 0x84, 0x67, 0x82, 0xb2, 0xc8, 0xef, 0xc3, 0xc8, 0x35, 0x97, 0x8d, 0x95, 0x29,
+	0x3c, 0xad, 0x0c, 0x7b, 0x5a, 0xdf, 0x81, 0x91, 0xf3, 0x01, 0x9a, 0x06, 0x16, 0x5e, 0x22, 0xab,
+	0x8a, 0x6c, 0x00, 0x0b, 0x2f, 0x70, 0x1f, 0xa3, 0xa9, 0x2e, 0xcf, 0x59, 0x08, 0xa1, 0xaf, 0xd2,
+	0xd7, 0x6e, 0x4a, 0x6f, 0x17, 0x08, 0x96, 0xbb, 0x78, 0x84, 0x9c, 0x4c, 0x10, 0x91, 0xf9, 0x19,
+	0xcf, 0xd3, 0x00, 0xfc, 0x84, 0x88, 0x5e, 0xe6, 0xde, 0x59, 0xae, 0xac, 0xd4, 0xf1, 0x8c, 0xb2,
+	0xec, 0x2b, 0xc3, 0x9e, 0xd4, 0x9b, 0x3f, 0x96, 0x91, 0x75, 0xde, 0xd5, 0xff, 0x5f, 0xe5, 0x1e,
+	0xa1, 0x7a, 0x1f, 0x46, 0xba, 0xd1, 0x54, 0x1d, 0xec, 0xce, 0x74, 0xc1, 0xed, 0xc0, 0x08, 0x4b,
+	0x19, 0x5b, 0xfd, 0xe2, 0xcb, 0x59, 0x92, 0x63, 0x9e, 0xe4, 0xc2, 0xef, 0x8e, 0x04, 0xc8, 0x92,
+	0xc8, 0xf4, 0x48, 0x49, 0xeb, 0x52, 0x71, 0xee, 0xa3, 0x29, 0x9e, 0x0b, 0x49, 0xc4, 0x30, 0x84,
+	0xd8, 0xbd, 0xb3, 0x6c, 0xac, 0x34, 0xb0, 0xad, 0xb5, 0x5d, 0x29, 0x6d, 0x9b, 0x96, 0x39, 0x53,
+	0x2d, 0xda, 0x28, 0x0b, 0x7a, 0x30, 0x20, 0xcd, 0xdf, 0x0c, 0x64, 0x5f, 0x98, 0xd2, 0x5b, 0xab,
+	0x21, 0xa3, 0xab, 0xc6, 0x2b, 0x4a, 0x5b, 0x51, 0xa5, 0xb5, 0xb5, 0xa6, 0xaa, 0xaa, 0xee, 0x40,
+	0x57, 0x5f, 0xbf, 0x0c, 0x1a, 0x34, 0x8b, 0x3b, 0x50, 0x16, 0x95, 0x49, 0xd3, 0x5f, 0xa0, 0xa5,
+	0xeb, 0xb4, 0x4f, 0x99, 0xec, 0x0a, 0x9f, 0xa7, 0x21, 0xa4, 0xaa, 0x26, 0x16, 0x5e, 0xbc, 0xea,
+	0xba, 0xc5, 0x76, 0x60, 0xf4, 0x95, 0x24, 0xd4, 0xec, 0x56, 0xf0, 0xec, 0xb5, 0x40, 0xcd, 0x35,
+	0xd4, 0xb8, 0xf4, 0x70, 0xdc, 0x7a, 0xae, 0x79, 0x54, 0x53, 0x0f, 0x0a, 0xa8, 0x0b, 0xb5, 0x70,
+	0xb1, 0x6a, 0x46, 0xa8, 0xfe, 0xf6, 0xdd, 0xb8, 0xd5, 0xf9, 0x21, 0x9a, 0x0d, 0x72, 0xc1, 0x0f,
+	0x0e, 0xae, 0x37, 0xc6, 0xb4, 0x36, 0x4c, 0x1a, 0x62, 0x92, 0xa8, 0x72, 0x31, 0xd1, 0x7a, 0x7e,
+	0x72, 0xea, 0x95, 0x5e, 0x9d, 0x7a, 0xa5, 0x37, 0xa7, 0x9e, 0xf1, 0xc3, 0xd8, 0x33, 0x7e, 0x1e,
+	0x7b, 0xc6, 0xcb, 0xb1, 0x67, 0x9c, 0x8c, 0x3d, 0xe3, 0x8f, 0xb1, 0x67, 0xfc, 0x39, 0xf6, 0x4a,
+	0x6f, 0xc6, 0x9e, 0xf1, 0xd3, 0x99, 0x57, 0x3a, 0x39, 0xf3, 0x4a, 0xaf, 0xce, 0xbc, 0xd2, 0x37,
+	0x6b, 0xff, 0xe9, 0x3f, 0xce, 0xe4, 0xc7, 0x44, 0xb7, 0xa6, 0x94, 0xd5, 0xbf, 0x06, 0x00, 0x34,
+	0x8a, 0xfd, 0xfb, 0x86, 0x08, 0x00, 0x00,
 }
 
 func (this *Plan) Equal(that interface{}) bool {
@@ -723,6 +986,54 @@ func (this *Node_IndexFilter) Equal(that interface{}) bool {
 	}
 	return true
 }
+func (this *Node_DeletionSweep) Equal(that interface{}) bool {
+	if that == nil {
+		return this == nil
+	}
+
+	that1, ok := that.(*Node_DeletionSweep)
+	if !ok {
+		that2, ok := that.(Node_DeletionSweep)
+		if ok {
+			that1 = &that2
+		} else {
+			return false
+		}
+	}
+	if that1 == nil {
+		return this == nil
+	} else if this == nil {
+		return false
+	}
+	if !this.DeletionSweep.Equal(that1.DeletionSweep) {
+		return false
+	}
+	return true
+}
+func (this *Node_Retention) Equal(that interface{}) bool {
+	if that == nil {
+		return this == nil
+	}
+
+	that1, ok := that.(*Node_Retention)
+	if !ok {
+		that2, ok := that.(Node_Retention)
+		if ok {
+			that1 = &that2
+		} else {
+			return false
+		}
+	}
+	if that1 == nil {
+		return this == nil
+	} else if this == nil {
+		return false
+	}
+	if !this.Retention.Equal(that1.Retention) {
+		return false
+	}
+	return true
+}
 func (this *IndexMerge) Equal(that interface{}) bool {
 	if that == nil {
 		return this == nil
@@ -753,6 +1064,28 @@ func (this *IndexMerge) Equal(that interface{}) bool {
 	}
 	for i := range this.Runs {
 		if !this.Runs[i].Equal(that1.Runs[i]) {
+			return false
+		}
+	}
+	if !bytes.Equal(this.StartPostingKey, that1.StartPostingKey) {
+		return false
+	}
+	if !bytes.Equal(this.EndPostingKey, that1.EndPostingKey) {
+		return false
+	}
+	if len(this.BoundedRuns) != len(that1.BoundedRuns) {
+		return false
+	}
+	for i := range this.BoundedRuns {
+		if !this.BoundedRuns[i].Equal(that1.BoundedRuns[i]) {
+			return false
+		}
+	}
+	if len(this.StatsSourcePaths) != len(that1.StatsSourcePaths) {
+		return false
+	}
+	for i := range this.StatsSourcePaths {
+		if this.StatsSourcePaths[i] != that1.StatsSourcePaths[i] {
 			return false
 		}
 	}
@@ -791,6 +1124,15 @@ func (this *LogMerge) Equal(that interface{}) bool {
 			return false
 		}
 	}
+	if !this.KeyRange.Equal(that1.KeyRange) {
+		return false
+	}
+	if this.InputBytes != that1.InputBytes {
+		return false
+	}
+	if this.OutputLevel != that1.OutputLevel {
+		return false
+	}
 	return true
 }
 func (this *IndexFilter) Equal(that interface{}) bool {
@@ -815,9 +1157,6 @@ func (this *IndexFilter) Equal(that interface{}) bool {
 	if this.Tenant != that1.Tenant {
 		return false
 	}
-	if this.SourceIndexPath != that1.SourceIndexPath {
-		return false
-	}
 	if len(this.ObjectPaths) != len(that1.ObjectPaths) {
 		return false
 	}
@@ -825,6 +1164,74 @@ func (this *IndexFilter) Equal(that interface{}) bool {
 		if this.ObjectPaths[i] != that1.ObjectPaths[i] {
 			return false
 		}
+	}
+	if len(this.SourceIndexPaths) != len(that1.SourceIndexPaths) {
+		return false
+	}
+	for i := range this.SourceIndexPaths {
+		if this.SourceIndexPaths[i] != that1.SourceIndexPaths[i] {
+			return false
+		}
+	}
+	if this.SourceIndexPathsInKeyOrder != that1.SourceIndexPathsInKeyOrder {
+		return false
+	}
+	return true
+}
+func (this *DeletionSweep) Equal(that interface{}) bool {
+	if that == nil {
+		return this == nil
+	}
+
+	that1, ok := that.(*DeletionSweep)
+	if !ok {
+		that2, ok := that.(DeletionSweep)
+		if ok {
+			that1 = &that2
+		} else {
+			return false
+		}
+	}
+	if that1 == nil {
+		return this == nil
+	} else if this == nil {
+		return false
+	}
+	if this.Tenant != that1.Tenant {
+		return false
+	}
+	if this.Delete != that1.Delete {
+		return false
+	}
+	return true
+}
+func (this *Retention) Equal(that interface{}) bool {
+	if that == nil {
+		return this == nil
+	}
+
+	that1, ok := that.(*Retention)
+	if !ok {
+		that2, ok := that.(Retention)
+		if ok {
+			that1 = &that2
+		} else {
+			return false
+		}
+	}
+	if that1 == nil {
+		return this == nil
+	} else if this == nil {
+		return false
+	}
+	if this.Tenant != that1.Tenant {
+		return false
+	}
+	if this.CutoffUnixNanos != that1.CutoffUnixNanos {
+		return false
+	}
+	if this.Delete != that1.Delete {
+		return false
 	}
 	return true
 }
@@ -868,7 +1275,7 @@ func (this *Node) GoString() string {
 	if this == nil {
 		return "nil"
 	}
-	s := make([]string, 0, 8)
+	s := make([]string, 0, 10)
 	s = append(s, "&physicalpb.Node{")
 	s = append(s, "Id: "+strings.Replace(this.Id.GoString(), `&`, ``, 1)+",\n")
 	if this.Kind != nil {
@@ -901,17 +1308,39 @@ func (this *Node_IndexFilter) GoString() string {
 		`IndexFilter:` + fmt.Sprintf("%#v", this.IndexFilter) + `}`}, ", ")
 	return s
 }
+func (this *Node_DeletionSweep) GoString() string {
+	if this == nil {
+		return "nil"
+	}
+	s := strings.Join([]string{`&physicalpb.Node_DeletionSweep{` +
+		`DeletionSweep:` + fmt.Sprintf("%#v", this.DeletionSweep) + `}`}, ", ")
+	return s
+}
+func (this *Node_Retention) GoString() string {
+	if this == nil {
+		return "nil"
+	}
+	s := strings.Join([]string{`&physicalpb.Node_Retention{` +
+		`Retention:` + fmt.Sprintf("%#v", this.Retention) + `}`}, ", ")
+	return s
+}
 func (this *IndexMerge) GoString() string {
 	if this == nil {
 		return "nil"
 	}
-	s := make([]string, 0, 7)
+	s := make([]string, 0, 11)
 	s = append(s, "&physicalpb.IndexMerge{")
 	s = append(s, "Tenant: "+fmt.Sprintf("%#v", this.Tenant)+",\n")
 	s = append(s, "TocWindowStartUnixNanos: "+fmt.Sprintf("%#v", this.TocWindowStartUnixNanos)+",\n")
 	if this.Runs != nil {
 		s = append(s, "Runs: "+fmt.Sprintf("%#v", this.Runs)+",\n")
 	}
+	s = append(s, "StartPostingKey: "+fmt.Sprintf("%#v", this.StartPostingKey)+",\n")
+	s = append(s, "EndPostingKey: "+fmt.Sprintf("%#v", this.EndPostingKey)+",\n")
+	if this.BoundedRuns != nil {
+		s = append(s, "BoundedRuns: "+fmt.Sprintf("%#v", this.BoundedRuns)+",\n")
+	}
+	s = append(s, "StatsSourcePaths: "+fmt.Sprintf("%#v", this.StatsSourcePaths)+",\n")
 	s = append(s, "}")
 	return strings.Join(s, "")
 }
@@ -919,13 +1348,18 @@ func (this *LogMerge) GoString() string {
 	if this == nil {
 		return "nil"
 	}
-	s := make([]string, 0, 7)
+	s := make([]string, 0, 10)
 	s = append(s, "&physicalpb.LogMerge{")
 	s = append(s, "Tenant: "+fmt.Sprintf("%#v", this.Tenant)+",\n")
 	s = append(s, "TocWindowStartUnixNanos: "+fmt.Sprintf("%#v", this.TocWindowStartUnixNanos)+",\n")
 	if this.Runs != nil {
 		s = append(s, "Runs: "+fmt.Sprintf("%#v", this.Runs)+",\n")
 	}
+	if this.KeyRange != nil {
+		s = append(s, "KeyRange: "+fmt.Sprintf("%#v", this.KeyRange)+",\n")
+	}
+	s = append(s, "InputBytes: "+fmt.Sprintf("%#v", this.InputBytes)+",\n")
+	s = append(s, "OutputLevel: "+fmt.Sprintf("%#v", this.OutputLevel)+",\n")
 	s = append(s, "}")
 	return strings.Join(s, "")
 }
@@ -933,11 +1367,35 @@ func (this *IndexFilter) GoString() string {
 	if this == nil {
 		return "nil"
 	}
-	s := make([]string, 0, 7)
+	s := make([]string, 0, 8)
 	s = append(s, "&physicalpb.IndexFilter{")
 	s = append(s, "Tenant: "+fmt.Sprintf("%#v", this.Tenant)+",\n")
-	s = append(s, "SourceIndexPath: "+fmt.Sprintf("%#v", this.SourceIndexPath)+",\n")
 	s = append(s, "ObjectPaths: "+fmt.Sprintf("%#v", this.ObjectPaths)+",\n")
+	s = append(s, "SourceIndexPaths: "+fmt.Sprintf("%#v", this.SourceIndexPaths)+",\n")
+	s = append(s, "SourceIndexPathsInKeyOrder: "+fmt.Sprintf("%#v", this.SourceIndexPathsInKeyOrder)+",\n")
+	s = append(s, "}")
+	return strings.Join(s, "")
+}
+func (this *DeletionSweep) GoString() string {
+	if this == nil {
+		return "nil"
+	}
+	s := make([]string, 0, 6)
+	s = append(s, "&physicalpb.DeletionSweep{")
+	s = append(s, "Tenant: "+fmt.Sprintf("%#v", this.Tenant)+",\n")
+	s = append(s, "Delete: "+fmt.Sprintf("%#v", this.Delete)+",\n")
+	s = append(s, "}")
+	return strings.Join(s, "")
+}
+func (this *Retention) GoString() string {
+	if this == nil {
+		return "nil"
+	}
+	s := make([]string, 0, 7)
+	s = append(s, "&physicalpb.Retention{")
+	s = append(s, "Tenant: "+fmt.Sprintf("%#v", this.Tenant)+",\n")
+	s = append(s, "CutoffUnixNanos: "+fmt.Sprintf("%#v", this.CutoffUnixNanos)+",\n")
+	s = append(s, "Delete: "+fmt.Sprintf("%#v", this.Delete)+",\n")
 	s = append(s, "}")
 	return strings.Join(s, "")
 }
@@ -1184,6 +1642,50 @@ func (m *Node_IndexFilter) MarshalToSizedBuffer(dAtA []byte) (int, error) {
 	}
 	return len(dAtA) - i, nil
 }
+func (m *Node_DeletionSweep) MarshalTo(dAtA []byte) (int, error) {
+	return m.MarshalToSizedBuffer(dAtA[:m.Size()])
+}
+
+func (m *Node_DeletionSweep) MarshalToSizedBuffer(dAtA []byte) (int, error) {
+	i := len(dAtA)
+	if m.DeletionSweep != nil {
+		{
+			size, err := m.DeletionSweep.MarshalToSizedBuffer(dAtA[:i])
+			if err != nil {
+				return 0, err
+			}
+			i -= size
+			i = encodeVarintPhysicalpb(dAtA, i, uint64(size))
+		}
+		i--
+		dAtA[i] = 0x1
+		i--
+		dAtA[i] = 0xaa
+	}
+	return len(dAtA) - i, nil
+}
+func (m *Node_Retention) MarshalTo(dAtA []byte) (int, error) {
+	return m.MarshalToSizedBuffer(dAtA[:m.Size()])
+}
+
+func (m *Node_Retention) MarshalToSizedBuffer(dAtA []byte) (int, error) {
+	i := len(dAtA)
+	if m.Retention != nil {
+		{
+			size, err := m.Retention.MarshalToSizedBuffer(dAtA[:i])
+			if err != nil {
+				return 0, err
+			}
+			i -= size
+			i = encodeVarintPhysicalpb(dAtA, i, uint64(size))
+		}
+		i--
+		dAtA[i] = 0x1
+		i--
+		dAtA[i] = 0xb2
+	}
+	return len(dAtA) - i, nil
+}
 func (m *IndexMerge) Marshal() (dAtA []byte, err error) {
 	size := m.Size()
 	dAtA = make([]byte, size)
@@ -1204,6 +1706,43 @@ func (m *IndexMerge) MarshalToSizedBuffer(dAtA []byte) (int, error) {
 	_ = i
 	var l int
 	_ = l
+	if len(m.StatsSourcePaths) > 0 {
+		for iNdEx := len(m.StatsSourcePaths) - 1; iNdEx >= 0; iNdEx-- {
+			i -= len(m.StatsSourcePaths[iNdEx])
+			copy(dAtA[i:], m.StatsSourcePaths[iNdEx])
+			i = encodeVarintPhysicalpb(dAtA, i, uint64(len(m.StatsSourcePaths[iNdEx])))
+			i--
+			dAtA[i] = 0x3a
+		}
+	}
+	if len(m.BoundedRuns) > 0 {
+		for iNdEx := len(m.BoundedRuns) - 1; iNdEx >= 0; iNdEx-- {
+			{
+				size, err := m.BoundedRuns[iNdEx].MarshalToSizedBuffer(dAtA[:i])
+				if err != nil {
+					return 0, err
+				}
+				i -= size
+				i = encodeVarintPhysicalpb(dAtA, i, uint64(size))
+			}
+			i--
+			dAtA[i] = 0x32
+		}
+	}
+	if len(m.EndPostingKey) > 0 {
+		i -= len(m.EndPostingKey)
+		copy(dAtA[i:], m.EndPostingKey)
+		i = encodeVarintPhysicalpb(dAtA, i, uint64(len(m.EndPostingKey)))
+		i--
+		dAtA[i] = 0x2a
+	}
+	if len(m.StartPostingKey) > 0 {
+		i -= len(m.StartPostingKey)
+		copy(dAtA[i:], m.StartPostingKey)
+		i = encodeVarintPhysicalpb(dAtA, i, uint64(len(m.StartPostingKey)))
+		i--
+		dAtA[i] = 0x22
+	}
 	if len(m.Runs) > 0 {
 		for iNdEx := len(m.Runs) - 1; iNdEx >= 0; iNdEx-- {
 			{
@@ -1253,6 +1792,28 @@ func (m *LogMerge) MarshalToSizedBuffer(dAtA []byte) (int, error) {
 	_ = i
 	var l int
 	_ = l
+	if m.OutputLevel != 0 {
+		i = encodeVarintPhysicalpb(dAtA, i, uint64(m.OutputLevel))
+		i--
+		dAtA[i] = 0x38
+	}
+	if m.InputBytes != 0 {
+		i = encodeVarintPhysicalpb(dAtA, i, uint64(m.InputBytes))
+		i--
+		dAtA[i] = 0x30
+	}
+	if m.KeyRange != nil {
+		{
+			size, err := m.KeyRange.MarshalToSizedBuffer(dAtA[:i])
+			if err != nil {
+				return 0, err
+			}
+			i -= size
+			i = encodeVarintPhysicalpb(dAtA, i, uint64(size))
+		}
+		i--
+		dAtA[i] = 0x2a
+	}
 	if len(m.Runs) > 0 {
 		for iNdEx := len(m.Runs) - 1; iNdEx >= 0; iNdEx-- {
 			{
@@ -1302,6 +1863,25 @@ func (m *IndexFilter) MarshalToSizedBuffer(dAtA []byte) (int, error) {
 	_ = i
 	var l int
 	_ = l
+	if m.SourceIndexPathsInKeyOrder {
+		i--
+		if m.SourceIndexPathsInKeyOrder {
+			dAtA[i] = 1
+		} else {
+			dAtA[i] = 0
+		}
+		i--
+		dAtA[i] = 0x28
+	}
+	if len(m.SourceIndexPaths) > 0 {
+		for iNdEx := len(m.SourceIndexPaths) - 1; iNdEx >= 0; iNdEx-- {
+			i -= len(m.SourceIndexPaths[iNdEx])
+			copy(dAtA[i:], m.SourceIndexPaths[iNdEx])
+			i = encodeVarintPhysicalpb(dAtA, i, uint64(len(m.SourceIndexPaths[iNdEx])))
+			i--
+			dAtA[i] = 0x22
+		}
+	}
 	if len(m.ObjectPaths) > 0 {
 		for iNdEx := len(m.ObjectPaths) - 1; iNdEx >= 0; iNdEx-- {
 			i -= len(m.ObjectPaths[iNdEx])
@@ -1311,12 +1891,90 @@ func (m *IndexFilter) MarshalToSizedBuffer(dAtA []byte) (int, error) {
 			dAtA[i] = 0x1a
 		}
 	}
-	if len(m.SourceIndexPath) > 0 {
-		i -= len(m.SourceIndexPath)
-		copy(dAtA[i:], m.SourceIndexPath)
-		i = encodeVarintPhysicalpb(dAtA, i, uint64(len(m.SourceIndexPath)))
+	if len(m.Tenant) > 0 {
+		i -= len(m.Tenant)
+		copy(dAtA[i:], m.Tenant)
+		i = encodeVarintPhysicalpb(dAtA, i, uint64(len(m.Tenant)))
 		i--
-		dAtA[i] = 0x12
+		dAtA[i] = 0xa
+	}
+	return len(dAtA) - i, nil
+}
+
+func (m *DeletionSweep) Marshal() (dAtA []byte, err error) {
+	size := m.Size()
+	dAtA = make([]byte, size)
+	n, err := m.MarshalToSizedBuffer(dAtA[:size])
+	if err != nil {
+		return nil, err
+	}
+	return dAtA[:n], nil
+}
+
+func (m *DeletionSweep) MarshalTo(dAtA []byte) (int, error) {
+	size := m.Size()
+	return m.MarshalToSizedBuffer(dAtA[:size])
+}
+
+func (m *DeletionSweep) MarshalToSizedBuffer(dAtA []byte) (int, error) {
+	i := len(dAtA)
+	_ = i
+	var l int
+	_ = l
+	if m.Delete {
+		i--
+		if m.Delete {
+			dAtA[i] = 1
+		} else {
+			dAtA[i] = 0
+		}
+		i--
+		dAtA[i] = 0x10
+	}
+	if len(m.Tenant) > 0 {
+		i -= len(m.Tenant)
+		copy(dAtA[i:], m.Tenant)
+		i = encodeVarintPhysicalpb(dAtA, i, uint64(len(m.Tenant)))
+		i--
+		dAtA[i] = 0xa
+	}
+	return len(dAtA) - i, nil
+}
+
+func (m *Retention) Marshal() (dAtA []byte, err error) {
+	size := m.Size()
+	dAtA = make([]byte, size)
+	n, err := m.MarshalToSizedBuffer(dAtA[:size])
+	if err != nil {
+		return nil, err
+	}
+	return dAtA[:n], nil
+}
+
+func (m *Retention) MarshalTo(dAtA []byte) (int, error) {
+	size := m.Size()
+	return m.MarshalToSizedBuffer(dAtA[:size])
+}
+
+func (m *Retention) MarshalToSizedBuffer(dAtA []byte) (int, error) {
+	i := len(dAtA)
+	_ = i
+	var l int
+	_ = l
+	if m.Delete {
+		i--
+		if m.Delete {
+			dAtA[i] = 1
+		} else {
+			dAtA[i] = 0
+		}
+		i--
+		dAtA[i] = 0x18
+	}
+	if m.CutoffUnixNanos != 0 {
+		i = encodeVarintPhysicalpb(dAtA, i, uint64(m.CutoffUnixNanos))
+		i--
+		dAtA[i] = 0x10
 	}
 	if len(m.Tenant) > 0 {
 		i -= len(m.Tenant)
@@ -1434,6 +2092,30 @@ func (m *Node_IndexFilter) Size() (n int) {
 	}
 	return n
 }
+func (m *Node_DeletionSweep) Size() (n int) {
+	if m == nil {
+		return 0
+	}
+	var l int
+	_ = l
+	if m.DeletionSweep != nil {
+		l = m.DeletionSweep.Size()
+		n += 2 + l + sovPhysicalpb(uint64(l))
+	}
+	return n
+}
+func (m *Node_Retention) Size() (n int) {
+	if m == nil {
+		return 0
+	}
+	var l int
+	_ = l
+	if m.Retention != nil {
+		l = m.Retention.Size()
+		n += 2 + l + sovPhysicalpb(uint64(l))
+	}
+	return n
+}
 func (m *IndexMerge) Size() (n int) {
 	if m == nil {
 		return 0
@@ -1450,6 +2132,26 @@ func (m *IndexMerge) Size() (n int) {
 	if len(m.Runs) > 0 {
 		for _, e := range m.Runs {
 			l = e.Size()
+			n += 1 + l + sovPhysicalpb(uint64(l))
+		}
+	}
+	l = len(m.StartPostingKey)
+	if l > 0 {
+		n += 1 + l + sovPhysicalpb(uint64(l))
+	}
+	l = len(m.EndPostingKey)
+	if l > 0 {
+		n += 1 + l + sovPhysicalpb(uint64(l))
+	}
+	if len(m.BoundedRuns) > 0 {
+		for _, e := range m.BoundedRuns {
+			l = e.Size()
+			n += 1 + l + sovPhysicalpb(uint64(l))
+		}
+	}
+	if len(m.StatsSourcePaths) > 0 {
+		for _, s := range m.StatsSourcePaths {
+			l = len(s)
 			n += 1 + l + sovPhysicalpb(uint64(l))
 		}
 	}
@@ -1475,6 +2177,16 @@ func (m *LogMerge) Size() (n int) {
 			n += 1 + l + sovPhysicalpb(uint64(l))
 		}
 	}
+	if m.KeyRange != nil {
+		l = m.KeyRange.Size()
+		n += 1 + l + sovPhysicalpb(uint64(l))
+	}
+	if m.InputBytes != 0 {
+		n += 1 + sovPhysicalpb(uint64(m.InputBytes))
+	}
+	if m.OutputLevel != 0 {
+		n += 1 + sovPhysicalpb(uint64(m.OutputLevel))
+	}
 	return n
 }
 
@@ -1488,15 +2200,55 @@ func (m *IndexFilter) Size() (n int) {
 	if l > 0 {
 		n += 1 + l + sovPhysicalpb(uint64(l))
 	}
-	l = len(m.SourceIndexPath)
-	if l > 0 {
-		n += 1 + l + sovPhysicalpb(uint64(l))
-	}
 	if len(m.ObjectPaths) > 0 {
 		for _, s := range m.ObjectPaths {
 			l = len(s)
 			n += 1 + l + sovPhysicalpb(uint64(l))
 		}
+	}
+	if len(m.SourceIndexPaths) > 0 {
+		for _, s := range m.SourceIndexPaths {
+			l = len(s)
+			n += 1 + l + sovPhysicalpb(uint64(l))
+		}
+	}
+	if m.SourceIndexPathsInKeyOrder {
+		n += 2
+	}
+	return n
+}
+
+func (m *DeletionSweep) Size() (n int) {
+	if m == nil {
+		return 0
+	}
+	var l int
+	_ = l
+	l = len(m.Tenant)
+	if l > 0 {
+		n += 1 + l + sovPhysicalpb(uint64(l))
+	}
+	if m.Delete {
+		n += 2
+	}
+	return n
+}
+
+func (m *Retention) Size() (n int) {
+	if m == nil {
+		return 0
+	}
+	var l int
+	_ = l
+	l = len(m.Tenant)
+	if l > 0 {
+		n += 1 + l + sovPhysicalpb(uint64(l))
+	}
+	if m.CutoffUnixNanos != 0 {
+		n += 1 + sovPhysicalpb(uint64(m.CutoffUnixNanos))
+	}
+	if m.Delete {
+		n += 2
 	}
 	return n
 }
@@ -1590,6 +2342,26 @@ func (this *Node_IndexFilter) String() string {
 	}, "")
 	return s
 }
+func (this *Node_DeletionSweep) String() string {
+	if this == nil {
+		return "nil"
+	}
+	s := strings.Join([]string{`&Node_DeletionSweep{`,
+		`DeletionSweep:` + strings.Replace(fmt.Sprintf("%v", this.DeletionSweep), "DeletionSweep", "DeletionSweep", 1) + `,`,
+		`}`,
+	}, "")
+	return s
+}
+func (this *Node_Retention) String() string {
+	if this == nil {
+		return "nil"
+	}
+	s := strings.Join([]string{`&Node_Retention{`,
+		`Retention:` + strings.Replace(fmt.Sprintf("%v", this.Retention), "Retention", "Retention", 1) + `,`,
+		`}`,
+	}, "")
+	return s
+}
 func (this *IndexMerge) String() string {
 	if this == nil {
 		return "nil"
@@ -1599,10 +2371,19 @@ func (this *IndexMerge) String() string {
 		repeatedStringForRuns += strings.Replace(fmt.Sprintf("%v", f), "RunRef", "proto1.RunRef", 1) + ","
 	}
 	repeatedStringForRuns += "}"
+	repeatedStringForBoundedRuns := "[]*RunRef{"
+	for _, f := range this.BoundedRuns {
+		repeatedStringForBoundedRuns += strings.Replace(fmt.Sprintf("%v", f), "RunRef", "proto1.RunRef", 1) + ","
+	}
+	repeatedStringForBoundedRuns += "}"
 	s := strings.Join([]string{`&IndexMerge{`,
 		`Tenant:` + fmt.Sprintf("%v", this.Tenant) + `,`,
 		`TocWindowStartUnixNanos:` + fmt.Sprintf("%v", this.TocWindowStartUnixNanos) + `,`,
 		`Runs:` + repeatedStringForRuns + `,`,
+		`StartPostingKey:` + fmt.Sprintf("%v", this.StartPostingKey) + `,`,
+		`EndPostingKey:` + fmt.Sprintf("%v", this.EndPostingKey) + `,`,
+		`BoundedRuns:` + repeatedStringForBoundedRuns + `,`,
+		`StatsSourcePaths:` + fmt.Sprintf("%v", this.StatsSourcePaths) + `,`,
 		`}`,
 	}, "")
 	return s
@@ -1620,6 +2401,9 @@ func (this *LogMerge) String() string {
 		`Tenant:` + fmt.Sprintf("%v", this.Tenant) + `,`,
 		`TocWindowStartUnixNanos:` + fmt.Sprintf("%v", this.TocWindowStartUnixNanos) + `,`,
 		`Runs:` + repeatedStringForRuns + `,`,
+		`KeyRange:` + strings.Replace(fmt.Sprintf("%v", this.KeyRange), "KeyRange", "proto1.KeyRange", 1) + `,`,
+		`InputBytes:` + fmt.Sprintf("%v", this.InputBytes) + `,`,
+		`OutputLevel:` + fmt.Sprintf("%v", this.OutputLevel) + `,`,
 		`}`,
 	}, "")
 	return s
@@ -1630,8 +2414,32 @@ func (this *IndexFilter) String() string {
 	}
 	s := strings.Join([]string{`&IndexFilter{`,
 		`Tenant:` + fmt.Sprintf("%v", this.Tenant) + `,`,
-		`SourceIndexPath:` + fmt.Sprintf("%v", this.SourceIndexPath) + `,`,
 		`ObjectPaths:` + fmt.Sprintf("%v", this.ObjectPaths) + `,`,
+		`SourceIndexPaths:` + fmt.Sprintf("%v", this.SourceIndexPaths) + `,`,
+		`SourceIndexPathsInKeyOrder:` + fmt.Sprintf("%v", this.SourceIndexPathsInKeyOrder) + `,`,
+		`}`,
+	}, "")
+	return s
+}
+func (this *DeletionSweep) String() string {
+	if this == nil {
+		return "nil"
+	}
+	s := strings.Join([]string{`&DeletionSweep{`,
+		`Tenant:` + fmt.Sprintf("%v", this.Tenant) + `,`,
+		`Delete:` + fmt.Sprintf("%v", this.Delete) + `,`,
+		`}`,
+	}, "")
+	return s
+}
+func (this *Retention) String() string {
+	if this == nil {
+		return "nil"
+	}
+	s := strings.Join([]string{`&Retention{`,
+		`Tenant:` + fmt.Sprintf("%v", this.Tenant) + `,`,
+		`CutoffUnixNanos:` + fmt.Sprintf("%v", this.CutoffUnixNanos) + `,`,
+		`Delete:` + fmt.Sprintf("%v", this.Delete) + `,`,
 		`}`,
 	}, "")
 	return s
@@ -2137,6 +2945,76 @@ func (m *Node) Unmarshal(dAtA []byte) error {
 			}
 			m.Kind = &Node_IndexFilter{v}
 			iNdEx = postIndex
+		case 21:
+			if wireType != 2 {
+				return fmt.Errorf("proto: wrong wireType = %d for field DeletionSweep", wireType)
+			}
+			var msglen int
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowPhysicalpb
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				msglen |= int(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			if msglen < 0 {
+				return ErrInvalidLengthPhysicalpb
+			}
+			postIndex := iNdEx + msglen
+			if postIndex < 0 {
+				return ErrInvalidLengthPhysicalpb
+			}
+			if postIndex > l {
+				return io.ErrUnexpectedEOF
+			}
+			v := &DeletionSweep{}
+			if err := v.Unmarshal(dAtA[iNdEx:postIndex]); err != nil {
+				return err
+			}
+			m.Kind = &Node_DeletionSweep{v}
+			iNdEx = postIndex
+		case 22:
+			if wireType != 2 {
+				return fmt.Errorf("proto: wrong wireType = %d for field Retention", wireType)
+			}
+			var msglen int
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowPhysicalpb
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				msglen |= int(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			if msglen < 0 {
+				return ErrInvalidLengthPhysicalpb
+			}
+			postIndex := iNdEx + msglen
+			if postIndex < 0 {
+				return ErrInvalidLengthPhysicalpb
+			}
+			if postIndex > l {
+				return io.ErrUnexpectedEOF
+			}
+			v := &Retention{}
+			if err := v.Unmarshal(dAtA[iNdEx:postIndex]); err != nil {
+				return err
+			}
+			m.Kind = &Node_Retention{v}
+			iNdEx = postIndex
 		default:
 			iNdEx = preIndex
 			skippy, err := skipPhysicalpb(dAtA[iNdEx:])
@@ -2274,6 +3152,140 @@ func (m *IndexMerge) Unmarshal(dAtA []byte) error {
 			if err := m.Runs[len(m.Runs)-1].Unmarshal(dAtA[iNdEx:postIndex]); err != nil {
 				return err
 			}
+			iNdEx = postIndex
+		case 4:
+			if wireType != 2 {
+				return fmt.Errorf("proto: wrong wireType = %d for field StartPostingKey", wireType)
+			}
+			var byteLen int
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowPhysicalpb
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				byteLen |= int(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			if byteLen < 0 {
+				return ErrInvalidLengthPhysicalpb
+			}
+			postIndex := iNdEx + byteLen
+			if postIndex < 0 {
+				return ErrInvalidLengthPhysicalpb
+			}
+			if postIndex > l {
+				return io.ErrUnexpectedEOF
+			}
+			m.StartPostingKey = append(m.StartPostingKey[:0], dAtA[iNdEx:postIndex]...)
+			if m.StartPostingKey == nil {
+				m.StartPostingKey = []byte{}
+			}
+			iNdEx = postIndex
+		case 5:
+			if wireType != 2 {
+				return fmt.Errorf("proto: wrong wireType = %d for field EndPostingKey", wireType)
+			}
+			var byteLen int
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowPhysicalpb
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				byteLen |= int(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			if byteLen < 0 {
+				return ErrInvalidLengthPhysicalpb
+			}
+			postIndex := iNdEx + byteLen
+			if postIndex < 0 {
+				return ErrInvalidLengthPhysicalpb
+			}
+			if postIndex > l {
+				return io.ErrUnexpectedEOF
+			}
+			m.EndPostingKey = append(m.EndPostingKey[:0], dAtA[iNdEx:postIndex]...)
+			if m.EndPostingKey == nil {
+				m.EndPostingKey = []byte{}
+			}
+			iNdEx = postIndex
+		case 6:
+			if wireType != 2 {
+				return fmt.Errorf("proto: wrong wireType = %d for field BoundedRuns", wireType)
+			}
+			var msglen int
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowPhysicalpb
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				msglen |= int(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			if msglen < 0 {
+				return ErrInvalidLengthPhysicalpb
+			}
+			postIndex := iNdEx + msglen
+			if postIndex < 0 {
+				return ErrInvalidLengthPhysicalpb
+			}
+			if postIndex > l {
+				return io.ErrUnexpectedEOF
+			}
+			m.BoundedRuns = append(m.BoundedRuns, &proto1.RunRef{})
+			if err := m.BoundedRuns[len(m.BoundedRuns)-1].Unmarshal(dAtA[iNdEx:postIndex]); err != nil {
+				return err
+			}
+			iNdEx = postIndex
+		case 7:
+			if wireType != 2 {
+				return fmt.Errorf("proto: wrong wireType = %d for field StatsSourcePaths", wireType)
+			}
+			var stringLen uint64
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowPhysicalpb
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				stringLen |= uint64(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			intStringLen := int(stringLen)
+			if intStringLen < 0 {
+				return ErrInvalidLengthPhysicalpb
+			}
+			postIndex := iNdEx + intStringLen
+			if postIndex < 0 {
+				return ErrInvalidLengthPhysicalpb
+			}
+			if postIndex > l {
+				return io.ErrUnexpectedEOF
+			}
+			m.StatsSourcePaths = append(m.StatsSourcePaths, string(dAtA[iNdEx:postIndex]))
 			iNdEx = postIndex
 		default:
 			iNdEx = preIndex
@@ -2413,6 +3425,80 @@ func (m *LogMerge) Unmarshal(dAtA []byte) error {
 				return err
 			}
 			iNdEx = postIndex
+		case 5:
+			if wireType != 2 {
+				return fmt.Errorf("proto: wrong wireType = %d for field KeyRange", wireType)
+			}
+			var msglen int
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowPhysicalpb
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				msglen |= int(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			if msglen < 0 {
+				return ErrInvalidLengthPhysicalpb
+			}
+			postIndex := iNdEx + msglen
+			if postIndex < 0 {
+				return ErrInvalidLengthPhysicalpb
+			}
+			if postIndex > l {
+				return io.ErrUnexpectedEOF
+			}
+			if m.KeyRange == nil {
+				m.KeyRange = &proto1.KeyRange{}
+			}
+			if err := m.KeyRange.Unmarshal(dAtA[iNdEx:postIndex]); err != nil {
+				return err
+			}
+			iNdEx = postIndex
+		case 6:
+			if wireType != 0 {
+				return fmt.Errorf("proto: wrong wireType = %d for field InputBytes", wireType)
+			}
+			m.InputBytes = 0
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowPhysicalpb
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				m.InputBytes |= int64(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+		case 7:
+			if wireType != 0 {
+				return fmt.Errorf("proto: wrong wireType = %d for field OutputLevel", wireType)
+			}
+			m.OutputLevel = 0
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowPhysicalpb
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				m.OutputLevel |= uint32(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
 		default:
 			iNdEx = preIndex
 			skippy, err := skipPhysicalpb(dAtA[iNdEx:])
@@ -2498,38 +3584,6 @@ func (m *IndexFilter) Unmarshal(dAtA []byte) error {
 			}
 			m.Tenant = string(dAtA[iNdEx:postIndex])
 			iNdEx = postIndex
-		case 2:
-			if wireType != 2 {
-				return fmt.Errorf("proto: wrong wireType = %d for field SourceIndexPath", wireType)
-			}
-			var stringLen uint64
-			for shift := uint(0); ; shift += 7 {
-				if shift >= 64 {
-					return ErrIntOverflowPhysicalpb
-				}
-				if iNdEx >= l {
-					return io.ErrUnexpectedEOF
-				}
-				b := dAtA[iNdEx]
-				iNdEx++
-				stringLen |= uint64(b&0x7F) << shift
-				if b < 0x80 {
-					break
-				}
-			}
-			intStringLen := int(stringLen)
-			if intStringLen < 0 {
-				return ErrInvalidLengthPhysicalpb
-			}
-			postIndex := iNdEx + intStringLen
-			if postIndex < 0 {
-				return ErrInvalidLengthPhysicalpb
-			}
-			if postIndex > l {
-				return io.ErrUnexpectedEOF
-			}
-			m.SourceIndexPath = string(dAtA[iNdEx:postIndex])
-			iNdEx = postIndex
 		case 3:
 			if wireType != 2 {
 				return fmt.Errorf("proto: wrong wireType = %d for field ObjectPaths", wireType)
@@ -2562,6 +3616,287 @@ func (m *IndexFilter) Unmarshal(dAtA []byte) error {
 			}
 			m.ObjectPaths = append(m.ObjectPaths, string(dAtA[iNdEx:postIndex]))
 			iNdEx = postIndex
+		case 4:
+			if wireType != 2 {
+				return fmt.Errorf("proto: wrong wireType = %d for field SourceIndexPaths", wireType)
+			}
+			var stringLen uint64
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowPhysicalpb
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				stringLen |= uint64(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			intStringLen := int(stringLen)
+			if intStringLen < 0 {
+				return ErrInvalidLengthPhysicalpb
+			}
+			postIndex := iNdEx + intStringLen
+			if postIndex < 0 {
+				return ErrInvalidLengthPhysicalpb
+			}
+			if postIndex > l {
+				return io.ErrUnexpectedEOF
+			}
+			m.SourceIndexPaths = append(m.SourceIndexPaths, string(dAtA[iNdEx:postIndex]))
+			iNdEx = postIndex
+		case 5:
+			if wireType != 0 {
+				return fmt.Errorf("proto: wrong wireType = %d for field SourceIndexPathsInKeyOrder", wireType)
+			}
+			var v int
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowPhysicalpb
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				v |= int(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			m.SourceIndexPathsInKeyOrder = bool(v != 0)
+		default:
+			iNdEx = preIndex
+			skippy, err := skipPhysicalpb(dAtA[iNdEx:])
+			if err != nil {
+				return err
+			}
+			if skippy < 0 {
+				return ErrInvalidLengthPhysicalpb
+			}
+			if (iNdEx + skippy) < 0 {
+				return ErrInvalidLengthPhysicalpb
+			}
+			if (iNdEx + skippy) > l {
+				return io.ErrUnexpectedEOF
+			}
+			iNdEx += skippy
+		}
+	}
+
+	if iNdEx > l {
+		return io.ErrUnexpectedEOF
+	}
+	return nil
+}
+func (m *DeletionSweep) Unmarshal(dAtA []byte) error {
+	l := len(dAtA)
+	iNdEx := 0
+	for iNdEx < l {
+		preIndex := iNdEx
+		var wire uint64
+		for shift := uint(0); ; shift += 7 {
+			if shift >= 64 {
+				return ErrIntOverflowPhysicalpb
+			}
+			if iNdEx >= l {
+				return io.ErrUnexpectedEOF
+			}
+			b := dAtA[iNdEx]
+			iNdEx++
+			wire |= uint64(b&0x7F) << shift
+			if b < 0x80 {
+				break
+			}
+		}
+		fieldNum := int32(wire >> 3)
+		wireType := int(wire & 0x7)
+		if wireType == 4 {
+			return fmt.Errorf("proto: DeletionSweep: wiretype end group for non-group")
+		}
+		if fieldNum <= 0 {
+			return fmt.Errorf("proto: DeletionSweep: illegal tag %d (wire type %d)", fieldNum, wire)
+		}
+		switch fieldNum {
+		case 1:
+			if wireType != 2 {
+				return fmt.Errorf("proto: wrong wireType = %d for field Tenant", wireType)
+			}
+			var stringLen uint64
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowPhysicalpb
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				stringLen |= uint64(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			intStringLen := int(stringLen)
+			if intStringLen < 0 {
+				return ErrInvalidLengthPhysicalpb
+			}
+			postIndex := iNdEx + intStringLen
+			if postIndex < 0 {
+				return ErrInvalidLengthPhysicalpb
+			}
+			if postIndex > l {
+				return io.ErrUnexpectedEOF
+			}
+			m.Tenant = string(dAtA[iNdEx:postIndex])
+			iNdEx = postIndex
+		case 2:
+			if wireType != 0 {
+				return fmt.Errorf("proto: wrong wireType = %d for field Delete", wireType)
+			}
+			var v int
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowPhysicalpb
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				v |= int(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			m.Delete = bool(v != 0)
+		default:
+			iNdEx = preIndex
+			skippy, err := skipPhysicalpb(dAtA[iNdEx:])
+			if err != nil {
+				return err
+			}
+			if skippy < 0 {
+				return ErrInvalidLengthPhysicalpb
+			}
+			if (iNdEx + skippy) < 0 {
+				return ErrInvalidLengthPhysicalpb
+			}
+			if (iNdEx + skippy) > l {
+				return io.ErrUnexpectedEOF
+			}
+			iNdEx += skippy
+		}
+	}
+
+	if iNdEx > l {
+		return io.ErrUnexpectedEOF
+	}
+	return nil
+}
+func (m *Retention) Unmarshal(dAtA []byte) error {
+	l := len(dAtA)
+	iNdEx := 0
+	for iNdEx < l {
+		preIndex := iNdEx
+		var wire uint64
+		for shift := uint(0); ; shift += 7 {
+			if shift >= 64 {
+				return ErrIntOverflowPhysicalpb
+			}
+			if iNdEx >= l {
+				return io.ErrUnexpectedEOF
+			}
+			b := dAtA[iNdEx]
+			iNdEx++
+			wire |= uint64(b&0x7F) << shift
+			if b < 0x80 {
+				break
+			}
+		}
+		fieldNum := int32(wire >> 3)
+		wireType := int(wire & 0x7)
+		if wireType == 4 {
+			return fmt.Errorf("proto: Retention: wiretype end group for non-group")
+		}
+		if fieldNum <= 0 {
+			return fmt.Errorf("proto: Retention: illegal tag %d (wire type %d)", fieldNum, wire)
+		}
+		switch fieldNum {
+		case 1:
+			if wireType != 2 {
+				return fmt.Errorf("proto: wrong wireType = %d for field Tenant", wireType)
+			}
+			var stringLen uint64
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowPhysicalpb
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				stringLen |= uint64(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			intStringLen := int(stringLen)
+			if intStringLen < 0 {
+				return ErrInvalidLengthPhysicalpb
+			}
+			postIndex := iNdEx + intStringLen
+			if postIndex < 0 {
+				return ErrInvalidLengthPhysicalpb
+			}
+			if postIndex > l {
+				return io.ErrUnexpectedEOF
+			}
+			m.Tenant = string(dAtA[iNdEx:postIndex])
+			iNdEx = postIndex
+		case 2:
+			if wireType != 0 {
+				return fmt.Errorf("proto: wrong wireType = %d for field CutoffUnixNanos", wireType)
+			}
+			m.CutoffUnixNanos = 0
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowPhysicalpb
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				m.CutoffUnixNanos |= int64(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+		case 3:
+			if wireType != 0 {
+				return fmt.Errorf("proto: wrong wireType = %d for field Delete", wireType)
+			}
+			var v int
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowPhysicalpb
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				v |= int(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			m.Delete = bool(v != 0)
 		default:
 			iNdEx = preIndex
 			skippy, err := skipPhysicalpb(dAtA[iNdEx:])

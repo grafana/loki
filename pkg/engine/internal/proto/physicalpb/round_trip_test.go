@@ -6,6 +6,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/grafana/loki/v3/pkg/dataobj/sections/postings"
 	"github.com/grafana/loki/v3/pkg/engine/internal/planner/physical"
 	"github.com/grafana/loki/v3/pkg/engine/internal/proto/physicalpb"
 	"github.com/grafana/loki/v3/pkg/engine/internal/proto/testutils"
@@ -20,23 +21,32 @@ import (
 // bugs without requiring the test author to enumerate every field.
 func TestRoundTripNodes_Reflection(t *testing.T) {
 	cases := []physical.Node{
+		new(physical.DeletionSweep),
 		new(physical.IndexFilter),
 		new(physical.IndexMerge),
 		new(physical.LogMerge),
+		new(physical.Retention),
 	}
 
 	for _, n := range cases {
 		name := reflect.TypeOf(n).Elem().Name()
 		t.Run(name, func(t *testing.T) {
-			testutils.NewFiller().Fill(reflect.ValueOf(n).Elem())
+			filler := testutils.NewFiller()
+			filler.RegisterFixed(boundedKeySpan(t))
+			filler.Fill(reflect.ValueOf(n).Elem())
 
 			var graph dag.Graph[physical.Node]
 			graph.Add(n)
 			expected := physical.FromGraph(graph)
 
-			var protoPlan physicalpb.Plan
-			require.NoError(t, protoPlan.UnmarshalPhysical(expected))
-			actual, err := protoPlan.MarshalPhysical()
+			var sent physicalpb.Plan
+			require.NoError(t, sent.UnmarshalPhysical(expected))
+			wire, err := sent.Marshal()
+			require.NoError(t, err)
+
+			var received physicalpb.Plan
+			require.NoError(t, received.Unmarshal(wire))
+			actual, err := received.MarshalPhysical()
 			require.NoError(t, err)
 
 			actualRoot, err := actual.Root()
@@ -46,4 +56,15 @@ func TestRoundTripNodes_Reflection(t *testing.T) {
 				name)
 		})
 	}
+}
+
+// boundedKeySpan returns a key span with both bounds. The filler cannot set
+// the unexported fields of a KeySpan.
+func boundedKeySpan(t *testing.T) postings.KeySpan {
+	t.Helper()
+	start := postings.Key{Kind: postings.KindLabel, ColumnName: "app"}
+	end := postings.Key{Kind: postings.KindLabel, ColumnName: "env"}
+	span, err := postings.NewKeySpan(&start, &end)
+	require.NoError(t, err)
+	return span
 }

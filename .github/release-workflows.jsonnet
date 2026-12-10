@@ -59,6 +59,7 @@ local weeklyImageJobs = {
       skipArm=false,
       skipValidation=false,
       versioningStrategy='always-bump-patch',
+      goVersion=goVersion,
     ) + {
       name: 'Prepare Patch Release PR',
     }, false, false
@@ -79,8 +80,33 @@ local weeklyImageJobs = {
       skipArm=false,
       skipValidation=false,
       versioningStrategy='always-bump-minor',
+      goVersion=goVersion,
     ) + {
       name: 'Prepare Minor Release PR from Weekly',
+    }, false, false
+  ),
+  'major-release-pr.yml': std.manifestYamlDoc(
+    lokiRelease.releasePRWorkflow(
+      branches=['release-[0-9]+.0.0'],
+      buildImage=buildImage,
+      checkTemplate=checkTemplate,
+      distRunsOn='ubuntu-x64',
+      distOptionalTargets=['dist/loki-linux-riscv64'],
+      golangCiLintVersion=golangCiLintVersion,
+      imageBuildTimeoutMin=imageBuildTimeoutMin,
+      imageJobs=imageJobs,
+      imagePrefix=imagePrefix,
+      releaseLibRef=releaseLibRef,
+      releaseRepo='grafana/loki',
+      skipArm=false,
+      skipValidation=false,
+      // Instead of hard-coding the release version, push an empty to the target branch `release-X.0.0`
+      // git commit --allow-empty -m "chore: Release X.0.0-rcY" -m "Release-As: X.0.0-rcY"
+      // https://github.com/googleapis/release-please#how-do-i-change-the-version-number
+      // releaseAs='x.0.0',
+      goVersion=goVersion,
+    ) + {
+      name: 'Prepare Major Release PR',
     }, false, false
   ),
   'release.yml': std.manifestYamlDoc(
@@ -96,11 +122,14 @@ local weeklyImageJobs = {
   ),
   'check.yml': std.manifestYamlDoc({
     name: 'check',
+    // Commits on main are checked by images.yml, which gates the weekly
+    // images on the same check.
     on: {
       pull_request: {},
-      push: {
-        branches: ['main'],
-      },
+    },
+    concurrency: {
+      group: 'check-pr-${{ github.event.pull_request.number }}',
+      'cancel-in-progress': true,
     },
     permissions: {
       contents: 'read',
@@ -180,7 +209,7 @@ local weeklyImageJobs = {
         })
         + job.withSteps([
           step.new('Set up Docker buildx', 'docker/setup-buildx-action@b5ca514318bd6ebac0fb2aedd5d36ec1b5c232a2'),  // v3
-          step.new('Login to DockerHub', 'grafana/shared-workflows/actions/dockerhub-login@ef3a62a3ca4c1a15505b4235a5a51493194da3c7'),  // v1.0.4
+          step.new('Login to DockerHub', 'grafana/shared-workflows/actions/dockerhub-login@3e6b757dee9d45b7c1b16d7f53b8cab2c9532ccb'),  // dockerhub-login/v3.0.0
           step.new('Login to GAR', 'grafana/shared-workflows/actions/login-to-gar@12c87e5aa323694c820c1ff3d8e47e8237e05136')  // v1.0.2
           + step.with({ registry: weeklyImageRegistry }),
           step.new('Publish multi-arch manifest')
@@ -189,12 +218,10 @@ local weeklyImageJobs = {
             echo "linux/arm64 $IMAGE_DIGEST_ARM64"
             echo "linux/amd64 $IMAGE_DIGEST_AMD64"
             echo "linux/arm   $IMAGE_DIGEST_ARM"
-
             # 'needs.%(name)s-image.outputs.image_name' gets masked and therefore OUTPUTS_IMAGE_NAME is empty
             # See https://github.com/actions/runner/issues/2316
             # Using the IMAGE_NAME env variable instead
             IMAGE="${IMAGE_NAME}:${OUTPUTS_IMAGE_TAG}"
-
             echo "Create multi-arch manifest for $IMAGE"
             docker buildx imagetools create -t $IMAGE \
               ${IMAGE_NAME}@${IMAGE_DIGEST_ARM64} \

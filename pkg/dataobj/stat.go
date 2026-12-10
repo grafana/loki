@@ -24,33 +24,19 @@ var (
 	// pages skipped".
 	StatDatasetPagesPruned = xcap.NewStatisticInt64("dataobj.dataset.pages.pruned", xcap.AggregationTypeSum)
 
-	// StatObjectBytesDownloaded is the total number of bytes a task read from
-	// the backing object store. Every request made through a reader from
-	// [NewInstrumentedBucketReader] counts: metadata reads, page downloads and
-	// ad-hoc reads.
+	// StatObjectsOpened* count the objects that [FromBucket] opened. The file metadata picks the
+	// statistic: an object that records a size-leveled compaction above level 0 counts as
+	// compacted. See [Object.SizeLeveledCompaction].
 	//
-	// A body records its bytes when the caller closes it. Bytes served from the
-	// metadata prefetch buffer are not counted again, so this is a true
-	// "transferred from storage" figure.
-	StatObjectBytesDownloaded = xcap.NewStatisticInt64("dataobj.object.bytes.downloaded", xcap.AggregationTypeSum)
-
-	// StatObjectRequests* count every object-store request a task issued through
-	// a reader from [NewInstrumentedBucketReader], successful or not.
+	// The compactor records a level above 0 in the log objects and the index objects that it writes.
+	// The builders and the table of contents writer record level 0. An object that an older version
+	// wrote may record no level. The key then decides: the object counts as compacted when it is in a
+	// tenant directory, because only the older compactor wrote there.
 	//
-	// Reads served from memory, such as the prefetch buffer, issue no request and
-	// are not counted.
-	StatObjectRequestsAttributes = xcap.NewStatisticInt64("dataobj.object.requests.attributes", xcap.AggregationTypeSum)
-	StatObjectRequestsGet        = xcap.NewStatisticInt64("dataobj.object.requests.get", xcap.AggregationTypeSum)
-	StatObjectRequestsGetRange   = xcap.NewStatisticInt64("dataobj.object.requests.get_range", xcap.AggregationTypeSum)
-
-	// StatObjectRequestFailures* count the requests of the matching
-	// StatObjectRequests* stat that failed, in the call or while reading the
-	// body it returned. A not-found error or a canceled request is not a
-	// failure. A request counts as failed once, even if several reads of its
-	// body fail.
-	StatObjectRequestFailuresAttributes = xcap.NewStatisticInt64("dataobj.object.request_failures.attributes", xcap.AggregationTypeSum)
-	StatObjectRequestFailuresGet        = xcap.NewStatisticInt64("dataobj.object.request_failures.get", xcap.AggregationTypeSum)
-	StatObjectRequestFailuresGetRange   = xcap.NewStatisticInt64("dataobj.object.request_failures.get_range", xcap.AggregationTypeSum)
+	// An open counts once it has read the object metadata, even when a cache served the read. A failed
+	// open counts nothing. Opening one key twice counts twice.
+	StatObjectsOpenedCompacted   = xcap.NewStatisticInt64("dataobj.objects.opened.compacted", xcap.AggregationTypeSum)
+	StatObjectsOpenedUncompacted = xcap.NewStatisticInt64("dataobj.objects.opened.uncompacted", xcap.AggregationTypeSum)
 
 	// Dataset column statistics.
 	StatDatasetPrimaryColumns       = xcap.NewStatisticInt64("primary.columns", xcap.AggregationTypeSum, xcap.Local())

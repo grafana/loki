@@ -9,9 +9,9 @@ import (
 	"github.com/prometheus/prometheus/promql"
 
 	"github.com/grafana/loki/v3/pkg/iter"
+	logqlerr "github.com/grafana/loki/v3/pkg/logql/errors"
+	"github.com/grafana/loki/v3/pkg/logql/model/metadata"
 	"github.com/grafana/loki/v3/pkg/logql/syntax"
-	"github.com/grafana/loki/v3/pkg/logqlmodel"
-	"github.com/grafana/loki/v3/pkg/logqlmodel/metadata"
 	"github.com/grafana/loki/v3/pkg/util/httpreq"
 )
 
@@ -50,6 +50,9 @@ type streamFirstRangeVectorIterator struct {
 	grouping     *syntax.Grouping
 	sortedGroups []string
 
+	// counter counts the series the iterator holds. It is nil when the job has no counter.
+	counter *intermediateSeriesCounter
+
 	loaded bool
 	series map[string]*accumulatedSeries
 	// outputs holds the grouping key of every output series the iterator has a series for.
@@ -63,8 +66,9 @@ type streamFirstRangeVectorIterator struct {
 // newStreamFirstRangeVectorIterator returns an iterator for expr over it, whose samples may come
 // in any order.
 //
-// selRange, step, start, end and offset are in nanoseconds. start and end are the query bounds
-// before the offset shift. A step of zero means an instant query.
+// step, start, end and offset are in nanoseconds. start and end are the query bounds before the
+// offset shift. A step of zero means an instant query. The window of a step spans the range vector
+// duration of expr.
 //
 // grouping is the grouping of the vector aggregation above expr. maxSeries limits the output
 // series of that aggregation, which can be fewer than the iterator's series.
@@ -74,11 +78,14 @@ type streamFirstRangeVectorIterator struct {
 //
 // A series that adds an output series beyond maxSeries fails the query. A Logs Drilldown request
 // instead keeps the output series it has and gets a warning.
+//
+// Every series the iterator holds counts against the intermediate series counter of ctx until
+// Close.
 func newStreamFirstRangeVectorIterator(
 	ctx context.Context,
 	it iter.PeekingSampleIterator,
 	expr *syntax.RangeAggregationExpr,
-	selRange, step, start, end, offset int64,
+	step, start, end, offset int64,
 	grouping *syntax.Grouping,
 	maxSeries int,
 	keepsErroredLines bool,
@@ -102,7 +109,7 @@ func newStreamFirstRangeVectorIterator(
 	return &streamFirstRangeVectorIterator{
 		it:                    it,
 		newAccumulator:        newAccumulator,
-		selRange:              selRange,
+		selRange:              expr.Left.Interval.Nanoseconds(),
 		step:                  step,
 		start:                 start,
 		offset:                offset,
@@ -113,6 +120,7 @@ func newStreamFirstRangeVectorIterator(
 		partialResultsAllowed: httpreq.IsLogsDrilldownRequest(ctx),
 		keepsErroredLines:     keepsErroredLines,
 		metadata:              metadata.FromContext(ctx),
+		counter:               intermediateSeriesCounterFromContext(ctx),
 		series:                map[string]*accumulatedSeries{},
 		outputs:               map[uint64]struct{}{},
 		currStepIdx:           -1,
@@ -142,7 +150,7 @@ func (r *streamFirstRangeVectorIterator) At() (int64, StepResult) {
 
 	// Convert the step from nanoseconds to milliseconds, and undo the offset shift.
 	stepTs := r.start + int64(r.currStepIdx)*r.step
-	ts := stepTs/1e+6 + r.offset/1e+6
+	ts := (stepTs + r.offset) / 1e+6
 
 	for _, s := range r.series {
 		value, ok := s.steps.value(r.currStepIdx)
@@ -154,7 +162,11 @@ func (r *streamFirstRangeVectorIterator) At() (int64, StepResult) {
 	return ts, SampleVector(r.currStepResult)
 }
 
+// Close releases the series the iterator reserved, so the job counter reflects what is held now.
+// Clearing r.series makes a repeated Close release nothing.
 func (r *streamFirstRangeVectorIterator) Close() error {
+	r.counter.Release(len(r.series))
+	clear(r.series)
 	return r.it.Close()
 }
 
@@ -235,6 +247,7 @@ func (r *streamFirstRangeVectorIterator) windowRange(ts int64) (lo, hi int, ok b
 //   - The series carries __error__ and the query does not keep errored lines.
 //   - The series adds an output series beyond the series limit, and the request does not allow
 //     partial results.
+//   - Holding the series takes the intermediate series counter over its limit.
 func (r *streamFirstRangeVectorIterator) accumulatedSeriesFor(lbs string) (*accumulatedSeries, error) {
 	if s, ok := r.series[lbs]; ok {
 		return s, nil
@@ -252,15 +265,15 @@ func (r *streamFirstRangeVectorIterator) accumulatedSeriesFor(lbs string) (*accu
 	//
 	// The series limit counts output series, so it does not bound such series that share one.
 	// Without this check, every one of them keeps an accumulator until load ends.
-	if !r.keepsErroredLines && metric.Has(logqlmodel.ErrorLabel) {
-		return nil, logqlmodel.NewPipelineErr(metric)
+	if !r.keepsErroredLines && metric.Has(logqlerr.ErrorLabel) {
+		return nil, logqlerr.NewPipelineErr(metric)
 	}
 
 	output := r.groupingKey(metric)
 	if _, ok := r.outputs[output]; !ok {
 		if r.maxSeries > 0 && len(r.outputs) >= r.maxSeries {
 			if !r.partialResultsAllowed {
-				return nil, logqlmodel.NewSeriesLimitError(r.maxSeries)
+				return nil, logqlerr.NewSeriesLimitError(r.maxSeries)
 			}
 			r.metadata.AddWarning(seriesLimitPartialResultsWarning(r.maxSeries))
 			return nil, nil
@@ -268,6 +281,9 @@ func (r *streamFirstRangeVectorIterator) accumulatedSeriesFor(lbs string) (*accu
 		r.outputs[output] = struct{}{}
 	}
 
+	if err := r.counter.Reserve(1); err != nil {
+		return nil, err
+	}
 	s := &accumulatedSeries{metric: metric, steps: r.newAccumulator(r.lastStepIdx + 1)}
 	r.series[lbs] = s
 	return s, nil

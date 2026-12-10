@@ -6,7 +6,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/go-kit/log"
 	"github.com/prometheus/prometheus/model/labels"
 	"github.com/stretchr/testify/require"
 	"github.com/thanos-io/objstore"
@@ -15,7 +14,6 @@ import (
 	"github.com/grafana/loki/v3/pkg/dataobj/logsobj"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/logs"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/streams"
-	"github.com/grafana/loki/v3/pkg/dataobj/uploader"
 	"github.com/grafana/loki/v3/pkg/logql/syntax"
 	"github.com/grafana/loki/v3/pkg/scratch"
 )
@@ -323,15 +321,79 @@ func DataObject(t *testing.T, sections ...dataobj.SectionBuilder) (*dataobj.Obje
 	return obj, closer
 }
 
+// MergeObjects returns an object that holds a copy of every section of objs.
+//
+// The sections keep their order, except that the streams sections of all
+// objects come first, as in an object that [logsobj.Builder] wrote. The merged
+// object can hold several tenants. A [logsobj.Builder] holds one tenant, so use
+// MergeObjects to build a multi-tenant object in a test.
+func MergeObjects(t testing.TB, objs ...*dataobj.Object) (*dataobj.Object, io.Closer) {
+	t.Helper()
+
+	objBuilder := dataobj.NewBuilder(scratch.NewMemory(), dataobj.WithPrioritySections(streams.SectionType()))
+	for _, obj := range objs {
+		for _, sec := range obj.Sections() {
+			require.NoError(t, objBuilder.Append(copiedSection{t: t, section: sec}))
+		}
+	}
+
+	merged, closer, err := objBuilder.Flush()
+	require.NoError(t, err)
+	return merged, closer
+}
+
+// copiedSection is a [dataobj.SectionBuilder] that writes the bytes of an
+// existing section unchanged.
+type copiedSection struct {
+	t       testing.TB
+	section *dataobj.Section
+}
+
+func (c copiedSection) Type() dataobj.SectionType { return c.section.Type }
+
+func (c copiedSection) Flush(w dataobj.SectionWriter) (int64, error) {
+	c.t.Helper()
+
+	reader := c.section.Reader
+	dataReader, err := reader.DataRange(c.t.Context(), dataobj.RelativeByteRange{Length: reader.DataSize()})
+	require.NoError(c.t, err)
+	defer dataReader.Close()
+	data, err := io.ReadAll(dataReader)
+	require.NoError(c.t, err)
+
+	metadata, err := reader.MetadataRanges(c.t.Context(), []dataobj.RelativeByteRange{{Length: reader.MetadataSize()}})
+	require.NoError(c.t, err)
+
+	return w.WriteSection(&dataobj.WriteSectionOptions{
+		Tenant:        c.section.Tenant,
+		ExtensionData: reader.ExtensionData(),
+	}, data, metadata[0])
+}
+
+func (c copiedSection) Reset() {}
+
 // StoredDataObject builds a data object from the given sections, writes it to bucket, and returns
-// the path it was written to.
+// the path it was written to. The path is objects/<prefix>/<rest>, where <prefix><rest> is the
+// SHA-224 of the object.
+//
+// The sections can belong to several tenants. A tenant directory holds the objects of one tenant, so
+// an object of several tenants goes to the layout of older versions, which has no tenant directory.
 func StoredDataObject(t *testing.T, bucket objstore.Bucket, sections ...dataobj.SectionBuilder) string {
 	t.Helper()
 
 	obj, closer := DataObject(t, sections...)
 	t.Cleanup(func() { require.NoError(t, closer.Close()) })
 
-	path, err := uploader.New(uploader.Config{SHAPrefixSize: 2}, bucket, log.NewNopLogger()).Upload(t.Context(), obj)
+	reader, err := obj.Reader(t.Context())
 	require.NoError(t, err)
+	digest, err := dataobj.ContentDigest(reader)
+	require.NoError(t, err)
+	require.NoError(t, reader.Close())
+
+	path := dataobj.ObjectsDirectory.Prefix() + digest[:dataobj.ObjectKeyPrefixSize] + "/" + digest[dataobj.ObjectKeyPrefixSize:]
+	reader, err = obj.Reader(t.Context())
+	require.NoError(t, err)
+	defer reader.Close()
+	require.NoError(t, bucket.Upload(t.Context(), path, reader))
 	return path
 }

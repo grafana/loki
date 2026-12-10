@@ -1,8 +1,6 @@
 package metastore
 
 import (
-	"sync"
-
 	"github.com/grafana/loki/v3/pkg/xcap"
 )
 
@@ -10,6 +8,10 @@ import (
 // [ObjectMetastore.SectionsStream]. The region lasts until the sequence ends, so it also covers
 // the time the caller spends on each batch.
 const RegionSections = "metastore.Sections"
+
+// RegionGetIndexes names the xcap region of [ObjectMetastore.GetIndexes]. It holds the reads of the
+// TOC objects and no read of an index object.
+const RegionGetIndexes = "metastore.GetIndexes"
 
 // Metastore statistics.
 var (
@@ -59,34 +61,3 @@ var (
 		xcap.AggregationTypeSum,
 	)
 )
-
-type readerStats struct {
-	// Initialized is false when the reader never performed a read, in which case
-	// ReadRows is meaningless and must not be observed.
-	Initialized bool
-	ReadRows    uint64
-}
-
-type statsProvider interface {
-	stats() readerStats
-}
-
-type instrumentedReader struct {
-	ArrowRecordBatchReader
-	metrics *ObjectMetastoreMetrics
-	once    sync.Once
-}
-
-func (r *instrumentedReader) stats() readerStats {
-	return r.ArrowRecordBatchReader.(statsProvider).stats()
-}
-
-func (r *instrumentedReader) Close() {
-	r.once.Do(func() {
-		s := r.stats()
-		if s.Initialized {
-			r.metrics.indexReadRowsPerObject.Observe(float64(s.ReadRows))
-		}
-	})
-	r.ArrowRecordBatchReader.Close()
-}

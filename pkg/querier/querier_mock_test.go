@@ -28,7 +28,7 @@ import (
 	"github.com/grafana/loki/v3/pkg/logproto"
 	"github.com/grafana/loki/v3/pkg/logql"
 	"github.com/grafana/loki/v3/pkg/logql/log"
-	"github.com/grafana/loki/v3/pkg/logqlmodel"
+	logqlmodel "github.com/grafana/loki/v3/pkg/logql/model"
 	"github.com/grafana/loki/v3/pkg/querier/pattern"
 	"github.com/grafana/loki/v3/pkg/storage/chunk"
 	"github.com/grafana/loki/v3/pkg/storage/chunk/fetcher"
@@ -346,7 +346,7 @@ func (s *storeMock) GetSeries(_ context.Context, _ string, _, _ model.Time, _ ..
 	panic("don't call me please")
 }
 
-func (s *storeMock) Stats(_ context.Context, _ string, _, _ model.Time, _ ...*labels.Matcher) (*stats.Stats, error) {
+func (s *storeMock) Stats(_ context.Context, _ string, _, _ model.Time, _ *logproto.HintTimeRanges, _ ...*labels.Matcher) (*stats.Stats, error) {
 	return nil, nil
 }
 
@@ -356,6 +356,10 @@ func (s *storeMock) GetShards(_ context.Context, _ string, _, _ model.Time, _ ui
 
 func (s *storeMock) HasForSeries(_, _ model.Time) (sharding.ForSeries, bool) {
 	return nil, false
+}
+
+func (s *storeMock) OpenChunkCursors(context.Context, string, model.Time, model.Time, ...*labels.Matcher) ([]sharding.ChunkCursor, error) {
+	return nil, nil
 }
 
 func (s *storeMock) HasChunkSizingInfo(_, _ model.Time) bool {
@@ -630,7 +634,7 @@ func (q *querierMock) Series(ctx context.Context, req *logproto.SeriesRequest) (
 	return args.Get(0).(func() *logproto.SeriesResponse)(), args.Error(1)
 }
 
-func (q *querierMock) IndexStats(_ context.Context, _ *loghttp.RangeQuery) (*stats.Stats, error) {
+func (q *querierMock) IndexStats(_ context.Context, _ *loghttp.RangeQuery, _ *logproto.HintTimeRanges) (*stats.Stats, error) {
 	return nil, nil
 }
 
@@ -644,6 +648,10 @@ func (q *querierMock) GetShards(_ context.Context, _ string, _, _ model.Time, _ 
 
 func (q *querierMock) HasForSeries(_, _ model.Time) (sharding.ForSeries, bool) {
 	return nil, false
+}
+
+func (q *querierMock) OpenChunkCursors(context.Context, string, model.Time, model.Time, ...*labels.Matcher) ([]sharding.ChunkCursor, error) {
+	return nil, nil
 }
 
 func (q *querierMock) HasChunkSizingInfo(_, _ model.Time) bool {

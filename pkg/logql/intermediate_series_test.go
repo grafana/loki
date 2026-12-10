@@ -1,0 +1,694 @@
+package logql
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"runtime"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/grafana/dskit/user"
+	"github.com/prometheus/prometheus/model/labels"
+	"github.com/stretchr/testify/require"
+
+	"github.com/grafana/loki/v3/pkg/iter"
+	"github.com/grafana/loki/v3/pkg/logproto"
+	"github.com/grafana/loki/v3/pkg/logql/model/metadata"
+	"github.com/grafana/loki/v3/pkg/logql/syntax"
+	"github.com/grafana/loki/v3/pkg/util/httpreq"
+)
+
+func TestIntermediateSeriesCounter_ShouldTrackCurrentAndPeak(t *testing.T) {
+	c := newIntermediateSeriesCounter(0)
+
+	require.NoError(t, c.Reserve(3))
+	require.NoError(t, c.Reserve(2))
+	require.Equal(t, int64(5), c.Current())
+	require.Equal(t, int64(5), c.Peak())
+
+	c.Release(4)
+	require.Equal(t, int64(1), c.Current())
+	require.Equal(t, int64(5), c.Peak())
+
+	require.NoError(t, c.Reserve(1))
+	require.Equal(t, int64(2), c.Current())
+	require.Equal(t, int64(5), c.Peak())
+}
+
+func TestIntermediateSeriesCounter_ShouldNeverFailWithoutALimit(t *testing.T) {
+	c := newIntermediateSeriesCounter(0)
+
+	require.NoError(t, c.Reserve(1_000_000))
+	require.Equal(t, int64(1_000_000), c.Peak())
+}
+
+func TestIntermediateSeriesCounter_ShouldFailWithoutCountingAReservationOverTheLimit(t *testing.T) {
+	c := newIntermediateSeriesCounter(3)
+
+	require.NoError(t, c.Reserve(3))
+	require.ErrorIs(t, c.Reserve(1), errIntermediateSeriesLimit)
+	require.Equal(t, int64(3), c.Current())
+	require.Equal(t, int64(3), c.Peak())
+
+	c.Release(1)
+	require.NoError(t, c.Reserve(1))
+}
+
+func TestIntermediateSeriesCounter_ShouldCountNothingWhenNil(t *testing.T) {
+	var c *intermediateSeriesCounter
+
+	require.NoError(t, c.Reserve(5))
+	c.Release(5)
+	require.Zero(t, c.Current())
+	require.Zero(t, c.Peak())
+}
+
+func TestIntermediateSeriesCounter_ShouldBeSafeForConcurrentUse(t *testing.T) {
+	const (
+		workers = 8
+		each    = 1000
+	)
+	c := newIntermediateSeriesCounter(0)
+
+	var wg sync.WaitGroup
+	for range workers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for range each {
+				if err := c.Reserve(1); err != nil {
+					t.Error(err)
+					return
+				}
+				runtime.Gosched()
+			}
+		}()
+	}
+	wg.Wait()
+
+	require.Equal(t, int64(workers*each), c.Current())
+	require.Equal(t, int64(workers*each), c.Peak())
+}
+
+func TestIntermediateSeriesCounter_ShouldNotRejectAReservationThatFitsUnderContention(t *testing.T) {
+	const (
+		workers = 8
+		each    = 50_000
+	)
+	c := newIntermediateSeriesCounter(1)
+
+	var wg sync.WaitGroup
+	for range workers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for range each {
+				if err := c.Reserve(2); !errors.Is(err, errIntermediateSeriesLimit) {
+					t.Errorf("expected errIntermediateSeriesLimit, got %v", err)
+					return
+				}
+			}
+		}()
+	}
+
+	// Only this goroutine ever holds a reservation, so there is always room for it.
+	for range each {
+		if err := c.Reserve(1); err != nil {
+			require.NoError(t, err)
+		}
+		c.Release(1)
+	}
+	wg.Wait()
+
+	require.Zero(t, c.Current())
+	require.Equal(t, int64(1), c.Peak(), "a rejected reservation must not move the peak")
+}
+
+func TestIntermediateSeriesCounterFromContext_ShouldReturnTheCounterOfTheContext(t *testing.T) {
+	c := newIntermediateSeriesCounter(0)
+
+	require.Same(t, c, intermediateSeriesCounterFromContext(withIntermediateSeriesCounter(context.Background(), c)))
+	require.Nil(t, intermediateSeriesCounterFromContext(context.Background()))
+}
+
+// repeatedSeriesIterator returns an iterator over n series with a sample at each of the timestamps.
+func repeatedSeriesIterator(n int, timestamps ...time.Time) iter.PeekingSampleIterator {
+	series := make([]iter.SampleIterator, 0, n)
+	for i := range n {
+		lbs := labels.FromStrings("app", "a", "id", fmt.Sprint(i))
+		samples := make([]logproto.Sample, 0, len(timestamps))
+		for j, ts := range timestamps {
+			samples = append(samples, logproto.Sample{Timestamp: ts.UnixNano(), Hash: uint64(j), Value: 1})
+		}
+		series = append(series, iter.NewSeriesIterator(logproto.Series{
+			Labels:     lbs.String(),
+			Samples:    samples,
+			StreamHash: labels.StableHash(lbs),
+		}))
+	}
+	return iter.NewPeekingSampleIterator(iter.NewTimestampFirstSortSampleIterator(series))
+}
+
+// drain steps the iterator to the end of the query and returns its error.
+func drain(it RangeVectorIterator) error {
+	for it.Next() {
+		it.At()
+	}
+	return it.Error()
+}
+
+func TestBatchRangeVectorIterator_ShouldCountEachNewSeriesOnce(t *testing.T) {
+	var (
+		start    = time.Unix(10, 0)
+		end      = time.Unix(30, 0)
+		step     = 5 * time.Second
+		selRange = (10 * time.Second).Nanoseconds()
+		count    = &syntax.RangeAggregationExpr{Operation: syntax.OpRangeTypeCount}
+	)
+
+	for name, tc := range map[string]struct {
+		build func(it iter.PeekingSampleIterator, limits iteratorLimits) (RangeVectorIterator, error)
+	}{
+		"batch": {
+			build: func(it iter.PeekingSampleIterator, limits iteratorLimits) (RangeVectorIterator, error) {
+				return newTimestampFirstRangeVectorIterator(it, count, selRange, step.Nanoseconds(), start.UnixNano(), end.UnixNano(), 0, limits)
+			},
+		},
+		"first with timestamp": {
+			build: func(it iter.PeekingSampleIterator, limits iteratorLimits) (RangeVectorIterator, error) {
+				return newFirstWithTimestampIterator(it, selRange, step.Nanoseconds(), start.UnixNano(), end.UnixNano(), 0, limits), nil
+			},
+		},
+		"last with timestamp": {
+			build: func(it iter.PeekingSampleIterator, limits iteratorLimits) (RangeVectorIterator, error) {
+				return newLastWithTimestampIterator(it, selRange, step.Nanoseconds(), start.UnixNano(), end.UnixNano(), 0, limits), nil
+			},
+		},
+		"quantile sketch": {
+			build: func(it iter.PeekingSampleIterator, limits iteratorLimits) (RangeVectorIterator, error) {
+				return newQuantileSketchIterator(it, selRange, step.Nanoseconds(), start.UnixNano(), end.UnixNano(), 0, limits), nil
+			},
+		},
+		"count distinct": {
+			build: func(it iter.PeekingSampleIterator, limits iteratorLimits) (RangeVectorIterator, error) {
+				return newCountDistinctIterator(it, selRange, step.Nanoseconds(), start.UnixNano(), end.UnixNano(), 0, false, limits), nil
+			},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			for caseName, c := range map[string]struct {
+				it   iter.PeekingSampleIterator
+				want int64
+			}{
+				"repeated series count once": {
+					it:   repeatedSeriesIterator(3, start.Add(time.Second), start.Add(6*time.Second), start.Add(11*time.Second), start.Add(16*time.Second)),
+					want: 3,
+				},
+				"churning series count each new one": {
+					it:   distinctSeriesIterator(7, start.Add(time.Second)),
+					want: 7,
+				},
+				"empty windows count nothing": {
+					it:   iter.NewPeekingSampleIterator(iter.NoopSampleIterator),
+					want: 0,
+				},
+			} {
+				t.Run(caseName, func(t *testing.T) {
+					counter := newIntermediateSeriesCounter(0)
+					rangeIt, err := tc.build(c.it, iteratorLimits{counter: counter})
+					require.NoError(t, err)
+
+					require.NoError(t, drain(rangeIt))
+					require.Equal(t, c.want, counter.Peak())
+					require.Equal(t, c.want, counter.Current(), "the batch iterator never prunes its series")
+				})
+			}
+		})
+	}
+}
+
+func TestNewTimestampFirstRangeAggEvaluator_ShouldCountAgainstTheCounterOfTheContext(t *testing.T) {
+	var (
+		start  = time.Unix(10, 0)
+		params = LiteralParams{start: start, end: time.Unix(30, 0), step: 5 * time.Second}
+	)
+
+	for name, op := range map[string]string{
+		"count":                syntax.OpRangeTypeCount,
+		"first with timestamp": syntax.OpRangeTypeFirstWithTimestamp,
+		"last with timestamp":  syntax.OpRangeTypeLastWithTimestamp,
+		"quantile sketch":      syntax.OpRangeTypeQuantileSketch,
+	} {
+		t.Run(name, func(t *testing.T) {
+			counter := newIntermediateSeriesCounter(0)
+			ctx := withIntermediateSeriesCounter(context.Background(), counter)
+			expr := &syntax.RangeAggregationExpr{Left: &syntax.LogRangeExpr{Interval: 10 * time.Second}, Operation: op}
+
+			ev, err := newTimestampFirstRangeAggEvaluator(ctx, distinctSeriesIterator(4, start.Add(time.Second)), expr, params, 0, false, iteratorLimits{})
+			require.NoError(t, err)
+			defer ev.Close()
+			for {
+				if next, _, _ := ev.Next(); !next {
+					break
+				}
+			}
+			require.NoError(t, ev.Error())
+
+			require.Equal(t, int64(4), counter.Peak())
+		})
+	}
+}
+
+func TestDefaultEvaluator_ShouldCountBothLegsOfABinaryOperationAgainstOneCounter(t *testing.T) {
+	const numSeries = 3
+	var (
+		start = time.Unix(60, 0)
+		end   = time.Unix(120, 0)
+	)
+	expr, err := syntax.ParseSampleExpr(`sum(count_over_time({app="a"}[1m]) + rate({app="a"}[1m]))`)
+	require.NoError(t, err)
+	params, err := NewLiteralParams(expr.String(), start, end, 30*time.Second, 0, logproto.FORWARD, 1000, nil, nil)
+	require.NoError(t, err)
+
+	counter := newIntermediateSeriesCounter(0)
+	ctx := withIntermediateSeriesCounter(user.InjectOrgID(context.Background(), "fake"), counter)
+	ev := NewDefaultEvaluator(NewMockQuerier(1, distinctStreams(numSeries, end)), 0, 0, NoLimits)
+	stepEv, err := ev.NewStepEvaluator(ctx, ev, expr, params, RootContext(expr, 0))
+	require.NoError(t, err)
+	defer stepEv.Close()
+	for {
+		if next, _, _ := stepEv.Next(); !next {
+			break
+		}
+	}
+	require.NoError(t, stepEv.Error())
+
+	require.Equal(t, int64(2*numSeries), counter.Peak())
+}
+
+func TestRangeVectorIterator_ShouldNotRaiseThePeakForASeriesThatFailsToParse(t *testing.T) {
+	var (
+		start = time.Unix(10, 0)
+		end   = time.Unix(30, 0)
+		count = &syntax.RangeAggregationExpr{Operation: syntax.OpRangeTypeCount}
+	)
+	newSeries := func(lbs string, hash uint64, ts time.Time) iter.SampleIterator {
+		return iter.NewSeriesIterator(logproto.Series{
+			Labels:     lbs,
+			Samples:    []logproto.Sample{{Timestamp: ts.UnixNano(), Value: 1}},
+			StreamHash: hash,
+		})
+	}
+
+	// A range longer than the step overlaps, so the iterator batches; a shorter one streams.
+	for name, kind := range map[string]struct {
+		selRange time.Duration
+		firstTS  time.Time
+		secondTS time.Time
+		wantType RangeVectorIterator
+	}{
+		"batch":  {selRange: 10 * time.Second, firstTS: start.Add(time.Second), secondTS: start.Add(2 * time.Second), wantType: &batchRangeVectorIterator{}},
+		"stream": {selRange: 2 * time.Second, firstTS: start.Add(-time.Second), secondTS: start.Add(-500 * time.Millisecond), wantType: &streamRangeVectorIterator{}},
+	} {
+		for caseName, tc := range map[string]struct {
+			badFirst bool
+			wantPeak int64
+		}{
+			"as the first series":  {badFirst: true, wantPeak: 0},
+			"after a valid series": {badFirst: false, wantPeak: 1},
+		} {
+			t.Run(name+"/"+caseName, func(t *testing.T) {
+				series := []iter.SampleIterator{newSeries("not a label set", 2, kind.firstTS)}
+				if !tc.badFirst {
+					series = []iter.SampleIterator{
+						newSeries(`{app="a"}`, 1, kind.firstTS),
+						newSeries("not a label set", 2, kind.secondTS),
+					}
+				}
+
+				counter := newIntermediateSeriesCounter(0)
+				it := iter.NewPeekingSampleIterator(iter.NewTimestampFirstSortSampleIterator(series))
+				rangeIt, err := newTimestampFirstRangeVectorIterator(it, count, kind.selRange.Nanoseconds(), (5 * time.Second).Nanoseconds(), start.UnixNano(), end.UnixNano(), 0, iteratorLimits{counter: counter})
+				require.NoError(t, err)
+				require.IsType(t, kind.wantType, rangeIt)
+
+				require.ErrorContains(t, drain(rangeIt), "failed to parse metric")
+				require.Equal(t, tc.wantPeak, counter.Current())
+				require.Equal(t, tc.wantPeak, counter.Peak())
+
+				require.NoError(t, rangeIt.Close())
+				require.Zero(t, counter.Current())
+			})
+		}
+	}
+}
+
+func TestBatchRangeVectorIterator_ShouldReleaseItsSeriesOnClose(t *testing.T) {
+	var (
+		start = time.Unix(10, 0)
+		end   = time.Unix(30, 0)
+		count = &syntax.RangeAggregationExpr{Operation: syntax.OpRangeTypeCount}
+	)
+	counter := newIntermediateSeriesCounter(0)
+	newIterator := func(n int) RangeVectorIterator {
+		rangeIt, err := newTimestampFirstRangeVectorIterator(distinctSeriesIterator(n, start.Add(time.Second)), count, (10 * time.Second).Nanoseconds(), (5 * time.Second).Nanoseconds(), start.UnixNano(), end.UnixNano(), 0, iteratorLimits{counter: counter})
+		require.NoError(t, err)
+		return rangeIt
+	}
+
+	first := newIterator(4)
+	require.NoError(t, drain(first))
+	require.Equal(t, int64(4), counter.Current())
+	require.NoError(t, first.Close())
+	require.Zero(t, counter.Current())
+
+	second := newIterator(3)
+	require.NoError(t, drain(second))
+	require.NoError(t, second.Close())
+	require.Zero(t, counter.Current())
+	require.Equal(t, int64(4), counter.Peak(), "sequential iterators must not add up")
+
+	// A repeated Close must not release what another iterator still holds.
+	third := newIterator(2)
+	require.NoError(t, drain(third))
+	require.NoError(t, third.Close())
+	other := newIterator(1)
+	require.NoError(t, drain(other))
+	_ = third.Close()
+	require.Equal(t, int64(1), counter.Current())
+
+	// Closing part way through must drop the buffered samples too, without disturbing the
+	// vector the last At returned.
+	partial := newIterator(2).(*batchRangeVectorIterator)
+	require.True(t, partial.Next())
+	require.True(t, partial.Next())
+	_, vector := partial.At()
+	require.NotEmpty(t, partial.window)
+	require.NotNil(t, partial.at)
+	require.NoError(t, partial.Close())
+	require.Empty(t, partial.window)
+	require.Nil(t, partial.at)
+	require.Len(t, vector, 2)
+	require.NotZero(t, vector.(SampleVector)[0].F)
+	require.NoError(t, partial.Close())
+}
+
+func TestStreamRangeVectorIterator_ShouldNotReleaseAReservationItNeverMade(t *testing.T) {
+	var (
+		start = time.Unix(10, 0)
+		end   = time.Unix(30, 0)
+		count = &syntax.RangeAggregationExpr{Operation: syntax.OpRangeTypeCount}
+	)
+	it := iter.NewPeekingSampleIterator(iter.NewSeriesIterator(logproto.Series{
+		Labels:     "not a label set",
+		Samples:    []logproto.Sample{{Timestamp: start.Add(-time.Second).UnixNano(), Value: 1}},
+		StreamHash: 1,
+	}))
+
+	counter := newIntermediateSeriesCounter(0)
+	require.NoError(t, counter.Reserve(1))
+	// A range shorter than the step does not overlap, so the iterator streams.
+	rangeIt, err := newTimestampFirstRangeVectorIterator(it, count, (2 * time.Second).Nanoseconds(), (5 * time.Second).Nanoseconds(), start.UnixNano(), end.UnixNano(), 0, iteratorLimits{counter: counter})
+	require.NoError(t, err)
+	require.IsType(t, &streamRangeVectorIterator{}, rangeIt)
+
+	require.ErrorContains(t, drain(rangeIt), "failed to parse metric")
+	require.NoError(t, rangeIt.Close())
+	require.NoError(t, rangeIt.Close())
+	require.Equal(t, int64(1), counter.Current(), "the reservation belongs to another iterator")
+}
+
+func TestStreamRangeVectorIterator_ShouldCountSeriesPerStep(t *testing.T) {
+	const numSeries = 4
+	var (
+		start = time.Unix(10, 0)
+		count = &syntax.RangeAggregationExpr{Operation: syntax.OpRangeTypeCount}
+	)
+
+	for name, tc := range map[string]struct {
+		selRange time.Duration
+		step     time.Duration
+		end      time.Time
+		it       func() iter.PeekingSampleIterator
+		wantPeak int64
+	}{
+		"a stable series does not grow across steps": {
+			selRange: 2 * time.Second, step: 5 * time.Second, end: time.Unix(30, 0),
+			it: func() iter.PeekingSampleIterator {
+				return repeatedSeriesIterator(numSeries, time.Unix(10, 0).Add(-time.Second), time.Unix(15, 0).Add(-time.Second), time.Unix(20, 0).Add(-time.Second), time.Unix(25, 0).Add(-time.Second))
+			},
+			wantPeak: numSeries,
+		},
+		"step greater than range": {
+			selRange: time.Second, step: 10 * time.Second, end: time.Unix(30, 0),
+			it: func() iter.PeekingSampleIterator {
+				return repeatedSeriesIterator(numSeries, time.Unix(10, 0).Add(-500*time.Millisecond), time.Unix(20, 0).Add(-500*time.Millisecond))
+			},
+			wantPeak: numSeries,
+		},
+		"instant query": {
+			selRange: 2 * time.Second, step: 0, end: start,
+			it:       func() iter.PeekingSampleIterator { return distinctSeriesIterator(numSeries, start.Add(-time.Second)) },
+			wantPeak: numSeries,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			counter := newIntermediateSeriesCounter(0)
+			rangeIt, err := newTimestampFirstRangeVectorIterator(tc.it(), count, tc.selRange.Nanoseconds(), tc.step.Nanoseconds(), start.UnixNano(), tc.end.UnixNano(), 0, iteratorLimits{counter: counter})
+			require.NoError(t, err)
+			require.IsType(t, &streamRangeVectorIterator{}, rangeIt)
+
+			for rangeIt.Next() {
+				rangeIt.At()
+				require.LessOrEqual(t, counter.Current(), int64(numSeries))
+			}
+			require.NoError(t, rangeIt.Error())
+			require.Equal(t, tc.wantPeak, counter.Peak())
+
+			require.NoError(t, rangeIt.Close())
+			require.Zero(t, counter.Current())
+		})
+	}
+}
+
+func TestStreamRangeVectorIterator_ShouldReleaseTheStepBeforeTheNext(t *testing.T) {
+	start := time.Unix(10, 0)
+	count := &syntax.RangeAggregationExpr{Operation: syntax.OpRangeTypeCount}
+	// 3 series in the first step, 1 in the second.
+	series := []iter.SampleIterator{}
+	for i, ts := range []time.Time{start.Add(-time.Second), start.Add(-time.Second), start.Add(-time.Second), start.Add(4 * time.Second)} {
+		lbs := labels.FromStrings("app", "a", "id", fmt.Sprint(i))
+		series = append(series, iter.NewSeriesIterator(logproto.Series{Labels: lbs.String(), StreamHash: labels.StableHash(lbs),
+			Samples: []logproto.Sample{{Timestamp: ts.UnixNano(), Hash: uint64(i), Value: 1}}}))
+	}
+	it := iter.NewPeekingSampleIterator(iter.NewTimestampFirstSortSampleIterator(series))
+	counter := newIntermediateSeriesCounter(0)
+	rangeIt, err := newTimestampFirstRangeVectorIterator(it, count, (2 * time.Second).Nanoseconds(), (5 * time.Second).Nanoseconds(), start.UnixNano(), start.Add(5*time.Second).UnixNano(), 0, iteratorLimits{counter: counter})
+	require.NoError(t, err)
+
+	require.True(t, rangeIt.Next())
+	require.Equal(t, int64(3), counter.Current())
+	require.True(t, rangeIt.Next())
+	require.Equal(t, int64(1), counter.Current())
+	require.Equal(t, int64(3), counter.Peak())
+}
+
+func TestStreamFirstRangeVectorIterator_ShouldCountEachSeriesOnce(t *testing.T) {
+	var (
+		start         = time.Unix(10, 0)
+		end           = time.Unix(30, 0)
+		step          = 5 * time.Second
+		countOverTime = mustRangeAggregation(t, `count_over_time({app="a"}[10s])`)
+		byApp         = &syntax.Grouping{Groups: []string{"app"}}
+	)
+
+	for name, tc := range map[string]struct {
+		it   iter.PeekingSampleIterator
+		want int64
+	}{
+		"repeated series count once": {
+			it:   repeatedSeriesIterator(3, start.Add(time.Second), start.Add(6*time.Second), start.Add(11*time.Second), start.Add(16*time.Second)),
+			want: 3,
+		},
+		"churning series count each new one": {
+			it:   distinctSeriesIterator(7, start.Add(time.Second)),
+			want: 7,
+		},
+		"empty windows count nothing": {
+			it:   iter.NewPeekingSampleIterator(iter.NoopSampleIterator),
+			want: 0,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			counter := newIntermediateSeriesCounter(0)
+			ctx := withIntermediateSeriesCounter(t.Context(), counter)
+			rangeIt, err := newStreamFirstRangeVectorIterator(ctx, tc.it, countOverTime, step.Nanoseconds(), start.UnixNano(), end.UnixNano(), 0, byApp, 0, false)
+			require.NoError(t, err)
+
+			require.NoError(t, drain(rangeIt))
+			require.Equal(t, tc.want, counter.Peak())
+			require.Equal(t, tc.want, counter.Current(), "the stream-first iterator holds every series until Close")
+
+			require.NoError(t, rangeIt.Close())
+			require.Zero(t, counter.Current())
+		})
+	}
+}
+
+func TestStreamFirstRangeVectorIterator_ShouldNotCountASeriesItDoesNotHold(t *testing.T) {
+	var (
+		foo           = `{app="foo"}`
+		bar           = `{app="bar"}`
+		sec           = func(s int64) int64 { return s * int64(time.Second) }
+		countOverTime = mustRangeAggregation(t, `count_over_time({app="foo"}[10s])`)
+		byApp         = &syntax.Grouping{Groups: []string{"app"}}
+		drilldown     = func(ctx context.Context) context.Context {
+			return httpreq.InjectQueryTags(ctx, "Source=grafana-lokiexplore-app")
+		}
+	)
+
+	for name, tc := range map[string]struct {
+		input     []labeledSample
+		ctx       func(context.Context) context.Context
+		maxSeries int
+		wantErr   bool
+	}{
+		"labels that fail to parse": {
+			input:   []labeledSample{{foo, sec(4)}, {`{app=`, sec(5)}},
+			wantErr: true,
+		},
+		"a series that carries an error label": {
+			input:   []labeledSample{{foo, sec(4)}, {`{__error__="JSONParserErr", app="bar"}`, sec(5)}},
+			wantErr: true,
+		},
+		"a series over the series limit": {
+			input:     []labeledSample{{foo, sec(4)}, {bar, sec(5)}},
+			maxSeries: 1,
+			wantErr:   true,
+		},
+		"a series the series limit drops in a Logs Drilldown request": {
+			input:     []labeledSample{{foo, sec(4)}, {bar, sec(5)}},
+			ctx:       drilldown,
+			maxSeries: 1,
+		},
+		"a series without samples in any window": {
+			input: []labeledSample{{bar, sec(50)}, {foo, sec(5)}},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			counter := newIntermediateSeriesCounter(0)
+			_, ctx := metadata.NewContext(withIntermediateSeriesCounter(t.Context(), counter))
+			if tc.ctx != nil {
+				ctx = tc.ctx(ctx)
+			}
+			rangeIt, err := newStreamFirstRangeVectorIterator(ctx, newLabeledSampleIterator(tc.input), countOverTime, 0, sec(10), sec(10), 0, byApp, tc.maxSeries, false)
+			require.NoError(t, err)
+
+			if tc.wantErr {
+				require.Error(t, drain(rangeIt))
+			} else {
+				require.NoError(t, drain(rangeIt))
+			}
+			require.Equal(t, int64(1), counter.Current())
+			require.Equal(t, int64(1), counter.Peak())
+
+			require.NoError(t, rangeIt.Close())
+			require.Zero(t, counter.Current())
+		})
+	}
+}
+
+func TestStreamFirstRangeVectorIterator_ShouldFailWhenASeriesTakesTheCounterOverItsLimit(t *testing.T) {
+	sec := func(s int64) int64 { return s * int64(time.Second) }
+	input := []labeledSample{{`{app="foo"}`, sec(4)}, {`{app="bar"}`, sec(5)}}
+
+	counter := newIntermediateSeriesCounter(1)
+	ctx := withIntermediateSeriesCounter(t.Context(), counter)
+	rangeIt, err := newStreamFirstRangeVectorIterator(ctx, newLabeledSampleIterator(input), mustRangeAggregation(t, `count_over_time({app="foo"}[10s])`), 0, sec(10), sec(10), 0, &syntax.Grouping{}, 0, false)
+	require.NoError(t, err)
+
+	require.ErrorIs(t, drain(rangeIt), errIntermediateSeriesLimit)
+	require.Equal(t, int64(1), counter.Current())
+
+	require.NoError(t, rangeIt.Close())
+	require.Zero(t, counter.Current())
+}
+
+func TestStreamFirstRangeVectorIterator_ShouldReleaseItsSeriesOnClose(t *testing.T) {
+	var (
+		start         = time.Unix(10, 0)
+		end           = time.Unix(30, 0)
+		countOverTime = mustRangeAggregation(t, `count_over_time({app="a"}[10s])`)
+	)
+	counter := newIntermediateSeriesCounter(0)
+	ctx := withIntermediateSeriesCounter(t.Context(), counter)
+	newIterator := func(n int) RangeVectorIterator {
+		rangeIt, err := newStreamFirstRangeVectorIterator(ctx, distinctSeriesIterator(n, start.Add(time.Second)), countOverTime, (5 * time.Second).Nanoseconds(), start.UnixNano(), end.UnixNano(), 0, &syntax.Grouping{}, 0, false)
+		require.NoError(t, err)
+		return rangeIt
+	}
+
+	first := newIterator(4)
+	require.NoError(t, drain(first))
+	require.Equal(t, int64(4), counter.Current())
+	require.NoError(t, first.Close())
+	require.Zero(t, counter.Current())
+
+	second := newIterator(3)
+	require.NoError(t, drain(second))
+	require.NoError(t, second.Close())
+	require.Zero(t, counter.Current())
+	require.Equal(t, int64(4), counter.Peak(), "sequential iterators must not add up")
+
+	// A repeated Close must not release what another iterator still holds.
+	third := newIterator(2)
+	require.NoError(t, drain(third))
+	require.NoError(t, third.Close())
+	other := newIterator(1)
+	require.NoError(t, drain(other))
+	_ = third.Close()
+	require.Equal(t, int64(1), counter.Current())
+}
+
+func TestDefaultEvaluator_ShouldCountStreamFirstSeriesAgainstTheCounterOfTheContext(t *testing.T) {
+	const numSeries = 3
+	var (
+		start = time.Unix(60, 0)
+		end   = time.Unix(120, 0)
+	)
+	expr, err := syntax.ParseSampleExpr(`sum(count_over_time({app="a"}[1m]))`)
+	require.NoError(t, err)
+	params, err := NewLiteralParams(expr.String(), start, end, 30*time.Second, 0, logproto.FORWARD, 1000, nil, nil)
+	require.NoError(t, err)
+
+	series := make([]logproto.Series, 0, numSeries)
+	for i := range numSeries {
+		lbs := labels.FromStrings("app", "a", "id", fmt.Sprint(i))
+		series = append(series, logproto.Series{
+			Labels:     lbs.String(),
+			Samples:    []logproto.Sample{{Timestamp: time.Unix(90, 0).UnixNano(), Value: 1}},
+			StreamHash: labels.StableHash(lbs),
+		})
+	}
+	querier := &seriesQuerier{series: series}
+	limits := tenantStreamFirstLimits{enabled: map[string]bool{"a": true}}
+
+	counter := newIntermediateSeriesCounter(0)
+	ctx := withIntermediateSeriesCounter(contextForTenant(t, "a"), counter)
+	ev := NewDefaultEvaluator(querier, 0, 0, limits)
+	stepEv, err := ev.NewStepEvaluator(ctx, ev, expr, params, RootContext(expr, 0))
+	require.NoError(t, err)
+	for {
+		if next, _, _ := stepEv.Next(); !next {
+			break
+		}
+	}
+	require.NoError(t, stepEv.Error())
+	require.Equal(t, logproto.SAMPLE_ORDER_BY_STREAM, querier.sampleParams.Order)
+	require.Equal(t, int64(numSeries), counter.Peak())
+
+	require.NoError(t, stepEv.Close())
+	require.Zero(t, counter.Current())
+}

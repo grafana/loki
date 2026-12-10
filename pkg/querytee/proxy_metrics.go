@@ -1,12 +1,14 @@
 package querytee
 
 import (
+	"math"
 	"time"
 
+	"github.com/dustin/go-humanize"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
 
-	"github.com/grafana/loki/v3/pkg/logqlmodel/stats"
+	"github.com/grafana/loki/v3/pkg/logql/model/stats"
 )
 
 const (
@@ -28,6 +30,65 @@ const (
 // causeCompareError is the cause of a failed comparison when the comparator fails. The other causes
 // say how the bodies differ, or why a backend failed.
 const causeCompareError = "compare_error"
+
+// statBucket is a range of values of a stat. It holds the values above the upper bound of the
+// previous bucket, up to and including its own upper bound.
+type statBucket struct {
+	upperBound float64
+	label      string
+}
+
+// bytesProcessedBuckets are the buckets for the bytes that the primary backend processed. The sizes
+// are decimal: 1 GB is 10^9 bytes.
+//
+// The zero bucket holds only the value 0.
+var bytesProcessedBuckets = []statBucket{
+	{upperBound: 0, label: "zero"},
+	{upperBound: humanize.GByte, label: "less_than_1gb"},
+	{upperBound: 10 * humanize.GByte, label: "1gb_to_10gb"},
+	{upperBound: 100 * humanize.GByte, label: "10gb_to_100gb"},
+	{upperBound: humanize.TByte, label: "100gb_to_1tb"},
+	{upperBound: math.Inf(1), label: "more_than_1tb"},
+}
+
+// execTimeBuckets are the buckets for the execution time of the primary backend, in seconds.
+var execTimeBuckets = []statBucket{
+	{upperBound: 0.1, label: "less_than_100ms"},
+	{upperBound: 0.5, label: "100ms_to_500ms"},
+	{upperBound: 1, label: "500ms_to_1s"},
+	{upperBound: 5, label: "1s_to_5s"},
+	{upperBound: 10, label: "5s_to_10s"},
+	{upperBound: 30, label: "10s_to_30s"},
+	{upperBound: 60, label: "30s_to_60s"},
+	{upperBound: math.Inf(1), label: "more_than_60s"},
+}
+
+// querierWallTimeBuckets are the buckets for the querier wall time of the primary backend, in
+// seconds. The query-frontend sums the time of all the queriers that ran the query. The sum is
+// longer than the execution time of the query, so the buckets reach higher than execTimeBuckets.
+var querierWallTimeBuckets = []statBucket{
+	{upperBound: 0.1, label: "less_than_100ms"},
+	{upperBound: 0.5, label: "100ms_to_500ms"},
+	{upperBound: 1, label: "500ms_to_1s"},
+	{upperBound: 5, label: "1s_to_5s"},
+	{upperBound: 10, label: "5s_to_10s"},
+	{upperBound: 30, label: "10s_to_30s"},
+	{upperBound: 60, label: "30s_to_60s"},
+	{upperBound: 300, label: "1m_to_5m"},
+	{upperBound: 1800, label: "5m_to_30m"},
+	{upperBound: math.Inf(1), label: "more_than_30m"},
+}
+
+// bucketLabel returns the label of the first bucket that holds value. The buckets must be in
+// ascending order of upper bound.
+func bucketLabel(buckets []statBucket, value float64) string {
+	for _, bucket := range buckets {
+		if value <= bucket.upperBound {
+			return bucket.label
+		}
+	}
+	return buckets[len(buckets)-1].label
+}
 
 type ProxyMetrics struct {
 	requestsTotal              *prometheus.CounterVec
@@ -73,18 +134,22 @@ func NewProxyMetrics(registerer prometheus.Registerer) *ProxyMetrics {
 		}, []string{"route", "decision"}),
 		secondaryBackendStatsRatio: promauto.With(registerer).NewHistogramVec(prometheus.HistogramOpts{
 			Name:                            "loki_querytee_secondary_backend_stats_ratio",
-			Help:                            "Ratio of a query stat of the secondary backend over the same stat of the primary backend.",
+			Help:                            "Ratio of a query stat of the secondary backend over the same stat of the primary backend. The primary_bucket label is the bucket of the primary value of the stat named by primary_bucket_stat.",
 			NativeHistogramBucketFactor:     1.1,
 			NativeHistogramMaxBucketNumber:  100,
 			NativeHistogramMinResetDuration: time.Hour,
-		}, []string{"route", "stat", "queriers_load_status", "result_cache_status"}),
+		}, []string{"route", "stat", "primary_bucket_stat", "primary_bucket", "queriers_load_status", "result_cache_status"}),
 	}
 
 	return m
 }
 
 // observeSecondaryBackendStats observes the ratio of each stat of the secondary over the same stat
-// of the primary. It skips a stat when the primary value is zero.
+// of the primary. It skips a stat when its primary value is zero.
+//
+// Each ratio has the bucket of the primary value of its own stat. The execution time ratio has a
+// second series with the bucket of the bytes that the primary processed. A primary that processed
+// zero bytes does not skip that series. The ratio goes to the zero bucket.
 func (m *ProxyMetrics) observeSecondaryBackendStats(route string, primary, secondary stats.Result) {
 	// comparisonStatus returns the label value for the status of the two backends. The arguments
 	// tell whether the primary and the secondary are in the state named by yes. The value is
@@ -112,31 +177,61 @@ func (m *ProxyMetrics) observeSecondaryBackendStats(route string, primary, secon
 	secondaryEntriesFound, _ := resultCacheEntries(secondary.Caches)
 	resultCacheStatus := comparisonStatus(primaryEntriesFound > 0, secondaryEntriesFound > 0, "miss", "hit")
 
-	for _, stat := range []struct {
+	// observedStat is a query stat with its value in each backend, and the buckets that classify its
+	// primary value. The values and the bucket bounds use the same unit.
+	type observedStat struct {
 		name               string
+		buckets            []statBucket
 		primary, secondary float64
-	}{
-		{"bytes_processed", float64(primary.Summary.TotalBytesProcessed), float64(secondary.Summary.TotalBytesProcessed)},
-		{"lines_processed", float64(primary.Summary.TotalLinesProcessed), float64(secondary.Summary.TotalLinesProcessed)},
-		{"exec_time", primary.Summary.ExecTime, secondary.Summary.ExecTime},
-		{"queue_time", primary.Summary.QueueTime, secondary.Summary.QueueTime},
-		{"splits", float64(primary.Summary.Splits), float64(secondary.Summary.Splits)},
-		{"shards", float64(primary.Summary.Shards), float64(secondary.Summary.Shards)},
+	}
+
+	bytesProcessed := observedStat{
+		name:      "bytes_processed",
+		buckets:   bytesProcessedBuckets,
+		primary:   float64(primary.Summary.TotalBytesProcessed),
+		secondary: float64(secondary.Summary.TotalBytesProcessed),
+	}
+	execTime := observedStat{
+		name:      "exec_time",
+		buckets:   execTimeBuckets,
+		primary:   primary.Summary.ExecTime,
+		secondary: secondary.Summary.ExecTime,
+	}
+	querierWallTime := observedStat{
+		name:      "querier_wall_time",
+		buckets:   querierWallTimeBuckets,
+		primary:   primary.Querier.QuerierExecTime,
+		secondary: secondary.Querier.QuerierExecTime,
+	}
+
+	for _, series := range []struct{ stat, bucketStat observedStat }{
+		{stat: bytesProcessed, bucketStat: bytesProcessed},
+		{stat: execTime, bucketStat: execTime},
+		{stat: querierWallTime, bucketStat: querierWallTime},
+		{stat: execTime, bucketStat: bytesProcessed},
 	} {
-		if stat.primary == 0 {
+		if series.stat.primary == 0 {
 			continue
 		}
-		m.secondaryBackendStatsRatio.WithLabelValues(route, stat.name, queriersLoadStatus, resultCacheStatus).Observe(stat.secondary / stat.primary)
+		m.secondaryBackendStatsRatio.WithLabelValues(
+			route,
+			series.stat.name,
+			series.bucketStat.name,
+			bucketLabel(series.bucketStat.buckets, series.bucketStat.primary),
+			queriersLoadStatus,
+			resultCacheStatus,
+		).Observe(series.stat.secondary / series.stat.primary)
 	}
 }
 
 // resultCacheEntries returns the entries that the query results caches of the query-frontend found
 // and requested.
 func resultCacheEntries(caches stats.Caches) (found, requested int32) {
-	// The query-frontend keeps one results cache for each query type: range query, instant metric
-	// and log. A query uses one of them, so the sum is the count of that cache. The other caches in
-	// stats.Caches serve other types of request, so they do not count.
-	for _, cache := range []stats.Cache{caches.Result, caches.InstantMetricResult, caches.LogResult} {
+	// The query-frontend keeps one results cache for range queries and one for instant metric
+	// queries. Log queries use the range results cache. A query uses one of them, so the sum is the
+	// count of that cache. The other caches in stats.Caches serve other types of request, so they
+	// do not count.
+	for _, cache := range []stats.Cache{caches.Result, caches.InstantMetricResult} {
 		found += cache.EntriesFound
 		requested += cache.EntriesRequested
 	}

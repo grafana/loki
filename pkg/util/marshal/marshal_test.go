@@ -2,6 +2,7 @@ package marshal
 
 import (
 	"bytes"
+	"encoding/json/v2"
 	"fmt"
 	"math/rand"
 	"reflect"
@@ -9,7 +10,6 @@ import (
 	"testing/quick"
 	"time"
 
-	json "github.com/json-iterator/go"
 	"github.com/prometheus/common/model"
 	"github.com/prometheus/prometheus/model/histogram"
 	"github.com/prometheus/prometheus/model/labels"
@@ -20,10 +20,11 @@ import (
 	"github.com/grafana/loki/v3/pkg/loghttp"
 	legacy "github.com/grafana/loki/v3/pkg/loghttp/legacy"
 	"github.com/grafana/loki/v3/pkg/logproto"
-	"github.com/grafana/loki/v3/pkg/logqlmodel"
-	"github.com/grafana/loki/v3/pkg/logqlmodel/stats"
+	logqlmodel "github.com/grafana/loki/v3/pkg/logql/model"
+	"github.com/grafana/loki/v3/pkg/logql/model/stats"
 	"github.com/grafana/loki/v3/pkg/util/constants"
 	"github.com/grafana/loki/v3/pkg/util/httpreq"
+	utiljson "github.com/grafana/loki/v3/pkg/util/json"
 )
 
 const emptyStats = `{
@@ -193,26 +194,6 @@ const emptyStats = `{
 			"queryLengthServed": 0
 		},
 		"result": {
-			"entriesFound": 0,
-			"entriesRequested": 0,
-			"entriesStored": 0,
-			"bytesReceived": 0,
-			"bytesSent": 0,
-			"requests": 0,
-			"downloadTime": 0,
-			"queryLengthServed": 0
-		},
-		"logResult": {
-			"entriesFound": 0,
-			"entriesRequested": 0,
-			"entriesStored": 0,
-			"bytesReceived": 0,
-			"bytesSent": 0,
-			"requests": 0,
-			"downloadTime": 0,
-			"queryLengthServed": 0
-		},
-		"taskResult": {
 			"entriesFound": 0,
 			"entriesRequested": 0,
 			"entriesStored": 0,
@@ -1043,6 +1024,7 @@ func randLabels(rand *rand.Rand) labels.Labels {
 		b.Add(l.Name, l.Value)
 	}
 
+	b.Sort()
 	return b.Labels()
 }
 
@@ -1079,17 +1061,15 @@ func randSample(rand *rand.Rand) promql.Sample {
 func Test_EncodeResult_And_ResultValue_Parity(t *testing.T) {
 	f := func(w wrappedValue) bool {
 		var buf bytes.Buffer
-		js := json.NewStream(json.ConfigFastest, &buf, 0)
-		err := encodeResult(w.Value, js, nil)
-		require.NoError(t, err)
-		js.Flush()
+		e := utiljson.Latching(newEncoder(&buf))
+		encodeResult(w.Value, e, nil)
+		require.NoError(t, e.Err())
 		actual := buf.String()
 
 		buf.Reset()
 		v, err := NewResultValue(w.Value)
 		require.NoError(t, err)
-		js.WriteVal(v)
-		js.Flush()
+		require.NoError(t, writeJSON(&buf, v))
 		expected := buf.String()
 
 		require.JSONEq(t, expected, actual)

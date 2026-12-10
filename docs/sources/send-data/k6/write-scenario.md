@@ -15,8 +15,12 @@ load testing a Loki cluster's write path.
 The most important consideration is the setup of the target cluster.
 Keep these items in mind when setting up your load test for the target cluster.
 
-- Deployment mode. The cluster might be deployed as
-a single-binary, as a simple scalable deployment, or as microservices
+- Deployment mode. The cluster might be deployed in monolithic mode, HA monolithic mode, or
+microservices mode. For more information, refer to [Deployment modes](https://grafana.com/docs/loki/<LOKI_VERSION>/get-started/deployment-modes/).
+
+  {{< admonition type="note" >}}
+  Simple Scalable Deployment (SSD) mode is deprecated and will be removed in Loki 4.0. HA monolithic mode is the recommended replacement for most SSD use cases.
+  {{< /admonition >}}
 
 - Quantity of component instances. This aids in predicting the need
 to horizontally scale the quantity of component instances.
@@ -64,7 +68,7 @@ These parameters can be adjusted in the load test:
     or remote) machine is easy to set up and fine for smaller Loki clusters,
     the single machine does not load test large Loki installations,
     because it cannot create the data to saturate the write path.
-    For larger tests, consider [these optimizations](https://grafana.com/docs/k6/latest/testing-guides/running-large-tests/), or run them in [Grafana Cloud k6](/products/cloud/k6) or a Kubernetes cluster with the [k6 Operator](https://github.com/grafana/k6-operator).
+    For larger tests, consider [these optimizations](https://grafana.com/docs/k6/latest/testing-guides/running-large-tests/), or run them in [Grafana Cloud k6](https://grafana.com/products/cloud/k6/) or a Kubernetes cluster with the [k6 Operator](https://github.com/grafana/k6-operator).
 
 ## Metrics
 

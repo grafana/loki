@@ -1,12 +1,15 @@
 package loki
 
 import (
+	"context"
 	"encoding/json"
 	"io"
+	"net/http"
 	"net/http/httptest"
 	"testing"
 	"time"
 
+	"github.com/grafana/dskit/user"
 	"github.com/prometheus/common/model"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -122,6 +125,52 @@ func TestConfigDiffHandler(t *testing.T) {
 	}
 }
 
+func TestExposedConfigHandler(t *testing.T) {
+	cfg := newDefaultDiffConfigMock()
+
+	for _, tc := range []struct {
+		name                 string
+		allowedFields        []string
+		expectedStatusCode   int
+		expectedBodyContains string
+	}{
+		{
+			name:               "returns exactly the allowed fields, top-level and nested",
+			allowedFields:      []string{"my_int", "my_nested_struct.my_string"},
+			expectedStatusCode: 200,
+			expectedBodyContains: "my_int: 666\n" +
+				"my_nested_struct:\n" +
+				"    my_string: string1\n",
+		},
+		{
+			name:                 "empty allowlist returns an empty object, not the full config",
+			allowedFields:        []string{},
+			expectedStatusCode:   200,
+			expectedBodyContains: "{}\n",
+		},
+		{
+			name:               "a field absent from the actual config is a server error, not a client one",
+			allowedFields:      []string{"does.not.exist"},
+			expectedStatusCode: 500,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest("GET", "http://test.com/loki/api/v1/exposed-config", nil)
+			w := httptest.NewRecorder()
+
+			exposedConfigHandler(cfg, tc.allowedFields)(w, req)
+			resp := w.Result()
+			assert.Equal(t, tc.expectedStatusCode, resp.StatusCode)
+
+			if tc.expectedBodyContains != "" {
+				body, err := io.ReadAll(resp.Body)
+				assert.NoError(t, err)
+				assert.Equal(t, tc.expectedBodyContains, string(body))
+			}
+		})
+	}
+}
+
 func TestLimitsDirectJSONMarshaling(t *testing.T) {
 	// Test that validation.Limits can be directly marshaled to JSON
 	// (it has proper json tags)
@@ -182,7 +231,7 @@ func TestDrilldownConfigOverridesFallback(t *testing.T) {
 	handler := loki.tenantLimitsHandler(true)
 
 	req := httptest.NewRequest("GET", "/loki/api/v1/config", nil)
-	req.Header.Set("X-Scope-OrgID", "unknown-tenant")
+	req = req.WithContext(user.InjectOrgID(req.Context(), "unknown-tenant"))
 
 	w := httptest.NewRecorder()
 	handler(w, req)
@@ -279,7 +328,7 @@ func TestDrilldownConfigTenantLimitsSource(t *testing.T) {
 			handler := loki.tenantLimitsHandler(true)
 
 			req := httptest.NewRequest("GET", "/loki/api/v1/config", nil)
-			req.Header.Set("X-Scope-OrgID", tc.tenantID)
+			req = req.WithContext(user.InjectOrgID(req.Context(), tc.tenantID))
 
 			w := httptest.NewRecorder()
 			handler(w, req)
@@ -428,7 +477,7 @@ func TestDrilldownConfig(t *testing.T) {
 			handler := loki.tenantLimitsHandler(true)
 
 			req := httptest.NewRequest("GET", "/loki/api/v1/config", nil)
-			req.Header.Set("X-Scope-OrgID", "test-tenant")
+			req = req.WithContext(user.InjectOrgID(req.Context(), "test-tenant"))
 
 			w := httptest.NewRecorder()
 			handler(w, req)
@@ -495,6 +544,49 @@ func TestFilterLimitFieldsReturnsJSONMap(t *testing.T) {
 			require.NotNil(t, result)
 
 			tc.verify(t, result)
+		})
+	}
+}
+
+// TestTenantLimitsHandlerNoAuthTenant verifies that tenantLimitsHandler works
+// correctly when auth is disabled (auth_enabled: false). In that mode Loki's
+// middleware injects the no-auth tenant ("fake") into the request *context*
+// rather than into the X-Scope-OrgID header. The handler must therefore read
+// the tenant from the context, not the header.
+func TestTenantLimitsHandlerNoAuthTenant(t *testing.T) {
+	limits := &validation.Limits{
+		IngestionRateMB: 10.0,
+		MaxQuerySeries:  1000,
+	}
+
+	lokiInst := &Loki{
+		TenantLimits: &mockTenantLimits{limits: limits},
+		Cfg: Config{
+			TenantLimitsAllowPublish: []string{},
+			Pattern:                  pattern.Config{Enabled: false},
+		},
+	}
+
+	for _, forDrilldown := range []bool{false, true} {
+		name := "tenant-limits-endpoint"
+		if forDrilldown {
+			name = "drilldown-limits-endpoint"
+		}
+		t.Run(name, func(t *testing.T) {
+			handler := http.HandlerFunc(lokiInst.tenantLimitsHandler(forDrilldown))
+
+			// Simulate what the no-auth middleware does: inject the tenant into
+			// the request context only, with no X-Scope-OrgID header.
+			ctx := user.InjectOrgID(context.Background(), "fake")
+			req := httptest.NewRequest("GET", "/", nil).WithContext(ctx)
+			// No X-Scope-OrgID header — this is the scenario that was broken.
+
+			w := httptest.NewRecorder()
+			handler.ServeHTTP(w, req)
+			resp := w.Result()
+
+			require.Equal(t, http.StatusOK, resp.StatusCode,
+				"handler must return 200 when tenant is in context but not in header")
 		})
 	}
 }

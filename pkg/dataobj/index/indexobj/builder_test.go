@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bits-and-blooms/bloom/v3"
 	"github.com/stretchr/testify/require"
 
 	"github.com/grafana/loki/v3/pkg/dataobj"
@@ -16,6 +17,7 @@ import (
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/logs"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/postings"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/streams"
+	"github.com/grafana/loki/v3/pkg/dataobj/sections/watermarks"
 	"github.com/grafana/loki/v3/pkg/scratch"
 )
 
@@ -39,7 +41,7 @@ func TestBuilder(t *testing.T) {
 			ColumnName:   "app",
 			LabelValue:   "foo",
 			StreamID:     1,
-			Timestamp:    time.Unix(10, 0).UTC(),
+			Time:         postings.At(time.Unix(10, 0).UTC()),
 		},
 		{
 			ObjectPath:   "test/path2",
@@ -47,12 +49,12 @@ func TestBuilder(t *testing.T) {
 			ColumnName:   "app",
 			LabelValue:   "bar",
 			StreamID:     2,
-			Timestamp:    time.Unix(15, 0).UTC(),
+			Time:         postings.At(time.Unix(15, 0).UTC()),
 		},
 	}
 
 	t.Run("builds one section of each appended kind, all for the builder's tenant", func(t *testing.T) {
-		builder, err := NewBuilder(testTenant, testBuilderConfig, nil, NewBuilderMetrics(nil))
+		builder, err := NewBuilder(testTenant, testBuilderConfig, nil, NewBuilderMetrics(nil), nil, dataobj.Uncompacted)
 		require.NoError(t, err)
 
 		for _, obs := range testPostings {
@@ -73,14 +75,37 @@ func TestBuilder(t *testing.T) {
 
 func TestNewBuilder(t *testing.T) {
 	t.Run("returns a builder bound to the tenant", func(t *testing.T) {
-		builder, err := NewBuilder(testTenant, testBuilderConfig, nil, NewBuilderMetrics(nil))
+		builder, err := NewBuilder(testTenant, testBuilderConfig, nil, NewBuilderMetrics(nil), nil, dataobj.Uncompacted)
 		require.NoError(t, err)
 		require.Equal(t, testTenant, builder.Tenant())
 	})
 
 	t.Run("returns an error when the tenant is empty", func(t *testing.T) {
-		_, err := NewBuilder("", testBuilderConfig, nil, NewBuilderMetrics(nil))
+		_, err := NewBuilder("", testBuilderConfig, nil, NewBuilderMetrics(nil), nil, dataobj.Uncompacted)
 		require.ErrorContains(t, err, "tenant must not be empty")
+	})
+
+	flushOne := func(t *testing.T, compaction dataobj.SizeLeveledCompaction) *dataobj.Object {
+		t.Helper()
+		builder, err := NewBuilder(testTenant, testBuilderConfig, nil, NewBuilderMetrics(nil), nil, compaction)
+		require.NoError(t, err)
+		require.NoError(t, builder.AppendIndexPointer(indexpointers.IndexPointer{Path: "test/path", StartTs: time.Unix(10, 0).UTC(), EndTs: time.Unix(20, 0).UTC()}))
+		obj, closer, err := builder.Flush()
+		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, closer.Close()) })
+		return obj
+	}
+
+	t.Run("records the compaction in the file metadata of the flushed object", func(t *testing.T) {
+		got, ok := flushOne(t, dataobj.SizeLeveledCompaction{Level: 3}).SizeLeveledCompaction()
+		require.True(t, ok)
+		require.Equal(t, dataobj.SizeLeveledCompaction{Level: 3}, got)
+	})
+
+	t.Run("records level 0 when the caller passes the zero value", func(t *testing.T) {
+		got, ok := flushOne(t, dataobj.Uncompacted).SizeLeveledCompaction()
+		require.True(t, ok)
+		require.Equal(t, dataobj.Uncompacted, got)
 	})
 }
 
@@ -88,7 +113,7 @@ func TestBuilder_AppendIndexPointer(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 
-	builder, err := NewBuilder(testTenant, testBuilderConfig, nil, NewBuilderMetrics(nil))
+	builder, err := NewBuilder(testTenant, testBuilderConfig, nil, NewBuilderMetrics(nil), nil, dataobj.Uncompacted)
 	require.NoError(t, err)
 
 	for i := range 300 {
@@ -112,26 +137,166 @@ func TestBuilder_AppendIndexPointer(t *testing.T) {
 	require.Greater(t, pointerCount, 0)
 }
 
+func TestBuilder_AppendWatermark(t *testing.T) {
+	testPointers := []indexpointers.IndexPointer{
+		{Path: "test/path-0", StartTs: time.Unix(10, 0).UTC(), EndTs: time.Unix(20, 0).UTC()},
+		{Path: "test/path-1", StartTs: time.Unix(30, 0).UTC(), EndTs: time.Unix(40, 0).UTC()},
+	}
+
+	newBuilder := func(t *testing.T) *Builder {
+		t.Helper()
+		builder, err := NewBuilder(testTenant, testBuilderConfig, nil, NewBuilderMetrics(nil), nil, dataobj.Uncompacted)
+		require.NoError(t, err)
+		return builder
+	}
+
+	readWatermarks := func(t *testing.T, obj *dataobj.Object) []watermarks.Watermark {
+		t.Helper()
+		var got []watermarks.Watermark
+		for res := range watermarks.Iter(t.Context(), obj) {
+			wm, err := res.Value()
+			require.NoError(t, err)
+			got = append(got, wm)
+		}
+		return got
+	}
+
+	readPointers := func(t *testing.T, obj *dataobj.Object) []indexpointers.IndexPointer {
+		t.Helper()
+		var got []indexpointers.IndexPointer
+		for res := range indexpointers.Iter(t.Context(), obj) {
+			tip, err := res.Value()
+			require.NoError(t, err)
+			require.Equal(t, testTenant, tip.Tenant)
+			tip.StartTs, tip.EndTs = tip.StartTs.UTC(), tip.EndTs.UTC()
+			got = append(got, tip.IndexPointer)
+		}
+		return got
+	}
+
+	t.Run("builds a watermarks section for the builder's tenant", func(t *testing.T) {
+		builder := newBuilder(t)
+		require.NoError(t, builder.AppendWatermark("topic-b", 1, 200))
+		require.NoError(t, builder.AppendWatermark("topic-a", 0, 100))
+
+		obj, closer, err := builder.Flush()
+		require.NoError(t, err)
+		defer closer.Close()
+
+		require.Equal(t, 1, obj.Sections().Count(watermarks.CheckSection))
+		require.Equal(t, testTenant, obj.Sections()[0].Tenant)
+		require.Equal(t, []watermarks.Watermark{
+			{Topic: "topic-a", Partition: 0, Watermark: 100},
+			{Topic: "topic-b", Partition: 1, Watermark: 200},
+		}, readWatermarks(t, obj))
+	})
+
+	t.Run("holds index pointers and watermarks in one object", func(t *testing.T) {
+		builder := newBuilder(t)
+		require.NoError(t, builder.AppendWatermark("topic", 7, 42))
+		require.NoError(t, builder.AppendWatermark("topic", 8, 43))
+		require.NoError(t, builder.AppendWatermark("other-topic", 8, 44))
+		for _, p := range testPointers {
+			require.NoError(t, builder.AppendIndexPointer(p))
+		}
+
+		obj, closer, err := builder.Flush()
+		require.NoError(t, err)
+		defer closer.Close()
+
+		require.Equal(t, testPointers, readPointers(t, obj))
+		require.Equal(t, []watermarks.Watermark{
+			{Topic: "other-topic", Partition: 8, Watermark: 44},
+			{Topic: "topic", Partition: 7, Watermark: 42},
+			{Topic: "topic", Partition: 8, Watermark: 43},
+		}, readWatermarks(t, obj))
+	})
+
+	t.Run("lists the watermarks section before the index pointers section", func(t *testing.T) {
+		builder := newBuilder(t)
+		for _, p := range testPointers {
+			require.NoError(t, builder.AppendIndexPointer(p))
+		}
+		require.NoError(t, builder.AppendWatermark("topic", 7, 42))
+
+		obj, closer, err := builder.Flush()
+		require.NoError(t, err)
+		defer closer.Close()
+
+		var kinds []string
+		for _, sec := range obj.Sections() {
+			kinds = append(kinds, sec.Type.Kind)
+		}
+		require.Equal(t, []string{"watermarks", "indexpointers"}, kinds)
+	})
+
+	t.Run("returns an error and records nothing for an invalid watermark", func(t *testing.T) {
+		builder := newBuilder(t)
+		require.Error(t, builder.AppendWatermark("", 0, 1))
+		require.Error(t, builder.AppendWatermark("topic", -1, 1))
+		require.Error(t, builder.AppendWatermark("topic", 0, -1))
+
+		_, _, err := builder.Flush()
+		require.ErrorIs(t, err, ErrBuilderEmpty)
+	})
+
+	t.Run("returns an error and keeps the old value when the watermark is lower", func(t *testing.T) {
+		builder := newBuilder(t)
+		require.NoError(t, builder.AppendWatermark("topic", 1, 5))
+		require.Error(t, builder.AppendWatermark("topic", 1, 4))
+
+		obj, closer, err := builder.Flush()
+		require.NoError(t, err)
+		defer closer.Close()
+
+		require.Equal(t, []watermarks.Watermark{{Topic: "topic", Partition: 1, Watermark: 5}}, readWatermarks(t, obj))
+	})
+
+	t.Run("builds nothing for a watermark after Reset", func(t *testing.T) {
+		builder := newBuilder(t)
+		require.NoError(t, builder.AppendWatermark("topic", 0, 1))
+		builder.Reset()
+
+		_, _, err := builder.Flush()
+		require.ErrorIs(t, err, ErrBuilderEmpty)
+	})
+
+	t.Run("a flush does not carry watermarks into the next object", func(t *testing.T) {
+		builder := newBuilder(t)
+		require.NoError(t, builder.AppendWatermark("topic", 0, 1))
+		_, closer, err := builder.Flush()
+		require.NoError(t, err)
+		require.NoError(t, closer.Close())
+
+		require.NoError(t, builder.AppendIndexPointer(testPointers[0]))
+		obj, closer, err := builder.Flush()
+		require.NoError(t, err)
+		defer closer.Close()
+
+		require.Zero(t, obj.Sections().Count(watermarks.CheckSection))
+	})
+}
+
 func TestBuilder_TimeRange(t *testing.T) {
 	t.Run("returns the builder's tenant and zero times when the builder is empty", func(t *testing.T) {
-		b, err := NewBuilder(testTenant, testBuilderConfig, nil, NewBuilderMetrics(nil))
+		b, err := NewBuilder(testTenant, testBuilderConfig, nil, NewBuilderMetrics(nil), nil, dataobj.Uncompacted)
 		require.NoError(t, err)
 
 		require.Equal(t, dataobj.TimeRange{Tenant: testTenant}, b.TimeRange())
 	})
 
 	t.Run("returns the range of the postings when the builder holds postings", func(t *testing.T) {
-		b, err := NewBuilder(testTenant, testBuilderConfig, nil, NewBuilderMetrics(nil))
+		b, err := NewBuilder(testTenant, testBuilderConfig, nil, NewBuilderMetrics(nil), nil, dataobj.Uncompacted)
 		require.NoError(t, err)
 
 		base := time.Unix(8000, 0).UTC()
 		b.ObserveLabelPosting(postings.LabelObservation{
 			ObjectPath: "/a", SectionIndex: 0, ColumnName: "app", LabelValue: "x",
-			StreamID: 1, Timestamp: base,
+			StreamID: 1, Time: postings.At(base),
 		})
 		b.ObserveLabelPosting(postings.LabelObservation{
 			ObjectPath: "/a", SectionIndex: 0, ColumnName: "app", LabelValue: "y",
-			StreamID: 2, Timestamp: base.Add(time.Hour),
+			StreamID: 2, Time: postings.At(base.Add(time.Hour)),
 		})
 
 		require.Equal(t, dataobj.TimeRange{
@@ -142,12 +307,12 @@ func TestBuilder_TimeRange(t *testing.T) {
 	})
 
 	t.Run("returns zero times after Reset", func(t *testing.T) {
-		b, err := NewBuilder(testTenant, testBuilderConfig, nil, NewBuilderMetrics(nil))
+		b, err := NewBuilder(testTenant, testBuilderConfig, nil, NewBuilderMetrics(nil), nil, dataobj.Uncompacted)
 		require.NoError(t, err)
 
 		b.ObserveLabelPosting(postings.LabelObservation{
 			ObjectPath: "/a", SectionIndex: 0, ColumnName: "app", LabelValue: "x",
-			StreamID: 1, Timestamp: time.Unix(8000, 0).UTC(),
+			StreamID: 1, Time: postings.At(time.Unix(8000, 0).UTC()),
 		})
 		require.False(t, b.TimeRange().MinTime.IsZero())
 
@@ -196,7 +361,7 @@ func newBuilderWithSections(t *testing.T, store scratch.Store, n int) *Builder {
 
 	cfg := testBuilderConfig
 	cfg.TargetSectionSize = 1
-	builder, err := NewBuilder(testTenant, cfg, store, NewBuilderMetrics(nil))
+	builder, err := NewBuilder(testTenant, cfg, store, NewBuilderMetrics(nil), nil, dataobj.Uncompacted)
 	require.NoError(t, err)
 
 	for i := range n {
@@ -214,7 +379,7 @@ func newBuilderWithSections(t *testing.T, store scratch.Store, n int) *Builder {
 // stop at the error, so Flush must hand back nothing when it fails.
 func TestBuilder_FlushReturnsNoCloserOnError(t *testing.T) {
 	t.Run("when the builder is empty", func(t *testing.T) {
-		builder, err := NewBuilder(testTenant, testBuilderConfig, scratch.NewMemory(), NewBuilderMetrics(nil))
+		builder, err := NewBuilder(testTenant, testBuilderConfig, scratch.NewMemory(), NewBuilderMetrics(nil), nil, dataobj.Uncompacted)
 		require.NoError(t, err)
 
 		obj, closer, err := builder.Flush()
@@ -297,4 +462,87 @@ func TestBuilder_FlushResetsBuilder(t *testing.T) {
 			require.ErrorIs(t, err, ErrBuilderEmpty)
 		})
 	}
+}
+
+func TestBuilder_BloomDenyList(t *testing.T) {
+	denyObservedTimestamp := []string{"observed_timestamp"}
+
+	t.Run("writes a filter that matches every value for a denied column", func(t *testing.T) {
+		b, err := NewBuilder(testTenant, testBuilderConfig, nil, NewBuilderMetrics(nil), denyObservedTimestamp, dataobj.Uncompacted)
+		require.NoError(t, err)
+
+		b.PrepareBloomColumn("/obj", 0, "observed_timestamp", 1000, 0)
+		for i, v := range []string{"1700000000000000001", "1700000000000000002"} {
+			require.NoError(t, b.ObserveBloomPosting(postings.BloomObservation{ObjectPath: "/obj", SectionIndex: 0, ColumnName: "observed_timestamp", Value: v, StreamID: int64(i), Timestamp: time.Unix(1, 0)}))
+		}
+
+		row := bloomRowsByColumn(t, flushBuilderRows(t, b))["observed_timestamp"]
+		require.Equal(t, postings.PassAllBloomFilter(), row.BloomFilter)
+		require.True(t, bloomFilterMatches(t, row, "1700000000000000003"))
+		require.Equal(t, []byte{0b00000011}, row.StreamIDBitmap)
+	})
+
+	t.Run("keeps a pruning filter for a column that is not denied", func(t *testing.T) {
+		b, err := NewBuilder(testTenant, testBuilderConfig, nil, NewBuilderMetrics(nil), denyObservedTimestamp, dataobj.Uncompacted)
+		require.NoError(t, err)
+
+		b.PrepareBloomColumn("/obj", 0, "trace_id", 100, 0)
+		require.NoError(t, b.ObserveBloomPosting(postings.BloomObservation{ObjectPath: "/obj", SectionIndex: 0, ColumnName: "trace_id", Value: "abc", Timestamp: time.Unix(1, 0)}))
+
+		row := bloomRowsByColumn(t, flushBuilderRows(t, b))["trace_id"]
+		require.True(t, bloomFilterMatches(t, row, "abc"))
+		require.False(t, bloomFilterMatches(t, row, "def"))
+	})
+
+	t.Run("keeps a pruning filter for every column when the deny list is empty", func(t *testing.T) {
+		b, err := NewBuilder(testTenant, testBuilderConfig, nil, NewBuilderMetrics(nil), nil, dataobj.Uncompacted)
+		require.NoError(t, err)
+
+		b.PrepareBloomColumn("/obj", 0, "observed_timestamp", 100, 0)
+		require.NoError(t, b.ObserveBloomPosting(postings.BloomObservation{ObjectPath: "/obj", SectionIndex: 0, ColumnName: "observed_timestamp", Value: "1", Timestamp: time.Unix(1, 0)}))
+
+		row := bloomRowsByColumn(t, flushBuilderRows(t, b))["observed_timestamp"]
+		require.False(t, bloomFilterMatches(t, row, "2"))
+	})
+}
+
+// flushBuilderRows flushes b and returns the postings rows of its object.
+func flushBuilderRows(t *testing.T, b *Builder) []postings.Row {
+	t.Helper()
+	obj, closer, err := b.Flush()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = closer.Close() })
+	return postingsRowsOf(t, obj.Sections())
+}
+
+// postingsRowsOf returns the rows of every postings section in sections.
+func postingsRowsOf(t *testing.T, sections dataobj.Sections) []postings.Row {
+	t.Helper()
+	var rows []postings.Row
+	for _, sec := range sections.Filter(postings.CheckSection) {
+		section, err := postings.Open(t.Context(), sec, postings.SectionRef{})
+		require.NoError(t, err)
+		rows = append(rows, readAllPostingsRows(t.Context(), t, section)...)
+	}
+	return rows
+}
+
+// bloomRowsByColumn returns the bloom rows by column name. It fails the test
+// for a row that is not a bloom row.
+func bloomRowsByColumn(t *testing.T, rows []postings.Row) map[string]postings.Row {
+	t.Helper()
+	byColumn := make(map[string]postings.Row)
+	for _, row := range rows {
+		require.Equal(t, postings.KindBloom, row.Kind)
+		byColumn[row.ColumnName] = row
+	}
+	return byColumn
+}
+
+// bloomFilterMatches reports whether the filter of row matches value.
+func bloomFilterMatches(t *testing.T, row postings.Row, value string) bool {
+	t.Helper()
+	var filter bloom.BloomFilter
+	require.NoError(t, filter.UnmarshalBinary(row.BloomFilter))
+	return filter.Test([]byte(value))
 }

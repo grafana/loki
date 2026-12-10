@@ -1,6 +1,10 @@
-//go:build !purego
+//go:build !purego && (!goexperiment.simd || go1.27)
 
 #include "textflag.h"
+
+// asmdecl treats a trailing D as an 8-byte operand. VPBROADCASTL is
+// VPBROADCASTD, so a 4-byte stack slot still type-checks.
+#define VPBROADCASTL(src, dst) VPBROADCASTD src, dst
 
 // func broadcastRangeInt32AVX2(dst []int32, base int32)
 TEXT ·broadcastRangeInt32AVX2(SB), NOSPLIT, $0-28
@@ -14,7 +18,7 @@ TEXT ·broadcastRangeInt32AVX2(SB), NOSPLIT, $0-28
 
     VMOVDQU ·range0n8(SB), Y0         // [0,1,2,3,4,5,6,7]
     VPBROADCASTD ·range0n8+32(SB), Y1 // [8,8,8,8,8,8,8,8]
-    VPBROADCASTD base+24(FP), Y2      // [base...]
+    VPBROADCASTL(base+24(FP), Y2)     // [base...]
     VPADDD Y2, Y0, Y0                 // [base,base+1,...]
 
     MOVQ BX, DI
@@ -32,10 +36,10 @@ test8x4:
     JMP test1x4
 
 loop1x4:
-    INCQ SI
     MOVL CX, DX
-    IMULL SI, DX
-    MOVL DX, -4(AX)(SI*4)
+    ADDL SI, DX
+    MOVL DX, (AX)(SI*4)
+    INCQ SI
 test1x4:
     CMPQ SI, BX
     JNE loop1x4

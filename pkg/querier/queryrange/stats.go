@@ -22,11 +22,10 @@ import (
 
 	"github.com/grafana/loki/v3/pkg/loghttp"
 	"github.com/grafana/loki/v3/pkg/logproto"
-
 	"github.com/grafana/loki/v3/pkg/logql"
+	logqlmodel "github.com/grafana/loki/v3/pkg/logql/model"
+	"github.com/grafana/loki/v3/pkg/logql/model/stats"
 	"github.com/grafana/loki/v3/pkg/logql/syntax"
-	"github.com/grafana/loki/v3/pkg/logqlmodel"
-	"github.com/grafana/loki/v3/pkg/logqlmodel/stats"
 	"github.com/grafana/loki/v3/pkg/querier/queryrange/queryrangebase"
 	"github.com/grafana/loki/v3/pkg/util"
 	"github.com/grafana/loki/v3/pkg/util/constants"
@@ -216,6 +215,13 @@ func (d *queryData) recordEstimatedQueryBytes(req *logproto.IndexStatsRequest, r
 		bytes:    int64(responseBytes),
 	})
 	d.estimatedQueryBytes = sumIndexStatsBytes(d.indexStatsRanges)
+}
+
+// RecordEstimatedQueryBytes records bytes as the index stats for req on the
+// query in ctx, for a caller that knows them without sending req.
+func RecordEstimatedQueryBytes(ctx context.Context, req *logproto.IndexStatsRequest, bytes uint64) {
+	data, _ := ctx.Value(ctxKey).(*queryData)
+	data.recordEstimatedQueryBytes(req, bytes)
 }
 
 func IndexStatsContextCollectorMiddleware() queryrangebase.Middleware {

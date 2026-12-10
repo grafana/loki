@@ -11,7 +11,8 @@ import (
 	"github.com/grafana/dskit/user"
 	"github.com/stretchr/testify/require"
 
-	"github.com/grafana/loki/v3/pkg/logqlmodel"
+	logqlerr "github.com/grafana/loki/v3/pkg/logql/errors"
+	storage_errors "github.com/grafana/loki/v3/pkg/storage/errors"
 	"github.com/grafana/loki/v3/pkg/util/validation"
 )
 
@@ -33,30 +34,43 @@ func TestClassifyFailure(t *testing.T) {
 		{"deadline", context.DeadlineExceeded, FailureTimeout, "query_timeout"},
 		{
 			"max_query_bytes_read",
-			wrapLimit(logqlmodel.ErrMaxQueryBytesRead, http.StatusBadRequest, "the query would read too many bytes (query: 5GB, limit: 1GB)"),
+			wrapLimit(logqlerr.ErrMaxQueryBytesRead, http.StatusBadRequest, "the query would read too many bytes (query: 5GB, limit: 1GB)"),
 			FailureLimit, "max_query_bytes_read",
 		},
 		{
 			"querier_too_large",
-			wrapLimit(logqlmodel.ErrQuerierTooManyBytes, http.StatusBadRequest, "query too large to execute on a single querier: (query: 5GB, limit: 1GB)"),
+			wrapLimit(logqlerr.ErrQuerierTooManyBytes, http.StatusBadRequest, "query too large to execute on a single querier: (query: 5GB, limit: 1GB)"),
 			FailureLimit, "querier_too_large",
 		},
-		{"interval_limit", logqlmodel.ErrIntervalLimit, FailureLimit, "interval_limit"},
-		{"series_limit", logqlmodel.NewSeriesLimitError(100), FailureLimit, "series_limit"},
-		{"blocked", logqlmodel.ErrBlocked, FailureBlocked, "blocked_by_policy"},
-		{"parse", logqlmodel.ErrParse, FailureSyntax, "parse"},
-		{"pipeline", logqlmodel.ErrPipeline, FailureSyntax, "pipeline"},
+		{"interval_limit", logqlerr.ErrIntervalLimit, FailureLimit, "interval_limit"},
+		{"series_limit", logqlerr.NewSeriesLimitError(100), FailureLimit, "series_limit"},
+		{
+			// The limit of the buckets of a histogram is not the limit of series, and is not reported as one.
+			"histogram_bucket_limit",
+			fmt.Errorf("%w: a histogram has 200 non-empty buckets, and at most 160 are allowed", logqlerr.ErrHistogramBucketLimit),
+			FailureLimit, "histogram_bucket_limit",
+		},
+		{
+			// The part of a sharded query that goes over it runs on a querier, so the frontend only gets the
+			// message, which starts with the text of the sentinel.
+			"histogram_bucket_limit_400_message_only",
+			httpgrpc.Errorf(http.StatusBadRequest, "%s: a histogram has 200 non-empty buckets, and at most 160 are allowed", logqlerr.ErrHistogramBucketLimit),
+			FailureLimit, "histogram_bucket_limit",
+		},
+		{"blocked", logqlerr.ErrBlocked, FailureBlocked, "blocked_by_policy"},
+		{"parse", logqlerr.ErrParse, FailureSyntax, "parse"},
+		{"pipeline", logqlerr.ErrPipeline, FailureSyntax, "pipeline"},
 		{"no_org_id", user.ErrNoOrgID, FailureUserError, "no_org_id"},
 		{
 			// Raised in-process, so it is matched by sentinel.
 			"max_entries",
-			wrapLimit(logqlmodel.ErrMaxEntriesLimit, http.StatusBadRequest, fmt.Sprintf(validation.ErrMaxEntriesLimit, 10000, 5000)),
+			wrapLimit(logqlerr.ErrMaxEntriesLimit, http.StatusBadRequest, fmt.Sprintf(validation.ErrMaxEntriesLimit, 10000, 5000)),
 			FailureLimit, "max_entries",
 		},
 		{
 			// Raised in-process, so it is matched by sentinel.
 			"max_query_length",
-			wrapLimit(logqlmodel.ErrMaxQueryLength, http.StatusBadRequest, fmt.Sprintf(validation.ErrQueryTooLong, "800h", "721h")),
+			wrapLimit(logqlerr.ErrMaxQueryLength, http.StatusBadRequest, fmt.Sprintf(validation.ErrQueryTooLong, "800h", "721h")),
 			FailureLimit, "max_query_length",
 		},
 		{
@@ -87,13 +101,13 @@ func TestClassifyFailure(t *testing.T) {
 			// A 429 whose sentinel did not survive the wire is bucketed
 			// generically: the message is deliberately not matched.
 			"max_query_parallelism_message_only",
-			httpgrpc.Errorf(http.StatusTooManyRequests, "%s", logqlmodel.ErrMaxQueryParallelism.Error()),
+			httpgrpc.Errorf(http.StatusTooManyRequests, "%s", logqlerr.ErrMaxQueryParallelism.Error()),
 			FailureThrottled, "too_many_requests",
 		},
 		{
 			// Raised in-process, so it is matched by sentinel.
 			"max_query_parallelism",
-			wrapLimit(logqlmodel.ErrMaxQueryParallelism, http.StatusTooManyRequests, logqlmodel.ErrMaxQueryParallelism.Error()),
+			wrapLimit(logqlerr.ErrMaxQueryParallelism, http.StatusTooManyRequests, logqlerr.ErrMaxQueryParallelism.Error()),
 			FailureThrottled, "max_query_parallelism",
 		},
 		{
@@ -128,19 +142,19 @@ func TestWrappedLimitErrorStatusPreserved(t *testing.T) {
 	}{
 		{
 			"max_query_bytes_read",
-			logqlmodel.ErrMaxQueryBytesRead,
+			logqlerr.ErrMaxQueryBytesRead,
 			http.StatusBadRequest,
 			"the query would read too many bytes (query: 5GB, limit: 1GB)",
 		},
 		{
 			"max_query_length",
-			logqlmodel.ErrMaxQueryLength,
+			logqlerr.ErrMaxQueryLength,
 			http.StatusBadRequest,
 			fmt.Sprintf(validation.ErrQueryTooLong, "800h", "721h"),
 		},
 		{
 			"max_entries",
-			logqlmodel.ErrMaxEntriesLimit,
+			logqlerr.ErrMaxEntriesLimit,
 			http.StatusBadRequest,
 			fmt.Sprintf(validation.ErrMaxEntriesLimit, 10000, 5000),
 		},
@@ -157,6 +171,25 @@ func TestWrappedLimitErrorStatusPreserved(t *testing.T) {
 			require.ErrorIs(t, wrapped, tc.sentinel)
 		})
 	}
+}
+
+// The limit of the buckets of a histogram is a client error, as the limit of series is, so it is served as a 400 that
+// is not retried. It is not an ErrLimit, which is what keeps it apart from the limit of series.
+func TestHistogramBucketLimitIsAClientError(t *testing.T) {
+	err := fmt.Errorf("%w: a histogram has 200 non-empty buckets, and at most 160 are allowed", logqlerr.ErrHistogramBucketLimit)
+
+	status, clientErr := ClientHTTPStatusAndError(err)
+	require.Equal(t, http.StatusBadRequest, status)
+	require.Equal(t, err.Error(), clientErr.Error())
+
+	var (
+		queryErr storage_errors.QueryError
+		userErr  UserError
+	)
+	require.True(t, isClientError(err, &queryErr, &userErr), "WrapError does not retry a client error")
+
+	require.NotErrorIs(t, err, logqlerr.ErrLimit)
+	require.NotErrorIs(t, logqlerr.NewSeriesLimitError(1), logqlerr.ErrHistogramBucketLimit)
 }
 
 // TestPrefixBeforeFormat guards the assumption reasonForBadRequest relies on:
