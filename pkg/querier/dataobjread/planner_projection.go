@@ -378,26 +378,17 @@ func reducesOutputLabels(expr syntax.SampleExpr) bool {
 	// from surfacing. Without injection the extractor keeps the labels the pipeline produced, so
 	// dropping a column would merge the series that differ only in it.
 	//
-	// [syntax.CanInjectVectorGrouping] decides which operation pairs qualify. Asking it rather
-	// than restating its rule keeps this from drifting when LogQL changes them.
+	// [syntax.VectorAggregationExpr.CanInjectVectorGrouping] decides whether the extractor
+	// injects. Asking it rather than restating its rule keeps this from drifting when LogQL
+	// changes it.
 	aggr, ok := expr.(*syntax.VectorAggregationExpr)
 	if !ok {
 		return false
 	}
 
-	// A range aggregation carrying its own grouping keeps it, and the extractor applies that one
-	// instead of the injected one.
-	rangeAggr, ok := aggr.Left.(*syntax.RangeAggregationExpr)
-	if !ok || rangeAggr.Grouping != nil {
-		return false
-	}
-	if !syntax.CanInjectVectorGrouping(aggr.Operation, rangeAggr.Operation) {
-		return false
-	}
-
 	// A without grouping names the labels to drop rather than the ones to keep, so its output
 	// cannot be listed ahead of time.
-	return aggr.Grouping != nil && !aggr.Grouping.Without
+	return aggr.CanInjectVectorGrouping() && !aggr.Grouping.Without
 }
 
 // metadataMatcherCandidates returns the matchers that the read may push down for filter. A row
