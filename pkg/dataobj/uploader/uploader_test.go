@@ -145,3 +145,25 @@ func TestUploader_Upload(t *testing.T) {
 		require.Empty(t, listKeys(t, bucket))
 	})
 }
+
+func TestConfig_Validate(t *testing.T) {
+	for name, tc := range map[string]struct {
+		prefixSize int
+		wantErr    string
+	}{
+		"accepts the default prefix size":                           {prefixSize: uploader.DefaultSHAPrefixSize},
+		"accepts the longest prefix size that leaves a rest":        {prefixSize: 55},
+		"returns an error when the prefix size is zero":             {prefixSize: 0, wantErr: "SHAPrefixSize: prefix size 0 is not in [1, 56)"},
+		"returns an error when the prefix size covers the digest":   {prefixSize: 56, wantErr: "SHAPrefixSize: prefix size 56 is not in [1, 56)"},
+		"returns an error when the prefix size is above the digest": {prefixSize: 100, wantErr: "prefix size 100"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			err := (&uploader.Config{SHAPrefixSize: tc.prefixSize}).Validate()
+			if tc.wantErr == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorContains(t, err, tc.wantErr)
+		})
+	}
+}

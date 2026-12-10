@@ -33,7 +33,7 @@ func TestConfig_Validate(t *testing.T) {
 		cfg := enabledConfig()
 		cfg.Uploader.SHAPrefixSize = 0
 
-		require.EqualError(t, cfg.Validate(false), "SHAPrefixSize must be greater than 0")
+		require.EqualError(t, cfg.Validate(false), "SHAPrefixSize: prefix size 0 is not in [1, 56)")
 	})
 
 	t.Run("accepts an invalid config when data objects are disabled", func(t *testing.T) {

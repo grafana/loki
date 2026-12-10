@@ -11,21 +11,77 @@ import (
 	"github.com/grafana/dskit/tenant"
 )
 
-// tenantsDirectory is the path segment below objects/ or indexes/ that holds one subdirectory per
-// tenant. A key of the shared layout, objects/<prefix>/<rest>, continues with a hexadecimal hash
-// prefix, and "tenants" is not hexadecimal. So the two layouts never collide.
-const tenantsDirectory = "tenants/"
+// tenantsSegment is the path segment below a [Directory] that holds one subdirectory per tenant.
+//
+// Older versions wrote keys without it, such as objects/<prefix>/<rest>. Those keys continue with
+// a hexadecimal prefix, and "tenants" is not hexadecimal, so the two layouts never collide.
+const tenantsSegment = "tenants/"
+
+// digestLength is the length of the hexadecimal SHA-224 digest that names an object.
+const digestLength = sha256.Size224 * 2
 
 // ObjectKeyPrefixSize is the number of hash characters in the directory name below the tenant
-// directory of an index object or a compacted log object.
+// directory of the keys that the index writers and the compactor build.
+//
+// The uploader of the builder reads its prefix size from a flag instead.
 const ObjectKeyPrefixSize = 2
 
-// ObjectsDirectory is the directory of the data object storage that holds the log objects.
-const ObjectsDirectory = "objects/"
+// Directory is a top-level directory of the object storage. Each directory holds the objects of one
+// kind.
+type Directory int
 
-// IndexDirectory is the directory of the index storage that holds the index objects. The index
-// storage is the part of the bucket below metastore.IndexStoragePrefix.
-const IndexDirectory = "indexes/"
+const (
+	// ObjectsDirectory holds the log objects. It is in the data object storage.
+	ObjectsDirectory Directory = iota + 1
+
+	// IndexDirectory holds the index objects. It is in the index storage, which is the part of the
+	// bucket below metastore.IndexStoragePrefix.
+	IndexDirectory
+)
+
+// Prefix returns the path of d, with a trailing slash. It returns an empty string if d is not one
+// of the constants of this package.
+func (d Directory) Prefix() string {
+	switch d {
+	case ObjectsDirectory:
+		return "objects/"
+	case IndexDirectory:
+		return "indexes/"
+	default:
+		return ""
+	}
+}
+
+// TenantsPrefix returns the path of the directory that holds the directories of all tenants of d,
+// with a trailing slash. It returns an empty string if d is not one of the constants of this
+// package.
+func (d Directory) TenantsPrefix() string {
+	if d.Prefix() == "" {
+		return ""
+	}
+	return d.Prefix() + tenantsSegment
+}
+
+// ValidateTenantID returns an error if id cannot name a tenant directory. The directory name must
+// be a clean relative path, and it must not name another tenant directory.
+func ValidateTenantID(id string) error {
+	if id == "" {
+		return errors.New("tenant must not be empty")
+	}
+	if err := tenant.ValidTenantID(id); err != nil {
+		return fmt.Errorf("invalid tenant %q: %w", id, err)
+	}
+	return nil
+}
+
+// ValidatePrefixSize returns an error if prefixSize is not in [1, len(digest)). A key splits the
+// digest of an object into a prefix and a rest, and both must be longer than zero.
+func ValidatePrefixSize(prefixSize int) error {
+	if prefixSize < 1 || prefixSize >= digestLength {
+		return fmt.Errorf("prefix size %d is not in [1, %d)", prefixSize, digestLength)
+	}
+	return nil
+}
 
 // ContentDigest reads r to the end and returns the hexadecimal SHA-224 of its bytes. The key of an
 // object names the object by this digest.
@@ -37,39 +93,44 @@ func ContentDigest(r io.Reader) (string, error) {
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
-// TenantObjectKey returns the object storage key of an object of tenantID:
+// ObjectKey returns the object storage key of an object of tenantID:
 // <directory>tenants/<tenantID>/<prefix>/<rest>.
 //
-// directory is [ObjectsDirectory] or [IndexDirectory], and it ends with a slash. TenantObjectKey
-// reads r to the end and names the object by the SHA-224 digest of the bytes. prefix is the first
-// prefixSize characters of the digest, and rest is the remainder.
+// ObjectKey reads r to the end and names the object by the SHA-224 digest of the bytes. prefix is
+// the first prefixSize characters of the digest, and rest is the remainder.
 //
-// TenantObjectKey returns an error if tenantID is not a valid tenant ID, because the key would then
-// not be a clean relative path or would name another tenant directory. It also returns an error
-// if prefixSize is not in [1, len(digest)).
-func TenantObjectKey(directory, tenantID string, r io.Reader, prefixSize int) (string, error) {
-	if tenantID == "" {
-		return "", errors.New("tenant must not be empty")
+// ObjectKey returns an error, and reads nothing, if directory is not one of the constants of this
+// package, if tenantID fails [ValidateTenantID], or if prefixSize fails [ValidatePrefixSize]. It
+// returns an error if reading r fails.
+func ObjectKey(directory Directory, tenantID string, r io.Reader, prefixSize int) (string, error) {
+	if directory.Prefix() == "" {
+		return "", fmt.Errorf("unknown directory %d", directory)
 	}
-	if err := tenant.ValidTenantID(tenantID); err != nil {
-		return "", fmt.Errorf("invalid tenant %q: %w", tenantID, err)
+	if err := ValidateTenantID(tenantID); err != nil {
+		return "", err
+	}
+	if err := ValidatePrefixSize(prefixSize); err != nil {
+		return "", err
 	}
 	digest, err := ContentDigest(r)
 	if err != nil {
 		return "", err
 	}
-	if prefixSize < 1 || prefixSize >= len(digest) {
-		return "", fmt.Errorf("prefix size %d is not in [1, %d)", prefixSize, len(digest))
-	}
-	return directory + tenantsDirectory + tenantID + "/" + digest[:prefixSize] + "/" + digest[prefixSize:], nil
+	return directory.TenantsPrefix() + tenantID + "/" + digest[:prefixSize] + "/" + digest[prefixSize:], nil
 }
 
-// TenantKey returns the object storage key of o for tenantID, as [TenantObjectKey] does for the
-// bytes of o.
+// Key returns the object storage key of o, as [ObjectKey] does for the bytes of o and the tenant of
+// o.
 //
-// TenantKey hashes every byte of o, so its cost grows with the size of o. The caller reads o a
-// second time to upload it.
-func (o *Object) TenantKey(ctx context.Context, directory, tenantID string, prefixSize int) (key string, err error) {
+// Key hashes every byte of o, so its cost grows with the size of o.
+//
+// Key returns an error, and no key, if o does not hold exactly one tenant, if the reader of o fails
+// to open or to close, or for any reason that [ObjectKey] returns an error.
+func (o *Object) Key(ctx context.Context, directory Directory, prefixSize int) (key string, err error) {
+	tenantID, err := o.Tenant()
+	if err != nil {
+		return "", err
+	}
 	reader, err := o.Reader(ctx)
 	if err != nil {
 		return "", err
@@ -80,5 +141,5 @@ func (o *Object) TenantKey(ctx context.Context, directory, tenantID string, pref
 		}
 	}()
 
-	return TenantObjectKey(directory, tenantID, reader, prefixSize)
+	return ObjectKey(directory, tenantID, reader, prefixSize)
 }

@@ -15,6 +15,9 @@ import (
 	"github.com/grafana/loki/v3/pkg/dataobj"
 )
 
+// DefaultSHAPrefixSize is the default of [Config.SHAPrefixSize].
+const DefaultSHAPrefixSize = 2
+
 type Config struct {
 	// SHAPrefixSize is the number of hash characters in the directory name below the tenant
 	// directory of an object.
@@ -23,12 +26,13 @@ type Config struct {
 
 // RegisterFlagsWithPrefix registers flags with the given prefix.
 func (cfg *Config) RegisterFlagsWithPrefix(prefix string, f *flag.FlagSet) {
-	f.IntVar(&cfg.SHAPrefixSize, prefix+"sha-prefix-size", dataobj.ObjectKeyPrefixSize, "The size of the SHA prefix to use for generating object storage keys for data objects.")
+	f.IntVar(&cfg.SHAPrefixSize, prefix+"sha-prefix-size", DefaultSHAPrefixSize, "The size of the SHA prefix to use for generating object storage keys for data objects.")
 }
 
+// Validate returns an error if the config holds a value that makes every upload fail.
 func (cfg *Config) Validate() error {
-	if cfg.SHAPrefixSize <= 0 {
-		return fmt.Errorf("SHAPrefixSize must be greater than 0")
+	if err := dataobj.ValidatePrefixSize(cfg.SHAPrefixSize); err != nil {
+		return fmt.Errorf("SHAPrefixSize: %w", err)
 	}
 	return nil
 }
@@ -59,23 +63,9 @@ func (d *Uploader) UnregisterMetrics(reg prometheus.Registerer) {
 	d.metrics.unregister(reg)
 }
 
-// getKey returns the object storage key of object:
-// objects/tenants/<tenant>/<prefix>/<rest>, where tenant is the tenant of object and prefix is the
-// first SHAPrefixSize hex characters of the SHA-224 of object.
-//
-// getKey returns an error if object does not hold exactly one tenant, or if the tenant is not a
-// valid tenant ID.
-func (d *Uploader) getKey(ctx context.Context, object *dataobj.Object) (string, error) {
-	tenant, err := object.Tenant()
-	if err != nil {
-		return "", err
-	}
-
-	return object.TenantKey(ctx, dataobj.ObjectsDirectory, tenant, d.SHAPrefixSize)
-}
-
-// Upload uploads an object to the configured bucket and returns the key. The key is in the
-// directory of the tenant of the object.
+// Upload uploads an object to the configured bucket and returns the key. The key is
+// objects/tenants/<tenant>/<prefix>/<rest>, where prefix is the first SHAPrefixSize hex characters
+// of the SHA-224 of the object.
 //
 // Upload returns an error, and uploads nothing, if the object does not hold exactly one tenant or
 // the tenant is not a valid tenant ID.
@@ -85,7 +75,7 @@ func (d *Uploader) Upload(ctx context.Context, object *dataobj.Object) (key stri
 	timer := prometheus.NewTimer(d.metrics.uploadTime)
 	defer timer.ObserveDuration()
 
-	objectPath, err := d.getKey(ctx, object)
+	objectPath, err := object.Key(ctx, dataobj.ObjectsDirectory, d.SHAPrefixSize)
 	if err != nil {
 		d.metrics.uploadFailures.Inc()
 		d.metrics.uploadSize.WithLabelValues(statusFailure).Observe(float64(object.Size()))

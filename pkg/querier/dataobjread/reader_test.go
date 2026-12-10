@@ -674,8 +674,7 @@ func TestLogReader_ConcurrentObjectOpens(t *testing.T) {
 			require.NoError(t, errs[i])
 			require.Same(t, opened[0], opened[i], "every caller must share one opened object")
 		}
-		opens := xcap.Value[int64](capture, dataobj.StatObjectsOpenedCompacted) + xcap.Value[int64](capture, dataobj.StatObjectsOpenedUncompacted)
-		require.Equal(t, int64(1), opens, "the callers must share one open")
+		require.Equal(t, int64(1), xcap.Value[int64](capture, dataobj.StatObjectsOpenedUncompacted), "the callers must share one open")
 	})
 }
 

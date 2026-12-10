@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"path"
 	"slices"
 	"strings"
 	"time"
@@ -199,8 +198,8 @@ func (s *Sweeper) Sweep(ctx context.Context, tenant string, now time.Time) (Swee
 	// list with no shared objects gives empty candidates, and the summary
 	// still logs their counts.
 	var cands *candidates
-	switch {
-	case previous == nil:
+	switch previous {
+	case nil:
 		level.Info(logger).Log("msg", "deletion sweep found no candidates: no file list is stored, so this list is the first")
 	default:
 		found, err := s.findStoredCandidates(ctx, *previous, list.Paths)
@@ -307,14 +306,13 @@ func (s *Sweeper) findStoredCandidates(ctx context.Context, previous fileListHea
 // tenant ID, and logs it.
 func ListTenants(ctx context.Context, bucket objstore.BucketReader, logger log.Logger) (map[string]struct{}, error) {
 	tenants := make(map[string]struct{})
-	for _, root := range []string{"objects", path.Join(metastore.IndexStoragePrefix, dataobj.IndexDirectory)} {
-		dir := tenantsDir(root)
+	for _, dir := range tenantsDirs() {
 		err := bucket.Iter(ctx, dir, func(name string) error {
 			if !strings.HasSuffix(name, objstore.DirDelim) {
 				return nil
 			}
 			tenant := strings.TrimSuffix(strings.TrimPrefix(name, dir), objstore.DirDelim)
-			if err := validateTenant(tenant); err != nil {
+			if err := dataobj.ValidateTenantID(tenant); err != nil {
 				level.Warn(logger).Log("msg", "skipped tenants directory entry that is not a valid tenant", "dir", name, "err", err)
 				return nil
 			}

@@ -33,13 +33,12 @@ func (c *Context) uploadAndIndexObject(
 // the lowest level that the compactor writes.
 var compactedIndex = dataobj.SizeLeveledCompaction{Level: 1}
 
-// flushAndUploadIndex flushes calc, uploads the index to the content-addressed
-// compacted index path of tenant, and releases the flushed object. It returns
-// the artifact of the index. The artifact has no posting key bounds, because
-// calc does not track them.
+// flushAndUploadIndex flushes calc, uploads the index to the index directory of
+// its tenant, and releases the flushed object. It returns the artifact of the
+// index. The artifact has no posting key bounds, because calc does not track
+// them.
 func (c *Context) flushAndUploadIndex(
 	ctx context.Context,
-	tenant string,
 	calc *dataobjindex.Calculator,
 ) (artifact v2.ResultArtifact, flushErr error) {
 	obj, closer, _, err := calc.Flush()
@@ -53,7 +52,7 @@ func (c *Context) flushAndUploadIndex(
 		}
 	}()
 
-	path, err := obj.TenantKey(ctx, dataobj.IndexDirectory, tenant, dataobj.ObjectKeyPrefixSize)
+	path, err := obj.Key(ctx, dataobj.IndexDirectory, dataobj.ObjectKeyPrefixSize)
 	if err != nil {
 		return v2.ResultArtifact{}, fmt.Errorf("generating index path: %w", err)
 	}

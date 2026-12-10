@@ -98,8 +98,8 @@ func (s *retentionScheduler) supervisor(pollInterval time.Duration) *tenantsSupe
 // previous window.
 //
 // The tenant directories find a tenant that stopped writing data, so its last
-// ToCs still expire. The recent ToCs find a tenant whose objects are all
-// outside tenant directories, where older builders wrote them. The previous
+// ToCs still expire. The recent ToCs find a tenant that has no tenant
+// directory, because ListTenants sees tenant directories only. The previous
 // window covers the time after a window boundary, when the current window
 // has no ToCs yet.
 func (s *retentionScheduler) discover(ctx context.Context) (map[string]struct{}, error) {

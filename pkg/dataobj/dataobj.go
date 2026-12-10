@@ -214,7 +214,7 @@ func isCompacted(obj *Object, path string) bool {
 		return sizeLeveled.Level > 0
 	}
 	_, rest, found := strings.Cut(path, "/")
-	return found && strings.HasPrefix(rest, tenantsDirectory)
+	return found && strings.HasPrefix(rest, tenantsSegment)
 }
 
 // FromReadSeeker opens an Object from the given ReaderAt. The size argument

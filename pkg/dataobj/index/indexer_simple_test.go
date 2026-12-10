@@ -94,7 +94,7 @@ func TestSimpleIndexer_Index(t *testing.T) {
 		stored, err := bucket.Get(t.Context(), res.Path)
 		require.NoError(t, err)
 		defer stored.Close()
-		wantPath, err := dataobj.TenantObjectKey(dataobj.IndexDirectory, "tenant-0", stored, dataobj.ObjectKeyPrefixSize)
+		wantPath, err := dataobj.ObjectKey(dataobj.IndexDirectory, "tenant-0", stored, dataobj.ObjectKeyPrefixSize)
 		require.NoError(t, err)
 		require.Equal(t, wantPath, res.Path, "the key names the content of the object")
 	})

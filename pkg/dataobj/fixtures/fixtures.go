@@ -373,11 +373,11 @@ func (c copiedSection) Flush(w dataobj.SectionWriter) (int64, error) {
 func (c copiedSection) Reset() {}
 
 // StoredDataObject builds a data object from the given sections, writes it to bucket, and returns
-// the path it was written to. The path is objects/<h2>/<rest>, where the name is the SHA-224 of the
-// object.
+// the path it was written to. The path is objects/<prefix>/<rest>, where <prefix><rest> is the
+// SHA-224 of the object.
 //
 // The sections can belong to several tenants. A tenant directory holds the objects of one tenant, so
-// an object of several tenants has no tenant directory and goes to the shared directory.
+// an object of several tenants goes to the layout of older versions, which has no tenant directory.
 func StoredDataObject(t *testing.T, bucket objstore.Bucket, sections ...dataobj.SectionBuilder) string {
 	t.Helper()
 
@@ -390,7 +390,7 @@ func StoredDataObject(t *testing.T, bucket objstore.Bucket, sections ...dataobj.
 	require.NoError(t, err)
 	require.NoError(t, reader.Close())
 
-	path := dataobj.ObjectsDirectory + digest[:2] + "/" + digest[2:]
+	path := dataobj.ObjectsDirectory.Prefix() + digest[:dataobj.ObjectKeyPrefixSize] + "/" + digest[dataobj.ObjectKeyPrefixSize:]
 	reader, err = obj.Reader(t.Context())
 	require.NoError(t, err)
 	defer reader.Close()

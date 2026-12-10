@@ -382,7 +382,7 @@ func (b *Builder) flushAndUpload(ctx context.Context, calculator *index.Calculat
 	}
 	defer closer.Close()
 
-	key, err := obj.TenantKey(ctx, dataobj.IndexDirectory, Tenant, dataobj.ObjectKeyPrefixSize)
+	key, err := obj.Key(ctx, dataobj.IndexDirectory, dataobj.ObjectKeyPrefixSize)
 	if err != nil {
 		return fmt.Errorf("failed to create object key: %w", err)
 	}

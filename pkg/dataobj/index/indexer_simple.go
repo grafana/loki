@@ -132,7 +132,7 @@ func (s *SimpleIndexer) index(ctx context.Context, obj *dataobj.Object, objPath 
 		return Result{}, fmt.Errorf("failed to read index shard layout: %w", err)
 	}
 
-	idxObjKey, err := idxObj.TenantKey(ctx, dataobj.IndexDirectory, tenant, dataobj.ObjectKeyPrefixSize)
+	idxObjKey, err := idxObj.Key(ctx, dataobj.IndexDirectory, dataobj.ObjectKeyPrefixSize)
 	if err != nil {
 		return Result{}, fmt.Errorf("failed to generate index object key: %w", err)
 	}

@@ -670,7 +670,7 @@ func TestExecuteIndexFilter(t *testing.T) {
 		uploaded, err := bucket.Get(ctx, artifact.Path)
 		require.NoError(t, err)
 		defer uploaded.Close()
-		wantPath, err := dataobj.TenantObjectKey(dataobj.IndexDirectory, "acme", uploaded, dataobj.ObjectKeyPrefixSize)
+		wantPath, err := dataobj.ObjectKey(dataobj.IndexDirectory, "acme", uploaded, dataobj.ObjectKeyPrefixSize)
 		require.NoError(t, err)
 		require.Equal(t, wantPath, artifact.Path)
 	})
