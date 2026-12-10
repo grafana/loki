@@ -5335,6 +5335,34 @@ query:
   # CLI flag: -logline-query.max-hint-ranges-per-request
   [max_hint_ranges_per_request: <int> | default = 100000]
 
+  ingester_cutoff:
+    # Use the builder's committed offsets as the logline ingester cutoff. While
+    # false, the cutoff stays at query_ingesters_within and the computed cutoff
+    # is only recorded.
+    # CLI flag: -logline-query.ingester-cutoff.enabled
+    [enabled: <boolean> | default = false]
+
+    # Time subtracted from a Kafka offset read before it is used as the ingester
+    # cutoff. Covers the delay until an uploaded index is visible to the
+    # querier.
+    # CLI flag: -logline-query.ingester-cutoff.buffer
+    [buffer: <duration> | default = 15m]
+
+    # How often to read the builder consumer group's committed offsets.
+    # CLI flag: -logline-query.ingester-cutoff.poll-interval
+    [poll_interval: <duration> | default = 15s]
+
+    # How old an offset read may be before the ingester cutoff stays at
+    # query_ingesters_within.
+    # CLI flag: -logline-query.ingester-cutoff.max-age
+    [max_age: <duration> | default = 1m]
+
+    # Most active indexes one shard may overlap a read. Unsharded indexes count
+    # as one shard. 0 leaves the cutoff at the last-indexed cutoff, which can be
+    # newer or older than query_ingesters_within.
+    # CLI flag: -logline-query.ingester-cutoff.max-indexes-per-shard
+    [max_indexes_per_shard: <int> | default = 0]
+
 correctness:
   # Comma-separated Loki query endpoint base URLs
   # CLI flag: -logline-correctness.loki-query-endpoints
