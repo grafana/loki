@@ -13,7 +13,7 @@ import (
 func TestLastIndexedCutoff(t *testing.T) {
 	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
 	fallback := now.Add(-3 * time.Hour) // 09:00
-	buffer := 15 * time.Minute
+	buffer := storePollBuffer(15 * time.Minute)
 	maxAge := time.Minute
 	fetchedAt := now.Add(-30 * time.Second) // 11:59:30, inside maxAge
 
@@ -237,4 +237,10 @@ func TestActiveIndexesCutoff(t *testing.T) {
 			require.True(t, tt.want.Equal(got), "got %s, want %s", got, tt.want)
 		})
 	}
+}
+
+func TestStorePollBuffer(t *testing.T) {
+	require.Equal(t, 15*time.Minute+storePollSlack, storePollBuffer(15*time.Minute))
+	require.Equal(t, 5*time.Minute+storePollSlack, storePollBuffer(5*time.Minute))
+	require.Equal(t, store.DefaultPollInterval+storePollSlack, storePollBuffer(0), "unset uses the store default")
 }

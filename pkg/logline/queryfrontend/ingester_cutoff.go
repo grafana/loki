@@ -25,11 +25,25 @@ type shard struct {
 	value int
 }
 
+// storePollSlack is added to the store poll interval in storePollBuffer. It covers
+// the time a store poll takes to list and fetch the new indexes.
+const storePollSlack = time.Minute
+
+// storePollBuffer is how long an index the builder has committed may still be
+// missing from the frontend's store snapshot: one store poll interval, plus slack
+// for the poll itself.
+func storePollBuffer(storePollInterval time.Duration) time.Duration {
+	if storePollInterval <= 0 {
+		storePollInterval = store.DefaultPollInterval
+	}
+	return storePollInterval + storePollSlack
+}
+
 // lastIndexedCutoff returns the time up to which the builder has indexed, minus
-// buffer for the store to see the uploaded indexes. This is essential for correctness:
+// storePollBuffer for the store to see the uploaded indexes. This is essential for correctness:
 // if we return a cutoff that's too recent, the store may serve data that's not yet indexed.
 // Defaults to fallback (usually 3h).
-func lastIndexedCutoff(now, fallback time.Time, buffer, maxAge time.Duration, snap progressSnapshot) time.Time {
+func lastIndexedCutoff(now, fallback time.Time, storePollBuffer, maxAge time.Duration, snap progressSnapshot) time.Time {
 	if snap.err != nil || len(snap.parts) == 0 || now.Sub(snap.fetchedAt) > maxAge {
 		return fallback
 	}
@@ -48,7 +62,7 @@ func lastIndexedCutoff(now, fallback time.Time, buffer, maxAge time.Duration, sn
 			return fallback
 		}
 	}
-	return cutoff.Add(-buffer)
+	return cutoff.Add(-storePollBuffer)
 }
 
 // activeIndexesCutoff returns the time up to which the number of active indexes
