@@ -33,8 +33,8 @@ func TestReadProgress(t *testing.T) {
 		require.Len(t, snap.parts, 1)
 		part := snap.parts[0]
 		require.Equal(t, part.logStart, part.highWatermark)
-		require.False(t, part.hasCommit)
-		require.False(t, part.timestampOK)
+		require.Equal(t, int64(-1), part.committed)
+		require.True(t, part.lastRecordTs.IsZero())
 	})
 
 	t.Run("records and no commit", func(t *testing.T) {
@@ -45,9 +45,9 @@ func TestReadProgress(t *testing.T) {
 		require.NoError(t, snap.err)
 		require.Len(t, snap.parts, 1)
 		part := snap.parts[0]
-		require.False(t, part.hasCommit)
+		require.Equal(t, int64(-1), part.committed)
 		require.Greater(t, part.highWatermark, part.logStart)
-		require.False(t, part.timestampOK)
+		require.True(t, part.lastRecordTs.IsZero())
 	})
 
 	t.Run("behind uses the commit timestamp", func(t *testing.T) {
@@ -58,10 +58,8 @@ func TestReadProgress(t *testing.T) {
 		snap := readProgress(t.Context(), client, topic, group, at(12))
 		require.NoError(t, snap.err)
 		part := snap.parts[0]
-		require.True(t, part.hasCommit)
 		require.Equal(t, int64(2), part.committed)
 		require.Equal(t, int64(3), part.highWatermark)
-		require.True(t, part.timestampOK)
 		require.True(t, at(9).Equal(part.lastRecordTs), "got %s", part.lastRecordTs)
 		// Committing creates the group. Reading it must not join.
 		described, err := kadm.NewClient(client).DescribeGroups(t.Context(), group)
@@ -77,9 +75,8 @@ func TestReadProgress(t *testing.T) {
 		snap := readProgress(t.Context(), client, topic, group, at(12))
 		require.NoError(t, snap.err)
 		part := snap.parts[0]
-		require.True(t, part.hasCommit)
 		require.Equal(t, int64(1), part.committed)
-		require.False(t, part.timestampOK)
+		require.True(t, part.lastRecordTs.IsZero())
 	})
 
 	t.Run("member id metadata is not a timestamp", func(t *testing.T) {
@@ -90,8 +87,8 @@ func TestReadProgress(t *testing.T) {
 		snap := readProgress(t.Context(), client, topic, group, at(12))
 		require.NoError(t, snap.err)
 		part := snap.parts[0]
-		require.True(t, part.hasCommit)
-		require.False(t, part.timestampOK)
+		require.Equal(t, int64(1), part.committed)
+		require.True(t, part.lastRecordTs.IsZero())
 	})
 
 	t.Run("caught up keeps the commit timestamp", func(t *testing.T) {
@@ -102,9 +99,7 @@ func TestReadProgress(t *testing.T) {
 		snap := readProgress(t.Context(), client, topic, group, at(12))
 		require.NoError(t, snap.err)
 		part := snap.parts[0]
-		require.True(t, part.hasCommit)
 		require.Equal(t, part.highWatermark, part.committed)
-		require.True(t, part.timestampOK)
 		require.True(t, at(9).Equal(part.lastRecordTs), "got %s", part.lastRecordTs)
 	})
 
@@ -120,14 +115,11 @@ func TestReadProgress(t *testing.T) {
 		require.Len(t, snap.parts, 2)
 
 		caughtUp := snap.parts[0]
-		require.Equal(t, int32(0), caughtUp.partition)
 		require.Equal(t, caughtUp.highWatermark, caughtUp.committed)
 		require.True(t, at(8).Equal(caughtUp.lastRecordTs), "got %s", caughtUp.lastRecordTs)
 
 		behind := snap.parts[1]
-		require.Equal(t, int32(1), behind.partition)
 		require.Equal(t, int64(1), behind.committed)
-		require.True(t, behind.timestampOK)
 		require.True(t, at(6).Equal(behind.lastRecordTs), "got %s", behind.lastRecordTs)
 	})
 }
