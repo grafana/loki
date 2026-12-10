@@ -57,7 +57,7 @@ type MergeBuilder struct {
 //
 // NewMergeBuilder returns an error if the provided config is invalid or
 // tenant is empty.
-func NewMergeBuilder(cfg logsobj.BuilderBaseConfig, scratchStore scratch.Store, tenant string, layout streams.Layout, bloomDenyList []string) (*MergeBuilder, error) {
+func NewMergeBuilder(cfg logsobj.BuilderBaseConfig, scratchStore scratch.Store, tenant string, layout streams.Layout, bloomDenyList []string, compaction dataobj.SizeLeveledCompaction) (*MergeBuilder, error) {
 	if tenant == "" {
 		return nil, errors.New("tenant must not be empty")
 	}
@@ -78,7 +78,7 @@ func NewMergeBuilder(cfg logsobj.BuilderBaseConfig, scratchStore scratch.Store, 
 		metrics: metrics,
 		tenant:  tenant,
 
-		builder:  dataobj.NewBuilder(scratchStore),
+		builder:  dataobj.NewBuilder(scratchStore, dataobj.WithSizeLeveledCompaction(compaction)),
 		stats:    statsBuilder,
 		layout:   layout,
 		postings: postingsBuilder,

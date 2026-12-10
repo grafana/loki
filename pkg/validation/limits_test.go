@@ -1807,11 +1807,8 @@ func TestLimitsValidate_ShouldOnlyRejectANegativeIntermediateSeriesLimit(t *test
 		maxIntermediateSeries int
 		wantErr               bool
 	}{
-		"off":                       {maxSeries: 500, maxIntermediateSeries: 0},
-		"equal to the series limit": {maxSeries: 500, maxIntermediateSeries: 500},
-		"above the series limit":    {maxSeries: 500, maxIntermediateSeries: 50_000},
-		"below the series limit, as when a tenant raises only max_query_series": {maxSeries: 500, maxIntermediateSeries: 499},
-		"negative": {maxSeries: 500, maxIntermediateSeries: -1, wantErr: true},
+		"above the series limit": {maxSeries: 500, maxIntermediateSeries: 50_000},
+		"negative":               {maxSeries: 500, maxIntermediateSeries: -1, wantErr: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			l := defaults

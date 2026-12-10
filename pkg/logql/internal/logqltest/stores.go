@@ -5,7 +5,6 @@ import (
 
 	"github.com/thanos-io/objstore"
 
-	"github.com/grafana/loki/v3/pkg/dataobj/metastore"
 	loglinestore "github.com/grafana/loki/v3/pkg/logline/store"
 	"github.com/grafana/loki/v3/pkg/logproto"
 )
@@ -19,9 +18,8 @@ type scriptStores struct {
 	chunks  *testingChunkStore
 	logline *loglinestore.Store
 
-	// dataObjBucket and dataObjMetastore are nil when there are no streams.
-	dataObjBucket    objstore.Bucket
-	dataObjMetastore metastore.Metastore
+	// dataObjBucket is nil when there are no streams.
+	dataObjBucket objstore.Bucket
 }
 
 func newScriptStores(t *testing.T) *scriptStores {
@@ -37,8 +35,8 @@ func (s *scriptStores) setStreams(streams []logproto.Stream) {
 
 	s.chunks = newTestingChunkStoreWithStreams(s.t, streams)
 	s.logline = newTestingLoglineStoreWithStreams(s.t, streams)
-	s.dataObjBucket, s.dataObjMetastore = nil, nil
+	s.dataObjBucket = nil
 	if len(streams) > 0 {
-		s.dataObjBucket, s.dataObjMetastore = newTestingDataObjectsWithStreams(s.t, streams)
+		s.dataObjBucket = newTestingDataObjectsWithStreams(s.t, streams)
 	}
 }

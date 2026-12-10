@@ -20,7 +20,26 @@ Grafana Loki is designed to easily redeploy a cluster under a different mode as 
 
 For more information, refer to [Deployment modes](https://grafana.com/docs/loki/<LOKI_VERSION>/get-started/deployment-modes/) and [Components](https://grafana.com/docs/loki/<LOKI_VERSION>/get-started/components/).
 
-![Loki components](../loki_architecture_components.svg "Loki components")
+{{< mermaid >}}
+flowchart LR
+    subgraph write ["Write path"]
+        Distributor --> Ingester
+        Distributor -.->|"tee"| PatternIngester["Pattern Ingester"]
+    end
+    subgraph read ["Read path"]
+        QueryFrontend["Query Frontend"] --> QueryScheduler["Query Scheduler"]
+        QueryScheduler --> Querier
+        Querier --> IndexGateway["Index Gateway"]
+    end
+    Ingester --> Storage[("Object storage: index + chunks")]
+    IndexGateway --> Storage
+    Querier --> Storage
+    Compactor --> Storage
+    Ruler --> Storage
+    Cache[("Memcached: results / index stats / chunks")]
+    QueryFrontend -.-> Cache
+    Querier -.-> Cache
+{{< /mermaid >}}
 
 ## Storage
 

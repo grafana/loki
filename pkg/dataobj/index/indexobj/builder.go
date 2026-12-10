@@ -69,7 +69,7 @@ const (
 )
 
 // NewBuilder returns a [Builder] that builds index objects for tenant.
-func NewBuilder(tenant string, cfg logsobj.BuilderBaseConfig, scratchStore scratch.Store, metrics *BuilderMetrics, bloomDenyList []string) (*Builder, error) {
+func NewBuilder(tenant string, cfg logsobj.BuilderBaseConfig, scratchStore scratch.Store, metrics *BuilderMetrics, bloomDenyList []string, compaction dataobj.SizeLeveledCompaction) (*Builder, error) {
 	if tenant == "" {
 		return nil, errors.New("tenant must not be empty")
 	}
@@ -79,6 +79,12 @@ func NewBuilder(tenant string, cfg logsobj.BuilderBaseConfig, scratchStore scrat
 
 	metrics.ObserveConfig(cfg)
 
+	opts := []dataobj.BuilderOption{
+		// The watermarks section comes first so that a reader finds it in its first request.
+		dataobj.WithPrioritySections(watermarks.SectionType()),
+		dataobj.WithSizeLeveledCompaction(compaction),
+	}
+
 	return &Builder{
 		tenant:  tenant,
 		cfg:     cfg,
@@ -86,8 +92,7 @@ func NewBuilder(tenant string, cfg logsobj.BuilderBaseConfig, scratchStore scrat
 
 		bloomDenyList: bloomDenyList,
 
-		// The watermarks section comes first so that a reader finds it in its first request.
-		builder: dataobj.NewBuilder(scratchStore, dataobj.WithPrioritySections(watermarks.SectionType())),
+		builder: dataobj.NewBuilder(scratchStore, opts...),
 	}, nil
 }
 
