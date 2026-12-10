@@ -43,7 +43,7 @@ func TestCrossComponentValidation(t *testing.T) {
 				c.DataObj.Enabled = true
 				c.DataObj.Uploader.SHAPrefixSize = 0
 			},
-			err: "CONFIG ERROR: invalid dataobj config: SHAPrefixSize must be greater than 0",
+			err: "CONFIG ERROR: invalid dataobj config: SHAPrefixSize: prefix size 0 is not in [1, 56)",
 		},
 		{
 			desc: "data object builder without a topic with data objects enabled and Kafka ingestion disabled",
