@@ -18,12 +18,6 @@ type limitsClient interface {
 	// reason each stream was rejected. If the response is empty, all streams
 	// were accepted.
 	ExceedsLimits(context.Context, *proto.ExceedsLimitsRequest) (*proto.ExceedsLimitsResponse, error)
-
-	// CheckLimitsAndShard checks limits and returns a shard-count
-	// recommendation per stream. The results may cover just a subset of the
-	// requested streams, as backends do not answer streams whose partition
-	// they do not own, and unavailable backends do not answer at all.
-	CheckLimitsAndShard(context.Context, *proto.CheckLimitsAndShardRequest) (*proto.CheckLimitsAndShardResponse, error)
 }
 
 // A cacheLimitsClient uses caches to reduce the load on limits backends.
@@ -74,11 +68,6 @@ func (c *cacheLimitsClient) ExceedsLimits(ctx context.Context, req *proto.Exceed
 	}
 	c.acceptedStreamsCache.Update(req.Tenant, accepted)
 	return resp, nil
-}
-
-// CheckLimitsAndShard implements the [limitsClient] interface.
-func (c *cacheLimitsClient) CheckLimitsAndShard(ctx context.Context, req *proto.CheckLimitsAndShardRequest) (*proto.CheckLimitsAndShardResponse, error) {
-	return c.onMiss.CheckLimitsAndShard(ctx, req)
 }
 
 type acceptedStreamsCache struct {

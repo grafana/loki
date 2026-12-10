@@ -25,12 +25,12 @@ require (
 	github.com/aliyun/credentials-go v1.4.14
 	github.com/apache/arrow-go/v18 v18.9.0
 	github.com/aws/aws-sdk-go-v2 v1.49.0
-	github.com/aws/aws-sdk-go-v2/config v1.33.26
-	github.com/aws/aws-sdk-go-v2/credentials v1.21.7
+	github.com/aws/aws-sdk-go-v2/config v1.33.27
+	github.com/aws/aws-sdk-go-v2/credentials v1.21.8
 	github.com/aws/aws-sdk-go-v2/service/s3 v1.117.1
 	github.com/aws/smithy-go v1.28.13
 	github.com/axiomhq/hyperloglog v0.3.0
-	github.com/baidubce/bce-sdk-go v0.9.279
+	github.com/baidubce/bce-sdk-go v0.9.280
 	github.com/bits-and-blooms/bloom/v3 v3.7.2
 	github.com/buger/jsonparser v1.6.1
 	github.com/c2h5oh/datasize v0.0.0-20231215233829-aa82cc1e6500
@@ -62,7 +62,7 @@ require (
 	github.com/grafana/dskit v0.0.0-20261126092325-91e4d6e9ad64
 	github.com/grafana/gomemcache v0.0.0-20261125152902-0d86d0d01144
 	github.com/grafana/loki/pkg/push v0.0.0-20261021195341-fdeb199c5b0a
-	github.com/grafana/regexp v0.0.0-20250905093917-f7b3be9d1853
+	github.com/grafana/regexp v0.0.0-20261126101604-92b3ad53b05f
 	github.com/grpc-ecosystem/go-grpc-middleware/v2 v2.3.4
 	github.com/hashicorp/golang-lru/v2 v2.0.7
 	github.com/influxdata/tdigest v0.0.2-0.20210216194612-fc98d27c9e8b
@@ -112,7 +112,7 @@ require (
 	github.com/twmb/franz-go/plugin/kprom v1.2.1
 	github.com/uber/jaeger-client-go v2.30.0+incompatible
 	github.com/zeebo/xxh3 v1.2.0
-	go.etcd.io/bbolt v1.5.0
+	go.etcd.io/bbolt v1.5.1
 	go.opentelemetry.io/collector/pdata v1.72.0
 	go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc v0.72.0
 	go.opentelemetry.io/contrib/instrumentation/net/http/httptrace/otelhttptrace v0.72.0
@@ -171,7 +171,7 @@ require (
 	github.com/aws/aws-sdk-go-v2/service/signin v1.14.3 // indirect
 	github.com/aws/aws-sdk-go-v2/service/sso v1.39.8 // indirect
 	github.com/aws/aws-sdk-go-v2/service/ssooidc v1.44.8 // indirect
-	github.com/aws/aws-sdk-go-v2/service/sts v1.54.0 // indirect
+	github.com/aws/aws-sdk-go-v2/service/sts v1.55.0 // indirect
 	github.com/bboreham/go-loser v0.0.0-20230920113527-fcc2c21820a3 // indirect
 	github.com/beorn7/perks v1.0.1 // indirect
 	github.com/bits-and-blooms/bitset v1.29.0 // indirect
@@ -408,7 +408,7 @@ exclude k8s.io/client-go v8.0.0+incompatible
 replace github.com/hashicorp/memberlist => github.com/grafana/memberlist v0.3.1-0.20260921102813-8c522db348af
 
 // Insist on the optimised version of grafana/regexp
-replace github.com/grafana/regexp => github.com/grafana/regexp v0.0.0-20250905093917-f7b3be9d1853
+replace github.com/grafana/regexp => github.com/grafana/regexp v0.0.0-20261126101604-92b3ad53b05f
 
 replace github.com/grafana/loki/pkg/push => ./pkg/push
 

@@ -250,7 +250,10 @@ func NewBuilder(tenant string, cfg BuilderBaseConfig, scratchStore scratch.Store
 		scratch:    scratchStore,
 		overrides:  overrides,
 		labelCache: labelCache,
-		builder:    dataobj.NewBuilder(scratchStore, append([]dataobj.BuilderOption{dataobj.WithPrioritySections(streams.SectionType())}, opts...)...),
+		builder: dataobj.NewBuilder(scratchStore, append([]dataobj.BuilderOption{
+			dataobj.WithPrioritySections(streams.SectionType()),
+			dataobj.WithSizeLeveledCompaction(dataobj.Uncompacted),
+		}, opts...)...),
 
 		sortLogsMetrics:    logs.NewMetrics(),
 		sortStreamsMetrics: streams.NewMetrics(),

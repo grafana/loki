@@ -1176,6 +1176,24 @@ dataobj:
       # CLI flag: -dataobj-metastore.sections-resolver-cache.resolve-timeout
       [resolve_timeout: <duration> | default = 2m]
 
+    # Experimental: Configures how the metastore resolves the logs sections of
+    # index runs via the dataobj-metastore-gateway.
+    remote_sections_resolver:
+      # Experimental: Resolve the logs sections of the index runs that a data
+      # object query reads via the dataobj-metastore-gateway. The metastore
+      # finds the gateways in the ring that -dataobj.metastore-gateway.ring.*
+      # configures. It does not read an index run itself, so a query fails when
+      # the gateways cannot resolve a run. It has no effect unless
+      # -dataobj.enabled is set.
+      # CLI flag: -dataobj-metastore.remote-sections-resolver.enabled
+      [enabled: <boolean> | default = false]
+
+      # Experimental: Configures the gRPC connections from the metastore to the
+      # dataobj-metastore-gateways.
+      # The CLI flags prefix for this block configuration is:
+      # dataobj-metastore.remote-sections-resolver.grpc
+      [grpc_client_config: <grpc_client>]
+
   # Experimental. Configures the dataobj-metastore-gateway.
   metastore_gateway:
     # Defines the ring of the dataobj-metastore-gateway. The gateways register
@@ -1632,13 +1650,6 @@ ingest_limits:
   # expiry.
   # CLI flag: -ingest-limits.policies-custom-eviction-interval
   [policies_custom_eviction_interval: <duration> | default = 1m]
-
-  # Enable durability for stream sharding. Rate buckets are written to the
-  # stream metadata topic and restored from it, which removes the warm-up period
-  # after a restart or a partition rebalance during which streams are not
-  # sharded. It adds one record per stream per bucket size.
-  # CLI flag: -ingest-limits.stream-sharding-durability-enabled
-  [stream_sharding_durability_enabled: <boolean> | default = false]
 
   # The number of partitions for the Kafka topic used to read and write stream
   # metadata. It is fixed, not a maximum.
@@ -3677,6 +3688,7 @@ The `grpc_client` block configures the gRPC client used to communicate between a
 - `bloom-build.builder.grpc`
 - `bloom-gateway-client.grpc`
 - `compactor.grpc-client`
+- `dataobj-metastore.remote-sections-resolver.grpc`
 - `frontend.grpc-client-config`
 - `ingest-limits-frontend-client`
 - `ingest-limits-frontend.limits-client`
@@ -7275,6 +7287,11 @@ tsdb_shipper:
     # CLI flag: -tsdb.shipper.index-gateway-client.max-retries
     [max_retries: <int> | default = -1]
 
+  # Experimental. Maximum workers per chunk-ref scan in stream mode. Set to 1
+  # for serial scans.
+  # CLI flag: -tsdb.shipper.streaming-index-series-read-workers
+  [streaming_index_series_read_workers: <int> | default = 1]
+
   # Experimental. Caches expanded postings for downloaded per-tenant TSDB index
   # files.
   # The CLI flags prefix for this block configuration is:
@@ -7945,6 +7962,7 @@ The TLS configuration. The supported CLI flags `<prefix>` used to reference this
 - `common.storage.ring.etcd`
 - `compactor.grpc-client`
 - `compactor.ring.etcd`
+- `dataobj-metastore.remote-sections-resolver.grpc`
 - `dataobj.metadata-cache.memcached`
 - `dataobj.metastore-gateway.ring.etcd`
 - `distributor.ring.etcd`

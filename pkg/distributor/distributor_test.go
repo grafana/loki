@@ -1983,7 +1983,7 @@ func TestStreamShard(t *testing.T) {
 				shardTracker: NewShardTracker(),
 			}
 
-			derivedStreams := d.shardStream(*logproto.FromStream(baseStream), mustParseLabels(baseStream.Labels), tc.streamSize, "fake", "", d.validator.ShardStreams("fake"))
+			derivedStreams := d.shardStream(d.logger, *logproto.FromStream(baseStream), mustParseLabels(baseStream.Labels), tc.streamSize, "fake", "", d.validator.ShardStreams("fake"))
 			require.Len(t, derivedStreams, tc.wantDerivedStreamSize)
 
 			// Each shard must have its own ring token.
@@ -2032,7 +2032,7 @@ func TestStreamShardAcrossCalls(t *testing.T) {
 			shardTracker: NewShardTracker(),
 		}
 
-		derivedStreams := d.shardStream(*logproto.FromStream(baseStream), mustParseLabels(baseStream.Labels), streamRate, "fake", "", d.validator.ShardStreams("fake"))
+		derivedStreams := d.shardStream(d.logger, *logproto.FromStream(baseStream), mustParseLabels(baseStream.Labels), streamRate, "fake", "", d.validator.ShardStreams("fake"))
 		require.Len(t, derivedStreams, 2)
 
 		for i, s := range derivedStreams {
@@ -2043,7 +2043,7 @@ func TestStreamShardAcrossCalls(t *testing.T) {
 			require.Equal(t, lbls.Get(constants.StreamShardLabel), fmt.Sprint(i))
 		}
 
-		derivedStreams = d.shardStream(*logproto.FromStream(baseStream), mustParseLabels(baseStream.Labels), streamRate, "fake", "", d.validator.ShardStreams("fake"))
+		derivedStreams = d.shardStream(d.logger, *logproto.FromStream(baseStream), mustParseLabels(baseStream.Labels), streamRate, "fake", "", d.validator.ShardStreams("fake"))
 		require.Len(t, derivedStreams, 2)
 
 		for i, s := range derivedStreams {
@@ -2106,7 +2106,7 @@ func BenchmarkShardStream(b *testing.B) {
 
 		b.ResetTimer()
 		for n := 0; n < b.N; n++ {
-			d.shardStream(*logproto.FromStream(stream), mustParseLabels(stream.Labels), 0, "fake", "", d.validator.ShardStreams("fake")) //nolint:errcheck
+			d.shardStream(d.logger, *logproto.FromStream(stream), mustParseLabels(stream.Labels), 0, "fake", "", d.validator.ShardStreams("fake")) //nolint:errcheck
 		}
 	})
 
@@ -2116,7 +2116,7 @@ func BenchmarkShardStream(b *testing.B) {
 
 		b.ResetTimer()
 		for n := 0; n < b.N; n++ {
-			d.shardStream(*logproto.FromStream(stream), mustParseLabels(stream.Labels), 0, "fake", "", d.validator.ShardStreams("fake")) //nolint:errcheck
+			d.shardStream(d.logger, *logproto.FromStream(stream), mustParseLabels(stream.Labels), 0, "fake", "", d.validator.ShardStreams("fake")) //nolint:errcheck
 		}
 	})
 
@@ -2126,7 +2126,7 @@ func BenchmarkShardStream(b *testing.B) {
 
 		b.ResetTimer()
 		for n := 0; n < b.N; n++ {
-			d.shardStream(*logproto.FromStream(stream), mustParseLabels(stream.Labels), 0, "fake", "", d.validator.ShardStreams("fake")) //nolint:errcheck
+			d.shardStream(d.logger, *logproto.FromStream(stream), mustParseLabels(stream.Labels), 0, "fake", "", d.validator.ShardStreams("fake")) //nolint:errcheck
 		}
 	})
 
@@ -2136,7 +2136,7 @@ func BenchmarkShardStream(b *testing.B) {
 
 		b.ResetTimer()
 		for n := 0; n < b.N; n++ {
-			d.shardStream(*logproto.FromStream(stream), mustParseLabels(stream.Labels), 0, "fake", "", d.validator.ShardStreams("fake")) //nolint:errcheck
+			d.shardStream(d.logger, *logproto.FromStream(stream), mustParseLabels(stream.Labels), 0, "fake", "", d.validator.ShardStreams("fake")) //nolint:errcheck
 		}
 	})
 }

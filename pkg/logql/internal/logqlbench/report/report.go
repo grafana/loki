@@ -211,8 +211,6 @@ func formatCount(unit string) func(*leaf) string {
 	}
 }
 
-// formatPeak formats a metric that is already a peak over the iterations of one run, so duplicate
-// lines report the largest value rather than their mean.
 func formatPeak(unit string) func(*leaf) string {
 	return func(l *leaf) string {
 		s, ok := l.metrics[unit]

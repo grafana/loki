@@ -32,6 +32,45 @@ func TestConfig_Validate(t *testing.T) {
 
 		require.EqualError(t, cfg.Validate(storageLag), "the size limit of the sections resolver cache must be positive")
 	})
+
+	t.Run("returns the error of the remote sections resolver config", func(t *testing.T) {
+		cfg := Config{RemoteSectionsResolver: RemoteSectionsResolverConfig{Enabled: true}}
+		cfg.RemoteSectionsResolver.GRPCClientConfig.GRPCCompression = "bogus"
+
+		require.EqualError(t, cfg.Validate(storageLag), `unsupported compression type: "bogus"`)
+	})
+}
+
+func TestRemoteSectionsResolverConfig_Validate(t *testing.T) {
+	t.Run("accepts the defaults of the flags, which disable the resolver", func(t *testing.T) {
+		var cfg Config
+		cfg.RegisterFlags(flag.NewFlagSet("test", flag.PanicOnError))
+
+		require.False(t, cfg.RemoteSectionsResolver.Enabled)
+		require.NoError(t, cfg.RemoteSectionsResolver.Validate())
+	})
+
+	t.Run("accepts the defaults of the flags when the resolver is enabled", func(t *testing.T) {
+		var cfg Config
+		cfg.RegisterFlags(flag.NewFlagSet("test", flag.PanicOnError))
+		cfg.RemoteSectionsResolver.Enabled = true
+
+		require.NoError(t, cfg.RemoteSectionsResolver.Validate())
+	})
+
+	t.Run("accepts any settings when the resolver is disabled", func(t *testing.T) {
+		var cfg RemoteSectionsResolverConfig
+		cfg.GRPCClientConfig.GRPCCompression = "bogus"
+
+		require.NoError(t, cfg.Validate())
+	})
+
+	t.Run("rejects a gRPC compression that the client does not support when the resolver is enabled", func(t *testing.T) {
+		cfg := RemoteSectionsResolverConfig{Enabled: true}
+		cfg.GRPCClientConfig.GRPCCompression = "bogus"
+
+		require.EqualError(t, cfg.Validate(), `unsupported compression type: "bogus"`)
+	})
 }
 
 func TestTOCResolverConfig_Validate(t *testing.T) {

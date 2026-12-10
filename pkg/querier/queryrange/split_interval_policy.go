@@ -11,9 +11,9 @@ import (
 // splitIntervalPolicy holds the parts of time splitting that depend on where a query reads its
 // data from.
 type splitIntervalPolicy interface {
-	// rangeQueryInterval returns the interval that cuts the time range of a metric range request.
-	// It returns 0 when the tenants turn splitting off.
-	rangeQueryInterval(tenantIDs []string, r *LokiRequest) time.Duration
+	// rangeQueryInterval returns the interval that cuts the time range of a metric range request
+	// whose longest range vector is maxRange. It returns 0 when the tenants turn splitting off.
+	rangeQueryInterval(tenantIDs []string, maxRange time.Duration) time.Duration
 
 	// instantQueryInterval returns the interval that cuts the range vector of an instant request.
 	// It returns 0 when the tenants turn splitting off.
@@ -31,7 +31,7 @@ func newChunkSplitIntervalPolicy(limits Limits) chunkSplitIntervalPolicy {
 	return chunkSplitIntervalPolicy{limits: limits}
 }
 
-func (p chunkSplitIntervalPolicy) rangeQueryInterval(tenantIDs []string, r *LokiRequest) time.Duration {
+func (p chunkSplitIntervalPolicy) rangeQueryInterval(tenantIDs []string, maxRange time.Duration) time.Duration {
 	interval := validation.SmallestPositiveNonZeroDurationPerTenant(tenantIDs, p.limits.QuerySplitDuration)
 	if interval == 0 {
 		return 0
@@ -39,7 +39,6 @@ func (p chunkSplitIntervalPolicy) rangeQueryInterval(tenantIDs []string, r *Loki
 
 	// A range vector longer than the interval widens the interval to the range vector. Smaller
 	// splits would read the same data again and again.
-	maxRange, _ := maxRangeVectorAndOffsetDuration(r.Plan.AST)
 	return max(interval, maxRange)
 }
 
@@ -63,13 +62,12 @@ func (p *dataObjSplitIntervalPolicy) shouldUse(tenantIDs []string, expr syntax.E
 	return dataObjAnyPrefers(p.cfg, p.limits, tenantIDs, expr, start, end)
 }
 
-func (p *dataObjSplitIntervalPolicy) rangeQueryInterval(tenantIDs []string, r *LokiRequest) time.Duration {
+func (p *dataObjSplitIntervalPolicy) rangeQueryInterval(tenantIDs []string, maxRange time.Duration) time.Duration {
 	interval := validation.SmallestPositiveNonZeroDurationPerTenant(tenantIDs, p.limits.QuerySplitDuration)
 	if interval == 0 {
 		return 0
 	}
 
-	maxRange, _ := maxRangeVectorAndOffsetDuration(r.Plan.AST)
 	return p.alignInterval(max(interval, maxRange))
 }
 

@@ -25,11 +25,6 @@ type metrics struct {
 	streams         prometheus.Counter
 	streamsFailed   prometheus.Counter
 	streamsRejected prometheus.Counter
-
-	checkLimitsAndShardStreams  *prometheus.CounterVec
-	checkLimitsAndShardShards   *prometheus.CounterVec
-	checkLimitsAndShardFailed   *prometheus.CounterVec
-	checkLimitsAndShardRejected *prometheus.CounterVec
 }
 
 func newMetrics(reg prometheus.Registerer) *metrics {
@@ -51,30 +46,6 @@ func newMetrics(reg prometheus.Registerer) *metrics {
 				Name: "loki_ingest_limits_frontend_streams_rejected_total",
 				Help: "The total number of rejected streams.",
 			},
-		),
-		checkLimitsAndShardStreams: promauto.With(reg).NewCounterVec(
-			prometheus.CounterOpts{
-				Name: "loki_ingest_limits_frontend_check_limits_and_shard_streams_total",
-				Help: "The total number of logical (pre-shard) streams received via CheckLimitsAndShard.",
-			}, []string{"tenant"},
-		),
-		checkLimitsAndShardShards: promauto.With(reg).NewCounterVec(
-			prometheus.CounterOpts{
-				Name: "loki_ingest_limits_frontend_check_limits_and_shard_shards_total",
-				Help: "The total number of shards granted via CheckLimitsAndShard, i.e. the total physical stream count (unsharded and sharded).",
-			}, []string{"tenant"},
-		),
-		checkLimitsAndShardFailed: promauto.With(reg).NewCounterVec(
-			prometheus.CounterOpts{
-				Name: "loki_ingest_limits_frontend_check_limits_and_shard_failed_total",
-				Help: "The total number of streams received via CheckLimitsAndShard that failed to be checked.",
-			}, []string{"tenant"},
-		),
-		checkLimitsAndShardRejected: promauto.With(reg).NewCounterVec(
-			prometheus.CounterOpts{
-				Name: "loki_ingest_limits_frontend_check_limits_and_shard_rejected_total",
-				Help: "The total number of streams rejected via CheckLimitsAndShard because they would exceed the stream count limits.",
-			}, []string{"tenant"},
 		),
 	}
 }
@@ -178,71 +149,6 @@ func (f *Frontend) ExceedsLimits(ctx context.Context, req *proto.ExceedsLimitsRe
 		}
 	}
 	return resp, nil
-}
-
-// CheckLimitsAndShard implements proto.IngestLimitsFrontendClient. The
-// response contains exactly one result per requested stream, each with a
-// shard count of at least one unless the stream was rejected.
-func (f *Frontend) CheckLimitsAndShard(ctx context.Context, req *proto.CheckLimitsAndShardRequest) (*proto.CheckLimitsAndShardResponse, error) {
-	f.metrics.checkLimitsAndShardStreams.WithLabelValues(req.Tenant).Add(float64(len(req.Streams)))
-	resp, err := f.limitsClient.CheckLimitsAndShard(ctx, req)
-	if err != nil {
-		level.Error(f.logger).Log("msg", "failed to check limits and shard", "err", err)
-		resp = &proto.CheckLimitsAndShardResponse{}
-	}
-	resp.Results = completeShardResults(resp.Results, req.Streams)
-	for _, res := range resp.Results {
-		f.metrics.checkLimitsAndShardShards.WithLabelValues(req.Tenant).Add(float64(res.Shards))
-		// ReasonFailed is the only non-decision that can reach here: the
-		// limits client drops a ReasonNotOwned result instead of returning
-		// it, and completeShardResults synthesizes ReasonFailed for a stream
-		// that no zone answered.
-		switch {
-		case res.GetStats().GetShardDecisionContext() == uint32(limits.ReasonFailed):
-			f.metrics.checkLimitsAndShardFailed.WithLabelValues(req.Tenant).Inc()
-		case res.RejectReason != "":
-			f.metrics.checkLimitsAndShardRejected.WithLabelValues(req.Tenant).Inc()
-		}
-	}
-	return resp, nil
-}
-
-// completeShardResults returns one result per stream in streams.
-//
-// Backends answer a subset of the requested streams: the whole call can fail,
-// an instance can fail or not own a stream's partition, or all zones can be
-// exhausted without an answer. A result with neither a shard count nor a
-// rejection carries no decision either. Such streams fail open to a single
-// shard, so that a limits outage neither rejects pushes nor makes callers
-// interpret a missing result themselves.
-func completeShardResults(results []*proto.StreamShardResult, streams []*proto.StreamMetadata) []*proto.StreamShardResult {
-	for i, res := range results {
-		if res.Shards == 0 && res.RejectReason == "" {
-			results[i] = failedShardResult(res.StreamHash)
-		}
-	}
-	if len(results) == len(streams) {
-		return results
-	}
-	answered := make(map[uint64]struct{}, len(results))
-	for _, res := range results {
-		answered[res.StreamHash] = struct{}{}
-	}
-	for _, stream := range streams {
-		if _, ok := answered[stream.StreamHash]; ok {
-			continue
-		}
-		results = append(results, failedShardResult(stream.StreamHash))
-	}
-	return results
-}
-
-func failedShardResult(streamHash uint64) *proto.StreamShardResult {
-	return &proto.StreamShardResult{
-		StreamHash: streamHash,
-		Shards:     1,
-		Stats:      &proto.ShardStats{ShardDecisionContext: uint32(limits.ReasonFailed)},
-	}
 }
 
 func (f *Frontend) CheckReady(ctx context.Context) error {

@@ -1,3 +1,7 @@
+# v1.33.27 (2026-12-07)
+
+* **Dependency Update**: Updated to the latest SDK module versions
+
 # v1.33.26 (2026-12-02)
 
 * **Bug Fix**: Fix a panic when a shared config or credentials file value is a single quote character.
