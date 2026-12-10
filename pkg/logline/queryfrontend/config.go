@@ -19,15 +19,22 @@ const (
 	defaultHintTimeout             = 15 * time.Second
 	defaultMaxHintRangesPerRequest = 100_000
 
-	// defaultIngesterCutoffBuffer is slack subtracted from the Kafka read time. One
-	// store poll, so a commit can be visible to the hint lookup.
-	defaultIngesterCutoffBuffer = 15 * time.Minute
 	// defaultIngesterCutoffPollInterval is how often the query frontend reads the
 	// builder group's committed offsets.
-	defaultIngesterCutoffPollInterval = 15 * time.Second
-	// defaultPartitionSnapshotMaxAge is how long a read may be used. A few missed polls
-	// and the cutoff stays at query_ingesters_within.
-	defaultPartitionSnapshotMaxAge = time.Minute
+	defaultIngesterCutoffPollInterval = time.Minute
+	// defaultPartitionSnapshotMaxAge is how long a read may be used. Three polls, so a few
+	// missed ones leave the cutoff at query_ingesters_within.
+	defaultPartitionSnapshotMaxAge = 3 * time.Minute
+)
+
+// Values of IngesterCutoffConfig.Mode.
+const (
+	// IngesterCutoffModeOff leaves the cutoff at query_ingesters_within and reads no Kafka.
+	IngesterCutoffModeOff = "off"
+	// IngesterCutoffModeDryRun reads Kafka and records the cutoff it would have used.
+	IngesterCutoffModeDryRun = "dry_run"
+	// IngesterCutoffModeLive uses the computed cutoff for queries.
+	IngesterCutoffModeLive = "live"
 )
 
 // Config is logline's read path configuration.
@@ -80,21 +87,19 @@ type Config struct {
 	// query_range.align_queries_with_step at assembly time.
 	AlignQueriesWithStep bool `yaml:"-"`
 
-	// IngesterCutoff replaces the fixed query_ingesters_within cutoff
-	// when enabled. While disabled, a poll still records the cutoff it would
-	// have used.
+	// IngesterCutoff computes the cutoff for data only ingesters hold, in place
+	// of the fixed query_ingesters_within. See IngesterCutoffConfig.Mode.
 	IngesterCutoff IngesterCutoffConfig `yaml:"ingester_cutoff"`
 }
 
 // IngesterCutoffConfig is how far the logline index may be trusted past
 // the fixed query_ingesters_within cutoff, and how that decision is refreshed.
 type IngesterCutoffConfig struct {
-	// Enabled uses the computed ingester cutoff as the query cutoff. Default off, so
-	// the cutoff stays at query_ingesters_within.
-	Enabled bool `yaml:"enabled"`
-	// Buffer is subtracted from the Kafka read. It covers the delay until the
-	// querier's store snapshot sees an uploaded index.
-	Buffer time.Duration `yaml:"buffer"`
+	// Mode is off, dry_run or live. Off never reads Kafka and the cutoff stays at
+	// query_ingesters_within. Dry_run polls Kafka and records the cutoff it
+	// would have used, but queries keep query_ingesters_within. Live uses the
+	// computed cutoff.
+	Mode string `yaml:"mode"`
 	// PollInterval is how often the builder group's offsets are read.
 	PollInterval time.Duration `yaml:"poll_interval"`
 	// MaxAge is how old a read may be before the cutoff stays at the fallback.
@@ -189,10 +194,8 @@ func (c *Config) Validate() error {
 
 // RegisterFlagsWithPrefix registers the ingester cutoff flags under prefix.
 func (c *IngesterCutoffConfig) RegisterFlagsWithPrefix(prefix string, f *flag.FlagSet) {
-	f.BoolVar(&c.Enabled, prefix+".enabled", false,
-		"Use the builder's committed offsets as the logline ingester cutoff. While false, the cutoff stays at query_ingesters_within and the computed cutoff is only recorded.")
-	f.DurationVar(&c.Buffer, prefix+".buffer", defaultIngesterCutoffBuffer,
-		"Time subtracted from a Kafka offset read before it is used as the ingester cutoff. Covers the delay until an uploaded index is visible to the querier.")
+	f.StringVar(&c.Mode, prefix+".mode", IngesterCutoffModeOff,
+		"How the logline ingester cutoff is computed. One of: off, dry_run, live. Off never reads Kafka and the cutoff stays at query_ingesters_within. Dry_run reads the builder's committed offsets and records the cutoff it would have used, but queries keep query_ingesters_within. Live uses the computed cutoff.")
 	f.DurationVar(&c.PollInterval, prefix+".poll-interval", defaultIngesterCutoffPollInterval,
 		"How often to read the builder consumer group's committed offsets.")
 	f.DurationVar(&c.MaxAge, prefix+".max-age", defaultPartitionSnapshotMaxAge,
@@ -203,11 +206,13 @@ func (c *IngesterCutoffConfig) RegisterFlagsWithPrefix(prefix string, f *flag.Fl
 
 // Validate applies defaults and checks the ingester cutoff settings.
 func (c *IngesterCutoffConfig) Validate() error {
-	if c.Buffer < 0 {
-		return fmt.Errorf("buffer must be >= 0, got %v", c.Buffer)
-	}
-	if c.Buffer == 0 {
-		c.Buffer = defaultIngesterCutoffBuffer
+	switch c.Mode {
+	case "":
+		c.Mode = IngesterCutoffModeOff
+	case IngesterCutoffModeOff, IngesterCutoffModeDryRun, IngesterCutoffModeLive:
+	default:
+		return fmt.Errorf("mode must be one of %s, %s or %s, got %q",
+			IngesterCutoffModeOff, IngesterCutoffModeDryRun, IngesterCutoffModeLive, c.Mode)
 	}
 	if c.PollInterval < 0 {
 		return fmt.Errorf("poll_interval must be >= 0, got %v", c.PollInterval)
