@@ -278,6 +278,74 @@ func TestAggregatedMetricsTestCases(t *testing.T) {
 
 //}
 
+// TestLabelAccessPatterns verifies that LBAC policies are propagated to and
+// enforced by the pattern ingester.
+func TestLabelAccessPatterns(t *testing.T) {
+	// Every case pushes the same data, so this is the unfiltered result.
+	allPatterns := []string{"dev request handled <_>", "prod request handled <_>"}
+
+	for _, tc := range []struct {
+		name     string
+		policies []types.LabelPolicy
+		want     []string
+	}{
+		{
+			name: "no policy",
+			want: []string{"dev request handled <_>", "prod request handled <_>"},
+		},
+		{
+			name:     "positive policy",
+			policies: []types.LabelPolicy{newPolicy(`{env="dev"}`)},
+			want:     []string{"dev request handled <_>"},
+		},
+		{
+			name:     "exclusion policy",
+			policies: []types.LabelPolicy{newPolicy(`{env!="prod"}`)},
+			want:     []string{"dev request handled <_>"},
+		},
+		{
+			name:     "multiple policies are ORed",
+			policies: []types.LabelPolicy{newPolicy(`{env="dev"}`), newPolicy(`{env="prod"}`)},
+			want:     []string{"dev request handled <_>", "prod request handled <_>"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tAll := clusterAllLBACAggregation(t)
+			tenantID := randStringRunes()
+			now := time.Now()
+
+			cliWrite := client.New(tenantID, "", tAll.HTTPURL())
+			cliWrite.Now = now
+			// The querier drops patterns seen fewer than 30 times (minClusterSize).
+			for i := range 40 {
+				for _, env := range []string{"dev", "prod"} {
+					line := fmt.Sprintf("%s request handled %d", env, i)
+					require.NoError(t, cliWrite.PushLogLine(line, now.Add(time.Duration(i)*time.Millisecond), nil,
+						map[string]string{"env": env, "service_name": "svc"}))
+				}
+			}
+
+			tq := &testQueryAndLabelResults{tenantID: tenantID, now: now, labelPolicies: tc.policies}
+			cliQuery := tq.cliQuery(t, tAll)
+			cliQuery.Now = now.Add(time.Second)
+
+			// The distributor tees pushes to the pattern ingester asynchronously.
+			cliAll := client.New(tenantID, "", tAll.HTTPURL())
+			cliAll.Now = cliQuery.Now
+			// Wait until the unfiltered view shows every pattern, so a filtered result
+			// below can't be confused with patterns that haven't been detected yet.
+			require.Eventually(t, func() bool {
+				patterns, err := cliAll.Patterns(context.Background(), `{service_name="svc"}`)
+				return err == nil && len(patterns) == len(allPatterns)
+			}, 30*time.Second, 500*time.Millisecond, "patterns were never detected")
+
+			patterns, err := cliQuery.Patterns(context.Background(), `{service_name="svc"}`)
+			require.NoError(t, err)
+			require.ElementsMatch(t, tc.want, patterns)
+		})
+	}
+}
+
 type testQueryAndLabelResults struct {
 	name          string
 	createCluster func(t *testing.T) *cluster.Component

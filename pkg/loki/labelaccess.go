@@ -36,6 +36,7 @@ func (l *Loki) setupLBAC() error {
 		LabelAccess:             {Store},
 		LabelAccessStoreWrapper: {Store},
 		LabelAccessTripperware:  {AuthTripperware},
+		PatternIngester:         {Filterers},
 		Querier:                 {AuthMiddleware, LabelAccess, LabelAccessStoreWrapper},
 		QueryFrontend:           {AuthMiddleware, LabelAccessTripperware},
 		Server:                  {LabelAccessInterceptors, LabelAccessUserIDTransformer},
@@ -91,6 +92,10 @@ func (l *Loki) initLabelAccessInterceptors() (services.Service, error) {
 	l.Cfg.StorageConfig.TSDBShipperConfig.IndexGatewayClientConfig.GRPCUnaryClientInterceptors = append(l.Cfg.StorageConfig.TSDBShipperConfig.IndexGatewayClientConfig.GRPCUnaryClientInterceptors, labelaccess.ClientLBACInterceptor)
 	l.Cfg.StorageConfig.TSDBShipperConfig.IndexGatewayClientConfig.GRCPStreamClientInterceptors = append(l.Cfg.StorageConfig.TSDBShipperConfig.IndexGatewayClientConfig.GRCPStreamClientInterceptors, labelaccess.StreamClientLBACInterceptor)
 
+	// Add client GRPC interceptors to the pattern ingester client
+	l.Cfg.Pattern.ClientConfig.GRPCUnaryClientInterceptors = append(l.Cfg.Pattern.ClientConfig.GRPCUnaryClientInterceptors, labelaccess.ClientLBACInterceptor)
+	l.Cfg.Pattern.ClientConfig.GRCPStreamClientInterceptors = append(l.Cfg.Pattern.ClientConfig.GRCPStreamClientInterceptors, labelaccess.StreamClientLBACInterceptor)
+
 	return nil, nil
 }
 
@@ -115,6 +120,7 @@ func (l *Loki) initFilterers() (services.Service, error) {
 	_ = level.Debug(util_log.Logger).Log("msg", "initializing label access filterers")
 	filterer := labelaccess.RequestChunkFilterer{}
 	l.Cfg.Ingester.ChunkFilterer = &filterer
+	l.Cfg.Pattern.ChunkFilterer = &filterer
 
 	return nil, nil
 }

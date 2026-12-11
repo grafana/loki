@@ -770,6 +770,48 @@ func (c *Client) Series(ctx context.Context, matcher string) ([]map[string]strin
 	return values.Data, nil
 }
 
+// Patterns returns the detected patterns for the given stream selector.
+func (c *Client) Patterns(ctx context.Context, query string) ([]string, error) {
+	ctx, cancelFunc := context.WithTimeout(ctx, requestTimeout)
+	defer cancelFunc()
+
+	v := url.Values{}
+	v.Set("query", query)
+	v.Set("end", FormatTS(c.Now.Add(time.Second)))
+	v.Set("start", FormatTS(c.Now.Add(-time.Hour)))
+
+	u, err := url.Parse(c.baseURL)
+	if err != nil {
+		panic(err)
+	}
+	u.Path = "/loki/api/v1/patterns"
+	u.RawQuery = v.Encode()
+
+	buf, statusCode, err := c.run(ctx, u.String())
+	if err != nil {
+		return nil, err
+	}
+
+	if statusCode/100 != 2 {
+		return nil, fmt.Errorf("request failed with status code %d: %w", statusCode, errors.New(string(buf)))
+	}
+
+	var values struct {
+		Data []struct {
+			Pattern string `json:"pattern"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(buf, &values); err != nil {
+		return nil, err
+	}
+
+	patterns := make([]string, 0, len(values.Data))
+	for _, d := range values.Data {
+		patterns = append(patterns, d.Pattern)
+	}
+	return patterns, nil
+}
+
 func (c *Client) Stats(ctx context.Context, query string) ([]map[string]int, error) {
 	ctx, cancelFunc := context.WithTimeout(ctx, requestTimeout)
 	defer cancelFunc()
