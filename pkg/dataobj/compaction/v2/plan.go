@@ -20,8 +20,7 @@ type Section[K any] struct {
 	// only groups sections for planning. PlanningUnit must not be empty.
 	//
 	// Planning uses the lowest and the highest bound of a unit. If the objects
-	// of a unit overlap, it can't see the overlap, and IsConverged can report
-	// a unit as converged when its objects overlap.
+	// of a unit overlap, it can't see the overlap.
 	PlanningUnit string
 
 	// Keys holds the size of each key in the section, or of sampled keys that
@@ -53,36 +52,6 @@ func CalculateRuns[K any](sections []Section[K], compare CompareFunc[K]) []Run {
 		runs[i] = run
 	}
 	return runs
-}
-
-// IsConverged reports whether a set of sections have no positive
-// overlap. Touching bounds are considered converged because rewriting cannot remove their
-// ambiguity. It does not mutate sections.
-func IsConverged[K any](sections []Section[K], compare CompareFunc[K]) bool {
-	units := groupSectionsByUnit(sections, compare)
-	if len(units) <= 1 {
-		return true
-	}
-
-	maxKey := units[0].max
-	for _, u := range units[1:] {
-		if compare(maxKey, u.min) > 0 {
-			return false
-		}
-		if compare(u.max, maxKey) > 0 {
-			maxKey = u.max
-		}
-	}
-	return true
-}
-
-// BelowMinCompactionSize reports whether the runs' total size is below minSize.
-func BelowMinCompactionSize(runs []Run, minSize uint64) bool {
-	var total uint64
-	for _, run := range runs {
-		total += run.Size()
-	}
-	return total < minSize
 }
 
 // Plan groups [runs] into ceil(P/K) task batches: runs [0..K) -> task

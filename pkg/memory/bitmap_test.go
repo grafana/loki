@@ -1,6 +1,7 @@
 package memory_test
 
 import (
+	"math/rand/v2"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -335,4 +336,234 @@ func TestBitmap_Slice(t *testing.T) {
 		require.Equal(t, before, slice.Get(2), "original slice bit 2 should remain unchanged")
 		require.Equal(t, !before, cloned.Get(2), "cloned bit 2 should be flipped")
 	})
+}
+
+func TestBitmap_Or(t *testing.T) {
+	t.Run("sets the bits that are set in the other bitmap", func(t *testing.T) {
+		bmap := bitmapOf(true, false, false, true)
+
+		bmap.Or(*bitmapOf(false, true, false, true))
+
+		require.Equal(t, []bool{true, true, false, true}, bitsOf(bmap))
+	})
+
+	t.Run("grows to the length of a longer other bitmap and keeps its own bits", func(t *testing.T) {
+		bmap := bitmapOf(true, false)
+
+		bmap.Or(*bitmapOf(false, false, true, false, true))
+
+		require.Equal(t, []bool{true, false, true, false, true}, bitsOf(bmap))
+	})
+
+	t.Run("keeps the bits beyond a shorter other bitmap", func(t *testing.T) {
+		bmap := bitmapOf(false, false, true, false)
+
+		bmap.Or(*bitmapOf(false, true))
+
+		require.Equal(t, []bool{false, true, true, false}, bitsOf(bmap))
+	})
+
+	t.Run("copies the other bitmap into an empty bitmap", func(t *testing.T) {
+		var bmap memory.Bitmap
+
+		bmap.Or(*bitmapOf(true, false, true))
+
+		require.Equal(t, []bool{true, false, true}, bitsOf(&bmap))
+	})
+
+	t.Run("changes nothing when the other bitmap is empty", func(t *testing.T) {
+		bmap := bitmapOf(true, false)
+
+		bmap.Or(memory.Bitmap{})
+
+		require.Equal(t, []bool{true, false}, bitsOf(bmap))
+	})
+
+	t.Run("does not modify the other bitmap", func(t *testing.T) {
+		bmap, other := bitmapOf(false, false, false), bitmapOf(true, false, true, true)
+
+		bmap.Or(*other)
+
+		require.Equal(t, []bool{true, false, true, true}, bitsOf(other))
+	})
+
+	t.Run("matches a bit by bit evaluation for random bitmaps with any length and offset", func(t *testing.T) {
+		checkRandomBitmapOperation(t, func(bmap *memory.Bitmap, other memory.Bitmap) { bmap.Or(other) },
+			func(i int, bit func(bits []bool, i int) bool, a, b []bool) bool { return bit(a, i) || bit(b, i) },
+			func(a, b []bool) int { return max(len(a), len(b)) })
+	})
+}
+
+func TestBitmap_And(t *testing.T) {
+	t.Run("unsets the bits that are unset in the other bitmap", func(t *testing.T) {
+		bmap := bitmapOf(true, true, false, true)
+
+		bmap.And(*bitmapOf(true, false, false, true))
+
+		require.Equal(t, []bool{true, false, false, true}, bitsOf(bmap))
+	})
+
+	t.Run("unsets the bits beyond a shorter other bitmap and keeps the length", func(t *testing.T) {
+		bmap := bitmapOf(true, true, true, true, true)
+
+		bmap.And(*bitmapOf(true, false))
+
+		require.Equal(t, []bool{true, false, false, false, false}, bitsOf(bmap))
+	})
+
+	t.Run("keeps the length when the other bitmap is longer", func(t *testing.T) {
+		bmap := bitmapOf(true, true)
+
+		bmap.And(*bitmapOf(true, false, true, true))
+
+		require.Equal(t, []bool{true, false}, bitsOf(bmap))
+	})
+
+	t.Run("unsets every bit when the other bitmap is empty", func(t *testing.T) {
+		bmap := bitmapOf(true, true, true)
+
+		bmap.And(memory.Bitmap{})
+
+		require.Equal(t, []bool{false, false, false}, bitsOf(bmap))
+	})
+
+	t.Run("does not modify the other bitmap", func(t *testing.T) {
+		bmap, other := bitmapOf(true, true, true), bitmapOf(true, false, true)
+
+		bmap.And(*other)
+
+		require.Equal(t, []bool{true, false, true}, bitsOf(other))
+	})
+
+	t.Run("does not change the bits of the source outside the slice", func(t *testing.T) {
+		source := bitmapOf(true, true, true, true, true)
+
+		source.Slice(1, 3).And(*bitmapOf(false))
+
+		require.Equal(t, []bool{true, false, false, true, true}, bitsOf(source))
+	})
+
+	t.Run("matches a bit by bit evaluation for random bitmaps with any length and offset", func(t *testing.T) {
+		checkRandomBitmapOperation(t, func(bmap *memory.Bitmap, other memory.Bitmap) { bmap.And(other) },
+			func(i int, bit func(bits []bool, i int) bool, a, b []bool) bool { return bit(a, i) && bit(b, i) },
+			func(a, _ []bool) int { return len(a) })
+	})
+}
+
+func TestBitmap_AndNot(t *testing.T) {
+	t.Run("unsets the bits that are set in the other bitmap", func(t *testing.T) {
+		bmap := bitmapOf(true, true, false, true)
+
+		bmap.AndNot(*bitmapOf(true, false, true, false))
+
+		require.Equal(t, []bool{false, true, false, true}, bitsOf(bmap))
+	})
+
+	t.Run("keeps the bits beyond a shorter other bitmap", func(t *testing.T) {
+		bmap := bitmapOf(true, true, true, true)
+
+		bmap.AndNot(*bitmapOf(true, false))
+
+		require.Equal(t, []bool{false, true, true, true}, bitsOf(bmap))
+	})
+
+	t.Run("keeps the length when the other bitmap is longer", func(t *testing.T) {
+		bmap := bitmapOf(true, true)
+
+		bmap.AndNot(*bitmapOf(false, true, true, true))
+
+		require.Equal(t, []bool{true, false}, bitsOf(bmap))
+	})
+
+	t.Run("changes nothing when the other bitmap is empty", func(t *testing.T) {
+		bmap := bitmapOf(true, false, true)
+
+		bmap.AndNot(memory.Bitmap{})
+
+		require.Equal(t, []bool{true, false, true}, bitsOf(bmap))
+	})
+
+	t.Run("does not modify the other bitmap", func(t *testing.T) {
+		bmap, other := bitmapOf(true, true, true), bitmapOf(true, false, true)
+
+		bmap.AndNot(*other)
+
+		require.Equal(t, []bool{true, false, true}, bitsOf(other))
+	})
+
+	t.Run("does not change the bits of the source outside the slice", func(t *testing.T) {
+		source := bitmapOf(true, true, true, true, true)
+
+		source.Slice(1, 3).AndNot(*bitmapOf(true, true, true, true))
+
+		require.Equal(t, []bool{true, false, false, true, true}, bitsOf(source))
+	})
+
+	t.Run("matches a bit by bit evaluation for random bitmaps with any length and offset", func(t *testing.T) {
+		checkRandomBitmapOperation(t, func(bmap *memory.Bitmap, other memory.Bitmap) { bmap.AndNot(other) },
+			func(i int, bit func(bits []bool, i int) bool, a, b []bool) bool { return bit(a, i) && !bit(b, i) },
+			func(a, _ []bool) int { return len(a) })
+	})
+}
+
+// checkRandomBitmapOperation runs operation on many random pairs of bitmaps. Each bitmap is a slice
+// of a larger one, so it has any bit offset. The test compares the result with a bit by bit
+// evaluation of combine, which reads an unset bit beyond the end of a bitmap. wantLen is the length
+// that the result must have. The test also checks that the operation does not modify the other
+// bitmap.
+func checkRandomBitmapOperation(
+	t *testing.T,
+	operation func(bmap *memory.Bitmap, other memory.Bitmap),
+	combine func(i int, bit func(bits []bool, i int) bool, a, b []bool) bool,
+	wantLen func(a, b []bool) int,
+) {
+	t.Helper()
+
+	bit := func(bits []bool, i int) bool { return i < len(bits) && bits[i] }
+	rng := rand.New(rand.NewPCG(1, 2))
+
+	for range 2000 {
+		aValues, bValues := randomValues(rng, rng.IntN(200)), randomValues(rng, rng.IntN(200))
+		a, b := bitmapWithOffset(rng, aValues), bitmapWithOffset(rng, bValues)
+
+		operation(a, *b)
+
+		want := make([]bool, wantLen(aValues, bValues))
+		for i := range want {
+			want[i] = combine(i, bit, aValues, bValues)
+		}
+		require.Equal(t, want, bitsOf(a), "a=%v b=%v", aValues, bValues)
+		require.Equal(t, bValues, bitsOf(b), "the other bitmap changed")
+	}
+}
+
+func bitmapOf(values ...bool) *memory.Bitmap {
+	var bmap memory.Bitmap
+	bmap.AppendValues(values...)
+	return &bmap
+}
+
+func bitsOf(bmap *memory.Bitmap) []bool {
+	bits := make([]bool, bmap.Len())
+	for i := range bits {
+		bits[i] = bmap.Get(i)
+	}
+	return bits
+}
+
+func randomValues(rng *rand.Rand, n int) []bool {
+	values := make([]bool, n)
+	for i := range values {
+		values[i] = rng.IntN(2) == 0
+	}
+	return values
+}
+
+// bitmapWithOffset returns a bitmap that holds values. It is a slice of a larger bitmap, which has
+// random bits before and after the values, so its bits start at a random offset.
+func bitmapWithOffset(rng *rand.Rand, values []bool) *memory.Bitmap {
+	before, after := rng.IntN(20), rng.IntN(20)
+	all := append(randomValues(rng, before), values...)
+	all = append(all, randomValues(rng, after)...)
+	return bitmapOf(all...).Slice(before, before+len(values))
 }

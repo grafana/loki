@@ -7,6 +7,7 @@ import (
 	"math"
 	"slices"
 	"sort"
+	"strconv"
 	"sync"
 	"time"
 
@@ -77,6 +78,15 @@ const (
 
 const LoglineSkipCacheHeader = "X-Logline-Skip-Cache"
 
+// Grafana's Loki datasource sends the query group headers with every split of
+// a query it splits by time. QueryGroupIDHeader is Grafana's id for the group.
+// The from and to headers are the group's range in Unix milliseconds.
+const (
+	QueryGroupIDHeader   = "X-Query-Group-Id"
+	QueryGroupFromHeader = "X-Loki-Query-Group-From"
+	QueryGroupToHeader   = "X-Loki-Query-Group-To"
+)
+
 type hintPrefetchKeyType struct{}
 
 // hintPrefetchResult holds pre-computed logline index lookup results, shared
@@ -93,6 +103,9 @@ type hintPrefetchResult struct {
 	lookupDuration time.Duration // wall time of the lookup, set before done is closed
 	done           chan struct{} // closed when lookup completes
 	wait           waitTracker   // time sub-requests spent waiting for done
+	// maxRangesPerRequest is the most ranges attached to one sub-request
+	// (Config.MaxHintRangesPerRequest). 0 is no cap.
+	maxRangesPerRequest int
 }
 
 // waitForLookup blocks until the lookup is done, ctx ends or timeout passes,
@@ -387,35 +400,37 @@ func newLoglinePrefetchHandler(
 		logger = log.NewNopLogger()
 	}
 	return &loglinePrefetchHandler{
-		next:                 next,
-		hintProvider:         hp,
-		defaultMode:          modeFromDryRun(cfg.DryRun),
-		requireOptInHeader:   cfg.RequireOptInHeader,
-		ngramLength:          cfg.NgramLength,
-		maxConjunctions:      cfg.MaxConjunctions,
-		hintTimeout:          cfg.HintTimeout,
-		queryIngestersWithin: cfg.QueryIngestersWithin,
-		limits:               limits,
-		metrics:              metrics,
-		logger:               logger,
-		alignQueriesWithStep: cfg.AlignQueriesWithStep,
+		next:                    next,
+		hintProvider:            hp,
+		defaultMode:             modeFromDryRun(cfg.DryRun),
+		requireOptInHeader:      cfg.RequireOptInHeader,
+		ngramLength:             cfg.NgramLength,
+		maxConjunctions:         cfg.MaxConjunctions,
+		hintTimeout:             cfg.HintTimeout,
+		queryIngestersWithin:    cfg.QueryIngestersWithin,
+		limits:                  limits,
+		metrics:                 metrics,
+		logger:                  logger,
+		alignQueriesWithStep:    cfg.AlignQueriesWithStep,
+		maxHintRangesPerRequest: cfg.MaxHintRangesPerRequest,
 	}
 }
 
 type loglinePrefetchHandler struct {
-	next                 queryrangebase.Handler
-	hintProvider         hintprovider.QueryHintProvider
-	defaultMode          Mode
-	requireOptInHeader   bool
-	ngramLength          int
-	maxConjunctions      int
-	hintTimeout          time.Duration
-	dryRunInflight       atomic.Int32
-	queryIngestersWithin time.Duration
-	limits               logline_query_limits.Limits
-	metrics              *Metrics
-	logger               log.Logger
-	alignQueriesWithStep bool
+	next                    queryrangebase.Handler
+	hintProvider            hintprovider.QueryHintProvider
+	defaultMode             Mode
+	requireOptInHeader      bool
+	ngramLength             int
+	maxConjunctions         int
+	hintTimeout             time.Duration
+	dryRunInflight          atomic.Int32
+	queryIngestersWithin    time.Duration
+	limits                  logline_query_limits.Limits
+	metrics                 *Metrics
+	logger                  log.Logger
+	alignQueriesWithStep    bool
+	maxHintRangesPerRequest int
 }
 
 // Mode controls how logline filtering behaves for a tenant.
@@ -925,7 +940,78 @@ func (h *loglinePrefetchHandler) doDryRun(
 	return resp, queryErr
 }
 
-func (h *loglinePrefetchHandler) Do(ctx context.Context, req queryrangebase.Request) (queryrangebase.Response, error) {
+// queryGroup is the read window of a query that Grafana splits by time.
+type queryGroup struct {
+	readStart, readEnd time.Time
+	// indexedEnd is where the first split's lookup of the group ends. The day
+	// of the group's ingester cutoff is still being indexed, so only the split
+	// that reads it looks it up. The cutoff is taken at the group's end, or at
+	// now when that is earlier.
+	indexedEnd time.Time
+	// estimated is set on the splits after the first, which carry the
+	// estimate that the first split returned.
+	estimated      bool
+	estimatedBytes uint64
+}
+
+// queryGroup returns the query group of a live request from a tenant with
+// group planning on, or nil when the request has no valid group headers.
+func (h *loglinePrefetchHandler) queryGroup(ctx context.Context, logger log.Logger, tenant string, mode Mode, req queryrangebase.Request, expr syntax.Expr, qt querybounds.QueryType) *queryGroup {
+	if mode != ModeLive || !h.limits.LoglineQueryGroupPlanning(tenant) || httpreq.ExtractHeader(ctx, QueryGroupIDHeader) == "" {
+		return nil
+	}
+	fromHeader, toHeader := httpreq.ExtractHeader(ctx, QueryGroupFromHeader), httpreq.ExtractHeader(ctx, QueryGroupToHeader)
+	if fromHeader == "" && toHeader == "" {
+		// Datasource versions without query groups send only the group ID.
+		return nil
+	}
+	from, fromErr := strconv.ParseInt(fromHeader, 10, 64)
+	to, toErr := strconv.ParseInt(toHeader, 10, 64)
+	if fromErr != nil || toErr != nil || from >= to || req.GetStart().Before(time.UnixMilli(from)) || req.GetEnd().After(time.UnixMilli(to)) {
+		level.Warn(logger).Log("msg", "ignoring invalid query group headers", "from", fromHeader, "to", toHeader)
+		return nil
+	}
+	qb := querybounds.GetQueryBounds(time.UnixMilli(from), time.UnixMilli(to), req.GetStep(), expr, qt, h.alignQueriesWithStep)
+	group := &queryGroup{
+		readStart:  qb.ReadStart,
+		readEnd:    qb.ReadEnd,
+		indexedEnd: minTime(qb.ReadEnd, time.Now()).Add(-h.queryIngestersWithin).Truncate(24 * time.Hour).Add(-time.Millisecond),
+	}
+	if v := httpreq.ExtractHeader(ctx, httpreq.LokiQueryGroupEstimatedBytesHeader); v != "" {
+		bytes, err := strconv.ParseUint(v, 10, 64)
+		if err != nil {
+			level.Warn(logger).Log("msg", "ignoring invalid query group headers", "estimated_bytes", v)
+			return nil
+		}
+		group.estimated, group.estimatedBytes = true, bytes
+	}
+	return group
+}
+
+// gateBytes returns the index-stats bytes that the size gate compares. The
+// splits of a query group gate on the whole group: the first split estimates
+// it, and the later ones reuse the estimate that it returned.
+func (h *loglinePrefetchHandler) gateBytes(ctx context.Context, expr syntax.Expr, group *queryGroup, readStart, readEnd time.Time) (uint64, error) {
+	switch {
+	case group == nil:
+		return h.getQueryBytes(ctx, expr, readStart, readEnd)
+	case group.estimated:
+		// The estimate stands in for the group's index-stats call, so the
+		// query's stats report it the way they report that call.
+		if groups, err := syntax.MatcherGroups(expr); err == nil && len(groups) == 1 {
+			queryrange.RecordEstimatedQueryBytes(ctx, &logproto.IndexStatsRequest{
+				From:     model.Time(group.readStart.UnixMilli()),
+				Through:  model.Time(group.readEnd.UnixMilli()),
+				Matchers: syntax.MatchersString(groups[0].Matchers),
+			}, group.estimatedBytes)
+		}
+		return group.estimatedBytes, nil
+	default:
+		return h.getQueryBytes(ctx, expr, group.readStart, group.readEnd)
+	}
+}
+
+func (h *loglinePrefetchHandler) Do(ctx context.Context, req queryrangebase.Request) (resp queryrangebase.Response, err error) {
 	switch req.(type) {
 	case *queryrange.LokiRequest, *queryrange.LokiInstantRequest, *queryrange.DetectedFieldsRequest:
 	default:
@@ -991,10 +1077,14 @@ func (h *loglinePrefetchHandler) Do(ctx context.Context, req queryrangebase.Requ
 	readEnd := qb.ReadEnd
 	firstWindowEnd := firstStepWindowEnd(expr, readStart)
 	cutoff := h.ingesterWindowStart(time.Now())
+	group := h.queryGroup(ctx, logger, tenant, mode, req, expr, qt)
+	// The first split of a query group looks up the whole group, even when it
+	// only reads the ingester window itself.
+	firstSplit := group != nil && !group.estimated
 	// A lookup that would read only the ingester window never runs, so the
 	// size estimate would be an index-stats call for nothing. Neither does a
 	// dry-run lookup whose report would score no step.
-	recentOnly := !cutoff.IsZero() && !cutoff.After(readStart)
+	recentOnly := !firstSplit && !cutoff.IsZero() && !cutoff.After(readStart)
 	if mode == ModeDryRun {
 		recentOnly = dryRunScoresNoStep(cutoff, firstWindowEnd)
 	}
@@ -1003,7 +1093,7 @@ func (h *loglinePrefetchHandler) Do(ctx context.Context, req queryrangebase.Requ
 	// gate so correctness tests can look up hints for small queries. Live
 	// mode from the tenant limit or the logline.query settings still applies it.
 	if minQueryBytes > 0 && !recentOnly && LoglineIndexHeaderValue(header) != LoglineIndexLive {
-		queryBytes, err = h.getQueryBytes(ctx, expr, readStart, readEnd)
+		queryBytes, err = h.gateBytes(ctx, expr, group, readStart, readEnd)
 		if err != nil {
 			level.Warn(logger).Log(
 				"msg", "failed to get query stats for logline gating; skipping hint lookup",
@@ -1011,6 +1101,15 @@ func (h *loglinePrefetchHandler) Do(ctx context.Context, req queryrangebase.Requ
 				"threshold_bytes", minQueryBytes,
 			)
 			return h.nextWithOutcome(ctx, req, mode, outcomeSizeEstimateFailed)
+		}
+		// The group's later splits gate on this estimate, so Grafana sends it
+		// back on them.
+		if firstSplit {
+			defer func() {
+				if resp != nil {
+					resp.SetHeader(httpreq.LokiQueryGroupEstimatedBytesHeader, strconv.FormatUint(queryBytes, 10))
+				}
+			}()
 		}
 		if queryBytes < uint64(minQueryBytes) {
 			if h.metrics != nil && h.metrics.hintSkippedSmallQuery != nil {
@@ -1049,21 +1148,43 @@ func (h *loglinePrefetchHandler) Do(ctx context.Context, req queryrangebase.Requ
 	}
 
 	result := &hintPrefetchResult{
-		queryStart:     readStart,
-		queryEnd:       readEnd,
-		queryBytes:     queryBytes,
-		ingesterCutoff: ingesterCutoff,
-		minDate:        h.minDate(),
-		stats:          hintprovider.NewQueryStats(),
-		done:           make(chan struct{}),
+		queryStart:          readStart,
+		queryEnd:            readEnd,
+		queryBytes:          queryBytes,
+		ingesterCutoff:      ingesterCutoff,
+		minDate:             h.minDate(),
+		stats:               hintprovider.NewQueryStats(),
+		done:                make(chan struct{}),
+		maxRangesPerRequest: h.maxHintRangesPerRequest,
 	}
 
 	// Pass-through sub-requests don't wait for the lookup, so the query can
 	// return before it finishes.
+	lookupStart, lookupEnd := readStart, ingesterCutoff
+	if firstSplit {
+		// Look up the whole group once, so its later splits find their days in
+		// the hint cache.
+		lookupStart, lookupEnd = minTime(readStart, group.readStart), maxTime(ingesterCutoff, group.indexedEnd)
+		if !ingesterCutoff.After(readStart) {
+			// The split reads none of its own days from the index, so the
+			// cutoff's day stays with the split that reads it.
+			lookupEnd = group.indexedEnd
+		}
+	}
 	prefetchCtx, cancelPrefetch := context.WithCancel(ctx)
 	defer cancelPrefetch()
-	if ingesterCutoff.After(maxTime(readStart, result.minDate)) {
-		go h.lookupHints(prefetchCtx, logger, tenant, expr, result)
+	if firstSplit {
+		// The group's later splits read this lookup from the hint cache, so it
+		// keeps running after this split returns, up to the hint timeout.
+		groupCtx, cancelGroup := context.WithTimeout(context.WithoutCancel(ctx), h.hintTimeout)
+		go func() {
+			<-result.done
+			cancelGroup()
+		}()
+		prefetchCtx = groupCtx
+	}
+	if lookupEnd.After(maxTime(lookupStart, result.minDate)) {
+		go h.lookupHints(prefetchCtx, logger, tenant, expr, lookupStart, lookupEnd, result)
 	} else {
 		// Every sub-request passes through, so nothing reads the lookup. When
 		// the stored part of the query predates the index, report the range the
@@ -1076,10 +1197,9 @@ func (h *loglinePrefetchHandler) Do(ctx context.Context, req queryrangebase.Requ
 		}
 		close(result.done)
 	}
-
 	ctx = withHintPrefetch(ctx, result)
 	defer h.observeHintWait(result)
-	resp, err := h.next.Do(ctx, req)
+	resp, err = h.next.Do(ctx, req)
 	if err != nil {
 		return resp, err
 	}
@@ -1094,13 +1214,14 @@ func (h *loglinePrefetchHandler) observeHintWait(result *hintPrefetchResult) {
 	h.metrics.hintWaitDuration.WithLabelValues(result.status()).Observe(wait.Seconds())
 }
 
-// lookupHints looks up hint ranges for [result.queryStart, result.ingesterCutoff]
-// and closes result.done when it finishes.
+// lookupHints looks up hint ranges for [from, through] and closes result.done
+// when it finishes.
 func (h *loglinePrefetchHandler) lookupHints(
 	ctx context.Context,
 	logger log.Logger,
 	tenant string,
 	expr syntax.Expr,
+	from, through time.Time,
 	result *hintPrefetchResult,
 ) {
 	defer close(result.done)
@@ -1134,8 +1255,8 @@ func (h *loglinePrefetchHandler) lookupHints(
 		level.Debug(logger).Log(appendHintStats(logValues, result.stats)...)
 	}()
 
-	eligibleFrom := model.TimeFromUnixNano(result.queryStart.UnixNano())
-	eligibleThrough := model.TimeFromUnixNano(result.ingesterCutoff.UnixNano())
+	eligibleFrom := model.TimeFromUnixNano(from.UnixNano())
+	eligibleThrough := model.TimeFromUnixNano(through.UnixNano())
 
 	hints, stats, err := h.hintProvider.ProvideHints(ctx, tenant, expr, eligibleFrom, eligibleThrough)
 	if stats != nil {
@@ -1279,23 +1400,27 @@ func (h *loglineFilterHandler) Do(ctx context.Context, req queryrangebase.Reques
 		return h.passthrough(ctx, req)
 	}
 
-	overlapping := rangesOverlapping(result.ranges, queryShards, readStart, overlapEnd)
-	if len(overlapping) == 0 {
+	spans := overlappingSpans(result.ranges, queryShards, readStart, overlapEnd)
+	if len(spans) == 0 {
 		return h.skip(ctx, req, expr)
 	}
 
-	hints := clipHintRangesForInterval(overlapping, readStart, overlapEnd)
+	hints, coarsened := hintRangesForSpans(result.ranges, spans, readStart, overlapEnd, result.maxRangesPerRequest)
 	if len(hints) == 0 {
 		return h.skip(ctx, req, expr)
 	}
 
 	// A pre-min-date-only interval has no indexed coverage. Leave hints off so
 	// the querier scans the interval normally.
-	if passthroughCoversInterval(overlapping, hints, readStart, overlapEnd) {
+	if passthroughCoversInterval(result.ranges, spans, hints, readStart, overlapEnd) {
 		h.metrics.passthroughSubRequests.WithLabelValues("pre_min_date").Inc()
 		return h.passthrough(ctx, req)
 	}
 
+	if coarsened {
+		h.metrics.coarsenedSubRequests.Inc()
+	}
+	h.metrics.subRequestHintRanges.Observe(float64(len(hints)))
 	h.metrics.hintSubRequests.WithLabelValues("narrowed").Inc()
 	resp, err := h.next.Do(ctx, withHintRanges(req, hints))
 	// The count travels on the sub-request's response, so the split and shard
@@ -1497,18 +1622,9 @@ func withHintRanges(req queryrangebase.Request, hints []logproto.HintTimeRange) 
 func clipHintRangesForInterval(ranges []hintprovider.HintTimeRange, start, end time.Time) []logproto.HintTimeRange {
 	clipped := make([]logproto.HintTimeRange, 0, len(ranges))
 	for _, r := range ranges {
-		rangeStart := r.Start
-		if r.IsPassthrough() || rangeStart.Before(start) {
-			rangeStart = start
+		if c, ok := clipHintRange(r, start, end); ok {
+			clipped = append(clipped, c)
 		}
-		rangeEnd := r.End
-		if rangeEnd.After(end) {
-			rangeEnd = end
-		}
-		if !rangeStart.Before(rangeEnd) {
-			continue
-		}
-		clipped = append(clipped, logproto.HintTimeRange{Start: rangeStart, End: rangeEnd, DocumentShard: r.DocumentShard, DocumentShardBits: uint32(r.DocumentShardBits)})
 	}
 	sort.Slice(clipped, func(i, j int) bool {
 		if ki, kj := documentShardKey(clipped[i]), documentShardKey(clipped[j]); ki != kj {
@@ -1533,21 +1649,41 @@ func clipHintRangesForInterval(ranges []hintprovider.HintTimeRange, start, end t
 	return merged
 }
 
+// clipHintRange clips r to the half-open interval [start, end). A pre-min-date
+// sentinel becomes the part of the interval before its end. ok is false when
+// nothing is left.
+func clipHintRange(r hintprovider.HintTimeRange, start, end time.Time) (logproto.HintTimeRange, bool) {
+	rangeStart := r.Start
+	if r.IsPassthrough() || rangeStart.Before(start) {
+		rangeStart = start
+	}
+	rangeEnd := r.End
+	if rangeEnd.After(end) {
+		rangeEnd = end
+	}
+	if !rangeStart.Before(rangeEnd) {
+		return logproto.HintTimeRange{}, false
+	}
+	return logproto.HintTimeRange{Start: rangeStart, End: rangeEnd, DocumentShard: r.DocumentShard, DocumentShardBits: uint32(r.DocumentShardBits)}, true
+}
+
 // documentShardKey orders and groups ranges by document shard like
 // hintprovider.NormalizeRanges.
 func documentShardKey(r logproto.HintTimeRange) uint64 {
 	return uint64(r.DocumentShardBits)<<32 | uint64(r.DocumentShard)
 }
 
-// passthroughCoversInterval reports that every overlapping hint is a
-// pre-min-date sentinel and together they cover the whole interval.
-func passthroughCoversInterval(ranges []hintprovider.HintTimeRange, hints []logproto.HintTimeRange, start, end time.Time) bool {
+// passthroughCoversInterval reports that every hint in spans is a pre-min-date
+// sentinel and together they cover the whole interval.
+func passthroughCoversInterval(ranges []hintprovider.HintTimeRange, spans []hintSpan, hints []logproto.HintTimeRange, start, end time.Time) bool {
 	if len(hints) != 1 || !end.After(start) {
 		return false
 	}
-	for _, r := range ranges {
-		if !r.IsPassthrough() {
-			return false
+	for _, s := range spans {
+		for _, r := range ranges[s.lo:s.hi] {
+			if !r.IsPassthrough() {
+				return false
+			}
 		}
 	}
 	return !hints[0].Start.After(start) && !hints[0].End.Before(end)
@@ -1582,26 +1718,6 @@ func rangesOverlap(ranges []hintprovider.HintTimeRange, start, end time.Time) bo
 	return idx < len(ranges) && !ranges[idx].Start.After(end)
 }
 
-// rangesOverlapping returns the hint ranges that
-//   - can hold a stream in one of queryShards, or any stream when the request
-//     is not sharded, and
-//   - overlap the queried [start, end].
-//
-// ranges must be normalized: grouped by document shard, each group sorted by
-// Start.
-func rangesOverlapping(ranges []hintprovider.HintTimeRange, queryShards logql.Shards, start, end time.Time) []hintprovider.HintTimeRange {
-	var overlapping []hintprovider.HintTimeRange
-	for len(ranges) > 0 {
-		group, rest := nextDocumentShardGroup(ranges)
-		ranges = rest
-		if !overlapsQueryShards(group[0], queryShards) {
-			continue
-		}
-		overlapping = appendOverlapping(overlapping, group, start, end)
-	}
-	return overlapping
-}
-
 // nextDocumentShardGroup splits off the leading ranges in ranges[0]'s document
 // shard. ranges must be grouped by document shard.
 func nextDocumentShardGroup(ranges []hintprovider.HintTimeRange) (group, rest []hintprovider.HintTimeRange) {
@@ -1609,19 +1725,6 @@ func nextDocumentShardGroup(ranges []hintprovider.HintTimeRange) (group, rest []
 		return ranges[i].DocumentShard != ranges[0].DocumentShard || ranges[i].DocumentShardBits != ranges[0].DocumentShardBits
 	})
 	return ranges[:n], ranges[n:]
-}
-
-// appendOverlapping appends the ranges in group that overlap [start, end].
-// group must be sorted by Start with no overlaps, so End is sorted too.
-func appendOverlapping(dst, group []hintprovider.HintTimeRange, start, end time.Time) []hintprovider.HintTimeRange {
-	first := sort.Search(len(group), func(i int) bool { return !group[i].End.Before(start) })
-	for _, r := range group[first:] {
-		if r.Start.After(end) {
-			break
-		}
-		dst = append(dst, r)
-	}
-	return dst
 }
 
 // overlapsQueryShards reports whether r's document shard can hold a stream in

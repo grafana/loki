@@ -1,6 +1,7 @@
 package parquet
 
 import (
+	"math"
 	"reflect"
 	"time"
 
@@ -270,10 +271,12 @@ func (t *timeType) EstimateDecodeSize(numValues int, src []byte, enc encoding.En
 }
 
 func (t *timeType) AssignValue(dst reflect.Value, src Value) error {
-	// Handle time.Duration specially to convert from the stored time unit to nanoseconds
+	// Handle time.Duration specially to convert from the stored time unit to nanoseconds.
 	if dst.Type() == reflect.TypeFor[time.Duration]() {
-		v := src.int64()
-		nanos := v * int64(timeUnitDuration(t.Unit))
+		nanos, ok := scaleInt64(src.int64(), int64(timeUnitDuration(t.Unit)))
+		if !ok {
+			return invalidUnitConversion(src, "TIME", "DURATION")
+		}
 		dst.SetInt(nanos)
 		return nil
 	}
@@ -286,13 +289,40 @@ func (t *timeType) ConvertValue(val Value, typ Type) (Value, error) {
 		tz := t.tz()
 		if isMicros(t.Unit) {
 			return convertStringToTimeMicros(val, tz)
+		} else if isNanos(t.Unit) {
+			return convertStringToTimeNanos(val, tz)
 		} else {
 			return convertStringToTimeMillis(val, tz)
 		}
+	case *timeType:
+		if val.isNull() || reflect.TypeOf(src.Unit.Value) == reflect.TypeOf(t.Unit.Value) {
+			return val, nil
+		}
+		if val.int64() == 0 {
+			if t.useInt32() {
+				return val.convertToInt32(0), nil
+			}
+			return val.convertToInt64(0), nil
+		}
+		if (src.Unit.Value == nil && isNanos(t.Unit)) || (t.Unit.Value == nil && isNanos(src.Unit)) {
+			return val, nil
+		}
+		// Millisecond TIME is an INT32. A scaled int64 that does not fit is an
+		// invalid conversion, reported as TIME rather than TIMESTAMP.
+		scaled, ok := convertTimestampUnit(val.int64(), timeUnitDuration(src.Unit), timeUnitDuration(t.Unit))
+		if !ok || (t.useInt32() && (scaled > math.MaxInt32 || scaled < math.MinInt32)) {
+			return val, invalidUnitConversion(val, "TIME", "TIME")
+		}
+		if t.useInt32() {
+			return val.convertToInt32(int32(scaled)), nil
+		}
+		return val.convertToInt64(scaled), nil
 	case *timestampType:
 		tz := t.tz()
 		if isMicros(t.Unit) {
 			return convertTimestampToTimeMicros(val, src.Unit, src.tz(), tz)
+		} else if isNanos(t.Unit) {
+			return convertTimestampToTimeNanos(val, src.Unit, src.tz(), tz)
 		} else {
 			return convertTimestampToTimeMillis(val, src.Unit, src.tz(), tz)
 		}
