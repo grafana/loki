@@ -70,13 +70,14 @@ The configuration files associated with these installation instructions run Loki
 
     ```bash
     cd "<local-path>"
-    wget https://raw.githubusercontent.com/grafana/loki/v3.6.0/cmd/loki/loki-local-config.yaml -O loki-config.yaml
+    export LOKI_VERSION="3.7.11"
+    wget https://raw.githubusercontent.com/grafana/loki/v$LOKI_VERSION/cmd/loki/loki-local-config.yaml -O loki-config.yaml
     ```
 
 1. Copy and paste the following command into your command line to start the Docker container using the configuration file you downloaded in the previous step. Note that you will need to replace the `<local-path>` in the commands with your local path. If necessary, update the Loki version numbers in the commands to match your version of Loki.
 
     ```bash
-    docker run --name loki -d -v <local-path>:/mnt/config -p 3100:3100 grafana/loki:3.6.0 -config.file=/mnt/config/loki-config.yaml
+    docker run --name loki -d -v <local-path>:/mnt/config -p 3100:3100 grafana/loki:$LOKI_VERSION -config.file=/mnt/config/loki-config.yaml
     ```
 
     {{< admonition type="note" >}}
@@ -113,9 +114,9 @@ The Docker Compose configuration runs the following components, each in its own 
 1. Copy and paste the following commands into your command line to download the `loki-config.yaml`, `alloy-local-config.yaml`, and `docker-compose.yaml` files.
 
     ```bash
-    wget https://raw.githubusercontent.com/grafana/loki/main/examples/getting-started/docker-compose.yaml -O docker-compose.yaml
-    wget https://raw.githubusercontent.com/grafana/loki/main/examples/getting-started/alloy-local-config.yaml -O alloy-local-config.yaml
-    wget https://raw.githubusercontent.com/grafana/loki/main/examples/getting-started/loki-config.yaml -O loki-config.yaml
+    wget https://raw.githubusercontent.com/grafana/loki/v$LOKI_VERSION/examples/getting-started/docker-compose.yaml -O docker-compose.yaml
+    wget https://raw.githubusercontent.com/grafana/loki/v$LOKI_VERSION/examples/getting-started/alloy-local-config.yaml -O alloy-local-config.yaml
+    wget https://raw.githubusercontent.com/grafana/loki/v$LOKI_VERSION/examples/getting-started/loki-config.yaml -O loki-config.yaml
     ```
 
 1. With `loki` as the current working directory, run the following `docker compose` command:
