@@ -6026,6 +6026,15 @@ label_results_cache:
 # than 0.
 # CLI flag: -querier.dataobj-min-split-interval
 [dataobj_min_split_interval: <duration> | default = 12h]
+
+# Experimental: Read the X-Dataobj-Plan header of metric range queries that
+# prefer data objects. The header sets the splits, shards and parallelism of the
+# query, for example splits=8,shards=16,parallelism=4. Shards must be a power of
+# two up to 256, and splits must not be shorter than the longest range vector of
+# the query. The query then skips the results cache, the query size limits and
+# the parallelism limits of the tenant.
+# CLI flag: -querier.dataobj-plan-override-enabled
+[dataobj_plan_override_enabled: <boolean> | default = false]
 ```
 
 ### query_scheduler
