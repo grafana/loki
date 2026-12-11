@@ -30,15 +30,15 @@ func NewCacheMetrics(reg prometheus.Registerer) *CacheMetrics {
 	m := &CacheMetrics{
 		hits: promauto.With(reg).NewCounterVec(prometheus.CounterOpts{
 			Name: "loki_dataobj_metadata_cache_hits_total",
-			Help: "Data-object metadata cache entries served from the cache.",
+			Help: "Lookups of the metadata cache of data objects that found an entry that the call accepted. Concurrent calls for one key share one lookup. A call that waits for the lookup of another in-flight call for the same key counts nothing.",
 		}, []string{"kind"}),
 		misses: promauto.With(reg).NewCounterVec(prometheus.CounterOpts{
 			Name: "loki_dataobj_metadata_cache_misses_total",
-			Help: "Data-object metadata cache lookups that found no entry, or an entry that the caller rejected, and then loaded one from object storage. A cache fetch error counts in the errors metric, not here.",
+			Help: "Lookups of the metadata cache of data objects that found no entry, or an entry that the call rejected. Each of these lookups starts a load from object storage. Concurrent calls for one key share one lookup and one load. A call that waits for the lookup of another in-flight call for the same key counts nothing. A cache fetch error counts in the errors metric, not here.",
 		}, []string{"kind"}),
 		errors: promauto.With(reg).NewCounterVec(prometheus.CounterOpts{
 			Name: "loki_dataobj_metadata_cache_errors_total",
-			Help: "Data-object metadata cache errors by operation (fetch, store).",
+			Help: "Errors of the metadata cache of data objects, by operation (fetch, store). A lookup that exceeds its time limit counts as a fetch error. Concurrent calls for one key share one lookup and one load, so an error counts once.",
 		}, []string{"kind", "operation"}),
 	}
 

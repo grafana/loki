@@ -470,10 +470,9 @@ func TestInitDataObjCache(t *testing.T) {
 
 		l := &Loki{}
 		l.Cfg.DataObj.Enabled = true
-		l.Cfg.DataObj.MetadataCache = cache.Config{
-			Prefix:        "dataobj.metadata-cache.",
-			EmbeddedCache: cache.EmbeddedCacheConfig{Enabled: true, MaxSizeMB: 1, TTL: time.Minute},
-		}
+		flagext.DefaultValues(&l.Cfg.DataObj.MetadataCache)
+		l.Cfg.DataObj.MetadataCache.Prefix = "dataobj.metadata-cache."
+		l.Cfg.DataObj.MetadataCache.EmbeddedCache = cache.EmbeddedCacheConfig{Enabled: true, MaxSizeMB: 1, TTL: time.Minute}
 		l.Cfg.DataObj.MetadataPrefetcher = prefetcher
 
 		svc, err := l.initDataObjCache()
