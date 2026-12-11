@@ -579,6 +579,13 @@ func (s *LokiStore) SelectLogs(ctx context.Context, req logql.SelectLogParams) (
 		return nil, err
 	}
 
+	var chunkFilterer chunk.Filterer
+	if s.chunkFilterer != nil {
+		chunkFilterer = s.chunkFilterer.ForRequest(ctx)
+	}
+	// Before the pipeline wrapper, which a request header can disable.
+	pipeline = chunk.SetupLineFilterPipeline(chunkFilterer, pipeline)
+
 	if s.pipelineWrapper != nil && httpreq.ExtractHeader(ctx, httpreq.LokiDisablePipelineWrappersHeader) != "true" {
 		userID, err := tenant.TenantID(ctx)
 		if err != nil {
@@ -586,11 +593,6 @@ func (s *LokiStore) SelectLogs(ctx context.Context, req logql.SelectLogParams) (
 		}
 
 		pipeline = s.pipelineWrapper.Wrap(ctx, pipeline, req.Plan.String(), userID)
-	}
-
-	var chunkFilterer chunk.Filterer
-	if s.chunkFilterer != nil {
-		chunkFilterer = s.chunkFilterer.ForRequest(ctx)
 	}
 
 	return newLogBatchIterator(ctx, s.schemaCfg, s.chunkMetrics, lazyChunks, s.cfg.MaxChunkBatchSize, matchers, pipeline, req.Direction, req.Start, req.End, chunkFilterer, hintRanges)
@@ -636,6 +638,13 @@ func (s *LokiStore) SelectSamples(ctx context.Context, req logql.SelectSamplePar
 		return nil, err
 	}
 
+	var chunkFilterer chunk.Filterer
+	if s.chunkFilterer != nil {
+		chunkFilterer = s.chunkFilterer.ForRequest(ctx)
+	}
+	// Before the extractor wrapper, which a request header can disable.
+	extractor = chunk.SetupLineFilterExtractor(chunkFilterer, extractor)
+
 	if s.extractorWrapper != nil &&
 		httpreq.ExtractHeader(ctx, httpreq.LokiDisablePipelineWrappersHeader) != "true" {
 		userID, err := tenant.TenantID(ctx)
@@ -644,11 +653,6 @@ func (s *LokiStore) SelectSamples(ctx context.Context, req logql.SelectSamplePar
 		}
 
 		extractor = s.extractorWrapper.Wrap(ctx, extractor, req.Plan.String(), userID)
-	}
-
-	var chunkFilterer chunk.Filterer
-	if s.chunkFilterer != nil {
-		chunkFilterer = s.chunkFilterer.ForRequest(ctx)
 	}
 
 	switch req.Order {

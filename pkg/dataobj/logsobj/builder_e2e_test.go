@@ -28,11 +28,6 @@ import (
 // - intermediate log sections are individually ordered.
 // - sort merge of the intermediate log sections and object-wide ordering.
 // - stream ID mapping to ensure they are consistent with the sort key order.
-//
-// TODO(ashwanth): SortSchemaASC does not support AppendUnordered because
-// stripe merging cannot use schema-based ordering. Once that is fixed, this
-// test should be updated to also run with AppendUnordered for
-// schema sort cases.
 func TestBuilder_EndToEnd(t *testing.T) {
 	const tenant = "t1"
 	apps := []string{"zoo", "alpha", "middle"}
@@ -40,14 +35,11 @@ func TestBuilder_EndToEnd(t *testing.T) {
 	schemaLabels := []string{"label:app"}
 
 	// Local config: bigger sections so each holds many records with real
-	// internal disorder. AppendOrdered is used because SortSchemaASC does
-	// not yet support stripe merging (AppendUnordered).
+	// internal disorder.
 	baseCfg := BuilderBaseConfig{
-		TargetPageSize:          2048,
-		TargetObjectSize:        1 << 20,
-		TargetSectionSize:       64 << 10, // 64 KiB
-		BufferSize:              16 << 10, // 16 KiB
-		SectionStripeMergeLimit: 2,
+		TargetPageSize:    2048,
+		TargetObjectSize:  1 << 20,
+		TargetSectionSize: 64 << 10, // 64 KiB
 	}
 
 	overrides := tenantOverrides{tenant: schemaLabels}
