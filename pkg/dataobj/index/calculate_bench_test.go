@@ -66,10 +66,8 @@ func BenchmarkCalculator_Calculate(b *testing.B) {
 const benchTenant = "bench-tenant"
 
 var benchCalculatorConfig = logsobj.BuilderBaseConfig{
-	TargetPageSize:          128 * 1024,
-	TargetObjectSize:        1 << 28, // 256 MiB, large enough for the whole object
-	BufferSize:              2 << 20,
-	SectionStripeMergeLimit: 2,
+	TargetPageSize:   128 * 1024,
+	TargetObjectSize: 1 << 28, // 256 MiB, large enough for the whole object
 	// TargetSectionSize is 1 byte, so the index has many small sections. Each
 	// AppendStat call in the sequential flush phase of Calculate cuts a stats
 	// section, and Calculator.Flush writes one postings section per entry. The
@@ -94,11 +92,9 @@ func buildSyntheticDataobj(tb testing.TB, logsSectionSize flagext.Bytes, streamC
 	tb.Helper()
 
 	builder, err := logsobj.NewBuilder(benchTenant, logsobj.BuilderBaseConfig{
-		TargetPageSize:          128 * 1024,
-		TargetObjectSize:        1 << 30, // 1 GiB ceiling
-		TargetSectionSize:       logsSectionSize,
-		BufferSize:              4 << 20,
-		SectionStripeMergeLimit: 2,
+		TargetPageSize:    128 * 1024,
+		TargetObjectSize:  1 << 30, // 1 GiB ceiling
+		TargetSectionSize: logsSectionSize,
 	}, scratch.NewMemory(), logsobj.NewBuilderMetrics(), log.NewNopLogger(), logsobj.NoTenantOverrides{})
 	require.NoError(tb, err)
 

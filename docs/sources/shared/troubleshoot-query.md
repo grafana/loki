@@ -252,7 +252,7 @@ These errors occur when queries exceed configured resource limits. They return H
 
 **Error message:**
 
-`maximum number of series (<limit>) reached for a single query; consider reducing query cardinality by adding more specific stream selectors, reducing the time range, or aggregating results with functions like sum(), count() or topk()`
+`maximum number of series (<limit>) reached for a single query; consider reducing query cardinality by adding more specific stream selectors, reducing the time range, or aggregating results with functions like sum() or count(), grouping by only the labels you need, for example 'sum by (<labels>) (<query>)'`
 
 {{< admonition type="note" >}}
 This limit has two different enforcement behaviors depending on where it is hit. The Query Frontend enforces it up front and fails the query with the error above. In some execution paths, the querier instead returns the partial results computed so far along with a warning: `maximum number of series (<limit>) reached for a single query; returning partial results`. If you see results accompanied by this warning instead of a hard failure, the query succeeded but may be incomplete.
@@ -298,6 +298,66 @@ The query matches more unique label combinations (series) than the configured li
 **Properties:**
 
 - Enforced by: Query Frontend
+- Retryable: No (query must be modified)
+- HTTP status: 400 Bad Request
+- Configurable per tenant: Yes
+
+### Error: Maximum intermediate series reached
+
+**Error message:**
+
+`maximum number of intermediate series (<limit>) reached for a single query; consider reducing query cardinality by adding more specific stream selectors, reducing the time range, or extracting only the labels you need`
+
+{{< admonition type="note" >}}
+This limit is experimental and disabled by default. It counts the intermediate series that a metric query holds while it evaluates, which can be far more than the series the query returns. For example, `count(rate({job="nginx"} | json [5m]))` returns one series, but `| json` extracts every field as a label, so it holds one intermediate series for every distinct combination of field values in the matched logs. A `sum` over `rate`, `count_over_time`, `bytes_rate`, `bytes_over_time` or `sum_over_time` is the exception: it groups the series as it reads the logs, so it holds only the groups it returns. Unlike `max_query_series`, this limit always fails the query, including requests from Logs Drilldown, and never returns partial results.
+{{< /admonition >}}
+
+**Cause:**
+
+While evaluating a metric query, Loki holds every series it aggregates, even when the aggregation reduces the result to a few series. The exception is a `sum` over `rate`, `count_over_time`, `bytes_rate`, `bytes_over_time` or `sum_over_time`, which groups the series as it reads the logs. The query held more of these intermediate series at once than the configured limit allows. This protects the querier against queries that would consume excessive memory before any aggregation reduces them.
+
+**Default configuration:**
+
+- `max_query_intermediate_series`: 0 (disabled)
+
+When you set a value below `max_query_series`, Loki applies `max_query_series` instead. When tenants have different values, the smallest positive value applies to the query.
+
+**Resolution:**
+
+* **Use `sum by (<labels>)`** over `rate`, `count_over_time`, `bytes_rate`, `bytes_over_time` or `sum_over_time` where the result is what you need. It holds one series per group, however many labels the logs have:
+
+   ```logql
+   sum by (status) (rate({job="ingress-nginx"} | json [5m]))
+   ```
+
+   Other aggregations, such as `count`, `avg` and `max`, hold every series first.
+
+* **Extract only the labels you need.** A bare `| json` or `| logfmt` turns every field into a label, and each distinct combination of values is a separate intermediate series:
+
+   ```logql
+   # Every JSON field becomes a label
+   count by (status) (rate({job="ingress-nginx"} | json [5m]))
+
+   # Only status becomes a label
+   count by (status) (rate({job="ingress-nginx"} | json status [5m]))
+   ```
+
+* **Add more specific stream selectors** so the query matches fewer streams.
+
+* **Reduce the time range** of the query.
+
+* **Drop or keep labels** you do not need before the range aggregation, for example `| keep status`, so fewer distinct intermediate series exist.
+
+* **Increase the limit** if resources allow:
+
+   ```yaml
+   limits_config:
+     max_query_intermediate_series: 100000
+   ```
+
+**Properties:**
+
+- Enforced by: Querier
 - Retryable: No (query must be modified)
 - HTTP status: 400 Bad Request
 - Configurable per tenant: Yes

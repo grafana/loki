@@ -1231,12 +1231,10 @@ func newTestExecutorContext(t testing.TB, bucket objstore.Bucket) *Context {
 	t.Helper()
 
 	testBuilderCfg := logsobj.BuilderBaseConfig{
-		TargetPageSize:          2048,
-		MaxPageRows:             10000,
-		TargetObjectSize:        1 << 22, // 4 MiB
-		TargetSectionSize:       1 << 21, // 2 MiB
-		BufferSize:              2048 * 8,
-		SectionStripeMergeLimit: 2,
+		TargetPageSize:    2048,
+		MaxPageRows:       10000,
+		TargetObjectSize:  1 << 22, // 4 MiB
+		TargetSectionSize: 1 << 21, // 2 MiB
 	}
 
 	return &Context{

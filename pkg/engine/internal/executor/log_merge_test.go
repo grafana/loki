@@ -1828,7 +1828,7 @@ func TestDoLogObjectMerge_StreamsLayout(t *testing.T) {
 		streamBuilder.SetTenant(tenant)
 		id := streamBuilder.Record(labels.FromStrings("app", "a"), base, 4)
 		logBuilder := logs.NewBuilder(nil, logs.BuilderOptions{
-			PageSizeHint: 2048, BufferSize: 2048, StripeMergeLimit: 2, SortOrder: logs.SortStreamASC,
+			PageSizeHint: 2048, SortOrder: logs.SortStreamASC,
 		})
 		logBuilder.SetTenant(tenant)
 		logBuilder.Append(logs.Record{StreamID: id, Timestamp: base, Line: []byte("line")})
@@ -2061,8 +2061,6 @@ func testLogsBuilderConfig(targetPageSize, targetSectionSize flagext.Bytes) logs
 		MaxPageRows:               10000,
 		TargetObjectSize:          1 << 22, // 4 MiB
 		TargetSectionSize:         targetSectionSize,
-		BufferSize:                2048 * 8,
-		SectionStripeMergeLimit:   2,
 		EstimatedCompressionRatio: 8,
 	}
 }
