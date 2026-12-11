@@ -1,7 +1,7 @@
 ---
 title: Install the monolithic Helm chart
 menuTitle: Install monolithic Loki
-description: Installing Loki in monolithic, single binary mode using the Helm chart.
+description: Installing Loki in monolithic, single-binary mode using the Helm chart.
 aliases:
  - ../../../installation/helm/monolithic
  - ../../../installation/helm/install-monolithic/
@@ -246,7 +246,7 @@ If this is the first time you have deployed the Loki Helm chart since the move t
 We recommend configuring Loki with an object storage provider for production deployments. The following examples show how to configure Loki with different object storage providers:
 
 {{< admonition type="note" >}}
-As of chart 18.3.0, `singleBinary.persistence.enableStatefulSetAutoDeletePVC` defaults to `false` (it defaulted to `true` before). This means the persistent volume claims (PVCs) for the single binary StatefulSet are retained, not automatically deleted, when the StatefulSet is deleted or scaled down. Set `singleBinary.persistence.enableStatefulSetAutoDeletePVC: true` in your values file to restore the old auto-delete behavior.
+As of chart 18.3.0, `singleBinary.persistence.enableStatefulSetAutoDeletePVC` defaults to `false` (it defaulted to `true` before). This means the persistent volume claims (PVCs) for the single-binary StatefulSet are retained, not automatically deleted, when the StatefulSet is deleted or scaled down. Set `singleBinary.persistence.enableStatefulSetAutoDeletePVC: true` in your values file to restore the old auto-delete behavior.
 {{< /admonition >}}
 
 {{< admonition type="caution" >}}

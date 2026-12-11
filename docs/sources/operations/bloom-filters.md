@@ -34,7 +34,7 @@ To learn how to write queries to use bloom filters, refer to [Query acceleration
 ## Enable bloom filters
 
 {{< admonition type="warning" >}}
-Building and querying bloom filters are by design not supported in single binary deployment, it can only be used with distributed microservice mode.
+Building and querying bloom filters are by design not supported in single-binary deployment, it can only be used with distributed microservice mode.
 The reason is that bloom filters also come with a relatively high cost for both building and querying the bloom filters that only pays off at large scale deployments.
 {{< /admonition >}}
 

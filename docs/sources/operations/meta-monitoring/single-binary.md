@@ -1,11 +1,11 @@
 ---
-title: Single binary meta-monitoring
-menuTitle: Single Binary Meta Monitoring
+title: Single-binary meta-monitoring
+menuTitle: Single-Binary Meta-Monitoring
 description: Describes how to deploy Meta Monitoring for single binary
 weight: 400
 ---
 
-# Single binary meta-monitoring
+# Single-binary meta-monitoring
 
 Meta monitoring for [monolithic mode](https://grafana.com/docs/loki/<LOKI_VERSION>/get-started/deployment-modes/#monolithic-mode) deployments involves some additional configuration. This approach does not use the Kubernetes Monitoring Helm chart.
 

@@ -13,7 +13,7 @@ keywords:
 
 # Configure storage
 
-The [scalable](https://grafana.com/docs/loki/<LOKI_VERSION>/setup/install/helm/install-scalable/) installation requires a managed object store such as AWS S3 or Google Cloud Storage, or a self-hosted S3-compatible store. The [single binary](https://grafana.com/docs/loki/<LOKI_VERSION>/setup/install/helm/install-monolithic/) installation can use the filesystem for storage, but we recommend configuring object storage via a cloud provider or a self-hosted S3-compatible store for production deployments.
+The [scalable](https://grafana.com/docs/loki/<LOKI_VERSION>/setup/install/helm/install-scalable/) installation requires a managed object store such as AWS S3 or Google Cloud Storage, or a self-hosted S3-compatible store. The [single-binary](https://grafana.com/docs/loki/<LOKI_VERSION>/setup/install/helm/install-monolithic/) installation can use the filesystem for storage, but we recommend configuring object storage via a cloud provider or a self-hosted S3-compatible store for production deployments.
 
 This guide assumes Loki will be installed in one of the modes above and that a `values.yaml` has been created.
 
