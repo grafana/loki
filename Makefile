@@ -22,7 +22,7 @@ TTY_TEST           := $(if $(filter true,$(NONINTERACTIVE)),false,[ -t 0 ])
 CI                 ?= false
 
 # Ensure you run `make update-go-version` after changing this
-GO_VERSION         := 1.27.4
+GO_VERSION         := 1.27.5
 
 IMAGE_TAG          ?= $(shell ./tools/image-tag)
 GIT_REVISION       := $(shell git rev-parse --short HEAD)
@@ -195,6 +195,8 @@ goversion:
 
 update-go-version: goversion release-workflows
 	@tools/go-version-bump.sh $(GO_VERSION)
+	@go mod tidy 
+	@go mod vendor
 
 all: logcli loki loki-canary ## build all executables (loki, logcli, loki-canary)
 
