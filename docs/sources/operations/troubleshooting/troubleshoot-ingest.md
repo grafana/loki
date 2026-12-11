@@ -1283,7 +1283,7 @@ Follow this workflow when investigating ingestion issues:
 
    For details, refer to [Overrides exporter](https://grafana.com/docs/loki/<LOKI_VERSION>/operations/overrides-exporter/).
 
-  Alternatively, you can check tenant limits using the `/config/tenant/v1/limits` API. This endpoint requires the `tenant_limits_allow_publish` setting to be enabled explicitly.
+   Alternatively, you can check tenant limits using the [`/config/tenant/v1/limits`](https://grafana.com/docs/loki/<LOKI_VERSION>/reference/loki-http-api/#show-tenant-limits) API. It only returns the limits listed in `tenant_limits_allow_publish`, and the default list doesn't include ingestion limits such as `ingestion_rate_mb`. Add the limits you want to check to that list.
 
 * **Review configuration** for affected tenant or global limits.
 

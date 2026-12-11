@@ -72,6 +72,7 @@ These HTTP endpoints are exposed by all components and return the status of the 
 - [`GET /metrics`](#prometheus-metrics)
 - [`GET /config`](#show-current-configuration)
 - [`GET /loki/api/v1/exposed-config`](#show-exposed-configuration)
+- [`GET /config/tenant/v1/limits`](#show-tenant-limits)
 - [`GET /services`](#list-running-services)
 - [`GET /loki/api/v1/status/buildinfo`](#show-build-information)
 
@@ -1316,6 +1317,65 @@ GET /loki/api/v1/exposed-config
 such as through a datasource proxy. Empty by default, meaning the endpoint returns `{}`.
 
 In microservices mode, the `/loki/api/v1/exposed-config` endpoint is exposed by all components.
+
+## Show tenant limits
+
+```bash
+GET /config/tenant/v1/limits
+```
+
+`/config/tenant/v1/limits` returns the limits that apply to a tenant, as YAML. If the tenant has
+overrides in the runtime configuration file, the response shows them. Otherwise it shows the
+default limits.
+
+Set the `X-Scope-OrgID` header to choose the tenant. When `auth_enabled` is `false`, the header is
+ignored and the response is for the tenant set by `-auth.no-auth-tenant`.
+
+The response doesn't include every limit. It only includes the limits listed in
+`tenant_limits_allow_publish`. By default, that list covers the query limits, retention, log level
+and service name detection, volume, pattern persistence, and OTLP settings. For the full default
+list, refer to `tenant_limits_allow_publish` in the
+[configuration reference](https://grafana.com/docs/loki/<LOKI_VERSION>/configure/#supported-contents-and-default-values-of-lokiyaml).
+
+To return other limits, set `tenant_limits_allow_publish` to the limits you want, using their YAML
+names. Setting it replaces the default list. Names that don't match a limit are ignored.
+
+For example, with this configuration:
+
+```yaml
+tenant_limits_allow_publish:
+  - ingestion_rate_mb
+  - max_query_series
+```
+
+and this runtime configuration file:
+
+```yaml
+overrides:
+  foo:
+    ingestion_rate_mb: 120
+    max_query_series: 1000
+```
+
+the request for tenant `foo`:
+
+```bash
+curl -s -H 'X-Scope-OrgID: foo' http://localhost:3100/config/tenant/v1/limits
+```
+
+returns:
+
+```yaml
+ingestion_rate_mb: 120
+max_query_series: 1000
+```
+
+To return every limit, set `tenant_limits_allow_publish` to an empty list. Only do this if the
+endpoint can't be reached by anyone who shouldn't see all of a tenant's limits.
+
+```yaml
+tenant_limits_allow_publish: []
+```
 
 ## List running services
 
