@@ -173,7 +173,7 @@ type Builder struct {
 	sortLogsMetrics    *logs.Metrics
 	sortStreamsMetrics *streams.Metrics
 
-	currentSizeEstimate int
+	objEstimatedCompressedSize int
 
 	builder *dataobj.Builder // Inner builder for accumulating sections.
 
@@ -270,12 +270,14 @@ func (b *Builder) GetEarliestRecordTime() time.Time {
 	return b.earliestRecordTime
 }
 
-func (b *Builder) GetEstimatedSize() int {
-	return b.currentSizeEstimate
+// GetEstimatedCompressedSize returns the estimated compressed size of the
+// object that the builder builds, as of the last append.
+func (b *Builder) GetEstimatedCompressedSize() int {
+	return b.objEstimatedCompressedSize
 }
 
 func (b *Builder) IsFull() bool {
-	return b.currentSizeEstimate > int(b.cfg.TargetObjectSize)
+	return b.objEstimatedCompressedSize > int(b.cfg.TargetObjectSize)
 }
 
 // Append buffers a stream to be written to a data object.
@@ -395,7 +397,7 @@ func (b *Builder) markAppended(recordTime time.Time) {
 	if b.earliestRecordTime.IsZero() || recordTime.Before(b.earliestRecordTime) {
 		b.earliestRecordTime = recordTime
 	}
-	b.currentSizeEstimate = b.estimatedSize()
+	b.objEstimatedCompressedSize = b.estimatedCompressedSize()
 	b.state = builderStateDirty
 }
 
@@ -424,10 +426,13 @@ func convertMetadata(md push.LabelsAdapter) labels.Labels {
 	return l.Labels()
 }
 
-func (b *Builder) estimatedSize() int {
+// estimatedCompressedSize adds the estimated compressed size of the sections
+// that the builder holds to the encoded size of the sections that it already
+// cut.
+func (b *Builder) estimatedCompressedSize() int {
 	size := b.builder.Bytes()
 	if b.streams != nil {
-		size += b.streams.EstimatedSize() + b.logs.EstimatedSize()
+		size += b.streams.EstimatedCompressedSize() + b.logs.EstimatedCompressedSize()
 	}
 	return size
 }
@@ -610,7 +615,7 @@ func (b *Builder) Reset() {
 	b.lastTarget = nil
 
 	b.earliestRecordTime = time.Time{}
-	b.currentSizeEstimate = 0
+	b.objEstimatedCompressedSize = 0
 	b.state = builderStateEmpty
 }
 
