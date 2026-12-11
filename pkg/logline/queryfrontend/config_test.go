@@ -3,6 +3,7 @@ package queryfrontend
 import (
 	"flag"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 )
@@ -78,5 +79,71 @@ func TestDeprecatedShardPlanningFlagsStillParse(t *testing.T) {
 	t.Run("bare boolean flag", func(t *testing.T) {
 		fs := register()
 		require.NoError(t, fs.Parse([]string{"-logline-query.shard-planning.enabled"}))
+	})
+}
+
+func TestIngesterCutoffDefaults(t *testing.T) {
+	var cfg Config
+	fs := flag.NewFlagSet("test", flag.ContinueOnError)
+	cfg.RegisterFlagsWithPrefix("logline-query", fs)
+	require.NoError(t, fs.Parse(nil))
+	require.NoError(t, cfg.Validate())
+
+	h := cfg.IngesterCutoff
+	require.Equal(t, IngesterCutoffModeOff, h.Mode)
+	require.Equal(t, defaultIngesterCutoffPollInterval, h.PollInterval)
+	require.Equal(t, defaultPartitionSnapshotMaxAge, h.MaxAge)
+	require.Equal(t, 0, h.MaxIndexesPerShard)
+}
+
+func TestIngesterCutoffFlags(t *testing.T) {
+	var cfg Config
+	fs := flag.NewFlagSet("test", flag.ContinueOnError)
+	cfg.RegisterFlagsWithPrefix("logline-query", fs)
+	require.NoError(t, fs.Parse([]string{
+		"-logline-query.ingester-cutoff.mode=dry_run",
+		"-logline-query.ingester-cutoff.poll-interval=10s",
+		"-logline-query.ingester-cutoff.max-age=30s",
+		"-logline-query.ingester-cutoff.max-indexes-per-shard=40",
+	}))
+	require.NoError(t, cfg.Validate())
+
+	h := cfg.IngesterCutoff
+	require.Equal(t, IngesterCutoffModeDryRun, h.Mode)
+	require.Equal(t, 10*time.Second, h.PollInterval)
+	require.Equal(t, 30*time.Second, h.MaxAge)
+	require.Equal(t, 40, h.MaxIndexesPerShard)
+}
+
+func TestIngesterCutoffRejectsBadValues(t *testing.T) {
+	for _, arg := range []string{
+		"-logline-query.ingester-cutoff.mode=shadow",
+		"-logline-query.ingester-cutoff.poll-interval=-1s",
+		"-logline-query.ingester-cutoff.max-age=-1s",
+		"-logline-query.ingester-cutoff.max-indexes-per-shard=-1",
+	} {
+		t.Run(arg, func(t *testing.T) {
+			var cfg Config
+			fs := flag.NewFlagSet("test", flag.ContinueOnError)
+			cfg.RegisterFlagsWithPrefix("logline-query", fs)
+			require.NoError(t, fs.Parse([]string{arg}))
+			require.Error(t, cfg.Validate())
+		})
+	}
+}
+
+func TestIngesterCutoffModes(t *testing.T) {
+	for _, mode := range []string{IngesterCutoffModeOff, IngesterCutoffModeDryRun, IngesterCutoffModeLive} {
+		t.Run(mode, func(t *testing.T) {
+			cfg := IngesterCutoffConfig{Mode: mode}
+			require.NoError(t, cfg.Validate())
+			require.Equal(t, mode, cfg.Mode)
+		})
+	}
+
+	t.Run("empty defaults to off", func(t *testing.T) {
+		var cfg IngesterCutoffConfig
+		require.NoError(t, cfg.Validate())
+		require.Equal(t, IngesterCutoffModeOff, cfg.Mode)
 	})
 }

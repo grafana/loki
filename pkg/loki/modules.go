@@ -2612,6 +2612,8 @@ func (t *Loki) initLoglineQueryFrontendTripperware() (services.Service, error) {
 			ObjectStore:          t.Cfg.StorageConfig.ObjectStore,
 			ResultsCache:         t.Cfg.QueryRange.ResultsCacheConfig.CacheConfig,
 			QueryIngestersWithin: t.Cfg.Querier.QueryIngestersWithin,
+			BuilderConsumerGroup: t.Cfg.Logline.Builder.Kafka.ConsumerGroupName,
+			Kafka:                t.Cfg.KafkaConfig,
 		},
 		// Per-tenant mode and minimum query bytes are limits_config settings,
 		// so tenants override them in the runtime config like any limit.

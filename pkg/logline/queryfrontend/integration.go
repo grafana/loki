@@ -11,6 +11,7 @@ import (
 	"github.com/grafana/dskit/services"
 	"github.com/prometheus/client_golang/prometheus"
 
+	"github.com/grafana/loki/v3/pkg/kafka"
 	logline_query_limits "github.com/grafana/loki/v3/pkg/logline/queryfrontend/limits"
 	"github.com/grafana/loki/v3/pkg/logql/model/stats"
 	"github.com/grafana/loki/v3/pkg/querier/queryrange/queryrangebase"
@@ -63,6 +64,13 @@ type Deps struct {
 	ResultsCache cache.Config
 	// QueryIngestersWithin is querier.query_ingesters_within.
 	QueryIngestersWithin time.Duration
+	// BuilderConsumerGroup is the consumer group the logline builders commit
+	// to (logline.builder.kafka.consumer_group_name). The ingester cutoff
+	// reads its committed offsets.
+	BuilderConsumerGroup string
+	// Kafka is the root kafka_config. The ingester cutoff reads the builder
+	// group's committed offsets from it when its mode is not off.
+	Kafka kafka.Config
 }
 
 type identityMiddleware struct{}
@@ -115,6 +123,15 @@ func WrapMiddleware(
 		return nil, nil, nil, fmt.Errorf("create logline index store: %w", err)
 	}
 
+	// Off reads no Kafka, so there is no poller.
+	var poller *progressPoller
+	if cfg.IngesterCutoff.Mode != IngesterCutoffModeOff {
+		poller, err = newProgressPoller(cfg.IngesterCutoff, deps.Kafka, deps.BuilderConsumerGroup, logger, reg)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+	}
+
 	wrapped, hintCache, err := WrapMiddlewareWithStore(
 		cfg,
 		deps,
@@ -125,6 +142,9 @@ func WrapMiddleware(
 		reg,
 	)
 	if err != nil {
+		if poller != nil {
+			poller.client.Close()
+		}
 		return nil, nil, nil, err
 	}
 
@@ -137,12 +157,15 @@ func WrapMiddleware(
 		})
 	}
 
-	storeSvc := store.NewPollingService(indexStore, "", func(_ error) error {
+	var svc services.Service = store.NewPollingService(indexStore, "", func(_ error) error {
 		cleanup()
 		return nil
 	})
+	if poller != nil {
+		svc = withProgressPoller(svc, poller)
+	}
 
-	return wrapped, storeSvc, cleanup, nil
+	return wrapped, svc, cleanup, nil
 }
 
 // WrapMiddlewareWithStore injects logline middlewares around an existing

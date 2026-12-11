@@ -18,6 +18,23 @@ const (
 	defaultMaxConjunctions         = 1
 	defaultHintTimeout             = 15 * time.Second
 	defaultMaxHintRangesPerRequest = 100_000
+
+	// defaultIngesterCutoffPollInterval is how often the query frontend reads the
+	// builder group's committed offsets.
+	defaultIngesterCutoffPollInterval = time.Minute
+	// defaultPartitionSnapshotMaxAge is how long a read may be used. Three polls, so a few
+	// missed ones leave the cutoff at query_ingesters_within.
+	defaultPartitionSnapshotMaxAge = 3 * time.Minute
+)
+
+// Values of IngesterCutoffConfig.Mode.
+const (
+	// IngesterCutoffModeOff leaves the cutoff at query_ingesters_within and reads no Kafka.
+	IngesterCutoffModeOff = "off"
+	// IngesterCutoffModeDryRun reads Kafka and records the cutoff it would have used.
+	IngesterCutoffModeDryRun = "dry_run"
+	// IngesterCutoffModeLive uses the computed cutoff for queries.
+	IngesterCutoffModeLive = "live"
 )
 
 // Config is logline's read path configuration.
@@ -69,6 +86,28 @@ type Config struct {
 	// before the splitter rounds the end up. Populated from
 	// query_range.align_queries_with_step at assembly time.
 	AlignQueriesWithStep bool `yaml:"-"`
+
+	// IngesterCutoff computes the cutoff for data only ingesters hold, in place
+	// of the fixed query_ingesters_within. See IngesterCutoffConfig.Mode.
+	IngesterCutoff IngesterCutoffConfig `yaml:"ingester_cutoff"`
+}
+
+// IngesterCutoffConfig is how far the logline index may be trusted past
+// the fixed query_ingesters_within cutoff, and how that decision is refreshed.
+type IngesterCutoffConfig struct {
+	// Mode is off, dry_run or live. Off never reads Kafka and the cutoff stays at
+	// query_ingesters_within. Dry_run polls Kafka and records the cutoff it
+	// would have used, but queries keep query_ingesters_within. Live uses the
+	// computed cutoff.
+	Mode string `yaml:"mode"`
+	// PollInterval is how often the builder group's offsets are read.
+	PollInterval time.Duration `yaml:"poll_interval"`
+	// MaxAge is how old a read may be before the cutoff stays at the fallback.
+	MaxAge time.Duration `yaml:"max_age"`
+	// MaxIndexesPerShard is the most active indexes one shard may overlap a
+	// read. Unsharded indexes are one shard. 0 leaves the cutoff at the
+	// last-indexed cutoff.
+	MaxIndexesPerShard int `yaml:"max_indexes_per_shard"`
 }
 
 // RegisterFlagsWithPrefix registers the section's flags under prefix.
@@ -91,6 +130,8 @@ func (c *Config) RegisterFlagsWithPrefix(prefix string, f *flag.FlagSet) {
 		"Max size in MB for embedded hint cache when no external backend is configured (default 100)")
 	f.IntVar(&c.MaxHintRangesPerRequest, prefix+".max-hint-ranges-per-request", defaultMaxHintRangesPerRequest,
 		"Maximum number of hint ranges attached to one split or shard sub-request. When a sub-request has more hint ranges than this limit, Loki merges the smallest gaps between each document shard's ranges until it fits. The merged ranges still cover every match. 0 disables the limit.")
+
+	c.IngesterCutoff.RegisterFlagsWithPrefix(prefix+".ingester-cutoff", f)
 
 	// Cancel-and-rerun no longer reads these. Keep them so existing
 	// deployments still start, and remove them in a follow-up.
@@ -144,6 +185,49 @@ func (c *Config) Validate() error {
 	}
 	if c.MaxHintRangesPerRequest < 0 {
 		return fmt.Errorf("max_hint_ranges_per_request must be >= 0")
+	}
+	if err := c.IngesterCutoff.Validate(); err != nil {
+		return fmt.Errorf("ingester_cutoff: %w", err)
+	}
+	return nil
+}
+
+// RegisterFlagsWithPrefix registers the ingester cutoff flags under prefix.
+func (c *IngesterCutoffConfig) RegisterFlagsWithPrefix(prefix string, f *flag.FlagSet) {
+	f.StringVar(&c.Mode, prefix+".mode", IngesterCutoffModeOff,
+		"How the logline ingester cutoff is computed. One of: off, dry_run, live. Off never reads Kafka and the cutoff stays at query_ingesters_within. Dry_run reads the builder's committed offsets and records the cutoff it would have used, but queries keep query_ingesters_within. Live uses the computed cutoff.")
+	f.DurationVar(&c.PollInterval, prefix+".poll-interval", defaultIngesterCutoffPollInterval,
+		"How often to read the builder consumer group's committed offsets.")
+	f.DurationVar(&c.MaxAge, prefix+".max-age", defaultPartitionSnapshotMaxAge,
+		"How old an offset read may be before the ingester cutoff stays at query_ingesters_within.")
+	f.IntVar(&c.MaxIndexesPerShard, prefix+".max-indexes-per-shard", 0,
+		"Most active indexes one shard may overlap a read. Unsharded indexes count as one shard. 0 leaves the cutoff at the last-indexed cutoff, which can be newer or older than query_ingesters_within.")
+}
+
+// Validate applies defaults and checks the ingester cutoff settings.
+func (c *IngesterCutoffConfig) Validate() error {
+	switch c.Mode {
+	case "":
+		c.Mode = IngesterCutoffModeOff
+	case IngesterCutoffModeOff, IngesterCutoffModeDryRun, IngesterCutoffModeLive:
+	default:
+		return fmt.Errorf("mode must be one of %s, %s or %s, got %q",
+			IngesterCutoffModeOff, IngesterCutoffModeDryRun, IngesterCutoffModeLive, c.Mode)
+	}
+	if c.PollInterval < 0 {
+		return fmt.Errorf("poll_interval must be >= 0, got %v", c.PollInterval)
+	}
+	if c.PollInterval == 0 {
+		c.PollInterval = defaultIngesterCutoffPollInterval
+	}
+	if c.MaxAge < 0 {
+		return fmt.Errorf("max_age must be >= 0, got %v", c.MaxAge)
+	}
+	if c.MaxAge == 0 {
+		c.MaxAge = defaultPartitionSnapshotMaxAge
+	}
+	if c.MaxIndexesPerShard < 0 {
+		return fmt.Errorf("max_indexes_per_shard must be >= 0, got %d", c.MaxIndexesPerShard)
 	}
 	return nil
 }
