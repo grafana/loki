@@ -3,6 +3,7 @@ package labelaccess
 import (
 	"context"
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -204,4 +205,151 @@ func TestLabel(t *testing.T) {
 
 	require.NoError(t, err)
 	require.Equal(t, []string{"baz1", "baz2", "baz3"}, res.Values)
+}
+
+func TestGetDetectedLabels(t *testing.T) {
+	ingesterConfig := defaultIngesterTestConfig(t)
+	// Filter streams in the ingester as in production, so the test covers what
+	// the chunk filterer does and doesn't catch.
+	ingesterConfig.ChunkFilterer = &RequestChunkFilterer{}
+	limits, err := validation.NewOverrides(defaultLimitsTestConfig(), nil)
+	require.NoError(t, err)
+
+	store := &mockStore{chunks: map[string][]chunk.Chunk{}}
+	i, err := ingester.New(ingesterConfig, ingester_client.Config{}, store, limits, runtime.DefaultTenantConfigs(), nil, writefailures.Cfg{}, constants.Loki, log.NewNopLogger(), nil, nil, nil)
+	require.NoError(t, err)
+	defer services.StopAndAwaitTerminated(context.Background(), i) //nolint:errcheck
+
+	wrapped := (&IngesterWrapper{}).Wrap(i)
+
+	req := logproto.PushRequest{
+		Streams: []logproto.Stream{
+			{Labels: `{env="dev", app="a", pod="p1"}`},
+			{Labels: `{env="dev", app="b", pod="p2"}`},
+			{Labels: `{env="prod", app="c", pod="p3", zone="z1"}`},
+		},
+	}
+	for s := range req.Streams {
+		for n := 0; n < 10; n++ {
+			req.Streams[s].Entries = append(req.Streams[s].Entries, logproto.Entry{
+				Timestamp: time.Unix(0, 0),
+				Line:      fmt.Sprintf("line %d", n),
+			})
+		}
+	}
+	_, err = i.Push(user.InjectOrgID(context.Background(), "tenant1"), &req)
+	require.NoError(t, err)
+
+	policy := func(ms ...*labels.Matcher) *types.LabelPolicy {
+		p := &types.LabelPolicy{}
+		for _, m := range ms {
+			lm, err := types.LabelMatcherFromPromLabel(m)
+			require.NoError(t, err)
+			p.Selector = append(p.Selector, lm)
+		}
+		return p
+	}
+	eq := func(name, value string) *labels.Matcher {
+		return labels.MustNewMatcher(labels.MatchEqual, name, value)
+	}
+
+	all := map[string][]string{
+		"env":  {"dev", "prod"},
+		"app":  {"a", "b", "c"},
+		"pod":  {"p1", "p2", "p3"},
+		"zone": {"z1"},
+	}
+
+	for _, tc := range []struct {
+		name     string
+		policies LabelPolicySet // nil means no LBAC header
+		query    string
+		expected map[string][]string
+	}{
+		{
+			name:     "positive policy",
+			policies: LabelPolicySet{"tenant1": {policy(eq("env", "dev"))}},
+			expected: map[string][]string{
+				"env": {"dev"},
+				"app": {"a", "b"},
+				"pod": {"p1", "p2"},
+			},
+		},
+		{
+			name: "two policies match any",
+			policies: LabelPolicySet{"tenant1": {
+				policy(eq("env", "dev"), eq("app", "a")),
+				policy(eq("env", "prod")),
+			}},
+			expected: map[string][]string{
+				"env":  {"dev", "prod"},
+				"app":  {"a", "c"},
+				"pod":  {"p1", "p3"},
+				"zone": {"z1"},
+			},
+		},
+		{
+			name:     "negative policy",
+			policies: LabelPolicySet{"tenant1": {policy(labels.MustNewMatcher(labels.MatchNotEqual, "env", "dev"))}},
+			expected: map[string][]string{
+				"env":  {"prod"},
+				"app":  {"c"},
+				"pod":  {"p3"},
+				"zone": {"z1"},
+			},
+		},
+		{
+			name:     "policy matching nothing",
+			policies: LabelPolicySet{"tenant1": {policy(eq("env", "nonexistent"))}},
+			expected: map[string][]string{},
+		},
+		{
+			name:     "policy and query",
+			policies: LabelPolicySet{"tenant1": {policy(eq("env", "dev"))}},
+			query:    `{app="b"}`,
+			expected: map[string][]string{
+				"env": {"dev"},
+				"app": {"b"},
+				"pod": {"p2"},
+			},
+		},
+		{
+			name:     "policy and query outside the policy",
+			policies: LabelPolicySet{"tenant1": {policy(eq("env", "dev"))}},
+			query:    `{app="c"}`,
+			expected: map[string][]string{},
+		},
+		{
+			name:     "no policy header",
+			expected: all,
+		},
+		{
+			name:     "policy for another org only",
+			policies: LabelPolicySet{"tenant2": {policy(eq("env", "dev"))}},
+			expected: all,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			if tc.policies != nil {
+				ctx = InjectLabelMatchersContext(ctx, tc.policies)
+			}
+			ctx = user.InjectOrgID(ctx, "tenant1")
+
+			res, err := wrapped.GetDetectedLabels(ctx, &logproto.DetectedLabelsRequest{
+				Start: time.Unix(0, 0),
+				End:   time.Unix(3600, 0),
+				Query: tc.query,
+			})
+			require.NoError(t, err)
+
+			actual := make(map[string][]string, len(res.Labels))
+			for name, values := range res.Labels {
+				v := slices.Clone(values.Values)
+				slices.Sort(v)
+				actual[name] = v
+			}
+			require.Equal(t, tc.expected, actual)
+		})
+	}
 }
