@@ -70,6 +70,12 @@ The following changes affect rolling back to Loki 3.x:
 
 ## Main / Unreleased
 
+### Loki mixin log panels select streams on `container`
+
+The log panels in the Loki / Operational, Loki / Retention, Loki / Deletion, and Loki / Bloom Build dashboards select streams on the mixin's `per_component_label` setting, which defaults to `container`, instead of `job` or `pod`. If your log pipeline doesn't add a `container` label to Loki's own logs, set `per_component_label` to the label it uses and regenerate the dashboards.
+
+On the Loki / Operational dashboard, overriding `jobMatchers` no longer changes the log panels. Override `logMatchers` instead.
+
 ### Experimental per-push stream packing
 
 The new `distributor.pack_streams` setting defaults to `false`. Enabling it changes rate-shard assignments and packs each push toward the byte value of `shard_streams.desired_rate`. See [automatic stream sharding](../../operations/automatic-stream-sharding/#limit-the-number-of-shards-used-by-each-push) for sizing and ordering considerations.
