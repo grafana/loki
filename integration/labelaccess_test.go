@@ -356,11 +356,8 @@ func TestLabelAccessPatternIngesterStreams(t *testing.T) {
 		}
 		return n
 	}
-	// envs returns the env labels of the series or streams a query returns.
-	envs := func(t *testing.T, c *client.Client, query string) []string {
-		t.Helper()
-		resp, err := c.RunRangeQuery(context.Background(), query, drilldownHeader)
-		require.NoError(t, err)
+	// envsOf returns the env labels of the series or streams of a query response.
+	envsOf := func(resp *client.Response) []string {
 		seen := map[string]struct{}{}
 		for _, m := range resp.Data.Matrix {
 			seen[m.Metric["env"]] = struct{}{}
@@ -417,20 +414,35 @@ func TestLabelAccessPatternIngesterStreams(t *testing.T) {
 			})
 		}
 
-		// The query frontend adds the policies as a filter on the lines' fields to queries on
-		// aggregated metrics, so Drilldown's queries return only the lines the policy allows.
-		for _, query := range []string{sumByEnv, `{__aggregated_metric__="svc"} | logfmt`} {
-			t.Run("drilldown "+query, func(t *testing.T) {
-				require.Equal(t, []string{"dev", "prod"}, envs(t, cliAll, query), "without a policy")
-				require.Equal(t, []string{"prod"}, envs(t, cliLBAC, query), "with a negative policy")
-			})
+		for _, method := range []struct {
+			name string
+			run  func(c *client.Client, query string, headers ...client.Header) (*client.Response, error)
+		}{
+			{"GET", func(c *client.Client, query string, headers ...client.Header) (*client.Response, error) {
+				return c.RunRangeQuery(context.Background(), query, headers...)
+			}},
+			{"POST", func(c *client.Client, query string, headers ...client.Header) (*client.Response, error) {
+				return c.RunRangeQueryPost(context.Background(), query, headers...)
+			}},
+		} {
+			for _, tc := range []struct {
+				name  string
+				query string
+			}{
+				{"log query", `{__aggregated_metric__="svc"} | logfmt`},
+				{"metric query", sumByEnv},
+			} {
+				t.Run(method.name+" "+tc.name, func(t *testing.T) {
+					envs := func(c *client.Client) []string {
+						resp, err := method.run(c, tc.query, drilldownHeader)
+						require.NoError(t, err)
+						return envsOf(resp)
+					}
+					require.Equal(t, []string{"dev", "prod"}, envs(cliAll), "without a policy")
+					require.Equal(t, []string{"prod"}, envs(cliLBAC), "with a negative policy")
+				})
+			}
 		}
-
-		// BUG: shouldn't be able to see environment that the policy doesn't allow.
-		// TODO - fix in a follow-up.
-		t.Run("aggregated metric lines the policy doesn't allow", func(t *testing.T) {
-			require.Equal(t, []string{"", "dev", "prod"}, envs(t, cliLBAC, "vector(0) or "+sumByEnv))
-		})
 	}
 
 	// Before the flush, so that the tail's history, which only reads from the store, is empty.

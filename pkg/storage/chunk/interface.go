@@ -69,5 +69,9 @@ type Filterer interface {
 	ShouldFilter(metric labels.Labels) bool
 	// ShouldFilterReadingLines is ShouldFilter for callers that read the stream's log lines.
 	ShouldFilterReadingLines(metric labels.Labels) bool
+	// LineFilterForStream returns nil when no line of the stream needs checking. Otherwise
+	// it returns a func that reports whether a line must be dropped. The func is used by one
+	// goroutine at a time.
+	LineFilterForStream(stream labels.Labels) func(line []byte) bool
 	RequiredLabelNames() []string
 }
