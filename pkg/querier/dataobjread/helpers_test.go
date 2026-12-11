@@ -67,6 +67,8 @@ func (f denyEverythingFilterer) ForRequest(context.Context) chunk.Filterer { ret
 
 func (f denyEverythingFilterer) ShouldFilter(labels.Labels) bool { return true }
 
+func (f denyEverythingFilterer) ShouldFilterReadingLines(labels.Labels) bool { return true }
+
 func (f denyEverythingFilterer) RequiredLabelNames() []string { return nil }
 
 // epoch anchors every test timestamp, so a query range reads as plain seconds and the metastore's
