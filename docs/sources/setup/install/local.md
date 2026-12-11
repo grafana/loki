@@ -27,16 +27,34 @@ Grafana Loki does not come with any included authentication layer. You must run 
    1. Using `dnf`
 
       ```bash
-      dnf update
-      dnf install loki
+      sudo dnf update
+      sudo dnf install loki
       ```
 
-   1. Using `apt-get`
+   1. Using `apt`
 
       ```bash
-      apt-get update
-      apt-get install loki
+      sudo apt update
+      sudo apt install loki
       ```
+
+Installing the package also installs and starts Loki as a systemd service:
+
+- The configuration file is at `/etc/loki/config.yml`.
+- The systemd unit file is at `/etc/systemd/system/loki.service`.
+- Loki runs as the `loki` user, and the service is automatically enabled and started during installation.
+
+To verify the service is running:
+
+```bash
+sudo systemctl status loki
+```
+
+To change the configuration, edit `/etc/loki/config.yml` and restart the service:
+
+```bash
+sudo systemctl restart loki
+```
 
 ## Install manually
 
@@ -54,7 +72,7 @@ Grafana Loki does not come with any included authentication layer. You must run 
    Copy and paste the following command into your command line to download a generic configuration file.
 
    Use the Git references that match your downloaded Loki version to get the correct configuration file.
-   For example, if you are using Loki version 3.6.0, you need to use the `https://raw.githubusercontent.com/grafana/loki/v3.6.0/cmd/loki/loki-local-config.yaml` URL to download the configuration file.
+   For example, if you are using Loki version 4.0.0, you need to use the `https://raw.githubusercontent.com/grafana/loki/v4.0.0/cmd/loki/loki-local-config.yaml` URL to download the configuration file.
 
    ```bash
    wget https://raw.githubusercontent.com/grafana/loki/main/cmd/loki/loki-local-config.yaml
@@ -65,8 +83,16 @@ Grafana Loki does not come with any included authentication layer. You must run 
    **Windows**
 
    ```bash
-   .\loki-windows-amd64.exe --config.file=loki-local-config.yaml
+   .\loki-windows-amd64.exe -config.file=loki-local-config.yaml
    ```
+
+   **macOS**
+
+   ```bash
+   ./loki-darwin-arm64 -config.file=loki-local-config.yaml
+   ```
+
+   Use `loki-darwin-amd64` instead of `loki-darwin-arm64` on Intel Macs.
 
    **Linux**
 
@@ -79,35 +105,32 @@ Loki runs and displays Loki logs in your command line and on http://localhost:31
 The next step is running an agent to send logs to Loki.
 Refer to [Grafana Alloy](https://grafana.com/docs/alloy/latest/) for the recommended log collection agent.
 
-## Release binaries - openSUSE Linux only
+## Install on openSUSE Linux
 
-Every release includes binaries for Loki.
-You can find them on the [Releases page](https://github.com/grafana/loki/releases).
-
-## Community openSUSE Linux packages
+Grafana doesn't provide an official openSUSE package for Loki. You can use the generic Linux release binaries from the [Releases page](https://github.com/grafana/loki/releases), as described in [Install manually](#install-manually), or use the community-maintained package described below.
 
 The community provides packages of Loki for openSUSE Linux.
 To install them:
 
 1. Add the repository `https://download.opensuse.org/repositories/security:/logging/` to your system.
-   For example, if you are using Leap 15.1, run:
+   For example, if you are using Leap 15.6, run:
 
    ```bash
-   sudo zypper ar https://download.opensuse.org/repositories/security:/logging/openSUSE_Leap_15.1/security:logging.repo
+   sudo zypper ar https://download.opensuse.org/repositories/security:/logging/openSUSE_Leap_15.6/security:logging.repo
    sudo zypper ref
    ```
 
 1. Install the Loki package:
 
    ```bash
-   zypper in loki
+   sudo zypper in loki
    ```
 
 1. Start and enable the Loki service:
 
    ```bash
-   systemd start loki
-   systemd enable loki
+   sudo systemctl start loki
+   sudo systemctl enable loki
    ```
 
 1. Modify the `/etc/loki/loki.yaml` configuration file as needed.
