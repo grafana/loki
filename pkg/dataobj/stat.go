@@ -35,6 +35,12 @@ var (
 	//
 	// An open counts once it has read the object metadata, even when a cache served the read. A failed
 	// open counts nothing. Opening one key twice counts twice.
+	//
+	// A query that the metastore gateway serves also counts the index objects that the gateway opened
+	// for it. The gateway opens an index object once for the stream selector and once for each
+	// equality predicate with a non-empty value, so a query with such predicates counts more opens
+	// than the local read. An index lookup that the sections resolver cache answered opens nothing,
+	// and counts in the metastore statistic metastore.index.objects.resolved_from_cache.
 	StatObjectsOpenedCompacted   = xcap.NewStatisticInt64("dataobj.objects.opened.compacted", xcap.AggregationTypeSum)
 	StatObjectsOpenedUncompacted = xcap.NewStatisticInt64("dataobj.objects.opened.uncompacted", xcap.AggregationTypeSum)
 

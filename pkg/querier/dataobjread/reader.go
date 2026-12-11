@@ -356,6 +356,7 @@ func (r *LogReader) Close() error {
 //   - the decompressed row and byte counts
 //   - the section resolution time
 //   - the counts of logs objects and of index objects opened
+//   - the count of index objects that the sections resolver cache covered
 //   - the downloaded bytes of logs objects and of index objects
 //
 // The metrics get the object-store requests, the downloaded bytes and the metadata reads. Only the metrics count the
@@ -377,9 +378,9 @@ func (r *LogReader) recordStats() {
 
 	r.metrics.Record(r.capture)
 
-	// statsFrom sums the downloaded bytes and the opened objects of the regions whose root region
-	// belongs to one of the wanted components.
-	statsFrom := func(wanted ...string) (downloadedBytes, compactedObjects, uncompactedObjects int64) {
+	// statsFrom sums the downloaded bytes, the opened objects and the index objects resolved from
+	// the cache of the regions whose root region belongs to one of the wanted components.
+	statsFrom := func(wanted ...string) (downloadedBytes, compactedObjects, uncompactedObjects, indexResolvedFromCache int64) {
 		for root, tree := range r.capture.RootRegions() {
 			if !slices.Contains(wanted, componentForRootRegion(root.Name())) {
 				continue
@@ -390,17 +391,19 @@ func (r *LogReader) recordStats() {
 				}
 				compactedObjects += region.Int64Value(dataobj.StatObjectsOpenedCompacted)
 				uncompactedObjects += region.Int64Value(dataobj.StatObjectsOpenedUncompacted)
+				indexResolvedFromCache += region.Int64Value(metastore.StatMetastoreIndexObjectsResolvedFromCache)
 			}
 		}
-		return downloadedBytes, compactedObjects, uncompactedObjects
+		return downloadedBytes, compactedObjects, uncompactedObjects, indexResolvedFromCache
 	}
 
-	logsBytes, logsCompacted, logsUncompacted := statsFrom(componentStreamsReader, componentLogsReader)
-	indexBytes, indexCompacted, indexUncompacted := statsFrom(componentMetastore)
+	logsBytes, logsCompacted, logsUncompacted, _ := statsFrom(componentStreamsReader, componentLogsReader)
+	indexBytes, indexCompacted, indexUncompacted, indexResolvedFromCache := statsFrom(componentMetastore)
 	r.statsCtx.AddDataobjLogsCompactedObjectsCount(logsCompacted)
 	r.statsCtx.AddDataobjLogsUncompactedObjectsCount(logsUncompacted)
 	r.statsCtx.AddDataobjIndexCompactedObjectsCount(indexCompacted)
 	r.statsCtx.AddDataobjIndexUncompactedObjectsCount(indexUncompacted)
+	r.statsCtx.AddDataobjIndexObjectsResolvedFromCacheCount(indexResolvedFromCache)
 	r.statsCtx.AddDataobjLogsDownloadedBytes(logsBytes)
 	r.statsCtx.AddDataobjIndexDownloadedBytes(indexBytes)
 

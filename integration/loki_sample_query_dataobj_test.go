@@ -224,9 +224,12 @@ func testSampleQueryStreamDataObjEquivalence(t *testing.T, viaMetastoreGateway b
 		require.Positive(t, store.Dataobj.LogsUncompactedObjectsCount)
 		require.Zero(t, store.Dataobj.LogsCompactedObjectsCount, "only the builder writes objects in this cluster")
 		if viaMetastoreGateway {
-			require.Zero(t, store.Dataobj.IndexUncompactedObjectsCount, "the gateway opens the index objects, not the querier")
+			// The gateway opened the index objects, or its cache covered them. Either way, the stats of
+			// the query report them.
+			require.Positive(t, store.Dataobj.IndexUncompactedObjectsCount+store.Dataobj.IndexObjectsResolvedFromCacheCount)
 		} else {
 			require.Positive(t, store.Dataobj.IndexUncompactedObjectsCount)
+			require.Zero(t, store.Dataobj.IndexObjectsResolvedFromCacheCount, "only the metastore gateway has the cache")
 		}
 		require.Zero(t, store.Dataobj.IndexCompactedObjectsCount, "only the builder writes objects in this cluster")
 		require.Zero(t, store.Dataobj.PostFilterRows)
@@ -322,11 +325,7 @@ func testSampleQueryStreamDataObjEquivalence(t *testing.T, viaMetastoreGateway b
 		const requests = "loki_querier_dataobj_object_store_requests_total"
 		const bytes = "loki_querier_dataobj_fetched_compressed_bytes_total"
 		require.Positive(t, seriesValue(requests, "component", "metastore", "operation", "get"))
-		if viaMetastoreGateway {
-			require.Zero(t, seriesValue(requests, "component", "metastore", "operation", "get_range"), "the gateway reads the index objects, not the querier")
-		} else {
-			require.Positive(t, seriesValue(requests, "component", "metastore", "operation", "get_range"))
-		}
+		require.Positive(t, seriesValue(requests, "component", "metastore", "operation", "get_range"), "the reads of the index objects count, also when the metastore gateway made them")
 		require.Positive(t, seriesValue(requests, "component", "streams-reader", "operation", "get_range"))
 		require.Positive(t, seriesValue(bytes, "component", "metastore"))
 		require.Positive(t, seriesValue(bytes, "component", "streams-reader"))

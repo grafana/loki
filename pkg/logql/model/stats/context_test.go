@@ -303,6 +303,13 @@ func TestResult_Merge(t *testing.T) {
 			TotalLinesProcessed:     2 * int64(100),
 		},
 	}, res)
+
+	t.Run("it adds the counts of the index objects that the cache covered", func(t *testing.T) {
+		merged := Result{Querier: Querier{Store: Store{Dataobj: Dataobj{IndexObjectsResolvedFromCacheCount: 3}}}}
+		merged.Merge(Result{Querier: Querier{Store: Store{Dataobj: Dataobj{IndexObjectsResolvedFromCacheCount: 4}}}})
+
+		require.Equal(t, int64(7), merged.Querier.Store.Dataobj.IndexObjectsResolvedFromCacheCount)
+	})
 }
 
 func TestResult_Merge_TotalEntriesReturned(t *testing.T) {
@@ -441,6 +448,16 @@ func TestResultMerge_DataobjSectionsResolutionMaxTime(t *testing.T) {
 		merged.Merge(resultWith(2 * time.Millisecond))
 
 		require.Equal(t, 8*time.Millisecond, merged.DataobjSectionsResolutionMaxTime())
+	})
+}
+
+func TestContext_AddDataobjIndexObjectsResolvedFromCacheCount(t *testing.T) {
+	t.Run("it adds the counts that the query records", func(t *testing.T) {
+		statsCtx, _ := NewContext(t.Context())
+		statsCtx.AddDataobjIndexObjectsResolvedFromCacheCount(2)
+		statsCtx.AddDataobjIndexObjectsResolvedFromCacheCount(5)
+
+		require.Equal(t, int64(7), statsCtx.Result(0, 0, 0).Querier.Store.Dataobj.IndexObjectsResolvedFromCacheCount)
 	})
 }
 

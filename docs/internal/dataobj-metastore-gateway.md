@@ -69,6 +69,31 @@ cluster validation of a middleware.
 A request fails as a whole when one run fails.
 The gateway stops the other runs of the request.
 
+## The statistics of the reads
+
+The gateway reads the index objects, so the statistics of those reads happen in the gateway process.
+A query would not see them: its stats would show no index object and no index byte.
+So the gateway reports the statistics of the reads of each call, and the client records them as the
+statistics of the query.
+
+The gateway counts the reads of a call and sends them in the trailer `x-dataobj-metastore-gateway-stats-bin`.
+The value is a `SectionsFromIndexRunsStats` message, with one field for each statistic.
+The gateway sends the trailer when the call ends, also when the call fails, so a failed call reports
+what it read.
+A request that the gateway rejects, for example for a protocol mismatch, has no such trailer.
+The client reads the trailer when the call ends and records each field in the metastore statistics of
+the query.
+Then the querier counts the reads of the gateway in the same query stats and metrics as the reads
+that it makes itself.
+
+A call that the client ends before the gateway does, for example because the client cancels it,
+has no trailer, so its statistics are lost.
+The local read counts the part that it read before the cancel.
+
+The sections resolver cache keeps the result of a lookup, so the query whose lookup started a load
+owns the statistics of that load.
+A query that the cache served reports its index objects as resolved from the cache, not as opened.
+
 ## Limits
 
 The gateway has these limits:

@@ -18,6 +18,11 @@ service DataObjMetastoreGateway {
   // one message, or several when the run has many sections. The messages of a run follow each other
   // and share the index_run_position field. Each run has at least one message. The call fails as a
   // whole when one run fails.
+  //
+  // When a call that passed the validation of the request ends, the gateway sets the trailer
+  // x-dataobj-metastore-gateway-stats-bin. It holds a SectionsFromIndexRunsStats message with the
+  // statistics of the call, also when the call fails. A call that the gateway rejects sets no such
+  // trailer.
   rpc SectionsFromIndexRuns(SectionsFromIndexRunsRequest) returns (stream SectionsFromIndexRunsResponse);
 }
 
@@ -122,4 +127,54 @@ message SectionStreams {
   // nanoseconds. Zero means unknown, for example when the request has no time window.
   int64 min_unix_nanos = 4;
   int64 max_unix_nanos = 5;
+}
+
+// SectionsFromIndexRunsStats holds the statistics of one SectionsFromIndexRuns call. The gateway
+// sends it in the trailer x-dataobj-metastore-gateway-stats-bin, as the binary form of this
+// message, when a call that passed the validation of the request ends. It sends it also when the
+// call fails.
+//
+// Each field is a total for the whole call. A field with the value 0 takes no bytes.
+//
+// Every field except index_objects_resolved_from_cache counts what the reads of the call did, for
+// example the index objects that they opened or the bytes that they downloaded.
+// index_objects_resolved_from_cache counts the opposite: the index objects that the reads did not
+// need, because the cache covered them.
+//
+// A field has the name of its xcap statistic without the first segment, with underscores instead of
+// dots. For example dataobj.object.request_failures.get is object_request_failures_get.
+message SectionsFromIndexRunsStats {
+  // objects_opened_compacted and objects_opened_uncompacted count the index objects that the reads
+  // opened. A compacted index object is one that the compactor wrote.
+  int64 objects_opened_compacted = 1;
+  int64 objects_opened_uncompacted = 2;
+
+  // index_objects_resolved_from_cache counts the index objects that the sections resolver cache
+  // covered, so the call did not read them. A lookup adds the index objects of its index run when
+  // the cache holds the value, or when it waits for the results of another lookup for the same
+  // index run (single flight).
+  int64 index_objects_resolved_from_cache = 3;
+
+  // object_bytes_downloaded is the number of bytes that the reads took from the object store.
+  int64 object_bytes_downloaded = 4;
+
+  // object_requests_* count the requests that the reads sent to the object store, and
+  // object_request_failures_* the requests that failed.
+  int64 object_requests_attributes = 5;
+  int64 object_requests_get = 6;
+  int64 object_requests_get_range = 7;
+  int64 object_request_failures_attributes = 8;
+  int64 object_request_failures_get = 9;
+  int64 object_request_failures_get_range = 10;
+
+  // metadata_* count the bytes and the requests of the metadata reads, by source (cache or
+  // storage) and by phase (prefetch, or on demand when the name has no prefetch segment).
+  int64 metadata_prefetch_bytes_from_cache = 11;
+  int64 metadata_prefetch_requests_to_cache = 12;
+  int64 metadata_prefetch_bytes_from_storage = 13;
+  int64 metadata_prefetch_requests_to_storage = 14;
+  int64 metadata_bytes_from_cache = 15;
+  int64 metadata_requests_to_cache = 16;
+  int64 metadata_bytes_from_storage = 17;
+  int64 metadata_requests_to_storage = 18;
 }

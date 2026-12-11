@@ -7,8 +7,11 @@ import (
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/require"
 
+	"github.com/grafana/loki/v3/pkg/dataobj"
 	"github.com/grafana/loki/v3/pkg/dataobj/bucketstat"
 	"github.com/grafana/loki/v3/pkg/dataobj/metadata"
+	"github.com/grafana/loki/v3/pkg/dataobj/metastore"
+	"github.com/grafana/loki/v3/pkg/dataobj/metastore/gateway"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/logs"
 	"github.com/grafana/loki/v3/pkg/xcap"
 )
@@ -53,6 +56,30 @@ func TestMetrics_Record(t *testing.T) {
 	metadataRequests := func(m *Metrics, component, source, phase string) float64 {
 		return testutil.ToFloat64(m.metadataRequests.WithLabelValues(component, source, phase))
 	}
+
+	t.Run("the metastore gateway reports every statistic that the query figures and the metrics count", func(t *testing.T) {
+		reported := map[xcap.StatisticKey]bool{}
+		for _, stat := range gateway.SectionsFromIndexRunsXcapStatistics() {
+			reported[stat.Key()] = true
+		}
+
+		counted := []xcap.Statistic{
+			bucketstat.StatObjectBytesDownloaded,
+			dataobj.StatObjectsOpenedCompacted,
+			dataobj.StatObjectsOpenedUncompacted,
+			metastore.StatMetastoreIndexObjectsResolvedFromCache,
+		}
+		for _, op := range objectStoreOperations {
+			counted = append(counted, op.requests, op.failures)
+		}
+		for _, s := range metadataStats {
+			counted = append(counted, s.bytes, s.requests)
+		}
+
+		for _, stat := range counted {
+			require.True(t, reported[stat.Key()], "the gateway does not report %s, so a query that it serves misses the figure", stat.Name())
+		}
+	})
 
 	t.Run("it attributes requests and bytes to the component of each root region", func(t *testing.T) {
 		ctx, capture := xcap.NewCapture(context.Background(), nil)

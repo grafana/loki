@@ -256,7 +256,7 @@ func TestRecordRangeAndInstantQueryMetrics(t *testing.T) {
 		ctx := user.InjectOrgID(t.Context(), "foo")
 		result := stats.Result{Querier: stats.Querier{Store: stats.Store{
 			Dataobj: stats.Dataobj{
-				LogsCompactedObjectsCount: 7, LogsUncompactedObjectsCount: 4, IndexCompactedObjectsCount: 3, IndexUncompactedObjectsCount: 9,
+				LogsCompactedObjectsCount: 7, LogsUncompactedObjectsCount: 4, IndexCompactedObjectsCount: 3, IndexUncompactedObjectsCount: 9, IndexObjectsResolvedFromCacheCount: 5,
 				LogsDownloadedBytes: 123456789, IndexDownloadedBytes: 2048,
 			},
 		}}}
@@ -268,6 +268,7 @@ func TestRecordRangeAndInstantQueryMetrics(t *testing.T) {
 		require.Contains(t, out, " dataobj_logs_uncompacted_objects_count=4 ")
 		require.Contains(t, out, " dataobj_index_compacted_objects_count=3 ")
 		require.Contains(t, out, " dataobj_index_uncompacted_objects_count=9 ")
+		require.Contains(t, out, " dataobj_index_objects_resolved_from_cache_count=5 ")
 		require.Contains(t, out, " dataobj_logs_downloaded_bytes=123456789 ")
 		require.Contains(t, out, " dataobj_index_downloaded_bytes=2048 ")
 	})
@@ -279,6 +280,7 @@ func TestRecordRangeAndInstantQueryMetrics(t *testing.T) {
 		require.Contains(t, out, "dataobj_logs_uncompacted_objects_count=0")
 		require.Contains(t, out, "dataobj_index_compacted_objects_count=0")
 		require.Contains(t, out, "dataobj_index_uncompacted_objects_count=0")
+		require.Contains(t, out, "dataobj_index_objects_resolved_from_cache_count=0")
 		require.Contains(t, out, "dataobj_logs_downloaded_bytes=0")
 		require.Contains(t, out, "dataobj_index_downloaded_bytes=0")
 	})
