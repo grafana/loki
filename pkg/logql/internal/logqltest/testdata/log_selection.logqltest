@@ -144,3 +144,18 @@ load
 
 eval select from 0 to 30s forward {app="foo"}
   {app="foo"} "x" @ 10s [metadata lvl=""]
+
+# Regression test for fixing the anchoring literals in pattern line filters
+clear
+load
+  {app="foo"} "GET /api 200" @ 10s
+  {app="foo"} "Retry GET /api 500" @ 20s
+  {app="foo"} "POST /api 200" @ 30s
+
+eval select from 0 to 60s forward {app="foo"} |> "GET <_> 200"
+  {app="foo"} "GET /api 200" @ 10s
+
+eval select from 0 to 60s forward {app="foo"} |> "<_> /api <_>"
+  {app="foo"} "GET /api 200" @ 10s
+  {app="foo"} "Retry GET /api 500" @ 20s
+  {app="foo"} "POST /api 200" @ 30s
