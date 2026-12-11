@@ -17,11 +17,11 @@ import (
 // The caller must append the entries of each kind in strictly increasing
 // [CompareRows] order. MergeBuilder writes them in that order.
 type MergeBuilder struct {
-	metrics       *Metrics
-	tenant        string
-	labels        []LabelEntry
-	blooms        []BloomEntry
-	estimatedSize int
+	metrics                   *Metrics
+	tenant                    string
+	labels                    []LabelEntry
+	blooms                    []BloomEntry
+	estimatedUncompressedSize int
 
 	encoder *postingsEncoder
 }
@@ -65,7 +65,7 @@ func (b *MergeBuilder) AppendLabelEntry(entry LabelEntry) error {
 	}
 
 	b.labels = append(b.labels, entry)
-	b.estimatedSize += labelEntrySize(entry)
+	b.estimatedUncompressedSize += labelEntryEstimatedUncompressedSize(entry)
 
 	return nil
 }
@@ -86,7 +86,7 @@ func (b *MergeBuilder) AppendBloomEntry(entry BloomEntry) error {
 	}
 
 	b.blooms = append(b.blooms, entry)
-	b.estimatedSize += bloomEntrySize(entry)
+	b.estimatedUncompressedSize += bloomEntryEstimatedUncompressedSize(entry)
 
 	return nil
 }
@@ -110,10 +110,10 @@ func describeRowOrder(row Row) string {
 		row.Kind, row.ColumnName, row.LabelValue, row.MinTimestamp, row.MaxTimestamp, row.ObjectPath, row.SectionIndex)
 }
 
-// EstimatedSize returns an estimate of the encoded size of the accumulated
-// data in bytes.
-func (b *MergeBuilder) EstimatedSize() int {
-	return b.estimatedSize
+// EstimatedUncompressedSize returns an estimate of the uncompressed size of the
+// accumulated data in bytes.
+func (b *MergeBuilder) EstimatedUncompressedSize() int {
+	return b.estimatedUncompressedSize
 }
 
 // Reset clears all accumulated data and resets the builder to a fresh state.
@@ -125,7 +125,7 @@ func (b *MergeBuilder) Reset() {
 	clear(b.blooms)
 	b.labels = b.labels[:0]
 	b.blooms = b.blooms[:0]
-	b.estimatedSize = 0
+	b.estimatedUncompressedSize = 0
 }
 
 // Flush encodes all accumulated entries into the provided

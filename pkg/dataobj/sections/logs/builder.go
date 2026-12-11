@@ -101,7 +101,7 @@ type BuilderOptions struct {
 	PageMaxRowCount int
 
 	// EstimatedCompressionRatio is the expected compression ratio used by
-	// [Builder.EstimatedSize] to approximate compressed output size from
+	// [Builder.EstimatedCompressedSize] to approximate compressed output size from
 	// uncompressed buffered records. A value of either 0 or 1 disables the
 	// adjustment.
 	EstimatedCompressionRatio int
@@ -126,8 +126,10 @@ type Builder struct {
 
 	// Records are held in memory until Flush. Flush sorts them and builds a
 	// single table, which it encodes as one section.
-	records     []Record
-	recordsSize int // Byte size of all buffered records (uncompressed).
+	records []Record
+
+	// recordsUncompressedSize is the sum of [Record.UncompressedSize] over records.
+	recordsUncompressedSize int
 
 	sectionBuffer tableBuffer
 }
@@ -160,7 +162,7 @@ func (b *Builder) Append(entry Record) {
 	b.metrics.recordCount.Inc()
 
 	b.records = append(b.records, entry)
-	b.recordsSize += int(entry.UncompressedSize())
+	b.recordsUncompressedSize += int(entry.UncompressedSize())
 }
 
 func (b *Builder) flushSection() *table {
@@ -171,26 +173,27 @@ func (b *Builder) flushSection() *table {
 	section := buildTable(&b.sectionBuffer, b.opts.PageSizeHint, b.opts.PageMaxRowCount, sectionCompressionOptions, b.records, b.opts.SortOrder, b.opts.DropDuplicates)
 
 	b.records = sliceclear.Clear(b.records)
-	b.recordsSize = 0
+	b.recordsUncompressedSize = 0
 	return section
 }
 
 // UncompressedSize returns the sum of [Record.UncompressedSize] over the
 // buffered records.
 func (b *Builder) UncompressedSize() int {
-	return b.recordsSize
+	return b.recordsUncompressedSize
 }
 
-// EstimatedSize returns the estimated size of the Logs section in bytes.
+// EstimatedCompressedSize returns the estimated compressed size of the Logs
+// section in bytes.
 //
 // Records are held uncompressed in memory until flush. If
 // [BuilderOptions.EstimatedCompressionRatio] is set (> 1), the uncompressed
 // record size is divided by that ratio to approximate compressed output size.
-func (b *Builder) EstimatedSize() int {
+func (b *Builder) EstimatedCompressedSize() int {
 	if b.opts.EstimatedCompressionRatio > 1 {
-		return b.recordsSize / b.opts.EstimatedCompressionRatio
+		return b.recordsUncompressedSize / b.opts.EstimatedCompressionRatio
 	}
-	return b.recordsSize
+	return b.recordsUncompressedSize
 }
 
 // Flush flushes b to the provided writer.
@@ -319,7 +322,7 @@ func (b *Builder) Reset() {
 	b.tenant = ""
 
 	b.records = sliceclear.Clear(b.records)
-	b.recordsSize = 0
+	b.recordsUncompressedSize = 0
 
 	b.sectionBuffer.Reset()
 }

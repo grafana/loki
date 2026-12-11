@@ -510,7 +510,7 @@ type fixedSizeBuilder struct {
 	size int
 }
 
-func (b *fixedSizeBuilder) GetEstimatedSize() int { return b.size }
+func (b *fixedSizeBuilder) GetEstimatedCompressedSize() int { return b.size }
 
 func (b *fixedSizeBuilder) GetEarliestRecordTime() time.Time { return time.Time{} }
 
@@ -542,7 +542,7 @@ type sizeDelayFlusher struct {
 }
 
 func (f sizeDelayFlusher) Flush(ctx context.Context, b logsBuilder, cls class, reason string) (*dataobj.Object, io.Closer, string, error) {
-	time.Sleep(time.Duration(b.GetEstimatedSize()) * time.Second)
+	time.Sleep(time.Duration(b.GetEstimatedCompressedSize()) * time.Second)
 	return f.mockFlusher.Flush(ctx, b, cls, reason)
 }
 

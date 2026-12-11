@@ -1701,7 +1701,7 @@ func TestBuilder_FlushResetsBuilder(t *testing.T) {
 				defer closer.Close()
 			}
 
-			require.Zero(t, builder.GetEstimatedSize())
+			require.Zero(t, builder.GetEstimatedCompressedSize())
 			_, _, err = builder.flushWithoutLayout()
 			require.ErrorIs(t, err, ErrBuilderEmpty)
 		})
@@ -1874,7 +1874,7 @@ func testFlushAndSortErrors(t *testing.T) {
 		require.Nil(t, obj)
 		require.Nil(t, closer)
 		require.Equal(t, 1.0, testutil.ToFloat64(metrics.flushFailures))
-		require.Zero(t, b.GetEstimatedSize())
+		require.Zero(t, b.GetEstimatedCompressedSize())
 		require.Nil(t, b.streams)
 		require.Nil(t, b.logs)
 		_, _, err = b.FlushAndSort(t.Context())

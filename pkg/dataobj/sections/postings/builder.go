@@ -100,10 +100,8 @@ func (b *Builder) BloomBytes(objectPath string, sectionIndex int64, columnName s
 	return b.blooms.BloomBytes(objectPath, sectionIndex, columnName)
 }
 
-// EstimatedSize returns an estimate of the encoded size of the accumulated
-// data in bytes.
-func (b *Builder) EstimatedSize() int {
-	return b.labels.EstimatedSize() + b.blooms.EstimatedSize()
+func (b *Builder) IsEmpty() bool {
+	return len(b.labels.entries) == 0 && len(b.blooms.entries) == 0
 }
 
 // Reset clears all accumulated data and resets the builder to a fresh state.

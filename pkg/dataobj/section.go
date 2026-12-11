@@ -121,7 +121,8 @@ type SectionReader interface {
 //
 // Each section package provides an implementation of SectionBuilder that
 // includes utilities to buffer data into that section. Callers should use
-// Bytes or EstimatedSize to determine when enough data has been accumulated
+// Bytes or the size estimates of the implementation, such as
+// EstimatedCompressedSize, to determine when enough data has been accumulated
 // into a section.
 type SectionBuilder interface {
 	// Type returns the SectionType representing the section being built.

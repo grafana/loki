@@ -43,10 +43,9 @@ func (e *labelPostingEntry) BitmapBytes() []byte {
 // labelAggregator aggregates label posting observations incrementally.
 // It is NOT goroutine-safe; callers must synchronize if needed.
 type labelAggregator struct {
-	entries       map[labelPostingKey]*labelPostingEntry
-	estimatedSize int
-	minTimestamp  time.Time
-	maxTimestamp  time.Time
+	entries      map[labelPostingKey]*labelPostingEntry
+	minTimestamp time.Time
+	maxTimestamp time.Time
 }
 
 // newLabelAggregator creates a new labelAggregator.
@@ -90,19 +89,11 @@ func (a *labelAggregator) Observe(obs LabelObservation) {
 			MaxShardBucket: obs.ShardBucket,
 		}
 		a.entries[key] = entry
-
-		// Track size for new entry: 5 int64 fields + 2 uint32 fields encoded as int64 + string sizes
-		a.estimatedSize += 7*8 + len(obs.ObjectPath) + len(obs.ColumnName) + len(obs.LabelValue)
 	}
 
 	// Grow bitmap if needed and set the bit for this stream ID.
 	if int(obs.StreamID) >= entry.bitmap.Len() {
-		prevLen := entry.bitmap.Len()
 		entry.bitmap.Resize(int(obs.StreamID) + 1)
-		// Track bitmap growth in estimated size.
-		newBytes := (entry.bitmap.Len() + 7) / 8
-		oldBytes := (prevLen + 7) / 8
-		a.estimatedSize += newBytes - oldBytes
 	}
 	entry.bitmap.Set(int(obs.StreamID), true)
 
@@ -147,12 +138,6 @@ func (a *labelAggregator) Entries() []LabelEntry {
 	return result
 }
 
-// EstimatedSize returns an O(1) estimate of the encoded size of all
-// accumulated observations in bytes.
-func (a *labelAggregator) EstimatedSize() int {
-	return a.estimatedSize
-}
-
 // TimeRange returns the minimum and maximum observation timestamp seen by the
 // aggregator. It returns zero time.Time values when nothing has been observed.
 func (a *labelAggregator) TimeRange() (time.Time, time.Time) {
@@ -162,7 +147,6 @@ func (a *labelAggregator) TimeRange() (time.Time, time.Time) {
 // Reset clears all accumulated state.
 func (a *labelAggregator) Reset() {
 	a.entries = make(map[labelPostingKey]*labelPostingEntry)
-	a.estimatedSize = 0
 	a.minTimestamp = time.Time{}
 	a.maxTimestamp = time.Time{}
 }
