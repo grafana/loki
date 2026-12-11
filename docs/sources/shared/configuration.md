@@ -2017,7 +2017,7 @@ ingest_limits_frontend_client:
 
   # The request timeout. A zero duration means infinite timeout.
   # CLI flag: -ingest-limits-frontend-client.request-timeout
-  [request_timeout: <duration> | default = 5s]
+  [request_timeout: <duration> | default = 1s]
 
   # The maximum number of times a failed request is retried. Retries a different
   # instance each time and then repeats. 0 means infinite retries until a

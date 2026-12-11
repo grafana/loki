@@ -106,7 +106,7 @@ func (cfg *Config) RegisterFlags(f *flag.FlagSet) {
 	f.DurationVar(
 		&cfg.RequestTimeout,
 		"ingest-limits-frontend-client.request-timeout",
-		5*time.Second,
+		time.Second,
 		"The request timeout. A zero duration means infinite timeout.",
 	)
 	f.IntVar(
