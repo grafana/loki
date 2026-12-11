@@ -3,7 +3,10 @@ package builder
 import (
 	"errors"
 	"flag"
+	"fmt"
 	"time"
+
+	"github.com/grafana/dskit/flagext"
 
 	"github.com/grafana/loki/v3/pkg/dataobj/logsobj"
 )
@@ -45,6 +48,23 @@ type Config struct {
 	// loki_dataobj_builder_required_replicas. Only the builder that consumes
 	// partition 0 uses it.
 	RequiredReplicasRefreshInterval time.Duration `yaml:"required_replicas_refresh_interval"`
+
+	// BackfillStartOffset and BackfillEndOffset turn the builder into a
+	// backfill run over the inclusive offset range of its partition. Both
+	// default to -1, which turns the backfill off. A Config that does not come
+	// from RegisterFlags must set them to -1. The zero value is the range 0 to
+	// 0. See [Config.BackfillEnabled].
+	BackfillStartOffset int64 `yaml:"backfill_start_offset" category:"experimental"`
+	BackfillEndOffset   int64 `yaml:"backfill_end_offset" category:"experimental"`
+
+	// BackfillSkipTenants lists the tenants that a backfill run does not build.
+	BackfillSkipTenants flagext.StringSliceCSV `yaml:"backfill_skip_tenants" category:"experimental"`
+}
+
+// BackfillEnabled reports whether the builder runs as a backfill over a
+// range of offsets.
+func (cfg *Config) BackfillEnabled() bool {
+	return cfg.BackfillStartOffset >= 0 && cfg.BackfillEndOffset >= 0
 }
 
 func (cfg *Config) Validate() error {
@@ -68,6 +88,25 @@ func (cfg *Config) Validate() error {
 	}
 	if cfg.RequiredReplicasRefreshInterval <= 0 {
 		return errors.New("required replicas refresh interval must be positive")
+	}
+	return cfg.validateBackfill()
+}
+
+func (cfg *Config) validateBackfill() error {
+	if (cfg.BackfillStartOffset >= 0) != (cfg.BackfillEndOffset >= 0) {
+		return errors.New("backfill start offset and end offset must be set together")
+	}
+	if !cfg.BackfillEnabled() {
+		if len(cfg.BackfillSkipTenants) > 0 {
+			return errors.New("backfill skip tenants needs a backfill start and end offset")
+		}
+		return nil
+	}
+	if cfg.BackfillStartOffset > cfg.BackfillEndOffset {
+		return fmt.Errorf("backfill start offset %d is after end offset %d", cfg.BackfillStartOffset, cfg.BackfillEndOffset)
+	}
+	if cfg.PartitionID < 0 {
+		return errors.New("a backfill needs the partition to read, so set the partition id")
 	}
 	return nil
 }
@@ -138,5 +177,22 @@ func (cfg *Config) RegisterFlagsWithPrefix(prefix string, f *flag.FlagSet) {
 		prefix+"required-replicas-refresh-interval",
 		30*time.Second,
 		"How often the builder that consumes partition 0 reads the offsets of every partition to refresh the loki_dataobj_builder_required_replicas metric.",
+	)
+	f.Int64Var(
+		&cfg.BackfillStartOffset,
+		prefix+"backfill-start-offset",
+		-1,
+		"Experimental: the first offset of a backfill run. Set it together with the end offset and the partition id. The value -1 for both offsets turns the backfill off. The run reads the offsets from the start offset to the end offset of the partition. It ignores the table of contents (ToC) watermark of the normal builder. It keeps its own ToC watermark and its own consumer group, so it never changes the watermark or the committed offset of the normal builder. Run it as its own process, because it reads the same partition as the normal builder.",
+	)
+	f.Int64Var(
+		&cfg.BackfillEndOffset,
+		prefix+"backfill-end-offset",
+		-1,
+		"Experimental: the last offset of a backfill run, inclusive. Set it together with the start offset. The run flushes and stops when it reads a record above this offset, and then sets loki_dataobj_builder_backfill_finished to 1.",
+	)
+	f.Var(
+		&cfg.BackfillSkipTenants,
+		prefix+"backfill-skip-tenants",
+		"Experimental: a comma-separated list of tenants that a backfill run does not build. It needs the start and end offsets.",
 	)
 }

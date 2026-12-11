@@ -1096,6 +1096,29 @@ dataobj:
     # CLI flag: -dataobj.builder.required-replicas-refresh-interval
     [required_replicas_refresh_interval: <duration> | default = 30s]
 
+    # Experimental: the first offset of a backfill run. Set it together with the
+    # end offset and the partition id. The value -1 for both offsets turns the
+    # backfill off. The run reads the offsets from the start offset to the end
+    # offset of the partition. It ignores the table of contents (ToC) watermark
+    # of the normal builder. It keeps its own ToC watermark and its own consumer
+    # group, so it never changes the watermark or the committed offset of the
+    # normal builder. Run it as its own process, because it reads the same
+    # partition as the normal builder.
+    # CLI flag: -dataobj.builder.backfill-start-offset
+    [backfill_start_offset: <int> | default = -1]
+
+    # Experimental: the last offset of a backfill run, inclusive. Set it
+    # together with the start offset. The run flushes and stops when it reads a
+    # record above this offset, and then sets
+    # loki_dataobj_builder_backfill_finished to 1.
+    # CLI flag: -dataobj.builder.backfill-end-offset
+    [backfill_end_offset: <int> | default = -1]
+
+    # Experimental: a comma-separated list of tenants that a backfill run does
+    # not build. It needs the start and end offsets.
+    # CLI flag: -dataobj.builder.backfill-skip-tenants
+    [backfill_skip_tenants: <string> | default = ""]
+
   uploader:
     # The size of the SHA prefix to use for generating object storage keys for
     # data objects.
