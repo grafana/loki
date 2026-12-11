@@ -227,7 +227,7 @@ func (s *StreamReader) LabelValues(name string, matchers ...*labels.Matcher) ([]
 	if len(matchers) > 0 {
 		return nil, fmt.Errorf("matchers parameter is not implemented: %+v", matchers)
 	}
-	return s.postings.labelValuesFor(name)
+	return s.postings.labelValuesFiltered(name, nil)
 }
 
 // LabelValuesFiltered returns the values of label name for which filter returns true.

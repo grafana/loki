@@ -255,15 +255,10 @@ func (p *streamPostings) postingsFor(labelName string, labelValues ...string) (_
 	return Merge(results...), nil
 }
 
-// labelValuesFor returns every value stored for the given label name, in the
-// ascending order they appear in the offset table.
-// It mirrors ByteSliceReader.LabelValues.
-func (p *streamPostings) labelValuesFor(labelName string) ([]string, error) {
-	return p.labelValuesFiltered(labelName, nil)
-}
-
-// labelValuesFiltered is like labelValuesFor but only returns values for which
-// filter returns true. A nil filter means all values.
+// labelValuesFiltered returns the values stored for the given label name for
+// which filter returns true, in the ascending order they appear in the offset
+// table. A nil filter means all values.
+// It mirrors ByteSliceReader.LabelValuesFiltered.
 func (p *streamPostings) labelValuesFiltered(labelName string, filter func(string) bool) ([]string, error) {
 	offsets, ok := p.postings[labelName]
 	if !ok || len(offsets) == 0 {
