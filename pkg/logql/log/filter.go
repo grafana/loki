@@ -449,12 +449,12 @@ func contains(line, substr []byte, caseInsensitive bool, rare rareByte) bool {
 	if !caseInsensitive {
 		return bytes.Contains(line, substr)
 	}
-	return containsLowerRare(line, substr, rare)
+	return containsLowerFast(line, substr, rare)
 }
 
-// containsLowerUnicode verifies if substr is a substring of line, with case insensitive comparison.
+// containsLowerUnicode verifies if substr is a substring of line, with case-insensitive comparison.
 // substr MUST be in lowercase before calling this function.
-// It is the general (slow) path of containsLowerRare, for lines that hold bytes outside ASCII.
+// It is the general (slow) path of containsLowerFast
 func containsLowerUnicode(line, substr []byte) bool {
 	if len(substr) == 0 {
 		return true

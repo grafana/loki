@@ -2,7 +2,6 @@ package log
 
 import (
 	"bytes"
-	"strings"
 	"testing"
 	"unicode"
 	"unicode/utf8"
@@ -27,7 +26,6 @@ func TestNewRareByte(t *testing.T) {
 	} {
 		t.Run(tc.needle, func(t *testing.T) {
 			r := newRareByte([]byte(tc.needle))
-			require.True(t, r.set)
 			require.Equal(t, tc.asciiLower, r.asciiLower)
 			if tc.asciiLower {
 				require.Equal(t, tc.rare, tc.needle[r.idx])
@@ -79,8 +77,7 @@ func TestContainsLowerRare(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			line, substr := []byte(tc.line), []byte(tc.substr)
-			require.Equal(t, tc.expected, containsLowerRare(line, substr, newRareByte(substr)))
-			require.Equal(t, tc.expected, containsLowerRare(line, substr, rareByte{}), "zero rareByte")
+			require.Equal(t, tc.expected, containsLowerFast(line, substr, newRareByte(substr)))
 			require.Equal(t, tc.expected, containsLowerUnicode(line, substr), "containsLowerUnicode")
 		})
 	}
@@ -117,18 +114,6 @@ func TestOnlyTwoRunesLowerToASCII(t *testing.T) {
 	require.Equal(t, map[rune]rune{'\u0130': 'i', '\u212A': 'k'}, got)
 }
 
-func TestIsASCII(t *testing.T) {
-	long := strings.Repeat("a", 40)
-	for i := 0; i <= len(long); i++ {
-		require.True(t, isASCII([]byte(long[:i])))
-		for j := 0; j < i; j++ {
-			b := []byte(long[:i])
-			b[j] = 0x80
-			require.False(t, isASCII(b), "len %d, high byte at %d", i, j)
-		}
-	}
-}
-
 // FuzzContainsLower checks that containsLowerRare gives the same result as containsLowerUnicode,
 // the implementation that it speeds up.
 func FuzzContainsLower(f *testing.F) {
@@ -159,7 +144,7 @@ func FuzzContainsLower(f *testing.F) {
 		// any input.
 		for _, s := range [][]byte{substr, bytes.ToLower(substr)} {
 			want := containsLowerUnicode(line, s)
-			if got := containsLowerRare(line, s, newRareByte(s)); got != want {
+			if got := containsLowerFast(line, s, newRareByte(s)); got != want {
 				t.Fatalf("containsLowerRare(%q, %q) = %v, containsLowerUnicode = %v", line, s, got, want)
 			}
 		}

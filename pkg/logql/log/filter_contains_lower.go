@@ -2,7 +2,6 @@ package log
 
 import (
 	"bytes"
-	"encoding/binary"
 	"unicode/utf8"
 )
 
@@ -45,19 +44,15 @@ var asciiLower = func() (t [256]byte) {
 	return t
 }()
 
-// rareByte tells containsLowerRare which byte of a lowercase needle to search for. Compute it
+// rareByte tells containsLowerFast which byte of a lowercase needle to search for. Compute it
 // once per needle with newRareByte.
 type rareByte struct {
-	// set is false in the zero value. containsLowerRare then computes the rareByte itself.
-	set bool
 	// asciiLower is true when every byte of the needle is ASCII and none is an upper case letter.
-	// Only such a needle can match an ASCII line, because containsLowerUnicode folds each ASCII
-	// byte of the line to one of these bytes.
+	// containsLowerFast uses the fast search only for such a needle, because containsLowerUnicode
+	// folds each ASCII byte of the line to one of these bytes.
 	asciiLower bool
-	// foldsI and foldsK are true when the needle holds "i" or "k" after its first byte. Only there
-	// can containsLowerUnicode match a line byte outside ASCII to an ASCII needle byte: "İ"
-	// (U+0130) to "i" and the Kelvin sign (U+212A) to "k". unicode.ToLower maps no other rune
-	// outside ASCII to ASCII.
+	// foldsI and foldsK are true when the needle holds "i" or "k" after its first byte. Only there so that
+	// containsLowerUnicode can match "İ" (U+0130) to "i" and the Kelvin sign (U+212A) to "k".
 	foldsI, foldsK bool
 	// idx is the index in the needle of the byte that is expected to be the rarest in log lines.
 	idx int
@@ -66,9 +61,9 @@ type rareByte struct {
 	lower, upper byte
 }
 
-// newRareByte returns the rareByte of needle. needle should be in lowercase.
+// needle should be in lowercase.
 func newRareByte(needle []byte) rareByte {
-	r := rareByte{set: true, asciiLower: true}
+	r := rareByte{asciiLower: true}
 	for i, c := range needle {
 		if c >= utf8.RuneSelf || (c >= 'A' && c <= 'Z') {
 			r.asciiLower = false
@@ -92,39 +87,23 @@ func newRareByte(needle []byte) rareByte {
 	return r
 }
 
-// containsLowerRare reports whether line contains substr, with case insensitive comparison. It
-// gives the same result as containsLowerUnicode. substr MUST be in lowercase, and rare should be
-// newRareByte(substr). A zero rare works too.
+// containsLowerFast has the same behavior as containsLowerUnicode but faster.
 //
-// It first searches for the rare byte of substr with bytes.IndexByte, which uses SIMD on amd64
-// and arm64, and compares substr with ASCII folding at each place that the byte is found. A match
-// that this search finds is also a match for containsLowerUnicode: every byte of the match is
-// ASCII, and containsLowerUnicode folds ASCII bytes the same way. So a match is returned at once,
-// even when the line holds bytes outside ASCII.
-//
-// When this search finds no match, containsLowerUnicode can still find one through a rune outside
-// ASCII that folds to an ASCII byte of substr: for example a line that holds "MON", the Kelvin
-// sign (U+212A) and "EY" matches "monkey". Only "İ" (U+0130) and the Kelvin sign fold this way,
-// and only after the first byte of substr. So containsLowerRare returns the result of
-// containsLowerUnicode only when substr can fold one of them and the line holds it.
-//
-// A substr that holds bytes outside ASCII, or an upper case letter, cannot match an ASCII line.
-// For other lines, containsLowerRare returns the result of containsLowerUnicode.
-func containsLowerRare(line, substr []byte, rare rareByte) bool {
+// The fast path works as follows:
+// 1. searches for the rare byte of substr with bytes.IndexByte, which uses SIMD on amd64
+// and arm64.
+// 2. compare substr around the located idx, ignoring case.
+// 3. if it matches, return true. else, jump to next idx for rare byte and repeat
+// 4. if fast path finds nothing, almost certainly false (but check a couple of exception cases).
+func containsLowerFast(line, substr []byte, rare rareByte) bool {
 	if len(substr) == 0 {
 		return true
 	}
 	if len(substr) > len(line) {
 		return false
 	}
-	if !rare.set {
-		rare = newRareByte(substr)
-	}
 
 	if !rare.asciiLower {
-		if isASCII(line) {
-			return false
-		}
 		return containsLowerUnicode(line, substr)
 	}
 
@@ -145,9 +124,6 @@ var (
 	kelvinSign = []byte("\u212A")
 )
 
-// indexLowerASCII reports whether line holds substr at some offset, where each byte of line
-// folds to the byte of substr with asciiLower. substr must not be empty or longer than line, and
-// rare must be newRareByte(substr) with rare.asciiLower true.
 func indexLowerASCII(line, substr []byte, rare rareByte) bool {
 	n := len(substr)
 	// The rare byte of a match at offset i sits at line[i+rare.idx]. So search for it only where a
@@ -188,7 +164,6 @@ func indexLowerASCII(line, substr []byte, rare rareByte) bool {
 	return false
 }
 
-// indexByteFrom returns the index of the first c in b at or after from, or -1 if there is none.
 func indexByteFrom(b []byte, c byte, from int) int {
 	j := bytes.IndexByte(b[from:], c)
 	if j < 0 {
@@ -197,35 +172,10 @@ func indexByteFrom(b []byte, c byte, from int) int {
 	return from + j
 }
 
-// equalLowerASCII reports whether each byte of s folds to the byte of lower at the same index with
-// asciiLower. s and lower must have the same length.
 func equalLowerASCII(s, lower []byte) bool {
 	s = s[:len(lower)]
 	for i, c := range lower {
 		if asciiLower[s[i]] != c {
-			return false
-		}
-	}
-	return true
-}
-
-// isASCII reports whether b holds only bytes below 0x80. It tests 16 bytes at a time.
-func isASCII(b []byte) bool {
-	const highBits = 0x8080808080808080
-	for len(b) >= 16 {
-		if (binary.LittleEndian.Uint64(b)|binary.LittleEndian.Uint64(b[8:]))&highBits != 0 {
-			return false
-		}
-		b = b[16:]
-	}
-	if len(b) >= 8 {
-		if binary.LittleEndian.Uint64(b)&highBits != 0 {
-			return false
-		}
-		b = b[8:]
-	}
-	for _, c := range b {
-		if c >= utf8.RuneSelf {
 			return false
 		}
 	}
