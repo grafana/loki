@@ -515,7 +515,7 @@ func (i *instance) query(ctx context.Context, req logql.SelectLogParams) (iter.E
 		return nil, err
 	}
 
-	err = i.forMatchingStreams(
+	err = i.forMatchingStreamsReadingLines(
 		ctx,
 		req.Start,
 		expr.Matchers(),
@@ -583,7 +583,7 @@ func (i *instance) querySample(ctx context.Context, req logql.SelectSampleParams
 	if err != nil {
 		return nil, err
 	}
-	err = i.forMatchingStreams(
+	err = i.forMatchingStreamsReadingLines(
 		ctx,
 		req.Start,
 		selector.Matchers(),
@@ -958,6 +958,7 @@ func (i *instance) forAllStreams(ctx context.Context, fn func(*stream) error) er
 
 // forMatchingStreams will execute a function for each stream that satisfies a set of requirements (time range, matchers, etc).
 // It uses a function in order to enable generic stream access without accidentally leaking streams under the mutex.
+// It skips the streams that the request's chunk.Filterer filters with ShouldFilter.
 func (i *instance) forMatchingStreams(
 	ctx context.Context,
 	// ts denotes the beginning of the request
@@ -965,6 +966,30 @@ func (i *instance) forMatchingStreams(
 	ts time.Time,
 	matchers []*labels.Matcher,
 	shard *logql.Shard,
+	fn func(*stream) error,
+) error {
+	return i.forMatchingStreamsWithFilter(ctx, ts, matchers, shard, false, fn)
+}
+
+// forMatchingStreamsReadingLines is forMatchingStreams for callers that read the streams' log
+// lines. It skips the streams that the request's chunk.Filterer filters with
+// ShouldFilterReadingLines.
+func (i *instance) forMatchingStreamsReadingLines(
+	ctx context.Context,
+	ts time.Time,
+	matchers []*labels.Matcher,
+	shard *logql.Shard,
+	fn func(*stream) error,
+) error {
+	return i.forMatchingStreamsWithFilter(ctx, ts, matchers, shard, true, fn)
+}
+
+func (i *instance) forMatchingStreamsWithFilter(
+	ctx context.Context,
+	ts time.Time,
+	matchers []*labels.Matcher,
+	shard *logql.Shard,
+	readingLines bool,
 	fn func(*stream) error,
 ) error {
 	filters, matchers := util.SplitFiltersAndMatchers(matchers)
@@ -989,7 +1014,7 @@ outer:
 				continue outer
 			}
 		}
-		if chunkFilter != nil && chunkFilter.ShouldFilter(stream.labels) {
+		if chunkFilter != nil && shouldFilterStream(chunkFilter, stream.labels, readingLines) {
 			continue
 		}
 		err := fn(stream)
@@ -998,6 +1023,13 @@ outer:
 		}
 	}
 	return nil
+}
+
+func shouldFilterStream(f chunk.Filterer, lbs labels.Labels, readingLines bool) bool {
+	if readingLines {
+		return f.ShouldFilterReadingLines(lbs)
+	}
+	return f.ShouldFilter(lbs)
 }
 
 func (i *instance) addNewTailer(ctx context.Context, t *tailer) error {
