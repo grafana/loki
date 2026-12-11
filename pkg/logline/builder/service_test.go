@@ -4,6 +4,7 @@ import (
 	"context"
 	"maps"
 	"runtime/debug"
+	"strconv"
 	"testing"
 	"time"
 
@@ -630,11 +631,34 @@ func TestService_PreMinDateOffsetCommit(t *testing.T) {
 	require.Equal(t, 0.0, lag, "lag gauge for partition 0 should be 0 after no-files flush commits offsets")
 }
 
-func snapshotLastConsumedOffsets(svc *Service) map[kafka.PartitionID]kafka.Offset {
+func TestCommitRecordMetadata(t *testing.T) {
+	ts := time.Date(2026, 12, 3, 9, 0, 0, 0, time.UTC)
+	member := "builder-1"
+	fn := commitRecordMetadata(map[int32]string{
+		0: strconv.FormatInt(ts.UnixNano(), 10),
+	})
+
+	req := kmsg.NewPtrOffsetCommitRequest()
+	topic := kmsg.NewOffsetCommitRequestTopic()
+	topic.Topic = "logs"
+	for _, partition := range []int32{0, 1} {
+		part := kmsg.NewOffsetCommitRequestTopicPartition()
+		part.Partition = partition
+		part.Metadata = &member
+		topic.Partitions = append(topic.Partitions, part)
+	}
+	req.Topics = append(req.Topics, topic)
+
+	require.NoError(t, fn(req))
+	require.Equal(t, strconv.FormatInt(ts.UnixNano(), 10), *req.Topics[0].Partitions[0].Metadata)
+	require.Equal(t, member, *req.Topics[0].Partitions[1].Metadata)
+}
+
+func snapshotLastConsumedRecords(svc *Service) map[kafka.PartitionID]consumedRecord {
 	svc.builderMtx.Lock()
 	defer svc.builderMtx.Unlock()
 
-	offsets := make(map[kafka.PartitionID]kafka.Offset, len(svc.lastConsumedOffsets))
+	offsets := make(map[kafka.PartitionID]consumedRecord, len(svc.lastConsumedOffsets))
 	maps.Copy(offsets, svc.lastConsumedOffsets)
 	return offsets
 }
@@ -654,7 +678,7 @@ func TestMultiPartitionOffsetTracking(t *testing.T) {
 	require.NoError(t, svc.initKafkaClient())
 	defer svc.client.Close()
 
-	require.Empty(t, snapshotLastConsumedOffsets(svc))
+	require.Empty(t, snapshotLastConsumedRecords(svc))
 
 	now := time.Now()
 	records := []rawRecord{
@@ -665,9 +689,11 @@ func TestMultiPartitionOffsetTracking(t *testing.T) {
 	}
 	require.NoError(t, svc.processRecordBatch(records))
 
-	offsets := snapshotLastConsumedOffsets(svc)
-	require.Equal(t, kafka.Offset(15), offsets[0], "partition 0 should track highest offset")
-	require.Equal(t, kafka.Offset(5), offsets[2], "partition 2 should track highest offset")
+	offsets := snapshotLastConsumedRecords(svc)
+	require.Equal(t, kafka.Offset(15), offsets[0].offset, "partition 0 should track highest offset")
+	require.Equal(t, kafka.Offset(5), offsets[2].offset, "partition 2 should track highest offset")
+	require.True(t, now.Equal(offsets[0].timestamp))
+	require.True(t, now.Equal(offsets[2].timestamp))
 }
 
 // TestProcessRecordBatch_DecodeErrorFailsFast verifies that an undecodable
@@ -698,7 +724,7 @@ func TestProcessRecordBatch_DecodeErrorFailsFast(t *testing.T) {
 	require.Contains(t, err.Error(), "failed to decode protobuf stream")
 	require.Contains(t, err.Error(), "offset=2")
 
-	require.Empty(t, snapshotLastConsumedOffsets(svc), "offset tracking must not advance when a record fails to decode")
+	require.Empty(t, snapshotLastConsumedRecords(svc), "offset tracking must not advance when a record fails to decode")
 	require.Equal(t, float64(1), testutil.ToFloat64(svc.metrics.decodeErrorsTotal))
 }
 

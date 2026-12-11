@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"sync"
 	"time"
 
@@ -50,6 +51,13 @@ type rawRecord struct {
 	tenantID  string
 }
 
+// consumedRecord is the highest record indexed for a partition since the last flush.
+// timestamp is the Kafka record time, written onto the offset commit.
+type consumedRecord struct {
+	offset    kafka.Offset
+	timestamp time.Time
+}
+
 // consumerLag returns the per-partition consumption lag in seconds, given the
 // last record consumed in the current fetch (or nil if none) and the
 // partition's HighWatermark.
@@ -85,12 +93,12 @@ type Service struct {
 	// (onPartitionsLostOrRevoked) against the flush goroutine's commit path.
 	builderMtx          sync.Mutex
 	activeBuilder       *Builder
-	lastConsumedOffsets map[kafka.PartitionID]kafka.Offset // highest offset consumed per partition in the current builder
-	pendingFlush        chan struct{}                      // closed by flush goroutine on completion; nil when idle
-	// pendingFlushOffsets is the offset snapshot held by an in-flight
+	lastConsumedOffsets map[kafka.PartitionID]consumedRecord // highest record indexed per partition in the current builder
+	pendingFlush        chan struct{}                        // closed by flush goroutine on completion; nil when idle
+	// pendingFlushOffsets is the record snapshot held by an in-flight
 	// executeFlush. Nil when idle. Revoke strips partitions from this map
 	// under builderMtx so a commit issued after revoke cannot contain them.
-	pendingFlushOffsets map[kafka.PartitionID]kafka.Offset
+	pendingFlushOffsets map[kafka.PartitionID]consumedRecord
 
 	// queue
 	client        *kgo.Client
@@ -152,7 +160,7 @@ func New(
 		decoder:             decoder,
 		indexStore:          indexStore,
 		minDate:             minDate,
-		lastConsumedOffsets: make(map[kafka.PartitionID]kafka.Offset),
+		lastConsumedOffsets: make(map[kafka.PartitionID]consumedRecord),
 	}
 
 	if partitionRing == nil {
@@ -576,7 +584,7 @@ func (s *Service) stopping(stoppingErr error) error {
 
 	// Grab the current builder for a final flush before shutting down.
 	var lastBuilder *Builder
-	var lastOffsets map[kafka.PartitionID]kafka.Offset
+	var lastOffsets map[kafka.PartitionID]consumedRecord
 	err := func() error {
 		s.builderMtx.Lock()
 		defer s.builderMtx.Unlock()
@@ -641,8 +649,8 @@ func (s *Service) processRecordBatch(records []rawRecord) error {
 	// partition's committed offset advances independently. The !ok guard ensures
 	// offset 0 is stored correctly on the first record (0 > 0 is false without it).
 	for _, rec := range records {
-		if current, ok := s.lastConsumedOffsets[rec.partition]; !ok || rec.offset > current {
-			s.lastConsumedOffsets[rec.partition] = rec.offset
+		if current, ok := s.lastConsumedOffsets[rec.partition]; !ok || rec.offset > current.offset {
+			s.lastConsumedOffsets[rec.partition] = consumedRecord{offset: rec.offset, timestamp: rec.timestamp}
 		}
 	}
 	return nil
@@ -740,7 +748,7 @@ func (s *Service) awaitPendingFlush(timeout time.Duration) bool {
 
 // swapBuilder replaces the active builder and offsets with fresh instances,
 // returning the old ones for flushing. Caller must hold builderMtx.
-func (s *Service) swapBuilder() (*Builder, map[kafka.PartitionID]kafka.Offset, error) {
+func (s *Service) swapBuilder() (*Builder, map[kafka.PartitionID]consumedRecord, error) {
 	oldBuilder := s.activeBuilder
 	oldOffsets := s.lastConsumedOffsets
 
@@ -749,7 +757,7 @@ func (s *Service) swapBuilder() (*Builder, map[kafka.PartitionID]kafka.Offset, e
 		return nil, nil, err
 	}
 	s.activeBuilder = freshBuilder
-	s.lastConsumedOffsets = make(map[kafka.PartitionID]kafka.Offset, len(s.snapshotOwnedPartitions()))
+	s.lastConsumedOffsets = make(map[kafka.PartitionID]consumedRecord, len(s.snapshotOwnedPartitions()))
 
 	return oldBuilder, oldOffsets, nil
 }
@@ -798,7 +806,7 @@ func (s *Service) flushAndCommit(force bool) {
 }
 
 // executeFlush runs the full flush pipeline for the given builder.
-func (s *Service) executeFlush(ctx context.Context, builder *Builder, lastConsumedOffsets map[kafka.PartitionID]kafka.Offset, reason string, done chan struct{}) {
+func (s *Service) executeFlush(ctx context.Context, builder *Builder, lastConsumedOffsets map[kafka.PartitionID]consumedRecord, reason string, done chan struct{}) {
 	defer close(done)
 
 	retryTilSuccess := func(step string, retry func(ctx context.Context) error) bool {
@@ -892,6 +900,25 @@ func (s *Service) executeFlush(ctx context.Context, builder *Builder, lastConsum
 	)
 }
 
+// commitRecordMetadata replaces the member id CommitOffsetsSync writes into
+// each partition's metadata with that partition's record time. A partition
+// with no time keeps the member id. Times are unix nanoseconds.
+func commitRecordMetadata(recordTimes map[int32]string) func(*kmsg.OffsetCommitRequest) error {
+	return func(req *kmsg.OffsetCommitRequest) error {
+		for i := range req.Topics {
+			for j := range req.Topics[i].Partitions {
+				p := &req.Topics[i].Partitions[j]
+				ts, ok := recordTimes[p.Partition]
+				if !ok {
+					continue
+				}
+				p.Metadata = &ts
+			}
+		}
+		return nil
+	}
+}
+
 // commitOffsets commits the next-to-consume offset for every currently-owned
 // partition that advanced in this cycle via the kgo consumer-group client.
 // This persists our position so a restarted pod resumes from the right place.
@@ -907,7 +934,7 @@ func (s *Service) executeFlush(ctx context.Context, builder *Builder, lastConsum
 // failure the retry loop recommits; Kafka offset commits are idempotent.
 // Membership errors are NOT soft-skipped — they propagate so the flush
 // step is not logged as success while offsets remain uncommitted.
-func (s *Service) commitOffsets(ctx context.Context, lastConsumedOffsets map[kafka.PartitionID]kafka.Offset) error {
+func (s *Service) commitOffsets(ctx context.Context, lastConsumedOffsets map[kafka.PartitionID]consumedRecord) error {
 	s.builderMtx.Lock()
 	owned := s.snapshotOwnedPartitions()
 	ownedSet := make(map[kafka.PartitionID]struct{}, len(owned))
@@ -916,17 +943,22 @@ func (s *Service) commitOffsets(ctx context.Context, lastConsumedOffsets map[kaf
 	}
 
 	parts := make(map[int32]kgo.EpochOffset, len(lastConsumedOffsets))
+	// Copied out under the lock. Revoke can strip lastConsumedOffsets while the commit is in flight.
+	recordTimes := make(map[int32]string, len(lastConsumedOffsets))
 	var skipped []kafka.PartitionID
-	for partID, lastOffset := range lastConsumedOffsets {
+	for partID, last := range lastConsumedOffsets {
 		if _, ok := ownedSet[partID]; !ok {
 			skipped = append(skipped, partID)
 			continue
 		}
 		// Kafka convention: commit the next offset to consume, not the last consumed.
-		parts[int32(partID)] = kgo.EpochOffset{Offset: int64(lastOffset) + 1, Epoch: -1}
+		parts[int32(partID)] = kgo.EpochOffset{Offset: int64(last.offset) + 1, Epoch: -1}
+		if !last.timestamp.IsZero() {
+			recordTimes[int32(partID)] = strconv.FormatInt(last.timestamp.UnixNano(), 10)
+		}
 		level.Debug(s.logger).Log("msg", "committing offset",
 			"partition", partID,
-			"offset", int64(lastOffset)+1,
+			"offset", int64(last.offset)+1,
 		)
 	}
 	s.builderMtx.Unlock()
@@ -947,6 +979,8 @@ func (s *Service) commitOffsets(ctx context.Context, lastConsumedOffsets map[kaf
 	}
 
 	var commitErr error
+	// CommitOffsetsSync writes the member id into metadata. This replaces it with the record time.
+	ctx = kgo.PreCommitFnContext(ctx, commitRecordMetadata(recordTimes))
 	s.client.CommitOffsetsSync(ctx, offsets,
 		func(_ *kgo.Client, _ *kmsg.OffsetCommitRequest, resp *kmsg.OffsetCommitResponse, err error) {
 			if err != nil {
