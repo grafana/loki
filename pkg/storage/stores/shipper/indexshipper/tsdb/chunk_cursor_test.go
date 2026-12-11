@@ -14,6 +14,7 @@ import (
 	"github.com/grafana/loki/v3/pkg/storage/chunk"
 	"github.com/grafana/loki/v3/pkg/storage/stores/shipper/indexshipper/tsdb/index"
 	"github.com/grafana/loki/v3/pkg/storage/stores/shipper/indexshipper/tsdb/sharding"
+	"github.com/grafana/loki/v3/pkg/util/constants"
 )
 
 func TestFileChunkCursorSurvivesIndexRemoval(t *testing.T) {
@@ -153,3 +154,54 @@ func (f onlySecondInstance) ShouldFilterReadingLines(ls labels.Labels) bool {
 }
 
 func (onlySecondInstance) LineFilterForStream(labels.Labels) func([]byte) bool { return nil }
+
+// Shard planning can return the chunk refs from these cursors to the querier as the chunks to read,
+// so a cursor has to keep every stream whose lines the querier may read under a label policy.
+func TestFileChunkCursorFiltersInternalStreams(t *testing.T) {
+	dir := t.TempDir()
+	builder := NewBuilder(index.FormatV3)
+	chunkOf := func(checksum uint32) []index.ChunkMeta {
+		return []index.ChunkMeta{{MinTime: 10, MaxTime: 20, Checksum: checksum}}
+	}
+	builder.AddSeries(labels.FromStrings(TenantLabel, "synthetic-a", "app", "a"), 1, chunkOf(1))
+	builder.AddSeries(labels.FromStrings(TenantLabel, "synthetic-a", constants.AggregatedMetricLabel, "a"), 2, chunkOf(2))
+	builder.AddSeries(labels.FromStrings(TenantLabel, "synthetic-a", constants.PatternLabel, "a"), 3, chunkOf(3))
+	id, err := builder.Build(t.Context(), dir, func(from, through model.Time, checksum uint32) Identifier {
+		return NewPrefixedIdentifier(SingleTenantTSDBIdentifier{
+			TS: time.Unix(1, 0), From: from, Through: through, Checksum: checksum,
+		}, dir, dir)
+	})
+	require.NoError(t, err)
+	file, err := NewShippableTSDBFile(id, index.StreamOptions{})
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, file.Close()) })
+
+	client := NewIndexClient(NewMultiIndex(IndexSlice{NewMultiTenantIndex(file)}), IndexClientOptions{}, nil)
+	// No stream has an env label, so every stream matches the policy.
+	file.SetChunkFilterer(&policyFilterer{policies: [][]*labels.Matcher{{labels.MustNewMatcher(labels.MatchNotEqual, "env", "dev")}}})
+
+	for _, tc := range []struct {
+		name         string
+		matcher      *labels.Matcher
+		wantChecksum []uint32
+	}{
+		{"stream", labels.MustNewMatcher(labels.MatchEqual, "app", "a"), []uint32{1}},
+		{"aggregated metric stream", labels.MustNewMatcher(labels.MatchEqual, constants.AggregatedMetricLabel, "a"), []uint32{2}},
+		{"pattern stream", labels.MustNewMatcher(labels.MatchEqual, constants.PatternLabel, "a"), nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cursors, err := client.OpenChunkCursors(t.Context(), "synthetic-a", 0, 100, tc.matcher)
+			require.NoError(t, err)
+			t.Cleanup(func() { require.NoError(t, sharding.CloseChunkCursors(cursors)) })
+
+			var got []uint32
+			for _, cursor := range cursors {
+				for cursor.Next() {
+					got = append(got, cursor.At().Checksum)
+				}
+				require.NoError(t, cursor.Err())
+			}
+			require.Equal(t, tc.wantChecksum, got)
+		})
+	}
+}
