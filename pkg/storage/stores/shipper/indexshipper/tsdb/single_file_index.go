@@ -347,7 +347,7 @@ func (i *TSDBIndex) GetChunkRefs(ctx context.Context, userID string, from, throu
 	var shouldFilter func(labels.Labels) bool
 	if f := i.getChunkFilter(); f != nil {
 		if filterer := f.ForRequest(ctx); filterer != nil {
-			shouldFilter = filterer.ShouldFilter
+			shouldFilter = filterer.ShouldFilterReadingLines
 		}
 	}
 	var err error
