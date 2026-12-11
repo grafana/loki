@@ -65,7 +65,10 @@ type RequestChunkFilterer interface {
 
 // Filterer filters chunks based on the metric.
 type Filterer interface {
+	// ShouldFilter reports whether a stream must be excluded from the request.
 	ShouldFilter(metric labels.Labels) bool
+	// ShouldFilterReadingLines is ShouldFilter for callers that read the stream's log lines.
+	ShouldFilterReadingLines(metric labels.Labels) bool
 	RequiredLabelNames() []string
 
 	// PushableLabelMatchers returns the label matchers that are safe to push down to the storage
