@@ -14,7 +14,6 @@
 package tsdb
 
 import (
-	"slices"
 	"sort"
 	"strings"
 	"unicode/utf8"
@@ -222,9 +221,7 @@ func postingsForMatcher(ix IndexReader, fpFilter index.FingerprintFilter, m *lab
 		return index.EmptyPostings(), nil
 	}
 
-	if !slices.IsSorted(res) {
-		sort.Strings(res)
-	}
+	sort.Strings(res)
 	return ix.Postings(m.Name, fpFilter, res...)
 }
 
@@ -251,9 +248,7 @@ func inversePostingsForMatcher(ix IndexReader, fpFilter index.FingerprintFilter,
 		return nil, err
 	}
 
-	if !slices.IsSorted(res) {
-		sort.Strings(res)
-	}
+	sort.Strings(res)
 	return ix.Postings(m.Name, fpFilter, res...)
 }
 
