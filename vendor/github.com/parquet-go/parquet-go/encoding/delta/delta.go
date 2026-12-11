@@ -136,7 +136,7 @@ func errInvalidNegativePrefixLength(length int) error {
 	return fmt.Errorf("invalid negative prefix length: %d", length)
 }
 
-func errValueLengthOutOfBounds(length, maxLength int) error {
+func errValueLengthOutOfBounds[T ~int | ~uint32 | ~uint64](length T, maxLength int) error {
 	return fmt.Errorf("value length is larger than the input size: %d > %d", length, maxLength)
 }
 

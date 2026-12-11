@@ -255,7 +255,11 @@ func makeReconstructFunc(node Node) (reconstruct reconstructFunc) {
 		return schema.lazyLoadFuncs().reconstruct
 	}
 	if !node.Leaf() {
-		_, reconstruct = reconstructFuncOf(0, node)
+		name := ""
+		if field, ok := node.(Field); ok {
+			name = field.Name()
+		}
+		_, reconstruct = reconstructFuncOf(0, node, name)
 	}
 	return reconstruct
 }

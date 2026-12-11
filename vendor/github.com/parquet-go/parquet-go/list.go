@@ -78,9 +78,9 @@ func asField(name string, node Node) Field {
 }
 
 // normalizeLists rewrites LIST nodes into the standard 3-level layout
-// (repeated group "list", element field "element"). Leaf order and
+// and legacy MAP entry groups named "map" into "key_value". Leaf order and
 // repetition and definition levels are preserved; only the grouping and
-// field names of list wrappers change.
+// field names of collection wrappers change.
 func normalizeLists(node Node, name string) Node {
 	if node == nil {
 		return nil
@@ -115,7 +115,12 @@ func normalizeLists(node Node, name string) Node {
 	changed := false
 	for i, field := range fields {
 		child := normalizeLists(field, field.Name())
-		rewritten[i] = asField(field.Name(), child)
+		name := field.Name()
+		if isMap(node) && !node.Repeated() && name == "map" && field.Repeated() && fieldByName(node, "key_value") == nil {
+			name = "key_value"
+			changed = true
+		}
+		rewritten[i] = asField(name, child)
 		if child != field {
 			changed = true
 		}
@@ -126,15 +131,15 @@ func normalizeLists(node Node, name string) Node {
 	return &nodeView{Node: node, fields: rewritten}
 }
 
-// normalizedLists is a lazy standard-layout view of a schema, used when a
-// target column path is absent because a LIST used a legacy shape.
-type normalizedLists struct {
+// normalizedCollections is a lazy standard-layout view of a schema, used when
+// a target column path is absent because a LIST or MAP used a legacy shape.
+type normalizedCollections struct {
 	ready   bool
 	root    Node
 	mapping columnMappingGroup
 }
 
-func (n *normalizedLists) lookup(schema Node, path columnPath) (leafColumn, Node, bool) {
+func (n *normalizedCollections) lookup(schema Node, path columnPath) (leafColumn, Node, bool) {
 	if !n.ready {
 		n.ready = true
 		name := ""
@@ -159,4 +164,47 @@ func (n *normalizedLists) lookup(schema Node, path columnPath) (leafColumn, Node
 		return leafColumn{}, nil, false
 	}
 	return col, n.root, true
+}
+
+// mapListConversionTarget gives repeated Go map values a LIST-shaped view when
+// the file stores them as logical lists. The extra required groups do not change
+// the target's leaf order or levels; they only let Convert match the list paths.
+func mapListConversionTarget(target, source Node, inMap bool) Node {
+	if source == nil {
+		return target
+	}
+	inMap = inMap || isMap(target)
+	if inMap && target.Repeated() && isList(source) {
+		name := ""
+		if field, ok := source.(Field); ok {
+			name = field.Name()
+		}
+		sourceElem, _, ok := listLogicalElement(source, name)
+		if !ok {
+			// Leave unsupported LIST shapes on the missing-column path,
+			// preserving conversion's empty repeated value.
+			return target
+		}
+		elem := mapListConversionTarget(Required(target), sourceElem, true)
+		list := List(elem)
+		return &nodeView{Node: list, fields: list.Fields()}
+	}
+	if target.Leaf() || source.Leaf() {
+		return target
+	}
+	fields := target.Fields()
+	var rewritten []Field
+	for i, field := range fields {
+		child := mapListConversionTarget(field, fieldByName(source, field.Name()), inMap)
+		if child != field {
+			if rewritten == nil {
+				rewritten = append([]Field(nil), fields...)
+			}
+			rewritten[i] = asField(field.Name(), child)
+		}
+	}
+	if rewritten == nil {
+		return target
+	}
+	return &nodeView{Node: target, fields: rewritten}
 }

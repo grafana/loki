@@ -1,19 +1,26 @@
 package parquet
 
-import (
-	"slices"
+import "slices"
 
-	"github.com/parquet-go/parquet-go/encoding"
-)
-
-// computeUnencodedByteArraySize calculates the unencoded size of byte array data
-// in a page, excluding 4-byte length prefixes.
+// computeUnencodedByteArraySize returns the sum of the value lengths in a
+// BYTE_ARRAY page, excluding the length prefixes.
 func computeUnencodedByteArraySize(page Page) int64 {
 	values := page.Data()
-	if values.Kind() != encoding.ByteArray {
-		return 0
+	dictionary := page.Dictionary()
+	if dictionary == nil {
+		return values.Size()
 	}
-	return values.Size()
+
+	// A dictionary page stores each distinct value once. Count its byte length
+	// every time that value occurs in the data page.
+	entries := dictionary.Page().Data()
+	_, offsets := entries.ByteArray()
+	var size int64
+	for _, index := range values.Int32() {
+		i := int(index)
+		size += int64(offsets[i+1] - offsets[i])
+	}
+	return size
 }
 
 // accumulateLevelHistogram adds level counts from levels to histogram.
