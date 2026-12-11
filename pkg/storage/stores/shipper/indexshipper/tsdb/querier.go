@@ -14,6 +14,7 @@
 package tsdb
 
 import (
+	"slices"
 	"sort"
 	"strings"
 	"unicode/utf8"
@@ -46,8 +47,13 @@ type IndexReader interface {
 
 	Checksum() uint32
 
-	// LabelValues returns possible label values which may not be sorted.
+	// LabelValues returns all label values for one label where all matchers
+	// match. Matchers can apply to any column. The returned list may not be sorted.
 	LabelValues(name string, matchers ...*labels.Matcher) ([]string, error)
+
+	// LabelValuesFiltered returns label values for one label for which filter
+	// returns true. The returned list may not be sorted.
+	LabelValuesFiltered(name string, filter func(string) bool) ([]string, error)
 
 	// Postings returns the postings list iterator for the label pairs.
 	// The Postings here contain the offsets to the series inside the index.
@@ -207,28 +213,16 @@ func postingsForMatcher(ix IndexReader, fpFilter index.FingerprintFilter, m *lab
 		}
 	}
 
-	vals, err := ix.LabelValues(m.Name)
+	res, err := ix.LabelValuesFiltered(m.Name, m.Matches)
 	if err != nil {
 		return nil, err
-	}
-
-	res := make([]string, 0, len(vals))
-	lastVal, isSorted := "", true
-	for _, val := range vals {
-		if m.Matches(val) {
-			res = append(res, val)
-			if isSorted && val < lastVal {
-				isSorted = false
-			}
-			lastVal = val
-		}
 	}
 
 	if len(res) == 0 {
 		return index.EmptyPostings(), nil
 	}
 
-	if !isSorted {
+	if !slices.IsSorted(res) {
 		sort.Strings(res)
 	}
 	return ix.Postings(m.Name, fpFilter, res...)
@@ -252,24 +246,12 @@ func inversePostingsForMatcher(ix IndexReader, fpFilter index.FingerprintFilter,
 		return ix.Postings(m.Name, fpFilter, m.Value)
 	}
 
-	vals, err := ix.LabelValues(m.Name)
+	res, err := ix.LabelValuesFiltered(m.Name, func(v string) bool { return !m.Matches(v) })
 	if err != nil {
 		return nil, err
 	}
 
-	res := make([]string, 0, len(vals))
-	lastVal, isSorted := "", true
-	for _, val := range vals {
-		if !m.Matches(val) {
-			res = append(res, val)
-			if isSorted && val < lastVal {
-				isSorted = false
-			}
-			lastVal = val
-		}
-	}
-
-	if !isSorted {
+	if !slices.IsSorted(res) {
 		sort.Strings(res)
 	}
 	return ix.Postings(m.Name, fpFilter, res...)

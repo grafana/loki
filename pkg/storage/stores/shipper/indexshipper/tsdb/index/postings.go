@@ -142,6 +142,34 @@ func (p *MemPostings) LabelValues(name string) []string {
 	return values
 }
 
+// appendDoubling is append, except that a full slice always doubles in
+// capacity. The built-in append only doubles small slices; past 256 elements
+// it grows by about 1.25x, which copies and discards far more memory when
+// collecting a large, unpredictably sized result.
+func appendDoubling(s []string, v string) []string {
+	if len(s) == cap(s) {
+		grown := make([]string, len(s), max(2*cap(s), 16))
+		copy(grown, s)
+		s = grown
+	}
+	return append(s, v)
+}
+
+// LabelValuesFiltered returns the label values for the given name for which
+// filter returns true. Values that do not match are not accumulated.
+func (p *MemPostings) LabelValuesFiltered(name string, filter func(string) bool) []string {
+	p.mtx.RLock()
+	defer p.mtx.RUnlock()
+
+	var values []string // Not preallocated: we don't know what proportion will match.
+	for v := range p.m[name] {
+		if filter(v) {
+			values = appendDoubling(values, v)
+		}
+	}
+	return values
+}
+
 // PostingsStats contains cardinality based statistics for postings.
 type PostingsStats struct {
 	CardinalityMetricsStats []Stat

@@ -1650,7 +1650,13 @@ func (r *ByteSliceReader) LabelValues(name string, matchers ...*labels.Matcher) 
 	if len(matchers) > 0 {
 		return nil, errors.Errorf("matchers parameter is not implemented: %+v", matchers)
 	}
+	return r.LabelValuesFiltered(name, nil)
+}
 
+// LabelValuesFiltered returns the values of label name for which filter returns true.
+// A nil filter means all values, to avoid repeating the code in LabelValues.
+// The returned values should be copied if they need to be used beyond the current tsdb read operation.
+func (r *ByteSliceReader) LabelValuesFiltered(name string, filter func(string) bool) ([]string, error) {
 	e, ok := r.postings[name]
 	if !ok {
 		return nil, nil
@@ -1658,7 +1664,10 @@ func (r *ByteSliceReader) LabelValues(name string, matchers ...*labels.Matcher) 
 	if len(e) == 0 {
 		return nil, nil
 	}
-	values := make([]string, 0, len(e)*symbolFactor)
+	var values []string
+	if filter == nil {
+		values = make([]string, 0, len(e)*symbolFactor)
+	} // else we don't know what proportion of values will match.
 
 	d := encoding.DecWrap(tsdb_enc.NewDecbufAt(r.b, int(r.toc.PostingsTable), nil))
 	d.Skip(e[0].off)
@@ -1677,7 +1686,9 @@ func (r *ByteSliceReader) LabelValues(name string, matchers ...*labels.Matcher) 
 			d.Skip(skip)
 		}
 		s := yoloString(d.UvarintBytes()) // Label value.
-		values = append(values, s)
+		if filter == nil || filter(s) {
+			values = appendDoubling(values, s)
+		}
 		if s == lastVal {
 			break
 		}
