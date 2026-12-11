@@ -160,16 +160,7 @@ func (b *Builder) Append(entry Record) {
 	b.metrics.recordCount.Inc()
 
 	b.records = append(b.records, entry)
-	b.recordsSize += recordSize(entry)
-}
-
-// RecordOverhead is the number of bytes that [Builder.UncompressedSize] counts
-// for each record on top of [Record.UncompressedSize]: one byte for the
-// stream ID (as a uvarint) and eight bytes for the timestamp.
-const RecordOverhead = 9
-
-func recordSize(record Record) int {
-	return RecordOverhead + int(record.UncompressedSize())
+	b.recordsSize += int(entry.UncompressedSize())
 }
 
 func (b *Builder) flushSection() *table {
@@ -184,8 +175,8 @@ func (b *Builder) flushSection() *table {
 	return section
 }
 
-// UncompressedSize returns the current uncompressed size of the logs section
-// in bytes.
+// UncompressedSize returns the sum of [Record.UncompressedSize] over the
+// buffered records.
 func (b *Builder) UncompressedSize() int {
 	return b.recordsSize
 }
