@@ -2,6 +2,8 @@ package tsdb
 
 import (
 	"context"
+	"math/rand"
+	"slices"
 	"sync"
 	"testing"
 
@@ -248,5 +250,45 @@ func TestMergeChunkRefs(t *testing.T) {
 			got := mergeChunkRefs(make([]logproto.ChunkRefWithSizingInfo, 0), tc.groups)
 			require.Equal(t, tc.expected, got)
 		})
+	}
+}
+
+// TestMergeChunkRefs_Randomized compares the merge against a simple reference
+// (concatenate, stable sort, keep the first of equal refs) on small key spaces
+// that produce many duplicates, empty groups and, sometimes, unsorted groups.
+func TestMergeChunkRefs_Randomized(t *testing.T) {
+	rnd := rand.New(rand.NewSource(1))
+	cmpValues := func(a, b logproto.ChunkRefWithSizingInfo) int { return compareChunkRefs(&a, &b) }
+
+	for iter := 0; iter < 2000; iter++ {
+		groups := make([][]logproto.ChunkRefWithSizingInfo, rnd.Intn(14))
+		for g := range groups {
+			for i, n := 0, rnd.Intn(30); i < n; i++ {
+				k := rnd.Intn(40)
+				groups[g] = append(groups[g], logproto.ChunkRefWithSizingInfo{
+					ChunkRef: logproto.ChunkRef{UserID: "fake", Fingerprint: uint64(k / 5), From: model.Time(k % 5), Through: 10, Checksum: 1},
+					// Different sizing for equal refs shows which copy was kept.
+					KB:      uint32(rnd.Intn(1000)),
+					Entries: uint32(rnd.Intn(1000)),
+				})
+			}
+			if rnd.Intn(5) != 0 {
+				slices.SortStableFunc(groups[g], cmpValues)
+			}
+		}
+
+		var want []logproto.ChunkRefWithSizingInfo
+		for _, g := range groups {
+			want = append(want, g...)
+		}
+		slices.SortStableFunc(want, cmpValues)
+		want = slices.CompactFunc(want, func(a, b logproto.ChunkRefWithSizingInfo) bool { return cmpValues(a, b) == 0 })
+
+		got := mergeChunkRefs(nil, groups)
+		if len(want) == 0 {
+			require.Empty(t, got, "iteration %d", iter)
+			continue
+		}
+		require.Equal(t, want, got, "iteration %d", iter)
 	}
 }

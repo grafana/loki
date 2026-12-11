@@ -17,6 +17,7 @@ import (
 	"github.com/grafana/loki/v3/pkg/storage/chunk"
 	"github.com/grafana/loki/v3/pkg/storage/stores/shipper/indexshipper/tsdb/index"
 	"github.com/grafana/loki/v3/pkg/storage/stores/shipper/indexshipper/tsdb/sharding"
+	"github.com/grafana/loki/v3/pkg/util/loser"
 )
 
 type MultiIndex struct {
@@ -158,7 +159,7 @@ func (i *MultiIndex) forMatchingIndices(ctx context.Context, from, through model
 
 // compareChunkRefs orders chunk refs by (fingerprint, from, through, checksum).
 // UserID is ignored because a call only covers a single tenant.
-func compareChunkRefs(a, b logproto.ChunkRefWithSizingInfo) int {
+func compareChunkRefs(a, b *logproto.ChunkRefWithSizingInfo) int {
 	if c := cmp.Compare(a.Fingerprint, b.Fingerprint); c != 0 {
 		return c
 	}
@@ -171,22 +172,81 @@ func compareChunkRefs(a, b logproto.ChunkRefWithSizingInfo) int {
 	return cmp.Compare(a.Checksum, b.Checksum)
 }
 
-// mergeChunkRefs appends all refs in groups to res, sorts them and removes
-// duplicates. Groups are returned to ChunkRefsPool.
+// chunkRefKey is the current ref of a group being merged. group is the
+// position of the group, so that equal refs from earlier groups win. It holds
+// a pointer so that the loser tree copies 16 bytes per comparison, not a ref.
+type chunkRefKey struct {
+	ref   *logproto.ChunkRefWithSizingInfo
+	group int
+}
+
+// chunkRefSeq iterates a sorted group for the loser tree.
+type chunkRefSeq struct {
+	rest []logproto.ChunkRefWithSizingInfo
+	key  chunkRefKey
+}
+
+func (s *chunkRefSeq) Next() bool {
+	if len(s.rest) == 0 {
+		return false
+	}
+	s.key.ref, s.rest = &s.rest[0], s.rest[1:]
+	return true
+}
+
+func chunkRefKeyLess(a, b chunkRefKey) bool {
+	if c := compareChunkRefs(a.ref, b.ref); c != 0 {
+		return c < 0
+	}
+	return a.group < b.group
+}
+
+// maxChunkRef sorts after every real ref and marks an exhausted group.
+var maxChunkRef = logproto.ChunkRefWithSizingInfo{ChunkRef: logproto.ChunkRef{
+	Fingerprint: math.MaxUint64, From: math.MaxInt64, Through: math.MaxInt64, Checksum: math.MaxUint32,
+}}
+
+// mergeChunkRefs merges the per-index results in groups into res, ordered by
+// (fingerprint, from, through, checksum) with duplicates removed. When the same
+// ref appears more than once, the first occurrence in groups order is kept.
 //
-// The sort is stable so that, when the same ref appears more than once with
-// different sizing info, the first occurrence in groups order is kept.
+// Indexes return refs ordered by fingerprint, so groups are normally sorted
+// already and are merged directly. It takes ownership of groups: any unsorted
+// group is sorted in place, and all groups are returned to ChunkRefsPool.
 func mergeChunkRefs(res []logproto.ChunkRefWithSizingInfo, groups [][]logproto.ChunkRefWithSizingInfo) []logproto.ChunkRefWithSizingInfo {
-	for _, g := range groups {
-		res = append(res, g...)
-		ChunkRefsPool.Put(g)
+	byRef := func(a, b logproto.ChunkRefWithSizingInfo) int { return compareChunkRefs(&a, &b) }
+
+	seqs := make([]chunkRefSeq, 0, len(groups))
+	total := 0
+	for i, g := range groups {
+		if !slices.IsSortedFunc(g, byRef) {
+			slices.SortStableFunc(g, byRef)
+		}
+		if len(g) > 0 {
+			total += len(g)
+			seqs = append(seqs, chunkRefSeq{rest: g, key: chunkRefKey{group: i}})
+		}
+	}
+	ptrs := make([]*chunkRefSeq, len(seqs))
+	for i := range seqs {
+		ptrs[i] = &seqs[i]
+	}
+	res = slices.Grow(res, total)
+
+	tree := loser.New(ptrs, chunkRefKey{ref: &maxChunkRef, group: math.MaxInt},
+		func(s *chunkRefSeq) chunkRefKey { return s.key }, chunkRefKeyLess, func(*chunkRefSeq) {})
+	for tree.Next() {
+		ref := tree.Winner().key.ref
+		// Equal refs come out of the tree consecutively, earliest group first.
+		if n := len(res); n == 0 || compareChunkRefs(&res[n-1], ref) != 0 {
+			res = append(res, *ref)
+		}
 	}
 
-	slices.SortStableFunc(res, compareChunkRefs)
-
-	return slices.CompactFunc(res, func(a, b logproto.ChunkRefWithSizingInfo) bool {
-		return compareChunkRefs(a, b) == 0
-	})
+	for _, g := range groups {
+		ChunkRefsPool.Put(g)
+	}
+	return res
 }
 
 // shardOverlaps reports whether idx may hold fingerprints matched by fpFilter.
