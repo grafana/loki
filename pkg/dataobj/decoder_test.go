@@ -111,6 +111,15 @@ func TestDecoder_ExtendedMetadataRegionEnd(t *testing.T) {
 		require.ErrorIs(t, err, errCannotCacheMetadata)
 	})
 
+	t.Run("a section whose type has no name reference is rejected as not cacheable", func(t *testing.T) {
+		md := newTestSectionMD(0, 1024)
+		md.Types[1].NameRef = nil
+
+		_, err := d.extendedMetadataRegionEnd(md, startOff, testMaxBytes)
+		require.EqualError(t, err, "cannot cache data-object metadata region: getting section 0 type: missing section type: typeRef 1 has no name reference")
+		require.ErrorIs(t, err, errCannotCacheMetadata)
+	})
+
 	t.Run("an offset and length that individually fit but overflow int64 when summed are rejected", func(t *testing.T) {
 		// The sum, added to startOff as int64 arithmetic, wraps past math.MaxInt64 and back around to
 		// a value smaller than startOff. The end < startOff check must catch this wraparound directly,
