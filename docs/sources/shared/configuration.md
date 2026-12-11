@@ -2659,11 +2659,13 @@ storage:
     # CLI flag: -common.storage.hedge-requests-at
     [at: <duration> | default = 0s]
 
-    # The maximum of hedge requests allowed.
+    # The maximum number of requests for one call, including the original
+    # request.
     # CLI flag: -common.storage.hedge-requests-up-to
     [up_to: <int> | default = 2]
 
-    # The maximum of hedge requests allowed per seconds.
+    # The maximum number of hedged requests per second. A hedged request above
+    # the limit is not sent.
     # CLI flag: -common.storage.hedge-max-per-second
     [max_per_second: <int> | default = 5]
 
@@ -7034,17 +7036,23 @@ The `storage_config` block configures one of many possible stores for both the i
 # Storage (Swift) object storage backend.
 [swift: <swift_storage_config>]
 
+# Hedges object-storage reads. A read with no response after the delay gets
+# another request, and the first response wins. It applies to chunk reads, and
+# to the data-object reads of the querier and the dataobj-metastore-gateway.
+# Only the S3, GCS, Azure and Swift backends support it. Chunk reads also
+# support IBM COS.
 hedging:
   # If set to a non-zero value a second request will be issued at the provided
   # duration. Default is 0 (disabled)
   # CLI flag: -store.hedge-requests-at
   [at: <duration> | default = 0s]
 
-  # The maximum of hedge requests allowed.
+  # The maximum number of requests for one call, including the original request.
   # CLI flag: -store.hedge-requests-up-to
   [up_to: <int> | default = 2]
 
-  # The maximum of hedge requests allowed per seconds.
+  # The maximum number of hedged requests per second. A hedged request above the
+  # limit is not sent.
   # CLI flag: -store.hedge-max-per-second
   [max_per_second: <int> | default = 5]
 
