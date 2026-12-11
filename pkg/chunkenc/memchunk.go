@@ -424,6 +424,9 @@ func newByteChunk(b []byte, blockSize, targetSize int, fromCheckpoint bool) (*Me
 		if db.err() != nil {
 			return nil, errors.Wrap(db.err(), "verifying encoding")
 		}
+		if !enc.IsSupported() {
+			return nil, errors.Errorf("invalid encoding %d", enc)
+		}
 		bc.encoding = enc
 	default:
 		return nil, errors.Errorf("invalid version %d", version)

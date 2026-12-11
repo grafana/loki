@@ -43,6 +43,13 @@ func (f *lockedSeriesFilterer) ShouldFilter(lbls labels.Labels) bool {
 	return f.Filterer.ShouldFilter(lbls)
 }
 
+// ShouldFilterReadingLines serializes calls to a filter used by multiple scan workers.
+func (f *lockedSeriesFilterer) ShouldFilterReadingLines(lbls labels.Labels) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.Filterer.ShouldFilterReadingLines(lbls)
+}
+
 func (q *chunkRefReadQuery) setFilter(filterer chunk.Filterer, parallel bool) {
 	if filterer == nil {
 		return
@@ -77,11 +84,13 @@ func (s *chunkRefScan) close() {
 	ChunkMetasPool.Put(s.chunks)
 }
 
+// keepSeries reports whether the series passes the fingerprint filter and the chunk filterer. The
+// chunk refs it keeps are for reads of lines, so the filterer is asked whether it may read the lines.
 func (q *chunkRefReadQuery) keepSeries(fp model.Fingerprint, lbls *labels.Labels) bool {
 	if q.fpFilter != nil && !q.fpFilter.Match(fp) {
 		return false
 	}
-	return lbls == nil || !q.filterer.ShouldFilter(*lbls)
+	return lbls == nil || !q.filterer.ShouldFilterReadingLines(*lbls)
 }
 
 func (i *TSDBIndex) readChunkRefsSerial(p index.Postings, query chunkRefReadQuery, res []logproto.ChunkRefWithSizingInfo) ([]logproto.ChunkRefWithSizingInfo, error) {
