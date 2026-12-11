@@ -246,6 +246,7 @@ type evalCmd struct {
 	start, end, step time.Duration      // range and select queries
 	direction        logproto.Direction // select queries
 	query            string
+	limits           evalLimits // set by a `limits` directive before the eval
 }
 
 // getTimeRange returns the query's [start, end] range and step.
@@ -340,6 +341,55 @@ func parseEval(line string) (evalCmd, error) {
 	default:
 		return evalCmd{}, fmt.Errorf("expected 'instant', 'range', or 'select' after eval: %q", line)
 	}
+}
+
+// evalLimits holds overrides for the next eval. Positive fields override stack limits; zero fields
+// retain them.
+type evalLimits struct {
+	maxQuerySeries             int
+	maxQueryIntermediateSeries int
+}
+
+// limitNames are the keys a `limits` directive accepts.
+var limitNames = []string{"max_query_series", "max_query_intermediate_series"}
+
+// parseLimits parses a `limits <key>=<value> ...` directive. It returns zero limits and an error for
+// missing or malformed pairs, unknown or duplicate keys, or values that are not positive integers.
+func parseLimits(line string) (evalLimits, error) {
+	var (
+		limits evalLimits
+		seen   = map[string]bool{}
+	)
+	pairs := strings.Fields(strings.TrimPrefix(line, "limits"))
+	if len(pairs) == 0 {
+		return evalLimits{}, fmt.Errorf("`limits` requires at least one <key>=<value> pair (known keys: %s)", strings.Join(limitNames, ", "))
+	}
+	for _, pair := range pairs {
+		key, value, ok := strings.Cut(pair, "=")
+		if !ok || key == "" {
+			return evalLimits{}, fmt.Errorf("invalid limit %q: expected <key>=<value>", pair)
+		}
+		if seen[key] {
+			return evalLimits{}, fmt.Errorf("duplicate limit %q", key)
+		}
+		seen[key] = true
+
+		var target *int
+		switch key {
+		case "max_query_series":
+			target = &limits.maxQuerySeries
+		case "max_query_intermediate_series":
+			target = &limits.maxQueryIntermediateSeries
+		default:
+			return evalLimits{}, fmt.Errorf("unknown limit %q (known: %s)", key, strings.Join(limitNames, ", "))
+		}
+		v, err := strconv.Atoi(value)
+		if err != nil || v <= 0 {
+			return evalLimits{}, fmt.Errorf("invalid value %q for limit %q: must be a positive integer", value, key)
+		}
+		*target = v
+	}
+	return limits, nil
 }
 
 type sample struct {

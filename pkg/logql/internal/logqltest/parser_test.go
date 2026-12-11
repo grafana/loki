@@ -244,6 +244,48 @@ func TestParseEval_SelectDirection(t *testing.T) {
 	require.Equal(t, logproto.FORWARD, cmd.direction)
 }
 
+func TestParseLimits_ShouldReadEachKnownLimit(t *testing.T) {
+	for name, tc := range map[string]struct {
+		line string
+		want evalLimits
+	}{
+		"max_query_series":              {line: `limits max_query_series=5`, want: evalLimits{maxQuerySeries: 5}},
+		"max_query_intermediate_series": {line: `limits max_query_intermediate_series=6`, want: evalLimits{maxQueryIntermediateSeries: 6}},
+		"both, in either order":         {line: `limits max_query_intermediate_series=6 max_query_series=5`, want: evalLimits{maxQuerySeries: 5, maxQueryIntermediateSeries: 6}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			limits, err := parseLimits(tc.line)
+			require.NoError(t, err)
+			require.Equal(t, tc.want, limits)
+		})
+	}
+}
+
+func TestParseLimits_ShouldRejectAMalformedDirective(t *testing.T) {
+	for name, tc := range map[string]struct {
+		line    string
+		wantErr string
+	}{
+		"no pairs":                     {line: `limits`, wantErr: "requires at least one"},
+		"unknown key":                  {line: `limits max_query_serie=5`, wantErr: `unknown limit "max_query_serie"`},
+		"unknown key with a bad value": {line: `limits nope=x`, wantErr: `unknown limit "nope"`},
+		"repeated key":                 {line: `limits max_query_series=5 max_query_series=6`, wantErr: "duplicate limit"},
+		"repeated intermediate key":    {line: `limits max_query_intermediate_series=5 max_query_intermediate_series=6`, wantErr: "duplicate limit"},
+		"zero intermediate":            {line: `limits max_query_intermediate_series=0`, wantErr: "must be a positive integer"},
+		"no value":                     {line: `limits max_query_series`, wantErr: "expected <key>=<value>"},
+		"no key":                       {line: `limits =5`, wantErr: "expected <key>=<value>"},
+		"empty value":                  {line: `limits max_query_series=`, wantErr: "must be a positive integer"},
+		"not an integer":               {line: `limits max_query_series=5.5`, wantErr: "must be a positive integer"},
+		"zero":                         {line: `limits max_query_series=0`, wantErr: "must be a positive integer"},
+		"negative":                     {line: `limits max_query_series=-1`, wantErr: "must be a positive integer"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := parseLimits(tc.line)
+			require.ErrorContains(t, err, tc.wantErr)
+		})
+	}
+}
+
 func TestExpectationsParser(t *testing.T) {
 	t.Run("fail with msg qualifier", func(t *testing.T) {
 		p := newExpectationsParser()

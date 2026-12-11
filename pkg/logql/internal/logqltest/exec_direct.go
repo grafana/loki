@@ -17,12 +17,13 @@ import (
 // directExecutionStack runs queries straight through the v1 engine, with no query-frontend in
 // front of it.
 type directExecutionStack struct {
-	t          *testing.T
-	stackName  string
-	limits     logql.Limits
-	engineOpts logql.EngineOpts
-	newQuerier newScriptQuerierFunc
-	querier    logql.Querier
+	t           *testing.T
+	stackName   string
+	limits      logql.Limits
+	runningEval *runningEvalLimits
+	engineOpts  logql.EngineOpts
+	newQuerier  newScriptQuerierFunc
+	querier     logql.Querier
 
 	// dataObjQueryStart is the time from which the querier reads stream-first queries from data
 	// objects. It is zero when the querier reads no data objects.
@@ -32,24 +33,28 @@ type directExecutionStack struct {
 // newDirectTimestampFirstStack returns the direct stack in timestamp-first order, changed by opts.
 func newDirectTimestampFirstStack(t *testing.T, stackName string, opts ...stackOption) *directExecutionStack {
 	o := newStackOptions(opts...)
-	return &directExecutionStack{t: t, stackName: stackName, limits: execLimits{maxQuerySeries: o.maxQuerySeries}, engineOpts: newEngineOpts(o), newQuerier: newChunkQuerier}
+	runningEval := newRunningEvalLimits()
+	return &directExecutionStack{t: t, stackName: stackName, limits: newExecLimits(o, false, runningEval), runningEval: runningEval, engineOpts: newEngineOpts(o), newQuerier: newChunkQuerier}
 }
 
 // newDirectStreamFirstStack returns the direct stack with stream-first execution enabled, changed
 // by opts.
 func newDirectStreamFirstStack(t *testing.T, stackName string, opts ...stackOption) *directExecutionStack {
 	o := newStackOptions(opts...)
-	return &directExecutionStack{t: t, stackName: stackName, limits: execLimits{streamFirstExecutionEnabled: true, maxQuerySeries: o.maxQuerySeries}, engineOpts: newEngineOpts(o), newQuerier: newChunkQuerier}
+	runningEval := newRunningEvalLimits()
+	return &directExecutionStack{t: t, stackName: stackName, limits: newExecLimits(o, true, runningEval), runningEval: runningEval, engineOpts: newEngineOpts(o), newQuerier: newChunkQuerier}
 }
 
 // newDirectDataObjStack returns the direct stack with stream-first execution enabled, changed by
 // opts. The stack reads all the data of stream-first queries from data objects.
 func newDirectDataObjStack(t *testing.T, stackName string, opts ...stackOption) *directExecutionStack {
 	o := newStackOptions(opts...)
+	runningEval := newRunningEvalLimits()
 	return &directExecutionStack{
 		t:                 t,
 		stackName:         stackName,
-		limits:            execLimits{streamFirstExecutionEnabled: true, maxQuerySeries: o.maxQuerySeries},
+		limits:            newExecLimits(o, true, runningEval),
+		runningEval:       runningEval,
 		engineOpts:        newEngineOpts(o),
 		newQuerier:        newDataObjQuerierFunc(epoch),
 		dataObjQueryStart: epoch,
@@ -77,6 +82,8 @@ func (s *directExecutionStack) setStores(stores *scriptStores) {
 }
 
 func (s *directExecutionStack) eval(cmd evalCmd) (logqlmodel.Result, error) {
+	defer s.runningEval.set(cmd.limits)()
+
 	engine := logql.NewEngine(s.engineOpts, s.querier, s.limits, log.NewNopLogger())
 
 	start, end, step := cmd.getTimeRange()
