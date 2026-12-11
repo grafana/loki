@@ -5,7 +5,7 @@
   "check":
     "uses": "grafana/loki-release/.github/workflows/check.yml@0504e3500489153335c44e2570e9207b310ba8e8"
     "with":
-      "build_image": "golang:1.27.4"
+      "build_image": "golang:1.27.5"
       "golang_ci_lint_version": "v2.14.0"
       "release_lib_ref": "0504e3500489153335c44e2570e9207b310ba8e8"
       "skip_validation": false

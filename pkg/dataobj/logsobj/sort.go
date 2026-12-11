@@ -163,13 +163,10 @@ func (b *Builder) writeLogsSections(
 				// so the section builder must not drop any. Otherwise the
 				// stream counters would count records that the builder drops.
 				lb = logs.NewBuilder(b.sortLogsMetrics, logs.BuilderOptions{
-					PageSizeHint:     int(b.cfg.TargetPageSize),
-					PageMaxRowCount:  b.cfg.MaxPageRows,
-					BufferSize:       int(b.cfg.BufferSize),
-					StripeMergeLimit: b.cfg.SectionStripeMergeLimit,
-					AppendStrategy:   logs.AppendOrdered,
-					SortOrder:        logs.SortSchemaASC,
-					DropDuplicates:   false,
+					PageSizeHint:    int(b.cfg.TargetPageSize),
+					PageMaxRowCount: b.cfg.MaxPageRows,
+					SortOrder:       logs.SortSchemaASC,
+					DropDuplicates:  false,
 				})
 				lb.SetTenant(tenant)
 			}
@@ -373,9 +370,8 @@ type sortedStream struct {
 	key   streams.SortKey
 
 	// uncompressedBytes is the number of bytes that the records of the stream
-	// add to the size of a logs section builder. That is the uncompressed size
-	// of the stream plus [logs.RecordOverhead] for each row. It comes from the
-	// stream stats of the input, which can count duplicates that the sort
+	// add to the size of a logs section builder. It comes from the stream stats
+	// of the input, which can count duplicates that the sort
 	// drops, so it is an upper bound. The sort plan uses it to size the ranges.
 	uncompressedBytes int64
 }
@@ -416,7 +412,7 @@ func newSortedStreams(iter result.Seq[streams.Stream], tenant string, schemaLabe
 			Stream:            stream,
 			oldID:             stream.ID,
 			key:               key,
-			uncompressedBytes: stream.UncompressedSize + int64(stream.Rows)*logs.RecordOverhead,
+			uncompressedBytes: stream.UncompressedSize,
 		}
 		s.Rows, s.UncompressedSize = 0, 0
 		sortedStreams = append(sortedStreams, s)
