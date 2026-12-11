@@ -2,6 +2,8 @@ package tsdb
 
 import (
 	"context"
+	"math/rand"
+	"slices"
 	"sync"
 	"testing"
 
@@ -190,4 +192,114 @@ func TestMultiIndex_ConcurrentChunkFilterer(t *testing.T) {
 		}()
 	}
 	wg.Wait()
+}
+
+func TestMergeChunkRefs(t *testing.T) {
+	ref := func(fp uint64, from, through model.Time, checksum uint32, kb uint32) logproto.ChunkRefWithSizingInfo {
+		return logproto.ChunkRefWithSizingInfo{
+			ChunkRef: logproto.ChunkRef{UserID: "fake", Fingerprint: fp, From: from, Through: through, Checksum: checksum},
+			KB:       kb,
+			Entries:  kb * 10,
+		}
+	}
+
+	for _, tc := range []struct {
+		name     string
+		groups   [][]logproto.ChunkRefWithSizingInfo
+		expected []logproto.ChunkRefWithSizingInfo
+	}{
+		{
+			name:     "no groups",
+			expected: []logproto.ChunkRefWithSizingInfo{},
+		},
+		{
+			name: "single group is sorted",
+			groups: [][]logproto.ChunkRefWithSizingInfo{
+				{ref(2, 0, 1, 1, 1), ref(1, 5, 6, 2, 2), ref(1, 0, 1, 3, 3)},
+			},
+			expected: []logproto.ChunkRefWithSizingInfo{ref(1, 0, 1, 3, 3), ref(1, 5, 6, 2, 2), ref(2, 0, 1, 1, 1)},
+		},
+		{
+			name: "duplicates across groups are removed",
+			groups: [][]logproto.ChunkRefWithSizingInfo{
+				{ref(1, 0, 1, 1, 1), ref(2, 0, 1, 2, 2)},
+				{ref(2, 0, 1, 2, 2), ref(3, 0, 1, 3, 3)},
+				{ref(1, 0, 1, 1, 1), ref(3, 0, 1, 3, 3)},
+			},
+			expected: []logproto.ChunkRefWithSizingInfo{ref(1, 0, 1, 1, 1), ref(2, 0, 1, 2, 2), ref(3, 0, 1, 3, 3)},
+		},
+		{
+			name: "first duplicate wins when sizing differs",
+			groups: [][]logproto.ChunkRefWithSizingInfo{
+				{ref(1, 0, 1, 1, 10), ref(2, 0, 1, 1, 1)},
+				{ref(1, 0, 1, 1, 20)},
+				{ref(1, 0, 1, 1, 30), ref(1, 0, 1, 1, 40)},
+			},
+			expected: []logproto.ChunkRefWithSizingInfo{ref(1, 0, 1, 1, 10), ref(2, 0, 1, 1, 1)},
+		},
+		{
+			name: "refs differing only by checksum are kept",
+			groups: [][]logproto.ChunkRefWithSizingInfo{
+				{ref(1, 0, 1, 2, 1)},
+				{ref(1, 0, 1, 1, 1)},
+			},
+			expected: []logproto.ChunkRefWithSizingInfo{ref(1, 0, 1, 1, 1), ref(1, 0, 1, 2, 1)},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := mergeChunkRefs(make([]logproto.ChunkRefWithSizingInfo, 0), tc.groups)
+			require.Equal(t, tc.expected, got)
+		})
+	}
+}
+
+// TestMergeChunkRefs_Randomized compares the merge against a simple reference
+// (concatenate, stable sort, keep the first of equal refs) on small key spaces
+// that produce many duplicates, empty groups and, sometimes, unsorted groups.
+func TestMergeChunkRefs_Randomized(t *testing.T) {
+	rnd := rand.New(rand.NewSource(1))
+	cmpValues := func(a, b logproto.ChunkRefWithSizingInfo) int { return compareChunkRefs(&a, &b) }
+
+	for iter := 0; iter < 2000; iter++ {
+		groups := make([][]logproto.ChunkRefWithSizingInfo, rnd.Intn(14))
+		for g := range groups {
+			for i, n := 0, rnd.Intn(30); i < n; i++ {
+				k := rnd.Intn(40)
+				groups[g] = append(groups[g], logproto.ChunkRefWithSizingInfo{
+					ChunkRef: logproto.ChunkRef{UserID: "fake", Fingerprint: uint64(k / 5), From: model.Time(k % 5), Through: 10, Checksum: 1},
+					// Different sizing for equal refs shows which copy was kept.
+					KB:      uint32(rnd.Intn(1000)),
+					Entries: uint32(rnd.Intn(1000)),
+				})
+			}
+			if rnd.Intn(5) != 0 {
+				slices.SortStableFunc(groups[g], cmpValues)
+			}
+		}
+
+		var want []logproto.ChunkRefWithSizingInfo
+		for _, g := range groups {
+			want = append(want, g...)
+		}
+		slices.SortStableFunc(want, cmpValues)
+		want = slices.CompactFunc(want, func(a, b logproto.ChunkRefWithSizingInfo) bool { return cmpValues(a, b) == 0 })
+
+		got := mergeChunkRefs(nil, groups)
+		if len(want) == 0 {
+			require.Empty(t, got, "iteration %d", iter)
+			continue
+		}
+		require.Equal(t, want, got, "iteration %d", iter)
+	}
+}
+
+// TestMergeChunkRefs_AppendsToRes checks that existing content in res is kept
+// and that the first merged ref is not compared against it.
+func TestMergeChunkRefs_AppendsToRes(t *testing.T) {
+	ref := func(fp uint64) logproto.ChunkRefWithSizingInfo {
+		return logproto.ChunkRefWithSizingInfo{ChunkRef: logproto.ChunkRef{UserID: "fake", Fingerprint: fp, From: 0, Through: 1, Checksum: 1}}
+	}
+	res := []logproto.ChunkRefWithSizingInfo{ref(1)}
+	got := mergeChunkRefs(res, [][]logproto.ChunkRefWithSizingInfo{{ref(1), ref(2)}, {ref(2)}})
+	require.Equal(t, []logproto.ChunkRefWithSizingInfo{ref(1), ref(1), ref(2)}, got)
 }
