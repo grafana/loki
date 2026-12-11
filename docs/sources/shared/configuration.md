@@ -1017,19 +1017,9 @@ dataobj:
       # CLI flag: -dataobj.builder.logsobj-builder.target-section-size
       [target_section_size: <int> | default = 512MiB]
 
-      # The size of logs to buffer in memory before adding into columnar
-      # builders, used to reduce CPU load of sorting.
-      # CLI flag: -dataobj.builder.logsobj-builder.buffer-size
-      [buffer_size: <int> | default = 128MiB]
-
-      # The maximum number of dataobj section stripes to merge into a section at
-      # once. Must be greater than 1.
-      # CLI flag: -dataobj.builder.logsobj-builder.section-stripe-merge-limit
-      [section_stripe_merge_limit: <int> | default = 2]
-
       # Expected compression ratio for log data, used to estimate compressed
-      # output size from uncompressed buffered records. Only takes effect with
-      # ordered append. Set to either 0 or 1 to disable.
+      # output size from uncompressed buffered records. Set to either 0 or 1 to
+      # disable.
       # CLI flag: -dataobj.builder.logsobj-builder.estimated-compression-ratio
       [estimated_compression_ratio: <int> | default = 8]
 
@@ -1056,19 +1046,9 @@ dataobj:
       # CLI flag: -dataobj.builder.indexobj-builder.target-section-size
       [target_section_size: <int> | default = 512MiB]
 
-      # The size of logs to buffer in memory before adding into columnar
-      # builders, used to reduce CPU load of sorting.
-      # CLI flag: -dataobj.builder.indexobj-builder.buffer-size
-      [buffer_size: <int> | default = 128MiB]
-
-      # The maximum number of dataobj section stripes to merge into a section at
-      # once. Must be greater than 1.
-      # CLI flag: -dataobj.builder.indexobj-builder.section-stripe-merge-limit
-      [section_stripe_merge_limit: <int> | default = 2]
-
       # Expected compression ratio for log data, used to estimate compressed
-      # output size from uncompressed buffered records. Only takes effect with
-      # ordered append. Set to either 0 or 1 to disable.
+      # output size from uncompressed buffered records. Set to either 0 or 1 to
+      # disable.
       # CLI flag: -dataobj.builder.indexobj-builder.estimated-compression-ratio
       [estimated_compression_ratio: <int> | default = 1]
 
@@ -1549,19 +1529,9 @@ dataobj:
       # CLI flag: -dataobj.compaction.indexobj-builder.target-section-size
       [target_section_size: <int> | default = 512MiB]
 
-      # The size of logs to buffer in memory before adding into columnar
-      # builders, used to reduce CPU load of sorting.
-      # CLI flag: -dataobj.compaction.indexobj-builder.buffer-size
-      [buffer_size: <int> | default = 128MiB]
-
-      # The maximum number of dataobj section stripes to merge into a section at
-      # once. Must be greater than 1.
-      # CLI flag: -dataobj.compaction.indexobj-builder.section-stripe-merge-limit
-      [section_stripe_merge_limit: <int> | default = 2]
-
       # Expected compression ratio for log data, used to estimate compressed
-      # output size from uncompressed buffered records. Only takes effect with
-      # ordered append. Set to either 0 or 1 to disable.
+      # output size from uncompressed buffered records. Set to either 0 or 1 to
+      # disable.
       # CLI flag: -dataobj.compaction.indexobj-builder.estimated-compression-ratio
       [estimated_compression_ratio: <int> | default = 8]
 
@@ -1588,19 +1558,9 @@ dataobj:
       # CLI flag: -dataobj.compaction.logsobj-builder.target-section-size
       [target_section_size: <int> | default = 512MiB]
 
-      # The size of logs to buffer in memory before adding into columnar
-      # builders, used to reduce CPU load of sorting.
-      # CLI flag: -dataobj.compaction.logsobj-builder.buffer-size
-      [buffer_size: <int> | default = 128MiB]
-
-      # The maximum number of dataobj section stripes to merge into a section at
-      # once. Must be greater than 1.
-      # CLI flag: -dataobj.compaction.logsobj-builder.section-stripe-merge-limit
-      [section_stripe_merge_limit: <int> | default = 2]
-
       # Expected compression ratio for log data, used to estimate compressed
-      # output size from uncompressed buffered records. Only takes effect with
-      # ordered append. Set to either 0 or 1 to disable.
+      # output size from uncompressed buffered records. Set to either 0 or 1 to
+      # disable.
       # CLI flag: -dataobj.compaction.logsobj-builder.estimated-compression-ratio
       [estimated_compression_ratio: <int> | default = 8]
 
@@ -4508,7 +4468,8 @@ discover_generic_fields:
 [max_query_series: <int> | default = 500]
 
 # Experimental: Limit the maximum number of intermediate series that a query may
-# hold while it evaluates a metric query. 0 to disable. Not enforced yet.
+# hold while it evaluates a metric query. 0 to disable. Otherwise a query is
+# never limited below -querier.max-query-series.
 # CLI flag: -querier.max-query-intermediate-series
 [max_query_intermediate_series: <int> | default = 0]
 
@@ -5881,6 +5842,12 @@ engine:
   # histograms without it.
   # CLI flag: -querier.engine.enable-histograms
   [enable_histograms: <boolean> | default = false]
+
+  # Experimental: Comma-separated counts of intermediate series. A query logs a
+  # line the first time the series its range iterators hold reach each count.
+  # Set empty to turn off.
+  # CLI flag: -querier.engine.intermediate-series-breadcrumbs
+  [intermediate_series_breadcrumbs: <string> | default = "10000,50000,100000,500000"]
 
 # The maximum number of queries that can be simultaneously processed by the
 # querier.

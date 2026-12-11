@@ -54,7 +54,6 @@ type builderOptions struct {
 	targetSectionSize flagext.Bytes
 	targetPageSize    flagext.Bytes
 	targetObjectSize  flagext.Bytes
-	bufferSize        flagext.Bytes
 	maxPageRows       int
 	objectsPerIndex   int
 	overrides         logsobj.TenantOverrides
@@ -89,12 +88,6 @@ func WithTargetPageSize(size flagext.Bytes) Option {
 // of the few the builder's default otherwise produces. Zero keeps the builder's default.
 func WithTargetObjectSize(size flagext.Bytes) Option {
 	return func(o *builderOptions) { o.targetObjectSize = size }
-}
-
-// WithBufferSize sets the size of the buffer the builder accumulates encoded data in before
-// flushing it. Zero keeps the builder's default.
-func WithBufferSize(size flagext.Bytes) Option {
-	return func(o *builderOptions) { o.bufferSize = size }
 }
 
 // WithMaxPageRows caps the row count of an encoded page. Zero keeps the builder's default.
@@ -162,7 +155,6 @@ func NewBuilder(t testing.TB, opts ...Option) *Builder {
 	var builderConfig logsobj.BuilderBaseConfig
 	_ = builderConfig.TargetPageSize.Set("1MB")
 	_ = builderConfig.TargetObjectSize.Set("512MB")
-	_ = builderConfig.BufferSize.Set("128MB")
 	_ = builderConfig.TargetSectionSize.Set("512MB")
 	builderConfig.RegisterFlagsWithPrefix("", flag.NewFlagSet("", flag.PanicOnError)) // Acquire the remaining defaults
 	if options.targetSectionSize > 0 {
@@ -173,9 +165,6 @@ func NewBuilder(t testing.TB, opts ...Option) *Builder {
 	}
 	if options.targetObjectSize > 0 {
 		builderConfig.TargetObjectSize = options.targetObjectSize
-	}
-	if options.bufferSize > 0 {
-		builderConfig.BufferSize = options.bufferSize
 	}
 	if options.maxPageRows > 0 {
 		builderConfig.MaxPageRows = options.maxPageRows

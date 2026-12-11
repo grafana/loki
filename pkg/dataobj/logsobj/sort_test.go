@@ -199,12 +199,10 @@ func TestBuilder_FlushAndSortParallelism(t *testing.T) {
 		hugeSection  = 1 << 29
 	)
 	cfg := BuilderBaseConfig{
-		TargetPageSize:          4 << 10,
-		MaxPageRows:             100,
-		TargetObjectSize:        1 << 30,
-		TargetSectionSize:       smallSection,
-		BufferSize:              16 << 10,
-		SectionStripeMergeLimit: 2,
+		TargetPageSize:    4 << 10,
+		MaxPageRows:       100,
+		TargetObjectSize:  1 << 30,
+		TargetSectionSize: smallSection,
 	}
 
 	type shape struct {
@@ -399,9 +397,8 @@ func TestBuilder_WriteLogsSections(t *testing.T) {
 		sorter, sections, plan := newRun(t, 1)
 		sorter.cfg.TargetSectionSize = 1
 		lb := logs.NewBuilder(sorter.sortLogsMetrics, logs.BuilderOptions{
-			PageSizeHint:   int(sorter.cfg.TargetPageSize),
-			AppendStrategy: logs.AppendOrdered,
-			SortOrder:      logs.SortSchemaASC,
+			PageSizeHint: int(sorter.cfg.TargetPageSize),
+			SortOrder:    logs.SortSchemaASC,
 		})
 		lb.SetTenant("tenant")
 		var released []int
@@ -504,14 +501,12 @@ func BenchmarkBuilder_FlushAndSortParallelism(b *testing.B) {
 	for _, parallelism := range []int{1, 2, 4, 8} {
 		b.Run(fmt.Sprintf("parallelism=%d", parallelism), func(b *testing.B) {
 			cfg := BuilderBaseConfig{
-				TargetPageSize:          1 << 20,
-				MaxPageRows:             10_000,
-				TargetObjectSize:        1 << 30,
-				TargetSectionSize:       16 << 20,
-				BufferSize:              16 << 20,
-				SectionStripeMergeLimit: 2,
-				SortParallelism:         parallelism,
-				DropDuplicates:          true,
+				TargetPageSize:    1 << 20,
+				MaxPageRows:       10_000,
+				TargetObjectSize:  1 << 30,
+				TargetSectionSize: 16 << 20,
+				SortParallelism:   parallelism,
+				DropDuplicates:    true,
 			}
 			builder, err := NewBuilder(testTenant, cfg, nil, NewBuilderMetrics(), log.NewNopLogger(), NoTenantOverrides{})
 			require.NoError(b, err)
