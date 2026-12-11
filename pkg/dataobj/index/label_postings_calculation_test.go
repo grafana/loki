@@ -10,6 +10,7 @@ import (
 	"github.com/prometheus/prometheus/model/labels"
 	"github.com/stretchr/testify/require"
 
+	"github.com/grafana/loki/v3/pkg/dataobj"
 	"github.com/grafana/loki/v3/pkg/dataobj/index/indexobj"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/logs"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/postings"
@@ -464,7 +465,7 @@ func BenchmarkLabelPostingsCalculation_ProcessBatch(b *testing.B) {
 			b.ReportAllocs()
 
 			for range b.N {
-				builder, err := indexobj.NewBuilder("bench-tenant", testCalculatorConfig, nil, indexobj.NewBuilderMetrics(nil), nil)
+				builder, err := indexobj.NewBuilder("bench-tenant", testCalculatorConfig, nil, indexobj.NewBuilderMetrics(nil), nil, dataobj.Uncompacted)
 				if err != nil {
 					b.Fatal(err)
 				}
@@ -505,7 +506,7 @@ func flushAndReadAllPostingsRows(t *testing.T, builder *indexobj.Builder) []post
 		if !postings.CheckSection(s) {
 			continue
 		}
-		sec, err := postings.Open(t.Context(), s)
+		sec, err := postings.Open(t.Context(), s, postings.SectionRef{})
 		require.NoError(t, err)
 
 		r := postings.NewReader(postings.ReaderOptions{ProjectedColumns: sec.Columns()})

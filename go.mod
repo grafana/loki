@@ -1,6 +1,6 @@
 module github.com/grafana/loki/v3
 
-go 1.27.4
+go 1.27.5
 
 ignore ./tools/dev
 
@@ -24,14 +24,13 @@ require (
 	github.com/aliyun/aliyun-oss-go-sdk v3.0.2+incompatible
 	github.com/aliyun/credentials-go v1.4.14
 	github.com/apache/arrow-go/v18 v18.9.0
-	github.com/aws/aws-sdk-go-v2 v1.48.2
-	github.com/aws/aws-sdk-go-v2/config v1.33.23
-	github.com/aws/aws-sdk-go-v2/credentials v1.21.5
-	github.com/aws/aws-sdk-go-v2/service/s3 v1.116.2
-	github.com/aws/smithy-go v1.28.11
+	github.com/aws/aws-sdk-go-v2 v1.49.0
+	github.com/aws/aws-sdk-go-v2/config v1.33.27
+	github.com/aws/aws-sdk-go-v2/credentials v1.21.8
+	github.com/aws/aws-sdk-go-v2/service/s3 v1.117.1
+	github.com/aws/smithy-go v1.28.13
 	github.com/axiomhq/hyperloglog v0.3.0
-	github.com/baidubce/bce-sdk-go v0.9.279
-	github.com/bboreham/go-loser v0.0.0-20230920113527-fcc2c21820a3
+	github.com/baidubce/bce-sdk-go v0.9.280
 	github.com/bits-and-blooms/bloom/v3 v3.7.2
 	github.com/buger/jsonparser v1.6.1
 	github.com/c2h5oh/datasize v0.0.0-20231215233829-aa82cc1e6500
@@ -63,7 +62,7 @@ require (
 	github.com/grafana/dskit v0.0.0-20261126092325-91e4d6e9ad64
 	github.com/grafana/gomemcache v0.0.0-20261125152902-0d86d0d01144
 	github.com/grafana/loki/pkg/push v0.0.0-20261021195341-fdeb199c5b0a
-	github.com/grafana/regexp v0.0.0-20250905093917-f7b3be9d1853
+	github.com/grafana/regexp v0.0.0-20261126101604-92b3ad53b05f
 	github.com/grpc-ecosystem/go-grpc-middleware/v2 v2.3.4
 	github.com/hashicorp/golang-lru/v2 v2.0.7
 	github.com/influxdata/tdigest v0.0.2-0.20210216194612-fc98d27c9e8b
@@ -85,7 +84,7 @@ require (
 	github.com/parquet-go/bitpack v1.1.1
 	github.com/parquet-go/parquet-go v0.33.0
 	// github.com/pierrec/lz4 v2.0.5+incompatible
-	github.com/pierrec/lz4/v4 v4.1.34
+	github.com/pierrec/lz4/v4 v4.1.35
 	github.com/pkg/errors v0.9.1
 	github.com/prometheus/client_golang v1.25.0
 	github.com/prometheus/client_golang/exp v0.0.0-20261019101427-217707f26b14
@@ -98,10 +97,10 @@ require (
 	github.com/richardartoul/molecule v1.0.0
 	github.com/schollz/progressbar/v3 v3.19.1
 	github.com/segmentio/fasthash v1.0.3
-	github.com/shirou/gopsutil/v4 v4.26.10
+	github.com/shirou/gopsutil/v4 v4.26.11
 	github.com/sirupsen/logrus v1.10.2
 	github.com/sony/gobreaker/v2 v2.4.0
-	github.com/spf13/afero v1.15.0
+	github.com/spf13/afero v1.16.1
 	github.com/stretchr/testify v1.12.1
 	github.com/thanos-io/objstore v0.0.0-20261030234810-710b1835d118
 	github.com/tjhop/slog-gokit v0.2.0
@@ -112,21 +111,21 @@ require (
 	github.com/twmb/franz-go/plugin/kotel v1.7.1
 	github.com/twmb/franz-go/plugin/kprom v1.2.1
 	github.com/uber/jaeger-client-go v2.30.0+incompatible
-	github.com/zeebo/xxh3 v1.1.0
-	go.etcd.io/bbolt v1.5.0
+	github.com/zeebo/xxh3 v1.2.0
+	go.etcd.io/bbolt v1.5.1
 	go.opentelemetry.io/collector/pdata v1.72.0
 	go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc v0.72.0
 	go.opentelemetry.io/contrib/instrumentation/net/http/httptrace/otelhttptrace v0.72.0
 	go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp v0.72.0
-	go.opentelemetry.io/otel v1.47.0
+	go.opentelemetry.io/otel v1.48.0
 	go.opentelemetry.io/otel/sdk v1.47.0
-	go.opentelemetry.io/otel/trace v1.47.0
+	go.opentelemetry.io/otel/trace v1.48.0
 	go.uber.org/atomic v1.12.0
 	go.uber.org/goleak v1.3.0
 	go.yaml.in/yaml/v3 v3.0.6
 	go.yaml.in/yaml/v4 v4.0.0
 	go4.org/netipx v0.0.0-20260823151212-3075585bcbeb
-	golang.org/x/net v0.63.0
+	golang.org/x/net v0.64.0
 	golang.org/x/sync v0.25.0
 	golang.org/x/text v0.44.0
 	golang.org/x/time v0.16.0
@@ -161,18 +160,19 @@ require (
 	github.com/alibabacloud-go/tea v1.5.3 // indirect
 	github.com/andybalholm/brotli v1.3.0 // indirect
 	github.com/aws/aws-sdk-go-v2/aws/protocol/eventstream v1.7.29 // indirect
-	github.com/aws/aws-sdk-go-v2/feature/ec2/imds v1.20.11 // indirect
-	github.com/aws/aws-sdk-go-v2/internal/configsources v1.5.14 // indirect
-	github.com/aws/aws-sdk-go-v2/internal/endpoints/v2 v2.8.14 // indirect
-	github.com/aws/aws-sdk-go-v2/internal/v4a v1.5.14 // indirect
+	github.com/aws/aws-sdk-go-v2/feature/ec2/imds v1.20.12 // indirect
+	github.com/aws/aws-sdk-go-v2/internal/configsources v1.5.15 // indirect
+	github.com/aws/aws-sdk-go-v2/internal/endpoints/v2 v2.8.15 // indirect
+	github.com/aws/aws-sdk-go-v2/internal/v4a v1.5.15 // indirect
 	github.com/aws/aws-sdk-go-v2/service/internal/accept-encoding v1.13.27 // indirect
-	github.com/aws/aws-sdk-go-v2/service/internal/checksum v1.11.15 // indirect
-	github.com/aws/aws-sdk-go-v2/service/internal/presigned-url v1.14.14 // indirect
-	github.com/aws/aws-sdk-go-v2/service/internal/s3shared v1.20.14 // indirect
-	github.com/aws/aws-sdk-go-v2/service/signin v1.14.2 // indirect
-	github.com/aws/aws-sdk-go-v2/service/sso v1.39.7 // indirect
-	github.com/aws/aws-sdk-go-v2/service/ssooidc v1.44.7 // indirect
-	github.com/aws/aws-sdk-go-v2/service/sts v1.53.2 // indirect
+	github.com/aws/aws-sdk-go-v2/service/internal/checksum v1.11.16 // indirect
+	github.com/aws/aws-sdk-go-v2/service/internal/presigned-url v1.14.15 // indirect
+	github.com/aws/aws-sdk-go-v2/service/internal/s3shared v1.20.15 // indirect
+	github.com/aws/aws-sdk-go-v2/service/signin v1.14.3 // indirect
+	github.com/aws/aws-sdk-go-v2/service/sso v1.39.8 // indirect
+	github.com/aws/aws-sdk-go-v2/service/ssooidc v1.44.8 // indirect
+	github.com/aws/aws-sdk-go-v2/service/sts v1.55.0 // indirect
+	github.com/bboreham/go-loser v0.0.0-20230920113527-fcc2c21820a3 // indirect
 	github.com/beorn7/perks v1.0.1 // indirect
 	github.com/bits-and-blooms/bitset v1.29.0 // indirect
 	github.com/cenkalti/backoff/v5 v5.0.3 // indirect
@@ -192,7 +192,7 @@ require (
 	github.com/docker/go-metrics v0.1.0 // indirect
 	github.com/docker/go-units v0.5.0 // indirect
 	github.com/dolthub/maphash v0.1.0 // indirect
-	github.com/ebitengine/purego v0.11.2 // indirect
+	github.com/ebitengine/purego v0.11.3 // indirect
 	github.com/edsrzf/mmap-go v1.2.1-0.20241212181136-fad1cd13edbd // indirect
 	github.com/envoyproxy/go-control-plane/envoy v1.40.0 // indirect
 	github.com/envoyproxy/protoc-gen-validate v1.3.3 // indirect
@@ -331,11 +331,10 @@ require (
 	github.com/xhit/go-str2duration/v2 v2.2.0 // indirect
 	github.com/yuin/gopher-lua v1.1.2 // indirect
 	github.com/yusufpapurcu/wmi v1.2.4 // indirect
-	github.com/zeebo/assert v1.3.1 // indirect
 	go.etcd.io/etcd/api/v3 v3.7.3 // indirect
 	go.etcd.io/etcd/client/pkg/v3 v3.7.3 // indirect
 	go.etcd.io/etcd/client/v3 v3.7.3 // indirect
-	go.opentelemetry.io/auto/sdk v1.2.1 // indirect
+	go.opentelemetry.io/auto/sdk v1.2.2 // indirect
 	go.opentelemetry.io/collector/component v1.70.0 // indirect
 	go.opentelemetry.io/collector/confmap v1.70.0 // indirect
 	go.opentelemetry.io/collector/consumer v1.70.0 // indirect
@@ -364,15 +363,15 @@ require (
 	go.opentelemetry.io/otel/exporters/stdout/stdoutlog v0.23.0 // indirect
 	go.opentelemetry.io/otel/exporters/stdout/stdoutmetric v1.47.0 // indirect
 	go.opentelemetry.io/otel/exporters/stdout/stdouttrace v1.47.0 // indirect
-	go.opentelemetry.io/otel/log v1.47.0 // indirect
-	go.opentelemetry.io/otel/metric v1.47.0 // indirect
+	go.opentelemetry.io/otel/log v1.48.0 // indirect
+	go.opentelemetry.io/otel/metric v1.48.0 // indirect
 	go.opentelemetry.io/otel/sdk/log v1.47.0 // indirect
 	go.opentelemetry.io/otel/sdk/metric v1.47.0 // indirect
 	go.opentelemetry.io/proto/otlp v1.11.1 // indirect
 	go.uber.org/multierr v1.11.0 // indirect
 	go.uber.org/zap v1.28.0 // indirect
 	go.yaml.in/yaml/v2 v2.4.5 // indirect
-	golang.org/x/crypto v0.59.0 // indirect
+	golang.org/x/crypto v0.60.0 // indirect
 	golang.org/x/exp v0.0.0-20261014143641-f0251eb4aa3e // indirect
 	golang.org/x/oauth2 v0.38.0 // indirect
 	golang.org/x/sys v0.50.0 // indirect
@@ -409,14 +408,14 @@ exclude k8s.io/client-go v8.0.0+incompatible
 replace github.com/hashicorp/memberlist => github.com/grafana/memberlist v0.3.1-0.20260921102813-8c522db348af
 
 // Insist on the optimised version of grafana/regexp
-replace github.com/grafana/regexp => github.com/grafana/regexp v0.0.0-20250905093917-f7b3be9d1853
+replace github.com/grafana/regexp => github.com/grafana/regexp v0.0.0-20261126101604-92b3ad53b05f
 
 replace github.com/grafana/loki/pkg/push => ./pkg/push
 
 // leodido fork his project to continue support
 replace github.com/influxdata/go-syslog/v3 => github.com/leodido/go-syslog/v4 v4.6.0
 
-replace github.com/thanos-io/objstore => github.com/grafana/objstore v0.0.0-20261106201104-4e98ee68171c
+replace github.com/thanos-io/objstore => github.com/grafana/objstore v0.0.0-20261110104038-705ddbfb2bf3
 
 // Pinned so franz-go only changes on purpose. ApiVersions is capped at v4 for
 // WarpStream, see pkg/kafka/versions.go.

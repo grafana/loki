@@ -39,9 +39,6 @@ var (
 // getPolicyBucketAndStreamsLimit determines which policy bucket to use and the max streams limit
 // for a given tenant and policy. Returns the policy bucket name and the max streams limit.
 // The policy bucket will be the input policy name only if the max streams limit is overridden for the policy.
-//
-// It is shared by usageStore and streamShardStore so both derive the same
-// per-partition budget and policy bucket.
 func getPolicyBucketAndStreamsLimit(limits Limits, numPartitions int, tenant, policy string) (policyBucket string, maxStreams uint64) {
 	defaultMaxStreams := uint64(limits.MaxGlobalStreamsPerUser(tenant) / numPartitions)
 
@@ -57,9 +54,6 @@ func getPolicyBucketAndStreamsLimit(limits Limits, numPartitions int, tenant, po
 // unseen before it is evicted by EvictIdle, or 0 if the bucket has no idle
 // expiry. The shared noPolicy bucket never has one, as it holds the streams
 // of every policy that does not override the stream limits.
-//
-// It is shared by usageStore and streamShardStore so both evict the same
-// streams.
 func resolveIdleExpiry(limits Limits, tenant, policyBucket string) time.Duration {
 	if policyBucket == noPolicy {
 		return 0
@@ -71,16 +65,10 @@ func resolveIdleExpiry(limits Limits, tenant, policyBucket string) time.Duration
 	return expiry
 }
 
-// policyBucketUsage is the per-policy-bucket state of a partition in
-// usageStore and streamShardStore.
-type policyBucketUsage interface {
-	map[uint64]streamUsage | *streamShardPolicyUsage
-}
-
 // tenantIdleExpiries returns the idle expiry of each of the tenant's policy
 // buckets that has one, resolving each policy once rather than once per
 // partition.
-func tenantIdleExpiries[B policyBucketUsage](limits Limits, tenant string, partitions map[int32]map[string]B) map[string]time.Duration {
+func tenantIdleExpiries(limits Limits, tenant string, partitions map[int32]map[string]map[uint64]streamUsage) map[string]time.Duration {
 	var expiries map[string]time.Duration
 	seen := make(map[string]struct{})
 	for _, policies := range partitions {

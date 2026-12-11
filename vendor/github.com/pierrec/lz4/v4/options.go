@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"reflect"
 	"runtime"
-	"slices"
 
 	"github.com/pierrec/lz4/v4/internal/lz4block"
 	"github.com/pierrec/lz4/v4/internal/lz4errors"
@@ -110,6 +109,8 @@ func ChecksumOption(flag bool) Option {
 // SizeOption sets the size of the original uncompressed data (default=0). It is useful to know the size of the
 // whole uncompressed data stream. It must be exact: readers reject a frame whose data differs from it, so
 // closing a Writer, or reading to the end of a CompressingReader, fails with ErrInvalidContentSize if it does.
+// Like the other options, it applies to every frame until changed: before writing a frame of another size after
+// Reset, apply it again, or SizeOption(0) to omit the size.
 func SizeOption(size uint64) Option {
 	return func(a applier) error {
 		switch w := a.(type) {
@@ -172,6 +173,46 @@ const (
 // see CompressorCCompat.
 const CCompatFast CompressionLevel = 1
 
+// dictOK reports whether level can compress with a dictionary. The levels
+// that reproduce the C library's output byte for byte cannot.
+func (l CompressionLevel) dictOK() bool {
+	switch l {
+	case Fast, Level1, Level2, Level3, Level4, Level5, Level6, Level7, Level8, Level9:
+		return true
+	}
+	return false
+}
+
+// CCompatLevel2 to CCompatLevel12 compress with CompressorCCompatHC at the
+// reference implementation's levels of the same numbers, and produce the
+// same blocks as it does. Higher levels are slower and compress more;
+// CCompatLevel9 is the C library's default high compression level. See
+// CompressorCCompatHC.
+//
+// Their values are the C levels, but they only select those levels in
+// CompressionLevelOption: CompressorHC takes Level as a search depth.
+const (
+	CCompatLevel2 CompressionLevel = 2 + iota
+	CCompatLevel3
+	CCompatLevel4
+	CCompatLevel5
+	CCompatLevel6
+	CCompatLevel7
+	CCompatLevel8
+	CCompatLevel9
+	CCompatLevel10
+	CCompatLevel11
+	CCompatLevel12
+)
+
+func (l CompressionLevel) valid() bool {
+	switch l {
+	case Fast, CCompatFast, Level1, Level2, Level3, Level4, Level5, Level6, Level7, Level8, Level9:
+		return true
+	}
+	return lz4block.CompressionLevel(l).IsCCompatHC()
+}
+
 // CompressionLevelOption defines the compression level (default=Fast).
 func CompressionLevelOption(level CompressionLevel) Option {
 	return func(a applier) error {
@@ -180,23 +221,19 @@ func CompressionLevelOption(level CompressionLevel) Option {
 			s := fmt.Sprintf("CompressionLevelOption(%s)", level)
 			return lz4errors.Error(s)
 		case *Writer:
-			switch level {
-			case Fast, CCompatFast, Level1, Level2, Level3, Level4, Level5, Level6, Level7, Level8, Level9:
-			default:
+			if !level.valid() {
 				return fmt.Errorf("%w: %d", lz4errors.ErrOptionInvalidCompressionLevel, level)
 			}
-			if len(w.dict) > 0 && level != Fast {
+			if len(w.dict) > 0 && !level.dictOK() {
 				return lz4errors.ErrOptionNotApplicable
 			}
 			w.level = lz4block.CompressionLevel(level)
 			return nil
 		case *CompressingReader:
-			switch level {
-			case Fast, CCompatFast, Level1, Level2, Level3, Level4, Level5, Level6, Level7, Level8, Level9:
-			default:
+			if !level.valid() {
 				return fmt.Errorf("%w: %d", lz4errors.ErrOptionInvalidCompressionLevel, level)
 			}
-			if len(w.dict) > 0 && level != Fast {
+			if len(w.dict) > 0 && !level.dictOK() {
 				return lz4errors.ErrOptionNotApplicable
 			}
 			w.level = lz4block.CompressionLevel(level)
@@ -262,43 +299,80 @@ func LegacyOption(legacy bool) Option {
 	}
 }
 
+// errDictIDWithoutDict reports a frame that would name a dictionary it was not
+// compressed with, which a Reader without one refuses.
+var errDictIDWithoutDict = fmt.Errorf("%w: DictionaryIDOption without DictionaryOption", lz4errors.ErrOptionNotApplicable)
+
+// DictionaryIDOption sets the ID of the dictionary, from DictionaryOption.
+// LZ4 does not define how to number dictionaries; 0 means none. A Writer or
+// CompressingReader writes the ID in the frame descriptor, so that readers,
+// such as the C library's, can tell which dictionary the frame needs. A
+// Reader returns ErrInvalidFrameDescriptor for a frame that holds another ID,
+// as decoding with the wrong dictionary would produce garbage; it reads
+// frames without an ID as before. An ID without a dictionary makes the first
+// Write, ReadFrom, Flush or Close of a Writer, or Read of a CompressingReader,
+// return ErrOptionNotApplicable.
+func DictionaryIDOption(id uint32) Option {
+	return func(a applier) error {
+		switch rw := a.(type) {
+		case nil:
+			s := fmt.Sprintf("DictionaryIDOption(%#x)", id)
+			return lz4errors.Error(s)
+		case *Writer:
+			rw.frame.Descriptor.Flags.DictIDSet(id != 0)
+			rw.frame.Descriptor.DictID = id
+			return nil
+		case *CompressingReader:
+			rw.frame.Descriptor.Flags.DictIDSet(id != 0)
+			rw.frame.Descriptor.DictID = id
+			return nil
+		case *Reader:
+			rw.dictID = id
+			return nil
+		}
+		return lz4errors.ErrOptionNotApplicable
+	}
+}
+
 // DictionaryOption defines the dictionary to use for compression and decompression.
-// Concurrency is disabled for Writer and Reader when a dictionary is set.
-// Compression with a dictionary supports only the Fast level and non-legacy
-// frames: with any other CompressionLevelOption, or LegacyOption(true), on a
-// Writer or CompressingReader, either option returns ErrOptionNotApplicable.
+// Compression with a dictionary supports Fast and Level1 to Level9, not the
+// levels that reproduce the C library's output, and only non-legacy frames:
+// with another CompressionLevelOption on a Writer or CompressingReader, or
+// with LegacyOption(true) on a Writer, either option returns
+// ErrOptionNotApplicable.
 func DictionaryOption(dict []byte) Option {
-	dict = slices.Clip(bytes.Clone(dict))
+	dict = bytes.Clone(dict) // never modified, so shared by all it is applied to
 	return func(a applier) error {
 		switch rw := a.(type) {
 		case nil:
 			s := fmt.Sprintf("DictionaryOption(%d bytes)", len(dict))
 			return lz4errors.Error(s)
 		case *Writer:
-			if len(dict) > 0 && (rw.level != lz4block.Fast || rw.legacy) {
+			if len(dict) > 0 && (!CompressionLevel(rw.level).dictOK() || rw.legacy) {
 				return lz4errors.ErrOptionNotApplicable
 			}
 			rw.dict = dict
 			if len(dict) > 0 {
 				if rw.compressor == nil {
-					rw.compressor = new(lz4block.Compressor)
+					rw.compressor = new(lz4block.DictCompressor)
 				}
 			} else {
 				rw.compressor = nil
+				rw.compressors = nil
 			}
 			return nil
 		case *Reader:
-			rw.presetDict = slices.Clip(bytes.Clone(dict))
-			rw.dict = rw.presetDict
+			rw.presetDict = dict
+			rw.resetDict()
 			return nil
 		case *CompressingReader:
-			if len(dict) > 0 && rw.level != lz4block.Fast {
+			if len(dict) > 0 && !CompressionLevel(rw.level).dictOK() {
 				return lz4errors.ErrOptionNotApplicable
 			}
 			rw.dict = dict
 			if len(dict) > 0 {
 				if rw.compressor == nil {
-					rw.compressor = new(lz4block.Compressor)
+					rw.compressor = new(lz4block.DictCompressor)
 				}
 			} else {
 				rw.compressor = nil

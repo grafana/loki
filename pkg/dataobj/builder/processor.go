@@ -46,7 +46,8 @@ type logsBuilder interface {
 }
 
 // flushReasonDroppedRecords is the reason of a flush that has no builders and
-// only commits the offset of dropped records.
+// only commits the offset of dropped records. A record is dropped if the ToC
+// already holds it, or if its tenant has the dataobj-builder disabled.
 const flushReasonDroppedRecords = "dropped_records"
 
 // A flushCommitter allows mocking of flushes in tests.
@@ -57,10 +58,11 @@ type flushCommitter interface {
 // A processor receives records and builds data objects from them.
 type processor struct {
 	*services.BasicService
-	builder        multiBuilder
-	decoder        *kafka.Decoder
-	records        chan *kgo.Record
-	flushCommitter flushCommitter
+	builder         multiBuilder
+	decoder         *kafka.Decoder
+	records         chan *kgo.Record
+	flushCommitter  flushCommitter
+	tenantOverrides TenantOverrides
 
 	// droppedRecordsCommitInterval is how long the processor holds the offset of
 	// dropped records before it commits it, while it buffers no record. Zero
@@ -108,6 +110,11 @@ type processor struct {
 	// The flush loop closes flushLoopDone when it stops.
 	flushLoopDone chan struct{}
 
+	// expiredByTenant counts the expired entries of each tenant since the last
+	// flush. The flush logs and clears it. It is a log and not a metric label,
+	// so a tenant that stops sending lines leaves no series behind.
+	expiredByTenant map[string]int
+
 	metrics *metrics
 	logger  log.Logger
 }
@@ -126,6 +133,7 @@ func newProcessor(
 	builder multiBuilder,
 	records chan *kgo.Record,
 	flushCommitter flushCommitter,
+	tenantOverrides TenantOverrides,
 	idleFlushTimeout time.Duration,
 	maxBuilderAge time.Duration,
 	droppedRecordsCommitInterval time.Duration,
@@ -141,11 +149,13 @@ func newProcessor(
 		decoder:          decoder,
 		records:          records,
 		flushCommitter:   flushCommitter,
+		tenantOverrides:  tenantOverrides,
 		idleFlushTimeout: idleFlushTimeout,
 		maxBuilderAge:    maxBuilderAge,
 		flushes:          make(chan flushRequest),
 		flushFailed:      make(chan error, 1),
 		flushLoopDone:    make(chan struct{}),
+		expiredByTenant:  make(map[string]int),
 		metrics:          newMetrics(reg),
 		logger:           logger,
 
@@ -264,15 +274,22 @@ func (p *processor) processRecord(ctx context.Context, rec *kgo.Record) error {
 	now := time.Now()
 	p.observeRecord(rec, now)
 
-	if p.shouldCommitDroppedRecords(now) {
-		// No builder holds a record, so the flush writes nothing and only commits the offset.
-		if enqueued := p.enqueueFlush(ctx, flushReasonDroppedRecords); !enqueued {
-			return errStopProcessing
-		}
+	if err := p.maybeFlushAndCommit(ctx, now); err != nil {
+		return err
+	}
+
+	// Check the setting before the decode, so a disabled tenant costs no decode,
+	// ToC read or append. Do not cache the lookup, because a cache would delay a
+	// change of the limit.
+	tenant := string(rec.Key)
+	if !p.tenantOverrides.DataObjBuilderEnabled(tenant) {
+		// A disabled record counts as processed, so the next flush commits its offset.
+		p.metrics.disabledTenantRecords.Inc()
+		p.markProcessed(rec, now)
+		return nil
 	}
 
 	// Try to decode the stream in the record.
-	tenant := string(rec.Key)
 	stream, err := p.decoder.DecodeWithoutLabels(rec.Value)
 	if err != nil {
 		// Retries cannot fix a decode failure, so the processor skips the record.
@@ -280,20 +297,12 @@ func (p *processor) processRecord(ctx context.Context, rec *kgo.Record) error {
 		return fmt.Errorf("failed to decode stream: %w", err)
 	}
 
-	if p.shouldFlushDueToMaxAge() {
-		if enqueued := p.enqueueFlush(ctx, flushReasonMaxAge); !enqueued {
-			return errStopProcessing
-		}
-	}
-
-	if p.builder.IsFull() {
-		if enqueued := p.enqueueFlush(ctx, flushReasonBuilderFull); !enqueued {
-			return errStopProcessing
-		}
-	}
-
 	res, err := p.builder.Append(ctx, tenant, stream, rec.Timestamp, rec.Offset)
 	p.metrics.droppedRecords.Add(float64(res.Dropped))
+	p.metrics.expiredEntries.Add(float64(res.Expired))
+	if res.Expired > 0 {
+		p.expiredByTenant[tenant] += res.Expired
+	}
 	if err != nil {
 		// The processor skips a failed record, so the record counts as processed. If
 		// part of it is in the builders already, the next flush raises the ToC
@@ -307,6 +316,29 @@ func (p *processor) processRecord(ctx context.Context, rec *kgo.Record) error {
 	}
 	p.metrics.sizeEstimate.Set(float64(p.builder.GetEstimatedSize()))
 	p.markProcessed(rec, now)
+
+	return nil
+}
+
+func (p *processor) maybeFlushAndCommit(ctx context.Context, now time.Time) error {
+	if p.shouldCommitDroppedRecords(now) {
+		// No builder holds a record, so the flush writes nothing and only commits the offset.
+		if enqueued := p.enqueueFlush(ctx, flushReasonDroppedRecords); !enqueued {
+			return errStopProcessing
+		}
+	}
+
+	if p.shouldFlushDueToMaxAge() {
+		if enqueued := p.enqueueFlush(ctx, flushReasonMaxAge); !enqueued {
+			return errStopProcessing
+		}
+	}
+
+	if p.builder.IsFull() {
+		if enqueued := p.enqueueFlush(ctx, flushReasonBuilderFull); !enqueued {
+			return errStopProcessing
+		}
+	}
 
 	return nil
 }
@@ -363,6 +395,7 @@ func (p *processor) enqueueFlush(ctx context.Context, reason string) bool {
 	p.firstRecordProcessedAt = time.Time{}
 	p.lastRecordProcessedAt = time.Time{}
 	p.builder.Reset(p.lastOffset)
+	p.logExpiredEntries()
 
 	// The size estimate includes these builders until the flush loop takes
 	// them.
@@ -378,6 +411,15 @@ func (p *processor) enqueueFlush(ctx context.Context, reason string) bool {
 	case <-ctx.Done():
 		return false
 	}
+}
+
+// logExpiredEntries logs the expired entries of each tenant since the last flush,
+// and clears the counts.
+func (p *processor) logExpiredEntries() {
+	for tenant, entries := range p.expiredByTenant {
+		level.Warn(p.logger).Log("msg", "dropped log entries past the retention period of the tenant", "tenant", tenant, "entries", entries)
+	}
+	clear(p.expiredByTenant)
 }
 
 // startFlushLoop starts the goroutine that runs the flushes from p.flushes,

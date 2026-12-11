@@ -1154,6 +1154,147 @@ dataobj:
       # CLI flag: -dataobj-metastore.toc-resolver.max-memory-cache-bytes
       [max_memory_cache_bytes: <int> | default = 64MB]
 
+    sections_resolver_cache:
+      # Experimental: Keep in memory what the metastore reads from the index
+      # objects of an index run, so a repeated lookup reads no index object. It
+      # has no effect unless -dataobj.enabled is set.
+      # CLI flag: -dataobj-metastore.sections-resolver-cache.enabled
+      [enabled: <boolean> | default = true]
+
+      # Size limit of the memory that the sections resolver cache uses for its
+      # values. The cache estimates the size of each value and adds the overhead
+      # of the cache. When a new value does not fit, the cache drops the least
+      # recently used values. It does not keep a value whose size, with the
+      # overhead of the cache, exceeds the limit. It must be positive.
+      # CLI flag: -dataobj-metastore.sections-resolver-cache.max-memory-bytes
+      [max_memory_bytes: <int> | default = 1GB]
+
+      # Maximum time of one load of a value from the index objects of an index
+      # run. When the time ends, the lookups that wait for the value get an
+      # error. The load runs until it ends or the time ends, even when no lookup
+      # waits for it any more. It must be positive.
+      # CLI flag: -dataobj-metastore.sections-resolver-cache.resolve-timeout
+      [resolve_timeout: <duration> | default = 2m]
+
+    # Experimental: Configures how the metastore resolves the logs sections of
+    # index runs via the dataobj-metastore-gateway.
+    remote_sections_resolver:
+      # Experimental: Resolve the logs sections of the index runs that a data
+      # object query reads via the dataobj-metastore-gateway. The metastore
+      # finds the gateways in the ring that -dataobj.metastore-gateway.ring.*
+      # configures. It does not read an index run itself, so a query fails when
+      # the gateways cannot resolve a run. It has no effect unless
+      # -dataobj.enabled is set.
+      # CLI flag: -dataobj-metastore.remote-sections-resolver.enabled
+      [enabled: <boolean> | default = false]
+
+      # Experimental: Configures the gRPC connections from the metastore to the
+      # dataobj-metastore-gateways.
+      # The CLI flags prefix for this block configuration is:
+      # dataobj-metastore.remote-sections-resolver.grpc
+      [grpc_client_config: <grpc_client>]
+
+  # Experimental. Configures the dataobj-metastore-gateway.
+  metastore_gateway:
+    # Defines the ring of the dataobj-metastore-gateway. The gateways register
+    # in it. This block supports inheriting configuration from the common ring
+    # section.
+    ring:
+      # The key-value store of the ring. The gateways and the processes that
+      # read the ring must use the same store and prefix.
+      kvstore:
+        # Backend storage to use for the ring. Supported values are: consul,
+        # etcd, inmemory, memberlist, multi.
+        # CLI flag: -dataobj.metastore-gateway.ring.store
+        [store: <string> | default = "consul"]
+
+        # The prefix for the keys in the store. Should end with a /.
+        # CLI flag: -dataobj.metastore-gateway.ring.prefix
+        [prefix: <string> | default = "collectors/"]
+
+        # Configuration for a Consul client. Only applies if the selected
+        # kvstore is consul.
+        # The CLI flags prefix for this block configuration is:
+        # dataobj.metastore-gateway.ring
+        [consul: <consul>]
+
+        # Configuration for an ETCD v3 client. Only applies if the selected
+        # kvstore is etcd.
+        # The CLI flags prefix for this block configuration is:
+        # dataobj.metastore-gateway.ring
+        [etcd: <etcd>]
+
+        multi:
+          # Primary backend storage used by multi-client.
+          # CLI flag: -dataobj.metastore-gateway.ring.multi.primary
+          [primary: <string> | default = ""]
+
+          # Secondary backend storage used by multi-client.
+          # CLI flag: -dataobj.metastore-gateway.ring.multi.secondary
+          [secondary: <string> | default = ""]
+
+          # Mirror writes to the secondary store.
+          # CLI flag: -dataobj.metastore-gateway.ring.multi.mirror-enabled
+          [mirror_enabled: <boolean> | default = false]
+
+          # Timeout for storing a value to the secondary store.
+          # CLI flag: -dataobj.metastore-gateway.ring.multi.mirror-timeout
+          [mirror_timeout: <duration> | default = 2s]
+
+      # How often a gateway sends a heartbeat to the ring. Must be greater than
+      # 0 and less than the heartbeat timeout.
+      # CLI flag: -dataobj.metastore-gateway.ring.heartbeat-period
+      [heartbeat_period: <duration> | default = 15s]
+
+      # The heartbeat timeout after which a gateway is unhealthy in the ring. A
+      # running gateway removes from the ring each gateway whose last heartbeat
+      # is older than 10 times this timeout. Must be greater than 0. Use the
+      # same value on the gateways and on the processes that read the ring.
+      # CLI flag: -dataobj.metastore-gateway.ring.heartbeat-timeout
+      [heartbeat_timeout: <duration> | default = 1m]
+
+      # True to choose the gateways that own the same index objects from
+      # different availability zones. Use the same value on the gateways and on
+      # the processes that read the ring.
+      # CLI flag: -dataobj.metastore-gateway.ring.zone-awareness-enabled
+      [zone_awareness_enabled: <boolean> | default = false]
+
+      # Comma-separated list of the zones of the ring, from 1 to 8 zones. The
+      # list must be the same on all gateways and must include the zone of each
+      # gateway. The gateways derive their tokens from the position of their
+      # zone in the sorted list. Required on a gateway that has an instance
+      # availability zone.
+      # CLI flag: -dataobj.metastore-gateway.ring.spread-minimizing-zones
+      [spread_minimizing_zones: <string> | default = ""]
+
+      # Instance ID to register in the ring. The ID must end with a dash and a
+      # number from 0 to 1000, for example gateway-0. The tokens of the gateway
+      # depend on this number and on its zone, so each gateway in a zone needs
+      # its own number.
+      # CLI flag: -dataobj.metastore-gateway.ring.instance-id
+      [instance_id: <string> | default = "<hostname>"]
+
+      # Name of network interface to read address from.
+      # CLI flag: -dataobj.metastore-gateway.ring.instance-interface-names
+      [instance_interface_names: <list of strings> | default = [<private network interfaces>]]
+
+      # Port to advertise in the ring (defaults to server.grpc-listen-port).
+      # CLI flag: -dataobj.metastore-gateway.ring.instance-port
+      [instance_port: <int> | default = 0]
+
+      # IP address to advertise in the ring.
+      # CLI flag: -dataobj.metastore-gateway.ring.instance-addr
+      [instance_addr: <string> | default = ""]
+
+      # The availability zone where this gateway runs. Required when zone
+      # awareness is enabled or when the list of zones is set.
+      # CLI flag: -dataobj.metastore-gateway.ring.instance-availability-zone
+      [instance_availability_zone: <string> | default = ""]
+
+      # Enable using an IPv6 instance address.
+      # CLI flag: -dataobj.metastore-gateway.ring.instance-enable-ipv6
+      [instance_enable_ipv6: <boolean> | default = false]
+
   # Caches the metadata region of the log objects and index objects the querier
   # reads, or the entire object if it is tiny. When the ToC resolver is enabled
   # (-dataobj-metastore.toc-resolver.enabled), the cache also holds the tables
@@ -1333,6 +1474,33 @@ dataobj:
       # CLI flag: -dataobj.compaction.deletion-sweep.dry-run
       [dry_run: <boolean> | default = true]
 
+    retention:
+      # Experimental: Run a retention task for each tenant once an hour, five
+      # minutes before the deletion sweep of the tenant. The task deletes the
+      # table of contents (ToC) files of the windows that end at or before now
+      # minus the retention_period limit of the tenant and 24h. It ignores
+      # -compactor.retention-enabled and the retention_stream limit. Only
+      # tenants with the dataobj_retention_enabled limit
+      # (-dataobj-compaction.retention.enable) and the
+      # dataobj_compaction_enabled limit set to true get the task. The task
+      # skips a tenant whose retention_period is below 24h. The deletion sweep,
+      # if enabled, later deletes the objects that no ToC reaches. Requires
+      # dataobj compaction to be enabled.
+      # CLI flag: -dataobj.compaction.retention.enabled
+      [enabled: <boolean> | default = false]
+
+      # Experimental: Maximum number of retention tasks that run at the same
+      # time, across all tenants. Each task lists the table of contents (ToC)
+      # windows and deletes the expired ToC files of the tenant. Must be at
+      # least 1 when the retention task is enabled.
+      # CLI flag: -dataobj.compaction.retention.max-concurrent-tasks
+      [max_concurrent_tasks: <int> | default = 4]
+
+      # Experimental: Log a summary of the expired table of contents (ToC)
+      # files, instead of deleting them. If false, delete them.
+      # CLI flag: -dataobj.compaction.retention.dry-run
+      [dry_run: <boolean> | default = true]
+
     worker:
       # Experimental: Number of task-execution threads. 0 uses GOMAXPROCS.
       # CLI flag: -dataobj.compaction.worker.worker-threads
@@ -1482,13 +1650,6 @@ ingest_limits:
   # expiry.
   # CLI flag: -ingest-limits.policies-custom-eviction-interval
   [policies_custom_eviction_interval: <duration> | default = 1m]
-
-  # Enable durability for stream sharding. Rate buckets are written to the
-  # stream metadata topic and restored from it, which removes the warm-up period
-  # after a restart or a partition rebalance during which streams are not
-  # sharded. It adds one record per stream per bucket size.
-  # CLI flag: -ingest-limits.stream-sharding-durability-enabled
-  [stream_sharding_durability_enabled: <boolean> | default = false]
 
   # The number of partitions for the Kafka topic used to read and write stream
   # metadata. It is fixed, not a maximum.
@@ -2970,6 +3131,7 @@ Configuration for a Consul client. Only applies if the selected kvstore is `cons
 
 - `common.storage.ring`
 - `compactor.ring`
+- `dataobj.metastore-gateway.ring`
 - `distributor.ring`
 - `index-gateway.ring`
 - `ingest-limits`
@@ -3237,6 +3399,21 @@ otlp_config:
 # CLI flag: -distributor.ingest-limits-dry-run-enabled
 [ingest_limits_dry_run_enabled: <boolean> | default = false]
 
+# Experimental. Batch requests to the ingest-limits service for the same tenant.
+# Defaults to false.
+# CLI flag: -distributor.ingest-limits-batching-enabled
+[ingest_limits_batching_enabled: <boolean> | default = false]
+
+# Experimental. How long to wait for more requests from the same tenant before
+# sending a batch to the ingest-limits service.
+# CLI flag: -distributor.ingest-limits-batch-interval
+[ingest_limits_batch_interval: <duration> | default = 100ms]
+
+# Experimental. How long a batch request to the ingest-limits service can take
+# once it has been sent.
+# CLI flag: -distributor.ingest-limits-batch-timeout
+[ingest_limits_batch_timeout: <duration> | default = 10s]
+
 circuit_breaker:
   # Enable circuit breakers.
   # CLI flag: -distributor.circuit-breaker.enabled
@@ -3263,6 +3440,7 @@ Configuration for an ETCD v3 client. Only applies if the selected kvstore is `et
 
 - `common.storage.ring`
 - `compactor.ring`
+- `dataobj.metastore-gateway.ring`
 - `distributor.ring`
 - `index-gateway.ring`
 - `ingest-limits`
@@ -3510,6 +3688,7 @@ The `grpc_client` block configures the gRPC client used to communicate between a
 - `bloom-build.builder.grpc`
 - `bloom-gateway-client.grpc`
 - `compactor.grpc-client`
+- `dataobj-metastore.remote-sections-resolver.grpc`
 - `frontend.grpc-client-config`
 - `ingest-limits-frontend-client`
 - `ingest-limits-frontend.limits-client`
@@ -4328,6 +4507,12 @@ discover_generic_fields:
 # CLI flag: -querier.max-query-series
 [max_query_series: <int> | default = 500]
 
+# Experimental: Limit the maximum number of intermediate series that a query may
+# hold while it evaluates a metric query. 0 to disable. Otherwise a query is
+# never limited below -querier.max-query-series.
+# CLI flag: -querier.max-query-intermediate-series
+[max_query_intermediate_series: <int> | default = 0]
+
 # Limit how far back in time series data and metadata can be queried, up until
 # lookback duration ago. This limit is enforced in the query frontend, the
 # querier and the ruler. If the requested time range is outside the allowed
@@ -4700,6 +4885,17 @@ shard_streams:
 # CLI flag: -dataobj-compaction.deletion-sweep.enable
 [dataobj_deletion_sweep_enabled: <boolean> | default = false]
 
+# Experimental. Whether the dataobj retention task runs for the tenant. The task
+# deletes the table of contents (ToC) files of the windows that end at or before
+# now minus -store.retention and 24h. It ignores -compactor.retention-enabled
+# and the retention_stream limit. The task does not run if -store.retention is
+# 0. It skips a -store.retention below 24h. The task deletes the ToCs, or only
+# logs a summary of them if -dataobj.compaction.retention.dry-run is true. The
+# task also needs -dataobj.compaction.retention.enabled and
+# -dataobj-compaction.enable.
+# CLI flag: -dataobj-compaction.retention.enable
+[dataobj_retention_enabled: <boolean> | default = false]
+
 # Experimental. Exclusive upper bound of the uncompressed size of a run that
 # dataobj log compaction writes for the tenant. Log compaction merges runs of a
 # similar size in groups. It merges a group only if the summed size of its runs
@@ -4898,6 +5094,14 @@ otlp_config:
 # object. 0 turns the separation off.
 # CLI flag: -limits.dataobj-late-logs-threshold
 [dataobj_late_logs_threshold: <duration> | default = 0s]
+
+# Experimental: Whether the dataobj-builder builds data objects for the tenant.
+# If false, the dataobj-builder drops the records of the tenant and commits
+# their offsets. Enabling it again does not rebuild them. Data objects that the
+# builder already wrote stay as they are. A tenant that has no override uses
+# this default.
+# CLI flag: -limits.dataobj-builder-enabled
+[dataobj_builder_enabled: <boolean> | default = false]
 ```
 
 ### local_storage_config
@@ -5678,6 +5882,12 @@ engine:
   # histograms without it.
   # CLI flag: -querier.engine.enable-histograms
   [enable_histograms: <boolean> | default = false]
+
+  # Experimental: Comma-separated counts of intermediate series. A query logs a
+  # line the first time the series its range iterators hold reach each count.
+  # Set empty to turn off.
+  # CLI flag: -querier.engine.intermediate-series-breadcrumbs
+  [intermediate_series_breadcrumbs: <string> | default = "10000,50000,100000,500000"]
 
 # The maximum number of queries that can be simultaneously processed by the
 # querier.
@@ -7077,11 +7287,10 @@ tsdb_shipper:
     # CLI flag: -tsdb.shipper.index-gateway-client.max-retries
     [max_retries: <int> | default = -1]
 
-  # Experimental. Number of idle file handles the stream index reader keeps open
-  # per index file. Only applies when -shipper.index-reader-mode=stream. Set to
-  # 0 to disable pooling.
-  # CLI flag: -tsdb.shipper.streaming-index-max-idle-file-handles
-  [streaming_index_max_idle_file_handles: <int> | default = 16]
+  # Experimental. Maximum workers per chunk-ref scan in stream mode. Set to 1
+  # for serial scans.
+  # CLI flag: -tsdb.shipper.streaming-index-series-read-workers
+  [streaming_index_series_read_workers: <int> | default = 1]
 
   # Experimental. Caches expanded postings for downloaded per-tenant TSDB index
   # files.
@@ -7753,7 +7962,9 @@ The TLS configuration. The supported CLI flags `<prefix>` used to reference this
 - `common.storage.ring.etcd`
 - `compactor.grpc-client`
 - `compactor.ring.etcd`
+- `dataobj-metastore.remote-sections-resolver.grpc`
 - `dataobj.metadata-cache.memcached`
+- `dataobj.metastore-gateway.ring.etcd`
 - `distributor.ring.etcd`
 - `etcd`
 - `frontend.grpc-client-config`

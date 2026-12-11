@@ -107,6 +107,10 @@ type Config struct {
 	IngestLimitsEnabled       bool `yaml:"ingest_limits_enabled"`
 	IngestLimitsDryRunEnabled bool `yaml:"ingest_limits_dry_run_enabled"`
 
+	IngestLimitsBatchingEnabled bool          `yaml:"ingest_limits_batching_enabled" category:"experimental"`
+	IngestLimitsBatchInterval   time.Duration `yaml:"ingest_limits_batch_interval" category:"experimental"`
+	IngestLimitsBatchTimeout    time.Duration `yaml:"ingest_limits_batch_timeout" category:"experimental"`
+
 	KafkaConfig kafka.Config `yaml:"-"`
 
 	CircuitBreaker CircuitBreakerConfig `yaml:"circuit_breaker"`
@@ -127,6 +131,9 @@ func (cfg *Config) RegisterFlags(fs *flag.FlagSet) {
 	fs.BoolVar(&cfg.IngesterEnabled, "distributor.ingester-writes-enabled", true, "Enable writes to Ingesters during Push requests. Defaults to true.")
 	fs.BoolVar(&cfg.IngestLimitsEnabled, "distributor.ingest-limits-enabled", false, "Enable checking limits against the ingest-limits service. Defaults to false.")
 	fs.BoolVar(&cfg.IngestLimitsDryRunEnabled, "distributor.ingest-limits-dry-run-enabled", false, "Enable dry-run mode where limits are checked the ingest-limits service, but not enforced. Defaults to false.")
+	fs.BoolVar(&cfg.IngestLimitsBatchingEnabled, "distributor.ingest-limits-batching-enabled", false, "Experimental. Batch requests to the ingest-limits service for the same tenant. Defaults to false.")
+	fs.DurationVar(&cfg.IngestLimitsBatchInterval, "distributor.ingest-limits-batch-interval", 100*time.Millisecond, "Experimental. How long to wait for more requests from the same tenant before sending a batch to the ingest-limits service.")
+	fs.DurationVar(&cfg.IngestLimitsBatchTimeout, "distributor.ingest-limits-batch-timeout", 10*time.Second, "Experimental. How long a batch request to the ingest-limits service can take once it has been sent.")
 }
 
 func (cfg *Config) Validate() error {
@@ -138,6 +145,14 @@ func (cfg *Config) Validate() error {
 	}
 	if cfg.MaxInflightBytes < 0 {
 		return errors.New("max inflight bytes cannot be less than zero")
+	}
+	if cfg.IngestLimitsBatchingEnabled {
+		if cfg.IngestLimitsBatchInterval <= 0 {
+			return errors.New("the ingest limits batch interval must be a positive duration")
+		}
+		if cfg.IngestLimitsBatchTimeout <= 0 {
+			return errors.New("the ingest limits batch timeout must be a positive duration")
+		}
 	}
 	return nil
 }
@@ -310,7 +325,7 @@ func New(
 		return nil, fmt.Errorf("partition ring is required for kafka writes")
 	}
 
-	ingestLimits := newIngestLimits(limitsFrontendClient, registerer)
+	ingestLimits := newIngestLimits(limitsFrontendClient, cfg.IngestLimitsBatchingEnabled, cfg.IngestLimitsBatchInterval, cfg.IngestLimitsBatchTimeout, registerer)
 
 	var kafkaWriter KafkaProducer
 	if cfg.KafkaEnabled {

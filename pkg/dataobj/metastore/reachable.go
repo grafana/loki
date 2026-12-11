@@ -12,7 +12,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/grafana/dskit/tenant"
 	"github.com/thanos-io/objstore"
 	"golang.org/x/sync/errgroup"
 
@@ -96,16 +95,17 @@ func ListTableOfContentsWindows(ctx context.Context, bucket objstore.BucketReade
 // maxOpenFiles limits the index objects that ReachableObjects opens at the
 // same time. It must be at least 1.
 //
+// If progressFn is not nil, ReachableObjects calls it every
+// reachabilityProgressInterval with the number of reachable paths found so
+// far. It calls progressFn from another goroutine.
+//
 // The result is not a consistent snapshot. ReachableObjects reads each ToC at
 // a different time, and index builders and compaction change the ToCs during
 // the call. An object can become reachable or unreachable during or after the
 // call.
-func ReachableObjects(ctx context.Context, bucket objstore.Bucket, tenantID string, maxOpenFiles int) ([]string, ReachabilityStats, error) {
-	if tenantID == "" {
-		return nil, ReachabilityStats{}, errors.New("tenant must not be empty")
-	}
-	if err := tenant.ValidTenantID(tenantID); err != nil {
-		return nil, ReachabilityStats{}, fmt.Errorf("invalid tenant %q: %w", tenantID, err)
+func ReachableObjects(ctx context.Context, bucket objstore.Bucket, tenantID string, maxOpenFiles int, progressFn func(int)) ([]string, ReachabilityStats, error) {
+	if err := dataobj.ValidateTenantID(tenantID); err != nil {
+		return nil, ReachabilityStats{}, err
 	}
 	if maxOpenFiles < 1 {
 		return nil, ReachabilityStats{}, fmt.Errorf("max open files must be at least 1, got %d", maxOpenFiles)
@@ -121,6 +121,7 @@ func ReachableObjects(ctx context.Context, bucket objstore.Bucket, tenantID stri
 		indexBucket: indexBucket,
 		tenant:      tenantID,
 		reachable:   make(map[string]struct{}),
+		progressFn:  progressFn,
 	}
 	return walk.run(ctx, windows, maxOpenFiles)
 }
@@ -147,6 +148,7 @@ var legacyPointersSectionType = dataobj.SectionType{
 type reachabilityWalk struct {
 	indexBucket objstore.BucketReader
 	tenant      string
+	progressFn  func(int)
 
 	reachableMu sync.Mutex
 
@@ -160,6 +162,10 @@ type reachabilityWalk struct {
 // it points to. It opens each index object once, and at most maxOpenFiles of
 // them at the same time. It returns the sorted reachable paths and the stats.
 func (w *reachabilityWalk) run(ctx context.Context, windows []time.Time, maxOpenFiles int) ([]string, ReachabilityStats, error) {
+	progressCtx, progressCancel := context.WithCancel(ctx)
+	defer progressCancel()
+	go w.monitor(progressCtx)
+
 	g, gctx := errgroup.WithContext(ctx)
 	g.SetLimit(maxOpenFiles)
 	opened := make(map[string]struct{})
@@ -193,6 +199,27 @@ func (w *reachabilityWalk) run(ctx context.Context, windows []time.Time, maxOpen
 	}
 	slices.Sort(paths)
 	return paths, w.stats, nil
+}
+
+// reachabilityProgressInterval is the time between two calls of the progress
+// function of ReachableObjects.
+const reachabilityProgressInterval = 10 * time.Second
+
+func (w *reachabilityWalk) monitor(ctx context.Context) {
+	if w.progressFn == nil {
+		return
+	}
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(reachabilityProgressInterval):
+			w.reachableMu.Lock()
+			discovered := len(w.reachable)
+			w.reachableMu.Unlock()
+			w.progressFn(discovered)
+		}
+	}
 }
 
 // add stores p in the reachable set. checkObjectPath must accept p.
@@ -240,8 +267,8 @@ func (w *reachabilityWalk) tocIndexPaths(ctx context.Context, window time.Time) 
 		// Every index object is below indexes/. A pointer elsewhere, for
 		// example one that holds IndexStoragePrefix, would get the prefix
 		// twice and match no object key.
-		if !strings.HasPrefix(pointer.Path, dataobj.IndexDirectory) {
-			return fmt.Errorf("index pointer %q is not in %s", pointer.Path, dataobj.IndexDirectory)
+		if !strings.HasPrefix(pointer.Path, dataobj.IndexDirectory.Prefix()) {
+			return fmt.Errorf("index pointer %q is not in %s", pointer.Path, dataobj.IndexDirectory.Prefix())
 		}
 		paths = append(paths, pointer.Path)
 		return nil

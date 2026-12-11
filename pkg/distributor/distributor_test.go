@@ -942,7 +942,7 @@ func Test_DiscardAccounting(t *testing.T) {
 						t:                            t,
 						expectedExceedsLimitsRequest: &limitsproto.ExceedsLimitsRequest{Tenant: "test", Streams: []*limitsproto.StreamMetadata{{StreamHash: hash, TotalSize: streamBytes}}},
 						exceedsLimitsResponse:        &limitsproto.ExceedsLimitsResponse{Results: []*limitsproto.ExceedsLimitsResult{{StreamHash: hash, Reason: uint32(limits.ReasonMaxStreams)}}},
-					}, prometheus.NewRegistry())
+					}, false, 0, 0, prometheus.NewRegistry())
 				}
 				var err error
 				if nested {
@@ -1035,7 +1035,7 @@ func TestDistributor_StreamLimitDiscardsShardsAtLabelLimit(t *testing.T) {
 	distributors, ingesters := prepare(t, 1, 3, lim, nil)
 	d := distributors[0]
 	d.cfg.IngestLimitsEnabled = true
-	d.ingestLimits = newIngestLimits(rejectAllStreamsLimitsClient{}, prometheus.NewRegistry())
+	d.ingestLimits = newIngestLimits(rejectAllStreamsLimitsClient{}, false, 0, 0, prometheus.NewRegistry())
 
 	// Older than time_sharding_ignore_recent, so the stream is time-sharded.
 	ts := time.Now().Add(-2 * time.Hour)
@@ -1983,7 +1983,7 @@ func TestStreamShard(t *testing.T) {
 				shardTracker: NewShardTracker(),
 			}
 
-			derivedStreams := d.shardStream(*logproto.FromStream(baseStream), mustParseLabels(baseStream.Labels), tc.streamSize, "fake", "", d.validator.ShardStreams("fake"))
+			derivedStreams := d.shardStream(d.logger, *logproto.FromStream(baseStream), mustParseLabels(baseStream.Labels), tc.streamSize, "fake", "", d.validator.ShardStreams("fake"))
 			require.Len(t, derivedStreams, tc.wantDerivedStreamSize)
 
 			// Each shard must have its own ring token.
@@ -2032,7 +2032,7 @@ func TestStreamShardAcrossCalls(t *testing.T) {
 			shardTracker: NewShardTracker(),
 		}
 
-		derivedStreams := d.shardStream(*logproto.FromStream(baseStream), mustParseLabels(baseStream.Labels), streamRate, "fake", "", d.validator.ShardStreams("fake"))
+		derivedStreams := d.shardStream(d.logger, *logproto.FromStream(baseStream), mustParseLabels(baseStream.Labels), streamRate, "fake", "", d.validator.ShardStreams("fake"))
 		require.Len(t, derivedStreams, 2)
 
 		for i, s := range derivedStreams {
@@ -2043,7 +2043,7 @@ func TestStreamShardAcrossCalls(t *testing.T) {
 			require.Equal(t, lbls.Get(constants.StreamShardLabel), fmt.Sprint(i))
 		}
 
-		derivedStreams = d.shardStream(*logproto.FromStream(baseStream), mustParseLabels(baseStream.Labels), streamRate, "fake", "", d.validator.ShardStreams("fake"))
+		derivedStreams = d.shardStream(d.logger, *logproto.FromStream(baseStream), mustParseLabels(baseStream.Labels), streamRate, "fake", "", d.validator.ShardStreams("fake"))
 		require.Len(t, derivedStreams, 2)
 
 		for i, s := range derivedStreams {
@@ -2106,7 +2106,7 @@ func BenchmarkShardStream(b *testing.B) {
 
 		b.ResetTimer()
 		for n := 0; n < b.N; n++ {
-			d.shardStream(*logproto.FromStream(stream), mustParseLabels(stream.Labels), 0, "fake", "", d.validator.ShardStreams("fake")) //nolint:errcheck
+			d.shardStream(d.logger, *logproto.FromStream(stream), mustParseLabels(stream.Labels), 0, "fake", "", d.validator.ShardStreams("fake")) //nolint:errcheck
 		}
 	})
 
@@ -2116,7 +2116,7 @@ func BenchmarkShardStream(b *testing.B) {
 
 		b.ResetTimer()
 		for n := 0; n < b.N; n++ {
-			d.shardStream(*logproto.FromStream(stream), mustParseLabels(stream.Labels), 0, "fake", "", d.validator.ShardStreams("fake")) //nolint:errcheck
+			d.shardStream(d.logger, *logproto.FromStream(stream), mustParseLabels(stream.Labels), 0, "fake", "", d.validator.ShardStreams("fake")) //nolint:errcheck
 		}
 	})
 
@@ -2126,7 +2126,7 @@ func BenchmarkShardStream(b *testing.B) {
 
 		b.ResetTimer()
 		for n := 0; n < b.N; n++ {
-			d.shardStream(*logproto.FromStream(stream), mustParseLabels(stream.Labels), 0, "fake", "", d.validator.ShardStreams("fake")) //nolint:errcheck
+			d.shardStream(d.logger, *logproto.FromStream(stream), mustParseLabels(stream.Labels), 0, "fake", "", d.validator.ShardStreams("fake")) //nolint:errcheck
 		}
 	})
 
@@ -2136,7 +2136,7 @@ func BenchmarkShardStream(b *testing.B) {
 
 		b.ResetTimer()
 		for n := 0; n < b.N; n++ {
-			d.shardStream(*logproto.FromStream(stream), mustParseLabels(stream.Labels), 0, "fake", "", d.validator.ShardStreams("fake")) //nolint:errcheck
+			d.shardStream(d.logger, *logproto.FromStream(stream), mustParseLabels(stream.Labels), 0, "fake", "", d.validator.ShardStreams("fake")) //nolint:errcheck
 		}
 	})
 }
@@ -4547,7 +4547,7 @@ func TestDistributor_PushIngestLimits(t *testing.T) {
 				exceedsLimitsResponse:        test.limitsResponse,
 				exceedsLimitsResponseErr:     test.limitsResponseErr,
 			}
-			l := newIngestLimits(&mockClient, prometheus.NewRegistry())
+			l := newIngestLimits(&mockClient, false, 0, 0, prometheus.NewRegistry())
 			d.ingestLimits = l
 
 			ctx = user.InjectOrgID(context.Background(), test.tenant)

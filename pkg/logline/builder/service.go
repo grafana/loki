@@ -343,6 +343,11 @@ func (s *Service) starting(ctx context.Context) error {
 	if err := s.wipeScratchDir(); err != nil {
 		return err
 	}
+	// Flushes retry uploads without limit, so a bucket that cannot be read
+	// would otherwise show up only as growing Kafka lag.
+	if err := s.indexStore.CheckBucket(ctx); err != nil {
+		return fmt.Errorf("check index store: %w", err)
+	}
 	// Block until the partition ring has at least one partition before
 	// we transition to Running. Without this gate, the first JoinGroup
 	// could land while the ring is still empty and the active-sticky balancer

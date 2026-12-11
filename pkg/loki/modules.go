@@ -38,6 +38,7 @@ import (
 	"github.com/grafana/loki/v3/pkg/dataobj/metadata"
 	"github.com/grafana/loki/v3/pkg/dataobj/metastore"
 	"github.com/grafana/loki/v3/pkg/dataobj/metastore/gateway"
+	"github.com/grafana/loki/v3/pkg/dataobj/metastore/gateway/gatewaypb"
 
 	"github.com/grafana/loki/v3/pkg/analytics"
 	"github.com/grafana/loki/v3/pkg/bloombuild/builder"
@@ -154,6 +155,7 @@ const (
 	DataObjCache                    = "dataobj-cache"
 	DataObjMetastore                = "dataobj-metastore"
 	DataObjMetastoreGateway         = "dataobj-metastore-gateway"
+	DataObjMetastoreGatewayClient   = "dataobj-metastore-gateway-client"
 	DataObjBuilder                  = "dataobj-builder"
 	DataObjCompactionPlanner        = "dataobj-compaction-planner"
 	DataObjCompactionWorker         = "dataobj-compaction-worker"
@@ -310,6 +312,7 @@ func (t *Loki) initRuntimeConfig() (services.Service, error) {
 	t.Cfg.Ruler.Ring.KVStore.Multi.ConfigProvider = multiClientRuntimeConfigChannel(t.runtimeConfig)
 	t.Cfg.IngestLimits.LifecyclerConfig.RingConfig.KVStore.Multi.ConfigProvider = multiClientRuntimeConfigChannel(t.runtimeConfig)
 	t.Cfg.IngestLimitsFrontend.LifecyclerConfig.RingConfig.KVStore.Multi.ConfigProvider = multiClientRuntimeConfigChannel(t.runtimeConfig)
+	t.Cfg.DataObj.MetastoreGateway.Ring.KVStore.Multi.ConfigProvider = multiClientRuntimeConfigChannel(t.runtimeConfig)
 
 	return t.runtimeConfig, err
 }
@@ -855,13 +858,54 @@ func (t *Loki) initDataObjMetastore() (services.Service, error) {
 		metastoreOpts = append(metastoreOpts, metastore.WithIndexMetadataCache(t.dataObjIndexCache))
 	}
 
+	// A nil client must not reach WithRemoteSectionsResolver. It takes an interface, so a nil pointer
+	// would give the metastore a resolver that is not nil.
+	if t.dataObjMetastoreGatewayClient != nil {
+		metastoreOpts = append(metastoreOpts, metastore.WithRemoteSectionsResolver(t.dataObjMetastoreGatewayClient))
+	}
+
 	t.dataObjBucket = bucket
 	t.dataObjMetastore = metastore.NewObjectMetastore(bucket, t.Cfg.DataObj.Metastore, log.With(util_log.Logger, "component", component), prometheus.DefaultRegisterer, metastoreOpts...)
 	return t.dataObjMetastore, nil
 }
 
+// initDataObjMetastoreGatewayClient builds the client of the dataobj-metastore-gateway. It returns no service when data
+// objects or the client are disabled. It also returns no service in a process that runs the gateway and no querier.
+// The gateway reads index runs itself and never asks a client.
+func (t *Loki) initDataObjMetastoreGatewayClient() (services.Service, error) {
+	cfg := t.Cfg.DataObj.Metastore.RemoteSectionsResolver
+	if !t.Cfg.DataObj.Enabled || !cfg.Enabled {
+		return nil, nil
+	}
+	if t.isModuleActive(DataObjMetastoreGateway) && !t.isModuleActive(Querier) {
+		return nil, nil
+	}
+
+	client, err := gateway.NewClient(t.Cfg.DataObj.MetastoreGateway.Ring, cfg, log.With(util_log.Logger, "component", DataObjMetastoreGatewayClient), prometheus.DefaultRegisterer)
+	if err != nil {
+		return nil, gerrors.Wrap(err, "new dataobj metastore gateway client")
+	}
+	t.dataObjMetastoreGatewayClient = client
+	return client, nil
+}
+
 func (t *Loki) initDataObjMetastoreGateway() (services.Service, error) {
-	return gateway.New(log.With(util_log.Logger, "component", DataObjMetastoreGateway)), nil
+	t.Cfg.DataObj.MetastoreGateway.Ring.ListenPort = t.Cfg.Server.GRPCListenPort
+
+	g, err := gateway.New(t.Cfg.DataObj.MetastoreGateway, log.With(util_log.Logger, "component", DataObjMetastoreGateway), prometheus.DefaultRegisterer)
+	if err != nil {
+		return nil, gerrors.Wrap(err, "new dataobj metastore gateway")
+	}
+
+	t.Server.HTTP.Path("/dataobj-metastore-gateway/ring").Methods("GET", "POST").Handler(g)
+	if t.Cfg.InternalServer.Enable {
+		t.InternalServer.HTTP.Path("/dataobj-metastore-gateway/ring").Methods("GET", "POST").Handler(g)
+	}
+
+	// The metastore module runs first, because the gateway module depends on it.
+	gatewaypb.RegisterDataObjMetastoreGatewayServer(t.Server.GRPC, gateway.NewServer(t.dataObjMetastore, prometheus.DefaultRegisterer))
+
+	return g, nil
 }
 
 func (t *Loki) initIngester() (_ services.Service, err error) {
@@ -1042,14 +1086,12 @@ func (t *Loki) initStore() (services.Service, error) {
 
 	perIndexOwnership := t.usePerIndexOwnership()
 	if perIndexOwnership {
-		// Read the sharded index copy of the schema periods that have one, and
-		// preload only the indexes this gateway owns, after it has joined the
-		// ring and can tell which those are.
-		filter := indexgateway.NewIndexOwnershipFilter(t.indexGatewayRingManager.Ring, t.indexGatewayRingManager.RingLifecycler.GetInstanceAddr())
+		tables := config.GetIndexStoreTableRanges(types.IndexTypeTSDB, t.Cfg.SchemaConfig.Configs)
+		filter := indexgateway.NewIndexOwnershipFilter(t.indexGatewayRingManager.Ring, t.indexGatewayRingManager.RingLifecycler.GetInstanceAddr(), tables, t.Overrides)
 		t.Cfg.StorageConfig.TSDBShipperConfig.PerIndexOwnership = true
-		t.Cfg.StorageConfig.TSDBShipperConfig.TenantFilter = filter.FilterTenants
+		t.Cfg.StorageConfig.TSDBShipperConfig.FileFilter = filter.FilterFiles
+		// Preload after joining the ring.
 		t.Cfg.StorageConfig.TSDBShipperConfig.SkipInitialQueryReadiness = true
-		// Evict indexes this gateway no longer owns, judged from ACTIVE instances
 		t.Cfg.StorageConfig.TSDBShipperConfig.DropFilter = filter.FilterTenantsToDrop
 	}
 
@@ -1719,6 +1761,7 @@ func (t *Loki) initMemberlistKV() (services.Service, error) {
 	t.Cfg.Ingester.KafkaIngestion.PartitionRingConfig.KVStore.MemberlistKV = t.MemberlistKV.GetMemberlistKV
 	t.Cfg.IngestLimits.LifecyclerConfig.RingConfig.KVStore.MemberlistKV = t.MemberlistKV.GetMemberlistKV
 	t.Cfg.IngestLimitsFrontend.LifecyclerConfig.RingConfig.KVStore.MemberlistKV = t.MemberlistKV.GetMemberlistKV
+	t.Cfg.DataObj.MetastoreGateway.Ring.KVStore.MemberlistKV = t.MemberlistKV.GetMemberlistKV
 
 	t.Server.HTTP.Handle("/memberlist", t.MemberlistKV)
 
@@ -1890,7 +1933,18 @@ func (t *Loki) initIndexGateway() (services.Service, error) {
 		bloomQuerier = bloomgateway.NewQuerier(t.bloomGatewayClient, querierCfg, t.Overrides, resolver, prometheus.DefaultRegisterer, logger)
 	}
 
-	gateway, err := indexgateway.NewIndexGateway(t.Cfg.IndexGateway, t.Overrides, logger, prometheus.DefaultRegisterer, t.Store, nil, bloomQuerier)
+	gateway, err := indexgateway.NewIndexGateway(indexgateway.NewIndexGatewayArgs{
+		Config:       t.Cfg.IndexGateway,
+		Limits:       t.Overrides,
+		Logger:       logger,
+		Registerer:   prometheus.DefaultRegisterer,
+		IndexQuerier: t.Store,
+		// Chunk cursors require series to be ordered by fingerprint. Writable
+		// stores can contain in-memory heads whose series are not ordered by
+		// fingerprint.
+		UseChunkCursors: t.Cfg.StorageConfig.TSDBShipperConfig.Mode == indexshipper.ModeReadOnly,
+		BloomQuerier:    bloomQuerier,
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -2173,6 +2227,7 @@ func (t *Loki) initDataObjBuilder() (services.Service, error) {
 		prometheus.DefaultRegisterer,
 		util_log.Logger,
 		t.Overrides,
+		t.Cfg.CompactorConfig.RetentionEnabled,
 	)
 	if err != nil {
 		return nil, err

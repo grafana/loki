@@ -90,8 +90,7 @@ func labelEntrySize(e LabelEntry) int {
 
 // trimTrailingZeros returns b with trailing zero bytes removed. Stream-ID
 // bitmaps are LSB-encoded, so trailing zero bytes contain no set bits and are
-// semantically insignificant: readers derive the bit count from each row's byte
-// length and zero-extend shorter operands during unions (see scanner.go).
+// semantically insignificant: a union zero-extends the shorter operand.
 //
 // The stored column is variable-length BINARY, so trimming is safe and keeps
 // per-row bitmaps at their natural size. Previously every bitmap in a section

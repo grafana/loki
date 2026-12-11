@@ -2,6 +2,7 @@ package loki
 
 import (
 	"flag"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -9,17 +10,27 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gorilla/mux"
 	"github.com/grafana/dskit/flagext"
+	"github.com/grafana/dskit/middleware"
+	"github.com/grafana/dskit/server"
 	"github.com/grafana/dskit/services"
+	"github.com/grafana/dskit/user"
+	promtest "github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/prometheus/common/model"
+	"github.com/prometheus/prometheus/model/labels"
 	"github.com/stretchr/testify/require"
+	"github.com/thanos-io/objstore"
 	"go.uber.org/atomic"
+	"google.golang.org/grpc"
 
 	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/grafana/loki/v3/pkg/compactor"
 	"github.com/grafana/loki/v3/pkg/dataobj/metadata"
+	"github.com/grafana/loki/v3/pkg/dataobj/metastore"
 	"github.com/grafana/loki/v3/pkg/dataobj/metastore/gateway"
+	"github.com/grafana/loki/v3/pkg/dataobj/metastore/gateway/gatewaypb"
 	"github.com/grafana/loki/v3/pkg/indexgateway"
 	loglinestore "github.com/grafana/loki/v3/pkg/logline/store"
 	"github.com/grafana/loki/v3/pkg/storage"
@@ -29,6 +40,7 @@ import (
 	bloomshipperconfig "github.com/grafana/loki/v3/pkg/storage/stores/shipper/bloomshipper/config"
 	"github.com/grafana/loki/v3/pkg/storage/stores/shipper/indexshipper"
 	"github.com/grafana/loki/v3/pkg/storage/types"
+	utiltest "github.com/grafana/loki/v3/pkg/util/test"
 )
 
 func Test_calculateMaxLookBack(t *testing.T) {
@@ -533,24 +545,215 @@ func TestInitDataObjMetastore(t *testing.T) {
 }
 
 func TestInitDataObjMetastoreGateway(t *testing.T) {
-	t.Run("returns the gateway service", func(t *testing.T) {
-		l, err := New(minimalWorkingConfig(t, t.TempDir(), DataObjMetastoreGateway))
+	newTestLokiForDataObjMetastoreGateway := func(t *testing.T, instanceID string) *Loki {
+		t.Helper()
+
+		l, err := New(minimalWorkingConfig(t, t.TempDir(), DataObjMetastoreGateway, func(cfg *Config) {
+			cfg.DataObj.Enabled = true
+			cfg.DataObj.MetastoreGateway.Ring.KVStore.Store = "inmemory"
+			cfg.DataObj.MetastoreGateway.Ring.InstanceID = instanceID
+		}))
 		require.NoError(t, err)
+		l.Server = &server.Server{HTTP: mux.NewRouter(), GRPC: grpc.NewServer()}
+		l.dataObjMetastore = metastore.NewObjectMetastore(objstore.NewInMemBucket(), metastore.Config{}, nil, prometheus.NewRegistry())
+		return l
+	}
+
+	t.Run("serves the SectionsFromIndexRuns RPC on the gRPC server and records its requests in the global metrics registry", func(t *testing.T) {
+		prepareGlobalMetricsRegistry(t)
+		l := newTestLokiForDataObjMetastoreGateway(t, "gateway-0")
+		l.Server.GRPC = grpc.NewServer(grpc.ChainStreamInterceptor(middleware.StreamServerUserHeaderInterceptor))
+		_, err := l.initDataObjMetastoreGateway()
+		require.NoError(t, err)
+		listener, err := net.Listen("tcp", "127.0.0.1:0")
+		require.NoError(t, err)
+		go func() { _ = l.Server.GRPC.Serve(listener) }()
+		t.Cleanup(l.Server.GRPC.Stop)
+		client := gatewaypb.NewDataObjMetastoreGatewayClient(utiltest.DialGRPC(t, listener.Addr().String()))
+		req, err := gateway.EncodeSectionsFromIndexRunsRequest(
+			metastore.SectionsRequest{Matchers: []*labels.Matcher{labels.MustNewMatcher(labels.MatchEqual, "app", "foo")}},
+			[]metastore.IndexRun{{{Path: "missing-index-object"}}},
+		)
+		require.NoError(t, err)
+
+		err = utiltest.RecvAndDiscardAll(client.SectionsFromIndexRuns(user.InjectOrgID(t.Context(), "tenant-a"), req))
+
+		require.Error(t, err, "the index object does not exist")
+		requests, err := promtest.GatherAndCount(prometheus.DefaultGatherer, "loki_dataobj_metastore_gateway_requests_total")
+		require.NoError(t, err)
+		require.Equal(t, 1, requests)
+	})
+
+	t.Run("returns the gateway service and serves its ring page", func(t *testing.T) {
+		l := newTestLokiForDataObjMetastoreGateway(t, "gateway-0")
 
 		svc, err := l.initDataObjMetastoreGateway()
 
 		require.NoError(t, err)
 		require.IsType(t, &gateway.Gateway{}, svc)
+		rec := httptest.NewRecorder()
+		l.Server.HTTP.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/dataobj-metastore-gateway/ring", nil))
+		require.Equal(t, http.StatusOK, rec.Code)
+	})
+
+	t.Run("serves the ring page for a POST request", func(t *testing.T) {
+		l := newTestLokiForDataObjMetastoreGateway(t, "gateway-0")
+
+		_, err := l.initDataObjMetastoreGateway()
+
+		require.NoError(t, err)
+		rec := httptest.NewRecorder()
+		l.Server.HTTP.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/dataobj-metastore-gateway/ring", nil))
+		require.NotEqual(t, http.StatusMethodNotAllowed, rec.Code)
+	})
+
+	t.Run("serves the ring page on the internal server when it is enabled", func(t *testing.T) {
+		l := newTestLokiForDataObjMetastoreGateway(t, "gateway-0")
+		l.Cfg.InternalServer.Enable = true
+		l.InternalServer = &server.Server{HTTP: mux.NewRouter()}
+
+		_, err := l.initDataObjMetastoreGateway()
+
+		require.NoError(t, err)
+		rec := httptest.NewRecorder()
+		l.InternalServer.HTTP.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/dataobj-metastore-gateway/ring", nil))
+		require.Equal(t, http.StatusOK, rec.Code)
+	})
+
+	t.Run("advertises the gRPC listen port in the ring", func(t *testing.T) {
+		l := newTestLokiForDataObjMetastoreGateway(t, "gateway-0")
+		l.Cfg.Server.GRPCListenPort = 9095
+
+		_, err := l.initDataObjMetastoreGateway()
+
+		require.NoError(t, err)
+		require.Equal(t, 9095, l.Cfg.DataObj.MetastoreGateway.Ring.ListenPort)
+	})
+
+	t.Run("gives the ring the memberlist KV when the memberlist module initializes", func(t *testing.T) {
+		prepareGlobalMetricsRegistry(t)
+		l := newTestLokiForDataObjMetastoreGateway(t, "gateway-0")
+
+		_, err := l.initMemberlistKV()
+
+		require.NoError(t, err)
+		require.NotNil(t, l.Cfg.DataObj.MetastoreGateway.Ring.KVStore.MemberlistKV)
+	})
+
+	t.Run("gives the ring the runtime config provider when the runtime config module initializes", func(t *testing.T) {
+		prepareGlobalMetricsRegistry(t)
+		l := newTestLokiForDataObjMetastoreGateway(t, "gateway-0")
+		l.Cfg.RuntimeConfig.LoadPath = []string{filepath.Join(t.TempDir(), "config.yaml")}
+
+		_, err := l.initRuntimeConfig()
+
+		require.NoError(t, err)
+		require.NotNil(t, l.Cfg.DataObj.MetastoreGateway.Ring.KVStore.Multi.ConfigProvider)
+	})
+
+	t.Run("returns an error when the instance ID does not end with a number", func(t *testing.T) {
+		l := newTestLokiForDataObjMetastoreGateway(t, "gateway")
+
+		_, err := l.initDataObjMetastoreGateway()
+
+		require.EqualError(t, err, `new dataobj metastore gateway: -dataobj.metastore-gateway.ring.instance-id "gateway" must end with a dash and a number, for example gateway-0`)
 	})
 }
 
 func TestSetupModuleManager(t *testing.T) {
-	t.Run("registers the dataobj-metastore-gateway as a hidden target that depends on the server and the metastore", func(t *testing.T) {
+	t.Run("registers the dataobj-metastore-gateway as a hidden target that depends on the server, the metastore, the runtime config and memberlist", func(t *testing.T) {
 		l, err := New(minimalWorkingConfig(t, t.TempDir(), DataObjMetastoreGateway))
 		require.NoError(t, err)
 
 		require.True(t, l.ModuleManager.IsTargetableModule(DataObjMetastoreGateway))
 		require.False(t, l.ModuleManager.IsUserVisibleModule(DataObjMetastoreGateway))
-		require.Equal(t, []string{DataObjCache, DataObjMetastore, Server}, l.ModuleManager.DependenciesForModule(DataObjMetastoreGateway))
+		require.Equal(t, []string{DataObjCache, DataObjMetastore, DataObjMetastoreGatewayClient, MemberlistKV, RuntimeConfig, Server}, l.ModuleManager.DependenciesForModule(DataObjMetastoreGateway))
+	})
+
+	t.Run("registers the dataobj-metastore-gateway-client as a hidden module that the metastore depends on", func(t *testing.T) {
+		l, err := New(minimalWorkingConfig(t, t.TempDir(), Querier))
+		require.NoError(t, err)
+
+		require.False(t, l.ModuleManager.IsTargetableModule(DataObjMetastoreGatewayClient))
+		require.False(t, l.ModuleManager.IsUserVisibleModule(DataObjMetastoreGatewayClient))
+		require.Equal(t, []string{MemberlistKV, RuntimeConfig, Server}, l.ModuleManager.DependenciesForModule(DataObjMetastoreGatewayClient))
+		require.Contains(t, l.ModuleManager.DependenciesForModule(DataObjMetastore), DataObjMetastoreGatewayClient)
+	})
+}
+
+func TestInitDataObjMetastoreGatewayClient(t *testing.T) {
+	newTestLoki := func(t *testing.T, target string, transform func(*Config)) *Loki {
+		t.Helper()
+
+		l, err := New(minimalWorkingConfig(t, t.TempDir(), target, func(cfg *Config) {
+			cfg.DataObj.Enabled = true
+			cfg.DataObj.Metastore.RemoteSectionsResolver.Enabled = true
+			cfg.DataObj.MetastoreGateway.Ring.KVStore.Store = "inmemory"
+			cfg.DataObj.MetastoreGateway.Ring.InstanceID = "gateway-0"
+			if transform != nil {
+				transform(cfg)
+			}
+		}))
+		require.NoError(t, err)
+		return l
+	}
+
+	t.Run("builds the client for a querier, and the client runs and stops", func(t *testing.T) {
+		l := newTestLoki(t, Querier, nil)
+
+		svc, err := l.initDataObjMetastoreGatewayClient()
+
+		require.NoError(t, err)
+		require.NotNil(t, svc)
+		require.Same(t, svc, l.dataObjMetastoreGatewayClient)
+		require.NoError(t, services.StartAndAwaitRunning(t.Context(), svc))
+		require.NoError(t, services.StopAndAwaitTerminated(t.Context(), svc))
+	})
+
+	t.Run("builds no client when the client is disabled", func(t *testing.T) {
+		l := newTestLoki(t, Querier, func(cfg *Config) { cfg.DataObj.Metastore.RemoteSectionsResolver.Enabled = false })
+
+		svc, err := l.initDataObjMetastoreGatewayClient()
+
+		require.NoError(t, err)
+		require.Nil(t, svc)
+		require.Nil(t, l.dataObjMetastoreGatewayClient)
+	})
+
+	t.Run("builds no client when data objects are disabled", func(t *testing.T) {
+		l := newTestLoki(t, Querier, func(cfg *Config) { cfg.DataObj.Enabled = false })
+
+		svc, err := l.initDataObjMetastoreGatewayClient()
+
+		require.NoError(t, err)
+		require.Nil(t, svc)
+		require.Nil(t, l.dataObjMetastoreGatewayClient)
+	})
+
+	t.Run("builds no client in a process that runs the gateway and no querier", func(t *testing.T) {
+		l := newTestLoki(t, DataObjMetastoreGateway, nil)
+
+		svc, err := l.initDataObjMetastoreGatewayClient()
+
+		require.NoError(t, err)
+		require.Nil(t, svc)
+		require.Nil(t, l.dataObjMetastoreGatewayClient)
+	})
+
+	t.Run("builds the client in a process that runs the gateway and a querier", func(t *testing.T) {
+		l := newTestLoki(t, Querier, func(cfg *Config) { cfg.Target = []string{Querier, DataObjMetastoreGateway} })
+
+		svc, err := l.initDataObjMetastoreGatewayClient()
+
+		require.NoError(t, err)
+		require.NotNil(t, svc)
+	})
+
+	t.Run("returns an error when the client config is not valid", func(t *testing.T) {
+		l := newTestLoki(t, Querier, func(cfg *Config) { cfg.DataObj.MetastoreGateway.Ring.HeartbeatTimeout = 0 })
+
+		_, err := l.initDataObjMetastoreGatewayClient()
+
+		require.EqualError(t, err, "new dataobj metastore gateway client: create the metastore gateway ring client: -dataobj.metastore-gateway.ring.heartbeat-timeout must be greater than 0")
 	})
 }

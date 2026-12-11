@@ -2,6 +2,8 @@ package builder
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"io"
 	"math"
 	"testing"
@@ -328,6 +330,30 @@ const testLateThreshold = 30 * time.Minute
 type testOverrides struct {
 	logsobj.NoTenantOverrides
 	threshold func(tenant string) time.Duration
+	// enabled reports whether the builder is on for a tenant. A nil enabled turns the
+	// builder on for every tenant.
+	enabled func(tenant string) bool
+	// retention is the retention period of every tenant. Zero keeps lines of
+	// any age.
+	retention time.Duration
+}
+
+func (o testOverrides) RetentionPeriod(string) time.Duration { return o.retention }
+
+// changingRetention is a [TenantOverrides] whose retention period of every
+// tenant is the value that period points to.
+type changingRetention struct {
+	testOverrides
+	period *time.Duration
+}
+
+func (o *changingRetention) RetentionPeriod(string) time.Duration { return *o.period }
+
+func (o testOverrides) DataObjBuilderEnabled(tenant string) bool {
+	if o.enabled == nil {
+		return true
+	}
+	return o.enabled(tenant)
 }
 
 func (o testOverrides) DataObjBloomDenyList(string) []string { return nil }
@@ -648,5 +674,138 @@ func TestMultiObjectBuilder_LateLogsOffOutput(t *testing.T) {
 		require.Len(t, builders, 1)
 
 		require.Equal(t, objectBytes(t, newReference(t)), objectBytes(t, builders[0].inTime))
+	})
+}
+
+func TestMultiObjectBuilder_AppendRetention(t *testing.T) {
+	now := time.Date(2026, time.November, 4, 12, 0, 0, 0, time.UTC).Add(expiredLineBuffer)
+	const retention = 7 * 24 * time.Hour
+	cutoff := now.Add(-retention - expiredLineBuffer)
+	newBuilder := func(watermarks *watermarkCache, retention time.Duration) *MultiObjectBuilder {
+		m := NewMultiObjectBuilder(newTestBuilderFactory(), math.MaxInt, watermarks, testOverrides{retention: retention})
+		m.now = func() time.Time { return now }
+		return m
+	}
+	stream := func(timestamps ...time.Time) logproto.Stream {
+		s := logproto.Stream{Labels: `{app="foo"}`}
+		for _, ts := range timestamps {
+			s.Entries = append(s.Entries, push.Entry{Timestamp: ts, Line: ts.String()})
+		}
+		return s
+	}
+	windows := func(m *MultiObjectBuilder) []time.Time {
+		var got []time.Time
+		for _, sb := range m.getBuilders() {
+			got = append(got, sb.toc.window)
+		}
+		return got
+	}
+
+	t.Run("drops the lines older than the retention period plus the buffer and appends the others", func(t *testing.T) {
+		m := newBuilder(newTestWatermarks(), retention)
+
+		require.Equal(t, cutoff, cutoff.Truncate(metastore.MetastoreWindowSize))
+
+		res, err := m.Append(t.Context(), "tenant", stream(cutoff.Add(-time.Nanosecond), cutoff, now), now, 0)
+		require.NoError(t, err)
+		require.Equal(t, 1, res.Expired)
+		require.Equal(t, 2, res.Appended)
+		require.Equal(t, []time.Time{cutoff, now.Truncate(metastore.MetastoreWindowSize)}, windows(m))
+	})
+
+	t.Run("drops a record with only expired lines without a ToC read or a builder", func(t *testing.T) {
+		m := newBuilder(newBucketWatermarks(failingBucket{Bucket: objstore.NewInMemBucket(), err: errors.New("ToC read")}), retention)
+
+		res, err := m.Append(t.Context(), "tenant", stream(cutoff.Add(-time.Hour), cutoff.Add(-48*time.Hour)), now, 0)
+		require.NoError(t, err)
+		require.Equal(t, AppendResult{Expired: 2}, res)
+		require.True(t, m.IsEmpty())
+	})
+
+	t.Run("keeps a line past the retention period but within the buffer", func(t *testing.T) {
+		m := newBuilder(newTestWatermarks(), retention)
+		withinBuffer := now.Add(-retention - expiredLineBuffer/2)
+
+		res, err := m.Append(t.Context(), "tenant", stream(withinBuffer), now, 0)
+		require.NoError(t, err)
+		require.Zero(t, res.Expired)
+		require.Equal(t, []time.Time{withinBuffer.Truncate(metastore.MetastoreWindowSize)}, windows(m))
+	})
+
+	for _, period := range []time.Duration{0, -time.Hour} {
+		t.Run(fmt.Sprintf("keeps lines of any age when the retention period is %s", period), func(t *testing.T) {
+			m := newBuilder(newTestWatermarks(), period)
+			old := time.Date(2020, time.January, 1, 0, 0, 0, 0, time.UTC)
+
+			res, err := m.Append(t.Context(), "tenant", stream(old), now, 0)
+			require.NoError(t, err)
+			require.Zero(t, res.Expired)
+			require.Equal(t, []time.Time{old}, windows(m))
+		})
+	}
+
+	t.Run("keeps lines of any age when the retention period is near the maximum duration", func(t *testing.T) {
+		m := newBuilder(newTestWatermarks(), time.Duration(math.MaxInt64))
+		old := time.Date(2020, time.January, 1, 0, 0, 0, 0, time.UTC)
+
+		res, err := m.Append(t.Context(), "tenant", stream(old), now, 0)
+		require.NoError(t, err)
+		require.Zero(t, res.Expired)
+	})
+
+	t.Run("drops expired lines and splits the others into in-time and late builders", func(t *testing.T) {
+		m := NewMultiObjectBuilder(newTestBuilderFactory(), math.MaxInt, newTestWatermarks(), testOverrides{retention: retention, threshold: func(string) time.Duration { return 30 * time.Minute }})
+		m.now = func() time.Time { return now }
+
+		res, err := m.Append(t.Context(), "tenant", stream(cutoff.Add(-time.Hour), now.Add(-45*time.Minute), now), now, 0)
+		require.NoError(t, err)
+		require.Equal(t, AppendResult{Appended: 2, Expired: 1}, res)
+		builders := m.getBuilders()
+		require.Len(t, builders, 1)
+		require.NotNil(t, builders[0].inTime)
+		require.NotNil(t, builders[0].late)
+	})
+
+	t.Run("counts expired lines and the ToCs that the watermark covers separately", func(t *testing.T) {
+		bucket := objstore.NewInMemBucket()
+		writeTestWatermark(t, bucket, "tenant", now.Truncate(metastore.MetastoreWindowSize), 10)
+		m := newBuilder(newBucketWatermarks(bucket), retention)
+
+		res, err := m.Append(t.Context(), "tenant", stream(cutoff.Add(-time.Hour), now), now, 5)
+		require.NoError(t, err)
+		require.Equal(t, AppendResult{Dropped: 1, Expired: 1}, res)
+		require.True(t, m.IsEmpty())
+	})
+
+	t.Run("keeps the cutoff of a tenant when the clock and the period change until the next Reset", func(t *testing.T) {
+		period := retention
+		overrides := &changingRetention{period: &period}
+		m := NewMultiObjectBuilder(newTestBuilderFactory(), math.MaxInt, newTestWatermarks(), overrides)
+		clock := now
+		m.now = func() time.Time { return clock }
+		line := cutoff.Add(time.Hour)
+
+		_, err := m.Append(t.Context(), "tenant", stream(now), now, 0)
+		require.NoError(t, err)
+		clock = now.Add(2 * time.Hour)
+		period = time.Hour
+		res, err := m.Append(t.Context(), "tenant", stream(line), now, 1)
+		require.NoError(t, err)
+		require.Zero(t, res.Expired)
+
+		m.Reset(1)
+		res, err = m.Append(t.Context(), "tenant", stream(line), now, 2)
+		require.NoError(t, err)
+		require.Equal(t, 1, res.Expired)
+	})
+
+	t.Run("uses the wall clock and not the record time for the cutoff", func(t *testing.T) {
+		m := newBuilder(newTestWatermarks(), retention)
+		lagging := now.Add(-48 * time.Hour)
+
+		res, err := m.Append(t.Context(), "tenant", stream(cutoff.Add(-time.Hour)), lagging, 0)
+		require.NoError(t, err)
+		require.Equal(t, 1, res.Expired)
+		require.True(t, m.IsEmpty())
 	})
 }

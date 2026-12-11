@@ -86,7 +86,7 @@ func seedSourceIndex(ctx context.Context, t *testing.T, bucket objstore.Bucket, 
 	tenant, err := obj.Tenant()
 	require.NoError(t, err)
 
-	builder, err := indexobj.NewBuilder(tenant, cfg, nil, indexobj.NewBuilderMetrics(nil), nil)
+	builder, err := indexobj.NewBuilder(tenant, cfg, nil, indexobj.NewBuilderMetrics(nil), nil, dataobj.Uncompacted)
 	require.NoError(t, err)
 
 	calculator := dataobjindex.NewCalculator(builder, dataobjindex.NewCalculatorMetrics(nil))
@@ -156,7 +156,7 @@ func (s *Scenario) ReadReachableContents(ctx context.Context, t *testing.T, tena
 			require.NoError(t, errors.Join(rows.Err(), rows.Close()))
 		}
 		for _, section := range sections.Filter(postings.CheckSection) {
-			opened, err := postings.Open(ctx, section)
+			opened, err := postings.Open(ctx, section, postings.SectionRef{})
 			require.NoError(t, err)
 			inner := postings.NewReader(postings.ReaderOptions{ProjectedColumns: opened.Columns()})
 			require.NoError(t, inner.Open(ctx))

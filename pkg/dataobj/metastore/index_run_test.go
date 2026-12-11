@@ -27,11 +27,11 @@ func TestIndexRuns(t *testing.T) {
 		tocA = "tocs/a/tenant/toc.toc"
 		tocB = "tocs/b/tenant/toc.toc"
 	)
-	paths := func(runs []indexRun) [][]string {
+	paths := func(runs []IndexRun) [][]string {
 		var out [][]string
 		for _, run := range runs {
 			var group []string
-			for _, entry := range run.entries {
+			for _, entry := range run {
 				group = append(group, entry.Path)
 			}
 			out = append(out, group)
@@ -68,16 +68,16 @@ func TestIndexRuns(t *testing.T) {
 
 func TestIndexRun_String(t *testing.T) {
 	const toc = "tocs/a/tenant/toc.toc"
-	runOf := func(n int) indexRun {
-		var run indexRun
+	runOf := func(n int) IndexRun {
+		var run IndexRun
 		for i := range n {
-			run.entries = append(run.entries, IndexEntry{Path: fmt.Sprintf("indexes/%02d", i), TableOfContentsPath: toc, RunID: 3})
+			run = append(run, IndexEntry{Path: fmt.Sprintf("indexes/%02d", i), TableOfContentsPath: toc, RunID: 3})
 		}
 		return run
 	}
 
 	t.Run("returns the path of an index object of no run", func(t *testing.T) {
-		require.Equal(t, "indexes/a", indexRun{entries: []IndexEntry{{Path: "indexes/a"}}}.String())
+		require.Equal(t, "indexes/a", IndexRun{{Path: "indexes/a"}}.String())
 	})
 
 	t.Run("lists every path of a run of at most eight index objects", func(t *testing.T) {
@@ -93,10 +93,10 @@ func TestIndexRun_String(t *testing.T) {
 }
 
 func TestIndexRun_CheckLength(t *testing.T) {
-	run := func(runLengths ...int32) indexRun {
-		var r indexRun
+	run := func(runLengths ...int32) IndexRun {
+		var r IndexRun
 		for i, runLength := range runLengths {
-			r.entries = append(r.entries, IndexEntry{Path: fmt.Sprintf("indexes/%d", i), TableOfContentsPath: "toc", RunID: 1, RunLength: runLength})
+			r = append(r, IndexEntry{Path: fmt.Sprintf("indexes/%d", i), TableOfContentsPath: "toc", RunID: 1, RunLength: runLength})
 		}
 		return r
 	}
@@ -124,11 +124,11 @@ func TestIndexRun_WithPostingsFor(t *testing.T) {
 	}
 	bloom := func(name string) postings.Key { return postings.Key{Kind: postings.KindBloom, ColumnName: name} }
 
-	run := indexRun{entries: []IndexEntry{
+	run := IndexRun{
 		{Path: "blooms", PostingKeys: keyRange(t, bloom("trace_id"), bloom("trace_id"))},
 		{Path: "app", PostingKeys: keyRange(t, label("app", "api"), label("app", "web"))},
 		{Path: "env", PostingKeys: keyRange(t, label("env", "dev"), label("env", "prod"))},
-	}}
+	}
 	keptPaths := func(t *testing.T, matchers, predicates []*labels.Matcher) []string {
 		t.Helper()
 		kept, ok := run.withPostingsFor(matchers, predicates)
@@ -136,7 +136,7 @@ func TestIndexRun_WithPostingsFor(t *testing.T) {
 			return nil
 		}
 		var out []string
-		for _, entry := range kept.entries {
+		for _, entry := range kept {
 			out = append(out, entry.Path)
 		}
 		return out
@@ -180,7 +180,7 @@ func TestIndexRun_WithPostingsFor(t *testing.T) {
 	})
 
 	t.Run("keeps an index object with unknown posting key bounds", func(t *testing.T) {
-		unknown := indexRun{entries: []IndexEntry{{Path: "legacy"}}}
+		unknown := IndexRun{{Path: "legacy"}}
 		kept, ok := unknown.withPostingsFor([]*labels.Matcher{matcher(labels.MatchEqual, "namespace", "x")}, nil)
 		require.True(t, ok)
 		require.Equal(t, unknown, kept)
@@ -426,7 +426,7 @@ func TestObjectMetastore_Sections_Runs(t *testing.T) {
 		)
 		req.StreamHashRange = &streams.HashRange{From: 1 << 63, To: math.MaxUint64}
 		_, err := m.Sections(ctx, req)
-		require.ErrorIs(t, err, errRunShardLayouts)
+		require.ErrorIs(t, err, streams.ErrMixedShardLayouts)
 	})
 }
 
