@@ -20,15 +20,13 @@ import (
 // hedged.
 //
 // Hedging only covers the wait for response headers. A response that stalls in its body is not
-// hedged. Every read attempt is measured in readAttemptDuration and logged when slower than
-// slowReadAttempt, whether hedging is on or not, so stalls stay visible.
+// hedged.
 //
 // With hedging on, the bucket holds two clients, so it can hold twice the idle connections. Reads
 // use only the hedged client. It returns one client when hedging is off (hedgingCfg.At is 0), and
 // when the backend has no HTTP transport to hedge. Only S3, GCS, Azure and Swift have one.
 func NewClientWithHedgedReads(ctx context.Context, backend string, cfg Config, name string, hedgingCfg hedging.Config, logger log.Logger) (objstore.Bucket, error) {
-	observe := observeReadAttempts(logger)
-	plain, err := NewClient(ctx, backend, cfg, name, logger, observe)
+	plain, err := NewClient(ctx, backend, cfg, name, logger, nil)
 	if err != nil {
 		return nil, fmt.Errorf("create bucket: %w", err)
 	}
@@ -36,7 +34,7 @@ func NewClientWithHedgedReads(ctx context.Context, backend string, cfg Config, n
 		return plain, nil
 	}
 
-	hedged, err := newHedgedClient(ctx, backend, cfg, name, hedgingCfg, observe, logger)
+	hedged, err := newHedgedClient(ctx, backend, cfg, name, hedgingCfg, logger)
 	if err != nil {
 		// The plain client holds idle connections, so close it. Its close error cannot add to err.
 		_ = plain.Close()
@@ -56,16 +54,12 @@ func supportsTransportWrapper(backend string) bool {
 }
 
 // newHedgedClient returns a bucket client whose HTTP transport hedges every request with
-// hedgingCfg. hedgingCfg.At must not be 0. A non-nil wrapAttempt wraps the transport inside the
-// hedging, so it sees each attempt.
-func newHedgedClient(ctx context.Context, backend string, cfg Config, name string, hedgingCfg hedging.Config, wrapAttempt func(http.RoundTripper) http.RoundTripper, logger log.Logger) (objstore.InstrumentedBucket, error) {
+// hedgingCfg. hedgingCfg.At must not be 0.
+func newHedgedClient(ctx context.Context, backend string, cfg Config, name string, hedgingCfg hedging.Config, logger log.Logger) (objstore.InstrumentedBucket, error) {
 	// NewClient takes a transport wrapper without an error return, and hedging can fail to build
 	// its transport. NewClient calls the wrapper before it returns, so the error is kept here.
 	var hedgeErr error
 	wrapHedged := func(rt http.RoundTripper) http.RoundTripper {
-		if wrapAttempt != nil {
-			rt = wrapAttempt(rt)
-		}
 		hedgedRT, err := hedgingCfg.RoundTripperWithRegisterer(rt, prometheus.WrapRegistererWithPrefix("loki_", prometheus.DefaultRegisterer))
 		if err != nil {
 			hedgeErr = err

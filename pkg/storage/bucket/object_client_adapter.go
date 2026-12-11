@@ -49,7 +49,7 @@ func NewObjectClient(ctx context.Context, backend string, cfg ConfigWithNamedSto
 
 	hedgedBucket := bucket
 	if hedgingCfg.At != 0 {
-		hedgedBucket, err = newHedgedClient(ctx, storeType, storeCfg, component, hedgingCfg, nil, logger)
+		hedgedBucket, err = newHedgedClient(ctx, storeType, storeCfg, component, hedgingCfg, logger)
 		if err != nil {
 			// The plain client holds idle connections, so close it. Its close error cannot add to err.
 			_ = bucket.Close()
