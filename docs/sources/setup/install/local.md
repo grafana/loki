@@ -31,11 +31,11 @@ Grafana Loki does not come with any included authentication layer. You must run 
       sudo dnf install loki
       ```
 
-   1. Using `apt-get`
+   1. Using `apt`
 
       ```bash
-      sudo apt-get update
-      sudo apt-get install loki
+      sudo apt update
+      sudo apt install loki
       ```
 
 Installing the package also installs and starts Loki as a systemd service:
