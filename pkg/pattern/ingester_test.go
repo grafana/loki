@@ -25,10 +25,9 @@ import (
 
 	"github.com/grafana/loki/v4/pkg/logproto"
 	"github.com/grafana/loki/v4/pkg/pattern/aggregation"
+	"github.com/grafana/loki/v4/pkg/pattern/drain"
 	"github.com/grafana/loki/v4/pkg/pattern/iter"
 	"github.com/grafana/loki/v4/pkg/util/constants"
-
-	"github.com/grafana/loki/v4/pkg/pattern/drain"
 
 	"github.com/grafana/loki/pkg/push"
 )
@@ -68,6 +67,7 @@ func TestInstancePushQuery(t *testing.T) {
 		mockWriter,
 		aggregation.NewMetrics(nil),
 		0.99,
+		nil,
 	)
 	require.NoError(t, err)
 
@@ -241,6 +241,7 @@ func TestInstancePushAggregateMetrics(t *testing.T) {
 			mockWriter,
 			aggregation.NewMetrics(nil),
 			0.99,
+			nil,
 		)
 		require.NoError(t, err)
 
@@ -472,6 +473,7 @@ func TestInstancePushSkipsInternalStreams(t *testing.T) {
 				nil,
 				aggregation.NewMetrics(nil),
 				0.99,
+				nil,
 			)
 			require.NoError(t, err)
 
@@ -570,6 +572,7 @@ func TestIngesterShutdownFlush(t *testing.T) {
 		mockWriter,
 		aggregation.NewMetrics(nil),
 		0.99,
+		nil,
 	)
 	require.NoError(t, err)
 
@@ -652,6 +655,7 @@ func TestIngesterShutdownFlushMaintainsChunkBoundaries(t *testing.T) {
 		mockWriter,
 		aggregation.NewMetrics(nil),
 		0.99,
+		nil,
 	)
 	require.NoError(t, err)
 
@@ -1076,6 +1080,7 @@ func TestInstancePushOwnership(t *testing.T) {
 				nil,
 				aggregation.NewMetrics(nil),
 				0.99,
+				nil,
 			)
 			require.NoError(t, err)
 
