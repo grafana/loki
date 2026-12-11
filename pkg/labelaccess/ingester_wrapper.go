@@ -2,6 +2,7 @@ package labelaccess
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/go-kit/log/level"
 	"github.com/grafana/dskit/user"
@@ -79,12 +80,11 @@ func (i *WrappedIngester) Label(ctx context.Context, req *logproto.LabelRequest)
 			matcher, err := types.LabelMatcherToPromLabel(lm)
 			matchers[i] = matcher
 			if err != nil {
-				// This shouldn't happen: log it and do not match
-				_ = level.Debug(util_log.Logger).Log("msg", "unable to encode matcher as Prometheus matcher", "orgID", instanceName, "err", err)
-				break
+				// This shouldn't happen: fail closed rather than query with a partial policy
+				return nil, fmt.Errorf("converting label policy matcher: %w", err)
 			}
 		}
-		matchers = append(matchers, queryMatchers...)
+		matchers = excludeInternalStreams(append(matchers, queryMatchers...))
 		_ = level.Debug(util_log.Logger).Log("msg", "fetching label values", "orgID", instanceName, "label", req.Name, "matchers", len(matchers))
 
 		resp, err := instance.Label(ctx, req, matchers...)
@@ -138,23 +138,17 @@ func (i *WrappedIngester) GetDetectedLabels(ctx context.Context, req *logproto.D
 	for _, p := range policies {
 		matchers := make([]*labels.Matcher, 0, len(p.Selector)+len(queryMatchers))
 		// Extract all the matchers for the policy
-		valid := true
 		for _, lm := range p.Selector {
 			matcher, err := types.LabelMatcherToPromLabel(lm)
 			if err != nil {
-				// This shouldn't happen: log it and do not match this policy
-				_ = level.Debug(util_log.Logger).Log("msg", "unable to encode matcher as Prometheus matcher", "orgID", instanceName, "err", err)
-				valid = false
-				break
+				// This shouldn't happen: fail closed rather than query with a partial policy
+				return nil, fmt.Errorf("converting label policy matcher: %w", err)
 			}
 			matchers = append(matchers, matcher)
 		}
-		if !valid {
-			continue
-		}
 		// Query with both the policy and the queries' matchers,
 		// aggregating the results for each policy as we go.
-		matchers = append(matchers, queryMatchers...)
+		matchers = excludeInternalStreams(append(matchers, queryMatchers...))
 		policyLabels, err := instance.LabelsWithValues(ctx, req.Start, matchers...)
 		if err != nil {
 			return nil, err

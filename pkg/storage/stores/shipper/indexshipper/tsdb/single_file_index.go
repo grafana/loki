@@ -344,10 +344,11 @@ func (i *TSDBIndex) GetChunkRefs(ctx context.Context, userID string, from, throu
 		return false
 	}
 
+	// The chunk refs are for reads of lines, so the filterer is asked whether it may read the lines.
 	var shouldFilter func(labels.Labels) bool
 	if f := i.getChunkFilter(); f != nil {
 		if filterer := f.ForRequest(ctx); filterer != nil {
-			shouldFilter = filterer.ShouldFilter
+			shouldFilter = filterer.ShouldFilterReadingLines
 		}
 	}
 	var err error
