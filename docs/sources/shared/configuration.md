@@ -6070,7 +6070,9 @@ label_results_cache:
 dataobj_planner:
   # Experimental: Plan the splits and shards of metric queries that prefer data
   # objects from their index stats and the parallelism of the tenant, instead of
-  # the default split and shard settings.
+  # the default split and shard settings. Planned queries use their own results
+  # cache keys, and apply max_querier_bytes_read to the average sub-query of the
+  # plan.
   # CLI flag: -querier.dataobj-planner.enabled
   [enabled: <boolean> | default = false]
 
@@ -6085,7 +6087,8 @@ dataobj_planner:
   [bytes_per_shard: <int> | default = 200MB]
 
   # Experimental: The most sub-queries of a planned query, as a multiple of the
-  # parallelism of the tenant.
+  # parallelism of the tenant. A query keeps at least one split of 4 shards,
+  # even above this limit.
   # CLI flag: -querier.dataobj-planner.max-rounds
   [max_rounds: <int> | default = 4]
 ```

@@ -19,11 +19,15 @@ import (
 
 	"github.com/grafana/loki/v3/pkg/logproto"
 	"github.com/grafana/loki/v3/pkg/logql"
+	logqlerr "github.com/grafana/loki/v3/pkg/logql/errors"
 	"github.com/grafana/loki/v3/pkg/logql/syntax"
 	"github.com/grafana/loki/v3/pkg/querier/plan"
 	base "github.com/grafana/loki/v3/pkg/querier/queryrange/queryrangebase"
 	"github.com/grafana/loki/v3/pkg/storage/config"
+	"github.com/grafana/loki/v3/pkg/storage/stores/index/stats"
 	"github.com/grafana/loki/v3/pkg/util/constants"
+	"github.com/grafana/loki/v3/pkg/util/httpreq"
+	"github.com/grafana/loki/v3/pkg/util/querylimits"
 )
 
 func TestChoosePlan(t *testing.T) {
@@ -161,6 +165,63 @@ func TestPlannedCacheKey(t *testing.T) {
 		require.NotEqual(t, a, b)
 		require.True(t, strings.HasPrefix(a, "dataobj-plan:1:"))
 	})
+
+	t.Run("puts requests of different steps under different keys", func(t *testing.T) {
+		k := plannedCacheKey{interval: 12 * time.Hour}
+		otherStep := *req
+		otherStep.Step = 30000
+
+		require.NotEqual(t, k.GenerateCacheKey(context.Background(), "1", req), k.GenerateCacheKey(context.Background(), "1", &otherStep))
+	})
+
+	t.Run("puts requests in different interval buckets under different keys", func(t *testing.T) {
+		k := plannedCacheKey{interval: 12 * time.Hour}
+		nextBucket := req.WithStartEnd(start.Add(12*time.Hour), start.Add(13*time.Hour))
+
+		require.NotEqual(t, k.GenerateCacheKey(context.Background(), "1", req), k.GenerateCacheKey(context.Background(), "1", nextBucket.(*LokiRequest)))
+	})
+
+	t.Run("puts the transformed user ID in the key", func(t *testing.T) {
+		k := plannedCacheKey{interval: 12 * time.Hour, transformer: func(_ context.Context, userID string) string { return userID + "-x" }}
+
+		require.True(t, strings.HasPrefix(k.GenerateCacheKey(context.Background(), "1", req), "dataobj-plan:1-x:"))
+	})
+
+	t.Run("uses one key for all times when the interval is 0", func(t *testing.T) {
+		k := plannedCacheKey{}
+		muchLater := req.WithStartEnd(start.Add(100*time.Hour), start.Add(101*time.Hour))
+
+		require.Equal(t, k.GenerateCacheKey(context.Background(), "1", req), k.GenerateCacheKey(context.Background(), "1", muchLater.(*LokiRequest)))
+	})
+}
+
+func TestCheckQuerierBytes(t *testing.T) {
+	ctx := context.Background()
+	planner := dataObjPlanner{cfg: testConfig, limits: fakeLimits{maxQuerierBytesRead: 1000}}
+	plannedWith := func(query string, bytes uint64) plannedRequest {
+		return plannedRequest{
+			tenantIDs: []string{"1"},
+			expr:      syntax.MustParseExpr(query),
+			byGroup:   matcherStats{groups: []matcherGroupStats{{stats: &stats.Stats{Bytes: bytes}}}},
+			plan:      queryPlan{interval: 12 * time.Hour, splits: 2, shards: 4},
+		}
+	}
+
+	t.Run("accepts a shardable query whose bytes fit the limit over all its sub-queries", func(t *testing.T) {
+		require.NoError(t, planner.checkQuerierBytes(ctx, plannedWith(streamFirstQuery, 8000)))
+	})
+
+	t.Run("rejects an unshardable query whose bytes fit the limit over its sub-queries but not over its splits", func(t *testing.T) {
+		err := planner.checkQuerierBytes(ctx, plannedWith(`sum(absent_over_time({app="a"}[1m]))`, 8000))
+
+		require.ErrorIs(t, err, logqlerr.ErrQuerierTooManyBytes)
+	})
+
+	t.Run("accepts any query when the tenant sets no limit", func(t *testing.T) {
+		unlimited := dataObjPlanner{cfg: testConfig, limits: fakeLimits{}}
+
+		require.NoError(t, unlimited.checkQuerierBytes(ctx, plannedWith(`sum(absent_over_time({app="a"}[1m]))`, math.MaxUint32)))
+	})
 }
 
 func TestDataObjPlanner(t *testing.T) {
@@ -169,10 +230,10 @@ func TestDataObjPlanner(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Hour)
 	ctx := user.InjectOrgID(t.Context(), "1")
 
-	// newHandler builds the query-range middleware with the planner on, over terminal. The tenant
-	// reads data objects from 72h ago and has a parallelism of 16. Results are cached when
-	// cacheResults is set.
-	newHandler := func(t *testing.T, terminal base.Handler, cacheResults bool, logger log.Logger, opts ...func(*fakeLimits)) base.Handler {
+	// newConfiguredHandler builds the query-range middleware with the planner on, over terminal.
+	// The tenant reads data objects from 72h ago and has a parallelism of 16. Results are cached
+	// when cacheResults is set. configure changes the config, and opts change the limits.
+	newConfiguredHandler := func(t *testing.T, terminal base.Handler, cacheResults bool, logger log.Logger, configure func(*Config), opts ...func(*fakeLimits)) base.Handler {
 		t.Helper()
 		cfg := testConfig
 		cfg.CacheResults = cacheResults
@@ -184,6 +245,7 @@ func TestDataObjPlanner(t *testing.T) {
 		cfg.DataObjStorageLag = storageLag
 		cfg.DataObjPlanner = DataObjPlannerConfig{Enabled: true, EntriesPerShard: 1000, BytesPerShard: 10_000, MaxRounds: 4}
 		cfg.now = func() time.Time { return now }
+		configure(&cfg)
 
 		limits := fakeLimits{
 			maxSeries:               math.MaxInt32,
@@ -204,6 +266,16 @@ func TestDataObjPlanner(t *testing.T) {
 			t.Cleanup(stopper.Stop)
 		}
 		return tripperware.Wrap(terminal)
+	}
+	newHandler := func(t *testing.T, terminal base.Handler, cacheResults bool, logger log.Logger, opts ...func(*fakeLimits)) base.Handler {
+		t.Helper()
+		return newConfiguredHandler(t, terminal, cacheResults, logger, func(*Config) {}, opts...)
+	}
+	requireBadRequest := func(t *testing.T, err error) {
+		t.Helper()
+		resp, ok := httpgrpc.HTTPResponseFromError(err)
+		require.True(t, ok, "unexpected error %v", err)
+		require.Equal(t, int32(http.StatusBadRequest), resp.Code)
 	}
 
 	// The index stats middleware splits stats requests by time, so the fake index answers with
@@ -443,6 +515,106 @@ func TestDataObjPlanner(t *testing.T) {
 		require.Empty(t, queryRequests(requests))
 	})
 
+	t.Run("rejects a planned query whose wider query limits context reads more than max_query_bytes_read", func(t *testing.T) {
+		terminal, requests := newRecordingTerminal(500)
+		handler := newHandler(t, terminal, false, log.NewNopLogger(), func(l *fakeLimits) { l.maxQueryBytesRead = 1_000_000 })
+		req := rangeRequest(streamFirstQuery, 6*time.Hour)
+
+		_, err := handler.Do(ctx, req)
+		require.NoError(t, err, "the request alone fits the limit")
+		before := len(queryRequests(requests))
+
+		limitsCtx := querylimits.InjectQueryLimitsContextIntoContext(ctx, querylimits.Context{Expr: streamFirstQuery, From: req.EndTs.Add(-48 * time.Hour), To: req.EndTs})
+		_, err = handler.Do(limitsCtx, req)
+
+		requireBadRequest(t, err)
+		require.Len(t, queryRequests(requests), before)
+	})
+
+	t.Run("counts the data that the planned splits read again against max_query_bytes_read, not that of the default splits", func(t *testing.T) {
+		var buf bytes.Buffer
+		terminal, _ := newRecordingTerminal(1300)
+		// The query reads about 6.4 MB. Its 12h splits read about 6.8 MB together, and the 1h splits
+		// of the default path would read about 12.5 MB.
+		handler := newHandler(t, terminal, false, log.NewLogfmtLogger(log.NewSyncWriter(&buf)), func(l *fakeLimits) { l.maxQueryBytesRead = 9_000_000 })
+
+		_, err := handler.Do(ctx, rangeRequest(`sum(count_over_time({app="a"}[1h]))`, 48*time.Hour))
+
+		require.NoError(t, err)
+		require.Contains(t, buf.String(), " split_interval=12h0m0s ")
+	})
+
+	t.Run("rejects an instant query that reads more than max_query_bytes_read", func(t *testing.T) {
+		terminal, requests := newRecordingTerminal(500)
+		handler := newHandler(t, terminal, false, log.NewNopLogger(), func(l *fakeLimits) { l.maxQueryBytesRead = 1000 })
+
+		_, err := handler.Do(ctx, instantRequest(`sum(count_over_time({app="a"}[6h]))`))
+
+		requireBadRequest(t, err)
+		require.Empty(t, queryRequests(requests))
+	})
+
+	t.Run("rejects an instant query whose sub-queries read more than max_querier_bytes_read", func(t *testing.T) {
+		terminal, requests := newRecordingTerminal(500)
+		handler := newHandler(t, terminal, false, log.NewNopLogger(), func(l *fakeLimits) { l.maxQuerierBytesRead = 1000 })
+
+		_, err := handler.Do(ctx, instantRequest(`sum(count_over_time({app="a"}[6h]))`))
+
+		requireBadRequest(t, err)
+		require.Empty(t, queryRequests(requests))
+	})
+
+	t.Run("keeps the cancellation of a query whose index stats lookup was canceled", func(t *testing.T) {
+		terminal := base.HandlerFunc(func(context.Context, base.Request) (base.Response, error) {
+			return nil, context.Canceled
+		})
+		handler := newHandler(t, terminal, false, log.NewNopLogger())
+
+		_, err := handler.Do(ctx, rangeRequest(streamFirstQuery, 6*time.Hour))
+
+		require.ErrorIs(t, err, context.Canceled)
+	})
+
+	t.Run("runs a query with a plan header on the override path, not the planner", func(t *testing.T) {
+		var buf bytes.Buffer
+		terminal, requests := newRecordingTerminal(500)
+		handler := newConfiguredHandler(t, terminal, false, log.NewLogfmtLogger(log.NewSyncWriter(&buf)), func(cfg *Config) { cfg.DataObjPlanOverrideEnabled = true })
+
+		_, err := handler.Do(httpreq.InjectHeader(ctx, DataObjPlanHeader, "shards=8"), rangeRequest(streamFirstQuery, 6*time.Hour))
+
+		require.NoError(t, err)
+		require.Equal(t, []uint32{8}, dedupe(shardFactors(t, queryRequests(requests))))
+		require.NotContains(t, buf.String(), `msg="dataobj query plan"`)
+	})
+
+	t.Run("runs an instant query whose range vector is outside the data-object range on the default path", func(t *testing.T) {
+		var buf bytes.Buffer
+		terminal, _ := newRecordingTerminal(500)
+		handler := newHandler(t, terminal, false, log.NewLogfmtLogger(log.NewSyncWriter(&buf)))
+		req := instantRequest(`sum(count_over_time({app="a"}[1h]))`)
+		req.TimeTs = now
+
+		_, err := handler.Do(ctx, req)
+
+		require.NoError(t, err)
+		require.NotContains(t, buf.String(), `msg="dataobj query plan"`)
+	})
+
+	t.Run("serves a repeated instant query from the results cache", func(t *testing.T) {
+		terminal, requests := newRecordingTerminal(500)
+		handler := newConfiguredHandler(t, terminal, false, log.NewNopLogger(), func(cfg *Config) { cfg.CacheInstantMetricResults = true })
+		query := `sum(count_over_time({app="a"}[6h]))`
+
+		_, err := handler.Do(ctx, instantRequest(query))
+		require.NoError(t, err)
+		first := len(queryRequests(requests))
+		_, err = handler.Do(ctx, instantRequest(query))
+		require.NoError(t, err)
+
+		require.Equal(t, 4, first)
+		require.Len(t, queryRequests(requests), first, "the second query reached the queriers")
+	})
+
 	t.Run("returns the same samples as the unsplit range and instant queries", func(t *testing.T) {
 		streams := dataObjPlanTestStreams(rangeEnd.Add(-50*time.Hour), rangeEnd)
 		engine := newDataObjPlanTestEngine(t, streams)
@@ -471,6 +643,20 @@ func TestDataObjPlanner(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, promSamples(t, want), promSamples(t, got), "instant query with %v entries per hour", entriesPerHour)
 		}
+
+		var buf bytes.Buffer
+		// A parallelism of 128 leaves room for more sub-queries than one split of 32 shards.
+		planned := newHandler(t, terminal(2_000_000), false, log.NewLogfmtLogger(log.NewSyncWriter(&buf)), func(l *fakeLimits) {
+			l.maxQueryParallelism, l.tsdbMaxQueryParallelism = 128, 128
+		})
+		shortQuery := rangeRequest(`sum by (pod) (count_over_time({app="a"}[5m]))`, 2*time.Hour)
+		want, err := engine.Do(ctx, shortQuery)
+		require.NoError(t, err)
+		got, err := planned.Do(ctx, shortQuery)
+		require.NoError(t, err)
+		require.Equal(t, promSamples(t, want), promSamples(t, got), "heavy short range query")
+		require.Contains(t, buf.String(), `msg="dataobj query plan"`)
+		require.NotContains(t, buf.String(), " split_interval=12h0m0s ", "the heavy short query was not cut into shorter splits")
 	})
 }
 

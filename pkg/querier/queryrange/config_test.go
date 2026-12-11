@@ -66,13 +66,23 @@ func TestConfig_Validate(t *testing.T) {
 		require.NoError(t, cfg.Validate())
 	})
 
-	t.Run("rejects a planner setting of 0 while the planner is enabled", func(t *testing.T) {
-		cfg := newValidConfig(t)
-		cfg.DataObjPlanner.Enabled = true
-		cfg.DataObjPlanner.EntriesPerShard = 0
+	for _, tc := range []struct {
+		name   string
+		modify func(*DataObjPlannerConfig)
+	}{
+		{name: "rejects entries_per_shard of 0 while the planner is enabled", modify: func(c *DataObjPlannerConfig) { c.EntriesPerShard = 0 }},
+		{name: "rejects a negative entries_per_shard while the planner is enabled", modify: func(c *DataObjPlannerConfig) { c.EntriesPerShard = -1 }},
+		{name: "rejects bytes_per_shard of 0 while the planner is enabled", modify: func(c *DataObjPlannerConfig) { c.BytesPerShard = 0 }},
+		{name: "rejects max_rounds of 0 while the planner is enabled", modify: func(c *DataObjPlannerConfig) { c.MaxRounds = 0 }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := newValidConfig(t)
+			cfg.DataObjPlanner.Enabled = true
+			tc.modify(&cfg.DataObjPlanner)
 
-		require.ErrorContains(t, cfg.Validate(), "invalid dataobj_planner config")
-	})
+			require.ErrorContains(t, cfg.Validate(), "invalid dataobj_planner config")
+		})
+	}
 
 	t.Run("rejects an over-read factor of 0", func(t *testing.T) {
 		cfg := newValidConfig(t)

@@ -243,31 +243,64 @@ func (l limitsMiddleware) Do(ctx context.Context, r queryrangebase.Request) (que
 	return l.next.Do(ctx, r)
 }
 
+// querySizeLimiter is a middleware that rejects a request over a byte limit, then sends it to
+// next.
 type querySizeLimiter struct {
+	*querySizeChecker
+	next queryrangebase.Handler
+}
+
+// querySizeChecker checks a request against a byte limit, from the index stats of the request.
+type querySizeChecker struct {
 	logger            log.Logger
-	next              queryrangebase.Handler
 	statsHandler      queryrangebase.Handler
 	maxLookBackPeriod time.Duration
 	limitFunc         func(context.Context, string) int
 	spec              querySizeLimitSpec
 
-	// splitter makes the same splits as the split middleware after the limiter. The
-	// limiter uses it to count the data that the splits of a range aggregation read again.
-	// It is nil when the limiter does not count re-reads.
-	splitter splitter
+	// reReads counts the data that the splits of a range aggregation read again. It is nil
+	// when the checker does not count re-reads.
+	reReads *splitReReads
 
-	// maxQueryLookback returns the max query lookback of a tenant. The limiter does not count
-	// data before the lookback start (now minus the max query lookback), as the index stats
-	// and the queriers do not read it. It is nil when the limiter has no splitter.
-	maxQueryLookback func(context.Context, string) time.Duration
-
-	// recheckWithSplitHintsWhenOverLimit makes the limiter recheck an estimate over the
+	// recheckWithSplitHintsWhenOverLimit makes the checker recheck an estimate over the
 	// limit with the SplitHintResolver in the request context. Only the log query limiter
 	// sets it.
 	recheckWithSplitHintsWhenOverLimit bool
 	// hintSplitter makes the splits that the recheck asks SplitHintResolver about. It is
 	// nil when the split middleware after the limiter does not split.
 	hintSplitter splitter
+}
+
+// splitReReads describes the splits of a query, so that a checker counts the data that the
+// splits read again.
+type splitReReads struct {
+	// splitter makes the same splits as the split middleware that runs the query.
+	splitter splitter
+
+	// maxQueryLookback returns the max query lookback of a tenant. The checker does not count
+	// data before the lookback start (now minus the max query lookback), because the index
+	// stats and the queriers do not read it.
+	maxQueryLookback func(context.Context, string) time.Duration
+}
+
+// newQuerySizeChecker returns a checker of the limit that limitFunc returns. statsHandler answers
+// index stats requests. reReads is nil when the checker does not count re-reads of splits.
+func newQuerySizeChecker(
+	engineOpts logql.EngineOpts,
+	logger log.Logger,
+	limitFunc func(context.Context, string) int,
+	spec querySizeLimitSpec,
+	statsHandler queryrangebase.Handler,
+	reReads *splitReReads,
+) *querySizeChecker {
+	return &querySizeChecker{
+		logger:            logger,
+		statsHandler:      statsHandler,
+		maxLookBackPeriod: engineOpts.MaxLookBackPeriod,
+		limitFunc:         limitFunc,
+		spec:              spec,
+		reReads:           reReads,
+	}
 }
 
 func newQuerySizeLimiter(
@@ -278,20 +311,14 @@ func newQuerySizeLimiter(
 	spec querySizeLimitSpec,
 	statsHandler ...queryrangebase.Handler,
 ) *querySizeLimiter {
-	q := &querySizeLimiter{
-		logger:            logger,
-		next:              next,
-		maxLookBackPeriod: engineOpts.MaxLookBackPeriod,
-		limitFunc:         limitFunc,
-		spec:              spec,
-	}
-
-	q.statsHandler = next
+	statsSource := next
 	if len(statsHandler) > 0 {
-		q.statsHandler = statsHandler[0]
+		statsSource = statsHandler[0]
 	}
-
-	return q
+	return &querySizeLimiter{
+		querySizeChecker: newQuerySizeChecker(engineOpts, logger, limitFunc, spec, statsSource, nil),
+		next:             next,
+	}
 }
 
 // NewQuerierSizeLimiterMiddleware creates a new Middleware that enforces query size limits after sharding and splitting.
@@ -355,10 +382,11 @@ func newSplitQuerySizeLimiterMiddleware(
 	statsHandler queryrangebase.Handler,
 ) queryrangebase.Middleware {
 	return queryrangebase.MiddlewareFunc(func(next queryrangebase.Handler) queryrangebase.Handler {
-		q := newQuerySizeLimiter(next, engineOpts, logger, limits.MaxQueryBytesRead, maxQueryBytesReadSpec, statsHandler)
-		q.splitter = splitter
-		q.maxQueryLookback = limits.MaxQueryLookback
-		return q
+		reReads := &splitReReads{splitter: splitter, maxQueryLookback: limits.MaxQueryLookback}
+		return &querySizeLimiter{
+			querySizeChecker: newQuerySizeChecker(engineOpts, logger, limits.MaxQueryBytesRead, maxQueryBytesReadSpec, statsHandler, reReads),
+			next:             next,
+		}
 	})
 }
 
@@ -397,24 +425,23 @@ func (e sizeEstimate) bytes() uint64 {
 //   - {job="foo"}
 //   - {job="bar"}
 //
-// When the limiter has a splitter, the bytes of r include the data that the splits of r
-// read again. The bytes of the query limits context include them too: the limiter splits
+// When the checker counts re-reads, the bytes of r include the data that the splits of r
+// read again. The bytes of the query limits context include them too: the checker splits
 // the context range with the same splitter and the step of r, because the client sends
 // the same step for all parts of the context. Overlaps at the boundaries of the client's
 // own parts are not counted.
 //
-// The limiter starts the context range at the lookback start (now minus the max query
+// The checker starts the context range at the lookback start (now minus the max query
 // lookback), as the limits middleware does for the request. So the index stats and the
-// splits cover the same range, and the limiter does not split the part of the context range
+// splits cover the same range, and the checker does not split the part of the context range
 // before the lookback start. The estimate does not count a context range that ends before
 // the lookback start.
 //
 // An index stats failure returns a zero estimate, so a stats outage does not reject the
 // query.
 //
-// requestBytes returns the bytes of r itself, from index stats the caller already holds. Nil
-// looks them up.
-func (q *querySizeLimiter) getBytesReadForRequest(ctx context.Context, tenantIDs []string, r queryrangebase.Request, requestBytes requestBytesFunc) (sizeEstimate, error) {
+// requestBytes returns the bytes of r itself.
+func (q *querySizeChecker) getBytesReadForRequest(ctx context.Context, tenantIDs []string, r queryrangebase.Request, requestBytes requestBytesFunc) sizeEstimate {
 	ctx, sp := tracer.Start(ctx, "querySizeLimiter.getBytesReadForRequest")
 	defer sp.End()
 
@@ -432,7 +459,8 @@ func (q *querySizeLimiter) getBytesReadForRequest(ctx context.Context, tenantIDs
 				return nil
 			}, nil)
 			if err != nil {
-				return sizeEstimate{}, nil
+				level.Warn(q.logger).Log("msg", "skipped the query size check: failed to get index stats of the query limits context", "err", err)
+				return sizeEstimate{}
 			}
 			same := sameQuery(limitsCtx.Expr, r.GetQuery())
 			estimate.contextCoversMore = limitsCtx.From.Before(r.GetStart()) || limitsCtx.To.After(r.GetEnd()) || !same
@@ -444,25 +472,28 @@ func (q *querySizeLimiter) getBytesReadForRequest(ctx context.Context, tenantIDs
 		}
 	}
 
-	if requestBytes == nil {
-		requestBytes = func(lookbackStart time.Time) (uint64, error) {
-			return q.getBytesForQueryAndRange(ctx, r.GetQuery(), r.GetStart(), r.GetEnd(), lookbackStart, func() []queryrangebase.Request {
-				return q.split(tenantIDs, r)
-			}, nil)
-		}
-	}
 	var err error
 	estimate.request, err = requestBytes(lookbackStart)
 	if err != nil {
-		return sizeEstimate{}, nil
+		level.Warn(q.logger).Log("msg", "skipped the query size check: failed to get index stats of the query", "err", err)
+		return sizeEstimate{}
 	}
 
-	return estimate, nil
+	return estimate
 }
 
 // requestBytesFunc returns the bytes that a request reads. It does not count data before
 // lookbackStart. A zero lookbackStart does not limit it.
 type requestBytesFunc func(lookbackStart time.Time) (uint64, error)
+
+// lookupRequestBytes returns a requestBytesFunc that looks up the index stats of r.
+func (q *querySizeChecker) lookupRequestBytes(ctx context.Context, tenantIDs []string, r queryrangebase.Request) requestBytesFunc {
+	return func(lookbackStart time.Time) (uint64, error) {
+		return q.getBytesForQueryAndRange(ctx, r.GetQuery(), r.GetStart(), r.GetEnd(), lookbackStart, func() []queryrangebase.Request {
+			return q.split(tenantIDs, r)
+		}, nil)
+	}
+}
 
 // sameQuery reports whether a and b parse to the same expression. A query that does not
 // parse is not the same as any other.
@@ -482,14 +513,14 @@ func sameQuery(a, b string) bool {
 //
 // It does not split requests other than *LokiRequest, because metricQuerySplitter panics
 // on them.
-func (q *querySizeLimiter) split(tenantIDs []string, r queryrangebase.Request) []queryrangebase.Request {
-	if q.splitter == nil {
+func (q *querySizeChecker) split(tenantIDs []string, r queryrangebase.Request) []queryrangebase.Request {
+	if q.reReads == nil {
 		return nil
 	}
 	if _, ok := r.(*LokiRequest); !ok {
 		return nil
 	}
-	splits, enabled := q.splitter.split(time.Now().UTC(), tenantIDs, r)
+	splits, enabled := q.reReads.splitter.split(time.Now().UTC(), tenantIDs, r)
 	if !enabled {
 		return nil
 	}
@@ -513,12 +544,12 @@ func withinMaxQueryLookback(c querylimits.Context, lookbackStart time.Time) (que
 }
 
 // lookbackStart returns now minus the max query lookback of the tenants. It returns the
-// zero time when the limiter has no max query lookback or the tenants do not set one.
-func (q *querySizeLimiter) lookbackStart(ctx context.Context, tenantIDs []string) time.Time {
-	if q.maxQueryLookback == nil {
+// zero time when the checker does not count re-reads or the tenants do not set one.
+func (q *querySizeChecker) lookbackStart(ctx context.Context, tenantIDs []string) time.Time {
+	if q.reReads == nil || q.reReads.maxQueryLookback == nil {
 		return time.Time{}
 	}
-	lookbackCapture := func(id string) time.Duration { return q.maxQueryLookback(ctx, id) }
+	lookbackCapture := func(id string) time.Duration { return q.reReads.maxQueryLookback(ctx, id) }
 	maxQueryLookback := validation.SmallestPositiveNonZeroDurationPerTenant(tenantIDs, lookbackCapture)
 	if maxQueryLookback <= 0 {
 		return time.Time{}
@@ -559,7 +590,7 @@ func contextRequest(r queryrangebase.Request, c *querylimits.Context) *LokiReque
 // query length check is never split.
 //
 // hints limits the estimate to chunks that overlap them. Nil counts every chunk.
-func (q *querySizeLimiter) getBytesForQueryAndRange(ctx context.Context, query string, from, to, lookbackStart time.Time, split func() []queryrangebase.Request, hints *logproto.HintTimeRanges) (uint64, error) {
+func (q *querySizeChecker) getBytesForQueryAndRange(ctx context.Context, query string, from, to, lookbackStart time.Time, split func() []queryrangebase.Request, hints *logproto.HintTimeRanges) (uint64, error) {
 	expr, err := syntax.ParseExpr(query)
 	if err != nil {
 		return 0, err
@@ -573,29 +604,19 @@ func (q *querySizeLimiter) getBytesForQueryAndRange(ctx context.Context, query s
 	// TODO: Set concurrency dynamically as in shardResolverForConf?
 	start := time.Now()
 	const maxConcurrentIndexReq = 10
-	matcherStats, err := getStatsForMatchers(
-		ctx,
-		q.logger,
-		q.statsHandler,
-		model.Time(from.UnixMilli()),
-		model.Time(to.UnixMilli()),
-		matcherGroups,
-		maxConcurrentIndexReq,
-		q.maxLookBackPeriod,
-		hints,
-	)
+	byGroup, err := lookupMatcherStats(ctx, q.logger, q.statsHandler, from, to, matcherGroups, maxConcurrentIndexReq, q.maxLookBackPeriod, hints)
 	if err != nil {
 		return 0, err
 	}
 
-	combinedStats := combinedBytesRead(matcherGroups, matcherStats, from, to, lookbackStart, split)
+	combinedStats := byGroup.bytesRead(lookbackStart, split)
 
 	level.Debug(q.logger).Log(
 		append(
 			combinedStats.LoggingKeyValues(),
 			"msg", "queried index",
 			"type", "combined",
-			"len", len(matcherStats),
+			"len", len(byGroup.groups),
 			"max_parallelism", maxConcurrentIndexReq,
 			"duration", time.Since(start),
 			"total_bytes", strings.Replace(humanize.Bytes(combinedStats.Bytes), " ", "", 1),
@@ -605,23 +626,61 @@ func (q *querySizeLimiter) getBytesForQueryAndRange(ctx context.Context, query s
 	return combinedStats.Bytes, nil
 }
 
-// combinedBytesRead merges the index stats of the matcher groups of a query over [from, to].
-// matcherStats holds the stats of each group of matcherGroups, in the same order. The bytes
-// are those that the splits of the query read together: split returns the splits, or nil
-// when the query is not split. Data before lookbackStart is not counted.
+// matcherStats holds the index stats of each matcher group of a query over [from, to].
+type matcherStats struct {
+	from, to time.Time
+	groups   []matcherGroupStats
+}
+
+// matcherGroupStats is the index stats of one matcher group. stats is nil when the index
+// returned none.
+type matcherGroupStats struct {
+	group syntax.MatcherRange
+	stats *stats.Stats
+}
+
+// lookupMatcherStats looks up the index stats of each of groups over [from, to]. It sends at
+// most parallelism stats requests at a time.
+func lookupMatcherStats(ctx context.Context, logger log.Logger, statsHandler queryrangebase.Handler, from, to time.Time, groups []syntax.MatcherRange, parallelism int, defaultLookback time.Duration, hints *logproto.HintTimeRanges) (matcherStats, error) {
+	results, err := getStatsForMatchers(ctx, logger, statsHandler, model.Time(from.UnixMilli()), model.Time(to.UnixMilli()), groups, parallelism, defaultLookback, hints)
+	if err != nil {
+		return matcherStats{}, err
+	}
+	if len(results) != len(groups) {
+		return matcherStats{}, fmt.Errorf("got index stats for %d matcher groups, want %d", len(results), len(groups))
+	}
+	byGroup := matcherStats{from: from, to: to, groups: make([]matcherGroupStats, len(groups))}
+	for i, grp := range groups {
+		byGroup.groups[i] = matcherGroupStats{group: grp, stats: results[i]}
+	}
+	return byGroup, nil
+}
+
+// merged returns the sum of the stats of all groups.
+func (m matcherStats) merged() stats.Stats {
+	all := make([]*stats.Stats, 0, len(m.groups))
+	for _, g := range m.groups {
+		all = append(all, g.stats)
+	}
+	return stats.MergeStats(all...)
+}
+
+// bytesRead returns the merged stats, with the bytes that the splits of the query read
+// together. split returns the splits, or nil when the query is not split. Data before
+// lookbackStart is not counted. A zero lookbackStart does not limit it.
 //
 // It calls split only when a matcher group has a range vector interval.
-func combinedBytesRead(matcherGroups []syntax.MatcherRange, matcherStats []*stats.Stats, from, to, lookbackStart time.Time, split func() []queryrangebase.Request) stats.Stats {
+func (m matcherStats) bytesRead(lookbackStart time.Time, split func() []queryrangebase.Request) stats.Stats {
 	var splits []queryrangebase.Request
-	if split != nil && slices.ContainsFunc(matcherGroups, func(grp syntax.MatcherRange) bool { return grp.Interval > 0 }) {
+	if split != nil && slices.ContainsFunc(m.groups, func(g matcherGroupStats) bool { return g.group.Interval > 0 }) {
 		splits = split()
 	}
 
-	combinedStats := stats.MergeStats(matcherStats...)
+	combinedStats := m.merged()
 	combinedStats.Bytes = 0
-	for i, grp := range matcherGroups {
-		if i < len(matcherStats) && matcherStats[i] != nil {
-			combinedStats.Bytes += splitBytesRead(matcherStats[i].Bytes, grp, from, to, lookbackStart, splits)
+	for _, g := range m.groups {
+		if g.stats != nil {
+			combinedStats.Bytes += splitBytesRead(g.stats.Bytes, g.group, m.from, m.to, lookbackStart, splits)
 		}
 	}
 	return combinedStats
@@ -632,29 +691,24 @@ func (q *querySizeLimiter) Do(ctx context.Context, r queryrangebase.Request) (qu
 	if err != nil {
 		return nil, httpgrpc.Errorf(http.StatusBadRequest, "%s", err.Error())
 	}
-	if err := q.checkLimit(ctx, tenantIDs, r, nil); err != nil {
+	if err := q.checkLimit(ctx, tenantIDs, r, q.lookupRequestBytes(ctx, tenantIDs, r)); err != nil {
 		return nil, err
 	}
 	return q.next.Do(ctx, r)
 }
 
 // checkLimit returns an error when r reads more bytes than the limit of the tenants. It returns
-// nil when the tenants set no limit.
-//
-// requestBytes returns the bytes of r itself, from index stats the caller already holds. Nil
-// looks them up.
-func (q *querySizeLimiter) checkLimit(ctx context.Context, tenantIDs []string, r queryrangebase.Request, requestBytes requestBytesFunc) error {
+// nil when the tenants set no limit. requestBytes returns the bytes of r itself.
+func (q *querySizeChecker) checkLimit(ctx context.Context, tenantIDs []string, r queryrangebase.Request, requestBytes requestBytesFunc) error {
 	log := spanlogger.FromContext(ctx, q.logger)
 
 	limitFuncCapture := func(id string) int { return q.limitFunc(ctx, id) }
 	if maxBytesRead := validation.SmallestPositiveNonZeroIntPerTenant(tenantIDs, limitFuncCapture); maxBytesRead > 0 {
-		estimate, err := q.getBytesReadForRequest(ctx, tenantIDs, r, requestBytes)
-		if err != nil {
-			return httpgrpc.Errorf(http.StatusInternalServerError, "Failed to get bytes read stats for query: %s", err.Error())
-		}
+		estimate := q.getBytesReadForRequest(ctx, tenantIDs, r, requestBytes)
 
 		if q.recheckWithSplitHintsWhenOverLimit && estimate.bytes() > uint64(maxBytesRead) {
 			unfiltered := estimate.bytes()
+			var err error
 			estimate, err = q.recheckWithHints(ctx, tenantIDs, r, estimate, uint64(maxBytesRead))
 			if err != nil {
 				return err
@@ -695,7 +749,7 @@ func (q *querySizeLimiter) checkLimit(ctx context.Context, tenantIDs []string, r
 //
 // It returns an error only when ctx is done, because the query was canceled or timed out.
 // That is not a byte-limit rejection.
-func (q *querySizeLimiter) recheckWithHints(ctx context.Context, tenantIDs []string, r queryrangebase.Request, estimate sizeEstimate, limit uint64) (sizeEstimate, error) {
+func (q *querySizeChecker) recheckWithHints(ctx context.Context, tenantIDs []string, r queryrangebase.Request, estimate sizeEstimate, limit uint64) (sizeEstimate, error) {
 	resolver := SplitHintResolverFromContext(ctx)
 	if resolver == nil {
 		return estimate, nil
@@ -730,7 +784,7 @@ func (q *querySizeLimiter) recheckWithHints(ctx context.Context, tenantIDs []str
 // hintedBytes estimates the bytes of the chunks that the queriers will read for r once
 // Logline narrows its splits. ok is false when nothing narrows them or the hinted stats
 // call fails. It returns an error only when ctx is done.
-func (q *querySizeLimiter) hintedBytes(ctx context.Context, tenantIDs []string, r queryrangebase.Request, resolver SplitHintResolver) (uint64, bool, error) {
+func (q *querySizeChecker) hintedBytes(ctx context.Context, tenantIDs []string, r queryrangebase.Request, resolver SplitHintResolver) (uint64, bool, error) {
 	var splits []queryrangebase.Request
 	if q.hintSplitter != nil {
 		splits, _ = q.hintSplitter.split(time.Now().UTC(), tenantIDs, r)
