@@ -32,7 +32,7 @@ func (l *Loki) setupLBAC() error {
 		Compactor:               {AuthMiddleware},
 		Distributor:             {AuthMiddleware},
 		IndexGateway:            {LabelAccess},
-		Ingester:                {LabelAccessStoreWrapper, LabelAccessIngesterWrapper, Filterers},
+		Ingester:                {LabelAccess, LabelAccessStoreWrapper, LabelAccessIngesterWrapper, Filterers},
 		LabelAccess:             {Store},
 		LabelAccessStoreWrapper: {Store},
 		LabelAccessTripperware:  {AuthTripperware},
