@@ -195,6 +195,8 @@ goversion:
 
 update-go-version: goversion release-workflows
 	@tools/go-version-bump.sh $(GO_VERSION)
+	@go mod tidy 
+	@go mod vendor
 
 all: logcli loki loki-canary ## build all executables (loki, logcli, loki-canary)
 
