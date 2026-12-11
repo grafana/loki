@@ -11,6 +11,7 @@ import (
 	"github.com/prometheus/prometheus/model/labels"
 	"github.com/stretchr/testify/require"
 	"github.com/twmb/franz-go/pkg/kgo"
+	"google.golang.org/grpc/metadata"
 
 	"github.com/grafana/loki/v3/pkg/distributor/shardstreams"
 	"github.com/grafana/loki/v3/pkg/util/flagext"
@@ -490,13 +491,21 @@ func TestGRPCIngestionPolicy(t *testing.T) {
 		ctx, err := injectIntoGRPCRequest(ctx)
 		require.NoError(t, err)
 
-		// Extract from gRPC metadata
-		ctx2, err := extractFromGRPCRequest(ctx)
+		// Extract from the sent metadata on a fresh server context
+		md, _ := metadata.FromOutgoingContext(ctx)
+		ctx2, err := extractFromGRPCRequest(metadata.NewIncomingContext(t.Context(), md))
 		require.NoError(t, err)
 
 		// Verify extracted policy matches original
 		extractedPolicy := ExtractIngestionPolicyContext(ctx2)
 		require.Equal(t, policy, extractedPolicy)
+	})
+
+	t.Run("empty policy in metadata is ignored", func(t *testing.T) {
+		ctx := metadata.NewIncomingContext(t.Context(), metadata.Pairs(lowerIngestionPolicyHeaderName, ""))
+		ctx, err := extractFromGRPCRequest(ctx)
+		require.NoError(t, err)
+		require.Empty(t, ExtractIngestionPolicyContext(ctx))
 	})
 
 	t.Run("extract from empty context returns empty", func(t *testing.T) {
