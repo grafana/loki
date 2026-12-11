@@ -82,7 +82,9 @@ type indexSet struct {
 	// evicted is set by Evict, under the write lock.
 	evicted atomic.Bool
 
-	cancelFunc context.CancelFunc // helps with cancellation of initialization if we are asked to stop.
+	// Set at construction so Close can cancel initialization before it starts.
+	initCtx    context.Context
+	cancelInit context.CancelFunc
 }
 
 func NewIndexSet(tableName, userID, cacheLocation string, baseIndexSet storage.IndexSet, openIndexFileFunc index.OpenIndexFileFunc, logger log.Logger, downloadTimeout time.Duration) (IndexSet, error) {
@@ -105,6 +107,7 @@ func newIndexSet(tableName, userID, cacheLocation string, baseIndexSet storage.I
 
 	maxConcurrent := max(runtime.GOMAXPROCS(0)/2, 1)
 
+	initCtx, cancelInit := context.WithCancel(context.Background())
 	is := indexSet{
 		openIndexFileFunc: openIndexFileFunc,
 		baseIndexSet:      baseIndexSet,
@@ -117,7 +120,8 @@ func newIndexSet(tableName, userID, cacheLocation string, baseIndexSet storage.I
 		lastUsedAt:        time.Now(),
 		index:             map[string]index.Index{},
 		indexMtx:          newMtxWithReadiness(),
-		cancelFunc:        func() {},
+		initCtx:           initCtx,
+		cancelInit:        cancelInit,
 	}
 	is.queryReady.Store(queryReady)
 
@@ -132,8 +136,9 @@ func (t *indexSet) Init(forQuerying bool, logger log.Logger) error {
 func (t *indexSet) initWithFiles(forQuerying bool, logger log.Logger, files []storage.IndexFile) (err error) {
 	// Using background context to avoid cancellation of download when request times out.
 	// We would anyways need the files for serving next requests.
-	ctx := context.Background()
-	ctx, t.cancelFunc = context.WithTimeout(ctx, t.downloadTimeout)
+	ctx, cancel := context.WithTimeout(t.initCtx, t.downloadTimeout)
+	defer cancel()
+	defer t.cancelInit()
 
 	defer func() {
 		if err != nil {
@@ -148,7 +153,6 @@ func (t *indexSet) initWithFiles(forQuerying bool, logger log.Logger, files []st
 			}
 		}
 		t.indexMtx.markReady()
-		t.cancelFunc()
 	}()
 
 	dirEntries, err := os.ReadDir(t.cacheLocation)
@@ -195,7 +199,7 @@ func (t *indexSet) initWithFiles(forQuerying bool, logger log.Logger, files []st
 // Close Closes references to all the index.
 func (t *indexSet) Close() {
 	// stop the initialization if it is still ongoing.
-	t.cancelFunc()
+	t.cancelInit()
 
 	err := t.indexMtx.lock(context.Background())
 	if err != nil {

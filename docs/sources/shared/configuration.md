@@ -3774,6 +3774,12 @@ The `index_gateway` block configures the Loki index gateway server, responsible 
 # CLI flag: -index-gateway.mode
 [mode: <string> | default = "simple"]
 
+# In simple mode, wait for runtime configuration to load, then preload indexes
+# selected by the common and per-tenant query readiness settings before
+# reporting ready. Retry failed preloads while the gateway is starting.
+# CLI flag: -index-gateway.wait-for-index-preload
+[wait_for_index_preload: <boolean> | default = false]
+
 # Defines the ring to be used by the index gateway servers and clients in case
 # the servers are configured to run in 'ring' mode. In case this isn't
 # configured, this block supports inheriting configuration from the common ring

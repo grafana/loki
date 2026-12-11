@@ -500,6 +500,7 @@ type Loki struct {
 	querySchedulerRingManager *lokiring.RingManager
 	usageReport               *analytics.Reporter
 	indexGatewayRingManager   *lokiring.RingManager
+	indexPreloadPending       atomic.Bool
 	PartitionRingWatcher      *ring.PartitionRingWatcher
 	partitionRing             *ring.PartitionInstanceRing
 	dataObjBuilder            *dataobjbuilder.Service
@@ -665,7 +666,7 @@ func (t *Loki) Run(opts RunOpts) error {
 
 	t.Server.HTTP.Path("/log_level").Methods("GET", "POST").Handler(util_log.LevelHandler(&t.Cfg.Server.LogLevel))
 
-	grpc_health_v1.RegisterHealthServer(t.Server.GRPC, grpcutil.NewHealthCheck(sm))
+	grpc_health_v1.RegisterHealthServer(t.Server.GRPC, t.grpcHealthCheck(sm))
 
 	// Config endpoint adds a way to see the config and the changes compared to the defaults.
 	t.bindConfigEndpoint(opts)
@@ -753,6 +754,12 @@ func (t *Loki) Run(opts RunOpts) error {
 	return err
 }
 
+func (t *Loki) grpcHealthCheck(sm *services.Manager) *grpcutil.HealthCheck {
+	return grpcutil.NewHealthCheckFrom(grpcutil.WithManager(sm), func(context.Context) bool {
+		return !t.indexPreloadPending.Load()
+	})
+}
+
 func (t *Loki) readyHandler(sm *services.Manager, shutdownRequested *atomic.Bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if shutdownRequested.Load() {
@@ -770,6 +777,11 @@ func (t *Loki) readyHandler(sm *services.Manager, shutdownRequested *atomic.Bool
 			}
 
 			http.Error(w, msg.String(), http.StatusServiceUnavailable)
+			return
+		}
+
+		if t.indexPreloadPending.Load() {
+			http.Error(w, "Index preload is in progress", http.StatusServiceUnavailable)
 			return
 		}
 
