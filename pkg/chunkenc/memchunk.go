@@ -395,11 +395,14 @@ func NewByteChunk(b []byte, blockSize, targetSize int) (*MemChunk, error) {
 
 func newByteChunk(b []byte, blockSize, targetSize int, fromCheckpoint bool) (*MemChunk, error) {
 	bc := &MemChunk{
-		head:           &headBlock{}, // Dummy, empty headblock.
-		blockSize:      blockSize,
-		targetSize:     targetSize,
-		symbolizer:     newSymbolizer(),
-		compressedSize: len(b),
+		head:       &headBlock{}, // Dummy, empty headblock.
+		blockSize:  blockSize,
+		targetSize: targetSize,
+		symbolizer: newSymbolizer(),
+	}
+	// A chunk rebuilt from a checkpoint is still open, so it must keep reporting its live size.
+	if !fromCheckpoint {
+		bc.compressedSize = len(b)
 	}
 	db := decbuf{b: b}
 
@@ -735,7 +738,11 @@ func (c *MemChunk) writeTo(w io.Writer, forCheckpoint bool) (int64, error) {
 	}
 	offset += int64(n)
 
-	c.compressedSize = int(offset)
+	// A checkpoint covers an open chunk without its head block. Recording that size would make
+	// Utilization depend on checkpoint timing, which differs between ingester replicas.
+	if !forCheckpoint {
+		c.compressedSize = int(offset)
+	}
 	return offset, nil
 }
 
@@ -1816,7 +1823,7 @@ func (e *entryBufferedIterator) Next() bool {
 			return true
 		}
 
-		newLine, lbs, matches := e.pipeline.Process(e.currTs, e.currLine, e.currStructuredMetadata)
+		newLine, lbs, matches := e.pipeline.Process(e.currTs, log.UnsafeBytes{UnsafeData: e.currLine}, e.currStructuredMetadata)
 		if !matches {
 			continue
 		}
@@ -1824,7 +1831,7 @@ func (e *entryBufferedIterator) Next() bool {
 		e.stats.AddPostFilterLines(1)
 		e.currLabels = lbs
 		e.cur.Timestamp = time.Unix(0, e.currTs)
-		e.cur.Line = string(newLine)
+		e.cur.Line = newLine.SafeCopyString()
 		e.cur.StructuredMetadata = logproto.FromLabelsToLabelAdapters(lbs.StructuredMetadata())
 		e.cur.Parsed = logproto.FromLabelsToLabelAdapters(lbs.Parsed())
 
@@ -1873,7 +1880,7 @@ type sampleBufferedIterator struct {
 
 func (e *sampleBufferedIterator) Next() bool {
 	for e.bufferedIterator.Next() {
-		sample, ok := e.extractor.Process(e.currTs, e.currLine, e.currStructuredMetadata)
+		sample, ok := e.extractor.Process(e.currTs, log.UnsafeBytes{UnsafeData: e.currLine}, e.currStructuredMetadata)
 		if !ok {
 			continue
 		}

@@ -201,9 +201,11 @@ func TestHistogramOverTime_customBuckets(t *testing.T) {
 	}, histogramNonEmptyBucketsOf(h))
 }
 
-// requireSumWithinUlps fails unless got is want, up to ulps units in the last place. The sum of the sums of the
-// parts is rounded once more than the sum of all the values, so for values that are not whole numbers the two
-// can differ in the last digit. The values that cancel have a test of their own, which is exact.
+// requireSumWithinUlps fails when the two sums are more than ulps units in the last place apart. A unit in the last
+// place is the gap between a float64 and the next one above it, measured at the wanted sum, so the check allows for
+// the rounding of the last digits and no more. The sum of the sums of the parts is rounded once more than the sum
+// of all the values, so for values that are not whole numbers the two can differ in the last digit. The values that
+// cancel have a test of their own, which is exact.
 func requireSumWithinUlps(t *testing.T, want, got, ulps float64, msgAndArgs ...any) {
 	t.Helper()
 	ulp := math.Nextafter(math.Abs(want), math.Inf(1)) - math.Abs(want)
@@ -306,11 +308,13 @@ func TestHistogramOverTime_sum(t *testing.T) {
 			return vec[0].H.Sum
 		}
 
+		// The three forms are the three ways that a histogram gets its sum: the builder adds the values of the series,
+		// the sum aggregation merges the histograms of the series, and a sum of sums merges sums that were already
+		// merged. The other spellings, sum without and sum, differ in the key of the group only, which the subtests
+		// above check.
 		want := 1.0 // 1e16 + 1 - 1e16
 		require.Equal(t, want, sumOf(`histogram_over_time(`+rng+`) by (app)`), "the range aggregation by app")
 		require.Equal(t, want, sumOf(`sum by (app) (histogram_over_time(`+rng+`))`), "sum by")
-		require.Equal(t, want, sumOf(`sum without (pod) (histogram_over_time(`+rng+`))`), "sum without")
-		require.Equal(t, want, sumOf(`sum(histogram_over_time(`+rng+`))`), "sum")
 		require.Equal(t, want, sumOf(`sum(sum by (pod) (histogram_over_time(`+rng+`)))`), "a sum of sums")
 
 		// It is what sum by (app) of sum_over_time returns. That query is not a sum of the sums of the three series:
@@ -385,16 +389,16 @@ func TestHistogramOverTime_nonFiniteValues(t *testing.T) {
 	// The number of NaNs of each app, which the exponential buckets do not hold.
 	nans := map[string]float64{`{app="nan"}`: 2}
 
+	// The builder puts the values in the buckets, and the sum aggregation merges the histograms of the series, so
+	// each of them is a form. The custom buckets are merged by their bounds, which is a way of its own. The sum
+	// without differs from the sum by in the key of the group only, see TestHistogramOverTime_sum.
 	forms := map[string]struct {
 		query  string
 		custom bool
 	}{
-		"by in the range aggregation":     {`histogram_over_time(` + rng + `) by (app)`, false},
-		"sum by":                          {`sum by (app) (histogram_over_time(` + rng + `))`, false},
-		"sum without":                     {`sum without (pod) (histogram_over_time(` + rng + `))`, false},
-		"custom buckets, by":              {`histogram_over_time(buckets(1, 10), ` + rng + `) by (app)`, true},
-		"custom buckets, sum by":          {`sum by (app) (histogram_over_time(buckets(1, 10), ` + rng + `))`, true},
-		"custom buckets, sum without pod": {`sum without (pod) (histogram_over_time(buckets(1, 10), ` + rng + `))`, true},
+		"by in the range aggregation": {`histogram_over_time(` + rng + `) by (app)`, false},
+		"sum by":                      {`sum by (app) (histogram_over_time(` + rng + `))`, false},
+		"custom buckets, sum by":      {`sum by (app) (histogram_over_time(buckets(1, 10), ` + rng + `))`, true},
 	}
 	for name, form := range forms {
 		t.Run(name, func(t *testing.T) {

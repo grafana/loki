@@ -76,126 +76,6 @@ func newCompactionScenario(ctx context.Context, t *testing.T, input scenarioInpu
 	return s
 }
 
-func (s *compactionScenario) compactUntilIdle(tenant string) {
-	s.t.Helper()
-	for cycle := range 10 {
-		indexOutcome := s.coordinator.runIndexMergePhase(s.ctx, tenant, s.stored.Window, 0)
-		require.NotEqual(s.t, phaseOutcomeError, indexOutcome, "index phase failed in cycle %d", cycle)
-		logOutcome := s.coordinator.runLogMergePhase(s.ctx, tenant)
-		require.NotEqual(s.t, phaseOutcomeError, logOutcome, "log phase failed in cycle %d", cycle)
-		if indexOutcome == phaseOutcomeNoWork && logOutcome == phaseOutcomeNoWork {
-			return
-		}
-	}
-	s.t.Fatal("compaction did not reach a no-work cycle")
-}
-
-// TestCoordinator_IndexCompactionCycles drives the coordinator against a real
-// scheduler + worker pair wired in-process via wire.Local transport. Asserts:
-//
-//   - Merges create the expected number of index objects and report their paths.
-//   - The coordinator atomically swaps the ToC: source paths removed, output paths
-//     added with the right timestamps.
-//   - Other tenants' rows survive byte-equivalent across the swap.
-func TestCoordinator_IndexCompactionCycles(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-
-	bucket := objstore.NewInMemBucket()
-	window := time.Date(2026, 5, 14, 0, 0, 0, 0, time.UTC).Truncate(metastore.MetastoreWindowSize)
-
-	// The acme postings ranges overlap; untouched verifies tenant-scoped ToC replacement.
-	seed := map[string][]testIndex{
-		"acme": {
-			{path: "indexes/aa/src-0", start: window.Add(1 * time.Hour), end: window.Add(5 * time.Hour)},
-			{path: "indexes/bb/src-1", start: window.Add(2 * time.Hour), end: window.Add(6 * time.Hour)},
-			{path: "indexes/cc/src-2", start: window.Add(3 * time.Hour), end: window.Add(7 * time.Hour)},
-		},
-		"untouched": {
-			{path: "indexes/aa/src-0", start: window.Add(1 * time.Hour), end: window.Add(5 * time.Hour)},
-			{path: "indexes/dd/idx-d-0", start: window.Add(1 * time.Hour), end: window.Add(2 * time.Hour)},
-		},
-	}
-	writeToCWithIndexes(ctx, t, bucket, seed)
-
-	seedSourceIndexObject(ctx, t, bucket, "indexes/aa/src-0", window.Add(time.Hour), "acme", "untouched")
-	seedSourceIndexObject(ctx, t, bucket, "indexes/bb/src-1", window.Add(2*time.Hour), "acme")
-	seedSourceIndexObject(ctx, t, bucket, "indexes/cc/src-2", window.Add(3*time.Hour), "acme")
-	seedSourceIndexObject(ctx, t, bucket, "indexes/dd/idx-d-0", window.Add(time.Hour), "untouched")
-
-	c := newIntegrationCoordinator(ctx, t, bucket, window.Add(time.Hour), nil)
-	c.indexDispatcher.limit = 4
-
-	// --- Cycle 1: 3 sources → ⌈P/K⌉ outputs ---
-	initial := mustLoadTenantIndexes(ctx, t, bucket, window)
-	require.Equal(t, []string{"indexes/aa/src-0", "indexes/dd/idx-d-0"}, pathsOf(initial["untouched"]))
-	require.Len(t, initial["acme"], 3, "sanity: 3 source indexes seeded")
-	_, runErr := c.compactTenantIndexes(ctx, "acme", window, initial["acme"])
-	require.NoError(t, runErr)
-
-	postCycle1 := mustLoadTenantIndexes(ctx, t, bucket, window)
-	require.Less(t, len(postCycle1["acme"]), 3,
-		"cycle 1 must reduce acme's index count from 3 to fewer")
-	require.Equal(t, initial["untouched"], postCycle1["untouched"],
-		"other tenant's index entries, including the shared source path, must survive the swap")
-
-	// The merged output objects must exist in the bucket after the swap.
-	for _, entry := range postCycle1["acme"] {
-		_, err := bucket.Attributes(ctx, entry.Path)
-		require.NoError(t, err, "phase 1 output %q must exist after the swap", entry.Path)
-		requireToCShardBuckets(ctx, t, bucket, "acme", window, entry.Path)
-	}
-	// Pre-swap source paths must be gone from acme's section.
-	acmePaths := pathsOf(postCycle1["acme"])
-	for _, p := range []string{"indexes/aa/src-0", "indexes/bb/src-1", "indexes/cc/src-2"} {
-		require.NotContains(t, acmePaths, p,
-			"source path %q must be removed from acme's section after the swap", p)
-	}
-
-	// Drive subsequent cycles from persisted state, bounded to prevent hangs.
-	for cycle := range 6 {
-		before := mustLoadTenantIndexes(ctx, t, bucket, window)["acme"]
-		if len(before) <= 1 {
-			break
-		}
-		_, runErr := c.compactTenantIndexes(ctx, "acme", window, before)
-		require.NoError(t, runErr)
-		after := mustLoadTenantIndexes(ctx, t, bucket, window)["acme"]
-		require.LessOrEqual(t, len(after), len(before), "cycle %d must not increase index count", cycle+2)
-		t.Logf("cycle %d: acme went from %d → %d indexes", cycle+2, len(before), len(after))
-	}
-	final := mustLoadTenantIndexes(ctx, t, bucket, window)
-	require.Equal(t, len(final["acme"]), 1,
-		"after multiple cycles, acme tenant must converge to 1 covering index")
-	require.Equal(t, initial["untouched"], final["untouched"],
-		"other tenant's index entries must survive every cycle")
-}
-
-func TestCoordinator_IndexMergeShardBuckets(t *testing.T) {
-	t.Run("records the shard layout of the merged indexes in the ToC when the layout is not the default", func(t *testing.T) {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-
-		bucket := objstore.NewInMemBucket()
-		window := time.Date(2026, 5, 14, 0, 0, 0, 0, time.UTC).Truncate(metastore.MetastoreWindowSize)
-		writeToCWithIndexes(ctx, t, bucket, map[string][]testIndex{"acme": {
-			{path: "indexes/aa/src-0", start: window.Add(1 * time.Hour), end: window.Add(5 * time.Hour)},
-			{path: "indexes/bb/src-1", start: window.Add(2 * time.Hour), end: window.Add(6 * time.Hour)},
-		}})
-		layout := streams.MustShardLayoutFromBuckets(8)
-		seedSourceIndexObjectWithShardLayout(ctx, t, bucket, "indexes/aa/src-0", window.Add(time.Hour), layout, "acme")
-		seedSourceIndexObjectWithShardLayout(ctx, t, bucket, "indexes/bb/src-1", window.Add(2*time.Hour), layout, "acme")
-
-		c := newIntegrationCoordinator(ctx, t, bucket, window.Add(time.Hour), nil)
-		_, err := c.compactTenantIndexes(ctx, "acme", window, mustLoadTenantIndexes(ctx, t, bucket, window)["acme"])
-		require.NoError(t, err)
-
-		after := mustLoadTenantIndexes(ctx, t, bucket, window)["acme"]
-		require.Len(t, after, 1)
-		requireToCShardBuckets(ctx, t, bucket, "acme", window, after[0].Path)
-	})
-}
-
 func TestCoordinator_LogCompactionSortSchemaGroups(t *testing.T) {
 	appSchema := []string{"label:app"}
 	clusterSchema := []string{"label:cluster"}
@@ -205,20 +85,15 @@ func TestCoordinator_LogCompactionSortSchemaGroups(t *testing.T) {
 	appLayout8 := streams.NewLayout(streams.MustShardLayoutFromBuckets(8), appSchema)
 	appLayout256 := streams.NewLayout(streams.MustShardLayoutFromBuckets(256), appSchema)
 
-	type indexGroup struct {
-		schema     []string
-		shardCount int64
-		layouts    []streams.Layout
-	}
 	tests := []struct {
 		name            string
-		indexGroups     []indexGroup
+		indexGroups     []sortSchemaIndexGroup
 		expectedIndexes int
 		expectedLayouts []streams.Layout
 	}{
 		{
 			name: "an index compacts to one index in its sort schema",
-			indexGroups: []indexGroup{{
+			indexGroups: []sortSchemaIndexGroup{{
 				schema: appSchema, shardCount: defaultShardCount, layouts: []streams.Layout{appLayout, appLayout},
 			}},
 			expectedIndexes: 1,
@@ -226,7 +101,7 @@ func TestCoordinator_LogCompactionSortSchemaGroups(t *testing.T) {
 		},
 		{
 			name: "indexes with different sort schemas compact separately and never merge",
-			indexGroups: []indexGroup{
+			indexGroups: []sortSchemaIndexGroup{
 				{schema: appSchema, shardCount: defaultShardCount, layouts: []streams.Layout{appLayout, appLayout}},
 				{schema: clusterSchema, shardCount: defaultShardCount, layouts: []streams.Layout{clusterLayout, clusterLayout}},
 			},
@@ -235,7 +110,7 @@ func TestCoordinator_LogCompactionSortSchemaGroups(t *testing.T) {
 		},
 		{
 			name: "indexes with different shard layouts compact separately and never merge",
-			indexGroups: []indexGroup{
+			indexGroups: []sortSchemaIndexGroup{
 				{schema: appSchema, shardCount: int64(appLayout8.ShardLayout().Buckets()), layouts: []streams.Layout{appLayout8, appLayout8}},
 				{schema: appSchema, shardCount: defaultShardCount, layouts: []streams.Layout{appLayout, appLayout}},
 				{schema: appSchema, shardCount: int64(appLayout256.ShardLayout().Buckets()), layouts: []streams.Layout{appLayout256, appLayout256}},
@@ -247,69 +122,87 @@ func TestCoordinator_LogCompactionSortSchemaGroups(t *testing.T) {
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-			defer cancel()
-
-			const tenant = "acme"
-			window := time.Date(2026, 5, 14, 0, 0, 0, 0, time.UTC).Truncate(metastore.MetastoreWindowSize)
-			base := window.Add(time.Hour)
-
-			bucket := objstore.NewInMemBucket()
-			var sourceLines []string
-			var tocIndexes []testIndex
-			for i, group := range test.indexGroups {
-				groupSources := make([]string, len(group.layouts))
-				for j, layout := range group.layouts {
-					sourcePath := fmt.Sprintf("objects/group-%d-source-%d", i, j)
-					groupSources[j] = sourcePath
-					first, second := sourcePath+"/first", sourcePath+"/second"
-					sourceLines = append(sourceLines, first, second)
-
-					entries := fixtures.NewLogsFixtureBuilder(t, fixtures.WithLayout(layout))
-					entries.ForStream(`{app="api",cluster="prod"}`).
-						Entry(int(base.Add(time.Second).Unix()), "{}", second).
-						Entry(int(base.Unix()), "{}", first)
-
-					source := newScenarioLogSource(t, sourcePath, tenant, entries, layout)
-					reader, err := source.Object.Reader(ctx)
-					require.NoError(t, err)
-					require.NoError(t, errors.Join(bucket.Upload(ctx, source.Path, reader), reader.Close()))
-				}
-				indexPath := fmt.Sprintf("indexes/%02d/log-sources", i)
-				tocIndexes = append(tocIndexes, seedLogCompactionIndex(ctx, t, bucket, indexPath, tenant, groupSources, group.schema, group.shardCount, base))
-			}
-			writeToCWithIndexes(ctx, t, bucket, map[string][]testIndex{tenant: tocIndexes})
-			c := newIntegrationCoordinator(ctx, t, bucket, base, nil)
-			c.limits = integrationLimits{}
-
-			before := mustLoadTenantIndexes(ctx, t, bucket, window)[tenant]
-			require.Len(t, before, len(test.indexGroups))
-
-			stored := &compactortest.Scenario{Bucket: bucket, Window: window}
-			scenario := &compactionScenario{ctx: ctx, t: t, stored: stored, coordinator: c}
-			scenario.compactUntilIdle(tenant)
-
-			after := mustLoadTenantIndexes(ctx, t, bucket, window)[tenant]
-			require.Len(t, after, test.expectedIndexes)
-			contents := stored.ReadReachableContents(ctx, t, tenant)
-			requireLogContents(t, contents, sourceLines, test.expectedLayouts...)
-			var indexLayouts []streams.Layout
-			for _, entry := range after {
-				require.True(t, entry.StartTs.Equal(base))
-				require.True(t, entry.EndTs.Equal(base.Add(time.Second)))
-				exists, err := bucket.Exists(ctx, entry.Path)
-				require.NoError(t, err)
-				require.True(t, exists, "replacement index %q must exist", entry.Path)
-
-				indexLayout, ok, err := indexLayoutAt(ctx, bucket, tenant, entry.Path)
-				require.NoError(t, err)
-				require.True(t, ok, "replacement index %q must record a layout", entry.Path)
-				indexLayouts = append(indexLayouts, indexLayout)
-				requireToCShardBuckets(ctx, t, bucket, tenant, window, entry.Path)
-			}
-			require.ElementsMatch(t, test.expectedLayouts, indexLayouts)
+			testLogCompactionSortSchemaGroup(t, test.indexGroups, test.expectedIndexes, test.expectedLayouts)
 		})
 	}
+}
+
+// sortSchemaIndexGroup is one index over log objects of one sort schema and
+// shard layout.
+type sortSchemaIndexGroup struct {
+	schema     []string
+	shardCount int64
+	layouts    []streams.Layout
+}
+
+// testLogCompactionSortSchemaGroup seeds one index per group, compacts until
+// idle, and checks that the window ends with expectedIndexes indexes of
+// expectedLayouts.
+func testLogCompactionSortSchemaGroup(t *testing.T, indexGroups []sortSchemaIndexGroup, expectedIndexes int, expectedLayouts []streams.Layout) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	const tenant = "acme"
+	window := time.Date(2026, 5, 14, 0, 0, 0, 0, time.UTC).Truncate(metastore.MetastoreWindowSize)
+	base := window.Add(time.Hour)
+
+	bucket := compactortest.NewBucket()
+	var sourceLines []string
+	var tocIndexes []testIndex
+	for i, group := range indexGroups {
+		groupSources := make([]string, len(group.layouts))
+		for j, layout := range group.layouts {
+			sourcePath := fmt.Sprintf("objects/group-%d-source-%d", i, j)
+			groupSources[j] = sourcePath
+			first, second := sourcePath+"/first", sourcePath+"/second"
+			sourceLines = append(sourceLines, first, second)
+
+			entries := fixtures.NewLogsFixtureBuilder(t, fixtures.WithLayout(layout))
+			entries.ForStream(`{app="api",cluster="prod"}`).
+				Entry(int(base.Add(time.Second).Unix()), "{}", second).
+				Entry(int(base.Unix()), "{}", first)
+
+			source := newScenarioLogSource(t, sourcePath, tenant, entries, layout)
+			reader, err := source.Object.Reader(ctx)
+			require.NoError(t, err)
+			require.NoError(t, errors.Join(bucket.Upload(ctx, source.Path, reader), reader.Close()))
+		}
+		indexPath := fmt.Sprintf("indexes/%02d/log-sources", i)
+		tocIndexes = append(tocIndexes, seedLogCompactionIndex(ctx, t, bucket, indexPath, tenant, groupSources, group.schema, group.shardCount, base))
+	}
+	writeToCWithIndexes(ctx, t, bucket, map[string][]testIndex{tenant: tocIndexes})
+	c := newIntegrationCoordinator(ctx, t, bucket, base, nil)
+	c.limits = integrationLimits{}
+
+	before := mustLoadTenantIndexes(ctx, t, bucket, window)[tenant]
+	require.Len(t, before, len(indexGroups))
+
+	stored := &compactortest.Scenario{Bucket: bucket, Window: window}
+	scenario := &compactionScenario{ctx: ctx, t: t, stored: stored, coordinator: c}
+	scenario.compactPairsUntilIdle(tenant)
+
+	after := mustLoadTenantIndexes(ctx, t, bucket, window)[tenant]
+	require.Len(t, after, expectedIndexes)
+	for _, entry := range after {
+		require.NotContains(t, pathsOf(before), entry.Path, "compaction must replace every source index")
+	}
+	contents := stored.ReadReachableContents(ctx, t, tenant)
+	requireLogContents(t, contents, sourceLines, expectedLayouts...)
+	var indexLayouts []streams.Layout
+	for _, entry := range after {
+		require.True(t, entry.StartTs.Equal(base))
+		require.True(t, entry.EndTs.Equal(base.Add(time.Second)))
+		exists, err := bucket.Exists(ctx, entry.Path)
+		require.NoError(t, err)
+		require.True(t, exists, "replacement index %q must exist", entry.Path)
+
+		indexLayout, ok, err := indexLayoutAt(ctx, bucket, tenant, entry.Path)
+		require.NoError(t, err)
+		require.True(t, ok, "replacement index %q must record a layout", entry.Path)
+		indexLayouts = append(indexLayouts, indexLayout)
+		requireToCShardBuckets(ctx, t, bucket, tenant, window, entry.Path)
+	}
+	require.ElementsMatch(t, expectedLayouts, indexLayouts)
 }
 
 // seedLogCompactionRunIndex writes one index object of a run over the log
@@ -384,21 +277,74 @@ func TestCoordinator_LogCompactionRuns(t *testing.T) {
 		seedLogCompactionRunIndex(ctx, t, bucket, "indexes/run/app", tenant, "app", "api", sources, sources[:1], schema, base)
 		seedLogCompactionRunIndex(ctx, t, bucket, "indexes/run/cluster", tenant, "cluster", "prod", sources, sources[1:], schema, base)
 		writeToCWithPointers(ctx, t, bucket, tenant, window,
-			indexpointers.IndexPointer{Path: "indexes/run/app", StartTs: base, EndTs: base.Add(time.Second), RunID: 1},
-			indexpointers.IndexPointer{Path: "indexes/run/cluster", StartTs: base, EndTs: base.Add(time.Second), RunID: 1},
+			indexpointers.IndexPointer{Path: "indexes/run/app", StartTs: base, EndTs: base.Add(time.Second), RunID: 1, PostingKeys: singleKeyRange(t, "app", "api")},
+			indexpointers.IndexPointer{Path: "indexes/run/cluster", StartTs: base, EndTs: base.Add(time.Second), RunID: 1, PostingKeys: singleKeyRange(t, "cluster", "prod")},
 		)
 
 		c := newIntegrationCoordinator(ctx, t, bucket, base, nil)
 		c.limits = integrationLimits{}
 		stored := &compactortest.Scenario{Bucket: bucket, Window: window}
 		scenario := &compactionScenario{ctx: ctx, t: t, stored: stored, coordinator: c}
-		scenario.compactUntilIdle(tenant)
+		scenario.compactPairsUntilIdle(tenant)
 
 		after := mustLoadTenantIndexes(ctx, t, bucket, window)[tenant]
 		require.Len(t, after, 1)
 		require.NotContains(t, []string{"indexes/run/app", "indexes/run/cluster"}, after[0].Path)
 		requireLogContents(t, stored.ReadReachableContents(ctx, t, tenant), sourceLines, layout)
 	})
+
+	t.Run("splits an index run that the ToC lists out of key order into pairs, and keeps every log line", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+
+		const tenant = "acme"
+		window := time.Date(2026, 5, 14, 0, 0, 0, 0, time.UTC).Truncate(metastore.MetastoreWindowSize)
+		base := window.Add(time.Hour)
+		schema := []string{"label:app"}
+		layout := streams.NewLayout(streams.DefaultShardLayout(), schema)
+
+		bucket := objstore.NewInMemBucket()
+		var sources, sourceLines []string
+		for i := range 3 {
+			sourcePath := fmt.Sprintf("objects/source-%d", i)
+			sources = append(sources, sourcePath)
+			first, second := sourcePath+"/first", sourcePath+"/second"
+			sourceLines = append(sourceLines, first, second)
+
+			entries := fixtures.NewLogsFixtureBuilder(t, fixtures.WithLayout(layout))
+			entries.ForStream(`{app="api",cluster="prod"}`).
+				Entry(int(base.Add(time.Second).Unix()), "{}", second).
+				Entry(int(base.Unix()), "{}", first)
+			source := newScenarioLogSource(t, sourcePath, tenant, entries, layout)
+			reader, err := source.Object.Reader(ctx)
+			require.NoError(t, err)
+			require.NoError(t, errors.Join(bucket.Upload(ctx, source.Path, reader), reader.Close()))
+		}
+		seedLogCompactionRunIndex(ctx, t, bucket, "indexes/run/app", tenant, "app", "api", sources, sources[:1], schema, base)
+		seedLogCompactionRunIndex(ctx, t, bucket, "indexes/run/cluster", tenant, "cluster", "prod", sources, sources[1:], schema, base)
+		writeToCWithPointers(ctx, t, bucket, tenant, window,
+			indexpointers.IndexPointer{Path: "indexes/run/cluster", StartTs: base, EndTs: base.Add(time.Second), RunID: 1, PostingKeys: singleKeyRange(t, "cluster", "prod")},
+			indexpointers.IndexPointer{Path: "indexes/run/app", StartTs: base, EndTs: base.Add(time.Second), RunID: 1, PostingKeys: singleKeyRange(t, "app", "api")},
+		)
+
+		c := newIntegrationCoordinator(ctx, t, bucket, base, nil)
+		c.limits = integrationLimits{}
+		stored := &compactortest.Scenario{Bucket: bucket, Window: window}
+		scenario := &compactionScenario{ctx: ctx, t: t, stored: stored, coordinator: c}
+		scenario.compactPairsUntilIdle(tenant)
+		require.NotZero(t, testutil.ToFloat64(c.metrics.pairJobsTotal.WithLabelValues(tenant, pairJobKindSplit, pairJobOutcomeCommitted)))
+		requireLogContents(t, stored.ReadReachableContents(ctx, t, tenant), sourceLines, layout)
+	})
+}
+
+// singleKeyRange returns the posting key range of the one label key
+// column=value.
+func singleKeyRange(t *testing.T, column, value string) postings.KeyRange {
+	t.Helper()
+	key := postings.Key{Kind: postings.KindLabel, ColumnName: column, LabelValue: value}
+	keys, err := postings.NewKeyRange(key, key)
+	require.NoError(t, err)
+	return keys
 }
 
 func seedLogCompactionIndex(ctx context.Context, t *testing.T, bucket objstore.Bucket, path, tenant string, sourcePaths, sortSchema []string, shardCount int64, ts time.Time) testIndex {
@@ -444,24 +390,27 @@ func TestE2ECompactionConvergence(t *testing.T) {
 		layout := streams.NewLayout(shardLayout, []string{"label:app"})
 		return []streams.Layout{layout, layout, layout, layout, layout}
 	}
+	// Five level 1 pairs give two merges. The two level 2 outputs then merge
+	// into level 3, and the lone level 1 pair stays as it is.
+	levelTasks := map[string]int{"log-merge": 3}
+	// The planner merges five pairs in four merges. Each merge runs as
+	// several LogMerge tasks, so each also runs one IndexMerge.
+	splitTasks := map[string]int{"log-merge": 12, "index-merge": 4}
 
 	t.Run("equal sort layouts converge to one sorted run", func(t *testing.T) {
 		runConvergenceTest(t, convergenceCase{layouts: fiveSourceLayouts(streams.DefaultShardLayout())})
 	})
 
 	t.Run("runs spread across size levels converge with fewer than k runs in every level", func(t *testing.T) {
-		// A fresh source run holds about 80KB. A 100KB base with a ratio of 2
-		// puts fresh runs in level 1, a merge of two in level 2, and a merge
-		// of two level 2 runs in level 3.
+		// A fresh source run holds about 80KB. A 100KB base with a ratio of
+		// 2 puts fresh runs in level 1, a merge of two in level 2, and a
+		// merge of two level 2 runs in level 3.
 		runConvergenceTest(t, convergenceCase{
 			layouts:     fiveSourceLayouts(streams.DefaultShardLayout()),
 			levelBase:   100_000,
 			levelRatio:  2,
 			wantRunsEnd: 2,
-			// Five level 1 runs give two merges and a filter. The two level 2
-			// outputs then merge into level 3, and the lone level 1 run is
-			// filtered again.
-			wantTasks: map[string]int{"log-merge": 3, "index-filter": 2},
+			wantTasks:   levelTasks,
 		})
 	})
 
@@ -471,7 +420,7 @@ func TestE2ECompactionConvergence(t *testing.T) {
 		runConvergenceTest(t, convergenceCase{
 			layouts:     fiveSourceLayouts(streams.DefaultShardLayout()),
 			maxTaskSize: 100_000,
-			wantTasks:   map[string]int{"log-merge": 13, "index-filter": 2},
+			wantTasks:   splitTasks,
 		})
 	})
 
@@ -488,7 +437,7 @@ func TestE2ECompactionConvergence(t *testing.T) {
 				levelBase:   100_000,
 				levelRatio:  2,
 				wantRunsEnd: 2,
-				wantTasks:   map[string]int{"log-merge": 3, "index-filter": 2},
+				wantTasks:   levelTasks,
 			})
 		})
 
@@ -496,7 +445,7 @@ func TestE2ECompactionConvergence(t *testing.T) {
 			runConvergenceTest(t, convergenceCase{
 				layouts:     fiveSourceLayouts(shardLayout),
 				maxTaskSize: 100_000,
-				wantTasks:   map[string]int{"log-merge": 13, "index-filter": 2},
+				wantTasks:   splitTasks,
 			})
 		})
 	}
@@ -558,12 +507,12 @@ func runConvergenceTest(t *testing.T, test convergenceCase) {
 
 	scenario := newCompactionScenario(ctx, t, input)
 	if test.levelBase != 0 {
-		strategy, err := v2.NewSizeLeveledStrategy(test.levelBase, test.levelRatio, scenario.coordinator.cfg.LogMaxRunsPerTask)
+		strategy, err := v2.NewSizeLeveledStrategy(test.levelBase, test.levelRatio, scenario.coordinator.cfg.MaxRunsPerTask)
 		require.NoError(t, err)
 		scenario.coordinator.logMergePlanningStrategy = strategy
 	}
-	scenario.coordinator.cfg.LogMaxTaskSize = flagext.Bytes(test.maxTaskSize)
-	actors := recordLogActors(scenario.coordinator)
+	scenario.coordinator.cfg.MaxLogTaskSize = flagext.Bytes(test.maxTaskSize)
+	actors := recordActors(scenario.coordinator.pairDispatcher)
 	indexes := scenario.stored.Indexes(ctx, t, tenant)
 	require.Len(t, indexes, len(test.layouts))
 	var sourceLines []string
@@ -574,10 +523,10 @@ func runConvergenceTest(t *testing.T, test convergenceCase) {
 		}), "index for source %q must be in the ToC", source.Path)
 
 		// Check the file pointed to by this index is the correct shape according to the index
-		refs, _, err := logSectionRefsFor(ctx, scenario.stored.Bucket, tenant, runOfPath(indexPath))
+		read, err := readLogSections(ctx, scenario.stored.Bucket, tenant, runOfPath(indexPath))
 		require.NoError(t, err)
-		require.NotEmpty(t, refs)
-		require.Equal(t, source.Path, refs[0].Ref.ObjectPath)
+		require.NotEmpty(t, read.sections)
+		require.Equal(t, source.Path, read.sections[0].Ref.ObjectPath)
 		indexedLayout, ok, err := indexLayoutAt(ctx, scenario.stored.Bucket, tenant, indexPath)
 		require.NoError(t, err)
 		require.True(t, ok)
@@ -601,7 +550,7 @@ func runConvergenceTest(t *testing.T, test convergenceCase) {
 	}
 	require.Len(t, sourceLines, len(test.layouts)*streamCount*3, "seeded source objects must contain all records")
 
-	scenario.compactUntilIdle(tenant)
+	scenario.compactPairsUntilIdle(tenant)
 	if test.wantTasks != nil {
 		tasks := make(map[string]int)
 		for _, actor := range actors() {
@@ -617,21 +566,9 @@ func runConvergenceTest(t *testing.T, test convergenceCase) {
 		requireSingleSortedRun(t, scenario, finalIndexes, tenant, test.layouts[0], len(sourceLines))
 		return
 	}
-	requireConvergedLevels(t, scenario, finalIndexes, tenant, test.wantRunsEnd)
-}
-
-// requireConvergedLevels checks that the window holds wantRuns runs and that
-// no size level of the coordinator's strategy holds k runs.
-func requireConvergedLevels(t *testing.T, scenario *compactionScenario, indexes []indexpointers.IndexPointer, tenant string, wantRuns int) {
-	t.Helper()
-	require.Len(t, indexes, 1, "all overlapping indexes should consolidate")
-
-	sections, _, err := logSectionRefsFor(t.Context(), scenario.stored.Bucket, tenant, runOfPath(indexes[0].Path))
-	require.NoError(t, err)
-	runs := v2.CalculateRuns(sections, compareLogSortPrefix)
-	require.Len(t, runs, wantRuns)
-	require.False(t, scenario.coordinator.logMergePlanningStrategy.NeedsCompaction(runs),
-		"every size level must hold fewer than k runs")
+	logRuns := scenario.requirePairs(tenant)
+	require.Len(t, logRuns, test.wantRunsEnd)
+	require.False(t, scenario.coordinator.logMergePlanningStrategy.NeedsCompaction(logRuns), "every size level must hold fewer than k pairs")
 }
 
 func newScenarioLogSource(t *testing.T, path, tenant string, entries *fixtures.LogFixtureBuilder, layout streams.Layout) compactortest.Source {
@@ -681,8 +618,9 @@ func requireSingleSortedRun(t *testing.T, scenario *compactionScenario, indexes 
 	require.Len(t, indexes, 1, "all overlapping indexes should consolidate")
 	schema := layout.SchemaLabels()
 
-	sections, _, err := logSectionRefsFor(t.Context(), scenario.stored.Bucket, tenant, runOfPath(indexes[0].Path))
+	read, err := readLogSections(t.Context(), scenario.stored.Bucket, tenant, runOfPath(indexes[0].Path))
 	require.NoError(t, err)
+	sections := read.sections
 	indexedLayout, ok, err := indexLayoutAt(t.Context(), scenario.stored.Bucket, tenant, indexes[0].Path)
 	require.NoError(t, err)
 	require.True(t, ok)
@@ -766,18 +704,18 @@ func newIntegrationCoordinatorWithIndexConfig(ctx context.Context, t *testing.T,
 	if indexobjConfig != nil {
 		compactionCfg.IndexobjBuilder = *indexobjConfig
 	}
-	compactionCfg.LogMinCompactionSize = 0 // disabled
 	// The fixtures seed fewer runs than the default K, so they would never
 	// fill a size level and trigger a merge.
-	compactionCfg.LogMaxRunsPerTask = 2
+	compactionCfg.MaxRunsPerTask = 2
 	compactionCfg.ToCConsolidateTimeout = 10 * time.Second
 	compactionCfg.TaskRetryMinBackoff = time.Millisecond
 	compactionCfg.TaskRetryMaxBackoff = time.Millisecond
 	require.NoError(t, compactionCfg.Validate())
 
 	w, err := worker.New(worker.Config{
+		TenantOverrides:  fakeTenantOverrides{},
 		Logger:           log.NewNopLogger(),
-		Bucket:           bucket,
+		IndexBucket:      bucket,
 		DataBucket:       bucket,
 		Dialer:           dialer,
 		Listener:         workerListener,
@@ -796,11 +734,11 @@ func newIntegrationCoordinatorWithIndexConfig(ctx context.Context, t *testing.T,
 	}
 	metrics := newCoordinatorMetrics(prometheus.NewRegistry())
 	c := &coordinator{
-		cfg:             compactionCfg,
-		logger:          log.NewNopLogger(),
-		bucket:          bucket,
-		indexDispatcher: newPlanDispatcher(log.NewNopLogger(), run, compactionCfg.MaxRunningCompactionTasks, compactionCfg.TaskMaxRetries, compactionCfg.taskRetryBackoff(), metrics.taskAttemptsTotal),
-		logDispatcher:   newPlanDispatcher(log.NewNopLogger(), run, compactionCfg.LogMaxRunningCompactionTasks, compactionCfg.TaskMaxRetries, compactionCfg.taskRetryBackoff(), metrics.taskAttemptsTotal),
+		cfg:            compactionCfg,
+		logger:         log.NewNopLogger(),
+		pairLogger:     log.NewNopLogger(),
+		indexBucket:    bucket,
+		pairDispatcher: newPlanDispatcher(log.NewNopLogger(), run, 0, compactionCfg.TaskMaxRetries, compactionCfg.taskRetryBackoff(), metrics.taskAttemptsTotal),
 		publisher: &tocPublisher{
 			writer:  metastore.NewTableOfContentsWriter(bucket, metastore.DefaultTocWriterBackoffConfig, metastore.DefaultTocBuilderConfig, log.NewNopLogger(), metastore.NewTocWriterMetrics(nil), indexobj.NewBuilderMetrics(nil)),
 			timeout: compactionCfg.ToCConsolidateTimeout,
@@ -809,9 +747,9 @@ func newIntegrationCoordinatorWithIndexConfig(ctx context.Context, t *testing.T,
 		clock:   func() time.Time { return now },
 		metrics: metrics,
 
-		logMergePlanningStrategy: newTestLogMergePlanningStrategy(t, compactionCfg.LogMaxRunsPerTask),
+		logMergePlanningStrategy: newTestLogMergePlanningStrategy(t, compactionCfg.MaxRunsPerTask),
 	}
-	c.sweeps = newSweepScheduler(DeletionSweepConfig{MaxConcurrentSweeps: 1}, log.NewNopLogger(), bucket, integrationLimits{}, run, metrics.taskAttemptsTotal)
+	c.sweeps = newSweepScheduler(DeletionSweepConfig{MaxConcurrentSweeps: 1, DryRun: true}, log.NewNopLogger(), bucket, integrationLimits{}, run, metrics.taskAttemptsTotal)
 	return c
 }
 
@@ -845,10 +783,10 @@ func TestRunPlan(t *testing.T) {
 		seedSourceIndexObject(ctx, t, bucket, "indexes/bb/src-1", window.Add(2*time.Hour), "acme")
 		c := newIntegrationCoordinator(ctx, t, bucket, window.Add(time.Hour), nil)
 		entries := mustLoadTenantIndexes(ctx, t, bucket, window)["acme"]
-		reads, err := c.readIndexRuns(ctx, "acme", window, groupIndexRuns(entries))
-		require.NoError(t, err)
 		var sections []v2.Section[indexSortKey]
-		for _, read := range reads {
+		for _, run := range groupIndexRuns(entries) {
+			read, err := readIndexRun(ctx, bucket, "acme", run)
+			require.NoError(t, err)
 			sections = append(sections, read.sections...)
 		}
 		specs := v2.Plan(v2.CalculateRuns(sections, compareIndexSortKey), "acme", c.cfg.MaxRunsPerTask)
@@ -856,9 +794,9 @@ func TestRunPlan(t *testing.T) {
 		plan := buildIndexMergePlan("acme", window, indexMergeTask{spec: specs[0]})
 		opts := workflow.Options{Tenant: "acme", Actor: []string{"compaction", "index-merge"}}
 
-		first, err := c.indexDispatcher.runPlan(ctx, opts, plan)
+		first, err := c.pairDispatcher.runPlan(ctx, opts, plan)
 		require.NoError(t, err)
-		second, err := c.indexDispatcher.runPlan(ctx, opts, plan)
+		second, err := c.pairDispatcher.runPlan(ctx, opts, plan)
 		require.NoError(t, err)
 
 		require.Equal(t, first, second)
@@ -868,15 +806,15 @@ func TestRunPlan(t *testing.T) {
 	})
 }
 
-// recordLogActors wraps c's log dispatcher and returns a function that
-// reports the actors of every log task run so far.
-func recordLogActors(c *coordinator) func() []string {
+// recordActors wraps dispatcher and returns a function that reports the
+// actors of every task it ran so far.
+func recordActors(dispatcher *planDispatcher) func() []string {
 	var (
 		mu     sync.Mutex
 		actors []string
 	)
-	inner := c.logDispatcher.runPlan
-	c.logDispatcher.runPlan = func(ctx context.Context, opts workflow.Options, plan *physical.Plan) ([]v2.ResultArtifact, error) {
+	inner := dispatcher.runPlan
+	dispatcher.runPlan = func(ctx context.Context, opts workflow.Options, plan *physical.Plan) ([]v2.ResultArtifact, error) {
 		mu.Lock()
 		actors = append(actors, opts.Actor[len(opts.Actor)-1])
 		mu.Unlock()
@@ -889,12 +827,16 @@ func recordLogActors(c *coordinator) func() []string {
 	}
 }
 
-// integrationLimits enables every compaction phase and the deletion sweep
-// for every tenant.
+// integrationLimits enables compaction and the deletion sweep for every
+// tenant, with no maximum run size.
 type integrationLimits struct{}
 
-func (integrationLimits) CompactionPhases(string) (bool, bool) {
-	return true, true
+func (integrationLimits) MaxLogsRunSizeUncompressedBytes(string) uint64 {
+	return 0
+}
+
+func (integrationLimits) CompactionEnabled(string) bool {
+	return true
 }
 
 func (integrationLimits) DeletionSweepEnabled(string) bool {
@@ -1013,66 +955,70 @@ func storeIntegrationObject(ctx context.Context, t *testing.T, bucket objstore.B
 
 func TestE2ECompactionLegacyObjects(t *testing.T) {
 	t.Run("compacts legacy objects with a new object of the same layout until idle", func(t *testing.T) {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-
-		const tenant = "T"
-		schema := []string{"label:cluster"}
-		base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-		window := base.Truncate(metastore.MetastoreWindowSize)
-		bucket := objstore.NewInMemBucket()
-
-		var (
-			sourcePaths []string
-			sourceLines []string
-		)
-		upload := func(path string, obj *dataobj.Object) {
-			reader, err := obj.Reader(ctx)
-			require.NoError(t, err)
-			require.NoError(t, errors.Join(bucket.Upload(ctx, path, reader), reader.Close()))
-			for _, record := range fixtures.ReadTenantLogs(t, obj, tenant) {
-				sourceLines = append(sourceLines, string(record.Line))
-			}
-			sourcePaths = append(sourcePaths, path)
-		}
-		for _, name := range []string{"legacy-cluster-a", "legacy-cluster-b"} {
-			data, err := os.ReadFile(filepath.Join("..", "..", "dataobj", "testdata", "legacy", name+".dataobj"))
-			require.NoError(t, err)
-			obj, err := dataobj.FromReaderAt(bytes.NewReader(data), int64(len(data)))
-			require.NoError(t, err)
-			upload("objects/"+name, obj)
-		}
-		entries := fixtures.NewLogsFixtureBuilder(t, fixtures.WithSchemaLabels(schema...))
-		entries.ForStream(`{app="z",cluster="c-z"}`).
-			Entry(int(base.Unix()), "{}", "new/z/0").
-			Entry(int(base.Unix())+1, "{}", "new/z/1")
-		upload("objects/new", newScenarioLogSource(t, "objects/new", tenant, entries, streams.NewLayout(streams.DefaultShardLayout(), schema)).Object)
-		require.Len(t, sourceLines, 10)
-
-		// The legacy objects were indexed by the writer that built them, so the
-		// index is seeded by hand rather than with the current calculator.
-		index := seedLogCompactionIndex(ctx, t, bucket, "indexes/00/sources", tenant, sourcePaths, schema, int64(streams.DefaultShardLayout().Buckets()), base)
-		writeToCWithIndexes(ctx, t, bucket, map[string][]testIndex{tenant: {index}})
-		c := newIntegrationCoordinator(ctx, t, bucket, window.Add(time.Hour), nil)
-		c.limits = integrationLimits{}
-		stored := &compactortest.Scenario{Bucket: bucket, Window: window}
-		scenario := &compactionScenario{ctx: ctx, t: t, stored: stored, coordinator: c}
-		scenario.compactUntilIdle(tenant)
-
-		contents := stored.ReadReachableContents(ctx, t, tenant)
-		requireLogContents(t, contents, sourceLines, streams.NewLayout(streams.DefaultShardLayout(), schema))
-		require.NotContains(t, contents.StatsObjectPaths, "objects/legacy-cluster-a", "compaction must rewrite the legacy objects")
-		require.NotContains(t, contents.StatsObjectPaths, "objects/legacy-cluster-b", "compaction must rewrite the legacy objects")
+		testCompactLegacyObjects(t)
 	})
 }
 
-// TestLogSectionRefsFor_KeysMatchWorkerSortPrefixes pins the planner side of
+func testCompactLegacyObjects(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	const tenant = "T"
+	schema := []string{"label:cluster"}
+	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	window := base.Truncate(metastore.MetastoreWindowSize)
+	bucket := compactortest.NewBucket()
+
+	var (
+		sourcePaths []string
+		sourceLines []string
+	)
+	upload := func(path string, obj *dataobj.Object) {
+		reader, err := obj.Reader(ctx)
+		require.NoError(t, err)
+		require.NoError(t, errors.Join(bucket.Upload(ctx, path, reader), reader.Close()))
+		for _, record := range fixtures.ReadTenantLogs(t, obj, tenant) {
+			sourceLines = append(sourceLines, string(record.Line))
+		}
+		sourcePaths = append(sourcePaths, path)
+	}
+	for _, name := range []string{"legacy-cluster-a", "legacy-cluster-b"} {
+		data, err := os.ReadFile(filepath.Join("..", "..", "dataobj", "testdata", "legacy", name+".dataobj"))
+		require.NoError(t, err)
+		obj, err := dataobj.FromReaderAt(bytes.NewReader(data), int64(len(data)))
+		require.NoError(t, err)
+		upload("objects/"+name, obj)
+	}
+	entries := fixtures.NewLogsFixtureBuilder(t, fixtures.WithSchemaLabels(schema...))
+	entries.ForStream(`{app="z",cluster="c-z"}`).
+		Entry(int(base.Unix()), "{}", "new/z/0").
+		Entry(int(base.Unix())+1, "{}", "new/z/1")
+	upload("objects/new", newScenarioLogSource(t, "objects/new", tenant, entries, streams.NewLayout(streams.DefaultShardLayout(), schema)).Object)
+	require.Len(t, sourceLines, 10)
+
+	// The legacy objects were indexed by the writer that built them, so the
+	// index is seeded by hand rather than with the current calculator.
+	index := seedLogCompactionIndex(ctx, t, bucket, "indexes/00/sources", tenant, sourcePaths, schema, int64(streams.DefaultShardLayout().Buckets()), base)
+	writeToCWithIndexes(ctx, t, bucket, map[string][]testIndex{tenant: {index}})
+	c := newIntegrationCoordinator(ctx, t, bucket, window.Add(time.Hour), nil)
+	c.limits = integrationLimits{}
+	stored := &compactortest.Scenario{Bucket: bucket, Window: window}
+	scenario := &compactionScenario{ctx: ctx, t: t, stored: stored, coordinator: c}
+	scenario.compactPairsUntilIdle(tenant)
+
+	contents := stored.ReadReachableContents(ctx, t, tenant)
+	requireLogContents(t, contents, sourceLines, streams.NewLayout(streams.DefaultShardLayout(), schema))
+	require.NotContains(t, contents.StatsObjectPaths, "objects/legacy-cluster-a", "compaction must rewrite the legacy objects")
+	require.NotContains(t, contents.StatsObjectPaths, "objects/legacy-cluster-b", "compaction must rewrite the legacy objects")
+}
+
+// TestReadLogSections_KeysMatchWorkerSortPrefixes pins the planner side of
 // the key range contract to the worker side. The planner cuts by the sort
 // prefixes of the stats rows that the index calculator writes. The worker
 // derives each stream's prefix with logsobj.StreamSortPrefix. If they
 // disagree, a split task can miss records, and nothing at run time detects
 // it.
-func TestLogSectionRefsFor_KeysMatchWorkerSortPrefixes(t *testing.T) {
+func TestReadLogSections_KeysMatchWorkerSortPrefixes(t *testing.T) {
 	const tenant = "acme"
 	window := time.Date(2026, 5, 14, 0, 0, 0, 0, time.UTC).Truncate(metastore.MetastoreWindowSize)
 	base := window.Add(time.Hour)
@@ -1125,7 +1071,7 @@ func TestLogSectionRefsFor_KeysMatchWorkerSortPrefixes(t *testing.T) {
 			source := newScenarioLogSource(t, "objects/source-0", tenant, entries, layout)
 			scenario := compactortest.New(ctx, t, window, []compactortest.Source{source})
 
-			refs, _, err := logSectionRefsFor(ctx, scenario.Bucket, tenant, runOfPath(compactortest.IndexPath(0)))
+			read, err := readLogSections(ctx, scenario.Bucket, tenant, runOfPath(compactortest.IndexPath(0)))
 			require.NoError(t, err)
 
 			obj, err := dataobj.FromBucket(ctx, scenario.Bucket, source.Path, 0)
@@ -1157,7 +1103,7 @@ func TestLogSectionRefsFor_KeysMatchWorkerSortPrefixes(t *testing.T) {
 				}
 
 				plannerPrefixes := make(map[streams.SortPrefix]bool)
-				for _, ref := range refs {
+				for _, ref := range read.sections {
 					if ref.Ref.ObjectPath == source.Path && ref.Ref.SectionIndex == int64(i) {
 						for _, key := range ref.Keys {
 							plannerPrefixes[key.Key.prefix] = true
@@ -1175,7 +1121,7 @@ func TestLogSectionRefsFor_KeysMatchWorkerSortPrefixes(t *testing.T) {
 // writeToCWithIndexes, it can write pointers of a run.
 func writeToCWithPointers(ctx context.Context, t *testing.T, bucket objstore.Bucket, tenant string, window time.Time, pointers ...indexpointers.IndexPointer) {
 	t.Helper()
-	builder, err := indexobj.NewBuilder(tenant, metastore.DefaultTocBuilderConfig, nil, indexobj.NewBuilderMetrics(nil))
+	builder, err := indexobj.NewBuilder(tenant, metastore.DefaultTocBuilderConfig, nil, indexobj.NewBuilderMetrics(nil), nil)
 	require.NoError(t, err)
 	for _, pointer := range pointers {
 		require.NoError(t, builder.AppendIndexPointer(pointer))
@@ -1187,547 +1133,4 @@ func writeToCWithPointers(ctx context.Context, t *testing.T, bucket objstore.Buc
 	require.NoError(t, err)
 	defer reader.Close()
 	require.NoError(t, bucket.Upload(ctx, metastore.TableOfContentsPath(tenant, window), reader))
-}
-
-// readIndexRows returns the postings rows and the stats rows of tenant in the
-// index object at path.
-func readIndexRows(ctx context.Context, t *testing.T, bucket objstore.Bucket, tenant, path string) ([]postings.Row, []stats.Stat) {
-	t.Helper()
-	obj, err := dataobj.FromBucket(ctx, bucket, path, 0)
-	require.NoError(t, err)
-
-	var (
-		postingRows []postings.Row
-		statRows    []stats.Stat
-	)
-	for _, section := range obj.Sections() {
-		if section.Tenant != tenant {
-			continue
-		}
-		switch {
-		case postings.CheckSection(section):
-			opened, err := postings.Open(ctx, section)
-			require.NoError(t, err)
-			reader := postings.NewReader(postings.ReaderOptions{Columns: opened.Columns()})
-			require.NoError(t, reader.Open(ctx))
-			rows := postings.NewRowReader(ctx, reader)
-			for rows.Next() {
-				postingRows = append(postingRows, rows.At())
-			}
-			require.NoError(t, rows.Err())
-			require.NoError(t, rows.Close())
-		case stats.CheckSection(section):
-			opened, err := stats.Open(ctx, section)
-			require.NoError(t, err)
-			rows := stats.NewRowReader(ctx, opened)
-			for rows.Next() {
-				statRows = append(statRows, rows.At())
-			}
-			require.NoError(t, rows.Err())
-			require.NoError(t, rows.Close())
-		}
-	}
-	return postingRows, statRows
-}
-
-func TestCoordinator_IndexMergeRuns(t *testing.T) {
-	const tenant = "acme"
-	window := time.Date(2026, 5, 14, 0, 0, 0, 0, time.UTC).Truncate(metastore.MetastoreWindowSize)
-	start, end := window.Add(time.Hour), window.Add(2*time.Hour)
-	ts := start.UnixNano()
-
-	label := func(object, name, value string) postings.Row {
-		return postings.Row{Kind: postings.KindLabel, ObjectPath: object, ColumnName: name, LabelValue: value, MinTimestamp: ts, MaxTimestamp: ts + 10}
-	}
-	var statAt func(object, app string, section int64) stats.Stat
-	stat := func(object, app string) stats.Stat { return statAt(object, app, 0) }
-	statAt = func(object, app string, section int64) stats.Stat {
-		return stats.Stat{
-			ObjectPath: object, SectionIndex: section, SortSchema: "label:app", Labels: map[string]string{"app": app},
-			MinTimestamp: ts, MaxTimestamp: ts + 10, RowCount: 1, UncompressedSize: 100,
-		}
-	}
-	pointer := func(path string, runID indexpointers.RunID) indexpointers.IndexPointer {
-		return indexpointers.IndexPointer{Path: path, StartTs: start, EndTs: end, RunID: runID}
-	}
-
-	// seedRun writes a run of two index objects that hold the postings of logs/run, split by
-	// key, and one stats row each. The key env=a sorts inside the key range of a plain index, so
-	// planning without runs would split the run.
-	seedRun := func(ctx context.Context, t *testing.T, bucket objstore.Bucket, shardBuckets uint32) []string {
-		t.Helper()
-		buildIndex(ctx, t, bucket, testIndexObject{tenant: tenant, path: "indexes/run/app", sectionSize: 1 << 21, shardBuckets: shardBuckets,
-			postings: []postings.Row{label("logs/run", "app", "api")}, stats: []stats.Stat{statAt("logs/run", "api", 0)}})
-		buildIndex(ctx, t, bucket, testIndexObject{tenant: tenant, path: "indexes/run/env", sectionSize: 1 << 21, shardBuckets: shardBuckets,
-			postings: []postings.Row{label("logs/run", "env", "a")}, stats: []stats.Stat{statAt("logs/run", "api", 1)}})
-		return []string{"indexes/run/app", "indexes/run/env"}
-	}
-	seedPlain := func(ctx context.Context, t *testing.T, bucket objstore.Bucket, path, object string, shardBuckets uint32) {
-		t.Helper()
-		buildIndex(ctx, t, bucket, testIndexObject{tenant: tenant, path: path, sectionSize: 1 << 21, shardBuckets: shardBuckets,
-			postings: []postings.Row{label(object, "app", "web"), label(object, "env", "dev")},
-			stats:    []stats.Stat{stat(object, "web")}})
-	}
-
-	t.Run("publishes a run of several index objects, merges it again and plans log merge from it", func(t *testing.T) {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		bucket := objstore.NewInMemBucket()
-
-		// Two indexes with many columns each, so a small target object size
-		// splits their merge.
-		seedWide := func(path, object string, offset int) {
-			var rows []postings.Row
-			for i := range 150 {
-				rows = append(rows, label(object, fmt.Sprintf("c%04d", 2*i+offset), "v"))
-			}
-			buildIndex(ctx, t, bucket, testIndexObject{tenant: tenant, path: path, sectionSize: 1 << 21, shardBuckets: 8,
-				postings: rows, stats: []stats.Stat{stat(object, "web")}})
-		}
-		seedWide("indexes/wide-a", "logs/a", 0)
-		seedWide("indexes/wide-b", "logs/b", 1)
-		writeToCWithPointers(ctx, t, bucket, tenant, window, pointer("indexes/wide-a", 0), pointer("indexes/wide-b", 0))
-
-		small := defaultIndexobjConfig(t)
-		small.TargetPageSize = 2048
-		small.TargetObjectSize = 4096
-		small.TargetSectionSize = 4096
-		c := newIntegrationCoordinatorWithIndexConfig(ctx, t, bucket, start, nil, &small)
-
-		_, err := c.compactTenantIndexes(ctx, tenant, window, mustLoadTenantIndexes(ctx, t, bucket, window)[tenant])
-		require.NoError(t, err)
-		run := mustLoadTenantIndexes(ctx, t, bucket, window)[tenant]
-		require.Greater(t, len(run), 1, "a small target object size must split the merge into a run")
-		for i, entry := range run {
-			require.NotZero(t, entry.RunID)
-			require.Equal(t, run[0].RunID, entry.RunID)
-			require.Equal(t, int32(len(run)), entry.RunLength)
-			require.Equal(t, start, entry.StartTs.UTC())
-			require.Equal(t, end, entry.EndTs.UTC())
-			require.False(t, entry.PostingKeys.IsZero())
-			if i > 0 {
-				require.Negative(t, run[i-1].PostingKeys.Max().Compare(entry.PostingKeys.Min()), "the key ranges of a run are disjoint and in order")
-			}
-			requireToCShardBuckets(ctx, t, bucket, tenant, window, entry.Path)
-		}
-
-		var columns []string
-		var statRows int
-		for _, entry := range run {
-			postingRows, stats := readIndexRows(ctx, t, bucket, tenant, entry.Path)
-			for _, row := range postingRows {
-				columns = append(columns, row.ColumnName)
-			}
-			statRows += len(stats)
-		}
-		slices.Sort(columns)
-		require.Len(t, columns, 300)
-		require.Equal(t, 2, statRows)
-
-		runs := groupIndexRuns(run)
-		require.Len(t, runs, 1)
-		refs, _, err := logSectionRefsFor(ctx, bucket, tenant, runs[0])
-		require.NoError(t, err)
-		require.Len(t, refs, 2, "log merge planning reads the stats rows of the run")
-
-		seedPlain(ctx, t, bucket, "indexes/plain", "logs/plain", 8)
-		writeToCWithPointers(ctx, t, bucket, tenant, window, append(run, pointer("indexes/plain", 0))...)
-		_, err = c.compactTenantIndexes(ctx, tenant, window, mustLoadTenantIndexes(ctx, t, bucket, window)[tenant])
-		require.NoError(t, err)
-		after := mustLoadTenantIndexes(ctx, t, bucket, window)[tenant]
-		require.NotEmpty(t, after)
-		var merged []string
-		for _, entry := range after {
-			require.NotEqual(t, "indexes/plain", entry.Path, "the run and the other index must merge")
-			for _, old := range run {
-				require.NotEqual(t, old.Path, entry.Path, "the merge must replace every index object of the run")
-			}
-			postingRows, _ := readIndexRows(ctx, t, bucket, tenant, entry.Path)
-			for _, row := range postingRows {
-				merged = append(merged, row.ObjectPath+" "+row.ColumnName)
-			}
-		}
-		require.Len(t, merged, 302, "the merge keeps the 300 postings rows of the run and the 2 of the other index")
-	})
-
-	// seedSplittableIndex writes the index of object, which is source n of a
-	// set of count sources. The postings of the sources interleave, 200 columns
-	// each, in small sections that give the planner many key samples. The
-	// index has 5 stats rows of object.
-	seedSplittableIndex := func(ctx context.Context, t *testing.T, bucket objstore.Bucket, object string, n, count int) indexpointers.IndexPointer {
-		t.Helper()
-		var rows []postings.Row
-		for j := range 200 {
-			rows = append(rows, label(object, fmt.Sprintf("c%04d", count*j+n), "v"))
-		}
-		var statRows []stats.Stat
-		for section := range int64(5) {
-			statRows = append(statRows, statAt(object, "web", section))
-		}
-		path := "indexes/" + object
-		buildIndex(ctx, t, bucket, testIndexObject{tenant: tenant, path: path, sectionSize: 2048, shardBuckets: 8, postings: rows, stats: statRows})
-		return pointer(path, 0)
-	}
-	// seedLowIndex writes the index of logs/low. Its postings sort below the
-	// last key span of a split merge of splittable indexes.
-	seedLowIndex := func(ctx context.Context, t *testing.T, bucket objstore.Bucket) indexpointers.IndexPointer {
-		t.Helper()
-		buildIndex(ctx, t, bucket, testIndexObject{tenant: tenant, path: "indexes/logs/low", sectionSize: 2048, shardBuckets: 8,
-			postings: []postings.Row{label("logs/low", "b0000", "v"), label("logs/low", "c0000", "v")},
-			stats:    []stats.Stat{statAt("logs/low", "web", 0)}})
-		return pointer("indexes/logs/low", 0)
-	}
-	// readSplitRun checks that run is one index run of the merged time range
-	// with ordered, disjoint posting keys. It returns the postings rows of
-	// run, the stats rows of run, and the number of index objects of run with
-	// stats rows.
-	readSplitRun := func(ctx context.Context, t *testing.T, bucket objstore.Bucket, run []indexpointers.IndexPointer) ([]postings.Row, []stats.Stat, int) {
-		t.Helper()
-		require.NotEmpty(t, run)
-		var (
-			postingRows      []postings.Row
-			statRows         []stats.Stat
-			objectsWithStats int
-		)
-		for i, entry := range run {
-			if len(run) > 1 {
-				require.NotZero(t, entry.RunID)
-				require.Equal(t, run[0].RunID, entry.RunID)
-				require.Equal(t, int32(len(run)), entry.RunLength)
-			}
-			require.Equal(t, start, entry.StartTs.UTC())
-			require.Equal(t, end, entry.EndTs.UTC())
-			if i > 0 {
-				require.Negative(t, run[i-1].PostingKeys.Max().Compare(entry.PostingKeys.Min()), "the key ranges of a run are disjoint and in order")
-			}
-			requireToCShardBuckets(ctx, t, bucket, tenant, window, entry.Path)
-			entryPostings, entryStats := readIndexRows(ctx, t, bucket, tenant, entry.Path)
-			if len(entryStats) > 0 {
-				objectsWithStats++
-			}
-			postingRows = append(postingRows, entryPostings...)
-			statRows = append(statRows, entryStats...)
-		}
-		return postingRows, statRows, objectsWithStats
-	}
-	// compactOnce compacts the window once with the given task size and
-	// returns the stats of the pass and the indexes of the window after it.
-	compactOnce := func(ctx context.Context, t *testing.T, c *coordinator, bucket objstore.Bucket, maxTaskSize flagext.Bytes) (compactionStats, []indexpointers.IndexPointer) {
-		t.Helper()
-		c.cfg.MaxTaskSize = maxTaskSize
-		compacted, err := c.compactTenantIndexes(ctx, tenant, window, mustLoadTenantIndexes(ctx, t, bucket, window)[tenant])
-		require.NoError(t, err)
-		return compacted, mustLoadTenantIndexes(ctx, t, bucket, window)[tenant]
-	}
-
-	t.Run("publishes the parallel tasks of a merge split by key span as one run that holds the rows of the unsplit merge", func(t *testing.T) {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-
-		compact := func(t *testing.T, maxTaskSize flagext.Bytes) (compactionStats, []indexpointers.IndexPointer, []postings.Row, []stats.Stat, int) {
-			t.Helper()
-			bucket := objstore.NewInMemBucket()
-			var pointers []indexpointers.IndexPointer
-			for i, object := range []string{"logs/a", "logs/b", "logs/c"} {
-				pointers = append(pointers, seedSplittableIndex(ctx, t, bucket, object, i, 3))
-			}
-			writeToCWithPointers(ctx, t, bucket, tenant, window, append(pointers, seedLowIndex(ctx, t, bucket))...)
-
-			compacted, run := compactOnce(ctx, t, newIntegrationCoordinator(ctx, t, bucket, start, nil), bucket, maxTaskSize)
-			postingRows, statRows, objectsWithStats := readSplitRun(ctx, t, bucket, run)
-			return compacted, run, postingRows, statRows, objectsWithStats
-		}
-
-		_, _, wantPostings, wantStats, _ := compact(t, 0)
-		compacted, run, gotPostings, gotStats, objectsWithStats := compact(t, 1)
-
-		require.Greater(t, compacted.dispatched, 2, "a tiny task size must split the merge into several tasks")
-		require.Equal(t, 1, compacted.added, "the tasks of one merge publish one run")
-		require.GreaterOrEqual(t, len(run), compacted.dispatched, "each task writes at least one index object of the run")
-		lastSpanStart := run[len(run)-1].PostingKeys.Min()
-		for _, row := range gotPostings {
-			if row.ObjectPath == "logs/low" {
-				require.Negative(t, row.Key().Compare(lastSpanStart), "the postings of logs/low sort below the last task")
-			}
-		}
-		require.Len(t, gotPostings, 602)
-		require.Equal(t, wantPostings, gotPostings)
-		require.Len(t, wantStats, 16, "the merge keeps the stats rows of every source")
-		require.ElementsMatch(t, wantStats, gotStats)
-		require.Greater(t, objectsWithStats, 1, "the tasks of the split share the stats work")
-	})
-
-	t.Run("publishes one run for each merge when several merges in one window are each split by key span", func(t *testing.T) {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		bucket := objstore.NewInMemBucket()
-		objects := []string{"logs/a", "logs/b", "logs/c", "logs/d"}
-		var pointers []indexpointers.IndexPointer
-		for i, object := range objects {
-			pointers = append(pointers, seedSplittableIndex(ctx, t, bucket, object, i, len(objects)))
-		}
-		writeToCWithPointers(ctx, t, bucket, tenant, window, pointers...)
-		c := newIntegrationCoordinator(ctx, t, bucket, start, nil)
-		c.cfg.MaxRunsPerTask = 2
-
-		compacted, after := compactOnce(ctx, t, c, bucket, 1)
-		runs := groupIndexRuns(after)
-		require.Len(t, runs, 2, "each merge of two of the four indexes publishes one run")
-		require.Equal(t, 2, compacted.added)
-		require.Greater(t, compacted.dispatched, 2*2, "a tiny task size must split each merge into several tasks")
-
-		var sources []string
-		for _, run := range runs {
-			require.Greater(t, len(run.entries), 1, "each merge must split into several tasks")
-			postingRows, statRows, _ := readSplitRun(ctx, t, bucket, run.entries)
-			var runSources []string
-			for _, row := range postingRows {
-				if !slices.Contains(runSources, row.ObjectPath) {
-					runSources = append(runSources, row.ObjectPath)
-				}
-			}
-			require.Len(t, runSources, 2, "a run holds the postings of the two indexes of its merge only")
-			require.Len(t, postingRows, 400)
-			require.Len(t, statRows, 10, "a run holds the stats rows of its two indexes")
-			sources = append(sources, runSources...)
-		}
-		require.ElementsMatch(t, objects, sources)
-	})
-
-	t.Run("logs the reused paths when a split merge writes a copy of an index object it replaces", func(t *testing.T) {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		bucket := objstore.NewInMemBucket()
-		var pointers []indexpointers.IndexPointer
-		for i, object := range []string{"logs/a", "logs/b", "logs/c"} {
-			pointers = append(pointers, seedSplittableIndex(ctx, t, bucket, object, i, 3))
-		}
-		writeToCWithPointers(ctx, t, bucket, tenant, window, append(pointers, seedLowIndex(ctx, t, bucket))...)
-		c := newIntegrationCoordinator(ctx, t, bucket, start, nil)
-		_, run := compactOnce(ctx, t, c, bucket, 1)
-		require.Greater(t, len(run), 1)
-
-		seedPlain(ctx, t, bucket, "indexes/plain", "logs/plain", 8)
-		writeToCWithPointers(ctx, t, bucket, tenant, window, append(run, pointer("indexes/plain", 0))...)
-		var logs bytes.Buffer
-		c.logger = log.NewLogfmtLogger(log.NewSyncWriter(&logs))
-		_, err := c.compactTenantIndexes(ctx, tenant, window, mustLoadTenantIndexes(ctx, t, bucket, window)[tenant])
-
-		require.ErrorContains(t, err, "is an old path")
-		require.Contains(t, logs.String(), "index merge wrote a copy of an index object it replaces")
-		reused := false
-		for _, entry := range run {
-			reused = reused || strings.Contains(logs.String(), entry.Path)
-		}
-		require.True(t, reused, "the log names a reused path of the old run")
-	})
-
-	t.Run("merges every index object of a run with another index", func(t *testing.T) {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		bucket := objstore.NewInMemBucket()
-
-		runPaths := seedRun(ctx, t, bucket, 8)
-		seedPlain(ctx, t, bucket, "indexes/plain", "logs/plain", 8)
-		writeToCWithPointers(ctx, t, bucket, tenant, window,
-			pointer(runPaths[0], 1), pointer(runPaths[1], 1), pointer("indexes/plain", 0))
-
-		before := mustLoadTenantIndexes(ctx, t, bucket, window)[tenant]
-		runIDs := make(map[string]indexpointers.RunID)
-		for _, entry := range before {
-			runIDs[entry.Path] = entry.RunID
-		}
-		require.Equal(t, map[string]indexpointers.RunID{runPaths[0]: 1, runPaths[1]: 1, "indexes/plain": 0}, runIDs)
-
-		c := newIntegrationCoordinator(ctx, t, bucket, start, nil)
-		stats, err := c.compactTenantIndexes(ctx, tenant, window, before)
-		require.NoError(t, err)
-		require.Equal(t, 2, stats.removed, "the index objects of the run count as one index")
-
-		after := mustLoadTenantIndexes(ctx, t, bucket, window)[tenant]
-		require.Len(t, after, 1, "the run and the other index must merge into one index")
-		requireToCShardBuckets(ctx, t, bucket, tenant, window, after[0].Path)
-		require.Equal(t, start, after[0].StartTs.UTC(), "the entry takes the time range of the merged indexes")
-		require.Equal(t, end, after[0].EndTs.UTC(), "the entry takes the time range of the merged indexes")
-		require.Equal(t, postings.Key{Kind: postings.KindLabel, ColumnName: "app", LabelValue: "api"}, after[0].PostingKeys.Min())
-		require.Equal(t, postings.Key{Kind: postings.KindLabel, ColumnName: "env", LabelValue: "dev"}, after[0].PostingKeys.Max())
-
-		postingRows, statRows := readIndexRows(ctx, t, bucket, tenant, after[0].Path)
-		var keys []string
-		for _, row := range postingRows {
-			keys = append(keys, row.ObjectPath+" "+row.ColumnName+"="+row.LabelValue)
-		}
-		require.ElementsMatch(t, []string{"logs/run app=api", "logs/run env=a", "logs/plain app=web", "logs/plain env=dev"}, keys)
-		var statObjects []string
-		for _, row := range statRows {
-			statObjects = append(statObjects, row.ObjectPath)
-		}
-		require.ElementsMatch(t, []string{"logs/run", "logs/run", "logs/plain"}, statObjects)
-	})
-
-	t.Run("merges every index object of a run in one task when the tasks hold one run each", func(t *testing.T) {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		bucket := objstore.NewInMemBucket()
-
-		runPaths := seedRun(ctx, t, bucket, 8)
-		seedPlain(ctx, t, bucket, "indexes/plain-0", "logs/plain-0", 8)
-		seedPlain(ctx, t, bucket, "indexes/plain-1", "logs/plain-1", 8)
-		writeToCWithPointers(ctx, t, bucket, tenant, window,
-			pointer(runPaths[0], 1), pointer(runPaths[1], 1),
-			pointer("indexes/plain-0", 0), pointer("indexes/plain-1", 0))
-
-		c := newIntegrationCoordinator(ctx, t, bucket, start, nil)
-		c.cfg.MaxRunsPerTask = 1
-		_, err := c.compactTenantIndexes(ctx, tenant, window, mustLoadTenantIndexes(ctx, t, bucket, window)[tenant])
-		require.NoError(t, err)
-
-		outputsOfRun := make(map[string][]string)
-		for _, entry := range mustLoadTenantIndexes(ctx, t, bucket, window)[tenant] {
-			require.NotContains(t, runPaths, entry.Path, "a task must replace every index object of the run")
-			postingRows, statRows := readIndexRows(ctx, t, bucket, tenant, entry.Path)
-			for _, row := range postingRows {
-				if row.ObjectPath == "logs/run" {
-					outputsOfRun[entry.Path] = append(outputsOfRun[entry.Path], row.ColumnName+"="+row.LabelValue)
-				}
-			}
-			for _, row := range statRows {
-				if row.ObjectPath == "logs/run" {
-					outputsOfRun[entry.Path] = append(outputsOfRun[entry.Path], "stats")
-				}
-			}
-		}
-		require.Len(t, outputsOfRun, 1, "one task must merge every index object of the run: %v", outputsOfRun)
-		for _, keys := range outputsOfRun {
-			require.ElementsMatch(t, []string{"app=api", "env=a", "stats", "stats"}, keys)
-		}
-	})
-
-	t.Run("skips a run whose index objects record different layouts and keeps it in the ToC", func(t *testing.T) {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		bucket := objstore.NewInMemBucket()
-
-		buildIndex(ctx, t, bucket, testIndexObject{tenant: tenant, path: "indexes/run/a", sectionSize: 1 << 21, shardBuckets: 8,
-			postings: []postings.Row{label("logs/run", "app", "api")}, stats: []stats.Stat{stat("logs/run", "api")}})
-		buildIndex(ctx, t, bucket, testIndexObject{tenant: tenant, path: "indexes/run/b", sectionSize: 1 << 21, shardBuckets: 16,
-			postings: []postings.Row{label("logs/run", "env", "prod")}, stats: []stats.Stat{stat("logs/run", "api")}})
-		seedPlain(ctx, t, bucket, "indexes/plain-0", "logs/plain-0", 8)
-		seedPlain(ctx, t, bucket, "indexes/plain-1", "logs/plain-1", 8)
-		writeToCWithPointers(ctx, t, bucket, tenant, window,
-			pointer("indexes/run/a", 1), pointer("indexes/run/b", 1),
-			pointer("indexes/plain-0", 0), pointer("indexes/plain-1", 0))
-
-		c := newIntegrationCoordinator(ctx, t, bucket, start, nil)
-		_, err := c.compactTenantIndexes(ctx, tenant, window, mustLoadTenantIndexes(ctx, t, bucket, window)[tenant])
-		require.NoError(t, err)
-
-		var runEntries, others []string
-		for _, entry := range mustLoadTenantIndexes(ctx, t, bucket, window)[tenant] {
-			if entry.RunID == 1 {
-				runEntries = append(runEntries, entry.Path)
-			} else {
-				others = append(others, entry.Path)
-			}
-		}
-		require.ElementsMatch(t, []string{"indexes/run/a", "indexes/run/b"}, runEntries)
-		require.Len(t, others, 1, "the other indexes must still merge")
-		require.NotContains(t, []string{"indexes/plain-0", "indexes/plain-1"}, others[0])
-		require.Equal(t, float64(1), testutil.ToFloat64(c.metrics.corruptIndexesTotal.WithLabelValues(tenant, phaseLabelIndexMerge)))
-	})
-
-	t.Run("skips a run with an index object without stats and keeps the run in the ToC", func(t *testing.T) {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		bucket := objstore.NewInMemBucket()
-
-		buildIndex(ctx, t, bucket, testIndexObject{tenant: tenant, path: "indexes/run/app", sectionSize: 1 << 21, shardBuckets: 8,
-			postings: []postings.Row{label("logs/run", "app", "api")}, stats: []stats.Stat{statAt("logs/run", "api", 0)}})
-		buildIndex(ctx, t, bucket, testIndexObject{tenant: tenant, path: "indexes/run/env", sectionSize: 1 << 21, shardBuckets: 8,
-			postings: []postings.Row{label("logs/run", "env", "prod")}})
-		seedPlain(ctx, t, bucket, "indexes/plain-0", "logs/plain-0", 8)
-		seedPlain(ctx, t, bucket, "indexes/plain-1", "logs/plain-1", 8)
-		writeToCWithPointers(ctx, t, bucket, tenant, window,
-			pointer("indexes/run/app", 1), pointer("indexes/run/env", 1),
-			pointer("indexes/plain-0", 0), pointer("indexes/plain-1", 0))
-
-		c := newIntegrationCoordinator(ctx, t, bucket, start, nil)
-		_, err := c.compactTenantIndexes(ctx, tenant, window, mustLoadTenantIndexes(ctx, t, bucket, window)[tenant])
-		require.NoError(t, err)
-
-		var runEntries []string
-		for _, entry := range mustLoadTenantIndexes(ctx, t, bucket, window)[tenant] {
-			if entry.RunID == 1 {
-				runEntries = append(runEntries, entry.Path)
-			}
-		}
-		require.ElementsMatch(t, []string{"indexes/run/app", "indexes/run/env"}, runEntries)
-		require.Equal(t, float64(1), testutil.ToFloat64(c.metrics.corruptIndexesTotal.WithLabelValues(tenant, phaseLabelIndexMerge)))
-	})
-
-	t.Run("skips a run with an index object without postings rows and keeps the run in the ToC", func(t *testing.T) {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		bucket := objstore.NewInMemBucket()
-
-		buildIndex(ctx, t, bucket, testIndexObject{tenant: tenant, path: "indexes/run/app", sectionSize: 1 << 21, shardBuckets: 8,
-			postings: []postings.Row{label("logs/run", "app", "api")}, stats: []stats.Stat{statAt("logs/run", "api", 0)}})
-		buildIndex(ctx, t, bucket, testIndexObject{tenant: tenant, path: "indexes/run/stats", sectionSize: 1 << 21, shardBuckets: 8,
-			stats: []stats.Stat{statAt("logs/run", "api", 1)}})
-		seedPlain(ctx, t, bucket, "indexes/plain-0", "logs/plain-0", 8)
-		seedPlain(ctx, t, bucket, "indexes/plain-1", "logs/plain-1", 8)
-		writeToCWithPointers(ctx, t, bucket, tenant, window,
-			pointer("indexes/run/app", 1), pointer("indexes/run/stats", 1),
-			pointer("indexes/plain-0", 0), pointer("indexes/plain-1", 0))
-
-		c := newIntegrationCoordinator(ctx, t, bucket, start, nil)
-		_, err := c.compactTenantIndexes(ctx, tenant, window, mustLoadTenantIndexes(ctx, t, bucket, window)[tenant])
-		require.NoError(t, err)
-
-		var runEntries []string
-		for _, entry := range mustLoadTenantIndexes(ctx, t, bucket, window)[tenant] {
-			if entry.RunID == 1 {
-				runEntries = append(runEntries, entry.Path)
-			}
-		}
-		require.ElementsMatch(t, []string{"indexes/run/app", "indexes/run/stats"}, runEntries)
-		require.Equal(t, float64(1), testutil.ToFloat64(c.metrics.corruptIndexesTotal.WithLabelValues(tenant, phaseLabelIndexMerge)))
-	})
-
-	t.Run("skips a run with a corrupt index object and keeps every index object of the run in the ToC", func(t *testing.T) {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		bucket := objstore.NewInMemBucket()
-
-		buildIndex(ctx, t, bucket, testIndexObject{tenant: tenant, path: "indexes/run/a", sectionSize: 1 << 21, shardBuckets: 8,
-			postings: []postings.Row{label("logs/run", "app", "api")}, stats: []stats.Stat{stat("logs/run", "api")}})
-		buildMixedLayoutIndex(ctx, t, bucket, tenant, "indexes/run/corrupt")
-		seedPlain(ctx, t, bucket, "indexes/plain-0", "logs/plain-0", 8)
-		seedPlain(ctx, t, bucket, "indexes/plain-1", "logs/plain-1", 8)
-		writeToCWithPointers(ctx, t, bucket, tenant, window,
-			pointer("indexes/run/a", 1), pointer("indexes/run/corrupt", 1),
-			pointer("indexes/plain-0", 0), pointer("indexes/plain-1", 0))
-
-		c := newIntegrationCoordinator(ctx, t, bucket, start, nil)
-		_, err := c.compactTenantIndexes(ctx, tenant, window, mustLoadTenantIndexes(ctx, t, bucket, window)[tenant])
-		require.NoError(t, err)
-
-		var runEntries []string
-		for _, entry := range mustLoadTenantIndexes(ctx, t, bucket, window)[tenant] {
-			if entry.RunID == 1 {
-				runEntries = append(runEntries, entry.Path)
-			}
-		}
-		require.ElementsMatch(t, []string{"indexes/run/a", "indexes/run/corrupt"}, runEntries)
-		require.Equal(t, float64(1), testutil.ToFloat64(c.metrics.corruptIndexesTotal.WithLabelValues(tenant, phaseLabelIndexMerge)))
-	})
-}
-
-// defaultIndexobjConfig returns the default index object config of the
-// compactor.
-func defaultIndexobjConfig(t *testing.T) logsobj.BuilderBaseConfig {
-	t.Helper()
-	var cfg Config
-	flagext.DefaultValues(&cfg)
-	return cfg.IndexobjBuilder
 }

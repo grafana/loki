@@ -14,6 +14,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync/atomic"
 
 	"github.com/parquet-go/parquet-go/compress"
 	"github.com/parquet-go/parquet-go/encoding"
@@ -73,8 +74,6 @@ type GenericWriter[T any] struct {
 	// the NewGenericWriter function based on the type T and the underlying
 	// schema of the parquet file.
 	write writeFunc[T]
-	// This field is used to leverage the optimized writeRowsFunc algorithms.
-	columns []ColumnBuffer
 }
 
 // NewGenericWriter is like NewWriter but returns a GenericWriter[T] suited to
@@ -127,7 +126,7 @@ func NewGenericWriter[T any](output io.Writer, options ...WriterOption) *Generic
 	var writeFn writeFunc[T]
 	switch {
 	case genWriteErr != nil:
-		writeFn = func(*GenericWriter[T], []T) (int, error) { return 0, genWriteErr }
+		writeFn = func(*ConcurrentRowGroupWriter, []T) (int, error) { return 0, genWriteErr }
 	case schemaFromType == config.Schema || (schemaFromType != nil && EqualNodes(config.Schema, schemaFromType)):
 		// The schema matches the type T, we can use the optimized
 		// writeRowsFunc algorithms mapping Go values directly to
@@ -169,8 +168,7 @@ func validateColumns(t reflect.Type) (string, bool) {
 
 	columns := make(map[string]struct{}, t.NumField())
 
-	for i := range t.NumField() {
-		f := t.Field(i)
+	for f := range t.Fields() {
 		if !f.IsExported() {
 			continue
 		}
@@ -196,21 +194,24 @@ func validateColumns(t reflect.Type) (string, bool) {
 	return "", true
 }
 
-type writeFunc[T any] func(*GenericWriter[T], []T) (int, error)
+type writeFunc[T any] func(*ConcurrentRowGroupWriter, []T) (int, error)
 
 func makeWriteFunc[T any](t reflect.Type, writeRows writeRowsFunc) writeFunc[T] {
-	return func(w *GenericWriter[T], rows []T) (n int, err error) {
-		if w.columns == nil {
-			w.columns = make([]ColumnBuffer, len(w.base.writer.currentRowGroup.columns))
-			for i, c := range w.base.writer.currentRowGroup.columns {
+	return func(rg *ConcurrentRowGroupWriter, rows []T) (n int, err error) {
+		if rg.columnBuffers == nil {
+			rg.columnBuffers = make([]ColumnBuffer, len(rg.columns))
+			for i, c := range rg.columns {
 				// These fields are usually lazily initialized when writing rows,
-				// we need them to exist now tho.
-				c.columnBuffer = c.newColumnBuffer()
-				// Record the original buffer so the dictionary-encoded buffer is
-				// restored when the row group is flushed after a fallback to PLAIN
-				// switched the column to a different buffer.
-				c.originalColumnBuffer = c.columnBuffer
-				w.columns[i] = c.columnBuffer
+				// we need them to exist now tho. Keep any that WriteRows already
+				// created, or the rows it buffered would be dropped.
+				if c.columnBuffer == nil {
+					c.columnBuffer = c.newColumnBuffer()
+					// Record the original buffer so the dictionary-encoded buffer is
+					// restored when the row group is flushed after a fallback to PLAIN
+					// switched the column to a different buffer.
+					c.originalColumnBuffer = c.columnBuffer
+				}
+				rg.columnBuffers[i] = c.columnBuffer
 			}
 		} else {
 			// The column buffers may have been replaced since the previous call:
@@ -218,11 +219,11 @@ func makeWriteFunc[T any](t reflect.Type, writeRows writeRowsFunc) writeFunc[T] 
 			// swapped for a PLAIN-encoded one (fallbackDictionaryToPlain), and
 			// flushing a row group restores the original buffer. Re-resolve the
 			// cached references so rows are not written into abandoned buffers.
-			for i, c := range w.base.writer.currentRowGroup.columns {
-				w.columns[i] = c.columnBuffer
+			for i, c := range rg.columns {
+				rg.columnBuffers[i] = c.columnBuffer
 			}
 		}
-		writeRows(w.columns, columnLevels{}, makeArrayFromSlice(rows))
+		writeRows(rg.columnBuffers, columnLevels{}, makeArrayFromSlice(rows))
 		return len(rows), nil
 	}
 }
@@ -253,7 +254,7 @@ func (w *GenericWriter[T]) Write(rows []T) (written int, err error) {
 	currentRowGroup := w.base.writer.currentRowGroup
 	for len(rows) > 0 {
 		n, err = currentRowGroup.writeRows(len(rows), func(i, j int) (int, error) {
-			n, err := w.write(w, rows[i:j:j])
+			n, err := w.write(currentRowGroup, rows[i:j:j])
 			if err != nil {
 				return n, err
 			}
@@ -343,6 +344,11 @@ type ConcurrentRowGroupWriter struct {
 	columnChunk []format.ColumnChunk
 	columnIndex []format.ColumnIndex
 	offsetIndex []format.OffsetIndex
+
+	// Holds the column buffers that the typed write path writes into. It belongs
+	// to the row group rather than the writer so that two goroutines writing two
+	// row groups never share it.
+	columnBuffers []ColumnBuffer
 }
 
 // BeginRowGroup returns a new ConcurrentRowGroupWriter that can be written to in parallel with
@@ -372,6 +378,51 @@ type ConcurrentRowGroupWriter struct {
 //	return writer.Close()
 func (w *GenericWriter[T]) BeginRowGroup() *ConcurrentRowGroupWriter {
 	return newConcurrentRowGroupWriter(w.base.writer, w.base.config)
+}
+
+// GenericConcurrentRowGroupWriter is a ConcurrentRowGroupWriter that also
+// accepts rows of type T, mapping their fields directly to parquet columns the
+// way GenericWriter[T].Write does. The embedded ConcurrentRowGroupWriter
+// supplies the rest of the row group API, including Commit.
+type GenericConcurrentRowGroupWriter[T any] struct {
+	*ConcurrentRowGroupWriter
+	base *GenericWriter[T]
+}
+
+// BeginGenericRowGroup returns a new GenericConcurrentRowGroupWriter that can
+// be written to in parallel with other row groups. It behaves like
+// BeginRowGroup, except that the row group it returns also accepts rows of
+// type T.
+func (w *GenericWriter[T]) BeginGenericRowGroup() *GenericConcurrentRowGroupWriter[T] {
+	return &GenericConcurrentRowGroupWriter[T]{
+		ConcurrentRowGroupWriter: w.BeginRowGroup(),
+		base:                     w,
+	}
+}
+
+// Write writes rows of type T to the row group, returning the number of rows
+// written.
+//
+// The row group belongs to the caller, so unlike GenericWriter.Write this does
+// not flush the writer and open a new row group when the row limit is reached;
+// it returns ErrTooManyRowGroups, as ConcurrentRowGroupWriter.WriteRows does.
+func (rg *GenericConcurrentRowGroupWriter[T]) Write(rows []T) (int, error) {
+	return rg.writeRows(len(rows), func(i, j int) (int, error) {
+		n, err := rg.base.write(rg.ConcurrentRowGroupWriter, rows[i:j:j])
+		if err != nil {
+			return n, err
+		}
+
+		for _, c := range rg.columns {
+			if c.columnBuffer != nil && c.columnBuffer.Size() >= int64(c.bufferSize) {
+				if err := c.Flush(); err != nil {
+					return n, err
+				}
+			}
+		}
+
+		return n, nil
+	})
 }
 
 var (
@@ -470,6 +521,17 @@ func (w *Writer) configure(schema *Schema) {
 // Close must be called after all values were produced to the writer in order to
 // flush all buffers and write the parquet footer.
 func (w *Writer) Close() error {
+	// ColumnWriter.Close encrypts buffered data pages before writeRowGroup
+	// records this row group's ordinal. Assign it first for columns without
+	// sealed pages; otherwise preserve their AAD until writeRowGroup remaps it.
+	if w.writer != nil && w.writer.encryption != nil {
+		ordinal := int16(len(w.writer.rowGroups))
+		for _, c := range w.writer.currentRowGroup.columns {
+			if c.numPages == 0 {
+				c.rowGroupOrdinal = ordinal
+			}
+		}
+	}
 	for _, c := range w.ColumnWriters() {
 		if err := c.Close(); err != nil {
 			return err
@@ -589,11 +651,24 @@ func (w *Writer) WriteRowGroup(rowGroup RowGroup) (int64, error) {
 	w.writer.currentRowGroup.configureBloomFilters(rowGroup.ColumnChunks(), rowGroup.NumRows())
 	rows := rowGroup.Rows()
 	defer rows.Close()
-	n, err := CopyRows(w.writer, rows)
+	sortingColumns := rowGroup.SortingColumns()
+	n, err := CopyRows(rowGroupWriter{w.writer, rowGroupSchema, sortingColumns}, rows)
 	if err != nil {
 		return n, err
 	}
-	return w.writer.writeRowGroup(w.writer.currentRowGroup, rowGroup.Schema(), rowGroup.SortingColumns())
+	return w.writer.writeRowGroup(w.writer.currentRowGroup, rowGroupSchema, sortingColumns)
+}
+
+// rowGroupWriter carries source sorting metadata through row-count-triggered
+// flushes without changing the writer's configured sorting columns.
+type rowGroupWriter struct {
+	*writer
+	schema         *Schema
+	sortingColumns []SortingColumn
+}
+
+func (w rowGroupWriter) WriteRows(rows []Row) (int, error) {
+	return w.writer.writeRows(rows, w.schema, w.sortingColumns)
 }
 
 // ReadRowsFrom reads rows from the reader passed as arguments and writes them
@@ -741,6 +816,11 @@ func newConcurrentRowGroupWriter(w *writer, config *WriterConfig) *ConcurrentRow
 		maxRows: config.MaxRowsPerRowGroup,
 	}
 
+	var ordinal int16
+	if w.encryption != nil && w.currentRowGroup != nil {
+		ordinal = int16(w.nextRowGroupOrdinal.Add(1) - 1)
+	}
+
 	dataPageType := format.DataPage
 	if config.DataPageVersion == 2 {
 		dataPageType = format.DataPageV2
@@ -803,6 +883,14 @@ func newConcurrentRowGroupWriter(w *writer, config *WriterConfig) *ConcurrentRow
 			encodings:                 make([]format.Encoding, 0, 3),
 			isCompressed:              isCompressed(compression),
 			dictionaryMaxBytes:        config.DictionaryMaxBytes,
+		}
+
+		if enc := w.encryption; enc != nil {
+			c.encKey = enc.columnKeyFor(columnPathString(c.columnPath))
+			c.columnOrdinal = int16(columnIndex)
+			c.rowGroupOrdinal = ordinal
+			c.fileUnique = enc.fileUnique
+			c.aadPrefix = enc.cfg.AadPrefix
 		}
 
 		if lt := leaf.node.Type().LogicalType(); logicalTypeIs[*format.GeometryType](lt) || logicalTypeIs[*format.GeographyType](lt) {
@@ -1081,7 +1169,8 @@ type writer struct {
 	fileMetaData format.FileMetaData
 	footer       [8]byte
 
-	encryption *fileEncryptionState // nil when encryption is disabled
+	encryption          *fileEncryptionState // nil when encryption is disabled
+	nextRowGroupOrdinal atomic.Uint32
 }
 
 type deferredBloomFilter struct {
@@ -1089,6 +1178,11 @@ type deferredBloomFilter struct {
 	column   int
 	buf      io.ReadWriteSeeker
 	reset    func()
+	// columnMeta is a detached copy of the plaintext column metadata for
+	// plaintext-footer files. The footer copy is cleared when the row group
+	// is committed, before the bloom filter offset is known.
+	// writeDeferredBloomFilters encrypts this copy again with that offset.
+	columnMeta *format.ColumnMetaData
 }
 
 func newWriter(output io.Writer, config *WriterConfig) *writer {
@@ -1151,6 +1245,22 @@ func newWriter(output io.Writer, config *WriterConfig) *writer {
 		w.schemaElements = append(w.schemaElements, elem)
 	})
 
+	if config.Encryption != nil {
+		enc, err := newFileEncryptionState(config.Encryption)
+		if err != nil {
+			// newWriter has no error return; panic here mirrors any other init failure in this function.
+			panic("parquet: " + err.Error())
+		}
+		w.encryption = enc
+		if config.Encryption.EncryptedFooter {
+			copy(w.footer[4:], "PARE")
+		} else {
+			copy(w.footer[4:], "PAR1")
+		}
+	} else {
+		copy(w.footer[4:], "PAR1")
+	}
+
 	w.currentRowGroup = newConcurrentRowGroupWriter(w, config)
 
 	if len(config.Sorting.SortingColumns) > 0 {
@@ -1170,35 +1280,11 @@ func newWriter(output io.Writer, config *WriterConfig) *writer {
 		w.columnOrders[i] = *c.columnType.ColumnOrder()
 	}
 
-	if config.Encryption != nil {
-		enc, err := newFileEncryptionState(config.Encryption)
-		if err != nil {
-			// newWriter has no error return; panic here mirrors any other init failure in this function.
-			panic("parquet: " + err.Error())
-		}
-		w.encryption = enc
-		// Configure each column with its encryption key and state.
-		// Row group ordinal starts at 0; it is updated after each row group is committed.
-		for i, c := range w.currentRowGroup.columns {
-			path := columnPathString(c.columnPath)
-			c.encKey = enc.columnKeyFor(path)
-			c.columnOrdinal = int16(i)
-			c.rowGroupOrdinal = 0
-			c.fileUnique = enc.fileUnique
-			c.aadPrefix = enc.cfg.AadPrefix
-		}
-		if config.Encryption.EncryptedFooter {
-			copy(w.footer[4:], "PARE")
-		} else {
-			copy(w.footer[4:], "PAR1")
-		}
-	} else {
-		copy(w.footer[4:], "PAR1")
-	}
 	return w
 }
 
 func (w *writer) reset(writer io.Writer) {
+	w.nextRowGroupOrdinal.Store(0)
 	for _, bf := range w.deferredBloomFilters {
 		bf.reset()
 	}
@@ -1274,23 +1360,86 @@ func (w *writer) writeFileHeader() error {
 func (w *writer) writeDeferredBloomFilters() error {
 	defer func() {
 		// Reset here to ensure a re-used closed writer doesn't double return buffers.
-		for _, bf := range w.deferredBloomFilters {
-			bf.reset()
+		for i := range w.deferredBloomFilters {
+			w.deferredBloomFilters[i].reset()
+			w.deferredBloomFilters[i].columnMeta = nil
 		}
 		w.deferredBloomFilters = w.deferredBloomFilters[:0]
 		w.deferredBloomFilterSize = 0
 	}()
-	for _, bf := range w.deferredBloomFilters {
+	for i := range w.deferredBloomFilters {
+		bf := &w.deferredBloomFilters[i]
 		c := &w.rowGroups[bf.rowGroup].Columns[bf.column]
 		bloomFilterOffset := w.writer.offset
-		c.MetaData.BloomFilterOffset = bloomFilterOffset
 		if _, err := w.writer.ReadFrom(bf.buf); err != nil {
 			return err
 		}
 		bloomFilterLength := w.writer.offset - bloomFilterOffset
+		if w.encryption != nil && !w.encryption.cfg.EncryptedFooter {
+			// The row group stored an encrypted column metadata blob before this
+			// offset existed, and cleared the plaintext copy. Encrypt the retained
+			// metadata again so the offset is inside EncryptedColumnMetadata, and
+			// leave the plaintext ColumnMetaData empty.
+			if bf.columnMeta == nil {
+				return fmt.Errorf("parquet: deferred bloom filter missing column metadata: row group %d column %d", bf.rowGroup, bf.column)
+			}
+			bf.columnMeta.BloomFilterOffset = bloomFilterOffset
+			bf.columnMeta.BloomFilterLength = int32(bloomFilterLength)
+			encMeta, err := w.encryptColumnMetadata(bf.columnMeta, columnMetadataKey(w.encryption, c), int16(bf.rowGroup), int16(bf.column))
+			if err != nil {
+				return err
+			}
+			c.EncryptedColumnMetadata = encMeta
+			c.MetaData = format.ColumnMetaData{}
+			continue
+		}
+		c.MetaData.BloomFilterOffset = bloomFilterOffset
 		c.MetaData.BloomFilterLength = int32(bloomFilterLength)
 	}
 	return nil
+}
+
+// encryptColumnMetadata seals meta with the column-metadata module AAD for the
+// given row group and column ordinals.
+func (w *writer) encryptColumnMetadata(meta *format.ColumnMetaData, key []byte, rowGroup, column int16) ([]byte, error) {
+	var metaBuf bytes.Buffer
+	protocol := new(thrift.CompactProtocol)
+	encoder := thrift.NewEncoder(protocol.NewWriter(&metaBuf))
+	if err := encoder.Encode(meta); err != nil {
+		return nil, fmt.Errorf("encoding column metadata for encryption: %w", err)
+	}
+	aad := makeAAD(w.encryption.cfg.AadPrefix, w.encryption.fileUnique, columnMetaDataModule, rowGroup, column)
+	encMeta, err := encryptModule(key, aad, metaBuf.Bytes())
+	if err != nil {
+		return nil, fmt.Errorf("encrypting column metadata: %w", err)
+	}
+	return encMeta, nil
+}
+
+// columnMetadataKey returns the key that seals a plaintext-footer column chunk.
+// A column key takes precedence; every other column uses the footer key.
+func columnMetadataKey(enc *fileEncryptionState, chunk *format.ColumnChunk) []byte {
+	if crypto, ok := chunk.CryptoMetadata.Value.(*format.EncryptionWithColumnKey); ok {
+		return enc.columnKeyFor(columnPathString(crypto.PathInSchema))
+	}
+	return enc.cfg.FooterKey
+}
+
+// cloneColumnMetaData copies metadata that must outlive the column writer.
+// The writer reuses the slice backing arrays on the next row group.
+func cloneColumnMetaData(m format.ColumnMetaData) format.ColumnMetaData {
+	m.Encoding = slices.Clone(m.Encoding)
+	m.PathInSchema = slices.Clone(m.PathInSchema)
+	m.KeyValueMetadata = slices.Clone(m.KeyValueMetadata)
+	m.Statistics.Max = slices.Clone(m.Statistics.Max)
+	m.Statistics.Min = slices.Clone(m.Statistics.Min)
+	m.Statistics.MaxValue = slices.Clone(m.Statistics.MaxValue)
+	m.Statistics.MinValue = slices.Clone(m.Statistics.MinValue)
+	m.EncodingStats = slices.Clone(m.EncodingStats)
+	m.SizeStatistics.RepetitionLevelHistogram = slices.Clone(m.SizeStatistics.RepetitionLevelHistogram)
+	m.SizeStatistics.DefinitionLevelHistogram = slices.Clone(m.SizeStatistics.DefinitionLevelHistogram)
+	m.GeospatialStatistics.GeoSpatialTypes = slices.Clone(m.GeospatialStatistics.GeoSpatialTypes)
+	return m
 }
 
 func (w *writer) writeFileFooter() error {
@@ -1332,6 +1481,9 @@ func (w *writer) writeFileFooter() error {
 	for i, columnIndexes := range w.columnIndexes {
 		rowGroup := &w.rowGroups[i]
 		for j := range columnIndexes {
+			if len(columnIndexes[j].NullPages) == 0 {
+				continue
+			}
 			column := &rowGroup.Columns[j]
 			column.ColumnIndexOffset = w.writer.offset
 			if key := pageIndexKey(column); key != nil {
@@ -1515,14 +1667,13 @@ func (w *writer) writeRowGroup(rg *ConcurrentRowGroupWriter, rowGroupSchema *Sch
 		}
 	}()
 
-	// Ensure all columns use the correct row group ordinal before flushing final pages.
-	if w.encryption != nil {
-		for _, c := range rg.columns {
+	for _, c := range rg.columns {
+		// With no pages buffered yet, encryption can use the final ordinal
+		// directly. Otherwise all buffered pages must keep the same AAD until
+		// they are written below.
+		if c.encKey != nil && c.numPages == 0 {
 			c.rowGroupOrdinal = int16(rowGroupIndex)
 		}
-	}
-
-	for _, c := range rg.columns {
 		if err := c.Flush(); err != nil {
 			return 0, err
 		}
@@ -1544,12 +1695,14 @@ func (w *writer) writeRowGroup(rg *ConcurrentRowGroupWriter, rowGroupSchema *Sch
 
 	for i, c := range rg.columns {
 		if c.copied != nil {
-			// Column copied verbatim: use the source's column index and size
-			// statistics, and stream the dictionary and data page bytes straight
-			// from the source file into the output (no intermediate buffer).
+			// Column copied verbatim: use the source's column index, size
+			// statistics, and geospatial statistics, and stream the dictionary
+			// and data page bytes straight from the source file into the output
+			// (no intermediate buffer).
 			cc := c.copied
 			rg.columnIndex[i] = cc.columnIndex
 			c.columnChunk.MetaData.SizeStatistics = cc.sizeStats
+			c.columnChunk.MetaData.GeospatialStatistics = cc.geospatial
 
 			if cc.dictLength > 0 {
 				c.columnChunk.MetaData.DictionaryPageOffset = w.writer.offset
@@ -1572,14 +1725,22 @@ func (w *writer) writeRowGroup(rg *ConcurrentRowGroupWriter, rowGroupSchema *Sch
 		}
 
 		rg.columnIndex[i] = c.columnIndex.ColumnIndex()
-		rg.columnIndex[i].RepetitionLevelHistogram = append(rg.columnIndex[i].RepetitionLevelHistogram[:0], c.pageRepetitionLevelHistograms...)
-		rg.columnIndex[i].DefinitionLevelHistogram = append(rg.columnIndex[i].DefinitionLevelHistogram[:0], c.pageDefinitionLevelHistograms...)
+		if len(rg.columnIndex[i].NullPages) > 0 {
+			rg.columnIndex[i].RepetitionLevelHistogram = append(rg.columnIndex[i].RepetitionLevelHistogram[:0], c.pageRepetitionLevelHistograms...)
+			rg.columnIndex[i].DefinitionLevelHistogram = append(rg.columnIndex[i].DefinitionLevelHistogram[:0], c.pageDefinitionLevelHistograms...)
+		}
 
 		c.columnChunk.MetaData.SizeStatistics = format.SizeStatistics{
 			UnencodedByteArrayDataBytes: c.totalUnencodedByteArrayBytes,
 			RepetitionLevelHistogram:    slices.Clone(c.repetitionLevelHistogram),
 			DefinitionLevelHistogram:    slices.Clone(c.definitionLevelHistogram),
 		}
+
+		// Buffered pages keep the ordinal they were encrypted with until commit
+		// fixes their position in the file. Dictionary and bloom filter pages
+		// are written only at commit and can use the final ordinal directly.
+		bufferedOrdinal := c.rowGroupOrdinal
+		c.rowGroupOrdinal = int16(rowGroupIndex)
 
 		if c.dictionary != nil {
 			c.columnChunk.MetaData.DictionaryPageOffset = w.writer.offset
@@ -1595,17 +1756,20 @@ func (w *writer) writeRowGroup(rg *ConcurrentRowGroupWriter, rowGroupSchema *Sch
 
 		dataPageOffset := w.writer.offset
 		c.columnChunk.MetaData.DataPageOffset = dataPageOffset
-		for j := range c.offsetIndex.PageLocations {
-			c.offsetIndex.PageLocations[j].Offset += dataPageOffset
-		}
-
 		if offset, err := c.pageBuffer.Seek(0, io.SeekStart); err != nil {
 			return 0, err
 		} else if offset != 0 {
 			return 0, fmt.Errorf("resetting parquet page buffer to the start expected offset zero but got %d", offset)
 		}
-		if _, err := io.Copy(&w.writer, c.pageBuffer); err != nil {
+		if c.encKey != nil && bufferedOrdinal != c.rowGroupOrdinal {
+			if err := c.writeEncryptedPages(&w.writer, bufferedOrdinal); err != nil {
+				return 0, fmt.Errorf("writing encrypted pages of row group column %d: %w", i, err)
+			}
+		} else if _, err := io.Copy(&w.writer, c.pageBuffer); err != nil {
 			return 0, fmt.Errorf("writing buffered pages of row group column %d: %w", i, err)
+		}
+		for j := range c.offsetIndex.PageLocations {
+			c.offsetIndex.PageLocations[j].Offset += dataPageOffset
 		}
 	}
 
@@ -1714,25 +1878,28 @@ func (w *writer) writeRowGroup(rg *ConcurrentRowGroupWriter, rowGroupSchema *Sch
 			}
 
 			// In plaintext-footer mode, encrypt the column metadata and store it
-			// inline in EncryptedColumnMetadata, removing the plaintext MetaData so
-			// that sensitive statistics/offsets are not exposed in the footer.
+			// inline in EncryptedColumnMetadata. The plaintext copy is cleared
+			// below so statistics and offsets are not written to the footer.
+			// Deferred bloom offsets are not known yet; writeDeferredBloomFilters
+			// encrypts those columns again once the offsets are known.
 			if !w.encryption.cfg.EncryptedFooter {
-				enc := w.encryption
-				var metaBuf bytes.Buffer
-				metaProto := new(thrift.CompactProtocol)
-				metaEnc := thrift.NewEncoder(metaProto.NewWriter(&metaBuf))
-				if err := metaEnc.Encode(&c.columnChunk.MetaData); err != nil {
-					return 0, fmt.Errorf("encoding column metadata for encryption: %w", err)
-				}
-				key := enc.columnKeyFor(path)
-				aad := makeAAD(enc.cfg.AadPrefix, enc.fileUnique, columnMetaDataModule, int16(rowGroupIndex), int16(i))
-				encMeta, err := encryptModule(key, aad, metaBuf.Bytes())
+				encMeta, err := w.encryptColumnMetadata(&c.columnChunk.MetaData, w.encryption.columnKeyFor(path), int16(rowGroupIndex), int16(i))
 				if err != nil {
-					return 0, fmt.Errorf("encrypting column metadata: %w", err)
+					return 0, err
 				}
 				c.columnChunk.EncryptedColumnMetadata = encMeta
-				c.columnChunk.MetaData = format.ColumnMetaData{}
 			}
+		}
+	}
+
+	if w.encryption != nil && !w.encryption.cfg.EncryptedFooter {
+		for i := range w.deferredBloomFilters {
+			bf := &w.deferredBloomFilters[i]
+			if bf.rowGroup != rowGroupIndex {
+				continue
+			}
+			meta := cloneColumnMetaData(rg.columnChunk[bf.column].MetaData)
+			bf.columnMeta = &meta
 		}
 	}
 
@@ -1742,7 +1909,9 @@ func (w *writer) writeRowGroup(rg *ConcurrentRowGroupWriter, rowGroupSchema *Sch
 		reuseRowGroup = &w.rowGroups[rowGroupIndex] // Pointer to the last element
 	}
 
-	sortingColumns := w.sortingColumns
+	// Copy the writer's sorting columns: the stored row group is cleared in
+	// place by Reset, which must not zero w.sortingColumns.
+	sortingColumns := slices.Clone(w.sortingColumns)
 	if len(sortingColumns) == 0 && len(rowGroupSortingColumns) > 0 {
 		scLen := len(rowGroupSortingColumns)
 		if reuseRowGroup == nil {
@@ -1750,15 +1919,15 @@ func (w *writer) writeRowGroup(rg *ConcurrentRowGroupWriter, rowGroupSchema *Sch
 		} else {
 			sortingColumns = reuseRowGroup.SortingColumns
 		}
-		forEachLeafColumnOf(rowGroupSchema, func(leaf leafColumn) {
-			if sortingIndex := searchSortingColumn(rowGroupSortingColumns, leaf.path); sortingIndex < len(sortingColumns) {
-				sortingColumns[sortingIndex] = format.SortingColumn{
-					ColumnIdx:  int32(leaf.columnIndex),
-					Descending: rowGroupSortingColumns[sortingIndex].Descending(),
-					NullsFirst: rowGroupSortingColumns[sortingIndex].NullsFirst(),
-				}
+		for _, sortingColumn := range rowGroupSortingColumns {
+			if leaf, ok := rowGroupSchema.Lookup(sortingColumn.Path()...); ok {
+				sortingColumns = append(sortingColumns, format.SortingColumn{
+					ColumnIdx:  int32(leaf.ColumnIndex),
+					Descending: sortingColumn.Descending(),
+					NullsFirst: sortingColumn.NullsFirst(),
+				})
 			}
-		})
+		}
 	}
 
 	var reuseColumnIndex *[]format.ColumnIndex = nil
@@ -1801,6 +1970,16 @@ func (w *writer) writeRowGroup(rg *ConcurrentRowGroupWriter, rowGroupSchema *Sch
 	}
 	for i := range columns {
 		c := &columns[i]
+		if w.encryption != nil && !w.encryption.cfg.EncryptedFooter {
+			// Clear only the stored copy; the column writer reuses its metadata.
+			c.MetaData = format.ColumnMetaData{}
+			continue
+		}
+		// Encoding and PathInSchema alias the column writer's encodings and
+		// columnPath; copy them so Reset clearing the stored row group does
+		// not corrupt the metadata of files written after it.
+		c.MetaData.Encoding = slices.Clone(rg.columnChunk[i].MetaData.Encoding)
+		c.MetaData.PathInSchema = slices.Clone(rg.columnChunk[i].MetaData.PathInSchema)
 		c.MetaData.EncodingStats = slices.Clone(rg.columnChunk[i].MetaData.EncodingStats)
 	}
 
@@ -1832,7 +2011,11 @@ func (w *writer) writeRowGroup(rg *ConcurrentRowGroupWriter, rowGroupSchema *Sch
 	return numRows, nil
 }
 
-func (w *writer) WriteRows(rows []Row) (written int, err error) {
+func (w *writer) WriteRows(rows []Row) (int, error) {
+	return w.writeRows(rows, nil, nil)
+}
+
+func (w *writer) writeRows(rows []Row, schema *Schema, sortingColumns []SortingColumn) (written int, err error) {
 	var n int
 	for len(rows) > 0 {
 		n, err = w.currentRowGroup.WriteRows(rows)
@@ -1841,7 +2024,7 @@ func (w *writer) WriteRows(rows []Row) (written int, err error) {
 		if err != ErrTooManyRowGroups {
 			break
 		}
-		if err = w.flush(); err != nil {
+		if _, err = w.writeRowGroup(w.currentRowGroup, schema, sortingColumns); err != nil {
 			break
 		}
 	}
@@ -2001,6 +2184,9 @@ type ColumnWriter struct {
 	hasSwitchedToPlain bool  // Tracks if dictionary encoding was switched to PLAIN
 	dictionaryMaxBytes int64 // Per-column dictionary size limit
 
+	// Number of pages that were written when the column fell back to PLAIN.
+	pagesBeforeFallback int
+
 	// Set when this column is being copied verbatim from a source file for the
 	// current row group (see writer_copy.go). nil for the regular re-encode path.
 	copied *copiedChunk
@@ -2033,6 +2219,9 @@ func (c *ColumnWriter) reset() {
 	if c.columnBuffer != nil {
 		c.columnBuffer.Reset()
 	}
+	if c.plainColumnBuffer != nil {
+		c.plainColumnBuffer.Reset()
+	}
 	if c.columnIndex != nil {
 		c.columnIndex.Reset()
 	}
@@ -2044,6 +2233,10 @@ func (c *ColumnWriter) reset() {
 		c.pageBuffer = nil
 	}
 	c.numPages = 0
+	// Cleared with the page counter. writeRowGroup installs the next ordinal
+	// after reset; Writer.Reset leaves it at 0 so the next file does not seal
+	// pages with the previous file's row group count.
+	c.rowGroupOrdinal = 0
 	c.copied = nil
 	// Bloom filters may change in size between row groups, but we retain the
 	// buffer to avoid reallocating large memory blocks.
@@ -2126,14 +2319,23 @@ func (c *ColumnWriter) flushFilterPages() (err error) {
 		return nil
 	}
 
-	// If there is a dictionary, it contains all the values that we need to
-	// write to the filter.
+	// If there is a dictionary, it contains the values of the dictionary
+	// encoded pages. Pages written after a fallback to PLAIN hold the rest.
 	if dict := c.dictionary; dict != nil {
-		// Need to always attempt to resize the filter, as the writer might
-		// be reused after resetting which would have reset the length of
-		// the filter to 0.
-		c.resizeBloomFilter(int64(dict.Len()))
-		return c.writePageToFilter(dict.Page())
+		if !c.hasPlainPages() {
+			// Need to always attempt to resize the filter, as the writer might
+			// be reused after resetting which would have reset the length of
+			// the filter to 0.
+			c.resizeBloomFilter(int64(dict.Len()))
+			return c.writePageToFilter(dict.Page())
+		}
+		// The dictionary is hashed last because resizeBloomFilter below
+		// clears the filter.
+		defer func() {
+			if err == nil {
+				err = c.writePageToFilter(dict.Page())
+			}
+		}()
 	}
 
 	// When the filter was already allocated, pages have been written to it as
@@ -2195,7 +2397,8 @@ func (c *ColumnWriter) flushFilterPages() (err error) {
 	// For encrypted columns the page buffer contains AES-GCM envelopes, not
 	// plain thrift.  Decrypt each page before decoding it.
 	if c.encKey != nil {
-		for pageOrd := range int16(c.numPages) {
+		for i := range c.numPages {
+			pageOrd := int16(i)
 			hdrAAD := makeAAD(c.aadPrefix, c.fileUnique, dataPageHeaderModule, c.rowGroupOrdinal, c.columnOrdinal, pageOrd)
 			hdrPlain, err := readDecryptedEnvelopeFrom(pageReader, c.encKey, hdrAAD)
 			if err != nil {
@@ -2211,12 +2414,14 @@ func (c *ColumnWriter) flushFilterPages() (err error) {
 			if err != nil {
 				return err
 			}
+			if dictionaryEncodedPage(header) {
+				continue
+			}
 			if pbuf != nil {
 				pbuf.unref()
 			}
 			pbuf = buffers.get(len(bodyPlain))
 			copy(pbuf.data.Slice(), bodyPlain)
-			pbuf.ref()
 
 			var page Page
 			switch header.Type {
@@ -2252,6 +2457,9 @@ func (c *ColumnWriter) flushFilterPages() (err error) {
 			return err
 		}
 
+		if dictionaryEncodedPage(header) {
+			continue
+		}
 		var page Page
 
 		switch header.Type {
@@ -2270,6 +2478,24 @@ func (c *ColumnWriter) flushFilterPages() (err error) {
 	}
 
 	return nil
+}
+
+// dictionaryEncodedPage reports whether a data page holds dictionary indexes,
+// whose values flushFilterPages takes from the dictionary instead.
+func dictionaryEncodedPage(header *format.PageHeader) bool {
+	switch header.Type {
+	case format.DataPage:
+		return isDictionaryFormat(header.DataPageHeader.V.Encoding)
+	case format.DataPageV2:
+		return isDictionaryFormat(header.DataPageHeaderV2.V.Encoding)
+	}
+	return false
+}
+
+// hasPlainPages reports whether pages were written after the column fell back
+// from dictionary to PLAIN encoding.
+func (c *ColumnWriter) hasPlainPages() bool {
+	return c.hasSwitchedToPlain && c.numPages > c.pagesBeforeFallback
 }
 
 func (c *ColumnWriter) resizeBloomFilter(numValues int64) {
@@ -2414,10 +2640,14 @@ func (c *ColumnWriter) writeDataPage(page Page) (int64, error) {
 	defer dataPageBuffers.Put(buf)
 
 	if c.maxRepetitionLevel > 0 {
-		buf.encodeRepetitionLevels(page, c.maxRepetitionLevel)
+		if err := buf.encodeRepetitionLevels(page, c.maxRepetitionLevel); err != nil {
+			return 0, fmt.Errorf("encoding repetition levels: %w", err)
+		}
 	}
 	if c.maxDefinitionLevel > 0 {
-		buf.encodeDefinitionLevels(page, c.maxDefinitionLevel)
+		if err := buf.encodeDefinitionLevels(page, c.maxDefinitionLevel); err != nil {
+			return 0, fmt.Errorf("encoding definition levels: %w", err)
+		}
 	}
 
 	if err := buf.encode(page, c.encoding); err != nil {
@@ -2449,9 +2679,15 @@ func (c *ColumnWriter) writeDataPage(page Page) (int64, error) {
 		}
 	}
 
+	var minValue, maxValue Value
+	var pageHasBounds bool
+	if c.writePageStats || c.writePageBounds {
+		minValue, maxValue, pageHasBounds = page.Bounds()
+	}
+
 	statistics := format.Statistics{}
 	if c.writePageStats {
-		statistics = c.makePageStatistics(page)
+		statistics = c.makePageStatistics(page, minValue, maxValue)
 	}
 
 	c.header.page.UncompressedPageSize = int32(uncompressedPageSize)
@@ -2490,14 +2726,10 @@ func (c *ColumnWriter) writeDataPage(page Page) (int64, error) {
 	}
 
 	plainHeaderLen := int32(c.header.buffer.Len())
+	plainBodyLen := c.header.page.CompressedPageSize
 
 	if c.encKey != nil {
 		pageOrd := int16(c.numPages)
-		hdrAAD := makeAAD(c.aadPrefix, c.fileUnique, dataPageHeaderModule, c.rowGroupOrdinal, c.columnOrdinal, pageOrd)
-		encHdr, err := encryptModule(c.encKey, hdrAAD, c.header.buffer.Bytes())
-		if err != nil {
-			return 0, fmt.Errorf("encrypting data page header: %w", err)
-		}
 		body := make([]byte, 0, len(buf.repetitions)+len(buf.definitions)+len(buf.page))
 		body = append(body, buf.repetitions...)
 		body = append(body, buf.definitions...)
@@ -2506,6 +2738,20 @@ func (c *ColumnWriter) writeDataPage(page Page) (int64, error) {
 		encBody, err := encryptModule(c.encKey, bodyAAD, body)
 		if err != nil {
 			return 0, fmt.Errorf("encrypting data page body: %w", err)
+		}
+		// Readers take compressed_page_size bytes after the header module and
+		// decrypt that buffer. It is the encrypted body, and the CRC covers
+		// those bytes (encryption.md / PageHeader: CRC is after encryption).
+		c.header.page.CompressedPageSize = int32(len(encBody))
+		c.header.page.CRC = int32(crc32.ChecksumIEEE(encBody))
+		c.header.buffer.Reset()
+		if err := c.header.encoder.Encode(&c.header.page); err != nil {
+			return 0, err
+		}
+		hdrAAD := makeAAD(c.aadPrefix, c.fileUnique, dataPageHeaderModule, c.rowGroupOrdinal, c.columnOrdinal, pageOrd)
+		encHdr, err := encryptModule(c.encKey, hdrAAD, c.header.buffer.Bytes())
+		if err != nil {
+			return 0, fmt.Errorf("encrypting data page header: %w", err)
 		}
 		encSize := int64(len(encHdr) + len(encBody))
 		err = c.writePageTo(encSize, func(output io.Writer) (int64, error) {
@@ -2516,8 +2762,10 @@ func (c *ColumnWriter) writeDataPage(page Page) (int64, error) {
 		if err != nil {
 			return 0, err
 		}
-		c.recordPageStats(plainHeaderLen, &c.header.page, page)
-		c.patchEncryptedCompressedSize(encSize, plainHeaderLen, c.header.page.CompressedPageSize)
+		c.header.page.CompressedPageSize = plainBodyLen
+		c.recordPageStats(plainHeaderLen, &c.header.page, page, minValue, maxValue, pageHasBounds)
+		c.patchEncryptedCompressedSize(encSize, plainHeaderLen, plainBodyLen)
+		c.offsetIndex.PageLocations[len(c.offsetIndex.PageLocations)-1].CompressedPageSize = int32(encSize)
 		return numValues, nil
 	}
 
@@ -2545,8 +2793,61 @@ func (c *ColumnWriter) writeDataPage(page Page) (int64, error) {
 		return 0, err
 	}
 
-	c.recordPageStats(plainHeaderLen, &c.header.page, page)
+	c.recordPageStats(plainHeaderLen, &c.header.page, page, minValue, maxValue, pageHasBounds)
 	return numValues, nil
+}
+
+// writeEncryptedPages streams buffered data pages with the committed row group
+// ordinal in their AAD. Page buffers stay encrypted, including file-backed ones.
+func (c *ColumnWriter) writeEncryptedPages(output io.Writer, bufferedOrdinal int16) error {
+	offset := int64(0)
+	for i := range c.numPages {
+		pageOrdinal := int16(i)
+		headerAAD := makeAAD(c.aadPrefix, c.fileUnique, dataPageHeaderModule, bufferedOrdinal, c.columnOrdinal, pageOrdinal)
+		headerBytes, err := readDecryptedEnvelopeFrom(c.pageBuffer, c.encKey, headerAAD)
+		if err != nil {
+			return err
+		}
+		var header format.PageHeader
+		if err := thrift.NewDecoder(c.header.protocol.NewReaderFromBytes(headerBytes)).Decode(&header); err != nil {
+			return err
+		}
+		bodyAAD := makeAAD(c.aadPrefix, c.fileUnique, dataPageBodyModule, bufferedOrdinal, c.columnOrdinal, pageOrdinal)
+		body, err := readDecryptedEnvelopeFrom(c.pageBuffer, c.encKey, bodyAAD)
+		if err != nil {
+			return err
+		}
+		bodyAAD = makeAAD(c.aadPrefix, c.fileUnique, dataPageBodyModule, c.rowGroupOrdinal, c.columnOrdinal, pageOrdinal)
+		body, err = encryptModule(c.encKey, bodyAAD, body)
+		if err != nil {
+			return err
+		}
+		// A fresh nonce changes the ciphertext CRC and potentially the encoded
+		// header length, so update page locations and the column's byte size.
+		header.CRC = int32(crc32.ChecksumIEEE(body))
+		c.header.buffer.Reset()
+		if err := c.header.encoder.Encode(&header); err != nil {
+			return err
+		}
+		headerAAD = makeAAD(c.aadPrefix, c.fileUnique, dataPageHeaderModule, c.rowGroupOrdinal, c.columnOrdinal, pageOrdinal)
+		encryptedHeader, err := encryptModule(c.encKey, headerAAD, c.header.buffer.Bytes())
+		if err != nil {
+			return err
+		}
+		for _, data := range [...][]byte{encryptedHeader, body} {
+			if n, err := output.Write(data); err != nil {
+				return err
+			} else if n != len(data) {
+				return io.ErrShortWrite
+			}
+		}
+		size := int32(len(encryptedHeader) + len(body))
+		c.columnChunk.MetaData.TotalCompressedSize += int64(c.header.buffer.Len() - len(headerBytes))
+		c.offsetIndex.PageLocations[i].Offset = offset
+		c.offsetIndex.PageLocations[i].CompressedPageSize = size
+		offset += int64(size)
+	}
+	return nil
 }
 
 func (c *ColumnWriter) writeDictionaryPage(output io.Writer, dict Dictionary) (err error) {
@@ -2585,15 +2886,23 @@ func (c *ColumnWriter) writeDictionaryPage(output io.Writer, dict Dictionary) (e
 	}
 
 	if c.encKey != nil {
-		hdrAAD := makeAAD(c.aadPrefix, c.fileUnique, dictPageHeaderModule, c.rowGroupOrdinal, c.columnOrdinal, 0)
-		encHdr, err := encryptModule(c.encKey, hdrAAD, c.header.buffer.Bytes())
-		if err != nil {
-			return fmt.Errorf("encrypting dictionary page header: %w", err)
-		}
-		bodyAAD := makeAAD(c.aadPrefix, c.fileUnique, dictPageBodyModule, c.rowGroupOrdinal, c.columnOrdinal, 0)
+		plainHeaderLen := int32(c.header.buffer.Len())
+		plainBodyLen := c.header.dict.CompressedPageSize
+		bodyAAD := makeAAD(c.aadPrefix, c.fileUnique, dictPageBodyModule, c.rowGroupOrdinal, c.columnOrdinal)
 		encBody, err := encryptModule(c.encKey, bodyAAD, buf.page)
 		if err != nil {
 			return fmt.Errorf("encrypting dictionary page body: %w", err)
+		}
+		c.header.dict.CompressedPageSize = int32(len(encBody))
+		c.header.dict.CRC = int32(crc32.ChecksumIEEE(encBody))
+		c.header.buffer.Reset()
+		if err := c.header.encoder.Encode(&c.header.dict); err != nil {
+			return err
+		}
+		hdrAAD := makeAAD(c.aadPrefix, c.fileUnique, dictPageHeaderModule, c.rowGroupOrdinal, c.columnOrdinal)
+		encHdr, err := encryptModule(c.encKey, hdrAAD, c.header.buffer.Bytes())
+		if err != nil {
+			return fmt.Errorf("encrypting dictionary page header: %w", err)
 		}
 		if _, err := output.Write(encHdr); err != nil {
 			return err
@@ -2601,9 +2910,9 @@ func (c *ColumnWriter) writeDictionaryPage(output io.Writer, dict Dictionary) (e
 		if _, err := output.Write(encBody); err != nil {
 			return err
 		}
-		plainHeaderLen := int32(c.header.buffer.Len())
-		c.recordPageStats(plainHeaderLen, &c.header.dict, nil)
-		c.patchEncryptedCompressedSize(int64(len(encHdr)+len(encBody)), plainHeaderLen, c.header.dict.CompressedPageSize)
+		c.header.dict.CompressedPageSize = plainBodyLen
+		c.recordPageStats(plainHeaderLen, &c.header.dict, nil, Value{}, Value{}, false)
+		c.patchEncryptedCompressedSize(int64(len(encHdr)+len(encBody)), plainHeaderLen, plainBodyLen)
 		return nil
 	}
 
@@ -2613,19 +2922,16 @@ func (c *ColumnWriter) writeDictionaryPage(output io.Writer, dict Dictionary) (e
 	if _, err := output.Write(buf.page); err != nil {
 		return err
 	}
-	c.recordPageStats(int32(c.header.buffer.Len()), &c.header.dict, nil)
+	c.recordPageStats(int32(c.header.buffer.Len()), &c.header.dict, nil, Value{}, Value{}, false)
 	return nil
 }
 
-// patchEncryptedCompressedSize adjusts the last PageLocation and TotalCompressedSize after
-// recordPageStats to reflect the actual encrypted size on disk instead of the plaintext size.
+// patchEncryptedCompressedSize adjusts TotalCompressedSize after recordPageStats
+// to reflect the actual encrypted size on disk instead of the plaintext size.
 func (c *ColumnWriter) patchEncryptedCompressedSize(encSize int64, plainHeaderLen, plainBodyLen int32) {
 	plainTotal := int64(plainHeaderLen) + int64(plainBodyLen)
 	delta := encSize - plainTotal
 	c.columnChunk.MetaData.TotalCompressedSize += delta
-	if n := len(c.offsetIndex.PageLocations); n > 0 {
-		c.offsetIndex.PageLocations[n-1].CompressedPageSize = int32(encSize)
-	}
 }
 
 func (c *ColumnWriter) writePageToFilter(page Page) (err error) {
@@ -2694,12 +3000,12 @@ func (c *ColumnWriter) fallbackDictionaryToPlain() error {
 	// - The dictionary page will still be written at row group flush
 	// - Mixed encodings in the same column chunk are valid per Parquet spec
 	c.hasSwitchedToPlain = true
+	c.pagesBeforeFallback = c.numPages
 	return nil
 }
 
-func (c *ColumnWriter) makePageStatistics(page Page) format.Statistics {
+func (c *ColumnWriter) makePageStatistics(page Page, minValue, maxValue Value) format.Statistics {
 	numNulls := page.NumNulls()
-	minValue, maxValue, _ := page.Bounds()
 	minValueBytes := minValue.Bytes()
 	maxValueBytes := maxValue.Bytes()
 	return format.Statistics{
@@ -2711,7 +3017,7 @@ func (c *ColumnWriter) makePageStatistics(page Page) format.Statistics {
 	}
 }
 
-func (c *ColumnWriter) recordPageStats(headerSize int32, header *format.PageHeader, page Page) {
+func (c *ColumnWriter) recordPageStats(headerSize int32, header *format.PageHeader, page Page, minValue, maxValue Value, pageHasBounds bool) {
 	uncompressedSize := headerSize + header.UncompressedPageSize
 	compressedSize := headerSize + header.CompressedPageSize
 
@@ -2719,10 +3025,8 @@ func (c *ColumnWriter) recordPageStats(headerSize int32, header *format.PageHead
 		numNulls := page.NumNulls()
 		numValues := page.NumValues()
 
-		var minValue, maxValue Value
-		var pageHasBounds bool
-		if c.writePageBounds {
-			minValue, maxValue, pageHasBounds = page.Bounds()
+		if !c.writePageBounds {
+			minValue, maxValue, pageHasBounds = Value{}, Value{}, false
 		}
 
 		c.columnIndex.IndexPage(numValues, numNulls, minValue, maxValue)
@@ -2737,7 +3041,11 @@ func (c *ColumnWriter) recordPageStats(headerSize int32, header *format.PageHead
 				existingMinValue = c.columnType.Kind().Value(c.columnChunk.MetaData.Statistics.MinValue)
 			}
 
-			if existingMaxValue.isNull() || c.columnType.Compare(maxValue, existingMaxValue) > 0 {
+			// A NaN bound comes from an all-NaN page, so later pages may replace it.
+			// isNaN covers FLOAT and DOUBLE. FLOAT16 compares NaN as unordered,
+			// so it needs its own check or the NaN bound stays for the rest of
+			// the chunk.
+			if existingMaxValue.isNull() || isNaN(existingMaxValue) || float16ChunkBoundIsNaN(c.columnType, existingMaxValue) || c.columnType.Compare(maxValue, existingMaxValue) > 0 {
 				buf := c.columnChunk.MetaData.Statistics.MaxValue[:0]
 				// if maxValue is empty string, c.columnChunk.MetaData.Statistics.MaxValue should be []bytes{}, but nil
 				if buf == nil && maxValue.Kind() == ByteArray && len(maxValue.ByteArray()) == 0 {
@@ -2749,7 +3057,7 @@ func (c *ColumnWriter) recordPageStats(headerSize int32, header *format.PageHead
 				}
 			}
 
-			if existingMinValue.isNull() || c.columnType.Compare(minValue, existingMinValue) < 0 {
+			if existingMinValue.isNull() || isNaN(existingMinValue) || float16ChunkBoundIsNaN(c.columnType, existingMinValue) || c.columnType.Compare(minValue, existingMinValue) < 0 {
 				buf := c.columnChunk.MetaData.Statistics.MinValue[:0]
 				// same as above
 				if buf == nil && minValue.Kind() == ByteArray && len(minValue.ByteArray()) == 0 {

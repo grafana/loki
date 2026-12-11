@@ -217,25 +217,17 @@ func (t *timestampType) EstimateDecodeSize(numValues int, src []byte, enc encodi
 
 func (t *timestampType) AssignValue(dst reflect.Value, src Value) error {
 	switch dst.Type() {
-	case reflect.TypeOf(time.Time{}):
+	case reflect.TypeFor[time.Time]():
 		// Check if the value is NULL - if so, assign zero time.Time
 		if src.IsNull() {
 			dst.Set(reflect.ValueOf(time.Time{}))
 			return nil
 		}
 
-		unit := Nanosecond.TimeUnit()
-		lt := t.LogicalType()
-		if ts, ok := logicalTypeOf[*format.TimestampType](lt); ok {
-			unit = ts.Unit
-		}
-
-		nanos := src.int64() * int64(timeUnitDuration(unit))
-
-		val := time.Unix(0, nanos).UTC()
+		val := t.time(src.int64())
 		dst.Set(reflect.ValueOf(val))
 		return nil
-	case reflect.TypeOf((*time.Time)(nil)):
+	case reflect.TypeFor[*time.Time]():
 		// Handle *time.Time (pointer to time.Time)
 		if src.IsNull() {
 			// For NULL values, set the pointer to nil
@@ -243,20 +235,23 @@ func (t *timestampType) AssignValue(dst reflect.Value, src Value) error {
 			return nil
 		}
 
-		unit := Nanosecond.TimeUnit()
-		lt := t.LogicalType()
-		if ts, ok := logicalTypeOf[*format.TimestampType](lt); ok {
-			unit = ts.Unit
-		}
-
-		nanos := src.int64() * int64(timeUnitDuration(unit))
-
-		val := time.Unix(0, nanos).UTC()
+		val := t.time(src.int64())
 		ptr := &val
 		dst.Set(reflect.ValueOf(ptr))
 		return nil
 	default:
 		return int64Type{}.AssignValue(dst, src)
+	}
+}
+
+func (t *timestampType) time(v int64) time.Time {
+	switch t.Unit.Value.(type) {
+	case *format.MilliSeconds:
+		return time.UnixMilli(v).UTC()
+	case *format.MicroSeconds:
+		return time.UnixMicro(v).UTC()
+	default:
+		return time.Unix(0, v).UTC()
 	}
 }
 

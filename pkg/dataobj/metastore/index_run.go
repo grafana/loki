@@ -1,6 +1,7 @@
 package metastore
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -54,6 +55,29 @@ func indexRuns(entries []IndexEntry) []indexRun {
 	return out
 }
 
+// errIncompleteRun reports a run that the ToC lists only in part. A query
+// that reads part of a run misses the streams whose labels sit in the index
+// objects that the ToC does not list, and returns wrong results without an
+// error.
+var errIncompleteRun = errors.New("the ToC lists only part of an index run")
+
+// checkLength returns an error that wraps errIncompleteRun if an index object
+// of r records a run length other than the number of index objects of r. See
+// [indexpointers.CheckRunLength].
+//
+// Call it before pruning r by posting key. The entries of a run share one
+// time range, so a time filter keeps all of them or none, and only a ToC that
+// lists part of the run gives fewer entries than the recorded length.
+func (r indexRun) checkLength() error {
+	for _, entry := range r.entries {
+		pointer := indexpointers.IndexPointer{Path: entry.Path, RunID: entry.RunID, RunLength: entry.RunLength}
+		if err := indexpointers.CheckRunLength(pointer, len(r.entries)); err != nil {
+			return fmt.Errorf("%w: %s: %w", errIncompleteRun, r, err)
+		}
+	}
+	return nil
+}
+
 // maxLoggedRunPaths is the largest number of index object paths that
 // [indexRun.String] lists, so a log line of a large run stays short.
 const maxLoggedRunPaths = 8
@@ -104,7 +128,7 @@ func (r indexRun) withPostingsFor(matchers, predicates []*labels.Matcher) (_ ind
 	for _, m := range matchers {
 		columns = append(columns, column{kind: postings.KindLabel, name: m.Name})
 	}
-	for _, p := range equalityPredicates(predicates) {
+	for _, p := range equalNonEmptyPredicates(predicates) {
 		columns = append(columns,
 			column{kind: postings.KindBloom, name: p.Name},
 			column{kind: postings.KindLabel, name: p.Name},
@@ -123,13 +147,16 @@ func (r indexRun) withPostingsFor(matchers, predicates []*labels.Matcher) (_ ind
 	return indexRun{entries: kept}, true
 }
 
-// equalityPredicates returns the equality predicates of predicates, the only
-// predicates that the stream selector reads postings for. A bloom filter
-// proves only that a value is absent, so only an equality can prune a section.
-func equalityPredicates(predicates []*labels.Matcher) []*labels.Matcher {
+// equalNonEmptyPredicates returns the equality predicates of predicates. A bloom
+// filter proves only that a value is absent, so only an equality can prune a
+// section.
+//
+// It skips an equality with an empty value. That predicate matches the lines
+// that lack the label, and no bloom holds those lines, so it cannot prune.
+func equalNonEmptyPredicates(predicates []*labels.Matcher) []*labels.Matcher {
 	var equal []*labels.Matcher
 	for _, p := range predicates {
-		if p != nil && p.Type == labels.MatchEqual {
+		if p != nil && p.Type == labels.MatchEqual && p.Value != "" {
 			equal = append(equal, p)
 		}
 	}

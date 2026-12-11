@@ -19,6 +19,7 @@ import (
 
 	"github.com/axiomhq/hyperloglog"
 	"github.com/gorilla/mux"
+	"github.com/grafana/dskit/httpgrpc"
 	"github.com/grafana/dskit/user"
 	"github.com/prometheus/common/model"
 	"github.com/prometheus/prometheus/model/labels"
@@ -403,6 +404,52 @@ func Test_codec_DecodeRequest_cacheHeader(t *testing.T) {
 	}
 }
 
+func Test_codec_DecodeRequest_timeOutOfRange(t *testing.T) {
+	ctx := user.InjectOrgID(context.Background(), "1")
+
+	decode := func(t *testing.T, path string, params url.Values) (queryrangebase.Request, error) {
+		t.Helper()
+		params.Set("query", `sum(count_over_time({app="foo"}[5m]))`)
+		r, err := http.NewRequest(http.MethodGet, path+"?"+params.Encode(), nil)
+		require.NoError(t, err)
+		return DefaultCodec.DecodeRequest(ctx, r, nil)
+	}
+
+	requireBadRequest := func(t *testing.T, err error, msg string) {
+		t.Helper()
+		resp, ok := httpgrpc.HTTPResponseFromError(err)
+		require.True(t, ok, "expected an HTTP error, got %v", err)
+		require.Equal(t, int32(http.StatusBadRequest), resp.Code)
+		require.Equal(t, msg, string(resp.Body))
+	}
+
+	t.Run("instant query with a time in range decodes", func(t *testing.T) {
+		req, err := decode(t, "/loki/api/v1/query", url.Values{"time": []string{"1700000000000000000"}})
+		require.NoError(t, err)
+		require.Equal(t, time.Unix(0, 1700000000000000000), req.(*LokiInstantRequest).TimeTs)
+	})
+
+	t.Run("instant query with a time after the upper bound returns 400", func(t *testing.T) {
+		_, err := decode(t, "/loki/api/v1/query", url.Values{"time": []string{"1700000000000.5"}})
+		requireBadRequest(t, err, `could not parse 'time' parameter: timestamp "1700000000000.5" is out of range [1970-01-01T00:00:00Z, 2262-01-01T00:00:00Z]`)
+	})
+
+	t.Run("range query with a start before the Unix epoch returns 400", func(t *testing.T) {
+		_, err := decode(t, "/loki/api/v1/query_range", url.Values{"start": []string{"1969-12-31T23:59:59Z"}, "end": []string{"1700000000000000000"}})
+		requireBadRequest(t, err, `could not parse 'start' parameter: timestamp "1969-12-31T23:59:59Z" is out of range [1970-01-01T00:00:00Z, 2262-01-01T00:00:00Z]`)
+	})
+
+	t.Run("range query with an end after the upper bound returns 400", func(t *testing.T) {
+		_, err := decode(t, "/loki/api/v1/query_range", url.Values{"start": []string{"1700000000000000000"}, "end": []string{"3000-01-01T00:00:00Z"}})
+		requireBadRequest(t, err, `could not parse 'end' parameter: timestamp "3000-01-01T00:00:00Z" is out of range [1970-01-01T00:00:00Z, 2262-01-01T00:00:00Z]`)
+	})
+
+	t.Run("labels query with an end after the upper bound returns 400", func(t *testing.T) {
+		_, err := decode(t, "/loki/api/v1/labels", url.Values{"start": []string{"1700000000000000000"}, "end": []string{"1.7e+18"}})
+		requireBadRequest(t, err, `could not parse 'end' parameter: timestamp "1.7e+18" is out of range [1970-01-01T00:00:00Z, 2262-01-01T00:00:00Z]`)
+	})
+}
+
 func TestParamsFromRequest_CachingOptions(t *testing.T) {
 	expr := syntax.MustParseExpr(`{foo="bar"}`)
 
@@ -477,7 +524,7 @@ func Test_codec_DecodeResponse(t *testing.T) {
 	}{
 		{"500", &http.Response{StatusCode: 500, Body: io.NopCloser(strings.NewReader("some error"))}, nil, nil, "some error"},
 		{"no body", &http.Response{StatusCode: 200, Body: io.NopCloser(badReader{})}, nil, nil, "error decoding response"},
-		{"bad json", &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(""))}, nil, nil, "Value looks like object, but can't find closing"},
+		{"bad json", &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(""))}, nil, nil, "error decoding response: EOF"},
 		{"not success", &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"status":"fail"}`))}, nil, nil, "unsupported response type"},
 		{"unknown", &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"status":"success"}`))}, nil, nil, "unsupported response type"},
 		{
@@ -1099,6 +1146,63 @@ func Test_codec_InstantRequestHintRangesRoundTrip(t *testing.T) {
 	params, err := ParamsFromRequest(decoded)
 	require.NoError(t, err)
 	require.Equal(t, toEncode.HintRanges, params.GetHintRanges())
+}
+
+func Test_codec_IndexStatsRequestHintRangesRoundTrip(t *testing.T) {
+	ctx := user.InjectOrgID(context.Background(), "1")
+	from, through := model.TimeFromUnixNano(start.UnixNano()), model.TimeFromUnixNano(end.UnixNano())
+	hints := &logproto.HintTimeRanges{Ranges: []logproto.HintTimeRange{
+		{Start: start.Add(5 * time.Minute), End: start.Add(10 * time.Minute)},
+		{Start: start.Add(20 * time.Minute), End: start.Add(30 * time.Minute), DocumentShard: 17, DocumentShardBits: 5},
+	}}
+
+	for _, tc := range []struct {
+		desc      string
+		hints     *logproto.HintTimeRanges
+		wantParam bool
+		want      *logproto.HintTimeRanges
+	}{
+		{desc: "nil", hints: nil},
+		{desc: "empty", hints: &logproto.HintTimeRanges{}, wantParam: true, want: &logproto.HintTimeRanges{}},
+		{desc: "with ranges", hints: hints, wantParam: true, want: hints},
+	} {
+		t.Run(tc.desc, func(t *testing.T) {
+			toEncode := &logproto.IndexStatsRequest{
+				From:       from,
+				Through:    through,
+				Matchers:   `{foo="bar"}`,
+				HintRanges: tc.hints,
+			}
+			encoded, err := DefaultCodec.EncodeRequest(ctx, toEncode)
+			require.NoError(t, err)
+			require.Equal(t, tc.wantParam, encoded.URL.Query().Has("hintRanges"))
+
+			req, err := DefaultCodec.DecodeRequest(context.TODO(), encoded, nil)
+			require.NoError(t, err)
+			decoded := req.(*logproto.IndexStatsRequest)
+			require.Equal(t, toEncode.From, decoded.From)
+			require.Equal(t, toEncode.Through, decoded.Through)
+			require.Equal(t, toEncode.Matchers, decoded.Matchers)
+			require.Equal(t, tc.want, decoded.HintRanges)
+
+			grpcReq, err := httpgrpc.FromHTTPRequest(encoded)
+			require.NoError(t, err)
+			req, _, err = DefaultCodec.DecodeHTTPGrpcRequest(ctx, grpcReq)
+			require.NoError(t, err)
+			require.Equal(t, tc.want, req.(*logproto.IndexStatsRequest).HintRanges)
+		})
+	}
+
+	t.Run("malformed hint ranges are rejected", func(t *testing.T) {
+		r, err := http.NewRequest(http.MethodGet, `/loki/api/v1/index/stats?query={foo="bar"}&start=0&end=1&hintRanges=%ff`, nil)
+		require.NoError(t, err)
+		_, err = DefaultCodec.DecodeRequest(ctx, r, nil)
+		require.Error(t, err)
+		resp, ok := httpgrpc.HTTPResponseFromError(err)
+		require.True(t, ok)
+		require.Equal(t, int32(http.StatusBadRequest), resp.Code)
+		require.Contains(t, string(resp.Body), "hint time ranges")
+	})
 }
 
 func TestLokiRequestWithStartEndClipsHintRangesWithoutMutation(t *testing.T) {
@@ -3371,6 +3475,19 @@ func usageHeaderResponse(kind string, n int64) queryrangebase.Response {
 	return &LokiPromResponse{Statistics: statistics, Response: &queryrangebase.PrometheusResponse{
 		Status: "success", Data: queryrangebase.PrometheusData{ResultType: kind},
 	}}
+}
+
+func TestEncodeResponseCopiesQueryGroupEstimatedBytesHeader(t *testing.T) {
+	for _, kind := range []string{"logs", "matrix"} {
+		response := usageHeaderResponse(kind, 0)
+		response.SetHeader(httpreq.LokiQueryGroupEstimatedBytesHeader, "42")
+		req := httptest.NewRequest(http.MethodGet, "/loki/api/v1/query_range", nil)
+
+		actual, err := DefaultCodec.EncodeResponse(user.InjectOrgID(context.Background(), "test"), req, response)
+		require.NoError(t, err)
+		require.NoError(t, actual.Body.Close())
+		require.Equal(t, "42", actual.Header.Get(httpreq.LokiQueryGroupEstimatedBytesHeader), kind)
+	}
 }
 
 func TestQueryUsageHeaderEncodings(t *testing.T) {

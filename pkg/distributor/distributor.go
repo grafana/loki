@@ -5,7 +5,6 @@ import (
 	"context"
 	"flag"
 	"fmt"
-	"math"
 	"net/http"
 	"slices"
 	"strings"
@@ -39,13 +38,11 @@ import (
 	"github.com/grafana/loki/v3/pkg/analytics"
 	"github.com/grafana/loki/v3/pkg/compactor/retention"
 	"github.com/grafana/loki/v3/pkg/distributor/clientpool"
-	"github.com/grafana/loki/v3/pkg/distributor/shardstreams"
 	"github.com/grafana/loki/v3/pkg/distributor/writefailures"
 	"github.com/grafana/loki/v3/pkg/ingester"
 	ingester_client "github.com/grafana/loki/v3/pkg/ingester/client"
 	"github.com/grafana/loki/v3/pkg/kafka"
 	kafka_client "github.com/grafana/loki/v3/pkg/kafka/client"
-	"github.com/grafana/loki/v3/pkg/limits"
 	limits_frontend "github.com/grafana/loki/v3/pkg/limits/frontend"
 	limits_frontend_client "github.com/grafana/loki/v3/pkg/limits/frontend/client"
 	"github.com/grafana/loki/v3/pkg/loghttp/push"
@@ -55,8 +52,6 @@ import (
 	"github.com/grafana/loki/v3/pkg/runtime"
 	"github.com/grafana/loki/v3/pkg/util"
 	"github.com/grafana/loki/v3/pkg/util/constants"
-	util_log "github.com/grafana/loki/v3/pkg/util/log"
-	lokiring "github.com/grafana/loki/v3/pkg/util/ring"
 	"github.com/grafana/loki/v3/pkg/validation"
 )
 
@@ -84,6 +79,7 @@ type Config struct {
 	// Distributors ring
 	DistributorRing RingConfig `yaml:"ring,omitempty"`
 	PushWorkerCount int        `yaml:"push_worker_count"`
+	PackStreams     bool       `yaml:"pack_streams"`
 
 	// Request parser
 	MaxInflightBytes int `yaml:"max_inflight_bytes"`
@@ -125,6 +121,7 @@ func (cfg *Config) RegisterFlags(fs *flag.FlagSet) {
 	cfg.WriteFailuresLogging.RegisterFlagsWithPrefix("distributor.write-failures-logging", fs)
 	cfg.OTLPAttributeLogging.RegisterFlagsWithPrefix("distributor.otlp-attribute-logging", fs)
 	fs.IntVar(&cfg.MaxInflightBytes, "distributor.max-inflight-bytes", 0, "The maximum number of inflight bytes at a time. 0 means disabled.")
+	fs.BoolVar(&cfg.PackStreams, "distributor.pack-streams", false, "Experimental. Pack each push into contiguous shards using the effective shard_streams.desired_rate as the expanded-byte target per output shard, capped by the recommended shard count. Applies to all tenants. Not a hard size or rate limit. A zero desired_rate disables packing.")
 	fs.IntVar(&cfg.PushWorkerCount, "distributor.push-worker-count", 256, "Number of workers to push batches to ingesters.")
 	fs.BoolVar(&cfg.KafkaEnabled, "distributor.kafka-writes-enabled", false, "Enable writes to Kafka during Push requests.")
 	fs.BoolVar(&cfg.IngesterEnabled, "distributor.ingester-writes-enabled", true, "Enable writes to Ingesters during Push requests. Defaults to true.")
@@ -516,7 +513,8 @@ func (d *Distributor) Push(ctx context.Context, req *logproto.PushRequest) (*log
 }
 
 // pushWithResolver validates req, applies the ingestion limits, and writes the streams that are
-// left. Validation edits the entries of req in place, and time sharding sorts them.
+// left. Validation edits the entries of req in place, and time sharding, which runs only once the
+// push is past the rate limit, sorts them.
 //
 // Rejections, in order of precedence for the returned error:
 //   - A structured metadata name that cannot be normalized aborts the whole push.
@@ -562,18 +560,16 @@ func (d *Distributor) pushWithResolver(ctx context.Context, req *logproto.Intern
 		return &logproto.PushResponse{}, nil
 	}
 
-	// Sharding runs before the rate limit, so a push the rate limit rejects
-	// may still have advanced shard rotations and been counted as sharded.
-	sharded := d.shardStreams(tenantID, now, validated.streams)
-
 	// An admitted push keeps its tokens even if a later stage rejects it.
 	if err := d.enforceIngestionRateLimits(ctx, now, vCtx, validated.streams, format); err != nil {
 		return nil, err
 	}
 
-	// These limits are checked after the ingestion rate limit as this
-	// is how it works in ingesters.
-	streams, limitsErr := d.enforceStreamLimits(ctx, tenantID, sharded, vCtx, streamResolver, format)
+	// Sharding waits for the rate limit, so that a rejected push does not
+	// advance the shard rotation. The stream limit is checked after it, as in
+	// the ingesters, and on the sharded streams, which are what they count.
+	streams := d.shardStreams(tenantID, now, validated.streams)
+	streams, limitsErr := d.enforceStreamLimits(ctx, tenantID, streams, vCtx, streamResolver, format)
 	if limitsErr != nil {
 		limitsErr = httpgrpc.Error(http.StatusTooManyRequests, limitsErr.Error())
 	}
@@ -581,7 +577,8 @@ func (d *Distributor) pushWithResolver(ctx context.Context, req *logproto.Intern
 	// The argument order is the precedence: a stream-limit 429 wins.
 	finalErr := cmp.Or(limitsErr, validated.err)
 	if finalErr != nil {
-		// Only the stream limit can leave nothing to write here.
+		// shardStreams returns at least one stream for each validated stream, so only the stream
+		// limit can leave nothing to write here.
 		if len(streams) == 0 {
 			return nil, finalErr
 		}
@@ -844,104 +841,40 @@ func (d *Distributor) validateStreams(
 	return result, nil
 }
 
-// enforceStreamLimits applies the stream limit to the sharded streams and returns the streams to
-// write. Nothing is checked while the ingest limits are disabled. Rejected streams are reported as
-// discarded, and the returned error names one of them, preferring a live-mode rejection over an
-// EnforceLimits one. It is the only error returned: when the limits service fails, the limits fail
-// open.
-//
-// CheckLimitsAndShard checks the live-mode streams and decides their shard count, and they are
-// sharded here. Every other stream was sharded by shardStreams, before the rate limit, and is
-// checked by EnforceLimits. Streams are sharded in two places only while EnforceLimits
-// (ExceedsLimits) and CheckLimitsAndShard are both in use.
+// enforceStreamLimits checks streams against the stream limit, while the ingest limits are
+// enabled, and returns the streams to write. Rejected streams are reported as discarded, and the
+// returned error names one of them. It is the only error returned: when the limits service fails,
+// the limits fail open, and in dry-run mode nothing is rejected. It only removes the streams it
+// rejects, so it returns fewer streams than it is given only together with that error.
 func (d *Distributor) enforceStreamLimits(
 	ctx context.Context,
 	tenantID string,
-	sharded shardedStreams,
+	streams []KeyedStream,
 	vCtx validationContext,
 	streamResolver push.StreamResolver,
 	format string,
 ) ([]KeyedStream, error) {
-	streams := sharded.streams
-	// Candidates are only collected while the ingest limits are enabled, see
-	// streamSharder.shardByRate.
 	if !d.cfg.IngestLimitsEnabled {
 		return streams, nil
 	}
-
-	var (
-		liveStreams  []KeyedStream
-		liveRejected []logproto.InternalStreamAdapter
-	)
-	if len(sharded.liveCandidates) > 0 {
-		shardCounts := d.limitsServiceShardCounts(ctx, tenantID, shardstreams.LimitsServiceStreamShardingModeLive, sharded.liveCandidates)
-		for i, c := range sharded.liveCandidates {
-			count := shardCounts[i]
-			if count == 0 {
-				// No stream budget left. In dry-run mode the limits service
-				// has recorded the rejection, and the stream is written
-				// unsharded.
-				if !d.cfg.IngestLimitsDryRunEnabled {
-					liveRejected = append(liveRejected, c.stream)
-					continue
-				}
-				count = 1
-			}
-			liveStreams = append(liveStreams, d.shardStreamToCount(c.stream, c.labels, tenantID, c.policy, c.shardStreamsCfg, count)...)
-		}
+	enforceTimer := prometheus.NewTimer(d.m.limitsServiceExceedsLimitsDuration)
+	accepted, rejected, err := d.ingestLimits.EnforceLimits(ctx, tenantID, streams)
+	enforceTimer.ObserveDuration()
+	if err != nil || d.cfg.IngestLimitsDryRunEnabled || len(rejected) == 0 {
+		return streams, nil
 	}
 
-	if len(sharded.shadowCandidates) > 0 {
-		// Only compared: the local rate store already sharded these streams.
-		d.limitsServiceShardCounts(ctx, tenantID, shardstreams.LimitsServiceStreamShardingModeShadow, sharded.shadowCandidates)
+	discarded := make([]logproto.InternalStreamAdapter, 0, len(rejected))
+	for _, stream := range rejected {
+		discarded = append(discarded, stream.Stream)
 	}
-
-	var limitsErr error
-	// streams excludes the live-mode streams, and is empty when the push has
-	// only live-mode streams.
-	if len(streams) > 0 {
-		enforceTimer := prometheus.NewTimer(d.m.limitsServiceExceedsLimitsDuration)
-		accepted, rejected, err := d.ingestLimits.EnforceLimits(ctx, tenantID, streams)
-		enforceTimer.ObserveDuration()
-		// When EnforceLimits fails, every stream is written: the limits fail
-		// open. Even when it rejects every stream, do not return yet, as the
-		// live-mode rejections below still need reporting.
-		if err == nil && !d.cfg.IngestLimitsDryRunEnabled {
-			if len(rejected) > 0 {
-				discarded := make([]logproto.InternalStreamAdapter, 0, len(rejected))
-				for _, stream := range rejected {
-					discarded = append(discarded, stream.Stream)
-				}
-				limitsErr = d.rejectOverStreamLimit(ctx, tenantID, discarded, vCtx, streamResolver, format)
-			}
-			streams = accepted
-		}
-	}
-
-	streams = append(streams, liveStreams...)
-	if len(liveRejected) > 0 {
-		limitsErr = d.rejectOverStreamLimit(ctx, tenantID, liveRejected, vCtx, streamResolver, format)
-	}
-	return streams, limitsErr
-}
-
-// rejectOverStreamLimit reports streams rejected for the stream limit as discarded and returns an
-// error naming the first of them. rejected must not be empty.
-func (d *Distributor) rejectOverStreamLimit(
-	ctx context.Context,
-	tenantID string,
-	rejected []logproto.InternalStreamAdapter,
-	vCtx validationContext,
-	streamResolver push.StreamResolver,
-	format string,
-) error {
-	d.reportDiscardedStreams(ctx, rejected, vCtx, validation.StreamLimit, streamResolver, format)
+	d.reportDiscardedStreams(ctx, discarded, vCtx, validation.StreamLimit, streamResolver, format)
 
 	// Only the first stream is named, in the insight log and the error. Any stream can hit the
 	// limit, so the name rarely points at the cause.
-	err := fmt.Errorf(validation.StreamLimitErrorMsg, rejected[0].Labels, tenantID)
+	err = fmt.Errorf(validation.StreamLimitErrorMsg, discarded[0].Labels, tenantID)
 	d.writeFailuresManager.Log(tenantID, err)
-	return err
+	return accepted, err
 }
 
 // isTooManyRequests reports whether err carries an HTTP 429 status.
@@ -1304,208 +1237,6 @@ func (d *Distributor) reportDiscardedStreams(
 	}
 }
 
-// limitsServiceShardCandidate is a logical (pre-shard) stream whose tenant
-// asks the ingest-limits service for a shard count. rateStoreShards is
-// shardCountFor's recommendation for this push, which is not necessarily the
-// number of streams it produces, see shardStream. totalSize is the same push
-// size the rate store was given. labels and shardStreamsCfg are what live
-// mode needs to shard the stream once the service has answered.
-type limitsServiceShardCandidate struct {
-	stream          logproto.InternalStreamAdapter
-	labels          labels.Labels
-	policy          string
-	shardStreamsCfg shardstreams.Config
-	rateStoreShards int
-	rateStoreRate   int64
-	totalSize       uint64
-}
-
-// TODO(chaudum): Is a 2s timeout too long? Running it in production will tell...
-const limitsServiceShardTimeout = 2 * time.Second
-
-// limitsServiceShardCounts asks the ingest-limits service for a shard count
-// for each candidate, records how its answer compares to the local rate
-// store's, and returns the shard count to use per candidate, in the order the
-// candidates were given.
-//
-// Live mode never falls back to the local rate store's recommendation. A
-// candidate the service has no usable answer for -- the whole call failed,
-// there was no result for the stream, the service could not check it, or
-// the answering instance does not own its partition -- gets a count of 1:
-// it is written unsharded rather than rejected. A limits-service outage removes
-// sharding until it recovers rather than stopping ingestion.
-//
-// A candidate the service rejected, for example for exceeding the stream
-// limit, gets a count of 0.
-func (d *Distributor) limitsServiceShardCounts(ctx context.Context, tenantID, mode string, candidates []limitsServiceShardCandidate) []int {
-	// Deferred so that every path, success, failure and Unimplemented alike,
-	// records the latency the call adds.
-	defer prometheus.NewTimer(d.m.limitsServiceShardDuration).ObserveDuration()
-
-	// Defaults to 1 (written unsharded, not rejected) for every candidate the
-	// service ends up with no usable answer for, whether the whole call fails
-	// or only a specific candidate does; see the fail-open cases below.
-	shardCounts := make([]int, len(candidates))
-	for i := range shardCounts {
-		shardCounts[i] = 1
-	}
-
-	callCtx, cancel := context.WithTimeout(ctx, limitsServiceShardTimeout)
-	defer cancel()
-
-	results, err := d.ingestLimits.CheckLimitsAndShard(callCtx, tenantID, candidates)
-	if err != nil {
-		// None of the candidates were answered, so count them all as failed
-		// rather than leaving them out of the coverage metrics.
-		d.m.limitsServiceShardShadowFailed.WithLabelValues(tenantID, mode, limits.ReasonFailed.String()).Add(float64(len(candidates)))
-		if status.Code(err) == codes.Unimplemented {
-			// The service predates the RPC, for instance during a rollout.
-			level.Warn(d.logger).Log("msg", "CheckLimitsAndShard call returned Unimplemented; the limits service may predate this RPC", "tenant", tenantID, "mode", mode)
-		} else {
-			level.Error(d.logger).Log("msg", "failed CheckLimitsAndShard call", "tenant", tenantID, "mode", mode, "err", err)
-		}
-		return shardCounts
-	}
-
-	for i, c := range candidates {
-		result, ok := results[c.stream.Hash]
-		switch {
-		case result.GetRejectReason() != "":
-			// A difference in kind rather than in shard count: the local rate
-			// store never rejects a stream.
-			d.m.limitsServiceShardShadowRejected.WithLabelValues(tenantID, mode, result.GetRejectReason()).Inc()
-			shardCounts[i] = 0
-		case !ok,
-			result.GetStats().GetShardDecisionContext() == uint32(limits.ReasonFailed):
-			// No usable answer: there was none, or the service could not check
-			// the stream. Comparing it would report agreement or disagreement
-			// that does not exist.
-			reason := limits.Reason(result.GetStats().GetShardDecisionContext())
-			d.m.limitsServiceShardShadowFailed.WithLabelValues(tenantID, mode, reason.String()).Inc()
-			// Fail open: there is no decision from the service to enforce, so
-			// the stream is written unsharded rather than dropped.
-			shardCounts[i] = 1
-		case result.GetShards() < 1 && result.GetRejectReason() == "":
-			// Should never happen: the frontend's completeShardResults
-			// normalizes a zero shard count without a reject reason away
-			// before it reaches the distributor. Fail open rather than drop
-			// the stream on a contract violation we did not expect.
-			level.Error(d.logger).Log("msg", "zero shard count with no reject reason")
-			d.m.limitsServiceShardShadowFailed.WithLabelValues(tenantID, mode, limits.ReasonFailed.String()).Inc()
-			shardCounts[i] = 1
-		default:
-			resultShards := int(result.GetShards())
-			shardCounts[i] = resultShards
-			sharding := shardingState(c.rateStoreShards, resultShards)
-			d.m.limitsServiceShardShadowCompared.WithLabelValues(tenantID, mode, sharding).Inc()
-			// Record both rates so their distributions can be compared as
-			// heatmaps. Both are sustained rates, before this push is
-			// amortized on top.
-			d.m.limitsServiceShardShadowStreamRate.WithLabelValues(tenantID, mode, "rate_store").Observe(float64(c.rateStoreRate))
-			d.m.limitsServiceShardShadowStreamRate.WithLabelValues(tenantID, mode, "limits").Observe(float64(result.GetStats().GetEvaluatedRate()))
-			if result.GetStats().GetShardDecisionContext() == uint32(limits.ReasonStreamShardsCapped) {
-				d.m.limitsServiceShardShadowCapped.WithLabelValues(tenantID, mode).Inc()
-			}
-			if resultShards != c.rateStoreShards {
-				d.m.limitsServiceShardShadowDivergence.WithLabelValues(tenantID, mode, sharding).Inc()
-				// Record the gap as a positive magnitude tagged by direction,
-				// so over- and under-sharding are separate distributions.
-				direction := "over"
-				difference := resultShards - c.rateStoreShards
-				if difference < 0 {
-					direction = "under"
-					difference = -difference
-				}
-				d.m.limitsServiceShardShadowDivergenceMagnitude.WithLabelValues(tenantID, mode, direction).Observe(float64(difference))
-				level.Debug(log.With(util_log.WithUserID(tenantID, d.logger), "stream", c.stream.Labels)).Log(
-					"msg", "shard count divergence",
-					"mode", mode,
-					"rate_store_shards", c.rateStoreShards,
-					"limits_service_shards", resultShards,
-					"rate_store_rate", c.rateStoreRate,
-					"limits_service_rate", result.GetStats().GetEvaluatedRate(),
-				)
-			}
-		}
-	}
-	return shardCounts
-}
-
-// shardingState reports which side's decision shards the stream.
-func shardingState(rateStoreShards, limitsShards int) string {
-	rateStoreSharded := rateStoreShards > 1
-	limitsSharded := limitsShards > 1
-	switch {
-	case rateStoreSharded && limitsSharded:
-		return "both"
-	case limitsSharded:
-		return "limits_only"
-	case rateStoreSharded:
-		return "rate_store_only"
-	default:
-		return "neither"
-	}
-}
-
-// shardStream shards (divides) the given stream into N smaller streams, where
-// N is the sharding size for the given stream. shardSteam returns the smaller
-// streams and their associated keys for hashing to ingesters, along with the
-// shard count shardCountFor recommended. That count is not necessarily the
-// number of streams returned, as shardNested limits the shards to the number
-// of entries.
-//
-// The number of shards is limited by the number of entries.
-func (d *Distributor) shardStream(stream logproto.InternalStreamAdapter, lbls labels.Labels, pushSize int, tenantID string, policy string, shardStreamsCfg shardstreams.Config) ([]KeyedStream, int) {
-	logger := log.With(util_log.WithUserID(tenantID, d.logger), "stream", stream.Labels)
-	shardCount := d.shardCountFor(logger, stream, pushSize, tenantID, shardStreamsCfg)
-	return d.shardStreamToCount(stream, lbls, tenantID, policy, shardStreamsCfg, shardCount), shardCount
-}
-
-// shardStreamToCount shards stream into shardCount smaller streams, whoever
-// decided that count, and returns them with their hash keys. The number of
-// streams returned is not necessarily shardCount, as shardNested limits the
-// shards to the number of entries.
-func (d *Distributor) shardStreamToCount(stream logproto.InternalStreamAdapter, lbls labels.Labels, tenantID string, policy string, shardStreamsCfg shardstreams.Config, shardCount int) []KeyedStream {
-	if shardCount <= 1 {
-		return []KeyedStream{{HashKey: lokiring.TokenFor(tenantID, stream.Labels), HashKeyNoShard: stream.Hash, Stream: stream, Policy: policy}}
-	}
-
-	d.m.streamShardCount.Inc()
-	if shardStreamsCfg.LoggingEnabled {
-		level.Info(log.With(util_log.WithUserID(tenantID, d.logger), "stream", stream.Labels)).Log("msg", "sharding request", "shard_count", shardCount)
-	}
-
-	return d.divideEntriesBetweenShards(tenantID, lbls, shardCount, shardStreamsCfg, stream, policy)
-}
-
-func (d *Distributor) divideEntriesBetweenShards(tenantID string, lbls labels.Labels, totalShards int, shardStreamsCfg shardstreams.Config, stream logproto.InternalStreamAdapter, policy string) []KeyedStream {
-	if totalShards <= 0 {
-		level.Error(d.logger).Log("msg", "attempt to create shard with zeroed total shards", "org_id", tenantID, "stream", stream.Labels, "entries_len", stream.EntryCount())
-		return nil
-	}
-
-	// Only nonempty shards advance the shard rotation.
-	startShard := d.shardTracker.LastShardNum(tenantID, stream.Hash)
-	shards := shardNested(stream, lbls, totalShards, startShard)
-
-	derivedStreams := make([]KeyedStream, 0, len(shards))
-	for i := range shards {
-		derivedStreams = append(derivedStreams, KeyedStream{
-			HashKey:        lokiring.TokenFor(tenantID, shards[i].Labels),
-			HashKeyNoShard: stream.Hash,
-			Stream:         shards[i],
-			Policy:         policy,
-		})
-
-		if shardStreamsCfg.LoggingEnabled {
-			level.Info(d.logger).Log("msg", "stream derived from sharding", "src-stream", stream.Labels, "derived-stream", shards[i].Labels)
-		}
-	}
-	d.shardTracker.SetLastShardNum(tenantID, stream.Hash, startShard+len(shards))
-
-	return derivedStreams
-}
-
 func (d *Distributor) truncateLines(vContext validationContext, stream logproto.InternalStreamAdapter) {
 	if !vContext.maxLineSizeTruncate {
 		return
@@ -1766,54 +1497,6 @@ func (d *Distributor) parseAndValidateStreamLabels(ctx context.Context, vContext
 
 	d.labelCache.Add(key, labelData{parsed.lbs, parsed.hash})
 	return parsed, "", nil
-}
-
-// shardCountFor returns the right number of shards to be used by the given stream.
-//
-// It first checks if the number of shards is present in the shard store. If it isn't it will calculate it
-// based on the rate stored in the rate store and will store the new evaluated number of shards.
-//
-// desiredRate is expected to be given in bytes.
-func (d *Distributor) shardCountFor(logger log.Logger, stream logproto.InternalStreamAdapter, pushSize int, tenantID string, streamShardcfg shardstreams.Config) int {
-	if streamShardcfg.DesiredRate.Val() <= 0 {
-		if streamShardcfg.LoggingEnabled {
-			level.Error(logger).Log("msg", "invalid desired rate", "desired_rate", streamShardcfg.DesiredRate.String())
-		}
-		return 1
-	}
-
-	rate, pushRate := d.rateStore.RateFor(tenantID, stream.Hash)
-	if pushRate == 0 {
-		// first push, don't shard until the rate is understood
-		return 1
-	}
-
-	if pushRate > 1 {
-		// High throughput. Let stream sharding do its job and
-		// don't attempt to amortize the push size over the
-		// real rate
-		pushRate = 1
-	}
-
-	n, capped := calculateShards(rate, int(float64(pushSize)*pushRate), streamShardcfg.DesiredRate.Val(), streamShardcfg.MaxShardCount)
-	if capped {
-		d.m.rateStoreMaxShardsLimited.WithLabelValues(tenantID).Inc()
-	}
-	return n
-}
-
-func calculateShards(rate int64, pushSize, desiredRate, maxShardCount int) (n int, capped bool) {
-	shards := float64(rate+int64(pushSize)) / float64(desiredRate)
-	if shards <= 1 {
-		return 1, false
-	}
-	n = int(math.Ceil(shards))
-	if maxShardCount > 0 && n > maxShardCount {
-		n = maxShardCount
-		capped = true
-	}
-	n = max(n, 1) // minumum number of shards is 1
-	return
 }
 
 func nestedStreamSize(s logproto.InternalStreamAdapter) int {

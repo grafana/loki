@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"hash/crc32"
 	"io"
+	"math"
+	"math/bits"
 	"slices"
 	"sort"
 	"strings"
@@ -39,9 +41,16 @@ type File struct {
 	config        *FileConfig
 
 	// Decryption state; non-nil when the file has encryption metadata.
-	decryption *DecryptionConfig
-	fileUnique []byte // AadFileUnique from encryption algorithm
-	aadPrefix  []byte // AadPrefix from encryption algorithm
+	decryption        *DecryptionConfig
+	footerKeyMetadata []byte // retrieval metadata retained independently of the footer buffer
+	fileUnique        []byte // AadFileUnique from encryption algorithm
+	aadPrefix         []byte // AadPrefix from encryption algorithm
+	// legacyModules is set when a module authenticates with the AAD parquet-go
+	// wrote before the spec module-type fix. Later modules then skip the spec attempt.
+	legacyModules atomic.Bool
+	// ctrPages is set for AES_GCM_CTR_V1. Modules other than column pages stay
+	// AES-GCM; the page bodies use CTR, which this package does not decrypt.
+	ctrPages bool
 }
 
 type FileView interface {
@@ -121,6 +130,13 @@ func OpenFile(r io.ReaderAt, size int64, options ...FileOption) (*File, error) {
 	if footerSize <= optimisticFooterSize {
 		footerData = optimisticFooterData[optimisticFooterSize-footerSize : optimisticFooterSize]
 	} else {
+		// The footer and its eight byte trailer have to fit in the file. The
+		// length comes from the file, so a small file can claim a footer of
+		// up to 4 GB; checking it here keeps a damaged file from making the
+		// process allocate that much memory before the read fails.
+		if footerSize > size-8 {
+			return nil, fmt.Errorf("parquet file footer of %d bytes does not fit in a file of %d bytes", footerSize, size)
+		}
 		footerData = make([]byte, footerSize)
 		if cast, ok := f.reader.(interface{ SetFooterSection(offset, length int64) }); ok {
 			cast.SetFooterSection(size-(footerSize+8), footerSize)
@@ -140,15 +156,9 @@ func OpenFile(r io.ReaderAt, size int64, options ...FileOption) (*File, error) {
 		}
 		encFooterEnvelope := footerData[pr.BytesRead():]
 
-		// Extract AAD parameters from the encryption algorithm.
-		var fileUnique, aadPrefix []byte
-		switch algo := cryptoMeta.EncryptionAlgorithm.Value.(type) {
-		case *format.AesGcmV1:
-			fileUnique = algo.AadFileUnique
-			aadPrefix = algo.AadPrefix
-		case *format.AesGcmCtrV1:
-			fileUnique = algo.AadFileUnique
-			aadPrefix = algo.AadPrefix
+		fileUnique, aadPrefix, supplyPrefix, ctrPages := encryptionAADParams(cryptoMeta.EncryptionAlgorithm)
+		if supplyPrefix {
+			return nil, errSupplyAADPrefix()
 		}
 
 		footerKey, err := c.Decryption.Keys.FooterKey(cryptoMeta.KeyMetadata)
@@ -160,12 +170,17 @@ func OpenFile(r io.ReaderAt, size int64, options ...FileOption) (*File, error) {
 		if err != nil {
 			return nil, fmt.Errorf("decrypting footer: %w", err)
 		}
-		if err := thrift.Unmarshal(&f.protocol, plainFooter, &f.metadata); err != nil {
+		// parquet-mr encrypts the whole TMemoryBuffer backing array, so the
+		// authenticated plaintext is the FileMetaData thrift followed by zero
+		// padding. The struct is self-delimiting; the zeros are not part of it.
+		if err := unmarshalThriftAllowPadding(&f.protocol, plainFooter, &f.metadata); err != nil {
 			return nil, fmt.Errorf("reading parquet file metadata from decrypted footer: %w", err)
 		}
 		f.decryption = c.Decryption
+		f.footerKeyMetadata = bytes.Clone(cryptoMeta.KeyMetadata)
 		f.fileUnique = fileUnique
 		f.aadPrefix = aadPrefix
+		f.ctrPages = ctrPages
 	} else {
 		// Decode the footer metadata using a reader that tracks bytes consumed,
 		// so that we can detect a trailing 28-byte AES-GCM signature without
@@ -184,14 +199,9 @@ func OpenFile(r io.ReaderAt, size int64, options ...FileOption) (*File, error) {
 			if c.Decryption == nil {
 				return nil, fmt.Errorf("parquet file has a signed footer but no DecryptionConfig was provided")
 			}
-			var fileUnique, aadPrefix []byte
-			switch algo := f.metadata.EncryptionAlgorithm.Value.(type) {
-			case *format.AesGcmV1:
-				fileUnique = algo.AadFileUnique
-				aadPrefix = algo.AadPrefix
-			case *format.AesGcmCtrV1:
-				fileUnique = algo.AadFileUnique
-				aadPrefix = algo.AadPrefix
+			fileUnique, aadPrefix, supplyPrefix, ctrPages := encryptionAADParams(f.metadata.EncryptionAlgorithm)
+			if supplyPrefix {
+				return nil, errSupplyAADPrefix()
 			}
 			plainFooterBytes := footerData[:pr.BytesRead()]
 			sig := footerData[pr.BytesRead():]
@@ -201,12 +211,18 @@ func OpenFile(r io.ReaderAt, size int64, options ...FileOption) (*File, error) {
 				return nil, fmt.Errorf("retrieving footer signing key: %w", err)
 			}
 			footerAAD := makeAAD(aadPrefix, fileUnique, footerModule)
-			if err := verifyFooterSignature(footerKey, footerAAD, plainFooterBytes, sig); err != nil {
+			legacySig, err := verifyFooterSignature(footerKey, footerAAD, plainFooterBytes, sig)
+			if err != nil {
 				return nil, err
 			}
+			if legacySig {
+				f.legacyModules.Store(true)
+			}
 			f.decryption = c.Decryption
+			f.footerKeyMetadata = bytes.Clone(f.metadata.FooterSigningKeyMetadata)
 			f.fileUnique = fileUnique
 			f.aadPrefix = aadPrefix
+			f.ctrPages = ctrPages
 		default:
 			return nil, fmt.Errorf("reading parquet file metadata: unexpected trailing bytes at the end of thrift input: %d", trailing)
 		}
@@ -268,11 +284,13 @@ func OpenFile(r io.ReaderAt, size int64, options ...FileOption) (*File, error) {
 					// Encrypted columns cannot be decoded here because the bloom
 					// filter bytes on disk are AES-GCM envelopes, not plain
 					// thrift.  Defer loading to the lazy readBloomFilter path.
-					if cc.decryptionKey != nil {
+					if cc.decryptionKey != nil || cc.missingKey {
 						continue
 					}
 
-					section.Seek(offset, io.SeekStart)
+					// Seek only fails when the target is before the section base.
+					// This section starts at byte 0 and the offset is positive.
+					_, _ = section.Seek(offset, io.SeekStart)
 					rbuf.Reset(section)
 
 					header = format.BloomFilterHeader{}
@@ -295,13 +313,13 @@ func OpenFile(r io.ReaderAt, size int64, options ...FileOption) (*File, error) {
 							return nil, fmt.Errorf("reading bloom filter data: %w", err)
 						}
 						// Create bloom filter using in-memory data.
-						bf, err := newBloomFilter(bytes.NewReader(bloomData), 0, &header)
+						bf, err := newBloomFilter(bytes.NewReader(bloomData), 0, &header, f.compressionCodecs())
 						if err != nil {
 							return nil, fmt.Errorf("reading bloom filter: %w", err)
 						}
 						cc.bloomFilter.Store(bf)
 					} else {
-						bf, err := newBloomFilter(f, offset, &header)
+						bf, err := newBloomFilter(f, offset, &header, f.compressionCodecs())
 						if err != nil {
 							return nil, fmt.Errorf("reading bloom filter: %w", err)
 						}
@@ -315,6 +333,40 @@ func OpenFile(r io.ReaderAt, size int64, options ...FileOption) (*File, error) {
 	sortKeyValueMetadata(f.metadata.KeyValueMetadata)
 	f.reader = r // restore in case an optimistic reader was used
 	return f, nil
+}
+
+const maxPageIndexGap = 1 << 20
+
+type pageIndexRange struct {
+	present bool
+	offset  int64
+	end     int64
+	total   int64
+}
+
+func (r *pageIndexRange) add(offset int64, length int32, fileSize int64, kind string) error {
+	if offset < 0 || length < 0 {
+		return fmt.Errorf("invalid %s range: offset=%d length=%d", kind, offset, length)
+	}
+	if offset == 0 {
+		return nil
+	}
+	n := int64(length)
+	if offset > fileSize || n > fileSize-offset {
+		return fmt.Errorf("%s range offset=%d length=%d exceeds file size %d", kind, offset, length, fileSize)
+	}
+	r.present = true
+	r.total += n
+	if n > 0 {
+		end := offset + n
+		if r.offset == 0 || offset < r.offset {
+			r.offset = offset
+		}
+		if end > r.end {
+			r.end = end
+		}
+	}
+	return nil
 }
 
 // ReadPageIndex reads the page index section of the parquet file f.
@@ -344,14 +396,9 @@ func OpenFile(r io.ReaderAt, size int64, options ...FileOption) (*File, error) {
 // this case the page index is not cached within the file, programs are expected
 // to make use of independently from the parquet package.
 func (f *File) ReadPageIndex() ([]format.ColumnIndex, []format.OffsetIndex, error) {
-	if len(f.metadata.RowGroups) == 0 {
+	if len(f.metadata.RowGroups) == 0 || len(f.metadata.RowGroups[0].Columns) == 0 {
 		return nil, nil, nil
 	}
-
-	columnIndexOffset := f.metadata.RowGroups[0].Columns[0].ColumnIndexOffset
-	offsetIndexOffset := f.metadata.RowGroups[0].Columns[0].OffsetIndexOffset
-	columnIndexLength := int64(0)
-	offsetIndexLength := int64(0)
 
 	forEachColumnChunk := func(do func(int, int, *format.ColumnChunk) error) error {
 		for i := range f.metadata.RowGroups {
@@ -365,13 +412,18 @@ func (f *File) ReadPageIndex() ([]format.ColumnIndex, []format.OffsetIndex, erro
 		return nil
 	}
 
-	forEachColumnChunk(func(_, _ int, c *format.ColumnChunk) error {
-		columnIndexLength += int64(c.ColumnIndexLength)
-		offsetIndexLength += int64(c.OffsetIndexLength)
-		return nil
+	var columnIndexRange, offsetIndexRange pageIndexRange
+	err := forEachColumnChunk(func(_, _ int, c *format.ColumnChunk) error {
+		if err := columnIndexRange.add(c.ColumnIndexOffset, c.ColumnIndexLength, f.size, "column index"); err != nil {
+			return err
+		}
+		return offsetIndexRange.add(c.OffsetIndexOffset, c.OffsetIndexLength, f.size, "offset index")
 	})
+	if err != nil {
+		return nil, nil, err
+	}
 
-	if columnIndexLength == 0 && offsetIndexLength == 0 {
+	if !columnIndexRange.present && !offsetIndexRange.present {
 		return nil, nil, nil
 	}
 
@@ -379,37 +431,25 @@ func (f *File) ReadPageIndex() ([]format.ColumnIndex, []format.OffsetIndex, erro
 	numColumns := len(f.metadata.RowGroups[0].Columns)
 	numColumnChunks := numRowGroups * numColumns
 
-	columnIndexes := make([]format.ColumnIndex, numColumnChunks)
-	offsetIndexes := make([]format.OffsetIndex, numColumnChunks)
-
-	// The column index and the offset index get separate buffers because the
-	// values decoded below alias them: ColumnIndex.MinValues and MaxValues are
-	// sub-slices of the bytes they were decoded from. A single shared buffer
-	// would be overwritten by the offset index read, corrupting the min/max
-	// statistics of every column.
-	var columnIndexBuffer, offsetIndexBuffer []byte
-	if columnIndexOffset > 0 {
-		columnIndexBuffer = make([]byte, columnIndexLength)
-	}
-	if offsetIndexOffset > 0 {
-		offsetIndexBuffer = make([]byte, offsetIndexLength)
-	}
-
 	// One reader and one decoder are reused across every column chunk. Decoding
 	// each chunk with thrift.Unmarshal instead would clone the chunk's bytes and
 	// allocate a reader for it, twice per column chunk.
 	reader := f.protocol.NewReaderFromBytes(nil)
 	decoder := thrift.NewDecoder(reader)
 
-	decode := func(b []byte, v any) error {
+	// allowPad is set for modules decrypted from a parquet-mr file. Those
+	// plaintexts carry zero padding after the thrift struct. Plaintext modules
+	// stay strict so a truncated index is still reported.
+	decode := func(b []byte, v any, allowPad bool) error {
 		reader.ResetBytes(b)
 		if err := decoder.Decode(v); err != nil {
 			return err
 		}
-		if n := len(b) - reader.BytesRead(); n != 0 {
-			return fmt.Errorf("unexpected trailing bytes at the end of thrift input: %d", n)
+		rest := b[reader.BytesRead():]
+		if len(rest) == 0 || (allowPad && trailingZeros(rest)) {
+			return nil
 		}
-		return nil
+		return fmt.Errorf("unexpected trailing bytes at the end of thrift input: %d", len(rest))
 	}
 
 	// pageIndexKey returns the AES key used to decrypt this column's
@@ -422,7 +462,7 @@ func (f *File) ReadPageIndex() ([]format.ColumnIndex, []format.OffsetIndex, erro
 		}
 		switch crypto := c.CryptoMetadata.Value.(type) {
 		case *format.EncryptionWithFooterKey:
-			return f.decryption.Keys.FooterKey(nil)
+			return f.decryption.Keys.FooterKey(f.footerKeyMetadata)
 		case *format.EncryptionWithColumnKey:
 			return f.decryption.Keys.ColumnKey(crypto.PathInSchema, crypto.KeyMetadata)
 		default:
@@ -430,93 +470,162 @@ func (f *File) ReadPageIndex() ([]format.ColumnIndex, []format.OffsetIndex, erro
 		}
 	}
 
-	if columnIndexOffset > 0 {
-		columnIndexData := columnIndexBuffer
+	// Column indexes and offset indexes get separate buffers because the values
+	// decoded below alias them: ColumnIndex.MinValues and MaxValues are
+	// sub-slices of the bytes they were decoded from.
+	readSection := func(
+		r pageIndexRange,
+		kind string,
+		module byte,
+		setSection func(offset, length int64),
+		chunkRange func(*format.ColumnChunk) (int64, int32),
+		decodeAt func(idx int, buf []byte, allowPad bool) error,
+	) error {
+		span := r.end - r.offset
+		bulk := span > 0 && (span <= r.total || span-r.total <= maxPageIndexGap)
 
-		if cast, ok := f.reader.(interface{ SetColumnIndexSection(offset, length int64) }); ok {
-			cast.SetColumnIndexSection(columnIndexOffset, columnIndexLength)
-		}
-		if _, err := f.readAt(columnIndexData, columnIndexOffset); err != nil {
-			return nil, nil, fmt.Errorf("reading %d bytes column index at offset %d: %w", columnIndexLength, columnIndexOffset, err)
+		var data []byte
+		if bulk {
+			data = make([]byte, span)
+			if setSection != nil {
+				setSection(r.offset, span)
+			}
+			if _, err := f.readAt(data, r.offset); err != nil {
+				return fmt.Errorf("reading %d bytes %s at offset %d: %w", span, kind, r.offset, err)
+			}
+		} else if r.total > 0 {
+			data = make([]byte, r.total)
 		}
 
-		err := forEachColumnChunk(func(i, j int, c *format.ColumnChunk) error {
-			// Some parquet files are missing the column index on some columns.
-			//
-			// An example of this file is testdata/alltypes_tiny_pages_plain.parquet
-			// which was added in https://github.com/apache/parquet-testing/pull/24.
-			if c.ColumnIndexOffset > 0 {
-				offset := c.ColumnIndexOffset - columnIndexOffset
-				length := int64(c.ColumnIndexLength)
-				buffer := columnIndexData[offset : offset+length]
-				key, err := pageIndexKey(c)
+		pos := int64(0)
+		return forEachColumnChunk(func(i, j int, c *format.ColumnChunk) error {
+			offset, length := chunkRange(c)
+			if offset == 0 {
+				return nil
+			}
+			var buffer []byte
+			if n := int64(length); n > 0 {
+				if bulk {
+					rel := offset - r.offset
+					buffer = data[rel : rel+n]
+				} else {
+					buffer = data[pos : pos+n]
+					pos += n
+					if _, err := f.readAt(buffer, offset); err != nil {
+						return fmt.Errorf("reading %d bytes %s at offset %d: %w", n, kind, offset, err)
+					}
+				}
+			}
+			key, err := pageIndexKey(c)
+			if err != nil {
+				if errors.Is(err, ErrKeyNotFound) {
+					return nil
+				}
+				return fmt.Errorf("resolving %s key: rowGroup=%d col=%d: %w", kind, i, j, err)
+			}
+			if key != nil {
+				plain, err := decryptWithLegacy(key, buffer, f.aadPrefix, f.fileUnique, module, []int16{int16(i), int16(j)}, &f.legacyModules)
 				if err != nil {
-					if errors.Is(err, ErrKeyNotFound) {
-						return nil
-					}
-					return fmt.Errorf("resolving column index key: rowGroup=%d col=%d: %w", i, j, err)
+					return fmt.Errorf("decrypting %s: rowGroup=%d col=%d: %w", kind, i, j, err)
 				}
-				if key != nil {
-					aad := makeAAD(f.aadPrefix, f.fileUnique, columnIndexModule, int16(i), int16(j))
-					plain, err := decryptModule(key, aad, buffer)
-					if err != nil {
-						return fmt.Errorf("decrypting column index: rowGroup=%d col=%d: %w", i, j, err)
-					}
-					buffer = plain
-				}
-				if err := decode(buffer, &columnIndexes[(i*numColumns)+j]); err != nil {
-					return fmt.Errorf("decoding column index: rowGroup=%d columnChunk=%d/%d: %w", i, j, numColumns, err)
-				}
+				buffer = plain
+			}
+			if err := decodeAt((i*numColumns)+j, buffer, key != nil); err != nil {
+				return fmt.Errorf("decoding %s: rowGroup=%d columnChunk=%d/%d: %w", kind, i, j, numColumns, err)
 			}
 			return nil
 		})
+	}
+
+	var columnIndexes []format.ColumnIndex
+	if columnIndexRange.present {
+		columnIndexes = make([]format.ColumnIndex, numColumnChunks)
+		var setSection func(offset, length int64)
+		if cast, ok := f.reader.(interface{ SetColumnIndexSection(offset, length int64) }); ok {
+			setSection = cast.SetColumnIndexSection
+		}
+		err := readSection(
+			columnIndexRange,
+			"column index",
+			columnIndexModule,
+			setSection,
+			func(c *format.ColumnChunk) (int64, int32) {
+				return c.ColumnIndexOffset, c.ColumnIndexLength
+			},
+			func(idx int, buf []byte, allowPad bool) error {
+				return decode(buf, &columnIndexes[idx], allowPad)
+			},
+		)
 		if err != nil {
 			return nil, nil, err
 		}
 	}
 
-	if offsetIndexOffset > 0 {
-		offsetIndexData := offsetIndexBuffer
-
+	var offsetIndexes []format.OffsetIndex
+	if offsetIndexRange.present {
+		offsetIndexes = make([]format.OffsetIndex, numColumnChunks)
+		var setSection func(offset, length int64)
 		if cast, ok := f.reader.(interface{ SetOffsetIndexSection(offset, length int64) }); ok {
-			cast.SetOffsetIndexSection(offsetIndexOffset, offsetIndexLength)
+			setSection = cast.SetOffsetIndexSection
 		}
-		if _, err := f.readAt(offsetIndexData, offsetIndexOffset); err != nil {
-			return nil, nil, fmt.Errorf("reading %d bytes offset index at offset %d: %w", offsetIndexLength, offsetIndexOffset, err)
-		}
-
-		err := forEachColumnChunk(func(i, j int, c *format.ColumnChunk) error {
-			if c.OffsetIndexOffset > 0 {
-				offset := c.OffsetIndexOffset - offsetIndexOffset
-				length := int64(c.OffsetIndexLength)
-				buffer := offsetIndexData[offset : offset+length]
-				key, err := pageIndexKey(c)
-				if err != nil {
-					if errors.Is(err, ErrKeyNotFound) {
-						return nil
-					}
-					return fmt.Errorf("resolving offset index key: rowGroup=%d col=%d: %w", i, j, err)
-				}
-				if key != nil {
-					aad := makeAAD(f.aadPrefix, f.fileUnique, offsetIndexModule, int16(i), int16(j))
-					plain, err := decryptModule(key, aad, buffer)
-					if err != nil {
-						return fmt.Errorf("decrypting offset index: rowGroup=%d col=%d: %w", i, j, err)
-					}
-					buffer = plain
-				}
-				if err := decode(buffer, &offsetIndexes[(i*numColumns)+j]); err != nil {
-					return fmt.Errorf("decoding offset index: rowGroup=%d columnChunk=%d/%d: %w", i, j, numColumns, err)
-				}
-			}
-			return nil
-		})
+		err := readSection(
+			offsetIndexRange,
+			"offset index",
+			offsetIndexModule,
+			setSection,
+			func(c *format.ColumnChunk) (int64, int32) {
+				return c.OffsetIndexOffset, c.OffsetIndexLength
+			},
+			func(idx int, buf []byte, allowPad bool) error {
+				return decode(buf, &offsetIndexes[idx], allowPad)
+			},
+		)
 		if err != nil {
 			return nil, nil, err
 		}
 	}
 
 	return columnIndexes, offsetIndexes, nil
+}
+
+// encryptionAADParams reads the AAD inputs and algorithm variant stored in
+// either FileCryptoMetaData or FileMetaData.
+func encryptionAADParams(algo format.EncryptionAlgorithm) (fileUnique, aadPrefix []byte, supplyPrefix, ctrPages bool) {
+	switch v := algo.Value.(type) {
+	case *format.AesGcmV1:
+		return v.AadFileUnique, v.AadPrefix, v.SupplyAadPrefix, false
+	case *format.AesGcmCtrV1:
+		return v.AadFileUnique, v.AadPrefix, v.SupplyAadPrefix, true
+	default:
+		return nil, nil, false, false
+	}
+}
+
+// unmarshalThriftAllowPadding decodes one thrift value and accepts a tail of
+// zero bytes. parquet-mr encrypts TMemoryBuffer.getArray(), whose capacity is
+// larger than the bytes actually written; the unused tail is zeros.
+func unmarshalThriftAllowPadding(p thrift.Protocol, b []byte, v any) error {
+	pr := p.NewReaderFromBytes(slices.Clone(b))
+	if err := thrift.NewDecoder(pr).Decode(v); err != nil {
+		return err
+	}
+	rest := b[pr.BytesRead():]
+	for _, c := range rest {
+		if c != 0 {
+			return fmt.Errorf("unexpected trailing bytes at the end of thrift input: %d", len(rest))
+		}
+	}
+	return nil
+}
+
+// trailingZeros reports whether b is empty or contains only zero bytes.
+func trailingZeros(b []byte) bool {
+	for _, c := range b {
+		if c != 0 {
+			return false
+		}
+	}
+	return true
 }
 
 // decryptAllColumnMetadata decrypts EncryptedColumnMetadata for every column
@@ -543,7 +652,7 @@ func (f *File) decryptAllColumnMetadata() error {
 			switch crypto := chunk.CryptoMetadata.Value.(type) {
 			case *format.EncryptionWithFooterKey:
 				var err error
-				key, err = f.decryption.Keys.FooterKey(nil)
+				key, err = f.decryption.Keys.FooterKey(f.footerKeyMetadata)
 				if err != nil {
 					return fmt.Errorf("resolving footer key for column metadata: %w", err)
 				}
@@ -564,13 +673,12 @@ func (f *File) decryptAllColumnMetadata() error {
 				continue
 			}
 			// rg.Ordinal is reliable here because validateRowGroupOrdinals ran above.
-			aad := makeAAD(f.aadPrefix, f.fileUnique, columnMetaDataModule, rg.Ordinal, int16(colIdx))
-			plain, err := decryptModule(key, aad, chunk.EncryptedColumnMetadata)
+			plain, err := decryptWithLegacy(key, chunk.EncryptedColumnMetadata, f.aadPrefix, f.fileUnique, columnMetaDataModule, []int16{rg.Ordinal, int16(colIdx)}, &f.legacyModules)
 			if err != nil {
 				return fmt.Errorf("decrypting column metadata: rowGroup=%d col=%d: %w", rg.Ordinal, colIdx, err)
 			}
 			compact := thrift.CompactProtocol{}
-			if err := thrift.Unmarshal(&compact, plain, &chunk.MetaData); err != nil {
+			if err := unmarshalThriftAllowPadding(&compact, plain, &chunk.MetaData); err != nil {
 				return fmt.Errorf("decoding column metadata: rowGroup=%d col=%d: %w", rg.Ordinal, colIdx, err)
 			}
 		}
@@ -617,9 +725,11 @@ func (f *File) ReadAt(b []byte, off int64) (int, error) {
 	return f.readAt(b, off)
 }
 
-// ColumnIndexes returns the page index of the parquet file f.
+// ColumnIndexes returns the column index of the parquet file f.
 //
-// If the file did not contain a column index, the method returns an empty slice.
+// If the file did not contain any column indexes, the method returns an empty
+// slice. In a partially indexed file, chunks without a column index have
+// zero-valued entries; prefer ColumnChunk.ColumnIndex to inspect a single chunk.
 func (f *File) ColumnIndexes() []format.ColumnIndex { return f.columnIndexes }
 
 // OffsetIndexes returns the page index of the parquet file f.
@@ -634,10 +744,6 @@ func (f *File) OffsetIndexes() []format.OffsetIndex { return f.offsetIndexes }
 // The ok boolean will be true if the key was found, false otherwise.
 func (f *File) Lookup(key string) (value string, ok bool) {
 	return lookupKeyValueMetadata(f.metadata.KeyValueMetadata, key)
-}
-
-func (f *File) hasIndexes() bool {
-	return f.columnIndexes != nil && f.offsetIndexes != nil
 }
 
 var _ io.ReaderAt = (*File)(nil)
@@ -676,23 +782,29 @@ func (g *FileRowGroup) init(file *File, columns []*Column, rowGroup *format.RowG
 	g.columns = make([]ColumnChunk, len(rowGroup.Columns))
 	g.sorting = make([]SortingColumn, len(rowGroup.SortingColumns))
 	fileColumnChunks := make([]FileColumnChunk, len(rowGroup.Columns))
-	fileColumnIndexes := make([]FileColumnIndex, len(rowGroup.Columns))
-	fileOffsetIndexes := make([]FileOffsetIndex, len(rowGroup.Columns))
+	var fileColumnIndexes []FileColumnIndex
+	if len(file.columnIndexes) > 0 {
+		fileColumnIndexes = make([]FileColumnIndex, len(rowGroup.Columns))
+	}
+	var fileOffsetIndexes []FileOffsetIndex
+	if len(file.offsetIndexes) > 0 {
+		fileOffsetIndexes = make([]FileOffsetIndex, len(rowGroup.Columns))
+	}
 
 	for i := range g.columns {
+		chunk := &rowGroup.Columns[i]
 		fileColumnChunks[i] = FileColumnChunk{
 			file:            file,
 			column:          columns[i],
 			rowGroup:        rowGroup,
-			chunk:           &rowGroup.Columns[i],
+			chunk:           chunk,
 			columnOrdinal:   int16(i),
 			rowGroupOrdinal: rowGroup.Ordinal,
 		}
 		if file.decryption != nil {
-			chunk := &rowGroup.Columns[i]
 			switch crypto := chunk.CryptoMetadata.Value.(type) {
 			case *format.EncryptionWithFooterKey:
-				key, err := file.decryption.Keys.FooterKey(nil)
+				key, err := file.decryption.Keys.FooterKey(file.footerKeyMetadata)
 				if err != nil {
 					return fmt.Errorf("resolving footer key for column %q: %w", columnPathString(columns[i].Path()), err)
 				}
@@ -704,8 +816,9 @@ func (g *FileRowGroup) init(file *File, columns []*Column, rowGroup *format.RowG
 					fileColumnChunks[i].decryptionKey = key
 				case errors.Is(err, ErrKeyNotFound):
 					// Caller intentionally omitted this column's key.  Leave
-					// decryptionKey nil so the chunk fails only if the data is
-					// actually accessed.
+					// decryptionKey nil and remember the miss so a later read
+					// returns ErrKeyNotFound instead of trying to parse ciphertext.
+					fileColumnChunks[i].missingKey = true
 				default:
 					// Real error (KMS failure, bad metadata, …) must surface so
 					// the caller learns the cause instead of seeing later
@@ -715,24 +828,32 @@ func (g *FileRowGroup) init(file *File, columns []*Column, rowGroup *format.RowG
 			}
 		}
 
-		if file.hasIndexes() {
+		if chunk.CryptoMetadata.Value == nil || fileColumnChunks[i].decryptionKey != nil {
 			j := (int(rowGroup.Ordinal) * len(columns)) + i
-
-			fileColumnIndexes[i] = FileColumnIndex{index: &file.columnIndexes[j], kind: columns[i].Type().Kind()}
-			fileOffsetIndexes[i] = FileOffsetIndex{index: &file.offsetIndexes[j]}
-
-			fileColumnChunks[i].columnIndex.Store(&fileColumnIndexes[i])
-			fileColumnChunks[i].offsetIndex.Store(&fileOffsetIndexes[i])
+			if len(file.columnIndexes) > 0 && chunk.ColumnIndexOffset > 0 {
+				fileColumnIndexes[i] = makeFileColumnIndex(&file.columnIndexes[j], columns[i].Type())
+				fileColumnChunks[i].columnIndex.Store(&fileColumnIndexes[i])
+			}
+			if len(file.offsetIndexes) > 0 && chunk.OffsetIndexOffset > 0 {
+				fileOffsetIndexes[i] = FileOffsetIndex{index: &file.offsetIndexes[j]}
+				fileColumnChunks[i].offsetIndex.Store(&fileOffsetIndexes[i])
+			}
 		}
 
 		g.columns[i] = &fileColumnChunks[i]
 	}
 
-	for i := range g.sorting {
+	for i, sorting := range rowGroup.SortingColumns {
+		column := columns[sorting.ColumnIdx]
+		if column.ignoreOrder {
+			// Later sorting keys are ordered only within ties on this key.
+			g.sorting = g.sorting[:i]
+			break
+		}
 		g.sorting[i] = &fileSortingColumn{
-			column:     columns[rowGroup.SortingColumns[i].ColumnIdx],
-			descending: rowGroup.SortingColumns[i].Descending,
-			nullsFirst: rowGroup.SortingColumns[i].NullsFirst,
+			column:     column,
+			descending: sorting.Descending,
+			nullsFirst: sorting.NullsFirst,
 		}
 	}
 	return nil
@@ -805,9 +926,19 @@ type FileColumnChunk struct {
 	bloomFilter atomic.Pointer[FileBloomFilter]
 
 	// Decryption state; decryptionKey is nil when the column is not encrypted.
+	// missingKey is set when the column is encrypted and the retriever returned
+	// ErrKeyNotFound.
 	decryptionKey   []byte
+	missingKey      bool
 	columnOrdinal   int16
 	rowGroupOrdinal int16
+}
+
+func (c *FileColumnChunk) errIfMissingKey() error {
+	if !c.missingKey {
+		return nil
+	}
+	return fmt.Errorf("reading encrypted column %q: %w", columnPathString(c.column.Path()), ErrKeyNotFound)
 }
 
 // File returns the file that this column chunk belongs to.
@@ -822,8 +953,20 @@ func (c *FileColumnChunk) Type() Type { return c.column.Type() }
 // Column returns the column index of this chunk in its parent row group.
 func (c *FileColumnChunk) Column() int { return int(c.column.Index()) }
 
-// Bounds returns the min and max values found in the column chunk.
+// Bounds returns the min and max values found in the column chunk. The values
+// are the footer statistics, decoded as stored.
+//
+// ok is false when either statistic is missing, when the column order is
+// undefined, or when a FLOAT or DOUBLE statistic is NaN.
+//
+// Footer statistics use the type-defined column order. Under that order a
+// minimum of +0 also admits -0, and a maximum of -0 also admits +0. Bounds
+// returns the stored endpoints with their signs unchanged, so callers that
+// need both zeros covered widen a +0 minimum to -0 and a -0 maximum to +0.
 func (c *FileColumnChunk) Bounds() (min, max Value, ok bool) {
+	if c.column.ignoreOrder {
+		return min, max, false
+	}
 	stats := &c.chunk.MetaData.Statistics
 	columnKind := c.Type().Kind()
 	hasMinValue := stats.MinValue != nil
@@ -834,7 +977,20 @@ func (c *FileColumnChunk) Bounds() (min, max Value, ok bool) {
 	if hasMaxValue {
 		max = columnKind.Value(stats.MaxValue)
 	}
-	return min, max, hasMinValue && hasMaxValue
+	ok = hasMinValue && hasMaxValue
+	if ok {
+		switch columnKind {
+		case Float:
+			ok = !math.IsNaN(float64(min.Float())) && !math.IsNaN(float64(max.Float()))
+		case Double:
+			ok = !math.IsNaN(min.Double()) && !math.IsNaN(max.Double())
+		case FixedLenByteArray:
+			if _, isFloat16 := c.column.Type().(float16Type); isFloat16 {
+				ok = !float16IsNaN(min.ByteArray()) && !float16IsNaN(max.ByteArray())
+			}
+		}
+	}
+	return min, max, ok
 }
 
 // Pages returns a page reader for the column chunk.
@@ -948,6 +1104,12 @@ func (c *FileColumnChunk) readColumnIndex() (*FileColumnIndex, error) {
 }
 
 func (c *FileColumnChunk) readColumnIndexFrom(reader io.ReaderAt) (*FileColumnIndex, error) {
+	if err := c.errIfMissingKey(); err != nil {
+		return nil, err
+	}
+	if c.column.ignoreOrder {
+		return nil, nil
+	}
 	if index := c.columnIndex.Load(); index != nil {
 		return index, nil
 	}
@@ -964,17 +1126,23 @@ func (c *FileColumnChunk) readColumnIndexFrom(reader io.ReaderAt) (*FileColumnIn
 	}
 	plain := indexData
 	if c.decryptionKey != nil {
-		aad := makeAAD(c.file.aadPrefix, c.file.fileUnique, columnIndexModule, c.rowGroupOrdinal, c.columnOrdinal)
-		decrypted, err := decryptModule(c.decryptionKey, aad, indexData)
+		decrypted, err := decryptWithLegacy(c.decryptionKey, indexData, c.file.aadPrefix, c.file.fileUnique, columnIndexModule, []int16{c.rowGroupOrdinal, c.columnOrdinal}, &c.file.legacyModules)
 		if err != nil {
 			return nil, fmt.Errorf("decrypting column index: rowGroup=%d col=%d: %w", c.rowGroupOrdinal, c.columnOrdinal, err)
 		}
 		plain = decrypted
 	}
-	if err := thrift.Unmarshal(&c.file.protocol, plain, &columnIndex); err != nil {
-		return nil, fmt.Errorf("decode column index: rowGroup=%d columnChunk=%d/%d: %w", c.rowGroup.Ordinal, c.Column(), len(c.rowGroup.Columns), err)
+	var decErr error
+	if c.decryptionKey != nil {
+		decErr = unmarshalThriftAllowPadding(&c.file.protocol, plain, &columnIndex)
+	} else {
+		decErr = thrift.Unmarshal(&c.file.protocol, plain, &columnIndex)
 	}
-	index := &FileColumnIndex{index: &columnIndex, kind: c.column.Type().Kind()}
+	if decErr != nil {
+		return nil, fmt.Errorf("decode column index: rowGroup=%d columnChunk=%d/%d: %w", c.rowGroup.Ordinal, c.Column(), len(c.rowGroup.Columns), decErr)
+	}
+	index := new(FileColumnIndex)
+	*index = makeFileColumnIndex(&columnIndex, c.column.Type())
 	// We do a CAS (and Load on CAS failure) instead of a simple Store for
 	// the nice property that concurrent calling goroutines will only ever
 	// observe a single pointer value for the result.
@@ -986,6 +1154,9 @@ func (c *FileColumnChunk) readColumnIndexFrom(reader io.ReaderAt) (*FileColumnIn
 }
 
 func (c *FileColumnChunk) readOffsetIndex(reader io.ReaderAt) (*FileOffsetIndex, error) {
+	if err := c.errIfMissingKey(); err != nil {
+		return nil, err
+	}
 	if index := c.offsetIndex.Load(); index != nil {
 		return index, nil
 	}
@@ -1002,15 +1173,20 @@ func (c *FileColumnChunk) readOffsetIndex(reader io.ReaderAt) (*FileOffsetIndex,
 	}
 	plain := indexData
 	if c.decryptionKey != nil {
-		aad := makeAAD(c.file.aadPrefix, c.file.fileUnique, offsetIndexModule, c.rowGroupOrdinal, c.columnOrdinal)
-		decrypted, err := decryptModule(c.decryptionKey, aad, indexData)
+		decrypted, err := decryptWithLegacy(c.decryptionKey, indexData, c.file.aadPrefix, c.file.fileUnique, offsetIndexModule, []int16{c.rowGroupOrdinal, c.columnOrdinal}, &c.file.legacyModules)
 		if err != nil {
 			return nil, fmt.Errorf("decrypting offset index: rowGroup=%d col=%d: %w", c.rowGroupOrdinal, c.columnOrdinal, err)
 		}
 		plain = decrypted
 	}
-	if err := thrift.Unmarshal(&c.file.protocol, plain, &offsetIndex); err != nil {
-		return nil, fmt.Errorf("decode offset index: rowGroup=%d columnChunk=%d/%d: %w", c.rowGroup.Ordinal, c.Column(), len(c.rowGroup.Columns), err)
+	var decErr error
+	if c.decryptionKey != nil {
+		decErr = unmarshalThriftAllowPadding(&c.file.protocol, plain, &offsetIndex)
+	} else {
+		decErr = thrift.Unmarshal(&c.file.protocol, plain, &offsetIndex)
+	}
+	if decErr != nil {
+		return nil, fmt.Errorf("decode offset index: rowGroup=%d columnChunk=%d/%d: %w", c.rowGroup.Ordinal, c.Column(), len(c.rowGroup.Columns), decErr)
 	}
 	index := &FileOffsetIndex{index: &offsetIndex}
 	if !c.offsetIndex.CompareAndSwap(nil, index) {
@@ -1021,6 +1197,9 @@ func (c *FileColumnChunk) readOffsetIndex(reader io.ReaderAt) (*FileOffsetIndex,
 }
 
 func (c *FileColumnChunk) readBloomFilter(reader io.ReaderAt) (*FileBloomFilter, error) {
+	if err := c.errIfMissingKey(); err != nil {
+		return nil, err
+	}
 	if filter := c.bloomFilter.Load(); filter != nil {
 		return filter, nil
 	}
@@ -1039,8 +1218,7 @@ func (c *FileColumnChunk) readBloomFilter(reader io.ReaderAt) (*FileBloomFilter,
 	var filter *FileBloomFilter
 
 	if c.decryptionKey != nil {
-		hdrAAD := makeAAD(c.file.aadPrefix, c.file.fileUnique, bloomFilterHdrModule, c.rowGroupOrdinal, c.columnOrdinal)
-		hdrPlain, err := readDecryptedEnvelopeFrom(rbuf, c.decryptionKey, hdrAAD)
+		hdrPlain, err := decryptModuleReader(rbuf, c.decryptionKey, c.file.aadPrefix, c.file.fileUnique, bloomFilterHdrModule, &c.file.legacyModules, false, c.rowGroupOrdinal, c.columnOrdinal)
 		if err != nil {
 			return nil, fmt.Errorf("decrypting bloom filter header: %w", err)
 		}
@@ -1048,12 +1226,11 @@ func (c *FileColumnChunk) readBloomFilter(reader io.ReaderAt) (*FileBloomFilter,
 		if err := thrift.NewDecoder(compact.NewReaderFromBytes(hdrPlain)).Decode(&header); err != nil {
 			return nil, fmt.Errorf("decoding encrypted bloom filter header: %w", err)
 		}
-		bitsAAD := makeAAD(c.file.aadPrefix, c.file.fileUnique, bloomFilterBitsModule, c.rowGroupOrdinal, c.columnOrdinal)
-		bitsPlain, err := readDecryptedEnvelopeFrom(rbuf, c.decryptionKey, bitsAAD)
+		bitsPlain, err := decryptModuleReader(rbuf, c.decryptionKey, c.file.aadPrefix, c.file.fileUnique, bloomFilterBitsModule, &c.file.legacyModules, false, c.rowGroupOrdinal, c.columnOrdinal)
 		if err != nil {
 			return nil, fmt.Errorf("decrypting bloom filter bitset: %w", err)
 		}
-		filter = newBloomFilterFromBytes(&header, bitsPlain)
+		filter = newBloomFilterFromBytes(&header, bitsPlain, c.file.compressionCodecs())
 	} else {
 		compact := thrift.CompactProtocol{}
 		decoder := thrift.NewDecoder(compact.NewReader(rbuf))
@@ -1063,7 +1240,7 @@ func (c *FileColumnChunk) readBloomFilter(reader io.ReaderAt) (*FileBloomFilter,
 		sectionPos, _ := section.Seek(0, io.SeekCurrent)
 		dataOffset := offset + sectionPos - int64(rbuf.Buffered())
 		var err error
-		filter, err = newBloomFilter(reader, dataOffset, &header)
+		filter, err = newBloomFilter(reader, dataOffset, &header, c.file.compressionCodecs())
 		if err != nil {
 			return nil, fmt.Errorf("reading bloom filter: %w", err)
 		}
@@ -1108,6 +1285,8 @@ type filePagesDecryptionState struct {
 	key             []byte
 	fileUnique      []byte
 	aadPrefix       []byte
+	legacy          *atomic.Bool
+	ctrPages        bool
 	rowGroupOrdinal int16
 	columnOrdinal   int16
 	dataPageOrd     int16
@@ -1118,7 +1297,7 @@ func (f *FilePages) init(c *FileColumnChunk, reader io.ReaderAt) {
 	f.chunk = c
 	f.baseOffset = c.chunk.MetaData.DataPageOffset
 	f.dataOffset = f.baseOffset
-	f.bufferSize = c.file.config.ReadBufferSize
+	f.bufferSize = columnChunkBufferSize(c.file.config.ReadBufferSize, c.chunk.MetaData.TotalCompressedSize)
 
 	if c.chunk.MetaData.DictionaryPageOffset != 0 {
 		f.baseOffset = c.chunk.MetaData.DictionaryPageOffset
@@ -1140,6 +1319,8 @@ func (f *FilePages) init(c *FileColumnChunk, reader io.ReaderAt) {
 			key:             c.decryptionKey,
 			fileUnique:      c.file.fileUnique,
 			aadPrefix:       c.file.aadPrefix,
+			legacy:          &c.file.legacyModules,
+			ctrPages:        c.file.ctrPages,
 			rowGroupOrdinal: c.rowGroupOrdinal,
 			columnOrdinal:   c.columnOrdinal,
 			dataPageOrd:     0,
@@ -1150,6 +1331,34 @@ func (f *FilePages) init(c *FileColumnChunk, reader io.ReaderAt) {
 	}
 }
 
+// columnChunkBufferSize returns the size of the read buffer used for a column
+// chunk of chunkSize bytes, given the configured bufferSize.
+//
+// Column chunks smaller than bufferSize get a buffer sized to the chunk,
+// rounded up to the next power of two, which avoids allocating a large buffer
+// for small chunks. The result is never larger than bufferSize, and never
+// smaller than defaultReadBufferSize unless bufferSize itself is smaller.
+// When chunkSize is unknown (<= 0), bufferSize is returned unchanged.
+//
+// The power-of-two step saturates at bufferSize when the rounded size does
+// not fit in a positive int. A signed shift overflows in that case (above
+// 1 GiB on 32-bit, and near math.MaxInt on 64-bit) and would otherwise
+// collapse the result to defaultReadBufferSize.
+func columnChunkBufferSize(bufferSize int, chunkSize int64) int {
+	if chunkSize <= 0 || chunkSize >= int64(bufferSize) {
+		return bufferSize
+	}
+	// Round up to a power of two so that buffer pools, which are keyed by
+	// size, stay few in number. Stop before a signed shift would land on the
+	// sign bit: that power of two is larger than every positive bufferSize.
+	shift := bits.Len64(uint64(chunkSize - 1))
+	if shift >= bits.UintSize-1 {
+		return bufferSize
+	}
+	size := 1 << shift
+	return min(bufferSize, max(size, defaultReadBufferSize))
+}
+
 // ReadDictionary returns the dictionary of the column chunk, or nil if the
 // column chunk did not have one.
 //
@@ -1157,6 +1366,11 @@ func (f *FilePages) init(c *FileColumnChunk, reader io.ReaderAt) {
 // the dictionary is read automatically when needed. It is exposed to allow
 // programs to access the dictionary without reading the first page.
 func (f *FilePages) ReadDictionary() (Dictionary, error) {
+	if f.chunk != nil {
+		if err := f.chunk.errIfMissingKey(); err != nil {
+			return nil, err
+		}
+	}
 	if f.dictionary == nil && f.dictOffset > 0 {
 		if err := f.readDictionary(); err != nil {
 			return nil, err
@@ -1165,10 +1379,19 @@ func (f *FilePages) ReadDictionary() (Dictionary, error) {
 	return f.dictionary, nil
 }
 
+func (f *FilePages) isEmpty() bool {
+	return f.chunk != nil &&
+		f.chunk.rowGroup != nil && f.chunk.rowGroup.NumRows == 0 &&
+		f.chunk.chunk != nil && f.chunk.chunk.MetaData.NumValues == 0
+}
+
 // ReadPages reads the next from from f.
 func (f *FilePages) ReadPage() (Page, error) {
-	if f.chunk == nil {
+	if f.chunk == nil || f.isEmpty() {
 		return nil, io.EOF
+	}
+	if err := f.chunk.errIfMissingKey(); err != nil {
+		return nil, err
 	}
 
 	// seekToRowStart indicates whether we are in the process of seeking to the start
@@ -1231,7 +1454,11 @@ func (f *FilePages) ReadPage() (Page, error) {
 			// if this is a dictionary page and we've already read and decoded the dictionary we can skip past it.
 			// call f.rbuf.Discard to skip the page data and realign f.rbuf with the next page header
 			if header.Type == format.DictionaryPage && f.dictionary != nil {
-				f.rbuf.Discard(int(header.CompressedPageSize))
+				// A short read here leaves the column chunk misaligned, so the
+				// next header would be decoded from the wrong bytes.
+				if _, err := f.rbuf.Discard(int(header.CompressedPageSize)); err != nil {
+					return nil, fmt.Errorf("skipping dictionary page of column %q: %w", f.columnPath(), err)
+				}
 				continue
 			}
 
@@ -1330,8 +1557,7 @@ func (f *FilePages) readDictionary() error {
 
 	if f.dec != nil {
 		d := f.dec
-		hdrAAD := makeAAD(d.aadPrefix, d.fileUnique, dictPageHeaderModule, d.rowGroupOrdinal, d.columnOrdinal, 0)
-		hdrPlain, err := readDecryptedEnvelopeFrom(rbuf, d.key, hdrAAD)
+		hdrPlain, err := d.readModule(rbuf, dictPageHeaderModule, d.rowGroupOrdinal, d.columnOrdinal)
 		if err != nil {
 			return err
 		}
@@ -1342,14 +1568,12 @@ func (f *FilePages) readDictionary() error {
 		if err := validatePageHeader(header); err != nil {
 			return err
 		}
-		bodyAAD := makeAAD(d.aadPrefix, d.fileUnique, dictPageBodyModule, d.rowGroupOrdinal, d.columnOrdinal, 0)
-		bodyPlain, err := readDecryptedEnvelopeFrom(rbuf, d.key, bodyAAD)
+		bodyPlain, err := d.readModule(rbuf, dictPageBodyModule, d.rowGroupOrdinal, d.columnOrdinal)
 		if err != nil {
 			return err
 		}
 		page = buffers.get(len(bodyPlain))
 		copy(page.data.Slice(), bodyPlain)
-		page.ref()
 	} else {
 		decoder := thrift.NewDecoder(f.protocol.NewReader(rbuf))
 		if err := decoder.Decode(header); err != nil {
@@ -1359,7 +1583,6 @@ func (f *FilePages) readDictionary() error {
 			return err
 		}
 		page = buffers.get(int(header.CompressedPageSize))
-		page.ref()
 		if _, err := io.ReadFull(rbuf, page.data.Slice()); err != nil {
 			page.unref()
 			return err
@@ -1478,9 +1701,8 @@ func (f *FilePages) readPage(header *format.PageHeader, reader *bufio.Reader) (*
 	return page, nil
 }
 
-// readDecryptedEnvelopeFrom reads a Parquet module envelope from r, decrypts it, and
-// returns the plaintext.  The caller supplies the key and pre-built AAD bytes.
-func readDecryptedEnvelopeFrom(r io.Reader, key, aad []byte) ([]byte, error) {
+// readEnvelope reads one length-prefixed encryption module from r.
+func readEnvelope(r io.Reader) ([]byte, error) {
 	var lenBuf [4]byte
 	if _, err := io.ReadFull(r, lenBuf[:]); err != nil {
 		return nil, err
@@ -1491,7 +1713,35 @@ func readDecryptedEnvelopeFrom(r io.Reader, key, aad []byte) ([]byte, error) {
 	if _, err := io.ReadFull(r, envelope[4:]); err != nil {
 		return nil, err
 	}
+	return envelope, nil
+}
+
+// readDecryptedEnvelopeFrom reads a Parquet module envelope from r, decrypts it, and
+// returns the plaintext.  The caller supplies the key and pre-built AAD bytes.
+func readDecryptedEnvelopeFrom(r io.Reader, key, aad []byte) ([]byte, error) {
+	envelope, err := readEnvelope(r)
+	if err != nil {
+		return nil, err
+	}
 	return decryptModule(key, aad, envelope)
+}
+
+// decryptModuleReader reads one module and decrypts it, retrying with the
+// legacy AAD when spec authentication fails. ctrPages rejects column page
+// bodies, which AES_GCM_CTR_V1 encrypts with CTR rather than GCM.
+func decryptModuleReader(r io.Reader, key, prefix, fileUnique []byte, module byte, legacy *atomic.Bool, ctrPages bool, ordinals ...int16) ([]byte, error) {
+	if ctrPages && (module == dataPageBodyModule || module == dictPageBodyModule) {
+		return nil, errCTRPage()
+	}
+	envelope, err := readEnvelope(r)
+	if err != nil {
+		return nil, err
+	}
+	return decryptWithLegacy(key, envelope, prefix, fileUnique, module, ordinals, legacy)
+}
+
+func (d *filePagesDecryptionState) readModule(r io.Reader, module byte, ordinals ...int16) ([]byte, error) {
+	return decryptModuleReader(r, d.key, d.aadPrefix, d.fileUnique, module, d.legacy, d.ctrPages, ordinals...)
 }
 
 // readEncryptedPage reads one page (header + body) from the encrypted stream.
@@ -1513,8 +1763,13 @@ func (f *FilePages) readEncryptedPage() (*format.PageHeader, *buffer[byte], erro
 		pageOrd = d.dataPageOrd
 	}
 
-	hdrAAD := makeAAD(d.aadPrefix, d.fileUnique, hdrModuleType, d.rowGroupOrdinal, d.columnOrdinal, pageOrd)
-	hdrPlain, err := readDecryptedEnvelopeFrom(f.rbuf, d.key, hdrAAD)
+	var ordinals []int16
+	if isDictPage {
+		ordinals = []int16{d.rowGroupOrdinal, d.columnOrdinal}
+	} else {
+		ordinals = []int16{d.rowGroupOrdinal, d.columnOrdinal, pageOrd}
+	}
+	hdrPlain, err := d.readModule(f.rbuf, hdrModuleType, ordinals...)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -1528,15 +1783,13 @@ func (f *FilePages) readEncryptedPage() (*format.PageHeader, *buffer[byte], erro
 		return nil, nil, err
 	}
 
-	bodyAAD := makeAAD(d.aadPrefix, d.fileUnique, bodyModuleType, d.rowGroupOrdinal, d.columnOrdinal, pageOrd)
-	bodyPlain, err := readDecryptedEnvelopeFrom(f.rbuf, d.key, bodyAAD)
+	bodyPlain, err := d.readModule(f.rbuf, bodyModuleType, ordinals...)
 	if err != nil {
 		return nil, nil, err
 	}
 
 	page := buffers.get(len(bodyPlain))
 	copy(page.data.Slice(), bodyPlain)
-	page.ref()
 
 	if isDictPage {
 		d.dictPagePending = false
@@ -1553,6 +1806,21 @@ func (f *FilePages) SeekToRow(rowIndex int64) error {
 	}
 
 	if index := f.chunk.offsetIndex.Load(); index == nil {
+		if f.isEmpty() {
+			// Zero-value dictionary-encoded chunks (e.g. from PyArrow or
+			// arrow-go) may have dictionary_page_offset > 0 and
+			// data_page_offset == 0, which would make dataOffset-baseOffset
+			// negative. There are no rows or values to seek to.
+			f.skip = rowIndex
+			f.index = 0
+			f.serveLastPage = false
+			if f.dec != nil {
+				f.dec.dataPageOrd = 0
+				f.dec.dictPagePending = false
+			}
+			return nil
+		}
+
 		_, err := f.section.Seek(f.dataOffset-f.baseOffset, io.SeekStart)
 		if err != nil {
 			return err
@@ -1560,9 +1828,6 @@ func (f *FilePages) SeekToRow(rowIndex int64) error {
 
 		f.skip = rowIndex
 		f.index = 0
-		if f.dictOffset > 0 {
-			f.index = 1
-		}
 		if f.dec != nil {
 			f.dec.dataPageOrd = 0
 			f.dec.dictPagePending = false
@@ -1588,11 +1853,22 @@ func (f *FilePages) SeekToRow(rowIndex int64) error {
 
 		f.skip = rowIndex - pages[target].FirstRowIndex
 
-		// positioned at the last returned page: serve it
+		// The previous read left this page decoded. Replay that copy instead of
+		// reading it again, once the input sits on the following page so the
+		// next sequential read stays aligned with f.index.
 		if f.lastPage != nil && target == f.lastPageIndex {
+			if f.index != target+1 {
+				// Drop a stale replay before moving the input. A failed
+				// reposition must not serve the cached page from the wrong offset.
+				f.serveLastPage = false
+				if err := f.positionAfterCachedPage(pages, target); err != nil {
+					return err
+				}
+			}
 			f.serveLastPage = true
 			return nil
 		}
+		f.serveLastPage = false
 
 		// already positioned at the target page
 		if f.index == target {
@@ -1605,32 +1881,54 @@ func (f *FilePages) SeekToRow(rowIndex int64) error {
 			f.dec.dataPageOrd = int16(target)
 			f.dec.dictPagePending = false
 		}
-
-		// if the target page is within the unread portion of the current buffer, just skip/discard some bytes
-		var pos int64
-		pos, err := f.section.Seek(0, io.SeekCurrent) // no-op seek to retrieve position
-		if err != nil {
-			return err
-		}
-
-		unread := int64(f.rbuf.Buffered())
-		currOffset := pos - unread                          // section relative offset
-		targetOffset := pages[target].Offset - f.baseOffset // section relative target offset
-		skipBytes := targetOffset - currOffset
-		if skipBytes == 0 {
-			return nil
-		}
-		if skipBytes > 0 && skipBytes <= unread {
-			_, err = f.rbuf.Discard(int(skipBytes))
-			return err
-		}
-
-		_, err = f.section.Seek(pages[target].Offset-f.baseOffset, io.SeekStart)
-		if err != nil {
-			return err
-		}
+		return f.seekToSectionOffset(pages[target].Offset - f.baseOffset)
 	}
 
+	f.rbuf.Reset(&f.section)
+	return nil
+}
+
+// positionAfterCachedPage moves the input to the first byte after data page
+// target and records that position in f.index. The decoded page is left
+// cached so ReadPage can replay it.
+func (f *FilePages) positionAfterCachedPage(pages []format.PageLocation, target int) error {
+	next := pages[target].Offset + int64(pages[target].CompressedPageSize) - f.baseOffset
+	if target+1 < len(pages) {
+		next = pages[target+1].Offset - f.baseOffset
+	}
+	if err := f.seekToSectionOffset(next); err != nil {
+		return err
+	}
+	f.index = target + 1
+	if f.dec != nil {
+		// readEncryptedPage increments the ordinal of the page it consumes.
+		// The next page is target+1, which has not been read yet.
+		f.dec.dataPageOrd = int16(target + 1)
+		f.dec.dictPagePending = false
+	}
+	return nil
+}
+
+// seekToSectionOffset moves the column-chunk input to offset, relative to the
+// start of the chunk section. Bytes already sitting in the read buffer are
+// discarded when the target falls inside them.
+func (f *FilePages) seekToSectionOffset(offset int64) error {
+	pos, err := f.section.Seek(0, io.SeekCurrent)
+	if err != nil {
+		return err
+	}
+	unread := int64(f.rbuf.Buffered())
+	skipBytes := offset - (pos - unread)
+	if skipBytes == 0 {
+		return nil
+	}
+	if skipBytes > 0 && skipBytes <= unread {
+		_, err = f.rbuf.Discard(int(skipBytes))
+		return err
+	}
+	if _, err = f.section.Seek(offset, io.SeekStart); err != nil {
+		return err
+	}
 	f.rbuf.Reset(&f.section)
 	return nil
 }

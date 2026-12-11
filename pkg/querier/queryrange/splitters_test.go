@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/go-kit/log"
+	"github.com/prometheus/common/model"
 	"github.com/stretchr/testify/require"
 
 	"github.com/grafana/loki/v3/pkg/logproto"
@@ -47,6 +48,76 @@ func Test_PreservesCachingOptions(t *testing.T) {
 		DocumentShard:     17,
 		DocumentShardBits: 5,
 	}}, splitReqs[2].(*LokiRequest).HintRanges)
+}
+
+func TestDefaultSplitter_IndexStatsHintRanges(t *testing.T) {
+	splitter := newDefaultSplitter(fakeLimits{splitDuration: map[string]time.Duration{"1": time.Hour}}, nil)
+	end := time.Date(2026, 3, 30, 0, 0, 0, 0, time.UTC)
+	hints := []logproto.HintTimeRange{
+		{Start: end.Add(-230 * time.Minute), End: end.Add(-220 * time.Minute)},
+		{Start: end.Add(-2 * time.Hour), End: end.Add(-time.Hour)},
+		{Start: end.Add(-30 * time.Minute), End: end.Add(30 * time.Minute)},
+	}
+	req := &logproto.IndexStatsRequest{
+		From:       model.TimeFromUnixNano(end.Add(-4 * time.Hour).UnixNano()),
+		Through:    model.TimeFromUnixNano(end.UnixNano()),
+		Matchers:   `{foo="bar"}`,
+		HintRanges: &logproto.HintTimeRanges{Ranges: append([]logproto.HintTimeRange(nil), hints...)},
+	}
+
+	splitReqs, enabled := splitter.split(time.Now().UTC(), []string{"1"}, req)
+	require.True(t, enabled)
+	require.Len(t, splitReqs, 4)
+
+	require.Equal(t, []logproto.HintTimeRange{
+		{Start: end.Add(-230 * time.Minute), End: end.Add(-220 * time.Minute)},
+	}, splitReqs[0].(*logproto.IndexStatsRequest).HintRanges.Ranges)
+	// A split without a hint keeps an empty set, so it counts nothing instead of everything.
+	require.NotNil(t, splitReqs[1].(*logproto.IndexStatsRequest).HintRanges)
+	require.Empty(t, splitReqs[1].(*logproto.IndexStatsRequest).HintRanges.Ranges)
+	// A split that the hints cover has no hints, because they filter nothing there.
+	require.Nil(t, splitReqs[2].(*logproto.IndexStatsRequest).HintRanges)
+	require.Equal(t, []logproto.HintTimeRange{
+		{Start: end.Add(-30 * time.Minute), End: end},
+	}, splitReqs[3].(*logproto.IndexStatsRequest).HintRanges.Ranges)
+	require.Equal(t, hints, req.HintRanges.Ranges)
+
+	req.HintRanges = nil
+	splitReqs, enabled = splitter.split(time.Now().UTC(), []string{"1"}, req)
+	require.True(t, enabled)
+	for _, splitReq := range splitReqs {
+		require.Nil(t, splitReq.(*logproto.IndexStatsRequest).HintRanges)
+	}
+
+	// A hint for one document shard spans every split, but covers none of them
+	// for every stream.
+	req.HintRanges = &logproto.HintTimeRanges{Ranges: []logproto.HintTimeRange{
+		{Start: end.Add(-4 * time.Hour), End: end, DocumentShard: 1, DocumentShardBits: 1},
+	}}
+	splitReqs, enabled = splitter.split(time.Now().UTC(), []string{"1"}, req)
+	require.True(t, enabled)
+	for _, splitReq := range splitReqs {
+		ranges := splitReq.(*logproto.IndexStatsRequest).HintRanges.GetRanges()
+		require.Len(t, ranges, 1)
+		require.Equal(t, uint32(1), ranges[0].DocumentShard)
+	}
+
+	// A split's From and Through are truncated to whole seconds, so its hints
+	// are clipped to the same bounds. A hint that starts mid-second doesn't
+	// cover the first split from its truncated From.
+	start := end.Add(-2*time.Hour + 500*time.Millisecond)
+	req.From = model.TimeFromUnixNano(start.UnixNano())
+	req.HintRanges = &logproto.HintTimeRanges{Ranges: []logproto.HintTimeRange{{Start: start, End: end}}}
+	splitReqs, enabled = splitter.split(time.Now().UTC(), []string{"1"}, req)
+	require.True(t, enabled)
+	require.Len(t, splitReqs, 2)
+	first := splitReqs[0].(*logproto.IndexStatsRequest)
+	require.Equal(t, model.TimeFromUnix(end.Add(-2*time.Hour).Unix()), first.From)
+	require.Equal(t, model.TimeFromUnix(end.Add(-time.Hour-time.Second).Unix()), first.Through)
+	require.Len(t, first.HintRanges.GetRanges(), 1)
+	require.True(t, first.HintRanges.Ranges[0].Start.Equal(start))
+	require.True(t, first.HintRanges.Ranges[0].End.Equal(first.Through.Time()))
+	require.Nil(t, splitReqs[1].(*logproto.IndexStatsRequest).HintRanges)
 }
 
 func TestDefaultSplitter_split(t *testing.T) {
@@ -135,7 +206,7 @@ func TestMetricQuerySplitter_split(t *testing.T) {
 		execTime = time.Date(2026, 10, 9, 12, 0, 0, 0, time.UTC)
 		tenants  = []string{"1"}
 		limits   = fakeLimits{splitDuration: map[string]time.Duration{"1": time.Hour}}
-		cfg      = Config{DataObjEnabled: true, DataObjStorageLag: dataObjRoutingLag, now: func() time.Time { return dataObjRoutingNow }}
+		cfg      = dataObjTestConfig
 	)
 
 	split := func(t *testing.T, splitter *metricQuerySplitter, req *LokiRequest) []queryrangebase.Request {
@@ -186,7 +257,7 @@ func TestMetricQuerySplitter_split(t *testing.T) {
 		require.Empty(t, splits)
 	})
 
-	t.Run("cuts a query that prefers data objects at the UTC window boundaries", func(t *testing.T) {
+	t.Run("cuts a query that prefers data objects at the UTC multiples of the minimum split interval", func(t *testing.T) {
 		splitter := newMetricQuerySplitter(cfg, newSplitTestLimits("1"), nil)
 
 		splits := split(t, splitter, newRangeRequest(streamFirstQuery, start, end))
@@ -203,6 +274,17 @@ func TestMetricQuerySplitter_split(t *testing.T) {
 		}, got)
 	})
 
+	t.Run("cuts a query that prefers data objects into 8 splits at the UTC multiples of a minimum split interval of 6 hours", func(t *testing.T) {
+		cfg := cfg
+		cfg.DataObjMinSplitInterval = 6 * time.Hour
+		splitter := newMetricQuerySplitter(cfg, newSplitTestLimits("1"), nil)
+
+		splits := split(t, splitter, newRangeRequest(streamFirstQuery, start, end))
+
+		require.Len(t, splits, 8)
+		require.Equal(t, time.Date(2026, 10, 7, 17, 59, 0, 0, time.UTC), splits[0].GetEnd().UTC())
+	})
+
 	t.Run("cuts a query that does not prefer data objects like the chunk logic", func(t *testing.T) {
 		limits := newSplitTestLimits("1")
 		req := newRangeRequest(streamFirstQuery, dataObjRoutingNow.Add(-150*time.Minute), dataObjRoutingNow.Add(-30*time.Minute))
@@ -214,7 +296,7 @@ func TestMetricQuerySplitter_split(t *testing.T) {
 		require.Greater(t, len(withDataObjs), 1)
 	})
 
-	t.Run("cuts a query with one stream-first leg at the UTC window boundaries", func(t *testing.T) {
+	t.Run("cuts a query with one stream-first leg at the UTC multiples of the minimum split interval", func(t *testing.T) {
 		splitter := newMetricQuerySplitter(cfg, newSplitTestLimits("1"), nil)
 		query := streamFirstQuery + ` / count(count_over_time({app="b"}[1m]))`
 
@@ -298,7 +380,7 @@ func TestMetricQuerySplitter_split(t *testing.T) {
 func TestSplitByRange_policy(t *testing.T) {
 	tenants := []string{"1"}
 	limits := newSplitTestLimits("1")
-	cfg := Config{DataObjEnabled: true, DataObjStorageLag: dataObjRoutingLag, now: func() time.Time { return dataObjRoutingNow }}
+	cfg := dataObjTestConfig
 	noop := queryrangebase.HandlerFunc(func(context.Context, queryrangebase.Request) (queryrangebase.Response, error) {
 		return nil, nil
 	})

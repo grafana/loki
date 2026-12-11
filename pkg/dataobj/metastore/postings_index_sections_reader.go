@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"strings"
 	"time"
 
 	"github.com/apache/arrow-go/v18/arrow"
@@ -21,7 +20,6 @@ import (
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/indexpointers"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/postings"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/streams"
-	lokimem "github.com/grafana/loki/v3/pkg/memory"
 	"github.com/grafana/loki/v3/pkg/xcap"
 )
 
@@ -34,11 +32,6 @@ var (
 // concurrently in Open. Hardcoded for now.
 const maxConcurrentSectionOpens = 64
 
-// internalLabelsFieldName is the name of the postingsResultSchema field that
-// holds the ambiguous names of the row's section, joined by commas. Every row of
-// one section carries the same names.
-const internalLabelsFieldName = "__streamLabelNames__"
-
 // Column positions in postingsResultSchema, in the order of its fields.
 const (
 	resultColPath = iota
@@ -49,7 +42,6 @@ const (
 	resultColMaxTimestamp
 	resultColRowCount
 	resultColUncompressedSize
-	resultColAmbiguousNames
 )
 
 // postingsResultSchema is the Arrow schema of the batches that
@@ -64,7 +56,6 @@ var postingsResultSchema = arrow.NewSchema([]arrow.Field{
 	{Name: "max_timestamp.timestamp", Type: arrow.FixedWidthTypes.Timestamp_ns},
 	{Name: "row_count.int64", Type: arrow.PrimitiveTypes.Int64},
 	{Name: "uncompressed_size.int64", Type: arrow.PrimitiveTypes.Int64},
-	{Name: internalLabelsFieldName, Type: arrow.BinaryTypes.String, Nullable: true},
 }, nil)
 
 // resolvedRow is one row of postingsResultSchema: a single stream within a
@@ -85,8 +76,6 @@ type resolvedRow struct {
 	// neither. Zero means "not reported".
 	rowCount         int64
 	uncompressedSize int64
-
-	ambiguousNames []string
 }
 
 // indexObject is one index object of an index run, with the shard layout
@@ -221,7 +210,7 @@ func (r *postingsIndexSectionsReader) Open(ctx context.Context) error {
 	}
 
 	// Open readers of the sections, configured with the input predicates
-	selector := newStreamSelector(r.matchers, r.predicates, r.start, r.end, bucketRange)
+	selector := newStreamSelector(r.matchers, r.predicates, bucketRange)
 	if err := selector.open(ctx, opened, maxConcurrentSectionOpens); err != nil {
 		return fmt.Errorf("opening postings readers: %w", err)
 	}
@@ -309,7 +298,7 @@ func (r *postingsIndexSectionsReader) resolveStreamsFromSelector(ctx context.Con
 		return nil
 	}
 
-	results, err := r.selector.selectStreams(ctx)
+	results, err := r.selector.selectStreams(ctx, r.start, r.end)
 	defer func() {
 		_ = r.selector.close()
 	}()
@@ -325,26 +314,22 @@ func (r *postingsIndexSectionsReader) resolveStreamsFromSelector(ctx context.Con
 }
 
 // expandResults flattens each SectionStreams' stream-ID bitmap into one
-// resolvedRow per set stream ID, carrying the section's timestamp envelope and
-// ambiguous names.
+// resolvedRow per set stream ID, carrying the section's timestamp envelope.
 func expandResults(results []SectionStreams) []resolvedRow {
 	total := 0
 	for _, result := range results {
-		bmap := lokimem.BitmapFrom(result.StreamBitmap, len(result.StreamBitmap)*8, 0)
-		total += bmap.SetCount()
+		total += result.StreamBitmap.SetCount()
 	}
 
 	rows := make([]resolvedRow, 0, total)
 	for _, result := range results {
-		bmap := lokimem.BitmapFrom(result.StreamBitmap, len(result.StreamBitmap)*8, 0)
-		for id := range bmap.IterValues(true) {
+		for id := range result.StreamBitmap.IterValues(true) {
 			rows = append(rows, resolvedRow{
-				objectPath:     result.Section.ObjectPath,
-				sectionIndex:   result.Section.SectionIndex,
-				streamID:       int64(id),
-				minTimestamp:   result.MinTimestamp,
-				maxTimestamp:   result.MaxTimestamp,
-				ambiguousNames: result.AmbiguousNames,
+				objectPath:   result.Section.ObjectPath,
+				sectionIndex: result.Section.SectionIndex,
+				streamID:     int64(id),
+				minTimestamp: result.MinTimestamp,
+				maxTimestamp: result.MaxTimestamp,
 			})
 		}
 	}
@@ -382,7 +367,6 @@ func sectionResultsToRecordBatch(rows []resolvedRow) arrow.RecordBatch {
 	maxTsB := array.NewTimestampBuilder(memory.DefaultAllocator, arrow.FixedWidthTypes.Timestamp_ns.(*arrow.TimestampType))
 	rowCountB := array.NewInt64Builder(memory.DefaultAllocator)
 	sizeB := array.NewInt64Builder(memory.DefaultAllocator)
-	labelsB := array.NewStringBuilder(memory.DefaultAllocator)
 
 	pathB.Reserve(n)
 	sectionB.Reserve(n)
@@ -392,7 +376,6 @@ func sectionResultsToRecordBatch(rows []resolvedRow) arrow.RecordBatch {
 	maxTsB.Reserve(n)
 	rowCountB.Reserve(n)
 	sizeB.Reserve(n)
-	labelsB.Reserve(n)
 
 	for _, row := range rows {
 		pathB.Append(row.objectPath)
@@ -403,11 +386,6 @@ func sectionResultsToRecordBatch(rows []resolvedRow) arrow.RecordBatch {
 		maxTsB.Append(arrow.Timestamp(row.maxTimestamp))
 		rowCountB.Append(row.rowCount)
 		sizeB.Append(row.uncompressedSize)
-		if len(row.ambiguousNames) > 0 {
-			labelsB.Append(strings.Join(row.ambiguousNames, ","))
-		} else {
-			labelsB.AppendNull()
-		}
 	}
 
 	return array.NewRecordBatch(postingsResultSchema, []arrow.Array{
@@ -419,7 +397,6 @@ func sectionResultsToRecordBatch(rows []resolvedRow) arrow.RecordBatch {
 		maxTsB.NewArray(),
 		rowCountB.NewArray(),
 		sizeB.NewArray(),
-		labelsB.NewArray(),
 	}, int64(n))
 }
 
@@ -427,22 +404,20 @@ func sectionResultsToRecordBatch(rows []resolvedRow) arrow.RecordBatch {
 // returns an error when the fields of rec differ from postingsResultSchema in
 // name, order, type, nullability, or metadata.
 //
-// A null ambiguous-names value decodes to nil. The decoder ignores the
-// stream_id column.
+// The decoder ignores the stream_id column.
 func resolvedRowsFromRecordBatch(rec arrow.RecordBatch) ([]resolvedRow, error) {
 	if !rec.Schema().Equal(postingsResultSchema) {
 		return nil, errors.New("schema does not match postingsResultSchema")
 	}
 
 	var (
-		paths          = rec.Column(resultColPath).(*array.String)
-		sections       = rec.Column(resultColSection).(*array.Int64)
-		streamIDRefs   = rec.Column(resultColStreamIDRef).(*array.Int64)
-		minTimestamps  = rec.Column(resultColMinTimestamp).(*array.Timestamp)
-		maxTimestamps  = rec.Column(resultColMaxTimestamp).(*array.Timestamp)
-		rowCounts      = rec.Column(resultColRowCount).(*array.Int64)
-		sizes          = rec.Column(resultColUncompressedSize).(*array.Int64)
-		ambiguousNames = rec.Column(resultColAmbiguousNames).(*array.String)
+		paths         = rec.Column(resultColPath).(*array.String)
+		sections      = rec.Column(resultColSection).(*array.Int64)
+		streamIDRefs  = rec.Column(resultColStreamIDRef).(*array.Int64)
+		minTimestamps = rec.Column(resultColMinTimestamp).(*array.Timestamp)
+		maxTimestamps = rec.Column(resultColMaxTimestamp).(*array.Timestamp)
+		rowCounts     = rec.Column(resultColRowCount).(*array.Int64)
+		sizes         = rec.Column(resultColUncompressedSize).(*array.Int64)
 	)
 
 	rows := make([]resolvedRow, rec.NumRows())
@@ -455,9 +430,6 @@ func resolvedRowsFromRecordBatch(rec arrow.RecordBatch) ([]resolvedRow, error) {
 			maxTimestamp:     int64(maxTimestamps.Value(i)),
 			rowCount:         rowCounts.Value(i),
 			uncompressedSize: sizes.Value(i),
-		}
-		if !ambiguousNames.IsNull(i) {
-			rows[i].ambiguousNames = strings.Split(ambiguousNames.Value(i), ",")
 		}
 	}
 	return rows, nil

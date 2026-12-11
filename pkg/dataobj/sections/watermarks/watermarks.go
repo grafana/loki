@@ -3,7 +3,7 @@
 //
 // A watermark records, for one Kafka topic and partition, the highest offset
 // whose records the ToC already holds. A section holds a few rows, so the
-// package has no Arrow reader and no predicates.
+// package has no batch reader and no predicates.
 package watermarks
 
 import (
@@ -18,7 +18,7 @@ import (
 var sectionType = dataobj.SectionType{
 	Namespace: format.SectionNamespace,
 	Kind:      format.WatermarksSectionKind,
-	Version:   columnar.FormatVersion,
+	Version:   columnar.DefaultFormatVersion,
 }
 
 // SectionType returns the type of watermarks sections.
@@ -41,8 +41,8 @@ type Section struct {
 func Open(ctx context.Context, section *dataobj.Section) (*Section, error) {
 	if !CheckSection(section) {
 		return nil, fmt.Errorf("section type mismatch: got=%s want=%s", section.Type, sectionType)
-	} else if section.Type.Version != columnar.FormatVersion {
-		return nil, fmt.Errorf("unsupported section version: got=%d want=%d", section.Type.Version, columnar.FormatVersion)
+	} else if !columnar.IsSupportedVersion(section.Type.Version) {
+		return nil, fmt.Errorf("unsupported section version: got=%d", section.Type.Version)
 	}
 
 	dec, err := columnar.NewDecoder(section.Reader, section.Type.Version)
