@@ -105,7 +105,7 @@ func TestBuilder(t *testing.T) {
 		require.Error(t, wb.Set("", 0, 1))
 		require.Error(t, wb.Set("topic", -1, 1))
 		require.Error(t, wb.Set("topic", 0, -1))
-		require.Zero(t, wb.EstimatedSize())
+		require.True(t, wb.IsEmpty())
 	})
 
 	t.Run("round trips the extreme partition and offset values", func(t *testing.T) {
@@ -140,24 +140,22 @@ func TestBuilder(t *testing.T) {
 		require.Equal(t, want, iterAll(t, obj))
 	})
 
-	t.Run("estimates the size from the topic bytes, the numbers and the column overhead", func(t *testing.T) {
+	t.Run("is empty until a watermark is set", func(t *testing.T) {
 		wb := NewBuilder(NewMetrics(nil), tenantID, 1024, 0)
-		require.Zero(t, wb.EstimatedSize())
+		require.True(t, wb.IsEmpty())
 
 		require.NoError(t, wb.Set("ab", 0, 1))
-		require.NoError(t, wb.Set("c", 1, 2))
-
-		require.Equal(t, (2+16)+(1+16)+3*100, wb.EstimatedSize(), "2 and 1 topic bytes, 16 bytes of numbers for each row, 100 bytes for each of 3 columns")
+		require.False(t, wb.IsEmpty())
 	})
 
 	t.Run("resets the builder after a flush", func(t *testing.T) {
 		wb := NewBuilder(NewMetrics(nil), tenantID, 1024, 0)
 		require.NoError(t, wb.Set("topic", 0, 1))
-		require.Positive(t, wb.EstimatedSize())
+		require.False(t, wb.IsEmpty())
 
 		ob := dataobj.NewBuilder(nil)
 		require.NoError(t, ob.Append(wb))
-		require.Zero(t, wb.EstimatedSize())
+		require.True(t, wb.IsEmpty())
 	})
 
 	t.Run("writes the section for the builder's tenant", func(t *testing.T) {

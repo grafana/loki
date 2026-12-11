@@ -55,7 +55,7 @@ func (s *Stream) Reset() {
 }
 
 var streamPool = sync.Pool{
-	New: func() interface{} {
+	New: func() any {
 		return &Stream{}
 	},
 }
@@ -79,9 +79,9 @@ type Builder struct {
 	// must only contain streams owned by the tenant, and no other tenants.
 	tenant string
 
-	// Size of all label values across all streams; used for
-	// [Streams.EstimatedSize]. Resets on [Streams.Reset].
-	currentLabelsSize int
+	// Uncompressed size of all label values across all streams. It feeds
+	// [Builder.EstimatedCompressedSize]. Resets on [Builder.Reset].
+	currentLabelValuesUncompressedSize int
 
 	globalMinTimestamp time.Time // Minimum timestamp across all streams, used for metrics.
 	globalMaxTimestamp time.Time // Maximum timestamp across all streams, used for metrics.
@@ -148,7 +148,7 @@ func (b *Builder) TimeRange() (time.Time, time.Time) {
 // used to track the uncompressed size of the stream.
 //
 // The stream ID of the recorded stream is returned.
-func (b *Builder) Record(streamLabels labels.Labels, ts time.Time, recordSize int64) int64 {
+func (b *Builder) Record(streamLabels labels.Labels, ts time.Time, recordUncompressedSize int64) int64 {
 	ts = ts.UTC()
 	b.observeRecord(ts)
 
@@ -160,7 +160,7 @@ func (b *Builder) Record(streamLabels labels.Labels, ts time.Time, recordSize in
 		stream.MaxTimestamp = ts
 	}
 	stream.Rows++
-	stream.UncompressedSize += recordSize
+	stream.UncompressedSize += recordUncompressedSize
 
 	return stream.ID
 }
@@ -191,7 +191,7 @@ func (b *Builder) AppendValue(val Stream) {
 	newStream.Rows = val.Rows
 
 	newStream.Labels.Range(func(l labels.Label) {
-		b.currentLabelsSize += len(l.Value)
+		b.currentLabelValuesUncompressedSize += len(l.Value)
 	})
 
 	hash := labels.StableHash(newStream.Labels)
@@ -199,8 +199,9 @@ func (b *Builder) AppendValue(val Stream) {
 	b.ordered = append(b.ordered, newStream)
 }
 
-// EstimatedSize returns the estimated size of the Streams section in bytes.
-func (b *Builder) EstimatedSize() int {
+// EstimatedCompressedSize returns the estimated compressed size of the Streams
+// section in bytes.
+func (b *Builder) EstimatedCompressedSize() int {
 	// Since columns are only built when encoding, we can't use
 	// [dataset.ColumnBuilder.EstimatedSize] here.
 	//
@@ -219,16 +220,16 @@ func (b *Builder) EstimatedSize() int {
 		rowDeltaSize         = streamio.VarintSize(500)
 	)
 
-	var sizeEstimate int
+	var estimate int
 
-	sizeEstimate += len(b.ordered) * idDeltaSize          // ID
-	sizeEstimate += len(b.ordered) * shardBucketDeltaSize // Shard bucket
-	sizeEstimate += len(b.ordered) * timestampDeltaSize   // Min timestamp
-	sizeEstimate += len(b.ordered) * timestampDeltaSize   // Max timestamp
-	sizeEstimate += len(b.ordered) * rowDeltaSize         // Rows
-	sizeEstimate += b.currentLabelsSize / 2               // All labels (2x compression ratio)
+	estimate += len(b.ordered) * idDeltaSize             // ID
+	estimate += len(b.ordered) * shardBucketDeltaSize    // Shard bucket
+	estimate += len(b.ordered) * timestampDeltaSize      // Min timestamp
+	estimate += len(b.ordered) * timestampDeltaSize      // Max timestamp
+	estimate += len(b.ordered) * rowDeltaSize            // Rows (row count)
+	estimate += b.currentLabelValuesUncompressedSize / 2 // All label values (2x compression ratio)
 
-	return sizeEstimate
+	return estimate
 }
 
 func (b *Builder) getOrAddStream(streamLabels labels.Labels) *Stream {
@@ -249,7 +250,7 @@ func (b *Builder) getOrAddStream(streamLabels labels.Labels) *Stream {
 
 func (b *Builder) addStream(hash uint64, streamLabels labels.Labels) *Stream {
 	streamLabels.Range(func(l labels.Label) {
-		b.currentLabelsSize += len(l.Value)
+		b.currentLabelValuesUncompressedSize += len(l.Value)
 	})
 
 	newStream := streamPool.Get().(*Stream)
@@ -487,7 +488,7 @@ func (b *Builder) Reset() {
 	b.tenant = ""
 	b.layout = nil
 	b.ordered = sliceclear.Clear(b.ordered)
-	b.currentLabelsSize = 0
+	b.currentLabelValuesUncompressedSize = 0
 	b.globalMinTimestamp = time.Time{}
 	b.globalMaxTimestamp = time.Time{}
 

@@ -59,7 +59,7 @@ func TestMergeBuilder_AppendStat(t *testing.T) {
 	err = b.AppendStat("tenant-1", stat)
 	require.NoError(t, err)
 
-	require.Greater(t, b.GetEstimatedSize(), 0)
+	require.Greater(t, b.GetEstimatedCompressedSize(), 0)
 	require.False(t, b.IsFull())
 
 	// Flush should succeed now
@@ -69,7 +69,7 @@ func TestMergeBuilder_AppendStat(t *testing.T) {
 	defer closer.Close()
 
 	// After flush, Reset should have been called
-	require.Equal(t, 0, b.GetEstimatedSize())
+	require.Equal(t, 0, b.GetEstimatedCompressedSize())
 	require.False(t, b.IsFull())
 
 	// Assert the object contains the expected stats section with the appended row.
@@ -121,7 +121,7 @@ func TestMergeBuilder_AppendPostingsLabelEntry(t *testing.T) {
 	err = b.AppendPostingsLabelEntry("tenant-1", entry)
 	require.NoError(t, err)
 
-	require.Greater(t, b.GetEstimatedSize(), 0)
+	require.Greater(t, b.GetEstimatedCompressedSize(), 0)
 
 	// Flush should succeed
 	obj, closer, err := b.Flush()
@@ -198,7 +198,7 @@ func TestMergeBuilder_AppendPostingsBloomEntry(t *testing.T) {
 	err = b.AppendPostingsBloomEntry("tenant-1", entry)
 	require.NoError(t, err)
 
-	require.Greater(t, b.GetEstimatedSize(), 0)
+	require.Greater(t, b.GetEstimatedCompressedSize(), 0)
 
 	// Flush should succeed
 	obj, closer, err := b.Flush()
@@ -495,12 +495,12 @@ func TestMergeBuilder_Reset(t *testing.T) {
 	err = b.AppendStat("tenant-1", stat)
 	require.NoError(t, err)
 
-	require.Greater(t, b.GetEstimatedSize(), 0)
+	require.Greater(t, b.GetEstimatedCompressedSize(), 0)
 
 	// Reset
 	b.Reset()
 
-	require.Equal(t, 0, b.GetEstimatedSize())
+	require.Equal(t, 0, b.GetEstimatedCompressedSize())
 	require.False(t, b.IsFull())
 	require.Equal(t, builderStateEmpty, b.state)
 
@@ -629,14 +629,14 @@ func TestMergeBuilder_FlushResetsBuilder(t *testing.T) {
 				defer closer.Close()
 			}
 
-			require.Zero(t, b.GetEstimatedSize())
+			require.Zero(t, b.GetEstimatedCompressedSize())
 			_, _, err = b.Flush()
 			require.ErrorIs(t, err, ErrBuilderEmpty)
 		})
 	}
 }
 
-func TestMergeBuilder_GetEstimatedSize(t *testing.T) {
+func TestMergeBuilder_GetEstimatedCompressedSize(t *testing.T) {
 	t.Run("counts a cut section by its encoded size only", func(t *testing.T) {
 		cfg := testBuilderConfig
 		cfg.TargetSectionSize = 1
@@ -647,7 +647,7 @@ func TestMergeBuilder_GetEstimatedSize(t *testing.T) {
 		}))
 
 		require.Positive(t, b.builder.Bytes(), "the entry must cut a section")
-		require.Equal(t, b.builder.Bytes(), b.GetEstimatedSize())
+		require.Equal(t, b.builder.Bytes(), b.GetEstimatedCompressedSize())
 	})
 
 	t.Run("counts a cut stats section by its encoded size only", func(t *testing.T) {
@@ -656,7 +656,7 @@ func TestMergeBuilder_GetEstimatedSize(t *testing.T) {
 		appendStats(t, b, 1)
 
 		require.Positive(t, b.builder.Bytes(), "the stat must cut a section")
-		require.Equal(t, b.builder.Bytes(), b.GetEstimatedSize())
+		require.Equal(t, b.builder.Bytes(), b.GetEstimatedCompressedSize())
 	})
 }
 

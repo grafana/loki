@@ -27,8 +27,8 @@ type Builder struct {
 	// Every section the builder writes records it.
 	layout streams.Layout
 
-	rows          []Stat
-	estimatedSize int
+	rows                      []Stat
+	estimatedUncompressedSize int
 }
 
 // NewBuilder creates a new Builder.
@@ -61,20 +61,20 @@ func (b *Builder) Type() dataobj.SectionType { return sectionType }
 // Append adds a [Stat] row to the builder.
 func (b *Builder) Append(stat Stat) {
 	b.rows = append(b.rows, stat)
-	b.estimatedSize += statSize(stat)
+	b.estimatedUncompressedSize += estimatedUncompressedStatSize(stat)
 }
 
-// EstimatedSize returns an estimate of the encoded size of the accumulated
-// rows in bytes, maintained incrementally by [Builder.Append] (see statSize).
-func (b *Builder) EstimatedSize() int {
-	return b.estimatedSize
+// EstimatedUncompressedSize returns an estimate of the uncompressed size of the
+// accumulated rows in bytes. [Builder.Append] maintains it incrementally.
+func (b *Builder) EstimatedUncompressedSize() int {
+	return b.estimatedUncompressedSize
 }
 
-// statSize is the per-row size heuristic:
+// estimatedUncompressedStatSize is the per-row size heuristic:
 //   - 6 int64 columns × 8 bytes = 48 bytes
 //   - fixed string columns
 //   - sum of len(k)+len(v) for all entries in Labels
-func statSize(r Stat) int {
+func estimatedUncompressedStatSize(r Stat) int {
 	total := 6 * 8
 	total += len(r.ObjectPath) + len(r.SortSchema)
 	for k, v := range r.Labels {
@@ -86,7 +86,7 @@ func statSize(r Stat) int {
 // Reset clears all accumulated rows and resets the builder to a fresh state.
 func (b *Builder) Reset() {
 	b.rows = b.rows[:0]
-	b.estimatedSize = 0
+	b.estimatedUncompressedSize = 0
 }
 
 // Compare reports the canonical sort order of two [Stat] rows. It returns a

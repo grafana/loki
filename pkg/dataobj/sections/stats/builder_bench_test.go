@@ -5,15 +5,15 @@ import (
 	"testing"
 )
 
-// sizeSink prevents the compiler from eliminating the EstimatedSize calls.
+// sizeSink prevents the compiler from eliminating the EstimatedUncompressedSize calls.
 var sizeSink int
 
 // BenchmarkBuilderAppend reproduces how index compaction drives the stats
-// builder. indexobj.MergeBuilder.AppendStat queries EstimatedSize before and
+// builder. indexobj.MergeBuilder.AppendStat queries EstimatedUncompressedSize before and
 // after every Append to decide when to cut a section, so the merge performs two
-// EstimatedSize calls per row.
+// EstimatedUncompressedSize calls per row.
 //
-// EstimatedSize used to recompute its result by walking every accumulated row
+// EstimatedUncompressedSize used to recompute its result by walking every accumulated row
 // and every label in each row, making this loop O(n²) in the number of rows —
 // which is why merging a tenant with many stats rows "took ages". It is now
 // maintained incrementally in Append, so each call is O(1). Run across branches
@@ -31,9 +31,9 @@ func BenchmarkBuilderAppend(b *testing.B) {
 				bld.SetTenant("tenant")
 				for _, r := range rows {
 					// Mirror indexobj.MergeBuilder.AppendStat's pre/post size checks.
-					sink += bld.EstimatedSize()
+					sink += bld.EstimatedUncompressedSize()
 					bld.Append(r)
-					sink += bld.EstimatedSize()
+					sink += bld.EstimatedUncompressedSize()
 				}
 			}
 			sizeSink = sink
@@ -42,7 +42,7 @@ func BenchmarkBuilderAppend(b *testing.B) {
 }
 
 // makeBenchStats builds n stats rows with a realistic multi-label sort schema so
-// EstimatedSize's per-row label walk is exercised at a representative width.
+// EstimatedUncompressedSize's per-row label walk is exercised at a representative width.
 func makeBenchStats(n int) []Stat {
 	rows := make([]Stat, n)
 	for i := range rows {

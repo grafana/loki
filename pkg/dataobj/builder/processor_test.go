@@ -83,7 +83,7 @@ func TestProcessor_BuilderMaxAge(t *testing.T) {
 		// the first append time to reflect the start of the new data object.
 		require.Equal(t, time.Now(), proc.firstRecordProcessedAt)
 		require.Equal(t, time.Now(), proc.lastRecordProcessedAt)
-		require.NotEqual(t, proc.builder.GetEstimatedSize(), 0)
+		require.NotEqual(t, proc.builder.GetEstimatedCompressedSize(), 0)
 		synctest.Wait()
 		require.Equal(t, 1, flushCommitter.flushes)
 
@@ -346,7 +346,7 @@ func TestPartitionProcessor_FlushSplitsAcrossTenantsAndWindows(t *testing.T) {
 
 		// enqueueFlush resets the multi-builder when it sends the flush request.
 		require.Empty(t, m.getBuilders())
-		require.Equal(t, 0, m.GetEstimatedSize())
+		require.Equal(t, 0, m.GetEstimatedCompressedSize())
 	})
 }
 
@@ -432,7 +432,7 @@ func TestProcessor_ConsumeDuringFlush(t *testing.T) {
 			require.NoError(t, proc.processRecord(ctx, newRecord(t, 1)))
 			m.forceFull = true
 			require.NoError(t, proc.processRecord(ctx, newRecord(t, 2)))
-			waitingSize := float64(m.GetEstimatedSize())
+			waitingSize := float64(m.GetEstimatedCompressedSize())
 			require.Equal(t, waitingSize, testutil.ToFloat64(proc.metrics.sizeEstimate))
 
 			processed := make(chan error)
@@ -525,14 +525,14 @@ func TestProcessor_ConsumeDuringFlush(t *testing.T) {
 
 			flushing := flushCommitter.startedBuilders()[0]
 			require.Len(t, flushing, 1)
-			flushingSize := flushing[0].estimatedSize()
+			flushingSize := flushing[0].estimatedCompressedSize()
 
 			// The records have the tenant and window of the flushing builder.
 			// They must go to a new builder all the same.
 			for offset := int64(3); offset < 10; offset++ {
 				require.NoError(t, proc.processRecord(ctx, newRecord(t, offset)))
 			}
-			require.Equal(t, flushingSize, flushing[0].estimatedSize())
+			require.Equal(t, flushingSize, flushing[0].estimatedCompressedSize())
 			require.Len(t, m.getBuilders(), 1)
 			require.NotSame(t, flushing[0].inTime, m.getBuilders()[0].inTime)
 
@@ -1215,16 +1215,16 @@ func TestProcessor_DisabledTenant(t *testing.T) {
 		p := newProc(m, testOverrides{enabled: func(string) bool { return !disabled }}, log.NewNopLogger())
 
 		require.NoError(t, p.processRecord(t.Context(), newTestRecord(t, "tenant", now)))
-		sizeAfterFirst := m.GetEstimatedSize()
+		sizeAfterFirst := m.GetEstimatedCompressedSize()
 		require.Positive(t, sizeAfterFirst)
 
 		disabled = true
 		require.NoError(t, p.processRecord(t.Context(), newTestRecord(t, "tenant", now)))
-		require.Equal(t, sizeAfterFirst, m.GetEstimatedSize())
+		require.Equal(t, sizeAfterFirst, m.GetEstimatedCompressedSize())
 
 		disabled = false
 		require.NoError(t, p.processRecord(t.Context(), newTestRecord(t, "tenant", now)))
-		require.Greater(t, m.GetEstimatedSize(), sizeAfterFirst)
+		require.Greater(t, m.GetEstimatedCompressedSize(), sizeAfterFirst)
 		require.Equal(t, 1.0, testutil.ToFloat64(p.metrics.disabledTenantRecords))
 	})
 

@@ -67,8 +67,8 @@ func (m *mockBuilder) GetEarliestRecordTime() time.Time {
 	return m.builder.GetEarliestRecordTime()
 }
 
-func (m *mockBuilder) GetEstimatedSize() int {
-	return m.builder.GetEstimatedSize()
+func (m *mockBuilder) GetEstimatedCompressedSize() int {
+	return m.builder.GetEstimatedCompressedSize()
 }
 
 func (m *mockBuilder) IsFull() bool {

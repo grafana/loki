@@ -170,7 +170,7 @@ func (b *Builder) AppendStat(objectPath string, sectionIdx int64,
 		UncompressedSize: uncompressedSize,
 	})
 
-	if statsBuilder.EstimatedSize() > int(b.cfg.TargetSectionSize) {
+	if statsBuilder.EstimatedUncompressedSize() > int(b.cfg.TargetSectionSize) {
 		if err := b.builder.Append(statsBuilder); err != nil {
 			return err
 		}
@@ -244,7 +244,7 @@ func (b *Builder) AppendIndexPointer(pointer indexpointers.IndexPointer) error {
 	indexPointersBuilder.Append(pointer)
 	b.state = builderStateDirty
 
-	if indexPointersBuilder.EstimatedSize() > int(b.cfg.TargetSectionSize) {
+	if indexPointersBuilder.EstimatedCompressedSize() > int(b.cfg.TargetSectionSize) {
 		if err := b.builder.Append(indexPointersBuilder); err != nil {
 			return err
 		}
@@ -303,16 +303,16 @@ func (b *Builder) Flush() (*dataobj.Object, io.Closer, error) {
 	defer timer.ObserveDuration()
 
 	var flushErrors []error
-	if b.indexPointers != nil && b.indexPointers.EstimatedSize() > 0 {
+	if b.indexPointers != nil && b.indexPointers.EstimatedCompressedSize() > 0 {
 		flushErrors = append(flushErrors, b.builder.Append(b.indexPointers))
 	}
-	if b.stats != nil && b.stats.EstimatedSize() > 0 {
+	if b.stats != nil && b.stats.EstimatedUncompressedSize() > 0 {
 		flushErrors = append(flushErrors, b.builder.Append(b.stats))
 	}
-	if b.postings != nil && b.postings.EstimatedSize() > 0 {
+	if b.postings != nil && !b.postings.IsEmpty() {
 		flushErrors = append(flushErrors, b.builder.Append(b.postings))
 	}
-	if b.watermarks != nil && b.watermarks.EstimatedSize() > 0 {
+	if b.watermarks != nil && !b.watermarks.IsEmpty() {
 		flushErrors = append(flushErrors, b.builder.Append(b.watermarks))
 	}
 

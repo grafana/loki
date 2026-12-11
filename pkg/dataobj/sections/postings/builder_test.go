@@ -33,7 +33,7 @@ func checkBit(data []byte, n int) bool {
 // TestBuilder_Empty verifies that an empty builder produces no sections.
 func TestBuilder_Empty(t *testing.T) {
 	b := NewBuilder(nil, 0, 0, 1<<20)
-	require.Zero(t, b.EstimatedSize(), "empty builder should have zero size")
+	require.True(t, b.IsEmpty(), "a new builder should be empty")
 	// An empty builder writes 0 bytes; the dataobj builder would fail to flush
 	// without any data. This verifies the postings builder is truly empty.
 	require.Empty(t, b.labels.entries, "empty builder should have no label entries")
@@ -394,7 +394,7 @@ func TestBuilder_FlushResetsBuilder(t *testing.T) {
 	// After flush, builder should be empty (Reset was called).
 	require.Empty(t, b.labels.entries, "builder should have no label entries after flush")
 	require.Empty(t, b.blooms.entries, "builder should have no bloom entries after flush")
-	require.Zero(t, b.EstimatedSize(), "builder should have zero estimated size after flush")
+	require.True(t, b.IsEmpty(), "the builder should be empty after a flush")
 	minTime, maxTime := b.TimeRange()
 	require.True(t, minTime.IsZero(), "TimeRange min must be zero after flush")
 	require.True(t, maxTime.IsZero(), "TimeRange max must be zero after flush")
