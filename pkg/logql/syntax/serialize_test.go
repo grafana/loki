@@ -59,6 +59,9 @@ func TestJSONSerializationRoundTrip(t *testing.T) {
 		"empty label filter string": {
 			query: `rate({app="foo"} |= "bar" | json | unwrap latency | path!="" [5m])`,
 		},
+		"mac matcher": {
+			query: `rate({app="foo"} |= mac("d0:94:62:f8:eb:33") | logfmt | unwrap latency | hwaddr=mac("D0-94-62-F8-EB-33") [5m])`,
+		},
 	}
 
 	for name, test := range tests {

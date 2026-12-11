@@ -64,6 +64,9 @@ func TestClone(t *testing.T) {
 		"true filter": {
 			query: `{ foo = "bar" } | foo =~".*"`,
 		},
+		"mac matcher": {
+			query: `{app="foo"} |= mac("d0:94:62:f8:eb:33") | logfmt | hwaddr=mac("D0-94-62-F8-EB-33")`,
+		},
 	}
 
 	for name, test := range tests {

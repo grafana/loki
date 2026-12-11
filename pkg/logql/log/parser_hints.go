@@ -242,6 +242,7 @@ func NewLabelFilterHints(stages Stages) LabelFilterHints {
 			return true
 		case *DropLabels, *KeepLabels, *LineFormatter, *LabelsFormatter, *Decolorizer,
 			*IPLineFilter, *IPLabelFilter,
+			*MACLineFilter, *MACLabelFilter,
 			*BinaryLabelFilter, *NoopLabelFilter, *BytesLabelFilter, *DurationLabelFilter,
 			*NumericLabelFilter, *StringLabelFilter, *LineFilterLabelFilter,
 			*noopStage, StageFunc:
