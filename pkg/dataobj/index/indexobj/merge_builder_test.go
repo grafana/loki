@@ -8,6 +8,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/grafana/loki/v3/pkg/dataobj"
 	"github.com/grafana/loki/v3/pkg/dataobj/logsobj"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/postings"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/stats"
@@ -18,13 +19,11 @@ import (
 // TestMergeBuilder_Empty verifies that an empty merge builder returns ErrBuilderEmpty on flush.
 func TestMergeBuilder_Empty(t *testing.T) {
 	b, err := NewMergeBuilder(logsobj.BuilderBaseConfig{
-		TargetPageSize:          2048,
-		MaxPageRows:             10000,
-		TargetObjectSize:        1 << 22,
-		TargetSectionSize:       1 << 21,
-		BufferSize:              2048 * 8,
-		SectionStripeMergeLimit: 2,
-	}, nil, "tenant-1", testMergeLayout, nil)
+		TargetPageSize:    2048,
+		MaxPageRows:       10000,
+		TargetObjectSize:  1 << 22,
+		TargetSectionSize: 1 << 21,
+	}, nil, "tenant-1", testMergeLayout, nil, dataobj.Uncompacted)
 
 	require.NoError(t, err)
 
@@ -36,13 +35,11 @@ func TestMergeBuilder_Empty(t *testing.T) {
 // TestMergeBuilder_AppendStat verifies that AppendStat works correctly.
 func TestMergeBuilder_AppendStat(t *testing.T) {
 	b, err := NewMergeBuilder(logsobj.BuilderBaseConfig{
-		TargetPageSize:          2048,
-		MaxPageRows:             10000,
-		TargetObjectSize:        1 << 22,
-		TargetSectionSize:       1 << 21,
-		BufferSize:              2048 * 8,
-		SectionStripeMergeLimit: 2,
-	}, nil, "tenant-1", testMergeLayout, nil)
+		TargetPageSize:    2048,
+		MaxPageRows:       10000,
+		TargetObjectSize:  1 << 22,
+		TargetSectionSize: 1 << 21,
+	}, nil, "tenant-1", testMergeLayout, nil, dataobj.Uncompacted)
 
 	require.NoError(t, err)
 
@@ -98,13 +95,11 @@ func TestMergeBuilder_AppendStat(t *testing.T) {
 // TestMergeBuilder_AppendPostingsLabelEntry verifies that AppendPostingsLabelEntry works.
 func TestMergeBuilder_AppendPostingsLabelEntry(t *testing.T) {
 	b, err := NewMergeBuilder(logsobj.BuilderBaseConfig{
-		TargetPageSize:          2048,
-		MaxPageRows:             10000,
-		TargetObjectSize:        1 << 22,
-		TargetSectionSize:       1 << 21,
-		BufferSize:              2048 * 8,
-		SectionStripeMergeLimit: 2,
-	}, nil, "tenant-1", streams.Layout{}, nil)
+		TargetPageSize:    2048,
+		MaxPageRows:       10000,
+		TargetObjectSize:  1 << 22,
+		TargetSectionSize: 1 << 21,
+	}, nil, "tenant-1", streams.Layout{}, nil, dataobj.Uncompacted)
 
 	require.NoError(t, err)
 
@@ -159,13 +154,11 @@ func TestMergeBuilder_AppendPostingsLabelEntry(t *testing.T) {
 // TestMergeBuilder_AppendPostingsBloomEntry verifies that AppendPostingsBloomEntry works.
 func TestMergeBuilder_AppendPostingsBloomEntry(t *testing.T) {
 	b, err := NewMergeBuilder(logsobj.BuilderBaseConfig{
-		TargetPageSize:          2048,
-		MaxPageRows:             10000,
-		TargetObjectSize:        1 << 22,
-		TargetSectionSize:       1 << 21,
-		BufferSize:              2048 * 8,
-		SectionStripeMergeLimit: 2,
-	}, nil, "tenant-1", streams.Layout{}, nil)
+		TargetPageSize:    2048,
+		MaxPageRows:       10000,
+		TargetObjectSize:  1 << 22,
+		TargetSectionSize: 1 << 21,
+	}, nil, "tenant-1", streams.Layout{}, nil, dataobj.Uncompacted)
 
 	require.NoError(t, err)
 
@@ -241,13 +234,11 @@ func TestMergeBuilder_AppendPostingsBloomEntry(t *testing.T) {
 // appended row survives the round-trip across the resulting multiple sections.
 func TestMergeBuilder_PostingsSpillSectionsAtTargetSize(t *testing.T) {
 	b, err := NewMergeBuilder(logsobj.BuilderBaseConfig{
-		TargetPageSize:          2048,
-		MaxPageRows:             10000,
-		TargetObjectSize:        1 << 30,
-		TargetSectionSize:       1 << 12,
-		BufferSize:              2048 * 8,
-		SectionStripeMergeLimit: 2,
-	}, nil, "tenant-1", streams.Layout{}, nil)
+		TargetPageSize:    2048,
+		MaxPageRows:       10000,
+		TargetObjectSize:  1 << 30,
+		TargetSectionSize: 1 << 12,
+	}, nil, "tenant-1", streams.Layout{}, nil, dataobj.Uncompacted)
 
 	require.NoError(t, err)
 
@@ -299,10 +290,35 @@ func TestMergeBuilder_PostingsSpillSectionsAtTargetSize(t *testing.T) {
 	require.Equal(t, want, got)
 }
 
+func TestNewMergeBuilder(t *testing.T) {
+	flushOne := func(t *testing.T, compaction dataobj.SizeLeveledCompaction) *dataobj.Object {
+		t.Helper()
+		b, err := NewMergeBuilder(testBuilderConfig, nil, "tenant-1", testMergeLayout, nil, compaction)
+		require.NoError(t, err)
+		require.NoError(t, b.AppendStat("tenant-1", stats.Stat{ObjectPath: "obj", SortSchema: "label:app"}))
+		obj, closer, err := b.Flush()
+		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, closer.Close()) })
+		return obj
+	}
+
+	t.Run("records the compaction in the file metadata of the flushed object", func(t *testing.T) {
+		got, ok := flushOne(t, dataobj.SizeLeveledCompaction{Level: 3}).SizeLeveledCompaction()
+		require.True(t, ok)
+		require.Equal(t, dataobj.SizeLeveledCompaction{Level: 3}, got)
+	})
+
+	t.Run("records level 0 when the caller passes the zero value", func(t *testing.T) {
+		got, ok := flushOne(t, dataobj.Uncompacted).SizeLeveledCompaction()
+		require.True(t, ok)
+		require.Equal(t, dataobj.Uncompacted, got)
+	})
+}
+
 func TestMergeBuilder_OtherTenant(t *testing.T) {
 	newBuilder := func(t *testing.T) *MergeBuilder {
 		t.Helper()
-		b, err := NewMergeBuilder(testBuilderConfig, nil, "tenant-1", testMergeLayout, nil)
+		b, err := NewMergeBuilder(testBuilderConfig, nil, "tenant-1", testMergeLayout, nil, dataobj.Uncompacted)
 		require.NoError(t, err)
 		return b
 	}
@@ -323,20 +339,20 @@ func TestMergeBuilder_OtherTenant(t *testing.T) {
 	})
 
 	t.Run("NewMergeBuilder returns an error for an empty tenant", func(t *testing.T) {
-		_, err := NewMergeBuilder(testBuilderConfig, nil, "", testMergeLayout, nil)
+		_, err := NewMergeBuilder(testBuilderConfig, nil, "", testMergeLayout, nil, dataobj.Uncompacted)
 		require.Error(t, err)
 	})
 }
 
 func TestMergeBuilder_RecordsLayout(t *testing.T) {
 	t.Run("AppendStat returns an error when the builder has the zero layout", func(t *testing.T) {
-		b, err := NewMergeBuilder(testBuilderConfig, nil, "tenant-1", streams.Layout{}, nil)
+		b, err := NewMergeBuilder(testBuilderConfig, nil, "tenant-1", streams.Layout{}, nil, dataobj.Uncompacted)
 		require.NoError(t, err)
 		require.ErrorContains(t, b.AppendStat("tenant-1", stats.Stat{ObjectPath: "obj"}), "without a stream layout")
 	})
 
 	t.Run("records the layout in an empty stats section when the builder got postings and no stats", func(t *testing.T) {
-		b, err := NewMergeBuilder(testBuilderConfig, nil, "tenant-1", testMergeLayout, nil)
+		b, err := NewMergeBuilder(testBuilderConfig, nil, "tenant-1", testMergeLayout, nil, dataobj.Uncompacted)
 		require.NoError(t, err)
 		require.NoError(t, b.AppendPostingsLabelEntry("tenant-1", postings.LabelEntry{ObjectPath: "obj", ColumnName: "app", LabelValue: "a", StreamIDBitmap: []byte{1}}))
 
@@ -358,7 +374,7 @@ func TestMergeBuilder_RecordsLayout(t *testing.T) {
 	})
 
 	t.Run("writes no empty stats section when the builder cut a stats section before the flush", func(t *testing.T) {
-		b, err := NewMergeBuilder(oneStatPerSectionConfig, nil, "tenant-1", testMergeLayout, nil)
+		b, err := NewMergeBuilder(oneStatPerSectionConfig, nil, "tenant-1", testMergeLayout, nil, dataobj.Uncompacted)
 		require.NoError(t, err)
 		appendStats(t, b, 1)
 		require.NoError(t, b.AppendPostingsLabelEntry("tenant-1", postings.LabelEntry{ObjectPath: "obj", ColumnName: "app", LabelValue: "a", StreamIDBitmap: []byte{1}}))
@@ -375,7 +391,7 @@ func TestMergeBuilder_RecordsLayout(t *testing.T) {
 	})
 
 	t.Run("records the layout in an empty stats section after a flush of a builder that cut a stats section", func(t *testing.T) {
-		b, err := NewMergeBuilder(oneStatPerSectionConfig, nil, "tenant-1", testMergeLayout, nil)
+		b, err := NewMergeBuilder(oneStatPerSectionConfig, nil, "tenant-1", testMergeLayout, nil, dataobj.Uncompacted)
 		require.NoError(t, err)
 		appendStats(t, b, 1)
 		_, closer, err := b.Flush()
@@ -390,7 +406,7 @@ func TestMergeBuilder_RecordsLayout(t *testing.T) {
 	})
 
 	t.Run("writes no stats section when the builder has the zero layout", func(t *testing.T) {
-		b, err := NewMergeBuilder(testBuilderConfig, nil, "tenant-1", streams.Layout{}, nil)
+		b, err := NewMergeBuilder(testBuilderConfig, nil, "tenant-1", streams.Layout{}, nil, dataobj.Uncompacted)
 		require.NoError(t, err)
 		require.NoError(t, b.AppendPostingsLabelEntry("tenant-1", postings.LabelEntry{ObjectPath: "obj", ColumnName: "app", LabelValue: "a", StreamIDBitmap: []byte{1}}))
 
@@ -401,7 +417,7 @@ func TestMergeBuilder_RecordsLayout(t *testing.T) {
 	})
 
 	t.Run("every stats section records the layout of the builder", func(t *testing.T) {
-		b, err := NewMergeBuilder(oneStatPerSectionConfig, nil, "tenant-1", testMergeLayout, nil)
+		b, err := NewMergeBuilder(oneStatPerSectionConfig, nil, "tenant-1", testMergeLayout, nil, dataobj.Uncompacted)
 		require.NoError(t, err)
 		appendStats(t, b, 3)
 
@@ -455,13 +471,11 @@ func readAllStatsRows(ctx context.Context, t *testing.T, sec *stats.Section) []s
 // TestMergeBuilder_Reset verifies that Reset clears all state.
 func TestMergeBuilder_Reset(t *testing.T) {
 	b, err := NewMergeBuilder(logsobj.BuilderBaseConfig{
-		TargetPageSize:          2048,
-		MaxPageRows:             10000,
-		TargetObjectSize:        1 << 22,
-		TargetSectionSize:       1 << 21,
-		BufferSize:              2048 * 8,
-		SectionStripeMergeLimit: 2,
-	}, nil, "tenant-1", testMergeLayout, nil)
+		TargetPageSize:    2048,
+		MaxPageRows:       10000,
+		TargetObjectSize:  1 << 22,
+		TargetSectionSize: 1 << 21,
+	}, nil, "tenant-1", testMergeLayout, nil, dataobj.Uncompacted)
 
 	require.NoError(t, err)
 
@@ -543,7 +557,7 @@ func appendStats(t *testing.T, b *MergeBuilder, n int) {
 func TestMergeBuilder_FlushReturnsNoCloserOnError(t *testing.T) {
 	t.Run("when the object cannot be built", func(t *testing.T) {
 		store := newFailingReadStore(false)
-		b, err := NewMergeBuilder(testBuilderConfig, store, "tenant-1", testMergeLayout, nil)
+		b, err := NewMergeBuilder(testBuilderConfig, store, "tenant-1", testMergeLayout, nil, dataobj.Uncompacted)
 		require.NoError(t, err)
 		appendStats(t, b, 1)
 
@@ -559,7 +573,7 @@ func TestMergeBuilder_FlushReturnsNoCloserOnError(t *testing.T) {
 		// fails to read, and with this many sections the metadata outgrows the
 		// decoder's prefetch window, so the failure lands while observing.
 		store := newFailingReadStore(true)
-		b, err := NewMergeBuilder(oneStatPerSectionConfig, store, "tenant-1", testMergeLayout, nil)
+		b, err := NewMergeBuilder(oneStatPerSectionConfig, store, "tenant-1", testMergeLayout, nil, dataobj.Uncompacted)
 		require.NoError(t, err)
 		appendStats(t, b, 64)
 
@@ -603,7 +617,7 @@ func TestMergeBuilder_FlushResetsBuilder(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			b, err := NewMergeBuilder(oneStatPerSectionConfig, tt.store, "tenant-1", testMergeLayout, nil)
+			b, err := NewMergeBuilder(oneStatPerSectionConfig, tt.store, "tenant-1", testMergeLayout, nil, dataobj.Uncompacted)
 			require.NoError(t, err)
 			appendStats(t, b, tt.stats)
 
@@ -626,7 +640,7 @@ func TestMergeBuilder_GetEstimatedSize(t *testing.T) {
 	t.Run("counts a cut section by its encoded size only", func(t *testing.T) {
 		cfg := testBuilderConfig
 		cfg.TargetSectionSize = 1
-		b, err := NewMergeBuilder(cfg, nil, "tenant-1", streams.Layout{}, nil)
+		b, err := NewMergeBuilder(cfg, nil, "tenant-1", streams.Layout{}, nil, dataobj.Uncompacted)
 		require.NoError(t, err)
 		require.NoError(t, b.AppendPostingsLabelEntry("tenant-1", postings.LabelEntry{
 			ObjectPath: "obj", ColumnName: "app", LabelValue: "a", StreamIDBitmap: []byte{1},
@@ -637,7 +651,7 @@ func TestMergeBuilder_GetEstimatedSize(t *testing.T) {
 	})
 
 	t.Run("counts a cut stats section by its encoded size only", func(t *testing.T) {
-		b, err := NewMergeBuilder(oneStatPerSectionConfig, nil, "tenant-1", testMergeLayout, nil)
+		b, err := NewMergeBuilder(oneStatPerSectionConfig, nil, "tenant-1", testMergeLayout, nil, dataobj.Uncompacted)
 		require.NoError(t, err)
 		appendStats(t, b, 1)
 
@@ -663,7 +677,7 @@ func TestMergeBuilder_BloomDenyList(t *testing.T) {
 	}
 
 	t.Run("gives a denied column a filter that never prunes when it merges real and pass-all filters", func(t *testing.T) {
-		b, err := NewMergeBuilder(testBuilderConfig, nil, "tenant-1", streams.Layout{}, denyObservedTimestamp)
+		b, err := NewMergeBuilder(testBuilderConfig, nil, "tenant-1", streams.Layout{}, denyObservedTimestamp, dataobj.Uncompacted)
 		require.NoError(t, err)
 
 		// Section 0 comes from an old index with a real filter. Section 1
@@ -697,7 +711,7 @@ func TestMergeBuilder_BloomDenyList(t *testing.T) {
 	})
 
 	t.Run("copies real filters unchanged when the deny list is empty", func(t *testing.T) {
-		b, err := NewMergeBuilder(testBuilderConfig, nil, "tenant-1", streams.Layout{}, nil)
+		b, err := NewMergeBuilder(testBuilderConfig, nil, "tenant-1", streams.Layout{}, nil, dataobj.Uncompacted)
 		require.NoError(t, err)
 
 		filter := realBloomFilter(t, 0, "observed_timestamp", "1")

@@ -151,6 +151,17 @@ type AssumeRoleWithWebIdentityInput struct {
 
 	// The Amazon Resource Name (ARN) of the role that the caller is assuming.
 	//
+	// Your identity provider can limit which roles you can assume, by including the
+	// https://aws.amazon.com/roles claim in the identity token. When the token carries
+	// that claim, the claim's list of role ARNs must include the value of this
+	// parameter. Otherwise, STS returns InvalidIdentityToken . When the token does not
+	// carry the claim, only the role's trust policy limits which roles you can assume.
+	//
+	// When the claim authorizes the role, STS sets the [sts:RoleAuthorizedByIdp]sts:RoleAuthorizedByIdp
+	// condition key to true for the request. A role trust policy or a resource
+	// control policy can require that value. Requiring it means you can assume the
+	// role only when your provider named the role in the token.
+	//
 	// Additional considerations apply to Amazon Cognito identity pools that assume [cross-account IAM roles].
 	// The trust policies of these roles must accept the cognito-identity.amazonaws.com
 	// service principal and must contain the cognito-identity.amazonaws.com:aud
@@ -160,31 +171,11 @@ type AssumeRoleWithWebIdentityInput struct {
 	// For more information, see [Trust policies for IAM roles in Basic (Classic) authentication]in the Amazon Cognito Developer Guide.
 	//
 	// [cross-account IAM roles]: https://docs.aws.amazon.com/IAM/latest/UserGuide/access_policies-cross-account-resource-access.html
+	// [sts:RoleAuthorizedByIdp]: https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_iam-condition-keys.html#condition-keys-sts
 	// [Trust policies for IAM roles in Basic (Classic) authentication]: https://docs.aws.amazon.com/cognito/latest/developerguide/iam-roles.html#trust-policies
 	//
 	// This member is required.
 	RoleArn *string
-
-	// An identifier for the assumed role session. Typically, you pass the name or
-	// identifier that is associated with the user who is using your application. That
-	// way, the temporary security credentials that your application will use are
-	// associated with that user. This session name is included as part of the ARN and
-	// assumed role ID in the AssumedRoleUser response element.
-	//
-	// For security purposes, administrators can view this field in [CloudTrail logs] to help identify
-	// who performed an action in Amazon Web Services. Your administrator might require
-	// that you specify your user name as the session name when you assume the role.
-	// For more information, see [sts:RoleSessionName]sts:RoleSessionName .
-	//
-	// The regex used to validate this parameter is a string of characters consisting
-	// of upper- and lower-case alphanumeric characters with no spaces. You can also
-	// include underscores or any of the following characters: =,.@-
-	//
-	// [CloudTrail logs]: https://docs.aws.amazon.com/IAM/latest/UserGuide/cloudtrail-integration.html#cloudtrail-integration_signin-tempcreds
-	// [sts:RoleSessionName]: https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_iam-condition-keys.html#ck_rolesessionname
-	//
-	// This member is required.
-	RoleSessionName *string
 
 	// The OAuth 2.0 access token or OpenID Connect ID token that is provided by the
 	// identity provider. Your application must get this token by authenticating the
@@ -206,6 +197,18 @@ type AssumeRoleWithWebIdentityInput struct {
 	// value for your role, see [View the Maximum Session Duration Setting for a Role]in the IAM User Guide.
 	//
 	// By default, the value is set to 3600 seconds.
+	//
+	// Your identity provider can limit the session instead, by including the
+	// https://aws.amazon.com/session_duration claim in the identity token. When the
+	// token carries that claim, STS uses the lower of the claim and the duration the
+	// request asks for, so the session_duration claim can shorten a session but never
+	// lengthen one. Because this operation defaults to one hour, a claim above 3600
+	// has no effect on a request that omits the DurationSeconds parameter.
+	//
+	// The session_duration claim must be a whole number of seconds from 900 seconds
+	// (15 minutes) to 43200 seconds (12 hours), supplied either as a JSON number or as
+	// a numeric string. STS returns InvalidIdentityToken when the claim falls outside
+	// that range or is not a whole number.
 	//
 	// The DurationSeconds parameter is separate from the duration of a console
 	// session that you might request using the returned credentials. The request to
@@ -276,6 +279,37 @@ type AssumeRoleWithWebIdentityInput struct {
 	//
 	// Do not specify this value for OpenID Connect ID tokens.
 	ProviderId *string
+
+	// An identifier for the assumed role session. Typically, you pass the name or
+	// identifier that is associated with the user who is using your application. That
+	// way, the temporary security credentials that your application will use are
+	// associated with that user. This session name is included as part of the ARN and
+	// assumed role ID in the AssumedRoleUser response element.
+	//
+	// Your identity provider can name the session instead, by including the
+	// https://aws.amazon.com/role_session_name claim in the identity token. When the
+	// token carries that claim, its value names the session; otherwise the
+	// RoleSessionName parameter names it. You must supply one or the other, and if you
+	// supply both they must match exactly, including letter case. STS returns
+	// ValidationError when the request omits the RoleSessionName parameter and the
+	// token carries no role_session_name claim, or when the two disagree.
+	//
+	// The role_session_name claim must meet the same length and character constraints
+	// as the RoleSessionName parameter. STS returns InvalidIdentityToken when the
+	// claim falls outside them.
+	//
+	// For security purposes, administrators can view this field in [CloudTrail logs] to help identify
+	// who performed an action in Amazon Web Services. Your administrator might require
+	// that you specify your user name as the session name when you assume the role.
+	// For more information, see [sts:RoleSessionName]sts:RoleSessionName .
+	//
+	// The regex used to validate this parameter is a string of characters consisting
+	// of upper- and lower-case alphanumeric characters with no spaces. You can also
+	// include underscores or any of the following characters: =,.@-
+	//
+	// [CloudTrail logs]: https://docs.aws.amazon.com/IAM/latest/UserGuide/cloudtrail-integration.html#cloudtrail-integration_signin-tempcreds
+	// [sts:RoleSessionName]: https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_iam-condition-keys.html#ck_rolesessionname
+	RoleSessionName *string
 
 	noSmithyDocumentSerde
 }

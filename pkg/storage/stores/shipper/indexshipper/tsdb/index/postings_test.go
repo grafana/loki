@@ -1069,6 +1069,12 @@ func TestShardedPostings(t *testing.T) {
 	require.Equal(t, false, shardedPostings.Next())
 }
 
+func TestNewShardedPostingsKeepsEmptyPostings(t *testing.T) {
+	p := NewShardedPostings(EmptyPostings(), NewShard(0, 2), FingerprintOffsets{{0, 0}})
+	require.True(t, IsEmptyPostingsType(p))
+	require.False(t, IsEmptyPostingsType(NewShardedPostings(NewListPostings([]storage.SeriesRef{1}), NewShard(0, 2), FingerprintOffsets{{0, 0}})))
+}
+
 func newShardBoundaryPostings(refs []storage.SeriesRef) Postings {
 	return NewShardedPostings(NewListPostings(refs), NewShard(1, 4), FingerprintOffsets{
 		{0, 0}, {5, 1 << 62}, {10, 1 << 63}, {15, 3 << 62},

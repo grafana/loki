@@ -32,6 +32,8 @@ type RangeStreamingAgg interface {
 // To fetch the current vector use `At` with a `BatchRangeVectorAggregator` or `RangeStreamingAgg`.
 type RangeVectorIterator interface {
 	Next() bool
+	// At returns the timestamp and the result of the step Next last advanced to. The result is valid
+	// until the next call to Next or At, which may overwrite it; Close does not invalidate it.
 	At() (int64, StepResult)
 	Close() error
 	Error() error
@@ -530,7 +532,11 @@ type streamRangeVectorIterator struct {
 	metrics                              map[string]labels.Labels
 	at                                   []promql.Sample
 	limits                               iteratorLimits
-	err                                  error
+	// counterReserved is the number of series held for the current step, to be released before the next step.
+	// It contributes to the query's intermediate series counter, limits.counter. That counter is shared by all
+	// iterators in the query's evaluator tree.
+	counterReserved int
+	err             error
 }
 
 func (r *streamRangeVectorIterator) Next() bool {
@@ -546,6 +552,9 @@ func (r *streamRangeVectorIterator) Next() bool {
 	rangeStart := rangeEnd - r.selRange
 	// load samples
 
+	// At reuses the vector it last returned, so clearing it drops the labels of the step released.
+	clear(r.at)
+	r.releaseReserved()
 	r.windowRangeAgg = make(map[string]RangeStreamingAgg, 0)
 	r.metrics = map[string]labels.Labels{}
 	r.load(rangeStart, rangeEnd)
@@ -553,7 +562,15 @@ func (r *streamRangeVectorIterator) Next() bool {
 }
 
 func (r *streamRangeVectorIterator) Close() error {
+	r.releaseReserved()
 	return r.iter.Close()
+}
+
+// releaseReserved releases the series the iterator has reserved from the counter and forgets them, so
+// the count remains per step.
+func (r *streamRangeVectorIterator) releaseReserved() {
+	r.limits.counter.Release(r.counterReserved)
+	r.counterReserved = 0
 }
 
 func (r *streamRangeVectorIterator) Error() error {
@@ -591,6 +608,10 @@ func (r *streamRangeVectorIterator) load(start, end int64) {
 					r.err = fmt.Errorf("failed to parse metric %q: %w", lbs, err)
 					return
 				}
+				if r.err = r.limits.counter.Reserve(1); r.err != nil {
+					return
+				}
+				r.counterReserved++
 				r.metrics[lbs] = metric
 			}
 

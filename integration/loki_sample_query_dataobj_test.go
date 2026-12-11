@@ -22,8 +22,23 @@ import (
 // once from data objects, built from the same Kafka records by a dataobj-builder, routed there by
 // the querier's stream-first data-object band. The two must return identical results.
 func TestSampleQueryStreamDataObjEquivalence(t *testing.T) {
+	t.Run("the querier reads the index objects itself", func(t *testing.T) {
+		testSampleQueryStreamDataObjEquivalence(t, false)
+	})
+
+	t.Run("the querier resolves the sections via the metastore gateway", func(t *testing.T) {
+		testSampleQueryStreamDataObjEquivalence(t, true)
+	})
+}
+
+func testSampleQueryStreamDataObjEquivalence(t *testing.T, viaMetastoreGateway bool) {
+	options := []dataObjClusterOption{withChunksOnlyQuerier()}
+	if viaMetastoreGateway {
+		options = append(options, withMetastoreGateway())
+	}
+
 	var (
-		clu            = startDataObjCluster(t, withChunksOnlyQuerier())
+		clu            = startDataObjCluster(t, options...)
 		tDistributor   = clu.distributor
 		tIngester      = clu.ingester
 		tIndexGateway  = clu.indexGateway
@@ -208,13 +223,17 @@ func TestSampleQueryStreamDataObjEquivalence(t *testing.T) {
 		require.Positive(t, store.Dataobj.SectionsResolutionMaxTime)
 		require.Positive(t, store.Dataobj.LogsUncompactedObjectsCount)
 		require.Zero(t, store.Dataobj.LogsCompactedObjectsCount, "only the builder writes objects in this cluster")
-		require.Positive(t, store.Dataobj.IndexUncompactedObjectsCount)
+		if viaMetastoreGateway {
+			require.Zero(t, store.Dataobj.IndexUncompactedObjectsCount, "the gateway opens the index objects, not the querier")
+		} else {
+			require.Positive(t, store.Dataobj.IndexUncompactedObjectsCount)
+		}
 		require.Zero(t, store.Dataobj.IndexCompactedObjectsCount, "only the builder writes objects in this cluster")
 		require.Zero(t, store.Dataobj.PostFilterRows)
 		require.Zero(t, store.Chunk.DecompressedLines)
 	})
 
-	t.Run("a further query served by data objects hits the metadata cache for log objects and index objects because it opens the same objects again", func(t *testing.T) {
+	t.Run("a further query served by data objects hits the metadata cache for log objects because it opens the same objects again", func(t *testing.T) {
 		_, err := runCountQuery()
 		require.NoError(t, err)
 
@@ -229,7 +248,9 @@ func TestSampleQueryStreamDataObjEquivalence(t *testing.T) {
 			return series[0].GetCounter().GetValue()
 		}
 		require.Positive(t, hits("logs"))
-		require.Positive(t, hits("index"))
+		if !viaMetastoreGateway {
+			require.Positive(t, hits("index"))
+		}
 	})
 
 	t.Run("a sum_over_time query served by data objects returns the same sums as the chunk store and reads no chunks", func(t *testing.T) {
@@ -301,7 +322,11 @@ func TestSampleQueryStreamDataObjEquivalence(t *testing.T) {
 		const requests = "loki_querier_dataobj_object_store_requests_total"
 		const bytes = "loki_querier_dataobj_fetched_compressed_bytes_total"
 		require.Positive(t, seriesValue(requests, "component", "metastore", "operation", "get"))
-		require.Positive(t, seriesValue(requests, "component", "metastore", "operation", "get_range"))
+		if viaMetastoreGateway {
+			require.Zero(t, seriesValue(requests, "component", "metastore", "operation", "get_range"), "the gateway reads the index objects, not the querier")
+		} else {
+			require.Positive(t, seriesValue(requests, "component", "metastore", "operation", "get_range"))
+		}
 		require.Positive(t, seriesValue(requests, "component", "streams-reader", "operation", "get_range"))
 		require.Positive(t, seriesValue(bytes, "component", "metastore"))
 		require.Positive(t, seriesValue(bytes, "component", "streams-reader"))
@@ -309,5 +334,35 @@ func TestSampleQueryStreamDataObjEquivalence(t *testing.T) {
 			require.Zero(t, seriesValue(requests, "component", "other", "operation", operation))
 		}
 		require.Zero(t, seriesValue(bytes, "component", "other"))
+	})
+
+	t.Run("the querier calls the metastore gateway for the queries, and no call fails", func(t *testing.T) {
+		if !viaMetastoreGateway {
+			t.Skip("the querier reads the index objects itself")
+		}
+
+		metrics, err := client.New("", "", tQuerier.HTTPURL()).Metrics()
+		require.NoError(t, err)
+
+		// The components of the cluster share one metrics registry, so the metrics of the client
+		// of the querier and of the gateway are in the same output.
+		families, err := parseMetricFamilies(metrics)
+		require.NoError(t, err)
+		series := func(name string, labelNamesAndValues ...string) []float64 {
+			var values []float64
+			for _, s := range dskit_metrics.FindMetricsInFamilyMatchingLabels(families[name], labelNamesAndValues...) {
+				values = append(values, s.GetCounter().GetValue())
+			}
+			return values
+		}
+
+		clientCalls := series("loki_dataobj_metastore_gateway_client_requests_total", "result", "success")
+		require.Len(t, clientCalls, 1)
+		require.Positive(t, clientCalls[0])
+		require.Empty(t, series("loki_dataobj_metastore_gateway_client_requests_total", "result", "error"))
+
+		served := series("loki_dataobj_metastore_gateway_requests_total", "code", "OK")
+		require.Len(t, served, 1)
+		require.Positive(t, served[0])
 	})
 }

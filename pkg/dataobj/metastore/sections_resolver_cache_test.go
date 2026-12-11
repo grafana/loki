@@ -467,7 +467,7 @@ func TestSectionsResolverCache_getOrLoadPredicateAdmission(t *testing.T) {
 				return nil, ctx.Err()
 			})
 
-			require.ErrorIs(t, err, errLoadTimeout)
+			require.ErrorIs(t, err, ErrResolveTimeout)
 			require.NotErrorIs(t, err, context.DeadlineExceeded)
 			require.EqualError(t, err, "the sections resolver cache took too long to load a value: loading the admission took longer than 1m0s: context deadline exceeded")
 			require.Equal(t, time.Minute, time.Since(start))

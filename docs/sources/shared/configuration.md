@@ -1017,19 +1017,9 @@ dataobj:
       # CLI flag: -dataobj.builder.logsobj-builder.target-section-size
       [target_section_size: <int> | default = 512MiB]
 
-      # The size of logs to buffer in memory before adding into columnar
-      # builders, used to reduce CPU load of sorting.
-      # CLI flag: -dataobj.builder.logsobj-builder.buffer-size
-      [buffer_size: <int> | default = 128MiB]
-
-      # The maximum number of dataobj section stripes to merge into a section at
-      # once. Must be greater than 1.
-      # CLI flag: -dataobj.builder.logsobj-builder.section-stripe-merge-limit
-      [section_stripe_merge_limit: <int> | default = 2]
-
       # Expected compression ratio for log data, used to estimate compressed
-      # output size from uncompressed buffered records. Only takes effect with
-      # ordered append. Set to either 0 or 1 to disable.
+      # output size from uncompressed buffered records. Set to either 0 or 1 to
+      # disable.
       # CLI flag: -dataobj.builder.logsobj-builder.estimated-compression-ratio
       [estimated_compression_ratio: <int> | default = 8]
 
@@ -1056,19 +1046,9 @@ dataobj:
       # CLI flag: -dataobj.builder.indexobj-builder.target-section-size
       [target_section_size: <int> | default = 512MiB]
 
-      # The size of logs to buffer in memory before adding into columnar
-      # builders, used to reduce CPU load of sorting.
-      # CLI flag: -dataobj.builder.indexobj-builder.buffer-size
-      [buffer_size: <int> | default = 128MiB]
-
-      # The maximum number of dataobj section stripes to merge into a section at
-      # once. Must be greater than 1.
-      # CLI flag: -dataobj.builder.indexobj-builder.section-stripe-merge-limit
-      [section_stripe_merge_limit: <int> | default = 2]
-
       # Expected compression ratio for log data, used to estimate compressed
-      # output size from uncompressed buffered records. Only takes effect with
-      # ordered append. Set to either 0 or 1 to disable.
+      # output size from uncompressed buffered records. Set to either 0 or 1 to
+      # disable.
       # CLI flag: -dataobj.builder.indexobj-builder.estimated-compression-ratio
       [estimated_compression_ratio: <int> | default = 1]
 
@@ -1175,6 +1155,24 @@ dataobj:
       # waits for it any more. It must be positive.
       # CLI flag: -dataobj-metastore.sections-resolver-cache.resolve-timeout
       [resolve_timeout: <duration> | default = 2m]
+
+    # Experimental: Configures how the metastore resolves the logs sections of
+    # index runs via the dataobj-metastore-gateway.
+    remote_sections_resolver:
+      # Experimental: Resolve the logs sections of the index runs that a data
+      # object query reads via the dataobj-metastore-gateway. The metastore
+      # finds the gateways in the ring that -dataobj.metastore-gateway.ring.*
+      # configures. It does not read an index run itself, so a query fails when
+      # the gateways cannot resolve a run. It has no effect unless
+      # -dataobj.enabled is set.
+      # CLI flag: -dataobj-metastore.remote-sections-resolver.enabled
+      [enabled: <boolean> | default = false]
+
+      # Experimental: Configures the gRPC connections from the metastore to the
+      # dataobj-metastore-gateways.
+      # The CLI flags prefix for this block configuration is:
+      # dataobj-metastore.remote-sections-resolver.grpc
+      [grpc_client_config: <grpc_client>]
 
   # Experimental. Configures the dataobj-metastore-gateway.
   metastore_gateway:
@@ -1531,19 +1529,9 @@ dataobj:
       # CLI flag: -dataobj.compaction.indexobj-builder.target-section-size
       [target_section_size: <int> | default = 512MiB]
 
-      # The size of logs to buffer in memory before adding into columnar
-      # builders, used to reduce CPU load of sorting.
-      # CLI flag: -dataobj.compaction.indexobj-builder.buffer-size
-      [buffer_size: <int> | default = 128MiB]
-
-      # The maximum number of dataobj section stripes to merge into a section at
-      # once. Must be greater than 1.
-      # CLI flag: -dataobj.compaction.indexobj-builder.section-stripe-merge-limit
-      [section_stripe_merge_limit: <int> | default = 2]
-
       # Expected compression ratio for log data, used to estimate compressed
-      # output size from uncompressed buffered records. Only takes effect with
-      # ordered append. Set to either 0 or 1 to disable.
+      # output size from uncompressed buffered records. Set to either 0 or 1 to
+      # disable.
       # CLI flag: -dataobj.compaction.indexobj-builder.estimated-compression-ratio
       [estimated_compression_ratio: <int> | default = 8]
 
@@ -1570,19 +1558,9 @@ dataobj:
       # CLI flag: -dataobj.compaction.logsobj-builder.target-section-size
       [target_section_size: <int> | default = 512MiB]
 
-      # The size of logs to buffer in memory before adding into columnar
-      # builders, used to reduce CPU load of sorting.
-      # CLI flag: -dataobj.compaction.logsobj-builder.buffer-size
-      [buffer_size: <int> | default = 128MiB]
-
-      # The maximum number of dataobj section stripes to merge into a section at
-      # once. Must be greater than 1.
-      # CLI flag: -dataobj.compaction.logsobj-builder.section-stripe-merge-limit
-      [section_stripe_merge_limit: <int> | default = 2]
-
       # Expected compression ratio for log data, used to estimate compressed
-      # output size from uncompressed buffered records. Only takes effect with
-      # ordered append. Set to either 0 or 1 to disable.
+      # output size from uncompressed buffered records. Set to either 0 or 1 to
+      # disable.
       # CLI flag: -dataobj.compaction.logsobj-builder.estimated-compression-ratio
       [estimated_compression_ratio: <int> | default = 8]
 
@@ -1632,13 +1610,6 @@ ingest_limits:
   # expiry.
   # CLI flag: -ingest-limits.policies-custom-eviction-interval
   [policies_custom_eviction_interval: <duration> | default = 1m]
-
-  # Enable durability for stream sharding. Rate buckets are written to the
-  # stream metadata topic and restored from it, which removes the warm-up period
-  # after a restart or a partition rebalance during which streams are not
-  # sharded. It adds one record per stream per bucket size.
-  # CLI flag: -ingest-limits.stream-sharding-durability-enabled
-  [stream_sharding_durability_enabled: <boolean> | default = false]
 
   # The number of partitions for the Kafka topic used to read and write stream
   # metadata. It is fixed, not a maximum.
@@ -2688,11 +2659,13 @@ storage:
     # CLI flag: -common.storage.hedge-requests-at
     [at: <duration> | default = 0s]
 
-    # The maximum of hedge requests allowed.
+    # The maximum number of requests for one call, including the original
+    # request.
     # CLI flag: -common.storage.hedge-requests-up-to
     [up_to: <int> | default = 2]
 
-    # The maximum of hedge requests allowed per seconds.
+    # The maximum number of hedged requests per second. A hedged request above
+    # the limit is not sent.
     # CLI flag: -common.storage.hedge-max-per-second
     [max_per_second: <int> | default = 5]
 
@@ -3677,6 +3650,7 @@ The `grpc_client` block configures the gRPC client used to communicate between a
 - `bloom-build.builder.grpc`
 - `bloom-gateway-client.grpc`
 - `compactor.grpc-client`
+- `dataobj-metastore.remote-sections-resolver.grpc`
 - `frontend.grpc-client-config`
 - `ingest-limits-frontend-client`
 - `ingest-limits-frontend.limits-client`
@@ -4496,7 +4470,8 @@ discover_generic_fields:
 [max_query_series: <int> | default = 500]
 
 # Experimental: Limit the maximum number of intermediate series that a query may
-# hold while it evaluates a metric query. 0 to disable. Not enforced yet.
+# hold while it evaluates a metric query. 0 to disable. Otherwise a query is
+# never limited below -querier.max-query-series.
 # CLI flag: -querier.max-query-intermediate-series
 [max_query_intermediate_series: <int> | default = 0]
 
@@ -5870,6 +5845,12 @@ engine:
   # CLI flag: -querier.engine.enable-histograms
   [enable_histograms: <boolean> | default = false]
 
+  # Experimental: Comma-separated counts of intermediate series. A query logs a
+  # line the first time the series its range iterators hold reach each count.
+  # Set empty to turn off.
+  # CLI flag: -querier.engine.intermediate-series-breadcrumbs
+  [intermediate_series_breadcrumbs: <string> | default = "10000,50000,100000,500000"]
+
 # The maximum number of queries that can be simultaneously processed by the
 # querier.
 # CLI flag: -querier.max-concurrent
@@ -7055,17 +7036,23 @@ The `storage_config` block configures one of many possible stores for both the i
 # Storage (Swift) object storage backend.
 [swift: <swift_storage_config>]
 
+# Hedges object-storage reads. A read with no response after the delay gets
+# another request, and the first response wins. It applies to chunk reads, and
+# to the data-object reads of the querier and the dataobj-metastore-gateway.
+# Only the S3, GCS, Azure and Swift backends support it. Chunk reads also
+# support IBM COS.
 hedging:
   # If set to a non-zero value a second request will be issued at the provided
   # duration. Default is 0 (disabled)
   # CLI flag: -store.hedge-requests-at
   [at: <duration> | default = 0s]
 
-  # The maximum of hedge requests allowed.
+  # The maximum number of requests for one call, including the original request.
   # CLI flag: -store.hedge-requests-up-to
   [up_to: <int> | default = 2]
 
-  # The maximum of hedge requests allowed per seconds.
+  # The maximum number of hedged requests per second. A hedged request above the
+  # limit is not sent.
   # CLI flag: -store.hedge-max-per-second
   [max_per_second: <int> | default = 5]
 
@@ -7267,6 +7254,11 @@ tsdb_shipper:
     # and all candidate instances for other requests. 0 disables retries.
     # CLI flag: -tsdb.shipper.index-gateway-client.max-retries
     [max_retries: <int> | default = -1]
+
+  # Experimental. Maximum workers per chunk-ref scan in stream mode. Set to 1
+  # for serial scans.
+  # CLI flag: -tsdb.shipper.streaming-index-series-read-workers
+  [streaming_index_series_read_workers: <int> | default = 1]
 
   # Experimental. Caches expanded postings for downloaded per-tenant TSDB index
   # files.
@@ -7938,6 +7930,7 @@ The TLS configuration. The supported CLI flags `<prefix>` used to reference this
 - `common.storage.ring.etcd`
 - `compactor.grpc-client`
 - `compactor.ring.etcd`
+- `dataobj-metastore.remote-sections-resolver.grpc`
 - `dataobj.metadata-cache.memcached`
 - `dataobj.metastore-gateway.ring.etcd`
 - `distributor.ring.etcd`

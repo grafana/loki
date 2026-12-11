@@ -1,0 +1,125 @@
+syntax = "proto3";
+
+package dataobjmetastoregatewaypb;
+
+option go_package = "github.com/grafana/loki/v3/pkg/dataobj/metastore/gateway/gatewaypb";
+
+// DataObjMetastoreGateway lists the logs sections of data objects that hold the streams of a
+// request.
+//
+// The gateway uses the index objects that the request names, and no table of contents. The tenant
+// of the request is the org ID of the gRPC metadata.
+service DataObjMetastoreGateway {
+  // SectionsFromIndexRuns lists the logs sections of index runs. An index run is a set of index
+  // objects that the metastore reads as one index. The gateway uses every index object that the
+  // request names.
+  //
+  // The response has one answer for each run, in the order in which the runs end. An answer takes
+  // one message, or several when the run has many sections. The messages of a run follow each other
+  // and share the index_run_position field. Each run has at least one message. The call fails as a
+  // whole when one run fails.
+  rpc SectionsFromIndexRuns(SectionsFromIndexRunsRequest) returns (stream SectionsFromIndexRunsResponse);
+}
+
+message SectionsFromIndexRunsRequest {
+  // protocol_version is the version of the matching rules. The gateway rejects a request of another
+  // version than its own with FAILED_PRECONDITION and the trailer
+  // x-dataobj-metastore-gateway-protocol-mismatch. The value of the trailer is the protocol version
+  // of the gateway.
+  uint32 protocol_version = 1;
+
+  // start_unix_nanos and end_unix_nanos are the time window of the request in Unix nanoseconds.
+  // Both are zero when the request has no time window.
+  int64 start_unix_nanos = 2;
+  int64 end_unix_nanos = 3;
+
+  // matchers select the streams. At least one matcher must select a value. A matcher selects a
+  // value when it does not match the empty string. The regular expression matcher .* also selects a
+  // value. The gateway rejects a request without such a matcher with INVALID_ARGUMENT.
+  repeated Matcher matchers = 4;
+
+  // predicates are matchers on a label name or a structured metadata key. The gateway prunes only
+  // with the equality predicates that have a value, and ignores the others.
+  repeated Matcher predicates = 5;
+
+  // stream_hash_range limits the response to the shard buckets that the range covers. The response
+  // can list streams whose hash lies outside the range. Absent means every stream.
+  HashRange stream_hash_range = 6;
+
+  // index_runs are the runs to read. The request needs at least one.
+  repeated IndexRun index_runs = 7;
+}
+
+message Matcher {
+  MatchType type = 1;
+  string name = 2;
+  string value = 3;
+}
+
+enum MatchType {
+  // MATCH_TYPE_UNSPECIFIED is the value of a matcher that does not set its type. The gateway
+  // rejects it, so a missing field never turns into an equality matcher.
+  MATCH_TYPE_UNSPECIFIED = 0;
+  MATCH_TYPE_EQUAL = 1;
+  MATCH_TYPE_NOT_EQUAL = 2;
+  MATCH_TYPE_REGEXP = 3;
+  MATCH_TYPE_NOT_REGEXP = 4;
+}
+
+// HashRange is an inclusive range of stream hashes. from must not exceed to.
+message HashRange {
+  uint64 from = 1;
+  uint64 to = 2;
+}
+
+// IndexRun is a set of index objects that the metastore reads as one index.
+message IndexRun {
+  // table_of_contents_path is the path of the table of contents that lists the index objects.
+  string table_of_contents_path = 1;
+
+  // run_id is the ID of the run in that table of contents. A run ID is unique within one table of
+  // contents only. Zero means that the index object is in no run, and the run has exactly one index
+  // object. The gateway rejects a run of several index objects with the ID zero.
+  int64 run_id = 2;
+
+  // index_entries are the index objects of the run. The gateway uses all of them. The run needs at
+  // least one.
+  repeated IndexEntry index_entries = 3;
+}
+
+message IndexEntry {
+  // path is the object storage path of the index object.
+  string path = 1;
+
+  // shard_buckets is the number of shard buckets in the layout that the table of contents records
+  // for the index object. Zero means that the table of contents records none.
+  uint32 shard_buckets = 2;
+}
+
+message SectionsFromIndexRunsResponse {
+  // index_run_position is the position of the index run in the request, counted from zero. It is
+  // an index into index_runs, and it is not a run ID.
+  uint32 index_run_position = 1;
+
+  // sections are the logs sections of the run that hold a stream of the request.
+  repeated SectionStreams sections = 2;
+}
+
+// SectionStreams lists the streams of one logs section that match the request. The gateway sends
+// a section only when it has a data object path and at least one stream.
+message SectionStreams {
+  // data_object_path is the object storage path of the data object that holds the logs section.
+  string data_object_path = 1;
+
+  // logs_section_index is the index of the logs section in the data object.
+  int64 logs_section_index = 2;
+
+  // stream_ids are the IDs of the streams of the section that match the request, in ascending
+  // order and without repeats.
+  repeated uint64 stream_ids = 3;
+
+  // min_unix_nanos and max_unix_nanos are the time range of the label rows that matched, in Unix
+  // nanoseconds. Zero means unknown, for example when the request has no time window.
+  int64 min_unix_nanos = 4;
+  int64 max_unix_nanos = 5;
+}

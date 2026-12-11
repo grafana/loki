@@ -63,19 +63,9 @@ type BuilderBaseConfig struct {
 	// the same type.
 	TargetSectionSize flagext.Bytes `yaml:"target_section_size"`
 
-	// BufferSize configures the size of the buffer used to accumulate
-	// uncompressed logs in memory prior to sorting.
-	BufferSize flagext.Bytes `yaml:"buffer_size"`
-
-	// SectionStripeMergeLimit configures the number of stripes to merge at once when
-	// flushing stripes into a section. MergeSize must be larger than 1. Lower
-	// values of MergeSize trade off lower memory overhead for higher time spent
-	// merging.
-	SectionStripeMergeLimit int `yaml:"section_stripe_merge_limit"`
-
 	// EstimatedCompressionRatio is the expected compression ratio for log data,
 	// used to approximate compressed output size from uncompressed buffered
-	// records. This only takes effect when using the AppendOrdered strategy.
+	// records.
 	// Higher values allow more data to accumulate before the builder reports
 	// full, producing larger objects. Set to either 0 or 1 to disable.
 	EstimatedCompressionRatio int `yaml:"estimated_compression_ratio"`
@@ -96,9 +86,7 @@ func (cfg *BuilderBaseConfig) RegisterFlagsWithPrefix(prefix string, f *flag.Fla
 	f.IntVar(&cfg.MaxPageRows, prefix+"max-page-rows", 10000, "The maximum row count for pages to use for the data object builder. A value of 0 means no limit.")
 	f.Var(&cfg.TargetObjectSize, prefix+"target-builder-memory-limit", "The target maximum size of the encoded object and all of its encoded sections (after compression), to limit memory usage of a builder.")
 	f.Var(&cfg.TargetSectionSize, prefix+"target-section-size", "The target maximum amount of uncompressed data to hold in sections, for sections that support being limited by size. Uncompressed size is used for consistent I/O and planning.")
-	f.Var(&cfg.BufferSize, prefix+"buffer-size", "The size of logs to buffer in memory before adding into columnar builders, used to reduce CPU load of sorting.")
-	f.IntVar(&cfg.SectionStripeMergeLimit, prefix+"section-stripe-merge-limit", 2, "The maximum number of dataobj section stripes to merge into a section at once. Must be greater than 1.")
-	f.IntVar(&cfg.EstimatedCompressionRatio, prefix+"estimated-compression-ratio", 8, "Expected compression ratio for log data, used to estimate compressed output size from uncompressed buffered records. Only takes effect with ordered append. Set to either 0 or 1 to disable.")
+	f.IntVar(&cfg.EstimatedCompressionRatio, prefix+"estimated-compression-ratio", 8, "Expected compression ratio for log data, used to estimate compressed output size from uncompressed buffered records. Set to either 0 or 1 to disable.")
 }
 
 // Validate validates the BuilderBaseConfig.
@@ -115,16 +103,8 @@ func (cfg *BuilderBaseConfig) Validate() error {
 		errs = append(errs, errors.New("TargetObjectSize must be greater than 0"))
 	}
 
-	if cfg.BufferSize <= 0 {
-		errs = append(errs, errors.New("BufferSize must be greater than 0"))
-	}
-
 	if cfg.TargetSectionSize <= 0 || cfg.TargetSectionSize > cfg.TargetObjectSize {
 		errs = append(errs, errors.New("SectionSize must be greater than 0 and less than or equal to TargetObjectSize"))
-	}
-
-	if cfg.SectionStripeMergeLimit < 2 {
-		errs = append(errs, errors.New("LogsMergeStripesMax must be greater than 1"))
 	}
 
 	return errors.Join(errs...)
@@ -250,7 +230,10 @@ func NewBuilder(tenant string, cfg BuilderBaseConfig, scratchStore scratch.Store
 		scratch:    scratchStore,
 		overrides:  overrides,
 		labelCache: labelCache,
-		builder:    dataobj.NewBuilder(scratchStore, append([]dataobj.BuilderOption{dataobj.WithPrioritySections(streams.SectionType())}, opts...)...),
+		builder: dataobj.NewBuilder(scratchStore, append([]dataobj.BuilderOption{
+			dataobj.WithPrioritySections(streams.SectionType()),
+			dataobj.WithSizeLeveledCompaction(dataobj.Uncompacted),
+		}, opts...)...),
 
 		sortLogsMetrics:    logs.NewMetrics(),
 		sortStreamsMetrics: streams.NewMetrics(),
@@ -273,14 +256,9 @@ func (b *Builder) init() {
 	b.streams = streams.NewBuilder(b.metrics.streams, int(b.cfg.TargetPageSize), b.cfg.MaxPageRows, b.layout.ShardLayout())
 	b.streams.SetTenant(b.tenant)
 
-	// SortSchemaASC does not support AppendUnordered, because stripe merging
-	// cannot use schema keys. Force AppendOrdered.
 	b.logs = logs.NewBuilder(b.metrics.logs, logs.BuilderOptions{
 		PageSizeHint:              int(b.cfg.TargetPageSize),
 		PageMaxRowCount:           b.cfg.MaxPageRows,
-		BufferSize:                int(b.cfg.BufferSize),
-		StripeMergeLimit:          b.cfg.SectionStripeMergeLimit,
-		AppendStrategy:            logs.AppendOrdered,
 		EstimatedCompressionRatio: b.cfg.EstimatedCompressionRatio,
 		SortOrder:                 logs.SortSchemaASC,
 		DropDuplicates:            b.cfg.DropDuplicates,

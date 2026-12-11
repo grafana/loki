@@ -488,8 +488,8 @@ func runConvergenceTest(t *testing.T, test convergenceCase) {
 	// Small outputs and moderately sized lines exercise rollover across objects.
 	outputConfig := logsobj.BuilderBaseConfig{
 		TargetPageSize: 2048, TargetSectionSize: 8 * 1024,
-		TargetObjectSize: 16 * 1024, BufferSize: 2048,
-		SectionStripeMergeLimit: 2, EstimatedCompressionRatio: 1,
+		TargetObjectSize:          16 * 1024,
+		EstimatedCompressionRatio: 1,
 	}
 	input := scenarioInput{window: window, logsobjConfig: &outputConfig}
 	payload := strings.Repeat("A", 1024)
@@ -574,8 +574,7 @@ func runConvergenceTest(t *testing.T, test convergenceCase) {
 func newScenarioLogSource(t *testing.T, path, tenant string, entries *fixtures.LogFixtureBuilder, layout streams.Layout) compactortest.Source {
 	t.Helper()
 	options := logs.BuilderOptions{
-		PageSizeHint: 2048, PageMaxRowCount: 10000, BufferSize: 2048 * 8,
-		StripeMergeLimit: 2, AppendStrategy: logs.AppendOrdered,
+		PageSizeHint: 2048, PageMaxRowCount: 10000,
 		SortOrder: logs.SortSchemaASC,
 	}
 	obj, closer := fixtures.DataObject(t,
@@ -1143,7 +1142,7 @@ func TestReadLogSections_KeysMatchWorkerSortPrefixes(t *testing.T) {
 // writeToCWithIndexes, it can write pointers of a run.
 func writeToCWithPointers(ctx context.Context, t *testing.T, bucket objstore.Bucket, tenant string, window time.Time, pointers ...indexpointers.IndexPointer) {
 	t.Helper()
-	builder, err := indexobj.NewBuilder(tenant, metastore.DefaultTocBuilderConfig, nil, indexobj.NewBuilderMetrics(nil), nil)
+	builder, err := indexobj.NewBuilder(tenant, metastore.DefaultTocBuilderConfig, nil, indexobj.NewBuilderMetrics(nil), nil, dataobj.Uncompacted)
 	require.NoError(t, err)
 	for _, pointer := range pointers {
 		require.NoError(t, builder.AppendIndexPointer(pointer))

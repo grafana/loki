@@ -4,10 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"math"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/klauspost/compress/zstd"
@@ -81,28 +79,9 @@ func (r *Record) Copy() Record {
 	}
 }
 
-type AppendStrategy int
-
-const (
-	AppendUnordered = iota
-	AppendOrdered
-)
-
-var (
-	sharedZstdCompressionOptions = make([]*dataset.CompressionOptions, zstd.EncoderLevelFromZstd(math.MaxInt)+1)
-	sharedZstdOptionsMutex       = sync.Mutex{}
-)
-
-func zstdCompressionOpts(encLevel zstd.EncoderLevel) *dataset.CompressionOptions {
-	sharedZstdOptionsMutex.Lock()
-	defer sharedZstdOptionsMutex.Unlock()
-
-	if sharedZstdCompressionOptions[encLevel] == nil {
-		sharedZstdCompressionOptions[encLevel] = &dataset.CompressionOptions{
-			Zstd: []zstd.EOption{zstd.WithEncoderLevel(encLevel)},
-		}
-	}
-	return sharedZstdCompressionOptions[encLevel]
+// sectionCompressionOptions is shared by all builders. The builder never modifies it.
+var sectionCompressionOptions = &dataset.CompressionOptions{
+	Zstd: []zstd.EOption{zstd.WithEncoderLevel(zstd.SpeedDefault)},
 }
 
 type SortOrder int
@@ -121,27 +100,10 @@ type BuilderOptions struct {
 	// PageMaxRowCount is the maximum amount of rows of pages to use when encoding the logs section.
 	PageMaxRowCount int
 
-	// BufferSize is the size of the buffer to use when accumulating log records.
-	BufferSize int
-
-	// StripeMergeLimit is the maximum number of stripes to merge at once when
-	// flushing stripes into a section. StripeMergeLimit must be larger than 1.
-	//
-	// Lower values of StripeMergeLimit reduce the memory overhead of merging but
-	// increase time spent merging. Higher values of StripeMergeLimit increase
-	// memory overhead but reduce time spent merging.
-	StripeMergeLimit int
-
-	// AppendStrategy is allowed to control how the builder creates the section.
-	// When appending logs to the section in strict sort order, the [AppendOrdered] can be used to avoid
-	// creating and sorting of stripes.
-	AppendStrategy AppendStrategy
-
 	// EstimatedCompressionRatio is the expected compression ratio used by
-	// [EstimatedSize] to approximate compressed output size from uncompressed
-	// buffered records when using [AppendOrdered]. Only takes effect with
-	// AppendOrdered; ignored for AppendUnordered where stripes are already
-	// compressed. A value of either 0 or 1 disables the adjustment.
+	// [Builder.EstimatedSize] to approximate compressed output size from
+	// uncompressed buffered records. A value of either 0 or 1 disables the
+	// adjustment.
 	EstimatedCompressionRatio int
 
 	// SortOrder defines the order in which the rows of the logs sections are sorted.
@@ -162,34 +124,15 @@ type Builder struct {
 	// must only contain logs owned by the tenant, and no other tenants.
 	tenant string
 
-	// Sorting the entire set of logs is very expensive, so we need to break it
-	// up into smaller pieces:
-	//
-	// 1. Records are accumulated in memory up to BufferSize; the current size is
-	//    tracked by recordsSize.
-	//
-	// 2. Once the buffer is full, records are sorted and flushed to smaller
-	//    [table]s called stripes.
-	//
-	// 3. Once the set of stripes reaches SectionSize, they are merged together
-	//    into a final table that will be encoded as a single section.
-	//
-	// At the end of this process, there will be a set of sections that are
-	// encoded separately.
-
-	records     []Record // Buffered records to flush to a group.
-	recordsSize int      // Byte size of all buffered records (uncompressed).
-
-	stripes                 []*table // In-progress section; flushed with [mergeTables] into a single table.
-	stripeBuffer            tableBuffer
-	stripesUncompressedSize int // Estimated byte size of all elements in stripes (uncompressed).
-	stripesCompressedSize   int // Estimated byte size of all elements in stripes (compressed).
+	// Records are held in memory until Flush. Flush sorts them and builds a
+	// single table, which it encodes as one section.
+	records     []Record
+	recordsSize int // Byte size of all buffered records (uncompressed).
 
 	sectionBuffer tableBuffer
 }
 
-// Nwe creates a new logs section. The pageSize argument specifies how large
-// pages should be.
+// NewBuilder creates a new logs section.
 func NewBuilder(metrics *Metrics, opts BuilderOptions) *Builder {
 	if metrics == nil {
 		metrics = NewMetrics()
@@ -217,118 +160,37 @@ func (b *Builder) Append(entry Record) {
 	b.metrics.recordCount.Inc()
 
 	b.records = append(b.records, entry)
-	b.recordsSize += recordSize(entry)
-
-	// Shortcut for when logs are appending in strict sort order.
-	// We skip building temporarily compressed stripes in favour of a speed
-	// with a single pass compression of all records.
-	if b.opts.AppendStrategy == AppendOrdered {
-		return
-	}
-
-	if b.recordsSize >= b.opts.BufferSize {
-		b.flushRecords(zstd.SpeedFastest)
-	}
-}
-
-// RecordOverhead is the number of bytes that [Builder.UncompressedSize] counts
-// for each record on top of [Record.UncompressedSize]: one byte for the
-// stream ID (as a uvarint) and eight bytes for the timestamp.
-const RecordOverhead = 9
-
-func recordSize(record Record) int {
-	return RecordOverhead + int(record.UncompressedSize())
-}
-
-func (b *Builder) flushRecords(encLevel zstd.EncoderLevel) {
-	if len(b.records) == 0 {
-		return
-	}
-
-	// We can panic in case flushRecords is called multiple times before flushing a section
-	// when using the [AppendOrdered] strategy, because that should not happen and is
-	// considered a programming error.
-	if b.opts.AppendStrategy == AppendOrdered && len(b.stripes) > 0 {
-		panic("must not call flushRecords multiple times for a single section when using AppendOrdered strategy")
-	}
-
-	compressionOpts := zstdCompressionOpts(encLevel)
-
-	buf := &b.stripeBuffer
-	if b.opts.AppendStrategy == AppendOrdered {
-		// If we are in AppendOrdered mode, we skip the stripe part of the algorithm, so we use the section buffer instead.
-		buf = &b.sectionBuffer
-	}
-	stripe := buildTable(buf, b.opts.PageSizeHint, b.opts.PageMaxRowCount, compressionOpts, b.records, b.opts.SortOrder, b.opts.DropDuplicates)
-	b.stripes = append(b.stripes, stripe)
-	b.stripesUncompressedSize += stripe.UncompressedSize()
-	b.stripesCompressedSize += stripe.CompressedSize()
-
-	b.records = sliceclear.Clear(b.records)
-	b.recordsSize = 0
+	b.recordsSize += int(entry.UncompressedSize())
 }
 
 func (b *Builder) flushSection() *table {
-	if len(b.stripes) == 0 {
+	if len(b.records) == 0 {
 		return nil
 	}
 
-	compressionOpts := zstdCompressionOpts(zstd.SpeedDefault)
+	section := buildTable(&b.sectionBuffer, b.opts.PageSizeHint, b.opts.PageMaxRowCount, sectionCompressionOptions, b.records, b.opts.SortOrder, b.opts.DropDuplicates)
 
-	section, err := mergeTablesIncremental(&b.sectionBuffer, b.opts.PageSizeHint, b.opts.PageMaxRowCount, compressionOpts, b.stripes, b.opts.StripeMergeLimit, b.opts.SortOrder)
-	if err != nil {
-		// We control the input to mergeTables, so this should never happen.
-		panic(fmt.Sprintf("merging tables: %v", err))
-	}
-
-	b.stripes = sliceclear.Clear(b.stripes)
-	b.stripesCompressedSize = 0
-	b.stripesUncompressedSize = 0
+	b.records = sliceclear.Clear(b.records)
+	b.recordsSize = 0
 	return section
 }
 
-func (b *Builder) flushSectionOrdered() *table {
-	b.flushRecords(zstd.SpeedDefault)
-
-	if len(b.stripes) == 0 {
-		return nil
-	}
-
-	section := b.stripes[0]
-	b.stripes = sliceclear.Clear(b.stripes)
-	b.stripesCompressedSize = 0
-	b.stripesUncompressedSize = 0
-	return section
-}
-
-// UncompressedSize returns the current uncompressed size of the logs section
-// in bytes.
+// UncompressedSize returns the sum of [Record.UncompressedSize] over the
+// buffered records.
 func (b *Builder) UncompressedSize() int {
-	var size int
-
-	size += b.recordsSize
-	size += b.stripesUncompressedSize
-
-	return size
+	return b.recordsSize
 }
 
 // EstimatedSize returns the estimated size of the Logs section in bytes.
 //
-// When using [AppendOrdered], records are held uncompressed in memory until
-// flush. If [BuilderOptions.EstimatedCompressionRatio] is set (> 1), the
-// uncompressed record size is divided by that ratio to approximate compressed
-// output size.
+// Records are held uncompressed in memory until flush. If
+// [BuilderOptions.EstimatedCompressionRatio] is set (> 1), the uncompressed
+// record size is divided by that ratio to approximate compressed output size.
 func (b *Builder) EstimatedSize() int {
-	var size int
-
-	if b.opts.AppendStrategy == AppendOrdered && b.opts.EstimatedCompressionRatio > 1 {
-		size += b.recordsSize / b.opts.EstimatedCompressionRatio
-	} else {
-		size += b.recordsSize
+	if b.opts.EstimatedCompressionRatio > 1 {
+		return b.recordsSize / b.opts.EstimatedCompressionRatio
 	}
-	size += b.stripesCompressedSize
-
-	return size
+	return b.recordsSize
 }
 
 // Flush flushes b to the provided writer.
@@ -338,16 +200,7 @@ func (b *Builder) Flush(w dataobj.SectionWriter) (n int64, err error) {
 	timer := prometheus.NewTimer(b.metrics.encodeSeconds)
 	defer timer.ObserveDuration()
 
-	var section *table
-	if b.opts.AppendStrategy == AppendOrdered {
-		// Flush buffered data all at once
-		section = b.flushSectionOrdered()
-	} else {
-		// Flush any remaining buffered data.
-		b.flushRecords(zstd.SpeedFastest)
-		section = b.flushSection()
-	}
-
+	section := b.flushSection()
 	if section == nil {
 		return 0, nil
 	}
@@ -467,11 +320,6 @@ func (b *Builder) Reset() {
 
 	b.records = sliceclear.Clear(b.records)
 	b.recordsSize = 0
-
-	b.stripes = sliceclear.Clear(b.stripes)
-	b.stripeBuffer.Reset()
-	b.stripesCompressedSize = 0
-	b.stripesUncompressedSize = 0
 
 	b.sectionBuffer.Reset()
 }

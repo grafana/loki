@@ -162,8 +162,8 @@ func newFiveSourceScenario(ctx context.Context, t *testing.T, tenant string, lay
 	base := window.Add(time.Hour)
 	outputConfig := logsobj.BuilderBaseConfig{
 		TargetPageSize: 2048, TargetSectionSize: 8 * 1024,
-		TargetObjectSize: 16 * 1024, BufferSize: 2048,
-		SectionStripeMergeLimit: 2, EstimatedCompressionRatio: 1,
+		TargetObjectSize:          16 * 1024,
+		EstimatedCompressionRatio: 1,
 	}
 	input := scenarioInput{window: window, logsobjConfig: &outputConfig}
 	payload := strings.Repeat("A", 1024)
@@ -200,7 +200,7 @@ func seedLegacyIndexRun(ctx context.Context, t *testing.T, stored *compactortest
 	sourcePaths = slices.Compact(sourcePaths)
 	require.Greater(t, len(sourcePaths), 1)
 
-	builder, err := indexobj.NewBuilder(tenant, defaultIndexobjConfig(t), nil, indexobj.NewBuilderMetrics(nil), nil)
+	builder, err := indexobj.NewBuilder(tenant, defaultIndexobjConfig(t), nil, indexobj.NewBuilderMetrics(nil), nil, dataobj.Uncompacted)
 	require.NoError(t, err)
 	calculator := dataobjindex.NewCalculator(builder, dataobjindex.NewCalculatorMetrics(nil))
 	for _, path := range sourcePaths {
