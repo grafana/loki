@@ -5,7 +5,6 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"math"
 	"math/bits"
 	"net/http"
 	"time"
@@ -65,8 +64,8 @@ type DataObjPlannerConfig struct {
 	BytesPerShard flagext.ByteSize `yaml:"bytes_per_shard"`
 
 	// MaxRounds limits the sub-queries of a query to this many times its parallelism. A query
-	// keeps at least plannerMinShards shards per split, and splits up to twice its length, so it can
-	// exceed the limit.
+	// keeps at least plannerMinShards shards per split, and its splits grow to at most twice the
+	// query length, so it can exceed the limit.
 	MaxRounds int `yaml:"max_rounds"`
 }
 
@@ -76,7 +75,7 @@ func (cfg *DataObjPlannerConfig) RegisterFlagsWithPrefix(prefix string, f *flag.
 	f.IntVar(&cfg.EntriesPerShard, prefix+"entries-per-shard", 8_000_000, "Experimental: The index entries one shard should read, for a metric query that reads only timestamps and stream labels.")
 	cfg.BytesPerShard = 200 * 1024 * 1024
 	f.Var(&cfg.BytesPerShard, prefix+"bytes-per-shard", "Experimental: The index bytes one shard should read, for a metric query that reads log lines: one with a pipeline, an unwrap, or a bytes aggregation.")
-	f.IntVar(&cfg.MaxRounds, prefix+"max-rounds", 4, "Experimental: The most sub-queries of a planned query, as a multiple of the parallelism of the tenant. A query keeps at least 4 shards per split, and splits up to twice its length, so it can exceed this limit.")
+	f.IntVar(&cfg.MaxRounds, prefix+"max-rounds", 4, "Experimental: The most sub-queries of a planned query, as a multiple of the parallelism of the tenant. A query keeps at least 4 shards per split, and its splits grow to at most twice the query length, so it can exceed this limit.")
 }
 
 // Validate returns an error when the planner is enabled with a setting that is not positive.
@@ -416,8 +415,9 @@ func (p *dataObjPlanner) plan(ctx context.Context, r base.Request, statsHandler 
 }
 
 // execute checks the byte limits of req, logs its plan, then runs r through split, the results
-// cache and the shard middleware of the plan. checker checks max_query_bytes_read.
-func (p *dataObjPlanner) execute(ctx context.Context, r base.Request, next base.Handler, req plannedRequest, checker *querySizeChecker, split base.Middleware) (base.Response, error) {
+// cache and the shard middleware of the plan. checker checks max_query_bytes_read. cacheInterval
+// is the split length that the cache keys use.
+func (p *dataObjPlanner) execute(ctx context.Context, r base.Request, next base.Handler, req plannedRequest, checker *querySizeChecker, split base.Middleware, cacheInterval time.Duration) (base.Response, error) {
 	if err := p.checkQueryBytes(ctx, r, req, checker); err != nil {
 		return nil, err
 	}
@@ -427,7 +427,7 @@ func (p *dataObjPlanner) execute(ctx context.Context, r base.Request, next base.
 
 	middlewares := []base.Middleware{split}
 	if p.results != nil {
-		cacheMiddleware, err := p.resultsCache(req.plan.splitInterval())
+		cacheMiddleware, err := p.resultsCache(cacheInterval)
 		if err != nil {
 			return nil, fmt.Errorf("create results cache of planned query: %w", err)
 		}
@@ -466,13 +466,16 @@ func (p *rangeQueryPlanner) run(ctx context.Context, r base.Request, next, stats
 	checker := newQuerySizeChecker(p.engineOpts, p.logger, p.limits.MaxQueryBytesRead, maxQueryBytesReadSpec, statsHandler,
 		&splitReReads{splitter: splitter, maxQueryLookback: p.limits.MaxQueryLookback})
 	split := SplitByIntervalMiddleware(p.schema.Configs, p.limits, p.merger, splitter, p.metrics.SplitByMetrics)
-	return p.execute(ctx, r, next, req, checker, split)
+	// The cache keys use the plan interval even for one split. With interval 0, every time window
+	// of the query would share one key, and its cached extent would grow with each refresh.
+	return p.execute(ctx, r, next, req, checker, split, req.plan.interval)
 }
 
 // run plans an instant query, checks its byte limits, and runs it through the range split, results
 // cache and shard middlewares of the plan.
 func (p *instantQueryPlanner) run(ctx context.Context, r base.Request, next, statsHandler base.Handler) (base.Response, error) {
-	if _, ok := r.(*LokiInstantRequest); !ok {
+	instantReq, ok := r.(*LokiInstantRequest)
+	if !ok {
 		return nil, fmt.Errorf("expected *LokiInstantRequest, got %T", r)
 	}
 	req, err := p.plan(ctx, r, statsHandler, func(_ []string, expr syntax.Expr) splitShape {
@@ -480,7 +483,7 @@ func (p *instantQueryPlanner) run(ctx context.Context, r base.Request, next, sta
 		return splitShape{
 			length: maxRange,
 			countSplits: func(interval time.Duration) int {
-				return instantSplits(expr, maxRange, interval)
+				return p.legs(expr, instantReq.TimeTs, interval)
 			},
 		}
 	})
@@ -498,24 +501,34 @@ func (p *instantQueryPlanner) run(ctx context.Context, r base.Request, next, sta
 			return splitter.splitWithInterval(ctx, req.tenantIDs, r, interval)
 		})
 	})
-	return p.execute(ctx, r, next, req, checker, split)
+	return p.execute(ctx, r, next, req, checker, split, interval)
 }
 
-// instantSplits returns the legs that the range split of an instant query makes at interval.
-// maxRange is the longest range vector of expr. It returns 1 when the range mapper cannot split
-// expr, because the range split then passes the query on whole.
-func instantSplits(expr syntax.Expr, maxRange, interval time.Duration) int {
+// legs returns the downstream queries that the range split makes of the instant query expr at
+// time at, with legs of interval. It returns 1 when the range split passes the query on whole:
+// for an interval of 0, or an expression that the range mapper cannot split. A Parse error also
+// returns 1, because the range split then fails the query with that error.
+func (p *instantQueryPlanner) legs(expr syntax.Expr, at time.Time, interval time.Duration) int {
 	if interval <= 0 {
 		return 1
 	}
-	mapper, err := logql.NewRangeMapper(interval, rangeSplitProbeMetrics, logql.NewMapperStats())
+	mapperStats := logql.NewMapperStats()
+	var (
+		mapper logql.RangeMapper
+		err    error
+	)
+	if p.cfg.InstantMetricQuerySplitAlign {
+		mapper, err = logql.NewRangeMapperWithSplitAlign(interval, at, rangeSplitProbeMetrics, mapperStats)
+	} else {
+		mapper, err = logql.NewRangeMapper(interval, rangeSplitProbeMetrics, mapperStats)
+	}
 	if err != nil {
 		return 1
 	}
 	if noop, _, err := mapper.Parse(expr); err != nil || noop {
 		return 1
 	}
-	return max(int(math.Ceil(float64(maxRange)/float64(interval))), 1)
+	return max(mapperStats.GetSplitQueries(), 1)
 }
 
 // resultsCache returns the results cache middleware of planned queries. interval is the split

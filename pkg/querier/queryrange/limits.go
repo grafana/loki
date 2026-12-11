@@ -434,11 +434,11 @@ func (e sizeEstimate) bytes() uint64 {
 // the same step for all parts of the context. Overlaps at the boundaries of the client's
 // own parts are not counted.
 //
-// The checker starts the context range at the lookback start (now minus the max query
-// lookback), as the limits middleware does for the request. So the index stats and the
-// splits cover the same range, and the checker does not split the part of the context range
-// before the lookback start. The estimate does not count a context range that ends before
-// the lookback start.
+// When the checker counts re-reads, it starts the context range at the lookback start (now
+// minus the max query lookback), as the limits middleware does for the request. So the index
+// stats and the splits cover the same range, and the checker does not split the part of the
+// context range before the lookback start. The estimate does not count a context range that
+// ends before the lookback start.
 //
 // A failed lookup logs a warning and returns a zero estimate, so a stats outage does not
 // reject the query.
@@ -684,9 +684,8 @@ func (m matcherStats) merged() stats.Stats {
 }
 
 // bytesRead returns the merged stats, with the bytes that the splits of the query read
-// together. split returns the splits, or nil when the query is not split. lookbackStart
-// bounds the read windows of the splits, so the stats must not start before it. A zero
-// lookbackStart does not bound them.
+// together. split returns the splits, or nil when the query is not split. Each read window
+// of a split starts no earlier than lookbackStart. A zero lookbackStart does not bound them.
 //
 // It calls split only when a matcher group has a range vector interval.
 func (m matcherStats) bytesRead(lookbackStart time.Time, split func() []queryrangebase.Request) stats.Stats {

@@ -23,6 +23,7 @@ import (
 	"github.com/grafana/loki/v3/pkg/logql/syntax"
 	"github.com/grafana/loki/v3/pkg/querier/plan"
 	base "github.com/grafana/loki/v3/pkg/querier/queryrange/queryrangebase"
+	"github.com/grafana/loki/v3/pkg/storage/chunk/cache"
 	"github.com/grafana/loki/v3/pkg/storage/config"
 	"github.com/grafana/loki/v3/pkg/storage/stores/index/stats"
 	"github.com/grafana/loki/v3/pkg/util/constants"
@@ -195,17 +196,31 @@ func TestPlannedCacheKey(t *testing.T) {
 	})
 }
 
-func TestInstantSplits(t *testing.T) {
+func TestInstantQueryPlannerLegs(t *testing.T) {
+	onBoundary := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	planner := func(splitAlign bool) *instantQueryPlanner {
+		cfg := testConfig
+		cfg.InstantMetricQuerySplitAlign = splitAlign
+		return &instantQueryPlanner{dataObjPlanner{cfg: cfg}}
+	}
+
 	t.Run("counts one leg for each interval of the range vector, rounded up", func(t *testing.T) {
-		require.Equal(t, 3, instantSplits(syntax.MustParseExpr(`sum(count_over_time({app="a"}[30h]))`), 30*time.Hour, 12*time.Hour))
+		require.Equal(t, 3, planner(false).legs(syntax.MustParseExpr(`sum(count_over_time({app="a"}[30h]))`), onBoundary, 12*time.Hour))
+	})
+
+	t.Run("counts the extra leg of an aligned split at a time off the interval boundary", func(t *testing.T) {
+		expr := syntax.MustParseExpr(`sum(count_over_time({app="a"}[24h]))`)
+
+		require.Equal(t, 2, planner(true).legs(expr, onBoundary, 12*time.Hour))
+		require.Equal(t, 3, planner(true).legs(expr, onBoundary.Add(time.Hour), 12*time.Hour))
 	})
 
 	t.Run("counts one leg for a query that the range mapper cannot split", func(t *testing.T) {
-		require.Equal(t, 1, instantSplits(syntax.MustParseExpr(`sum(absent_over_time({app="a"}[48h]))`), 48*time.Hour, 12*time.Hour))
+		require.Equal(t, 1, planner(false).legs(syntax.MustParseExpr(`sum(absent_over_time({app="a"}[48h]))`), onBoundary, 12*time.Hour))
 	})
 
 	t.Run("counts one leg for an interval of 0", func(t *testing.T) {
-		require.Equal(t, 1, instantSplits(syntax.MustParseExpr(`sum(count_over_time({app="a"}[48h]))`), 48*time.Hour, 0))
+		require.Equal(t, 1, planner(false).legs(syntax.MustParseExpr(`sum(count_over_time({app="a"}[48h]))`), onBoundary, 0))
 	})
 }
 
@@ -244,11 +259,9 @@ func TestDataObjPlanner(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Hour)
 	ctx := user.InjectOrgID(t.Context(), "1")
 
-	// newConfiguredHandler builds the query-range middleware with the planner on, over terminal.
-	// The tenant reads data objects from 72h ago and has a parallelism of 16. Results are cached
-	// when cacheResults is set. configure changes the config, and opts change the limits.
-	newConfiguredHandler := func(t *testing.T, terminal base.Handler, cacheResults bool, logger log.Logger, configure func(*Config), opts ...func(*fakeLimits)) base.Handler {
-		t.Helper()
+	// plannerConfig returns the config with the planner on. Results are cached when cacheResults
+	// is set.
+	plannerConfig := func(cacheResults bool) Config {
 		cfg := testConfig
 		cfg.CacheResults = cacheResults
 		cfg.CacheIndexStatsResults = false
@@ -259,8 +272,11 @@ func TestDataObjPlanner(t *testing.T) {
 		cfg.DataObjStorageLag = storageLag
 		cfg.DataObjPlanner = DataObjPlannerConfig{Enabled: true, EntriesPerShard: 1000, BytesPerShard: 10_000, MaxRounds: 4}
 		cfg.now = func() time.Time { return now }
-		configure(&cfg)
-
+		return cfg
+	}
+	// plannerLimits returns the limits of a tenant that reads data objects from 72h ago and has a
+	// parallelism of 16. opts change the limits.
+	plannerLimits := func(opts ...func(*fakeLimits)) Limits {
 		limits := fakeLimits{
 			maxSeries:               math.MaxInt32,
 			maxQueryParallelism:     16,
@@ -273,8 +289,17 @@ func TestDataObjPlanner(t *testing.T) {
 		for _, opt := range opts {
 			opt(&limits)
 		}
+		return WithSplitByLimits(limits, time.Hour)
+	}
 
-		tripperware, stopper, err := NewMiddleware(cfg, testEngineOpts, nil, logger, WithSplitByLimits(limits, time.Hour), config.SchemaConfig{Configs: testSchemasTSDB}, nil, false, prometheus.NewRegistry(), constants.Loki)
+	// newConfiguredHandler builds the query-range middleware with the planner on, over terminal.
+	// configure changes the config, and opts change the limits.
+	newConfiguredHandler := func(t *testing.T, terminal base.Handler, cacheResults bool, logger log.Logger, configure func(*Config), opts ...func(*fakeLimits)) base.Handler {
+		t.Helper()
+		cfg := plannerConfig(cacheResults)
+		configure(&cfg)
+
+		tripperware, stopper, err := NewMiddleware(cfg, testEngineOpts, nil, logger, plannerLimits(opts...), config.SchemaConfig{Configs: testSchemasTSDB}, nil, false, prometheus.NewRegistry(), constants.Loki)
 		require.NoError(t, err)
 		if stopper != nil {
 			t.Cleanup(stopper.Stop)
@@ -442,6 +467,25 @@ func TestDataObjPlanner(t *testing.T) {
 
 		require.Equal(t, 4, first)
 		require.Len(t, queryRequests(requests), first, "the second query reached the queriers")
+	})
+
+	t.Run("keys the cached results of one-split range queries by their 12h window", func(t *testing.T) {
+		terminal, _ := newRecordingTerminal(500)
+		resultsCache := cache.NewMockCache()
+		passthrough := base.MiddlewareFunc(func(next base.Handler) base.Handler { return next })
+		tripperware, err := NewMetricTripperware(plannerConfig(true), testEngineOpts, log.NewNopLogger(), plannerLimits(), config.SchemaConfig{Configs: testSchemasTSDB},
+			DefaultCodec, nil, resultsCache, nil, false, PrometheusExtractor{}, NewMetrics(prometheus.NewRegistry(), constants.Loki), passthrough, constants.Loki)
+		require.NoError(t, err)
+		handler := tripperware.Wrap(terminal)
+		query := rangeRequest(streamFirstQuery, 6*time.Hour)
+		earlier := query.WithStartEnd(query.StartTs.Add(-12*time.Hour), query.EndTs.Add(-12*time.Hour))
+
+		_, err = handler.Do(ctx, query)
+		require.NoError(t, err)
+		_, err = handler.Do(ctx, earlier)
+		require.NoError(t, err)
+
+		require.Len(t, resultsCache.GetKeys(), 2)
 	})
 
 	t.Run("plans a query that reads no lines from its index entries, not its bytes", func(t *testing.T) {

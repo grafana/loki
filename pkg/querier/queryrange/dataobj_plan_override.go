@@ -277,8 +277,7 @@ func (s dataObjPlanSplitter) split(_ time.Time, _ []string, r base.Request) ([]b
 }
 
 // newFixedShardMiddleware returns a middleware that cuts each request into the given number of
-// power-of-two shards. shards must be a power of two greater than 1. parseDataObjPlan and
-// choosePlan only make such shard counts.
+// power-of-two shards. shards must be a power of two greater than 1.
 func newFixedShardMiddleware(cfg Config, engineOpts logql.EngineOpts, logger log.Logger, limits Limits, shards int, metrics *logql.MapperMetrics) base.Middleware {
 	return base.MiddlewareFunc(func(next base.Handler) base.Handler {
 		return &dataObjPlanSharding{
