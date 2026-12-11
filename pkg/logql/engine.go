@@ -461,10 +461,13 @@ func (q *query) checkBlocked(ctx context.Context, tenants []string) bool {
 	return false
 }
 
-// newIntermediateSeriesCounter returns the counter of one query over expr. It logs a breadcrumb
-// line the first time the count reaches each of the configured thresholds.
-func (q *query) newIntermediateSeriesCounter(ctx context.Context, tenantIDs []string, expr syntax.SampleExpr) *intermediateSeriesCounter {
-	c := newIntermediateSeriesCounter(0)
+// newIntermediateSeriesCounter returns the counter of one query over expr, which fails a reservation
+// taking it over limit. It logs a breadcrumb line the first time the count reaches each of the
+// configured thresholds.
+func (q *query) newIntermediateSeriesCounter(ctx context.Context, tenantIDs []string, expr syntax.SampleExpr, limit int) *intermediateSeriesCounter {
+	// A Logs Drilldown request that goes over the limit fails like any other request. It does not
+	// get partial results and a warning, as it does for max_query_series.
+	c := newIntermediateSeriesCounter(limit)
 	if len(q.opts.intermediateSeriesBreadcrumbs) == 0 {
 		return c
 	}
@@ -525,7 +528,7 @@ func (q *query) evalSample(ctx context.Context, expr syntax.SampleExpr) (promql_
 
 	maxSeries := seriesLimitFor(tenantIDs, q.limits)
 
-	counter := q.newIntermediateSeriesCounter(ctx, tenantIDs, expr)
+	counter := q.newIntermediateSeriesCounter(ctx, tenantIDs, expr, intermediateSeriesLimitFor(tenantIDs, q.limits, maxSeries))
 	ctx = withIntermediateSeriesCounter(ctx, counter)
 	defer func() { stats.FromContext(ctx).RecordIntermediateSeriesPeak(counter.Peak()) }()
 	stepEvaluator, err := q.evaluator.NewStepEvaluator(ctx, q.evaluator, expr, q.params, RootContext(expr, q.maxQuerySeriesCutoffLimit(ctx, maxSeries)).withCutoffTracker(cutoffTrackerFromContext(ctx)))

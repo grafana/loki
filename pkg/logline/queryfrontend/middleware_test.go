@@ -4801,6 +4801,7 @@ func (splitByRangeLimits) QuerySplitDuration(string) time.Duration              
 func (splitByRangeLimits) MaxQueryParallelism(context.Context, string) int      { return 4 }
 func (splitByRangeLimits) QueryTimeout(context.Context, string) time.Duration   { return time.Minute }
 func (splitByRangeLimits) MaxQuerySeries(string) int                            { return 10000 }
+func (splitByRangeLimits) MaxQueryIntermediateSeries(string) int                { return 0 }
 func (splitByRangeLimits) StreamFirstExecutionEnabled(string) bool              { return false }
 func (splitByRangeLimits) MaxQueryRange(context.Context, string) time.Duration  { return 0 }
 func (splitByRangeLimits) BlockedQueries(context.Context, string) []*validation.BlockedQuery {

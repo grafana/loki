@@ -2,18 +2,15 @@ package logql
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"slices"
 	"strconv"
 	"strings"
 
 	"go.uber.org/atomic"
-)
 
-// errIntermediateSeriesLimit is returned by Reserve when a reservation would take the counter
-// over its limit.
-var errIntermediateSeriesLimit = errors.New("intermediate series limit exceeded")
+	logqlerr "github.com/grafana/loki/v3/pkg/logql/errors"
+)
 
 // intermediateSeriesCounter counts the series the range iterators of one query hold while
 // they evaluate. Every iterator in the query's evaluator tree shares the same counter, so both
@@ -67,11 +64,10 @@ func (c *intermediateSeriesCounter) notify(cur int64) {
 	}
 }
 
-// Reserve adds n to the current count and returns nil when the new count would fit
-// within the limit, or leaves the count unchanged and returns errIntermediateSeriesLimit.
-// A limit of zero or a nil counter never fails.
-// Updates peak if necessary.
-// Safe to call concurrently from multiple goroutines.
+// Reserve adds n series to the count and returns an intermediate series *LimitError, leaving
+// the count unchanged, when that would take it over the limit. The limit is checked before the count
+// moves, so a failed reservation is never visible to other goroutines. Callers reserve only once
+// the series is built, so a failed parse never raises the peak.
 func (c *intermediateSeriesCounter) Reserve(n int) error {
 	if c == nil {
 		return nil
@@ -81,7 +77,7 @@ func (c *intermediateSeriesCounter) Reserve(n int) error {
 		prev := c.current.Load()
 		cur = prev + int64(n)
 		if c.limit > 0 && cur > c.limit {
-			return errIntermediateSeriesLimit
+			return logqlerr.NewIntermediateSeriesLimitError(c.limit)
 		}
 		if c.current.CompareAndSwap(prev, cur) {
 			break

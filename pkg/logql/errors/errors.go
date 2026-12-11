@@ -113,6 +113,18 @@ func NewSeriesLimitError(limit int) *LimitError {
 	}
 }
 
+// IntermediateSeriesLimitErrorPrefix starts the message of every intermediate series limit error.
+// It tells the error apart from the series limit error, which shares the ErrLimit sentinel.
+const IntermediateSeriesLimitErrorPrefix = "maximum number of intermediate series"
+
+// NewIntermediateSeriesLimitError returns the error for a query that would hold more than
+// limit intermediate series while it evaluates.
+func NewIntermediateSeriesLimitError(limit int64) *LimitError {
+	return &LimitError{
+		error: fmt.Errorf("%s (%d) reached for a single query; consider reducing query cardinality by adding more specific stream selectors, reducing the time range, or extracting only the labels you need", IntermediateSeriesLimitErrorPrefix, limit),
+	}
+}
+
 // Is allows to use errors.Is(err,ErrLimit) on this error.
 func (e LimitError) Is(target error) bool {
 	return target == ErrLimit
