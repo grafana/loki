@@ -3,6 +3,7 @@ package parquet
 import (
 	"errors"
 	"io"
+	"math"
 	"slices"
 	"sync/atomic"
 )
@@ -174,24 +175,43 @@ func (w *Writer) packSegmentsByColumn(segments []RowGroup, schema *Schema, sorti
 
 // configureBloomFiltersForSegments sizes each column's bloom filter for the
 // total number of values across all segments being packed together. Columns
-// whose value count is only an upper bound (row-range views of repeated
-// columns) are left unallocated so flushFilterPages sizes the filter from the
-// number of values actually written.
+// share maxBloomFilterPreallocBytes. A column whose count is negative, only
+// an upper bound, or whose filter does not fit in the remaining budget is
+// left unallocated so flushFilterPages sizes it from the values written.
 func (w *Writer) configureBloomFiltersForSegments(segments []RowGroup) {
+	budget := maxBloomFilterPreallocBytes
 	for i, c := range w.writer.currentRowGroup.columns {
 		if c.columnFilter == nil {
 			continue
 		}
 		total := int64(0)
-		exact := true
+		ok := true
 		for _, seg := range segments {
 			chunk := seg.ColumnChunks()[i]
-			exact = exact && chunkNumValuesIsExact(chunk)
-			total += chunk.NumValues()
+			if !chunkNumValuesIsExact(chunk) {
+				ok = false
+				break
+			}
+			n, valuesOK := columnBloomValues(c.maxRepetitionLevel, chunk.NumValues(), seg.NumRows())
+			if !valuesOK {
+				ok = false
+				break
+			}
+			if n > 0 && total > math.MaxInt64-n {
+				ok = false
+				break
+			}
+			total += n
 		}
-		if exact {
-			c.resizeBloomFilter(total)
+		if !ok {
+			continue
 		}
+		n := c.columnFilter.Size(total)
+		if n < 0 || n > budget {
+			continue
+		}
+		budget -= n
+		c.resizeBloomFilter(total)
 	}
 }
 

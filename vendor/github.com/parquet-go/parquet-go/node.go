@@ -1,6 +1,7 @@
 package parquet
 
 import (
+	"errors"
 	"fmt"
 	"reflect"
 	"slices"
@@ -514,19 +515,38 @@ func listElementOf(node Node) Node {
 	return elem
 }
 
-func mapKeyValueOf(node Node) Node {
+// invalidMapShape is the panic text kept for writers and deconstructors.
+// Readers return errInvalidMapShape instead of panicking.
+const invalidMapShape = "node with logical type MAP is not composed of a repeated .key_value group (or .map group) with a required key field and a required, optional, or absent value field"
+
+// errInvalidMapShape is returned when a MAP-annotated group does not have a
+// supported key/value shape and rows are reconstructed from it.
+var errInvalidMapShape = errors.New("malformed schema: " + invalidMapShape)
+
+// mapKeyValue reports the repeated key/value group of a MAP node.
+// ok is false when that group is missing or its fields are not a supported
+// map shape: a required key, plus a required, optional, or absent value.
+func mapKeyValue(node Node) (keyValue Node, keyOnly bool, ok bool) {
 	if !node.Leaf() && (node.Required() || node.Optional()) {
-		for _, kv_name := range []string{"key_value", "map"} {
-			if keyValue := fieldByName(node, kv_name); keyValue != nil && !keyValue.Leaf() && keyValue.Repeated() {
+		for _, kvName := range []string{"key_value", "map"} {
+			if keyValue := fieldByName(node, kvName); keyValue != nil && !keyValue.Leaf() && keyValue.Repeated() {
 				k := fieldByName(keyValue, "key")
 				v := fieldByName(keyValue, "value")
-				if k != nil && v != nil && k.Required() {
-					return keyValue
+				if k != nil && k.Required() && (v != nil || len(keyValue.Fields()) == 1) {
+					return keyValue, v == nil, true
 				}
 			}
 		}
 	}
-	panic("node with logical type MAP is not composed of a repeated .key_value group (or .map group) with key and value fields")
+	return nil, false, false
+}
+
+func mapKeyValueOf(node Node) (keyValue Node, keyOnly bool) {
+	keyValue, keyOnly, ok := mapKeyValue(node)
+	if !ok {
+		panic(invalidMapShape)
+	}
+	return keyValue, keyOnly
 }
 
 func encodingOf(node Node, defaultEncodings map[Kind]encoding.Encoding) encoding.Encoding {

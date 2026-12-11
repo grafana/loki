@@ -787,6 +787,10 @@ func SortingWriterConfig(options ...SortingOption) WriterOption {
 // footer of the parquet file. This is useful for data blobs, like a raw html file,
 // where the bounds are not meaningful.
 //
+// When this option is set, a column that contains a page with values has its
+// column index omitted. A zero min and max on that page would claim every value
+// is the zero value. A column whose pages are all null still gets a column index.
+//
 // This option is additive, it may be used multiple times to skip multiple columns.
 func SkipPageBounds(path ...string) WriterOption {
 	return writerOption(func(config *WriterConfig) { config.SkipPageBounds = append(config.SkipPageBounds, path) })

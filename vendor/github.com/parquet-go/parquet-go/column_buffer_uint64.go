@@ -113,7 +113,7 @@ func (col *uint64ColumnBuffer) writeDouble(levels columnLevels, value float64) {
 }
 
 func (col *uint64ColumnBuffer) writeByteArray(levels columnLevels, value []byte) {
-	uintValue, err := strconv.ParseUint(unsafecast.String(value), 10, 32)
+	uintValue, err := strconv.ParseUint(unsafecast.String(value), 10, 64)
 	if err != nil {
 		panic("cannot write byte array to uint64 column: " + err.Error())
 	}

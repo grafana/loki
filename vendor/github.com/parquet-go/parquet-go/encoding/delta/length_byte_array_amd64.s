@@ -36,14 +36,15 @@ test:
     JNE loop
     RET
 
-// func decodeByteArrayLengths(offsets []uint32, length []int32) (lastOffset uint32, invalidLength int32)
-TEXT ·decodeByteArrayLengths(SB), NOSPLIT, $0-56
+// func decodeByteArrayLengths(offsets []uint32, length []int32) (lastOffset uint32, invalidLength int32, large bool)
+TEXT ·decodeByteArrayLengths(SB), NOSPLIT, $0-57
     MOVQ offsets_base+0(FP), AX
     MOVQ lengths_base+24(FP), BX
     MOVQ lengths_len+32(FP), CX
 
     XORQ DX, DX // lastOffset
     XORQ DI, DI // invalidLength
+    XORQ R10, R10 // large
     XORQ SI, SI
 
     CMPQ CX, $4
@@ -56,6 +57,7 @@ TEXT ·decodeByteArrayLengths(SB), NOSPLIT, $0-56
     MOVL $0, (AX)
     PXOR X0, X0
     PXOR X3, X3
+    PXOR X4, X4
     // This loop computes the prefix sum of the lengths array in order to
     // generate values of the offsets array.
     //
@@ -67,6 +69,9 @@ TEXT ·decodeByteArrayLengths(SB), NOSPLIT, $0-56
     // The X3 register also accumulates a mask of all length values, which is
     // checked after the loop to determine whether any of the lengths were
     // negative.
+    //
+    // The X4 register accumulates the prefix sums, to flag whether any of them
+    // reached 2^31.
     //
     // The following article contains a description of the prefix sum algorithm
     // used in this function: https://en.algorithmica.org/hpc/algorithms/prefix/
@@ -84,6 +89,7 @@ loopSSE2:
 
     PADDD X1, X0
     MOVOU X0, 4(AX)(SI*4)
+    POR X0, X4
 
     PSHUFD $0b11111111, X0, X0
 
@@ -103,12 +109,17 @@ loopSSE2:
     CMPL R8, $0
     CMOVLNE R9, DI
 
+    MOVMSKPS X4, R10
+
     MOVQ X0, DX
     JMP test
 loop:
     MOVL (BX)(SI*4), R8
     MOVL DX, (AX)(SI*4)
     ADDL R8, DX
+    MOVL DX, R9
+    SHRL $31, R9
+    ORL R9, R10
     CMPL R8, $0
     CMOVLLT R8, DI
     INCQ SI
@@ -119,4 +130,6 @@ test:
     MOVL DX, (AX)(SI*4)
     MOVL DX, lastOffset+48(FP)
     MOVL DI, invalidLength+52(FP)
+    TESTL R10, R10
+    SETNE large+56(FP)
     RET
