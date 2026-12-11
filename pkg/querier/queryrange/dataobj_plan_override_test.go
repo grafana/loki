@@ -426,18 +426,33 @@ func dataObjPlanTestStreams(start, end time.Time) []logproto.Stream {
 	return streams
 }
 
-// newDataObjPlanTestEngine returns a terminal handler that runs each range request with the LogQL
-// engine over the streams of its shard. A stream belongs to a shard when the shard matches the
-// stable hash of its labels, as in data objects.
+// newDataObjPlanTestEngine returns a terminal handler that runs each range or instant request with
+// the LogQL engine over the streams of its shard. A stream belongs to a shard when the shard matches
+// the stable hash of its labels, as in data objects.
 func newDataObjPlanTestEngine(t *testing.T, streams []logproto.Stream) base.Handler {
 	t.Helper()
 	return base.HandlerFunc(func(ctx context.Context, r base.Request) (base.Response, error) {
-		req, ok := r.(*LokiRequest)
-		if !ok {
+		var (
+			encodedShards []string
+			unsharded     base.Request
+			path          string
+		)
+		switch req := r.(type) {
+		case *LokiRequest:
+			encodedShards, path = req.Shards, req.Path
+			c := *req
+			c.Shards = nil
+			unsharded = &c
+		case *LokiInstantRequest:
+			encodedShards, path = req.Shards, req.Path
+			c := *req
+			c.Shards = nil
+			unsharded = &c
+		default:
 			return nil, fmt.Errorf("unexpected request type %T", r)
 		}
 
-		shards, _, err := logql.ParseShards(req.Shards)
+		shards, _, err := logql.ParseShards(encodedShards)
 		if err != nil {
 			return nil, err
 		}
@@ -451,9 +466,7 @@ func newDataObjPlanTestEngine(t *testing.T, streams []logproto.Stream) base.Hand
 			}
 		}
 
-		unsharded := *req
-		unsharded.Shards = nil
-		params, err := ParamsFromRequest(&unsharded)
+		params, err := ParamsFromRequest(unsharded)
 		if err != nil {
 			return nil, err
 		}
@@ -461,7 +474,7 @@ func newDataObjPlanTestEngine(t *testing.T, streams []logproto.Stream) base.Hand
 		if err != nil {
 			return nil, err
 		}
-		return shardedResponse(res, params, req.Path)
+		return shardedResponse(res, params, path)
 	})
 }
 

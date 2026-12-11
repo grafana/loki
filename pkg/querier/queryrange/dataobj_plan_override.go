@@ -216,16 +216,7 @@ func (o *dataObjPlanOverride) runPlan(ctx context.Context, r *LokiRequest, plan 
 		SplitByIntervalMiddleware(o.schema.Configs, limits, o.merger, dataObjPlanSplitter{splits: plan.splits}, o.metrics.SplitByMetrics),
 	)
 	if plan.shards > 1 {
-		middlewares = append(middlewares, base.MiddlewareFunc(func(next base.Handler) base.Handler {
-			return &dataObjPlanSharding{
-				cfg:     o.cfg,
-				limits:  limits,
-				shards:  plan.shards,
-				metrics: o.metrics.shardMapper,
-				ng:      logql.NewDownstreamEngine(o.engineOpts, DownstreamHandler{limits: limits, next: next}, limits, o.logger),
-				next:    next,
-			}
-		}))
+		middlewares = append(middlewares, newFixedShardMiddleware(o.cfg, o.engineOpts, o.logger, limits, plan.shards, o.metrics.shardMapper))
 	}
 	if o.cfg.MaxRetries > 0 {
 		middlewares = append(middlewares, base.NewRetryMiddleware(o.logger, o.cfg.MaxRetries, o.metrics.RetryMiddlewareMetrics, o.metricsNamespace))
@@ -285,6 +276,21 @@ func (s dataObjPlanSplitter) split(_ time.Time, _ []string, r base.Request) ([]b
 	return splits, true
 }
 
+// newFixedShardMiddleware returns a middleware that shards each request into shards power-of-two
+// shards. shards must be a power of two greater than 1.
+func newFixedShardMiddleware(cfg Config, engineOpts logql.EngineOpts, logger log.Logger, limits Limits, shards int, metrics *logql.MapperMetrics) base.Middleware {
+	return base.MiddlewareFunc(func(next base.Handler) base.Handler {
+		return &dataObjPlanSharding{
+			cfg:     cfg,
+			limits:  limits,
+			shards:  shards,
+			metrics: metrics,
+			ng:      logql.NewDownstreamEngine(engineOpts, DownstreamHandler{limits: limits, next: next}, limits, logger),
+			next:    next,
+		}
+	})
+}
+
 // dataObjPlanSharding shards each request it gets into a fixed number of shards.
 type dataObjPlanSharding struct {
 	cfg     Config
@@ -328,7 +334,7 @@ func (s *dataObjPlanSharding) Do(ctx context.Context, r base.Request) (base.Resp
 }
 
 // fixedShardStrategy returns a strategy of n power-of-two shards. n must be a power of two greater
-// than 1. parseDataObjPlan checks the power of two, and runPlan shards only when n is above 1.
+// than 1.
 func fixedShardStrategy(n int) logql.ShardingStrategy {
 	return logql.NewPowerOfTwoStrategy(logql.ConstantShards(n))
 }

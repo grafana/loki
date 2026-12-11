@@ -52,6 +52,28 @@ func TestConfig_Validate(t *testing.T) {
 		require.NoError(t, cfg.Validate())
 	})
 
+	t.Run("accepts the default planner settings with the planner enabled", func(t *testing.T) {
+		cfg := newValidConfig(t)
+		cfg.DataObjPlanner.Enabled = true
+
+		require.NoError(t, cfg.Validate())
+	})
+
+	t.Run("accepts a planner setting of 0 while the planner is disabled", func(t *testing.T) {
+		cfg := newValidConfig(t)
+		cfg.DataObjPlanner.MaxRounds = 0
+
+		require.NoError(t, cfg.Validate())
+	})
+
+	t.Run("rejects a planner setting of 0 while the planner is enabled", func(t *testing.T) {
+		cfg := newValidConfig(t)
+		cfg.DataObjPlanner.Enabled = true
+		cfg.DataObjPlanner.EntriesPerShard = 0
+
+		require.ErrorContains(t, cfg.Validate(), "invalid dataobj_planner config")
+	})
+
 	t.Run("rejects an over-read factor of 0", func(t *testing.T) {
 		cfg := newValidConfig(t)
 		cfg.DataObjMaxOverReadFactor = 0

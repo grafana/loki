@@ -411,7 +411,10 @@ func (e sizeEstimate) bytes() uint64 {
 //
 // An index stats failure returns a zero estimate, so a stats outage does not reject the
 // query.
-func (q *querySizeLimiter) getBytesReadForRequest(ctx context.Context, tenantIDs []string, r queryrangebase.Request) (sizeEstimate, error) {
+//
+// requestBytes returns the bytes of r itself, from index stats the caller already holds. Nil
+// looks them up.
+func (q *querySizeLimiter) getBytesReadForRequest(ctx context.Context, tenantIDs []string, r queryrangebase.Request, requestBytes requestBytesFunc) (sizeEstimate, error) {
 	ctx, sp := tracer.Start(ctx, "querySizeLimiter.getBytesReadForRequest")
 	defer sp.End()
 
@@ -441,16 +444,25 @@ func (q *querySizeLimiter) getBytesReadForRequest(ctx context.Context, tenantIDs
 		}
 	}
 
+	if requestBytes == nil {
+		requestBytes = func(lookbackStart time.Time) (uint64, error) {
+			return q.getBytesForQueryAndRange(ctx, r.GetQuery(), r.GetStart(), r.GetEnd(), lookbackStart, func() []queryrangebase.Request {
+				return q.split(tenantIDs, r)
+			}, nil)
+		}
+	}
 	var err error
-	estimate.request, err = q.getBytesForQueryAndRange(ctx, r.GetQuery(), r.GetStart(), r.GetEnd(), lookbackStart, func() []queryrangebase.Request {
-		return q.split(tenantIDs, r)
-	}, nil)
+	estimate.request, err = requestBytes(lookbackStart)
 	if err != nil {
 		return sizeEstimate{}, nil
 	}
 
 	return estimate, nil
 }
+
+// requestBytesFunc returns the bytes that a request reads. It does not count data before
+// lookbackStart. A zero lookbackStart does not limit it.
+type requestBytesFunc func(lookbackStart time.Time) (uint64, error)
 
 // sameQuery reports whether a and b parse to the same expression. A query that does not
 // parse is not the same as any other.
@@ -576,18 +588,7 @@ func (q *querySizeLimiter) getBytesForQueryAndRange(ctx context.Context, query s
 		return 0, err
 	}
 
-	var splits []queryrangebase.Request
-	if split != nil && slices.ContainsFunc(matcherGroups, func(grp syntax.MatcherRange) bool { return grp.Interval > 0 }) {
-		splits = split()
-	}
-
-	combinedStats := stats.MergeStats(matcherStats...)
-	combinedStats.Bytes = 0
-	for i, grp := range matcherGroups {
-		if matcherStats[i] != nil {
-			combinedStats.Bytes += splitBytesRead(matcherStats[i].Bytes, grp, from, to, lookbackStart, splits)
-		}
-	}
+	combinedStats := combinedBytesRead(matcherGroups, matcherStats, from, to, lookbackStart, split)
 
 	level.Debug(q.logger).Log(
 		append(
@@ -604,26 +605,59 @@ func (q *querySizeLimiter) getBytesForQueryAndRange(ctx context.Context, query s
 	return combinedStats.Bytes, nil
 }
 
-func (q *querySizeLimiter) Do(ctx context.Context, r queryrangebase.Request) (queryrangebase.Response, error) {
-	log := spanlogger.FromContext(ctx, q.logger)
+// combinedBytesRead merges the index stats of the matcher groups of a query over [from, to].
+// matcherStats holds the stats of each group of matcherGroups, in the same order. The bytes
+// are those that the splits of the query read together: split returns the splits, or nil
+// when the query is not split. Data before lookbackStart is not counted.
+//
+// It calls split only when a matcher group has a range vector interval.
+func combinedBytesRead(matcherGroups []syntax.MatcherRange, matcherStats []*stats.Stats, from, to, lookbackStart time.Time, split func() []queryrangebase.Request) stats.Stats {
+	var splits []queryrangebase.Request
+	if split != nil && slices.ContainsFunc(matcherGroups, func(grp syntax.MatcherRange) bool { return grp.Interval > 0 }) {
+		splits = split()
+	}
 
+	combinedStats := stats.MergeStats(matcherStats...)
+	combinedStats.Bytes = 0
+	for i, grp := range matcherGroups {
+		if i < len(matcherStats) && matcherStats[i] != nil {
+			combinedStats.Bytes += splitBytesRead(matcherStats[i].Bytes, grp, from, to, lookbackStart, splits)
+		}
+	}
+	return combinedStats
+}
+
+func (q *querySizeLimiter) Do(ctx context.Context, r queryrangebase.Request) (queryrangebase.Response, error) {
 	tenantIDs, err := tenant.TenantIDs(ctx)
 	if err != nil {
 		return nil, httpgrpc.Errorf(http.StatusBadRequest, "%s", err.Error())
 	}
+	if err := q.checkLimit(ctx, tenantIDs, r, nil); err != nil {
+		return nil, err
+	}
+	return q.next.Do(ctx, r)
+}
+
+// checkLimit returns an error when r reads more bytes than the limit of the tenants. It returns
+// nil when the tenants set no limit.
+//
+// requestBytes returns the bytes of r itself, from index stats the caller already holds. Nil
+// looks them up.
+func (q *querySizeLimiter) checkLimit(ctx context.Context, tenantIDs []string, r queryrangebase.Request, requestBytes requestBytesFunc) error {
+	log := spanlogger.FromContext(ctx, q.logger)
 
 	limitFuncCapture := func(id string) int { return q.limitFunc(ctx, id) }
 	if maxBytesRead := validation.SmallestPositiveNonZeroIntPerTenant(tenantIDs, limitFuncCapture); maxBytesRead > 0 {
-		estimate, err := q.getBytesReadForRequest(ctx, tenantIDs, r)
+		estimate, err := q.getBytesReadForRequest(ctx, tenantIDs, r, requestBytes)
 		if err != nil {
-			return nil, httpgrpc.Errorf(http.StatusInternalServerError, "Failed to get bytes read stats for query: %s", err.Error())
+			return httpgrpc.Errorf(http.StatusInternalServerError, "Failed to get bytes read stats for query: %s", err.Error())
 		}
 
 		if q.recheckWithSplitHintsWhenOverLimit && estimate.bytes() > uint64(maxBytesRead) {
 			unfiltered := estimate.bytes()
 			estimate, err = q.recheckWithHints(ctx, tenantIDs, r, estimate, uint64(maxBytesRead))
 			if err != nil {
-				return nil, err
+				return err
 			}
 			if estimate.bytes() != unfiltered {
 				level.Debug(log).Log("msg", "rechecked query size with logline hints", "unfiltered_bytes", unfiltered, "hinted_bytes", estimate.bytes())
@@ -636,11 +670,10 @@ func (q *querySizeLimiter) Do(ctx context.Context, r queryrangebase.Request) (qu
 
 		if bytesRead > uint64(maxBytesRead) {
 			level.Warn(log).Log("msg", "Query exceeds limits", "status", "rejected", "limit_name", q.spec.limitName, "limit_bytes", maxBytesReadStr, "resolved_bytes", statsBytesStr)
-			return nil, q.spec.exceededErr(statsBytesStr, maxBytesReadStr)
+			return q.spec.exceededErr(statsBytesStr, maxBytesReadStr)
 		}
 	}
-
-	return q.next.Do(ctx, r)
+	return nil
 }
 
 // recheckWithHints lowers an estimate over limit to the bytes of the chunks that the

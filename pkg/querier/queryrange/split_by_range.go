@@ -41,21 +41,25 @@ type splitByRange struct {
 // NewSplitByRangeMiddleware creates a new Middleware that splits log requests by the range interval.
 func NewSplitByRangeMiddleware(logger log.Logger, cfg Config, engineOpts logql.EngineOpts, limits Limits, splitAlign bool, metrics *logql.MapperMetrics) queryrangebase.Middleware {
 	return queryrangebase.MiddlewareFunc(func(next queryrangebase.Handler) queryrangebase.Handler {
-		return &splitByRange{
-			logger:        log.With(logger, "middleware", "InstantQuery.splitByRangeVector"),
-			next:          next,
-			limits:        limits,
-			chunkPolicy:   newChunkSplitIntervalPolicy(limits),
-			dataObjPolicy: newDataObjSplitIntervalPolicy(cfg, limits),
-			ng: logql.NewDownstreamEngine(engineOpts, DownstreamHandler{
-				limits:     limits,
-				next:       next,
-				splitAlign: splitAlign,
-			}, limits, logger),
-			metrics:    metrics,
-			splitAlign: splitAlign,
-		}
+		return newSplitByRange(logger, cfg, engineOpts, limits, splitAlign, metrics, next)
 	})
+}
+
+func newSplitByRange(logger log.Logger, cfg Config, engineOpts logql.EngineOpts, limits Limits, splitAlign bool, metrics *logql.MapperMetrics, next queryrangebase.Handler) *splitByRange {
+	return &splitByRange{
+		logger:        log.With(logger, "middleware", "InstantQuery.splitByRangeVector"),
+		next:          next,
+		limits:        limits,
+		chunkPolicy:   newChunkSplitIntervalPolicy(limits),
+		dataObjPolicy: newDataObjSplitIntervalPolicy(cfg, limits),
+		ng: logql.NewDownstreamEngine(engineOpts, DownstreamHandler{
+			limits:     limits,
+			next:       next,
+			splitAlign: splitAlign,
+		}, limits, logger),
+		metrics:    metrics,
+		splitAlign: splitAlign,
+	}
 }
 
 // policy returns the split policy of the request.
@@ -103,13 +107,6 @@ func (s *splitByRange) splitsSteps(ctx context.Context, tenantIDs []string, r *L
 }
 
 func (s *splitByRange) Do(ctx context.Context, request queryrangebase.Request) (queryrangebase.Response, error) {
-	logger := util_log.WithContext(ctx, s.logger)
-
-	params, err := ParamsFromRequest(request)
-	if err != nil {
-		return nil, err
-	}
-
 	tenants, err := tenant.TenantIDs(ctx)
 	if err != nil {
 		return nil, httpgrpc.Errorf(http.StatusBadRequest, "%s", err.Error())
@@ -117,17 +114,30 @@ func (s *splitByRange) Do(ctx context.Context, request queryrangebase.Request) (
 
 	policy := s.policy(tenants, request)
 	interval := policy.instantQueryInterval(tenants)
-	rangeRequest, isRange := request.(*LokiRequest)
-	if isRange {
+	if _, isRange := request.(*LokiRequest); isRange {
 		// With legs as long as the time splits, every step of every leg is a time split of its own,
 		// which reads only the data of the leg at that step.
 		interval = policy.rangeQueryInterval(tenants, 0)
 	}
+	return s.splitWithInterval(ctx, tenants, request, interval)
+}
+
+// splitWithInterval splits the range vectors of request into legs of interval. It passes the
+// request on unsplit when interval is 0, or when the range vectors cannot be split.
+func (s *splitByRange) splitWithInterval(ctx context.Context, tenants []string, request queryrangebase.Request, interval time.Duration) (queryrangebase.Response, error) {
+	logger := util_log.WithContext(ctx, s.logger)
+
 	// if no interval configured, continue to the next middleware
 	if interval == 0 {
 		return s.next.Do(ctx, request)
 	}
 
+	params, err := ParamsFromRequest(request)
+	if err != nil {
+		return nil, err
+	}
+
+	rangeRequest, isRange := request.(*LokiRequest)
 	if isRange {
 		rangeRequest = rangeRequest.WithStartEnd(alignStartEnd(rangeRequest.Step, rangeRequest.StartTs, rangeRequest.EndTs)).(*LokiRequest)
 		if !s.splitsSteps(ctx, tenants, rangeRequest, params.GetExpression()) {
