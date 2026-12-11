@@ -209,6 +209,7 @@ func RecordRangeAndInstantQueryMetrics(
 		"dataobj_logs_uncompacted_objects_count", stats.Querier.Store.Dataobj.LogsUncompactedObjectsCount,
 		"dataobj_index_compacted_objects_count", stats.Querier.Store.Dataobj.IndexCompactedObjectsCount,
 		"dataobj_index_uncompacted_objects_count", stats.Querier.Store.Dataobj.IndexUncompactedObjectsCount,
+		"dataobj_index_objects_resolved_from_cache_count", stats.Querier.Store.Dataobj.IndexObjectsResolvedFromCacheCount,
 		"dataobj_logs_downloaded_bytes", stats.Querier.Store.Dataobj.LogsDownloadedBytes,
 		"dataobj_index_downloaded_bytes", stats.Querier.Store.Dataobj.IndexDownloadedBytes,
 		"queue_time", logql_stats.ConvertSecondsToNanoseconds(stats.Summary.QueueTime),

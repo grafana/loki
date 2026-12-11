@@ -27,12 +27,15 @@ import (
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 
+	"github.com/grafana/loki/v3/pkg/dataobj"
 	"github.com/grafana/loki/v3/pkg/dataobj/metastore"
 	"github.com/grafana/loki/v3/pkg/dataobj/metastore/gateway/gatewaypb"
 	"github.com/grafana/loki/v3/pkg/dataobj/objtest"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/postings"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/streams"
 	utiltest "github.com/grafana/loki/v3/pkg/util/test"
+	"github.com/grafana/loki/v3/pkg/xcap"
+	"github.com/grafana/loki/v3/pkg/xcap/xcaptest"
 )
 
 // waitTimeout bounds a wait for the client to react, so a regression fails the test and does not
@@ -44,7 +47,7 @@ var testSectionsRequest = metastore.SectionsRequest{
 }
 
 func TestClient_SectionsFromIndexRuns(t *testing.T) {
-	t.Run("returns the sections of each run from its first owner", func(t *testing.T) {
+	t.Run("returns the sections of each run from its first owner, and adds the statistics of the calls to the region of the context", func(t *testing.T) {
 		addrA, pathsA := serveRecordingGateway(t)
 		addrB, pathsB := serveRecordingGateway(t)
 		r := &stubRing{owners: map[uint32][]string{}}
@@ -52,8 +55,9 @@ func TestClient_SectionsFromIndexRuns(t *testing.T) {
 		r.setOwners("index-1", addrB, addrA)
 		r.setOwners("index-2", addrA)
 		client := newTestClient(t, r)
+		ctx, recorded := xcaptest.NewRegion(t)
 
-		answers, err := collect(t, client.SectionsFromIndexRuns(tenantContext(t), testSectionsRequest, runsOf("index-0", "index-1", "index-2")))
+		answers, err := collect(t, client.SectionsFromIndexRuns(user.InjectOrgID(ctx, objtest.Tenant), testSectionsRequest, runsOf("index-0", "index-1", "index-2")))
 
 		require.NoError(t, err)
 		require.Len(t, answers, 3)
@@ -62,6 +66,7 @@ func TestClient_SectionsFromIndexRuns(t *testing.T) {
 		}
 		require.ElementsMatch(t, []string{"index-0", "index-2"}, pathsA())
 		require.ElementsMatch(t, []string{"index-1"}, pathsB())
+		require.Equal(t, int64(3), recorded(dataobj.StatObjectsOpenedUncompacted), "one opened index object for each run, from whichever gateway served it")
 	})
 
 	t.Run("returns the sections of a run that takes several messages in the order of the messages", func(t *testing.T) {
@@ -80,7 +85,7 @@ func TestClient_SectionsFromIndexRuns(t *testing.T) {
 		requireSameDescriptors(t, sections, answers["index-0"])
 	})
 
-	t.Run("sends the next owner the runs that the first owner does not answer, and keeps the runs that it answered", func(t *testing.T) {
+	t.Run("sends the next owner the runs that the first owner does not answer, keeps the runs that it answered, and adds nothing for a call that reports no statistics", func(t *testing.T) {
 		addrA := serveGateway(t, fakeGateway(func(req *gatewaypb.SectionsFromIndexRunsRequest, stream gatewaypb.DataObjMetastoreGateway_SectionsFromIndexRunsServer) error {
 			for position, run := range req.IndexRuns {
 				response := toProtoSectionsResponses(position, []metastore.SectionStreams{sectionOf("section-of-" + run.IndexEntries[0].Path)}, maxResponseMessageBytes)[0]
@@ -98,8 +103,9 @@ func TestClient_SectionsFromIndexRuns(t *testing.T) {
 		r.setOwners("index-0", addrA, addrB)
 		r.setOwners("index-1", addrA, addrB)
 		client := newTestClient(t, r)
+		ctx, recorded := xcaptest.NewRegion(t)
 
-		answers, err := collect(t, client.SectionsFromIndexRuns(tenantContext(t), testSectionsRequest, runsOf("index-0", "index-1")))
+		answers, err := collect(t, client.SectionsFromIndexRuns(user.InjectOrgID(ctx, objtest.Tenant), testSectionsRequest, runsOf("index-0", "index-1")))
 
 		require.NoError(t, err)
 		require.Len(t, answers, 2)
@@ -107,29 +113,37 @@ func TestClient_SectionsFromIndexRuns(t *testing.T) {
 			require.Len(t, sections, 1, "run %s", name)
 		}
 		require.Equal(t, []string{"index-1"}, pathsB(), "the second owner got only the run that the first one did not answer")
+		require.Equal(t, int64(1), recorded(dataobj.StatObjectsOpenedUncompacted), "the first owner sent no statistics, so only the run of the second owner counts")
 		require.Equal(t, 1.0, testutil.ToFloat64(client.requests.WithLabelValues("error")))
 		require.Equal(t, 1.0, testutil.ToFloat64(client.requests.WithLabelValues("success")))
 	})
 
-	t.Run("drops the part of a run that arrived before the call failed", func(t *testing.T) {
+	t.Run("drops the part of a run that arrived before the call failed, and still adds the statistics of the failed call", func(t *testing.T) {
 		addrA := serveGateway(t, fakeGateway(func(_ *gatewaypb.SectionsFromIndexRunsRequest, stream gatewaypb.DataObjMetastoreGateway_SectionsFromIndexRunsServer) error {
 			for _, response := range toProtoSectionsResponses(0, []metastore.SectionStreams{sectionOf("partial-1"), sectionOf("partial-2")}, 1) {
 				if err := stream.Send(response); err != nil {
 					return err
 				}
 			}
+			trailer, err := encodeSectionsFromIndexRunsStats(&gatewaypb.SectionsFromIndexRunsStats{ObjectsOpenedUncompacted: 3})
+			if err != nil {
+				return err
+			}
+			stream.SetTrailer(trailer)
 			return status.Error(codes.Unavailable, "the gateway fails inside the run")
 		}))
 		addrB, _ := serveRecordingGateway(t)
 		r := &stubRing{owners: map[uint32][]string{}}
 		r.setOwners("index-0", addrA, addrB)
 		client := newTestClient(t, r)
+		ctx, recorded := xcaptest.NewRegion(t)
 
-		answers, err := collect(t, client.SectionsFromIndexRuns(tenantContext(t), testSectionsRequest, runsOf("index-0")))
+		answers, err := collect(t, client.SectionsFromIndexRuns(user.InjectOrgID(ctx, objtest.Tenant), testSectionsRequest, runsOf("index-0")))
 
 		require.NoError(t, err)
 		require.Len(t, answers, 1)
 		requireSameDescriptors(t, []metastore.SectionStreams{sectionOf("section-of-index-0")}, answers["index-0"])
+		require.Equal(t, int64(4), recorded(dataobj.StatObjectsOpenedUncompacted), "three opened index objects from the failed call and one from the call that answered")
 	})
 
 	t.Run("returns an error that names the run when every owner fails", func(t *testing.T) {
@@ -180,20 +194,22 @@ func TestClient_SectionsFromIndexRuns(t *testing.T) {
 		require.Empty(t, pathsB())
 	})
 
-	t.Run("returns an error without calling the next owner when a gateway speaks another protocol version", func(t *testing.T) {
+	t.Run("returns an error without calling the next owner when a gateway speaks another protocol version, also when its statistics do not decode", func(t *testing.T) {
 		addrA := serveGateway(t, fakeGateway(func(_ *gatewaypb.SectionsFromIndexRunsRequest, stream gatewaypb.DataObjMetastoreGateway_SectionsFromIndexRunsServer) error {
-			stream.SetTrailer(metadata.Pairs(ProtocolMismatchTrailer, "2"))
+			stream.SetTrailer(metadata.Pairs(ProtocolMismatchTrailer, "2", StatsTrailer, "\xff\xff\xff"))
 			return status.Error(codes.FailedPrecondition, "another protocol version")
 		}))
 		addrB, pathsB := serveRecordingGateway(t)
 		r := &stubRing{owners: map[uint32][]string{}}
 		r.setOwners("index-0", addrA, addrB)
 		client := newTestClient(t, r)
+		ctx, recorded := xcaptest.NewRegion(t)
 
-		_, err := collect(t, client.SectionsFromIndexRuns(tenantContext(t), testSectionsRequest, runsOf("index-0")))
+		_, err := collect(t, client.SectionsFromIndexRuns(user.InjectOrgID(ctx, objtest.Tenant), testSectionsRequest, runsOf("index-0")))
 
 		require.ErrorIs(t, err, errProtocolMismatch)
 		require.Empty(t, pathsB())
+		require.Zero(t, recorded(dataobj.StatObjectsOpenedUncompacted))
 	})
 
 	t.Run("sends a run to the next owner when a gateway fails the precondition without the protocol mismatch trailer", func(t *testing.T) {
@@ -663,6 +679,7 @@ func TestClient_SectionsFromIndexRuns(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, objtest.Tenant, tenant.Load())
 	})
+
 }
 
 func TestNewClient(t *testing.T) {
@@ -846,8 +863,8 @@ func serveGateway(t *testing.T, server gatewaypb.DataObjMetastoreGatewayServer) 
 }
 
 // serveRecordingGateway serves a gateway that answers each run with one section named after the
-// first index object of the run. paths returns the first index object of each run that the gateway
-// served.
+// first index object of the run, and reports one opened uncompacted index object for each run. paths
+// returns the first index object of each run that the gateway served.
 func serveRecordingGateway(t *testing.T) (address string, paths func() []string) {
 	t.Helper()
 
@@ -855,7 +872,9 @@ func serveRecordingGateway(t *testing.T) (address string, paths func() []string)
 		mu     sync.Mutex
 		served []string
 	)
-	server := NewServer(resolverFunc(func(_ context.Context, _ metastore.SectionsRequest, run metastore.IndexRun) ([]metastore.SectionStreams, int, error) {
+	server := NewServer(resolverFunc(func(ctx context.Context, _ metastore.SectionsRequest, run metastore.IndexRun) ([]metastore.SectionStreams, int, error) {
+		xcap.RegionFromContext(ctx).Record(dataobj.StatObjectsOpenedUncompacted.Observe(1))
+
 		mu.Lock()
 		defer mu.Unlock()
 		served = append(served, run[0].Path)

@@ -43,6 +43,7 @@ import (
 	"github.com/grafana/loki/v3/pkg/logql/syntax"
 	"github.com/grafana/loki/v3/pkg/storage/chunk/cache"
 	"github.com/grafana/loki/v3/pkg/xcap"
+	"github.com/grafana/loki/v3/pkg/xcap/xcaptest"
 )
 
 const (
@@ -1357,12 +1358,23 @@ func TestObjectMetastore_SectionsStream_RemoteSectionsResolver(t *testing.T) {
 		return paths, nil
 	}
 
-	t.Run("resolves the runs with the sections that the remote resolver gives", func(t *testing.T) {
-		m := newTestObjectMetastore(bucket, WithRemoteSectionsResolver(remoteResolverFunc(func(_ context.Context, _ SectionsRequest, runs []IndexRun) iter.Seq2[[]DataobjSectionDescriptorWithIndex, error] {
+	t.Run("resolves the runs with the sections that the remote resolver gives, and observes the listed streams and the sections of each run", func(t *testing.T) {
+		reg := prometheus.NewRegistry()
+		m := NewObjectMetastore(bucket, Config{}, log.NewNopLogger(), reg, WithRemoteSectionsResolver(remoteResolverFunc(func(_ context.Context, _ SectionsRequest, runs []IndexRun) iter.Seq2[[]DataobjSectionDescriptorWithIndex, error] {
+			// The first run has two sections, the second run one, and the third run none, so the
+			// resolver yields nothing for it.
+			sectionsOfRuns := [][]SectionStreams{
+				{
+					{Section: postings.SectionRef{ObjectPath: "remote-object", SectionIndex: 0}, StreamBitmap: bitmapOfStreams(1, 2)},
+					{Section: postings.SectionRef{ObjectPath: "remote-object", SectionIndex: 1}, StreamBitmap: bitmapOfStreams(3)},
+				},
+				{
+					{Section: postings.SectionRef{ObjectPath: "remote-object", SectionIndex: 2}, StreamBitmap: bitmapOfStreams(1)},
+				},
+			}
 			return func(yield func([]DataobjSectionDescriptorWithIndex, error) bool) {
-				for i, run := range runs {
-					sections := []SectionStreams{{Section: postings.SectionRef{ObjectPath: "remote-object", SectionIndex: int64(i)}, StreamBitmap: bitmapOfStreams(1)}}
-					if !yield(NewDataobjSectionDescriptorsWithIndex(run, sections), nil) {
+				for i, sections := range sectionsOfRuns {
+					if !yield(NewDataobjSectionDescriptorsWithIndex(runs[i], sections), nil) {
 						return
 					}
 				}
@@ -1373,6 +1385,12 @@ func TestObjectMetastore_SectionsStream_RemoteSectionsResolver(t *testing.T) {
 
 		require.NoError(t, err)
 		require.Equal(t, []string{"remote-object", "remote-object", "remote-object"}, paths, "the metastore read no index object")
+		listedStreams := gatherHistogram(t, reg, "loki_metastore_index_read_rows_per_object")
+		require.Equal(t, uint64(3), listedStreams.GetSampleCount(), "one observation for each run, also for the run without sections")
+		require.Equal(t, 4.0, listedStreams.GetSampleSum())
+		sections := gatherHistogram(t, reg, "loki_metastore_resolved_sections_per_object")
+		require.Equal(t, uint64(3), sections.GetSampleCount())
+		require.Equal(t, 3.0, sections.GetSampleSum())
 	})
 
 	t.Run("passes the request and the index objects of each run to the remote resolver", func(t *testing.T) {
@@ -1514,8 +1532,9 @@ func TestObjectMetastore_SectionsStream_RemoteSectionsResolver(t *testing.T) {
 		}
 	})
 
-	t.Run("fails with the error that the remote resolver yields", func(t *testing.T) {
-		m := newTestObjectMetastore(bucket, WithRemoteSectionsResolver(remoteResolverFunc(func(context.Context, SectionsRequest, []IndexRun) iter.Seq2[[]DataobjSectionDescriptorWithIndex, error] {
+	t.Run("fails with the error that the remote resolver yields, and observes no run", func(t *testing.T) {
+		reg := prometheus.NewRegistry()
+		m := NewObjectMetastore(bucket, Config{}, log.NewNopLogger(), reg, WithRemoteSectionsResolver(remoteResolverFunc(func(context.Context, SectionsRequest, []IndexRun) iter.Seq2[[]DataobjSectionDescriptorWithIndex, error] {
 			return func(yield func([]DataobjSectionDescriptorWithIndex, error) bool) {
 				yield(nil, errors.New("boom"))
 			}
@@ -1525,6 +1544,8 @@ func TestObjectMetastore_SectionsStream_RemoteSectionsResolver(t *testing.T) {
 
 		require.Nil(t, paths)
 		require.EqualError(t, err, "boom")
+		require.Zero(t, gatherHistogram(t, reg, "loki_metastore_index_read_rows_per_object").GetSampleCount())
+		require.Zero(t, gatherHistogram(t, reg, "loki_metastore_resolved_sections_per_object").GetSampleCount())
 	})
 }
 
@@ -2708,8 +2729,11 @@ func TestObjectMetastore_SectionsFromIndexRun(t *testing.T) {
 		cacheConfig := Config{SectionsResolverCache: SectionsResolverCacheConfig{Enabled: true, MaxMemoryBytes: 1 << 30, ResolveTimeout: time.Minute}}
 		traceID := func(value string) *labels.Matcher { return match(labels.MatchEqual, "traceID", value) }
 		fooApps := []*labels.Matcher{match(labels.MatchRegexp, "app", "foo-.*")}
+		opened := func(recorded func(xcap.Statistic) int64) int64 {
+			return recorded(dataobj.StatObjectsOpenedCompacted) + recorded(dataobj.StatObjectsOpenedUncompacted)
+		}
 
-		t.Run("lists the same sections as without it, and reads no index object for a repeated request", func(t *testing.T) {
+		t.Run("lists the same sections as without it, reads no index object for a repeated request, and counts its index objects as resolved from the cache", func(t *testing.T) {
 			recording := &getRecordingBucket{Bucket: labelsAndBlooms}
 			cached := newTestObjectMetastoreWithConfig(recording, cacheConfig)
 			request := withRequest(wide, []*labels.Matcher{appFoo, match(labels.MatchNotEqual, "env", "dev")}, traceID("abcd"))
@@ -2718,10 +2742,12 @@ func TestObjectMetastore_SectionsFromIndexRun(t *testing.T) {
 			require.NoError(t, err)
 			require.NotEmpty(t, want)
 
-			first, firstListed, err := cached.SectionsFromIndexRun(ctx, request, run)
+			firstCtx, firstRecorded := xcaptest.NewRegion(t)
+			first, firstListed, err := cached.SectionsFromIndexRun(user.InjectOrgID(firstCtx, tenantID), request, run)
 			require.NoError(t, err)
 			reads := recording.rangeReads.Load()
-			second, secondListed, err := cached.SectionsFromIndexRun(ctx, request, run)
+			secondCtx, secondRecorded := xcaptest.NewRegion(t)
+			second, secondListed, err := cached.SectionsFromIndexRun(user.InjectOrgID(secondCtx, tenantID), request, run)
 			require.NoError(t, err)
 
 			requireSameSections(t, want, first)
@@ -2730,9 +2756,17 @@ func TestObjectMetastore_SectionsFromIndexRun(t *testing.T) {
 			require.Equal(t, wantListed, secondListed)
 			require.Positive(t, reads)
 			require.Equal(t, reads, recording.rangeReads.Load())
+			// The request makes two lookups: one for the matches and one for the equality predicate.
+			lookupsOfRequest := int64(2 * len(run))
+			require.Equal(t, lookupsOfRequest, opened(firstRecorded), "each lookup that reads opens the index objects of the run")
+			require.Zero(t, firstRecorded(StatMetastoreIndexObjectsResolvedFromCache))
+			require.Positive(t, firstRecorded(bucketstat.StatObjectBytesDownloaded))
+			require.Zero(t, opened(secondRecorded))
+			require.Zero(t, secondRecorded(bucketstat.StatObjectBytesDownloaded))
+			require.Equal(t, lookupsOfRequest, secondRecorded(StatMetastoreIndexObjectsResolvedFromCache), "each lookup that the cache answers counts the index objects of the run")
 		})
 
-		t.Run("reads no index object for requests with another time window or another hash range", func(t *testing.T) {
+		t.Run("reads no index object for requests with another time window or another hash range, and counts their index objects as resolved from the cache", func(t *testing.T) {
 			recording := &getRecordingBucket{Bucket: twoBuckets}
 			cached := newTestObjectMetastoreWithConfig(recording, cacheConfig)
 			requests := []SectionsRequest{
@@ -2752,7 +2786,8 @@ func TestObjectMetastore_SectionsFromIndexRun(t *testing.T) {
 
 			var reads int64
 			for i, request := range requests {
-				got, listed, err := cached.SectionsFromIndexRun(ctx, request, run)
+				regionCtx, recorded := xcaptest.NewRegion(t)
+				got, listed, err := cached.SectionsFromIndexRun(user.InjectOrgID(regionCtx, tenantID), request, run)
 				require.NoError(t, err)
 
 				requireSameSections(t, wanted[i], got)
@@ -2760,6 +2795,11 @@ func TestObjectMetastore_SectionsFromIndexRun(t *testing.T) {
 				if i == 0 {
 					reads = recording.rangeReads.Load()
 					require.Positive(t, reads)
+					require.Equal(t, int64(len(run)), opened(recorded), "the first request opens the index objects of the run once")
+					require.Zero(t, recorded(StatMetastoreIndexObjectsResolvedFromCache))
+				} else {
+					require.Zero(t, opened(recorded))
+					require.Equal(t, int64(len(run)), recorded(StatMetastoreIndexObjectsResolvedFromCache), "the cache answers the matches, so the request counts the index objects of the run")
 				}
 			}
 			require.Equal(t, reads, recording.rangeReads.Load())
@@ -2919,22 +2959,25 @@ func TestObjectMetastore_SectionsFromIndexRun(t *testing.T) {
 			require.Zero(t, testutil.ToFloat64(cached.sectionsResolverCache.lookups.WithLabelValues("matches", "hit")))
 		})
 
-		t.Run("does not keep the result of a failed read", func(t *testing.T) {
+		t.Run("does not keep the result of a failed read, and counts no index object as resolved from the cache for the failed lookup", func(t *testing.T) {
 			gated := newGatedBucket(labelsAndBlooms)
 			cached := newTestObjectMetastoreWithConfig(gated, cacheConfig)
 			request := withRequest(wide, []*labels.Matcher{appFoo})
 			run := prunedRunOf(ctx, t, cached, request)
 			failure := errors.New("object store is down")
 			gated.hold(run[0].Path, failure).open()
+			regionCtx, recorded := xcaptest.NewRegion(t)
 
-			_, _, err := cached.SectionsFromIndexRun(ctx, request, run)
+			_, _, err := cached.SectionsFromIndexRun(user.InjectOrgID(regionCtx, tenantID), request, run)
 			require.ErrorIs(t, err, failure)
 			require.ErrorContains(t, err, "object store is down")
 			gated.hold(run[0].Path, nil).open()
-			got, _, err := cached.SectionsFromIndexRun(ctx, request, run)
+			got, _, err := cached.SectionsFromIndexRun(user.InjectOrgID(regionCtx, tenantID), request, run)
 
 			require.NoError(t, err)
 			require.NotEmpty(t, got)
+			require.Zero(t, recorded(StatMetastoreIndexObjectsResolvedFromCache))
+			require.Positive(t, opened(recorded), "the retry loads the value again, so it opens the index objects")
 			require.Equal(t, 2.0, testutil.ToFloat64(cached.sectionsResolverCache.lookups.WithLabelValues("matches", "miss")))
 			require.Zero(t, testutil.ToFloat64(cached.sectionsResolverCache.lookups.WithLabelValues("matches", "hit")))
 		})

@@ -326,10 +326,26 @@ message Dataobj {
 
   // Number of compacted index data objects the reads opened. The compactor wrote these objects. It
   // does not count the table-of-contents objects.
+  //
+  // It counts the index objects that the query read, and it counts each open. An index object that
+  // the query opens again counts again, so a higher cost shows in the figure. A lookup that the
+  // sections resolver cache answered reads nothing, so it counts in
+  // indexObjectsResolvedFromCacheCount instead. When the metastore gateway reads the index, the
+  // figure includes the reads of the gateway.
   int64 indexCompactedObjectsCount = 18 [(gogoproto.jsontag) = "indexCompactedObjectsCount,omitempty"];
 
-  // Number of uncompacted index data objects the reads opened. A builder wrote these objects.
+  // Number of uncompacted index data objects the reads opened. A builder wrote these objects. It
+  // counts like indexCompactedObjectsCount.
   int64 indexUncompactedObjectsCount = 19 [(gogoproto.jsontag) = "indexUncompactedObjectsCount,omitempty"];
+
+  // Number of index data objects that the sections resolver cache covered for a lookup of the query,
+  // so the lookup did not read them. A lookup counts the index objects of its run. A lookup that
+  // waits for the results of another lookup for the same index run (single flight) counts too.
+  //
+  // Only the metastore gateway uses the cache, so the figure is 0 without it. The cache keeps the
+  // result of a lookup, so a query that repeats an earlier one reports its index objects here, and
+  // not in the opened counts, while the cache holds the values.
+  int64 indexObjectsResolvedFromCacheCount = 22 [(gogoproto.jsontag) = "indexObjectsResolvedFromCacheCount,omitempty"];
 
   // Bytes the reads downloaded from logs data objects. It counts every byte transferred from the
   // object store, including metadata. It counts nothing for a request that the metadata cache
@@ -339,6 +355,10 @@ message Dataobj {
   // Bytes the reads downloaded from index data objects. It counts every byte transferred from the
   // object store, including metadata. It counts nothing for a request that the metadata cache
   // answers. It leaves out the table-of-contents objects.
+  //
+  // It counts the bytes of the reads that the query made. A lookup that the sections resolver cache
+  // answered downloads nothing. When the metastore gateway reads the index, the figure includes the
+  // reads of the gateway.
   int64 indexDownloadedBytes = 21 [(gogoproto.jsontag) = "indexDownloadedBytes,omitempty"];
 }
 

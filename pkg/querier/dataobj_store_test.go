@@ -9,28 +9,40 @@ import (
 	"maps"
 	"math"
 	"math/rand/v2"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"slices"
 	"sort"
+	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/go-kit/log"
 	"github.com/grafana/dskit/flagext"
+	"github.com/grafana/dskit/kv/consul"
 	"github.com/grafana/dskit/metrics"
+	"github.com/grafana/dskit/ring"
+	"github.com/grafana/dskit/services"
 	"github.com/grafana/dskit/user"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/common/model"
 	"github.com/prometheus/prometheus/model/labels"
 	"github.com/stretchr/testify/require"
 	"github.com/thanos-io/objstore"
+	"go.uber.org/atomic"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/health/grpc_health_v1"
 
 	"github.com/grafana/loki/v3/pkg/dataobj"
 	"github.com/grafana/loki/v3/pkg/dataobj/fixtures"
 	"github.com/grafana/loki/v3/pkg/dataobj/metadata"
 	"github.com/grafana/loki/v3/pkg/dataobj/metastore"
+	"github.com/grafana/loki/v3/pkg/dataobj/metastore/gateway"
+	"github.com/grafana/loki/v3/pkg/dataobj/metastore/gateway/gatewaypb"
 	"github.com/grafana/loki/v3/pkg/dataobj/objtest"
 	dataobjstreams "github.com/grafana/loki/v3/pkg/dataobj/sections/streams"
 	"github.com/grafana/loki/v3/pkg/iter"
@@ -44,6 +56,7 @@ import (
 	"github.com/grafana/loki/v3/pkg/storage/chunk"
 	"github.com/grafana/loki/v3/pkg/storage/chunk/cache"
 	"github.com/grafana/loki/v3/pkg/storage/stores/shipper/indexshipper/tsdb/index"
+	utiltest "github.com/grafana/loki/v3/pkg/util/test"
 
 	"github.com/grafana/loki/pkg/push"
 )
@@ -315,8 +328,10 @@ func TestDataObjStore_SelectSamples(t *testing.T) {
 		}, got)
 	})
 
-	t.Run("it counts the object-store requests and bytes of the query for the metastore and the streams reader, and no failed request, and reports its objects and downloaded bytes in the query stats", func(t *testing.T) {
+	t.Run("it counts the object-store requests and bytes of the query for the metastore and the streams reader, and no failed request, and reports its objects and downloaded bytes in the query stats, the same through a metastore gateway whose cache covers a repeat of the query", func(t *testing.T) {
 		randomStream := logproto.Stream{Labels: `{app="a", env="prod"}`, Entries: randomLineEntries(t, 4000, 300)}
+		const query = `sum by (app) (count_over_time({env="prod"} |= "zz" [1m]))`
+		cacheConfig := metastore.Config{SectionsResolverCache: metastore.SectionsResolverCacheConfig{Enabled: true, MaxMemoryBytes: 1 << 30, ResolveTimeout: time.Minute}}
 
 		for _, layout := range []struct {
 			name                                                                             string
@@ -340,7 +355,7 @@ func TestDataObjStore_SelectSamples(t *testing.T) {
 				store := newTestDataObjStore(t, []logproto.Stream{randomStream, otherStream}, append(layout.opts, withObjectPerStream(), withRegisterer(reg))...)
 				statsCtx, ctx := stats.NewContext(testCtx(t))
 
-				store.selectSamples(ctx, `sum by (app) (count_over_time({env="prod"} |= "zz" [1m]))`, at(0), at(10))
+				store.selectSamples(ctx, query, at(0), at(10))
 
 				families, err := metrics.NewMetricFamilyMapFromGatherer(reg)
 				require.NoError(t, err)
@@ -377,6 +392,26 @@ func TestDataObjStore_SelectSamples(t *testing.T) {
 					float64(got.LogsDownloadedBytes))
 				require.Less(t, float64(got.IndexDownloadedBytes), seriesValue("loki_querier_dataobj_fetched_compressed_bytes_total", "component", "metastore"),
 					"the metastore counter also holds the table of contents, which the query stats leave out")
+
+				localStats := got
+				localStats.SectionsResolutionMaxTime = 0
+				gatewayReg := prometheus.NewRegistry()
+				viaGateway, gatewayRuns := newTestDataObjStoreViaMetastoreGateway(t, store, cacheConfig, gatewayReg)
+
+				firstStats := dataObjStatsOf(t, viaGateway, query)
+				firstRuns := gatewayRuns.Load()
+
+				require.Positive(t, firstRuns, "the gateway resolved the runs, so the comparison does not compare the local read with itself")
+				require.Equal(t, localStats, firstStats, "the first run through the gateway reads the index objects, as the local read does")
+				require.Equal(t, dataObjCounters(t, reg), dataObjCounters(t, gatewayReg))
+
+				repeatedStats := dataObjStatsOf(t, viaGateway, query)
+
+				require.Equal(t, 2*firstRuns, gatewayRuns.Load(), "the store sent the query twice, and the cache answered the second time")
+				want := localStats
+				want.IndexObjectsResolvedFromCacheCount = localStats.IndexCompactedObjectsCount + localStats.IndexUncompactedObjectsCount
+				want.IndexCompactedObjectsCount, want.IndexUncompactedObjectsCount, want.IndexDownloadedBytes = 0, 0, 0
+				require.Equal(t, want, repeatedStats, "the repeated query reads no index object, and the cache covers the ones that the first run opened")
 			})
 		}
 	})
@@ -1732,4 +1767,129 @@ func (o *shardLayoutOverrides) SortSchemaLabels(string) []string { return nil }
 
 func (o *shardLayoutOverrides) DataObjShardLayout(string) dataobjstreams.ShardLayout {
 	return o.layout
+}
+
+// newTestDataObjStoreViaMetastoreGateway returns a store over the objects of local, whose metastore
+// resolves the sections of the index runs via a gateway. The gateway reads the same objects, with a
+// metastore of the config gatewayConfig. The store registers its metrics on reg. The counter that it
+// returns counts the index runs that the gateway resolved.
+func newTestDataObjStoreViaMetastoreGateway(t *testing.T, local *testDataObjStore, gatewayConfig metastore.Config, reg prometheus.Registerer) (*testDataObjStore, *atomic.Int64) {
+	t.Helper()
+
+	bucket, ok := local.bucket.(objstore.Bucket)
+	require.True(t, ok)
+
+	resolver := &countingResolver{ObjectMetastore: metastore.NewObjectMetastore(bucket, gatewayConfig, nil, nil)}
+	client := startMetastoreGatewayClient(t, resolver)
+	ms := metastore.NewObjectMetastore(bucket, metastore.Config{}, nil, nil, metastore.WithRemoteSectionsResolver(client))
+	chunkStore := &chunkStoreSpy{}
+	store, err := NewDataObjStore(chunkStore, bucket, ms, reg)
+	require.NoError(t, err)
+
+	return &testDataObjStore{t: t, store: store, chunkStore: chunkStore, metastore: ms, bucket: bucket}, &resolver.runs
+}
+
+// countingResolver is a metastore that counts the index runs that it resolves.
+type countingResolver struct {
+	*metastore.ObjectMetastore
+	runs atomic.Int64
+}
+
+func (r *countingResolver) SectionsFromIndexRun(ctx context.Context, req metastore.SectionsRequest, run metastore.IndexRun) ([]metastore.SectionStreams, int, error) {
+	r.runs.Inc()
+	return r.ObjectMetastore.SectionsFromIndexRun(ctx, req, run)
+}
+
+// startMetastoreGatewayClient starts a gateway that serves the runs that resolver lists, and returns
+// a running client of it. The gateway joins its own ring, in a private in-memory key-value store.
+// The gateway and the client stop with t.
+func startMetastoreGatewayClient(t *testing.T, resolver *countingResolver) *gateway.Client {
+	t.Helper()
+
+	logger := log.NewNopLogger()
+
+	address := utiltest.StartGRPCServer(t, func(s *grpc.Server) {
+		gatewaypb.RegisterDataObjMetastoreGatewayServer(s, gateway.NewServer(resolver, nil))
+		grpc_health_v1.RegisterHealthServer(s, servingHealthServer{})
+	})
+	host, portText, err := net.SplitHostPort(address)
+	require.NoError(t, err)
+	port, err := strconv.Atoi(portText)
+	require.NoError(t, err)
+
+	kvClient, kvCloser := consul.NewInMemoryClient(ring.GetCodec(), logger, nil)
+	t.Cleanup(func() { require.NoError(t, kvCloser.Close()) })
+
+	var gatewayCfg gateway.Config
+	flagext.DefaultValues(&gatewayCfg)
+	gatewayCfg.Ring.KVStore.Mock = kvClient
+	gatewayCfg.Ring.InstanceID = "gateway-0"
+	gatewayCfg.Ring.InstanceAddr = host
+	gatewayCfg.Ring.InstancePort = port
+
+	reg := prometheus.NewRegistry()
+
+	// The gateway is running when its instance is ACTIVE in the ring. The client reads the ring when
+	// it starts, so start the gateway first. Then the client finds the gateway on its first call.
+	gw, err := gateway.New(gatewayCfg, logger, reg)
+	require.NoError(t, err)
+	require.NoError(t, services.StartAndAwaitRunning(t.Context(), gw))
+	t.Cleanup(func() { require.NoError(t, services.StopAndAwaitTerminated(context.Background(), gw)) })
+
+	var metastoreCfg metastore.Config
+	flagext.DefaultValues(&metastoreCfg)
+	client, err := gateway.NewClient(gatewayCfg.Ring, metastoreCfg.RemoteSectionsResolver, logger, reg)
+	require.NoError(t, err)
+	require.NoError(t, services.StartAndAwaitRunning(t.Context(), client))
+	t.Cleanup(func() { require.NoError(t, services.StopAndAwaitTerminated(context.Background(), client)) })
+
+	return client
+}
+
+// servingHealthServer reports the gateway as healthy. The client pool checks the health of a gateway
+// from time to time and drops the connection to a gateway that fails the check.
+type servingHealthServer struct {
+	grpc_health_v1.UnimplementedHealthServer
+}
+
+func (servingHealthServer) Check(context.Context, *grpc_health_v1.HealthCheckRequest) (*grpc_health_v1.HealthCheckResponse, error) {
+	return &grpc_health_v1.HealthCheckResponse{Status: grpc_health_v1.HealthCheckResponse_SERVING}, nil
+}
+
+// dataObjStatsOf runs the metric query on the store and returns the data-object statistics of the
+// query, without the time to resolve the sections, which differs between two runs.
+func dataObjStatsOf(t *testing.T, store *testDataObjStore, query string) stats.Dataobj {
+	t.Helper()
+
+	statsCtx, ctx := stats.NewContext(testCtx(t))
+	store.selectSamples(ctx, query, at(0), at(10))
+
+	got := statsCtx.Result(0, 0, 0).Querier.Store.Dataobj
+	got.SectionsResolutionMaxTime = 0
+	return got
+}
+
+// dataObjCounters returns the value of each counter of the data-object read path in reg, by the name
+// of the series with its labels. It leaves out the counters that measure time.
+func dataObjCounters(t *testing.T, reg *prometheus.Registry) map[string]float64 {
+	t.Helper()
+
+	families, err := reg.Gather()
+	require.NoError(t, err)
+
+	counters := map[string]float64{}
+	for _, family := range families {
+		if !strings.HasPrefix(family.GetName(), "loki_querier_dataobj_") || strings.Contains(family.GetName(), "seconds") {
+			continue
+		}
+		for _, metric := range family.GetMetric() {
+			pairs := make([]string, 0, len(metric.GetLabel()))
+			for _, label := range metric.GetLabel() {
+				pairs = append(pairs, label.GetName()+"="+label.GetValue())
+			}
+			sort.Strings(pairs)
+			counters[family.GetName()+"{"+strings.Join(pairs, ",")+"}"] = metric.GetCounter().GetValue()
+		}
+	}
+	return counters
 }

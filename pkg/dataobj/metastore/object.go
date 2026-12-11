@@ -734,8 +734,43 @@ func (m *ObjectMetastore) resolveSectionsFromIndexRunsLocally(ctx context.Contex
 
 // resolveSectionsFromIndexRunsRemotely returns the sections of each of runs, which the remote
 // sections resolver resolves. The sequence is the one of [RemoteSectionsResolver].
+//
+// It observes the same two metrics as the local read, the listed streams and the resolved sections,
+// for each run that it yields. The remote resolver yields nothing for a run without sections, so the
+// sequence observes those runs when it ends without an error. When the resolution fails, the runs
+// that were not yielded yet observe nothing. The local read differs: it observes 0 listed streams
+// for a run that fails after its reader opened.
 func (m *ObjectMetastore) resolveSectionsFromIndexRunsRemotely(ctx context.Context, req SectionsRequest, runs []IndexRun) iter.Seq2[[]DataobjSectionDescriptorWithIndex, error] {
-	return m.remoteSectionsResolver.SectionsFromIndexRuns(ctx, req, runs)
+	return func(yield func([]DataobjSectionDescriptorWithIndex, error) bool) {
+		var yielded int
+		for sections, err := range m.remoteSectionsResolver.SectionsFromIndexRuns(ctx, req, runs) {
+			if err != nil {
+				yield(nil, err)
+				return
+			}
+
+			var listedStreams int
+			for _, section := range sections {
+				listedStreams += len(section.StreamIDs)
+			}
+			m.metrics.indexReadRowsPerObject.Observe(float64(listedStreams))
+			m.metrics.resolvedSectionsPerObject.Observe(float64(len(sections)))
+
+			yielded++
+			if !yield(sections, nil) {
+				return
+			}
+		}
+
+		// The resolver yields nothing for a run without sections, but the local read observes 0 for
+		// such a run. Observe the same here, so both reads add one value to the histograms for each run.
+		// The resolver yields each run at most once, so yielded does not exceed len(runs). The max keeps
+		// the count at zero, and not negative, if a resolver breaks that rule.
+		for range max(0, len(runs)-yielded) {
+			m.metrics.indexReadRowsPerObject.Observe(0)
+			m.metrics.resolvedSectionsPerObject.Observe(0)
+		}
+	}
 }
 
 // readIndexSections reads the sections that one index run lists. The sections are in the order of
@@ -901,8 +936,12 @@ func (m *ObjectMetastore) scanFromIndexRun(ctx context.Context, tenantID string,
 	g.Go(func() (err error) {
 		if m.sectionsResolverCache == nil {
 			matches, err = loadMatches(groupCtx)
-		} else {
-			matches, err = m.sectionsResolverCache.getOrLoadSelectorMatches(groupCtx, tenantID, runKey, selectors, loadMatches)
+			return err
+		}
+		var triggeredLoad bool
+		matches, triggeredLoad, err = m.sectionsResolverCache.getOrLoadSelectorMatches(groupCtx, tenantID, runKey, selectors, loadMatches)
+		if err == nil && !triggeredLoad {
+			recordIndexObjectsResolvedFromCache(groupCtx, run)
 		}
 		return err
 	})
@@ -913,8 +952,12 @@ func (m *ObjectMetastore) scanFromIndexRun(ctx context.Context, tenantID string,
 		g.Go(func() (err error) {
 			if m.sectionsResolverCache == nil {
 				admissions[i], err = loadAdmission(groupCtx)
-			} else {
-				admissions[i], err = m.sectionsResolverCache.getOrLoadPredicateAdmission(groupCtx, tenantID, runKey, predicate, loadAdmission)
+				return err
+			}
+			var triggeredLoad bool
+			admissions[i], triggeredLoad, err = m.sectionsResolverCache.getOrLoadPredicateAdmission(groupCtx, tenantID, runKey, predicate, loadAdmission)
+			if err == nil && !triggeredLoad {
+				recordIndexObjectsResolvedFromCache(groupCtx, run)
 			}
 			return err
 		})
@@ -923,6 +966,12 @@ func (m *ObjectMetastore) scanFromIndexRun(ctx context.Context, tenantID string,
 		return nil, nil, err
 	}
 	return matches, admissions, nil
+}
+
+// recordIndexObjectsResolvedFromCache records, in the xcap region of ctx, that a lookup of the
+// sections resolver cache covered the index objects of run without reading them.
+func recordIndexObjectsResolvedFromCache(ctx context.Context, run IndexRun) {
+	xcap.RegionFromContext(ctx).Record(StatMetastoreIndexObjectsResolvedFromCache.Observe(int64(len(run))))
 }
 
 // scanSelectorMatchesFromIndexRun reads what the stream selector matches in the index objects of

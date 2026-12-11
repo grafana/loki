@@ -385,6 +385,10 @@ type indexRunSections struct {
 // A call that fails drops the run in progress, even if its last message arrived, so the sequence
 // never yields a part of a run. It yields one error, and then ends. A call that ends without an
 // answer for every run fails.
+//
+// When Recv returns io.EOF or an error, the sequence records the statistics that the gateway
+// reports in the xcap region of ctx. It does so before it yields the last run or the error, also
+// when the call fails. A call that the client ends first records nothing.
 func (c *Client) sectionsFromIndexRunsOnGateway(ctx context.Context, addr string, req metastore.SectionsRequest, runs []metastore.IndexRun) iter.Seq2[indexRunSections, error] {
 	return func(yield func(indexRunSections, error) bool) {
 		// A request that the client cannot build is not the fault of the gateway.
@@ -447,6 +451,14 @@ func (c *Client) sectionsFromIndexRunsOnGateway(ctx context.Context, addr string
 
 		for {
 			response, err := responses.Recv()
+			if err != nil {
+				// The trailer is valid only after Recv returned an error, io.EOF included, so this is
+				// the only place that records the statistics. A call that ends before, because the
+				// caller stops reading or the client rejects a message, reports no statistics.
+				if statsErr := recordSectionsFromIndexRunsStats(ctx, responses.Trailer()); statsErr != nil {
+					level.Warn(util_log.WithContext(ctx, c.logger)).Log("msg", "ignored the statistics of a metastore gateway call", "addr", addr, "err", statsErr)
+				}
+			}
 			if errors.Is(err, io.EOF) {
 				if !yieldCurrentRun() {
 					return

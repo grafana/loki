@@ -15,6 +15,9 @@ import (
 // [pkg/dataobj/bucketstat] defines. A read that does not go through that bucket reports none. This
 // package records the reads that it runs, and the loads of [Cache]. [pkg/dataobj] and the metastore
 // record the other on demand reads.
+//
+// A query that the metastore gateway serves also counts the metadata reads that the gateway made for
+// it. An index lookup that the sections resolver cache answered reads no metadata.
 
 var (
 	// StatMetadataPrefetchRequestsToCache counts the lookups that the metadata prefetcher sent to its
