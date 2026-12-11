@@ -292,3 +292,14 @@ func TestMergeChunkRefs_Randomized(t *testing.T) {
 		require.Equal(t, want, got, "iteration %d", iter)
 	}
 }
+
+// TestMergeChunkRefs_AppendsToRes checks that existing content in res is kept
+// and that the first merged ref is not compared against it.
+func TestMergeChunkRefs_AppendsToRes(t *testing.T) {
+	ref := func(fp uint64) logproto.ChunkRefWithSizingInfo {
+		return logproto.ChunkRefWithSizingInfo{ChunkRef: logproto.ChunkRef{UserID: "fake", Fingerprint: fp, From: 0, Through: 1, Checksum: 1}}
+	}
+	res := []logproto.ChunkRefWithSizingInfo{ref(1)}
+	got := mergeChunkRefs(res, [][]logproto.ChunkRefWithSizingInfo{{ref(1), ref(2)}, {ref(2)}})
+	require.Equal(t, []logproto.ChunkRefWithSizingInfo{ref(1), ref(1), ref(2)}, got)
+}

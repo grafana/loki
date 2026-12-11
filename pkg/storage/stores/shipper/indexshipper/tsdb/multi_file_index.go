@@ -172,79 +172,91 @@ func compareChunkRefs(a, b *logproto.ChunkRefWithSizingInfo) int {
 	return cmp.Compare(a.Checksum, b.Checksum)
 }
 
-// chunkRefKey is the current ref of a group being merged. group is the
-// position of the group, so that equal refs from earlier groups win. It holds
-// a pointer so that the loser tree copies 16 bytes per comparison, not a ref.
-type chunkRefKey struct {
-	ref   *logproto.ChunkRefWithSizingInfo
-	group int
+// groupHead is the next unmerged ref of one input group. groupIdx is the
+// group's index in the merge input and breaks ties between equal refs, so the
+// copy from the earliest group wins. ref is a pointer so that the loser tree
+// moves 16 bytes per comparison instead of a whole ChunkRefWithSizingInfo.
+type groupHead struct {
+	ref      *logproto.ChunkRefWithSizingInfo
+	groupIdx int
 }
 
-// chunkRefSeq iterates a sorted group for the loser tree.
-type chunkRefSeq struct {
-	rest []logproto.ChunkRefWithSizingInfo
-	key  chunkRefKey
-}
-
-func (s *chunkRefSeq) Next() bool {
-	if len(s.rest) == 0 {
-		return false
-	}
-	s.key.ref, s.rest = &s.rest[0], s.rest[1:]
-	return true
-}
-
-func chunkRefKeyLess(a, b chunkRefKey) bool {
+func groupHeadLess(a, b groupHead) bool {
 	if c := compareChunkRefs(a.ref, b.ref); c != 0 {
 		return c < 0
 	}
-	return a.group < b.group
+	return a.groupIdx < b.groupIdx
 }
 
-// maxChunkRef sorts after every real ref and marks an exhausted group.
-var maxChunkRef = logproto.ChunkRefWithSizingInfo{ChunkRef: logproto.ChunkRef{
-	Fingerprint: math.MaxUint64, From: math.MaxInt64, Through: math.MaxInt64, Checksum: math.MaxUint32,
-}}
+// groupCursor walks one sorted group and exposes its next ref as head. It
+// implements loser.Sequence.
+type groupCursor struct {
+	remaining []logproto.ChunkRefWithSizingInfo
+	head      groupHead
+}
 
-// mergeChunkRefs merges the per-index results in groups into res, ordered by
-// (fingerprint, from, through, checksum) with duplicates removed. When the same
-// ref appears more than once, the first occurrence in groups order is kept.
+func (c *groupCursor) Next() bool {
+	if len(c.remaining) == 0 {
+		return false
+	}
+	c.head.ref, c.remaining = &c.remaining[0], c.remaining[1:]
+	return true
+}
+
+// exhaustedHead sorts after the head of every group that still has refs. The
+// loser tree uses it as the value of a group that has no refs left.
+var exhaustedHead = groupHead{
+	ref: &logproto.ChunkRefWithSizingInfo{ChunkRef: logproto.ChunkRef{
+		Fingerprint: math.MaxUint64, From: math.MaxInt64, Through: math.MaxInt64, Checksum: math.MaxUint32,
+	}},
+	groupIdx: math.MaxInt,
+}
+
+// mergeChunkRefs appends the refs in groups to res, ordered by (fingerprint,
+// from, through, checksum) with duplicates removed. When the same ref appears
+// more than once, the copy from the earliest group is kept, as are its sizing
+// fields.
 //
 // Indexes return refs ordered by fingerprint, so groups are normally sorted
 // already and are merged directly. It takes ownership of groups: any unsorted
 // group is sorted in place, and all groups are returned to ChunkRefsPool.
 func mergeChunkRefs(res []logproto.ChunkRefWithSizingInfo, groups [][]logproto.ChunkRefWithSizingInfo) []logproto.ChunkRefWithSizingInfo {
-	byRef := func(a, b logproto.ChunkRefWithSizingInfo) int { return compareChunkRefs(&a, &b) }
+	compareValues := func(a, b logproto.ChunkRefWithSizingInfo) int { return compareChunkRefs(&a, &b) }
 
-	seqs := make([]chunkRefSeq, 0, len(groups))
-	total := 0
-	for i, g := range groups {
-		if !slices.IsSortedFunc(g, byRef) {
-			slices.SortStableFunc(g, byRef)
+	cursors := make([]groupCursor, 0, len(groups))
+	totalRefs := 0
+	for groupIdx, group := range groups {
+		if !slices.IsSortedFunc(group, compareValues) {
+			// Stable, so that equal refs inside one group keep their order.
+			slices.SortStableFunc(group, compareValues)
 		}
-		if len(g) > 0 {
-			total += len(g)
-			seqs = append(seqs, chunkRefSeq{rest: g, key: chunkRefKey{group: i}})
+		if len(group) > 0 {
+			totalRefs += len(group)
+			cursors = append(cursors, groupCursor{remaining: group, head: groupHead{groupIdx: groupIdx}})
 		}
 	}
-	ptrs := make([]*chunkRefSeq, len(seqs))
-	for i := range seqs {
-		ptrs[i] = &seqs[i]
+	// The loser tree needs a slice of sequences. Pointers keep the cursors
+	// addressable so Next advances them in place.
+	cursorPtrs := make([]*groupCursor, len(cursors))
+	for i := range cursors {
+		cursorPtrs[i] = &cursors[i]
 	}
-	res = slices.Grow(res, total)
 
-	tree := loser.New(ptrs, chunkRefKey{ref: &maxChunkRef, group: math.MaxInt},
-		func(s *chunkRefSeq) chunkRefKey { return s.key }, chunkRefKeyLess, func(*chunkRefSeq) {})
+	start := len(res)
+	res = slices.Grow(res, totalRefs)
+	tree := loser.New(cursorPtrs, exhaustedHead,
+		func(c *groupCursor) groupHead { return c.head }, groupHeadLess, func(*groupCursor) {})
 	for tree.Next() {
-		ref := tree.Winner().key.ref
-		// Equal refs come out of the tree consecutively, earliest group first.
-		if n := len(res); n == 0 || compareChunkRefs(&res[n-1], ref) != 0 {
+		ref := tree.Winner().head.ref
+		// Equal refs come out of the tree consecutively, earliest group first,
+		// so comparing with the last appended ref is enough to drop duplicates.
+		if len(res) == start || compareChunkRefs(&res[len(res)-1], ref) != 0 {
 			res = append(res, *ref)
 		}
 	}
 
-	for _, g := range groups {
-		ChunkRefsPool.Put(g)
+	for _, group := range groups {
+		ChunkRefsPool.Put(group)
 	}
 	return res
 }
