@@ -162,8 +162,8 @@ func newFiveSourceScenario(ctx context.Context, t *testing.T, tenant string, lay
 	base := window.Add(time.Hour)
 	outputConfig := logsobj.BuilderBaseConfig{
 		TargetPageSize: 2048, TargetSectionSize: 8 * 1024,
-		TargetObjectSize: 16 * 1024, BufferSize: 2048,
-		SectionStripeMergeLimit: 2, EstimatedCompressionRatio: 1,
+		TargetObjectSize:          16 * 1024,
+		EstimatedCompressionRatio: 1,
 	}
 	input := scenarioInput{window: window, logsobjConfig: &outputConfig}
 	payload := strings.Repeat("A", 1024)

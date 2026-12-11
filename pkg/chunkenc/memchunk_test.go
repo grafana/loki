@@ -1411,6 +1411,56 @@ func TestCheckpointEncoding(t *testing.T) {
 	}
 }
 
+func TestNewByteChunkRejectsUnknownEncoding(t *testing.T) {
+	tests := []struct {
+		name    string
+		badByte byte
+	}{
+		{
+			name:    "retired codec",
+			badByte: byte(compression.Dumb),
+		},
+		{
+			name:    "first new unused",
+			badByte: byte(compression.Zstd) + 1,
+		},
+		{
+			name:    "garbage byte",
+			badByte: 0xFF,
+		},
+	}
+	for _, f := range allPossibleFormats {
+		for _, tt := range tests {
+			t.Run(fmt.Sprintf("%s - %v - v%d/0x%02x", tt.name, f.headBlockFmt, f.chunkFormat, tt.badByte), func(t *testing.T) {
+				c := newMemChunkWithFormat(f.chunkFormat, compression.Snappy, f.headBlockFmt, testBlockSize, testTargetSize)
+
+				dup, err := c.Append(&logproto.Entry{Timestamp: time.Unix(1, 0), Line: "testing the test"})
+				require.False(t, dup)
+				require.NoError(t, err)
+				require.NoError(t, c.cut())
+
+				t.Run("store", func(t *testing.T) {
+					b, err := c.Bytes()
+					require.NoError(t, err)
+					b[5] = tt.badByte
+
+					_, err = NewByteChunk(b, testBlockSize, testTargetSize)
+					require.EqualError(t, err, fmt.Sprintf("invalid encoding %d", tt.badByte))
+				})
+
+				t.Run("checkpoint", func(t *testing.T) {
+					var chunk, head bytes.Buffer
+					require.NoError(t, c.SerializeForCheckpointTo(&chunk, &head))
+					chunk.Bytes()[5] = tt.badByte
+
+					_, err := MemchunkFromCheckpoint(chunk.Bytes(), head.Bytes(), f.headBlockFmt, testBlockSize, testTargetSize)
+					require.EqualError(t, err, fmt.Sprintf("invalid encoding %d", tt.badByte))
+				})
+			})
+		}
+	}
+}
+
 // Checkpoint writing and loading must keep the live chunk size unchanged
 func TestCheckpointDoesNotChangeReportedSize(t *testing.T) {
 	c := NewMemChunk(ChunkFormatV4, compression.Snappy, UnorderedWithStructuredMetadataHeadBlockFmt, testBlockSize, testTargetSize)

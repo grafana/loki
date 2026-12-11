@@ -228,11 +228,9 @@ func TestObjectMetastore_Sections_StreamMatchers(t *testing.T) {
 	ctx := user.InjectOrgID(context.Background(), tenantID)
 
 	builder, err := indexobj.NewBuilder(tenantID, logsobj.BuilderBaseConfig{
-		TargetPageSize:          1024 * 1024,
-		TargetObjectSize:        10 * 1024 * 1024,
-		TargetSectionSize:       128,
-		BufferSize:              1024 * 1024,
-		SectionStripeMergeLimit: 2,
+		TargetPageSize:    1024 * 1024,
+		TargetObjectSize:  10 * 1024 * 1024,
+		TargetSectionSize: 128,
 	}, nil, indexobj.NewBuilderMetrics(nil), nil, dataobj.Uncompacted)
 
 	require.NoError(t, err)
@@ -352,11 +350,9 @@ func TestObjectMetastore_Sections_PredicateMatchers(t *testing.T) {
 	ctx := user.InjectOrgID(context.Background(), tenantID)
 
 	builder, err := indexobj.NewBuilder(tenantID, logsobj.BuilderBaseConfig{
-		TargetPageSize:          1024 * 1024,
-		TargetObjectSize:        10 * 1024 * 1024,
-		TargetSectionSize:       128,
-		BufferSize:              1024 * 1024,
-		SectionStripeMergeLimit: 2,
+		TargetPageSize:    1024 * 1024,
+		TargetObjectSize:  10 * 1024 * 1024,
+		TargetSectionSize: 128,
 	}, nil, indexobj.NewBuilderMetrics(nil), nil, dataobj.Uncompacted)
 
 	require.NoError(t, err)
@@ -624,11 +620,9 @@ func addIndexObject(t *testing.T, bucket objstore.Bucket, lines []indexedLine) s
 	t.Helper()
 
 	builder, err := indexobj.NewBuilder(tenantID, logsobj.BuilderBaseConfig{
-		TargetPageSize:          1024 * 1024,
-		TargetObjectSize:        10 * 1024 * 1024,
-		TargetSectionSize:       128,
-		BufferSize:              1024 * 1024,
-		SectionStripeMergeLimit: 2,
+		TargetPageSize:    1024 * 1024,
+		TargetObjectSize:  10 * 1024 * 1024,
+		TargetSectionSize: 128,
 	}, nil, indexobj.NewBuilderMetrics(nil), nil, dataobj.Uncompacted)
 
 	require.NoError(t, err)
@@ -1538,11 +1532,9 @@ func TestObjectMetastore_Sections_PredicatesOnStreamLabels(t *testing.T) {
 	ctx := user.InjectOrgID(context.Background(), tenantID)
 
 	builder, err := indexobj.NewBuilder(tenantID, logsobj.BuilderBaseConfig{
-		TargetPageSize:          1024 * 1024,
-		TargetObjectSize:        10 * 1024 * 1024,
-		TargetSectionSize:       128,
-		BufferSize:              1024 * 1024,
-		SectionStripeMergeLimit: 2,
+		TargetPageSize:    1024 * 1024,
+		TargetObjectSize:  10 * 1024 * 1024,
+		TargetSectionSize: 128,
 	}, nil, indexobj.NewBuilderMetrics(nil), nil, dataobj.Uncompacted)
 
 	require.NoError(t, err)
@@ -1726,11 +1718,9 @@ func (b *testDataBuilder) builderFor(tenant string) *logsobj.Builder {
 		return builder
 	}
 	builder, err := logsobj.NewBuilder(tenant, logsobj.BuilderBaseConfig{
-		TargetPageSize:          1024 * 1024,      // 1MB
-		TargetObjectSize:        10 * 1024 * 1024, // 10MB
-		TargetSectionSize:       1024 * 1024,      // 1MB
-		BufferSize:              1024 * 1024,      // 1MB
-		SectionStripeMergeLimit: 2,
+		TargetPageSize:    1024 * 1024,      // 1MB
+		TargetObjectSize:  10 * 1024 * 1024, // 10MB
+		TargetSectionSize: 1024 * 1024,      // 1MB
 	}, nil, logsobj.NewBuilderMetrics(), log.NewNopLogger(), logsobj.NoTenantOverrides{})
 	require.NoError(b.t, err)
 	b.builders[tenant] = builder
@@ -2030,7 +2020,7 @@ func TestObjectMetastore_readIndexSections(t *testing.T) {
 		require.Zero(t, resolved.GetSampleSum())
 	})
 
-	t.Run("returns an error that names the index run and observes no metric when the reader fails to open", func(t *testing.T) {
+	t.Run("returns an error that names the index run and observes no metric when the context has no tenant ID", func(t *testing.T) {
 		bucket := objstore.NewInMemBucket()
 		indexPath := createIndexObject(ctx, t, bucket, []postings.LabelObservation{
 			{ObjectPath: "object-a", SectionIndex: 0, ColumnName: "app", LabelValue: "foo", StreamID: 1, Time: postings.At(now)},
@@ -2110,11 +2100,9 @@ func TestObjectMetastore_readIndexSections(t *testing.T) {
 
 	t.Run("prunes sections on the blooms of structured metadata columns only", func(t *testing.T) {
 		builder, err := indexobj.NewBuilder(tenantID, logsobj.BuilderBaseConfig{
-			TargetPageSize:          1024 * 1024,
-			TargetObjectSize:        10 * 1024 * 1024,
-			TargetSectionSize:       128,
-			BufferSize:              1024 * 1024,
-			SectionStripeMergeLimit: 2,
+			TargetPageSize:    1024 * 1024,
+			TargetObjectSize:  10 * 1024 * 1024,
+			TargetSectionSize: 128,
 		}, nil, indexobj.NewBuilderMetrics(nil), nil, dataobj.Uncompacted)
 
 		require.NoError(t, err)
@@ -2196,11 +2184,9 @@ func TestObjectMetastore_readIndexSections(t *testing.T) {
 		buildIndexOfTwoSections := func(t *testing.T, denyList []string) (*ObjectMetastore, string) {
 			t.Helper()
 			builder, err := indexobj.NewBuilder(tenantID, logsobj.BuilderBaseConfig{
-				TargetPageSize:          1024 * 1024,
-				TargetObjectSize:        10 * 1024 * 1024,
-				TargetSectionSize:       1024 * 1024,
-				BufferSize:              1024 * 1024,
-				SectionStripeMergeLimit: 2,
+				TargetPageSize:    1024 * 1024,
+				TargetObjectSize:  10 * 1024 * 1024,
+				TargetSectionSize: 1024 * 1024,
 			}, nil, indexobj.NewBuilderMetrics(nil),
 				denyList, dataobj.Uncompacted)
 			require.NoError(t, err)
@@ -3435,11 +3421,9 @@ func addObservedIndexObject(t *testing.T, bucket objstore.Bucket, observe func(*
 	t.Helper()
 
 	builder, err := indexobj.NewBuilder(tenantID, logsobj.BuilderBaseConfig{
-		TargetPageSize:          1024 * 1024,
-		TargetObjectSize:        10 * 1024 * 1024,
-		TargetSectionSize:       128,
-		BufferSize:              1024 * 1024,
-		SectionStripeMergeLimit: 2,
+		TargetPageSize:    1024 * 1024,
+		TargetObjectSize:  10 * 1024 * 1024,
+		TargetSectionSize: 128,
 	}, nil, indexobj.NewBuilderMetrics(nil), nil, dataobj.Uncompacted)
 	require.NoError(t, err)
 	observe(builder)
@@ -3547,8 +3531,9 @@ func labelsInShardBuckets(t testing.TB, from, to uint32) labels.Labels {
 
 // cancelAfterReadBucket cancels a context after it serves a range read.
 //
-// The first read prefetches a small index object whole. The reader then opens without another
-// read of the bucket. The cancel fails the later scan of the postings pages.
+// The first read prefetches a small index object whole. The postings sections and the stream
+// selector then open without another read of the bucket. The cancel fails the later scan of the
+// postings pages.
 type cancelAfterReadBucket struct {
 	objstore.Bucket
 	cancel context.CancelFunc

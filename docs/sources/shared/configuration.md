@@ -1017,19 +1017,9 @@ dataobj:
       # CLI flag: -dataobj.builder.logsobj-builder.target-section-size
       [target_section_size: <int> | default = 512MiB]
 
-      # The size of logs to buffer in memory before adding into columnar
-      # builders, used to reduce CPU load of sorting.
-      # CLI flag: -dataobj.builder.logsobj-builder.buffer-size
-      [buffer_size: <int> | default = 128MiB]
-
-      # The maximum number of dataobj section stripes to merge into a section at
-      # once. Must be greater than 1.
-      # CLI flag: -dataobj.builder.logsobj-builder.section-stripe-merge-limit
-      [section_stripe_merge_limit: <int> | default = 2]
-
       # Expected compression ratio for log data, used to estimate compressed
-      # output size from uncompressed buffered records. Only takes effect with
-      # ordered append. Set to either 0 or 1 to disable.
+      # output size from uncompressed buffered records. Set to either 0 or 1 to
+      # disable.
       # CLI flag: -dataobj.builder.logsobj-builder.estimated-compression-ratio
       [estimated_compression_ratio: <int> | default = 8]
 
@@ -1056,19 +1046,9 @@ dataobj:
       # CLI flag: -dataobj.builder.indexobj-builder.target-section-size
       [target_section_size: <int> | default = 512MiB]
 
-      # The size of logs to buffer in memory before adding into columnar
-      # builders, used to reduce CPU load of sorting.
-      # CLI flag: -dataobj.builder.indexobj-builder.buffer-size
-      [buffer_size: <int> | default = 128MiB]
-
-      # The maximum number of dataobj section stripes to merge into a section at
-      # once. Must be greater than 1.
-      # CLI flag: -dataobj.builder.indexobj-builder.section-stripe-merge-limit
-      [section_stripe_merge_limit: <int> | default = 2]
-
       # Expected compression ratio for log data, used to estimate compressed
-      # output size from uncompressed buffered records. Only takes effect with
-      # ordered append. Set to either 0 or 1 to disable.
+      # output size from uncompressed buffered records. Set to either 0 or 1 to
+      # disable.
       # CLI flag: -dataobj.builder.indexobj-builder.estimated-compression-ratio
       [estimated_compression_ratio: <int> | default = 1]
 
@@ -1549,19 +1529,9 @@ dataobj:
       # CLI flag: -dataobj.compaction.indexobj-builder.target-section-size
       [target_section_size: <int> | default = 512MiB]
 
-      # The size of logs to buffer in memory before adding into columnar
-      # builders, used to reduce CPU load of sorting.
-      # CLI flag: -dataobj.compaction.indexobj-builder.buffer-size
-      [buffer_size: <int> | default = 128MiB]
-
-      # The maximum number of dataobj section stripes to merge into a section at
-      # once. Must be greater than 1.
-      # CLI flag: -dataobj.compaction.indexobj-builder.section-stripe-merge-limit
-      [section_stripe_merge_limit: <int> | default = 2]
-
       # Expected compression ratio for log data, used to estimate compressed
-      # output size from uncompressed buffered records. Only takes effect with
-      # ordered append. Set to either 0 or 1 to disable.
+      # output size from uncompressed buffered records. Set to either 0 or 1 to
+      # disable.
       # CLI flag: -dataobj.compaction.indexobj-builder.estimated-compression-ratio
       [estimated_compression_ratio: <int> | default = 8]
 
@@ -1588,19 +1558,9 @@ dataobj:
       # CLI flag: -dataobj.compaction.logsobj-builder.target-section-size
       [target_section_size: <int> | default = 512MiB]
 
-      # The size of logs to buffer in memory before adding into columnar
-      # builders, used to reduce CPU load of sorting.
-      # CLI flag: -dataobj.compaction.logsobj-builder.buffer-size
-      [buffer_size: <int> | default = 128MiB]
-
-      # The maximum number of dataobj section stripes to merge into a section at
-      # once. Must be greater than 1.
-      # CLI flag: -dataobj.compaction.logsobj-builder.section-stripe-merge-limit
-      [section_stripe_merge_limit: <int> | default = 2]
-
       # Expected compression ratio for log data, used to estimate compressed
-      # output size from uncompressed buffered records. Only takes effect with
-      # ordered append. Set to either 0 or 1 to disable.
+      # output size from uncompressed buffered records. Set to either 0 or 1 to
+      # disable.
       # CLI flag: -dataobj.compaction.logsobj-builder.estimated-compression-ratio
       [estimated_compression_ratio: <int> | default = 8]
 
@@ -2699,11 +2659,13 @@ storage:
     # CLI flag: -common.storage.hedge-requests-at
     [at: <duration> | default = 0s]
 
-    # The maximum of hedge requests allowed.
+    # The maximum number of requests for one call, including the original
+    # request.
     # CLI flag: -common.storage.hedge-requests-up-to
     [up_to: <int> | default = 2]
 
-    # The maximum of hedge requests allowed per seconds.
+    # The maximum number of hedged requests per second. A hedged request above
+    # the limit is not sent.
     # CLI flag: -common.storage.hedge-max-per-second
     [max_per_second: <int> | default = 5]
 
@@ -4508,7 +4470,8 @@ discover_generic_fields:
 [max_query_series: <int> | default = 500]
 
 # Experimental: Limit the maximum number of intermediate series that a query may
-# hold while it evaluates a metric query. 0 to disable. Not enforced yet.
+# hold while it evaluates a metric query. 0 to disable. Otherwise a query is
+# never limited below -querier.max-query-series.
 # CLI flag: -querier.max-query-intermediate-series
 [max_query_intermediate_series: <int> | default = 0]
 
@@ -5906,6 +5869,12 @@ engine:
   # CLI flag: -querier.engine.enable-histograms
   [enable_histograms: <boolean> | default = false]
 
+  # Experimental: Comma-separated counts of intermediate series. A query logs a
+  # line the first time the series its range iterators hold reach each count.
+  # Set empty to turn off.
+  # CLI flag: -querier.engine.intermediate-series-breadcrumbs
+  [intermediate_series_breadcrumbs: <string> | default = "10000,50000,100000,500000"]
+
 # The maximum number of queries that can be simultaneously processed by the
 # querier.
 # CLI flag: -querier.max-concurrent
@@ -7091,17 +7060,23 @@ The `storage_config` block configures one of many possible stores for both the i
 # Storage (Swift) object storage backend.
 [swift: <swift_storage_config>]
 
+# Hedges object-storage reads. A read with no response after the delay gets
+# another request, and the first response wins. It applies to chunk reads, and
+# to the data-object reads of the querier and the dataobj-metastore-gateway.
+# Only the S3, GCS, Azure and Swift backends support it. Chunk reads also
+# support IBM COS.
 hedging:
   # If set to a non-zero value a second request will be issued at the provided
   # duration. Default is 0 (disabled)
   # CLI flag: -store.hedge-requests-at
   [at: <duration> | default = 0s]
 
-  # The maximum of hedge requests allowed.
+  # The maximum number of requests for one call, including the original request.
   # CLI flag: -store.hedge-requests-up-to
   [up_to: <int> | default = 2]
 
-  # The maximum of hedge requests allowed per seconds.
+  # The maximum number of hedged requests per second. A hedged request above the
+  # limit is not sent.
   # CLI flag: -store.hedge-max-per-second
   [max_per_second: <int> | default = 5]
 
@@ -7303,6 +7278,11 @@ tsdb_shipper:
     # and all candidate instances for other requests. 0 disables retries.
     # CLI flag: -tsdb.shipper.index-gateway-client.max-retries
     [max_retries: <int> | default = -1]
+
+  # Experimental. Maximum workers per chunk-ref scan in stream mode. Set to 1
+  # for serial scans.
+  # CLI flag: -tsdb.shipper.streaming-index-series-read-workers
+  [streaming_index_series_read_workers: <int> | default = 1]
 
   # Experimental. Caches expanded postings for downloaded per-tenant TSDB index
   # files.

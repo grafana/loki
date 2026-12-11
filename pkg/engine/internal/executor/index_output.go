@@ -204,7 +204,7 @@ func (o *indexOutput) flushAndUpload(ctx context.Context) (artifact v2.ResultArt
 	}
 	defer util.CloseAndHandleError(closer, &err)
 
-	path, err := compactedIndexPath(ctx, o.tenant, obj)
+	path, err := obj.Key(ctx, dataobj.IndexDirectory, dataobj.ObjectKeyPrefixSize)
 	if err != nil {
 		return v2.ResultArtifact{}, outputSizes{}, fmt.Errorf("generating index path: %w", err)
 	}

@@ -6,7 +6,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/go-kit/log"
 	"github.com/prometheus/prometheus/model/labels"
 	"github.com/stretchr/testify/require"
 	"github.com/thanos-io/objstore"
@@ -15,7 +14,6 @@ import (
 	"github.com/grafana/loki/v3/pkg/dataobj/logsobj"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/logs"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/streams"
-	"github.com/grafana/loki/v3/pkg/dataobj/uploader"
 	"github.com/grafana/loki/v3/pkg/logql/syntax"
 	"github.com/grafana/loki/v3/pkg/scratch"
 )
@@ -24,9 +22,6 @@ var defaultLogSectionConfig = logSectionConfig{
 	builderOpts: &logs.BuilderOptions{
 		PageSizeHint:              1024 * 1024,
 		PageMaxRowCount:           10000,
-		BufferSize:                16 * 1024 * 1024,
-		StripeMergeLimit:          2,
-		AppendStrategy:            logs.AppendOrdered,
 		EstimatedCompressionRatio: 10,
 		SortOrder:                 logs.SortStreamASC,
 		DropDuplicates:            false, // never modify the requested input
@@ -375,14 +370,27 @@ func (c copiedSection) Flush(w dataobj.SectionWriter) (int64, error) {
 func (c copiedSection) Reset() {}
 
 // StoredDataObject builds a data object from the given sections, writes it to bucket, and returns
-// the path it was written to.
+// the path it was written to. The path is objects/<prefix>/<rest>, where <prefix><rest> is the
+// SHA-224 of the object.
+//
+// The sections can belong to several tenants. A tenant directory holds the objects of one tenant, so
+// an object of several tenants goes to the layout of older versions, which has no tenant directory.
 func StoredDataObject(t *testing.T, bucket objstore.Bucket, sections ...dataobj.SectionBuilder) string {
 	t.Helper()
 
 	obj, closer := DataObject(t, sections...)
 	t.Cleanup(func() { require.NoError(t, closer.Close()) })
 
-	path, err := uploader.New(uploader.Config{SHAPrefixSize: 2}, bucket, log.NewNopLogger()).Upload(t.Context(), obj)
+	reader, err := obj.Reader(t.Context())
 	require.NoError(t, err)
+	digest, err := dataobj.ContentDigest(reader)
+	require.NoError(t, err)
+	require.NoError(t, reader.Close())
+
+	path := dataobj.ObjectsDirectory.Prefix() + digest[:dataobj.ObjectKeyPrefixSize] + "/" + digest[dataobj.ObjectKeyPrefixSize:]
+	reader, err = obj.Reader(t.Context())
+	require.NoError(t, err)
+	defer reader.Close()
+	require.NoError(t, bucket.Upload(t.Context(), path, reader))
 	return path
 }

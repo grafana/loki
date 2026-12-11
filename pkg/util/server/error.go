@@ -59,6 +59,8 @@ func ClassifyFailure(err error) (category, reason string) {
 	// Also matched by message in reasonForBadRequest, which must return the same category and reason.
 	case errors.Is(err, logqlerr.ErrHistogramBucketLimit):
 		return FailureLimit, "histogram_bucket_limit"
+	case errors.Is(err, logqlerr.ErrLimit) && strings.Contains(err.Error(), logqlerr.IntermediateSeriesLimitErrorPrefix):
+		return FailureLimit, "intermediate_series_limit"
 	case errors.Is(err, logqlerr.ErrLimit):
 		return FailureLimit, "series_limit"
 	case errors.Is(err, logqlerr.ErrBlocked):

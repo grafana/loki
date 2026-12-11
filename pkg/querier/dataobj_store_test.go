@@ -329,8 +329,8 @@ func TestDataObjStore_SelectSamples(t *testing.T) {
 				wantIndexUncompacted: 1,
 			},
 			{
-				name:               "counts two compacted logs objects and one compacted index object when the compactor wrote them",
-				opts:               []testStoreOption{withCompactedLayout()},
+				name:               "counts two compacted logs objects and one compacted index object when the compactor marked them",
+				opts:               []testStoreOption{withCompacted()},
 				wantLogsCompacted:  2,
 				wantIndexCompacted: 1,
 			},
@@ -1055,7 +1055,10 @@ func TestDataObjStore_AccessControl(t *testing.T) {
 		require.Equal(t, []string{`{app="a"}`, `{app="b"}`, `{app="c"}`, `{app="d"}`}, readStreams(ctx))
 	})
 
-	t.Run("counts only the lines that a rewritten aggregated-metrics query permits", func(t *testing.T) {
+	// The planner does not support aggregated-metrics streams yet. They carry the labels of the streams
+	// they summarise in their lines, which a policy cannot check against the stream, so the filterer
+	// drops them whenever the request carries a policy.
+	t.Run("reads no aggregated-metrics stream when the request carries a policy", func(t *testing.T) {
 		aggregated := logproto.Stream{
 			Labels: `{__aggregated_metric__="varlog_service"}`,
 			Entries: []push.Entry{
@@ -1067,19 +1070,21 @@ func TestDataObjStore_AccessControl(t *testing.T) {
 		}
 		aggregatedStore := newTestDataObjStore(t, []logproto.Stream{aggregated}, withStreamFilterer(&labelaccess.RequestChunkFilterer{}))
 
+		const aggregatedQuery = `sum by (service_name) (count_over_time({__aggregated_metric__="varlog_service"}[1m]))`
 		policies := policySet(t, objtest.Tenant, `{env!="dev", classification!="secret"}`, `{classification!="secret"}`)
 		request := httptest.NewRequest(http.MethodGet, "/loki/api/v1/query_range?"+url.Values{
-			"query": {`sum by (service_name) (count_over_time({__aggregated_metric__="varlog_service"}[1m]))`},
+			"query": {aggregatedQuery},
 		}.Encode(), nil)
 		request.Header.Set("X-Scope-OrgID", objtest.Tenant)
 		require.NoError(t, labelaccess.ModifyAggregatedMetricsQuery(request, policies))
 
 		ctx := labelaccess.InjectLabelMatchersContext(testCtx(t), policies)
 		got := aggregatedStore.selectSamples(ctx, request.URL.Query().Get("query"), at(0), at(10))
-		require.Equal(t, []sampleRow{
-			{Labels: `{service_name="varlog_service"}`, TimestampSec: 1, Value: 1, StreamHash: streamHashOf(aggregated.Labels)},
-			{Labels: `{service_name="varlog_service"}`, TimestampSec: 4, Value: 1, StreamHash: streamHashOf(aggregated.Labels)},
-		}, got)
+		require.Empty(t, got)
+
+		// Without a policy the unrewritten query reads every line, so the result above is the filterer's doing.
+		all := aggregatedStore.selectSamples(testCtx(t), aggregatedQuery, at(0), at(10))
+		require.Len(t, all, len(aggregated.Entries))
 	})
 }
 
@@ -1091,6 +1096,12 @@ func (f denyAppFilterer) ForRequest(context.Context) chunk.Filterer { return f }
 func (f denyAppFilterer) ShouldFilter(streamLabels labels.Labels) bool {
 	return streamLabels.Get("app") == f.app
 }
+
+func (f denyAppFilterer) ShouldFilterReadingLines(streamLabels labels.Labels) bool {
+	return f.ShouldFilter(streamLabels)
+}
+
+func (f denyAppFilterer) LineFilterForStream(labels.Labels) func([]byte) bool { return nil }
 
 func (f denyAppFilterer) RequiredLabelNames() []string { return []string{"app"} }
 
@@ -1105,6 +1116,10 @@ type denyEverythingFilterer struct{}
 func (f denyEverythingFilterer) ForRequest(context.Context) chunk.Filterer { return f }
 
 func (f denyEverythingFilterer) ShouldFilter(labels.Labels) bool { return true }
+
+func (f denyEverythingFilterer) ShouldFilterReadingLines(labels.Labels) bool { return true }
+
+func (f denyEverythingFilterer) LineFilterForStream(labels.Labels) func([]byte) bool { return nil }
 
 func (f denyEverythingFilterer) RequiredLabelNames() []string { return nil }
 
@@ -1176,14 +1191,14 @@ type testStoreOptions struct {
 	prefetcher       metadata.Prefetcher
 	bucketWrapper    func(objstore.Bucket) objstore.Bucket
 	registerer       prometheus.Registerer
-	compactedLayout  bool
+	compacted        bool
 }
 
 type testStoreOption func(*testStoreOptions)
 
-// withCompactedLayout stores the objects under the keys the compactor uses.
-func withCompactedLayout() testStoreOption {
-	return func(o *testStoreOptions) { o.compactedLayout = true }
+// withCompacted marks the logs objects and the index objects as compacted, as the compactor does.
+func withCompacted() testStoreOption {
+	return func(o *testStoreOptions) { o.compacted = true }
 }
 
 // withSectionSize caps a logs section so the streams span several sections of one object.
@@ -1234,8 +1249,8 @@ func newTestDataObjStore(t *testing.T, streams []logproto.Stream, opts ...testSt
 	if options.sectionSize > 0 {
 		builderOpts = append(builderOpts, objtest.WithTargetSectionSize(options.sectionSize))
 	}
-	if options.compactedLayout {
-		builderOpts = append(builderOpts, objtest.WithCompactedLayout())
+	if options.compacted {
+		builderOpts = append(builderOpts, objtest.WithCompacted())
 	}
 
 	builder := objtest.NewBuilder(t, builderOpts...)

@@ -250,7 +250,7 @@ func NewClient(ctx context.Context, backend string, cfg Config, name string, log
 	case Swift:
 		client, err = swift.NewBucketClient(cfg.Swift, name, logger, instrumentTransport())
 	case Filesystem:
-		client, err = filesystem.NewBucketClient(cfg.Filesystem)
+		client, err = filesystem.NewBucketClient(cfg.Filesystem, name, logger)
 	case Alibaba:
 		client, err = oss.NewBucketClient(cfg.Alibaba, name, logger)
 	case BOS:
