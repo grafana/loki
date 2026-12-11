@@ -3,20 +3,22 @@ package dataobjread
 import (
 	"github.com/prometheus/prometheus/model/labels"
 
+	logqllog "github.com/grafana/loki/v3/pkg/logql/log"
 	"github.com/grafana/loki/v3/pkg/util/labelpool"
 )
 
 // A row is one record of a rowsBatch, as a value. A [rowsBatchIterator] builds it.
 //
-// The line is a view into the memory of the batch. It stays valid until the iterator closes. A
-// consumer that needs it for longer must copy it. The metadata owns its data.
+// A row is valid only until the next call of Next or Close on the iterator that built it. The line
+// is a view into the memory of the batch. The metadata aliases a buffer that the iterator overwrites
+// for each row. A consumer that needs the line or the metadata for longer must copy it.
 type row struct {
 	// timestamp is the timestamp of the record, in Unix nanoseconds.
 	timestamp int64
 
-	// line is the log line of the record. It is nil when the batch does not return lines, and for a
-	// null or empty message. See [rowsBatch.line].
-	line []byte
+	// line is the log line of the record. Its data is nil when the batch does not return lines, and
+	// for a null or empty message. See [rowsBatch.line].
+	line logqllog.UnsafeBytes
 
 	// metadata holds the structured metadata of the record. It is empty when the batch has no
 	// metadata column.
@@ -40,8 +42,9 @@ type row struct {
 type rowsBatchIterator struct {
 	batch *rowsBatch
 
-	// scratch builds the structured metadata labels of a row. The iterator takes it from the pool
-	// when the batch has metadata, and gives it back in Close. It is nil otherwise.
+	// scratch builds the structured metadata labels of a row. The labels alias its memory, so the next
+	// row overwrites them. The iterator takes it from the pool when the batch has metadata, and gives
+	// it back in Close. It is nil otherwise.
 	scratch *labels.ScratchBuilder
 
 	// runIdx is the index of the current run in batch.streamRuns, next is the next record to read,
@@ -94,10 +97,10 @@ func (it *rowsBatchIterator) Next() bool {
 	it.next++
 	it.curr.timestamp = it.batch.records.Timestamp.Get(i)
 	if it.hasLine {
-		it.curr.line = it.batch.line(i)
+		it.curr.line = logqllog.UnsafeBytes{UnsafeData: it.batch.line(i)}
 	}
 	if it.hasMetadata {
-		it.curr.metadata = it.batch.records.MetadataLabels(i, it.scratch)
+		it.batch.records.UnsafeMetadataLabels(i, it.scratch, &it.curr.metadata)
 	}
 	return true
 }
@@ -112,8 +115,8 @@ func (it *rowsBatchIterator) At() *row { return &it.curr }
 // Close releases the batch, and gives the scratch builder back to the pool. A second Close does
 // nothing.
 //
-// Close also zeroes the current row. Metadata that the caller kept stays valid, because the labels
-// own their data. A line that the caller kept does not.
+// Close also zeroes the current row. No line or metadata that the iterator returned is valid after
+// Close.
 func (it *rowsBatchIterator) Close() {
 	if it.batch == nil {
 		return

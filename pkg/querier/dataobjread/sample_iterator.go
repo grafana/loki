@@ -87,9 +87,9 @@ func (it *SampleIterator) Next() bool {
 				it.initExtractorFor(currRow.stream)
 			}
 
-			// currRow.line is a view into the memory of the batch. The release of the batch lets the next
-			// read overwrite it, so Process must not keep it after it returns.
-			sample, ok := it.currExtractor.Process(currRow.timestamp, logqllog.UnsafeBytes{UnsafeData: currRow.line}, currRow.metadata)
+			// currRow.line and currRow.metadata alias memory that the next call of it.rows.Next
+			// overwrites. So Process must not use either of them after it returns.
+			sample, ok := it.currExtractor.Process(currRow.timestamp, currRow.line, currRow.metadata)
 			if !ok {
 				continue // dropped by the pipeline, for instance by a label filter
 			}
