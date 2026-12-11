@@ -776,7 +776,7 @@ outer:
 				continue outer
 			}
 		}
-		if chunkFilterer != nil && chunkFilterer.ShouldFilter(chunks[0][0].Chunk.Metric) {
+		if chunkFilterer != nil && chunkFilterer.ShouldFilterReadingLines(chunks[0][0].Chunk.Metric) {
 			removeSeries(fp, chunks)
 			continue outer
 		}
