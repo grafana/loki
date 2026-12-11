@@ -164,6 +164,30 @@ ruler_storage:
 # itself to a key value store.
 [ingester: <ingester>]
 
+read_replica:
+  # The ID of the read replica. Its trailing number is the Kafka partition it
+  # consumes, as for partition ingesters.
+  # CLI flag: -read-replica.instance-id
+  [instance_id: <string> | default = "<hostname>"]
+
+  # The Kafka consumer group the read replica commits its offsets to, to report
+  # its lag. It must differ from the ingesters' consumer groups. The read
+  # replica never resumes from its commits.
+  # CLI flag: -read-replica.kafka.consumer-group
+  [consumer_group: <string> | default = "read-replica"]
+
+  # How long the read replica keeps a chunk after it was cut. A chunk is cut
+  # when it's full, past its max age, or idle; an idle chunk counts as cut one
+  # idle period after its newest Kafka record. It should cover
+  # -querier.query-ingesters-within.
+  # CLI flag: -read-replica.retain-period
+  [retain_period: <duration> | default = 3h]
+
+  # How often the read replica closes idle chunks and evicts the chunks past the
+  # retain period.
+  # CLI flag: -read-replica.sweep-interval
+  [sweep_interval: <duration> | default = 30s]
+
 pattern_ingester:
   # Whether the pattern ingester is enabled.
   # CLI flag: -pattern-ingester.enabled

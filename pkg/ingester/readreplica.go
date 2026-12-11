@@ -1,0 +1,318 @@
+package ingester
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"os"
+	"sync"
+	"time"
+
+	"github.com/go-kit/log"
+	"github.com/go-kit/log/level"
+	"github.com/grafana/dskit/backoff"
+	"github.com/grafana/dskit/services"
+	"github.com/grafana/dskit/tenant"
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/twmb/franz-go/pkg/kadm"
+
+	"github.com/grafana/loki/v3/pkg/compactor/retention"
+	"github.com/grafana/loki/v3/pkg/distributor/writefailures"
+	"github.com/grafana/loki/v3/pkg/kafka"
+	"github.com/grafana/loki/v3/pkg/kafka/client"
+	"github.com/grafana/loki/v3/pkg/kafka/partition"
+	"github.com/grafana/loki/v3/pkg/kafka/partitionring"
+	"github.com/grafana/loki/v3/pkg/logproto"
+	"github.com/grafana/loki/v3/pkg/runtime"
+	"github.com/grafana/loki/v3/pkg/storage/config"
+	"github.com/grafana/loki/v3/pkg/validation"
+)
+
+// readReplicaStartMargin is how much older than the retain period the records
+// are that a read replica consumes when it has nothing to resume from, so
+// that it holds every chunk the retain period covers.
+const readReplicaStartMargin = 15 * time.Minute
+
+// ReadReplicaConfig configures the read-replica target.
+type ReadReplicaConfig struct {
+	InstanceID    string        `yaml:"instance_id" doc:"default=<hostname>"`
+	ConsumerGroup string        `yaml:"consumer_group"`
+	RetainPeriod  time.Duration `yaml:"retain_period"`
+	SweepInterval time.Duration `yaml:"sweep_interval"`
+}
+
+// RegisterFlags registers the read replica's flags.
+func (cfg *ReadReplicaConfig) RegisterFlags(f *flag.FlagSet) {
+	hostname, err := os.Hostname()
+	if err != nil {
+		hostname = ""
+	}
+	f.StringVar(&cfg.InstanceID, "read-replica.instance-id", hostname, "The ID of the read replica. Its trailing number is the Kafka partition it consumes, as for partition ingesters.")
+	f.StringVar(&cfg.ConsumerGroup, "read-replica.kafka.consumer-group", "read-replica", "The Kafka consumer group the read replica commits its offsets to, to report its lag. It must differ from the ingesters' consumer groups. The read replica never resumes from its commits.")
+	f.DurationVar(&cfg.RetainPeriod, "read-replica.retain-period", 3*time.Hour, "How long the read replica keeps a chunk after it was cut. A chunk is cut when it's full, past its max age, or idle; an idle chunk counts as cut one idle period after its newest Kafka record. It should cover -querier.query-ingesters-within.")
+	f.DurationVar(&cfg.SweepInterval, "read-replica.sweep-interval", 30*time.Second, "How often the read replica closes idle chunks and evicts the chunks past the retain period.")
+}
+
+// Validate validates the config.
+func (cfg *ReadReplicaConfig) Validate() error {
+	if cfg.ConsumerGroup == "" {
+		return errors.New("the read replica's consumer group must be set")
+	}
+	if cfg.RetainPeriod <= 0 {
+		return errors.New("the read replica's retain period must be positive")
+	}
+	if cfg.SweepInterval <= 0 {
+		return errors.New("the read replica's sweep interval must be positive")
+	}
+	if _, err := partitionring.ExtractPartitionID(cfg.InstanceID); err != nil {
+		return fmt.Errorf("the read replica's instance ID: %w", err)
+	}
+	return nil
+}
+
+// A ReadReplica consumes a Kafka partition, as a partition ingester does, and
+// serves the ingester query API from what it consumed. It never writes to
+// object storage or to an index, and has no WAL: it keeps each chunk for the
+// retain period after the chunk was cut, then drops it. It accepts every
+// entry the ingesters may have accepted, since it doesn't share their limits'
+// history.
+type ReadReplica struct {
+	services.Service
+
+	cfg           ReadReplicaConfig
+	ingesterCfg   Config
+	periodConfigs []config.PeriodConfig
+	limits        Limits
+	tenantConfigs *runtime.TenantConfigs
+	logger        log.Logger
+
+	metrics              *ingesterMetrics
+	replicaMetrics       *readReplicaMetrics
+	limiter              *Limiter
+	streamRateCalculator *StreamRateCalculator
+	writeFailures        *writefailures.Manager
+	tenantsRetention     *retention.TenantsRetention
+
+	kafkaCfg    kafka.Config
+	partitionID int32
+	reader      *partition.ReaderService
+	watcher     *services.FailureWatcher
+
+	instancesMtx sync.RWMutex
+	instances    map[string]*instance
+
+	tailersQuit chan struct{}
+	sweepDone   chan struct{}
+	stopSweep   context.CancelFunc
+}
+
+// NewReadReplica returns a read replica. ingesterCfg shapes its chunks, as for
+// the ingesters, and kafkaCfg is the ingesters' Kafka config.
+func NewReadReplica(
+	cfg ReadReplicaConfig,
+	ingesterCfg Config,
+	kafkaCfg kafka.Config,
+	periodConfigs []config.PeriodConfig,
+	limits Limits,
+	tenantConfigs *runtime.TenantConfigs,
+	writeFailuresCfg writefailures.Cfg,
+	metricsNamespace string,
+	registerer prometheus.Registerer,
+	logger log.Logger,
+) (*ReadReplica, error) {
+	partitionID, err := partitionring.ExtractPartitionID(cfg.InstanceID)
+	if err != nil {
+		return nil, fmt.Errorf("extracting the partition from the instance ID: %w", err)
+	}
+	// The replica's commits must never move the ingesters' offsets.
+	kafkaCfg.ConsumerGroup = cfg.ConsumerGroup
+
+	metrics := newIngesterMetrics(registerer, metricsNamespace)
+	r := &ReadReplica{
+		cfg:                  cfg,
+		ingesterCfg:          ingesterCfg,
+		periodConfigs:        periodConfigs,
+		limits:               limits,
+		tenantConfigs:        tenantConfigs,
+		logger:               logger,
+		metrics:              metrics,
+		replicaMetrics:       newReadReplicaMetrics(registerer),
+		limiter:              NewLimiter(limits, metrics, noRingLimiterStrategy{}, &NoLimitsStrategy{}),
+		streamRateCalculator: NewStreamRateCalculator(),
+		writeFailures:        writefailures.NewManager(logger, registerer, writeFailuresCfg, tenantConfigs, "read-replica"),
+		tenantsRetention:     retention.NewTenantsRetention(limits),
+		kafkaCfg:             kafkaCfg,
+		partitionID:          partitionID,
+		instances:            map[string]*instance{},
+		tailersQuit:          make(chan struct{}),
+	}
+
+	r.reader, err = partition.NewReaderService(
+		kafkaCfg,
+		partitionID,
+		cfg.InstanceID,
+		NewKafkaConsumerFactory(r, registerer, kafkaCfg.MaxConsumerWorkers),
+		logger,
+		registerer,
+		nil,
+		partition.WithHeaderToContextExtractor(validation.IngestionPoliciesKafkaHeadersToContext),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("creating the partition reader: %w", err)
+	}
+	r.reader.SetStartOffsetFunc(r.startOffset)
+	r.watcher = services.NewFailureWatcher()
+	r.watcher.WatchService(r.reader)
+
+	r.Service = services.NewBasicService(r.starting, r.running, r.stopping)
+	return r, nil
+}
+
+func (r *ReadReplica) starting(ctx context.Context) error {
+	// Sweep while catching up too, so that the replay of a whole retain
+	// period doesn't pile up in memory.
+	sweepCtx, cancel := context.WithCancel(context.Background())
+	r.stopSweep, r.sweepDone = cancel, make(chan struct{})
+	go r.sweepLoop(sweepCtx)
+
+	if err := services.StartAndAwaitRunning(ctx, r.reader); err != nil {
+		r.stopSweeping()
+		return fmt.Errorf("starting the partition reader: %w", err)
+	}
+	return nil
+}
+
+func (r *ReadReplica) running(ctx context.Context) error {
+	select {
+	case <-ctx.Done():
+		return nil
+	case err := <-r.watcher.Chan():
+		return fmt.Errorf("the partition reader failed: %w", err)
+	}
+}
+
+func (r *ReadReplica) stopping(_ error) error {
+	close(r.tailersQuit)
+	err := services.StopAndAwaitTerminated(context.Background(), r.reader)
+	r.stopSweeping()
+	r.streamRateCalculator.Stop()
+	return err
+}
+
+func (r *ReadReplica) stopSweeping() {
+	if r.stopSweep != nil {
+		r.stopSweep()
+		<-r.sweepDone
+	}
+}
+
+// startOffset is the partition reader's start offset func. Without anything
+// to resume from, the replica consumes the records of the retain period, and
+// a margin, again.
+func (r *ReadReplica) startOffset(ctx context.Context, _ int64) (int64, bool, error) {
+	since := time.Now().Add(-r.cfg.RetainPeriod - readReplicaStartMargin)
+	offset, err := r.offsetAfter(ctx, since)
+	if err != nil {
+		return 0, false, err
+	}
+	level.Info(r.logger).Log("msg", "consuming the partition from the first record of the retain period", "since", since, "offset", offset)
+	r.replicaMetrics.startOffsetSource.WithLabelValues(startOffsetFromTime).Inc()
+	return offset, true, nil
+}
+
+// offsetAfter returns the offset of the partition's first record at t or
+// later, or its end offset if there's none. It retries until ctx is done.
+func (r *ReadReplica) offsetAfter(ctx context.Context, t time.Time) (int64, error) {
+	c, err := client.NewReaderClient("read-replica-start", r.kafkaCfg, r.logger, nil)
+	if err != nil {
+		return 0, fmt.Errorf("creating the Kafka client: %w", err)
+	}
+	defer c.Close()
+	adm := kadm.NewClient(c)
+
+	b := backoff.New(ctx, backoff.Config{MinBackoff: 100 * time.Millisecond, MaxBackoff: 5 * time.Second})
+	for b.Ongoing() {
+		offset, err := listOffsetAfter(ctx, adm, r.kafkaCfg.Topic, r.partitionID, t)
+		if err == nil {
+			return offset, nil
+		}
+		level.Warn(r.logger).Log("msg", "failed to list the partition's offset after a time, retrying", "time", t, "err", err)
+		b.Wait()
+	}
+	return 0, b.ErrCause()
+}
+
+func listOffsetAfter(ctx context.Context, adm *kadm.Client, topic string, partitionID int32, t time.Time) (int64, error) {
+	resp, err := adm.ListOffsetsAfterMilli(ctx, t.UnixMilli(), topic)
+	if err != nil {
+		return 0, err
+	}
+	listed, ok := resp.Lookup(topic, partitionID)
+	if !ok {
+		return 0, fmt.Errorf("the partition %d of the topic %s is unknown", partitionID, topic)
+	}
+	if listed.Err != nil {
+		return 0, listed.Err
+	}
+	return listed.Offset, nil
+}
+
+// PushWithTimestamp stores a push read from Kafka. It implements the Kafka
+// consumer's pusher.
+func (r *ReadReplica) PushWithTimestamp(ctx context.Context, push TimestampedPush) (*logproto.PushResponse, error) {
+	tenantID, err := tenant.TenantID(ctx)
+	if err != nil {
+		return nil, err
+	}
+	inst, err := r.getOrCreateInstance(tenantID)
+	if err != nil {
+		return nil, err
+	}
+	return &logproto.PushResponse{}, inst.PushWithTimestamp(ctx, push)
+}
+
+func (r *ReadReplica) getOrCreateInstance(tenantID string) (*instance, error) {
+	if inst, ok := r.getInstance(tenantID); ok {
+		return inst, nil
+	}
+
+	r.instancesMtx.Lock()
+	defer r.instancesMtx.Unlock()
+	if inst, ok := r.instances[tenantID]; ok {
+		return inst, nil
+	}
+	inst, err := newInstance(&r.ingesterCfg, r.periodConfigs, tenantID, r.limiter, r.tenantConfigs, noopWAL{}, r.metrics, &OnceSwitch{}, nil, nil, nil, r.streamRateCalculator, r.writeFailures, nil, r.tenantsRetention)
+	if err != nil {
+		return nil, err
+	}
+	inst.acceptAll = true
+	inst.trackPositions = true
+	r.instances[tenantID] = inst
+	return inst, nil
+}
+
+func (r *ReadReplica) getInstance(tenantID string) (*instance, bool) {
+	r.instancesMtx.RLock()
+	defer r.instancesMtx.RUnlock()
+	inst, ok := r.instances[tenantID]
+	return inst, ok
+}
+
+func (r *ReadReplica) getInstances() []*instance {
+	r.instancesMtx.RLock()
+	defer r.instancesMtx.RUnlock()
+	instances := make([]*instance, 0, len(r.instances))
+	for _, inst := range r.instances {
+		instances = append(instances, inst)
+	}
+	return instances
+}
+
+// noRingLimiterStrategy leaves global stream limits as they are. A read
+// replica accepts every stream anyway.
+type noRingLimiterStrategy struct{}
+
+func (noRingLimiterStrategy) convertGlobalToLocalLimit(globalLimit int, _ string) int {
+	return globalLimit
+}

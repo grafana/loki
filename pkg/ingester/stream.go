@@ -130,6 +130,11 @@ type chunkDesc struct {
 	// track positions set them.
 	start, end position
 	hasStart   bool
+
+	// cutAt is when a read replica's chunk counts as cut, which its eviction
+	// counts from. It's zero until the read replica sees the chunk closed.
+	// See chunkDesc.cutTime.
+	cutAt time.Time
 }
 
 // observeRecordTimestamp keeps the highest record timestamp that fed the chunk.

@@ -119,6 +119,7 @@ const (
 	IngestLimitsFrontend            = "ingest-limits-frontend"
 	IngestLimitsFrontendRing        = "ingest-limits-frontend-ring"
 	Ingester                        = "ingester"
+	ReadReplica                     = "read-replica"
 	PatternIngester                 = "pattern-ingester"
 	PatternRingClient               = "pattern-ring-client"
 	PatternIngesterTee              = "pattern-ingester-tee"
@@ -991,6 +992,28 @@ func rejectGETUnlessAllowed(allowGET bool) middleware.Func {
 			next.ServeHTTP(w, r)
 		})
 	}
+}
+
+func (t *Loki) initReadReplica() (services.Service, error) {
+	logger := log.With(util_log.Logger, "component", "read-replica")
+	replica, err := ingester.NewReadReplica(
+		t.Cfg.ReadReplica,
+		t.Cfg.Ingester,
+		t.Cfg.KafkaConfig,
+		t.Cfg.SchemaConfig.Configs,
+		t.Overrides,
+		t.tenantConfigs,
+		t.Cfg.Distributor.WriteFailuresLogging,
+		t.Cfg.MetricsNamespace,
+		prometheus.DefaultRegisterer,
+		logger,
+	)
+	if err != nil {
+		return nil, err
+	}
+	logproto.RegisterQuerierServer(t.Server.GRPC, replica)
+	logproto.RegisterStreamDataServer(t.Server.GRPC, replica)
+	return replica, nil
 }
 
 func (t *Loki) initPatternIngester() (_ services.Service, err error) {

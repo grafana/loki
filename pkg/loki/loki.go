@@ -106,6 +106,7 @@ type Config struct {
 	RulerStorage        rulestore.Config           `yaml:"ruler_storage,omitempty"`
 	IngesterClient      ingester_client.Config     `yaml:"ingester_client,omitempty"`
 	Ingester            ingester.Config            `yaml:"ingester,omitempty"`
+	ReadReplica         ingester.ReadReplicaConfig `yaml:"read_replica,omitempty" category:"experimental"`
 	Pattern             pattern.Config             `yaml:"pattern_ingester,omitempty"`
 	IndexGateway        indexgateway.Config        `yaml:"index_gateway"`
 	BloomBuild          bloombuild.Config          `yaml:"bloom_build,omitempty"`
@@ -222,6 +223,7 @@ func (c *Config) RegisterFlags(f *flag.FlagSet) {
 	c.CompactorGRPCClient.RegisterFlags(f)
 	c.IngesterClient.RegisterFlags(f)
 	c.Ingester.RegisterFlags(f)
+	c.ReadReplica.RegisterFlags(f)
 	c.StorageConfig.RegisterFlags(f)
 	c.IndexGateway.RegisterFlags(f)
 	c.BloomGateway.RegisterFlags(f)
@@ -372,6 +374,14 @@ func (c *Config) Validate() error {
 	if c.DataObj.Enabled {
 		if err := c.DataObj.Metastore.Validate(c.DataObj.StorageLag); err != nil {
 			errs = append(errs, errors.Wrap(err, "CONFIG ERROR: invalid dataobj metastore config"))
+		}
+	}
+	if c.isTarget(ReadReplica) {
+		if err := c.ReadReplica.Validate(); err != nil {
+			errs = append(errs, errors.Wrap(err, "CONFIG ERROR: invalid read_replica config"))
+		}
+		if err := c.KafkaConfig.Validate(); err != nil {
+			errs = append(errs, errors.Wrap(err, "CONFIG ERROR: invalid kafka_config config"))
 		}
 	}
 	// The gateway target needs the metastore. The metastore module builds nothing when data objects are disabled.
@@ -833,6 +843,7 @@ func (t *Loki) setupModuleManager() error {
 	mm.RegisterModule(DataObjMetastore, t.initDataObjMetastore, modules.UserInvisibleModule)
 	mm.RegisterModule(Querier, t.initQuerier)
 	mm.RegisterModule(Ingester, t.initIngester)
+	mm.RegisterModule(ReadReplica, t.initReadReplica)
 	mm.RegisterModule(IngesterQuerier, t.initIngesterQuerier, modules.UserInvisibleModule)
 	mm.RegisterModule(IngesterGRPCInterceptors, t.initIngesterGRPCInterceptors, modules.UserInvisibleModule)
 	mm.RegisterModule(QueryFrontendTripperware, t.initQueryFrontendMiddleware, modules.UserInvisibleModule)
@@ -890,6 +901,7 @@ func (t *Loki) setupModuleManager() error {
 		IngestLimitsFrontendRing: {RuntimeConfig, Server, MemberlistKV},
 		Store:                    {Overrides, IndexGatewayRing},
 		Ingester:                 {Store, Server, MemberlistKV, TenantConfigs, Analytics, PartitionRing},
+		ReadReplica:              {Server, Overrides, TenantConfigs, Analytics},
 		DataObjCache:             {},
 		DataObjMetastore:         {DataObjCache},
 		DataObjMetastoreGateway:  {Server, DataObjMetastore},
@@ -974,8 +986,8 @@ func (t *Loki) setupModuleManager() error {
 		deps[QueryFrontend] = append(deps[QueryFrontend], QueryScheduler)
 	}
 
-	// Initialise query tags interceptors on targets running ingester
-	if t.Cfg.isTarget(Ingester) || t.Cfg.isTarget(All) {
+	// Initialise query tags interceptors on targets running ingester, or serving its query API
+	if t.Cfg.isTarget(Ingester) || t.Cfg.isTarget(ReadReplica) || t.Cfg.isTarget(All) {
 		deps[Server] = append(deps[Server], IngesterGRPCInterceptors)
 	}
 
