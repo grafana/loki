@@ -5,7 +5,9 @@ package integration
 import (
 	"context"
 	"fmt"
+	"maps"
 	"net/url"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -16,6 +18,7 @@ import (
 	"github.com/prometheus/prometheus/promql/parser"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/atomic"
 
 	"github.com/grafana/loki/v3/integration/client"
 	"github.com/grafana/loki/v3/integration/cluster"
@@ -26,9 +29,8 @@ import (
 )
 
 const (
-	logsQuery           = `{job="varlog"} |= "line"`
-	metricsQuery        = "count_over_time(" + logsQuery + " [2h])"
-	aggregatedLogsQuery = `{__aggregated_metric__="varlog_service"} | logfmt`
+	logsQuery    = `{job="varlog"} |= "line"`
+	metricsQuery = "count_over_time(" + logsQuery + " [2h])"
 )
 
 func buildLBACPolicyHeaders(tenantID string, policies []types.LabelPolicy) []string {
@@ -239,44 +241,270 @@ func TestLabelAccessTestCases(t *testing.T) {
 	}
 }
 
-func TestAggregatedMetricsTestCases(t *testing.T) {
-	var aggregatedMetricsTestCases = []*testQueryAndLabelResults{
+// TestLabelAccessPatterns verifies that LBAC policies are propagated to and
+// enforced by the pattern ingester.
+func TestLabelAccessPatterns(t *testing.T) {
+	// Every case pushes the same data, so this is the unfiltered result.
+	allPatterns := []string{"dev request handled <_>", "prod request handled <_>"}
+
+	for _, tc := range []struct {
+		name     string
+		policies []types.LabelPolicy
+		want     []string
+	}{
 		{
-			name:          "aggregated metrics",
-			createCluster: clusterAllLBACAggregation,
-			tenantID:      randStringRunes(),
-			now:           time.Now(),
-			labelPolicies: []types.LabelPolicy{
-				newPolicy(`{env!="dev", classification!="secret"}`),
-				newPolicy(`{classification!="secret"}`),
-			},
-			labelValues: map[string][]string{
-				"job": {"varlog"},
-			},
-			lines: []string{`ts=1 bytes=1024 count=10 job="varlog" service_name="varlog_service" env="dev" classification="confidential"`,
-				`ts=4 bytes=8192 count=40 job="varlog" service_name="varlog_service" env="prod" classification="notsecret"`},
+			name: "no policy",
+			want: []string{"dev request handled <_>", "prod request handled <_>"},
 		},
-	}
-	for _, testCase := range aggregatedMetricsTestCases {
-		t.Run(testCase.name, func(t *testing.T) {
-			if testCase.createCluster == nil {
-				panic("test case is missing createCluster function")
+		{
+			name:     "positive policy",
+			policies: []types.LabelPolicy{newPolicy(`{env="dev"}`)},
+			want:     []string{"dev request handled <_>"},
+		},
+		{
+			name:     "exclusion policy",
+			policies: []types.LabelPolicy{newPolicy(`{env!="prod"}`)},
+			want:     []string{"dev request handled <_>"},
+		},
+		{
+			name:     "multiple policies are ORed",
+			policies: []types.LabelPolicy{newPolicy(`{env="dev"}`), newPolicy(`{env="prod"}`)},
+			want:     []string{"dev request handled <_>", "prod request handled <_>"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tAll := clusterAllLBACAggregation(t)
+			tenantID := randStringRunes()
+			now := time.Now()
+
+			cliWrite := client.New(tenantID, "", tAll.HTTPURL())
+			cliWrite.Now = now
+			// The querier drops patterns seen fewer than 30 times (minClusterSize).
+			for i := range 40 {
+				for _, env := range []string{"dev", "prod"} {
+					line := fmt.Sprintf("%s request handled %d", env, i)
+					require.NoError(t, cliWrite.PushLogLine(line, now.Add(time.Duration(i)*time.Millisecond), nil,
+						map[string]string{"env": env, "service_name": "svc"}))
+				}
 			}
-			tAll := testCase.createCluster(t)
-			testCase.ingestAggregatedMetrics(t, tAll)
 
-			cliQuery := testCase.cliQuery(t, tAll)
+			tq := &testQueryAndLabelResults{tenantID: tenantID, now: now, labelPolicies: tc.policies}
+			cliQuery := tq.cliQuery(t, tAll)
+			cliQuery.Now = now.Add(time.Second)
 
-			testCase.aggregatedMetricsQuery(t, cliQuery)
-			testCase.labelValuesQuery(t, cliQuery)
+			// The distributor tees pushes to the pattern ingester asynchronously.
+			cliAll := client.New(tenantID, "", tAll.HTTPURL())
+			cliAll.Now = cliQuery.Now
+			// Wait until the unfiltered view shows every pattern, so a filtered result
+			// below can't be confused with patterns that haven't been detected yet.
+			require.Eventually(t, func() bool {
+				patterns, err := cliAll.Patterns(context.Background(), `{service_name="svc"}`)
+				return err == nil && len(patterns) == len(allPatterns)
+			}, 30*time.Second, 500*time.Millisecond, "patterns were never detected")
+
+			patterns, err := cliQuery.Patterns(context.Background(), `{service_name="svc"}`)
+			require.NoError(t, err)
+			require.ElementsMatch(t, tc.want, patterns)
 		})
 	}
 }
 
-//
-//	// Query aggregated metrics
+// TestLabelAccessPatternIngesterStreams verifies that, under a negative policy, aggregated metric
+// and pattern streams are only served to queries that read their lines, and that Drilldown's
+// aggregated metric queries keep working. A negative policy matches these streams, because they
+// don't carry the labels of the streams they were derived from.
+func TestLabelAccessPatternIngesterStreams(t *testing.T) {
+	const (
+		aggMetricSelector = `{__aggregated_metric__=~".+"}`
+		// sumByEnv is the shape of Drilldown's aggregated metric query.
+		sumByEnv = `sum by (env) (sum_over_time({__aggregated_metric__="svc"} | logfmt | unwrap count [1h]))`
+	)
+	drilldownHeader := client.Header{Name: "X-Query-Tags", Value: "source=" + constants.LogsDrilldownAppName}
 
-//}
+	tAll := clusterAllLBACAggregation(t)
+	tenantID := randStringRunes()
+	now := time.Now()
+
+	cliWrite := client.New(tenantID, "", tAll.HTTPURL())
+	cliWrite.Now = now
+	aggMetricLabels := map[string]string{constants.AggregatedMetricLabel: "svc"}
+	for _, env := range []string{"prod", "dev"} {
+		require.NoError(t, cliWrite.PushLogLine(
+			fmt.Sprintf(`count=10 bytes=1024 service_name="svc" env=%q detected_level="info"`, env),
+			now.Add(-time.Minute), nil, aggMetricLabels))
+	}
+	// The distributor adds __time_shard__ to the pattern ingester's streams when it time-shards
+	// them, which lets a query select pattern streams without naming __pattern__.
+	timeShard := fmt.Sprintf("%d_%d", now.Add(-time.Hour).Unix(), now.Unix())
+	require.NoError(t, cliWrite.PushLogLine(
+		`detected_level="info" detected_pattern="request <_>" count=3 service_name="svc" env="prod"`,
+		now.Add(-time.Minute), nil,
+		map[string]string{constants.PatternLabel: "svc", constants.TimeShardLabel: timeShard}))
+
+	tq := &testQueryAndLabelResults{tenantID: tenantID, now: now, labelPolicies: []types.LabelPolicy{newPolicy(`{env!="dev"}`)}}
+	cliLBAC := tq.cliQuery(t, tAll)
+	cliAll := client.New(tenantID, "", tAll.HTTPURL())
+	cliAll.Now = cliLBAC.Now
+
+	lineCount := func(t *testing.T, c *client.Client, query string, headers ...client.Header) int {
+		t.Helper()
+		resp, err := c.RunRangeQuery(context.Background(), query, headers...)
+		require.NoError(t, err)
+		var n int
+		for _, s := range resp.Data.Stream {
+			n += len(s.Values)
+		}
+		return n
+	}
+	// envsOf returns the env labels of the series or streams of a query response.
+	envsOf := func(resp *client.Response) []string {
+		seen := map[string]struct{}{}
+		for _, m := range resp.Data.Matrix {
+			seen[m.Metric["env"]] = struct{}{}
+		}
+		for _, s := range resp.Data.Stream {
+			seen[s.Stream["env"]] = struct{}{}
+		}
+		return slices.Sorted(maps.Keys(seen))
+	}
+
+	// check runs every check against cliAll, which must see the streams, so a check can't pass
+	// only because the data isn't there, and against cliLBAC, which must not.
+	check := func(t *testing.T, flushed bool) {
+		for _, tc := range []struct {
+			name string
+			// count returns how many entries of the special streams the response holds.
+			count func(t *testing.T, c *client.Client) int
+			// storeOnly is set for the endpoints that don't read from the ingesters.
+			storeOnly bool
+		}{
+			{"series", func(t *testing.T, c *client.Client) int {
+				series, err := c.Series(context.Background(), aggMetricSelector)
+				require.NoError(t, err)
+				return len(series)
+			}, false},
+			{"volume", func(t *testing.T, c *client.Client) int {
+				volumes, err := c.Volume(context.Background(), aggMetricSelector)
+				require.NoError(t, err)
+				return len(volumes)
+			}, false},
+			{"stats", func(t *testing.T, c *client.Client) int {
+				stats, err := c.IndexStats(context.Background(), aggMetricSelector)
+				require.NoError(t, err)
+				return stats.Streams
+			}, true},
+			{"detected labels", func(t *testing.T, c *client.Client) int {
+				detected, err := c.DetectedLabels(context.Background(), aggMetricSelector)
+				require.NoError(t, err)
+				return len(detected)
+			}, false},
+			{"pattern streams by __pattern__", func(t *testing.T, c *client.Client) int {
+				return lineCount(t, c, `{__pattern__=~".+"}`, drilldownHeader)
+			}, false},
+			{"pattern streams by __time_shard__", func(t *testing.T, c *client.Client) int {
+				return lineCount(t, c, `{__time_shard__=~".+"}`)
+			}, false},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				if tc.storeOnly && !flushed {
+					t.Skip("only reads from the store")
+				}
+				require.NotZero(t, tc.count(t, cliAll), "without a policy")
+				require.Zero(t, tc.count(t, cliLBAC), "with a negative policy")
+			})
+		}
+
+		for _, method := range []struct {
+			name string
+			run  func(c *client.Client, query string, headers ...client.Header) (*client.Response, error)
+		}{
+			{"GET", func(c *client.Client, query string, headers ...client.Header) (*client.Response, error) {
+				return c.RunRangeQuery(context.Background(), query, headers...)
+			}},
+			{"POST", func(c *client.Client, query string, headers ...client.Header) (*client.Response, error) {
+				return c.RunRangeQueryPost(context.Background(), query, headers...)
+			}},
+		} {
+			for _, tc := range []struct {
+				name  string
+				query string
+			}{
+				{"log query", `{__aggregated_metric__="svc"} | logfmt`},
+				{"metric query", sumByEnv},
+			} {
+				t.Run(method.name+" "+tc.name, func(t *testing.T) {
+					envs := func(c *client.Client) []string {
+						resp, err := method.run(c, tc.query, drilldownHeader)
+						require.NoError(t, err)
+						return envsOf(resp)
+					}
+					require.Equal(t, []string{"dev", "prod"}, envs(cliAll), "without a policy")
+					require.Equal(t, []string{"prod"}, envs(cliLBAC), "with a negative policy")
+				})
+			}
+		}
+	}
+
+	// Before the flush, so that the tail's history, which only reads from the store, is empty.
+	t.Run("live tail", func(t *testing.T) {
+		const (
+			aggMetricLine = `count=1 bytes=1 service_name="svc" env="prod" detected_level="info"`
+			sentinelLine  = "sentinel"
+		)
+		// The tail's selector matches an aggregated metric stream and a plain stream the policy
+		// allows. Lines of the plain stream, pushed after an aggregated metric line, show that the
+		// tail has been sent everything pushed before them.
+		tailLabels := map[string]string{"tail": "test"}
+		aggMetricTailLabels := map[string]string{constants.AggregatedMetricLabel: "svc", "tail": "test"}
+
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+
+		type lineCounts struct{ aggMetric, sentinel atomic.Int64 }
+		tail := func(c *client.Client) *lineCounts {
+			out := make(chan client.TailResult)
+			wc, err := c.Tail(ctx, `{tail="test"}`, out)
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = wc.Close() })
+			var n lineCounts
+			go func() {
+				for resp := range out {
+					for _, s := range resp.Response.Streams {
+						for _, e := range s.Entries {
+							switch e.Line {
+							case aggMetricLine:
+								n.aggMetric.Inc()
+							case sentinelLine:
+								n.sentinel.Inc()
+							}
+						}
+					}
+				}
+			}()
+			return &n
+		}
+		all, lbac := tail(cliAll), tail(cliLBAC)
+
+		// A tail only gets lines pushed after the ingesters have registered it, so push until
+		// both tails get one.
+		require.Eventually(t, func() bool {
+			require.NoError(t, cliWrite.PushLogLine(sentinelLine, time.Now(), nil, tailLabels))
+			return all.sentinel.Load() > 0 && lbac.sentinel.Load() > 0
+		}, 30*time.Second, 200*time.Millisecond, "the tails never got a line")
+
+		sentinels := lbac.sentinel.Load()
+		require.NoError(t, cliWrite.PushLogLine(aggMetricLine, time.Now(), nil, aggMetricTailLabels))
+		require.NoError(t, cliWrite.PushLogLine(sentinelLine, time.Now(), nil, tailLabels))
+		require.Eventually(t, func() bool {
+			return all.aggMetric.Load() > 0 && lbac.sentinel.Load() > sentinels
+		}, 30*time.Second, 100*time.Millisecond, "the tails never got the lines")
+		require.Zero(t, lbac.aggMetric.Load(), "with a negative policy")
+	})
+
+	t.Run("ingester", func(t *testing.T) { check(t, false) })
+	tq.flush(t, tAll)
+	t.Run("store", func(t *testing.T) { check(t, true) })
+}
 
 type testQueryAndLabelResults struct {
 	name          string
@@ -303,67 +531,6 @@ func (tc *testQueryAndLabelResults) ingest(t *testing.T, tAll *cluster.Component
 	require.NoError(t, cliWrite.PushLogLine("line3", tc.now.Add(2*time.Second), nil, map[string]string{"classification": "secret", "env": "dev"}))
 	require.NoError(t, cliWrite.PushLogLine("line4", tc.now.Add(3*time.Second), nil, map[string]string{"classification": "secret", "env": "prod"}))
 	return cliWrite
-}
-
-func (tc *testQueryAndLabelResults) ingestAggregatedMetrics(t *testing.T, tAll *cluster.Component) {
-	cliWrite := client.New(tc.tenantID, "", tAll.HTTPURL())
-	cliWrite.Now = tc.now
-
-	aggMetricLabels := map[string]string{"__aggregated_metric__": "varlog_service"}
-
-	// Aggregated metrics for dev environment with confidential classification
-	require.NoError(t, cliWrite.PushLogLine(
-		`ts=1 bytes=1024 count=10 job="varlog" service_name="varlog_service" env="dev" classification="confidential"`,
-		tc.now,
-		nil,
-		aggMetricLabels,
-	))
-
-	// Aggregated metrics for dev environment with secret classification
-	require.NoError(t, cliWrite.PushLogLine(
-		`ts=2 bytes=2048 count=20 job="varlog" service_name="varlog_service" env="dev" classification="secret"`,
-		tc.now.Add(-time.Second),
-		nil,
-		aggMetricLabels,
-	))
-
-	// Aggregated metrics for prod environment with secret classification
-	require.NoError(t, cliWrite.PushLogLine(
-		`ts=3 bytes=4096 count=30 job="varlog" service_name="varlog_service" env="prod" classification="secret"`,
-		tc.now.Add(-2*time.Second),
-		nil,
-		aggMetricLabels,
-	))
-
-	// Aggregated metrics for prod environment with notsecret classification
-	require.NoError(t, cliWrite.PushLogLine(
-		`ts=4 bytes=8192 count=40 job="varlog" service_name="varlog_service" env="prod" classification="notsecret"`,
-		tc.now.Add(-3*time.Second),
-		nil,
-		aggMetricLabels,
-	))
-
-	require.NoError(t, cliWrite.Flush())
-}
-
-func (tc *testQueryAndLabelResults) aggregatedMetricsQuery(t *testing.T, qc *client.Client) {
-	t.Run("aggregated-metrics-query", func(t *testing.T) {
-
-		// query the available lines
-		output, err := qc.RunRangeQuery(context.Background(), aggregatedLogsQuery,
-			client.Header{Name: "X-Query-Tags", Value: "source=" + constants.LogsDrilldownAppName})
-		require.NoError(t, err)
-		assert.Equal(t, "success", output.Status)
-		assert.Equal(t, "streams", output.Data.ResultType)
-
-		var actualLines []string
-		for _, row := range output.Data.Stream {
-			for _, lines := range row.Values {
-				actualLines = append(actualLines, lines[1])
-			}
-		}
-		assert.ElementsMatch(t, tc.lines, actualLines)
-	})
 }
 
 func (tc *testQueryAndLabelResults) cliQuery(_ *testing.T, tAll *cluster.Component) *client.Client {

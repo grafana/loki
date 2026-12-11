@@ -1658,3 +1658,34 @@ type perTenantSeriesLimits struct {
 }
 
 func (l perTenantSeriesLimits) MaxQuerySeries(userID string) int { return l.limits[userID] }
+
+func TestIntermediateSeriesLimitFor_ShouldNeverGoBelowTheSeriesLimit(t *testing.T) {
+	limits := perTenantIntermediateSeriesLimits{limits: map[string]int{"a": 1000, "b": 50, "off": 0}}
+
+	for name, tc := range map[string]struct {
+		tenants   []string
+		maxSeries int
+		want      int
+	}{
+		"above the series limit":                          {[]string{"a"}, 500, 1000},
+		"no series limit":                                 {[]string{"a"}, 0, 1000},
+		"smallest of several tenants":                     {[]string{"a", "b"}, 0, 50},
+		"raised to a series limit of another tenant":      {[]string{"a", "b"}, 500, 500},
+		"off stays off whatever the series limit":         {[]string{"off"}, 500, 0},
+		"a tenant with no limit does not lower the limit": {[]string{"a", "off"}, 500, 1000},
+		"no tenant means no limit":                        {nil, 500, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			require.Equal(t, tc.want, intermediateSeriesLimitFor(tc.tenants, limits, tc.maxSeries))
+		})
+	}
+}
+
+type perTenantIntermediateSeriesLimits struct {
+	fakeLimits
+	limits map[string]int
+}
+
+func (l perTenantIntermediateSeriesLimits) MaxQueryIntermediateSeries(userID string) int {
+	return l.limits[userID]
+}

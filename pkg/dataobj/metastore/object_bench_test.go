@@ -67,11 +67,9 @@ func benchmarkReadSections(b *testing.B, bm readSectionsBenchmarkParams) {
 		for fileIdx := 0; fileIdx < bm.indexFilesNum; fileIdx++ {
 			// Create index builder for this file
 			builder, err := indexobj.NewBuilder(tenantID, logsobj.BuilderBaseConfig{
-				TargetPageSize:          1024 * 1024,
-				TargetObjectSize:        10 * 1024 * 1024,
-				TargetSectionSize:       128,
-				BufferSize:              1024 * 1024,
-				SectionStripeMergeLimit: 2,
+				TargetPageSize:    1024 * 1024,
+				TargetObjectSize:  10 * 1024 * 1024,
+				TargetSectionSize: 128,
 			}, nil, indexobj.NewBuilderMetrics(nil), nil, dataobj.Uncompacted)
 
 			require.NoError(b, err)
@@ -175,11 +173,9 @@ func BenchmarkSections_PredicateMatchers(b *testing.B) {
 			ctx := user.InjectOrgID(context.Background(), tenantID)
 
 			builder, err := indexobj.NewBuilder(tenantID, logsobj.BuilderBaseConfig{
-				TargetPageSize:          1024 * 1024,
-				TargetObjectSize:        10 * 1024 * 1024,
-				TargetSectionSize:       128,
-				BufferSize:              1024 * 1024,
-				SectionStripeMergeLimit: 2,
+				TargetPageSize:    1024 * 1024,
+				TargetObjectSize:  10 * 1024 * 1024,
+				TargetSectionSize: 128,
 			}, nil, indexobj.NewBuilderMetrics(nil), nil, dataobj.Uncompacted)
 
 			require.NoError(b, err)
