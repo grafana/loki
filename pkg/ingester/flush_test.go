@@ -196,6 +196,7 @@ func (fullWAL) Log(_ *wal.Record) error { return &os.PathError{Err: syscall.ENOS
 func (fullWAL) Start()                  {}
 func (fullWAL) Stop() error             { return nil }
 func (fullWAL) IsDiskThrottled() bool   { return false }
+func (fullWAL) Sync() error             { return nil }
 
 func Benchmark_FlushLoop(b *testing.B) {
 	var (

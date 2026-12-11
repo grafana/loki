@@ -4164,6 +4164,14 @@ wal:
   # CLI flag: -ingester.wal-record-v4-enabled
   [record_v4_enabled: <boolean> | default = false]
 
+  # Experimental. Sync the WAL to disk before committing a consumed offset to
+  # Kafka, so a committed offset is never ahead of what the WAL holds on disk.
+  # Without it, records that were only in the page cache are lost if the node
+  # goes down, and aren't read from Kafka again. Only applies to Kafka
+  # ingestion. Adds one sync per commit interval.
+  # CLI flag: -ingester.wal-sync-before-kafka-commit
+  [sync_before_kafka_commit: <boolean> | default = false]
+
 # Shard factor used in the ingesters for the in process reverse index. This MUST
 # be evenly divisible by ALL schema shard factors or Loki will not start.
 # CLI flag: -ingester.index-shards

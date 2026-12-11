@@ -417,6 +417,14 @@ func New(cfg Config, clientConfig client.Config, store Store, limits Limits, con
 		if err != nil {
 			return nil, err
 		}
+		if cfg.WAL.Enabled && cfg.WAL.SyncBeforeKafkaCommit {
+			// A committed offset is never read again, so the WAL is the only copy of that
+			// data this ingester has until the chunks are flushed. Without the sync the WAL
+			// tail can still be in the page cache when the offset is committed.
+			i.partitionReader.SetPreCommit(func(context.Context) error {
+				return i.wal.Sync()
+			})
+		}
 		i.lifecyclerWatcher.WatchService(i.partitionRingLifecycler)
 		i.lifecyclerWatcher.WatchService(i.partitionReader)
 	}
