@@ -77,6 +77,9 @@ type ingesterMetrics struct {
 	// skippedLimitRejections counts the entries an instance that accepts all
 	// entries stored although its limits would have rejected them, by reason.
 	skippedLimitRejections *prometheus.CounterVec
+	// resumeSkippedEntries counts the entries restored streams dropped because
+	// they applied them before they were restored.
+	resumeSkippedEntries prometheus.Counter
 
 	instance *instanceMetrics
 }
@@ -357,6 +360,12 @@ func newIngesterMetrics(r prometheus.Registerer, metricsNamespace string) *inges
 			Name:      "ingester_skipped_limit_rejections_total",
 			Help:      "Total number of entries stored although a limit would have rejected them, because the instance accepts all entries, by reason: stream_limit, per_stream_rate_limit or too_far_behind. Only read replicas accept all entries.",
 		}, []string{"reason"}),
+
+		resumeSkippedEntries: promauto.With(r).NewCounter(prometheus.CounterOpts{
+			Namespace: constants.Loki,
+			Name:      "ingester_resume_skipped_entries_total",
+			Help:      "Total number of entries that restored streams dropped while consuming Kafka again, because they applied them before they were restored. Only read replicas restore streams this way.",
+		}),
 
 		instance: newInstanceMetrics(r),
 	}

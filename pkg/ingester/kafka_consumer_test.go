@@ -81,7 +81,7 @@ func (f *fakePusher) PushWithTimestamp(ctx context.Context, in TimestampedPush) 
 		copy(newStream.Entries, s.Entries)
 		req.Streams = append(req.Streams, newStream)
 	}
-	f.pushes = append(f.pushes, TimestampedPush{PushRequest: req, IngestedAt: in.IngestedAt})
+	f.pushes = append(f.pushes, TimestampedPush{PushRequest: req, IngestedAt: in.IngestedAt, Offset: in.Offset})
 	return nil, nil
 }
 
@@ -93,8 +93,8 @@ func (noopCommitter) Commit(_ context.Context, _ int64) error { return nil }
 
 func TestConsumer(t *testing.T) {
 	want := []TimestampedPush{
-		{PushRequest: &logproto.PushRequest{Streams: []logproto.Stream{streamBar}}},
-		{PushRequest: &logproto.PushRequest{Streams: []logproto.Stream{streamFoo}}},
+		{PushRequest: &logproto.PushRequest{Streams: []logproto.Stream{streamBar}}, Offset: 0},
+		{PushRequest: &logproto.PushRequest{Streams: []logproto.Stream{streamFoo}}, Offset: 1},
 	}
 
 	encoders := map[string]func(*testing.T, logproto.Stream) []*kgo.Record{
@@ -138,12 +138,17 @@ func TestConsumerPassesRecordTimestamp(t *testing.T) {
 	cancel()
 	wait()
 
-	// Only the usable timestamp is passed on.
-	var got []time.Time
+	// Only the usable timestamp is passed on, and every record's offset.
+	var (
+		got     []time.Time
+		offsets []int64
+	)
 	for _, push := range pusher.pushes {
 		got = append(got, push.IngestedAt)
+		offsets = append(offsets, push.Offset)
 	}
 	require.Equal(t, []time.Time{recordTime, {}, {}}, got)
+	require.Equal(t, []int64{1, 2, 3}, offsets)
 }
 
 // consume runs the records of each stream through a consumer and returns what reached the

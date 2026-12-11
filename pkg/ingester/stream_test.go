@@ -355,7 +355,7 @@ func TestEntryErrorCorrectlyReported(t *testing.T) {
 	}
 	tracker := &mockUsageTracker{}
 
-	_, failed := s.validateEntries(context.Background(), entries, false, true, tracker, "loki")
+	_, failed := s.validateEntries(context.Background(), entries, false, true, tracker, "loki", nil)
 	require.NotEmpty(t, failed)
 	require.False(t, hasRateLimitErr(failed))
 	require.Equal(t, 13.0, tracker.discardedBytes)
@@ -891,5 +891,5 @@ func (m *providerMock) TenantConfig(userID string) *runtime.Config {
 func lockThenPush(ctx context.Context, s *stream, entries []logproto.Entry, record *wal.Record, rateLimitWholeStream bool, usageTracker push.UsageTracker, format string, recordTime time.Time) (int, error) {
 	s.chunkMtx.Lock()
 	defer s.chunkMtx.Unlock()
-	return s.Push(ctx, entries, record, rateLimitWholeStream, usageTracker, format, recordTime)
+	return s.Push(ctx, entries, record, rateLimitWholeStream, usageTracker, format, recordTime, 0)
 }

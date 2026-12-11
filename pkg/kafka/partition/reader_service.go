@@ -30,6 +30,12 @@ type StateProvider interface {
 
 type ConsumerFactory func(committer Committer, logger log.Logger) (Consumer, error)
 
+// StartOffsetFunc picks the offset a ReaderService starts consuming its partition from, in place of the
+// one after the consumer group's last committed offset. lastCommitted is that offset, or -1 if the group
+// has none. ok false keeps the default. The service calls it once, while starting, and fails to start if
+// it returns an error: it should retry the errors that may clear by themselves, until ctx is done.
+type StartOffsetFunc func(ctx context.Context, lastCommitted int64) (offset int64, ok bool, err error)
+
 type Consumer interface {
 	Start(ctx context.Context, recordsChan <-chan []Record) func()
 }
@@ -67,7 +73,22 @@ type ReaderService struct {
 	partitionID     int32
 	stateProvider   StateProvider
 
+	// startOffsetFunc is nil unless set by SetStartOffsetFunc.
+	startOffsetFunc StartOffsetFunc
+	// startOffsetOverridden is true once startOffsetFunc picked the start offset.
+	startOffsetOverridden bool
+
 	lastProcessedOffset int64
+}
+
+// SetStartOffsetFunc makes the service ask fn where to start consuming, see StartOffsetFunc. It must be
+// called before the service starts.
+//
+// When fn picks an offset, the service commits the offset before it, so that the consumer group's lag
+// counts from there, and catches up from it before it's running, whatever the consumer group had
+// committed. Offset 0 has no offset before it to commit.
+func (s *ReaderService) SetStartOffsetFunc(fn StartOffsetFunc) {
+	s.startOffsetFunc = fn
 }
 
 type ReaderConfig struct {
@@ -171,6 +192,18 @@ func (s *ReaderService) starting(ctx context.Context) error {
 		// Read from the next offset.
 		consumeOffset = lastCommittedOffset + 1
 	}
+	if s.startOffsetFunc != nil {
+		offset, ok, err := s.startOffsetFunc(ctx, max(lastCommittedOffset, int64(KafkaEndOffset)))
+		if err != nil {
+			return fmt.Errorf("picking the start offset: %w", err)
+		}
+		if ok {
+			if err := s.overrideStartOffset(ctx, logger, offset, lastCommittedOffset); err != nil {
+				return err
+			}
+			consumeOffset = offset
+		}
+	}
 	level.Debug(logger).Log("msg", "consuming from offset", "offset", consumeOffset)
 	s.reader.SetOffsetForConsumption(consumeOffset)
 
@@ -179,6 +212,35 @@ func (s *ReaderService) starting(ctx context.Context) error {
 	}
 
 	return nil
+}
+
+// overrideStartOffset prepares the service to start consuming from offset, which the start offset func
+// picked. It commits the offset before it, retrying until the commit succeeds or ctx is done.
+func (s *ReaderService) overrideStartOffset(ctx context.Context, logger log.Logger, offset, lastCommittedOffset int64) error {
+	if offset < 0 {
+		return fmt.Errorf("the start offset func picked the invalid offset %d", offset)
+	}
+	level.Info(logger).Log("msg", "starting from the offset the start offset func picked, not from the last committed offset", "offset", offset, "last_committed_offset", lastCommittedOffset)
+	s.startOffsetOverridden = true
+	// Catching up starts from offset, wherever the consumer group's commit is.
+	s.lastProcessedOffset = offset - 1
+
+	if offset == 0 || offset-1 == lastCommittedOffset {
+		return nil
+	}
+	b := backoff.New(ctx, backoff.Config{
+		MinBackoff: 100 * time.Millisecond,
+		MaxBackoff: 5 * time.Second,
+		MaxRetries: 0, // Retry until ctx is done.
+	})
+	for b.Ongoing() {
+		// Commit logs and counts its failures.
+		if err := s.committer.Commit(ctx, offset-1); err == nil {
+			return nil
+		}
+		b.Wait()
+	}
+	return fmt.Errorf("committing the offset before the start offset %d: %w", offset, b.ErrCause())
 }
 
 func (s *ReaderService) running(ctx context.Context) error {
@@ -300,8 +362,13 @@ func (s *ReaderService) fetchUntilLagSatisfied(
 			return 0, nil
 		}
 
-		if consumerGroupLastCommittedOffset == lastProducedOffset {
-			level.Info(logger).Log("msg", "partition reader found no records to consume because it is already up-to-date", "last_committed_offset", consumerGroupLastCommittedOffset, "last_produced_offset", lastProducedOffset)
+		upToDate := consumerGroupLastCommittedOffset == lastProducedOffset
+		if s.startOffsetOverridden {
+			// The group's commit may be ahead of the offset consumption started from.
+			upToDate = s.lastProcessedOffset >= lastProducedOffset
+		}
+		if upToDate {
+			level.Info(logger).Log("msg", "partition reader found no records to consume because it is already up-to-date", "last_committed_offset", consumerGroupLastCommittedOffset, "last_processed_offset", s.lastProcessedOffset, "last_produced_offset", lastProducedOffset)
 			return 0, nil
 		}
 

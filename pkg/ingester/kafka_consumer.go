@@ -157,6 +157,7 @@ func (kc *kafkaConsumer) consume(ctx context.Context, records []partition.Record
 			recordCtx := user.InjectOrgID(record.Ctx, record.TenantID)
 			push := TimestampedPush{
 				PushRequest: &logproto.PushRequest{Streams: []logproto.Stream{stream}},
+				Offset:      record.Offset,
 			}
 			if validRecordTimestamp(record.Timestamp) {
 				push.IngestedAt = record.Timestamp

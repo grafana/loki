@@ -93,6 +93,14 @@ type stream struct {
 	// acceptAll makes the stream store the entries that the per-stream rate
 	// limits and the too-far-behind window would reject. See instance.acceptAll.
 	acceptAll bool
+
+	// trackPositions makes the stream keep the positions of its entries, see
+	// position. next is the position after the last entry the stream applied,
+	// stored or discarded. resume is where a restored stream resumes: pushes
+	// drop the entries before it, which the stream applied before it was
+	// restored.
+	trackPositions bool
+	next, resume   position
 }
 
 type chunkDesc struct {
@@ -107,6 +115,15 @@ type chunkDesc struct {
 	// ingestedAt is the highest timestamp of the ingested kafka records whose
 	// entries went into this chunk.
 	ingestedAt time.Time
+
+	// start is the position of the chunk's first entry, once hasStart is true.
+	// end is set once the chunk is closed: it's the position after the last
+	// entry the stream applied while the chunk was its newest, so the stream
+	// discarded the entries between a chunk's end and the next one's start.
+	// An open chunk ends at the stream's next position. Only streams that
+	// track positions set them.
+	start, end position
+	hasStart   bool
 }
 
 // observeRecordTimestamp keeps the highest record timestamp that fed the chunk.
@@ -195,13 +212,35 @@ func (s *stream) Push(
 	format string,
 	// Timestamp of the Kafka record the entries were ingested from.
 	recordTime time.Time,
+	// Offset of the Kafka record the entries were ingested from. Only streams
+	// that track positions use it.
+	offset int64,
 ) (int, error) {
-	toStore, invalid := s.validateEntries(ctx, entries, false, rateLimitWholeStream, usageTracker, format)
+	var pos *pushPositions
+	if s.trackPositions {
+		n := len(entries)
+		defer func() {
+			if end := recordEnd(offset, n); s.next.before(end) {
+				s.next = end
+			}
+		}()
+		skipped := s.resume.skip(offset, n)
+		if skipped > 0 {
+			s.metrics.resumeSkippedEntries.Add(float64(skipped))
+			entries = entries[skipped:]
+		}
+		if len(entries) == 0 {
+			return 0, nil
+		}
+		pos = &pushPositions{offset: offset, first: skipped}
+	}
+
+	toStore, invalid := s.validateEntries(ctx, entries, false, rateLimitWholeStream, usageTracker, format, pos)
 	if rateLimitWholeStream && hasRateLimitErr(invalid) {
 		return 0, errorForFailedEntries(s, invalid, len(entries))
 	}
 
-	bytesAdded, storedEntries, entriesWithErr := s.appendEntries(ctx, toStore, usageTracker, format, recordTime)
+	bytesAdded, storedEntries, entriesWithErr := s.appendEntries(ctx, toStore, usageTracker, format, recordTime, pos)
 	if len(storedEntries) > 0 && record != nil {
 		record.AddEntries(uint64(s.fp), s.entryCt, storedEntries...)
 	}
@@ -244,9 +283,9 @@ func (s *stream) PushWalReplay(
 	}
 
 	const format = "loki"
-	toStore, invalid := s.validateEntries(ctx, entries, counter > 0, false, usageTracker, format)
+	toStore, invalid := s.validateEntries(ctx, entries, counter > 0, false, usageTracker, format, nil)
 
-	bytesAdded, storedEntries, entriesWithErr := s.appendEntries(ctx, toStore, usageTracker, format, recordTime)
+	bytesAdded, storedEntries, entriesWithErr := s.appendEntries(ctx, toStore, usageTracker, format, recordTime, nil)
 	if len(storedEntries) > 0 {
 		s.metrics.recoveredEntriesTotal.Add(float64(len(storedEntries)))
 	}
@@ -256,7 +295,9 @@ func (s *stream) PushWalReplay(
 
 // appendEntries makes sure the stream has a chunk, stores the validated entries
 // and keeps the memory chunk metric up to date. chunkMtx must be held.
-func (s *stream) appendEntries(ctx context.Context, entries []logproto.Entry, usageTracker push.UsageTracker, format string, recordTime time.Time) (int, []logproto.Entry, []entryWithError) {
+// pos holds the positions of the entries, or is nil if the stream doesn't
+// track them.
+func (s *stream) appendEntries(ctx context.Context, entries []logproto.Entry, usageTracker push.UsageTracker, format string, recordTime time.Time, pos *pushPositions) (int, []logproto.Entry, []entryWithError) {
 	prevNumChunks := len(s.chunks)
 	if prevNumChunks == 0 {
 		s.chunks = append(s.chunks, &chunkDesc{
@@ -266,7 +307,7 @@ func (s *stream) appendEntries(ctx context.Context, entries []logproto.Entry, us
 		s.metrics.chunkCreatedStats.Inc(1)
 	}
 
-	bytesAdded, storedEntries, entriesWithErr := s.storeEntries(ctx, entries, usageTracker, format, recordTime)
+	bytesAdded, storedEntries, entriesWithErr := s.storeEntries(ctx, entries, usageTracker, format, recordTime, pos)
 
 	if len(s.chunks) != prevNumChunks {
 		s.metrics.memoryChunks.Add(float64(len(s.chunks) - prevNumChunks))
@@ -356,7 +397,7 @@ func (s *stream) sendToTailers(entries []logproto.Entry) {
 	}
 }
 
-func (s *stream) storeEntries(ctx context.Context, entries []logproto.Entry, usageTracker push.UsageTracker, format string, recordTime time.Time) (int, []logproto.Entry, []entryWithError) {
+func (s *stream) storeEntries(ctx context.Context, entries []logproto.Entry, usageTracker push.UsageTracker, format string, recordTime time.Time, pos *pushPositions) (int, []logproto.Entry, []entryWithError) {
 	sp := trace.SpanFromContext(ctx)
 	sp.AddEvent("stream started to store entries", trace.WithAttributes(
 		attribute.String("labels", s.labelsString)),
@@ -370,7 +411,14 @@ func (s *stream) storeEntries(ctx context.Context, entries []logproto.Entry, usa
 	for i := 0; i < len(entries); i++ {
 		chunk := s.chunks[len(s.chunks)-1]
 		if chunk.closed || !chunk.chunk.SpaceFor(&entries[i]) || s.cutChunkForSynchronization(entries[i].Timestamp, s.highestTs, chunk, s.cfg.SyncPeriod, s.cfg.SyncMinUtilization) {
+			if pos != nil && !chunk.closed {
+				// The chunk holds what the stream applied before this entry.
+				chunk.end = pos.at(i)
+			}
 			chunk = s.cutChunk(ctx)
+		}
+		if pos != nil && !chunk.hasStart {
+			chunk.start, chunk.hasStart = pos.at(i), true
 		}
 
 		chunk.lastUpdated = time.Now()
@@ -419,7 +467,10 @@ func (s *stream) handleLoggingOfDuplicateEntry(entry logproto.Entry) {
 
 }
 
-func (s *stream) validateEntries(ctx context.Context, entries []logproto.Entry, isReplay, rateLimitWholeStream bool, usageTracker push.UsageTracker, format string) ([]logproto.Entry, []entryWithError) {
+// validateEntries returns the entries to store, and those it rejects with
+// their errors. If pos isn't nil, it records in pos.kept the index of each
+// entry to store.
+func (s *stream) validateEntries(ctx context.Context, entries []logproto.Entry, isReplay, rateLimitWholeStream bool, usageTracker push.UsageTracker, format string, pos *pushPositions) ([]logproto.Entry, []entryWithError) {
 
 	var (
 		outOfOrderSamples, outOfOrderBytes   int
@@ -433,6 +484,9 @@ func (s *stream) validateEntries(ctx context.Context, entries []logproto.Entry, 
 
 		skippedRateLimited, skippedTooFarBehind int
 	)
+	if pos != nil {
+		pos.kept = make([]int, 0, len(entries))
+	}
 
 	for i := range entries {
 		// If this entry matches our last appended line's timestamp and contents,
@@ -490,6 +544,9 @@ func (s *stream) validateEntries(ctx context.Context, entries []logproto.Entry, 
 		}
 
 		toStore = append(toStore, entries[i])
+		if pos != nil {
+			pos.kept = append(pos.kept, i)
+		}
 	}
 
 	// Each successful call to 'AllowN' advances the limiter. With all-or-nothing

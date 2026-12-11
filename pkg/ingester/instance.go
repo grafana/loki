@@ -162,6 +162,9 @@ type instance struct {
 	// must hold every entry the ingesters may have accepted, and those limits
 	// depend on stream history that the replica doesn't share.
 	acceptAll bool
+	// trackPositions makes the instance's streams keep the Kafka positions of
+	// their entries, from the offsets of its pushes. See position.
+	trackPositions bool
 }
 
 func newInstance(
@@ -270,7 +273,7 @@ func (i *instance) PushWithTimestamp(ctx context.Context, req TimestampedPush) e
 			continue
 		}
 
-		_, appendErr = s.Push(ctx, reqStream.Entries, record, rateLimitWholeStream, i.customStreamsTracker, req.Format, req.IngestedAt)
+		_, appendErr = s.Push(ctx, reqStream.Entries, record, rateLimitWholeStream, i.customStreamsTracker, req.Format, req.IngestedAt, req.Offset)
 		s.chunkMtx.Unlock()
 	}
 
@@ -337,6 +340,7 @@ func (i *instance) createStream(ctx context.Context, pushReqStream logproto.Stre
 
 	s := newStream(chunkfmt, headfmt, i.cfg, i.limiter.rateLimitStrategy, i.instanceID, fp, sortedLabels, i.streamRateCalculator, i.metrics, i.writeFailures, i.configs, retentionHours, policy)
 	s.acceptAll = i.acceptAll
+	s.trackPositions = i.trackPositions
 
 	// record will be nil when replaying the wal (we don't want to rewrite wal entries as we replay them).
 	if record != nil {
@@ -436,6 +440,7 @@ func (i *instance) createStreamByFP(ctx context.Context, ls labels.Labels, fp mo
 
 	s := newStream(chunkfmt, headfmt, i.cfg, i.limiter.rateLimitStrategy, i.instanceID, fp, sortedLabels, i.streamRateCalculator, i.metrics, i.writeFailures, i.configs, retentionHours, policy)
 	s.acceptAll = i.acceptAll
+	s.trackPositions = i.trackPositions
 
 	i.onStreamCreated(s)
 

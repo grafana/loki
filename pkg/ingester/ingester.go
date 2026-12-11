@@ -1031,6 +1031,9 @@ type TimestampedPush struct {
 	*logproto.PushRequest
 	// IngestedAt is the timestamp of the Kafka record the push was read from, or zero if there is none.
 	IngestedAt time.Time
+	// Offset is the offset of the Kafka record the push was read from. Only instances that track
+	// positions use it, and they only take pushes read from Kafka.
+	Offset int64
 }
 
 // Push implements logproto.Pusher.
