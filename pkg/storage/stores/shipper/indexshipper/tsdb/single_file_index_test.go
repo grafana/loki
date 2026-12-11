@@ -1068,6 +1068,10 @@ func (f *filterAllFilterer) ShouldFilterReadingLines(_ labels.Labels) bool {
 	return true
 }
 
+func (f *filterAllFilterer) LineFilterForStream(_ labels.Labels) func([]byte) bool {
+	return nil
+}
+
 func (f *filterAllFilterer) RequiredLabelNames() []string {
 	return nil
 }
@@ -1098,6 +1102,8 @@ func (f *policyFilterer) ShouldFilter(ls labels.Labels) bool {
 func (f *policyFilterer) ShouldFilterReadingLines(ls labels.Labels) bool {
 	return f.ShouldFilter(ls)
 }
+
+func (f *policyFilterer) LineFilterForStream(_ labels.Labels) func(line []byte) bool { return nil }
 
 func (f *policyFilterer) matches(ls labels.Labels) bool {
 	if len(f.policies) == 0 {

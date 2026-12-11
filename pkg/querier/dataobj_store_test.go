@@ -1101,6 +1101,8 @@ func (f denyAppFilterer) ShouldFilterReadingLines(streamLabels labels.Labels) bo
 	return f.ShouldFilter(streamLabels)
 }
 
+func (f denyAppFilterer) LineFilterForStream(labels.Labels) func([]byte) bool { return nil }
+
 func (f denyAppFilterer) RequiredLabelNames() []string { return []string{"app"} }
 
 func (f denyAppFilterer) PushableLabelMatchers() []*labels.Matcher {
@@ -1116,6 +1118,8 @@ func (f denyEverythingFilterer) ForRequest(context.Context) chunk.Filterer { ret
 func (f denyEverythingFilterer) ShouldFilter(labels.Labels) bool { return true }
 
 func (f denyEverythingFilterer) ShouldFilterReadingLines(labels.Labels) bool { return true }
+
+func (f denyEverythingFilterer) LineFilterForStream(labels.Labels) func([]byte) bool { return nil }
 
 func (f denyEverythingFilterer) RequiredLabelNames() []string { return nil }
 

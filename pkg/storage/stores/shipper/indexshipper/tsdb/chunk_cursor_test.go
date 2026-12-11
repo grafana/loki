@@ -151,3 +151,5 @@ func (onlySecondInstance) PushableLabelMatchers() []*labels.Matcher    { return 
 func (f onlySecondInstance) ShouldFilterReadingLines(ls labels.Labels) bool {
 	return f.ShouldFilter(ls)
 }
+
+func (onlySecondInstance) LineFilterForStream(labels.Labels) func([]byte) bool { return nil }
