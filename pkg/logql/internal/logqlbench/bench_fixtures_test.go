@@ -126,7 +126,6 @@ func buildFixtures(t testing.TB, dir string) error {
 		// the builder compares the raw numbers regardless).
 		objtest.WithTargetObjectSize(targetObjectSize),
 		objtest.WithTargetSectionSize(targetSectionSize),
-		objtest.WithBufferSize(16<<20), // 16MB
 		objtest.WithMaxPageRows(10000), // matches logsobj.BuilderBaseConfig's MaxPageRows default
 	)
 

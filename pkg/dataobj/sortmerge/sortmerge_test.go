@@ -22,11 +22,9 @@ import (
 )
 
 var testBuilderConfig = logsobj.BuilderBaseConfig{
-	TargetPageSize:          2048,
-	TargetObjectSize:        1 << 20, // 1 MiB
-	TargetSectionSize:       8 << 10, // 8 KiB
-	BufferSize:              2048 * 8,
-	SectionStripeMergeLimit: 2,
+	TargetPageSize:    2048,
+	TargetObjectSize:  1 << 20, // 1 MiB
+	TargetSectionSize: 8 << 10, // 8 KiB
 }
 
 const testTenant = "test"
