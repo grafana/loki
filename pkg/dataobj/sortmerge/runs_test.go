@@ -53,7 +53,7 @@ func (s *observedSectionIterator) Close() {
 
 func buildRunSection(t testing.TB, records ...logs.Record) *dataobj.Section {
 	t.Helper()
-	b := logs.NewBuilder(nil, logs.BuilderOptions{PageSizeHint: 2048, BufferSize: 2048, StripeMergeLimit: 2, SortOrder: logs.SortStreamASC})
+	b := logs.NewBuilder(nil, logs.BuilderOptions{PageSizeHint: 2048, SortOrder: logs.SortStreamASC})
 	for _, record := range records {
 		b.Append(record)
 	}

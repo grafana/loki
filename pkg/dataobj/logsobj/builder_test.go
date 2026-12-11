@@ -36,11 +36,9 @@ import (
 )
 
 var testBuilderConfig = BuilderBaseConfig{
-	TargetPageSize:          2048,
-	TargetObjectSize:        1 << 20, // 1 MiB
-	TargetSectionSize:       8 << 10, // 8 KiB
-	BufferSize:              2048 * 8,
-	SectionStripeMergeLimit: 2,
+	TargetPageSize:    2048,
+	TargetObjectSize:  1 << 20, // 1 MiB
+	TargetSectionSize: 8 << 10, // 8 KiB
 }
 
 const testTenant = "t1"
@@ -811,7 +809,6 @@ func BenchmarkBuilder_Append(b *testing.B) {
 	cfg := testBuilderConfig
 	cfg.TargetSectionSize = 1 << 30
 	cfg.TargetObjectSize = 1 << 31
-	cfg.BufferSize = 1 << 30
 
 	streamsToAppend := make([]logproto.Stream, streamCount)
 	for i := range streamsToAppend {
@@ -871,11 +868,9 @@ func BenchmarkBuilder_FlushAndSort(b *testing.B) {
 	// Need ~128K rows per section to reach target size of 128 MiB.
 	// ~6 logs sections would require ~768K rows.
 	benchBaseCfg := BuilderBaseConfig{
-		TargetPageSize:          2 << 20,   // 2 MiB
-		TargetObjectSize:        128 << 20, // 128 MiB (compressed)
-		TargetSectionSize:       128 << 20, // 128 MiB (uncompressed)
-		BufferSize:              16 << 20,  // 16 MiB
-		SectionStripeMergeLimit: 2,
+		TargetPageSize:    2 << 20,   // 2 MiB
+		TargetObjectSize:  128 << 20, // 128 MiB (compressed)
+		TargetSectionSize: 128 << 20, // 128 MiB (uncompressed)
 	}
 
 	benchCases := []struct {
@@ -993,11 +988,9 @@ func testFlushAndSortSchema(t *testing.T) {
 
 	makeCfg := func() BuilderBaseConfig {
 		return BuilderBaseConfig{
-			TargetPageSize:          2048,
-			TargetObjectSize:        1 << 20,
-			TargetSectionSize:       8 << 10,
-			BufferSize:              2048 * 8,
-			SectionStripeMergeLimit: 2,
+			TargetPageSize:    2048,
+			TargetObjectSize:  1 << 20,
+			TargetSectionSize: 8 << 10,
 		}
 	}
 
