@@ -722,8 +722,6 @@ func (f readingLinesFilter) RequiredLabelNames() []string {
 	return []string{constants.AggregatedMetricLabel}
 }
 
-func (f readingLinesFilter) PushableLabelMatchers() []*labels.Matcher { return nil }
-
 // Test_ChunkFilter_ReadingLines tests that only the paths that read log lines use
 // ShouldFilterReadingLines, and that every other path uses ShouldFilter.
 func Test_ChunkFilter_ReadingLines(t *testing.T) {
@@ -803,8 +801,6 @@ func (f lineCheckingFilter) ShouldFilter(labels.Labels) bool { return false }
 func (f lineCheckingFilter) ShouldFilterReadingLines(labels.Labels) bool { return false }
 
 func (f lineCheckingFilter) RequiredLabelNames() []string { return nil }
-
-func (f lineCheckingFilter) PushableLabelMatchers() []*labels.Matcher { return nil }
 
 func (f lineCheckingFilter) LineFilterForStream(lbs labels.Labels) func([]byte) bool {
 	if lbs.Get(constants.AggregatedMetricLabel) == "" {

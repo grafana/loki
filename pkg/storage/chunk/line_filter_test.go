@@ -17,7 +17,6 @@ type dropLinesFilterer struct{}
 func (dropLinesFilterer) ShouldFilter(labels.Labels) bool             { return false }
 func (dropLinesFilterer) ShouldFilterReadingLines(labels.Labels) bool { return false }
 func (dropLinesFilterer) RequiredLabelNames() []string                { return nil }
-func (dropLinesFilterer) PushableLabelMatchers() []*labels.Matcher    { return nil }
 
 func (dropLinesFilterer) LineFilterForStream(stream labels.Labels) func([]byte) bool {
 	if stream.Get("checked") != "true" {
