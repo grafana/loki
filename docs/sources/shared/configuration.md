@@ -4955,6 +4955,14 @@ otlp_config:
 # CLI flag: -limits.block-ingestion-status-code
 [block_ingestion_status_code: <int> | default = 260]
 
+# Stream labels that the distributor moves to structured metadata, to merge
+# streams that differ only in labels with many distinct values. A stream with
+# any of these labels loses them from its stream labels, and gets the label
+# __aggregated__ instead. Labels with the prefix '__' cannot be demoted.
+# Experimental.
+# CLI flag: -distributor.aggregated-labels
+[aggregated_labels: <list of strings> | default = []]
+
 # List of labels that must be present in the stream. If any of the labels are
 # missing, the stream will be discarded. This flag configures it globally for
 # all tenants. Experimental.
