@@ -74,6 +74,10 @@ type ingesterMetrics struct {
 	duplicateLogBytesTotal *prometheus.CounterVec
 	streamsOwnershipCheck  prometheus.Histogram
 
+	// skippedLimitRejections counts the entries an instance that accepts all
+	// entries stored although its limits would have rejected them, by reason.
+	skippedLimitRejections *prometheus.CounterVec
+
 	instance *instanceMetrics
 }
 
@@ -347,6 +351,12 @@ func newIngesterMetrics(r prometheus.Registerer, metricsNamespace string) *inges
 			Name:      "duplicate_log_bytes_total",
 			Help:      "The total number of bytes that were discarded for duplicate log lines.",
 		}, []string{"tenant"}),
+
+		skippedLimitRejections: promauto.With(r).NewCounterVec(prometheus.CounterOpts{
+			Namespace: constants.Loki,
+			Name:      "ingester_skipped_limit_rejections_total",
+			Help:      "Total number of entries stored although a limit would have rejected them, because the instance accepts all entries, by reason: stream_limit, per_stream_rate_limit or too_far_behind. Only read replicas accept all entries.",
+		}, []string{"reason"}),
 
 		instance: newInstanceMetrics(r),
 	}

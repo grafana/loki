@@ -155,6 +155,13 @@ type instance struct {
 	customStreamsTracker push.UsageTracker
 
 	tenantsRetention *retention.TenantsRetention
+
+	// acceptAll makes the instance and its streams store the entries that the
+	// stream count limit, the per-stream rate limits and the too-far-behind
+	// window would reject. A read replica sets it before its first push: it
+	// must hold every entry the ingesters may have accepted, and those limits
+	// depend on stream history that the replica doesn't share.
+	acceptAll bool
 }
 
 func newInstance(
@@ -309,6 +316,10 @@ func (i *instance) createStream(ctx context.Context, pushReqStream logproto.Stre
 
 	if record != nil {
 		err = i.streamCountLimiter.AssertNewStreamAllowed(i.instanceID, policy)
+		if err != nil && i.acceptAll {
+			i.metrics.skippedLimitRejections.WithLabelValues(validation.StreamLimit).Add(float64(len(pushReqStream.Entries)))
+			err = nil
+		}
 	}
 
 	if err != nil {
@@ -325,6 +336,7 @@ func (i *instance) createStream(ctx context.Context, pushReqStream logproto.Stre
 	}
 
 	s := newStream(chunkfmt, headfmt, i.cfg, i.limiter.rateLimitStrategy, i.instanceID, fp, sortedLabels, i.streamRateCalculator, i.metrics, i.writeFailures, i.configs, retentionHours, policy)
+	s.acceptAll = i.acceptAll
 
 	// record will be nil when replaying the wal (we don't want to rewrite wal entries as we replay them).
 	if record != nil {
@@ -423,6 +435,7 @@ func (i *instance) createStreamByFP(ctx context.Context, ls labels.Labels, fp mo
 	policy := i.resolvePolicyForStream(ctx, ls)
 
 	s := newStream(chunkfmt, headfmt, i.cfg, i.limiter.rateLimitStrategy, i.instanceID, fp, sortedLabels, i.streamRateCalculator, i.metrics, i.writeFailures, i.configs, retentionHours, policy)
+	s.acceptAll = i.acceptAll
 
 	i.onStreamCreated(s)
 

@@ -2186,3 +2186,132 @@ func TestPushRecordTimestamp(t *testing.T) {
 		})
 	}
 }
+
+// newAcceptAllTestInstances returns two instances with the same limits: one
+// that applies them, and one that accepts all entries, with its own metrics.
+func newAcceptAllTestInstances(t *testing.T, l validation.Limits) (limited, acceptAll *instance, metrics *ingesterMetrics) {
+	t.Helper()
+	limits, err := validation.NewOverrides(l, nil)
+	require.NoError(t, err)
+
+	cfg := defaultConfig()
+	cfg.MaxChunkAge = 2 * time.Hour
+
+	newTestInstance := func(metrics *ingesterMetrics) *instance {
+		limiter := NewLimiter(limits, NilMetrics, newIngesterRingLimiterStrategy(&ringCountMock{count: 1}, 1), &TenantBasedStrategy{limits: limits})
+		inst, err := newInstance(cfg, defaultPeriodConfigs, "test", limiter, loki_runtime.DefaultTenantConfigs(), noopWAL{}, metrics, &OnceSwitch{}, nil, nil, nil, NewStreamRateCalculator(), nil, nil, retention.NewTenantsRetention(limits))
+		require.NoError(t, err)
+		return inst
+	}
+
+	metrics = newIngesterMetrics(prometheus.NewRegistry(), constants.Loki)
+	acceptAll = newTestInstance(metrics)
+	acceptAll.acceptAll = true
+	return newTestInstance(NilMetrics), acceptAll, metrics
+}
+
+func pushEntries(inst *instance, lbs string, entries ...logproto.Entry) error {
+	return inst.Push(context.Background(), &logproto.PushRequest{Streams: []logproto.Stream{{Labels: lbs, Entries: entries}}})
+}
+
+// streamEntries returns the number of entries the stream holds, or 0 if the
+// instance has no such stream.
+func streamEntries(t *testing.T, inst *instance, lbs string) int {
+	t.Helper()
+	ls, err := syntax.ParseLabels(lbs)
+	require.NoError(t, err)
+	s, ok := inst.streams.Load(ls.String())
+	if !ok {
+		return 0
+	}
+	s.chunkMtx.RLock()
+	defer s.chunkMtx.RUnlock()
+	n := 0
+	for _, c := range s.chunks {
+		n += c.chunk.Size()
+	}
+	return n
+}
+
+func skippedLimitRejections(metrics *ingesterMetrics, reason string) float64 {
+	return promtestutil.ToFloat64(metrics.skippedLimitRejections.WithLabelValues(reason))
+}
+
+func TestInstance_AcceptAll_StreamLimit(t *testing.T) {
+	l := defaultLimitsTestConfig()
+	l.MaxLocalStreamsPerUser = 1
+	l.MaxGlobalStreamsPerUser = 0
+	limited, acceptAll, metrics := newAcceptAllTestInstances(t, l)
+
+	ts := time.Now().Add(-time.Hour)
+	first := logproto.Entry{Timestamp: ts, Line: "line"}
+	second := []logproto.Entry{first, {Timestamp: ts.Add(time.Second), Line: "line"}}
+
+	require.NoError(t, pushEntries(limited, `{app="a"}`, first))
+	require.ErrorContains(t, pushEntries(limited, `{app="b"}`, second...), "maximum active stream limit exceeded")
+	require.Equal(t, 0, streamEntries(t, limited, `{app="b"}`))
+
+	require.NoError(t, pushEntries(acceptAll, `{app="a"}`, first))
+	require.NoError(t, pushEntries(acceptAll, `{app="b"}`, second...))
+	require.Equal(t, 2, streamEntries(t, acceptAll, `{app="b"}`))
+	require.Equal(t, 2.0, skippedLimitRejections(metrics, validation.StreamLimit))
+}
+
+func TestInstance_AcceptAll_TooFarBehind(t *testing.T) {
+	limited, acceptAll, metrics := newAcceptAllTestInstances(t, defaultLimitsTestConfig())
+
+	latest := logproto.Entry{Timestamp: time.Now().Add(-time.Hour), Line: "line"}
+	late := logproto.Entry{Timestamp: latest.Timestamp.Add(-limited.cfg.MaxChunkAge/2 - time.Minute), Line: "late"}
+
+	require.NoError(t, pushEntries(limited, `{app="a"}`, latest))
+	require.ErrorContains(t, pushEntries(limited, `{app="a"}`, late), "too far behind")
+	require.Equal(t, 1, streamEntries(t, limited, `{app="a"}`))
+
+	require.NoError(t, pushEntries(acceptAll, `{app="a"}`, latest))
+	require.NoError(t, pushEntries(acceptAll, `{app="a"}`, late))
+	require.Equal(t, 2, streamEntries(t, acceptAll, `{app="a"}`))
+	require.Equal(t, 1.0, skippedLimitRejections(metrics, validation.TooFarBehind))
+}
+
+func TestInstance_AcceptAll_RateLimits(t *testing.T) {
+	ts := time.Now().Add(-time.Hour)
+	entries := make([]logproto.Entry, 0, 10)
+	for j := range 10 {
+		entries = append(entries, logproto.Entry{Timestamp: ts.Add(time.Duration(j) * time.Second), Line: strings.Repeat("x", 40)})
+	}
+
+	for _, tc := range []struct {
+		name        string
+		wholeStream bool
+	}{
+		{name: "per entry"},
+		{name: "whole stream", wholeStream: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			l := defaultLimitsTestConfig()
+			l.PerStreamRateLimit = 100
+			l.PerStreamRateLimitBurst = 100
+			l.ShardStreams.Enabled = tc.wholeStream
+			limited, acceptAll, metrics := newAcceptAllTestInstances(t, l)
+
+			require.ErrorContains(t, pushEntries(limited, `{app="a"}`, entries...), "Per stream rate limit exceeded")
+			kept := streamEntries(t, limited, `{app="a"}`)
+			require.Less(t, kept, len(entries))
+
+			require.NoError(t, pushEntries(acceptAll, `{app="a"}`, entries...))
+			require.Equal(t, len(entries), streamEntries(t, acceptAll, `{app="a"}`))
+			require.Equal(t, float64(len(entries)-kept), skippedLimitRejections(metrics, validation.StreamRateLimit))
+		})
+	}
+}
+
+// An instance that accepts all entries still drops an entry equal to the
+// stream's last one.
+func TestInstance_AcceptAll_DropsDuplicates(t *testing.T) {
+	_, acceptAll, _ := newAcceptAllTestInstances(t, defaultLimitsTestConfig())
+
+	entry := logproto.Entry{Timestamp: time.Now().Add(-time.Hour), Line: "line"}
+	require.NoError(t, pushEntries(acceptAll, `{app="a"}`, entry))
+	require.NoError(t, pushEntries(acceptAll, `{app="a"}`, entry))
+	require.Equal(t, 1, streamEntries(t, acceptAll, `{app="a"}`))
+}

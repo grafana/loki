@@ -89,6 +89,10 @@ type stream struct {
 
 	retentionHours string
 	policy         string
+
+	// acceptAll makes the stream store the entries that the per-stream rate
+	// limits and the too-far-behind window would reject. See instance.acceptAll.
+	acceptAll bool
 }
 
 type chunkDesc struct {
@@ -426,6 +430,8 @@ func (s *stream) validateEntries(ctx context.Context, entries []logproto.Entry, 
 		lastLine                             = s.lastLine
 		highestTs                            = s.highestTs
 		toStore                              = make([]logproto.Entry, 0, len(entries))
+
+		skippedRateLimited, skippedTooFarBehind int
 	)
 
 	for i := range entries {
@@ -437,6 +443,9 @@ func (s *stream) validateEntries(ctx context.Context, entries []logproto.Entry, 
 		//
 		// NOTE: it's still possible for duplicates to be appended if a stream is
 		// deleted from inactivity.
+		//
+		// A stream that accepts all entries drops them too: it already holds the
+		// same entry, and queriers drop identical entries anyway.
 		if entries[i].Timestamp.Equal(lastLine.ts) &&
 			entries[i].Line == lastLine.content &&
 			labelsEqual(entries[i].StructuredMetadata, lastLine.structuredMetadata) {
@@ -448,21 +457,27 @@ func (s *stream) validateEntries(ctx context.Context, entries []logproto.Entry, 
 
 		now := time.Now()
 		if !rateLimitWholeStream && !s.limiter.AllowN(now, entryBytes) {
-			failedEntriesWithError = append(failedEntriesWithError, entryWithError{&entries[i], &validation.ErrStreamRateLimit{RateLimit: flagext.ByteSize(limit), Labels: s.labelsString, Bytes: flagext.ByteSize(entryBytes)}})
-			s.writeFailures.Log(s.tenant, failedEntriesWithError[len(failedEntriesWithError)-1].e)
-			rateLimitedSamples++
-			rateLimitedBytes += entryBytes
-			continue
+			if !s.acceptAll {
+				failedEntriesWithError = append(failedEntriesWithError, entryWithError{&entries[i], &validation.ErrStreamRateLimit{RateLimit: flagext.ByteSize(limit), Labels: s.labelsString, Bytes: flagext.ByteSize(entryBytes)}})
+				s.writeFailures.Log(s.tenant, failedEntriesWithError[len(failedEntriesWithError)-1].e)
+				rateLimitedSamples++
+				rateLimitedBytes += entryBytes
+				continue
+			}
+			skippedRateLimited++
 		}
 
 		// The validity window for unordered writes is the highest timestamp present minus 1/2 * max-chunk-age.
 		cutoff := highestTs.Add(-s.cfg.MaxChunkAge / 2)
 		if !isReplay && !highestTs.IsZero() && cutoff.After(entries[i].Timestamp) {
-			failedEntriesWithError = append(failedEntriesWithError, entryWithError{&entries[i], chunkenc.ErrTooFarBehind(entries[i].Timestamp, cutoff)})
-			s.writeFailures.Log(s.tenant, fmt.Errorf("%w for stream %s", failedEntriesWithError[len(failedEntriesWithError)-1].e, s.labels))
-			outOfOrderSamples++
-			outOfOrderBytes += entryBytes
-			continue
+			if !s.acceptAll {
+				failedEntriesWithError = append(failedEntriesWithError, entryWithError{&entries[i], chunkenc.ErrTooFarBehind(entries[i].Timestamp, cutoff)})
+				s.writeFailures.Log(s.tenant, fmt.Errorf("%w for stream %s", failedEntriesWithError[len(failedEntriesWithError)-1].e, s.labels))
+				outOfOrderSamples++
+				outOfOrderBytes += entryBytes
+				continue
+			}
+			skippedTooFarBehind++
 		}
 
 		validBytes += entryBytes
@@ -481,7 +496,10 @@ func (s *stream) validateEntries(ctx context.Context, entries []logproto.Entry, 
 	// ingestion, the limiter should only be advanced when the whole stream can be
 	// sent
 	now := time.Now()
-	if rateLimitWholeStream && !s.limiter.AllowN(now, validBytes) {
+	wholeStreamRateLimited := rateLimitWholeStream && !s.limiter.AllowN(now, validBytes)
+	if wholeStreamRateLimited && s.acceptAll {
+		skippedRateLimited += len(toStore)
+	} else if wholeStreamRateLimited {
 		// Report that the whole stream was rate limited
 		rateLimitedSamples = len(toStore)
 		failedEntriesWithError = make([]entryWithError, 0, len(toStore))
@@ -499,6 +517,13 @@ func (s *stream) validateEntries(ctx context.Context, entries []logproto.Entry, 
 
 		// Log the only last error to the write failures manager.
 		s.writeFailures.Log(s.tenant, failedEntriesWithError[len(failedEntriesWithError)-1].e)
+	}
+
+	if skippedRateLimited > 0 {
+		s.metrics.skippedLimitRejections.WithLabelValues(validation.StreamRateLimit).Add(float64(skippedRateLimited))
+	}
+	if skippedTooFarBehind > 0 {
+		s.metrics.skippedLimitRejections.WithLabelValues(validation.TooFarBehind).Add(float64(skippedTooFarBehind))
 	}
 
 	s.streamRateCalculator.Record(s.tenant, s.labelHash, s.labelHashNoShard, totalBytes)
