@@ -6432,9 +6432,10 @@ remote_write:
   # Configure remote write clients. A map with remote client id as key. For
   # details, see
   # https://prometheus.io/docs/prometheus/latest/configuration/configuration/#remote_write
-  # Specifying a header with key 'X-Scope-OrgID' under the 'headers' section of
-  # RemoteWriteConfig is not permitted. If specified, it will be dropped during
-  # config parsing.
+  # When 'add_org_id_header' is true (default), any header with key
+  # 'X-Scope-OrgID' under the 'headers' section of RemoteWriteConfig is dropped
+  # and replaced with the tenant ID. When false, a user-specified
+  # 'X-Scope-OrgID' header is kept and sent as-is.
   [clients: <map of string to RemoteWriteConfig>]
 
   # Enable remote-write functionality.
