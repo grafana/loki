@@ -66,6 +66,7 @@ func TestConfig_Validate(t *testing.T) {
 		{name: "rejects entries_per_shard of 0 while the planner is enabled", modify: func(c *DataObjPlannerConfig) { c.EntriesPerShard = 0 }},
 		{name: "rejects bytes_per_shard of 0 while the planner is enabled", modify: func(c *DataObjPlannerConfig) { c.BytesPerShard = 0 }},
 		{name: "rejects max_rounds of 0 while the planner is enabled", modify: func(c *DataObjPlannerConfig) { c.MaxRounds = 0 }},
+		{name: "rejects a negative capacity while the planner is enabled", modify: func(c *DataObjPlannerConfig) { c.Capacity = -1 }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := newValidConfig(t)

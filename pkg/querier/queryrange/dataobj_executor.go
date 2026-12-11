@@ -61,9 +61,13 @@ type DataObjPlannerConfig struct {
 	// one with a pipeline, an unwrap, or a bytes aggregation.
 	BytesPerShard flagext.ByteSize `yaml:"bytes_per_shard"`
 
-	// MaxRounds limits the sub-queries of a query to this many times its parallelism. A query
-	// keeps at least plannerMinShards shards per split, so it can exceed the limit.
+	// MaxRounds limits the sub-queries of a query to this many times the capacity. A query keeps at
+	// least plannerMinShards shards per split, so it can exceed the limit.
 	MaxRounds int `yaml:"max_rounds"`
+
+	// Capacity is the number of sub-queries that the queriers run at the same time for a tenant. 0
+	// uses the max query parallelism of the tenant.
+	Capacity int `yaml:"capacity"`
 }
 
 // RegisterFlagsWithPrefix registers the flags of the planner.
@@ -72,7 +76,8 @@ func (cfg *DataObjPlannerConfig) RegisterFlagsWithPrefix(prefix string, f *flag.
 	f.IntVar(&cfg.EntriesPerShard, prefix+"entries-per-shard", 8_000_000, "Experimental: The index entries one shard should read, for a metric query that reads only timestamps and stream labels.")
 	cfg.BytesPerShard = 200 * 1024 * 1024
 	f.Var(&cfg.BytesPerShard, prefix+"bytes-per-shard", "Experimental: The index bytes one shard should read, for a metric query that reads log lines: one with a pipeline, an unwrap, or a bytes aggregation.")
-	f.IntVar(&cfg.MaxRounds, prefix+"max-rounds", 4, "Experimental: The most sub-queries of a planned query, as a multiple of the parallelism of the tenant. A query keeps at least 4 shards per split, so it can exceed this limit.")
+	f.IntVar(&cfg.MaxRounds, prefix+"max-rounds", 4, "Experimental: The most sub-queries of a planned query, as a multiple of the capacity. A query keeps at least 4 shards per split, so it can exceed this limit.")
+	f.IntVar(&cfg.Capacity, prefix+"capacity", 0, "Experimental: The number of sub-queries that the queriers run at the same time for a tenant. The planner sizes plans to it. 0 uses the max query parallelism of the tenant.")
 }
 
 // Validate returns an error when the planner is enabled with a setting that is not positive.
@@ -82,6 +87,9 @@ func (cfg *DataObjPlannerConfig) Validate() error {
 	}
 	if cfg.EntriesPerShard <= 0 || cfg.BytesPerShard == 0 || cfg.MaxRounds <= 0 {
 		return errors.New("invalid dataobj_planner config: entries_per_shard, bytes_per_shard and max_rounds must be greater than 0")
+	}
+	if cfg.Capacity < 0 {
+		return errors.New("invalid dataobj_planner config: capacity must not be negative")
 	}
 	return nil
 }
@@ -116,8 +124,9 @@ type planInputs struct {
 	// log lines. workPerShard is the work one shard should do, in the same unit.
 	work         uint64
 	workPerShard uint64
-	parallelism  int
-	maxRounds    int
+	// capacity is the number of sub-queries that run at the same time.
+	capacity  int
+	maxRounds int
 	// length is the range of the query.
 	length time.Duration
 	// minInterval is the shortest split length allowed: the longest range vector of the query, so
@@ -125,6 +134,37 @@ type planInputs struct {
 	minInterval time.Duration
 	// countSplits returns the number of splits of the query for a split interval.
 	countSplits func(interval time.Duration) int
+	shortening  shortening
+}
+
+// maxSubQueries returns the most sub-queries of a plan: maxRounds times the capacity.
+func (in planInputs) maxSubQueries() int {
+	return max(in.maxRounds, 1) * max(in.capacity, 1)
+}
+
+// shortening limits how far choosePlan shortens the splits of a query whose splits need more than
+// plannerMaxShards shards.
+type shortening struct {
+	// floor is the shortest split length.
+	floor time.Duration
+	// budget is the sub-query count that a plan must be under to shorten its splits again.
+	budget int
+}
+
+// shorteningFor returns the shortening of a query.
+//
+// A query that reads only timestamps and labels re-reads pages of its timestamp and label columns
+// at every split boundary. Its splits shorten only while the plan is under one round of capacity,
+// and to a quarter of the length at most.
+//
+// A query that reads log lines reads about the same bytes at any split length, because its lines
+// dominate the re-reads. Its splits shorten until a split fits in plannerMaxShards shards, within
+// the most sub-queries of in.
+func shorteningFor(in planInputs, readsLines bool) shortening {
+	if readsLines {
+		return shortening{floor: max(plannerMinSplitInterval, in.minInterval), budget: in.maxSubQueries()}
+	}
+	return shortening{floor: max(plannerMinSplitInterval, in.minInterval, in.length/4), budget: max(in.capacity, 1)}
 }
 
 // choosePlan returns the plan of a query.
@@ -132,17 +172,16 @@ type planInputs struct {
 // It starts from splits of plannerBaseSplitInterval, or minInterval when that is longer. Each split
 // gets one shard for each workPerShard of its share of the work, as a power of two from
 // plannerMinShards to plannerMaxShards. Then:
-//   - Over maxRounds times the parallelism, it lengthens the splits, then lowers the most shards
-//     allowed. A longer split reads less data again, and shards up to plannerMaxShards read none.
-//   - When a split needs more than the most shards and the plan is under one round, it shortens the
-//     splits down to a quarter of the length. A heavy short query then uses the parallelism it has.
+//   - Over the most sub-queries, it lengthens the splits, then lowers the most shards allowed. A
+//     longer split reads less data again, and shards up to plannerMaxShards read none.
+//   - When a split needs more than the most shards, it halves the splits within the limits of
+//     in.shortening. A heavy query then spreads over the capacity it has.
 //
 // No split is shorter than minInterval or plannerMinSplitInterval. When the splits are at least
 // twice the length and have plannerMinShards shards, choosePlan returns the plan even if it is over
 // the cap.
 func choosePlan(in planInputs) queryPlan {
-	parallelism := max(in.parallelism, 1)
-	maxSubQueries := max(in.maxRounds, 1) * parallelism
+	maxSubQueries := in.maxSubQueries()
 	maxShards := plannerMaxShards
 
 	at := func(interval time.Duration) queryPlan {
@@ -164,8 +203,7 @@ func choosePlan(in planInputs) queryPlan {
 		}
 	}
 
-	floor := max(plannerMinSplitInterval, in.minInterval, in.length/4)
-	for result.subQueries() < parallelism && result.interval/2 >= floor &&
+	for result.subQueries() < in.shortening.budget && result.interval/2 >= in.shortening.floor &&
 		neededShards(workPerSplit(in.work, result.splits), in.workPerShard) > uint64(maxShards) {
 		shorter := at(result.interval / 2)
 		if shorter.subQueries() > maxSubQueries {
@@ -337,10 +375,14 @@ func (e *dataObjExecutor) metricRange(ctx context.Context, req *LokiRequest, sta
 	readsLines := readsLogLines(expr)
 	work, workPerShard := e.cfg.DataObjPlanner.work(indexStats, readsLines)
 	maxRange, _ := maxRangeVectorAndOffsetDuration(expr)
+	capacity := e.cfg.DataObjPlanner.Capacity
+	if capacity <= 0 {
+		capacity = MinWeightedParallelism(ctx, tenantIDs, e.schema.Configs, e.limits, model.Time(req.StartTs.UnixMilli()), model.Time(req.EndTs.UnixMilli()))
+	}
 	inputs := planInputs{
 		work:         work,
 		workPerShard: workPerShard,
-		parallelism:  MinWeightedParallelism(ctx, tenantIDs, e.schema.Configs, e.limits, model.Time(req.StartTs.UnixMilli()), model.Time(req.EndTs.UnixMilli())),
+		capacity:     capacity,
 		maxRounds:    e.cfg.DataObjPlanner.MaxRounds,
 		length:       req.EndTs.Sub(req.StartTs),
 		minInterval:  maxRange,
@@ -348,6 +390,7 @@ func (e *dataObjExecutor) metricRange(ctx context.Context, req *LokiRequest, sta
 			return len(e.splitter.splitWithInterval(now, tenantIDs, req, interval))
 		},
 	}
+	inputs.shortening = shorteningFor(inputs, readsLines)
 	plan := choosePlan(inputs)
 	splits := e.splitter.splitWithInterval(now, tenantIDs, req, plan.interval)
 
@@ -374,7 +417,7 @@ func (e *dataObjExecutor) metricRange(ctx context.Context, req *LokiRequest, sta
 		"index_bytes", indexStats.Bytes,
 		"reads_lines", readsLines,
 		"work_per_shard", workPerShard,
-		"parallelism", inputs.parallelism,
+		"capacity", inputs.capacity,
 		"split_interval", plan.interval,
 		"splits", plan.splits,
 		"shards", plan.shards,
