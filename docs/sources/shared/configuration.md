@@ -1975,6 +1975,16 @@ ingest_limits_frontend_client:
   # CLI flag: -ingest-limits-frontend-client.shuffle-shard-size
   [shuffle_shard_size: <int> | default = 1]
 
+  # The request timeout. A zero duration means infinite timeout.
+  # CLI flag: -ingest-limits-frontend-client.request-timeout
+  [request_timeout: <duration> | default = 1s]
+
+  # The maximum number of times a failed request is retried. Retries a different
+  # instance each time and then repeats. 0 means infinite retries until a
+  # request succeeds or its context is canceled.
+  # CLI flag: -ingest-limits-frontend-client.max-retries
+  [max_retries: <int> | default = 3]
+
 # Configuration for 'runtime config' module, responsible for reloading runtime
 # configuration file.
 [runtime_config: <runtime_config>]
