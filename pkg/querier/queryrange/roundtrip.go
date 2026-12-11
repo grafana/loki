@@ -1197,7 +1197,7 @@ func NewInstantMetricTripperware(
 		if cfg.CacheInstantMetricResults {
 			results = &plannedResultsCache{cache: c, extractor: PrometheusExtractor{}, cacheGenNumLoader: cacheGenNumLoader, retentionEnabled: retentionEnabled}
 		}
-		planner = &instantQueryPlanner{newDataObjPlanner(cfg, engineOpts, log, limits, schema, merger, metrics, metricsNamespace, results)}
+		planner = &instantQueryPlanner{dataObjPlanner: newDataObjPlanner(cfg, engineOpts, log, limits, schema, merger, metrics, metricsNamespace, results)}
 	}
 
 	return base.MiddlewareFunc(func(next base.Handler) base.Handler {
