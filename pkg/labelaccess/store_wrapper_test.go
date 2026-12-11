@@ -28,6 +28,7 @@ import (
 	storage_config "github.com/grafana/loki/v3/pkg/storage/config"
 	loki_types "github.com/grafana/loki/v3/pkg/storage/types"
 	loki_util "github.com/grafana/loki/v3/pkg/util"
+	"github.com/grafana/loki/v3/pkg/util/constants"
 	util_log "github.com/grafana/loki/v3/pkg/util/log"
 	"github.com/grafana/loki/v3/pkg/validation"
 )
@@ -249,6 +250,194 @@ func TestWrapperLabelNamesForMetricName(t *testing.T) {
 			require.NoError(t, err)
 			require.ElementsMatch(t, tc.expected, names)
 		})
+	}
+}
+
+// recordingStore records the matchers of each label values and label names
+// call it receives.
+type recordingStore struct {
+	storage.Store
+	calls [][]string
+}
+
+func (s *recordingStore) LabelValuesForMetricName(_ context.Context, _ string, _, _ model.Time, _ string, _ string, matchers ...*labels.Matcher) ([]string, error) {
+	s.record(matchers)
+	return []string{"value"}, nil
+}
+
+func (s *recordingStore) LabelNamesForMetricName(_ context.Context, _ string, _, _ model.Time, _ string, matchers ...*labels.Matcher) ([]string, error) {
+	s.record(matchers)
+	return []string{"name"}, nil
+}
+
+func (s *recordingStore) record(matchers []*labels.Matcher) {
+	call := make([]string, len(matchers))
+	for i, m := range matchers {
+		call[i] = m.String()
+	}
+	s.calls = append(s.calls, call)
+}
+
+func TestWrapperExcludesInternalStreams(t *testing.T) {
+	const (
+		excludeAggregated = `__aggregated_metric__=""`
+		excludePattern    = `__pattern__=""`
+	)
+
+	for _, tc := range []struct {
+		name          string
+		noHeader      bool
+		policySet     LabelPolicySet
+		extraMatchers []*labels.Matcher
+		expected      [][]string
+	}{
+		{
+			name:          "no label policy header",
+			noHeader:      true,
+			extraMatchers: []*labels.Matcher{labels.MustNewMatcher(labels.MatchEqual, "app", "api")},
+			expected:      [][]string{{`app="api"`}},
+		},
+		{
+			name:          "no label policy header, request selects aggregated metrics",
+			noHeader:      true,
+			extraMatchers: []*labels.Matcher{labels.MustNewMatcher(labels.MatchEqual, "__aggregated_metric__", "svc")},
+			expected:      [][]string{{`__aggregated_metric__="svc"`}},
+		},
+		{
+			name:          "no label policy header, request selects patterns",
+			noHeader:      true,
+			extraMatchers: []*labels.Matcher{labels.MustNewMatcher(labels.MatchEqual, "__pattern__", "svc")},
+			expected:      [][]string{{`__pattern__="svc"`}},
+		},
+		{
+			name: "no policy for tenant",
+			policySet: LabelPolicySet{"other-tenant": {
+				{Selector: []*types.LabelMatcher{eq("env", "dev")}},
+			}},
+			extraMatchers: []*labels.Matcher{labels.MustNewMatcher(labels.MatchEqual, "app", "api")},
+			expected:      [][]string{{`app="api"`}},
+		},
+		{
+			name: "one policy",
+			policySet: LabelPolicySet{tenantName: {
+				{Selector: []*types.LabelMatcher{neq("env", "prod")}},
+			}},
+			expected: [][]string{
+				{`env!="prod"`, excludeAggregated, excludePattern},
+			},
+		},
+		{
+			name: "one policy and request matchers",
+			policySet: LabelPolicySet{tenantName: {
+				{Selector: []*types.LabelMatcher{neq("env", "prod"), eq("team", "a")}},
+			}},
+			extraMatchers: []*labels.Matcher{labels.MustNewMatcher(labels.MatchEqual, "app", "api")},
+			expected: [][]string{
+				{`env!="prod"`, `team="a"`, `app="api"`, excludeAggregated, excludePattern},
+			},
+		},
+		{
+			name: "two policies",
+			policySet: LabelPolicySet{tenantName: {
+				{Selector: []*types.LabelMatcher{neq("env", "prod")}},
+				{Selector: []*types.LabelMatcher{eq("team", "a")}},
+			}},
+			extraMatchers: []*labels.Matcher{labels.MustNewMatcher(labels.MatchEqual, "app", "api")},
+			expected: [][]string{
+				{`env!="prod"`, `app="api"`, excludeAggregated, excludePattern},
+				{`team="a"`, `app="api"`, excludeAggregated, excludePattern},
+			},
+		},
+		{
+			name: "request already excludes aggregated metrics",
+			policySet: LabelPolicySet{tenantName: {
+				{Selector: []*types.LabelMatcher{neq("env", "prod")}},
+			}},
+			extraMatchers: []*labels.Matcher{labels.MustNewMatcher(labels.MatchEqual, "__aggregated_metric__", "")},
+			expected: [][]string{
+				{`env!="prod"`, excludeAggregated, excludePattern},
+			},
+		},
+		{
+			name: "request selects aggregated metrics",
+			policySet: LabelPolicySet{tenantName: {
+				{Selector: []*types.LabelMatcher{neq("env", "prod")}},
+			}},
+			extraMatchers: []*labels.Matcher{labels.MustNewMatcher(labels.MatchEqual, "__aggregated_metric__", "svc")},
+			expected: [][]string{
+				{`env!="prod"`, `__aggregated_metric__="svc"`, excludeAggregated, excludePattern},
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := user.InjectOrgID(context.Background(), tenantName)
+			if !tc.noHeader {
+				ctx = InjectLabelMatchersContext(ctx, tc.policySet)
+			}
+			from, through := loki_util.RoundToMilliseconds(time.Unix(0, 0), time.Unix(10, 0))
+
+			t.Run("label values", func(t *testing.T) {
+				rs := &recordingStore{}
+				_, err := WrapStore(rs).LabelValuesForMetricName(ctx, tenantName, from, through, "logs", "env", tc.extraMatchers...)
+				require.NoError(t, err)
+				require.Equal(t, tc.expected, rs.calls)
+			})
+
+			t.Run("label names", func(t *testing.T) {
+				rs := &recordingStore{}
+				_, err := WrapStore(rs).LabelNamesForMetricName(ctx, tenantName, from, through, "logs", tc.extraMatchers...)
+				require.NoError(t, err)
+				require.Equal(t, tc.expected, rs.calls)
+			})
+		})
+	}
+}
+
+// TestWrapperInternalLabelValues covers requesting the values of an internal
+// stream label itself, as opposed to filtering by one.
+func TestWrapperInternalLabelValues(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		noHeader  bool
+		policySet LabelPolicySet
+		expected  [][]string
+	}{
+		{
+			name:     "no label policy header",
+			noHeader: true,
+			expected: [][]string{{}},
+		},
+		{
+			name: "no policy for tenant",
+			policySet: LabelPolicySet{"other-tenant": {
+				{Selector: []*types.LabelMatcher{neq("env", "prod")}},
+			}},
+			expected: [][]string{{}},
+		},
+		{
+			name: "one policy",
+			policySet: LabelPolicySet{tenantName: {
+				{Selector: []*types.LabelMatcher{neq("env", "prod")}},
+			}},
+			expected: [][]string{
+				{`env!="prod"`, `__aggregated_metric__=""`, `__pattern__=""`},
+			},
+		},
+	} {
+		for _, labelName := range []string{constants.AggregatedMetricLabel, constants.PatternLabel} {
+			t.Run(tc.name+" "+labelName, func(t *testing.T) {
+				ctx := user.InjectOrgID(context.Background(), tenantName)
+				if !tc.noHeader {
+					ctx = InjectLabelMatchersContext(ctx, tc.policySet)
+				}
+				from, through := loki_util.RoundToMilliseconds(time.Unix(0, 0), time.Unix(10, 0))
+
+				rs := &recordingStore{}
+				_, err := WrapStore(rs).LabelValuesForMetricName(ctx, tenantName, from, through, "logs", labelName)
+				require.NoError(t, err)
+				require.Equal(t, tc.expected, rs.calls)
+			})
+		}
 	}
 }
 
