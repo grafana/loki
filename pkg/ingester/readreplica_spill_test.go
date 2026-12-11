@@ -188,7 +188,7 @@ func TestReadReplica_RestoresChunkFiles(t *testing.T) {
 }
 
 // A restarted replica serves the chunks of its files, and consumes again only
-// what they don't hold.
+// what they don't hold, even without a checkpoint.
 func TestReadReplica_RestartServesChunkFiles(t *testing.T) {
 	_, kafkaCfg := testkafka.CreateCluster(t, 1, "logs")
 	cfg := readReplicaTestConfig(t)
@@ -215,6 +215,8 @@ func TestReadReplica_RestartServesChunkFiles(t *testing.T) {
 	}, 10*time.Second, 50*time.Millisecond)
 	r1.StopAsync()
 	require.NoError(t, r1.AwaitTerminated(context.Background()))
+	// Without its checkpoints, the replica consumes the retain period again.
+	require.NoError(t, os.RemoveAll(cfg.checkpointsDir()))
 
 	r2 := newTestReadReplica(t, cfg, kafkaCfg)
 	startReadReplica(t, r2)

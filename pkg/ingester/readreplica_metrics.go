@@ -10,7 +10,8 @@ import (
 // Where a read replica starts consuming its partition from, for
 // startOffsetSource.
 const (
-	startOffsetFromTime = "time"
+	startOffsetFromCheckpoint = "checkpoint"
+	startOffsetFromTime       = "time"
 )
 
 // Why a read replica removes a chunk file it found at startup, for
@@ -32,6 +33,11 @@ type readReplicaMetrics struct {
 	diskFull                prometheus.Gauge
 	sweepDuration           prometheus.Histogram
 	startOffsetSource       *prometheus.CounterVec
+	checkpointDuration      prometheus.Histogram
+	checkpointFailures      prometheus.Counter
+	checkpointReadFailures  prometheus.Counter
+	checkpointSize          prometheus.Gauge
+	lastCheckpoint          prometheus.Gauge
 }
 
 func newReadReplicaMetrics(r prometheus.Registerer) *readReplicaMetrics {
@@ -90,7 +96,33 @@ func newReadReplicaMetrics(r prometheus.Registerer) *readReplicaMetrics {
 		startOffsetSource: promauto.With(r).NewCounterVec(prometheus.CounterOpts{
 			Namespace: constants.Loki,
 			Name:      "read_replica_start_offset_source_total",
-			Help:      "Total number of times the read replica started consuming its partition, by what decided the offset: time, the first record of the retain period.",
+			Help:      "Total number of times the read replica started consuming its partition, by what decided the offset: checkpoint, its latest checkpoint, or time, the first record of the retain period and its margin.",
 		}, []string{"source"}),
+		checkpointDuration: promauto.With(r).NewHistogram(prometheus.HistogramOpts{
+			Namespace: constants.Loki,
+			Name:      "read_replica_checkpoint_duration_seconds",
+			Help:      "How long the read replica takes to write a checkpoint.",
+			Buckets:   prometheus.ExponentialBuckets(0.1, 2, 12),
+		}),
+		checkpointFailures: promauto.With(r).NewCounter(prometheus.CounterOpts{
+			Namespace: constants.Loki,
+			Name:      "read_replica_checkpoint_failures_total",
+			Help:      "Total number of checkpoints the read replica failed to write.",
+		}),
+		checkpointReadFailures: promauto.With(r).NewCounter(prometheus.CounterOpts{
+			Namespace: constants.Loki,
+			Name:      "read_replica_checkpoint_read_failures_total",
+			Help:      "Total number of checkpoints the read replica skipped at startup because they were corrupt or of another partition.",
+		}),
+		checkpointSize: promauto.With(r).NewGauge(prometheus.GaugeOpts{
+			Namespace: constants.Loki,
+			Name:      "read_replica_checkpoint_size_bytes",
+			Help:      "Size of the read replica's latest checkpoint.",
+		}),
+		lastCheckpoint: promauto.With(r).NewGauge(prometheus.GaugeOpts{
+			Namespace: constants.Loki,
+			Name:      "read_replica_last_checkpoint_timestamp_seconds",
+			Help:      "When the read replica last wrote a checkpoint, as a Unix timestamp.",
+		}),
 	}
 }

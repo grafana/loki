@@ -194,6 +194,13 @@ read_replica:
   # CLI flag: -read-replica.sweep-interval
   [sweep_interval: <duration> | default = 30s]
 
+  # How often the read replica checkpoints the chunks it has in memory, and
+  # where each stream resumes, to its directory. It also checkpoints when it
+  # stops. A restarted read replica consumes its partition again from its latest
+  # checkpoint.
+  # CLI flag: -read-replica.checkpoint-interval
+  [checkpoint_interval: <duration> | default = 5m]
+
   # The usage (0.0 to 1.0) of the directory's filesystem at which the read
   # replica stops consuming its partition, until eviction frees space. Set to 0
   # to never stop.

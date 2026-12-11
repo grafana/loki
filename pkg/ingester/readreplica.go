@@ -38,12 +38,13 @@ const readReplicaStartMargin = 15 * time.Minute
 
 // ReadReplicaConfig configures the read-replica target.
 type ReadReplicaConfig struct {
-	InstanceID        string        `yaml:"instance_id" doc:"default=<hostname>"`
-	ConsumerGroup     string        `yaml:"consumer_group"`
-	Directory         string        `yaml:"directory"`
-	RetainPeriod      time.Duration `yaml:"retain_period"`
-	SweepInterval     time.Duration `yaml:"sweep_interval"`
-	DiskFullThreshold float64       `yaml:"disk_full_threshold"`
+	InstanceID         string        `yaml:"instance_id" doc:"default=<hostname>"`
+	ConsumerGroup      string        `yaml:"consumer_group"`
+	Directory          string        `yaml:"directory"`
+	RetainPeriod       time.Duration `yaml:"retain_period"`
+	SweepInterval      time.Duration `yaml:"sweep_interval"`
+	CheckpointInterval time.Duration `yaml:"checkpoint_interval"`
+	DiskFullThreshold  float64       `yaml:"disk_full_threshold"`
 }
 
 // RegisterFlags registers the read replica's flags.
@@ -57,6 +58,7 @@ func (cfg *ReadReplicaConfig) RegisterFlags(f *flag.FlagSet) {
 	f.StringVar(&cfg.Directory, "read-replica.directory", "read-replica", "The directory where the read replica keeps its closed chunks, in the chunks subdirectory. Put it on a persistent volume, so that a restarted read replica serves its chunks without consuming them again.")
 	f.DurationVar(&cfg.RetainPeriod, "read-replica.retain-period", 3*time.Hour, "How long the read replica keeps a chunk after it was cut. A chunk is cut when it's full, past its max age, or idle; an idle chunk counts as cut one idle period after its newest Kafka record. It should cover -querier.query-ingesters-within.")
 	f.DurationVar(&cfg.SweepInterval, "read-replica.sweep-interval", 30*time.Second, "How often the read replica closes idle chunks, moves the closed chunks to its directory, and evicts the chunks past the retain period.")
+	f.DurationVar(&cfg.CheckpointInterval, "read-replica.checkpoint-interval", 5*time.Minute, "How often the read replica checkpoints the chunks it has in memory, and where each stream resumes, to its directory. It also checkpoints when it stops. A restarted read replica consumes its partition again from its latest checkpoint.")
 	f.Float64Var(&cfg.DiskFullThreshold, "read-replica.disk-full-threshold", 0.90, "The usage (0.0 to 1.0) of the directory's filesystem at which the read replica stops consuming its partition, until eviction frees space. Set to 0 to never stop.")
 }
 
@@ -81,6 +83,9 @@ func (cfg *ReadReplicaConfig) Validate() error {
 	}
 	if cfg.SweepInterval <= 0 {
 		return errors.New("the read replica's sweep interval must be positive")
+	}
+	if cfg.CheckpointInterval <= 0 {
+		return errors.New("the read replica's checkpoint interval must be positive")
 	}
 	if _, err := partitionring.ExtractPartitionID(cfg.InstanceID); err != nil {
 		return fmt.Errorf("the read replica's instance ID: %w", err)
@@ -119,6 +124,17 @@ type ReadReplica struct {
 
 	instancesMtx sync.RWMutex
 	instances    map[string]*instance
+
+	// nextOffset is the first offset whose record the replica may not have
+	// applied: it applied every record before it.
+	nextOffset atomic.Int64
+	// checkpointOffset is where the restored checkpoint resumes from, if
+	// there's one.
+	checkpointOffset   int64
+	restoredCheckpoint bool
+	checkpointSeq      uint64
+	checkpointDone     chan struct{}
+	stopCheckpointing  context.CancelFunc
 
 	// diskUsage returns the usage of the filesystem of a directory.
 	diskUsage func(dir string) (float64, error)
@@ -177,7 +193,7 @@ func NewReadReplica(
 		kafkaCfg,
 		partitionID,
 		cfg.InstanceID,
-		NewKafkaConsumerFactory(r, registerer, kafkaCfg.MaxConsumerWorkers),
+		r.trackApplied(NewKafkaConsumerFactory(r, registerer, kafkaCfg.MaxConsumerWorkers)),
 		logger,
 		registerer,
 		nil,
@@ -198,17 +214,30 @@ func (r *ReadReplica) starting(ctx context.Context) error {
 	if err := r.restoreChunkFiles(); err != nil {
 		return fmt.Errorf("restoring the chunk files: %w", err)
 	}
+	var err error
+	r.checkpointOffset, r.restoredCheckpoint, err = r.restoreCheckpoint()
+	if err != nil {
+		return err
+	}
+	if r.restoredCheckpoint {
+		// A checkpoint before the start offset is picked resumes from here.
+		r.nextOffset.Store(r.checkpointOffset)
+	}
 	// Evict what expired while the replica was down.
 	r.sweep(time.Now())
 
-	// Sweep while catching up too, so that the replay of a whole retain
-	// period doesn't pile up in memory.
+	// Sweep and checkpoint while catching up too, so that the replay of a
+	// whole retain period doesn't pile up in memory, and a restart while
+	// catching up doesn't start over.
 	sweepCtx, cancel := context.WithCancel(context.Background())
 	r.stopSweep, r.sweepDone = cancel, make(chan struct{})
 	go r.sweepLoop(sweepCtx)
+	checkpointCtx, cancel := context.WithCancel(context.Background())
+	r.stopCheckpointing, r.checkpointDone = cancel, make(chan struct{})
+	go r.checkpointLoop(checkpointCtx)
 
 	if err := services.StartAndAwaitRunning(ctx, r.reader); err != nil {
-		r.stopSweeping()
+		r.stopLoops()
 		return fmt.Errorf("starting the partition reader: %w", err)
 	}
 	return nil
@@ -226,29 +255,39 @@ func (r *ReadReplica) running(ctx context.Context) error {
 func (r *ReadReplica) stopping(_ error) error {
 	close(r.tailersQuit)
 	err := services.StopAndAwaitTerminated(context.Background(), r.reader)
-	r.stopSweeping()
+	r.stopLoops()
+	// Nothing consumes anymore, so the restart resumes right after what the
+	// replica applied.
+	_ = r.checkpoint()
 	r.streamRateCalculator.Stop()
 	return err
 }
 
-func (r *ReadReplica) stopSweeping() {
+func (r *ReadReplica) stopLoops() {
 	if r.stopSweep != nil {
 		r.stopSweep()
 		<-r.sweepDone
 	}
+	if r.stopCheckpointing != nil {
+		r.stopCheckpointing()
+		<-r.checkpointDone
+	}
 }
 
-// startOffset is the partition reader's start offset func. Without anything
-// to resume from, the replica consumes the records of the retain period, and
-// a margin, again.
+// startOffset is the partition reader's start offset func. The replica
+// resumes from its checkpoint. Without one, or if it's older than the retain
+// period and its margin, it consumes the records of the retain period, and
+// the margin, again.
 func (r *ReadReplica) startOffset(ctx context.Context, _ int64) (int64, bool, error) {
 	since := time.Now().Add(-r.cfg.RetainPeriod - readReplicaStartMargin)
-	offset, err := r.offsetAfter(ctx, since)
+	timeOffset, err := r.offsetAfter(ctx, since)
 	if err != nil {
 		return 0, false, err
 	}
-	level.Info(r.logger).Log("msg", "consuming the partition from the first record of the retain period", "since", since, "offset", offset)
-	r.replicaMetrics.startOffsetSource.WithLabelValues(startOffsetFromTime).Inc()
+	offset, source := pickStartOffset(r.checkpointOffset, r.restoredCheckpoint, timeOffset)
+	level.Info(r.logger).Log("msg", "picked the offset to consume the partition from", "offset", offset, "source", source, "retain_period_start", since, "retain_period_offset", timeOffset, "has_checkpoint", r.restoredCheckpoint, "checkpoint_offset", r.checkpointOffset)
+	r.replicaMetrics.startOffsetSource.WithLabelValues(source).Inc()
+	r.nextOffset.Store(offset)
 	return offset, true, nil
 }
 
