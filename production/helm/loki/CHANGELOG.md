@@ -13,6 +13,8 @@ Entries should include a reference to the pull request that introduced the chang
 
 ## Unreleased
 
+- [CHANGE] Bump `kiwigrid/k8s-sidecar` image tag from `2.5.0` to `2.14.3` to remediate critical CVEs (CVE-2026-31789, CVE-2026-144304). [#27099](https://github.com/grafana/loki/issues/27099)
+
 ## 7.7.0
 
 - [CHANGE] Changed version of Grafana Enterprise Logs to 3.6.20 (updated `enterprise.version`, and `enterprise.image.tag`).

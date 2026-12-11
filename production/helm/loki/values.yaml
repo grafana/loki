@@ -4125,7 +4125,7 @@ sidecar:
     # -- The Docker registry and image for the k8s sidecar
     repository: kiwigrid/k8s-sidecar
     # -- Docker image tag
-    tag: 2.5.0
+    tag: 2.14.3
     # -- Docker image sha. If empty, no sha will be used
     sha: ""
     # -- Docker image pull policy
@@ -4134,7 +4134,7 @@ sidecar:
   resources: {}
   #   limits:
   #     cpu: 100m
-  #     memory: 100Mi
+  #     memory: 128Mi
   #   requests:
   #     cpu: 50m
   #     memory: 50Mi
