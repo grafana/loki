@@ -730,7 +730,7 @@ func newRealStack(t *testing.T) *realStack {
 // bucket and the committed offsets.
 func flushSerially(t *testing.T, recordsByFlush [][]*kgo.Record) (map[string][]byte, []int64) {
 	stack := newRealStack(t)
-	decoder, err := kafka.NewDecoder()
+	decoder, err := kafka.NewDecoder("test", nil)
 	require.NoError(t, err)
 
 	m := NewMultiObjectBuilder(stack.factory, stack.targetSize, stack.watermarks, testOverrides{})
@@ -911,13 +911,31 @@ func TestProcessor_AppendErrors(t *testing.T) {
 		require.Equal(t, int64(3), p.lastOffset)
 	})
 
-	t.Run("counts a record that fails to decode as processed", func(t *testing.T) {
-		p := newProc(newTestBuilderFactory())
+	t.Run("skips decode failures and continues processing", func(t *testing.T) {
+		reg := prometheus.NewRegistry()
+		var logs bytes.Buffer
+		records := make(chan *kgo.Record, 3)
+		p := newProcessor(newTestMultiBuilder(), records, &mockFlushCommitter{}, testOverrides{}, time.Hour, 0, 0, log.NewLogfmtLogger(&logs), reg)
+		legacy := logproto.Stream{Labels: `{job="test"}`, Entries: []logproto.Entry{{Timestamp: rec, Line: "legacy"}}}
+		legacyData, err := legacy.Marshal()
+		require.NoError(t, err)
+		records <- &kgo.Record{Key: []byte("tenant"), Value: []byte("not a stream"), Partition: 2, Offset: 7, Timestamp: rec}
+		records <- &kgo.Record{Key: []byte("tenant"), Value: legacyData, Partition: 2, Offset: 8, Timestamp: rec}
+		records <- newRecord(t, 9)
+		close(records)
 
-		err := p.processRecord(t.Context(), &kgo.Record{Key: []byte("tenant"), Value: []byte("not a stream"), Offset: 7})
-
-		require.Error(t, err)
-		require.Equal(t, int64(7), p.lastOffset)
+		require.NoError(t, p.runUntilStopped(t.Context()))
+		require.Equal(t, int64(9), p.lastOffset)
+		require.Positive(t, p.builder.GetEstimatedSize())
+		require.Equal(t, 2.0, testutil.ToFloat64(p.metrics.recordFailures))
+		require.Contains(t, logs.String(), "partition=2 offset=7")
+		require.Contains(t, logs.String(), "partition=2 offset=8")
+		require.NoError(t, testutil.GatherAndCompare(reg, strings.NewReader(`
+# HELP loki_kafka_decode_failures_total Number of Kafka records that failed decoding, by consumer and reason.
+# TYPE loki_kafka_decode_failures_total counter
+loki_kafka_decode_failures_total{consumer="dataobj-builder",reason="invalid_record"} 1
+loki_kafka_decode_failures_total{consumer="dataobj-builder",reason="legacy_format"} 1
+`), "loki_kafka_decode_failures_total"))
 	})
 }
 

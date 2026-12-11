@@ -74,7 +74,7 @@ However, the querier must be told which ring to use to find the ingesters that h
 This section groups the relevant configuration blocks at a high level. For the full list of fields and their defaults, refer to the [Configuration reference](https://grafana.com/docs/loki/<LOKI_VERSION>/reference/loki-config-ref/).
 
 - **`kafka_config`**: the Kafka client configuration shared by every Loki component that reads or writes Kafka records. It includes the broker addresses (`reader_config.address` and `writer_config.address`), the topic name, SASL credentials, producer tuning (`producer_linger`, `producer_max_inflight_requests_per_broker`, `producer_max_record_size_bytes`, `write_timeout`, `producer_max_buffered_bytes`), and consumer tuning (`max_consumer_lag_at_startup`, `consumer_group_offset_commit_interval`, `max_consumer_workers`). If the Kafka producer can't keep up, writes fail with backpressure errors; refer to [Troubleshoot Kafka producer backpressure](https://grafana.com/docs/loki/<LOKI_VERSION>/operations/troubleshooting/troubleshoot-ingest/#error-kafka-producer-backpressure) to diagnose them.
-- **`distributor.kafka_writes_enabled`** and **`distributor.ingester_writes_enabled`**: control whether the distributor writes to Kafka, to ingesters over gRPC, or both. At least one must be `true`.
+- **`distributor.kafka_writes_enabled`** and **`distributor.ingester_writes_enabled`**: control whether the distributor writes to Kafka, to ingesters over gRPC, or both. At least one must be `true`. Kafka writes also require `distributor.otlp_config.defer_attribute_expansion: true`.
 - **`ingester.kafka_ingestion`**: controls whether ingesters consume from Kafka, and configures the partition ring key-value store that ingesters, distributors, queriers, and rulers use to coordinate partition ownership.
 - **`querier.query_partition_ingesters`**: controls whether the querier, and any ruler evaluating rules locally, looks up ingesters using the partition ring instead of the classic hash ring. Set this to `true` only after the Kafka-consuming ingesters have caught up and held data for at least `querier.query_ingesters_within` (default: 3 hours); otherwise recent queries can return incomplete results. Defaults to `false`.
 - **`limits_config.ingestion_partitions_tenant_shard_size`**: the number of Kafka partitions a single tenant's data is shuffle-sharded across. The default, `0`, means a tenant's data uses all partitions.
@@ -164,6 +164,8 @@ Write to both Kafka and ingesters at the same time so you can validate Kafka-bas
 ```yaml
 distributor:
   kafka_writes_enabled: true
+  otlp_config:
+    defer_attribute_expansion: true
   ingester_writes_enabled: true
 
 ingester:
@@ -185,6 +187,8 @@ Once you've validated dual-write and switched queriers to the partition ring, yo
 ```yaml
 distributor:
   kafka_writes_enabled: true
+  otlp_config:
+    defer_attribute_expansion: true
   ingester_writes_enabled: false
 
 ingester:
@@ -209,6 +213,8 @@ This example connects to a managed Kafka-protocol-compatible service, such as Wa
 ```yaml
 distributor:
   kafka_writes_enabled: true
+  otlp_config:
+    defer_attribute_expansion: true
   ingester_writes_enabled: true
 
 ingester:

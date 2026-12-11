@@ -1584,7 +1584,7 @@ func TestDistributorPushToKafka(t *testing.T) {
 		require.NoError(t, err)
 
 		require.Equal(t, uint64(1), kafkaWriter.pushes)
-		decoder, err := kafka.NewDecoder()
+		decoder, err := kafka.NewDecoder("test", nil)
 		require.NoError(t, err)
 		var entries []logproto.Entry
 		for _, record := range kafkaWriter.records {
@@ -1653,7 +1653,7 @@ func TestDistributorPushToKafka(t *testing.T) {
 					{Timestamp: first.Timestamp, Line: first.Line, StructuredMetadata: buildNestedAttrs("service_name", "entry", "scope_name", "first")},
 					{Timestamp: second.Timestamp, Line: second.Line, StructuredMetadata: buildNestedAttrs("scope_name", "second", "service_name", "resource")},
 				}
-				decoder, err := kafka.NewDecoder()
+				decoder, err := kafka.NewDecoder("test", nil)
 				require.NoError(t, err)
 				decoded := 0
 				for _, record := range producer.records {

@@ -1,13 +1,19 @@
 package kafka
 
 import (
+	"errors"
+	"fmt"
 	"math/rand"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/prometheus/prometheus/model/labels"
 	"github.com/stretchr/testify/require"
+
+	"github.com/grafana/loki/pkg/push"
 
 	"github.com/grafana/loki/v3/pkg/logproto"
 )
@@ -35,7 +41,7 @@ func TestEncoderDecoder(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			decoder, err := NewDecoder()
+			decoder, err := NewDecoder("test", nil)
 			require.NoError(t, err)
 
 			records, err := EncodeInternal(0, "test-tenant", *logproto.FromStream(tt.stream), tt.maxSize)
@@ -78,9 +84,8 @@ func TestEncoderSingleEntryTooLarge(t *testing.T) {
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "single entry")
 }
-
 func TestEncoderDecoderEmptyStream(t *testing.T) {
-	decoder, err := NewDecoder()
+	decoder, err := NewDecoder("test", nil)
 	require.NoError(t, err)
 
 	stream := logproto.InternalStreamAdapter{
@@ -162,7 +167,7 @@ func TestStreamLabels(t *testing.T) {
 		},
 	}
 
-	decoder, err := NewDecoder()
+	decoder, err := NewDecoder("test", nil)
 	require.NoError(t, err)
 
 	for _, tc := range tests {
@@ -203,8 +208,157 @@ func TestStreamLabels(t *testing.T) {
 	require.Error(t, err)
 }
 
+func TestDecodeResetsOutputAcrossRecords(t *testing.T) {
+	native := logproto.Stream{Labels: `{app="native"}`, Hash: 999, Entries: []push.Entry{internalEntry("a")}}
+	larger := logproto.Stream{Labels: `{app="larger"}`, Entries: []push.Entry{internalEntry("a"), internalEntry("b"), internalEntry("c")}}
+	tests := []struct {
+		name        string
+		stream      logproto.InternalStreamAdapter
+		wantEntries []push.Entry
+	}{
+		{"native", *logproto.FromStream(native), native.Entries},
+		{
+			name: "shared attributes",
+			stream: logproto.InternalStreamAdapter{
+				Labels: `{app="shared"}`,
+				ResourceLogs: []logproto.ResourceLogs{{
+					Attrs: internalAttrs("host", "host-1"),
+					ScopeLogs: []logproto.ScopeLogs{{
+						Attrs:   internalAttrs("scope", "lib"),
+						Entries: []push.Entry{internalEntry("a", "trace_id", "1"), internalEntry("b")},
+					}},
+				}},
+			},
+			wantEntries: []push.Entry{
+				internalEntry("a", "host", "host-1", "scope", "lib", "trace_id", "1"),
+				internalEntry("b", "host", "host-1", "scope", "lib"),
+			},
+		},
+		{"larger native record", *logproto.FromStream(larger), larger.Entries},
+		{
+			name: "empty nested group",
+			stream: logproto.InternalStreamAdapter{
+				Labels:       `{app="empty"}`,
+				ResourceLogs: []logproto.ResourceLogs{{ScopeLogs: []logproto.ScopeLogs{{}}}},
+			},
+		},
+	}
+	decoder, err := NewDecoder("test", nil)
+	require.NoError(t, err)
+	// Reuse one decoder in order; repeat to check reuse after the empty record.
+	for cycle := range 2 {
+		for _, tc := range tests {
+			t.Run(fmt.Sprintf("cycle %d/%s", cycle, tc.name), func(t *testing.T) {
+				got, ls, err := decoder.Decode(marshalInternalStream(t, tc.stream))
+				require.NoError(t, err)
+				require.Equal(t, tc.stream.Labels, got.Labels)
+				require.Equal(t, tc.stream.Labels, ls.String())
+				require.Equal(t, tc.stream.Hash, got.Hash)
+				require.Len(t, got.Entries, len(tc.wantEntries))
+				for i, want := range tc.wantEntries {
+					require.Equal(t, want.Timestamp, got.Entries[i].Timestamp)
+					require.Equal(t, want.Line, got.Entries[i].Line)
+					require.ElementsMatch(t, want.StructuredMetadata, got.Entries[i].StructuredMetadata)
+				}
+			})
+		}
+	}
+}
+
+func TestDecoderFailures(t *testing.T) {
+	legacy := logproto.Stream{Labels: `{app="test"}`, Entries: []push.Entry{internalEntry("legacy")}}
+	legacyData, err := legacy.Marshal()
+	require.NoError(t, err)
+	legacy.Hash = 123
+	legacyHashOnly := logproto.Stream{Labels: legacy.Labels, Hash: legacy.Hash}
+	legacyHashOnlyData, err := legacyHashOnly.Marshal()
+	require.NoError(t, err)
+	valid := marshalInternalStream(t, *logproto.FromStream(legacy))
+	badLabels := marshalInternalStream(t, logproto.InternalStreamAdapter{Labels: `{app=`})
+	for _, tc := range []struct {
+		name                string
+		data                []byte
+		decodeReason        string
+		withoutLabelsReason string
+	}{
+		{"legacy entries", legacyData, "legacy_format", "legacy_format"},
+		{"legacy hash only", legacyHashOnlyData, "legacy_format", "legacy_format"},
+		{"malformed", []byte("invalid data"), "invalid_record", "invalid_record"},
+		{"truncated nested", valid[:len(valid)-1], "invalid_record", "invalid_record"},
+		{"truncated flat", legacyData[:len(legacyData)-1], "invalid_record", "invalid_record"},
+		{"invalid labels", badLabels, "invalid_labels", ""},
+		{"empty data", nil, "", "invalid_record"},
+	} {
+		for _, method := range []struct {
+			name   string
+			decode func(*Decoder, []byte) (logproto.Stream, error)
+			reason string
+		}{
+			{"Decode", func(d *Decoder, data []byte) (logproto.Stream, error) {
+				stream, _, err := d.Decode(data)
+				return stream, err
+			}, tc.decodeReason},
+			{"DecodeWithoutLabels", (*Decoder).DecodeWithoutLabels, tc.withoutLabelsReason},
+		} {
+			t.Run(tc.name+"/"+method.name, func(t *testing.T) {
+				reg := prometheus.NewRegistry()
+				// Recreated decoders share counters; different consumers keep separate totals.
+				for _, consumer := range []string{"first", "first", "second"} {
+					decoder, err := NewDecoder(consumer, reg)
+					require.NoError(t, err)
+					_, err = method.decode(decoder, tc.data)
+					if method.reason == "" {
+						require.NoError(t, err)
+					} else {
+						require.Error(t, err)
+						var legacyErr *LegacyRecordError
+						require.Equal(t, method.reason == "legacy_format", errors.As(err, &legacyErr))
+					}
+
+					// The next valid record must decode cleanly.
+					got, err := method.decode(decoder, valid)
+					require.NoError(t, err)
+					require.Equal(t, legacy, got)
+				}
+				if method.reason == "" {
+					require.Zero(t, testutil.CollectAndCount(reg, "loki_kafka_decode_failures_total"))
+					return
+				}
+				require.NoError(t, testutil.GatherAndCompare(reg, strings.NewReader(fmt.Sprintf(`
+# HELP loki_kafka_decode_failures_total Number of Kafka records that failed decoding, by consumer and reason.
+# TYPE loki_kafka_decode_failures_total counter
+loki_kafka_decode_failures_total{consumer="first",reason="%[1]s"} 2
+loki_kafka_decode_failures_total{consumer="second",reason="%[1]s"} 1
+`, method.reason)), "loki_kafka_decode_failures_total"))
+			})
+		}
+	}
+}
+
+// Partition ingesters share a decoder across concurrent workers.
+func TestDecodeWithoutLabelsIsSafeForConcurrentUse(t *testing.T) {
+	decoder, err := NewDecoder("test", nil)
+	require.NoError(t, err)
+	for i := range 8 {
+		stream := logproto.Stream{
+			Labels:  fmt.Sprintf(`{app="test-%d"}`, i),
+			Hash:    uint64(i),
+			Entries: []push.Entry{internalEntry(fmt.Sprintf("line-%d", i))},
+		}
+		data := marshalInternalStream(t, *logproto.FromStream(stream))
+		t.Run(fmt.Sprintf("stream %d", i), func(t *testing.T) {
+			t.Parallel()
+			for range 50 {
+				got, err := decoder.DecodeWithoutLabels(data)
+				require.NoError(t, err)
+				require.Equal(t, stream, got)
+			}
+		})
+	}
+}
+
 func BenchmarkEncodeDecode(b *testing.B) {
-	decoder, _ := NewDecoder()
+	decoder, _ := NewDecoder("test", nil)
 	stream := logproto.FromStream(generateStream(1000, 200))
 
 	b.ResetTimer()
@@ -220,6 +374,13 @@ func BenchmarkEncodeDecode(b *testing.B) {
 			}
 		}
 	}
+}
+
+func marshalInternalStream(t testing.TB, stream logproto.InternalStreamAdapter) []byte {
+	t.Helper()
+	data, err := stream.Marshal()
+	require.NoError(t, err)
+	return data
 }
 
 // Helper function to generate a test stream

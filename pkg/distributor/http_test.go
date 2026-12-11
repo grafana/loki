@@ -665,7 +665,7 @@ func TestOTLPPushHandlerAttributeExpansion(t *testing.T) {
 					} else {
 						require.Error(t, nested.Unmarshal(producer.records[0].Value))
 					}
-					decoder, err := kafka.NewDecoder()
+					decoder, err := kafka.NewDecoder("test", nil)
 					require.NoError(t, err)
 					decoded, err := decoder.DecodeWithoutLabels(producer.records[0].Value)
 					require.NoError(t, err)

@@ -66,9 +66,17 @@ The following changes affect rolling back to Loki 3.x:
 
 - The ingester writes the TSDB head WAL in a new format that Loki 3.7.x and earlier can't read. Refer to [TSDB head WAL chunk records use a new binary format](#tsdb-head-wal-chunk-records-use-a-new-binary-format).
 - If you configure the experimental TSDB schema v14, earlier versions can't read the index. Refer to [TSDB schema v14](#tsdb-schema-v14).
-- If you enable `distributor.otlp_config.defer_attribute_expansion`, consumers of Kafka records must run Loki 4.0 or later. Refer to [Optional deferred OTLP attribute expansion](#optional-deferred-otlp-attribute-expansion).
+- Kafka writes require deferred OTLP attribute expansion and consumers that support nested records (Loki 4.0 or later). Refer to [Kafka requires deferred attribute expansion](#kafka-requires-deferred-attribute-expansion).
 
 ## Main / Unreleased
+
+### Kafka requires deferred attribute expansion
+
+Kafka writes now require `distributor.otlp_config.defer_attribute_expansion: true`. Distributors configured with Kafka writes enabled and deferred expansion disabled fail to start. The option remains optional for non-Kafka ingestion.
+
+Kafka consumers no longer decode legacy flat records, including records written by older distributors with deferred expansion disabled. Undecodable records are skipped, logged with their offset, and counted in `loki_kafka_decode_failures_total`, labeled by `consumer` and `reason`. The `legacy_format` reason distinguishes valid flat records from malformed records (`invalid_record`); consumers that parse stream labels also report `invalid_labels`.
+
+Before upgrading, enable deferred expansion on every Kafka-writing distributor using a release that supports both record formats. Wait until legacy records have expired from Kafka and cannot be replayed before upgrading consumers. Allow for the configured Kafka retention period, not just current consumer lag. Skipped records aren't ingested by the consumer that rejects them.
 
 ### Experimental per-push stream packing
 
@@ -326,15 +334,15 @@ Delegating stream count limits to the ingest-limits service is now a per-tenant 
 
 The ingester-wide setting `ingester.delegate_stream_limits_enabled` (`-ingester.delegate-stream-limits-enabled`) still works and is deprecated. It provides the default of the per-tenant limit, so existing configurations keep their behavior.
 
-#### Optional deferred OTLP attribute expansion
+#### Deferred OTLP attribute expansion
 
 By default, Loki copies OTLP resource and scope attributes configured as structured metadata into each log entry during parsing.
 
-To defer expansion, set `distributor.otlp_config.defer_attribute_expansion` to `true` (`-distributor.otlp.defer-attribute-expansion`). This keeps those attributes shared during distributor processing and Kafka writes until downstream components need them expanded, reducing repeated copying. The option defaults to `false`.
+To defer expansion, set `distributor.otlp_config.defer_attribute_expansion` to `true` (`-distributor.otlp.defer-attribute-expansion`). This keeps those attributes shared during distributor processing and Kafka writes until downstream components need them expanded, reducing repeated copying. The option defaults to `false`, but must be enabled for Kafka ingestion.
 
-Enabling this option also changes the Kafka record format. Before enabling it, ensure all deployed services consuming log records from Kafka (`partition-ingester`, `dataobj-builder`, and `logline-index-builder`) are running Loki 4.0 or later.
+Kafka writes always use the nested record format. All services consuming these records, including partition ingesters, pattern ingesters, data object builders, and logline index builders, must support that format (Loki 4.0 or later).
 
-Disabling this option restores expansion during parsing and the previous format for new Kafka writes. Consumers must remain on Loki 4.0 or later for as long as records written while the option was enabled remain in Kafka.
+For Kafka ingestion, this option is now required; disabling it fails configuration validation rather than restoring the legacy record format. Before upgrading an existing Kafka deployment, follow [Kafka requires deferred attribute expansion](#kafka-requires-deferred-attribute-expansion). For non-Kafka ingestion, disabling it restores expansion during parsing.
 
 #### Stricter JSON payload validation
 

@@ -81,13 +81,15 @@ Roll out this new ingester group before you enable any Kafka writes in the next 
 
 ### 3. Enable dual-write
 
-On your distributors, set `distributor.kafka_writes_enabled: true` while keeping `distributor.ingester_writes_enabled: true` (the default).
+On your distributors, set `distributor.kafka_writes_enabled: true` and `distributor.otlp_config.defer_attribute_expansion: true` while keeping `distributor.ingester_writes_enabled: true` (the default).
 Additionally, set `ingester.kafka_ingestion.enabled: true` while keeping it `false` on the existing ingester group. This means that the old ingester group and the distributors cannot share the same config file. (Not setting this would cause the error `kafka is enabled in distributor but not in ingester` on startup.)
 
 ```yaml
 # Distributor config
 distributor:
   kafka_writes_enabled: true
+  otlp_config:
+    defer_attribute_expansion: true
   ingester_writes_enabled: true
 ingester:
   kafka_ingestion:
@@ -149,6 +151,8 @@ Once queries are reading from your Kafka-consuming ingesters, you can stop writi
 # Distributor config
 distributor:
   kafka_writes_enabled: true
+  otlp_config:
+    defer_attribute_expansion: true
   ingester_writes_enabled: false
 ```
 

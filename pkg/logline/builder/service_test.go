@@ -1,9 +1,13 @@
 package builder
 
 import (
+	"bytes"
 	"context"
+	"fmt"
 	"maps"
+	"os"
 	"runtime/debug"
+	"strings"
 	"testing"
 	"time"
 
@@ -423,9 +427,9 @@ func TestService_WaitForFlushBackpressure(t *testing.T) {
 	svc.waitForFlushBackpressure(ctx)
 
 	// Pending flush AND flush trigger met → blocks until flush completes.
-	// Use max_age with a past firstAppend to trigger shouldFlush.
+	// Use max_age with a past processing time to trigger shouldFlush.
 	svc.builderMtx.Lock()
-	svc.activeBuilder.firstAppend = time.Now().Add(-time.Hour)
+	svc.firstRecordProcessedAt = time.Now().Add(-time.Hour)
 	svc.cfg.FlushOnMaxAge = time.Nanosecond
 	svc.builderMtx.Unlock()
 
@@ -504,7 +508,7 @@ func TestService_FlushTickerTriggersMaxAge(t *testing.T) {
 	go func() { _ = svc.StartAsync(ctx) }()
 	require.NoError(t, svc.AwaitRunning(ctx))
 
-	// Produce a single record so the builder has data with firstAppend set.
+	// Produce a single record to start the flush timers.
 	producer, err := kgo.NewClient(
 		kgo.SeedBrokers(cluster.ListenAddrs()[0]),
 		kgo.DefaultProduceTopic(testTopic),
@@ -533,101 +537,84 @@ func TestService_FlushTickerTriggersMaxAge(t *testing.T) {
 	require.NoError(t, svc.AwaitTerminated(ctx))
 }
 
-// TestService_PreMinDateOffsetCommit verifies that Kafka offsets are committed
-// even when all records in a flush cycle are filtered by the minDate check
-// (i.e., executeFlush produces zero index files). Before the bug fix, the
-// early-return in executeFlush discarded lastConsumedOffsets without committing,
-// causing infinite re-consumption on restart.
-func TestService_PreMinDateOffsetCommit(t *testing.T) {
-	cluster, cfg := setupKafkaTest(t)
-	defer cluster.Close()
-
-	// Set minDate to tomorrow so all real records (timestamped in the past) are filtered.
-	tomorrow := time.Now().AddDate(0, 0, 1).Format("2006-01-02")
-
-	bucket, indexStore := newTestStore(t)
-
-	logger := log.NewNopLogger()
-	reg := prometheus.NewRegistry()
-
-	// Speed up the flush so we don't have to wait for the default max-age timer.
-	cfg.FlushOnMaxAge = 500 * time.Millisecond
-	cfg.FlushCheckInterval = 100 * time.Millisecond
-
-	svc, err := New(indexStore, cfg, tomorrow, newDefaultFakePartitionRing(), logger, reg)
-	require.NoError(t, err)
-	require.NoError(t, svc.initKafkaClient())
-	defer svc.client.Close()
-
-	// Produce a record with an old log-line timestamp.
-	producer, err := kgo.NewClient(kgo.SeedBrokers(cluster.ListenAddrs()[0]))
-	require.NoError(t, err)
-	defer producer.Close()
-
-	ctx := context.Background()
+// TestService_EmptyIndexOffsetCommit verifies automatic age/idle flushing when
+// every record is skipped and there are no index files to upload.
+func TestService_EmptyIndexOffsetCommit(t *testing.T) {
 	stream := logproto.Stream{
-		Labels: `{job="test"}`,
-		Entries: []logproto.Entry{
-			{
-				Timestamp: time.Now().AddDate(-1, 0, 0), // one year ago — before minDate
-				Line:      "old log line",
-			},
-		},
+		Labels:  `{job="test"}`,
+		Entries: []logproto.Entry{{Timestamp: time.Now().AddDate(-1, 0, 0), Line: "old log line"}},
 	}
-	data, err := logproto.FromStream(stream).Marshal()
+	legacy, err := stream.Marshal()
+	require.NoError(t, err)
+	nested, err := logproto.FromStream(stream).Marshal()
+	require.NoError(t, err)
+	stream.Labels = `{job=`
+	invalidLabels, err := logproto.FromStream(stream).Marshal()
+	require.NoError(t, err)
+	empty, err := (&logproto.InternalStreamAdapter{Labels: `{job="empty"}`}).Marshal()
 	require.NoError(t, err)
 
-	produceCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	results := producer.ProduceSync(produceCtx, &kgo.Record{
-		Topic: testTopic,
-		Value: data,
-		Key:   []byte("tenant"),
-	})
-	require.NoError(t, results.FirstErr())
-	lastProducedOffset := results[0].Record.Offset
+	for _, tc := range []struct {
+		name string
+		data []byte
+	}{
+		{"before min date", nested},
+		{"legacy", legacy},
+		{"malformed", []byte("invalid record")},
+		{"invalid labels", invalidLabels},
+		{"empty stream", empty},
+	} {
+		for _, trigger := range []string{reasonMaxAge, reasonIdleTimeout} {
+			t.Run(tc.name+"/"+trigger, func(t *testing.T) {
+				cluster, cfg := setupKafkaTest(t)
+				cfg.FlushOnMaxAge = time.Hour
+				cfg.FlushOnIdle = time.Hour
+				if trigger == reasonMaxAge {
+					cfg.FlushOnMaxAge = 10 * time.Millisecond
+				} else {
+					cfg.FlushOnIdle = 10 * time.Millisecond
+				}
+				bucket, indexStore := newTestStore(t)
+				svc, err := New(indexStore, cfg, time.Now().Format("2006-01-02"), newDefaultFakePartitionRing(), log.NewNopLogger(), prometheus.NewRegistry())
+				require.NoError(t, err)
+				require.NoError(t, svc.initKafkaClient())
+				defer svc.client.Close()
+				require.NoError(t, svc.processRecordBatch(nil))
+				shouldFlush, _ := svc.shouldFlush()
+				require.False(t, shouldFlush, "an empty batch must not start the flush timers")
 
-	// Manually drive the service: simulate consuming the record via processRecordBatch.
-	_ = svc.processRecordBatch([]rawRecord{
-		{
-			value:     data,
-			timestamp: time.Now(),
-			partition: 0,
-			offset:    kafka.Offset(lastProducedOffset),
-			tenantID:  "tenant",
-		},
-	})
+				producer, err := kgo.NewClient(kgo.SeedBrokers(cluster.ListenAddrs()...))
+				require.NoError(t, err)
+				defer producer.Close()
+				ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+				defer cancel()
+				record := &kgo.Record{Topic: testTopic, Key: []byte("tenant"), Value: tc.data}
+				require.NoError(t, producer.ProduceSync(ctx, record).FirstErr())
+				require.NoError(t, svc.processRecordBatch([]rawRecord{{
+					value: tc.data, timestamp: record.Timestamp, partition: 0, offset: kafka.Offset(record.Offset), tenantID: "tenant",
+				}}))
 
-	// Force a flush and wait for it to complete.
-	svc.flushAndCommit(true)
-
-	svc.builderMtx.Lock()
-	done := svc.pendingFlush
-	svc.builderMtx.Unlock()
-	if done != nil {
-		select {
-		case <-done:
-		case <-time.After(5 * time.Second):
-			t.Fatal("timed out waiting for flush to complete")
+				adm := kadm.NewClient(svc.client)
+				require.Eventually(t, func() bool {
+					// Exercise normal trigger evaluation, not a forced flush.
+					svc.flushAndCommit(false)
+					offsets, err := adm.FetchOffsets(ctx, cfg.Kafka.ConsumerGroupName)
+					if err != nil {
+						return false
+					}
+					committed, ok := offsets.Lookup(testTopic, 0)
+					return ok && committed.At == record.Offset+1
+				}, 5*time.Second, 10*time.Millisecond)
+				require.True(t, svc.awaitPendingFlush(5*time.Second))
+				require.Empty(t, bucket.Objects(), "skipped records should produce no index files")
+				require.True(t, svc.firstRecordProcessedAt.IsZero())
+				require.True(t, svc.lastRecordProcessedAt.IsZero())
+				shouldFlush, _ = svc.shouldFlush()
+				require.False(t, shouldFlush, "the fresh builder must not flush until more records arrive")
+				require.Equal(t, 0.0, testutil.ToFloat64(svc.metrics.consumptionLagSeconds.WithLabelValues("0")))
+			})
 		}
 	}
-
-	// Assert: offset committed to lastProducedOffset+1 via the no-files commit path.
-	adm := kadm.NewClient(svc.client)
-	fetchCtx, fetchCancel := context.WithTimeout(ctx, 5*time.Second)
-	defer fetchCancel()
-	offsets, err := adm.FetchOffsets(fetchCtx, cfg.Kafka.ConsumerGroupName)
-	require.NoError(t, err)
-	committed, ok := offsets.Lookup(testTopic, 0)
-	require.True(t, ok, "expected committed offset for partition 0")
-	require.Equal(t, lastProducedOffset+1, committed.At,
-		"committed offset should be lastProducedOffset+1")
-
-	// Assert: no files uploaded (all data was pre-minDate, nothing indexed).
-	require.Empty(t, bucket.Objects(), "expected no objects in bucket — all data was pre-minDate")
-
-	lag := testutil.ToFloat64(svc.metrics.consumptionLagSeconds.WithLabelValues("0"))
-	require.Equal(t, 0.0, lag, "lag gauge for partition 0 should be 0 after no-files flush commits offsets")
 }
 
 func snapshotLastConsumedOffsets(svc *Service) map[kafka.PartitionID]kafka.Offset {
@@ -670,36 +657,79 @@ func TestMultiPartitionOffsetTracking(t *testing.T) {
 	require.Equal(t, kafka.Offset(5), offsets[2], "partition 2 should track highest offset")
 }
 
-// TestProcessRecordBatch_DecodeErrorFailsFast verifies that an undecodable
-// record aborts the batch with an error, increments the decode-error metric,
-// and leaves offset tracking untouched so the restarted pod re-encounters the
-// poison record.
-func TestProcessRecordBatch_DecodeErrorFailsFast(t *testing.T) {
-	cluster, cfg := setupKafkaTest(t)
-	defer cluster.Close()
-
-	logger := log.NewNopLogger()
-	reg := prometheus.NewRegistry()
-	_, indexStore := newTestStore(t)
-
-	svc, err := New(indexStore, cfg, "2026-01-01", newDefaultFakePartitionRing(), logger, reg)
+func TestProcessRecordBatch(t *testing.T) {
+	legacy := logproto.Stream{Labels: `{job="test"}`, Entries: []logproto.Entry{{Timestamp: time.Now(), Line: "legacy"}}}
+	legacyData, err := legacy.Marshal()
 	require.NoError(t, err)
-	require.NoError(t, svc.initKafkaClient())
-	defer svc.client.Close()
-
-	now := time.Now()
-	records := []rawRecord{
-		{value: mustMarshalStream(t, "good"), timestamp: now, partition: 0, offset: 1},
-		{value: []byte("not-protobuf"), timestamp: now, partition: 0, offset: 2},
-		{value: mustMarshalStream(t, "after-poison"), timestamp: now, partition: 0, offset: 3},
+	for _, tc := range []struct {
+		name          string
+		bad           []byte
+		reason        string
+		failIndexing  bool
+		previousBatch bool
+	}{
+		{name: "skip malformed records", bad: []byte("not-protobuf"), reason: "invalid_record"},
+		{name: "skip legacy records", bad: legacyData, reason: "legacy_format"},
+		{name: "indexing failure in first batch", bad: []byte("not-protobuf"), failIndexing: true},
+		{name: "indexing failure after successful batch", bad: []byte("not-protobuf"), failIndexing: true, previousBatch: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, cfg := setupKafkaTest(t)
+			var logs bytes.Buffer
+			reg := prometheus.NewRegistry()
+			_, indexStore := newTestStore(t)
+			svc, err := New(indexStore, cfg, "2026-01-01", newDefaultFakePartitionRing(), log.NewLogfmtLogger(&logs), reg)
+			require.NoError(t, err)
+			if tc.failIndexing {
+				// A small buffer makes the longer log line spill to disk.
+				svc.activeBuilder.Clear()
+				svc.activeBuilder, err = newIndexBuilder(roundTripConfig(t, 1, 16), "2026-01-01", svc.logger, svc.metrics)
+				require.NoError(t, err)
+			}
+			t.Cleanup(svc.activeBuilder.Clear)
+			if tc.previousBatch {
+				require.NoError(t, svc.processRecordBatch([]rawRecord{{value: mustMarshalStream(t, "prior"), partition: 0, offset: 0}}))
+			}
+			first, last := svc.firstRecordProcessedAt, svc.lastRecordProcessedAt
+			offsets := snapshotLastConsumedOffsets(svc)
+			if tc.failIndexing {
+				// Block run-directory creation to reproduce a real scratch-write failure.
+				require.NoError(t, os.WriteFile(svc.activeBuilder.runDir, []byte("not a directory"), 0o644))
+			}
+			now := time.Now()
+			err = svc.processRecordBatch([]rawRecord{
+				{value: mustMarshalStream(t, "good"), timestamp: now, partition: 0, offset: 1},
+				{value: tc.bad, timestamp: now, partition: 0, offset: 2},
+				{value: mustMarshalStream(t, "after-bad-record-with-enough-distinct-ngrams-to-spill"), timestamp: now, partition: 0, offset: 3},
+				{value: tc.bad, timestamp: now, partition: 1, offset: 0},
+			})
+			if tc.failIndexing {
+				require.ErrorContains(t, err, "run spill failed")
+				require.ErrorContains(t, err, "not a directory")
+				require.Equal(t, offsets, snapshotLastConsumedOffsets(svc))
+				require.Equal(t, first, svc.firstRecordProcessedAt)
+				require.Equal(t, last, svc.lastRecordProcessedAt)
+				return
+			}
+			require.NoError(t, err)
+			require.False(t, svc.firstRecordProcessedAt.IsZero())
+			require.False(t, svc.lastRecordProcessedAt.IsZero())
+			first, last = svc.firstRecordProcessedAt, svc.lastRecordProcessedAt
+			require.NoError(t, svc.processRecordBatch(nil))
+			require.Equal(t, first, svc.firstRecordProcessedAt)
+			require.Equal(t, last, svc.lastRecordProcessedAt)
+			require.Equal(t, map[kafka.PartitionID]kafka.Offset{0: 3, 1: 0}, snapshotLastConsumedOffsets(svc))
+			require.Equal(t, 2.0, testutil.ToFloat64(svc.metrics.decodeErrorsTotal))
+			require.Equal(t, 2.0, testutil.ToFloat64(svc.metrics.linesPerBucket.WithLabelValues(now.UTC().Format("2006-01-02"))))
+			require.Contains(t, logs.String(), "partition=0 offset=2")
+			require.Contains(t, logs.String(), "partition=1 offset=0")
+			require.NoError(t, testutil.GatherAndCompare(reg, strings.NewReader(fmt.Sprintf(`
+# HELP loki_kafka_decode_failures_total Number of Kafka records that failed decoding, by consumer and reason.
+# TYPE loki_kafka_decode_failures_total counter
+loki_kafka_decode_failures_total{consumer="logline-index-builder",reason="%s"} 2
+`, tc.reason)), "loki_kafka_decode_failures_total"))
+		})
 	}
-	err = svc.processRecordBatch(records)
-	require.Error(t, err)
-	require.Contains(t, err.Error(), "failed to decode protobuf stream")
-	require.Contains(t, err.Error(), "offset=2")
-
-	require.Empty(t, snapshotLastConsumedOffsets(svc), "offset tracking must not advance when a record fails to decode")
-	require.Equal(t, float64(1), testutil.ToFloat64(svc.metrics.decodeErrorsTotal))
 }
 
 // TestService_PollErrorDoesNotDropHealthyPartitionRecords makes sure that we handle all
@@ -942,8 +972,8 @@ func TestShouldFlush_MemoryBytes(t *testing.T) {
 	require.NoError(t, err)
 
 	svc := &Service{cfg: cfg, activeBuilder: builder, metrics: metrics}
-	builder.firstAppend = time.Now()
-	builder.lastAppend = time.Now()
+	svc.firstRecordProcessedAt = time.Now()
+	svc.lastRecordProcessedAt = time.Now()
 
 	// The capacity-based estimate counts the sort buffers even while empty —
 	// they are allocated in full up front.

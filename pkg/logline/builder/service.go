@@ -77,16 +77,19 @@ type Service struct {
 	logger  log.Logger
 	metrics *Metrics
 
-	// builderMtx guards activeBuilder, lastConsumedOffsets, pendingFlush,
-	// and pendingFlushOffsets. It serialises record processing
-	// (processRecordBatch) and builder swaps (swapBuilder) on the poll
+	// builderMtx guards activeBuilder, record-processing timestamps,
+	// lastConsumedOffsets, pendingFlush, and pendingFlushOffsets. It serialises
+	// record processing (processRecordBatch) and builder swaps (swapBuilder) on the poll
 	// goroutine with shutdown (stopping) on the dskit service goroutine,
 	// and with revoke-time stripping of pending commit sets
 	// (onPartitionsLostOrRevoked) against the flush goroutine's commit path.
-	builderMtx          sync.Mutex
-	activeBuilder       *Builder
-	lastConsumedOffsets map[kafka.PartitionID]kafka.Offset // highest offset consumed per partition in the current builder
-	pendingFlush        chan struct{}                      // closed by flush goroutine on completion; nil when idle
+	builderMtx    sync.Mutex
+	activeBuilder *Builder
+	// Include skipped records so age/idle flushes can commit their offsets.
+	firstRecordProcessedAt time.Time
+	lastRecordProcessedAt  time.Time
+	lastConsumedOffsets    map[kafka.PartitionID]kafka.Offset // highest offset consumed per partition in the current builder
+	pendingFlush           chan struct{}                      // closed by flush goroutine on completion; nil when idle
 	// pendingFlushOffsets is the offset snapshot held by an in-flight
 	// executeFlush. Nil when idle. Revoke strips partitions from this map
 	// under builderMtx so a commit issued after revoke cannot contain them.
@@ -139,7 +142,7 @@ func New(
 		return nil, fmt.Errorf("failed to create initial builder: %w", err)
 	}
 
-	decoder, err := kafka.NewDecoder()
+	decoder, err := kafka.NewDecoder("logline-index-builder", reg)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create kafka decoder: %w", err)
 	}
@@ -506,9 +509,7 @@ func (s *Service) running(ctx context.Context) error {
 
 		if len(records) > 0 {
 			if err := s.processRecordBatch(records); err != nil {
-				// Decode errors should never happen against trusted upstream
-				// producers; surface them by failing the service so the
-				// orchestrator restarts the pod and the regression is visible.
+				// Stop on indexing failures so a restart retries uncommitted records.
 				return err
 			}
 		}
@@ -609,10 +610,8 @@ func (s *Service) stopping(stoppingErr error) error {
 // The builderMtx is held for the duration to serialise record processing
 // with the builder swap that happens in flushAndCommit.
 //
-// A decode failure aborts the batch and is returned to the caller. The bad
-// record's offset is intentionally not advanced — running() will surface the
-// error, the service will fail, and the restarted pod will re-encounter the
-// same record so the failure stays visible until upstream is fixed.
+// Undecodable records are counted, logged, and skipped. Their offsets are
+// committed with the batch after successfully indexed records have been uploaded.
 func (s *Service) processRecordBatch(records []rawRecord) error {
 	s.builderMtx.Lock()
 	defer s.builderMtx.Unlock()
@@ -621,8 +620,8 @@ func (s *Service) processRecordBatch(records []rawRecord) error {
 		stream, parsedLabels, err := s.decoder.Decode(rec.value)
 		if err != nil {
 			s.metrics.decodeErrorsTotal.Inc()
-			return fmt.Errorf("failed to decode protobuf stream (partition=%d offset=%d size=%d): %w",
-				rec.partition, rec.offset, len(rec.value), err)
+			level.Error(s.logger).Log("msg", "skipping record that failed to decode", "partition", rec.partition, "offset", rec.offset, "size", len(rec.value), "err", err)
+			continue
 		}
 		// ProcessStream returns an error only when spilling a sorted run to
 		// scratch disk fails (e.g. volume full) — non-recoverable I/O; the pod
@@ -635,6 +634,14 @@ func (s *Service) processRecordBatch(records []rawRecord) error {
 			return fmt.Errorf("run spill failed (partition=%d offset=%d): %w",
 				rec.partition, rec.offset, err)
 		}
+	}
+
+	if len(records) > 0 {
+		now := time.Now()
+		if s.firstRecordProcessedAt.IsZero() {
+			s.firstRecordProcessedAt = now
+		}
+		s.lastRecordProcessedAt = now
 	}
 
 	// Partition offsets are independent sequences; track per-partition max so each
@@ -750,6 +757,8 @@ func (s *Service) swapBuilder() (*Builder, map[kafka.PartitionID]kafka.Offset, e
 	}
 	s.activeBuilder = freshBuilder
 	s.lastConsumedOffsets = make(map[kafka.PartitionID]kafka.Offset, len(s.snapshotOwnedPartitions()))
+	s.firstRecordProcessedAt = time.Time{}
+	s.lastRecordProcessedAt = time.Time{}
 
 	return oldBuilder, oldOffsets, nil
 }
@@ -992,7 +1001,7 @@ func partitionIDsFromEpochOffsets(parts map[int32]kgo.EpochOffset) []kafka.Parti
 func (s *Service) shouldFlush() (bool, string) {
 	b := s.activeBuilder
 
-	if b.firstAppend.IsZero() {
+	if s.firstRecordProcessedAt.IsZero() {
 		return false, ""
 	}
 
@@ -1017,11 +1026,11 @@ func (s *Service) shouldFlush() (bool, string) {
 		return true, reasonMemory
 	}
 
-	if now.Sub(b.firstAppend) >= s.cfg.FlushOnMaxAge {
+	if now.Sub(s.firstRecordProcessedAt) >= s.cfg.FlushOnMaxAge {
 		return true, reasonMaxAge
 	}
 
-	if now.Sub(b.lastAppend) >= s.cfg.FlushOnIdle {
+	if now.Sub(s.lastRecordProcessedAt) >= s.cfg.FlushOnIdle {
 		return true, reasonIdleTimeout
 	}
 
