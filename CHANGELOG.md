@@ -1,5 +1,22 @@
 # Changelog
 
+## [4.0.0-rc.7](https://github.com/grafana/loki/compare/v4.0.0-rc.6...v4.0.0-rc.7) (2026-12-11)
+
+
+### Features
+
+* **kafka:** Support configurable SASL mechanism [release-4.0.0] ([#26847](https://github.com/grafana/loki/issues/26847)) ([2ed7771](https://github.com/grafana/loki/commit/2ed7771a204eeacea0962938f5df22f799a29140))
+
+
+### Bug Fixes
+
+* **config:** Apply common filesystem chunks_directory to object_store config [release-4.0.0] ([#27038](https://github.com/grafana/loki/issues/27038)) ([ff8d852](https://github.com/grafana/loki/commit/ff8d8529fda2ca50bed823aaf047f47eeb65e4fa))
+* **deps:** Update github.com/grafana/dskit and indirect dependencies [release-4.0.0] ([#27012](https://github.com/grafana/loki/issues/27012)) ([14a6e21](https://github.com/grafana/loki/commit/14a6e21a600c134d69c8cde86c5961bf7ca42389))
+* **ingester:** Fix non-determinism in ingester sync flushes [release-4.0.0] ([#26895](https://github.com/grafana/loki/issues/26895)) ([3672544](https://github.com/grafana/loki/commit/3672544f67b016ad07631039e00360301ae6142c))
+* **logql:** Anchor the leading literal of a pattern line filter [release-4.0.0] ([#27090](https://github.com/grafana/loki/issues/27090)) ([774a883](https://github.com/grafana/loki/commit/774a88329e49e98d4e6e0105b8da219607865565))
+* **security/UNKNOWN/pkg/push:** Update module golang.org/x/net to v0.64.0 [SECURITY] (release-4.0.0) ([#27081](https://github.com/grafana/loki/issues/27081)) ([a7fdbf4](https://github.com/grafana/loki/commit/a7fdbf4142d35610c8df926a6ccb3a4c00c0f87b))
+* **security/UNKNOWN/:** Update module golang.org/x/net to v0.64.0 [SECURITY] (release-4.0.0) ([#27080](https://github.com/grafana/loki/issues/27080)) ([913196f](https://github.com/grafana/loki/commit/913196ff8ea4f6f44e0bf79993db3da8623f4030))
+
 ## [4.0.0-rc.6](https://github.com/grafana/loki/compare/v4.0.0-rc.5...v4.0.0-rc.6) (2026-11-27)
 
 
