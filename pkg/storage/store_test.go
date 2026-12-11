@@ -744,6 +744,10 @@ func (f fakeChunkFilterer) ShouldFilter(metric labels.Labels) bool {
 	return metric.Get("foo") == "bazz"
 }
 
+func (f fakeChunkFilterer) ShouldFilterReadingLines(metric labels.Labels) bool {
+	return f.ShouldFilter(metric)
+}
+
 func (f fakeChunkFilterer) RequiredLabelNames() []string {
 	return []string{"foo"}
 }
