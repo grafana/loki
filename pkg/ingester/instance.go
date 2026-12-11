@@ -923,14 +923,18 @@ func (i *instance) getStats(ctx context.Context, req *logproto.IndexStatsRequest
 				// and haven't been flushed.
 				// Flushed chunks will already be counted
 				// by the TSDB manager+shipper
-				chkFrom, chkThrough := chk.chunk.Bounds()
+				if !chk.flushed.IsZero() {
+					continue
+				}
+				chkFrom, chkThrough := chk.bounds()
 
-				if chk.flushed.IsZero() && from.Before(chkThrough) && through.After(chkFrom) {
+				if from.Before(chkThrough) && through.After(chkFrom) {
 					hasChunkOverlap = true
 					res.Chunks++
 					factor := util.GetFactorOfTime(from.UnixNano(), through.UnixNano(), chkFrom.UnixNano(), chkThrough.UnixNano())
-					res.Entries += uint64(factor * float64(chk.chunk.Size()))
-					res.Bytes += uint64(factor * float64(chk.chunk.UncompressedSize()))
+					entries, uncompressedSize := chk.sizes()
+					res.Entries += uint64(factor * float64(entries))
+					res.Bytes += uint64(factor * float64(uncompressedSize))
 				}
 
 			}
@@ -993,11 +997,15 @@ func (i *instance) getVolume(ctx context.Context, req *logproto.VolumeRequest) (
 				// and haven't been flushed.
 				// Flushed chunks will already be counted
 				// by the TSDB manager+shipper
-				chkFrom, chkThrough := chk.chunk.Bounds()
+				if !chk.flushed.IsZero() {
+					continue
+				}
+				chkFrom, chkThrough := chk.bounds()
 
-				if chk.flushed.IsZero() && from.Before(chkThrough) && through.After(chkFrom) {
+				if from.Before(chkThrough) && through.After(chkFrom) {
 					factor := util.GetFactorOfTime(from.UnixNano(), through.UnixNano(), chkFrom.UnixNano(), chkThrough.UnixNano())
-					size += uint64(float64(chk.chunk.UncompressedSize()) * factor)
+					_, uncompressedSize := chk.sizes()
+					size += uint64(float64(uncompressedSize) * factor)
 				}
 			}
 

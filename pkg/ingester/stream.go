@@ -104,7 +104,13 @@ type stream struct {
 }
 
 type chunkDesc struct {
-	chunk   *chunkenc.MemChunk
+	// chunk is the chunk's data, or nil once disk holds it. Use the helpers
+	// in disk_chunk.go to read a chunk that can be on disk.
+	chunk *chunkenc.MemChunk
+	// disk is the chunk's local file, once its data moved there. Only closed
+	// chunks move.
+	disk *diskChunk
+
 	closed  bool
 	synced  bool
 	flushed time.Time
@@ -666,8 +672,8 @@ func (s *stream) Bounds() (from, to time.Time) {
 	s.chunkMtx.RLock()
 	defer s.chunkMtx.RUnlock()
 	if len(s.chunks) > 0 {
-		from, _ = s.chunks[0].chunk.Bounds()
-		_, to = s.chunks[len(s.chunks)-1].chunk.Bounds()
+		from, _ = s.chunks[0].bounds()
+		_, to = s.chunks[len(s.chunks)-1].bounds()
 	}
 	return from, to
 }
@@ -682,7 +688,7 @@ func (s *stream) Iterator(ctx context.Context, statsCtx *stats.Context, from, th
 	ordered := true
 
 	for _, c := range s.chunks {
-		mint, maxt := c.chunk.Bounds()
+		mint, maxt := c.bounds()
 
 		// skip this chunk
 		if through.Before(mint) || maxt.Before(from) {
@@ -694,7 +700,7 @@ func (s *stream) Iterator(ctx context.Context, statsCtx *stats.Context, from, th
 		}
 		lastMax = maxt
 
-		itr, err := c.chunk.Iterator(ctx, from, through, direction, pipeline)
+		itr, err := s.chunkIterator(ctx, c, from, through, direction, pipeline)
 		if err != nil {
 			return nil, err
 		}
@@ -729,7 +735,7 @@ func (s *stream) SampleIterator(ctx context.Context, statsCtx *stats.Context, fr
 	ordered := true
 
 	for _, c := range s.chunks {
-		mint, maxt := c.chunk.Bounds()
+		mint, maxt := c.bounds()
 
 		// skip this chunk
 		if through.Before(mint) || maxt.Before(from) {
@@ -741,7 +747,7 @@ func (s *stream) SampleIterator(ctx context.Context, statsCtx *stats.Context, fr
 		}
 		lastMax = maxt
 
-		if itr := c.chunk.SampleIterator(ctx, from, through, extractor); itr != nil {
+		if itr := s.chunkSampleIterator(ctx, c, from, through, extractor); itr != nil {
 			iterators = append(iterators, itr)
 		}
 	}

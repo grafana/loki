@@ -80,6 +80,9 @@ type ingesterMetrics struct {
 	// resumeSkippedEntries counts the entries restored streams dropped because
 	// they applied them before they were restored.
 	resumeSkippedEntries prometheus.Counter
+	// chunkFileReadFailures counts the chunk files that queries skipped
+	// because they couldn't be read, by reason.
+	chunkFileReadFailures *prometheus.CounterVec
 
 	instance *instanceMetrics
 }
@@ -366,6 +369,12 @@ func newIngesterMetrics(r prometheus.Registerer, metricsNamespace string) *inges
 			Name:      "ingester_resume_skipped_entries_total",
 			Help:      "Total number of entries that restored streams dropped while consuming Kafka again, because they applied them before they were restored. Only read replicas restore streams this way.",
 		}),
+
+		chunkFileReadFailures: promauto.With(r).NewCounterVec(prometheus.CounterOpts{
+			Namespace: constants.Loki,
+			Name:      "ingester_chunk_file_read_failures_total",
+			Help:      "Total number of local chunk files that queries skipped because they couldn't be read, by reason: missing (evicted during the query), corrupt, or mismatch (the chunk doesn't hold the expected entries). Only read replicas keep chunks in local files.",
+		}, []string{"reason"}),
 
 		instance: newInstanceMetrics(r),
 	}
