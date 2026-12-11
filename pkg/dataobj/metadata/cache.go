@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"flag"
+	"fmt"
 	"math"
 	"time"
 
@@ -178,6 +179,9 @@ func (c *Cache) GetOrLoadMetadataRegion(ctx context.Context, key string, load fu
 // A call that leaves does not stop them, and does not fail the other calls. When every call has left, the lookup, the
 // load and the store still finish or reach their time limit.
 //
+// A load that fails with a deadline error fails every waiting call with an error that does not match
+// context.DeadlineExceeded. The deadline belongs to the shared load, and not to the request of a call.
+//
 // It records these statistics in the xcap region of ctx:
 //   - [StatMetadataRequestsToCache]
 //   - [StatMetadataBytesFromCache]
@@ -251,6 +255,13 @@ func (c *Cache) getOrLoadSingleFlight(ctx context.Context, key string, accept fu
 			xcap.Derive(StatMetadataBytesFromStorage, bucketstat.StatObjectBytesDownloaded),
 		))
 	if err != nil {
+		// No deadline of a call reaches the load, so a deadline error comes from the load itself. The query API turns it
+		// into a 504 "request timed out". A call that joined the load just before it ended would get that 504 at once,
+		// although its query did not run out of time. Format err with %v, not %w, so the error does not match
+		// context.DeadlineExceeded.
+		if errors.Is(err, context.DeadlineExceeded) {
+			return nil, fmt.Errorf("loading the metadata of %s failed: %v", key, err)
+		}
 		return nil, err
 	}
 

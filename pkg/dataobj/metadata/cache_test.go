@@ -349,6 +349,20 @@ func TestCache_GetOrLoadMetadataRegion(t *testing.T) {
 		require.Error(t, err)
 	})
 
+	t.Run("a load that reaches its time limit returns an error that is not a deadline error", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			c := newTestCache(cache.NewMockCache(), 0, nil)
+
+			_, err := c.GetOrLoadMetadataRegion(t.Context(), "obj", func(ctx context.Context) ([]byte, error) {
+				<-ctx.Done()
+				return nil, ctx.Err()
+			})
+
+			require.EqualError(t, err, "loading the metadata of obj failed: context deadline exceeded")
+			require.NotErrorIs(t, err, context.DeadlineExceeded)
+		})
+	})
+
 	// A sentinel error wrapped by load must survive the singleflight round-trip unchanged: errors.Is
 	// must still match it, so a caller (such as decoder.metadataViaCache) can distinguish a specific,
 	// non-fatal load failure from a generic one. It must also not be misclassified as a Fetch-side

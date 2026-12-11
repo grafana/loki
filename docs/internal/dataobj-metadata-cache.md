@@ -50,6 +50,11 @@ the lookup sooner, but it does not replace the limit, for two reasons:
 When the lookup reaches its limit, it counts as a fetch error, and the querier reads the object from object
 storage.
 
+When the read reaches its limit, every call that waits for it fails with an error that says the load failed.
+The error does not match `context.DeadlineExceeded`. The query API turns a deadline error into a 504 that says
+the request timed out. A call that joined the read just before its limit would get that 504 at once, although
+its query did not run out of time. The call gets a 500 instead.
+
 ### Index objects
 
 The cache holds the metadata region of an index object, or the whole object when it is tiny. An index
