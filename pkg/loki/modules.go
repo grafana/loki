@@ -17,6 +17,7 @@ import (
 	"github.com/go-kit/log"
 	"github.com/go-kit/log/level"
 	"github.com/gorilla/mux"
+	"github.com/grafana/dskit/backoff"
 	"github.com/grafana/dskit/dns"
 	"github.com/grafana/dskit/kv"
 	"github.com/grafana/dskit/kv/codec"
@@ -1087,6 +1088,12 @@ func (t *Loki) initStore() (services.Service, error) {
 		}
 	}
 
+	waitForIndexPreload := t.Cfg.isTarget(IndexGateway) && t.Cfg.IndexGateway.Mode == indexgateway.SimpleMode && t.Cfg.IndexGateway.WaitForIndexPreload
+	if waitForIndexPreload {
+		// Store starts after RuntimeConfig via its Overrides dependency.
+		t.Cfg.StorageConfig.TSDBShipperConfig.SkipInitialQueryReadiness = true
+	}
+
 	perIndexOwnership := t.usePerIndexOwnership()
 	if perIndexOwnership {
 		tables := config.GetIndexStoreTableRanges(types.IndexTypeTSDB, t.Cfg.SchemaConfig.Configs)
@@ -1115,6 +1122,32 @@ func (t *Loki) initStore() (services.Service, error) {
 		watcher := indexgateway.NewIndexOwnershipWatcher(t.Cfg.IndexGateway.PerIndexOwnership, t.indexGatewayRingManager.Ring, store, logger, prometheus.DefaultRegisterer)
 		t.indexGatewayRingManager.SetBeforeActive(watcher.Preload)
 		return services.NewBasicService(nil, watcher.Run, stopStore), nil
+	}
+
+	if waitForIndexPreload {
+		t.indexPreloadPending.Store(true)
+		logger := log.With(util_log.Logger, "component", "index-gateway")
+		// Run after startup so shutdown can cancel preload through the normal
+		// service stop path. HTTP readiness and gRPC health check preload separately.
+		return services.NewBasicService(nil, func(ctx context.Context) error {
+			level.Info(logger).Log("msg", "preloading indexes before reporting ready")
+			retry := backoff.New(ctx, backoff.Config{MinBackoff: time.Second, MaxBackoff: 30 * time.Second})
+			for retry.Ongoing() {
+				err := store.EnsureQueryReadiness(ctx)
+				if ctx.Err() != nil {
+					return nil
+				}
+				if err == nil {
+					level.Info(logger).Log("msg", "index preload completed")
+					t.indexPreloadPending.Store(false)
+					<-ctx.Done()
+					return nil
+				}
+				level.Warn(logger).Log("msg", "index preload failed, retrying", "err", err)
+				retry.Wait()
+			}
+			return nil
+		}, stopStore), nil
 	}
 
 	return services.NewIdleService(nil, stopStore), nil
