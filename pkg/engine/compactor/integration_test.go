@@ -770,14 +770,43 @@ func TestDeletionSweepDispatch(t *testing.T) {
 }
 
 func TestRetentionDispatch(t *testing.T) {
-	t.Run("worker runs a dispatched Retention task and reports not implemented", func(t *testing.T) {
+	t.Run("worker runs a dispatched Retention task and deletes the expired ToCs of the tenant", func(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 		defer cancel()
-		c := newIntegrationCoordinator(ctx, t, objstore.NewInMemBucket(), time.Now(), nil)
+		bucket := objstore.NewInMemBucket()
+		expired := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
+		retained := expired.Add(metastore.MetastoreWindowSize)
+		for _, window := range []time.Time{expired, retained} {
+			require.NoError(t, bucket.Upload(ctx, metastore.TableOfContentsPath("acme", window), bytes.NewReader([]byte("toc"))))
+		}
+		c := newIntegrationCoordinator(ctx, t, bucket, time.Now(), nil)
 
-		_, err := c.retention.dispatcher.RunCancellable(ctx, "acme", []*physical.Plan{buildRetentionPlan("acme", time.Now().Add(-7*24*time.Hour), false)})
-		require.ErrorContains(t, err, "retention job:")
-		require.ErrorContains(t, err, "retention: not implemented")
+		_, err := c.retention.dispatcher.RunCancellable(ctx, "acme", []*physical.Plan{buildRetentionPlan("acme", retained, true)})
+		require.NoError(t, err)
+
+		ok, err := bucket.Exists(ctx, metastore.TableOfContentsPath("acme", expired))
+		require.NoError(t, err)
+		require.False(t, ok)
+		ok, err = bucket.Exists(ctx, metastore.TableOfContentsPath("acme", retained))
+		require.NoError(t, err)
+		require.True(t, ok)
+	})
+
+	t.Run("worker runs a dispatched dry-run Retention task and keeps every ToC of the tenant", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+		defer cancel()
+		bucket := objstore.NewInMemBucket()
+		expired := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
+		require.NoError(t, bucket.Upload(ctx, metastore.TableOfContentsPath("acme", expired), bytes.NewReader([]byte("toc"))))
+		c := newIntegrationCoordinator(ctx, t, bucket, time.Now(), nil)
+
+		cutoff := expired.Add(metastore.MetastoreWindowSize)
+		_, err := c.retention.dispatcher.RunCancellable(ctx, "acme", []*physical.Plan{buildRetentionPlan("acme", cutoff, false)})
+		require.NoError(t, err)
+
+		ok, err := bucket.Exists(ctx, metastore.TableOfContentsPath("acme", expired))
+		require.NoError(t, err)
+		require.True(t, ok)
 	})
 }
 
