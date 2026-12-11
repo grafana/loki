@@ -1,5 +1,13 @@
 # Changelog
 
+## [3.6.24](https://github.com/grafana/loki/compare/v3.6.23...v3.6.24) (2026-12-11)
+
+
+### Bug Fixes
+
+* **security/UNKNOWN/pkg/push:** Update module golang.org/x/net to v0.64.0 [SECURITY] (release-3.6.x) ([#27085](https://github.com/grafana/loki/issues/27085)) ([2edc350](https://github.com/grafana/loki/commit/2edc3506c8371d2089166e64183e3d08aa1a99a9))
+* **security/UNKNOWN/:** Update module golang.org/x/net to v0.64.0 [SECURITY] (release-3.6.x) ([#27084](https://github.com/grafana/loki/issues/27084)) ([bde884f](https://github.com/grafana/loki/commit/bde884f0e96bb57eb79f9aac3609e005f9cd09b4))
+
 ## [3.6.23](https://github.com/grafana/loki/compare/v3.6.22...v3.6.23) (2026-11-27)
 
 
