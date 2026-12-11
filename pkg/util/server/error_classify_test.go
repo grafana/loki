@@ -57,6 +57,12 @@ func TestClassifyFailure(t *testing.T) {
 			httpgrpc.Errorf(http.StatusBadRequest, "%s: a histogram has 200 non-empty buckets, and at most 160 are allowed", logqlerr.ErrHistogramBucketLimit),
 			FailureLimit, "histogram_bucket_limit",
 		},
+		{
+			// Matched by sentinel and message, like series_limit; neither is matched once it has crossed the wire.
+			"intermediate_series_limit",
+			fmt.Errorf("evaluating query: %w", error(logqlerr.NewIntermediateSeriesLimitError(100))),
+			FailureLimit, "intermediate_series_limit",
+		},
 		{"blocked", logqlerr.ErrBlocked, FailureBlocked, "blocked_by_policy"},
 		{"parse", logqlerr.ErrParse, FailureSyntax, "parse"},
 		{"pipeline", logqlerr.ErrPipeline, FailureSyntax, "pipeline"},

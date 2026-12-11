@@ -163,7 +163,7 @@ func (c *fileChunkCursor) readFingerprint() error {
 		if _, err := c.scan.Series(c.postings.At(), c.from, c.through, seriesLabels, &chunks); err != nil {
 			return err
 		}
-		if c.filterer != nil && c.filterer.ShouldFilter(c.labels) {
+		if c.filterer != nil && c.filterer.ShouldFilterReadingLines(c.labels) {
 			chunks = chunks[:0]
 		}
 		if len(chunks) > 0 {

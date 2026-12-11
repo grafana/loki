@@ -110,7 +110,7 @@ func TestDensityFilterDisabled(t *testing.T) {
 }
 
 func TestExplicitSentinelWrite(t *testing.T) {
-	// Test that WriteTermBitmap(term, nil) always writes a sentinel,
+	// Test that WriteTermBitmap with MatchesAll always writes a sentinel,
 	// regardless of DensityThreshold setting.
 	dir := t.TempDir()
 	path := dir + "/sentinel.lidx"
@@ -121,7 +121,7 @@ func TestExplicitSentinelWrite(t *testing.T) {
 	w, err := newStreamingIndexWriter(path, cfg)
 	require.NoError(t, err)
 
-	// Write explicit sentinel (nil bitmap)
+	// Write explicit sentinel
 	sentinelTerm := [8]byte{'s', 'e', 'n', 't', 'i', 'n', 0, 0}
 	require.NoError(t, w.WriteTermBitmap(sentinelTerm, format.Bitmap{MatchesAll: true}))
 	require.NoError(t, w.Close())
@@ -133,5 +133,28 @@ func TestExplicitSentinelWrite(t *testing.T) {
 	it, err := r.NewTermIterator()
 	require.NoError(t, err)
 	require.True(t, it.Next())
-	require.True(t, it.Bitmap().MatchesAll, "explicitly written nil bitmap must read back as sentinel")
+	require.True(t, it.Bitmap().MatchesAll, "explicitly written MatchesAll must read back as sentinel")
+}
+
+func TestEmptyTermRejected(t *testing.T) {
+	// A term with no documents would read back as matching nothing, so the
+	// writer rejects it; MatchesAll must be set explicitly.
+	for name, write := range map[string]func(*StreamingIndexWriter) error{
+		"nil bitmap": func(w *StreamingIndexWriter) error {
+			return w.WriteTermBitmap(term("aaaaaa"), format.Bitmap{})
+		},
+		"empty bitmap": func(w *StreamingIndexWriter) error {
+			return w.WriteTermBitmap(term("aaaaaa"), format.Bitmap{Roaring: roaring.New()})
+		},
+		"no doc IDs": func(w *StreamingIndexWriter) error {
+			return w.WriteTermDocIDs(term("aaaaaa"), nil, 0)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w, err := newStreamingIndexWriter(t.TempDir()+"/empty.lidx", testWriteConfig())
+			require.NoError(t, err)
+			require.ErrorContains(t, write(w), "has no documents")
+			require.Error(t, w.Close())
+		})
+	}
 }

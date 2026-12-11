@@ -1,158 +1,16 @@
 package logs
 
 import (
-	"bytes"
 	"cmp"
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"math"
 
 	"github.com/grafana/loki/v3/pkg/dataobj/internal/dataset"
-	"github.com/grafana/loki/v3/pkg/dataobj/internal/metadata/datasetmd"
 	"github.com/grafana/loki/v3/pkg/dataobj/internal/result"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/streams"
-	"github.com/grafana/loki/v3/pkg/util/loser"
 )
-
-// mergeTablesIncremental incrementally merges the provides sorted tables into
-// a single table. Incremental merging limits memory overhead as only mergeSize
-// tables are open at a time.
-//
-// mergeTablesIncremental panics if maxMergeSize is less than 2.
-func mergeTablesIncremental(buf *tableBuffer, pageSize, pageRowCount int, compressionOpts *dataset.CompressionOptions, tables []*table, maxMergeSize int, sort SortOrder) (*table, error) {
-	if maxMergeSize < 2 {
-		panic("mergeTablesIncremental: merge size must be at least 2, got " + fmt.Sprint(maxMergeSize))
-	}
-
-	// Even if there's only one table, we still pass to mergeTables to ensure
-	// it's compressed with compressionOpts.
-	if len(tables) == 1 {
-		return mergeTables(buf, pageSize, pageRowCount, compressionOpts, tables, sort)
-	}
-
-	in := tables
-
-	for len(in) > 1 {
-		var out []*table
-
-		for i := 0; i < len(in); i += maxMergeSize {
-			set := in[i:min(i+maxMergeSize, len(in))]
-			merged, err := mergeTables(buf, pageSize, pageRowCount, compressionOpts, set, sort)
-			if err != nil {
-				return nil, err
-			}
-			out = append(out, merged)
-		}
-
-		in = out
-	}
-
-	return in[0], nil
-}
-
-// mergeTables merges the provided sorted tables into a new single sorted table
-// using k-way merge.
-func mergeTables(buf *tableBuffer, pageSize, pageRowCount int, compressionOpts *dataset.CompressionOptions, tables []*table, sort SortOrder) (*table, error) {
-	buf.Reset()
-
-	var (
-		streamIDBuilder  = buf.StreamID(pageSize, pageRowCount)
-		timestampBuilder = buf.Timestamp(pageSize, pageRowCount)
-		messageBuilder   = buf.Message(pageSize, pageRowCount, compressionOpts)
-	)
-
-	tableSequences := make([]*tableSequence, 0, len(tables))
-	for _, t := range tables {
-		dsetColumns, err := result.Collect(t.ListColumns(context.Background()))
-		if err != nil {
-			return nil, err
-		}
-
-		r := dataset.NewRowReader(dataset.RowReaderOptions{
-			Dataset:          t,
-			ProjectedColumns: dsetColumns,
-
-			// Download pages lazily; the table is already in memory.
-			PrefetchAllOnOpen: false,
-		})
-		if err := r.Open(context.Background()); err != nil {
-			return nil, fmt.Errorf("opening dataset row reader: %w", err)
-		}
-
-		tableSequences = append(tableSequences, &tableSequence{
-			columns:         dsetColumns,
-			DatasetSequence: NewDatasetSequence(r, 128),
-		})
-	}
-
-	maxValue := result.Value(dataset.Row{
-		Index: math.MaxInt,
-		Values: []dataset.Value{
-			dataset.Int64Value(math.MaxInt64), // StreamID
-			dataset.Int64Value(math.MinInt64), // Timestamp
-		},
-	})
-
-	var rows int
-
-	tree := loser.New(tableSequences, maxValue, tableSequenceAt, CompareForSortOrder(sort), tableSequenceClose)
-	defer tree.Close()
-
-	var prev dataset.Row
-	for tree.Next() {
-		seq := tree.Winner()
-
-		row, err := tableSequenceAt(seq).Value()
-		if err != nil {
-			return nil, err
-		}
-
-		if equalRows(prev, row) {
-			// Skip equal rows
-			continue
-		}
-		prev = row
-
-		for i, column := range seq.columns {
-			// column is guaranteed to be a *tableColumn since we got it from *table.
-			column := column.(*tableColumn)
-
-			// dataset.Iter returns values in the same order as the number of
-			// columns.
-			value := row.Values[i]
-
-			switch column.Type {
-			case ColumnTypeStreamID:
-				_ = streamIDBuilder.Append(rows, value)
-			case ColumnTypeTimestamp:
-				_ = timestampBuilder.Append(rows, value)
-			case ColumnTypeMetadata:
-				columnBuilder := buf.Metadata(column.Desc.Tag, pageSize, pageRowCount, compressionOpts)
-				_ = columnBuilder.Append(rows, value)
-			case ColumnTypeMessage:
-				_ = messageBuilder.Append(rows, value)
-			default:
-				return nil, fmt.Errorf("unknown column type %s", column.Type)
-			}
-		}
-
-		rows++
-	}
-
-	return buf.Flush()
-}
-
-type tableSequence struct {
-	DatasetSequence
-	columns []dataset.Column
-}
-
-var _ loser.Sequence = (*tableSequence)(nil)
-
-func tableSequenceAt(seq *tableSequence) result.Result[dataset.Row] { return seq.At() }
-func tableSequenceClose(seq *tableSequence)                         { seq.Close() }
 
 func NewDatasetSequence(r *dataset.RowReader, bufferSize int) DatasetSequence {
 	return DatasetSequence{
@@ -292,42 +150,4 @@ func valuesForRows(a, b dataset.Row) (aStreamID int64, bStreamID int64, aTimesta
 	aTimestamp = a.Values[1].Int64()
 	bTimestamp = b.Values[1].Int64()
 	return
-}
-
-// equalRows compares two rows for equality, column by column.
-// a row is considered equal if all the columns are equal.
-func equalRows(a, b dataset.Row) bool {
-	if len(a.Values) != len(b.Values) {
-		return false
-	}
-
-	// The first two columns of each row are *always* stream ID and timestamp, so they will be checked first.
-	// This means equalRows will exit quickly for rows with different timestamps without reading the rest of the columns.
-	for i := 0; i < len(a.Values); i++ {
-		aType, bType := a.Values[i].Type(), b.Values[i].Type()
-		if aType != bType {
-			return false
-		}
-
-		switch aType {
-		case datasetmd.PHYSICAL_TYPE_INT64:
-			if a.Values[i].Int64() != b.Values[i].Int64() {
-				return false
-			}
-		case datasetmd.PHYSICAL_TYPE_UINT64:
-			if a.Values[i].Uint64() != b.Values[i].Uint64() {
-				return false
-			}
-		case datasetmd.PHYSICAL_TYPE_BINARY:
-			if !bytes.Equal(a.Values[i].Binary(), b.Values[i].Binary()) {
-				return false
-			}
-		case datasetmd.PHYSICAL_TYPE_UNSPECIFIED:
-			continue
-		default:
-			return false
-		}
-	}
-
-	return true
 }
