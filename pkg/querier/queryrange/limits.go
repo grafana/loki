@@ -258,13 +258,14 @@ type querySizeChecker struct {
 	limitFunc         func(context.Context, string) int
 	spec              querySizeLimitSpec
 
-	// reReads counts the data that the splits of a range aggregation read again. It is nil
-	// when the checker does not count re-reads.
+	// reReads makes the checker count the data that the splits of a range aggregation read
+	// again, and start its estimates at the max query lookback. It is nil when the checker
+	// does neither.
 	reReads *splitReReads
 
 	// recheckWithSplitHintsWhenOverLimit makes the checker recheck an estimate over the
-	// limit with the SplitHintResolver in the request context. Only the log query limiter
-	// sets it.
+	// limit with the SplitHintResolver in the request context. Only
+	// newLogQuerySizeLimiterMiddleware sets it.
 	recheckWithSplitHintsWhenOverLimit bool
 	// hintSplitter makes the splits that the recheck asks SplitHintResolver about. It is
 	// nil when the split middleware after the limiter does not split.
@@ -390,7 +391,7 @@ func newSplitQuerySizeLimiterMiddleware(
 	})
 }
 
-// sizeEstimate is the limiter's estimate of the bytes a query reads.
+// sizeEstimate is the checker's estimate of the bytes a query reads.
 type sizeEstimate struct {
 	// request is the estimate for the request itself.
 	request uint64
@@ -413,9 +414,11 @@ func (e sizeEstimate) bytes() uint64 {
 }
 
 // getBytesReadForRequest estimates the bytes that the query in r reads, and the bytes that
-// the query of its query limits context reads.
-// Since the query expression may contain multiple stream matchers, this function sums up the
-// bytes that will be read for each stream.
+// the query of its query limits context reads. requestBytes returns the bytes of r itself. It
+// must count re-reads with q.split.
+//
+// Since the query expression may contain multiple stream matchers, the lookup of the context
+// sums up the bytes that will be read for each stream.
 // E.g. for the following query:
 //
 //	count_over_time({job="foo"}[5m]) / count_over_time({job="bar"}[5m] offset 10m)
@@ -437,12 +440,10 @@ func (e sizeEstimate) bytes() uint64 {
 // before the lookback start. The estimate does not count a context range that ends before
 // the lookback start.
 //
-// An index stats failure returns a zero estimate, so a stats outage does not reject the
-// query.
-//
-// requestBytes returns the bytes of r itself.
+// A failed lookup logs a warning and returns a zero estimate, so a stats outage does not
+// reject the query.
 func (q *querySizeChecker) getBytesReadForRequest(ctx context.Context, tenantIDs []string, r queryrangebase.Request, requestBytes requestBytesFunc) sizeEstimate {
-	ctx, sp := tracer.Start(ctx, "querySizeLimiter.getBytesReadForRequest")
+	ctx, sp := tracer.Start(ctx, "querySizeChecker.getBytesReadForRequest")
 	defer sp.End()
 
 	lookbackStart := q.lookbackStart(ctx, tenantIDs)
@@ -459,7 +460,7 @@ func (q *querySizeChecker) getBytesReadForRequest(ctx context.Context, tenantIDs
 				return nil
 			}, nil)
 			if err != nil {
-				level.Warn(q.logger).Log("msg", "skipped the query size check: failed to get index stats of the query limits context", "err", err)
+				q.logSkippedCheck(ctx, r, "failed to get index stats of the query limits context", err)
 				return sizeEstimate{}
 			}
 			same := sameQuery(limitsCtx.Expr, r.GetQuery())
@@ -475,15 +476,30 @@ func (q *querySizeChecker) getBytesReadForRequest(ctx context.Context, tenantIDs
 	var err error
 	estimate.request, err = requestBytes(lookbackStart)
 	if err != nil {
-		level.Warn(q.logger).Log("msg", "skipped the query size check: failed to get index stats of the query", "err", err)
+		q.logSkippedCheck(ctx, r, "failed to get index stats of the query", err)
 		return sizeEstimate{}
 	}
 
 	return estimate
 }
 
-// requestBytesFunc returns the bytes that a request reads. It does not count data before
-// lookbackStart. A zero lookbackStart does not limit it.
+// logSkippedCheck logs that the checker skipped the limit for r because of err. It does not log
+// when ctx is done, because the query then fails anyway.
+func (q *querySizeChecker) logSkippedCheck(ctx context.Context, r queryrangebase.Request, reason string, err error) {
+	if ctx.Err() != nil {
+		return
+	}
+	level.Warn(util_log.WithContext(ctx, q.logger)).Log(
+		"msg", "skipped the query size check",
+		"reason", reason,
+		"limit_name", q.spec.limitName,
+		"query_hash", util.HashedQuery(r.GetQuery()),
+		"err", err,
+	)
+}
+
+// requestBytesFunc returns the bytes that a request reads. lookbackStart bounds the read
+// windows of the splits of the request. A zero lookbackStart does not bound them.
 type requestBytesFunc func(lookbackStart time.Time) (uint64, error)
 
 // lookupRequestBytes returns a requestBytesFunc that looks up the index stats of r.
@@ -626,7 +642,8 @@ func (q *querySizeChecker) getBytesForQueryAndRange(ctx context.Context, query s
 	return combinedStats.Bytes, nil
 }
 
-// matcherStats holds the index stats of each matcher group of a query over [from, to].
+// matcherStats holds the index stats of each matcher group of a query. from and to are the
+// range of the query.
 type matcherStats struct {
 	from, to time.Time
 	groups   []matcherGroupStats
@@ -639,8 +656,9 @@ type matcherGroupStats struct {
 	stats *stats.Stats
 }
 
-// lookupMatcherStats looks up the index stats of each of groups over [from, to]. It sends at
-// most parallelism stats requests at a time.
+// lookupMatcherStats looks up the index stats of each of groups over [from, to], widened by
+// the range vector of the group and shifted by its offset. It sends at most parallelism stats
+// requests at a time.
 func lookupMatcherStats(ctx context.Context, logger log.Logger, statsHandler queryrangebase.Handler, from, to time.Time, groups []syntax.MatcherRange, parallelism int, defaultLookback time.Duration, hints *logproto.HintTimeRanges) (matcherStats, error) {
 	results, err := getStatsForMatchers(ctx, logger, statsHandler, model.Time(from.UnixMilli()), model.Time(to.UnixMilli()), groups, parallelism, defaultLookback, hints)
 	if err != nil {
@@ -666,8 +684,9 @@ func (m matcherStats) merged() stats.Stats {
 }
 
 // bytesRead returns the merged stats, with the bytes that the splits of the query read
-// together. split returns the splits, or nil when the query is not split. Data before
-// lookbackStart is not counted. A zero lookbackStart does not limit it.
+// together. split returns the splits, or nil when the query is not split. lookbackStart
+// bounds the read windows of the splits, so the stats must not start before it. A zero
+// lookbackStart does not bound them.
 //
 // It calls split only when a matcher group has a range vector interval.
 func (m matcherStats) bytesRead(lookbackStart time.Time, split func() []queryrangebase.Request) stats.Stats {

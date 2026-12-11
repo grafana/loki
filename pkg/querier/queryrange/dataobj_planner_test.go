@@ -47,57 +47,57 @@ func TestChoosePlan(t *testing.T) {
 	}{
 		{
 			name: "gives a query with few entries one split of the base interval and the minimum shards",
-			in:   planInputs{work: 2 * million, workPerShard: 8 * million, parallelism: 128, maxRounds: 4, length: time.Hour, minInterval: 5 * time.Minute, countSplits: ceilSplits(time.Hour)},
+			in:   planInputs{work: 2 * million, workPerShard: 8 * million, parallelism: 128, maxRounds: 4, splitShape: splitShape{length: time.Hour, minInterval: 5 * time.Minute, countSplits: ceilSplits(time.Hour)}},
 			want: queryPlan{interval: 12 * time.Hour, splits: 1, shards: 4},
 		},
 		{
 			name: "gives one shard for each entries per shard, rounded up to a power of two",
-			in:   planInputs{work: 61 * million, workPerShard: 8 * million, parallelism: 128, maxRounds: 4, length: 6 * time.Hour, countSplits: ceilSplits(6 * time.Hour)},
+			in:   planInputs{work: 61 * million, workPerShard: 8 * million, parallelism: 128, maxRounds: 4, splitShape: splitShape{length: 6 * time.Hour, countSplits: ceilSplits(6 * time.Hour)}},
 			want: queryPlan{interval: 12 * time.Hour, splits: 1, shards: 8},
 		},
 		{
 			name: "shards each split of a long query by its share of the entries",
-			in:   planInputs{work: 1400 * million, workPerShard: 8 * million, parallelism: 128, maxRounds: 4, length: 168 * time.Hour, countSplits: ceilSplits(168 * time.Hour)},
+			in:   planInputs{work: 1400 * million, workPerShard: 8 * million, parallelism: 128, maxRounds: 4, splitShape: splitShape{length: 168 * time.Hour, countSplits: ceilSplits(168 * time.Hour)}},
 			want: queryPlan{interval: 12 * time.Hour, splits: 14, shards: 16},
 		},
 		{
 			name: "lengthens the splits of a query over the cap and shards each longer split by its entries",
-			in:   planInputs{work: 1400 * million, workPerShard: 8 * million, parallelism: 32, maxRounds: 4, length: 168 * time.Hour, countSplits: ceilSplits(168 * time.Hour)},
+			in:   planInputs{work: 1400 * million, workPerShard: 8 * million, parallelism: 32, maxRounds: 4, splitShape: splitShape{length: 168 * time.Hour, countSplits: ceilSplits(168 * time.Hour)}},
 			want: queryPlan{interval: 48 * time.Hour, splits: 4, shards: 32},
 		},
 		{
 			name: "halves the shards once a query over the cap has one split",
-			in:   planInputs{work: 1400 * million, workPerShard: 8 * million, parallelism: 8, maxRounds: 1, length: 24 * time.Hour, countSplits: ceilSplits(24 * time.Hour)},
+			in:   planInputs{work: 1400 * million, workPerShard: 8 * million, parallelism: 8, maxRounds: 1, splitShape: splitShape{length: 24 * time.Hour, countSplits: ceilSplits(24 * time.Hour)}},
 			want: queryPlan{interval: 48 * time.Hour, splits: 1, shards: 8},
 		},
 		{
 			name: "keeps the minimum shards when even they exceed the cap",
-			in:   planInputs{work: 0, workPerShard: 8 * million, parallelism: 1, maxRounds: 1, length: time.Hour, countSplits: ceilSplits(time.Hour)},
+			in:   planInputs{work: 0, workPerShard: 8 * million, parallelism: 1, maxRounds: 1, splitShape: splitShape{length: time.Hour, countSplits: ceilSplits(time.Hour)}},
 			want: queryPlan{interval: 12 * time.Hour, splits: 1, shards: 4},
 		},
 		{
 			name: "shortens the splits of a heavy short query that needs more than the most shards until it fills one round",
-			in:   planInputs{work: 559 * million, workPerShard: 8 * million, parallelism: 64, maxRounds: 4, length: time.Hour, minInterval: 5 * time.Minute, countSplits: ceilSplits(time.Hour)},
+			in:   planInputs{work: 559 * million, workPerShard: 8 * million, parallelism: 64, maxRounds: 4, splitShape: splitShape{length: time.Hour, minInterval: 5 * time.Minute, countSplits: ceilSplits(time.Hour)}},
 			want: queryPlan{interval: 45 * time.Minute, splits: 2, shards: 32},
 		},
 		{
 			name: "does not shorten the splits of a heavy short query below the range vector",
-			in:   planInputs{work: 559 * million, workPerShard: 8 * million, parallelism: 128, maxRounds: 4, length: 2 * time.Hour, minInterval: time.Hour, countSplits: ceilSplits(2 * time.Hour)},
+			in:   planInputs{work: 559 * million, workPerShard: 8 * million, parallelism: 128, maxRounds: 4, splitShape: splitShape{length: 2 * time.Hour, minInterval: time.Hour, countSplits: ceilSplits(2 * time.Hour)}},
 			want: queryPlan{interval: 90 * time.Minute, splits: 2, shards: 32},
 		},
 		{
 			name: "does not shorten the splits of a heavy short query past the cap",
-			in:   planInputs{work: 559 * million, workPerShard: 8 * million, parallelism: 40, maxRounds: 1, length: time.Hour, countSplits: ceilSplits(time.Hour)},
+			in:   planInputs{work: 559 * million, workPerShard: 8 * million, parallelism: 40, maxRounds: 1, splitShape: splitShape{length: time.Hour, countSplits: ceilSplits(time.Hour)}},
 			want: queryPlan{interval: 90 * time.Minute, splits: 1, shards: 32},
 		},
 		{
 			name: "does not shorten the splits of a short query whose split fits the most shards",
-			in:   planInputs{work: 200 * million, workPerShard: 8 * million, parallelism: 64, maxRounds: 4, length: time.Hour, countSplits: ceilSplits(time.Hour)},
+			in:   planInputs{work: 200 * million, workPerShard: 8 * million, parallelism: 64, maxRounds: 4, splitShape: splitShape{length: time.Hour, countSplits: ceilSplits(time.Hour)}},
 			want: queryPlan{interval: 12 * time.Hour, splits: 1, shards: 32},
 		},
 		{
 			name: "starts from the range vector when it is longer than the base interval",
-			in:   planInputs{work: 2 * million, workPerShard: 8 * million, parallelism: 128, maxRounds: 4, length: 72 * time.Hour, minInterval: 24 * time.Hour, countSplits: ceilSplits(72 * time.Hour)},
+			in:   planInputs{work: 2 * million, workPerShard: 8 * million, parallelism: 128, maxRounds: 4, splitShape: splitShape{length: 72 * time.Hour, minInterval: 24 * time.Hour, countSplits: ceilSplits(72 * time.Hour)}},
 			want: queryPlan{interval: 24 * time.Hour, splits: 3, shards: 4},
 		},
 	} {
@@ -192,6 +192,20 @@ func TestPlannedCacheKey(t *testing.T) {
 		muchLater := req.WithStartEnd(start.Add(100*time.Hour), start.Add(101*time.Hour))
 
 		require.Equal(t, k.GenerateCacheKey(context.Background(), "1", req), k.GenerateCacheKey(context.Background(), "1", muchLater.(*LokiRequest)))
+	})
+}
+
+func TestInstantSplits(t *testing.T) {
+	t.Run("counts one leg for each interval of the range vector, rounded up", func(t *testing.T) {
+		require.Equal(t, 3, instantSplits(syntax.MustParseExpr(`sum(count_over_time({app="a"}[30h]))`), 30*time.Hour, 12*time.Hour))
+	})
+
+	t.Run("counts one leg for a query that the range mapper cannot split", func(t *testing.T) {
+		require.Equal(t, 1, instantSplits(syntax.MustParseExpr(`sum(absent_over_time({app="a"}[48h]))`), 48*time.Hour, 12*time.Hour))
+	})
+
+	t.Run("counts one leg for an interval of 0", func(t *testing.T) {
+		require.Equal(t, 1, instantSplits(syntax.MustParseExpr(`sum(count_over_time({app="a"}[48h]))`), 48*time.Hour, 0))
 	})
 }
 
@@ -444,13 +458,18 @@ func TestDataObjPlanner(t *testing.T) {
 
 	t.Run("runs a query that does not prefer data objects on the default path", func(t *testing.T) {
 		var buf bytes.Buffer
-		terminal, _ := newRecordingTerminal(500)
+		terminal, requests := newRecordingTerminal(500)
 		handler := newHandler(t, terminal, false, log.NewLogfmtLogger(log.NewSyncWriter(&buf)))
 
 		_, err := handler.Do(ctx, rangeRequest(`sum(avg_over_time({app="a"} | logfmt | unwrap n [1m]))`, 6*time.Hour))
 
 		require.NoError(t, err)
 		require.NotContains(t, buf.String(), `msg="dataobj query plan"`)
+		starts := map[time.Time]bool{}
+		for _, r := range queryRequests(requests) {
+			starts[r.GetStart()] = true
+		}
+		require.GreaterOrEqual(t, len(starts), 6, "the default path splits the 6h query by 1h")
 	})
 
 	t.Run("logs the plan of a planned query", func(t *testing.T) {
@@ -531,6 +550,17 @@ func TestDataObjPlanner(t *testing.T) {
 		require.Len(t, queryRequests(requests), before)
 	})
 
+	t.Run("rejects a query whose planned splits read more than max_query_bytes_read only with their re-reads", func(t *testing.T) {
+		terminal, requests := newRecordingTerminal(1300)
+		// The query reads about 6.4 MB, and its 12h splits read about 6.8 MB together.
+		handler := newHandler(t, terminal, false, log.NewNopLogger(), func(l *fakeLimits) { l.maxQueryBytesRead = 6_600_000 })
+
+		_, err := handler.Do(ctx, rangeRequest(`sum(count_over_time({app="a"}[1h]))`, 48*time.Hour))
+
+		requireBadRequest(t, err)
+		require.Empty(t, queryRequests(requests))
+	})
+
 	t.Run("counts the data that the planned splits read again against max_query_bytes_read, not that of the default splits", func(t *testing.T) {
 		var buf bytes.Buffer
 		terminal, _ := newRecordingTerminal(1300)
@@ -589,7 +619,7 @@ func TestDataObjPlanner(t *testing.T) {
 
 	t.Run("runs an instant query whose range vector is outside the data-object range on the default path", func(t *testing.T) {
 		var buf bytes.Buffer
-		terminal, _ := newRecordingTerminal(500)
+		terminal, requests := newRecordingTerminal(500)
 		handler := newHandler(t, terminal, false, log.NewLogfmtLogger(log.NewSyncWriter(&buf)))
 		req := instantRequest(`sum(count_over_time({app="a"}[1h]))`)
 		req.TimeTs = now
@@ -598,6 +628,11 @@ func TestDataObjPlanner(t *testing.T) {
 
 		require.NoError(t, err)
 		require.NotContains(t, buf.String(), `msg="dataobj query plan"`)
+		reqs := queryRequests(requests)
+		require.NotEmpty(t, reqs)
+		for _, r := range reqs {
+			require.Empty(t, r.(*LokiInstantRequest).Shards, "the planner shards every query, and the default path does not shard this small one")
+		}
 	})
 
 	t.Run("serves a repeated instant query from the results cache", func(t *testing.T) {

@@ -1011,24 +1011,13 @@ func NewMetricTripperware(cfg Config, engineOpts logql.EngineOpts, log log.Logge
 
 	var planner *rangeQueryPlanner
 	if cfg.DataObjPlanner.Enabled {
-		planner = &rangeQueryPlanner{
-			dataObjPlanner: dataObjPlanner{
-				cfg:               cfg,
-				engineOpts:        engineOpts,
-				logger:            log,
-				limits:            limits,
-				schema:            schema,
-				merger:            merger,
-				metrics:           metrics,
-				metricsNamespace:  metricsNamespace,
-				extractor:         extractor,
-				cacheGenNumLoader: cacheGenNumLoader,
-				retentionEnabled:  retentionEnabled,
-			},
-			splitter: metricSplitter,
-		}
+		var results *plannedResultsCache
 		if cfg.CacheResults {
-			planner.cache = c
+			results = &plannedResultsCache{cache: c, extractor: extractor, cacheGenNumLoader: cacheGenNumLoader, retentionEnabled: retentionEnabled}
+		}
+		planner = &rangeQueryPlanner{
+			dataObjPlanner: newDataObjPlanner(cfg, engineOpts, log, limits, schema, merger, metrics, metricsNamespace, results),
+			splitter:       metricSplitter,
 		}
 	}
 
@@ -1204,22 +1193,11 @@ func NewInstantMetricTripperware(
 
 	var planner *instantQueryPlanner
 	if cfg.DataObjPlanner.Enabled {
-		planner = &instantQueryPlanner{dataObjPlanner{
-			cfg:               cfg,
-			engineOpts:        engineOpts,
-			logger:            log,
-			limits:            limits,
-			schema:            schema,
-			merger:            merger,
-			metrics:           metrics,
-			metricsNamespace:  metricsNamespace,
-			extractor:         PrometheusExtractor{},
-			cacheGenNumLoader: cacheGenNumLoader,
-			retentionEnabled:  retentionEnabled,
-		}}
+		var results *plannedResultsCache
 		if cfg.CacheInstantMetricResults {
-			planner.cache = c
+			results = &plannedResultsCache{cache: c, extractor: PrometheusExtractor{}, cacheGenNumLoader: cacheGenNumLoader, retentionEnabled: retentionEnabled}
 		}
+		planner = &instantQueryPlanner{newDataObjPlanner(cfg, engineOpts, log, limits, schema, merger, metrics, metricsNamespace, results)}
 	}
 
 	return base.MiddlewareFunc(func(next base.Handler) base.Handler {
