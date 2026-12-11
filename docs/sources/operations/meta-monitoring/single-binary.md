@@ -1,6 +1,6 @@
 ---
 title: Single-binary meta-monitoring
-menuTitle: Single-Binary Meta Monitoring
+menuTitle: Single-Binary Meta-Monitoring
 description: Describes how to deploy Meta Monitoring for single binary
 weight: 400
 ---
