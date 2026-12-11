@@ -75,7 +75,7 @@ func TestSetupLBACEnabled(t *testing.T) {
 	edges := map[string][]string{
 		Querier:         {AuthMiddleware, LabelAccess, LabelAccessStoreWrapper},
 		QueryFrontend:   {AuthMiddleware, LabelAccessTripperware},
-		Ingester:        {LabelAccessStoreWrapper, LabelAccessIngesterWrapper, Filterers},
+		Ingester:        {LabelAccess, LabelAccessStoreWrapper, LabelAccessIngesterWrapper, Filterers},
 		Server:          {LabelAccessInterceptors, LabelAccessUserIDTransformer},
 		IndexGateway:    {LabelAccess},
 		PatternIngester: {Filterers},
