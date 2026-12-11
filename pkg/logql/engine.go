@@ -816,9 +816,9 @@ type groupedAggregation struct {
 	// Neither operation accumulates in value, mean or groupCount.
 	sum kahanSum
 	avg kahanAvg
-	// hasFloat reports whether OpTypeSum added a float to the group. histogram is the sum of the
-	// histograms that it added instead, and histogramC the Kahan compensation of that sum. A group
-	// sums floats or histograms, and not both.
+	// A group of OpTypeSum sums floats or histograms, and not both. hasFloat is set when it added a float, and
+	// the sum is in sum. When it added a histogram, the sum is in histogram, and histogramC is the Kahan
+	// compensation of that sum.
 	hasFloat    bool
 	histogram   *histogram.FloatHistogram
 	histogramC  *histogram.FloatHistogram
@@ -860,6 +860,10 @@ func (g *groupedAggregation) addToSum(s promql.Sample) error {
 // It fails when the sum has more buckets than a histogram may have. The buckets of the sum are those of
 // all the histograms that were added, so if the sum of a part of them is over the limit, the sum of all
 // of them is too. A query therefore fails in the same cases whether it is sharded or not.
+//
+// The check is made once, and not after each histogram that addToSum adds. A histogram has only the buckets of
+// its schema, which are about 9,000 on each side of zero, so the sum cannot grow past that however many histograms
+// it adds, and failing early would save less than the scan of its buckets after each of them costs.
 func (g *groupedAggregation) histogramSum() (*histogram.FloatHistogram, error) {
 	h := g.histogram
 	if g.histogramC != nil {
