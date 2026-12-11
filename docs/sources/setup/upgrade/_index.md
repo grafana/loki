@@ -105,6 +105,16 @@ Equivalently, use the CLI flag `-kafka.sasl-mechanism`.
 
 The logline index builder inherits the SASL mechanism from the root `kafka_config`. To override it for the builder, use `-logline-builder.kafka.sasl-mechanism`. If neither configuration specifies a mechanism, the builder uses `PLAIN`.
 
+### Query byte-limit rejection log lines now include the query
+
+The `Query exceeds limits` warning log lines emitted by the query-frontend when a
+query is rejected for exceeding `max_query_bytes_read` (`MaxQueryBytesRead`) or
+`MaxQuerierBytesRead` now include two additional fields: `query` (the query string)
+and `query_hash`. The `query_hash` matches the one on the `executing query` log line,
+so a rejection can be correlated back to the query that triggered it. This is an
+additive change; existing fields are unchanged, but dashboards or alerts that parse
+these lines may need updating to take advantage of the new fields.
+
 ### `max_query_bytes_read` counts the data that split metric queries read again
 
 The query-frontend splits a metric range query by time. Each split of a range aggregation, for example `count_over_time({app="foo"}[1h])`, also reads the range vector interval before it, so the splits read some data more than once. The `max_query_bytes_read` estimate now includes this data, also for the full query range that a client sends in the `X-Loki-Query-Limits-Context` header. Metric queries with a long range vector, for example `[1h]` or `[6h]`, can now exceed the limit when they did not before.
