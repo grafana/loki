@@ -110,6 +110,8 @@ with every split (`X-Query-Group-Id`, `X-Loki-Query-Group-From` and `-To`). With
 - Later splits send the estimate back. They gate on it without an index-stats call
   and look up their own window, which the hint cache serves until its TTL ends. A
   split that runs after that looks its days up again.
+- Instant requests only use the group once it has an estimate, so logs volume edge
+  requests don't duplicate the first split's group estimate and lookup.
 - A first split that only reads the ingester window still gates on and looks up the
   group. Without a size gate (a 0 threshold or the `live` header) no estimate goes
   back, so every split acts as the first, and the hint cache answers the days that

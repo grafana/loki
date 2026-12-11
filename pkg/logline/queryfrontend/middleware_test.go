@@ -5684,6 +5684,54 @@ func TestPrefetch_QueryGroup(t *testing.T) {
 	})
 }
 
+func TestPrefetch_QueryGroupInstantRequests(t *testing.T) {
+	now := time.Now().Truncate(time.Millisecond)
+	groupFrom := now.Add(-72 * time.Hour)
+	stored := groupFrom.Add(30 * time.Minute)
+	ms := func(t time.Time) model.Time { return model.TimeFromUnixNano(t.UnixNano()) }
+
+	for name, tc := range map[string]struct {
+		ts             time.Time
+		estimate       string
+		stats, lookups int
+	}{
+		"ingester window without an estimate": {ts: now},
+		"stored window without an estimate":   {ts: stored, stats: 1, lookups: 1},
+		"stored window with an estimate":      {ts: stored, estimate: "1000", lookups: 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var statsReqs []*logproto.IndexStatsRequest
+			querier := queryrangebase.HandlerFunc(func(_ context.Context, req queryrangebase.Request) (queryrangebase.Response, error) {
+				if r, ok := req.(*logproto.IndexStatsRequest); ok {
+					statsReqs = append(statsReqs, r)
+					return &queryrange.IndexStatsResponse{Response: &logproto.IndexStatsResponse{Bytes: 1000}}, nil
+				}
+				return metricInstantResponse(1, tc.ts), nil
+			})
+			hp := &mockHintProvider{hints: &hintprovider.Hints{}}
+			limits := mockLimits{defaultMinQueryBytes: 500, groupPlanning: true}
+			handler := buildStack(hp, Config{QueryIngestersWithin: 2 * time.Hour, NgramLength: 3}, newTestMetrics(), querier, limits)
+			req := newTestLokiInstantRequest(`sum(count_over_time({job="test"} |= "error" [30m]))`, tc.ts)
+			resp, err := handler.Do(queryGroupContext(groupFrom, now, tc.estimate), req)
+			require.NoError(t, err)
+
+			// The request gates on and looks up its own window only.
+			require.Len(t, statsReqs, tc.stats)
+			for _, r := range statsReqs {
+				require.Equal(t, ms(tc.ts.Add(-30*time.Minute)), r.From)
+				require.Equal(t, ms(tc.ts), r.Through)
+			}
+			require.Equal(t, tc.lookups, hp.Calls())
+			if tc.lookups > 0 {
+				from, through := hp.Window()
+				require.Equal(t, ms(tc.ts.Add(-30*time.Minute)), from)
+				require.Equal(t, ms(tc.ts), through)
+			}
+			require.Empty(t, responseHeader(resp, httpreq.LokiQueryGroupEstimatedBytesHeader))
+		})
+	}
+}
+
 func TestPrefetch_QueryGroupLaterSplitsReadCachedDays(t *testing.T) {
 	now := time.Now().Truncate(time.Millisecond)
 	groupFrom := now.Add(-72 * time.Hour)
