@@ -4,6 +4,147 @@
 # collision. A comment on a `load` line says what the stream has. A comment above an `eval` says
 # what the query shows.
 #
+# The rule: a parser never overwrites a label that something already wrote, except a name that an
+# expression lists. Something already wrote a label when an earlier key of the same line wrote it,
+# or an earlier stage wrote it, also `label_format`. A `drop` does not make the name free again.
+# A renamed key never overwrites. For example, `foo` becomes `foo_extracted` when the stream has
+# `foo`, and the expression does not list `foo_extracted`.
+#
+# - A line parser (`json`, `logfmt`, `regexp`, `pattern`, `unpack`) keeps the first key of the line
+#   that makes a label. A key that makes no label does not count. These keys make no label: an
+#   empty `logfmt` value, a `null` or an array in `json`, and a value in `unpack` that is not a string.
+# - An expression (`json foo, bar`, `logfmt foo, bar`) keeps a literal key that it lists over a
+#   renamed key, in any order. A name that is not renamed overwrites the value of an earlier stage.
+# - A filter in the parser and the same filter after the parser give the same result, because a
+#   line parser never replaces a value that it already wrote.
+#
+
+# A line has the key `foo` and a literal `foo_extracted` key, and the stream has the label `foo`.
+# Both keys target `foo_extracted`. A line parser keeps the first key of the line, as it does for
+# two keys with the same name. JSON does not define a key order, so a line that the same writer
+# produces can come in either order. An expression that lists both keys keeps the literal key, in
+# both orders.
+clear
+load
+  {app="f1a", foo="l"}   `{"foo":"p","foo_extracted":"lit"}` @ 10s # the renamed key comes first
+  {app="f1b", foo="l"}   `{"foo_extracted":"lit","foo":"p"}` @ 10s # the literal key comes first
+  {app="noise", foo="l"} `{"foo":"noise"}`                   @ 10s
+
+eval select from 0 to 30s forward {app="f1a"} | json
+  {app="f1a", foo="l"} `{"foo":"p","foo_extracted":"lit"}` @ 10s [parsed foo_extracted="p"]
+eval select from 0 to 30s forward {app="f1b"} | json
+  {app="f1b", foo="l"} `{"foo_extracted":"lit","foo":"p"}` @ 10s [parsed foo_extracted="lit"]
+# A filter after the parser must agree with the queries above. A parser may stop on a line early,
+# when a value that it just wrote fails a later filter (#24565). That value is the final one, so
+# each filter keeps the line that has its value.
+eval select from 0 to 30s forward {app=~"f1[ab]"} | json | foo_extracted="p"
+  {app="f1a", foo="l"} `{"foo":"p","foo_extracted":"lit"}` @ 10s [parsed foo_extracted="p"]
+eval select from 0 to 30s forward {app=~"f1[ab]"} | json | foo_extracted="lit"
+  {app="f1b", foo="l"} `{"foo_extracted":"lit","foo":"p"}` @ 10s [parsed foo_extracted="lit"]
+# The same filter in a metric query.
+eval instant at 60s sum by (foo_extracted) (count_over_time({app=~"f1[ab]"} | json | foo_extracted="lit" [1m]))
+  {foo_extracted="lit"} 1
+# The grouped form without a filter reads the same values. The grouping makes the parser extract
+# only `foo` and `foo_extracted`.
+eval instant at 60s sum by (foo_extracted) (count_over_time({app=~"f1[ab]"} | json [1m]))
+  {foo_extracted="lit"} 1
+  {foo_extracted="p"} 1
+eval range from 40s to 60s step 20s sum by (foo_extracted) (count_over_time({app=~"f1[ab]"} | json [1m])) # overlapping
+  {foo_extracted="lit"} 1 1
+  {foo_extracted="p"} 1 1
+# The expression lists both keys, so the literal key wins in both orders.
+eval select from 0 to 30s forward {app=~"f1[ab]"} | json foo, foo_extracted
+  {app="f1a", foo="l"} `{"foo":"p","foo_extracted":"lit"}` @ 10s [parsed foo_extracted="lit"]
+  {app="f1b", foo="l"} `{"foo_extracted":"lit","foo":"p"}` @ 10s [parsed foo_extracted="lit"]
+# The same expression in a metric query. The grouping makes the parser extract only the names that
+# the query reads.
+eval instant at 60s sum by (foo_extracted) (count_over_time({app=~"f1[ab]"} | json foo, foo_extracted [1m]))
+  {foo_extracted="lit"} 2
+eval range from 40s to 60s step 20s sum by (foo_extracted) (count_over_time({app=~"f1[ab]"} | json foo, foo_extracted [1m])) # overlapping
+  {foo_extracted="lit"} 2 2
+
+# The same lines in a packed entry. The parser keeps the first key. It must not judge a later key
+# with the same final name, so a filter on the final value keeps the line.
+clear
+load
+  {app="f2a", foo="l"}   `{"foo":"p","foo_extracted":"lit","_entry":"x"}` @ 10s # the renamed key comes first
+  {app="f2b", foo="l"}   `{"foo_extracted":"lit","foo":"p","_entry":"x"}` @ 10s # the literal key comes first
+  {app="noise", foo="l"} `{"foo":"noise","_entry":"x"}`                   @ 10s
+
+eval instant at 60s sum by (app, foo_extracted) (count_over_time({app=~"f2[ab]"} | unpack [1m]))
+  {app="f2a", foo_extracted="p"} 1
+  {app="f2b", foo_extracted="lit"} 1
+eval instant at 60s sum by (app, foo_extracted) (count_over_time({app=~"f2[ab]"} | unpack | foo_extracted="p" [1m]))
+  {app="f2a", foo_extracted="p"} 1
+eval instant at 60s sum by (app, foo_extracted) (count_over_time({app=~"f2[ab]"} | unpack | foo_extracted="lit" [1m]))
+  {app="f2b", foo_extracted="lit"} 1
+
+# A key that makes no label does not count as the first key. In each line, the first key is the
+# literal `foo_extracted` and makes no label, so the renamed `foo` still gives `foo_extracted`.
+clear
+load
+  {app="n1", foo="l"}    `{"foo_extracted":null,"foo":"p"}`           @ 10s # json: null
+  {app="n2", foo="l"}    `{"foo_extracted":["x"],"foo":"p"}`          @ 10s # json: array
+  {app="n3", foo="l"}    `foo_extracted= foo=p`                       @ 10s # logfmt: empty value
+  {app="n4", foo="l"}    `{"foo_extracted":1,"foo":"p","_entry":"x"}` @ 10s # unpack: not a string
+  {app="noise", foo="l"} `{"foo_extracted":"lit","foo":"noise"}`      @ 10s
+
+eval select from 0 to 30s forward {app="n1"} | json
+  {app="n1", foo="l"} `{"foo_extracted":null,"foo":"p"}` @ 10s [parsed foo_extracted="p"]
+eval select from 0 to 30s forward {app="n2"} | json
+  {app="n2", foo="l"} `{"foo_extracted":["x"],"foo":"p"}` @ 10s [parsed foo_extracted="p"]
+eval select from 0 to 30s forward {app="n3"} | logfmt
+  {app="n3", foo="l"} `foo_extracted= foo=p` @ 10s [parsed foo_extracted="p"]
+eval select from 0 to 30s forward {app="n4"} | unpack
+  {app="n4", foo="l"} `x` @ 10s [parsed foo_extracted="p"]
+# The same filter in a metric query keeps each line.
+eval instant at 60s sum by (foo_extracted) (count_over_time({app=~"n[12]"} | json | foo_extracted="p" [1m]))
+  {foo_extracted="p"} 2
+eval range from 40s to 60s step 20s sum by (foo_extracted) (count_over_time({app=~"n[12]"} | json | foo_extracted="p" [1m])) # overlapping
+  {foo_extracted="p"} 2 2
+eval instant at 60s sum by (foo_extracted) (count_over_time({app="n3"} | logfmt | foo_extracted="p" [1m]))
+  {foo_extracted="p"} 1
+eval range from 40s to 60s step 20s sum by (foo_extracted) (count_over_time({app="n3"} | logfmt | foo_extracted="p" [1m])) # overlapping
+  {foo_extracted="p"} 1 1
+eval instant at 60s sum by (foo_extracted) (count_over_time({app="n4"} | unpack | foo_extracted="p" [1m]))
+  {foo_extracted="p"} 1
+eval range from 40s to 60s step 20s sum by (foo_extracted) (count_over_time({app="n4"} | unpack | foo_extracted="p" [1m])) # overlapping
+  {foo_extracted="p"} 1 1
+
+# The structured metadata has `foo`, and the stream does not. The key `foo` is renamed in the same
+# way, so the same rule applies. The metadata value stays in the metadata.
+clear
+load
+  {app="m1"}    `{"foo":"p","foo_extracted":"lit"}` @ 10s [metadata foo="m"] # the renamed key comes first
+  {app="m2"}    `{"foo_extracted":"lit","foo":"p"}` @ 10s [metadata foo="m"] # the literal key comes first
+  {app="noise"} `{"foo":"noise"}`                   @ 10s [metadata foo="m"]
+
+eval select from 0 to 30s forward {app=~"m[12]"} | json
+  {app="m1"} `{"foo":"p","foo_extracted":"lit"}` @ 10s [metadata foo="m"] [parsed foo_extracted="p"]
+  {app="m2"} `{"foo_extracted":"lit","foo":"p"}` @ 10s [metadata foo="m"] [parsed foo_extracted="lit"]
+eval select from 0 to 30s forward {app=~"m[12]"} | json foo, foo_extracted
+  {app="m1"} `{"foo":"p","foo_extracted":"lit"}` @ 10s [metadata foo="m"] [parsed foo_extracted="lit"]
+  {app="m2"} `{"foo_extracted":"lit","foo":"p"}` @ 10s [metadata foo="m"] [parsed foo_extracted="lit"]
+
+# The rule holds across stages. A renamed key does not overwrite what an earlier stage wrote, so the
+# first stage wins. A key that is not renamed overwrites it, because the expression lists the name,
+# so the last stage wins. A `drop` does not free the name, so a later renamed key does not write it
+# again. A value from `label_format` counts as written.
+clear
+load
+  {app="d1", foo="l"}    `{"a":"1","b":"2"}` @ 10s # the stream has `foo`
+  {app="d2"}             `{"a":"1","b":"2"}` @ 10s # the stream has no `foo`
+  {app="d3", foo="l"}    `{"foo":"p"}`       @ 10s
+  {app="noise", foo="l"} `{"a":"x","b":"y"}` @ 10s
+
+eval select from 0 to 30s forward {app="d1"} | json foo="a" | json foo="b"
+  {app="d1", foo="l"} `{"a":"1","b":"2"}` @ 10s [parsed foo_extracted="1"]
+eval select from 0 to 30s forward {app="d2"} | json foo="a" | json foo="b"
+  {app="d2"} `{"a":"1","b":"2"}` @ 10s [parsed foo="2"]
+eval select from 0 to 30s forward {app="d3"} | json | drop foo_extracted | json foo
+  {app="d3", foo="l"} `{"foo":"p"}` @ 10s
+eval select from 0 to 30s forward {app="d3"} | label_format foo_extracted="old" | json
+  {app="d3", foo="l"} `{"foo":"p"}` @ 10s [parsed foo_extracted="old"]
 
 # The expression form of logfmt names the keys: `logfmt foo, foo_extracted, bar`. A renamed key
 # whose final name is also a name of the expression must not stop the parser, because the key after
