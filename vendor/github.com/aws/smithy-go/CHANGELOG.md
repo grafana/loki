@@ -1,3 +1,12 @@
+# Release (2026-12-08.2)
+
+## General Highlights
+* **Dependency Update**: Updated to the latest SDK module versions
+
+## Module Highlights
+* `github.com/aws/smithy-go`: v1.29.0
+  * **Feature**: Generate schemas as statically initialized package-level variables, so schema packages no longer build or allocate anything at init. Adds NewStaticSchema, StaticSchema, SchemaMembers, MemberHash, ShapeName, SchemaExtensions, TraitSet, Schema.Dump and SchemaDump, for use by generated code only.
+
 # Release (2026-12-08)
 
 ## General Highlights
