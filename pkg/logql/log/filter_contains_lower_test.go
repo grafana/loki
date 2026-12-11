@@ -81,6 +81,14 @@ func TestContainsLowerRare(t *testing.T) {
 			require.Equal(t, tc.expected, containsLowerUnicode(line, substr), "containsLowerUnicode")
 		})
 	}
+
+	// cases in filter_test.go adds long lines and lines in other scripts.
+	for _, c := range cases {
+		t.Run("cases/"+c.name, func(t *testing.T) {
+			line, substr := []byte(c.line), []byte(c.substr)
+			require.Equal(t, c.expected, containsLowerFast(line, substr, newRareByte(substr)))
+		})
+	}
 }
 
 func TestNewRareByteFolds(t *testing.T) {
