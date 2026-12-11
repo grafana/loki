@@ -209,12 +209,7 @@ func (b *Builder) Tenant() string { return b.tenant }
 func (b *Builder) SetTenant(tenant string) { b.tenant = tenant }
 
 // Type returns the [dataobj.SectionType] of the logs builder.
-func (b *Builder) Type() dataobj.SectionType {
-	if b.opts.SortOrder == SortSchemaASC {
-		return schemaSortSectionType
-	}
-	return sectionType
-}
+func (b *Builder) Type() dataobj.SectionType { return sectionType }
 
 // Append adds a new entry to b.
 func (b *Builder) Append(entry Record) {
@@ -366,8 +361,8 @@ func (b *Builder) Flush(w dataobj.SectionWriter) (n int64, err error) {
 	// column. This will reduce the number of columns in the section and thus the
 	// metadata size.
 
-	var logsEnc columnar.Encoder
-	if err := b.encodeSection(&logsEnc, section); err != nil {
+	logsEnc := columnar.NewEncoder()
+	if err := b.encodeSection(logsEnc, section); err != nil {
 		return 0, fmt.Errorf("encoding section: %w", err)
 	}
 
