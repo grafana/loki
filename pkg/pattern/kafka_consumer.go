@@ -17,9 +17,9 @@ import (
 
 // initKafka creates the Kafka client and group consumer. The consumer is
 // started and stopped with the ingester.
-func (i *Ingester) initKafka() error {
+func (i *Ingester) initKafka(decoderRegisterer prometheus.Registerer) error {
 	cfg := i.cfg.KafkaIngestion
-	decoder, err := kafka.NewDecoder()
+	decoder, err := kafka.NewDecoder("pattern-ingester", decoderRegisterer)
 	if err != nil {
 		return fmt.Errorf("failed to create kafka decoder: %w", err)
 	}
@@ -95,7 +95,7 @@ func (i *Ingester) consumeRecords(ctx context.Context, records <-chan *kgo.Recor
 		i.lagObserver.Observe(rec.Partition, rec.Timestamp)
 		stream, err := i.kafkaDecoder.DecodeWithoutLabels(rec.Value)
 		if err != nil {
-			level.Error(i.logger).Log("msg", "failed to decode record", "offset", rec.Offset, "err", err)
+			level.Error(i.logger).Log("msg", "skipping record that failed to decode", "partition", rec.Partition, "offset", rec.Offset, "err", err)
 			i.metrics.kafkaRecordsFailed.Inc()
 			continue
 		}

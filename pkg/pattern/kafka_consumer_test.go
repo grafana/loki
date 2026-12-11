@@ -1,7 +1,10 @@
 package pattern
 
 import (
+	"bytes"
 	"context"
+	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -67,7 +70,9 @@ func TestIngesterConsumesFromKafka(t *testing.T) {
 	cfg := defaultIngesterTestConfig(t)
 	cfg.KafkaIngestion.Enabled = true
 	cfg.KafkaIngestion.KafkaConfig = kafkaCfg
-	ing, err := New(cfg, &fakeLimits{}, &fakeRingClient{ring: fakeRing}, "test", prometheus.NewRegistry(), log.NewNopLogger())
+	reg := prometheus.NewRegistry()
+	var logs bytes.Buffer
+	ing, err := New(cfg, &fakeLimits{}, &fakeRingClient{ring: fakeRing}, "test", reg, log.NewLogfmtLogger(log.NewSyncWriter(&logs)))
 	require.NoError(t, err)
 	require.NoError(t, services.StartAndAwaitRunning(context.Background(), ing))
 	t.Cleanup(func() { _ = services.StopAndAwaitTerminated(context.Background(), ing) })
@@ -80,7 +85,7 @@ func TestIngesterConsumesFromKafka(t *testing.T) {
 		Labels:  `{service_name="svc"}`,
 		Entries: []logproto.Entry{{Timestamp: time.Now(), Line: "ts=1 msg=hello"}},
 	}
-	records, err := kafka.EncodeWithTopic(topic, 0, "tenant-1", stream, 1<<20)
+	records, err := kafka.EncodeInternalWithTopic(topic, 0, "tenant-1", *logproto.FromStream(stream), 1<<20)
 	require.NoError(t, err)
 
 	// The consumer starts from the end of the topic, so produce until it has
@@ -95,10 +100,26 @@ func TestIngesterConsumesFromKafka(t *testing.T) {
 	// still consumed.
 	totalBefore := testutil.ToFloat64(ing.metrics.kafkaRecordsTotal)
 	require.Zero(t, testutil.ToFloat64(ing.metrics.kafkaRecordsFailed))
-	require.NoError(t, producer.ProduceSync(context.Background(), &kgo.Record{Key: []byte("tenant-1"), Value: []byte("not a stream")}).FirstErr())
+	legacyData, err := stream.Marshal()
+	require.NoError(t, err)
+	badRecords := []*kgo.Record{
+		{Key: []byte("tenant-1"), Value: []byte("not a stream")},
+		{Key: []byte("tenant-1"), Value: legacyData},
+	}
+	require.NoError(t, producer.ProduceSync(context.Background(), badRecords...).FirstErr())
 	require.NoError(t, producer.ProduceSync(context.Background(), records...).FirstErr())
 	require.Eventually(t, func() bool {
-		return testutil.ToFloat64(ing.metrics.kafkaRecordsFailed) == 1 &&
-			testutil.ToFloat64(ing.metrics.kafkaRecordsTotal) >= totalBefore+2
+		return testutil.ToFloat64(ing.metrics.kafkaRecordsFailed) == 2 &&
+			testutil.ToFloat64(ing.metrics.kafkaRecordsTotal) >= totalBefore+3
 	}, 10*time.Second, 50*time.Millisecond)
+	require.NoError(t, services.StopAndAwaitTerminated(context.Background(), ing))
+	for _, record := range badRecords {
+		require.Contains(t, logs.String(), fmt.Sprintf("partition=%d offset=%d", record.Partition, record.Offset))
+	}
+	require.NoError(t, testutil.GatherAndCompare(reg, strings.NewReader(`
+# HELP loki_kafka_decode_failures_total Number of Kafka records that failed decoding, by consumer and reason.
+# TYPE loki_kafka_decode_failures_total counter
+loki_kafka_decode_failures_total{consumer="pattern-ingester",reason="invalid_record"} 1
+loki_kafka_decode_failures_total{consumer="pattern-ingester",reason="legacy_format"} 1
+`), "loki_kafka_decode_failures_total"))
 }

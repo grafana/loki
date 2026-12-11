@@ -16,15 +16,16 @@ import (
 	"github.com/go-kit/log"
 	"github.com/grafana/dskit/services"
 	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/require"
 	"github.com/thanos-io/objstore"
+	"github.com/twmb/franz-go/pkg/kadm"
 	"github.com/twmb/franz-go/pkg/kfake"
 	"github.com/twmb/franz-go/pkg/kgo"
 
 	"github.com/grafana/loki/v3/pkg/logline"
 	"github.com/grafana/loki/v3/pkg/logline/store"
 	"github.com/grafana/loki/v3/pkg/logproto"
-	"github.com/grafana/loki/v3/pkg/loki"
 )
 
 // TestE2E validates the complete flow: produce logs → flush → verify → repeat
@@ -55,9 +56,6 @@ func TestE2E(t *testing.T) {
 		FlushCheckInterval:      1 * time.Second, // frequent checks — kfake doesn't honor FetchMaxWait
 		ScratchDir:              outputDir,
 	}
-
-	lokiConfig := loki.ConfigWrapper{}
-	lokiConfig.KafkaConfig.Address = addrs[0]
 
 	logger := log.NewLogfmtLogger(os.Stdout)
 	svc, err := New(indexStore, cfg, "2026-01-01", newDefaultFakePartitionRing(), logger, prometheus.NewRegistry())
@@ -116,70 +114,39 @@ func TestE2E(t *testing.T) {
 	t.Log("E2E test passed: structured logs, fuzz data, and continued processing all verified")
 }
 
-// TestE2E_DecodeErrorFailsFast verifies the new fail-fast policy: a poison
-// (undecodable) record must drive the service into services.Failed so the
-// orchestrator restarts the pod instead of silently dropping bad data.
-func TestE2E_DecodeErrorFailsFast(t *testing.T) {
-	outputDir := t.TempDir()
-	testTopic := "test-topic"
-
-	cluster, err := kfake.NewCluster(kfake.NumBrokers(1), kfake.SeedTopics(1, testTopic), kfake.GroupMaxSessionTimeout(5*time.Minute))
+// TestE2E_SkipsDecodeErrors verifies that bad records do not block indexing or
+// committing the valid records that follow them.
+func TestE2E_SkipsDecodeErrors(t *testing.T) {
+	cluster, cfg := setupKafkaTest(t)
+	cfg.FlushOnIdle = 10 * time.Millisecond
+	cfg.FlushCheckInterval = 10 * time.Millisecond
+	bucket, indexStore := newTestStore(t)
+	svc, err := New(indexStore, cfg, "2026-01-01", newDefaultFakePartitionRing(), log.NewNopLogger(), prometheus.NewRegistry())
 	require.NoError(t, err)
-	t.Cleanup(cluster.Close)
+	require.NoError(t, services.StartAndAwaitRunning(t.Context(), svc))
+	t.Cleanup(func() { require.NoError(t, services.StopAndAwaitTerminated(context.Background(), svc)) })
 
-	bucket := objstore.NewInMemBucket()
-	indexStore, err := store.NewStore(bucket, store.Config{MinDate: "0001-01-01"}, log.NewNopLogger(), nil)
-	require.NoError(t, err)
-	addrs := cluster.ListenAddrs()
-
-	cfg := Config{
-		Kafka: KafkaConfig{Address: addrs[0], Topic: testTopic, ConsumerGroupName: "test-decode-fail-group", InstanceID: "test-builder-0"},
-		Index: logline.IndexConfig{
-			DocumentInterval: 100 * time.Millisecond,
-			NgramLength:      6,
-		},
-		disableStaticMembership: true,
-		FlushOnMaxBytes:         100 * 1024 * 1024,
-		FlushOnIdle:             10 * time.Minute,
-		FlushOnMaxAge:           10 * time.Minute,
-		FlushCheckInterval:      1 * time.Second,
-		ScratchDir:              outputDir,
-	}
-
-	lokiConfig := loki.ConfigWrapper{}
-	lokiConfig.KafkaConfig.Address = addrs[0]
-
-	logger := log.NewLogfmtLogger(os.Stdout)
-	svc, err := New(indexStore, cfg, "2026-01-01", newDefaultFakePartitionRing(), logger, prometheus.NewRegistry())
-	require.NoError(t, err)
-
-	producer, err := kgo.NewClient(
-		kgo.SeedBrokers(addrs[0]),
-		kgo.DefaultProduceTopic(testTopic),
-	)
+	producer, err := kgo.NewClient(kgo.SeedBrokers(cluster.ListenAddrs()...), kgo.DefaultProduceTopic(testTopic))
 	require.NoError(t, err)
 	t.Cleanup(producer.Close)
-
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	go svc.Service.StartAsync(ctx)
-	require.NoError(t, svc.Service.AwaitRunning(context.Background()))
-
-	t.Log("Producing a poison (non-protobuf) record...")
-	poison := &kgo.Record{
-		Key:   []byte("tenant"),
-		Value: []byte("this is not valid protobuf!!!"),
-		Topic: testTopic,
+	records := []*kgo.Record{
+		{Key: []byte("tenant"), Value: []byte("invalid protobuf")},
+		{Key: []byte("tenant"), Value: mustMarshalStream(t, "log after invalid record")},
 	}
-	require.NoError(t, producer.ProduceSync(ctx, poison).FirstErr())
-
-	t.Log("Waiting for service to enter Failed state...")
+	require.NoError(t, producer.ProduceSync(t.Context(), records...).FirstErr())
+	adm := kadm.NewClient(producer)
 	require.Eventually(t, func() bool {
-		return svc.Service.State() == services.Failed
-	}, 30*time.Second, 100*time.Millisecond, "service must fail on undecodable record")
-
-	require.ErrorContains(t, svc.Service.FailureCase(), "failed to decode protobuf stream")
+		offsets, err := adm.FetchOffsets(t.Context(), cfg.Kafka.ConsumerGroupName)
+		if err != nil {
+			return false
+		}
+		committed, ok := offsets.Lookup(testTopic, 0)
+		return ok && committed.At == records[1].Offset+1
+	}, 10*time.Second, 50*time.Millisecond)
+	// Normal idle flushing uploads the good record before committing past both.
+	require.Equal(t, services.Running, svc.State())
+	require.Equal(t, 1.0, testutil.ToFloat64(svc.metrics.decodeErrorsTotal))
+	require.NotEmpty(t, bucket.Objects())
 }
 
 // TestE2E_GracefulShutdownFlush verifies that pending data is flushed to object storage
@@ -208,9 +175,6 @@ func TestE2E_GracefulShutdownFlush(t *testing.T) {
 		FlushOnMaxAge:           10 * time.Minute, // too long to trigger age flush
 		ScratchDir:              outputDir,
 	}
-
-	lokiConfig := loki.ConfigWrapper{}
-	lokiConfig.KafkaConfig.Address = addrs[0]
 
 	logger := log.NewLogfmtLogger(os.Stdout)
 	svc, err := New(indexStore, cfg, "2026-01-01", newDefaultFakePartitionRing(), logger, prometheus.NewRegistry())
@@ -288,9 +252,6 @@ func TestE2E_OffsetCommit(t *testing.T) {
 		FlushCheckInterval:      1 * time.Second, // frequent checks — kfake doesn't honor FetchMaxWait
 		ScratchDir:              outputDir,
 	}
-
-	lokiConfig := loki.ConfigWrapper{}
-	lokiConfig.KafkaConfig.Address = addrs[0]
 
 	logger := log.NewLogfmtLogger(os.Stdout)
 
@@ -401,7 +362,7 @@ func produceLogLine(t *testing.T, producer *kgo.Client, ctx context.Context, top
 		},
 	}
 
-	data, err := stream.Marshal()
+	data, err := logproto.FromStream(stream).Marshal()
 	require.NoError(t, err)
 
 	record := &kgo.Record{

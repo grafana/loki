@@ -148,7 +148,7 @@ func TestPushHandlerMaxPushSize(t *testing.T) {
 			path:        "/otlp/v1/logs",
 			contentType: "application/json",
 			format:      constants.OTLP,
-			parser:      push.NewOTLPRequestParser(false),
+			parser:      push.ParseOTLPRequest,
 			errorWriter: push.OTLPError,
 			buildBody: func(t *testing.T) []byte {
 				otlpLogs := plog.NewLogs()
@@ -194,7 +194,7 @@ func TestPushHandlerMaxPushSize(t *testing.T) {
 			contentType:     "application/json",
 			contentEncoding: "gzip",
 			format:          constants.OTLP,
-			parser:          push.NewOTLPRequestParser(false),
+			parser:          push.ParseOTLPRequest,
 			errorWriter:     push.OTLPError,
 			buildBody: func(t *testing.T) []byte {
 				otlpLogs := plog.NewLogs()
@@ -580,116 +580,103 @@ func TestOTLPPushHandlerAttributeExpansion(t *testing.T) {
 		{name: "shared metadata exceeds size limit", metadataSize: 14, metadataCount: 10, status: http.StatusBadRequest},
 		{name: "shared metadata exceeds count limit", metadataSize: 1024, metadataCount: 2, status: http.StatusBadRequest},
 	} {
-		for _, deferExpansion := range []bool{false, true} {
-			t.Run(fmt.Sprintf("%s/deferExpansion=%t", tc.name, deferExpansion), func(t *testing.T) {
-				// set the configurations
-				var cfg Config
-				flagext.DefaultValues(&cfg)
-				require.False(t, cfg.OTLPConfig.DeferAttributeExpansion)
-				lim := &validation.Limits{}
-				flagext.DefaultValues(lim)
-				lim.SetGlobalOTLPConfig(cfg.OTLPConfig)
-				lim.DiscoverLogLevels = false
-				lim.MaxStructuredMetadataSize = loki_flagext.ByteSize(tc.metadataSize)
-				lim.MaxStructuredMetadataEntriesCount = tc.metadataCount
-				ing := &mockIngester{}
-				distributors, _ := prepareButDontStart(t, 1, 3, lim, func(string) (ring_client.PoolClient, error) { return ing, nil })
-				d := distributors[0]
-				d.cfg.OTLPConfig.DeferAttributeExpansion = deferExpansion
-				tee := &mockTee{}
-				d.tee = tee
-				producer := &mockKafkaProducer{}
-				if tc.kafkaEnabled {
-					d.cfg.KafkaEnabled = true
-					d.cfg.KafkaConfig.ProducerMaxRecordSizeBytes = 1024
-					d.kafkaWriter = producer
-				}
-				startAndWaitRunningDistributors(t, distributors)
+		t.Run(tc.name, func(t *testing.T) {
+			// set the configurations
+			var cfg Config
+			flagext.DefaultValues(&cfg)
+			lim := &validation.Limits{}
+			flagext.DefaultValues(lim)
+			lim.SetGlobalOTLPConfig(cfg.OTLPConfig)
+			lim.DiscoverLogLevels = false
+			lim.MaxStructuredMetadataSize = loki_flagext.ByteSize(tc.metadataSize)
+			lim.MaxStructuredMetadataEntriesCount = tc.metadataCount
+			ing := &mockIngester{}
+			distributors, _ := prepareButDontStart(t, 1, 3, lim, func(string) (ring_client.PoolClient, error) { return ing, nil })
+			d := distributors[0]
+			tee := &mockTee{}
+			d.tee = tee
+			producer := &mockKafkaProducer{}
+			if tc.kafkaEnabled {
+				d.cfg.KafkaEnabled = true
+				d.cfg.KafkaConfig.ProducerMaxRecordSizeBytes = 1024
+				d.kafkaWriter = producer
+			}
+			startAndWaitRunningDistributors(t, distributors)
 
-				// prepare the otlp push request
-				logs := plog.NewLogs()
-				resource := logs.ResourceLogs().AppendEmpty()
-				resource.Resource().Attributes().PutStr("service.name", "test-service")
-				resource.Resource().Attributes().PutStr("resource.key", "resource")
-				scope := resource.ScopeLogs().AppendEmpty()
-				scope.Scope().Attributes().PutStr("scope.key", "scope")
-				at := time.Now().UTC()
-				for i := range 2 {
-					record := scope.LogRecords().AppendEmpty()
-					record.SetTimestamp(pcommon.Timestamp(at.Add(time.Duration(i) * time.Second).UnixNano()))
-					record.Body().SetStr(fmt.Sprint(i))
-					record.Attributes().PutStr("entry.key", "entry")
-				}
-				body, err := plogotlp.NewExportRequestFromLogs(logs).MarshalProto()
+			// prepare the otlp push request
+			logs := plog.NewLogs()
+			resource := logs.ResourceLogs().AppendEmpty()
+			resource.Resource().Attributes().PutStr("service.name", "test-service")
+			resource.Resource().Attributes().PutStr("resource.key", "resource")
+			scope := resource.ScopeLogs().AppendEmpty()
+			scope.Scope().Attributes().PutStr("scope.key", "scope")
+			at := time.Now().UTC()
+			for i := range 2 {
+				record := scope.LogRecords().AppendEmpty()
+				record.SetTimestamp(pcommon.Timestamp(at.Add(time.Duration(i) * time.Second).UnixNano()))
+				record.Body().SetStr(fmt.Sprint(i))
+				record.Attributes().PutStr("entry.key", "entry")
+			}
+			body, err := plogotlp.NewExportRequestFromLogs(logs).MarshalProto()
+			require.NoError(t, err)
+
+			// send the push request
+			req := httptest.NewRequest(http.MethodPost, "/otlp/v1/logs", bytes.NewReader(body))
+			req = req.WithContext(user.InjectOrgID(t.Context(), "test"))
+			req.Header.Set("Content-Type", "application/x-protobuf")
+			response := httptest.NewRecorder()
+			d.OTLPPushHandler(response, req)
+			require.Equal(t, tc.status, response.Code, response.Body.String())
+
+			// if the push is expected to fail, ingesters should not receive any data
+			if tc.status != http.StatusNoContent {
+				require.Nil(t, ing.Peek())
+				return
+			}
+
+			// read the data pushed to mock ingester and verify it
+			got := ing.Peek()
+			require.NotNil(t, got)
+			require.Len(t, got.Streams, 1)
+			require.Equal(t, `{service_name="test-service"}`, got.Streams[0].Labels)
+			require.Len(t, got.Streams[0].Entries, 2)
+			for i, entry := range got.Streams[0].Entries {
+				require.Equal(t, fmt.Sprint(i), entry.Line)
+				require.True(t, at.Add(time.Duration(i)*time.Second).Equal(entry.Timestamp))
+				require.ElementsMatch(t, []logproto.LabelAdapter{
+					{Name: "entry_key", Value: "entry"},
+					{Name: "resource_key", Value: "resource"},
+					{Name: "scope_key", Value: "scope"},
+				}, entry.StructuredMetadata)
+			}
+			if tc.kafkaEnabled {
+				require.Len(t, producer.records, 1)
+				var nested logproto.InternalStreamAdapter
+				require.NoError(t, nested.Unmarshal(producer.records[0].Value))
+				require.Equal(t, []logproto.LabelAdapter{{Name: "resource_key", Value: "resource"}}, nested.ResourceLogs[0].Attrs)
+				require.Equal(t, []logproto.LabelAdapter{{Name: "scope_key", Value: "scope"}}, nested.ResourceLogs[0].ScopeLogs[0].Attrs)
+				decoder, err := kafka.NewDecoder("test", nil)
 				require.NoError(t, err)
-
-				// send the push request
-				req := httptest.NewRequest(http.MethodPost, "/otlp/v1/logs", bytes.NewReader(body))
-				req = req.WithContext(user.InjectOrgID(t.Context(), "test"))
-				req.Header.Set("Content-Type", "application/x-protobuf")
-				response := httptest.NewRecorder()
-				d.OTLPPushHandler(response, req)
-				require.Equal(t, tc.status, response.Code, response.Body.String())
-
-				// if the push is expected to fail, ingesters should not receive any data
-				if tc.status != http.StatusNoContent {
-					require.Nil(t, ing.Peek())
-					return
+				decoded, err := decoder.DecodeWithoutLabels(producer.records[0].Value)
+				require.NoError(t, err)
+				require.Equal(t, got.Streams[0].Labels, decoded.Labels)
+				require.Equal(t, got.Streams[0].Hash, decoded.Hash)
+				require.Len(t, decoded.Entries, len(got.Streams[0].Entries))
+				for i, entry := range decoded.Entries {
+					want := got.Streams[0].Entries[i]
+					require.True(t, want.Timestamp.Equal(entry.Timestamp))
+					require.Equal(t, want.Line, entry.Line)
+					require.ElementsMatch(t, want.StructuredMetadata, entry.StructuredMetadata)
 				}
-
-				// read the data pushed to mock ingester and verify it
-				got := ing.Peek()
-				require.NotNil(t, got)
-				require.Len(t, got.Streams, 1)
-				require.Equal(t, `{service_name="test-service"}`, got.Streams[0].Labels)
-				require.Len(t, got.Streams[0].Entries, 2)
-				for i, entry := range got.Streams[0].Entries {
-					require.Equal(t, fmt.Sprint(i), entry.Line)
-					require.True(t, at.Add(time.Duration(i)*time.Second).Equal(entry.Timestamp))
-					require.ElementsMatch(t, []logproto.LabelAdapter{
-						{Name: "entry_key", Value: "entry"},
-						{Name: "resource_key", Value: "resource"},
-						{Name: "scope_key", Value: "scope"},
-					}, entry.StructuredMetadata)
-				}
-				if tc.kafkaEnabled {
-					require.Len(t, producer.records, 1)
-					var nested logproto.InternalStreamAdapter
-					if deferExpansion {
-						require.NoError(t, nested.Unmarshal(producer.records[0].Value))
-						require.Equal(t, []logproto.LabelAdapter{{Name: "resource_key", Value: "resource"}}, nested.ResourceLogs[0].Attrs)
-						require.Equal(t, []logproto.LabelAdapter{{Name: "scope_key", Value: "scope"}}, nested.ResourceLogs[0].ScopeLogs[0].Attrs)
-					} else {
-						require.Error(t, nested.Unmarshal(producer.records[0].Value))
-					}
-					decoder, err := kafka.NewDecoder()
-					require.NoError(t, err)
-					decoded, err := decoder.DecodeWithoutLabels(producer.records[0].Value)
-					require.NoError(t, err)
-					require.Equal(t, got.Streams[0].Labels, decoded.Labels)
-					require.Equal(t, got.Streams[0].Hash, decoded.Hash)
-					require.Len(t, decoded.Entries, len(got.Streams[0].Entries))
-					for i, entry := range decoded.Entries {
-						want := got.Streams[0].Entries[i]
-						require.True(t, want.Timestamp.Equal(entry.Timestamp))
-						require.Equal(t, want.Line, entry.Line)
-						require.ElementsMatch(t, want.StructuredMetadata, entry.StructuredMetadata)
-					}
-				}
-				tee.mu.Lock()
-				defer tee.mu.Unlock()
-				require.Len(t, tee.duplicated, 1)
-				res := tee.duplicated[0][0].Stream.ResourceLogs[0]
-				if !deferExpansion {
-					require.Empty(t, res.Attrs)
-					require.Empty(t, res.ScopeLogs[0].Attrs)
-				} else {
-					require.Equal(t, []logproto.LabelAdapter{{Name: "resource_key", Value: "resource"}}, res.Attrs)
-					require.Equal(t, []logproto.LabelAdapter{{Name: "scope_key", Value: "scope"}}, res.ScopeLogs[0].Attrs)
-					require.Equal(t, []logproto.LabelAdapter{{Name: "entry_key", Value: "entry"}}, []logproto.LabelAdapter(res.ScopeLogs[0].Entries[0].StructuredMetadata))
-				}
-			})
-		}
+			}
+			tee.mu.Lock()
+			defer tee.mu.Unlock()
+			require.Len(t, tee.duplicated, 1)
+			res := tee.duplicated[0][0].Stream.ResourceLogs[0]
+			require.Equal(t, []logproto.LabelAdapter{{Name: "resource_key", Value: "resource"}}, res.Attrs)
+			require.Equal(t, []logproto.LabelAdapter{{Name: "scope_key", Value: "scope"}}, res.ScopeLogs[0].Attrs)
+			require.Equal(t, []logproto.LabelAdapter{{Name: "entry_key", Value: "entry"}}, []logproto.LabelAdapter(res.ScopeLogs[0].Entries[0].StructuredMetadata))
+		})
 	}
 }
 
@@ -750,44 +737,39 @@ func TestOTLPPushHandlerValidation(t *testing.T) {
 				})
 			}
 
-			for _, deferExpansion := range []bool{false, true} {
-				t.Run(fmt.Sprintf("deferExpansion=%t", deferExpansion), func(t *testing.T) {
-					var cfg Config
-					flagext.DefaultValues(&cfg)
-					lim := &validation.Limits{}
-					flagext.DefaultValues(lim)
-					lim.SetGlobalOTLPConfig(cfg.OTLPConfig)
-					lim.OTLPConfig.LogAttributes = []push.AttributesConfig{{Action: push.IndexLabel, Attributes: []string{"route"}}}
-					lim.DiscoverLogLevels = false
-					if tc.maxValueLength > 0 {
-						lim.MaxLabelValueLength = tc.maxValueLength
-					}
-					ing := &mockIngester{}
-					distributors, _ := prepareButDontStart(t, 1, 3, lim, func(string) (ring_client.PoolClient, error) { return ing, nil })
-					d := distributors[0]
-					d.cfg.OTLPConfig.DeferAttributeExpansion = deferExpansion
-					startAndWaitRunningDistributors(t, distributors)
+			var cfg Config
+			flagext.DefaultValues(&cfg)
+			lim := &validation.Limits{}
+			flagext.DefaultValues(lim)
+			lim.SetGlobalOTLPConfig(cfg.OTLPConfig)
+			lim.OTLPConfig.LogAttributes = []push.AttributesConfig{{Action: push.IndexLabel, Attributes: []string{"route"}}}
+			lim.DiscoverLogLevels = false
+			if tc.maxValueLength > 0 {
+				lim.MaxLabelValueLength = tc.maxValueLength
+			}
+			ing := &mockIngester{}
+			distributors, _ := prepareButDontStart(t, 1, 3, lim, func(string) (ring_client.PoolClient, error) { return ing, nil })
+			d := distributors[0]
+			startAndWaitRunningDistributors(t, distributors)
 
-					req := httptest.NewRequest(http.MethodPost, "/otlp/v1/logs", bytes.NewReader(body))
-					req = req.WithContext(user.InjectOrgID(t.Context(), "test"))
-					req.Header.Set("Content-Type", "application/x-protobuf")
-					response := httptest.NewRecorder()
-					d.OTLPPushHandler(response, req)
-					require.Equal(t, tc.status, response.Code, response.Body.String())
+			req := httptest.NewRequest(http.MethodPost, "/otlp/v1/logs", bytes.NewReader(body))
+			req = req.WithContext(user.InjectOrgID(t.Context(), "test"))
+			req.Header.Set("Content-Type", "application/x-protobuf")
+			response := httptest.NewRecorder()
+			d.OTLPPushHandler(response, req)
+			require.Equal(t, tc.status, response.Code, response.Body.String())
 
-					var got []forwardedEntry
-					if request := ing.Peek(); request != nil {
-						for _, stream := range request.Streams {
-							for _, entry := range stream.Entries {
-								got = append(got, forwardedEntry{labels: stream.Labels, line: entry.Line, timestamp: entry.Timestamp.UnixNano()})
-							}
-						}
+			var got []forwardedEntry
+			if request := ing.Peek(); request != nil {
+				for _, stream := range request.Streams {
+					for _, entry := range stream.Entries {
+						got = append(got, forwardedEntry{labels: stream.Labels, line: entry.Line, timestamp: entry.Timestamp.UnixNano()})
 					}
-					require.ElementsMatch(t, want, got)
-					if len(want) == 0 {
-						require.Nil(t, ing.Peek())
-					}
-				})
+				}
+			}
+			require.ElementsMatch(t, want, got)
+			if len(want) == 0 {
+				require.Nil(t, ing.Peek())
 			}
 		})
 	}

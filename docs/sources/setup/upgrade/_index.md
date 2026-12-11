@@ -66,9 +66,25 @@ The following changes affect rolling back to Loki 3.x:
 
 - The ingester writes the TSDB head WAL in a new format that Loki 3.7.x and earlier can't read. Refer to [TSDB head WAL chunk records use a new binary format](#tsdb-head-wal-chunk-records-use-a-new-binary-format).
 - If you configure the experimental TSDB schema v14, earlier versions can't read the index. Refer to [TSDB schema v14](#tsdb-schema-v14).
-- If you enable `distributor.otlp_config.defer_attribute_expansion`, consumers of Kafka records must run Loki 4.0 or later. Refer to [Optional deferred OTLP attribute expansion](#optional-deferred-otlp-attribute-expansion).
+- Kafka writes use nested records, which require consumers running Loki 4.0 or later. Refer to [Kafka record compatibility](#kafka-record-compatibility).
 
 ## Main / Unreleased
+
+### Deferred OTLP attribute expansion
+
+During distributor processing, Loki now keeps shared OTLP resource and scope attributes on their respective groups instead of copying them into each log entry's structured metadata. For Kafka ingestion, the attributes remain on their groups in Kafka records and are copied into each entry when consumers decode the records. For direct-to-ingester ingestion, the distributor copies them into each entry before sending the ingester RPC.
+
+Distributor ingestion rate and burst limits now count resource and scope attributes once per group rather than once per entry. Existing limits can therefore admit more expanded OTLP data. Per-entry structured metadata limits and ingester per-stream rate limits still include the expanded attributes.
+
+With time sharding enabled, entries are sorted within each resource/scope group rather than across the entire stream. For recent entries that are not assigned a time shard, a newer group processed first can cause entries in a later group to be rejected if they fall more than half of `ingester.max_chunk_age` behind the newest timestamp.
+
+### Kafka record compatibility
+
+Kafka writes always use nested records. All services consuming log records from Kafka, including partition ingesters, pattern ingesters, data object builders, and logline index builders, must support this format (Loki 4.0 or later).
+
+Kafka consumers no longer decode legacy flat records. Undecodable records are skipped, logged with their offset, and counted in `loki_kafka_decode_failures_total`, labeled by `consumer` and `reason`. The `legacy_format` reason identifies valid flat records; malformed records use `invalid_record`, and consumers that parse stream labels also report `invalid_labels`. Skipped records aren't ingested by the consumer that rejects them.
+
+Before upgrading consumers, ensure every Kafka-writing distributor writes nested records, using an intermediate release that supports both formats if necessary. Wait until all legacy records have expired and cannot be replayed. Allow for the configured Kafka retention period, not just current consumer lag. Do not roll distributors back to writing flat records while nested-only consumers are deployed.
 
 ### Experimental per-push stream packing
 
@@ -325,16 +341,6 @@ The `deprecated-config-checker` tool flags the deprecated settings.
 Delegating stream count limits to the ingest-limits service is now a per-tenant limit: `limits_config.delegate_stream_limits_enabled` (`-limits.delegate-stream-limits-enabled`). This is only applicable when running Loki ingestion with Kafka.
 
 The ingester-wide setting `ingester.delegate_stream_limits_enabled` (`-ingester.delegate-stream-limits-enabled`) still works and is deprecated. It provides the default of the per-tenant limit, so existing configurations keep their behavior.
-
-#### Optional deferred OTLP attribute expansion
-
-By default, Loki copies OTLP resource and scope attributes configured as structured metadata into each log entry during parsing.
-
-To defer expansion, set `distributor.otlp_config.defer_attribute_expansion` to `true` (`-distributor.otlp.defer-attribute-expansion`). This keeps those attributes shared during distributor processing and Kafka writes until downstream components need them expanded, reducing repeated copying. The option defaults to `false`.
-
-Enabling this option also changes the Kafka record format. Before enabling it, ensure all deployed services consuming log records from Kafka (`partition-ingester`, `dataobj-builder`, and `logline-index-builder`) are running Loki 4.0 or later.
-
-Disabling this option restores expansion during parsing and the previous format for new Kafka writes. Consumers must remain on Loki 4.0 or later for as long as records written while the option was enabled remain in Kafka.
 
 #### Stricter JSON payload validation
 

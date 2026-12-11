@@ -139,13 +139,6 @@ type Builder struct {
 	openFiles []*os.File
 	lidxPaths []string
 
-	// Global flush trigger timestamps (wall-clock, not log timestamps).
-	// Updated on the main path (ProcessStream / enqueue) in both modes so the
-	// age/idle flush triggers keep wall-clock semantics regardless of how far
-	// behind the workers are.
-	firstAppend time.Time
-	lastAppend  time.Time
-
 	logger  log.Logger
 	metrics *Metrics
 }
@@ -340,12 +333,6 @@ func (s *Builder) ProcessStream(stream *logproto.Stream, parsedLabels *labels.La
 	if len(stream.Entries) == 0 {
 		return nil
 	}
-
-	now := time.Now()
-	if s.firstAppend.IsZero() {
-		s.firstAppend = now
-	}
-	s.lastAppend = now
 
 	if s.pipeline != nil {
 		return s.pipeline.enqueue(stream, parsedLabels, enqueuedAt, ref)
@@ -740,8 +727,6 @@ func (s *Builder) Clear() {
 		w.dateRanges = make(map[string]*dateRange)
 		w.dateCount.Store(0)
 	}
-	s.firstAppend = time.Time{}
-	s.lastAppend = time.Time{}
 }
 
 // runDiskBytes returns the scratch bytes spilled by this builder's runs —

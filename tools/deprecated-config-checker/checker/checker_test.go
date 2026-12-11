@@ -15,6 +15,7 @@ const (
 
 var (
 	expectedConfigDeletes = []string{
+		"distributor.otlp_config.defer_attribute_expansion",
 		"legacy-read-mode",
 		"ingester.max_transfer_retries",
 		"querier.engine.timeout",

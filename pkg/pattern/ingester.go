@@ -290,6 +290,7 @@ func New(
 	logger log.Logger,
 ) (*Ingester, error) {
 	metrics := newIngesterMetrics(registerer, metricsNamespace)
+	decoderRegisterer := registerer
 	registerer = prometheus.WrapRegistererWithPrefix(metricsNamespace+"_", registerer)
 
 	drainCfg := drain.DefaultConfig()
@@ -324,7 +325,7 @@ func New(
 		// Partitions are assigned by the broker, so the ring is not used to
 		// decide which streams are owned.
 		i.owner = allStreamsOwner{}
-		if err := i.initKafka(); err != nil {
+		if err := i.initKafka(decoderRegisterer); err != nil {
 			return nil, err
 		}
 	} else {

@@ -600,8 +600,6 @@ func TestBuilder_Clear_FullReset(t *testing.T) {
 	require.Empty(t, b.openFiles)
 	require.Empty(t, b.lidxPaths)
 	require.Empty(t, b.ing.dateRanges)
-	require.True(t, b.firstAppend.IsZero())
-	require.True(t, b.lastAppend.IsZero())
 	require.Empty(t, b.ing.postings.runPaths)
 	require.Zero(t, b.ing.postings.runBytes.Load())
 	require.Zero(t, b.ing.postings.runSeq)
