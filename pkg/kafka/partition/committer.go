@@ -2,6 +2,7 @@ package partition
 
 import (
 	"context"
+	"fmt"
 	"strconv"
 	"sync"
 	"time"
@@ -21,6 +22,11 @@ type Committer interface {
 	EnqueueOffset(offset int64)
 }
 
+// PreCommitFunc runs before an offset is committed. It makes what was consumed up to that offset
+// durable, for example by syncing a WAL to disk. Everything the consumer enqueued or committed
+// was fully processed before the call, so the function doesn't need the offset.
+type PreCommitFunc func(ctx context.Context) error
+
 type partitionCommitter struct {
 	commitRequestsTotal   prometheus.Counter
 	commitRequestsLatency prometheus.Histogram
@@ -31,6 +37,9 @@ type partitionCommitter struct {
 	partition     int32
 	offsetManager OffsetManager
 	commitFreq    time.Duration
+
+	// preCommit, when set, runs before every commit. The offset is not committed if it fails.
+	preCommit atomic.Pointer[PreCommitFunc]
 
 	toCommit *atomic.Int64
 	wg       sync.WaitGroup
@@ -114,6 +123,10 @@ func (c *partitionCommitter) autoCommitLoop(ctx context.Context) {
 	}
 }
 
+func (c *partitionCommitter) setPreCommit(fn PreCommitFunc) {
+	c.preCommit.Store(&fn)
+}
+
 func (c *partitionCommitter) EnqueueOffset(o int64) {
 	if c.commitFreq > 0 {
 		c.toCommit.Store(o)
@@ -123,6 +136,17 @@ func (c *partitionCommitter) EnqueueOffset(o int64) {
 func (c *partitionCommitter) Commit(ctx context.Context, offset int64) error {
 	startTime := time.Now()
 	c.commitRequestsTotal.Inc()
+
+	// The caller read the offset before this point, so whatever the hook makes durable now
+	// includes everything up to that offset.
+	if preCommit := c.preCommit.Load(); preCommit != nil {
+		if err := (*preCommit)(ctx); err != nil {
+			level.Error(c.logger).Log("msg", "pre-commit hook failed, not committing offset", "err", err, "offset", offset)
+			c.commitFailuresTotal.Inc()
+			c.commitRequestsLatency.Observe(time.Since(startTime).Seconds())
+			return fmt.Errorf("pre-commit: %w", err)
+		}
+	}
 
 	if err := c.offsetManager.Commit(ctx, c.partition, offset); err != nil {
 		level.Error(c.logger).Log("msg", "failed to commit offset", "err", err, "offset", offset)
