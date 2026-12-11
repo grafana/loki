@@ -7,11 +7,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/go-kit/log"
+	"github.com/go-logfmt/logfmt"
 	"github.com/grafana/dskit/backoff"
 	"github.com/prometheus/common/config"
 	"github.com/prometheus/common/model"
@@ -20,6 +22,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/grafana/loki/v3/pkg/logproto"
+	"github.com/grafana/loki/v3/pkg/logql/syntax"
+	"github.com/grafana/loki/v3/pkg/logqlmodel"
 	"github.com/grafana/loki/v3/pkg/util"
 	"github.com/grafana/loki/v3/pkg/util/constants"
 )
@@ -348,4 +352,226 @@ func testPayload() (time.Time, string) {
 	payload := fmt.Sprintf(LogEntry, fmt.Sprint(ts.UnixNano()), "pppppp")
 
 	return ts, payload
+}
+
+// entryWriters are the writers that build logfmt lines from stream labels.
+// baseKeys are the fields each one writes itself.
+var entryWriters = []struct {
+	name     string
+	write    func(lbls labels.Labels) string
+	baseKeys []string
+}{
+	{
+		name: "aggregated metric",
+		write: func(lbls labels.Labels) string {
+			return AggregatedMetricEntry(model.TimeFromUnix(1700000000), 100, 7, lbls)
+		},
+		baseKeys: []string{"ts", "bytes", "count"},
+	},
+	{
+		name: "pattern",
+		write: func(lbls labels.Labels) string {
+			return PatternEntry(time.Unix(1700000000, 0), 7, "msg=<_>", lbls)
+		},
+		baseKeys: []string{"ts", "count", "detected_pattern"},
+	},
+}
+
+// processLine runs line through `| logfmt <flags> | <filter>` the way the query path reads it.
+func processLine(t *testing.T, line, flags, filter string) (labels.Labels, bool) {
+	t.Helper()
+
+	query := `{__aggregated_metric__="svc"} | logfmt ` + flags
+	if filter != "" {
+		query += ` | ` + filter
+	}
+	expr, err := syntax.ParseLogSelector(query, true)
+	require.NoError(t, err)
+	pipeline, err := expr.Pipeline()
+	require.NoError(t, err)
+
+	_, res, ok := pipeline.ForStream(labels.FromStrings("__aggregated_metric__", "svc")).
+		Process(time.Now().UnixNano(), []byte(line), labels.EmptyLabels())
+	if !ok {
+		return labels.EmptyLabels(), false
+	}
+	return res.Labels(), true
+}
+
+func Test_EntriesCannotForgeLabels(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		lbls   labels.Labels
+		filter string
+	}{
+		{
+			name:   "forged value",
+			lbls:   labelSet("app", `x" namespace="other`, "namespace", "secret"),
+			filter: `namespace!="secret"`,
+		},
+		{
+			name:   "trailing backslash value swallows the next label",
+			lbls:   labelSet("app", `trail\`, "namespace", "secret"),
+			filter: `namespace!="secret"`,
+		},
+		{
+			name:   "forged label name",
+			lbls:   labelSet("name=space", "other", "namespace", "secret"),
+			filter: `namespace!="secret"`,
+		},
+		{
+			name:   "label names that sanitise to the same key",
+			lbls:   labelSet("namespace.x", "other", "namespace_x", "secret"),
+			filter: `namespace_x!="secret"`,
+		},
+		{
+			name:   "reserved key colliding label",
+			lbls:   labelSet("count", "other", "namespace", "secret"),
+			filter: `namespace!="secret"`,
+		},
+	} {
+		for _, w := range entryWriters {
+			t.Run(w.name+"/"+tc.name, func(t *testing.T) {
+				line := w.write(tc.lbls)
+
+				_, ok := processLine(t, line, "", tc.filter)
+				require.False(t, ok, "forged line got past the filter: %s", line)
+			})
+		}
+	}
+}
+
+// scanKeyvals returns the key/value pairs of line in the order they were written.
+func scanKeyvals(t *testing.T, line string) [][2]string {
+	t.Helper()
+
+	var kvs [][2]string
+	dec := logfmt.NewDecoder(strings.NewReader(line))
+	require.True(t, dec.ScanRecord())
+	for dec.ScanKeyval() {
+		kvs = append(kvs, [2]string{string(dec.Key()), string(dec.Value())})
+	}
+	require.NoError(t, dec.Err())
+
+	return kvs
+}
+
+func Test_EntriesSkipInternalLabels(t *testing.T) {
+	internal := []string{"__aggregated_metric__", "__pattern__"}
+
+	for _, w := range entryWriters {
+		for _, name := range internal {
+			t.Run(w.name+"/"+name, func(t *testing.T) {
+				line := w.write(labelSet(name, "forged", "namespace", "secret"))
+
+				seen := map[string]int{}
+				for _, kv := range scanKeyvals(t, line) {
+					seen[kv[0]]++
+				}
+
+				for _, key := range w.baseKeys {
+					require.Equal(t, 1, seen[key], "key %s", key)
+				}
+				for _, key := range internal {
+					require.Zero(t, seen[key], "key %s", key)
+				}
+				require.Equal(t, 1, seen["namespace"])
+				require.NotContains(t, line, "forged")
+
+				lbs, ok := processLine(t, line, "--strict", "")
+				require.True(t, ok)
+				require.Equal(t, "7", lbs.Get("count"))
+				require.Equal(t, "secret", lbs.Get("namespace"))
+				require.False(t, lbs.Has(logqlmodel.ErrorLabel))
+			})
+		}
+	}
+}
+
+// Labels named like a base field stay in the line, after the base field, so a reader that tells the
+// two apart by position can apply LBAC policies to them. A plain `| logfmt` keeps the first
+// occurrence of a key, so it reads the base field, which this test deliberately does not cover.
+func Test_EntriesKeepLabelsNamedLikeBaseFields(t *testing.T) {
+	for _, w := range entryWriters {
+		for _, name := range []string{"ts", "bytes", "count", "detected_pattern"} {
+			t.Run(w.name+"/"+name, func(t *testing.T) {
+				line := w.write(labelSet(name, "label", "namespace", "secret"))
+
+				var values []string
+				for _, kv := range scanKeyvals(t, line) {
+					if kv[0] == name {
+						values = append(values, kv[1])
+					}
+				}
+
+				// The base field comes first, the label last.
+				if slices.Contains(w.baseKeys, name) {
+					require.Len(t, values, 2, "line: %s", line)
+					require.NotEqual(t, "label", values[0])
+				} else {
+					require.Len(t, values, 1, "line: %s", line)
+				}
+				require.Equal(t, "label", values[len(values)-1])
+
+				lbs, ok := processLine(t, line, "--strict", "")
+				require.True(t, ok, "line: %s", line)
+				require.Equal(t, "secret", lbs.Get("namespace"))
+				require.False(t, lbs.Has(logqlmodel.ErrorLabel))
+			})
+		}
+	}
+}
+
+func Test_EntriesRoundTripLabelValues(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		value string
+		want  string
+	}{
+		{name: "plain", value: "svc"},
+		{name: "quote", value: `a"b`},
+		{name: "backslash", value: `a\b`},
+		{name: "trailing backslash", value: `trail\`},
+		{name: "newline", value: "line1\nline2"},
+		{name: "tab", value: "a\tb"},
+		{name: "control chars", value: "a\x01b\x1fc"},
+		{name: "invalid utf8", value: "a\xff\xfeb", want: "a  b"},
+		{name: "equals", value: "a=b"},
+		{name: "space", value: "a b"},
+		{name: "empty", value: ""},
+		{name: "null", value: "null"},
+		{name: "unicode", value: "héllo ✓ 日本語"},
+	} {
+		want := tc.want
+		if want == "" {
+			want = tc.value
+		}
+
+		for _, w := range entryWriters {
+			t.Run(w.name+"/"+tc.name, func(t *testing.T) {
+				line := w.write(labels.FromStrings("app", tc.value, "namespace", "ns"))
+
+				lbs, ok := processLine(t, line, "--strict --keep-empty", "")
+				require.True(t, ok)
+				require.False(t, lbs.Has(logqlmodel.ErrorLabel), "parse error: %s", lbs.Get(logqlmodel.ErrorDetailsLabel))
+				require.True(t, lbs.Has("app"))
+				require.Equal(t, want, lbs.Get("app"))
+				require.Equal(t, "ns", lbs.Get("namespace"))
+			})
+		}
+	}
+}
+
+func Test_EntriesSkipInvalidLabelNames(t *testing.T) {
+	lbls := labelSet("app", "x", "bad name", "v", "ünïcode", "v", "name=space", "v", "detected_level", "warn", "namespace", "ns")
+
+	for _, w := range entryWriters {
+		t.Run(w.name, func(t *testing.T) {
+			line := w.write(lbls)
+			require.NotContains(t, line, "bad")
+			require.NotContains(t, line, "ünïcode")
+			require.NotContains(t, line, "name=space")
+			require.True(t, strings.HasSuffix(line, " app=x detected_level=warn namespace=ns"), line)
+		})
+	}
 }

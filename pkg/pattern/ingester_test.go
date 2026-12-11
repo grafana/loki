@@ -66,6 +66,7 @@ func TestInstancePushQuery(t *testing.T) {
 		mockWriter,
 		aggregation.NewMetrics(nil),
 		0.99,
+		nil,
 	)
 	require.NoError(t, err)
 
@@ -200,6 +201,7 @@ func TestInstancePushAggregateMetrics(t *testing.T) {
 			mockWriter,
 			aggregation.NewMetrics(nil),
 			0.99,
+			nil,
 		)
 		require.NoError(t, err)
 
@@ -463,6 +465,7 @@ func TestIngesterShutdownFlush(t *testing.T) {
 		mockWriter,
 		aggregation.NewMetrics(nil),
 		0.99,
+		nil,
 	)
 	require.NoError(t, err)
 
@@ -546,6 +549,7 @@ func TestIngesterShutdownFlushMaintainsChunkBoundaries(t *testing.T) {
 		mockWriter,
 		aggregation.NewMetrics(nil),
 		0.99,
+		nil,
 	)
 	require.NoError(t, err)
 

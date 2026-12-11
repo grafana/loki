@@ -162,16 +162,23 @@ func (i *TSDBIndex) SetChunkFilterer(chunkFilter chunk.RequestChunkFilterer) {
 // Accepts a userID argument in order to implement `Index` interface, but since this is a single tenant index,
 // it is ignored (it's enforced elsewhere in index selection)
 func (i *TSDBIndex) ForSeries(ctx context.Context, _ string, fpFilter index.FingerprintFilter, from model.Time, through model.Time, fn func(labels.Labels, model.Fingerprint, []index.ChunkMeta) (stop bool), matchers ...*labels.Matcher) error {
+	var shouldFilter func(labels.Labels) bool
+	if i.chunkFilter != nil {
+		if filterer := i.chunkFilter.ForRequest(ctx); filterer != nil {
+			shouldFilter = filterer.ShouldFilter
+		}
+	}
+	return i.forSeriesAndLabels(ctx, fpFilter, shouldFilter, from, through, fn, matchers...)
+}
+
+// forSeriesAndLabels calls fn for each matching series. It skips the series for which
+// shouldFilter, if not nil, returns true.
+func (i *TSDBIndex) forSeriesAndLabels(ctx context.Context, fpFilter index.FingerprintFilter, shouldFilter func(labels.Labels) bool, from model.Time, through model.Time, fn func(labels.Labels, model.Fingerprint, []index.ChunkMeta) (stop bool), matchers ...*labels.Matcher) error {
 	// TODO(owen-d): use pool
 
 	var ls labels.Labels
 	chks := ChunkMetasPool.Get()
 	defer ChunkMetasPool.Put(chks)
-
-	var filterer chunk.Filterer
-	if i.chunkFilter != nil {
-		filterer = i.chunkFilter.ForRequest(ctx)
-	}
 
 	return i.forPostings(ctx, fpFilter, from, through, matchers, func(p index.Postings) error {
 		for p.Next() {
@@ -185,7 +192,7 @@ func (i *TSDBIndex) ForSeries(ctx context.Context, _ string, fpFilter index.Fing
 				continue
 			}
 
-			if filterer != nil && filterer.ShouldFilter(ls) {
+			if shouldFilter != nil && shouldFilter(ls) {
 				continue
 			}
 
@@ -218,7 +225,14 @@ func (i *TSDBIndex) GetChunkRefs(ctx context.Context, userID string, from, throu
 	}
 	res = res[:0]
 
-	if err := i.ForSeries(ctx, "", fpFilter, from, through, func(_ labels.Labels, fp model.Fingerprint, chks []index.ChunkMeta) (stop bool) {
+	var shouldFilter func(labels.Labels) bool
+	if i.chunkFilter != nil {
+		if filterer := i.chunkFilter.ForRequest(ctx); filterer != nil {
+			shouldFilter = filterer.ShouldFilterReadingLines
+		}
+	}
+
+	if err := i.forSeriesAndLabels(ctx, fpFilter, shouldFilter, from, through, func(_ labels.Labels, fp model.Fingerprint, chks []index.ChunkMeta) (stop bool) {
 		for _, chk := range chks {
 			res = append(res, logproto.ChunkRefWithSizingInfo{
 				ChunkRef: logproto.ChunkRef{
