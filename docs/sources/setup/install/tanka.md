@@ -48,16 +48,12 @@ jb install github.com/grafana/loki/production/ksonnet/loki@v4.0.0
 ```
 
 To track the latest unreleased changes instead, install from `@main`, but be aware that `main`
-can include breaking jsonnet changes between releases:
+can include incompatible jsonnet changes with the installed Loki version:
 
 ```bash
 jb install github.com/grafana/loki/production/ksonnet/loki@main
 ```
 
-{{< admonition type="note" >}}
-As of Loki 4.0, the jsonnet library always configures the TSDB shipper. There is no longer a
-`using_tsdb_shipper` or `using_boltdb_shipper` toggle to set.
-{{< /admonition >}}
 
 ## Install a log-shipping agent
 
@@ -71,7 +67,7 @@ For installation guidance, refer to:
 Revise the contents of `environments/loki/main.jsonnet`, updating these variables:
 
 - Generate an `htpasswd` string with your chosen username and password (for example, using
-  `htpasswd -nb <username> <password>`), and set it as the `htpasswd_contents` value.
+  `htpasswd -Bnb <username> <password>`), and set it as the `htpasswd_contents` value.
 - Update object storage variables for one backend (`s3`, `gcs`, or `azure`) and remove variables for backends that are not part of your setup. In this module, `storage_backend` must be a single value. Refer to [storage_config](https://grafana.com/docs/loki/<LOKI_VERSION>/configure/#storage_config) for configuration details.
 - Update the `from` value in the Loki `schema_config` section to no more than 7 days prior to the current date. The `from` date represents the first day for which the `schema_config` section is valid. For example, if today is `2026-12-10`, set `from` to `2026-12-03`. This recommendation is based on the Loki default acceptance of log lines up to 1 week (`168h`) in the past. The `reject_old_samples_max_age` configuration variable controls the acceptance range. Use TSDB (`store: tsdb`, `schema: v13`) for new installs.
 
