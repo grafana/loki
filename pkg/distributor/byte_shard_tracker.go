@@ -7,8 +7,8 @@ import (
 
 const (
 	// bytesPerShard is how many bytes of a stream a distributor sends to one
-	// shard before it rotates to the next.
-	bytesPerShard = 600 * 1024 * 1024
+	// shard before it rotates to the next. It is per distributor.
+	bytesPerShard = 200 * 1024 * 1024
 
 	// byteShardWindow is how long a distributor accumulates bytes for a stream
 	// before it resets back to shard 0.
