@@ -2,6 +2,7 @@ package log_test
 
 import (
 	"runtime"
+	"strings"
 	"testing"
 	"weak"
 
@@ -305,5 +306,148 @@ func TestStreamSampleExtractor_LineRetention(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestStreamSampleExtractor_StructuredMetadataMangling checks that no stage of a query uses the
+// structured metadata after Process returns. The caller can overwrite the memory of the metadata
+// right after.
+//
+// The test overwrites the memory after each call, then reads the sample. The sample must match the
+// one that a second extractor yields for metadata that never changes.
+//
+// The test covers the stages that the query shapes use. A new stage that reads a label needs a
+// shape in the table.
+func TestStreamSampleExtractor_StructuredMetadataMangling(t *testing.T) {
+	const (
+		jsonLine   = `{"msg":"hello world AAAA","level":"parsed","app":"json-app"}`
+		logfmtLine = `msg="hello world AAAA" level=parsed app=logfmt-app`
+	)
+
+	// Each row is the name and value pairs of one call. The first three rows have the same size, so
+	// the overwrite of the second row reuses the memory of the first. The third row repeats the
+	// first, so a result that the extractor cached for the first row serves the third.
+	rows := [][]string{
+		{"app", "meta-app", "level", "error", "size", "5", "trace_id", "aaaaaaaaaaaaaaaa"},
+		{"app", "meta-xyz", "level", "debug", "size", "7", "trace_id", "bbbbbbbbbbbbbbbb"},
+		{"app", "meta-app", "level", "error", "size", "5", "trace_id", "aaaaaaaaaaaaaaaa"},
+		{"level", "warn", "msg", "from-metadata", "size", "abc"},
+		{"__error__", "MetaErr", "__error_details__", "details-DDDD", "level", "warn"},
+		{},
+	}
+
+	tests := []struct {
+		query string
+		line  string
+	}{
+		{query: `count_over_time({app="foo"} [1m])`},
+		{query: `sum(count_over_time({app="foo"} [1m]))`},
+		{query: `sum by (app) (count_over_time({app="foo"} |= "AAAA" [1m]))`},
+		{query: `sum by (level) (count_over_time({app="foo"} [1m]))`},
+		{query: `sum by (level, trace_id) (count_over_time({app="foo"} [1m]))`},
+		{query: `sum without (trace_id) (count_over_time({app="foo"} [1m]))`},
+		{query: `sum by (app, app_extracted) (count_over_time({app="foo"} [1m]))`},
+		{query: `sum by (__error__, __error_details__) (count_over_time({app="foo"} [1m]))`},
+		{query: `count_over_time({app="foo"} | __error__="" [1m])`},
+		{query: `count_over_time({app="foo"} | level="error" [1m])`},
+		{query: `count_over_time({app="foo"} | level=~"err.*" [1m])`},
+		{query: `count_over_time({app="foo"} | size > 3 [1m])`},
+		{query: `count_over_time({app="foo"} |= "AAAA" | level="error" [1m])`},
+		{query: `sum_over_time({app="foo"} | unwrap size [1m])`},
+		{query: `sum by (__error__, __error_details__) (sum_over_time({app="foo"} | unwrap size [1m]))`},
+		{query: `sum_over_time({app="foo"} | unwrap bytes(size) [1m])`},
+		{query: `sum by (__error__, __error_details__) (sum_over_time({app="foo"} | unwrap duration(size) [1m]))`},
+		{query: `count_over_time({app="foo"} | label_format x=level [1m])`},
+		{query: `count_over_time({app="foo"} | label_format level=trace_id [1m])`},
+		{query: `sum by (t) (count_over_time({app="foo"} | label_format t="{{ .trace_id | trunc 4 }}" [1m]))`},
+		{query: `sum by (l) (count_over_time({app="foo"} | label_format l="{{ .level | upper }}" [1m]))`},
+		{query: `count_over_time({app="foo"} | line_format "{{ .trace_id }} {{ .level }}" [1m])`},
+		{query: `sum by (m) (count_over_time({app="foo"} | line_format "{{ .trace_id }}" | pattern "<m>" [1m]))`},
+		{query: `count_over_time({app="foo"} | drop trace_id [1m])`},
+		{query: `count_over_time({app="foo"} | drop level="error" [1m])`},
+		{query: `count_over_time({app="foo"} | keep level [1m])`},
+		{query: `count_over_time({app="foo"} | json [1m])`},
+		{query: `sum by (level, msg) (count_over_time({app="foo"} | json [1m]))`},
+		{query: `count_over_time({app="foo"} | json | level="error" [1m])`},
+		{query: `sum by (level, msg) (count_over_time({app="foo"} | logfmt [1m]))`, line: logfmtLine},
+		{query: `count_over_time({app="foo"} | logfmt | level="error" [1m])`, line: logfmtLine},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.query+" does not use the structured metadata after Process returns", func(t *testing.T) {
+			newStreamExtractor := func() log.StreamSampleExtractor {
+				expr, err := syntax.ParseSampleExpr(tt.query)
+				require.NoError(t, err)
+				extractor, err := expr.Extractor()
+				require.NoError(t, err)
+				return extractor.ForStream(labels.FromStrings("app", "foo"))
+			}
+			unchanged, mangled := newStreamExtractor(), newStreamExtractor()
+
+			line := tt.line
+			if line == "" {
+				line = jsonLine
+			}
+
+			input := log.UnsafeBytes{UnsafeData: []byte(line)}
+
+			scratch := labels.NewScratchBuilder(0)
+			var metadata labels.Labels
+
+			// Run two rounds, so the second round exercises the stages with the state that the first
+			// left, such as cached results.
+			for round := range 2 {
+				for _, pairs := range rows {
+					wantSample, wantOK := unchanged.Process(1, input, labels.FromStrings(pairs...))
+
+					scratch.Reset()
+					for i := 0; i < len(pairs); i += 2 {
+						scratch.Add(pairs[i], pairs[i+1])
+					}
+					scratch.Sort()
+					scratch.Overwrite(&metadata)
+					gotSample, gotOK := mangled.Process(1, input, metadata)
+					seen := metadata
+
+					// Overwrite the memory behind metadata with letters. With stringlabels, the new labels
+					// have the same size as the old ones, so Overwrite reuses the memory of the scratch
+					// builder.
+					scratch.Reset()
+					metadata.Range(func(l labels.Label) {
+						scratch.Add(strings.Repeat("Z", len(l.Name)), strings.Repeat("Z", len(l.Value)))
+					})
+					scratch.Overwrite(&metadata)
+					require.Equal(t, metadata.String(), seen.String(), "the overwrite must change the memory that the extractor saw")
+
+					require.Equal(t, describeSample(wantSample, wantOK), describeSample(gotSample, gotOK), "round %d, metadata %v", round, pairs)
+				}
+			}
+		})
+	}
+}
+
+// extractedSample is a sample that a test can compare. It holds the labels as rendered strings.
+type extractedSample struct {
+	OK       bool
+	Value    float64
+	Labels   string
+	Stream   string
+	Metadata string
+	Parsed   string
+}
+
+// describeSample renders sample as an extractedSample. It reads the memory of the labels during
+// the call.
+func describeSample(sample log.ExtractedSample, ok bool) extractedSample {
+	if !ok {
+		return extractedSample{}
+	}
+	return extractedSample{
+		OK:       true,
+		Value:    sample.Value,
+		Labels:   sample.Labels.String(),
+		Stream:   sample.Labels.Stream().String(),
+		Metadata: sample.Labels.StructuredMetadata().String(),
+		Parsed:   sample.Labels.Parsed().String(),
 	}
 }

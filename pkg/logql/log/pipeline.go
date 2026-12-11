@@ -26,11 +26,21 @@ type StreamPipeline interface {
 	// Process must not retain the input line, or any portion of it, after it returns. The returned
 	// line can alias the input line. The caller must not overwrite the input line until it has
 	// finished with the returned line.
+	//
+	// The structuredMetadata argument is valid only until Process returns, because the caller can
+	// overwrite its memory afterwards. Process must not use it, or any part of it such as a label
+	// name or value, after it returns. It must copy what it needs later. The returned labels do not
+	// alias it.
 	Process(ts int64, line UnsafeBytes, structuredMetadata labels.Labels) (resultLine UnsafeBytes, resultLabels LabelsResult, matches bool)
 	// ProcessString is Process for a line that the caller holds as a string. The same rules apply
 	// to the line: ProcessString must not retain it, or any portion of it, after it returns. The
 	// returned line can alias the input line. The caller must not overwrite the memory of the
 	// input line until it has finished with the returned line.
+	//
+	// The structuredMetadata argument is valid only until ProcessString returns, because the caller
+	// can overwrite its memory afterwards. ProcessString must not use it, or any part of it such as
+	// a label name or value, after it returns. It must copy what it needs later. The returned labels
+	// do not alias it.
 	ProcessString(ts int64, line string, structuredMetadata labels.Labels) (resultLine string, resultLabels LabelsResult, matches bool)
 	ReferencedStructuredMetadata() bool
 }
@@ -46,6 +56,9 @@ type Stage interface {
 	//
 	// A stage must not retain the input line, or any portion of it, after it returns. The returned
 	// line can alias the input line. The next stage gets the returned line as its input.
+	//
+	// A stage must not use a label name or value that it read through lbs after it returns. The
+	// memory of a structured metadata label can change then.
 	Process(ts int64, line UnsafeBytes, lbs *LabelsBuilder) (UnsafeBytes, bool)
 
 	RequiredLabelNames() []string
