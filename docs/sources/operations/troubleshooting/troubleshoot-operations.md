@@ -4076,8 +4076,6 @@ Kafka is configured for the distributor but the ingester isn't configured to rea
   ```yaml
   distributor:
     kafka_writes_enabled: true
-    otlp_config:
-      defer_attribute_expansion: true
 
   ingester:
     kafka_ingestion:

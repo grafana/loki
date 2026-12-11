@@ -34,7 +34,7 @@ func TestCanaryOTLPRoundTrip(t *testing.T) {
 			results := make(chan result, 1)
 			parserConfig := canaryOTLPTestConfig{}
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				request, _, err := push.NewOTLPRequestParser(false)("canary", r, parserConfig, nil, 1024*1024, 1024*1024, nil, parserConfig, log.NewNopLogger())
+				request, _, err := push.ParseOTLPRequest("canary", r, parserConfig, nil, 1024*1024, 1024*1024, nil, parserConfig, log.NewNopLogger())
 				results <- result{request, r.Header.Get("Content-Encoding"), err}
 				if err != nil {
 					http.Error(w, err.Error(), http.StatusBadRequest)

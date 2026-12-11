@@ -472,7 +472,7 @@ func Test_ServiceDetection(t *testing.T) {
 
 		limits := &fakeLimits{enabled: true}
 		streamResolver := newMockStreamResolver("fake", limits)
-		data, _, err := NewOTLPRequestParser(false)("fake", request, limits, nil, 100<<20, 100<<20, tracker, streamResolver, util_log.Logger)
+		data, _, err := ParseOTLPRequest("fake", request, limits, nil, 100<<20, 100<<20, tracker, streamResolver, util_log.Logger)
 		require.NoError(t, err)
 		require.Equal(t, labels.FromStrings("k8s_job_name", "bar", LabelServiceName, "bar").String(), data.Streams[0].Labels)
 	})
@@ -487,7 +487,7 @@ func Test_ServiceDetection(t *testing.T) {
 			indexAttributes: []string{"special"},
 		}
 		streamResolver := newMockStreamResolver("fake", limits)
-		data, _, err := NewOTLPRequestParser(false)("fake", request, limits, nil, 100<<20, 100<<20, tracker, streamResolver, util_log.Logger)
+		data, _, err := ParseOTLPRequest("fake", request, limits, nil, 100<<20, 100<<20, tracker, streamResolver, util_log.Logger)
 		require.NoError(t, err)
 		require.Equal(t, labels.FromStrings("special", "sauce", LabelServiceName, "sauce").String(), data.Streams[0].Labels)
 	})
@@ -502,7 +502,7 @@ func Test_ServiceDetection(t *testing.T) {
 			indexAttributes: []string{},
 		}
 		streamResolver := newMockStreamResolver("fake", limits)
-		data, _, err := NewOTLPRequestParser(false)("fake", request, limits, nil, 100<<20, 100<<20, tracker, streamResolver, util_log.Logger)
+		data, _, err := ParseOTLPRequest("fake", request, limits, nil, 100<<20, 100<<20, tracker, streamResolver, util_log.Logger)
 		require.NoError(t, err)
 		require.Equal(t, labels.FromStrings(LabelServiceName, ServiceUnknown).String(), data.Streams[0].Labels)
 	})
@@ -992,7 +992,7 @@ func TestRequestParser_StreamLabelsExceed16MB(t *testing.T) {
 
 			request := httptest.NewRequest("POST", "/otlp/v1/push", bytes.NewReader(body))
 			request.Header.Add("Content-Type", "application/json")
-			runParserTest(t, NewOTLPRequestParser(false), request, nil, ErrRequestBodyTooLarge)
+			runParserTest(t, ParseOTLPRequest, request, nil, ErrRequestBodyTooLarge)
 		})
 
 		t.Run("multiple_resource_logs_each_under_16MB_is_ok", func(t *testing.T) {
@@ -1019,7 +1019,7 @@ func TestRequestParser_StreamLabelsExceed16MB(t *testing.T) {
 			limits := &fakeLimits{indexAttributes: []string{"label1"}}
 			request := httptest.NewRequest("POST", "/otlp/v1/push", bytes.NewReader(body))
 			request.Header.Add("Content-Type", "application/json")
-			runParserTest(t, NewOTLPRequestParser(false), request, limits, nil)
+			runParserTest(t, ParseOTLPRequest, request, limits, nil)
 		})
 	})
 }

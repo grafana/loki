@@ -138,6 +138,10 @@ Since the OpenTelemetry protocol differs from the Loki storage model, here is ho
 
 The default list of resource attributes to store as labels can be configured using `default_resource_attributes_as_index_labels` under the [distributor's otlp_config](https://grafana.com/docs/loki/<LOKI_VERSION>/configure/#distributor). You can set global limits using [limits_config.otlp_config](https://grafana.com/docs/loki/<LOKI_VERSION>/configure/#limits_config). If you are using Grafana Cloud, contact support to configure this setting.
 
+Resource and scope attributes configured as structured metadata remain shared during distributor processing and Kafka writes. Loki expands them into each log entry when needed downstream; the stored structured metadata remains available to queries. When names overlap, log attributes take precedence over scope attributes, which take precedence over resource attributes.
+
+Distributor ingestion rate and burst limits count shared attributes once per group. Per-entry structured metadata size and count limits still include all applicable resource, scope, and log attributes.
+
 {{< admonition type="caution" >}}
 Because of the potential for high [cardinality](https://grafana.com/docs/loki/<LOKI_VERSION>/get-started/labels/cardinality/), `k8s.pod.name` and `service.instance.id` are no longer recommended as default labels. But because removing these resource attributes from the default labels would be a breaking change for existing users, they have not yet been deprecated as default labels. If you are a new user of Grafana Loki, we recommend that you modify your Alloy or OpenTelemetry Collector configuration to convert `k8s.pod.name` and `service.instance.id` from index labels to structured metadata.
 For sample configurations, refer to [Modify default labels](https://grafana.com/docs/loki/<LOKI_VERSION>/get-started/labels/modify-default-labels).

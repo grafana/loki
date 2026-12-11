@@ -119,7 +119,6 @@ func startDataObjCluster(t *testing.T, options ...dataObjClusterOption) *dataObj
 			flags(append([]string{
 				"-target=distributor",
 				"-distributor.kafka-writes-enabled=true",
-				"-distributor.otlp.defer-attribute-expansion=true",
 				"-distributor.ingester-writes-enabled=false",
 			}, kafkaIngestionFlags...)...)...,
 		)

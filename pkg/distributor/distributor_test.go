@@ -1553,7 +1553,6 @@ func TestDistributorPushToKafka(t *testing.T) {
 		distributors, _ := prepareButDontStart(t, 1, 0, limits, nil)
 		for _, d := range distributors {
 			d.cfg.KafkaEnabled = true
-			d.cfg.OTLPConfig.DeferAttributeExpansion = true
 			d.cfg.IngesterEnabled = false
 			d.cfg.KafkaConfig.ProducerMaxRecordSizeBytes = 1000
 			d.kafkaWriter = kafkaWriter
@@ -1572,7 +1571,6 @@ func TestDistributorPushToKafka(t *testing.T) {
 		distributors, _ := prepareButDontStart(t, 1, 0, limits, nil)
 		for _, d := range distributors {
 			d.cfg.KafkaEnabled = true
-			d.cfg.OTLPConfig.DeferAttributeExpansion = true
 			d.cfg.IngesterEnabled = false
 			d.cfg.KafkaConfig.ProducerMaxRecordSizeBytes = 1000
 			d.kafkaWriter = kafkaWriter
@@ -1624,7 +1622,6 @@ func TestDistributorPushToKafka(t *testing.T) {
 				d := distributors[0]
 				producer := &mockKafkaProducer{}
 				d.cfg.KafkaEnabled = true
-				d.cfg.OTLPConfig.DeferAttributeExpansion = true
 				d.cfg.IngesterEnabled = false
 				d.cfg.KafkaConfig.ProducerMaxRecordSizeBytes = tc.maxSize
 				d.kafkaWriter = producer
@@ -1699,7 +1696,6 @@ func TestDistributorPushToKafka(t *testing.T) {
 
 		for _, d := range distributors {
 			d.cfg.KafkaEnabled = true
-			d.cfg.OTLPConfig.DeferAttributeExpansion = true
 			d.cfg.IngesterEnabled = true
 			d.cfg.KafkaConfig.ProducerMaxRecordSizeBytes = 1000
 			d.kafkaWriter = kafkaWriter
@@ -1752,7 +1748,6 @@ func TestDistributorPushToKafka(t *testing.T) {
 				distributors, _ := prepareButDontStart(t, 1, test.numIngesters, limits, nil)
 				for _, d := range distributors {
 					d.cfg.KafkaEnabled = true
-					d.cfg.OTLPConfig.DeferAttributeExpansion = true
 					d.cfg.IngesterEnabled = false
 					d.cfg.KafkaConfig.ProducerMaxRecordSizeBytes = 1000
 					d.kafkaWriter = kafkaWriter

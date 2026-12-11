@@ -3370,11 +3370,6 @@ otlp_attribute_logging:
   [max_attributes: <int> | default = 20]
 
 otlp_config:
-  # Controls when OTLP resource and scope attributes are expanded: during
-  # parsing when false, or when needed by downstream components when true.
-  # CLI flag: -distributor.otlp.defer-attribute-expansion
-  [defer_attribute_expansion: <boolean> | default = false]
-
   # List of default otlp resource attributes to be picked as index labels
   # CLI flag: -distributor.otlp.default_resource_attributes_as_index_labels
   [default_resource_attributes_as_index_labels: <list of strings> | default = [service.name service.namespace service.instance.id deployment.environment deployment.environment.name cloud.region cloud.availability_zone k8s.cluster.name k8s.namespace.name k8s.pod.name k8s.container.name container.name k8s.replicaset.name k8s.deployment.name k8s.statefulset.name k8s.daemonset.name k8s.cronjob.name k8s.job.name]]
@@ -3382,8 +3377,7 @@ otlp_config:
 # Default policy stream mappings that are merged with per-tenant mappings.
 [default_policy_stream_mappings: <map of string to list of PriorityStreams>]
 
-# Enable writes to Kafka during Push requests. Requires
-# distributor.otlp.defer-attribute-expansion.
+# Enable writes to Kafka during Push requests.
 # CLI flag: -distributor.kafka-writes-enabled
 [kafka_writes_enabled: <boolean> | default = false]
 

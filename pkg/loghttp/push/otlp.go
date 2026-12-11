@@ -44,20 +44,17 @@ const (
 	messageSizeLargerErrFmt = "%w than max (%d vs %d)"
 )
 
-// NewOTLPRequestParser returns a parser that converts OTLP HTTP requests into Loki
-// internal push requests and collects ingestion statistics. If deferAttributeExpansion
-// is true, resource and scope attributes remain on their groups.
-func NewOTLPRequestParser(deferAttributeExpansion bool) RequestParser {
-	return func(userID string, r *http.Request, limits Limits, tenantConfigs *runtime.TenantConfigs, maxRecvMsgSize int, maxDecompressedSize int64, tracker UsageTracker, streamResolver StreamResolver, logger log.Logger) (*logproto.InternalPushRequest, *Stats, error) {
-		stats := NewPushStats()
-		otlpLogs, err := extractLogs(r, maxRecvMsgSize, maxDecompressedSize, stats)
-		if err != nil {
-			return nil, nil, err
-		}
-
-		req, err := otlpToLokiPushRequest(r.Context(), otlpLogs, userID, limits.OTLPConfig(userID), tenantConfigs, limits.DiscoverServiceName(userID), tracker, stats, logger, streamResolver, constants.OTLP, deferAttributeExpansion)
-		return req, stats, err
+// ParseOTLPRequest converts an OTLP HTTP request into a nested push request and collects
+// ingestion statistics. Resource and scope attributes remain shared until needed downstream.
+func ParseOTLPRequest(userID string, r *http.Request, limits Limits, tenantConfigs *runtime.TenantConfigs, maxRecvMsgSize int, maxDecompressedSize int64, tracker UsageTracker, streamResolver StreamResolver, logger log.Logger) (*logproto.InternalPushRequest, *Stats, error) {
+	stats := NewPushStats()
+	otlpLogs, err := extractLogs(r, maxRecvMsgSize, maxDecompressedSize, stats)
+	if err != nil {
+		return nil, nil, err
 	}
+
+	req, err := otlpToLokiPushRequest(r.Context(), otlpLogs, userID, limits.OTLPConfig(userID), tenantConfigs, limits.DiscoverServiceName(userID), tracker, stats, logger, streamResolver, constants.OTLP)
+	return req, stats, err
 }
 
 func extractLogs(r *http.Request, maxRecvMsgSize int, maxDecompressedSize int64, pushStats *Stats) (plog.Logs, error) {
@@ -148,7 +145,7 @@ func extractLogs(r *http.Request, maxRecvMsgSize int, maxDecompressedSize int64,
 	return req.Logs(), nil
 }
 
-func otlpToLokiPushRequest(ctx context.Context, ld plog.Logs, userID string, otlpConfig OTLPConfig, tenantConfigs *runtime.TenantConfigs, discoverServiceName []string, tracker UsageTracker, stats *Stats, logger log.Logger, streamResolver StreamResolver, format string, deferAttributeExpansion bool) (*logproto.InternalPushRequest, error) {
+func otlpToLokiPushRequest(ctx context.Context, ld plog.Logs, userID string, otlpConfig OTLPConfig, tenantConfigs *runtime.TenantConfigs, discoverServiceName []string, tracker UsageTracker, stats *Stats, logger log.Logger, streamResolver StreamResolver, format string) (*logproto.InternalPushRequest, error) {
 	if ld.LogRecordCount() == 0 {
 		return &logproto.InternalPushRequest{}, nil
 	}
@@ -358,20 +355,7 @@ func otlpToLokiPushRequest(ctx context.Context, ld plog.Logs, userID string, otl
 				entryOwnMetadataSize := int64(loki_util.StructuredMetadataSize(entry.StructuredMetadata))
 
 				stream := streamFor(entryLabelsStr, entryLbs)
-				var scope *logproto.ScopeLogs
-				if !deferAttributeExpansion {
-					size := len(entry.StructuredMetadata) + len(resourceAttributesAsStructuredMetadata) + len(scopeAttributesAsStructuredMetadata)
-					if cap(entry.StructuredMetadata) < size {
-						structuredMetadata := make(push.LabelsAdapter, 0, size)
-						structuredMetadata = append(structuredMetadata, entry.StructuredMetadata...)
-						entry.StructuredMetadata = structuredMetadata
-					}
-					entry.StructuredMetadata = append(entry.StructuredMetadata, resourceAttributesAsStructuredMetadata...)
-					entry.StructuredMetadata = append(entry.StructuredMetadata, scopeAttributesAsStructuredMetadata...)
-					scope = stream.scope(0, 0, nil, nil, requiredEntryCapacity)
-				} else {
-					scope = stream.scope(i, j, resourceAttributesAsStructuredMetadata, scopeAttributesAsStructuredMetadata, requiredEntryCapacity)
-				}
+				scope := stream.scope(i, j, resourceAttributesAsStructuredMetadata, scopeAttributesAsStructuredMetadata, requiredEntryCapacity)
 				scope.Entries = append(scope.Entries, entry)
 				scopeRecords++
 
