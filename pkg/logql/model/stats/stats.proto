@@ -161,6 +161,9 @@ message Summary {
   int64 streamFirstQueries = 14 [(gogoproto.jsontag) = "streamFirstQueries"];
   // Total number of queries the querier ran in timestamp-first order.
   int64 timestampFirstQueries = 15 [(gogoproto.jsontag) = "timestampFirstQueries"];
+  // Peak number of series held at once by the range iterators of the query.
+  // Merged across splits and shards by taking the maximum.
+  int64 intermediateSeriesPeak = 16 [(gogoproto.jsontag) = "intermediateSeriesPeak,omitempty"];
 }
 
 // Statistics from Index queries

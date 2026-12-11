@@ -40,12 +40,10 @@ import (
 var (
 	// A builder configuration to be used in tests.
 	testBuilderCfg = logsobj.BuilderBaseConfig{
-		TargetPageSize:          2048,
-		MaxPageRows:             10,
-		TargetObjectSize:        1 << 22, // 4 MiB
-		TargetSectionSize:       1 << 22, // 4 MiB
-		BufferSize:              2048 * 8,
-		SectionStripeMergeLimit: 2,
+		TargetPageSize:    2048,
+		MaxPageRows:       10,
+		TargetObjectSize:  1 << 22, // 4 MiB
+		TargetSectionSize: 1 << 22, // 4 MiB
 	}
 )
 

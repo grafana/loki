@@ -67,9 +67,10 @@ func (n InjectHeadersOption) Type() string {
 type Client struct {
 	Now time.Time
 
-	httpClient *http.Client
-	baseURL    string
-	instanceID string
+	httpClient    *http.Client
+	baseURL       string
+	instanceID    string
+	injectHeaders map[string][]string
 }
 
 // NewLogsClient creates a new client
@@ -92,8 +93,9 @@ func New(instanceID, token, baseURL string, opts ...Option) *Client {
 		httpClient: &http.Client{
 			Transport: rt,
 		},
-		baseURL:    baseURL,
-		instanceID: instanceID,
+		baseURL:       baseURL,
+		instanceID:    instanceID,
+		injectHeaders: rt.injectHeaders,
 	}
 }
 
@@ -623,6 +625,40 @@ func (c *Client) RunQuery(ctx context.Context, query string, extraHeaders ...Hea
 
 }
 
+// RunRangeQueryPost is RunRangeQuery with the parameters in a form-encoded POST body rather
+// than the URL.
+func (c *Client) RunRangeQueryPost(ctx context.Context, query string, extraHeaders ...Header) (*Response, error) {
+	ctx, cancelFunc := context.WithTimeout(ctx, requestTimeout)
+	defer cancelFunc()
+
+	u, err := url.Parse(c.baseURL)
+	if err != nil {
+		return nil, err
+	}
+	u.Path = "/loki/api/v1/query_range"
+
+	req, err := c.request(ctx, "POST", u.String(), extraHeaders...)
+	if err != nil {
+		return nil, err
+	}
+	body := c.lastWeek(query).Encode()
+	req.Body = io.NopCloser(strings.NewReader(body))
+	req.ContentLength = int64(len(body))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+
+	res, err := c.httpClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer res.Body.Close()
+
+	buf, err := io.ReadAll(res.Body)
+	if err != nil {
+		return nil, fmt.Errorf("request failed with status code %v: %w", res.StatusCode, err)
+	}
+	return c.parseResponse(buf, res.StatusCode)
+}
+
 // GetRules returns the loki ruler rules
 func (c *Client) GetRules(ctx context.Context) (*RulesResponse, error) {
 	ctx, cancelFunc := context.WithTimeout(ctx, requestTimeout)
@@ -770,6 +806,48 @@ func (c *Client) Series(ctx context.Context, matcher string) ([]map[string]strin
 	return values.Data, nil
 }
 
+// Patterns returns the detected patterns for the given stream selector.
+func (c *Client) Patterns(ctx context.Context, query string) ([]string, error) {
+	ctx, cancelFunc := context.WithTimeout(ctx, requestTimeout)
+	defer cancelFunc()
+
+	v := url.Values{}
+	v.Set("query", query)
+	v.Set("end", FormatTS(c.Now.Add(time.Second)))
+	v.Set("start", FormatTS(c.Now.Add(-time.Hour)))
+
+	u, err := url.Parse(c.baseURL)
+	if err != nil {
+		panic(err)
+	}
+	u.Path = "/loki/api/v1/patterns"
+	u.RawQuery = v.Encode()
+
+	buf, statusCode, err := c.run(ctx, u.String())
+	if err != nil {
+		return nil, err
+	}
+
+	if statusCode/100 != 2 {
+		return nil, fmt.Errorf("request failed with status code %d: %w", statusCode, errors.New(string(buf)))
+	}
+
+	var values struct {
+		Data []struct {
+			Pattern string `json:"pattern"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(buf, &values); err != nil {
+		return nil, err
+	}
+
+	patterns := make([]string, 0, len(values.Data))
+	for _, d := range values.Data {
+		patterns = append(patterns, d.Pattern)
+	}
+	return patterns, nil
+}
+
 func (c *Client) Stats(ctx context.Context, query string) ([]map[string]int, error) {
 	ctx, cancelFunc := context.WithTimeout(ctx, requestTimeout)
 	defer cancelFunc()
@@ -803,6 +881,82 @@ func (c *Client) Stats(ctx context.Context, query string) ([]map[string]int, err
 	return values.Data, nil
 }
 
+// IndexStatsResponse is the response of the index stats endpoint.
+type IndexStatsResponse struct {
+	Streams int `json:"streams"`
+	Chunks  int `json:"chunks"`
+	Bytes   int `json:"bytes"`
+	Entries int `json:"entries"`
+}
+
+// IndexStats returns the index stats for the given stream selector over the last 7 days.
+func (c *Client) IndexStats(ctx context.Context, query string) (*IndexStatsResponse, error) {
+	var resp IndexStatsResponse
+	if err := c.getJSON(ctx, "/loki/api/v1/index/stats", c.lastWeek(query), &resp); err != nil {
+		return nil, err
+	}
+	return &resp, nil
+}
+
+// Volume returns the volume for the given stream selector over the last 7 days.
+func (c *Client) Volume(ctx context.Context, query string) ([]VectorValues, error) {
+	var resp struct {
+		Data struct {
+			Result []VectorValues `json:"result"`
+		} `json:"data"`
+	}
+	if err := c.getJSON(ctx, "/loki/api/v1/index/volume", c.lastWeek(query), &resp); err != nil {
+		return nil, err
+	}
+	return resp.Data.Result, nil
+}
+
+// DetectedLabel is an entry of the detected labels response.
+type DetectedLabel struct {
+	Label       string `json:"label"`
+	Cardinality uint64 `json:"cardinality"`
+}
+
+// DetectedLabels returns the detected labels for the given stream selector over the last 7 days.
+func (c *Client) DetectedLabels(ctx context.Context, query string) ([]DetectedLabel, error) {
+	var resp struct {
+		DetectedLabels []DetectedLabel `json:"detectedLabels"`
+	}
+	if err := c.getJSON(ctx, "/loki/api/v1/detected_labels", c.lastWeek(query), &resp); err != nil {
+		return nil, err
+	}
+	return resp.DetectedLabels, nil
+}
+
+func (c *Client) lastWeek(query string) url.Values {
+	v := url.Values{}
+	v.Set("query", query)
+	v.Set("start", FormatTS(c.Now.Add(-7*24*time.Hour)))
+	v.Set("end", FormatTS(c.Now.Add(time.Second)))
+	return v
+}
+
+func (c *Client) getJSON(ctx context.Context, path string, params url.Values, out any) error {
+	ctx, cancelFunc := context.WithTimeout(ctx, requestTimeout)
+	defer cancelFunc()
+
+	u, err := url.Parse(c.baseURL)
+	if err != nil {
+		return err
+	}
+	u.Path = path
+	u.RawQuery = params.Encode()
+
+	buf, statusCode, err := c.run(ctx, u.String())
+	if err != nil {
+		return err
+	}
+	if statusCode/100 != 2 {
+		return fmt.Errorf("request failed with status code %d: %w", statusCode, errors.New(string(buf)))
+	}
+	return json.Unmarshal(buf, out)
+}
+
 type TailResult struct {
 	Response loghttp.TailResponse
 	Err      error
@@ -814,6 +968,11 @@ func (c *Client) Tail(ctx context.Context, query string, out chan TailResult) (*
 		OrgID:     c.instanceID,
 		TLSConfig: config.TLSConfig{},
 	}
+	for key, values := range c.injectHeaders {
+		for _, v := range values {
+			client.CustomHeaders = append(client.CustomHeaders, key+": "+v)
+		}
+	}
 	start := time.Now().Add(-1 * time.Hour)
 
 	wc, err := client.LiveTailQueryConn(query, time.Duration(0), 100, start, false)
@@ -822,15 +981,13 @@ func (c *Client) Tail(ctx context.Context, query string, out chan TailResult) (*
 	}
 
 	go func() {
-
-		tailResponse := new(loghttp.TailResponse)
-
 		for {
 			select {
 			case <-ctx.Done():
 				close(out)
 				return
 			default:
+				tailResponse := new(loghttp.TailResponse)
 				err := unmarshal.ReadTailResponseJSON(tailResponse, wc)
 				if errors.Is(err, net.ErrClosed) {
 					close(out)
