@@ -14,6 +14,7 @@ import (
 
 	"github.com/go-kit/log"
 	"github.com/go-kit/log/level"
+	"github.com/go-logfmt/logfmt"
 	"github.com/golang/snappy"
 	"github.com/prometheus/common/config"
 	"github.com/prometheus/common/model"
@@ -26,6 +27,7 @@ import (
 	"github.com/grafana/loki/v3/pkg/logql/syntax"
 	"github.com/grafana/loki/v3/pkg/util"
 	"github.com/grafana/loki/v3/pkg/util/build"
+	"github.com/grafana/loki/v3/pkg/util/constants"
 
 	"github.com/grafana/dskit/backoff"
 
@@ -373,20 +375,26 @@ func (p *Push) send(ctx context.Context, payload []byte) (int, error) {
 	return statusCode, err
 }
 
+// entryFields are the fields written ahead of the stream labels. A nil pointer omits the field.
+type entryFields struct {
+	ts      int64
+	bytes   *string
+	count   int64
+	pattern *string
+}
+
 func AggregatedMetricEntry(
 	ts model.Time,
 	totalBytes, totalCount uint64,
 	lbls labels.Labels,
 ) string {
 	byteString := util.HumanizeBytes(totalBytes)
-	base := fmt.Sprintf(
-		"ts=%d bytes=%s count=%d",
-		ts.UnixNano(),
-		byteString,
-		totalCount,
-	)
 
-	return internalEntry(base, lbls)
+	return internalEntry(entryFields{
+		ts:    ts.UnixNano(),
+		bytes: &byteString,
+		count: int64(totalCount),
+	}, lbls)
 }
 
 func PatternEntry(
@@ -395,23 +403,49 @@ func PatternEntry(
 	pattern string,
 	lbls labels.Labels,
 ) string {
-	base := fmt.Sprintf(
-		`ts=%d count=%d detected_pattern="%s"`,
-		ts.UnixNano(),
-		count,
-		url.QueryEscape(pattern),
-	)
+	escaped := url.QueryEscape(pattern)
 
-	return internalEntry(base, lbls)
+	return internalEntry(entryFields{
+		ts:      ts.UnixNano(),
+		count:   count,
+		pattern: &escaped,
+	}, lbls)
 }
 
+// internalEntry encodes base followed by the stream labels as a logfmt line.
 func internalEntry(
-	base string,
+	base entryFields,
 	lbls labels.Labels,
 ) string {
+	keyvals := []any{"ts", base.ts}
+	keyvals = append(keyvals, "count", base.count)
+	if base.bytes != nil {
+		keyvals = append(keyvals, "bytes", *base.bytes)
+	}
+	if base.pattern != nil {
+		keyvals = append(keyvals, "detected_pattern", *base.pattern)
+	}
+
 	lbls.Range(func(l labels.Label) {
-		base += fmt.Sprintf(" %s=\"%s\"", l.Name, l.Value)
+		// Labels named like a base field are kept, so LBAC policies on them still apply. They are
+		// written after the base fields, so the first occurrence of a key is always the base field.
+		switch l.Name {
+		case constants.AggregatedMetricLabel, constants.PatternLabel:
+			return
+		}
+
+		if !model.LegacyValidation.IsValidLabelName(l.Name) {
+			return
+		}
+
+		keyvals = append(keyvals, l.Name, l.Value)
 	})
 
-	return base
+	var buf bytes.Buffer
+	enc := logfmt.NewEncoder(&buf)
+	for i := 0; i < len(keyvals); i += 2 {
+		_ = enc.EncodeKeyval(keyvals[i], keyvals[i+1])
+	}
+
+	return buf.String()
 }
