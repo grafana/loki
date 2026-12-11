@@ -269,7 +269,7 @@ type Config struct {
 	GCSConfig            gcp.GCSConfig             `yaml:"gcs" doc:"description=Configures storing chunks in GCS. Required fields only required when gcs is defined in config."`
 	FSConfig             local.FSConfig            `yaml:"filesystem" doc:"description=Configures storing the chunks on the local file system. Required fields only required when filesystem is present in the configuration."`
 	Swift                openstack.SwiftConfig     `yaml:"swift"`
-	Hedging              hedging.Config            `yaml:"hedging" doc:"description=Hedges object-storage reads. A read with no response after the delay gets another request, and the first response wins. It applies to chunk reads, and to the data-object reads of the querier and the dataobj-metastore-gateway."`
+	Hedging              hedging.Config            `yaml:"hedging" doc:"description=Hedges object-storage reads. A read with no response after the delay gets another request, and the first response wins. It applies to chunk reads, and to the data-object reads of the querier and the dataobj-metastore-gateway. Only the S3, GCS, Azure and Swift backends support it. Chunk reads also support IBM COS."`
 	NamedStores          NamedStores               `yaml:"named_stores"`
 	COSConfig            ibmcloud.COSConfig        `yaml:"cos"`
 	CongestionControl    congestion.Config         `yaml:"congestion_control,omitempty"`

@@ -7072,6 +7072,8 @@ The `storage_config` block configures one of many possible stores for both the i
 # Hedges object-storage reads. A read with no response after the delay gets
 # another request, and the first response wins. It applies to chunk reads, and
 # to the data-object reads of the querier and the dataobj-metastore-gateway.
+# Only the S3, GCS, Azure and Swift backends support it. Chunk reads also
+# support IBM COS.
 hedging:
   # If set to a non-zero value a second request will be issued at the provided
   # duration. Default is 0 (disabled)
