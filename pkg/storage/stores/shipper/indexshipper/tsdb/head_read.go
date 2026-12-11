@@ -55,6 +55,11 @@ func (h *headIndexReader) LabelValues(name string, matchers ...*labels.Matcher) 
 	return labelValuesWithMatchers(h, name, matchers...)
 }
 
+// LabelValuesFiltered returns the values of label name for which filter returns true.
+func (h *headIndexReader) LabelValuesFiltered(name string, filter func(string) bool) ([]string, error) {
+	return h.head.postings.LabelValuesFiltered(name, filter), nil
+}
+
 // LabelNames returns all the unique label names present in the head.
 func (h *headIndexReader) LabelNames(matchers ...*labels.Matcher) ([]string, error) {
 	if len(matchers) == 0 {
