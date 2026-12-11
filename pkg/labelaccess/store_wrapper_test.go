@@ -95,11 +95,7 @@ func TestWrapperLabelValuesForMetricName(t *testing.T) {
 			labelPolicies: []*types.LabelPolicy{
 				{
 					Selector: []*types.LabelMatcher{
-						{
-							Type:  types.LABEL_MATCHER_TYPE_EQ,
-							Name:  "env",
-							Value: "dev",
-						},
+						eq("env", "dev"),
 					},
 				},
 			},
@@ -113,16 +109,8 @@ func TestWrapperLabelValuesForMetricName(t *testing.T) {
 			labelPolicies: []*types.LabelPolicy{
 				{
 					Selector: []*types.LabelMatcher{
-						{
-							Type:  types.LABEL_MATCHER_TYPE_NEQ,
-							Name:  "classification",
-							Value: "confidential",
-						},
-						{
-							Type:  types.LABEL_MATCHER_TYPE_NEQ,
-							Name:  "classification",
-							Value: "secret",
-						},
+						neq("classification", "confidential"),
+						neq("classification", "secret"),
 					},
 				},
 			},
@@ -136,11 +124,7 @@ func TestWrapperLabelValuesForMetricName(t *testing.T) {
 			labelPolicies: []*types.LabelPolicy{
 				{
 					Selector: []*types.LabelMatcher{
-						{
-							Type:  types.LABEL_MATCHER_TYPE_RE,
-							Name:  "env",
-							Value: ".*",
-						},
+						re("env", ".*"),
 					},
 				},
 			},
@@ -168,6 +152,120 @@ func TestWrapperLabelValuesForMetricName(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestWrapperLabelNamesForMetricName(t *testing.T) {
+	ctx := context.Background()
+
+	// Each of zone, team and secret_project only exists on streams some of
+	// the policies below don't allow.
+	chunks := []chunk.Chunk{
+		newChunk(logproto.Stream{
+			Labels:  `{env="dev", app="api"}`,
+			Entries: []logproto.Entry{{Timestamp: time.Unix(0, 1), Line: "1"}},
+		}),
+		newChunk(logproto.Stream{
+			Labels:  `{env="dev", app="web", team="frontend"}`,
+			Entries: []logproto.Entry{{Timestamp: time.Unix(0, 2), Line: "2"}},
+		}),
+		newChunk(logproto.Stream{
+			Labels:  `{env="prod", app="api", zone="eu"}`,
+			Entries: []logproto.Entry{{Timestamp: time.Unix(0, 2), Line: "3"}},
+		}),
+		newChunk(logproto.Stream{
+			Labels:  `{env="restricted", secret_project="x"}`,
+			Entries: []logproto.Entry{{Timestamp: time.Unix(0, 3), Line: "4"}},
+		}),
+	}
+	m := getLocalStore(t)
+	require.NoError(t, m.Put(ctx, chunks))
+	w := WrapStore(m)
+
+	allNames := []string{"env", "app", "team", "zone", "secret_project"}
+
+	for _, tc := range []struct {
+		name          string
+		noHeader      bool
+		policySet     LabelPolicySet
+		extraMatchers []*labels.Matcher
+		expected      []string
+	}{
+		{
+			name: "single policy",
+			policySet: LabelPolicySet{tenantName: {
+				{Selector: []*types.LabelMatcher{eq("env", "dev")}},
+			}},
+			expected: []string{"env", "app", "team"},
+		},
+		{
+			name: "negative policy",
+			policySet: LabelPolicySet{tenantName: {
+				{Selector: []*types.LabelMatcher{
+					neq("env", "restricted"),
+					nre("app", "web"),
+				}},
+			}},
+			expected: []string{"env", "app", "zone"},
+		},
+		{
+			name: "multiple policies are ORed",
+			policySet: LabelPolicySet{tenantName: {
+				{Selector: []*types.LabelMatcher{eq("env", "prod")}},
+				{Selector: []*types.LabelMatcher{eq("team", "frontend")}},
+			}},
+			expected: []string{"env", "app", "zone", "team"},
+		},
+		{
+			name: "request matchers are ANDed with the policy",
+			policySet: LabelPolicySet{tenantName: {
+				{Selector: []*types.LabelMatcher{eq("env", "dev")}},
+			}},
+			extraMatchers: []*labels.Matcher{
+				labels.MustNewMatcher(labels.MatchEqual, "app", "api"),
+			},
+			expected: []string{"env", "app"},
+		},
+		{
+			name: "no policy for tenant",
+			policySet: LabelPolicySet{"other-tenant": {
+				{Selector: []*types.LabelMatcher{eq("env", "dev")}},
+			}},
+			expected: allNames,
+		},
+		{
+			name:     "no label policy header",
+			noHeader: true,
+			expected: allNames,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := user.InjectOrgID(context.Background(), tenantName)
+			if !tc.noHeader {
+				ctx = InjectLabelMatchersContext(ctx, tc.policySet)
+			}
+
+			from, through := loki_util.RoundToMilliseconds(time.Unix(0, 0), time.Unix(10, 0))
+			names, err := w.LabelNamesForMetricName(ctx, tenantName, from, through, "logs", tc.extraMatchers...)
+			require.NoError(t, err)
+			require.ElementsMatch(t, tc.expected, names)
+		})
+	}
+}
+
+func eq(name, value string) *types.LabelMatcher {
+	return &types.LabelMatcher{Type: types.LABEL_MATCHER_TYPE_EQ, Name: name, Value: value}
+}
+
+func neq(name, value string) *types.LabelMatcher {
+	return &types.LabelMatcher{Type: types.LABEL_MATCHER_TYPE_NEQ, Name: name, Value: value}
+}
+
+func re(name, value string) *types.LabelMatcher {
+	return &types.LabelMatcher{Type: types.LABEL_MATCHER_TYPE_RE, Name: name, Value: value}
+}
+
+func nre(name, value string) *types.LabelMatcher {
+	return &types.LabelMatcher{Type: types.LABEL_MATCHER_TYPE_NRE, Name: name, Value: value}
 }
 
 // helper methods from loki/pkg/storage
