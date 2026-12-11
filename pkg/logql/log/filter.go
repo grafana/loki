@@ -438,18 +438,13 @@ func newEqualFilter(match []byte, caseInsensitive bool) MatcherFilterer {
 type containsFilter struct {
 	match           []byte
 	caseInsensitive bool
-	// rare tells containsLowerRare which byte of match to search for. Only a case-insensitive
-	// filter uses it.
-	rare rareByte
+	rare            rareByte
 }
 
 func (l *containsFilter) Filter(line []byte) bool {
 	return contains(line, l.match, l.caseInsensitive, l.rare)
 }
 
-// contains reports whether line contains substr. When caseInsensitive is true, substr MUST be in
-// lowercase, and rare should be newRareByte(substr). A zero rare works too, but then each call
-// computes it again.
 func contains(line, substr []byte, caseInsensitive bool, rare rareByte) bool {
 	if !caseInsensitive {
 		return bytes.Contains(line, substr)
@@ -457,22 +452,9 @@ func contains(line, substr []byte, caseInsensitive bool, rare rareByte) bool {
 	return containsLowerRare(line, substr, rare)
 }
 
-// containsLower verifies if substr is a substring of line, with case insensitive comparison.
+// containsLowerUnicode verifies if substr is a substring of line, with case insensitive comparison.
 // substr MUST be in lowercase before calling this function.
-//
-// It gives the same result as containsLowerUnicode. Callers that test many lines against one
-// substr should call containsLowerRare with a rareByte that they compute once.
-func containsLower(line, substr []byte) bool {
-	return containsLowerRare(line, substr, newRareByte(substr))
-}
-
-// containsLowerUnicode verifies if substr is a substring of line, with case insensitive
-// comparison. substr MUST be in lowercase before calling this function.
-//
-// It is the general path of containsLowerRare, for lines that hold bytes outside ASCII. After the
-// first byte of substr, it folds some non-ASCII runes to ASCII: for example the Kelvin sign
-// (U+212A) matches "k" and "İ" (U+0130) matches "i". It compares the first byte of substr with the
-// line byte, and folds only ASCII letters there.
+// It is the general (slow) path of containsLowerRare, for lines that hold bytes outside ASCII.
 func containsLowerUnicode(line, substr []byte) bool {
 	if len(substr) == 0 {
 		return true
