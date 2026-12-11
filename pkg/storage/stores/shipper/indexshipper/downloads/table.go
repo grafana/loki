@@ -375,6 +375,7 @@ func (t *table) Sync(ctx context.Context) error {
 	users := slices.Collect(maps.Keys(t.indexSets))
 	t.indexSetsMtx.RUnlock()
 
+	var firstErr error
 	for _, userID := range users {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -388,12 +389,13 @@ func (t *table) Sync(ctx context.Context) error {
 			continue
 		}
 
-		if err := indexSet.Sync(ctx); err != nil {
-			return errors.Wrap(err, fmt.Sprintf("failed to sync index set %s for table %s", userID, t.name))
+		// record the error but don't stop the loop so healthy sets still advance
+		if err := indexSet.Sync(ctx); err != nil && firstErr == nil {
+			firstErr = errors.Wrapf(err, "failed to sync index set %s for table %s", userID, t.name)
 		}
 	}
 
-	return nil
+	return firstErr
 }
 
 // getOrCreateIndexSet reports whether it created a set and started initializing it.

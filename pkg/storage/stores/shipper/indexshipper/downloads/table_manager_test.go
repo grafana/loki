@@ -3,9 +3,12 @@ package downloads
 import (
 	"context"
 	"fmt"
+	"io"
 	"math"
 	"path/filepath"
+	"syscall"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/go-kit/log"
@@ -98,6 +101,83 @@ func TestTableManager_ForEach(t *testing.T) {
 			})
 		}
 	}
+}
+
+func TestTableManager_QueriesAfterIndexSync(t *testing.T) {
+	const affectedTable, otherTable = "table1", "table2"
+	const affectedUser, otherUser = "user1", "user2"
+	targets := []struct{ table, user string }{
+		{affectedTable, affectedUser},
+		{affectedTable, otherUser},
+		{otherTable, affectedUser},
+	}
+
+	setup := func(t *testing.T) *tableManager {
+		t.Helper()
+		dir := t.TempDir()
+		tm, stop := buildTestTableManager(t, dir, nil)
+		t.Cleanup(stop)
+
+		for _, target := range targets {
+			storagePath := filepath.Join(dir, objectsStorageDirName, target.table, target.user)
+			setupIndexesAtPath(t, target.user, storagePath, 0, 1)
+			verifyIndexForEach(t, buildListOfExpectedIndexes(target.user, 0, 1), func(callback index.ForEachIndexCallback) error {
+				return tm.ForEachConcurrent(t.Context(), target.table, target.user, callback)
+			})
+			setupIndexesAtPath(t, target.user, storagePath, 1, 2)
+		}
+		tm.refreshListCache(t.Context())
+		return tm
+	}
+
+	verifyBothFiles := func(t *testing.T, tm *tableManager, tableName, userID string) {
+		t.Helper()
+		verifyIndexForEach(t, buildListOfExpectedIndexes(userID, 0, 2), func(callback index.ForEachIndexCallback) error {
+			return tm.ForEach(t.Context(), tableName, userID, callback)
+		})
+	}
+
+	t.Run("successful sync exposes all files", func(t *testing.T) {
+		tm := setup(t)
+		require.NoError(t, tm.syncTables(t.Context(), syncTriggerPeriodic))
+
+		for _, target := range targets {
+			verifyBothFiles(t, tm, target.table, target.user)
+		}
+	})
+
+	t.Run("failed sync blocks affected queries until recovery", func(t *testing.T) {
+		ctx := t.Context()
+		tm := setup(t)
+		affectedSet := tm.tables[affectedTable].(*table).indexSets[affectedUser].(*indexSet)
+		objectStorage := affectedSet.baseIndexSet
+		affectedSet.baseIndexSet = failIndexDownload{IndexSet: objectStorage, err: syscall.ENOSPC}
+		require.ErrorIs(t, tm.syncTables(ctx, syncTriggerPeriodic), syscall.ENOSPC)
+
+		for _, query := range []func(context.Context, string, string, index.ForEachIndexCallback) error{tm.ForEach, tm.ForEachConcurrent} {
+			err := query(ctx, affectedTable, affectedUser, func(_ bool, _ index.Index) error {
+				t.Error("query read an index set after its sync failed")
+				return nil
+			})
+			require.ErrorIs(t, err, syscall.ENOSPC)
+		}
+
+		verifyBothFiles(t, tm, affectedTable, otherUser)
+		verifyBothFiles(t, tm, otherTable, affectedUser)
+
+		affectedSet.baseIndexSet = objectStorage
+		require.NoError(t, tm.syncTables(ctx, syncTriggerPeriodic))
+		verifyBothFiles(t, tm, affectedTable, affectedUser)
+	})
+}
+
+type failIndexDownload struct {
+	storage.IndexSet
+	err error
+}
+
+func (s failIndexDownload) GetFile(context.Context, string, string, string) (io.ReadCloser, error) {
+	return io.NopCloser(iotest.ErrReader(s.err)), nil
 }
 
 func TestTableManager_cleanupCache(t *testing.T) {
