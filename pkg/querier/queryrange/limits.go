@@ -202,8 +202,22 @@ func (l limitsMiddleware) Do(ctx context.Context, r queryrangebase.Request) (que
 		return nil, httpgrpc.Errorf(http.StatusBadRequest, "%s", err.Error())
 	}
 
+	r, outside, err := clampToLimits(ctx, log, l.Limits, tenantIDs, r)
+	if err != nil {
+		return nil, err
+	}
+	if outside {
+		return NewEmptyResponse(r)
+	}
+	return l.next.Do(ctx, r)
+}
+
+// clampToLimits moves the start of r up to the max query lookback of the tenants, and rejects r
+// when it is longer than their max query length. outside reports that r ends before the max query
+// lookback, so it reads no data.
+func clampToLimits(ctx context.Context, log log.Logger, limits Limits, tenantIDs []string, r queryrangebase.Request) (_ queryrangebase.Request, outside bool, _ error) {
 	// Clamp the time range based on the max query lookback.
-	lookbackCapture := func(id string) time.Duration { return l.MaxQueryLookback(ctx, id) }
+	lookbackCapture := func(id string) time.Duration { return limits.MaxQueryLookback(ctx, id) }
 	if maxQueryLookback := validation.SmallestPositiveNonZeroDurationPerTenant(tenantIDs, lookbackCapture); maxQueryLookback > 0 {
 		minStartTime := time.Now().Add(-maxQueryLookback)
 
@@ -216,7 +230,7 @@ func (l limitsMiddleware) Do(ctx context.Context, r queryrangebase.Request) (que
 				"redEnd", r.GetEnd().String(),
 				"maxQueryLookback", maxQueryLookback)
 
-			return NewEmptyResponse(r)
+			return r, true, nil
 		}
 
 		if r.GetStart().Before(minStartTime) {
@@ -231,16 +245,16 @@ func (l limitsMiddleware) Do(ctx context.Context, r queryrangebase.Request) (que
 	}
 
 	// Enforce the max query length.
-	lengthCapture := func(id string) time.Duration { return l.MaxQueryLength(ctx, id) }
+	lengthCapture := func(id string) time.Duration { return limits.MaxQueryLength(ctx, id) }
 	if maxQueryLength := validation.SmallestPositiveNonZeroDurationPerTenant(tenantIDs, lengthCapture); maxQueryLength > 0 {
 		queryLen := timestamp.Time(r.GetEnd().UnixMilli()).Sub(timestamp.Time(r.GetStart().UnixMilli()))
 		if queryLen > maxQueryLength {
-			return nil, fmt.Errorf("%w: %w", logqlerr.ErrMaxQueryLength,
+			return nil, false, fmt.Errorf("%w: %w", logqlerr.ErrMaxQueryLength,
 				httpgrpc.Errorf(http.StatusBadRequest, validation.ErrQueryTooLong, queryLen, model.Duration(maxQueryLength)))
 		}
 	}
 
-	return l.next.Do(ctx, r)
+	return r, false, nil
 }
 
 type querySizeLimiter struct {

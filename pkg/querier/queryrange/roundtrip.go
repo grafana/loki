@@ -87,6 +87,9 @@ type Config struct {
 	// the splits, shards and parallelism of a metric range query that prefers data objects.
 	DataObjPlanOverrideEnabled bool `yaml:"dataobj_plan_override_enabled" category:"experimental"`
 
+	// DataObjPlanner configures the planner of metric range queries that prefer data objects.
+	DataObjPlanner DataObjPlannerConfig `yaml:"dataobj_planner" category:"experimental"`
+
 	// now overrides time.Now in tests. A nil now means time.Now.
 	now func() time.Time
 }
@@ -107,6 +110,7 @@ func (cfg *Config) RegisterFlags(f *flag.FlagSet) {
 	cfg.LabelsCacheConfig.RegisterFlags(f)
 	f.IntVar(&cfg.DataObjMaxOverReadFactor, "querier.dataobj-max-over-read-factor", defaultDataObjMaxOverReadFactor, fmt.Sprintf("Experimental: The over-read factor of a query that prefers data objects. It sets the maximum number of shards to this value times the number of shard buckets of the tenant. Must be a power of two from 1 to %d.", valid.MaxShardFactor))
 	f.DurationVar(&cfg.DataObjMinSplitInterval, "querier.dataobj-min-split-interval", metastore.MetastoreWindowSize, "Experimental: The minimum split interval of a query that prefers data objects. A longer interval is rounded up to a multiple of this value. Must be greater than 0.")
+	cfg.DataObjPlanner.RegisterFlagsWithPrefix("querier.dataobj-planner.", f)
 	f.BoolVar(&cfg.DataObjPlanOverrideEnabled, "querier.dataobj-plan-override-enabled", false, fmt.Sprintf("Experimental: Read the %s header of metric range queries that prefer data objects. The header sets the splits, shards and parallelism of the query, for example splits=8,shards=16,parallelism=4. Shards must be a power of two up to %d, and splits must not be shorter than the longest range vector of the query. The query then skips the results cache, the query size limits and the parallelism limits of the tenant.", DataObjPlanHeader, valid.MaxShardFactor))
 }
 
@@ -122,6 +126,9 @@ func (cfg *Config) Validate() error {
 	}
 	if cfg.DataObjMinSplitInterval <= 0 {
 		return errors.Errorf("invalid dataobj_min_split_interval: %s is not greater than 0", cfg.DataObjMinSplitInterval)
+	}
+	if err := cfg.DataObjPlanner.Validate(); err != nil {
+		return err
 	}
 
 	if cfg.CacheIndexStatsResults {
@@ -1002,6 +1009,24 @@ func NewMetricTripperware(cfg Config, engineOpts logql.EngineOpts, log log.Logge
 	// counts the same splits that run.
 	metricSplitter := newMetricQuerySplitter(cfg, limits, iqo)
 
+	var executor *dataObjExecutor
+	if cfg.DataObjPlanner.Enabled && cfg.ShardedQueries {
+		executor = &dataObjExecutor{
+			cfg:              cfg,
+			engineOpts:       engineOpts,
+			logger:           log,
+			limits:           limits,
+			schema:           schema,
+			merger:           merger,
+			metrics:          metrics,
+			metricsNamespace: metricsNamespace,
+			splitter:         metricSplitter,
+		}
+		if cfg.CacheResults {
+			executor.results = &plannedResultsCache{cache: c, extractor: extractor, cacheGenNumLoader: cacheGenNumLoader, retentionEnabled: retentionEnabled}
+		}
+	}
+
 	var planOverride *dataObjPlanOverride
 	if cfg.DataObjPlanOverrideEnabled {
 		planOverride = &dataObjPlanOverride{
@@ -1097,6 +1122,10 @@ func NewMetricTripperware(cfg Config, engineOpts logql.EngineOpts, log log.Logge
 		// Finally, if the user selected any query range middleware, stitch it in.
 		if len(queryRangeMiddleware) > 0 {
 			rt := NewLimitedRoundTripper(next, limits, schema.Configs, queryRangeMiddleware...)
+			var planned base.Handler
+			if executor != nil {
+				planned = executor.handler(next, statsHandler)
+			}
 			return base.HandlerFunc(func(ctx context.Context, r base.Request) (base.Response, error) {
 				lokiReq, ok := r.(*LokiRequest)
 				if !ok {
@@ -1110,6 +1139,9 @@ func NewMetricTripperware(cfg Config, engineOpts logql.EngineOpts, log log.Logge
 					if ok {
 						return planOverride.run(ctx, lokiReq, plan, next)
 					}
+				}
+				if executor != nil && executor.prefers(ctx, lokiReq) {
+					return planned.Do(ctx, r)
 				}
 				return rt.Do(ctx, r)
 			})
