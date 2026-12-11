@@ -159,7 +159,7 @@ func TestNewSortedStreams(t *testing.T) {
 		sortedStreams, err := newSortedStreams(seqOf(stream(1, "a", 4, 100)), "tenant", schema, streams.DefaultShardLayout(), 1)
 		require.NoError(t, err)
 
-		require.Equal(t, int64(100+4*logs.RecordOverhead), sortedStreams[0].uncompressedBytes)
+		require.Equal(t, int64(100), sortedStreams[0].uncompressedBytes)
 		require.Zero(t, sortedStreams[0].Rows)
 		require.Zero(t, sortedStreams[0].UncompressedSize)
 	})

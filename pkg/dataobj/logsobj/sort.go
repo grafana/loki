@@ -370,9 +370,8 @@ type sortedStream struct {
 	key   streams.SortKey
 
 	// uncompressedBytes is the number of bytes that the records of the stream
-	// add to the size of a logs section builder. That is the uncompressed size
-	// of the stream plus [logs.RecordOverhead] for each row. It comes from the
-	// stream stats of the input, which can count duplicates that the sort
+	// add to the size of a logs section builder. It comes from the stream stats
+	// of the input, which can count duplicates that the sort
 	// drops, so it is an upper bound. The sort plan uses it to size the ranges.
 	uncompressedBytes int64
 }
@@ -413,7 +412,7 @@ func newSortedStreams(iter result.Seq[streams.Stream], tenant string, schemaLabe
 			Stream:            stream,
 			oldID:             stream.ID,
 			key:               key,
-			uncompressedBytes: stream.UncompressedSize + int64(stream.Rows)*logs.RecordOverhead,
+			uncompressedBytes: stream.UncompressedSize,
 		}
 		s.Rows, s.UncompressedSize = 0, 0
 		sortedStreams = append(sortedStreams, s)
