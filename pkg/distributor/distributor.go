@@ -215,6 +215,8 @@ type Distributor struct {
 
 	rateStore    RateStore
 	shardTracker *ShardTracker
+	// byteShardTracker picks a stream's shard from the bytes received for it this hour.
+	byteShardTracker *ByteShardTracker
 
 	// The global rate limiter requires a distributors ring to count
 	// the number of healthy instances.
@@ -394,6 +396,7 @@ func New(
 	}
 
 	d.ingestionRateLimiter = limiter.NewRateLimiter(ingestionRateStrategy, 10*time.Second)
+	d.byteShardTracker = NewByteShardTracker(d.HealthyInstancesCount)
 	d.distributorsRing = distributorsRing
 	d.distributorsLifecycler = distributorsLifecycler
 

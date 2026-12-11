@@ -59,17 +59,28 @@ func (d *Distributor) appendRateShards(logger log.Logger, streams []KeyedStream,
 // packing can leave fewer streams than N, but it always returns at least one:
 // a stream that is not sharded is returned whole.
 func (d *Distributor) shardStream(logger log.Logger, stream logproto.InternalStreamAdapter, lbls labels.Labels, pushSize int, tenantID string, policy string, shardStreamsCfg shardstreams.Config) []KeyedStream {
-	shardCount := d.shardCountFor(logger, stream, pushSize, tenantID, shardStreamsCfg)
-	if shardCount <= 1 {
+	// Shards are chosen from the bytes this distributor has received for the
+	// stream in the current hour, not from the rate store. The rate store is
+	// kept running, and shardCountFor still exists, but neither is used here.
+	shard := d.byteShardTracker.Record(tenantID, stream.Hash, pushSize)
+	if shard == 0 {
 		return []KeyedStream{unshardedStream(stream, tenantID, policy)}
 	}
 
 	d.m.streamShardCount.Inc()
 	if shardStreamsCfg.LoggingEnabled {
-		level.Info(logger).Log("msg", "sharding request", "stream", stream.Labels, "shard_count", shardCount)
+		level.Info(logger).Log("msg", "sharding request", "stream", stream.Labels, "shard", shard)
 	}
 
-	return d.divideEntriesBetweenShards(tenantID, lbls, shardCount, shardStreamsCfg, stream, policy, pushSize)
+	// The whole push goes to a single shard.
+	shards := []logproto.InternalStreamAdapter{stream}
+	labelShards(shards, lbls, shard+1, shard)
+	return []KeyedStream{{
+		HashKey:        lokiring.TokenFor(tenantID, shards[0].Labels),
+		HashKeyNoShard: stream.Hash,
+		Stream:         shards[0],
+		Policy:         policy,
+	}}
 }
 
 // unshardedStream returns stream as a single KeyedStream, keyed by its own labels.
