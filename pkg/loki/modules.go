@@ -996,6 +996,7 @@ func rejectGETUnlessAllowed(allowGET bool) middleware.Func {
 
 func (t *Loki) initReadReplica() (services.Service, error) {
 	logger := log.With(util_log.Logger, "component", "read-replica")
+	t.Cfg.ReadReplica.Ring.ListenPort = t.Cfg.Server.GRPCListenPort
 	replica, err := ingester.NewReadReplica(
 		t.Cfg.ReadReplica,
 		t.Cfg.Ingester,
@@ -1013,6 +1014,7 @@ func (t *Loki) initReadReplica() (services.Service, error) {
 	}
 	logproto.RegisterQuerierServer(t.Server.GRPC, replica)
 	logproto.RegisterStreamDataServer(t.Server.GRPC, replica)
+	t.Server.HTTP.Methods("POST", "GET", "DELETE").Path("/read-replica/prepare_shutdown").Handler(http.HandlerFunc(replica.PrepareShutdownHandler))
 	return replica, nil
 }
 

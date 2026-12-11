@@ -46,14 +46,18 @@ func readReplicaTestConfig(t *testing.T) ReadReplicaConfig {
 }
 
 // newTestReadReplica returns a read replica of partition 0 of the cluster
-// kafkaCfg points to, which it doesn't start.
-func newTestReadReplica(t *testing.T, cfg ReadReplicaConfig, kafkaCfg kafka.Config) *ReadReplica {
+// kafkaCfg points to, which it doesn't start. opts change the ingesters'
+// config it's given.
+func newTestReadReplica(t *testing.T, cfg ReadReplicaConfig, kafkaCfg kafka.Config, opts ...func(*Config)) *ReadReplica {
 	t.Helper()
 	limits, err := validation.NewOverrides(defaultLimitsTestConfig(), nil)
 	require.NoError(t, err)
 	ingesterCfg := *defaultConfig()
 	ingesterCfg.MaxChunkIdle = testIdle
 	ingesterCfg.MaxChunkAge = testMaxAge
+	for _, opt := range opts {
+		opt(&ingesterCfg)
+	}
 	kafkaCfg.ConsumerGroup = ingestersConsumerGroup
 
 	r, err := NewReadReplica(cfg, ingesterCfg, kafkaCfg, defaultPeriodConfigs, limits, loki_runtime.DefaultTenantConfigs(), writefailures.Cfg{}, constants.Loki, prometheus.NewRegistry(), log.NewNopLogger())

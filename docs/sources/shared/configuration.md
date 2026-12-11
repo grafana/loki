@@ -207,6 +207,37 @@ read_replica:
   # CLI flag: -read-replica.disk-full-threshold
   [disk_full_threshold: <float> | default = 0.9]
 
+  ring:
+    # Join the ingesters' instance and partition rings as a read-only zone, so
+    # that queriers query the read replica as they query the ingesters' zones.
+    # The read replica joins once it caught up with its partition, owns the
+    # partition while it's ACTIVE or has been INACTIVE for less than the retain
+    # period, and leaves whenever it stops. It uses the ingesters' ring KV
+    # stores.
+    # CLI flag: -read-replica.ring.enabled
+    [enabled: <boolean> | default = false]
+
+    # The zone of the read replica in the ingesters' rings. It must differ from
+    # the ingesters' zones.
+    # CLI flag: -read-replica.ring.zone
+    [zone: <string> | default = ""]
+
+    # Name of network interface to read address from.
+    # CLI flag: -read-replica.ring.instance-interface-names
+    [instance_interface_names: <list of strings> | default = [<private network interfaces>]]
+
+    # IP address to advertise in the ring.
+    # CLI flag: -read-replica.ring.instance-addr
+    [instance_addr: <string> | default = ""]
+
+    # Port to advertise in the ring (defaults to server.grpc-listen-port).
+    # CLI flag: -read-replica.ring.instance-port
+    [instance_port: <int> | default = 0]
+
+    # Enable using a IPv6 instance address.
+    # CLI flag: -read-replica.ring.instance-enable-ipv6
+    [instance_enable_ipv6: <boolean> | default = false]
+
 pattern_ingester:
   # Whether the pattern ingester is enabled.
   # CLI flag: -pattern-ingester.enabled

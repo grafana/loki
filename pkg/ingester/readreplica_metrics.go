@@ -38,6 +38,7 @@ type readReplicaMetrics struct {
 	checkpointReadFailures  prometheus.Counter
 	checkpointSize          prometheus.Gauge
 	lastCheckpoint          prometheus.Gauge
+	partitionOwner          prometheus.Gauge
 }
 
 func newReadReplicaMetrics(r prometheus.Registerer) *readReplicaMetrics {
@@ -123,6 +124,11 @@ func newReadReplicaMetrics(r prometheus.Registerer) *readReplicaMetrics {
 			Namespace: constants.Loki,
 			Name:      "read_replica_last_checkpoint_timestamp_seconds",
 			Help:      "When the read replica last wrote a checkpoint, as a Unix timestamp.",
+		}),
+		partitionOwner: promauto.With(r).NewGauge(prometheus.GaugeOpts{
+			Namespace: constants.Loki,
+			Name:      "read_replica_partition_owner",
+			Help:      "1 while the read replica is an owner of its partition in the ingesters' partition ring, which makes queriers query it, and 0 otherwise.",
 		}),
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/grafana/dskit/services"
 	"github.com/grafana/dskit/tenant"
 	"github.com/prometheus/prometheus/model/labels"
 	"google.golang.org/grpc/codes"
@@ -135,6 +136,11 @@ func (r *ReadReplica) GetVolume(ctx context.Context, req *logproto.VolumeRequest
 // read the chunks from the store, which the read replica never writes to,
 // and fail the query on an error.
 func (r *ReadReplica) GetChunkIDs(context.Context, *logproto.GetChunkIDsRequest) (*logproto.GetChunkIDsResponse, error) {
+	// No chunk IDs is right only once the replica holds the queriers'
+	// ingester lookback.
+	if err := r.checkServing(); err != nil {
+		return nil, err
+	}
 	return &logproto.GetChunkIDsResponse{}, nil
 }
 
@@ -236,8 +242,34 @@ func (r *ReadReplica) GetStreamRates(context.Context, *logproto.StreamRatesReque
 	return &logproto.StreamRatesResponse{StreamRates: rates}, nil
 }
 
-// instanceFor returns the instance of the request's tenant.
+// errNotServing answers the queries a read replica in the rings gets before
+// it caught up with its partition, or after it stopped. It's a server error,
+// so queriers ask another zone for the partition.
+var errNotServing = status.Error(codes.Unavailable, "the read replica isn't serving: it's catching up with its partition, or it stopped")
+
+// checkServing returns errNotServing unless the replica caught up with its
+// partition and hasn't stopped, if it's in the rings. The replica joins them
+// only once it caught up, but after a crash its previous run's entries can
+// route queries to it until they time out. With the rings off, nothing
+// routes queries to it.
+func (r *ReadReplica) checkServing() error {
+	if !r.cfg.Ring.Enabled {
+		return nil
+	}
+	switch r.State() {
+	case services.Running, services.Stopping:
+		return nil
+	default:
+		return errNotServing
+	}
+}
+
+// instanceFor returns the instance of the request's tenant, once the replica
+// can answer queries.
 func (r *ReadReplica) instanceFor(ctx context.Context) (*instance, error) {
+	if err := r.checkServing(); err != nil {
+		return nil, err
+	}
 	tenantID, err := tenant.TenantID(ctx)
 	if err != nil {
 		return nil, err

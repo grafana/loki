@@ -941,6 +941,11 @@ func (t *Loki) setupModuleManager() error {
 		All: {QueryScheduler, QueryFrontend, Querier, Ingester, PatternIngester, Distributor, Ruler, Compactor},
 	}
 
+	// A read replica that joins the ingesters' rings shares their KV stores.
+	if t.Cfg.ReadReplica.Ring.Enabled {
+		deps[ReadReplica] = append(deps[ReadReplica], MemberlistKV)
+	}
+
 	if t.Cfg.IngestLimits.Enabled {
 		deps[All] = append(deps[All], IngestLimits, IngestLimitsFrontend)
 	}

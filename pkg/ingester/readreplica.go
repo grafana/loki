@@ -13,6 +13,8 @@ import (
 	"github.com/go-kit/log"
 	"github.com/go-kit/log/level"
 	"github.com/grafana/dskit/backoff"
+	"github.com/grafana/dskit/kv"
+	"github.com/grafana/dskit/ring"
 	"github.com/grafana/dskit/services"
 	"github.com/grafana/dskit/tenant"
 	"github.com/prometheus/client_golang/prometheus"
@@ -45,6 +47,8 @@ type ReadReplicaConfig struct {
 	SweepInterval      time.Duration `yaml:"sweep_interval"`
 	CheckpointInterval time.Duration `yaml:"checkpoint_interval"`
 	DiskFullThreshold  float64       `yaml:"disk_full_threshold"`
+
+	Ring ReadReplicaRingConfig `yaml:"ring"`
 }
 
 // RegisterFlags registers the read replica's flags.
@@ -60,6 +64,7 @@ func (cfg *ReadReplicaConfig) RegisterFlags(f *flag.FlagSet) {
 	f.DurationVar(&cfg.SweepInterval, "read-replica.sweep-interval", 30*time.Second, "How often the read replica closes idle chunks, moves the closed chunks to its directory, and evicts the chunks past the retain period.")
 	f.DurationVar(&cfg.CheckpointInterval, "read-replica.checkpoint-interval", 5*time.Minute, "How often the read replica checkpoints the chunks it has in memory, and where each stream resumes, to its directory. It also checkpoints when it stops. A restarted read replica consumes its partition again from its latest checkpoint.")
 	f.Float64Var(&cfg.DiskFullThreshold, "read-replica.disk-full-threshold", 0.90, "The usage (0.0 to 1.0) of the directory's filesystem at which the read replica stops consuming its partition, until eviction frees space. Set to 0 to never stop.")
+	cfg.Ring.RegisterFlags(f)
 }
 
 // chunksDir returns the directory of the chunk files.
@@ -90,7 +95,7 @@ func (cfg *ReadReplicaConfig) Validate() error {
 	if _, err := partitionring.ExtractPartitionID(cfg.InstanceID); err != nil {
 		return fmt.Errorf("the read replica's instance ID: %w", err)
 	}
-	return nil
+	return cfg.Ring.Validate()
 }
 
 // A ReadReplica consumes a Kafka partition, as a partition ingester does, and
@@ -135,6 +140,14 @@ type ReadReplica struct {
 	checkpointSeq      uint64
 	checkpointDone     chan struct{}
 	stopCheckpointing  context.CancelFunc
+
+	// lifecycler registers the replica in the ingesters' instance ring, and
+	// partitionRingKV in their partition ring, if it joins them.
+	lifecycler                 *ring.BasicLifecycler
+	partitionRingKV            kv.Client
+	partitionStatePollInterval time.Duration
+	stopOwning                 context.CancelFunc
+	owningDone                 chan struct{}
 
 	// diskUsage returns the usage of the filesystem of a directory.
 	diskUsage func(dir string) (float64, error)
@@ -187,6 +200,16 @@ func NewReadReplica(
 		instances:            map[string]*instance{},
 		diskUsage:            diskUsage,
 		tailersQuit:          make(chan struct{}),
+
+		partitionStatePollInterval: defaultPartitionStatePollInterval,
+	}
+	if cfg.Ring.Enabled {
+		if r.lifecycler, err = r.newRingLifecycler(registerer); err != nil {
+			return nil, err
+		}
+		if r.partitionRingKV, err = r.newPartitionRingKV(registerer); err != nil {
+			return nil, err
+		}
 	}
 
 	r.reader, err = partition.NewReaderService(
@@ -211,6 +234,9 @@ func NewReadReplica(
 }
 
 func (r *ReadReplica) starting(ctx context.Context) error {
+	if r.cfg.Ring.Enabled {
+		r.removeStalePartitionOwner(ctx)
+	}
 	if err := r.restoreChunkFiles(); err != nil {
 		return fmt.Errorf("restoring the chunk files: %w", err)
 	}
@@ -244,6 +270,13 @@ func (r *ReadReplica) starting(ctx context.Context) error {
 }
 
 func (r *ReadReplica) running(ctx context.Context) error {
+	// The partition reader is running, so the replica caught up with its
+	// partition.
+	if r.cfg.Ring.Enabled {
+		if err := r.joinRings(ctx); err != nil {
+			return err
+		}
+	}
 	select {
 	case <-ctx.Done():
 		return nil
@@ -253,6 +286,9 @@ func (r *ReadReplica) running(ctx context.Context) error {
 }
 
 func (r *ReadReplica) stopping(_ error) error {
+	// Leave the rings first, so that queriers stop querying the replica
+	// while it still serves.
+	ringErr := r.leaveRings()
 	close(r.tailersQuit)
 	err := services.StopAndAwaitTerminated(context.Background(), r.reader)
 	r.stopLoops()
@@ -260,7 +296,7 @@ func (r *ReadReplica) stopping(_ error) error {
 	// replica applied.
 	_ = r.checkpoint()
 	r.streamRateCalculator.Stop()
-	return err
+	return errors.Join(ringErr, err)
 }
 
 func (r *ReadReplica) stopLoops() {
