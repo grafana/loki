@@ -38,6 +38,7 @@ func readReplicaTestConfig(t *testing.T) ReadReplicaConfig {
 	var cfg ReadReplicaConfig
 	flagext.DefaultValues(&cfg)
 	cfg.InstanceID = "read-replica-zone-c-0"
+	cfg.Directory = t.TempDir()
 	// Tests sweep by hand.
 	cfg.SweepInterval = time.Hour
 	require.NoError(t, cfg.Validate())

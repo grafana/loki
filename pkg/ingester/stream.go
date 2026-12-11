@@ -624,16 +624,19 @@ func (s *stream) cutChunk(ctx context.Context) *chunkDesc {
 
 	// If the chunk has no more space call Close to make sure anything in the head block is cut and compressed
 	chunk := s.chunks[len(s.chunks)-1]
-	err := chunk.chunk.Close()
-	if err != nil {
-		// This should be an unlikely situation, returning an error up the stack doesn't help much here
-		// so instead log this to help debug the issue if it ever arises.
-		level.Error(util_log.WithContext(ctx, util_log.Logger)).Log("msg", "failed to Close chunk", "err", err)
+	// A read replica's chunk whose data moved to a file is closed already.
+	if chunk.inMemory() {
+		err := chunk.chunk.Close()
+		if err != nil {
+			// This should be an unlikely situation, returning an error up the stack doesn't help much here
+			// so instead log this to help debug the issue if it ever arises.
+			level.Error(util_log.WithContext(ctx, util_log.Logger)).Log("msg", "failed to Close chunk", "err", err)
+		}
+		s.metrics.samplesPerChunk.Observe(float64(chunk.chunk.Size()))
+		s.metrics.blocksPerChunk.Observe(float64(chunk.chunk.BlockCount()))
 	}
 	chunk.closed = true
 
-	s.metrics.samplesPerChunk.Observe(float64(chunk.chunk.Size()))
-	s.metrics.blocksPerChunk.Observe(float64(chunk.chunk.BlockCount()))
 	s.metrics.chunksCreatedTotal.Inc()
 	s.metrics.chunkCreatedStats.Inc(1)
 

@@ -30,17 +30,21 @@ var errChunkFileMismatch = errors.New("chunk file doesn't match its chunk")
 // A diskChunk is what stays in memory of a closed chunk whose data is in a
 // local chunk file.
 type diskChunk struct {
-	path             string
+	path string
+	// fileSize is the size of the file.
+	fileSize         int64
 	from, through    time.Time
 	entries          int
 	uncompressedSize int
 	compressedSize   int
 }
 
-// newDiskChunk returns the diskChunk of the chunk file at path, with header h.
-func newDiskChunk(path string, h chunkFileHeader) *diskChunk {
+// newDiskChunk returns the diskChunk of the chunk file at path, of fileSize
+// bytes, with header h.
+func newDiskChunk(path string, fileSize int64, h chunkFileHeader) *diskChunk {
 	return &diskChunk{
 		path:             path,
+		fileSize:         fileSize,
 		from:             h.from,
 		through:          h.through,
 		entries:          h.entries,

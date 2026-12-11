@@ -30,51 +30,101 @@ func (r *ReadReplica) sweepLoop(ctx context.Context) {
 	}
 }
 
-// sweep closes the chunks that are idle or past their max age, and evicts the
-// chunks past the retain period, in every stream.
+// A sweepState is what a sweep keeps across streams.
+type sweepState struct {
+	now time.Time
+	// buf holds the data of the chunk being spilled.
+	buf []byte
+
+	diskChunks  int
+	diskBytes   int64
+	oldestCutAt time.Time
+}
+
+// observe adds the chunks of s, which must be locked, to the totals.
+func (st *sweepState) observe(s *stream) {
+	for _, c := range s.chunks {
+		if !c.inMemory() {
+			st.diskChunks++
+			st.diskBytes += c.disk.fileSize
+		}
+		if !c.cutAt.IsZero() && (st.oldestCutAt.IsZero() || c.cutAt.Before(st.oldestCutAt)) {
+			st.oldestCutAt = c.cutAt
+		}
+	}
+}
+
+// sweep closes the chunks that are idle or past their max age, moves the
+// closed chunks to files, and evicts the chunks past the retain period, in
+// every stream. Then it checks whether the disk is full.
 func (r *ReadReplica) sweep(now time.Time) {
 	start := time.Now()
+	st := &sweepState{now: now}
 	for _, inst := range r.getInstances() {
 		_ = inst.streams.ForEach(func(s *stream) (bool, error) {
-			r.sweepStream(inst, s, now)
+			r.sweepStream(inst, s, st)
 			return true, nil
 		})
 	}
+	r.replicaMetrics.diskChunks.Set(float64(st.diskChunks))
+	r.replicaMetrics.diskChunkBytes.Set(float64(st.diskBytes))
+	var oldest time.Duration
+	if !st.oldestCutAt.IsZero() {
+		oldest = now.Sub(st.oldestCutAt)
+	}
+	r.replicaMetrics.oldestChunkAge.Set(oldest.Seconds())
+	r.checkDisk()
+
 	r.replicaMetrics.sweepDuration.Observe(time.Since(start).Seconds())
-	level.Debug(r.logger).Log("msg", "swept the streams", "duration", time.Since(start))
+	level.Debug(r.logger).Log("msg", "swept the streams", "duration", time.Since(start), "disk_chunks", st.diskChunks, "disk_chunk_bytes", st.diskBytes)
 }
 
-func (r *ReadReplica) sweepStream(inst *instance, s *stream, now time.Time) {
+func (r *ReadReplica) sweepStream(inst *instance, s *stream, st *sweepState) {
 	idle := r.chunkIdlePeriod(inst.instanceID, s)
 
 	s.chunkMtx.Lock()
-	defer s.chunkMtx.Unlock()
-	for reason, n := range closeChunks(s, idle, r.ingesterCfg.MaxChunkAge, now) {
+	for reason, n := range closeChunks(s, idle, r.ingesterCfg.MaxChunkAge, st.now) {
 		r.replicaMetrics.chunksClosed.WithLabelValues(reason).Add(float64(n))
 	}
-	evicted := evictChunks(s, r.cfg.RetainPeriod, now)
-	if len(evicted) > 0 {
-		r.replicaMetrics.chunksEvicted.Add(float64(len(evicted)))
-		inMemory := 0
-		for _, c := range evicted {
-			if c.inMemory() {
-				inMemory++
-			}
-		}
-		r.metrics.memoryChunks.Sub(float64(inMemory))
-	}
+	evicted := evictChunks(s, r.cfg.RetainPeriod, st.now)
+	s.chunkMtx.Unlock()
 
-	if len(s.chunks) == 0 {
-		// Lock the streams map first, as pushes do, so that no push loads
-		// the stream while it's removed.
-		s.chunkMtx.Unlock()
-		inst.streams.WithLock(func() {
-			s.chunkMtx.Lock()
-			if len(s.chunks) == 0 {
-				inst.removeStream(s)
-			}
-		})
+	r.dropChunks(evicted)
+	r.spillChunks(s, st)
+
+	s.chunkMtx.Lock()
+	st.observe(s)
+	empty := len(s.chunks) == 0
+	s.chunkMtx.Unlock()
+	if !empty {
+		return
 	}
+	// Lock the streams map first, as pushes do, so that no push loads the
+	// stream while it's removed.
+	inst.streams.WithLock(func() {
+		s.chunkMtx.Lock()
+		defer s.chunkMtx.Unlock()
+		if len(s.chunks) == 0 {
+			inst.removeStream(s)
+		}
+	})
+}
+
+// dropChunks accounts for the chunks a sweep evicted, and removes their files.
+func (r *ReadReplica) dropChunks(evicted []*chunkDesc) {
+	if len(evicted) == 0 {
+		return
+	}
+	r.replicaMetrics.chunksEvicted.Add(float64(len(evicted)))
+	inMemory := 0
+	for _, c := range evicted {
+		if c.inMemory() {
+			inMemory++
+			continue
+		}
+		r.removeChunkFile(c.disk.path)
+	}
+	r.metrics.memoryChunks.Sub(float64(inMemory))
 }
 
 // chunkIdlePeriod returns how long a chunk of s may go without new records

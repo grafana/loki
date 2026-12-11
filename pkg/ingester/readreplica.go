@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"path/filepath"
 	"sync"
 	"time"
 
@@ -16,6 +17,7 @@ import (
 	"github.com/grafana/dskit/tenant"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/twmb/franz-go/pkg/kadm"
+	"go.uber.org/atomic"
 
 	"github.com/grafana/loki/v3/pkg/compactor/retention"
 	"github.com/grafana/loki/v3/pkg/distributor/writefailures"
@@ -36,10 +38,12 @@ const readReplicaStartMargin = 15 * time.Minute
 
 // ReadReplicaConfig configures the read-replica target.
 type ReadReplicaConfig struct {
-	InstanceID    string        `yaml:"instance_id" doc:"default=<hostname>"`
-	ConsumerGroup string        `yaml:"consumer_group"`
-	RetainPeriod  time.Duration `yaml:"retain_period"`
-	SweepInterval time.Duration `yaml:"sweep_interval"`
+	InstanceID        string        `yaml:"instance_id" doc:"default=<hostname>"`
+	ConsumerGroup     string        `yaml:"consumer_group"`
+	Directory         string        `yaml:"directory"`
+	RetainPeriod      time.Duration `yaml:"retain_period"`
+	SweepInterval     time.Duration `yaml:"sweep_interval"`
+	DiskFullThreshold float64       `yaml:"disk_full_threshold"`
 }
 
 // RegisterFlags registers the read replica's flags.
@@ -50,14 +54,27 @@ func (cfg *ReadReplicaConfig) RegisterFlags(f *flag.FlagSet) {
 	}
 	f.StringVar(&cfg.InstanceID, "read-replica.instance-id", hostname, "The ID of the read replica. Its trailing number is the Kafka partition it consumes, as for partition ingesters.")
 	f.StringVar(&cfg.ConsumerGroup, "read-replica.kafka.consumer-group", "read-replica", "The Kafka consumer group the read replica commits its offsets to, to report its lag. It must differ from the ingesters' consumer groups. The read replica never resumes from its commits.")
+	f.StringVar(&cfg.Directory, "read-replica.directory", "read-replica", "The directory where the read replica keeps its closed chunks, in the chunks subdirectory. Put it on a persistent volume, so that a restarted read replica serves its chunks without consuming them again.")
 	f.DurationVar(&cfg.RetainPeriod, "read-replica.retain-period", 3*time.Hour, "How long the read replica keeps a chunk after it was cut. A chunk is cut when it's full, past its max age, or idle; an idle chunk counts as cut one idle period after its newest Kafka record. It should cover -querier.query-ingesters-within.")
-	f.DurationVar(&cfg.SweepInterval, "read-replica.sweep-interval", 30*time.Second, "How often the read replica closes idle chunks and evicts the chunks past the retain period.")
+	f.DurationVar(&cfg.SweepInterval, "read-replica.sweep-interval", 30*time.Second, "How often the read replica closes idle chunks, moves the closed chunks to its directory, and evicts the chunks past the retain period.")
+	f.Float64Var(&cfg.DiskFullThreshold, "read-replica.disk-full-threshold", 0.90, "The usage (0.0 to 1.0) of the directory's filesystem at which the read replica stops consuming its partition, until eviction frees space. Set to 0 to never stop.")
+}
+
+// chunksDir returns the directory of the chunk files.
+func (cfg *ReadReplicaConfig) chunksDir() string {
+	return filepath.Join(cfg.Directory, "chunks")
 }
 
 // Validate validates the config.
 func (cfg *ReadReplicaConfig) Validate() error {
 	if cfg.ConsumerGroup == "" {
 		return errors.New("the read replica's consumer group must be set")
+	}
+	if cfg.Directory == "" {
+		return errors.New("the read replica's directory must be set")
+	}
+	if cfg.DiskFullThreshold < 0 || cfg.DiskFullThreshold > 1 {
+		return fmt.Errorf("the read replica's disk full threshold %v must be between 0 and 1", cfg.DiskFullThreshold)
 	}
 	if cfg.RetainPeriod <= 0 {
 		return errors.New("the read replica's retain period must be positive")
@@ -74,9 +91,10 @@ func (cfg *ReadReplicaConfig) Validate() error {
 // A ReadReplica consumes a Kafka partition, as a partition ingester does, and
 // serves the ingester query API from what it consumed. It never writes to
 // object storage or to an index, and has no WAL: it keeps each chunk for the
-// retain period after the chunk was cut, then drops it. It accepts every
-// entry the ingesters may have accepted, since it doesn't share their limits'
-// history.
+// retain period after the chunk was cut, then drops it. It keeps open chunks
+// in memory, and closed ones in local files, which it serves again after a
+// restart. It accepts every entry the ingesters may have accepted, since it
+// doesn't share their limits' history.
 type ReadReplica struct {
 	services.Service
 
@@ -101,6 +119,12 @@ type ReadReplica struct {
 
 	instancesMtx sync.RWMutex
 	instances    map[string]*instance
+
+	// diskUsage returns the usage of the filesystem of a directory.
+	diskUsage func(dir string) (float64, error)
+	// diskFull is set while the directory's filesystem is fuller than the
+	// threshold, which pauses consumption.
+	diskFull atomic.Bool
 
 	tailersQuit chan struct{}
 	sweepDone   chan struct{}
@@ -145,6 +169,7 @@ func NewReadReplica(
 		kafkaCfg:             kafkaCfg,
 		partitionID:          partitionID,
 		instances:            map[string]*instance{},
+		diskUsage:            diskUsage,
 		tailersQuit:          make(chan struct{}),
 	}
 
@@ -170,6 +195,12 @@ func NewReadReplica(
 }
 
 func (r *ReadReplica) starting(ctx context.Context) error {
+	if err := r.restoreChunkFiles(); err != nil {
+		return fmt.Errorf("restoring the chunk files: %w", err)
+	}
+	// Evict what expired while the replica was down.
+	r.sweep(time.Now())
+
 	// Sweep while catching up too, so that the replay of a whole retain
 	// period doesn't pile up in memory.
 	sweepCtx, cancel := context.WithCancel(context.Background())
@@ -261,6 +292,10 @@ func listOffsetAfter(ctx context.Context, adm *kadm.Client, topic string, partit
 // PushWithTimestamp stores a push read from Kafka. It implements the Kafka
 // consumer's pusher.
 func (r *ReadReplica) PushWithTimestamp(ctx context.Context, push TimestampedPush) (*logproto.PushResponse, error) {
+	if r.diskFull.Load() {
+		// The consumer retries until the disk has space again.
+		return nil, fmt.Errorf("%w: the read replica's disk is full", ErrReadOnly)
+	}
 	tenantID, err := tenant.TenantID(ctx)
 	if err != nil {
 		return nil, err

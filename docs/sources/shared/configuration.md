@@ -176,6 +176,12 @@ read_replica:
   # CLI flag: -read-replica.kafka.consumer-group
   [consumer_group: <string> | default = "read-replica"]
 
+  # The directory where the read replica keeps its closed chunks, in the chunks
+  # subdirectory. Put it on a persistent volume, so that a restarted read
+  # replica serves its chunks without consuming them again.
+  # CLI flag: -read-replica.directory
+  [directory: <string> | default = "read-replica"]
+
   # How long the read replica keeps a chunk after it was cut. A chunk is cut
   # when it's full, past its max age, or idle; an idle chunk counts as cut one
   # idle period after its newest Kafka record. It should cover
@@ -183,10 +189,16 @@ read_replica:
   # CLI flag: -read-replica.retain-period
   [retain_period: <duration> | default = 3h]
 
-  # How often the read replica closes idle chunks and evicts the chunks past the
-  # retain period.
+  # How often the read replica closes idle chunks, moves the closed chunks to
+  # its directory, and evicts the chunks past the retain period.
   # CLI flag: -read-replica.sweep-interval
   [sweep_interval: <duration> | default = 30s]
+
+  # The usage (0.0 to 1.0) of the directory's filesystem at which the read
+  # replica stops consuming its partition, until eviction frees space. Set to 0
+  # to never stop.
+  # CLI flag: -read-replica.disk-full-threshold
+  [disk_full_threshold: <float> | default = 0.9]
 
 pattern_ingester:
   # Whether the pattern ingester is enabled.

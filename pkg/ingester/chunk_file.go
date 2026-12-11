@@ -50,6 +50,8 @@ var (
 type chunkFileHeader struct {
 	tenant string
 	labels string
+	// policy is the ingestion policy of the chunk's stream.
+	policy string
 
 	from, through    time.Time
 	entries          int
@@ -67,6 +69,7 @@ type chunkFileHeader struct {
 func (h *chunkFileHeader) encode(e *encoding.Encbuf) {
 	e.PutUvarintStr(h.tenant)
 	e.PutUvarintStr(h.labels)
+	e.PutUvarintStr(h.policy)
 	e.PutVarint64(h.from.UnixNano())
 	e.PutVarint64(h.through.UnixNano())
 	e.PutUvarint(h.entries)
@@ -84,6 +87,7 @@ func decodeChunkFileHeader(b []byte) (chunkFileHeader, error) {
 	h := chunkFileHeader{
 		tenant:           d.UvarintStr(),
 		labels:           d.UvarintStr(),
+		policy:           d.UvarintStr(),
 		from:             time.Unix(0, d.Varint64()),
 		through:          time.Unix(0, d.Varint64()),
 		entries:          d.Uvarint(),
@@ -118,16 +122,16 @@ func encodeChunkFilePrefix(h chunkFileHeader) []byte {
 }
 
 // writeChunkFile writes the chunk data with header h in a new file in dir,
-// and returns its path. It syncs the file and the directory before it
-// returns, so the file survives a crash.
-func writeChunkFile(dir string, h chunkFileHeader, data []byte) (path string, err error) {
+// and returns its path and size. It syncs the file and the directory before
+// it returns, so the file survives a crash.
+func writeChunkFile(dir string, h chunkFileHeader, data []byte) (path string, size int64, err error) {
 	h.dataSize = len(data)
 	path = filepath.Join(dir, ulid.Make().String()+chunkFileSuffix)
 	tmp := path + ".tmp"
 
 	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
 	if err != nil {
-		return "", err
+		return "", 0, err
 	}
 	defer func() {
 		if err != nil {
@@ -139,20 +143,22 @@ func writeChunkFile(dir string, h chunkFileHeader, data []byte) (path string, er
 	var crc [4]byte
 	binary.BigEndian.PutUint32(crc[:], crc32.Checksum(data, chunkFileCastagnoli))
 	for _, b := range [][]byte{encodeChunkFilePrefix(h), data, crc[:]} {
-		if _, err = f.Write(b); err != nil {
-			return "", err
+		n, err := f.Write(b)
+		size += int64(n)
+		if err != nil {
+			return "", 0, err
 		}
 	}
 	if err = f.Sync(); err != nil {
-		return "", err
+		return "", 0, err
 	}
 	if err = f.Close(); err != nil {
-		return "", err
+		return "", 0, err
 	}
 	if err = fileutil.Rename(tmp, path); err != nil {
-		return "", err
+		return "", 0, err
 	}
-	return path, nil
+	return path, size, nil
 }
 
 // readChunkFileHeader reads the header of the chunk file at path, without

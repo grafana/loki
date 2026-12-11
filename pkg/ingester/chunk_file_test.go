@@ -24,6 +24,7 @@ func testChunkFileHeader() chunkFileHeader {
 	return chunkFileHeader{
 		tenant:           "tenant",
 		labels:           `{app="a"}`,
+		policy:           "policy",
 		from:             time.Unix(10, 5),
 		through:          time.Unix(20, 7),
 		entries:          3,
@@ -39,8 +40,11 @@ func TestChunkFile_RoundTrip(t *testing.T) {
 	h := testChunkFileHeader()
 	data := []byte("chunk data")
 
-	path, err := writeChunkFile(dir, h, data)
+	path, size, err := writeChunkFile(dir, h, data)
 	require.NoError(t, err)
+	info, err := os.Stat(path)
+	require.NoError(t, err)
+	require.Equal(t, info.Size(), size)
 	require.Equal(t, dir, filepath.Dir(path))
 	require.True(t, strings.HasSuffix(path, chunkFileSuffix))
 
@@ -83,7 +87,7 @@ func TestChunkFile_Corrupt(t *testing.T) {
 		{name: "empty", corrupt: func([]byte) []byte { return nil }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			path, err := writeChunkFile(t.TempDir(), h, data)
+			path, _, err := writeChunkFile(t.TempDir(), h, data)
 			require.NoError(t, err)
 			b, err := os.ReadFile(path)
 			require.NoError(t, err)
@@ -125,10 +129,10 @@ func moveToDisk(t *testing.T, s *stream, i int, dir string) string {
 		start:            c.start,
 		end:              c.end,
 	}
-	path, err := writeChunkFile(dir, h, data)
+	path, size, err := writeChunkFile(dir, h, data)
 	require.NoError(t, err)
 	h.dataSize = len(data)
-	c.disk, c.chunk, c.flushed = newDiskChunk(path, h), nil, time.Now()
+	c.disk, c.chunk, c.flushed = newDiskChunk(path, size, h), nil, time.Now()
 	return path
 }
 

@@ -13,11 +13,25 @@ const (
 	startOffsetFromTime = "time"
 )
 
+// Why a read replica removes a chunk file it found at startup, for
+// orphanChunkFilesRemoved.
+const (
+	orphanChunkFileTmp     = "tmp"
+	orphanChunkFileCorrupt = "corrupt"
+)
+
 type readReplicaMetrics struct {
-	chunksClosed      *prometheus.CounterVec
-	chunksEvicted     prometheus.Counter
-	sweepDuration     prometheus.Histogram
-	startOffsetSource *prometheus.CounterVec
+	chunksClosed            *prometheus.CounterVec
+	chunksEvicted           prometheus.Counter
+	chunksSpilled           prometheus.Counter
+	chunkSpillFailures      prometheus.Counter
+	diskChunks              prometheus.Gauge
+	diskChunkBytes          prometheus.Gauge
+	oldestChunkAge          prometheus.Gauge
+	orphanChunkFilesRemoved *prometheus.CounterVec
+	diskFull                prometheus.Gauge
+	sweepDuration           prometheus.Histogram
+	startOffsetSource       *prometheus.CounterVec
 }
 
 func newReadReplicaMetrics(r prometheus.Registerer) *readReplicaMetrics {
@@ -31,6 +45,41 @@ func newReadReplicaMetrics(r prometheus.Registerer) *readReplicaMetrics {
 			Namespace: constants.Loki,
 			Name:      "read_replica_chunks_evicted_total",
 			Help:      "Total number of chunks the read replica evicted because they were cut more than the retain period ago.",
+		}),
+		chunksSpilled: promauto.With(r).NewCounter(prometheus.CounterOpts{
+			Namespace: constants.Loki,
+			Name:      "read_replica_chunks_spilled_total",
+			Help:      "Total number of closed chunks the read replica moved from memory to a chunk file.",
+		}),
+		chunkSpillFailures: promauto.With(r).NewCounter(prometheus.CounterOpts{
+			Namespace: constants.Loki,
+			Name:      "read_replica_chunk_spill_failures_total",
+			Help:      "Total number of times the read replica failed to move a closed chunk to a chunk file. The chunk stays in memory, and the next sweep retries.",
+		}),
+		diskChunks: promauto.With(r).NewGauge(prometheus.GaugeOpts{
+			Namespace: constants.Loki,
+			Name:      "read_replica_disk_chunks",
+			Help:      "Number of chunks the read replica keeps in chunk files, as of its last sweep.",
+		}),
+		diskChunkBytes: promauto.With(r).NewGauge(prometheus.GaugeOpts{
+			Namespace: constants.Loki,
+			Name:      "read_replica_disk_chunk_bytes",
+			Help:      "Size of the chunk files the read replica keeps, as of its last sweep.",
+		}),
+		oldestChunkAge: promauto.With(r).NewGauge(prometheus.GaugeOpts{
+			Namespace: constants.Loki,
+			Name:      "read_replica_oldest_chunk_age_seconds",
+			Help:      "How long ago the oldest closed chunk the read replica keeps was cut, as of its last sweep. It stays below the retain period and a sweep interval while eviction works.",
+		}),
+		orphanChunkFilesRemoved: promauto.With(r).NewCounterVec(prometheus.CounterOpts{
+			Namespace: constants.Loki,
+			Name:      "read_replica_orphan_chunk_files_removed_total",
+			Help:      "Total number of files the read replica removed from its chunks directory at startup, by reason: tmp, a file a crash left half written, or corrupt.",
+		}, []string{"reason"}),
+		diskFull: promauto.With(r).NewGauge(prometheus.GaugeOpts{
+			Namespace: constants.Loki,
+			Name:      "read_replica_disk_full",
+			Help:      "1 while the read replica's directory is fuller than the disk full threshold, which pauses consumption, and 0 otherwise.",
 		}),
 		sweepDuration: promauto.With(r).NewHistogram(prometheus.HistogramOpts{
 			Namespace: constants.Loki,
