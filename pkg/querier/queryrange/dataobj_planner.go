@@ -64,8 +64,8 @@ type DataObjPlannerConfig struct {
 	BytesPerShard flagext.ByteSize `yaml:"bytes_per_shard"`
 
 	// MaxRounds limits the sub-queries of a query to this many times its parallelism. A query
-	// keeps at least plannerMinShards shards per split, and its splits grow to at most twice the
-	// query length, so it can exceed the limit.
+	// keeps at least plannerMinShards shards per split. It stops lengthening its splits once they
+	// are at least twice the query length. So it can exceed the limit.
 	MaxRounds int `yaml:"max_rounds"`
 }
 
@@ -75,7 +75,7 @@ func (cfg *DataObjPlannerConfig) RegisterFlagsWithPrefix(prefix string, f *flag.
 	f.IntVar(&cfg.EntriesPerShard, prefix+"entries-per-shard", 8_000_000, "Experimental: The index entries one shard should read, for a metric query that reads only timestamps and stream labels.")
 	cfg.BytesPerShard = 200 * 1024 * 1024
 	f.Var(&cfg.BytesPerShard, prefix+"bytes-per-shard", "Experimental: The index bytes one shard should read, for a metric query that reads log lines: one with a pipeline, an unwrap, or a bytes aggregation.")
-	f.IntVar(&cfg.MaxRounds, prefix+"max-rounds", 4, "Experimental: The most sub-queries of a planned query, as a multiple of the parallelism of the tenant. A query keeps at least 4 shards per split, and its splits grow to at most twice the query length, so it can exceed this limit.")
+	f.IntVar(&cfg.MaxRounds, prefix+"max-rounds", 4, "Experimental: The most sub-queries of a planned query, as a multiple of the parallelism of the tenant. A query keeps at least 4 shards per split. It stops lengthening its splits once they are at least twice the query length. So it can exceed this limit.")
 }
 
 // Validate returns an error when the planner is enabled with a setting that is not positive.
@@ -415,9 +415,11 @@ func (p *dataObjPlanner) plan(ctx context.Context, r base.Request, statsHandler 
 }
 
 // execute checks the byte limits of req, logs its plan, then runs r through split, the results
-// cache and the shard middleware of the plan. checker checks max_query_bytes_read. cacheInterval
-// is the split length that the cache keys use.
-func (p *dataObjPlanner) execute(ctx context.Context, r base.Request, next base.Handler, req plannedRequest, checker *querySizeChecker, split base.Middleware, cacheInterval time.Duration) (base.Response, error) {
+// cache and the shard middleware of the plan. checker checks max_query_bytes_read.
+//
+// The cache keys use the plan interval, even for a plan of one split. With interval 0, every time
+// window of a query would share one key, and its cached extents would grow with each refresh.
+func (p *dataObjPlanner) execute(ctx context.Context, r base.Request, next base.Handler, req plannedRequest, checker *querySizeChecker, split base.Middleware) (base.Response, error) {
 	if err := p.checkQueryBytes(ctx, r, req, checker); err != nil {
 		return nil, err
 	}
@@ -427,7 +429,7 @@ func (p *dataObjPlanner) execute(ctx context.Context, r base.Request, next base.
 
 	middlewares := []base.Middleware{split}
 	if p.results != nil {
-		cacheMiddleware, err := p.resultsCache(cacheInterval)
+		cacheMiddleware, err := p.resultsCache(req.plan.interval)
 		if err != nil {
 			return nil, fmt.Errorf("create results cache of planned query: %w", err)
 		}
@@ -466,9 +468,7 @@ func (p *rangeQueryPlanner) run(ctx context.Context, r base.Request, next, stats
 	checker := newQuerySizeChecker(p.engineOpts, p.logger, p.limits.MaxQueryBytesRead, maxQueryBytesReadSpec, statsHandler,
 		&splitReReads{splitter: splitter, maxQueryLookback: p.limits.MaxQueryLookback})
 	split := SplitByIntervalMiddleware(p.schema.Configs, p.limits, p.merger, splitter, p.metrics.SplitByMetrics)
-	// The cache keys use the plan interval even for one split. With interval 0, every time window
-	// of the query would share one key, and its cached extent would grow with each refresh.
-	return p.execute(ctx, r, next, req, checker, split, req.plan.interval)
+	return p.execute(ctx, r, next, req, checker, split)
 }
 
 // run plans an instant query, checks its byte limits, and runs it through the range split, results
@@ -491,17 +491,16 @@ func (p *instantQueryPlanner) run(ctx context.Context, r base.Request, next, sta
 		return nil, err
 	}
 
-	interval := req.plan.splitInterval()
 	// The checker counts no re-reads, because the legs of a range vector do not overlap. As on the
 	// default path, it does not start the query limits context at the max query lookback.
 	checker := newQuerySizeChecker(p.engineOpts, p.logger, p.limits.MaxQueryBytesRead, maxQueryBytesReadSpec, statsHandler, nil)
 	split := base.MiddlewareFunc(func(next base.Handler) base.Handler {
 		splitter := newSplitByRange(p.logger, p.cfg, p.engineOpts, p.limits, p.cfg.InstantMetricQuerySplitAlign, p.metrics.rangeMapper, next)
 		return base.HandlerFunc(func(ctx context.Context, r base.Request) (base.Response, error) {
-			return splitter.splitWithInterval(ctx, req.tenantIDs, r, interval)
+			return splitter.splitWithInterval(ctx, req.tenantIDs, r, req.plan.splitInterval())
 		})
 	})
-	return p.execute(ctx, r, next, req, checker, split, interval)
+	return p.execute(ctx, r, next, req, checker, split)
 }
 
 // legs returns the downstream queries that the range split makes of the instant query expr at

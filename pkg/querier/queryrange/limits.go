@@ -684,8 +684,9 @@ func (m matcherStats) merged() stats.Stats {
 }
 
 // bytesRead returns the merged stats, with the bytes that the splits of the query read
-// together. split returns the splits, or nil when the query is not split. Each read window
-// of a split starts no earlier than lookbackStart. A zero lookbackStart does not bound them.
+// together. split returns the splits, or nil when the query is not split. bytesRead starts
+// the read window of each split at lookbackStart at the earliest. A zero lookbackStart does
+// not bound them.
 //
 // It calls split only when a matcher group has a range vector interval.
 func (m matcherStats) bytesRead(lookbackStart time.Time, split func() []queryrangebase.Request) stats.Stats {

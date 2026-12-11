@@ -6087,9 +6087,9 @@ dataobj_planner:
   [bytes_per_shard: <int> | default = 200MB]
 
   # Experimental: The most sub-queries of a planned query, as a multiple of the
-  # parallelism of the tenant. A query keeps at least 4 shards per split, and
-  # its splits grow to at most twice the query length, so it can exceed this
-  # limit.
+  # parallelism of the tenant. A query keeps at least 4 shards per split. It
+  # stops lengthening its splits once they are at least twice the query length.
+  # So it can exceed this limit.
   # CLI flag: -querier.dataobj-planner.max-rounds
   [max_rounds: <int> | default = 4]
 ```
