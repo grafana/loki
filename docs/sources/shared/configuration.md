@@ -5882,6 +5882,12 @@ engine:
   # CLI flag: -querier.engine.enable-histograms
   [enable_histograms: <boolean> | default = false]
 
+  # Experimental: Comma-separated counts of intermediate series. A query logs a
+  # line the first time the series its range iterators hold reach each count.
+  # Set empty to turn off.
+  # CLI flag: -querier.engine.intermediate-series-breadcrumbs
+  [intermediate_series_breadcrumbs: <string> | default = "10000,50000,100000,500000"]
+
 # The maximum number of queries that can be simultaneously processed by the
 # querier.
 # CLI flag: -querier.max-concurrent

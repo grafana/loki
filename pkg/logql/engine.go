@@ -26,6 +26,7 @@ import (
 	"github.com/prometheus/prometheus/promql"
 	promql_parser "github.com/prometheus/prometheus/promql/parser"
 
+	"github.com/grafana/dskit/flagext"
 	"github.com/grafana/dskit/tenant"
 
 	"github.com/grafana/loki/v3/pkg/iter"
@@ -192,6 +193,10 @@ type EngineOpts struct {
 	EnableHistograms bool `yaml:"enable_histograms" category:"experimental"`
 
 	MaxQuerySeriesCutoffDryRun bool `yaml:"max_query_series_cutoff_dry_run" category:"experimental" doc:"hidden"`
+
+	// IntermediateSeriesBreadcrumbs are the counts of intermediate series at which a query logs a line
+	// while it is still running, so that a query killed by OOM leaves a trace.
+	IntermediateSeriesBreadcrumbs flagext.StringSliceCSV `yaml:"intermediate_series_breadcrumbs" category:"experimental"`
 }
 
 func (opts *EngineOpts) RegisterFlags(f *flag.FlagSet) {
@@ -205,8 +210,17 @@ func (opts *EngineOpts) RegisterFlagsWithPrefix(prefix string, f *flag.FlagSet) 
 	f.BoolVar(&opts.EnableHistograms, prefix+"enable-histograms", false, "Experimental: Enable the histogram functions, histogram_over_time and the functions that read its result, such as histogram_quantile. The functions are in development, so a query that uses one fails while this is disabled. Enable it on the queriers, on the query frontends, and on the rulers that evaluate rules themselves, because each of them refuses a query that uses histograms without it.")
 	f.BoolVar(&opts.MaxQuerySeriesCutoffDryRun, prefix+"max-query-series-cutoff-dry-run", false, "Experimental: Evaluate the max_query_series cut-off without failing queries early, and count the queries where it would have fired in loki_logql_series_cutoff_dry_run_total. Has no effect when max_query_series_cutoff is enabled.")
 
+	opts.IntermediateSeriesBreadcrumbs = flagext.StringSliceCSV{"10000", "50000", "100000", "500000"}
+	f.Var(&opts.IntermediateSeriesBreadcrumbs, prefix+"intermediate-series-breadcrumbs", "Experimental: Comma-separated counts of intermediate series. A query logs a line the first time the series its range iterators hold reach each count. Set empty to turn off.")
+
 	// Log executing query by default
 	opts.LogExecutingQuery = true
+}
+
+// Validate returns an error if IntermediateSeriesBreadcrumbs holds a value that is not a positive integer.
+func (opts *EngineOpts) Validate() error {
+	_, err := parseIntermediateSeriesBreadcrumbs(opts.IntermediateSeriesBreadcrumbs)
+	return err
 }
 
 // CheckHistograms returns an error if expr uses the histogram functions and they are not enabled. The engine
@@ -236,15 +250,20 @@ type queryOpts struct {
 	histogramsEnabled bool
 	// maxQuerySeriesCutoffDryRun controls if the early cut-off only reports that it would have fired.
 	maxQuerySeriesCutoffDryRun bool
+	// intermediateSeriesBreadcrumbs are the counts of intermediate series a query logs a line at.
+	intermediateSeriesBreadcrumbs []int
 }
 
 // newQueryOpts returns the queryOpts for a query run by an engine configured with opts.
+// An invalid IntermediateSeriesBreadcrumbs value, which Validate rejects, turns the breadcrumbs off.
 func newQueryOpts(opts EngineOpts) queryOpts {
+	breadcrumbs, _ := parseIntermediateSeriesBreadcrumbs(opts.IntermediateSeriesBreadcrumbs)
 	return queryOpts{
-		logExecutingQuery:          opts.LogExecutingQuery,
-		histogramsEnabled:          opts.EnableHistograms,
-		maxQuerySeriesCutoff:       opts.MaxQuerySeriesCutoff,
-		maxQuerySeriesCutoffDryRun: opts.MaxQuerySeriesCutoffDryRun,
+		logExecutingQuery:             opts.LogExecutingQuery,
+		histogramsEnabled:             opts.EnableHistograms,
+		maxQuerySeriesCutoff:          opts.MaxQuerySeriesCutoff,
+		maxQuerySeriesCutoffDryRun:    opts.MaxQuerySeriesCutoffDryRun,
+		intermediateSeriesBreadcrumbs: breadcrumbs,
 	}
 }
 
@@ -442,6 +461,24 @@ func (q *query) checkBlocked(ctx context.Context, tenants []string) bool {
 	return false
 }
 
+// newIntermediateSeriesCounter returns the counter of one query over expr. It logs a breadcrumb
+// line the first time the count reaches each of the configured thresholds.
+func (q *query) newIntermediateSeriesCounter(ctx context.Context, tenantIDs []string, expr syntax.SampleExpr) *intermediateSeriesCounter {
+	c := newIntermediateSeriesCounter(0)
+	if len(q.opts.intermediateSeriesBreadcrumbs) == 0 {
+		return c
+	}
+	return c.notifyOnCrossing(q.opts.intermediateSeriesBreadcrumbs, func(threshold, current int64) {
+		level.Info(logutil.WithContext(ctx, q.logger)).Log(
+			"msg", "query holds many intermediate series",
+			"tenant", strings.Join(tenantIDs, "|"),
+			"query", expr.String(),
+			"threshold", threshold,
+			"intermediate_series", current,
+		)
+	})
+}
+
 // evalSample evaluate a sampleExpr
 func (q *query) evalSample(ctx context.Context, expr syntax.SampleExpr) (promql_parser.Value, error) {
 	if lit, ok := expr.(*syntax.LiteralExpr); ok {
@@ -488,7 +525,7 @@ func (q *query) evalSample(ctx context.Context, expr syntax.SampleExpr) (promql_
 
 	maxSeries := seriesLimitFor(tenantIDs, q.limits)
 
-	counter := newIntermediateSeriesCounter(0)
+	counter := q.newIntermediateSeriesCounter(ctx, tenantIDs, expr)
 	ctx = withIntermediateSeriesCounter(ctx, counter)
 	defer func() { stats.FromContext(ctx).RecordIntermediateSeriesPeak(counter.Peak()) }()
 	stepEvaluator, err := q.evaluator.NewStepEvaluator(ctx, q.evaluator, expr, q.params, RootContext(expr, q.maxQuerySeriesCutoffLimit(ctx, maxSeries)).withCutoffTracker(cutoffTrackerFromContext(ctx)))
