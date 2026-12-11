@@ -44,6 +44,16 @@ func serializetagListType(s smithy.ShapeSerializer, schema *smithy.Schema, v []T
 	s.CloseList()
 }
 
+func serializetrustBundleListType(s smithy.ShapeSerializer, schema *smithy.Schema, v []TrustBundleEntry) {
+	s.WriteList(schema)
+	for _, vv := range v {
+		s.WriteStruct(schema.ListMember())
+		vv.SerializeMembers(s)
+		s.CloseStruct()
+	}
+	s.CloseList()
+}
+
 func serializewebIdentityTokenAudienceListType(s smithy.ShapeSerializer, schema *smithy.Schema, v []string) {
 	s.WriteList(schema)
 	for _, vv := range v {
@@ -139,6 +149,28 @@ func deserializetagListType(d smithy.ShapeDeserializer, s *smithy.Schema, v *[]T
 	})
 }
 
+func deserializetrustBundleListType(d smithy.ShapeDeserializer, s *smithy.Schema, v *[]TrustBundleEntry) error {
+	*v = make([]TrustBundleEntry, 0)
+	var vv TrustBundleEntry
+	return smithy.ReadList(d, s, func() error {
+		if isNil, err := d.ReadNil(s.ListMember()); err != nil {
+			return err
+		} else if isNil {
+			var zero TrustBundleEntry
+			*v = append(*v, zero)
+			return nil
+		}
+
+		vv = TrustBundleEntry{}
+		if err := vv.Deserialize(d); err != nil {
+			return err
+		}
+
+		*v = append(*v, vv)
+		return nil
+	})
+}
+
 func deserializewebIdentityTokenAudienceListType(d smithy.ShapeDeserializer, s *smithy.Schema, v *[]string) error {
 	*v = make([]string, 0)
 	var vv string
@@ -156,6 +188,36 @@ func deserializewebIdentityTokenAudienceListType(d smithy.ShapeDeserializer, s *
 		}
 
 		*v = append(*v, vv)
+		return nil
+	})
+}
+
+func serializetransactionContextIdentityProviderMapType(s smithy.ShapeSerializer, schema *smithy.Schema, v map[string]string) {
+	s.WriteMap(schema)
+	for k, vv := range v {
+		s.WriteKey(schema.MapKey(), k)
+		s.WriteString(schema.MapValue(), string(vv))
+	}
+	s.CloseMap()
+}
+
+func deserializetransactionContextIdentityProviderMapType(d smithy.ShapeDeserializer, s *smithy.Schema, v *map[string]string) error {
+	*v = make(map[string]string)
+	var vv string
+	return smithy.ReadMap(d, s, func(k string) error {
+		if isNil, err := d.ReadNil(s.MapValue()); err != nil {
+			return err
+		} else if isNil {
+			var zero string
+			(*v)[k] = zero
+			return nil
+		}
+
+		if err := d.ReadString(s.MapValue(), &vv); err != nil {
+			return err
+		}
+
+		(*v)[k] = vv
 		return nil
 	})
 }

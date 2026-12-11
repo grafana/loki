@@ -365,6 +365,28 @@ func TestSummaryMerge_EstimatedQueryBytesUsesMax(t *testing.T) {
 	require.Equal(t, int64(2048), s.EstimatedQueryBytes)
 }
 
+func TestSummaryMerge_ShouldTakeTheMaxIntermediateSeriesPeak(t *testing.T) {
+	s := Summary{}
+
+	s.Merge(Summary{IntermediateSeriesPeak: 7})
+	s.Merge(Summary{IntermediateSeriesPeak: 12})
+	s.Merge(Summary{IntermediateSeriesPeak: 3})
+	s.Merge(Summary{IntermediateSeriesPeak: 0})
+
+	require.Equal(t, int64(12), s.IntermediateSeriesPeak)
+}
+
+func TestContext_RecordIntermediateSeriesPeak_ShouldKeepTheMaximum(t *testing.T) {
+	statsCtx, _ := NewContext(context.Background())
+
+	statsCtx.RecordIntermediateSeriesPeak(5)
+	statsCtx.RecordIntermediateSeriesPeak(9)
+	statsCtx.RecordIntermediateSeriesPeak(2)
+
+	require.Equal(t, int64(9), statsCtx.Result(0, 0, 0).Summary.IntermediateSeriesPeak)
+	require.NotPanics(t, func() { (*Context)(nil).RecordIntermediateSeriesPeak(1) })
+}
+
 func TestContext_RecordDataobjSectionsResolutionTime(t *testing.T) {
 	resolutionTime := func(statsCtx *Context) time.Duration {
 		return statsCtx.Result(0, 0, 0).DataobjSectionsResolutionMaxTime()

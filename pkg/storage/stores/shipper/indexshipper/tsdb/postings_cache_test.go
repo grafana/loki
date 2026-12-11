@@ -34,7 +34,7 @@ type postingsTestCache struct {
 	hits     int
 }
 
-func (c *postingsTestCache) Store(_ context.Context, keys []string, bufs [][]byte) error {
+func (c *postingsTestCache) Store(_ context.Context, keys []string, bufs [][]byte, _ ...cache.Option) error {
 	c.stores++
 	if c.storeErr != nil {
 		return c.storeErr
@@ -46,7 +46,7 @@ func (c *postingsTestCache) Store(_ context.Context, keys []string, bufs [][]byt
 	return nil
 }
 
-func (c *postingsTestCache) Fetch(_ context.Context, keys []string) ([]string, [][]byte, []string, error) {
+func (c *postingsTestCache) Fetch(_ context.Context, keys []string, _ ...cache.Option) ([]string, [][]byte, []string, error) {
 	c.fetches++
 	if c.fetchErr != nil {
 		return nil, nil, nil, c.fetchErr
@@ -91,7 +91,7 @@ func TestCommonMultiTenantPostingsCache(t *testing.T) {
 	}, filepath.Join(root, "table"), time.Unix(1, 0))
 	backend := &postingsTestCache{}
 	c := newPostingsCache(backend, "test", prometheus.NewRegistry(), log.NewNopLogger())
-	file, err := openShippableTSDBWithPostingsCache(path, index.MmapOptions{}, c, "prefix", root)
+	file, err := openShippableTSDBWithPostingsCache(path, index.MmapOptions{}, c, "prefix", root, nil)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, file.Close()) })
 	idx := NewMultiTenantIndex(file.(*TSDBFile))

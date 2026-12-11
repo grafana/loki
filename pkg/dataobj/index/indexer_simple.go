@@ -2,8 +2,6 @@ package index
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -35,6 +33,14 @@ type Result struct {
 	ShardBuckets indexpointers.ShardBuckets
 }
 
+// TenantOverrides provides the per-tenant settings that a [SimpleIndexer]
+// reads.
+type TenantOverrides interface {
+	// DataObjBloomDenyList returns the names of the structured metadata
+	// columns of the tenant that get no bloom filter in the index.
+	DataObjBloomDenyList(tenant string) []string
+}
+
 // A SimpleIndexer builds an index for a data object and uploads it.
 // Safe for concurrent use.
 type SimpleIndexer struct {
@@ -45,6 +51,7 @@ type SimpleIndexer struct {
 	metrics                *IndexerMetrics
 	indexObjBuilderMetrics *indexobj.BuilderMetrics
 	calculatorMetrics      *CalculatorMetrics
+	tenantOverrides        TenantOverrides
 }
 
 // NewSimpleIndexer returns a new [SimpleIndexer].
@@ -56,6 +63,7 @@ func NewSimpleIndexer(
 	metrics *IndexerMetrics,
 	indexObjBuilderMetrics *indexobj.BuilderMetrics,
 	calculatorMetrics *CalculatorMetrics,
+	tenantOverrides TenantOverrides,
 ) (*SimpleIndexer, error) {
 	if err := cfg.Validate(); err != nil {
 		return nil, err
@@ -69,6 +77,7 @@ func NewSimpleIndexer(
 		metrics:                metrics,
 		indexObjBuilderMetrics: indexObjBuilderMetrics,
 		calculatorMetrics:      calculatorMetrics,
+		tenantOverrides:        tenantOverrides,
 	}, nil
 }
 
@@ -97,7 +106,7 @@ func (s *SimpleIndexer) index(ctx context.Context, obj *dataobj.Object, objPath 
 		return Result{}, fmt.Errorf("%w: %w", ErrUnprocessableObject, err)
 	}
 
-	builder, err := indexobj.NewBuilder(tenant, s.cfg, s.scratchStore, s.indexObjBuilderMetrics)
+	builder, err := indexobj.NewBuilder(tenant, s.cfg, s.scratchStore, s.indexObjBuilderMetrics, s.tenantOverrides.DataObjBloomDenyList(tenant), dataobj.Uncompacted)
 	if err != nil {
 		return Result{}, fmt.Errorf("failed to create index object builder: %w", err)
 	}
@@ -123,7 +132,7 @@ func (s *SimpleIndexer) index(ctx context.Context, obj *dataobj.Object, objPath 
 		return Result{}, fmt.Errorf("failed to read index shard layout: %w", err)
 	}
 
-	idxObjKey, err := ObjectKey(ctx, idxObj)
+	idxObjKey, err := idxObj.Key(ctx, dataobj.IndexDirectory, dataobj.ObjectKeyPrefixSize)
 	if err != nil {
 		return Result{}, fmt.Errorf("failed to generate index object key: %w", err)
 	}
@@ -142,25 +151,4 @@ func (s *SimpleIndexer) index(ctx context.Context, obj *dataobj.Object, objPath 
 		"idxPath", idxObjKey, "idxSize", uint64(idxObj.Size()), "tenant", timeRange.Tenant)
 
 	return Result{Path: idxObjKey, TimeRange: timeRange, ShardBuckets: shardBuckets}, nil
-}
-
-// ObjectKey generates the object key for storing an index object in object storage.
-func ObjectKey(ctx context.Context, object *dataobj.Object) (string, error) {
-	h := sha256.New224()
-
-	reader, err := object.Reader(ctx)
-	if err != nil {
-		return "", err
-	}
-	defer reader.Close()
-
-	if _, err := io.Copy(h, reader); err != nil {
-		return "", err
-	}
-
-	var sumBytes [sha256.Size224]byte
-	sum := h.Sum(sumBytes[:0])
-	sumStr := hex.EncodeToString(sum[:])
-
-	return fmt.Sprintf("indexes/%s/%s", sumStr[:2], sumStr[2:]), nil
 }

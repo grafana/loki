@@ -18,7 +18,7 @@ labels:
 [//]: # 'Any links should be fully qualified and not relative: /docs/grafana/ instead of ../grafana/.'
 
 Loki natively supports ingesting OpenTelemetry logs over HTTP.
-For ingesting logs to Loki using the OpenTelemetry Collector, you must use the [`otlphttp` exporter](https://github.com/open-telemetry/opentelemetry-collector/tree/main/exporter/otlphttpexporter).
+For ingesting logs to Loki using the OpenTelemetry Collector, you must use the [`otlp_http` exporter](https://github.com/open-telemetry/opentelemetry-collector/tree/main/exporter/otlphttpexporter).
 
 {{< youtube id="snXhe1fDDa8" >}}
 
@@ -41,7 +41,7 @@ You need to make the following changes to the [OpenTelemetry Collector config](h
 
 ```yaml
 exporters:
-  otlphttp:
+  otlp_http:
     endpoint: http://<loki-addr>/otlp
 ```
 
@@ -53,7 +53,7 @@ service:
     logs:
       receivers: [...]
       processors: [...]
-      exporters: [..., otlphttp]
+      exporters: [..., otlp_http]
 ```
 
 If you want to authenticate using basic auth, we recommend the [`basicauth` extension](https://github.com/open-telemetry/opentelemetry-collector-contrib/tree/main/extension/basicauthextension).
@@ -66,7 +66,7 @@ extensions:
       password: password
 
 exporters:
-  otlphttp:
+  otlp_http:
     auth:
       authenticator: basicauth/otlp
     endpoint: http://<loki-addr>/otlp
@@ -77,7 +77,7 @@ service:
     logs:
       receivers: [...]
       processors: [...]
-      exporters: [..., otlphttp]
+      exporters: [..., otlp_http]
 ```
 
 ## Format considerations
@@ -128,9 +128,9 @@ Since the OpenTelemetry protocol differs from the Loki storage model, here is ho
   - LogRecord fields (other than `Body` and the primary timestamp):
     - `observed_timestamp`: stored only when both `LogRecord.TimeUnixNano` and `LogRecord.ObservedTimestamp` are set, since one of the two is already used as the entry timestamp.
     - `severity_number`: the numeric severity (when non-zero).
-    - `severity_text`: the severity string such as `INFO` or `ERROR` (when non-empty). Always stored as Structured Metadata. Can also be promoted to an index label with `severity_text_as_label`.
-    - `trace_id`: the hex-encoded trace ID (when present). Use this to correlate logs with traces.
-    - `span_id`: the hex-encoded span ID (when present).
+    - `severity_text`: the severity string such as `INFO` or `ERROR` (when non-empty). Always stored as Structured Metadata. Can also be promoted to an index label with `severity_text_as_label`. When Loki uses `severity_text` to set the `detected_level` field, it normalizes single-letter values, case insensitively: `D` becomes `debug`, `I` becomes `info`, `W` becomes `warn`, `E` becomes `error`, and `C` becomes `critical`. The stored `severity_text` value isn't changed.
+    - `trace_id`: the lowercase hex-encoded trace ID (32 characters, when non-empty) from the core `LogRecord.TraceId` field. Always stored as Structured Metadata (never as a stream index label) to avoid unbounded cardinality, and unaffected by `otlp_config` attribute rules. Use a [label filter expression](https://grafana.com/docs/loki/<LOKI_VERSION>/query/log_queries/#label-filter-expression) after a stream selector (for example, `{service_name="my-service"} | trace_id="..."`) to search logs and correlate them with traces.
+    - `span_id`: the lowercase hex-encoded span ID (16 characters, when non-empty) from the core `LogRecord.SpanId` field. Always stored as Structured Metadata (never as a stream index label), and unaffected by `otlp_config` attribute rules. Filter by `span_id` after a stream selector (for example, `{service_name="my-service"} | span_id="..."`).
     - `event_name`: the OTLP event name field (when non-empty).
     - `flags`: the log record flags value (when non-zero).
     - `dropped_attributes_count`: the number of log attributes dropped by the SDK (when non-zero).

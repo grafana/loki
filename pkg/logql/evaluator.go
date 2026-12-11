@@ -280,16 +280,8 @@ type EvaluatorFactory interface {
 // out from the parent down while evaluators are built. The zero value is the conservative one:
 // an expression that is not known to preserve the output.
 type NodeContext struct {
-	preserving    bool
-	maxSeries     int
-	cutoffTracker *cutoffTracker
-}
-
-// withCutoffTracker returns nc with t as the tracker of the dry-run cut-off. A nil t keeps the
-// cut-off enforcing.
-func (c NodeContext) withCutoffTracker(t *cutoffTracker) NodeContext {
-	c.cutoffTracker = t
-	return c
+	preserving bool
+	maxSeries  int
 }
 
 // RootContext returns the NodeContext of expr, the root expression of a query. The root
@@ -338,7 +330,7 @@ func (c NodeContext) child(opPreserves bool) NodeContext {
 	if !opPreserves {
 		return NodeContext{}
 	}
-	return NodeContext{preserving: c.preserving, maxSeries: c.maxSeries, cutoffTracker: c.cutoffTracker}
+	return NodeContext{preserving: c.preserving, maxSeries: c.maxSeries}
 }
 
 // iteratorLimits returns the limits that an iterator built for expr checks as it stores series.
@@ -348,27 +340,28 @@ func (c NodeContext) iteratorLimits(expr syntax.SampleExpr) iteratorLimits {
 	if isSketch(expr) {
 		return iteratorLimits{}
 	}
-	return iteratorLimits{maxSeries: c.maxSeries, cutoffTracker: c.cutoffTracker}
+	return iteratorLimits{maxSeries: c.maxSeries}
 }
 
 // iteratorLimits is what an iterator checks each time it stores a new series.
 type iteratorLimits struct {
 	// maxSeries is zero when the early cut-off does not apply to the iterator.
 	maxSeries int
-	// cutoffTracker is set when the cut-off only runs as a dry run: an iterator over the limit
-	// records it and carries on.
-	cutoffTracker *cutoffTracker
+	// counter counts the series the iterator holds. It is nil when the query has no counter.
+	counter *intermediateSeriesCounter
+}
+
+// withCounter returns the limits with the given intermediate series counter.
+func (l iteratorLimits) withCounter(counter *intermediateSeriesCounter) iteratorLimits {
+	l.counter = counter
+	return l
 }
 
 // validateMaxSeries returns the series limit error when an iterator holding series series has passed the
-// limit, and nil otherwise. In a dry run it records the breach and returns nil. The iterator's own count is a lower bound on the output only where
+// limit, and nil otherwise. The iterator's own count is a lower bound on the output only where
 // the expression is preserving, so it is never summed with other iterators.
 func (l iteratorLimits) validateMaxSeries(series int) error {
 	if l.maxSeries > 0 && series > l.maxSeries {
-		if l.cutoffTracker != nil {
-			l.cutoffTracker.record()
-			return nil
-		}
 		return logqlerr.NewSeriesLimitError(l.maxSeries)
 	}
 	return nil
@@ -579,6 +572,19 @@ func seriesLimitFor(tenantIDs []string, limits Limits) int {
 	return validation.SmallestPositiveIntPerTenant(tenantIDs, limits.MaxQuerySeries)
 }
 
+// intermediateSeriesLimitFor returns the number of intermediate series the query may hold, or 0
+// for no limit. A tenant without the limit does not lift it for the others, so the smallest limit
+// any tenant sets applies. It is never below maxSeries, the query's series limit, so it is never
+// stricter than the limit on the query's output. Validation already keeps configured limits
+// there; this also covers limits that are never validated.
+func intermediateSeriesLimitFor(tenantIDs []string, limits Limits, maxSeries int) int {
+	limit := validation.SmallestPositiveNonZeroIntPerTenant(tenantIDs, limits.MaxQueryIntermediateSeries)
+	if limit == 0 {
+		return 0
+	}
+	return max(limit, maxSeries)
+}
+
 // maxQuerySeries returns the series limit of the query. It returns 0, no limit, when the context
 // has no tenant.
 func (ev *DefaultEvaluator) maxQuerySeries(ctx context.Context) int {
@@ -618,7 +624,7 @@ func (ev *DefaultEvaluator) newCountDistinctEvaluator(
 	if err != nil {
 		return nil, err
 	}
-	return newCountDistinctStepEvaluator(iter.NewPeekingSampleIterator(it), q, left.Interval, left.Offset, emitSketch, keepsErroredLines, limits), nil
+	return newCountDistinctStepEvaluator(iter.NewPeekingSampleIterator(it), q, left.Interval, left.Offset, emitSketch, keepsErroredLines, limits.withCounter(intermediateSeriesCounterFromContext(ctx))), nil
 }
 
 func newVectorAggEvaluator(
@@ -908,6 +914,7 @@ func newTimestampFirstRangeAggEvaluator(
 			util.LogErrorWithContext(ctx, "closing sample iterator", it.Close)
 		}
 	}()
+	limits = limits.withCounter(intermediateSeriesCounterFromContext(ctx))
 
 	switch expr.Operation {
 	case syntax.OpRangeTypeAbsent:

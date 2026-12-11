@@ -1,3 +1,33 @@
+# v1.21.8 (2026-12-07)
+
+* **Dependency Update**: Updated to the latest SDK module versions
+
+# v1.21.7 (2026-12-01.2)
+
+* **Dependency Update**: Updated to the latest SDK module versions
+
+# v1.21.6 (2026-12-01)
+
+* **Dependency Update**: Updated to the latest SDK module versions
+
+# v1.21.5 (2026-11-27)
+
+* **Dependency Update**: Update smithy-go to v1.28.11
+* **Dependency Update**: Updated to the latest SDK module versions
+
+# v1.21.4 (2026-11-25)
+
+* **Dependency Update**: Update to smithy-go v1.28.10.
+* **Dependency Update**: Updated to the latest SDK module versions
+
+# v1.21.3 (2026-11-19)
+
+* **Dependency Update**: Updated to the latest SDK module versions
+
+# v1.21.2 (2026-11-18)
+
+* **Dependency Update**: Updated to the latest SDK module versions
+
 # v1.21.1 (2026-11-16)
 
 * **Bug Fix**: Refresh login credentials in the region stored in the cached token's `signInRegion` field.

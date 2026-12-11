@@ -92,8 +92,6 @@ var (
 		"Severity_Text",
 		"SEVERITY_TEXT",
 	}
-
-	errLogCompactionRequiresIndex = errors.New("dataobj_log_compaction_enabled requires dataobj_index_compaction_enabled")
 )
 
 // Limits describe all the limits for users; can be used to describe global default
@@ -135,6 +133,7 @@ type Limits struct {
 
 	// Querier enforced limits.
 	MaxQuerySeries              int                `yaml:"max_query_series" json:"max_query_series"`
+	MaxQueryIntermediateSeries  int                `yaml:"max_query_intermediate_series" json:"max_query_intermediate_series" category:"experimental"`
 	MaxQueryLookback            model.Duration     `yaml:"max_query_lookback" json:"max_query_lookback"`
 	MaxQueryLength              model.Duration     `yaml:"max_query_length" json:"max_query_length"`
 	MaxQueryRange               model.Duration     `yaml:"max_query_range" json:"max_query_range"`
@@ -213,15 +212,16 @@ type Limits struct {
 	BloomBuildTaskMaxRetries    int           `yaml:"bloom_build_task_max_retries" json:"bloom_build_task_max_retries"`
 	BloomBuilderResponseTimeout time.Duration `yaml:"bloom_build_builder_response_timeout" json:"bloom_build_builder_response_timeout"`
 
-	BloomCreationEnabled           bool             `yaml:"bloom_creation_enabled" json:"bloom_creation_enabled"`
-	DataObjIndexCompactionEnabled  bool             `yaml:"dataobj_index_compaction_enabled" json:"dataobj_index_compaction_enabled" category:"experimental"`
-	DataObjLogCompactionEnabled    bool             `yaml:"dataobj_log_compaction_enabled" json:"dataobj_log_compaction_enabled" category:"experimental"`
-	DataObjDeletionSweepEnabled    bool             `yaml:"dataobj_deletion_sweep_enabled" json:"dataobj_deletion_sweep_enabled" category:"experimental"`
-	BloomPlanningStrategy          string           `yaml:"bloom_planning_strategy" json:"bloom_planning_strategy"`
-	BloomSplitSeriesKeyspaceBy     int              `yaml:"bloom_split_series_keyspace_by" json:"bloom_split_series_keyspace_by"`
-	BloomTaskTargetSeriesChunkSize flagext.ByteSize `yaml:"bloom_task_target_series_chunk_size" json:"bloom_task_target_series_chunk_size"`
-	BloomBlockEncoding             string           `yaml:"bloom_block_encoding" json:"bloom_block_encoding"`
-	BloomPrefetchBlocks            bool             `yaml:"bloom_prefetch_blocks" json:"bloom_prefetch_blocks"`
+	BloomCreationEnabled                             bool             `yaml:"bloom_creation_enabled" json:"bloom_creation_enabled"`
+	DataObjCompactionEnabled                         bool             `yaml:"dataobj_compaction_enabled" json:"dataobj_compaction_enabled" category:"experimental"`
+	DataObjDeletionSweepEnabled                      bool             `yaml:"dataobj_deletion_sweep_enabled" json:"dataobj_deletion_sweep_enabled" category:"experimental"`
+	DataObjRetentionEnabled                          bool             `yaml:"dataobj_retention_enabled" json:"dataobj_retention_enabled" category:"experimental"`
+	DataObjCompactionMaxLogsRunSizeUncompressedBytes flagext.ByteSize `yaml:"dataobj_compaction_max_logs_run_size_uncompressed_bytes" json:"dataobj_compaction_max_logs_run_size_uncompressed_bytes" category:"experimental"`
+	BloomPlanningStrategy                            string           `yaml:"bloom_planning_strategy" json:"bloom_planning_strategy"`
+	BloomSplitSeriesKeyspaceBy                       int              `yaml:"bloom_split_series_keyspace_by" json:"bloom_split_series_keyspace_by"`
+	BloomTaskTargetSeriesChunkSize                   flagext.ByteSize `yaml:"bloom_task_target_series_chunk_size" json:"bloom_task_target_series_chunk_size"`
+	BloomBlockEncoding                               string           `yaml:"bloom_block_encoding" json:"bloom_block_encoding"`
+	BloomPrefetchBlocks                              bool             `yaml:"bloom_prefetch_blocks" json:"bloom_prefetch_blocks"`
 
 	BloomMaxBlockSize flagext.ByteSize `yaml:"bloom_max_block_size" json:"bloom_max_block_size"`
 	BloomMaxBloomSize flagext.ByteSize `yaml:"bloom_max_bloom_size" json:"bloom_max_bloom_size"`
@@ -254,6 +254,7 @@ type Limits struct {
 	// reference while logline is experimental.
 	LoglineQueryMode                  string `yaml:"logline_query_mode" json:"logline_query_mode" doc:"hidden" category:"experimental"`
 	LoglineQueryMinQueryBytesForIndex int64  `yaml:"logline_query_min_query_bytes_for_index" json:"logline_query_min_query_bytes_for_index" doc:"hidden" category:"experimental"`
+	LoglineQueryGroupPlanning         bool   `yaml:"logline_query_group_planning" json:"logline_query_group_planning" doc:"hidden" category:"experimental"`
 
 	PatternIngesterTokenizableJSONFieldsDefault dskit_flagext.StringSliceCSV `yaml:"pattern_ingester_tokenizable_json_fields_default" json:"pattern_ingester_tokenizable_json_fields_default" doc:"description=Default list of JSON fields to tokenize for pattern detection. It is recommend to append to or delete from the defaults rather than replacing them."`
 	PatternIngesterTokenizableJSONFieldsAppend  dskit_flagext.StringSliceCSV `yaml:"pattern_ingester_tokenizable_json_fields_append"  json:"pattern_ingester_tokenizable_json_fields_append"  doc:"description=List of additional JSON fields to tokenize for pattern detection."`
@@ -275,6 +276,20 @@ type Limits struct {
 	// DataObjShardFactor is the number of stream shard buckets in new data
 	// objects for the tenant. Zero means the default.
 	DataObjShardFactor ShardFactor `yaml:"dataobj_shard_factor" json:"dataobj_shard_factor" doc:"hidden"`
+
+	// DataObjBloomDenyList names the structured metadata columns that get no
+	// bloom filter in the data object indexes of the tenant.
+	DataObjBloomDenyList dskit_flagext.StringSliceCSV `yaml:"dataobj_bloom_deny_list" json:"dataobj_bloom_deny_list" category:"experimental"`
+
+	// DataObjLateLogsThreshold is the age of a log line, at the time its Kafka
+	// record was written, above which the dataobj-builder writes the line to a
+	// separate data object. Zero turns the separation off.
+	DataObjLateLogsThreshold model.Duration `yaml:"dataobj_late_logs_threshold" json:"dataobj_late_logs_threshold" category:"experimental"`
+
+	// DataObjBuilderEnabled controls whether the dataobj-builder builds data
+	// objects for the tenant. If false, the builder drops the records of the
+	// tenant and commits their offsets. The default is false.
+	DataObjBuilderEnabled bool `yaml:"dataobj_builder_enabled" json:"dataobj_builder_enabled" category:"experimental"`
 
 	// TSDBShardedIndexShardFactor is the number of fingerprint-range files the
 	// compactor splits the tenant's sharded TSDB index copy into.
@@ -470,6 +485,7 @@ func (l *Limits) RegisterFlags(f *flag.FlagSet) {
 
 	_ = l.MaxQueryLength.Set("721h")
 	f.Var(&l.MaxQueryLength, "store.max-query-length", "The limit to length of chunk store queries. 0 to disable.")
+	f.IntVar(&l.MaxQueryIntermediateSeries, "querier.max-query-intermediate-series", 0, "Experimental: Limit the maximum number of intermediate series that a query may hold while it evaluates a metric query. 0 to disable. Otherwise a query is never limited below -querier.max-query-series.")
 	f.IntVar(&l.MaxQuerySeries, "querier.max-query-series", 500, "Limit the maximum of unique series that is returned by a metric query. When the limit is reached an error is returned.")
 	_ = l.MaxQueryRange.Set("0s")
 	f.Var(&l.MaxQueryRange, "querier.max-query-range", "Limit the length of the [range] inside a range query. Default is 0 or unlimited")
@@ -563,9 +579,13 @@ func (l *Limits) RegisterFlags(f *flag.FlagSet) {
 	)
 
 	f.BoolVar(&l.BloomCreationEnabled, "bloom-build.enable", false, "Deprecated: Whether to create blooms for the tenant.")
-	f.BoolVar(&l.DataObjIndexCompactionEnabled, "dataobj-compaction.index.enable", false, "Experimental. Whether dataobj index compaction runs for the tenant.")
-	f.BoolVar(&l.DataObjLogCompactionEnabled, "dataobj-compaction.log.enable", false, "Experimental. Whether dataobj log compaction runs for the tenant. Log compaction implies index compaction; enabling log compaction without index compaction is a configuration error.")
-	f.BoolVar(&l.DataObjDeletionSweepEnabled, "dataobj-compaction.deletion-sweep.enable", false, "Experimental. Whether the dataobj deletion sweep runs for the tenant. A sweep finds the objects of the tenant that no table of contents (ToC) file can reach. An object that two sweeps, at least 23 hours apart, both find unreachable is a deletion candidate. Sweeps log a summary and examples of the candidates, and delete nothing. The sweep also needs -dataobj.compaction.deletion-sweep.enabled.")
+	f.BoolVar(&l.DataObjCompactionEnabled, "dataobj-compaction.enable", false, "Experimental. Whether dataobj compaction runs for the tenant.")
+	f.BoolVar(&l.DataObjDeletionSweepEnabled, "dataobj-compaction.deletion-sweep.enable", false, "Experimental. Whether the dataobj deletion sweep runs for the tenant. A sweep finds the objects of the tenant that no table of contents (ToC) file can reach. An object that two sweeps, at least 23 hours apart, both find unreachable is a deletion candidate. Sweeps delete the candidates, or only log them if -dataobj.compaction.deletion-sweep.dry-run is true. The sweep also needs -dataobj.compaction.deletion-sweep.enabled.")
+	f.BoolVar(&l.DataObjRetentionEnabled, "dataobj-compaction.retention.enable", false, "Experimental. Whether the dataobj retention task runs for the tenant. The task deletes the table of contents (ToC) files of the windows that end at or before now minus -store.retention and 24h. It ignores -compactor.retention-enabled and the retention_stream limit. The task does not run if -store.retention is 0. It skips a -store.retention below 24h. The task deletes the ToCs, or only logs a summary of them if -dataobj.compaction.retention.dry-run is true. The task also needs -dataobj.compaction.retention.enabled and -dataobj-compaction.enable.")
+	// The default is the lower bound of size level 5. Merges into level 5 and
+	// above rewrite much data for little query benefit.
+	_ = l.DataObjCompactionMaxLogsRunSizeUncompressedBytes.Set("8TB")
+	f.Var(&l.DataObjCompactionMaxLogsRunSizeUncompressedBytes, "dataobj-compaction.max-logs-run-size-uncompressed-bytes", "Experimental. Exclusive upper bound of the uncompressed size of a run that dataobj log compaction writes for the tenant. Log compaction merges runs of a similar size in groups. It merges a group only if the summed size of its runs is below this value, and otherwise keeps the runs as they are. Units are powers of 2, so 1TB is 2^40 bytes. 0 means no maximum.")
 	f.StringVar(&l.BloomPlanningStrategy, "bloom-build.planning-strategy", "split_keyspace_by_factor", "Deprecated: Bloom planning strategy to use in bloom creation. Can be one of: 'split_keyspace_by_factor', 'split_by_series_chunks_size'")
 	f.IntVar(&l.BloomSplitSeriesKeyspaceBy, "bloom-build.split-keyspace-by", 256, "Deprecated: Only if `bloom-build.planning-strategy` is 'split'. Number of splits to create for the series keyspace when building blooms. The series keyspace is split into this many parts to parallelize bloom creation.")
 	_ = l.BloomTaskTargetSeriesChunkSize.Set(defaultBloomTaskTargetChunkSize)
@@ -602,6 +622,8 @@ func (l *Limits) RegisterFlags(f *flag.FlagSet) {
 		"Logline filtering mode for the tenant: off, dry_run or live. Empty leaves it to the logline.query settings and the X-Logline-Index request header.")
 	f.Int64Var(&l.LoglineQueryMinQueryBytesForIndex, "logline-query.min-query-bytes-for-index", defaultLoglineQueryMinQueryBytesForIndex,
 		"Minimum index-stats bytes a query must cover before logline looks up hints for it. 0 disables the check. The default is low, so anyone with serious amounts of data might want to raise it.")
+	f.BoolVar(&l.LoglineQueryGroupPlanning, "logline-query.group-planning", false,
+		"Gate and look up hints once for each query that Grafana splits by time, using the query group headers that Grafana sends with every split.")
 
 	_ = l.PatternIngesterTokenizableJSONFieldsDefault.Set("log,message,msg,msg_,_msg,content")
 	f.Var(&l.PatternIngesterTokenizableJSONFieldsDefault, "limits.pattern-ingester-tokenizable-json-fields", "List of JSON fields that should be tokenized in the pattern ingester.")
@@ -632,7 +654,12 @@ func (l *Limits) RegisterFlags(f *flag.FlagSet) {
 
 	l.SortSchema = DefaultSortSchema
 	l.DataObjShardFactor = streams.DefaultShardBuckets
+	_ = l.DataObjBloomDenyList.Set("observed_timestamp")
+	f.Var(&l.DataObjBloomDenyList, "limits.dataobj-bloom-deny-list", "Experimental: Comma-separated names of structured metadata columns that get no bloom filter in the data object index. An empty value denies no column.")
 	f.Var(&l.DataObjShardFactor, "limits.dataobj-shard-factor", fmt.Sprintf("Experimental: Number of stream shard buckets in new data objects. Must be a power of two from 1 to %d.", MaxShardFactor))
+	_ = l.DataObjLateLogsThreshold.Set("0s")
+	f.Var(&l.DataObjLateLogsThreshold, "limits.dataobj-late-logs-threshold", "Experimental: Age of a log line, measured at the time its Kafka record was written, above which the dataobj-builder writes the line to a separate data object. 0 turns the separation off.")
+	f.BoolVar(&l.DataObjBuilderEnabled, "limits.dataobj-builder-enabled", false, "Experimental: Whether the dataobj-builder builds data objects for the tenant. If false, the dataobj-builder drops the records of the tenant and commits their offsets. Enabling it again does not rebuild them. Data objects that the builder already wrote stay as they are. A tenant that has no override uses this default.")
 	f.IntVar(&l.TSDBShardedIndexShardFactor, "limits.tsdb-sharded-index-shard-factor", 0, "Experimental: Number of fingerprint-range files the compactor splits the tenant's index into in the sharded_path_prefix of a schema period. 0 and 1 write a single file; larger values must be powers of two.")
 	f.Var(&l.SortSchema, "limits.sort-schema", "Experimental: Ordered, comma-separated sort keys for data objects, as `label:<name>,...`. Only the label type is currently supported. Defaults to "+DefaultSortSchema.String()+".")
 }
@@ -702,6 +729,10 @@ func (l *Limits) Validate() error {
 	}
 	if l.LoglineQueryMinQueryBytesForIndex < 0 {
 		return fmt.Errorf("logline_query_min_query_bytes_for_index must be >= 0, got %d", l.LoglineQueryMinQueryBytesForIndex)
+	}
+
+	if l.MaxQueryIntermediateSeries < 0 {
+		return fmt.Errorf("max_query_intermediate_series must be >= 0, got %d", l.MaxQueryIntermediateSeries)
 	}
 
 	if l.StreamRetention != nil {
@@ -774,16 +805,15 @@ func (l *Limits) Validate() error {
 		return fmt.Errorf("sort_schema: %w", err)
 	}
 
+	if l.DataObjLateLogsThreshold < 0 {
+		return errors.New("dataobj_late_logs_threshold must not be negative")
+	}
 	if err := l.DataObjShardFactor.Validate(); err != nil {
 		return fmt.Errorf("dataobj_shard_factor: %w", err)
 	}
 
 	if f := l.TSDBShardedIndexShardFactor; f < 0 || f&(f-1) != 0 {
 		return fmt.Errorf("tsdb_sharded_index_shard_factor must be 0, 1 or a power of two, got %d", f)
-	}
-
-	if l.DataObjLogCompactionEnabled && !l.DataObjIndexCompactionEnabled {
-		return errLogCompactionRequiresIndex
 	}
 
 	return nil
@@ -916,6 +946,11 @@ func (o *Overrides) MaxQueryLength(_ context.Context, userID string) time.Durati
 // MaxQuerySeries returns the limit of the series of metric queries.
 func (o *Overrides) MaxQuerySeries(userID string) int {
 	return o.getOverridesForUser(userID).MaxQuerySeries
+}
+
+// MaxQueryIntermediateSeries returns the limit of the intermediate series a query may hold.
+func (o *Overrides) MaxQueryIntermediateSeries(userID string) int {
+	return o.getOverridesForUser(userID).MaxQueryIntermediateSeries
 }
 
 // MaxQueryRange returns the limit for the max [range] value that can be in a range query
@@ -1217,21 +1252,29 @@ func (o *Overrides) BloomCreationEnabled(userID string) bool {
 	return o.getOverridesForUser(userID).BloomCreationEnabled
 }
 
-// CompactionPhases returns which dataobj compaction phases run for the tenant.
-// runIndex is true when either index or log compaction is enabled; runLog is
-// true only when log compaction is enabled.
-func (o *Overrides) CompactionPhases(userID string) (runIndex, runLog bool) {
-	l := o.getOverridesForUser(userID)
-	// runIndex stays correct (index || log) even if Validate's log-implies-index
-	// rule is ever bypassed, e.g. by an unvalidated runtime override.
-	return l.DataObjIndexCompactionEnabled || l.DataObjLogCompactionEnabled,
-		l.DataObjLogCompactionEnabled
+// CompactionEnabled reports whether dataobj compaction runs for the tenant.
+func (o *Overrides) CompactionEnabled(userID string) bool {
+	return o.getOverridesForUser(userID).DataObjCompactionEnabled
 }
 
 // DeletionSweepEnabled reports whether the dataobj deletion sweep runs for
 // the tenant.
 func (o *Overrides) DeletionSweepEnabled(userID string) bool {
 	return o.getOverridesForUser(userID).DataObjDeletionSweepEnabled
+}
+
+// DataObjRetentionEnabled reports whether the tenant allows the dataobj
+// retention task. The task also needs dataobj compaction and a retention
+// period of at least 24 hours.
+func (o *Overrides) DataObjRetentionEnabled(userID string) bool {
+	return o.getOverridesForUser(userID).DataObjRetentionEnabled
+}
+
+// MaxLogsRunSizeUncompressedBytes returns the exclusive upper bound of the
+// uncompressed size of a run that dataobj log compaction writes for the
+// tenant, in bytes. 0 means no maximum.
+func (o *Overrides) MaxLogsRunSizeUncompressedBytes(userID string) uint64 {
+	return uint64(o.getOverridesForUser(userID).DataObjCompactionMaxLogsRunSizeUncompressedBytes)
 }
 
 func (o *Overrides) BloomPlanningStrategy(userID string) string {
@@ -1349,6 +1392,10 @@ func (o *Overrides) LoglineQueryMode(userID string) string {
 
 func (o *Overrides) LoglineQueryMinQueryBytesForIndex(userID string) int64 {
 	return o.getOverridesForUser(userID).LoglineQueryMinQueryBytesForIndex
+}
+
+func (o *Overrides) LoglineQueryGroupPlanning(userID string) bool {
+	return o.getOverridesForUser(userID).LoglineQueryGroupPlanning
 }
 
 func (o *Overrides) PatternIngesterTokenizableJSONFields(userID string) []string {
@@ -1517,6 +1564,32 @@ func (o *Overrides) DataObjShardLayout(userID string) streams.ShardLayout {
 		return streams.DefaultShardLayout()
 	}
 	return layout
+}
+
+// DataObjBloomDenyList returns the names of the structured metadata columns
+// that get no bloom filter in the data object indexes of userID.
+func (o *Overrides) DataObjBloomDenyList(userID string) []string {
+	list := o.getOverridesForUser(userID).DataObjBloomDenyList
+	trimmed := make([]string, 0, len(list))
+	for _, name := range list {
+		// StringSliceCSV splits on commas and keeps the spaces around a name.
+		if name = strings.TrimSpace(name); name != "" {
+			trimmed = append(trimmed, name)
+		}
+	}
+	return trimmed
+}
+
+// DataObjLateLogsThreshold returns the late log threshold of userID. Zero means
+// that the dataobj-builder keeps late and in-time lines of the tenant together.
+func (o *Overrides) DataObjLateLogsThreshold(userID string) time.Duration {
+	return time.Duration(o.getOverridesForUser(userID).DataObjLateLogsThreshold)
+}
+
+// DataObjBuilderEnabled reports whether the dataobj-builder builds data objects
+// for userID.
+func (o *Overrides) DataObjBuilderEnabled(userID string) bool {
+	return o.getOverridesForUser(userID).DataObjBuilderEnabled
 }
 
 // TSDBShardedIndexShardFactor returns the number of fingerprint-range files of

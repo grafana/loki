@@ -102,7 +102,7 @@ func TestBuilderClose(t *testing.T) {
 	})
 
 	t.Run("writes one index when the objects of one layout are fewer than one index covers", func(t *testing.T) {
-		const count = objectsPerIndex - 1
+		const count = defaultObjectsPerIndex - 1
 		builder := NewBuilder(t)
 		ctx := user.InjectOrgID(t.Context(), Tenant)
 		for i := range count {
@@ -119,7 +119,7 @@ func TestBuilderClose(t *testing.T) {
 	})
 
 	t.Run("writes one index when the objects of one layout fill exactly one index", func(t *testing.T) {
-		const count = objectsPerIndex
+		const count = defaultObjectsPerIndex
 		builder := NewBuilder(t)
 		ctx := user.InjectOrgID(t.Context(), Tenant)
 		for i := range count {
@@ -136,7 +136,7 @@ func TestBuilderClose(t *testing.T) {
 	})
 
 	t.Run("writes a second index for the object of one layout that does not fit in the first", func(t *testing.T) {
-		const count = objectsPerIndex + 1
+		const count = defaultObjectsPerIndex + 1
 		builder := NewBuilder(t)
 		ctx := user.InjectOrgID(t.Context(), Tenant)
 		for i := range count {
@@ -150,6 +150,41 @@ func TestBuilderClose(t *testing.T) {
 
 		require.Equal(t, 2, countIndexObjects(t, builder))
 		require.Len(t, resolveSections(t, builder), count)
+	})
+}
+
+func TestWithObjectsPerIndex(t *testing.T) {
+	t.Run("writes one index for each given number of logs objects", func(t *testing.T) {
+		const count = 5
+		builder := NewBuilder(t, WithObjectsPerIndex(2))
+		ctx := user.InjectOrgID(t.Context(), Tenant)
+		for i := range count {
+			builder.Append(ctx, logproto.Stream{
+				Labels:  fmt.Sprintf(`{app="objects", idx="%d"}`, i),
+				Entries: []push.Entry{{Timestamp: time.Unix(1, 0).UTC(), Line: "line"}},
+			})
+			builder.Flush(ctx)
+		}
+		builder.Close()
+
+		require.Equal(t, 3, countIndexObjects(t, builder))
+		require.Len(t, resolveSections(t, builder), count)
+	})
+
+	t.Run("keeps the default number of logs objects for an index when the value is zero", func(t *testing.T) {
+		const count = defaultObjectsPerIndex + 1
+		builder := NewBuilder(t, WithObjectsPerIndex(0))
+		ctx := user.InjectOrgID(t.Context(), Tenant)
+		for i := range count {
+			builder.Append(ctx, logproto.Stream{
+				Labels:  fmt.Sprintf(`{app="objects", idx="%d"}`, i),
+				Entries: []push.Entry{{Timestamp: time.Unix(1, 0).UTC(), Line: "line"}},
+			})
+			builder.Flush(ctx)
+		}
+		builder.Close()
+
+		require.Equal(t, 2, countIndexObjects(t, builder))
 	})
 }
 
@@ -182,7 +217,7 @@ func TestWithTenantOverrides(t *testing.T) {
 	})
 
 	t.Run("indexes every object when one object of a full index has another shard layout", func(t *testing.T) {
-		const count = objectsPerIndex
+		const count = defaultObjectsPerIndex
 		overrides := &shardOverrides{}
 		builder := NewBuilder(t, WithTenantOverrides(overrides))
 		ctx := user.InjectOrgID(t.Context(), Tenant)

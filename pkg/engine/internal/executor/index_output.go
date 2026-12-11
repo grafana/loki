@@ -6,6 +6,7 @@ import (
 
 	"github.com/thanos-io/objstore"
 
+	"github.com/grafana/loki/v3/pkg/dataobj"
 	v2 "github.com/grafana/loki/v3/pkg/dataobj/compaction/v2"
 	"github.com/grafana/loki/v3/pkg/dataobj/index/indexobj"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/postings"
@@ -89,14 +90,15 @@ func (b keyBounds) keyRange() (postings.KeyRange, error) {
 }
 
 // newIndexOutput returns an empty output for tenant that uploads to the
-// bucket of c. The log objects of its rows must have layout. The caller must
-// call reset when it is done with the output.
-func (c *Context) newIndexOutput(tenant string, layout streams.Layout) (*indexOutput, error) {
-	builder, err := indexobj.NewMergeBuilder(c.indexobjCfg, c.scratchStore, tenant, layout)
+// bucket of c. The log objects of its rows must have layout. The output records
+// compaction in the file metadata of every index object. The caller must call
+// reset when it is done with the output.
+func (c *Context) newIndexOutput(tenant string, layout streams.Layout, compaction dataobj.SizeLeveledCompaction) (*indexOutput, error) {
+	builder, err := indexobj.NewMergeBuilder(c.indexobjCfg, c.scratchStore, tenant, layout, c.tenantOverrides.DataObjBloomDenyList(tenant), compaction)
 	if err != nil {
 		return nil, fmt.Errorf("creating index builder: %w", err)
 	}
-	return &indexOutput{tenant: tenant, bucket: c.bucket, builder: builder}, nil
+	return &indexOutput{tenant: tenant, bucket: c.indexBucket, builder: builder}, nil
 }
 
 // appendPostingsRow writes row to the output. It first uploads the current
@@ -202,7 +204,7 @@ func (o *indexOutput) flushAndUpload(ctx context.Context) (artifact v2.ResultArt
 	}
 	defer util.CloseAndHandleError(closer, &err)
 
-	path, err := compactedIndexPath(ctx, o.tenant, obj)
+	path, err := obj.Key(ctx, dataobj.IndexDirectory, dataobj.ObjectKeyPrefixSize)
 	if err != nil {
 		return v2.ResultArtifact{}, outputSizes{}, fmt.Errorf("generating index path: %w", err)
 	}

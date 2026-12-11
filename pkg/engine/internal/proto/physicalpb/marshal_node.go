@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/oklog/ulid/v2"
 
@@ -125,10 +126,11 @@ func (n *Node_IndexFilter) MarshalPhysical(nodeID ulid.ULID) (physical.Node, err
 // MarshalPhysical converts a protobuf IndexFilter into a physical plan node.
 func (n *IndexFilter) MarshalPhysical(nodeID ulid.ULID) (physical.Node, error) {
 	return &physical.IndexFilter{
-		NodeID:           nodeID,
-		Tenant:           n.Tenant,
-		SourceIndexPaths: slices.Clone(n.SourceIndexPaths),
-		ObjectPaths:      slices.Clone(n.ObjectPaths),
+		NodeID:            nodeID,
+		Tenant:            n.Tenant,
+		SourceIndexPaths:  slices.Clone(n.SourceIndexPaths),
+		SourcesInKeyOrder: n.SourceIndexPathsInKeyOrder,
+		ObjectPaths:       slices.Clone(n.ObjectPaths),
 	}, nil
 }
 
@@ -142,5 +144,27 @@ func (n *DeletionSweep) MarshalPhysical(nodeID ulid.ULID) (physical.Node, error)
 	return &physical.DeletionSweep{
 		NodeID: nodeID,
 		Tenant: n.Tenant,
+		Delete: n.Delete,
+	}, nil
+}
+
+// MarshalPhysical converts a protobuf Retention into a physical plan node.
+func (n *Node_Retention) MarshalPhysical(nodeID ulid.ULID) (physical.Node, error) {
+	return n.Retention.MarshalPhysical(nodeID)
+}
+
+// MarshalPhysical converts a protobuf Retention into a physical plan node. A
+// cutoff of 0 becomes the zero time, so that the worker rejects a plan
+// without a cutoff.
+func (n *Retention) MarshalPhysical(nodeID ulid.ULID) (physical.Node, error) {
+	var cutoff time.Time
+	if n.CutoffUnixNanos != 0 {
+		cutoff = time.Unix(0, n.CutoffUnixNanos).UTC()
+	}
+	return &physical.Retention{
+		NodeID: nodeID,
+		Tenant: n.Tenant,
+		Cutoff: cutoff,
+		Delete: n.Delete,
 	}, nil
 }

@@ -32,6 +32,8 @@ type RangeStreamingAgg interface {
 // To fetch the current vector use `At` with a `BatchRangeVectorAggregator` or `RangeStreamingAgg`.
 type RangeVectorIterator interface {
 	Next() bool
+	// At returns the timestamp and the result of the step Next last advanced to. The result is valid
+	// until the next call to Next or At, which may overwrite it; Close does not invalidate it.
 	At() (int64, StepResult)
 	Close() error
 	Error() error
@@ -105,6 +107,37 @@ type batchRangeVectorIterator struct {
 	err                                  error
 }
 
+// newBatchRangeVectorIterator returns an iterator of the windows of a range aggregation, without an
+// aggregator: the iterator that wraps it aggregates the window in its At or Next. The input iterator must
+// return samples in global timestamp order.
+func newBatchRangeVectorIterator(
+	it iter.PeekingSampleIterator,
+	selRange, step, start, end, offset int64,
+	limits iteratorLimits,
+) *batchRangeVectorIterator {
+	// forces at least one step.
+	if step == 0 {
+		step = 1
+	}
+	if offset != 0 {
+		start = start - offset
+		end = end - offset
+	}
+
+	return &batchRangeVectorIterator{
+		iter:     it,
+		step:     step,
+		end:      end,
+		selRange: selRange,
+		metrics:  map[string]labels.Labels{},
+		window:   map[string]*promql.Series{},
+		agg:      nil,
+		current:  start - step, // first loop iteration will set it to start
+		offset:   offset,
+		limits:   limits,
+	}
+}
+
 func (r *batchRangeVectorIterator) Next() bool {
 	if r.err != nil {
 		return false
@@ -122,7 +155,13 @@ func (r *batchRangeVectorIterator) Next() bool {
 	return r.err == nil
 }
 
+// Close releases the series the iterator reserved, so the query counter reflects what is held now,
+// and drops the samples it buffered. Calling it again releases nothing more.
 func (r *batchRangeVectorIterator) Close() error {
+	r.limits.counter.Release(len(r.metrics))
+	clear(r.metrics)
+	clear(r.window)
+	r.at = nil
 	return r.iter.Close()
 }
 
@@ -184,6 +223,9 @@ func (r *batchRangeVectorIterator) load(start, end int64) {
 				metric, err = syntax.ParseMetric(lbs)
 				if err != nil {
 					r.err = fmt.Errorf("failed to parse metric %q: %w", lbs, err)
+					return
+				}
+				if r.err = r.limits.counter.Reserve(1); r.err != nil {
 					return
 				}
 				r.metrics[lbs] = metric
@@ -490,7 +532,11 @@ type streamRangeVectorIterator struct {
 	metrics                              map[string]labels.Labels
 	at                                   []promql.Sample
 	limits                               iteratorLimits
-	err                                  error
+	// counterReserved is the number of series held for the current step, to be released before the next step.
+	// It contributes to the query's intermediate series counter, limits.counter. That counter is shared by all
+	// iterators in the query's evaluator tree.
+	counterReserved int
+	err             error
 }
 
 func (r *streamRangeVectorIterator) Next() bool {
@@ -506,6 +552,9 @@ func (r *streamRangeVectorIterator) Next() bool {
 	rangeStart := rangeEnd - r.selRange
 	// load samples
 
+	// At reuses the vector it last returned, so clearing it drops the labels of the step released.
+	clear(r.at)
+	r.releaseReserved()
 	r.windowRangeAgg = make(map[string]RangeStreamingAgg, 0)
 	r.metrics = map[string]labels.Labels{}
 	r.load(rangeStart, rangeEnd)
@@ -513,7 +562,15 @@ func (r *streamRangeVectorIterator) Next() bool {
 }
 
 func (r *streamRangeVectorIterator) Close() error {
+	r.releaseReserved()
 	return r.iter.Close()
+}
+
+// releaseReserved releases the series the iterator has reserved from the counter and forgets them, so
+// the count remains per step.
+func (r *streamRangeVectorIterator) releaseReserved() {
+	r.limits.counter.Release(r.counterReserved)
+	r.counterReserved = 0
 }
 
 func (r *streamRangeVectorIterator) Error() error {
@@ -551,6 +608,10 @@ func (r *streamRangeVectorIterator) load(start, end int64) {
 					r.err = fmt.Errorf("failed to parse metric %q: %w", lbs, err)
 					return
 				}
+				if r.err = r.limits.counter.Reserve(1); r.err != nil {
+					return
+				}
+				r.counterReserved++
 				r.metrics[lbs] = metric
 			}
 

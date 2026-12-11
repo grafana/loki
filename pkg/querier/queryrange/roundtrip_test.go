@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -22,6 +23,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/grafana/loki/v3/pkg/dataobj/metastore"
 	dataobjstreams "github.com/grafana/loki/v3/pkg/dataobj/sections/streams"
 	"github.com/grafana/loki/v3/pkg/loghttp"
 	"github.com/grafana/loki/v3/pkg/logproto"
@@ -62,8 +64,10 @@ var (
 				},
 			},
 		},
-		Transformer:            nil,
-		CacheIndexStatsResults: true,
+		Transformer:              nil,
+		DataObjMaxOverReadFactor: defaultDataObjMaxOverReadFactor,
+		DataObjMinSplitInterval:  metastore.MetastoreWindowSize,
+		CacheIndexStatsResults:   true,
 		StatsCacheConfig: IndexStatsCacheConfig{
 			ResultsCacheConfig: base.ResultsCacheConfig{
 				Config: resultscache.Config{
@@ -430,6 +434,78 @@ func TestLogFilterTripperware(t *testing.T) {
 	require.Equal(t, 0, *queryCount)
 }
 
+func TestLogFilterTripperware_RechecksMaxQueryBytesReadWithSplitHintResolver(t *testing.T) {
+	l := WithSplitByLimits(fakeLimits{
+		maxQueryParallelism:     1,
+		tsdbMaxQueryParallelism: 1,
+		maxQueryBytesRead:       1000,
+	}, 4*time.Hour)
+	noCacheTestCfg := testConfig
+	noCacheTestCfg.CacheResults = false
+	noCacheTestCfg.CacheIndexStatsResults = false
+	tpw, stopper, err := NewMiddleware(noCacheTestCfg, testEngineOpts, nil, util_log.Logger, l, config.SchemaConfig{Configs: testSchemasTSDB}, nil, false, nil, constants.Loki)
+	if stopper != nil {
+		defer stopper.Stop()
+	}
+	require.NoError(t, err)
+
+	lreq := &LokiRequest{
+		Query:     `{app="foo"} |= "foo"`,
+		Limit:     1000,
+		StartTs:   testTime.Add(-6 * time.Hour),
+		EndTs:     testTime,
+		Direction: logproto.FORWARD,
+		Path:      "/loki/api/v1/query_range",
+		Plan:      testutil.MustPlan(`{app="foo"} |= "foo"`),
+	}
+
+	var asked []base.Request
+	// Each split reads its last minute.
+	resolver := splitHintResolverFunc(func(_ context.Context, splits []base.Request) ([]SplitHints, bool, error) {
+		asked = splits
+		hints := make([]SplitHints, len(splits))
+		for i, r := range splits {
+			hints[i].Ranges = []logproto.HintTimeRange{{Start: r.GetEnd().Add(-time.Minute), End: r.GetEnd()}}
+		}
+		return hints, true, nil
+	})
+	var (
+		mu       sync.Mutex
+		hinted   int
+		received []base.Request
+	)
+	statsHandler := base.HandlerFunc(func(_ context.Context, r base.Request) (base.Response, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		if r.(*logproto.IndexStatsRequest).HintRanges != nil {
+			hinted++
+			return &IndexStatsResponse{Response: &logproto.IndexStatsResponse{Bytes: 10}}, nil
+		}
+		return &IndexStatsResponse{Response: &logproto.IndexStatsResponse{Bytes: 2000}}, nil
+	})
+	_, queryHandler := promqlResult(streams)
+	recordingQueryHandler := base.HandlerFunc(func(ctx context.Context, r base.Request) (base.Response, error) {
+		mu.Lock()
+		received = append(received, r)
+		mu.Unlock()
+		return queryHandler.Do(ctx, r)
+	})
+
+	ctx := WithSplitHintResolver(user.InjectOrgID(context.Background(), "1"), resolver)
+	_, err = tpw.Wrap(getQueryAndStatsHandler(recordingQueryHandler, statsHandler)).Do(ctx, lreq)
+	require.NoError(t, err)
+	require.NotZero(t, hinted)
+
+	// The limiter asks about the splits that the split middleware runs.
+	require.Len(t, asked, 2)
+	require.Len(t, received, len(asked))
+	slices.SortFunc(received, func(a, b base.Request) int { return a.GetStart().Compare(b.GetStart()) })
+	for i := range asked {
+		require.Equal(t, asked[i].GetStart(), received[i].GetStart())
+		require.Equal(t, asked[i].GetEnd(), received[i].GetEnd())
+	}
+}
+
 func TestInstantQueryTripperwareResultCaching(t *testing.T) {
 	// Goal is to make sure the instant query tripperware returns same results with and without cache middleware.
 	// 1. Get result without cache middleware.
@@ -766,6 +842,147 @@ func TestIndexShardsTripperware(t *testing.T) {
 	_, err = tpw.Wrap(h).Do(user.InjectOrgID(context.Background(), "1"), lreq)
 	require.NoError(t, err)
 	require.Equal(t, 1, count)
+}
+
+// countingCache counts the fetches and stores of a cache.
+type countingCache struct {
+	cache.Cache
+	mtx             sync.Mutex
+	fetches, stores int
+}
+
+func (c *countingCache) Fetch(ctx context.Context, keys []string, opts ...cache.Option) ([]string, [][]byte, []string, error) {
+	c.mtx.Lock()
+	c.fetches++
+	c.mtx.Unlock()
+	return c.Cache.Fetch(ctx, keys, opts...)
+}
+
+func (c *countingCache) Store(ctx context.Context, keys []string, bufs [][]byte, opts ...cache.Option) error {
+	c.mtx.Lock()
+	c.stores++
+	c.mtx.Unlock()
+	return c.Cache.Store(ctx, keys, bufs, opts...)
+}
+
+// hintedIndexStatsTripperware wraps a stats tripperware around a handler that
+// records the hints it receives and answers every request with response.
+type hintedIndexStatsTripperware struct {
+	handler base.Handler
+	cache   *countingCache
+
+	mtx      sync.Mutex
+	gotHints []*logproto.HintTimeRanges
+}
+
+func newHintedIndexStatsTripperware(t *testing.T, response logproto.IndexStatsResponse) *hintedIndexStatsTripperware {
+	h := &hintedIndexStatsTripperware{cache: &countingCache{Cache: cache.NewMockCache()}}
+	tpw, err := NewIndexStatsTripperware(testConfig, util_log.Logger, fakeLimits{maxQueryLength: 48 * time.Hour, maxQueryParallelism: 1}, config.SchemaConfig{Configs: testSchemas}, DefaultCodec, nil, h.cache, nil, false, NewMetrics(nil, constants.Loki), constants.Loki)
+	require.NoError(t, err)
+	h.handler = tpw.Wrap(base.HandlerFunc(func(_ context.Context, r base.Request) (base.Response, error) {
+		h.mtx.Lock()
+		defer h.mtx.Unlock()
+		h.gotHints = append(h.gotHints, r.(*logproto.IndexStatsRequest).HintRanges)
+		resp := response
+		return &IndexStatsResponse{Response: &resp}, nil
+	}))
+	return h
+}
+
+func (h *hintedIndexStatsTripperware) do(t *testing.T, from, through time.Time, hints *logproto.HintTimeRanges) logproto.IndexStatsResponse {
+	t.Helper()
+	h.gotHints = nil
+	resp, err := h.handler.Do(user.InjectOrgID(context.Background(), "1"), &logproto.IndexStatsRequest{
+		Matchers:   `{job="varlogs"}`,
+		From:       model.TimeFromUnixNano(from.UnixNano()),
+		Through:    model.TimeFromUnixNano(through.UnixNano()),
+		HintRanges: hints,
+	})
+	require.NoError(t, err)
+	return *resp.(*IndexStatsResponse).Response
+}
+
+func TestIndexStatsTripperware_HintRanges(t *testing.T) {
+	// The request spans three 8h splits: [01:00, 08:00), [08:00, 16:00) and [16:00, 23:00].
+	day := time.Date(2019, 12, 1, 0, 0, 0, 0, time.UTC)
+	at := func(hour int) time.Time { return day.Add(time.Duration(hour) * time.Hour) }
+	from, through := at(1), at(23)
+	hints := func(ranges ...logproto.HintTimeRange) *logproto.HintTimeRanges {
+		return &logproto.HintTimeRanges{Ranges: ranges}
+	}
+	response := logproto.IndexStatsResponse{Streams: 1, Chunks: 2, Bytes: 3, Entries: 4}
+	times := func(n uint64) logproto.IndexStatsResponse {
+		return logproto.IndexStatsResponse{Streams: n, Chunks: 2 * n, Bytes: 3 * n, Entries: 4 * n}
+	}
+
+	for _, tc := range []struct {
+		desc        string
+		hints       *logproto.HintTimeRanges
+		wantHints   []*logproto.HintTimeRanges
+		wantFetches int
+		want        logproto.IndexStatsResponse
+	}{
+		{
+			desc:        "without hints every split goes downstream through the cache",
+			wantHints:   []*logproto.HintTimeRanges{nil, nil, nil},
+			wantFetches: 3,
+			want:        times(3),
+		},
+		{
+			desc:      "splits without hints are zero and the hinted split skips the cache",
+			hints:     hints(logproto.HintTimeRange{Start: at(10), End: at(11)}),
+			wantHints: []*logproto.HintTimeRanges{hints(logproto.HintTimeRange{Start: at(10), End: at(11)})},
+			want:      response,
+		},
+		{
+			desc:  "a covered split goes downstream without hints through the cache",
+			hints: hints(logproto.HintTimeRange{Start: at(7), End: at(17)}),
+			wantHints: []*logproto.HintTimeRanges{
+				hints(logproto.HintTimeRange{Start: at(7), End: at(8).Add(-time.Second)}),
+				nil,
+				hints(logproto.HintTimeRange{Start: at(16), End: at(17)}),
+			},
+			wantFetches: 1,
+			want:        times(3),
+		},
+		{
+			desc:  "hints outside the request are zero without calls",
+			hints: hints(logproto.HintTimeRange{Start: through.Add(time.Hour), End: through.Add(2 * time.Hour)}),
+		},
+		{
+			desc:  "empty hints are zero without calls",
+			hints: hints(),
+		},
+	} {
+		t.Run(tc.desc, func(t *testing.T) {
+			h := newHintedIndexStatsTripperware(t, response)
+			require.Equal(t, tc.want, h.do(t, from, through, tc.hints))
+			require.ElementsMatch(t, tc.wantHints, h.gotHints)
+			require.Equal(t, tc.wantFetches, h.cache.fetches)
+		})
+	}
+
+	t.Run("hinted requests don't reuse each other's results", func(t *testing.T) {
+		h := newHintedIndexStatsTripperware(t, response)
+		hint := hints(logproto.HintTimeRange{Start: at(2), End: at(3)})
+
+		require.Equal(t, response, h.do(t, at(1), at(7), hint))
+		require.Equal(t, response, h.do(t, at(1), at(15), hint))
+		require.Equal(t, response, h.do(t, at(1), at(3), hint))
+		require.Len(t, h.gotHints, 1, "every hinted split goes downstream")
+		require.Zero(t, h.cache.stores)
+	})
+
+	t.Run("a covered split reuses the results of a request without hints", func(t *testing.T) {
+		h := newHintedIndexStatsTripperware(t, response)
+		require.Equal(t, times(3), h.do(t, from, through, nil))
+
+		require.Equal(t, times(3), h.do(t, from, through, hints(logproto.HintTimeRange{Start: at(7), End: at(17)})))
+		require.Len(t, h.gotHints, 2, "only the partially hinted splits go downstream")
+		for _, got := range h.gotHints {
+			require.NotNil(t, got)
+		}
+	})
 }
 
 func TestVolumeTripperware(t *testing.T) {
@@ -2020,6 +2237,10 @@ func (f fakeLimits) MaxEntriesLimitPerQuery(context.Context, string) int {
 
 func (f fakeLimits) MaxQuerySeries(string) int {
 	return f.maxSeries
+}
+
+func (f fakeLimits) MaxQueryIntermediateSeries(string) int {
+	return 0
 }
 
 func (f fakeLimits) MaxCacheFreshness(context.Context, string) time.Duration {

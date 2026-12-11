@@ -31,10 +31,12 @@ type sweepScheduler struct {
 	dataBucket objstore.BucketReader
 	limits     Limits
 	dispatcher *planDispatcher
+	// deleteCandidates makes the sweeps delete their deletion candidates.
+	deleteCandidates bool
 	// slots holds one token for each sweep that runs. Its capacity caps the
 	// sweeps that run at the same time, across all tenants.
 	slots chan struct{}
-	clock func() time.Time
+	now   func() time.Time
 	sleep func(ctx context.Context, d time.Duration)
 }
 
@@ -54,10 +56,11 @@ func newSweepScheduler(
 		limits:     limits,
 		// The next hourly sweep is the retry, so the dispatcher does not
 		// retry.
-		dispatcher: newPlanDispatcher(logger, run, 1, 0, backoff.Config{}, attempts),
-		slots:      make(chan struct{}, cfg.MaxConcurrentSweeps),
-		clock:      time.Now,
-		sleep:      sleepUntil,
+		dispatcher:       newPlanDispatcher(logger, run, 1, 0, backoff.Config{}, attempts),
+		deleteCandidates: !cfg.DryRun,
+		slots:            make(chan struct{}, cfg.MaxConcurrentSweeps),
+		now:              time.Now,
+		sleep:            sleepUntil,
 	}
 }
 
@@ -68,13 +71,13 @@ func (s *sweepScheduler) supervisor(pollInterval time.Duration) *tenantsSupervis
 	return newTenantsSupervisor(s.logger, pollInterval, s.discover, s.enabled, s.runTenant)
 }
 
-// discover returns the tenants with compacted objects. Compaction runs for
-// every tenant, so a tenant with data has compacted objects soon after its
-// first write. The set also keeps a tenant that stopped writing data.
+// discover returns the tenants that have a tenant directory of objects. A
+// tenant appears soon after its first write. The set also keeps a tenant that
+// stopped writing data.
 func (s *sweepScheduler) discover(ctx context.Context) (map[string]struct{}, error) {
-	tenants, err := deletion.ListCompactedTenants(ctx, s.dataBucket, s.logger)
+	tenants, err := deletion.ListTenants(ctx, s.dataBucket, s.logger)
 	if err != nil {
-		return nil, fmt.Errorf("list tenants with compacted objects: %w", err)
+		return nil, fmt.Errorf("list tenants with objects: %w", err)
 	}
 	return tenants, nil
 }
@@ -89,7 +92,7 @@ func (s *sweepScheduler) enabled(tenant string) bool {
 func (s *sweepScheduler) runTenant(ctx context.Context, tenant string) {
 	minute := sweepMinute(tenant)
 	for {
-		now := s.clock()
+		now := s.now()
 		s.sleep(ctx, nextSweepTime(now, minute).Sub(now))
 		if ctx.Err() != nil {
 			return
@@ -107,9 +110,11 @@ func (s *sweepScheduler) sweep(ctx context.Context, tenant string) {
 	defer func() { <-s.slots }()
 	level.Info(s.logger).Log("msg", "dispatching deletion sweep", "tenant", tenant, "minute", sweepMinute(tenant))
 
-	// A sweep is safe to stop at any time: a stopped scan stores nothing, and
-	// the next sweep starts over. So shutdown stops a running sweep.
-	plan := buildDeletionSweepPlan(tenant)
+	// A sweep is safe to stop at any time. A sweep stopped during the scan
+	// stores nothing, and the next sweep starts over. A sweep stopped during
+	// the deletes already stored its list, so a later sweep deletes the rest.
+	// So shutdown stops a running sweep.
+	plan := buildDeletionSweepPlan(tenant, s.deleteCandidates)
 	_, err := s.dispatcher.RunCancellable(ctx, tenant, []*physical.Plan{plan})
 	switch {
 	case err == nil:

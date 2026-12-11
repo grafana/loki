@@ -329,8 +329,8 @@ func TestDataObjStore_SelectSamples(t *testing.T) {
 				wantIndexUncompacted: 1,
 			},
 			{
-				name:               "counts two compacted logs objects and one compacted index object when the compactor wrote them",
-				opts:               []testStoreOption{withCompactedLayout()},
+				name:               "counts two compacted logs objects and one compacted index object when the compactor marked them",
+				opts:               []testStoreOption{withCompacted()},
 				wantLogsCompacted:  2,
 				wantIndexCompacted: 1,
 			},
@@ -774,7 +774,6 @@ func TestDataObjStore_SelectSamples(t *testing.T) {
 		ms := &fixedMetastore{descriptors: metastore.DataobjSectionDescriptors{{
 			SectionKey: metastore.SectionKey{ObjectPath: path, SectionIdx: 1},
 			StreamIDs:  []int64{mine.Streams()[0].ID},
-			RowCount:   len(mine.Logs()),
 			Start:      at(1),
 			End:        at(3),
 		}}}
@@ -1177,14 +1176,14 @@ type testStoreOptions struct {
 	prefetcher       metadata.Prefetcher
 	bucketWrapper    func(objstore.Bucket) objstore.Bucket
 	registerer       prometheus.Registerer
-	compactedLayout  bool
+	compacted        bool
 }
 
 type testStoreOption func(*testStoreOptions)
 
-// withCompactedLayout stores the objects under the keys the compactor uses.
-func withCompactedLayout() testStoreOption {
-	return func(o *testStoreOptions) { o.compactedLayout = true }
+// withCompacted marks the logs objects and the index objects as compacted, as the compactor does.
+func withCompacted() testStoreOption {
+	return func(o *testStoreOptions) { o.compacted = true }
 }
 
 // withSectionSize caps a logs section so the streams span several sections of one object.
@@ -1235,8 +1234,8 @@ func newTestDataObjStore(t *testing.T, streams []logproto.Stream, opts ...testSt
 	if options.sectionSize > 0 {
 		builderOpts = append(builderOpts, objtest.WithTargetSectionSize(options.sectionSize))
 	}
-	if options.compactedLayout {
-		builderOpts = append(builderOpts, objtest.WithCompactedLayout())
+	if options.compacted {
+		builderOpts = append(builderOpts, objtest.WithCompacted())
 	}
 
 	builder := objtest.NewBuilder(t, builderOpts...)

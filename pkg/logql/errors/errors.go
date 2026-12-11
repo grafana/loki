@@ -31,6 +31,12 @@ var (
 	ErrorDetailsLabel      = "__error_details__"
 )
 
+// ErrHistogramBucketLimit is for a histogram that has more non-empty buckets than a query may build. It is a limit
+// of its own and not an ErrLimit, which is the limit of series: that one is reported as a series limit, and the dry
+// run of the max_query_series cut-off counts a query that ends on it as one that agrees with the cut-off. It is a
+// client error all the same, and it is not retried.
+var ErrHistogramBucketLimit = errors.New("histogram bucket limit reached")
+
 // IsPipelineErrorLabel reports whether name is one of the labels the pipeline sets when a stage
 // fails.
 func IsPipelineErrorLabel(name string) bool {
@@ -104,6 +110,18 @@ type LimitError struct {
 func NewSeriesLimitError(limit int) *LimitError {
 	return &LimitError{
 		error: fmt.Errorf("maximum number of series (%d) reached for a single query; consider reducing query cardinality by adding more specific stream selectors, reducing the time range, or aggregating results with functions like sum(), count() or topk()", limit),
+	}
+}
+
+// IntermediateSeriesLimitErrorPrefix starts the message of every intermediate series limit error.
+// It tells the error apart from the series limit error, which shares the ErrLimit sentinel.
+const IntermediateSeriesLimitErrorPrefix = "maximum number of intermediate series"
+
+// NewIntermediateSeriesLimitError returns the error for a query that would hold more than
+// limit intermediate series while it evaluates.
+func NewIntermediateSeriesLimitError(limit int64) *LimitError {
+	return &LimitError{
+		error: fmt.Errorf("%s (%d) reached for a single query; consider reducing query cardinality by adding more specific stream selectors, reducing the time range, or extracting only the labels you need", IntermediateSeriesLimitErrorPrefix, limit),
 	}
 }
 

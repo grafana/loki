@@ -20,7 +20,6 @@ import (
 	"sort"
 	"sync"
 
-	"github.com/bboreham/go-loser"
 	"github.com/prometheus/prometheus/model/labels"
 	"github.com/prometheus/prometheus/storage"
 )
@@ -404,6 +403,9 @@ type Postings interface {
 
 	// Err returns the last error of the iterator.
 	Err() error
+
+	// Close returns any pooled buffers held by the postings.
+	Close()
 }
 
 // errPostings is an empty iterator that always errors.
@@ -415,6 +417,7 @@ func (e errPostings) Next() bool                  { return false }
 func (e errPostings) Seek(storage.SeriesRef) bool { return false }
 func (e errPostings) At() storage.SeriesRef       { return 0 }
 func (e errPostings) Err() error                  { return e.err }
+func (e errPostings) Close()                      {}
 
 var emptyPostings = errPostings{}
 
@@ -448,6 +451,7 @@ func Intersect(its ...Postings) Postings {
 	}
 	for _, p := range its {
 		if p == EmptyPostings() {
+			closeAll(its)
 			return EmptyPostings()
 		}
 	}
@@ -510,6 +514,14 @@ func (it *intersectPostings) Err() error {
 	return nil
 }
 
+func (it *intersectPostings) Close() { closeAll(it.arr) }
+
+func closeAll(its []Postings) {
+	for _, p := range its {
+		p.Close()
+	}
+}
+
 // Merge returns a new iterator over the union of the input iterators.
 func Merge(its ...Postings) Postings {
 	if len(its) == 0 {
@@ -524,61 +536,145 @@ func Merge(its ...Postings) Postings {
 }
 
 type mergedPostings struct {
-	h   *loser.Tree[storage.SeriesRef, Postings]
+	// its are the inputs. its[0] has already been advanced to its first value.
+	its []Postings
+
+	// nodes is the loser tree, or nil until it is built.
+	// We have our own loser tree implementation here rather than re-using an
+	// existing one because we have the special requirement not to advance the
+	// input Postings until we need to, which isn't supported by eg
+	// bboreham/go-loser.
+	// With n inputs:
+	// - nodes[n+i] is the leaf for its[i]
+	// - nodes[1:n] are the internal nodes, each holding the loser of the game
+	//   played there
+	// - nodes[0] holds the overall winner
+	nodes []mergedPostingsNode
+
 	cur storage.SeriesRef
 	err error
-	// started is set by the first Next or Seek. newMergedPostings calls
-	// IsEmpty, which initializes the tree, so the first Next must return the
-	// tree's current winner instead of advancing past it.
-	started bool
+}
+
+type mergedPostingsNode struct {
+	// value is the current value of its[index], or mergedPostingsMaxVal if
+	// that input is exhausted.
+	value storage.SeriesRef
+	index int
 }
 
 // mergedPostingsMaxVal must be higher than all real values used in the tree.
 // The tree's winner has this value once every input is exhausted.
 const mergedPostingsMaxVal = storage.SeriesRef(math.MaxUint64)
 
-func newMergedPostings(p []Postings) (m Postings) {
-	if len(p) == 0 {
-		return EmptyPostings()
-	}
-	lt := loser.New(p, mergedPostingsMaxVal)
-	// loser.New has called Next on every input, so any that failed up front
-	// have already reported their error.
-	for _, it := range p {
+// newMergedPostings does enough work only to identify when a merge is empty,
+// deferring building the loser tree to the first Next or Seek.
+func newMergedPostings(p []Postings) Postings {
+	for i, it := range p {
+		ok := it.Next()
 		if err := it.Err(); err != nil {
+			closeAll(p)
 			return ErrPostings(err)
 		}
+		if ok {
+			closeAll(p[:i])
+			return &mergedPostings{its: p[i:]}
+		}
 	}
-	if lt.IsEmpty() {
-		return EmptyPostings()
+	closeAll(p)
+	return EmptyPostings()
+}
+
+// build advances every input to its first value at or above minVal, and
+// builds the tree from them. It reports whether the merge has a value.
+func (it *mergedPostings) build(minVal storage.SeriesRef) bool {
+	n := len(it.its)
+	nodes := make([]mergedPostingsNode, 2*n)
+	for i, p := range it.its {
+		ok := i == 0 || p.Next() // newMergedPostings has advanced its[0].
+		if ok && p.At() < minVal {
+			ok = p.Seek(minVal)
+		}
+		if err := p.Err(); err != nil {
+			it.err = err
+			return false
+		}
+		leaf := &nodes[n+i]
+		leaf.index = i
+		if ok {
+			leaf.value = p.At()
+		} else {
+			leaf.value = mergedPostingsMaxVal
+		}
 	}
-	return &mergedPostings{h: lt}
+
+	// Play every game from the leaves up, storing the winner of each game.
+	for i := n - 1; i > 0; i-- {
+		if l, r := nodes[2*i], nodes[2*i+1]; l.value < r.value {
+			nodes[i] = l
+		} else {
+			nodes[i] = r
+		}
+	}
+	// Put the overall winner in nodes[0].
+	nodes[0] = nodes[1]
+	// From the root down, replace each winner with the loser of the same game.
+	for i := 1; i < n; i++ {
+		if l, r := nodes[2*i], nodes[2*i+1]; l.value < r.value {
+			nodes[i] = r
+		} else {
+			nodes[i] = l
+		}
+	}
+	it.nodes = nodes
+
+	if nodes[0].value == mergedPostingsMaxVal {
+		return false
+	}
+	it.cur = nodes[0].value
+	return true
+}
+
+// replay is called when the overall winner has advanced to value v.
+// It replays the games on that leaf's path to the root and stores the new overall winner in nodes[0].
+func (it *mergedPostings) replay(index int, v storage.SeriesRef) {
+	nodes := it.nodes
+	for i := (len(it.its) + index) >> 1; i > 0; i >>= 1 {
+		if n := &nodes[i]; n.value < v {
+			// The input that lost here now wins, and the replayed input loses.
+			n.index, index = index, n.index
+			n.value, v = v, n.value
+		}
+	}
+	nodes[0] = mergedPostingsNode{value: v, index: index}
 }
 
 func (it *mergedPostings) Next() bool {
-	if it.err != nil || it.h.At() == mergedPostingsMaxVal {
+	if it.err != nil {
 		return false
 	}
-	if !it.started {
-		it.started = true
-		it.cur = it.h.At()
-		return true
+	if it.nodes == nil {
+		return it.build(0)
+	}
+	if it.nodes[0].value == mergedPostingsMaxVal {
+		return false
 	}
 	for {
-		w := it.h.Winner()
-		ok := w.Next()
-		if !ok && w.Err() != nil {
-			it.err = w.Err()
+		w := it.nodes[0]
+		p := it.its[w.index]
+		v := mergedPostingsMaxVal
+		if p.Next() {
+			v = p.At()
+		} else if err := p.Err(); err != nil {
+			it.err = err
 			return false
 		}
-		it.h.Fix(!ok)
-		newItem := it.h.At()
-		if newItem == mergedPostingsMaxVal { // Optimisation - faster than it.h.IsEmpty()
-			return false
-		}
-		// Remove duplicate entries.
-		if newItem != it.cur {
-			it.cur = newItem
+		it.replay(w.index, v)
+		// Skip values that more than one input has.
+		if v := it.nodes[0].value; v != it.cur {
+			if v == mergedPostingsMaxVal {
+				return false
+			}
+			it.cur = v
 			return true
 		}
 	}
@@ -588,20 +684,28 @@ func (it *mergedPostings) Seek(id storage.SeriesRef) bool {
 	if it.err != nil {
 		return false
 	}
-	it.started = true
-	for it.h.At() < id {
-		w := it.h.Winner()
-		ok := w.Seek(id)
-		if !ok && w.Err() != nil {
-			it.err = w.Err()
+	if it.nodes == nil {
+		return it.build(id)
+	}
+	for {
+		w := it.nodes[0]
+		if w.value >= id {
+			break
+		}
+		p := it.its[w.index]
+		v := mergedPostingsMaxVal
+		if p.Seek(id) {
+			v = p.At()
+		} else if err := p.Err(); err != nil {
+			it.err = err
 			return false
 		}
-		it.h.Fix(!ok)
+		it.replay(w.index, v)
 	}
-	if it.h.At() == mergedPostingsMaxVal { // Optimisation - faster than it.h.IsEmpty()
+	if it.nodes[0].value == mergedPostingsMaxVal {
 		return false
 	}
-	it.cur = it.h.At()
+	it.cur = it.nodes[0].value
 	return true
 }
 
@@ -613,14 +717,19 @@ func (it *mergedPostings) Err() error {
 	return it.err
 }
 
+func (it *mergedPostings) Close() { closeAll(it.its) }
+
 // Without returns a new postings list that contains all elements from the full list that
 // are not in the drop list.
 func Without(full, drop Postings) Postings {
 	if full == EmptyPostings() {
+		full.Close()
+		drop.Close()
 		return EmptyPostings()
 	}
 
 	if drop == EmptyPostings() {
+		drop.Close()
 		return full
 	}
 	return newRemovedPostings(full, drop)
@@ -699,6 +808,11 @@ func (rp *removedPostings) Err() error {
 	return rp.remove.Err()
 }
 
+func (rp *removedPostings) Close() {
+	rp.full.Close()
+	rp.remove.Close()
+}
+
 // ListPostings implements the Postings interface over a plain list.
 type ListPostings struct {
 	list []storage.SeriesRef
@@ -716,6 +830,8 @@ func newListPostings(list ...storage.SeriesRef) *ListPostings {
 func (it *ListPostings) At() storage.SeriesRef {
 	return it.cur
 }
+
+func (it *ListPostings) Close() {}
 
 func (it *ListPostings) Next() bool {
 	if len(it.list) > 0 {
@@ -801,6 +917,8 @@ func (it *BigEndianPostings) Err() error {
 	return nil
 }
 
+func (it *BigEndianPostings) Close() {}
+
 // seriesRefSlice attaches the methods of sort.Interface to []storage.SeriesRef, sorting in increasing order.
 type seriesRefSlice []storage.SeriesRef
 
@@ -821,7 +939,12 @@ type ShardedPostings struct {
 // For example (below), given a shard, we'll likely return a slight superset of offsets surrounding the shard.
 // ---[shard0]--- # Shard membership
 // -[--shard0--]- # Series returned by shardedPostings
-func NewShardedPostings(p Postings, fpFilter FingerprintFilter, offsets FingerprintOffsets) *ShardedPostings {
+//
+// Empty postings are returned unchanged so callers can still recognise them with IsEmptyPostingsType.
+func NewShardedPostings(p Postings, fpFilter FingerprintFilter, offsets FingerprintOffsets) Postings {
+	if IsEmptyPostingsType(p) {
+		return p
+	}
 	minVal, maxVal := offsets.Range(fpFilter)
 	return &ShardedPostings{
 		p:         p,
@@ -876,3 +999,5 @@ func (sp *ShardedPostings) At() storage.SeriesRef {
 func (sp *ShardedPostings) Err() (err error) {
 	return sp.p.Err()
 }
+
+func (sp *ShardedPostings) Close() { sp.p.Close() }

@@ -16,7 +16,7 @@ import (
 var sectionType = dataobj.SectionType{
 	Namespace: format.SectionNamespace,
 	Kind:      format.PostingsSectionKind,
-	Version:   columnar.FormatVersion,
+	Version:   columnar.DefaultFormatVersion,
 }
 
 // ColumnType identifies the type of a column in the postings section.
@@ -173,16 +173,23 @@ type BloomEntry struct {
 type Section struct {
 	inner   *columnar.Section
 	columns []*Column
+	ref     SectionRef
 }
+
+// Ref returns the reference that Open received: the path of the object that holds the section, and
+// the index of the section in that object. It is the zero value when the caller passed none.
+func (s *Section) Ref() SectionRef { return s.ref }
 
 // Open opens a [Section] from an underlying [dataobj.Section]. Open returns an
 // error if the section metadata could not be read or if the provided ctx is
 // canceled.
-func Open(ctx context.Context, section *dataobj.Section) (*Section, error) {
+//
+// ref names the section for [Section.Ref]. Open does not check it, and the zero value is valid.
+func Open(ctx context.Context, section *dataobj.Section, ref SectionRef) (*Section, error) {
 	if !CheckSection(section) {
 		return nil, fmt.Errorf("section type mismatch: got=%s want=%s", section.Type, sectionType)
-	} else if section.Type.Version != columnar.FormatVersion {
-		return nil, fmt.Errorf("unsupported section version: got=%d want=%d", section.Type.Version, columnar.FormatVersion)
+	} else if !columnar.IsSupportedVersion(section.Type.Version) {
+		return nil, fmt.Errorf("unsupported section version: got=%d", section.Type.Version)
 	}
 
 	dec, err := columnar.NewDecoder(section.Reader, section.Type.Version)
@@ -195,7 +202,7 @@ func Open(ctx context.Context, section *dataobj.Section) (*Section, error) {
 		return nil, fmt.Errorf("opening columnar section: %w", err)
 	}
 
-	sec := &Section{inner: columnarSection}
+	sec := &Section{inner: columnarSection, ref: ref}
 	if err := sec.init(); err != nil {
 		return nil, fmt.Errorf("initializing section: %w", err)
 	}

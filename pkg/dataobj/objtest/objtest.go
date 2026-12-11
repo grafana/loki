@@ -29,7 +29,6 @@ import (
 	"github.com/thanos-io/objstore/providers/filesystem"
 
 	"github.com/grafana/loki/v3/pkg/dataobj"
-	compactionv2 "github.com/grafana/loki/v3/pkg/dataobj/compaction/v2"
 	"github.com/grafana/loki/v3/pkg/dataobj/index"
 	"github.com/grafana/loki/v3/pkg/dataobj/index/indexobj"
 	"github.com/grafana/loki/v3/pkg/dataobj/internal/format"
@@ -44,9 +43,9 @@ import (
 // because the index Calculator accepts only single-tenant objects.
 const Tenant = "objtest"
 
-// objectsPerIndex is the most logs objects that one index covers. [Builder.Close] starts a new
-// index when the current one reaches this count, or when the next object has another layout.
-const objectsPerIndex = 16
+// defaultObjectsPerIndex is the most logs objects that one index covers, unless
+// [WithObjectsPerIndex] sets another count.
+const defaultObjectsPerIndex = 16
 
 // Option customizes a [Builder].
 type Option func(*builderOptions)
@@ -57,15 +56,16 @@ type builderOptions struct {
 	targetObjectSize  flagext.Bytes
 	bufferSize        flagext.Bytes
 	maxPageRows       int
+	objectsPerIndex   int
 	overrides         logsobj.TenantOverrides
-	compactedLayout   bool
+	compacted         bool
 }
 
-// WithCompactedLayout stores every logs object and every index object under the keys the compactor
-// uses. A query then counts them as compacted objects. The default keys are the ones the builders
-// use.
-func WithCompactedLayout() Option {
-	return func(o *builderOptions) { o.compactedLayout = true }
+// WithCompacted marks every logs object and every index object as compacted, as the compactor
+// does. The file metadata records a size-leveled compaction, so a query counts the objects as
+// compacted. The keys do not change.
+func WithCompacted() Option {
+	return func(o *builderOptions) { o.compacted = true }
 }
 
 // WithTargetSectionSize targets the uncompressed data one logs section holds, so a small value
@@ -102,6 +102,13 @@ func WithMaxPageRows(rows int) Option {
 	return func(o *builderOptions) { o.maxPageRows = rows }
 }
 
+// WithObjectsPerIndex sets the most logs objects that one index covers. [Builder.Close] starts a
+// new index when the current one reaches this count, or when the next object has another layout.
+// A small value splits a corpus across several index objects. Zero keeps the default of 16.
+func WithObjectsPerIndex(objects int) Option {
+	return func(o *builderOptions) { o.objectsPerIndex = objects }
+}
+
 // WithTenantOverrides sets the per-tenant settings that the logs builder reads for [Tenant]: the
 // sort schema and the shard layout. The default is [logsobj.NoTenantOverrides]: no schema labels
 // and the default shard layout.
@@ -122,7 +129,8 @@ type Builder struct {
 	dirty  bool // Whether there's any pending data to flush.
 	closed bool // Whether Close has written the indexes.
 
-	compactedLayout                     bool // Whether objects use the keys of the compactor.
+	compaction                          dataobj.SizeLeveledCompaction
+	objectsPerIndex                     int // The most logs objects that one index covers.
 	builderConfig                       logsobj.BuilderBaseConfig
 	uploader                            *uploader.Uploader
 	bucket, indexBucket                 objstore.Bucket
@@ -132,10 +140,14 @@ type Builder struct {
 
 // NewBuilder creates a builder that can be used for accumulating logs.
 func NewBuilder(t testing.TB, opts ...Option) *Builder {
-	options := builderOptions{overrides: logsobj.NoTenantOverrides{}}
+	options := builderOptions{overrides: logsobj.NoTenantOverrides{}, objectsPerIndex: defaultObjectsPerIndex}
 	for _, opt := range opts {
 		opt(&options)
 	}
+	if options.objectsPerIndex == 0 {
+		options.objectsPerIndex = defaultObjectsPerIndex
+	}
+	require.Positive(t, options.objectsPerIndex, "WithObjectsPerIndex needs zero or a positive count")
 
 	logger := log.NewNopLogger()
 
@@ -169,7 +181,13 @@ func NewBuilder(t testing.TB, opts ...Option) *Builder {
 		builderConfig.MaxPageRows = options.maxPageRows
 	}
 
-	logsBuilder, err := logsobj.NewBuilder(builderConfig, nil, logsobj.NewBuilderMetrics(), log.NewNopLogger(), options.overrides)
+	compaction := dataobj.Uncompacted
+	var compactionOpts []dataobj.BuilderOption
+	if options.compacted {
+		compaction = dataobj.SizeLeveledCompaction{Level: 1}
+		compactionOpts = append(compactionOpts, dataobj.WithSizeLeveledCompaction(compaction))
+	}
+	logsBuilder, err := logsobj.NewBuilder(Tenant, builderConfig, nil, logsobj.NewBuilderMetrics(), log.NewNopLogger(), options.overrides, compactionOpts...)
 	require.NoError(t, err, "expected to be able to create logs builder")
 
 	indexWriterBucket := metastore.NewIndexBucket(bucket)
@@ -181,7 +199,8 @@ func NewBuilder(t testing.TB, opts ...Option) *Builder {
 		dir:    dir,
 		logger: logger,
 
-		compactedLayout:   options.compactedLayout,
+		compaction:        compaction,
+		objectsPerIndex:   options.objectsPerIndex,
 		builderConfig:     builderConfig,
 		uploader:          uploader.New(uploader.Config{SHAPrefixSize: 2}, bucket, logger),
 		bucket:            bucket,
@@ -201,7 +220,7 @@ func (b *Builder) Append(ctx context.Context, streams ...logproto.Stream) {
 			require.NoError(b.t, b.flush(ctx), "failed to flush logs builder")
 		}
 
-		require.NoError(b.t, b.logsBuilder.Append(Tenant, stream, time.Now()), "failed to append stream")
+		require.NoError(b.t, b.logsBuilder.Append(stream, time.Now()), "failed to append stream")
 
 		b.dirty = true
 	}
@@ -222,7 +241,7 @@ func (b *Builder) flush(ctx context.Context) error {
 		return nil
 	}
 
-	timeRanges := b.logsBuilder.TimeRanges()
+	timeRange := b.logsBuilder.TimeRange()
 
 	obj, closer, err := b.logsBuilder.FlushAndSort(context.Background())
 	if err != nil {
@@ -232,16 +251,12 @@ func (b *Builder) flush(ctx context.Context) error {
 
 	// Upload the logs object.
 	var path string
-	if b.compactedLayout {
-		path, err = uploadCompacted(ctx, b.bucket, obj, compactionv2.CompactedLogObjectPath)
-	} else {
-		path, err = b.uploader.Upload(ctx, obj)
-	}
+	path, err = b.uploader.Upload(ctx, obj)
 	if err != nil {
 		return fmt.Errorf("uploading logs object: %w", err)
 	}
 
-	if err := writeTableOfContentsEntries(ctx, b.logsMetastoreToc, path, timeRanges); err != nil {
+	if err := writeTableOfContentsEntries(ctx, b.logsMetastoreToc, path, []dataobj.TimeRange{timeRange}); err != nil {
 		return fmt.Errorf("updating metastore: %w", err)
 	}
 
@@ -263,7 +278,7 @@ func (b *Builder) Close() {
 }
 
 func (b *Builder) buildIndex(ctx context.Context) error {
-	indexBuilder, err := indexobj.NewBuilder(Tenant, b.builderConfig, nil, indexobj.NewBuilderMetrics(nil))
+	indexBuilder, err := indexobj.NewBuilder(Tenant, b.builderConfig, nil, indexobj.NewBuilderMetrics(nil), nil, b.compaction)
 	if err != nil {
 		return fmt.Errorf("creating logs builder: %w", err)
 	}
@@ -309,7 +324,7 @@ func (b *Builder) buildIndex(ctx context.Context) error {
 		count++
 		pending++
 		pendingLayout = layout
-		if pending < objectsPerIndex {
+		if pending < b.objectsPerIndex {
 			// Stop early if we haven't accumulated enough objects yet.
 			return nil
 		}
@@ -367,12 +382,7 @@ func (b *Builder) flushAndUpload(ctx context.Context, calculator *index.Calculat
 	}
 	defer closer.Close()
 
-	var key string
-	if b.compactedLayout {
-		key, err = compactedKey(ctx, obj, compactionv2.CompactedIndexPath)
-	} else {
-		key, err = index.ObjectKey(ctx, obj)
-	}
+	key, err := obj.Key(ctx, dataobj.IndexDirectory, dataobj.ObjectKeyPrefixSize)
 	if err != nil {
 		return fmt.Errorf("failed to create object key: %w", err)
 	}
@@ -391,34 +401,6 @@ func (b *Builder) flushAndUpload(ctx context.Context, calculator *index.Calculat
 
 	calculator.Reset()
 	return nil
-}
-
-// compactedKey returns the key that the compactor gives obj. The compactor names an object by its
-// tenant and its content, so name reads the whole object.
-func compactedKey(ctx context.Context, obj *dataobj.Object, name func(tenant string, r io.Reader) (string, error)) (string, error) {
-	reader, err := obj.Reader(ctx)
-	if err != nil {
-		return "", err
-	}
-	defer reader.Close()
-
-	return name(Tenant, reader)
-}
-
-// uploadCompacted stores obj in bucket under its compacted key and returns the key.
-func uploadCompacted(ctx context.Context, bucket objstore.Bucket, obj *dataobj.Object, name func(tenant string, r io.Reader) (string, error)) (string, error) {
-	key, err := compactedKey(ctx, obj, name)
-	if err != nil {
-		return "", err
-	}
-
-	reader, err := obj.Reader(ctx)
-	if err != nil {
-		return "", err
-	}
-	defer reader.Close()
-
-	return key, bucket.Upload(ctx, key, reader)
 }
 
 // Location holds information about where objects for a [Builder] are stored.
