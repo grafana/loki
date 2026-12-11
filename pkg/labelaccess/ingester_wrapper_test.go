@@ -353,3 +353,96 @@ func TestGetDetectedLabels(t *testing.T) {
 		})
 	}
 }
+
+func TestInternalStreamsExcluded(t *testing.T) {
+	ingesterConfig := defaultIngesterTestConfig(t)
+	ingesterConfig.ChunkFilterer = &RequestChunkFilterer{}
+	limits, err := validation.NewOverrides(defaultLimitsTestConfig(), nil)
+	require.NoError(t, err)
+
+	store := &mockStore{chunks: map[string][]chunk.Chunk{}}
+	i, err := ingester.New(ingesterConfig, ingester_client.Config{}, store, limits, runtime.DefaultTenantConfigs(), nil, writefailures.Cfg{}, constants.Loki, log.NewNopLogger(), nil, nil, nil)
+	require.NoError(t, err)
+	defer services.StopAndAwaitTerminated(context.Background(), i) //nolint:errcheck
+
+	wrapped := (&IngesterWrapper{}).Wrap(i)
+
+	req := logproto.PushRequest{
+		Streams: []logproto.Stream{
+			{Labels: `{env="dev", app="a"}`},
+			{Labels: `{env="prod", app="c"}`},
+			{Labels: `{__aggregated_metric__="svc"}`},
+			{Labels: `{__pattern__="svc"}`},
+		},
+	}
+	for s := range req.Streams {
+		for n := 0; n < 10; n++ {
+			req.Streams[s].Entries = append(req.Streams[s].Entries, logproto.Entry{
+				Timestamp: time.Unix(0, 0),
+				Line:      fmt.Sprintf("line %d", n),
+			})
+		}
+	}
+	_, err = i.Push(user.InjectOrgID(context.Background(), "tenant1"), &req)
+	require.NoError(t, err)
+
+	notProd, err := types.LabelMatcherFromPromLabel(labels.MustNewMatcher(labels.MatchNotEqual, "env", "prod"))
+	require.NoError(t, err)
+	negativePolicy := LabelPolicySet{"tenant1": {{Selector: []*types.LabelMatcher{notProd}}}}
+
+	start := time.Unix(0, 0)
+
+	for _, tc := range []struct {
+		name     string
+		policies LabelPolicySet // nil means no LBAC header
+		// expected is whether the internal stream labels and values are returned
+		expected bool
+	}{
+		{name: "negative policy", policies: negativePolicy, expected: false},
+		{name: "no policy header", expected: true},
+		{name: "policy for another org only", policies: LabelPolicySet{"tenant2": negativePolicy["tenant1"]}, expected: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			if tc.policies != nil {
+				ctx = InjectLabelMatchersContext(ctx, tc.policies)
+			}
+			ctx = user.InjectOrgID(ctx, "tenant1")
+
+			t.Run("label names", func(t *testing.T) {
+				res, err := wrapped.Label(ctx, &logproto.LabelRequest{Start: &start})
+				require.NoError(t, err)
+				require.Contains(t, res.Values, "env")
+				require.Contains(t, res.Values, "app")
+				require.Equal(t, tc.expected, slices.Contains(res.Values, constants.AggregatedMetricLabel), "names %v", res.Values)
+				require.Equal(t, tc.expected, slices.Contains(res.Values, constants.PatternLabel), "names %v", res.Values)
+			})
+
+			for _, name := range []string{constants.AggregatedMetricLabel, constants.PatternLabel} {
+				t.Run("label values "+name, func(t *testing.T) {
+					res, err := wrapped.Label(ctx, &logproto.LabelRequest{Start: &start, Name: name, Values: true})
+					require.NoError(t, err)
+					if tc.expected {
+						require.Equal(t, []string{"svc"}, res.Values)
+					} else {
+						require.Empty(t, res.Values)
+					}
+				})
+			}
+
+			t.Run("detected labels", func(t *testing.T) {
+				res, err := wrapped.GetDetectedLabels(ctx, &logproto.DetectedLabelsRequest{
+					Start: time.Unix(0, 0),
+					End:   time.Unix(3600, 0),
+				})
+				require.NoError(t, err)
+				require.Contains(t, res.Labels, "env")
+				require.Contains(t, res.Labels, "app")
+				_, hasAggregated := res.Labels[constants.AggregatedMetricLabel]
+				_, hasPattern := res.Labels[constants.PatternLabel]
+				require.Equal(t, tc.expected, hasAggregated, "labels %v", res.Labels)
+				require.Equal(t, tc.expected, hasPattern, "labels %v", res.Labels)
+			})
+		})
+	}
+}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"math/rand"
+	"slices"
 	"sort"
 	"testing"
 	"time"
@@ -18,6 +19,7 @@ import (
 	"github.com/grafana/loki/v4/pkg/storage/stores/index/seriesvolume"
 	"github.com/grafana/loki/v4/pkg/storage/stores/index/stats"
 	"github.com/grafana/loki/v4/pkg/storage/stores/shipper/indexshipper/tsdb/index"
+	"github.com/grafana/loki/v4/pkg/util/constants"
 )
 
 func TestSingleIdx(t *testing.T) {
@@ -823,4 +825,105 @@ func (f *filterAllFilterer) RequiredLabelNames() []string {
 func (f *filterAllFilterer) PushableLabelMatchers() []*labels.Matcher {
 	// Pushing down matchers is not supported.
 	return nil
+}
+
+// policyFilterer is a chunk.Filterer with the same semantics as the LBAC filterer: a series is kept
+// if it matches every matcher of at least one policy, and nothing is filtered without policies.
+type policyFilterer struct {
+	policies [][]*labels.Matcher
+}
+
+func (f *policyFilterer) ForRequest(_ context.Context) chunk.Filterer { return f }
+
+func (f *policyFilterer) ShouldFilter(ls labels.Labels) bool {
+	if !f.matches(ls) {
+		return true
+	}
+	return len(f.policies) > 0 && (ls.Get(constants.AggregatedMetricLabel) != "" || ls.Get(constants.PatternLabel) != "")
+}
+
+func (f *policyFilterer) ShouldFilterReadingLines(ls labels.Labels) bool {
+	if !f.matches(ls) {
+		return true
+	}
+	return len(f.policies) > 0 && ls.Get(constants.PatternLabel) != ""
+}
+
+func (f *policyFilterer) LineFilterForStream(_ labels.Labels) func(line []byte) bool { return nil }
+
+func (f *policyFilterer) matches(ls labels.Labels) bool {
+	if len(f.policies) == 0 {
+		return true
+	}
+	for _, policy := range f.policies {
+		matching := true
+		for _, m := range policy {
+			if !m.Matches(ls.Get(m.Name)) {
+				matching = false
+				break
+			}
+		}
+		if matching {
+			return true
+		}
+	}
+	return false
+}
+
+func (f *policyFilterer) RequiredLabelNames() []string {
+	var names []string
+	if len(f.policies) > 0 {
+		names = append(names, constants.AggregatedMetricLabel, constants.PatternLabel)
+	}
+	for _, policy := range f.policies {
+		for _, m := range policy {
+			if !slices.Contains(names, m.Name) {
+				names = append(names, m.Name)
+			}
+		}
+	}
+	return names
+}
+
+// TestChunkRefReadsFilterInternalStreams checks which streams a lookup of chunk refs keeps when the
+// request carries a label policy. The refs feed reads of lines, so the lookup keeps the aggregated
+// metric streams, whose lines are checked when they are read, and drops the pattern streams.
+func TestChunkRefReadsFilterInternalStreams(t *testing.T) {
+	chunkOf := func(checksum uint32) index.ChunkMetas {
+		return index.ChunkMetas{{MinTime: 0, MaxTime: 1, Checksum: checksum}}
+	}
+	series := []LoadableSeries{
+		{Labels: labels.FromStrings("app", "a"), Chunks: chunkOf(1)},
+		{Labels: labels.FromStrings(constants.AggregatedMetricLabel, "a"), Chunks: chunkOf(2)},
+		{Labels: labels.FromStrings(constants.PatternLabel, "a"), Chunks: chunkOf(3)},
+	}
+
+	idx := BuildIndex(t, t.TempDir(), series)
+	t.Cleanup(func() { require.NoError(t, idx.Close()) })
+
+	// No stream has an env label, so every stream matches the policy.
+	policies := [][]*labels.Matcher{{labels.MustNewMatcher(labels.MatchNotEqual, "env", "dev")}}
+	idx.SetChunkFilterer(&policyFilterer{policies: policies})
+
+	for _, tc := range []struct {
+		name         string
+		matcher      *labels.Matcher
+		wantChecksum []uint32
+	}{
+		{"stream", labels.MustNewMatcher(labels.MatchEqual, "app", "a"), []uint32{1}},
+		{"aggregated metric stream", labels.MustNewMatcher(labels.MatchEqual, constants.AggregatedMetricLabel, "a"), []uint32{2}},
+		{"pattern stream", labels.MustNewMatcher(labels.MatchEqual, constants.PatternLabel, "a"), nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			refs, err := idx.GetChunkRefs(t.Context(), "tenant", 0, 1, nil, nil, tc.matcher)
+			require.NoError(t, err)
+			t.Cleanup(func() { ChunkRefsPool.Put(refs) })
+
+			var got []uint32
+			for _, ref := range refs {
+				got = append(got, ref.Checksum)
+			}
+			require.Equal(t, tc.wantChecksum, got)
+		})
+	}
 }
