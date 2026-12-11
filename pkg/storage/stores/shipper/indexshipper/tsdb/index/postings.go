@@ -156,12 +156,12 @@ func appendDoubling(s []string, v string) []string {
 }
 
 // LabelValuesFiltered returns the label values for the given name for which
-// filter returns true. Values that do not match are not accumulated.
+// filter returns true.
 func (p *MemPostings) LabelValuesFiltered(name string, filter func(string) bool) []string {
 	p.mtx.RLock()
 	defer p.mtx.RUnlock()
 
-	var values []string // Not preallocated: we don't know what proportion will match.
+	var values []string
 	for v := range p.m[name] {
 		if filter(v) {
 			values = appendDoubling(values, v)
