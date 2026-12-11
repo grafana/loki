@@ -596,7 +596,7 @@ func newInstanceWithLimits(
 	aggregationMetrics *aggregation.Metrics,
 	volumeThreshold float64,
 ) (*instance, error) {
-	return newInstance(instanceID, logger, metrics, drainCfg, drainLimits, ringClient, ingesterID, metricWriter, patternWriter, aggregationMetrics, volumeThreshold)
+	return newInstance(instanceID, logger, metrics, drainCfg, drainLimits, ringClient, ingesterID, metricWriter, patternWriter, aggregationMetrics, volumeThreshold, nil)
 }
 
 func TestStreamPerTenantConfigurationThreading(t *testing.T) {
