@@ -215,6 +215,8 @@ type Distributor struct {
 
 	rateStore    RateStore
 	shardTracker *ShardTracker
+	// byteShardTracker picks a stream's shard from the bytes received for it this hour.
+	byteShardTracker *ByteShardTracker
 
 	// The global rate limiter requires a distributors ring to count
 	// the number of healthy instances.
@@ -354,6 +356,7 @@ func New(
 		ingesterClients:       clientpool.NewPool("ingester", clientCfg.PoolConfig, ingestersRing, ingesterClientFactory, logger, metricsNamespace),
 		labelCache:            labelCache,
 		shardTracker:          NewShardTracker(),
+		byteShardTracker:      NewByteShardTracker(),
 		healthyInstancesCount: atomic.NewUint32(0),
 		rateLimitStrat:        rateLimitStrat,
 		tee:                   tee,

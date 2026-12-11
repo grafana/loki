@@ -40,12 +40,13 @@ func newTestShardingDistributor(t testing.TB, rateStore RateStore, shardCfg shar
 	validator, err := NewValidator(overrides, nil)
 	require.NoError(t, err)
 	return &Distributor{
-		validator:    validator,
-		rateStore:    rateStore,
-		shardTracker: NewShardTracker(),
-		logger:       log.NewNopLogger(),
-		m:            newMetrics(prometheus.NewPedanticRegistry()),
-		ingesterCfg:  ingester.Config{MaxChunkAge: 2 * time.Hour},
+		validator:        validator,
+		rateStore:        rateStore,
+		shardTracker:     NewShardTracker(),
+		byteShardTracker: NewByteShardTracker(),
+		logger:           log.NewNopLogger(),
+		m:                newMetrics(prometheus.NewPedanticRegistry()),
+		ingesterCfg:      ingester.Config{MaxChunkAge: 2 * time.Hour},
 	}
 }
 
