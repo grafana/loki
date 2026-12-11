@@ -822,11 +822,6 @@ func (f *filterAllFilterer) RequiredLabelNames() []string {
 	return nil
 }
 
-func (f *filterAllFilterer) PushableLabelMatchers() []*labels.Matcher {
-	// Pushing down matchers is not supported.
-	return nil
-}
-
 // policyFilterer is a chunk.Filterer with the same semantics as the LBAC filterer: a series is kept
 // if it matches every matcher of at least one policy, and nothing is filtered without policies.
 type policyFilterer struct {
