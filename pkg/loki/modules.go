@@ -848,8 +848,9 @@ func (t *Loki) initDataObjMetastore() (services.Service, error) {
 		component, bucketClientName = DataObjMetastoreGateway, DataObjMetastoreGateway
 	}
 
-	// Only this bucket reads data objects for queries, so only it hedges reads.
-	bucket, err := t.getDataObjBucket(bucketClientName, t.Cfg.DataObj.ReadHedging)
+	// Only this bucket reads data objects for queries, so only it hedges reads. It uses the hedging
+	// settings of the chunk store (-store.hedge-requests-at and the related flags).
+	bucket, err := t.getDataObjBucket(bucketClientName, t.Cfg.StorageConfig.Hedging)
 	if err != nil {
 		return nil, err
 	}

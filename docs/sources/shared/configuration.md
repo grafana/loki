@@ -1347,28 +1347,6 @@ dataobj:
     # CLI flag: -dataobj.metadata-prefetcher.load-timeout
     [load_timeout: <duration> | default = 5s]
 
-  # Experimental. Hedges the object-storage reads of data objects by the querier
-  # and the dataobj-metastore-gateway. A read of an object or of a range of an
-  # object that has no response headers after the delay gets another request,
-  # and the first response wins. A response that stalls in its body is not
-  # hedged. Writes, deletes, listings and existence checks are not hedged.
-  # Hedging needs an S3, GCS, Azure or Swift backend.
-  querier_read_hedging:
-    # If set to a non-zero value a second request will be issued at the provided
-    # duration. Default is 0 (disabled)
-    # CLI flag: -dataobj.querier.read-hedge-requests-at
-    [at: <duration> | default = 0s]
-
-    # The maximum number of requests for one call, including the original
-    # request.
-    # CLI flag: -dataobj.querier.read-hedge-requests-up-to
-    [up_to: <int> | default = 2]
-
-    # The maximum number of hedged requests per second. A hedged request above
-    # the limit is not sent.
-    # CLI flag: -dataobj.querier.read-hedge-max-per-second
-    [max_per_second: <int> | default = 50]
-
   compaction:
     # Experimental: Enable dataobj compaction modules (planner and worker
     # targets when selected via -target).
@@ -7091,6 +7069,9 @@ The `storage_config` block configures one of many possible stores for both the i
 # Storage (Swift) object storage backend.
 [swift: <swift_storage_config>]
 
+# Hedges object-storage reads. A read with no response after the delay gets
+# another request, and the first response wins. It applies to chunk reads, and
+# to the data-object reads of the querier and the dataobj-metastore-gateway.
 hedging:
   # If set to a non-zero value a second request will be issued at the provided
   # duration. Default is 0 (disabled)

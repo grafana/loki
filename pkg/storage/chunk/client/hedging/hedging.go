@@ -59,14 +59,9 @@ func (cfg *Config) RegisterFlags(f *flag.FlagSet) {
 
 // RegisterFlagsWithPrefix registers flags with prefix.
 func (cfg *Config) RegisterFlagsWithPrefix(prefix string, f *flag.FlagSet) {
-	cfg.RegisterFlagsWithPrefixAndDefaults(prefix, Config{UpTo: 2, MaxPerSecond: 5}, f)
-}
-
-// RegisterFlagsWithPrefixAndDefaults registers flags with prefix, with the given defaults.
-func (cfg *Config) RegisterFlagsWithPrefixAndDefaults(prefix string, defaults Config, f *flag.FlagSet) {
-	f.IntVar(&cfg.UpTo, prefix+"hedge-requests-up-to", defaults.UpTo, "The maximum number of requests for one call, including the original request.")
-	f.DurationVar(&cfg.At, prefix+"hedge-requests-at", defaults.At, "If set to a non-zero value a second request will be issued at the provided duration. Default is 0 (disabled)")
-	f.IntVar(&cfg.MaxPerSecond, prefix+"hedge-max-per-second", defaults.MaxPerSecond, "The maximum number of hedged requests per second. A hedged request above the limit is not sent.")
+	f.IntVar(&cfg.UpTo, prefix+"hedge-requests-up-to", 2, "The maximum number of requests for one call, including the original request.")
+	f.DurationVar(&cfg.At, prefix+"hedge-requests-at", 0, "If set to a non-zero value a second request will be issued at the provided duration. Default is 0 (disabled)")
+	f.IntVar(&cfg.MaxPerSecond, prefix+"hedge-max-per-second", 5, "The maximum number of hedged requests per second. A hedged request above the limit is not sent.")
 }
 
 // ClientWithRegisterer returns a hedged http client with instrumentation registered to the provided registerer.
