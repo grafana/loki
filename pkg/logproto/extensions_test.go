@@ -3,6 +3,7 @@ package logproto
 import (
 	"testing"
 
+	"github.com/prometheus/common/model"
 	"github.com/stretchr/testify/require"
 )
 
@@ -163,4 +164,50 @@ func TestQueryPatternsRequest_GetSampleQuery_InvalidQuery(t *testing.T) {
 
 	_, err := req.GetSampleQuery()
 	require.Error(t, err)
+}
+
+func TestShardsResponse_Merge(t *testing.T) {
+	stream := func(fp uint64) StreamSizing { return StreamSizing{Fingerprint: model.Fingerprint(fp)} }
+
+	for _, tc := range []struct {
+		desc     string
+		into     *ShardsResponse
+		other    *ShardsResponse
+		expected *ShardsSizing
+	}{
+		{
+			desc:  "no sizing on either side",
+			into:  &ShardsResponse{},
+			other: &ShardsResponse{},
+		},
+		{
+			desc:     "sizing of an empty response is kept, empty",
+			into:     &ShardsResponse{},
+			other:    &ShardsResponse{Sizing: &ShardsSizing{}},
+			expected: &ShardsSizing{},
+		},
+		{
+			desc:     "sizes are appended",
+			into:     &ShardsResponse{Sizing: &ShardsSizing{Streams: []StreamSizing{stream(1)}}},
+			other:    &ShardsResponse{Sizing: &ShardsSizing{Streams: []StreamSizing{stream(2)}, Chunks: []ChunkSizing{{Kb: 1}}}},
+			expected: &ShardsSizing{Streams: []StreamSizing{stream(1), stream(2)}, Chunks: []ChunkSizing{{Kb: 1}}},
+		},
+		{
+			desc:     "a later batch preserves the all-chunks marker",
+			into:     &ShardsResponse{Sizing: &ShardsSizing{AllChunks: true}},
+			other:    &ShardsResponse{Sizing: &ShardsSizing{Chunks: []ChunkSizing{{Kb: 1}}}},
+			expected: &ShardsSizing{AllChunks: true, Chunks: []ChunkSizing{{Kb: 1}}},
+		},
+		{
+			desc:     "a response without sizing keeps it",
+			into:     &ShardsResponse{Sizing: &ShardsSizing{}},
+			other:    &ShardsResponse{},
+			expected: &ShardsSizing{},
+		},
+	} {
+		t.Run(tc.desc, func(t *testing.T) {
+			tc.into.Merge(tc.other)
+			require.Equal(t, tc.expected, tc.into.Sizing)
+		})
+	}
 }

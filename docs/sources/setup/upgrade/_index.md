@@ -117,6 +117,14 @@ When the Logline Full-Text Index narrows a log query, `max_query_bytes_read` now
 
 The query size estimate that Loki checks against `max_query_bytes_read` now comes from index stats split into 8-hour intervals instead of 24-hour intervals. When a query covers only part of an interval, Loki estimates its size as if log volume were constant across that interval. Log volume usually follows a daily pattern, so estimating from a full day underestimated busy hours and overestimated quiet hours. Estimating from 8 hours gives more accurate estimates for queries over part of a day. As a result, a short query over a busy period can now exceed `max_query_bytes_read` when it did not before, and a query over a quiet period can pass when it did not before.
 
+### Experimental shard sizing across index gateways
+
+With per-index ownership enabled and a `sharded_path_prefix` configured, the index gateway client requests sizing data from the relevant table and fingerprint-shard owners. It merges their sizing data to produce the same plan as a gateway holding the full index. This applies to queries that read multiple tables or an index split by `tsdb_sharded_index_shard_factor`.
+
+This changes the `GetShards` request and response, which gain fields. Upgrade the index gateways before the queriers and query-frontends. Index gateways from earlier versions ignore the new request field and return shards. A client that gets shards where it asked for sizing sends the request whole to the owners of the first table of an unsplit index, as before, and counts it in `loki_index_gateway_client_get_shards_fallbacks_total`. An index split into shards can't be planned that way, so such requests fail until every index gateway is upgraded.
+
+The client counts each stream and each chunk once, including chunks indexed in two tables because they span midnight. When all participating index gateways precompute chunks, the plan also includes the chunk references for each query shard.
+
 ### Kafka client upgraded to franz-go 1.22
 
 Loki uses the franz-go library as its Kafka client. This release upgrades franz-go from v1.21.7 to v1.22.2. franz-go 1.22 changes some defaults, and Loki overrides them so that its Kafka clients behave as before. You don't need to change your configuration.

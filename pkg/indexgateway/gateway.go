@@ -1,11 +1,13 @@
 package indexgateway
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
 	"math"
 	"net/http"
+	"slices"
 	"sort"
 	"time"
 
@@ -457,6 +459,11 @@ func (g *Gateway) boundedShards(
 	g.metrics.preFilterChunks.WithLabelValues(routeShards).Observe(float64(ct))
 	g.metrics.postFilterChunks.WithLabelValues(routeShards).Observe(float64(ct))
 
+	resp.Statistics.Index.ShardsDuration = int64(time.Since(start))
+	if req.StreamSizing {
+		return sendShardsSizing(server, resp)
+	}
+
 	sp.AddEvent("send shards response", trace.WithAttributes(
 		attribute.Int("shards", len(resp.Shards)),
 	))
@@ -482,8 +489,6 @@ func (g *Gateway) boundedShards(
 		"end_delta", time.Since(req.Through.Time()).String(),
 	)
 
-	resp.Statistics.Index.ShardsDuration = int64(time.Since(start))
-
 	return server.Send(resp)
 }
 
@@ -505,6 +510,17 @@ func (g *Gateway) planShardsFromStore(ctx context.Context, tenant string, req *l
 	refs, err := g.indexQuerier.GetChunkRefsWithSizingInfo(ctx, tenant, req.From, req.Through, predicate)
 	if err != nil {
 		return nil, false, err
+	}
+	if req.StreamSizing {
+		resp, err := shardsSizingResponse(ctx, precompute, func(add func(logproto.ChunkRefWithSizingInfo) error) error {
+			for _, ref := range refs {
+				if err := add(ref); err != nil {
+					return err
+				}
+			}
+			return nil
+		})
+		return resp, false, err
 	}
 	resp, err := buildShardsResponse(req, refs, precompute)
 	return resp, false, err
@@ -591,24 +607,105 @@ func accumulateChunksToShards(
 	req *logproto.ShardsRequest,
 	filtered []logproto.ChunkRefWithSizingInfo,
 ) ([]logproto.Shard, error) {
-	// Retain per-stream sizing totals without retaining another copy of every chunk.
 	totals := make(map[model.Fingerprint]sharding.SizedFP, 1024)
-	for _, ref := range filtered {
+	addChunkTotals(totals, filtered)
+	return shardsForTotals(totals, req.TargetBytesPerShard), nil
+}
+
+// addChunkTotals adds the sizes of refs to the per-stream totals, without
+// retaining another copy of every chunk.
+func addChunkTotals(totals map[model.Fingerprint]sharding.SizedFP, refs []logproto.ChunkRefWithSizingInfo) {
+	for _, ref := range refs {
 		fp := model.Fingerprint(ref.Fingerprint)
 		x := totals[fp]
 		x.Fp = fp
 		x.Stats.Chunks++
 		x.Stats.Entries += uint64(ref.Entries)
-		x.Stats.Bytes += uint64(ref.KB << 10)
+		x.Stats.Bytes += uint64(ref.KB) << 10
 		totals[fp] = x
 	}
+}
+
+// shardsForTotals cuts the streams of totals into shards of about
+// targetBytesPerShard bytes.
+func shardsForTotals(totals map[model.Fingerprint]sharding.SizedFP, targetBytesPerShard uint64) []logproto.Shard {
 	series := sharding.SizedFPs(sharding.SizedFPsPool.Get(len(totals)))
 	defer func() { sharding.SizedFPsPool.Put(series) }()
 	for _, x := range totals {
 		series = append(series, x)
 	}
 	sort.Sort(series)
-	return series.ShardsFor(req.TargetBytesPerShard), nil
+	return series.ShardsFor(targetBytesPerShard)
+}
+
+const (
+	sizingStreamsPerMessage = 32 << 10
+	sizingChunksPerMessage  = 8 << 10
+)
+
+// shardsSizingResponse collects a sizing response from the matching chunk refs.
+// TSDB indexes a chunk in every daily table it touches. Retain the identity of
+// boundary chunks so the client can deduplicate them across tables. Other
+// chunks can be summed per stream unless the client needs them for execution.
+func shardsSizingResponse(ctx context.Context, precompute bool, walk func(func(logproto.ChunkRefWithSizingInfo) error) error) (*logproto.ShardsResponse, error) {
+	sizing := &logproto.ShardsSizing{AllChunks: precompute}
+	var totals map[model.Fingerprint]logproto.StreamSizing
+	if !precompute {
+		totals = make(map[model.Fingerprint]logproto.StreamSizing)
+	}
+	var chunks int64
+	if err := walk(func(ref logproto.ChunkRefWithSizingInfo) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		chunks++
+		if precompute || spansIndexTables(ref.From, ref.Through) {
+			sizing.Chunks = append(sizing.Chunks, logproto.ChunkSizing{Ref: ref.ChunkRef, Kb: ref.KB, Entries: ref.Entries})
+			return nil
+		}
+		fp := model.Fingerprint(ref.Fingerprint)
+		total := totals[fp]
+		total.Fingerprint = fp
+		total.Chunks++
+		total.Entries += uint64(ref.Entries)
+		total.Bytes += uint64(ref.KB) << 10
+		totals[fp] = total
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+
+	if len(totals) > 0 {
+		sizing.Streams = make([]logproto.StreamSizing, 0, len(totals))
+		for _, total := range totals {
+			sizing.Streams = append(sizing.Streams, total)
+		}
+		slices.SortFunc(sizing.Streams, func(a, b logproto.StreamSizing) int { return cmp.Compare(a.Fingerprint, b.Fingerprint) })
+	}
+	resp := &logproto.ShardsResponse{Sizing: sizing}
+	resp.Statistics.Index.TotalChunks = chunks
+	resp.Statistics.Index.PostFilterChunks = chunks
+	return resp, nil
+}
+
+// sendShardsSizing sends resp in messages of bounded size, the statistics and
+// the first sizes in the first one. The client merges the messages.
+func sendShardsSizing(server logproto.IndexGateway_GetShardsServer, resp *logproto.ShardsResponse) error {
+	streams, chunks := resp.Sizing.Streams, resp.Sizing.Chunks
+	allChunks := resp.Sizing.AllChunks
+	for {
+		n := min(len(streams), sizingStreamsPerMessage)
+		m := min(len(chunks), sizingChunksPerMessage)
+		resp.Sizing = &logproto.ShardsSizing{Streams: streams[:n], Chunks: chunks[:m], AllChunks: allChunks}
+		if err := server.Send(resp); err != nil {
+			return err
+		}
+		streams, chunks = streams[n:], chunks[m:]
+		if len(streams) == 0 && len(chunks) == 0 {
+			return nil
+		}
+		resp = &logproto.ShardsResponse{}
+	}
 }
 
 // chunkGroupsForShards buckets the given chunk refs into one group per shard.
