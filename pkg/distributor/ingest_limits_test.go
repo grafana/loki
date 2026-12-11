@@ -717,7 +717,7 @@ func newMockFrontendRingClient(clients []*mockIngestLimitsFrontendPoolClient, re
 func TestIngestLimitsFrontendRingClient_TimeoutMaxRetries(t *testing.T) {
 	t.Run("request timeout fails over to the next instance", func(t *testing.T) {
 		clients := []*mockIngestLimitsFrontendPoolClient{{wait: time.Minute}, {wait: 0}}
-		client := newMockFrontendRingClient(clients, time.Second, 1)
+		client := newMockFrontendRingClient(clients, time.Second, 2)
 		// Do not random shuffle the clients.
 		client.shuffle = func(int, func(i, j int)) {}
 		_, err := client.ExceedsLimits(t.Context(), &proto.ExceedsLimitsRequest{
@@ -750,7 +750,7 @@ func TestIngestLimitsFrontendRingClient_TimeoutMaxRetries(t *testing.T) {
 
 	t.Run("stops after max retries", func(t *testing.T) {
 		clients := []*mockIngestLimitsFrontendPoolClient{{wait: time.Minute}, {wait: time.Minute}, {wait: 0}}
-		client := newMockFrontendRingClient(clients, 100*time.Millisecond, 1)
+		client := newMockFrontendRingClient(clients, 100*time.Millisecond, 2)
 		client.shuffle = func(int, func(i, j int)) {}
 		_, err := client.ExceedsLimits(t.Context(), &proto.ExceedsLimitsRequest{
 			Tenant: "foo",
@@ -774,7 +774,7 @@ func TestIngestLimitsFrontendRingClient_TimeoutMaxRetries(t *testing.T) {
 			}},
 		})
 		require.Error(t, err)
-		require.Equal(t, int64(4), clients[0].calls.Load())
+		require.Equal(t, int64(3), clients[0].calls.Load())
 	})
 
 	t.Run("canceled context returns err", func(t *testing.T) {

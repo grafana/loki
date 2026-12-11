@@ -110,15 +110,12 @@ func (c *ingestLimitsFrontendRingClient) withRandomShuffle(ctx context.Context, 
 // if maxRetries is zero, until the context is canceled.
 func (c *ingestLimitsFrontendRingClient) walkInstances(ctx context.Context, instances []ring.InstanceDesc, f func(ctx context.Context, client proto.IngestLimitsFrontendClient) error) error {
 	// There is a bug in dskit/backoff where MaxRetries is not the number of
-	// retries but the number of attempts.
-	maxRetries := c.maxRetries
-	if maxRetries > 0 {
-		maxRetries++
-	}
+	// retries but the number of attempts. We document it here and ignore it.
+	// The tests assert the broken behavior of backoff.
 	b := backoff.New(ctx, backoff.Config{
 		MinBackoff: time.Millisecond,
 		MaxBackoff: time.Second,
-		MaxRetries: maxRetries,
+		MaxRetries: c.maxRetries,
 	})
 	// Pass the instance to f. If it fails, failover to the next instance.
 	// Repeat until max attempts or the context is canceled.
@@ -140,7 +137,7 @@ func (c *ingestLimitsFrontendRingClient) walkInstances(ctx context.Context, inst
 		return nil
 	}
 	if lastErr != nil {
-		level.Error(c.logger).Log("msg", "failed to send request to limits frontend", "err", lastErr, "attempts", b.NumRetries())
+		level.Error(c.logger).Log("msg", "failed to send request to limits service", "err", lastErr, "attempts", b.NumRetries())
 	}
 	return b.Err()
 }
