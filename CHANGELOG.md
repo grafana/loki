@@ -1,5 +1,19 @@
 # Changelog
 
+## [3.7.12](https://github.com/grafana/loki/compare/v3.7.11...v3.7.12) (2026-12-11)
+
+
+### Bug Fixes
+
+* **compactor:** Scope BoltDB RemoveChunk to current index table period ([#23402](https://github.com/grafana/loki/issues/23402)) ([d1ad9f9](https://github.com/grafana/loki/commit/d1ad9f932fa373b0db74229e235a2c63a7a1905b))
+* **ingester:** Fix non-determinism in ingester sync flushes [release-3.7.x] ([#26896](https://github.com/grafana/loki/issues/26896)) ([aea4d4c](https://github.com/grafana/loki/commit/aea4d4cd476b3193760636159e8f0c97e0b9d679))
+* **logql:** Anchor the leading literal of a pattern line filter [release-3.7.x] ([#27089](https://github.com/grafana/loki/issues/27089)) ([ad06be2](https://github.com/grafana/loki/commit/ad06be2227c1765b5172d254a09a5479216bdb29))
+* **security/MEDIUM/:** Update module github.com/moby/moby/v2 to v2.0.0-beta.25 [SECURITY] (release-3.7.x) ([#26892](https://github.com/grafana/loki/issues/26892)) ([01888b6](https://github.com/grafana/loki/commit/01888b6d0357124aff9a4573f84690b0b1944c81))
+* **security/MEDIUM/:** Update module github.com/moby/moby/v2 to v2.0.0-beta.25 [SECURITY] (release-3.7.x) ([#26914](https://github.com/grafana/loki/issues/26914)) ([c0d9318](https://github.com/grafana/loki/commit/c0d9318624025a40731575d11e38ab5ae4fc60bd))
+* **security/UNKNOWN/pkg/push:** Update module golang.org/x/net to v0.64.0 [SECURITY] (release-3.7.x) ([#27083](https://github.com/grafana/loki/issues/27083)) ([2b0048e](https://github.com/grafana/loki/commit/2b0048e0ffad8a29bca55e482aaf83f4e710908e))
+* **security/UNKNOWN/:** Update module github.com/containerd/containerd/v2 to v2.4.2 [SECURITY] (release-3.7.x) ([#26918](https://github.com/grafana/loki/issues/26918)) ([a6b08f9](https://github.com/grafana/loki/commit/a6b08f944e69dd4529da52f417cb2de9813efd9a))
+* **security/UNKNOWN/:** Update module golang.org/x/net to v0.64.0 [SECURITY] (release-3.7.x) ([#27082](https://github.com/grafana/loki/issues/27082)) ([7cd7e55](https://github.com/grafana/loki/commit/7cd7e5584322d0dc7cdb41b8a4e49d447976eb6e))
+
 ## [3.7.11](https://github.com/grafana/loki/compare/v3.7.10...v3.7.11) (2026-11-27)
 
 
