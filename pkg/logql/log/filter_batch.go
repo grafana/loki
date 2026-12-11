@@ -112,7 +112,7 @@ func (l *containsFilter) filterBatch(batch LinesBatch, srcIndexes, dstIndexes []
 	// srcIndexes holds as many indexes as the batch has lines.
 	if l.caseInsensitive || len(srcIndexes) != batch.count() {
 		for _, i := range srcIndexes {
-			if contains(batch.line(i), l.match, l.caseInsensitive) {
+			if contains(batch.line(i), l.match, l.caseInsensitive, l.rare) {
 				dstIndexes = append(dstIndexes, i)
 			}
 		}
