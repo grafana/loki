@@ -92,11 +92,15 @@ type stream struct {
 }
 
 type chunkDesc struct {
-	chunk   *chunkenc.MemChunk
-	closed  bool
-	synced  bool
-	flushed time.Time
-	reason  string
+	chunk     *chunkenc.MemChunk
+	closed    bool
+	synced    bool
+	maxAgeCut bool
+	flushed   time.Time
+	reason    string
+
+	// time bounds of the chunk, used for max age cuts
+	minTs, maxTs time.Time
 
 	lastUpdated time.Time
 
@@ -365,7 +369,7 @@ func (s *stream) storeEntries(ctx context.Context, entries []logproto.Entry, usa
 	storedEntries := make([]logproto.Entry, 0, len(entries))
 	for i := 0; i < len(entries); i++ {
 		chunk := s.chunks[len(s.chunks)-1]
-		if chunk.closed || !chunk.chunk.SpaceFor(&entries[i]) || s.cutChunkForSynchronization(entries[i].Timestamp, s.highestTs, chunk, s.cfg.SyncPeriod, s.cfg.SyncMinUtilization) {
+		if chunk.closed || !chunk.chunk.SpaceFor(&entries[i]) || s.cutChunkForMaxAge(entries[i].Timestamp, chunk, s.cfg.MaxChunkAge) || s.cutChunkForSynchronization(entries[i].Timestamp, s.highestTs, chunk, s.cfg.SyncPeriod, s.cfg.SyncMinUtilization) {
 			chunk = s.cutChunk(ctx)
 		}
 
@@ -384,6 +388,12 @@ func (s *stream) storeEntries(ctx context.Context, entries []logproto.Entry, usa
 			s.handleLoggingOfDuplicateEntry(entries[i])
 		}
 		chunk.observeRecordTimestamp(recordTime)
+		if chunk.minTs.IsZero() || entries[i].Timestamp.Before(chunk.minTs) {
+			chunk.minTs = entries[i].Timestamp
+		}
+		if entries[i].Timestamp.After(chunk.maxTs) {
+			chunk.maxTs = entries[i].Timestamp
+		}
 
 		s.entryCt++
 		s.lastLine.ts = entries[i].Timestamp
@@ -548,6 +558,35 @@ func (s *stream) cutChunk(ctx context.Context) *chunkDesc {
 		chunk: s.NewChunk(),
 	})
 	return s.chunks[len(s.chunks)-1]
+}
+
+// cutChunkForMaxAge reports whether appending an entry at ts would make the chunk span more than maxAge.
+// Cutting on append, on entry timestamps, makes replicas cut before the same entry.
+func (s *stream) cutChunkForMaxAge(ts time.Time, c *chunkDesc, maxAge time.Duration) bool {
+	if maxAge <= 0 {
+		return false
+	}
+
+	if c.minTs.IsZero() && c.chunk.Size() > 0 {
+		// Chunks restored from a checkpoint don't have the bounds cached yet.
+		c.minTs, c.maxTs = c.chunk.Bounds()
+	}
+	if c.minTs.IsZero() {
+		return false
+	}
+
+	from, to := c.minTs, c.maxTs
+	if ts.Before(from) {
+		from = ts
+	}
+	if ts.After(to) {
+		to = ts
+	}
+	if to.Sub(from) > maxAge {
+		c.maxAgeCut = true
+		return true
+	}
+	return false
 }
 
 // Returns true, if chunk should be cut before adding new entry. This is done to make ingesters
