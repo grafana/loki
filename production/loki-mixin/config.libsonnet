@@ -74,5 +74,19 @@
     // Enable panels that depend on autoscaler metrics
     // (loki_autoscaler_min_replicas / loki_autoscaler_max_replicas).
     autoscaling_metrics: false,
+
+    // The read replica (-target=read-replica) is experimental.
+    read_replica: {
+      // Whether or not to include the read replica's alerts.
+      enabled: false,
+      // Selects the read replicas' series.
+      selector: 'container="read-replica"',
+      // The read replicas' -read-replica.retain-period, in seconds.
+      retain_period_seconds: 3 * 60 * 60,
+      // The read replicas' -read-replica.checkpoint-interval, in seconds.
+      checkpoint_interval_seconds: 5 * 60,
+      // How far behind its partition a read replica may consume, in seconds.
+      max_lag_seconds: 5 * 60,
+    },
   },
 }
