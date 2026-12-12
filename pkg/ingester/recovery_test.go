@@ -11,6 +11,7 @@ import (
 
 	"github.com/go-kit/log"
 	"github.com/grafana/dskit/user"
+	promtestutil "github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/prometheus/prometheus/model/labels"
 	"github.com/prometheus/prometheus/tsdb/chunks"
 	"github.com/prometheus/prometheus/tsdb/record"
@@ -414,6 +415,142 @@ func TestRecoveryRestoresRecordTimestampFromWAL(t *testing.T) {
 			require.Len(t, chunks, 1)
 			require.Equal(t, 4, chunks[0].chunk.Size())
 			require.True(t, tc.want.Equal(chunks[0].ingestedAt), "got %s, want %s", chunks[0].ingestedAt, tc.want)
+		})
+	}
+}
+
+func TestRecoverWALRecordsOutOfCounterOrder(t *testing.T) {
+	const (
+		tenant   = "test"
+		selector = `{app="foo"}`
+	)
+	lbls := labels.FromStrings("app", "foo")
+	ctx := user.InjectOrgID(context.Background(), tenant)
+
+	entries := func(from, to int) []logproto.Entry {
+		out := make([]logproto.Entry, 0, to-from+1)
+		for n := from; n <= to; n++ {
+			out = append(out, logproto.Entry{Timestamp: time.Unix(int64(n), 0), Line: fmt.Sprintf("line %d", n)})
+		}
+		return out
+	}
+	entriesRecord := func(ref chunks.HeadSeriesRef, lines [2]int) []byte {
+		rec := &wal.Record{}
+		rec.Reset()
+		rec.UserID = tenant
+		counterAfterLastEntry := int64(lines[1])
+		rec.AddEntries(uint64(ref), counterAfterLastEntry, entries(lines[0], lines[1])...)
+		return rec.EncodeEntries(wal.CurrentEntriesRec, nil)
+	}
+
+	newIngester := func(t *testing.T) *Ingester {
+		limits, err := validation.NewOverrides(defaultLimitsTestConfig(), nil)
+		require.NoError(t, err)
+		i, err := New(defaultIngesterTestConfig(t), client.Config{}, &mockStore{chunks: map[string][]chunk.Chunk{}}, limits, loki_runtime.DefaultTenantConfigs(), nil, writefailures.Cfg{}, constants.Loki, log.NewNopLogger(), nil, mockReadRingWithOneActiveIngester(), nil)
+		require.NoError(t, err)
+		return i
+	}
+	push := func(t *testing.T, i *Ingester, from, to int) {
+		_, err := i.Push(ctx, &logproto.PushRequest{Streams: []logproto.Stream{
+			{Labels: lbls.String(), Entries: entries(from, to)},
+		}})
+		require.NoError(t, err)
+	}
+	// flushFirstChunk closes the stream's head chunk and removes it from memory
+	// the way the flush loop does once the chunk is in the store.
+	flushFirstChunk := func(t *testing.T, i *Ingester) {
+		inst, err := i.GetOrCreateInstance(tenant)
+		require.NoError(t, err)
+		require.NoError(t, inst.forAllStreams(ctx, func(s *stream) error {
+			s.chunkMtx.Lock()
+			s.cutChunk(ctx)
+			s.chunks[0].flushed = time.Now().Add(-i.cfg.RetainPeriod - time.Second)
+			s.chunkMtx.Unlock()
+			i.removeFlushedChunks(inst, s, false)
+			return nil
+		}))
+	}
+
+	for _, tc := range []struct {
+		desc string
+		// Lines 1 to flushedThrough were flushed to the store before the
+		// checkpoint, and lines up to checkpointedThrough were in memory then.
+		flushedThrough      int
+		checkpointedThrough int
+		// Line ranges of the stream's WAL records, in the order they reached the WAL.
+		records        [][2]int
+		wantDuplicates float64
+	}{
+		{
+			desc:    "no checkpoint",
+			records: [][2]int{{501, 1000}, {1, 500}},
+		},
+		{
+			desc:                "segments overlap the checkpoint",
+			flushedThrough:      100,
+			checkpointedThrough: 250,
+			records:             [][2]int{{501, 1000}, {251, 500}, {101, 250}, {1, 100}},
+			wantDuplicates:      250,
+		},
+	} {
+		t.Run(tc.desc, func(t *testing.T) {
+			i := newIngester(t)
+			recoverer := newIngesterRecoverer(i)
+
+			ref := chunks.HeadSeriesRef(1)
+			segments := [][]byte{(&wal.Record{
+				UserID: tenant,
+				Series: []record.RefSeries{{Ref: ref, Labels: lbls}},
+			}).EncodeSeries(nil)}
+			if tc.checkpointedThrough > 0 {
+				live := newIngester(t)
+				push(t, live, 1, tc.flushedThrough)
+				flushFirstChunk(t, live)
+				push(t, live, tc.flushedThrough+1, tc.checkpointedThrough)
+				iter := newIngesterSeriesIter(live).Iter()
+				require.True(t, iter.Next())
+				require.Equal(t, int64(tc.checkpointedThrough), iter.Stream().EntryCt)
+				require.NoError(t, recoverer.Series(iter.Stream()))
+				ref = chunks.HeadSeriesRef(iter.Stream().Fingerprint)
+				segments = nil
+			}
+			for _, lines := range tc.records {
+				segments = append(segments, entriesRecord(ref, lines))
+			}
+
+			require.NoError(t, RecoverWAL(context.Background(), &MemoryWALReader{xs: segments}, recoverer))
+			recoverer.Close()
+
+			result := mockQuerierServer{ctx: ctx}
+			require.NoError(t, i.Query(&logproto.QueryRequest{
+				Selector:  selector,
+				Limit:     2000,
+				Start:     time.Unix(0, 0),
+				End:       time.Unix(2000, 0),
+				Direction: logproto.FORWARD,
+				Plan:      testutil.MustPlan(selector),
+			}, &result))
+			seen := map[string]int{}
+			for _, resp := range result.resps {
+				for _, s := range resp.Streams {
+					for _, e := range s.Entries {
+						seen[e.Line]++
+					}
+				}
+			}
+			var lost, duplicated []string
+			for _, e := range entries(tc.flushedThrough+1, 1000) {
+				switch seen[e.Line] {
+				case 0:
+					lost = append(lost, e.Line)
+				case 1:
+				default:
+					duplicated = append(duplicated, e.Line)
+				}
+			}
+			require.Len(t, lost, 0, "lines lost after replay")
+			require.Len(t, duplicated, 0, "lines duplicated after replay")
+			require.Equal(t, tc.wantDuplicates, promtestutil.ToFloat64(i.metrics.duplicateEntriesTotal))
 		})
 	}
 }
