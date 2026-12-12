@@ -1,6 +1,9 @@
 package s3
 
 import (
+	"errors"
+	"fmt"
+	"maps"
 	"net/http"
 
 	"github.com/go-kit/log"
@@ -17,22 +20,40 @@ const (
 
 // NewBucketClient creates a new S3 bucket client
 func NewBucketClient(cfg Config, name string, logger log.Logger, wrapRT func(http.RoundTripper) http.RoundTripper) (objstore.Bucket, error) {
+	names, err := cfg.bucketNames()
+	if err != nil {
+		return nil, err
+	}
 	s3Cfg, err := newS3Config(cfg)
 	if err != nil {
 		return nil, err
 	}
 
-	return s3.NewBucketWithConfig(logger, s3Cfg, name, wrapRT)
+	buckets := make([]objstore.Bucket, 0, len(names))
+	for _, bucketName := range names {
+		bucketCfg := s3Cfg
+		bucketCfg.Bucket = bucketName
+		// Thanos consumes the storage-class header from this map during
+		// construction. Give every bucket its own copy.
+		bucketCfg.PutUserMetadata = maps.Clone(s3Cfg.PutUserMetadata)
+		b, err := s3.NewBucketWithConfig(logger, bucketCfg, name, wrapRT)
+		if err != nil {
+			for _, opened := range buckets {
+				err = errors.Join(err, opened.Close())
+			}
+			return nil, fmt.Errorf("create S3 bucket %q: %w", bucketName, err)
+		}
+		buckets = append(buckets, b)
+	}
+	if len(buckets) == 1 {
+		return buckets[0], nil
+	}
+	return &multiBucket{Bucket: buckets[0], buckets: buckets}, nil
 }
 
 // NewBucketReaderClient creates a new S3 bucket client
 func NewBucketReaderClient(cfg Config, name string, logger log.Logger, wrapRT func(http.RoundTripper) http.RoundTripper) (objstore.BucketReader, error) {
-	s3Cfg, err := newS3Config(cfg)
-	if err != nil {
-		return nil, err
-	}
-
-	return s3.NewBucketWithConfig(logger, s3Cfg, name, wrapRT)
+	return NewBucketClient(cfg, name, logger, wrapRT)
 }
 
 func newS3Config(cfg Config) (s3.Config, error) {
