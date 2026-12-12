@@ -297,6 +297,8 @@ func (p *naivePlanner) Plan() []string {
 
 func (p *naivePlanner) Groups() [][]string { return p.groups }
 
+func (p *naivePlanner) Pending() [][]string { return p.groups[p.idx:] }
+
 func naivePlannerFactory(metas []store.Meta, maxJobSizeBytes int64) CompactionPlanner {
 	return newNaivePlanner(metas, maxJobSizeBytes)
 }

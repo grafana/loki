@@ -12,6 +12,7 @@ type Metrics struct {
 	jobsInFlight               prometheus.Gauge
 	availableIndexes           prometheus.Gauge
 	pendingJobs                prometheus.Gauge
+	oldestWaitingIndexAge      prometheus.GaugeFunc
 	longPollWaiting            prometheus.Gauge
 	jobRequestsTotal           prometheus.Counter
 	tickDuration               prometheus.Histogram
@@ -21,8 +22,9 @@ type Metrics struct {
 	indexesDeleteFailuresTotal prometheus.Counter
 }
 
-// NewMetrics creates a new Metrics instance.
-func NewMetrics(reg prometheus.Registerer) *Metrics {
+// NewMetrics creates a new Metrics instance. oldestWaitingIndexAge is called
+// on every collection and must be safe for concurrent use.
+func NewMetrics(reg prometheus.Registerer, oldestWaitingIndexAge func() float64) *Metrics {
 	return &Metrics{
 		jobsCreatedTotal: promauto.With(reg).NewCounter(prometheus.CounterOpts{
 			Name: "logline_index_scheduler_jobs_created_total",
@@ -44,6 +46,10 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 			Name: "logline_index_scheduler_pending_jobs",
 			Help: "Number of compaction jobs planned but not yet assigned to a worker.",
 		}),
+		oldestWaitingIndexAge: promauto.With(reg).NewGaugeFunc(prometheus.GaugeOpts{
+			Name: "logline_index_scheduler_oldest_waiting_index_age_seconds",
+			Help: "Age in seconds of the oldest index planned for compaction or in a running job, or zero when none is waiting. A group of merged indexes only counts from when its newest index was written.",
+		}, oldestWaitingIndexAge),
 		longPollWaiting: promauto.With(reg).NewGauge(prometheus.GaugeOpts{
 			Name: "logline_index_scheduler_long_poll_waiting",
 			Help: "Number of workers currently blocked in long poll waiting for work",

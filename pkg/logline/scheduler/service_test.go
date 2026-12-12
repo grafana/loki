@@ -1163,3 +1163,109 @@ func TestService_RebuildPlanner_ReportsUnreadableIndexes(t *testing.T) {
 	svc.rebuildPlanner(s.Snapshot())
 	require.Zero(t, testutil.ToFloat64(svc.metrics.indexesUnreadable))
 }
+
+// waitingMeta returns a stub index for 2024-01-01 written at createdAt. Any two
+// of them share a compaction key and fit in one job under testConfig(t, 8).
+func waitingMeta(hash string, createdAt time.Time, compactedFrom ...string) store.Meta {
+	return store.Meta{
+		Date:          "2024-01-01",
+		Hash:          hash,
+		Version:       "v3",
+		MinLogTs:      time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC),
+		MaxLogTs:      time.Date(2024, 1, 1, 23, 59, 59, 0, time.UTC),
+		MinRecordTs:   time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC),
+		MaxRecordTs:   time.Date(2024, 1, 1, 23, 59, 59, 0, time.UTC),
+		CompactedFrom: compactedFrom,
+		CreatedAt:     createdAt,
+	}
+}
+
+func TestService_OldestWaitingIndexAge(t *testing.T) {
+	now := time.Now()
+	for _, tc := range []struct {
+		name  string
+		metas []store.Meta
+		want  time.Duration
+	}{
+		{
+			name: "nothing waiting",
+		},
+		{
+			name: "planned group counts from its oldest index",
+			metas: []store.Meta{
+				waitingMeta("hash1", now.Add(-time.Hour)),
+				waitingMeta("hash2", now.Add(-30*time.Minute)),
+			},
+			want: time.Hour,
+		},
+		{
+			name: "merged index age is ignored when the group has a builder-written index",
+			metas: []store.Meta{
+				waitingMeta("merged1", now.Add(-5*time.Hour), "2024-01-01/old1"),
+				waitingMeta("hash1", now.Add(-20*time.Minute)),
+			},
+			want: 20 * time.Minute,
+		},
+		{
+			name: "group of merged indexes counts from its newest index",
+			metas: []store.Meta{
+				waitingMeta("merged1", now.Add(-3*time.Hour), "2024-01-01/old1"),
+				waitingMeta("merged2", now.Add(-10*time.Minute), "2024-01-01/old2"),
+			},
+			want: 10 * time.Minute,
+		},
+		{
+			name: "index with nothing to merge with is not waiting",
+			metas: []store.Meta{
+				waitingMeta("hash1", now.Add(-10*time.Hour)),
+			},
+		},
+		{
+			name: "indexes without a write time are ignored",
+			metas: []store.Meta{
+				waitingMeta("hash1", time.Time{}),
+				waitingMeta("hash2", time.Time{}),
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			svc, indexStore, bucket := newTestService(t)
+			for _, m := range tc.metas {
+				uploadMeta(t, bucket, m)
+			}
+			pollStore(t, indexStore)
+			svc.rebuildPlanner(indexStore.Snapshot())
+
+			require.InDelta(t, tc.want.Seconds(), testutil.ToFloat64(svc.metrics.oldestWaitingIndexAge), time.Minute.Seconds())
+		})
+	}
+}
+
+func TestService_OldestWaitingIndexAge_CountsRunningJobs(t *testing.T) {
+	svc, indexStore, bucket := newTestService(t)
+	now := time.Now()
+	uploadMeta(t, bucket, waitingMeta("hash1", now.Add(-2*time.Hour)))
+	uploadMeta(t, bucket, waitingMeta("hash2", now.Add(-time.Hour)))
+	pollStore(t, indexStore)
+	svc.rebuildPlanner(indexStore.Snapshot())
+
+	job := svc.assignJob("worker1")
+	require.NotNil(t, job)
+	require.Empty(t, svc.planner.Pending())
+	require.InDelta(t, (2 * time.Hour).Seconds(), testutil.ToFloat64(svc.metrics.oldestWaitingIndexAge), time.Minute.Seconds())
+
+	require.NoError(t, svc.jobs.remove(job.ID))
+	require.Zero(t, testutil.ToFloat64(svc.metrics.oldestWaitingIndexAge))
+}
+
+// The gauge is scraped from the moment the service is constructed, but the job
+// store is only created in starting().
+func TestService_OldestWaitingIndexAge_BeforeStarting(t *testing.T) {
+	bucket := objstore.NewInMemBucket()
+	s, err := store.NewStore(bucket, store.Config{MinDate: "0001-01-01"}, log.NewNopLogger(), nil)
+	require.NoError(t, err)
+	svc, err := New(s, stubLimits{}, testConfig(t, 8), log.NewNopLogger(), prometheus.NewRegistry())
+	require.NoError(t, err)
+
+	require.Zero(t, testutil.ToFloat64(svc.metrics.oldestWaitingIndexAge))
+}

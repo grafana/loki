@@ -109,6 +109,8 @@ func (p *overlapPlanner) Plan() []string {
 // GroupCount returns the total number of planned compaction jobs.
 func (p *overlapPlanner) Groups() [][]string { return p.groups }
 
+func (p *overlapPlanner) Pending() [][]string { return p.groups[p.idx:] }
+
 // planOverlapGroups clusters metas by time-range overlap, then greedily packs
 // consecutive time-sorted indexes within each cluster into multi-source jobs.
 // Consecutive indexes have the highest mutual overlap, so grouping them together
