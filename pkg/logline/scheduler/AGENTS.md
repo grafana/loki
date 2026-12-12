@@ -50,7 +50,7 @@ As a fast path, compactors send `last_completed_job_id` with their next job requ
 
 ### 9. Single service mutex
 
-All mutable state (`jobs`, `planner`, `completedSources`, `workCh`) is guarded by `s.mu`. The `jobStore` has no internal locking — callers must hold `s.mu`. `tick()` holds the lock for its entire body. Methods like `rebuildPlanner`, `resolveCompletedWork`, `notifyWorkers`, `assignJob`, and `markSourcesCompleted` take the lock themselves for use by the handler and tests.
+All mutable state (`jobs`, `planner`, `completedSources`, `indexAges`, `workCh`) is guarded by `s.mu`. The `jobStore` has no internal locking — callers must hold `s.mu`. `tick()` holds the lock for its entire body. Methods like `rebuildPlanner`, `resolveCompletedWork`, `notifyWorkers`, `assignJob`, and `markSourcesCompleted` take the lock themselves for use by the handler and tests.
 
 ## Key design decisions
 
@@ -60,6 +60,7 @@ All mutable state (`jobs`, `planner`, `completedSources`, `workCh`) is guarded b
 type CompactionPlanner interface {
     Plan() []string
     Groups() [][]string
+    Pending() [][]string
 }
 ```
 
@@ -93,7 +94,7 @@ Compactors block on `waitForWork()` which returns a `<-chan struct{}`. When `not
 | `job.go` | `Job` struct, `Job.Response()` (converts to API wire type), `jobID` (deterministic hashing) |
 | `job_store.go` | Disk-persisted job state: add/remove/expire with atomic write and rollback |
 | `config.go` | Config assembled from `logline.compaction` and `logline.retention`, Validate applies defaults for zero values |
-| `metrics.go` | 9 prometheus metrics via `promauto.With(reg)` |
+| `metrics.go` | 13 prometheus metrics via `promauto.With(reg)` |
 | `api/api.go` | Shared HTTP API contract: route constants, long poll timing, `JobResponse` wire type, request/response helpers (package `schedulerapi`) |
 
 ## Key metrics
@@ -103,6 +104,7 @@ logline_index_scheduler_jobs_created_total       # jobs assigned to compactors
 logline_index_scheduler_jobs_completed_total       # jobs completed, by reason={worker_report,state_change,expiration,abandon}
 logline_index_scheduler_jobs_in_flight            # current in-flight count
 logline_index_scheduler_available_indexes         # indexes eligible for compaction
+logline_index_scheduler_oldest_waiting_index_age_seconds # age of the oldest index in a planned group or running job; compaction lag
 logline_index_scheduler_long_poll_waiting         # compactors blocked in long poll
 logline_index_scheduler_job_requests_total        # HTTP requests from compactors
 logline_index_scheduler_tick_duration_seconds     # wall-clock time of each tick cycle

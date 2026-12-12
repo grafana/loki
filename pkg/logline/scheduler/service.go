@@ -33,7 +33,8 @@ type Service struct {
 	// longPollTimeout is schedulerapi.LongPollTimeout. Tests shorten it.
 	longPollTimeout time.Duration
 
-	// mu guards all mutable state: jobs, planner, completedSources, workCh.
+	// mu guards all mutable state: jobs, planner, completedSources, indexAges,
+	// workCh.
 	mu      sync.Mutex
 	jobs    *jobStore
 	planner CompactionPlanner
@@ -45,10 +46,20 @@ type Service struct {
 	// (causing redundant compaction of the same indexes).
 	completedSources map[string]struct{}
 
+	// indexAges holds the write time of each active index in the snapshot the
+	// planner was last built from, for the oldest waiting index gauge.
+	indexAges map[string]indexAge
+
 	// workCh is closed when new work might be available. Workers waiting in
 	// long poll select on this channel. It is replaced (not reused) after each
 	// notification to avoid spurious wakeups from stale channels.
 	workCh chan struct{}
+}
+
+// indexAge is what the oldest waiting index gauge needs from an index's meta.
+type indexAge struct {
+	createdAt time.Time
+	leaf      bool // written by a builder rather than by compaction
 }
 
 // New creates a new scheduler Service. The jobStore is not created here — it
@@ -65,11 +76,11 @@ func New(indexStore *store.Store, lim limits.Limits, cfg Config, logger log.Logg
 		store:            indexStore,
 		logger:           logger,
 		longPollTimeout:  schedulerapi.LongPollTimeout,
-		metrics:          NewMetrics(reg),
 		planner:          newOverlapPlanner(nil, int64(cfg.Compaction.MaxJobSize)),
 		completedSources: make(map[string]struct{}),
 		workCh:           make(chan struct{}),
 	}
+	s.metrics = NewMetrics(reg, s.oldestWaitingIndexAge)
 
 	s.Service = services.NewBasicService(s.starting, s.running, s.stopping)
 
@@ -287,6 +298,12 @@ func (s *Service) rebuildPlannerLocked(snap *store.Snapshot) {
 	active := snap.Active()
 	inFlight := s.jobs.inFlightSourceIDs()
 
+	// Recorded before the filter below, which reuses active's backing array.
+	s.indexAges = make(map[string]indexAge, len(active))
+	for _, m := range active {
+		s.indexAges[m.ID()] = indexAge{createdAt: m.CreatedAt, leaf: len(m.CompactedFrom) == 0}
+	}
+
 	available := active[:0]
 	for _, m := range active {
 		id := m.ID()
@@ -332,6 +349,66 @@ func (s *Service) rebuildPlannerLocked(snap *store.Snapshot) {
 	// Seed the pending-jobs counter from the freshly-built planner. Each
 	// successful assignJob decrements it; rebuilds reset it.
 	s.metrics.pendingJobs.Set(float64(len(planner.Groups())))
+}
+
+// oldestWaitingIndexAge returns how many seconds the oldest index waiting for
+// compaction has waited, or zero when none is waiting. Indexes wait while they
+// are in a planned group or a running job. Indexes the planner skipped, such
+// as an index with nothing to merge with, are not waiting.
+func (s *Service) oldestWaitingIndexAge() float64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	var oldest time.Time
+	observe := func(sourceIDs []string) {
+		since := s.waitingSinceLocked(sourceIDs)
+		if !since.IsZero() && (oldest.IsZero() || since.Before(oldest)) {
+			oldest = since
+		}
+	}
+	for _, group := range s.planner.Pending() {
+		observe(group)
+	}
+	// The job store is created in starting(), which can run after the first
+	// scrape.
+	if s.jobs != nil {
+		for _, j := range s.jobs.jobs {
+			observe(j.SourceIDs)
+		}
+	}
+
+	if oldest.IsZero() {
+		return 0
+	}
+	return max(time.Since(oldest).Seconds(), 0)
+}
+
+// waitingSinceLocked returns when a group of sources started waiting: when
+// its oldest builder-written index was written or, for a group of merged
+// indexes only, when its newest index was written. A merged index can sit
+// compacted for days before new data overlaps it, so its own age says nothing
+// about the wait. Sources with no recorded write time are ignored, and the
+// zero time means none had one.
+//
+// Caller must hold s.mu.
+func (s *Service) waitingSinceLocked(sourceIDs []string) time.Time {
+	var oldestLeaf, newest time.Time
+	for _, id := range sourceIDs {
+		age, ok := s.indexAges[id]
+		if !ok || age.createdAt.IsZero() {
+			continue
+		}
+		if age.leaf && (oldestLeaf.IsZero() || age.createdAt.Before(oldestLeaf)) {
+			oldestLeaf = age.createdAt
+		}
+		if age.createdAt.After(newest) {
+			newest = age.createdAt
+		}
+	}
+	if !oldestLeaf.IsZero() {
+		return oldestLeaf
+	}
+	return newest
 }
 
 // notifyWorkers wakes all workers currently blocked in long poll by closing

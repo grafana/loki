@@ -87,8 +87,9 @@ func groupByCompactionKey(metas []store.Meta) (byKey map[compactionKey][]store.M
 // Implementations are stateful — initialized with available indexes,
 // each call to Plan() returns the next group until exhausted.
 type CompactionPlanner interface {
-	Plan() []string     // source IDs for the next compaction job, nil when exhausted
-	Groups() [][]string // all planned groups (consumed and unconsumed); len() is the total job count for this plan
+	Plan() []string      // source IDs for the next compaction job, nil when exhausted
+	Groups() [][]string  // all planned groups (consumed and unconsumed); len() is the total job count for this plan
+	Pending() [][]string // planned groups that Plan() has not returned yet
 }
 
 // maxSourcesPerJob caps how many source indexes a single compaction job may
@@ -306,3 +307,5 @@ func (p *dateGroupPlanner) Plan() []string {
 }
 
 func (p *dateGroupPlanner) Groups() [][]string { return p.groups }
+
+func (p *dateGroupPlanner) Pending() [][]string { return p.groups[p.idx:] }
