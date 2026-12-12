@@ -42,9 +42,17 @@ func timeShardNested(stream logproto.InternalStreamAdapter, lbls labels.Labels, 
 	}
 
 	// Preserve the flat time sharder's ordering by sorting before the recent-entry check.
+	compareTimestamps := func(a, b logproto.Entry) int {
+		return a.Timestamp.Compare(b.Timestamp)
+	}
 	var oldest *logproto.Entry
 	stream.EachGroup(func(_, _ []logproto.LabelAdapter, entries []logproto.Entry) {
-		slices.SortStableFunc(entries, func(a, b logproto.Entry) int { return a.Timestamp.Compare(b.Timestamp) })
+		// Entry batches are commonly already in timestamp order. Checking first avoids a stable
+		// sort on the common path; unsorted batches are still sorted in place so the recent-entry
+		// shortcut keeps the flat sharder's ordering.
+		if !slices.IsSortedFunc(entries, compareTimestamps) {
+			slices.SortStableFunc(entries, compareTimestamps)
+		}
 		if len(entries) > 0 && (oldest == nil || entries[0].Timestamp.Before(oldest.Timestamp)) {
 			oldest = &entries[0]
 		}
