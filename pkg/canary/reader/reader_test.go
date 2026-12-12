@@ -101,6 +101,38 @@ func TestBuildLabelSelector(t *testing.T) {
 	}
 }
 
+func TestNewReaderDisableTail(t *testing.T) {
+	recv := make(chan time.Time, 1)
+	r, err := NewReader(
+		io.Discard,
+		recv,
+		false, nil,
+		"", "", "",
+		"localhost:3100",
+		"", "", "", "", "",
+		5*time.Second,
+		"name", "loki-canary",
+		"stream", "stdout",
+		time.Second,
+		"", "",
+		false,
+		true,
+	)
+	require.NoError(t, err)
+
+	done := make(chan struct{})
+	go func() {
+		r.Stop()
+		close(done)
+	}()
+
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("Stop() did not complete within timeout")
+	}
+}
+
 func TestBuildMetricQuery(t *testing.T) {
 	r := &Reader{
 		labelSelector: `{service_name="containerd",namespace="loki"}`,
@@ -277,7 +309,7 @@ func TestOTLPValidationTailAndQuery(t *testing.T) {
 			received := make(chan time.Time, 3)
 			before := testutil.ToFloat64(otlpValidationErrors)
 			r, err := NewReader(io.Discard, received, false, nil, "", "", "", strings.TrimPrefix(server.URL, "http://"), "",
-				tc.user, tc.pass, tokenFile, "tenant", time.Second, "pod", "canary", "stream", "otlp", time.Minute, "", "", true)
+				tc.user, tc.pass, tokenFile, "tenant", time.Second, "pod", "canary", "stream", "otlp", time.Minute, "", "", true, false)
 			require.NoError(t, err)
 			defer r.Stop()
 			want := start.Add(2 * time.Nanosecond)
@@ -335,6 +367,7 @@ func TestNewReaderRejectsMultipleAuthenticationMethods(t *testing.T) {
 		"",
 		"",
 		false,
+		false,
 	)
 	require.EqualError(t, err, "at most one of basic authentication and bearer token authentication may be configured")
 }
@@ -382,7 +415,7 @@ func TestStopWhileReconnecting(t *testing.T) {
 	require.NoError(t, l.Close())
 
 	r, err := NewReader(io.Discard, make(chan time.Time), false, nil, "", "", "", addr, "",
-		"", "", "", "", time.Second, "pod", "canary", "stream", "stdout", time.Minute, "", "", false)
+		"", "", "", "", time.Second, "pod", "canary", "stream", "stdout", time.Minute, "", "", false, false)
 	require.NoError(t, err)
 
 	stopped := make(chan struct{})
