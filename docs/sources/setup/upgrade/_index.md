@@ -105,6 +105,12 @@ Equivalently, use the CLI flag `-kafka.sasl-mechanism`.
 
 The logline index builder inherits the SASL mechanism from the root `kafka_config`. To override it for the builder, use `-logline-builder.kafka.sasl-mechanism`. If neither configuration specifies a mechanism, the builder uses `PLAIN`.
 
+### WAL recovery after stream recreation
+
+Ingesters now preserve WAL sequence counters when a stream is removed after flushing and later recreated. This prevents newly acknowledged entries from being mistaken for duplicates during recovery. No configuration changes are required.
+
+This change protects entries written by upgraded ingesters. It does not repair reused counters in WAL records written before the upgrade. Before downgrading to an earlier version, flush ingester data to storage instead of relying on the earlier version to replay WAL records written by the upgraded ingester.
+
 ### `max_query_bytes_read` counts the data that split metric queries read again
 
 The query-frontend splits a metric range query by time. Each split of a range aggregation, for example `count_over_time({app="foo"}[1h])`, also reads the range vector interval before it, so the splits read some data more than once. The `max_query_bytes_read` estimate now includes this data, also for the full query range that a client sends in the `X-Loki-Query-Limits-Context` header. Metric queries with a long range vector, for example `[1h]` or `[6h]`, can now exceed the limit when they did not before.
