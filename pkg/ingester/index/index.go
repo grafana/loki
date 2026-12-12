@@ -309,11 +309,23 @@ func (shard *indexShard) lookup(matchers []*labels.Matcher) []model.Fingerprint 
 		if matcher.Type == labels.MatchEqual {
 			fps := values.fps[matcher.Value]
 			toIntersect = append(toIntersect, fps.fps...) // deliberate copy
-		} else if matcher.Type == labels.MatchRegexp && len(series.FindSetMatches(matcher.Value)) > 0 {
-			// The lookup is of the form `=~"a|b|c|d"`
+		} else if matcher.Type == labels.MatchRegexp {
+			// A regex such as `=~"a|b|c|d"` can be resolved as a set of exact
+			// values. Parse it once: FindSetMatches builds builders and strings,
+			// so calling it again just to decide the branch doubles that work.
 			set := series.FindSetMatches(matcher.Value)
-			for _, value := range set {
-				toIntersect = append(toIntersect, values.fps[value].fps...)
+			if len(set) > 0 {
+				for _, value := range set {
+					toIntersect = append(toIntersect, values.fps[value].fps...)
+				}
+			} else {
+				// accumulate the matching fingerprints (which are all distinct)
+				// then sort to maintain the invariant
+				for value, fps := range values.fps {
+					if matcher.Matches(value) {
+						toIntersect = append(toIntersect, fps.fps...)
+					}
+				}
 			}
 			sort.Sort(toIntersect)
 		} else {
