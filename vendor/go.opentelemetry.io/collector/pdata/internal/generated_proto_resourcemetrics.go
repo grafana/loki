@@ -17,10 +17,10 @@ import (
 
 // ResourceMetrics is a collection of metrics from a Resource.
 type ResourceMetrics struct {
-	Resource               Resource
-	ScopeMetrics           []*ScopeMetrics
 	SchemaUrl              string
+	ScopeMetrics           []*ScopeMetrics
 	DeprecatedScopeMetrics []*ScopeMetrics
+	Resource               Resource
 }
 
 var (
