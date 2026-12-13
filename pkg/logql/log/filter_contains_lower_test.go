@@ -2,6 +2,7 @@ package log
 
 import (
 	"bytes"
+	"strings"
 	"testing"
 	"unicode"
 	"unicode/utf8"
@@ -74,6 +75,18 @@ func TestContainsLowerRare(t *testing.T) {
 		{name: "upper case needle never matches", line: "ERROR error", substr: "Error", expected: false},
 		{name: "invalid utf8 line", line: "\xff\xfeERROR", substr: "error", expected: true},
 		{name: "invalid utf8 line no match", line: "\xff\xfeERR", substr: "error", expected: false},
+		// In these lines the rare byte is common, so indexLowerASCII changes to scanLowerASCII.
+		{name: "common rare byte with a match after the change", line: strings.Repeat("v", 200) + "LEVEL", substr: "level", expected: true},
+		{name: "common rare byte with a match before the change", line: "vv level " + strings.Repeat("v", 200), substr: "level", expected: true},
+		{name: "common rare byte without a match", line: strings.Repeat("vV", 200), substr: "level", expected: false},
+		{name: "common rare byte that overlaps the match", line: strings.Repeat("lev", 40) + "EL", substr: "level", expected: true},
+		{name: "common non letter rare byte", line: strings.Repeat("/", 200) + "/AUTH/LOGIN", substr: "/auth/login", expected: true},
+		{name: "upper case rare byte only far after a lower case miss", line: "inf " + strings.Repeat("a", 100) + " INFO", substr: "info", expected: true},
+		{name: "lower case rare byte only far after an upper case miss", line: "INF " + strings.Repeat("a", 100) + " info", substr: "info", expected: true},
+		// Lines longer than firstWindow, which indexLowerASCII searches in windows.
+		{name: "match across the first window end", line: strings.Repeat(".", firstWindow-2) + "INFO", substr: "info", expected: true},
+		{name: "match in a later window", line: strings.Repeat(".", 4*firstWindow) + "Info", substr: "info", expected: true},
+		{name: "long line without a match", line: strings.Repeat("info ", 2*firstWindow), substr: "infos", expected: false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			line, substr := []byte(tc.line), []byte(tc.substr)
@@ -206,5 +219,32 @@ func BenchmarkContainsFilterCaseInsensitive(b *testing.B) {
 				res = n > 0
 			})
 		}
+	}
+}
+
+// BenchmarkContainsFilterCaseInsensitiveLongLine covers the cases where the rare byte search has
+// the most cost: a match near the start of a long line, and a line where the rare byte is common.
+func BenchmarkContainsFilterCaseInsensitiveLongLine(b *testing.B) {
+	long := []byte("level=info " + strings.Repeat("level=info msg=\"request served\" duration=12ms path=/api/v1/query status=200 ", 200))
+	for _, tc := range []struct {
+		name   string
+		line   []byte
+		needle string
+	}{
+		{"match at start", long, "info"},
+		{"no match", long, "exception"},
+		{"common rare byte", bytes.Repeat([]byte("v"), len(long)), "level"},
+	} {
+		f := newContainsFilter([]byte(tc.needle), true)
+		b.Run(tc.name, func(b *testing.B) {
+			b.SetBytes(int64(len(tc.line)))
+			var n int
+			for b.Loop() {
+				if f.Filter(tc.line) {
+					n++
+				}
+			}
+			res = n > 0
+		})
 	}
 }

@@ -107,7 +107,7 @@ func containsLowerFast(line, substr []byte, rare rareByte) bool {
 		return containsLowerUnicode(line, substr)
 	}
 
-	if indexLowerASCII(line, substr, rare) {
+	if indexLowerASCII(line, substr, rare, firstWindow) {
 		return true
 	}
 	if (rare.foldsI && bytes.Contains(line, capitalIWithDot)) ||
@@ -124,12 +124,30 @@ var (
 	kelvinSign = []byte("\u212A")
 )
 
-func indexLowerASCII(line, substr []byte, rare rareByte) bool {
+// When the rare byte turns out to be common in a line, a search with bytes.IndexByte stops at
+// nearly every byte, and each stop costs more than a plain loop that checks every byte. So after
+// prefilterMinHits candidates that did not match, indexLowerASCII stops using bytes.IndexByte if
+// it moved forward fewer than prefilterMinAvgSkip bytes for each candidate. The Rust memchr crate
+// turns off its prefilter in the same way.
+const (
+	prefilterMinHits    = 16
+	prefilterMinAvgSkip = 16
+)
+
+// firstWindow is the number of offsets that indexLowerASCII searches first. Most log lines fit.
+const firstWindow = 512
+
+// indexLowerASCII searches the offsets in the first window bytes of line where substr can start,
+// and calls itself for the rest of line with a window twice as large. A letter has two cases, and
+// a line often holds only one of them. The window keeps a match near the start of a long line
+// from a search of the full line for the other case.
+func indexLowerASCII(line, substr []byte, rare rareByte, window int) bool {
 	n := len(substr)
 	// The rare byte of a match at offset i sits at line[i+rare.idx]. So search for it only where a
 	// match can start: hay[i] is line[i+rare.idx], for i from 0 to len(line)-n.
 	hay := line[rare.idx : len(line)-n+rare.idx+1]
 
+	hits := 0
 	if rare.lower == rare.upper {
 		for i := 0; i < len(hay); i++ {
 			j := bytes.IndexByte(hay[i:], rare.lower)
@@ -140,12 +158,20 @@ func indexLowerASCII(line, substr []byte, rare rareByte) bool {
 			if equalLowerASCII(line[i:i+n], substr) {
 				return true
 			}
+			hits++
+			if hits >= prefilterMinHits && i+1 < hits*prefilterMinAvgSkip {
+				return scanLowerASCII(line, substr, i+1)
+			}
 		}
 		return false
 	}
 
-	// Search for both cases. Keep the next place of each, so that a miss searches again only for
-	// the case that it consumed. -1 means that the case does not occur again.
+	rest := len(hay) > window
+	if rest {
+		hay = hay[:window]
+	}
+	// Keep the next place of each case, so that a miss searches again only for the case that it
+	// consumed. -1 means that the case does not occur again.
 	nextLower := bytes.IndexByte(hay, rare.lower)
 	nextUpper := bytes.IndexByte(hay, rare.upper)
 	for nextLower >= 0 || nextUpper >= 0 {
@@ -160,8 +186,12 @@ func indexLowerASCII(line, substr []byte, rare rareByte) bool {
 		if equalLowerASCII(line[i:i+n], substr) {
 			return true
 		}
+		hits++
+		if hits >= prefilterMinHits && i+1 < hits*prefilterMinAvgSkip {
+			return scanLowerASCII(line, substr, i+1)
+		}
 	}
-	return false
+	return rest && indexLowerASCII(line[window:], substr, rare, 2*window)
 }
 
 func indexByteFrom(b []byte, c byte, from int) int {
@@ -170,6 +200,17 @@ func indexByteFrom(b []byte, c byte, from int) int {
 		return -1
 	}
 	return from + j
+}
+
+// scanLowerASCII checks each offset from from on, without a prefilter.
+func scanLowerASCII(line, substr []byte, from int) bool {
+	first := substr[0]
+	for i := from; i <= len(line)-len(substr); i++ {
+		if asciiLower[line[i]] == first && equalLowerASCII(line[i:], substr) {
+			return true
+		}
+	}
+	return false
 }
 
 func equalLowerASCII(s, lower []byte) bool {
