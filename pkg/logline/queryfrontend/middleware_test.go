@@ -3069,6 +3069,41 @@ func TestPrefetchFilter_LoglineOutcome(t *testing.T) {
 	}
 }
 
+func TestPrefetchFilter_UnconstrainedIndexVersionReportsUnsupportedOutcome(t *testing.T) {
+	docMin := time.Date(2026, 3, 10, 10, 0, 0, 0, time.UTC)
+	docMax := docMin.Add(time.Hour)
+	indexStore := newAdapterTestStore(t)
+	writeAdapterTestIndex(t, indexStore, "aaaaaaaaaaaaaaaa", "9fA81cD2Ef0077aa", docMin, docMax)
+	provider, err := hintprovider.NewLoglineHintProvider(indexStore, 6, 32, 4, nil, log.NewNopLogger(), nil)
+	require.NoError(t, err)
+
+	querier := queryrangebase.HandlerFunc(func(_ context.Context, req queryrangebase.Request) (queryrangebase.Response, error) {
+		if _, isHintReq := req.(*logproto.LoglineIndexRequest); isHintReq {
+			t.Fatal("unconstrained query should not dispatch LoglineIndexRequest to queriers")
+		}
+		resp := emptyStreamResponse()
+		resp.Statistics.Index.ShardPlannedChunks = 40
+		resp.Statistics.Index.ShardPlannedChunksScanned = 40
+		return resp, nil
+	})
+
+	metrics := newTestMetrics()
+	cfg := Config{RequireOptInHeader: true, NgramLength: 6, MaxConjunctions: 4, HintTimeout: 10 * time.Second}
+	prefetchMW := NewLoglinePrefetchMiddleware(provider, nil, cfg, mockLimits{}, metrics, nil, prometheus.NewRegistry())
+	filterMW := NewLoglineFilterMiddleware(10*time.Second, metrics, nil)
+	handler := prefetchMW.Wrap(filterMW.Wrap(querier))
+
+	query := `{namespace="grafana-ruler"} |= "238921" |~ "alpha001|bravo002|charlie3|delta004|echo0005" != "zz_*"`
+	resp, err := handler.Do(testTenantContextWithLive(), newTestLokiRequest(query, docMin, docMax))
+	require.NoError(t, err)
+
+	loglineStats := resp.(*queryrange.LokiResponse).Statistics.Logline
+	require.NotNil(t, loglineStats)
+	require.Equal(t, hintStatusUnsupported, loglineStats.HintStatus)
+	require.Equal(t, outcomeUnsupportedQuery, loglineStats.Outcome)
+	require.Zero(t, loglineStats.HintRanges)
+}
+
 func TestPrefetchFilter_LoglineLookupIOStats(t *testing.T) {
 	now := time.Now().Truncate(time.Millisecond)
 	hp := &mockHintProvider{

@@ -217,6 +217,70 @@ func TestLoglineHintProvider_QueryHints_UnsupportedQuery(t *testing.T) {
 	require.Equal(t, through.Add(time.Millisecond).UnixMilli(), resp.TimeRanges[0].End.UnixMilli())
 }
 
+func TestLoglineHintProvider_PlanHints_UnconstrainedReturnsUnsupported(t *testing.T) {
+	t0 := time.Date(2026, 3, 10, 10, 0, 0, 0, time.UTC)
+	t1 := t0.Add(time.Hour)
+	from := model.TimeFromUnixNano(t0.UnixNano())
+	through := model.TimeFromUnixNano(t1.UnixNano())
+	docs := []format.DocumentMetadata{{ID: 0, MinTimeUnix: t0.UnixMilli(), MaxTimeUnix: t1.UnixMilli()}}
+
+	tests := []struct {
+		name            string
+		versions        []string
+		query           string
+		maxConjunctions int
+		wantErr         error
+	}{
+		{
+			name:     "v4 cannot narrow 6-digit numeric needle",
+			versions: []string{"v4"},
+			query:    `{job="api"} |= "238921"`,
+			wantErr:  ErrUnsupported,
+		},
+		{
+			name:            "v4 with collapsed OR leaving only 6-digit numeric needle",
+			versions:        []string{"v4"},
+			query:           `{namespace="grafana-ruler"} |= "238921" |~ "alpha001|bravo002|charlie3|delta004|echo0005" != "zz_*"`,
+			maxConjunctions: 4,
+			wantErr:         ErrUnsupported,
+		},
+		{
+			name:     "mixed v3 and v4 window is unsupported",
+			versions: []string{"v3", "v4"},
+			query:    `{job="api"} |= "238921"`,
+			wantErr:  ErrUnsupported,
+		},
+		{
+			name:     "v3 can narrow 6-digit numeric needle",
+			versions: []string{"v3"},
+			query:    `{job="api"} |= "238921"`,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			indexStore := newTestStore(t)
+			for i, v := range tc.versions {
+				writeTermTestIndex(t, indexStore, v, fmt.Sprintf("%016x", i+1), docs, map[string][]uint32{"ABCDEF": {0}}, 0, 0)
+			}
+			provider, err := NewLoglineHintProvider(indexStore, 6, 0, tc.maxConjunctions, nil, log.NewNopLogger(), nil)
+			require.NoError(t, err)
+
+			expr := mustParseExpr(t, tc.query)
+			plan, err := provider.PlanHints("test-tenant", expr, from, through)
+			if tc.wantErr != nil {
+				require.ErrorIs(t, err, tc.wantErr)
+				require.Empty(t, plan.Indexes)
+				_, _, provideErr := provider.ProvideHints(context.Background(), "test-tenant", expr, from, through)
+				require.ErrorIs(t, provideErr, tc.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			require.Len(t, plan.Indexes, len(tc.versions))
+		})
+	}
+}
+
 func TestLoglineHintProvider_QueryHints_UnconstrainedQuery(t *testing.T) {
 	indexStore := newTestStore(t)
 	provider, err := NewLoglineHintProvider(indexStore, 6, 0, 0, nil, log.NewNopLogger(), nil)

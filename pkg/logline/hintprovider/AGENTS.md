@@ -11,8 +11,10 @@ Query-shape support and hint lookup for logline index lookups.
    - `MatchesAll` converts inclusive `Meta.MinLogTs/MaxLogTs` to half-open by
      adding one millisecond to the end, matching cache and document precision.
 2. **Unsupported is explicit**
-   - `ProvideHints` returns `ErrUnsupported` when `SupportedQuery` returns
-     TRUE, so the query has no needle to look up.
+   - `PlanHints` and `ProvideHints` return `ErrUnsupported` when
+     `SupportedQuery` returns TRUE or when any conjunction yields no terms
+     for an overlapping index version (e.g., an all-digit needle shorter than
+     9 digits under v4/v5).
 3. **Pre-parser label filters are needles too**
    - Literals from `ExtractLabelFiltersBeforeParser` are looked up like line
      filters (indexes include SM + stream label values).
