@@ -1,10 +1,10 @@
 package postings
 
 import (
-	"errors"
 	"fmt"
 
 	"github.com/grafana/loki/v3/pkg/columnar"
+	sectioncolumnar "github.com/grafana/loki/v3/pkg/dataobj/sections/internal/columnar"
 )
 
 // A RecordBatch holds the rows that [Reader.ReadRecordBatch] read from a
@@ -86,49 +86,45 @@ type RecordBatch struct {
 //   - The arrays do not match the columns in number, length or type.
 //   - Two columns have the same type.
 func newRecordBatch(columns []*Column, rb *columnar.RecordBatch) (*RecordBatch, error) {
-	rows := int(rb.NumRows())
-	if rows == 0 {
-		return nil, errors.New("record batch has no row")
-	}
-	if int(rb.NumCols()) != len(columns) {
-		return nil, fmt.Errorf("record batch has %d columns, want %d", rb.NumCols(), len(columns))
+	rows, err := sectioncolumnar.BatchRows(rb, len(columns))
+	if err != nil {
+		return nil, err
 	}
 
 	batch := &RecordBatch{Rows: rows}
 	for i, column := range columns {
 		arr := rb.Column(int64(i))
-		if arr.Len() != rows {
-			return nil, fmt.Errorf("array of %s has %d elements, want %d", column.Type, arr.Len(), rows)
+		if err := sectioncolumnar.CheckArrayLen(arr, rows, column.Type); err != nil {
+			return nil, err
 		}
 
-		var err error
 		switch column.Type {
 		case ColumnTypeKind:
-			err = fillNumber(&batch.Kind, arr, column.Type)
+			err = sectioncolumnar.FillNumber(&batch.Kind, arr, column.Type)
 		case ColumnTypeObjectPath:
-			err = fillUTF8(&batch.ObjectPath, arr, column.Type)
+			err = sectioncolumnar.FillUTF8(&batch.ObjectPath, arr, column.Type)
 		case ColumnTypeShardBuckets:
-			err = fillNumber(&batch.ShardBuckets, arr, column.Type)
+			err = sectioncolumnar.FillNumber(&batch.ShardBuckets, arr, column.Type)
 		case ColumnTypeSectionIndex:
-			err = fillNumber(&batch.SectionIndex, arr, column.Type)
+			err = sectioncolumnar.FillNumber(&batch.SectionIndex, arr, column.Type)
 		case ColumnTypeColumnName:
-			err = fillUTF8(&batch.ColumnName, arr, column.Type)
+			err = sectioncolumnar.FillUTF8(&batch.ColumnName, arr, column.Type)
 		case ColumnTypeLabelValue:
-			err = fillUTF8(&batch.LabelValue, arr, column.Type)
+			err = sectioncolumnar.FillUTF8(&batch.LabelValue, arr, column.Type)
 		case ColumnTypeBloomFilter:
-			err = fillUTF8(&batch.BloomFilter, arr, column.Type)
+			err = sectioncolumnar.FillUTF8(&batch.BloomFilter, arr, column.Type)
 		case ColumnTypeStreamIDBitmap:
-			err = fillUTF8(&batch.StreamIDBitmap, arr, column.Type)
+			err = sectioncolumnar.FillUTF8(&batch.StreamIDBitmap, arr, column.Type)
 		case ColumnTypeUncompressedSize:
-			err = fillNumber(&batch.UncompressedSize, arr, column.Type)
+			err = sectioncolumnar.FillNumber(&batch.UncompressedSize, arr, column.Type)
 		case ColumnTypeMinTimestamp:
-			err = fillNumber(&batch.MinTimestamp, arr, column.Type)
+			err = sectioncolumnar.FillNumber(&batch.MinTimestamp, arr, column.Type)
 		case ColumnTypeMaxTimestamp:
-			err = fillNumber(&batch.MaxTimestamp, arr, column.Type)
+			err = sectioncolumnar.FillNumber(&batch.MaxTimestamp, arr, column.Type)
 		case ColumnTypeMinShardBucket:
-			err = fillNumber(&batch.MinShardBucket, arr, column.Type)
+			err = sectioncolumnar.FillNumber(&batch.MinShardBucket, arr, column.Type)
 		case ColumnTypeMaxShardBucket:
-			err = fillNumber(&batch.MaxShardBucket, arr, column.Type)
+			err = sectioncolumnar.FillNumber(&batch.MaxShardBucket, arr, column.Type)
 		default:
 			err = fmt.Errorf("unsupported column type %s", column.Type)
 		}
@@ -137,34 +133,4 @@ func newRecordBatch(columns []*Column, rb *columnar.RecordBatch) (*RecordBatch, 
 		}
 	}
 	return batch, nil
-}
-
-// fillNumber fills dst with arr. It returns an error when arr is not an int64
-// array. It also returns an error when dst holds an array already, because two
-// columns have the same type.
-func fillNumber(dst **columnar.Number[int64], arr columnar.Array, typ ColumnType) error {
-	if *dst != nil {
-		return fmt.Errorf("more than one %s column", typ)
-	}
-	values, ok := arr.(*columnar.Number[int64])
-	if !ok {
-		return fmt.Errorf("invalid array type %T for %s", arr, typ)
-	}
-	*dst = values
-	return nil
-}
-
-// fillUTF8 fills dst with arr. It returns an error when arr is not a UTF8 array.
-// It also returns an error when dst holds an array already, because two columns
-// have the same type.
-func fillUTF8(dst **columnar.UTF8, arr columnar.Array, typ ColumnType) error {
-	if *dst != nil {
-		return fmt.Errorf("more than one %s column", typ)
-	}
-	values, ok := arr.(*columnar.UTF8)
-	if !ok {
-		return fmt.Errorf("invalid array type %T for %s", arr, typ)
-	}
-	*dst = values
-	return nil
 }

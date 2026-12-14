@@ -589,6 +589,14 @@ func TestReader_Open(t *testing.T) {
 	require.Len(t, sections, 1)
 	section := sections[0]
 
+	t.Run("returns an error when no column is projected", func(t *testing.T) {
+		r := NewReader(ReaderOptions{})
+
+		err := r.Open(t.Context())
+
+		require.EqualError(t, err, "initializing Reader: invalid options: ReaderOptions.ProjectedColumns must be non-empty")
+	})
+
 	t.Run("returns only the matching rows and the projected columns when a predicate reads a column outside Columns", func(t *testing.T) {
 		r := NewReader(ReaderOptions{
 			ProjectedColumns: []*Column{sectionColumn(section, ColumnTypeLabelValue)},

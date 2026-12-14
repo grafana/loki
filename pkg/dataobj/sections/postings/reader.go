@@ -4,19 +4,22 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"slices"
 
 	"go.opentelemetry.io/otel"
-	"go.opentelemetry.io/otel/trace"
 
 	"github.com/grafana/loki/v3/pkg/dataobj/internal/dataset"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/internal/columnar"
 	"github.com/grafana/loki/v3/pkg/memory"
-	"github.com/grafana/loki/v3/pkg/xcap"
 )
 
 var tracer = otel.Tracer("pkg/dataobj/sections/postings")
+
+var readerTracing = columnar.Tracing{
+	Tracer:   tracer,
+	OpenSpan: "postings.Reader.Open",
+	ReadSpan: "postings.Reader.Read",
+}
 
 // RowReaderStatsTracker is the type of [ReaderOptions.StatsTracker].
 type RowReaderStatsTracker = dataset.RowReaderStatsTracker
@@ -93,15 +96,9 @@ func (opts *ReaderOptions) validate() error {
 //
 // A Reader is not safe for concurrent use.
 type Reader struct {
-	opts ReaderOptions
-
-	ready bool
-	inner *dataset.RowReader
-
-	readSpan trace.Span
+	opts    ReaderOptions
+	batches columnar.BatchReader
 }
-
-var errReaderNotOpen = errors.New("reader not opened")
 
 // NewReader creates a new Reader. Options are not validated until the first
 // call to [Reader.Open].
@@ -115,7 +112,8 @@ func NewReader(opts ReaderOptions) *Reader {
 // must not modify the returned slice.
 func (r *Reader) ProjectedColumns() []*Column { return r.opts.ProjectedColumns }
 
-// Reset reuses the Reader with new options.
+// Reset closes the Reader and sets new options. The Reader is not open until the
+// next call to [Reader.Open].
 func (r *Reader) Reset(opts ReaderOptions) {
 	r.opts = opts
 
@@ -123,24 +121,21 @@ func (r *Reader) Reset(opts ReaderOptions) {
 	// ReadRecordBatch pairs each array of a batch with the column at the same
 	// position, so a changed slice would mislabel the arrays.
 	r.opts.ProjectedColumns = slices.Clone(opts.ProjectedColumns)
-	r.readSpan = nil
-	r.ready = false
-	if r.inner != nil {
-		_ = r.inner.Close()
-	}
+	r.batches.Reset()
 }
 
 // Open initializes Reader resources. Must be called before
 // [Reader.ReadRecordBatch]. Safe to call multiple times.
 func (r *Reader) Open(ctx context.Context) error {
-	if r.ready {
+	if r.batches.IsOpen() {
 		return nil
 	}
-	if err := r.init(ctx); err != nil {
-		_ = r.Close()
-		return fmt.Errorf("initializing Reader: %w", err)
+
+	plan, err := r.plan()
+	if err != nil {
+		return fmt.Errorf("initializing Reader: invalid options: %w", err)
 	}
-	return nil
+	return r.batches.Open(ctx, readerTracing, plan)
 }
 
 // ReadRecordBatch reads the next rows of the section that pass the predicates,
@@ -160,21 +155,9 @@ func (r *Reader) Open(ctx context.Context) error {
 // The call must have the allocator to itself: do not use alloc in another
 // goroutine during the call.
 func (r *Reader) ReadRecordBatch(ctx context.Context, alloc *memory.Allocator, batchSize int) (*RecordBatch, error) {
-	if !r.ready {
-		return nil, errReaderNotOpen
-	}
-
-	if r.readSpan == nil {
-		ctx, r.readSpan = xcap.StartSpan(ctx, tracer, "postings.Reader.Read")
-	} else {
-		ctx = xcap.ContextWithSpan(ctx, r.readSpan)
-	}
-
-	rb, err := r.inner.ReadRecordBatch(ctx, alloc, batchSize)
-	if errors.Is(err, io.EOF) {
-		return nil, io.EOF
-	} else if err != nil {
-		return nil, fmt.Errorf("reading record batch: %w", err)
+	rb, err := r.batches.ReadRecordBatch(ctx, alloc, batchSize)
+	if err != nil {
+		return nil, err
 	}
 
 	batch, err := newRecordBatch(r.opts.ProjectedColumns, rb)
@@ -184,62 +167,32 @@ func (r *Reader) ReadRecordBatch(ctx context.Context, alloc *memory.Allocator, b
 	return batch, nil
 }
 
-func (r *Reader) init(ctx context.Context) error {
+func (r *Reader) plan() (columnar.ReadPlan, error) {
 	if err := r.opts.validate(); err != nil {
-		return fmt.Errorf("invalid options: %w", err)
+		return columnar.ReadPlan{}, err
 	}
-
-	ctx, span := xcap.StartSpan(ctx, tracer, "postings.Reader.Open")
-	defer span.End()
 
 	// Compose the dataset from the projected columns plus any additional
 	// columns referenced only by predicates.
 	cols := withMissingColumns(r.opts.ProjectedColumns, predicateColumns(r.opts.Predicates))
-	innerSection := cols[0].Section.inner
 	innerColumns := make([]*columnar.Column, len(cols))
 	for i, c := range cols {
 		innerColumns[i] = c.inner
 	}
 
-	dset, err := columnar.MakeDataset(innerSection, innerColumns)
-	if err != nil {
-		return fmt.Errorf("creating dataset: %w", err)
-	} else if len(dset.Columns()) != len(cols) {
-		return fmt.Errorf("dataset has %d columns, expected %d", len(dset.Columns()), len(cols))
-	}
-
-	columnLookup := make(map[*Column]dataset.Column, len(cols))
-	for i, col := range dset.Columns() {
-		columnLookup[cols[i]] = col
-	}
-
-	preds, err := mapPredicates(r.opts.Predicates, columnLookup)
-	if err != nil {
-		return fmt.Errorf("mapping predicates: %w", err)
-	}
-
-	// Project only the first len(r.opts.ProjectedColumns) columns of the
-	// dataset, so a batch has one array for each entry in
-	// [ReaderOptions.ProjectedColumns]. [dataset.RowReader] reads the other
-	// columns only for the predicates.
-	innerOptions := dataset.RowReaderOptions{
-		Dataset:           dset,
-		ProjectedColumns:  dset.Columns()[:len(r.opts.ProjectedColumns)],
-		Predicates:        preds,
-		PrefetchAllOnOpen: true,
-		StatsTracker:      r.opts.StatsTracker,
-	}
-	if r.inner == nil {
-		r.inner = dataset.NewRowReader(innerOptions)
-	} else {
-		r.inner.Reset(innerOptions)
-	}
-	if err := r.inner.Open(ctx); err != nil {
-		return fmt.Errorf("opening reader: %w", err)
-	}
-
-	r.ready = true
-	return nil
+	return columnar.ReadPlan{
+		Section:   cols[0].Section.inner,
+		Columns:   innerColumns,
+		Projected: len(r.opts.ProjectedColumns),
+		MapPredicates: func(datasetColumns []dataset.Column) ([]dataset.Predicate, error) {
+			columnLookup := make(map[*Column]dataset.Column, len(cols))
+			for i, col := range datasetColumns {
+				columnLookup[cols[i]] = col
+			}
+			return mapPredicates(r.opts.Predicates, columnLookup)
+		},
+		StatsTracker: r.opts.StatsTracker,
+	}, nil
 }
 
 // withMissingColumns returns the columns of base followed by the columns of src
@@ -264,12 +217,4 @@ func withMissingColumns(base, src []*Column) []*Column {
 }
 
 // Close closes the Reader and releases any resources it holds.
-func (r *Reader) Close() error {
-	if r.readSpan != nil {
-		r.readSpan.End()
-	}
-	if r.inner != nil {
-		return r.inner.Close()
-	}
-	return nil
-}
+func (r *Reader) Close() error { return r.batches.Close() }

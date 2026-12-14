@@ -12,6 +12,16 @@ import (
 	"github.com/grafana/loki/v3/pkg/memory"
 )
 
+func TestReader_Open(t *testing.T) {
+	t.Run("returns an error when no column is projected", func(t *testing.T) {
+		r := stats.NewReader(stats.ReaderOptions{})
+
+		err := r.Open(t.Context())
+
+		require.EqualError(t, err, "initializing Reader: invalid options: ReaderOptions.ProjectedColumns must be non-empty")
+	})
+}
+
 func TestReader_ReadRecordBatch(t *testing.T) {
 	t.Run("returns an error when the reader is not open", func(t *testing.T) {
 		r := stats.NewReader(stats.ReaderOptions{})

@@ -111,6 +111,24 @@ func TestReaderWithTimestampPredicates(t *testing.T) {
 	require.Equal(t, expected, readPointers(t, r))
 }
 
+func TestReader_Open(t *testing.T) {
+	t.Run("returns an error when no column is projected", func(t *testing.T) {
+		r := indexpointers.NewReader(indexpointers.ReaderOptions{})
+
+		err := r.Open(t.Context())
+
+		require.EqualError(t, err, "initializing Reader: invalid options: ReaderOptions.ProjectedColumns must be non-empty")
+	})
+
+	t.Run("returns an error when a projected column is nil", func(t *testing.T) {
+		r := indexpointers.NewReader(indexpointers.ReaderOptions{ProjectedColumns: []*indexpointers.Column{nil}})
+
+		err := r.Open(t.Context())
+
+		require.EqualError(t, err, "initializing Reader: invalid options: ReaderOptions.ProjectedColumns[0] is nil")
+	})
+}
+
 func TestReader_ReadRecordBatch(t *testing.T) {
 	t.Run("returns an error when the reader is not open", func(t *testing.T) {
 		sec := buildSection(t, []indexpointers.IndexPointer{
