@@ -241,8 +241,7 @@ func dataObjStreamMatchers(matchers []*labels.Matcher, filterer chunk.Filterer) 
 	if filterer != nil && len(out) > 0 {
 		for _, matcher := range filterer.PushableLabelMatchers() {
 			// Skip a matcher that matches the empty string. It prunes little, because it admits the
-			// streams that lack the label, and the metastore needs an extra scan to evaluate it. The
-			// metastore also reads =~".*" as a matcher that needs the label, so it drops those streams.
+			// streams that lack the label, and the metastore needs an extra scan to evaluate it.
 			if matcher.Matches("") {
 				continue
 			}

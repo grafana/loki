@@ -12,21 +12,24 @@ A **stream selector** is the list of label matchers of a query, such as `{app="l
 In Go it is a `[]*labels.Matcher`, and the type that evaluates it is `streamSelector`.
 
 A **selector** is one label matcher of a stream selector.
-A selector is either a filter or a matcher.
+A selector is a filter, a matcher, or a match-all selector.
 
-A **filter** is a selector that matches the empty value.
+A **filter** is a selector that matches the empty value, except a match-all selector.
 `env!="dev"`, `env!~"dev|prod"`, `env=""` and `env=~"a|"` are filters.
 A filter also matches the streams that lack its label, because a missing label reads as the empty
 value.
 `env!="dev"` keeps a stream with `env="prod"`, and also a stream that has no `env` label.
 LogQL splits a stream selector the same way and calls the filters "filters".
 
-A **matcher** is any other selector.
+A **matcher** is a selector that does not match the empty value.
 `app="loki"`, `app=~"lo.*"`, `app=~".+"` and `app!=""` are matchers.
 A matcher selects the streams that have its label with a matching value.
 A matcher never matches a stream that lacks its label.
-One exception: `=~".*"` matches the empty value, but the metastore keeps it as a matcher.
-LogQL drops it.
+
+A **match-all selector** is a selector of the form `label=~".*"`, such as `team=~".*"`.
+It matches every value, including the empty value, so it keeps every stream.
+It is neither a filter nor a matcher, because it cannot narrow the result.
+The metastore ignores it, as LogQL does.
 
 A filter is not a LogQL **label filter**.
 A label filter is a stage of the log pipeline, such as `| level="error"`.
@@ -62,10 +65,10 @@ term**.
 
 ## How the metastore evaluates a stream selector
 
-1. It splits the selectors into filters and matchers.
+1. It splits the selectors into filters and matchers, and ignores the match-all selectors.
    A stream selector needs at least one matcher.
-   Filters alone would select every stream, and the postings cannot list the streams that lack a
-   label.
+   Filters and match-all selectors alone also select the streams that lack the label, and the
+   postings cannot list those streams.
 2. It reads the label rows of the matchers.
    The reader pushes the label name and the label value test of each matcher down, so it reads only
    the rows that can match.

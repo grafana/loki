@@ -32,6 +32,8 @@ type RangeStreamingAgg interface {
 // To fetch the current vector use `At` with a `BatchRangeVectorAggregator` or `RangeStreamingAgg`.
 type RangeVectorIterator interface {
 	Next() bool
+	// At returns the timestamp and the result of the step Next last advanced to. The result is valid
+	// until the next call to Next or At, which may overwrite it; Close does not invalidate it.
 	At() (int64, StepResult)
 	Close() error
 	Error() error
@@ -550,6 +552,8 @@ func (r *streamRangeVectorIterator) Next() bool {
 	rangeStart := rangeEnd - r.selRange
 	// load samples
 
+	// At reuses the vector it last returned, so clearing it drops the labels of the step released.
+	clear(r.at)
 	r.releaseReserved()
 	r.windowRangeAgg = make(map[string]RangeStreamingAgg, 0)
 	r.metrics = map[string]labels.Labels{}

@@ -112,7 +112,7 @@ type Builder struct {
 	indexPointers []*IndexPointer
 
 	// postingKeyBytes is the total length of the strings in the posting keys
-	// of indexPointers. It keeps EstimatedSize constant time.
+	// of indexPointers. It keeps EstimatedCompressedSize constant time.
 	postingKeyBytes int
 }
 
@@ -148,8 +148,9 @@ func (b *Builder) Append(pointer IndexPointer) {
 	}
 }
 
-// EstimatedSize returns the estimated size of the Pointers section in bytes.
-func (b *Builder) EstimatedSize() int {
+// EstimatedCompressedSize returns the estimated compressed size of the Pointers
+// section in bytes.
+func (b *Builder) EstimatedCompressedSize() int {
 	// Since columns are only built when encoding, we can't use
 	// [dataset.ColumnBuilder.EstimatedSize] here.
 	//
@@ -176,19 +177,19 @@ func (b *Builder) EstimatedSize() int {
 		columnCount          = 8
 	)
 
-	var sizeEstimate int
+	var estimate int
 
 	// Path column (byte arrays with ZSTD compression)
-	sizeEstimate += (len(b.indexPointers) * avgPathLength) / pathCompressionRatio
+	estimate += (len(b.indexPointers) * avgPathLength) / pathCompressionRatio
 
 	// Start and end timestamp columns (int64 with delta encoding)
-	sizeEstimate += 2 * len(b.indexPointers) * timestampDeltaSize
+	estimate += 2 * len(b.indexPointers) * timestampDeltaSize
 
-	sizeEstimate += b.postingKeyBytes
-	sizeEstimate += len(b.indexPointers) * (runIDSize + runLengthSize + shardBucketsSize)
-	sizeEstimate += columnCount * metadataOverhead
+	estimate += b.postingKeyBytes
+	estimate += len(b.indexPointers) * (runIDSize + runLengthSize + shardBucketsSize)
+	estimate += columnCount * metadataOverhead
 
-	return sizeEstimate
+	return estimate
 }
 
 // Flush flushes the streams section to the provided writer.

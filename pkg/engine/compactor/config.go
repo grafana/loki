@@ -330,7 +330,6 @@ func (cfg *Config) RegisterFlagsWithPrefix(prefix string, f *flag.FlagSet) {
 	_ = cfg.IndexobjBuilder.TargetPageSize.Set("128KB")
 	_ = cfg.IndexobjBuilder.TargetObjectSize.Set("512MB")
 	_ = cfg.IndexobjBuilder.TargetSectionSize.Set("512MB")
-	_ = cfg.IndexobjBuilder.BufferSize.Set("128MB")
 	cfg.IndexobjBuilder.RegisterFlagsWithPrefix(prefix+"indexobj-builder.", f)
 
 	// These flags do not have defaults in the flagset so default values must be Set before registering
@@ -338,7 +337,6 @@ func (cfg *Config) RegisterFlagsWithPrefix(prefix string, f *flag.FlagSet) {
 	_ = cfg.LogsobjBuilder.TargetPageSize.Set("1MB")
 	_ = cfg.LogsobjBuilder.TargetObjectSize.Set("512MB")
 	_ = cfg.LogsobjBuilder.TargetSectionSize.Set("512MB")
-	_ = cfg.LogsobjBuilder.BufferSize.Set("128MB")
 	cfg.LogsobjBuilder.RegisterFlagsWithPrefix(prefix+"logsobj-builder.", f)
 }
 

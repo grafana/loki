@@ -153,7 +153,7 @@ func TestMultiObjectBuilder_IsFullBoundsTotalMemory(t *testing.T) {
 		Labels:  `{app="foo"}`,
 		Entries: []push.Entry{windowEntry(w1, time.Minute, "some log line")},
 	}, w1))
-	single := m.GetEstimatedSize()
+	single := m.GetEstimatedCompressedSize()
 	require.Positive(t, single)
 	require.False(t, m.IsFull())
 
@@ -163,7 +163,7 @@ func TestMultiObjectBuilder_IsFullBoundsTotalMemory(t *testing.T) {
 		Labels:  `{app="foo"}`,
 		Entries: []push.Entry{windowEntry(w2, time.Minute, "some log line")},
 	}, w1))
-	total := m.GetEstimatedSize()
+	total := m.GetEstimatedCompressedSize()
 	require.Greater(t, total, single)
 
 	// With a target equal to a single window's size, neither builder is full on
@@ -215,12 +215,12 @@ func TestMultiObjectBuilder_Reset(t *testing.T) {
 		Entries: []push.Entry{windowEntry(w1, time.Minute, "a")},
 	}, w1))
 	require.NotEmpty(t, m.getBuilders())
-	require.Positive(t, m.GetEstimatedSize())
+	require.Positive(t, m.GetEstimatedCompressedSize())
 
 	readsBefore := readSamples(t, watermarks, resultOK)
 	m.Reset(7)
 	require.Empty(t, m.getBuilders())
-	require.Equal(t, 0, m.GetEstimatedSize())
+	require.Equal(t, 0, m.GetEstimatedCompressedSize())
 	require.False(t, m.IsFull())
 
 	// The cache keeps the ToC of the dropped builder at the flush offset.
@@ -567,10 +567,10 @@ func TestMultiObjectBuilder_LateLogs(t *testing.T) {
 
 		scopedBuilders := m.getBuilders()
 		require.Len(t, scopedBuilders, 1)
-		require.Positive(t, scopedBuilders[0].inTime.GetEstimatedSize())
-		require.Positive(t, scopedBuilders[0].late.GetEstimatedSize())
-		sum := scopedBuilders[0].inTime.GetEstimatedSize() + scopedBuilders[0].late.GetEstimatedSize()
-		require.Equal(t, sum, m.GetEstimatedSize())
+		require.Positive(t, scopedBuilders[0].inTime.GetEstimatedCompressedSize())
+		require.Positive(t, scopedBuilders[0].late.GetEstimatedCompressedSize())
+		sum := scopedBuilders[0].inTime.GetEstimatedCompressedSize() + scopedBuilders[0].late.GetEstimatedCompressedSize()
+		require.Equal(t, sum, m.GetEstimatedCompressedSize())
 		m.maxBufferedBytes = sum - 1
 		require.True(t, m.IsFull())
 		m.maxBufferedBytes = sum

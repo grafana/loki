@@ -30,10 +30,7 @@ import (
 var DefaultTocBuilderConfig = logsobj.BuilderBaseConfig{
 	TargetObjectSize:  32 * 1024 * 1024,
 	TargetPageSize:    4 * 1024 * 1024,
-	BufferSize:        32 * 1024 * 1024, // 8x page size
-	TargetSectionSize: 4 * 1024 * 1024,  // object size / 8
-
-	SectionStripeMergeLimit: 2,
+	TargetSectionSize: 4 * 1024 * 1024, // object size / 8
 }
 
 // DefaultTocWriterBackoffConfig is the retry policy of a ToC change. It makes

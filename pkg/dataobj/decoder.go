@@ -427,11 +427,18 @@ func getSectionType(md *filemd.Metadata, section *filemd.SectionInfo) (SectionTy
 		return SectionType{}, fmt.Errorf("%w: typeRef %d out of bounds [1, %d)", errMissingSectionType, section.TypeRef, len(md.Types))
 	}
 
-	var (
-		rawType = md.Types[section.TypeRef]
+	rawType := md.Types[section.TypeRef]
 
-		namespaceRef = rawType.NameRef.NamespaceRef
-		kindRef      = rawType.NameRef.KindRef
+	// The name reference is a pointer that decoding sets only when the field is in the bytes. A corrupt object can
+	// leave it nil.
+	nameRef := rawType.GetNameRef()
+	if nameRef == nil {
+		return SectionType{}, fmt.Errorf("%w: typeRef %d has no name reference", errMissingSectionType, section.TypeRef)
+	}
+
+	var (
+		namespaceRef = nameRef.NamespaceRef
+		kindRef      = nameRef.KindRef
 	)
 
 	// Validate the namespace and kind references.
