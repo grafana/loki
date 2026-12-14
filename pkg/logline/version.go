@@ -14,10 +14,9 @@ import (
 // "v4" indexes log lines, structured metadata values, and stream label values
 // with packed numeric terms.
 //
-// "v5" is registered and in development. It forks the v3 on-disk format and
-// the v4 packed-term extractor (adding non-ASCII case folding), and will keep
-// changing. Do not set -logline-index.version=v5. CurrentVersion stays "v4" so
-// a binary upgrade does not start writing v5.
+// "v5" is registered for development and will keep changing. Do not set
+// -logline-index.version=v5. CurrentVersion stays "v4" so a binary upgrade
+// does not start writing v5.
 const CurrentVersion = "v4"
 
 // AllVersions returns every supported format version.
@@ -29,7 +28,7 @@ const CurrentVersion = "v4"
 //
 // v5 is in development. Its postings hold day-relative cells, and it has no
 // document table; its footer is version 5. Its extractor adds non-ASCII case
-// folding (U+0130, U+0131, U+017F, U+212A) to v4.
+// folding to v4.
 func AllVersions() []string { return []string{"v3", "v4", "v5"} }
 
 // ValidateVersion returns an error if the version string is not a supported

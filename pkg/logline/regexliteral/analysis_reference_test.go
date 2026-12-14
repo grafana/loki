@@ -147,8 +147,8 @@ func (w *referenceWalker) exact(re *syntax.Regexp) (textSet, bool) {
 		//
 		// A few non-ASCII runes also match an ASCII letter under (?i), for
 		// example U+017F for s and U+212A for k. The parser stores those
-		// orbits as ASCII S and K; v5 folds them in the extractor, while v3
-		// and v4 miss lines that spell a letter that way to keep needles whole.
+		// orbits as ASCII S and K, so lines that spell a letter that way are
+		// missed. We accept that to keep needles whole.
 		return textSet{textLeaf(string(re.Rune))}, true
 
 	case syntax.OpEmptyMatch,

@@ -33,7 +33,6 @@ var ngramsByVersion = map[string]struct {
 }{
 	"v3": {extract: v3.ExtractFeatures, format: v3.FormatTerm},
 	"v4": {extract: v4.ExtractFeatures, format: v4.FormatTerm},
-	// v5 is in development. Its extractor adds non-ASCII case folding to v4's.
 	"v5": {extract: v5.ExtractFeatures, format: v5.FormatTerm},
 }
 

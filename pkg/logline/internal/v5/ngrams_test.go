@@ -306,7 +306,6 @@ func TestExtractFeatures_CaseFolding(t *testing.T) {
 		{"kelvin end", 6, "abcde\u212A", []string{"ABCDEK"}},
 		{"kelvin alone n=1", 1, "\u212A", []string{"K"}},
 
-		// Multiple fold runes and length boundary.
 		{"all four in one token", 6, "\u0130\u0131\u017F\u212Axy", []string{"IISKXY"}},
 		{"folded token shorter than n emits nothing", 6, "\u017Ftree", []string{}},
 		{"token before fold rune preserved", 6, "abcdef,\u017Ftreet", []string{"ABCDEF", "STREET"}},

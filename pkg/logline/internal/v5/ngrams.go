@@ -39,20 +39,14 @@ const numericTag = 0x01
 // - everything else unchanged
 var transformTable [256]byte
 
-// Byte classification for the v5 token scanner:
-//   - 0 (byteToken): indexable ASCII byte (letters, digits, space, ._-/:@%?).
-//   - 1 (byteSeparator): ASCII separator or non-ASCII byte that cannot start a fold rune.
-//   - 2 (byteFoldLead): UTF-8 lead byte (0xC4, 0xC5, 0xE2) of a rune that may
-//     case-fold or case-map to an ASCII letter (U+0130, U+0131, U+017F, U+212A).
-//
-// Bit 0 is set only for ordinary separators (compiled to TBNZ in the separator
-// scan), value 0 identifies token bytes (compiled to CBZ in the token scan),
-// and bit 1 identifies potential fold lead bytes on scan exit.
+// byteClass classifies bytes for the token scanner. byteFoldLead omits
+// byteSeparator so both scans stop at potential fold runes; byteFoldCont is
+// OR'd with byteSeparator so continuation bytes remain separators on their own.
 const (
-	byteToken     uint8 = 0
-	byteSeparator uint8 = 1
-	byteFoldLead  uint8 = 2
-	byteFoldCont  uint8 = 4 // set alongside byteSeparator on 0x84, 0xB0, 0xB1, 0xBF
+	byteToken     uint8 = 0 // indexable ASCII
+	byteSeparator uint8 = 1 // separator byte
+	byteFoldLead  uint8 = 2 // UTF-8 lead byte of a possible fold rune
+	byteFoldCont  uint8 = 4 // second byte of a fold rune
 )
 
 var byteClass [256]uint8
@@ -93,10 +87,9 @@ func init() {
 	}
 }
 
-// ExtractFeatures performs the v5 feature extraction pipeline in a single pass:
-//  1. Fold the four non-ASCII Unicode runes that case-fold or case-map to ASCII
-//     letters (U+0130, U+0131 -> 'I'; U+017F -> 'S'; U+212A -> 'K') and split
-//     into tokens at all other separators
+// ExtractFeatures performs the v5 feature extraction pipeline:
+//  1. Fold non-ASCII runes that case-fold or case-map to ASCII (U+0130, U+0131 -> 'I';
+//     U+017F -> 'S'; U+212A -> 'K') and split into tokens at all other separators
 //  2. Emit text n-grams of length n, skipping any whose bytes are all digits
 //  3. Emit one packed numeric key per window of NumericNgramLength digits
 //
@@ -138,11 +131,8 @@ func extractFromText(n int, text string, ngrams [][8]byte) [][8]byte {
 		return ngrams
 	}
 
-	// Two tight scans rather than one loop carrying token state: skip separators,
-	// then run to the end of the token. Ordinary separators have bit 0 set and
-	// token bytes are 0, keeping both inner loops to a single bit/zero branch;
-	// only the three potential fold lead bytes (0xC4, 0xC5, 0xE2) exit to check
-	// for U+0130, U+0131, U+017F, or U+212A.
+	// Scan separators, then scan token bytes. Potential fold lead bytes stop
+	// both inner loops and fall back to extractFolded only on an actual fold rune.
 	textLen := len(text)
 
 	for i := 0; i < textLen; {
@@ -179,9 +169,6 @@ func extractFromText(n int, text string, ngrams [][8]byte) [][8]byte {
 	return ngrams
 }
 
-// isFoldRune reports whether s starts with the UTF-8 encoding of U+0130
-// (C4 B0), U+0131 (C4 B1), U+017F (C5 BF), or U+212A (E2 84 AA). Callers only
-// invoke it when s[0] is 0xC4, 0xC5, or 0xE2.
 func isFoldRune(s string) bool {
 	if len(s) < 2 {
 		return false
@@ -195,9 +182,6 @@ func isFoldRune(s string) bool {
 	return false
 }
 
-// foldRune matches the four non-ASCII Unicode runes whose case-folding or
-// case-mapping reaches an ASCII letter and returns their uppercase ASCII byte
-// and UTF-8 byte length (or 0, 0 if s does not start with one of them).
 func foldRune(s string) (byte, int) {
 	if len(s) < 2 {
 		return 0, 0
@@ -215,12 +199,10 @@ func foldRune(s string) (byte, int) {
 	return 0, 0
 }
 
-// extractFolded is the cold fallback invoked when extractFromText encounters a
-// fold rune at text[firstFold:]. It rewrites text[start:] with all four fold
-// runes replaced by uppercase ASCII bytes (leaving every other byte untouched)
-// and extracts n-grams from the folded suffix. Because replacement bytes are
-// ASCII (< 0x80), non-adjacent high bytes in malformed UTF-8 never coalesce
-// into a new fold sequence, so extractFromText will not re-enter extractFolded.
+// extractFolded rewrites text[start:] (where text[start:firstFold] is an ASCII
+// token prefix) with fold runes replaced by uppercase ASCII and extracts from
+// the result. Replacing with ASCII prevents surrounding high bytes from forming
+// a new fold rune, so extractFromText cannot re-enter extractFolded.
 func extractFolded(n int, text string, start, firstFold int, ngrams [][8]byte) [][8]byte {
 	var stackBuf [256]byte
 	var buf []byte
@@ -241,9 +223,8 @@ func extractFolded(n int, text string, start, firstFold int, ngrams [][8]byte) [
 		buf = append(buf, text[j])
 		j++
 	}
-	// Safe: extractFromText only packs transformed bytes into [8]byte values
-	// and never retains substrings of its input after returning.
-	foldedText := unsafe.String(unsafe.SliceData(buf), len(buf)) // #nosec G103 -- buf is not mutated after this point -- nosemgrep: use-of-unsafe-block
+	// Safe: extractFromText copies into [8]byte keys and never retains substrings.
+	foldedText := unsafe.String(unsafe.SliceData(buf), len(buf)) // #nosec G103 -- buf is not mutated -- nosemgrep: use-of-unsafe-block
 	return extractFromText(n, foldedText, ngrams)
 }
 

@@ -426,10 +426,9 @@ func randomPattern(rng *rand.Rand, depth int) string {
 	}
 }
 
-// generateMatch appends a string re probably matches. When foldNonASCII is
-// false (v3 and v4), case-folded literals keep ASCII and non-ASCII runes
-// separate. When true (v5+), full SimpleFold orbits including U+017F and
-// U+212A are used.
+// generateMatch appends a string re probably matches. foldNonASCII controls
+// whether case-folded literals may cross between ASCII and non-ASCII runes in
+// a SimpleFold orbit.
 func generateMatch(rng *rand.Rand, re *syntax.Regexp, sb *strings.Builder, foldNonASCII bool) {
 	switch re.Op {
 	case syntax.OpLiteral:

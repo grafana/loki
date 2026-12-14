@@ -49,9 +49,8 @@ intermediate text. Only `Compile` takes the query's DNF cap.
    One accepted exception in v3 and v4: under `(?i)` a few non-ASCII runes
    match an ASCII letter (U+017F for s and U+212A for k in the regexp; Loki's
    simplified filters also fold U+0130 and U+0131 to i). v3 and v4 split tokens
-   on them, so lines that spell a letter that way are missed; v5 folds all four
-   runes to ASCII in the extractor. Needles stay whole, and the property test
-   skips those substitutions only for v3 and v4.
+   on them, while v5 folds all four to ASCII in the extractor. Needles stay
+   whole, and the property test skips those substitutions for v3 and v4.
 2. **No length filtering.** The caller owns the n-gram length.
 3. **Exact sets are small.** Cached exact summaries give the finite set of
    strings a node matches only up to `maxExact` (16) strings, and a character
