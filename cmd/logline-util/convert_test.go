@@ -31,6 +31,9 @@ func TestConvertIndex_V5KeepsDocumentLayout(t *testing.T) {
 		ShardBits: 5,
 		DayStart:  time.Date(2024, 2, 1, 0, 0, 0, 0, time.UTC),
 	}, layout)
+	ngramLength, ok := logline.NgramLength(reader)
+	require.True(t, ok)
+	require.Equal(t, 4, ngramLength)
 
 	it, err := reader.NewTermIterator()
 	require.NoError(t, err)
@@ -52,4 +55,23 @@ func TestConvertIndex_RefusesChangingDocumentNumbering(t *testing.T) {
 
 	_, err = convertIndex(v5File, filepath.Join(dir, "out-v3.lidx"), "v3", 0, format.PostingsEncodingFastDeltaVarIntBlocked, logline.PostingsEncodingDeltaVarInt)
 	require.ErrorContains(t, err, "cannot convert a v5 index to v3: it has no document table")
+}
+
+func TestVerifyIndexes_V5NgramLengthMismatch(t *testing.T) {
+	dir := t.TempDir()
+	a := filepath.Join(dir, "a.lidx")
+	b := filepath.Join(dir, "b.lidx")
+	createTestV5File(t, a, 3)
+
+	w, err := logline.NewWriter("v5", b, nil, &format.WriterConfig{
+		DocumentInterval:  16 * time.Second,
+		DocumentShardBits: 5,
+		DayStart:          time.Date(2024, 2, 1, 0, 0, 0, 0, time.UTC),
+		NgramLength:       6,
+	})
+	require.NoError(t, err)
+	require.NoError(t, w.Close())
+
+	_, err = verifyIndexes(a, b)
+	require.ErrorContains(t, err, "n-gram length mismatch: A=4, B=6")
 }
