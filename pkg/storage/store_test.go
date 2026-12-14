@@ -817,8 +817,6 @@ func (f lineCheckingFilterer) ShouldFilterReadingLines(labels.Labels) bool { ret
 
 func (f lineCheckingFilterer) RequiredLabelNames() []string { return nil }
 
-func (f lineCheckingFilterer) PushableLabelMatchers() []*labels.Matcher { return nil }
-
 func (f lineCheckingFilterer) LineFilterForStream(lbs labels.Labels) func([]byte) bool {
 	if lbs.Get(constants.AggregatedMetricLabel) == "" {
 		return nil
