@@ -1,5 +1,31 @@
 # Changelog
 
+## [4.0.0-rc.7](https://github.com/grafana/loki/compare/v4.0.0-rc.6...v4.0.0-rc.7) (2026-12-14)
+
+
+### Features
+
+* **kafka:** Support configurable SASL mechanism [release-4.0.0] ([#26847](https://github.com/grafana/loki/issues/26847)) ([2ed7771](https://github.com/grafana/loki/commit/2ed7771a204eeacea0962938f5df22f799a29140))
+
+
+### Bug Fixes
+
+* **config:** Apply common filesystem chunks_directory to object_store config [release-4.0.0] ([#27038](https://github.com/grafana/loki/issues/27038)) ([ff8d852](https://github.com/grafana/loki/commit/ff8d8529fda2ca50bed823aaf047f47eeb65e4fa))
+* **deps/security:** Update Go to 1.27.5 [release-4.0.0] ([#27094](https://github.com/grafana/loki/issues/27094)) ([877d711](https://github.com/grafana/loki/commit/877d71140c1faa9882140733d8983cfa66352d36))
+* **deps:** Update github.com/grafana/dskit and indirect dependencies [release-4.0.0] ([#27012](https://github.com/grafana/loki/issues/27012)) ([14a6e21](https://github.com/grafana/loki/commit/14a6e21a600c134d69c8cde86c5961bf7ca42389))
+* **ingester:** Fix non-determinism in ingester sync flushes [release-4.0.0] ([#26895](https://github.com/grafana/loki/issues/26895)) ([3672544](https://github.com/grafana/loki/commit/3672544f67b016ad07631039e00360301ae6142c))
+* **lbac:** Apply label policies to ingester detected labels [release-4.0.0] ([#27107](https://github.com/grafana/loki/issues/27107)) ([b5c43af](https://github.com/grafana/loki/commit/b5c43af4c76d4b02e01183d1df9cd92568b95376))
+* **lbac:** Apply label policies to ingester store stats and volume [release-4.0.0] ([#27108](https://github.com/grafana/loki/issues/27108)) ([c433bb7](https://github.com/grafana/loki/commit/c433bb7b58434e0073fbba906eed6c3e6b0b33e1))
+* **lbac:** Apply label policies to label names served from the store [release-4.0.0] ([#27105](https://github.com/grafana/loki/issues/27105)) ([6ccd69b](https://github.com/grafana/loki/commit/6ccd69bf8c25b37b5a4c1d08a182d8455d51345c))
+* **lbac:** Apply label policies to the labels inside aggregated metric lines [release-4.0.0] ([#27114](https://github.com/grafana/loki/issues/27114)) ([f88efc3](https://github.com/grafana/loki/commit/f88efc3fee52a6a53a9dc765385f64e61b87ab28))
+* **lbac:** Escape aggregated metric and pattern lines with logfmt encoder [release-4.0.0] ([#27113](https://github.com/grafana/loki/issues/27113)) ([0779573](https://github.com/grafana/loki/commit/0779573abb24fb6f3bea1f30d0215765f7dd2639))
+* **lbac:** Exclude internal streams from label policy wrappers [release-4.0.0] ([#27115](https://github.com/grafana/loki/issues/27115)) ([53c566f](https://github.com/grafana/loki/commit/53c566fd6215231a500f5472a08f05cf910be87a))
+* **lbac:** Exclude internal streams from label-policy requests outside log queries [release-4.0.0] ([#27110](https://github.com/grafana/loki/issues/27110)) ([4fda1e7](https://github.com/grafana/loki/commit/4fda1e73a2747e1855304eab31fa05c1086cdce6))
+* **lbac:** Wire up LBAC interceptors and enforce LBAC on chunk filtering [release-4.0.0] ([#27104](https://github.com/grafana/loki/issues/27104)) ([500b95f](https://github.com/grafana/loki/commit/500b95fa080cb5c17739505dffb534dd8d247631))
+* **logql:** Anchor the leading literal of a pattern line filter [release-4.0.0] ([#27090](https://github.com/grafana/loki/issues/27090)) ([774a883](https://github.com/grafana/loki/commit/774a88329e49e98d4e6e0105b8da219607865565))
+* **security/UNKNOWN/pkg/push:** Update module golang.org/x/net to v0.64.0 [SECURITY] (release-4.0.0) ([#27081](https://github.com/grafana/loki/issues/27081)) ([a7fdbf4](https://github.com/grafana/loki/commit/a7fdbf4142d35610c8df926a6ccb3a4c00c0f87b))
+* **security/UNKNOWN/:** Update module golang.org/x/net to v0.64.0 [SECURITY] (release-4.0.0) ([#27080](https://github.com/grafana/loki/issues/27080)) ([913196f](https://github.com/grafana/loki/commit/913196ff8ea4f6f44e0bf79993db3da8623f4030))
+
 ## [4.0.0-rc.6](https://github.com/grafana/loki/compare/v4.0.0-rc.5...v4.0.0-rc.6) (2026-11-27)
 
 
