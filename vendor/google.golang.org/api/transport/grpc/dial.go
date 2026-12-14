@@ -216,8 +216,15 @@ func dialPoolNewAuth(ctx context.Context, secure bool, poolSize int, ds *interna
 		defaultEndpointTemplate = ds.DefaultEndpoint
 	}
 
-	credsJSON, _ := ds.GetAuthCredentialsJSON()
-	credsFile, _ := ds.GetAuthCredentialsFile()
+	var credsFile string
+	var credsJSON []byte
+	if creds == nil && !ds.NoAuth && ds.APIKey == "" {
+		var err error
+		credsFile, credsJSON, err = ds.GetAuthCredentialsWithTypeCheck()
+		if err != nil {
+			return nil, err
+		}
+	}
 	pool, err := dialContextNewAuth(ctx, secure, &grpctransport.Options{
 		DisableTelemetry:      ds.TelemetryDisabled,
 		DisableAuthentication: ds.NoAuth,
