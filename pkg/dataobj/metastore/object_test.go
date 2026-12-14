@@ -1358,7 +1358,7 @@ func TestObjectMetastore_SectionsStream_RemoteSectionsResolver(t *testing.T) {
 		return paths, nil
 	}
 
-	t.Run("resolves the runs with the sections that the remote resolver gives, and observes the listed streams and the sections of each run", func(t *testing.T) {
+	t.Run("resolves the runs with the sections that the remote resolver gives, and observes the sections of each run", func(t *testing.T) {
 		reg := prometheus.NewRegistry()
 		m := NewObjectMetastore(bucket, Config{}, log.NewNopLogger(), reg, WithRemoteSectionsResolver(remoteResolverFunc(func(_ context.Context, _ SectionsRequest, runs []IndexRun) iter.Seq2[[]DataobjSectionDescriptorWithIndex, error] {
 			// The first run has two sections, the second run one, and the third run none, so the
@@ -1385,11 +1385,8 @@ func TestObjectMetastore_SectionsStream_RemoteSectionsResolver(t *testing.T) {
 
 		require.NoError(t, err)
 		require.Equal(t, []string{"remote-object", "remote-object", "remote-object"}, paths, "the metastore read no index object")
-		listedStreams := gatherHistogram(t, reg, "loki_metastore_index_read_rows_per_object")
-		require.Equal(t, uint64(3), listedStreams.GetSampleCount(), "one observation for each run, also for the run without sections")
-		require.Equal(t, 4.0, listedStreams.GetSampleSum())
 		sections := gatherHistogram(t, reg, "loki_metastore_resolved_sections_per_object")
-		require.Equal(t, uint64(3), sections.GetSampleCount())
+		require.Equal(t, uint64(3), sections.GetSampleCount(), "one observation for each run, also for the run without sections")
 		require.Equal(t, 3.0, sections.GetSampleSum())
 	})
 
@@ -1544,7 +1541,6 @@ func TestObjectMetastore_SectionsStream_RemoteSectionsResolver(t *testing.T) {
 
 		require.Nil(t, paths)
 		require.EqualError(t, err, "boom")
-		require.Zero(t, gatherHistogram(t, reg, "loki_metastore_index_read_rows_per_object").GetSampleCount())
 		require.Zero(t, gatherHistogram(t, reg, "loki_metastore_resolved_sections_per_object").GetSampleCount())
 	})
 }
@@ -2002,7 +1998,7 @@ func TestObjectMetastore_readIndexSections(t *testing.T) {
 		}, got)
 	})
 
-	t.Run("observes the streams read and the sections resolved once for the index run", func(t *testing.T) {
+	t.Run("observes the sections resolved once for the index run", func(t *testing.T) {
 		bucket := objstore.NewInMemBucket()
 		indexPath := createIndexObject(ctx, t, bucket, []postings.LabelObservation{
 			{ObjectPath: "object-a", SectionIndex: 0, ColumnName: "app", LabelValue: "foo", StreamID: 1, Time: postings.At(now)},
@@ -2014,15 +2010,12 @@ func TestObjectMetastore_readIndexSections(t *testing.T) {
 		_, err := m.readIndexSections(ctx, request, IndexRun{{Path: indexPath}})
 
 		require.NoError(t, err)
-		streamsRead := gatherHistogram(t, reg, "loki_metastore_index_read_rows_per_object")
-		require.Equal(t, uint64(1), streamsRead.GetSampleCount())
-		require.Equal(t, float64(3), streamsRead.GetSampleSum())
 		resolved := gatherHistogram(t, reg, "loki_metastore_resolved_sections_per_object")
 		require.Equal(t, uint64(1), resolved.GetSampleCount())
 		require.Equal(t, float64(2), resolved.GetSampleSum())
 	})
 
-	t.Run("returns no section and observes zero streams read and zero sections resolved when the index object lists no section for the request", func(t *testing.T) {
+	t.Run("returns no section and observes zero sections resolved when the index object lists no section for the request", func(t *testing.T) {
 		bucket := objstore.NewInMemBucket()
 		indexPath := createIndexObject(ctx, t, bucket, []postings.LabelObservation{
 			{ObjectPath: "object-a", SectionIndex: 0, ColumnName: "app", LabelValue: "bar", StreamID: 1, Time: postings.At(now)},
@@ -2033,9 +2026,6 @@ func TestObjectMetastore_readIndexSections(t *testing.T) {
 
 		require.NoError(t, err)
 		require.Empty(t, sections)
-		streamsRead := gatherHistogram(t, reg, "loki_metastore_index_read_rows_per_object")
-		require.Equal(t, uint64(1), streamsRead.GetSampleCount())
-		require.Zero(t, streamsRead.GetSampleSum())
 		resolved := gatherHistogram(t, reg, "loki_metastore_resolved_sections_per_object")
 		require.Equal(t, uint64(1), resolved.GetSampleCount())
 		require.Zero(t, resolved.GetSampleSum())
@@ -2052,7 +2042,6 @@ func TestObjectMetastore_readIndexSections(t *testing.T) {
 
 		require.EqualError(t, err, "resolving "+indexPath+": extracting org ID: no org id")
 		require.Empty(t, sections)
-		require.Zero(t, gatherHistogram(t, reg, "loki_metastore_index_read_rows_per_object").GetSampleCount())
 		require.Zero(t, gatherHistogram(t, reg, "loki_metastore_resolved_sections_per_object").GetSampleCount())
 	})
 
@@ -2063,11 +2052,10 @@ func TestObjectMetastore_readIndexSections(t *testing.T) {
 
 		require.ErrorContains(t, err, "resolving missing-index-object: ")
 		require.Empty(t, sections)
-		require.Zero(t, gatherHistogram(t, reg, "loki_metastore_index_read_rows_per_object").GetSampleCount())
 		require.Zero(t, gatherHistogram(t, reg, "loki_metastore_resolved_sections_per_object").GetSampleCount())
 	})
 
-	t.Run("returns an error that names the index run and observes zero streams read and no sections resolved when the read fails", func(t *testing.T) {
+	t.Run("returns an error that names the index run and observes no sections resolved when the read fails", func(t *testing.T) {
 		bucket := objstore.NewInMemBucket()
 		indexPath := createIndexObject(ctx, t, bucket, []postings.LabelObservation{
 			{ObjectPath: "object-a", SectionIndex: 0, ColumnName: "app", LabelValue: "foo", StreamID: 1, Time: postings.At(now)},
@@ -2081,9 +2069,6 @@ func TestObjectMetastore_readIndexSections(t *testing.T) {
 		require.ErrorIs(t, err, context.Canceled)
 		require.ErrorContains(t, err, "resolving "+indexPath+": ")
 		require.Empty(t, sections)
-		streamsRead := gatherHistogram(t, reg, "loki_metastore_index_read_rows_per_object")
-		require.Equal(t, uint64(1), streamsRead.GetSampleCount())
-		require.Zero(t, streamsRead.GetSampleSum())
 		require.Zero(t, gatherHistogram(t, reg, "loki_metastore_resolved_sections_per_object").GetSampleCount())
 	})
 

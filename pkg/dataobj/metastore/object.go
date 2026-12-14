@@ -735,11 +735,10 @@ func (m *ObjectMetastore) resolveSectionsFromIndexRunsLocally(ctx context.Contex
 // resolveSectionsFromIndexRunsRemotely returns the sections of each of runs, which the remote
 // sections resolver resolves. The sequence is the one of [RemoteSectionsResolver].
 //
-// It observes the same two metrics as the local read, the listed streams and the resolved sections,
-// for each run that it yields. The remote resolver yields nothing for a run without sections, so the
-// sequence observes those runs when it ends without an error. When the resolution fails, the runs
-// that were not yielded yet observe nothing. The local read differs: it observes 0 listed streams
-// for a run that fails after its reader opened.
+// It observes the resolved sections of each run that it yields, like the local read. The remote
+// resolver yields nothing for a run without sections, so the sequence observes those runs when it
+// ends without an error. When the resolution fails, the runs that were not yielded yet observe
+// nothing, like a run that the local read fails.
 func (m *ObjectMetastore) resolveSectionsFromIndexRunsRemotely(ctx context.Context, req SectionsRequest, runs []IndexRun) iter.Seq2[[]DataobjSectionDescriptorWithIndex, error] {
 	return func(yield func([]DataobjSectionDescriptorWithIndex, error) bool) {
 		var yielded int
@@ -749,11 +748,6 @@ func (m *ObjectMetastore) resolveSectionsFromIndexRunsRemotely(ctx context.Conte
 				return
 			}
 
-			var listedStreams int
-			for _, section := range sections {
-				listedStreams += len(section.StreamIDs)
-			}
-			m.metrics.indexReadRowsPerObject.Observe(float64(listedStreams))
 			m.metrics.resolvedSectionsPerObject.Observe(float64(len(sections)))
 
 			yielded++
@@ -763,11 +757,10 @@ func (m *ObjectMetastore) resolveSectionsFromIndexRunsRemotely(ctx context.Conte
 		}
 
 		// The resolver yields nothing for a run without sections, but the local read observes 0 for
-		// such a run. Observe the same here, so both reads add one value to the histograms for each run.
+		// such a run. Observe the same here, so both reads add one value to the histogram for each run.
 		// The resolver yields each run at most once, so yielded does not exceed len(runs). The max keeps
 		// the count at zero, and not negative, if a resolver breaks that rule.
 		for range max(0, len(runs)-yielded) {
-			m.metrics.indexReadRowsPerObject.Observe(0)
 			m.metrics.resolvedSectionsPerObject.Observe(0)
 		}
 	}
@@ -809,20 +802,12 @@ func (m *ObjectMetastore) readIndexSections(ctx context.Context, req SectionsReq
 		return nil, err
 	}
 
-	// listedStreams is the number of streams that the sections list. A stream in several sections
-	// counts once for each section.
-	var listedStreams int
-
 	// The close defer below runs before this one. So a close error counts as a failed read, which
-	// observes zero listed streams and no section count. A run that fails before the stream
-	// selector opens observes nothing.
+	// observes nothing.
 	defer func() {
-		if err != nil {
-			m.metrics.indexReadRowsPerObject.Observe(0)
-			return
+		if err == nil {
+			m.metrics.resolvedSectionsPerObject.Observe(float64(len(sections)))
 		}
-		m.metrics.indexReadRowsPerObject.Observe(float64(listedStreams))
-		m.metrics.resolvedSectionsPerObject.Observe(float64(len(sections)))
 	}()
 	defer func() { err = errors.Join(err, selector.close()) }()
 
@@ -831,9 +816,6 @@ func (m *ObjectMetastore) readIndexSections(ctx context.Context, req SectionsReq
 		return nil, err
 	}
 
-	for _, result := range results {
-		listedStreams += result.StreamBitmap.SetCount()
-	}
 	return NewDataobjSectionDescriptorsWithIndex(run, results), nil
 }
 
