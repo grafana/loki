@@ -1128,7 +1128,7 @@ func (t *Loki) initStore() (services.Service, error) {
 		t.indexPreloadPending.Store(true)
 		logger := log.With(util_log.Logger, "component", "index-gateway")
 		// Run after startup so shutdown can cancel preload through the normal
-		// service stop path. HTTP readiness and gRPC health check preload separately.
+		// service stop path.
 		return services.NewBasicService(nil, func(ctx context.Context) error {
 			level.Info(logger).Log("msg", "preloading indexes before reporting ready")
 			retry := backoff.New(ctx, backoff.Config{MinBackoff: time.Second, MaxBackoff: 30 * time.Second})
@@ -1137,14 +1137,16 @@ func (t *Loki) initStore() (services.Service, error) {
 				if ctx.Err() != nil {
 					return nil
 				}
-				if err == nil {
-					level.Info(logger).Log("msg", "index preload completed")
-					t.indexPreloadPending.Store(false)
-					<-ctx.Done()
-					return nil
+				if err != nil {
+					level.Warn(logger).Log("msg", "index preload failed, retrying", "err", err)
+					retry.Wait()
+					continue
 				}
-				level.Warn(logger).Log("msg", "index preload failed, retrying", "err", err)
-				retry.Wait()
+
+				level.Info(logger).Log("msg", "index preload completed")
+				t.indexPreloadPending.Store(false)
+				<-ctx.Done()
+				return nil
 			}
 			return nil
 		}, stopStore), nil

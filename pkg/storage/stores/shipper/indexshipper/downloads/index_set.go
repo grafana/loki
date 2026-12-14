@@ -137,8 +137,6 @@ func (t *indexSet) initWithFiles(forQuerying bool, logger log.Logger, files []st
 	// Using background context to avoid cancellation of download when request times out.
 	// We would anyways need the files for serving next requests.
 	ctx, cancel := context.WithTimeout(t.initCtx, t.downloadTimeout)
-	defer cancel()
-	defer t.cancelInit()
 
 	defer func() {
 		if err != nil {
@@ -153,6 +151,8 @@ func (t *indexSet) initWithFiles(forQuerying bool, logger log.Logger, files []st
 			}
 		}
 		t.indexMtx.markReady()
+		t.cancelInit()
+		cancel()
 	}()
 
 	dirEntries, err := os.ReadDir(t.cacheLocation)

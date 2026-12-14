@@ -287,7 +287,6 @@ func startIndexGatewayWithBrokenTenantIndex(t *testing.T) (*Loki, *services.Mana
 
 	dir := t.TempDir()
 	cfg := minimalWorkingConfig(t, dir, IndexGateway)
-	cfg.IndexGateway.WaitForIndexPreload = true
 	cfg.StorageConfig.FSConfig.Directory = filepath.Join(dir, "objects")
 	cfg.StorageConfig.TSDBShipperConfig.QueryReadyNumDays = 1
 	cfg.StorageConfig.TSDBShipperConfig.DownloadTimeout = time.Minute

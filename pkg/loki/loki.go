@@ -755,9 +755,11 @@ func (t *Loki) Run(opts RunOpts) error {
 }
 
 func (t *Loki) grpcHealthCheck(sm *services.Manager) *grpcutil.HealthCheck {
-	return grpcutil.NewHealthCheckFrom(grpcutil.WithManager(sm), func(context.Context) bool {
-		return !t.indexPreloadPending.Load()
-	})
+	return grpcutil.NewHealthCheckFrom(grpcutil.WithManager(sm), t.indexPreloadReady)
+}
+
+func (t *Loki) indexPreloadReady(_ context.Context) bool {
+	return !t.indexPreloadPending.Load()
 }
 
 func (t *Loki) readyHandler(sm *services.Manager, shutdownRequested *atomic.Bool) http.HandlerFunc {
@@ -780,7 +782,7 @@ func (t *Loki) readyHandler(sm *services.Manager, shutdownRequested *atomic.Bool
 			return
 		}
 
-		if t.indexPreloadPending.Load() {
+		if !t.indexPreloadReady(r.Context()) {
 			http.Error(w, "Index preload is in progress", http.StatusServiceUnavailable)
 			return
 		}
