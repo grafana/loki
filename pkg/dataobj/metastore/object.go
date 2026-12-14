@@ -741,8 +741,8 @@ func (m *ObjectMetastore) resolveSectionsFromIndexRunsRemotely(ctx context.Conte
 // readIndexSections reads the sections that one index run lists. The sections are in the order of
 // their object path and section index.
 //
-// A request with no matcher gives no section. A request with only filters gives an error, because
-// the postings cannot list the streams that lack a label.
+// A request with no selector gives no section. A request with only filters and match-all selectors
+// gives an error. The postings cannot list the streams that lack a label.
 //
 // It returns no section when it fails. The error names the run. A panic of the read is a failure.
 func (m *ObjectMetastore) readIndexSections(ctx context.Context, req SectionsRequest, run IndexRun) (sections []DataobjSectionDescriptorWithIndex, err error) {

@@ -16,8 +16,8 @@ import (
 	"github.com/grafana/loki/v3/pkg/xcap"
 )
 
-// errNoNonFilterMatcher is the error of a stream selector that holds only filters. A filter also
-// matches the streams that lack its label, and the postings cannot list those streams.
+// errNoNonFilterMatcher is the error of a stream selector that holds only filters and match-all
+// selectors. Both match the streams that lack their label. The postings cannot list those streams.
 var errNoNonFilterMatcher = errors.New("stream selector requires at least one non-filter matcher")
 
 // SectionStreams holds the matching streams within one logs section
@@ -32,8 +32,10 @@ type SectionStreams struct {
 //
 // A stream selector is a list of selectors, which are label matchers. As LogQL does, the code
 // splits them into filters and matchers. A filter matches the empty value, so it also matches the
-// streams that lack its label: env!="dev" is a filter. A matcher is any other selector. It selects
-// the streams that have its label with a matching value. A filter is not a LogQL label filter.
+// streams that lack its label: env!="dev" is a filter. A match-all selector such as team=~".*"
+// matches every value, so the stream selector ignores it. A matcher is any other selector. It
+// selects the streams that have its label with a matching value. A filter is not a LogQL label
+// filter.
 //
 // The streamSelector reads the label rows of the matchers and the filters, and the answers to the
 // equality predicates, via postings.Scanner. It does not depend on the time window of a request:
@@ -55,7 +57,7 @@ type SectionStreams struct {
 // A scan with nothing to read is the exception. That is the label row scan without selectors, and
 // the admission scan without equality predicates. Close and open the stream selector to scan again.
 type streamSelector struct {
-	// selectors are the filters and the matchers of the stream selector.
+	// selectors are the label matchers of the request, before the split into filters and matchers.
 	selectors []*labels.Matcher
 	// equalNonEmptyPredicates holds the equality predicates of the request that can
 	// prune a section.
@@ -357,33 +359,32 @@ func (s *streamSelector) scanPredicateAdmissions(ctx context.Context) (predicate
 	return newPredicateAdmissions(s.equalNonEmptyPredicates, predicateBloomHits, predicateLabelNameHits), nil
 }
 
-// splitFiltersAndMatchers splits the selectors into filters (they match the empty value, so they
-// also match the streams that lack the label) and matchers (they select the streams that have the
-// label with a matching value, and seed the result). It mirrors LogQL's
-// syntax.SplitFiltersAndMatchers, except that it keeps a `.*` regex as a matcher, where LogQL
-// drops it.
+// splitFiltersAndMatchers splits the selectors into filters and matchers, as LogQL's
+// syntax.SplitFiltersAndMatchers does.
+//
+// A filter matches the empty value, so it also matches the streams that lack the label. A matcher
+// selects the streams that have the label with a matching value, and seeds the result.
+//
+// A match-all selector is neither. It matches every stream, with or without the label, so it
+// cannot narrow the result. The split ignores it. The split also skips a nil selector.
 func (s *streamSelector) splitFiltersAndMatchers() (filters, matchers []*labels.Matcher) {
 	for _, m := range s.selectors {
-		if m == nil {
-			continue
-		}
-		if isFilter(m) {
+		switch {
+		case m == nil, isMatchAll(m):
+		case m.Matches(""):
 			filters = append(filters, m)
-		} else {
+		default:
 			matchers = append(matchers, m)
 		}
 	}
 	return filters, matchers
 }
 
-// isFilter reports whether a selector is a filter: one that also matches the streams that lack its
-// label name. Like syntax.SplitFiltersAndMatchers, it calls a selector that matches "" a filter.
-// The exception is a `.*` regex, which selects every stream and counts as a matcher.
-func isFilter(m *labels.Matcher) bool {
-	if m.Type == labels.MatchRegexp && m.Value == ".*" {
-		return false
-	}
-	return m.Matches("")
+// isMatchAll reports whether m has the form name=~".*". Prometheus compiles the dot to match a
+// newline too, so the selector matches every value. Other regular expressions that match every
+// value, such as `(.*)`, stay filters.
+func isMatchAll(m *labels.Matcher) bool {
+	return m.Type == labels.MatchRegexp && m.Value == ".*"
 }
 
 // compileAll compiles every selector once for reuse across sections.

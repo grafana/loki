@@ -2530,6 +2530,13 @@ func TestObjectMetastore_SectionsFromIndexRun(t *testing.T) {
 			wantErr: "invalid request: stream selector requires at least one non-filter matcher",
 		},
 		{
+			name:    "returns an invalid request error when the stream selector has only a match-all selector",
+			ctx:     ctx,
+			request: withRequest(wide, []*labels.Matcher{match(labels.MatchRegexp, "app", ".*")}),
+			run:     validRun,
+			wantErr: "invalid request: stream selector requires at least one non-filter matcher",
+		},
+		{
 			name:    "returns an invalid request error when two equality predicates have the same name",
 			ctx:     ctx,
 			request: withRequest(wide, []*labels.Matcher{appFoo}, match(labels.MatchEqual, "traceID", "a"), match(labels.MatchEqual, "traceID", "b")),
