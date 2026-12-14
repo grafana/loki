@@ -1339,7 +1339,7 @@ func TestObjectMetastore_SectionsStream_RemoteSectionsResolver(t *testing.T) {
 	// answerWithGateway answers a run like a gateway that reads the same bucket does.
 	gateway := newTestObjectMetastore(bucket)
 	answerWithGateway := func(ctx context.Context, req SectionsRequest, run []IndexEntry) ([]DataobjSectionDescriptorWithIndex, error) {
-		sections, _, err := gateway.SectionsFromIndexRun(ctx, req, run)
+		sections, err := gateway.SectionsFromIndexRun(ctx, req, run)
 		return NewDataobjSectionDescriptorsWithIndex(run, sections), err
 	}
 
@@ -1434,7 +1434,7 @@ func TestObjectMetastore_SectionsStream_RemoteSectionsResolver(t *testing.T) {
 		m := newTestObjectMetastore(shared, WithRemoteSectionsResolver(remoteResolverFunc(func(ctx context.Context, req SectionsRequest, runs []IndexRun) iter.Seq2[[]DataobjSectionDescriptorWithIndex, error] {
 			return func(yield func([]DataobjSectionDescriptorWithIndex, error) bool) {
 				for _, run := range runs {
-					sections, _, err := sharedGateway.SectionsFromIndexRun(ctx, req, run)
+					sections, err := sharedGateway.SectionsFromIndexRun(ctx, req, run)
 					if !yield(NewDataobjSectionDescriptorsWithIndex(run, sections), err) {
 						return
 					}
@@ -2420,12 +2420,11 @@ func TestObjectMetastore_SectionsFromIndexRun(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			local, err := test.store.Sections(ctx, test.request)
 			require.NoError(t, err)
-			got, listedStreams, err := test.store.SectionsFromIndexRun(ctx, test.request, prunedRunOf(ctx, t, test.store, test.request))
+			got, err := test.store.SectionsFromIndexRun(ctx, test.request, prunedRunOf(ctx, t, test.store, test.request))
 			require.NoError(t, err)
 
 			require.Equal(t, test.want, streamsOf(local.Sections))
 			require.Equal(t, test.want, resolvedStreamsOf(got))
-			require.Equal(t, countStreamIDs(test.want), listedStreams)
 			for _, section := range local.Sections {
 				resolved := sectionStreamsOf(t, got, section.SectionKey)
 				require.GreaterOrEqual(t, resolved.MinTimestamp, section.Start.UnixNano(), "start of section %v", section.SectionKey)
@@ -2442,12 +2441,11 @@ func TestObjectMetastore_SectionsFromIndexRun(t *testing.T) {
 
 		local, err := twoBucketsStore.Sections(ctx, request)
 		require.NoError(t, err)
-		got, listedStreams, err := twoBucketsStore.SectionsFromIndexRun(ctx, request, prunedRunOf(ctx, t, twoBucketsStore, request))
+		got, err := twoBucketsStore.SectionsFromIndexRun(ctx, request, prunedRunOf(ctx, t, twoBucketsStore, request))
 		require.NoError(t, err)
 
 		require.Equal(t, map[string][]int64{"obj-a/0": {1, 2}}, streamsOf(local.Sections))
 		require.Equal(t, map[string][]int64{"obj-a/0": {1}}, resolvedStreamsOf(got))
-		require.Equal(t, 1, listedStreams)
 	})
 
 	t.Run("lists only the streams of the rows after the start of the time window", func(t *testing.T) {
@@ -2456,11 +2454,10 @@ func TestObjectMetastore_SectionsFromIndexRun(t *testing.T) {
 			[]*labels.Matcher{match(labels.MatchRegexp, "app", "foo-.*")},
 		)
 
-		got, listedStreams, err := twoBucketsStore.SectionsFromIndexRun(ctx, request, prunedRunOf(ctx, t, twoBucketsStore, request))
+		got, err := twoBucketsStore.SectionsFromIndexRun(ctx, request, prunedRunOf(ctx, t, twoBucketsStore, request))
 		require.NoError(t, err)
 
 		require.Equal(t, map[string][]int64{"obj-a/0": {2}}, resolvedStreamsOf(got))
-		require.Equal(t, 1, listedStreams)
 	})
 
 	t.Run("lists the streams of the shard buckets of the hash range", func(t *testing.T) {
@@ -2471,12 +2468,11 @@ func TestObjectMetastore_SectionsFromIndexRun(t *testing.T) {
 
 		local, err := twoBucketsStore.Sections(ctx, request)
 		require.NoError(t, err)
-		got, listedStreams, err := twoBucketsStore.SectionsFromIndexRun(ctx, request, prunedRunOf(ctx, t, twoBucketsStore, request))
+		got, err := twoBucketsStore.SectionsFromIndexRun(ctx, request, prunedRunOf(ctx, t, twoBucketsStore, request))
 		require.NoError(t, err)
 
 		require.Equal(t, map[string][]int64{"obj-a/0": {2}}, streamsOf(local.Sections))
 		require.Equal(t, map[string][]int64{"obj-a/0": {2}}, resolvedStreamsOf(got))
-		require.Equal(t, 1, listedStreams)
 	})
 
 	t.Run("reads the shard layout from the index object when the entry records none", func(t *testing.T) {
@@ -2493,7 +2489,7 @@ func TestObjectMetastore_SectionsFromIndexRun(t *testing.T) {
 		store := newTestObjectMetastore(sharded)
 		request := withHashRange(withRequest(wide, []*labels.Matcher{appFoo}), &streams.HashRange{From: 1 << 63, To: math.MaxUint64})
 
-		got, _, err := store.SectionsFromIndexRun(ctx, request, prunedRunOf(ctx, t, store, request))
+		got, err := store.SectionsFromIndexRun(ctx, request, prunedRunOf(ctx, t, store, request))
 		require.NoError(t, err)
 
 		require.Equal(t, map[string][]int64{"obj-upper/0": {1}}, resolvedStreamsOf(got))
@@ -2600,7 +2596,7 @@ func TestObjectMetastore_SectionsFromIndexRun(t *testing.T) {
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			_, _, err := labelsAndBloomsStore.SectionsFromIndexRun(test.ctx, test.request, test.run)
+			_, err := labelsAndBloomsStore.SectionsFromIndexRun(test.ctx, test.request, test.run)
 
 			require.ErrorIs(t, err, ErrInvalidRequest)
 			require.EqualError(t, err, test.wantErr)
@@ -2620,7 +2616,7 @@ func TestObjectMetastore_SectionsFromIndexRun(t *testing.T) {
 		run[0].ShardBuckets = indexpointers.NewShardBuckets(streams.MustShardLayoutFromBuckets(8))
 		run[1].ShardBuckets = indexpointers.NewShardBuckets(streams.MustShardLayoutFromBuckets(16))
 
-		_, _, err := store.SectionsFromIndexRun(ctx, request, run)
+		_, err := store.SectionsFromIndexRun(ctx, request, run)
 
 		require.ErrorIs(t, err, streams.ErrMixedShardLayouts)
 		require.EqualError(t, err, fmt.Sprintf("resolving run 1 of %s [%s %s]: %s: 8 and 16 buckets", run[0].TableOfContentsPath, run[0].Path, run[1].Path, streams.ErrMixedShardLayouts))
@@ -2630,11 +2626,10 @@ func TestObjectMetastore_SectionsFromIndexRun(t *testing.T) {
 		request := withRequest(wide, []*labels.Matcher{appFoo})
 		otherTenant := user.InjectOrgID(t.Context(), "other-tenant")
 
-		got, listedStreams, err := labelsAndBloomsStore.SectionsFromIndexRun(otherTenant, request, prunedRunOf(ctx, t, labelsAndBloomsStore, request))
+		got, err := labelsAndBloomsStore.SectionsFromIndexRun(otherTenant, request, prunedRunOf(ctx, t, labelsAndBloomsStore, request))
 
 		require.NoError(t, err)
 		require.Nil(t, got)
-		require.Zero(t, listedStreams)
 	})
 
 	t.Run("returns an error that wraps ErrCorruptIndex when a label row has a shard bucket span outside the layout", func(t *testing.T) {
@@ -2643,7 +2638,7 @@ func TestObjectMetastore_SectionsFromIndexRun(t *testing.T) {
 		require.Len(t, run, 1)
 		run[0].ShardBuckets = indexpointers.NewShardBuckets(streams.MustShardLayoutFromBuckets(8))
 
-		_, _, err := twoBucketsStore.SectionsFromIndexRun(ctx, request, run)
+		_, err := twoBucketsStore.SectionsFromIndexRun(ctx, request, run)
 
 		require.ErrorIs(t, err, ErrCorruptIndex)
 		require.EqualError(t, err, fmt.Sprintf(`resolving %[1]s: index object %[1]s section 0: corrupt index: label row for the label name "app" in obj-a section 0 has shard bucket span [20, 20], which does not fit the 8 buckets of the layout`, run[0].Path))
@@ -2670,7 +2665,7 @@ func TestObjectMetastore_SectionsFromIndexRun(t *testing.T) {
 		request := withRequest(wide, []*labels.Matcher{match(labels.MatchRegexp, "app", "foo-.*")})
 		corruptBucket := streams.DefaultShardLayout().BucketFromLabels(corrupt)
 
-		_, _, err := store.SectionsFromIndexRun(ctx, request, run)
+		_, err := store.SectionsFromIndexRun(ctx, request, run)
 
 		require.ErrorIs(t, err, ErrCorruptIndex)
 		require.EqualError(t, err, fmt.Sprintf(`resolving run 1 of toc [%s %s]: index object %s section 1: corrupt index: label row for the label name "app" in obj-2 section 0 has shard bucket span [%d, %d], which does not fit the 8 buckets of the layout`, first, second, second, corruptBucket, corruptBucket))
@@ -2685,7 +2680,7 @@ func TestObjectMetastore_SectionsFromIndexRun(t *testing.T) {
 		store := newTestObjectMetastore(bucket)
 		request := withRequest(wide, []*labels.Matcher{appFoo})
 
-		_, _, err := store.SectionsFromIndexRun(ctx, request, prunedRunOf(ctx, t, store, request))
+		_, err := store.SectionsFromIndexRun(ctx, request, prunedRunOf(ctx, t, store, request))
 
 		require.ErrorIs(t, err, indexobj.ErrMixedLayouts)
 		require.ErrorContains(t, err, fmt.Sprintf("resolving %[1]s: reading the shard layout of index object %[1]s: ", path))
@@ -2702,7 +2697,7 @@ func TestObjectMetastore_SectionsFromIndexRun(t *testing.T) {
 		require.Len(t, indexes.Indexes, 2)
 		first, second := indexes.Indexes[0], indexes.Indexes[1]
 
-		_, _, err = store.SectionsFromIndexRun(ctx, request, indexes.Indexes)
+		_, err = store.SectionsFromIndexRun(ctx, request, indexes.Indexes)
 
 		require.ErrorContains(t, err, fmt.Sprintf("resolving run %d of %s [%s %s]: prepare obj %s: ", first.RunID, first.TableOfContentsPath, first.Path, second.Path, second.Path))
 	})
@@ -2713,7 +2708,7 @@ func TestObjectMetastore_SectionsFromIndexRun(t *testing.T) {
 		canceled, cancel := context.WithCancel(ctx)
 		cancel()
 
-		_, _, err := labelsAndBloomsStore.SectionsFromIndexRun(canceled, request, run)
+		_, err := labelsAndBloomsStore.SectionsFromIndexRun(canceled, request, run)
 
 		require.ErrorIs(t, err, context.Canceled)
 	})
@@ -2731,22 +2726,20 @@ func TestObjectMetastore_SectionsFromIndexRun(t *testing.T) {
 			cached := newTestObjectMetastoreWithConfig(recording, cacheConfig)
 			request := withRequest(wide, []*labels.Matcher{appFoo, match(labels.MatchNotEqual, "env", "dev")}, traceID("abcd"))
 			run := prunedRunOf(ctx, t, cached, request)
-			want, wantListed, err := labelsAndBloomsStore.SectionsFromIndexRun(ctx, request, run)
+			want, err := labelsAndBloomsStore.SectionsFromIndexRun(ctx, request, run)
 			require.NoError(t, err)
 			require.NotEmpty(t, want)
 
 			firstCtx, firstRecorded := xcaptest.NewRegion(t)
-			first, firstListed, err := cached.SectionsFromIndexRun(user.InjectOrgID(firstCtx, tenantID), request, run)
+			first, err := cached.SectionsFromIndexRun(user.InjectOrgID(firstCtx, tenantID), request, run)
 			require.NoError(t, err)
 			reads := recording.rangeReads.Load()
 			secondCtx, secondRecorded := xcaptest.NewRegion(t)
-			second, secondListed, err := cached.SectionsFromIndexRun(user.InjectOrgID(secondCtx, tenantID), request, run)
+			second, err := cached.SectionsFromIndexRun(user.InjectOrgID(secondCtx, tenantID), request, run)
 			require.NoError(t, err)
 
 			requireSameSections(t, want, first)
 			requireSameSections(t, want, second)
-			require.Equal(t, wantListed, firstListed)
-			require.Equal(t, wantListed, secondListed)
 			require.Positive(t, reads)
 			require.Equal(t, reads, recording.rangeReads.Load())
 			// The request makes two lookups: one for the matches and one for the equality predicate.
@@ -2770,21 +2763,19 @@ func TestObjectMetastore_SectionsFromIndexRun(t *testing.T) {
 			}
 			run := prunedRunOf(ctx, t, cached, requests[0])
 			wanted := make([][]SectionStreams, len(requests))
-			wantedListed := make([]int, len(requests))
 			for i, request := range requests {
 				var err error
-				wanted[i], wantedListed[i], err = twoBucketsStore.SectionsFromIndexRun(ctx, request, run)
+				wanted[i], err = twoBucketsStore.SectionsFromIndexRun(ctx, request, run)
 				require.NoError(t, err)
 			}
 
 			var reads int64
 			for i, request := range requests {
 				regionCtx, recorded := xcaptest.NewRegion(t)
-				got, listed, err := cached.SectionsFromIndexRun(user.InjectOrgID(regionCtx, tenantID), request, run)
+				got, err := cached.SectionsFromIndexRun(user.InjectOrgID(regionCtx, tenantID), request, run)
 				require.NoError(t, err)
 
 				requireSameSections(t, wanted[i], got)
-				require.Equal(t, wantedListed[i], listed)
 				if i == 0 {
 					reads = recording.rangeReads.Load()
 					require.Positive(t, reads)
@@ -2811,10 +2802,10 @@ func TestObjectMetastore_SectionsFromIndexRun(t *testing.T) {
 			} {
 				request := withRequest(wide, test.matchers, test.predicates...)
 				run := prunedRunOf(ctx, t, cached, request)
-				want, _, err := labelsAndBloomsStore.SectionsFromIndexRun(ctx, request, run)
+				want, err := labelsAndBloomsStore.SectionsFromIndexRun(ctx, request, run)
 				require.NoError(t, err)
 
-				got, _, err := cached.SectionsFromIndexRun(ctx, request, run)
+				got, err := cached.SectionsFromIndexRun(ctx, request, run)
 
 				require.NoError(t, err)
 				requireSameSections(t, want, got)
@@ -2831,17 +2822,15 @@ func TestObjectMetastore_SectionsFromIndexRun(t *testing.T) {
 			run := prunedRunOf(ctx, t, cached, request)
 			otherTenant := user.InjectOrgID(t.Context(), "other-tenant")
 
-			owner, ownerListed, err := cached.SectionsFromIndexRun(ctx, request, run)
+			owner, err := cached.SectionsFromIndexRun(ctx, request, run)
 			require.NoError(t, err)
-			stranger, strangerListed, err := cached.SectionsFromIndexRun(otherTenant, request, run)
+			stranger, err := cached.SectionsFromIndexRun(otherTenant, request, run)
 			require.NoError(t, err)
-			ownerAgain, _, err := cached.SectionsFromIndexRun(ctx, request, run)
+			ownerAgain, err := cached.SectionsFromIndexRun(ctx, request, run)
 			require.NoError(t, err)
 
 			require.NotEmpty(t, owner)
-			require.Positive(t, ownerListed)
 			require.Empty(t, stranger)
-			require.Zero(t, strangerListed)
 			requireSameSections(t, owner, ownerAgain)
 		})
 
@@ -2859,9 +2848,9 @@ func TestObjectMetastore_SectionsFromIndexRun(t *testing.T) {
 			cached := newTestObjectMetastoreWithConfig(bucket, cacheConfig)
 			request := withRequest(wide, []*labels.Matcher{appFoo}, traceID("abcd"))
 
-			gotFirst, _, err := cached.SectionsFromIndexRun(ctx, request, []IndexEntry{{Path: first, TableOfContentsPath: "toc", RunID: 1}})
+			gotFirst, err := cached.SectionsFromIndexRun(ctx, request, []IndexEntry{{Path: first, TableOfContentsPath: "toc", RunID: 1}})
 			require.NoError(t, err)
-			gotSecond, _, err := cached.SectionsFromIndexRun(ctx, request, []IndexEntry{{Path: second, TableOfContentsPath: "toc", RunID: 2}})
+			gotSecond, err := cached.SectionsFromIndexRun(ctx, request, []IndexEntry{{Path: second, TableOfContentsPath: "toc", RunID: 2}})
 			require.NoError(t, err)
 
 			require.Equal(t, map[string][]int64{"obj-1/0": {1}}, resolvedStreamsOf(gotFirst))
@@ -2886,9 +2875,9 @@ func TestObjectMetastore_SectionsFromIndexRun(t *testing.T) {
 			request := withRequest(wide, []*labels.Matcher{appFoo}, traceID("abcd"))
 			cached := newTestObjectMetastoreWithConfig(bucket, cacheConfig)
 
-			stranger, _, err := cached.SectionsFromIndexRun(otherTenant, request, run)
+			stranger, err := cached.SectionsFromIndexRun(otherTenant, request, run)
 			require.NoError(t, err)
-			owner, _, err := cached.SectionsFromIndexRun(ctx, request, run)
+			owner, err := cached.SectionsFromIndexRun(ctx, request, run)
 			require.NoError(t, err)
 
 			require.Equal(t, map[string][]int64{"obj-2/0": {1}}, resolvedStreamsOf(stranger))
@@ -2902,11 +2891,10 @@ func TestObjectMetastore_SectionsFromIndexRun(t *testing.T) {
 			otherTenant := user.InjectOrgID(t.Context(), "other-tenant")
 
 			for _, store := range []*ObjectMetastore{labelsAndBloomsStore, cached, cached} {
-				got, listed, err := store.SectionsFromIndexRun(otherTenant, request, run)
+				got, err := store.SectionsFromIndexRun(otherTenant, request, run)
 
 				require.NoError(t, err)
 				require.Nil(t, got)
-				require.Zero(t, listed)
 			}
 		})
 
@@ -2919,10 +2907,10 @@ func TestObjectMetastore_SectionsFromIndexRun(t *testing.T) {
 			} {
 				request := withHashRange(withRequest(wide, fooApps), hashRange)
 				run := prunedRunOf(ctx, t, cached, request)
-				want, _, err := twoBucketsStore.SectionsFromIndexRun(ctx, request, run)
+				want, err := twoBucketsStore.SectionsFromIndexRun(ctx, request, run)
 				require.NoError(t, err)
 
-				first, _, err := cached.SectionsFromIndexRun(ctx, request, run)
+				first, err := cached.SectionsFromIndexRun(ctx, request, run)
 				require.NoError(t, err)
 				for i := range first {
 					streamBitmap := &first[i].StreamBitmap
@@ -2930,7 +2918,7 @@ func TestObjectMetastore_SectionsFromIndexRun(t *testing.T) {
 						streamBitmap.Set(bit, !streamBitmap.Get(bit))
 					}
 				}
-				second, _, err := cached.SectionsFromIndexRun(ctx, request, run)
+				second, err := cached.SectionsFromIndexRun(ctx, request, run)
 				require.NoError(t, err)
 
 				requireSameSections(t, want, second)
@@ -2944,7 +2932,7 @@ func TestObjectMetastore_SectionsFromIndexRun(t *testing.T) {
 			run[0].ShardBuckets = indexpointers.NewShardBuckets(streams.MustShardLayoutFromBuckets(8))
 
 			for range 2 {
-				_, _, err := cached.SectionsFromIndexRun(ctx, request, run)
+				_, err := cached.SectionsFromIndexRun(ctx, request, run)
 				require.ErrorIs(t, err, ErrCorruptIndex)
 			}
 
@@ -2961,11 +2949,11 @@ func TestObjectMetastore_SectionsFromIndexRun(t *testing.T) {
 			gated.hold(run[0].Path, failure).open()
 			regionCtx, recorded := xcaptest.NewRegion(t)
 
-			_, _, err := cached.SectionsFromIndexRun(user.InjectOrgID(regionCtx, tenantID), request, run)
+			_, err := cached.SectionsFromIndexRun(user.InjectOrgID(regionCtx, tenantID), request, run)
 			require.ErrorIs(t, err, failure)
 			require.ErrorContains(t, err, "object store is down")
 			gated.hold(run[0].Path, nil).open()
-			got, _, err := cached.SectionsFromIndexRun(user.InjectOrgID(regionCtx, tenantID), request, run)
+			got, err := cached.SectionsFromIndexRun(user.InjectOrgID(regionCtx, tenantID), request, run)
 
 			require.NoError(t, err)
 			require.NotEmpty(t, got)
@@ -2981,14 +2969,14 @@ func TestObjectMetastore_SectionsFromIndexRun(t *testing.T) {
 			matchers := []*labels.Matcher{appFoo}
 			request := withRequest(wide, matchers, traceID("abcd"))
 			run := prunedRunOf(ctx, t, cached, request)
-			want, _, err := labelsAndBloomsStore.SectionsFromIndexRun(ctx, request, run)
+			want, err := labelsAndBloomsStore.SectionsFromIndexRun(ctx, request, run)
 			require.NoError(t, err)
 			gate := gated.hold(run[0].Path, nil)
 
 			leaving, cancel := context.WithCancel(ctx)
 			var wg sync.WaitGroup
 			wg.Go(func() {
-				_, _, err := cached.SectionsFromIndexRun(leaving, request, run)
+				_, err := cached.SectionsFromIndexRun(leaving, request, run)
 				require.ErrorIs(t, err, context.Canceled)
 			})
 			gate.waitUntilHeld(t)
@@ -3000,7 +2988,7 @@ func TestObjectMetastore_SectionsFromIndexRun(t *testing.T) {
 				return loadCount(t, cached.sectionsResolverCache, "matches", "success") == 1 && loadCount(t, cached.sectionsResolverCache, "admission", "success") == 1
 			}, 10*time.Second, time.Millisecond)
 
-			got, _, err := cached.SectionsFromIndexRun(ctx, withRequest(wide, []*labels.Matcher{appFoo}, traceID("abcd")), run)
+			got, err := cached.SectionsFromIndexRun(ctx, withRequest(wide, []*labels.Matcher{appFoo}, traceID("abcd")), run)
 
 			require.NoError(t, err)
 			requireSameSections(t, want, got)
@@ -3017,7 +3005,7 @@ func TestObjectMetastore_SectionsFromIndexRun(t *testing.T) {
 			run := prunedRunOf(ctx, t, cached, request)
 			gated.hold(run[0].Path, errors.New("object store is down")).open()
 
-			_, _, err := cached.SectionsFromIndexRun(ctx, request, run)
+			_, err := cached.SectionsFromIndexRun(ctx, request, run)
 
 			require.ErrorContains(t, err, "object store is down")
 			metrics, err := testutil.GatherAndCount(reg, "loki_metastore_sections_resolver_cache_lookups_total")
@@ -3038,10 +3026,10 @@ func TestObjectMetastore_SectionsFromIndexRun(t *testing.T) {
 				request := withRequest(wide, []*labels.Matcher{appFoo})
 				run := prunedRunOf(ctx, t, cached, request)
 
-				_, _, err := cached.SectionsFromIndexRun(ctx, request, run)
+				_, err := cached.SectionsFromIndexRun(ctx, request, run)
 				require.NoError(t, err)
 				reads := recording.rangeReads.Load()
-				_, _, err = cached.SectionsFromIndexRun(ctx, request, run)
+				_, err = cached.SectionsFromIndexRun(ctx, request, run)
 				require.NoError(t, err)
 
 				require.Greater(t, recording.rangeReads.Load(), reads)
@@ -3540,15 +3528,6 @@ func sectionStreamsOf(t *testing.T, sections []SectionStreams, key SectionKey) S
 	}
 	require.FailNow(t, "section not listed", "%v", key)
 	return SectionStreams{}
-}
-
-// countStreamIDs returns the number of stream IDs in streamsByKey.
-func countStreamIDs(streamsByKey map[string][]int64) int {
-	total := 0
-	for _, ids := range streamsByKey {
-		total += len(ids)
-	}
-	return total
 }
 
 // labelsInShardBuckets returns labels with the name app whose shard bucket in the default layout is

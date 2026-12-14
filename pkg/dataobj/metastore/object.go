@@ -829,9 +829,6 @@ func (m *ObjectMetastore) readIndexSections(ctx context.Context, req SectionsReq
 // this. If run misses such an index object, the result can be wrong and the method returns no
 // error.
 //
-// It also returns listedStreams, the number of streams that the sections list. A stream that is in
-// several sections counts once for each section.
-//
 // The result is a subset of what [ObjectMetastore.Sections] lists for req. A section can list
 // fewer streams, and can have a narrower time range.
 //
@@ -855,13 +852,13 @@ func (m *ObjectMetastore) readIndexSections(ctx context.Context, req SectionsReq
 // span column. It returns an error when a read fails.
 //
 // SectionsFromIndexRun is safe for concurrent use.
-func (m *ObjectMetastore) SectionsFromIndexRun(ctx context.Context, req SectionsRequest, run IndexRun) (sections []SectionStreams, listedStreams int, err error) {
+func (m *ObjectMetastore) SectionsFromIndexRun(ctx context.Context, req SectionsRequest, run IndexRun) (sections []SectionStreams, err error) {
 	if err := validateSectionsFromIndexRunRequest(req, run); err != nil {
-		return nil, 0, fmt.Errorf("%w: %w", ErrInvalidRequest, err)
+		return nil, fmt.Errorf("%w: %w", ErrInvalidRequest, err)
 	}
 	tenantID, err := tenant.TenantID(ctx)
 	if err != nil {
-		return nil, 0, fmt.Errorf("%w: extracting org ID: %w", ErrInvalidRequest, err)
+		return nil, fmt.Errorf("%w: extracting org ID: %w", ErrInvalidRequest, err)
 	}
 
 	// IndexRun.String names only a valid run. The checks above reject an empty run. They also
@@ -869,24 +866,16 @@ func (m *ObjectMetastore) SectionsFromIndexRun(ctx context.Context, req Sections
 	// errors do not name the run. The errors below name it.
 	defer func() {
 		if err != nil {
-			sections, listedStreams = nil, 0
+			sections = nil
 			err = fmt.Errorf("resolving %s: %w", run, err)
 		}
 	}()
 
 	matches, admissions, err := m.scanFromIndexRun(ctx, tenantID, req, run)
 	if err != nil {
-		return nil, 0, err
+		return nil, err
 	}
-	sections, err = matches.sectionStreams(admissions, req.StreamHashRange, newRequestTimeWindow(req.Start, req.End))
-	if err != nil {
-		return nil, 0, err
-	}
-
-	for _, section := range sections {
-		listedStreams += section.StreamBitmap.SetCount()
-	}
-	return sections, listedStreams, nil
+	return matches.sectionStreams(admissions, req.StreamHashRange, newRequestTimeWindow(req.Start, req.End))
 }
 
 // scanFromIndexRun returns what the index objects of run hold for req. That is the matches of its

@@ -95,11 +95,10 @@ func TestServer_SectionsFromIndexRuns(t *testing.T) {
 		require.Len(t, answers, len(runs))
 		var responseBytes int
 		for i, run := range runs {
-			want, wantListed, err := store.SectionsFromIndexRun(user.InjectOrgID(t.Context(), objtest.Tenant), request, run)
+			want, err := store.SectionsFromIndexRun(user.InjectOrgID(t.Context(), objtest.Tenant), request, run)
 			require.NoError(t, err)
 			require.NotEmpty(t, want, "run %d", i)
 			requireSameSections(t, want, answers[i].sections)
-			require.Equal(t, wantListed, countStreams(answers[i].sections), "the streams of run %d", i)
 			responseBytes += answers[i].bytes
 		}
 		require.NoError(t, promtest.GatherAndCompare(reg, strings.NewReader(`
@@ -258,7 +257,7 @@ func TestServer_SectionsFromIndexRuns(t *testing.T) {
 			loki_metastore_sections_resolver_cache_lookups_total{kind="matches",result="miss"} 2
 		`), "loki_metastore_sections_resolver_cache_lookups_total"), "the request loads nothing")
 		for i, run := range runs {
-			want, _, err := store.SectionsFromIndexRun(user.InjectOrgID(t.Context(), objtest.Tenant), req, run)
+			want, err := store.SectionsFromIndexRun(user.InjectOrgID(t.Context(), objtest.Tenant), req, run)
 			require.NoError(t, err)
 			require.NotEmpty(t, want, "run %d", i)
 			requireSameSections(t, want, answers[i].sections)
@@ -420,16 +419,6 @@ func callSectionsFromIndexRuns(t *testing.T, client gatewaypb.DataObjMetastoreGa
 		require.NoError(t, err)
 		a.sections = append(a.sections, sections...)
 	}
-}
-
-// countStreams returns the number of streams that sections list. A stream in several sections counts
-// once for each section.
-func countStreams(sections []metastore.SectionStreams) int {
-	var count int
-	for i := range sections {
-		count += sections[i].StreamBitmap.SetCount()
-	}
-	return count
 }
 
 // twoObjectRun returns a and b as one run, with the same table of contents path and run ID.
