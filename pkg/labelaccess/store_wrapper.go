@@ -79,7 +79,7 @@ func queryPerPolicy(ctx context.Context, orgID string, matchers []*labels.Matche
 				return nil, fmt.Errorf("converting label policy matcher: %w", err)
 			}
 		}
-		policyMatchers = append(policyMatchers, matchers...)
+		policyMatchers = excludeInternalStreams(append(policyMatchers, matchers...))
 		_ = level.Debug(util_log.Logger).Log("msg", "querying store with label policy", "org_id", orgID, "matchers", len(policyMatchers))
 
 		values, err := query(policyMatchers)
