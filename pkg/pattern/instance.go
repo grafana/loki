@@ -27,6 +27,7 @@ import (
 	"github.com/grafana/loki/v3/pkg/pattern/aggregation"
 	"github.com/grafana/loki/v3/pkg/pattern/drain"
 	"github.com/grafana/loki/v3/pkg/pattern/iter"
+	"github.com/grafana/loki/v3/pkg/storage/chunk"
 	"github.com/grafana/loki/v3/pkg/util"
 	"github.com/grafana/loki/v3/pkg/util/constants"
 	lokiring "github.com/grafana/loki/v3/pkg/util/ring"
@@ -50,6 +51,7 @@ type instance struct {
 	ringClient      RingClient
 	ingesterID      string
 	volumeThreshold float64
+	chunkFilter     chunk.RequestChunkFilterer
 
 	aggMetricsLock             sync.Mutex
 	aggMetricsByStreamAndLevel map[string]map[string]*aggregatedMetrics
@@ -76,6 +78,7 @@ func newInstance(
 	patternWriter aggregation.EntryWriter,
 	aggregationMetrics *aggregation.Metrics,
 	volumeThreshold float64,
+	chunkFilter chunk.RequestChunkFilterer,
 ) (*instance, error) {
 	index, err := index.NewBitPrefixWithShards(indexShards)
 	if err != nil {
@@ -93,6 +96,7 @@ func newInstance(
 		ringClient:                 ringClient,
 		ingesterID:                 ingesterID,
 		volumeThreshold:            volumeThreshold,
+		chunkFilter:                chunkFilter,
 		aggMetricsByStreamAndLevel: make(map[string]map[string]*aggregatedMetrics),
 		metricWriter:               metricWriter,
 		patternWriter:              patternWriter,
@@ -188,7 +192,7 @@ func (i *instance) Iterator(ctx context.Context, req *logproto.QueryPatternsRequ
 	}
 
 	var iters []iter.Iterator
-	err = i.forMatchingStreams(matchers, func(s *stream) error {
+	err = i.forMatchingStreams(ctx, matchers, func(s *stream) error {
 		iter, err := s.Iterator(ctx, from, through, step)
 		if err != nil {
 			return err
@@ -202,11 +206,18 @@ func (i *instance) Iterator(ctx context.Context, req *logproto.QueryPatternsRequ
 	return iter.NewMerge(iters...), nil
 }
 
-// forMatchingStreams will execute a function for each stream that matches the given matchers.
+// forMatchingStreams will execute a function for each stream that matches the given matchers
+// and is not excluded by the chunk filter for the request.
 func (i *instance) forMatchingStreams(
+	ctx context.Context,
 	matchers []*labels.Matcher,
 	fn func(*stream) error,
 ) error {
+	var chunkFilter chunk.Filterer
+	if i.chunkFilter != nil {
+		chunkFilter = i.chunkFilter.ForRequest(ctx)
+	}
+
 	filters, matchers := util.SplitFiltersAndMatchers(matchers)
 	ids, err := i.index.Lookup(matchers, nil)
 	if err != nil {
@@ -225,6 +236,9 @@ outer:
 			if !filter.Matches(stream.labels.Get(filter.Name)) {
 				continue outer
 			}
+		}
+		if chunkFilter != nil && chunkFilter.ShouldFilter(stream.labels) {
+			continue
 		}
 		err := fn(stream)
 		if err != nil {
