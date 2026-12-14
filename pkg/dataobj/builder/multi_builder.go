@@ -122,13 +122,13 @@ func (t *tocScopedBuilders) all() []classedBuilder {
 	return result
 }
 
-func (t *tocScopedBuilders) estimatedSize() int {
+func (t *tocScopedBuilders) estimatedCompressedSize() int {
 	size := 0
 	if t.inTime != nil {
-		size += t.inTime.GetEstimatedSize()
+		size += t.inTime.GetEstimatedCompressedSize()
 	}
 	if t.late != nil {
-		size += t.late.GetEstimatedSize()
+		size += t.late.GetEstimatedCompressedSize()
 	}
 	return size
 }
@@ -307,7 +307,7 @@ func (m *MultiObjectBuilder) appendTo(builder *logsBuilder, kind string, toc toc
 // windows is still bounded to roughly MaxBufferedBytes of buffered memory,
 // rather than K*MaxBufferedBytes.
 func (m *MultiObjectBuilder) IsFull() bool {
-	return m.GetEstimatedSize() > m.maxBufferedBytes
+	return m.GetEstimatedCompressedSize() > m.maxBufferedBytes
 }
 
 // IsEmpty reports whether no builder holds a record. A builder enters the map
@@ -316,10 +316,12 @@ func (m *MultiObjectBuilder) IsEmpty() bool {
 	return len(m.buildersByToc) == 0
 }
 
-func (m *MultiObjectBuilder) GetEstimatedSize() int {
+// GetEstimatedCompressedSize returns the sum of the estimated compressed sizes
+// of all builders.
+func (m *MultiObjectBuilder) GetEstimatedCompressedSize() int {
 	size := 0
 	for _, t := range m.buildersByToc {
-		size += t.estimatedSize()
+		size += t.estimatedCompressedSize()
 	}
 	return size
 }
