@@ -78,32 +78,13 @@ func TestFindExpired(t *testing.T) {
 		require.ErrorContains(t, err, "is not a window")
 	})
 
-	t.Run("returns an error when the listing of the windows fails", func(t *testing.T) {
+	t.Run("returns an error when the listing fails", func(t *testing.T) {
 		bucket := &failingBucket{Bucket: objstore.NewInMemBucket(), failIterDir: metastore.TocPrefix}
 		putToC(t, bucket, "a", window0)
 
 		_, err := FindExpired(t.Context(), bucket, "a", window3)
-		require.ErrorContains(t, err, "listing ToC windows")
+		require.ErrorContains(t, err, "listing ToCs")
 		require.ErrorIs(t, err, errInjected)
-	})
-
-	t.Run("returns an error when the listing of an expired window fails", func(t *testing.T) {
-		bucket := &failingBucket{Bucket: objstore.NewInMemBucket(), failIterDir: metastore.TableOfContentsWindowPrefix(window0) + "a/"}
-		putToC(t, bucket, "a", window0)
-
-		_, err := FindExpired(t.Context(), bucket, "a", window3)
-		require.ErrorContains(t, err, "listing tocs/2026-11-01T00_00_00Z/a/")
-		require.ErrorIs(t, err, errInjected)
-	})
-
-	t.Run("does not list a window that ends after the cutoff", func(t *testing.T) {
-		bucket := &failingBucket{Bucket: objstore.NewInMemBucket(), failIterDir: metastore.TableOfContentsWindowPrefix(window2) + "a/"}
-		putToC(t, bucket, "a", window0)
-		putToC(t, bucket, "a", window2)
-
-		expired, err := FindExpired(t.Context(), bucket, "a", window2)
-		require.NoError(t, err)
-		require.Equal(t, []time.Time{window0}, expired.Windows())
 	})
 
 	t.Run("skips the ToCs of tenants whose names start with the tenant", func(t *testing.T) {
@@ -115,6 +96,25 @@ func TestFindExpired(t *testing.T) {
 		expired, err := FindExpired(t.Context(), bucket, "a", window3)
 		require.NoError(t, err)
 		require.Equal(t, []time.Time{window1}, expired.Windows())
+	})
+
+	t.Run("returns an error when a ToC directory after the cutoff is not a window", func(t *testing.T) {
+		bucket := objstore.NewInMemBucket()
+		putToC(t, bucket, "a", window0)
+		require.NoError(t, bucket.Upload(t.Context(), metastore.TocPrefix+"not-a-window/a/toc.toc", bytes.NewReader([]byte("toc"))))
+
+		_, err := FindExpired(t.Context(), bucket, "a", window1)
+		require.ErrorContains(t, err, "is not a window")
+	})
+
+	t.Run("skips a file directly under the ToC prefix", func(t *testing.T) {
+		bucket := objstore.NewInMemBucket()
+		putToC(t, bucket, "a", window0)
+		require.NoError(t, bucket.Upload(t.Context(), metastore.TocPrefix+"2025-01-01T00_00_00Z.toc", bytes.NewReader([]byte("toc"))))
+
+		expired, err := FindExpired(t.Context(), bucket, "a", window3)
+		require.NoError(t, err)
+		require.Equal(t, []time.Time{window0}, expired.Windows())
 	})
 
 	t.Run("skips a ToC nested below the directory of the tenant", func(t *testing.T) {

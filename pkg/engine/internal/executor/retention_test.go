@@ -103,12 +103,12 @@ func TestExecuteRetention(t *testing.T) {
 		requireExists(t, bucket, expired, false)
 	})
 
-	t.Run("fails and logs a warning when the listing of the ToC windows fails", func(t *testing.T) {
+	t.Run("fails and logs a warning when the listing of the ToCs fails", func(t *testing.T) {
 		bucket := &failingIndexBucket{Bucket: newBucket(t), failIterDir: metastore.TocPrefix}
 		var logs bytes.Buffer
 
 		_, err := runLogged(t, Config{IndexBucket: bucket}, &physical.Retention{Tenant: "t1", Cutoff: cutoff}, log.NewLogfmtLogger(&logs))
-		require.ErrorContains(t, err, "retention: listing ToC windows: injected failure")
+		require.ErrorContains(t, err, "retention: listing ToCs: injected failure")
 		require.Contains(t, logs.String(), `tenant=t1 msg="retention task failed to find the expired ToCs" dry_run=true`)
 	})
 

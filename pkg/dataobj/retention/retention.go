@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -21,8 +22,8 @@ import (
 	"github.com/grafana/loki/v3/pkg/dataobj/metastore"
 )
 
-// maxConcurrentRequests caps the object storage requests that one call runs
-// at the same time.
+// maxConcurrentRequests caps the deletes that one Delete call runs at the
+// same time.
 const maxConcurrentRequests = 16
 
 // Expired holds the ToCs of one tenant whose windows end at or before a
@@ -43,9 +44,10 @@ type Expired struct {
 // of a ToC lies in its window, so an expired ToC points to no data at or after
 // cutoff.
 //
-// FindExpired lists the window directories under [metastore.TocPrefix]. It
-// then lists the directory of tenantID in each expired window, and returns
-// the window if the listing holds the ToC of tenantID. It reads no ToC.
+// FindExpired lists every path under [metastore.TocPrefix] in one recursive
+// listing, for all tenants and windows. It returns each window whose ToC path
+// of tenantID is in the listing. It reads no ToC. The listing costs one
+// request for each page of keys, not one request for each window.
 //
 // It returns an error for a ToC directory that is not the name of a window,
 // because the ToCs under such a directory would never expire.
@@ -53,49 +55,26 @@ func FindExpired(ctx context.Context, indexBucket objstore.BucketReader, tenantI
 	if err := validateTenant(tenantID); err != nil {
 		return Expired{}, err
 	}
-	windows, err := metastore.ListTableOfContentsWindows(ctx, indexBucket)
-	if err != nil {
-		return Expired{}, err
-	}
-
-	var candidates []time.Time
-	for _, window := range windows {
-		if window.Add(metastore.MetastoreWindowSize).After(cutoff) {
-			// The windows are sorted, so every later window ends after cutoff.
-			break
-		}
-		candidates = append(candidates, window)
-	}
-
-	found := make([]bool, len(candidates))
-	g, gctx := errgroup.WithContext(ctx)
-	g.SetLimit(maxConcurrentRequests)
-	for i, window := range candidates {
-		g.Go(func() error {
-			path := metastore.TableOfContentsPath(tenantID, window)
-			dir := metastore.TableOfContentsWindowPrefix(window) + tenantID + objstore.DirDelim
-			err := indexBucket.Iter(gctx, dir, func(name string) error {
-				if name == path {
-					found[i] = true
-				}
-				return nil
-			})
-			if err != nil {
-				return fmt.Errorf("listing %s: %w", dir, err)
-			}
-			return nil
-		})
-	}
-	if err := g.Wait(); err != nil {
-		return Expired{}, err
-	}
 
 	expired := Expired{tenant: tenantID}
-	for i, window := range candidates {
-		if found[i] {
+	err := indexBucket.Iter(ctx, metastore.TocPrefix, func(name string) error {
+		windowDir, _, ok := strings.Cut(strings.TrimPrefix(name, metastore.TocPrefix), objstore.DirDelim)
+		if !ok {
+			return nil
+		}
+		window, err := metastore.ParseTableOfContentsWindowPrefix(metastore.TocPrefix + windowDir + objstore.DirDelim)
+		if err != nil {
+			return err
+		}
+		if !window.Add(metastore.MetastoreWindowSize).After(cutoff) && name == metastore.TableOfContentsPath(tenantID, window) {
 			expired.windows = append(expired.windows, window)
 		}
+		return nil
+	}, objstore.WithRecursiveIter())
+	if err != nil {
+		return Expired{}, fmt.Errorf("listing ToCs: %w", err)
 	}
+	slices.SortFunc(expired.windows, time.Time.Compare)
 	return expired, nil
 }
 
