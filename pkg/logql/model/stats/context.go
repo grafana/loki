@@ -317,6 +317,7 @@ func (s *Store) Merge(m Store) {
 	s.Dataobj.LogsUncompactedObjectsCount += m.Dataobj.LogsUncompactedObjectsCount
 	s.Dataobj.IndexCompactedObjectsCount += m.Dataobj.IndexCompactedObjectsCount
 	s.Dataobj.IndexUncompactedObjectsCount += m.Dataobj.IndexUncompactedObjectsCount
+	s.Dataobj.IndexObjectsResolvedFromCacheCount += m.Dataobj.IndexObjectsResolvedFromCacheCount
 	s.Dataobj.LogsDownloadedBytes += m.Dataobj.LogsDownloadedBytes
 	s.Dataobj.IndexDownloadedBytes += m.Dataobj.IndexDownloadedBytes
 	s.ChunkFetchFailures += m.ChunkFetchFailures
@@ -786,6 +787,12 @@ func (c *Context) AddDataobjIndexCompactedObjectsCount(i int64) {
 // query opened.
 func (c *Context) AddDataobjIndexUncompactedObjectsCount(i int64) {
 	atomic.AddInt64(&c.store.Dataobj.IndexUncompactedObjectsCount, i)
+}
+
+// AddDataobjIndexObjectsResolvedFromCacheCount adds i to the number of index data objects that the
+// sections resolver cache covered for a lookup of the query, so the lookup did not read them.
+func (c *Context) AddDataobjIndexObjectsResolvedFromCacheCount(i int64) {
+	atomic.AddInt64(&c.store.Dataobj.IndexObjectsResolvedFromCacheCount, i)
 }
 
 // AddDataobjLogsDownloadedBytes adds i to the bytes the query downloaded from logs data objects.

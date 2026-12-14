@@ -82,14 +82,14 @@ func TestServer_SectionsFromIndexRuns(t *testing.T) {
 		return store, runs
 	}
 
-	t.Run("returns for each run the sections that the metastore lists for it, and records the request", func(t *testing.T) {
+	t.Run("returns for each run the sections that the metastore lists for it, records the request, and reports what the call read in the trailer", func(t *testing.T) {
 		store, indexRuns := generateFixtures(t, 3, nil)
 		reg := prometheus.NewRegistry()
 		client := startServer(t, gateway.NewServer(store, reg))
 		compactedRun := twoObjectRun(indexRuns[1][0], indexRuns[2][0])
 		runs := []metastore.IndexRun{indexRuns[0], indexRuns[1], compactedRun}
 
-		answers, err := callSectionsFromIndexRuns(t, client, runs, request)
+		answers, stats, err := callSectionsFromIndexRuns(t, client, runs, request)
 
 		require.NoError(t, err)
 		require.Len(t, answers, len(runs))
@@ -117,6 +117,10 @@ func TestServer_SectionsFromIndexRuns(t *testing.T) {
 		duration, err := metrics.FindHistogramWithNameAndLabels(families, "loki_dataobj_metastore_gateway_request_duration_seconds")
 		require.NoError(t, err)
 		require.Equal(t, uint64(1), duration.GetSampleCount())
+		require.Equal(t, int64(4), stats.ObjectsOpenedCompacted+stats.ObjectsOpenedUncompacted, "one open for each index object of the runs")
+		require.Zero(t, stats.IndexObjectsResolvedFromCache)
+		require.Positive(t, stats.ObjectBytesDownloaded)
+		require.Positive(t, stats.ObjectRequestsGetRange)
 	})
 
 	t.Run("answers a run that holds no matching section with one message without sections", func(t *testing.T) {
@@ -125,7 +129,7 @@ func TestServer_SectionsFromIndexRuns(t *testing.T) {
 		req := request
 		req.Matchers = []*labels.Matcher{labels.MustNewMatcher(labels.MatchEqual, "app", "missing")}
 
-		answers, err := callSectionsFromIndexRuns(t, client, runs, req)
+		answers, _, err := callSectionsFromIndexRuns(t, client, runs, req)
 
 		require.NoError(t, err)
 		require.Len(t, answers, 2)
@@ -192,7 +196,7 @@ func TestServer_SectionsFromIndexRuns(t *testing.T) {
 				req := request
 				test.change(&req)
 
-				answers, err := callSectionsFromIndexRuns(t, client, runs, req)
+				answers, _, err := callSectionsFromIndexRuns(t, client, runs, req)
 
 				require.NoError(t, err)
 				require.Equal(t, test.wantSections, len(answers[0].sections) > 0)
@@ -200,25 +204,32 @@ func TestServer_SectionsFromIndexRuns(t *testing.T) {
 		}
 	})
 
-	t.Run("serves a repeated request from the sections resolver cache", func(t *testing.T) {
+	t.Run("serves a repeated request from the sections resolver cache, and reports its index objects as resolved from the cache", func(t *testing.T) {
 		metastoreReg := prometheus.NewRegistry()
-		store, runs := generateFixtures(t, 2, metastoreReg)
+		store, indexRuns := generateFixtures(t, 3, metastoreReg)
 		client := startServer(t, gateway.NewServer(store, prometheus.NewRegistry()))
+		runs := []metastore.IndexRun{indexRuns[0], twoObjectRun(indexRuns[1][0], indexRuns[2][0])}
 
-		first, err := callSectionsFromIndexRuns(t, client, runs, request)
+		first, firstStats, err := callSectionsFromIndexRuns(t, client, runs, request)
 		require.NoError(t, err)
+		require.Zero(t, firstStats.IndexObjectsResolvedFromCache)
+		require.Equal(t, int64(3), firstStats.ObjectsOpenedCompacted+firstStats.ObjectsOpenedUncompacted, "one open for each index object of the two runs")
 		require.NoError(t, promtest.GatherAndCompare(metastoreReg, strings.NewReader(`
 			# HELP loki_metastore_sections_resolver_cache_lookups_total Lookups in the sections resolver cache, by kind of value and result. A miss waits for a load. Lookups that wait for the same value share one load.
 			# TYPE loki_metastore_sections_resolver_cache_lookups_total counter
 			loki_metastore_sections_resolver_cache_lookups_total{kind="matches",result="miss"} 2
 		`), "loki_metastore_sections_resolver_cache_lookups_total"), "a request on a cold cache loads every run")
 
-		second, err := callSectionsFromIndexRuns(t, client, runs, request)
+		second, secondStats, err := callSectionsFromIndexRuns(t, client, runs, request)
 
 		require.NoError(t, err)
 		for i := range runs {
 			requireSameSections(t, first[i].sections, second[i].sections)
 		}
+		require.Equal(t, int64(3), secondStats.IndexObjectsResolvedFromCache, "each index object of the two runs")
+		require.Zero(t, secondStats.ObjectsOpenedCompacted+secondStats.ObjectsOpenedUncompacted)
+		require.Zero(t, secondStats.ObjectBytesDownloaded)
+		require.Zero(t, secondStats.ObjectRequestsGetRange)
 		require.NoError(t, promtest.GatherAndCompare(metastoreReg, strings.NewReader(`
 			# HELP loki_metastore_sections_resolver_cache_lookups_total Lookups in the sections resolver cache, by kind of value and result. A miss waits for a load. Lookups that wait for the same value share one load.
 			# TYPE loki_metastore_sections_resolver_cache_lookups_total counter
@@ -231,13 +242,13 @@ func TestServer_SectionsFromIndexRuns(t *testing.T) {
 		metastoreReg := prometheus.NewRegistry()
 		store, runs := generateFixtures(t, 2, metastoreReg)
 		client := startServer(t, gateway.NewServer(store, prometheus.NewRegistry()))
-		_, err := callSectionsFromIndexRuns(t, client, runs, request)
+		_, _, err := callSectionsFromIndexRuns(t, client, runs, request)
 		require.NoError(t, err)
 
 		req := request
 		req.Start, req.End = testNow.Add(-90*time.Minute), testNow.Add(-30*time.Minute)
 		req.StreamHashRange = hashRangeOfBucket(streams.DefaultShardLayout(), streams.DefaultShardLayout().BucketFromLabels(labels.FromStrings("app", "foo", "env", "prod")))
-		answers, err := callSectionsFromIndexRuns(t, client, runs, req)
+		answers, _, err := callSectionsFromIndexRuns(t, client, runs, req)
 
 		require.NoError(t, err)
 		require.NoError(t, promtest.GatherAndCompare(metastoreReg, strings.NewReader(`
@@ -358,6 +369,7 @@ func TestServer_SectionsFromIndexRuns(t *testing.T) {
 			`, test.want.String())), "loki_dataobj_metastore_gateway_requests_total"))
 		})
 	}
+
 }
 
 // answer is what the gateway sent for one run.
@@ -368,8 +380,9 @@ type answer struct {
 }
 
 // callSectionsFromIndexRuns sends the request for runs and returns the answer of each run, by the
-// position of the run.
-func callSectionsFromIndexRuns(t *testing.T, client gatewaypb.DataObjMetastoreGatewayClient, runs []metastore.IndexRun, req metastore.SectionsRequest) (map[int]*answer, error) {
+// position of the run, and the statistics that the gateway sets in the trailer. It fails the test
+// when the trailer has no statistics.
+func callSectionsFromIndexRuns(t *testing.T, client gatewaypb.DataObjMetastoreGatewayClient, runs []metastore.IndexRun, req metastore.SectionsRequest) (map[int]*answer, *gatewaypb.SectionsFromIndexRunsStats, error) {
 	t.Helper()
 
 	msg, err := gateway.EncodeSectionsFromIndexRunsRequest(req, runs)
@@ -377,14 +390,23 @@ func callSectionsFromIndexRuns(t *testing.T, client gatewaypb.DataObjMetastoreGa
 	stream, err := client.SectionsFromIndexRuns(user.InjectOrgID(t.Context(), objtest.Tenant), msg)
 	require.NoError(t, err)
 
+	// The trailer is valid after Recv returned an error.
+	statsOf := func() *gatewaypb.SectionsFromIndexRunsStats {
+		values := stream.Trailer().Get(gateway.StatsTrailer)
+		require.Len(t, values, 1, "the trailer %s", gateway.StatsTrailer)
+		stats := &gatewaypb.SectionsFromIndexRunsStats{}
+		require.NoError(t, stats.Unmarshal([]byte(values[0])))
+		return stats
+	}
+
 	answers := map[int]*answer{}
 	for {
 		response, err := stream.Recv()
 		if errors.Is(err, io.EOF) {
-			return answers, nil
+			return answers, statsOf(), nil
 		}
 		if err != nil {
-			return nil, err
+			return nil, statsOf(), err
 		}
 
 		a, ok := answers[int(response.IndexRunPosition)]

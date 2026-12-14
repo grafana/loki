@@ -27,6 +27,11 @@ const (
 	// middleware.
 	ProtocolMismatchTrailer = "x-dataobj-metastore-gateway-protocol-mismatch"
 
+	// StatsTrailer is the trailer key that the gateway sets when a call that passed the validation of
+	// the request ends. The value is the binary form of a [gatewaypb.SectionsFromIndexRunsStats] message with the
+	// statistics of the reads of the call.
+	StatsTrailer = "x-dataobj-metastore-gateway-stats-bin"
+
 	// maxStreamID is the largest stream ID that the decoder accepts. It bounds the bitmap that the
 	// decoder allocates for one section. The length of the bitmap, maxStreamID plus one, must fit in
 	// an int on a 32-bit platform.
