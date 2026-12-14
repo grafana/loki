@@ -44,6 +44,9 @@ func uploadPartialIndexes(ctx context.Context, indexStore *store.Store, cfg logl
 				DocumentInterval:  cfg.DocumentInterval,
 				DocumentShardBits: cfg.DocumentShardBits,
 			}
+			if logline.VersionHasNgramLength(cfg.Version) {
+				meta.NgramLength = cfg.NgramLength
+			}
 			if err := meta.SetFileInfo(f.file); err != nil {
 				return fmt.Errorf("failed to populate file info: %w", err)
 			}
