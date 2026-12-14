@@ -43,8 +43,10 @@ A read replica builds chunks as the ingesters do, with the `ingester` configurat
 Every `-read-replica.sweep-interval`, it does the following:
 
 1. It closes the chunks that are idle or past their max age.
-1. It moves the closed chunks from memory to files in the `chunks` subdirectory of `-read-replica.directory`.
+1. It queues the streams with closed chunks still in memory, for the spill workers to move the chunks to files in the `chunks` subdirectory of `-read-replica.directory`.
 1. It evicts the chunks that it cut more than `-read-replica.retain-period` ago.
+
+`-read-replica.concurrent-spills` workers move the queued chunks to files at the same time, each stream's oldest first, so that a sweep doesn't wait on the disk. Each file is synced to disk before the read replica drops the chunk from memory. With `-read-replica.concurrent-spills=0`, each sweep moves the closed chunks itself, one at a time.
 
 A chunk is cut when it's full or past its max age. An idle chunk counts as cut one idle period after its newest Kafka record. This keeps the cut time the same when the read replica rebuilds a chunk from Kafka after a restart.
 
@@ -138,6 +140,7 @@ Read replicas expose the following metrics, among the ingester and Kafka partiti
 | `loki_read_replica_disk_chunks`, `loki_read_replica_disk_chunk_bytes` | The chunks the read replica keeps in files. |
 | `loki_read_replica_oldest_chunk_age_seconds` | How long ago the oldest chunk was cut. It stays below the retain period and a sweep interval while eviction works. |
 | `loki_read_replica_chunks_spilled_total`, `loki_read_replica_chunk_spill_failures_total` | The closed chunks the read replica moved to files, and its failures to. |
+| `loki_read_replica_spill_queue_length`, `loki_read_replica_chunk_spill_duration_seconds` | The streams whose closed chunks wait for a spill worker, and how long writing and syncing each chunk file takes. A queue that keeps growing means the disk can't keep up. |
 | `loki_read_replica_chunks_closed_total`, `loki_read_replica_chunks_evicted_total` | The chunks the read replica closed, by reason, and evicted. |
 | `loki_ingester_chunk_file_read_failures_total` | The chunk files the read replica skipped in its answers, by reason. |
 | `loki_read_replica_disk_full` | 1 while the read replica stopped consuming because its disk is full. |

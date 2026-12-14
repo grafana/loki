@@ -2,11 +2,14 @@ package ingester
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/grafana/dskit/services"
 	"github.com/grafana/dskit/user"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/require"
@@ -264,4 +267,105 @@ func TestReadReplica_DiskFull(t *testing.T) {
 		r.sweep(now)
 		require.False(t, r.diskFull.Load())
 	})
+}
+
+// Spill workers move the closed chunks that sweeps queue to files, while the
+// replica consumes, serves queries and evicts. Once they stop, sweeps move
+// chunks themselves.
+func TestReadReplica_SpillWorkers(t *testing.T) {
+	cfg := readReplicaTestConfig(t)
+	cfg.ConcurrentSpills = 4
+	r := newSpillTestReplica(t, cfg)
+	r.startSpillWorkers()
+	now := time.Now()
+
+	const streams = 40
+	idle := func(i int) string { return fmt.Sprintf(`{app="idle-%d"}`, i) }
+	for i := range streams {
+		pushToReplica(t, r, int64(i), now.Add(-2*time.Hour), idle(i), logproto.Entry{Timestamp: now.Add(-2 * time.Hour), Line: fmt.Sprintf("idle-%d", i)})
+	}
+
+	// Other streams take pushes, and every stream queries, meanwhile.
+	done := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		ctx := user.InjectOrgID(context.Background(), replicaTestTenant)
+		for offset := int64(streams); ; offset++ {
+			select {
+			case <-done:
+				return
+			default:
+			}
+			if _, err := r.PushWithTimestamp(ctx, TimestampedPush{
+				PushRequest: &logproto.PushRequest{Streams: []logproto.Stream{{
+					Labels:  fmt.Sprintf(`{app="live-%d"}`, offset%4),
+					Entries: []logproto.Entry{{Timestamp: now.Add(time.Duration(offset) * time.Microsecond), Line: fmt.Sprintf("live-%d", offset)}},
+				}}},
+				IngestedAt: now,
+				Offset:     offset,
+			}); err != nil {
+				t.Error(err)
+				return
+			}
+			if err := r.Query(&logproto.QueryRequest{
+				Selector:  `{app=~".+"}`,
+				Start:     time.Unix(0, 0),
+				End:       now.Add(time.Hour),
+				Direction: logproto.FORWARD,
+				Limit:     100,
+			}, &mockQuerierServer{ctx: ctx}); err != nil {
+				t.Error(err)
+				return
+			}
+		}
+	}()
+
+	r.sweep(now)
+	// A worker counts a chunk once it points the chunk to its file.
+	require.Eventually(t, func() bool {
+		return testutil.ToFloat64(r.replicaMetrics.chunksSpilled) == streams
+	}, 10*time.Second, 10*time.Millisecond)
+	r.sweep(now)
+	close(done)
+	wg.Wait()
+
+	require.Len(t, chunkFiles(t, cfg), streams)
+	require.Zero(t, testutil.ToFloat64(r.replicaMetrics.spillQueueLength))
+	require.Zero(t, testutil.ToFloat64(r.replicaMetrics.chunkSpillFailures))
+	for i := range streams {
+		s := replicaStream(t, r, idle(i))
+		s.chunkMtx.RLock()
+		require.Len(t, s.chunks, 1)
+		require.False(t, s.chunks[0].inMemory())
+		s.chunkMtx.RUnlock()
+		require.Equal(t, []string{fmt.Sprintf("idle-%d", i)}, queryLines(t, r, idle(i)))
+	}
+
+	r.stopSpillWorkers()
+	require.Nil(t, r.spillQueues)
+	r.sweep(now.Add(cfg.RetainPeriod + 3*time.Hour))
+	require.Empty(t, chunkFiles(t, cfg))
+	require.Zero(t, testutil.ToFloat64(r.metrics.memoryChunks))
+}
+
+// A running replica moves its closed chunks to files with its spill workers,
+// and stops them when it stops.
+func TestReadReplica_SpillWorkersWhileRunning(t *testing.T) {
+	_, kafkaCfg := testkafka.CreateCluster(t, 1, "logs")
+	cfg := readReplicaTestConfig(t)
+	cfg.ConcurrentSpills = 2
+	cfg.SweepInterval = 10 * time.Millisecond
+	now := time.Now()
+	produce(t, kafkaCfg, now.Add(-2*time.Hour), `{app="a"}`, logproto.Entry{Timestamp: now.Add(-2 * time.Hour), Line: "a1"})
+
+	r := newTestReadReplica(t, cfg, kafkaCfg)
+	require.NoError(t, services.StartAndAwaitRunning(context.Background(), r))
+	require.Eventually(t, func() bool {
+		return len(chunkFiles(t, cfg)) == 1
+	}, 10*time.Second, 10*time.Millisecond)
+	require.Equal(t, []string{"a1"}, queryLines(t, r, `{app="a"}`))
+	require.NoError(t, services.StopAndAwaitTerminated(context.Background(), r))
+	require.Len(t, chunkFiles(t, cfg), 1)
 }

@@ -214,6 +214,13 @@ read_replica:
   # CLI flag: -read-replica.start-from-end
   [start_from_end: <boolean> | default = false]
 
+  # How many closed chunks the read replica moves to chunk files at once. Sweeps
+  # queue the streams with closed chunks, and as many workers move them, each
+  # stream's oldest first. Set to 0 to move them during the sweeps, one at a
+  # time.
+  # CLI flag: -read-replica.concurrent-spills
+  [concurrent_spills: <int> | default = 8]
+
   ring:
     # Join the ingesters' instance and partition rings as a read-only zone, so
     # that queriers query the read replica as they query the ingesters' zones.

@@ -55,8 +55,9 @@ func (st *sweepState) observe(s *stream) {
 }
 
 // sweep closes the chunks that are idle or past their max age, moves the
-// closed chunks to files, and evicts the chunks past the retain period, in
-// every stream. Then it checks whether the disk is full.
+// closed chunks to files, or queues them for the spill workers, and evicts
+// the chunks past the retain period, in every stream. Then it checks whether
+// the disk is full.
 func (r *ReadReplica) sweep(now time.Time) {
 	start := time.Now()
 	st := &sweepState{now: now}
@@ -87,10 +88,15 @@ func (r *ReadReplica) sweepStream(inst *instance, s *stream, st *sweepState) {
 		r.replicaMetrics.chunksClosed.WithLabelValues(reason).Add(float64(n))
 	}
 	evicted := evictChunks(s, r.cfg.RetainPeriod, st.now)
+	if r.spillQueues != nil {
+		r.enqueueSpill(s)
+	}
 	s.chunkMtx.Unlock()
 
 	r.dropChunks(evicted)
-	r.spillChunks(s, st)
+	if r.spillQueues == nil {
+		st.buf = r.spillChunks(s, st.buf, st.now)
+	}
 
 	s.chunkMtx.Lock()
 	st.observe(s)

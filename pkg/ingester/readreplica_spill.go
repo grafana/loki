@@ -12,37 +12,117 @@ import (
 	"time"
 
 	"github.com/go-kit/log/level"
+	"github.com/prometheus/common/model"
 
 	"github.com/grafana/loki/v3/pkg/logproto"
+	"github.com/grafana/loki/v3/pkg/util"
 	"github.com/grafana/loki/v3/pkg/validation"
 )
 
 // spillChunks moves the data of the closed chunks of s to chunk files, oldest
 // first, and drops it from memory. It stops at the first chunk it fails to
 // move, which stays in memory until the next sweep retries it. It writes no
-// file under the stream's lock.
-func (r *ReadReplica) spillChunks(s *stream, st *sweepState) {
+// file under the stream's lock. It encodes the chunks into buf, and returns
+// it for reuse.
+func (r *ReadReplica) spillChunks(s *stream, buf []byte, now time.Time) []byte {
 	for {
 		s.chunkMtx.Lock()
 		c := nextChunkToSpill(s)
 		if c == nil {
 			s.chunkMtx.Unlock()
-			return
+			return buf
 		}
 		h := spillHeader(s, c)
 		// The chunk is closed, so its data is all in blocks.
-		data, err := c.chunk.BytesWith(st.buf)
+		data, err := c.chunk.BytesWith(buf)
 		s.chunkMtx.Unlock()
 		if err == nil {
-			st.buf = data[:0]
-			err = r.spillChunk(s, c, h, data, st.now)
+			buf = data[:0]
+			start := time.Now()
+			err = r.spillChunk(s, c, h, data, now)
+			r.replicaMetrics.chunkSpillDuration.Observe(time.Since(start).Seconds())
 		}
 		if err != nil {
 			r.replicaMetrics.chunkSpillFailures.Inc()
 			level.Warn(r.logger).Log("msg", "failed to move a chunk to a file, keeping it in memory", "tenant", s.tenant, "stream", s.labelsString, "err", err)
-			return
+			return buf
 		}
 	}
+}
+
+// A spillOp asks a spill worker to move the closed chunks of a stream to
+// chunk files.
+type spillOp struct {
+	tenant string
+	fp     model.Fingerprint
+	// cutAt is when the stream's oldest chunk to move was cut. Workers move
+	// the streams with the oldest chunks first.
+	cutAt time.Time
+}
+
+// Key identifies the stream, so that a stream is queued once.
+func (o *spillOp) Key() string { return o.tenant + "/" + o.fp.String() }
+
+// Priority makes workers move the oldest chunks first.
+func (o *spillOp) Priority() int64 { return -o.cutAt.UnixNano() }
+
+// startSpillWorkers starts the workers that move the closed chunks sweeps
+// queue to chunk files, unless sweeps move them themselves.
+func (r *ReadReplica) startSpillWorkers() {
+	if r.cfg.ConcurrentSpills == 0 {
+		return
+	}
+	r.spillQueues = make([]*util.PriorityQueue, r.cfg.ConcurrentSpills)
+	r.spillWorkers.Add(len(r.spillQueues))
+	for i := range r.spillQueues {
+		r.spillQueues[i] = util.NewPriorityQueue(r.replicaMetrics.spillQueueLength)
+		go r.spillLoop(r.spillQueues[i])
+	}
+}
+
+// stopSpillWorkers stops the spill workers once they moved the chunks queued
+// so far. Nothing may queue spills meanwhile: the sweeps must have stopped.
+// Later sweeps move the chunks themselves.
+func (r *ReadReplica) stopSpillWorkers() {
+	for _, q := range r.spillQueues {
+		q.Close()
+	}
+	r.spillWorkers.Wait()
+	r.spillQueues = nil
+}
+
+func (r *ReadReplica) spillLoop(q *util.PriorityQueue) {
+	defer r.spillWorkers.Done()
+	var buf []byte
+	for {
+		o := q.Dequeue()
+		if o == nil {
+			return
+		}
+		op := o.(*spillOp)
+		inst, ok := r.getInstance(op.tenant)
+		if !ok {
+			continue
+		}
+		// The stream may be gone, if eviction emptied it.
+		s, ok := inst.streams.LoadByFP(op.fp)
+		if !ok {
+			continue
+		}
+		buf = r.spillChunks(s, buf, time.Now())
+	}
+}
+
+// enqueueSpill queues s, which must be locked, for a spill worker if it has
+// closed chunks to move to files. A stream always goes to the same queue, so
+// only one worker moves its chunks, oldest first.
+func (r *ReadReplica) enqueueSpill(s *stream) {
+	c := nextChunkToSpill(s)
+	if c == nil {
+		return
+	}
+	q := r.spillQueues[uint64(s.fp)%uint64(len(r.spillQueues))]
+	q.Enqueue(&spillOp{tenant: s.tenant, fp: s.fp, cutAt: c.cutAt})
 }
 
 // spillChunk writes the data of c, a chunk of s with header h, to a chunk

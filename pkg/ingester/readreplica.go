@@ -30,6 +30,7 @@ import (
 	"github.com/grafana/loki/v3/pkg/logproto"
 	"github.com/grafana/loki/v3/pkg/runtime"
 	"github.com/grafana/loki/v3/pkg/storage/config"
+	"github.com/grafana/loki/v3/pkg/util"
 	"github.com/grafana/loki/v3/pkg/validation"
 )
 
@@ -48,6 +49,7 @@ type ReadReplicaConfig struct {
 	CheckpointInterval time.Duration `yaml:"checkpoint_interval"`
 	DiskFullThreshold  float64       `yaml:"disk_full_threshold"`
 	StartFromEnd       bool          `yaml:"start_from_end"`
+	ConcurrentSpills   int           `yaml:"concurrent_spills"`
 
 	Ring ReadReplicaRingConfig `yaml:"ring"`
 }
@@ -65,6 +67,7 @@ func (cfg *ReadReplicaConfig) RegisterFlags(f *flag.FlagSet) {
 	f.DurationVar(&cfg.SweepInterval, "read-replica.sweep-interval", 30*time.Second, "How often the read replica closes idle chunks, moves the closed chunks to its directory, and evicts the chunks past the retain period.")
 	f.DurationVar(&cfg.CheckpointInterval, "read-replica.checkpoint-interval", 5*time.Minute, "How often the read replica checkpoints the chunks it has in memory, and where each stream resumes, to its directory. It also checkpoints when it stops. A restarted read replica consumes its partition again from its latest checkpoint.")
 	f.Float64Var(&cfg.DiskFullThreshold, "read-replica.disk-full-threshold", 0.90, "The usage (0.0 to 1.0) of the directory's filesystem at which the read replica stops consuming its partition, until eviction frees space. Set to 0 to never stop.")
+	f.IntVar(&cfg.ConcurrentSpills, "read-replica.concurrent-spills", 8, "How many closed chunks the read replica moves to chunk files at once. Sweeps queue the streams with closed chunks, and as many workers move them, each stream's oldest first. Set to 0 to move them during the sweeps, one at a time.")
 	f.BoolVar(&cfg.StartFromEnd, "read-replica.start-from-end", false, "Without a checkpoint to resume from, start consuming the partition at its end, instead of consuming the last retain period again. The read replica then holds less than the retain period until it has run that long, so it can't be used with -read-replica.ring.enabled.")
 	cfg.Ring.RegisterFlags(f)
 }
@@ -93,6 +96,9 @@ func (cfg *ReadReplicaConfig) Validate() error {
 	}
 	if cfg.CheckpointInterval <= 0 {
 		return errors.New("the read replica's checkpoint interval must be positive")
+	}
+	if cfg.ConcurrentSpills < 0 {
+		return errors.New("the read replica's concurrent spills must not be negative")
 	}
 	if _, err := partitionring.ExtractPartitionID(cfg.InstanceID); err != nil {
 		return fmt.Errorf("the read replica's instance ID: %w", err)
@@ -163,6 +169,11 @@ type ReadReplica struct {
 	tailersQuit chan struct{}
 	sweepDone   chan struct{}
 	stopSweep   context.CancelFunc
+
+	// spillQueues hold the streams whose closed chunks wait for a spill
+	// worker, one queue per worker, while the workers run.
+	spillQueues  []*util.PriorityQueue
+	spillWorkers sync.WaitGroup
 }
 
 // NewReadReplica returns a read replica. ingesterCfg shapes its chunks, as for
@@ -254,6 +265,7 @@ func (r *ReadReplica) starting(ctx context.Context) error {
 		// A checkpoint before the start offset is picked resumes from here.
 		r.nextOffset.Store(r.checkpointOffset)
 	}
+	r.startSpillWorkers()
 	// Evict what expired while the replica was down.
 	r.sweep(time.Now())
 
@@ -309,6 +321,8 @@ func (r *ReadReplica) stopLoops() {
 		r.stopSweep()
 		<-r.sweepDone
 	}
+	// Only sweeps queue spills, so the workers stop after them.
+	r.stopSpillWorkers()
 	if r.stopCheckpointing != nil {
 		r.stopCheckpointing()
 		<-r.checkpointDone

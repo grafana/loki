@@ -39,8 +39,10 @@ func readReplicaTestConfig(t *testing.T) ReadReplicaConfig {
 	flagext.DefaultValues(&cfg)
 	cfg.InstanceID = "read-replica-zone-c-0"
 	cfg.Directory = t.TempDir()
-	// Tests sweep by hand.
+	// Tests sweep by hand, and sweeps move the closed chunks to files
+	// themselves, unless a test starts the spill workers.
 	cfg.SweepInterval = time.Hour
+	cfg.ConcurrentSpills = 0
 	require.NoError(t, cfg.Validate())
 	return cfg
 }

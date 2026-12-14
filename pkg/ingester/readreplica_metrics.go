@@ -27,6 +27,8 @@ type readReplicaMetrics struct {
 	chunksEvicted           prometheus.Counter
 	chunksSpilled           prometheus.Counter
 	chunkSpillFailures      prometheus.Counter
+	chunkSpillDuration      prometheus.Histogram
+	spillQueueLength        prometheus.Gauge
 	diskChunks              prometheus.Gauge
 	diskChunkBytes          prometheus.Gauge
 	oldestChunkAge          prometheus.Gauge
@@ -63,6 +65,17 @@ func newReadReplicaMetrics(r prometheus.Registerer) *readReplicaMetrics {
 			Namespace: constants.Loki,
 			Name:      "read_replica_chunk_spill_failures_total",
 			Help:      "Total number of times the read replica failed to move a closed chunk to a chunk file. The chunk stays in memory, and the next sweep retries.",
+		}),
+		chunkSpillDuration: promauto.With(r).NewHistogram(prometheus.HistogramOpts{
+			Namespace: constants.Loki,
+			Name:      "read_replica_chunk_spill_duration_seconds",
+			Help:      "How long the read replica takes to write a closed chunk to a chunk file and sync it to disk.",
+			Buckets:   prometheus.ExponentialBuckets(0.001, 4, 8),
+		}),
+		spillQueueLength: promauto.With(r).NewGauge(prometheus.GaugeOpts{
+			Namespace: constants.Loki,
+			Name:      "read_replica_spill_queue_length",
+			Help:      "Number of streams whose closed chunks wait for a spill worker to move them to chunk files.",
 		}),
 		diskChunks: promauto.With(r).NewGauge(prometheus.GaugeOpts{
 			Namespace: constants.Loki,
