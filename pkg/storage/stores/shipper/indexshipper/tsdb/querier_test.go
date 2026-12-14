@@ -353,17 +353,30 @@ func TestPostingsForMatchers_OrderIndependent(t *testing.T) {
 		{m(labels.MatchNotEqual, "id", ""), m(labels.MatchEqual, "app", "missing")},
 		{m(labels.MatchRegexp, "app", ".*"), m(labels.MatchNotEqual, "id", "5"), m(labels.MatchEqual, "nope", "")},
 	} {
-		reversed := make([]*labels.Matcher, len(ms))
-		for i, mm := range ms {
-			reversed[len(ms)-1-i] = mm
-		}
-		expand := func(ms []*labels.Matcher) []storage.SeriesRef {
-			p, err := PostingsForMatchers(r, nil, ms...)
+		var want []storage.SeriesRef
+		for i, perm := range permutations(ms) {
+			p, err := PostingsForMatchers(r, nil, perm...)
 			require.NoError(t, err)
 			refs, err := index.ExpandPostings(p)
 			require.NoError(t, err)
-			return refs
+			if i == 0 {
+				want = refs
+			}
+			require.Equal(t, want, refs, "permutation %d", i)
 		}
-		require.Equal(t, expand(ms), expand(reversed))
 	}
+}
+
+func permutations(ms []*labels.Matcher) [][]*labels.Matcher {
+	if len(ms) <= 1 {
+		return [][]*labels.Matcher{append([]*labels.Matcher(nil), ms...)}
+	}
+	var out [][]*labels.Matcher
+	for i := range ms {
+		rest := append(append([]*labels.Matcher(nil), ms[:i]...), ms[i+1:]...)
+		for _, p := range permutations(rest) {
+			out = append(out, append([]*labels.Matcher{ms[i]}, p...))
+		}
+	}
+	return out
 }
