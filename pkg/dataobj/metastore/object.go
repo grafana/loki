@@ -827,7 +827,15 @@ func (m *ObjectMetastore) readIndexSections(ctx context.Context, req SectionsReq
 // It returns no section and no error when no index object of run has a postings section of the
 // tenant.
 //
-// It returns an error that wraps [ErrInvalidRequest] when the context, req or run is invalid.
+// It returns an error that wraps [ErrInvalidRequest] when the context, req or run is invalid. A
+// bloom-mode query tag in the context that holds no valid mode makes the context invalid.
+//
+// The bloom-mode query tag selects how the call reads the bloom filters of the equality predicates:
+// current (the default), skip or lazy. The skip mode loads no predicate admission, so the result
+// holds every section that the stream selector and the time window keep. The lazy mode loads an
+// admission that it needs and that the cache lacks with a read that downloads fewer pages. It
+// gives the same result as the current mode. The call measures the lookup and reports it in the
+// bloom lookup metrics.
 //
 // It returns an error that wraps [ErrCorruptIndex] when a label row has an invalid shard bucket
 // span. It returns an error that wraps [streams.ErrMixedShardLayouts] when two index objects of
@@ -846,6 +854,10 @@ func (m *ObjectMetastore) SectionsFromIndexRun(ctx context.Context, req Sections
 	if err != nil {
 		return nil, 0, fmt.Errorf("%w: extracting org ID: %w", ErrInvalidRequest, err)
 	}
+	lookup, err := bloomLookupRequestFromContext(ctx)
+	if err != nil {
+		return nil, 0, fmt.Errorf("%w: %w", ErrInvalidRequest, err)
+	}
 
 	// IndexRun.String names only a valid run. The checks above reject an empty run. They also
 	// reject a run of several entries that are in different index runs or in no index run. So their
@@ -857,7 +869,8 @@ func (m *ObjectMetastore) SectionsFromIndexRun(ctx context.Context, req Sections
 		}
 	}()
 
-	matches, admissions, err := m.scanFromIndexRun(ctx, tenantID, req, run)
+	start := time.Now()
+	matches, admissions, err := m.scanFromIndexRun(ctx, tenantID, req, run, lookup)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -865,6 +878,7 @@ func (m *ObjectMetastore) SectionsFromIndexRun(ctx context.Context, req Sections
 	if err != nil {
 		return nil, 0, err
 	}
+	m.reportRunLookup(ctx, lookup, req, matches, admissions, time.Since(start))
 
 	for _, section := range sections {
 		listedStreams += section.StreamBitmap.SetCount()
@@ -876,9 +890,14 @@ func (m *ObjectMetastore) SectionsFromIndexRun(ctx context.Context, req Sections
 // stream selector, and the admission of each equality predicate with a non-empty value. It reads
 // the values in parallel. With the sections resolver cache enabled, it gets each value from the
 // cache, which loads a value that it lacks with one read of the index objects for each value.
-func (m *ObjectMetastore) scanFromIndexRun(ctx context.Context, tenantID string, req SectionsRequest, run IndexRun) (*bucketedSelectorSectionMatches, predicateAdmissions, error) {
+//
+// In the skip mode of lookup it loads no admission, and it returns none.
+func (m *ObjectMetastore) scanFromIndexRun(ctx context.Context, tenantID string, req SectionsRequest, run IndexRun, lookup bloomLookupRequest) (*bucketedSelectorSectionMatches, predicateAdmissions, error) {
 	selectors := req.Matchers
 	predicates := equalNonEmptyPredicates(req.Predicates)
+	if lookup.mode == bloomLookupSkip {
+		predicates = nil
+	}
 
 	// Building the key costs a sort of the run, so only the cache builds it.
 	var runKey indexRunCacheKey
@@ -908,7 +927,7 @@ func (m *ObjectMetastore) scanFromIndexRun(ctx context.Context, tenantID string,
 	})
 	for i, predicate := range predicates {
 		loadAdmission := func(ctx context.Context) (*predicateAdmission, error) {
-			return m.scanPredicateAdmissionFromIndexRun(ctx, tenantID, run, predicate)
+			return m.scanPredicateAdmissionFromIndexRun(ctx, tenantID, run, predicate, lookup)
 		}
 		g.Go(func() (err error) {
 			if m.sectionsResolverCache == nil {
@@ -956,18 +975,47 @@ func (m *ObjectMetastore) scanSelectorMatchesFromIndexRun(ctx context.Context, t
 // scanPredicateAdmissionFromIndexRun reads the answer of the index objects of run to the equality
 // predicate. The answer does not depend on the stream selector, the shard layout or the time window
 // of a request.
-func (m *ObjectMetastore) scanPredicateAdmissionFromIndexRun(ctx context.Context, tenantID string, run IndexRun, predicate *labels.Matcher) (admission *predicateAdmission, err error) {
+//
+// The mode of lookup, which is current or lazy, selects how the readers read the bloom rows. Both
+// give the same admission, and the lazy mode also records the logs sections with a bloom row. The
+// function measures the load and reports it in the bloom lookup metrics.
+func (m *ObjectMetastore) scanPredicateAdmissionFromIndexRun(ctx context.Context, tenantID string, run IndexRun, predicate *labels.Matcher, lookup bloomLookupRequest) (admission *predicateAdmission, err error) {
+	var (
+		stats = admissionLoadStats{mode: lookup.mode, indexObjects: len(run)}
+		start = time.Now()
+	)
+
 	opened, _, err := m.openTenantPostingsFromIndexRun(ctx, tenantID, run, false)
 	if err != nil {
 		return nil, err
 	}
+	stats.phases[phaseOpenIndex] = time.Since(start)
+	stats.postingsSections = len(opened)
+
+	// The layout holds no object size. [dataobj.Object.Size] sends a request when the decoder has no
+	// cached size, and the context cannot cancel that request.
+	for _, section := range opened {
+		if layout := section.BloomLayout(); layout.BloomRows > 0 {
+			stats.bloomSections = append(stats.bloomSections, layout)
+		}
+	}
 
 	selector := newPredicateAdmissionsStreamSelector(predicate)
+	selector.bloomRead = lookup.mode.readMode()
 	if err := selector.open(ctx, opened, maxConcurrentSectionOpens); err != nil {
 		return nil, fmt.Errorf("opening postings readers: %w", err)
 	}
+
+	// The close defer below runs first. So a close error keeps the load out of the report, like a
+	// failed read.
+	defer func() {
+		if err == nil {
+			m.reportAdmissionLoad(ctx, lookup, predicate, &stats)
+		}
+	}()
 	defer func() { err = errors.Join(err, selector.close()) }()
 
+	scanStart := time.Now()
 	admissions, err := selector.scanPredicateAdmissions(ctx)
 	if err != nil {
 		return nil, err
@@ -975,6 +1023,16 @@ func (m *ObjectMetastore) scanPredicateAdmissionFromIndexRun(ctx context.Context
 	if len(admissions) != 1 {
 		return nil, fmt.Errorf("the scan of the predicate %s returned %d admissions, want 1", predicate, len(admissions))
 	}
+
+	measured := selector.measured
+	stats.phases[phaseOpenLabelNames] = measured.openOtherReaders
+	stats.phases[phaseOpenBloom] = measured.openBloomReader
+	stats.phases[phaseScan] = time.Since(scanStart)
+	stats.labelNamesBytes, stats.bloomBytes = measured.namesBytes, measured.bloomBytes
+	stats.bloomRows, stats.filterBytes, stats.maxFilterBytes = measured.bloomRows, measured.filterBytes, measured.maxFilterBytes
+	stats.bloomHitSections = len(admissions[0].bloomHitSections)
+	stats.labelNameHitSections = len(admissions[0].labelNameHitSections)
+	stats.bloomRowSections = len(admissions[0].bloomRowSections)
 	return admissions[0], nil
 }
 

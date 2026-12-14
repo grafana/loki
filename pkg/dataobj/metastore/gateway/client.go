@@ -29,6 +29,7 @@ import (
 	"github.com/grafana/loki/v3/pkg/dataobj/metastore/gateway/gatewaypb"
 	"github.com/grafana/loki/v3/pkg/util/constants"
 	util_log "github.com/grafana/loki/v3/pkg/util/log"
+	serverutil "github.com/grafana/loki/v3/pkg/util/server"
 )
 
 var _ metastore.RemoteSectionsResolver = (*Client)(nil)
@@ -138,6 +139,7 @@ func newClient(cfg metastore.RemoteSectionsResolverConfig, r ring.ReadRing, logg
 		},
 		[]grpc.StreamClientInterceptor{
 			middleware.StreamClientUserHeaderInterceptor,
+			serverutil.StreamClientQueryTagsInterceptor,
 			middleware.StreamClientInstrumentInterceptor(c.requestDuration),
 		},
 		middleware.NoOpInvalidClusterValidationReporter,

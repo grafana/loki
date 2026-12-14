@@ -47,6 +47,8 @@ type ObjectMetastoreMetrics struct {
 	resolvedSectionsPerObject prometheus.Histogram
 	skippedIndexObjects       prometheus.Histogram
 	duplicateSectionsTotal    *prometheus.CounterVec
+
+	bloomLookup *bloomLookupMetrics
 }
 
 func NewObjectMetastoreMetrics(reg prometheus.Registerer) *ObjectMetastoreMetrics {
@@ -135,6 +137,7 @@ func NewObjectMetastoreMetrics(reg prometheus.Registerer) *ObjectMetastoreMetric
 			Name: "loki_metastore_duplicate_sections_total",
 			Help: "Total number of duplicate sections found when more than one index object describes the same section. A section in N index objects counts N-1 with diverged=false. The copies of a diverged section disagree on the streams, the row count or the size. That fails the section lookup at the first one, so diverged=true counts at most one for each lookup",
 		}, []string{"diverged"}),
+		bloomLookup: newBloomLookupMetrics(),
 	}
 
 	// Report both outcomes from the start, so that a rate over diverged duplicates reads as
@@ -169,6 +172,7 @@ func (p *ObjectMetastoreMetrics) register(reg prometheus.Registerer) {
 		p.skippedIndexObjects,
 		p.duplicateSectionsTotal,
 	}
+	collectors = append(collectors, p.bloomLookup.collectors()...)
 
 	for _, collector := range collectors {
 		if err := reg.Register(collector); err != nil {

@@ -849,6 +849,7 @@ func (t *Loki) setupModuleManager() error {
 	mm.RegisterModule(Ingester, t.initIngester)
 	mm.RegisterModule(IngesterQuerier, t.initIngesterQuerier, modules.UserInvisibleModule)
 	mm.RegisterModule(IngesterGRPCInterceptors, t.initIngesterGRPCInterceptors, modules.UserInvisibleModule)
+	mm.RegisterModule(DataObjGatewayInterceptors, t.initDataObjGatewayInterceptors, modules.UserInvisibleModule)
 	mm.RegisterModule(QueryFrontendTripperware, t.initQueryFrontendMiddleware, modules.UserInvisibleModule)
 	mm.RegisterModule(QueryFrontend, t.initQueryFrontend)
 	mm.RegisterModule(RulerStorage, t.initRulerStorage, modules.UserInvisibleModule)
@@ -992,6 +993,12 @@ func (t *Loki) setupModuleManager() error {
 	// Initialise query tags interceptors on targets running ingester
 	if t.Cfg.isTarget(Ingester) || t.Cfg.isTarget(All) {
 		deps[Server] = append(deps[Server], IngesterGRPCInterceptors)
+	}
+
+	// The metastore gateway reads the query tags of its requests. A target that runs the ingester
+	// and the gateway adds the stream interceptor of the query tags once more, which does no harm.
+	if t.Cfg.isTarget(DataObjMetastoreGateway) {
+		deps[Server] = append(deps[Server], DataObjGatewayInterceptors)
 	}
 
 	// Ensure index gateway interceptors are registered before the server reads

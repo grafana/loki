@@ -44,6 +44,14 @@ type ReaderOptions struct {
 
 	// StatsTracker keeps track of the various reader internal stats.
 	StatsTracker dataset.RowReaderStatsTracker
+
+	// LazyPages makes the reader download pages when it reads them, and not when it opens. It
+	// skips the pages that hold only rows that a predicate rejected, in the columns that no
+	// predicate reads. It downloads no page beyond the current read range.
+	//
+	// The reader can make more requests than a reader that prefetches. It downloads the columns that
+	// no predicate reads after the predicates run.
+	LazyPages bool
 }
 
 // validate returns an error if opts is invalid. ReaderOptions are valid when
@@ -226,7 +234,8 @@ func (r *Reader) init(ctx context.Context) error {
 		Dataset:           dset,
 		ProjectedColumns:  dset.Columns()[:len(r.opts.ProjectedColumns)],
 		Predicates:        preds,
-		PrefetchAllOnOpen: true,
+		PrefetchAllOnOpen: !r.opts.LazyPages,
+		DisableReadahead:  r.opts.LazyPages,
 		StatsTracker:      r.opts.StatsTracker,
 	}
 	if r.inner == nil {

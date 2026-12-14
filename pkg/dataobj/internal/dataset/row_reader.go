@@ -43,10 +43,23 @@ type RowReaderOptions struct {
 	//
 	// If true, all pages are downloaded when the reader is opened.
 	// If false, pages are downloaded lazily as they are read, targeting
-	// [defaultTargetDownloadedBytes] bytes of cached pages at a time. Pages
-	// required for the current read range are always downloaded even if they
-	// exceed the target.
+	// [defaultTargetDownloadedBytes] bytes of cached pages at a time.
+	// DisableReadahead changes this target. Pages required for the current read
+	// range are always downloaded even if they exceed the target.
 	PrefetchAllOnOpen bool
+
+	// DisableReadahead makes a lazy reader download only the pages that the current phase needs
+	// for the current read range.
+	//
+	// Without it, the reader also downloads pages until it holds [defaultTargetDownloadedBytes]
+	// bytes. It first adds the secondary pages of the read range, before a predicate masks rows. It
+	// then adds the pages after the read range.
+	//
+	// With it, the reader downloads the secondary pages in a second request, after the masking. It
+	// downloads fewer bytes when a predicate rejects most rows, and it makes more requests.
+	//
+	// DisableReadahead has no effect when PrefetchAllOnOpen is true.
+	DisableReadahead bool
 
 	// StatsTracker keeps track of the various reader internal stats.
 	StatsTracker RowReaderStatsTracker
@@ -731,6 +744,9 @@ func (r *RowReader) initDownloader(ctx context.Context) error {
 
 	r.dl.statsTracker = r.opts.StatsTracker
 	r.dl.targetCompressedBytes = defaultTargetDownloadedBytes
+	if r.opts.DisableReadahead {
+		r.dl.targetCompressedBytes = noReadaheadTargetBytes
+	}
 	if r.opts.PrefetchAllOnOpen {
 		r.dl.targetCompressedBytes = 0
 	}

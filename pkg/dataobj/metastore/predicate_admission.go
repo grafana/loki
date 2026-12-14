@@ -29,16 +29,21 @@ type predicateAdmission struct {
 
 	// labelNameHitSections are the sections that have a label row for the predicate name.
 	labelNameHitSections map[postings.SectionRef]struct{}
+
+	// bloomRowSections are the sections that have a bloom row for the predicate name, whatever the
+	// result of the test. Only a load in the lazy bloom read mode sets it, and it is then not nil.
+	// The other loads never see the rows that the test rejects.
+	bloomRowSections map[postings.SectionRef]struct{}
 }
 
 // sizeBytes estimates the memory that a holds. It counts each distinct object path once, because
 // the sections of one object share the string.
 func (a *predicateAdmission) sizeBytes() int64 {
 	size := int64(unsafe.Sizeof(*a)) + int64(unsafe.Sizeof(*a.predicate)) + int64(len(a.predicate.Name)+len(a.predicate.Value))
-	size += int64(len(a.bloomHitSections)+len(a.labelNameHitSections)) * sectionSetEntryBytes
+	size += int64(len(a.bloomHitSections)+len(a.labelNameHitSections)+len(a.bloomRowSections)) * sectionSetEntryBytes
 
 	objectPaths := make(map[string]struct{})
-	for _, sections := range []map[postings.SectionRef]struct{}{a.bloomHitSections, a.labelNameHitSections} {
+	for _, sections := range []map[postings.SectionRef]struct{}{a.bloomHitSections, a.labelNameHitSections, a.bloomRowSections} {
 		for ref := range sections {
 			if _, ok := objectPaths[ref.ObjectPath]; !ok {
 				objectPaths[ref.ObjectPath] = struct{}{}

@@ -247,6 +247,41 @@ func (s *Section) UncompressedSize() uint64 {
 	return size
 }
 
+// BloomLayout describes the bloom filters of a postings section.
+type BloomLayout struct {
+	// BloomRows is the number of rows that hold a bloom filter. A section of label rows has none.
+	BloomRows int64
+
+	// FilterBytes is the stored size of the filter column. The column uses no page compression.
+	FilterBytes int64
+
+	// FilterPages is the number of pages of the filter column.
+	FilterPages int64
+
+	// NamePages is the number of pages of the name column. It is zero for a section with no name
+	// column. A query prunes the bloom rows with the statistics of these pages. A section with few
+	// name pages prunes coarsely.
+	NamePages int64
+}
+
+// BloomLayout returns the bloom layout of the section, from the section metadata. It reads no
+// page.
+func (s *Section) BloomLayout() BloomLayout {
+	var layout BloomLayout
+	for _, column := range s.columns {
+		md := column.inner.Metadata()
+		switch column.Type {
+		case ColumnTypeColumnName:
+			layout.NamePages = int64(md.PagesCount)
+		case ColumnTypeBloomFilter:
+			layout.BloomRows = int64(md.ValuesCount)
+			layout.FilterBytes = int64(md.CompressedSize)
+			layout.FilterPages = int64(md.PagesCount)
+		}
+	}
+	return layout
+}
+
 // A Column represents one of the columns in the postings section. Valid columns
 // can only be retrieved by calling [Section.Columns].
 //

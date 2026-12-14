@@ -157,6 +157,7 @@ const (
 	DataObjMetastore                = "dataobj-metastore"
 	DataObjMetastoreGateway         = "dataobj-metastore-gateway"
 	DataObjMetastoreGatewayClient   = "dataobj-metastore-gateway-client"
+	DataObjGatewayInterceptors      = "dataobj-metastore-gateway-interceptors"
 	DataObjBuilder                  = "dataobj-builder"
 	DataObjCompactionPlanner        = "dataobj-compaction-planner"
 	DataObjCompactionWorker         = "dataobj-compaction-worker"
@@ -2122,6 +2123,13 @@ func (t *Loki) initQueryLimitsInterceptors() (services.Service, error) {
 	t.Cfg.Server.GRPCMiddleware = append(t.Cfg.Server.GRPCMiddleware, querylimits.ServerQueryLimitsInterceptor)
 	t.Cfg.Server.GRPCStreamMiddleware = append(t.Cfg.Server.GRPCStreamMiddleware, querylimits.StreamServerQueryLimitsInterceptor)
 
+	return nil, nil
+}
+
+// initDataObjGatewayInterceptors makes the gRPC server of the dataobj-metastore-gateway read the
+// query tags of a request into its context. The bloom lookup of the gateway reads the bloom-mode tag.
+func (t *Loki) initDataObjGatewayInterceptors() (services.Service, error) {
+	t.Cfg.Server.GRPCStreamMiddleware = append(t.Cfg.Server.GRPCStreamMiddleware, serverutil.StreamServerQueryTagsInterceptor)
 	return nil, nil
 }
 

@@ -46,8 +46,10 @@ import (
 //     This excludes any page that is outside of the dataset ranges passed to
 //     [newReaderDownloader] and [rowReaderDownloader.Reset].
 //
-// The rowReaderDownloader targets [defaultTargetDownloadedBytes] bytes of cached
-// pages when [RowReaderOptions.PrefetchAllOnOpen] is false. A target of 0 is unlimited.
+// The rowReaderDownloader targets [defaultTargetDownloadedBytes] bytes of cached pages. The target
+// is 0, which is unlimited, when [RowReaderOptions.PrefetchAllOnOpen] is true. It is
+// [noReadaheadTargetBytes], which adds only the P1 pages, when
+// [RowReaderOptions.DisableReadahead] is true and PrefetchAllOnOpen is false.
 //
 // Batches of pages to download are built in four steps:
 //
@@ -108,8 +110,13 @@ type rowReaderDownloader struct {
 }
 
 // defaultTargetDownloadedBytes is the target size in bytes of compressed pages to hold in-memory when
-// [RowReaderOptions.PrefetchAllOnOpen] is false.
+// [RowReaderOptions.PrefetchAllOnOpen] and [RowReaderOptions.DisableReadahead] are false.
 const defaultTargetDownloadedBytes = 16 << 20 // 16 MB
+
+// noReadaheadTargetBytes is the download target of a reader with [RowReaderOptions.DisableReadahead].
+// The downloader always adds the P1 pages. A target of one byte is reached after them, so the batch
+// gets no P2 or P3 page.
+const noReadaheadTargetBytes = 1
 
 // newReaderDataset creates a new readerDataset wrapping around an inner
 // Dataset. The resulting Dataset only wraps around the provided columns.

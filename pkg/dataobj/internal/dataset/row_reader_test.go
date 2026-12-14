@@ -80,6 +80,70 @@ func Test_RowReader_LazyDownloadTarget(t *testing.T) {
 	require.Less(t, pagesCached, totalPages, "expected the download target to leave later pages uncached")
 }
 
+func TestRowReader_DisableReadahead(t *testing.T) {
+	cachedPages := func(r *RowReader) (cached, total int) {
+		for _, col := range r.dl.allColumns {
+			for _, page := range col.(*readerColumn).pages {
+				total++
+				if page.data != nil {
+					cached++
+				}
+			}
+		}
+		return cached, total
+	}
+
+	t.Run("keeps the default download target when readahead stays on", func(t *testing.T) {
+		dset, columns := buildTestDataset(t)
+		r := NewRowReader(RowReaderOptions{Dataset: dset, ProjectedColumns: columns})
+		t.Cleanup(func() { require.NoError(t, r.Close()) })
+
+		require.NoError(t, r.Open(t.Context()))
+		require.Equal(t, defaultTargetDownloadedBytes, r.dl.targetCompressedBytes)
+	})
+
+	t.Run("downloads only the pages of the read range when readahead is disabled", func(t *testing.T) {
+		dset, columns := buildTestDataset(t)
+		r := NewRowReader(RowReaderOptions{Dataset: dset, ProjectedColumns: columns, DisableReadahead: true})
+		t.Cleanup(func() { require.NoError(t, r.Close()) })
+
+		require.NoError(t, r.Open(t.Context()))
+		require.Equal(t, noReadaheadTargetBytes, r.dl.targetCompressedBytes)
+
+		n, err := r.Read(t.Context(), make([]Row, 1))
+		require.NoError(t, err)
+		require.Equal(t, 1, n)
+
+		cached, total := cachedPages(r)
+		require.Greater(t, total, len(columns), "expected more than one page per column")
+		require.Greater(t, cached, 0, "expected the read range to download pages")
+		require.LessOrEqual(t, cached, len(columns), "expected at most the first page of each column")
+	})
+
+	t.Run("reads the same rows with and without readahead", func(t *testing.T) {
+		dset, columns := buildTestDataset(t)
+
+		want, err := readDataset(t.Context(), NewRowReader(RowReaderOptions{Dataset: dset, ProjectedColumns: columns}), 3)
+		require.NoError(t, err)
+
+		got, err := readDataset(t.Context(), NewRowReader(RowReaderOptions{Dataset: dset, ProjectedColumns: columns, DisableReadahead: true}), 3)
+		require.NoError(t, err)
+		require.Equal(t, convertToTestPersons(want), convertToTestPersons(got))
+	})
+
+	t.Run("downloads every page on open when the reader prefetches", func(t *testing.T) {
+		dset, columns := buildTestDataset(t)
+		r := NewRowReader(RowReaderOptions{Dataset: dset, ProjectedColumns: columns, PrefetchAllOnOpen: true, DisableReadahead: true})
+		t.Cleanup(func() { require.NoError(t, r.Close()) })
+
+		require.NoError(t, r.Open(t.Context()))
+		require.Zero(t, r.dl.targetCompressedBytes)
+
+		cached, total := cachedPages(r)
+		require.Equal(t, total, cached)
+	})
+}
+
 func Test_RowReader_ReadAll(t *testing.T) {
 	dset, columns := buildTestDataset(t)
 	r := NewRowReader(RowReaderOptions{Dataset: dset, ProjectedColumns: columns})
@@ -542,7 +606,7 @@ func Test_RowReader_ReadWithPredicate(t *testing.T) {
 
 		var expected []testPerson
 		for _, p := range basicReaderTestData {
-			if !(p.birthYear > 1985) {
+			if p.birthYear <= 1985 {
 				expected = append(expected, p)
 			}
 		}

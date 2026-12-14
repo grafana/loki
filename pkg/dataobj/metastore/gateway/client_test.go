@@ -32,6 +32,8 @@ import (
 	"github.com/grafana/loki/v3/pkg/dataobj/objtest"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/postings"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/streams"
+	"github.com/grafana/loki/v3/pkg/util/httpreq"
+	serverutil "github.com/grafana/loki/v3/pkg/util/server"
 	utiltest "github.com/grafana/loki/v3/pkg/util/test"
 )
 
@@ -62,6 +64,44 @@ func TestClient_SectionsFromIndexRuns(t *testing.T) {
 		}
 		require.ElementsMatch(t, []string{"index-0", "index-2"}, pathsA())
 		require.ElementsMatch(t, []string{"index-1"}, pathsB())
+	})
+
+	t.Run("sends the query tags of the request to the gateway", func(t *testing.T) {
+		tags := make(chan string, 1)
+		resolver := resolverFunc(func(ctx context.Context, _ metastore.SectionsRequest, run metastore.IndexRun) ([]metastore.SectionStreams, int, error) {
+			tags <- httpreq.ExtractQueryTagsFromContext(ctx)
+			return []metastore.SectionStreams{sectionOf("section-of-" + run[0].Path)}, 1, nil
+		})
+		addr := utiltest.StartGRPCServer(t, func(s *grpc.Server) {
+			gatewaypb.RegisterDataObjMetastoreGatewayServer(s, NewServer(resolver, prometheus.NewRegistry()))
+		}, grpc.ChainStreamInterceptor(serverutil.StreamServerQueryTagsInterceptor))
+		r := &stubRing{owners: map[uint32][]string{}}
+		r.setOwners("index-0", addr)
+		client := newTestClient(t, r)
+
+		_, err := collect(t, client.SectionsFromIndexRuns(httpreq.InjectQueryTags(tenantContext(t), "source=test,bloom-mode=lazy"), testSectionsRequest, runsOf("index-0")))
+
+		require.NoError(t, err)
+		require.Equal(t, "source=test,bloom-mode=lazy", <-tags)
+	})
+
+	t.Run("sends no query tags to the gateway for a request without tags", func(t *testing.T) {
+		tags := make(chan string, 1)
+		resolver := resolverFunc(func(ctx context.Context, _ metastore.SectionsRequest, run metastore.IndexRun) ([]metastore.SectionStreams, int, error) {
+			tags <- httpreq.ExtractQueryTagsFromContext(ctx)
+			return []metastore.SectionStreams{sectionOf("section-of-" + run[0].Path)}, 1, nil
+		})
+		addr := utiltest.StartGRPCServer(t, func(s *grpc.Server) {
+			gatewaypb.RegisterDataObjMetastoreGatewayServer(s, NewServer(resolver, prometheus.NewRegistry()))
+		}, grpc.ChainStreamInterceptor(serverutil.StreamServerQueryTagsInterceptor))
+		r := &stubRing{owners: map[uint32][]string{}}
+		r.setOwners("index-0", addr)
+		client := newTestClient(t, r)
+
+		_, err := collect(t, client.SectionsFromIndexRuns(tenantContext(t), testSectionsRequest, runsOf("index-0")))
+
+		require.NoError(t, err)
+		require.Empty(t, <-tags)
 	})
 
 	t.Run("returns the sections of a run that takes several messages in the order of the messages", func(t *testing.T) {

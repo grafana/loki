@@ -39,6 +39,17 @@ func TestSectionStatsTracker_OnColumnPredicateBuilt(t *testing.T) {
 	require.Equal(t, uint64(5), st.columnNamePages.Relevant)
 }
 
+func TestSectionStatsTracker_OnPagesDownloaded(t *testing.T) {
+	t.Run("adds the stored size of the pages and ignores the uncompressed size", func(t *testing.T) {
+		st := &sectionStatsTracker{}
+
+		st.OnPagesDownloaded(10, 99)
+		st.OnPagesDownloaded(5, 7)
+
+		require.Equal(t, int64(15), st.downloadedBytes.Load())
+	})
+}
+
 // TestStatsTracker_Report verifies that Report sums page counts across sections
 // and records label and bloom reads into their own separate statistics.
 func TestStatsTracker_Report(t *testing.T) {

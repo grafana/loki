@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/prometheus/prometheus/model/labels"
 
@@ -74,7 +75,8 @@ type LabelRow struct {
 	MinShardBucket, MaxShardBucket uint32
 }
 
-// ScannerReaders contains the readers used by a [Scanner].
+// ScannerReaders contains the readers used by a [Scanner]. Build it with [NewScannerReaders], which
+// makes the bloom reader that fits the bloom read mode.
 //
 // Each reader projects only the columns that its [Scanner] method reads. A
 // caller that reads a reader directly gets no data for the other columns.
@@ -95,6 +97,10 @@ type ScannerReaders struct {
 	// bloomPredicates holds the equality predicates that BloomMatches reads,
 	// by name.
 	bloomPredicates map[string]*labels.Matcher
+
+	bloomMode         BloomReadMode
+	bloomOpenDuration time.Duration
+	labelNamesStats   RowReaderStatsTracker
 }
 
 // ShardBucketRange is an inclusive range of shard buckets. From must not
@@ -135,8 +141,15 @@ type ShardBucketRange struct {
 //     If the range skips the row env="dev", the streams of that row look like
 //     they lack env. They pass the filter, and they lie outside the range.
 //
-// NewScannerReaders returns an error when From exceeds To, or when a label row
-// of sec has no bucket range.
+// NewScannerReaders returns an error when:
+//   - From exceeds To;
+//   - a label row of sec has no bucket range;
+//   - two equality predicates share a name;
+//   - the bloom read mode is unknown;
+//   - a lazy bloom read needs a column that sec lacks.
+//
+// The bloom reader follows the [BloomReadMode] that [WithBloomReadMode] sets. The default is
+// [BloomReadEager].
 func NewScannerReaders(
 	sec *Section,
 	matchers []CompiledMatcher,
@@ -146,14 +159,23 @@ func NewScannerReaders(
 	bloomStats dataset.RowReaderStatsTracker,
 	bucketRange *ShardBucketRange,
 	projectShardBucketSpans bool,
+	opts ...ScannerReadersOption,
 ) (*ScannerReaders, error) {
+	readers := &ScannerReaders{}
+	for _, opt := range opts {
+		opt(readers)
+	}
+	switch readers.bloomMode {
+	case BloomReadEager, BloomReadLazy:
+	default:
+		return nil, fmt.Errorf("unknown bloom read mode %d", readers.bloomMode)
+	}
+
 	if projectShardBucketSpans {
 		if err := ValidateShardBucketSpans(sec); err != nil {
 			return nil, err
 		}
 	}
-
-	readers := &ScannerReaders{}
 
 	kindCol := sectionColumn(sec, ColumnTypeKind)
 	nameCol := sectionColumn(sec, ColumnTypeColumnName)
@@ -193,10 +215,25 @@ func NewScannerReaders(
 		return nil, err
 	}
 	if len(predicates) > 0 && kindCol != nil && nameCol != nil {
-		readers.LabelNames = newScannerReader(sec, nameScanProjectedColumns, matcherLabelNamesPredicate(kindCol, nameCol, predicates), nil)
+		readers.LabelNames = newScannerReader(sec, nameScanProjectedColumns, matcherLabelNamesPredicate(kindCol, nameCol, predicates), readers.labelNamesStats)
 		if len(equal) > 0 && bloomCol != nil {
-			readers.BloomMatches = newScannerReader(sec, nameScanProjectedColumns, bloomMatchPredicate(kindCol, nameCol, bloomCol, equal), bloomStats)
-			readers.bloomPredicates = matchersByName(equal)
+			switch readers.bloomMode {
+			case BloomReadEager:
+				readers.BloomMatches = newScannerReader(sec, nameScanProjectedColumns, bloomMatchPredicate(kindCol, nameCol, bloomCol, equal), bloomStats)
+				readers.bloomPredicates = matchersByName(equal)
+			case BloomReadLazy:
+				columns, err := lazyBloomColumns(sec)
+				if err != nil {
+					return nil, err
+				}
+				readers.BloomMatches = NewReader(ReaderOptions{
+					ProjectedColumns: columns,
+					Predicates:       []Predicate{bloomNamePredicate(kindCol, nameCol, equal)},
+					StatsTracker:     bloomStats,
+					LazyPages:        true,
+				})
+				readers.bloomPredicates = matchersByName(equal)
+			}
 		}
 	}
 
@@ -316,13 +353,25 @@ func (r *ScannerReaders) Open(ctx context.Context) error {
 		if reader == nil {
 			continue
 		}
+
+		start := time.Now()
 		if err := reader.Open(ctx); err != nil {
 			_ = r.Close()
 			return err
 		}
+		if reader == r.BloomMatches {
+			r.bloomOpenDuration = time.Since(start)
+		}
 	}
 	return nil
 }
+
+// BloomOpenDuration returns how long [ScannerReaders.Open] took to open the bloom reader. It
+// is zero when there is no bloom reader, or before Open.
+//
+// An eager bloom reader downloads its pages when it opens, so the duration includes the
+// download.
+func (r *ScannerReaders) BloomOpenDuration() time.Duration { return r.bloomOpenDuration }
 
 // Close closes all configured readers.
 func (r *ScannerReaders) Close() error {
@@ -497,37 +546,100 @@ func refOf(row Row) SectionRef {
 // reader, which happens when [NewScannerReaders] received no equality
 // predicate with a non-empty value.
 func (s *Scanner) PredicateBloomHits(ctx context.Context) (map[SectionRef]map[PredicateValue]struct{}, error) {
+	result, err := s.ScanBloomHits(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return result.Hits, nil
+}
+
+// BloomHitsResult is the result of [Scanner.ScanBloomHits].
+type BloomHitsResult struct {
+	// Hits maps each logs section to the (name, value) pairs whose bloom filter may hold the value.
+	// It is nil when the postings section has no bloom, kind or name column.
+	Hits map[SectionRef]map[PredicateValue]struct{}
+
+	// RowNames maps each logs section to the predicate names that have a bloom row in it. A row
+	// counts whatever the result of the test. Only a [BloomReadLazy] scan sets it. An eager scan
+	// never sees the rows that the test rejects.
+	RowNames map[SectionRef]map[string]struct{}
+
+	// RowsRead is the number of bloom rows of the predicate names that the scan read. A logs
+	// section can have several rows for one name, so it can exceed the count of RowNames. Only a
+	// [BloomReadLazy] scan counts the rows. An eager scan counts none.
+	RowsRead int64
+
+	// FilterBytes is the total marshaled size of the filters of those rows. MaxFilterBytes is the
+	// size of the largest one.
+	FilterBytes, MaxFilterBytes int64
+}
+
+// ScanBloomHits does the scan of [Scanner.PredicateBloomHits] and also reports the bloom rows that
+// a lazy scan read.
+//
+// In the lazy mode the reader returns every row of the predicate names, and this function tests the
+// filters. In the eager mode the reader returns only the rows whose filter may hold the value.
+func (s *Scanner) ScanBloomHits(ctx context.Context) (BloomHitsResult, error) {
 	kindCol := sectionColumn(s.sec, ColumnTypeKind)
 	nameCol := sectionColumn(s.sec, ColumnTypeColumnName)
 	bloomCol := sectionColumn(s.sec, ColumnTypeBloomFilter)
 	if kindCol == nil || nameCol == nil || bloomCol == nil {
-		return nil, nil
+		return BloomHitsResult{}, nil
 	}
 	if s.readers == nil || s.readers.BloomMatches == nil {
-		return nil, errors.New("predicate bloom hits reader not provided")
+		return BloomHitsResult{}, errors.New("predicate bloom hits reader not provided")
 	}
 
-	matched := make(map[SectionRef]map[PredicateValue]struct{})
+	var (
+		result = BloomHitsResult{Hits: make(map[SectionRef]map[PredicateValue]struct{})}
+		lazy   = s.readers.bloomMode == BloomReadLazy
+		values = make(map[string][]byte, len(s.readers.bloomPredicates))
+	)
+	if lazy {
+		result.RowNames = make(map[SectionRef]map[string]struct{})
+		for name, p := range s.readers.bloomPredicates {
+			values[name] = []byte(p.Value)
+		}
+	}
+
 	br := NewRowReader(ctx, s.readers.BloomMatches)
 	for br.Next() {
 		row := br.At()
 		p, ok := s.readers.bloomPredicates[row.ColumnName]
 		if !ok {
-			return nil, fmt.Errorf("predicate bloom hits: no predicate for column %q", row.ColumnName)
+			return BloomHitsResult{}, fmt.Errorf("predicate bloom hits: no predicate for column %q", row.ColumnName)
 		}
 		ref := refOf(row)
-		pv := PredicateValue{Name: p.Name, Value: p.Value}
-		vals := matched[ref]
+
+		if lazy {
+			names := result.RowNames[ref]
+			if names == nil {
+				names = make(map[string]struct{})
+				result.RowNames[ref] = names
+			}
+			names[p.Name] = struct{}{}
+
+			size := int64(len(row.BloomFilter))
+			result.RowsRead++
+			result.FilterBytes += size
+			result.MaxFilterBytes = max(result.MaxFilterBytes, size)
+
+			if !bloomFilterContains(row.BloomFilter, values[p.Name]) {
+				continue
+			}
+		}
+
+		vals := result.Hits[ref]
 		if vals == nil {
 			vals = make(map[PredicateValue]struct{})
-			matched[ref] = vals
+			result.Hits[ref] = vals
 		}
-		vals[pv] = struct{}{}
+		vals[PredicateValue{Name: p.Name, Value: p.Value}] = struct{}{}
 	}
 	if err := br.Err(); err != nil {
-		return nil, err
+		return BloomHitsResult{}, err
 	}
-	return matched, nil
+	return result, nil
 }
 
 // bloomMatchPredicate folds matchers into a single OR of per-matcher

@@ -666,7 +666,29 @@ func TestSetupModuleManager(t *testing.T) {
 
 		require.True(t, l.ModuleManager.IsTargetableModule(DataObjMetastoreGateway))
 		require.False(t, l.ModuleManager.IsUserVisibleModule(DataObjMetastoreGateway))
-		require.Equal(t, []string{DataObjCache, DataObjMetastore, DataObjMetastoreGatewayClient, MemberlistKV, RuntimeConfig, Server}, l.ModuleManager.DependenciesForModule(DataObjMetastoreGateway))
+		require.Equal(t, []string{DataObjCache, DataObjMetastore, DataObjMetastoreGatewayClient, DataObjGatewayInterceptors, MemberlistKV, RuntimeConfig, Server}, l.ModuleManager.DependenciesForModule(DataObjMetastoreGateway))
+	})
+
+	t.Run("makes the server of the dataobj-metastore-gateway read the query tags, and no other server", func(t *testing.T) {
+		gateway, err := New(minimalWorkingConfig(t, t.TempDir(), DataObjMetastoreGateway))
+		require.NoError(t, err)
+		require.Contains(t, gateway.ModuleManager.DependenciesForModule(Server), DataObjGatewayInterceptors)
+
+		querier, err := New(minimalWorkingConfig(t, t.TempDir(), Querier))
+		require.NoError(t, err)
+		require.NotContains(t, querier.ModuleManager.DependenciesForModule(Server), DataObjGatewayInterceptors)
+	})
+
+	t.Run("adds the stream interceptor of the query tags to the gRPC server of the dataobj-metastore-gateway", func(t *testing.T) {
+		l, err := New(minimalWorkingConfig(t, t.TempDir(), DataObjMetastoreGateway))
+		require.NoError(t, err)
+		before := len(l.Cfg.Server.GRPCStreamMiddleware)
+
+		service, err := l.initDataObjGatewayInterceptors()
+
+		require.NoError(t, err)
+		require.Nil(t, service)
+		require.Len(t, l.Cfg.Server.GRPCStreamMiddleware, before+1)
 	})
 
 	t.Run("registers the dataobj-metastore-gateway-client as a hidden module that the metastore depends on", func(t *testing.T) {

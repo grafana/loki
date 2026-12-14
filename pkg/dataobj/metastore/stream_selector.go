@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/prometheus/prometheus/model/labels"
+	"go.uber.org/atomic"
 	"golang.org/x/sync/errgroup"
 
 	"github.com/grafana/loki/v3/pkg/dataobj/internal/dataset"
@@ -73,6 +75,10 @@ type streamSelector struct {
 	// else. Every scan of the label rows returns an error on it.
 	admissionsOnly bool
 
+	// bloomRead selects how the readers read the bloom rows. Set it before open. The zero value is
+	// [postings.BloomReadEager].
+	bloomRead postings.BloomReadMode
+
 	compiledMatchers []postings.CompiledMatcher
 	compiledFilters  []postings.CompiledMatcher
 	scanners         []*postings.Scanner
@@ -83,6 +89,10 @@ type streamSelector struct {
 	// the predicate admissions. Each stays true when its scan fails. A scan consumes the readers of
 	// the scanners, so a second scan would give an incomplete answer and no error. close resets both.
 	rowsScanned, admissionsScanned bool
+
+	// measured holds what the readers and the scan of the predicate admissions measured. It is
+	// complete after scanPredicateAdmissions.
+	measured admissionScanStats
 }
 
 // newUnbucketedStreamSelector returns an unbucketed streamSelector. A nil bucketRange reads every
@@ -150,11 +160,17 @@ func (s *streamSelector) open(ctx context.Context, sections []*postings.Section,
 	s.scanners = make([]*postings.Scanner, len(sections))
 
 	labelStats := make([]*sectionStatsTracker, len(sections))
+	namesStats := make([]*sectionStatsTracker, len(sections))
 	bloomStats := make([]*sectionStatsTracker, len(sections))
 	for i := range sections {
 		labelStats[i] = s.stats.SectionLabelTracker(i)
+		namesStats[i] = s.stats.SectionNamesTracker(i)
 		bloomStats[i] = s.stats.SectionBloomTracker(i)
 	}
+
+	// Each goroutine writes the open durations of its own section, so they need no lock.
+	otherOpen := make([]time.Duration, len(sections))
+	bloomOpen := make([]time.Duration, len(sections))
 
 	g, groupCtx := errgroup.WithContext(ctx)
 	g.SetLimit(maxConcurrency) // Each ScannerReader opens 4 readers, so share the concurrent limit
@@ -169,13 +185,20 @@ func (s *streamSelector) open(ctx context.Context, sections []*postings.Section,
 				bloomStats[i],
 				s.bucketRange,
 				s.bucketed,
+				postings.WithBloomReadMode(s.bloomRead),
+				postings.WithLabelNamesStats(namesStats[i]),
 			)
 			if err != nil {
 				return wrapErrWithPostingsSection(fmt.Errorf("creating scanner readers: %w", err), section.Ref())
 			}
+
+			start := time.Now()
 			if err := readers.Open(groupCtx); err != nil {
 				return wrapErrWithPostingsSection(fmt.Errorf("opening scanner readers: %w", err), section.Ref())
 			}
+			bloomOpen[i] = readers.BloomOpenDuration()
+			otherOpen[i] = max(0, time.Since(start)-bloomOpen[i])
+
 			s.scanners[i] = postings.NewScanner(section, readers)
 			return nil
 		})
@@ -185,8 +208,18 @@ func (s *streamSelector) open(ctx context.Context, sections []*postings.Section,
 		return err
 	}
 
+	s.measured.openOtherReaders = longest(otherOpen)
+	s.measured.openBloomReader = longest(bloomOpen)
 	s.opened = true
 	return nil
+}
+
+// longest returns the largest duration, or zero when durations is empty.
+func longest(durations []time.Duration) time.Duration {
+	if len(durations) == 0 {
+		return 0
+	}
+	return slices.Max(durations)
 }
 
 func (s *streamSelector) close() error {
@@ -339,12 +372,12 @@ func (s *streamSelector) scanPredicateAdmissions(ctx context.Context) (predicate
 	}
 	s.admissionsScanned = true
 
-	predicateBloomHits := make([]map[postings.SectionRef]map[postings.PredicateValue]struct{}, len(s.scanners))
+	bloomScans := make([]postings.BloomHitsResult, len(s.scanners))
 	predicateLabelNameHits := make([]map[postings.SectionRef]map[string]struct{}, len(s.scanners))
 	g, groupCtx := errgroup.WithContext(ctx)
 	for i := range s.scanners {
 		g.Go(func() (err error) {
-			if predicateBloomHits[i], err = s.scanners[i].PredicateBloomHits(groupCtx); err != nil {
+			if bloomScans[i], err = s.scanners[i].ScanBloomHits(groupCtx); err != nil {
 				return err
 			}
 			predicateLabelNameHits[i], err = s.scanners[i].PredicateLabelNameHits(groupCtx)
@@ -354,7 +387,21 @@ func (s *streamSelector) scanPredicateAdmissions(ctx context.Context) (predicate
 	if err := g.Wait(); err != nil {
 		return nil, err
 	}
-	return newPredicateAdmissions(s.equalNonEmptyPredicates, predicateBloomHits, predicateLabelNameHits), nil
+
+	predicateBloomHits := make([]map[postings.SectionRef]map[postings.PredicateValue]struct{}, len(bloomScans))
+	for i, scan := range bloomScans {
+		predicateBloomHits[i] = scan.Hits
+		s.measured.addBloomScan(scan)
+	}
+	s.measured.namesBytes, s.measured.bloomBytes = s.stats.downloadedBytes()
+
+	admissions := newPredicateAdmissions(s.equalNonEmptyPredicates, predicateBloomHits, predicateLabelNameHits)
+	if s.bloomRead == postings.BloomReadLazy {
+		for _, admission := range admissions {
+			admission.bloomRowSections = s.measured.rowSectionsOf(admission.predicate.Name)
+		}
+	}
+	return admissions, nil
 }
 
 // splitFiltersAndMatchers splits the selectors into filters (they match the empty value, so they
@@ -401,14 +448,27 @@ func compileAll(matchers []*labels.Matcher) ([]postings.CompiledMatcher, error) 
 
 type statsTracker struct {
 	bySectionLabelReads map[int]*sectionStatsTracker
+	bySectionNamesReads map[int]*sectionStatsTracker
 	bySectionBloomReads map[int]*sectionStatsTracker
 }
 
 func newStatsTracker(sectionsCount int) *statsTracker {
 	return &statsTracker{
 		bySectionLabelReads: make(map[int]*sectionStatsTracker, sectionsCount),
+		bySectionNamesReads: make(map[int]*sectionStatsTracker, sectionsCount),
 		bySectionBloomReads: make(map[int]*sectionStatsTracker, sectionsCount),
 	}
+}
+
+// SectionNamesTracker returns the tracker of the reader that lists the predicate names that are
+// stream labels. Report does not read it, so the xcap statistics of the label readers stay the same.
+func (s *statsTracker) SectionNamesTracker(sID int) *sectionStatsTracker {
+	st, ok := s.bySectionNamesReads[sID]
+	if !ok {
+		st = &sectionStatsTracker{}
+		s.bySectionNamesReads[sID] = st
+	}
+	return st
 }
 
 func (s *statsTracker) SectionLabelTracker(sID int) *sectionStatsTracker {
@@ -427,6 +487,18 @@ func (s *statsTracker) SectionBloomTracker(sID int) *sectionStatsTracker {
 		s.bySectionBloomReads[sID] = st
 	}
 	return st
+}
+
+// downloadedBytes returns the stored page bytes that the readers of the label names and the bloom
+// readers downloaded.
+func (s *statsTracker) downloadedBytes() (labelNames, bloom int64) {
+	for _, st := range s.bySectionNamesReads {
+		labelNames += st.downloadedBytes.Load()
+	}
+	for _, st := range s.bySectionBloomReads {
+		bloom += st.downloadedBytes.Load()
+	}
+	return labelNames, bloom
 }
 
 func (s *statsTracker) Report(ctx context.Context) {
@@ -458,6 +530,10 @@ func (s *statsTracker) Report(ctx context.Context) {
 
 type sectionStatsTracker struct {
 	columnNamePages dataset.ColumnReadPageStats
+
+	// downloadedBytes is the stored size of the pages that the readers of the tracker downloaded.
+	// A reader can download pages from the goroutine that opens it or from the one that reads it.
+	downloadedBytes atomic.Int64
 }
 
 func (st *sectionStatsTracker) OnColumnPredicateBuilt(c dataset.Column, pages dataset.ColumnReadPageStats) {
@@ -468,4 +544,6 @@ func (st *sectionStatsTracker) OnColumnPredicateBuilt(c dataset.Column, pages da
 	st.columnNamePages.Relevant += pages.Relevant
 }
 
-func (st *sectionStatsTracker) OnPagesDownloaded(int64, int64) {}
+func (st *sectionStatsTracker) OnPagesDownloaded(compressedBytes, _ int64) {
+	st.downloadedBytes.Add(compressedBytes)
+}
