@@ -1797,7 +1797,7 @@ type countingResolver struct {
 	runs atomic.Int64
 }
 
-func (r *countingResolver) SectionsFromIndexRun(ctx context.Context, req metastore.SectionsRequest, run metastore.IndexRun) ([]metastore.SectionStreams, int, error) {
+func (r *countingResolver) SectionsFromIndexRun(ctx context.Context, req metastore.SectionsRequest, run metastore.IndexRun) ([]metastore.SectionStreams, error) {
 	r.runs.Inc()
 	return r.ObjectMetastore.SectionsFromIndexRun(ctx, req, run)
 }

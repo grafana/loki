@@ -71,8 +71,8 @@ func TestClient_SectionsFromIndexRuns(t *testing.T) {
 
 	t.Run("returns the sections of a run that takes several messages in the order of the messages", func(t *testing.T) {
 		sections := wideSections("obj-wide", 3)
-		addr := serveGateway(t, NewServer(resolverFunc(func(context.Context, metastore.SectionsRequest, metastore.IndexRun) ([]metastore.SectionStreams, int, error) {
-			return sections, 1, nil
+		addr := serveGateway(t, NewServer(resolverFunc(func(context.Context, metastore.SectionsRequest, metastore.IndexRun) ([]metastore.SectionStreams, error) {
+			return sections, nil
 		}), prometheus.NewRegistry()))
 		r := &stubRing{owners: map[uint32][]string{}}
 		r.setOwners("index-0", addr)
@@ -279,11 +279,11 @@ func TestClient_SectionsFromIndexRuns(t *testing.T) {
 	})
 
 	t.Run("returns nothing for a run in which the gateway finds no section", func(t *testing.T) {
-		addr := serveGateway(t, NewServer(resolverFunc(func(_ context.Context, _ metastore.SectionsRequest, run metastore.IndexRun) ([]metastore.SectionStreams, int, error) {
+		addr := serveGateway(t, NewServer(resolverFunc(func(_ context.Context, _ metastore.SectionsRequest, run metastore.IndexRun) ([]metastore.SectionStreams, error) {
 			if run[0].Path == "index-0" {
-				return nil, 0, nil
+				return nil, nil
 			}
-			return []metastore.SectionStreams{sectionOf("section-of-" + run[0].Path)}, 1, nil
+			return []metastore.SectionStreams{sectionOf("section-of-" + run[0].Path)}, nil
 		}), prometheus.NewRegistry()))
 		r := &stubRing{owners: map[uint32][]string{}}
 		r.setOwners("index-0", addr)
@@ -494,10 +494,10 @@ func TestClient_SectionsFromIndexRuns(t *testing.T) {
 
 	t.Run("yields the error of the context when the caller cancels while a gateway answers", func(t *testing.T) {
 		running := make(chan struct{})
-		addr := serveGateway(t, NewServer(resolverFunc(func(ctx context.Context, _ metastore.SectionsRequest, _ metastore.IndexRun) ([]metastore.SectionStreams, int, error) {
+		addr := serveGateway(t, NewServer(resolverFunc(func(ctx context.Context, _ metastore.SectionsRequest, _ metastore.IndexRun) ([]metastore.SectionStreams, error) {
 			close(running)
 			<-ctx.Done()
-			return nil, 0, ctx.Err()
+			return nil, ctx.Err()
 		}), prometheus.NewRegistry()))
 		r := &stubRing{owners: map[uint32][]string{}}
 		r.setOwners("index-0", addr)
@@ -524,10 +524,10 @@ func TestClient_SectionsFromIndexRuns(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			running := make(chan struct{})
-			addr := serveGateway(t, NewServer(resolverFunc(func(ctx context.Context, _ metastore.SectionsRequest, _ metastore.IndexRun) ([]metastore.SectionStreams, int, error) {
+			addr := serveGateway(t, NewServer(resolverFunc(func(ctx context.Context, _ metastore.SectionsRequest, _ metastore.IndexRun) ([]metastore.SectionStreams, error) {
 				close(running)
 				<-ctx.Done()
-				return nil, 0, ctx.Err()
+				return nil, ctx.Err()
 			}), prometheus.NewRegistry()))
 			r := &stubRing{owners: map[uint32][]string{}}
 			r.setOwners("index-0", addr)
@@ -548,18 +548,18 @@ func TestClient_SectionsFromIndexRuns(t *testing.T) {
 	t.Run("stops the calls when the caller leaves the loop after the first answer", func(t *testing.T) {
 		slowRunning := make(chan struct{})
 		stopped := make(chan struct{})
-		addrFast := serveGateway(t, NewServer(resolverFunc(func(ctx context.Context, _ metastore.SectionsRequest, _ metastore.IndexRun) ([]metastore.SectionStreams, int, error) {
+		addrFast := serveGateway(t, NewServer(resolverFunc(func(ctx context.Context, _ metastore.SectionsRequest, _ metastore.IndexRun) ([]metastore.SectionStreams, error) {
 			select {
 			case <-slowRunning:
 			case <-ctx.Done():
 			}
-			return []metastore.SectionStreams{sectionOf("section-of-index-0")}, 1, nil
+			return []metastore.SectionStreams{sectionOf("section-of-index-0")}, nil
 		}), prometheus.NewRegistry()))
-		addrSlow := serveGateway(t, NewServer(resolverFunc(func(ctx context.Context, _ metastore.SectionsRequest, _ metastore.IndexRun) ([]metastore.SectionStreams, int, error) {
+		addrSlow := serveGateway(t, NewServer(resolverFunc(func(ctx context.Context, _ metastore.SectionsRequest, _ metastore.IndexRun) ([]metastore.SectionStreams, error) {
 			close(slowRunning)
 			<-ctx.Done()
 			close(stopped)
-			return nil, 0, ctx.Err()
+			return nil, ctx.Err()
 		}), prometheus.NewRegistry()))
 		r := &stubRing{owners: map[uint32][]string{}}
 		r.setOwners("index-0", addrFast)
@@ -591,18 +591,18 @@ func TestClient_SectionsFromIndexRuns(t *testing.T) {
 	t.Run("stops the calls that still run when a run fails", func(t *testing.T) {
 		slowRunning := make(chan struct{})
 		stopped := make(chan struct{})
-		rejecting := serveGateway(t, NewServer(resolverFunc(func(ctx context.Context, _ metastore.SectionsRequest, _ metastore.IndexRun) ([]metastore.SectionStreams, int, error) {
+		rejecting := serveGateway(t, NewServer(resolverFunc(func(ctx context.Context, _ metastore.SectionsRequest, _ metastore.IndexRun) ([]metastore.SectionStreams, error) {
 			select {
 			case <-slowRunning:
 			case <-ctx.Done():
 			}
-			return nil, 0, fmt.Errorf("%w: no matcher", metastore.ErrInvalidRequest)
+			return nil, fmt.Errorf("%w: no matcher", metastore.ErrInvalidRequest)
 		}), prometheus.NewRegistry()))
-		slow := serveGateway(t, NewServer(resolverFunc(func(ctx context.Context, _ metastore.SectionsRequest, _ metastore.IndexRun) ([]metastore.SectionStreams, int, error) {
+		slow := serveGateway(t, NewServer(resolverFunc(func(ctx context.Context, _ metastore.SectionsRequest, _ metastore.IndexRun) ([]metastore.SectionStreams, error) {
 			close(slowRunning)
 			<-ctx.Done()
 			close(stopped)
-			return nil, 0, ctx.Err()
+			return nil, ctx.Err()
 		}), prometheus.NewRegistry()))
 		r := &stubRing{owners: map[uint32][]string{}}
 		r.setOwners("index-0", rejecting)
@@ -631,9 +631,9 @@ func TestClient_SectionsFromIndexRuns(t *testing.T) {
 
 	t.Run("sends the request of the caller to the gateway", func(t *testing.T) {
 		received := make(chan metastore.SectionsRequest, 1)
-		addr := serveGateway(t, NewServer(resolverFunc(func(_ context.Context, req metastore.SectionsRequest, _ metastore.IndexRun) ([]metastore.SectionStreams, int, error) {
+		addr := serveGateway(t, NewServer(resolverFunc(func(_ context.Context, req metastore.SectionsRequest, _ metastore.IndexRun) ([]metastore.SectionStreams, error) {
 			received <- req
-			return []metastore.SectionStreams{sectionOf("section")}, 1, nil
+			return []metastore.SectionStreams{sectionOf("section")}, nil
 		}), prometheus.NewRegistry()))
 		r := &stubRing{owners: map[uint32][]string{}}
 		r.setOwners("index-0", addr)
@@ -702,8 +702,8 @@ func TestNewClient(t *testing.T) {
 	})
 
 	t.Run("applies the gRPC client config to the connections to the gateways", func(t *testing.T) {
-		addr := serveGateway(t, NewServer(resolverFunc(func(context.Context, metastore.SectionsRequest, metastore.IndexRun) ([]metastore.SectionStreams, int, error) {
-			return wideSections("obj-wide", 1), 1, nil
+		addr := serveGateway(t, NewServer(resolverFunc(func(context.Context, metastore.SectionsRequest, metastore.IndexRun) ([]metastore.SectionStreams, error) {
+			return wideSections("obj-wide", 1), nil
 		}), prometheus.NewRegistry()))
 		r := &stubRing{owners: map[uint32][]string{}}
 		r.setOwners("index-0", addr)
@@ -872,13 +872,13 @@ func serveRecordingGateway(t *testing.T) (address string, paths func() []string)
 		mu     sync.Mutex
 		served []string
 	)
-	server := NewServer(resolverFunc(func(ctx context.Context, _ metastore.SectionsRequest, run metastore.IndexRun) ([]metastore.SectionStreams, int, error) {
+	server := NewServer(resolverFunc(func(ctx context.Context, _ metastore.SectionsRequest, run metastore.IndexRun) ([]metastore.SectionStreams, error) {
 		xcap.RegionFromContext(ctx).Record(dataobj.StatObjectsOpenedUncompacted.Observe(1))
 
 		mu.Lock()
 		defer mu.Unlock()
 		served = append(served, run[0].Path)
-		return []metastore.SectionStreams{sectionOf("section-of-" + run[0].Path)}, 1, nil
+		return []metastore.SectionStreams{sectionOf("section-of-" + run[0].Path)}, nil
 	}), prometheus.NewRegistry())
 	return serveGateway(t, server), func() []string {
 		mu.Lock()
@@ -889,8 +889,8 @@ func serveRecordingGateway(t *testing.T) (address string, paths func() []string)
 
 // failingResolver returns a resolver that fails every run with err.
 func failingResolver(err error) resolverFunc {
-	return func(context.Context, metastore.SectionsRequest, metastore.IndexRun) ([]metastore.SectionStreams, int, error) {
-		return nil, 0, err
+	return func(context.Context, metastore.SectionsRequest, metastore.IndexRun) ([]metastore.SectionStreams, error) {
+		return nil, err
 	}
 }
 

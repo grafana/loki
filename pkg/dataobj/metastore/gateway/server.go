@@ -36,7 +36,7 @@ const (
 
 // sectionsResolver lists the logs sections of one index run.
 type sectionsResolver interface {
-	SectionsFromIndexRun(ctx context.Context, req metastore.SectionsRequest, run metastore.IndexRun) (sections []metastore.SectionStreams, listedStreams int, err error)
+	SectionsFromIndexRun(ctx context.Context, req metastore.SectionsRequest, run metastore.IndexRun) (sections []metastore.SectionStreams, err error)
 }
 
 // Server is the gRPC server of the dataobj-metastore-gateway. It serves the logs sections of index
@@ -120,7 +120,7 @@ func (s *Server) sectionsFromIndexRuns(req *gatewaypb.SectionsFromIndexRunsReque
 			break
 		}
 		g.Go(func() error {
-			sections, _, err := s.resolver.SectionsFromIndexRun(groupCtx, sectionsReq, run)
+			sections, err := s.resolver.SectionsFromIndexRun(groupCtx, sectionsReq, run)
 			if err != nil {
 				return err
 			}
