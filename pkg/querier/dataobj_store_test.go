@@ -606,6 +606,10 @@ func (f denyAppFilterer) ShouldFilter(streamLabels labels.Labels) bool {
 	return streamLabels.Get("app") == f.app
 }
 
+func (f denyAppFilterer) ShouldFilterReadingLines(streamLabels labels.Labels) bool {
+	return f.ShouldFilter(streamLabels)
+}
+
 func (f denyAppFilterer) RequiredLabelNames() []string { return []string{"app"} }
 
 // denyEverythingFilterer denies every stream.
@@ -614,6 +618,8 @@ type denyEverythingFilterer struct{}
 func (f denyEverythingFilterer) ForRequest(context.Context) chunk.Filterer { return f }
 
 func (f denyEverythingFilterer) ShouldFilter(labels.Labels) bool { return true }
+
+func (f denyEverythingFilterer) ShouldFilterReadingLines(labels.Labels) bool { return true }
 
 func (f denyEverythingFilterer) RequiredLabelNames() []string { return nil }
 

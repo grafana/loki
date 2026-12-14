@@ -10,6 +10,7 @@ import (
 
 	"github.com/grafana/loki/v4/pkg/labelaccess/types"
 	"github.com/grafana/loki/v4/pkg/storage/chunk"
+	"github.com/grafana/loki/v4/pkg/util/constants"
 	util_log "github.com/grafana/loki/v4/pkg/util/log"
 )
 
@@ -83,6 +84,27 @@ func (c *ChunkFilterer) loadMatchers() {
 }
 
 func (c *ChunkFilterer) ShouldFilter(metric labels.Labels) bool {
+	if c.policyRejects(metric) {
+		return true
+	}
+	// Pattern ingester streams carry their labels in the log body, so aren't compatible
+	// with LBAC policies unless we are reading the log body and can apply the policies
+	// at that point.
+	return len(c.policies) > 0 && (metric.Get(constants.AggregatedMetricLabel) != "" || metric.Get(constants.PatternLabel) != "")
+}
+
+// ShouldFilterReadingLines is ShouldFilter for callers that read a stream's log lines.
+// Aggregated metrics streams are permitted, and must be later filtered when the log
+// lines are read to apply LBAC policies.
+func (c *ChunkFilterer) ShouldFilterReadingLines(metric labels.Labels) bool {
+	if c.policyRejects(metric) {
+		return true
+	}
+	return len(c.policies) > 0 && metric.Get(constants.PatternLabel) != ""
+}
+
+// policyRejects reports whether the stream matches none of the policies.
+func (c *ChunkFilterer) policyRejects(metric labels.Labels) bool {
 	if len(c.policies) == 0 {
 		return false
 	}
@@ -119,7 +141,14 @@ func (c *ChunkFilterer) ShouldFilter(metric labels.Labels) bool {
 }
 
 func (c *ChunkFilterer) RequiredLabelNames() []string {
-	labelNames := map[string]struct{}{}
+	if len(c.policies) == 0 {
+		return nil
+	}
+	// Needed to allow `ShouldFilter` and `ShouldFilterReadingLines` to filter these streams
+	labelNames := map[string]struct{}{
+		constants.AggregatedMetricLabel: {},
+		constants.PatternLabel:          {},
+	}
 	for _, p := range c.policies {
 		for _, lm := range p.Selector {
 			labelNames[lm.Name] = struct{}{}
