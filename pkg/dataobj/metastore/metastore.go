@@ -51,7 +51,7 @@ type SectionsRequest struct {
 
 	// Matchers select the streams. A request needs at least one matcher that selects a value, or the
 	// resolution fails. A matcher selects a value when it does not match the empty string. The
-	// metastore ignores the regular expression matcher .*, which matches every value.
+	// metastore ignores a regular expression matcher that matches every value, such as .*.
 	Matchers []*labels.Matcher
 
 	// Predicates are matchers on a stream label name or a structured metadata key. The metastore

@@ -34,9 +34,9 @@ message SectionsFromIndexRunsRequest {
   int64 end_unix_nanos = 3;
 
   // matchers select the streams. At least one matcher must select a value. A matcher selects a
-  // value when it does not match the empty string. The gateway ignores the regular expression
-  // matcher .*, which matches every value. It rejects a request without a matcher that selects a
-  // value, with INVALID_ARGUMENT.
+  // value when it does not match the empty string. The gateway ignores a regular expression
+  // matcher that matches every value, such as .*. It rejects a request without a matcher that
+  // selects a value, with INVALID_ARGUMENT.
   repeated Matcher matchers = 4;
 
   // predicates are matchers on a label name or a structured metadata key. The gateway prunes only

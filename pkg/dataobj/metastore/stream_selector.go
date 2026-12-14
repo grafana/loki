@@ -13,6 +13,7 @@ import (
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/postings"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/streams"
 	"github.com/grafana/loki/v3/pkg/memory"
+	syntaxutil "github.com/grafana/loki/v3/pkg/util/syntax"
 	"github.com/grafana/loki/v3/pkg/xcap"
 )
 
@@ -32,10 +33,10 @@ type SectionStreams struct {
 //
 // A stream selector is a list of selectors, which are label matchers. As LogQL does, the code
 // splits them into filters and matchers. A filter matches the empty value, so it also matches the
-// streams that lack its label: env!="dev" is a filter. A match-all selector such as team=~".*"
-// matches every value, so the stream selector ignores it. A matcher is any other selector. It
-// selects the streams that have its label with a matching value. A filter is not a LogQL label
-// filter.
+// streams that lack its label: env!="dev" is a filter. A match-all selector such as team=~".*" or
+// team=~"a|.*" matches every value, so the stream selector ignores it. A matcher is any other
+// selector. It selects the streams that have its label with a matching value. A filter is not a
+// LogQL label filter.
 //
 // The streamSelector reads the label rows of the matchers and the filters, and the answers to the
 // equality predicates, via postings.Scanner. It does not depend on the time window of a request:
@@ -367,24 +368,23 @@ func (s *streamSelector) scanPredicateAdmissions(ctx context.Context) (predicate
 //
 // A match-all selector is neither. It matches every stream, with or without the label, so it
 // cannot narrow the result. The split ignores it. The split also skips a nil selector.
+//
+// The split does not recognize every match-all selector. It keeps an unrecognized one as a filter.
+// Every stream passes that filter, so the matching streams stay the same.
 func (s *streamSelector) splitFiltersAndMatchers() (filters, matchers []*labels.Matcher) {
 	for _, m := range s.selectors {
 		switch {
-		case m == nil, isMatchAll(m):
-		case m.Matches(""):
-			filters = append(filters, m)
-		default:
+		case m == nil:
+		case !m.Matches(""):
 			matchers = append(matchers, m)
+		case !syntaxutil.IsMatchAll(m):
+			// This selector can be a match-all selector that the split did not recognize. The scan
+			// then can read every label row of its label name. The time ranges of those rows can
+			// keep a logs section that the time window would drop.
+			filters = append(filters, m)
 		}
 	}
 	return filters, matchers
-}
-
-// isMatchAll reports whether m has the form name=~".*". Prometheus compiles the dot to match a
-// newline too, so the selector matches every value. Other regular expressions that match every
-// value, such as `(.*)`, stay filters.
-func isMatchAll(m *labels.Matcher) bool {
-	return m.Type == labels.MatchRegexp && m.Value == ".*"
 }
 
 // compileAll compiles every selector once for reuse across sections.

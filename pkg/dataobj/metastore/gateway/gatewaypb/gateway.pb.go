@@ -72,9 +72,9 @@ type SectionsFromIndexRunsRequest struct {
 	StartUnixNanos int64 `protobuf:"varint,2,opt,name=start_unix_nanos,json=startUnixNanos,proto3" json:"start_unix_nanos,omitempty"`
 	EndUnixNanos   int64 `protobuf:"varint,3,opt,name=end_unix_nanos,json=endUnixNanos,proto3" json:"end_unix_nanos,omitempty"`
 	// matchers select the streams. At least one matcher must select a value. A matcher selects a
-	// value when it does not match the empty string. The gateway ignores the regular expression
-	// matcher .*, which matches every value. It rejects a request without a matcher that selects a
-	// value, with INVALID_ARGUMENT.
+	// value when it does not match the empty string. The gateway ignores a regular expression
+	// matcher that matches every value, such as .*. It rejects a request without a matcher that
+	// selects a value, with INVALID_ARGUMENT.
 	Matchers []*Matcher `protobuf:"bytes,4,rep,name=matchers,proto3" json:"matchers,omitempty"`
 	// predicates are matchers on a label name or a structured metadata key. The gateway prunes only
 	// with the equality predicates that have a value, and ignores the others.

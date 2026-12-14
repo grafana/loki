@@ -26,10 +26,18 @@ A **matcher** is a selector that does not match the empty value.
 A matcher selects the streams that have its label with a matching value.
 A matcher never matches a stream that lacks its label.
 
-A **match-all selector** is a selector of the form `label=~".*"`, such as `team=~".*"`.
-It matches every value, including the empty value, so it keeps every stream.
+A **match-all selector** is a regular expression selector that matches every value, such as
+`team=~".*"`, `team=~"(.*)"` or `team=~"a|.*"`.
+It matches the empty value, so it keeps a stream that lacks the label.
 It is neither a filter nor a matcher, because it cannot narrow the result.
 The metastore ignores it, as LogQL does.
+
+The metastore and the LogQL split use the same rule to find a match-all selector.
+The rule never accepts a selector that narrows the result.
+The rule can miss a match-all selector.
+The metastore handles a missed selector as a filter, so every stream passes it and the matching streams do not change.
+The metastore can read every label row that has the label name of the missed selector.
+The time ranges of those rows can keep a logs section that the time window would drop.
 
 A filter is not a LogQL **label filter**.
 A label filter is a stage of the log pipeline, such as `| level="error"`.
