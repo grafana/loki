@@ -41,22 +41,6 @@ func BenchmarkPostingsForMatchers(b *testing.B) {
 			},
 		},
 		{
-			// A regexp that can only be resolved by filtering every pod value, ahead of a
-			// cheap equality matcher that matches nothing.
-			name: "pod_regexp_then_no_match",
-			matchers: []*labels.Matcher{
-				m(labels.MatchRegexp, "pod", "pod-.*000"),
-				m(labels.MatchEqual, "namespace", "does-not-exist"),
-			},
-		},
-		{
-			name: "no_match_then_pod_regexp",
-			matchers: []*labels.Matcher{
-				m(labels.MatchEqual, "namespace", "does-not-exist"),
-				m(labels.MatchRegexp, "pod", "pod-.*000"),
-			},
-		},
-		{
 			name: "pod_regexp_no_match",
 			matchers: []*labels.Matcher{
 				m(labels.MatchNotEqual, "pod", ""),

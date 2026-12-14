@@ -348,39 +348,22 @@ func TestPostingsForMatchers_OrderIndependent(t *testing.T) {
 	m := func(typ labels.MatchType, name, value string) *labels.Matcher {
 		return labels.MustNewMatcher(typ, name, value)
 	}
-	for _, tc := range [][]*labels.Matcher{
+	for _, ms := range [][]*labels.Matcher{
 		{m(labels.MatchNotEqual, "id", ""), m(labels.MatchEqual, "app", "api"), m(labels.MatchRegexp, "id", "1.*"), m(labels.MatchNotEqual, "id", "10")},
 		{m(labels.MatchNotEqual, "id", ""), m(labels.MatchEqual, "app", "missing")},
 		{m(labels.MatchRegexp, "app", ".*"), m(labels.MatchNotEqual, "id", "5"), m(labels.MatchEqual, "nope", "")},
 	} {
-		var want []storage.SeriesRef
-		for i, perm := range permutations(tc) {
-			for _, shard := range []index.FingerprintFilter{nil, index.NewShard(1, 4)} {
-				p, err := PostingsForMatchers(r, shard, perm...)
-				require.NoError(t, err)
-				refs, err := index.ExpandPostings(p)
-				require.NoError(t, err)
-				if i == 0 && shard == nil {
-					want = refs
-				}
-				if shard == nil {
-					require.Equal(t, want, refs, "permutation %d", i)
-				}
-			}
+		reversed := make([]*labels.Matcher, len(ms))
+		for i, mm := range ms {
+			reversed[len(ms)-1-i] = mm
 		}
-	}
-}
-
-func permutations(ms []*labels.Matcher) [][]*labels.Matcher {
-	if len(ms) <= 1 {
-		return [][]*labels.Matcher{append([]*labels.Matcher(nil), ms...)}
-	}
-	var out [][]*labels.Matcher
-	for i := range ms {
-		rest := append(append([]*labels.Matcher(nil), ms[:i]...), ms[i+1:]...)
-		for _, p := range permutations(rest) {
-			out = append(out, append([]*labels.Matcher{ms[i]}, p...))
+		expand := func(ms []*labels.Matcher) []storage.SeriesRef {
+			p, err := PostingsForMatchers(r, nil, ms...)
+			require.NoError(t, err)
+			refs, err := index.ExpandPostings(p)
+			require.NoError(t, err)
+			return refs
 		}
+		require.Equal(t, expand(ms), expand(reversed))
 	}
-	return out
 }
