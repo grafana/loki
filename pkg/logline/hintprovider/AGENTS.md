@@ -118,7 +118,7 @@ Query-shape support and hint lookup for logline index lookups.
       not, and both only need "contains".
     - Every needle leaves `SupportedQuery` with ASCII letters uppercased by
       `upperASCII`, matching the extractors. Never use `strings.ToUpper`: it
-      maps U+0131 and U+017F to ASCII, which the extractors treat as
+      maps U+0131 and U+017F to ASCII, which the v3 and v4 extractors treat as
       separators.
     - Its needles are unfiltered. `SupportedQuery` maps them with the length
       and uppercase rule (`planner.keep`). A literal shorter than

@@ -53,9 +53,9 @@ func (a *regexAnalysis) exactNode(re *syntax.Regexp, mode int) textSet {
 	limit := a.limits[mode]
 	switch re.Op {
 	case syntax.OpLiteral:
-		// Use the parser's case-fold canonical form. A few non-ASCII
-		// spellings of ASCII fold orbits are deliberately missed;
-		// see AGENTS.md and the existing no-false-negatives test exclusions.
+		// Use the parser's case-fold canonical form. In v3 and v4, non-ASCII
+		// spellings of ASCII fold orbits are deliberately missed (v5 folds
+		// them in the extractor); see AGENTS.md.
 		return textSet{textLeaf(string(re.Rune))}
 
 	case syntax.OpEmptyMatch,

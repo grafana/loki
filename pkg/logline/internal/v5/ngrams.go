@@ -3,6 +3,7 @@ package v5
 import (
 	"encoding/binary"
 	"slices"
+	"unsafe"
 
 	"github.com/grafana/loki/pkg/push"
 )
@@ -38,9 +39,23 @@ const numericTag = 0x01
 // - everything else unchanged
 var transformTable [256]byte
 
-// separatorTable marks which bytes are separators (true = separator).
-// Separators are: non-space whitespace, non-indexable punctuation, non-ASCII.
-var separatorTable [256]bool
+// Byte classification for the v5 token scanner:
+//   - 0 (byteToken): indexable ASCII byte (letters, digits, space, ._-/:@%?).
+//   - 1 (byteSeparator): ASCII separator or non-ASCII byte that cannot start a fold rune.
+//   - 2 (byteFoldLead): UTF-8 lead byte (0xC4, 0xC5, 0xE2) of a rune that may
+//     case-fold or case-map to an ASCII letter (U+0130, U+0131, U+017F, U+212A).
+//
+// Bit 0 is set only for ordinary separators (compiled to TBNZ in the separator
+// scan), value 0 identifies token bytes (compiled to CBZ in the token scan),
+// and bit 1 identifies potential fold lead bytes on scan exit.
+const (
+	byteToken     uint8 = 0
+	byteSeparator uint8 = 1
+	byteFoldLead  uint8 = 2
+	byteFoldCont  uint8 = 4 // set alongside byteSeparator on 0x84, 0xB0, 0xB1, 0xBF
+)
+
+var byteClass [256]uint8
 
 func init() {
 	for i := range transformTable {
@@ -54,26 +69,34 @@ func init() {
 	}
 	transformTable['.'] = '.'
 
-	for i := range separatorTable {
-		separatorTable[i] = true
+	for i := range byteClass {
+		byteClass[i] = byteSeparator
 	}
 	for c := byte('A'); c <= 'Z'; c++ {
-		separatorTable[c] = false
+		byteClass[c] = byteToken
 	}
 	for c := byte('a'); c <= 'z'; c++ {
-		separatorTable[c] = false
+		byteClass[c] = byteToken
 	}
 	for c := byte('0'); c <= '9'; c++ {
-		separatorTable[c] = false
+		byteClass[c] = byteToken
 	}
-	separatorTable[' '] = false
+	byteClass[' '] = byteToken
 	for _, c := range []byte("._-/:@%?") {
-		separatorTable[c] = false
+		byteClass[c] = byteToken
+	}
+	byteClass[0xC4] = byteFoldLead // U+0130 (C4 B0), U+0131 (C4 B1)
+	byteClass[0xC5] = byteFoldLead // U+017F (C5 BF)
+	byteClass[0xE2] = byteFoldLead // U+212A (E2 84 AA)
+	for _, b := range []byte{0x84, 0xB0, 0xB1, 0xBF} {
+		byteClass[b] |= byteFoldCont
 	}
 }
 
-// ExtractFeatures performs the v4 feature extraction pipeline in a single pass:
-//  1. Split into tokens at separators
+// ExtractFeatures performs the v5 feature extraction pipeline in a single pass:
+//  1. Fold the four non-ASCII Unicode runes that case-fold or case-map to ASCII
+//     letters (U+0130, U+0131 -> 'I'; U+017F -> 'S'; U+212A -> 'K') and split
+//     into tokens at all other separators
 //  2. Emit text n-grams of length n, skipping any whose bytes are all digits
 //  3. Emit one packed numeric key per window of NumericNgramLength digits
 //
@@ -116,24 +139,112 @@ func extractFromText(n int, text string, ngrams [][8]byte) [][8]byte {
 	}
 
 	// Two tight scans rather than one loop carrying token state: skip separators,
-	// then run to the end of the token. This drops the per-byte "am I inside a
-	// token" branch, and each scan has a single well-predicted exit condition.
+	// then run to the end of the token. Ordinary separators have bit 0 set and
+	// token bytes are 0, keeping both inner loops to a single bit/zero branch;
+	// only the three potential fold lead bytes (0xC4, 0xC5, 0xE2) exit to check
+	// for U+0130, U+0131, U+017F, or U+212A.
 	textLen := len(text)
 
 	for i := 0; i < textLen; {
-		for i < textLen && separatorTable[text[i]] {
+		for i < textLen && byteClass[text[i]]&byteSeparator != 0 {
 			i++
+		}
+		if i >= textLen {
+			break
+		}
+		if byteClass[text[i]] != byteToken {
+			if i+1 < textLen && byteClass[text[i+1]]&byteFoldCont != 0 && isFoldRune(text[i:]) {
+				return extractFolded(n, text, i, i, ngrams)
+			}
+			i++
+			continue
 		}
 		start := i
-		for i < textLen && !separatorTable[text[i]] {
+		i++
+		for i < textLen && byteClass[text[i]] == byteToken {
 			i++
 		}
-		if i-start >= n {
-			ngrams = extractNgramsFromToken(n, text[start:i], ngrams)
+		end := i
+		if i < textLen && byteClass[text[i]]&byteFoldLead != 0 {
+			if i+1 < textLen && byteClass[text[i+1]]&byteFoldCont != 0 && isFoldRune(text[i:]) {
+				return extractFolded(n, text, start, i, ngrams)
+			}
+			i++
+		}
+		if end-start >= n {
+			ngrams = extractNgramsFromToken(n, text[start:end], ngrams)
 		}
 	}
 
 	return ngrams
+}
+
+// isFoldRune reports whether s starts with the UTF-8 encoding of U+0130
+// (C4 B0), U+0131 (C4 B1), U+017F (C5 BF), or U+212A (E2 84 AA). Callers only
+// invoke it when s[0] is 0xC4, 0xC5, or 0xE2.
+func isFoldRune(s string) bool {
+	if len(s) < 2 {
+		return false
+	}
+	switch uint16(s[0])<<8 | uint16(s[1]) {
+	case 0xC4B0, 0xC4B1, 0xC5BF:
+		return true
+	case 0xE284:
+		return len(s) >= 3 && s[2] == 0xAA
+	}
+	return false
+}
+
+// foldRune matches the four non-ASCII Unicode runes whose case-folding or
+// case-mapping reaches an ASCII letter and returns their uppercase ASCII byte
+// and UTF-8 byte length (or 0, 0 if s does not start with one of them).
+func foldRune(s string) (byte, int) {
+	if len(s) < 2 {
+		return 0, 0
+	}
+	switch uint16(s[0])<<8 | uint16(s[1]) {
+	case 0xC4B0, 0xC4B1:
+		return 'I', 2
+	case 0xC5BF:
+		return 'S', 2
+	case 0xE284:
+		if len(s) >= 3 && s[2] == 0xAA {
+			return 'K', 3
+		}
+	}
+	return 0, 0
+}
+
+// extractFolded is the cold fallback invoked when extractFromText encounters a
+// fold rune at text[firstFold:]. It rewrites text[start:] with all four fold
+// runes replaced by uppercase ASCII bytes (leaving every other byte untouched)
+// and extracts n-grams from the folded suffix. Because replacement bytes are
+// ASCII (< 0x80), non-adjacent high bytes in malformed UTF-8 never coalesce
+// into a new fold sequence, so extractFromText will not re-enter extractFolded.
+func extractFolded(n int, text string, start, firstFold int, ngrams [][8]byte) [][8]byte {
+	var stackBuf [256]byte
+	var buf []byte
+	if rem := len(text) - start; rem <= len(stackBuf) {
+		buf = stackBuf[:0]
+	} else {
+		buf = make([]byte, 0, rem)
+	}
+	buf = append(buf, text[start:firstFold]...)
+	for j := firstFold; j < len(text); {
+		if byteClass[text[j]] == byteFoldLead {
+			if folded, width := foldRune(text[j:]); width > 0 {
+				buf = append(buf, folded)
+				j += width
+				continue
+			}
+		}
+		buf = append(buf, text[j])
+		j++
+	}
+	// Safe: extractFromText only packs transformed bytes into [8]byte values
+	// and never retains substrings of its input after returning.
+	foldedText := unsafe.String(unsafe.SliceData(buf), len(buf))
+	return extractFromText(n, foldedText, ngrams)
 }
 
 func extractNgramsFromToken(n int, token string, ngrams [][8]byte) [][8]byte {
