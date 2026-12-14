@@ -41,10 +41,13 @@ var (
 	StatMetadataPrefetchRequestsToStorage = xcap.NewStatisticInt64("dataobj.metadata.prefetch.requests.to_storage", xcap.AggregationTypeSum)
 	StatMetadataPrefetchBytesFromStorage  = xcap.NewStatisticInt64("dataobj.metadata.prefetch.bytes.from_storage", xcap.AggregationTypeSum)
 
-	// StatMetadataRequestsToCache counts the lookups that [Cache] received, and StatMetadataBytesFromCache
-	// counts the bytes that the cache served. They are the on demand counterparts of the prefetch stats.
-	// The bytes are the length of the cached value, and not the stored bytes of the cache item. A
-	// lookup counts when it fails.
+	// StatMetadataRequestsToCache counts the lookups that [Cache] sent to its backend. A lookup counts when
+	// it fails. StatMetadataBytesFromCache counts the bytes that [Cache] served. A cached value that the
+	// call rejects counts no bytes. They are the on demand counterparts of the prefetch stats. The bytes are
+	// the length of the cached value, and not the stored bytes of the cache item.
+	//
+	// Concurrent calls for one key share one lookup. Only the call that starts it records the lookup and
+	// the bytes.
 	StatMetadataRequestsToCache = xcap.NewStatisticInt64("dataobj.metadata.requests.to_cache", xcap.AggregationTypeSum)
 	StatMetadataBytesFromCache  = xcap.NewStatisticInt64("dataobj.metadata.bytes.from_cache", xcap.AggregationTypeSum)
 

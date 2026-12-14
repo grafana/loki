@@ -10,6 +10,7 @@ import (
 	"io"
 	"testing"
 
+	"github.com/grafana/dskit/flagext"
 	"github.com/stretchr/testify/require"
 	"github.com/thanos-io/objstore"
 	"go.uber.org/atomic"
@@ -1050,5 +1051,7 @@ func (b *truncatedHeadBucket) GetRange(ctx context.Context, name string, off, le
 }
 
 func newMetadataCache(backend cache.Cache, maxItemBytes int64) *metadata.Cache {
-	return metadata.NewCache(backend, maxItemBytes, metadata.KindLogsCache, metadata.NewCacheMetrics(nil), nil)
+	var cfg metadata.CacheConfig
+	flagext.DefaultValues(&cfg)
+	return metadata.NewCache(backend, cfg, maxItemBytes, metadata.KindLogsCache, metadata.NewCacheMetrics(nil), nil)
 }
