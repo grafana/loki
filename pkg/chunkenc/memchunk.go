@@ -435,6 +435,14 @@ func newByteChunk(b []byte, blockSize, targetSize int, fromCheckpoint bool) (*Me
 	// Set the correct headblock format based on chunk format
 	bc.headFmt = ChunkHeadFormatFor(version)
 
+	trailerLen := 12
+	if version >= ChunkFormatV4 {
+		trailerLen = 32
+	}
+	if len(b) < trailerLen {
+		return nil, errors.Wrapf(ErrInvalidSize, "chunk length %d is shorter than its trailer", len(b))
+	}
+
 	// readSectionLenAndOffset reads len and offset for different sections within the chunk.
 	// Starting from chunk version 4, we have started writing offset and length of various sections within the chunk.
 	// These len and offset pairs would be stored together at the end of the chunk.
@@ -455,6 +463,9 @@ func newByteChunk(b []byte, blockSize, targetSize int, fromCheckpoint bool) (*Me
 		// version >= 4 starts writing length of sections before their offsets
 		metasLen, metasOffset = readSectionLenAndOffset(chunkMetasSectionIdx)
 		structuredMetadataLength, structuredMetadataOffset := readSectionLenAndOffset(chunkStructuredMetadataSectionIdx)
+		if err := checkSectionBounds(b, structuredMetadataOffset, structuredMetadataLength); err != nil {
+			return nil, err
+		}
 		expectedBlockOffset = int(structuredMetadataLength + structuredMetadataOffset + 4)
 	} else {
 		// version <= 3 does not store length of metas. metas are followed by metasOffset + hash and then the chunk ends
@@ -462,6 +473,9 @@ func newByteChunk(b []byte, blockSize, targetSize int, fromCheckpoint bool) (*Me
 		metasLen = uint64(len(b)-(8+4)) - metasOffset
 		// version 1 writes blocks after version number while version 2 and 3 write blocks after chunk encoding
 		expectedBlockOffset = len(b) - len(db.b)
+	}
+	if err := checkSectionBounds(b, metasOffset, metasLen); err != nil {
+		return nil, err
 	}
 	mb := b[metasOffset : metasOffset+metasLen]
 	db = decbuf{b: mb}
@@ -1936,5 +1950,13 @@ func validateBlock(chunkBytes []byte, offset, length int) error {
 		return ErrInvalidChecksum
 	}
 
+	return nil
+}
+
+func checkSectionBounds(b []byte, offset, length uint64) error {
+	n := uint64(len(b))
+	if offset > n || n-offset < 4 || length > n-offset-4 {
+		return errors.Wrapf(ErrInvalidSize, "section offset %d length %d does not fit chunk length %d", offset, length, n)
+	}
 	return nil
 }
