@@ -598,7 +598,7 @@ github.com/efficientgo/core/logerrcapture
 github.com/efficientgo/core/merrors
 github.com/efficientgo/core/testutil
 github.com/efficientgo/core/testutil/internal
-# github.com/envoyproxy/go-control-plane/envoy v1.40.0
+# github.com/envoyproxy/go-control-plane/envoy v1.40.1-0.20261014170222-9c4befd3c419
 ## explicit; go 1.26.0
 github.com/envoyproxy/go-control-plane/envoy/admin/v3
 github.com/envoyproxy/go-control-plane/envoy/annotations
@@ -628,6 +628,7 @@ github.com/envoyproxy/go-control-plane/envoy/extensions/filters/network/http_con
 github.com/envoyproxy/go-control-plane/envoy/extensions/grpc_service/call_credentials/access_token/v3
 github.com/envoyproxy/go-control-plane/envoy/extensions/grpc_service/channel_credentials/tls/v3
 github.com/envoyproxy/go-control-plane/envoy/extensions/grpc_service/channel_credentials/xds/v3
+github.com/envoyproxy/go-control-plane/envoy/extensions/load_balancing_policies/autosharding/v3
 github.com/envoyproxy/go-control-plane/envoy/extensions/load_balancing_policies/client_side_weighted_round_robin/v3
 github.com/envoyproxy/go-control-plane/envoy/extensions/load_balancing_policies/common/v3
 github.com/envoyproxy/go-control-plane/envoy/extensions/load_balancing_policies/least_request/v3
@@ -2132,7 +2133,7 @@ google.golang.org/genproto/googleapis/api/monitoredres
 google.golang.org/genproto/googleapis/rpc/code
 google.golang.org/genproto/googleapis/rpc/errdetails
 google.golang.org/genproto/googleapis/rpc/status
-# google.golang.org/grpc v1.85.0
+# google.golang.org/grpc v1.86.0
 ## explicit; go 1.26.0
 google.golang.org/grpc
 google.golang.org/grpc/attributes
@@ -2140,6 +2141,11 @@ google.golang.org/grpc/authz/audit
 google.golang.org/grpc/authz/audit/stdout
 google.golang.org/grpc/backoff
 google.golang.org/grpc/balancer
+google.golang.org/grpc/balancer/autosharding
+google.golang.org/grpc/balancer/autosharding/internal
+google.golang.org/grpc/balancer/autosharding/internal/proto
+google.golang.org/grpc/balancer/autosharding/internal/sharding
+google.golang.org/grpc/balancer/autosharding/internal/sharding/internal
 google.golang.org/grpc/balancer/base
 google.golang.org/grpc/balancer/endpointsharding
 google.golang.org/grpc/balancer/grpclb
@@ -2184,6 +2190,7 @@ google.golang.org/grpc/encoding/proto
 google.golang.org/grpc/experimental/balancer/hostname
 google.golang.org/grpc/experimental/balancer/weight
 google.golang.org/grpc/experimental/opentelemetry
+google.golang.org/grpc/experimental/resolver/locality
 google.golang.org/grpc/experimental/stats
 google.golang.org/grpc/grpclog
 google.golang.org/grpc/grpclog/internal
@@ -2264,9 +2271,11 @@ google.golang.org/grpc/internal/xds/httpfilter
 google.golang.org/grpc/internal/xds/httpfilter/extproc
 google.golang.org/grpc/internal/xds/httpfilter/extproc/internal
 google.golang.org/grpc/internal/xds/httpfilter/fault
+google.golang.org/grpc/internal/xds/httpfilter/gcpauthn
 google.golang.org/grpc/internal/xds/httpfilter/rbac
 google.golang.org/grpc/internal/xds/httpfilter/router
 google.golang.org/grpc/internal/xds/matcher
+google.golang.org/grpc/internal/xds/matcher/header
 google.golang.org/grpc/internal/xds/rbac
 google.golang.org/grpc/internal/xds/resolver
 google.golang.org/grpc/internal/xds/resolver/internal
