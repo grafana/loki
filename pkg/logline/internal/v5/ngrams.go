@@ -243,7 +243,7 @@ func extractFolded(n int, text string, start, firstFold int, ngrams [][8]byte) [
 	}
 	// Safe: extractFromText only packs transformed bytes into [8]byte values
 	// and never retains substrings of its input after returning.
-	foldedText := unsafe.String(unsafe.SliceData(buf), len(buf))
+	foldedText := unsafe.String(unsafe.SliceData(buf), len(buf)) // #nosec G103 -- buf is not mutated after this point -- nosemgrep: use-of-unsafe-block
 	return extractFromText(n, foldedText, ngrams)
 }
 
