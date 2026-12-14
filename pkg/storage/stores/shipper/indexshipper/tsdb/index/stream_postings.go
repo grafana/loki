@@ -255,15 +255,19 @@ func (p *streamPostings) postingsFor(labelName string, labelValues ...string) (_
 	return Merge(results...), nil
 }
 
-// labelValuesFor returns every value stored for the given label name, in the
-// ascending order they appear in the offset table.
-// It mirrors ByteSliceReader.LabelValues.
-func (p *streamPostings) labelValuesFor(labelName string) ([]string, error) {
+// labelValuesFiltered returns the values stored for the given label name for
+// which filter returns true, in the ascending order they appear in the offset
+// table. A nil filter means all values.
+// It mirrors ByteSliceReader.LabelValuesFiltered.
+func (p *streamPostings) labelValuesFiltered(labelName string, filter func(string) bool) ([]string, error) {
 	offsets, ok := p.postings[labelName]
 	if !ok || len(offsets) == 0 {
 		return nil, nil
 	}
-	labelValues := make([]string, 0, len(offsets)*symbolFactor)
+	var labelValues []string
+	if filter == nil {
+		labelValues = make([]string, 0, len(offsets)*symbolFactor)
+	} // else we don't know what proportion of values will match.
 
 	// Unchecked because we already checked CRC32 at startup
 	decbuf := p.factory.NewDecbufAtUnchecked(context.Background(), p.off)
@@ -294,7 +298,9 @@ func (p *streamPostings) labelValuesFor(labelName string) ([]string, error) {
 		if err := decbuf.Err(); err != nil {
 			return nil, fmt.Errorf("get postings offset entry: %w", err)
 		}
-		labelValues = append(labelValues, currentLabelValue)
+		if filter == nil || filter(currentLabelValue) {
+			labelValues = appendDoubling(labelValues, currentLabelValue)
+		}
 		if currentLabelValue == lastLabelValue {
 			break
 		}

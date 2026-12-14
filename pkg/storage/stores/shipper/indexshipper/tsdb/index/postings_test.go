@@ -1268,3 +1268,15 @@ func BenchmarkMergedPostings(b *testing.B) {
 		}
 	}
 }
+
+func TestMemPostings_LabelValuesFiltered(t *testing.T) {
+	p := NewMemPostings()
+	for i := 1; i <= 100; i++ {
+		p.Add(storage.SeriesRef(i), labels.FromStrings("a", strconv.Itoa(i)))
+	}
+
+	got := p.LabelValuesFiltered("a", func(v string) bool { return len(v) == 1 })
+	sort.Strings(got)
+	require.Equal(t, []string{"1", "2", "3", "4", "5", "6", "7", "8", "9"}, got)
+	require.Empty(t, p.LabelValuesFiltered("missing", func(string) bool { return true }))
+}

@@ -196,7 +196,7 @@ func (o *indexOutput) uploadCurrent(ctx context.Context) error {
 // object.
 func (o *indexOutput) flushAndUpload(ctx context.Context) (artifact v2.ResultArtifact, sizes outputSizes, err error) {
 	// Read the size before Flush, because Flush resets the builder.
-	uncompressedBytes := int64(o.builder.GetEstimatedSize())
+	uncompressedBytes := int64(o.builder.GetEstimatedCompressedSize())
 
 	obj, closer, err := o.builder.Flush()
 	if err != nil {

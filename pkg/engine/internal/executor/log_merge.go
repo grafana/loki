@@ -553,7 +553,7 @@ func (w *logObjectWriter) add(ctx context.Context, rec logs.Record) error {
 // finish flushes and uploads the last in-progress object (if any) and returns the
 // accumulated stats.
 func (w *logObjectWriter) finish(ctx context.Context) (logMergeStats, error) {
-	if w.logsBuilder.GetEstimatedSize() > 0 {
+	if w.logsBuilder.GetEstimatedCompressedSize() > 0 {
 		if err := w.finalizeAndUpload(ctx); err != nil {
 			return w.stats, err
 		}

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/go-kit/log"
+	dskitflagext "github.com/grafana/dskit/flagext"
 	"github.com/grafana/dskit/services"
 	"github.com/grafana/dskit/user"
 	"github.com/prometheus/client_golang/prometheus"
@@ -1627,7 +1628,9 @@ func newTestResolver(bucket objstore.BucketReader, cfg TOCResolverConfig, c *met
 }
 
 func newTestMetadataCache(backend cache.Cache, maxItemBytes int64) *metadata.Cache {
-	return metadata.NewCache(backend, maxItemBytes, metadata.KindTOCCache, metadata.NewCacheMetrics(nil), nil)
+	var cfg metadata.CacheConfig
+	dskitflagext.DefaultValues(&cfg)
+	return metadata.NewCache(backend, cfg, maxItemBytes, metadata.KindTOCCache, metadata.NewCacheMetrics(nil), nil)
 }
 
 func entryOf(r *TOCResolver, path string) *tocEntry {

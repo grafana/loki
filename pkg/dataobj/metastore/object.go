@@ -734,15 +734,43 @@ func (m *ObjectMetastore) resolveSectionsFromIndexRunsLocally(ctx context.Contex
 
 // resolveSectionsFromIndexRunsRemotely returns the sections of each of runs, which the remote
 // sections resolver resolves. The sequence is the one of [RemoteSectionsResolver].
+//
+// It observes the resolved sections of each run that it yields, like the local read. The remote
+// resolver yields nothing for a run without sections, so the sequence observes those runs when it
+// ends without an error. When the resolution fails, the runs that were not yielded yet observe
+// nothing, like a run that the local read fails.
 func (m *ObjectMetastore) resolveSectionsFromIndexRunsRemotely(ctx context.Context, req SectionsRequest, runs []IndexRun) iter.Seq2[[]DataobjSectionDescriptorWithIndex, error] {
-	return m.remoteSectionsResolver.SectionsFromIndexRuns(ctx, req, runs)
+	return func(yield func([]DataobjSectionDescriptorWithIndex, error) bool) {
+		var yielded int
+		for sections, err := range m.remoteSectionsResolver.SectionsFromIndexRuns(ctx, req, runs) {
+			if err != nil {
+				yield(nil, err)
+				return
+			}
+
+			m.metrics.resolvedSectionsPerObject.Observe(float64(len(sections)))
+
+			yielded++
+			if !yield(sections, nil) {
+				return
+			}
+		}
+
+		// The resolver yields nothing for a run without sections, but the local read observes 0 for
+		// such a run. Observe the same here, so both reads add one value to the histogram for each run.
+		// The resolver yields each run at most once, so yielded does not exceed len(runs). The max keeps
+		// the count at zero, and not negative, if a resolver breaks that rule.
+		for range max(0, len(runs)-yielded) {
+			m.metrics.resolvedSectionsPerObject.Observe(0)
+		}
+	}
 }
 
 // readIndexSections reads the sections that one index run lists. The sections are in the order of
 // their object path and section index.
 //
-// A request with no matcher gives no section. A request with only filters gives an error, because
-// the postings cannot list the streams that lack a label.
+// A request with no selector gives no section. A request with only filters and match-all selectors
+// gives an error. The postings cannot list the streams that lack a label.
 //
 // It returns no section when it fails. The error names the run. A panic of the read is a failure.
 func (m *ObjectMetastore) readIndexSections(ctx context.Context, req SectionsRequest, run IndexRun) (sections []DataobjSectionDescriptorWithIndex, err error) {
@@ -774,20 +802,12 @@ func (m *ObjectMetastore) readIndexSections(ctx context.Context, req SectionsReq
 		return nil, err
 	}
 
-	// listedStreams is the number of streams that the sections list. A stream in several sections
-	// counts once for each section.
-	var listedStreams int
-
 	// The close defer below runs before this one. So a close error counts as a failed read, which
-	// observes zero listed streams and no section count. A run that fails before the stream
-	// selector opens observes nothing.
+	// observes nothing.
 	defer func() {
-		if err != nil {
-			m.metrics.indexReadRowsPerObject.Observe(0)
-			return
+		if err == nil {
+			m.metrics.resolvedSectionsPerObject.Observe(float64(len(sections)))
 		}
-		m.metrics.indexReadRowsPerObject.Observe(float64(listedStreams))
-		m.metrics.resolvedSectionsPerObject.Observe(float64(len(sections)))
 	}()
 	defer func() { err = errors.Join(err, selector.close()) }()
 
@@ -796,9 +816,6 @@ func (m *ObjectMetastore) readIndexSections(ctx context.Context, req SectionsReq
 		return nil, err
 	}
 
-	for _, result := range results {
-		listedStreams += result.StreamBitmap.SetCount()
-	}
 	return NewDataobjSectionDescriptorsWithIndex(run, results), nil
 }
 
@@ -811,9 +828,6 @@ func (m *ObjectMetastore) readIndexSections(ctx context.Context, req SectionsReq
 // index object of the index run that can hold a posting that req reads. The method does not check
 // this. If run misses such an index object, the result can be wrong and the method returns no
 // error.
-//
-// It also returns listedStreams, the number of streams that the sections list. A stream that is in
-// several sections counts once for each section.
 //
 // The result is a subset of what [ObjectMetastore.Sections] lists for req. A section can list
 // fewer streams, and can have a narrower time range.
@@ -838,13 +852,13 @@ func (m *ObjectMetastore) readIndexSections(ctx context.Context, req SectionsReq
 // span column. It returns an error when a read fails.
 //
 // SectionsFromIndexRun is safe for concurrent use.
-func (m *ObjectMetastore) SectionsFromIndexRun(ctx context.Context, req SectionsRequest, run IndexRun) (sections []SectionStreams, listedStreams int, err error) {
+func (m *ObjectMetastore) SectionsFromIndexRun(ctx context.Context, req SectionsRequest, run IndexRun) (sections []SectionStreams, err error) {
 	if err := validateSectionsFromIndexRunRequest(req, run); err != nil {
-		return nil, 0, fmt.Errorf("%w: %w", ErrInvalidRequest, err)
+		return nil, fmt.Errorf("%w: %w", ErrInvalidRequest, err)
 	}
 	tenantID, err := tenant.TenantID(ctx)
 	if err != nil {
-		return nil, 0, fmt.Errorf("%w: extracting org ID: %w", ErrInvalidRequest, err)
+		return nil, fmt.Errorf("%w: extracting org ID: %w", ErrInvalidRequest, err)
 	}
 
 	// IndexRun.String names only a valid run. The checks above reject an empty run. They also
@@ -852,24 +866,16 @@ func (m *ObjectMetastore) SectionsFromIndexRun(ctx context.Context, req Sections
 	// errors do not name the run. The errors below name it.
 	defer func() {
 		if err != nil {
-			sections, listedStreams = nil, 0
+			sections = nil
 			err = fmt.Errorf("resolving %s: %w", run, err)
 		}
 	}()
 
 	matches, admissions, err := m.scanFromIndexRun(ctx, tenantID, req, run)
 	if err != nil {
-		return nil, 0, err
+		return nil, err
 	}
-	sections, err = matches.sectionStreams(admissions, req.StreamHashRange, newRequestTimeWindow(req.Start, req.End))
-	if err != nil {
-		return nil, 0, err
-	}
-
-	for _, section := range sections {
-		listedStreams += section.StreamBitmap.SetCount()
-	}
-	return sections, listedStreams, nil
+	return matches.sectionStreams(admissions, req.StreamHashRange, newRequestTimeWindow(req.Start, req.End))
 }
 
 // scanFromIndexRun returns what the index objects of run hold for req. That is the matches of its
@@ -901,8 +907,12 @@ func (m *ObjectMetastore) scanFromIndexRun(ctx context.Context, tenantID string,
 	g.Go(func() (err error) {
 		if m.sectionsResolverCache == nil {
 			matches, err = loadMatches(groupCtx)
-		} else {
-			matches, err = m.sectionsResolverCache.getOrLoadSelectorMatches(groupCtx, tenantID, runKey, selectors, loadMatches)
+			return err
+		}
+		var triggeredLoad bool
+		matches, triggeredLoad, err = m.sectionsResolverCache.getOrLoadSelectorMatches(groupCtx, tenantID, runKey, selectors, loadMatches)
+		if err == nil && !triggeredLoad {
+			recordIndexObjectsResolvedFromCache(groupCtx, run)
 		}
 		return err
 	})
@@ -913,8 +923,12 @@ func (m *ObjectMetastore) scanFromIndexRun(ctx context.Context, tenantID string,
 		g.Go(func() (err error) {
 			if m.sectionsResolverCache == nil {
 				admissions[i], err = loadAdmission(groupCtx)
-			} else {
-				admissions[i], err = m.sectionsResolverCache.getOrLoadPredicateAdmission(groupCtx, tenantID, runKey, predicate, loadAdmission)
+				return err
+			}
+			var triggeredLoad bool
+			admissions[i], triggeredLoad, err = m.sectionsResolverCache.getOrLoadPredicateAdmission(groupCtx, tenantID, runKey, predicate, loadAdmission)
+			if err == nil && !triggeredLoad {
+				recordIndexObjectsResolvedFromCache(groupCtx, run)
 			}
 			return err
 		})
@@ -923,6 +937,12 @@ func (m *ObjectMetastore) scanFromIndexRun(ctx context.Context, tenantID string,
 		return nil, nil, err
 	}
 	return matches, admissions, nil
+}
+
+// recordIndexObjectsResolvedFromCache records, in the xcap region of ctx, that a lookup of the
+// sections resolver cache covered the index objects of run without reading them.
+func recordIndexObjectsResolvedFromCache(ctx context.Context, run IndexRun) {
+	xcap.RegionFromContext(ctx).Record(StatMetastoreIndexObjectsResolvedFromCache.Observe(int64(len(run))))
 }
 
 // scanSelectorMatchesFromIndexRun reads what the stream selector matches in the index objects of

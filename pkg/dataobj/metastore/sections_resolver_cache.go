@@ -24,6 +24,7 @@ import (
 	"golang.org/x/sync/singleflight"
 
 	"github.com/grafana/loki/v3/pkg/util/flagext"
+	"github.com/grafana/loki/v3/pkg/xcap"
 )
 
 // sectionsResolverCacheItemOverheadBytes estimates the memory of an item on top of its value. It
@@ -298,8 +299,13 @@ func newSectionsResolverCache(cfg SectionsResolverCacheConfig, logger log.Logger
 // for tenant. On a miss it calls load. Lookups that wait for the same matches at the same time
 // share one load.
 //
-// load gets a context that holds the tenant and ends after the resolve timeout. It holds no other
-// value of ctx, so the load records no statistic in the region of the lookup.
+// load gets a context that holds the tenant and the xcap region of ctx, and ends after the resolve
+// timeout. It holds no other value of ctx. So the load records its statistics in the region of the
+// lookup that started it, and a lookup that does not start a load records none of them.
+//
+// The result triggeredLoad is true when this lookup started the load that returned the matches. It
+// is false when the lookup found the matches in the cache, or waited for the load of another
+// lookup. Then the lookup read nothing. It is false when err is not nil.
 //
 // The cache keeps the matches under the tenant, the index objects of run and the stream selector.
 // The order of the selectors does not matter. The matches do not depend on the time window, the
@@ -310,21 +316,22 @@ func newSectionsResolverCache(cfg SectionsResolverCacheConfig, logger log.Logger
 //
 // A load that fails keeps nothing. Matches that exceed the size limit reach the lookups that wait
 // for them. The cache does not keep them.
-func (c *sectionsResolverCache) getOrLoadSelectorMatches(ctx context.Context, tenant string, run indexRunCacheKey, selectors []*labels.Matcher, load func(context.Context) (*bucketedSelectorSectionMatches, error)) (*bucketedSelectorSectionMatches, error) {
+func (c *sectionsResolverCache) getOrLoadSelectorMatches(ctx context.Context, tenant string, run indexRunCacheKey, selectors []*labels.Matcher, load func(context.Context) (*bucketedSelectorSectionMatches, error)) (matches *bucketedSelectorSectionMatches, triggeredLoad bool, err error) {
 	key := newSectionsResolverCacheKey(sectionsResolverCacheMatches, tenant, run, canonicalSelectors(selectors))
-	value, err := c.getOrLoadValue(ctx, key, func(ctx context.Context) (sectionsResolverCacheValue, error) { return load(ctx) })
+	value, triggeredLoad, err := c.getOrLoadValue(ctx, key, func(ctx context.Context) (sectionsResolverCacheValue, error) { return load(ctx) })
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	return value.(*bucketedSelectorSectionMatches), nil
+	return value.(*bucketedSelectorSectionMatches), triggeredLoad, nil
 }
 
 // getOrLoadPredicateAdmission returns the answer of the index objects of run to the equality
 // predicate, for tenant. On a miss it calls load. Lookups that wait for the same admission at the
 // same time share one load.
 //
-// load gets a context that holds the tenant and ends after the resolve timeout. It holds no other
-// value of ctx.
+// load gets a context that holds the tenant and the xcap region of ctx, and ends after the resolve
+// timeout. It holds no other value of ctx. The result triggeredLoad has the same meaning as in
+// getOrLoadSelectorMatches.
 //
 // The cache keeps the admission under the tenant, the index objects of run and the predicate. The
 // admission does not depend on the stream selector or on the time window of a request.
@@ -332,47 +339,65 @@ func (c *sectionsResolverCache) getOrLoadSelectorMatches(ctx context.Context, te
 // If ctx ends first, it returns an error that wraps the error of ctx. The load goes on, and the
 // cache keeps its value. A load that fails keeps nothing. An admission that exceeds the size limit
 // reaches the lookups that wait for it. The cache does not keep it.
-func (c *sectionsResolverCache) getOrLoadPredicateAdmission(ctx context.Context, tenant string, run indexRunCacheKey, predicate *labels.Matcher, load func(context.Context) (*predicateAdmission, error)) (*predicateAdmission, error) {
+func (c *sectionsResolverCache) getOrLoadPredicateAdmission(ctx context.Context, tenant string, run indexRunCacheKey, predicate *labels.Matcher, load func(context.Context) (*predicateAdmission, error)) (admission *predicateAdmission, triggeredLoad bool, err error) {
 	key := newSectionsResolverCacheKey(sectionsResolverCachePredicateAdmission, tenant, run, predicate.String())
-	value, err := c.getOrLoadValue(ctx, key, func(ctx context.Context) (sectionsResolverCacheValue, error) { return load(ctx) })
+	value, triggeredLoad, err := c.getOrLoadValue(ctx, key, func(ctx context.Context) (sectionsResolverCacheValue, error) { return load(ctx) })
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	return value.(*predicateAdmission), nil
+	return value.(*predicateAdmission), triggeredLoad, nil
 }
 
 // getOrLoadValue returns the value of key, and calls load on a miss. The value of a key has the
-// type that its kind names.
-func (c *sectionsResolverCache) getOrLoadValue(ctx context.Context, key sectionsResolverCacheKey, load func(context.Context) (sectionsResolverCacheValue, error)) (sectionsResolverCacheValue, error) {
+// type that its kind names. The result triggeredLoad is true when this lookup called load and the
+// value comes from that load. It is false when err is not nil.
+//
+// The load records its statistics in the xcap region of ctx. Lookups that share the load record
+// none of them, so the statistics of a read count once.
+func (c *sectionsResolverCache) getOrLoadValue(ctx context.Context, key sectionsResolverCacheKey, load func(context.Context) (sectionsResolverCacheValue, error)) (sectionsResolverCacheValue, bool, error) {
 	if value, ok := c.lookup(key); ok {
 		c.lookups.WithLabelValues(key.kind.String(), "hit").Inc()
-		return value, nil
+		return value, false, nil
 	}
 	c.lookups.WithLabelValues(key.kind.String(), "miss").Inc()
 
+	// The lookup that starts a load of the key runs the function below. A lookup that joins the load
+	// does not run it, so its triggeredLoad stays false. The function sets triggeredLoad before the
+	// load sends its result, so reading triggeredLoad after the result is safe.
+	var triggeredLoad bool
+	region := xcap.RegionFromContext(ctx)
+
 	// The load runs on its own goroutine, so it goes on when this lookup stops waiting.
-	result := c.loads.DoChan(key.getKeyString(), func() (any, error) { return c.loadAndStore(key, load) })
+	result := c.loads.DoChan(key.getKeyString(), func() (any, error) {
+		value, loaded, err := c.loadAndStore(key, region, load)
+		triggeredLoad = loaded
+		return value, err
+	})
 	select {
 	case res := <-result:
 		if res.Err != nil {
-			return nil, res.Err
+			return nil, false, res.Err
 		}
-		return res.Val.(sectionsResolverCacheValue), nil
+		return res.Val.(sectionsResolverCacheValue), triggeredLoad, nil
 	case <-ctx.Done():
-		return nil, contextError(ctx)
+		return nil, false, contextError(ctx)
 	}
 }
 
-// loadAndStore calls load unless the cache holds the value, and keeps the value.
-func (c *sectionsResolverCache) loadAndStore(key sectionsResolverCacheKey, load func(context.Context) (sectionsResolverCacheValue, error)) (sectionsResolverCacheValue, error) {
+// loadAndStore calls load unless the cache holds the value, and keeps the value. The result loaded
+// is false when the cache held the value already. The load records its statistics in region.
+func (c *sectionsResolverCache) loadAndStore(key sectionsResolverCacheKey, region *xcap.Region, load func(context.Context) (sectionsResolverCacheValue, error)) (_ sectionsResolverCacheValue, loaded bool, _ error) {
 	// Another load of the key can store the value after this lookup missed and before this load
 	// starts.
 	if value, ok := c.lookup(key); ok {
-		return value, nil
+		return value, false, nil
 	}
 
 	ctx, cancel := context.WithTimeout(user.InjectOrgID(context.Background(), key.tenant), c.cfg.ResolveTimeout)
 	defer cancel()
+	if region != nil {
+		ctx = xcap.ContextWithRegion(ctx, region)
+	}
 
 	start := time.Now()
 	value, err := load(ctx)
@@ -392,12 +417,12 @@ func (c *sectionsResolverCache) loadAndStore(key sectionsResolverCacheKey, load 
 	}
 	c.loadDuration.WithLabelValues(key.kind.String(), result).Observe(elapsed.Seconds())
 	if err != nil {
-		return nil, err
+		return nil, true, err
 	}
 
 	// Measure the value before it takes the lock of the cache.
 	c.store(key, value, value.sizeBytes())
-	return value, nil
+	return value, true, nil
 }
 
 // lookup returns the value of key and marks it as used.

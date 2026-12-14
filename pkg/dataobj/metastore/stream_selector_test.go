@@ -17,6 +17,7 @@ import (
 	"github.com/grafana/loki/v3/pkg/dataobj"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/postings"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/streams"
+	syntaxutil "github.com/grafana/loki/v3/pkg/util/syntax"
 )
 
 // streamIDs expands a SectionStreams' stream bitmap to ascending stream IDs.
@@ -900,25 +901,144 @@ func TestStreamSelector_SecondMatcherOnlyKeyDropped(t *testing.T) {
 	require.Equal(t, []int64{1}, streamIDs(res[0]))
 }
 
-// TestStreamSelector_MatchAllRegexpDoesNotPanic guards that a `.*` regex matcher,
-// which LogQL admits as a value-selecting (everything-matching) matcher, is
-// resolved rather than rejected as filter-only.
-func TestStreamSelector_MatchAllRegexpDoesNotPanic(t *testing.T) {
-	ctx := context.Background()
-	secs, closer := buildLabelBloomSection(t, []labelPosting{
-		{name: "app", value: "loki", streamID: 1, obj: "obj-a", section: 0, minTs: 10, maxTs: 20},
-		{name: "app", value: "nginx", streamID: 2, obj: "obj-a", section: 0, minTs: 10, maxTs: 20},
-	}, nil)
-	defer closer()
+func TestStreamSelector_MatchAllRegexp(t *testing.T) {
+	t.Run("keeps the streams that lack the label of a match-all selector next to another matcher", func(t *testing.T) {
+		secs, closer := buildLabelBloomSection(t, []labelPosting{
+			{name: "app", value: "loki", streamID: 1, obj: "obj-a", section: 0, minTs: 10, maxTs: 20},
+			{name: "app", value: "loki", streamID: 2, obj: "obj-a", section: 0, minTs: 10, maxTs: 20},
+			{name: "job", value: "worker", streamID: 2, obj: "obj-a", section: 0, minTs: 10, maxTs: 20},
+			{name: "job", value: "worker", streamID: 3, obj: "obj-a", section: 0, minTs: 10, maxTs: 20},
+		}, nil)
+		defer closer()
 
-	r := newUnbucketedStreamSelector(
-		[]*labels.Matcher{labels.MustNewMatcher(labels.MatchRegexp, "app", ".*")},
-		nil,
-		nil)
-	res, err := openAndSelectStreams(ctx, t, r, time.Unix(0, 0), time.Unix(0, 1000), secs)
-	require.NoError(t, err)
-	require.Len(t, res, 1)
-	require.ElementsMatch(t, []int64{1, 2}, streamIDs(res[0]))
+		r := newUnbucketedStreamSelector([]*labels.Matcher{
+			labels.MustNewMatcher(labels.MatchEqual, "app", "loki"),
+			labels.MustNewMatcher(labels.MatchRegexp, "job", ".*"),
+		}, nil, nil)
+		res, err := openAndSelectStreams(t.Context(), t, r, time.Unix(0, 0), time.Unix(0, 1000), secs)
+
+		require.NoError(t, err)
+		require.Len(t, res, 1)
+		require.Equal(t, []int64{1, 2}, streamIDs(res[0]))
+	})
+
+	t.Run("returns an error for a request with only match-all selectors", func(t *testing.T) {
+		secs, closer := buildLabelBloomSection(t, []labelPosting{
+			{name: "app", value: "loki", streamID: 1, obj: "obj-a", section: 0, minTs: 10, maxTs: 20},
+		}, nil)
+		defer closer()
+
+		r := newUnbucketedStreamSelector([]*labels.Matcher{
+			labels.MustNewMatcher(labels.MatchRegexp, "app", ".*"),
+			labels.MustNewMatcher(labels.MatchRegexp, "job", ".*"),
+		}, nil, nil)
+		_, err := openAndSelectStreams(t.Context(), t, r, time.Unix(0, 0), time.Unix(0, 1000), secs)
+
+		require.EqualError(t, err, "stream selector requires at least one non-filter matcher")
+	})
+
+	t.Run("keeps the selector that negates a match-all selector as a matcher that selects no stream", func(t *testing.T) {
+		secs, closer := buildLabelBloomSection(t, []labelPosting{
+			{name: "app", value: "loki", streamID: 1, obj: "obj-a", section: 0, minTs: 10, maxTs: 20},
+			{name: "app", value: "loki", streamID: 2, obj: "obj-a", section: 0, minTs: 10, maxTs: 20},
+			{name: "team", value: "x", streamID: 2, obj: "obj-a", section: 0, minTs: 10, maxTs: 20},
+		}, nil)
+		defer closer()
+
+		r := newUnbucketedStreamSelector([]*labels.Matcher{
+			labels.MustNewMatcher(labels.MatchEqual, "app", "loki"),
+			labels.MustNewMatcher(labels.MatchNotRegexp, "team", ".*"),
+		}, nil, nil)
+		res, err := openAndSelectStreams(t.Context(), t, r, time.Unix(0, 0), time.Unix(0, 1000), secs)
+
+		require.NoError(t, err)
+		require.Empty(t, res)
+	})
+
+	t.Run("keeps a regular expression that matches the empty value and more as a filter", func(t *testing.T) {
+		secs, closer := buildLabelBloomSection(t, []labelPosting{
+			{name: "app", value: "loki", streamID: 1, obj: "obj-a", section: 0, minTs: 10, maxTs: 20},
+			{name: "app", value: "loki", streamID: 2, obj: "obj-a", section: 0, minTs: 10, maxTs: 20},
+			{name: "app", value: "loki", streamID: 3, obj: "obj-a", section: 0, minTs: 10, maxTs: 20},
+			{name: "team", value: "x", streamID: 2, obj: "obj-a", section: 0, minTs: 10, maxTs: 20},
+			{name: "team", value: "y", streamID: 3, obj: "obj-a", section: 0, minTs: 10, maxTs: 20},
+		}, nil)
+		defer closer()
+
+		r := newUnbucketedStreamSelector([]*labels.Matcher{
+			labels.MustNewMatcher(labels.MatchEqual, "app", "loki"),
+			labels.MustNewMatcher(labels.MatchRegexp, "team", "x|"),
+		}, nil, nil)
+		res, err := openAndSelectStreams(t.Context(), t, r, time.Unix(0, 0), time.Unix(0, 1000), secs)
+
+		require.NoError(t, err)
+		require.Len(t, res, 1)
+		require.Equal(t, []int64{1, 2}, streamIDs(res[0]))
+	})
+
+	t.Run("matches every value of a match-all selector, including a value with a newline", func(t *testing.T) {
+		matchAll := labels.MustNewMatcher(labels.MatchRegexp, "team", ".*")
+
+		require.True(t, isMatchAll(matchAll))
+		for _, value := range []string{"", "x", "x\ny", "\n", "x\r\ny", "x\u2028y"} {
+			require.Truef(t, matchAll.Matches(value), "the match-all selector must match %q", value)
+		}
+	})
+}
+
+func TestStreamSelector_SplitFiltersAndMatchers(t *testing.T) {
+	const (
+		ignoredSelector = iota
+		filterSelector
+		matcherSelector
+	)
+	cases := []struct {
+		name     string
+		selector *labels.Matcher
+		want     int
+	}{
+		{"ignores the regular expression .*", labels.MustNewMatcher(labels.MatchRegexp, "team", ".*"), ignoredSelector},
+		{"keeps the negated regular expression .* as a matcher", labels.MustNewMatcher(labels.MatchNotRegexp, "team", ".*"), matcherSelector},
+		{"keeps a regular expression with .* and an alternative as a filter", labels.MustNewMatcher(labels.MatchRegexp, "team", ".*|x"), filterSelector},
+		{"keeps a regular expression with a suffix after .* as a matcher", labels.MustNewMatcher(labels.MatchRegexp, "team", ".*x"), matcherSelector},
+		{"keeps a regular expression with a prefix before .* as a matcher", labels.MustNewMatcher(labels.MatchRegexp, "team", "x.*"), matcherSelector},
+		{"keeps the regular expression .+ as a matcher", labels.MustNewMatcher(labels.MatchRegexp, "team", ".+"), matcherSelector},
+		{"keeps the regular expression (.*) as a filter", labels.MustNewMatcher(labels.MatchRegexp, "team", "(.*)"), filterSelector},
+		{"keeps a regular expression with an empty alternative as a filter", labels.MustNewMatcher(labels.MatchRegexp, "team", "x|"), filterSelector},
+		{"keeps the equality with an empty value as a filter", labels.MustNewMatcher(labels.MatchEqual, "team", ""), filterSelector},
+		{"keeps the inequality with an empty value as a matcher", labels.MustNewMatcher(labels.MatchNotEqual, "team", ""), matcherSelector},
+		{"keeps the inequality with a value as a filter", labels.MustNewMatcher(labels.MatchNotEqual, "team", "x"), filterSelector},
+		{"keeps the equality with a value as a matcher", labels.MustNewMatcher(labels.MatchEqual, "team", "x"), matcherSelector},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			filters, matchers := newBucketedStreamSelector([]*labels.Matcher{nil, tc.selector, nil}, nil).splitFiltersAndMatchers()
+
+			var wantFilters, wantMatchers []*labels.Matcher
+			switch tc.want {
+			case filterSelector:
+				wantFilters = []*labels.Matcher{tc.selector}
+			case matcherSelector:
+				wantMatchers = []*labels.Matcher{tc.selector}
+			}
+			require.Equal(t, wantFilters, filters)
+			require.Equal(t, wantMatchers, matchers)
+		})
+	}
+
+	t.Run("splits every selector as LogQL does", func(t *testing.T) {
+		var selectors []*labels.Matcher
+		for _, tc := range cases {
+			selectors = append(selectors, tc.selector)
+		}
+
+		filters, matchers := newBucketedStreamSelector(selectors, nil).splitFiltersAndMatchers()
+		wantFilters, wantMatchers := syntaxutil.SplitFiltersAndMatchers(selectors)
+
+		require.Equal(t, wantFilters, filters)
+		require.Equal(t, wantMatchers, matchers)
+	})
 }
 
 // TestStreamSelector_OnlyFiltersErrors guards that a query carrying only filters

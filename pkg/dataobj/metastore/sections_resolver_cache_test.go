@@ -25,10 +25,13 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.uber.org/atomic"
 
+	"github.com/grafana/loki/v3/pkg/dataobj"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/indexpointers"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/postings"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/streams"
 	"github.com/grafana/loki/v3/pkg/util/flagext"
+	"github.com/grafana/loki/v3/pkg/xcap"
+	"github.com/grafana/loki/v3/pkg/xcap/xcaptest"
 )
 
 func TestSectionsResolverCache_loadAndStore(t *testing.T) {
@@ -37,12 +40,13 @@ func TestSectionsResolverCache_loadAndStore(t *testing.T) {
 		stored := &testCacheValue{size: 10}
 		cache.store(testCacheKey("a"), stored, stored.size)
 
-		got, err := cache.loadAndStore(testCacheKey("a"), func(context.Context) (sectionsResolverCacheValue, error) {
+		got, loaded, err := cache.loadAndStore(testCacheKey("a"), nil, func(context.Context) (sectionsResolverCacheValue, error) {
 			t.Fatal("load must not run when the cache holds the value")
 			return nil, nil
 		})
 
 		require.NoError(t, err)
+		require.False(t, loaded)
 		require.Same(t, stored, got)
 	})
 }
@@ -94,20 +98,27 @@ func TestSectionsResolverCache_getOrLoadSelectorMatches(t *testing.T) {
 		return newEmptyBucketedSelectorSectionMatches(), nil
 	}
 
-	t.Run("counts the miss of the first lookup and the hit of the second", func(t *testing.T) {
+	t.Run("counts the miss of the first lookup and the hit of the second, and records the load in the first lookup only", func(t *testing.T) {
 		cache, _ := newTestSectionsResolverCache(SectionsResolverCacheConfig{})
 		loads := 0
-		countingLoad := func(context.Context) (*bucketedSelectorSectionMatches, error) {
+		countingLoad := func(ctx context.Context) (*bucketedSelectorSectionMatches, error) {
 			loads++
+			xcap.RegionFromContext(ctx).Record(dataobj.StatObjectsOpenedUncompacted.Observe(2))
 			return newEmptyBucketedSelectorSectionMatches(), nil
 		}
 
-		for range 2 {
-			_, err := cache.getOrLoadSelectorMatches(t.Context(), "tenant", run, []*labels.Matcher{app}, countingLoad)
-			require.NoError(t, err)
-		}
+		firstCtx, firstRecorded := xcaptest.NewRegion(t)
+		_, firstTriggeredLoad, err := cache.getOrLoadSelectorMatches(firstCtx, "tenant", run, []*labels.Matcher{app}, countingLoad)
+		require.NoError(t, err)
+		secondCtx, secondRecorded := xcaptest.NewRegion(t)
+		_, secondTriggeredLoad, err := cache.getOrLoadSelectorMatches(secondCtx, "tenant", run, []*labels.Matcher{app}, countingLoad)
+		require.NoError(t, err)
 
 		require.Equal(t, 1, loads)
+		require.True(t, firstTriggeredLoad)
+		require.False(t, secondTriggeredLoad)
+		require.Equal(t, int64(2), firstRecorded(dataobj.StatObjectsOpenedUncompacted))
+		require.Zero(t, secondRecorded(dataobj.StatObjectsOpenedUncompacted))
 		require.Equal(t, 1.0, testutil.ToFloat64(cache.lookups.WithLabelValues("matches", "miss")))
 		require.Equal(t, 1.0, testutil.ToFloat64(cache.lookups.WithLabelValues("matches", "hit")))
 	})
@@ -135,12 +146,14 @@ func TestSectionsResolverCache_getOrLoadSelectorMatches(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			cache, _ := newTestSectionsResolverCache(SectionsResolverCacheConfig{})
-			first, err := cache.getOrLoadSelectorMatches(t.Context(), "tenant", run, []*labels.Matcher{app, env}, load)
+			first, firstTriggeredLoad, err := cache.getOrLoadSelectorMatches(t.Context(), "tenant", run, []*labels.Matcher{app, env}, load)
 			require.NoError(t, err)
 
-			got, err := cache.getOrLoadSelectorMatches(t.Context(), test.tenant, newIndexRunCacheKey(test.run), test.selectors, load)
+			got, gotTriggeredLoad, err := cache.getOrLoadSelectorMatches(t.Context(), test.tenant, newIndexRunCacheKey(test.run), test.selectors, load)
 			require.NoError(t, err)
 
+			require.True(t, firstTriggeredLoad)
+			require.Equal(t, !test.shared, gotTriggeredLoad)
 			if test.shared {
 				require.Same(t, first, got)
 			} else {
@@ -160,7 +173,8 @@ func TestSectionsResolverCache_getOrLoadPredicateAdmission(t *testing.T) {
 		return &predicateAdmission{predicate: trace}, nil
 	}
 	lookup := func(ctx context.Context, cache *sectionsResolverCache, value string, load func(context.Context) (*predicateAdmission, error)) (*predicateAdmission, error) {
-		return cache.getOrLoadPredicateAdmission(ctx, "tenant", run, testPredicate(value), load)
+		admission, _, err := cache.getOrLoadPredicateAdmission(ctx, "tenant", run, testPredicate(value), load)
+		return admission, err
 	}
 
 	for _, test := range []struct {
@@ -179,10 +193,10 @@ func TestSectionsResolverCache_getOrLoadPredicateAdmission(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			cache, _ := newTestSectionsResolverCache(SectionsResolverCacheConfig{})
-			first, err := cache.getOrLoadPredicateAdmission(t.Context(), "tenant", run, trace, load)
+			first, _, err := cache.getOrLoadPredicateAdmission(t.Context(), "tenant", run, trace, load)
 			require.NoError(t, err)
 
-			got, err := cache.getOrLoadPredicateAdmission(t.Context(), test.tenant, newIndexRunCacheKey(test.run), test.predicate, load)
+			got, _, err := cache.getOrLoadPredicateAdmission(t.Context(), test.tenant, newIndexRunCacheKey(test.run), test.predicate, load)
 			require.NoError(t, err)
 
 			if test.shared {
@@ -197,11 +211,11 @@ func TestSectionsResolverCache_getOrLoadPredicateAdmission(t *testing.T) {
 		cache, _ := newTestSectionsResolverCache(SectionsResolverCacheConfig{})
 		predicate := labels.MustNewMatcher(labels.MatchEqual, "app", "foo")
 
-		matches, err := cache.getOrLoadSelectorMatches(t.Context(), "tenant", run, []*labels.Matcher{predicate}, func(context.Context) (*bucketedSelectorSectionMatches, error) {
+		matches, _, err := cache.getOrLoadSelectorMatches(t.Context(), "tenant", run, []*labels.Matcher{predicate}, func(context.Context) (*bucketedSelectorSectionMatches, error) {
 			return newEmptyBucketedSelectorSectionMatches(), nil
 		})
 		require.NoError(t, err)
-		admission, err := cache.getOrLoadPredicateAdmission(t.Context(), "tenant", run, predicate, load)
+		admission, _, err := cache.getOrLoadPredicateAdmission(t.Context(), "tenant", run, predicate, load)
 
 		require.NoError(t, err)
 		require.NotNil(t, matches)
@@ -227,25 +241,32 @@ func TestSectionsResolverCache_getOrLoadPredicateAdmission(t *testing.T) {
 		require.Equal(t, 1.0, testutil.ToFloat64(cache.lookups.WithLabelValues("admission", "hit")))
 	})
 
-	t.Run("calls load once for lookups that wait for the same admission together", func(t *testing.T) {
+	t.Run("calls load once for lookups that wait for the same admission together, and records its statistics in the lookup that ran it", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			cache, _ := newTestSectionsResolverCache(SectionsResolverCacheConfig{})
 			loads := atomic.NewInt32(0)
 			release := make(chan struct{})
-			load := func(context.Context) (*predicateAdmission, error) {
+			load := func(ctx context.Context) (*predicateAdmission, error) {
 				loads.Inc()
+				xcap.RegionFromContext(ctx).Record(dataobj.StatObjectsOpenedUncompacted.Observe(2))
 				<-release
 				return testAdmission(1), nil
 			}
 
 			const lookups = 5
-			admissions := make([]*predicateAdmission, lookups)
-			var wg sync.WaitGroup
+			var (
+				admissions    = make([]*predicateAdmission, lookups)
+				triggeredLoad = make([]bool, lookups)
+				recorded      = make([]func(xcap.Statistic) int64, lookups)
+				wg            sync.WaitGroup
+			)
 			for i := range lookups {
+				ctx, regionRecorded := xcaptest.NewRegion(t)
+				recorded[i] = regionRecorded
 				wg.Go(func() {
-					admission, err := lookup(t.Context(), cache, "a", load)
+					admission, triggered, err := cache.getOrLoadPredicateAdmission(ctx, "tenant", run, testPredicate("a"), load)
 					require.NoError(t, err)
-					admissions[i] = admission
+					admissions[i], triggeredLoad[i] = admission, triggered
 				})
 			}
 			synctest.Wait()
@@ -256,6 +277,16 @@ func TestSectionsResolverCache_getOrLoadPredicateAdmission(t *testing.T) {
 			for _, admission := range admissions {
 				require.Same(t, admissions[0], admission)
 			}
+			triggeredLoads := 0
+			for i := range lookups {
+				if triggeredLoad[i] {
+					triggeredLoads++
+					require.Equal(t, int64(2), recorded[i](dataobj.StatObjectsOpenedUncompacted))
+				} else {
+					require.Zero(t, recorded[i](dataobj.StatObjectsOpenedUncompacted))
+				}
+			}
+			require.Equal(t, 1, triggeredLoads)
 		})
 	})
 
@@ -277,19 +308,24 @@ func TestSectionsResolverCache_getOrLoadPredicateAdmission(t *testing.T) {
 			ctx := t.Context()
 			lookups := map[string]func() (any, error){
 				"base": func() (any, error) {
-					return cache.getOrLoadPredicateAdmission(ctx, "tenant", run, trace, loadAdmission)
+					admission, _, err := cache.getOrLoadPredicateAdmission(ctx, "tenant", run, trace, loadAdmission)
+					return admission, err
 				},
 				"kind": func() (any, error) {
-					return cache.getOrLoadSelectorMatches(ctx, "tenant", run, []*labels.Matcher{trace}, loadMatches)
+					matches, _, err := cache.getOrLoadSelectorMatches(ctx, "tenant", run, []*labels.Matcher{trace}, loadMatches)
+					return matches, err
 				},
 				"tenant": func() (any, error) {
-					return cache.getOrLoadPredicateAdmission(ctx, "tenanx", run, trace, loadAdmission)
+					admission, _, err := cache.getOrLoadPredicateAdmission(ctx, "tenanx", run, trace, loadAdmission)
+					return admission, err
 				},
 				"run": func() (any, error) {
-					return cache.getOrLoadPredicateAdmission(ctx, "tenant", newIndexRunCacheKey([]IndexEntry{{Path: "other"}}), trace, loadAdmission)
+					admission, _, err := cache.getOrLoadPredicateAdmission(ctx, "tenant", newIndexRunCacheKey([]IndexEntry{{Path: "other"}}), trace, loadAdmission)
+					return admission, err
 				},
 				"predicate": func() (any, error) {
-					return cache.getOrLoadPredicateAdmission(ctx, "tenant", run, testPredicate("efgh"), loadAdmission)
+					admission, _, err := cache.getOrLoadPredicateAdmission(ctx, "tenant", run, testPredicate("efgh"), loadAdmission)
+					return admission, err
 				},
 			}
 
@@ -381,18 +417,23 @@ func TestSectionsResolverCache_getOrLoadPredicateAdmission(t *testing.T) {
 		require.Contains(t, logs.String(), `err="read failed"`)
 	})
 
-	t.Run("gives load a context with the tenant of the lookup", func(t *testing.T) {
+	t.Run("gives load a context with the tenant of the lookup, and with no region when the lookup has none", func(t *testing.T) {
 		cache, _ := newTestSectionsResolverCache(SectionsResolverCacheConfig{})
 
-		var got string
-		_, err := cache.getOrLoadPredicateAdmission(t.Context(), "tenant-a", run, trace, func(ctx context.Context) (*predicateAdmission, error) {
+		var (
+			got        string
+			loadRegion *xcap.Region
+		)
+		_, _, err := cache.getOrLoadPredicateAdmission(t.Context(), "tenant-a", run, trace, func(ctx context.Context) (*predicateAdmission, error) {
 			var err error
 			got, err = user.ExtractOrgID(ctx)
+			loadRegion = xcap.RegionFromContext(ctx)
 			return testAdmission(1), err
 		})
 		require.NoError(t, err)
 
 		require.Equal(t, "tenant-a", got)
+		require.Nil(t, loadRegion)
 	})
 
 	t.Run("stops the wait of a lookup whose context ended, and gives the admission to the lookups that stay", func(t *testing.T) {
