@@ -12,6 +12,7 @@ import (
 const (
 	startOffsetFromCheckpoint = "checkpoint"
 	startOffsetFromTime       = "time"
+	startOffsetFromEnd        = "end"
 )
 
 // Why a read replica removes a chunk file it found at startup, for
@@ -97,7 +98,7 @@ func newReadReplicaMetrics(r prometheus.Registerer) *readReplicaMetrics {
 		startOffsetSource: promauto.With(r).NewCounterVec(prometheus.CounterOpts{
 			Namespace: constants.Loki,
 			Name:      "read_replica_start_offset_source_total",
-			Help:      "Total number of times the read replica started consuming its partition, by what decided the offset: checkpoint, its latest checkpoint, or time, the first record of the retain period and its margin.",
+			Help:      "Total number of times the read replica started consuming its partition, by what decided the offset: checkpoint, its latest checkpoint; time, the first record of the retain period and its margin; or end, the partition's end.",
 		}, []string{"source"}),
 		checkpointDuration: promauto.With(r).NewHistogram(prometheus.HistogramOpts{
 			Namespace: constants.Loki,

@@ -207,6 +207,13 @@ read_replica:
   # CLI flag: -read-replica.disk-full-threshold
   [disk_full_threshold: <float> | default = 0.9]
 
+  # Without a checkpoint to resume from, start consuming the partition at its
+  # end, instead of consuming the last retain period again. The read replica
+  # then holds less than the retain period until it has run that long, so it
+  # can't be used with -read-replica.ring.enabled.
+  # CLI flag: -read-replica.start-from-end
+  [start_from_end: <boolean> | default = false]
+
   ring:
     # Join the ingesters' instance and partition rings as a read-only zone, so
     # that queriers query the read replica as they query the ingesters' zones.

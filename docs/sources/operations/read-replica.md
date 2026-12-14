@@ -59,7 +59,7 @@ When the read replica starts, it does the following:
 1. It evicts the chunks that are past the retain period.
 1. It consumes its partition from the offset of the checkpoint. Each stream skips the entries it already holds, so no entry is stored twice.
 
-Without a checkpoint, or if the checkpoint is older than the retain period, the read replica consumes the records of the last retain period and 15 minutes again.
+Without a checkpoint, or if the checkpoint is older than the retain period, the read replica consumes the records of the last retain period and 15 minutes again. With `-read-replica.start-from-end`, it starts at the end of its partition instead, and holds less than the retain period until it has run that long. That suits a read replica that only measures its disk usage, so it can't be combined with `-read-replica.ring.enabled`.
 
 If the filesystem of its directory goes over `-read-replica.disk-full-threshold`, the read replica stops consuming its partition until eviction frees space.
 
@@ -142,7 +142,7 @@ Read replicas expose the following metrics, among the ingester and Kafka partiti
 | `loki_ingester_chunk_file_read_failures_total` | The chunk files the read replica skipped in its answers, by reason. |
 | `loki_read_replica_disk_full` | 1 while the read replica stopped consuming because its disk is full. |
 | `loki_read_replica_checkpoint_duration_seconds`, `loki_read_replica_checkpoint_size_bytes`, `loki_read_replica_last_checkpoint_timestamp_seconds`, `loki_read_replica_checkpoint_failures_total` | The read replica's checkpoints. |
-| `loki_read_replica_start_offset_source_total` | Where the read replica started consuming from: `checkpoint` or `time`. |
+| `loki_read_replica_start_offset_source_total` | Where the read replica started consuming from: `checkpoint`, `time`, or `end`. |
 | `loki_read_replica_partition_owner` | 1 while the read replica owns its partition in the partition ring. |
 
 The Loki mixin has alerts for read replicas. Set `_config.read_replica.enabled` to include them, and `_config.read_replica.selector` to select the read replicas' series.

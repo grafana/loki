@@ -227,6 +227,36 @@ func TestReadReplica_RestartResumesFromCheckpoint(t *testing.T) {
 	require.Zero(t, testutil.ToFloat64(r2.metrics.resumeSkippedEntries), "nothing before the checkpoint is consumed again")
 }
 
+// With StartFromEnd, a replica without a checkpoint starts at the end of its
+// partition, and a restarted one still resumes from its checkpoint.
+func TestReadReplica_StartFromEnd(t *testing.T) {
+	_, kafkaCfg := testkafka.CreateCluster(t, 1, "logs")
+	cfg := readReplicaTestConfig(t)
+	cfg.StartFromEnd = true
+	require.NoError(t, cfg.Validate())
+	now := time.Now()
+	produce(t, kafkaCfg, now.Add(-time.Minute), `{app="a"}`, logproto.Entry{Timestamp: now.Add(-time.Minute), Line: "before the start"})
+
+	r1 := newTestReadReplica(t, cfg, kafkaCfg)
+	require.NoError(t, services.StartAndAwaitRunning(context.Background(), r1))
+	require.Equal(t, 1.0, testutil.ToFloat64(r1.replicaMetrics.startOffsetSource.WithLabelValues(startOffsetFromEnd)))
+	produce(t, kafkaCfg, now, `{app="a"}`, logproto.Entry{Timestamp: now, Line: "a1"})
+	require.Eventually(t, func() bool {
+		return r1.nextOffset.Load() == 2
+	}, 10*time.Second, 50*time.Millisecond)
+	require.Equal(t, []string{"a1"}, queryLines(t, r1, `{app="a"}`))
+	require.NoError(t, services.StopAndAwaitTerminated(context.Background(), r1))
+
+	produce(t, kafkaCfg, now.Add(time.Second), `{app="a"}`, logproto.Entry{Timestamp: now.Add(time.Second), Line: "a2"})
+	r2 := newTestReadReplica(t, cfg, kafkaCfg)
+	startReadReplica(t, r2)
+	require.Equal(t, 1.0, testutil.ToFloat64(r2.replicaMetrics.startOffsetSource.WithLabelValues(startOffsetFromCheckpoint)))
+	require.Eventually(t, func() bool {
+		return len(queryLines(t, r2, `{app="a"}`)) >= 2
+	}, 10*time.Second, 50*time.Millisecond)
+	require.Equal(t, []string{"a1", "a2"}, queryLines(t, r2, `{app="a"}`))
+}
+
 // A checkpoint taken while the replica consumes restores every entry once,
 // whatever it caught of each stream: replaying the partition from its offset
 // adds only what each stream misses.

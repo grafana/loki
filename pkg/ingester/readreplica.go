@@ -47,6 +47,7 @@ type ReadReplicaConfig struct {
 	SweepInterval      time.Duration `yaml:"sweep_interval"`
 	CheckpointInterval time.Duration `yaml:"checkpoint_interval"`
 	DiskFullThreshold  float64       `yaml:"disk_full_threshold"`
+	StartFromEnd       bool          `yaml:"start_from_end"`
 
 	Ring ReadReplicaRingConfig `yaml:"ring"`
 }
@@ -64,6 +65,7 @@ func (cfg *ReadReplicaConfig) RegisterFlags(f *flag.FlagSet) {
 	f.DurationVar(&cfg.SweepInterval, "read-replica.sweep-interval", 30*time.Second, "How often the read replica closes idle chunks, moves the closed chunks to its directory, and evicts the chunks past the retain period.")
 	f.DurationVar(&cfg.CheckpointInterval, "read-replica.checkpoint-interval", 5*time.Minute, "How often the read replica checkpoints the chunks it has in memory, and where each stream resumes, to its directory. It also checkpoints when it stops. A restarted read replica consumes its partition again from its latest checkpoint.")
 	f.Float64Var(&cfg.DiskFullThreshold, "read-replica.disk-full-threshold", 0.90, "The usage (0.0 to 1.0) of the directory's filesystem at which the read replica stops consuming its partition, until eviction frees space. Set to 0 to never stop.")
+	f.BoolVar(&cfg.StartFromEnd, "read-replica.start-from-end", false, "Without a checkpoint to resume from, start consuming the partition at its end, instead of consuming the last retain period again. The read replica then holds less than the retain period until it has run that long, so it can't be used with -read-replica.ring.enabled.")
 	cfg.Ring.RegisterFlags(f)
 }
 
@@ -94,6 +96,9 @@ func (cfg *ReadReplicaConfig) Validate() error {
 	}
 	if _, err := partitionring.ExtractPartitionID(cfg.InstanceID); err != nil {
 		return fmt.Errorf("the read replica's instance ID: %w", err)
+	}
+	if cfg.StartFromEnd && cfg.Ring.Enabled {
+		return errors.New("a read replica that starts from the end of its partition can't join the rings: queriers would miss what it didn't consume")
 	}
 	return cfg.Ring.Validate()
 }
@@ -313,7 +318,7 @@ func (r *ReadReplica) stopLoops() {
 // startOffset is the partition reader's start offset func. The replica
 // resumes from its checkpoint. Without one, or if it's older than the retain
 // period and its margin, it consumes the records of the retain period, and
-// the margin, again.
+// the margin, again, or starts at the partition's end with StartFromEnd.
 func (r *ReadReplica) startOffset(ctx context.Context, _ int64) (int64, bool, error) {
 	since := time.Now().Add(-r.cfg.RetainPeriod - readReplicaStartMargin)
 	timeOffset, err := r.offsetAfter(ctx, since)
@@ -321,6 +326,12 @@ func (r *ReadReplica) startOffset(ctx context.Context, _ int64) (int64, bool, er
 		return 0, false, err
 	}
 	offset, source := pickStartOffset(r.checkpointOffset, r.restoredCheckpoint, timeOffset)
+	if source == startOffsetFromTime && r.cfg.StartFromEnd {
+		if offset, err = r.endOffset(ctx); err != nil {
+			return 0, false, err
+		}
+		source = startOffsetFromEnd
+	}
 	level.Info(r.logger).Log("msg", "picked the offset to consume the partition from", "offset", offset, "source", source, "retain_period_start", since, "retain_period_offset", timeOffset, "has_checkpoint", r.restoredCheckpoint, "checkpoint_offset", r.checkpointOffset)
 	r.replicaMetrics.startOffsetSource.WithLabelValues(source).Inc()
 	r.nextOffset.Store(offset)
@@ -330,6 +341,22 @@ func (r *ReadReplica) startOffset(ctx context.Context, _ int64) (int64, bool, er
 // offsetAfter returns the offset of the partition's first record at t or
 // later, or its end offset if there's none. It retries until ctx is done.
 func (r *ReadReplica) offsetAfter(ctx context.Context, t time.Time) (int64, error) {
+	return r.listOffset(ctx, func(adm *kadm.Client) (kadm.ListedOffsets, error) {
+		return adm.ListOffsetsAfterMilli(ctx, t.UnixMilli(), r.kafkaCfg.Topic)
+	}, "offset", "first at or after", "time", t)
+}
+
+// endOffset returns the partition's end offset, the offset of its next
+// record. It retries until ctx is done.
+func (r *ReadReplica) endOffset(ctx context.Context) (int64, error) {
+	return r.listOffset(ctx, func(adm *kadm.Client) (kadm.ListedOffsets, error) {
+		return adm.ListEndOffsets(ctx, r.kafkaCfg.Topic)
+	}, "offset", "end")
+}
+
+// listOffset returns the partition's offset that list returns, retrying until
+// ctx is done. keyvals describe the offset in the logs of the retries.
+func (r *ReadReplica) listOffset(ctx context.Context, list func(*kadm.Client) (kadm.ListedOffsets, error), keyvals ...any) (int64, error) {
 	c, err := client.NewReaderClient("read-replica-start", r.kafkaCfg, r.logger, nil)
 	if err != nil {
 		return 0, fmt.Errorf("creating the Kafka client: %w", err)
@@ -339,18 +366,18 @@ func (r *ReadReplica) offsetAfter(ctx context.Context, t time.Time) (int64, erro
 
 	b := backoff.New(ctx, backoff.Config{MinBackoff: 100 * time.Millisecond, MaxBackoff: 5 * time.Second})
 	for b.Ongoing() {
-		offset, err := listOffsetAfter(ctx, adm, r.kafkaCfg.Topic, r.partitionID, t)
+		resp, err := list(adm)
+		offset, err := lookupOffset(resp, err, r.kafkaCfg.Topic, r.partitionID)
 		if err == nil {
 			return offset, nil
 		}
-		level.Warn(r.logger).Log("msg", "failed to list the partition's offset after a time, retrying", "time", t, "err", err)
+		level.Warn(r.logger).Log(append([]any{"msg", "failed to list an offset of the partition, retrying", "err", err}, keyvals...)...)
 		b.Wait()
 	}
 	return 0, b.ErrCause()
 }
 
-func listOffsetAfter(ctx context.Context, adm *kadm.Client, topic string, partitionID int32, t time.Time) (int64, error) {
-	resp, err := adm.ListOffsetsAfterMilli(ctx, t.UnixMilli(), topic)
+func lookupOffset(resp kadm.ListedOffsets, err error, topic string, partitionID int32) (int64, error) {
 	if err != nil {
 		return 0, err
 	}

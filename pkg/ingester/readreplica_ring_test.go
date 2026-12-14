@@ -134,6 +134,14 @@ func ringTestConfig(t *testing.T) ReadReplicaConfig {
 	return cfg
 }
 
+// A replica that starts from the end of its partition misses the retain
+// period's records, so it can't answer queriers.
+func TestReadReplicaConfig_StartFromEndWithoutRings(t *testing.T) {
+	cfg := ringTestConfig(t)
+	cfg.StartFromEnd = true
+	require.ErrorContains(t, cfg.Validate(), "can't join the rings")
+}
+
 // The replica owns its partition while it's ACTIVE, and while it has been
 // INACTIVE for less than the retain period.
 func TestReadReplica_UpdatePartitionOwner(t *testing.T) {
