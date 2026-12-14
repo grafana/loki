@@ -38,6 +38,7 @@ func testWriteConfig() IndexWriteConfig {
 	cfg := DefaultFastIndexWriteConfig()
 	cfg.DocumentInterval = time.Second
 	cfg.DayStart = testDayStart
+	cfg.NgramLength = NgramLength
 	return cfg
 }
 

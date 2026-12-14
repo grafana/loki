@@ -111,17 +111,16 @@ func openMergeInputsFromReaders(readers []io.ReaderAt, sizes []int64) ([]*IndexR
 	return idxReaders, iterators, nil
 }
 
-// commonDocumentLayout returns the document layout shared by every input.
-// Inputs with different intervals, shard bits, or days number their documents
-// differently, so they cannot be merged.
+// commonDocumentLayout returns the layout shared by every input, or an error if
+// any input differs.
 func commonDocumentLayout(readers []*IndexReader) (documentLayout, error) {
 	want := readers[0].header.documentLayout()
 	for i, r := range readers[1:] {
 		if got := r.header.documentLayout(); got != want {
 			return documentLayout{}, fmt.Errorf(
-				"merge: input %d has document interval %v, %d document shard bits, and day start %s; input 0 has %v, %d, and %s",
-				i+1, got.interval, got.shardBits, got.dayStart().Format(time.RFC3339),
-				want.interval, want.shardBits, want.dayStart().Format(time.RFC3339),
+				"merge: input %d has document interval %v, %d document shard bits, day start %s, and n-gram length %d; input 0 has %v, %d, %s, and %d",
+				i+1, got.interval, got.shardBits, got.dayStart().Format(time.RFC3339), got.ngramLength,
+				want.interval, want.shardBits, want.dayStart().Format(time.RFC3339), want.ngramLength,
 			)
 		}
 	}

@@ -25,13 +25,13 @@ v4 files are footer 4.
   nil. `DocumentLayout()` (`format.DocumentLayout`) maps a cell to its time
   range. Code that needs document bounds must use it.
 - The footer records the layout in `ReservedMid`. Bytes 0-8 hold the interval
-  in nanoseconds, byte 8 the shard bits, and bytes 16-24 the day start in Unix
-  nanoseconds. Bytes 12-16 are reserved for the n-gram length. The reader
-  validates the layout: the interval divides 24h, every cell of the day fits a
-  uint32, and the day start is a UTC midnight.
+  in nanoseconds, byte 8 the shard bits, bytes 12-16 the n-gram length (1 to
+  `NgramLength`), and bytes 16-24 the day start in Unix nanoseconds. The reader
+  validates each field.
 - `DocumentCount` is the number of distinct cells the postings reference. It
   is informational; nothing sizes a table from it.
-- `NewWriter` refuses documents and requires `DocumentInterval` and `DayStart`.
+- `NewWriter` refuses documents and requires `DocumentInterval`, `DayStart`,
+  and `NgramLength`.
   It refuses postings at or past `CellsPerDay()`.
 - The density cutoff counts cells: `(24h / DocumentInterval) ×
   2^DocumentShardBits × DensityThreshold` (`IndexWriteConfig.sentinelCutoff`).
@@ -45,11 +45,11 @@ index_header exactly. A mismatch is an error, not a fallback.
 
 ## Merge
 
-`Merge` requires every input to have the same interval, shard bits, and day
-start, and writes them to the output. Equal document IDs are the same cell, so
-the merge unions postings without remapping. A configured interval, shard
-bits, or day start that disagree with the inputs is an error; the compactor
-passes the sources' date as the day start.
+`Merge` requires every input to have the same interval, shard bits, day start,
+and n-gram length, and writes them to the output. Equal document IDs are the
+same cell, so the merge unions postings without remapping. A configured
+interval, shard bits, day start, or n-gram length that disagrees with the
+inputs is an error; the compactor passes the sources' date as the day start.
 
 ## Footer-4 v5 files
 

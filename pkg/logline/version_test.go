@@ -170,17 +170,25 @@ func TestReader_DocumentLayout(t *testing.T) {
 	for _, version := range AllVersions() {
 
 		t.Run(version, func(t *testing.T) {
-			path, header := writeIndex(t, version, []format.DocumentMetadata{{ID: 0, MinTimeUnix: 100, MaxTimeUnix: 200}}, map[[8]byte][]uint32{term8("LAYOUT"): {0}})
+			path := filepath.Join(t.TempDir(), "layout.lidx")
+			docs, cfg := writerArgs(version, []format.DocumentMetadata{{ID: 0, MinTimeUnix: 100, MaxTimeUnix: 200}}, &format.WriterConfig{NgramLength: 4})
+			w, err := NewWriter(version, path, docs, cfg)
+			require.NoError(t, err)
+			require.NoError(t, w.WriteTermBitmap(term8("LAYOUT"), format.Bitmap{Roaring: bitmapForDocIDs([]uint32{0})}))
+			require.NoError(t, w.Close())
+			header := w.Info()
 			size := fileSize(t, path)
 
 			reader, cached, file := openReader(t, version, path, size, header)
 			layout, ok := DocumentLayout(reader)
+			ngramLength, ngramOK := NgramLength(reader)
 			require.NoError(t, reader.Close())
 			require.NoError(t, file.Close())
 
 			fileReader, detected, err := OpenFile(path)
 			require.NoError(t, err)
 			fileLayout, fileOK := DocumentLayout(fileReader)
+			fileNgram, fileNgramOK := NgramLength(fileReader)
 			require.NoError(t, fileReader.Close())
 
 			cachedFile, err := os.Open(path)
@@ -191,8 +199,12 @@ func TestReader_DocumentLayout(t *testing.T) {
 			cachedReader, err := OpenReaderCached(version, cachedFile, 0, size, cached)
 			require.NoError(t, err)
 			cachedLayout, cachedOK := DocumentLayout(cachedReader)
+			cachedNgram, cachedNgramOK := NgramLength(cachedReader)
 			require.NoError(t, cachedReader.Close())
 
+			require.Equal(t, VersionHasNgramLength(version), ngramOK)
+			require.Equal(t, VersionHasNgramLength(version), fileNgramOK)
+			require.Equal(t, VersionHasNgramLength(version), cachedNgramOK)
 			if VersionHasDocumentTable(version) {
 				require.False(t, ok)
 				require.False(t, fileOK)
@@ -200,6 +212,9 @@ func TestReader_DocumentLayout(t *testing.T) {
 				require.Equal(t, "v3", detected)
 				return
 			}
+			require.Equal(t, 4, ngramLength)
+			require.Equal(t, 4, fileNgram)
+			require.Equal(t, 4, cachedNgram)
 			require.True(t, ok)
 			require.Equal(t, testLayout, layout)
 			require.True(t, fileOK)
@@ -1141,6 +1156,9 @@ func writerArgs(version string, docs []format.DocumentMetadata, cfg *format.Writ
 	c.DocumentInterval = testLayout.Interval
 	c.DocumentShardBits = int(testLayout.ShardBits)
 	c.DayStart = testLayout.DayStart
+	if c.NgramLength == 0 {
+		c.NgramLength = DefaultNgramLength
+	}
 	return nil, &c
 }
 
