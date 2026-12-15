@@ -29,7 +29,7 @@ When you deploy with `deploymentMode: Distributed` and the replica settings show
 - **Querier component** (3 replicas): Processes queries.
 - **QueryFrontend component** (2 replicas): Manages frontend queries.
 - **QueryScheduler component** (2 replicas): Schedules queries.
-- **Gateway** (1 NGINX replica): Exposes the Loki API and proxies requests to the correct Loki components.
+- **Gateway** (1 nginx replica): Exposes the Loki API and proxies requests to the correct Loki components.
 - **Loki Canary** (1 DaemonSet): Verifies the Loki deployment is in a healthy state.
 - **Chunks cache** (1 replica): Caches chunks data using memcached.
 - **Results cache** (1 replica): Caches query results using memcached.

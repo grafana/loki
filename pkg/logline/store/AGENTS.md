@@ -6,7 +6,7 @@ Index lifecycle management and object storage bucket creation.
 
 | File | Purpose |
 |------|---------|
-| `bucket.go` | `NewBucket()` — creates `objstore.Bucket` from a schema + object-store config with a configurable path prefix. `New()` wraps it and returns a `Store`. |
+| `bucket.go` | `NewBucket()` — creates `objstore.Bucket` from a schema + object-store config with a configurable path prefix, without sending requests. `New()` wraps it and returns a `Store`. |
 | `meta.go` | `Meta` struct — index identity, metadata, path generation, and `SetFileInfo()` (hash + size from a finished file) |
 | `index_identity.go` | `NewStorageID()` — random path ID |
 | `config.go` | `Config` with flag registration and validation |

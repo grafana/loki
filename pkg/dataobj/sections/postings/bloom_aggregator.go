@@ -120,10 +120,9 @@ const maxAddedValues = 1024
 // bloomAggregator aggregates bloom posting observations per metadata column.
 // It is NOT goroutine-safe; callers must synchronize if needed.
 type bloomAggregator struct {
-	entries       map[bloomPostingKey]*bloomPostingEntry
-	estimatedSize int
-	minTimestamp  time.Time
-	maxTimestamp  time.Time
+	entries      map[bloomPostingKey]*bloomPostingEntry
+	minTimestamp time.Time
+	maxTimestamp time.Time
 }
 
 // newBloomAggregator creates a new bloomAggregator.
@@ -165,9 +164,6 @@ func (a *bloomAggregator) PrepareColumn(objectPath string, sectionIndex int64, c
 		entry.added = make(map[string]struct{}, estimatedCardinality)
 	}
 	a.entries[key] = entry
-
-	// Track size estimate for new entry: 6 int64 fields + string sizes + bloom filter capacity.
-	a.estimatedSize += 6*8 + len(objectPath) + len(columnName) + int(entry.bloomFilter.Cap()/8)
 }
 
 // PreparePassAllColumn is like [bloomAggregator.PrepareColumn], but the entry
@@ -194,7 +190,6 @@ func (a *bloomAggregator) PreparePassAllColumn(objectPath string, sectionIndex i
 		MinTimestamp: math.MaxInt64,
 		MaxTimestamp: math.MinInt64,
 	}
-	a.estimatedSize += 6*8 + len(objectPath) + len(columnName) + len(passAllBloomBytes)
 }
 
 // Observe records a single observation for a bloom column. Returns an error if
@@ -216,12 +211,7 @@ func (a *bloomAggregator) Observe(obs BloomObservation) error {
 
 	// Grow bitmap if needed and set the bit for this stream ID.
 	if int(obs.StreamID) >= entry.bitmap.Len() {
-		prevLen := entry.bitmap.Len()
 		entry.bitmap.Resize(int(obs.StreamID) + 1)
-		// Track bitmap growth in estimated size.
-		newBytes := (entry.bitmap.Len() + 7) / 8
-		oldBytes := (prevLen + 7) / 8
-		a.estimatedSize += newBytes - oldBytes
 	}
 	entry.bitmap.Set(int(obs.StreamID), true)
 
@@ -290,12 +280,6 @@ func (a *bloomAggregator) BloomBytes(objectPath string, sectionIndex int64, colu
 	return entry.BloomBytes()
 }
 
-// EstimatedSize returns an O(1) estimate of the encoded size of all
-// accumulated observations in bytes.
-func (a *bloomAggregator) EstimatedSize() int {
-	return a.estimatedSize
-}
-
 // TimeRange returns the minimum and maximum observation timestamp seen by the
 // aggregator. It returns zero time.Time values when nothing has been observed.
 func (a *bloomAggregator) TimeRange() (time.Time, time.Time) {
@@ -305,7 +289,6 @@ func (a *bloomAggregator) TimeRange() (time.Time, time.Time) {
 // Reset clears all accumulated state including prepared columns.
 func (a *bloomAggregator) Reset() {
 	a.entries = make(map[bloomPostingKey]*bloomPostingEntry)
-	a.estimatedSize = 0
 	a.minTimestamp = time.Time{}
 	a.maxTimestamp = time.Time{}
 }

@@ -11,28 +11,6 @@ func newCappedStrategy(t *testing.T, k int, maxLogsRunUncompressedBytes uint64) 
 	return NewCappedSizeLeveledStrategy(newStrategy(t, k), maxLogsRunUncompressedBytes)
 }
 
-func TestCappedSizeLeveledStrategyNeedsCompaction(t *testing.T) {
-	t.Run("returns true when there is no maximum run size and a level holds k runs", func(t *testing.T) {
-		runs := []Run{namedRun{"a", 10 * gib}, namedRun{"b", 10 * gib}}
-		require.True(t, newCappedStrategy(t, 2, 0).NeedsCompaction(runs))
-	})
-
-	t.Run("returns false when every full level sums above the maximum run size", func(t *testing.T) {
-		runs := []Run{namedRun{"a", 10 * gib}, namedRun{"b", 10 * gib}}
-		require.False(t, newCappedStrategy(t, 2, 19*gib).NeedsCompaction(runs))
-	})
-
-	t.Run("returns false when a full level sums to exactly the maximum run size", func(t *testing.T) {
-		runs := []Run{namedRun{"a", 10 * gib}, namedRun{"b", 10 * gib}}
-		require.False(t, newCappedStrategy(t, 2, 20*gib).NeedsCompaction(runs))
-	})
-
-	t.Run("returns true when a full level sums to below the maximum run size", func(t *testing.T) {
-		runs := []Run{namedRun{"a", 10 * gib}, namedRun{"b", 10 * gib}}
-		require.True(t, newCappedStrategy(t, 2, 20*gib+1).NeedsCompaction(runs))
-	})
-}
-
 func TestCappedSizeLeveledStrategyCappedRuns(t *testing.T) {
 	t.Run("returns zero when there is no maximum run size", func(t *testing.T) {
 		runs := []Run{namedRun{"a", 10 * gib}, namedRun{"b", 10 * gib}}

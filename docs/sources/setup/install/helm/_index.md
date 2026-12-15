@@ -32,8 +32,8 @@ Loki is designed to be run in two states:
 * [Monolithic](https://grafana.com/docs/loki/<LOKI_VERSION>/get-started/deployment-modes/#monolithic-mode): Recommended when you are running Loki as part of a small meta monitoring stack.
 * [Microservices](https://grafana.com/docs/loki/<LOKI_VERSION>/get-started/deployment-modes/#microservices-mode): For workloads that require high availability and scalability. Loki is deployed in this mode internally at Grafana Labs.
 
-{{< admonition type="tip" >}}
-Loki can also be deployed in [Simple Scalable mode](https://grafana.com/docs/loki/<LOKI_VERSION>/get-started/deployment-modes/#simple-scalable). But Simple Scalable Deployment (SSD) mode is being deprecated and removed in Loki 4.0. For the best possible experience in production, we recommend deploying Loki in *microservices* mode.
+{{< admonition type="note" >}}
+[Simple Scalable mode (SSD)](https://grafana.com/docs/loki/v3.7.x/get-started/deployment-modes/#simple-scalable) has been deprecated and removed in Loki 4.0. For the best possible experience in production, we recommend deploying Loki in *microservices* mode.
 {{< /admonition >}}
 
 ## Cloud Deployment Guides

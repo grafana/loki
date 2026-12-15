@@ -89,7 +89,7 @@ func TestReader_ReadRecordBatch(t *testing.T) {
 
 	t.Run("returns only the arrays of the projected columns", func(t *testing.T) {
 		sec := buildSection(t, stats.Stat{ObjectPath: "/obj", RowCount: 5})
-		r := stats.NewReader(stats.ReaderOptions{Columns: []*stats.Column{
+		r := stats.NewReader(stats.ReaderOptions{ProjectedColumns: []*stats.Column{
 			columnOfType(t, sec, stats.ColumnTypeRowCount),
 			columnOfType(t, sec, stats.ColumnTypeObjectPath),
 		}})
@@ -138,7 +138,7 @@ func TestReader_ReadRecordBatch(t *testing.T) {
 			columnOfType(t, sec, stats.ColumnTypeRowCount),
 			columnOfType(t, sec, stats.ColumnTypeObjectPath),
 		}
-		r := stats.NewReader(stats.ReaderOptions{Columns: columns})
+		r := stats.NewReader(stats.ReaderOptions{ProjectedColumns: columns})
 		require.NoError(t, r.Open(t.Context()))
 		t.Cleanup(func() { require.NoError(t, r.Close()) })
 
@@ -197,7 +197,7 @@ func buildSection(t *testing.T, rows ...stats.Stat) *stats.Section {
 func openReader(t *testing.T, sec *stats.Section) *stats.Reader {
 	t.Helper()
 
-	r := stats.NewReader(stats.ReaderOptions{Columns: sec.Columns()})
+	r := stats.NewReader(stats.ReaderOptions{ProjectedColumns: sec.Columns()})
 	require.NoError(t, r.Open(t.Context()))
 	t.Cleanup(func() { require.NoError(t, r.Close()) })
 	return r

@@ -690,16 +690,17 @@ func NewLogFilterTripperware(cfg Config, engineOpts logql.EngineOpts, log log.Lo
 			retryNextHandler = base.MergeMiddlewares(tr, rm).Wrap(next)
 		}
 
+		splitter := newDefaultSplitter(limits, iqo)
 		queryRangeMiddleware := []base.Middleware{
 			QueryMetricsMiddleware(metrics.QueryMetrics),
 			StatsCollectorMiddleware(),
 			NewLimitsMiddleware(limits),
-			NewQuerySizeLimiterMiddleware(engineOpts, log, limits, statsHandler),
+			newLogQuerySizeLimiterMiddleware(engineOpts, log, limits, splitter, statsHandler),
 		}
 
 		queryRangeMiddleware = append(queryRangeMiddleware,
 			base.InstrumentMiddleware("split_by_interval", metrics.InstrumentMiddlewareMetrics),
-			SplitByIntervalMiddleware(schema.Configs, limits, merger, newDefaultSplitter(limits, iqo), metrics.SplitByMetrics),
+			SplitByIntervalMiddleware(schema.Configs, limits, merger, splitter, metrics.SplitByMetrics),
 		)
 
 		if cfg.CacheResults && cacheMiddleware != nil {
@@ -1026,6 +1027,7 @@ func NewMetricTripperware(cfg Config, engineOpts logql.EngineOpts, log log.Logge
 		)
 
 		queryRangeMiddleware = append(queryRangeMiddleware,
+			NewSplitByRangeMiddleware(log, cfg, engineOpts, limits, false, metrics.rangeMapper),
 			base.InstrumentMiddleware("split_by_interval", metrics.InstrumentMiddlewareMetrics),
 			SplitByIntervalMiddleware(schema.Configs, limits, merger, metricSplitter, metrics.SplitByMetrics),
 		)
@@ -1238,6 +1240,7 @@ func NewVolumeTripperware(cfg Config, log log.Logger, limits Limits, schema conf
 		cfg,
 		merger,
 		newDefaultSplitter(limits, iqo),
+		iqo,
 		limits,
 		log,
 		metrics,
@@ -1329,6 +1332,7 @@ func NewIndexStatsTripperware(cfg Config, log log.Logger, limits Limits, schema 
 		cfg,
 		merger,
 		newDefaultSplitter(limits, iqo),
+		iqo,
 		limits,
 		log,
 		metrics,
@@ -1342,6 +1346,7 @@ func sharedIndexTripperware(
 	cfg Config,
 	merger base.Merger,
 	split splitter,
+	iqo util.IngesterQueryOptions,
 	limits Limits,
 	log log.Logger,
 	metrics *Metrics,
@@ -1352,8 +1357,10 @@ func sharedIndexTripperware(
 		middlewares := []base.Middleware{
 			IndexStatsContextCollectorMiddleware(),
 			NewLimitsMiddleware(limits),
+			indexStatsHintsMiddleware(iqo, time.Now),
 			base.InstrumentMiddleware("split_by_interval", metrics.InstrumentMiddlewareMetrics),
 			SplitByIntervalMiddleware(schema.Configs, limits, merger, split, metrics.SplitByMetrics),
+			emptyHintsIndexStatsMiddleware(),
 		}
 
 		if cacheMiddleware != nil {

@@ -8,6 +8,7 @@ import (
 
 	"github.com/prometheus/prometheus/model/labels"
 
+	"github.com/grafana/loki/v3/pkg/dataobj"
 	"github.com/grafana/loki/v3/pkg/dataobj/index/indexobj"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/logs"
 )
@@ -46,7 +47,7 @@ func BenchmarkFullPostingsPipeline(b *testing.B) {
 			stats := makePipelineBenchStats(metaCols, tc.metaCardinality)
 
 			for b.Loop() {
-				builder, err := indexobj.NewBuilder("bench-tenant", testCalculatorConfig, nil, indexobj.NewBuilderMetrics(nil), nil)
+				builder, err := indexobj.NewBuilder("bench-tenant", testCalculatorConfig, nil, indexobj.NewBuilderMetrics(nil), nil, dataobj.Uncompacted)
 				if err != nil {
 					b.Fatal(err)
 				}

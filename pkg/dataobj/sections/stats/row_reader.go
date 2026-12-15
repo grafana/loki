@@ -8,6 +8,7 @@ import (
 
 	iter "github.com/grafana/loki/v3/pkg/iter/v2"
 	"github.com/grafana/loki/v3/pkg/memory"
+	"github.com/grafana/loki/v3/pkg/util/symbolizer"
 )
 
 const rowReaderBatchSize = 8192
@@ -48,7 +49,7 @@ func NewRowReader(ctx context.Context, sec *Section, statsTracker RowReaderStats
 	}
 	return &RowReader{
 		ctx:    ctx,
-		reader: NewReader(ReaderOptions{Columns: sec.Columns(), StatsTracker: statsTracker}),
+		reader: NewReader(ReaderOptions{ProjectedColumns: sec.Columns(), StatsTracker: statsTracker}),
 		alloc:  memory.NewAllocator(nil),
 	}
 }
@@ -138,9 +139,9 @@ func (r *RowReader) Close() error {
 // the section sorts by them. The decoder keeps the last string of each and
 // allocates only when the value changes.
 type rowDecoder struct {
-	internedObjectPath lastString
-	internedSortSchema lastString
-	internedLabels     []lastString // One for each label column of the batch.
+	internedObjectPath symbolizer.LastString
+	internedSortSchema symbolizer.LastString
+	internedLabels     []symbolizer.LastString // One for each label column of the batch.
 }
 
 // decode returns row i of batch. A null element, or a column that the batch does
@@ -151,13 +152,13 @@ func (d *rowDecoder) decode(batch *RecordBatch, i int) Stat {
 	result := Stat{Labels: make(map[string]string, len(batch.Labels))}
 
 	if col := batch.ObjectPath; col != nil && !col.IsNull(i) {
-		result.ObjectPath = d.internedObjectPath.get(col.Get(i))
+		result.ObjectPath = d.internedObjectPath.GetBytes(col.Get(i))
 	}
 	if col := batch.SectionIndex; col != nil && !col.IsNull(i) {
 		result.SectionIndex = col.Get(i)
 	}
 	if col := batch.SortSchema; col != nil && !col.IsNull(i) {
-		result.SortSchema = d.internedSortSchema.get(col.Get(i))
+		result.SortSchema = d.internedSortSchema.GetBytes(col.Get(i))
 	}
 	if col := batch.MinTimestamp; col != nil && !col.IsNull(i) {
 		result.MinTimestamp = col.Get(i)
@@ -176,24 +177,12 @@ func (d *rowDecoder) decode(batch *RecordBatch, i int) Stat {
 	}
 
 	if len(d.internedLabels) != len(batch.Labels) {
-		d.internedLabels = make([]lastString, len(batch.Labels))
+		d.internedLabels = make([]symbolizer.LastString, len(batch.Labels))
 	}
 	for j, label := range batch.Labels {
 		if !label.Values.IsNull(i) {
-			result.Labels[label.Name] = d.internedLabels[j].get(label.Values.Get(i))
+			result.Labels[label.Name] = d.internedLabels[j].GetBytes(label.Values.Get(i))
 		}
 	}
 	return result
-}
-
-// lastString converts bytes to a string. It returns the previous string when
-// the bytes are equal.
-type lastString struct{ last string }
-
-func (l *lastString) get(b []byte) string {
-	// The compiler does not copy b to compare it. Only the assignment copies.
-	if l.last != string(b) {
-		l.last = string(b)
-	}
-	return l.last
 }

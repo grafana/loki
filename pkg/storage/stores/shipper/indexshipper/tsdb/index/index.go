@@ -1650,7 +1650,13 @@ func (r *ByteSliceReader) LabelValues(name string, matchers ...*labels.Matcher) 
 	if len(matchers) > 0 {
 		return nil, errors.Errorf("matchers parameter is not implemented: %+v", matchers)
 	}
+	return r.LabelValuesFiltered(name, nil)
+}
 
+// LabelValuesFiltered returns the values of label name for which filter returns true.
+// A nil filter means all values, to avoid repeating the code in LabelValues.
+// The returned values should be copied if they need to be used beyond the current tsdb read operation.
+func (r *ByteSliceReader) LabelValuesFiltered(name string, filter func(string) bool) ([]string, error) {
 	e, ok := r.postings[name]
 	if !ok {
 		return nil, nil
@@ -1658,7 +1664,10 @@ func (r *ByteSliceReader) LabelValues(name string, matchers ...*labels.Matcher) 
 	if len(e) == 0 {
 		return nil, nil
 	}
-	values := make([]string, 0, len(e)*symbolFactor)
+	var values []string
+	if filter == nil {
+		values = make([]string, 0, len(e)*symbolFactor)
+	} // else we don't know what proportion of values will match.
 
 	d := encoding.DecWrap(tsdb_enc.NewDecbufAt(r.b, int(r.toc.PostingsTable), nil))
 	d.Skip(e[0].off)
@@ -1677,7 +1686,9 @@ func (r *ByteSliceReader) LabelValues(name string, matchers ...*labels.Matcher) 
 			d.Skip(skip)
 		}
 		s := yoloString(d.UvarintBytes()) // Label value.
-		values = append(values, s)
+		if filter == nil || filter(s) {
+			values = appendDoubling(values, s)
+		}
 		if s == lastVal {
 			break
 		}
@@ -1695,6 +1706,14 @@ func (r *ByteSliceReader) LabelValues(name string, matchers ...*labels.Matcher) 
 // so there is nothing to amortize across a scan.
 func (r *ByteSliceReader) NewSeriesScan() SeriesScan {
 	return byteSliceSeriesScan{r}
+}
+
+// NewOrderedChunkScan returns a scan that can look ahead at the fingerprint
+// before decoding the current series.
+func (r *ByteSliceReader) NewOrderedChunkScan() (*OrderedChunkScan, error) {
+	return &OrderedChunkScan{
+		readRecord: r.seriesRecord, version: r.version, decoder: r.dec,
+	}, nil
 }
 
 // byteSliceSeriesScan forwards straight to its ByteSliceReader.
@@ -1767,21 +1786,27 @@ func (r *ByteSliceReader) LabelValueFor(id storage.SeriesRef, label string) (str
 // Series reads the series with the given ID and writes its labels and chunks into lbls and chks.
 // If by is non-nil, only the label names it contains are decoded into lbls.
 func (r *ByteSliceReader) Series(id storage.SeriesRef, from int64, through int64, lbls *labels.Labels, chks *[]ChunkMeta, by map[string]struct{}) (uint64, error) {
-	// Series IDs are 16-byte padded and ID is the multiple of 16 of the actual position
-	offset := id * 16
-	d := encoding.DecWrap(tsdb_enc.NewDecbufUvarintAt(r.b, int(offset), castagnoliTable))
-	if d.Err() != nil {
-		return 0, d.Err()
+	content, err := r.seriesRecord(id)
+	if err != nil {
+		return 0, err
 	}
 
-	fprint, err := r.dec.Series(r.version, d.Get(), id, from, through, lbls, chks, by)
+	fprint, err := r.dec.Series(r.version, content, id, from, through, lbls, chks, by)
 	if err != nil {
 		return 0, errors.Wrap(err, "read series")
 	}
 	return fprint, nil
 }
 
-func (r *ByteSliceReader) ChunkStats(id storage.SeriesRef, from, through int64, lbls *labels.Labels, by map[string]struct{}) (uint64, ChunkStats, error) {
+func (r *ByteSliceReader) seriesRecord(id storage.SeriesRef) ([]byte, error) {
+	d := encoding.DecWrap(tsdb_enc.NewDecbufUvarintAt(r.b, seriesOffset(id), castagnoliTable))
+	if err := d.Err(); err != nil {
+		return nil, err
+	}
+	return d.Get(), nil
+}
+
+func (r *ByteSliceReader) ChunkStats(id storage.SeriesRef, from, through int64, lbls *labels.Labels, by map[string]struct{}, filter ChunkFilter) (uint64, ChunkStats, error) {
 	// Series IDs are 16-byte padded and ID is the multiple of 16 of the actual position
 	offset := id * 16
 	d := encoding.DecWrap(tsdb_enc.NewDecbufUvarintAt(r.b, int(offset), castagnoliTable))
@@ -1789,7 +1814,7 @@ func (r *ByteSliceReader) ChunkStats(id storage.SeriesRef, from, through int64, 
 		return 0, ChunkStats{}, d.Err()
 	}
 
-	return r.dec.ChunkStats(r.version, d.Get(), id, from, through, lbls, by)
+	return r.dec.ChunkStats(r.version, d.Get(), id, from, through, lbls, by, filter)
 }
 
 func (r *ByteSliceReader) Postings(name string, fpFilter FingerprintFilter, values ...string) (Postings, error) {
@@ -2185,31 +2210,34 @@ func (dec *Decoder) skipSeriesLabels(b []byte) (encoding.Decbuf, uint64, error) 
 	return d, fprint, nil
 }
 
-func (dec *Decoder) ChunkStats(version int, b []byte, seriesRef storage.SeriesRef, from, through int64, lbls *labels.Labels, by map[string]struct{}) (uint64, ChunkStats, error) {
+// ChunkStats decodes a series entry and returns the stats of its chunks
+// overlapping [from, through). If filter is not nil, only the chunks it
+// includes are counted.
+func (dec *Decoder) ChunkStats(version int, b []byte, seriesRef storage.SeriesRef, from, through int64, lbls *labels.Labels, by map[string]struct{}, filter ChunkFilter) (uint64, ChunkStats, error) {
 	d, fp, err := dec.prepSeries(b, lbls, by)
 	if err != nil {
 		return 0, ChunkStats{}, err
 	}
 
-	stats, err := dec.readChunkStats(version, &d, seriesRef, from, through)
+	stats, err := dec.readChunkStats(version, &d, seriesRef, from, through, fp, filter)
 	return fp, stats, err
 }
 
-func (dec *Decoder) readChunkStats(version int, d *encoding.Decbuf, seriesRef storage.SeriesRef, from, through int64) (ChunkStats, error) {
+func (dec *Decoder) readChunkStats(version int, d *encoding.Decbuf, seriesRef storage.SeriesRef, from, through int64, fp uint64, filter ChunkFilter) (ChunkStats, error) {
 	if version > FormatV2 {
-		return dec.readChunkStatsV3(version, d, from, through)
+		return dec.readChunkStatsV3(version, d, from, through, fp, filter)
 	}
-	return dec.readChunkStatsPriorV3(d, seriesRef, from, through)
+	return dec.readChunkStatsPriorV3(d, seriesRef, from, through, fp, filter)
 }
 
-func (dec *Decoder) readChunkStatsV3(version int, d *encoding.Decbuf, from, through int64) (res ChunkStats, err error) {
+func (dec *Decoder) readChunkStatsV3(version int, d *encoding.Decbuf, from, through int64, fp uint64, filter ChunkFilter) (res ChunkStats, err error) {
 	nChunks := d.Uvarint()
 	markersLn := int(d.Be32()) // markersLn
 	startMarkers := d.Len()
 
 	if nChunks < dec.maxChunksToBypassMarkerLookup {
 		d.Skip(markersLn)
-		return dec.accumulateChunkStats(version, d, nChunks, from, through)
+		return dec.accumulateChunkStats(version, d, nChunks, from, through, fp, filter)
 	}
 
 	nMarkers := d.Uvarint()
@@ -2220,7 +2248,9 @@ func (dec *Decoder) readChunkStatsV3(version int, d *encoding.Decbuf, from, thro
 		var marker chunkPageMarker
 		marker.decode(d)
 		if overlap(from, through, marker.MinTime, marker.MaxTime) {
-			relevantPages = append(relevantPages, marker)
+			if filterIncludes(filter, fp, marker.MinTime, marker.MaxTime) {
+				relevantPages = append(relevantPages, marker)
+			}
 		} else if marker.MinTime >= through {
 			break
 		}
@@ -2245,7 +2275,7 @@ func (dec *Decoder) readChunkStatsV3(version int, d *encoding.Decbuf, from, thro
 	for markerIdx := 0; markerIdx < len(relevantPages); markerIdx++ {
 		curMarker := relevantPages[markerIdx]
 
-		if curMarker.subsetOf(from, through) {
+		if curMarker.subsetOf(from, through) && (filter == nil || filter.Covers(fp, curMarker.MinTime, curMarker.MaxTime)) {
 			// use aggregated stats for this page
 			res.addRaw(curMarker.ChunksInPage, curMarker.KB, curMarker.Entries)
 			continue
@@ -2278,8 +2308,10 @@ func (dec *Decoder) readChunkStatsV3(version int, d *encoding.Decbuf, from, thro
 			prevMaxT = chunkMeta.MaxTime
 
 			if overlap(from, through, chunkMeta.MinTime, chunkMeta.MaxTime) {
-				// add to stats
-				res.AddChunk(chunkMeta, from, through)
+				if filterIncludes(filter, fp, chunkMeta.MinTime, chunkMeta.MaxTime) {
+					// add to stats
+					res.AddChunk(chunkMeta, from, through)
+				}
 			} else if chunkMeta.MinTime >= through {
 				break
 			}
@@ -2289,7 +2321,7 @@ func (dec *Decoder) readChunkStatsV3(version int, d *encoding.Decbuf, from, thro
 	return res, d.Err()
 }
 
-func (dec *Decoder) accumulateChunkStats(version int, d *encoding.Decbuf, nChunks int, from, through int64) (res ChunkStats, err error) {
+func (dec *Decoder) accumulateChunkStats(version int, d *encoding.Decbuf, nChunks int, from, through int64, fp uint64, filter ChunkFilter) (res ChunkStats, err error) {
 	var prevMaxT int64
 	chunkMeta := &ChunkMeta{}
 	for i := 0; i < nChunks; i++ {
@@ -2299,8 +2331,10 @@ func (dec *Decoder) accumulateChunkStats(version int, d *encoding.Decbuf, nChunk
 		prevMaxT = chunkMeta.MaxTime
 
 		if overlap(from, through, chunkMeta.MinTime, chunkMeta.MaxTime) {
-			// add to stats
-			res.AddChunk(chunkMeta, from, through)
+			if filterIncludes(filter, fp, chunkMeta.MinTime, chunkMeta.MaxTime) {
+				// add to stats
+				res.AddChunk(chunkMeta, from, through)
+			}
 		} else if chunkMeta.MinTime >= through {
 			break
 		}
@@ -2308,7 +2342,7 @@ func (dec *Decoder) accumulateChunkStats(version int, d *encoding.Decbuf, nChunk
 	return res, d.Err()
 }
 
-func (dec *Decoder) readChunkStatsPriorV3(d *encoding.Decbuf, seriesRef storage.SeriesRef, from, through int64) (res ChunkStats, err error) {
+func (dec *Decoder) readChunkStatsPriorV3(d *encoding.Decbuf, seriesRef storage.SeriesRef, from, through int64, fp uint64, filter ChunkFilter) (res ChunkStats, err error) {
 	// prior to v3, chunks needed iteration for stats aggregation
 	chks := ChunkMetasPool.Get()
 	defer func() { ChunkMetasPool.Put(chks) }()
@@ -2319,7 +2353,9 @@ func (dec *Decoder) readChunkStatsPriorV3(d *encoding.Decbuf, seriesRef storage.
 
 	for _, chk := range chks {
 		if overlap(from, through, chk.MinTime, chk.MaxTime) {
-			res.AddChunk(&chk, from, through)
+			if filterIncludes(filter, fp, chk.MinTime, chk.MaxTime) {
+				res.AddChunk(&chk, from, through)
+			}
 		} else if chk.MinTime >= through {
 			break
 		}

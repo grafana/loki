@@ -33,8 +33,9 @@ func newSectionKeySizes(sections []v2.Section[logSortPrefix]) sectionKeySizes {
 // of returns the sort prefix sizes of the section that ref points to.
 //
 // It panics if the section has none. The planner builds the sections of a
-// task and their sizes from the same stats rows, so every section of a task
-// has at least one size, and a missing one is a bug.
+// task and their sizes from the same stats rows. The coupled planner skips a
+// merge with a section without sizes before it calls of. So every section of
+// a task has at least one size, and a missing one is a bug.
 func (s sectionKeySizes) of(ref *compactionv2pb.SectionRef) []v2.KeySize[logSortPrefix] {
 	keys := s[sectionKeyOf(ref)]
 	if len(keys) == 0 {

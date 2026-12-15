@@ -234,7 +234,8 @@ func (e *InvalidAnnotationName) ErrorCode() string {
 }
 func (e *InvalidAnnotationName) ErrorFault() smithy.ErrorFault { return smithy.FaultClient }
 
-// Object is archived and inaccessible until restored.
+// Object is archived and inaccessible until restored. Use GetObject to retrieve
+// once restored.
 //
 // If the object you are retrieving is stored in the S3 Glacier Flexible Retrieval
 // storage class, the S3 Glacier Deep Archive storage class, the S3
@@ -432,7 +433,36 @@ func (e *NoSuchKey) ErrorCode() string {
 }
 func (e *NoSuchKey) ErrorFault() smithy.ErrorFault { return smithy.FaultClient }
 
-// The specified multipart upload does not exist.
+// The specified multipart upload part does not exist. Either the part has not
+// been uploaded, or the part number exceeds the number of parts in the completed
+// object.
+type NoSuchPart struct {
+	Message *string
+
+	ErrorCodeOverride *string
+
+	noSmithyDocumentSerde
+}
+
+func (e *NoSuchPart) Error() string {
+	return fmt.Sprintf("%s: %s", e.ErrorCode(), e.ErrorMessage())
+}
+func (e *NoSuchPart) ErrorMessage() string {
+	if e.Message == nil {
+		return ""
+	}
+	return *e.Message
+}
+func (e *NoSuchPart) ErrorCode() string {
+	if e == nil || e.ErrorCodeOverride == nil {
+		return "NoSuchPart"
+	}
+	return *e.ErrorCodeOverride
+}
+func (e *NoSuchPart) ErrorFault() smithy.ErrorFault { return smithy.FaultClient }
+
+// The specified multipart upload does not exist. The upload ID might be invalid,
+// or the multipart upload might have been aborted or completed.
 type NoSuchUpload struct {
 	Message *string
 

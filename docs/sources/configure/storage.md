@@ -30,7 +30,7 @@ See [Object Storage](#object-storage) for supported backends.
 
 ### File system
 
-The file system is the simplest backend for chunks, although it's also susceptible to data loss as it's unreplicated. This is common for single binary deployments though, as well as for those trying out loki or doing local development on the project. It is similar in concept to many Prometheus deployments where a single Prometheus is responsible for monitoring a fleet.
+The file system is the simplest backend for chunks, although it's also susceptible to data loss as it's unreplicated. This is common for single-binary deployments though, as well as for those trying out loki or doing local development on the project. It is similar in concept to many Prometheus deployments where a single Prometheus is responsible for monitoring a fleet.
 
 ### Object storage
 

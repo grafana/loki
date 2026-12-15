@@ -40,12 +40,12 @@ var (
 type BuilderBaseConfig struct {
 	// TargetPageSize configures a target size for encoded pages within the data
 	// object. TargetPageSize accounts for encoding, but not for compression.
-	TargetPageSize flagext.Bytes `yaml:"target_page_size"`
+	TargetPageSize flagext.Bytes `yaml:"target_page_size" category:"experimental"`
 
 	// MaxPageRows configures a maximum row count for encoded pages within the data
 	// object. If set to 0 or negative number, the page size will not be limited by a
 	// row count.
-	MaxPageRows int `yaml:"max_page_rows"`
+	MaxPageRows int `yaml:"max_page_rows" category:"experimental"`
 
 	// TODO(rfratto): We need an additional parameter for TargetMetadataSize, as
 	// metadata payloads can't be split and must be downloaded in a single
@@ -56,29 +56,19 @@ type BuilderBaseConfig struct {
 	// combinations), so the option is omitted for now.
 
 	// TargetObjectSize configures a target size for data objects.
-	TargetObjectSize flagext.Bytes `yaml:"target_object_size"`
+	TargetObjectSize flagext.Bytes `yaml:"target_object_size" category:"experimental"`
 
 	// TargetSectionSize configures the maximum size of data in a section. Sections
 	// which support this parameter will place overflow data into new sections of
 	// the same type.
-	TargetSectionSize flagext.Bytes `yaml:"target_section_size"`
-
-	// BufferSize configures the size of the buffer used to accumulate
-	// uncompressed logs in memory prior to sorting.
-	BufferSize flagext.Bytes `yaml:"buffer_size"`
-
-	// SectionStripeMergeLimit configures the number of stripes to merge at once when
-	// flushing stripes into a section. MergeSize must be larger than 1. Lower
-	// values of MergeSize trade off lower memory overhead for higher time spent
-	// merging.
-	SectionStripeMergeLimit int `yaml:"section_stripe_merge_limit"`
+	TargetSectionSize flagext.Bytes `yaml:"target_section_size" category:"experimental"`
 
 	// EstimatedCompressionRatio is the expected compression ratio for log data,
 	// used to approximate compressed output size from uncompressed buffered
-	// records. This only takes effect when using the AppendOrdered strategy.
+	// records.
 	// Higher values allow more data to accumulate before the builder reports
 	// full, producing larger objects. Set to either 0 or 1 to disable.
-	EstimatedCompressionRatio int `yaml:"estimated_compression_ratio"`
+	EstimatedCompressionRatio int `yaml:"estimated_compression_ratio" category:"experimental"`
 
 	// SortParallelism is the maximum number of goroutines that sort the logs in
 	// FlushAndSort. A value of 1 or less sorts the stream ranges one at a time.
@@ -92,13 +82,11 @@ type BuilderBaseConfig struct {
 
 // RegisterFlagsWithPrefix registers flags with the given prefix.
 func (cfg *BuilderBaseConfig) RegisterFlagsWithPrefix(prefix string, f *flag.FlagSet) {
-	f.Var(&cfg.TargetPageSize, prefix+"target-page-size", "The target maximum amount of uncompressed data to hold in data pages (for columnar sections). Uncompressed size is used for consistent I/O and planning.")
-	f.IntVar(&cfg.MaxPageRows, prefix+"max-page-rows", 10000, "The maximum row count for pages to use for the data object builder. A value of 0 means no limit.")
-	f.Var(&cfg.TargetObjectSize, prefix+"target-builder-memory-limit", "The target maximum size of the encoded object and all of its encoded sections (after compression), to limit memory usage of a builder.")
-	f.Var(&cfg.TargetSectionSize, prefix+"target-section-size", "The target maximum amount of uncompressed data to hold in sections, for sections that support being limited by size. Uncompressed size is used for consistent I/O and planning.")
-	f.Var(&cfg.BufferSize, prefix+"buffer-size", "The size of logs to buffer in memory before adding into columnar builders, used to reduce CPU load of sorting.")
-	f.IntVar(&cfg.SectionStripeMergeLimit, prefix+"section-stripe-merge-limit", 2, "The maximum number of dataobj section stripes to merge into a section at once. Must be greater than 1.")
-	f.IntVar(&cfg.EstimatedCompressionRatio, prefix+"estimated-compression-ratio", 8, "Expected compression ratio for log data, used to estimate compressed output size from uncompressed buffered records. Only takes effect with ordered append. Set to either 0 or 1 to disable.")
+	f.Var(&cfg.TargetPageSize, prefix+"target-page-size", "Experimental: The target maximum amount of uncompressed data to hold in data pages (for columnar sections). Uncompressed size is used for consistent I/O and planning.")
+	f.IntVar(&cfg.MaxPageRows, prefix+"max-page-rows", 10000, "Experimental: The maximum row count for pages to use for the data object builder. A value of 0 means no limit.")
+	f.Var(&cfg.TargetObjectSize, prefix+"target-builder-memory-limit", "Experimental: The target maximum size of the encoded object and all of its encoded sections (after compression), to limit memory usage of a builder.")
+	f.Var(&cfg.TargetSectionSize, prefix+"target-section-size", "Experimental: The target maximum amount of uncompressed data to hold in sections, for sections that support being limited by size. Uncompressed size is used for consistent I/O and planning.")
+	f.IntVar(&cfg.EstimatedCompressionRatio, prefix+"estimated-compression-ratio", 8, "Experimental: Expected compression ratio for log data, used to estimate compressed output size from uncompressed buffered records. Set to either 0 or 1 to disable.")
 }
 
 // Validate validates the BuilderBaseConfig.
@@ -115,16 +103,8 @@ func (cfg *BuilderBaseConfig) Validate() error {
 		errs = append(errs, errors.New("TargetObjectSize must be greater than 0"))
 	}
 
-	if cfg.BufferSize <= 0 {
-		errs = append(errs, errors.New("BufferSize must be greater than 0"))
-	}
-
 	if cfg.TargetSectionSize <= 0 || cfg.TargetSectionSize > cfg.TargetObjectSize {
 		errs = append(errs, errors.New("SectionSize must be greater than 0 and less than or equal to TargetObjectSize"))
-	}
-
-	if cfg.SectionStripeMergeLimit < 2 {
-		errs = append(errs, errors.New("LogsMergeStripesMax must be greater than 1"))
 	}
 
 	return errors.Join(errs...)
@@ -193,7 +173,7 @@ type Builder struct {
 	sortLogsMetrics    *logs.Metrics
 	sortStreamsMetrics *streams.Metrics
 
-	currentSizeEstimate int
+	objEstimatedCompressedSize int
 
 	builder *dataobj.Builder // Inner builder for accumulating sections.
 
@@ -250,7 +230,10 @@ func NewBuilder(tenant string, cfg BuilderBaseConfig, scratchStore scratch.Store
 		scratch:    scratchStore,
 		overrides:  overrides,
 		labelCache: labelCache,
-		builder:    dataobj.NewBuilder(scratchStore, append([]dataobj.BuilderOption{dataobj.WithPrioritySections(streams.SectionType())}, opts...)...),
+		builder: dataobj.NewBuilder(scratchStore, append([]dataobj.BuilderOption{
+			dataobj.WithPrioritySections(streams.SectionType()),
+			dataobj.WithSizeLeveledCompaction(dataobj.Uncompacted),
+		}, opts...)...),
 
 		sortLogsMetrics:    logs.NewMetrics(),
 		sortStreamsMetrics: streams.NewMetrics(),
@@ -273,14 +256,9 @@ func (b *Builder) init() {
 	b.streams = streams.NewBuilder(b.metrics.streams, int(b.cfg.TargetPageSize), b.cfg.MaxPageRows, b.layout.ShardLayout())
 	b.streams.SetTenant(b.tenant)
 
-	// SortSchemaASC does not support AppendUnordered, because stripe merging
-	// cannot use schema keys. Force AppendOrdered.
 	b.logs = logs.NewBuilder(b.metrics.logs, logs.BuilderOptions{
 		PageSizeHint:              int(b.cfg.TargetPageSize),
 		PageMaxRowCount:           b.cfg.MaxPageRows,
-		BufferSize:                int(b.cfg.BufferSize),
-		StripeMergeLimit:          b.cfg.SectionStripeMergeLimit,
-		AppendStrategy:            logs.AppendOrdered,
 		EstimatedCompressionRatio: b.cfg.EstimatedCompressionRatio,
 		SortOrder:                 logs.SortSchemaASC,
 		DropDuplicates:            b.cfg.DropDuplicates,
@@ -292,12 +270,14 @@ func (b *Builder) GetEarliestRecordTime() time.Time {
 	return b.earliestRecordTime
 }
 
-func (b *Builder) GetEstimatedSize() int {
-	return b.currentSizeEstimate
+// GetEstimatedCompressedSize returns the estimated compressed size of the
+// object that the builder builds, as of the last append.
+func (b *Builder) GetEstimatedCompressedSize() int {
+	return b.objEstimatedCompressedSize
 }
 
 func (b *Builder) IsFull() bool {
-	return b.currentSizeEstimate > int(b.cfg.TargetObjectSize)
+	return b.objEstimatedCompressedSize > int(b.cfg.TargetObjectSize)
 }
 
 // Append buffers a stream to be written to a data object.
@@ -417,7 +397,7 @@ func (b *Builder) markAppended(recordTime time.Time) {
 	if b.earliestRecordTime.IsZero() || recordTime.Before(b.earliestRecordTime) {
 		b.earliestRecordTime = recordTime
 	}
-	b.currentSizeEstimate = b.estimatedSize()
+	b.objEstimatedCompressedSize = b.estimatedCompressedSize()
 	b.state = builderStateDirty
 }
 
@@ -446,10 +426,13 @@ func convertMetadata(md push.LabelsAdapter) labels.Labels {
 	return l.Labels()
 }
 
-func (b *Builder) estimatedSize() int {
+// estimatedCompressedSize adds the estimated compressed size of the sections
+// that the builder holds to the encoded size of the sections that it already
+// cut.
+func (b *Builder) estimatedCompressedSize() int {
 	size := b.builder.Bytes()
 	if b.streams != nil {
-		size += b.streams.EstimatedSize() + b.logs.EstimatedSize()
+		size += b.streams.EstimatedCompressedSize() + b.logs.EstimatedCompressedSize()
 	}
 	return size
 }
@@ -632,7 +615,7 @@ func (b *Builder) Reset() {
 	b.lastTarget = nil
 
 	b.earliestRecordTime = time.Time{}
-	b.currentSizeEstimate = 0
+	b.objEstimatedCompressedSize = 0
 	b.state = builderStateEmpty
 }
 

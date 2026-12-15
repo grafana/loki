@@ -69,6 +69,24 @@ A ToC never has the pointer without the watermark, and never has the watermark w
 When a write fails because the watermark is not the expected one, the builder stops and restarts.
 It reads the real watermarks again and goes on from the last commit.
 
+## Commit of dropped records
+
+The builder drops records that the watermarks already cover in a replay.
+It also drops records of tenants that have the builder disabled.
+If it drops all records of a flush cycle, it buffers nothing, so the builder-full flush never runs.
+The idle timeout and the maximum builder age still flush and commit, but both default to 1 hour.
+A restart before then reads the dropped records again.
+
+While the builder buffers no record, it commits the offset of the last processed record.
+It does this once `-dataobj.builder.dropped-records-commit-interval` passes since the first record of the flush cycle.
+This flush has no data object builders, so it writes no object, index or ToC entry.
+The idle timeout and the maximum builder age stay as fallbacks.
+
+The builder never does this while it buffers a record.
+Every flush takes all buffered records and the offset of the last processed record together.
+The flush loop runs the flushes in order and stops at the first failure.
+So a commit never passes a record that is still buffered, and it waits for an earlier flush that is still running.
+
 ## Example scenarios
 
 All scenarios use one partition, one 12-hour window, and two tenants, A and B.
@@ -128,9 +146,9 @@ The commit is still 4.
 
 After the restart, the builder reads from offset 5.
 It drops all four records.
-Its builders stay empty, so it has nothing to flush.
-After the idle timeout, an empty flush commits offset 8.
-A long replay of dropped records also commits after the maximum age of a builder.
+Its builders stay empty, so it has no data to write.
+After `-dataobj.builder.dropped-records-commit-interval`, an empty flush commits offset 8.
+The idle timeout and the maximum builder age are the fallbacks.
 
 **Result:** every line appears once, and the commit catches up.
 
@@ -217,12 +235,16 @@ The flush writes the pointers of both builders and the watermark in one ToC writ
 
 ## What to watch
 
-| Metric                                                     | Meaning                                                    |
-| ---------------------------------------------------------- | ---------------------------------------------------------- |
-| `loki_dataobj_builder_toc_watermark_dropped_records_total` | Records that the builder dropped. It grows after a replay. |
-| `loki_dataobj_builder_toc_watermark_cache_lookups_total`   | Cache hits and misses. A miss reads a ToC.                 |
-| `loki_dataobj_builder_toc_watermark_read_duration_seconds` | Time to read one watermark, by result.                     |
-| `loki_dataobj_builder_toc_watermark_cache_entries`         | Number of watermarks in the cache.                         |
+| Metric                                                     | Meaning                                                                                      |
+| ---------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
+| `loki_dataobj_builder_toc_watermark_dropped_records_total` | Records that the builder dropped because the watermarks cover them. It grows after a replay. |
+| `loki_dataobj_builder_toc_watermark_cache_lookups_total`   | Cache hits and misses. A miss reads a ToC.                                                   |
+| `loki_dataobj_builder_toc_watermark_read_duration_seconds` | Time to read one watermark, by result.                                                       |
+| `loki_dataobj_builder_toc_watermark_cache_entries`         | Number of watermarks in the cache.                                                           |
+| `loki_dataobj_builder_disabled_tenant_records_total`       | Records that the builder dropped for disabled tenants.                                       |
+
+A flush with no data object builders has no metric.
+It logs `committed offset without data objects`, with its reason and offset.
 
 A watermark mismatch has no metric, because the builder exits right after it.
 Look for the error log of the flush and for the restart count of the pod.

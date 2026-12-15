@@ -427,7 +427,7 @@ func TestSampleIterator(t *testing.T) {
 			}
 			streams = append(streams, stream)
 		}
-		fixture := planReaderFixture(t, query, newObjectsFixtureWithOptions(t, []objtest.Option{objtest.WithTargetSectionSize(1 << 10)}, streams...))
+		fixture := planReaderFixture(t, query, newObjectsFixtureWithOptions(t, []objtest.Option{objtest.WithTargetSectionSize(1 << 8)}, streams...))
 		require.Greater(t, len(fixture.tasks), 1)
 
 		for _, batchSize := range []int{1, 3, DefaultReadBatchSize} {

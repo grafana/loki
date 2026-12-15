@@ -7,7 +7,7 @@ weight: 300
 # What is structured metadata
 
 {{< admonition type="warning" >}}
-Structured metadata was added to chunk format V4, which is used if the schema version is greater than or equal to `13`. Structured metadata also requires the `tsdb` index type; it is not supported by the deprecated `boltdb-shipper` store. See [Storage schema](https://grafana.com/docs/loki/<LOKI_VERSION>/operations/storage/schema/) for more details about schema versions and index types.
+Structured metadata was added to chunk format V4, which is used if the schema version is greater than or equal to `13`. Structured metadata also requires the `tsdb` index type. See [Storage schema](https://grafana.com/docs/loki/<LOKI_VERSION>/operations/storage/schema/) for more details about schema versions and index types.
 {{< /admonition >}}
 
 Selecting proper, low cardinality labels is critical to operating and querying Loki effectively. Some metadata, especially infrastructure related metadata, can be difficult to embed in log lines, and is too high cardinality to effectively store as indexed labels (and therefore reducing performance of the index).
@@ -29,7 +29,7 @@ You should only use structured metadata in the following situations:
 
 ## Enable or disable structured metadata
 
-You enable structured metadata in the Loki config.yaml file.
+Structured metadata is enabled by default (`allow_structured_metadata` defaults to `true`). You can set it explicitly in the Loki config.yaml file.
 
 ```yaml
 limits_config:
@@ -52,7 +52,7 @@ You can disable Structured Metadata by setting `allow_structured_metadata: false
 ## Attaching structured metadata to log lines
 
 You have the option to attach structured metadata to log lines in the push payload along with each log line and the timestamp.
-For more information on how to push logs to Loki via the HTTP endpoint, refer to the [HTTP API documentation](https://grafana.com/docs/loki/<LOKI_VERSION>/reference/api/#ingest-logs).
+For more information on how to push logs to Loki via the HTTP endpoint, refer to the [HTTP API documentation](https://grafana.com/docs/loki/<LOKI_VERSION>/reference/loki-http-api/#ingest-logs).
 
 Alternatively, you can use Grafana Alloy to extract and attach structured metadata to your log lines.
 See the [Alloy `stage.structured_metadata` block](https://grafana.com/docs/alloy/latest/reference/components/loki/loki.process/#stagestructured_metadata) for more information.

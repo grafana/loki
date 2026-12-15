@@ -46,8 +46,13 @@ type IndexReader interface {
 
 	Checksum() uint32
 
-	// LabelValues returns possible label values which may not be sorted.
+	// LabelValues returns all label values for one label where all matchers
+	// match. Matchers can apply to any column. The returned list may not be sorted.
 	LabelValues(name string, matchers ...*labels.Matcher) ([]string, error)
+
+	// LabelValuesFiltered returns label values for one label for which filter
+	// returns true. The returned list may not be sorted.
+	LabelValuesFiltered(name string, filter func(string) bool) ([]string, error)
 
 	// Postings returns the postings list iterator for the label pairs.
 	// The Postings here contain the offsets to the series inside the index.
@@ -74,26 +79,45 @@ type IndexReader interface {
 // The caller must Close them once done iterating.
 func PostingsForMatchers(ix IndexReader, fpFilter index.FingerprintFilter, ms ...*labels.Matcher) (_ index.Postings, err error) {
 	var its, notIts []index.Postings
+	closePostingsLists := func() {
+		for _, p := range its {
+			p.Close()
+		}
+		for _, p := range notIts {
+			p.Close()
+		}
+	}
 	defer func() {
 		if err != nil {
-			for _, p := range its {
-				p.Close()
-			}
-			for _, p := range notIts {
-				p.Close()
-			}
+			closePostingsLists()
 		}
 	}()
 	// See which label must be non-empty.
 	// Optimization for case like {l=~".", l!="1"}.
 	labelMustBeSet := make(map[string]bool, len(ms))
 	for _, m := range ms {
+		if m.Type == labels.MatchNotRegexp && m.Value == ".*" {
+			// !~".*" matches no value at all, so nothing can match.
+			return index.EmptyPostings(), nil
+		}
 		if !m.Matches("") {
 			labelMustBeSet[m.Name] = true
 		}
 	}
 
+	// emptyResult releases the postings gathered so far and returns empty postings.
+	emptyResult := func() index.Postings {
+		closePostingsLists()
+		return index.EmptyPostings()
+	}
+
+	skippedMatchAll := false
 	for _, m := range ms {
+		if m.Type == labels.MatchRegexp && m.Value == ".*" {
+			// =~".*" matches any value, including none: it adds no constraint.
+			skippedMatchAll = true
+			continue
+		}
 		if labelMustBeSet[m.Name] {
 			// If this matcher must be non-empty, we can be smarter.
 			matchesEmpty := m.Matches("")
@@ -123,12 +147,18 @@ func PostingsForMatchers(ix IndexReader, fpFilter index.FingerprintFilter, ms ..
 				if err != nil {
 					return nil, err
 				}
+				if index.IsEmptyPostingsType(it) {
+					return emptyResult(), nil
+				}
 				its = append(its, it)
 			} else { // l="a"
 				// Non-Not matcher, use normal postingsForMatcher.
 				it, err := postingsForMatcher(ix, fpFilter, m)
 				if err != nil {
 					return nil, err
+				}
+				if index.IsEmptyPostingsType(it) {
+					return emptyResult(), nil
 				}
 				its = append(its, it)
 			}
@@ -146,7 +176,8 @@ func PostingsForMatchers(ix IndexReader, fpFilter index.FingerprintFilter, ms ..
 	}
 
 	// If there's nothing to subtract from, add in everything and remove the notIts later.
-	if len(its) == 0 && len(notIts) != 0 {
+	// Skipped match-all matchers select everything too.
+	if len(its) == 0 && (len(notIts) != 0 || skippedMatchAll) {
 		k, v := index.AllPostingsKey()
 		allPostings, err := ix.Postings(k, fpFilter, v)
 		if err != nil {
@@ -181,30 +212,16 @@ func postingsForMatcher(ix IndexReader, fpFilter index.FingerprintFilter, m *lab
 		}
 	}
 
-	vals, err := ix.LabelValues(m.Name)
+	res, err := ix.LabelValuesFiltered(m.Name, m.Matches)
 	if err != nil {
 		return nil, err
-	}
-
-	var res []string
-	lastVal, isSorted := "", true
-	for _, val := range vals {
-		if m.Matches(val) {
-			res = append(res, val)
-			if isSorted && val < lastVal {
-				isSorted = false
-			}
-			lastVal = val
-		}
 	}
 
 	if len(res) == 0 {
 		return index.EmptyPostings(), nil
 	}
 
-	if !isSorted {
-		sort.Strings(res)
-	}
+	sort.Strings(res)
 	return ix.Postings(m.Name, fpFilter, res...)
 }
 
@@ -226,26 +243,12 @@ func inversePostingsForMatcher(ix IndexReader, fpFilter index.FingerprintFilter,
 		return ix.Postings(m.Name, fpFilter, m.Value)
 	}
 
-	vals, err := ix.LabelValues(m.Name)
+	res, err := ix.LabelValuesFiltered(m.Name, func(v string) bool { return !m.Matches(v) })
 	if err != nil {
 		return nil, err
 	}
 
-	var res []string
-	lastVal, isSorted := "", true
-	for _, val := range vals {
-		if !m.Matches(val) {
-			res = append(res, val)
-			if isSorted && val < lastVal {
-				isSorted = false
-			}
-			lastVal = val
-		}
-	}
-
-	if !isSorted {
-		sort.Strings(res)
-	}
+	sort.Strings(res)
 	return ix.Postings(m.Name, fpFilter, res...)
 }
 

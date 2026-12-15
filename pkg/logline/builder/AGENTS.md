@@ -91,7 +91,7 @@ Path: `<YYYY-MM-DD>/<storage_id>/index` + `<YYYY-MM-DD>/<storage_id>/meta.json`,
 
 ### 8. Private per-cycle scratch subdir
 
-Each `Builder` owns a private subdirectory `<scratch_dir>/flat_<storageID>` holding its runs and produced `.lidx` files, created lazily on first spill. This is what makes builder swap safe: a swapped-out builder being flushed and the fresh active builder never collide on filenames. `Clear()` removes the subdir wholesale; `Service.starting()` wipes the whole scratch dir (orphans from previous runs).
+Each `Builder` owns a private subdirectory `<scratch_dir>/flat_<storageID>` holding its runs and produced `.lidx` files, created lazily on first spill. This is what makes builder swap safe: a swapped-out builder being flushed and the fresh active builder never collide on filenames. `Clear()` removes the subdir wholesale; `Service.starting()` wipes the whole scratch dir (orphans from previous runs). It then calls `Store.CheckBucket` and fails startup if the bucket cannot be listed, because flushes retry uploads without limit and a bad bucket would otherwise show up only as Kafka lag.
 
 ### 9. One global index config per cycle
 
