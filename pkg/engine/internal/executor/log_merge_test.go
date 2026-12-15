@@ -348,9 +348,9 @@ func readCompactedObjectsFromIndex(ctx context.Context, t *testing.T, dataBucket
 		if sec.Tenant != tenant {
 			continue
 		}
-		ps, err := postings.Open(ctx, sec)
+		ps, err := postings.Open(ctx, sec, postings.SectionRef{})
 		require.NoError(t, err)
-		reader := postings.NewReader(postings.ReaderOptions{Columns: ps.Columns()})
+		reader := postings.NewReader(postings.ReaderOptions{ProjectedColumns: ps.Columns()})
 		require.NoError(t, reader.Open(ctx))
 		rr := postings.NewRowReader(ctx, reader)
 		for rr.Next() {
@@ -621,16 +621,21 @@ func TestDoLogObjectMerge_DeduplicatesConflictingSourceStreamOrder(t *testing.T)
 }
 
 type recordingLogMergeObserver struct {
-	stats      []LogMergeObservedStats
-	inputBytes []int64
+	stats                []LogMergeObservedStats
+	inputBytes           []int64
+	compressedInputBytes []int64
 }
 
 func (o *recordingLogMergeObserver) ObserveLogMerge(_ string, stats LogMergeObservedStats, _ time.Duration) {
 	o.stats = append(o.stats, stats)
 }
 
-func (o *recordingLogMergeObserver) ObserveLogMergeInputBytes(bytes int64) {
+func (o *recordingLogMergeObserver) ObserveLogMergeInputBytesUncompressed(bytes int64) {
 	o.inputBytes = append(o.inputBytes, bytes)
+}
+
+func (o *recordingLogMergeObserver) ObserveLogMergeInputBytesCompressed(bytes int64) {
+	o.compressedInputBytes = append(o.compressedInputBytes, bytes)
 }
 
 func TestDoLogObjectMerge_ReportsInputBytesAndDuplicates(t *testing.T) {
@@ -670,6 +675,10 @@ func TestDoLogObjectMerge_ReportsInputBytesAndDuplicates(t *testing.T) {
 	require.Equal(t, logMergeOutcomeSuccess, observer.stats[0].Outcome)
 	require.Equal(t, int64(len("line1")+len("line1")+len("line22")), observer.stats[0].InputBytes)
 	require.Equal(t, 1, observer.stats[0].DuplicateRecords)
+
+	wantCompressedBytes := logsPageBytes(t, dataBucket, tenant, "objA", "objB")
+	require.Positive(t, wantCompressedBytes)
+	require.Equal(t, wantCompressedBytes, totalBytes(observer.compressedInputBytes), "the merge reads every source page")
 }
 
 func TestDoLogObjectMerge_CountsDuplicatesByStreamLabels(t *testing.T) {
@@ -834,9 +843,9 @@ func TestDoLogObjectMerge_IndexCoversAllSplitObjects(t *testing.T) {
 		if sec.Tenant != tenant {
 			continue
 		}
-		ps, err := postings.Open(ctx, sec)
+		ps, err := postings.Open(ctx, sec, postings.SectionRef{})
 		require.NoError(t, err)
-		reader := postings.NewReader(postings.ReaderOptions{Columns: ps.Columns()})
+		reader := postings.NewReader(postings.ReaderOptions{ProjectedColumns: ps.Columns()})
 		require.NoError(t, reader.Open(ctx))
 		rr := postings.NewRowReader(ctx, reader)
 		for rr.Next() {
@@ -1189,6 +1198,20 @@ func TestDoLogObjectMerge(t *testing.T) {
 		return got
 	}
 
+	t.Run("returns an error when the index bucket is nil", func(t *testing.T) {
+		c := newTestExecutorContext(t, objstore.NewInMemBucket())
+		c.indexBucket = nil
+		_, err := c.doLogObjectMerge(ctx, &physical.LogMerge{Tenant: tenant})
+		require.ErrorContains(t, err, "LogMerge: no index bucket configured")
+	})
+
+	t.Run("returns an error when the data bucket is nil", func(t *testing.T) {
+		c := newTestExecutorContext(t, objstore.NewInMemBucket())
+		c.dataBucket = nil
+		_, err := c.doLogObjectMerge(ctx, &physical.LogMerge{Tenant: tenant})
+		require.ErrorContains(t, err, "LogMerge: no data object bucket configured")
+	})
+
 	for _, buckets := range []uint32{1, 8, streams.DefaultShardBuckets, 256} {
 		t.Run(fmt.Sprintf("splits shared sections across tasks without losing or duplicating records with a shard bucket count of %d", buckets), func(t *testing.T) {
 			layout := streams.NewLayout(streams.MustShardLayoutFromBuckets(buckets), sortSchema)
@@ -1397,6 +1420,22 @@ func TestDoLogObjectMerge(t *testing.T) {
 			require.Equal(t, dataobj.SizeLeveledCompaction{Level: 2}, o.sizeLeveled)
 		}
 	})
+
+	t.Run("records the output level in the file metadata of the index object", func(t *testing.T) {
+		dataBucket, runs := splitSources(t)
+		indexBucket := objstore.NewInMemBucket()
+		c := newSmallObjectExecutorContext(t, indexBucket)
+		c.dataBucket = dataBucket
+
+		arts, err := oneArtifact(t)(c.doLogObjectMerge(ctx, &physical.LogMerge{Tenant: tenant, Runs: runs, OutputLevel: 2}))
+		require.NoError(t, err)
+
+		indexObj, err := dataobj.FromBucket(ctx, indexBucket, arts.Path, 0)
+		require.NoError(t, err)
+		got, ok := indexObj.SizeLeveledCompaction()
+		require.True(t, ok)
+		require.Equal(t, dataobj.SizeLeveledCompaction{Level: 2}, got)
+	})
 }
 
 func TestDropStreamsOutsideRange(t *testing.T) {
@@ -1519,9 +1558,9 @@ func readCompactedStreamAggs(ctx context.Context, t *testing.T, dataBucket, inde
 		if sec.Tenant != tenant {
 			continue
 		}
-		ps, err := postings.Open(ctx, sec)
+		ps, err := postings.Open(ctx, sec, postings.SectionRef{})
 		require.NoError(t, err)
-		reader := postings.NewReader(postings.ReaderOptions{Columns: ps.Columns()})
+		reader := postings.NewReader(postings.ReaderOptions{ProjectedColumns: ps.Columns()})
 		require.NoError(t, reader.Open(ctx))
 		rr := postings.NewRowReader(ctx, reader)
 		for rr.Next() {
@@ -1789,7 +1828,7 @@ func TestDoLogObjectMerge_StreamsLayout(t *testing.T) {
 		streamBuilder.SetTenant(tenant)
 		id := streamBuilder.Record(labels.FromStrings("app", "a"), base, 4)
 		logBuilder := logs.NewBuilder(nil, logs.BuilderOptions{
-			PageSizeHint: 2048, BufferSize: 2048, StripeMergeLimit: 2, SortOrder: logs.SortStreamASC,
+			PageSizeHint: 2048, SortOrder: logs.SortStreamASC,
 		})
 		logBuilder.SetTenant(tenant)
 		logBuilder.Append(logs.Record{StreamID: id, Timestamp: base, Line: []byte("line")})
@@ -2022,8 +2061,74 @@ func testLogsBuilderConfig(targetPageSize, targetSectionSize flagext.Bytes) logs
 		MaxPageRows:               10000,
 		TargetObjectSize:          1 << 22, // 4 MiB
 		TargetSectionSize:         targetSectionSize,
-		BufferSize:                2048 * 8,
-		SectionStripeMergeLimit:   2,
 		EstimatedCompressionRatio: 8,
+	}
+}
+
+// logsPageBytes returns the total compressed size of the pages in the logs sections of
+// tenant in the objects at paths.
+func logsPageBytes(t *testing.T, bucket objstore.Bucket, tenant string, paths ...string) int64 {
+	t.Helper()
+	var total int64
+	for _, path := range paths {
+		obj, err := dataobj.FromBucket(t.Context(), bucket, path, 0)
+		require.NoError(t, err)
+		for _, section := range obj.Sections().Filter(logs.CheckSection) {
+			if section.Tenant != tenant {
+				continue
+			}
+			opened, err := logs.Open(t.Context(), section)
+			require.NoError(t, err)
+			sectionStats, err := logs.ReadStats(t.Context(), opened)
+			require.NoError(t, err)
+			for _, column := range sectionStats.Columns {
+				for _, page := range column.Pages {
+					total += int64(page.CompressedSize)
+				}
+			}
+		}
+	}
+	return total
+}
+
+func TestDoLogObjectMerge_BloomDenyList(t *testing.T) {
+	ctx := context.Background()
+	overrides := fakeTenantOverrides{"tenant-a": {"observed_timestamp"}}
+
+	for _, tc := range []struct {
+		tenant      string
+		wantPassAll bool
+	}{
+		{tenant: "tenant-a", wantPassAll: true},
+		{tenant: "tenant-b", wantPassAll: false},
+	} {
+		t.Run("indexes the compacted objects of "+tc.tenant, func(t *testing.T) {
+			dataBucket := objstore.NewInMemBucket()
+			indexBucket := objstore.NewInMemBucket()
+			base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+
+			// Every line has a real value in both columns.
+			entries := linesAt(base, 2)
+			for i := range entries {
+				entries[i].StructuredMetadata = push.LabelsAdapter{
+					{Name: "observed_timestamp", Value: "1"},
+					{Name: "trace_id", Value: "1"},
+				}
+			}
+			buildSourceLogObject(t, dataBucket, "objA", []string{"label:app"}, map[string][]testStream{
+				tc.tenant: {{labels: `{app="x"}`, entries: entries}},
+			})
+
+			c := newTestExecutorContext(t, indexBucket)
+			c.dataBucket = dataBucket
+			c.tenantOverrides = overrides
+			arts, err := oneArtifact(t)(c.doLogObjectMerge(ctx, &physical.LogMerge{
+				Tenant: tc.tenant,
+				Runs:   sourceLogRuns(t, dataBucket, tc.tenant, "objA"),
+			}))
+			require.NoError(t, err)
+
+			requireBloomFilters(t, readAllPostingsRowsFromBucket(ctx, t, indexBucket, arts.Path), tc.wantPassAll)
+		})
 	}
 }

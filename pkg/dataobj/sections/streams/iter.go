@@ -14,9 +14,9 @@ import (
 	"github.com/grafana/loki/v3/pkg/dataobj/internal/dataset"
 	"github.com/grafana/loki/v3/pkg/dataobj/internal/metadata/datasetmd"
 	"github.com/grafana/loki/v3/pkg/dataobj/internal/result"
-	"github.com/grafana/loki/v3/pkg/dataobj/internal/util/symbolizer"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/internal/columnar"
 	"github.com/grafana/loki/v3/pkg/util/labelpool"
+	"github.com/grafana/loki/v3/pkg/util/symbolizer"
 )
 
 // IterOption configures iteration behavior.
@@ -216,7 +216,7 @@ func decodeRow(columns []*Column, row dataset.Row, stream *Stream, sym *symboliz
 			}
 
 			if sym != nil {
-				labelBuilder.Add(column.Name, sym.Get(unsafeString(columnValue.Binary())))
+				labelBuilder.Add(column.Name, sym.GetString(unsafeString(columnValue.Binary())))
 			} else {
 				labelBuilder.Add(column.Name, string(columnValue.Binary()))
 			}

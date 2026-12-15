@@ -130,11 +130,11 @@ The section version is the `version` of the section type in the file metadata. I
 
 | Section version | Page checksum | Written by |
 |---|---|---|
-| 2 | In the page descriptor | Streams, stats, postings, index pointers and watermarks sections. Logs sections that are not in schema sort order. |
-| 3 | In the page descriptor | Logs sections in schema sort order. |
-| 4 | In the page | No writer yet. Readers accept it. |
+| 2 | In the page descriptor | Older writers. All columnar sections. |
+| 3 | In the page descriptor | Older writers. Logs sections in schema sort order only. |
+| 4 | In the page | Current writers. All columnar sections. |
 
-Readers accept section versions 2 and 4 for every columnar section, and version 3 for logs sections. Version 3 only marks the schema sort order of a logs section. It has format version 2.
+Readers accept section versions 2 and 4 for every columnar section, and version 3 for logs sections. Version 3 only marked the schema sort order of a logs section. It has format version 2. Writers no longer write it.
 
 A reader that does not know a section version fails when it opens the section. A data object can hold sections of different versions.
 
@@ -227,8 +227,7 @@ In section versions 2 and 3, the checksum in the descriptor also detects a descr
 ┌──────────────────┐
 │ Section Builder  │  (e.g., logs.Builder)
 │ - Buffer records │
-│ - Create stripes │
-│ - Merge stripes  │
+│ - Sort and build │
 └──────┬───────────┘
        │
        │ Flush
@@ -266,10 +265,8 @@ In section versions 2 and 3, the checksum in the descriptor also detects a descr
 #### 1. Section builders
 
 A section builder:
-1. Buffers records in memory up to `BufferSize`
-2. When buffer is full, sorts records and creates a **stripe**
-3. Stripes are intermediate compressed tables
-4. Multiple stripes are merged when flushing the section
+1. Buffers records in memory
+2. When flushing the section, sorts the records and builds a single compressed table
 
 #### 2. Encoding to Columnar Format
 
@@ -278,7 +275,7 @@ When flushing, the builder:
 2. Creates separate columns for each field (stream_id, timestamp, metadata, message)
 3. Splits columns into pages
 4. Compresses the values of each page independently (zstd)
-5. Computes the CRC32C checksum of each page
+5. Computes the CRC32C checksum of each page and writes it as the last four bytes of the page
 
 #### 3. Writing to Data Object
 
@@ -293,11 +290,7 @@ Column metadata includes:
 
 #### 4. Compression Strategy
 
-The encoding uses a multi-level compression strategy:
-
-- **Stripes** (intermediate): zstd with `SpeedFastest` for quick buffering
-- **Sections** (final): zstd with `SpeedDefault` for better compression
-- **Ordered Appends**: When logs arrive pre-sorted, skips stripe creation for better performance
+A section builder compresses each section once, when it flushes the section, with zstd at `SpeedDefault`.
 
 ---
 
@@ -482,6 +475,8 @@ The builder (the `dataobj-builder` target) reads log data from Kafka and builds 
 - Flushes based on size or idle timeout
 - Commits offsets after successful upload
 - Builds an index object for each uploaded data object and records it in the Table of Contents.
+- Uploads each data object to the directory of its tenant: `objects/tenants/<tenant>/<prefix>/<rest>`. `<prefix>` is the first `-dataobj.uploader.sha-prefix-size` characters of the SHA-224 of the object, and `<rest>` is the remainder. The compactor writes its log objects to the same tenant directories, but its `<prefix>` is always two characters long.
+- Uploads each index object to `indexes/tenants/<tenant>/<prefix>/<rest>` in the index storage. `<prefix>` is always the first two characters of the SHA-224.
 
 ### Metastore
 
@@ -513,10 +508,10 @@ HTTP service for inspecting data objects.
 
 ```bash
 # Inspect data object structure
-go run ./pkg/dataobj/tools/inspect.go -path objects/ab/cd123...
+go run ./pkg/dataobj/tools/inspect.go -path objects/tenants/<tenant>/ab/cd123...
 
 # Show statistics
-go run ./pkg/dataobj/tools/stats.go -path objects/ab/cd123...
+go run ./pkg/dataobj/tools/stats.go -path objects/tenants/<tenant>/ab/cd123...
 ```
 
 ### Explorer Service

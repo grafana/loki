@@ -40,6 +40,7 @@ import (
 	"google.golang.org/grpc/internal/xds/xdsclient"
 	"google.golang.org/grpc/internal/xds/xdsclient/xdsresource"
 	"google.golang.org/grpc/internal/xds/xdsdepmgr"
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/resolver"
 )
 
@@ -104,6 +105,7 @@ func init() {
 
 	rinternal.NewWRR = wrr.NewRandom
 	rinternal.NewXDSClient = xdsclient.DefaultPool.NewClient
+	rinternal.OnCommittedFuncFromContext = onCommittedFuncFromContext
 }
 
 type xdsResolverBuilder struct {
@@ -242,7 +244,7 @@ type xdsResolver struct {
 	// i.e ResolveNow() and Close(), are guaranteed to execute in the context of
 	// this serializer's callback. We use the serializer because these shared
 	// states are accessed by each RPC when it is committed, and so
-	// serializer is preffered over a mutex.
+	// serializer is preferred over a mutex.
 	serializer       *grpcsync.CallbackSerializer
 	serializerCancel context.CancelFunc
 
@@ -673,6 +675,11 @@ type interceptorList struct {
 }
 
 func (il *interceptorList) NewStream(ctx context.Context, ri iresolver.RPCInfo, newStream func(ctx context.Context, opts ...grpc.CallOption) (grpc.ClientStream, error), opts ...grpc.CallOption) (grpc.ClientStream, error) {
+	onCommit := onCommittedFuncFromContext(ctx)
+	if onCommit == nil {
+		return nil, fmt.Errorf("xds: onCommit callback not found in context")
+	}
+
 	for idx := len(il.interceptors) - 1; idx >= 0; idx-- {
 		ns := newStream
 		i := il.interceptors[idx]
@@ -680,13 +687,52 @@ func (il *interceptorList) NewStream(ctx context.Context, ri iresolver.RPCInfo, 
 			return i.NewStream(ctx, ri, ns, opts...)
 		}
 	}
-	return newStream(ctx, opts...)
+
+	newOpts := slices.Clone(opts)
+	newOpts = append(newOpts, grpc.OnFinish(func(error) { onCommit() }))
+	cs, err := newStream(ctx, newOpts...)
+	if err != nil {
+		onCommit()
+		return nil, err
+	}
+	return &wrappedClientStream{
+		ClientStream: cs,
+		onCommit:     onCommit,
+	}, nil
 }
 
 func (il *interceptorList) Close() {
 	for _, i := range il.interceptors {
 		i.Close()
 	}
+}
+
+// wrappedClientStream wraps a grpc.ClientStream and invokes a callback when the
+// RPC is committed. This is used to manage reference counts for clusters and
+// plugins in the xdsResolver.
+type wrappedClientStream struct {
+	grpc.ClientStream        // ClientStream possibly wrapped by xDS HTTP filters.
+	onCommit          func() // Callback to invoke when the RPC is committed. Assumed to be idempotent.
+}
+
+func (ws *wrappedClientStream) Header() (metadata.MD, error) {
+	defer ws.onCommit()
+	return ws.ClientStream.Header()
+}
+
+func (ws *wrappedClientStream) Trailer() metadata.MD {
+	defer ws.onCommit()
+	return ws.ClientStream.Trailer()
+}
+
+func (ws *wrappedClientStream) Context() context.Context {
+	defer ws.onCommit()
+	return ws.ClientStream.Context()
+}
+
+func (ws *wrappedClientStream) RecvMsg(m any) error {
+	defer ws.onCommit()
+	return ws.ClientStream.RecvMsg(m)
 }
 
 // getOrCreateClientFilter retrieves an existing client filter from the

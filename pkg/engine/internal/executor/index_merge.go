@@ -47,29 +47,36 @@ func (c *Context) executeIndexMerge(_ context.Context, node *physical.IndexMerge
 
 func (c *Context) doIndexMerge(ctx context.Context, node *physical.IndexMerge) ([]v2.ResultArtifact, error) {
 	// Check prerequisites
-	if c.bucket == nil {
+	if c.indexBucket == nil {
 		return nil, errors.New("no object store bucket configured")
 	}
 
-	objects, runs, layout, err := c.classifyRuns(ctx, node)
+	objects, runs, traits, err := c.classifyRuns(ctx, node)
 	if err != nil {
 		return nil, fmt.Errorf("classifying runs: %w", err)
 	}
 
-	out, err := c.newIndexOutput(node.Tenant, layout)
+	out, err := c.newIndexOutput(node.Tenant, traits.layout, traits.compaction)
 	if err != nil {
 		return nil, err
 	}
 	defer out.reset()
 
-	if err := c.mergePostingsInto(ctx, runs, node.KeySpan, keepAll, out); err != nil {
+	var tracker postings.RowReaderStatsTracker
+	if c.indexMergeObserver != nil {
+		tracker = postings.NewOnPagesDownloadedFunc(func(compressedBytes, uncompressedBytes int64) {
+			c.indexMergeObserver.ObserveIndexMergeInput(node.Tenant, compressedBytes, uncompressedBytes)
+		})
+	}
+
+	if err := c.mergePostingsInto(ctx, runs, node.KeySpan, keepAll, out, tracker); err != nil {
 		return nil, fmt.Errorf("merging postings: %w", err)
 	}
 	statsObjects, err := statsSources(node, objects)
 	if err != nil {
 		return nil, err
 	}
-	if err := c.mergeStatsInto(ctx, statsObjects, keepAll, out); err != nil {
+	if err := c.mergeStatsInto(ctx, statsObjects, keepAll, out, tracker); err != nil {
 		return nil, fmt.Errorf("merging stats: %w", err)
 	}
 
@@ -129,10 +136,10 @@ func statsSources(node *physical.IndexMerge, objects []objectSections) ([]object
 // error if an object appears in more than one run, or in two places of one
 // run.
 //
-// classifyRuns also returns the stream layout of the source indexes. It
-// returns an error if they record different layouts, or if only some record
-// one.
-func (c *Context) classifyRuns(ctx context.Context, node *physical.IndexMerge) ([]objectSections, [][]sourceSection, streams.Layout, error) {
+// classifyRuns also returns the stream layout and the compaction of the source
+// indexes. It returns an error if they record different layouts, or if only
+// some record one. It returns an error if they record different size levels.
+func (c *Context) classifyRuns(ctx context.Context, node *physical.IndexMerge) ([]objectSections, [][]sourceSection, sourceTraits, error) {
 	// Deduplicate source objects by path. One object may be referenced by
 	// several SectionRefs of one run; we open and scan it exactly once.
 	objects := make(map[string]*dataobj.Object)
@@ -153,7 +160,7 @@ func (c *Context) classifyRuns(ctx context.Context, node *physical.IndexMerge) (
 			if owner, seen := runOf[path]; seen {
 				last := runPaths[owner][len(runPaths[owner])-1]
 				if owner != runIdx || last != path {
-					return nil, nil, streams.Layout{}, fmt.Errorf("object %q of run %d appears in more than one place of the runs of the merge, also in run %d", path, runIdx, owner)
+					return nil, nil, sourceTraits{}, fmt.Errorf("object %q of run %d appears in more than one place of the runs of the merge, also in run %d", path, runIdx, owner)
 				}
 			} else {
 				runOf[path] = runIdx
@@ -167,9 +174,9 @@ func (c *Context) classifyRuns(ctx context.Context, node *physical.IndexMerge) (
 			if _, seen := objects[sectionRef.ObjectPath]; seen {
 				continue
 			}
-			obj, openErr := dataobj.FromBucket(ctx, c.bucket, sectionRef.ObjectPath, indexPrefetchBytes)
+			obj, openErr := dataobj.FromBucket(ctx, c.indexBucket, sectionRef.ObjectPath, indexPrefetchBytes)
 			if openErr != nil {
-				return nil, nil, streams.Layout{}, fmt.Errorf("opening object %q: %w", sectionRef.ObjectPath, openErr)
+				return nil, nil, sourceTraits{}, fmt.Errorf("opening object %q: %w", sectionRef.ObjectPath, openErr)
 			}
 			objects[sectionRef.ObjectPath] = obj
 		}
@@ -187,7 +194,10 @@ func (c *Context) classifyRuns(ctx context.Context, node *physical.IndexMerge) (
 	// are skipped silently. openFilterSources also skips streams sections, but
 	// it rejects every other type.
 	grouped := make([]objectSections, 0, len(paths))
-	var layout sourceLayout
+	var (
+		layout     sourceLayout
+		compaction sourceCompaction
+	)
 	for _, path := range paths {
 		obj := objects[path]
 		group := objectSections{path: path}
@@ -213,10 +223,13 @@ func (c *Context) classifyRuns(ctx context.Context, node *physical.IndexMerge) (
 			}
 		}
 		if !node.KeySpan.IsAll() && found != len(referenced[path]) {
-			return nil, nil, streams.Layout{}, fmt.Errorf("object %q: %d of the %d referenced sections are not postings sections of tenant %q", path, len(referenced[path])-found, len(referenced[path]), node.Tenant)
+			return nil, nil, sourceTraits{}, fmt.Errorf("object %q: %d of the %d referenced sections are not postings sections of tenant %q", path, len(referenced[path])-found, len(referenced[path]), node.Tenant)
 		}
 		if err := layout.add(ctx, path, obj, node.Tenant); err != nil {
-			return nil, nil, streams.Layout{}, err
+			return nil, nil, sourceTraits{}, err
+		}
+		if err := compaction.add(path, obj); err != nil {
+			return nil, nil, sourceTraits{}, err
 		}
 		if len(group.postings) > 0 || len(group.stats) > 0 {
 			grouped = append(grouped, group)
@@ -225,7 +238,7 @@ func (c *Context) classifyRuns(ctx context.Context, node *physical.IndexMerge) (
 
 	merged, err := layout.shared()
 	if err != nil {
-		return nil, nil, streams.Layout{}, err
+		return nil, nil, sourceTraits{}, err
 	}
 
 	byPath := make(map[string]objectSections, len(grouped))
@@ -238,7 +251,49 @@ func (c *Context) classifyRuns(ctx context.Context, node *physical.IndexMerge) (
 			runs[i] = append(runs[i], sectionsOf(path, byPath[path].postings)...)
 		}
 	}
-	return grouped, runs, merged, nil
+	return grouped, runs, sourceTraits{layout: merged, compaction: compaction.shared()}, nil
+}
+
+// sourceTraits holds what the output index of a merge or a filter takes from
+// its source index objects.
+type sourceTraits struct {
+	layout     streams.Layout
+	compaction dataobj.SizeLeveledCompaction
+}
+
+// sourceCompaction collects the compactions that the source index objects of
+// one task record.
+//
+// The output index records the level of the log objects it indexes. A source
+// that records no level, or level 0, says nothing about it. All sources that
+// record a level must agree, because the output has one level.
+type sourceCompaction struct {
+	compaction dataobj.SizeLeveledCompaction
+	path       string
+}
+
+// add records the compaction of obj, the source index object at path. It
+// returns an error if obj records a level that differs from the level of an
+// earlier source.
+func (s *sourceCompaction) add(path string, obj *dataobj.Object) error {
+	compaction, ok := obj.SizeLeveledCompaction()
+	if !ok || compaction.Level == 0 {
+		return nil
+	}
+	if s.path != "" && compaction != s.compaction {
+		return fmt.Errorf("index %q has size level %d, but index %q has %d", path, compaction.Level, s.path, s.compaction.Level)
+	}
+	s.compaction, s.path = compaction, path
+	return nil
+}
+
+// shared returns the compaction of the sources. It is [compactedIndex] if no
+// source records a level, as for the indexes that an older compactor wrote.
+func (s *sourceCompaction) shared() dataobj.SizeLeveledCompaction {
+	if s.path == "" {
+		return compactedIndex
+	}
+	return s.compaction
 }
 
 // sourceLayout collects the stream layouts that the source index objects of
@@ -308,8 +363,10 @@ func keepAll(string) bool { return true }
 //
 // The readers skip the pages that hold no key of keySpan, so a task of a
 // merge split by key span reads little more than its own range.
-func (c *Context) mergePostingsInto(ctx context.Context, runs [][]sourceSection, keySpan postings.KeySpan, keep func(logObjectPath string) bool, out *indexOutput) error {
-	readers := postingsSequences(ctx, runs, keySpan)
+//
+// tracker is optional. The readers report their stats to it.
+func (c *Context) mergePostingsInto(ctx context.Context, runs [][]sourceSection, keySpan postings.KeySpan, keep func(logObjectPath string) bool, out *indexOutput, tracker postings.RowReaderStatsTracker) error {
+	readers := postingsSequences(ctx, runs, keySpan, tracker)
 	if len(readers) == 0 {
 		return nil
 	}
@@ -371,9 +428,9 @@ func (c *Context) mergePostingsInto(ctx context.Context, runs [][]sourceSection,
 // postingsSequences returns one sequence over the postings rows of each run
 // that has postings sections, for the K-way merge. The sequences return only
 // the rows whose posting key is in keySpan, and fail on a row out of order.
-func postingsSequences(ctx context.Context, runs [][]sourceSection, keySpan postings.KeySpan) []sequence[postings.Row] {
+func postingsSequences(ctx context.Context, runs [][]sourceSection, keySpan postings.KeySpan, tracker postings.RowReaderStatsTracker) []sequence[postings.Row] {
 	open := func(ctx context.Context, sec *dataobj.Section) (iter.CloseIterator[postings.Row], error) {
-		return openPostingsReader(ctx, sec, keySpan)
+		return openPostingsReader(ctx, sec, keySpan, tracker)
 	}
 	readers := make([]sequence[postings.Row], 0, len(runs))
 	for _, run := range runs {
@@ -394,7 +451,12 @@ func postingsSequences(ctx context.Context, runs [][]sourceSection, keySpan post
 // mergeStatsInto merges the stats sections of all source index objects with a
 // K-way loser-tree merge. It writes a row to out only if keep returns true for
 // the log object path of the row.
-func (c *Context) mergeStatsInto(ctx context.Context, objects []objectSections, keep func(logObjectPath string) bool, out *indexOutput) error {
+//
+// tracker is optional. The readers report their stats to it.
+func (c *Context) mergeStatsInto(ctx context.Context, objects []objectSections, keep func(logObjectPath string) bool, out *indexOutput, tracker stats.RowReaderStatsTracker) error {
+	open := func(ctx context.Context, sec *dataobj.Section) (iter.CloseIterator[stats.Stat], error) {
+		return openStatsReader(ctx, sec, tracker)
+	}
 	readers := make([]sequence[stats.Stat], 0, len(objects))
 	for _, obj := range objects {
 		if len(obj.stats) == 0 {
@@ -404,7 +466,7 @@ func (c *Context) mergeStatsInto(ctx context.Context, objects []objectSections, 
 			ctx:      ctx,
 			sections: sectionsOf(obj.path, obj.stats),
 			seqIdx:   len(readers),
-			open:     openStatsReader,
+			open:     open,
 		})
 	}
 	if len(readers) == 0 {
@@ -569,8 +631,8 @@ func (s *sectionConcatSeq[R]) Close() error {
 
 // openPostingsReader opens a postings section and returns an iterator over its
 // rows whose posting key is in keySpan.
-func openPostingsReader(ctx context.Context, sec *dataobj.Section, keySpan postings.KeySpan) (iter.CloseIterator[postings.Row], error) {
-	ps, err := postings.Open(ctx, sec)
+func openPostingsReader(ctx context.Context, sec *dataobj.Section, keySpan postings.KeySpan, tracker postings.RowReaderStatsTracker) (iter.CloseIterator[postings.Row], error) {
+	ps, err := postings.Open(ctx, sec, postings.SectionRef{})
 	if err != nil {
 		return nil, err
 	}
@@ -582,7 +644,7 @@ func openPostingsReader(ctx context.Context, sec *dataobj.Section, keySpan posti
 	if predicate != nil {
 		predicates = []postings.Predicate{predicate}
 	}
-	reader := postings.NewReader(postings.ReaderOptions{Columns: ps.Columns(), Predicates: predicates})
+	reader := postings.NewReader(postings.ReaderOptions{ProjectedColumns: ps.Columns(), Predicates: predicates, StatsTracker: tracker})
 	if err := reader.Open(ctx); err != nil {
 		return nil, fmt.Errorf("opening postings reader: %w", err)
 	}
@@ -590,12 +652,12 @@ func openPostingsReader(ctx context.Context, sec *dataobj.Section, keySpan posti
 }
 
 // openStatsReader opens a stats section and returns a row iterator over it.
-func openStatsReader(ctx context.Context, sec *dataobj.Section) (iter.CloseIterator[stats.Stat], error) {
+func openStatsReader(ctx context.Context, sec *dataobj.Section, tracker stats.RowReaderStatsTracker) (iter.CloseIterator[stats.Stat], error) {
 	ss, err := stats.Open(ctx, sec)
 	if err != nil {
 		return nil, err
 	}
-	return stats.NewRowReader(ctx, ss), nil
+	return stats.NewRowReader(ctx, ss, tracker), nil
 }
 
 // sequence[R] is one group cursor for the K-way merge. It is an

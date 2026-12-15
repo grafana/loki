@@ -54,6 +54,11 @@ type RowReaderOptions struct {
 
 type RowReaderStatsTracker interface {
 	OnColumnPredicateBuilt(column Column, stats ColumnReadPageStats)
+
+	// OnPagesDownloaded receives the compressed and the uncompressed size of
+	// each batch of pages that the reader downloads. The reader does not report
+	// the pages that it prunes.
+	OnPagesDownloaded(compressedBytes, uncompressedBytes int64)
 }
 
 type ColumnReadPageStats struct {
@@ -67,14 +72,12 @@ type RowReader struct {
 	opts  RowReaderOptions
 	ready bool // ready is true if the RowReader has been initialized.
 
-	columns              []Column              // opts.ProjectedColumns, then the columns that only predicates read.
-	projectedColumns     []Column              // Prefix of columns: the columns that Read keeps in Row.Values.
-	columnsLookup        map[Column]int        // Find the index of a column in columns. The keys are the columns of the options, not the wrapped ones of the downloader.
-	primaryColumnIndexes []int                 // Indexes of primary columns in columns.
-	compiledPredicates   []compiledPredicate   // opts.Predicates with column indexes resolved, one per predicate.
-	keepBatchPredicates  []*keepBatchPredicate // One per predicate, nil for a row by row predicate.
-	keepScratch          []int32               // Scratch for the indexes that KeepBatch returns.
-	firstIsStreamID      bool                  // Whether the first predicate is a stream ID predicate.
+	columns              []Column            // opts.ProjectedColumns, then the columns that only predicates read.
+	projectedColumns     []Column            // Prefix of columns: the columns that Read keeps in Row.Values.
+	columnsLookup        map[Column]int      // Find the index of a column in columns. The keys are the columns of the options, not the wrapped ones of the downloader.
+	primaryColumnIndexes []int               // Indexes of primary columns in columns.
+	compiledPredicates   []compiledPredicate // opts.Predicates with column indexes resolved, one per predicate.
+	firstIsStreamID      bool                // Whether the first predicate is a stream ID predicate.
 
 	dl     *rowReaderDownloader // Bulk page download manager.
 	row    int64                // The current row being read.
@@ -312,11 +315,10 @@ func (r *RowReader) readAndFilterPrimaryColumns(ctx context.Context, readSize in
 	// The first predicate finds its columns already filled, so it only filters.
 	for i, p := range r.opts.Predicates {
 		var readBytes int64
-		if r.keepBatchPredicates[i] != nil {
-			passCount, readBytes, err = r.evalKeepBatchPredicate(ctx, r.keepBatchPredicates[i], s[:readSize])
-		} else {
-			passCount, readBytes, err = r.evalPredicate(ctx, p, r.compiledPredicates[i], s[:readSize], filledColumns)
-		}
+
+		// A func predicate runs Keep on each row here and never runs KeepBatch. KeepBatch takes an
+		// array, but the values are in rows by the time evalPredicate tests them.
+		passCount, readBytes, err = r.evalPredicate(ctx, p, r.compiledPredicates[i], s[:readSize], filledColumns)
 		if err != nil {
 			return rowsRead, 0, err
 		}
@@ -395,46 +397,6 @@ func (r *RowReader) evalPredicate(ctx context.Context, p Predicate, compiled com
 	return passCount, filledBytes, nil
 }
 
-// evalKeepBatchPredicate reads the column of bp for rows and keeps the rows that pass. It moves the
-// passing rows to the front of rows. It returns the number of passing rows and the size in
-// bytes of the values it read. It copies the value of a passing row into the row only when the
-// column is projected. On error it returns zero values.
-func (r *RowReader) evalKeepBatchPredicate(ctx context.Context, bp *keepBatchPredicate, rows []Row) (int, int64, error) {
-	var (
-		pass      = 0
-		readBytes int64
-		keep      = r.keepScratch
-	)
-	_, err := r.inner.visitColumn(ctx, r.allColumns()[bp.index], rows, func(offset int, values *columnar.UTF8) error {
-		readBytes += int64(values.DataLen())
-
-		keep = bp.predicate.KeepBatch(bp.predicate.Column, values, keep[:0])
-		prev := int32(-1)
-		for _, k := range keep {
-			if k <= prev || int(k) >= values.Len() {
-				return fmt.Errorf("batch predicate kept index %d of %d values after index %d, want ascending indexes in range", k, values.Len(), prev)
-			}
-			prev = k
-
-			// Ascending indexes guarantee pass <= j. We move rows[j] to rows[pass] by *swapping* the
-			// rows. Copying would result in the Row.Values slice existing in two places in the
-			// buffer, which causes memory corruption when filling in rows.
-			j := offset + int(k)
-			rows[pass], rows[j] = rows[j], rows[pass]
-			if bp.projected {
-				copyUTF8Value(&rows[pass].Values[bp.index], values, int(k))
-			}
-			pass++
-		}
-		return nil
-	})
-	r.keepScratch = keep[:0]
-	if err != nil {
-		return 0, 0, err
-	}
-	return pass, readBytes, nil
-}
-
 // alignRow returns r.row if it is a valid row in ranges, or adjusts r.row to
 // the next valid row in ranges.
 func (r *RowReader) alignRow() (uint64, error) {
@@ -463,68 +425,6 @@ func (r *RowReader) compilePredicates() error {
 		r.compiledPredicates = append(r.compiledPredicates, cp)
 	}
 	return nil
-}
-
-// initKeepBatchPredicates decides which predicates [RowReader.Read] runs on an array of values at
-// once. Read calls KeepBatch only for a func predicate that sets KeepBatch and:
-//   - is not the first predicate,
-//   - is not inside And, Or or Not,
-//   - reads a binary column,
-//   - reads a column that no other predicate reads.
-//
-// Read calls Keep for every other predicate.
-func (r *RowReader) initKeepBatchPredicates() {
-	r.keepBatchPredicates = make([]*keepBatchPredicate, len(r.opts.Predicates))
-
-	// predicatesPerColumn counts the leaf predicates that read each column.
-	predicatesPerColumn := make(map[Column]int)
-	for _, p := range r.opts.Predicates {
-		WalkPredicateColumn(p, func(c Column) { predicatesPerColumn[c]++ })
-	}
-
-	for i, p := range r.opts.Predicates {
-		// Only a FuncPredicate with a KeepBatch function can run on an array. A predicate inside
-		// an And, Or or Not is not a FuncPredicate here, so it stays on the row path.
-		fp, ok := p.(FuncPredicate)
-		if !ok || fp.KeepBatch == nil {
-			continue
-		}
-
-		// ReadColumns reads the columns of the first predicate into every row before the predicates
-		// run. KeepBatch would have nothing left to skip there.
-		if i == 0 {
-			continue
-		}
-
-		// The KeepBatch path does not mark its column as filled. A second predicate on the same column
-		// would read it again and count its bytes twice. So predicates that share a column stay on
-		// the row path.
-		if predicatesPerColumn[fp.Column] != 1 {
-			continue
-		}
-
-		// KeepBatch tests an array of binary values.
-		if fp.Column.ColumnDesc().Type.Physical != datasetmd.PHYSICAL_TYPE_BINARY {
-			continue
-		}
-
-		index, ok := r.columnsLookup[fp.Column]
-		if !ok {
-			continue
-		}
-		r.keepBatchPredicates[i] = &keepBatchPredicate{
-			predicate: fp,
-			index:     index,
-			projected: index < len(r.projectedColumns),
-		}
-	}
-}
-
-// keepBatchPredicate is a predicate that the reader tests on an array of values at once.
-type keepBatchPredicate struct {
-	predicate FuncPredicate
-	index     int  // Index of the column of predicate in the values of a Row.
-	projected bool // Whether the column is projected, so the value goes into the rows that pass.
 }
 
 // buildMask returns an iterator that yields row ranges from full that are not
@@ -608,7 +508,6 @@ func (r *RowReader) clearInitState() {
 	r.projectedColumns = nil
 	r.primaryColumnIndexes = sliceclear.Clear(r.primaryColumnIndexes)
 	r.compiledPredicates = sliceclear.Clear(r.compiledPredicates)
-	r.keepBatchPredicates = sliceclear.Clear(r.keepBatchPredicates)
 }
 
 func (r *RowReader) init(ctx context.Context) error {
@@ -628,7 +527,6 @@ func (r *RowReader) init(ctx context.Context) error {
 	if err := r.compilePredicates(); err != nil {
 		return err
 	}
-	r.initKeepBatchPredicates()
 	r.firstIsStreamID = len(r.opts.Predicates) > 0 && isStreamIDPredicate(r.opts.Predicates[0])
 
 	if err := r.initDownloader(ctx); err != nil {
@@ -724,6 +622,7 @@ func (r *RowReader) initDownloader(ctx context.Context) error {
 		r.dl.Reset(r.opts.Dataset)
 	}
 
+	r.dl.statsTracker = r.opts.StatsTracker
 	r.dl.targetCompressedBytes = defaultTargetDownloadedBytes
 	if r.opts.PrefetchAllOnOpen {
 		r.dl.targetCompressedBytes = 0

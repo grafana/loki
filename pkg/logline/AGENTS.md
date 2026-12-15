@@ -18,7 +18,7 @@ review.
 | --- | --- | --- | --- |
 | v3 | Supported | footer 4 | v3 |
 | v4 | Current (`CurrentVersion`) | v3 bytes | packed numeric terms |
-| v5 | In development. Do not set `-logline-index.version=v5` | footer 5; postings hold cells of the index's day and there is no document table | v4's extractor, forked into `internal/v5` |
+| v5 | In development. Do not set `-logline-index.version=v5` | footer 5; postings hold cells of the index's day, there is no document table, and term blocks flag MatchesAll terms | v4's extractor, forked into `internal/v5` |
 
 v5 will change. It is registered so the fork can be tested, and `CurrentVersion` stays `"v4"` so a binary upgrade does not write it.
 

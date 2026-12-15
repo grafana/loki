@@ -32,7 +32,7 @@ Simple Scalable Deployment (SSD) mode is being deprecated and removed in Loki 4.
 
 ## Zone-aware replication
 
-When deploying in [microservices](https://grafana.com/docs/loki/<LOKI_VERSION>/setup/install/helm/install-microservices/) mode, the chart enables **zone-aware replication** for ingesters by default (`ingester.zoneAwareReplication.enabled: true`). This creates three ingester StatefulSets (zone-a, zone-b, zone-c) and requires enabling the `rollout-operator` subchart (`rollout_operator.enabled: true`) for coordinated zone rollouts. Zone-aware replication allows multiple ingesters within a single zone to be shut down and restarted simultaneously during rollouts, while the remaining two zones guarantee at least one copy of the data.
+When deploying in [microservices](https://grafana.com/docs/loki/<LOKI_VERSION>/setup/install/helm/install-microservices/) mode, the chart enables **zone-aware replication** for ingesters by default (`ingester.zoneAwareReplication.enabled: true`). This creates three ingester StatefulSets (zone-a, zone-b, zone-c) and requires enabling the `rollout-operator` subchart (`rollout_operator.enabled: true`) for coordinated zone rollouts. Zone-aware replication allows multiple ingesters within a single zone to be shut down and restarted simultaneously during rollouts, while the remaining two zones guarantee at least one copy of the data. The ruler also receives zone-awareness flags when ingester zone-aware replication is enabled, so that ruler queries respect zone-aware read consistency.
 
 To disable zone-aware replication (for example, in a development or test environment):
 
@@ -70,6 +70,16 @@ loki:
 
 The **overrides exporter** (`overridesExporter`) is an optional component that exposes per-tenant configuration overrides as Prometheus metrics. It is disabled by default (`overridesExporter.enabled: false`). Enable it when you need visibility into tenancy-level limit settings.
 
+## Ruler dedicated query path
+
+By default, ruler alert and recording rule evaluations share the same querier and query-frontend components that serve user and Grafana queries. In Distributed mode, you can isolate ruler queries onto a dedicated query path by setting `ruler.remoteEvaluationDedicatedQueryPath: true`. This deploys three additional components:
+
+- `ruler-querier`: A querier instance dedicated to ruler evaluations.
+- `ruler-query-frontend`: A query-frontend instance dedicated to ruler evaluations.
+- `ruler-query-scheduler`: A query-scheduler instance dedicated to ruler evaluations.
+
+When enabled, the chart configures the ruler to use `remote` evaluation mode and routes its queries through the dedicated path. This prevents heavy ruler workloads from affecting interactive query latency.
+
 ## Bloom filters (deprecated)
 
 Bloom filters are deprecated and will be removed in a future release.
@@ -104,11 +114,13 @@ This chart installs the [Loki Canary app](https://grafana.com/docs/loki/<LOKI_VE
 ## Gateway
 
 By default and inspired by Grafana's [Tanka setup](https://github.com/grafana/loki/blob/main/production/ksonnet/loki), the chart
-installs the gateway component which is an NGINX that exposes the Loki API and automatically proxies requests to the correct
+installs the gateway component, which is an nginx reverse proxy that exposes the Loki API and automatically proxies requests to the correct
 Loki components (read or write, or single instance in the case of filesystem storage).
 You can expose Loki either through `gateway.ingress` (with `gateway.enabled: true`) or through the top-level `ingress` key (with `gateway.enabled: false`), but not both.
 If the gateway is enabled, Grafana and log shipping agents, such as Grafana Alloy, should be configured to use the gateway.
 If NetworkPolicies are enabled, they are more restrictive if the gateway is enabled.
+
+An experimental Envoy-based gateway implementation is also available. Set `gateway.type: envoy` to use it instead of nginx. The Envoy gateway provides the same Loki API routing and deployment-mode support as the nginx gateway, with additional authentication options (JWT validation, client certificate mapping). Its configuration values under `gateway.envoyConfig` may change in minor chart releases. See the chart's [README](https://github.com/grafana-community/helm-charts/tree/main/charts/loki#gateway-proxy) for full Envoy gateway documentation.
 
 ## Caching
 

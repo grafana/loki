@@ -139,6 +139,24 @@ overrides:
 
 		require.EqualError(t, err, "invalid override for tenant 29: dataobj_shard_factor: shard factor 512 is more than the maximum 256")
 	})
+
+	t.Run("loads an override that raises only max_query_series above the default max_query_intermediate_series", func(t *testing.T) {
+		defaults := setDefaultLimitsForYAML(t)
+		defaults.MaxQueryIntermediateSeries = 2000
+		validation.SetDefaultLimitsForYAMLUnmarshalling(defaults)
+
+		cfg, err := loadRuntimeConfig(strings.NewReader(
+			`
+overrides:
+    "29":
+        max_query_series: 5000
+`))
+
+		require.NoError(t, err)
+		limits := cfg.(*runtimeConfigValues).TenantLimits["29"]
+		require.Equal(t, 5000, limits.MaxQuerySeries)
+		require.Equal(t, 2000, limits.MaxQueryIntermediateSeries)
+	})
 }
 
 func Test_DefaultConfig(t *testing.T) {

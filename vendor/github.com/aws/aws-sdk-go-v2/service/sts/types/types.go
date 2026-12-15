@@ -470,6 +470,66 @@ func (v *TransactionContext) Deserialize(d smithy.ShapeDeserializer) error {
 	})
 }
 
+// A SPIFFE trust bundle and the trust domain that it belongs to.
+type TrustBundleEntry struct {
+
+	// The SPIFFE trust bundle for the trust domain, as a JSON document. The document
+	// is a JSON Web Key (JWK) Set, as defined in [RFC 7517], with the following members:
+	//
+	//   - spiffe_refresh_hint – How often, in seconds, to get the trust bundle again.
+	//
+	//   - keys – The public keys for the trust domain. A key with a use value of
+	//   x509-svid verifies X509-SVIDs, and its x5c member contains the root
+	//   certificate authority (CA) certificate. A key with a use value of jwt-svid
+	//   verifies JWT-SVIDs, and its kid member matches the kid header of the JWT-SVIDs
+	//   that it signs.
+	//
+	// For more information, see [SPIFFE Trust Domain and Bundle].
+	//
+	// [RFC 7517]: https://tools.ietf.org/html/rfc7517
+	// [SPIFFE Trust Domain and Bundle]: https://github.com/spiffe/spiffe/blob/main/standards/SPIFFE_Trust_Domain_and_Bundle.md
+	//
+	// This member is required.
+	Bundle *string
+
+	// The SPIFFE trust domain that the trust bundle is for, for example example.org .
+	// The SPIFFE IDs of workloads in this trust domain begin with spiffe:// followed
+	// by the trust domain.
+	//
+	// This member is required.
+	TrustDomain *string
+
+	noSmithyDocumentSerde
+}
+
+func (v *TrustBundleEntry) Serialize(s smithy.ShapeSerializer) {
+	s.WriteStruct(schemas.TrustBundleEntry)
+	v.SerializeMembers(s)
+	s.CloseStruct()
+}
+
+func (v *TrustBundleEntry) SerializeMembers(s smithy.ShapeSerializer) {
+	if v.Bundle != nil {
+		s.WriteString(schemas.TrustBundleEntry_Bundle, *v.Bundle)
+	}
+	if v.TrustDomain != nil {
+		s.WriteString(schemas.TrustBundleEntry_TrustDomain, *v.TrustDomain)
+	}
+}
+func (v *TrustBundleEntry) Deserialize(d smithy.ShapeDeserializer) error {
+	return smithy.ReadStruct(d, schemas.TrustBundleEntry, func(s *smithy.Schema) error {
+		switch s {
+		case schemas.TrustBundleEntry_Bundle:
+			v.Bundle = new(string)
+			return d.ReadString(schemas.TrustBundleEntry_Bundle, v.Bundle)
+		case schemas.TrustBundleEntry_TrustDomain:
+			v.TrustDomain = new(string)
+			return d.ReadString(schemas.TrustBundleEntry_TrustDomain, v.TrustDomain)
+		}
+		return nil
+	})
+}
+
 // The trusted identity propagation context that Amazon Web Services STS set in a
 // session from the identity provider's token. A member is absent when the session
 // has none of its keys.

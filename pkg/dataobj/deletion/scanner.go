@@ -1,13 +1,13 @@
 // Package deletion finds the data objects of a tenant that no ToC can reach,
 // and records them. A later sweep compares the records to find deletion
-// candidates.
+// candidates. The sweep logs the candidates, and the caller can delete them
+// with DeleteObjects.
 package deletion
 
 import (
 	"context"
 	"errors"
 	"fmt"
-	"path"
 	"slices"
 	"strings"
 	"time"
@@ -16,6 +16,7 @@ import (
 	"github.com/go-kit/log/level"
 	"github.com/thanos-io/objstore"
 
+	"github.com/grafana/loki/v3/pkg/dataobj"
 	"github.com/grafana/loki/v3/pkg/dataobj/metastore"
 )
 
@@ -57,20 +58,19 @@ func NewFileListScanner(bucket objstore.BucketReader, logger log.Logger) (*FileL
 // only unreachable objects. The caller removes the reachable objects.
 //
 // List lists the tenant directories only. The path of an object in a tenant
-// directory names its tenant. Objects outside the tenant directories, for
-// example uncompacted objects in objects/<prefix>/, are not in the list.
+// directory names its tenant.
 //
 // List returns an error if a listing fails, or if the bucket does not report
 // the modification time of an object.
 func (s *FileListScanner) List(ctx context.Context, tenant string, now time.Time) ([]string, error) {
-	if err := validateTenant(tenant); err != nil {
+	if err := dataobj.ValidateTenantID(tenant); err != nil {
 		return nil, err
 	}
 
 	start := time.Now()
 	sc := &scan{bucket: s.bucket, cutoff: now.Add(-MinObjectAge)}
-	for _, root := range []string{"objects", path.Join(metastore.IndexStoragePrefix, "indexes")} {
-		dir := tenantDir(root, tenant)
+	for _, tenantsDir := range tenantsDirs() {
+		dir := tenantsDir + tenant + objstore.DirDelim
 		if err := sc.listDir(ctx, dir); err != nil {
 			return nil, fmt.Errorf("listing objects in %s: %w", dir, err)
 		}
@@ -92,16 +92,14 @@ func (s *FileListScanner) List(ctx context.Context, tenant string, now time.Time
 	return sc.paths, nil
 }
 
-// tenantDir returns the directory below root that holds the objects of
-// tenant.
-func tenantDir(root, tenant string) string {
-	return tenantsDir(root) + tenant + objstore.DirDelim
-}
-
-// tenantsDir returns the directory below root that holds the directories of
-// all tenants.
-func tenantsDir(root string) string {
-	return root + "/tenants/"
+// tenantsDirs returns the directories that hold the directories of all
+// tenants: one in the data object storage and one in the index storage. Each
+// ends with a slash.
+func tenantsDirs() []string {
+	return []string{
+		dataobj.ObjectsDirectory.TenantsPrefix(),
+		metastore.IndexStoragePrefix + "/" + dataobj.IndexDirectory.TenantsPrefix(),
+	}
 }
 
 // scan holds the state of one List call. It is not safe for concurrent use.

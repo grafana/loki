@@ -269,7 +269,7 @@ func Test_jsonParser_Parse(t *testing.T) {
 				b.Set(StructuredMetadataLabel, key, value)
 			}
 
-			_, _ = j.Process(0, tt.line, b)
+			_, _ = j.Process(0, UnsafeBytes{UnsafeData: tt.line}, b)
 			labels := b.LabelsResult().Labels()
 			require.Equal(t, origLine, string(tt.line), "original log line was modified")
 			require.Equal(t, tt.want, labels)
@@ -289,7 +289,7 @@ func Test_jsonParser_Parse(t *testing.T) {
 		b := NewBaseLabelsBuilder().ForLabels(lbs, labels.StableHash(lbs))
 		for range 2 {
 			b.Reset()
-			_, _ = j.Process(0, []byte(`{" ":"1","baz":"2"}`), b)
+			_, _ = j.Process(0, UnsafeBytes{UnsafeData: []byte(`{" ":"1","baz":"2"}`)}, b)
 			require.Equal(t, labels.FromStrings("baz", "2", "foo", "bar"), b.LabelsResult().Labels())
 		}
 	})
@@ -323,7 +323,7 @@ func TestKeyShortCircuit(t *testing.T) {
 	} {
 		lbs.Reset()
 		t.Run(tt.name, func(t *testing.T) {
-			_, result = tt.p.Process(0, tt.line, lbs)
+			_, result = tt.p.Process(0, UnsafeBytes{UnsafeData: tt.line}, lbs)
 
 			require.Equal(t, 1, lbs.LabelsResult().Labels().Len())
 			require.False(t, result)
@@ -355,7 +355,7 @@ func TestLineShortCircuit(t *testing.T) {
 				lbs.parserKeyHints = hints
 				lbs.labelFilterHints = hints
 
-				_, ok := tt.p.Process(0, tt.line, lbs)
+				_, ok := tt.p.Process(0, UnsafeBytes{UnsafeData: tt.line}, lbs)
 				if skipLine {
 					require.False(t, ok)
 					require.Zero(t, hints.checkCount, "the parser read a key of a line that the hints skip")
@@ -402,7 +402,7 @@ func TestLabelShortCircuit(t *testing.T) {
 	for _, tt := range tests {
 		lbs.Reset()
 		t.Run(tt.name, func(t *testing.T) {
-			_, result = tt.p.Process(0, tt.line, lbs)
+			_, result = tt.p.Process(0, UnsafeBytes{UnsafeData: tt.line}, lbs)
 
 			require.Equal(t, 1, lbs.LabelsResult().Labels().Len())
 			name, category, ok := lbs.GetWithCategory("name")
@@ -469,7 +469,7 @@ func (p *fakeParseHints) ShouldContinueParsingLine(_ string, _ *LabelsBuilder) b
 	return p.keepGoing
 }
 
-func (p *fakeParseHints) ShouldParseLine(_ []byte, _ *LabelsBuilder) bool {
+func (p *fakeParseHints) ShouldParseLine(_ UnsafeBytes, _ *LabelsBuilder) bool {
 	return !p.skipLine
 }
 
@@ -839,7 +839,7 @@ func TestJSONExpressionParser(t *testing.T) {
 			for key, value := range tt.structuredMetadata {
 				b.Set(StructuredMetadataLabel, key, value)
 			}
-			_, _ = j.Process(0, tt.line, b)
+			_, _ = j.Process(0, UnsafeBytes{UnsafeData: tt.line}, b)
 			require.Equal(t, tt.want, b.LabelsResult().Labels())
 		})
 	}
@@ -927,7 +927,7 @@ func Benchmark_Parser(b *testing.B) {
 				builder := NewBaseLabelsBuilder().ForLabels(lbs, labels.StableHash(lbs))
 				for n := 0; n < b.N; n++ {
 					builder.Reset()
-					_, _ = stage.Process(0, line, builder)
+					_, _ = stage.Process(0, UnsafeBytes{UnsafeData: line}, builder)
 					builder.LabelsResult()
 				}
 			})
@@ -940,7 +940,7 @@ func Benchmark_Parser(b *testing.B) {
 
 				for n := 0; n < b.N; n++ {
 					builder.Reset()
-					_, _ = stage.Process(0, line, builder)
+					_, _ = stage.Process(0, UnsafeBytes{UnsafeData: line}, builder)
 					builder.LabelsResult()
 				}
 			})
@@ -954,7 +954,7 @@ func Benchmark_Parser(b *testing.B) {
 				builder.labelFilterHints = NewLabelFilterHints(stages)
 				for n := 0; n < b.N; n++ {
 					builder.Reset()
-					_, _ = stage.Process(0, line, builder)
+					_, _ = stage.Process(0, UnsafeBytes{UnsafeData: line}, builder)
 					builder.LabelsResult()
 				}
 			})
@@ -1018,7 +1018,7 @@ func Benchmark_Parser_JSONPath(b *testing.B) {
 				builder := NewBaseLabelsBuilder().ForLabels(lbs, labels.StableHash(lbs))
 				for n := 0; n < b.N; n++ {
 					builder.Reset()
-					_, _ = stage.Process(0, line, builder)
+					_, _ = stage.Process(0, UnsafeBytes{UnsafeData: line}, builder)
 					builder.LabelsResult()
 				}
 				expectedJSONPath := map[string][]string{
@@ -1059,7 +1059,7 @@ func Benchmark_Parser_JSONPath(b *testing.B) {
 
 				for n := 0; n < b.N; n++ {
 					builder.Reset()
-					_, _ = stage.Process(0, line, builder)
+					_, _ = stage.Process(0, UnsafeBytes{UnsafeData: line}, builder)
 					builder.LabelsResult()
 				}
 
@@ -1081,7 +1081,7 @@ func Benchmark_Parser_JSONPath(b *testing.B) {
 				builder.labelFilterHints = NewLabelFilterHints(stages)
 				for n := 0; n < b.N; n++ {
 					builder.Reset()
-					_, _ = stage.Process(0, line, builder)
+					_, _ = stage.Process(0, UnsafeBytes{UnsafeData: line}, builder)
 					builder.LabelsResult()
 				}
 
@@ -1133,7 +1133,7 @@ func BenchmarkKeyExtraction(b *testing.B) {
 
 			for n := 0; n < b.N; n++ {
 				lbs.Reset()
-				_, result = bb.p.Process(0, bb.line, lbs)
+				_, result = bb.p.Process(0, UnsafeBytes{UnsafeData: bb.line}, lbs)
 			}
 		})
 	}
@@ -1238,7 +1238,7 @@ func Test_regexpParser_Parse(t *testing.T) {
 			for key, value := range tt.structuredMetadata {
 				b.Set(StructuredMetadataLabel, key, value)
 			}
-			_, ok := tt.parser.Process(0, tt.line, b)
+			_, ok := tt.parser.Process(0, UnsafeBytes{UnsafeData: tt.line}, b)
 			require.True(t, ok)
 			require.Equal(t, tt.want, b.LabelsResult().Labels())
 		})
@@ -1250,7 +1250,7 @@ func Test_regexpParser_Parse(t *testing.T) {
 		b := NewBaseLabelsBuilderWithGrouping(nil, hints, false, false).ForLabels(lbs, labels.StableHash(lbs))
 		b.Reset()
 
-		_, ok := mustStage(NewRegexpParser("status=(?P<status>\\w+)")).Process(0, []byte("status=200"), b)
+		_, ok := mustStage(NewRegexpParser("status=(?P<status>\\w+)")).Process(0, UnsafeBytes{UnsafeData: []byte("status=200")}, b)
 		require.True(t, ok)
 		require.Equal(t, lbs, b.LabelsResult().Labels())
 	})
@@ -1515,7 +1515,7 @@ func TestLogfmtParser_parse(t *testing.T) {
 			for key, value := range tt.structuredMetadata {
 				b.Set(StructuredMetadataLabel, key, value)
 			}
-			_, _ = p.Process(0, tt.line, b)
+			_, _ = p.Process(0, UnsafeBytes{UnsafeData: tt.line}, b)
 			require.Equal(t, tt.want, b.LabelsResult().Labels())
 		})
 	}
@@ -1530,7 +1530,7 @@ func TestLogfmtParser_parse(t *testing.T) {
 				for key, value := range tt.structuredMetadata {
 					b.Set(StructuredMetadataLabel, key, value)
 				}
-				_, _ = p.Process(0, tt.line, b)
+				_, _ = p.Process(0, UnsafeBytes{UnsafeData: tt.line}, b)
 
 				want := tt.want
 				if !tt.wantStrict.IsEmpty() {
@@ -1547,7 +1547,7 @@ func TestLogfmtParser_parse(t *testing.T) {
 		b := NewBaseLabelsBuilder().ForLabels(lbs, labels.StableHash(lbs))
 		for range 2 {
 			b.Reset()
-			_, _ = p.Process(0, []byte("\u00a0=1 baz=2"), b)
+			_, _ = p.Process(0, UnsafeBytes{UnsafeData: []byte("\u00a0=1 baz=2")}, b)
 			require.Equal(t, labels.FromStrings("baz", "2", "foo", "bar"), b.LabelsResult().Labels())
 		}
 	})
@@ -1558,11 +1558,11 @@ func TestLogfmtParser_parse(t *testing.T) {
 		b := NewBaseLabelsBuilder().ForLabels(lbs, labels.StableHash(lbs))
 		for i := range MaxParserFieldCacheSize + 1 {
 			b.Reset()
-			_, _ = p.Process(0, fmt.Appendf(nil, "key%d=x", i), b)
+			_, _ = p.Process(0, UnsafeBytes{UnsafeData: fmt.Appendf(nil, "key%d=x", i)}, b)
 		}
 
 		b.Reset()
-		_, _ = p.Process(0, []byte("\u00a0=1 late=1"), b)
+		_, _ = p.Process(0, UnsafeBytes{UnsafeData: []byte("\u00a0=1 late=1")}, b)
 		require.Equal(t, labels.FromStrings("foo", "bar", "late", "1"), b.LabelsResult().Labels())
 	})
 }
@@ -1611,12 +1611,12 @@ func TestParsers_collisionAcrossStreams(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			b := NewBaseLabelsBuilder().ForLabels(tt.collidingStream, labels.StableHash(tt.collidingStream))
 			b.Reset()
-			_, _ = tt.parser.Process(0, []byte(tt.line), b)
+			_, _ = tt.parser.Process(0, UnsafeBytes{UnsafeData: []byte(tt.line)}, b)
 			require.Equal(t, tt.wantColliding, b.LabelsResult().Labels())
 
 			b = NewBaseLabelsBuilder().ForLabels(tt.freeStream, labels.StableHash(tt.freeStream))
 			b.Reset()
-			_, _ = tt.parser.Process(0, []byte(tt.line), b)
+			_, _ = tt.parser.Process(0, UnsafeBytes{UnsafeData: []byte(tt.line)}, b)
 			require.Equal(t, tt.wantFree, b.LabelsResult().Labels())
 		})
 	}
@@ -1679,7 +1679,7 @@ func TestLogfmtParser_keepEmpty(t *testing.T) {
 					b.Reset()
 
 					p := NewLogfmtParser(strict, tt.keepEmpty)
-					_, _ = p.Process(0, tt.line, b)
+					_, _ = p.Process(0, UnsafeBytes{UnsafeData: tt.line}, b)
 
 					want := tt.want
 					require.Equal(t, want, b.LabelsResult().Labels())
@@ -1704,10 +1704,10 @@ func TestLogfmtConsistentPrecedence(t *testing.T) {
 
 		parser := NewLogfmtParser(true, true)
 
-		_, ok := parser.Process(0, []byte(line), metadataStream)
+		_, ok := parser.Process(0, UnsafeBytes{UnsafeData: []byte(line)}, metadataStream)
 		require.True(t, ok)
 
-		_, ok = parser.Process(0, []byte(line), basicStream)
+		_, ok = parser.Process(0, UnsafeBytes{UnsafeData: []byte(line)}, basicStream)
 		require.True(t, ok)
 
 		// structured metadata is preserved and parsed labels get _extracted suffix
@@ -1739,10 +1739,10 @@ func TestLogfmtConsistentPrecedence(t *testing.T) {
 
 		parser := NewLogfmtParser(true, true)
 
-		_, ok := parser.Process(0, []byte(line), basicStream)
+		_, ok := parser.Process(0, UnsafeBytes{UnsafeData: []byte(line)}, basicStream)
 		require.True(t, ok)
 
-		_, ok = parser.Process(0, []byte(line), metadataStream)
+		_, ok = parser.Process(0, UnsafeBytes{UnsafeData: []byte(line)}, metadataStream)
 		require.True(t, ok)
 
 		// structured metadata is preserved and parsed labels get _extracted suffix
@@ -1925,7 +1925,7 @@ func TestLogfmtExpressionParser(t *testing.T) {
 			for key, value := range tt.structuredMetadata {
 				b.Set(StructuredMetadataLabel, key, value)
 			}
-			_, _ = l.Process(0, tt.line, b)
+			_, _ = l.Process(0, UnsafeBytes{UnsafeData: tt.line}, b)
 			require.Equal(t, tt.want, b.LabelsResult().Labels())
 		})
 	}
@@ -2094,10 +2094,10 @@ func Test_unpackParser_Parse(t *testing.T) {
 				b.Set(StructuredMetadataLabel, key, value)
 			}
 			cp := string(tt.line)
-			l, _ := j.Process(0, tt.line, b)
+			l, _ := j.Process(0, UnsafeBytes{UnsafeData: tt.line}, b)
 			require.Equal(t, tt.wantLbs, b.LabelsResult().Labels())
-			require.Equal(t, string(tt.wantLine), string(l))
-			require.Equal(t, tt.wantLine, l)
+			require.Equal(t, string(tt.wantLine), string(l.UnsafeData))
+			require.Equal(t, tt.wantLine, l.UnsafeData)
 			require.Equal(t, cp, string(tt.line), "the original log line should not be mutated")
 		})
 	}
@@ -2174,7 +2174,7 @@ func Test_PatternParser(t *testing.T) {
 			}
 			pp, err := NewPatternParser(tt.pattern)
 			require.NoError(t, err)
-			_, _ = pp.Process(0, tt.line, b)
+			_, _ = pp.Process(0, UnsafeBytes{UnsafeData: tt.line}, b)
 			require.Equal(t, tt.want, b.LabelsResult().Labels())
 		})
 	}
@@ -2215,7 +2215,7 @@ func BenchmarkJsonExpressionParser(b *testing.B) {
 
 			for n := 0; n < b.N; n++ {
 				lbs.Reset()
-				_, result = bb.p.Process(0, bb.line, lbs)
+				_, result = bb.p.Process(0, UnsafeBytes{UnsafeData: bb.line}, lbs)
 			}
 		})
 	}
@@ -2266,7 +2266,7 @@ func BenchmarkLogfmtExpressionParserNames(b *testing.B) {
 
 			for n := 0; n < b.N; n++ {
 				builder.Reset()
-				_, result = p.Process(0, line, builder)
+				_, result = p.Process(0, UnsafeBytes{UnsafeData: line}, builder)
 			}
 		})
 	}
@@ -2282,9 +2282,11 @@ type renameLiteralKeyCase struct {
 	want string
 }
 
-// renameLiteralKeyCases returns such lines in both orders for every parser. A line parser keeps the
-// first key of the line, as it does for two keys with the same name. An expression parser names its
-// keys, so the literal key wins in both orders.
+// renameLiteralKeyCases returns such lines in both orders for every parser. A parser never
+// overwrites a label that an earlier key of the line already wrote. A line parser keeps the first key
+// of the line that makes a label, as it does for two keys with the same name. A key that makes no
+// label does not count, so the renamed key still gives the label after it. An expression parser that
+// lists both keys keeps the literal key in both orders.
 func renameLiteralKeyCases(t *testing.T) []renameLiteralKeyCase {
 	mustRegexp := func(re string) Stage {
 		p, err := NewRegexpParser(re)
@@ -2325,6 +2327,11 @@ func renameLiteralKeyCases(t *testing.T) []renameLiteralKeyCase {
 		{"pattern literal first", mustPattern(`<foo_extracted> <foo>`), `lit p`, "lit"},
 		{"unpack renamed first", NewUnpackParser(), `{"foo":"p","foo_extracted":"lit","_entry":"msg"}`, "p"},
 		{"unpack literal first", NewUnpackParser(), `{"foo_extracted":"lit","foo":"p","_entry":"msg"}`, "lit"},
+		// The first key is the literal foo_extracted and makes no label, so the renamed foo wins.
+		{"json null first", NewJSONParser(false), `{"foo_extracted":null,"foo":"p"}`, "p"},
+		{"json array first", NewJSONParser(false), `{"foo_extracted":["x"],"foo":"p"}`, "p"},
+		{"logfmt empty value first", NewLogfmtParser(false, false), `foo_extracted= foo=p`, "p"},
+		{"unpack non-string first", NewUnpackParser(), `{"foo_extracted":1,"foo":"p","_entry":"msg"}`, "p"},
 		{"json expression renamed first", mustJSONExpr(), `{"foo":"p","foo_extracted":"lit"}`, "lit"},
 		{"json expression literal first", mustJSONExpr(), `{"foo_extracted":"lit","foo":"p"}`, "lit"},
 		{"logfmt expression renamed first", mustLogfmtExpr(), `foo=p foo_extracted=lit`, "lit"},
@@ -2335,7 +2342,8 @@ func renameLiteralKeyCases(t *testing.T) []renameLiteralKeyCase {
 func TestParserRenameLiteralKeyPrecedence(t *testing.T) {
 	// When a line contains both a key that collides with a stream label (and is therefore renamed to
 	// foo_extracted) and a literal foo_extracted, both target the same final label name. A line
-	// parser keeps the first one, as it does for two keys with the same name.
+	// parser keeps the first key that makes a label, as it does for two keys with the same name. An
+	// expression parser that lists both keys keeps the literal key.
 	base := labels.FromStrings("foo", "l")
 
 	for _, tt := range renameLiteralKeyCases(t) {
@@ -2343,7 +2351,7 @@ func TestParserRenameLiteralKeyPrecedence(t *testing.T) {
 			b := NewBaseLabelsBuilderWithGrouping(nil, NoParserHints(), false, false).
 				ForLabels(base, labels.StableHash(base))
 			b.Reset()
-			_, _ = tt.parser.Process(0, []byte(tt.line), b)
+			_, _ = tt.parser.Process(0, UnsafeBytes{UnsafeData: []byte(tt.line)}, b)
 			require.Equal(t, labels.FromStrings("foo", "l", "foo_extracted", tt.want), b.LabelsResult().Labels())
 		})
 	}
@@ -2366,9 +2374,9 @@ func TestParserRenameLiteralKeyPrecedenceWithLabelFilterHint(t *testing.T) {
 					}
 					lb := b.ForLabels(base, labels.StableHash(base))
 					lb.Reset()
-					_, ok := tt.parser.Process(0, []byte(tt.line), lb)
+					_, ok := tt.parser.Process(0, UnsafeBytes{UnsafeData: []byte(tt.line)}, lb)
 					if ok {
-						_, ok = filter.Process(0, nil, lb)
+						_, ok = filter.Process(0, UnsafeBytes{}, lb)
 					}
 					return lb.LabelsResult().Labels(), ok
 				}
@@ -2386,14 +2394,41 @@ func TestParserRenameLiteralKeyPrecedenceWithLabelFilterHint(t *testing.T) {
 	}
 }
 
+// A renamed key gives a label that the query may not read. A hint that names only the stream label
+// `foo` does not ask for `foo_extracted`, so the expression parser must not write it. A grouped query
+// cannot show this, because the grouping drops the label from the result.
+func TestJSONExpressionParserSkipsRenamedKeyThatNoOneReads(t *testing.T) {
+	parser, err := NewJSONExpressionParser([]LabelExtractionExpr{NewLabelExtractionExpr("foo", "foo")})
+	require.NoError(t, err)
+	base := labels.FromStrings("foo", "l")
+
+	for _, tt := range []struct {
+		name string
+		hint ParserHint
+		want labels.Labels
+	}{
+		{"no hints", NoParserHints(), labels.FromStrings("foo", "l", "foo_extracted", "p")},
+		{"hint for the renamed name", NewParserHint(nil, []string{"foo_extracted"}, false, false, ""), labels.FromStrings("foo", "l", "foo_extracted", "p")},
+		{"hint for the stream label only", NewParserHint(nil, []string{"foo"}, false, false, ""), labels.FromStrings("foo", "l")},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			b := NewBaseLabelsBuilder().ForLabels(base, labels.StableHash(base))
+			b.parserKeyHints = tt.hint
+			b.Reset()
+			_, _ = parser.Process(0, UnsafeBytes{UnsafeData: []byte(`{"foo":"p"}`)}, b)
+			require.Equal(t, tt.want, b.LabelsResult().Labels())
+		})
+	}
+}
+
 // An unpack stage keeps the first of two keys with the same name, as the other line parsers do.
 func TestUnpackParserDuplicateKeys(t *testing.T) {
 	b := NewBaseLabelsBuilderWithGrouping(nil, NoParserHints(), false, false).
 		ForLabels(labels.EmptyLabels(), labels.StableHash(labels.EmptyLabels()))
 	b.Reset()
-	line, ok := NewUnpackParser().Process(0, []byte(`{"a":"1","a":"2","_entry":"msg"}`), b)
+	line, ok := NewUnpackParser().Process(0, UnsafeBytes{UnsafeData: []byte(`{"a":"1","a":"2","_entry":"msg"}`)}, b)
 	require.True(t, ok)
-	require.Equal(t, "msg", string(line))
+	require.Equal(t, "msg", line.SafeCopyString())
 	require.Equal(t, labels.FromStrings("a", "1"), b.LabelsResult().Labels())
 }
 
@@ -2437,7 +2472,7 @@ func TestLogfmtExpressionParserRenamedKeys(t *testing.T) {
 			b := NewBaseLabelsBuilderWithGrouping(nil, NoParserHints(), false, false).
 				ForLabels(base, labels.StableHash(base))
 			b.Reset()
-			_, _ = parser.Process(0, []byte(tt.line), b)
+			_, _ = parser.Process(0, UnsafeBytes{UnsafeData: []byte(tt.line)}, b)
 			require.Equal(t, tt.want, b.LabelsResult().Labels())
 		})
 	}
@@ -2454,8 +2489,8 @@ func TestLogfmtExpressionParserKeepsTheValueOfAnEarlierStage(t *testing.T) {
 	base := labels.FromStrings("app", "x")
 	b := NewBaseLabelsBuilder().ForLabels(base, labels.StableHash(base))
 	b.Reset()
-	_, _ = NewJSONParser(false).Process(0, []byte(`{"foo":"first"}`), b)
-	_, _ = parser.Process(0, []byte(`other=x`), b)
+	_, _ = NewJSONParser(false).Process(0, UnsafeBytes{UnsafeData: []byte(`{"foo":"first"}`)}, b)
+	_, _ = parser.Process(0, UnsafeBytes{UnsafeData: []byte(`other=x`)}, b)
 	require.Equal(t, labels.FromStrings("app", "x", "foo", "first"), b.LabelsResult().Labels())
 }
 
@@ -2472,8 +2507,8 @@ func TestLogfmtExpressionParserEarlyExitDoesNotDependOnKeyOrder(t *testing.T) {
 		b := NewBaseLabelsBuilder().ForLabels(base, labels.StableHash(base))
 		b.parserKeyHints = NewParserHint(nil, []string{"app", "b"}, false, false, "")
 		b.Reset()
-		_, _ = NewJSONParser(false).Process(0, []byte(`{"b":"first"}`), b)
-		_, _ = parser.Process(0, []byte(line), b)
+		_, _ = NewJSONParser(false).Process(0, UnsafeBytes{UnsafeData: []byte(`{"b":"first"}`)}, b)
+		_, _ = parser.Process(0, UnsafeBytes{UnsafeData: []byte(line)}, b)
 		return b.LabelsResult().Labels()
 	}
 
@@ -2493,7 +2528,7 @@ func TestLogfmtExpressionParserReadsEveryRequiredName(t *testing.T) {
 	b := NewBaseLabelsBuilder().ForLabels(base, labels.StableHash(base))
 	b.parserKeyHints = NewParserHint(nil, []string{"a", "b"}, false, false, "")
 	b.Reset()
-	_, _ = parser.Process(0, []byte(`a=1 b=2`), b)
+	_, _ = parser.Process(0, UnsafeBytes{UnsafeData: []byte(`a=1 b=2`)}, b)
 	require.Equal(t, labels.FromStrings("app", "x", "a", "1", "b", "2"), b.LabelsResult().Labels())
 }
 
@@ -2511,7 +2546,7 @@ func TestLogfmtExpressionParserReadsTheSourceKeyOfARequiredName(t *testing.T) {
 			b := NewBaseLabelsBuilder().ForLabels(base, labels.StableHash(base))
 			b.parserKeyHints = NewParserHint(nil, []string{"status"}, false, false, "")
 			b.Reset()
-			_, _ = parser.Process(0, []byte(line), b)
+			_, _ = parser.Process(0, UnsafeBytes{UnsafeData: []byte(line)}, b)
 			require.Equal(t, labels.FromStrings("app", "x", "status", "200"), b.LabelsResult().Labels())
 		})
 	}
@@ -2607,7 +2642,7 @@ func TestLogfmtExpressionParserStopsWhenNoNameIsLeft(t *testing.T) {
 			b.parserKeyHints = hints
 			b.Reset()
 			b.Add(StructuredMetadataLabel, tt.metadata)
-			_, ok := parser.Process(0, []byte(tt.line), b)
+			_, ok := parser.Process(0, UnsafeBytes{UnsafeData: []byte(tt.line)}, b)
 			require.True(t, ok)
 			require.Equal(t, tt.want, b.LabelsResult().Labels())
 			require.Equal(t, tt.wantFillers, hints.readFillers(), "asked: %v", hints.asked)
@@ -2691,7 +2726,7 @@ func TestParsedKeyDoesNotReplaceLabelWithTheName(t *testing.T) {
 					ForLabels(tc.stream, labels.StableHash(tc.stream))
 				b.Reset()
 				b.Add(StructuredMetadataLabel, tc.metadata)
-				_, ok := p.parser.Process(0, []byte(p.line), b)
+				_, ok := p.parser.Process(0, UnsafeBytes{UnsafeData: []byte(p.line)}, b)
 				require.True(t, ok)
 
 				res := b.LabelsResult()

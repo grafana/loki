@@ -113,7 +113,7 @@ func (col *uint64ColumnBuffer) writeDouble(levels columnLevels, value float64) {
 }
 
 func (col *uint64ColumnBuffer) writeByteArray(levels columnLevels, value []byte) {
-	uintValue, err := strconv.ParseUint(unsafecast.String(value), 10, 32)
+	uintValue, err := strconv.ParseUint(unsafecast.String(value), 10, 64)
 	if err != nil {
 		panic("cannot write byte array to uint64 column: " + err.Error())
 	}
@@ -135,6 +135,28 @@ func (col *uint64ColumnBuffer) ReadValuesAt(values []Value, offset int64) (n int
 	default:
 		for n < len(values) && i < len(colValues) {
 			values[n] = col.makeValue(colValues[i])
+			n++
+			i++
+		}
+		if n < len(values) {
+			err = io.EOF
+		}
+		return n, err
+	}
+}
+
+func (col *uint64ColumnBuffer) readValuesAtLevel(values []Value, offset int64, definitionLevel byte) (n int, err error) {
+	i := int(offset)
+	colValues := col.values.Slice()
+	switch {
+	case i < 0:
+		return 0, errRowIndexOutOfBounds(offset, int64(len(colValues)))
+	case i >= len(colValues):
+		return 0, io.EOF
+	default:
+		columnIndex := col.columnIndex
+		for n < len(values) && i < len(colValues) {
+			storeValue(&values[n], nil, colValues[i], ^int8(Int64), definitionLevel, columnIndex)
 			n++
 			i++
 		}

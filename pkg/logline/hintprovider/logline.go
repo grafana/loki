@@ -70,7 +70,7 @@ func NewLoglineHintProvider(
 		queryMultipleObserver: queryMultipleObserver,
 		logger:                logger,
 	}
-	// Only create a metadata cache on queriers
+	// A nil registerer skips the in-process metadata cache.
 	if cacheReg != nil {
 		p.cache = newMetadataCache(defaultMetadataCacheEntries, cacheReg)
 		p.startCacheInvalidationLoop()

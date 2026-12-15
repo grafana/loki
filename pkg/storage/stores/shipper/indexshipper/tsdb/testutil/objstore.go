@@ -3,6 +3,7 @@ package testutil
 import (
 	"testing"
 
+	"github.com/go-kit/log"
 	"github.com/stretchr/testify/require"
 	"github.com/thanos-io/objstore"
 
@@ -12,7 +13,7 @@ import (
 func PrepareFilesystemBucket(t testing.TB) (objstore.Bucket, string) {
 	storageDir := t.TempDir()
 
-	bkt, err := filesystem.NewBucketClient(filesystem.Config{Directory: storageDir})
+	bkt, err := filesystem.NewBucketClient(filesystem.Config{Directory: storageDir}, "test", log.NewNopLogger())
 	require.NoError(t, err)
 
 	return objstore.WrapWithMetrics(bkt, nil, "test"), storageDir

@@ -16,6 +16,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/common/model"
 
+	"github.com/grafana/loki/v3/pkg/dataobj/metastore"
 	"github.com/grafana/loki/v3/pkg/logproto"
 	"github.com/grafana/loki/v3/pkg/logql"
 	"github.com/grafana/loki/v3/pkg/logql/model/stats"
@@ -27,6 +28,7 @@ import (
 	"github.com/grafana/loki/v3/pkg/util/constants"
 	"github.com/grafana/loki/v3/pkg/util/httpreq"
 	logutil "github.com/grafana/loki/v3/pkg/util/log"
+	valid "github.com/grafana/loki/v3/pkg/validation"
 )
 
 const (
@@ -62,6 +64,31 @@ type Config struct {
 	DataObjEnabled    bool          `yaml:"-"`
 	DataObjStorageLag time.Duration `yaml:"-"`
 
+	// DataObjMaxOverReadFactor sets the shard cap of a query that prefers data objects. The cap is
+	// this factor times the largest shard bucket count among the tenants of the query. It is never
+	// more than valid.MaxShardFactor.
+	//
+	// When a query has more shards than a data object has buckets, several shards read the same
+	// bucket. The query then over-reads data by up to this factor for the tenant with the most
+	// buckets. A tenant with fewer buckets over-reads by more.
+	//
+	// The factor must be a power of two from 1 to valid.MaxShardFactor. Bucket counts are powers of
+	// two, so the cap is a power of two too. The power-of-two strategy needs a power-of-two shard
+	// count.
+	DataObjMaxOverReadFactor int `yaml:"dataobj_max_over_read_factor" category:"experimental"`
+
+	// DataObjMinSplitInterval is the smallest split interval of a query that prefers data objects.
+	// Time splitting raises a smaller interval to this value. It rounds a larger interval up to a
+	// multiple of this value.
+	//
+	// A range query is the exception when every range vector is shorter than the step, and the step
+	// is at least the smallest split_queries_by_interval value above 0 among the tenants. The query
+	// then gets one split per step, and the interval is neither raised nor rounded up.
+	//
+	// This setting does not turn splitting on for a query whose tenants all turn it off. It must be
+	// greater than 0.
+	DataObjMinSplitInterval time.Duration `yaml:"dataobj_min_split_interval" category:"experimental"`
+
 	// now overrides time.Now in tests. A nil now means time.Now.
 	now func() time.Time
 }
@@ -80,12 +107,22 @@ func (cfg *Config) RegisterFlags(f *flag.FlagSet) {
 	cfg.SeriesCacheConfig.RegisterFlags(f)
 	f.BoolVar(&cfg.CacheLabelResults, "querier.cache-label-results", true, "Cache label query results.")
 	cfg.LabelsCacheConfig.RegisterFlags(f)
+	f.IntVar(&cfg.DataObjMaxOverReadFactor, "querier.dataobj-max-over-read-factor", defaultDataObjMaxOverReadFactor, fmt.Sprintf("Experimental: The over-read factor of a query that prefers data objects. It sets the maximum number of shards to this value times the number of shard buckets of the tenant. Must be a power of two from 1 to %d.", valid.MaxShardFactor))
+	f.DurationVar(&cfg.DataObjMinSplitInterval, "querier.dataobj-min-split-interval", metastore.MetastoreWindowSize, "Experimental: The minimum split interval of a query that prefers data objects. A longer interval is rounded up to a multiple of this value. A range query is the exception when every range vector is shorter than the step and the step is at least the smallest value above 0 of -querier.split-queries-by-interval among the tenants. The query then gets one split per step, and the interval is neither raised to the minimum nor rounded up. Must be greater than 0.")
 }
 
 // Validate validates the config.
 func (cfg *Config) Validate() error {
 	if err := cfg.Config.Validate(); err != nil {
 		return err
+	}
+
+	factor := cfg.DataObjMaxOverReadFactor
+	if factor < 1 || factor > valid.MaxShardFactor || factor&(factor-1) != 0 {
+		return errors.Errorf("invalid dataobj_max_over_read_factor: %d is not a power of two from 1 to %d", factor, valid.MaxShardFactor)
+	}
+	if cfg.DataObjMinSplitInterval <= 0 {
+		return errors.Errorf("invalid dataobj_min_split_interval: %s is not greater than 0", cfg.DataObjMinSplitInterval)
 	}
 
 	if cfg.CacheIndexStatsResults {
@@ -659,16 +696,17 @@ func NewLogFilterTripperware(cfg Config, engineOpts logql.EngineOpts, log log.Lo
 			retryNextHandler = base.MergeMiddlewares(tr, rm).Wrap(next)
 		}
 
+		splitter := newDefaultSplitter(limits, iqo)
 		queryRangeMiddleware := []base.Middleware{
 			QueryMetricsMiddleware(metrics.QueryMetrics),
 			StatsCollectorMiddleware(),
 			NewLimitsMiddleware(limits),
-			NewQuerySizeLimiterMiddleware(engineOpts, log, limits, statsHandler),
+			newLogQuerySizeLimiterMiddleware(engineOpts, log, limits, splitter, statsHandler),
 		}
 
 		queryRangeMiddleware = append(queryRangeMiddleware,
 			base.InstrumentMiddleware("split_by_interval", metrics.InstrumentMiddlewareMetrics),
-			SplitByIntervalMiddleware(schema.Configs, limits, merger, newDefaultSplitter(limits, iqo), metrics.SplitByMetrics),
+			SplitByIntervalMiddleware(schema.Configs, limits, merger, splitter, metrics.SplitByMetrics),
 		)
 
 		if cfg.CacheResults && cacheMiddleware != nil {
@@ -995,6 +1033,7 @@ func NewMetricTripperware(cfg Config, engineOpts logql.EngineOpts, log log.Logge
 		)
 
 		queryRangeMiddleware = append(queryRangeMiddleware,
+			NewSplitByRangeMiddleware(log, cfg, engineOpts, limits, false, metrics.rangeMapper),
 			base.InstrumentMiddleware("split_by_interval", metrics.InstrumentMiddlewareMetrics),
 			SplitByIntervalMiddleware(schema.Configs, limits, merger, metricSplitter, metrics.SplitByMetrics),
 		)
@@ -1207,6 +1246,7 @@ func NewVolumeTripperware(cfg Config, log log.Logger, limits Limits, schema conf
 		cfg,
 		merger,
 		newDefaultSplitter(limits, iqo),
+		iqo,
 		limits,
 		log,
 		metrics,
@@ -1298,6 +1338,7 @@ func NewIndexStatsTripperware(cfg Config, log log.Logger, limits Limits, schema 
 		cfg,
 		merger,
 		newDefaultSplitter(limits, iqo),
+		iqo,
 		limits,
 		log,
 		metrics,
@@ -1311,6 +1352,7 @@ func sharedIndexTripperware(
 	cfg Config,
 	merger base.Merger,
 	split splitter,
+	iqo util.IngesterQueryOptions,
 	limits Limits,
 	log log.Logger,
 	metrics *Metrics,
@@ -1321,8 +1363,10 @@ func sharedIndexTripperware(
 		middlewares := []base.Middleware{
 			IndexStatsContextCollectorMiddleware(),
 			NewLimitsMiddleware(limits),
+			indexStatsHintsMiddleware(iqo, time.Now),
 			base.InstrumentMiddleware("split_by_interval", metrics.InstrumentMiddlewareMetrics),
 			SplitByIntervalMiddleware(schema.Configs, limits, merger, split, metrics.SplitByMetrics),
+			emptyHintsIndexStatsMiddleware(),
 		}
 
 		if cacheMiddleware != nil {

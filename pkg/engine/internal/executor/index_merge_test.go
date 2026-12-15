@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/apache/arrow-go/v18/arrow"
+	"github.com/bits-and-blooms/bloom/v3"
 	"github.com/go-kit/log"
 	"github.com/oklog/ulid/v2"
 	"github.com/prometheus/prometheus/model/labels"
@@ -568,6 +569,77 @@ func TestDoIndexMerge(t *testing.T) {
 		require.ErrorContains(t, err, "records no stream layout")
 	})
 
+	atLevel := func(level uint32) []dataobj.BuilderOption {
+		return []dataobj.BuilderOption{dataobj.WithSizeLeveledCompaction(dataobj.SizeLeveledCompaction{Level: level})}
+	}
+	statsLayout := streams.NewLayout(streams.DefaultShardLayout(), []string{"label:service"})
+
+	t.Run("records the level of its source indexes in the file metadata of its output", func(t *testing.T) {
+		bucket := objstore.NewInMemBucket()
+		for _, path := range []string{"source/index-a.dat", "source/index-b.dat"} {
+			buildSourceStatsObjectWithOptions(t, bucket, tenant, path, statsLayout, []stats.Stat{statRow("label:service", map[string]string{"service": path})}, atLevel(3))
+		}
+
+		artifact, err := oneArtifact(t)(newTestExecutorContext(t, bucket).doIndexMerge(t.Context(), twoSources("source/index-a.dat", "source/index-b.dat")))
+		require.NoError(t, err)
+
+		obj, err := dataobj.FromBucket(t.Context(), bucket, artifact.Path, 0)
+		require.NoError(t, err)
+		got, ok := obj.SizeLeveledCompaction()
+		require.True(t, ok)
+		require.Equal(t, dataobj.SizeLeveledCompaction{Level: 3}, got)
+	})
+
+	t.Run("records the level of the source indexes that record one when others record none", func(t *testing.T) {
+		bucket := objstore.NewInMemBucket()
+		buildSourceStatsObjectWithOptions(t, bucket, tenant, "source/index-a.dat", statsLayout, []stats.Stat{statRow("label:service", map[string]string{"service": "a"})}, atLevel(3))
+		buildSourceStatsObject(t, bucket, tenant, "source/index-b.dat", statsLayout, []stats.Stat{statRow("label:service", map[string]string{"service": "b"})})
+
+		artifact, err := oneArtifact(t)(newTestExecutorContext(t, bucket).doIndexMerge(t.Context(), twoSources("source/index-a.dat", "source/index-b.dat")))
+		require.NoError(t, err)
+
+		obj, err := dataobj.FromBucket(t.Context(), bucket, artifact.Path, 0)
+		require.NoError(t, err)
+		got, ok := obj.SizeLeveledCompaction()
+		require.True(t, ok)
+		require.Equal(t, dataobj.SizeLeveledCompaction{Level: 3}, got)
+	})
+
+	t.Run("records level 1 when the source indexes record level 0", func(t *testing.T) {
+		bucket := objstore.NewInMemBucket()
+		buildSourceStatsObjectWithOptions(t, bucket, tenant, "source/index-a.dat", statsLayout, []stats.Stat{statRow("label:service", map[string]string{"service": "a"})}, atLevel(0))
+		buildSourceStatsObjectWithOptions(t, bucket, tenant, "source/index-b.dat", statsLayout, []stats.Stat{statRow("label:service", map[string]string{"service": "b"})}, atLevel(0))
+
+		artifact, err := oneArtifact(t)(newTestExecutorContext(t, bucket).doIndexMerge(t.Context(), twoSources("source/index-a.dat", "source/index-b.dat")))
+		require.NoError(t, err)
+
+		obj, err := dataobj.FromBucket(t.Context(), bucket, artifact.Path, 0)
+		require.NoError(t, err)
+		got, ok := obj.SizeLeveledCompaction()
+		require.True(t, ok)
+		require.Equal(t, dataobj.SizeLeveledCompaction{Level: 1}, got)
+	})
+
+	t.Run("returns an error when the source indexes record different levels", func(t *testing.T) {
+		bucket := objstore.NewInMemBucket()
+		buildSourceStatsObjectWithOptions(t, bucket, tenant, "source/index-a.dat", statsLayout, []stats.Stat{statRow("label:service", map[string]string{"service": "a"})}, atLevel(2))
+		buildSourceStatsObjectWithOptions(t, bucket, tenant, "source/index-b.dat", statsLayout, []stats.Stat{statRow("label:service", map[string]string{"service": "b"})}, atLevel(3))
+
+		_, err := newTestExecutorContext(t, bucket).doIndexMerge(t.Context(), twoSources("source/index-a.dat", "source/index-b.dat"))
+		require.ErrorContains(t, err, "has size level")
+	})
+
+	t.Run("records level 1 when no source index records a level", func(t *testing.T) {
+		artifact, err := oneArtifact(t)(newTestExecutorContext(t, bucket).doIndexMerge(t.Context(), node))
+		require.NoError(t, err)
+
+		obj, err := dataobj.FromBucket(t.Context(), bucket, artifact.Path, 0)
+		require.NoError(t, err)
+		got, ok := obj.SizeLeveledCompaction()
+		require.True(t, ok)
+		require.Equal(t, dataobj.SizeLeveledCompaction{Level: 1}, got)
+	})
+
 	t.Run("reports the posting key bounds of the postings rows of its output", func(t *testing.T) {
 		bucket := objstore.NewInMemBucket()
 		observe := func(column string, ts int64) postings.LabelObservation {
@@ -851,7 +923,7 @@ func TestDoIndexMerge(t *testing.T) {
 
 		_, runs, _, err := newTestExecutorContext(t, bucket).classifyRuns(t.Context(), node)
 		require.NoError(t, err)
-		require.Len(t, postingsSequences(t.Context(), runs, postings.KeySpan{}), 2, "one sequence for each run, not for each index object")
+		require.Len(t, postingsSequences(t.Context(), runs, postings.KeySpan{}, nil), 2, "one sequence for each run, not for each index object")
 
 		_, rows, _ := readRows(t, bucket, node)
 		require.Equal(t, []postings.Key{labelKey("app", "v"), labelKey("env", "v"), labelKey("zone", "v")}, postingKeys(rows))
@@ -1118,8 +1190,14 @@ func openObjectFromBucket(ctx context.Context, t *testing.T, bucket objstore.Buc
 // and uploads it to the bucket at path.
 func uploadSections(t testing.TB, bucket objstore.Bucket, path string, sections ...dataobj.SectionBuilder) {
 	t.Helper()
+	uploadSectionsWithOptions(t, bucket, path, nil, sections...)
+}
 
-	objBuilder := dataobj.NewBuilder(nil)
+// uploadSectionsWithOptions is uploadSections with options for the object builder.
+func uploadSectionsWithOptions(t testing.TB, bucket objstore.Bucket, path string, opts []dataobj.BuilderOption, sections ...dataobj.SectionBuilder) {
+	t.Helper()
+
+	objBuilder := dataobj.NewBuilder(nil, opts...)
 	for _, sec := range sections {
 		require.NoError(t, objBuilder.Append(sec))
 	}
@@ -1146,27 +1224,27 @@ func uploadObjectToBucket(ctx context.Context, bucket objstore.Bucket, path stri
 	return bucket.Upload(ctx, path, io.NopCloser(bytes.NewReader(objBytes)))
 }
 
-// newTestExecutorContext constructs a minimal *Context wired with the bucket,
-// an in-memory scratch store, a default indexobj BuilderBaseConfig, and a
-// no-op logger.
+// newTestExecutorContext constructs a minimal *Context. It uses bucket as both
+// the index bucket and the data bucket. It also sets an in-memory scratch
+// store, a default indexobj BuilderBaseConfig, and a no-op logger.
 func newTestExecutorContext(t testing.TB, bucket objstore.Bucket) *Context {
 	t.Helper()
 
 	testBuilderCfg := logsobj.BuilderBaseConfig{
-		TargetPageSize:          2048,
-		MaxPageRows:             10000,
-		TargetObjectSize:        1 << 22, // 4 MiB
-		TargetSectionSize:       1 << 21, // 2 MiB
-		BufferSize:              2048 * 8,
-		SectionStripeMergeLimit: 2,
+		TargetPageSize:    2048,
+		MaxPageRows:       10000,
+		TargetObjectSize:  1 << 22, // 4 MiB
+		TargetSectionSize: 1 << 21, // 2 MiB
 	}
 
 	return &Context{
-		bucket:         bucket,
-		scratchStore:   scratch.NewMemory(),
-		indexobjCfg:    testBuilderCfg,
-		logsobjCfg:     testBuilderCfg,
-		builderMetrics: logsobj.NewBuilderMetrics(),
+		indexBucket:     bucket,
+		dataBucket:      bucket,
+		scratchStore:    scratch.NewMemory(),
+		indexobjCfg:     testBuilderCfg,
+		tenantOverrides: fakeTenantOverrides{},
+		logsobjCfg:      testBuilderCfg,
+		builderMetrics:  logsobj.NewBuilderMetrics(),
 
 		logMergeObserver: nopLogMergeObserver{},
 		logger:           log.NewNopLogger(),
@@ -1200,6 +1278,13 @@ func buildSourcePostingsObjectSized(t *testing.T, bucket objstore.Bucket, tenant
 // holds statsRows and records layout, then uploads it to the bucket.
 func buildSourceStatsObject(t *testing.T, bucket objstore.Bucket, tenant, path string, layout streams.Layout, statsRows []stats.Stat) {
 	t.Helper()
+	buildSourceStatsObjectWithOptions(t, bucket, tenant, path, layout, statsRows, nil)
+}
+
+// buildSourceStatsObjectWithOptions is buildSourceStatsObject with options for
+// the object builder.
+func buildSourceStatsObjectWithOptions(t *testing.T, bucket objstore.Bucket, tenant, path string, layout streams.Layout, statsRows []stats.Stat, opts []dataobj.BuilderOption) {
+	t.Helper()
 
 	statsBuilder := stats.NewBuilder(nil, stats.ColumnarSectionEncoder(2048, 1000), layout)
 	statsBuilder.SetTenant(tenant)
@@ -1207,7 +1292,7 @@ func buildSourceStatsObject(t *testing.T, bucket objstore.Bucket, tenant, path s
 		statsBuilder.Append(row)
 	}
 
-	uploadSections(t, bucket, path, statsBuilder)
+	uploadSectionsWithOptions(t, bucket, path, opts, statsBuilder)
 }
 
 // readPostingsRowsFromBucket downloads an object from the bucket, finds its
@@ -1223,14 +1308,14 @@ func readPostingsRowsFromBucket(ctx context.Context, t *testing.T, bucket objsto
 			continue
 		}
 		var err error
-		sec, err = postings.Open(ctx, s)
+		sec, err = postings.Open(ctx, s, postings.SectionRef{})
 		require.NoError(t, err)
 		break
 	}
 
 	require.NotNil(t, sec, "expected postings section in output object")
 
-	inner := postings.NewReader(postings.ReaderOptions{Columns: sec.Columns()})
+	inner := postings.NewReader(postings.ReaderOptions{ProjectedColumns: sec.Columns()})
 	require.NoError(t, inner.Open(ctx))
 	reader := postings.NewRowReader(ctx, inner)
 	defer reader.Close()
@@ -1259,9 +1344,9 @@ func readAllPostingsRowsFromBucket(ctx context.Context, t *testing.T, bucket obj
 		if !postings.CheckSection(s) {
 			continue
 		}
-		sec, err := postings.Open(ctx, s)
+		sec, err := postings.Open(ctx, s, postings.SectionRef{})
 		require.NoError(t, err)
-		inner := postings.NewReader(postings.ReaderOptions{Columns: sec.Columns()})
+		inner := postings.NewReader(postings.ReaderOptions{ProjectedColumns: sec.Columns()})
 		require.NoError(t, inner.Open(ctx))
 		reader := postings.NewRowReader(ctx, inner)
 		for reader.Next() {
@@ -1352,7 +1437,7 @@ func readStatsRowsFromBucket(ctx context.Context, t *testing.T, bucket objstore.
 
 	require.NotNil(t, sec, "expected stats section in output object")
 
-	reader := stats.NewRowReader(ctx, sec)
+	reader := stats.NewRowReader(ctx, sec, nil)
 	defer reader.Close()
 
 	var rows []stats.Stat
@@ -1780,7 +1865,7 @@ func TestStatsRowReader_DottedLabelNames(t *testing.T) {
 	require.NotNil(t, sec)
 
 	// Create a reader and read the row
-	reader := stats.NewRowReader(ctx, sec)
+	reader := stats.NewRowReader(ctx, sec, nil)
 	defer reader.Close()
 
 	if !reader.Next() {
@@ -2007,10 +2092,14 @@ func TestExecuteIndexMerge_ContentHashAndRecord(t *testing.T) {
 	require.True(t, sawStats, "output must contain a stats section")
 }
 
-// recordingIndexMergeObserver records every ObserveIndexMergeOutput call.
+// recordingIndexMergeObserver records every ObserveIndexMergeOutput and
+// ObserveIndexMergeInput call.
 type recordingIndexMergeObserver struct {
 	tenants                            []string
 	compressedSizes, uncompressedSizes []int64
+
+	inputTenants                                 []string
+	inputCompressedSizes, inputUncompressedSizes []int64
 }
 
 func (o *recordingIndexMergeObserver) ObserveIndexMergeOutput(tenant string, compressedBytes, uncompressedBytes int64) {
@@ -2019,8 +2108,14 @@ func (o *recordingIndexMergeObserver) ObserveIndexMergeOutput(tenant string, com
 	o.uncompressedSizes = append(o.uncompressedSizes, uncompressedBytes)
 }
 
-func TestExecuteIndexMerge_ObservesOutputSizes(t *testing.T) {
-	t.Run("reports the tenant and the compressed size of the uploaded index once", func(t *testing.T) {
+func (o *recordingIndexMergeObserver) ObserveIndexMergeInput(tenant string, compressedBytes, uncompressedBytes int64) {
+	o.inputTenants = append(o.inputTenants, tenant)
+	o.inputCompressedSizes = append(o.inputCompressedSizes, compressedBytes)
+	o.inputUncompressedSizes = append(o.inputUncompressedSizes, uncompressedBytes)
+}
+
+func TestExecuteIndexMerge_ObservesSizes(t *testing.T) {
+	t.Run("reports the source page sizes, and the tenant and compressed size of the uploaded index once", func(t *testing.T) {
 		ctx := context.Background()
 		bucket := objstore.NewInMemBucket()
 		buildSourceIndexWithBothKinds(t, bucket, "tenant-1", "source/index-0.dat")
@@ -2040,6 +2135,42 @@ func TestExecuteIndexMerge_ObservesOutputSizes(t *testing.T) {
 		require.Equal(t, []int64{attrs.Size}, observer.compressedSizes)
 		require.Len(t, observer.uncompressedSizes, 1)
 		require.Positive(t, observer.uncompressedSizes[0])
+
+		sourceCompressed, sourceUncompressed := indexPageBytes(t, bucket, "tenant-1", "source/index-0.dat")
+		require.Positive(t, sourceCompressed)
+		require.Equal(t, sourceCompressed, totalBytes(observer.inputCompressedSizes))
+		require.Equal(t, sourceUncompressed, totalBytes(observer.inputUncompressedSizes))
+		require.Equal(t, []string{"tenant-1"}, slices.Compact(observer.inputTenants))
+	})
+
+	t.Run("reports fewer source bytes when the key span rules out postings pages", func(t *testing.T) {
+		bucket := objstore.NewInMemBucket()
+		postingsBuilder := postings.NewBuilder(nil, 1, 4, math.MaxInt)
+		postingsBuilder.SetTenant("tenant-1")
+		for i := range 300 {
+			postingsBuilder.ObserveLabelPosting(postings.LabelObservation{
+				ObjectPath: "log-0", ColumnName: fmt.Sprintf("c%04d", i), LabelValue: "v", StreamID: 1,
+				Time: postings.At(time.Unix(0, 100)), UncompressedSize: 100,
+			})
+		}
+		uploadSections(t, bucket, "source/index-0.dat", postingsBuilder)
+		start := postings.Key{Kind: postings.KindLabel, ColumnName: "c0000"}
+		end := postings.Key{Kind: postings.KindLabel, ColumnName: "c0010"}
+		keySpan, err := postings.NewKeySpan(&start, &end)
+		require.NoError(t, err)
+		observer := &recordingIndexMergeObserver{}
+		execCtx := newTestExecutorContext(t, bucket)
+		execCtx.indexMergeObserver = observer
+
+		_, err = execCtx.doIndexMerge(t.Context(), &physical.IndexMerge{
+			NodeID: ulid.Make(), Tenant: "tenant-1", KeySpan: keySpan,
+			Runs: []*compactionv2pb.RunRef{{Sections: []*compactionv2pb.SectionRef{{ObjectPath: "source/index-0.dat"}}}},
+		})
+		require.NoError(t, err)
+
+		sourceCompressed, _ := indexPageBytes(t, bucket, "tenant-1", "source/index-0.dat")
+		require.Positive(t, totalBytes(observer.inputCompressedSizes))
+		require.Less(t, totalBytes(observer.inputCompressedSizes), sourceCompressed)
 	})
 
 	t.Run("reports the summed compressed size of every index object of a run once", func(t *testing.T) {
@@ -2259,4 +2390,127 @@ func oneArtifact(t testing.TB) func([]v2.ResultArtifact, error) (v2.ResultArtifa
 		require.Len(t, artifacts, 1)
 		return artifacts[0], nil
 	}
+}
+
+// indexPageBytes returns the total compressed and uncompressed size of the pages in the
+// postings and stats sections of tenant in the object at path.
+func indexPageBytes(t *testing.T, bucket objstore.Bucket, tenant, path string) (compressed, uncompressed int64) {
+	t.Helper()
+	obj, err := dataobj.FromBucket(t.Context(), bucket, path, 0)
+	require.NoError(t, err)
+	for _, section := range obj.Sections() {
+		if section.Tenant != tenant {
+			continue
+		}
+		switch {
+		case postings.CheckSection(section):
+			opened, err := postings.Open(t.Context(), section, postings.SectionRef{})
+			require.NoError(t, err)
+			sectionStats, err := postings.ReadStats(t.Context(), opened)
+			require.NoError(t, err)
+			for _, column := range sectionStats.Columns {
+				for _, page := range column.Pages {
+					compressed += int64(page.CompressedSize)
+					uncompressed += int64(page.UncompressedSize)
+				}
+			}
+		case stats.CheckSection(section):
+			opened, err := stats.Open(t.Context(), section)
+			require.NoError(t, err)
+			sectionStats, err := stats.ReadStats(t.Context(), opened)
+			require.NoError(t, err)
+			for _, column := range sectionStats.Columns {
+				for _, page := range column.Pages {
+					compressed += int64(page.CompressedSize)
+					uncompressed += int64(page.UncompressedSize)
+				}
+			}
+		}
+	}
+	return compressed, uncompressed
+}
+
+func totalBytes(values []int64) int64 {
+	var total int64
+	for _, value := range values {
+		total += value
+	}
+	return total
+}
+
+// fakeTenantOverrides is a [TenantOverrides] that gives each tenant its own
+// bloom deny list. A tenant that is not in the map has an empty list.
+type fakeTenantOverrides map[string][]string
+
+func (o fakeTenantOverrides) DataObjBloomDenyList(tenant string) []string { return o[tenant] }
+
+func TestExecuteIndexMerge_BloomDenyList(t *testing.T) {
+	ctx := context.Background()
+	overrides := fakeTenantOverrides{"tenant-a": {"observed_timestamp"}}
+
+	for _, tc := range []struct {
+		tenant      string
+		wantPassAll bool
+	}{
+		{tenant: "tenant-a", wantPassAll: true},
+		{tenant: "tenant-b", wantPassAll: false},
+	} {
+		t.Run("merges the filters of "+tc.tenant, func(t *testing.T) {
+			bucket := objstore.NewInMemBucket()
+			srcPath := "source/index-0.dat"
+
+			// The source index has a real filter for each column.
+			b := postings.NewBuilder(nil, 0, 0, math.MaxInt)
+			b.SetTenant(tc.tenant)
+			for _, column := range []string{"observed_timestamp", "trace_id"} {
+				b.PrepareBloomColumn("log-A", 0, column, 100, 0)
+				require.NoError(t, b.ObserveBloomPosting(postings.BloomObservation{
+					ObjectPath: "log-A", SectionIndex: 0, ColumnName: column, Value: "1", StreamID: 1, Timestamp: time.Unix(0, 1_000_000),
+				}))
+			}
+			uploadSections(t, bucket, srcPath, b)
+
+			c := newTestExecutorContext(t, bucket)
+			c.tenantOverrides = overrides
+			node := &physical.IndexMerge{
+				NodeID: ulid.Make(),
+				Tenant: tc.tenant,
+				Runs:   []*compactionv2pb.RunRef{{Sections: []*compactionv2pb.SectionRef{{ObjectPath: srcPath, SectionIndex: 0}}}},
+			}
+			arts, err := oneArtifact(t)(c.doIndexMerge(ctx, node))
+			require.NoError(t, err)
+
+			requireBloomFilters(t, readAllPostingsRowsFromBucket(ctx, t, bucket, arts.Path), tc.wantPassAll)
+		})
+	}
+}
+
+// requireBloomFilters checks the bloom rows of the columns observed_timestamp
+// and trace_id. The trace_id filter must prune the value "2". The
+// observed_timestamp filter must match every value if wantPassAll is true, and
+// must prune the value "2" otherwise.
+func requireBloomFilters(t *testing.T, rows []postings.Row, wantPassAll bool) {
+	t.Helper()
+
+	matches := func(row postings.Row, value string) bool {
+		var filter bloom.BloomFilter
+		require.NoError(t, filter.UnmarshalBinary(row.BloomFilter))
+		return filter.Test([]byte(value))
+	}
+
+	seen := map[string]bool{}
+	for _, row := range rows {
+		if row.Kind != postings.KindBloom {
+			continue
+		}
+		seen[row.ColumnName] = true
+		require.True(t, matches(row, "1"), "column %s must match its own value", row.ColumnName)
+		switch row.ColumnName {
+		case "observed_timestamp":
+			require.Equal(t, wantPassAll, matches(row, "2"))
+		case "trace_id":
+			require.False(t, matches(row, "2"))
+		}
+	}
+	require.Equal(t, map[string]bool{"observed_timestamp": true, "trace_id": true}, seen)
 }

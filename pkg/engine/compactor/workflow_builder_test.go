@@ -193,18 +193,30 @@ func TestBuildLogMergePlan(t *testing.T) {
 	require.NotEqual(t, root.ID(), p2Root.ID(), "every build must mint a fresh NodeID")
 }
 
+func TestBuildRetentionPlan(t *testing.T) {
+	t.Run("returns a plan with one Retention root for the tenant and cutoff that deletes only when deleteExpired is true", func(t *testing.T) {
+		cutoff := time.Date(2026, 11, 4, 12, 0, 0, 0, time.UTC)
+		for _, deleteExpired := range []bool{false, true} {
+			root, err := buildRetentionPlan("t1", cutoff, deleteExpired).Root()
+			require.NoError(t, err)
+			require.Equal(t, &physical.Retention{NodeID: root.ID(), Tenant: "t1", Cutoff: cutoff, Delete: deleteExpired}, root)
+		}
+	})
+}
+
 func TestBuildDeletionSweepPlan(t *testing.T) {
-	t.Run("returns a plan with one DeletionSweep root for the tenant", func(t *testing.T) {
-		root, err := buildDeletionSweepPlan("t1").Root()
-		require.NoError(t, err)
-		require.IsType(t, &physical.DeletionSweep{}, root)
-		require.Equal(t, "t1", root.(*physical.DeletionSweep).Tenant)
+	t.Run("returns a plan with one DeletionSweep root for the tenant that deletes only when deleteCandidates is true", func(t *testing.T) {
+		for _, deleteCandidates := range []bool{false, true} {
+			root, err := buildDeletionSweepPlan("t1", deleteCandidates).Root()
+			require.NoError(t, err)
+			require.Equal(t, &physical.DeletionSweep{NodeID: root.ID(), Tenant: "t1", Delete: deleteCandidates}, root)
+		}
 	})
 
 	t.Run("mints a fresh NodeID for every build", func(t *testing.T) {
-		n1, err := buildDeletionSweepPlan("t1").Root()
+		n1, err := buildDeletionSweepPlan("t1", false).Root()
 		require.NoError(t, err)
-		n2, err := buildDeletionSweepPlan("t1").Root()
+		n2, err := buildDeletionSweepPlan("t1", false).Root()
 		require.NoError(t, err)
 		require.NotEqual(t, n1.ID(), n2.ID())
 	})

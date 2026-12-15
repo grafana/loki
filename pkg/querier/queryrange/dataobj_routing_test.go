@@ -6,6 +6,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/grafana/loki/v3/pkg/dataobj/metastore"
 	"github.com/grafana/loki/v3/pkg/logql/syntax"
 )
 
@@ -16,6 +17,14 @@ var (
 
 	// The test tenants hold data objects from now - 48h to now - 3h.
 	dataObjRoutingBandStart = dataObjRoutingNow.Add(-48 * time.Hour)
+
+	dataObjTestConfig = Config{
+		DataObjEnabled:           true,
+		DataObjStorageLag:        dataObjRoutingLag,
+		DataObjMaxOverReadFactor: defaultDataObjMaxOverReadFactor,
+		DataObjMinSplitInterval:  metastore.MetastoreWindowSize,
+		now:                      func() time.Time { return dataObjRoutingNow },
+	}
 )
 
 // dataObjTenantLimits turns stream-first and data objects on for the tenants. Every tenant reads

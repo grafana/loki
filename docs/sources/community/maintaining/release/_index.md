@@ -5,6 +5,7 @@ aliases:
 - ../../maintaining/release/
 weight: 500
 ---
+
 # Releasing Grafana Loki
 
 This document is a series of instructions for core Grafana Loki maintainers to be able
@@ -14,7 +15,7 @@ The general process for releasing a new version of Grafana Loki is to merge the 
 
 Every commit to branches matching the pattern `k[0-9]+` will trigger a [prepare minor release](prepare-release/) workflow. This follows the same process as a patch release, but prepares a minor release instead. To publish the minor release, merge the PR.
 
-Releasing a new major version requires a [custom major release workflow](major-release/) to be created to run of the branch we want to release from. Once that workflow is created, the steps for releasing a new major are the same as a minor or patch release.
+Releasing a new major version requires customising the [major release workflow](major-release/) to run of the branch we want to release from. The steps for releasing a new major are mostly the same as a minor or patch release, except for how to create pre-release versions.
 
 ## Release stable version
 

@@ -18,6 +18,7 @@ func TestConfig_RegisterFlags(t *testing.T) {
 
 	require.Equal(t, 1, cfg.FlushConcurrency)
 	require.Equal(t, 2, cfg.SortParallelism)
+	require.Equal(t, time.Minute, cfg.DroppedRecordsCommitInterval)
 
 	require.Equal(t, 1<<20, int(cfg.LogsobjBuilder.TargetPageSize))
 	require.Equal(t, 8, cfg.LogsobjBuilder.EstimatedCompressionRatio)
@@ -70,6 +71,21 @@ func TestConfig_Validate(t *testing.T) {
 		cfg := newConfig(t)
 		require.NoError(t, cfg.Validate())
 		require.Equal(t, 30*time.Second, cfg.RequiredReplicasRefreshInterval)
+	})
+
+	t.Run("accepts a dropped records commit interval of 0 and above, read from the flag", func(t *testing.T) {
+		for _, interval := range []string{"0", "5m"} {
+			cfg := newConfig(t, "-dataobj.builder.dropped-records-commit-interval="+interval)
+			require.NoError(t, cfg.Validate())
+			want, err := time.ParseDuration(interval)
+			require.NoError(t, err)
+			require.Equal(t, want, cfg.DroppedRecordsCommitInterval)
+		}
+	})
+
+	t.Run("rejects a negative dropped records commit interval", func(t *testing.T) {
+		cfg := newConfig(t, "-dataobj.builder.dropped-records-commit-interval=-1s")
+		require.EqualError(t, cfg.Validate(), "dropped records commit interval must not be negative")
 	})
 
 	t.Run("rejects a zero required replicas refresh interval", func(t *testing.T) {

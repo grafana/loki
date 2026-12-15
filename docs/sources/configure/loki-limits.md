@@ -57,6 +57,7 @@ The following limits apply when you query logs in Loki. These are the default va
 | Query timeout (`query_timeout`) | 1 minute | The query is terminated before it finishes. |
 | Maximum log entries returned per query (`max_entries_limit_per_query`) | 5,000 | Queries that request more entries than this limit are rejected. |
 | Maximum unique series returned by a metric query (`max_query_series`) | 500 | The query is rejected. |
+| Maximum intermediate series held while a metric query evaluates (`max_query_intermediate_series`) | Disabled (0). Experimental. | The query is rejected. |
 | Maximum query parallelism (`max_query_parallelism`) | 32 | Additional subqueries wait in a queue until a query worker is free. |
 | Maximum query time range (`max_query_length`, `store.max-query-length`) | 721 hours (30 days and 1 hour) | The query is rejected. |
 | Maximum chunks fetched per query (`store.query-chunk-limit`) | 2,000,000 | The query is rejected. |

@@ -32,10 +32,28 @@ Both store their items in the same cache backend, for example memcached, under d
 ## The metadata cache
 
 The metadata cache keeps one cache item for each object, under the path of the object. A lookup reads one
-key. On a miss, the querier reads the object from object storage and stores the item. Concurrent misses
-for one object in one querier share one read, and the read has a time limit. A cache that fails costs
-time and nothing more: the querier reads the object directly. The cache does not store an item above the
-item size limit of the backend.
+key. On a miss, the querier reads the object from object storage and stores the item. Concurrent calls
+for one object in one querier share one lookup and, when the lookup gives no usable item, one read from
+the object storage. The lookup has a time limit (`-dataobj.metadata-cache.lookup-timeout`). The read has
+its own limit (`-dataobj.metadata-cache.load-timeout`), which starts when the lookup ends. A cache that
+fails costs time and nothing more: the querier reads the object directly. The cache does not store an item
+above the item size limit of the backend.
+
+The lookup has its own time limit, although the cache backend has a timeout. The backend timeout can end
+the lookup sooner, but it does not replace the limit, for two reasons:
+
+- The lookup is shared, and no caller can cancel it. No query deadline applies to it. Without a limit, a
+  stuck backend keeps the lookup open, and every later call for the object waits behind it.
+- The backend timeout does not bound a whole lookup. For example, the memcached timeout applies to each
+  socket operation, so one lookup can last longer than the timeout.
+
+When the lookup reaches its limit, it counts as a fetch error, and the querier reads the object from object
+storage.
+
+When the read reaches its limit, every call that waits for it fails with an error that says the load failed.
+The error does not match `context.DeadlineExceeded`. The query API turns a deadline error into a 504 that says
+the request timed out. A call that joined the read just before its limit would get that 504 at once, although
+its query did not run out of time. The call gets a 500 instead.
 
 ### Index objects
 
@@ -180,6 +198,30 @@ A cache item has these properties:
 A reader treats an item that fails a check as a miss, and the next write replaces it. A wrong or
 damaged cache costs time, and it cannot change the result of a query.
 
+### Where the items live
+
+A cache backend such as memcached can spread keys over several servers. Each group has its own key, so
+without help the groups of one object land on different servers. A lookup for several groups then reads
+from several servers, and it fails when one of them is slow or down.
+
+The prefetcher and the region loader give every cache call for an object the same shard key. A cache
+that spreads keys over servers picks the server from the shard key, and not from the key of the item.
+So all the items of an object sit on one server, and a lookup reads from one server. A cache that does
+not spread keys ignores the shard key.
+
+- **A hash of the path.** The memcached client checks a shard key like an item key: at most 250 bytes,
+  with no whitespace or control character. A path can break both rules, so the shard key is a hash of
+  the path. A collision is harmless, because the shard key only picks a server. The two objects then
+  share one.
+- **The same key for the store and the lookup.** A lookup does not find an item that a store wrote with
+  another shard key, because it asks another server. Every cache call of the prefetcher and of the
+  region loader passes the shard key.
+- **A server that is down.** It fails the lookups for the objects that it holds. Without a shard key,
+  it fails a part of most lookups.
+- **A rollout.** Items that an older querier stored sit on the servers that their own keys picked. A
+  lookup with the shard key misses them, so each object loads once more and fills the cache again. This
+  is the same as a restart of the cache.
+
 ## Metrics
 
 Two counters show where the metadata of a query comes from.
@@ -231,4 +273,9 @@ the metastore always count as `on_demand`. With the prefetcher off, every read i
   matches its actual size. A load can download more than it keeps, for example the whole head of a
   small object or a whole table of contents. The section data in those bytes counts at its compressed
   size.
-- A concurrent miss for one object shares one load. Only the first query counts its storage requests.
+- A call of the metadata cache that waits for the lookup of another in-flight call for the same object
+  counts nothing. Concurrent calls for one object share one lookup and, when the lookup gives no usable
+  item, one load. Only the first query counts the lookup, the bytes that the cache served and the
+  storage requests of the load.
+- The prefetcher shares only the load. Each query counts its own lookup. Only the first query counts the
+  storage requests of a shared load.

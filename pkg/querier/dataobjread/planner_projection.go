@@ -22,7 +22,7 @@ import (
 // It is derived once per query and then applied per section, because whether a filter can be
 // pushed depends on the labels of the streams that section holds.
 type ProjectionPlan struct {
-	// needReturningLine reports whether the returned records should include the log line. It is
+	// needReturningLine reports whether the returned rows should include the log line. It is
 	// true when the unpushed query or a delete may read the line.
 	needReturningLine bool
 
@@ -193,7 +193,7 @@ func NewProjectionPlan(expr syntax.SampleExpr, deletes []syntax.LogSelectorExpr)
 	}
 
 	// The read applies the pushable line filters, and a filter that keeps every line needs no check.
-	// Leave them all out of the unpushed query, so they do not force the read to forward the line.
+	// Leave them all out of the unpushed query, so they do not force the read to return the line.
 	unpushed, err := syntax.WithoutPushableLineFilters(expr)
 	if err != nil {
 		return ProjectionPlan{}, err
@@ -378,26 +378,17 @@ func reducesOutputLabels(expr syntax.SampleExpr) bool {
 	// from surfacing. Without injection the extractor keeps the labels the pipeline produced, so
 	// dropping a column would merge the series that differ only in it.
 	//
-	// [syntax.CanInjectVectorGrouping] decides which operation pairs qualify. Asking it rather
-	// than restating its rule keeps this from drifting when LogQL changes them.
+	// [syntax.VectorAggregationExpr.CanInjectVectorGrouping] decides whether the extractor
+	// injects. Asking it rather than restating its rule keeps this from drifting when LogQL
+	// changes it.
 	aggr, ok := expr.(*syntax.VectorAggregationExpr)
 	if !ok {
 		return false
 	}
 
-	// A range aggregation carrying its own grouping keeps it, and the extractor applies that one
-	// instead of the injected one.
-	rangeAggr, ok := aggr.Left.(*syntax.RangeAggregationExpr)
-	if !ok || rangeAggr.Grouping != nil {
-		return false
-	}
-	if !syntax.CanInjectVectorGrouping(aggr.Operation, rangeAggr.Operation) {
-		return false
-	}
-
 	// A without grouping names the labels to drop rather than the ones to keep, so its output
 	// cannot be listed ahead of time.
-	return aggr.Grouping != nil && !aggr.Grouping.Without
+	return aggr.CanInjectVectorGrouping() && !aggr.Grouping.Without
 }
 
 // metadataMatcherCandidates returns the matchers that the read may push down for filter. A row
