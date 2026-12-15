@@ -23,6 +23,8 @@ This guide describes the migration independent of how you deploy Loki. The steps
 The examples use Loki configuration and NGINX as the reverse proxy. Replace names, addresses, and commands with the equivalents of your environment.
 
 The configuration in this guide is for Loki 4.0. The HA monolithic instances can run Loki 4.0 while the existing SSD instances still run the latest Loki 3.x release.
+
+If you deploy with the Loki Helm chart, refer to [Install the HA monolithic Helm chart](https://grafana.com/docs/loki/<LOKI_VERSION>/setup/install/helm/install-ha-monolithic/) for the chart-specific `values.yaml` settings that correspond to the configuration changes described in this guide.
 {{< /admonition >}}
 
 ## Planning your migration
