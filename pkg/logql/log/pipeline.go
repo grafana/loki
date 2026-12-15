@@ -27,20 +27,23 @@ type StreamPipeline interface {
 	// line can alias the input line. The caller must not overwrite the input line until it has
 	// finished with the returned line.
 	//
-	// The structuredMetadata argument is valid only until Process returns, because the caller can
-	// overwrite its memory afterwards. Process must not use it, or any part of it such as a label
-	// name or value, after it returns. It must copy what it needs later. The returned labels do not
-	// alias it.
+	// The returned line can alias structuredMetadata, as it can alias the input line. For example,
+	// line_format with a template that is one label name returns the value of that label. So the
+	// caller must not overwrite the memory of structuredMetadata until it has finished with the
+	// returned line. Process must not use structuredMetadata, or any part of it such as a label name
+	// or value, after it returns. It must copy what it needs later. The returned labels do not alias
+	// it.
 	Process(ts int64, line UnsafeBytes, structuredMetadata labels.Labels) (resultLine UnsafeBytes, resultLabels LabelsResult, matches bool)
 	// ProcessString is Process for a line that the caller holds as a string. The same rules apply
 	// to the line: ProcessString must not retain it, or any portion of it, after it returns. The
 	// returned line can alias the input line. The caller must not overwrite the memory of the
 	// input line until it has finished with the returned line.
 	//
-	// The structuredMetadata argument is valid only until ProcessString returns, because the caller
-	// can overwrite its memory afterwards. ProcessString must not use it, or any part of it such as
-	// a label name or value, after it returns. It must copy what it needs later. The returned labels
-	// do not alias it.
+	// The returned line can alias structuredMetadata, as it can alias the input line. So the caller
+	// must not overwrite the memory of structuredMetadata until it has finished with the returned
+	// line. ProcessString must not use structuredMetadata, or any part of it such as a label name or
+	// value, after it returns. It must copy what it needs later. The returned labels do not alias
+	// it.
 	ProcessString(ts int64, line string, structuredMetadata labels.Labels) (resultLine string, resultLabels LabelsResult, matches bool)
 	ReferencedStructuredMetadata() bool
 }
@@ -55,10 +58,12 @@ type Stage interface {
 	// out, and the returned line is then unspecified.
 	//
 	// A stage must not retain the input line, or any portion of it, after it returns. The returned
-	// line can alias the input line. The next stage gets the returned line as its input.
+	// line can alias the input line, or a label value that the stage read through lbs. The next stage
+	// gets the returned line as its input.
 	//
 	// A stage must not use a label name or value that it read through lbs after it returns. The
-	// memory of a structured metadata label can change then.
+	// returned line is the only exception. The memory of a structured metadata label can change once
+	// the caller has finished with the line that the pipeline returns.
 	Process(ts int64, line UnsafeBytes, lbs *LabelsBuilder) (UnsafeBytes, bool)
 
 	RequiredLabelNames() []string

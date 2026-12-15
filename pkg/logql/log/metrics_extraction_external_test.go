@@ -13,6 +13,18 @@ import (
 	"github.com/grafana/loki/v3/pkg/logql/syntax"
 )
 
+// structuredMetadataRows holds the name and value pairs of one call for each row. The first three
+// rows have the same size, so the overwrite of the second row reuses the memory of the first. The
+// third row repeats the first, so a result that a stage cached for the first row serves the third.
+var structuredMetadataRows = [][]string{
+	{"app", "meta-app", "level", "error", "size", "5", "trace_id", "aaaaaaaaaaaaaaaa"},
+	{"app", "meta-xyz", "level", "debug", "size", "7", "trace_id", "bbbbbbbbbbbbbbbb"},
+	{"app", "meta-app", "level", "error", "size", "5", "trace_id", "aaaaaaaaaaaaaaaa"},
+	{"level", "warn", "msg", "from-metadata", "size", "abc"},
+	{"__error__", "MetaErr", "__error_details__", "details-DDDD", "level", "warn"},
+	{},
+}
+
 // TestStreamSampleExtractor_LineRetention checks that no stage of a query keeps a reference to the
 // line after Process returns. The caller can reuse the memory of the line, or release it, right
 // after. A stage that kept the line would pin that memory, even if it never read it again.
@@ -324,18 +336,6 @@ func TestStreamSampleExtractor_StructuredMetadataMangling(t *testing.T) {
 		logfmtLine = `msg="hello world AAAA" level=parsed app=logfmt-app`
 	)
 
-	// Each row is the name and value pairs of one call. The first three rows have the same size, so
-	// the overwrite of the second row reuses the memory of the first. The third row repeats the
-	// first, so a result that the extractor cached for the first row serves the third.
-	rows := [][]string{
-		{"app", "meta-app", "level", "error", "size", "5", "trace_id", "aaaaaaaaaaaaaaaa"},
-		{"app", "meta-xyz", "level", "debug", "size", "7", "trace_id", "bbbbbbbbbbbbbbbb"},
-		{"app", "meta-app", "level", "error", "size", "5", "trace_id", "aaaaaaaaaaaaaaaa"},
-		{"level", "warn", "msg", "from-metadata", "size", "abc"},
-		{"__error__", "MetaErr", "__error_details__", "details-DDDD", "level", "warn"},
-		{},
-	}
-
 	tests := []struct {
 		query string
 		line  string
@@ -397,7 +397,7 @@ func TestStreamSampleExtractor_StructuredMetadataMangling(t *testing.T) {
 			// Run two rounds, so the second round exercises the stages with the state that the first
 			// left, such as cached results.
 			for round := range 2 {
-				for _, pairs := range rows {
+				for _, pairs := range structuredMetadataRows {
 					wantSample, wantOK := unchanged.Process(1, input, labels.FromStrings(pairs...))
 
 					scratch.Reset()
@@ -423,6 +423,93 @@ func TestStreamSampleExtractor_StructuredMetadataMangling(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestStreamPipeline_StructuredMetadataMangling checks that no stage of a pipeline uses the
+// structured metadata after Process or ProcessString returns, and that the returned labels do not
+// alias it. The caller can overwrite the memory of the metadata once it has finished with the
+// returned line.
+//
+// The test copies the returned line, then overwrites the memory, then reads the labels. The line
+// and the labels must match the ones that a second pipeline yields for metadata that never
+// changes. The test does not read the returned line after the overwrite, because the line can
+// alias the metadata.
+//
+// The test covers the stages that the queries use. A new stage that reads a label needs a query in
+// the table.
+func TestStreamPipeline_StructuredMetadataMangling(t *testing.T) {
+	const jsonLine = `{"msg":"hello world AAAA","level":"parsed","app":"json-app"}`
+
+	queries := []string{
+		`{app="foo"}`,
+		`{app="foo"} | level="error"`,
+		`{app="foo"} | line_format "{{ .trace_id }}"`,
+		`{app="foo"} | line_format "{{ .trace_id }} {{ .level }}"`,
+		`{app="foo"} | line_format "{{ .trace_id }}" | pattern "<m>"`,
+		`{app="foo"} | label_format t="{{ .trace_id | trunc 4 }}"`,
+		`{app="foo"} | drop trace_id`,
+		`{app="foo"} | json | level="error"`,
+	}
+
+	for _, query := range queries {
+		for _, entryPoint := range []string{"Process", "ProcessString"} {
+			t.Run(query+" does not use the structured metadata after "+entryPoint+" returns", func(t *testing.T) {
+				newStreamPipeline := func() log.StreamPipeline {
+					expr, err := syntax.ParseLogSelector(query, true)
+					require.NoError(t, err)
+					pipeline, err := expr.Pipeline()
+					require.NoError(t, err)
+					return pipeline.ForStream(labels.FromStrings("app", "foo"))
+				}
+				unchanged, mangled := newStreamPipeline(), newStreamPipeline()
+
+				process := func(sp log.StreamPipeline, metadata labels.Labels) (string, log.LabelsResult, bool) {
+					if entryPoint == "ProcessString" {
+						line, lr, ok := sp.ProcessString(1, jsonLine, metadata)
+						return strings.Clone(line), lr, ok
+					}
+					line, lr, ok := sp.Process(1, log.UnsafeBytes{UnsafeData: []byte(jsonLine)}, metadata)
+					return line.SafeCopyString(), lr, ok
+				}
+
+				scratch := labels.NewScratchBuilder(0)
+				var metadata labels.Labels
+
+				// Run two rounds, so the second round exercises the stages with the state that the first
+				// left, such as cached results.
+				for round := range 2 {
+					for _, pairs := range structuredMetadataRows {
+						wantLine, wantLabels, wantOK := process(unchanged, labels.FromStrings(pairs...))
+
+						scratch.Reset()
+						for i := 0; i < len(pairs); i += 2 {
+							scratch.Add(pairs[i], pairs[i+1])
+						}
+						scratch.Sort()
+						scratch.Overwrite(&metadata)
+						gotLine, gotLabels, gotOK := process(mangled, metadata)
+						seen := metadata
+
+						// Overwrite the memory behind metadata with letters. With stringlabels, the new labels
+						// have the same size as the old ones, so Overwrite reuses the memory of the scratch
+						// builder.
+						scratch.Reset()
+						metadata.Range(func(l labels.Label) {
+							scratch.Add(strings.Repeat("Z", len(l.Name)), strings.Repeat("Z", len(l.Value)))
+						})
+						scratch.Overwrite(&metadata)
+						require.Equal(t, metadata.String(), seen.String(), "the overwrite must change the memory that the pipeline saw")
+
+						require.Equal(t, wantLine, gotLine, "round %d, metadata %v", round, pairs)
+						require.Equal(t,
+							describeSample(log.ExtractedSample{Labels: wantLabels}, wantOK),
+							describeSample(log.ExtractedSample{Labels: gotLabels}, gotOK),
+							"round %d, metadata %v", round, pairs)
+					}
+				}
+			})
+		}
 	}
 }
 
