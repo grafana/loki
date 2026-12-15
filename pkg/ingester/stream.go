@@ -103,6 +103,10 @@ type chunkDesc struct {
 	// ingestedAt is the highest timestamp of the ingested kafka records whose
 	// entries went into this chunk.
 	ingestedAt time.Time
+
+	// replayBytes is what WAL replay added to the replay memory counter for
+	// this chunk. removeFlushedChunks subtracts the same amount.
+	replayBytes int
 }
 
 // observeRecordTimestamp keeps the highest record timestamp that fed the chunk.
@@ -165,9 +169,12 @@ func (s *stream) setChunks(chunks []Chunk) (bytesAdded, entriesAdded int, err er
 		return 0, 0, err
 	}
 	s.chunks = chks
-	for _, c := range s.chunks {
+	for i, c := range s.chunks {
 		entriesAdded += c.chunk.Size()
-		bytesAdded += c.chunk.UncompressedSize()
+		// Count what the chunk holds in memory: its compressed blocks and its
+		// uncompressed head, not the uncompressed size of the blocks.
+		c.replayBytes = len(chunks[i].Data) + len(chunks[i].Head)
+		bytesAdded += c.replayBytes
 	}
 	return bytesAdded, entriesAdded, nil
 }
@@ -245,6 +252,9 @@ func (s *stream) PushWalReplay(
 	bytesAdded, storedEntries, entriesWithErr := s.appendEntries(ctx, toStore, usageTracker, format, recordTime)
 	if len(storedEntries) > 0 {
 		s.metrics.recoveredEntriesTotal.Add(float64(len(storedEntries)))
+	}
+	if n := len(s.chunks); n > 0 {
+		s.chunks[n-1].replayBytes += bytesAdded
 	}
 
 	return bytesAdded, errorForFailedEntries(s, append(invalid, entriesWithErr...), len(entries))
