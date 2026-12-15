@@ -170,7 +170,6 @@ func (j *JSONParser) parseLabelValue(key, value []byte, dataType jsonparser.Valu
 
 		if j.lbs.BaseHas(sanitizedKey) || j.lbs.HasInCategory(sanitizedKey, StructuredMetadataLabel) {
 			sanitizedKey = sanitizedKey + DuplicateSuffix
-			// A parsed value never replaces a label that has the final name.
 			if j.lbs.BaseHas(sanitizedKey) || j.lbs.HasInCategory(sanitizedKey, StructuredMetadataLabel) {
 				return nil
 			}
@@ -216,7 +215,6 @@ func (j *JSONParser) parseLabelValue(key, value []byte, dataType jsonparser.Valu
 
 		keyString = string(j.buildSanitizedPrefixFromBuffer())
 
-		// A parsed value never replaces a label that has the final name.
 		if j.lbs.BaseHas(keyString) || j.lbs.HasInCategory(keyString, StructuredMetadataLabel) {
 			// reset the prefix position
 			j.prefixBuffer = j.prefixBuffer[:prefixLen]
@@ -396,7 +394,6 @@ func (r *RegexpParser) Process(_ int64, line UnsafeBytes, lbs *LabelsBuilder) (U
 
 			if lbs.BaseHas(key) || lbs.HasInCategory(key, StructuredMetadataLabel) {
 				key = fmt.Sprintf("%s%s", key, DuplicateSuffix)
-				// A parsed value never replaces a label that has the final name.
 				if lbs.BaseHas(key) || lbs.HasInCategory(key, StructuredMetadataLabel) {
 					continue
 				}
@@ -480,7 +477,6 @@ func (l *LogfmtParser) Process(_ int64, line UnsafeBytes, lbs *LabelsBuilder) (U
 
 		if lbs.BaseHas(key) || lbs.HasInCategory(key, StructuredMetadataLabel) {
 			key = key + DuplicateSuffix
-			// A parsed value never replaces a label that has the final name.
 			if lbs.BaseHas(key) || lbs.HasInCategory(key, StructuredMetadataLabel) {
 				continue
 			}
@@ -573,7 +569,6 @@ func (l *PatternParser) Process(_ int64, line UnsafeBytes, lbs *LabelsBuilder) (
 		name := names[i]
 		if lbs.BaseHas(name) || lbs.HasInCategory(name, StructuredMetadataLabel) {
 			name = name + DuplicateSuffix
-			// A parsed value never replaces a label that has the final name.
 			if lbs.BaseHas(name) || lbs.HasInCategory(name, StructuredMetadataLabel) {
 				continue
 			}
@@ -1023,7 +1018,6 @@ func (u *UnpackParser) unpack(entry []byte, lbs *LabelsBuilder) ([]byte, error) 
 
 			if lbs.BaseHas(key) || lbs.HasInCategory(key, StructuredMetadataLabel) {
 				key = key + DuplicateSuffix
-				// A parsed value never replaces a label that has the final name.
 				if lbs.BaseHas(key) || lbs.HasInCategory(key, StructuredMetadataLabel) {
 					return nil
 				}
