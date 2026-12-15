@@ -289,3 +289,15 @@ eval select from 0 to 30s forward {app="a"} | label_format foo="old" | drop foo 
 # Without the `drop`, the extracted `foo` stays.
 eval select from 0 to 30s forward {app="a"} | label_format foo="old" | logfmt foo, bar
   {app="a"} "bar=2" @ 10s [parsed bar="2" foo="old"]
+
+# A strict logfmt expression reads the whole line. A renamed key that gives up its value, because the
+# metadata already has `foo_extracted`, must not end the read, so a syntax error after it still reaches
+# `__error__`. A filter on `__error__` drops the line.
+clear
+load
+  {app="s1", foo="l"} `foo=p bar="unterminated` @ 20s [repeat every 20s for 3] [metadata foo_extracted="m"]
+
+eval instant at 60s count_over_time({app="s1"} | logfmt --strict foo [1m])
+  expect fail msg: LogfmtParserErr
+eval instant at 60s count_over_time({app="s1"} | logfmt --strict foo | __error__="" [1m])
+  expect empty

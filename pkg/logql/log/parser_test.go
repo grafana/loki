@@ -2494,6 +2494,55 @@ func TestLogfmtExpressionParserKeepsTheValueOfAnEarlierStage(t *testing.T) {
 	require.Equal(t, labels.FromStrings("app", "x", "foo", "first"), b.LabelsResult().Labels())
 }
 
+// A strict parser reports a syntax error anywhere in the line. A renamed key that gives up its value,
+// because a label or an earlier stage already has the final name, must not end the read early, or a
+// syntax error after it never reaches `__error__`.
+func TestLogfmtExpressionParserStrictReportsAnErrorAfterASkippedRenamedKey(t *testing.T) {
+	parser, err := NewLogfmtExpressionParser([]LabelExtractionExpr{NewLabelExtractionExpr("foo", "foo")}, true)
+	require.NoError(t, err)
+
+	// The quote of the second key never closes.
+	const malformed = `foo=p bar="unterminated`
+
+	for _, tt := range []struct {
+		name    string
+		prepare func(b *LabelsBuilder)
+	}{
+		{
+			name: "no collision",
+		},
+		{
+			// The stream has `foo`, so the key is renamed to `foo_extracted`, and the metadata holds that name.
+			name: "a structured metadata key has the final name",
+			prepare: func(b *LabelsBuilder) {
+				b.Add(StructuredMetadataLabel, labels.FromStrings("foo_extracted", "m"))
+			},
+		},
+		{
+			name: "an earlier stage wrote the final name",
+			prepare: func(b *LabelsBuilder) {
+				_, _ = NewJSONParser(false).Process(0, UnsafeBytes{UnsafeData: []byte(`{"foo_extracted":"first"}`)}, b)
+			},
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			base := labels.FromStrings("foo", "l")
+			if tt.name == "no collision" {
+				base = labels.FromStrings("app", "x")
+			}
+			b := NewBaseLabelsBuilder().ForLabels(base, labels.StableHash(base))
+			b.Reset()
+			if tt.prepare != nil {
+				tt.prepare(b)
+			}
+
+			_, ok := parser.Process(0, UnsafeBytes{UnsafeData: []byte(malformed)}, b)
+			require.True(t, ok)
+			require.Equal(t, errLogfmt, b.LabelsResult().Labels().Get(logqlerr.ErrorLabel))
+		})
+	}
+}
+
 // A skipped renamed key may end the loop only when no other asked name can still change. The result must
 // not depend on where that key is in the line. An earlier stage extracted `b` here, and the line has `b`
 // too, so `b` has the same value in both orders, whichever value wins.

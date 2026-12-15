@@ -651,7 +651,8 @@ func NewLogfmtExpressionParser(expressions []LabelExtractionExpr, strict bool) (
 // name, or its renamed form when a stream label or structured metadata holds it, passes the hints. A
 // renamed name that something extracted, or that a label holds, is done, because a renamed key never
 // overwrites a value. Any other name stays wanted, because a key of this line overwrites its value.
-// The parser stops reading a line when this is false.
+// The parser stops reading a line when this is false, except a strict parser, which reads the whole
+// line to report a syntax error.
 func (l *LogfmtExpressionParser) wantsOtherName(lbs *LabelsBuilder, current string) bool {
 	// The common query has one expression, so there is no other name.
 	if len(l.expressions) == 1 {
@@ -758,8 +759,9 @@ func (l *LogfmtExpressionParser) Process(_ int64, line UnsafeBytes, lbs *LabelsB
 				if lbs.BaseHas(key) || lbs.HasInCategory(key, StructuredMetadataLabel) || lbs.ParserLabelHints().Extracted(key) || !lbs.ParserLabelHints().ShouldExtract(key) {
 					// A label has the final name, or another key of this line or an earlier stage
 					// wrote it, or the query does not need it. The next key of the line may still be
-					// needed, so stop only when no other name is left to read.
-					if !l.wantsOtherName(lbs, id) {
+					// needed, so stop only when no other name is left to read. A strict parser reads
+					// on, because it reports a syntax error anywhere in the line.
+					if !l.strict && !l.wantsOtherName(lbs, id) {
 						break
 					}
 					continue
