@@ -135,7 +135,7 @@ The following requirements must be met to run Loki in HA monolithic mode:
 1. **Load balancer in front of all instances.**
    Route all inbound push and query traffic to every replica in round-robin order.
 
-See the [Loki HA Monolithic example](https://github.com/grafana/loki/tree/main/examples/ha-monolithic) for a more complete configuration.
+If you run Loki on Kubernetes, refer to [Install the HA monolithic Helm chart](https://grafana.com/docs/loki/<LOKI_VERSION>/setup/install/helm/install-ha-monolithic/) for a complete Helm chart configuration. Otherwise, see the [Loki HA Monolithic example](https://github.com/grafana/loki/tree/main/examples/ha-monolithic) for a Docker Compose reference configuration.
 
 ## Microservices mode
 

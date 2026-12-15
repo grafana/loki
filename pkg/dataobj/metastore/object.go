@@ -27,6 +27,7 @@ import (
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/postings"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/streams"
 	utillog "github.com/grafana/loki/v3/pkg/util/log"
+	"github.com/grafana/loki/v3/pkg/util/rangeio"
 	serverutil "github.com/grafana/loki/v3/pkg/util/server"
 	"github.com/grafana/loki/v3/pkg/xcap"
 )
@@ -78,6 +79,18 @@ func WithIndexMetadataCache(cache dataobj.MetadataCache) ObjectMetastoreOption {
 // disables it.
 func WithTOCResolverCache(cache *metadata.Cache) ObjectMetastoreOption {
 	return func(m *ObjectMetastore) { m.tocCache = cache }
+}
+
+// WithFallbackRangeIOConfig makes the metastore read with cfg when the context of a call holds no
+// [rangeio.Config]. A context that holds a config wins.
+//
+// A cfg with a [rangeio.BufferPool] lets those reads reuse buffers. Without this option, those reads
+// use the result of [rangeio.DefaultConfig].
+//
+// The metastore keeps cfg for its whole life, so the pool of cfg keeps its idle buffers, up to its
+// limit, as long as the metastore lives.
+func WithFallbackRangeIOConfig(cfg rangeio.Config) ObjectMetastoreOption {
+	return func(m *ObjectMetastore) { m.fallbackRangeIOConfig = &cfg }
 }
 
 // WithRemoteSectionsResolver makes the metastore ask resolver for the sections of the index runs
@@ -149,6 +162,19 @@ type ObjectMetastore struct {
 	// remoteSectionsResolver resolves the sections of the index runs of a resolution. It is nil when no
 	// remote resolver is configured. The metastore then reads every index run itself.
 	remoteSectionsResolver RemoteSectionsResolver
+
+	// fallbackRangeIOConfig configures the range reads of a call whose context holds no config. It is nil
+	// when the option is not set.
+	fallbackRangeIOConfig *rangeio.Config
+}
+
+// withFallbackRangeIOConfig returns ctx with the fallback range I/O config of the metastore when ctx holds
+// no config. It returns ctx when the metastore has no fallback config.
+func (m *ObjectMetastore) withFallbackRangeIOConfig(ctx context.Context) context.Context {
+	if m.fallbackRangeIOConfig == nil {
+		return ctx
+	}
+	return rangeio.WithFallbackConfig(ctx, m.fallbackRangeIOConfig)
 }
 
 // SectionKey is a unique identifier for a section of a data object.
@@ -369,6 +395,8 @@ func matchersToString(matchers []*labels.Matcher) string {
 }
 
 func (m *ObjectMetastore) DataObjects(ctx context.Context, start, end time.Time, _ ...*labels.Matcher) ([]string, error) {
+	ctx = m.withFallbackRangeIOConfig(ctx)
+
 	tenantID, err := tenant.TenantID(ctx)
 	if err != nil {
 		return nil, err
@@ -500,6 +528,8 @@ func (m *ObjectMetastore) Sections(ctx context.Context, req SectionsRequest) (Se
 }
 
 func (m *ObjectMetastore) SectionsStream(ctx context.Context, req SectionsRequest) iter.Seq2[DataobjSectionDescriptors, error] {
+	ctx = m.withFallbackRangeIOConfig(ctx)
+
 	return func(yield func(DataobjSectionDescriptors, error) bool) {
 		ctx, span := xcap.StartSpan(ctx, tracer, RegionSections)
 		defer span.End()
@@ -900,8 +930,12 @@ func (m *ObjectMetastore) scanFromIndexRun(ctx context.Context, tenantID string,
 		matches    *bucketedSelectorSectionMatches
 		admissions = make(predicateAdmissions, len(predicates))
 	)
+	// Every read of this call runs in loadMatches or loadAdmission. The cache runs a load on a new
+	// context that holds no range I/O config, so the load reads with the fallback config. A load can
+	// outlive this call and serve other calls, so it must not use the config of this call. Without
+	// the cache, a load runs on the context of this call and keeps the config that context holds.
 	loadMatches := func(ctx context.Context) (*bucketedSelectorSectionMatches, error) {
-		return m.scanSelectorMatchesFromIndexRun(ctx, tenantID, run, selectors)
+		return m.scanSelectorMatchesFromIndexRun(m.withFallbackRangeIOConfig(ctx), tenantID, run, selectors)
 	}
 	g, groupCtx := errgroup.WithContext(ctx)
 	g.Go(func() (err error) {
@@ -918,7 +952,7 @@ func (m *ObjectMetastore) scanFromIndexRun(ctx context.Context, tenantID string,
 	})
 	for i, predicate := range predicates {
 		loadAdmission := func(ctx context.Context) (*predicateAdmission, error) {
-			return m.scanPredicateAdmissionFromIndexRun(ctx, tenantID, run, predicate)
+			return m.scanPredicateAdmissionFromIndexRun(m.withFallbackRangeIOConfig(ctx), tenantID, run, predicate)
 		}
 		g.Go(func() (err error) {
 			if m.sectionsResolverCache == nil {
@@ -1052,6 +1086,8 @@ func (m *ObjectMetastore) openIndexObjects(ctx context.Context, entries []IndexE
 }
 
 func (m *ObjectMetastore) GetIndexes(ctx context.Context, req GetIndexesRequest) (_ GetIndexesResponse, returnErr error) {
+	ctx = m.withFallbackRangeIOConfig(ctx)
+
 	ctx, span := xcap.StartSpan(ctx, tracer, RegionGetIndexes)
 	defer span.End()
 	start := time.Now()

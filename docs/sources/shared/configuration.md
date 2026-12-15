@@ -1352,6 +1352,14 @@ dataobj:
     # CLI flag: -dataobj.metadata-prefetcher.load-timeout
     [load_timeout: <duration> | default = 5s]
 
+  # Experimental: maximum total size of the idle buffers that one buffer pool
+  # keeps for reuse when it reads data objects. A query has one pool for each
+  # combination of a log streams selector and a tenant that it reads from data
+  # objects, and a compaction task has one pool. Set to 0 to disable memory
+  # pooling. A value above 0 must be at least 65536 bytes.
+  # CLI flag: -dataobj.rangeio-buffer-pool-max-idle-bytes
+  [rangeio_buffer_pool_max_idle_bytes: <int> | default = 64MB]
+
   compaction:
     # Experimental: Enable dataobj compaction modules (planner and worker
     # targets when selected via -target).
@@ -6051,8 +6059,11 @@ label_results_cache:
 [dataobj_max_over_read_factor: <int> | default = 8]
 
 # Experimental: The minimum split interval of a query that prefers data objects.
-# A longer interval is rounded up to a multiple of this value. Must be greater
-# than 0.
+# A longer interval is rounded up to a multiple of this value. A range query is
+# the exception when every range vector is shorter than the step and the step is
+# at least the smallest value above 0 of -querier.split-queries-by-interval
+# among the tenants. The query then gets one split per step, and the interval is
+# neither raised to the minimum nor rounded up. Must be greater than 0.
 # CLI flag: -querier.dataobj-min-split-interval
 [dataobj_min_split_interval: <duration> | default = 12h]
 ```
@@ -6461,9 +6472,10 @@ remote_write:
   # Configure remote write clients. A map with remote client id as key. For
   # details, see
   # https://prometheus.io/docs/prometheus/latest/configuration/configuration/#remote_write
-  # Specifying a header with key 'X-Scope-OrgID' under the 'headers' section of
-  # RemoteWriteConfig is not permitted. If specified, it will be dropped during
-  # config parsing.
+  # When 'add_org_id_header' is true (default), any header with key
+  # 'X-Scope-OrgID' under the 'headers' section of RemoteWriteConfig is dropped
+  # and replaced with the tenant ID. When false, a user-specified
+  # 'X-Scope-OrgID' header is kept and sent as-is.
   [clients: <map of string to RemoteWriteConfig>]
 
   # Enable remote-write functionality.
