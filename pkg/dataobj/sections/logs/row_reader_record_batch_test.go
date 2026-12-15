@@ -44,9 +44,11 @@ func TestRowReader_ReadRecordBatch(t *testing.T) {
 		require.Equal(t, "trace_id", batch.Metadata[1].Name)
 
 		scratch := labels.NewScratchBuilder(0)
-		require.Equal(t, `{env="prod", trace_id="t1"}`, batch.MetadataLabels(0, &scratch).String())
-		require.Equal(t, `{env="dev", trace_id="t3"}`, batch.MetadataLabels(1, &scratch).String())
-		require.Equal(t, `{env="prod", trace_id="t2"}`, batch.MetadataLabels(2, &scratch).String())
+		var metadata labels.Labels
+		for i, want := range []string{`{env="prod", trace_id="t1"}`, `{env="dev", trace_id="t3"}`, `{env="prod", trace_id="t2"}`} {
+			batch.UnsafeMetadataLabels(i, &scratch, &metadata)
+			require.Equal(t, want, metadata.String(), "record %d", i)
+		}
 
 		_, err = reader.ReadRecordBatch(t.Context(), &alloc, 100)
 		require.ErrorIs(t, err, io.EOF)
@@ -322,53 +324,51 @@ func TestRowReader_ReadRecordBatch(t *testing.T) {
 	})
 }
 
-func TestRecordBatch_MetadataLabels(t *testing.T) {
+func TestRecordBatch_UnsafeMetadataLabels(t *testing.T) {
 	scratch := labels.NewScratchBuilder(0)
 
-	t.Run("returns no labels when the batch holds no metadata column", func(t *testing.T) {
+	t.Run("clears dst when the batch holds no metadata column", func(t *testing.T) {
 		batch := &RecordBatch{Rows: 1}
-		require.True(t, batch.MetadataLabels(0, &scratch).IsEmpty())
+		dst := labels.FromStrings("stale", "value")
+
+		batch.UnsafeMetadataLabels(0, &scratch, &dst)
+
+		require.True(t, dst.IsEmpty())
 	})
 
-	t.Run("skips a null element and keeps an empty one", func(t *testing.T) {
+	t.Run("builds the labels of each record, including a shorter value after a longer one and a null or empty element, when it reuses dst and scratch", func(t *testing.T) {
 		alloc := memory.NewAllocator(nil)
-		builder := columnar.NewUTF8Builder(alloc)
-		builder.AppendNull()
-		builder.AppendValue([]byte(""))
-		builder.AppendValue([]byte("v"))
-		values := builder.BuildArray().(*columnar.UTF8)
+		first := columnar.NewUTF8Builder(alloc)
+		first.AppendValue([]byte("a value that is longer than any other value"))
+		first.AppendNull()
+		first.AppendValue([]byte(""))
+		first.AppendValue([]byte("1"))
+		first.AppendNull()
+		second := columnar.NewUTF8Builder(alloc)
+		second.AppendValue([]byte("x"))
+		second.AppendValue([]byte("y"))
+		second.AppendNull()
+		second.AppendValue([]byte("z"))
+		second.AppendNull()
 
-		batch := &RecordBatch{Rows: 3, Metadata: []MetadataColumn{{Name: "key", Values: values}}}
-		require.True(t, batch.MetadataLabels(0, &scratch).IsEmpty())
-		require.Equal(t, labels.FromStrings("key", ""), batch.MetadataLabels(1, &scratch))
-		require.Equal(t, labels.FromStrings("key", "v"), batch.MetadataLabels(2, &scratch))
-	})
+		batch := &RecordBatch{Rows: 5, Metadata: []MetadataColumn{
+			{Name: "first", Values: first.BuildArray().(*columnar.UTF8)},
+			{Name: "second", Values: second.BuildArray().(*columnar.UTF8)},
+		}}
 
-	t.Run("keeps the labels of earlier calls valid when it reuses the scratch builder", func(t *testing.T) {
-		alloc := memory.NewAllocator(nil)
-		builder := columnar.NewUTF8Builder(alloc)
-		builder.AppendValue([]byte("first"))
-		builder.AppendValue([]byte("second"))
-		values := builder.BuildArray().(*columnar.UTF8)
-
-		batch := &RecordBatch{Rows: 2, Metadata: []MetadataColumn{{Name: "key", Values: values}}}
-		first := batch.MetadataLabels(0, &scratch)
-		second := batch.MetadataLabels(1, &scratch)
-
-		require.Equal(t, labels.FromStrings("key", "first"), first)
-		require.Equal(t, labels.FromStrings("key", "second"), second)
-	})
-
-	t.Run("returns the labels in the order of the columns", func(t *testing.T) {
-		alloc := memory.NewAllocator(nil)
-		build := func(value string) *columnar.UTF8 {
-			builder := columnar.NewUTF8Builder(alloc)
-			builder.AppendValue([]byte(value))
-			return builder.BuildArray().(*columnar.UTF8)
+		wantLabels := []string{
+			`{first="a value that is longer than any other value", second="x"}`,
+			`{second="y"}`,
+			`{first=""}`,
+			`{first="1", second="z"}`,
+			`{}`,
 		}
+		var dst labels.Labels
+		for i, want := range wantLabels {
+			batch.UnsafeMetadataLabels(i, &scratch, &dst)
 
-		batch := &RecordBatch{Rows: 1, Metadata: []MetadataColumn{{Name: "a", Values: build("1")}, {Name: "b", Values: build("2")}}}
-		require.Equal(t, labels.FromStrings("a", "1", "b", "2"), batch.MetadataLabels(0, &scratch))
+			require.Equal(t, want, dst.String(), "record %d", i)
+		}
 	})
 }
 
@@ -433,7 +433,9 @@ func TestRowReader_newRecordBatch(t *testing.T) {
 		require.Equal(t, "b", batch.Metadata[1].Name)
 
 		scratch := labels.NewScratchBuilder(0)
-		require.Equal(t, labels.FromStrings("a", "1", "b", "2"), batch.MetadataLabels(0, &scratch))
+		var metadata labels.Labels
+		batch.UnsafeMetadataLabels(0, &scratch, &metadata)
+		require.Equal(t, labels.FromStrings("a", "1", "b", "2"), metadata)
 	})
 
 	t.Run("keeps a null message and a null metadata element", func(t *testing.T) {
@@ -499,6 +501,32 @@ func TestRowReader_newRecordBatch(t *testing.T) {
 		_, err = newReader().newRecordBatch(rb)
 		require.EqualError(t, err, "array of timestamp has 1 null elements")
 	})
+}
+
+func BenchmarkRecordBatch_UnsafeMetadataLabels(b *testing.B) {
+	const rows = 1024
+
+	for _, columns := range []int{1, 3, 8} {
+		alloc := memory.NewAllocator(nil)
+		batch := &RecordBatch{Rows: rows}
+		for column := range columns {
+			values := columnar.NewUTF8Builder(alloc)
+			for row := range rows {
+				values.AppendValue(fmt.Appendf(nil, "value-%d-%d", column, row))
+			}
+			batch.Metadata = append(batch.Metadata, MetadataColumn{Name: fmt.Sprintf("key%d", column), Values: values.BuildArray().(*columnar.UTF8)})
+		}
+
+		b.Run(fmt.Sprintf("columns=%d", columns), func(b *testing.B) {
+			scratch := labels.NewScratchBuilder(columns)
+			var dst labels.Labels
+
+			b.ReportAllocs()
+			for i := 0; b.Loop(); i++ {
+				batch.UnsafeMetadataLabels(i%rows, &scratch, &dst)
+			}
+		})
+	}
 }
 
 // randomRecords returns n records across six streams, with a time range of about an hour, lines
@@ -577,7 +605,8 @@ func batchRecords(batch *RecordBatch) []Record {
 		if batch.Message != nil {
 			record.Line = bytes.Clone(batch.Message.Get(i))
 		}
-		record.Metadata = batch.MetadataLabels(i, &scratch)
+		batch.UnsafeMetadataLabels(i, &scratch, &record.Metadata)
+		record.Metadata = record.Metadata.Copy()
 		records = append(records, record)
 	}
 	return records

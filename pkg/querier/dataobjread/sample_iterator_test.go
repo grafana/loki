@@ -14,6 +14,7 @@ import (
 	"github.com/grafana/loki/v3/pkg/dataobj/objtest"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/logs"
 	"github.com/grafana/loki/v3/pkg/logproto"
+	logqllog "github.com/grafana/loki/v3/pkg/logql/log"
 	"github.com/grafana/loki/v3/pkg/logql/syntax"
 )
 
@@ -249,6 +250,51 @@ func TestSampleIterator(t *testing.T) {
 			got = append(got, it.Labels())
 		}
 		require.Equal(t, []string{`{app="a", level="error"}`, `{app="a"}`, `{app="a", level="info"}`}, got)
+	})
+
+	t.Run("it yields the same samples as a direct call of the extractor on metadata that owns its data, for each query shape", func(t *testing.T) {
+		rows := []testRow{
+			{streamLabels: `{app="a"}`, timestampSec: 1, line: "one", metadata: `{level="error", size="5", trace_id="aaaaaaaaaaaaaaaa"}`},
+			{streamLabels: `{app="a"}`, timestampSec: 2, line: "two", metadata: `{level="debug", size="7", trace_id="bbbbbbbbbbbbbbbb"}`},
+			{streamLabels: `{app="a"}`, timestampSec: 3, line: "three", metadata: `{level="error", size="5", trace_id="aaaaaaaaaaaaaaaa"}`},
+		}
+
+		for _, tc := range []struct{ name, query string }{
+			{"a count that keeps every label", `count_over_time({app="a"}[1m])`},
+			{"a filter on a metadata label", `sum by (level) (count_over_time({app="a"} | level="error" [1m]))`},
+			{"an unwrap of a metadata label", `sum_over_time({app="a"} | unwrap size [1m])`},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				expr, err := syntax.ParseSampleExpr(tc.query)
+				require.NoError(t, err)
+				extractor, err := expr.Extractor()
+				require.NoError(t, err)
+
+				stream := extractor.ForStream(labels.FromStrings("app", "a"))
+				var want []sampleRow
+				for _, row := range rows {
+					metadata := labels.EmptyLabels()
+					if row.metadata != "" {
+						metadata, err = syntax.ParseLabels(row.metadata)
+						require.NoError(t, err)
+					}
+					sample, ok := stream.Process(row.timestampSec*1e9, logqllog.UnsafeBytes{UnsafeData: []byte(row.line)}, metadata)
+					if ok {
+						want = append(want, sampleRow{Labels: sample.Labels.String(), TimestampSec: row.timestampSec, Value: sample.Value})
+					}
+				}
+				require.Greater(t, len(want), 1)
+
+				it := newIterator(t, tc.query, &fakeRowsBatchReader{batches: []*rowsBatch{newTestBatch(t, pool, rows...)}})
+				var got []sampleRow
+				for it.Next() {
+					got = append(got, sampleRow{Labels: it.Labels(), TimestampSec: it.At().Timestamp / 1e9, Value: it.At().Value})
+				}
+				require.NoError(t, it.Err())
+
+				require.Equal(t, want, got, "an extractor must not use the structured metadata of an earlier row")
+			})
+		}
 	})
 
 	t.Run("it releases a batch after reading its last row, and not before", func(t *testing.T) {
@@ -534,6 +580,8 @@ func BenchmarkSampleIterator(b *testing.B) {
 		{"line-filter-keeps-every-line", `sum(count_over_time({app=~".+"} |= "level=" [1m]))`},
 		{"logfmt-filter", `sum(count_over_time({app=~".+"} | logfmt | status="500" [1m]))`},
 		{"metadata-filter", `sum(count_over_time({app=~".+"} | detected_level="error" [1m]))`},
+		{"by-metadata-label", `sum by (detected_level) (count_over_time({app=~".+"}[1m]))`},
+		{"by-two-metadata-labels", `sum by (detected_level, pod) (count_over_time({app=~".+"}[1m]))`},
 	}
 	shapes := []struct {
 		name                    string
