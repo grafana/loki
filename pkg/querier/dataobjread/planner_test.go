@@ -9,12 +9,17 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/prometheus/prometheus/model/labels"
 	"github.com/stretchr/testify/require"
+	"github.com/thanos-io/objstore"
 
 	"github.com/grafana/loki/v3/pkg/dataobj/bucketstat"
+	"github.com/grafana/loki/v3/pkg/dataobj/fixtures"
 	"github.com/grafana/loki/v3/pkg/dataobj/metastore"
 	"github.com/grafana/loki/v3/pkg/dataobj/objtest"
+	"github.com/grafana/loki/v3/pkg/dataobj/sections/logs"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/streams"
 	"github.com/grafana/loki/v3/pkg/logproto"
 	"github.com/grafana/loki/v3/pkg/logql/syntax"
@@ -79,6 +84,155 @@ func TestPlanner_Plan(t *testing.T) {
 		for _, task := range tasks {
 			require.False(t, task.needReturningLine)
 		}
+	})
+
+	t.Run("it plans no row ranges for a section that is sorted by timestamp", func(t *testing.T) {
+		rows := fixtures.NewLogsFixtureBuilder(t)
+		rows.ForStream(`{app="a"}`).Entry(1, "{}", "a1").Entry(3, "{}", "a3")
+		rows.ForStream(`{app="b"}`).Entry(2, "{}", "b2").Entry(4, "{}", "b4")
+
+		bucket := objstore.NewInMemBucket()
+		t.Cleanup(func() { require.NoError(t, bucket.Close()) })
+		path := fixtures.StoredDataObject(t, bucket,
+			fixtures.StreamsSection(t, objtest.Tenant, rows.Streams()),
+			fixtures.LogsSection(t, objtest.Tenant, rows.Logs(), fixtures.WithBuilderOptions(&logs.BuilderOptions{
+				PageSizeHint:    1024 * 1024,
+				PageMaxRowCount: 10000,
+				SortOrder:       logs.SortTimestampDESC,
+			})),
+		)
+		objects := NewOpenObjects(bucket, objtest.Tenant, DefaultHeadPrefetchBytes)
+		t.Cleanup(objects.release)
+
+		descriptor := &metastore.DataobjSectionDescriptor{
+			SectionKey: metastore.SectionKey{ObjectPath: path, SectionIdx: 0},
+			StreamIDs:  []int64{1, 2},
+		}
+		readMetrics := NewMetrics(prometheus.NewRegistry())
+		readPlanner := NewPlanner(&fixedMetastore{descriptors: metastore.DataobjSectionDescriptors{descriptor}}, objects, nil).WithMetrics(readMetrics)
+
+		tasks, err := drainTasks(readPlanner.Plan(t.Context(), plainQuery(t)))
+
+		require.NoError(t, err)
+		require.Len(t, tasks, 1)
+		require.Empty(t, tasks[0].rowRanges)
+		require.Equal(t, 1.0, rowRangesOutcome(readMetrics, rangesSortOrder))
+	})
+
+	t.Run("it plans no row ranges when the streams section counts a row the logs section lacks", func(t *testing.T) {
+		rows := fixtures.NewLogsFixtureBuilder(t)
+		rows.ForStream(`{app="a"}`).Entry(1, "{}", "a1").Entry(2, "{}", "a2")
+		rows.ForStream(`{app="b"}`).Entry(1, "{}", "b1")
+		rows.ForStream(`{app="c"}`).Entry(1, "{}", "c1").Entry(2, "{}", "c2").Entry(3, "{}", "c3")
+		streamList := rows.Streams()
+		streamList[0].Rows++
+
+		bucket := objstore.NewInMemBucket()
+		t.Cleanup(func() { require.NoError(t, bucket.Close()) })
+		path := fixtures.StoredDataObject(t, bucket,
+			fixtures.StreamsSection(t, objtest.Tenant, streamList),
+			fixtures.LogsSection(t, objtest.Tenant, rows.Logs()),
+		)
+		objects := NewOpenObjects(bucket, objtest.Tenant, DefaultHeadPrefetchBytes)
+		t.Cleanup(objects.release)
+
+		descriptor := &metastore.DataobjSectionDescriptor{
+			SectionKey: metastore.SectionKey{ObjectPath: path, SectionIdx: 0},
+			StreamIDs:  []int64{1, 2, 3},
+		}
+		readMetrics := NewMetrics(prometheus.NewRegistry())
+		readPlanner := NewPlanner(&fixedMetastore{descriptors: metastore.DataobjSectionDescriptors{descriptor}}, objects, nil).WithMetrics(readMetrics)
+
+		tasks, err := drainTasks(readPlanner.Plan(t.Context(), plainQuery(t)))
+
+		require.NoError(t, err)
+		require.Len(t, tasks, 1)
+		require.Empty(t, tasks[0].rowRanges)
+		require.Equal(t, 1.0, rowRangesOutcome(readMetrics, rangesRowCount))
+	})
+
+	t.Run("it plans no row ranges, and does not fail, when the streams section cannot give row spans", func(t *testing.T) {
+		rows := fixtures.NewLogsFixtureBuilder(t)
+		rows.ForStream(`{app="a"}`).Entry(1, "{}", "a1")
+		rows.ForStream(`{app="b"}`).Entry(1, "{}", "b1")
+		streamList := rows.Streams()
+		streamList[1].ID = 3
+
+		bucket := objstore.NewInMemBucket()
+		t.Cleanup(func() { require.NoError(t, bucket.Close()) })
+		path := fixtures.StoredDataObject(t, bucket,
+			fixtures.StreamsSection(t, objtest.Tenant, streamList),
+			fixtures.LogsSection(t, objtest.Tenant, rows.Logs()),
+		)
+		objects := NewOpenObjects(bucket, objtest.Tenant, DefaultHeadPrefetchBytes)
+		t.Cleanup(objects.release)
+
+		descriptor := &metastore.DataobjSectionDescriptor{
+			SectionKey: metastore.SectionKey{ObjectPath: path, SectionIdx: 0},
+			StreamIDs:  []int64{1, 3},
+		}
+		readMetrics := NewMetrics(prometheus.NewRegistry())
+		readPlanner := NewPlanner(&fixedMetastore{descriptors: metastore.DataobjSectionDescriptors{descriptor}}, objects, nil).WithMetrics(readMetrics)
+
+		tasks, err := drainTasks(readPlanner.Plan(t.Context(), plainQuery(t)))
+
+		require.NoError(t, err)
+		require.Len(t, tasks, 1)
+		require.Empty(t, tasks[0].rowRanges)
+		require.Equal(t, 1.0, rowRangesOutcome(readMetrics, rangesStreamsUnreadable))
+	})
+
+	t.Run("it plans no row ranges for an object whose streams section records no layout", func(t *testing.T) {
+		rows := fixtures.NewLogsFixtureBuilder(t)
+		rows.ForStream(`{app="a"}`).Entry(1, "{}", "a1")
+		rows.ForStream(`{app="b"}`).Entry(1, "{}", "b1")
+
+		bucket := objstore.NewInMemBucket()
+		t.Cleanup(func() { require.NoError(t, bucket.Close()) })
+		path := fixtures.StoredDataObject(t, bucket,
+			fixtures.StreamsSection(t, objtest.Tenant, rows.Streams(), fixtures.WithoutStreamsLayout()),
+			fixtures.LogsSection(t, objtest.Tenant, rows.Logs()),
+		)
+		objects := NewOpenObjects(bucket, objtest.Tenant, DefaultHeadPrefetchBytes)
+		t.Cleanup(objects.release)
+
+		descriptor := &metastore.DataobjSectionDescriptor{
+			SectionKey: metastore.SectionKey{ObjectPath: path, SectionIdx: 0},
+			StreamIDs:  []int64{1, 2},
+		}
+		readMetrics := NewMetrics(prometheus.NewRegistry())
+		readPlanner := NewPlanner(&fixedMetastore{descriptors: metastore.DataobjSectionDescriptors{descriptor}}, objects, nil).WithMetrics(readMetrics)
+
+		tasks, err := drainTasks(readPlanner.Plan(t.Context(), plainQuery(t)))
+
+		require.NoError(t, err)
+		require.Len(t, tasks, 1)
+		require.Empty(t, tasks[0].rowRanges)
+		require.Equal(t, 1.0, rowRangesOutcome(readMetrics, rangesNoLayout))
+	})
+
+	t.Run("it plans the rows of the streams it reads and none of the others in the section", func(t *testing.T) {
+		fixture := newObjectsFixture(t,
+			logproto.Stream{Labels: `{app="a"}`, Entries: []push.Entry{entry(t, 1, "a1"), entry(t, 2, "a2")}},
+			logproto.Stream{Labels: `{app="b"}`, Entries: []push.Entry{entry(t, 1, "b1"), entry(t, 2, "b2"), entry(t, 3, "b3")}},
+			logproto.Stream{Labels: `{app="c"}`, Entries: []push.Entry{entry(t, 1, "c1")}},
+			logproto.Stream{Labels: `{app="d"}`, Entries: []push.Entry{entry(t, 1, "d1")}},
+		)
+		objects := NewOpenObjects(fixture.bucket, objtest.Tenant, DefaultHeadPrefetchBytes)
+		t.Cleanup(objects.release)
+
+		descriptor := *fixture.descriptors[0]
+		descriptor.StreamIDs = []int64{1, 3}
+		readPlanner := NewPlanner(&fixedMetastore{descriptors: metastore.DataobjSectionDescriptors{&descriptor}}, objects, nil)
+
+		tasks, err := drainTasks(readPlanner.Plan(t.Context(), plainQuery(t)))
+
+		require.NoError(t, err)
+		require.Len(t, tasks, 1)
+		ranges := tasks[0].rowRanges
+		require.Len(t, ranges, 2)
+		require.Equal(t, []int64{1, 3}, []int64{ranges[0].StreamID, ranges[1].StreamID})
+		require.Less(t, ranges[0].End, ranges[1].Start, "the rows of stream 2 sit between the two ranges")
 	})
 
 	t.Run("it forwards the query's metadata predicates to the metastore for bloom pruning", func(t *testing.T) {
@@ -557,4 +711,9 @@ func drainTasks(it *TaskIterator) ([]ReadTask, error) {
 	}
 	it.Abort(nil)
 	return tasks, it.Err()
+}
+
+// rowRangesOutcome returns how many logs sections the planner counted under outcome.
+func rowRangesOutcome(m *Metrics, outcome string) float64 {
+	return testutil.ToFloat64(m.streamRowRanges.WithLabelValues(outcome))
 }

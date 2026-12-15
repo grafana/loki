@@ -39,6 +39,10 @@ type RowReaderOptions struct {
 	// Holds a list of predicates that can be sequentially applied to the dataset.
 	Predicates []Predicate
 
+	// RowRanges limits the rows to read, in dataset row numbers. A nil value reads every row, and
+	// an empty set reads none. The reader does not download pages that hold no row of the set.
+	RowRanges *rangeset.Set
+
 	// PrefetchAllOnOpen controls when pages are downloaded.
 	//
 	// If true, all pages are downloaded when the reader is opened.
@@ -95,6 +99,7 @@ type RowReader struct {
 	//   - the intermediate selections.
 	recordBatchScratch    memory.Allocator
 	currRecordBatch       recordBatch      // The input record batch that ReadRecordBatch is reading, or read last.
+	returnedSel           selection        // The rows of currRecordBatch that the last ReadRecordBatch returned.
 	recordBatchPageArrays []columnar.Array // Scratch for the page arrays that readColumnPages joins.
 }
 
@@ -577,6 +582,7 @@ func buildMask(full rangeset.Range, s []Row) iter.Seq[rangeset.Range] {
 func (r *RowReader) Close() error {
 	r.recordBatchScratch.Free()
 	clear(r.currRecordBatch.columns)
+	r.returnedSel = selection{}
 
 	if r.inner != nil {
 		return r.inner.Close()
@@ -600,9 +606,10 @@ func (r *RowReader) Reset(opts RowReaderOptions) {
 	r.ranges.Reset()
 	r.ready = false
 
-	// The columns of the last input record batch point into scratch memory. Drop them, because Reclaim
-	// lets later reads reuse that memory.
+	// The columns of the last input record batch, and the selection it returned, point into scratch
+	// memory. Drop them, because Reclaim lets later reads reuse that memory.
 	clear(r.currRecordBatch.columns)
+	r.returnedSel = selection{}
 	r.recordBatchScratch.Reclaim()
 }
 
@@ -775,6 +782,10 @@ func (r *RowReader) initDownloader(ctx context.Context) error {
 				ranges = rangeset.Intersect(ranges, rr)
 			}
 		}
+	}
+
+	if r.opts.RowRanges != nil {
+		ranges = rangeset.Intersect(ranges, *r.opts.RowRanges)
 	}
 
 	r.dl.SetDatasetRanges(ranges)

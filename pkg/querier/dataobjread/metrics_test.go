@@ -25,6 +25,7 @@ func TestNewMetrics(t *testing.T) {
 		require.Equal(t, 4, testutil.CollectAndCount(m.fetchedCompressedBytes))
 		require.Equal(t, 4*4, testutil.CollectAndCount(m.metadataBytes))
 		require.Equal(t, 4*4, testutil.CollectAndCount(m.metadataRequests))
+		require.Equal(t, len(rangesOutcomes), testutil.CollectAndCount(m.streamRowRanges))
 		metadataSeries := [][2]string{{"cache", "prefetch"}, {"storage", "prefetch"}, {"cache", "on_demand"}, {"storage", "on_demand"}}
 		for _, component := range []string{"metastore", "streams-reader", "logs-reader", "other"} {
 			require.Zero(t, testutil.ToFloat64(m.fetchedCompressedBytes.WithLabelValues(component)))

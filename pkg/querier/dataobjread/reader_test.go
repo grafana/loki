@@ -49,6 +49,41 @@ func TestLogReader(t *testing.T) {
 		require.ElementsMatch(t, []string{"one", "two", "three"}, lines)
 	})
 
+	t.Run("it reads the rows of the task's row ranges, not the rows of all its streams", func(t *testing.T) {
+		fixture := newReaderFixture(t, queryReturningLine,
+			logproto.Stream{Labels: `{app="a"}`, Entries: []push.Entry{entry(t, 1, "a1"), entry(t, 2, "a2")}},
+			logproto.Stream{Labels: `{app="b"}`, Entries: []push.Entry{entry(t, 1, "b1")}},
+		)
+		require.Len(t, fixture.tasks, 1)
+		task := fixture.tasks[0]
+		require.Len(t, task.rowRanges, 2)
+		task.rowRanges = task.rowRanges[:1]
+
+		reader := NewLogReader(t.Context(), fixture.objects, queuedTasks(task), DefaultMaxConcurrency, DefaultReadBatchSize, metrics)
+		lines := drainReader(reader)
+		require.NoError(t, reader.Err())
+		require.NoError(t, reader.Close())
+		require.Len(t, lines, int(task.rowRanges[0].End-task.rowRanges[0].Start))
+	})
+
+	t.Run("it reads only the streams of a task that has no row ranges", func(t *testing.T) {
+		fixture := newReaderFixture(t, queryReturningLine,
+			logproto.Stream{Labels: `{app="a"}`, Entries: []push.Entry{entry(t, 1, "a1"), entry(t, 2, "a2")}},
+			logproto.Stream{Labels: `{app="b"}`, Entries: []push.Entry{entry(t, 1, "b1")}},
+		)
+		require.Len(t, fixture.tasks, 1)
+		task := fixture.tasks[0]
+		require.Len(t, task.rowRanges, 2)
+		first := task.rowRanges[0]
+		task.streamIDs, task.rowRanges = []int64{first.StreamID}, nil
+
+		reader := NewLogReader(t.Context(), fixture.objects, queuedTasks(task), DefaultMaxConcurrency, DefaultReadBatchSize, metrics)
+		lines := drainReader(reader)
+		require.NoError(t, reader.Err())
+		require.NoError(t, reader.Close())
+		require.Len(t, lines, int(first.End-first.Start))
+	})
+
 	t.Run("a batch size of one recycles batches and still yields every distinct line", func(t *testing.T) {
 		var entries []push.Entry
 		want := make([]string, 0, 10)

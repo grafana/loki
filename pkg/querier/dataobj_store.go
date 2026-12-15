@@ -211,7 +211,7 @@ func (s *DataObjStore) SelectSamples(ctx context.Context, req logql.SelectSample
 		dataobjread.WithMetadataCache(s.metadataCache),
 		dataobjread.WithMetadataPrefetcher(s.metadataPrefetcher, projection.MetadataPrefetchSet()),
 	)
-	tasks := dataobjread.NewPlanner(s.metastore, objects, filterer).Plan(ctx, query)
+	tasks := dataobjread.NewPlanner(s.metastore, objects, filterer).WithMetrics(s.metrics).Plan(ctx, query)
 
 	// The dataset layer records its statistics into the region the context carries, and nothing
 	// under logs.RowReader starts one, so without this the query's byte and row counts are lost.

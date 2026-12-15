@@ -84,6 +84,8 @@ type Metrics struct {
 
 	metadataBytes    *prometheus.CounterVec
 	metadataRequests *prometheus.CounterVec
+
+	streamRowRanges *prometheus.CounterVec
 }
 
 // NewMetrics registers the read path's metrics on reg.
@@ -117,9 +119,16 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 			Name: "loki_querier_dataobj_metadata_requests_total",
 			Help: "Requests that data-object queries sent to the cache or to object storage to read metadata, by read-path component, source (cache, storage) and phase (prefetch, on_demand). A cache request is one lookup, whatever the number of keys. A request counts when it is sent, whether or not it fails. Every storage request is also counted in loki_querier_dataobj_object_store_requests_total.",
 		}, []string{"component", "source", "phase"}),
+		streamRowRanges: promauto.With(reg).NewCounterVec(prometheus.CounterOpts{
+			Name: "loki_querier_dataobj_stream_row_ranges_total",
+			Help: "Logs sections planned for data-object queries, by how the reader finds the rows of the streams. The outcome used means the planner computed the rows from the streams section. Any other outcome names the reason, and the reader matches stream IDs instead.",
+		}, []string{"outcome"}),
 	}
 
 	// Create every series at 0, so rate and increase see the first increment of a series.
+	for _, outcome := range rangesOutcomes {
+		m.streamRowRanges.WithLabelValues(outcome)
+	}
 	for _, component := range components {
 		m.fetchedCompressedBytes.WithLabelValues(component)
 		for _, s := range metadataStats {
@@ -133,6 +142,14 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 	}
 
 	return m
+}
+
+// recordRowRanges counts one planned logs section under outcome. A nil Metrics counts nothing.
+func (m *Metrics) recordRowRanges(outcome string) {
+	if m == nil {
+		return
+	}
+	m.streamRowRanges.WithLabelValues(outcome).Inc()
 }
 
 // Record adds the object-store requests, downloaded bytes, metadata reads and metadata prefetches of

@@ -188,7 +188,18 @@ func (r *RowReader) readFilteredRecordBatch(ctx context.Context, outAlloc *memor
 	if passCount == 0 {
 		return nil, nil
 	}
+	r.returnedSel = sel
 	return columnar.NewRecordBatch(nil, int64(passCount), out), nil
+}
+
+// AppendRecordBatchRows appends the dataset row number of each row that the last successful
+// [RowReader.ReadRecordBatch] returned to dst, in ascending order, and returns the result.
+//
+// After a failed ReadRecordBatch, or before the first one, the rows are undefined.
+func (r *RowReader) AppendRecordBatchRows(dst []int64) []int64 {
+	first := r.currRecordBatch.row
+	r.returnedSel.forEach(func(i int) { dst = append(dst, first+int64(i)) })
+	return dst
 }
 
 // evalRecordBatchPredicates runs the predicates in order on the record batch,

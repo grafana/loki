@@ -11,6 +11,7 @@ import (
 	"golang.org/x/sync/errgroup"
 
 	"github.com/grafana/loki/v3/pkg/dataobj/metastore"
+	"github.com/grafana/loki/v3/pkg/dataobj/sections/logs"
 	"github.com/grafana/loki/v3/pkg/storage/chunk"
 	util_log "github.com/grafana/loki/v3/pkg/util/log"
 	util_server "github.com/grafana/loki/v3/pkg/util/server"
@@ -32,10 +33,19 @@ type Planner struct {
 
 	// filterer rejects streams a request may not read. It is nil when nothing filters.
 	filterer chunk.Filterer
+
+	// metrics counts how the planner reads each section. It is nil when nothing counts.
+	metrics *Metrics
 }
 
 func NewPlanner(ms metastore.Metastore, objects *OpenObjects, filterer chunk.Filterer) *Planner {
 	return &Planner{metastore: ms, objects: objects, filterer: filterer}
+}
+
+// WithMetrics sets the metrics that count how the planner reads each section, and returns p.
+func (p *Planner) WithMetrics(m *Metrics) *Planner {
+	p.metrics = m
+	return p
 }
 
 // Plan streams the query's read tasks through the returned iterator.
@@ -191,7 +201,31 @@ func (p *Planner) planObject(ctx context.Context, path string, descriptors metas
 		return nil, err
 	}
 
-	decoded, err := object.streamLabels(ctx, descriptors.StreamIDs(), buckets)
+	listed := descriptors.StreamIDs()
+
+	// The row layout check opens the logs sections while the streams read runs.
+	var (
+		scans     []sectionScan
+		scanErr   error
+		scanFinal = make(chan struct{})
+	)
+	scanCtx, stopScan := context.WithCancel(ctx)
+	defer stopScan()
+	go func() {
+		defer close(scanFinal)
+		defer object.recoverScanPanic(&scanErr)
+		scans, scanErr = object.scanLogsSections(scanCtx)
+	}()
+
+	decoded, err := object.streamLabels(ctx, listed, buckets)
+	if err != nil {
+		stopScan()
+		<-scanFinal
+		return nil, err
+	}
+	<-scanFinal
+
+	layout, outcome, err := object.buildRowLayout(ctx, scans, scanErr, listed)
 	if err != nil {
 		return nil, err
 	}
@@ -202,7 +236,7 @@ func (p *Planner) planObject(ctx context.Context, path string, descriptors metas
 
 	tasks := make([]ReadTask, 0, len(descriptors))
 	for _, descriptor := range descriptors {
-		task, ok, err := p.planSection(descriptor, streams, query, buckets != nil)
+		task, ok, err := p.planSection(ctx, descriptor, streams, query, buckets != nil, layout, outcome)
 		if err != nil {
 			return nil, err
 		}
@@ -227,7 +261,10 @@ func (p *Planner) planObject(ctx context.Context, path string, descriptors metas
 // A read with a shard bucket range pushes the shard bucket predicate down, so a missing stream is
 // out of shard. One pruned read cannot tell that from a genuinely missing stream, and the extra
 // read it would take to find out costs more than the invariant is worth here.
-func (p *Planner) planSection(descriptor *metastore.DataobjSectionDescriptor, streams *objectStreams, query QueryParams, prunedShardBuckets bool) (ReadTask, bool, error) {
+//
+// layout locates the streams in the rows of the object. A nil layout, or one that does not fit the
+// section, gives the task no row ranges. outcome names the reason for a nil layout.
+func (p *Planner) planSection(ctx context.Context, descriptor *metastore.DataobjSectionDescriptor, streams *objectStreams, query QueryParams, prunedShardBuckets bool, layout *rowLayout, outcome string) (ReadTask, bool, error) {
 	if len(descriptor.StreamIDs) == 0 {
 		return ReadTask{}, false, fmt.Errorf(
 			"data object %q logs section %d: the resolver listed no stream for the section",
@@ -269,10 +306,21 @@ func (p *Planner) planSection(descriptor *metastore.DataobjSectionDescriptor, st
 	// Decide pushdown against this section's stream labels alone, so the gate stays as narrow
 	// as it can be: a key that is a stream label in another section can still be pushed here.
 	columns, metadataNames, predicates := query.Projection.forStreams(labelNames)
+
+	var rowRanges []logs.StreamRowRange
+	if layout != nil {
+		rowRanges, outcome = layout.rangesFor(int(descriptor.SectionIdx), streamIDs)
+		if outcome != rangesUsed {
+			logFallback(ctx, outcome, descriptor.ObjectPath, "section", descriptor.SectionIdx)
+		}
+	}
+	p.metrics.recordRowRanges(outcome)
+
 	return ReadTask{
 		objectPath:        descriptor.ObjectPath,
 		sectionIdx:        int(descriptor.SectionIdx),
 		streamIDs:         streamIDs,
+		rowRanges:         rowRanges,
 		streams:           streams,
 		columns:           columns,
 		metadataNames:     metadataNames,

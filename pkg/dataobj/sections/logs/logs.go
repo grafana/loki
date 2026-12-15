@@ -8,6 +8,7 @@ import (
 	"fmt"
 
 	"github.com/grafana/loki/v3/pkg/dataobj"
+	"github.com/grafana/loki/v3/pkg/dataobj/internal/dataset"
 	"github.com/grafana/loki/v3/pkg/dataobj/internal/format"
 	datasetmd_v2 "github.com/grafana/loki/v3/pkg/dataobj/internal/metadata/datasetmd"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/internal/columnar"
@@ -131,6 +132,37 @@ func (s *Section) PrimarySortOrder() (ColumnType, SortDirection, error) {
 		return ColumnTypeInvalid, SortDirectionUnspecified, err
 	}
 	return colType, dir, nil
+}
+
+// StreamIDInfo holds the row count and the stream ID range of a logs section.
+type StreamIDInfo struct {
+	Rows     int64
+	Min, Max int64
+}
+
+// StreamIDInfo returns the rows and the stream ID range of the section. It reads the section
+// metadata only. ok is false when the section has no stream-ID column, no row, or no usable range.
+func (s *Section) StreamIDInfo() (info StreamIDInfo, ok bool) {
+	for _, col := range s.columns {
+		if col.Type != ColumnTypeStreamID {
+			continue
+		}
+
+		desc := col.inner.Metadata()
+		if desc.RowsCount == 0 || desc.Statistics == nil {
+			return StreamIDInfo{}, false
+		}
+
+		var lo, hi dataset.Value
+		if lo.UnmarshalBinary(desc.Statistics.MinValue) != nil || hi.UnmarshalBinary(desc.Statistics.MaxValue) != nil {
+			return StreamIDInfo{}, false
+		}
+		if lo.IsNil() || hi.IsNil() || lo.Type() != datasetmd_v2.PHYSICAL_TYPE_INT64 || hi.Type() != datasetmd_v2.PHYSICAL_TYPE_INT64 {
+			return StreamIDInfo{}, false
+		}
+		return StreamIDInfo{Rows: int64(desc.RowsCount), Min: lo.Int64(), Max: hi.Int64()}, true
+	}
+	return StreamIDInfo{}, false
 }
 
 // LegacyLayout returns the stream layout that the section recorded in its own

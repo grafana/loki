@@ -812,7 +812,8 @@ func TestDataObjStore_SelectSamples(t *testing.T) {
 			Start:      at(1),
 			End:        at(3),
 		}}}
-		dataObjStore, err := NewDataObjStore(&chunkStoreSpy{}, bucket, ms, nil)
+		reg := prometheus.NewRegistry()
+		dataObjStore, err := NewDataObjStore(&chunkStoreSpy{}, bucket, ms, reg)
 		require.Equal(t, int64(1), ms.descriptors[0].SectionIdx,
 			"this tenant's logs section comes after the other tenant's, so a read that counted from zero per tenant would return the other tenant's rows")
 		require.NoError(t, err)
@@ -824,6 +825,8 @@ func TestDataObjStore_SelectSamples(t *testing.T) {
 			{Labels: `{app="a"}`, TimestampSec: 2, Value: 1, StreamHash: streamHashOf(appStream.Labels)},
 			{Labels: `{app="a"}`, TimestampSec: 3, Value: 1, StreamHash: streamHashOf(appStream.Labels)},
 		}, got)
+		require.Positive(t, rowRangesOutcome(t, reg, "used"))
+		require.Zero(t, rowRangesNotUsed(t, reg))
 	})
 
 	t.Run("query statistics report the rows and bytes the read decompressed", func(t *testing.T) {
@@ -871,6 +874,50 @@ func TestDataObjStore_SelectSamples(t *testing.T) {
 		store := newTestDataObjStore(t, []logproto.Stream{appStream})
 		got := store.selectSamples(testCtx(t), `sum by (app) (count_over_time({app="nothing"}[1m]))`, at(0), at(10))
 		require.Empty(t, got)
+	})
+}
+
+func TestDataObjStore_StreamRowRanges(t *testing.T) {
+	const query = `sum by (app) (count_over_time({app=~"a|c"}[1m]))`
+
+	t.Run("it reads streams that span sections by row ranges and returns their samples", func(t *testing.T) {
+		streams := []logproto.Stream{
+			{Labels: `{app="a"}`, Entries: []push.Entry{entry(t, 1, "a1"), entry(t, 2, "a2"), entry(t, 3, "a3")}},
+			{Labels: `{app="b"}`, Entries: []push.Entry{entry(t, 1, "b1"), entry(t, 2, "b2")}},
+			{Labels: `{app="c"}`, Entries: []push.Entry{entry(t, 1, "c1"), entry(t, 2, "c2"), entry(t, 3, "c3"), entry(t, 4, "c4")}},
+		}
+		reg := prometheus.NewRegistry()
+		store := newTestDataObjStore(t, streams, withSectionSize(1), withRegisterer(reg))
+
+		got := store.selectSamples(testCtx(t), query, at(0), at(10))
+
+		require.Equal(t, []sampleRow{
+			{Labels: `{app="a"}`, TimestampSec: 1, Value: 1, StreamHash: streamHashOf(`{app="a"}`)},
+			{Labels: `{app="a"}`, TimestampSec: 2, Value: 1, StreamHash: streamHashOf(`{app="a"}`)},
+			{Labels: `{app="a"}`, TimestampSec: 3, Value: 1, StreamHash: streamHashOf(`{app="a"}`)},
+			{Labels: `{app="c"}`, TimestampSec: 1, Value: 1, StreamHash: streamHashOf(`{app="c"}`)},
+			{Labels: `{app="c"}`, TimestampSec: 2, Value: 1, StreamHash: streamHashOf(`{app="c"}`)},
+			{Labels: `{app="c"}`, TimestampSec: 3, Value: 1, StreamHash: streamHashOf(`{app="c"}`)},
+			{Labels: `{app="c"}`, TimestampSec: 4, Value: 1, StreamHash: streamHashOf(`{app="c"}`)},
+		}, got)
+		require.Positive(t, rowRangesOutcome(t, reg, "used"))
+		require.Zero(t, rowRangesNotUsed(t, reg))
+	})
+
+	t.Run("it returns the sample with its own stream when the time range drops whole streams", func(t *testing.T) {
+		streams := []logproto.Stream{
+			{Labels: `{app="a"}`, Entries: []push.Entry{entry(t, 1, "a1"), entry(t, 2, "a2"), entry(t, 3, "a3")}},
+			{Labels: `{app="b"}`, Entries: []push.Entry{entry(t, 1, "b1")}},
+			{Labels: `{app="c"}`, Entries: []push.Entry{entry(t, 1, "c1")}},
+			{Labels: `{app="d"}`, Entries: []push.Entry{entry(t, 1, "d1")}},
+		}
+		store := newTestDataObjStore(t, streams)
+
+		got := store.selectSamples(testCtx(t), `sum by (app) (count_over_time({app=~"a|b|c|d"}[1m]))`, at(2), at(3))
+
+		require.Equal(t, []sampleRow{
+			{Labels: `{app="a"}`, TimestampSec: 2, Value: 1, StreamHash: streamHashOf(`{app="a"}`)},
+		}, got)
 	})
 }
 
@@ -1894,4 +1941,24 @@ func dataObjCounters(t *testing.T, reg *prometheus.Registry) map[string]float64 
 		}
 	}
 	return counters
+}
+
+// rowRangesOutcome returns how many logs sections the planner counted under outcome.
+func rowRangesOutcome(t *testing.T, reg *prometheus.Registry, outcome string) float64 {
+	t.Helper()
+
+	families, err := metrics.NewMetricFamilyMapFromGatherer(reg)
+	require.NoError(t, err)
+	series := metrics.FindMetricsInFamilyMatchingLabels(families["loki_querier_dataobj_stream_row_ranges_total"], "outcome", outcome)
+	require.Len(t, series, 1)
+	return series[0].GetCounter().GetValue()
+}
+
+// rowRangesNotUsed returns how many logs sections the planner read by stream ID.
+func rowRangesNotUsed(t *testing.T, reg *prometheus.Registry) float64 {
+	t.Helper()
+
+	families, err := metrics.NewMetricFamilyMapFromGatherer(reg)
+	require.NoError(t, err)
+	return families.SumCounters("loki_querier_dataobj_stream_row_ranges_total") - rowRangesOutcome(t, reg, "used")
 }

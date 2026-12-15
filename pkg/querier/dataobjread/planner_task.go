@@ -98,6 +98,10 @@ type ReadTask struct {
 	// streamIDs are the streams to read, after filtering.
 	streamIDs []int64
 
+	// rowRanges are the rows of those streams in the section. They are empty when the planner could
+	// not compute them.
+	rowRanges []logs.StreamRowRange
+
 	// streams is shared with the other tasks of the same planObject call.
 	streams *objectStreams
 

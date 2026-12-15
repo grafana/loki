@@ -14,8 +14,15 @@ import (
 	"github.com/grafana/loki/v3/pkg/columnar"
 	"github.com/grafana/loki/v3/pkg/dataobj/internal/dataset"
 	"github.com/grafana/loki/v3/pkg/dataobj/internal/metadata/datasetmd"
+	"github.com/grafana/loki/v3/pkg/dataobj/internal/util/rangeset"
 	"github.com/grafana/loki/v3/pkg/dataobj/internal/util/slicegrow"
 )
+
+// StreamRowRange is the half-open range [Start, End) of section rows that belong to one stream.
+type StreamRowRange struct {
+	StreamID   int64
+	Start, End int64
+}
 
 // RowReader reads the set of logs from an [Object].
 //
@@ -28,6 +35,14 @@ type RowReader struct {
 
 	matchIDs   map[int64]struct{}
 	predicates []RowPredicate
+
+	// streamRanges are the rows to read, set by MatchStreamRanges. When fillStreamIDs is true the
+	// reader does not read the stream-ID column and sets RecordBatch.StreamID from these ranges.
+	// rangeCursor indexes the range that holds the last row read, and only moves forward.
+	streamRanges  []StreamRowRange
+	fillStreamIDs bool
+	rangeCursor   int
+	batchRows     []int64 // Scratch for the rows of a record batch.
 
 	// Column projection. When projected is false, every recognized column is read.
 	projected    bool
@@ -87,6 +102,9 @@ func (r *RowReader) MatchStreams(ids iter.Seq[int64]) error {
 	if r.ready {
 		return fmt.Errorf("cannot change matched streams after reading has started")
 	}
+	if r.streamRanges != nil {
+		return errors.New("cannot match streams after matching stream row ranges")
+	}
 
 	if r.matchIDs == nil {
 		r.matchIDs = make(map[int64]struct{})
@@ -94,6 +112,43 @@ func (r *RowReader) MatchStreams(ids iter.Seq[int64]) error {
 	for id := range ids {
 		r.matchIDs[id] = struct{}{}
 	}
+	return nil
+}
+
+// MatchStreamRanges makes [RowReader.ReadRecordBatch] return only the rows in ranges.
+//
+// When the projection holds the stream ID and another column, the reader does not read the
+// stream-ID column. It sets the stream ID of each record from the range that holds its row. The
+// reader does not check that the rows belong to the stream of their range.
+//
+// [RowReader.Read] returns an error when ranges are set.
+//
+// ranges must be non-empty, sorted by Start, and must not overlap. Call it once, and do not combine it with
+// [RowReader.MatchStreams]. It may only be called before reading begins or after a call to
+// [RowReader.Reset].
+func (r *RowReader) MatchStreamRanges(ranges []StreamRowRange) error {
+	if r.ready {
+		return errors.New("cannot change matched stream row ranges after reading has started")
+	}
+	if len(r.matchIDs) > 0 {
+		return errors.New("cannot match stream row ranges after matching streams")
+	}
+	if r.streamRanges != nil {
+		return errors.New("stream row ranges are already matched")
+	}
+	if len(ranges) == 0 {
+		return errors.New("stream row ranges must not be empty")
+	}
+	for i, rng := range ranges {
+		if rng.Start < 0 || rng.End <= rng.Start {
+			return fmt.Errorf("invalid stream row range [%d, %d)", rng.Start, rng.End)
+		}
+		if i > 0 && rng.Start < ranges[i-1].End {
+			return fmt.Errorf("stream row range [%d, %d) is not after the range before it", rng.Start, rng.End)
+		}
+	}
+
+	r.streamRanges = slices.Clone(ranges)
 	return nil
 }
 
@@ -162,6 +217,9 @@ func (r *RowReader) Read(ctx context.Context, s []Record) (int, error) {
 	if !r.ready {
 		return 0, errRowReaderNotOpen
 	}
+	if r.streamRanges != nil {
+		return 0, errors.New("reading rows does not support stream row ranges, use ReadRecordBatch")
+	}
 
 	r.buf = slicegrow.GrowToCap(r.buf, len(s))
 	r.buf = r.buf[:len(s)]
@@ -181,6 +239,20 @@ func (r *RowReader) Read(ctx context.Context, s []Record) (int, error) {
 	}
 
 	return n, nil
+}
+
+// streamIDOfRow returns the stream of the range that holds row. It returns false when no range
+// holds row.
+//
+// It keeps a cursor, so the rows of successive calls must ascend.
+func (r *RowReader) streamIDOfRow(row int64) (int64, bool) {
+	for r.rangeCursor < len(r.streamRanges) && row >= r.streamRanges[r.rangeCursor].End {
+		r.rangeCursor++
+	}
+	if r.rangeCursor == len(r.streamRanges) || row < r.streamRanges[r.rangeCursor].Start {
+		return 0, false
+	}
+	return r.streamRanges[r.rangeCursor].StreamID, true
 }
 
 func unsafeSlice(data string, capacity int) []byte {
@@ -226,6 +298,23 @@ func (r *RowReader) initReader(ctx context.Context) error {
 		predicates = append(predicates, p)
 	}
 
+	// Row ranges replace the stream-ID predicate. Drop the stream-ID column when another column
+	// remains, and fill the stream ID from the ranges.
+	var rowRanges *rangeset.Set
+	r.fillStreamIDs, r.rangeCursor = false, 0
+	if r.streamRanges != nil {
+		rows := make([]rangeset.Range, len(r.streamRanges))
+		for i, rng := range r.streamRanges {
+			rows[i] = rangeset.Range{Start: uint64(rng.Start), End: uint64(rng.End)}
+		}
+		set := rangeset.From(rows...)
+		rowRanges = &set
+
+		var skipped bool
+		projectedDatasetColumns, projectedSectionColumns, skipped = withoutStreamID(projectedDatasetColumns, projectedSectionColumns)
+		r.fillStreamIDs = skipped
+	}
+
 	for _, predicate := range r.predicates {
 		p := translateLogsPredicate(predicate, datasetColumns, sectionColumns)
 
@@ -243,6 +332,7 @@ func (r *RowReader) initReader(ctx context.Context) error {
 		Dataset:           dset,
 		ProjectedColumns:  projectedDatasetColumns,
 		Predicates:        predicates,
+		RowRanges:         rowRanges,
 		PrefetchAllOnOpen: true,
 	}
 
@@ -289,6 +379,24 @@ func projectColumns(datasetColumns []dataset.Column, sectionColumns []*Column, t
 	return outDataset, outSection
 }
 
+// withoutStreamID drops the stream-ID column from the aligned dataset and section columns. It
+// returns false, and leaves the columns as they are, when there is no stream-ID column or no other
+// column.
+func withoutStreamID(datasetColumns []dataset.Column, sectionColumns []*Column) ([]dataset.Column, []*Column, bool) {
+	outDataset := make([]dataset.Column, 0, len(datasetColumns))
+	outSection := make([]*Column, 0, len(sectionColumns))
+	for i, col := range sectionColumns {
+		if col.Type != ColumnTypeStreamID {
+			outDataset = append(outDataset, datasetColumns[i])
+			outSection = append(outSection, col)
+		}
+	}
+	if len(outSection) == 0 || len(outSection) == len(sectionColumns) {
+		return datasetColumns, sectionColumns, false
+	}
+	return outDataset, outSection, true
+}
+
 // Reset resets the RowReader with a new Section to read from. Reset allows
 // reusing a RowReader without allocating a new one.
 //
@@ -301,6 +409,7 @@ func (r *RowReader) Reset(sec *Section) {
 
 	clear(r.matchIDs)
 	r.predicates = nil
+	r.streamRanges, r.fillStreamIDs, r.rangeCursor = nil, false, 0
 
 	r.projected = false
 	clear(r.projTypes)

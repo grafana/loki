@@ -80,7 +80,8 @@ func (b *RecordBatch) MetadataLabels(i int, scratch *labels.ScratchBuilder) labe
 //
 // It returns the same records as [RowReader.Read], in the same order, and calls of the two methods
 // can follow each other. It returns the values of a column as one array, where Read returns one
-// [Record] for each row.
+// [Record] for each row. This does not hold after [RowReader.MatchStreamRanges], because Read then
+// returns an error.
 //
 // ReadRecordBatch applies the predicates to one run of at most batchSize consecutive records. It
 // skips a run in which no record passes. A batch can hold fewer than batchSize records, so a short
@@ -111,7 +112,33 @@ func (r *RowReader) ReadRecordBatch(ctx context.Context, alloc *memory.Allocator
 	if err != nil {
 		return nil, fmt.Errorf("decoding record batch: %w", err)
 	}
+	if r.fillStreamIDs {
+		if err := r.fillBatchStreamIDs(alloc, batch); err != nil {
+			return nil, fmt.Errorf("filling stream IDs: %w", err)
+		}
+	}
 	return batch, nil
+}
+
+// fillBatchStreamIDs sets batch.StreamID to the stream of the range that holds each row.
+func (r *RowReader) fillBatchStreamIDs(alloc *memory.Allocator, batch *RecordBatch) error {
+	r.batchRows = r.reader.AppendRecordBatchRows(r.batchRows[:0])
+
+	ids := columnar.NewNumberBuilder[int64](alloc)
+	ids.Grow(len(r.batchRows))
+	for _, row := range r.batchRows {
+		id, ok := r.streamIDOfRow(row)
+		if !ok {
+			return fmt.Errorf("row %d is in no stream row range", row)
+		}
+		ids.AppendValue(id)
+	}
+	arr := ids.Build()
+	if arr.Len() != batch.Rows {
+		return fmt.Errorf("got the rows of %d records, want %d", arr.Len(), batch.Rows)
+	}
+	batch.StreamID = arr
+	return nil
 }
 
 // newRecordBatch builds a [RecordBatch] from the arrays of rb. It matches each array to its

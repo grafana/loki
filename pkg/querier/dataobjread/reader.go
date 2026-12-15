@@ -221,7 +221,12 @@ func (r *LogReader) runTask(ctx context.Context, task ReadTask, batchSize int) (
 	if err := reader.SetProjectedColumns(task.columns, task.metadataNames); err != nil {
 		return err
 	}
-	if err := reader.MatchStreams(slices.Values(task.streamIDs)); err != nil {
+	if len(task.rowRanges) > 0 {
+		err = reader.MatchStreamRanges(task.rowRanges)
+	} else {
+		err = reader.MatchStreams(slices.Values(task.streamIDs))
+	}
+	if err != nil {
 		return err
 	}
 	if err := reader.SetPredicates(task.rowPredicates()); err != nil {
@@ -251,7 +256,7 @@ func (r *LogReader) sendBatches(ctx context.Context, reader *logs.RowReader, tas
 			if errors.Is(err, io.EOF) {
 				return nil
 			}
-			return err
+			return fmt.Errorf("reading data object %q logs section %d: %w", task.objectPath, task.sectionIdx, err)
 		}
 
 		if err := batch.init(task, records); err != nil {
