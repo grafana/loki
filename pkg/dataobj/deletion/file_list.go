@@ -14,7 +14,7 @@ import (
 	"github.com/grafana/dskit/backoff"
 	"github.com/thanos-io/objstore"
 
-	"github.com/grafana/loki/v3/pkg/storage/bucket"
+	"github.com/grafana/loki/v4/pkg/storage/bucket"
 )
 
 // FileList is a list of objects of a tenant at CreatedAt. The list that a

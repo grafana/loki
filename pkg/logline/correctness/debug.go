@@ -10,8 +10,8 @@ import (
 	"github.com/go-kit/log/level"
 	"github.com/prometheus/common/model"
 
-	"github.com/grafana/loki/v3/pkg/logline/hintprovider"
-	"github.com/grafana/loki/v3/pkg/logline/verification"
+	"github.com/grafana/loki/v4/pkg/logline/hintprovider"
+	"github.com/grafana/loki/v4/pkg/logline/verification"
 )
 
 type debugResponse struct {

@@ -16,8 +16,8 @@ import (
 	"golang.org/x/sync/singleflight"
 	"golang.org/x/time/rate"
 
-	"github.com/grafana/loki/v3/pkg/dataobj/internal/metadata/filemd"
-	"github.com/grafana/loki/v3/pkg/storage/chunk/cache"
+	"github.com/grafana/loki/v4/pkg/dataobj/internal/metadata/filemd"
+	"github.com/grafana/loki/v4/pkg/storage/chunk/cache"
 )
 
 // maxNamedColumns is how many columns a lookup asks for by name. A query that names more reads the

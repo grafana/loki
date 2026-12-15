@@ -12,7 +12,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/thanos-io/objstore"
 
-	"github.com/grafana/loki/v3/pkg/dataobj"
+	"github.com/grafana/loki/v4/pkg/dataobj"
 )
 
 // DefaultSHAPrefixSize is the default of [Config.SHAPrefixSize].

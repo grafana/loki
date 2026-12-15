@@ -9,7 +9,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/grafana/loki/v3/pkg/storage/chunk/cache"
+	"github.com/grafana/loki/v4/pkg/storage/chunk/cache"
 )
 
 func TestConfig_Validate(t *testing.T) {
@@ -158,7 +158,7 @@ func fieldsWithoutExperimentalCategory(typ reflect.Type, path string) []string {
 
 func ownedByDataobj(typ reflect.Type) bool {
 	pkg := typ.PkgPath()
-	return strings.HasPrefix(pkg, "github.com/grafana/loki/v3/pkg/dataobj") || pkg == "github.com/grafana/loki/v3/pkg/engine/compactor"
+	return strings.HasPrefix(pkg, "github.com/grafana/loki/v4/pkg/dataobj") || pkg == "github.com/grafana/loki/v3/pkg/engine/compactor"
 }
 
 // enabledConfig returns a config with the default values and data objects enabled.

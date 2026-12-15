@@ -11,7 +11,7 @@ import (
 
 	"github.com/dustin/go-humanize"
 
-	"github.com/grafana/loki/v3/pkg/util/flagext"
+	"github.com/grafana/loki/v4/pkg/util/flagext"
 )
 
 // ErrNotPrefetchable means the caller must read the metadata of an object directly. The layout is

@@ -9,7 +9,7 @@ import (
 	"github.com/grafana/dskit/flagext"
 	"github.com/stretchr/testify/require"
 
-	valid "github.com/grafana/loki/v3/pkg/validation"
+	valid "github.com/grafana/loki/v4/pkg/validation"
 )
 
 func TestConfig_Validate(t *testing.T) {

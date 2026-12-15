@@ -21,14 +21,14 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
-	"github.com/grafana/loki/v3/pkg/dataobj/metastore"
-	"github.com/grafana/loki/v3/pkg/dataobj/metastore/gateway"
-	"github.com/grafana/loki/v3/pkg/dataobj/metastore/gateway/gatewaypb"
-	"github.com/grafana/loki/v3/pkg/dataobj/objtest"
-	"github.com/grafana/loki/v3/pkg/dataobj/sections/streams"
-	"github.com/grafana/loki/v3/pkg/logproto"
-	"github.com/grafana/loki/v3/pkg/memory"
-	utiltest "github.com/grafana/loki/v3/pkg/util/test"
+	"github.com/grafana/loki/v4/pkg/dataobj/metastore"
+	"github.com/grafana/loki/v4/pkg/dataobj/metastore/gateway"
+	"github.com/grafana/loki/v4/pkg/dataobj/metastore/gateway/gatewaypb"
+	"github.com/grafana/loki/v4/pkg/dataobj/objtest"
+	"github.com/grafana/loki/v4/pkg/dataobj/sections/streams"
+	"github.com/grafana/loki/v4/pkg/logproto"
+	"github.com/grafana/loki/v4/pkg/memory"
+	utiltest "github.com/grafana/loki/v4/pkg/util/test"
 )
 
 // testNow is the reference time of the test data. The log lines that generateFixtures writes are one

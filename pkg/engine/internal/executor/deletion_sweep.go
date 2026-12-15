@@ -9,10 +9,10 @@ import (
 	"github.com/go-kit/log"
 	"github.com/go-kit/log/level"
 
-	v2 "github.com/grafana/loki/v3/pkg/dataobj/compaction/v2"
-	"github.com/grafana/loki/v3/pkg/dataobj/deletion"
-	"github.com/grafana/loki/v3/pkg/engine/internal/planner/physical"
-	"github.com/grafana/loki/v3/pkg/xcap"
+	v2 "github.com/grafana/loki/v4/pkg/dataobj/compaction/v2"
+	"github.com/grafana/loki/v4/pkg/dataobj/deletion"
+	"github.com/grafana/loki/v4/pkg/engine/internal/planner/physical"
+	"github.com/grafana/loki/v4/pkg/xcap"
 )
 
 // executeDeletionSweep returns a pipeline that sweeps the tenant of node when

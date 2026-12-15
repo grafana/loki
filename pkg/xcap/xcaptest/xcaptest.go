@@ -6,7 +6,7 @@ import (
 	"context"
 	"testing"
 
-	"github.com/grafana/loki/v3/pkg/xcap"
+	"github.com/grafana/loki/v4/pkg/xcap"
 )
 
 // regionName is the name of the region that NewRegion starts.

@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/grafana/loki/v3/pkg/logline/needle"
+	"github.com/grafana/loki/v4/pkg/logline/needle"
 )
 
 var benchmarkRequirement needle.Expr

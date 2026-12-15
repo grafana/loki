@@ -9,8 +9,8 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/thanos-io/objstore"
 
-	v2 "github.com/grafana/loki/v3/pkg/dataobj/compaction/v2"
-	"github.com/grafana/loki/v3/pkg/dataobj/metastore"
+	v2 "github.com/grafana/loki/v4/pkg/dataobj/compaction/v2"
+	"github.com/grafana/loki/v4/pkg/dataobj/metastore"
 )
 
 // PairPlanConfig holds the settings of PlanPairs. Each field matches a flag

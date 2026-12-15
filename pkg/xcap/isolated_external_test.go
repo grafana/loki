@@ -7,8 +7,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/grafana/loki/v3/pkg/xcap"
-	"github.com/grafana/loki/v3/pkg/xcap/xcaptest"
+	"github.com/grafana/loki/v4/pkg/xcap"
+	"github.com/grafana/loki/v4/pkg/xcap/xcaptest"
 )
 
 func TestRunIsolated(t *testing.T) {

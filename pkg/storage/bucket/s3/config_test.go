@@ -18,7 +18,7 @@ import (
 	"github.com/thanos-io/objstore/providers/s3"
 	"go.yaml.in/yaml/v3"
 
-	aws "github.com/grafana/loki/v3/pkg/storage/common/aws"
+	aws "github.com/grafana/loki/v4/pkg/storage/common/aws"
 )
 
 func TestSSEConfig_Validate(t *testing.T) {

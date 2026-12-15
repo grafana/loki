@@ -7,12 +7,12 @@ import (
 	"go.opentelemetry.io/otel"
 	"google.golang.org/grpc/metadata"
 
-	"github.com/grafana/loki/v3/pkg/dataobj"
-	"github.com/grafana/loki/v3/pkg/dataobj/bucketstat"
-	dataobjmetadata "github.com/grafana/loki/v3/pkg/dataobj/metadata"
-	"github.com/grafana/loki/v3/pkg/dataobj/metastore"
-	"github.com/grafana/loki/v3/pkg/dataobj/metastore/gateway/gatewaypb"
-	"github.com/grafana/loki/v3/pkg/xcap"
+	"github.com/grafana/loki/v4/pkg/dataobj"
+	"github.com/grafana/loki/v4/pkg/dataobj/bucketstat"
+	dataobjmetadata "github.com/grafana/loki/v4/pkg/dataobj/metadata"
+	"github.com/grafana/loki/v4/pkg/dataobj/metastore"
+	"github.com/grafana/loki/v4/pkg/dataobj/metastore/gateway/gatewaypb"
+	"github.com/grafana/loki/v4/pkg/xcap"
 )
 
 var tracer = otel.Tracer("pkg/dataobj/metastore/gateway")

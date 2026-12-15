@@ -8,8 +8,8 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/stretchr/testify/require"
 
-	"github.com/grafana/loki/v3/pkg/engine/internal/obslock"
-	"github.com/grafana/loki/v3/pkg/engine/internal/scheduler/wire"
+	"github.com/grafana/loki/v4/pkg/engine/internal/obslock"
+	"github.com/grafana/loki/v4/pkg/engine/internal/scheduler/wire"
 )
 
 func TestCollector_Collect(t *testing.T) {

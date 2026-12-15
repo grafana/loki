@@ -8,9 +8,9 @@ import (
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/metadata"
 
-	"github.com/grafana/loki/v3/pkg/dataobj/metastore/gateway/gatewaypb"
-	"github.com/grafana/loki/v3/pkg/xcap"
-	"github.com/grafana/loki/v3/pkg/xcap/xcaptest"
+	"github.com/grafana/loki/v4/pkg/dataobj/metastore/gateway/gatewaypb"
+	"github.com/grafana/loki/v4/pkg/xcap"
+	"github.com/grafana/loki/v4/pkg/xcap/xcaptest"
 )
 
 func TestSectionsFromIndexRunsStats(t *testing.T) {

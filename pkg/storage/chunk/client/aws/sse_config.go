@@ -7,7 +7,7 @@ import (
 	"github.com/pkg/errors"
 	"github.com/thanos-io/objstore/providers/s3"
 
-	bucket_s3 "github.com/grafana/loki/v3/pkg/storage/bucket/s3"
+	bucket_s3 "github.com/grafana/loki/v4/pkg/storage/bucket/s3"
 )
 
 const (

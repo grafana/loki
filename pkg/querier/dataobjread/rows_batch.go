@@ -6,8 +6,8 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/grafana/loki/v3/pkg/dataobj/sections/logs"
-	"github.com/grafana/loki/v3/pkg/memory"
+	"github.com/grafana/loki/v4/pkg/dataobj/sections/logs"
+	"github.com/grafana/loki/v4/pkg/memory"
 )
 
 // A rowsBatch holds the records that one read of a logs section returned, as arrays, and splits

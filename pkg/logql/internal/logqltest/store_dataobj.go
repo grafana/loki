@@ -20,13 +20,13 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/health/grpc_health_v1"
 
-	"github.com/grafana/loki/v3/pkg/dataobj/metastore"
-	"github.com/grafana/loki/v3/pkg/dataobj/metastore/gateway"
-	"github.com/grafana/loki/v3/pkg/dataobj/metastore/gateway/gatewaypb"
-	"github.com/grafana/loki/v3/pkg/dataobj/objtest"
-	"github.com/grafana/loki/v3/pkg/logproto"
-	"github.com/grafana/loki/v3/pkg/logql"
-	utiltest "github.com/grafana/loki/v3/pkg/util/test"
+	"github.com/grafana/loki/v4/pkg/dataobj/metastore"
+	"github.com/grafana/loki/v4/pkg/dataobj/metastore/gateway"
+	"github.com/grafana/loki/v4/pkg/dataobj/metastore/gateway/gatewaypb"
+	"github.com/grafana/loki/v4/pkg/dataobj/objtest"
+	"github.com/grafana/loki/v4/pkg/logproto"
+	"github.com/grafana/loki/v4/pkg/logql"
+	utiltest "github.com/grafana/loki/v4/pkg/util/test"
 )
 
 // newTestingDataObjectsWithStreams builds data objects from streams. It returns the bucket that

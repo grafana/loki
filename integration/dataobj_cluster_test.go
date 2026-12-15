@@ -10,9 +10,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/grafana/loki/v3/integration/cluster"
-	"github.com/grafana/loki/v3/pkg/kafka/testkafka"
-	"github.com/grafana/loki/v3/pkg/storage/config"
+	"github.com/grafana/loki/v4/integration/cluster"
+	"github.com/grafana/loki/v4/pkg/kafka/testkafka"
+	"github.com/grafana/loki/v4/pkg/storage/config"
 )
 
 // dataObjCluster is a cluster that writes through Kafka to the chunk store, by an ingester, and to

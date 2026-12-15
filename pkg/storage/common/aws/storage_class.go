@@ -7,7 +7,7 @@ import (
 	s3_types "github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/thanos-io/objstore/providers/s3"
 
-	"github.com/grafana/loki/v3/pkg/util"
+	"github.com/grafana/loki/v4/pkg/util"
 )
 
 var (

@@ -11,9 +11,9 @@ import (
 
 	"github.com/thanos-io/objstore"
 
-	"github.com/grafana/loki/v3/pkg/dataobj"
-	"github.com/grafana/loki/v3/pkg/dataobj/sections/watermarks"
-	"github.com/grafana/loki/v3/pkg/util"
+	"github.com/grafana/loki/v4/pkg/dataobj"
+	"github.com/grafana/loki/v4/pkg/dataobj/sections/watermarks"
+	"github.com/grafana/loki/v4/pkg/util"
 )
 
 // maxTableOfContentsSize is the largest ToC, in bytes, that readTableOfContents reads. It bounds the memory of one read,

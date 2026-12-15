@@ -1,7 +1,7 @@
 package compactor
 
 import (
-	"github.com/grafana/loki/v3/pkg/engine/internal/planner/physical"
+	"github.com/grafana/loki/v4/pkg/engine/internal/planner/physical"
 )
 
 // indexFilterTask writes a new index that keeps only the rows of objectPaths

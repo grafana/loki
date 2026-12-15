@@ -8,8 +8,8 @@ import (
 	"github.com/grafana/dskit/ring"
 	"github.com/prometheus/client_golang/prometheus"
 
-	"github.com/grafana/loki/v3/pkg/dataobj/metastore"
-	lokiring "github.com/grafana/loki/v3/pkg/util/ring"
+	"github.com/grafana/loki/v4/pkg/dataobj/metastore"
+	lokiring "github.com/grafana/loki/v4/pkg/util/ring"
 )
 
 const (

@@ -8,7 +8,7 @@ import (
 	"github.com/grafana/regexp/syntax"
 	"github.com/stretchr/testify/require"
 
-	"github.com/grafana/loki/v3/pkg/logline/needle"
+	"github.com/grafana/loki/v4/pkg/logline/needle"
 )
 
 // Deterministic syntax and context combinations check exact precision against

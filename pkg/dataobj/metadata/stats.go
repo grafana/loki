@@ -3,7 +3,7 @@ package metadata
 import (
 	"context"
 
-	"github.com/grafana/loki/v3/pkg/xcap"
+	"github.com/grafana/loki/v4/pkg/xcap"
 )
 
 // These stats count the metadata that a query reads from a cache or from object storage, in two phases. The

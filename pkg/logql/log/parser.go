@@ -8,10 +8,10 @@ import (
 	"unicode/utf8"
 	"unsafe"
 
-	logqlerr "github.com/grafana/loki/v3/pkg/logql/errors"
-	"github.com/grafana/loki/v3/pkg/logql/log/jsonexpr"
-	"github.com/grafana/loki/v3/pkg/logql/log/logfmt"
-	"github.com/grafana/loki/v3/pkg/logql/log/pattern"
+	logqlerr "github.com/grafana/loki/v4/pkg/logql/errors"
+	"github.com/grafana/loki/v4/pkg/logql/log/jsonexpr"
+	"github.com/grafana/loki/v4/pkg/logql/log/logfmt"
+	"github.com/grafana/loki/v4/pkg/logql/log/pattern"
 
 	"github.com/buger/jsonparser"
 	"github.com/grafana/regexp"

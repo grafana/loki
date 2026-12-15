@@ -6,9 +6,9 @@ import (
 	"fmt"
 	"io"
 
-	iter "github.com/grafana/loki/v3/pkg/iter/v2"
-	"github.com/grafana/loki/v3/pkg/memory"
-	"github.com/grafana/loki/v3/pkg/util/symbolizer"
+	iter "github.com/grafana/loki/v4/pkg/iter/v2"
+	"github.com/grafana/loki/v4/pkg/memory"
+	"github.com/grafana/loki/v4/pkg/util/symbolizer"
 )
 
 const rowReaderBatchSize = 8192

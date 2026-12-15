@@ -11,7 +11,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/thanos-io/objstore"
 
-	"github.com/grafana/loki/v3/pkg/storage/chunk/client/hedging"
+	"github.com/grafana/loki/v4/pkg/storage/chunk/client/hedging"
 )
 
 // NewClientWithHedgedReads returns a bucket client whose reads of object contents and attributes

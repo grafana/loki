@@ -10,7 +10,7 @@ import (
 
 	"github.com/prometheus/common/model"
 
-	logqlerr "github.com/grafana/loki/v3/pkg/logql/errors"
+	logqlerr "github.com/grafana/loki/v4/pkg/logql/errors"
 )
 
 // Histogram reader functions. They take a histogram vector, produced by

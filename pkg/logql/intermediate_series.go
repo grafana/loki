@@ -9,7 +9,7 @@ import (
 
 	"go.uber.org/atomic"
 
-	logqlerr "github.com/grafana/loki/v3/pkg/logql/errors"
+	logqlerr "github.com/grafana/loki/v4/pkg/logql/errors"
 )
 
 // intermediateSeriesCounter counts the series the range iterators of one query hold while
