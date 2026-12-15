@@ -1352,6 +1352,13 @@ dataobj:
     # CLI flag: -dataobj.metadata-prefetcher.load-timeout
     [load_timeout: <duration> | default = 5s]
 
+  # Experimental: maximum total size of the idle buffers that the pool of a
+  # query or a compaction task keeps for reuse when it reads data objects. Set
+  # to 0 to disable memory pooling. A value above 0 must be at least 65536
+  # bytes.
+  # CLI flag: -dataobj.rangeio-buffer-pool-max-idle-bytes
+  [rangeio_buffer_pool_max_idle_bytes: <int> | default = 64MB]
+
   compaction:
     # Experimental: Enable dataobj compaction modules (planner and worker
     # targets when selected via -target).

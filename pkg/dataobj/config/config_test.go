@@ -8,8 +8,11 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	yaml "go.yaml.in/yaml/v4"
 
 	"github.com/grafana/loki/v3/pkg/storage/chunk/cache"
+	"github.com/grafana/loki/v3/pkg/util/flagext"
+	"github.com/grafana/loki/v3/pkg/util/rangeio"
 )
 
 func TestConfig_Validate(t *testing.T) {
@@ -114,6 +117,114 @@ func TestConfig_Validate(t *testing.T) {
 		cfg.MetadataCache.Cache = cache.NewMockCache()
 
 		require.EqualError(t, cfg.Validate(false), `unsupported metadata prefetcher compression "gzip"`)
+	})
+
+	t.Run("accepts a range buffer pool size of zero", func(t *testing.T) {
+		cfg := enabledConfig()
+		cfg.RangeIOBufferPoolMaxIdleBytes = 0
+
+		require.NoError(t, cfg.Validate(false))
+	})
+
+	t.Run("accepts a range buffer pool size of the minimum buffer size", func(t *testing.T) {
+		cfg := enabledConfig()
+		cfg.RangeIOBufferPoolMaxIdleBytes = rangeio.MinBufferSize
+
+		require.NoError(t, cfg.Validate(false))
+	})
+
+	t.Run("rejects a range buffer pool size above zero and below the minimum buffer size", func(t *testing.T) {
+		cfg := enabledConfig()
+		cfg.RangeIOBufferPoolMaxIdleBytes = rangeio.MinBufferSize - 1
+
+		require.EqualError(t, cfg.Validate(false), "-dataobj.rangeio-buffer-pool-max-idle-bytes must be 0 or at least 65536 bytes, got 65535 bytes")
+	})
+
+	t.Run("accepts a range buffer pool size below the minimum buffer size when data objects are disabled", func(t *testing.T) {
+		cfg := enabledConfig()
+		cfg.Enabled = false
+		cfg.RangeIOBufferPoolMaxIdleBytes = 1
+
+		require.NoError(t, cfg.Validate(false))
+	})
+}
+
+func TestConfig_RangeIOBufferPoolMaxIdleBytes(t *testing.T) {
+	t.Run("sets the size to the default buffer pool size when no flag or YAML value is set", func(t *testing.T) {
+		cfg := enabledConfig()
+
+		require.Equal(t, flagext.ByteSize(rangeio.DefaultBufferPoolSize), cfg.RangeIOBufferPoolMaxIdleBytes)
+	})
+
+	t.Run("sets the size from -dataobj.rangeio-buffer-pool-max-idle-bytes", func(t *testing.T) {
+		var cfg Config
+		fs := flag.NewFlagSet("test", flag.PanicOnError)
+		cfg.RegisterFlags(fs)
+
+		require.NoError(t, fs.Parse([]string{"-dataobj.rangeio-buffer-pool-max-idle-bytes=16MB"}))
+
+		require.Equal(t, flagext.ByteSize(16<<20), cfg.RangeIOBufferPoolMaxIdleBytes)
+	})
+
+	t.Run("parses a flag value of 64KB as the minimum buffer size", func(t *testing.T) {
+		var cfg Config
+		fs := flag.NewFlagSet("test", flag.PanicOnError)
+		cfg.RegisterFlags(fs)
+
+		require.NoError(t, fs.Parse([]string{"-dataobj.rangeio-buffer-pool-max-idle-bytes=64KB"}))
+
+		require.Equal(t, flagext.ByteSize(rangeio.MinBufferSize), cfg.RangeIOBufferPoolMaxIdleBytes)
+	})
+
+	t.Run("sets the size from rangeio_buffer_pool_max_idle_bytes in YAML", func(t *testing.T) {
+		cfg := enabledConfig()
+
+		require.NoError(t, yaml.Unmarshal([]byte("rangeio_buffer_pool_max_idle_bytes: 16MB\n"), &cfg))
+
+		require.Equal(t, flagext.ByteSize(16<<20), cfg.RangeIOBufferPoolMaxIdleBytes)
+	})
+}
+
+func TestConfig_NewRangeIOConfig(t *testing.T) {
+	t.Run("returns a buffer pool of the default size when the size is the default", func(t *testing.T) {
+		cfg := enabledConfig()
+
+		got, err := cfg.NewRangeIOConfig()
+
+		require.NoError(t, err)
+		require.NotNil(t, got.BufferPool)
+		require.Equal(t, rangeio.DefaultBufferPoolSize, got.BufferPool.MaxIdleBytes())
+	})
+
+	t.Run("returns a buffer pool of the configured size and the default of every other field", func(t *testing.T) {
+		cfg := enabledConfig()
+		cfg.RangeIOBufferPoolMaxIdleBytes = flagext.ByteSize(16 << 20)
+
+		got, err := cfg.NewRangeIOConfig()
+
+		require.NoError(t, err)
+		require.Equal(t, 16<<20, got.BufferPool.MaxIdleBytes())
+		got.BufferPool = nil
+		require.Equal(t, rangeio.DefaultConfig(), got)
+	})
+
+	t.Run("returns a config without a buffer pool when the size is zero", func(t *testing.T) {
+		cfg := enabledConfig()
+		cfg.RangeIOBufferPoolMaxIdleBytes = 0
+
+		got, err := cfg.NewRangeIOConfig()
+
+		require.NoError(t, err)
+		require.Equal(t, rangeio.DefaultConfig(), got)
+	})
+
+	t.Run("returns an error when the size is above zero and below the minimum buffer size", func(t *testing.T) {
+		cfg := enabledConfig()
+		cfg.RangeIOBufferPoolMaxIdleBytes = rangeio.MinBufferSize - 1
+
+		_, err := cfg.NewRangeIOConfig()
+
+		require.EqualError(t, err, "creating the range buffer pool: the maximum idle size of a buffer pool is 65535 bytes, below the minimum of 65536 bytes")
 	})
 }
 
