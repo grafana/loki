@@ -1,6 +1,10 @@
 package postings
 
-import "cmp"
+import (
+	"cmp"
+
+	"github.com/grafana/loki/v3/pkg/memory"
+)
 
 // CompareRows defines the physical row order of a postings section and the
 // merge order across sections. It reports whether row [a] sorts before (<0),
@@ -66,6 +70,22 @@ func (r Row) BloomEntry() BloomEntry {
 		MinTimestamp:     r.MinTimestamp,
 		MaxTimestamp:     r.MaxTimestamp,
 		UncompressedSize: r.UncompressedSize,
+	}
+}
+
+// LabelRow converts the Row to a [LabelRow]. The Row must be a label row.
+func (r Row) LabelRow() LabelRow {
+	// It does not check Row.Kind, because the readers of a [Scanner] do not project the kind
+	// column.
+	return LabelRow{
+		Section:        refOf(r),
+		Name:           r.ColumnName,
+		Value:          r.LabelValue,
+		StreamIDBitmap: memory.BitmapFrom(r.StreamIDBitmap, 8*len(r.StreamIDBitmap), 0),
+		MinNS:          r.MinTimestamp,
+		MaxNS:          r.MaxTimestamp,
+		MinShardBucket: r.MinShardBucket,
+		MaxShardBucket: r.MaxShardBucket,
 	}
 }
 

@@ -3,6 +3,7 @@ package config
 import (
 	"errors"
 	"flag"
+	"fmt"
 	"time"
 
 	"github.com/grafana/loki/v3/pkg/dataobj/builder"
@@ -27,7 +28,7 @@ type Config struct {
 	// if it is tiny. When the ToC resolver is enabled (-dataobj-metastore.toc-resolver.enabled), it also
 	// holds the tables of contents (ToCs) that the resolver refreshes. It is enabled when a backend is
 	// configured.
-	MetadataCache cache.Config `yaml:"metadata_cache" doc:"description=Caches the metadata region of the log objects and index objects the querier reads, or the entire object if it is tiny. When the ToC resolver is enabled (-dataobj-metastore.toc-resolver.enabled), the cache also holds the tables of contents (ToCs) that the resolver refreshes. The cache is enabled when a backend is configured. Entries are keyed by object path, so the cache cannot differentiate entries between different buckets and clusters. Multiple installations must not share the same cache backend."`
+	MetadataCache metadata.CacheConfig `yaml:"metadata_cache" doc:"description=Caches the metadata region of the log objects and index objects the querier reads, or the entire object if it is tiny. When the ToC resolver is enabled (-dataobj-metastore.toc-resolver.enabled), the cache also holds the tables of contents (ToCs) that the resolver refreshes. The cache is enabled when a backend is configured. Entries are keyed by object path, so the cache cannot differentiate entries between different buckets and clusters. Multiple installations must not share the same cache backend."`
 	// MetadataPrefetcher serves the metadata of log objects from entries that MetadataCache holds in
 	// pieces.
 	MetadataPrefetcher metadata.PrefetcherConfig `yaml:"metadata_prefetcher" category:"experimental"`
@@ -77,6 +78,13 @@ func (cfg *Config) Validate(kafkaIngestionEnabled bool) error {
 		// Do not validate configuration if disabled.
 		return nil
 	}
+
+	// The remote sections resolver finds the gateways in their ring.
+	if cfg.Metastore.RemoteSectionsResolver.Enabled {
+		if err := cfg.MetastoreGateway.Ring.Validate(); err != nil {
+			return fmt.Errorf("the remote sections resolver needs a valid ring of the dataobj-metastore-gateway: %w", err)
+		}
+	}
 	if kafkaIngestionEnabled {
 		if err := cfg.Builder.Validate(); err != nil {
 			return err
@@ -88,7 +96,10 @@ func (cfg *Config) Validate(kafkaIngestionEnabled bool) error {
 	if err := cfg.Compaction.Validate(); err != nil {
 		return err
 	}
-	if cfg.MetadataPrefetcher.Enabled && !cache.IsCacheConfigured(cfg.MetadataCache) {
+	if err := cfg.MetadataCache.Validate(); err != nil {
+		return err
+	}
+	if cfg.MetadataPrefetcher.Enabled && !cache.IsCacheConfigured(cfg.MetadataCache.Config) {
 		return errors.New("the metadata prefetcher needs the metadata cache: configure dataobj.metadata_cache")
 	}
 	if err := cfg.MetadataPrefetcher.Validate(); err != nil {

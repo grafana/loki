@@ -818,8 +818,7 @@ func readAllRecords(t *testing.T, reader *RowReader) []Record {
 // read actually decoded.
 func buildTestProjectionSection(t *testing.T) *Section {
 	logsBuilder := NewBuilder(nil, BuilderOptions{
-		StripeMergeLimit: 2,
-		SortOrder:        SortStreamASC,
+		SortOrder: SortStreamASC,
 	})
 	logsBuilder.Append(Record{
 		StreamID:  1,
@@ -872,8 +871,7 @@ func buildTestSection(t *testing.T) *Section {
 
 func buildSectionFromRecords(t *testing.T, sortOrder SortOrder, records []Record) *Section {
 	logsBuilder := NewBuilder(nil, BuilderOptions{
-		StripeMergeLimit: 2,
-		SortOrder:        sortOrder,
+		SortOrder: sortOrder,
 	})
 	for _, record := range records {
 		logsBuilder.Append(record)

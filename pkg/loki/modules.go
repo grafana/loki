@@ -38,6 +38,7 @@ import (
 	"github.com/grafana/loki/v3/pkg/dataobj/metadata"
 	"github.com/grafana/loki/v3/pkg/dataobj/metastore"
 	"github.com/grafana/loki/v3/pkg/dataobj/metastore/gateway"
+	"github.com/grafana/loki/v3/pkg/dataobj/metastore/gateway/gatewaypb"
 
 	"github.com/grafana/loki/v3/pkg/analytics"
 	"github.com/grafana/loki/v3/pkg/bloombuild/builder"
@@ -88,6 +89,7 @@ import (
 	"github.com/grafana/loki/v3/pkg/storage/bucket"
 	"github.com/grafana/loki/v3/pkg/storage/chunk/cache"
 	"github.com/grafana/loki/v3/pkg/storage/chunk/client"
+	"github.com/grafana/loki/v3/pkg/storage/chunk/client/hedging"
 	chunk_util "github.com/grafana/loki/v3/pkg/storage/chunk/client/util"
 	"github.com/grafana/loki/v3/pkg/storage/config"
 	"github.com/grafana/loki/v3/pkg/storage/stores/shipper/bloomshipper"
@@ -154,6 +156,7 @@ const (
 	DataObjCache                    = "dataobj-cache"
 	DataObjMetastore                = "dataobj-metastore"
 	DataObjMetastoreGateway         = "dataobj-metastore-gateway"
+	DataObjMetastoreGatewayClient   = "dataobj-metastore-gateway-client"
 	DataObjBuilder                  = "dataobj-builder"
 	DataObjCompactionPlanner        = "dataobj-compaction-planner"
 	DataObjCompactionWorker         = "dataobj-compaction-worker"
@@ -781,7 +784,7 @@ func (t *Loki) initQuerier() (services.Service, error) {
 // one backend. The prefetcher serves the log objects when enabled. Otherwise the logs cache does. It returns no service
 // when data objects are disabled or no cache is configured.
 func (t *Loki) initDataObjCache() (services.Service, error) {
-	if !t.Cfg.DataObj.Enabled || !cache.IsCacheConfigured(t.Cfg.DataObj.MetadataCache) {
+	if !t.Cfg.DataObj.Enabled || !cache.IsCacheConfigured(t.Cfg.DataObj.MetadataCache.Config) {
 		return nil, nil
 	}
 
@@ -810,10 +813,10 @@ func (t *Loki) initDataObjCache() (services.Service, error) {
 	}
 
 	cacheMetrics := metadata.NewCacheMetrics(prometheus.DefaultRegisterer)
-	t.dataObjIndexCache = metadata.NewCache(backend, metadataCacheMaxItemBytes, metadata.KindIndexCache, cacheMetrics, logger)
-	t.dataObjTOCCache = metadata.NewCache(backend, metadataCacheMaxItemBytes, metadata.KindTOCCache, cacheMetrics, logger)
+	t.dataObjIndexCache = metadata.NewCache(backend, t.Cfg.DataObj.MetadataCache, metadataCacheMaxItemBytes, metadata.KindIndexCache, cacheMetrics, logger)
+	t.dataObjTOCCache = metadata.NewCache(backend, t.Cfg.DataObj.MetadataCache, metadataCacheMaxItemBytes, metadata.KindTOCCache, cacheMetrics, logger)
 	if t.dataObjMetadataPrefetcher == nil {
-		t.dataObjLogsCache = metadata.NewCache(backend, metadataCacheMaxItemBytes, metadata.KindLogsCache, cacheMetrics, logger)
+		t.dataObjLogsCache = metadata.NewCache(backend, t.Cfg.DataObj.MetadataCache, metadataCacheMaxItemBytes, metadata.KindLogsCache, cacheMetrics, logger)
 	}
 
 	// The modules that use the caches depend on this one, so they stop before it. The backend ignores a repeated Stop.
@@ -845,7 +848,9 @@ func (t *Loki) initDataObjMetastore() (services.Service, error) {
 		component, bucketClientName = DataObjMetastoreGateway, DataObjMetastoreGateway
 	}
 
-	bucket, err := t.getDataObjBucket(bucketClientName)
+	// Only this bucket reads data objects for queries, so only it hedges reads. It uses the hedging
+	// settings of the chunk store (-store.hedge-requests-at and the related flags).
+	bucket, err := t.getDataObjBucket(bucketClientName, t.Cfg.StorageConfig.Hedging)
 	if err != nil {
 		return nil, err
 	}
@@ -856,9 +861,35 @@ func (t *Loki) initDataObjMetastore() (services.Service, error) {
 		metastoreOpts = append(metastoreOpts, metastore.WithIndexMetadataCache(t.dataObjIndexCache))
 	}
 
+	// A nil client must not reach WithRemoteSectionsResolver. It takes an interface, so a nil pointer
+	// would give the metastore a resolver that is not nil.
+	if t.dataObjMetastoreGatewayClient != nil {
+		metastoreOpts = append(metastoreOpts, metastore.WithRemoteSectionsResolver(t.dataObjMetastoreGatewayClient))
+	}
+
 	t.dataObjBucket = bucket
 	t.dataObjMetastore = metastore.NewObjectMetastore(bucket, t.Cfg.DataObj.Metastore, log.With(util_log.Logger, "component", component), prometheus.DefaultRegisterer, metastoreOpts...)
 	return t.dataObjMetastore, nil
+}
+
+// initDataObjMetastoreGatewayClient builds the client of the dataobj-metastore-gateway. It returns no service when data
+// objects or the client are disabled. It also returns no service in a process that runs the gateway and no querier.
+// The gateway reads index runs itself and never asks a client.
+func (t *Loki) initDataObjMetastoreGatewayClient() (services.Service, error) {
+	cfg := t.Cfg.DataObj.Metastore.RemoteSectionsResolver
+	if !t.Cfg.DataObj.Enabled || !cfg.Enabled {
+		return nil, nil
+	}
+	if t.isModuleActive(DataObjMetastoreGateway) && !t.isModuleActive(Querier) {
+		return nil, nil
+	}
+
+	client, err := gateway.NewClient(t.Cfg.DataObj.MetastoreGateway.Ring, cfg, log.With(util_log.Logger, "component", DataObjMetastoreGatewayClient), prometheus.DefaultRegisterer)
+	if err != nil {
+		return nil, gerrors.Wrap(err, "new dataobj metastore gateway client")
+	}
+	t.dataObjMetastoreGatewayClient = client
+	return client, nil
 }
 
 func (t *Loki) initDataObjMetastoreGateway() (services.Service, error) {
@@ -873,6 +904,9 @@ func (t *Loki) initDataObjMetastoreGateway() (services.Service, error) {
 	if t.Cfg.InternalServer.Enable {
 		t.InternalServer.HTTP.Path("/dataobj-metastore-gateway/ring").Methods("GET", "POST").Handler(g)
 	}
+
+	// The metastore module runs first, because the gateway module depends on it.
+	gatewaypb.RegisterDataObjMetastoreGatewayServer(t.Server.GRPC, gateway.NewServer(t.dataObjMetastore, prometheus.DefaultRegisterer))
 
 	return g, nil
 }
@@ -1902,7 +1936,18 @@ func (t *Loki) initIndexGateway() (services.Service, error) {
 		bloomQuerier = bloomgateway.NewQuerier(t.bloomGatewayClient, querierCfg, t.Overrides, resolver, prometheus.DefaultRegisterer, logger)
 	}
 
-	gateway, err := indexgateway.NewIndexGateway(t.Cfg.IndexGateway, t.Overrides, logger, prometheus.DefaultRegisterer, t.Store, nil, bloomQuerier)
+	gateway, err := indexgateway.NewIndexGateway(indexgateway.NewIndexGatewayArgs{
+		Config:       t.Cfg.IndexGateway,
+		Limits:       t.Overrides,
+		Logger:       logger,
+		Registerer:   prometheus.DefaultRegisterer,
+		IndexQuerier: t.Store,
+		// Chunk cursors require series to be ordered by fingerprint. Writable
+		// stores can contain in-memory heads whose series are not ordered by
+		// fingerprint.
+		UseChunkCursors: t.Cfg.StorageConfig.TSDBShipperConfig.Mode == indexshipper.ModeReadOnly,
+		BloomQuerier:    bloomQuerier,
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -2152,7 +2197,7 @@ func (t *Loki) initPartitionRing() (services.Service, error) {
 }
 
 func (t *Loki) initDataObjExplorer() (services.Service, error) {
-	store, err := t.getDataObjBucket("dataobj-explorer")
+	store, err := t.getDataObjBucket("dataobj-explorer", hedging.Config{})
 	if err != nil {
 		return nil, err
 	}
@@ -2170,7 +2215,7 @@ func (t *Loki) initDataObjBuilder() (services.Service, error) {
 	if !t.Cfg.DataObj.Enabled {
 		return nil, nil
 	}
-	store, err := t.getDataObjBucket("dataobj-builder")
+	store, err := t.getDataObjBucket("dataobj-builder", hedging.Config{})
 	if err != nil {
 		return nil, err
 	}
@@ -2185,6 +2230,7 @@ func (t *Loki) initDataObjBuilder() (services.Service, error) {
 		prometheus.DefaultRegisterer,
 		util_log.Logger,
 		t.Overrides,
+		t.Cfg.CompactorConfig.RetentionEnabled,
 	)
 	if err != nil {
 		return nil, err
@@ -2204,7 +2250,7 @@ func (t *Loki) initDataObjCompactionPlanner() (services.Service, error) {
 		return nil, fmt.Errorf("invalid dataobj compaction config: %w", err)
 	}
 
-	store, err := t.getDataObjBucket(componentName)
+	store, err := t.getDataObjBucket(componentName, hedging.Config{})
 	if err != nil {
 		return nil, err
 	}
@@ -2270,7 +2316,7 @@ func (t *Loki) initDataObjCompactionWorker() (services.Service, error) {
 		return nil, fmt.Errorf("invalid dataobj compaction config: %w", err)
 	}
 
-	store, err := t.getDataObjBucket("dataobj-compaction-worker")
+	store, err := t.getDataObjBucket("dataobj-compaction-worker", hedging.Config{})
 	if err != nil {
 		return nil, err
 	}
@@ -2331,7 +2377,9 @@ func (t *Loki) initScratchStore() (services.Service, error) {
 	return services.NewIdleService(nil, nil), nil
 }
 
-func (t *Loki) getDataObjBucket(clientName string) (objstore.Bucket, error) {
+// getDataObjBucket returns the bucket of the data objects. Reads of object contents and attributes
+// are hedged with readHedging. A zero readHedging turns hedging off.
+func (t *Loki) getDataObjBucket(clientName string, readHedging hedging.Config) (objstore.Bucket, error) {
 	schema, err := t.Cfg.SchemaConfig.SchemaForTime(model.Now())
 	if err != nil {
 		return nil, fmt.Errorf("failed to get schema for now: %w", err)
@@ -2349,7 +2397,7 @@ func (t *Loki) getDataObjBucket(clientName string) (objstore.Bucket, error) {
 	}
 
 	var objstoreBucket objstore.Bucket
-	objstoreBucket, err = bucket.NewClient(context.Background(), backend, cfg.Config, clientName, util_log.Logger, nil)
+	objstoreBucket, err = bucket.NewClientWithHedgedReads(context.Background(), backend, cfg.Config, clientName, readHedging, util_log.Logger)
 	if err != nil {
 		return nil, err
 	}

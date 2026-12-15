@@ -288,6 +288,10 @@ func (m *mockChunkStore) HasForSeries(_, _ model.Time) (sharding.ForSeries, bool
 	return nil, false
 }
 
+func (m *mockChunkStore) OpenChunkCursors(context.Context, string, model.Time, model.Time, ...*labels.Matcher) ([]sharding.ChunkCursor, error) {
+	return nil, nil
+}
+
 func (m *mockChunkStore) HasChunkSizingInfo(_, _ model.Time) bool {
 	return false
 }

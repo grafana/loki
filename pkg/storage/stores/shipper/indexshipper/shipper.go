@@ -13,6 +13,7 @@ import (
 	"github.com/go-kit/log/level"
 	"github.com/prometheus/client_golang/prometheus"
 	"golang.org/x/sync/errgroup"
+	"golang.org/x/sync/semaphore"
 
 	"github.com/grafana/loki/v3/pkg/indexgateway"
 	"github.com/grafana/loki/v3/pkg/storage/chunk/cache"
@@ -96,7 +97,9 @@ type Config struct {
 	IndexReaderMode          IndexReaderMode           `yaml:"index_reader_mode" category:"experimental"`
 	IndexGatewayClientConfig indexgateway.ClientConfig `yaml:"index_gateway_client"`
 
-	PostingsCache cache.Config `yaml:"postings_cache" category:"experimental" doc:"description=Experimental. Caches expanded postings for downloaded per-tenant TSDB index files."`
+	// StreamingIndexSeriesReadWorkers caps series reads per streaming chunk-ref scan.
+	StreamingIndexSeriesReadWorkers int          `yaml:"streaming_index_series_read_workers" category:"experimental"`
+	PostingsCache                   cache.Config `yaml:"postings_cache" category:"experimental" doc:"description=Experimental. Caches expanded postings for downloaded per-tenant TSDB index files."`
 
 	IngesterName           string
 	Mode                   Mode
@@ -106,6 +109,9 @@ type Config struct {
 	SkipInitialQueryReadiness bool                 `yaml:"-"`
 	DropFilter                downloads.DropFilter `yaml:"-"`
 	FileFilter                downloads.FileFilter `yaml:"-"`
+
+	// SeriesReadWorkerSlots limits extra series scans across schema periods.
+	SeriesReadWorkerSlots *semaphore.Weighted `yaml:"-"`
 }
 
 // ForPeriod returns the config and the object storage path prefix of the
@@ -142,6 +148,15 @@ func (cfg *Config) RegisterFlagsWithPrefix(prefix string, f *flag.FlagSet) {
 		"Raise this for tenants with large indexes when slow object-storage responses cause downloads to hit the deadline; lower it to fail queries faster when storage is degraded.")
 	f.StringVar((*string)(&cfg.IndexReaderMode), prefix+"shipper.index-reader-mode", string(DefaultIndexReaderMode),
 		"Experimental. Implementation used to read TSDB index files off disk. Supported values: mmap (memory-map the file, the historical default) or stream (experimental, not yet fully implemented).")
+	f.IntVar(&cfg.StreamingIndexSeriesReadWorkers, prefix+"shipper.streaming-index-series-read-workers", 1,
+		"Experimental. Maximum workers per chunk-ref scan in stream mode. Set to 1 for serial scans.")
+}
+
+// InitSeriesReadWorkerSlots initializes the budget before splitting the config into schema periods.
+func (cfg *Config) InitSeriesReadWorkerSlots() {
+	if cfg.IndexReaderMode == IndexReaderModeStream && cfg.StreamingIndexSeriesReadWorkers > 1 && cfg.SeriesReadWorkerSlots == nil {
+		cfg.SeriesReadWorkerSlots = semaphore.NewWeighted(int64(cfg.StreamingIndexSeriesReadWorkers - 1))
+	}
 }
 
 // IndexReaderOptions translates the flat, user-facing config into the reader options it describes.
@@ -164,6 +179,10 @@ func (cfg *Config) Validate() error {
 
 	if _, err := cfg.IndexReaderOptions(); err != nil {
 		return err
+	}
+
+	if cfg.StreamingIndexSeriesReadWorkers < 1 {
+		return fmt.Errorf("shipper.streaming-index-series-read-workers must be at least 1, got %d", cfg.StreamingIndexSeriesReadWorkers)
 	}
 
 	if cfg.DownloadTimeout <= 0 {

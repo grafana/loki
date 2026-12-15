@@ -2,11 +2,8 @@ package uploader
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"flag"
 	"fmt"
-	"io"
 	"time"
 
 	"github.com/go-kit/log"
@@ -18,19 +15,24 @@ import (
 	"github.com/grafana/loki/v3/pkg/dataobj"
 )
 
+// DefaultSHAPrefixSize is the default of [Config.SHAPrefixSize].
+const DefaultSHAPrefixSize = 2
+
 type Config struct {
-	// SHAPrefixSize is the size of the SHA prefix used for splitting object storage keys
+	// SHAPrefixSize is the number of hash characters in the directory name below the tenant
+	// directory of an object.
 	SHAPrefixSize int `yaml:"sha_prefix_size"`
 }
 
 // RegisterFlagsWithPrefix registers flags with the given prefix.
 func (cfg *Config) RegisterFlagsWithPrefix(prefix string, f *flag.FlagSet) {
-	f.IntVar(&cfg.SHAPrefixSize, prefix+"sha-prefix-size", 2, "The size of the SHA prefix to use for generating object storage keys for data objects.")
+	f.IntVar(&cfg.SHAPrefixSize, prefix+"sha-prefix-size", DefaultSHAPrefixSize, "The size of the SHA prefix to use for generating object storage keys for data objects.")
 }
 
+// Validate returns an error if the config holds a value that makes every upload fail.
 func (cfg *Config) Validate() error {
-	if cfg.SHAPrefixSize <= 0 {
-		return fmt.Errorf("SHAPrefixSize must be greater than 0")
+	if err := dataobj.ValidatePrefixSize(cfg.SHAPrefixSize); err != nil {
+		return fmt.Errorf("SHAPrefixSize: %w", err)
 	}
 	return nil
 }
@@ -61,37 +63,19 @@ func (d *Uploader) UnregisterMetrics(reg prometheus.Registerer) {
 	d.metrics.unregister(reg)
 }
 
-// getKey returns the object storage key of object: objects/<prefix>/<rest>,
-// where prefix is the first SHAPrefixSize hex characters of the SHA-224 of
-// object.
-func (d *Uploader) getKey(ctx context.Context, object *dataobj.Object) (string, error) {
-	hash := sha256.New224()
-
-	reader, err := object.Reader(ctx)
-	if err != nil {
-		return "", err
-	}
-	defer reader.Close()
-
-	if _, err := io.Copy(hash, reader); err != nil {
-		return "", err
-	}
-
-	var sumBytes [sha256.Size224]byte
-	sum := hash.Sum(sumBytes[:0])
-	sumStr := hex.EncodeToString(sum)
-
-	return fmt.Sprintf("objects/%s/%s", sumStr[:d.SHAPrefixSize], sumStr[d.SHAPrefixSize:]), nil
-}
-
-// Upload uploads an object to the configured bucket and returns the key.
+// Upload uploads an object to the configured bucket and returns the key. The key is
+// objects/tenants/<tenant>/<prefix>/<rest>, where prefix is the first SHAPrefixSize hex characters
+// of the SHA-224 of the object.
+//
+// Upload returns an error, and uploads nothing, if the object does not hold exactly one tenant or
+// the tenant is not a valid tenant ID.
 func (d *Uploader) Upload(ctx context.Context, object *dataobj.Object) (key string, err error) {
 	start := time.Now()
 
 	timer := prometheus.NewTimer(d.metrics.uploadTime)
 	defer timer.ObserveDuration()
 
-	objectPath, err := d.getKey(ctx, object)
+	objectPath, err := object.Key(ctx, dataobj.ObjectsDirectory, d.SHAPrefixSize)
 	if err != nil {
 		d.metrics.uploadFailures.Inc()
 		d.metrics.uploadSize.WithLabelValues(statusFailure).Observe(float64(object.Size()))

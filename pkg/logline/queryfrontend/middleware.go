@@ -13,6 +13,7 @@ import (
 
 	"github.com/go-kit/log"
 	"github.com/go-kit/log/level"
+	"github.com/grafana/dskit/tenant"
 	"github.com/grafana/dskit/user"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/common/model"
@@ -33,6 +34,7 @@ import (
 	"github.com/grafana/loki/v3/pkg/util"
 	"github.com/grafana/loki/v3/pkg/util/httpreq"
 	util_log "github.com/grafana/loki/v3/pkg/util/log"
+	"github.com/grafana/loki/v3/pkg/util/validation"
 
 	"github.com/grafana/loki/v3/pkg/logline/hintprovider"
 	"github.com/grafana/loki/v3/pkg/logline/verification"
@@ -51,7 +53,11 @@ import (
 // SplitByInterval handles direction ordering, LIMIT early-exit, and
 // interval-level caching. Filter does not change request bounds.
 //
-//	Prefetch MW → [Loki: limits → SplitByInterval → cache → shard → ...] → Filter MW → queriers
+// The query size limiter of a log query rechecks an estimate over
+// max_query_bytes_read with the hint ranges the filter will attach (see
+// splitHintResolver).
+//
+//	Prefetch MW → [Loki: limits → query size limiter → SplitByInterval → cache → shard → ...] → Filter MW → queriers
 
 // LoglineIndexHeader enables logline index narrowing for a query.
 // Accepted values:
@@ -102,10 +108,13 @@ type hintPrefetchResult struct {
 	minDate        time.Time     // data before this has no index coverage; zero if unknown
 	lookupDuration time.Duration // wall time of the lookup, set before done is closed
 	done           chan struct{} // closed when lookup completes
-	wait           waitTracker   // time sub-requests spent waiting for done
+	wait           waitTracker   // time sub-requests and the query size limiter spent waiting for done
 	// maxRangesPerRequest is the most ranges attached to one sub-request
 	// (Config.MaxHintRangesPerRequest). 0 is no cap.
 	maxRangesPerRequest int
+	// lookupStart and lookupEnd are the window the lookup searches. Outside
+	// it, a missing hint does not mean that the query matches nothing.
+	lookupStart, lookupEnd time.Time
 }
 
 // waitForLookup blocks until the lookup is done, ctx ends or timeout passes,
@@ -132,9 +141,9 @@ func (r *hintPrefetchResult) waitForLookup(ctx context.Context, timeout time.Dur
 	}
 }
 
-// waitTracker measures the wall time during which at least one sub-request
-// waits for the hint lookup. Sub-requests wait in parallel and in waves, so
-// this is the union of their wait intervals, not the sum.
+// waitTracker measures the wall time during which at least one sub-request,
+// or the query size limiter, waits for the hint lookup. They wait in parallel
+// and in waves, so this is the union of their wait intervals, not the sum.
 type waitTracker struct {
 	mu      sync.Mutex
 	waiters int
@@ -985,29 +994,71 @@ func (h *loglinePrefetchHandler) queryGroup(ctx context.Context, logger log.Logg
 		}
 		group.estimated, group.estimatedBytes = true, bytes
 	}
+	if _, instant := req.(*queryrange.LokiInstantRequest); instant && !group.estimated {
+		// Logs volume splits send instant requests for partial edge buckets in
+		// parallel with the range request (standalone instant queries aren't
+		// split), so only let the range request act as the first split.
+		return nil
+	}
 	return group
 }
 
 // gateBytes returns the index-stats bytes that the size gate compares. The
 // splits of a query group gate on the whole group: the first split estimates
 // it, and the later ones reuse the estimate that it returned.
-func (h *loglinePrefetchHandler) gateBytes(ctx context.Context, expr syntax.Expr, group *queryGroup, readStart, readEnd time.Time) (uint64, error) {
+func (h *loglinePrefetchHandler) gateBytes(ctx context.Context, expr syntax.Expr, group *queryGroup, readStart, readEnd time.Time, threshold uint64) (uint64, error) {
 	switch {
 	case group == nil:
 		return h.getQueryBytes(ctx, expr, readStart, readEnd)
 	case group.estimated:
 		// The estimate stands in for the group's index-stats call, so the
 		// query's stats report it the way they report that call.
-		if groups, err := syntax.MatcherGroups(expr); err == nil && len(groups) == 1 {
-			queryrange.RecordEstimatedQueryBytes(ctx, &logproto.IndexStatsRequest{
-				From:     model.Time(group.readStart.UnixMilli()),
-				Through:  model.Time(group.readEnd.UnixMilli()),
-				Matchers: syntax.MatchersString(groups[0].Matchers),
-			}, group.estimatedBytes)
-		}
+		recordEstimatedBytes(ctx, expr, group.readStart, group.readEnd, group.estimatedBytes)
 		return group.estimatedBytes, nil
 	default:
-		return h.getQueryBytes(ctx, expr, group.readStart, group.readEnd)
+		// The index-stats path rejects ranges longer than the smallest
+		// max_query_length of the query's tenants, which a group of shorter
+		// splits can exceed, so the group is estimated in pieces. They stop at
+		// the threshold, since more bytes can't change the gate's decision,
+		// and the estimate prorates their bytes over the rest of the group.
+		tenantIDs, err := tenant.TenantIDs(ctx)
+		if err != nil {
+			return 0, err
+		}
+		pieceLen := validation.SmallestPositiveNonZeroDurationPerTenant(tenantIDs, func(id string) time.Duration {
+			return h.limits.MaxQueryLength(ctx, id)
+		})
+		if pieceLen <= 0 {
+			pieceLen = group.readEnd.Sub(group.readStart)
+		}
+		var total uint64
+		from := group.readStart
+		for ; from.Before(group.readEnd) && total < threshold; from = from.Add(pieceLen) {
+			bytes, err := h.getQueryBytes(ctx, expr, from, minTime(from.Add(pieceLen), group.readEnd))
+			if err != nil {
+				return 0, err
+			}
+			total += bytes
+		}
+		if from.Before(group.readEnd) {
+			rest := uint64(float64(total) * float64(group.readEnd.Sub(from)) / float64(from.Sub(group.readStart)))
+			recordEstimatedBytes(ctx, expr, from, group.readEnd, rest)
+			total += rest
+		}
+		return total, nil
+	}
+}
+
+// recordEstimatedBytes reports bytes estimated without an index-stats call the
+// way the query's stats report that call. They can't be split between the
+// matcher groups of a query that has several, so those go unreported.
+func recordEstimatedBytes(ctx context.Context, expr syntax.Expr, from, through time.Time, bytes uint64) {
+	if groups, err := syntax.MatcherGroups(expr); err == nil && len(groups) == 1 {
+		queryrange.RecordEstimatedQueryBytes(ctx, &logproto.IndexStatsRequest{
+			From:     model.Time(from.UnixMilli()),
+			Through:  model.Time(through.UnixMilli()),
+			Matchers: syntax.MatchersString(groups[0].Matchers),
+		}, bytes)
 	}
 }
 
@@ -1093,7 +1144,7 @@ func (h *loglinePrefetchHandler) Do(ctx context.Context, req queryrangebase.Requ
 	// gate so correctness tests can look up hints for small queries. Live
 	// mode from the tenant limit or the logline.query settings still applies it.
 	if minQueryBytes > 0 && !recentOnly && LoglineIndexHeaderValue(header) != LoglineIndexLive {
-		queryBytes, err = h.gateBytes(ctx, expr, group, readStart, readEnd)
+		queryBytes, err = h.gateBytes(ctx, expr, group, readStart, readEnd, uint64(minQueryBytes))
 		if err != nil {
 			level.Warn(logger).Log(
 				"msg", "failed to get query stats for logline gating; skipping hint lookup",
@@ -1184,7 +1235,11 @@ func (h *loglinePrefetchHandler) Do(ctx context.Context, req queryrangebase.Requ
 		prefetchCtx = groupCtx
 	}
 	if lookupEnd.After(maxTime(lookupStart, result.minDate)) {
+		result.lookupStart, result.lookupEnd = lookupStart, lookupEnd
 		go h.lookupHints(prefetchCtx, logger, tenant, expr, lookupStart, lookupEnd, result)
+		// The query size limiter rechecks an estimate over max_query_bytes_read
+		// with what the filter will read.
+		ctx = queryrange.WithSplitHintResolver(ctx, splitHintResolver{result: result, hintTimeout: h.hintTimeout, metrics: h.metrics, logger: h.logger})
 	} else {
 		// Every sub-request passes through, so nothing reads the lookup. When
 		// the stored part of the query predates the index, report the range the
@@ -1328,101 +1383,73 @@ func (h *loglineFilterHandler) Do(ctx context.Context, req queryrangebase.Reques
 	default:
 		return h.next.Do(ctx, req)
 	}
-	logger := util_log.WithContext(ctx, h.logger)
 
 	result := hintPrefetchFromContext(ctx)
 	if result == nil {
 		return h.next.Do(ctx, req)
 	}
 
-	intervalStart := req.GetStart().UTC()
-	intervalEnd := req.GetEnd().UTC()
-
-	// A metric sub-request reads before its start. Overlap and clipping use that window
-	// so a lookback match is not treated as a miss. Log queries widen by zero.
-	// Shard requests store internal operations in Query. Those strings do not
-	// parse, so the plan is read first. A request that cannot be read at all
-	// passes through, because a nil expression would be treated as a log query.
-	expr, err := requestExpr(req)
-	if err != nil {
-		h.metrics.passthroughSubRequests.WithLabelValues("unparseable_query").Inc()
-		level.Warn(logger).Log("msg", "cannot read the request expression, passing through", "err", err, "query", req.GetQuery())
-		return h.passthrough(ctx, req)
-	}
-	readStart, readEnd := intervalStart, intervalEnd
-	if groups, err := syntax.MatcherGroups(expr); err == nil && len(groups) == 1 {
-		readStart, readEnd = groups[0].Widen(intervalStart, intervalEnd)
-	}
-
-	// These intervals pass through whatever the lookup returns, so they run
-	// without waiting for it.
-	if readEnd.After(result.ingesterCutoff) {
-		h.metrics.passthroughSubRequests.WithLabelValues("ingester_window").Inc()
-		return h.passthrough(ctx, req)
-	}
-	if !readEnd.After(result.minDate) {
-		h.metrics.passthroughSubRequests.WithLabelValues("pre_min_date").Inc()
-		return h.passthrough(ctx, req)
-	}
-
-	// Metric overlap uses the exclusive end of rangeVectorReadWindow and
-	// selectSampleParamsFor. Log splits and the cutoff checks above stay on readEnd.
-	overlapEnd := readEnd
-	if _, isMetric := expr.(syntax.SampleExpr); isMetric {
-		overlapEnd = readEnd.Add(time.Nanosecond)
-	}
-
-	timedOut, err := result.waitForLookup(ctx, h.hintTimeout)
-	if err != nil {
-		return nil, err
-	}
-	result.stats.ObservePrefetchCall(timedOut)
-	if timedOut {
-		h.metrics.hintPassthrough.WithLabelValues("timeout").Inc()
-		level.Warn(logger).Log("msg", "hint prefetch timeout, falling back to passthrough", "timeout", h.hintTimeout)
-		return h.passthrough(ctx, req)
-	}
-
-	if result.err != nil {
-		if errors.Is(result.err, hintprovider.ErrUnsupported) {
-			h.metrics.hintPassthrough.WithLabelValues("unsupported").Inc()
-		} else {
-			h.metrics.hintPassthrough.WithLabelValues("error").Inc()
-			level.Warn(logger).Log("msg", "hint provider error, passing through", "err", result.err)
+	plan, w := planBeforeLookup(result, req)
+	if plan.action == actionWait {
+		timedOut, err := result.waitForLookup(ctx, h.hintTimeout)
+		if err != nil {
+			return nil, err
 		}
-		return h.passthrough(ctx, req)
+		result.stats.ObservePrefetchCall(timedOut)
+		if timedOut {
+			plan = passthroughPlan(reasonTimeout, nil)
+		} else {
+			plan = planWithLookup(result, req, w)
+		}
 	}
 
-	queryShards, _, err := logql.ParseShards(requestQueryShards(req))
-	if err != nil {
+	switch plan.action {
+	case actionSkip:
+		return h.skip(req, w.expr)
+	case actionNarrow:
+		return h.narrow(ctx, req, plan)
+	default:
+		h.observePassthrough(ctx, req, plan)
+		return h.passthrough(ctx, req)
+	}
+}
+
+// observePassthrough counts a pass-through sub-request under its reason and
+// logs the reasons that point to a problem.
+func (h *loglineFilterHandler) observePassthrough(ctx context.Context, req queryrangebase.Request, plan subRequestPlan) {
+	logger := util_log.WithContext(ctx, h.logger)
+	switch plan.reason {
+	case reasonUnparseableQuery:
 		h.metrics.passthroughSubRequests.WithLabelValues("unparseable_query").Inc()
-		level.Warn(logger).Log("msg", "cannot read the request's query shards, passing through", "err", err, "query_shards", requestQueryShards(req))
-		return h.passthrough(ctx, req)
-	}
-
-	spans := overlappingSpans(result.ranges, queryShards, readStart, overlapEnd)
-	if len(spans) == 0 {
-		return h.skip(ctx, req, expr)
-	}
-
-	hints, coarsened := hintRangesForSpans(result.ranges, spans, readStart, overlapEnd, result.maxRangesPerRequest)
-	if len(hints) == 0 {
-		return h.skip(ctx, req, expr)
-	}
-
-	// A pre-min-date-only interval has no indexed coverage. Leave hints off so
-	// the querier scans the interval normally.
-	if passthroughCoversInterval(result.ranges, spans, hints, readStart, overlapEnd) {
+		level.Warn(logger).Log("msg", "cannot read the request expression, passing through", "err", plan.err, "query", req.GetQuery())
+	case reasonUnparseableShards:
+		h.metrics.passthroughSubRequests.WithLabelValues("unparseable_query").Inc()
+		level.Warn(logger).Log("msg", "cannot read the request's query shards, passing through", "err", plan.err, "query_shards", requestQueryShards(req))
+	case reasonIngesterWindow:
+		h.metrics.passthroughSubRequests.WithLabelValues("ingester_window").Inc()
+	case reasonPreMinDate:
 		h.metrics.passthroughSubRequests.WithLabelValues("pre_min_date").Inc()
-		return h.passthrough(ctx, req)
+	case reasonSketchShard:
+		h.metrics.passthroughSubRequests.WithLabelValues("sketch_shard").Inc()
+	case reasonTimeout:
+		h.metrics.hintPassthrough.WithLabelValues("filter", "timeout").Inc()
+		level.Warn(logger).Log("msg", "hint prefetch timeout, falling back to passthrough", "timeout", h.hintTimeout)
+	case reasonUnsupported:
+		h.metrics.hintPassthrough.WithLabelValues("filter", "unsupported").Inc()
+	case reasonLookupError:
+		h.metrics.hintPassthrough.WithLabelValues("filter", "error").Inc()
+		level.Warn(logger).Log("msg", "hint provider error, passing through", "err", plan.err)
 	}
+}
 
-	if coarsened {
+// narrow sends the sub-request on with the plan's hint ranges.
+func (h *loglineFilterHandler) narrow(ctx context.Context, req queryrangebase.Request, plan subRequestPlan) (queryrangebase.Response, error) {
+	if plan.coarsened {
 		h.metrics.coarsenedSubRequests.Inc()
 	}
-	h.metrics.subRequestHintRanges.Observe(float64(len(hints)))
+	h.metrics.subRequestHintRanges.Observe(float64(len(plan.hints)))
 	h.metrics.hintSubRequests.WithLabelValues("narrowed").Inc()
-	resp, err := h.next.Do(ctx, withHintRanges(req, hints))
+	resp, err := h.next.Do(ctx, withHintRanges(req, plan.hints))
 	// The count travels on the sub-request's response, so the split and shard
 	// merges add it up and discarded responses (retries) drop it.
 	if err == nil {
@@ -1448,14 +1475,9 @@ func (h *loglineFilterHandler) passthrough(ctx context.Context, req queryrangeba
 	return resp, nil
 }
 
-// skip answers a sub-request with an empty response. Quantile sketch shards and
-// count-min sketch shards cannot take that response: each merger accepts only
-// its sketch. Those shards run unchanged.
-func (h *loglineFilterHandler) skip(ctx context.Context, req queryrangebase.Request, expr syntax.Expr) (queryrangebase.Response, error) {
-	if isQuantileSketch(expr) || isCountMinSketch(expr) {
-		h.metrics.passthroughSubRequests.WithLabelValues("sketch_shard").Inc()
-		return h.passthrough(ctx, req)
-	}
+// skip answers a sub-request with an empty response. A sketch shard cannot take
+// that response, so skipPlan never skips one.
+func (h *loglineFilterHandler) skip(req queryrangebase.Request, expr syntax.Expr) (queryrangebase.Response, error) {
 	resp := skippedResponse(req, expr)
 	if isAbsentOverTimeAgg(expr) {
 		if err := setAbsentSeries(resp.(*queryrange.LokiPromResponse), req, expr); err != nil {

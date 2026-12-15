@@ -306,6 +306,13 @@ func (bmap *Bitmap) Clone(alloc *Allocator) *Bitmap {
 // The first offset bits in data are undefined.
 func (bmap *Bitmap) Bytes() (data []byte, offset int) { return bmap.data, bmap.off }
 
+// BytesSize returns the size in bytes of the memory that bmap holds. It counts the capacity of the
+// data that [Bitmap.Bytes] returns, not the length of bmap. A slice counts the bytes that it covers.
+func (bmap *Bitmap) BytesSize() int {
+	data, _ := bmap.Bytes()
+	return cap(data)
+}
+
 // BytesTrimmed returns [Bitmap.Bytes] without any padding beyond data and offset.
 func (bmap *Bitmap) BytesTrimmed() (data []byte, offset int) {
 	byteLen := (bmap.off + bmap.len + 7) / 8

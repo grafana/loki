@@ -31,7 +31,11 @@ func (m *syncerQuerierMock) SyncStatuses() []index.SyncStatus { return m.statuse
 
 func newSyncTestGateway(t *testing.T, q IndexQuerier) *Gateway {
 	t.Helper()
-	gateway, err := NewIndexGateway(Config{}, mockLimits{}, util_log.Logger, nil, q, nil, nil)
+	gateway, err := NewIndexGateway(NewIndexGatewayArgs{
+		Limits:       mockLimits{},
+		Logger:       util_log.Logger,
+		IndexQuerier: q,
+	})
 	require.NoError(t, err)
 	return gateway
 }

@@ -58,6 +58,7 @@ type ObjectSummaryType struct {
 	ETag         string    `json:"eTag"`
 	Size         int       `json:"size"`
 	StorageClass string    `json:"storageClass"`
+	Type         string    `json:"type,omitempty"`
 	Owner        OwnerType `json:"owner"`
 	VersionId    string    `json:"versionId,omitempty"`
 	IsLatest     bool      `json:"isLatest,omitempty"`
@@ -601,6 +602,10 @@ type AppendObjectResult struct {
 // DeleteObjectArgs defines the input args structure for a single object.
 type DeleteObjectArgs struct {
 	Key string `json:"key"`
+	// VersionId is optional. It is only honored by buckets with versioning
+	// enabled; when empty the field is omitted so the request keeps the
+	// original unversioned semantics (insert a delete marker).
+	VersionId string `json:"versionId,omitempty"`
 }
 
 // DeleteMultipleObjectsResult defines the input args structure for deleting multiple objects.
@@ -610,9 +615,12 @@ type DeleteMultipleObjectsArgs struct {
 
 // DeleteObjectResult defines the result structure for deleting a single object.
 type DeleteObjectResult struct {
-	Key     string `json:"key"`
-	Code    string `json:"code"`
-	Message string `json:"message"`
+	Key                   string `json:"key"`
+	VersionId             string `json:"versionId,omitempty"`
+	Code                  string `json:"code"`
+	Message               string `json:"message"`
+	DeleteMarker          bool   `json:"deleteMarker,omitempty"`
+	DeleteMarkerVersionId string `json:"deleteMarkerVersionId,omitempty"`
 }
 
 // DeleteMultipleObjectsResult defines the result structure for deleting multiple objects.
@@ -825,21 +833,29 @@ type NotificationContentTypeSt struct {
 	MimeTypes  []string `json:"mimeTypes,omitempty"`
 }
 
+type MirrorAuthParams struct {
+	AccessKeyId     string `json:"accessKeyId"`
+	AccessKeySecret string `json:"accessKeySecret"`
+}
+
 type MirrorConfigurationRule struct {
-	Prefix          string       `json:"prefix,omitempty"`
-	SourceUrl       string       `json:"sourceUrl"`
-	PassQueryString bool         `json:"passQuerystring"`
-	Mode            string       `json:"mode"`
-	StorageClass    string       `json:"storageClass"`
-	PassHeaders     []string     `json:"passHeaders"`
-	IgnoreHeaders   []string     `json:"ignoreHeaders"`
-	CustomHeaders   []HeaderPair `json:"customHeaders"`
-	BackSourceUrl   string       `json:"backSourceUrl"`
-	Resource        string       `json:"resource"`
-	Suffix          string       `json:"suffix"`
-	FixedKey        string       `json:"fixedKey"`
-	PrefixReplace   string       `json:"prefixReplace"`
-	Version         string       `json:"version"`
+	Prefix          string            `json:"prefix,omitempty"`
+	SourceUrl       string            `json:"sourceUrl"`
+	PassQueryString bool              `json:"passQuerystring"`
+	Mode            string            `json:"mode"`
+	StorageClass    string            `json:"storageClass"`
+	PassHeaders     []string          `json:"passHeaders"`
+	IgnoreHeaders   []string          `json:"ignoreHeaders"`
+	CustomHeaders   []HeaderPair      `json:"customHeaders"`
+	BackSourceUrl   string            `json:"backSourceUrl"`
+	Resource        string            `json:"resource"`
+	Suffix          string            `json:"suffix"`
+	FixedKey        string            `json:"fixedKey"`
+	PrefixReplace   string            `json:"prefixReplace"`
+	Version         string            `json:"version"`
+	AuthParams      *MirrorAuthParams `json:"authParams,omitempty"`
+	BackAuthParams  *MirrorAuthParams `json:"backAuthParams,omitempty"`
+	EnableUrlEncode bool              `json:"enableUrlEncode"`
 }
 
 type HeaderPair struct {
@@ -1026,4 +1042,93 @@ type EventMessage struct {
 
 type PostEventArgs struct {
 	Events []EventMessage `json:"events,omitempty"`
+}
+
+// BucketObjectSetConfigurationArgs defines the request body of PutBucketObjectSetConfiguration
+type BucketObjectSetConfigurationArgs struct {
+	PathLevel        int   `json:"pathLevel"`
+	StorageQuota     int64 `json:"storageQuota"`
+	ObjectCountQuota int64 `json:"objectCountQuota"`
+}
+
+// BucketObjectSetConfigurationResult defines the result of GetBucketObjectSetConfiguration
+type BucketObjectSetConfigurationResult struct {
+	ResponseCommon   `json:"-"`
+	PathLevel        int   `json:"pathLevel"`
+	StorageQuota     int64 `json:"storageQuota"`
+	ObjectCountQuota int64 `json:"objectCountQuota"`
+}
+
+// GetObjectSetResult defines the result of GetObjectSet, the server wraps the
+// ObjectSet info in an "objectSet" field
+type GetObjectSetResult struct {
+	ResponseCommon `json:"-"`
+	ObjectSet      ObjectSetSummary `json:"objectSet"`
+}
+
+// PutObjectSetArgs defines the optional request body of PutObjectSet
+type PutObjectSetArgs struct {
+	TagSet *ObjectSetTagSet `json:"tagSet,omitempty"`
+}
+
+// ListObjectSetArgs defines the optional arguments of ListObjectSet
+type ListObjectSetArgs struct {
+	Prefix  string
+	Marker  string
+	MaxKeys int
+	// Tags filters ObjectSets that have all the given tags
+	Tags []ObjectSetTag
+}
+
+type ObjectSetTag struct {
+	Key   string `json:"key"`
+	Value string `json:"value"`
+}
+
+type ObjectSetTagSet struct {
+	Tags []ObjectSetTag `json:"tags,omitempty"`
+}
+
+type ObjectSetSummary struct {
+	ObjectSetName string           `json:"objectSetName"`
+	TagSet        *ObjectSetTagSet `json:"tagSet,omitempty"`
+}
+
+// ListObjectSetResult defines the result of ListObjectSet
+type ListObjectSetResult struct {
+	ResponseCommon `json:"-"`
+	IsTruncated    bool               `json:"isTruncated"`
+	NextMarker     string             `json:"nextMarker"`
+	ObjectSets     []ObjectSetSummary `json:"objectSets"`
+}
+
+type ObjectSetStorageStat struct {
+	Storage     int64 `json:"storage"`
+	ObjectCount int64 `json:"objectCount"`
+}
+
+// GetObjectSetStorageResult defines the result of GetObjectSetStorage
+type GetObjectSetStorageResult struct {
+	ResponseCommon           `json:"-"`
+	TotalStorageStat         ObjectSetStorageStat `json:"totalStorageStat"`
+	StandardStorageStat      ObjectSetStorageStat `json:"standardStorageStat"`
+	StandardIAStorageStat    ObjectSetStorageStat `json:"standardIAStorageStat"`
+	ColdStorageStat          ObjectSetStorageStat `json:"coldStorageStat"`
+	ArchiveStorageStat       ObjectSetStorageStat `json:"archiveStorageStat"`
+	MazStandardStorageStat   ObjectSetStorageStat `json:"mazStandardStorageStat"`
+	MazStandardIAStorageStat ObjectSetStorageStat `json:"mazStandardIAStorageStat"`
+	MazColdStorageStat       ObjectSetStorageStat `json:"mazColdStorageStat"`
+}
+
+// ObjectSetQuotaArgs defines the request body of PutObjectSetQuota
+type ObjectSetQuotaArgs struct {
+	StorageQuota     int64 `json:"storageQuota"`
+	ObjectCountQuota int64 `json:"objectCountQuota"`
+}
+
+// ObjectSetQuotaResult defines the result of GetObjectSetQuota
+type ObjectSetQuotaResult struct {
+	ResponseCommon   `json:"-"`
+	StorageQuota     int64 `json:"storageQuota"`
+	ObjectCountQuota int64 `json:"objectCountQuota"`
 }

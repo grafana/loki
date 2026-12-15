@@ -144,3 +144,48 @@ load
 
 eval select from 0 to 30s forward {app="foo"}
   {app="foo"} "x" @ 10s [metadata lvl=""]
+
+# Regression test for fixing the anchoring literals in pattern line filters
+clear
+load
+  {app="foo"} "GET /api 200" @ 10s
+  {app="foo"} "Retry GET /api 500" @ 20s
+  {app="foo"} "POST /api 200" @ 30s
+
+eval select from 0 to 60s forward {app="foo"} |> "GET <_> 200"
+  {app="foo"} "GET /api 200" @ 10s
+
+eval select from 0 to 60s forward {app="foo"} |> "<_> /api <_>"
+  {app="foo"} "GET /api 200" @ 10s
+  {app="foo"} "Retry GET /api 500" @ 20s
+  {app="foo"} "POST /api 200" @ 30s
+
+# count_over_time() with a `=~".*"` selector:
+# - The selector matches every value, the empty one too, so it keeps a stream that lacks the label.
+# - Only metric queries reach the data objects, so the scenario uses a metric query.
+clear
+load
+  {app="a"}               "no team" @ 20s [repeat every 20s for 3]   # kept: no team label
+  {app="a", team="x"}     "team x"  @ 20s [repeat every 20s for 3]   # kept
+  {app="noise", team="x"} "noise"   @ 20s [repeat every 20s for 3]   # dropped by the app label
+
+eval instant at 60s sum(count_over_time({app="a", team=~".*"}[1m]))
+  {} 6   # 2 streams x 3 samples
+eval range from 40s to 60s step 20s sum(count_over_time({app="a", team=~".*"}[1m]))   # overlapping
+  {} 4 6   # 2 streams x 2 samples, 2 streams x 3 samples
+
+# count_over_time() without a matcher that selects a value:
+# - LogQL rejects a selector with only filters or only match-all selectors.
+# - A log selection fails the same way.
+clear
+load
+  {app="a"} "x" @ 20s
+
+eval instant at 60s sum(count_over_time({app=~".*"}[1m]))
+  expect fail msg: queries require at least one regexp or equality matcher that does not have an empty-compatible value
+eval instant at 60s sum(count_over_time({team=""}[1m]))
+  expect fail msg: queries require at least one regexp or equality matcher that does not have an empty-compatible value
+eval instant at 60s sum(count_over_time({app=~".*", team=~".*"}[1m]))
+  expect fail msg: queries require at least one regexp or equality matcher that does not have an empty-compatible value
+eval select from 0 to 30s forward {app=~".*"}
+  expect fail msg: queries require at least one regexp or equality matcher that does not have an empty-compatible value

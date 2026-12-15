@@ -2,12 +2,14 @@ package index
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"hash/crc32"
 	"sort"
 
 	"github.com/prometheus/prometheus/model/labels"
 	"github.com/prometheus/prometheus/storage"
+	"go.uber.org/atomic"
 
 	"github.com/grafana/loki/v3/pkg/storage/stores/shipper/indexshipper/tsdb/index/streamenc"
 )
@@ -42,10 +44,56 @@ type seriesScan struct {
 
 // NewSeriesScan implements Reader.
 func (s *StreamReader) NewSeriesScan() SeriesScan {
+	return s.newSeriesScan()
+}
+
+func (s *StreamReader) newSeriesScan() *seriesScan {
 	return &seriesScan{
 		reader: s,
 		decbuf: s.factory.NewRawDecbuf(context.Background()),
 	}
+}
+
+var pinnedFiles atomic.Int64
+
+// PinnedFileCount returns the number of streaming index file handles in use
+// by ordered scans.
+func PinnedFileCount() int64 {
+	return pinnedFiles.Load()
+}
+
+// NewOrderedChunkScan uses the reader's shared file handle for both series
+// records and label symbols, so removing the file does not interrupt the scan.
+func (s *StreamReader) NewOrderedChunkScan() (*OrderedChunkScan, error) {
+	scan := s.newSeriesScan()
+	if err := scan.decbuf.Err(); err != nil {
+		return nil, errors.Join(err, scan.Close())
+	}
+
+	s.orderedScansMu.Lock()
+	s.orderedScans++
+	if s.orderedScans == 1 {
+		pinnedFiles.Add(1)
+	}
+	s.orderedScansMu.Unlock()
+
+	return &OrderedChunkScan{
+		readRecord: func(id storage.SeriesRef) ([]byte, error) {
+			return scan.readSeriesRecord(seriesOffset(id))
+		},
+		close: func() error {
+			err := scan.Close()
+			s.orderedScansMu.Lock()
+			s.orderedScans--
+			if s.orderedScans == 0 {
+				pinnedFiles.Add(-1)
+			}
+			s.orderedScansMu.Unlock()
+			return err
+		},
+		version: s.version,
+		decoder: s.decoder,
+	}, nil
 }
 
 func (sc *seriesScan) Close() error {

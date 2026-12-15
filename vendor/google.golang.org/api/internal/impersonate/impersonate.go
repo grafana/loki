@@ -27,6 +27,9 @@ type Config struct {
 	// account must be granted roles/iam.serviceAccountTokenCreator on the next
 	// service account in the chain. Optional.
 	Delegates []string
+	// UniverseDomain is the default service domain for a given Cloud universe.
+	// Defaults to "googleapis.com" if empty. Optional.
+	UniverseDomain string
 }
 
 // TokenSource returns an impersonated TokenSource configured with the provided
@@ -41,7 +44,8 @@ func TokenSource(ctx context.Context, ts oauth2.TokenSource, config *Config) (oa
 		name: formatIAMServiceAccountName(config.Target),
 		// Default to the longest acceptable value of one hour as the token will
 		// be refreshed automatically.
-		lifetime: "3600s",
+		lifetime:       "3600s",
+		universeDomain: config.UniverseDomain,
 	}
 
 	its.delegates = make([]string, len(config.Delegates))
@@ -73,10 +77,18 @@ type impersonatedTokenSource struct {
 	ctx context.Context
 	ts  oauth2.TokenSource
 
-	name      string
-	lifetime  string
-	scopes    []string
-	delegates []string
+	name           string
+	lifetime       string
+	scopes         []string
+	delegates      []string
+	universeDomain string
+}
+
+func (i impersonatedTokenSource) getUniverseDomain() string {
+	if i.universeDomain == "" {
+		return "googleapis.com"
+	}
+	return i.universeDomain
 }
 
 // Token returns an impersonated Token.
@@ -91,7 +103,7 @@ func (i impersonatedTokenSource) Token() (*oauth2.Token, error) {
 	if err != nil {
 		return nil, fmt.Errorf("impersonate: unable to marshal request: %v", err)
 	}
-	url := fmt.Sprintf("https://iamcredentials.googleapis.com/v1/%s:generateAccessToken", i.name)
+	url := fmt.Sprintf("https://iamcredentials.%s/v1/%s:generateAccessToken", i.getUniverseDomain(), i.name)
 	req, err := http.NewRequest("POST", url, bytes.NewReader(b))
 	if err != nil {
 		return nil, fmt.Errorf("impersonate: unable to create request: %v", err)
