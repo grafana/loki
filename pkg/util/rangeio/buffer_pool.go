@@ -3,7 +3,7 @@ package rangeio
 import (
 	"cmp"
 	"fmt"
-	"math/rand/v2"
+	"math/rand/v2" //#nosec G404 -- Eviction sampling is not security-sensitive. -- nosemgrep: math-random-used
 	"slices"
 	"sync"
 )
