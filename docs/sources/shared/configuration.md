@@ -1354,7 +1354,7 @@ dataobj:
 
   # Experimental: maximum total size of the idle buffers that one buffer pool
   # keeps for reuse when it reads data objects. A query has one pool for each
-  # combination of a vector selector and a tenant that it reads from data
+  # combination of a log streams selector and a tenant that it reads from data
   # objects, and a compaction task has one pool. Set to 0 to disable memory
   # pooling. A value above 0 must be at least 65536 bytes.
   # CLI flag: -dataobj.rangeio-buffer-pool-max-idle-bytes
