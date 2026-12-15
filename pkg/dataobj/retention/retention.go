@@ -83,21 +83,15 @@ func (e Expired) Windows() []time.Time {
 	return slices.Clone(e.windows)
 }
 
-// Path returns the path of the ToC of the tenant for window, relative to the
-// index storage.
-func (e Expired) Path(window time.Time) string {
-	return metastore.TableOfContentsPath(e.tenant, window)
-}
-
-// Delete deletes the expired ToCs from indexBucket. It returns the windows
-// whose ToCs it deleted, oldest first. A ToC that is already gone counts as
-// deleted.
+// Delete deletes the expired ToCs from indexBucket. It returns the paths of
+// the ToCs that it deleted, relative to the index storage, oldest first. A
+// ToC that is already gone counts as deleted.
 //
 // A failed delete does not stop the other deletes. Delete returns the errors
 // of the deletes that failed for a reason other than the end of ctx. Delete
 // checks ctx before it starts each delete. If ctx ends, Delete starts no more
 // deletes and also returns the context error.
-func (e Expired) Delete(ctx context.Context, indexBucket objstore.Bucket) ([]time.Time, error) {
+func (e Expired) Delete(ctx context.Context, indexBucket objstore.Bucket) ([]string, error) {
 	var (
 		resultsMu sync.Mutex
 		deleted   []time.Time
@@ -114,7 +108,7 @@ func (e Expired) Delete(ctx context.Context, indexBucket objstore.Bucket) ([]tim
 			if ctx.Err() != nil {
 				return nil
 			}
-			path := e.Path(window)
+			path := metastore.TableOfContentsPath(e.tenant, window)
 			err := indexBucket.Delete(ctx, path)
 			if indexBucket.IsObjNotFoundErr(err) {
 				err = nil
@@ -140,7 +134,11 @@ func (e Expired) Delete(ctx context.Context, indexBucket objstore.Bucket) ([]tim
 		errs = append(errs, err)
 	}
 	slices.SortFunc(deleted, time.Time.Compare)
-	return deleted, errors.Join(errs...)
+	paths := make([]string, 0, len(deleted))
+	for _, window := range deleted {
+		paths = append(paths, metastore.TableOfContentsPath(e.tenant, window))
+	}
+	return paths, errors.Join(errs...)
 }
 
 // validateTenant returns an error if tenantID is empty or not valid. A ToC

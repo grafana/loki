@@ -61,13 +61,13 @@ func (c *Context) doRetention(ctx context.Context, node *physical.Retention) (*v
 	windows := expired.Windows()
 
 	var (
-		deleted   []time.Time
+		deleted   []string
 		deleteErr error
 	)
 	if node.Delete {
 		deleted, deleteErr = expired.Delete(ctx, bucket)
-		for _, window := range deleted {
-			level.Info(logger).Log("msg", "deleted expired ToC", "path", expired.Path(window))
+		for _, path := range deleted {
+			level.Info(logger).Log("msg", "deleted expired ToC", "path", path)
 		}
 	}
 

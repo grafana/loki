@@ -166,7 +166,7 @@ func TestExpired_Delete(t *testing.T) {
 		return expired
 	}
 
-	t.Run("deletes the expired ToCs of the tenant, keeps the other ToCs, and returns the deleted windows", func(t *testing.T) {
+	t.Run("deletes the expired ToCs of the tenant, keeps the other ToCs, and returns the deleted paths", func(t *testing.T) {
 		bucket := objstore.NewInMemBucket()
 		putToC(t, bucket, "a", window0)
 		putToC(t, bucket, "a", window1)
@@ -176,7 +176,7 @@ func TestExpired_Delete(t *testing.T) {
 
 		deleted, err := expired.Delete(t.Context(), bucket)
 		require.NoError(t, err)
-		require.Equal(t, []time.Time{window0, window1}, deleted)
+		require.Equal(t, []string{metastore.TableOfContentsPath("a", window0), metastore.TableOfContentsPath("a", window1)}, deleted)
 
 		requireToCExists(t, bucket, "a", window0, false)
 		requireToCExists(t, bucket, "a", window1, false)
@@ -192,7 +192,7 @@ func TestExpired_Delete(t *testing.T) {
 
 		deleted, err := expired.Delete(t.Context(), bucket)
 		require.NoError(t, err)
-		require.Equal(t, []time.Time{window0}, deleted)
+		require.Equal(t, []string{metastore.TableOfContentsPath("a", window0)}, deleted)
 	})
 
 	t.Run("deletes the other ToCs and returns an error when a delete fails", func(t *testing.T) {
@@ -203,7 +203,7 @@ func TestExpired_Delete(t *testing.T) {
 
 		deleted, err := expired.Delete(t.Context(), bucket)
 		require.ErrorContains(t, err, "deleting ToC "+bucket.failDelete)
-		require.Equal(t, []time.Time{window1}, deleted)
+		require.Equal(t, []string{metastore.TableOfContentsPath("a", window1)}, deleted)
 		requireToCExists(t, bucket, "a", window0, true)
 		requireToCExists(t, bucket, "a", window1, false)
 	})
