@@ -324,6 +324,21 @@ func TestMetricQuerySplitter_split(t *testing.T) {
 		}
 	})
 
+	t.Run("cuts a query that prefers data objects into one split per step when the range vector is longer than the split duration and shorter than the step", func(t *testing.T) {
+		splitter := newMetricQuerySplitter(cfg, newSplitTestLimits("1"), nil)
+		req := newRangeRequest(`sum(count_over_time({app="a"}[2h]))`, start, end)
+		req.Step = (3 * time.Hour).Milliseconds()
+
+		splits := split(t, splitter, req)
+
+		first := time.Date(2026, 10, 7, 12, 0, 0, 0, time.UTC)
+		require.Len(t, splits, 16)
+		for i, s := range splits {
+			require.True(t, s.GetStart().Equal(s.GetEnd()), "split %d spans more than one step", i)
+			require.Equal(t, first.Add(time.Duration(i)*3*time.Hour), s.GetStart().UTC(), "split %d", i)
+		}
+	})
+
 	t.Run("cuts a query that prefers data objects at the minimum split interval when the range vector is as long as the step", func(t *testing.T) {
 		splitter := newMetricQuerySplitter(cfg, newSplitTestLimits("1"), nil)
 		req := newRangeRequest(`sum(count_over_time({app="a"}[2h]))`, start, end)
