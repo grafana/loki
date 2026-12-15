@@ -37,11 +37,13 @@ type builderFactory interface {
 // tenant with a late log threshold can get a second builder per window, for the
 // late lines of that window.
 type MultiObjectBuilder struct {
-	buildersByToc    map[tocKey]*tocScopedBuilders
-	builderFactory   builderFactory
-	maxBufferedBytes int
-	watermarks       *watermarkCache
-	overrides        TenantOverrides
+	buildersByToc   map[tocKey]*tocScopedBuilders
+	builderFactory  builderFactory
+	limits          MultiObjectBuilderLimits
+	bufferedRecords int
+	bufferedStreams int
+	watermarks      *watermarkCache
+	overrides       TenantOverrides
 	// cutoffByTenant holds the retention cutoff of each tenant that Append saw
 	// after the last Reset. Append computes it for the first record of the
 	// tenant, so the cutoff does not move while the builders of the tenant
@@ -133,10 +135,29 @@ func (t *tocScopedBuilders) estimatedCompressedSize() int {
 	return size
 }
 
+// MultiObjectBuilderLimits are the limits of a [MultiObjectBuilder]. Each limit
+// applies to the sum over all builders of the group.
+//
+// The group is full when a sum is greater than its limit. A zero limit makes
+// the group full as soon as its sum is greater than zero.
+type MultiObjectBuilderLimits struct {
+	// CompressedSize limits the estimated compressed size in bytes. It sets the
+	// approximate size of the objects.
+	CompressedSize uint64
+	// Records limits the number of records that the builders have not encoded.
+	// A record that is small in bytes can still take more heap than its bytes,
+	// so the size limit alone does not protect the process from out-of-memory
+	// kills.
+	Records uint64
+	// Streams limits the number of streams that the builders hold. The builders
+	// keep all streams until they flush, so a burst of new label sets can take
+	// more heap than the size estimate counts.
+	Streams uint64
+}
+
 // NewMultiObjectBuilder creates a builder group. It keeps the builders of each
-// ToC (tenant and window). maxBufferedBytes is the combined upper bound across
-// all builders. The group drops the records that the ToC watermarks already
-// cover.
+// ToC (tenant and window). The group drops the records that the ToC watermarks
+// already cover.
 //
 // The group puts a line in a separate builder if its record reached Kafka more
 // than the late threshold of the tenant after the line timestamp. It drops a
@@ -144,15 +165,15 @@ func (t *tocScopedBuilders) estimatedCompressedSize() int {
 // unless the period is 0 or less. It reads the late threshold for each
 // record. It computes the retention cutoff once for each tenant between two
 // calls to Reset, so the cutoff does not move in the middle of an object.
-func NewMultiObjectBuilder(builderFactory builderFactory, maxBufferedBytes int, watermarks *watermarkCache, overrides TenantOverrides) *MultiObjectBuilder {
+func NewMultiObjectBuilder(builderFactory builderFactory, limits MultiObjectBuilderLimits, watermarks *watermarkCache, overrides TenantOverrides) *MultiObjectBuilder {
 	return &MultiObjectBuilder{
-		watermarks:       watermarks,
-		buildersByToc:    make(map[tocKey]*tocScopedBuilders),
-		cutoffByTenant:   make(map[string]time.Time),
-		builderFactory:   builderFactory,
-		maxBufferedBytes: maxBufferedBytes,
-		overrides:        overrides,
-		now:              time.Now,
+		watermarks:     watermarks,
+		buildersByToc:  make(map[tocKey]*tocScopedBuilders),
+		cutoffByTenant: make(map[string]time.Time),
+		builderFactory: builderFactory,
+		limits:         limits,
+		overrides:      overrides,
+		now:            time.Now,
 	}
 }
 
@@ -292,22 +313,31 @@ func (m *MultiObjectBuilder) appendTo(builder *logsBuilder, kind string, toc toc
 			return false, fmt.Errorf("error creating %s logsobj builder for %s, offset %d: %w", kind, toc, offset, err)
 		}
 	}
-	if err := b.Append(stream, recTime); err != nil {
+	recordsBefore, streamsBefore := b.BufferedRecords(), b.BufferedStreams()
+	err := b.Append(stream, recTime)
+	// A failed append can add records before it fails, so the group counts the
+	// difference before it checks the error. The record difference is negative
+	// when the append encodes a section.
+	m.bufferedRecords += b.BufferedRecords() - recordsBefore
+	m.bufferedStreams += b.BufferedStreams() - streamsBefore
+	if err != nil {
 		return false, fmt.Errorf("append to %s builder for %s, offset %d: %w", kind, toc, offset, err)
 	}
 	*builder = b
 	return true, nil
 }
 
-// IsFull reports whether the combined buffered size across all builders has
-// exceeded the configured target object size.
+// IsFull reports whether the combined estimated compressed size, the combined
+// number of buffered records or the combined number of streams of all builders
+// exceeds its limit.
 //
-// We intentionally compare the *sum* (rather than each individual builder's
-// IsFull) so that a partition that receives records spanning many tenants and
-// windows is still bounded to roughly MaxBufferedBytes of buffered memory,
-// rather than K*MaxBufferedBytes.
+// IsFull compares the sums, not the state of each builder. A partition with
+// records for many tenants and windows then holds about one limit in total, not
+// one limit for each builder.
 func (m *MultiObjectBuilder) IsFull() bool {
-	return m.GetEstimatedCompressedSize() > m.maxBufferedBytes
+	return uint64(m.GetEstimatedCompressedSize()) > m.limits.CompressedSize ||
+		uint64(m.bufferedRecords) > m.limits.Records ||
+		uint64(m.bufferedStreams) > m.limits.Streams
 }
 
 // IsEmpty reports whether no builder holds a record. A builder enters the map
@@ -324,6 +354,18 @@ func (m *MultiObjectBuilder) GetEstimatedCompressedSize() int {
 		size += t.estimatedCompressedSize()
 	}
 	return size
+}
+
+// BufferedRecords returns the sum of the records that the builders have not
+// encoded. It is 0 after Reset.
+func (m *MultiObjectBuilder) BufferedRecords() int {
+	return m.bufferedRecords
+}
+
+// BufferedStreams returns the sum of the streams that the builders hold. It is
+// 0 after Reset.
+func (m *MultiObjectBuilder) BufferedStreams() int {
+	return m.bufferedStreams
 }
 
 // Reset drops the builders after their flush was handed off. The next record
@@ -344,6 +386,8 @@ func (m *MultiObjectBuilder) Reset(flushOffset int64) {
 	}
 	clear(m.buildersByToc)
 	clear(m.cutoffByTenant)
+	m.bufferedRecords = 0
+	m.bufferedStreams = 0
 }
 
 // getBuilders returns the builders of all ToCs, sorted by tenant and then by

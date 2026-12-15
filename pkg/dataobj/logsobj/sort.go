@@ -108,7 +108,7 @@ func (b *Builder) planTenantSort(ctx context.Context, tenant string, originalStr
 	if err != nil {
 		return nil, fmt.Errorf("ordering the streams of tenant %s: %w", tenant, err)
 	}
-	ranges := planSortRanges(sortedStreams, int64(b.cfg.TargetSectionSize))
+	ranges := planSortRanges(sortedStreams, int64(b.cfg.TargetSectionSize), int64(b.sectionRecordLimit))
 	if len(ranges) == 0 {
 		return nil, fmt.Errorf("tenant %s has logs sections but no streams", tenant)
 	}
@@ -287,10 +287,11 @@ func (b *Builder) sortRange(
 }
 
 // drainLogsIter consumes iter and appends each record to lb. It passes lb to
-// flush whenever the section size target is exceeded and once more after iter
-// ends, and it resets lb after each flush. It adds each appended record to the
-// counters of its stream. It returns the number of records that it read from
-// iter, including the duplicates that it skipped.
+// flush whenever the uncompressed size of lb exceeds TargetSectionSize or its
+// number of records exceeds sectionRecordLimit, and once more after iter ends.
+// It resets lb after each flush. It adds each appended record to the counters
+// of its stream. It returns the number of records that it read from iter,
+// including the duplicates that it skipped.
 //
 // If DropDuplicates is set, drainLogsIter skips duplicate records. iter must
 // yield the records of each stream and timestamp together, as
@@ -332,7 +333,7 @@ func (b *Builder) drainLogsIter(
 		sr.stream.Rows++
 		sr.stream.UncompressedSize += sr.UncompressedSize()
 		lb.Append(sr.Record)
-		if lb.UncompressedSize() > int(b.cfg.TargetSectionSize) {
+		if lb.UncompressedSize() > int(b.cfg.TargetSectionSize) || lb.RecordCount() > b.sectionRecordLimit {
 			if err := flushAndReset(); err != nil {
 				return rowsRead, err
 			}
@@ -376,6 +377,10 @@ type sortedStream struct {
 	// of the input, which can count duplicates that the sort
 	// drops, so it is an upper bound. The sort plan uses it to size the ranges.
 	uncompressedBytes int64
+
+	// rows is the number of records of the stream in the input. Like
+	// uncompressedBytes, it counts duplicates that the sort drops.
+	rows int64
 }
 
 // streamSortKey returns the sort key of a stream with the labels ls.
@@ -415,6 +420,7 @@ func newSortedStreams(iter result.Seq[streams.Stream], tenant string, schemaLabe
 			oldID:             stream.ID,
 			key:               key,
 			uncompressedBytes: stream.UncompressedSize,
+			rows:              int64(stream.Rows),
 		}
 		s.Rows, s.UncompressedSize = 0, 0
 		sortedStreams = append(sortedStreams, s)
@@ -455,26 +461,32 @@ func sortKeysByOldID(sortedStreams []sortedStream) []streams.SortKey {
 }
 
 // planSortRanges splits the streams, in sort order, into ranges of consecutive
-// streams. A range takes the next stream only while its total section size
-// stays within targetSize, so that it fills about one logs section. A stream
-// larger than targetSize gets a range of its own, and a stream is never split.
+// streams. A range takes the next stream only while its total uncompressed
+// size stays within targetUncompressedSize and its total number of records
+// stays within maxRecords, so that it fills at most about one logs section. A stream
+// that exceeds a limit alone gets a range of its own, and a stream is never
+// split.
 // Streams with the same sort key stay in one range, because the merge orders
 // them by old ID, and splitting them would change the order of their records.
 //
-// For example, with a targetSize of 100:
-//   - the section sizes 60, 30, 50, 80, 10 give the ranges {60, 30}, {50}, {80, 10}.
-//   - the section sizes 10, 500, 10 give the ranges {10}, {500}, {10}.
-func planSortRanges(sortedStreams []sortedStream, targetSize int64) [][]sortedStream {
+// For example, with a targetUncompressedSize of 100 and no limit on the records:
+//   - the uncompressed sizes 60, 30, 50, 80, 10 give the ranges {60, 30}, {50}, {80, 10}.
+//   - the uncompressed sizes 10, 500, 10 give the ranges {10}, {500}, {10}.
+func planSortRanges(sortedStreams []sortedStream, targetUncompressedSize, maxRecords int64) [][]sortedStream {
 	var (
-		ranges [][]sortedStream
-		start  int
-		size   int64
+		ranges       [][]sortedStream
+		start        int
+		uncompressed int64
+		records      int64
 	)
 	for i := 0; i+1 < len(sortedStreams); i++ {
-		size += sortedStreams[i].uncompressedBytes
-		if size+sortedStreams[i+1].uncompressedBytes > targetSize && sortedStreams[i].key.Compare(sortedStreams[i+1].key) != 0 {
+		next := sortedStreams[i+1]
+		uncompressed += sortedStreams[i].uncompressedBytes
+		records += sortedStreams[i].rows
+		full := uncompressed+next.uncompressedBytes > targetUncompressedSize || records+next.rows > maxRecords
+		if full && sortedStreams[i].key.Compare(next.key) != 0 {
 			ranges = append(ranges, sortedStreams[start:i+1])
-			start, size = i+1, 0
+			start, uncompressed, records = i+1, 0, 0
 		}
 	}
 	if start < len(sortedStreams) {

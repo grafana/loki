@@ -201,6 +201,49 @@ func TestBuilder_Flush(t *testing.T) {
 	})
 }
 
+func TestBuilder_RecordCount(t *testing.T) {
+	newBuilder := func() *logs.Builder {
+		return logs.NewBuilder(nil, logs.BuilderOptions{PageSizeHint: 1024})
+	}
+	appendRecords := func(b *logs.Builder, count int) {
+		for i := range count {
+			b.Append(logs.Record{StreamID: 1, Timestamp: time.Unix(int64(i), 0), Metadata: labels.EmptyLabels(), Line: []byte("hello")})
+		}
+	}
+
+	t.Run("returns zero for a builder without records", func(t *testing.T) {
+		require.Zero(t, newBuilder().RecordCount())
+	})
+
+	t.Run("counts the appended records", func(t *testing.T) {
+		b := newBuilder()
+
+		appendRecords(b, 3)
+
+		require.Equal(t, 3, b.RecordCount())
+	})
+
+	t.Run("returns zero after Flush", func(t *testing.T) {
+		b := newBuilder()
+		appendRecords(b, 3)
+
+		_, closer, err := buildObject(b)
+		require.NoError(t, err)
+		require.NoError(t, closer.Close())
+
+		require.Zero(t, b.RecordCount())
+	})
+
+	t.Run("returns zero after Reset", func(t *testing.T) {
+		b := newBuilder()
+		appendRecords(b, 3)
+
+		b.Reset()
+
+		require.Zero(t, b.RecordCount())
+	})
+}
+
 func TestLogsBuilder_10000Columns(t *testing.T) {
 	records := getRecords()
 

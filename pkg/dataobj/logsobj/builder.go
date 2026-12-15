@@ -70,8 +70,9 @@ type BuilderBaseConfig struct {
 	// EstimatedCompressionRatio is the expected compression ratio for log data,
 	// used to approximate compressed output size from uncompressed buffered
 	// records.
-	// Higher values allow more data to accumulate before the builder reports
-	// full, producing larger objects. Set to either 0 or 1 to disable.
+	// Higher values allow more data to accumulate before the builder is full,
+	// producing larger objects. They also raise the limits on the number of
+	// buffered records and streams. Set to either 0 or 1 to disable.
 	EstimatedCompressionRatio int `yaml:"estimated_compression_ratio" category:"experimental"`
 
 	// SortParallelism is the maximum number of goroutines that sort the logs in
@@ -182,6 +183,11 @@ type Builder struct {
 	sortLogsMetrics    *logs.Metrics
 	sortStreamsMetrics *streams.Metrics
 
+	// sectionRecordLimit is the number of buffered records above which the sort
+	// cuts a section. It bounds the heap of one section in the sort, where the
+	// record limit of the builder group does not apply.
+	sectionRecordLimit int
+
 	objEstimatedCompressedSize int
 
 	builder *dataobj.Builder // Inner builder for accumulating sections.
@@ -246,6 +252,7 @@ func NewBuilder(tenant string, cfg BuilderBaseConfig, scratchStore scratch.Store
 
 		sortLogsMetrics:    logs.NewMetrics(),
 		sortStreamsMetrics: streams.NewMetrics(),
+		sectionRecordLimit: int(cfg.TargetSectionSize) / MinRecordSize,
 	}, nil
 }
 
@@ -285,14 +292,46 @@ func (b *Builder) GetEstimatedCompressedSize() int {
 	return b.objEstimatedCompressedSize
 }
 
-func (b *Builder) IsFull() bool {
+// MinRecordSize is the uncompressed size in bytes that the limits on buffered
+// records assume for one record. A record takes at least this much heap for its
+// struct, whatever the size of its line. So a record that is smaller than this
+// reaches the record limit before it reaches the size limit.
+const MinRecordSize = 100
+
+// MinStreamSize is the uncompressed size in bytes that the limits on buffered
+// streams assume for one stream. A stream takes about this much heap for its
+// struct, its labels and the index that finds it. So a stream that is smaller
+// than this reaches the stream limit before it reaches the size limit.
+const MinStreamSize = 200
+
+// BufferedStreams returns the number of streams that the builder holds. The
+// builder keeps them until it flushes the object.
+func (b *Builder) BufferedStreams() int {
+	if b.streams == nil {
+		return 0
+	}
+	return b.streams.StreamCount()
+}
+
+// BufferedRecords returns the number of records in the open logs section. A
+// record leaves the count when the builder encodes the section.
+func (b *Builder) BufferedRecords() int {
+	if b.streams == nil {
+		return 0
+	}
+	return b.logs.RecordCount()
+}
+
+// EstimatedCompressedSizeExceedsTarget reports whether the estimated compressed
+// size exceeds TargetObjectSize.
+func (b *Builder) EstimatedCompressedSizeExceedsTarget() bool {
 	return b.objEstimatedCompressedSize > int(b.cfg.TargetObjectSize)
 }
 
 // Append buffers a stream to be written to a data object.
-// Callers are expected to poll [Builder.IsFull] before appending and
-// to flush the builder once it reports full. Appending entries to a full
-// builder is permitted.
+// Callers are expected to poll [Builder.EstimatedCompressedSizeExceedsTarget]
+// before appending and to flush the builder once it returns true. Appending
+// entries to a builder over the target is permitted.
 func (b *Builder) Append(stream logproto.Stream, recTime time.Time) error {
 	b.metrics.appends.Inc()
 	timer := prometheus.NewTimer(b.metrics.appendTime)
@@ -322,9 +361,9 @@ func (b *Builder) Append(stream logproto.Stream, recTime time.Time) error {
 }
 
 // AppendRecord buffers a pre-existing log record to be written to a data object.
-// Callers are expected to poll [Builder.IsFull] before appending and
-// to flush the builder once it reports full. Appending entries to a full
-// builder is permitted.
+// Callers are expected to poll [Builder.EstimatedCompressedSizeExceedsTarget]
+// before appending and to flush the builder once it returns true. Appending
+// entries to a builder over the target is permitted.
 // The SchemaKey, ShardBucket, StreamHash, and StreamID fields of the given
 // record are ignored and re-calculated.
 func (b *Builder) AppendRecord(ls labels.Labels, record logs.Record, ingestionTime time.Time) error {

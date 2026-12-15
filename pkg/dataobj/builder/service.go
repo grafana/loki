@@ -215,7 +215,7 @@ func New(kafkaCfg kafka.Config, cfg Config, uploaderCfg dataobj_uploader.Config,
 	)
 	watermarks := newWatermarkCache(cfg.Topic, partitionID, idxBucket, NewWatermarkMetrics(reg))
 	processor := newProcessor(
-		NewMultiObjectBuilder(builderFactory, int(cfg.LogsobjBuilder.TargetObjectSize), watermarks, retentionOverrides(overrides, retentionEnabled)),
+		NewMultiObjectBuilder(builderFactory, bufferLimits(cfg.LogsobjBuilder), watermarks, retentionOverrides(overrides, retentionEnabled)),
 		records,
 		flushCommitter,
 		overrides,
@@ -343,4 +343,23 @@ func (s *Service) initResumeOffset(ctx context.Context) error {
 		b.Wait()
 	}
 	return lastErr
+}
+
+// bufferLimits returns the limits of one group of builders.
+//
+// The compressed size limit is TargetObjectSize. The record limit is
+// TargetObjectSize times EstimatedCompressionRatio, divided by
+// [logsobj.MinRecordSize]. The stream limit uses the same product, divided by
+// [logsobj.MinStreamSize]. A ratio below one counts as one.
+//
+// A flush runs while the processor fills the next group. So the process can
+// hold the records and streams of two groups.
+func bufferLimits(cfg logsobj.BuilderBaseConfig) MultiObjectBuilderLimits {
+	target := uint64(cfg.TargetObjectSize)
+	ratio := uint64(max(cfg.EstimatedCompressionRatio, 1))
+	return MultiObjectBuilderLimits{
+		CompressedSize: target,
+		Records:        target * ratio / logsobj.MinRecordSize,
+		Streams:        target * ratio / logsobj.MinStreamSize,
+	}
 }
