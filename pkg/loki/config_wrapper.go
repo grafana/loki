@@ -664,6 +664,7 @@ func applyStorageConfig(cfg, defaults *ConfigWrapper) error {
 			configsFound++
 			applyConfig = func(cw *ConfigWrapper) {
 				cw.RulerStorage.Backend = "s3"
+				cw.RulerStorage.StoragePrefix = cw.Common.Storage.ObjectStore.StoragePrefix
 				cw.RulerStorage.S3 = cw.Common.Storage.ObjectStore.S3
 				cw.StorageConfig.ObjectStore.Config.S3 = cw.Common.Storage.ObjectStore.S3
 			}
@@ -672,6 +673,7 @@ func applyStorageConfig(cfg, defaults *ConfigWrapper) error {
 			configsFound++
 			applyConfig = func(cw *ConfigWrapper) {
 				cw.RulerStorage.Backend = "gcs"
+				cw.RulerStorage.StoragePrefix = cw.Common.Storage.ObjectStore.StoragePrefix
 				cw.RulerStorage.GCS = cw.Common.Storage.ObjectStore.GCS
 				cw.StorageConfig.ObjectStore.Config.GCS = cw.Common.Storage.ObjectStore.GCS
 			}
@@ -680,6 +682,7 @@ func applyStorageConfig(cfg, defaults *ConfigWrapper) error {
 			configsFound++
 			applyConfig = func(cw *ConfigWrapper) {
 				cw.RulerStorage.Backend = "azure"
+				cw.RulerStorage.StoragePrefix = cw.Common.Storage.ObjectStore.StoragePrefix
 				cw.RulerStorage.Azure = cw.Common.Storage.ObjectStore.Azure
 				cw.StorageConfig.ObjectStore.Config.Azure = cw.Common.Storage.ObjectStore.Azure
 			}
@@ -688,6 +691,7 @@ func applyStorageConfig(cfg, defaults *ConfigWrapper) error {
 			configsFound++
 			applyConfig = func(cw *ConfigWrapper) {
 				cw.RulerStorage.Backend = "swift"
+				cw.RulerStorage.StoragePrefix = cw.Common.Storage.ObjectStore.StoragePrefix
 				cw.RulerStorage.Swift = cw.Common.Storage.ObjectStore.Swift
 				cw.StorageConfig.ObjectStore.Config.Swift = cw.Common.Storage.ObjectStore.Swift
 			}
@@ -696,6 +700,7 @@ func applyStorageConfig(cfg, defaults *ConfigWrapper) error {
 			configsFound++
 			applyConfig = func(cw *ConfigWrapper) {
 				cw.RulerStorage.Backend = "filesystem"
+				cw.RulerStorage.StoragePrefix = cw.Common.Storage.ObjectStore.StoragePrefix
 				cw.RulerStorage.Filesystem = cw.Common.Storage.ObjectStore.Filesystem
 				cw.StorageConfig.ObjectStore.Config.Filesystem = cw.Common.Storage.ObjectStore.Filesystem
 			}
@@ -704,6 +709,7 @@ func applyStorageConfig(cfg, defaults *ConfigWrapper) error {
 			configsFound++
 			applyConfig = func(cw *ConfigWrapper) {
 				cw.RulerStorage.Backend = "alibabacloud"
+				cw.RulerStorage.StoragePrefix = cw.Common.Storage.ObjectStore.StoragePrefix
 				cw.RulerStorage.Alibaba = cw.Common.Storage.ObjectStore.Alibaba
 				cw.StorageConfig.ObjectStore.Config.Alibaba = cw.Common.Storage.ObjectStore.Alibaba
 			}
@@ -712,6 +718,7 @@ func applyStorageConfig(cfg, defaults *ConfigWrapper) error {
 			configsFound++
 			applyConfig = func(cw *ConfigWrapper) {
 				cw.RulerStorage.Backend = "bos"
+				cw.RulerStorage.StoragePrefix = cw.Common.Storage.ObjectStore.StoragePrefix
 				cw.RulerStorage.BOS = cw.Common.Storage.ObjectStore.BOS
 				cw.StorageConfig.ObjectStore.Config.BOS = cw.Common.Storage.ObjectStore.BOS
 			}
