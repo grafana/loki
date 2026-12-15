@@ -32,13 +32,11 @@ As of community chart 12.0.0, `SingleBinary` was renamed to `Monolithic`. Set `d
 
 ## Single Replica or Multiple Replicas
 
-There are two ways to deploy Loki in monolithic mode:
+A monolithic deployment can run as a single replica or as multiple replicas:
 
-1. **Single Replica**: Run Loki with a single replica. This mode is useful for testing and development or if you are planning to run Loki as a meta-monitoring system.
-2. **Multiple Replicas**: Run Loki with multiple replicas. This mode is useful for high availability. This mode is less economical than microservice mode, but it is simpler to operate. We recommend running at least three replicas for high availability.
+1. **Single Replica**: Useful for testing, development, or as a meta-monitoring system. Configuration and deployment steps are on this page.
+2. **Multiple Replicas**: Useful for high availability. Refer to [Install the HA monolithic Helm chart](https://grafana.com/docs/loki/<LOKI_VERSION>/setup/install/helm/install-ha-monolithic/) for the dedicated guide.
 
-Once you have selected how many replicas you would like to deploy, choose the appropriate `values.yaml` configuration file below and then continue with the deployment steps.
-  
 ### Single Replica
 
 Deploying the Helm chart with a single replica deploys the following components:
@@ -115,88 +113,11 @@ bloomGateway:
 
 This configuration uses filesystem storage for convenience. For production deployments, configure an external object storage provider such as AWS S3, GCS, or Azure Blob Storage.
 
-### Multiple Replicas  
+### Multiple Replicas
 
-Deploying the Helm chart with multiple replicas deploys the following components:
+Running the `singleBinary` component with 2 or more replicas configures Loki to run in a replicated, highly available mode, sometimes called HA monolithic. When running replicas of a single binary, you must configure object storage.
 
-- Loki (3 replicas)
-- Loki Canary (1 DaemonSet)
-- Loki Gateway (1 nginx replica)
-- Chunks cache (1 StatefulSet)
-- Results cache (1 StatefulSet)
-
-Create the configuration file `values.yaml`:
-
-{{< admonition type="note" >}}
-If you set the `singleBinary.replicas` value to 2 or more, this chart configures Loki to run a *single binary* in a replicated, highly available mode. When running replicas of a single binary, you must configure object storage.
-{{< /admonition >}}
-
-```yaml
-loki:
-  commonConfig:
-    replication_factor: 3
-  schemaConfig:
-    configs:
-      - from: "2024-04-01"
-        store: tsdb
-        object_store: s3
-        schema: v13
-        index:
-          prefix: loki_index_
-          period: 24h
-  storage:
-    type: s3
-    bucketNames:
-      chunks: <CHUNKS-BUCKET>
-      ruler: <RULER_BUCKET>
-    s3:
-      endpoint: <S3-ENDPOINT>
-      accessKeyId: <KEY-ID>
-      secretAccessKey: <ACCESS-KEY>
-  pattern_ingester:
-    enabled: true
-  limits_config:
-    allow_structured_metadata: true
-    volume_enabled: true
-  rulerConfig:
-    enable_api: true
-
-deploymentMode: Monolithic
-
-singleBinary:
-  replicas: 3
-
-# Zero out replica counts of other deployment modes
-backend:
-  replicas: 0
-read:
-  replicas: 0
-write:
-  replicas: 0
-
-ingester:
-  replicas: 0
-querier:
-  replicas: 0
-queryFrontend:
-  replicas: 0
-queryScheduler:
-  replicas: 0
-distributor:
-  replicas: 0
-compactor:
-  replicas: 0
-indexGateway:
-  replicas: 0
-bloomPlanner:
-  replicas: 0
-bloomBuilder:
-  replicas: 0
-bloomGateway:
-  replicas: 0
-```
-
-In this configuration, update `commonConfig.replication_factor` and `singleBinary.replicas` to your desired number of replicas. This configuration uses S3-compatible object storage. Replace the placeholders with your own S3-compatible endpoint and credentials. For production deployments, configure an external object storage provider such as AWS S3, GCS, or Azure Blob Storage.
+This mode has its own dedicated guide with the HA-specific configuration requirements, a complete `values.yaml` example, deployment steps, and verification and operations guidance. Refer to [Install the HA monolithic Helm chart](https://grafana.com/docs/loki/<LOKI_VERSION>/setup/install/helm/install-ha-monolithic/).
 
 ## Deploying the Helm chart for development and testing
 
