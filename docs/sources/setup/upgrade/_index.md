@@ -163,6 +163,13 @@ Loki sets the reset offset for each consumer in code. You can't change it with a
 
 An `ip()` label filter used to keep every log line that already carried an `__error__` label, without checking the address. It now compares the line like a numeric, duration, or bytes filter does. A line that failed in an earlier stage, such as `json`, usually has no value for the label, so the filter drops it. For example, `| json | addr = ip("10.0.0.0/8")` no longer returns the lines that failed to parse, and a metric query with this filter no longer fails on them. To keep those lines, combine the filter with an `__error__` filter, for example `| addr = ip("10.0.0.0/8") or __error__ != ""`.
 
+### `common.storage.object_store` follows the same rules as the other `common.storage` backends
+
+The `common.storage` block accepts exactly one storage backend, and Loki returns an error if you set more than one. Loki now applies this rule to `common.storage.object_store` too, and applies a backend under `object_store` to both the chunk storage and the ruler storage, like the other backends. Before, Loki copied the whole `object_store` block without this check.
+
+- A config that sets `common.storage.object_store` together with another `common.storage` backend, such as `common.storage.filesystem`, no longer loads. Remove one of them.
+- Setting a backend under `common.storage.object_store` now also configures `ruler_storage`. In the `all` target the ruler starts, where it was skipped before because `ruler_storage` was left at its defaults.
+
 ## 4.0.0
 
 ### Loki 4.0.0

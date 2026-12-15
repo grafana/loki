@@ -802,7 +802,98 @@ storage_config:
 			assert.Equal(t, "foobar", config.StorageConfig.ObjectStore.GCS.BucketName)
 			assert.Equal(t, 17, config.StorageConfig.ObjectStore.GCS.ChunkBufferSize)
 
-			// TODO: common config should be set on ruler bucket config
+			assert.Equal(t, "gcs", config.RulerStorage.Backend)
+			assert.Equal(t, "foobar", config.RulerStorage.GCS.BucketName)
+			assert.Equal(t, 17, config.RulerStorage.GCS.ChunkBufferSize)
+		})
+
+		t.Run("when common object_store config defines multiple backends, an error is returned", func(t *testing.T) {
+			commonStorageConfig := `common:
+  storage:
+    object_store:
+      s3:
+        bucket_name: foobar
+      gcs:
+        bucket_name: foobar`
+
+			_, _, err := configWrapperFromYAML(t, commonStorageConfig, nil)
+			assert.ErrorIs(t, err, ErrTooManyStorageConfigs)
+		})
+
+		t.Run("when common object_store config and another common backend are defined, an error is returned", func(t *testing.T) {
+			commonStorageConfig := `common:
+  storage:
+    gcs:
+      bucket_name: foobar
+    object_store:
+      s3:
+        bucket_name: foobar`
+
+			_, _, err := configWrapperFromYAML(t, commonStorageConfig, nil)
+			assert.ErrorIs(t, err, ErrTooManyStorageConfigs)
+		})
+
+		t.Run("when common object_store config is an alibaba backend, ruler storage uses the alibabacloud backend", func(t *testing.T) {
+			commonStorageConfig := `common:
+  storage:
+    object_store:
+      alibaba:
+        bucket: foobar`
+
+			config, _ := testContext(commonStorageConfig, nil)
+
+			assert.Equal(t, "foobar", config.StorageConfig.ObjectStore.Alibaba.Bucket)
+			assert.Equal(t, "alibabacloud", config.RulerStorage.Backend)
+			assert.Equal(t, "foobar", config.RulerStorage.Alibaba.Bucket)
+		})
+
+		t.Run("when common object_store only sets storage_prefix, storage_config uses it", func(t *testing.T) {
+			commonStorageConfig := `common:
+  storage:
+    object_store:
+      storage_prefix: foobar`
+
+			config, _ := testContext(commonStorageConfig, nil)
+
+			assert.Equal(t, "foobar", config.StorageConfig.ObjectStore.StoragePrefix)
+		})
+
+		t.Run("common congestion_control is applied together with the common backend config", func(t *testing.T) {
+			legacyConfig := `common:
+  storage:
+    s3:
+      bucketnames: foobar
+      region: us-east1
+    congestion_control:
+      enabled: true
+      controller:
+        strategy: aimd`
+
+			config, defaults := testContext(legacyConfig, nil)
+
+			assert.Equal(t, "foobar", config.StorageConfig.S3Config.BucketNames)
+			assert.Equal(t, "s3", config.Ruler.StoreConfig.Type)
+			assert.True(t, config.StorageConfig.CongestionControl.Enabled)
+			assert.Equal(t, "aimd", config.StorageConfig.CongestionControl.Controller.Strategy)
+			assert.NotEqual(t, defaults.StorageConfig.CongestionControl, config.StorageConfig.CongestionControl)
+
+			thanosConfig := `common:
+  storage:
+    object_store:
+      s3:
+        bucket_name: foobar
+        region: us-east1
+    congestion_control:
+      enabled: true
+      controller:
+        strategy: aimd`
+
+			config, _ = testContext(thanosConfig, nil)
+
+			assert.Equal(t, "foobar", config.StorageConfig.ObjectStore.S3.BucketName)
+			assert.Equal(t, "s3", config.RulerStorage.Backend)
+			assert.True(t, config.StorageConfig.CongestionControl.Enabled)
+			assert.Equal(t, "aimd", config.StorageConfig.CongestionControl.Controller.Strategy)
 		})
 
 		t.Run("explicit thanos object storage config provided via config file is preserved", func(t *testing.T) {
