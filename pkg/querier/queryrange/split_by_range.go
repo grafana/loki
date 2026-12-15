@@ -120,8 +120,9 @@ func (s *splitByRange) Do(ctx context.Context, request queryrangebase.Request) (
 	rangeRequest, isRange := request.(*LokiRequest)
 	if isRange {
 		// With legs as long as the time splits, every step of every leg is a time split of its own,
-		// which reads only the data of the leg at that step.
-		interval = policy.rangeQueryInterval(tenants, 0)
+		// which reads only the data of the leg at that step. The legs cut the range vectors, so
+		// the call passes 0 as the longest range vector. The step then does not change the interval.
+		interval = policy.rangeQueryInterval(tenants, time.Duration(rangeRequest.Step)*time.Millisecond, 0)
 	}
 	// if no interval configured, continue to the next middleware
 	if interval == 0 {
