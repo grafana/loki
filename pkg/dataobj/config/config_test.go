@@ -2,6 +2,8 @@ package config
 
 import (
 	"flag"
+	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -113,6 +115,50 @@ func TestConfig_Validate(t *testing.T) {
 
 		require.EqualError(t, cfg.Validate(false), `unsupported metadata prefetcher compression "gzip"`)
 	})
+}
+
+func TestConfig_Experimental(t *testing.T) {
+	t.Run("starts the description of every flag with Experimental", func(t *testing.T) {
+		fs := flag.NewFlagSet("test", flag.PanicOnError)
+		var cfg Config
+		cfg.RegisterFlags(fs)
+
+		fs.VisitAll(func(f *flag.Flag) {
+			require.True(t, strings.HasPrefix(f.Usage, "Experimental: "), "the description of -%s is %q", f.Name, f.Usage)
+		})
+	})
+
+	t.Run("tags every option with the experimental category", func(t *testing.T) {
+		require.Empty(t, fieldsWithoutExperimentalCategory(reflect.TypeFor[Config](), "dataobj"))
+	})
+}
+
+// fieldsWithoutExperimentalCategory returns the YAML path of each field under typ that has no
+// experimental category. It enters only the structs that the dataobj code owns. A shared type, such
+// as a cache config, cannot carry the category of one feature, so its field in the owning struct
+// carries it.
+func fieldsWithoutExperimentalCategory(typ reflect.Type, path string) []string {
+	var missing []string
+	for i := range typ.NumField() {
+		field := typ.Field(i)
+		name, _, _ := strings.Cut(field.Tag.Get("yaml"), ",")
+		if name == "" || name == "-" {
+			continue
+		}
+		fieldPath := path + "." + name
+		if field.Tag.Get("category") != "experimental" {
+			missing = append(missing, fieldPath)
+		}
+		if field.Type.Kind() == reflect.Struct && ownedByDataobj(field.Type) {
+			missing = append(missing, fieldsWithoutExperimentalCategory(field.Type, fieldPath)...)
+		}
+	}
+	return missing
+}
+
+func ownedByDataobj(typ reflect.Type) bool {
+	pkg := typ.PkgPath()
+	return strings.HasPrefix(pkg, "github.com/grafana/loki/v3/pkg/dataobj") || pkg == "github.com/grafana/loki/v3/pkg/engine/compactor"
 }
 
 // enabledConfig returns a config with the default values and data objects enabled.

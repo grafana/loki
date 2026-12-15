@@ -46,22 +46,22 @@ var ErrResolveTimeout = errors.New("the sections resolver cache took too long to
 // [ObjectMetastore.Sections] does not use the cache.
 type SectionsResolverCacheConfig struct {
 	// Enabled turns the cache on. The metastore ignores the other settings while it is off.
-	Enabled bool `yaml:"enabled"`
+	Enabled bool `yaml:"enabled" category:"experimental"`
 
 	// MaxMemoryBytes is the size limit of the memory that the cache uses. It must be positive.
 	// The cache counts the estimated size of each value, the strings of its key and a fixed overhead.
-	MaxMemoryBytes flagext.ByteSize `yaml:"max_memory_bytes"`
+	MaxMemoryBytes flagext.ByteSize `yaml:"max_memory_bytes" category:"experimental"`
 
 	// ResolveTimeout is the time that one load of a value can take. It must be positive.
-	ResolveTimeout time.Duration `yaml:"resolve_timeout"`
+	ResolveTimeout time.Duration `yaml:"resolve_timeout" category:"experimental"`
 }
 
 // RegisterFlagsWithPrefix registers the flags of the sections resolver cache with the given prefix.
 func (c *SectionsResolverCacheConfig) RegisterFlagsWithPrefix(prefix string, f *flag.FlagSet) {
 	f.BoolVar(&c.Enabled, prefix+"enabled", true, "Experimental: Keep in memory what the metastore reads from the index objects of an index run, so a repeated lookup reads no index object. It has no effect unless -dataobj.enabled is set.")
 	_ = c.MaxMemoryBytes.Set("1GB")
-	f.Var(&c.MaxMemoryBytes, prefix+"max-memory-bytes", "Size limit of the memory that the sections resolver cache uses for its values. The cache estimates the size of each value and adds the overhead of the cache. When a new value does not fit, the cache drops the least recently used values. It does not keep a value whose size, with the overhead of the cache, exceeds the limit. It must be positive.")
-	f.DurationVar(&c.ResolveTimeout, prefix+"resolve-timeout", 2*time.Minute, "Maximum time of one load of a value from the index objects of an index run. When the time ends, the lookups that wait for the value get an error. The load runs until it ends or the time ends, even when no lookup waits for it any more. It must be positive.")
+	f.Var(&c.MaxMemoryBytes, prefix+"max-memory-bytes", "Experimental: Size limit of the memory that the sections resolver cache uses for its values. The cache estimates the size of each value and adds the overhead of the cache. When a new value does not fit, the cache drops the least recently used values. It does not keep a value whose size, with the overhead of the cache, exceeds the limit. It must be positive.")
+	f.DurationVar(&c.ResolveTimeout, prefix+"resolve-timeout", 2*time.Minute, "Experimental: Maximum time of one load of a value from the index objects of an index run. When the time ends, the lookups that wait for the value get an error. The load runs until it ends or the time ends, even when no lookup waits for it any more. It must be positive.")
 }
 
 // Validate returns an error when the cache is enabled with a setting that is not valid.

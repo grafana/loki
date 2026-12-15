@@ -18,6 +18,7 @@ import (
 	"github.com/grafana/loki/v3/pkg/logql/model/stats"
 	"github.com/grafana/loki/v3/pkg/storage/chunk/cache"
 	"github.com/grafana/loki/v3/pkg/util/constants"
+	"github.com/grafana/loki/v3/pkg/util/flagext"
 	"github.com/grafana/loki/v3/pkg/xcap"
 )
 
@@ -42,11 +43,14 @@ func (c *CacheConfig) RegisterFlags(f *flag.FlagSet) {
 	c.RegisterFlagsWithPrefix("", "", f)
 }
 
-// RegisterFlagsWithPrefix registers the flags of the config under prefix.
+// RegisterFlagsWithPrefix registers the flags of the config under prefix. The description of each
+// flag starts with "Experimental:".
 func (c *CacheConfig) RegisterFlagsWithPrefix(prefix, description string, f *flag.FlagSet) {
-	c.Config.RegisterFlagsWithPrefix(prefix, description, f)
-	f.DurationVar(&c.LookupTimeout, prefix+"lookup-timeout", 2*time.Second, "Experimental: "+description+"The time limit of a lookup in the cache. When a lookup takes longer, the querier reads the object from object storage. The timeout of the cache backend, for example memcached.timeout, applies as well.")
-	f.DurationVar(&c.LoadTimeout, prefix+"load-timeout", 15*time.Second, "Experimental: "+description+"The time limit of the read from object storage after a cache miss, including the write of the result to the cache. Concurrent queries for one object share the read.")
+	flagext.RegisterExperimental(f, func(f *flag.FlagSet) {
+		c.Config.RegisterFlagsWithPrefix(prefix, description, f)
+		f.DurationVar(&c.LookupTimeout, prefix+"lookup-timeout", 2*time.Second, description+"The time limit of a lookup in the cache. When a lookup takes longer, the querier reads the object from object storage. The timeout of the cache backend, for example memcached.timeout, applies as well.")
+		f.DurationVar(&c.LoadTimeout, prefix+"load-timeout", 15*time.Second, description+"The time limit of the read from object storage after a cache miss, including the write of the result to the cache. Concurrent queries for one object share the read.")
+	})
 }
 
 // Validate returns an error when a timeout is not positive.
