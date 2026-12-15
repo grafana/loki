@@ -780,3 +780,55 @@ func (c *mockQuerierTailClient) SendMsg(_ interface{}) error {
 func (c *mockQuerierTailClient) RecvMsg(_ interface{}) error {
 	return nil
 }
+
+// The read replica test splits a partition's reads between the read replica
+// and its paired zone, and leaves the other partitions' reads spread across
+// their zones.
+func TestReadReplicaTestZoneSorter(t *testing.T) {
+	instance := func(zone string) ring.InstanceDesc {
+		return ring.InstanceDesc{Addr: zone, Zone: zone, State: ring.ACTIVE, Timestamp: time.Now().Unix()}
+	}
+	set := func(zones ...string) ring.ReplicationSet {
+		rs := ring.ReplicationSet{ZoneAwarenessEnabled: true, MaxUnavailableZones: len(zones) - 1}
+		for _, z := range zones {
+			rs.Instances = append(rs.Instances, instance(z))
+		}
+		return rs
+	}
+	// reads returns how many of n reads of rs each zone answered, failing
+	// the reads of the zones in failing.
+	reads := func(rs ring.ReplicationSet, n int, failing ...string) map[string]int {
+		var mtx sync.Mutex
+		answered := map[string]int{}
+		for range n {
+			_, err := ring.DoUntilQuorum(context.Background(), rs, ring.DoUntilQuorumConfig{
+				MinimizeRequests: true,
+				ZoneSorter:       readReplicaTestZoneSorter,
+			}, func(_ context.Context, in *ring.InstanceDesc) (string, error) {
+				for _, z := range failing {
+					if in.Zone == z {
+						return "", errors.New("unavailable")
+					}
+				}
+				mtx.Lock()
+				answered[in.Zone]++
+				mtx.Unlock()
+				return in.Zone, nil
+			}, func(string) {})
+			require.NoError(t, err)
+		}
+		return answered
+	}
+
+	answered := reads(set("zone-a", "zone-b", "zone-c"), 1000)
+	require.Zero(t, answered["zone-b"], "zone B answers only if zone A and the read replica fail")
+	require.Equal(t, 1000, answered["zone-a"]+answered["zone-c"])
+	require.InDelta(t, 500, answered["zone-c"], 100)
+
+	answered = reads(set("zone-a", "zone-b", "zone-c"), 100, "zone-c")
+	require.Equal(t, 100, answered["zone-a"]+answered["zone-b"], "queriers read from the other zones while the read replica fails")
+
+	answered = reads(set("zone-a", "zone-b"), 1000)
+	require.InDelta(t, 500, answered["zone-a"], 100, "partitions without a read replica spread their reads")
+	require.Equal(t, 1000, answered["zone-a"]+answered["zone-b"])
+}

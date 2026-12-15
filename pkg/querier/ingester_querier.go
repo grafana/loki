@@ -3,6 +3,7 @@ package querier
 import (
 	"context"
 	"fmt"
+	"math/rand/v2"
 	"net/http"
 	"slices"
 	"strings"
@@ -208,10 +209,41 @@ func (q *IngesterQuerier) forGivenIngesterSets(ctx context.Context, replicationS
 	// Ingesters must supply zone information for this to have an effect.
 	config := ring.DoUntilQuorumConfig{
 		MinimizeRequests: true,
+		ZoneSorter:       readReplicaTestZoneSorter,
 	}
 	return concurrency.ForEachJobMergeResults[ring.ReplicationSet, responseFromIngesters](ctx, replicationSet, 0, func(ctx context.Context, set ring.ReplicationSet) ([]responseFromIngesters, error) {
 		return q.forGivenIngesters(ctx, set, config, f)
 	})
+}
+
+// TEST ONLY, don't merge: a read replica test hardcodes its zones here.
+// Queriers split the reads of the partitions that the read replica in
+// readReplicaTestZone owns between it and readReplicaTestPairedZone, as when
+// read replicas replace an ingester zone. The partitions' other zones answer
+// only if both fail.
+const (
+	readReplicaTestZone       = "zone-c"
+	readReplicaTestPairedZone = "zone-a"
+)
+
+// readReplicaTestZoneSorter orders the zones of a partition's owners at
+// random, as DoUntilQuorum does without a sorter, but puts
+// readReplicaTestZone and readReplicaTestPairedZone first, in random order,
+// if the read replica is one of the owners. Queriers read a partition from
+// its first zone, and try the next ones only if it fails.
+func readReplicaTestZoneSorter(zones []string) []string {
+	rand.Shuffle(len(zones), func(i, j int) { zones[i], zones[j] = zones[j], zones[i] })
+	if !slices.Contains(zones, readReplicaTestZone) {
+		return zones
+	}
+	rank := func(zone string) int {
+		if zone == readReplicaTestZone || zone == readReplicaTestPairedZone {
+			return 0
+		}
+		return 1
+	}
+	slices.SortStableFunc(zones, func(a, b string) int { return rank(a) - rank(b) })
+	return zones
 }
 
 // forGivenIngesters runs f, in parallel, for given ingesters until a quorum of responses are received
