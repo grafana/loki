@@ -1,3 +1,16 @@
+# Release (2026-12-11)
+
+## General Highlights
+* **Dependency Update**: Updated to the latest SDK module versions
+
+## Module Highlights
+* `github.com/aws/smithy-go`: v1.30.0
+  * **Feature**: Add the auth.IdentityInvalidator interface, which an IdentityResolver may implement to be notified when a request signed with the identity it produced fails, so it can stop vending that identity. Generated GetIdentity middleware now invokes it on a failed request.
+  * **Bug Fix**: Errors from the restXml, awsQuery and ec2Query protocols now report the request ID found in the XML error body (the <RequestId> element) through a ServiceRequestID() method. The AWS SDK for Go v2 uses it when the response has no request ID header, as clients did before schema serde.
+  * **Bug Fix**: Fix REST protocol request serialization dropping any path, raw path or query already set on the request URL, such as an S3 bucket added to the path by a custom endpoint resolver, instead of joining the operation URI onto it.
+  * **Bug Fix**: Fix restXml schema serialization of a union bound to @httpPayload, which wrote an element with an empty name.
+  * **Bug Fix**: Generated schema serde structure deserializers now call the custom deserializer function that a codegen integration registers for a shape (RuntimeClientPlugin.addShapeDeserializer). The AWS SDK for Go v2 uses this for the S3 Expires header, so a value that isn't an HTTP date no longer fails the response.
+
 # Release (2026-12-08.2)
 
 ## General Highlights
