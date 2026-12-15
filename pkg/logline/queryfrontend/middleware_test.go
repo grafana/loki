@@ -3017,6 +3017,7 @@ func TestPrefetchFilter_LoglineOutcome(t *testing.T) {
 		{name: "lookup failed", hintErr: errors.New("index unavailable"), wantOutcome: outcomeLookupFailed},
 		{name: "lookup canceled", hintErr: context.Canceled, wantOutcome: outcomeCanceled},
 		{name: "search term shorter than the n-gram length", query: `{job="test"} |= "err"`, ngramLength: 6, plannedChunks: 40, scannedChunks: 40, wantOutcome: outcomeUnsupportedQuery},
+		{name: "search term produces no n-grams", query: `{job="test"} |= "238921"`, ngramLength: 6, plannedChunks: 40, scannedChunks: 40, wantOutcome: outcomeUnsupportedQuery},
 		{name: "query below the byte threshold", ctx: testTenantContext(), tenantMode: ModeLive, minQueryBytes: 500, plannedChunks: 40, scannedChunks: 40, wantOutcome: outcomeQueryTooSmall},
 		{name: "query size estimate failed", ctx: testTenantContext(), tenantMode: ModeLive, minQueryBytes: 500, indexStatsErr: errors.New("stats unavailable"), wantOutcome: outcomeSizeEstimateFailed},
 		{name: "live header below the byte threshold still looks up", minQueryBytes: 500, plannedChunks: 40, scannedChunks: 4, wantOutcome: outcomeDataSkipped, wantRatio: 0.9},
@@ -3067,41 +3068,6 @@ func TestPrefetchFilter_LoglineOutcome(t *testing.T) {
 			require.InDelta(t, tc.wantRatio, loglineStats.ChunkFilterRatio, 1e-9)
 		})
 	}
-}
-
-func TestPrefetchFilter_UnconstrainedIndexVersionReportsUnsupportedOutcome(t *testing.T) {
-	docMin := time.Date(2026, 3, 10, 10, 0, 0, 0, time.UTC)
-	docMax := docMin.Add(time.Hour)
-	indexStore := newAdapterTestStore(t)
-	writeAdapterTestIndex(t, indexStore, "aaaaaaaaaaaaaaaa", "9fA81cD2Ef0077aa", docMin, docMax)
-	provider, err := hintprovider.NewLoglineHintProvider(indexStore, 6, 32, 4, nil, log.NewNopLogger(), nil)
-	require.NoError(t, err)
-
-	querier := queryrangebase.HandlerFunc(func(_ context.Context, req queryrangebase.Request) (queryrangebase.Response, error) {
-		if _, isHintReq := req.(*logproto.LoglineIndexRequest); isHintReq {
-			t.Fatal("unconstrained query should not dispatch LoglineIndexRequest to queriers")
-		}
-		resp := emptyStreamResponse()
-		resp.Statistics.Index.ShardPlannedChunks = 40
-		resp.Statistics.Index.ShardPlannedChunksScanned = 40
-		return resp, nil
-	})
-
-	metrics := newTestMetrics()
-	cfg := Config{RequireOptInHeader: true, NgramLength: 6, MaxConjunctions: 4, HintTimeout: 10 * time.Second}
-	prefetchMW := NewLoglinePrefetchMiddleware(provider, nil, cfg, mockLimits{}, metrics, nil, prometheus.NewRegistry())
-	filterMW := NewLoglineFilterMiddleware(10*time.Second, metrics, nil)
-	handler := prefetchMW.Wrap(filterMW.Wrap(querier))
-
-	query := `{namespace="grafana-ruler"} |= "238921" |~ "alpha001|bravo002|charlie3|delta004|echo0005" != "zz_*"`
-	resp, err := handler.Do(testTenantContextWithLive(), newTestLokiRequest(query, docMin, docMax))
-	require.NoError(t, err)
-
-	loglineStats := resp.(*queryrange.LokiResponse).Statistics.Logline
-	require.NotNil(t, loglineStats)
-	require.Equal(t, hintStatusUnsupported, loglineStats.HintStatus)
-	require.Equal(t, outcomeUnsupportedQuery, loglineStats.Outcome)
-	require.Zero(t, loglineStats.HintRanges)
 }
 
 func TestPrefetchFilter_LoglineLookupIOStats(t *testing.T) {

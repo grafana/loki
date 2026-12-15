@@ -11,10 +11,8 @@ Query-shape support and hint lookup for logline index lookups.
    - `MatchesAll` converts inclusive `Meta.MinLogTs/MaxLogTs` to half-open by
      adding one millisecond to the end, matching cache and document precision.
 2. **Unsupported is explicit**
-   - `PlanHints` and `ProvideHints` return `ErrUnsupported` when
-     `SupportedQuery` returns TRUE or when any conjunction yields no terms
-     for an overlapping index version (e.g., an all-digit needle shorter than
-     9 digits under v4/v5).
+   - `ProvideHints` returns `ErrUnsupported` when `SupportedQuery` returns
+     TRUE, so the query has no needle to look up.
 3. **Pre-parser label filters are needles too**
    - Literals from `ExtractLabelFiltersBeforeParser` are looked up like line
      filters (indexes include SM + stream label values).
@@ -122,9 +120,10 @@ Query-shape support and hint lookup for logline index lookups.
       `upperASCII`, matching the extractors. Never use `strings.ToUpper`: it
       maps U+0131 and U+017F to ASCII, which the extractors treat as
       separators.
-    - Its needles are unfiltered. `SupportedQuery` maps them with the length
-      and uppercase rule (`planner.keep`). A literal shorter than
-      `ngramLength` becomes TRUE, so a set left empty makes the regex TRUE.
+    - Its needles are unfiltered. `SupportedQuery` maps them with
+      `planner.keep` (must emit at least one n-gram under
+      `logline.CurrentVersion`, then ASCII-uppercased). A literal with no
+      n-grams becomes TRUE, so a set left empty makes the regex TRUE.
 14. **A shared day lookup runs under the context of the caller that started it**
     - Concurrent lookups of the same tenant, key (invariant 6) and day share one
       delegate call through singleflight. A log query and a metric query with the
@@ -179,7 +178,8 @@ Query-shape support and hint lookup for logline index lookups.
       lines with only `ab` are real results. A TRUE branch makes its whole OR
       TRUE.
     - TRUE leaves: `ip()`, negative filters, pattern filters, literals shorter
-      than `ngramLength`, `""`, non-verbatim post-parser values, matchers other
+      than `ngramLength` or emitting no n-grams under `logline.CurrentVersion`,
+      `""`, non-verbatim post-parser values, matchers other
       than `=` and `=~`, reserved `__*` names, numeric, duration and bytes label
       filters, and regexes with no required literal.
     - An or chain with a `""` branch anywhere is skipped. Loki runs it

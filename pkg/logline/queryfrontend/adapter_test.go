@@ -93,28 +93,6 @@ func TestFrontendHintAdapter_ProvideHints(t *testing.T) {
 		require.Empty(t, hints.TimeRanges)
 	})
 
-	t.Run("skips next when needles have no terms for overlapping index version", func(t *testing.T) {
-		indexStore := newAdapterTestStore(t)
-		writeAdapterTestIndex(t, indexStore, "aaaaaaaaaaaaaaaa", needle, docMin, docMax)
-		adapter := &frontendHintAdapter{
-			inner: newAdapterTestProvider(t, indexStore, 32),
-			next: queryrangebase.HandlerFunc(func(_ context.Context, _ queryrangebase.Request) (queryrangebase.Response, error) {
-				t.Fatal("next should not run when needles produce no terms for overlapping indexes")
-				return nil, nil
-			}),
-		}
-		hints, _, err := adapter.ProvideHints(
-			context.Background(),
-			"test-tenant",
-			mustParseAdapterExpr(t, `{job="api"} |= "238921"`),
-			from,
-			through,
-		)
-		require.ErrorIs(t, err, hintprovider.ErrUnsupported)
-		require.NotNil(t, hints)
-		require.Empty(t, hints.TimeRanges)
-	})
-
 	t.Run("skips next when no indexes overlap", func(t *testing.T) {
 		indexStore := newAdapterTestStore(t)
 		adapter := &frontendHintAdapter{

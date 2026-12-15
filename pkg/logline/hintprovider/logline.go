@@ -197,12 +197,6 @@ func (p *LoglineHintProvider) PlanHints(
 	}
 
 	overlapping := p.store.IndexesForRange(start, end)
-	if _, err := extractTermsByVersion(filters, overlapping, p.ngramLength); err != nil {
-		if errors.Is(err, ErrUnconstrained) {
-			return plan, ErrUnsupported
-		}
-		return plan, err
-	}
 	plan.Indexes = overlapping
 	plan.Ranges = ranges
 	if len(overlapping) == 0 {

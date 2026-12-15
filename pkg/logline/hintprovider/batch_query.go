@@ -282,8 +282,8 @@ func (p *LoglineHintProvider) executeQuery(
 	return byConj, nil
 }
 
-// extractTermsByVersion returns the sorted terms each conjunction needs under
-// every index version present in overlapping.
+// buildTermJobs returns one job per distinct (reader, term) pair, and the
+// metas of the readers that have at least one job.
 //
 // Each conjunction of needles is ANDed on its own. Its terms under a version
 // are the union of its literals' terms. A literal with no terms under a
@@ -291,14 +291,15 @@ func (p *LoglineHintProvider) executeQuery(
 // conjunction there. A conjunction left with no terms under some version
 // constrains nothing, and the conjunctions are ORed, so the whole query is
 // unconstrained.
-func extractTermsByVersion(
+func buildTermJobs(
 	needles needle.Conjunctions,
 	overlapping []store.Meta,
 	ngramLength int,
-) (map[string][][]string, error) {
+) ([]termJob, map[string]store.Meta, error) {
 	if len(needles) == 0 {
-		return nil, ErrUnconstrained
+		return nil, nil, ErrUnconstrained
 	}
+	conjs := needles
 
 	// termsByVersion[version][c] are the sorted terms conjunction c needs
 	// under that version. Each unique version is extracted once. The common
@@ -310,9 +311,9 @@ func extractTermsByVersion(
 		if _, seen := termsByVersion[meta.Version]; seen {
 			continue
 		}
-		terms, err := conjunctionTerms(needles, ngramLength, meta.Version)
+		terms, err := conjunctionTerms(conjs, ngramLength, meta.Version)
 		if err != nil {
-			return nil, fmt.Errorf("block %s: %w", meta.ID(), err)
+			return nil, nil, fmt.Errorf("block %s: %w", meta.ID(), err)
 		}
 		termsByVersion[meta.Version] = terms
 		for _, t := range terms {
@@ -322,21 +323,7 @@ func extractTermsByVersion(
 	// A version that some conjunction cannot narrow leaves its blocks
 	// unconstrained, so the whole query passes through to a full Loki scan.
 	if unconstrained {
-		return nil, ErrUnconstrained
-	}
-	return termsByVersion, nil
-}
-
-// buildTermJobs returns one job per distinct (reader, term) pair, and the
-// metas of the readers that have at least one job.
-func buildTermJobs(
-	needles needle.Conjunctions,
-	overlapping []store.Meta,
-	ngramLength int,
-) ([]termJob, map[string]store.Meta, error) {
-	termsByVersion, err := extractTermsByVersion(needles, overlapping, ngramLength)
-	if err != nil {
-		return nil, nil, err
+		return nil, nil, ErrUnconstrained
 	}
 
 	jobs := make([]termJob, 0, len(overlapping))
