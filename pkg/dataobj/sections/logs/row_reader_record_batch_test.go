@@ -102,6 +102,7 @@ func TestRowReader_ReadRecordBatch(t *testing.T) {
 				Right: LogMessageFilterRowPredicate{Keep: lineHasError, KeepBatch: keepBatchOf(lineHasError)},
 			}}},
 			{name: "a negated line filter", predicates: []RowPredicate{NotRowPredicate{Inner: LogMessageFilterRowPredicate{Keep: lineHasError}}}},
+			{name: "a negated line filter with a batch function", predicates: []RowPredicate{NotRowPredicate{Inner: LogMessageFilterRowPredicate{Keep: lineHasError, KeepBatch: keepBatchOf(lineHasError)}}}},
 			{name: "streams, a time range, a metadata equality and a line filter", streams: []int64{1, 2, 3}, predicates: []RowPredicate{
 				TimeRangeRowPredicate{StartTime: unixSecond(500), EndTime: unixSecond(2500), IncludeStart: true},
 				MetadataMatcherRowPredicate{Key: "env", Value: "prod"},
