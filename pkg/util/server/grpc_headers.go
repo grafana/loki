@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"strings"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/metadata"
@@ -11,7 +12,7 @@ import (
 )
 
 // Lowercase so metadata lookups take the exact-match path.
-const lowerDisablePipelineWrappersHeaderName = "x-loki-disable-pipeline-wrappers"
+var lowerDisablePipelineWrappersHeaderName = strings.ToLower(httpreq.LokiDisablePipelineWrappersHeader)
 
 func injectHTTPHeadersIntoGRPCRequest(ctx context.Context) context.Context {
 	header := httpreq.ExtractHeader(ctx, httpreq.LokiDisablePipelineWrappersHeader)

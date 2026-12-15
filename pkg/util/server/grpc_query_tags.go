@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"strings"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/metadata"
@@ -11,7 +12,7 @@ import (
 )
 
 // Lowercase so metadata lookups take the exact-match path.
-const lowerQueryTagsHeaderName = "x-query-tags"
+var lowerQueryTagsHeaderName = strings.ToLower(string(httpreq.QueryTagsHTTPHeader))
 
 func getQueryTags(ctx context.Context) string {
 	v, _ := ctx.Value(httpreq.QueryTagsHTTPHeader).(string)

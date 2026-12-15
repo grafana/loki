@@ -67,7 +67,7 @@ func StreamClientLBACInterceptor(ctx context.Context, desc *grpc.StreamDesc, cc 
 // extractFromGRPCRequest takes the LBAC config from the GRPC metadata and puts it in the context
 func extractFromGRPCRequest(ctx context.Context) (context.Context, error) {
 	headerValues := metadata.ValueFromIncomingContext(ctx, lowerLBACHeaderName)
-	if headerValues == nil {
+	if len(headerValues) == 0 {
 		// No LBAC metadata found, just return context
 		return ctx, nil
 	}
