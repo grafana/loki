@@ -3809,6 +3809,12 @@ The `index_gateway` block configures the Loki index gateway server, responsible 
 # CLI flag: -index-gateway.mode
 [mode: <string> | default = "simple"]
 
+# In simple mode, wait for runtime configuration to load, then preload indexes
+# selected by the common and per-tenant query readiness settings before
+# reporting ready. Retry failed preloads while the gateway is starting.
+# CLI flag: -index-gateway.wait-for-index-preload
+[wait_for_index_preload: <boolean> | default = true]
+
 # Defines the ring to be used by the index gateway servers and clients in case
 # the servers are configured to run in 'ring' mode. In case this isn't
 # configured, this block supports inheriting configuration from the common ring
@@ -6059,8 +6065,11 @@ label_results_cache:
 [dataobj_max_over_read_factor: <int> | default = 8]
 
 # Experimental: The minimum split interval of a query that prefers data objects.
-# A longer interval is rounded up to a multiple of this value. Must be greater
-# than 0.
+# A longer interval is rounded up to a multiple of this value. A range query is
+# the exception when every range vector is shorter than the step and the step is
+# at least the smallest value above 0 of -querier.split-queries-by-interval
+# among the tenants. The query then gets one split per step, and the interval is
+# neither raised to the minimum nor rounded up. Must be greater than 0.
 # CLI flag: -querier.dataobj-min-split-interval
 [dataobj_min_split_interval: <duration> | default = 12h]
 ```
