@@ -272,7 +272,7 @@ func Test_labelSampleExtractor_Extract(t *testing.T) {
 func Test_Extract_ExpectedLabels(t *testing.T) {
 	ex := mustSampleExtractor(LabelExtractorWithStages("duration", ConvertDuration, []string{"foo"}, false, false, []Stage{NewJSONParser(false)}, NoopStage))
 
-	sample, ok := ex.ForStream(labels.FromStrings("bar", "foo")).ProcessString(0, `{"duration":"20ms","foo":"json"}`, UnsafeLabels{UnsafeData: labels.EmptyLabels()})
+	sample, ok := ex.ForStream(labels.FromStrings("bar", "foo")).ProcessString(0, `{"duration":"20ms","foo":"json"}`, UnsafeLabels{})
 	require.True(t, ok)
 	require.Equal(t, (20 * time.Millisecond).Seconds(), sample.Value)
 	require.Equal(t, labels.FromStrings("foo", "json"), sample.Labels.Labels())
@@ -323,7 +323,7 @@ func TestLabelExtractorWithStages(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			for _, line := range tc.checkLines {
-				sample, ok := tc.extractor.ForStream(labels.FromStrings("bar", "foo")).ProcessString(0, line.logLine, UnsafeLabels{UnsafeData: labels.EmptyLabels()})
+				sample, ok := tc.extractor.ForStream(labels.FromStrings("bar", "foo")).ProcessString(0, line.logLine, UnsafeLabels{})
 				skipped := !ok
 				assert.Equal(t, line.skip, skipped, "line", line.logLine)
 				if !skipped {
@@ -376,7 +376,7 @@ func TestDistinctValueSampleExtractor(t *testing.T) {
 
 	t.Run("hashes distinct values and groups labels", func(t *testing.T) {
 		sample, ok := ex.ForStream(labels.FromStrings("mac", "aa:bb", "version", "1", "extra", "x")).
-			Process(0, UnsafeBytes{UnsafeData: []byte("line")}, UnsafeLabels{UnsafeData: labels.EmptyLabels()})
+			Process(0, UnsafeBytes{UnsafeData: []byte("line")}, UnsafeLabels{})
 		require.True(t, ok)
 		require.Equal(t, labels.FromStrings("version", "1"), sample.Labels.Labels())
 		require.Equal(t, xxhash.Sum64String("aa:bb"), math.Float64bits(sample.Value))
@@ -384,7 +384,7 @@ func TestDistinctValueSampleExtractor(t *testing.T) {
 
 	t.Run("skips missing values", func(t *testing.T) {
 		_, ok := ex.ForStream(labels.FromStrings("version", "1")).
-			Process(0, UnsafeBytes{UnsafeData: []byte("line")}, UnsafeLabels{UnsafeData: labels.EmptyLabels()})
+			Process(0, UnsafeBytes{UnsafeData: []byte("line")}, UnsafeLabels{})
 		require.False(t, ok)
 	})
 
@@ -424,7 +424,7 @@ func TestNewDistinctValueSampleExtractorAllowsEmptyGroups(t *testing.T) {
 		require.NoError(t, err)
 
 		sample, ok := ex.ForStream(labels.FromStrings("mac", "aa:bb", "job", "devices", "version", "1")).
-			Process(0, UnsafeBytes{UnsafeData: []byte("line")}, UnsafeLabels{UnsafeData: labels.EmptyLabels()})
+			Process(0, UnsafeBytes{UnsafeData: []byte("line")}, UnsafeLabels{})
 		require.True(t, ok)
 		require.Equal(t, xxhash.Sum64String("aa:bb"), math.Float64bits(sample.Value))
 		require.Equal(t, labels.FromStrings("job", "devices", "version", "1"), sample.Labels.Labels())
@@ -435,7 +435,7 @@ func TestNewDistinctValueSampleExtractorAllowsEmptyGroups(t *testing.T) {
 		require.NoError(t, err)
 
 		sample, ok := ex.ForStream(labels.FromStrings("mac", "aa:bb", "version", "1")).
-			Process(0, UnsafeBytes{UnsafeData: []byte("line")}, UnsafeLabels{UnsafeData: labels.EmptyLabels()})
+			Process(0, UnsafeBytes{UnsafeData: []byte("line")}, UnsafeLabels{})
 		require.True(t, ok)
 		require.Equal(t, xxhash.Sum64String("aa:bb"), math.Float64bits(sample.Value))
 		require.Equal(t, labels.EmptyLabels(), sample.Labels.Labels())
@@ -458,12 +458,12 @@ func TestNewLineSampleExtractor(t *testing.T) {
 	)
 
 	sse := se.ForStream(lbs)
-	sample, ok := sse.Process(0, UnsafeBytes{UnsafeData: []byte(`foo`)}, UnsafeLabels{UnsafeData: labels.EmptyLabels()})
+	sample, ok := sse.Process(0, UnsafeBytes{UnsafeData: []byte(`foo`)}, UnsafeLabels{})
 	require.True(t, ok)
 	require.Equal(t, 1., sample.Value)
 	assertLabelResult(t, lbs, sample.Labels)
 
-	sample, ok = sse.ProcessString(0, `foo`, UnsafeLabels{UnsafeData: labels.EmptyLabels()})
+	sample, ok = sse.ProcessString(0, `foo`, UnsafeLabels{})
 	require.True(t, ok)
 	require.Equal(t, 1., sample.Value)
 	assertLabelResult(t, lbs, sample.Labels)
@@ -473,13 +473,13 @@ func TestNewLineSampleExtractor(t *testing.T) {
 	require.NoError(t, err)
 
 	sse = se.ForStream(lbs)
-	sample, ok = sse.Process(0, UnsafeBytes{UnsafeData: []byte(`foo`)}, UnsafeLabels{UnsafeData: labels.EmptyLabels()})
+	sample, ok = sse.Process(0, UnsafeBytes{UnsafeData: []byte(`foo`)}, UnsafeLabels{})
 	require.True(t, ok)
 	require.Equal(t, 3., sample.Value)
 	assertLabelResult(t, labels.FromStrings("namespace", "dev"), sample.Labels)
 
 	sse = se.ForStream(lbs)
-	_, ok = sse.Process(0, UnsafeBytes{UnsafeData: []byte(`nope`)}, UnsafeLabels{UnsafeData: labels.EmptyLabels()})
+	_, ok = sse.Process(0, UnsafeBytes{UnsafeData: []byte(`nope`)}, UnsafeLabels{})
 	require.False(t, ok)
 
 	t.Run("a filter on __error__ before the parser keeps the parser reporting its error", func(t *testing.T) {
@@ -490,7 +490,7 @@ func TestNewLineSampleExtractor(t *testing.T) {
 		se, err := NewLineSampleExtractor(CountExtractor, stages, nil, false, true)
 		require.NoError(t, err)
 
-		sample, ok := se.ForStream(lbs).Process(0, UnsafeBytes{UnsafeData: []byte(`not json`)}, UnsafeLabels{UnsafeData: labels.EmptyLabels()})
+		sample, ok := se.ForStream(lbs).Process(0, UnsafeBytes{UnsafeData: []byte(`not json`)}, UnsafeLabels{})
 		require.True(t, ok)
 		require.Equal(t, "JSONParserErr", sample.Labels.Labels().Get(logqlerr.ErrorLabel))
 	})
@@ -574,7 +574,7 @@ func TestNewLineSampleExtractorWithStructuredMetadata(t *testing.T) {
 	assertLabelResult(t, labels.FromStrings("foo", "bar"), sample.Labels)
 
 	sse = se.ForStream(lbs)
-	_, ok = sse.Process(0, UnsafeBytes{UnsafeData: []byte(`nope`)}, UnsafeLabels{UnsafeData: labels.EmptyLabels()})
+	_, ok = sse.Process(0, UnsafeBytes{UnsafeData: []byte(`nope`)}, UnsafeLabels{})
 	require.False(t, ok)
 }
 
@@ -692,9 +692,9 @@ func TestLineSampleExtractor_ForStream_ShouldReturnOptimizedExtractorWhenOutputH
 		require.Equal(t, ref.BaseLabels().String(), fsse.BaseLabels().String())
 
 		for i := 0; i < 3; i++ {
-			fs, ok := fsse.Process(int64(i), UnsafeBytes{UnsafeData: []byte("line")}, UnsafeLabels{UnsafeData: labels.EmptyLabels()})
+			fs, ok := fsse.Process(int64(i), UnsafeBytes{UnsafeData: []byte("line")}, UnsafeLabels{})
 			require.True(t, ok)
-			rs, ok := ref.Process(int64(i), UnsafeBytes{UnsafeData: []byte("line")}, UnsafeLabels{UnsafeData: labels.EmptyLabels()})
+			rs, ok := ref.Process(int64(i), UnsafeBytes{UnsafeData: []byte("line")}, UnsafeLabels{})
 			require.True(t, ok)
 			require.Equal(t, 1., fs.Value)
 			require.Equal(t, rs.Labels.String(), fs.Labels.String())
@@ -727,7 +727,7 @@ func TestLineSampleExtractor_ForStream_ShouldReturnOptimizedExtractorWhenOutputH
 		sse := se.ForStream(lbs)
 		require.IsType(t, &noopConstantLabelStreamExtractor{}, sse)
 
-		fs, ok := sse.Process(0, UnsafeBytes{UnsafeData: []byte("line")}, UnsafeLabels{UnsafeData: labels.EmptyLabels()})
+		fs, ok := sse.Process(0, UnsafeBytes{UnsafeData: []byte("line")}, UnsafeLabels{})
 		require.True(t, ok)
 		require.Equal(t, 1., fs.Value)
 		assertLabelResult(t, labels.EmptyLabels(), fs.Labels)
@@ -739,12 +739,12 @@ func TestLineSampleExtractor_ForStream_ShouldReturnOptimizedExtractorWhenOutputH
 		sse := se.ForStream(lbs)
 		require.IsType(t, &noopConstantLabelStreamExtractor{}, sse)
 
-		s1, ok := sse.Process(0, UnsafeBytes{UnsafeData: []byte("hello")}, UnsafeLabels{UnsafeData: labels.EmptyLabels()})
+		s1, ok := sse.Process(0, UnsafeBytes{UnsafeData: []byte("hello")}, UnsafeLabels{})
 		require.True(t, ok)
 		require.Equal(t, 5., s1.Value)
 		assertLabelResult(t, labels.FromStrings("namespace", "dev"), s1.Labels)
 
-		s2, ok := sse.ProcessString(0, "hi", UnsafeLabels{UnsafeData: labels.EmptyLabels()})
+		s2, ok := sse.ProcessString(0, "hi", UnsafeLabels{})
 		require.True(t, ok)
 		require.Equal(t, 2., s2.Value)
 		assertLabelResult(t, labels.FromStrings("namespace", "dev"), s2.Labels)
@@ -779,12 +779,12 @@ func TestLineSampleExtractor_ForStream_ShouldReturnOptimizedExtractorWhenOutputH
 
 		assertLabelResult(t, lbs, sse.BaseLabels())
 
-		s, ok := sse.Process(0, UnsafeBytes{UnsafeData: []byte("keep me")}, UnsafeLabels{UnsafeData: labels.EmptyLabels()})
+		s, ok := sse.Process(0, UnsafeBytes{UnsafeData: []byte("keep me")}, UnsafeLabels{})
 		require.True(t, ok)
 		require.Equal(t, 1., s.Value)
 		assertLabelResult(t, labels.FromStrings("namespace", "dev"), s.Labels)
 
-		_, ok = sse.Process(0, UnsafeBytes{UnsafeData: []byte("drop me")}, UnsafeLabels{UnsafeData: labels.EmptyLabels()})
+		_, ok = sse.Process(0, UnsafeBytes{UnsafeData: []byte("drop me")}, UnsafeLabels{})
 		require.False(t, ok)
 	})
 
@@ -797,7 +797,7 @@ func TestLineSampleExtractor_ForStream_ShouldReturnOptimizedExtractorWhenOutputH
 		sse := se.ForStream(lbs)
 		require.IsType(t, &streamLineSampleExtractor{}, sse)
 
-		s, ok := sse.Process(0, UnsafeBytes{UnsafeData: []byte("line")}, UnsafeLabels{UnsafeData: labels.EmptyLabels()})
+		s, ok := sse.Process(0, UnsafeBytes{UnsafeData: []byte("line")}, UnsafeLabels{})
 		require.True(t, ok)
 		require.Equal(t, 1., s.Value)
 	})
@@ -811,7 +811,7 @@ func TestLineSampleExtractor_ForStream_ShouldReturnOptimizedExtractorWhenOutputH
 		sse := se.ForStream(lbs)
 		require.IsType(t, &filteredConstantLabelStreamExtractor{}, sse)
 
-		s, ok := sse.Process(0, UnsafeBytes{UnsafeData: []byte("line")}, UnsafeLabels{UnsafeData: labels.EmptyLabels()})
+		s, ok := sse.Process(0, UnsafeBytes{UnsafeData: []byte("line")}, UnsafeLabels{})
 		require.True(t, ok)
 		require.Equal(t, 1., s.Value)
 		assertLabelResult(t, labels.FromStrings("namespace", "dev"), s.Labels)
@@ -826,7 +826,7 @@ func TestLineSampleExtractor_ForStream_ShouldReturnOptimizedExtractorWhenOutputH
 		sse := se.ForStream(lbs)
 		require.IsType(t, &filteredConstantLabelStreamExtractor{}, sse)
 
-		_, ok := sse.Process(0, UnsafeBytes{UnsafeData: []byte("line")}, UnsafeLabels{UnsafeData: labels.EmptyLabels()})
+		_, ok := sse.Process(0, UnsafeBytes{UnsafeData: []byte("line")}, UnsafeLabels{})
 		require.False(t, ok)
 	})
 
@@ -865,9 +865,9 @@ func TestLineSampleExtractor_ForStream_ShouldReturnOptimizedExtractorWhenOutputH
 
 		a := labels.FromStrings("app", "a")
 		b := labels.FromStrings("app", "b")
-		ra, ok := se.ForStream(a).Process(0, UnsafeBytes{UnsafeData: []byte("x")}, UnsafeLabels{UnsafeData: labels.EmptyLabels()})
+		ra, ok := se.ForStream(a).Process(0, UnsafeBytes{UnsafeData: []byte("x")}, UnsafeLabels{})
 		require.True(t, ok)
-		rb, ok := se.ForStream(b).Process(0, UnsafeBytes{UnsafeData: []byte("x")}, UnsafeLabels{UnsafeData: labels.EmptyLabels()})
+		rb, ok := se.ForStream(b).Process(0, UnsafeBytes{UnsafeData: []byte("x")}, UnsafeLabels{})
 		require.True(t, ok)
 		assertLabelResult(t, a, ra.Labels)
 		assertLabelResult(t, b, rb.Labels)
@@ -896,7 +896,7 @@ func TestLineSampleExtractor_ForStream_FilteredConstantIsolatesFromSiblingStream
 
 	// Interleave A → B → A. B's line carries namespace="prod" in metadata; it does not match namespace="dev"
 	// and is dropped, but it leaves namespace="prod" in the shared builder overlay.
-	ra, ok := seA.Process(0, UnsafeBytes{UnsafeData: []byte("line")}, UnsafeLabels{UnsafeData: labels.EmptyLabels()})
+	ra, ok := seA.Process(0, UnsafeBytes{UnsafeData: []byte("line")}, UnsafeLabels{})
 	require.True(t, ok)
 	assertLabelResult(t, labels.FromStrings("app", "a"), ra.Labels)
 
@@ -905,7 +905,7 @@ func TestLineSampleExtractor_ForStream_FilteredConstantIsolatesFromSiblingStream
 
 	// A's own stream label namespace="dev" matches, so its line must still be kept — not dropped because
 	// of B's leftover metadata.
-	ra, ok = seA.Process(0, UnsafeBytes{UnsafeData: []byte("line")}, UnsafeLabels{UnsafeData: labels.EmptyLabels()})
+	ra, ok = seA.Process(0, UnsafeBytes{UnsafeData: []byte("line")}, UnsafeLabels{})
 	require.True(t, ok, "stream A must match its own namespace stream label, not stream B's leftover metadata")
 	require.Equal(t, 1., ra.Value)
 	assertLabelResult(t, labels.FromStrings("app", "a"), ra.Labels)
@@ -930,7 +930,7 @@ func TestLineSampleExtractor_ForStream_ConstantPathFallsBackOnStructuredMetadata
 		require.IsType(t, &noopConstantLabelStreamExtractor{}, sse)
 
 		// A normal line still takes the fast, constant-label path.
-		s, ok := sse.Process(0, UnsafeBytes{UnsafeData: []byte("line")}, UnsafeLabels{UnsafeData: labels.EmptyLabels()})
+		s, ok := sse.Process(0, UnsafeBytes{UnsafeData: []byte("line")}, UnsafeLabels{})
 		require.True(t, ok)
 		assertLabelResult(t, labels.FromStrings("namespace", "dev"), s.Labels)
 
@@ -946,7 +946,7 @@ func TestLineSampleExtractor_ForStream_ConstantPathFallsBackOnStructuredMetadata
 		assertLabelResult(t, groupedWithErr, s.Labels)
 
 		// The cached constant path still serves the next normal line unaffected by the error line.
-		s, ok = sse.Process(0, UnsafeBytes{UnsafeData: []byte("line")}, UnsafeLabels{UnsafeData: labels.EmptyLabels()})
+		s, ok = sse.Process(0, UnsafeBytes{UnsafeData: []byte("line")}, UnsafeLabels{})
 		require.True(t, ok)
 		assertLabelResult(t, labels.FromStrings("namespace", "dev"), s.Labels)
 	})
@@ -973,7 +973,7 @@ func TestLineSampleExtractor_ForStream_ConstantPathFallsBackOnStructuredMetadata
 		require.False(t, ok)
 
 		// The cached constant path still serves the next normal line unaffected by the error line.
-		s, ok = sse.Process(0, UnsafeBytes{UnsafeData: []byte("keep me")}, UnsafeLabels{UnsafeData: labels.EmptyLabels()})
+		s, ok = sse.Process(0, UnsafeBytes{UnsafeData: []byte("keep me")}, UnsafeLabels{})
 		require.True(t, ok)
 		assertLabelResult(t, labels.FromStrings("namespace", "dev"), s.Labels)
 	})

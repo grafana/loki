@@ -523,7 +523,7 @@ func processLine(t *testing.T, line, flags, filter string) (labels.Labels, bool)
 	require.NoError(t, err)
 
 	_, res, ok := pipeline.ForStream(labels.FromStrings("__aggregated_metric__", "svc")).
-		Process(time.Now().UnixNano(), log2.UnsafeBytes{UnsafeData: []byte(line)}, log2.UnsafeLabels{UnsafeData: labels.EmptyLabels()})
+		Process(time.Now().UnixNano(), log2.UnsafeBytes{UnsafeData: []byte(line)}, log2.UnsafeLabels{})
 	if !ok {
 		return labels.EmptyLabels(), false
 	}

@@ -311,7 +311,7 @@ func BenchmarkLabelFilterHints_ShouldParseLine(b *testing.B) {
 				p := pipelineFor(b, q.query).ForStream(stream)
 				b.ReportAllocs()
 				for b.Loop() {
-					p.Process(0, log.UnsafeBytes{UnsafeData: l.line}, log.UnsafeLabels{UnsafeData: labels.EmptyLabels()})
+					p.Process(0, log.UnsafeBytes{UnsafeData: l.line}, log.UnsafeLabels{})
 				}
 			})
 		}

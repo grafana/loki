@@ -289,7 +289,7 @@ func Test_NilFilterDoesntPanic(t *testing.T) {
 
 			p, err := expr.Pipeline()
 			require.Nil(t, err)
-			_, _, matches := p.ForStream(labelBar).Process(0, log.UnsafeBytes{UnsafeData: []byte("bleepbloop")}, log.UnsafeLabels{UnsafeData: labels.EmptyLabels()})
+			_, _, matches := p.ForStream(labelBar).Process(0, log.UnsafeBytes{UnsafeData: []byte("bleepbloop")}, log.UnsafeLabels{})
 
 			require.True(t, matches)
 		})
@@ -656,7 +656,7 @@ func Test_FilterMatcher(t *testing.T) {
 			} else {
 				sp := p.ForStream(labelBar)
 				for _, lc := range tt.lines {
-					_, _, matches := sp.Process(0, log.UnsafeBytes{UnsafeData: []byte(lc.l)}, log.UnsafeLabels{UnsafeData: labels.EmptyLabels()})
+					_, _, matches := sp.Process(0, log.UnsafeBytes{UnsafeData: []byte(lc.l)}, log.UnsafeLabels{})
 					assert.Equalf(t, lc.e, matches, "query for line '%s' was %v and not %v", lc.l, matches, lc.e)
 				}
 			}
@@ -729,7 +729,7 @@ func TestOrLineFilterEmptyOperandIsIgnored(t *testing.T) {
 			sp := p.ForStream(labelBar)
 			var kept []string
 			for _, l := range lines {
-				if _, _, ok := sp.Process(0, log.UnsafeBytes{UnsafeData: []byte(l)}, log.UnsafeLabels{UnsafeData: labels.EmptyLabels()}); ok {
+				if _, _, ok := sp.Process(0, log.UnsafeBytes{UnsafeData: []byte(l)}, log.UnsafeLabels{}); ok {
 					kept = append(kept, l)
 				}
 			}
@@ -965,7 +965,7 @@ func BenchmarkContainsFilter(b *testing.B) {
 			sp := p.ForStream(labelBar)
 			for i := 0; i < b.N; i++ {
 				for _, line := range lines {
-					sp.Process(0, log.UnsafeBytes{UnsafeData: line}, log.UnsafeLabels{UnsafeData: labels.EmptyLabels()})
+					sp.Process(0, log.UnsafeBytes{UnsafeData: line}, log.UnsafeLabels{})
 				}
 			}
 		})
@@ -1864,7 +1864,7 @@ func BenchmarkReorderedPipeline(b *testing.B) {
 
 	b.ResetTimer()
 	for n := 0; n < b.N; n++ {
-		_, _, result = sp.Process(0, log.UnsafeBytes{UnsafeData: logfmtLine}, log.UnsafeLabels{UnsafeData: labels.EmptyLabels()})
+		_, _, result = sp.Process(0, log.UnsafeBytes{UnsafeData: logfmtLine}, log.UnsafeLabels{})
 	}
 }
 

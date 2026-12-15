@@ -8,7 +8,6 @@ import "github.com/prometheus/prometheus/model/labels"
 //
 // A callee must not use UnsafeData after the call returns. The same rule covers a label name or
 // value of it, and any string that aliases UnsafeData. The callee must copy what it needs later.
-// SafeCopy copies the whole set.
 //
 // With the slicelabels build, the owner can overwrite the slice of labels. The owner must not
 // overwrite the bytes of a name or value string. A callee can copy or return labels that share
@@ -28,13 +27,4 @@ type UnsafeLabels struct {
 	// UnsafeData holds the labels. The name repeats the warning at each use, so a reader sees that
 	// the code touches memory that it does not own.
 	UnsafeData labels.Labels
-}
-
-// SafeCopy returns a copy of the labels. With the stringlabels build, the copy shares no memory
-// with the original. It stays valid after the owner overwrites the original.
-//
-// With the slicelabels build, the copy has its own slice. It shares the name and value strings
-// with the original.
-func (u UnsafeLabels) SafeCopy() labels.Labels {
-	return u.UnsafeData.Copy()
 }

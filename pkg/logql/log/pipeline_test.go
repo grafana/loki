@@ -14,14 +14,14 @@ func TestNoopPipeline(t *testing.T) {
 	lbs := labels.FromStrings("foo", "bar")
 	pipeline := NewNoopPipeline().(*noopPipeline)
 
-	l, lbr, matches := pipeline.ForStream(lbs).Process(0, UnsafeBytes{UnsafeData: []byte("")}, UnsafeLabels{UnsafeData: labels.EmptyLabels()})
+	l, lbr, matches := pipeline.ForStream(lbs).Process(0, UnsafeBytes{UnsafeData: []byte("")}, UnsafeLabels{})
 	require.Equal(t, []byte(""), l.UnsafeData)
 	require.Equal(t, NewLabelsResult(lbs.String(), labels.StableHash(lbs), lbs, labels.EmptyLabels(), labels.EmptyLabels()), lbr)
 	require.Equal(t, labels.StableHash(lbs), lbr.Hash())
 	require.Equal(t, lbs.String(), lbr.String())
 	require.Equal(t, true, matches)
 
-	ls, lbr, matches := pipeline.ForStream(lbs).ProcessString(0, "", UnsafeLabels{UnsafeData: labels.EmptyLabels()})
+	ls, lbr, matches := pipeline.ForStream(lbs).ProcessString(0, "", UnsafeLabels{})
 	require.Equal(t, "", ls)
 	require.Equal(t, NewLabelsResult(lbs.String(), labels.StableHash(lbs), lbs, labels.EmptyLabels(), labels.EmptyLabels()), lbr)
 	require.Equal(t, labels.StableHash(lbs), lbr.Hash())
@@ -65,26 +65,26 @@ func TestPipeline(t *testing.T) {
 		newMustLineFormatter("lbs {{.foo}}"),
 	}).(*pipeline)
 
-	l, lbr, matches := p.ForStream(lbs).Process(0, UnsafeBytes{UnsafeData: []byte("line")}, UnsafeLabels{UnsafeData: labels.EmptyLabels()})
+	l, lbr, matches := p.ForStream(lbs).Process(0, UnsafeBytes{UnsafeData: []byte("line")}, UnsafeLabels{})
 	require.Equal(t, []byte("lbs bar"), l.UnsafeData)
 	require.Equal(t, NewLabelsResult(lbs.String(), labels.StableHash(lbs), lbs, labels.EmptyLabels(), labels.EmptyLabels()), lbr)
 	require.Equal(t, labels.StableHash(lbs), lbr.Hash())
 	require.Equal(t, lbs.String(), lbr.String())
 	require.Equal(t, true, matches)
 
-	ls, lbr, matches := p.ForStream(lbs).ProcessString(0, "line", UnsafeLabels{UnsafeData: labels.EmptyLabels()})
+	ls, lbr, matches := p.ForStream(lbs).ProcessString(0, "line", UnsafeLabels{})
 	require.Equal(t, "lbs bar", ls)
 	require.Equal(t, NewLabelsResult(lbs.String(), labels.StableHash(lbs), lbs, labels.EmptyLabels(), labels.EmptyLabels()), lbr)
 	require.Equal(t, labels.StableHash(lbs), lbr.Hash())
 	require.Equal(t, lbs.String(), lbr.String())
 	require.Equal(t, true, matches)
 
-	l, lbr, matches = p.ForStream(labels.EmptyLabels()).Process(0, UnsafeBytes{UnsafeData: []byte("line")}, UnsafeLabels{UnsafeData: labels.EmptyLabels()})
+	l, lbr, matches = p.ForStream(labels.EmptyLabels()).Process(0, UnsafeBytes{UnsafeData: []byte("line")}, UnsafeLabels{})
 	require.Equal(t, []byte(nil), l.UnsafeData)
 	require.Equal(t, nil, lbr)
 	require.Equal(t, false, matches)
 
-	ls, lbr, matches = p.ForStream(labels.EmptyLabels()).ProcessString(0, "line", UnsafeLabels{UnsafeData: labels.EmptyLabels()})
+	ls, lbr, matches = p.ForStream(labels.EmptyLabels()).ProcessString(0, "line", UnsafeLabels{})
 	require.Equal(t, "", ls)
 	require.Equal(t, nil, lbr)
 	require.Equal(t, false, matches)
@@ -145,12 +145,12 @@ func TestPipelineWithStructuredMetadata(t *testing.T) {
 	require.Equal(t, expectedLabelsResults.String(), lbr.String())
 	require.Equal(t, true, matches)
 
-	l, lbr, matches = p.ForStream(lbs).Process(0, UnsafeBytes{UnsafeData: []byte("line")}, UnsafeLabels{UnsafeData: labels.EmptyLabels()})
+	l, lbr, matches = p.ForStream(lbs).Process(0, UnsafeBytes{UnsafeData: []byte("line")}, UnsafeLabels{})
 	require.Equal(t, []byte(nil), l.UnsafeData)
 	require.Equal(t, nil, lbr)
 	require.Equal(t, false, matches)
 
-	ls, lbr, matches = p.ForStream(lbs).ProcessString(0, "line", UnsafeLabels{UnsafeData: labels.EmptyLabels()})
+	ls, lbr, matches = p.ForStream(lbs).ProcessString(0, "line", UnsafeLabels{})
 	require.Equal(t, "", ls)
 	require.Equal(t, nil, lbr)
 	require.Equal(t, false, matches)
@@ -388,7 +388,7 @@ func TestDropLabelsPipeline(t *testing.T) {
 		p := NewPipeline(tt.stages)
 		sp := p.ForStream(labels.EmptyLabels())
 		for i, line := range tt.lines {
-			_, finalLbs, _ := sp.Process(0, UnsafeBytes{UnsafeData: line}, UnsafeLabels{UnsafeData: labels.EmptyLabels()})
+			_, finalLbs, _ := sp.Process(0, UnsafeBytes{UnsafeData: line}, UnsafeLabels{})
 			require.Equal(t, tt.wantLabels[i], finalLbs.Labels())
 			require.Equal(t, labels.EmptyLabels(), finalLbs.Stream())
 			require.Equal(t, labels.EmptyLabels(), finalLbs.StructuredMetadata())
@@ -509,7 +509,7 @@ func TestKeepLabelsPipeline(t *testing.T) {
 			p := NewPipeline(tt.stages)
 			sp := p.ForStream(labels.EmptyLabels())
 			for i, line := range tt.lines {
-				finalLine, finalLbs, _ := sp.Process(0, UnsafeBytes{UnsafeData: line}, UnsafeLabels{UnsafeData: labels.EmptyLabels()})
+				finalLine, finalLbs, _ := sp.Process(0, UnsafeBytes{UnsafeData: line}, UnsafeLabels{})
 				require.Equal(t, tt.wantLine[i], finalLine.UnsafeData)
 				require.Equal(t, tt.wantLabels[i], finalLbs.Labels())
 				require.Equal(t, labels.EmptyLabels(), finalLbs.Stream())
@@ -673,13 +673,13 @@ func Benchmark_Pipeline(b *testing.B) {
 	b.Run("pipeline bytes", func(b *testing.B) {
 		b.ResetTimer()
 		for n := 0; n < b.N; n++ {
-			resLine, resLbs, resMatches = sp.Process(0, UnsafeBytes{UnsafeData: line}, UnsafeLabels{UnsafeData: labels.EmptyLabels()})
+			resLine, resLbs, resMatches = sp.Process(0, UnsafeBytes{UnsafeData: line}, UnsafeLabels{})
 		}
 	})
 	b.Run("pipeline string", func(b *testing.B) {
 		b.ResetTimer()
 		for n := 0; n < b.N; n++ {
-			resLineString, resLbs, resMatches = sp.ProcessString(0, lineString, UnsafeLabels{UnsafeData: labels.EmptyLabels()})
+			resLineString, resLbs, resMatches = sp.ProcessString(0, lineString, UnsafeLabels{})
 		}
 	})
 
@@ -702,7 +702,7 @@ func Benchmark_Pipeline(b *testing.B) {
 	b.Run("line extractor bytes", func(b *testing.B) {
 		b.ResetTimer()
 		for n := 0; n < b.N; n++ {
-			sample, ok := ex.Process(0, UnsafeBytes{UnsafeData: line}, UnsafeLabels{UnsafeData: labels.EmptyLabels()})
+			sample, ok := ex.Process(0, UnsafeBytes{UnsafeData: line}, UnsafeLabels{})
 			if ok {
 				resSample = sample.Value
 				resLbs = sample.Labels
@@ -715,7 +715,7 @@ func Benchmark_Pipeline(b *testing.B) {
 	b.Run("line extractor string", func(b *testing.B) {
 		b.ResetTimer()
 		for n := 0; n < b.N; n++ {
-			sample, ok := ex.ProcessString(0, lineString, UnsafeLabels{UnsafeData: labels.EmptyLabels()})
+			sample, ok := ex.ProcessString(0, lineString, UnsafeLabels{})
 			if ok {
 				resSample = sample.Value
 				resLbs = sample.Labels
@@ -733,7 +733,7 @@ func Benchmark_Pipeline(b *testing.B) {
 	b.Run("label extractor bytes", func(b *testing.B) {
 		b.ResetTimer()
 		for n := 0; n < b.N; n++ {
-			sample, ok := ex.Process(0, UnsafeBytes{UnsafeData: line}, UnsafeLabels{UnsafeData: labels.EmptyLabels()})
+			sample, ok := ex.Process(0, UnsafeBytes{UnsafeData: line}, UnsafeLabels{})
 			if ok {
 				resSample = sample.Value
 				resLbs = sample.Labels
@@ -746,7 +746,7 @@ func Benchmark_Pipeline(b *testing.B) {
 	b.Run("label extractor string", func(b *testing.B) {
 		b.ResetTimer()
 		for n := 0; n < b.N; n++ {
-			sample, ok := ex.ProcessString(0, lineString, UnsafeLabels{UnsafeData: labels.EmptyLabels()})
+			sample, ok := ex.ProcessString(0, lineString, UnsafeLabels{})
 			if ok {
 				resSample = sample.Value
 				resLbs = sample.Labels
@@ -789,7 +789,7 @@ func jsonBenchmark(b *testing.B, parser Stage) {
 	b.ResetTimer()
 	sp := p.ForStream(lbs)
 	for n := 0; n < b.N; n++ {
-		resLine, resLbs, resMatches = sp.Process(0, UnsafeBytes{UnsafeData: line}, UnsafeLabels{UnsafeData: labels.EmptyLabels()})
+		resLine, resLbs, resMatches = sp.Process(0, UnsafeBytes{UnsafeData: line}, UnsafeLabels{})
 
 		if !resMatches {
 			b.Fatalf("resulting line not ok: %s\n", line)
@@ -812,7 +812,7 @@ func invalidJSONBenchmark(b *testing.B, parser Stage) {
 	b.ResetTimer()
 	sp := p.ForStream(labels.EmptyLabels())
 	for n := 0; n < b.N; n++ {
-		resLine, resLbs, resMatches = sp.Process(0, UnsafeBytes{UnsafeData: line}, UnsafeLabels{UnsafeData: labels.EmptyLabels()})
+		resLine, resLbs, resMatches = sp.Process(0, UnsafeBytes{UnsafeData: line}, UnsafeLabels{})
 
 		if !resMatches {
 			b.Fatalf("resulting line not ok: %s\n", line)
@@ -870,7 +870,7 @@ func logfmtBenchmark(b *testing.B, parser Stage) {
 	b.ResetTimer()
 	sp := p.ForStream(lbs)
 	for n := 0; n < b.N; n++ {
-		resLine, resLbs, resMatches = sp.Process(0, UnsafeBytes{UnsafeData: line}, UnsafeLabels{UnsafeData: labels.EmptyLabels()})
+		resLine, resLbs, resMatches = sp.Process(0, UnsafeBytes{UnsafeData: line}, UnsafeLabels{})
 
 		if !resMatches {
 			b.Fatalf("resulting line not ok: %s\n", line)

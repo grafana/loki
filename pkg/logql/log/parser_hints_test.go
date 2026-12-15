@@ -323,7 +323,7 @@ func TestStreamSampleExtractor_Process(t *testing.T) {
 
 			sse := ex.ForStream(lbs)
 			for range 2 {
-				sample, ok := sse.Process(0, log.UnsafeBytes{UnsafeData: append([]byte{}, tt.line...)}, log.UnsafeLabels{UnsafeData: labels.EmptyLabels()})
+				sample, ok := sse.Process(0, log.UnsafeBytes{UnsafeData: append([]byte{}, tt.line...)}, log.UnsafeLabels{})
 				require.Equal(t, tt.expectOk, ok)
 
 				var lbsResString string
