@@ -11,7 +11,9 @@ import (
 
 	"github.com/grafana/dskit/services"
 	"github.com/grafana/dskit/user"
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
+	dto "github.com/prometheus/client_model/go"
 	"github.com/stretchr/testify/require"
 
 	"github.com/grafana/loki/v3/pkg/kafka/testkafka"
@@ -368,4 +370,34 @@ func TestReadReplica_SpillWorkersWhileRunning(t *testing.T) {
 	require.Equal(t, []string{"a1"}, queryLines(t, r, `{app="a"}`))
 	require.NoError(t, services.StopAndAwaitTerminated(context.Background(), r))
 	require.Len(t, chunkFiles(t, cfg), 1)
+}
+
+// Queries measure the chunk files they read from disk, but not the ones they
+// fail to read.
+func TestReadReplica_ChunkFileReadMetrics(t *testing.T) {
+	cfg := readReplicaTestConfig(t)
+	r := newSpillTestReplica(t, cfg)
+	now := time.Now()
+	pushToReplica(t, r, 1, now.Add(-2*time.Hour), `{app="a"}`, logproto.Entry{Timestamp: now.Add(-2 * time.Hour), Line: "a1"})
+	r.sweep(now)
+	files := chunkFiles(t, cfg)
+	require.Len(t, files, 1)
+	size := fileSizes(t, files...)
+
+	require.Equal(t, []string{"a1"}, queryLines(t, r, `{app="a"}`))
+	require.Equal(t, []string{"a1"}, queryLines(t, r, `{app="a"}`))
+	require.Equal(t, 2*size, testutil.ToFloat64(r.metrics.chunkFileReadBytes))
+	require.Equal(t, uint64(2), histogramCount(t, r.metrics.chunkFileReadDuration))
+
+	require.NoError(t, os.Remove(files[0]))
+	require.Empty(t, queryLines(t, r, `{app="a"}`))
+	require.Equal(t, 2*size, testutil.ToFloat64(r.metrics.chunkFileReadBytes))
+	require.Equal(t, uint64(2), histogramCount(t, r.metrics.chunkFileReadDuration))
+}
+
+func histogramCount(t *testing.T, h prometheus.Histogram) uint64 {
+	t.Helper()
+	var m dto.Metric
+	require.NoError(t, h.Write(&m))
+	return m.GetHistogram().GetSampleCount()
 }

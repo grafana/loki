@@ -54,11 +54,14 @@ func newDiskChunk(path string, fileSize int64, h chunkFileHeader) *diskChunk {
 }
 
 // load reads the chunk from its file.
-func (d *diskChunk) load(blockSize, targetSize int) (*chunkenc.MemChunk, error) {
+func (d *diskChunk) load(blockSize, targetSize int, metrics *ingesterMetrics) (*chunkenc.MemChunk, error) {
+	start := time.Now()
 	_, data, err := readChunkFile(d.path)
 	if err != nil {
 		return nil, err
 	}
+	metrics.chunkFileReadDuration.Observe(time.Since(start).Seconds())
+	metrics.chunkFileReadBytes.Add(float64(d.fileSize))
 	c, err := chunkenc.NewByteChunk(data, blockSize, targetSize)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", errCorruptChunkFile, err)
@@ -128,7 +131,7 @@ func (s *stream) chunkSampleIterator(ctx context.Context, c *chunkDesc, from, th
 // error for a file that is missing, which eviction can remove during a query,
 // or that is corrupt, and counts it.
 func (s *stream) loadDiskChunk(d *diskChunk) (*chunkenc.MemChunk, error) {
-	chk, err := d.load(s.cfg.BlockSize, s.cfg.TargetChunkSize)
+	chk, err := d.load(s.cfg.BlockSize, s.cfg.TargetChunkSize, s.metrics)
 	var reason string
 	switch {
 	case err == nil:

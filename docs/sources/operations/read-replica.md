@@ -143,6 +143,7 @@ Read replicas expose the following metrics, among the ingester and Kafka partiti
 | `loki_read_replica_spill_queue_length`, `loki_read_replica_chunk_spill_duration_seconds` | The streams whose closed chunks wait for a spill worker, and how long writing and syncing each chunk file takes. A queue that keeps growing means the disk can't keep up. |
 | `loki_read_replica_chunks_closed_total`, `loki_read_replica_chunks_evicted_total` | The chunks the read replica closed, by reason, and evicted. |
 | `loki_ingester_chunk_file_read_failures_total` | The chunk files the read replica skipped in its answers, by reason. |
+| `loki_ingester_chunk_file_read_duration_seconds`, `loki_ingester_chunk_file_read_bytes_total` | How long queries take to read each chunk file from disk, and how many bytes they read. The page cache serves some of these reads, so compare the bytes with the container's block device reads, `container_fs_reads_bytes_total`. |
 | `loki_read_replica_disk_full` | 1 while the read replica stopped consuming because its disk is full. |
 | `loki_read_replica_checkpoint_duration_seconds`, `loki_read_replica_checkpoint_size_bytes`, `loki_read_replica_last_checkpoint_timestamp_seconds`, `loki_read_replica_checkpoint_failures_total` | The read replica's checkpoints. |
 | `loki_read_replica_start_offset_source_total` | Where the read replica started consuming from: `checkpoint`, `time`, or `end`. |

@@ -83,6 +83,10 @@ type ingesterMetrics struct {
 	// chunkFileReadFailures counts the chunk files that queries skipped
 	// because they couldn't be read, by reason.
 	chunkFileReadFailures *prometheus.CounterVec
+	// chunkFileReadDuration and chunkFileReadBytes measure the chunk files
+	// that queries read from disk.
+	chunkFileReadDuration prometheus.Histogram
+	chunkFileReadBytes    prometheus.Counter
 
 	instance *instanceMetrics
 }
@@ -375,6 +379,17 @@ func newIngesterMetrics(r prometheus.Registerer, metricsNamespace string) *inges
 			Name:      "ingester_chunk_file_read_failures_total",
 			Help:      "Total number of local chunk files that queries skipped because they couldn't be read, by reason: missing (evicted during the query), corrupt, or mismatch (the chunk doesn't hold the expected entries). Only read replicas keep chunks in local files.",
 		}, []string{"reason"}),
+		chunkFileReadDuration: promauto.With(r).NewHistogram(prometheus.HistogramOpts{
+			Namespace: constants.Loki,
+			Name:      "ingester_chunk_file_read_duration_seconds",
+			Help:      "How long queries take to read a local chunk file from disk and check it, for the files they read. Only read replicas keep chunks in local files.",
+			Buckets:   prometheus.ExponentialBuckets(0.0005, 4, 9),
+		}),
+		chunkFileReadBytes: promauto.With(r).NewCounter(prometheus.CounterOpts{
+			Namespace: constants.Loki,
+			Name:      "ingester_chunk_file_read_bytes_total",
+			Help:      "Total size of the local chunk files that queries read. Reads the page cache serves count too, so compare it with the container's block device reads to tell them apart. Only read replicas keep chunks in local files.",
+		}),
 
 		instance: newInstanceMetrics(r),
 	}
