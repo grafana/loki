@@ -1,0 +1,172 @@
+# min() over min_over_time() and max() over max_over_time() push their grouping into extraction.
+# Each query runs twice with the same expected result:
+# - first as written, which pushes the grouping down;
+# - then with `without ()` on the range aggregation, which stops the push. The range aggregation
+#   then has its own grouping, which wins. `without ()` keeps the same labels as no grouping.
+
+# min() / max() over a parsed unwrap, with one structured metadata value per line.
+clear
+load
+  {app="a", pod="p1"} "v=3" @ 10s [metadata trace_id="t1"]
+  {app="a", pod="p1"} "v=8" @ 20s [metadata trace_id="t2"]
+  {app="a", pod="p1"} "v=5" @ 30s [metadata trace_id="t3"]
+  {app="a", pod="p2"} "v=1" @ 15s [metadata trace_id="t4"]
+  {app="a", pod="p2"} "v=9" @ 25s [metadata trace_id="t5"]
+  {app="b", pod="p1"} "v=4" @ 12s [metadata trace_id="t6"]
+  {app="b", pod="p1"} "v=2" @ 22s [metadata trace_id="t7"]
+  {app="noise"}       "v=100" @ 20s [metadata trace_id="t8"]
+
+eval instant at 60s min(min_over_time({app=~"a|b"} | logfmt | unwrap v [1m]))
+  {} 1
+eval instant at 60s min(min_over_time({app=~"a|b"} | logfmt | unwrap v [1m]) without ())
+  {} 1
+
+eval instant at 60s max(max_over_time({app=~"a|b"} | logfmt | unwrap v [1m]))
+  {} 9
+eval instant at 60s max(max_over_time({app=~"a|b"} | logfmt | unwrap v [1m]) without ())
+  {} 9
+
+eval instant at 60s max by (app) (max_over_time({app=~"a|b"} | logfmt | unwrap v [1m]))
+  {app="a"} 9
+  {app="b"} 4
+eval instant at 60s max by (app) (max_over_time({app=~"a|b"} | logfmt | unwrap v [1m]) without ())
+  {app="a"} 9
+  {app="b"} 4
+
+eval instant at 60s min by (app) (min_over_time({app=~"a|b"} | logfmt | unwrap v [1m]))
+  {app="a"} 1
+  {app="b"} 2
+eval instant at 60s min by (app) (min_over_time({app=~"a|b"} | logfmt | unwrap v [1m]) without ())
+  {app="a"} 1
+  {app="b"} 2
+
+# The pod label crosses the app streams.
+eval instant at 60s max by (pod) (max_over_time({app=~"a|b"} | logfmt | unwrap v [1m]))
+  {pod="p1"} 8   # max(3, 8, 5, 4, 2)
+  {pod="p2"} 9
+eval instant at 60s max by (pod) (max_over_time({app=~"a|b"} | logfmt | unwrap v [1m]) without ())
+  {pod="p1"} 8
+  {pod="p2"} 9
+
+# A grouping on a structured metadata key.
+eval instant at 60s min by (trace_id) (min_over_time({app=~"a|b"} | logfmt | unwrap v [1m]))
+  {trace_id="t1"} 3
+  {trace_id="t2"} 8
+  {trace_id="t3"} 5
+  {trace_id="t4"} 1
+  {trace_id="t5"} 9
+  {trace_id="t6"} 4
+  {trace_id="t7"} 2
+eval instant at 60s min by (trace_id) (min_over_time({app=~"a|b"} | logfmt | unwrap v [1m]) without ())
+  {trace_id="t1"} 3
+  {trace_id="t2"} 8
+  {trace_id="t3"} 5
+  {trace_id="t4"} 1
+  {trace_id="t5"} 9
+  {trace_id="t6"} 4
+  {trace_id="t7"} 2
+
+eval range from 20s to 60s step 20s max by (app) (max_over_time({app=~"a|b"} | logfmt | unwrap v [1m]))                      # overlapping
+  {app="a"} 8 9 9   # (-40s,20s]={3,8,1}, then every line
+  {app="b"} 4 4 4
+eval range from 20s to 60s step 20s max by (app) (max_over_time({app=~"a|b"} | logfmt | unwrap v [1m]) without ())           # overlapping
+  {app="a"} 8 9 9
+  {app="b"} 4 4 4
+eval range from 20s to 60s step 20s min by (app) (min_over_time({app=~"a|b"} | logfmt | unwrap v [1m]))                      # overlapping
+  {app="a"} 1 1 1
+  {app="b"} 4 2 2   # (-40s,20s]={4}, then {4,2}
+eval range from 20s to 60s step 20s min by (app) (min_over_time({app=~"a|b"} | logfmt | unwrap v [1m]) without ())           # overlapping
+  {app="a"} 1 1 1
+  {app="b"} 4 2 2
+eval range from 20s to 40s step 20s max by (app) (max_over_time({app=~"a|b"} | logfmt | unwrap v [15s]))                     # non-overlapping
+  {app="a"} 8 5     # (5s,20s]={3,8,1}, (25s,40s]={5}
+  {app="b"} 4 _     # (25s,40s] has no line of app="b"
+eval range from 20s to 40s step 20s max by (app) (max_over_time({app=~"a|b"} | logfmt | unwrap v [15s]) without ())          # non-overlapping
+  {app="a"} 8 5
+  {app="b"} 4 _
+
+# A `without` grouping keeps every label it does not name, minus the unwrapped one.
+eval instant at 60s max without (trace_id) (max_over_time({app=~"a|b"} | logfmt | unwrap v [1m]))
+  {app="a", pod="p1"} 8
+  {app="a", pod="p2"} 9
+  {app="b", pod="p1"} 4
+eval instant at 60s max without (trace_id) (max_over_time({app=~"a|b"} | logfmt | unwrap v [1m]) without ())
+  {app="a", pod="p1"} 8
+  {app="a", pod="p2"} 9
+  {app="b", pod="p1"} 4
+
+eval instant at 60s min without (pod, trace_id) (min_over_time({app=~"a|b"} | logfmt | unwrap v [1m]))
+  {app="a"} 1
+  {app="b"} 2
+eval instant at 60s min without (pod, trace_id) (min_over_time({app=~"a|b"} | logfmt | unwrap v [1m]) without ())
+  {app="a"} 1
+  {app="b"} 2
+
+eval instant at 60s max without (app, pod) (max_over_time({app=~"a|b"} | logfmt | unwrap v [1m]))
+  {trace_id="t1"} 3
+  {trace_id="t2"} 8
+  {trace_id="t3"} 5
+  {trace_id="t4"} 1
+  {trace_id="t5"} 9
+  {trace_id="t6"} 4
+  {trace_id="t7"} 2
+eval instant at 60s max without (app, pod) (max_over_time({app=~"a|b"} | logfmt | unwrap v [1m]) without ())
+  {trace_id="t1"} 3
+  {trace_id="t2"} 8
+  {trace_id="t3"} 5
+  {trace_id="t4"} 1
+  {trace_id="t5"} 9
+  {trace_id="t6"} 4
+  {trace_id="t7"} 2
+
+# The unwrap already drops v, so naming it changes nothing.
+eval instant at 60s max without (v, trace_id) (max_over_time({app=~"a|b"} | logfmt | unwrap v [1m]))
+  {app="a", pod="p1"} 8
+  {app="a", pod="p2"} 9
+  {app="b", pod="p1"} 4
+eval instant at 60s max without (v, trace_id) (max_over_time({app=~"a|b"} | logfmt | unwrap v [1m]) without ())
+  {app="a", pod="p1"} 8
+  {app="a", pod="p2"} 9
+  {app="b", pod="p1"} 4
+
+# The unwrap drops v from each series, so a `by` on v finds no value.
+eval instant at 60s max by (v) (max_over_time({app=~"a|b"} | logfmt | unwrap v [1m]))
+  {} 9
+eval instant at 60s max by (v) (max_over_time({app=~"a|b"} | logfmt | unwrap v [1m]) without ())
+  {} 9
+
+eval range from 20s to 60s step 20s min without (trace_id) (min_over_time({app=~"a|b"} | logfmt | unwrap v [1m]))            # overlapping
+  {app="a", pod="p1"} 3 3 3
+  {app="a", pod="p2"} 1 1 1
+  {app="b", pod="p1"} 4 2 2   # (-40s,20s]={4}, then {4,2}
+eval range from 20s to 60s step 20s min without (trace_id) (min_over_time({app=~"a|b"} | logfmt | unwrap v [1m]) without ()) # overlapping
+  {app="a", pod="p1"} 3 3 3
+  {app="a", pod="p2"} 1 1 1
+  {app="b", pod="p1"} 4 2 2
+
+# min() / max() with parsed labels and a failed unwrap conversion.
+clear
+load
+  {app="a", pod="p1"} "level=info v=4"    @ 10s
+  {app="a", pod="p1"} "level=error v=7"   @ 20s
+  {app="a", pod="p2"} "level=info v=oops" @ 30s   # the conversion fails
+  {app="a", pod="p2"} "level=error v=2"   @ 40s
+  {app="noise"}       "level=info v=100"  @ 20s
+
+# __error__="" drops the failed line.
+eval instant at 60s max by (level) (max_over_time({app="a"} | logfmt | unwrap v | __error__="" [1m]))
+  {level="info"} 4
+  {level="error"} 7
+eval instant at 60s max by (level) (max_over_time({app="a"} | logfmt | unwrap v | __error__="" [1m]) without ())
+  {level="info"} 4
+  {level="error"} 7
+
+# Without an __error__ filter, the failed line fails the query.
+eval instant at 60s max by (level) (max_over_time({app="a"} | logfmt | unwrap v [1m]))
+  expect fail
+eval instant at 60s max by (level) (max_over_time({app="a"} | logfmt | unwrap v [1m]) without ())
+  expect fail
+eval instant at 60s max without (pod) (max_over_time({app="a"} | logfmt | unwrap v [1m]))
+  expect fail
+eval instant at 60s max without (pod) (max_over_time({app="a"} | logfmt | unwrap v [1m]) without ())
+  expect fail

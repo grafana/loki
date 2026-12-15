@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"github.com/thanos-io/objstore"
+
+	"github.com/grafana/loki/v3/pkg/dataobj"
 )
 
 // ErrMalformedFileList means that a stored file list does not follow the
@@ -55,7 +57,7 @@ func (h fileListHeader) validate() error {
 	if h.Version != fileListVersion {
 		return fmt.Errorf("unsupported version %d, want %d", h.Version, fileListVersion)
 	}
-	if err := validateTenant(h.Tenant); err != nil {
+	if err := dataobj.ValidateTenantID(h.Tenant); err != nil {
 		return err
 	}
 	if h.CreatedAt.IsZero() {
@@ -225,7 +227,7 @@ type FileListReader struct {
 // header is malformed, holds another tenant, or has an unknown version, the
 // error wraps ErrMalformedFileList.
 func OpenFileList(ctx context.Context, bucket objstore.BucketReader, tenant string) (*FileListReader, error) {
-	if err := validateTenant(tenant); err != nil {
+	if err := dataobj.ValidateTenantID(tenant); err != nil {
 		return nil, err
 	}
 	p := fileListPath(tenant)

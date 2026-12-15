@@ -235,5 +235,9 @@ storage_config:
 ```
 
 {{< admonition type="note" >}}
+If you configure the filesystem directory using the `common.storage.filesystem.chunks_directory` shorthand instead of `storage_config.filesystem.directory` directly, no migration is needed. Loki applies `chunks_directory` to both the Thanos-based client and the legacy client automatically. The migration guidance above only applies if you configure `storage_config.filesystem.directory` directly.
+{{< /admonition >}}
+
+{{< admonition type="note" >}}
 For providers not listed here, refer to the [Thanos storage configuration reference](https://grafana.com/docs/loki/<LOKI_VERSION>/configure/#thanos_object_store_config).
 {{< /admonition >}}

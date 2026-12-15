@@ -2,6 +2,7 @@ package tsdb
 
 import (
 	"context"
+	"errors"
 	"math"
 	"runtime"
 	"sort"
@@ -14,6 +15,7 @@ import (
 	"github.com/grafana/loki/v3/pkg/logproto"
 	"github.com/grafana/loki/v3/pkg/storage/chunk"
 	"github.com/grafana/loki/v3/pkg/storage/stores/shipper/indexshipper/tsdb/index"
+	"github.com/grafana/loki/v3/pkg/storage/stores/shipper/indexshipper/tsdb/sharding"
 )
 
 type MultiIndex struct {
@@ -164,7 +166,7 @@ func shardOverlaps(idx Index, fpFilter index.FingerprintFilter) bool {
 	}
 	fileFrom, fileThrough := sharded.FingerprintBounds()
 	queryFrom, queryThrough := fpFilter.GetFromThrough()
-	return fileFrom < queryThrough && queryFrom < fileThrough
+	return index.FingerprintRangesOverlap(fileFrom, fileThrough, queryFrom, queryThrough)
 }
 
 func (i *MultiIndex) GetChunkRefs(ctx context.Context, userID string, from, through model.Time, res []logproto.ChunkRefWithSizingInfo, fpFilter index.FingerprintFilter, matchers ...*labels.Matcher) ([]logproto.ChunkRefWithSizingInfo, error) {
@@ -398,15 +400,15 @@ func (i *MultiIndex) LabelValues(ctx context.Context, userID string, from, throu
 	return merged, nil
 }
 
-func (i *MultiIndex) Stats(ctx context.Context, userID string, from, through model.Time, acc IndexStatsAccumulator, fpFilter index.FingerprintFilter, shouldIncludeChunk shouldIncludeChunk, matchers ...*labels.Matcher) error {
+func (i *MultiIndex) Stats(ctx context.Context, userID string, from, through model.Time, acc IndexStatsAccumulator, fpFilter index.FingerprintFilter, timeFilter index.ChunkFilter, matchers ...*labels.Matcher) error {
 	return i.forMatchingIndices(ctx, from, through, fpFilter, func(ctx context.Context, idx Index) error {
-		return idx.Stats(ctx, userID, from, through, acc, fpFilter, shouldIncludeChunk, matchers...)
+		return idx.Stats(ctx, userID, from, through, acc, fpFilter, timeFilter, matchers...)
 	})
 }
 
-func (i *MultiIndex) Volume(ctx context.Context, userID string, from, through model.Time, acc VolumeAccumulator, fpFilter index.FingerprintFilter, shouldIncludeChunk shouldIncludeChunk, targetLabels []string, aggregateBy string, matchers ...*labels.Matcher) error {
+func (i *MultiIndex) Volume(ctx context.Context, userID string, from, through model.Time, acc VolumeAccumulator, fpFilter index.FingerprintFilter, timeFilter index.ChunkFilter, targetLabels []string, aggregateBy string, matchers ...*labels.Matcher) error {
 	return i.forMatchingIndices(ctx, from, through, fpFilter, func(ctx context.Context, idx Index) error {
-		return idx.Volume(ctx, userID, from, through, acc, fpFilter, shouldIncludeChunk, targetLabels, aggregateBy, matchers...)
+		return idx.Volume(ctx, userID, from, through, acc, fpFilter, timeFilter, targetLabels, aggregateBy, matchers...)
 	})
 }
 
@@ -414,4 +416,29 @@ func (i *MultiIndex) ForSeries(ctx context.Context, userID string, fpFilter inde
 	return i.forMatchingIndices(ctx, from, through, fpFilter, func(ctx context.Context, idx Index) error {
 		return idx.ForSeries(ctx, userID, fpFilter, from, through, fn, matchers...)
 	})
+}
+
+func (i *MultiIndex) openChunkCursors(ctx context.Context, userID string, from, through model.Time, filter index.FingerprintFilter, matchers ...*labels.Matcher) ([]sharding.ChunkCursor, error) {
+	var mu sync.Mutex
+	var cursors []sharding.ChunkCursor
+	err := i.forMatchingIndices(ctx, from, through, filter, func(_ context.Context, idx Index) error {
+		// For shipped indexes, the index-set read lock covers opening the
+		// cursors. Each cursor keeps its file alive after the lock is released,
+		// so resync can remove cached files while the merge still reads them.
+		//
+		// The iterator may cancel its worker context once all callbacks finish.
+		// The cursor reads using the request context after iteration returns.
+		opened, err := idx.openChunkCursors(ctx, userID, from, through, filter, matchers...)
+		if err != nil {
+			return err
+		}
+		mu.Lock()
+		cursors = append(cursors, opened...)
+		mu.Unlock()
+		return nil
+	})
+	if err != nil {
+		return nil, errors.Join(err, sharding.CloseChunkCursors(cursors))
+	}
+	return cursors, nil
 }

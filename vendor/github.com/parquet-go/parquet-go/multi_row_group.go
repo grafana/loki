@@ -345,6 +345,14 @@ func (m *multiColumnIndex) NullCount(pageIndex int) int64 {
 	return m.indexes[chunkIndex].NullCount(localIndex)
 }
 
+func (m *multiColumnIndex) hasNullCount(pageIndex int) bool {
+	chunkIndex, localIndex := m.mapPageIndex(pageIndex)
+	if nc, ok := m.indexes[chunkIndex].(columnIndexNullCounts); ok {
+		return nc.hasNullCount(localIndex)
+	}
+	return true
+}
+
 func (m *multiColumnIndex) NullPage(pageIndex int) bool {
 	chunkIndex, localIndex := m.mapPageIndex(pageIndex)
 	return m.indexes[chunkIndex].NullPage(localIndex)
@@ -358,6 +366,10 @@ func (m *multiColumnIndex) MinValue(pageIndex int) Value {
 func (m *multiColumnIndex) MaxValue(pageIndex int) Value {
 	chunkIndex, localIndex := m.mapPageIndex(pageIndex)
 	return m.indexes[chunkIndex].MaxValue(localIndex)
+}
+
+func (m *multiColumnIndex) hasNaNBounds() bool {
+	return slices.ContainsFunc(m.indexes, columnIndexHasNaNBounds)
 }
 
 func (m *multiColumnIndex) IsAscending() bool {

@@ -122,3 +122,21 @@ func (shard ShardAnnotation) GetFromThrough() (model.Fingerprint, model.Fingerpr
 	}
 	return from, model.Fingerprint(shard.Shard+1) << (64 - requiredBits)
 }
+
+// FingerprintRangesOverlap checks half-open ranges. An upper bound of MaxUint64
+// is inclusive.
+func FingerprintRangesOverlap(aFrom, aThrough, bFrom, bThrough model.Fingerprint) bool {
+	if aThrough != math.MaxUint64 {
+		if aFrom >= aThrough {
+			return false
+		}
+		aThrough--
+	}
+	if bThrough != math.MaxUint64 {
+		if bFrom >= bThrough {
+			return false
+		}
+		bThrough--
+	}
+	return aFrom <= aThrough && bFrom <= bThrough && aFrom <= bThrough && bFrom <= aThrough
+}

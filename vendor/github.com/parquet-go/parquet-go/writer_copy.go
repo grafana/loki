@@ -50,6 +50,7 @@ type copiedChunk struct {
 	columnIndex   format.ColumnIndex
 	sizeStats     format.SizeStatistics
 	statistics    format.Statistics
+	geospatial    format.GeospatialStatistics
 	encodingStats []format.PageEncodingStats
 	numValues     int64
 	numRows       int64
@@ -213,7 +214,7 @@ func columnChunkIsCopyable(dst *ColumnWriter, src *FileColumnChunk) bool {
 	meta := &src.chunk.MetaData
 
 	// Physical type must match.
-	if meta.Type != format.Type(dst.columnType.Kind()) {
+	if meta.Type != dst.columnChunk.MetaData.Type {
 		return false
 	}
 	// Compression codec must match the configured codec.
@@ -228,7 +229,7 @@ func columnChunkIsCopyable(dst *ColumnWriter, src *FileColumnChunk) bool {
 	}
 	// We copy statistics and the page index from the source; require both to be
 	// present so the output honors the writer's statistics configuration.
-	if src.chunk.ColumnIndexOffset == 0 || src.chunk.OffsetIndexOffset == 0 {
+	if src.column.ignoreOrder || src.chunk.ColumnIndexOffset == 0 || src.chunk.OffsetIndexOffset == 0 {
 		return false
 	}
 	// All data pages must use the configured encoding and data page version, and
@@ -353,9 +354,9 @@ func (c *ColumnWriter) loadCopiedChunk(src *FileColumnChunk) error {
 	if err != nil {
 		return fmt.Errorf("reading source offset index: %w", err)
 	}
-	srcLocations := oi.(*FileOffsetIndex).index.PageLocations
-	locations := make([]format.PageLocation, len(srcLocations))
-	for i, loc := range srcLocations {
+	srcIndex := oi.(*FileOffsetIndex).index
+	locations := make([]format.PageLocation, len(srcIndex.PageLocations))
+	for i, loc := range srcIndex.PageLocations {
 		loc.Offset -= meta.DataPageOffset
 		locations[i] = loc
 	}
@@ -369,6 +370,7 @@ func (c *ColumnWriter) loadCopiedChunk(src *FileColumnChunk) error {
 		columnIndex:           cloneColumnIndex(ci.(*FileColumnIndex).index),
 		sizeStats:             cloneSizeStatistics(meta.SizeStatistics),
 		statistics:            cloneStatistics(meta.Statistics),
+		geospatial:            cloneGeospatialStatistics(meta.GeospatialStatistics),
 		encodingStats:         slices.Clone(meta.EncodingStats),
 		numValues:             meta.NumValues,
 		numRows:               src.rowGroup.NumRows,
@@ -388,6 +390,12 @@ func (c *ColumnWriter) loadCopiedChunk(src *FileColumnChunk) error {
 	c.numRows = cc.numRows
 	c.numPages = len(locations)
 	c.offsetIndex.PageLocations = locations
+	sizes := srcIndex.UnencodedByteArrayDataBytes
+	if meta.Type == format.ByteArray && len(sizes) > 0 && len(sizes) == len(locations) {
+		c.offsetIndex.UnencodedByteArrayDataBytes = append(c.offsetIndex.UnencodedByteArrayDataBytes[:0], sizes...)
+	} else {
+		c.offsetIndex.UnencodedByteArrayDataBytes = nil
+	}
 	copyPathCounter.Add(1)
 
 	// Populate the column chunk metadata that the regular path would accumulate
@@ -396,6 +404,7 @@ func (c *ColumnWriter) loadCopiedChunk(src *FileColumnChunk) error {
 	c.columnChunk.MetaData.TotalUncompressedSize = cc.totalUncompressedSize
 	c.columnChunk.MetaData.TotalCompressedSize = cc.totalCompressedSize
 	c.columnChunk.MetaData.Statistics = cc.statistics
+	c.columnChunk.MetaData.GeospatialStatistics = cc.geospatial
 	c.columnChunk.MetaData.EncodingStats = append(c.columnChunk.MetaData.EncodingStats[:0], cc.encodingStats...)
 	return nil
 }
@@ -411,6 +420,11 @@ func cloneStatistics(s format.Statistics) format.Statistics {
 func cloneSizeStatistics(s format.SizeStatistics) format.SizeStatistics {
 	s.RepetitionLevelHistogram = slices.Clone(s.RepetitionLevelHistogram)
 	s.DefinitionLevelHistogram = slices.Clone(s.DefinitionLevelHistogram)
+	return s
+}
+
+func cloneGeospatialStatistics(s format.GeospatialStatistics) format.GeospatialStatistics {
+	s.GeoSpatialTypes = slices.Clone(s.GeoSpatialTypes)
 	return s
 }
 

@@ -94,6 +94,91 @@ func TestSyncRuleGroups(t *testing.T) {
 	})
 }
 
+// TestGetRulesDoesNotWaitForOtherTenantsUpdate checks that a slow Update for
+// one tenant doesn't block GetRules for other tenants on the same ruler.
+func TestGetRulesDoesNotWaitForOtherTenantsUpdate(t *testing.T) {
+	const (
+		slowUser = "slow"
+		fastUser = "fast"
+	)
+
+	// The slow tenant's Update blocks until unblock is closed, like a rule
+	// group that can't stop while it restores alert state.
+	updateStarted := make(chan struct{})
+	unblock := make(chan struct{})
+	blockingFactory := func(_ context.Context, userID string, _ *notifier.Manager, _ log.Logger, _ prometheus.Registerer) RulesManager {
+		mgr := &mockRulesManager{done: make(chan struct{})}
+		if userID == slowUser {
+			mgr.updateStarted = updateStarted
+			mgr.unblockUpdate = unblock
+		}
+		return mgr
+	}
+
+	m, err := NewDefaultMultiTenantManager(Config{RulePath: t.TempDir()}, blockingFactory, nil, log.NewNopLogger(), ruleLimits{}, constants.Loki)
+	require.NoError(t, err)
+
+	// Sync the fast tenant first, so its manager exists before the slow
+	// tenant's Update starts.
+	m.SyncRuleGroups(context.Background(), map[string]rulespb.RuleGroupList{
+		fastUser: testRuleGroups(fastUser),
+	})
+
+	syncDone := make(chan struct{})
+	go func() {
+		defer close(syncDone)
+		m.SyncRuleGroups(context.Background(), map[string]rulespb.RuleGroupList{
+			fastUser: testRuleGroups(fastUser),
+			slowUser: testRuleGroups(slowUser),
+		})
+	}()
+
+	requireClosedWithin(t, time.Second, updateStarted)
+
+	// The fast tenant's rules can be read while the slow tenant updates.
+	requireReturnsWithin(t, time.Second, func() { m.GetRules(fastUser) })
+	// So can rules of a tenant that has no manager.
+	requireReturnsWithin(t, time.Second, func() { m.GetRules("unknown") })
+
+	close(unblock)
+	requireClosedWithin(t, time.Second, syncDone)
+
+	require.NotNil(t, getManager(m, slowUser))
+	require.NotNil(t, getManager(m, fastUser))
+
+	m.Stop()
+}
+
+func testRuleGroups(user string) rulespb.RuleGroupList {
+	return rulespb.RuleGroupList{
+		&rulespb.RuleGroupDesc{
+			Name:      "group1",
+			Namespace: "ns",
+			Interval:  1 * time.Minute,
+			User:      user,
+		},
+	}
+}
+
+func requireReturnsWithin(t *testing.T, timeout time.Duration, f func()) {
+	t.Helper()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		f()
+	}()
+	requireClosedWithin(t, timeout, done)
+}
+
+func requireClosedWithin(t *testing.T, timeout time.Duration, ch <-chan struct{}) {
+	t.Helper()
+	select {
+	case <-ch:
+	case <-time.After(timeout):
+		t.Fatalf("didn't return within %s", timeout)
+	}
+}
+
 func getManager(m *DefaultMultiTenantManager, user string) RulesManager {
 	m.userManagerMtx.Lock()
 	defer m.userManagerMtx.Unlock()
@@ -108,6 +193,11 @@ func factory(_ context.Context, _ string, _ *notifier.Manager, _ log.Logger, _ p
 type mockRulesManager struct {
 	running atomic.Bool
 	done    chan struct{}
+
+	// When set, Update closes updateStarted and then blocks until
+	// unblockUpdate is closed.
+	updateStarted chan struct{}
+	unblockUpdate chan struct{}
 }
 
 func (m *mockRulesManager) Run() {
@@ -121,6 +211,10 @@ func (m *mockRulesManager) Stop() {
 }
 
 func (m *mockRulesManager) Update(_ time.Duration, _ []string, _ labels.Labels, _ string, _ promRules.GroupEvalIterationFunc) error {
+	if m.unblockUpdate != nil {
+		close(m.updateStarted)
+		<-m.unblockUpdate
+	}
 	return nil
 }
 

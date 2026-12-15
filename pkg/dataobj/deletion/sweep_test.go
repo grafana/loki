@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/thanos-io/objstore"
 
+	"github.com/grafana/loki/v3/pkg/dataobj"
 	"github.com/grafana/loki/v3/pkg/dataobj/index/indexobj"
 	"github.com/grafana/loki/v3/pkg/dataobj/metastore"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/streams"
@@ -356,8 +357,8 @@ func TestSweeper_Sweep(t *testing.T) {
 	})
 }
 
-func TestListCompactedTenants(t *testing.T) {
-	t.Run("returns the tenants of the compacted log and index directories", func(t *testing.T) {
+func TestListTenants(t *testing.T) {
+	t.Run("returns the tenants of the log and index tenant directories", func(t *testing.T) {
 		bucket := newFileBucket(t)
 		upload(t, bucket, "objects/tenants/a/aa/compacted", []byte("x"))
 		upload(t, bucket, "objects/tenants/b/aa/compacted", []byte("x"))
@@ -366,7 +367,7 @@ func TestListCompactedTenants(t *testing.T) {
 		upload(t, bucket, "objects/00/uncompacted", []byte("x"))
 		upload(t, bucket, "objects/tenants/stray-file", []byte("x"))
 
-		tenants, err := ListCompactedTenants(t.Context(), bucket, log.NewNopLogger())
+		tenants, err := ListTenants(t.Context(), bucket, log.NewNopLogger())
 		require.NoError(t, err)
 		require.Equal(t, map[string]struct{}{"a": {}, "b": {}, "c": {}}, tenants)
 	})
@@ -376,13 +377,13 @@ func TestListCompactedTenants(t *testing.T) {
 		upload(t, bucket, "objects/tenants/a/aa/compacted", []byte("x"))
 		upload(t, bucket, "objects/tenants/not a tenant/aa/compacted", []byte("x"))
 
-		tenants, err := ListCompactedTenants(t.Context(), bucket, log.NewNopLogger())
+		tenants, err := ListTenants(t.Context(), bucket, log.NewNopLogger())
 		require.NoError(t, err)
 		require.Equal(t, map[string]struct{}{"a": {}}, tenants)
 	})
 
-	t.Run("returns no tenants when no compacted objects exist", func(t *testing.T) {
-		tenants, err := ListCompactedTenants(t.Context(), newFileBucket(t), log.NewNopLogger())
+	t.Run("returns no tenants when no tenant directory exists", func(t *testing.T) {
+		tenants, err := ListTenants(t.Context(), newFileBucket(t), log.NewNopLogger())
 		require.NoError(t, err)
 		require.Empty(t, tenants)
 	})
@@ -405,7 +406,7 @@ func requireExists(t *testing.T, bucket objstore.BucketReader, want bool, paths 
 // logPaths are reachable. The index object was last modified at modified.
 func storeReachableIndex(t *testing.T, bucket fileBucket, tenant, indexPath string, logPaths []string, modified time.Time) {
 	t.Helper()
-	builder, err := indexobj.NewBuilder(tenant, metastore.DefaultTocBuilderConfig, nil, indexobj.NewBuilderMetrics(nil), nil)
+	builder, err := indexobj.NewBuilder(tenant, metastore.DefaultTocBuilderConfig, nil, indexobj.NewBuilderMetrics(nil), nil, dataobj.Uncompacted)
 	require.NoError(t, err)
 	require.NoError(t, builder.SetLayout(streams.NewLayout(streams.DefaultShardLayout(), nil)))
 	for _, p := range logPaths {

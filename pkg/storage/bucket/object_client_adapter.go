@@ -4,14 +4,12 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"net/http"
 	"slices"
 	"strings"
 
 	"github.com/go-kit/log"
 	"github.com/go-kit/log/level"
 	"github.com/pkg/errors"
-	"github.com/prometheus/client_golang/prometheus"
 	"github.com/thanos-io/objstore"
 
 	"github.com/grafana/loki/v3/pkg/storage/bucket/gcs"
@@ -51,25 +49,11 @@ func NewObjectClient(ctx context.Context, backend string, cfg ConfigWithNamedSto
 
 	hedgedBucket := bucket
 	if hedgingCfg.At != 0 {
-		// The library we use for hedging can return an error from NewRoundTripper,
-		// but our wrapper functions don't have an error return. So we assume this
-		// wrapper is called before NewClient returns, and we can stash the error here.
-		var hedgeErr error
-		wrapHedged := func(rt http.RoundTripper) http.RoundTripper {
-			hedgedRT, err := hedgingCfg.RoundTripperWithRegisterer(rt, prometheus.WrapRegistererWithPrefix("loki_", prometheus.DefaultRegisterer))
-			if err != nil {
-				hedgeErr = err
-				return rt
-			}
-			return hedgedRT
-		}
-
-		hedgedBucket, err = NewClient(ctx, storeType, storeCfg, component, logger, wrapHedged)
+		hedgedBucket, err = newHedgedClient(ctx, storeType, storeCfg, component, hedgingCfg, logger)
 		if err != nil {
-			return nil, fmt.Errorf("create hedged bucket: %w", err)
-		}
-		if hedgeErr != nil {
-			return nil, fmt.Errorf("create hedged transport: %w", hedgeErr)
+			// The plain client holds idle connections, so close it. Its close error cannot add to err.
+			_ = bucket.Close()
+			return nil, err
 		}
 	}
 

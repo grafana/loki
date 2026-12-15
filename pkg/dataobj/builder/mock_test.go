@@ -67,8 +67,8 @@ func (m *mockBuilder) GetEarliestRecordTime() time.Time {
 	return m.builder.GetEarliestRecordTime()
 }
 
-func (m *mockBuilder) GetEstimatedSize() int {
-	return m.builder.GetEstimatedSize()
+func (m *mockBuilder) GetEstimatedCompressedSize() int {
+	return m.builder.GetEstimatedCompressedSize()
 }
 
 func (m *mockBuilder) IsFull() bool {
@@ -129,7 +129,7 @@ type mockFlusher struct {
 	builders []logsBuilder
 }
 
-func (m *mockFlusher) Flush(_ context.Context, b logsBuilder, _ string) (*dataobj.Object, io.Closer, string, error) {
+func (m *mockFlusher) Flush(_ context.Context, b logsBuilder, _ class, _ string) (*dataobj.Object, io.Closer, string, error) {
 	m.mtx.Lock()
 	m.flushes++
 	m.builders = append(m.builders, b)

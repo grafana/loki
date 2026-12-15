@@ -11,7 +11,9 @@ import (
 	"github.com/prometheus/prometheus/model/labels"
 
 	"github.com/grafana/loki/v3/pkg/labelaccess/types"
+	"github.com/grafana/loki/v3/pkg/logql/log/logfmt"
 	"github.com/grafana/loki/v3/pkg/storage/chunk"
+	"github.com/grafana/loki/v3/pkg/util/constants"
 	"github.com/grafana/loki/v3/pkg/util/httpreq"
 	util_log "github.com/grafana/loki/v3/pkg/util/log"
 )
@@ -124,6 +126,69 @@ policies:
 }
 
 func (c *ChunkFilterer) ShouldFilter(metric labels.Labels) bool {
+	if c.policyRejects(metric) {
+		return true
+	}
+	// Pattern ingester streams carry their labels in the log body, so aren't compatible
+	// with LBAC policies unless we are reading the log body and can apply the policies
+	// at that point.
+	return len(c.policies) > 0 && (metric.Get(constants.AggregatedMetricLabel) != "" || metric.Get(constants.PatternLabel) != "")
+}
+
+// ShouldFilterReadingLines is ShouldFilter for callers that read a stream's log lines.
+// Aggregated metrics streams are permitted, and must be later filtered when the log
+// lines are read to apply LBAC policies.
+func (c *ChunkFilterer) ShouldFilterReadingLines(metric labels.Labels) bool {
+	if c.policyRejects(metric) {
+		return true
+	}
+	return len(c.policies) > 0 && metric.Get(constants.PatternLabel) != ""
+}
+
+// LineFilterForStream implements chunk.Filterer. Aggregated metrics streams carry the labels
+// of the stream they summarise within the log body, formatted as logfmt. This is used to apply
+// LBAC policies as aggregated metrics log lines are read, which requires parsing the logfmt.
+func (c *ChunkFilterer) LineFilterForStream(stream labels.Labels) func(line []byte) bool {
+	if len(c.policies) == 0 || stream.Get(constants.AggregatedMetricLabel) == "" {
+		return nil
+	}
+
+	var (
+		dec     = logfmt.NewDecoder(nil)
+		builder = labels.NewScratchBuilder(8)
+	)
+	return func(line []byte) bool {
+		builder.Reset()
+		var seenTS, seenBytes, seenCount bool
+		dec.Reset(line)
+		for dec.ScanKeyval() {
+			key := dec.Key()
+			// The fixed fields come first, so skip only their first occurrence: a later
+			// one is a label of the summarised stream.
+			switch {
+			case !seenTS && string(key) == "ts":
+				seenTS = true
+				continue
+			case !seenBytes && string(key) == "bytes":
+				seenBytes = true
+				continue
+			case !seenCount && string(key) == "count":
+				seenCount = true
+				continue
+			}
+			builder.Add(string(key), string(dec.Value()))
+		}
+		// Fail closed for invalid logfmt. This should only happen for the old format.
+		if dec.Err() != nil {
+			return true
+		}
+		builder.Sort()
+		return c.policyRejects(builder.Labels())
+	}
+}
+
+// policyRejects reports whether the stream matches none of the policies.
+func (c *ChunkFilterer) policyRejects(metric labels.Labels) bool {
 	if len(c.policies) == 0 {
 		return false
 	}
@@ -171,7 +236,14 @@ func (c *ChunkFilterer) PushableLabelMatchers() []*labels.Matcher {
 }
 
 func (c *ChunkFilterer) RequiredLabelNames() []string {
-	labelNames := map[string]struct{}{}
+	if len(c.policies) == 0 {
+		return nil
+	}
+	// Needed to allow `ShouldFilter` and `ShouldFilterReadingLines` to filter these streams
+	labelNames := map[string]struct{}{
+		constants.AggregatedMetricLabel: {},
+		constants.PatternLabel:          {},
+	}
 	for _, p := range c.policies {
 		for _, lm := range p.Selector {
 			labelNames[lm.Name] = struct{}{}

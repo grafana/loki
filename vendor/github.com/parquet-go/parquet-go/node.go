@@ -1,6 +1,7 @@
 package parquet
 
 import (
+	"errors"
 	"fmt"
 	"reflect"
 	"slices"
@@ -164,7 +165,7 @@ type optionalNode struct{ Node }
 func (opt *optionalNode) Optional() bool       { return true }
 func (opt *optionalNode) Repeated() bool       { return false }
 func (opt *optionalNode) Required() bool       { return false }
-func (opt *optionalNode) GoType() reflect.Type { return reflect.PtrTo(opt.Node.GoType()) }
+func (opt *optionalNode) GoType() reflect.Type { return reflect.PointerTo(opt.Node.GoType()) }
 
 // FieldID wraps a node to provide node field id
 func FieldID(node Node, id int) Node { return &fieldIDNode{Node: node, id: id} }
@@ -321,7 +322,7 @@ func (f *groupField) Value(base reflect.Value) reflect.Value {
 	switch base.Kind() {
 	case reflect.Struct:
 		return groupFieldByName(base, f.name)
-	case reflect.Ptr:
+	case reflect.Pointer:
 		if base.IsNil() {
 			base.Set(reflect.New(base.Type().Elem()))
 		}
@@ -362,7 +363,7 @@ func goTypeOf(node Node) reflect.Type {
 }
 
 func goTypeOfOptional(node Node) reflect.Type {
-	return reflect.PtrTo(goTypeOfRequired(node))
+	return reflect.PointerTo(goTypeOfRequired(node))
 }
 
 func goTypeOfRepeated(node Node) reflect.Type {
@@ -386,19 +387,19 @@ func goTypeOfLeaf(node Node) reflect.Type {
 	case Boolean:
 		return reflect.TypeOf(false)
 	case Int32:
-		return reflect.TypeOf(int32(0))
+		return reflect.TypeFor[int32]()
 	case Int64:
-		return reflect.TypeOf(int64(0))
+		return reflect.TypeFor[int64]()
 	case Int96:
-		return reflect.TypeOf(deprecated.Int96{})
+		return reflect.TypeFor[deprecated.Int96]()
 	case Float:
-		return reflect.TypeOf(float32(0))
+		return reflect.TypeFor[float32]()
 	case Double:
-		return reflect.TypeOf(float64(0))
+		return reflect.TypeFor[float64]()
 	case ByteArray:
-		return reflect.TypeOf(([]byte)(nil))
+		return reflect.TypeFor[[]byte]()
 	case FixedLenByteArray:
-		return reflect.ArrayOf(t.Length(), reflect.TypeOf(byte(0)))
+		return reflect.ArrayOf(t.Length(), reflect.TypeFor[byte]())
 	default:
 		panic("BUG: parquet type returned an unsupported kind")
 	}
@@ -514,24 +515,47 @@ func listElementOf(node Node) Node {
 	return elem
 }
 
-func mapKeyValueOf(node Node) Node {
+// invalidMapShape is the panic text kept for writers and deconstructors.
+// Readers return errInvalidMapShape instead of panicking.
+const invalidMapShape = "node with logical type MAP is not composed of a repeated .key_value group (or .map group) with a required key field and a required, optional, or absent value field"
+
+// errInvalidMapShape is returned when a MAP-annotated group does not have a
+// supported key/value shape and rows are reconstructed from it.
+var errInvalidMapShape = errors.New("malformed schema: " + invalidMapShape)
+
+// mapKeyValue reports the repeated key/value group of a MAP node.
+// ok is false when that group is missing or its fields are not a supported
+// map shape: a required key, plus a required, optional, or absent value.
+func mapKeyValue(node Node) (keyValue Node, keyOnly bool, ok bool) {
 	if !node.Leaf() && (node.Required() || node.Optional()) {
-		for _, kv_name := range []string{"key_value", "map"} {
-			if keyValue := fieldByName(node, kv_name); keyValue != nil && !keyValue.Leaf() && keyValue.Repeated() {
+		for _, kvName := range []string{"key_value", "map"} {
+			if keyValue := fieldByName(node, kvName); keyValue != nil && !keyValue.Leaf() && keyValue.Repeated() {
 				k := fieldByName(keyValue, "key")
 				v := fieldByName(keyValue, "value")
-				if k != nil && v != nil && k.Required() {
-					return keyValue
+				if k != nil && k.Required() && (v != nil || len(keyValue.Fields()) == 1) {
+					return keyValue, v == nil, true
 				}
 			}
 		}
 	}
-	panic("node with logical type MAP is not composed of a repeated .key_value group (or .map group) with key and value fields")
+	return nil, false, false
+}
+
+func mapKeyValueOf(node Node) (keyValue Node, keyOnly bool) {
+	keyValue, keyOnly, ok := mapKeyValue(node)
+	if !ok {
+		panic(invalidMapShape)
+	}
+	return keyValue, keyOnly
 }
 
 func encodingOf(node Node, defaultEncodings map[Kind]encoding.Encoding) encoding.Encoding {
 	encoding := node.Encoding()
 	kind := node.Type().Kind()
+	// A custom ALP decoder may not implement the write side.
+	if encoding != nil && encoding.Encoding() == format.ALP && !canEncode(encoding, kind) {
+		encoding = nil
+	}
 	if encoding == nil && defaultEncodings != nil {
 		encoding = defaultEncodings[kind]
 	}

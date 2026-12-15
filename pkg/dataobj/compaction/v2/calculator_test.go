@@ -247,7 +247,7 @@ func TestCalculateRuns_TiedBoundsUseReferenceOrder(t *testing.T) {
 	require.Equal(t, [][]string{{"a#0", "a#1"}, {"b#0"}}, runRefs(runs))
 }
 
-func TestObjectEnvelopeControlsRunsAndConvergence(t *testing.T) {
+func TestObjectEnvelopeControlsRuns(t *testing.T) {
 	sections := []Section[testKey]{
 		testSection("b", 0, key("c", 0), key("f", 0)),
 		testSection("a", 1, key("d", 0), key("e", 0)),
@@ -257,82 +257,6 @@ func TestObjectEnvelopeControlsRunsAndConvergence(t *testing.T) {
 	runs := CalculateRuns(sections, compareTestKey)
 
 	require.Equal(t, [][]string{{"a#0", "a#1"}, {"b#0"}}, runRefs(runs))
-	require.False(t, IsConverged(sections, compareTestKey))
-}
-
-func TestIsConverged(t *testing.T) {
-	tests := []struct {
-		name      string
-		sections  []Section[testKey]
-		converged bool
-	}{
-		{name: "empty", converged: true},
-		{
-			name: "strict run",
-			sections: []Section[testKey]{
-				testSection("a", 0, key("a", 0), key("b", 0)),
-				testSection("b", 0, key("c", 0), key("d", 0)),
-			},
-			converged: true,
-		},
-		{
-			name: "touching only",
-			sections: []Section[testKey]{
-				testSection("a", 0, key("a", 0), key("b", 0)),
-				testSection("b", 0, key("b", 0), key("c", 0)),
-			},
-			converged: true,
-		},
-		{
-			name: "reports converged for one unit whose objects do not overlap",
-			sections: []Section[testKey]{
-				unitSection("run", "run/index-0", 0, key("a", 0), key("m", 0)),
-				unitSection("run", "run/index-1", 0, key("n", 0), key("z", 0)),
-			},
-			converged: true,
-		},
-		{
-			name: "reports not converged when an object lies inside the bounds of a unit",
-			sections: []Section[testKey]{
-				unitSection("run", "run/index-0", 0, key("a", 0), key("b", 0)),
-				unitSection("run", "run/index-1", 0, key("y", 0), key("z", 0)),
-				testSection("plain", 0, key("m", 0), key("n", 0)),
-			},
-		},
-		{
-			name: "reports converged for one unit whose objects overlap, because planning sees only its bounds",
-			sections: []Section[testKey]{
-				unitSection("run", "run/index-0", 0, key("a", 0), key("n", 0)),
-				unitSection("run", "run/index-1", 0, key("m", 0), key("z", 0)),
-			},
-			converged: true,
-		},
-		{
-			name: "true overlap",
-			sections: []Section[testKey]{
-				testSection("a", 0, key("a", 0), key("c", 0)),
-				testSection("b", 0, key("b", 0), key("d", 0)),
-			},
-		},
-		{
-			// This test breaks the assumption that sections within an object are sorted.
-			// It's included to show that the algorithm does not check for overlap within an object.
-			name: "overlap within one object is not checked",
-			sections: []Section[testKey]{
-				testSection("a", 0, key("a", 0), key("c", 0)),
-				testSection("a", 1, key("b", 0), key("d", 0)),
-			},
-			converged: true,
-		},
-	}
-
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			original := append([]Section[testKey](nil), test.sections...)
-			require.Equal(t, test.converged, IsConverged(test.sections, compareTestKey))
-			require.Equal(t, original, test.sections)
-		})
-	}
 }
 
 func runRefs(runs []Run) [][]string {

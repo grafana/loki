@@ -99,6 +99,15 @@ README describes the package itself.
   bumps `cmd/lz4c/go.mod` on v4 and tags the next lz4c patch version (see
   `cmd/lz4c/release.sh`). Don't bump or tag lz4c by hand; rerun the
   workflow from the Actions tab if it fails.
+- An lz4c change that adds flags or raises lz4c's Go version needs a minor
+  version: add `cmd/lz4c/BUMP` containing `minor` in the change, or in the
+  release's CHANGELOG PR. The release commit deletes it, and
+  `cmd/lz4c/release.sh -next` prints the version the next release will tag.
+- An lz4c change that needs library API not yet tagged requires the
+  pseudo-version of the v4 commit that added it (`go get
+  github.com/pierrec/lz4/v4@<commit>` in `cmd/lz4c`), not a `replace`:
+  `go install` refuses modules with one. The next `v4` tag then moves lz4c to
+  the release.
 
 ## Assembly
 
@@ -132,7 +141,7 @@ README describes the package itself.
   - `purego` implies both, as elsewhere in the Go ecosystem. Gate new
     assembly on `!noasm && !purego`.
   - Every assembly or `unsafe` path needs a portable fallback.
-  - CI runs the default and `noasm` builds, each with and without `-race`.
-    Test `nounsafe` yourself when you touch `unsafe` code.
+  - CI runs the default and `noasm` builds, each with and without `-race`,
+    and `nounsafe` once.
 - The library doesn't use cgo. `bench/` is a separate module that uses cgo
   to compare against liblz4.

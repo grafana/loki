@@ -148,10 +148,10 @@ func (p *Protocol) deserializeError(types *smithy.TypeRegistry, resp *smithyhttp
 	// resolveError checks both direct shape name and @awsQueryError trait.
 	perr, ok := resolveError(types, errorCode)
 	if !ok {
-		return &smithy.GenericAPIError{
+		return internalxml.WithRequestID(&smithy.GenericAPIError{
 			Code:    errorCode,
 			Message: errorMessage,
-		}
+		}, payload)
 	}
 
 	if len(errorBody) > 0 {
@@ -161,7 +161,7 @@ func (p *Protocol) deserializeError(types *smithy.TypeRegistry, resp *smithyhttp
 		}
 	}
 
-	return perr
+	return internalxml.WithRequestID(perr, payload)
 }
 
 func resolveError(types *smithy.TypeRegistry, code string) (smithy.DeserializableError, bool) {

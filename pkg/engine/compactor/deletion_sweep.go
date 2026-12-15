@@ -36,7 +36,7 @@ type sweepScheduler struct {
 	// slots holds one token for each sweep that runs. Its capacity caps the
 	// sweeps that run at the same time, across all tenants.
 	slots chan struct{}
-	clock func() time.Time
+	now   func() time.Time
 	sleep func(ctx context.Context, d time.Duration)
 }
 
@@ -59,7 +59,7 @@ func newSweepScheduler(
 		dispatcher:       newPlanDispatcher(logger, run, 1, 0, backoff.Config{}, attempts),
 		deleteCandidates: !cfg.DryRun,
 		slots:            make(chan struct{}, cfg.MaxConcurrentSweeps),
-		clock:            time.Now,
+		now:              time.Now,
 		sleep:            sleepUntil,
 	}
 }
@@ -71,13 +71,13 @@ func (s *sweepScheduler) supervisor(pollInterval time.Duration) *tenantsSupervis
 	return newTenantsSupervisor(s.logger, pollInterval, s.discover, s.enabled, s.runTenant)
 }
 
-// discover returns the tenants with compacted objects. Compaction runs for
-// every tenant, so a tenant with data has compacted objects soon after its
-// first write. The set also keeps a tenant that stopped writing data.
+// discover returns the tenants that have a tenant directory of objects. A
+// tenant appears soon after its first write. The set also keeps a tenant that
+// stopped writing data.
 func (s *sweepScheduler) discover(ctx context.Context) (map[string]struct{}, error) {
-	tenants, err := deletion.ListCompactedTenants(ctx, s.dataBucket, s.logger)
+	tenants, err := deletion.ListTenants(ctx, s.dataBucket, s.logger)
 	if err != nil {
-		return nil, fmt.Errorf("list tenants with compacted objects: %w", err)
+		return nil, fmt.Errorf("list tenants with objects: %w", err)
 	}
 	return tenants, nil
 }
@@ -92,7 +92,7 @@ func (s *sweepScheduler) enabled(tenant string) bool {
 func (s *sweepScheduler) runTenant(ctx context.Context, tenant string) {
 	minute := sweepMinute(tenant)
 	for {
-		now := s.clock()
+		now := s.now()
 		s.sleep(ctx, nextSweepTime(now, minute).Sub(now))
 		if ctx.Err() != nil {
 			return

@@ -1358,6 +1358,15 @@ func TestRowReader_ReadRecordBatch(t *testing.T) {
 			}, 64)
 		})
 
+		for name, predicates := range map[string][]Predicate{
+			"after a stream ID predicate": {InPredicate{Column: stream, Values: NewInt64ValueSetOf(streamRange(0, 40)...)}, containsNeedle(msg, "7x")},
+			"as the first predicate":      {containsNeedle(msg, "7x")},
+		} {
+			t.Run("when a func predicate with KeepBatch reads a column that is not projected, "+name, func(t *testing.T) {
+				requireSameStats(t, RowReaderOptions{Dataset: dset, ProjectedColumns: []Column{ts, label}, Predicates: predicates}, 64)
+			})
+		}
+
 		t.Run("when predicates read every projected column", func(t *testing.T) {
 			requireSameStats(t, RowReaderOptions{
 				Dataset:          dset,

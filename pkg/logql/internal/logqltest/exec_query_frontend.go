@@ -96,6 +96,15 @@ func newQueryFrontendDataObjAndChunkStack(t *testing.T, stackName string, opts .
 	return newQueryFrontendDataObjStackFrom(t, stackName, epoch.Add(splitDataObjStart), opts...)
 }
 
+// newQueryFrontendDataObjMetastoreGatewayStack returns the query-frontend stack with query sharding
+// and stream-first execution on, changed by opts. The stack reads all the data of stream-first
+// queries from data objects. Its querier resolves the sections of the index runs via a metastore
+// gateway.
+func newQueryFrontendDataObjMetastoreGatewayStack(t *testing.T, stackName string, opts ...stackOption) (*queryFrontendExecutionStack, error) {
+	o := newStackOptions(append([]stackOption{withQuerySharding()}, opts...)...)
+	return newQueryFrontendStack(t, stackName, o, execLimits{streamFirstExecutionEnabled: true, maxQuerySeries: o.maxQuerySeries}, newEngineOpts(o), newTestingMetastoreGateway(t).newQuerierFunc(epoch), epoch)
+}
+
 // newQueryFrontendDataObjStackFrom returns the query-frontend stack with query sharding and
 // stream-first execution on, changed by opts. The stack reads the data of stream-first queries
 // from data objects from dataObjQueryStart on.

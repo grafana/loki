@@ -155,6 +155,64 @@ func Test_Extractor_DoesNotMutateGroupingInPlace(t *testing.T) {
 	require.Equal(t, []string{"c", "a"}, vecAgg.Grouping.Groups)
 }
 
+// Test_Extractor_InjectedGroupingLabels checks the labels of the samples that a vector
+// aggregation's extractor emits. A pushed-down grouping reduces them at extraction. Without it,
+// they keep every stream label, structured metadata key and parsed label, minus the unwrapped one.
+func Test_Extractor_InjectedGroupingLabels(t *testing.T) {
+	stream := labels.FromStrings("app", "x", "a", "1", "pod", "p1")
+	metadata := labels.FromStrings("trace_id", "t1", "v", "7")
+	line := []byte("b=2 w=5")
+
+	tests := map[string]struct {
+		query string
+		want  labels.Labels
+	}{
+		"min with no grouping emits one unlabelled series": {
+			query: `min(min_over_time({app="x"} | unwrap v [1m]))`,
+			want:  labels.EmptyLabels(),
+		},
+		"max by keeps only the grouping": {
+			query: `max by (a) (max_over_time({app="x"} | unwrap v [1m]))`,
+			want:  labels.FromStrings("a", "1"),
+		},
+		"max by keeps a parsed label in the grouping": {
+			query: `max by (a, b) (max_over_time({app="x"} | logfmt | unwrap w [1m]))`,
+			want:  labels.FromStrings("a", "1", "b", "2"),
+		},
+		"max by keeps a structured metadata key in the grouping": {
+			query: `max by (trace_id) (max_over_time({app="x"} | logfmt | unwrap w [1m]))`,
+			want:  labels.FromStrings("trace_id", "t1"),
+		},
+		"min by the unwrapped label is not pushed, so every other label stays": {
+			query: `min by (v) (min_over_time({app="x"} | unwrap v [1m]))`,
+			want:  labels.FromStrings("app", "x", "a", "1", "pod", "p1", "trace_id", "t1"),
+		},
+		"max without drops its labels and the unwrapped one": {
+			query: `max without (pod) (max_over_time({app="x"} | logfmt | unwrap w [1m]))`,
+			want:  labels.FromStrings("app", "x", "a", "1", "b", "2", "trace_id", "t1", "v", "7"),
+		},
+		"max over min_over_time is not pushed": {
+			query: `max by (a) (min_over_time({app="x"} | unwrap v [1m]))`,
+			want:  labels.FromStrings("app", "x", "a", "1", "pod", "p1", "trace_id", "t1"),
+		},
+		"sum by the unwrapped label keeps it, as before": {
+			query: `sum by (v) (sum_over_time({app="x"} | unwrap v [1m]))`,
+			want:  labels.FromStrings("v", "7"),
+		},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			expr, err := ParseSampleExpr(tc.query)
+			require.NoError(t, err)
+			ex, err := expr.Extractor()
+			require.NoError(t, err)
+			sample, ok := ex.ForStream(stream).Process(0, log.UnsafeBytes{UnsafeData: line}, metadata)
+			require.True(t, ok)
+			require.Equal(t, tc.want, sample.Labels.Labels())
+		})
+	}
+}
+
 func TestLabelAggregationExtractorGrouping(t *testing.T) {
 	stream := labels.FromStrings("foo", "bar", "mac", "aa:bb", "version", "1")
 	tests := []struct {

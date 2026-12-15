@@ -7,10 +7,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-kit/log"
 	"github.com/grafana/dskit/flagext"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/require"
 	"github.com/thanos-io/objstore"
+	"go.uber.org/atomic"
 
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/indexpointers"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/stats"
@@ -191,7 +193,7 @@ func TestPlanPairWindow(t *testing.T) {
 
 		plan, err := c.newPairPlanner(newLogSectionsCache("acme", c.metrics)).planWindow(ctx, "acme", imWindow(), leaseSnapshot{}, splitLegacy)
 		require.NoError(t, err)
-		require.Equal(t, 1, plan.readFailures)
+		require.Equal(t, 1, plan.statsReadFailures)
 		require.Equal(t, 3, plan.indexRuns)
 		require.Empty(t, plan.jobs)
 		require.Equal(t, float64(1), testutil.ToFloat64(c.metrics.pairSkippedIndexesTotal.WithLabelValues("acme", pairSkipReasonReadFailed)))
@@ -222,7 +224,7 @@ func TestPlanPairWindow(t *testing.T) {
 		plan, err := c.newPairPlanner(newLogSectionsCache("acme", c.metrics)).planWindow(ctx, "acme", imWindow(), leaseSnapshot{}, splitLegacy)
 		require.NoError(t, err)
 		require.Empty(t, plan.jobs)
-		require.Zero(t, plan.readFailures)
+		require.Zero(t, plan.statsReadFailures)
 		require.Equal(t, float64(1), testutil.ToFloat64(c.metrics.corruptIndexesTotal.WithLabelValues("acme", phaseLabelPairMerge)))
 	})
 
@@ -238,24 +240,12 @@ func TestPlanPairWindow(t *testing.T) {
 		require.Equal(t, float64(1), testutil.ToFloat64(c.metrics.pairSkippedIndexesTotal.WithLabelValues("acme", pairSkipReasonNoStats)))
 	})
 
-	t.Run("skips a layout group below the minimum compaction size", func(t *testing.T) {
-		bucket := objstore.NewInMemBucket()
-		seedPairIndex(ctx, t, bucket, "indexes/a", schema, testLogObject{"logs/a", "a", "z"})
-		seedPairIndex(ctx, t, bucket, "indexes/b", schema, testLogObject{"logs/b", "a", "z"})
-		c := newCoordinator(t, bucket)
-		c.cfg.LogMinCompactionSize = flagext.Bytes(401)
-
-		plan, err := c.newPairPlanner(newLogSectionsCache("acme", c.metrics)).planWindow(ctx, "acme", imWindow(), leaseSnapshot{}, splitLegacy)
-		require.NoError(t, err)
-		require.Empty(t, plan.jobs)
-	})
-
 	t.Run("skips a merge with a sort prefix above the maximum key size", func(t *testing.T) {
 		bucket := objstore.NewInMemBucket()
 		seedPairIndex(ctx, t, bucket, "indexes/a", schema, testLogObject{"logs/a", "a", "z"})
 		seedPairIndex(ctx, t, bucket, "indexes/b", schema, testLogObject{"logs/b", "a", "z"})
 		c := newCoordinator(t, bucket)
-		c.cfg.LogMaxKeySize = flagext.Bytes(199)
+		c.cfg.MaxLogKeySize = flagext.Bytes(199)
 
 		plan, err := c.newPairPlanner(newLogSectionsCache("acme", c.metrics)).planWindow(ctx, "acme", imWindow(), leaseSnapshot{}, splitLegacy)
 		require.NoError(t, err)
@@ -309,12 +299,144 @@ func TestPlanPairWindow(t *testing.T) {
 		require.Len(t, plan.jobs, 1)
 	})
 
+	t.Run("a merge in a key window reads no keys again", func(t *testing.T) {
+		bucket := objstore.NewInMemBucket()
+		seedPairIndex(ctx, t, bucket, "indexes/a", schema, testLogObject{"logs/a", "a", "z"})
+		seedPairIndex(ctx, t, bucket, "indexes/b", schema, testLogObject{"logs/b", "a", "z"})
+		c := newCoordinator(t, bucket)
+		cache := newLogSectionsCache("acme", c.metrics)
+		cache.retainWindows([]time.Time{imWindow()})
+		planner := c.newPairPlanner(cache)
+		_, err := planner.planWindow(ctx, "acme", imWindow(), leaseSnapshot{}, splitLegacy)
+		require.NoError(t, err)
+
+		plan, err := planner.planWindow(ctx, "acme", imWindow(), leaseSnapshot{}, splitLegacy)
+		require.NoError(t, err)
+
+		require.Len(t, plan.jobs, 1)
+		require.Zero(t, testutil.ToFloat64(c.metrics.pairStatsKeyReadsTotal.WithLabelValues("acme")))
+	})
+
+	t.Run("a merge outside the key windows reads the keys of its sources again only when they come from the cache and plans the same merge", func(t *testing.T) {
+		bucket := objstore.NewInMemBucket()
+		seedPairIndex(ctx, t, bucket, "indexes/a", schema, testLogObject{"logs/a", "a", "z"})
+		seedPairIndex(ctx, t, bucket, "indexes/b", schema, testLogObject{"logs/b", "a", "z"})
+		c := newCoordinator(t, bucket)
+		c.cfg.MaxLogTaskSize = flagext.Bytes(200)
+		planner := c.newPairPlanner(newLogSectionsCache("acme", c.metrics))
+		keyReads := func() float64 { return testutil.ToFloat64(c.metrics.pairStatsKeyReadsTotal.WithLabelValues("acme")) }
+
+		fromBucket, err := planner.planWindow(ctx, "acme", imWindow(), leaseSnapshot{}, splitLegacy)
+		require.NoError(t, err)
+		require.Zero(t, keyReads())
+		fromCache, err := planner.planWindow(ctx, "acme", imWindow(), leaseSnapshot{}, splitLegacy)
+		require.NoError(t, err)
+
+		require.Equal(t, float64(2), keyReads())
+		require.Len(t, fromBucket.jobs, 1)
+		require.Len(t, fromCache.jobs, 1)
+		wantMerge, ok := fromBucket.jobs[0].(*pairMerge)
+		require.True(t, ok)
+		gotMerge, ok := fromCache.jobs[0].(*pairMerge)
+		require.True(t, ok)
+		require.Equal(t, wantMerge.logTasks, gotMerge.logTasks)
+		require.Equal(t, wantMerge.scope, gotMerge.scope)
+	})
+
+	t.Run("a merge whose keys fail to read is skipped and counted as a read failure and as a key read", func(t *testing.T) {
+		bucket := objstore.NewInMemBucket()
+		seedPairIndex(ctx, t, bucket, "indexes/a", schema, testLogObject{"logs/a", "a", "z"})
+		seedPairIndex(ctx, t, bucket, "indexes/b", schema, testLogObject{"logs/b", "a", "z"})
+		counting := newCountingBucket(bucket)
+		c := newCoordinator(t, counting.wrapped())
+		planner := c.newPairPlanner(newLogSectionsCache("acme", c.metrics))
+		_, err := planner.planWindow(ctx, "acme", imWindow(), leaseSnapshot{}, splitLegacy)
+		require.NoError(t, err)
+
+		counting.fail.Store(true)
+		plan, err := planner.planWindow(ctx, "acme", imWindow(), leaseSnapshot{}, splitLegacy)
+		require.NoError(t, err)
+
+		require.Empty(t, plan.jobs)
+		require.Equal(t, 1, plan.keyReadFailures)
+		require.False(t, plan.isComplete())
+		require.Equal(t, float64(2), testutil.ToFloat64(c.metrics.pairSkippedIndexesTotal.WithLabelValues("acme", pairSkipReasonReadFailed)))
+		require.Equal(t, float64(1), testutil.ToFloat64(c.metrics.pairStatsKeyReadsTotal.WithLabelValues("acme")))
+	})
+
+	t.Run("a merge whose keys fail to read does not stop the other merges of its layout group", func(t *testing.T) {
+		bucket := objstore.NewInMemBucket()
+		for _, path := range []string{"indexes/a", "indexes/b", "indexes/c", "indexes/d"} {
+			seedPairIndex(ctx, t, bucket, path, schema, testLogObject{path + ".log", "a", "z"})
+		}
+		var failReads atomic.Bool
+		failing := indexReadBucket{Bucket: bucket, onRead: func(_ context.Context, name string) error {
+			if failReads.Load() && name == "indexes/a" {
+				return errors.New("read failed")
+			}
+			return nil
+		}}
+		c := newCoordinator(t, failing)
+		planner := c.newPairPlanner(newLogSectionsCache("acme", c.metrics))
+		_, err := planner.planWindow(ctx, "acme", imWindow(), leaseSnapshot{}, splitLegacy)
+		require.NoError(t, err)
+
+		failReads.Store(true)
+		plan, err := planner.planWindow(ctx, "acme", imWindow(), leaseSnapshot{}, splitLegacy)
+		require.NoError(t, err)
+
+		require.Len(t, plan.jobs, 1)
+		require.Equal(t, 1, plan.keyReadFailures)
+		require.NotContains(t, pairSourcePaths(plan.jobs[0]), "indexes/a")
+	})
+
+	t.Run("a merge with a log object of no pair counts as an unknown pair and not as a key read failure", func(t *testing.T) {
+		bucket := objstore.NewInMemBucket()
+		seedPairIndex(ctx, t, bucket, "indexes/a", schema, testLogObject{"logs/a", "a", "z"})
+		seedPairIndex(ctx, t, bucket, "indexes/b", schema, testLogObject{"logs/b", "a", "z"})
+		c := newCoordinator(t, bucket)
+		planner := c.newPairPlanner(newLogSectionsCache("acme", c.metrics))
+		plan, err := planner.planWindow(ctx, "acme", imWindow(), leaseSnapshot{}, splitLegacy)
+		require.NoError(t, err)
+		require.Len(t, plan.pairs, 2)
+		orphan := plan.pairs[1]
+		orphan.indexRun = runOfPath("indexes/b")
+		orphan.logSections = nil
+
+		merges, keyReadFailures := planner.planMerges(ctx, log.NewNopLogger(), "acme", imWindow(), []pair{plan.pairs[0], orphan})
+
+		require.Empty(t, merges)
+		require.Zero(t, keyReadFailures)
+		require.Equal(t, float64(2), testutil.ToFloat64(c.metrics.pairSkippedIndexesTotal.WithLabelValues("acme", pairSkipReasonUnknownPair)))
+		require.Zero(t, testutil.ToFloat64(c.metrics.pairSkippedIndexesTotal.WithLabelValues("acme", pairSkipReasonReadFailed)))
+	})
+
+	t.Run("a merge whose keys are not read because the context is done counts as a key read failure but not as a read failure", func(t *testing.T) {
+		bucket := objstore.NewInMemBucket()
+		seedPairIndex(ctx, t, bucket, "indexes/a", schema, testLogObject{"logs/a", "a", "z"})
+		seedPairIndex(ctx, t, bucket, "indexes/b", schema, testLogObject{"logs/b", "a", "z"})
+		c := newCoordinator(t, bucket)
+		planner := c.newPairPlanner(newLogSectionsCache("acme", c.metrics))
+		_, err := planner.planWindow(ctx, "acme", imWindow(), leaseSnapshot{}, splitLegacy)
+		require.NoError(t, err)
+		cached, err := planner.planWindow(ctx, "acme", imWindow(), leaseSnapshot{}, splitLegacy)
+		require.NoError(t, err)
+		cancelled, cancel := context.WithCancel(ctx)
+		cancel()
+
+		merges, keyReadFailures := planner.planMerges(cancelled, log.NewNopLogger(), "acme", imWindow(), cached.pairs)
+
+		require.Empty(t, merges)
+		require.Equal(t, 1, keyReadFailures)
+		require.Zero(t, testutil.ToFloat64(c.metrics.pairSkippedIndexesTotal.WithLabelValues("acme", pairSkipReasonReadFailed)))
+	})
+
 	t.Run("splits a merge above the maximum task size into log tasks by sort prefix", func(t *testing.T) {
 		bucket := objstore.NewInMemBucket()
 		seedPairIndex(ctx, t, bucket, "indexes/a", schema, testLogObject{"logs/a", "a", "z"})
 		seedPairIndex(ctx, t, bucket, "indexes/b", schema, testLogObject{"logs/b", "a", "z"})
 		c := newCoordinator(t, bucket)
-		c.cfg.LogMaxTaskSize = flagext.Bytes(200)
+		c.cfg.MaxLogTaskSize = flagext.Bytes(200)
 
 		plan, err := c.newPairPlanner(newLogSectionsCache("acme", c.metrics)).planWindow(ctx, "acme", imWindow(), leaseSnapshot{}, splitLegacy)
 		require.NoError(t, err)

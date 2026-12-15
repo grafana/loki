@@ -78,7 +78,7 @@ var (
 	xdsClientConnectedMetric = estats.RegisterInt64AsyncGauge(estats.MetricDescriptor{
 		Name:        "grpc.xds_client.connected",
 		Description: "A metric that is 1 if the xDS Client has a working ADS stream to the server, 0 otherwise.",
-		Unit:        "{connected}",
+		Unit:        "{bool}",
 		Type:        estats.MetricTypeIntAsyncGauge,
 		Labels:      []string{"grpc.target", "grpc.xds.server"},
 	})
@@ -134,7 +134,7 @@ func (mr *metricsReporter) ReportMetric(metric any) {
 	}
 }
 
-func newClientImpl(config *bootstrap.Config, metricsRecorder estats.MetricsRecorder, target string, watchExpiryTimeout time.Duration) (*clientImpl, error) {
+func newClientImpl(config *bootstrap.Config, metricsRecorder estats.MetricsRecorder, target string, watchExpiryTimeout, minLoadReportingInterval time.Duration) (*clientImpl, error) {
 	gConfig, err := BuildXDSClientConfig(config, metricsRecorder, target, watchExpiryTimeout)
 	if err != nil {
 		return nil, err
@@ -144,8 +144,9 @@ func newClientImpl(config *bootstrap.Config, metricsRecorder estats.MetricsRecor
 		return nil, err
 	}
 	lrsC, err := lrsclient.New(lrsclient.Config{
-		Node:             gConfig.Node,
-		TransportBuilder: gConfig.TransportBuilder,
+		Node:                     gConfig.Node,
+		TransportBuilder:         gConfig.TransportBuilder,
+		MinLoadReportingInterval: minLoadReportingInterval,
 	})
 	if err != nil {
 		return nil, err

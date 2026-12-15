@@ -59,6 +59,7 @@ func TestLogComponent(t *testing.T) {
 		flagext.DefaultValues(&cfg)
 		cfg.Enabled = true
 		cfg.DeletionSweep.Enabled = true
+		cfg.Retention.Enabled = true
 		bucket := objstore.NewInMemBucket()
 		p, err := New(PlannerParams{
 			Config:          cfg,
@@ -83,12 +84,11 @@ func TestLogComponent(t *testing.T) {
 		}{
 			{name: "planner", logger: p.logger, want: "compaction-planner"},
 			{name: "coordinator", logger: p.coordinator.logger, want: "window-scanner"},
-			{name: "index dispatcher", logger: p.coordinator.indexDispatcher.logger, want: "window-scanner"},
-			{name: "log dispatcher", logger: p.coordinator.logDispatcher.logger, want: "window-scanner"},
 			{name: "pair dispatcher", logger: p.coordinator.pairDispatcher.logger, want: "pair-planner"},
 			{name: "pair compactor", logger: p.coordinator.newPairCompactor("acme").logger, want: "pair-planner"},
 			{name: "pair planner", logger: p.coordinator.newPairPlanner(nil).logger, want: "pair-planner"},
 			{name: "deletion sweep scheduler", logger: p.coordinator.sweeps.logger, want: "deletion-sweep-scheduler"},
+			{name: "retention scheduler", logger: p.coordinator.retention.logger, want: "retention-scheduler"},
 		}
 		for _, tt := range tests {
 			require.NoError(t, tt.logger.Log("msg", "test"), tt.name)

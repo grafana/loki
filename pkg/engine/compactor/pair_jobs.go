@@ -118,7 +118,7 @@ func (s *pairSplit) execute(ctx context.Context, env jobEnv) ([]metastore.IndexR
 		if err != nil {
 			return nil, 0, fmt.Errorf("index filter of log run %d: %w", i, err)
 		}
-		plans[i] = task.physicalPlan(env.tenant, s.window)
+		plans[i] = task.physicalPlan(env.tenant)
 		planned[i] = plannedRun{timeRange: task.inputTimeRange(), shardBuckets: s.shardBuckets}
 	}
 	artifacts, err := env.run(ctx, priorityPairSplit, plans)

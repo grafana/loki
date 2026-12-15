@@ -233,7 +233,7 @@ func TestFileListWriter_Write(t *testing.T) {
 		require.Equal(t, newerList, readFileList(t, bucket, "a"))
 	})
 
-	t.Run("retries after a conflict and keeps a newer list from the competing writer", func(t *testing.T) {
+	t.Run("retries after a conflict on the first write and keeps a newer list from the competing writer", func(t *testing.T) {
 		inner := objstore.NewInMemBucket()
 		bucket := &conflictBucket{Bucket: inner, conflicts: 1, concurrentWrite: func() { storeFileList(t, inner, newerList) }}
 
@@ -329,20 +329,12 @@ func TestFileListWriter_Write(t *testing.T) {
 		require.Equal(t, string(stored), readRaw(t, inner, list.Path()))
 	})
 
-	t.Run("returns ErrFileListTooLarge without an attempt when the encoded list is larger than the limit", func(t *testing.T) {
-		bucket := &flakyBucket{Bucket: objstore.NewInMemBucket()}
-		large := FileList{Tenant: "a", CreatedAt: createdAt, Paths: incompressiblePaths(MaxEncodedFileListBytes)}
-
-		require.ErrorIs(t, newTestWriter(bucket).Write(t.Context(), large), ErrFileListTooLarge)
-		require.Equal(t, 0, bucket.calls)
-	})
-
-	t.Run("writes a list of more than 1 MiB that encodes to less than the size limit", func(t *testing.T) {
+	t.Run("writes a list that encodes to more than 16 MiB", func(t *testing.T) {
 		bucket := objstore.NewInMemBucket()
-		belowLimit := FileList{Tenant: "a", CreatedAt: createdAt, Paths: incompressiblePaths(1 << 20)}
+		large := FileList{Tenant: "a", CreatedAt: createdAt, Paths: incompressiblePaths(17 << 20)}
 
-		require.NoError(t, newTestWriter(bucket).Write(t.Context(), belowLimit))
-		require.Equal(t, belowLimit, readFileList(t, bucket, "a"))
+		require.NoError(t, newTestWriter(bucket).Write(t.Context(), large))
+		require.Equal(t, large, readFileList(t, bucket, "a"))
 	})
 
 	t.Run("returns the context error without an attempt when the context is cancelled", func(t *testing.T) {
@@ -509,8 +501,8 @@ func (b *conflictBucket) GetAndReplace(ctx context.Context, name string, fn func
 }
 
 // sizeCheckingBucket records the size that objstore.TryToGetSize reads from
-// the body of the last write. The S3 bucket needs that size to keep the
-// write condition.
+// the body of the last write. The S3 bucket sends a conditional write as a
+// single PutObject, and that call needs the size.
 type sizeCheckingBucket struct {
 	objstore.Bucket
 	size    int64

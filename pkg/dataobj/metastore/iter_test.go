@@ -6,8 +6,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/apache/arrow-go/v18/arrow"
-	"github.com/apache/arrow-go/v18/arrow/scalar"
 	"github.com/grafana/dskit/user"
 	"github.com/stretchr/testify/require"
 
@@ -87,7 +85,7 @@ func TestForEachIndexPointer(t *testing.T) {
 		})
 
 		var calls int
-		err := forEachIndexPointer(t.Context(), obj, timestamp(0), timestamp(2*numPointers), func(indexpointers.IndexPointer) {
+		err := forEachIndexPointer(t.Context(), obj, time.Unix(0, 0), time.Unix(2*numPointers, 0), func(indexpointers.IndexPointer) {
 			calls++
 		})
 		require.EqualError(t, err, "extracting org ID: no org id")
@@ -104,7 +102,7 @@ func TestForEachIndexPointer(t *testing.T) {
 		t.Cleanup(cancel)
 
 		var calls int
-		err := forEachIndexPointer(ctx, obj, timestamp(0), timestamp(2*numPointers), func(indexpointers.IndexPointer) {
+		err := forEachIndexPointer(ctx, obj, time.Unix(0, 0), time.Unix(2*numPointers, 0), func(indexpointers.IndexPointer) {
 			calls++
 			cancel()
 		})
@@ -188,15 +186,11 @@ func readPointers(t *testing.T, obj *dataobj.Object, tenant string, startSec, en
 
 	var got []indexpointers.IndexPointer
 	ctx := user.InjectOrgID(t.Context(), tenant)
-	err := forEachIndexPointer(ctx, obj, timestamp(startSec), timestamp(endSec), func(pointer indexpointers.IndexPointer) {
+	err := forEachIndexPointer(ctx, obj, time.Unix(startSec, 0), time.Unix(endSec, 0), func(pointer indexpointers.IndexPointer) {
 		pointer.StartTs = pointer.StartTs.UTC()
 		pointer.EndTs = pointer.EndTs.UTC()
 		got = append(got, pointer)
 	})
 	require.NoError(t, err)
 	return got
-}
-
-func timestamp(sec int64) *scalar.Timestamp {
-	return scalar.NewTimestampScalar(arrow.Timestamp(time.Unix(sec, 0).UnixNano()), &arrow.TimestampType{Unit: arrow.Nanosecond})
 }

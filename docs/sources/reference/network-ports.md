@@ -38,7 +38,7 @@ For details, refer to the [`server`](https://grafana.com/docs/loki/<LOKI_VERSION
 ## Connections between components
 
 The following table lists the main connections between Loki components.
-In [monolithic and simple scalable modes](https://grafana.com/docs/loki/<LOKI_VERSION>/get-started/deployment-modes/), one process runs several components, but the components still use these ports to reach each other, including across replicas.
+In [monolithic and HA monolithic modes](https://grafana.com/docs/loki/<LOKI_VERSION>/get-started/deployment-modes/), one process runs several components, but the components still use these ports to reach each other, including across replicas.
 
 | Source | Destination | Port | Protocol | Purpose |
 | --- | --- | --- | --- | --- |

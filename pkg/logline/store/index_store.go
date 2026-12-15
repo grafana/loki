@@ -162,6 +162,17 @@ func newStore(bucket objstore.Bucket, cfg Config, logger log.Logger, reg prometh
 	return s, nil
 }
 
+// CheckBucket lists the top level of the bucket, so a backend that cannot be
+// reached or read fails here rather than on first use. Every call sends at
+// least one list request, so services with many replicas should not call it
+// at startup.
+func (s *Store) CheckBucket(ctx context.Context) error {
+	if err := s.bucket.Iter(ctx, "", func(string) error { return nil }); err != nil {
+		return fmt.Errorf("failed to list object store bucket: %w", err)
+	}
+	return nil
+}
+
 // IndexExists checks whether an index with the given meta already exists
 // in object storage. Checks for the meta.json commit marker, which is
 // written last during PutIndex — its presence means the index is complete.

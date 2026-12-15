@@ -46,7 +46,7 @@ func BenchmarkStatsReader(b *testing.B) {
 
 		for b.Loop() {
 			reachable := make(map[string]struct{})
-			reader := NewReader(ReaderOptions{Columns: []*Column{column}})
+			reader := NewReader(ReaderOptions{ProjectedColumns: []*Column{column}})
 			require.NoError(b, reader.Open(b.Context()))
 			for {
 				alloc.Reclaim()

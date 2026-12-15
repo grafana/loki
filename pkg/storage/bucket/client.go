@@ -250,7 +250,7 @@ func NewClient(ctx context.Context, backend string, cfg Config, name string, log
 	case Swift:
 		client, err = swift.NewBucketClient(cfg.Swift, name, logger, instrumentTransport())
 	case Filesystem:
-		client, err = filesystem.NewBucketClient(cfg.Filesystem)
+		client, err = filesystem.NewBucketClient(cfg.Filesystem, name, logger)
 	case Alibaba:
 		client, err = oss.NewBucketClient(cfg.Alibaba, name, logger)
 	case BOS:
@@ -302,20 +302,18 @@ func (i *instrumentedRoundTripper) RoundTrip(req *http.Request) (*http.Response,
 	return resp, nil
 }
 
-// sizedGetAndReplaceBucket wraps a Bucket and guarantees that the io.ReadCloser
-// returned by GetAndReplace callbacks always has a size known to
-// objstore.TryToGetSize. Without this, callers that return opaque ReadClosers
-// (such as io.NopCloser-wrapped readers) cause the S3 backend to fall into the
-// putObjectMultipartStreamNoLength code path in minio-go, which reconstructs
-// PutObjectOptions before CompleteMultipartUpload and silently drops
-// customHeaders — including the If-Match conditional write header set by
-// GetAndReplace. The result is that stale writes are accepted by S3 even when
-// the object's ETag has already changed, breaking the optimistic-concurrency
-// guarantee that GetAndReplace is supposed to provide.
+// sizedGetAndReplaceBucket wraps a Bucket so that the body that a
+// GetAndReplace callback returns always reports its size to
+// objstore.TryToGetSize.
 //
-// The fix buffers the reader when its size cannot be determined upfront.
-// GetAndReplace is only used for small metadata objects (e.g. ToC files), so
-// the buffering cost is negligible.
+// The S3 bucket sends a conditional write as a single PutObject, and that call
+// needs the size. If the body does not report it, the S3 bucket reads the body
+// into memory and logs a warning. Some callers, such as the ToC writer, return
+// a body without a size. The wrapper reads such a body into memory first, so
+// these writes log no warning.
+//
+// GetAndReplace writes only small metadata objects, so the extra copy costs
+// little.
 type sizedGetAndReplaceBucket struct {
 	objstore.Bucket
 }

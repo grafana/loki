@@ -38,7 +38,7 @@ The Docker Compose configuration runs the following components, each in its own 
 
 - **Grafana Alloy**: which scrapes the log lines from flog, and pushes them to Loki through the gateway.
 - **Gateway** (nginx) which receives requests and redirects them to the Loki container.
-- **Loki**: which runs all Loki components (Distributor, Ingester, Query Frontend, Query Scheduler, Querier, Compactor, and Ruler) together in a single monolithic process.
+- **Loki**: which runs all Loki components (Distributor, Ingester, Pattern Ingester, Query Frontend, Query Scheduler, Querier, Compactor, and Ruler) together in a single monolithic process.
 - **Silo**: which Loki uses to store its index and chunks.
 - **Grafana**: which provides visualization of the log lines captured within Loki.
 
@@ -160,7 +160,7 @@ This quickstart assumes you are running Linux.
 ## View your logs in Grafana
 
 After you have collected logs, you will want to view them.
-You can view your logs using the command line interface, [LogCLI](/docs/loki/<LOKI_VERSION>/query/logcli/), but the easiest way to view your logs is with Grafana.
+You can view your logs using the command line interface, [LogCLI](https://grafana.com/docs/loki/<LOKI_VERSION>/query/logcli/), but the easiest way to view your logs is with Grafana.
 
 1. Use Grafana to query the Loki data source.
 
