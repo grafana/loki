@@ -27,15 +27,15 @@ import (
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 
-	"github.com/grafana/loki/v3/pkg/dataobj"
-	"github.com/grafana/loki/v3/pkg/dataobj/metastore"
-	"github.com/grafana/loki/v3/pkg/dataobj/metastore/gateway/gatewaypb"
-	"github.com/grafana/loki/v3/pkg/dataobj/objtest"
-	"github.com/grafana/loki/v3/pkg/dataobj/sections/postings"
-	"github.com/grafana/loki/v3/pkg/dataobj/sections/streams"
-	utiltest "github.com/grafana/loki/v3/pkg/util/test"
-	"github.com/grafana/loki/v3/pkg/xcap"
-	"github.com/grafana/loki/v3/pkg/xcap/xcaptest"
+	"github.com/grafana/loki/v4/pkg/dataobj"
+	"github.com/grafana/loki/v4/pkg/dataobj/metastore"
+	"github.com/grafana/loki/v4/pkg/dataobj/metastore/gateway/gatewaypb"
+	"github.com/grafana/loki/v4/pkg/dataobj/objtest"
+	"github.com/grafana/loki/v4/pkg/dataobj/sections/postings"
+	"github.com/grafana/loki/v4/pkg/dataobj/sections/streams"
+	utiltest "github.com/grafana/loki/v4/pkg/util/test"
+	"github.com/grafana/loki/v4/pkg/xcap"
+	"github.com/grafana/loki/v4/pkg/xcap/xcaptest"
 )
 
 // waitTimeout bounds a wait for the client to react, so a regression fails the test and does not

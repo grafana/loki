@@ -10,7 +10,7 @@ import (
 
 	"github.com/prometheus/prometheus/model/labels"
 
-	"github.com/grafana/loki/v3/pkg/util/json"
+	"github.com/grafana/loki/v4/pkg/util/json"
 )
 
 // Entry represents a log entry.  It includes a log message and the time it occurred at.

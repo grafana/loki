@@ -8,7 +8,7 @@ import (
 	"github.com/gorilla/mux"
 	"github.com/stretchr/testify/require"
 
-	"github.com/grafana/loki/v3/pkg/ingester"
+	"github.com/grafana/loki/v4/pkg/ingester"
 )
 
 // recordingIngester records which HTTP handler served a request. The embedded

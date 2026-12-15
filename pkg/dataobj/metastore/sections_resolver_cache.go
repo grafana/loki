@@ -23,8 +23,8 @@ import (
 	"github.com/prometheus/prometheus/model/labels"
 	"golang.org/x/sync/singleflight"
 
-	"github.com/grafana/loki/v3/pkg/util/flagext"
-	"github.com/grafana/loki/v3/pkg/xcap"
+	"github.com/grafana/loki/v4/pkg/util/flagext"
+	"github.com/grafana/loki/v4/pkg/xcap"
 )
 
 // sectionsResolverCacheItemOverheadBytes estimates the memory of an item on top of its value. It

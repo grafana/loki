@@ -3,7 +3,7 @@ package labelaccess
 import (
 	"github.com/prometheus/prometheus/model/labels"
 
-	"github.com/grafana/loki/v3/pkg/util/constants"
+	"github.com/grafana/loki/v4/pkg/util/constants"
 )
 
 // excludeInternalStreams returns a copy of matchers with `__aggregated_metric__=""` and

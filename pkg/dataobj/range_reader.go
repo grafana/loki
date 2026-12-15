@@ -8,8 +8,8 @@ import (
 
 	"github.com/thanos-io/objstore"
 
-	"github.com/grafana/loki/v3/pkg/util"
-	"github.com/grafana/loki/v3/pkg/util/rangeio"
+	"github.com/grafana/loki/v4/pkg/util"
+	"github.com/grafana/loki/v4/pkg/util/rangeio"
 )
 
 // rangeReader reads ranges of bytes from an object.

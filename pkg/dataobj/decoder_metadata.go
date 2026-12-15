@@ -5,10 +5,10 @@ import (
 	"fmt"
 	"io"
 
-	"github.com/grafana/loki/v3/pkg/dataobj/internal/format"
-	"github.com/grafana/loki/v3/pkg/dataobj/internal/metadata/filemd"
-	"github.com/grafana/loki/v3/pkg/dataobj/internal/streamio"
-	"github.com/grafana/loki/v3/pkg/dataobj/internal/util/protocodec"
+	"github.com/grafana/loki/v4/pkg/dataobj/internal/format"
+	"github.com/grafana/loki/v4/pkg/dataobj/internal/metadata/filemd"
+	"github.com/grafana/loki/v4/pkg/dataobj/internal/streamio"
+	"github.com/grafana/loki/v4/pkg/dataobj/internal/util/protocodec"
 )
 
 // decode* methods for metadata shared by Decoder implementations.

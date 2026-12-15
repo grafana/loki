@@ -17,8 +17,8 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/status"
 
-	"github.com/grafana/loki/v3/pkg/scheduler/schedulerpb"
-	"github.com/grafana/loki/v3/pkg/util"
+	"github.com/grafana/loki/v4/pkg/scheduler/schedulerpb"
+	"github.com/grafana/loki/v4/pkg/util"
 )
 
 type frontendSchedulerWorkers struct {

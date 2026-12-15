@@ -15,8 +15,8 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.uber.org/atomic"
 
-	"github.com/grafana/loki/v3/pkg/dataobj/metadata"
-	"github.com/grafana/loki/v3/pkg/util/rangeio"
+	"github.com/grafana/loki/v4/pkg/dataobj/metadata"
+	"github.com/grafana/loki/v4/pkg/util/rangeio"
 )
 
 const backendSource = "0123456789abcdefghijklmnopqrstuvwxyz"

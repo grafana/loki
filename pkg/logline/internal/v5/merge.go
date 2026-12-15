@@ -7,7 +7,7 @@ import (
 	"slices"
 	"time"
 
-	"github.com/grafana/loki/v3/pkg/logline/format"
+	"github.com/grafana/loki/v4/pkg/logline/format"
 )
 
 // mergeWriter is the interface for writing merged index output.

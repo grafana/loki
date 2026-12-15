@@ -5,7 +5,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/grafana/loki/v3/pkg/columnar"
+	"github.com/grafana/loki/v4/pkg/columnar"
 )
 
 func TestNewRecordBatch(t *testing.T) {

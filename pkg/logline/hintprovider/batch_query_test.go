@@ -10,11 +10,11 @@ import (
 	"github.com/go-kit/log"
 	"github.com/stretchr/testify/require"
 
-	"github.com/grafana/loki/v3/pkg/logline"
-	"github.com/grafana/loki/v3/pkg/logline/format"
-	"github.com/grafana/loki/v3/pkg/logline/needle"
-	"github.com/grafana/loki/v3/pkg/logline/shard"
-	"github.com/grafana/loki/v3/pkg/logline/store"
+	"github.com/grafana/loki/v4/pkg/logline"
+	"github.com/grafana/loki/v4/pkg/logline/format"
+	"github.com/grafana/loki/v4/pkg/logline/needle"
+	"github.com/grafana/loki/v4/pkg/logline/shard"
+	"github.com/grafana/loki/v4/pkg/logline/store"
 )
 
 // Two needles whose terms land on different shards, each in a different

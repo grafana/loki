@@ -18,12 +18,12 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.uber.org/atomic"
 
-	"github.com/grafana/loki/v3/pkg/dataobj/bucketstat"
-	"github.com/grafana/loki/v3/pkg/logql/model/stats"
-	"github.com/grafana/loki/v3/pkg/storage/chunk/cache"
-	"github.com/grafana/loki/v3/pkg/util/test"
-	"github.com/grafana/loki/v3/pkg/xcap"
-	"github.com/grafana/loki/v3/pkg/xcap/xcaptest"
+	"github.com/grafana/loki/v4/pkg/dataobj/bucketstat"
+	"github.com/grafana/loki/v4/pkg/logql/model/stats"
+	"github.com/grafana/loki/v4/pkg/storage/chunk/cache"
+	"github.com/grafana/loki/v4/pkg/util/test"
+	"github.com/grafana/loki/v4/pkg/xcap"
+	"github.com/grafana/loki/v4/pkg/xcap/xcaptest"
 )
 
 func TestCache_MaxItemBytes(t *testing.T) {

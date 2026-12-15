@@ -5,8 +5,8 @@ import (
 
 	"github.com/thanos-io/objstore"
 
-	loglinestore "github.com/grafana/loki/v3/pkg/logline/store"
-	"github.com/grafana/loki/v3/pkg/logproto"
+	loglinestore "github.com/grafana/loki/v4/pkg/logline/store"
+	"github.com/grafana/loki/v4/pkg/logproto"
 )
 
 // scriptStores holds the stores of a script's streams: chunks, data objects and a logline index.

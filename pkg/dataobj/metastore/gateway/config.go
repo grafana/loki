@@ -16,9 +16,9 @@ import (
 	"github.com/grafana/dskit/netutil"
 	"github.com/grafana/dskit/ring"
 
-	util_flagext "github.com/grafana/loki/v3/pkg/util/flagext"
-	util_log "github.com/grafana/loki/v3/pkg/util/log"
-	lokiring "github.com/grafana/loki/v3/pkg/util/ring"
+	util_flagext "github.com/grafana/loki/v4/pkg/util/flagext"
+	util_log "github.com/grafana/loki/v4/pkg/util/log"
+	lokiring "github.com/grafana/loki/v4/pkg/util/ring"
 )
 
 const (

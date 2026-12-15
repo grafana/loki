@@ -10,11 +10,11 @@ import (
 	"github.com/grafana/dskit/user"
 	"github.com/stretchr/testify/require"
 
-	"github.com/grafana/loki/v3/pkg/labelaccess"
-	"github.com/grafana/loki/v3/pkg/labelaccess/types"
-	"github.com/grafana/loki/v3/pkg/logproto"
-	"github.com/grafana/loki/v3/pkg/pattern"
-	"github.com/grafana/loki/v3/pkg/pattern/iter"
+	"github.com/grafana/loki/v4/pkg/labelaccess"
+	"github.com/grafana/loki/v4/pkg/labelaccess/types"
+	"github.com/grafana/loki/v4/pkg/logproto"
+	"github.com/grafana/loki/v4/pkg/pattern"
+	"github.com/grafana/loki/v4/pkg/pattern/iter"
 
 	"github.com/grafana/loki/pkg/push"
 )

@@ -4,7 +4,7 @@ import (
 	jsonv1 "encoding/json"
 	"encoding/json/v2"
 
-	"github.com/grafana/loki/v3/pkg/loghttp"
+	"github.com/grafana/loki/v4/pkg/loghttp"
 )
 
 // WebsocketReader knows how to read message to a websocket connection.

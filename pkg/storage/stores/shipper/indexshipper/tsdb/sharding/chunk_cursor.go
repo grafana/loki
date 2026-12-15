@@ -3,7 +3,7 @@ package sharding
 import (
 	"errors"
 
-	"github.com/grafana/loki/v3/pkg/logproto"
+	"github.com/grafana/loki/v4/pkg/logproto"
 )
 
 // ChunkCursor walks one file in order by fingerprint, start time, end time,

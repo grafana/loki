@@ -11,7 +11,7 @@ import (
 	"github.com/grafana/dskit/services"
 	"github.com/prometheus/client_golang/prometheus"
 
-	lokiring "github.com/grafana/loki/v3/pkg/util/ring"
+	lokiring "github.com/grafana/loki/v4/pkg/util/ring"
 )
 
 // Gateway is the service of the dataobj-metastore-gateway target.

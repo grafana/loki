@@ -1,8 +1,8 @@
 package hintprovider
 
 import (
-	"github.com/grafana/loki/v3/pkg/logline/needle"
-	"github.com/grafana/loki/v3/pkg/logql/syntax"
+	"github.com/grafana/loki/v4/pkg/logline/needle"
+	"github.com/grafana/loki/v4/pkg/logql/syntax"
 )
 
 func SupportedMetricQuery(expr syntax.Expr, ngramLength, maxConjunctions int) needle.Conjunctions {

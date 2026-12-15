@@ -16,14 +16,14 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.yaml.in/yaml/v4"
 
-	"github.com/grafana/loki/v3/pkg/distributor/shardstreams"
-	"github.com/grafana/loki/v3/pkg/ingester"
-	"github.com/grafana/loki/v3/pkg/logproto"
-	"github.com/grafana/loki/v3/pkg/logql/syntax"
-	"github.com/grafana/loki/v3/pkg/util/constants"
-	loki_flagext "github.com/grafana/loki/v3/pkg/util/flagext"
-	lokiring "github.com/grafana/loki/v3/pkg/util/ring"
-	"github.com/grafana/loki/v3/pkg/validation"
+	"github.com/grafana/loki/v4/pkg/distributor/shardstreams"
+	"github.com/grafana/loki/v4/pkg/ingester"
+	"github.com/grafana/loki/v4/pkg/logproto"
+	"github.com/grafana/loki/v4/pkg/logql/syntax"
+	"github.com/grafana/loki/v4/pkg/util/constants"
+	loki_flagext "github.com/grafana/loki/v4/pkg/util/flagext"
+	lokiring "github.com/grafana/loki/v4/pkg/util/ring"
+	"github.com/grafana/loki/v4/pkg/validation"
 )
 
 const streamSharderTestTenant = "tenant"

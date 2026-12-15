@@ -21,7 +21,7 @@ import (
 
 	"github.com/grafana/regexp/syntax"
 
-	"github.com/grafana/loki/v3/pkg/logline/needle"
+	"github.com/grafana/loki/v4/pkg/logline/needle"
 )
 
 const (

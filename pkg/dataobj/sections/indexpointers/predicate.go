@@ -3,7 +3,7 @@ package indexpointers
 import (
 	"time"
 
-	"github.com/grafana/loki/v3/pkg/dataobj/internal/dataset"
+	"github.com/grafana/loki/v4/pkg/dataobj/internal/dataset"
 )
 
 // Predicate is an expression used to filter column values in a [Reader].

@@ -10,9 +10,9 @@ import (
 	"github.com/prometheus/prometheus/model/labels"
 	"github.com/stretchr/testify/require"
 
-	"github.com/grafana/loki/v3/integration/client"
-	"github.com/grafana/loki/v3/pkg/labelaccess"
-	"github.com/grafana/loki/v3/pkg/labelaccess/types"
+	"github.com/grafana/loki/v4/integration/client"
+	"github.com/grafana/loki/v4/pkg/labelaccess"
+	"github.com/grafana/loki/v4/pkg/labelaccess/types"
 )
 
 const dataObjLabelAccessQuery = `sum by (classification, env, job) (count_over_time({job="varlog"}[2h]))`

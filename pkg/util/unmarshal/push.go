@@ -9,9 +9,9 @@ import (
 
 	"github.com/buger/jsonparser"
 
-	"github.com/grafana/loki/v3/pkg/loghttp"
-	"github.com/grafana/loki/v3/pkg/logproto"
-	"github.com/grafana/loki/v3/pkg/util/json"
+	"github.com/grafana/loki/v4/pkg/loghttp"
+	"github.com/grafana/loki/v4/pkg/logproto"
+	"github.com/grafana/loki/v4/pkg/util/json"
 )
 
 // DecodePushRequest directly decodes json to a logproto.PushRequest

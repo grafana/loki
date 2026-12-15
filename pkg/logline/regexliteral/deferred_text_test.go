@@ -8,7 +8,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/grafana/loki/v3/pkg/logline/needle"
+	"github.com/grafana/loki/v4/pkg/logline/needle"
 )
 
 func TestDeferredText_HugeAdjacentCaptures(t *testing.T) {

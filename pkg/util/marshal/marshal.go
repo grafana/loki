@@ -14,14 +14,14 @@ import (
 	"github.com/gorilla/websocket"
 	"github.com/prometheus/prometheus/promql/parser"
 
-	"github.com/grafana/loki/v3/pkg/loghttp"
-	legacy "github.com/grafana/loki/v3/pkg/loghttp/legacy"
-	"github.com/grafana/loki/v3/pkg/logproto"
-	logqlmodel "github.com/grafana/loki/v3/pkg/logql/model"
-	"github.com/grafana/loki/v3/pkg/logql/model/stats"
-	"github.com/grafana/loki/v3/pkg/util/httpreq"
-	utiljson "github.com/grafana/loki/v3/pkg/util/json"
-	marshal_legacy "github.com/grafana/loki/v3/pkg/util/marshal/legacy"
+	"github.com/grafana/loki/v4/pkg/loghttp"
+	legacy "github.com/grafana/loki/v4/pkg/loghttp/legacy"
+	"github.com/grafana/loki/v4/pkg/logproto"
+	logqlmodel "github.com/grafana/loki/v4/pkg/logql/model"
+	"github.com/grafana/loki/v4/pkg/logql/model/stats"
+	"github.com/grafana/loki/v4/pkg/util/httpreq"
+	utiljson "github.com/grafana/loki/v4/pkg/util/json"
+	marshal_legacy "github.com/grafana/loki/v4/pkg/util/marshal/legacy"
 )
 
 // newEncoder returns an Encoder suitable for writing Loki API responses to w.

@@ -18,11 +18,11 @@ import (
 	"github.com/prometheus/prometheus/model/labels"
 	"github.com/stretchr/testify/require"
 
-	"github.com/grafana/loki/v3/pkg/limits"
-	limitsproto "github.com/grafana/loki/v3/pkg/limits/proto"
-	"github.com/grafana/loki/v3/pkg/logproto"
-	"github.com/grafana/loki/v3/pkg/util/constants"
-	"github.com/grafana/loki/v3/pkg/validation"
+	"github.com/grafana/loki/v4/pkg/limits"
+	limitsproto "github.com/grafana/loki/v4/pkg/limits/proto"
+	"github.com/grafana/loki/v4/pkg/logproto"
+	"github.com/grafana/loki/v4/pkg/util/constants"
+	"github.com/grafana/loki/v4/pkg/validation"
 )
 
 // recordingLimitsClient records the requests it gets and rejects the stream hashes a test selects.

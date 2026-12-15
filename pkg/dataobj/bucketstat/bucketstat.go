@@ -9,7 +9,7 @@
 // and downloads no byte.
 package bucketstat
 
-import "github.com/grafana/loki/v3/pkg/xcap"
+import "github.com/grafana/loki/v4/pkg/xcap"
 
 var (
 	// StatObjectBytesDownloaded is the total number of bytes a task read from

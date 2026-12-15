@@ -1,7 +1,7 @@
 package compactionv2
 
 import (
-	compactionv2pb "github.com/grafana/loki/v3/pkg/dataobj/compaction/v2/proto"
+	compactionv2pb "github.com/grafana/loki/v4/pkg/dataobj/compaction/v2/proto"
 )
 
 // CappedSizeLeveledStrategy is a [SizeLeveledStrategy] that merges a group of

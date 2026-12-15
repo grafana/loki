@@ -3,7 +3,7 @@ package physical
 import (
 	"time"
 
-	compactionv2pb "github.com/grafana/loki/v3/pkg/dataobj/compaction/v2/proto"
+	compactionv2pb "github.com/grafana/loki/v4/pkg/dataobj/compaction/v2/proto"
 )
 
 // LogFields returns the log key-value pairs that describe the input of node:

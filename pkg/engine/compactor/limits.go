@@ -3,7 +3,7 @@ package compactor
 import "time"
 
 // Limits is the per-tenant configuration the compaction coordinator consults.
-// *github.com/grafana/loki/v3/pkg/validation.Overrides satisfies it.
+// *github.com/grafana/loki/v4/pkg/validation.Overrides satisfies it.
 type Limits interface {
 	// CompactionEnabled reports whether compaction runs for the tenant.
 	CompactionEnabled(userID string) bool

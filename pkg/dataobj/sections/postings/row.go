@@ -3,7 +3,7 @@ package postings
 import (
 	"cmp"
 
-	"github.com/grafana/loki/v3/pkg/memory"
+	"github.com/grafana/loki/v4/pkg/memory"
 )
 
 // CompareRows defines the physical row order of a postings section and the

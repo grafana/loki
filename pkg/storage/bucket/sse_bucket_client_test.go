@@ -16,7 +16,7 @@ import (
 
 	objstores3 "github.com/thanos-io/objstore/providers/s3"
 
-	buckets3 "github.com/grafana/loki/v3/pkg/storage/bucket/s3"
+	buckets3 "github.com/grafana/loki/v4/pkg/storage/bucket/s3"
 )
 
 func TestSSEBucketClient_Upload_ShouldInjectCustomSSEConfig(t *testing.T) {

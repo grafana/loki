@@ -6,7 +6,7 @@ import (
 
 	"github.com/prometheus/prometheus/model/labels"
 
-	"github.com/grafana/loki/v3/pkg/dataobj/sections/postings"
+	"github.com/grafana/loki/v4/pkg/dataobj/sections/postings"
 )
 
 // sectionSetEntryBytes estimates the memory of one entry of a map from a [postings.SectionRef] to

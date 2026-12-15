@@ -14,7 +14,7 @@ import (
 	"github.com/prometheus/prometheus/model/labels"
 	"github.com/stretchr/testify/require"
 
-	"github.com/grafana/loki/v3/integration/client"
+	"github.com/grafana/loki/v4/integration/client"
 )
 
 // TestSampleQueryStreamDataObjEquivalence ingests the same data through the real distributor and

@@ -3,8 +3,8 @@ package physical
 import (
 	"github.com/oklog/ulid/v2"
 
-	compactionv2pb "github.com/grafana/loki/v3/pkg/dataobj/compaction/v2/proto"
-	"github.com/grafana/loki/v3/pkg/dataobj/sections/postings"
+	compactionv2pb "github.com/grafana/loki/v4/pkg/dataobj/compaction/v2/proto"
+	"github.com/grafana/loki/v4/pkg/dataobj/sections/postings"
 )
 
 // IndexMerge represents one K-way sort-merge task over INDEX sections
