@@ -95,8 +95,6 @@ func vectorByLabels(vec promql.Vector) map[string]promql.Sample {
 	return out
 }
 
-func histogramSeconds(n int) time.Duration { return time.Duration(n) * time.Second }
-
 func TestHistogramOverTime(t *testing.T) {
 	streams := []logproto.Stream{
 		histogramStream(`{app="a"}`,
