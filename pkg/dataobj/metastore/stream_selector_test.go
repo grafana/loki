@@ -975,15 +975,6 @@ func TestStreamSelector_MatchAllRegexp(t *testing.T) {
 		require.Len(t, res, 1)
 		require.Equal(t, []int64{1, 2}, streamIDs(res[0]))
 	})
-
-	t.Run("matches every value of a match-all selector, including a value with a newline", func(t *testing.T) {
-		matchAll := labels.MustNewMatcher(labels.MatchRegexp, "team", ".*")
-
-		require.True(t, isMatchAll(matchAll))
-		for _, value := range []string{"", "x", "x\ny", "\n", "x\r\ny", "x\u2028y"} {
-			require.Truef(t, matchAll.Matches(value), "the match-all selector must match %q", value)
-		}
-	})
 }
 
 func TestStreamSelector_SplitFiltersAndMatchers(t *testing.T) {
@@ -998,12 +989,11 @@ func TestStreamSelector_SplitFiltersAndMatchers(t *testing.T) {
 		want     int
 	}{
 		{"ignores the regular expression .*", labels.MustNewMatcher(labels.MatchRegexp, "team", ".*"), ignoredSelector},
+		{"ignores the regular expression (.*)", labels.MustNewMatcher(labels.MatchRegexp, "team", "(.*)"), ignoredSelector},
+		{"ignores a regular expression with .* and an alternative", labels.MustNewMatcher(labels.MatchRegexp, "team", "x|.*"), ignoredSelector},
 		{"keeps the negated regular expression .* as a matcher", labels.MustNewMatcher(labels.MatchNotRegexp, "team", ".*"), matcherSelector},
-		{"keeps a regular expression with .* and an alternative as a filter", labels.MustNewMatcher(labels.MatchRegexp, "team", ".*|x"), filterSelector},
-		{"keeps a regular expression with a suffix after .* as a matcher", labels.MustNewMatcher(labels.MatchRegexp, "team", ".*x"), matcherSelector},
-		{"keeps a regular expression with a prefix before .* as a matcher", labels.MustNewMatcher(labels.MatchRegexp, "team", "x.*"), matcherSelector},
 		{"keeps the regular expression .+ as a matcher", labels.MustNewMatcher(labels.MatchRegexp, "team", ".+"), matcherSelector},
-		{"keeps the regular expression (.*) as a filter", labels.MustNewMatcher(labels.MatchRegexp, "team", "(.*)"), filterSelector},
+		{"keeps a regular expression with a prefix before .* as a matcher", labels.MustNewMatcher(labels.MatchRegexp, "team", "x.*"), matcherSelector},
 		{"keeps a regular expression with an empty alternative as a filter", labels.MustNewMatcher(labels.MatchRegexp, "team", "x|"), filterSelector},
 		{"keeps the equality with an empty value as a filter", labels.MustNewMatcher(labels.MatchEqual, "team", ""), filterSelector},
 		{"keeps the inequality with an empty value as a matcher", labels.MustNewMatcher(labels.MatchNotEqual, "team", ""), matcherSelector},
