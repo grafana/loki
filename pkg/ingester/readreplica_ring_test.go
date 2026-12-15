@@ -2,6 +2,7 @@ package ingester
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -267,6 +268,97 @@ func TestReadReplica_ServesOnlyOnceCaughtUp(t *testing.T) {
 
 	require.NoError(t, services.StopAndAwaitTerminated(context.Background(), r))
 	requireNotServing()
+}
+
+// A replica in the rings answers queries with Unavailable while its disk is
+// full, and until it caught up afterwards, so that queriers ask another zone
+// instead of getting what it didn't consume.
+func TestReadReplica_NotServingBehindAfterDiskFull(t *testing.T) {
+	_, kafkaCfg := testkafka.CreateCluster(t, 1, "logs")
+	kvs := newRingTestKVs(t)
+	kvs.setPartition(t, ring.PartitionActive, time.Now())
+	r := newTestReadReplica(t, ringTestConfig(t), kafkaCfg, kvs.ingesterConfig)
+	r.diskUsage = func(string) (float64, error) { return 0.5, nil }
+	startReadReplica(t, r)
+	ctx := user.InjectOrgID(context.Background(), replicaTestTenant)
+	code := func() codes.Code {
+		t.Helper()
+		_, err := r.GetChunkIDs(ctx, &logproto.GetChunkIDsRequest{})
+		return status.Code(err)
+	}
+	require.Equal(t, codes.OK, code())
+
+	r.diskFull.Store(true)
+	require.Equal(t, codes.Unavailable, code())
+	err := r.Query(&logproto.QueryRequest{Selector: `{app="a"}`, End: time.Now(), Limit: 10}, &mockQuerierServer{ctx: ctx})
+	require.Equal(t, codes.Unavailable, status.Code(err), "Query: %v", err)
+
+	r.diskFull.Store(false)
+	r.behindAfterDiskFull.Store(true)
+	require.Equal(t, codes.Unavailable, code())
+
+	r.behindAfterDiskFull.Store(false)
+	require.Equal(t, codes.OK, code())
+}
+
+// Once its disk has space again, a replica in the rings answers queries again
+// only when it reached the end offset its partition had at a previous sweep.
+func TestReadReplica_CatchesUpAfterDiskFull(t *testing.T) {
+	_, kafkaCfg := testkafka.CreateCluster(t, 1, "logs")
+	now := time.Now()
+	for i := range 3 {
+		produce(t, kafkaCfg, now, `{app="a"}`, logproto.Entry{Timestamp: now.Add(time.Duration(i) * time.Second), Line: fmt.Sprintf("a%d", i)})
+	}
+	// newReplica returns a replica that isn't started, so that only the test
+	// moves its offset, and whose disk is as full as *usage says.
+	newReplica := func(t *testing.T, cfg ReadReplicaConfig, usage *float64) *ReadReplica {
+		r := newTestReadReplica(t, cfg, kafkaCfg, newRingTestKVs(t).ingesterConfig)
+		r.diskUsage = func(string) (float64, error) { return *usage, nil }
+		return r
+	}
+
+	usage := 0.95
+	r := newReplica(t, ringTestConfig(t), &usage)
+	r.nextOffset.Store(1)
+	r.sweep(now)
+	require.True(t, r.diskFull.Load())
+	require.False(t, r.behindAfterDiskFull.Load())
+
+	usage = 0.5
+	r.sweep(now)
+	require.False(t, r.diskFull.Load())
+	require.True(t, r.behindAfterDiskFull.Load(), "it missed the records produced while its disk was full")
+	require.Equal(t, 1.0, testutil.ToFloat64(r.replicaMetrics.behindAfterDiskFull))
+	require.Equal(t, int64(3), r.caughtUpTarget)
+
+	r.nextOffset.Store(2)
+	r.sweep(now)
+	require.True(t, r.behindAfterDiskFull.Load())
+
+	r.nextOffset.Store(3)
+	r.sweep(now)
+	require.False(t, r.behindAfterDiskFull.Load())
+	require.Zero(t, testutil.ToFloat64(r.replicaMetrics.behindAfterDiskFull))
+
+	t.Run("a replica that is caught up serves at once", func(t *testing.T) {
+		usage := 0.95
+		r := newReplica(t, ringTestConfig(t), &usage)
+		r.nextOffset.Store(3)
+		r.sweep(now)
+		usage = 0.5
+		r.sweep(now)
+		require.False(t, r.diskFull.Load())
+		require.False(t, r.behindAfterDiskFull.Load())
+	})
+
+	t.Run("rings off", func(t *testing.T) {
+		usage := 0.95
+		r := newReplica(t, readReplicaTestConfig(t), &usage)
+		r.sweep(now)
+		usage = 0.5
+		r.sweep(now)
+		require.False(t, r.behindAfterDiskFull.Load(), "queriers don't query it")
+	})
 }
 
 func TestReadReplica_PrepareShutdownHandler(t *testing.T) {

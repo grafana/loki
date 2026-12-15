@@ -332,6 +332,13 @@ func (r *ReadReplica) checkDisk() {
 		return
 	}
 	full := usage >= r.cfg.DiskFullThreshold
+	if !full && r.diskFull.Load() && r.cfg.Ring.Enabled {
+		// Set it before clearing diskFull, so that queries never see the
+		// replica serving in between.
+		r.behindAfterDiskFull.Store(true)
+		r.caughtUpTarget = -1
+		r.replicaMetrics.behindAfterDiskFull.Set(1)
+	}
 	if r.diskFull.Swap(full) != full {
 		if full {
 			level.Warn(r.logger).Log("msg", "the disk is full, pausing consumption", "usage", usage, "threshold", r.cfg.DiskFullThreshold)
@@ -344,4 +351,33 @@ func (r *ReadReplica) checkDisk() {
 		v = 1
 	}
 	r.replicaMetrics.diskFull.Set(v)
+}
+
+// caughtUpCheckTimeout bounds how long a sweep waits for the partition's end
+// offset, while the replica catches up after its disk was full.
+const caughtUpCheckTimeout = 10 * time.Second
+
+// checkCaughtUpAfterDiskFull lets the replica answer queries again once it
+// consumed every record its partition had at the previous sweep, after a
+// full disk paused its consumption. Its lag is then below a sweep interval.
+func (r *ReadReplica) checkCaughtUpAfterDiskFull() {
+	if !r.behindAfterDiskFull.Load() || r.diskFull.Load() {
+		return
+	}
+	if r.caughtUpTarget < 0 || r.nextOffset.Load() < r.caughtUpTarget {
+		ctx, cancel := context.WithTimeout(context.Background(), caughtUpCheckTimeout)
+		end, err := r.endOffset(ctx)
+		cancel()
+		if err != nil {
+			level.Warn(r.logger).Log("msg", "failed to list the partition's end offset, still not answering queries", "err", err)
+			return
+		}
+		if r.nextOffset.Load() < end {
+			r.caughtUpTarget = end
+			return
+		}
+	}
+	r.behindAfterDiskFull.Store(false)
+	r.replicaMetrics.behindAfterDiskFull.Set(0)
+	level.Info(r.logger).Log("msg", "caught up with the partition after the disk was full, answering queries again", "next_offset", r.nextOffset.Load())
 }

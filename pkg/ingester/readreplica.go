@@ -165,6 +165,12 @@ type ReadReplica struct {
 	// diskFull is set while the directory's filesystem is fuller than the
 	// threshold, which pauses consumption.
 	diskFull atomic.Bool
+	// behindAfterDiskFull is set, for a replica in the rings, from when its
+	// disk stops being full until it caught up with what it didn't consume
+	// meanwhile. caughtUpTarget is the partition's end offset at the last
+	// sweep, which it has to reach, or -1. Only sweeps use it.
+	behindAfterDiskFull atomic.Bool
+	caughtUpTarget      int64
 
 	tailersQuit chan struct{}
 	sweepDone   chan struct{}

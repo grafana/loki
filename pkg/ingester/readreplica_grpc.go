@@ -247,21 +247,30 @@ func (r *ReadReplica) GetStreamRates(context.Context, *logproto.StreamRatesReque
 // so queriers ask another zone for the partition.
 var errNotServing = status.Error(codes.Unavailable, "the read replica isn't serving: it's catching up with its partition, or it stopped")
 
+// errBehindAfterDiskFull answers the queries a read replica in the rings gets
+// while its disk is full, which pauses its consumption, and until it caught
+// up afterwards. Queriers then ask another zone.
+var errBehindAfterDiskFull = status.Error(codes.Unavailable, "the read replica isn't serving: its disk was full, so it fell behind its partition")
+
 // checkServing returns errNotServing unless the replica caught up with its
 // partition and hasn't stopped, if it's in the rings. The replica joins them
 // only once it caught up, but after a crash its previous run's entries can
-// route queries to it until they time out. With the rings off, nothing
-// routes queries to it.
+// route queries to it until they time out. It returns errBehindAfterDiskFull
+// while a full disk pauses consumption, and until the replica caught up
+// afterwards. With the rings off, nothing routes queries to the replica.
 func (r *ReadReplica) checkServing() error {
 	if !r.cfg.Ring.Enabled {
 		return nil
 	}
 	switch r.State() {
 	case services.Running, services.Stopping:
-		return nil
 	default:
 		return errNotServing
 	}
+	if r.diskFull.Load() || r.behindAfterDiskFull.Load() {
+		return errBehindAfterDiskFull
+	}
+	return nil
 }
 
 // instanceFor returns the instance of the request's tenant, once the replica

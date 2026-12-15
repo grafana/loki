@@ -34,6 +34,7 @@ type readReplicaMetrics struct {
 	oldestChunkAge          prometheus.Gauge
 	orphanChunkFilesRemoved *prometheus.CounterVec
 	diskFull                prometheus.Gauge
+	behindAfterDiskFull     prometheus.Gauge
 	sweepDuration           prometheus.Histogram
 	startOffsetSource       *prometheus.CounterVec
 	checkpointDuration      prometheus.Histogram
@@ -101,6 +102,11 @@ func newReadReplicaMetrics(r prometheus.Registerer) *readReplicaMetrics {
 			Namespace: constants.Loki,
 			Name:      "read_replica_disk_full",
 			Help:      "1 while the read replica's directory is fuller than the disk full threshold, which pauses consumption, and 0 otherwise.",
+		}),
+		behindAfterDiskFull: promauto.With(r).NewGauge(prometheus.GaugeOpts{
+			Namespace: constants.Loki,
+			Name:      "read_replica_behind_after_disk_full",
+			Help:      "1 while a read replica in the rings catches up with what it didn't consume while its disk was full, during which it answers queries with Unavailable, and 0 otherwise.",
 		}),
 		sweepDuration: promauto.With(r).NewHistogram(prometheus.HistogramOpts{
 			Namespace: constants.Loki,

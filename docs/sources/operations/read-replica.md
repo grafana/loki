@@ -63,7 +63,7 @@ When the read replica starts, it does the following:
 
 Without a checkpoint, or if the checkpoint is older than the retain period, the read replica consumes the records of the last retain period and 15 minutes again. With `-read-replica.start-from-end`, it starts at the end of its partition instead, and holds less than the retain period until it has run that long. That suits a read replica that only measures its disk usage, so it can't be combined with `-read-replica.ring.enabled`.
 
-If the filesystem of its directory goes over `-read-replica.disk-full-threshold`, the read replica stops consuming its partition until eviction frees space.
+If the filesystem of its directory goes over `-read-replica.disk-full-threshold`, the read replica stops consuming its partition until eviction frees space. A read replica in the rings then answers queries with an `Unavailable` error, so that queriers ask another zone. It answers queries again once it caught up with what it didn't consume: once it reached the end that its partition had at a previous sweep.
 
 ### Rings
 
@@ -129,7 +129,7 @@ Read replicas must cover the same partitions as the ingesters to replace an inge
 - **Lost volume**: The read replica consumes the whole retain period again. It joins the rings only once it caught up.
 - **Crash**: The read replica consumes again what it consumed since its latest checkpoint, as for a restart. Queries that reach it before it caught up fail, and queriers ask another zone.
 - **Corrupt chunk file**: The read replica skips the file in its answers, and counts it in `loki_ingester_chunk_file_read_failures_total`. A restart removes the file if its header is corrupt. Otherwise the file stays, and every query that reads it counts a failure, until the chunk is past the retain period and evicted.
-- **Full disk**: The read replica stops consuming its partition, so its answers miss the most recent logs, until eviction frees space.
+- **Full disk**: The read replica stops consuming its partition until eviction frees space. In the rings, it answers queries with an `Unavailable` error until it caught up afterwards, and queriers ask another zone. Out of the rings, its answers miss the most recent logs meanwhile.
 
 ## Monitor read replicas
 
@@ -145,6 +145,7 @@ Read replicas expose the following metrics, among the ingester and Kafka partiti
 | `loki_ingester_chunk_file_read_failures_total` | The chunk files the read replica skipped in its answers, by reason. |
 | `loki_ingester_chunk_file_read_duration_seconds`, `loki_ingester_chunk_file_read_bytes_total` | How long queries take to read each chunk file from disk, and how many bytes they read. The page cache serves some of these reads, so compare the bytes with the container's block device reads, `container_fs_reads_bytes_total`. |
 | `loki_read_replica_disk_full` | 1 while the read replica stopped consuming because its disk is full. |
+| `loki_read_replica_behind_after_disk_full` | 1 while a read replica in the rings catches up after its disk was full, during which it answers queries with `Unavailable`. |
 | `loki_read_replica_checkpoint_duration_seconds`, `loki_read_replica_checkpoint_size_bytes`, `loki_read_replica_last_checkpoint_timestamp_seconds`, `loki_read_replica_checkpoint_failures_total` | The read replica's checkpoints. |
 | `loki_read_replica_start_offset_source_total` | Where the read replica started consuming from: `checkpoint`, `time`, or `end`. |
 | `loki_read_replica_partition_owner` | 1 while the read replica owns its partition in the partition ring. |

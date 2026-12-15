@@ -75,6 +75,7 @@ func (r *ReadReplica) sweep(now time.Time) {
 	}
 	r.replicaMetrics.oldestChunkAge.Set(oldest.Seconds())
 	r.checkDisk()
+	r.checkCaughtUpAfterDiskFull()
 
 	r.replicaMetrics.sweepDuration.Observe(time.Since(start).Seconds())
 	level.Debug(r.logger).Log("msg", "swept the streams", "duration", time.Since(start), "disk_chunks", st.diskChunks, "disk_chunk_bytes", st.diskBytes)
