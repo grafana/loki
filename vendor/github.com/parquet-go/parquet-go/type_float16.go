@@ -392,7 +392,7 @@ func (i *float16ColumnIndexer) IndexPage(numValues, numNulls int64, min, max Val
 	if i.missingBounds {
 		return
 	}
-	if !i.observeFixedSize(numValues, numNulls, min, max) {
+	if !i.observeBounds(numValues, numNulls, min, max) {
 		i.minValues = append(i.minValues, []byte{})
 		i.maxValues = append(i.maxValues, []byte{})
 		return
