@@ -100,7 +100,7 @@ func (it *rowsBatchIterator) Next() bool {
 		it.curr.line = logqllog.UnsafeBytes{UnsafeData: it.batch.line(i)}
 	}
 	if it.hasMetadata {
-		it.batch.records.UnsafeMetadataLabels(i, it.scratch, &it.curr.metadata.UnsafeData)
+		it.batch.records.UnsafeMetadataLabels(i, it.scratch, &it.curr.metadata)
 	}
 	return true
 }
