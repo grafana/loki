@@ -33,7 +33,7 @@ type StreamPipeline interface {
 	// returned line. Process must not use structuredMetadata, or any part of it such as a label name
 	// or value, after it returns. It must copy what it needs later. The returned labels do not alias
 	// it.
-	Process(ts int64, line UnsafeBytes, structuredMetadata labels.Labels) (resultLine UnsafeBytes, resultLabels LabelsResult, matches bool)
+	Process(ts int64, line UnsafeBytes, structuredMetadata UnsafeLabels) (resultLine UnsafeBytes, resultLabels LabelsResult, matches bool)
 	// ProcessString is Process for a line that the caller holds as a string. The same rules apply
 	// to the line: ProcessString must not retain it, or any portion of it, after it returns. The
 	// returned line can alias the input line. The caller must not overwrite the memory of the
@@ -44,7 +44,7 @@ type StreamPipeline interface {
 	// line. ProcessString must not use structuredMetadata, or any part of it such as a label name or
 	// value, after it returns. It must copy what it needs later. The returned labels do not alias
 	// it.
-	ProcessString(ts int64, line string, structuredMetadata labels.Labels) (resultLine string, resultLabels LabelsResult, matches bool)
+	ProcessString(ts int64, line string, structuredMetadata UnsafeLabels) (resultLine string, resultLabels LabelsResult, matches bool)
 	ReferencedStructuredMetadata() bool
 }
 
@@ -62,8 +62,11 @@ type Stage interface {
 	// gets the returned line as its input.
 	//
 	// A stage must not use a label name or value that it read through lbs after it returns. The
-	// returned line is the only exception. The memory of a structured metadata label can change once
-	// the caller has finished with the line that the pipeline returns.
+	// only exception is a returned line that aliases such a value.
+	//
+	// The caller of the pipeline owns the memory of a structured metadata label. The caller can
+	// overwrite that memory only after the caller has finished with the line that the pipeline
+	// returns.
 	Process(ts int64, line UnsafeBytes, lbs *LabelsBuilder) (UnsafeBytes, bool)
 
 	RequiredLabelNames() []string
@@ -208,13 +211,13 @@ func (n noopStreamPipeline) ReferencedStructuredMetadata() bool {
 	return false
 }
 
-func (n noopStreamPipeline) Process(_ int64, line UnsafeBytes, structuredMetadata labels.Labels) (UnsafeBytes, LabelsResult, bool) {
+func (n noopStreamPipeline) Process(_ int64, line UnsafeBytes, structuredMetadata UnsafeLabels) (UnsafeBytes, LabelsResult, bool) {
 	n.builder.Reset()
-	n.builder.Add(StructuredMetadataLabel, structuredMetadata)
+	n.builder.Add(StructuredMetadataLabel, structuredMetadata.UnsafeData)
 	return line, n.builder.LabelsResult(), true
 }
 
-func (n noopStreamPipeline) ProcessString(ts int64, line string, structuredMetadata labels.Labels) (string, LabelsResult, bool) {
+func (n noopStreamPipeline) ProcessString(ts int64, line string, structuredMetadata UnsafeLabels) (string, LabelsResult, bool) {
 	_, lr, ok := n.Process(ts, UnsafeBytes{UnsafeData: unsafeGetBytes(line)}, structuredMetadata)
 	return line, lr, ok
 }
@@ -352,11 +355,11 @@ func (p *streamPipeline) ReferencedStructuredMetadata() bool {
 	return p.builder.referencedStructuredMetadata
 }
 
-func (p *streamPipeline) Process(ts int64, line UnsafeBytes, structuredMetadata labels.Labels) (UnsafeBytes, LabelsResult, bool) {
+func (p *streamPipeline) Process(ts int64, line UnsafeBytes, structuredMetadata UnsafeLabels) (UnsafeBytes, LabelsResult, bool) {
 	var ok bool
 	p.builder.Reset()
 
-	p.builder.Add(StructuredMetadataLabel, structuredMetadata)
+	p.builder.Add(StructuredMetadataLabel, structuredMetadata.UnsafeData)
 
 	for _, s := range p.stages {
 		line, ok = s.Process(ts, line, p.builder)
@@ -367,7 +370,7 @@ func (p *streamPipeline) Process(ts int64, line UnsafeBytes, structuredMetadata 
 	return line, p.builder.LabelsResult(), true
 }
 
-func (p *streamPipeline) ProcessString(ts int64, line string, structuredMetadata labels.Labels) (string, LabelsResult, bool) {
+func (p *streamPipeline) ProcessString(ts int64, line string, structuredMetadata UnsafeLabels) (string, LabelsResult, bool) {
 	// Stages only read from the line.
 	lb, lr, ok := p.Process(ts, UnsafeBytes{UnsafeData: unsafeGetBytes(line)}, structuredMetadata)
 	// but the returned line needs to be copied.
@@ -452,7 +455,7 @@ func (sp *filteringStreamPipeline) BaseLabels() LabelsResult {
 	return sp.pipeline.BaseLabels()
 }
 
-func (sp *filteringStreamPipeline) Process(ts int64, line UnsafeBytes, structuredMetadata labels.Labels) (UnsafeBytes, LabelsResult, bool) {
+func (sp *filteringStreamPipeline) Process(ts int64, line UnsafeBytes, structuredMetadata UnsafeLabels) (UnsafeBytes, LabelsResult, bool) {
 	for _, filter := range sp.filters {
 		if ts < filter.start || ts > filter.end {
 			continue
@@ -467,7 +470,7 @@ func (sp *filteringStreamPipeline) Process(ts int64, line UnsafeBytes, structure
 	return sp.pipeline.Process(ts, line, structuredMetadata)
 }
 
-func (sp *filteringStreamPipeline) ProcessString(ts int64, line string, structuredMetadata labels.Labels) (string, LabelsResult, bool) {
+func (sp *filteringStreamPipeline) ProcessString(ts int64, line string, structuredMetadata UnsafeLabels) (string, LabelsResult, bool) {
 	for _, filter := range sp.filters {
 		if ts < filter.start || ts > filter.end {
 			continue

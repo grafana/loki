@@ -55,14 +55,14 @@ func (sp *lineFilteringStreamPipeline) ReferencedStructuredMetadata() bool {
 	return sp.pipeline.ReferencedStructuredMetadata()
 }
 
-func (sp *lineFilteringStreamPipeline) Process(ts int64, line log.UnsafeBytes, structuredMetadata labels.Labels) (resultLine log.UnsafeBytes, resultLabels log.LabelsResult, matches bool) {
+func (sp *lineFilteringStreamPipeline) Process(ts int64, line log.UnsafeBytes, structuredMetadata log.UnsafeLabels) (resultLine log.UnsafeBytes, resultLabels log.LabelsResult, matches bool) {
 	if sp.drop(line.UnsafeData) {
 		return log.UnsafeBytes{}, nil, false
 	}
 	return sp.pipeline.Process(ts, line, structuredMetadata)
 }
 
-func (sp *lineFilteringStreamPipeline) ProcessString(ts int64, line string, structuredMetadata labels.Labels) (string, log.LabelsResult, bool) {
+func (sp *lineFilteringStreamPipeline) ProcessString(ts int64, line string, structuredMetadata log.UnsafeLabels) (string, log.LabelsResult, bool) {
 	if sp.drop(unsafeGetBytes(line)) {
 		return "", nil, false
 	}
@@ -96,14 +96,14 @@ func (se *lineFilteringStreamExtractor) ReferencedStructuredMetadata() bool {
 	return se.extractor.ReferencedStructuredMetadata()
 }
 
-func (se *lineFilteringStreamExtractor) Process(ts int64, line log.UnsafeBytes, structuredMetadata labels.Labels) (log.ExtractedSample, bool) {
+func (se *lineFilteringStreamExtractor) Process(ts int64, line log.UnsafeBytes, structuredMetadata log.UnsafeLabels) (log.ExtractedSample, bool) {
 	if se.drop(line.UnsafeData) {
 		return log.ExtractedSample{}, false
 	}
 	return se.extractor.Process(ts, line, structuredMetadata)
 }
 
-func (se *lineFilteringStreamExtractor) ProcessString(ts int64, line string, structuredMetadata labels.Labels) (log.ExtractedSample, bool) {
+func (se *lineFilteringStreamExtractor) ProcessString(ts int64, line string, structuredMetadata log.UnsafeLabels) (log.ExtractedSample, bool) {
 	if se.drop(unsafeGetBytes(line)) {
 		return log.ExtractedSample{}, false
 	}

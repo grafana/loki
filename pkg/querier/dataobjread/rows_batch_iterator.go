@@ -21,8 +21,8 @@ type row struct {
 	line logqllog.UnsafeBytes
 
 	// metadata holds the structured metadata of the record. It is empty when the batch has no
-	// metadata column.
-	metadata labels.Labels
+	// metadata column. It is also empty when the record has no value in any metadata column.
+	metadata logqllog.UnsafeLabels
 
 	// stream is the stream of the run that holds the record.
 	stream objectStream
@@ -42,9 +42,9 @@ type row struct {
 type rowsBatchIterator struct {
 	batch *rowsBatch
 
-	// scratch builds the structured metadata labels of a row. The labels alias its memory, so the next
-	// row overwrites them. The iterator takes it from the pool when the batch has metadata, and gives
-	// it back in Close. It is nil otherwise.
+	// scratch builds the structured metadata labels of a row. The labels alias a buffer that the next
+	// row overwrites. The iterator takes scratch from the pool when the batch has metadata, and gives
+	// it back in Close. Otherwise scratch is nil.
 	scratch *labels.ScratchBuilder
 
 	// runIdx is the index of the current run in batch.streamRuns, next is the next record to read,
@@ -100,7 +100,7 @@ func (it *rowsBatchIterator) Next() bool {
 		it.curr.line = logqllog.UnsafeBytes{UnsafeData: it.batch.line(i)}
 	}
 	if it.hasMetadata {
-		it.batch.records.UnsafeMetadataLabels(i, it.scratch, &it.curr.metadata)
+		it.batch.records.UnsafeMetadataLabels(i, it.scratch, &it.curr.metadata.UnsafeData)
 	}
 	return true
 }

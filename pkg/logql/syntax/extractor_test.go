@@ -180,7 +180,7 @@ func TestLabelAggregationExtractorGrouping(t *testing.T) {
 			require.NoError(t, err)
 			ex, err := expr.Extractor()
 			require.NoError(t, err)
-			sample, ok := ex.ForStream(stream).Process(0, log.UnsafeBytes{UnsafeData: []byte("line")}, labels.EmptyLabels())
+			sample, ok := ex.ForStream(stream).Process(0, log.UnsafeBytes{UnsafeData: []byte("line")}, log.UnsafeLabels{UnsafeData: labels.EmptyLabels()})
 			require.True(t, ok)
 			require.Equal(t, tc.want, sample.Labels.Labels())
 		})

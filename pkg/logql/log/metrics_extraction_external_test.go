@@ -1,6 +1,7 @@
 package log_test
 
 import (
+	"math"
 	"runtime"
 	"strings"
 	"testing"
@@ -293,7 +294,7 @@ func TestStreamSampleExtractor_LineRetention(t *testing.T) {
 		copy(buf, line)
 		ref := weak.Make(&buf[0])
 
-		sample, ok := extractor.Process(1, log.UnsafeBytes{UnsafeData: buf}, labels.FromStrings("sm", "meta"))
+		sample, ok := extractor.Process(1, log.UnsafeBytes{UnsafeData: buf}, log.UnsafeLabels{UnsafeData: labels.FromStrings("sm", "meta")})
 		if ok {
 			_ = sample.Labels.String()
 		}
@@ -371,6 +372,8 @@ func TestStreamSampleExtractor_StructuredMetadataMangling(t *testing.T) {
 		{query: `count_over_time({app="foo"} | json | level="error" [1m])`},
 		{query: `sum by (level, msg) (count_over_time({app="foo"} | logfmt [1m]))`, line: logfmtLine},
 		{query: `count_over_time({app="foo"} | logfmt | level="error" [1m])`, line: logfmtLine},
+		{query: `approx_count_distinct(trace_id, {app="foo"} [1m])`},
+		{query: `approx_count_distinct(trace_id, {app="foo"} [1m]) by (level)`},
 	}
 
 	for _, tt := range tests {
@@ -398,7 +401,7 @@ func TestStreamSampleExtractor_StructuredMetadataMangling(t *testing.T) {
 			// left, such as cached results.
 			for round := range 2 {
 				for _, pairs := range structuredMetadataRows {
-					wantSample, wantOK := unchanged.Process(1, input, labels.FromStrings(pairs...))
+					wantSample, wantOK := unchanged.Process(1, input, log.UnsafeLabels{UnsafeData: labels.FromStrings(pairs...)})
 
 					scratch.Reset()
 					for i := 0; i < len(pairs); i += 2 {
@@ -406,7 +409,7 @@ func TestStreamSampleExtractor_StructuredMetadataMangling(t *testing.T) {
 					}
 					scratch.Sort()
 					scratch.Overwrite(&metadata)
-					gotSample, gotOK := mangled.Process(1, input, metadata)
+					gotSample, gotOK := mangled.Process(1, input, log.UnsafeLabels{UnsafeData: metadata})
 					seen := metadata
 
 					// Overwrite the memory behind metadata with letters. With stringlabels, the new labels
@@ -466,10 +469,10 @@ func TestStreamPipeline_StructuredMetadataMangling(t *testing.T) {
 
 				process := func(sp log.StreamPipeline, metadata labels.Labels) (string, log.LabelsResult, bool) {
 					if entryPoint == "ProcessString" {
-						line, lr, ok := sp.ProcessString(1, jsonLine, metadata)
+						line, lr, ok := sp.ProcessString(1, jsonLine, log.UnsafeLabels{UnsafeData: metadata})
 						return strings.Clone(line), lr, ok
 					}
-					line, lr, ok := sp.Process(1, log.UnsafeBytes{UnsafeData: []byte(jsonLine)}, metadata)
+					line, lr, ok := sp.Process(1, log.UnsafeBytes{UnsafeData: []byte(jsonLine)}, log.UnsafeLabels{UnsafeData: metadata})
 					return line.SafeCopyString(), lr, ok
 				}
 
@@ -515,12 +518,12 @@ func TestStreamPipeline_StructuredMetadataMangling(t *testing.T) {
 
 // extractedSample is a sample that a test can compare. It holds the labels as rendered strings.
 type extractedSample struct {
-	OK       bool
-	Value    float64
-	Labels   string
-	Stream   string
-	Metadata string
-	Parsed   string
+	OK        bool
+	ValueBits uint64
+	Labels    string
+	Stream    string
+	Metadata  string
+	Parsed    string
 }
 
 // describeSample renders sample as an extractedSample. It reads the memory of the labels during
@@ -530,11 +533,11 @@ func describeSample(sample log.ExtractedSample, ok bool) extractedSample {
 		return extractedSample{}
 	}
 	return extractedSample{
-		OK:       true,
-		Value:    sample.Value,
-		Labels:   sample.Labels.String(),
-		Stream:   sample.Labels.Stream().String(),
-		Metadata: sample.Labels.StructuredMetadata().String(),
-		Parsed:   sample.Labels.Parsed().String(),
+		OK:        true,
+		ValueBits: math.Float64bits(sample.Value),
+		Labels:    sample.Labels.String(),
+		Stream:    sample.Labels.Stream().String(),
+		Metadata:  sample.Labels.StructuredMetadata().String(),
+		Parsed:    sample.Labels.Parsed().String(),
 	}
 }

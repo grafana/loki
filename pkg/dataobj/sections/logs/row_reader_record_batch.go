@@ -53,8 +53,8 @@ type MetadataColumn struct {
 // metadata.
 //
 // The labels in dst do not own their data. They stay valid until the next call with the same
-// scratch or the same dst. That call can overwrite their memory in place, so an earlier copy of
-// dst changes too.
+// scratch or the same dst. That call can overwrite their memory in place. A variable that holds
+// *dst without a copy can change too, because it shares that memory.
 //
 // The caller must not use scratch in another goroutine during the call. The index i must be in
 // [0, Rows). The columns of Metadata must be sorted by name, as ReadRecordBatch returns them.

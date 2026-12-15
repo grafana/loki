@@ -1033,12 +1033,12 @@ func (p *mockStreamPipeline) BaseLabels() log.LabelsResult {
 	return p.wrappedSP.BaseLabels()
 }
 
-func (p *mockStreamPipeline) Process(ts int64, line log.UnsafeBytes, lbs labels.Labels) (log.UnsafeBytes, log.LabelsResult, bool) {
+func (p *mockStreamPipeline) Process(ts int64, line log.UnsafeBytes, lbs log.UnsafeLabels) (log.UnsafeBytes, log.LabelsResult, bool) {
 	p.called++
 	return p.wrappedSP.Process(ts, line, lbs)
 }
 
-func (p *mockStreamPipeline) ProcessString(ts int64, line string, lbs labels.Labels) (string, log.LabelsResult, bool) {
+func (p *mockStreamPipeline) ProcessString(ts int64, line string, lbs log.UnsafeLabels) (string, log.LabelsResult, bool) {
 	p.called++
 	return p.wrappedSP.ProcessString(ts, line, lbs)
 }
@@ -1162,12 +1162,12 @@ func (p *mockStreamExtractor) BaseLabels() log.LabelsResult {
 	return p.wrappedSP.BaseLabels()
 }
 
-func (p *mockStreamExtractor) Process(ts int64, line log.UnsafeBytes, lbs labels.Labels) (log.ExtractedSample, bool) {
+func (p *mockStreamExtractor) Process(ts int64, line log.UnsafeBytes, lbs log.UnsafeLabels) (log.ExtractedSample, bool) {
 	p.called++
 	return p.wrappedSP.Process(ts, line, lbs)
 }
 
-func (p *mockStreamExtractor) ProcessString(ts int64, line string, lbs labels.Labels) (log.ExtractedSample, bool) {
+func (p *mockStreamExtractor) ProcessString(ts int64, line string, lbs log.UnsafeLabels) (log.ExtractedSample, bool) {
 	p.called++
 	return p.wrappedSP.ProcessString(ts, line, lbs)
 }
