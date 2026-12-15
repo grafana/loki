@@ -75,7 +75,8 @@ type Reader interface {
 	ReadRange(ctx context.Context, r Range) (int, error)
 }
 
-// Config configures the behavior of [ReadRanges].
+// Config configures the behavior of [ReadRanges]. MinRangeSize and
+// MaxRangeSize must be above 0.
 type Config struct {
 	// MaxParallelism is the maximum number of goroutines that may be used to
 	// read ranges in parallel. If MaxParallelism <= 0, [runtime.NumCPU] is
@@ -104,7 +105,8 @@ type Config struct {
 	// them back when the call ends. When BufferPool is nil, ReadRanges
 	// allocates every buffer.
 	//
-	// Copies of a Config share the BufferPool.
+	// Copies of a Config share the BufferPool. The pool keeps its idle buffers
+	// until it becomes unreachable.
 	BufferPool *BufferPool
 }
 
@@ -147,7 +149,8 @@ func DefaultConfig() Config {
 // [BufferPool]. The limit of the pool is maxIdleBytes.
 //
 // Two calls never share a pool. The copies of the returned config share its
-// pool.
+// pool. The pool keeps its idle buffers until the config and its copies become
+// unreachable.
 //
 // DefaultConfigWithBufferPool returns an error when maxIdleBytes is below
 // [MinBufferSize]. This includes 0.

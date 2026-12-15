@@ -37,9 +37,11 @@ type Config struct {
 	// RangeIOBufferPoolMaxIdleBytes is the maximum total size of the idle buffers in one
 	// [rangeio.BufferPool].
 	//
-	// The data object store creates one pool for each range aggregation that it reads from data
-	// objects. The compaction worker creates one pool for each task. The metastore creates one more
-	// pool. It serves the reads that run on a context with no range I/O config.
+	// The data object store creates one pool for each SelectSamples call that it serves from data
+	// objects. A query makes one such call for each combination of a stream-first vector
+	// selector and a tenant. The compaction worker creates one pool for each task. The
+	// metastore keeps one pool for its whole life. It serves the reads that run on a context with no
+	// range I/O config.
 	//
 	// A value of 0 disables pooling. A value above 0 must be at least [rangeio.MinBufferSize].
 	RangeIOBufferPoolMaxIdleBytes flagext.ByteSize `yaml:"rangeio_buffer_pool_max_idle_bytes" category:"experimental"`
@@ -73,7 +75,7 @@ func (cfg *Config) RegisterFlags(f *flag.FlagSet) {
 	cfg.MetadataCache.RegisterFlagsWithPrefix("dataobj.metadata-cache.", "", f)
 	cfg.MetadataPrefetcher.RegisterFlagsWithPrefix("dataobj.metadata-prefetcher.", f)
 	cfg.RangeIOBufferPoolMaxIdleBytes = flagext.ByteSize(rangeio.DefaultBufferPoolSize)
-	f.Var(&cfg.RangeIOBufferPoolMaxIdleBytes, "dataobj.rangeio-buffer-pool-max-idle-bytes", fmt.Sprintf("Experimental: maximum total size of the idle buffers that the pool of a query or a compaction task keeps for reuse when it reads data objects. Set to 0 to disable memory pooling. A value above 0 must be at least %d bytes.", rangeio.MinBufferSize))
+	f.Var(&cfg.RangeIOBufferPoolMaxIdleBytes, "dataobj.rangeio-buffer-pool-max-idle-bytes", fmt.Sprintf("Experimental: maximum total size of the idle buffers that one buffer pool keeps for reuse when it reads data objects. A query has one pool for each combination of a vector selector and a tenant that it reads from data objects, and a compaction task has one pool. Set to 0 to disable memory pooling. A value above 0 must be at least %d bytes.", rangeio.MinBufferSize))
 	cfg.Compaction.RegisterFlags(f)
 	f.StringVar(
 		&cfg.StorageBucketPrefix,

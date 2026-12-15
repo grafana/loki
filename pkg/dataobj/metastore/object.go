@@ -86,6 +86,9 @@ func WithTOCResolverCache(cache *metadata.Cache) ObjectMetastoreOption {
 //
 // A cfg with a [rangeio.BufferPool] lets those reads reuse buffers. Without this option, those reads
 // use the result of [rangeio.DefaultConfig].
+//
+// The metastore keeps cfg for its whole life, so the pool of cfg keeps its idle buffers, up to its
+// limit, as long as the metastore lives.
 func WithFallbackRangeIOConfig(cfg rangeio.Config) ObjectMetastoreOption {
 	return func(m *ObjectMetastore) { m.fallbackRangeIOConfig = &cfg }
 }
@@ -801,7 +804,6 @@ func (m *ObjectMetastore) resolveSectionsFromIndexRunsRemotely(ctx context.Conte
 //
 // It returns no section when it fails. The error names the run. A panic of the read is a failure.
 func (m *ObjectMetastore) readIndexSections(ctx context.Context, req SectionsRequest, run IndexRun) (sections []DataobjSectionDescriptorWithIndex, err error) {
-
 	defer func() {
 		// Nothing recovers the goroutine that calls this function, so a panic would end the process.
 		if panicked := recover(); panicked != nil {
@@ -929,8 +931,9 @@ func (m *ObjectMetastore) scanFromIndexRun(ctx context.Context, tenantID string,
 		admissions = make(predicateAdmissions, len(predicates))
 	)
 	// Every read of this call runs in loadMatches or loadAdmission. The cache runs a load on a new
-	// context that holds no range I/O config. A load can outlive this call and serve other calls. So
-	// a load reads with the fallback config, never with the config of one call.
+	// context that holds no range I/O config, so the load reads with the fallback config. A load can
+	// outlive this call and serve other calls, so it must not use the config of this call. Without
+	// the cache, a load runs on the context of this call and keeps the config that context holds.
 	loadMatches := func(ctx context.Context) (*bucketedSelectorSectionMatches, error) {
 		return m.scanSelectorMatchesFromIndexRun(m.withFallbackRangeIOConfig(ctx), tenantID, run, selectors)
 	}

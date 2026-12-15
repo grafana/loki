@@ -119,28 +119,28 @@ func TestConfig_Validate(t *testing.T) {
 		require.EqualError(t, cfg.Validate(false), `unsupported metadata prefetcher compression "gzip"`)
 	})
 
-	t.Run("accepts a range buffer pool size of zero", func(t *testing.T) {
+	t.Run("accepts a rangeio buffer pool limit of zero", func(t *testing.T) {
 		cfg := enabledConfig()
 		cfg.RangeIOBufferPoolMaxIdleBytes = 0
 
 		require.NoError(t, cfg.Validate(false))
 	})
 
-	t.Run("accepts a range buffer pool size of the minimum buffer size", func(t *testing.T) {
+	t.Run("accepts a rangeio buffer pool limit of the minimum buffer size", func(t *testing.T) {
 		cfg := enabledConfig()
 		cfg.RangeIOBufferPoolMaxIdleBytes = rangeio.MinBufferSize
 
 		require.NoError(t, cfg.Validate(false))
 	})
 
-	t.Run("rejects a range buffer pool size above zero and below the minimum buffer size", func(t *testing.T) {
+	t.Run("rejects a rangeio buffer pool limit above zero and below the minimum buffer size", func(t *testing.T) {
 		cfg := enabledConfig()
 		cfg.RangeIOBufferPoolMaxIdleBytes = rangeio.MinBufferSize - 1
 
 		require.EqualError(t, cfg.Validate(false), "-dataobj.rangeio-buffer-pool-max-idle-bytes must be 0 or at least 65536 bytes, got 65535 bytes")
 	})
 
-	t.Run("accepts a range buffer pool size below the minimum buffer size when data objects are disabled", func(t *testing.T) {
+	t.Run("accepts a rangeio buffer pool limit below the minimum buffer size when data objects are disabled", func(t *testing.T) {
 		cfg := enabledConfig()
 		cfg.Enabled = false
 		cfg.RangeIOBufferPoolMaxIdleBytes = 1

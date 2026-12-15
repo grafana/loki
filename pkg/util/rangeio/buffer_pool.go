@@ -67,12 +67,11 @@ const (
 // first drops idle buffers. It prefers the buffers that have been idle longest.
 // This keeps the pool useful when the sizes of the calls change.
 //
-// A BufferPool has no mechanism to release idle buffers. Nothing frees them
-// over time or under memory pressure, unlike [sync.Pool], which the garbage
-// collector clears. Put drops an idle buffer only to make room for a returning
-// one. So the idle capacity grows up to the limit and does not shrink in
-// practice. It stays until the pool becomes unreachable. Keep the lifetime of a
-// pool short, for example one query or one compaction task.
+// A BufferPool never releases idle buffers by itself. Unlike [sync.Pool], it has
+// no garbage collector hook, so time and memory pressure do not shrink it. Put
+// drops an idle buffer only to make room for a returning one. The pool keeps
+// idle buffers, up to the limit, until the pool becomes unreachable. Keep the
+// lifetime of a pool short, for example the duration of one compaction task.
 //
 // A BufferPool is safe for concurrent use.
 //

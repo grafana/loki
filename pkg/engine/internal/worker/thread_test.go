@@ -218,10 +218,15 @@ func TestThread_runJob(t *testing.T) {
 		require.Positive(t, pools[1].IdleBytes())
 	})
 
-	t.Run("reports a failed result and runs no task when the range I/O config cannot be built", func(t *testing.T) {
+	t.Run("reports a failed result with the cause, closes the sinks and runs no task when the range I/O config cannot be built", func(t *testing.T) {
 		peers := newTestPeerPair(t)
 		var graph dag.Graph[physical.Node]
 		graph.Add(&physical.DeletionSweep{NodeID: ulid.Make(), Tenant: "tenant"})
+
+		sink := &streamSink{}
+		sink.lazyInit()
+		job := newJob(peers, graph)
+		job.Sinks[ulid.Make()] = sink
 
 		bucket := &ctxRecordingBucket{Bucket: objstore.NewInMemBucket()}
 		th := &thread{
@@ -233,9 +238,14 @@ func TestThread_runJob(t *testing.T) {
 			},
 		}
 
-		th.runJob(t.Context(), newJob(peers, graph))
+		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+		defer cancel()
+		th.runJob(ctx, job)
 
-		require.Equal(t, workflow.TaskOutcomeFailed, peers.waitForTaskResult(t, 2*time.Second))
+		result := peers.waitForResult(t, 2*time.Second)
+		require.Equal(t, workflow.TaskOutcomeFailed, result.Outcome)
+		require.EqualError(t, result.Error, "building the range I/O config of the task: no pool")
+		require.ErrorIs(t, sink.ctx.Err(), context.Canceled)
 		require.Nil(t, bucket.lastContext())
 	})
 }
@@ -254,7 +264,7 @@ func TestStreamSinkCloseIsIdempotent(t *testing.T) {
 
 type testPeerPair struct {
 	workerPeer  *wire.Peer
-	taskResults chan workflow.TaskOutcome
+	taskResults chan workflow.TaskResult
 }
 
 func newTestPeerPair(t *testing.T) *testPeerPair {
@@ -285,7 +295,7 @@ func newTestPeerPair(t *testing.T) *testPeerPair {
 	case schedulerConn = <-acceptedConn:
 	}
 
-	pair := &testPeerPair{taskResults: make(chan workflow.TaskOutcome, 10)}
+	pair := &testPeerPair{taskResults: make(chan workflow.TaskResult, 10)}
 
 	schedulerPeer := &wire.Peer{
 		Logger:  log.NewNopLogger(),
@@ -293,7 +303,7 @@ func newTestPeerPair(t *testing.T) *testPeerPair {
 		Conn:    schedulerConn,
 		Handler: func(_ context.Context, _ *wire.Peer, message wire.Message) error {
 			if msg, ok := message.(wire.TaskResultMessage); ok {
-				pair.taskResults <- msg.Result.Outcome
+				pair.taskResults <- msg.Result
 			}
 			return nil
 		},
@@ -318,12 +328,18 @@ func newTestPeerPair(t *testing.T) *testPeerPair {
 func (p *testPeerPair) waitForTaskResult(t *testing.T, timeout time.Duration) workflow.TaskOutcome {
 	t.Helper()
 
+	return p.waitForResult(t, timeout).Outcome
+}
+
+func (p *testPeerPair) waitForResult(t *testing.T, timeout time.Duration) workflow.TaskResult {
+	t.Helper()
+
 	select {
-	case outcome := <-p.taskResults:
-		return outcome
+	case result := <-p.taskResults:
+		return result
 	case <-time.After(timeout):
 		t.Fatal("timed out waiting for task result")
-		return 0
+		return workflow.TaskResult{}
 	}
 }
 
