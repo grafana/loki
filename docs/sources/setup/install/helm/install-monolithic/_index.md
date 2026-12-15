@@ -175,7 +175,7 @@ When deploying Loki using S3 Storage **DO NOT** use the default bucket names;  `
 ```yaml
 loki:
   commonConfig:
-    replication_factor: 3
+    replication_factor: 1
   schemaConfig:
     configs:
       - from: "2024-04-01"
@@ -223,7 +223,7 @@ loki:
 deploymentMode: Monolithic
 
 singleBinary:
-  replicas: 3
+  replicas: 1
   persistence:
     storageClass: gp2
     accessModes:
@@ -238,7 +238,7 @@ singleBinary:
 ```yaml
 loki:
   commonConfig:
-    replication_factor: 3
+    replication_factor: 1
   schemaConfig:
     configs:
       - from: "2024-04-01"
@@ -285,7 +285,7 @@ loki:
 deploymentMode: Monolithic
 
 singleBinary:
-  replicas: 3
+  replicas: 1
   persistence:
     storageClass: managed-csi
     accessModes:
