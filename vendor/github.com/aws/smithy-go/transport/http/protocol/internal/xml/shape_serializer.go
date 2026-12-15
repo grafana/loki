@@ -189,8 +189,18 @@ func (s *ShapeSerializer) CloseStruct() {
 
 // WriteUnion implements [smithy.ShapeSerializer].
 func (s *ShapeSerializer) WriteUnion(schema, variant *smithy.Schema) {
-	name := s.ctxEname(schema)
-	s.w.writeStart(name, s.xmlns(schema), nil)
+	name := s.structEname(schema)
+	ns := s.xmlns(schema)
+	if isPayload(schema) {
+		ns, _ = smithy.SchemaTrait[*traits.XMLNamespace](schema)
+		if ns == nil && s.stack.Len() == 0 && s.opts.RootNamespaceURI != "" {
+			ns = &traits.XMLNamespace{
+				URI:    s.opts.RootNamespaceURI,
+				Prefix: s.opts.RootNamespacePrefix,
+			}
+		}
+	}
+	s.w.writeStart(name, ns, nil)
 
 	// the variant must not resolve its element name from an enclosing list or
 	// map, which would name it as another item

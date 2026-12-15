@@ -595,6 +595,7 @@ func applyStorageConfig(cfg, defaults *ConfigWrapper) error {
 			r.RulerStorage.Filesystem = filesystem.Config{Directory: r.Common.Storage.FSConfig.RulesDirectory}
 
 			r.StorageConfig.FSConfig.Directory = r.Common.Storage.FSConfig.ChunksDirectory
+			r.StorageConfig.ObjectStore.Filesystem.Directory = r.Common.Storage.FSConfig.ChunksDirectory
 		}
 	}
 

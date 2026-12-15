@@ -22,6 +22,7 @@ import (
 	"github.com/grafana/loki/v3/pkg/storage/stores/index/seriesvolume"
 	"github.com/grafana/loki/v3/pkg/storage/stores/index/stats"
 	"github.com/grafana/loki/v3/pkg/storage/stores/shipper/indexshipper/tsdb/index"
+	"github.com/grafana/loki/v3/pkg/util/constants"
 )
 
 func TestSingleIdx(t *testing.T) {
@@ -273,7 +274,7 @@ func TestTSDBIndex_ForSeriesLabelsOutliveIndex(t *testing.T) {
 				path := setupPerTenantIndex(t, index.FormatV3, streams, t.TempDir(), time.Unix(0, 0))
 				idx, err := OpenShippableTSDB(path, index.MmapOptions{})
 				require.NoError(t, err)
-				return idx.(*TSDBFile).Index.(*TSDBIndex), func() {
+				return idx.(*TSDBFile).TSDBIndex, func() {
 					require.NoError(t, idx.Close())
 					require.NoError(t, os.Remove(path))
 				}
@@ -1064,6 +1065,14 @@ func (f *filterAllFilterer) ShouldFilter(_ labels.Labels) bool {
 	return true
 }
 
+func (f *filterAllFilterer) ShouldFilterReadingLines(_ labels.Labels) bool {
+	return true
+}
+
+func (f *filterAllFilterer) LineFilterForStream(_ labels.Labels) func([]byte) bool {
+	return nil
+}
+
 func (f *filterAllFilterer) RequiredLabelNames() []string {
 	return nil
 }
@@ -1075,7 +1084,7 @@ func (f *filterAllFilterer) PushableLabelMatchers() []*labels.Matcher {
 
 // policyFilterer is a chunk.Filterer with the same semantics as the LBAC filterer: a series is kept
 // if it matches every matcher of at least one policy, and nothing is filtered without policies.
-// If record is set, it records every label set ShouldFilter is given.
+// If record is set, it records every label set ShouldFilter or ShouldFilterReadingLines is given.
 type policyFilterer struct {
 	policies [][]*labels.Matcher
 	record   bool
@@ -1088,8 +1097,23 @@ func (f *policyFilterer) ShouldFilter(ls labels.Labels) bool {
 	if f.record {
 		f.seen = append(f.seen, ls)
 	}
-	return !f.matches(ls)
+	if !f.matches(ls) {
+		return true
+	}
+	return len(f.policies) > 0 && (ls.Get(constants.AggregatedMetricLabel) != "" || ls.Get(constants.PatternLabel) != "")
 }
+
+func (f *policyFilterer) ShouldFilterReadingLines(ls labels.Labels) bool {
+	if f.record {
+		f.seen = append(f.seen, ls)
+	}
+	if !f.matches(ls) {
+		return true
+	}
+	return len(f.policies) > 0 && ls.Get(constants.PatternLabel) != ""
+}
+
+func (f *policyFilterer) LineFilterForStream(_ labels.Labels) func(line []byte) bool { return nil }
 
 func (f *policyFilterer) matches(ls labels.Labels) bool {
 	if len(f.policies) == 0 {
@@ -1112,6 +1136,9 @@ func (f *policyFilterer) matches(ls labels.Labels) bool {
 
 func (f *policyFilterer) RequiredLabelNames() []string {
 	var names []string
+	if len(f.policies) > 0 {
+		names = append(names, constants.AggregatedMetricLabel, constants.PatternLabel)
+	}
 	for _, policy := range f.policies {
 		for _, m := range policy {
 			if !slices.Contains(names, m.Name) {
@@ -1154,7 +1181,7 @@ func BenchmarkTSDBIndex_GetChunkRefsWithFilterer(b *testing.B) {
 
 	f := BuildIndex(b, b.TempDir(), series)
 	defer f.Close()
-	idx := f.Index.(*TSDBIndex)
+	idx := f.TSDBIndex
 
 	for _, tc := range []struct {
 		name     string

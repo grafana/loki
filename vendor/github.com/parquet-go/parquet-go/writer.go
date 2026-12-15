@@ -525,7 +525,10 @@ func (w *Writer) Close() error {
 	// records this row group's ordinal. Assign it first for columns without
 	// sealed pages; otherwise preserve their AAD until writeRowGroup remaps it.
 	if w.writer != nil && w.writer.encryption != nil {
-		ordinal := int16(len(w.writer.rowGroups))
+		ordinal, err := aadOrdinal("row group", len(w.writer.rowGroups))
+		if err != nil {
+			return err
+		}
 		for _, c := range w.writer.currentRowGroup.columns {
 			if c.numPages == 0 {
 				c.rowGroupOrdinal = ordinal
@@ -817,8 +820,16 @@ func newConcurrentRowGroupWriter(w *writer, config *WriterConfig) *ConcurrentRow
 	}
 
 	var ordinal int16
+	var rowGroupOrdErr error
 	if w.encryption != nil && w.currentRowGroup != nil {
-		ordinal = int16(w.nextRowGroupOrdinal.Add(1) - 1)
+		// Add returns the new counter. The ordinal is the previous value,
+		// which is what this row group seals into its AADs.
+		n := w.nextRowGroupOrdinal.Add(1) - 1
+		if n > math.MaxInt16 {
+			rowGroupOrdErr = errAADOrdinal("row group", int64(n))
+		} else {
+			ordinal = int16(n)
+		}
 	}
 
 	dataPageType := format.DataPage
@@ -887,8 +898,17 @@ func newConcurrentRowGroupWriter(w *writer, config *WriterConfig) *ConcurrentRow
 
 		if enc := w.encryption; enc != nil {
 			c.encKey = enc.columnKeyFor(columnPathString(c.columnPath))
-			c.columnOrdinal = int16(columnIndex)
+			c.ctrPages = enc.ctrPages
 			c.rowGroupOrdinal = ordinal
+			c.ordinalErr = rowGroupOrdErr
+			if c.ordinalErr == nil {
+				colOrd, err := aadOrdinal("column", columnIndex)
+				if err != nil {
+					c.ordinalErr = err
+				} else {
+					c.columnOrdinal = colOrd
+				}
+			}
 			c.fileUnique = enc.fileUnique
 			c.aadPrefix = enc.cfg.AadPrefix
 		}
@@ -947,9 +967,13 @@ func newConcurrentRowGroupWriter(w *writer, config *WriterConfig) *ConcurrentRow
 	rg.offsetIndex = make([]format.OffsetIndex, len(rg.columns))
 
 	for i, c := range rg.columns {
+		physicalType := format.Type(c.columnType.Kind())
+		if t := c.columnType.PhysicalType(); t != nil {
+			physicalType = *t
+		}
 		rg.columnChunk[i] = format.ColumnChunk{
 			MetaData: format.ColumnMetaData{
-				Type:             format.Type(c.columnType.Kind()),
+				Type:             physicalType,
 				Encoding:         c.encodings,
 				PathInSchema:     thrift.Slice[string](c.columnPath),
 				Codec:            c.compression.CompressionCodec(),
@@ -973,7 +997,33 @@ func (rg *ConcurrentRowGroupWriter) reset() {
 	}
 }
 
+// maxBloomFilterPreallocBytes is the total bloom-filter memory one call to
+// configureBloomFilters or configureBloomFiltersForSegments may allocate from
+// source value counts. The budget is shared by every column in that call.
+// A column that does not fit in what remains is left unallocated, and
+// flushFilterPages sizes it from the values written. The normal write path
+// does not consult this limit.
+const maxBloomFilterPreallocBytes = 16 << 20
+
+// columnBloomValues returns the value count used to pre-size one column's
+// bloom filter. A negative value count or row count is not a size: a negative
+// row count would otherwise be copied into the value count, and Size wraps
+// some of those counts to a byte length inside the prealloc budget.
+// A non-repeated column holds at most one value per row, so a usable count
+// is limited to numRows. Repeated columns may hold more values than rows;
+// those counts are returned unchanged.
+func columnBloomValues(maxRepetitionLevel byte, numValues, numRows int64) (int64, bool) {
+	if numValues < 0 || numRows < 0 {
+		return 0, false
+	}
+	if maxRepetitionLevel == 0 && numValues > numRows {
+		numValues = numRows
+	}
+	return numValues, true
+}
+
 func (rg *ConcurrentRowGroupWriter) configureBloomFilters(columnChunks []ColumnChunk, numRows int64) {
+	budget := maxBloomFilterPreallocBytes
 	for i, c := range rg.columns {
 		if c.columnFilter == nil {
 			continue
@@ -986,7 +1036,10 @@ func (rg *ConcurrentRowGroupWriter) configureBloomFilters(columnChunks []ColumnC
 		if !chunkNumValuesIsExact(columnChunks[i]) {
 			continue
 		}
-		values := columnChunks[i].NumValues()
+		values, ok := columnBloomValues(c.maxRepetitionLevel, columnChunks[i].NumValues(), numRows)
+		if !ok {
+			continue
+		}
 		if numRows > rg.maxRows {
 			// The input will be split across multiple output row groups, so the
 			// whole-input value count over-sizes each group's filter.
@@ -1001,6 +1054,14 @@ func (rg *ConcurrentRowGroupWriter) configureBloomFilters(columnChunks []ColumnC
 			// output group holds at most maxRows values.
 			values = min(values, rg.maxRows)
 		}
+		if values < 0 {
+			continue
+		}
+		n := c.columnFilter.Size(values)
+		if n < 0 || n > budget {
+			continue
+		}
+		budget -= n
 		c.resizeBloomFilter(values)
 	}
 }
@@ -1385,7 +1446,15 @@ func (w *writer) writeDeferredBloomFilters() error {
 			}
 			bf.columnMeta.BloomFilterOffset = bloomFilterOffset
 			bf.columnMeta.BloomFilterLength = int32(bloomFilterLength)
-			encMeta, err := w.encryptColumnMetadata(bf.columnMeta, columnMetadataKey(w.encryption, c), int16(bf.rowGroup), int16(bf.column))
+			rgOrd, err := aadOrdinal("row group", bf.rowGroup)
+			if err != nil {
+				return err
+			}
+			colOrd, err := aadOrdinal("column", bf.column)
+			if err != nil {
+				return err
+			}
+			encMeta, err := w.encryptColumnMetadata(bf.columnMeta, columnMetadataKey(w.encryption, c), rgOrd, colOrd)
 			if err != nil {
 				return err
 			}
@@ -1414,6 +1483,22 @@ func (w *writer) encryptColumnMetadata(meta *format.ColumnMetaData, key []byte, 
 		return nil, fmt.Errorf("encrypting column metadata: %w", err)
 	}
 	return encMeta, nil
+}
+
+// encryptionAlgorithm is the EncryptionAlgorithm union stored in
+// FileCryptoMetaData or FileMetaData. AES_GCM_CTR_V1 carries the same AAD
+// fields as AES_GCM_V1; only page bodies use CTR.
+func encryptionAlgorithm(enc *fileEncryptionState) format.EncryptionAlgorithm {
+	if enc.ctrPages {
+		return format.EncryptionAlgorithm{Value: &format.AesGcmCtrV1{
+			AadFileUnique: enc.fileUnique,
+			AadPrefix:     enc.cfg.AadPrefix,
+		}}
+	}
+	return format.EncryptionAlgorithm{Value: &format.AesGcmV1{
+		AadFileUnique: enc.fileUnique,
+		AadPrefix:     enc.cfg.AadPrefix,
+	}}
 }
 
 // columnMetadataKey returns the key that seals a plaintext-footer column chunk.
@@ -1492,7 +1577,15 @@ func (w *writer) writeFileFooter() error {
 				if err := idxEnc.Encode(&columnIndexes[j]); err != nil {
 					return err
 				}
-				aad := makeAAD(w.encryption.cfg.AadPrefix, w.encryption.fileUnique, columnIndexModule, int16(i), int16(j))
+				rgOrd, err := aadOrdinal("row group", i)
+				if err != nil {
+					return err
+				}
+				colOrd, err := aadOrdinal("column", j)
+				if err != nil {
+					return err
+				}
+				aad := makeAAD(w.encryption.cfg.AadPrefix, w.encryption.fileUnique, columnIndexModule, rgOrd, colOrd)
 				envelope, err := encryptModule(key, aad, idxBuf.Bytes())
 				if err != nil {
 					return fmt.Errorf("encrypting column index: rowGroup=%d col=%d: %w", i, j, err)
@@ -1518,7 +1611,15 @@ func (w *writer) writeFileFooter() error {
 				if err := idxEnc.Encode(&offsetIndexes[j]); err != nil {
 					return err
 				}
-				aad := makeAAD(w.encryption.cfg.AadPrefix, w.encryption.fileUnique, offsetIndexModule, int16(i), int16(j))
+				rgOrd, err := aadOrdinal("row group", i)
+				if err != nil {
+					return err
+				}
+				colOrd, err := aadOrdinal("column", j)
+				if err != nil {
+					return err
+				}
+				aad := makeAAD(w.encryption.cfg.AadPrefix, w.encryption.fileUnique, offsetIndexModule, rgOrd, colOrd)
 				envelope, err := encryptModule(key, aad, idxBuf.Bytes())
 				if err != nil {
 					return fmt.Errorf("encrypting offset index: rowGroup=%d col=%d: %w", i, j, err)
@@ -1557,12 +1658,7 @@ func (w *writer) writeFileFooter() error {
 
 	if w.encryption != nil {
 		enc := w.encryption
-		algo := format.EncryptionAlgorithm{
-			Value: &format.AesGcmV1{
-				AadFileUnique: enc.fileUnique,
-				AadPrefix:     enc.cfg.AadPrefix,
-			},
-		}
+		algo := encryptionAlgorithm(enc)
 
 		if enc.cfg.EncryptedFooter {
 			// Encrypted footer mode: write FileCryptoMetaData + encrypted footer + size + "PARE".
@@ -1639,7 +1735,7 @@ func (w *writer) writeFileFooter() error {
 	return err
 }
 
-func (w *writer) writeRowGroup(rg *ConcurrentRowGroupWriter, rowGroupSchema *Schema, rowGroupSortingColumns []SortingColumn) (int64, error) {
+func (w *writer) writeRowGroup(rg *ConcurrentRowGroupWriter, rowGroupSchema *Schema, rowGroupSortingColumns []SortingColumn) (written int64, err error) {
 	if len(rg.columns) == 0 {
 		return 0, nil
 	}
@@ -1659,20 +1755,34 @@ func (w *writer) writeRowGroup(rg *ConcurrentRowGroupWriter, rowGroupSchema *Sch
 	defer func() {
 		rg.reset()
 		// After reset, update the row group ordinal for the next row group.
-		if w.encryption != nil {
-			nextOrdinal := int16(len(w.rowGroups))
-			for _, c := range rg.columns {
-				c.rowGroupOrdinal = nextOrdinal
+		if w.encryption == nil {
+			return
+		}
+		nextOrdinal, oerr := aadOrdinal("row group", len(w.rowGroups))
+		if oerr != nil {
+			if err == nil {
+				err = oerr
 			}
+			return
+		}
+		for _, c := range rg.columns {
+			c.rowGroupOrdinal = nextOrdinal
 		}
 	}()
 
 	for _, c := range rg.columns {
+		if w.encryption != nil && c.ordinalErr != nil {
+			return 0, c.ordinalErr
+		}
 		// With no pages buffered yet, encryption can use the final ordinal
 		// directly. Otherwise all buffered pages must keep the same AAD until
 		// they are written below.
 		if c.encKey != nil && c.numPages == 0 {
-			c.rowGroupOrdinal = int16(rowGroupIndex)
+			ord, oerr := aadOrdinal("row group", rowGroupIndex)
+			if oerr != nil {
+				return 0, oerr
+			}
+			c.rowGroupOrdinal = ord
 		}
 		if err := c.Flush(); err != nil {
 			return 0, err
@@ -1740,7 +1850,15 @@ func (w *writer) writeRowGroup(rg *ConcurrentRowGroupWriter, rowGroupSchema *Sch
 		// fixes their position in the file. Dictionary and bloom filter pages
 		// are written only at commit and can use the final ordinal directly.
 		bufferedOrdinal := c.rowGroupOrdinal
-		c.rowGroupOrdinal = int16(rowGroupIndex)
+		if c.encKey != nil {
+			ord, oerr := aadOrdinal("row group", rowGroupIndex)
+			if oerr != nil {
+				return 0, oerr
+			}
+			c.rowGroupOrdinal = ord
+		} else {
+			c.rowGroupOrdinal = int16(rowGroupIndex)
+		}
 
 		if c.dictionary != nil {
 			c.columnChunk.MetaData.DictionaryPageOffset = w.writer.offset
@@ -1883,9 +2001,17 @@ func (w *writer) writeRowGroup(rg *ConcurrentRowGroupWriter, rowGroupSchema *Sch
 			// Deferred bloom offsets are not known yet; writeDeferredBloomFilters
 			// encrypts those columns again once the offsets are known.
 			if !w.encryption.cfg.EncryptedFooter {
-				encMeta, err := w.encryptColumnMetadata(&c.columnChunk.MetaData, w.encryption.columnKeyFor(path), int16(rowGroupIndex), int16(i))
-				if err != nil {
-					return 0, err
+				rgOrd, oerr := aadOrdinal("row group", rowGroupIndex)
+				if oerr != nil {
+					return 0, oerr
+				}
+				colOrd, oerr := aadOrdinal("column", i)
+				if oerr != nil {
+					return 0, oerr
+				}
+				encMeta, encErr := w.encryptColumnMetadata(&c.columnChunk.MetaData, w.encryption.columnKeyFor(path), rgOrd, colOrd)
+				if encErr != nil {
+					return 0, encErr
 				}
 				c.columnChunk.EncryptedColumnMetadata = encMeta
 			}
@@ -1986,8 +2112,24 @@ func (w *writer) writeRowGroup(rg *ConcurrentRowGroupWriter, rowGroupSchema *Sch
 	for i := range offsetIndex {
 		c := &offsetIndex[i]
 		c.PageLocations = slices.Clone(rg.offsetIndex[i].PageLocations)
+		c.UnencodedByteArrayDataBytes = slices.Clone(rg.offsetIndex[i].UnencodedByteArrayDataBytes)
 	}
 
+	ordinal := int16(len(w.rowGroups))
+	if reuseRowGroup != nil {
+		ordinal = int16(len(w.rowGroups) - 1)
+	}
+	if w.encryption != nil {
+		n := len(w.rowGroups)
+		if reuseRowGroup != nil {
+			n--
+		}
+		checked, oerr := aadOrdinal("row group", n)
+		if oerr != nil {
+			return 0, oerr
+		}
+		ordinal = checked
+	}
 	if reuseRowGroup == nil {
 		w.rowGroups = append(w.rowGroups, format.RowGroup{
 			Columns:             columns,
@@ -1996,7 +2138,7 @@ func (w *writer) writeRowGroup(rg *ConcurrentRowGroupWriter, rowGroupSchema *Sch
 			SortingColumns:      sortingColumns,
 			FileOffset:          fileOffset,
 			TotalCompressedSize: totalCompressedSize,
-			Ordinal:             int16(len(w.rowGroups)),
+			Ordinal:             ordinal,
 		})
 	} else {
 		reuseRowGroup.Columns = columns
@@ -2005,7 +2147,7 @@ func (w *writer) writeRowGroup(rg *ConcurrentRowGroupWriter, rowGroupSchema *Sch
 		reuseRowGroup.SortingColumns = sortingColumns
 		reuseRowGroup.FileOffset = fileOffset
 		reuseRowGroup.TotalCompressedSize = totalCompressedSize
-		reuseRowGroup.Ordinal = int16(len(w.rowGroups) - 1)
+		reuseRowGroup.Ordinal = ordinal
 	}
 
 	return numRows, nil
@@ -2193,10 +2335,14 @@ type ColumnWriter struct {
 
 	// Encryption state; nil encKey means column is not encrypted.
 	encKey          []byte
+	ctrPages        bool // page bodies use AES-CTR (AES_GCM_CTR_V1); headers stay GCM
 	rowGroupOrdinal int16
 	columnOrdinal   int16
-	fileUnique      []byte
-	aadPrefix       []byte
+	// ordinalErr is set when the row group or column ordinal does not fit in
+	// an encryption AAD. Page writes and metadata encryption return it.
+	ordinalErr error
+	fileUnique []byte
+	aadPrefix  []byte
 
 	totalUnencodedByteArrayBytes  int64
 	repetitionLevelHistogram      []int64
@@ -2257,6 +2403,7 @@ func (c *ColumnWriter) reset() {
 	c.columnChunk.MetaData.EncodingStats = c.columnChunk.MetaData.EncodingStats[:0]
 	c.columnChunk.MetaData.BloomFilterOffset = 0
 	c.offsetIndex.PageLocations = c.offsetIndex.PageLocations[:0]
+	c.offsetIndex.UnencodedByteArrayDataBytes = c.offsetIndex.UnencodedByteArrayDataBytes[:0]
 
 	c.totalUnencodedByteArrayBytes = 0
 	clear(c.repetitionLevelHistogram)
@@ -2379,12 +2526,21 @@ func (c *ColumnWriter) flushFilterPages() (err error) {
 		return fmt.Errorf("resetting parquet page buffer to the start expected offset zero but got %d", offset)
 	}
 
-	if _, ok := pageReader.(*os.File); ok {
-		rbuf, pool := getBufioReader(pageReader, 1024)
+	if f, ok := pageReader.(*os.File); ok {
+		end, err := f.Seek(0, io.SeekEnd)
+		if err != nil {
+			return err
+		}
+		if _, err := f.Seek(0, io.SeekStart); err != nil {
+			return err
+		}
+		rbuf, pool := getBufioReader(f, 1024)
 		defer func() {
 			putBufioReader(rbuf, pool)
 		}()
-		pageReader = rbuf
+		// end is every byte still in the buffer. The encrypted reader uses
+		// it to reject a module length that cannot fit.
+		pageReader = &io.LimitedReader{R: rbuf, N: end}
 	}
 
 	pbuf := (*buffer[byte])(nil)
@@ -2394,11 +2550,18 @@ func (c *ColumnWriter) flushFilterPages() (err error) {
 		}
 	}()
 
-	// For encrypted columns the page buffer contains AES-GCM envelopes, not
-	// plain thrift.  Decrypt each page before decoding it.
+	// For encrypted columns the page buffer contains encrypted envelopes, not
+	// plain thrift. Decrypt each page before decoding it. Page bodies are CTR
+	// when the file uses AES_GCM_CTR_V1; headers stay GCM.
 	if c.encKey != nil {
+		if c.ordinalErr != nil {
+			return c.ordinalErr
+		}
 		for i := range c.numPages {
-			pageOrd := int16(i)
+			pageOrd, err := aadOrdinal("page", i)
+			if err != nil {
+				return err
+			}
 			hdrAAD := makeAAD(c.aadPrefix, c.fileUnique, dataPageHeaderModule, c.rowGroupOrdinal, c.columnOrdinal, pageOrd)
 			hdrPlain, err := readDecryptedEnvelopeFrom(pageReader, c.encKey, hdrAAD)
 			if err != nil {
@@ -2409,8 +2572,7 @@ func (c *ColumnWriter) flushFilterPages() (err error) {
 			if err := thrift.NewDecoder(pr).Decode(header); err != nil {
 				return fmt.Errorf("bloom filter: decoding encrypted page header: %w", err)
 			}
-			bodyAAD := makeAAD(c.aadPrefix, c.fileUnique, dataPageBodyModule, c.rowGroupOrdinal, c.columnOrdinal, pageOrd)
-			bodyPlain, err := readDecryptedEnvelopeFrom(pageReader, c.encKey, bodyAAD)
+			bodyPlain, err := c.openPageBody(pageReader, dataPageBodyModule, c.rowGroupOrdinal, c.columnOrdinal, pageOrd)
 			if err != nil {
 				return err
 			}
@@ -2599,6 +2761,9 @@ func (c *ColumnWriter) writeBloomFilter(w io.Writer) error {
 	h.NumBytes = int32(len(filterBytes))
 
 	if c.encKey != nil {
+		if c.ordinalErr != nil {
+			return c.ordinalErr
+		}
 		// Encode the bloom filter header to a temp buffer, then encrypt both modules.
 		var hdrBuf bytes.Buffer
 		e := thrift.NewEncoder(c.header.protocol.NewWriter(&hdrBuf))
@@ -2729,13 +2894,24 @@ func (c *ColumnWriter) writeDataPage(page Page) (int64, error) {
 	plainBodyLen := c.header.page.CompressedPageSize
 
 	if c.encKey != nil {
-		pageOrd := int16(c.numPages)
+		if c.ordinalErr != nil {
+			return 0, c.ordinalErr
+		}
+		pageOrd, err := aadOrdinal("page", c.numPages)
+		if err != nil {
+			return 0, err
+		}
 		body := make([]byte, 0, len(buf.repetitions)+len(buf.definitions)+len(buf.page))
 		body = append(body, buf.repetitions...)
 		body = append(body, buf.definitions...)
 		body = append(body, buf.page...)
-		bodyAAD := makeAAD(c.aadPrefix, c.fileUnique, dataPageBodyModule, c.rowGroupOrdinal, c.columnOrdinal, pageOrd)
-		encBody, err := encryptModule(c.encKey, bodyAAD, body)
+		var encBody []byte
+		if c.ctrPages {
+			encBody, err = encryptCTRPage(c.encKey, body)
+		} else {
+			bodyAAD := makeAAD(c.aadPrefix, c.fileUnique, dataPageBodyModule, c.rowGroupOrdinal, c.columnOrdinal, pageOrd)
+			encBody, err = encryptModule(c.encKey, bodyAAD, body)
+		}
 		if err != nil {
 			return 0, fmt.Errorf("encrypting data page body: %w", err)
 		}
@@ -2800,9 +2976,15 @@ func (c *ColumnWriter) writeDataPage(page Page) (int64, error) {
 // writeEncryptedPages streams buffered data pages with the committed row group
 // ordinal in their AAD. Page buffers stay encrypted, including file-backed ones.
 func (c *ColumnWriter) writeEncryptedPages(output io.Writer, bufferedOrdinal int16) error {
+	if c.ordinalErr != nil {
+		return c.ordinalErr
+	}
 	offset := int64(0)
 	for i := range c.numPages {
-		pageOrdinal := int16(i)
+		pageOrdinal, err := aadOrdinal("page", i)
+		if err != nil {
+			return err
+		}
 		headerAAD := makeAAD(c.aadPrefix, c.fileUnique, dataPageHeaderModule, bufferedOrdinal, c.columnOrdinal, pageOrdinal)
 		headerBytes, err := readDecryptedEnvelopeFrom(c.pageBuffer, c.encKey, headerAAD)
 		if err != nil {
@@ -2812,13 +2994,16 @@ func (c *ColumnWriter) writeEncryptedPages(output io.Writer, bufferedOrdinal int
 		if err := thrift.NewDecoder(c.header.protocol.NewReaderFromBytes(headerBytes)).Decode(&header); err != nil {
 			return err
 		}
-		bodyAAD := makeAAD(c.aadPrefix, c.fileUnique, dataPageBodyModule, bufferedOrdinal, c.columnOrdinal, pageOrdinal)
-		body, err := readDecryptedEnvelopeFrom(c.pageBuffer, c.encKey, bodyAAD)
+		body, err := c.openPageBody(c.pageBuffer, dataPageBodyModule, bufferedOrdinal, c.columnOrdinal, pageOrdinal)
 		if err != nil {
 			return err
 		}
-		bodyAAD = makeAAD(c.aadPrefix, c.fileUnique, dataPageBodyModule, c.rowGroupOrdinal, c.columnOrdinal, pageOrdinal)
-		body, err = encryptModule(c.encKey, bodyAAD, body)
+		if c.ctrPages {
+			body, err = encryptCTRPage(c.encKey, body)
+		} else {
+			bodyAAD := makeAAD(c.aadPrefix, c.fileUnique, dataPageBodyModule, c.rowGroupOrdinal, c.columnOrdinal, pageOrdinal)
+			body, err = encryptModule(c.encKey, bodyAAD, body)
+		}
 		if err != nil {
 			return err
 		}
@@ -2886,10 +3071,18 @@ func (c *ColumnWriter) writeDictionaryPage(output io.Writer, dict Dictionary) (e
 	}
 
 	if c.encKey != nil {
+		if c.ordinalErr != nil {
+			return c.ordinalErr
+		}
 		plainHeaderLen := int32(c.header.buffer.Len())
 		plainBodyLen := c.header.dict.CompressedPageSize
-		bodyAAD := makeAAD(c.aadPrefix, c.fileUnique, dictPageBodyModule, c.rowGroupOrdinal, c.columnOrdinal)
-		encBody, err := encryptModule(c.encKey, bodyAAD, buf.page)
+		var encBody []byte
+		if c.ctrPages {
+			encBody, err = encryptCTRPage(c.encKey, buf.page)
+		} else {
+			bodyAAD := makeAAD(c.aadPrefix, c.fileUnique, dictPageBodyModule, c.rowGroupOrdinal, c.columnOrdinal)
+			encBody, err = encryptModule(c.encKey, bodyAAD, buf.page)
+		}
 		if err != nil {
 			return fmt.Errorf("encrypting dictionary page body: %w", err)
 		}
@@ -2924,6 +3117,19 @@ func (c *ColumnWriter) writeDictionaryPage(output io.Writer, dict Dictionary) (e
 	}
 	c.recordPageStats(int32(c.header.buffer.Len()), &c.header.dict, nil, Value{}, Value{}, false)
 	return nil
+}
+
+// openPageBody decrypts a page body buffered by this column writer.
+// AES_GCM_CTR_V1 page bodies are CTR and have no AAD.
+func (c *ColumnWriter) openPageBody(r io.Reader, module byte, ordinals ...int16) ([]byte, error) {
+	if c.ctrPages {
+		envelope, err := readCTREnvelope(r)
+		if err != nil {
+			return nil, err
+		}
+		return decryptCTRPage(c.encKey, envelope)
+	}
+	return readDecryptedEnvelopeFrom(r, c.encKey, makeAAD(c.aadPrefix, c.fileUnique, module, ordinals...))
 }
 
 // patchEncryptedCompressedSize adjusts TotalCompressedSize after recordPageStats
@@ -3082,7 +3288,11 @@ func (c *ColumnWriter) recordPageStats(headerSize int32, header *format.PageHead
 		})
 
 		c.numRows += page.NumRows()
-		c.totalUnencodedByteArrayBytes += computeUnencodedByteArraySize(page)
+		if c.columnChunk.MetaData.Type == format.ByteArray {
+			size := computeUnencodedByteArraySize(page)
+			c.offsetIndex.UnencodedByteArrayDataBytes = append(c.offsetIndex.UnencodedByteArrayDataBytes, size)
+			c.totalUnencodedByteArrayBytes += size
+		}
 
 		repetitionLevels := page.RepetitionLevels()
 		definitionLevels := page.DefinitionLevels()

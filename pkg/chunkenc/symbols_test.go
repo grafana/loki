@@ -364,3 +364,18 @@ func TestSymbolizerRetainOnly(t *testing.T) {
 		})
 	}
 }
+
+func TestSymbolizerLookupReturnsUsableLabels(t *testing.T) {
+	s := newSymbolizer()
+
+	// "0a" gets normalized to "key_0a" which sorts after b.
+	lbls := labels.FromStrings("0a", "1", "b", "2")
+	syms, err := s.Add(lbls)
+	require.NoError(t, err)
+
+	result, err := s.Lookup(syms, nil)
+	require.NoError(t, err)
+
+	require.Equal(t, "1", result.Get("key_0a"))
+	require.Equal(t, "2", result.Get("b"))
+}

@@ -16,16 +16,17 @@ import (
 )
 
 const (
-	directTimestampFirstStackName                     = "direct (timestamp-first)"
-	directStreamFirstStackName                        = "direct (stream-first)"
-	queryFrontendNoShardTimestampFirstStackName       = "query-frontend + query-scheduler (no sharding, timestamp-first)"
-	queryFrontendShardTimestampFirstStackName         = "query-frontend + query-scheduler (sharding, timestamp-first)"
-	queryFrontendShardLoglineTimestampFirstStackName  = "query-frontend + query-scheduler (sharding, timestamp-first, logline)"
-	queryFrontendShardStreamFirstStackName            = "query-frontend + query-scheduler (sharding, stream-first)"
-	directDataObjStackName                            = "direct (dataobj)"
-	queryFrontendShardDataObjStackName                = "query-frontend + query-scheduler (sharding, dataobj)"
-	queryFrontendShardDataObjAndChunkStackName        = "query-frontend + query-scheduler (sharding, dataobj and chunk)"
-	queryFrontendNoShardMaxQuerySeriesCutoffStackName = "query-frontend + query-scheduler (no sharding, timestamp-first, max query series cutoff)"
+	directTimestampFirstStackName                      = "direct (timestamp-first)"
+	directStreamFirstStackName                         = "direct (stream-first)"
+	queryFrontendNoShardTimestampFirstStackName        = "query-frontend + query-scheduler (no sharding, timestamp-first)"
+	queryFrontendShardTimestampFirstStackName          = "query-frontend + query-scheduler (sharding, timestamp-first)"
+	queryFrontendShardLoglineTimestampFirstStackName   = "query-frontend + query-scheduler (sharding, timestamp-first, logline)"
+	queryFrontendShardStreamFirstStackName             = "query-frontend + query-scheduler (sharding, stream-first)"
+	directDataObjStackName                             = "direct (dataobj)"
+	queryFrontendShardDataObjStackName                 = "query-frontend + query-scheduler (sharding, dataobj)"
+	queryFrontendShardDataObjAndChunkStackName         = "query-frontend + query-scheduler (sharding, dataobj and chunk)"
+	queryFrontendShardDataObjMetastoreGatewayStackName = "query-frontend + query-scheduler (sharding, dataobj, metastore gateway)"
+	queryFrontendNoShardMaxQuerySeriesCutoffStackName  = "query-frontend + query-scheduler (no sharding, timestamp-first, max query series cutoff)"
 )
 
 var (
@@ -39,6 +40,7 @@ var (
 		directDataObjStackName,
 		queryFrontendShardDataObjStackName,
 		queryFrontendShardDataObjAndChunkStackName,
+		queryFrontendShardDataObjMetastoreGatewayStackName,
 		queryFrontendNoShardMaxQuerySeriesCutoffStackName,
 	}
 )
@@ -109,9 +111,6 @@ type stackOptions struct {
 	// maxQuerySeriesCutoff turns on MaxQuerySeriesCutoff in every engine the stack
 	// runs, in the querier and in the query-frontend.
 	maxQuerySeriesCutoff bool
-	// maxQuerySeriesCutoffDryRun turns on MaxQuerySeriesCutoffDryRun in every engine the stack
-	// builds.
-	maxQuerySeriesCutoffDryRun bool
 
 	// queryShardingEnabled turns query sharding on in the query-frontend. The direct stacks ignore it.
 	queryShardingEnabled bool
@@ -144,18 +143,11 @@ func withLogline() stackOption {
 	return func(o *stackOptions) { o.loglineEnabled = true }
 }
 
-// withMaxQuerySeriesCutoffDryRun returns the stackOption that turns on MaxQuerySeriesCutoffDryRun
-// in every engine the stack builds.
-func withMaxQuerySeriesCutoffDryRun() stackOption {
-	return func(o *stackOptions) { o.maxQuerySeriesCutoffDryRun = true }
-}
-
 // newEngineOpts returns the default engine options, changed by o.
 func newEngineOpts(o stackOptions) logql.EngineOpts {
 	var engineOpts logql.EngineOpts
 	flagext.DefaultValues(&engineOpts)
 	engineOpts.MaxQuerySeriesCutoff = o.maxQuerySeriesCutoff
-	engineOpts.MaxQuerySeriesCutoffDryRun = o.maxQuerySeriesCutoffDryRun
 	return engineOpts
 }
 
@@ -178,10 +170,10 @@ func newChunkQuerier(t *testing.T, stores *scriptStores) logql.Querier {
 
 // newDataObjQuerierFunc returns a newScriptQuerierFunc whose querier reads the streams of
 // stream-first requests from data objects, from dataObjQueryStart on. It does so only for requests
-// that the caller marked eligible.
-func newDataObjQuerierFunc(dataObjQueryStart time.Time) newScriptQuerierFunc {
+// that the caller marked eligible. opts change the querier.
+func newDataObjQuerierFunc(dataObjQueryStart time.Time, opts ...scriptQuerierOption) newScriptQuerierFunc {
 	return func(t *testing.T, stores *scriptStores) logql.Querier {
-		return newScriptQuerier(t, stores, dataObjQueryStart)
+		return newScriptQuerier(t, stores, dataObjQueryStart, opts...)
 	}
 }
 
@@ -199,6 +191,8 @@ func (l execLimits) MaxQuerySeries(string) int {
 	}
 	return defaultMaxQuerySeries()
 }
+
+func (execLimits) MaxQueryIntermediateSeries(string) int { return 0 }
 
 func (execLimits) MaxQueryRange(context.Context, string) time.Duration { return 0 }
 

@@ -56,12 +56,6 @@ func TestProducer_ProduceRecord(t *testing.T) {
 			StreamHash: 0x1,
 			TotalSize:  100,
 		},
-		ShardRateBucket: &proto.ShardRateBucket{
-			BucketStart: 100,
-			Size_:       200,
-			Pushes:      2,
-		},
-		ShardCount: 3,
 	}
 	require.NoError(t, p.ProduceRecord(context.Background(), &rec))
 	require.Equal(t, "zone1", rec.Zone)

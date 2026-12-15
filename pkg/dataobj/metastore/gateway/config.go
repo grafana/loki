@@ -16,6 +16,7 @@ import (
 	"github.com/grafana/dskit/netutil"
 	"github.com/grafana/dskit/ring"
 
+	util_flagext "github.com/grafana/loki/v3/pkg/util/flagext"
 	util_log "github.com/grafana/loki/v3/pkg/util/log"
 	lokiring "github.com/grafana/loki/v3/pkg/util/ring"
 )
@@ -33,12 +34,13 @@ var instanceNumberRegexp = regexp.MustCompile(`^.*-(\d+)$`)
 
 // Config configures the dataobj-metastore-gateway.
 type Config struct {
-	Ring RingConfig `yaml:"ring" doc:"description=Defines the ring of the dataobj-metastore-gateway. The gateways register in it. This block supports inheriting configuration from the common ring section."`
+	Ring RingConfig `yaml:"ring" category:"experimental" doc:"description=Defines the ring of the dataobj-metastore-gateway. The gateways register in it. This block supports inheriting configuration from the common ring section."`
 }
 
-// RegisterFlags registers the flags of the gateway.
+// RegisterFlags registers the flags of the gateway. The description of each flag starts with
+// "Experimental:".
 func (cfg *Config) RegisterFlags(f *flag.FlagSet) {
-	cfg.Ring.RegisterFlags(f)
+	util_flagext.RegisterExperimental(f, cfg.Ring.RegisterFlags)
 }
 
 // ValidateServer returns an error when an option is not valid for a gateway.
@@ -56,19 +58,19 @@ func (cfg *Config) ValidateServer() error {
 //   - A running gateway removes each gateway whose last heartbeat is older than 10 heartbeat timeouts.
 //   - The replication factor is 3.
 type RingConfig struct {
-	KVStore              kv.Config     `yaml:"kvstore" doc:"description=The key-value store of the ring. The gateways and the processes that read the ring must use the same store and prefix."`
-	HeartbeatPeriod      time.Duration `yaml:"heartbeat_period"`
-	HeartbeatTimeout     time.Duration `yaml:"heartbeat_timeout"`
-	ZoneAwarenessEnabled bool          `yaml:"zone_awareness_enabled"`
+	KVStore              kv.Config     `yaml:"kvstore" category:"experimental" doc:"description=The key-value store of the ring. The gateways and the processes that read the ring must use the same store and prefix."`
+	HeartbeatPeriod      time.Duration `yaml:"heartbeat_period" category:"experimental"`
+	HeartbeatTimeout     time.Duration `yaml:"heartbeat_timeout" category:"experimental"`
+	ZoneAwarenessEnabled bool          `yaml:"zone_awareness_enabled" category:"experimental"`
 
-	SpreadMinimizingZones flagext.StringSliceCSV `yaml:"spread_minimizing_zones"`
+	SpreadMinimizingZones flagext.StringSliceCSV `yaml:"spread_minimizing_zones" category:"experimental"`
 
-	InstanceID             string   `yaml:"instance_id" doc:"default=<hostname>"`
-	InstanceInterfaceNames []string `yaml:"instance_interface_names" doc:"default=[<private network interfaces>]"`
-	InstancePort           int      `yaml:"instance_port"`
-	InstanceAddr           string   `yaml:"instance_addr"`
-	InstanceZone           string   `yaml:"instance_availability_zone"`
-	EnableIPv6             bool     `yaml:"instance_enable_ipv6"`
+	InstanceID             string   `yaml:"instance_id" category:"experimental" doc:"default=<hostname>"`
+	InstanceInterfaceNames []string `yaml:"instance_interface_names" category:"experimental" doc:"default=[<private network interfaces>]"`
+	InstancePort           int      `yaml:"instance_port" category:"experimental"`
+	InstanceAddr           string   `yaml:"instance_addr" category:"experimental"`
+	InstanceZone           string   `yaml:"instance_availability_zone" category:"experimental"`
+	EnableIPv6             bool     `yaml:"instance_enable_ipv6" category:"experimental"`
 
 	// ListenPort is the gRPC listen port. The instance advertises it when InstancePort is 0.
 	ListenPort int `yaml:"-"`

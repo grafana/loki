@@ -1069,6 +1069,12 @@ func TestShardedPostings(t *testing.T) {
 	require.Equal(t, false, shardedPostings.Next())
 }
 
+func TestNewShardedPostingsKeepsEmptyPostings(t *testing.T) {
+	p := NewShardedPostings(EmptyPostings(), NewShard(0, 2), FingerprintOffsets{{0, 0}})
+	require.True(t, IsEmptyPostingsType(p))
+	require.False(t, IsEmptyPostingsType(NewShardedPostings(NewListPostings([]storage.SeriesRef{1}), NewShard(0, 2), FingerprintOffsets{{0, 0}})))
+}
+
 func newShardBoundaryPostings(refs []storage.SeriesRef) Postings {
 	return NewShardedPostings(NewListPostings(refs), NewShard(1, 4), FingerprintOffsets{
 		{0, 0}, {5, 1 << 62}, {10, 1 << 63}, {15, 3 << 62},
@@ -1261,4 +1267,16 @@ func BenchmarkMergedPostings(b *testing.B) {
 			})
 		}
 	}
+}
+
+func TestMemPostings_LabelValuesFiltered(t *testing.T) {
+	p := NewMemPostings()
+	for i := 1; i <= 100; i++ {
+		p.Add(storage.SeriesRef(i), labels.FromStrings("a", strconv.Itoa(i)))
+	}
+
+	got := p.LabelValuesFiltered("a", func(v string) bool { return len(v) == 1 })
+	sort.Strings(got)
+	require.Equal(t, []string{"1", "2", "3", "4", "5", "6", "7", "8", "9"}, got)
+	require.Empty(t, p.LabelValuesFiltered("missing", func(string) bool { return true }))
 }

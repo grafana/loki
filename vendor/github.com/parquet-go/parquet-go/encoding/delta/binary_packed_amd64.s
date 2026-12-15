@@ -129,45 +129,25 @@ TEXT ·blockBitWidthsInt32AVX2(SB), NOSPLIT, $0-16
     MOVQ bitWidths+0(FP), AX
     MOVQ block+8(FP), BX
 
-    // AVX2 only has signed comparisons (and min/max), we emulate working on
-    // unsigned values by adding -2^31 to the values. Y5 is a vector of -2^31
-    // used to offset 8 packed 32 bits integers in other YMM registers where
-    // the block data are loaded.
-    VPCMPEQD Y5, Y5, Y5
-    VPSLLD $31, Y5, Y5
-
+    // OR preserves the highest set bit across all unsigned values, which
+    // is all that is needed to compute the mini-block's bit width.
     XORQ DI, DI
 loop:
-    VPBROADCASTD (BX), Y0 // max
-    VPADDD Y5, Y0, Y0
+    VMOVDQU (BX), Y0
+    VMOVDQU 32(BX), Y1
+    VPOR 64(BX), Y0, Y0
+    VPOR 96(BX), Y1, Y1
+    VPOR Y1, Y0, Y0
 
-    VMOVDQU (BX), Y1
-    VMOVDQU 32(BX), Y2
-    VMOVDQU 64(BX), Y3
-    VMOVDQU 96(BX), Y4
-
-    VPADDD Y5, Y1, Y1
-    VPADDD Y5, Y2, Y2
-    VPADDD Y5, Y3, Y3
-    VPADDD Y5, Y4, Y4
-
-    VPMAXSD Y2, Y1, Y1
-    VPMAXSD Y4, Y3, Y3
-    VPMAXSD Y3, Y1, Y1
-    VPMAXSD Y1, Y0, Y0
-
-    VPERM2I128 $1, Y0, Y0, Y1
-    VPMAXSD Y1, Y0, Y0
-
-    VPSHUFD $0b00011011, Y0, Y1
-    VPMAXSD Y1, Y0, Y0
-    VPSUBD Y5, Y0, Y0
+    VEXTRACTI128 $1, Y0, X1
+    VPOR X1, X0, X0
+    VPSRLDQ $8, X0, X1
+    VPOR X1, X0, X0
 
     MOVQ X0, CX
     MOVL CX, DX
     SHRQ $32, CX
-    CMPL CX, DX
-    CMOVLHI CX, DX
+    ORL CX, DX
 
     LZCNTL DX, DX
     NEGL DX

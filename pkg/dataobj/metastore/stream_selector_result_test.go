@@ -428,12 +428,12 @@ func newStreamSelectorTestScenario(ctx context.Context, rng *rand.Rand, layout s
 	return scenario
 }
 
-// randomRequest returns a stream selector with at least one matcher.
+// randomRequest returns a stream selector with at least one matcher. It can also hold filters, and
+// match-all selectors that the stream selector ignores.
 func (s *streamSelectorTestScenario) randomRequest(rng *rand.Rand) testRequest {
 	values := []*labels.Matcher{
 		labels.MustNewMatcher(labels.MatchEqual, "app", "a1"),
 		labels.MustNewMatcher(labels.MatchRegexp, "app", "a0|a1"),
-		labels.MustNewMatcher(labels.MatchRegexp, "app", ".*"),
 		labels.MustNewMatcher(labels.MatchEqual, "env", "e0"),
 		labels.MustNewMatcher(labels.MatchNotEqual, "env", "e1"),
 		labels.MustNewMatcher(labels.MatchEqual, "team", "t0"),
@@ -442,6 +442,8 @@ func (s *streamSelectorTestScenario) randomRequest(rng *rand.Rand) testRequest {
 		labels.MustNewMatcher(labels.MatchNotEqual, "env", "e1"),
 		labels.MustNewMatcher(labels.MatchEqual, "team", ""),
 		labels.MustNewMatcher(labels.MatchRegexp, "env", "e0|"),
+		labels.MustNewMatcher(labels.MatchRegexp, "env", ".*"),
+		labels.MustNewMatcher(labels.MatchRegexp, "team", ".*"),
 	}
 
 	request := testRequest{matchers: []*labels.Matcher{values[rng.IntN(len(values))]}}
@@ -453,7 +455,7 @@ func (s *streamSelectorTestScenario) randomRequest(rng *rand.Rand) testRequest {
 		request.matchers = append(request.matchers, pool[rng.IntN(len(pool))])
 	}
 
-	if !slices.ContainsFunc(request.matchers, func(m *labels.Matcher) bool { return !isFilter(m) }) {
+	if _, matchers := splitSelectors(request.matchers); len(matchers) == 0 {
 		request.matchers = append(request.matchers, values[0])
 	}
 
@@ -492,12 +494,7 @@ func (s *streamSelectorTestScenario) labelRowOf(row testRow) postings.LabelRow {
 // follows the read order of the stream selector. include drops rows, as a pushed down shard bucket
 // range does.
 func (s *streamSelectorTestScenario) feedRows(request testRequest, include func(postings.LabelRow) bool, scan rowScan) {
-	var values []*labels.Matcher
-	for _, m := range request.matchers {
-		if !isFilter(m) {
-			values = append(values, m)
-		}
-	}
+	_, values := splitSelectors(request.matchers)
 	filterNames := filtersOf(request.matchers).names
 	const postingsSections = 2
 
@@ -529,13 +526,8 @@ func (s *streamSelectorTestScenario) feedRows(request testRequest, include func(
 	}
 }
 
-func filtersOf(matchers []*labels.Matcher) selectorFilters {
-	var filters []*labels.Matcher
-	for _, m := range matchers {
-		if isFilter(m) {
-			filters = append(filters, m)
-		}
-	}
+func filtersOf(selectors []*labels.Matcher) selectorFilters {
+	filters, _ := splitSelectors(selectors)
 	compiled, err := compileAll(filters)
 	if err != nil {
 		panic(err)
@@ -543,15 +535,11 @@ func filtersOf(matchers []*labels.Matcher) selectorFilters {
 	return newSelectorFilters(compiled)
 }
 
-// matcherCountOf returns the number of matchers of the request that are not filters.
-func matcherCountOf(matchers []*labels.Matcher) int {
-	count := 0
-	for _, m := range matchers {
-		if !isFilter(m) {
-			count++
-		}
-	}
-	return count
+// matcherCountOf returns the number of matchers of the request. A filter or a match-all selector is
+// not a matcher.
+func matcherCountOf(selectors []*labels.Matcher) int {
+	_, matchers := splitSelectors(selectors)
+	return len(matchers)
 }
 
 // unbucketedResult returns the streams of each section that an unbucketed scan lists for the
@@ -614,10 +602,7 @@ func (s *streamSelectorTestScenario) streamsWithARowInWindow(request testRequest
 					continue
 				}
 				inWindow := request.window.isUnbounded() || (row.maxNS >= request.window.startNS && row.minNS <= request.window.endNS)
-				readByMatcher := slices.ContainsFunc(request.matchers, func(m *labels.Matcher) bool {
-					return m.Name == row.name && (isFilter(m) || m.Matches(row.value))
-				})
-				if inWindow && readByMatcher {
+				if inWindow && readsRow(request.matchers, row) {
 					result[section] = append(result[section], int64(id))
 					break
 				}
@@ -639,17 +624,29 @@ func (s *streamSelectorTestScenario) rowsListingResult(request testRequest, resu
 
 	var rows []testRow
 	for _, row := range s.rows {
-		readByMatcher := slices.ContainsFunc(request.matchers, func(m *labels.Matcher) bool {
-			return m.Name == row.name && (isFilter(m) || m.Matches(row.value))
-		})
 		span := s.labelRowOf(row)
 		overlapsWindow := row.maxNS >= request.window.startNS && row.minNS <= request.window.endNS
 		listsStream := slices.ContainsFunc(row.streamIDs, func(id int64) bool { return slices.Contains(listed, id) })
-		if row.section == result.Section && readByMatcher && overlapsWindow && span.MaxShardBucket >= from && span.MinShardBucket <= to && listsStream {
+		if row.section == result.Section && readsRow(request.matchers, row) && overlapsWindow && span.MaxShardBucket >= from && span.MinShardBucket <= to && listsStream {
 			rows = append(rows, row)
 		}
 	}
 	return rows
+}
+
+// splitSelectors splits the selectors as the stream selector does. It drops the match-all
+// selectors.
+func splitSelectors(selectors []*labels.Matcher) (filters, matchers []*labels.Matcher) {
+	return newBucketedStreamSelector(selectors, nil).splitFiltersAndMatchers()
+}
+
+// readsRow reports whether the stream selector of the request reads the label row. A filter reads
+// every row of its label. A matcher reads the rows with a value that it matches. A match-all
+// selector reads no row.
+func readsRow(selectors []*labels.Matcher, row testRow) bool {
+	filters, matchers := splitSelectors(selectors)
+	return slices.ContainsFunc(filters, func(m *labels.Matcher) bool { return m.Name == row.name }) ||
+		slices.ContainsFunc(matchers, func(m *labels.Matcher) bool { return m.Name == row.name && m.Matches(row.value) })
 }
 
 // mustNotFail panics when err is not nil. The label rows of a stream selector test scenario are valid.

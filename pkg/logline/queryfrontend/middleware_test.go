@@ -2817,7 +2817,7 @@ func TestPrefetchFilter_LookupErrorDoesNotRelabelPassthroughIntervals(t *testing
 	require.Equal(t, int64(2), querierCalls.Load())
 	require.Zero(t, gotHints.Load())
 	require.Equal(t, 1.0, testutil.ToFloat64(metrics.passthroughSubRequests.WithLabelValues("ingester_window")))
-	require.Equal(t, 1.0, testutil.ToFloat64(metrics.hintPassthrough.WithLabelValues("error")))
+	require.Equal(t, 1.0, testutil.ToFloat64(metrics.hintPassthrough.WithLabelValues("filter", "error")))
 
 	loglineStats := resp.(*queryrange.LokiResponse).Statistics.Logline
 	require.Equal(t, hintStatusError, loglineStats.HintStatus)
@@ -4801,6 +4801,7 @@ func (splitByRangeLimits) QuerySplitDuration(string) time.Duration              
 func (splitByRangeLimits) MaxQueryParallelism(context.Context, string) int      { return 4 }
 func (splitByRangeLimits) QueryTimeout(context.Context, string) time.Duration   { return time.Minute }
 func (splitByRangeLimits) MaxQuerySeries(string) int                            { return 10000 }
+func (splitByRangeLimits) MaxQueryIntermediateSeries(string) int                { return 0 }
 func (splitByRangeLimits) StreamFirstExecutionEnabled(string) bool              { return false }
 func (splitByRangeLimits) MaxQueryRange(context.Context, string) time.Duration  { return 0 }
 func (splitByRangeLimits) BlockedQueries(context.Context, string) []*validation.BlockedQuery {
@@ -5681,6 +5682,54 @@ func TestPrefetch_QueryGroup(t *testing.T) {
 		require.Equal(t, ms(splitEnd), through)
 		require.Empty(t, responseHeader(resp, httpreq.LokiQueryGroupEstimatedBytesHeader))
 	})
+}
+
+func TestPrefetch_QueryGroupInstantRequests(t *testing.T) {
+	now := time.Now().Truncate(time.Millisecond)
+	groupFrom := now.Add(-72 * time.Hour)
+	stored := groupFrom.Add(30 * time.Minute)
+	ms := func(t time.Time) model.Time { return model.TimeFromUnixNano(t.UnixNano()) }
+
+	for name, tc := range map[string]struct {
+		ts             time.Time
+		estimate       string
+		stats, lookups int
+	}{
+		"ingester window without an estimate": {ts: now},
+		"stored window without an estimate":   {ts: stored, stats: 1, lookups: 1},
+		"stored window with an estimate":      {ts: stored, estimate: "1000", lookups: 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var statsReqs []*logproto.IndexStatsRequest
+			querier := queryrangebase.HandlerFunc(func(_ context.Context, req queryrangebase.Request) (queryrangebase.Response, error) {
+				if r, ok := req.(*logproto.IndexStatsRequest); ok {
+					statsReqs = append(statsReqs, r)
+					return &queryrange.IndexStatsResponse{Response: &logproto.IndexStatsResponse{Bytes: 1000}}, nil
+				}
+				return metricInstantResponse(1, tc.ts), nil
+			})
+			hp := &mockHintProvider{hints: &hintprovider.Hints{}}
+			limits := mockLimits{defaultMinQueryBytes: 500, groupPlanning: true}
+			handler := buildStack(hp, Config{QueryIngestersWithin: 2 * time.Hour, NgramLength: 3}, newTestMetrics(), querier, limits)
+			req := newTestLokiInstantRequest(`sum(count_over_time({job="test"} |= "error" [30m]))`, tc.ts)
+			resp, err := handler.Do(queryGroupContext(groupFrom, now, tc.estimate), req)
+			require.NoError(t, err)
+
+			// The request gates on and looks up its own window only.
+			require.Len(t, statsReqs, tc.stats)
+			for _, r := range statsReqs {
+				require.Equal(t, ms(tc.ts.Add(-30*time.Minute)), r.From)
+				require.Equal(t, ms(tc.ts), r.Through)
+			}
+			require.Equal(t, tc.lookups, hp.Calls())
+			if tc.lookups > 0 {
+				from, through := hp.Window()
+				require.Equal(t, ms(tc.ts.Add(-30*time.Minute)), from)
+				require.Equal(t, ms(tc.ts), through)
+			}
+			require.Empty(t, responseHeader(resp, httpreq.LokiQueryGroupEstimatedBytesHeader))
+		})
+	}
 }
 
 func TestPrefetch_QueryGroupLaterSplitsReadCachedDays(t *testing.T) {

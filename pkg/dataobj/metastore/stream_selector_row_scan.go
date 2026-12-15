@@ -284,8 +284,9 @@ func (rs *selectorRowScan) selectorMatchesWithPresence(crossBucketPresence filte
 }
 
 // selectorFilters are the filters of a stream selector. A filter is a selector that matches the
-// empty value, such as env!="dev", so it also matches the streams that lack its label. The type
-// indexes the filters by label name, to find the filters that a label row concerns.
+// empty value, such as env!="dev", so it also matches the streams that lack its label. A match-all
+// selector is not a filter. The type indexes the filters by label name, to find the filters that a
+// label row concerns.
 type selectorFilters struct {
 	// filters holds the filters, and names holds their label names, by filter index.
 	filters []*labels.Matcher

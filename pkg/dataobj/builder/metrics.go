@@ -16,6 +16,7 @@ type metrics struct {
 	recordFailures        prometheus.Counter
 	droppedRecords        prometheus.Counter
 	disabledTenantRecords prometheus.Counter
+	expiredEntries        prometheus.Counter
 	sizeEstimate          prometheus.Gauge
 
 	flushWaitSeconds prometheus.Counter
@@ -54,6 +55,10 @@ func newMetrics(r prometheus.Registerer) *metrics {
 		disabledTenantRecords: promauto.With(r).NewCounter(prometheus.CounterOpts{
 			Name: "loki_dataobj_builder_disabled_tenant_records_total",
 			Help: "Total number of records that the builder dropped because their tenant has the dataobj-builder disabled.",
+		}),
+		expiredEntries: promauto.With(r).NewCounter(prometheus.CounterOpts{
+			Name: "loki_dataobj_builder_expired_entries_total",
+			Help: "Total number of log entries that the builder dropped because they are older than the retention period of their tenant plus a buffer of one hour. The builder logs the count of each tenant when it flushes.",
 		}),
 		sizeEstimate: promauto.With(r).NewGauge(prometheus.GaugeOpts{
 			Name: "loki_dataobj_builder_size_estimate_bytes",

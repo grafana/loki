@@ -34,6 +34,10 @@ type Reader interface {
 	// LabelValues returns the possible label values for the given label name.
 	LabelValues(name string, matchers ...*labels.Matcher) ([]string, error)
 
+	// LabelValuesFiltered returns the values of label name for which filter
+	// returns true, without accumulating the others.
+	LabelValuesFiltered(name string, filter func(string) bool) ([]string, error)
+
 	// LabelNames returns the unique label names present in the index in
 	// sorted order.
 	LabelNames(matchers ...*labels.Matcher) ([]string, error)
@@ -49,6 +53,11 @@ type Reader interface {
 	// postings list.
 	// The caller owns the returned scan and must Close it.
 	NewSeriesScan() SeriesScan
+
+	// NewOrderedChunkScan opens a scan over immutable, fingerprint-ordered
+	// series records. The scan must remain readable after the file is removed
+	// from the cache. The caller must Close it before closing the reader.
+	NewOrderedChunkScan() (*OrderedChunkScan, error)
 
 	// Size returns the size of the underlying index in bytes.
 	Size() int64

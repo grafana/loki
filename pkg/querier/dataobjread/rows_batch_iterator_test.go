@@ -1,6 +1,7 @@
 package dataobjread
 
 import (
+	"fmt"
 	"testing"
 
 	"github.com/prometheus/prometheus/model/labels"
@@ -54,7 +55,7 @@ func TestRowsBatchIterator(t *testing.T) {
 	})
 
 	t.Run("it keeps returning false and the zero row after the last row", func(t *testing.T) {
-		it := newTestRowsBatchIterator(t, newTestBatch(t, pool, testRow{streamLabels: `{app="a"}`, timestampSec: 1, line: "one"}))
+		it := newTestRowsBatchIterator(t, newTestBatch(t, pool, testRow{streamLabels: `{app="a"}`, timestampSec: 1, line: "one", metadata: `{level="error"}`}))
 
 		require.True(t, it.Next())
 		require.False(t, it.Next())
@@ -68,14 +69,14 @@ func TestRowsBatchIterator(t *testing.T) {
 		it := newTestRowsBatchIterator(t, batch)
 
 		require.True(t, it.Next())
-		require.Nil(t, it.At().line)
+		require.Nil(t, it.At().line.UnsafeData)
 	})
 
 	t.Run("it returns empty metadata when the batch has no metadata column", func(t *testing.T) {
 		it := newTestRowsBatchIterator(t, newTestBatch(t, pool, testRow{streamLabels: `{app="a"}`, timestampSec: 1, line: "one"}))
 
 		require.True(t, it.Next())
-		require.Equal(t, labels.EmptyLabels(), it.At().metadata)
+		require.True(t, it.At().metadata.IsEmpty())
 	})
 
 	t.Run("the zero iterator yields no row and closes without effect", func(t *testing.T) {
@@ -114,7 +115,7 @@ func TestRowsBatchIterator(t *testing.T) {
 
 	t.Run("after Close, Next returns false and At returns the zero row", func(t *testing.T) {
 		it := newTestRowsBatchIterator(t, newTestBatch(t, pool,
-			testRow{streamLabels: `{app="a"}`, timestampSec: 1, line: "one"},
+			testRow{streamLabels: `{app="a"}`, timestampSec: 1, line: "one", metadata: `{level="error"}`},
 			testRow{streamLabels: `{app="a"}`, timestampSec: 2, line: "two"},
 		))
 
@@ -129,11 +130,46 @@ func TestRowsBatchIterator(t *testing.T) {
 		it := newTestRowsBatchIterator(t, newTestBatch(t, pool, testRow{streamLabels: `{app="a"}`, timestampSec: 1, line: "one"}))
 
 		require.True(t, it.Next())
-		line := it.At().line
+		line := it.At().line.UnsafeData
 		require.Equal(t, "one", string(line))
 
 		it.Close()
 		require.Equal(t, []byte{0xA5, 0xA5, 0xA5}, line)
+	})
+
+	t.Run("two iterators that are open at the same time keep their own metadata", func(t *testing.T) {
+		first := newTestRowsBatchIterator(t, newTestBatch(t, pool, testRow{streamLabels: `{app="a"}`, timestampSec: 1, line: "one", metadata: `{level="error"}`}))
+		second := newTestRowsBatchIterator(t, newTestBatch(t, pool, testRow{streamLabels: `{app="a"}`, timestampSec: 1, line: "one", metadata: `{level="debug"}`}))
+
+		require.True(t, first.Next())
+		require.True(t, second.Next())
+
+		require.Equal(t, `{level="error"}`, first.At().metadata.String())
+		require.Equal(t, `{level="debug"}`, second.At().metadata.String())
+	})
+
+	t.Run("a row with metadata allocates nothing once the metadata buffer is large enough", func(t *testing.T) {
+		if labels.ImplementationName != "stringlabels" {
+			t.Skip("only the stringlabels implementation builds the labels without an allocation")
+		}
+
+		const runs = 100
+		rows := make([]testRow, runs+10)
+		for i := range rows {
+			rows[i] = testRow{
+				streamLabels: `{app="a"}`,
+				timestampSec: int64(i + 1),
+				line:         "line",
+				metadata:     fmt.Sprintf(`{level="error", trace_id="%016d"}`, i),
+			}
+		}
+		it := newTestRowsBatchIterator(t, newTestBatch(t, pool, rows...))
+		require.True(t, it.Next())
+
+		allocs := testing.AllocsPerRun(runs, func() { it.Next() })
+
+		require.Zero(t, allocs)
+		require.True(t, it.Next(), "the iterator must still have rows, or the runs above measured nothing")
 	})
 }
 
@@ -164,7 +200,7 @@ func drainRows(it *rowsBatchIterator) []rowView {
 		currRow := it.At()
 		rows = append(rows, rowView{
 			TimestampSec: currRow.timestamp / 1e9,
-			Line:         string(currRow.line),
+			Line:         currRow.line.SafeCopyString(),
 			Metadata:     currRow.metadata.String(),
 			Stream:       currRow.stream.streamLabels.String(),
 			StreamHash:   currRow.stream.streamHash,

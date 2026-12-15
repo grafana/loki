@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/pkg/errors"
 
@@ -17,6 +18,7 @@ import (
 
 	"github.com/grafana/loki/v3/pkg/storage/chunk"
 	"github.com/grafana/loki/v3/pkg/storage/chunk/fetcher"
+	"github.com/grafana/loki/v3/pkg/storage/stores/index"
 	"github.com/grafana/loki/v3/pkg/storage/stores/index/stats"
 	"github.com/grafana/loki/v3/pkg/storage/stores/shipper/indexshipper/tsdb/sharding"
 )
@@ -69,6 +71,10 @@ func (m mockStore) HasForSeries(_, _ model.Time) (sharding.ForSeries, bool) {
 	return nil, false
 }
 
+func (m mockStore) OpenChunkCursors(context.Context, string, model.Time, model.Time, ...*labels.Matcher) ([]sharding.ChunkCursor, error) {
+	return nil, nil
+}
+
 func (m mockStore) HasChunkSizingInfo(_, _ model.Time) bool {
 	return false
 }
@@ -78,6 +84,70 @@ func (m mockStore) GetChunkRefsWithSizingInfo(_ context.Context, _ string, _, _ 
 }
 
 func (m mockStore) Stop() {}
+
+type queryLengthLimit time.Duration
+
+func (l queryLengthLimit) MaxQueryLength(context.Context, string) time.Duration {
+	return time.Duration(l)
+}
+
+type cursorIndexReader struct {
+	index.Reader
+	open    func(from, through model.Time)
+	cursors []sharding.ChunkCursor
+	openErr error
+}
+
+func (r cursorIndexReader) OpenChunkCursors(_ context.Context, _ string, from, through model.Time, _ ...*labels.Matcher) ([]sharding.ChunkCursor, error) {
+	if r.open != nil {
+		r.open(from, through)
+	}
+	return r.cursors, r.openErr
+}
+
+func TestCompositeStoreOpenChunkCursorsTimeRanges(t *testing.T) {
+	store := NewCompositeStore(queryLengthLimit(50 * time.Millisecond))
+	var visited [][2]model.Time
+	reader := cursorIndexReader{open: func(from, through model.Time) {
+		visited = append(visited, [2]model.Time{from, through})
+	}}
+	store.AddStore(20, nil, reader, nil, nil)
+	store.AddStore(100, nil, reader, nil, nil)
+
+	cursors, err := store.OpenChunkCursors(t.Context(), "synthetic", 55, 125)
+	require.NoError(t, err)
+	require.Empty(t, cursors)
+	require.Equal(t, [][2]model.Time{{55, 99}, {100, 125}}, visited)
+
+	_, err = store.OpenChunkCursors(t.Context(), "synthetic", 25, 90)
+	require.ErrorContains(t, err, "query time range exceeds the limit")
+}
+
+type closeTrackingChunkCursor struct {
+	sharding.ChunkCursor
+	closed   bool
+	closeErr error
+}
+
+func (c *closeTrackingChunkCursor) Close() error {
+	c.closed = true
+	return c.closeErr
+}
+
+func TestCompositeStoreChunkCursorsCloseOnOpenError(t *testing.T) {
+	store := NewCompositeStore(queryLengthLimit(time.Hour))
+	openErr := errors.New("index read failed")
+	closeErr := errors.New("cursor close failed")
+	cursor := &closeTrackingChunkCursor{closeErr: closeErr}
+	store.AddStore(20, nil, cursorIndexReader{cursors: []sharding.ChunkCursor{cursor}}, nil, nil)
+	store.AddStore(100, nil, cursorIndexReader{openErr: openErr}, nil, nil)
+
+	cursors, err := store.OpenChunkCursors(t.Context(), "synthetic", 55, 125)
+	require.ErrorIs(t, err, openErr)
+	require.ErrorIs(t, err, closeErr)
+	require.Nil(t, cursors)
+	require.True(t, cursor.closed)
+}
 
 func TestCompositeStore(t *testing.T) {
 	type result struct {
