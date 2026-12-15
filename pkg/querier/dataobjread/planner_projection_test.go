@@ -95,8 +95,41 @@ func TestNewProjectionPlan(t *testing.T) {
 			wantColumns:             []logs.ColumnType{logs.ColumnTypeStreamID, logs.ColumnTypeTimestamp, logs.ColumnTypeMetadata},
 			wantMetadataPrefetchSet: metadata.PrefetchSet{AllMetadata: true},
 		},
-		"a non-sum vector aggregation reads all metadata, because only a sum may reduce labels at the source": {
+		"max over count_over_time reads all metadata, because group pushdown is not allowed for this pair": {
 			query:                   `max by (app) (count_over_time({app="x"}[1m]))`,
+			wantColumns:             []logs.ColumnType{logs.ColumnTypeStreamID, logs.ColumnTypeTimestamp, logs.ColumnTypeMetadata},
+			wantMetadataPrefetchSet: metadata.PrefetchSet{AllMetadata: true},
+		},
+		"max by over max_over_time narrows the metadata to the grouping key and the unwrapped name": {
+			query:                   `max by (app) (max_over_time({app="x"} | unwrap duration | __error__="" [1m]))`,
+			wantColumns:             []logs.ColumnType{logs.ColumnTypeStreamID, logs.ColumnTypeTimestamp},
+			wantMetadata:            []string{"__error__", "__error_details__", "app", "duration"},
+			wantMetadataPrefetchSet: metadata.PrefetchSet{MetadataNames: []string{"__error__", "__error_details__", "app", "duration"}},
+		},
+		"min by over min_over_time narrows the metadata to the grouping key and the unwrapped name": {
+			query:                   `min by (app) (min_over_time({app="x"} | unwrap duration | __error__="" [1m]))`,
+			wantColumns:             []logs.ColumnType{logs.ColumnTypeStreamID, logs.ColumnTypeTimestamp},
+			wantMetadata:            []string{"__error__", "__error_details__", "app", "duration"},
+			wantMetadataPrefetchSet: metadata.PrefetchSet{MetadataNames: []string{"__error__", "__error_details__", "app", "duration"}},
+		},
+		"min with no grouping over min_over_time reads only the unwrapped name and the error labels": {
+			query:                   `min(min_over_time({app="x"} | unwrap duration | __error__="" [1m]))`,
+			wantColumns:             []logs.ColumnType{logs.ColumnTypeStreamID, logs.ColumnTypeTimestamp},
+			wantMetadata:            []string{"__error__", "__error_details__", "duration"},
+			wantMetadataPrefetchSet: metadata.PrefetchSet{MetadataNames: []string{"__error__", "__error_details__", "duration"}},
+		},
+		"max by the unwrapped name reads all metadata, because its grouping is not pushed down": {
+			query:                   `max by (duration) (max_over_time({app="x"} | unwrap duration | __error__="" [1m]))`,
+			wantColumns:             []logs.ColumnType{logs.ColumnTypeStreamID, logs.ColumnTypeTimestamp, logs.ColumnTypeMetadata},
+			wantMetadataPrefetchSet: metadata.PrefetchSet{AllMetadata: true},
+		},
+		"min without over min_over_time reads all metadata, because it cannot list the surviving keys": {
+			query:                   `min without (app) (min_over_time({app="x"} | unwrap duration | __error__="" [1m]))`,
+			wantColumns:             []logs.ColumnType{logs.ColumnTypeStreamID, logs.ColumnTypeTimestamp, logs.ColumnTypeMetadata},
+			wantMetadataPrefetchSet: metadata.PrefetchSet{AllMetadata: true},
+		},
+		"max over min_over_time reads all metadata, because group pushdown is not allowed for this pair": {
+			query:                   `max by (app) (min_over_time({app="x"} | unwrap duration | __error__="" [1m]))`,
 			wantColumns:             []logs.ColumnType{logs.ColumnTypeStreamID, logs.ColumnTypeTimestamp, logs.ColumnTypeMetadata},
 			wantMetadataPrefetchSet: metadata.PrefetchSet{AllMetadata: true},
 		},
