@@ -180,7 +180,9 @@ func newExecutionStacks(t *testing.T, scriptName string) []executionStack {
 
 		// The engine runs behind a query-frontend and a query-scheduler.
 		must(newQueryFrontendTimestampFirstStack(t, queryFrontendNoShardTimestampFirstStackName)),
+		must(newQueryFrontendTimestampFirstStack(t, queryFrontendNoShardSplitTimestampFirstStackName, withSplitByInterval(splitByInterval))),
 		must(newQueryFrontendTimestampFirstStack(t, queryFrontendShardTimestampFirstStackName, withQuerySharding())),
+		must(newQueryFrontendTimestampFirstStack(t, queryFrontendShardSplitTimestampFirstStackName, withQuerySharding(), withSplitByInterval(splitByInterval))),
 		must(newQueryFrontendTimestampFirstStack(t, queryFrontendShardLoglineTimestampFirstStackName, withQuerySharding(), withLogline())),
 		must(newQueryFrontendStreamFirstStack(t, queryFrontendShardStreamFirstStackName)),
 		must(newQueryFrontendDataObjStack(t, queryFrontendShardDataObjStackName)),

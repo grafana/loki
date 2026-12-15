@@ -51,6 +51,7 @@ type queryFrontendExecutionStack struct {
 	stackName            string
 	queryShardingEnabled bool
 	loglineEnabled       bool
+	splitByInterval      time.Duration
 	limits               logql.Limits
 	engineOpts           logql.EngineOpts
 	newQuerier           newScriptQuerierFunc
@@ -126,7 +127,7 @@ func newQueryFrontendStack(t *testing.T, stackName string, o stackOptions, limit
 		schemaConfig = newQueryFrontendSchemaConfig()
 	)
 
-	s := &queryFrontendExecutionStack{t: t, queryShardingEnabled: o.queryShardingEnabled, loglineEnabled: o.loglineEnabled, stackName: stackName, limits: limits, engineOpts: engineOpts, newQuerier: newQuerier, dataObjQueryStart: dataObjQueryStart}
+	s := &queryFrontendExecutionStack{t: t, queryShardingEnabled: o.queryShardingEnabled, loglineEnabled: o.loglineEnabled, splitByInterval: o.splitByInterval, stackName: stackName, limits: limits, engineOpts: engineOpts, newQuerier: newQuerier, dataObjQueryStart: dataObjQueryStart}
 
 	var shutdown []func()
 	stop := func() {
@@ -139,7 +140,7 @@ func newQueryFrontendStack(t *testing.T, stackName string, o stackOptions, limit
 		return nil, err
 	}
 
-	overrides, err := newQueryFrontendOverrides(limits, dataObjQueryStart, o.loglineEnabled)
+	overrides, err := newQueryFrontendOverrides(limits, dataObjQueryStart, o.loglineEnabled, o.splitByInterval)
 	if err != nil {
 		return abort(err)
 	}
@@ -268,9 +269,25 @@ func (s *queryFrontendExecutionStack) isStreamFirstEnabled() bool {
 	return s.limits.StreamFirstExecutionEnabled(tenant)
 }
 
-func (*queryFrontendExecutionStack) isEvalSupported(_ evalCmd, exp expectations) bool {
+func (s *queryFrontendExecutionStack) isEvalSupported(cmd evalCmd, exp expectations) bool {
 	// A scalar cannot round-trip the response codec.
-	return exp.scalar == nil
+	if exp.scalar != nil {
+		return false
+	}
+	// The metric query splitter aligns range query start/end to the absolute step grid, which
+	// shifts unaligned range-query timestamps. Only run range evals whose start and end are
+	// already aligned to step.
+	if s.splitByInterval > 0 && cmd.mode == evalRange && cmd.step > 0 {
+		stepMs := cmd.step.Milliseconds()
+		if stepMs > 0 {
+			startMs := epoch.Add(cmd.start).UnixMilli()
+			endMs := epoch.Add(cmd.end).UnixMilli()
+			if startMs%stepMs != 0 || endMs%stepMs != 0 {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func (s *queryFrontendExecutionStack) setStores(stores *scriptStores) {
@@ -406,7 +423,7 @@ func defaultMaxQuerySeries() int {
 // newQueryFrontendOverrides returns the limits of the query-frontend. They take the series limit and
 // stream-first execution from querierLimits, so the query-frontend and the querier agree. The
 // tenant reads data objects from dataObjQueryStart on. A zero dataObjQueryStart turns them off.
-func newQueryFrontendOverrides(querierLimits logql.Limits, dataObjQueryStart time.Time, loglineEnabled bool) (*validation.Overrides, error) {
+func newQueryFrontendOverrides(querierLimits logql.Limits, dataObjQueryStart time.Time, loglineEnabled bool, splitByInterval time.Duration) (*validation.Overrides, error) {
 	var limits validation.Limits
 	flagext.DefaultValues(&limits)
 
@@ -428,10 +445,19 @@ func newQueryFrontendOverrides(querierLimits logql.Limits, dataObjQueryStart tim
 		return nil, err
 	}
 
-	// Disable split-by-interval. The metric query splitter aligns sub-query boundaries to the
-	// absolute step grid, which shifts range-query points, and then causes mismatches with assertions.
-	_ = limits.QuerySplitDuration.Set("0")
-	_ = limits.InstantMetricQuerySplitDuration.Set("0")
+	if splitByInterval > 0 {
+		if err := limits.QuerySplitDuration.Set(splitByInterval.String()); err != nil {
+			return nil, err
+		}
+		if err := limits.InstantMetricQuerySplitDuration.Set(splitByInterval.String()); err != nil {
+			return nil, err
+		}
+	} else {
+		// Disable split-by-interval. The metric query splitter aligns sub-query boundaries to the
+		// absolute step grid, which shifts range-query points, and then causes mismatches with assertions.
+		_ = limits.QuerySplitDuration.Set("0")
+		_ = limits.InstantMetricQuerySplitDuration.Set("0")
+	}
 
 	return validation.NewOverrides(limits, nil)
 }

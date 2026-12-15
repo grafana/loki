@@ -291,7 +291,12 @@ Each `eval` runs on multiple execution stacks:
   eval fails. The check skips a query with another source of samples, such as `vector()` or a range
   aggregation that is not stream-first, because that source does not read data objects.
 - `query-frontend + query-scheduler (no sharding, timestamp-first)` — a real frontend, scheduler, and querier loop.
+- `query-frontend + query-scheduler (no sharding, split, timestamp-first)` — the same loop with
+  split-by-interval enabled (`20s`) for instant queries and step-aligned range queries.
 - `query-frontend + query-scheduler (sharding, timestamp-first)` — the same loop with query sharding on.
+- `query-frontend + query-scheduler (sharding, split, timestamp-first)` — the same loop with query
+  sharding and split-by-interval (`20s`) both on. The query is split by time first, and each part is
+  then sharded.
 - `query-frontend + query-scheduler (sharding, timestamp-first, logline)` — the sharded timestamp-first
   loop with the production Logline hint middleware over stored chunks.
   Only eligible queries receive hints; unsupported queries, instant metric queries, and
