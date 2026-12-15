@@ -9,6 +9,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"github.com/thanos-io/objstore"
+
+	"github.com/grafana/loki/v3/pkg/util/rangeio"
 )
 
 func Test_readerAtRangeReader_ObjectSize(t *testing.T) {
@@ -55,7 +57,7 @@ func Test_readerAtRangeReader_ObjectSize(t *testing.T) {
 
 func Test_readerAtRangeReader_ReadRanges(t *testing.T) {
 	newReader := func() rangeReader {
-		return &readerAtRangeReader{size: int64(len(backendSource)), r: bytes.NewReader([]byte(backendSource))}
+		return &readerAtRangeReader{size: int64(len(backendSource)), r: bytes.NewReader([]byte(backendSource)), rangesReader: rangeio.DefaultRangesReader()}
 	}
 
 	t.Run("returns the bytes of each range in the order of the ranges", func(t *testing.T) {
@@ -107,5 +109,5 @@ func (r oneByteRangeReader) ReadRange(ctx context.Context, offset, length int64)
 }
 
 func (r oneByteRangeReader) ReadRanges(ctx context.Context, ranges []absoluteByteRange) ([][]byte, error) {
-	return readRanges(ctx, r, ranges)
+	return readRanges(ctx, r, rangeio.DefaultRangesReader(), ranges)
 }

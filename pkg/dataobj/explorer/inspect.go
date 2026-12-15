@@ -18,6 +18,7 @@ import (
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/indexpointers"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/logs"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/streams"
+	"github.com/grafana/loki/v3/pkg/util/rangeio"
 )
 
 type FileMetadata struct {
@@ -181,7 +182,7 @@ func openFile(ctx context.Context, bucket objstore.BucketReader, path string) (*
 	if metastore.IsTableOfContentsPath(path) {
 		return metastore.OpenTableOfContents(ctx, bucket, path)
 	}
-	return dataobj.FromBucket(ctx, bucket, path, 0)
+	return dataobj.FromBucket(ctx, bucket, path, 0, rangeio.DefaultRangesReader())
 }
 
 func inspectIndexPointersSection(ctx context.Context, logger log.Logger, ty dataobj.SectionType, sec *indexpointers.Section) (SectionMetadata, error) {

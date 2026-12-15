@@ -174,7 +174,7 @@ func (c *Context) classifyRuns(ctx context.Context, node *physical.IndexMerge) (
 			if _, seen := objects[sectionRef.ObjectPath]; seen {
 				continue
 			}
-			obj, openErr := dataobj.FromBucket(ctx, c.indexBucket, sectionRef.ObjectPath, indexPrefetchBytes)
+			obj, openErr := dataobj.FromBucket(ctx, c.indexBucket, sectionRef.ObjectPath, indexPrefetchBytes, c.rangesReader)
 			if openErr != nil {
 				return nil, nil, sourceTraits{}, fmt.Errorf("opening object %q: %w", sectionRef.ObjectPath, openErr)
 			}

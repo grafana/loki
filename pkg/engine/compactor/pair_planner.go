@@ -18,6 +18,7 @@ import (
 	compactionv2pb "github.com/grafana/loki/v3/pkg/dataobj/compaction/v2/proto"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/indexpointers"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/streams"
+	"github.com/grafana/loki/v3/pkg/util/rangeio"
 )
 
 // pair is an index run whose log objects form one log run. The coupled
@@ -133,6 +134,10 @@ type pairPlanner struct {
 	// stats of every index run through it. Its reads are shared, so the
 	// planner must not modify them.
 	cache *logSectionsCache
+
+	// newRangeIOConfig returns the range I/O config of one planWindow call. It
+	// must not be nil.
+	newRangeIOConfig func() (rangeio.Config, error)
 }
 
 // planWindow plans the jobs of one window of tenant. It skips every index
@@ -156,6 +161,9 @@ type pairPlanner struct {
 // corrupt index run, so it does not block the other index runs of the window.
 // If the stats of any index run fail to read, it counts them and plans no
 // jobs in the window.
+//
+// planWindow reads the index objects with one ranges reader, which it builds
+// from newRangeIOConfig and drops when it returns.
 func (p *pairPlanner) planWindow(ctx context.Context, tenant string, window time.Time, leased leaseSnapshot, legacy legacyPolicy) (pairWindowPlan, error) {
 	entries, err := loadTenantIndexes(ctx, p.bucket, window, tenant)
 	if p.bucket.IsObjNotFoundErr(err) {
@@ -172,7 +180,11 @@ func (p *pairPlanner) planWindow(ctx context.Context, tenant string, window time
 		return slices.ContainsFunc(indexRun.paths(), leased.holdsIndex)
 	})
 	logger := log.With(p.logger, "tenant", tenant, "window", window)
-	candidates, statsReadFailures, err := p.readCandidates(ctx, logger, tenant, window, freeIndexRuns)
+	rangesReader, err := newRangesReader(p.newRangeIOConfig)
+	if err != nil {
+		return pairWindowPlan{}, err
+	}
+	candidates, statsReadFailures, err := p.readCandidates(ctx, logger, tenant, window, freeIndexRuns, rangesReader)
 	if err != nil {
 		return pairWindowPlan{}, err
 	}
@@ -191,7 +203,7 @@ func (p *pairPlanner) planWindow(ctx context.Context, tenant string, window time
 	for _, split := range classified.splits {
 		plan.jobs = append(plan.jobs, split)
 	}
-	merges, keyReadFailures := p.planMerges(ctx, logger, tenant, window, classified.pairs)
+	merges, keyReadFailures := p.planMerges(ctx, logger, tenant, window, classified.pairs, rangesReader)
 	for _, merge := range merges {
 		plan.jobs = append(plan.jobs, merge)
 	}
@@ -206,7 +218,7 @@ func (p *pairPlanner) planWindow(ctx context.Context, tenant string, window time
 //
 // It skips and counts an index run that is corrupt or fails to read. It
 // returns an error only when ctx is done.
-func (p *pairPlanner) readCandidates(ctx context.Context, logger log.Logger, tenant string, window time.Time, indexRuns []indexRun) ([]pairCandidate, int, error) {
+func (p *pairPlanner) readCandidates(ctx context.Context, logger log.Logger, tenant string, window time.Time, indexRuns []indexRun, rangesReader *rangeio.RangesReader) ([]pairCandidate, int, error) {
 	candidates := make([]pairCandidate, len(indexRuns))
 	skipped := make([]bool, len(indexRuns))
 	failed := make([]bool, len(indexRuns))
@@ -217,7 +229,7 @@ func (p *pairPlanner) readCandidates(ctx context.Context, logger log.Logger, ten
 			if err := groupCtx.Err(); err != nil {
 				return err
 			}
-			logSections, err := p.cache.read(groupCtx, p.bucket, window, indexRun)
+			logSections, err := p.cache.read(groupCtx, p.bucket, window, indexRun, rangesReader)
 			switch {
 			case errors.Is(err, errCorruptIndex):
 				skipCorruptIndex(logger, p.metrics, tenant, window, indexRun.String(), phaseLabelPairMerge, err)
@@ -422,7 +434,7 @@ func (c pairCandidate) logObjects() []string {
 //
 // It also returns the number of merges that it skipped, because the keys of
 // their sources failed to read.
-func (p *pairPlanner) planMerges(ctx context.Context, logger log.Logger, tenant string, window time.Time, pairs []pair) ([]*pairMerge, int) {
+func (p *pairPlanner) planMerges(ctx context.Context, logger log.Logger, tenant string, window time.Time, pairs []pair, rangesReader *rangeio.RangesReader) ([]*pairMerge, int) {
 	groups := make(map[layoutKey][]pair)
 	for _, source := range pairs {
 		key := newLayoutKey(source.layout)
@@ -439,7 +451,7 @@ func (p *pairPlanner) planMerges(ctx context.Context, logger log.Logger, tenant 
 		keyReadFailures int
 	)
 	for _, key := range keys {
-		groupMerges, groupFailures := p.planLayoutGroupMerges(ctx, log.With(logger, "layout", key), tenant, window, groups[key])
+		groupMerges, groupFailures := p.planLayoutGroupMerges(ctx, log.With(logger, "layout", key), tenant, window, groups[key], rangesReader)
 		merges = append(merges, groupMerges...)
 		keyReadFailures += groupFailures
 	}
@@ -454,7 +466,7 @@ func (p *pairPlanner) planMerges(ctx context.Context, logger log.Logger, tenant 
 // planLayoutGroupMerges reads the stats of those sources again. It skips a
 // merge whose sources fail to read, and also returns the number of those
 // merges.
-func (p *pairPlanner) planLayoutGroupMerges(ctx context.Context, logger log.Logger, tenant string, window time.Time, pairs []pair) ([]*pairMerge, int) {
+func (p *pairPlanner) planLayoutGroupMerges(ctx context.Context, logger log.Logger, tenant string, window time.Time, pairs []pair, rangesReader *rangeio.RangesReader) ([]*pairMerge, int) {
 	if len(pairs) == 0 {
 		return nil, 0
 	}
@@ -492,7 +504,7 @@ func (p *pairPlanner) planLayoutGroupMerges(ctx context.Context, logger log.Logg
 			p.metrics.pairSkippedIndexesTotal.WithLabelValues(tenant, pairSkipReasonUnknownPair).Add(float64(len(spec.Runs)))
 			continue
 		}
-		if err := p.readSortPrefixKeys(ctx, tenant, spec, sourceIndexRuns, keys); err != nil {
+		if err := p.readSortPrefixKeys(ctx, tenant, spec, sourceIndexRuns, keys, rangesReader); err != nil {
 			keyReadFailures++
 			if ctx.Err() != nil {
 				return merges, keyReadFailures
@@ -522,14 +534,14 @@ func (p *pairPlanner) planLayoutGroupMerges(ctx context.Context, logger log.Logg
 //
 // It returns an error if a read fails, or if a section of spec still has no
 // keys after the reads.
-func (p *pairPlanner) readSortPrefixKeys(ctx context.Context, tenant string, spec *compactionv2pb.TaskSpec, sources []indexRun, keys sectionKeySizes) error {
+func (p *pairPlanner) readSortPrefixKeys(ctx context.Context, tenant string, spec *compactionv2pb.TaskSpec, sources []indexRun, keys sectionKeySizes, rangesReader *rangeio.RangesReader) error {
 	hasNoKeys := func(section *compactionv2pb.SectionRef) bool { return len(keys[sectionKeyOf(section)]) == 0 }
 	for i, logRun := range spec.Runs {
 		if i >= len(sources) || !slices.ContainsFunc(logRun.Sections, hasNoKeys) {
 			continue
 		}
 		p.metrics.pairStatsKeyReadsTotal.WithLabelValues(tenant).Inc()
-		read, err := readLogSections(ctx, p.bucket, tenant, sources[i])
+		read, err := readLogSections(ctx, p.bucket, tenant, sources[i], rangesReader)
 		if err != nil {
 			return fmt.Errorf("read stats of index %s: %w", sources[i], err)
 		}

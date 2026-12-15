@@ -103,8 +103,8 @@ type Config struct {
 	DeletionSweepMetrics *deletion.SweepMetrics
 
 	// NewRangeIOConfig returns the range I/O config of one task. A thread calls it
-	// once for each task. Optional. Without it, a task reads with the result of
-	// [rangeio.DefaultConfig].
+	// once for each task. It is required. A function that returns
+	// [rangeio.DefaultConfig] gives every task a read with no buffer pool.
 	NewRangeIOConfig func() (rangeio.Config, error)
 }
 
@@ -154,6 +154,9 @@ func New(config Config) (*Worker, error) {
 	}
 	if config.TenantOverrides == nil {
 		return nil, errors.New("tenant overrides are required")
+	}
+	if config.NewRangeIOConfig == nil {
+		return nil, errors.New("range I/O config function is required")
 	}
 	if config.BuilderMetrics == nil {
 		config.BuilderMetrics = logsobj.NewBuilderMetrics()

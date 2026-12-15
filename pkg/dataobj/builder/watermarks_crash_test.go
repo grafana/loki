@@ -27,6 +27,7 @@ import (
 	dataobj_uploader "github.com/grafana/loki/v3/pkg/dataobj/uploader"
 	"github.com/grafana/loki/v3/pkg/logproto"
 	"github.com/grafana/loki/v3/pkg/scratch"
+	"github.com/grafana/loki/v3/pkg/util/rangeio"
 
 	"github.com/grafana/loki/pkg/push"
 )
@@ -175,10 +176,10 @@ func (e *crashEnv) run(t *testing.T, records []*kgo.Record, flushEvery, concurre
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 
-	factory, err := logsobj.NewBuilderFactory(cfg.LogsobjBuilder, scratchStore, logsobj.NewBuilderMetrics(), logger, logsobj.NoTenantOverrides{})
+	factory, err := logsobj.NewBuilderFactory(cfg.LogsobjBuilder, scratchStore, logsobj.NewBuilderMetrics(), logger, logsobj.NoTenantOverrides{}, rangeio.NewDefaultConfig)
 	require.NoError(t, err)
 	indexobjMetrics := indexobj.NewBuilderMetrics(reg)
-	idx, err := index.NewSimpleIndexer(cfg.IndexobjBuilder, scratchStore, logger, e.idxBucket, index.NewIndexerMetrics(reg), indexobjMetrics, index.NewCalculatorMetrics(reg), fakeTenantOverrides{})
+	idx, err := index.NewSimpleIndexer(cfg.IndexobjBuilder, scratchStore, logger, e.idxBucket, index.NewIndexerMetrics(reg), indexobjMetrics, index.NewCalculatorMetrics(reg), fakeTenantOverrides{}, rangeio.NewDefaultConfig)
 	require.NoError(t, err)
 
 	uploader := dataobj_uploader.New(dataobj_uploader.Config{SHAPrefixSize: 2}, e.bucket, logger)
@@ -268,7 +269,7 @@ func (e *crashEnv) addLineCounts(t *testing.T, counts map[string]int, tenant str
 	t.Helper()
 	ctx := t.Context()
 	{
-		toc, err := dataobj.FromBucket(ctx, e.idxBucket, metastore.TableOfContentsPath(tenant, window), 0)
+		toc, err := dataobj.FromBucket(ctx, e.idxBucket, metastore.TableOfContentsPath(tenant, window), 0, rangeio.DefaultRangesReader())
 		if err != nil {
 			require.True(t, e.idxBucket.IsObjNotFoundErr(err), "ToC of %s: %v", tenant, err)
 			return
@@ -280,7 +281,7 @@ func (e *crashEnv) addLineCounts(t *testing.T, counts map[string]int, tenant str
 			logPath, ok := e.logObjectOf.Load(pointer.Path)
 			require.True(t, ok, "unknown index %s", pointer.Path)
 
-			obj, err := dataobj.FromBucket(ctx, e.bucket, logPath.(string), 0)
+			obj, err := dataobj.FromBucket(ctx, e.bucket, logPath.(string), 0, rangeio.DefaultRangesReader())
 			require.NoError(t, err)
 			for rec := range logs.Iter(ctx, obj) {
 				r, err := rec.Value()
@@ -487,13 +488,13 @@ func (e *crashEnv) lineKinds(t *testing.T, tenants []string, windows []time.Time
 	var objects [][]string
 	for _, tenant := range tenants {
 		for _, window := range windows {
-			toc, err := dataobj.FromBucket(ctx, e.idxBucket, metastore.TableOfContentsPath(tenant, window), 0)
+			toc, err := dataobj.FromBucket(ctx, e.idxBucket, metastore.TableOfContentsPath(tenant, window), 0, rangeio.DefaultRangesReader())
 			if err != nil {
 				require.True(t, e.idxBucket.IsObjNotFoundErr(err), "ToC of %s: %v", tenant, err)
 				continue
 			}
 			for _, logPath := range e.logPathsOf(t, toc) {
-				obj, err := dataobj.FromBucket(ctx, e.bucket, logPath, 0)
+				obj, err := dataobj.FromBucket(ctx, e.bucket, logPath, 0, rangeio.DefaultRangesReader())
 				require.NoError(t, err)
 				var kinds []string
 				for rec := range logs.Iter(ctx, obj) {

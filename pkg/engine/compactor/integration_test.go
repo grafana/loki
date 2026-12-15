@@ -44,6 +44,7 @@ import (
 	"github.com/grafana/loki/v3/pkg/engine/internal/worker"
 	"github.com/grafana/loki/v3/pkg/engine/internal/workflow"
 	"github.com/grafana/loki/v3/pkg/scratch"
+	"github.com/grafana/loki/v3/pkg/util/rangeio"
 )
 
 // compactionScenario owns the durable inputs and scheduler/worker used by one
@@ -231,7 +232,7 @@ func seedLogCompactionRunIndex(ctx context.Context, t *testing.T, bucket objstor
 		})
 	}
 	for _, sourcePath := range statSources {
-		obj, err := dataobj.FromBucket(ctx, bucket, sourcePath, 0)
+		obj, err := dataobj.FromBucket(ctx, bucket, sourcePath, 0, rangeio.DefaultRangesReader())
 		require.NoError(t, err)
 		var uncompressedSize int64
 		for _, record := range fixtures.ReadTenantLogs(t, obj, tenant) {
@@ -364,7 +365,7 @@ func seedLogCompactionIndex(ctx context.Context, t *testing.T, bucket objstore.B
 	for _, sourcePath := range sourcePaths {
 		// LogMerge checks its input bytes against the stats, so they must hold
 		// the real size of the source records.
-		obj, err := dataobj.FromBucket(ctx, bucket, sourcePath, 0)
+		obj, err := dataobj.FromBucket(ctx, bucket, sourcePath, 0, rangeio.DefaultRangesReader())
 		require.NoError(t, err)
 		var uncompressedSize int64
 		for _, record := range fixtures.ReadTenantLogs(t, obj, tenant) {
@@ -523,7 +524,7 @@ func runConvergenceTest(t *testing.T, test convergenceCase) {
 		}), "index for source %q must be in the ToC", source.Path)
 
 		// Check the file pointed to by this index is the correct shape according to the index
-		read, err := readLogSections(ctx, scenario.stored.Bucket, tenant, runOfPath(indexPath))
+		read, err := readLogSections(ctx, scenario.stored.Bucket, tenant, runOfPath(indexPath), rangeio.DefaultRangesReader())
 		require.NoError(t, err)
 		require.NotEmpty(t, read.sections)
 		require.Equal(t, source.Path, read.sections[0].Ref.ObjectPath)
@@ -533,7 +534,7 @@ func runConvergenceTest(t *testing.T, test convergenceCase) {
 		require.Equal(t, test.layouts[fileIdx], indexedLayout)
 
 		// Check the actual logs section is the correct shape too
-		obj, err := dataobj.FromBucket(ctx, scenario.stored.Bucket, source.Path, 0)
+		obj, err := dataobj.FromBucket(ctx, scenario.stored.Bucket, source.Path, 0, rangeio.DefaultRangesReader())
 		require.NoError(t, err)
 		tenantSections, err := sections.ForTenant(obj.Sections(), tenant)
 		require.NoError(t, err)
@@ -617,7 +618,7 @@ func requireSingleSortedRun(t *testing.T, scenario *compactionScenario, indexes 
 	require.Len(t, indexes, 1, "all overlapping indexes should consolidate")
 	schema := layout.SchemaLabels()
 
-	read, err := readLogSections(t.Context(), scenario.stored.Bucket, tenant, runOfPath(indexes[0].Path))
+	read, err := readLogSections(t.Context(), scenario.stored.Bucket, tenant, runOfPath(indexes[0].Path), rangeio.DefaultRangesReader())
 	require.NoError(t, err)
 	sections := read.sections
 	indexedLayout, ok, err := indexLayoutAt(t.Context(), scenario.stored.Bucket, tenant, indexes[0].Path)
@@ -633,7 +634,7 @@ func requireSingleSortedRun(t *testing.T, scenario *compactionScenario, indexes 
 	var orderedKeys []logSortPrefix
 	for _, sectionRef := range runs[0].Sections() {
 		outputPaths[sectionRef.ObjectPath] = struct{}{}
-		obj, err := dataobj.FromBucket(t.Context(), scenario.stored.Bucket, sectionRef.ObjectPath, 0)
+		obj, err := dataobj.FromBucket(t.Context(), scenario.stored.Bucket, sectionRef.ObjectPath, 0, rangeio.DefaultRangesReader())
 		require.NoError(t, err)
 		streamKeys := make(map[int64]logSortPrefix)
 		for _, stream := range fixtures.ReadTenantStreams(t, obj, tenant) {
@@ -723,6 +724,7 @@ func newIntegrationCoordinatorWithIndexConfig(ctx context.Context, t *testing.T,
 		ScratchStore:     scratch.NewMemory(),
 		IndexobjCfg:      compactionCfg.IndexobjBuilder,
 		LogsobjCfg:       compactionCfg.LogsobjBuilder,
+		NewRangeIOConfig: defaultRangeIOConfig,
 	})
 	require.NoError(t, err)
 	require.NoError(t, services.StartAndAwaitRunning(ctx, w.Service()))
@@ -747,6 +749,7 @@ func newIntegrationCoordinatorWithIndexConfig(ctx context.Context, t *testing.T,
 		metrics: metrics,
 
 		logMergePlanningStrategy: newTestLogMergePlanningStrategy(t, compactionCfg.MaxRunsPerTask),
+		newRangeIOConfig:         defaultRangeIOConfig,
 	}
 	c.sweeps = newSweepScheduler(DeletionSweepConfig{MaxConcurrentSweeps: 1, DryRun: true}, log.NewNopLogger(), bucket, integrationLimits{}, run, metrics.taskAttemptsTotal)
 	c.retention = newRetentionScheduler(RetentionConfig{MaxConcurrentTasks: 1, DryRun: true}, log.NewNopLogger(), bucket, bucket, integrationLimits{}, run, metrics.taskAttemptsTotal)
@@ -826,7 +829,7 @@ func TestRunPlan(t *testing.T) {
 		entries := mustLoadTenantIndexes(ctx, t, bucket, window)["acme"]
 		var sections []v2.Section[indexSortKey]
 		for _, run := range groupIndexRuns(entries) {
-			read, err := readIndexRun(ctx, bucket, "acme", run)
+			read, err := readIndexRun(ctx, bucket, "acme", run, rangeio.DefaultRangesReader())
 			require.NoError(t, err)
 			sections = append(sections, read.sections...)
 		}
@@ -928,7 +931,7 @@ func requireToCShardBuckets(ctx context.Context, t *testing.T, bucket objstore.B
 	}
 	require.True(t, found, "ToC must hold %q", path)
 
-	obj, err := dataobj.FromBucket(ctx, bucket, path, prefetchBytes)
+	obj, err := dataobj.FromBucket(ctx, bucket, path, prefetchBytes, rangeio.DefaultRangesReader())
 	require.NoError(t, err)
 	want, err := indexobj.TenantShardBuckets(ctx, obj, tenant)
 	require.NoError(t, err)
@@ -1035,7 +1038,7 @@ func testCompactLegacyObjects(t *testing.T) {
 	for _, name := range []string{"legacy-cluster-a", "legacy-cluster-b"} {
 		data, err := os.ReadFile(filepath.Join("..", "..", "dataobj", "testdata", "legacy", name+".dataobj"))
 		require.NoError(t, err)
-		obj, err := dataobj.FromReaderAt(bytes.NewReader(data), int64(len(data)))
+		obj, err := dataobj.FromReaderAt(bytes.NewReader(data), int64(len(data)), rangeio.DefaultRangesReader())
 		require.NoError(t, err)
 		upload("objects/"+name, obj)
 	}
@@ -1121,10 +1124,10 @@ func TestReadLogSections_KeysMatchWorkerSortPrefixes(t *testing.T) {
 			source := newScenarioLogSource(t, "objects/source-0", tenant, entries, layout)
 			scenario := compactortest.New(ctx, t, window, []compactortest.Source{source})
 
-			read, err := readLogSections(ctx, scenario.Bucket, tenant, runOfPath(compactortest.IndexPath(0)))
+			read, err := readLogSections(ctx, scenario.Bucket, tenant, runOfPath(compactortest.IndexPath(0)), rangeio.DefaultRangesReader())
 			require.NoError(t, err)
 
-			obj, err := dataobj.FromBucket(ctx, scenario.Bucket, source.Path, 0)
+			obj, err := dataobj.FromBucket(ctx, scenario.Bucket, source.Path, 0, rangeio.DefaultRangesReader())
 			require.NoError(t, err)
 			tenantSections, err := sections.ForTenant(obj.Sections(), tenant)
 			require.NoError(t, err)

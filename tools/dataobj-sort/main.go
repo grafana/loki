@@ -16,6 +16,7 @@ import (
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/logs"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/streams"
 	"github.com/grafana/loki/v3/pkg/scratch"
+	"github.com/grafana/loki/v3/pkg/util/rangeio"
 )
 
 func main() {
@@ -39,7 +40,7 @@ func main() {
 		log.Fatal(err)
 	}
 
-	orig, err := dataobj.FromReaderAt(fp, fi.Size())
+	orig, err := dataobj.FromReaderAt(fp, fi.Size(), rangeio.DefaultRangesReader())
 	if err != nil {
 		log.Fatal(err)
 	}

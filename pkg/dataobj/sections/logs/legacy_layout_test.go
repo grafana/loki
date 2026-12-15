@@ -13,6 +13,7 @@ import (
 	"github.com/grafana/loki/v3/pkg/dataobj/internal/metadata/datasetmd"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/internal/columnar"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/streams"
+	"github.com/grafana/loki/v3/pkg/util/rangeio"
 )
 
 func TestSection_LegacyLayout(t *testing.T) {
@@ -70,7 +71,7 @@ func TestLegacyFixtures(t *testing.T) {
 		t.Run(name+" records its layout only in its logs sections", func(t *testing.T) {
 			data, err := os.ReadFile(filepath.Join("..", "..", "testdata", "legacy", name+".dataobj"))
 			require.NoError(t, err)
-			obj, err := dataobj.FromReaderAt(bytes.NewReader(data), int64(len(data)))
+			obj, err := dataobj.FromReaderAt(bytes.NewReader(data), int64(len(data)), rangeio.DefaultRangesReader())
 			require.NoError(t, err)
 
 			require.Positive(t, obj.Sections().Count(streams.CheckSection))

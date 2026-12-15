@@ -16,6 +16,7 @@ import (
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/streams"
 	"github.com/grafana/loki/v3/pkg/logproto"
 	"github.com/grafana/loki/v3/pkg/logql/syntax"
+	"github.com/grafana/loki/v3/pkg/util/rangeio"
 
 	"github.com/grafana/loki/pkg/push"
 )
@@ -207,7 +208,7 @@ func TestWithTenantOverrides(t *testing.T) {
 
 		var gotBuckets []uint32
 		for _, descriptor := range resolveSections(t, builder) {
-			obj, err := dataobj.FromBucket(t.Context(), builder.Location().Bucket, descriptor.ObjectPath, 0)
+			obj, err := dataobj.FromBucket(t.Context(), builder.Location().Bucket, descriptor.ObjectPath, 0, rangeio.DefaultRangesReader())
 			require.NoError(t, err)
 			layout, err := streamsLayout(t.Context(), obj)
 			require.NoError(t, err)

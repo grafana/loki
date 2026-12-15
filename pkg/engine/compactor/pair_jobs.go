@@ -17,6 +17,7 @@ import (
 	"github.com/grafana/loki/v3/pkg/dataobj/metastore"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/indexpointers"
 	"github.com/grafana/loki/v3/pkg/engine/internal/planner/physical"
+	"github.com/grafana/loki/v3/pkg/util/rangeio"
 )
 
 // Values of the kind label of pairJobsTotal.
@@ -74,6 +75,14 @@ type jobEnv struct {
 	// maxIndexTaskSize is the maximum uncompressed postings size of one
 	// IndexMerge task. 0 disables the split.
 	maxIndexTaskSize uint64
+
+	// newRangeIOConfig returns the range I/O config of one read of the job. It
+	// must not be nil.
+	//
+	// The job does not read while its tasks run. So each read builds its own
+	// ranges reader, and the pool of the reader does not keep idle buffers
+	// until the end of the job.
+	newRangeIOConfig func() (rangeio.Config, error)
 }
 
 // run runs plans, which are tasks of class, and returns the artifacts of each
@@ -273,7 +282,11 @@ func (m *pairMerge) mergeLogs(ctx, readCtx context.Context, env jobEnv) ([]v2.Re
 // stats rows of every log section of the indexes at paths. ctx stops the
 // retries of the tasks, and readCtx bounds the reads.
 func (m *pairMerge) mergeIndexes(ctx, readCtx context.Context, env jobEnv, paths []string) ([]v2.ResultArtifact, int, error) {
-	reads, err := readIndexes(readCtx, env.bucket, env.tenant, paths)
+	rangesReader, err := newRangesReader(env.newRangeIOConfig)
+	if err != nil {
+		return nil, 0, err
+	}
+	reads, err := readIndexes(readCtx, env.bucket, env.tenant, paths, rangesReader)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -323,15 +336,15 @@ func (m *pairMerge) mergeIndexes(ctx, readCtx context.Context, env jobEnv, paths
 }
 
 // readIndexes reads the postings bounds of each index at paths with
-// readIndexRun, up to indexReadConcurrency indexes at once. Each index is a
-// run of its own. It returns the reads in the order of paths.
-func readIndexes(ctx context.Context, bucket objstore.Bucket, tenant string, paths []string) ([]indexRunRead, error) {
+// readIndexRun and rangesReader, up to indexReadConcurrency indexes at once.
+// Each index is a run of its own. It returns the reads in the order of paths.
+func readIndexes(ctx context.Context, bucket objstore.Bucket, tenant string, paths []string, rangesReader *rangeio.RangesReader) ([]indexRunRead, error) {
 	reads := make([]indexRunRead, len(paths))
 	group, groupCtx := errgroup.WithContext(ctx)
 	group.SetLimit(indexReadConcurrency)
 	for i, path := range paths {
 		group.Go(func() error {
-			read, err := readIndexRun(groupCtx, bucket, tenant, runOfPaths(path))
+			read, err := readIndexRun(groupCtx, bucket, tenant, runOfPaths(path), rangesReader)
 			if err != nil {
 				return fmt.Errorf("read index %s: %w", path, err)
 			}
@@ -394,7 +407,11 @@ func logSectionSizes(ctx context.Context, env jobEnv, paths []string) (map[metas
 	if len(paths) == 0 {
 		return nil, errors.New("no indexes to read stats from")
 	}
-	read, err := readLogSections(ctx, env.bucket, env.tenant, runOfPaths(paths...))
+	rangesReader, err := newRangesReader(env.newRangeIOConfig)
+	if err != nil {
+		return nil, err
+	}
+	read, err := readLogSections(ctx, env.bucket, env.tenant, runOfPaths(paths...), rangesReader)
 	if err != nil {
 		return nil, fmt.Errorf("read stats of indexes %v: %w", paths, err)
 	}

@@ -85,6 +85,7 @@ import (
 
 	"github.com/grafana/loki/v3/pkg/dataobj/internal/metadata/filemd"
 	"github.com/grafana/loki/v3/pkg/dataobj/metadata"
+	"github.com/grafana/loki/v3/pkg/util/rangeio"
 	"github.com/grafana/loki/v3/pkg/xcap"
 )
 
@@ -178,10 +179,15 @@ func WithLogger(logger log.Logger) OpenOption {
 // FromBucket returns an error if the metadata of the Object cannot be read or
 // if the provided ctx times out.
 //
+// The Object reads its ranges, and the ranges of its sections, with
+// rangesReader. Objects that share a rangesReader share its buffer pool.
+// rangesReader must not be nil. [rangeio.DefaultRangesReader] reads with no
+// buffer pool.
+//
 // Every object-store request the Object makes records its statistics in the
 // [xcap.Region] of the context passed to the call that makes it. See
 // [NewInstrumentedBucketReader].
-func FromBucket(ctx context.Context, bucket objstore.BucketReader, path string, prefetchBytes int64, opts ...OpenOption) (*Object, error) {
+func FromBucket(ctx context.Context, bucket objstore.BucketReader, path string, prefetchBytes int64, rangesReader *rangeio.RangesReader, opts ...OpenOption) (*Object, error) {
 	var o openOptions
 	for _, opt := range opts {
 		opt(&o)
@@ -190,9 +196,9 @@ func FromBucket(ctx context.Context, bucket objstore.BucketReader, path string, 
 		o.logger = log.NewNopLogger()
 	}
 
-	rr := &bucketRangeReader{bucket: NewInstrumentedBucketReader(bucket), path: path}
+	rr := &bucketRangeReader{bucket: NewInstrumentedBucketReader(bucket), path: path, rangesReader: rangesReader}
 
-	dec := &decoder{rr: rr, prefetchBytes: prefetchBytes, metadataCache: o.metadataCache, metadataPrefetcher: o.metadataPrefetcher, metadataPrefetchSet: o.metadataPrefetchSet, dataobjPath: path, logger: o.logger}
+	dec := &decoder{rr: rr, rangesReader: rangesReader, prefetchBytes: prefetchBytes, metadataCache: o.metadataCache, metadataPrefetcher: o.metadataPrefetcher, metadataPrefetchSet: o.metadataPrefetchSet, dataobjPath: path, logger: o.logger}
 	obj := &Object{rr: rr, dec: dec}
 	if err := obj.init(ctx); err != nil {
 		return nil, err
@@ -218,12 +224,16 @@ func isCompacted(obj *Object, path string) bool {
 	return found && strings.HasPrefix(rest, tenantsSegment)
 }
 
-// FromReadSeeker opens an Object from the given ReaderAt. The size argument
+// FromReaderAt opens an Object from the given ReaderAt. The size argument
 // specifies the size of the data object in bytes. FromReaderAt returns an
 // error if the metadata of the Object cannot be read.
-func FromReaderAt(r io.ReaderAt, size int64) (*Object, error) {
-	rr := &readerAtRangeReader{size: size, r: r}
-	dec := &decoder{rr: rr, size: size, logger: log.NewNopLogger()}
+//
+// The Object reads its ranges, and the ranges of its sections, with
+// rangesReader. rangesReader must not be nil. [rangeio.DefaultRangesReader]
+// reads with no buffer pool.
+func FromReaderAt(r io.ReaderAt, size int64, rangesReader *rangeio.RangesReader) (*Object, error) {
+	rr := &readerAtRangeReader{size: size, r: r, rangesReader: rangesReader}
+	dec := &decoder{rr: rr, size: size, rangesReader: rangesReader, logger: log.NewNopLogger()}
 	obj := &Object{rr: rr, dec: dec}
 	if err := obj.init(context.Background()); err != nil {
 		return nil, err

@@ -108,7 +108,7 @@ type thread struct {
 	// fails if it is nil.
 	DeletionSweepMetrics *deletion.SweepMetrics
 
-	// NewRangeIOConfig is optional. The thread calls it once for each task.
+	// NewRangeIOConfig is required. The thread calls it once for each task.
 	NewRangeIOConfig func() (rangeio.Config, error)
 
 	Metrics    *metrics
@@ -157,17 +157,14 @@ func (t *thread) Run(ctx context.Context) error {
 	}
 }
 
-// withRangeIOConfig returns ctx with a new range I/O config for one task. It returns
-// ctx unchanged when the thread has no NewRangeIOConfig.
-func (t *thread) withRangeIOConfig(ctx context.Context) (context.Context, error) {
-	if t.NewRangeIOConfig == nil {
-		return ctx, nil
-	}
+// newRangesReader returns a new ranges reader for one task, built from the
+// result of NewRangeIOConfig.
+func (t *thread) newRangesReader() (*rangeio.RangesReader, error) {
 	cfg, err := t.NewRangeIOConfig()
 	if err != nil {
-		return ctx, fmt.Errorf("building the range I/O config of the task: %w", err)
+		return nil, fmt.Errorf("building the range I/O config of the task: %w", err)
 	}
-	return rangeio.WithConfig(ctx, &cfg), nil
+	return rangeio.NewRangesReader(cfg), nil
 }
 
 func (t *thread) setState(state threadState) {
@@ -310,7 +307,7 @@ func (t *thread) runJob(ctx context.Context, job *threadJob) {
 
 	ctx = user.InjectOrgID(ctx, job.Task.TenantID)
 
-	ctx, err = t.withRangeIOConfig(ctx)
+	cfg.RangesReader, err = t.newRangesReader()
 	if err != nil {
 		failBeforeStart("failed to build the range I/O config of the task", err)
 		return

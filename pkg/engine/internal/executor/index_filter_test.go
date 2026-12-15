@@ -22,6 +22,7 @@ import (
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/stats"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/streams"
 	"github.com/grafana/loki/v3/pkg/engine/internal/planner/physical"
+	"github.com/grafana/loki/v3/pkg/util/rangeio"
 )
 
 // filterSourceLayout is the layout of the stats sections that the filter
@@ -178,6 +179,25 @@ func TestDoIndexFilter(t *testing.T) {
 		postingsPaths, statsPaths := indexObjectPaths(t, bucket, artifact.Path)
 		require.Equal(t, []string{"logs/a", "logs/c"}, postingsPaths)
 		require.Equal(t, []string{"logs/a", "logs/c"}, statsPaths)
+	})
+
+	t.Run("reads the source index through the buffer pool of the ranges reader", func(t *testing.T) {
+		bucket := objstore.NewInMemBucket()
+		buildFilterSourceIndex(t, bucket, sourcePath, 1<<20, map[string][]string{"acme": {"logs/a"}})
+		pool, err := rangeio.NewBufferPool(rangeio.DefaultBufferPoolSize)
+		require.NoError(t, err)
+		cfg := rangeio.DefaultConfig()
+		cfg.BufferPool = pool
+		c := newTestExecutorContext(t, bucket)
+		c.rangesReader = rangeio.NewRangesReader(cfg)
+
+		_, err = oneArtifact(t)(c.doIndexFilter(ctx, &physical.IndexFilter{
+			NodeID: ulid.Make(), Tenant: "acme", SourceIndexPaths: []string{sourcePath},
+			ObjectPaths: []string{"logs/a"},
+		}))
+
+		require.NoError(t, err)
+		require.Positive(t, pool.IdleBytes())
 	})
 
 	// runSource writes an index object of a run over objects: label postings
@@ -692,7 +712,7 @@ func TestExecuteIndexFilter(t *testing.T) {
 		artifact, err := oneArtifact(t)(v2.DecodeResultArtifacts(rec))
 		require.NoError(t, err)
 
-		obj, err := dataobj.FromBucket(ctx, bucket, artifact.Path, 0)
+		obj, err := dataobj.FromBucket(ctx, bucket, artifact.Path, 0, rangeio.DefaultRangesReader())
 		require.NoError(t, err)
 		got, ok := obj.SizeLeveledCompaction()
 		require.True(t, ok)
@@ -717,7 +737,7 @@ func TestExecuteIndexFilter(t *testing.T) {
 		artifact, err := oneArtifact(t)(v2.DecodeResultArtifacts(rec))
 		require.NoError(t, err)
 
-		obj, err := dataobj.FromBucket(ctx, bucket, artifact.Path, 0)
+		obj, err := dataobj.FromBucket(ctx, bucket, artifact.Path, 0, rangeio.DefaultRangesReader())
 		require.NoError(t, err)
 		got, ok := obj.SizeLeveledCompaction()
 		require.True(t, ok)

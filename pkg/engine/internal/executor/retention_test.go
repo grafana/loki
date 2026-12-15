@@ -15,12 +15,14 @@ import (
 	"github.com/grafana/loki/v3/pkg/dataobj/metastore"
 	"github.com/grafana/loki/v3/pkg/engine/internal/planner/physical"
 	"github.com/grafana/loki/v3/pkg/engine/internal/util/dag"
+	"github.com/grafana/loki/v3/pkg/util/rangeio"
 )
 
 func TestExecuteRetention(t *testing.T) {
 	runLogged := func(t *testing.T, cfg Config, node *physical.Retention, logger log.Logger) (v2.ResultArtifact, error) {
 		var graph dag.Graph[physical.Node]
 		graph.Add(node)
+		cfg.RangesReader = rangeio.DefaultRangesReader()
 		pipeline := Run(t.Context(), cfg, physical.FromGraph(graph), logger)
 		defer pipeline.Close()
 		if err := pipeline.Open(t.Context()); err != nil {

@@ -23,6 +23,7 @@ import (
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/watermarks"
 	"github.com/grafana/loki/v3/pkg/memory"
 	"github.com/grafana/loki/v3/pkg/util"
+	"github.com/grafana/loki/v3/pkg/util/rangeio"
 )
 
 // ListTableOfContentsWindows returns the windows that have a ToC directory in
@@ -132,10 +133,11 @@ func ReachableObjects(ctx context.Context, bucket objstore.Bucket, tenantID stri
 	}
 
 	walk := &reachabilityWalk{
-		indexBucket: indexBucket,
-		tenant:      tenantID,
-		reachable:   make(map[string]struct{}),
-		progressFn:  progressFn,
+		indexBucket:  indexBucket,
+		rangesReader: rangeio.DefaultRangesReader(),
+		tenant:       tenantID,
+		reachable:    make(map[string]struct{}),
+		progressFn:   progressFn,
 	}
 	return walk.run(ctx, windows, maxOpenFiles)
 }
@@ -161,8 +163,11 @@ var legacyPointersSectionType = dataobj.SectionType{
 // and stats. Call run at most once.
 type reachabilityWalk struct {
 	indexBucket objstore.BucketReader
-	tenant      string
-	progressFn  func(int)
+	// rangesReader reads every ToC and index object of the walk. It has no
+	// buffer pool.
+	rangesReader *rangeio.RangesReader
+	tenant       string
+	progressFn   func(int)
 
 	reachableMu sync.Mutex
 
@@ -257,7 +262,7 @@ func (w *reachabilityWalk) tocIndexPaths(ctx context.Context, window time.Time) 
 	if err != nil || !found {
 		return nil, err
 	}
-	toc, err := dataobj.FromReaderAt(bytes.NewReader(data), int64(len(data)))
+	toc, err := dataobj.FromReaderAt(bytes.NewReader(data), int64(len(data)), w.rangesReader)
 	if err != nil {
 		return nil, fmt.Errorf("decoding ToC %s: %w", tocPath, err)
 	}
@@ -333,7 +338,7 @@ func (w *reachabilityWalk) readToC(ctx context.Context, tocPath string) (data []
 // bucket error with fmt.Errorf, and some buckets detect a missing object only
 // in an unwrapped error.
 func (w *reachabilityWalk) addReferencedObjects(ctx context.Context, indexPath string) error {
-	obj, err := dataobj.FromBucket(ctx, w.indexBucket, indexPath, indexPrefetchBytes)
+	obj, err := dataobj.FromBucket(ctx, w.indexBucket, indexPath, indexPrefetchBytes, w.rangesReader)
 	if err != nil {
 		exists, existsErr := w.indexBucket.Exists(ctx, indexPath)
 		if existsErr != nil {

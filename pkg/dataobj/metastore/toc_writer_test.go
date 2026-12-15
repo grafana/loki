@@ -31,6 +31,7 @@ import (
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/postings"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/streams"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/watermarks"
+	"github.com/grafana/loki/v3/pkg/util/rangeio"
 )
 
 func TestWriteEntry(t *testing.T) {
@@ -78,7 +79,7 @@ func TestWriteEntry(t *testing.T) {
 			EndTime:   unixTime(30),
 		}))
 
-		obj, err := dataobj.FromBucket(context.Background(), bucket, TableOfContentsPath(tenantID, unixTime(0)), 0)
+		obj, err := dataobj.FromBucket(context.Background(), bucket, TableOfContentsPath(tenantID, unixTime(0)), 0, rangeio.DefaultRangesReader())
 		require.NoError(t, err)
 		got, ok := obj.SizeLeveledCompaction()
 		require.True(t, ok)

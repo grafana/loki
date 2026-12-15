@@ -23,6 +23,7 @@ import (
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/indexpointers"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/streams"
 	"github.com/grafana/loki/v3/pkg/engine/compactor/internal/compactortest"
+	"github.com/grafana/loki/v3/pkg/util/rangeio"
 )
 
 // compactPairsUntilIdle runs scans of the coupled planner and waits for their
@@ -53,7 +54,7 @@ func (s *compactionScenario) requirePairs(tenant string) []v2.Run {
 	s.t.Helper()
 	var logRuns []v2.Run
 	for _, run := range groupIndexRuns(s.stored.Indexes(s.ctx, s.t, tenant)) {
-		read, err := readLogSections(s.ctx, s.stored.Bucket, tenant, run)
+		read, err := readLogSections(s.ctx, s.stored.Bucket, tenant, run, rangeio.DefaultRangesReader())
 		require.NoError(s.t, err)
 		runs := v2.CalculateRuns(read.sections, compareLogSortPrefix)
 		require.Len(s.t, runs, 1, "index %s must index one log run", run)
@@ -190,7 +191,7 @@ func seedLegacyIndexRun(ctx context.Context, t *testing.T, stored *compactortest
 	t.Helper()
 	var sourcePaths []string
 	for _, run := range groupIndexRuns(stored.Indexes(ctx, t, tenant)) {
-		read, err := readLogSections(ctx, stored.Bucket, tenant, run)
+		read, err := readLogSections(ctx, stored.Bucket, tenant, run, rangeio.DefaultRangesReader())
 		require.NoError(t, err)
 		for _, section := range read.sections {
 			sourcePaths = append(sourcePaths, section.Ref.ObjectPath)
@@ -204,7 +205,7 @@ func seedLegacyIndexRun(ctx context.Context, t *testing.T, stored *compactortest
 	require.NoError(t, err)
 	calculator := dataobjindex.NewCalculator(builder, dataobjindex.NewCalculatorMetrics(nil))
 	for _, path := range sourcePaths {
-		obj, err := dataobj.FromBucket(ctx, stored.Bucket, path, 0)
+		obj, err := dataobj.FromBucket(ctx, stored.Bucket, path, 0, rangeio.DefaultRangesReader())
 		require.NoError(t, err)
 		require.NoError(t, calculator.Calculate(ctx, log.NewNopLogger(), obj, path))
 	}

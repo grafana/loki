@@ -32,6 +32,7 @@ import (
 	"github.com/grafana/loki/v3/pkg/logproto"
 	"github.com/grafana/loki/v3/pkg/logql/syntax"
 	"github.com/grafana/loki/v3/pkg/scratch"
+	"github.com/grafana/loki/v3/pkg/util/rangeio"
 	"github.com/grafana/loki/v3/pkg/validation"
 )
 
@@ -2186,7 +2187,7 @@ func TestBuilder_SectionOrder(t *testing.T) {
 		require.NoError(t, bucket.Upload(t.Context(), "obj", bytes.NewReader(raw)))
 
 		cache := &recordingMetadataCache{}
-		opened, err := dataobj.FromBucket(t.Context(), bucket, "obj", 0, dataobj.WithMetadataCache(cache))
+		opened, err := dataobj.FromBucket(t.Context(), bucket, "obj", 0, rangeio.DefaultRangesReader(), dataobj.WithMetadataCache(cache))
 		require.NoError(t, err)
 
 		var streamsMetadataSize int64

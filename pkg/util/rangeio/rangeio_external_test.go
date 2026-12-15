@@ -85,8 +85,7 @@ func FuzzReadRanges(f *testing.F) {
 			MaxRangeSize:   maxRange,
 			BufferPool:     pool,
 		}
-		ctx := rangeio.WithConfig(t.Context(), &cfg)
-		err = rangeio.ReadRanges(ctx, byteRangeReader(testData), ranges)
+		err = rangeio.NewRangesReader(cfg).ReadRanges(t.Context(), byteRangeReader(testData), ranges)
 		require.NoError(t, err)
 
 		// Test that all of our ranges are correctly filled.
@@ -188,7 +187,7 @@ func TestReadRanges(t *testing.T) {
 		}
 
 		t.Run(tc.name, func(t *testing.T) {
-			err := rangeio.ReadRanges(t.Context(), byteRangeReader(testData), ranges)
+			err := rangeio.DefaultRangesReader().ReadRanges(t.Context(), byteRangeReader(testData), ranges)
 			require.NoError(t, err)
 
 			// Validate our ranges were read correctly.
@@ -213,7 +212,7 @@ func TestReadRanges(t *testing.T) {
 			t.Run(tc.name, func(t *testing.T) {
 				cfg := rangeio.DefaultConfig()
 				cfg.BufferPool = tc.pool
-				ctx := rangeio.WithConfig(t.Context(), &cfg)
+				rangesReader := rangeio.NewRangesReader(cfg)
 				rnd := rand.New(rand.NewSource(1))
 				lengths := []int{10, 5_000, 100_000, 3 << 20, 12 << 20}
 
@@ -227,7 +226,7 @@ func TestReadRanges(t *testing.T) {
 						}
 					}
 
-					require.NoError(t, rangeio.ReadRanges(ctx, byteRangeReader(testData), ranges), "call %d", call)
+					require.NoError(t, rangesReader.ReadRanges(t.Context(), byteRangeReader(testData), ranges), "call %d", call)
 
 					for _, r := range ranges {
 						require.Equal(t, testData[r.Offset:r.Offset+r.Len()], r.Data, "call %d: range was not filled correctly", call)
@@ -246,7 +245,7 @@ func TestReadRanges(t *testing.T) {
 		require.NoError(t, err)
 		cfg := rangeio.DefaultConfig()
 		cfg.BufferPool = pool
-		ctx := rangeio.WithConfig(t.Context(), &cfg)
+		rangesReader := rangeio.NewRangesReader(cfg)
 		lengths := []int{10, 5_000, 100_000, 3 << 20}
 		var (
 			wg       sync.WaitGroup
@@ -263,7 +262,7 @@ func TestReadRanges(t *testing.T) {
 						{Offset: int64(offset + length + 10), Data: make([]byte, 1000)},
 					}
 
-					if err := rangeio.ReadRanges(ctx, byteRangeReader(testData), ranges); err != nil {
+					if err := rangesReader.ReadRanges(t.Context(), byteRangeReader(testData), ranges); err != nil {
 						failures[worker] = fmt.Errorf("worker %d, call %d: %w", worker, call, err)
 						return
 					}
@@ -294,7 +293,7 @@ func TestReadRanges(t *testing.T) {
 				reader := readerFunc(func(_ context.Context, r rangeio.Range) (int, error) { return len(r.Data), tc.err })
 				ranges := []rangeio.Range{{Offset: 100, Data: make([]byte, 20)}}
 
-				require.NoError(t, rangeio.ReadRanges(t.Context(), reader, ranges))
+				require.NoError(t, rangeio.DefaultRangesReader().ReadRanges(t.Context(), reader, ranges))
 			})
 		}
 	})
@@ -316,7 +315,7 @@ func TestReadRanges(t *testing.T) {
 				reader := readerFunc(func(context.Context, rangeio.Range) (int, error) { return tc.n, tc.err })
 				ranges := []rangeio.Range{{Offset: 100, Data: make([]byte, 20)}}
 
-				err := rangeio.ReadRanges(t.Context(), reader, ranges)
+				err := rangeio.DefaultRangesReader().ReadRanges(t.Context(), reader, ranges)
 
 				require.EqualError(t, err, fmt.Sprintf("read %d of 20 bytes at offset 100: unexpected EOF", tc.n))
 				require.ErrorIs(t, err, io.ErrUnexpectedEOF)
@@ -328,7 +327,7 @@ func TestReadRanges(t *testing.T) {
 		// The timeout makes the test fail, instead of hang, when ReadRanges does not cancel the second read.
 		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 		defer cancel()
-		ctx = rangeio.WithConfig(ctx, &rangeio.Config{MaxParallelism: 2, MaxRangeSize: 1 << 20, MinRangeSize: 1 << 20})
+		rangesReader := rangeio.NewRangesReader(rangeio.Config{MaxParallelism: 2, MaxRangeSize: 1 << 20, MinRangeSize: 1 << 20})
 
 		// The first read waits for the second read to start, so the second read is in flight when the
 		// first read fails.
@@ -351,7 +350,7 @@ func TestReadRanges(t *testing.T) {
 			{Offset: 100, Data: make([]byte, 10)},
 		}
 
-		err := rangeio.ReadRanges(ctx, reader, ranges)
+		err := rangesReader.ReadRanges(ctx, reader, ranges)
 
 		require.EqualError(t, err, "read 0 of 10 bytes at offset 0: unexpected EOF")
 		require.ErrorIs(t, stoppedBy, context.Canceled)
@@ -362,7 +361,7 @@ func TestReadRanges(t *testing.T) {
 		reader := readerFunc(func(context.Context, rangeio.Range) (int, error) { return 0, storageErr })
 		ranges := []rangeio.Range{{Offset: 100, Data: make([]byte, 20)}}
 
-		err := rangeio.ReadRanges(t.Context(), reader, ranges)
+		err := rangeio.DefaultRangesReader().ReadRanges(t.Context(), reader, ranges)
 
 		require.EqualError(t, err, "storage failed")
 		require.ErrorIs(t, err, storageErr)
@@ -405,21 +404,21 @@ func TestReadRanges(t *testing.T) {
 			cfg := rangeio.DefaultConfig()
 			cfg.BufferPool = pool
 
-			require.NoError(t, rangeio.ReadRanges(rangeio.WithConfig(t.Context(), &cfg), byteRangeReader(make([]byte, 8<<20)), tc.ranges))
+			require.NoError(t, rangeio.NewRangesReader(cfg).ReadRanges(t.Context(), byteRangeReader(make([]byte, 8<<20)), tc.ranges))
 
 			require.Equal(t, tc.expectedIdle, pool.IdleBytes())
 		})
 	}
 
-	t.Run("reuses the idle buffer of a call in a call with another config that holds the same pool", func(t *testing.T) {
+	t.Run("reuses the idle buffer of a call in a call of another reader that holds the same pool", func(t *testing.T) {
 		pool, err := rangeio.NewBufferPool(rangeio.DefaultBufferPoolSize)
 		require.NoError(t, err)
 		first, second := rangeio.DefaultConfig(), rangeio.DefaultConfig()
 		first.BufferPool, second.BufferPool = pool, pool
 		reader := byteRangeReader(make([]byte, 8<<20))
 
-		require.NoError(t, rangeio.ReadRanges(rangeio.WithConfig(t.Context(), &first), reader, []rangeio.Range{{Offset: 0, Data: make([]byte, 600<<10)}}))
-		require.NoError(t, rangeio.ReadRanges(rangeio.WithConfig(t.Context(), &second), reader, []rangeio.Range{{Offset: 0, Data: make([]byte, 600<<10)}}))
+		require.NoError(t, rangeio.NewRangesReader(first).ReadRanges(t.Context(), reader, []rangeio.Range{{Offset: 0, Data: make([]byte, 600<<10)}}))
+		require.NoError(t, rangeio.NewRangesReader(second).ReadRanges(t.Context(), reader, []rangeio.Range{{Offset: 0, Data: make([]byte, 600<<10)}}))
 
 		require.Equal(t, 600<<10, pool.IdleBytes())
 	})
@@ -431,41 +430,23 @@ func TestReadRanges(t *testing.T) {
 		cfg.BufferPool = pool
 		reader := readerFunc(func(context.Context, rangeio.Range) (int, error) { return 0, errors.New("storage failed") })
 
-		err = rangeio.ReadRanges(rangeio.WithConfig(t.Context(), &cfg), reader, []rangeio.Range{{Offset: 0, Data: make([]byte, 600<<10)}})
+		err = rangeio.NewRangesReader(cfg).ReadRanges(t.Context(), reader, []rangeio.Range{{Offset: 0, Data: make([]byte, 600<<10)}})
 
 		require.EqualError(t, err, "storage failed")
 		require.Equal(t, 600<<10, pool.IdleBytes())
 	})
 }
 
-func TestWithFallbackConfig(t *testing.T) {
-	newConfig := func(t *testing.T) (*rangeio.Config, *rangeio.BufferPool) {
-		pool, err := rangeio.NewBufferPool(rangeio.DefaultBufferPoolSize)
+func TestDefaultRangesReader(t *testing.T) {
+	t.Run("fills the ranges", func(t *testing.T) {
+		testData := []byte("0123456789")
+		ranges := []rangeio.Range{{Offset: 2, Data: make([]byte, 3)}, {Offset: 7, Data: make([]byte, 2)}}
+
+		err := rangeio.DefaultRangesReader().ReadRanges(t.Context(), byteRangeReader(testData), ranges)
+
 		require.NoError(t, err)
-		cfg := rangeio.DefaultConfig()
-		cfg.BufferPool = pool
-		return &cfg, pool
-	}
-	read := func(t *testing.T, ctx context.Context) {
-		require.NoError(t, rangeio.ReadRanges(ctx, byteRangeReader(make([]byte, 100)), []rangeio.Range{{Offset: 0, Data: make([]byte, 100)}}))
-	}
-
-	t.Run("reads with the fallback config when the context holds no config", func(t *testing.T) {
-		fallbackCfg, fallbackPool := newConfig(t)
-
-		read(t, rangeio.WithFallbackConfig(t.Context(), fallbackCfg))
-
-		require.Positive(t, fallbackPool.IdleBytes())
-	})
-
-	t.Run("reads with the config of the context when the context holds one", func(t *testing.T) {
-		fallbackCfg, fallbackPool := newConfig(t)
-		ctxCfg, ctxPool := newConfig(t)
-
-		read(t, rangeio.WithFallbackConfig(rangeio.WithConfig(t.Context(), ctxCfg), fallbackCfg))
-
-		require.Positive(t, ctxPool.IdleBytes())
-		require.Zero(t, fallbackPool.IdleBytes())
+		require.Equal(t, []byte("234"), ranges[0].Data)
+		require.Equal(t, []byte("78"), ranges[1].Data)
 	})
 }
 

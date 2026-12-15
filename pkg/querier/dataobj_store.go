@@ -224,11 +224,11 @@ func (s *DataObjStore) SelectSamples(ctx context.Context, req logql.SelectSample
 	// reads record into a region of their own. The object counts and downloaded bytes in the query
 	// stats include that region, and so do the metrics.
 	ctx, _ = xcap.NewCapture(ctx, nil)
-	ctx = rangeio.WithConfig(ctx, &rangeIOConfig)
 
 	opener := dataobjread.NewObjectOpener(s.bucket, tenantID, s.prefetchBytes,
 		dataobjread.WithMetadataCache(s.metadataCache),
 		dataobjread.WithMetadataPrefetcher(s.metadataPrefetcher, projection.MetadataPrefetchSet()),
+		dataobjread.WithRangesReader(rangeio.NewRangesReader(rangeIOConfig)),
 	)
 	tasks := dataobjread.NewPlanner(s.metastore, opener, filterer).Plan(ctx, query)
 

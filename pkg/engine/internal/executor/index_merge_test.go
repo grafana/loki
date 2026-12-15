@@ -34,6 +34,7 @@ import (
 	iter "github.com/grafana/loki/v3/pkg/iter/v2"
 	"github.com/grafana/loki/v3/pkg/scratch"
 	"github.com/grafana/loki/v3/pkg/util/loser"
+	"github.com/grafana/loki/v3/pkg/util/rangeio"
 )
 
 // intRecord is a simple test record for the merge heap tests.
@@ -583,7 +584,7 @@ func TestDoIndexMerge(t *testing.T) {
 		artifact, err := oneArtifact(t)(newTestExecutorContext(t, bucket).doIndexMerge(t.Context(), twoSources("source/index-a.dat", "source/index-b.dat")))
 		require.NoError(t, err)
 
-		obj, err := dataobj.FromBucket(t.Context(), bucket, artifact.Path, 0)
+		obj, err := dataobj.FromBucket(t.Context(), bucket, artifact.Path, 0, rangeio.DefaultRangesReader())
 		require.NoError(t, err)
 		got, ok := obj.SizeLeveledCompaction()
 		require.True(t, ok)
@@ -598,7 +599,7 @@ func TestDoIndexMerge(t *testing.T) {
 		artifact, err := oneArtifact(t)(newTestExecutorContext(t, bucket).doIndexMerge(t.Context(), twoSources("source/index-a.dat", "source/index-b.dat")))
 		require.NoError(t, err)
 
-		obj, err := dataobj.FromBucket(t.Context(), bucket, artifact.Path, 0)
+		obj, err := dataobj.FromBucket(t.Context(), bucket, artifact.Path, 0, rangeio.DefaultRangesReader())
 		require.NoError(t, err)
 		got, ok := obj.SizeLeveledCompaction()
 		require.True(t, ok)
@@ -613,7 +614,7 @@ func TestDoIndexMerge(t *testing.T) {
 		artifact, err := oneArtifact(t)(newTestExecutorContext(t, bucket).doIndexMerge(t.Context(), twoSources("source/index-a.dat", "source/index-b.dat")))
 		require.NoError(t, err)
 
-		obj, err := dataobj.FromBucket(t.Context(), bucket, artifact.Path, 0)
+		obj, err := dataobj.FromBucket(t.Context(), bucket, artifact.Path, 0, rangeio.DefaultRangesReader())
 		require.NoError(t, err)
 		got, ok := obj.SizeLeveledCompaction()
 		require.True(t, ok)
@@ -633,7 +634,7 @@ func TestDoIndexMerge(t *testing.T) {
 		artifact, err := oneArtifact(t)(newTestExecutorContext(t, bucket).doIndexMerge(t.Context(), node))
 		require.NoError(t, err)
 
-		obj, err := dataobj.FromBucket(t.Context(), bucket, artifact.Path, 0)
+		obj, err := dataobj.FromBucket(t.Context(), bucket, artifact.Path, 0, rangeio.DefaultRangesReader())
 		require.NoError(t, err)
 		got, ok := obj.SizeLeveledCompaction()
 		require.True(t, ok)
@@ -1180,7 +1181,7 @@ func buildSourceIndexWithBothKinds(t *testing.T, bucket objstore.Bucket, tenant,
 func openObjectFromBucket(ctx context.Context, t *testing.T, bucket objstore.Bucket, path string) *dataobj.Object {
 	t.Helper()
 
-	obj, err := dataobj.FromBucket(ctx, bucket, path, 0)
+	obj, err := dataobj.FromBucket(ctx, bucket, path, 0, rangeio.DefaultRangesReader())
 	require.NoError(t, err, "failed to open object from bucket at %s", path)
 
 	return obj
@@ -1240,6 +1241,7 @@ func newTestExecutorContext(t testing.TB, bucket objstore.Bucket) *Context {
 	return &Context{
 		indexBucket:     bucket,
 		dataBucket:      bucket,
+		rangesReader:    rangeio.DefaultRangesReader(),
 		scratchStore:    scratch.NewMemory(),
 		indexobjCfg:     testBuilderCfg,
 		tenantOverrides: fakeTenantOverrides{},
@@ -2218,7 +2220,7 @@ func TestExecuteIndexMerge_StreamsLayout(t *testing.T) {
 		}
 		artifacts, err := oneArtifact(t)(newTestExecutorContext(t, bucket).doIndexMerge(t.Context(), node))
 		require.NoError(t, err)
-		obj, err := dataobj.FromBucket(t.Context(), bucket, artifacts.Path, 0)
+		obj, err := dataobj.FromBucket(t.Context(), bucket, artifacts.Path, 0, rangeio.DefaultRangesReader())
 		require.NoError(t, err)
 		return obj
 	}
@@ -2396,7 +2398,7 @@ func oneArtifact(t testing.TB) func([]v2.ResultArtifact, error) (v2.ResultArtifa
 // postings and stats sections of tenant in the object at path.
 func indexPageBytes(t *testing.T, bucket objstore.Bucket, tenant, path string) (compressed, uncompressed int64) {
 	t.Helper()
-	obj, err := dataobj.FromBucket(t.Context(), bucket, path, 0)
+	obj, err := dataobj.FromBucket(t.Context(), bucket, path, 0, rangeio.DefaultRangesReader())
 	require.NoError(t, err)
 	for _, section := range obj.Sections() {
 		if section.Tenant != tenant {

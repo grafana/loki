@@ -27,6 +27,7 @@ import (
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/postings"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/stats"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/streams"
+	"github.com/grafana/loki/v3/pkg/util/rangeio"
 	"github.com/grafana/loki/v3/pkg/util/symbolizer"
 )
 
@@ -217,7 +218,7 @@ func TestReadLogSections_AggregatesStatsRows(t *testing.T) {
 			Labels: map[string]string{"service_name": "billing"}, MinTimestamp: 100, MaxTimestamp: 900, RowCount: 2, UncompressedSize: 200},
 	})
 
-	read, err := readLogSections(ctx, bucket, "acme", runOfPath(path))
+	read, err := readLogSections(ctx, bucket, "acme", runOfPath(path), rangeio.DefaultRangesReader())
 	require.NoError(t, err)
 	refs := read.sections
 	require.Equal(t, []v2.Section[logSortPrefix]{
@@ -256,7 +257,7 @@ func TestReadLogSections_OrdersPhysicalSections(t *testing.T) {
 			Labels: map[string]string{"service_name": "alpha"}, MinTimestamp: 10, MaxTimestamp: 20, UncompressedSize: 100},
 	})
 
-	read, err := readLogSections(ctx, bucket, "acme", runOfPath(path))
+	read, err := readLogSections(ctx, bucket, "acme", runOfPath(path), rangeio.DefaultRangesReader())
 	require.NoError(t, err)
 	sections := read.sections
 	require.Len(t, sections, 3)
@@ -282,7 +283,7 @@ func TestReadLogSections_MultiKeySchemaOrdersValuesAndReturnsFQN(t *testing.T) {
 			Labels: map[string]string{"service_name": "auth", "namespace": "eu"}, MinTimestamp: 10, MaxTimestamp: 20, RowCount: 1, UncompressedSize: 100},
 	})
 
-	read, err := readLogSections(ctx, bucket, "acme", runOfPath(path))
+	read, err := readLogSections(ctx, bucket, "acme", runOfPath(path), rangeio.DefaultRangesReader())
 	require.NoError(t, err)
 	refs := read.sections
 	require.Equal(t, []v2.Section[logSortPrefix]{
@@ -313,7 +314,7 @@ func TestReadLogSections_EmptySortSchema(t *testing.T) {
 			Labels: map[string]string{}, MinTimestamp: 10, MaxTimestamp: 20, RowCount: 1, UncompressedSize: 100},
 	})
 
-	read, err := readLogSections(ctx, bucket, "acme", runOfPath(path))
+	read, err := readLogSections(ctx, bucket, "acme", runOfPath(path), rangeio.DefaultRangesReader())
 	require.NoError(t, err)
 	refs := read.sections
 	require.Len(t, refs, 1)
@@ -361,7 +362,7 @@ func TestIndexLayout(t *testing.T) {
 		require.ErrorIs(t, err, indexobj.ErrMixedLayouts)
 
 		uploadObject(ctx, t, bucket, path, obj)
-		_, err = readLogSections(ctx, bucket, tenant, runOfPath(path))
+		_, err = readLogSections(ctx, bucket, tenant, runOfPath(path), rangeio.DefaultRangesReader())
 		require.ErrorIs(t, err, errCorruptIndex)
 	})
 }
@@ -415,7 +416,7 @@ func TestReadIndexRun(t *testing.T) {
 			{Kind: postings.KindLabel, ObjectPath: "logs/c", ColumnName: "service_name", LabelValue: "web", MinTimestamp: 5, MaxTimestamp: 50},
 		})
 
-		read, err := readIndexRun(ctx, bucket, "acme", runOfPath(path))
+		read, err := readIndexRun(ctx, bucket, "acme", runOfPath(path), rangeio.DefaultRangesReader())
 		require.NoError(t, err)
 		require.Len(t, read.sections, 1)
 		keys := read.sections[0].Keys
@@ -452,7 +453,7 @@ func TestReadIndexRun(t *testing.T) {
 			},
 		})
 
-		read, err := readIndexRun(ctx, bucket, "acme", runOfPath(path))
+		read, err := readIndexRun(ctx, bucket, "acme", runOfPath(path), rangeio.DefaultRangesReader())
 		require.NoError(t, err)
 		require.Len(t, read.sections, 2)
 		require.Equal(t, int64(1), read.sections[0].Ref.SectionIndex)
@@ -471,7 +472,7 @@ func TestReadIndexRun(t *testing.T) {
 		}
 		run := recordedRun("indexes/run/a", "indexes/run/b")
 
-		read, err := readIndexRun(ctx, bucket, "acme", run)
+		read, err := readIndexRun(ctx, bucket, "acme", run, rangeio.DefaultRangesReader())
 		require.NoError(t, err)
 		require.True(t, read.hasLayout)
 		require.True(t, layout.Equal(read.layout))
@@ -490,7 +491,7 @@ func TestReadIndexRun(t *testing.T) {
 			stats: []stats.Stat{stat}, postings: []postings.Row{row("logs/a")}})
 		buildIndexWithStats(ctx, t, bucket, "acme", "indexes/run/b", []stats.Stat{stat})
 
-		_, err := readIndexRun(ctx, bucket, "acme", recordedRun("indexes/run/a", "indexes/run/b"))
+		_, err := readIndexRun(ctx, bucket, "acme", recordedRun("indexes/run/a", "indexes/run/b"), rangeio.DefaultRangesReader())
 		require.ErrorIs(t, err, errCorruptIndex)
 		require.ErrorContains(t, err, "indexes/run/b has no postings rows")
 	})
@@ -499,7 +500,7 @@ func TestReadIndexRun(t *testing.T) {
 		bucket := objstore.NewInMemBucket()
 		buildIndexWithStats(ctx, t, bucket, "acme", "indexes/plain", []stats.Stat{{ObjectPath: "logs/a", SortSchema: "label:service_name"}})
 
-		read, err := readIndexRun(ctx, bucket, "acme", runOfPath("indexes/plain"))
+		read, err := readIndexRun(ctx, bucket, "acme", runOfPath("indexes/plain"), rangeio.DefaultRangesReader())
 		require.NoError(t, err)
 		require.Empty(t, read.sections)
 	})
@@ -507,7 +508,7 @@ func TestReadIndexRun(t *testing.T) {
 	t.Run("returns an error that is not a corrupt index error when an object cannot be read", func(t *testing.T) {
 		bucket := objstore.NewInMemBucket()
 
-		_, err := readIndexRun(ctx, bucket, "acme", runOfPath("indexes/aa/missing"))
+		_, err := readIndexRun(ctx, bucket, "acme", runOfPath("indexes/aa/missing"), rangeio.DefaultRangesReader())
 		require.Error(t, err)
 		require.NotErrorIs(t, err, errCorruptIndex)
 	})
@@ -560,7 +561,7 @@ func TestCompareLogSortPrefix(t *testing.T) {
 // indexLayoutAt opens the index at idxPath and returns its layout as
 // indexLayout does.
 func indexLayoutAt(ctx context.Context, bucket objstore.Bucket, tenant, idxPath string) (streams.Layout, bool, error) {
-	obj, err := dataobj.FromBucket(ctx, bucket, idxPath, prefetchBytes)
+	obj, err := dataobj.FromBucket(ctx, bucket, idxPath, prefetchBytes, rangeio.DefaultRangesReader())
 	if err != nil {
 		return streams.Layout{}, false, fmt.Errorf("open source index tenant=%s index=%s: %w", tenant, idxPath, err)
 	}
@@ -589,7 +590,7 @@ func TestReadLogSections(t *testing.T) {
 		buildIndexWithStats(ctx, t, bucket, "acme", "indexes/run/a", []stats.Stat{stat("auth", 300)})
 		buildIndexWithStats(ctx, t, bucket, "acme", "indexes/run/b", []stats.Stat{stat("billing", 200)})
 
-		read, err := readLogSections(ctx, bucket, "acme", runOf("indexes/run/a", "indexes/run/b"))
+		read, err := readLogSections(ctx, bucket, "acme", runOf("indexes/run/a", "indexes/run/b"), rangeio.DefaultRangesReader())
 		require.NoError(t, err)
 		refs := read.sections
 		require.Len(t, refs, 1)
@@ -616,7 +617,7 @@ func TestReadLogSections(t *testing.T) {
 		t.Cleanup(func() { require.NoError(t, closer.Close()) })
 		uploadObject(ctx, t, bucket, "indexes/run/a", obj)
 
-		read, err := readLogSections(ctx, bucket, "acme", runOf("indexes/run/a"))
+		read, err := readLogSections(ctx, bucket, "acme", runOf("indexes/run/a"), rangeio.DefaultRangesReader())
 		require.NoError(t, err)
 		refs := read.sections
 		require.Len(t, refs, 1)
@@ -632,7 +633,7 @@ func TestReadLogSections(t *testing.T) {
 			layoutWithoutStats: streams.NewLayout(streams.DefaultShardLayout(), []string{"label:service_name"}),
 		})
 
-		read, err := readLogSections(ctx, bucket, "acme", runOf("indexes/run/a", "indexes/run/b"))
+		read, err := readLogSections(ctx, bucket, "acme", runOf("indexes/run/a", "indexes/run/b"), rangeio.DefaultRangesReader())
 		require.NoError(t, err)
 		refs := read.sections
 		require.Len(t, refs, 1)
@@ -646,7 +647,7 @@ func TestReadLogSections(t *testing.T) {
 		buildIndexWithStats(ctx, t, bucket, "acme", "indexes/run/a", []stats.Stat{stat("auth", 300)})
 		buildIndexWithPostings(ctx, t, bucket, "acme", "indexes/run/b", 1<<20, []postings.Row{{Kind: postings.KindLabel, ObjectPath: "logs/log-0", ColumnName: "app", LabelValue: "api"}})
 
-		_, err := readLogSections(ctx, bucket, "acme", runOf("indexes/run/a", "indexes/run/b"))
+		_, err := readLogSections(ctx, bucket, "acme", runOf("indexes/run/a", "indexes/run/b"), rangeio.DefaultRangesReader())
 		require.ErrorIs(t, err, errCorruptIndex)
 	})
 }

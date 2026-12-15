@@ -37,6 +37,7 @@ import (
 	"github.com/grafana/loki/v3/pkg/logql/model/stats"
 	"github.com/grafana/loki/v3/pkg/logql/syntax"
 	"github.com/grafana/loki/v3/pkg/storage/chunk/cache"
+	"github.com/grafana/loki/v3/pkg/util/rangeio"
 	"github.com/grafana/loki/v3/pkg/xcap/xcaptest"
 )
 
@@ -897,7 +898,7 @@ func (o *testObject) readRows(t *testing.T, bucket objstore.Bucket, p metadata.P
 	if p != nil {
 		opts = append(opts, dataobj.WithMetadataPrefetcher(p, prefetchSet))
 	}
-	opened, err := dataobj.FromBucket(t.Context(), bucket, o.path, 0, opts...)
+	opened, err := dataobj.FromBucket(t.Context(), bucket, o.path, 0, rangeio.DefaultRangesReader(), opts...)
 	require.NoError(t, err)
 
 	var rows []string

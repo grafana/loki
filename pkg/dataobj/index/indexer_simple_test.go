@@ -24,6 +24,7 @@ import (
 	"github.com/grafana/loki/v3/pkg/dataobj/logsobj"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/postings"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/streams"
+	"github.com/grafana/loki/v3/pkg/util/rangeio"
 )
 
 // failingBucket fails every upload, which is the simplest way to make a real
@@ -49,7 +50,7 @@ func newTestSimpleIndexerWithMetrics(t *testing.T, bucket objstore.Bucket, reg p
 	metrics := NewIndexerMetrics(reg)
 
 	return NewSimpleIndexer(testCalculatorConfig, nil, log.NewNopLogger(), bucket,
-		metrics, indexobj.NewBuilderMetrics(reg), NewCalculatorMetrics(reg), fakeTenantOverrides{})
+		metrics, indexobj.NewBuilderMetrics(reg), NewCalculatorMetrics(reg), fakeTenantOverrides{}, rangeio.NewDefaultConfig)
 }
 
 func TestSimpleIndexer_Index(t *testing.T) {
@@ -74,7 +75,7 @@ func TestSimpleIndexer_Index(t *testing.T) {
 
 		// Read the uploaded bytes back: they must decode as an index object
 		// holding postings, and no streams section.
-		idxObj, err := dataobj.FromBucket(t.Context(), bucket, res.Path, 0)
+		idxObj, err := dataobj.FromBucket(t.Context(), bucket, res.Path, 0, rangeio.DefaultRangesReader())
 		require.NoError(t, err)
 		require.GreaterOrEqual(t, idxObj.Sections().Count(postings.CheckSection), 1)
 		require.Zero(t, idxObj.Sections().Count(streams.CheckSection))
@@ -106,7 +107,7 @@ func TestSimpleIndexer_Index(t *testing.T) {
 		res, err := idx.Index(t.Context(), createTestLogObject(t, 1), "objects/test")
 		require.NoError(t, err)
 
-		idxObj, err := dataobj.FromBucket(t.Context(), bucket, res.Path, 0)
+		idxObj, err := dataobj.FromBucket(t.Context(), bucket, res.Path, 0, rangeio.DefaultRangesReader())
 		require.NoError(t, err)
 		got, ok := idxObj.SizeLeveledCompaction()
 		require.True(t, ok)
@@ -134,7 +135,7 @@ func TestSimpleIndexer_Index(t *testing.T) {
 		require.True(t, ok)
 		require.Equal(t, layout.ShardLayout(), got)
 
-		idxObj, err := dataobj.FromBucket(t.Context(), bucket, res.Path, 0)
+		idxObj, err := dataobj.FromBucket(t.Context(), bucket, res.Path, 0, rangeio.DefaultRangesReader())
 		require.NoError(t, err)
 		want, err := indexobj.TenantShardBuckets(t.Context(), idxObj, "tenant-0")
 		require.NoError(t, err)
@@ -285,7 +286,7 @@ func TestSimpleIndexer_IndexConcurrently(t *testing.T) {
 	paths := make(map[string]struct{}, objects)
 	for i, res := range results {
 		require.NotEmpty(t, res.Path)
-		idxObj, err := dataobj.FromBucket(t.Context(), bucket, res.Path, 0)
+		idxObj, err := dataobj.FromBucket(t.Context(), bucket, res.Path, 0, rangeio.DefaultRangesReader())
 		require.NoError(t, err)
 		require.Equal(t, []string{fmt.Sprintf("objects/test-%d", i)}, indexedObjectPaths(t, idxObj))
 		paths[res.Path] = struct{}{}
@@ -332,7 +333,7 @@ func TestSimpleIndexer_MultipleInstances(t *testing.T) {
 	obj := createTestLogObject(t, 1)
 	for i := range 2 {
 		idx, err := NewSimpleIndexer(testCalculatorConfig, nil, log.NewNopLogger(), bucket,
-			metrics, builderMetrics, calculatorMetrics, fakeTenantOverrides{})
+			metrics, builderMetrics, calculatorMetrics, fakeTenantOverrides{}, rangeio.NewDefaultConfig)
 		require.NoError(t, err)
 
 		_, err = idx.Index(t.Context(), obj, fmt.Sprintf("objects/test-%d", i))
@@ -350,7 +351,7 @@ func TestSimpleIndexer_RejectsInvalidConfig(t *testing.T) {
 	metrics := NewIndexerMetrics(reg)
 
 	_, err := NewSimpleIndexer(logsobj.BuilderBaseConfig{}, nil, log.NewNopLogger(),
-		objstore.NewInMemBucket(), metrics, indexobj.NewBuilderMetrics(reg), NewCalculatorMetrics(reg), fakeTenantOverrides{})
+		objstore.NewInMemBucket(), metrics, indexobj.NewBuilderMetrics(reg), NewCalculatorMetrics(reg), fakeTenantOverrides{}, rangeio.NewDefaultConfig)
 	require.Error(t, err)
 }
 
@@ -391,7 +392,7 @@ func TestSimpleIndexer_BloomDenyList(t *testing.T) {
 			bucket := objstore.NewInMemBucket()
 			reg := prometheus.NewRegistry()
 			idx, err := NewSimpleIndexer(testCalculatorConfig, nil, log.NewNopLogger(), bucket,
-				NewIndexerMetrics(reg), indexobj.NewBuilderMetrics(reg), NewCalculatorMetrics(reg), overrides)
+				NewIndexerMetrics(reg), indexobj.NewBuilderMetrics(reg), NewCalculatorMetrics(reg), overrides, rangeio.NewDefaultConfig)
 			require.NoError(t, err)
 
 			// Every line has a real value in both columns.
@@ -406,7 +407,7 @@ func TestSimpleIndexer_BloomDenyList(t *testing.T) {
 			res, err := idx.Index(t.Context(), obj, "objects/test")
 			require.NoError(t, err)
 
-			idxObj, err := dataobj.FromBucket(t.Context(), bucket, res.Path, 0)
+			idxObj, err := dataobj.FromBucket(t.Context(), bucket, res.Path, 0, rangeio.DefaultRangesReader())
 			require.NoError(t, err)
 
 			matches := func(row postings.Row, value string) bool {

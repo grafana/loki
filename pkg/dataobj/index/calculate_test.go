@@ -27,6 +27,7 @@ import (
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/stats"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/streams"
 	"github.com/grafana/loki/v3/pkg/logproto"
+	"github.com/grafana/loki/v3/pkg/util/rangeio"
 
 	"github.com/grafana/loki/pkg/push"
 )
@@ -205,7 +206,7 @@ func TestCalculator_Calculate(t *testing.T) {
 			require.NoError(t, err)
 			err = bucket.Upload(context.Background(), fmt.Sprintf("obj-%d", i), reader)
 			require.NoError(t, err)
-			bucketObj, err := dataobj.FromBucket(context.Background(), bucket, fmt.Sprintf("obj-%d", i), 0)
+			bucketObj, err := dataobj.FromBucket(context.Background(), bucket, fmt.Sprintf("obj-%d", i), 0, rangeio.DefaultRangesReader())
 			require.NoError(t, err)
 
 			err = calculator.Calculate(context.Background(), logger, bucketObj, fmt.Sprintf("test/path-%d", i))
@@ -543,7 +544,7 @@ func TestCalculator_Calculate_StreamsLayout(t *testing.T) {
 	t.Run("returns an unprocessable object error for a legacy object", func(t *testing.T) {
 		data, err := os.ReadFile(filepath.Join("..", "testdata", "legacy", "legacy-cluster-a.dataobj"))
 		require.NoError(t, err)
-		source, err := dataobj.FromReaderAt(bytes.NewReader(data), int64(len(data)))
+		source, err := dataobj.FromReaderAt(bytes.NewReader(data), int64(len(data)), rangeio.DefaultRangesReader())
 		require.NoError(t, err)
 
 		builder, err := indexobj.NewBuilder("T", testCalculatorConfig, nil, indexobj.NewBuilderMetrics(nil), nil, dataobj.Uncompacted)

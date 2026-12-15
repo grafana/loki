@@ -152,7 +152,7 @@ func (dec *Decoder) ReadPages(ctx context.Context, pages []*datasetmd.PageDesc) 
 		}
 
 		reader := dataRangeReader{Inner: dec.sr}
-		err := rangeio.ReadRanges(ctx, reader, ranges)
+		err := dec.sr.RangesReader().ReadRanges(ctx, reader, ranges)
 		if err != nil {
 			return err
 		}
