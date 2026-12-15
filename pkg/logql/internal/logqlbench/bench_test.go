@@ -64,16 +64,16 @@ const storeParallelism = 100
 // reads. Each section keeps at most MaxParallelism requests in flight.
 const dataObjMaxConcurrency = storeParallelism
 
-// dataObjRangeConfig defaults rangeio.Config and sets MaxParallelism so that
-// dataObjMaxConcurrency sections, each reading MaxParallelism ranges at a time, stay within
-// storeParallelism requests.
-var dataObjRangeConfig = newDataObjRangeConfig()
-
-func newDataObjRangeConfig() rangeio.Config {
-	var cfg rangeio.Config
-	flagext.DefaultValues(&cfg)
+// newDataObjRangeIOConfig returns the default rangeio.Config with a new buffer pool. It sets
+// MaxParallelism so that dataObjMaxConcurrency sections, each reading MaxParallelism ranges at a
+// time, stay within storeParallelism requests.
+func newDataObjRangeIOConfig() (rangeio.Config, error) {
+	cfg, err := rangeio.DefaultConfigWithBufferPool(rangeio.DefaultBufferPoolSize)
+	if err != nil {
+		return rangeio.Config{}, err
+	}
 	cfg.MaxParallelism = max(1, storeParallelism/dataObjMaxConcurrency)
-	return cfg
+	return cfg, nil
 }
 
 var queries = append([]benchQuery{
@@ -279,7 +279,7 @@ func BenchmarkLogQLMetricQueries(b *testing.B) {
 
 		reg := prometheus.NewRegistry()
 		dataObjMetastore := newDataObjMetastore(bucket, log.NewNopLogger(), reg)
-		return querier.NewDataObjStore(unreachableStore{}, bucket, dataObjMetastore, reg, querier.WithDataObjRangeConfig(dataObjRangeConfig), querier.WithDataObjMaxConcurrency(dataObjMaxConcurrency))
+		return querier.NewDataObjStore(unreachableStore{}, bucket, dataObjMetastore, reg, querier.WithDataObjRangeIOConfig(newDataObjRangeIOConfig), querier.WithDataObjMaxConcurrency(dataObjMaxConcurrency))
 	})
 
 	scenarios := newScenarios(getChunkStore, getDataObjStore)

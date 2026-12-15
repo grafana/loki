@@ -2,6 +2,7 @@ package querier
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -56,6 +57,7 @@ import (
 	"github.com/grafana/loki/v3/pkg/storage/chunk"
 	"github.com/grafana/loki/v3/pkg/storage/chunk/cache"
 	"github.com/grafana/loki/v3/pkg/storage/stores/shipper/indexshipper/tsdb/index"
+	"github.com/grafana/loki/v3/pkg/util/rangeio"
 	utiltest "github.com/grafana/loki/v3/pkg/util/test"
 
 	"github.com/grafana/loki/pkg/push"
@@ -84,6 +86,19 @@ func TestNewDataObjStore(t *testing.T) {
 		_, err := NewDataObjStore(&chunkStoreSpy{}, builder.Location().Bucket, nil, nil)
 		require.ErrorContains(t, err, "metastore")
 	})
+
+	t.Run("it fails without a range I/O config function", func(t *testing.T) {
+		_, err := NewDataObjStore(&chunkStoreSpy{}, builder.Location().Bucket, builder.Metastore(), nil, WithDataObjRangeIOConfig(nil))
+		require.EqualError(t, err, "data object store: range I/O config function must not be nil")
+	})
+
+	t.Run("it fails when the range I/O config function fails", func(t *testing.T) {
+		newConfig := func() (rangeio.Config, error) { return rangeio.Config{}, errors.New("no pool") }
+
+		_, err := NewDataObjStore(&chunkStoreSpy{}, builder.Location().Bucket, builder.Metastore(), nil, WithDataObjRangeIOConfig(newConfig))
+
+		require.EqualError(t, err, "data object store: building the range I/O config: no pool")
+	})
 }
 
 func TestWithDataObjMaxConcurrency(t *testing.T) {
@@ -108,6 +123,80 @@ func TestWithDataObjMaxConcurrency(t *testing.T) {
 	t.Run("a value below one becomes one", func(t *testing.T) {
 		require.Equal(t, 1, newStore(WithDataObjMaxConcurrency(0)).maxConcurrency)
 		require.Equal(t, 1, newStore(WithDataObjMaxConcurrency(-5)).maxConcurrency)
+	})
+}
+
+func TestWithDataObjRangeIOConfig(t *testing.T) {
+	stream := logproto.Stream{
+		Labels:  `{app="a", env="prod"}`,
+		Entries: []push.Entry{entry(t, 1, "one"), entry(t, 2, "two")},
+	}
+	const query = `sum by (app) (count_over_time({env="prod"}[1m]))`
+
+	t.Run("builds one range I/O config when the store is created", func(t *testing.T) {
+		var calls int
+
+		newTestDataObjStore(t, []logproto.Stream{stream}, withRangeIOConfig(func() (rangeio.Config, error) {
+			calls++
+			return rangeio.DefaultConfig(), nil
+		}))
+
+		require.Equal(t, 1, calls)
+	})
+
+	t.Run("builds one range I/O config for each query", func(t *testing.T) {
+		var calls int
+		store := newTestDataObjStore(t, []logproto.Stream{stream}, withRangeIOConfig(func() (rangeio.Config, error) {
+			calls++
+			return rangeio.DefaultConfig(), nil
+		}))
+		callsBeforeQueries := calls
+
+		store.selectSamples(testCtx(t), query, at(0), at(10))
+		store.selectSamples(testCtx(t), query, at(0), at(10))
+
+		require.Equal(t, 2, calls-callsBeforeQueries)
+	})
+
+	t.Run("reads each query through the buffer pool of that query only", func(t *testing.T) {
+		var pools []*rangeio.BufferPool
+		store := newTestDataObjStore(t, []logproto.Stream{stream}, withRangeIOConfig(func() (rangeio.Config, error) {
+			pool, err := rangeio.NewBufferPool(rangeio.DefaultBufferPoolSize)
+			if err != nil {
+				return rangeio.Config{}, err
+			}
+			pools = append(pools, pool)
+			cfg := rangeio.DefaultConfig()
+			cfg.BufferPool = pool
+			return cfg, nil
+		}))
+		// The check call of NewDataObjStore made one pool. Keep only the pools of the queries.
+		pools = nil
+
+		store.selectSamples(testCtx(t), query, at(0), at(10))
+		require.Len(t, pools, 1)
+		firstIdle := pools[0].IdleBytes()
+		store.selectSamples(testCtx(t), query, at(0), at(10))
+
+		require.Len(t, pools, 2)
+		require.Positive(t, firstIdle)
+		require.Equal(t, firstIdle, pools[0].IdleBytes())
+		require.Positive(t, pools[1].IdleBytes())
+	})
+
+	t.Run("fails the query when the range I/O config stops building after the store is created", func(t *testing.T) {
+		var calls int
+		store := newTestDataObjStore(t, []logproto.Stream{stream}, withRangeIOConfig(func() (rangeio.Config, error) {
+			calls++
+			if calls == 1 {
+				return rangeio.DefaultConfig(), nil
+			}
+			return rangeio.Config{}, errors.New("no pool")
+		}))
+
+		_, err := store.selectSamplesIter(testCtx(t), query, at(0), at(10))
+
+		require.EqualError(t, err, "building the range I/O config of the query: no pool")
 	})
 }
 
@@ -1227,6 +1316,7 @@ type testStoreOptions struct {
 	bucketWrapper    func(objstore.Bucket) objstore.Bucket
 	registerer       prometheus.Registerer
 	compacted        bool
+	newRangeIOConfig func() (rangeio.Config, error)
 }
 
 type testStoreOption func(*testStoreOptions)
@@ -1266,6 +1356,11 @@ func withMetadataCache(metadataCache dataobj.MetadataCache) testStoreOption {
 // withBucketWrapper wraps the bucket that the store reads.
 func withBucketWrapper(wrap func(objstore.Bucket) objstore.Bucket) testStoreOption {
 	return func(o *testStoreOptions) { o.bucketWrapper = wrap }
+}
+
+// withRangeIOConfig sets how the store builds the range I/O config of a query.
+func withRangeIOConfig(newConfig func() (rangeio.Config, error)) testStoreOption {
+	return func(o *testStoreOptions) { o.newRangeIOConfig = newConfig }
 }
 
 func withMetadataPrefetcher(prefetcher metadata.Prefetcher) testStoreOption {
@@ -1314,6 +1409,10 @@ func newTestDataObjStore(t *testing.T, streams []logproto.Stream, opts ...testSt
 
 	if options.prefetcher != nil {
 		storeOpts = append(storeOpts, WithDataObjMetadataPrefetcher(options.prefetcher))
+	}
+
+	if options.newRangeIOConfig != nil {
+		storeOpts = append(storeOpts, WithDataObjRangeIOConfig(options.newRangeIOConfig))
 	}
 
 	bucket := builder.Location().Bucket

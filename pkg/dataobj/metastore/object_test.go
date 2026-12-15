@@ -43,6 +43,7 @@ import (
 	"github.com/grafana/loki/v3/pkg/logproto"
 	"github.com/grafana/loki/v3/pkg/logql/syntax"
 	"github.com/grafana/loki/v3/pkg/storage/chunk/cache"
+	"github.com/grafana/loki/v3/pkg/util/rangeio"
 	"github.com/grafana/loki/v3/pkg/xcap"
 	"github.com/grafana/loki/v3/pkg/xcap/xcaptest"
 )
@@ -892,6 +893,122 @@ func TestObjectMetastore_MetadataCache(t *testing.T) {
 		for key := range memoryCache.GetInternal() {
 			require.NotContains(t, key, TocPrefix)
 		}
+	})
+}
+
+func TestWithFallbackRangeIOConfig(t *testing.T) {
+	ctx := user.InjectOrgID(t.Context(), tenantID)
+	request := SectionsRequest{
+		Start:    now.Add(-time.Hour),
+		End:      now.Add(time.Hour),
+		Matchers: []*labels.Matcher{labels.MustNewMatcher(labels.MatchEqual, "app", "foo")},
+	}
+	cacheConfig := Config{SectionsResolverCache: SectionsResolverCacheConfig{Enabled: true, MaxMemoryBytes: 1 << 30, ResolveTimeout: time.Minute}}
+	newRangeIOConfig := func(t *testing.T) (rangeio.Config, *rangeio.BufferPool) {
+		pool, err := rangeio.NewBufferPool(rangeio.DefaultBufferPoolSize)
+		require.NoError(t, err)
+		cfg := rangeio.DefaultConfig()
+		cfg.BufferPool = pool
+		return cfg, pool
+	}
+
+	requestWithPredicate := request
+	requestWithPredicate.Predicates = []*labels.Matcher{labels.MustNewMatcher(labels.MatchEqual, "env", "prod")}
+	requireEveryReadUsesConfig := func(t *testing.T, readCtxs []context.Context) {
+		t.Helper()
+
+		require.NotEmpty(t, readCtxs)
+		probeCfg, probePool := newRangeIOConfig(t)
+		for _, readCtx := range readCtxs {
+			probeCtx := rangeio.WithFallbackConfig(context.WithoutCancel(readCtx), &probeCfg)
+			require.NoError(t, rangeio.ReadRanges(probeCtx, zeroRangeReader{}, []rangeio.Range{{Data: make([]byte, 100)}}))
+		}
+		require.Zero(t, probePool.IdleBytes(), "a read reached the bucket with a context that holds no range I/O config")
+	}
+
+	tests := []struct {
+		name   string
+		config Config
+		read   func(t *testing.T, m *ObjectMetastore, ctx context.Context, bucket objstore.Bucket)
+	}{
+		{
+			name: "reads the table of contents through the buffer pool when it lists the data objects",
+			read: func(t *testing.T, m *ObjectMetastore, ctx context.Context, _ objstore.Bucket) {
+				_, err := m.DataObjects(ctx, request.Start, request.End)
+				require.NoError(t, err)
+			},
+		},
+		{
+			name: "reads the table of contents through the buffer pool when it gets the indexes",
+			read: func(t *testing.T, m *ObjectMetastore, ctx context.Context, _ objstore.Bucket) {
+				_, err := m.GetIndexes(ctx, GetIndexesRequest{Start: request.Start, End: request.End})
+				require.NoError(t, err)
+			},
+		},
+		{
+			name: "reads the index objects through the buffer pool when it resolves sections",
+			read: func(t *testing.T, m *ObjectMetastore, ctx context.Context, _ objstore.Bucket) {
+				_, err := m.Sections(ctx, request)
+				require.NoError(t, err)
+			},
+		},
+		{
+			name: "reads the index objects through the buffer pool when it resolves the sections of an index run",
+			read: func(t *testing.T, m *ObjectMetastore, ctx context.Context, bucket objstore.Bucket) {
+				run := prunedRunOf(ctx, t, newTestObjectMetastore(bucket), request)
+				_, err := m.SectionsFromIndexRun(ctx, requestWithPredicate, run)
+				require.NoError(t, err)
+			},
+		},
+		{
+			name:   "reads the index objects through the buffer pool when the sections resolver cache loads the sections of an index run",
+			config: cacheConfig,
+			read: func(t *testing.T, m *ObjectMetastore, ctx context.Context, bucket objstore.Bucket) {
+				run := prunedRunOf(ctx, t, newTestObjectMetastore(bucket), request)
+				_, err := m.SectionsFromIndexRun(ctx, requestWithPredicate, run)
+				require.NoError(t, err)
+			},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			bucket := objstore.NewInMemBucket()
+			addIndexObject(t, bucket, sectionOf("object-a"))
+			cfg, pool := newRangeIOConfig(t)
+			recorder := &ctxRecordingBucket{Bucket: bucket}
+			m := newTestObjectMetastoreWithConfig(recorder, tc.config, WithFallbackRangeIOConfig(cfg))
+
+			tc.read(t, m, ctx, bucket)
+
+			require.Positive(t, pool.IdleBytes())
+			requireEveryReadUsesConfig(t, recorder.contexts())
+		})
+	}
+
+	t.Run("reads with the range I/O config of the context and not the fallback one when the context holds a config", func(t *testing.T) {
+		bucket := objstore.NewInMemBucket()
+		addIndexObject(t, bucket, sectionOf("object-a"))
+		cfg, pool := newRangeIOConfig(t)
+		ctxCfg, ctxPool := newRangeIOConfig(t)
+		m := newTestObjectMetastore(bucket, WithFallbackRangeIOConfig(cfg))
+
+		_, err := m.Sections(rangeio.WithConfig(ctx, &ctxCfg), request)
+
+		require.NoError(t, err)
+		require.Positive(t, ctxPool.IdleBytes())
+		require.Zero(t, pool.IdleBytes())
+	})
+
+	t.Run("reads with the range I/O config of the context when the option is not set", func(t *testing.T) {
+		bucket := objstore.NewInMemBucket()
+		addIndexObject(t, bucket, sectionOf("object-a"))
+		ctxCfg, ctxPool := newRangeIOConfig(t)
+		m := newTestObjectMetastore(bucket)
+
+		_, err := m.Sections(rangeio.WithConfig(ctx, &ctxCfg), request)
+
+		require.NoError(t, err)
+		require.Positive(t, ctxPool.IdleBytes())
 	})
 }
 
@@ -3574,4 +3691,40 @@ type remoteResolverFunc func(ctx context.Context, req SectionsRequest, runs []In
 
 func (f remoteResolverFunc) SectionsFromIndexRuns(ctx context.Context, req SectionsRequest, runs []IndexRun) iter.Seq2[[]DataobjSectionDescriptorWithIndex, error] {
 	return f(ctx, req, runs)
+}
+
+// ctxRecordingBucket keeps the context of every call that reads object bytes.
+type ctxRecordingBucket struct {
+	objstore.Bucket
+
+	mtx  sync.Mutex
+	ctxs []context.Context
+}
+
+func (b *ctxRecordingBucket) record(ctx context.Context) {
+	b.mtx.Lock()
+	defer b.mtx.Unlock()
+	b.ctxs = append(b.ctxs, ctx)
+}
+
+func (b *ctxRecordingBucket) contexts() []context.Context {
+	b.mtx.Lock()
+	defer b.mtx.Unlock()
+	return slices.Clone(b.ctxs)
+}
+
+func (b *ctxRecordingBucket) Get(ctx context.Context, name string) (io.ReadCloser, error) {
+	b.record(ctx)
+	return b.Bucket.Get(ctx, name)
+}
+
+func (b *ctxRecordingBucket) GetRange(ctx context.Context, name string, off, length int64) (io.ReadCloser, error) {
+	b.record(ctx)
+	return b.Bucket.GetRange(ctx, name, off, length)
+}
+
+type zeroRangeReader struct{}
+
+func (zeroRangeReader) ReadRange(_ context.Context, r rangeio.Range) (int, error) {
+	return len(r.Data), nil
 }

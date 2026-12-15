@@ -541,6 +541,18 @@ func TestInitDataObjMetastore(t *testing.T) {
 			require.Contains(t, userAgent.Load(), tc.wantUserAgent)
 		})
 	}
+
+	t.Run("fails when the buffer pool size of the range I/O config is above zero and below the minimum", func(t *testing.T) {
+		l, err := New(minimalWorkingConfig(t, t.TempDir(), Querier, func(cfg *Config) {
+			cfg.DataObj.Enabled = true
+			cfg.DataObj.RangeIOBufferPoolMaxIdleBytes = 1
+		}))
+		require.NoError(t, err)
+
+		_, err = l.initDataObjMetastore()
+
+		require.EqualError(t, err, "new dataobj range I/O config: creating the range buffer pool: the maximum idle size of a buffer pool is 1 bytes, below the minimum of 65536 bytes")
+	})
 }
 
 func TestInitDataObjMetastoreGateway(t *testing.T) {

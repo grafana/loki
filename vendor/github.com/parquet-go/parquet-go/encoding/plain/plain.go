@@ -98,7 +98,9 @@ func (e *Encoding) DecodeByteArray(dst []byte, src []byte, offsets []uint32) ([]
 			return dst, offsets, ErrTooShort(len(src))
 		}
 		n := ByteArrayLength(src[i:])
-		if n > (len(src) - ByteArrayLengthSize) {
+		// n is negative on 32-bit when the uint32 prefix does not fit in an int.
+		// Compare with the bytes still available after this prefix, not the page.
+		if n < 0 || n > (len(src)-i-ByteArrayLengthSize) {
 			return dst, offsets, ErrTooShort(len(src))
 		}
 		i += ByteArrayLengthSize
@@ -111,7 +113,8 @@ func (e *Encoding) DecodeByteArray(dst []byte, src []byte, offsets []uint32) ([]
 }
 
 func (e *Encoding) DecodeFixedLenByteArray(dst []byte, src []byte, size int) ([]byte, error) {
-	if size < 0 || size > encoding.MaxFixedLenByteArraySize {
+	// size 0 is rejected with the negative sizes. len(src) % 0 panics.
+	if size <= 0 || size > encoding.MaxFixedLenByteArraySize {
 		return dst, encoding.Error(e, encoding.ErrInvalidArgument)
 	}
 	if (len(src) % size) != 0 {
@@ -244,7 +247,8 @@ func NextByteArray(b []byte) (v, r []byte, err error) {
 		return nil, b, ErrTooShort(len(b))
 	}
 	n := ByteArrayLength(b)
-	if n > (len(b) - ByteArrayLengthSize) {
+	// n is negative on 32-bit when the uint32 prefix does not fit in an int.
+	if n < 0 || n > (len(b)-ByteArrayLengthSize) {
 		return nil, b, ErrTooShort(len(b))
 	}
 	if n > MaxByteArrayLength {

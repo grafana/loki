@@ -34,7 +34,9 @@ func (t *transformRowReader) ReadRows(rows []Row) (n int, err error) {
 			clearValues(src)
 			t.rows[t.offset] = src[:0]
 			t.offset++
-			n++
+			if len(rows[n]) != 0 {
+				n++
+			}
 		}
 
 		if n == len(rows) {

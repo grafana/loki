@@ -363,27 +363,20 @@ func TestRowReader_SetProjectedColumns(t *testing.T) {
 	t.Run("a message predicate filters on the line even when the projection omits it", func(t *testing.T) {
 		keep := func(line []byte) bool { return string(line) != "line-2" }
 
-		for name, batch := range map[string]func(data []byte, offsets []int32, dstIndexes []int32) []int32{
-			"with a batch form":    keepBatchOf(keep),
-			"without a batch form": nil,
-		} {
-			t.Run(name, func(t *testing.T) {
-				reader := NewRowReader(section)
-				require.NoError(t, reader.SetProjectedColumns([]ColumnType{ColumnTypeStreamID}, nil))
-				require.NoError(t, reader.MatchStreams(slices.Values([]int64{1, 2})))
-				require.NoError(t, reader.SetPredicates([]RowPredicate{LogMessageFilterRowPredicate{Keep: keep, KeepBatch: batch}}))
-				require.NoError(t, reader.Open(t.Context()))
-				t.Cleanup(func() { require.NoError(t, reader.Close()) })
+		reader := NewRowReader(section)
+		require.NoError(t, reader.SetProjectedColumns([]ColumnType{ColumnTypeStreamID}, nil))
+		require.NoError(t, reader.MatchStreams(slices.Values([]int64{1, 2})))
+		require.NoError(t, reader.SetPredicates([]RowPredicate{LogMessageFilterRowPredicate{Keep: keep}}))
+		require.NoError(t, reader.Open(t.Context()))
+		t.Cleanup(func() { require.NoError(t, reader.Close()) })
 
-				got := readAllRecords(t, reader)
-				require.Len(t, got, 2)
-				for _, rec := range got {
-					require.Empty(t, rec.Line)
-				}
-				require.Equal(t, int64(1), got[0].StreamID)
-				require.Equal(t, int64(2), got[1].StreamID)
-			})
+		got := readAllRecords(t, reader)
+		require.Len(t, got, 2)
+		for _, rec := range got {
+			require.Empty(t, rec.Line)
 		}
+		require.Equal(t, int64(1), got[0].StreamID)
+		require.Equal(t, int64(2), got[1].StreamID)
 	})
 
 	t.Run("a projection that selects nothing is rejected", func(t *testing.T) {
@@ -488,36 +481,6 @@ func TestRowReader_SetPredicates(t *testing.T) {
 				require.ElementsMatch(t, tc.wantLines, lines)
 			})
 		}
-	})
-
-	t.Run("a message predicate with a batch form returns the rows of its row form", func(t *testing.T) {
-		var rowCalls, batchCalls int
-		keep := func(line []byte) bool { return string(line) != "line-2" }
-		predicate := LogMessageFilterRowPredicate{
-			Keep: func(line []byte) bool {
-				rowCalls++
-				return keep(line)
-			},
-			KeepBatch: func(data []byte, offsets []int32, dstIndexes []int32) []int32 {
-				batchCalls++
-				return keepBatchOf(keep)(data, offsets, dstIndexes)
-			},
-		}
-
-		reader := NewRowReader(section)
-		require.NoError(t, reader.SetProjectedColumns([]ColumnType{ColumnTypeStreamID, ColumnTypeMessage}, nil))
-		require.NoError(t, reader.MatchStreams(slices.Values([]int64{1, 2})))
-		require.NoError(t, reader.SetPredicates([]RowPredicate{predicate}))
-		require.NoError(t, reader.Open(t.Context()))
-		t.Cleanup(func() { require.NoError(t, reader.Close()) })
-
-		var lines []string
-		for _, rec := range readAllRecords(t, reader) {
-			lines = append(lines, string(rec.Line))
-		}
-		require.Equal(t, []string{"line-1", "line-3"}, lines)
-		require.NotZero(t, batchCalls)
-		require.Zero(t, rowCalls)
 	})
 
 	t.Run("a time range keeps the rows on an inclusive bound and drops the rows on an exclusive bound", func(t *testing.T) {

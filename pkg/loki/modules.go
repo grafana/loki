@@ -578,6 +578,8 @@ func (t *Loki) initQuerier() (services.Service, error) {
 			storeOpts = append(storeOpts, querier.WithDataObjMetadataPrefetcher(t.dataObjMetadataPrefetcher))
 		}
 
+		storeOpts = append(storeOpts, querier.WithDataObjRangeIOConfig(t.Cfg.DataObj.NewRangeIOConfig))
+
 		dataObjStore, err = querier.NewDataObjStore(t.Store, t.dataObjBucket, t.dataObjMetastore, prometheus.DefaultRegisterer, storeOpts...)
 		if err != nil {
 			return nil, err
@@ -855,8 +857,14 @@ func (t *Loki) initDataObjMetastore() (services.Service, error) {
 		return nil, err
 	}
 
+	// The metastore reads with this config when the context of a call holds none.
+	rangeIOConfig, err := t.Cfg.DataObj.NewRangeIOConfig()
+	if err != nil {
+		return nil, gerrors.Wrap(err, "new dataobj range I/O config")
+	}
+
 	// A nil cache must not reach WithIndexMetadataCache: it takes an interface, so it would hold a typed nil pointer.
-	metastoreOpts := []metastore.ObjectMetastoreOption{metastore.WithTOCResolverCache(t.dataObjTOCCache)}
+	metastoreOpts := []metastore.ObjectMetastoreOption{metastore.WithTOCResolverCache(t.dataObjTOCCache), metastore.WithFallbackRangeIOConfig(rangeIOConfig)}
 	if t.dataObjIndexCache != nil {
 		metastoreOpts = append(metastoreOpts, metastore.WithIndexMetadataCache(t.dataObjIndexCache))
 	}
@@ -2332,13 +2340,14 @@ func (t *Loki) initDataObjCompactionWorker() (services.Service, error) {
 		// Source log objects live at the unprefixed dataobj root, so the
 		// LogMerge executor reads them through the unprefixed store rather than
 		// the index-prefixed bucket used for index I/O and ToC.
-		DataBucket:      store,
-		ScratchStore:    t.scratchStore,
-		IndexobjCfg:     t.Cfg.DataObj.Compaction.IndexobjBuilder,
-		TenantOverrides: t.Overrides,
-		LogsobjCfg:      t.Cfg.DataObj.Compaction.LogsobjBuilder,
-		Logger:          util_log.Logger,
-		Registerer:      prometheus.DefaultRegisterer,
+		DataBucket:       store,
+		ScratchStore:     t.scratchStore,
+		IndexobjCfg:      t.Cfg.DataObj.Compaction.IndexobjBuilder,
+		TenantOverrides:  t.Overrides,
+		LogsobjCfg:       t.Cfg.DataObj.Compaction.LogsobjBuilder,
+		NewRangeIOConfig: t.Cfg.DataObj.NewRangeIOConfig,
+		Logger:           util_log.Logger,
+		Registerer:       prometheus.DefaultRegisterer,
 	})
 	if err != nil {
 		return nil, err
