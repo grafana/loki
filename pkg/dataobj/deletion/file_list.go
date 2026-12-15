@@ -12,7 +12,6 @@ import (
 	"github.com/go-kit/log"
 	"github.com/go-kit/log/level"
 	"github.com/grafana/dskit/backoff"
-	"github.com/grafana/dskit/tenant"
 	"github.com/thanos-io/objstore"
 
 	"github.com/grafana/loki/v3/pkg/storage/bucket"
@@ -66,16 +65,6 @@ func (l FileList) validate() error {
 func (h fileListHeader) canBeReplacedBy(list FileList) error {
 	if !list.CreatedAt.After(h.CreatedAt) {
 		return fmt.Errorf("%w: stored file list created at %s", ErrSuperseded, h.CreatedAt.Format(time.RFC3339Nano))
-	}
-	return nil
-}
-
-func validateTenant(id string) error {
-	if id == "" {
-		return errors.New("tenant must not be empty")
-	}
-	if err := tenant.ValidTenantID(id); err != nil {
-		return fmt.Errorf("invalid tenant %q: %w", id, err)
 	}
 	return nil
 }

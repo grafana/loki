@@ -210,7 +210,7 @@ func TestProcessor_Watermarks(t *testing.T) {
 			writeTestWatermark(t, bucket, toc.tenant, toc.window, offset)
 		}
 		m := &mockMultiBuilder{MultiObjectBuilder: NewMultiObjectBuilder(newTestBuilderFactory(), int(testBuilderCfg.TargetObjectSize), newBucketWatermarks(bucket), testOverrides{})}
-		return newProcessor(m, nil, &mockFlushCommitter{}, time.Hour, time.Hour, 0, log.NewNopLogger(), prometheus.NewRegistry()), m
+		return newProcessor(m, nil, &mockFlushCommitter{}, testOverrides{}, time.Hour, time.Hour, 0, log.NewNopLogger(), prometheus.NewRegistry()), m
 	}
 	tocA1 := tocKey{tenant: "a", window: testWindow1}
 	tocA2 := tocKey{tenant: "a", window: testWindow2}
@@ -242,7 +242,7 @@ func TestProcessor_Watermarks(t *testing.T) {
 			writeTestWatermark(t, bucket, "a", testWindow1, 20)
 			flushCommitter := &mockFlushCommitter{}
 			m := &mockMultiBuilder{MultiObjectBuilder: NewMultiObjectBuilder(newTestBuilderFactory(), int(testBuilderCfg.TargetObjectSize), newBucketWatermarks(bucket), testOverrides{})}
-			proc := newProcessor(m, nil, flushCommitter, 5*time.Minute, 30*time.Minute, 0, log.NewNopLogger(), prometheus.NewRegistry())
+			proc := newProcessor(m, nil, flushCommitter, testOverrides{}, 5*time.Minute, 30*time.Minute, 0, log.NewNopLogger(), prometheus.NewRegistry())
 			startTestFlushLoop(t.Context(), t, proc)
 			process := func(offset int64) {
 				rec := newTestRecord(t, "a", testWindow1.Add(time.Minute))
@@ -274,7 +274,7 @@ func TestProcessor_Watermarks(t *testing.T) {
 			flushCommitter := &mockFlushCommitter{}
 			records := make(chan *kgo.Record)
 			m := &mockMultiBuilder{MultiObjectBuilder: NewMultiObjectBuilder(newTestBuilderFactory(), int(testBuilderCfg.TargetObjectSize), newBucketWatermarks(bucket), testOverrides{})}
-			proc := newProcessor(m, records, flushCommitter, 5*time.Minute, 30*time.Minute, 0, log.NewNopLogger(), prometheus.NewRegistry())
+			proc := newProcessor(m, records, flushCommitter, testOverrides{}, 5*time.Minute, 30*time.Minute, 0, log.NewNopLogger(), prometheus.NewRegistry())
 			ctx, cancel := context.WithCancel(t.Context())
 			ran := make(chan error, 1)
 			go func() { ran <- proc.Run(ctx) }()
@@ -315,7 +315,7 @@ func TestProcessor_Watermarks(t *testing.T) {
 			MultiObjectBuilder: NewMultiObjectBuilder(stack.factory, stack.targetSize, stack.watermarks, testOverrides{}),
 			fullAfter:          2,
 		}
-		proc := newProcessor(m, nil, stack.flushCommitter, time.Hour, 0, 0, log.NewNopLogger(), prometheus.NewRegistry())
+		proc := newProcessor(m, nil, stack.flushCommitter, testOverrides{}, time.Hour, 0, 0, log.NewNopLogger(), prometheus.NewRegistry())
 		stop := startTestFlushLoop(t.Context(), t, proc)
 
 		for offset := range int64(2) {
@@ -341,7 +341,7 @@ func TestProcessor_Watermarks(t *testing.T) {
 		flushCommitter := &mockFlushCommitter{}
 		records := make(chan *kgo.Record, 1)
 		m := &mockMultiBuilder{MultiObjectBuilder: NewMultiObjectBuilder(newTestBuilderFactory(), int(testBuilderCfg.TargetObjectSize), newBucketWatermarks(bucket), testOverrides{})}
-		proc := newProcessor(m, records, flushCommitter, time.Hour, time.Hour, 0, log.NewNopLogger(), prometheus.NewRegistry())
+		proc := newProcessor(m, records, flushCommitter, testOverrides{}, time.Hour, time.Hour, 0, log.NewNopLogger(), prometheus.NewRegistry())
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		ran := make(chan error, 1)
@@ -362,7 +362,7 @@ func TestProcessor_Watermarks(t *testing.T) {
 		flushCommitter := &mockFlushCommitter{}
 		records := make(chan *kgo.Record, 2)
 		m := &mockMultiBuilder{MultiObjectBuilder: NewMultiObjectBuilder(newTestBuilderFactory(), int(testBuilderCfg.TargetObjectSize), w, testOverrides{})}
-		proc := newProcessor(m, records, flushCommitter, time.Hour, time.Hour, 0, log.NewNopLogger(), prometheus.NewRegistry())
+		proc := newProcessor(m, records, flushCommitter, testOverrides{}, time.Hour, time.Hour, 0, log.NewNopLogger(), prometheus.NewRegistry())
 
 		for offset := int64(4); offset < 6; offset++ {
 			rec := newTestRecord(t, "a", testWindow1.Add(time.Minute))

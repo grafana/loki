@@ -18,7 +18,7 @@ There are two methods for authenticating and connecting Loki to GCP GCS. We will
 ## Considerations
 
 {{< admonition type="caution" >}}
-This guide was accurate at the time it was last updated on **10th of June, 2025**.  As cloud providers frequently update their services and offerings, as a best practice, you should refer to the [GCP GCS documentation](https://cloud.google.com/storage/docs/introduction) before creating your buckets and assigning roles.
+This guide was accurate at the time it was last updated on **14th December, 2026**.  As cloud providers frequently update their services and offerings, as a best practice, you should refer to the [GCP GCS documentation](https://cloud.google.com/storage/docs/introduction) before creating your buckets and assigning roles.
 {{< /admonition >}}
 
 - **IAM Role:** The IAM role created in this guide is a basic role that allows Loki to read and write to the GCS bucket. You may wish to add more granular permissions based on your requirements.
@@ -32,7 +32,7 @@ This guide was accurate at the time it was last updated on **10th of June, 2025*
 ## Prerequisites
 
 - Helm 3 or above. Refer to [Installing Helm](https://helm.sh/docs/intro/install/). This should be installed on your local machine.
-- Kubernetes 1.25 or later.
+- Kubernetes 1.25 or later (the Helm chart's minimum supported version). This guide's example GKE cluster targets Kubernetes 1.30 or later, this guide's recommended minimum; see [GKE Minimum Requirements](#gke-minimum-requirements) below.
 - A running Kubernetes cluster on GCP. Refer to [Create a cluster and deploy a workload in the Google Cloud console](https://cloud.google.com/kubernetes-engine/docs/quickstarts/create-cluster).
 - Kubectl installed on your local machine. Refer to [Install and Set Up kubectl](https://kubernetes.io/docs/tasks/tools/install-kubectl/).
 - gcloud CLI installed on your local machine. Refer to [Install the Google Cloud CLI](https://cloud.google.com/sdk/docs/install-sdk). In this guide, we use gcloud CLI to create the GKE cluster and modify the IAM roles and policies locally.
@@ -82,14 +82,10 @@ Replace `<PROJECT_ID>` with the ID of the project you want to create the cluster
 ## Create GCS buckets
 
 {{< admonition type="warning" >}}
- **DO NOT** use the default bucket names;  `chunks`, `ruler` and `admin`. Choose a **unique** name for each bucket. For more information see the following [security update](https://grafana.com/blog/2024/06/27/grafana-security-update-grafana-loki-and-unintended-data-write-attempts-to-amazon-s3-buckets/).
+ **DO NOT** use the default bucket names;  `chunks` and `ruler`. Choose a **unique** name for each bucket. For more information see the following [security update](https://grafana.com/blog/2024/06/27/grafana-security-update-grafana-loki-and-unintended-data-write-attempts-to-amazon-s3-buckets/).
 {{< /admonition >}}
 
 Before deploying Loki, you need to create two GCS buckets: one to store logs (chunks) and another to store alert rules (ruler). You can create the bucket using the GCP Management Console or the GCP CLI. The bucket name must be globally unique.
-
-{{< admonition type="note" >}}
-GEL customers will require a third bucket to store the admin data. This bucket is not required for OSS users.
-{{< /admonition >}}
 
 ```bash
 gcloud storage buckets create gs://<CHUNKS_BUCKET_NAME> gs://<RULER_BUCKET_NAME> \
@@ -344,14 +340,14 @@ loki:
   pattern_ingester:
     enabled: true
   limits_config:
-    allow_structured_metadata: true
+    allow_structured_metadata: true # already Loki's default; shown here for clarity
     volume_enabled: true
     retention_period: 672h # 28 days retention
   compactor:
     retention_enabled: true
     delete_request_store: gcs
   rulerConfig:
-    enable_api: true
+    enable_api: true # already Loki's default; shown here for clarity
     alertmanager_url: http://prom:9093 # The URL of the Alertmanager to send alerts (Prometheus, Mimir, etc.)
 
   querier:
@@ -376,25 +372,29 @@ ingester:
 
 querier:
   replicas: 3
-  maxUnavailable: 2
+  podDisruptionBudget:
+    maxUnavailable: 2
 
 queryFrontend:
   replicas: 2
-  maxUnavailable: 1
+  podDisruptionBudget:
+    maxUnavailable: 1
 
 queryScheduler:
   replicas: 2
 
 distributor:
   replicas: 3
-  maxUnavailable: 2
+  podDisruptionBudget:
+    maxUnavailable: 2
  
 compactor:
   replicas: 1
 
 indexGateway:
   replicas: 2
-  maxUnavailable: 1
+  podDisruptionBudget:
+    maxUnavailable: 1
 
 patternIngester:
   enabled: true
@@ -402,7 +402,8 @@ patternIngester:
 
 ruler:
   replicas: 1
-  maxUnavailable: 1
+  podDisruptionBudget:
+    maxUnavailable: 1
 
 
 # This exposes the Loki gateway so it can be written to and queried externaly
@@ -455,6 +456,7 @@ It is critical to define a valid `values.yaml` file for the Loki deployment. To 
   - The `values.yaml` file contains a section called `loki`, which contains a direct representation of the Loki configuration file.
   - This section defines the Loki configuration, including the schema, storage, and querier configuration.
   - The key configuration for chunks is `loki.storage` (type, `bucketNames`, and provider settings), which the chart maps into Loki's `common.storage` section. This tells Loki where to store the chunks.
+  - The `storage_config` section is a direct passthrough into Loki's `storage_config` block, which the `schema_config` entry's `object_store` references for schema-level object store access. It appears alongside `loki.storage` because both point at the same chunk bucket: `storage_config` controls schema-level access, while `loki.storage` drives the chart-managed `common.storage` block used for ruler and compactor bucket derivation.
   - The `rulerConfig` section defines ruler-specific settings such as `enable_api` and `alertmanager_url`. Ruler object storage is derived automatically from `loki.storage` and `loki.storage.bucketNames.ruler`.
   - For the full Loki configuration, refer to the [Loki Configuration](https://grafana.com/docs/loki/<LOKI_VERSION>/configure/) documentation.
 
@@ -470,7 +472,7 @@ It is critical to define a valid `values.yaml` file for the Loki deployment. To 
 
 - **Zone-Aware Replication:**
   - The Helm chart enables zone-aware ingester replication by default, which creates three ingester StatefulSets (zone-a, zone-b, zone-c) for faster rollouts.
-  - In this guide, zone-aware replication is explicitly disabled (`ingester.zoneAwareReplication.enabled: false`) for simplicity. For production deployments, consider enabling it to improve rollout resilience.
+  - In this guide, zone-aware replication is explicitly disabled (`ingester.zoneAwareReplication.enabled: false`) for simplicity. For production deployments, consider enabling it to improve rollout resilience. Production use also requires enabling the `rollout-operator` subchart (`rollout_operator.enabled: true`, disabled by default) to coordinate zone rollouts safely. Refer to [Helm chart components](https://grafana.com/docs/loki/<LOKI_VERSION>/setup/install/helm/concepts/#zone-aware-replication) for details.
 
 - **Gateway:**
   - Defines how the Loki gateway will be exposed.

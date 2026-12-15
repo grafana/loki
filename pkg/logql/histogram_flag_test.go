@@ -55,9 +55,9 @@ var histogramQueries = []struct {
 
 func histogramFlagTestParams(t *testing.T, query string, unchecked, instant bool) Params {
 	t.Helper()
-	start, end, step := histogramAt(60), histogramAt(120), time.Minute
+	start, end, step := time.Unix(60, 0), time.Unix(120, 0), time.Minute
 	if instant {
-		start, end, step = histogramAt(60), histogramAt(60), 0
+		start, end, step = time.Unix(60, 0), time.Unix(60, 0), 0
 	}
 	if !unchecked {
 		params, err := NewLiteralParams(query, start, end, step, 0, logproto.FORWARD, 100, nil, nil)
@@ -185,7 +185,7 @@ func TestDownstreamEngine_HistogramsInAShardedQuery(t *testing.T) {
 	ctx := user.InjectOrgID(context.Background(), "fake")
 	const query = `sum by (app) (count_over_time({app="a"} | logfmt | duration > 0 [1m])) + on (app) histogram_count(` + histogramSevenBuckets + ` by (app))`
 
-	params, err := NewLiteralParams(query, histogramAt(60), histogramAt(60), 0, 0, logproto.FORWARD, 100, nil, nil)
+	params, err := NewLiteralParams(query, time.Unix(60, 0), time.Unix(60, 0), 0, 0, logproto.FORWARD, 100, nil, nil)
 	require.NoError(t, err)
 	mapper := NewShardMapper(NewPowerOfTwoStrategy(ConstantShards(2)), nilShardMetrics, nil)
 	noop, _, mapped, err := mapper.Parse(params.GetExpression())

@@ -27,7 +27,7 @@ type PlannerParams struct {
 	// metastore.IndexStoragePrefix and holds the ToCs and the index objects.
 	IndexBucket objstore.Bucket // required
 	// DataBucket is the root of the data object storage. It is required if
-	// the deletion sweep is enabled.
+	// the deletion sweep or the retention task is enabled.
 	DataBucket      objstore.BucketReader
 	MetastoreWriter *metastore.TableOfContentsWriter // required
 	Limits          Limits                           // required
@@ -72,6 +72,9 @@ func New(params PlannerParams) (*Planner, error) {
 	}
 	if params.Config.DeletionSweep.Enabled && params.DataBucket == nil {
 		return nil, errors.New("dataobj compaction planner: data bucket is required when the deletion sweep is enabled")
+	}
+	if params.Config.Retention.Enabled && params.DataBucket == nil {
+		return nil, errors.New("dataobj compaction planner: data bucket is required when the retention task is enabled")
 	}
 
 	sched, err := newScheduler(

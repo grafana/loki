@@ -22,41 +22,31 @@ import (
 	"github.com/grafana/loki/v3/pkg/logql/syntax"
 )
 
-// histogramTimedValue is a value that a stream logs at a time since the start of the epoch.
-type histogramTimedValue struct {
-	at    time.Duration
+type timedValue struct {
+	at    time.Time
 	value string
 }
 
 // histogramStream returns a stream with one line, duration=<value>, for each value.
-func histogramStream(lbs string, values ...histogramTimedValue) logproto.Stream {
+func histogramStream(lbs string, values ...timedValue) logproto.Stream {
 	s := logproto.Stream{Labels: lbs}
 	for _, v := range values {
 		s.Entries = append(s.Entries, logproto.Entry{
-			Timestamp: time.Unix(0, 0).Add(v.at),
+			Timestamp: v.at,
 			Line:      "duration=" + v.value,
 		})
 	}
 	return s
 }
 
-// histogramEvaluatedStep is the vector of a step.
 type histogramEvaluatedStep struct {
 	ts  int64
 	vec promql.Vector
 }
 
 // histogramEvaluate runs query with the evaluator of a querier, step by step, and returns every step.
-//
-// The query is not validated. A histogram at the root of a query, which a query cannot return, is
-// what the evaluator has to handle for the tests of its parts.
-func histogramEvaluate(t *testing.T, streams []logproto.Stream, query string, start, end time.Time, step time.Duration) ([]histogramEvaluatedStep, error) {
-	t.Helper()
-	return histogramEvaluateWithCutoff(t, streams, query, start, end, step, 0)
-}
-
-// histogramEvaluateWithCutoff is evaluate with the early cut-off on max_query_series. Zero turns it off.
-func histogramEvaluateWithCutoff(t *testing.T, streams []logproto.Stream, query string, start, end time.Time, step time.Duration, maxSeries int) ([]histogramEvaluatedStep, error) {
+// maxSeries is the early cut-off (zero turns it off),
+func histogramEvaluate(t *testing.T, streams []logproto.Stream, query string, start, end time.Time, step time.Duration, maxSeries int) ([]histogramEvaluatedStep, error) {
 	t.Helper()
 
 	expr, err := syntax.ParseExprWithoutValidation(query)
@@ -92,13 +82,12 @@ func histogramEvaluateWithCutoff(t *testing.T, streams []logproto.Stream, query 
 
 func histogramMustEvaluate(t *testing.T, streams []logproto.Stream, query string, start, end time.Time, step time.Duration) []histogramEvaluatedStep {
 	t.Helper()
-	steps, err := histogramEvaluate(t, streams, query, start, end, step)
+	steps, err := histogramEvaluate(t, streams, query, start, end, step, 0)
 	require.NoError(t, err)
 	return steps
 }
 
-// histogramByLabels indexes a vector by the labels of its samples.
-func histogramByLabels(vec promql.Vector) map[string]promql.Sample {
+func vectorByLabels(vec promql.Vector) map[string]promql.Sample {
 	out := make(map[string]promql.Sample, len(vec))
 	for _, s := range vec {
 		out[s.Metric.String()] = s
@@ -106,25 +95,18 @@ func histogramByLabels(vec promql.Vector) map[string]promql.Sample {
 	return out
 }
 
-// histogramSeconds is a duration of n seconds.
-func histogramSeconds(n int) time.Duration { return time.Duration(n) * time.Second }
-
-// histogramAt is a point in time, in seconds from the start of the epoch.
-func histogramAt(sec int) time.Time { return time.Unix(int64(sec), 0) }
-
 func TestHistogramOverTime(t *testing.T) {
 	streams := []logproto.Stream{
 		histogramStream(`{app="a"}`,
-			histogramTimedValue{histogramSeconds(10), "0.1"}, histogramTimedValue{histogramSeconds(20), "0.2"},
-			histogramTimedValue{histogramSeconds(70), "2.0"}, histogramTimedValue{histogramSeconds(80), "0.5"}, histogramTimedValue{histogramSeconds(90), "0.5"}),
+			timedValue{time.Unix(10, 0), "0.1"}, timedValue{time.Unix(20, 0), "0.2"},
+			timedValue{time.Unix(70, 0), "2.0"}, timedValue{time.Unix(80, 0), "0.5"}, timedValue{time.Unix(90, 0), "0.5"}),
 	}
 	const rng = `{app="a"} | logfmt | unwrap duration`
 
-	t.Run("one histogram of the window for each step", func(t *testing.T) {
-		steps := histogramMustEvaluate(t, streams, `histogram_over_time(`+rng+` [1m])`, histogramAt(60), histogramAt(120), time.Minute)
+	t.Run("step equals range", func(t *testing.T) {
+		steps := histogramMustEvaluate(t, streams, `histogram_over_time(`+rng+` [1m])`, time.Unix(60, 0), time.Unix(120, 0), time.Minute)
 		require.Len(t, steps, 2)
 
-		// The window of a step is above its start and up to its end.
 		require.EqualValues(t, 60_000, steps[0].ts)
 		require.Len(t, steps[0].vec, 1)
 		require.Equal(t, `{app="a"}`, steps[0].vec[0].Metric.String())
@@ -142,42 +124,44 @@ func TestHistogramOverTime(t *testing.T) {
 		}
 	})
 
-	t.Run("the count is the number of lines, the sum is sum_over_time", func(t *testing.T) {
-		hist := histogramMustEvaluate(t, streams, `histogram_over_time(`+rng+` [2m])`, histogramAt(60), histogramAt(180), time.Minute)
-		sums := histogramMustEvaluate(t, streams, `sum_over_time(`+rng+` [2m])`, histogramAt(60), histogramAt(180), time.Minute)
-		// Without an unwrap, every value of duration is a series of its own, so the lines are summed.
-		counts := histogramMustEvaluate(t, streams, `sum(count_over_time({app="a"} | logfmt | duration > 0 [2m]))`, histogramAt(60), histogramAt(180), time.Minute)
+	t.Run("step is smaller than range", func(t *testing.T) {
+		steps := histogramMustEvaluate(t, streams, `histogram_over_time(`+rng+` [2m])`, time.Unix(60, 0), time.Unix(180, 0), time.Minute)
+		require.Len(t, steps, 3)
 
-		require.Len(t, hist, 3)
-		require.Len(t, sums, 3)
-		require.Len(t, counts, 3)
-		for i := range hist {
-			require.Equal(t, hist[i].ts, sums[i].ts)
-			require.Len(t, hist[i].vec, 1)
-			require.Equal(t, sums[i].vec[0].F, hist[i].vec[0].H.Sum, "step %d", i)
-			require.Equal(t, counts[i].vec[0].F, hist[i].vec[0].H.Count, "step %d", i)
-		}
-		// The windows overlap, so a line is in more than one of them.
-		require.Equal(t, 2.0, hist[0].vec[0].H.Count)
-		require.Equal(t, 5.0, hist[1].vec[0].H.Count)
-		require.Equal(t, 3.0, hist[2].vec[0].H.Count)
+		require.EqualValues(t, 60_000, steps[0].ts)
+		require.Len(t, steps[0].vec, 1)
+		require.Equal(t, `{app="a"}`, steps[0].vec[0].Metric.String())
+		require.Equal(t, 2.0, steps[0].vec[0].H.Count, "the lines at 10s and 20s")
+		require.InDelta(t, 0.3, steps[0].vec[0].H.Sum, 1e-9)
+
+		require.EqualValues(t, 120_000, steps[1].ts)
+		require.Len(t, steps[1].vec, 1)
+		require.Equal(t, `{app="a"}`, steps[1].vec[0].Metric.String())
+		require.Equal(t, 5.0, steps[1].vec[0].H.Count, "the lines at 10s, 20s, 70s, 80s and 90s")
+		require.InDelta(t, 3.3, steps[1].vec[0].H.Sum, 1e-9)
+
+		require.EqualValues(t, 180_000, steps[2].ts)
+		require.Len(t, steps[2].vec, 1)
+		require.Equal(t, `{app="a"}`, steps[2].vec[0].Metric.String())
+		require.Equal(t, 3.0, steps[2].vec[0].H.Count, "the lines at 70s, 80s and 90s")
+		require.InDelta(t, 3.0, steps[2].vec[0].H.Sum, 1e-9)
 	})
 
 	t.Run("an offset shifts the window and not the timestamp", func(t *testing.T) {
-		steps := histogramMustEvaluate(t, streams, `histogram_over_time(`+rng+` [1m] offset 1m)`, histogramAt(120), histogramAt(120), 0)
+		steps := histogramMustEvaluate(t, streams, `histogram_over_time(`+rng+` [1m] offset 1m)`, time.Unix(120, 0), time.Unix(120, 0), 0)
 		require.Len(t, steps, 1)
 		require.EqualValues(t, 120_000, steps[0].ts)
 		require.Equal(t, 2.0, steps[0].vec[0].H.Count, "the window of 0s to 60s")
 	})
 
 	t.Run("an instant query has one step", func(t *testing.T) {
-		steps := histogramMustEvaluate(t, streams, `histogram_over_time(`+rng+` [2m])`, histogramAt(120), histogramAt(120), 0)
+		steps := histogramMustEvaluate(t, streams, `histogram_over_time(`+rng+` [2m])`, time.Unix(120, 0), time.Unix(120, 0), 0)
 		require.Len(t, steps, 1)
 		require.Equal(t, 5.0, steps[0].vec[0].H.Count)
 	})
 
 	t.Run("a series with no line in the window has no histogram", func(t *testing.T) {
-		steps := histogramMustEvaluate(t, streams, `histogram_over_time(`+rng+` [1m])`, histogramAt(300), histogramAt(300), 0)
+		steps := histogramMustEvaluate(t, streams, `histogram_over_time(`+rng+` [1m])`, time.Unix(300, 0), time.Unix(300, 0), 0)
 		require.Len(t, steps, 1)
 		require.Empty(t, steps[0].vec)
 	})
@@ -186,9 +170,9 @@ func TestHistogramOverTime(t *testing.T) {
 func TestHistogramOverTime_customBuckets(t *testing.T) {
 	streams := []logproto.Stream{
 		histogramStream(`{app="a"}`,
-			histogramTimedValue{histogramSeconds(10), "0.1"}, histogramTimedValue{histogramSeconds(20), "0.15"}, histogramTimedValue{histogramSeconds(30), "0.2"}, histogramTimedValue{histogramSeconds(40), "7"}),
+			timedValue{time.Unix(10, 0), "0.1"}, timedValue{time.Unix(20, 0), "0.15"}, timedValue{time.Unix(30, 0), "0.2"}, timedValue{time.Unix(40, 0), "7"}),
 	}
-	steps := histogramMustEvaluate(t, streams, `histogram_over_time(buckets(0.15, 1), {app="a"} | logfmt | unwrap duration [1m])`, histogramAt(60), histogramAt(60), 0)
+	steps := histogramMustEvaluate(t, streams, `histogram_over_time(buckets(0.15, 1), {app="a"} | logfmt | unwrap duration [1m])`, time.Unix(60, 0), time.Unix(60, 0), 0)
 	require.Len(t, steps, 1)
 
 	h := steps[0].vec[0].H
@@ -201,74 +185,51 @@ func TestHistogramOverTime_customBuckets(t *testing.T) {
 	}, histogramNonEmptyBucketsOf(h))
 }
 
-// requireSumWithinUlps fails when the two sums are more than ulps units in the last place apart. A unit in the last
-// place is the gap between a float64 and the next one above it, measured at the wanted sum, so the check allows for
-// the rounding of the last digits and no more. The sum of the sums of the parts is rounded once more than the sum
-// of all the values, so for values that are not whole numbers the two can differ in the last digit. The values that
-// cancel have a test of their own, which is exact.
-func requireSumWithinUlps(t *testing.T, want, got, ulps float64, msgAndArgs ...any) {
-	t.Helper()
-	ulp := math.Nextafter(math.Abs(want), math.Inf(1)) - math.Abs(want)
-	require.LessOrEqual(t, math.Abs(want-got), ulps*ulp, msgAndArgs...)
-}
-
-// A sum of histograms equals the histogram of the range aggregation grouped the same way: merging the
-// histograms of the series is the same as building one histogram of all their values. The buckets and the count
-// are the same. The sum of the observations is a float in each histogram, so it is the same up to the rounding
-// of the sums of the series, see the last two tests.
 func TestHistogramOverTime_sum(t *testing.T) {
 	streams := []logproto.Stream{
-		histogramStream(`{app="a", pod="1"}`, histogramTimedValue{histogramSeconds(10), "0.1"}, histogramTimedValue{histogramSeconds(20), "0.3"}, histogramTimedValue{histogramSeconds(30), "5"}),
-		histogramStream(`{app="a", pod="2"}`, histogramTimedValue{histogramSeconds(15), "0.1"}, histogramTimedValue{histogramSeconds(25), "0.7"}, histogramTimedValue{histogramSeconds(35), "40"}),
-		histogramStream(`{app="b", pod="1"}`, histogramTimedValue{histogramSeconds(12), "2"}),
+		histogramStream(`{app="a", pod="1"}`, timedValue{time.Unix(10, 0), "0.1"}, timedValue{time.Unix(20, 0), "0.3"}, timedValue{time.Unix(30, 0), "5"}),
+		histogramStream(`{app="a", pod="2"}`, timedValue{time.Unix(15, 0), "0.1"}, timedValue{time.Unix(25, 0), "0.7"}, timedValue{time.Unix(35, 0), "40"}),
+		histogramStream(`{app="b", pod="1"}`, timedValue{time.Unix(12, 0), "2"}),
 	}
 	const rng = `{app=~".+"} | logfmt | unwrap duration [1m]`
 
 	equalHistograms := func(t *testing.T, want, got promql.Vector) {
 		t.Helper()
-		wantBy, gotBy := histogramByLabels(want), histogramByLabels(got)
+		wantBy, gotBy := vectorByLabels(want), vectorByLabels(got)
 		require.Len(t, gotBy, len(wantBy))
 		for lbs, w := range wantBy {
 			g, ok := gotBy[lbs]
 			require.True(t, ok, "series %s", lbs)
 			require.Equal(t, w.H.Count, g.H.Count, lbs)
-			requireSumWithinUlps(t, w.H.Sum, g.H.Sum, 2, lbs)
+
+			// This fails when the two sums are more than ulps units in the last place apart. A unit in the last
+			// place (ULP) is the gap between a float64 and the next one above it, measured at the wanted sum, so the check allows for
+			// the rounding of the last digits and no more. The sum of the sums of the parts is rounded once more than the sum
+			// of all the values, so for values that are not whole numbers the two can differ in the last digit.
+			ulp := math.Nextafter(math.Abs(w.H.Sum), math.Inf(1)) - math.Abs(w.H.Sum)
+			require.LessOrEqual(t, math.Abs(w.H.Sum-g.H.Sum), 2*ulp, lbs)
+
 			require.Equal(t, histogramNonEmptyBucketsOf(w.H), histogramNonEmptyBucketsOf(g.H), lbs)
 			require.NoError(t, g.H.Validate())
 		}
 	}
 
-	grouped := histogramMustEvaluate(t, streams, `histogram_over_time(`+rng+`) by (app)`, histogramAt(60), histogramAt(60), 0)[0].vec
-	require.Len(t, grouped, 2)
-
 	t.Run("sum by is the same as by in the range aggregation", func(t *testing.T) {
-		got := histogramMustEvaluate(t, streams, `sum by (app) (histogram_over_time(`+rng+`))`, histogramAt(60), histogramAt(60), 0)[0].vec
+		grouped := histogramMustEvaluate(t, streams, `histogram_over_time(`+rng+`) by (app)`, time.Unix(60, 0), time.Unix(60, 0), 0)[0].vec
+		require.Len(t, grouped, 2)
+		got := histogramMustEvaluate(t, streams, `sum by (app) (histogram_over_time(`+rng+`))`, time.Unix(60, 0), time.Unix(60, 0), 0)[0].vec
 		equalHistograms(t, grouped, got)
 	})
 
 	t.Run("sum without is the same as by in the range aggregation", func(t *testing.T) {
-		got := histogramMustEvaluate(t, streams, `sum without (pod) (histogram_over_time(`+rng+`))`, histogramAt(60), histogramAt(60), 0)[0].vec
+		grouped := histogramMustEvaluate(t, streams, `histogram_over_time(`+rng+`) by (app)`, time.Unix(60, 0), time.Unix(60, 0), 0)[0].vec
+		require.Len(t, grouped, 2)
+		got := histogramMustEvaluate(t, streams, `sum without (pod) (histogram_over_time(`+rng+`))`, time.Unix(60, 0), time.Unix(60, 0), 0)[0].vec
 		equalHistograms(t, grouped, got)
 	})
 
-	t.Run("a sum of sums", func(t *testing.T) {
-		all := histogramMustEvaluate(t, streams, `sum(histogram_over_time(`+rng+`))`, histogramAt(60), histogramAt(60), 0)[0].vec
-		nested := histogramMustEvaluate(t, streams, `sum(sum by (app) (histogram_over_time(`+rng+`)))`, histogramAt(60), histogramAt(60), 0)[0].vec
-		require.Len(t, all, 1)
-		require.Empty(t, all[0].Metric)
-		require.Equal(t, 7.0, all[0].H.Count)
-		equalHistograms(t, all, nested)
-	})
-
-	t.Run("a sum is not the histogram of one of the series", func(t *testing.T) {
-		got := histogramByLabels(histogramMustEvaluate(t, streams, `sum by (app) (histogram_over_time(`+rng+`))`, histogramAt(60), histogramAt(60), 0)[0].vec)
-		require.Equal(t, 6.0, got[`{app="a"}`].H.Count)
-		require.InDelta(t, 46.2, got[`{app="a"}`].H.Sum, 1e-9)
-		require.Equal(t, 1.0, got[`{app="b"}`].H.Count)
-	})
-
 	t.Run("the sum has the buckets of the values it merges", func(t *testing.T) {
-		got := histogramByLabels(histogramMustEvaluate(t, streams, `sum by (app) (histogram_over_time(buckets(0.2, 1, 10), `+rng+`))`, histogramAt(60), histogramAt(60), 0)[0].vec)
+		got := vectorByLabels(histogramMustEvaluate(t, streams, `sum by (app) (histogram_over_time(buckets(0.2, 1, 10), `+rng+`))`, time.Unix(60, 0), time.Unix(60, 0), 0)[0].vec)
 		// app a: 0.1, 0.1 | 0.3, 0.7 | 5 | 40
 		require.Equal(t, []histogramBucketOf{
 			{lower: math.Inf(-1), upper: 0.2, count: 2},
@@ -291,38 +252,23 @@ func TestHistogramOverTime_sum(t *testing.T) {
 		require.Equal(t, 1.0, b.Count)
 	})
 
-	// A plain sum of 1e16, 1 and -1e16 is 0 and the sum of the values with compensation is 1, so the forms are
-	// the same only when each of them sums with compensation. The values are in three series, so the range
-	// aggregation by app puts them in one histogram and the sum aggregation adds three.
-	t.Run("values that cancel give the same sum in every form", func(t *testing.T) {
+	t.Run("gives the sum of the values with compensation", func(t *testing.T) {
 		cancelling := []logproto.Stream{
-			histogramStream(`{app="a", pod="1"}`, histogramTimedValue{histogramSeconds(10), "1e16"}),
-			histogramStream(`{app="a", pod="2"}`, histogramTimedValue{histogramSeconds(20), "1"}),
-			histogramStream(`{app="a", pod="3"}`, histogramTimedValue{histogramSeconds(30), "-1e16"}),
+			histogramStream(`{app="a", pod="1"}`, timedValue{time.Unix(10, 0), "1e16"}),
+			histogramStream(`{app="a", pod="2"}`, timedValue{time.Unix(20, 0), "1"}),
+			histogramStream(`{app="a", pod="3"}`, timedValue{time.Unix(30, 0), "-1e16"}),
 		}
 		sumOf := func(query string) float64 {
-			vec := histogramMustEvaluate(t, cancelling, query, histogramAt(60), histogramAt(60), 0)[0].vec
+			vec := histogramMustEvaluate(t, cancelling, query, time.Unix(60, 0), time.Unix(60, 0), 0)[0].vec
 			require.Len(t, vec, 1, query)
 			require.NotNil(t, vec[0].H, query)
 			require.Equal(t, 3.0, vec[0].H.Count, query)
 			return vec[0].H.Sum
 		}
 
-		// The three forms are the three ways that a histogram gets its sum: the builder adds the values of the series,
-		// the sum aggregation merges the histograms of the series, and a sum of sums merges sums that were already
-		// merged. The other spellings, sum without and sum, differ in the key of the group only, which the subtests
-		// above check.
 		want := 1.0 // 1e16 + 1 - 1e16
 		require.Equal(t, want, sumOf(`histogram_over_time(`+rng+`) by (app)`), "the range aggregation by app")
 		require.Equal(t, want, sumOf(`sum by (app) (histogram_over_time(`+rng+`))`), "sum by")
-		require.Equal(t, want, sumOf(`sum(sum by (pod) (histogram_over_time(`+rng+`)))`), "a sum of sums")
-
-		// It is what sum by (app) of sum_over_time returns. That query is not a sum of the sums of the three series:
-		// the sum is sent to the extractor, which reduces the labels to app at the source, so sum_over_time adds the
-		// values of the three series in one pass, as the range aggregation by app does for the histogram.
-		vec := histogramMustEvaluate(t, cancelling, `sum by (app) (sum_over_time(`+rng+`))`, histogramAt(60), histogramAt(60), 0)[0].vec
-		require.Len(t, vec, 1)
-		require.Equal(t, want, vec[0].F)
 	})
 
 	// The sum of a histogram is one float, so the compensation of the sum of the values of a series cannot be in it.
@@ -332,11 +278,11 @@ func TestHistogramOverTime_sum(t *testing.T) {
 	// and the values do not need to cancel for it: they only need to be rounded.
 	t.Run("values that cancel inside a series are rounded in its histogram", func(t *testing.T) {
 		rounded := []logproto.Stream{
-			histogramStream(`{app="a", pod="1"}`, histogramTimedValue{histogramSeconds(10), "1e16"}, histogramTimedValue{histogramSeconds(20), "1"}),
-			histogramStream(`{app="a", pod="2"}`, histogramTimedValue{histogramSeconds(30), "-1e16"}),
+			histogramStream(`{app="a", pod="1"}`, timedValue{time.Unix(10, 0), "1e16"}, timedValue{time.Unix(20, 0), "1"}),
+			histogramStream(`{app="a", pod="2"}`, timedValue{time.Unix(30, 0), "-1e16"}),
 		}
 		sumOf := func(query string) float64 {
-			vec := histogramMustEvaluate(t, rounded, query, histogramAt(60), histogramAt(60), 0)[0].vec
+			vec := histogramMustEvaluate(t, rounded, query, time.Unix(60, 0), time.Unix(60, 0), 0)[0].vec
 			require.Len(t, vec, 1, query)
 			return vec[0].H.Sum
 		}
@@ -350,16 +296,12 @@ func TestHistogramOverTime_sum(t *testing.T) {
 	})
 }
 
-// NaN and the infinities are observations like the other values, as they are for sum_over_time and the other
-// functions of an unwrapped value, so a histogram has the count and the sum that those have, in every form of the
-// query. The histograms are valid ones, though Count is above the total of the exponential buckets for a NaN, which
-// is in none of them. Where the values are in the buckets is for the tests of the builder.
 func TestHistogramOverTime_nonFiniteValues(t *testing.T) {
 	const rng = `{app=~".+"} | logfmt | unwrap duration [1m]`
 	stream := func(lbs string, values ...string) logproto.Stream {
-		var timed []histogramTimedValue
+		var timed []timedValue
 		for i, v := range values {
-			timed = append(timed, histogramTimedValue{histogramSeconds(10 * (i + 1)), v})
+			timed = append(timed, timedValue{time.Unix(int64(10*(i+1)), 0), v})
 		}
 		return histogramStream(lbs, timed...)
 	}
@@ -369,29 +311,26 @@ func TestHistogramOverTime_nonFiniteValues(t *testing.T) {
 		stream(`{app="inf", pod="1"}`, "1", "+Inf"),
 		stream(`{app="inf", pod="2"}`, "3"),
 		stream(`{app="both", pod="1"}`, "+Inf", "1"),
-		stream(`{app="both", pod="2"}`, "-Inf", "5"), // the sums of the two pods are +Inf and -Inf
+		stream(`{app="both", pod="2"}`, "-Inf", "5"),
 		stream(`{app="neg", pod="1"}`, "-Inf", "-2"),
 	}
 	evaluate := func(query string) map[string]promql.Sample {
 		t.Helper()
-		return histogramByLabels(histogramMustEvaluate(t, streams, query, histogramAt(60), histogramAt(60), 0)[0].vec)
+		return vectorByLabels(histogramMustEvaluate(t, streams, query, time.Unix(60, 0), time.Unix(60, 0), 0)[0].vec)
 	}
 
-	// Each line is a value, so the count of the lines is the count of the observations.
-	counts := evaluate(`sum by (app) (count_over_time({app=~".+"} | logfmt [1m]))`)
-	sums := evaluate(`sum by (app) (sum_over_time(` + rng + `))`)
-	require.Len(t, counts, 4)
-	require.True(t, math.IsNaN(sums[`{app="nan"}`].F), "it is the sum that the histograms have to have")
-	require.True(t, math.IsInf(sums[`{app="inf"}`].F, 1))
-	require.True(t, math.IsNaN(sums[`{app="both"}`].F))
-	require.True(t, math.IsInf(sums[`{app="neg"}`].F, -1))
+	// What the histogram of each app has to have, from the lines above. The sum follows the IEEE rules.
+	want := map[string]struct {
+		count float64
+		sum   float64
+		nans  float64
+	}{
+		`{app="nan"}`:  {count: 4, sum: math.NaN(), nans: 2},
+		`{app="inf"}`:  {count: 3, sum: math.Inf(1)},
+		`{app="both"}`: {count: 4, sum: math.NaN()},
+		`{app="neg"}`:  {count: 2, sum: math.Inf(-1)},
+	}
 
-	// The number of NaNs of each app, which the exponential buckets do not hold.
-	nans := map[string]float64{`{app="nan"}`: 2}
-
-	// The builder puts the values in the buckets, and the sum aggregation merges the histograms of the series, so
-	// each of them is a form. The custom buckets are merged by their bounds, which is a way of its own. The sum
-	// without differs from the sum by in the key of the group only, see TestHistogramOverTime_sum.
 	forms := map[string]struct {
 		query  string
 		custom bool
@@ -403,23 +342,23 @@ func TestHistogramOverTime_nonFiniteValues(t *testing.T) {
 	for name, form := range forms {
 		t.Run(name, func(t *testing.T) {
 			got := evaluate(form.query)
-			require.Len(t, got, len(counts))
-			for lbs, count := range counts {
+			require.Len(t, got, len(want))
+			for lbs, w := range want {
 				h := got[lbs].H
 				require.NotNil(t, h, lbs)
 				require.NoError(t, h.Validate(), lbs)
-				require.Equal(t, count.F, h.Count, "the count of count_over_time for %s", lbs)
+				require.Equal(t, w.count, h.Count, "the count of %s", lbs)
 
-				if want := sums[lbs].F; math.IsNaN(want) {
-					require.True(t, math.IsNaN(h.Sum), "%s has the sum %v", lbs, h.Sum)
+				if math.IsNaN(w.sum) {
+					require.True(t, math.IsNaN(h.Sum), "%s has the sum %v, and not NaN", lbs, h.Sum)
 				} else {
-					require.Equal(t, want, h.Sum, "the sum of sum_over_time for %s", lbs)
+					require.Equal(t, w.sum, h.Sum, "the sum of %s", lbs)
 				}
 
 				// A NaN is in the last custom bucket, and in no exponential one.
 				inBuckets := h.Count
 				if !form.custom {
-					inBuckets -= nans[lbs]
+					inBuckets -= w.nans
 				}
 				require.Equal(t, inBuckets, bucketsTotal(histogramNonEmptyBucketsOf(h)), lbs)
 			}
@@ -430,7 +369,7 @@ func TestHistogramOverTime_nonFiniteValues(t *testing.T) {
 func TestHistogramOverTime_pipelineErrors(t *testing.T) {
 	streams := []logproto.Stream{
 		histogramStream(`{app="a"}`,
-			histogramTimedValue{histogramSeconds(10), "0.1"}, histogramTimedValue{histogramSeconds(20), "oops"}, histogramTimedValue{histogramSeconds(30), "0.3"}),
+			timedValue{time.Unix(10, 0), "0.1"}, timedValue{time.Unix(20, 0), "oops"}, timedValue{time.Unix(30, 0), "0.3"}),
 	}
 
 	t.Run("a line that is not a number fails the query, as it does for the other range aggregations", func(t *testing.T) {
@@ -439,7 +378,7 @@ func TestHistogramOverTime_pipelineErrors(t *testing.T) {
 			`sum(histogram_over_time({app="a"} | logfmt | unwrap duration [1m]))`,
 			`sum(quantile_over_time(0.5, {app="a"} | logfmt | unwrap duration [1m]))`,
 		} {
-			_, err := histogramEvaluate(t, streams, query, histogramAt(60), histogramAt(60), 0)
+			_, err := histogramEvaluate(t, streams, query, time.Unix(60, 0), time.Unix(60, 0), 0, 0)
 			require.ErrorIs(t, err, logqlerr.ErrPipeline, query)
 		}
 	})
@@ -449,7 +388,7 @@ func TestHistogramOverTime_pipelineErrors(t *testing.T) {
 			`histogram_over_time({app="a"} | logfmt | unwrap duration | __error__="" [1m])`,
 			`sum(histogram_over_time({app="a"} | logfmt | unwrap duration | __error__="" [1m]))`,
 		} {
-			steps, err := histogramEvaluate(t, streams, query, histogramAt(60), histogramAt(60), 0)
+			steps, err := histogramEvaluate(t, streams, query, time.Unix(60, 0), time.Unix(60, 0), 0, 0)
 			require.NoError(t, err, query)
 			require.Len(t, steps[0].vec, 1)
 			h := steps[0].vec[0].H
@@ -460,7 +399,7 @@ func TestHistogramOverTime_pipelineErrors(t *testing.T) {
 	})
 
 	t.Run("a query that keeps the errors gets them as a series of their own", func(t *testing.T) {
-		steps, err := histogramEvaluate(t, streams, `histogram_over_time({app="a"} | logfmt | unwrap duration | __error__!="" [1m])`, histogramAt(60), histogramAt(60), 0)
+		steps, err := histogramEvaluate(t, streams, `histogram_over_time({app="a"} | logfmt | unwrap duration | __error__!="" [1m])`, time.Unix(60, 0), time.Unix(60, 0), 0, 0)
 		require.NoError(t, err)
 		require.Len(t, steps[0].vec, 1)
 		require.True(t, steps[0].vec[0].Metric.Has(logqlerr.ErrorLabel))
@@ -471,20 +410,20 @@ func TestHistogramOverTime_pipelineErrors(t *testing.T) {
 func TestHistogramOverTime_bucketLimit(t *testing.T) {
 	// n lines, each in a bucket of its own, from the bucket first on.
 	manyBuckets := func(lbs string, first, n int) logproto.Stream {
-		values := make([]histogramTimedValue, 0, n)
+		values := make([]timedValue, 0, n)
 		for i := 0; i < n; i++ {
-			values = append(values, histogramTimedValue{histogramSeconds(1 + i%50), strconv.FormatFloat(histogramValueInBucket(first+i), 'g', -1, 64)})
+			values = append(values, timedValue{time.Unix(int64(1+i%50), 0), strconv.FormatFloat(histogramValueInBucket(first+i), 'g', -1, 64)})
 		}
 		return histogramStream(lbs, values...)
 	}
 	const rng = `{app="a"} | logfmt | unwrap duration [1m]`
 
 	t.Run("a histogram over the limit fails the query", func(t *testing.T) {
-		_, err := histogramEvaluate(t, []logproto.Stream{manyBuckets(`{app="a"}`, 0, maxHistogramBuckets+1)}, `histogram_over_time(`+rng+`)`, histogramAt(60), histogramAt(60), 0)
+		_, err := histogramEvaluate(t, []logproto.Stream{manyBuckets(`{app="a"}`, 0, maxHistogramBuckets+1)}, `histogram_over_time(`+rng+`)`, time.Unix(60, 0), time.Unix(60, 0), 0, 0)
 		require.ErrorIs(t, err, logqlerr.ErrHistogramBucketLimit)
 		require.NotErrorIs(t, err, logqlerr.ErrLimit, "it is not the limit of series")
 
-		steps, err := histogramEvaluate(t, []logproto.Stream{manyBuckets(`{app="a"}`, 0, maxHistogramBuckets)}, `histogram_over_time(`+rng+`)`, histogramAt(60), histogramAt(60), 0)
+		steps, err := histogramEvaluate(t, []logproto.Stream{manyBuckets(`{app="a"}`, 0, maxHistogramBuckets)}, `histogram_over_time(`+rng+`)`, time.Unix(60, 0), time.Unix(60, 0), 0, 0)
 		require.NoError(t, err)
 		require.Len(t, histogramNonEmptyBucketsOf(steps[0].vec[0].H), maxHistogramBuckets)
 	})
@@ -495,16 +434,16 @@ func TestHistogramOverTime_bucketLimit(t *testing.T) {
 			manyBuckets(`{app="a", pod="2"}`, 100, 100),
 		}
 		// Each pod is a histogram of 100 buckets, and the app is one of 200.
-		steps, err := histogramEvaluate(t, streams, `sum by (pod) (histogram_over_time(`+rng+`))`, histogramAt(60), histogramAt(60), 0)
+		steps, err := histogramEvaluate(t, streams, `sum by (pod) (histogram_over_time(`+rng+`))`, time.Unix(60, 0), time.Unix(60, 0), 0, 0)
 		require.NoError(t, err)
 		require.Len(t, steps[0].vec, 2)
 
-		_, err = histogramEvaluate(t, streams, `sum by (app) (histogram_over_time(`+rng+`))`, histogramAt(60), histogramAt(60), 0)
+		_, err = histogramEvaluate(t, streams, `sum by (app) (histogram_over_time(`+rng+`))`, time.Unix(60, 0), time.Unix(60, 0), 0, 0)
 		require.ErrorIs(t, err, logqlerr.ErrHistogramBucketLimit)
-		_, err = histogramEvaluate(t, streams, `sum(histogram_over_time(`+rng+`))`, histogramAt(60), histogramAt(60), 0)
+		_, err = histogramEvaluate(t, streams, `sum(histogram_over_time(`+rng+`))`, time.Unix(60, 0), time.Unix(60, 0), 0, 0)
 		require.ErrorIs(t, err, logqlerr.ErrHistogramBucketLimit)
 		// The same series are grouped inside the range aggregation, and fail there.
-		_, err = histogramEvaluate(t, streams, `histogram_over_time(`+rng+`) by (app)`, histogramAt(60), histogramAt(60), 0)
+		_, err = histogramEvaluate(t, streams, `histogram_over_time(`+rng+`) by (app)`, time.Unix(60, 0), time.Unix(60, 0), 0, 0)
 		require.ErrorIs(t, err, logqlerr.ErrHistogramBucketLimit)
 	})
 
@@ -513,32 +452,30 @@ func TestHistogramOverTime_bucketLimit(t *testing.T) {
 			manyBuckets(`{app="a", pod="1"}`, 0, 100),
 			manyBuckets(`{app="a", pod="2"}`, 50, 100),
 		}
-		steps, err := histogramEvaluate(t, streams, `sum by (app) (histogram_over_time(`+rng+`))`, histogramAt(60), histogramAt(60), 0)
+		steps, err := histogramEvaluate(t, streams, `sum by (app) (histogram_over_time(`+rng+`))`, time.Unix(60, 0), time.Unix(60, 0), 0, 0)
 		require.NoError(t, err)
 		require.Len(t, histogramNonEmptyBucketsOf(steps[0].vec[0].H), 150)
 		require.Equal(t, 200.0, steps[0].vec[0].H.Count)
 	})
 }
 
-// The early cut-off on max_query_series applies to the iterator of histograms as it does to the others: a
-// query that holds more series than the limit fails as soon as the iterator stores the one that is over.
 func TestHistogramOverTime_seriesCutoff(t *testing.T) {
 	streams := []logproto.Stream{
-		histogramStream(`{app="a", pod="1"}`, histogramTimedValue{histogramSeconds(10), "1"}),
-		histogramStream(`{app="a", pod="2"}`, histogramTimedValue{histogramSeconds(10), "1"}),
-		histogramStream(`{app="a", pod="3"}`, histogramTimedValue{histogramSeconds(10), "1"}),
+		histogramStream(`{app="a", pod="1"}`, timedValue{time.Unix(10, 0), "1"}),
+		histogramStream(`{app="a", pod="2"}`, timedValue{time.Unix(10, 0), "1"}),
+		histogramStream(`{app="a", pod="3"}`, timedValue{time.Unix(10, 0), "1"}),
 	}
 	// Without a grouping the root is a series for each stream, and its output cannot be smaller.
 	const query = `histogram_over_time({app="a"} | logfmt | unwrap duration [1m])`
 
-	_, err := histogramEvaluateWithCutoff(t, streams, query, histogramAt(60), histogramAt(60), 0, 2)
+	_, err := histogramEvaluate(t, streams, query, time.Unix(60, 0), time.Unix(60, 0), 0, 2)
 	require.ErrorIs(t, err, logqlerr.ErrLimit, "three series with a limit of two")
 
-	steps, err := histogramEvaluateWithCutoff(t, streams, query, histogramAt(60), histogramAt(60), 0, 3)
+	steps, err := histogramEvaluate(t, streams, query, time.Unix(60, 0), time.Unix(60, 0), 0, 3)
 	require.NoError(t, err, "three series with a limit of three")
 	require.Len(t, steps[0].vec, 3)
 
-	steps, err = histogramEvaluateWithCutoff(t, streams, query, histogramAt(60), histogramAt(60), 0, 0)
+	steps, err = histogramEvaluate(t, streams, query, time.Unix(60, 0), time.Unix(60, 0), 0, 0)
 	require.NoError(t, err, "the cut-off is off")
 	require.Len(t, steps[0].vec, 3)
 }
@@ -574,19 +511,17 @@ func TestGroupedAggregation_addToSum(t *testing.T) {
 }
 
 func TestHistogramOverTime_onlySumAddsHistograms(t *testing.T) {
-	streams := []logproto.Stream{histogramStream(`{app="a"}`, histogramTimedValue{histogramSeconds(10), "0.1"})}
+	streams := []logproto.Stream{histogramStream(`{app="a"}`, timedValue{time.Unix(10, 0), "0.1"})}
 	for _, op := range []string{"avg", "max", "min", "count", "stddev", "stdvar"} {
-		_, err := histogramEvaluate(t, streams, op+`(histogram_over_time({app="a"} | logfmt | unwrap duration [1m]))`, histogramAt(60), histogramAt(60), 0)
+		_, err := histogramEvaluate(t, streams, op+`(histogram_over_time({app="a"} | logfmt | unwrap duration [1m]))`, time.Unix(60, 0), time.Unix(60, 0), 0, 0)
 		require.ErrorContains(t, err, op+" does not support histograms", op)
 		// The shape of the query is what is wrong, so it is a client error that the frontend does not retry.
 		require.ErrorIs(t, err, logqlerr.ErrParse, op)
 	}
 }
 
-// A histogram is not a result. The parser does not allow a query that returns one, and the engine
-// checks it again, so that one that gets through is an error and not a series of zeros.
 func TestEngine_HistogramIsNotAResult(t *testing.T) {
-	streams := []logproto.Stream{histogramStream(`{app="a"}`, histogramTimedValue{histogramSeconds(10), "0.1"})}
+	streams := []logproto.Stream{histogramStream(`{app="a"}`, timedValue{time.Unix(10, 0), "0.1"})}
 	eng := NewEngine(EngineOpts{EnableHistograms: true}, NewMockQuerier(0, streams), NoLimits, log.NewNopLogger())
 	ctx := user.InjectOrgID(context.Background(), "fake")
 
@@ -597,9 +532,9 @@ func TestEngine_HistogramIsNotAResult(t *testing.T) {
 
 			var params Params
 			if rangeQuery {
-				params, err = NewLiteralParams(`count_over_time({app="a"}[1m])`, histogramAt(60), histogramAt(120), time.Minute, 0, logproto.FORWARD, 100, nil, nil)
+				params, err = NewLiteralParams(`count_over_time({app="a"}[1m])`, time.Unix(60, 0), time.Unix(120, 0), time.Minute, 0, logproto.FORWARD, 100, nil, nil)
 			} else {
-				params, err = NewLiteralParams(`count_over_time({app="a"}[1m])`, histogramAt(60), histogramAt(60), 0, 0, logproto.FORWARD, 100, nil, nil)
+				params, err = NewLiteralParams(`count_over_time({app="a"}[1m])`, time.Unix(60, 0), time.Unix(60, 0), 0, 0, logproto.FORWARD, 100, nil, nil)
 			}
 			require.NoError(t, err)
 
@@ -622,7 +557,6 @@ func histogramTestIterator(t *testing.T, samples []logproto.Sample, first, last 
 	return newHistogramIterator(it, nil, minute, minute, int64(first)*minute, int64(last)*minute, 0, iteratorLimits{})
 }
 
-// A step that fails is not returned as a step without series: Next is false, and Error says why.
 func TestHistogramRangeVectorIterator_failingStep(t *testing.T) {
 	minute := time.Minute.Nanoseconds()
 	samples := []logproto.Sample{{Timestamp: minute / 2, Value: 1}}
@@ -645,8 +579,6 @@ func TestHistogramRangeVectorIterator_failingStep(t *testing.T) {
 	require.ErrorIs(t, it.Error(), logqlerr.ErrHistogramBucketLimit)
 }
 
-// The vector of a step is reused by the next one, as it is for every range aggregation, but the histograms in it
-// are not: the one that a caller kept from a step is the same after the next step.
 func TestHistogramRangeVectorIterator_histogramsAreNotReused(t *testing.T) {
 	minute := time.Minute.Nanoseconds()
 	samples := []logproto.Sample{

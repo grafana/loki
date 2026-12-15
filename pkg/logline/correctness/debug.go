@@ -27,6 +27,7 @@ type debugResponse struct {
 	Entries            []debugEntry     `json:"entries"`
 	HintRanges         []debugHintRange `json:"hint_ranges"`
 	Summary            debugSummary     `json:"summary"`
+	FallbackReason     string           `json:"fallback_reason,omitempty"`
 }
 
 type debugEntry struct {
@@ -69,6 +70,20 @@ func (s *Service) handleDebug(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
+	}
+
+	var fallbackReason string
+	if req.queryType == hintQueryTypeJSONLabelFilter {
+		names, _, err := s.fetchLabels(r.Context(), req.start, req.end)
+		if err != nil {
+			level.Error(s.logger).Log("msg", "correctness debug label names query failed", "err", err)
+			http.Error(w, "failed to query Loki label names", http.StatusInternalServerError)
+			return
+		}
+		if hasLabelNameWithExtractedSuffix(names) {
+			fallbackReason = extractedLabelFallbackReason
+			req.queryType = hintQueryTypeLineFilter
+		}
 	}
 
 	hq, err := buildDebugHintQuery(req)
@@ -123,6 +138,7 @@ func (s *Service) handleDebug(w http.ResponseWriter, r *http.Request) {
 		HintDuration:       hintDuration.String(),
 		Entries:            buildDebugEntries(entries, hintRanges),
 		HintRanges:         buildDebugHintRanges(entries, hintRanges),
+		FallbackReason:     fallbackReason,
 	}
 
 	vr := verifyHints(hintRanges, entries)

@@ -13,6 +13,7 @@ import (
 	"github.com/parquet-go/parquet-go/deprecated"
 	"github.com/parquet-go/parquet-go/encoding"
 	"github.com/parquet-go/parquet-go/format"
+	"github.com/parquet-go/parquet-go/internal/bytealg"
 )
 
 // BloomFilter is an interface allowing applications to test whether a key
@@ -78,10 +79,14 @@ func isXxHash(header *format.BloomFilterHeader) bool {
 
 // newBloomFilter reads a split-block bloom filter at offset in file.
 //
+// fileSize is the size of file. offset is an offset into that same reader.
+// A gzip-compressed filter defers its read until Check; NumBytes is checked
+// against the bytes remaining at offset before that buffer is allocated.
+//
 // codecs are the file's compression codecs. A gzip-compressed filter is
 // decompressed with the gzip codec from that list, or with the shared gzip
 // codec when the list has none.
-func newBloomFilter(file io.ReaderAt, offset int64, header *format.BloomFilterHeader, codecs []compress.Codec) (*FileBloomFilter, error) {
+func newBloomFilter(file io.ReaderAt, offset, fileSize int64, header *format.BloomFilterHeader, codecs []compress.Codec) (*FileBloomFilter, error) {
 	if !isSplitBlockAlgorithm(header) || !isXxHash(header) {
 		return nil, nil
 	}
@@ -104,7 +109,14 @@ func newBloomFilter(file io.ReaderAt, offset int64, header *format.BloomFilterHe
 		)
 		lazyCheck := func(_ io.ReaderAt, _ int64, x uint64) (bool, error) {
 			once.Do(func() {
-				buf := make([]byte, compressedSize)
+				// NumBytes is an int32 from the bloom header. Check it
+				// against the bytes still in the file before make.
+				n, err := allocFileRange(offset, fileSize, compressedSize, "bloom filter")
+				if err != nil {
+					decompErr = fmt.Errorf("reading compressed bloom filter: %w", err)
+					return
+				}
+				buf := make([]byte, n)
 				if _, err := file.ReadAt(buf, offset); err != nil {
 					decompErr = fmt.Errorf("reading compressed bloom filter: %w", err)
 					return
@@ -262,7 +274,17 @@ type splitBlockEncoding struct {
 }
 
 func (splitBlockEncoding) EncodeBoolean(dst []byte, src []byte) ([]byte, error) {
-	splitBlockEncodeUint8(bloom.MakeSplitBlockFilter(dst), src)
+	// Booleans are bit-packed. Insert each distinct value at most once.
+	// Padding bits may add false positives, but cannot cause false negatives.
+	hasFalse := bytealg.Count(src, 0xFF) != len(src)
+	hasTrue := bytealg.Count(src, 0) != len(src)
+	filter := bloom.MakeSplitBlockFilter(dst)
+	if hasFalse {
+		filter.Insert(xxhash.Sum64Uint8(0))
+	}
+	if hasTrue {
+		filter.Insert(xxhash.Sum64Uint8(1))
+	}
 	return dst, nil
 }
 
@@ -336,16 +358,6 @@ func splitBlockEncodeFixedLenByteArray(filter bloom.SplitBlockFilter, data []byt
 	}
 
 	filter.InsertBulk(buffer)
-}
-
-func splitBlockEncodeUint8(filter bloom.SplitBlockFilter, values []uint8) {
-	buffer := make([]uint64, filterEncodeBufferSize)
-
-	for i := 0; i < len(values); {
-		n := xxhash.MultiSum64Uint8(buffer, values[i:])
-		filter.InsertBulk(buffer[:n])
-		i += n
-	}
 }
 
 func splitBlockEncodeUint32(filter bloom.SplitBlockFilter, values []uint32) {

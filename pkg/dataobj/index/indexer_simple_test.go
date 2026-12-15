@@ -83,6 +83,36 @@ func TestSimpleIndexer_Index(t *testing.T) {
 		require.Equal(t, []string{objPath}, indexedObjectPaths(t, idxObj))
 	})
 
+	t.Run("should upload the index to the index directory of the tenant of the data object", func(t *testing.T) {
+		bucket := objstore.NewInMemBucket()
+		idx, _ := newTestSimpleIndexer(t, bucket)
+
+		res, err := idx.Index(t.Context(), createTestLogObject(t, 1), "objects/test")
+		require.NoError(t, err)
+
+		require.Regexp(t, "^indexes/tenants/tenant-0/[0-9a-f]{2}/[0-9a-f]{54}$", res.Path)
+		stored, err := bucket.Get(t.Context(), res.Path)
+		require.NoError(t, err)
+		defer stored.Close()
+		wantPath, err := dataobj.ObjectKey(dataobj.IndexDirectory, "tenant-0", stored, dataobj.ObjectKeyPrefixSize)
+		require.NoError(t, err)
+		require.Equal(t, wantPath, res.Path, "the key names the content of the object")
+	})
+
+	t.Run("should record level 0 in the file metadata of the uploaded index", func(t *testing.T) {
+		bucket := objstore.NewInMemBucket()
+		idx, _ := newTestSimpleIndexer(t, bucket)
+
+		res, err := idx.Index(t.Context(), createTestLogObject(t, 1), "objects/test")
+		require.NoError(t, err)
+
+		idxObj, err := dataobj.FromBucket(t.Context(), bucket, res.Path, 0)
+		require.NoError(t, err)
+		got, ok := idxObj.SizeLeveledCompaction()
+		require.True(t, ok)
+		require.Equal(t, dataobj.Uncompacted, got)
+	})
+
 	t.Run("should report the shard layout that a reader finds in the uploaded index", func(t *testing.T) {
 		bucket := objstore.NewInMemBucket()
 		idx, _ := newTestSimpleIndexer(t, bucket)
@@ -386,7 +416,7 @@ func TestSimpleIndexer_BloomDenyList(t *testing.T) {
 			}
 			seen := map[string]bool{}
 			for _, sec := range idxObj.Sections().Filter(postings.CheckSection) {
-				section, err := postings.Open(t.Context(), sec)
+				section, err := postings.Open(t.Context(), sec, postings.SectionRef{})
 				require.NoError(t, err)
 				r := postings.NewReader(postings.ReaderOptions{ProjectedColumns: section.Columns()})
 				require.NoError(t, r.Open(t.Context()))

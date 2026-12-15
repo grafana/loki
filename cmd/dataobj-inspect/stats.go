@@ -189,7 +189,7 @@ func (cmd *statsCommand) printLogsSectionStats(ctx context.Context, offset int, 
 }
 
 func (cmd *statsCommand) printPostingsSectionStats(ctx context.Context, offset int, sec *dataobj.Section) {
-	postingsSec, err := postings.Open(ctx, sec)
+	postingsSec, err := postings.Open(ctx, sec, postings.SectionRef{})
 	if err != nil {
 		exitWithErr(fmt.Errorf("failed to open postings section: %w", err))
 	}

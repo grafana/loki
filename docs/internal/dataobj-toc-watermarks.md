@@ -71,7 +71,9 @@ It reads the real watermarks again and goes on from the last commit.
 
 ## Commit of dropped records
 
-A builder that drops every record buffers nothing, so the builder-full flush never runs.
+The builder drops records that the watermarks already cover in a replay.
+It also drops records of tenants that have the builder disabled.
+If it drops all records of a flush cycle, it buffers nothing, so the builder-full flush never runs.
 The idle timeout and the maximum builder age still flush and commit, but both default to 1 hour.
 A restart before then reads the dropped records again.
 
@@ -233,12 +235,13 @@ The flush writes the pointers of both builders and the watermark in one ToC writ
 
 ## What to watch
 
-| Metric                                                     | Meaning                                                    |
-| ---------------------------------------------------------- | ---------------------------------------------------------- |
-| `loki_dataobj_builder_toc_watermark_dropped_records_total` | Records that the builder dropped. It grows after a replay. |
-| `loki_dataobj_builder_toc_watermark_cache_lookups_total`   | Cache hits and misses. A miss reads a ToC.                 |
-| `loki_dataobj_builder_toc_watermark_read_duration_seconds` | Time to read one watermark, by result.                     |
-| `loki_dataobj_builder_toc_watermark_cache_entries`         | Number of watermarks in the cache.                         |
+| Metric                                                     | Meaning                                                                                      |
+| ---------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
+| `loki_dataobj_builder_toc_watermark_dropped_records_total` | Records that the builder dropped because the watermarks cover them. It grows after a replay. |
+| `loki_dataobj_builder_toc_watermark_cache_lookups_total`   | Cache hits and misses. A miss reads a ToC.                                                   |
+| `loki_dataobj_builder_toc_watermark_read_duration_seconds` | Time to read one watermark, by result.                                                       |
+| `loki_dataobj_builder_toc_watermark_cache_entries`         | Number of watermarks in the cache.                                                           |
+| `loki_dataobj_builder_disabled_tenant_records_total`       | Records that the builder dropped for disabled tenants.                                       |
 
 A flush with no data object builders has no metric.
 It logs `committed offset without data objects`, with its reason and offset.
