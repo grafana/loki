@@ -636,11 +636,11 @@ func TestGetShardsStreamSizing(t *testing.T) {
 		}
 	}
 	refs := []logproto.ChunkRefWithSizingInfo{mkRef(1, 1, 10, 1), mkRef(1, 2, 20, 2), mkRef(2, 3, 30, 3)}
-	manyStreams := make([]logproto.ChunkRefWithSizingInfo, 2*sizingStreamsPerMessage+1)
+	manyStreams := make([]logproto.ChunkRefWithSizingInfo, 2*sizingStreamsPerResponse+1)
 	for i := range manyStreams {
 		manyStreams[i] = mkRef(uint64(i), 1, 1, 1)
 	}
-	manyChunks := make([]logproto.ChunkRefWithSizingInfo, 2*sizingChunksPerMessage+1)
+	manyChunks := make([]logproto.ChunkRefWithSizingInfo, 2*sizingChunksPerResponse+1)
 	for i := range manyChunks {
 		manyChunks[i] = mkRef(1, uint32(i), 1, 1)
 	}
@@ -650,44 +650,44 @@ func TestGetShardsStreamSizing(t *testing.T) {
 		refs             []logproto.ChunkRefWithSizingInfo
 		precomputeChunks bool
 		expected         *logproto.ShardsSizing
-		messages         int
+		responses        int
 		streams, chunks  int
 	}{
 		{
-			desc:     "without precomputing, per-stream totals",
-			refs:     refs,
-			expected: &logproto.ShardsSizing{Streams: []logproto.StreamSizing{{Fingerprint: 1, Chunks: 2, Entries: 3, Bytes: 30 << 10}, {Fingerprint: 2, Chunks: 1, Entries: 3, Bytes: 30 << 10}}},
-			messages: 1,
-			streams:  2,
+			desc:      "without precomputing, per-stream totals",
+			refs:      refs,
+			expected:  &logproto.ShardsSizing{Streams: []logproto.StreamSizing{{Fingerprint: 1, Chunks: 2, Entries: 3, Bytes: 30 << 10}, {Fingerprint: 2, Chunks: 1, Entries: 3, Bytes: 30 << 10}}},
+			responses: 1,
+			streams:   2,
 		},
 		{
 			desc:             "with precomputing, the chunks",
 			refs:             refs,
 			precomputeChunks: true,
-			expected: &logproto.ShardsSizing{AllChunks: true, Chunks: []logproto.ChunkSizing{
+			expected: &logproto.ShardsSizing{HasAllChunkRefs: true, Chunks: []logproto.ChunkSizing{
 				{Ref: refs[0].ChunkRef, Kb: 10, Entries: 1},
 				{Ref: refs[1].ChunkRef, Kb: 20, Entries: 2},
 				{Ref: refs[2].ChunkRef, Kb: 30, Entries: 3},
 			}},
-			messages: 1,
-			chunks:   3,
+			responses: 1,
+			chunks:    3,
 		},
 		{
-			desc:     "no refs still answers with sizing",
-			expected: &logproto.ShardsSizing{},
-			messages: 1,
+			desc:      "no refs still answers with sizing",
+			expected:  &logproto.ShardsSizing{},
+			responses: 1,
 		},
 		{
-			desc:     "many streams are split into messages",
-			refs:     manyStreams,
-			messages: 3,
-			streams:  len(manyStreams),
+			desc:      "stream totals span multiple responses",
+			refs:      manyStreams,
+			responses: 3,
+			streams:   len(manyStreams),
 		},
 		{
-			desc:             "many chunks are split into messages",
+			desc:             "chunk refs span multiple responses",
 			refs:             manyChunks,
 			precomputeChunks: true,
-			messages:         3,
+			responses:        3,
 			chunks:           len(manyChunks),
 		},
 	} {
@@ -705,7 +705,7 @@ func TestGetShardsStreamSizing(t *testing.T) {
 			server := &mockGetShardsServer{ctx: user.InjectOrgID(context.Background(), tenant)}
 			require.NoError(t, gateway.GetShards(&logproto.ShardsRequest{From: from, Through: through, Query: query, TargetBytesPerShard: 100 << 10, StreamSizing: true}, server))
 
-			require.Len(t, server.sent, tc.messages)
+			require.Len(t, server.sent, tc.responses)
 			require.NotNil(t, server.sent[0].Sizing)
 			require.Positive(t, server.sent[0].Statistics.Index.ShardsDuration)
 			merged := &logproto.ShardsResponse{}
@@ -717,7 +717,7 @@ func TestGetShardsStreamSizing(t *testing.T) {
 			if tc.expected != nil {
 				require.Equal(t, tc.expected, merged.Sizing)
 			}
-			require.Equal(t, tc.precomputeChunks, merged.Sizing.AllChunks)
+			require.Equal(t, tc.precomputeChunks, merged.Sizing.HasAllChunkRefs)
 			require.Len(t, merged.Sizing.Streams, tc.streams)
 			require.Len(t, merged.Sizing.Chunks, tc.chunks)
 		})
@@ -741,14 +741,22 @@ func TestPerIndex_GetShardsAtMidnightWithoutPrecompute(t *testing.T) {
 	first := []logproto.ChunkRefWithSizingInfo{ref(1, midnight-200, midnight-100, 700), crossing}
 	second := []logproto.ChunkRefWithSizingInfo{crossing, ref(3, midnight, midnight+100, 300)}
 
-	ctx := user.InjectOrgID(t.Context(), tenant)
-	want, err := planShardsFromCursors(ctx, req, false, []sharding.ChunkCursor{
-		&TestChunkCursor{Refs: first}, &TestChunkCursor{Refs: second},
-	})
-	require.NoError(t, err)
-	require.Len(t, want.Shards, 2)
-	require.EqualValues(t, 3, want.Statistics.Index.TotalChunks)
+	// The crossing chunk contributes once to the first shard.
+	want := &logproto.ShardsResponse{
+		Shards: []logproto.Shard{
+			{
+				Bounds: logproto.FPBounds{Min: 0, Max: 2},
+				Stats:  &logproto.IndexStatsResponse{Streams: 2, Chunks: 2, Entries: 3, Bytes: 1000 << 10},
+			},
+			{
+				Bounds: logproto.FPBounds{Min: 3, Max: math.MaxUint64},
+				Stats:  &logproto.IndexStatsResponse{Streams: 1, Chunks: 1, Entries: 3, Bytes: 300 << 10},
+			},
+		},
+		Statistics: stats.Result{Index: stats.Index{TotalChunks: 3, PostFilterChunks: 3, TotalStreams: 3}},
+	}
 
+	ctx := user.InjectOrgID(t.Context(), tenant)
 	f := newFanoutFixture(t, nil)
 	responses := make(map[model.Time]*logproto.ShardsResponse)
 	for _, part := range []struct {
@@ -781,8 +789,14 @@ func TestPerIndex_GetShardsAtMidnightWithoutPrecompute(t *testing.T) {
 	got, err := f.client.GetShards(ctx, req)
 	require.NoError(t, err)
 	require.Positive(t, got.Statistics.Index.ShardsDuration)
-	want.Statistics.Index.ShardsDuration = got.Statistics.Index.ShardsDuration
+	got.Statistics.Index.ShardsDuration = 0
 	require.Equal(t, want, got)
+
+	direct, err := planShardsFromCursors(ctx, req, false, []sharding.ChunkCursor{
+		&TestChunkCursor{Refs: first}, &TestChunkCursor{Refs: second},
+	})
+	require.NoError(t, err)
+	require.Equal(t, want, direct)
 }
 
 // When the index has no chunk sizing info the gateway can't compute shards itself, so it

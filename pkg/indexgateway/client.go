@@ -537,10 +537,9 @@ func (s *GatewayClient) GetShards(ctx context.Context, in *logproto.ShardsReques
 // reads. It returns ok=false if the request reads no tables in this period.
 //
 // Requests that read a single unsplit table go to its owners. Other requests
-// gather sizing across their tables and shards. During a rolling upgrade, a
-// gateway may return shards in place of sizing. The client then sends the whole
-// request to the first table's owners for an unsplit index or fails for a split
-// index, whose owners only hold parts of the index.
+// gather sizing across their tables and shards. If a gateway omits sizing for
+// an unsplit index, the client sends the whole request to the first table's
+// owners.
 func (s *GatewayClient) getShardsPerIndex(ctx context.Context, in *logproto.ShardsRequest) (res *logproto.ShardsResponse, ok bool, err error) {
 	tables := splitByTable(in.From, in.Through, s.cfg.TableRange)
 	if len(tables) == 0 {
@@ -565,10 +564,6 @@ func (s *GatewayClient) getShardsPerIndex(ctx context.Context, in *logproto.Shar
 		}
 		if planned {
 			return res, true, nil
-		}
-		s.fanoutMetrics.getShardsFallbacks.Inc()
-		if shardFactor > 1 {
-			return nil, true, errors.New("GetShards with fingerprint-sharded ownership needs index gateways that return shard sizing: upgrade all index gateways")
 		}
 	}
 

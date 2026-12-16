@@ -126,10 +126,11 @@ func TestSplitByTable(t *testing.T) {
 
 // fanoutCall is one RPC a recordingGateways connection received.
 type fanoutCall struct {
-	addr, op      string
-	from, through model.Time
-	matchers      string
-	streamSizing  bool
+	addr, op            string
+	from, through       model.Time
+	matchers            string
+	streamSizing        bool
+	targetBytesPerShard uint64
 }
 
 // recordingGateways fakes index gateways: it records every call and answers
@@ -241,7 +242,10 @@ func (c *recordingConn) LabelNamesForMetricName(_ context.Context, in *logproto.
 }
 
 func (c *recordingConn) GetShards(_ context.Context, in *logproto.ShardsRequest, _ ...grpc.CallOption) (logproto.IndexGateway_GetShardsClient, error) {
-	call := fanoutCall{addr: c.addr, op: "GetShards", from: in.From, through: in.Through, matchers: in.Query, streamSizing: in.StreamSizing}
+	call := fanoutCall{
+		addr: c.addr, op: "GetShards", from: in.From, through: in.Through, matchers: in.Query,
+		streamSizing: in.StreamSizing, targetBytesPerShard: in.TargetBytesPerShard,
+	}
 	if err := c.g.recordCall(call); err != nil {
 		return nil, err
 	}
@@ -606,182 +610,205 @@ func shardOf(minFP, maxFP model.Fingerprint, streams, bytesKB uint64) logproto.S
 
 func TestPerIndex_GetShards(t *testing.T) {
 	const (
-		n      = 20000
-		target = 1000 << 10
+		firstDay = 20000
+		target   = 1000 << 10
+		query    = `{a="b"}`
 	)
-	var (
-		quarter = model.Fingerprint(1 << 62)
-		query   = `{a="b"}`
-	)
-	singleTable := &logproto.ShardsRequest{From: dayStart(n) + 1000, Through: dayStart(n) + 2000, Query: query, TargetBytesPerShard: target}
-	twoTables := &logproto.ShardsRequest{From: dayStart(n) + 1000, Through: dayStart(n+1) + 1000, Query: query, TargetBytesPerShard: target}
+	ctx := user.InjectOrgID(context.Background(), "tenant")
+	singleTable := &logproto.ShardsRequest{From: dayStart(firstDay) + 1000, Through: dayStart(firstDay) + 2000, Query: query, TargetBytesPerShard: target}
+	twoTables := &logproto.ShardsRequest{From: dayStart(firstDay) + 1000, Through: dayStart(firstDay+1) + 1000, Query: query, TargetBytesPerShard: target}
+	tables := []string{"index_20000", "index_20001"}
 
-	// answers by the table of the part, with the sizing of the streams in it
-	byTable := func(tables map[int64]*logproto.ShardsSizing) func(*logproto.ShardsRequest) *logproto.ShardsResponse {
-		return func(in *logproto.ShardsRequest) *logproto.ShardsResponse {
-			return &logproto.ShardsResponse{Sizing: tables[int64(in.From/day)]}
+	requireWholeRequest := func(t *testing.T, f *fanoutFixture, req *logproto.ShardsRequest, call fanoutCall) {
+		t.Helper()
+		require.Equal(t, fanoutCall{
+			addr: call.addr, op: "GetShards", from: req.From, through: req.Through, matchers: req.Query,
+			targetBytesPerShard: req.TargetBytesPerShard,
+		}, call)
+		require.True(t, f.owners(t, "index_20000").Includes(call.addr))
+	}
+
+	requireTableSizing := func(t *testing.T, f *fanoutFixture, calls []fanoutCall) {
+		t.Helper()
+		byTable := callsByTable(calls)
+		require.Len(t, byTable, len(tables))
+		for _, table := range tables {
+			require.Len(t, byTable[table], 1, table)
+			call := byTable[table][0]
+			require.True(t, call.streamSizing, table)
+			require.Equal(t, query, call.matchers, table)
+			require.True(t, f.owners(t, table).Includes(call.addr))
 		}
 	}
 
-	for _, tc := range []struct {
-		desc        string
-		shardFactor int
-		req         *logproto.ShardsRequest
-		shards      func(*logproto.ShardsRequest) *logproto.ShardsResponse
-		// the tables and shards that get a request with stream sizing
-		sized []string
-		// the tables that get the request as it is
-		whole     []string
-		fallbacks float64
-		expected  *logproto.ShardsResponse
-		errMsg    string
-	}{
-		{
-			desc: "one table of an unsplit index is planned by its owners",
-			req:  singleTable,
-			shards: func(*logproto.ShardsRequest) *logproto.ShardsResponse {
-				return &logproto.ShardsResponse{Shards: []logproto.Shard{shardOf(0, math.MaxUint64, 1, 5)}}
-			},
-			whole:    []string{"index_20000"},
-			expected: &logproto.ShardsResponse{Shards: []logproto.Shard{shardOf(0, math.MaxUint64, 1, 5)}},
-		},
-		{
-			desc: "tables of an unsplit index are cut together",
-			req:  twoTables,
-			// Each table fits one shard, but their sizes add up: fp 2 is in both.
-			shards: byTable(map[int64]*logproto.ShardsSizing{
-				n:     {Streams: []logproto.StreamSizing{streamSizing(1, 700), streamSizing(2, 300)}},
-				n + 1: {Streams: []logproto.StreamSizing{streamSizing(2, 400), streamSizing(3, 300)}},
-			}),
-			sized: []string{"index_20000", "index_20001"},
-			expected: &logproto.ShardsResponse{
-				Shards: []logproto.Shard{
-					shardOf(0, 1, 1, 700),
-					{Bounds: logproto.FPBounds{Min: 2, Max: math.MaxUint64}, Stats: &logproto.IndexStatsResponse{Streams: 2, Chunks: 3, Entries: 30, Bytes: 1000 << 10}},
-				},
-				Statistics: stats.Result{Index: stats.Index{TotalChunks: 4, PostFilterChunks: 4, TotalStreams: 3}},
-			},
-		},
-		{
-			desc: "chunks are grouped and counted once when they span midnight",
-			req:  twoTables,
-			shards: byTable(map[int64]*logproto.ShardsSizing{
-				n:     {AllChunks: true, Chunks: []logproto.ChunkSizing{chunkSizing(1, 1, 700), chunkSizing(2, 2, 300)}},
-				n + 1: {AllChunks: true, Chunks: []logproto.ChunkSizing{chunkSizing(2, 2, 300), chunkSizing(3, 3, 300)}},
-			}),
-			sized: []string{"index_20000", "index_20001"},
-			expected: &logproto.ShardsResponse{
-				Shards: []logproto.Shard{shardOf(0, 2, 2, 1000), shardOf(3, math.MaxUint64, 1, 300)},
-				ChunkGroups: []logproto.ChunkRefGroup{
-					{Refs: []*logproto.ChunkRef{chunkRef(1, 1), chunkRef(2, 2)}},
-					{Refs: []*logproto.ChunkRef{chunkRef(3, 3)}},
-				},
-				Statistics: stats.Result{Index: stats.Index{TotalChunks: 3, PostFilterChunks: 3, TotalStreams: 3}},
-			},
-		},
-		{
-			desc:        "tables and shards of a split index are cut together",
-			shardFactor: 4,
-			req:         twoTables,
-			shards: func(in *logproto.ShardsRequest) *logproto.ShardsResponse {
-				// every shard holds one stream of 500K on the first day; the first shard
-				// holds more of its stream and a second one on the next day
-				day, shard := int64(in.From/day), requestShardLabel(t, in.Query)
-				fps := map[string]model.Fingerprint{"0_of_4": 1, "1_of_4": quarter + 1, "2_of_4": 2*quarter + 1, "3_of_4": 3*quarter + 1}
-				sizing := &logproto.ShardsSizing{}
-				if day == n {
-					sizing.Streams = append(sizing.Streams, streamSizing(fps[shard], 500))
-				} else if shard == "0_of_4" {
-					sizing.Streams = append(sizing.Streams, streamSizing(fps[shard], 100), streamSizing(2, 300))
-				}
-				return &logproto.ShardsResponse{Sizing: sizing}
-			},
-			sized: []string{
-				"index_20000 0_of_4", "index_20000 1_of_4", "index_20000 2_of_4", "index_20000 3_of_4",
-				"index_20001 0_of_4", "index_20001 1_of_4", "index_20001 2_of_4", "index_20001 3_of_4",
-			},
-			expected: &logproto.ShardsResponse{
-				// fp 1 is 600K, fp 2 300K, then 500K, 500K and 500K
-				Shards: []logproto.Shard{
-					{Bounds: logproto.FPBounds{Min: 0, Max: quarter}, Stats: &logproto.IndexStatsResponse{Streams: 2, Chunks: 3, Entries: 30, Bytes: 900 << 10}},
-					shardOf(quarter+1, 3*quarter, 2, 1000),
-					shardOf(3*quarter+1, math.MaxUint64, 1, 500),
-				},
-				Statistics: stats.Result{Index: stats.Index{TotalChunks: 6, PostFilterChunks: 6, TotalStreams: 5}},
-			},
-		},
-		{
-			desc:        "one table of a split index is cut from its shards",
-			shardFactor: 2,
-			req:         singleTable,
-			shards: func(in *logproto.ShardsRequest) *logproto.ShardsResponse {
-				fp := map[string]model.Fingerprint{"0_of_2": 1, "1_of_2": 1<<63 + 1}[requestShardLabel(t, in.Query)]
-				return &logproto.ShardsResponse{Sizing: &logproto.ShardsSizing{Streams: []logproto.StreamSizing{streamSizing(fp, 700)}}}
-			},
-			sized: []string{"index_20000 0_of_2", "index_20000 1_of_2"},
-			expected: &logproto.ShardsResponse{
-				Shards:     []logproto.Shard{shardOf(0, 1<<63, 1, 700), shardOf(1<<63+1, math.MaxUint64, 1, 700)},
-				Statistics: stats.Result{Index: stats.Index{TotalChunks: 2, PostFilterChunks: 2, TotalStreams: 2}},
-			},
-		},
-		{
-			desc:      "index gateways that return shards are sent the request as it is",
-			req:       twoTables,
-			shards:    func(*logproto.ShardsRequest) *logproto.ShardsResponse { return &logproto.ShardsResponse{} },
-			sized:     []string{"index_20000", "index_20001"},
-			whole:     []string{"index_20000"},
-			fallbacks: 1,
-			expected:  &logproto.ShardsResponse{},
-		},
-		{
-			desc:        "a split index cannot be planned by index gateways that return shards",
-			shardFactor: 2,
-			req:         twoTables,
-			shards:      func(*logproto.ShardsRequest) *logproto.ShardsResponse { return &logproto.ShardsResponse{} },
-			errMsg:      "upgrade all index gateways",
-		},
-	} {
-		t.Run(tc.desc, func(t *testing.T) {
-			f := newShardedFanoutFixture(t, nil, tc.shardFactor)
-			f.gateways.shards = tc.shards
-			ctx := user.InjectOrgID(context.Background(), "tenant")
-
-			resp, err := f.client.GetShards(ctx, tc.req)
-			if tc.errMsg != "" {
-				require.ErrorContains(t, err, tc.errMsg)
-				return
+	requireShardSizing := func(t *testing.T, f *fanoutFixture, wantTables, wantShards []string) {
+		t.Helper()
+		byTable := callsByTable(f.gateways.recorded())
+		require.Len(t, byTable, len(wantTables))
+		for _, table := range wantTables {
+			require.ElementsMatch(t, wantShards, shardLabelsOf(t, byTable[table]), table)
+			for _, call := range byTable[table] {
+				require.True(t, call.streamSizing, table)
+				shard, err := index.ParseShardString(requestShardLabel(t, call.matchers))
+				require.NoError(t, err)
+				require.Contains(t, f.shardOwnerAddrs(t, table, shard), call.addr)
 			}
-			require.NoError(t, err)
-			tc.expected.Statistics.Index.ShardsDuration = resp.Statistics.Index.ShardsDuration
-			require.Equal(t, tc.expected, resp)
-
-			var sized, whole []string
-			for _, c := range f.gateways.recorded() {
-				table := fmt.Sprintf("index_%d", int64(c.from/day))
-				if !c.streamSizing {
-					require.Equal(t, tc.req, &logproto.ShardsRequest{From: c.from, Through: c.through, Query: c.matchers, TargetBytesPerShard: target})
-					require.True(t, f.owners(t, "index_20000").Includes(c.addr))
-					whole = append(whole, table)
-					continue
-				}
-				shard := WholeIndexShard
-				if tc.shardFactor > 1 {
-					var err error
-					shard, err = index.ParseShardString(requestShardLabel(t, c.matchers))
-					require.NoError(t, err)
-					table += " " + shard.String()
-				}
-				require.Contains(t, f.shardOwnerAddrs(t, fmt.Sprintf("index_%d", int64(c.from/day)), shard), c.addr)
-				sized = append(sized, table)
-			}
-			require.ElementsMatch(t, tc.sized, sized)
-			require.ElementsMatch(t, tc.whole, whole)
-
-			fallbacks := findMetric(t, f.reg, "loki_index_gateway_client_get_shards_fallbacks_total", nil)
-			require.NotNil(t, fallbacks)
-			require.Equal(t, tc.fallbacks, fallbacks.GetCounter().GetValue())
-		})
+		}
 	}
+
+	legacyPlan := &logproto.ShardsResponse{Shards: []logproto.Shard{shardOf(0, math.MaxUint64, 1, 5)}}
+	legacyGateway := func(*logproto.ShardsRequest) *logproto.ShardsResponse { return legacyPlan }
+
+	t.Run("one unsplit table is planned by its owners", func(t *testing.T) {
+		f := newFanoutFixture(t, nil)
+		f.gateways.shards = legacyGateway
+
+		resp, err := f.client.GetShards(ctx, singleTable)
+		require.NoError(t, err)
+		require.Equal(t, legacyPlan, resp)
+		calls := f.gateways.recorded()
+		require.Len(t, calls, 1)
+		requireWholeRequest(t, f, singleTable, calls[0])
+	})
+
+	t.Run("sizing across unsplit tables", func(t *testing.T) {
+		for _, tc := range []struct {
+			desc     string
+			sizing   map[int64]*logproto.ShardsSizing
+			expected *logproto.ShardsResponse
+		}{
+			{
+				desc: "stream sizes add up across tables",
+				sizing: map[int64]*logproto.ShardsSizing{
+					firstDay:     {Streams: []logproto.StreamSizing{streamSizing(1, 700), streamSizing(2, 300)}},
+					firstDay + 1: {Streams: []logproto.StreamSizing{streamSizing(2, 400), streamSizing(3, 300)}},
+				},
+				expected: &logproto.ShardsResponse{
+					Shards: []logproto.Shard{
+						shardOf(0, 1, 1, 700),
+						{Bounds: logproto.FPBounds{Min: 2, Max: math.MaxUint64}, Stats: &logproto.IndexStatsResponse{Streams: 2, Chunks: 3, Entries: 30, Bytes: 1000 << 10}},
+					},
+					Statistics: stats.Result{Index: stats.Index{TotalChunks: 4, PostFilterChunks: 4, TotalStreams: 3}},
+				},
+			},
+			{
+				desc: "chunks are grouped and counted once when they span midnight",
+				sizing: map[int64]*logproto.ShardsSizing{
+					firstDay:     {HasAllChunkRefs: true, Chunks: []logproto.ChunkSizing{chunkSizing(1, 1, 700), chunkSizing(2, 2, 300)}},
+					firstDay + 1: {HasAllChunkRefs: true, Chunks: []logproto.ChunkSizing{chunkSizing(2, 2, 300), chunkSizing(3, 3, 300)}},
+				},
+				expected: &logproto.ShardsResponse{
+					Shards: []logproto.Shard{shardOf(0, 2, 2, 1000), shardOf(3, math.MaxUint64, 1, 300)},
+					ChunkGroups: []logproto.ChunkRefGroup{
+						{Refs: []*logproto.ChunkRef{chunkRef(1, 1), chunkRef(2, 2)}},
+						{Refs: []*logproto.ChunkRef{chunkRef(3, 3)}},
+					},
+					Statistics: stats.Result{Index: stats.Index{TotalChunks: 3, PostFilterChunks: 3, TotalStreams: 3}},
+				},
+			},
+		} {
+			t.Run(tc.desc, func(t *testing.T) {
+				f := newFanoutFixture(t, nil)
+				f.gateways.shards = func(in *logproto.ShardsRequest) *logproto.ShardsResponse {
+					return &logproto.ShardsResponse{Sizing: tc.sizing[int64(in.From/day)]}
+				}
+
+				resp, err := f.client.GetShards(ctx, twoTables)
+				require.NoError(t, err)
+				require.Equal(t, tc.expected, resp)
+				requireTableSizing(t, f, f.gateways.recorded())
+			})
+		}
+	})
+
+	t.Run("sizing across fingerprint shards", func(t *testing.T) {
+		const quarter = model.Fingerprint(1 << 62)
+		for _, tc := range []struct {
+			desc     string
+			req      *logproto.ShardsRequest
+			tables   []string
+			shards   []string
+			streams  map[int64]map[string][]logproto.StreamSizing
+			expected *logproto.ShardsResponse
+		}{
+			{
+				desc:   "tables and shards are cut together",
+				req:    twoTables,
+				tables: tables,
+				shards: []string{"0_of_4", "1_of_4", "2_of_4", "3_of_4"},
+				streams: map[int64]map[string][]logproto.StreamSizing{
+					firstDay: {
+						"0_of_4": {streamSizing(1, 500)},
+						"1_of_4": {streamSizing(quarter+1, 500)},
+						"2_of_4": {streamSizing(2*quarter+1, 500)},
+						"3_of_4": {streamSizing(3*quarter+1, 500)},
+					},
+					firstDay + 1: {"0_of_4": {streamSizing(1, 100), streamSizing(2, 300)}},
+				},
+				expected: &logproto.ShardsResponse{
+					// Fingerprint 1 contributes 500 KiB on the first day and 100 KiB on the next.
+					Shards: []logproto.Shard{
+						{Bounds: logproto.FPBounds{Min: 0, Max: quarter}, Stats: &logproto.IndexStatsResponse{Streams: 2, Chunks: 3, Entries: 30, Bytes: 900 << 10}},
+						shardOf(quarter+1, 3*quarter, 2, 1000),
+						shardOf(3*quarter+1, math.MaxUint64, 1, 500),
+					},
+					Statistics: stats.Result{Index: stats.Index{TotalChunks: 6, PostFilterChunks: 6, TotalStreams: 5}},
+				},
+			},
+			{
+				desc:   "one table is cut from its shards",
+				req:    singleTable,
+				tables: []string{"index_20000"},
+				shards: []string{"0_of_2", "1_of_2"},
+				streams: map[int64]map[string][]logproto.StreamSizing{
+					firstDay: {
+						"0_of_2": {streamSizing(1, 700)},
+						"1_of_2": {streamSizing(1<<63+1, 700)},
+					},
+				},
+				expected: &logproto.ShardsResponse{
+					Shards:     []logproto.Shard{shardOf(0, 1<<63, 1, 700), shardOf(1<<63+1, math.MaxUint64, 1, 700)},
+					Statistics: stats.Result{Index: stats.Index{TotalChunks: 2, PostFilterChunks: 2, TotalStreams: 2}},
+				},
+			},
+		} {
+			t.Run(tc.desc, func(t *testing.T) {
+				f := newShardedFanoutFixture(t, nil, len(tc.shards))
+				f.gateways.shards = func(in *logproto.ShardsRequest) *logproto.ShardsResponse {
+					streams := tc.streams[int64(in.From/day)][requestShardLabel(t, in.Query)]
+					return &logproto.ShardsResponse{Sizing: &logproto.ShardsSizing{Streams: streams}}
+				}
+
+				resp, err := f.client.GetShards(ctx, tc.req)
+				require.NoError(t, err)
+				require.Equal(t, tc.expected, resp)
+				requireShardSizing(t, f, tc.tables, tc.shards)
+			})
+		}
+	})
+
+	t.Run("missing sizing falls back on an unsplit index", func(t *testing.T) {
+		f := newFanoutFixture(t, nil)
+		f.gateways.shards = legacyGateway
+
+		resp, err := f.client.GetShards(ctx, twoTables)
+		require.NoError(t, err)
+		require.Equal(t, legacyPlan, resp)
+		calls := f.gateways.recorded()
+		require.Len(t, calls, 3)
+		requireTableSizing(t, f, calls[:2])
+		requireWholeRequest(t, f, twoTables, calls[2])
+	})
+
+	t.Run("missing sizing fails on a split index", func(t *testing.T) {
+		f := newShardedFanoutFixture(t, nil, 2)
+		f.gateways.shards = legacyGateway
+
+		resp, err := f.client.GetShards(ctx, twoTables)
+		require.ErrorContains(t, err, "index gateway returned no shard sizing")
+		require.Nil(t, resp)
+		requireShardSizing(t, f, tables, []string{"0_of_2", "1_of_2"})
+	})
 }
 
 func TestWithShardMatcher(t *testing.T) {
@@ -810,7 +837,7 @@ func TestPlanShards(t *testing.T) {
 		return &logproto.ShardsResponse{Sizing: &logproto.ShardsSizing{Streams: sizes}}
 	}
 	chunks := func(sizes ...logproto.ChunkSizing) *logproto.ShardsResponse {
-		return &logproto.ShardsResponse{Sizing: &logproto.ShardsSizing{AllChunks: true, Chunks: sizes}}
+		return &logproto.ShardsResponse{Sizing: &logproto.ShardsSizing{HasAllChunkRefs: true, Chunks: sizes}}
 	}
 
 	for _, tc := range []struct {
@@ -832,11 +859,29 @@ func TestPlanShards(t *testing.T) {
 			},
 		},
 		{
-			desc:  "totals of the same stream add up and disjoint streams concatenate",
-			resps: []*logproto.ShardsResponse{streams(streamSizing(1, 200), streamSizing(2, 200)), streams(streamSizing(2, 200), streamSizing(1<<63, 200))},
+			desc:  "complete empty chunk lists produce no chunk groups",
+			resps: []*logproto.ShardsResponse{chunks(), chunks()},
 			ok:    true,
 			expected: &logproto.ShardsResponse{
-				Shards:     []logproto.Shard{{Bounds: logproto.FPBounds{Min: 0, Max: math.MaxUint64}, Stats: &logproto.IndexStatsResponse{Streams: 3, Chunks: 4, Entries: 40, Bytes: 800 << 10}}},
+				Shards: []logproto.Shard{{Bounds: logproto.FPBounds{Min: 0, Max: math.MaxUint64}, Stats: &logproto.IndexStatsResponse{}}},
+			},
+		},
+		{
+			desc: "one stream stays in one shard across responses",
+			resps: []*logproto.ShardsResponse{
+				streams(streamSizing(1, 700), streamSizing(2, 300)),
+				streams(streamSizing(2, 700), streamSizing(1<<63, 700)),
+			},
+			ok: true,
+			expected: &logproto.ShardsResponse{
+				Shards: []logproto.Shard{
+					shardOf(0, 1, 1, 700),
+					{
+						Bounds: logproto.FPBounds{Min: 2, Max: 1<<63 - 1},
+						Stats:  &logproto.IndexStatsResponse{Streams: 1, Chunks: 2, Entries: 20, Bytes: 1000 << 10},
+					},
+					shardOf(1<<63, math.MaxUint64, 1, 700),
+				},
 				Statistics: stats.Result{Index: stats.Index{TotalChunks: 4, PostFilterChunks: 4, TotalStreams: 3}},
 			},
 		},
@@ -863,8 +908,7 @@ func TestPlanShards(t *testing.T) {
 		},
 	} {
 		t.Run(tc.desc, func(t *testing.T) {
-			resp, ok, err := planShards(req, tc.resps)
-			require.NoError(t, err)
+			resp, ok := planShards(req, tc.resps)
 			require.Equal(t, tc.ok, ok)
 			require.Equal(t, tc.expected, resp)
 		})

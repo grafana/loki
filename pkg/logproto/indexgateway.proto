@@ -45,10 +45,10 @@ message ShardsRequest {
   ];
   string query = 3 [(gogoproto.jsontag) = "query"];
   uint64 targetBytesPerShard = 4 [(gogoproto.jsontag) = "targetBytesPerShard"];
-  // If true, the index gateway answers with the sizing of the request in
-  // `sizing` instead of cutting shards, so that the answers for several
-  // parts of a request can be merged and cut by the caller. Index gateways that
-  // do not know this field ignore it and answer with shards.
+  // If true, the gateway returns sizing data in `sizing` so the caller can
+  // combine responses and choose shard boundaries for the whole query.
+  // If false, the gateway chooses the shard boundaries and returns a plan.
+  // Older gateways ignore this field and return a shard plan.
   bool streamSizing = 5 [(gogoproto.jsontag) = "streamSizing"];
 }
 
@@ -78,12 +78,12 @@ message ShardsSizing {
   // listed in chunks, so the client can sum stream totals and deduplicate refs
   // independently.
   repeated StreamSizing streams = 1 [(gogoproto.nullable) = false];
-  // Boundary chunks when precompute is disabled. With precompute enabled,
-  // includes every matching chunk and streams is empty.
+  // Chunks in multiple tables when precompute is disabled. With precompute
+  // enabled, includes every matching chunk and streams is empty.
   repeated ChunkSizing chunks = 2 [(gogoproto.nullable) = false];
-  // True when chunks contains all matching chunks for this request, including
-  // when there are none.
-  bool allChunks = 3;
+  // True when chunks contains a ref for every matching chunk, including when
+  // there are no matches.
+  bool hasAllChunkRefs = 3;
 }
 
 message StreamSizing {

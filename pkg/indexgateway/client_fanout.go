@@ -127,8 +127,8 @@ func (s *GatewayClient) doOnIndexOwners(
 	return s.tryAddrs(tenantID, addrs, maxRetries, callback)
 }
 
-// maxRetries is the number of retries of a request of operation op: the
-// configured limit, or for GetShards the legacy ceiling of 2 when none is set.
+// maxRetries is the number of retries of a request of operation op. the
+// GetShards limit of 2 is to preserve the legacy behavior when not configured.
 func (s *GatewayClient) maxRetries(op string) int {
 	if op == "GetShards" && s.cfg.MaxRetries < 0 {
 		return 2
@@ -271,12 +271,6 @@ func narrowMatchers(matchers []*labels.Matcher, filter *logql.Shard, shard index
 	return syntax.MatchersString(kept)
 }
 
-// getShardsFromSizing plans with the owners of every (table, shard) of the
-// tenant's index it reads: an owner may hold only some shards of a table, so
-// no gateway can plan a request alone. Each part returns its sizing, which is
-// merged and cut into shards here (planShards), so that the plan is the one a
-// single gateway holding the whole index would return. ok is false when an
-// owner does not support returning sizing.
 func (s *GatewayClient) getShardsFromSizing(ctx context.Context, in *logproto.ShardsRequest, shardFactor int) (res *logproto.ShardsResponse, ok bool, err error) {
 	var queries []string
 	if shardFactor > 1 {
@@ -289,7 +283,7 @@ func (s *GatewayClient) getShardsFromSizing(ctx context.Context, in *logproto.Sh
 		}
 	}
 
-	// Sizing starts with the full fingerprint range. Each outgoing query
+	// Sizing starts with the full fingerprint range. Each query
 	// carries its own shard matcher.
 	req := fanOutRequest{op: "GetShards", from: in.From, through: in.Through, rawMatchers: syntax.EmptyMatchers}
 	resps, _, err := fanOut(ctx, s, req, func(ctx context.Context, client logproto.IndexGatewayClient, p requestPart) (*logproto.ShardsResponse, error) {
@@ -303,12 +297,19 @@ func (s *GatewayClient) getShardsFromSizing(ctx context.Context, in *logproto.Sh
 	if err != nil {
 		return nil, false, err
 	}
-	return planShards(in, resps)
+	if res, ok := planShards(in, resps); ok {
+		return res, true, nil
+	}
+
+	s.fanoutMetrics.getShardsFallbacks.Inc()
+	if shardFactor > 1 {
+		return nil, false, errors.New("index gateway returned no shard sizing")
+	}
+	return nil, false, nil
 }
 
 // withShardMatcher returns query with the shard label (astmapper.ShardLabel)
-// set to shard on its stream selector, so that the index gateway plans over
-// the shard's fingerprint range only. GetShards queries have a single
+// set to shard on its stream selector. GetShards queries have a single
 // selector.
 func withShardMatcher(query string, shard index.ShardAnnotation) (string, error) {
 	expr, err := syntax.ParseExpr(query)
@@ -330,26 +331,22 @@ func withShardMatcher(query string, shard index.ShardAnnotation) (string, error)
 	return expr.String(), nil
 }
 
-// planShards merges the sizing the parts of a request returned and cuts it into
-// shards as an index gateway does, so that the plan is the same as for the
-// whole request on one gateway. The sizes of a stream add up across tables, and
-// those of different fingerprint shards are disjoint.
-//
-// Chunk refs can appear in more than one table when they span midnight. Count
-// each ref once. Build chunk groups only when every part sent all its refs.
-// An absent sizing response signals a gateway without sizing support.
-func planShards(in *logproto.ShardsRequest, resps []*logproto.ShardsResponse) (out *logproto.ShardsResponse, ok bool, err error) {
+// planShards combines sizing from tables and fingerprint shards into one query
+// shard plan. It counts each chunk ref once, even when a chunk spans midnight,
+// and builds chunk groups only when every part returns all its refs.
+// It returns ok=false if any part omits sizing.
+func planShards(in *logproto.ShardsRequest, resps []*logproto.ShardsResponse) (*logproto.ShardsResponse, bool) {
 	var (
-		duration  int64
-		allChunks = len(resps) > 0
-		chunks    int
+		duration         int64
+		haveAllChunkRefs = len(resps) > 0
+		chunks           int
 	)
 	for _, r := range resps {
 		if r.Sizing == nil {
-			return nil, false, nil
+			return nil, false
 		}
 		duration += r.Statistics.Index.ShardsDuration
-		allChunks = allChunks && r.Sizing.AllChunks
+		haveAllChunkRefs = haveAllChunkRefs && r.Sizing.HasAllChunkRefs
 		chunks += len(r.Sizing.Chunks)
 	}
 
@@ -365,18 +362,9 @@ func planShards(in *logproto.ShardsRequest, resps []*logproto.ShardsResponse) (o
 		}
 	}
 
-	if allChunks {
-		sort.Slice(refs, func(i, j int) bool { return refs[i].Less(refs[j].ChunkRef) })
-		out, err = buildShardsResponse(in, refs, true)
-		if err != nil {
-			return nil, false, err
-		}
-		out.Statistics.Index.ShardsDuration = duration
-		return out, true, nil
-	}
-
-	totals := make(map[model.Fingerprint]sharding.SizedFP, len(refs))
+	totals := make(map[model.Fingerprint]sharding.SizedFP, min(len(refs), 1024))
 	addChunkTotals(totals, refs)
+	// The stream totals exclude chunks sent as refs.
 	for _, r := range resps {
 		for _, st := range r.Sizing.Streams {
 			x := totals[st.Fingerprint]
@@ -387,14 +375,18 @@ func planShards(in *logproto.ShardsRequest, resps []*logproto.ShardsResponse) (o
 			totals[st.Fingerprint] = x
 		}
 	}
-	out = &logproto.ShardsResponse{Shards: shardsForTotals(totals, in.TargetBytesPerShard)}
+	out := &logproto.ShardsResponse{Shards: shardsForTotals(totals, in.TargetBytesPerShard)}
+	if haveAllChunkRefs && len(refs) > 0 {
+		sort.Slice(refs, func(i, j int) bool { return refs[i].Less(refs[j].ChunkRef) })
+		out.ChunkGroups = chunkGroupsForShards(out.Shards, refs)
+	}
 	for _, x := range totals {
 		out.Statistics.Index.TotalChunks += int64(x.Stats.Chunks)
 	}
 	out.Statistics.Index.PostFilterChunks = out.Statistics.Index.TotalChunks
 	out.Statistics.Index.TotalStreams = int64(len(totals))
 	out.Statistics.Index.ShardsDuration = duration
-	return out, true, nil
+	return out, true
 }
 
 // spansIndexTables reports whether the inclusive interval touches multiple daily tables.

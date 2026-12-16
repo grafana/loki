@@ -201,7 +201,7 @@ func (m *ShardsResponse) Merge(other *ShardsResponse) {
 	}
 	m.Sizing.Streams = append(m.Sizing.Streams, other.Sizing.Streams...)
 	m.Sizing.Chunks = append(m.Sizing.Chunks, other.Sizing.Chunks...)
-	m.Sizing.AllChunks = m.Sizing.AllChunks || other.Sizing.AllChunks
+	m.Sizing.HasAllChunkRefs = m.Sizing.HasAllChunkRefs || other.Sizing.HasAllChunkRefs
 }
 
 func (m *QueryPatternsRequest) GetSampleQuery() (string, error) {

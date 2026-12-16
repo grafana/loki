@@ -526,13 +526,11 @@ func (g *Gateway) planShardsFromStore(ctx context.Context, tenant string, req *l
 	return resp, false, err
 }
 
-// buildShardsResponse builds the response for a shards request from the chunk refs
-// resolved from the index. precomputeChunks controls whether the per-shard chunk
-// groups are returned alongside the shards.
+// buildShardsResponse builds the gateway's shard plan from local chunk refs.
 func buildShardsResponse(
 	req *logproto.ShardsRequest,
 	refs []logproto.ChunkRefWithSizingInfo,
-	precomputeChunks bool,
+	includeChunkGroups bool,
 ) (*logproto.ShardsResponse, error) {
 	resp := &logproto.ShardsResponse{}
 
@@ -551,9 +549,7 @@ func buildShardsResponse(
 		}
 		resp.Shards = shards
 
-		// If the index gateway is configured to precompute chunks, we can return the chunk groups
-		// alongside the shards, otherwise avoid calculating them.
-		if precomputeChunks {
+		if includeChunkGroups {
 			resp.ChunkGroups = chunkGroupsForShards(shards, refs)
 		}
 	}
@@ -639,16 +635,15 @@ func shardsForTotals(totals map[model.Fingerprint]sharding.SizedFP, targetBytesP
 }
 
 const (
-	sizingStreamsPerMessage = 32 << 10
-	sizingChunksPerMessage  = 8 << 10
+	sizingStreamsPerResponse = 32 << 10
+	sizingChunksPerResponse  = 8 << 10
 )
 
 // shardsSizingResponse collects a sizing response from the matching chunk refs.
-// TSDB indexes a chunk in every daily table it touches. Retain the identity of
-// boundary chunks so the client can deduplicate them across tables. Other
-// chunks can be summed per stream unless the client needs them for execution.
+// Retain the identity of chunks in more than one table so the client can
+// deduplicate them across tables.
 func shardsSizingResponse(ctx context.Context, precompute bool, walk func(func(logproto.ChunkRefWithSizingInfo) error) error) (*logproto.ShardsResponse, error) {
-	sizing := &logproto.ShardsSizing{AllChunks: precompute}
+	sizing := &logproto.ShardsSizing{HasAllChunkRefs: precompute}
 	var totals map[model.Fingerprint]logproto.StreamSizing
 	if !precompute {
 		totals = make(map[model.Fingerprint]logproto.StreamSizing)
@@ -688,15 +683,15 @@ func shardsSizingResponse(ctx context.Context, precompute bool, walk func(func(l
 	return resp, nil
 }
 
-// sendShardsSizing sends resp in messages of bounded size, the statistics and
-// the first sizes in the first one. The client merges the messages.
+// sendShardsSizing limits the number of sizing records per response. The
+// first response also carries the statistics. The client merges the responses.
 func sendShardsSizing(server logproto.IndexGateway_GetShardsServer, resp *logproto.ShardsResponse) error {
 	streams, chunks := resp.Sizing.Streams, resp.Sizing.Chunks
-	allChunks := resp.Sizing.AllChunks
+	hasAllChunkRefs := resp.Sizing.HasAllChunkRefs
 	for {
-		n := min(len(streams), sizingStreamsPerMessage)
-		m := min(len(chunks), sizingChunksPerMessage)
-		resp.Sizing = &logproto.ShardsSizing{Streams: streams[:n], Chunks: chunks[:m], AllChunks: allChunks}
+		n := min(len(streams), sizingStreamsPerResponse)
+		m := min(len(chunks), sizingChunksPerResponse)
+		resp.Sizing = &logproto.ShardsSizing{Streams: streams[:n], Chunks: chunks[:m], HasAllChunkRefs: hasAllChunkRefs}
 		if err := server.Send(resp); err != nil {
 			return err
 		}

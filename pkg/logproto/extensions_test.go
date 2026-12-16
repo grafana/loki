@@ -193,10 +193,10 @@ func TestShardsResponse_Merge(t *testing.T) {
 			expected: &ShardsSizing{Streams: []StreamSizing{stream(1), stream(2)}, Chunks: []ChunkSizing{{Kb: 1}}},
 		},
 		{
-			desc:     "a later batch preserves the all-chunks marker",
-			into:     &ShardsResponse{Sizing: &ShardsSizing{AllChunks: true}},
+			desc:     "a later response preserves the completeness flag",
+			into:     &ShardsResponse{Sizing: &ShardsSizing{HasAllChunkRefs: true}},
 			other:    &ShardsResponse{Sizing: &ShardsSizing{Chunks: []ChunkSizing{{Kb: 1}}}},
-			expected: &ShardsSizing{AllChunks: true, Chunks: []ChunkSizing{{Kb: 1}}},
+			expected: &ShardsSizing{HasAllChunkRefs: true, Chunks: []ChunkSizing{{Kb: 1}}},
 		},
 		{
 			desc:     "a response without sizing keeps it",
