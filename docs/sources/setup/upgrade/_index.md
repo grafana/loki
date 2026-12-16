@@ -22,9 +22,9 @@ A major release can contain breaking changes that minor releases avoid. Before y
 1. Upgrade to the latest release of the previous major version first, and run it before you move to the new major version.
 1. Read the upgrade notes for every release between your current version and the target version. Do the same for changes to the Helm chart or other deployment tooling you use.
 1. Check your configuration against the target version:
-    - Run the target version with `-verify-config` to find settings that Loki no longer accepts.
-    - Run the `deprecated-config-checker` tool to find deprecated and removed settings in the configuration file and the runtime configuration file.
-    - Compare the effective configuration of both versions. Refer to [Checking for config changes](https://grafana.com/docs/loki/<LOKI_VERSION>/setup/upgrade/#checking-for-config-changes).
+   - Run the target version with `-verify-config` to find settings that Loki no longer accepts.
+   - Run the `deprecated-config-checker` tool to find deprecated and removed settings in the configuration file and the runtime configuration file.
+   - Compare the effective configuration of both versions. Refer to [Checking for config changes](https://grafana.com/docs/loki/<LOKI_VERSION>/setup/upgrade/#checking-for-config-changes).
 1. Review recording rules, alerting rules, dashboards, and LogQL queries that depend on metrics, labels, or query behavior that the release changes.
 1. Check whether the release changes a storage or on-disk format. Older versions may not be able to read data written in a new format, so a rollback can need extra steps.
 1. Test the upgrade in a non-production environment with a copy of your production configuration.
@@ -50,7 +50,7 @@ Loki 4.0 removes support for several storage backends and for Simple Scalable De
 
 - If you use BoltDB, Google BigTable, Apache Cassandra, Amazon DynamoDB, or the gRPC store, [migrate to TSDB](https://grafana.com/docs/loki/<LOKI_VERSION>/setup/migrate/migrate-to-tsdb/).
 - If you run Loki in SSD mode, migrate to [distributed mode](https://grafana.com/docs/loki/<LOKI_VERSION>/setup/migrate/ssd-to-distributed/) or [HA monolithic mode](https://grafana.com/docs/loki/<LOKI_VERSION>/setup/migrate/ssd-to-ha-monolithic/).
-  {{< /admonition >}}
+{{< /admonition >}}
 
 The breaking changes are listed first in the [4.0.0](#400) section. These are the changes most deployments encounter:
 
@@ -229,19 +229,19 @@ Please refer to [Migrate to Thanos storage clients](https://grafana.com/docs/lok
 #### Breaking change: Removal of various deprecated configuration options
 
 - The per-tenant ruler remote write settings have been removed in favor of `limits_config.ruler_remote_write_config`:
-    - `limits_config.ruler_remote_write_url`
-    - `limits_config.ruler_remote_write_timeout`
-    - `limits_config.ruler_remote_write_headers`
-    - `limits_config.ruler_remote_write_relabel_configs`
-    - `limits_config.ruler_remote_write_queue_capacity`
-    - `limits_config.ruler_remote_write_queue_min_shards`
-    - `limits_config.ruler_remote_write_queue_max_shards`
-    - `limits_config.ruler_remote_write_queue_max_samples_per_send`
-    - `limits_config.ruler_remote_write_queue_batch_send_deadline`
-    - `limits_config.ruler_remote_write_queue_min_backoff`
-    - `limits_config.ruler_remote_write_queue_max_backoff`
-    - `limits_config.ruler_remote_write_queue_retry_on_ratelimit`
-    - `limits_config.ruler_remote_write_sigv4_config`
+  - `limits_config.ruler_remote_write_url`
+  - `limits_config.ruler_remote_write_timeout`
+  - `limits_config.ruler_remote_write_headers`
+  - `limits_config.ruler_remote_write_relabel_configs`
+  - `limits_config.ruler_remote_write_queue_capacity`
+  - `limits_config.ruler_remote_write_queue_min_shards`
+  - `limits_config.ruler_remote_write_queue_max_shards`
+  - `limits_config.ruler_remote_write_queue_max_samples_per_send`
+  - `limits_config.ruler_remote_write_queue_batch_send_deadline`
+  - `limits_config.ruler_remote_write_queue_min_backoff`
+  - `limits_config.ruler_remote_write_queue_max_backoff`
+  - `limits_config.ruler_remote_write_queue_retry_on_ratelimit`
+  - `limits_config.ruler_remote_write_sigv4_config`
 - The single remote-write `client` setting (`ruler.remote_write.client` in the yaml file) has been removed in favor of the `clients` map (`ruler.remote_write.clients`), which allows configuring one or more remote-write clients keyed by an id. When upgrading, move your existing `client` configuration under `clients` with a chosen key.
 - The settings `-limits.per-user-override-config` (`limits_config.per_tenant_override_config`) and `-limits.per-user-override-period` (`limits_config.per_tenant_override_period`) have been removed in favor of `-runtime-config.file` (`runtime_config.file`) and `-runtime-config.reload-period` (`runtime_config.period`) respectively.
 - The per-tenant setting `unordered_writes` has been removed. Loki now always allows unordered writes.
@@ -256,7 +256,7 @@ Please refer to [Migrate to Thanos storage clients](https://grafana.com/docs/lok
 
 Use the `deprecated-config-checker` tool to validate your `config.yaml`.
 
-#### Breaking change: Compactor and retention metrics are renamed
+#### Breaking change: Compactor and retention metrics are renamed 
 
 A number of legacy Prometheus metrics prefixed with `loki_boltdb_shipper_*` are renamed to `loki_tsdb_shipper_*`.
 These metrics have already been exposing values from TSDB Shipper and do not change their semantics.
@@ -275,7 +275,7 @@ To upgrade, check rules and dashboard queries and replace any occurrences of the
 - The metric `loki_log_flushes` is renamed to `loki_internal_log_flushes` to be consistent with `loki_internal_log_messages_total`.
 - The second label of the `loki_mutated_samples_total` and `loki_mutated_bytes_total` metrics is renamed from `truncated` to `tenant`. The label always held the tenant ID (not a boolean), so the new name reflects its actual value and is consistent with the `tenant` label on the `loki_discarded_samples_total` / `loki_discarded_bytes_total` metrics. If you have dashboards or alerts that aggregate these metrics by the `truncated` label, update them to use `tenant`.
 
-#### Breaking change: Drop support for non-TSDB stores in jsonnet lib
+#### Breaking change: Drop support for non-TSDB stores in jsonnet lib 
 
 With the removal of deprecated storage backends, the Loki jsonnet library is also cleaned up to reflect these changes. Affected configuration flags are:
 
