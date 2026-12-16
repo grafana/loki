@@ -570,7 +570,7 @@ func (i *Ingester) removeFlushedChunks(instance *instance, stream *stream, mayRe
 			break
 		}
 
-		subtracted += stream.chunks[0].chunk.UncompressedSize()
+		subtracted += stream.chunks[0].replayBytes
 		stream.chunks[0].chunk = nil // erase reference so the chunk can be garbage-collected
 		stream.chunks = stream.chunks[1:]
 	}

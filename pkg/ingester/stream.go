@@ -103,6 +103,10 @@ type chunkDesc struct {
 	// ingestedAt is the highest timestamp of the ingested kafka records whose
 	// entries went into this chunk.
 	ingestedAt time.Time
+
+	// replayBytes is what this chunk adds to the WAL replay memory counter.
+	// removeFlushedChunks subtracts the same amount.
+	replayBytes int
 }
 
 // observeRecordTimestamp keeps the highest record timestamp that fed the chunk.
@@ -167,9 +171,23 @@ func (s *stream) setChunks(chunks []Chunk) (bytesAdded, entriesAdded int, err er
 	s.chunks = chks
 	for _, c := range s.chunks {
 		entriesAdded += c.chunk.Size()
-		bytesAdded += c.chunk.UncompressedSize()
+		s.metrics.recoveredBytesTotal.Add(float64(c.chunk.UncompressedSize()))
 	}
-	return bytesAdded, entriesAdded, nil
+	return s.syncReplayBytes(0), entriesAdded, nil
+}
+
+// syncReplayBytes measures the chunks from index from onwards again and
+// returns the change for the WAL replay memory counter. A chunk counts as its
+// compressed blocks plus its uncompressed head block, so the counter follows a
+// head block that is compressed when it is cut. chunkMtx must be held.
+func (s *stream) syncReplayBytes(from int) int {
+	var delta int
+	for _, c := range s.chunks[from:] {
+		size := c.chunk.CompressedSize()
+		delta += size - c.replayBytes
+		c.replayBytes = size
+	}
+	return delta
 }
 
 func (s *stream) NewChunk() *chunkenc.MemChunk {
@@ -242,12 +260,15 @@ func (s *stream) PushWalReplay(
 	const format = "loki"
 	toStore, invalid := s.validateEntries(ctx, entries, counter > 0, false, usageTracker, format)
 
+	// Entries only go into the last chunk and the chunks cut while storing them.
+	from := max(len(s.chunks)-1, 0)
 	bytesAdded, storedEntries, entriesWithErr := s.appendEntries(ctx, toStore, usageTracker, format, recordTime)
 	if len(storedEntries) > 0 {
 		s.metrics.recoveredEntriesTotal.Add(float64(len(storedEntries)))
+		s.metrics.recoveredBytesTotal.Add(float64(bytesAdded))
 	}
 
-	return bytesAdded, errorForFailedEntries(s, append(invalid, entriesWithErr...), len(entries))
+	return s.syncReplayBytes(from), errorForFailedEntries(s, append(invalid, entriesWithErr...), len(entries))
 }
 
 // appendEntries makes sure the stream has a chunk, stores the validated entries
