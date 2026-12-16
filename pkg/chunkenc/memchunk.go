@@ -133,11 +133,33 @@ type MemChunk struct {
 
 	// compressed size of chunk. Set when chunk is cut or while decoding chunk from storage.
 	compressedSize int
+
+	// store holds the bytes of the blocks off the heap, or is nil.
+	store BlockStore
+}
+
+// A BlockRef names the bytes of a cut block that a BlockStore holds. The zero
+// ref means the bytes are on the heap.
+type BlockRef uint64
+
+// A BlockStore holds the compressed bytes of cut blocks off the heap, for
+// example in memory-mapped files, so a chunk that is still being built keeps
+// only their metadata in memory. A MemChunk with a store stores each block it
+// cuts, and releases them in Release.
+type BlockStore interface {
+	// Store copies b and returns where the store holds the copy, and the bytes
+	// to use instead of b, which must never be written to. On failure, it
+	// returns the zero ref and b.
+	Store(b []byte) (BlockRef, []byte)
+	// Release frees the n bytes at ref, which nothing reads any more.
+	Release(ref BlockRef, n int)
 }
 
 type block struct {
 	// This is compressed bytes.
-	b          []byte
+	b []byte
+	// ref is where a BlockStore holds b, or zero if b is on the heap.
+	ref        BlockRef
 	numEntries int
 
 	mint, maxt int64
@@ -669,7 +691,10 @@ func (c *MemChunk) writeTo(w io.Writer, forCheckpoint bool) (int64, error) {
 		offset += int64(n)
 	}
 
-	// Write Blocks.
+	// Write Blocks. The block and its checksum are written apart, since
+	// appending the checksum to the block would write into its spare
+	// capacity, which may not be writable (see BlockStore).
+	var crc [crc32.Size]byte
 	for i, b := range c.blocks {
 		c.blocks[i].offset = int(offset)
 
@@ -679,7 +704,12 @@ func (c *MemChunk) writeTo(w io.Writer, forCheckpoint bool) (int64, error) {
 			return offset, errors.Wrap(err, "write block")
 		}
 
-		n, err := w.Write(crc32Hash.Sum(b.b))
+		n, err := w.Write(b.b)
+		if err != nil {
+			return offset, errors.Wrap(err, "write block")
+		}
+		offset += int64(n)
+		n, err = w.Write(crc32Hash.Sum(crc[:0]))
 		if err != nil {
 			return offset, errors.Wrap(err, "write block")
 		}
@@ -774,6 +804,35 @@ func MemchunkFromCheckpoint(chk, head []byte, desiredIfNotUnordered HeadBlockFmt
 	mc.head = h
 	mc.headFmt = h.Format()
 	return mc, nil
+}
+
+// SetBlockStore makes c keep the bytes of its cut blocks in s: the blocks it
+// has, such as those of a checkpoint it was restored from, and those it cuts
+// from now on. The caller must call Release once nothing reads c any more.
+func (c *MemChunk) SetBlockStore(s BlockStore) {
+	c.store = s
+	for i := range c.blocks {
+		if c.blocks[i].ref == 0 {
+			c.blocks[i].ref, c.blocks[i].b = s.Store(c.blocks[i].b)
+		}
+	}
+}
+
+// Release releases the blocks that c's BlockStore holds. Nothing may read c
+// after it. Calling it again does nothing, and so does calling it on a chunk
+// without a store.
+func (c *MemChunk) Release() {
+	releaseBlocks(c.store, c.blocks)
+}
+
+// releaseBlocks releases the blocks that s holds, and forgets their bytes.
+func releaseBlocks(s BlockStore, blocks []block) {
+	for i := range blocks {
+		if blocks[i].ref != 0 {
+			s.Release(blocks[i].ref, len(blocks[i].b))
+			blocks[i].ref, blocks[i].b = 0, nil
+		}
+	}
 }
 
 // Encoding implements Chunk.
@@ -928,18 +987,26 @@ func (c *MemChunk) reorder() error {
 	}
 
 	newChunk := NewMemChunk(c.format, c.Encoding(), c.headFmt, c.blockSize, c.targetSize)
+	newChunk.store = c.store
 	for itr.Next() {
 		entry := itr.At()
 		if _, err := newChunk.Append(&entry); err != nil {
+			newChunk.Release()
 			return err
 		}
 	}
 
 	if err := newChunk.Close(); err != nil {
+		newChunk.Release()
 		return err
 	}
 
+	// The new chunk replaces every block, so the old ones are released once
+	// the iterator that read them is done.
+	_ = itr.Close()
+	old := c.blocks
 	*c = *newChunk
+	releaseBlocks(c.store, old)
 	return nil
 }
 
@@ -966,10 +1033,15 @@ func (c *MemChunk) cut() error {
 	if err != nil {
 		return err
 	}
+	var ref BlockRef
+	if c.store != nil {
+		ref, b = c.store.Store(b)
+	}
 
 	mint, maxt := c.head.Bounds()
 	c.blocks = append(c.blocks, block{
 		b:                b,
+		ref:              ref,
 		numEntries:       c.head.Entries(),
 		mint:             mint,
 		maxt:             maxt,
@@ -1202,7 +1274,11 @@ func (c *MemChunk) Rewrite(filter filter.Func) (Chunk, error) {
 		}
 
 		if !entriesRemoved {
-			// no entries were removed so copy the existing block as is to save on the work of re-encoding it
+			// no entries were removed so copy the existing block as is to save on the work of re-encoding it.
+			// A block that a BlockStore holds is copied to the heap, since the store frees it with c.
+			if b.ref != 0 {
+				b.b, b.ref = bytes.Clone(b.b), 0
+			}
 			newChunk.blocks = append(newChunk.blocks, b)
 			newChunk.cutBlockSize += len(b.b)
 
