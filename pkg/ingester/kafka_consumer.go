@@ -150,10 +150,7 @@ func (kc *kafkaConsumer) consume(ctx context.Context, records []partition.Record
 			record := records[index]
 			stream, err := kc.decoder.DecodeWithoutLabels(record.Content)
 			if err != nil {
-				level.Error(kc.logger).Log("msg", "skipping record that failed to decode", "offset", record.Offset, "tenant", record.TenantID, "error", err)
-				// Decode errors are permanent; allow commits past the skipped record.
-				offset := record.Offset
-				success[index] = &offset
+				level.Error(kc.logger).Log("msg", "failed to decode record", "error", err)
 				continue
 			}
 
@@ -191,15 +188,15 @@ func (kc *kafkaConsumer) consume(ctx context.Context, records []partition.Record
 	})
 
 	// Find the highest offset before a gap, and commit that.
-	var highestOffset *int64
+	var highestOffset int64
 	for _, offset := range success {
-		if offset == nil {
+		if offset == nil || *offset == 0 {
 			break
 		}
-		highestOffset = offset
+		highestOffset = *offset
 	}
-	if highestOffset != nil {
-		kc.committer.EnqueueOffset(*highestOffset)
+	if highestOffset > 0 {
+		kc.committer.EnqueueOffset(highestOffset)
 	}
 
 	kc.metrics.consumeLatency.Observe(time.Since(consumeStart).Seconds())

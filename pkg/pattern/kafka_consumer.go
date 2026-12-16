@@ -95,7 +95,7 @@ func (i *Ingester) consumeRecords(ctx context.Context, records <-chan *kgo.Recor
 		i.lagObserver.Observe(rec.Partition, rec.Timestamp)
 		stream, err := i.kafkaDecoder.DecodeWithoutLabels(rec.Value)
 		if err != nil {
-			level.Error(i.logger).Log("msg", "skipping record that failed to decode", "partition", rec.Partition, "offset", rec.Offset, "err", err)
+			level.Error(i.logger).Log("msg", "failed to decode record", "offset", rec.Offset, "err", err)
 			i.metrics.kafkaRecordsFailed.Inc()
 			continue
 		}

@@ -249,7 +249,7 @@ func (p *processor) runUntilStopped(ctx context.Context) error {
 					}
 					return err
 				}
-				level.Error(p.logger).Log("msg", "failed to process record", "partition", rec.Partition, "offset", rec.Offset, "err", err)
+				level.Error(p.logger).Log("msg", "failed to process record", "err", err)
 				p.observeRecordErr(rec)
 			}
 		case <-time.After(p.idleFlushTimeout):

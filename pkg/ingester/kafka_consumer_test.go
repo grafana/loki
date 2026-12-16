@@ -1,7 +1,6 @@
 package ingester
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -203,35 +202,23 @@ func (p *failingPusher) PushWithTimestamp(_ context.Context, in TimestampedPush)
 // commits up to the first record that failed, whichever stream it belongs to.
 func TestConsumer_CommitsHighestOffsetBeforeGap(t *testing.T) {
 	for _, tc := range []struct {
-		name        string
-		fail        []int64 // offsets of the records to fail
-		commit      []int64
-		invalid     []int64
-		legacy      []int64
-		includeZero bool
+		name   string
+		fail   []int64 // offsets of the records to fail
+		commit []int64
 	}{
 		{name: "all succeed", commit: []int64{9}},
 		{name: "first fails", fail: []int64{1}},
 		{name: "one in the middle fails", fail: []int64{5}, commit: []int64{4}},
 		{name: "two streams fail", fail: []int64{8, 6}, commit: []int64{5}},
 		{name: "last fails", fail: []int64{9}, commit: []int64{8}},
-		{name: "skip decode errors", invalid: []int64{1, 5, 9}, commit: []int64{9}},
-		{name: "skip legacy records", legacy: []int64{1, 5, 9}, commit: []int64{9}},
-		{name: "push error still blocks commit", invalid: []int64{1, 4, 9}, fail: []int64{5}, commit: []int64{4}},
-		{name: "skip offset zero", includeZero: true, invalid: []int64{0}, commit: []int64{9}},
-		{name: "commit only skipped offset zero", includeZero: true, invalid: []int64{0}, fail: []int64{1}, commit: []int64{0}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var (
 				records []partition.Record
 				pusher  = &failingPusher{fail: map[string]bool{}}
 			)
-			// Interleave three streams to exercise concurrent consumption.
-			start := int64(1)
-			if tc.includeZero {
-				start = 0
-			}
-			for offset := start; offset <= 9; offset++ {
+			// Records 1 to 9 belong to streams a, b and c in turn.
+			for offset := int64(1); offset <= 9; offset++ {
 				line := strconv.FormatInt(offset, 10)
 				stream := logproto.Stream{
 					Labels:  labels.FromStrings("stream", string(rune('a'+offset%3))).String(),
@@ -240,27 +227,16 @@ func TestConsumer_CommitsHighestOffsetBeforeGap(t *testing.T) {
 				if slices.Contains(tc.fail, offset) {
 					pusher.fail[line] = true
 				}
-				data := encodeStream(t, stream)[0].Value
-				if slices.Contains(tc.invalid, offset) {
-					data = []byte("invalid")
-				}
-				if slices.Contains(tc.legacy, offset) {
-					var err error
-					data, err = stream.Marshal()
-					require.NoError(t, err)
-				}
 				records = append(records, partition.Record{
 					Ctx:      context.Background(),
 					TenantID: tenantID,
-					Content:  data,
+					Content:  encodeStream(t, stream)[0].Value,
 					Offset:   offset,
 				})
 			}
 
 			committer := &recordingCommitter{}
-			var logs bytes.Buffer
-			reg := prometheus.NewRegistry()
-			consumer, err := NewKafkaConsumerFactory(pusher, reg, 4)(committer, log.NewLogfmtLogger(log.NewSyncWriter(&logs)))
+			consumer, err := NewKafkaConsumerFactory(pusher, prometheus.NewRegistry(), 4)(committer, log.NewNopLogger())
 			require.NoError(t, err)
 			recordsCh := make(chan []partition.Record, 1)
 			recordsCh <- records
@@ -268,20 +244,6 @@ func TestConsumer_CommitsHighestOffsetBeforeGap(t *testing.T) {
 			consumer.Start(context.Background(), recordsCh)()
 
 			require.Equal(t, tc.commit, committer.offsets)
-			families, err := reg.Gather()
-			require.NoError(t, err)
-			var failures float64
-			for _, family := range families {
-				if family.GetName() == "loki_kafka_decode_failures_total" {
-					for _, metric := range family.Metric {
-						failures += metric.GetCounter().GetValue()
-					}
-				}
-			}
-			require.Equal(t, float64(len(tc.invalid)+len(tc.legacy)), failures)
-			for _, offset := range append(slices.Clone(tc.invalid), tc.legacy...) {
-				require.Contains(t, logs.String(), fmt.Sprintf("offset=%d tenant=%s", offset, tenantID))
-			}
 		})
 	}
 }
