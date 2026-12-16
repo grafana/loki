@@ -25,6 +25,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"sync"
 	"time"
@@ -1828,6 +1829,19 @@ func (r *ByteSliceReader) Postings(name string, fpFilter FingerprintFilter, valu
 	}
 
 	res := make([]Postings, 0, len(values))
+
+	// Single-entry postings lists are gathered into one shared slice, to avoid
+	// creating an object per list and subsequently merging them.
+	// The shared slice is capped, and a fresh one started when it fills.
+	const singlePostingBytes = 4
+	const maxSingleEntries = 12
+	var single []storage.SeriesRef
+	flushSingle := func() {
+		slices.Sort(single)
+		res = append(res, NewListPostings(slices.Compact(single)))
+		single = nil
+	}
+
 	skip := 0
 	valueIndex := 0
 	for valueIndex < len(values) && values[valueIndex] < e[0].value {
@@ -1870,11 +1884,19 @@ func (r *ByteSliceReader) Postings(name string, fpFilter FingerprintFilter, valu
 				if string(v) == value {
 					// Read from the postings table.
 					d2 := encoding.DecWrap(tsdb_enc.NewDecbufAt(r.b, int(postingsOff), castagnoliTable))
-					_, p, err := r.dec.Postings(d2.Get())
+					list, err := r.dec.postingsList(d2.Get())
 					if err != nil {
 						return nil, errors.Wrap(err, "decode postings")
 					}
-					res = append(res, p)
+					if len(list) == singlePostingBytes {
+						single = append(single, storage.SeriesRef(binary.BigEndian.Uint32(list)))
+						if len(single) == maxSingleEntries {
+							flushSingle()
+							single = make([]storage.SeriesRef, 0, maxSingleEntries)
+						}
+					} else {
+						res = append(res, NewBigEndianPostings(list))
+					}
 				}
 				valueIndex++
 				if valueIndex == len(values) {
@@ -1892,6 +1914,9 @@ func (r *ByteSliceReader) Postings(name string, fpFilter FingerprintFilter, valu
 		}
 	}
 
+	if len(single) > 0 {
+		flushSingle()
+	}
 	merged := Merge(res...)
 	if fpFilter != nil {
 		return NewShardedPostings(merged, fpFilter, r.fingerprintOffsets), nil
@@ -2011,16 +2036,24 @@ func newDecoder(
 
 // Postings returns a postings list for b and its number of elements.
 func (dec *Decoder) Postings(b []byte) (int, Postings, error) {
-	d := encoding.DecWrap(tsdb_enc.Decbuf{B: b})
-	n := d.Be32int()
-	l := d.Get()
-	if d.Err() != nil {
-		return 0, nil, d.Err()
+	l, err := dec.postingsList(b)
+	if err != nil {
+		return 0, nil, err
 	}
+	return len(l) / 4, NewBigEndianPostings(l), nil
+}
+
+// postingsList validates the encoded postings in b and returns the raw big-endian list.
+func (dec *Decoder) postingsList(b []byte) ([]byte, error) {
+	if len(b) < 4 {
+		return nil, tsdb_enc.ErrInvalidSize
+	}
+	n := int(binary.BigEndian.Uint32(b))
+	l := b[4:]
 	if len(l) != 4*n {
-		return 0, nil, fmt.Errorf("unexpected postings length, should be %d bytes for %d postings, got %d bytes", 4*n, n, len(l))
+		return nil, fmt.Errorf("unexpected postings length, should be %d bytes for %d postings, got %d bytes", 4*n, n, len(l))
 	}
-	return n, NewBigEndianPostings(l), nil
+	return l, nil
 }
 
 // LabelNamesOffsetsFor decodes the offsets of the name symbols for a given series.
