@@ -71,13 +71,13 @@ func (s *sweepScheduler) supervisor(pollInterval time.Duration) *tenantsSupervis
 	return newTenantsSupervisor(s.logger, pollInterval, s.discover, s.enabled, s.runTenant)
 }
 
-// discover returns the tenants with compacted objects. Compaction runs for
-// every tenant, so a tenant with data has compacted objects soon after its
-// first write. The set also keeps a tenant that stopped writing data.
+// discover returns the tenants that have a tenant directory of objects. A
+// tenant appears soon after its first write. The set also keeps a tenant that
+// stopped writing data.
 func (s *sweepScheduler) discover(ctx context.Context) (map[string]struct{}, error) {
-	tenants, err := deletion.ListCompactedTenants(ctx, s.dataBucket, s.logger)
+	tenants, err := deletion.ListTenants(ctx, s.dataBucket, s.logger)
 	if err != nil {
-		return nil, fmt.Errorf("list tenants with compacted objects: %w", err)
+		return nil, fmt.Errorf("list tenants with objects: %w", err)
 	}
 	return tenants, nil
 }

@@ -267,7 +267,7 @@ func TestSweepScheduler_Sweep(t *testing.T) {
 }
 
 func TestSweepScheduler_Discover(t *testing.T) {
-	t.Run("returns the tenants with compacted log or index objects", func(t *testing.T) {
+	t.Run("returns the tenants with a tenant directory of log or index objects", func(t *testing.T) {
 		bucket := objstore.NewInMemBucket()
 		require.NoError(t, bucket.Upload(t.Context(), "objects/tenants/a/aa/compacted", bytes.NewReader([]byte("x"))))
 		require.NoError(t, bucket.Upload(t.Context(), "index/v0/indexes/tenants/b/bb/compacted", bytes.NewReader([]byte("x"))))
@@ -279,11 +279,11 @@ func TestSweepScheduler_Discover(t *testing.T) {
 		require.Equal(t, map[string]struct{}{"a": {}, "b": {}}, tenants)
 	})
 
-	t.Run("returns an error when the listing of compacted tenants fails", func(t *testing.T) {
+	t.Run("returns an error when the listing of tenants fails", func(t *testing.T) {
 		s := newTestSweepScheduler(1, errBucket{Bucket: objstore.NewInMemBucket()}, newFakeLimits(), (&sweepRecorder{}).run)
 
 		_, err := s.discover(t.Context())
-		require.ErrorContains(t, err, "list tenants with compacted objects")
+		require.ErrorContains(t, err, "list tenants with objects")
 	})
 }
 

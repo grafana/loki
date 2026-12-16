@@ -196,7 +196,7 @@ func (o *indexOutput) uploadCurrent(ctx context.Context) error {
 // object.
 func (o *indexOutput) flushAndUpload(ctx context.Context) (artifact v2.ResultArtifact, sizes outputSizes, err error) {
 	// Read the size before Flush, because Flush resets the builder.
-	uncompressedBytes := int64(o.builder.GetEstimatedSize())
+	uncompressedBytes := int64(o.builder.GetEstimatedCompressedSize())
 
 	obj, closer, err := o.builder.Flush()
 	if err != nil {
@@ -204,7 +204,7 @@ func (o *indexOutput) flushAndUpload(ctx context.Context) (artifact v2.ResultArt
 	}
 	defer util.CloseAndHandleError(closer, &err)
 
-	path, err := compactedIndexPath(ctx, o.tenant, obj)
+	path, err := obj.Key(ctx, dataobj.IndexDirectory, dataobj.ObjectKeyPrefixSize)
 	if err != nil {
 		return v2.ResultArtifact{}, outputSizes{}, fmt.Errorf("generating index path: %w", err)
 	}

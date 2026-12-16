@@ -12,7 +12,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/grafana/dskit/tenant"
 	"github.com/thanos-io/objstore"
 	"golang.org/x/sync/errgroup"
 
@@ -38,17 +37,12 @@ import (
 func ListTableOfContentsWindows(ctx context.Context, bucket objstore.BucketReader) ([]time.Time, error) {
 	var windows []time.Time
 	err := bucket.Iter(ctx, TocPrefix, func(name string) error {
-		dir, ok := strings.CutSuffix(strings.TrimPrefix(name, TocPrefix), objstore.DirDelim)
-		if !ok {
+		if !strings.HasSuffix(name, objstore.DirDelim) {
 			return nil
 		}
-		window, err := time.Parse(time.RFC3339, strings.ReplaceAll(dir, "_", ":"))
+		window, err := ParseTableOfContentsWindowPrefix(name)
 		if err != nil {
-			return fmt.Errorf("ToC directory %s is not a window: %w", name, err)
-		}
-		window = window.UTC()
-		if want := TableOfContentsWindowPrefix(window); name != want {
-			return fmt.Errorf("ToC directory %s is not a window: the window %s has the directory %s", name, window.Format(time.RFC3339), want)
+			return err
 		}
 		windows = append(windows, window)
 		return nil
@@ -58,6 +52,25 @@ func ListTableOfContentsWindows(ctx context.Context, bucket objstore.BucketReade
 	}
 	slices.SortFunc(windows, time.Time.Compare)
 	return windows, nil
+}
+
+// ParseTableOfContentsWindowPrefix returns the window of a ToC directory.
+// prefix must have the form that [TableOfContentsWindowPrefix] writes, such as
+// "tocs/2026-11-04T12_00_00Z/". It returns an error for any other form.
+func ParseTableOfContentsWindowPrefix(prefix string) (time.Time, error) {
+	dir, ok := strings.CutSuffix(strings.TrimPrefix(prefix, TocPrefix), objstore.DirDelim)
+	if !ok {
+		return time.Time{}, fmt.Errorf("ToC directory %s is not a window", prefix)
+	}
+	window, err := time.Parse(time.RFC3339, strings.ReplaceAll(dir, "_", ":"))
+	if err != nil {
+		return time.Time{}, fmt.Errorf("ToC directory %s is not a window: %w", prefix, err)
+	}
+	window = window.UTC()
+	if want := TableOfContentsWindowPrefix(window); prefix != want {
+		return time.Time{}, fmt.Errorf("ToC directory %s is not a window: the window %s has the directory %s", prefix, window.Format(time.RFC3339), want)
+	}
+	return window, nil
 }
 
 // ReachableObjects returns the sorted paths of the objects that the ToCs of
@@ -105,11 +118,8 @@ func ListTableOfContentsWindows(ctx context.Context, bucket objstore.BucketReade
 // the call. An object can become reachable or unreachable during or after the
 // call.
 func ReachableObjects(ctx context.Context, bucket objstore.Bucket, tenantID string, maxOpenFiles int, progressFn func(int)) ([]string, ReachabilityStats, error) {
-	if tenantID == "" {
-		return nil, ReachabilityStats{}, errors.New("tenant must not be empty")
-	}
-	if err := tenant.ValidTenantID(tenantID); err != nil {
-		return nil, ReachabilityStats{}, fmt.Errorf("invalid tenant %q: %w", tenantID, err)
+	if err := dataobj.ValidateTenantID(tenantID); err != nil {
+		return nil, ReachabilityStats{}, err
 	}
 	if maxOpenFiles < 1 {
 		return nil, ReachabilityStats{}, fmt.Errorf("max open files must be at least 1, got %d", maxOpenFiles)
@@ -271,8 +281,8 @@ func (w *reachabilityWalk) tocIndexPaths(ctx context.Context, window time.Time) 
 		// Every index object is below indexes/. A pointer elsewhere, for
 		// example one that holds IndexStoragePrefix, would get the prefix
 		// twice and match no object key.
-		if !strings.HasPrefix(pointer.Path, dataobj.IndexDirectory) {
-			return fmt.Errorf("index pointer %q is not in %s", pointer.Path, dataobj.IndexDirectory)
+		if !strings.HasPrefix(pointer.Path, dataobj.IndexDirectory.Prefix()) {
+			return fmt.Errorf("index pointer %q is not in %s", pointer.Path, dataobj.IndexDirectory.Prefix())
 		}
 		paths = append(paths, pointer.Path)
 		return nil

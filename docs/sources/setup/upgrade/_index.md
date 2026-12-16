@@ -22,9 +22,9 @@ A major release can contain breaking changes that minor releases avoid. Before y
 1. Upgrade to the latest release of the previous major version first, and run it before you move to the new major version.
 1. Read the upgrade notes for every release between your current version and the target version. Do the same for changes to the Helm chart or other deployment tooling you use.
 1. Check your configuration against the target version:
-   - Run the target version with `-verify-config` to find settings that Loki no longer accepts.
-   - Run the `deprecated-config-checker` tool to find deprecated and removed settings in the configuration file and the runtime configuration file.
-   - Compare the effective configuration of both versions. Refer to [Checking for config changes](https://grafana.com/docs/loki/<LOKI_VERSION>/setup/upgrade/#checking-for-config-changes).
+    - Run the target version with `-verify-config` to find settings that Loki no longer accepts.
+    - Run the `deprecated-config-checker` tool to find deprecated and removed settings in the configuration file and the runtime configuration file.
+    - Compare the effective configuration of both versions. Refer to [Checking for config changes](https://grafana.com/docs/loki/<LOKI_VERSION>/setup/upgrade/#checking-for-config-changes).
 1. Review recording rules, alerting rules, dashboards, and LogQL queries that depend on metrics, labels, or query behavior that the release changes.
 1. Check whether the release changes a storage or on-disk format. Older versions may not be able to read data written in a new format, so a rollback can need extra steps.
 1. Test the upgrade in a non-production environment with a copy of your production configuration.
@@ -50,7 +50,7 @@ Loki 4.0 removes support for several storage backends and for Simple Scalable De
 
 - If you use BoltDB, Google BigTable, Apache Cassandra, Amazon DynamoDB, or the gRPC store, [migrate to TSDB](https://grafana.com/docs/loki/<LOKI_VERSION>/setup/migrate/migrate-to-tsdb/).
 - If you run Loki in SSD mode, migrate to [distributed mode](https://grafana.com/docs/loki/<LOKI_VERSION>/setup/migrate/ssd-to-distributed/) or [HA monolithic mode](https://grafana.com/docs/loki/<LOKI_VERSION>/setup/migrate/ssd-to-ha-monolithic/).
-{{< /admonition >}}
+  {{< /admonition >}}
 
 The breaking changes are listed first in the [4.0.0](#400) section. These are the changes most deployments encounter:
 
@@ -86,6 +86,10 @@ Kafka consumers no longer decode legacy flat records. Decode failures are counte
 
 Before upgrading consumers, ensure every Kafka-writing distributor writes nested records, using an intermediate release that supports both formats if necessary. Wait until all legacy records have expired and cannot be replayed. Allow for the configured Kafka retention period, not just current consumer lag. Do not roll distributors back to writing flat records while nested-only consumers are deployed.
 
+### Simple-mode index gateways wait for index preload by default
+
+Simple-mode index gateways now wait for runtime configuration to load and preload the configured indexes before reporting ready. This can increase the time new replicas take to become ready during a rollout. To use the previous startup behavior, set `index_gateway.wait_for_index_preload` to `false`.
+
 ### Experimental per-push stream packing
 
 The new `distributor.pack_streams` setting defaults to `false`. Enabling it changes rate-shard assignments and packs each push toward the byte value of `shard_streams.desired_rate`. See [automatic stream sharding](../../operations/automatic-stream-sharding/#limit-the-number-of-shards-used-by-each-push) for sizing and ordering considerations.
@@ -93,6 +97,14 @@ The new `distributor.pack_streams` setting defaults to `false`. Enabling it chan
 ### A `logfmt` expression no longer replaces a value from an earlier parser with an empty one
 
 A `logfmt` parser with label extraction expressions, for example `| logfmt foo, bar`, sets an empty label for a name that the log line does not contain. Loki used to set the empty label even when an earlier stage extracting or setting labels, for example `| json`, had already extracted a value with that name, so the empty value replaced the extracted value. Loki now keeps the value of the earlier stage.
+
+### The `unpack` parser keeps the first of two keys with the same name
+
+A packed entry can hold the same key twice, for example `{"a":"1","a":"2","_entry":"msg"}`. The `unpack` parser used to keep the last value, while the `json`, `logfmt`, `regexp`, and `pattern` parsers keep the first. The `unpack` parser now keeps the first value, as the [log queries documentation](https://grafana.com/docs/loki/<LOKI_VERSION>/query/log_queries/#parser-expression) describes. This also applies when a key and a colliding key that Loki renames to the same `_extracted` name are in one packed entry. A label filter after `unpack` now judges the final value, so it no longer drops a line that the final value keeps.
+
+### A `json` expression no longer replaces a value that is already written with a renamed key
+
+A `json` parser with label extraction expressions, for example `| json foo, foo_extracted`, renames a key to `<name>_extracted` when the stream or the structured metadata already has a label with the name `<name>`. Loki used to let the renamed key overwrite a value that an earlier stage, or an earlier key of the same expression, had already written under `<name>_extracted`. The result then depended on the order of the keys in the log line. Loki now keeps the value that is already written. A literal key that the expression lists, such as `foo_extracted` in this example, wins over a renamed key in any order. A `drop` stage does not free the name: after `| json | drop foo_extracted`, a later `| json foo` does not write `foo_extracted` again. The line parsers and the `logfmt` expression already behave this way.
 
 ### `GET` on `/flush` and `/ingester/shutdown` can be turned off
 
@@ -217,19 +229,19 @@ Please refer to [Migrate to Thanos storage clients](https://grafana.com/docs/lok
 #### Breaking change: Removal of various deprecated configuration options
 
 - The per-tenant ruler remote write settings have been removed in favor of `limits_config.ruler_remote_write_config`:
-  - `limits_config.ruler_remote_write_url`
-  - `limits_config.ruler_remote_write_timeout`
-  - `limits_config.ruler_remote_write_headers`
-  - `limits_config.ruler_remote_write_relabel_configs`
-  - `limits_config.ruler_remote_write_queue_capacity`
-  - `limits_config.ruler_remote_write_queue_min_shards`
-  - `limits_config.ruler_remote_write_queue_max_shards`
-  - `limits_config.ruler_remote_write_queue_max_samples_per_send`
-  - `limits_config.ruler_remote_write_queue_batch_send_deadline`
-  - `limits_config.ruler_remote_write_queue_min_backoff`
-  - `limits_config.ruler_remote_write_queue_max_backoff`
-  - `limits_config.ruler_remote_write_queue_retry_on_ratelimit`
-  - `limits_config.ruler_remote_write_sigv4_config`
+    - `limits_config.ruler_remote_write_url`
+    - `limits_config.ruler_remote_write_timeout`
+    - `limits_config.ruler_remote_write_headers`
+    - `limits_config.ruler_remote_write_relabel_configs`
+    - `limits_config.ruler_remote_write_queue_capacity`
+    - `limits_config.ruler_remote_write_queue_min_shards`
+    - `limits_config.ruler_remote_write_queue_max_shards`
+    - `limits_config.ruler_remote_write_queue_max_samples_per_send`
+    - `limits_config.ruler_remote_write_queue_batch_send_deadline`
+    - `limits_config.ruler_remote_write_queue_min_backoff`
+    - `limits_config.ruler_remote_write_queue_max_backoff`
+    - `limits_config.ruler_remote_write_queue_retry_on_ratelimit`
+    - `limits_config.ruler_remote_write_sigv4_config`
 - The single remote-write `client` setting (`ruler.remote_write.client` in the yaml file) has been removed in favor of the `clients` map (`ruler.remote_write.clients`), which allows configuring one or more remote-write clients keyed by an id. When upgrading, move your existing `client` configuration under `clients` with a chosen key.
 - The settings `-limits.per-user-override-config` (`limits_config.per_tenant_override_config`) and `-limits.per-user-override-period` (`limits_config.per_tenant_override_period`) have been removed in favor of `-runtime-config.file` (`runtime_config.file`) and `-runtime-config.reload-period` (`runtime_config.period`) respectively.
 - The per-tenant setting `unordered_writes` has been removed. Loki now always allows unordered writes.
@@ -244,7 +256,7 @@ Please refer to [Migrate to Thanos storage clients](https://grafana.com/docs/lok
 
 Use the `deprecated-config-checker` tool to validate your `config.yaml`.
 
-#### Breaking change: Compactor and retention metrics are renamed 
+#### Breaking change: Compactor and retention metrics are renamed
 
 A number of legacy Prometheus metrics prefixed with `loki_boltdb_shipper_*` are renamed to `loki_tsdb_shipper_*`.
 These metrics have already been exposing values from TSDB Shipper and do not change their semantics.
@@ -263,7 +275,7 @@ To upgrade, check rules and dashboard queries and replace any occurrences of the
 - The metric `loki_log_flushes` is renamed to `loki_internal_log_flushes` to be consistent with `loki_internal_log_messages_total`.
 - The second label of the `loki_mutated_samples_total` and `loki_mutated_bytes_total` metrics is renamed from `truncated` to `tenant`. The label always held the tenant ID (not a boolean), so the new name reflects its actual value and is consistent with the `tenant` label on the `loki_discarded_samples_total` / `loki_discarded_bytes_total` metrics. If you have dashboards or alerts that aggregate these metrics by the `truncated` label, update them to use `tenant`.
 
-#### Breaking change: Drop support for non-TSDB stores in jsonnet lib 
+#### Breaking change: Drop support for non-TSDB stores in jsonnet lib
 
 With the removal of deprecated storage backends, the Loki jsonnet library is also cleaned up to reflect these changes. Affected configuration flags are:
 

@@ -108,6 +108,10 @@ func (cfg *Config) RegisterFlagsWithPrefix(prefix string, f *flag.FlagSet) {
 
 // Validate validates the config.
 func (cfg *Config) Validate() error {
+	if err := cfg.Engine.Validate(); err != nil {
+		return err
+	}
+
 	if cfg.QueryStoreOnly && cfg.QueryIngesterOnly {
 		return errors.New("querier.query_store_only and querier.query_ingester_only cannot both be true")
 	}

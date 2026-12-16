@@ -106,7 +106,8 @@ type (
 		//
 		// KeepBatch must give the same result as Keep on every value that the reader needs to test.
 		//
-		// The reader can call Keep instead of KeepBatch for any value, so Keep must always be set.
+		// [RowReader.ReadRecordBatch] calls KeepBatch for a binary column. [RowReader.Read] calls
+		// only Keep, so Keep must always be set.
 		//
 		// values can also hold values that the reader does not need to test. KeepBatch can keep or
 		// drop them. The reader drops their indexes, but all indexes must still be in range and

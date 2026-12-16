@@ -20,6 +20,7 @@ import (
 	"github.com/grafana/loki/v3/pkg/engine/internal/scheduler/wire"
 	"github.com/grafana/loki/v3/pkg/engine/internal/worker"
 	"github.com/grafana/loki/v3/pkg/scratch"
+	"github.com/grafana/loki/v3/pkg/util/rangeio"
 )
 
 // WorkerConfig represents the configuration for the [Worker].
@@ -76,6 +77,13 @@ type WorkerParams struct {
 	// DeletionSweepMetrics is shared by the deletion sweeps of all worker
 	// threads. Optional. A DeletionSweep task that deletes fails if it is nil.
 	DeletionSweepMetrics *deletion.SweepMetrics
+
+	// NewRangeIOConfig returns the range I/O config of one task. The worker calls it
+	// once for each task, and the task reads data objects with the result. When
+	// NewRangeIOConfig creates a [rangeio.BufferPool] on each call, every task has
+	// a pool of its own. Optional. Without it, a task reads with the result of
+	// [rangeio.DefaultConfig].
+	NewRangeIOConfig func() (rangeio.Config, error)
 }
 
 // Worker requests tasks from a scheduler and executes them. Task results are
@@ -146,6 +154,7 @@ func NewWorker(params WorkerParams, reg prometheus.Registerer) (*Worker, error) 
 		IndexMergeObserver:   params.IndexMergeObserver,
 		NewLogMergeObserver:  params.NewLogMergeObserver,
 		DeletionSweepMetrics: params.DeletionSweepMetrics,
+		NewRangeIOConfig:     params.NewRangeIOConfig,
 	})
 	if err != nil {
 		return nil, err

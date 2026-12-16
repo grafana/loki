@@ -2,14 +2,15 @@ package logql
 
 import (
 	"context"
-	"errors"
+	"fmt"
+	"slices"
+	"strconv"
+	"strings"
 
 	"go.uber.org/atomic"
-)
 
-// errIntermediateSeriesLimit is returned by Reserve when a reservation would take the counter
-// over its limit.
-var errIntermediateSeriesLimit = errors.New("intermediate series limit exceeded")
+	logqlerr "github.com/grafana/loki/v3/pkg/logql/errors"
+)
 
 // intermediateSeriesCounter counts the series the range iterators of one query hold while
 // they evaluate. Every iterator in the query's evaluator tree shares the same counter, so both
@@ -19,6 +20,13 @@ type intermediateSeriesCounter struct {
 	limit   int64
 	current atomic.Int64
 	peak    atomic.Int64
+
+	// thresholds are the ascending counts that onCrossing is called for, once each. Both are set
+	// before the counter is shared.
+	thresholds []int64
+	onCrossing func(threshold, current int64)
+	// crossed is the number of thresholds onCrossing has been called for.
+	crossed atomic.Int32
 }
 
 // newIntermediateSeriesCounter returns a counter that fails a reservation taking it over limit.
@@ -27,11 +35,39 @@ func newIntermediateSeriesCounter(limit int) *intermediateSeriesCounter {
 	return &intermediateSeriesCounter{limit: int64(limit)}
 }
 
-// Reserve adds n to the current count and returns nil when the new count would fit
-// within the limit, or leaves the count unchanged and returns errIntermediateSeriesLimit.
-// A limit of zero or a nil counter never fails.
-// Updates peak if necessary.
-// Safe to call concurrently from multiple goroutines.
+// notifyOnCrossing makes the counter call fn the first time the count reaches each of thresholds,
+// and returns the counter. A threshold given more than once counts as one. It must be called
+// before the counter is shared. The count falling and rising again does not call fn a second time.
+func (c *intermediateSeriesCounter) notifyOnCrossing(thresholds []int, fn func(threshold, current int64)) *intermediateSeriesCounter {
+	c.thresholds = make([]int64, 0, len(thresholds))
+	for _, t := range thresholds {
+		if t > 0 {
+			c.thresholds = append(c.thresholds, int64(t))
+		}
+	}
+	slices.Sort(c.thresholds)
+	c.thresholds = slices.Compact(c.thresholds)
+	c.onCrossing = fn
+	return c
+}
+
+// notify calls onCrossing for every threshold that cur has reached and that has not been called yet.
+func (c *intermediateSeriesCounter) notify(cur int64) {
+	for {
+		i := c.crossed.Load()
+		if int(i) >= len(c.thresholds) || cur < c.thresholds[i] {
+			return
+		}
+		if c.crossed.CompareAndSwap(i, i+1) {
+			c.onCrossing(c.thresholds[i], cur)
+		}
+	}
+}
+
+// Reserve adds n series to the count and returns an intermediate series *LimitError, leaving
+// the count unchanged, when that would take it over the limit. The limit is checked before the count
+// moves, so a failed reservation is never visible to other goroutines. Callers reserve only once
+// the series is built, so a failed parse never raises the peak.
 func (c *intermediateSeriesCounter) Reserve(n int) error {
 	if c == nil {
 		return nil
@@ -41,11 +77,14 @@ func (c *intermediateSeriesCounter) Reserve(n int) error {
 		prev := c.current.Load()
 		cur = prev + int64(n)
 		if c.limit > 0 && cur > c.limit {
-			return errIntermediateSeriesLimit
+			return logqlerr.NewIntermediateSeriesLimitError(c.limit)
 		}
 		if c.current.CompareAndSwap(prev, cur) {
 			break
 		}
+	}
+	if c.onCrossing != nil {
+		c.notify(cur)
 	}
 	for {
 		peak := c.peak.Load()
@@ -92,4 +131,24 @@ func withIntermediateSeriesCounter(ctx context.Context, c *intermediateSeriesCou
 func intermediateSeriesCounterFromContext(ctx context.Context) *intermediateSeriesCounter {
 	c, _ := ctx.Value(intermediateSeriesCounterKey{}).(*intermediateSeriesCounter)
 	return c
+}
+
+// parseIntermediateSeriesBreadcrumbs returns the thresholds in values, each of which must be a
+// positive integer. It returns nil and an error for the first value that is not.
+func parseIntermediateSeriesBreadcrumbs(values []string) ([]int, error) {
+	if len(values) == 0 {
+		return nil, nil
+	}
+	thresholds := make([]int, 0, len(values))
+	for _, value := range values {
+		v, err := strconv.Atoi(strings.TrimSpace(value))
+		if err != nil {
+			return nil, fmt.Errorf("invalid intermediate series breadcrumb threshold %q: %w", value, err)
+		}
+		if v <= 0 {
+			return nil, fmt.Errorf("intermediate series breadcrumb threshold must be positive, got %d", v)
+		}
+		thresholds = append(thresholds, v)
+	}
+	return thresholds, nil
 }

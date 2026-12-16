@@ -67,11 +67,9 @@ func benchmarkReadSections(b *testing.B, bm readSectionsBenchmarkParams) {
 		for fileIdx := 0; fileIdx < bm.indexFilesNum; fileIdx++ {
 			// Create index builder for this file
 			builder, err := indexobj.NewBuilder(tenantID, logsobj.BuilderBaseConfig{
-				TargetPageSize:          1024 * 1024,
-				TargetObjectSize:        10 * 1024 * 1024,
-				TargetSectionSize:       128,
-				BufferSize:              1024 * 1024,
-				SectionStripeMergeLimit: 2,
+				TargetPageSize:    1024 * 1024,
+				TargetObjectSize:  10 * 1024 * 1024,
+				TargetSectionSize: 128,
 			}, nil, indexobj.NewBuilderMetrics(nil), nil, dataobj.Uncompacted)
 
 			require.NoError(b, err)
@@ -175,11 +173,9 @@ func BenchmarkSections_PredicateMatchers(b *testing.B) {
 			ctx := user.InjectOrgID(context.Background(), tenantID)
 
 			builder, err := indexobj.NewBuilder(tenantID, logsobj.BuilderBaseConfig{
-				TargetPageSize:          1024 * 1024,
-				TargetObjectSize:        10 * 1024 * 1024,
-				TargetSectionSize:       128,
-				BufferSize:              1024 * 1024,
-				SectionStripeMergeLimit: 2,
+				TargetPageSize:    1024 * 1024,
+				TargetObjectSize:  10 * 1024 * 1024,
+				TargetSectionSize: 128,
 			}, nil, indexobj.NewBuilderMetrics(nil), nil, dataobj.Uncompacted)
 
 			require.NoError(b, err)
@@ -299,14 +295,14 @@ func BenchmarkObjectMetastore_SectionsFromIndexRun(b *testing.B) {
 			m := newTestObjectMetastoreWithConfig(bucket, test.config)
 			indexes, err := m.GetIndexes(ctx, GetIndexesRequest{Start: request.Start, End: request.End})
 			require.NoError(b, err)
-			_, _, err = m.SectionsFromIndexRun(ctx, request, indexes.Indexes)
+			_, err = m.SectionsFromIndexRun(ctx, request, indexes.Indexes)
 			require.NoError(b, err)
 
 			b.ReportAllocs()
 
 			var sections int
 			for b.Loop() {
-				got, _, err := m.SectionsFromIndexRun(ctx, request, indexes.Indexes)
+				got, err := m.SectionsFromIndexRun(ctx, request, indexes.Indexes)
 				require.NoError(b, err)
 				require.NotEmpty(b, got)
 				sections = len(got)

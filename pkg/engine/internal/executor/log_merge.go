@@ -126,7 +126,7 @@ func (c *Context) doLogObjectMerge(ctx context.Context, node *physical.LogMerge)
 		return nil, fmt.Errorf("LogMerge: produced no compacted objects for tenant %q", node.Tenant)
 	}
 
-	artifact, err := c.flushAndUploadIndex(ctx, node.Tenant, calc)
+	artifact, err := c.flushAndUploadIndex(ctx, calc)
 	if err != nil {
 		return nil, err
 	}
@@ -553,7 +553,7 @@ func (w *logObjectWriter) add(ctx context.Context, rec logs.Record) error {
 // finish flushes and uploads the last in-progress object (if any) and returns the
 // accumulated stats.
 func (w *logObjectWriter) finish(ctx context.Context) (logMergeStats, error) {
-	if w.logsBuilder.GetEstimatedSize() > 0 {
+	if w.logsBuilder.GetEstimatedCompressedSize() > 0 {
 		if err := w.finalizeAndUpload(ctx); err != nil {
 			return w.stats, err
 		}
@@ -578,13 +578,7 @@ func (w *logObjectWriter) finalizeAndUpload(ctx context.Context) (returnErr erro
 	}
 	defer util.CloseAndHandleError(closer, &returnErr)
 
-	pathReader, err := obj.Reader(ctx)
-	if err != nil {
-		return fmt.Errorf("getting object reader: %w", err)
-	}
-	defer util.CloseAndHandleError(pathReader, &returnErr)
-
-	path, err := v2.CompactedLogObjectPath(w.node.Tenant, pathReader)
+	path, err := obj.Key(ctx, dataobj.ObjectsDirectory, dataobj.ObjectKeyPrefixSize)
 	if err != nil {
 		return fmt.Errorf("calculating object path: %w", err)
 	}

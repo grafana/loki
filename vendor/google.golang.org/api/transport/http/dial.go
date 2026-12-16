@@ -108,8 +108,15 @@ func newClientNewAuth(ctx context.Context, base http.RoundTripper, ds *internal.
 	if ds.UserAgent != "" {
 		headers.Set("User-Agent", ds.UserAgent)
 	}
-	credsJSON, _ := ds.GetAuthCredentialsJSON()
-	credsFile, _ := ds.GetAuthCredentialsFile()
+	var credsFile string
+	var credsJSON []byte
+	if creds == nil && !ds.NoAuth && ds.APIKey == "" {
+		var err error
+		credsFile, credsJSON, err = ds.GetAuthCredentialsWithTypeCheck()
+		if err != nil {
+			return nil, err
+		}
+	}
 	client, err := httptransport.NewClient(&httptransport.Options{
 		DisableTelemetry:      ds.TelemetryDisabled,
 		DisableAuthentication: ds.NoAuth,

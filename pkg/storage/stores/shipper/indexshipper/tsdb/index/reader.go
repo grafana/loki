@@ -34,6 +34,10 @@ type Reader interface {
 	// LabelValues returns the possible label values for the given label name.
 	LabelValues(name string, matchers ...*labels.Matcher) ([]string, error)
 
+	// LabelValuesFiltered returns the values of label name for which filter
+	// returns true, without accumulating the others.
+	LabelValuesFiltered(name string, filter func(string) bool) ([]string, error)
+
 	// LabelNames returns the unique label names present in the index in
 	// sorted order.
 	LabelNames(matchers ...*labels.Matcher) ([]string, error)

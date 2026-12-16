@@ -542,20 +542,14 @@ func writeValueFuncOfList(columnIndex uint16, node Node) (uint16, writeValueFunc
 }
 
 func writeValueFuncOfMap(columnIndex uint16, node Node) (uint16, writeValueFunc) {
-	keyValue := mapKeyValueOf(node)
+	keyValue, keyOnly := mapKeyValueOf(node)
+	if keyOnly {
+		return writeValueFuncOfRepeated(columnIndex, fieldByName(keyValue, "key"))
+	}
 	keyValueType := keyValue.GoType()
 	keyValueElem := keyValueType.Elem()
 	nextColumnIndex, writeValue := writeValueFuncOf(columnIndex, schemaOf(keyValueElem))
 	zeroKeyValue := reflect.Zero(keyValueElem)
-
-	// JSON objects are not Go maps. The key-value writer reads whatever the
-	// struct fields hold, so the value field can be a *jsonlite.Value.
-	jsonKey := keyValueElem.Field(0)
-	jsonValue := keyValueElem.Field(1)
-	jsonElem := reflect.New(reflect.StructOf([]reflect.StructField{
-		{Name: jsonKey.Name, Type: reflect.TypeFor[string](), Tag: jsonKey.Tag},
-		{Name: jsonValue.Name, Type: reflect.TypeFor[*jsonlite.Value](), Tag: jsonValue.Tag},
-	})).Elem()
 
 	return nextColumnIndex, func(columns []ColumnBuffer, levels columnLevels, mapValue reflect.Value) {
 		// A map stored in an interface, or a pointer to a map stored there,
@@ -572,10 +566,10 @@ func writeValueFuncOfMap(columnIndex uint16, node Node) (uint16, writeValueFunc)
 			if err != nil {
 				panic(fmt.Errorf("failed to parse JSON: %w", err))
 			}
-			writeJSONToMap(columns, levels, val, writeValue, zeroKeyValue, jsonElem)
+			writeJSONToMap(columns, levels, val, writeValue, zeroKeyValue, &jsonMapScratchPool)
 			return
 		case *jsonlite.Value:
-			writeJSONToMap(columns, levels, m, writeValue, zeroKeyValue, jsonElem)
+			writeJSONToMap(columns, levels, m, writeValue, zeroKeyValue, &jsonMapScratchPool)
 			return
 		case protoreflect.Map:
 			if m == nil {
@@ -772,7 +766,11 @@ func writeValueFuncOfGroup(columnIndex uint16, node Node) (uint16, writeValueFun
 				fieldValue := reflect.Value{}
 				fieldIndex, ok := structFields[w.fieldName]
 				if ok {
-					fieldValue = value.FieldByIndex(fieldIndex)
+					if len(fieldIndex) == 1 {
+						fieldValue = value.Field(fieldIndex[0])
+					} else {
+						fieldValue, _ = value.FieldByIndexErr(fieldIndex)
+					}
 				}
 				w.writeValue(columns, levels, fieldValue)
 			}

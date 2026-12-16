@@ -22,10 +22,10 @@ import (
 // summary statistics for a population of values, it may optionally contain the
 // distribution of those values across a set of buckets.
 type ExponentialHistogramDataPoint struct {
-	Positive          ExponentialHistogramDataPointBuckets
-	Negative          ExponentialHistogramDataPointBuckets
 	Attributes        []KeyValue
 	Exemplars         []Exemplar
+	Positive          ExponentialHistogramDataPointBuckets
+	Negative          ExponentialHistogramDataPointBuckets
 	StartTimeUnixNano uint64
 	TimeUnixNano      uint64
 	Count             uint64

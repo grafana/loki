@@ -83,6 +83,22 @@ func TestSimpleIndexer_Index(t *testing.T) {
 		require.Equal(t, []string{objPath}, indexedObjectPaths(t, idxObj))
 	})
 
+	t.Run("should upload the index to the index directory of the tenant of the data object", func(t *testing.T) {
+		bucket := objstore.NewInMemBucket()
+		idx, _ := newTestSimpleIndexer(t, bucket)
+
+		res, err := idx.Index(t.Context(), createTestLogObject(t, 1), "objects/test")
+		require.NoError(t, err)
+
+		require.Regexp(t, "^indexes/tenants/tenant-0/[0-9a-f]{2}/[0-9a-f]{54}$", res.Path)
+		stored, err := bucket.Get(t.Context(), res.Path)
+		require.NoError(t, err)
+		defer stored.Close()
+		wantPath, err := dataobj.ObjectKey(dataobj.IndexDirectory, "tenant-0", stored, dataobj.ObjectKeyPrefixSize)
+		require.NoError(t, err)
+		require.Equal(t, wantPath, res.Path, "the key names the content of the object")
+	})
+
 	t.Run("should record level 0 in the file metadata of the uploaded index", func(t *testing.T) {
 		bucket := objstore.NewInMemBucket()
 		idx, _ := newTestSimpleIndexer(t, bucket)

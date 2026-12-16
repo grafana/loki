@@ -2,8 +2,6 @@ package index
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -134,7 +132,7 @@ func (s *SimpleIndexer) index(ctx context.Context, obj *dataobj.Object, objPath 
 		return Result{}, fmt.Errorf("failed to read index shard layout: %w", err)
 	}
 
-	idxObjKey, err := ObjectKey(ctx, idxObj)
+	idxObjKey, err := idxObj.Key(ctx, dataobj.IndexDirectory, dataobj.ObjectKeyPrefixSize)
 	if err != nil {
 		return Result{}, fmt.Errorf("failed to generate index object key: %w", err)
 	}
@@ -153,25 +151,4 @@ func (s *SimpleIndexer) index(ctx context.Context, obj *dataobj.Object, objPath 
 		"idxPath", idxObjKey, "idxSize", uint64(idxObj.Size()), "tenant", timeRange.Tenant)
 
 	return Result{Path: idxObjKey, TimeRange: timeRange, ShardBuckets: shardBuckets}, nil
-}
-
-// ObjectKey generates the object key for storing an index object in object storage.
-func ObjectKey(ctx context.Context, object *dataobj.Object) (string, error) {
-	h := sha256.New224()
-
-	reader, err := object.Reader(ctx)
-	if err != nil {
-		return "", err
-	}
-	defer reader.Close()
-
-	if _, err := io.Copy(h, reader); err != nil {
-		return "", err
-	}
-
-	var sumBytes [sha256.Size224]byte
-	sum := h.Sum(sumBytes[:0])
-	sumStr := hex.EncodeToString(sum[:])
-
-	return fmt.Sprintf("%s%s/%s", dataobj.IndexDirectory, sumStr[:2], sumStr[2:]), nil
 }

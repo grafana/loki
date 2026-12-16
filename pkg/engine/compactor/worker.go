@@ -15,6 +15,7 @@ import (
 	"github.com/grafana/loki/v3/pkg/engine"
 	"github.com/grafana/loki/v3/pkg/engine/internal/executor"
 	"github.com/grafana/loki/v3/pkg/scratch"
+	"github.com/grafana/loki/v3/pkg/util/rangeio"
 )
 
 // WorkerParams collects the constructor arguments for NewWorker.
@@ -39,6 +40,10 @@ type WorkerParams struct {
 	TenantOverrides executor.TenantOverrides
 	// LogsobjCfg controls log object construction parameters for compaction.
 	LogsobjCfg logsobj.BuilderBaseConfig
+
+	// NewRangeIOConfig returns the range I/O config of one task. The worker
+	// calls it once for each task. Optional.
+	NewRangeIOConfig func() (rangeio.Config, error)
 }
 
 // Worker is the dataobj-compaction-worker target service. It wraps an
@@ -114,6 +119,7 @@ func NewWorker(params WorkerParams) (*Worker, error) {
 		IndexMergeObserver:   wm,
 		NewLogMergeObserver:  wm.logMergeObserver,
 		DeletionSweepMetrics: deletion.NewSweepMetrics(registerer),
+		NewRangeIOConfig:     params.NewRangeIOConfig,
 	}, registerer)
 	if err != nil {
 		return nil, fmt.Errorf("dataobj compaction worker: construct engine worker: %w", err)

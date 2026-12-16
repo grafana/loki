@@ -42,10 +42,8 @@ func (fakeLimits) DataObjShardLayout(string) streams.ShardLayout {
 }
 
 var testCalculatorConfig = logsobj.BuilderBaseConfig{
-	TargetPageSize:          2048,
-	TargetObjectSize:        1 << 22, // 4 MiB
-	BufferSize:              2048 * 8,
-	SectionStripeMergeLimit: 2,
+	TargetPageSize:   2048,
+	TargetObjectSize: 1 << 22, // 4 MiB
 
 	// TargetSectionSize is 1 byte, so the tests cover index objects with many
 	// sections. Each AppendStat call cuts a new stats section, and the postings
@@ -114,11 +112,9 @@ func TestCalculator_Calculate_StatsShardBuckets(t *testing.T) {
 	require.NotEmpty(t, second)
 
 	logBuilder, err := logsobj.NewBuilder("tenant-1", logsobj.BuilderBaseConfig{
-		TargetPageSize:          2048,
-		TargetObjectSize:        1 << 22,
-		TargetSectionSize:       1 << 21,
-		BufferSize:              2048 * 8,
-		SectionStripeMergeLimit: 2,
+		TargetPageSize:    2048,
+		TargetObjectSize:  1 << 22,
+		TargetSectionSize: 1 << 21,
 	}, nil, logsobj.NewBuilderMetrics(), log.NewNopLogger(), fakeLimits{})
 	require.NoError(t, err)
 
@@ -243,23 +239,17 @@ func TestCalculator_Calculate(t *testing.T) {
 				require.Greater(t, obj.Sections().Count(stats.CheckSection), 1)
 			}
 
-			key, err := ObjectKey(context.Background(), obj)
+			reader, err := obj.Reader(context.Background())
 			require.NoError(t, err)
+			key, err := dataobj.ContentDigest(reader)
+			require.NoError(t, err)
+			require.NoError(t, reader.Close())
 			if i == 0 {
 				wantKey = key
 				continue
 			}
 			require.Equal(t, wantKey, key, "object key differs on rebuild %d", i)
 		}
-	})
-
-	t.Run("builds an index object key that IsCompactedObjectPath rejects, because a builder wrote the object", func(t *testing.T) {
-		obj := calculateConcurrently(t, newMultiSectionSource(t))
-
-		key, err := ObjectKey(t.Context(), obj)
-		require.NoError(t, err)
-
-		require.False(t, dataobj.IsCompactedObjectPath(key))
 	})
 
 	t.Run("writes the stats rows of a multi-section object in ascending section order", func(t *testing.T) {

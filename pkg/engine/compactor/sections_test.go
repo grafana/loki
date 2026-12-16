@@ -151,12 +151,10 @@ func buildIndex(ctx context.Context, t *testing.T, bucket objstore.Bucket, objec
 	t.Helper()
 	require.NotZero(t, object.shardBuckets, "testIndexObject.shardBuckets must be set")
 	cfg := logsobj.BuilderBaseConfig{
-		TargetPageSize:          2048,
-		MaxPageRows:             10000,
-		TargetObjectSize:        1 << 22,
-		TargetSectionSize:       object.sectionSize,
-		BufferSize:              2048 * 8,
-		SectionStripeMergeLimit: 2,
+		TargetPageSize:    2048,
+		MaxPageRows:       10000,
+		TargetObjectSize:  1 << 22,
+		TargetSectionSize: object.sectionSize,
 	}
 	layout := layoutOfStats(object.shardBuckets, object.stats)
 	if len(object.stats) == 0 {

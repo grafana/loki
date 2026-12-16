@@ -335,12 +335,21 @@ func (i *decimalColumnIndexer) Reset() {
 }
 
 func (i *decimalColumnIndexer) IndexPage(numValues, numNulls int64, min, max Value) {
-	i.observe(numValues, numNulls)
+	if i.missingBounds {
+		return
+	}
+	i.observeBounds(numValues, numNulls, min, max)
+	if i.missingBounds {
+		return
+	}
 	i.minValues = append(i.minValues, copyBytes(min.byteArray()))
 	i.maxValues = append(i.maxValues, copyBytes(max.byteArray()))
 }
 
 func (i *decimalColumnIndexer) ColumnIndex() format.ColumnIndex {
+	if i.missingBounds {
+		return format.ColumnIndex{}
+	}
 	return i.columnIndex(
 		slices.Clone(i.minValues),
 		slices.Clone(i.maxValues),
