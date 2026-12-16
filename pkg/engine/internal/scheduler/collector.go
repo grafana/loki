@@ -15,13 +15,6 @@ import (
 type collector struct {
 	sched *Scheduler
 
-	// load describes a const metric that Collect builds. It is not a GaugeFunc
-	// because the registry writes a GaugeFunc in the goroutine that drains
-	// collected metrics. Computing the load takes resourcesMut, and obslock then
-	// records into a histogram vec. Another collector can hold the read lock of
-	// that vec while it waits for the drain. A pending vec writer then blocks the
-	// drain, and the scrape deadlocks.
-	load        *prometheus.Desc
 	loadAverage *ewma.EWMA
 
 	tasksInflight   *prometheus.Desc
@@ -42,15 +35,9 @@ func newCollector(sched *Scheduler) *collector {
 	return &collector{
 		sched: sched,
 
-		load: prometheus.NewDesc(
-			"loki_engine_scheduler_load",
-			"Current number of queued or assigned tasks without a terminal result",
-			nil,
-			nil,
-		),
 		loadAverage: ewma.MustNew(ewma.Options{
 			Name: "loki_engine_scheduler_load_average",
-			Help: "Average load on the scheduler over time",
+			Help: "Average number of queued or assigned tasks without a terminal result over time",
 
 			UpdateFrequency: 5 * time.Second,
 			Windows:         []time.Duration{1 * time.Minute, 5 * time.Minute, 15 * time.Minute},
@@ -96,15 +83,19 @@ func computeLoad(sched *Scheduler) float64 {
 	guard := sched.resourcesMut.RLock("collector_compute_load")
 	defer guard.RUnlock()
 
-	var load uint64
+	return float64(countTasksInflight(sched))
+}
 
+// countTasksInflight returns the number of queued or assigned tasks without a
+// terminal result. The caller must hold resourcesMut.
+func countTasksInflight(sched *Scheduler) int {
+	var count int
 	for _, t := range sched.tasks {
 		if t.Queued() && !t.HasResult() {
-			load++
+			count++
 		}
 	}
-
-	return float64(load)
+	return count
 }
 
 // Process performs stat computations for EWMA metrics of the collector. Process
@@ -123,9 +114,12 @@ func (mc *collector) Process(ctx context.Context) error {
 // block until the registry drains ch. Scheduler goroutines that need the lock
 // then stall.
 //
-// The metrics that Collect sends must not take scheduler locks in Write. The
-// registry calls Write in the goroutine that drains ch, so a lock there can
-// deadlock the scrape.
+// The metrics that Collect sends must not take scheduler locks in Write, so do
+// not add a GaugeFunc that reads scheduler state. The registry calls Write in
+// the goroutine that drains ch. A scheduler lock there makes obslock record
+// into a histogram vec. Another collector can hold the read lock of that vec
+// while it waits for the drain, and a pending vec writer then deadlocks the
+// scrape.
 func (mc *collector) Collect(ch chan<- prometheus.Metric) {
 	mc.loadAverage.Collect(ch)
 
@@ -135,14 +129,10 @@ func (mc *collector) Collect(ch chan<- prometheus.Metric) {
 }
 
 func (mc *collector) collectResourceStats(ch chan<- prometheus.Metric) {
-	var tasksInflight, streamsInflight int
+	var streamsInflight int
 
 	guard := mc.sched.resourcesMut.RLock("collector_resource_stats")
-	for _, t := range mc.sched.tasks {
-		if t.Queued() && !t.HasResult() {
-			tasksInflight++
-		}
-	}
+	tasksInflight := countTasksInflight(mc.sched)
 	for _, s := range mc.sched.streams {
 		if !s.closed {
 			streamsInflight++
@@ -150,7 +140,6 @@ func (mc *collector) collectResourceStats(ch chan<- prometheus.Metric) {
 	}
 	guard.RUnlock()
 
-	ch <- prometheus.MustNewConstMetric(mc.load, prometheus.GaugeValue, float64(tasksInflight))
 	ch <- prometheus.MustNewConstMetric(mc.tasksInflight, prometheus.GaugeValue, float64(tasksInflight))
 	ch <- prometheus.MustNewConstMetric(mc.streamsInflight, prometheus.GaugeValue, float64(streamsInflight))
 }
@@ -186,7 +175,6 @@ func (mc *collector) collectAssignStats(ch chan<- prometheus.Metric) {
 }
 
 func (mc *collector) Describe(ch chan<- *prometheus.Desc) {
-	ch <- mc.load
 	mc.loadAverage.Describe(ch)
 	ch <- mc.tasksInflight
 	ch <- mc.streamsInflight

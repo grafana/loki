@@ -89,7 +89,7 @@ func TestCollector_Collect(t *testing.T) {
 		}
 	})
 
-	t.Run("reports load equal to the queued tasks without a result", func(t *testing.T) {
+	t.Run("reports queued tasks without a result as tasks in flight", func(t *testing.T) {
 		sched := newTestScheduler(t)
 
 		task := &workflow.Task{ULID: ulid.Make()}
@@ -102,15 +102,12 @@ func TestCollector_Collect(t *testing.T) {
 		require.NoError(t, sched.Start(t.Context(), task))
 
 		expected := `
-# HELP loki_engine_scheduler_load Current number of queued or assigned tasks without a terminal result
-# TYPE loki_engine_scheduler_load gauge
-loki_engine_scheduler_load 1
 # HELP loki_engine_scheduler_tasks_inflight Number of queued or assigned tasks without a terminal result
 # TYPE loki_engine_scheduler_tasks_inflight gauge
 loki_engine_scheduler_tasks_inflight 1
 `
 		require.NoError(t, testutil.CollectAndCompare(sched.collector, strings.NewReader(expected),
-			"loki_engine_scheduler_load", "loki_engine_scheduler_tasks_inflight"))
+			"loki_engine_scheduler_tasks_inflight"))
 	})
 }
 
