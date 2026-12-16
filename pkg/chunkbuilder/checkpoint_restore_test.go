@@ -20,12 +20,13 @@ func TestCheckpointLoader_Unusable(t *testing.T) {
 	settings := checkpointSettings{blockSize: 1, targetSize: 2, maxChunkAge: time.Hour, codec: "gzip", schema: 3}
 	loader := &checkpointLoader{want: checkpointHeader{topic: testTopic, topicID: [16]byte{1}, partition: 2, settings: settings}}
 	usable := checkpointHeader{topic: testTopic, topicID: [16]byte{1}, partition: 2, run: "run", next: 10, settings: settings}
-	rec := &positionsRecord{run: "run"}
+	rec := &positionsRecord{run: "run", low: 8}
 
 	for name, tc := range map[string]struct {
-		header checkpointHeader
-		rec    *positionsRecord
-		want   string
+		header    checkpointHeader
+		rec       *positionsRecord
+		committed int64
+		want      string
 	}{
 		"usable":                    {header: usable, rec: rec},
 		"another topic":             {header: func() checkpointHeader { h := usable; h.topic = "other"; return h }(), rec: rec, want: checkpointIgnoredTopic},
@@ -35,9 +36,11 @@ func TestCheckpointLoader_Unusable(t *testing.T) {
 		"no record":                 {header: usable, want: checkpointIgnoredRun},
 		"a record of another run":   {header: usable, rec: &positionsRecord{run: "other"}, want: checkpointIgnoredRun},
 		"past the end of partition": {header: func() checkpointHeader { h := usable; h.next = 21; return h }(), rec: rec, want: checkpointIgnoredPastEnd},
+		"committed up to the W":     {header: usable, rec: rec, committed: 7},
+		"committed past the W":      {header: usable, rec: rec, committed: 15, want: checkpointIgnoredCommitted},
 	} {
 		t.Run(name, func(t *testing.T) {
-			require.Equal(t, tc.want, loader.unusable(tc.header, tc.rec, 20))
+			require.Equal(t, tc.want, loader.unusable(tc.header, tc.rec, tc.committed, 20))
 		})
 	}
 }
@@ -250,6 +253,33 @@ func TestCheckpoint_SkipsThePositionsOfTheNewerOne(t *testing.T) {
 	h.drain()
 	h.requireEveryEntryShipped()
 	h.requireNoEntryInTwoChunks()
+}
+
+// A start from the end of the partition restores no checkpoint, and moves
+// the commit to the end. Until a run writes a record after it, a start
+// without it ignores the checkpoints too: they would miss the records that the
+// start from the end skipped.
+func TestCheckpoint_IgnoredByAStartFromTheEnd(t *testing.T) {
+	h := newCrashHarness(t, 7, 60, false, true)
+	h.offsets.end = 20
+	h.start()
+	h.consume(20)
+	require.NoError(t, h.committer.commit(context.Background(), h.now))
+	h.checkpoint()
+
+	h.offsets.end = 40
+	h.fromEnd = true
+	h.start()
+	require.Nil(t, h.restored)
+	require.Equal(t, int64(40), h.pos)
+	require.Equal(t, int64(39), h.offsets.committedOffset, "the start commits the end")
+	require.Equal(t, 1.0, testutil.ToFloat64(h.builder.metrics.restartStarts.WithLabelValues(startFromPartitionEnd)))
+
+	h.fromEnd = false
+	h.start()
+	require.Nil(t, h.restored)
+	require.Equal(t, int64(40), h.pos)
+	require.Equal(t, 1.0, testutil.ToFloat64(h.builder.metrics.checkpointsIgnored.WithLabelValues(checkpointIgnoredCommitted)))
 }
 
 // With cuts that depend only on the data, a run that restarts from a

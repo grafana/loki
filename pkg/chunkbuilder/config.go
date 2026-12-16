@@ -146,8 +146,8 @@ type Config struct {
 	// PositionsTopicCreate creates the positions topic if it is missing.
 	PositionsTopicCreate bool `yaml:"positions_topic_create"`
 
-	// StartFromEnd starts a partition without a commit or a usable positions
-	// record at its end instead of its start.
+	// StartFromEnd starts at the end of the partition, whatever was committed
+	// or recorded.
 	StartFromEnd bool `yaml:"start_from_end"`
 
 	// CheckpointDirectory is the local directory of the checkpoints, or empty
@@ -320,7 +320,7 @@ func (cfg *Config) RegisterFlagsWithPrefix(prefix string, f *flag.FlagSet) {
 		&cfg.StartFromEnd,
 		prefix+"start-from-end",
 		false,
-		"Start a partition that the consumer group has no committed offset for, and no usable positions record, at its end instead of its start. The chunk-builder then never builds the records the partition held before, so use it only for a chunk-builder whose chunks nothing needs, such as one that shadows the ingesters. A start with a commit or a record resumes from it as usual.",
+		"Start at the end of the partition at every start, ignoring the committed offset, the positions records and the checkpoints. The chunk-builder never builds the records the partition held before, so use it only for a chunk-builder whose chunks nothing needs, such as one that shadows the ingesters, for example for its first rollout. It still checkpoints, so a later start without it can restore a checkpoint once a positions record of the same run exists.",
 	)
 	f.StringVar(
 		&cfg.CheckpointDirectory,

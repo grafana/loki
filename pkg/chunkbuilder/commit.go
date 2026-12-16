@@ -91,8 +91,8 @@ type startPlan struct {
 // resolveStart returns where a start resumes, from the consumer group's
 // committed offset (negative if none), the newest usable positions record
 // (nil if none), and the start and end offsets of the partition. With
-// fromEnd, a start with neither a commit nor a record resumes at the end of
-// the partition instead of its start.
+// fromEnd, every start resumes at the end of the partition, whatever was
+// committed or recorded, and skips nothing.
 //
 // The commit is W - 1 once the record of W is acknowledged, so the record's W
 // is at least the committed offset plus one, unless the commit failed after an
@@ -106,6 +106,10 @@ func resolveStart(committed int64, rec *positionsRecord, partitionStart, partiti
 		// every record, so fail instead.
 		return startPlan{}, fmt.Errorf("the committed offset %d of the consumer group is past the end %d of the partition, as after the topic was recreated: delete the consumer group's offset of the partition", committed, partitionEnd)
 	}
+	if fromEnd {
+		// The records that the partition holds are not wanted.
+		return startPlan{start: partitionEnd, path: startFromPartitionEnd}, nil
+	}
 	plan := startPlan{start: -1, path: startFromPartitionStart}
 	if committed >= 0 {
 		plan.start, plan.path = committed+1, startFromCommitted
@@ -115,10 +119,6 @@ func resolveStart(committed int64, rec *positionsRecord, partitionStart, partiti
 		plan.path = startFromRecord
 	}
 	switch {
-	case plan.start < 0 && fromEnd:
-		// Nothing was committed or recorded, and the records the partition
-		// holds are not wanted.
-		plan.start, plan.path = partitionEnd, startFromPartitionEnd
 	case plan.start < 0:
 		// Nothing was committed or recorded, so nothing is known to be lost.
 		plan.start = partitionStart
@@ -433,9 +433,8 @@ func observeWatermark(m *metrics, wm watermark, now time.Time) {
 // offset, or at the low watermark of the newest positions record in store if
 // it is higher, skipping each stream's entries before its position in the
 // record. It commits the start, sets next and the builder's skips, and returns
-// the committer of the run, whose records carry header. With fromEnd, a start
-// with neither a commit nor a usable record resumes at the end of the
-// partition.
+// the committer of the run, whose records carry header. With fromEnd, the
+// start resumes at the end of the partition, and restores no checkpoint.
 //
 // With checkpoints, it restores the newest checkpoint that the record agrees
 // with into the builder, and indexes its pending refs in ix's head, which
@@ -485,8 +484,8 @@ func resolveRestore(ctx context.Context, offsets partitionOffsets, store positio
 	// The commit follows the record, never a checkpoint, which may be lost.
 	commitStart := plan.start
 	var restored *restoredCheckpoint
-	if checkpoints != nil {
-		if restored = checkpoints.load(b, rec, partitionEnd, logger); restored != nil {
+	if checkpoints != nil && !fromEnd {
+		if restored = checkpoints.load(b, rec, committed, partitionEnd, logger); restored != nil {
 			plan = checkpointStart(committed, rec, restored, partitionStart)
 		}
 	}

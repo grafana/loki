@@ -262,9 +262,10 @@ func TestService_ProducesPositionsThroughTheWriterAddress(t *testing.T) {
 	require.ErrorContains(t, err, "-kafka.writer.address 127.0.0.1:1")
 }
 
-// With -chunk-builder.start-from-end, a partition that the consumer group has
-// no commit for starts at its end, and a later start resumes from its commit.
-func TestService_StartsANewPartitionAtItsEnd(t *testing.T) {
+// With -chunk-builder.start-from-end, every start resumes at the end of the
+// partition, whatever was committed, and a start without it resumes from the
+// commit and the positions record.
+func TestService_StartsAtTheEndOfThePartition(t *testing.T) {
 	ctx := testContext(t)
 	kafkaCfg := testKafkaConfig(t, 1)
 	producer := newTestProducer(t, kafkaCfg)
@@ -275,40 +276,57 @@ func TestService_StartsANewPartitionAtItsEnd(t *testing.T) {
 
 	cfg := testConfig(t, 0)
 	cfg.ConsumerGroup = "test-start-from-end"
-	cfg.StartFromEnd = true
-	start := func() *Service {
+	start := func(fromEnd bool) *Service {
 		t.Helper()
+		cfg := cfg
+		cfg.StartFromEnd = fromEnd
 		s, err := newTestKafkaService(kafkaCfg, cfg, prometheus.NewRegistry())
 		require.NoError(t, err)
 		require.NoError(t, services.StartAndAwaitRunning(ctx, s))
 		return s
 	}
+	// consumeUntil waits until s consumed rec, and returns how many records
+	// it consumed.
+	consumeUntil := func(s *Service, rec *kgo.Record) float64 {
+		t.Helper()
+		m := s.builder.metrics
+		require.Eventually(t, func() bool {
+			return testutil.ToFloat64(m.lastOffset) == float64(rec.Offset)
+		}, 10*time.Second, 10*time.Millisecond)
+		return testutil.ToFloat64(m.records)
+	}
 
-	s := start()
+	s := start(true)
 	m := s.builder.metrics
 	require.Equal(t, 1.0, testutil.ToFloat64(m.restartStarts.WithLabelValues(startFromPartitionEnd)))
 	require.Equal(t, 2.0, testutil.ToFloat64(m.startOffset))
-	after := flatRecord(t, 0, "tenant-a", `{app="test"}`, base.Add(time.Second), "after")
-	produce(t, producer, after)
-	require.Eventually(t, func() bool {
-		return testutil.ToFloat64(m.lastOffset) == float64(after.Offset)
-	}, 10*time.Second, 10*time.Millisecond)
-	require.Equal(t, 1.0, testutil.ToFloat64(m.records), "the records before the start are never consumed")
+	first := flatRecord(t, 0, "tenant-a", `{app="test"}`, base.Add(time.Second), "first")
+	produce(t, producer, first)
+	require.Equal(t, 1.0, consumeUntil(s, first), "the records before the start are never consumed")
 	require.NoError(t, services.StopAndAwaitTerminated(context.Background(), s))
 
-	// The start committed where it resumed, so the next start resumes from
-	// the commit, not from the end.
-	later := flatRecord(t, 0, "tenant-a", `{app="test"}`, base.Add(2*time.Second), "later")
-	produce(t, producer, later)
-	s = start()
+	// The stop committed and recorded the open chunk of "first", but the
+	// next start from the end skips the records up to the end anyway.
+	produce(t, producer, flatRecord(t, 0, "tenant-a", `{app="test"}`, base.Add(2*time.Second), "skipped"))
+	s = start(true)
+	m = s.builder.metrics
+	require.Equal(t, 1.0, testutil.ToFloat64(m.restartStarts.WithLabelValues(startFromPartitionEnd)))
+	require.Equal(t, 4.0, testutil.ToFloat64(m.startOffset))
+	second := flatRecord(t, 0, "tenant-a", `{app="test"}`, base.Add(3*time.Second), "second")
+	produce(t, producer, second)
+	require.Equal(t, 1.0, consumeUntil(s, second))
+	require.NoError(t, services.StopAndAwaitTerminated(context.Background(), s))
+
+	// Without it, the start resumes from the last record, whose W is the
+	// open chunk of "second".
+	s = start(false)
 	t.Cleanup(func() {
 		require.NoError(t, services.StopAndAwaitTerminated(context.Background(), s))
 	})
 	m = s.builder.metrics
-	require.Zero(t, testutil.ToFloat64(m.restartStarts.WithLabelValues(startFromPartitionEnd)))
-	require.Eventually(t, func() bool {
-		return testutil.ToFloat64(m.lastOffset) == float64(later.Offset)
-	}, 10*time.Second, 10*time.Millisecond)
+	require.Equal(t, 1.0, testutil.ToFloat64(m.restartStarts.WithLabelValues(startFromRecord)))
+	require.Equal(t, float64(second.Offset), testutil.ToFloat64(m.startOffset))
+	require.Equal(t, 1.0, consumeUntil(s, second))
 }
 
 func TestService_UploadsChunks(t *testing.T) {

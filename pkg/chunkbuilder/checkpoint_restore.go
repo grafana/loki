@@ -29,9 +29,11 @@ const (
 	checkpointIgnoredRun = "run"
 	// The checkpoint's next offset is past the end of the partition.
 	checkpointIgnoredPastEnd = "past_end"
+	// The consumer group's commit is past the record's W.
+	checkpointIgnoredCommitted = "committed"
 )
 
-var checkpointIgnoredReasons = []string{checkpointIgnoredCorrupt, checkpointIgnoredTopic, checkpointIgnoredSettings, checkpointIgnoredRun, checkpointIgnoredPastEnd}
+var checkpointIgnoredReasons = []string{checkpointIgnoredCorrupt, checkpointIgnoredTopic, checkpointIgnoredSettings, checkpointIgnoredRun, checkpointIgnoredPastEnd, checkpointIgnoredCommitted}
 
 // errUnusableCheckpoint ends the read of a checkpoint that a start cannot use.
 var errUnusableCheckpoint = errors.New("the start cannot use the checkpoint")
@@ -70,20 +72,21 @@ type restoredStream struct {
 }
 
 // load returns the newest checkpoint that a start can restore with rec, the
-// newest usable positions record, rebuilt, or nil. It tries each checkpoint,
+// newest usable positions record, and committed, the consumer group's
+// committed offset, rebuilt, or nil. It tries each checkpoint,
 // newest first, and counts each one it ignores. A start uses a checkpoint only
 // if its header matches, and rec is of its run: then rec's positions fall on
 // the checkpoint's chunk boundaries, since the run's chunks only grow after
 // the checkpoint, so a chunk that starts before a durable position is durable
 // as a whole.
-func (l *checkpointLoader) load(b *builder, rec *positionsRecord, partitionEnd int64, logger log.Logger) *restoredCheckpoint {
+func (l *checkpointLoader) load(b *builder, rec *positionsRecord, committed, partitionEnd int64, logger log.Logger) *restoredCheckpoint {
 	seqs, err := checkpointFiles(l.dir)
 	if err != nil {
 		level.Warn(logger).Log("msg", "failed to list the checkpoints, so the start restores none", "dir", l.dir, "err", err)
 		return nil
 	}
 	for _, seq := range seqs {
-		k, reason, err := l.read(seq, b, rec, partitionEnd)
+		k, reason, err := l.read(seq, b, rec, committed, partitionEnd)
 		if reason == "" {
 			return k
 		}
@@ -94,7 +97,7 @@ func (l *checkpointLoader) load(b *builder, rec *positionsRecord, partitionEnd i
 }
 
 // read rebuilds the checkpoint seq, or returns why a start ignores it.
-func (l *checkpointLoader) read(seq uint64, b *builder, rec *positionsRecord, partitionEnd int64) (*restoredCheckpoint, string, error) {
+func (l *checkpointLoader) read(seq uint64, b *builder, rec *positionsRecord, committed, partitionEnd int64) (*restoredCheckpoint, string, error) {
 	k := &restoredCheckpoint{seq: seq, positions: map[uint64]position{}}
 	reason := ""
 	type streamID struct {
@@ -106,7 +109,7 @@ func (l *checkpointLoader) read(seq uint64, b *builder, rec *positionsRecord, pa
 	var buf []byte
 	_, err := readCheckpoint(filepath.Join(l.dir, checkpointName(seq)), checkpointVisitor{
 		header: func(h checkpointHeader) error {
-			if reason = l.unusable(h, rec, partitionEnd); reason != "" {
+			if reason = l.unusable(h, rec, committed, partitionEnd); reason != "" {
 				return errUnusableCheckpoint
 			}
 			k.header = h
@@ -153,8 +156,9 @@ func recordIsNewer(rec *positionsRecord, h checkpointHeader) bool {
 }
 
 // unusable returns why a start with rec, the newest usable positions record,
-// cannot use a checkpoint with header h, or "".
-func (l *checkpointLoader) unusable(h checkpointHeader, rec *positionsRecord, partitionEnd int64) string {
+// and committed, the consumer group's committed offset, cannot use a
+// checkpoint with header h, or "".
+func (l *checkpointLoader) unusable(h checkpointHeader, rec *positionsRecord, committed, partitionEnd int64) string {
 	switch {
 	case h.topic != l.want.topic || h.topicID != l.want.topicID || h.partition != l.want.partition:
 		return checkpointIgnoredTopic
@@ -166,6 +170,13 @@ func (l *checkpointLoader) unusable(h checkpointHeader, rec *positionsRecord, pa
 		return checkpointIgnoredRun
 	case h.next > partitionEnd:
 		return checkpointIgnoredPastEnd
+	case committed+1 > rec.low:
+		// A commit follows a record, so only a start moves it past the
+		// newest record's W: one from the end of the partition, or one
+		// after retention deleted records. The partition resumes after the
+		// commit, so the checkpoint's chunks would miss the records between
+		// its C and the commit.
+		return checkpointIgnoredCommitted
 	}
 	return ""
 }

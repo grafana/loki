@@ -371,7 +371,7 @@ func newMetrics(reg prometheus.Registerer) *metrics {
 	})
 	m.checkpointsIgnored = promauto.With(reg).NewCounterVec(prometheus.CounterOpts{
 		Name: "loki_chunk_builder_checkpoints_ignored_total",
-		Help: "Total number of checkpoints that a start ignored, by reason: corrupt, topic, settings, run (the newest positions record is of another run, or there is none) or past_end. A start that ignores every checkpoint consumes again from the low watermark.",
+		Help: "Total number of checkpoints that a start ignored, by reason: corrupt, topic, settings, run (the newest positions record is of another run, or there is none), past_end, or committed (the commit is past the newest record's W, as after a start from the end). A start that ignores every checkpoint consumes again from the low watermark.",
 	}, []string{"reason"})
 	m.checkpointRestoredChunks = promauto.With(reg).NewGauge(prometheus.GaugeOpts{
 		Name: "loki_chunk_builder_checkpoint_restored_chunks",

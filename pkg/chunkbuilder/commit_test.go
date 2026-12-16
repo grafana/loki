@@ -89,12 +89,12 @@ func TestResolveStart(t *testing.T) {
 				want: startPlan{start: 10, path: startFromPartitionEnd},
 			},
 			{
-				name: "a commit still decides the start", committed: 4,
-				want: startPlan{start: 5, path: startFromCommitted},
+				name: "a commit does not decide the start", committed: 4,
+				want: startPlan{start: 10, path: startFromPartitionEnd},
 			},
 			{
-				name: "a record still decides the start", committed: -1, rec: rec(7, 9, nil),
-				want: startPlan{start: 7, path: startFromRecord, replayed: 2},
+				name: "a record does not decide the start", committed: 4, rec: rec(7, 9, map[uint64]position{1: {offset: 9}}),
+				want: startPlan{start: 10, path: startFromPartitionEnd},
 			},
 		} {
 			t.Run(tc.name, func(t *testing.T) {

@@ -82,6 +82,11 @@ type crashHarness struct {
 	// removed at random.
 	dir   string
 	flaky bool
+	// fromEnd starts at the end of the partition, as -chunk-builder.start-from-end,
+	// and skipped is where the last such start resumed: it skips the
+	// entries before it on purpose.
+	fromEnd bool
+	skipped int64
 
 	// The chunk-builder of the last start.
 	runs         int
@@ -263,26 +268,34 @@ func (h *crashHarness) start() {
 	if h.dir != "" {
 		loader = &checkpointLoader{dir: h.dir, want: checkpointHeader{topic: testTopic, partition: 0, settings: settings}, now: func() time.Time { return h.now }}
 	}
-	committer, restored, err := resolveRestore(context.Background(), h.offsets, h.store, positionsRecord{topic: testTopic, partition: 0, run: run}, b, ix, next, defaultPositionsMaxBytes, false, loader, logger)
+	committer, restored, err := resolveRestore(context.Background(), h.offsets, h.store, positionsRecord{topic: testTopic, partition: 0, run: run}, b, ix, next, defaultPositionsMaxBytes, h.fromEnd, loader, logger)
 	require.NoError(t, err)
 	h.builder, h.flusher, h.indexer, h.consumer, h.committer, h.next, h.restored = b, f, ix, c.(*consumer), committer, next, restored
 	h.pos = next.Load()
 	// Every entry that the start skips is durable, or held in what it
-	// restored: before the start, and before a stream's position.
-	durable := h.shipped.update(t)
-	held := h.held()
-	skips := b.skips.Load()
-	for o, n := range h.sizes {
-		skipped := n
-		if int64(o) >= h.pos {
-			raw, _ := h.streams[h.streamOf[o]].HashWithoutLabels(nil)
-			skipped = skips.skip(streamKey("tenant", raw), int64(o), n)
-		}
-		for i := range skipped {
-			p := position{offset: int64(o), index: i}
-			_, isDurable := durable[p]
-			_, isHeld := held[p]
-			require.True(t, isDurable || isHeld, "start %d at %d skips the entry at %d/%d, which is in no shipped file and not restored", h.runs, h.pos, o, i)
+	// restored: before the start, and before a stream's position. A start
+	// from the end skips entries on purpose.
+	if h.fromEnd {
+		h.skipped = h.pos
+	} else {
+		durable := h.shipped.update(t)
+		held := h.held()
+		skips := b.skips.Load()
+		for o, n := range h.sizes {
+			if int64(o) < h.skipped {
+				continue
+			}
+			skipped := n
+			if int64(o) >= h.pos {
+				raw, _ := h.streams[h.streamOf[o]].HashWithoutLabels(nil)
+				skipped = skips.skip(streamKey("tenant", raw), int64(o), n)
+			}
+			for i := range skipped {
+				p := position{offset: int64(o), index: i}
+				_, isDurable := durable[p]
+				_, isHeld := held[p]
+				require.True(t, isDurable || isHeld, "start %d at %d skips the entry at %d/%d, which is in no shipped file and not restored", h.runs, h.pos, o, i)
+			}
 		}
 	}
 
