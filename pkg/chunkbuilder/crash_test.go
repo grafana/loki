@@ -214,7 +214,7 @@ func (h *crashHarness) start() {
 	next := atomic.NewInt64(-1)
 	c, err := newConsumerFactory(b, 2, next, m, logger)(nil, logger)
 	require.NoError(t, err)
-	committer, err := resolveRestore(context.Background(), h.offsets, h.store, positionsRecord{topic: testTopic, partition: 0, run: fmt.Sprint(h.runs)}, b, ix, next, defaultPositionsMaxBytes, logger)
+	committer, err := resolveRestore(context.Background(), h.offsets, h.store, positionsRecord{topic: testTopic, partition: 0, run: fmt.Sprint(h.runs)}, b, ix, next, defaultPositionsMaxBytes, false, logger)
 	require.NoError(t, err)
 	h.builder, h.flusher, h.indexer, h.consumer, h.committer = b, f, ix, c.(*consumer), committer
 	h.pos = next.Load()

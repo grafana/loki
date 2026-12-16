@@ -95,6 +95,7 @@ type Service struct {
 	run                  string
 	positionsMaxBytes    int
 	createPositionsTopic bool
+	startFromEnd         bool
 	// closers stop the chunk and index clients, once nothing uploads.
 	closers []func()
 
@@ -220,6 +221,7 @@ func New(kafkaCfg kafka.Config, cfg Config, schemaCfg config.SchemaConfig, chunk
 	}
 	s.topic, s.run = cfg.Topic, run
 	s.positionsMaxBytes, s.createPositionsTopic = int(cfg.PositionsMaxBytes), cfg.PositionsTopicCreate
+	s.startFromEnd = cfg.StartFromEnd
 	s.ringKV, s.instanceID, s.partitionID = ringKV, cfg.InstanceID, partitionID
 	return s, nil
 }
@@ -563,7 +565,7 @@ func (s *Service) restore(ctx context.Context) error {
 		}
 	}
 	header := positionsRecord{topic: s.topic, topicID: topicID, partition: s.partitionID, run: s.run}
-	s.committer, err = resolveRestore(ctx, s.offsets, store, header, s.builder, s.indexer, s.next, s.positionsMaxBytes, s.logger)
+	s.committer, err = resolveRestore(ctx, s.offsets, store, header, s.builder, s.indexer, s.next, s.positionsMaxBytes, s.startFromEnd, s.logger)
 	return err
 }
 

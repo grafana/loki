@@ -310,7 +310,7 @@ func newMetrics(reg prometheus.Registerer) *metrics {
 	})
 	m.restartStarts = promauto.With(reg).NewCounterVec(prometheus.CounterOpts{
 		Name: "loki_chunk_builder_starts_total",
-		Help: "Total number of starts, by what decided where they resume: a positions record, the committed offset without a usable record, or the start of the partition.",
+		Help: "Total number of starts, by what decided where they resume: a positions record, the committed offset without a usable record, the start of the partition, or its end with -chunk-builder.start-from-end.",
 	}, []string{"path"})
 	m.positionsIgnored = promauto.With(reg).NewCounterVec(prometheus.CounterOpts{
 		Name: "loki_chunk_builder_positions_records_ignored_total",
@@ -339,7 +339,7 @@ func newMetrics(reg prometheus.Registerer) *metrics {
 	for _, state := range pinStates {
 		m.lowWatermarkPinnedBy.WithLabelValues(state)
 	}
-	for _, path := range []string{startFromRecord, startFromCommitted, startFromPartitionStart} {
+	for _, path := range []string{startFromRecord, startFromCommitted, startFromPartitionStart, startFromPartitionEnd} {
 		m.restartStarts.WithLabelValues(path)
 	}
 	// Export every reason from the start, so rates work before the first one.

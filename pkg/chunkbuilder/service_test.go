@@ -248,6 +248,55 @@ func TestService_ResumesFromTheCommittedOffset(t *testing.T) {
 	require.Equal(t, float64(2), testutil.ToFloat64(m.records))
 }
 
+// With -chunk-builder.start-from-end, a partition that the consumer group has
+// no commit for starts at its end, and a later start resumes from its commit.
+func TestService_StartsANewPartitionAtItsEnd(t *testing.T) {
+	ctx := testContext(t)
+	kafkaCfg := testKafkaConfig(t, 1)
+	producer := newTestProducer(t, kafkaCfg)
+	produce(t, producer,
+		flatRecord(t, 0, "tenant-a", `{app="test"}`, base, "before"),
+		flatRecord(t, 0, "tenant-a", `{app="test"}`, base, "before"),
+	)
+
+	cfg := testConfig(t, 0)
+	cfg.ConsumerGroup = "test-start-from-end"
+	cfg.StartFromEnd = true
+	start := func() *Service {
+		t.Helper()
+		s, err := newTestKafkaService(kafkaCfg, cfg, prometheus.NewRegistry())
+		require.NoError(t, err)
+		require.NoError(t, services.StartAndAwaitRunning(ctx, s))
+		return s
+	}
+
+	s := start()
+	m := s.builder.metrics
+	require.Equal(t, 1.0, testutil.ToFloat64(m.restartStarts.WithLabelValues(startFromPartitionEnd)))
+	require.Equal(t, 2.0, testutil.ToFloat64(m.startOffset))
+	after := flatRecord(t, 0, "tenant-a", `{app="test"}`, base.Add(time.Second), "after")
+	produce(t, producer, after)
+	require.Eventually(t, func() bool {
+		return testutil.ToFloat64(m.lastOffset) == float64(after.Offset)
+	}, 10*time.Second, 10*time.Millisecond)
+	require.Equal(t, 1.0, testutil.ToFloat64(m.records), "the records before the start are never consumed")
+	require.NoError(t, services.StopAndAwaitTerminated(context.Background(), s))
+
+	// The start committed where it resumed, so the next start resumes from
+	// the commit, not from the end.
+	later := flatRecord(t, 0, "tenant-a", `{app="test"}`, base.Add(2*time.Second), "later")
+	produce(t, producer, later)
+	s = start()
+	t.Cleanup(func() {
+		require.NoError(t, services.StopAndAwaitTerminated(context.Background(), s))
+	})
+	m = s.builder.metrics
+	require.Zero(t, testutil.ToFloat64(m.restartStarts.WithLabelValues(startFromPartitionEnd)))
+	require.Eventually(t, func() bool {
+		return testutil.ToFloat64(m.lastOffset) == float64(later.Offset)
+	}, 10*time.Second, 10*time.Millisecond)
+}
+
 func TestService_UploadsChunks(t *testing.T) {
 	forEachSchema(t, func(t *testing.T, schemaCfg config.SchemaConfig) {
 		ctx := testContext(t)

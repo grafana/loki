@@ -71,14 +71,42 @@ func TestResolveStart(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := resolveStart(tc.committed, tc.rec, tc.partitionStart, tc.partEnd)
+			got, err := resolveStart(tc.committed, tc.rec, tc.partitionStart, tc.partEnd, false)
 			require.NoError(t, err)
 			require.Equal(t, tc.want, got)
 		})
 	}
 
+	t.Run("start from end", func(t *testing.T) {
+		for _, tc := range []struct {
+			name      string
+			committed int64
+			rec       *positionsRecord
+			want      startPlan
+		}{
+			{
+				name: "a new partition starts at its end", committed: -1,
+				want: startPlan{start: 10, path: startFromPartitionEnd},
+			},
+			{
+				name: "a commit still decides the start", committed: 4,
+				want: startPlan{start: 5, path: startFromCommitted},
+			},
+			{
+				name: "a record still decides the start", committed: -1, rec: rec(7, 9, nil),
+				want: startPlan{start: 7, path: startFromRecord, replayed: 2},
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				got, err := resolveStart(tc.committed, tc.rec, 5, 10, true)
+				require.NoError(t, err)
+				require.Equal(t, tc.want, got)
+			})
+		}
+	})
+
 	t.Run("a commit past the end of the partition fails, as after the topic was recreated", func(t *testing.T) {
-		_, err := resolveStart(20, nil, 0, 10)
+		_, err := resolveStart(20, nil, 0, 10, false)
 		require.ErrorContains(t, err, "past the end 10 of the partition")
 	})
 }

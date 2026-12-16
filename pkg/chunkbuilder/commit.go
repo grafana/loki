@@ -69,6 +69,7 @@ const (
 	startFromRecord         = "record"
 	startFromCommitted      = "committed"
 	startFromPartitionStart = "partition_start"
+	startFromPartitionEnd   = "partition_end"
 )
 
 // A startPlan is where a start resumes, and what it skips.
@@ -88,7 +89,9 @@ type startPlan struct {
 
 // resolveStart returns where a start resumes, from the consumer group's
 // committed offset (negative if none), the newest usable positions record
-// (nil if none), and the start and end offsets of the partition.
+// (nil if none), and the start and end offsets of the partition. With
+// fromEnd, a start with neither a commit nor a record resumes at the end of
+// the partition instead of its start.
 //
 // The commit is W - 1 once the record of W is acknowledged, so the record's W
 // is at least the committed offset plus one, unless the commit failed after an
@@ -96,7 +99,7 @@ type startPlan struct {
 // record's positions in any case, since positions only describe what object
 // storage holds. Without a record, it resumes after the commit, or at the start
 // of the partition, and skips nothing, which costs duplicates, never data.
-func resolveStart(committed int64, rec *positionsRecord, partitionStart, partitionEnd int64) (startPlan, error) {
+func resolveStart(committed int64, rec *positionsRecord, partitionStart, partitionEnd int64, fromEnd bool) (startPlan, error) {
 	if committed >= 0 && committed+1 > partitionEnd {
 		// The reader's client would reset to the end of the partition and skip
 		// every record, so fail instead.
@@ -111,6 +114,10 @@ func resolveStart(committed int64, rec *positionsRecord, partitionStart, partiti
 		plan.path = startFromRecord
 	}
 	switch {
+	case plan.start < 0 && fromEnd:
+		// Nothing was committed or recorded, and the records the partition
+		// holds are not wanted.
+		plan.start, plan.path = partitionEnd, startFromPartitionEnd
 	case plan.start < 0:
 		// Nothing was committed or recorded, so nothing is known to be lost.
 		plan.start = partitionStart
@@ -426,8 +433,9 @@ func observeWatermark(m *metrics, wm watermark, now time.Time) {
 // it is higher, skipping each stream's entries before its position in the
 // record. It commits the start, so the reader resumes there, sets next and the
 // builder's skips, and returns the committer of the run, whose records carry
-// header.
-func resolveRestore(ctx context.Context, offsets partitionOffsets, store positionsStore, header positionsRecord, b *builder, ix *indexer, next *atomic.Int64, maxBytes int, logger log.Logger) (*committer, error) {
+// header. With fromEnd, a start with neither a commit nor a usable record
+// resumes at the end of the partition.
+func resolveRestore(ctx context.Context, offsets partitionOffsets, store positionsStore, header positionsRecord, b *builder, ix *indexer, next *atomic.Int64, maxBytes int, fromEnd bool, logger log.Logger) (*committer, error) {
 	committed, err := offsets.committed(ctx)
 	if err != nil {
 		return nil, err
@@ -462,7 +470,7 @@ func resolveRestore(ctx context.Context, offsets partitionOffsets, store positio
 			rec = nil
 		}
 	}
-	plan, err := resolveStart(committed, rec, partitionStart, partitionEnd)
+	plan, err := resolveStart(committed, rec, partitionStart, partitionEnd, fromEnd)
 	if err != nil {
 		return nil, err
 	}

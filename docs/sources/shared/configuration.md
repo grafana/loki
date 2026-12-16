@@ -2702,6 +2702,14 @@ partition_ring:
 # CLI flag: -chunk-builder.positions-topic-create
 [positions_topic_create: <boolean> | default = true]
 
+# Start a partition that the consumer group has no committed offset for, and no
+# usable positions record, at its end instead of its start. The chunk-builder
+# then never builds the records the partition held before, so use it only for a
+# chunk-builder whose chunks nothing needs, such as one that shadows the
+# ingesters. A start with a commit or a record resumes from it as usual.
+# CLI flag: -chunk-builder.start-from-end
+[start_from_end: <boolean> | default = false]
+
 # The retention of a positions topic that the chunk-builder creates when the
 # cluster refuses a compacted topic. A start that finds no record resumes after
 # the committed offset and skips nothing, which costs duplicates, never data.
