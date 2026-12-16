@@ -38,6 +38,11 @@ type Stream struct {
 	// Total number of log records in the stream.
 	Rows int
 
+	// StartRow is the first row of the stream in the row sequence of the
+	// tenant. It is valid only when the section has the [ColumnTypeStartRow]
+	// column. Otherwise it is 0, which is also a valid start row.
+	StartRow int64
+
 	// ShardBucket is the bucket that the builder's [ShardLayout] assigned
 	// to Labels, in [0, Buckets()).
 	ShardBucket int64
@@ -52,6 +57,7 @@ func (s *Stream) Reset() {
 	s.MaxTimestamp = time.Time{}
 	s.UncompressedSize = 0
 	s.Rows = 0
+	s.StartRow = 0
 }
 
 var streamPool = sync.Pool{
