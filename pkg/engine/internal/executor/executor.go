@@ -55,7 +55,7 @@ type Config struct {
 
 	// IndexBucket is the index storage. It is prefixed with
 	// metastore.IndexStoragePrefix and holds the ToCs and the index objects.
-	// IndexMerge, IndexFilter, and LogMerge require it.
+	// IndexMerge, IndexFilter, LogMerge, and Retention require it.
 	IndexBucket objstore.Bucket
 
 	// DataBucket is the root of the data object storage. It holds objects/

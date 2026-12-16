@@ -5,6 +5,8 @@ import (
 	"time"
 
 	"github.com/grafana/dskit/grpcclient"
+
+	"github.com/grafana/loki/v3/pkg/util/flagext"
 )
 
 // Config is the configuration block for the metastore settings.
@@ -50,10 +52,8 @@ type RemoteSectionsResolverConfig struct {
 func (c *RemoteSectionsResolverConfig) RegisterFlagsWithPrefix(prefix string, f *flag.FlagSet) {
 	f.BoolVar(&c.Enabled, prefix+"enabled", false, "Experimental: Resolve the logs sections of the index runs that a data object query reads via the dataobj-metastore-gateway. The metastore finds the gateways in the ring that -dataobj.metastore-gateway.ring.* configures. It does not read an index run itself, so a query fails when the gateways cannot resolve a run. It has no effect unless -dataobj.enabled is set.")
 
-	grpcFlags := flag.NewFlagSet("", flag.ContinueOnError)
-	c.GRPCClientConfig.RegisterFlagsWithPrefix(prefix+"grpc", grpcFlags)
-	grpcFlags.VisitAll(func(grpcFlag *flag.Flag) {
-		f.Var(grpcFlag.Value, grpcFlag.Name, "Experimental: "+grpcFlag.Usage)
+	flagext.RegisterExperimental(f, func(f *flag.FlagSet) {
+		c.GRPCClientConfig.RegisterFlagsWithPrefix(prefix+"grpc", f)
 	})
 }
 

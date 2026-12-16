@@ -52,12 +52,12 @@ const (
 // maxConcurrency of them. Each scan holds one while it reads. The consumer holds at most one.
 //
 // The queued tasks grow with the stream count: every task references the decoded streams of its
-// object, one label set each.
+// object, one label set each. A task also references its opened object, with the metadata that the
+// open prefetched.
 //
 // nextRowsBatch is for the single consumer goroutine only. Err and Close are safe to call from
 // another one.
 type LogReader struct {
-	objects *OpenObjects
 	metrics *Metrics
 
 	// tasks are the section reads to run.
@@ -86,14 +86,13 @@ type LogReader struct {
 
 // NewLogReader starts scanning the tasks the iterator streams. It owns a cancellable
 // context for its scans and cancels it on Close, and it owns the iterator's lifetime.
-func NewLogReader(ctx context.Context, objects *OpenObjects, tasks *TaskIterator, maxConcurrency, batchSize int, metrics *Metrics) *LogReader {
+func NewLogReader(ctx context.Context, tasks *TaskIterator, maxConcurrency, batchSize int, metrics *Metrics) *LogReader {
 	maxConcurrency = max(maxConcurrency, 1)
 	batchSize = max(batchSize, 1)
 
 	parentCtx := ctx
 	ctx, cancel := context.WithCancel(ctx)
 	r := &LogReader{
-		objects:   objects,
 		metrics:   metrics,
 		tasks:     tasks,
 		parentCtx: parentCtx,
@@ -139,9 +138,9 @@ func (r *LogReader) runTasks(ctx context.Context, tasks *TaskIterator, maxConcur
 	group.SetLimit(maxConcurrency)
 
 	// Stop and wait for the scans however this frame ends, including a panic, which would
-	// otherwise unwind past the Wait below. Close promises that nothing reads an object after it
-	// is released, and a scan still blocked on the batch channel would find it closed. Cancel
-	// first, or Wait blocks on a send nobody will drain.
+	// otherwise unwind past the Wait below. Without this wait, a scan that still sends on the
+	// batch channel would panic on the closed channel. Cancel first, or Wait blocks on a send
+	// nobody will drain.
 	defer func() {
 		r.cancel()
 		_ = group.Wait()
@@ -166,12 +165,12 @@ func (r *LogReader) runTasks(ctx context.Context, tasks *TaskIterator, maxConcur
 
 					level.Error(util_log.Logger).Log(
 						"msg", "panic scanning a data object logs section",
-						"object", task.objectPath,
+						"object", task.object.path,
 						"section", task.sectionIdx,
 						"panic", panicked,
 						"stack", string(debug.Stack()),
 					)
-					err = fmt.Errorf("scanning data object %q logs section %d: %v", task.objectPath, task.sectionIdx, panicked)
+					err = fmt.Errorf("scanning data object %q logs section %d: %v", task.object.path, task.sectionIdx, panicked)
 					r.setErr(err)
 				}
 			}()
@@ -201,11 +200,7 @@ func (r *LogReader) runTasks(ctx context.Context, tasks *TaskIterator, maxConcur
 }
 
 func (r *LogReader) runTask(ctx context.Context, task ReadTask, batchSize int) (returnErr error) {
-	object, err := r.objects.get(ctx, task.objectPath)
-	if err != nil {
-		return err
-	}
-	section, err := object.logsSection(ctx, task.sectionIdx)
+	section, err := task.object.openLogsSection(ctx, task.sectionIdx)
 	if err != nil {
 		return err
 	}
@@ -308,9 +303,8 @@ func (r *LogReader) setErr(err error) {
 	}
 }
 
-// Close stops the planner and the scan workers, records the query's statistics, and releases
-// the objects. It blocks until both have exited, so nothing reads an object after it is
-// released.
+// Close stops the planner and the scan workers, and records the query's statistics. It blocks
+// until the planner and the scan workers have exited.
 //
 // Closing before the results are drained is not a failure, so Close reports no error for the
 // cancellation it causes.
@@ -332,12 +326,16 @@ func (r *LogReader) Close() error {
 	}
 	r.errClosingMu.Unlock()
 
-	// Stop the planner first and wait for it, so it has let go of the objects before the scans
-	// are cancelled and the objects released.
+	// Stop the planner and wait for it. The task channel is then closed, so drain below returns at
+	// once.
 	r.tasks.Abort(nil)
 
 	r.cancel()
 	<-r.stopped
+
+	// Drop the queued tasks, so the closed reader does not keep their opened objects and decoded
+	// streams alive until the query ends. The scan goroutine has exited, so nothing else reads them.
+	r.tasks.drain()
 
 	// Drain the queued batches, so the closed reader does not keep them alive until the query ends.
 	// Do not release them. The scans have exited, and the garbage collector frees their memory.
@@ -345,7 +343,6 @@ func (r *LogReader) Close() error {
 	}
 
 	r.recordStats()
-	r.objects.release()
 	return r.Err()
 }
 
@@ -356,6 +353,7 @@ func (r *LogReader) Close() error {
 //   - the decompressed row and byte counts
 //   - the section resolution time
 //   - the counts of logs objects and of index objects opened
+//   - the count of index objects that the sections resolver cache covered
 //   - the downloaded bytes of logs objects and of index objects
 //
 // The metrics get the object-store requests, the downloaded bytes and the metadata reads. Only the metrics count the
@@ -377,9 +375,9 @@ func (r *LogReader) recordStats() {
 
 	r.metrics.Record(r.capture)
 
-	// statsFrom sums the downloaded bytes and the opened objects of the regions whose root region
-	// belongs to one of the wanted components.
-	statsFrom := func(wanted ...string) (downloadedBytes, compactedObjects, uncompactedObjects int64) {
+	// statsFrom sums the downloaded bytes, the opened objects and the index objects resolved from
+	// the cache of the regions whose root region belongs to one of the wanted components.
+	statsFrom := func(wanted ...string) (downloadedBytes, compactedObjects, uncompactedObjects, indexResolvedFromCache int64) {
 		for root, tree := range r.capture.RootRegions() {
 			if !slices.Contains(wanted, componentForRootRegion(root.Name())) {
 				continue
@@ -390,17 +388,19 @@ func (r *LogReader) recordStats() {
 				}
 				compactedObjects += region.Int64Value(dataobj.StatObjectsOpenedCompacted)
 				uncompactedObjects += region.Int64Value(dataobj.StatObjectsOpenedUncompacted)
+				indexResolvedFromCache += region.Int64Value(metastore.StatMetastoreIndexObjectsResolvedFromCache)
 			}
 		}
-		return downloadedBytes, compactedObjects, uncompactedObjects
+		return downloadedBytes, compactedObjects, uncompactedObjects, indexResolvedFromCache
 	}
 
-	logsBytes, logsCompacted, logsUncompacted := statsFrom(componentStreamsReader, componentLogsReader)
-	indexBytes, indexCompacted, indexUncompacted := statsFrom(componentMetastore)
+	logsBytes, logsCompacted, logsUncompacted, _ := statsFrom(componentStreamsReader, componentLogsReader)
+	indexBytes, indexCompacted, indexUncompacted, indexResolvedFromCache := statsFrom(componentMetastore)
 	r.statsCtx.AddDataobjLogsCompactedObjectsCount(logsCompacted)
 	r.statsCtx.AddDataobjLogsUncompactedObjectsCount(logsUncompacted)
 	r.statsCtx.AddDataobjIndexCompactedObjectsCount(indexCompacted)
 	r.statsCtx.AddDataobjIndexUncompactedObjectsCount(indexUncompacted)
+	r.statsCtx.AddDataobjIndexObjectsResolvedFromCacheCount(indexResolvedFromCache)
 	r.statsCtx.AddDataobjLogsDownloadedBytes(logsBytes)
 	r.statsCtx.AddDataobjIndexDownloadedBytes(indexBytes)
 

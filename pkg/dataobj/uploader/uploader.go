@@ -21,12 +21,12 @@ const DefaultSHAPrefixSize = 2
 type Config struct {
 	// SHAPrefixSize is the number of hash characters in the directory name below the tenant
 	// directory of an object.
-	SHAPrefixSize int `yaml:"sha_prefix_size"`
+	SHAPrefixSize int `yaml:"sha_prefix_size" category:"experimental"`
 }
 
 // RegisterFlagsWithPrefix registers flags with the given prefix.
 func (cfg *Config) RegisterFlagsWithPrefix(prefix string, f *flag.FlagSet) {
-	f.IntVar(&cfg.SHAPrefixSize, prefix+"sha-prefix-size", DefaultSHAPrefixSize, "The size of the SHA prefix to use for generating object storage keys for data objects.")
+	f.IntVar(&cfg.SHAPrefixSize, prefix+"sha-prefix-size", DefaultSHAPrefixSize, "Experimental: The size of the SHA prefix to use for generating object storage keys for data objects.")
 }
 
 // Validate returns an error if the config holds a value that makes every upload fail.

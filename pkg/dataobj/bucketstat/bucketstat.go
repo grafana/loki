@@ -3,6 +3,10 @@
 //
 // They live in a package of their own, so that the packages that pkg/dataobj imports, such as
 // [pkg/dataobj/metadata], can read them.
+//
+// A query that the metastore gateway serves also counts the requests and the bytes of the reads that
+// the gateway made for it. An index lookup that the sections resolver cache answered sends no request
+// and downloads no byte.
 package bucketstat
 
 import "github.com/grafana/loki/v3/pkg/xcap"

@@ -381,8 +381,9 @@ type AnywhereCache struct {
 	Bucket string `json:"bucket,omitempty"`
 	// CreateTime: The creation time of the cache instance in RFC 3339 format.
 	CreateTime string `json:"createTime,omitempty"`
-	// Id: The ID of the resource, including the project number, bucket name and
-	// anywhere cache ID.
+	// Id: The ID of the resource, including the bucket name and Anywhere Cache ID,
+	// in the format {bucket}/{anywhereCacheId}. For example,
+	// example-bucket/us-east1-b.
 	Id string `json:"id,omitempty"`
 	// IngestOnWrite: Specifies whether objects are ingested into the cache upon
 	// write.
@@ -2979,8 +2980,8 @@ type RapidCache struct {
 	CacheType string `json:"cacheType,omitempty"`
 	// CreateTime: The creation time of the cache instance in RFC 3339 format.
 	CreateTime string `json:"createTime,omitempty"`
-	// Id: The ID of the resource, including the project number, bucket name and
-	// rapid cache ID.
+	// Id: The ID of the resource, including the bucket name and Rapid Cache ID, in
+	// the format {bucket}/{rapidCacheId}. For example, example-bucket/us-east1-b.
 	Id string `json:"id,omitempty"`
 	// IngestOnWrite: Specifies whether objects are ingested into the cache upon
 	// write.

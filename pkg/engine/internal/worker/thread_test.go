@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"strings"
 	"sync"
 	"testing"
@@ -15,6 +16,7 @@ import (
 	"github.com/oklog/ulid/v2"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/require"
+	"github.com/thanos-io/objstore"
 
 	"github.com/grafana/loki/v3/pkg/engine/internal/executor"
 	"github.com/grafana/loki/v3/pkg/engine/internal/planner/physical"
@@ -22,6 +24,7 @@ import (
 	"github.com/grafana/loki/v3/pkg/engine/internal/util/dag"
 	"github.com/grafana/loki/v3/pkg/engine/internal/workflow"
 	"github.com/grafana/loki/v3/pkg/util/arrowtest"
+	"github.com/grafana/loki/v3/pkg/util/rangeio"
 )
 
 // mockRecordSink records each Send call and total rows for testing.
@@ -181,6 +184,70 @@ func TestThread_runJob(t *testing.T) {
 			require.Contains(t, line, " task=deletion-sweep", line)
 		}
 	})
+
+	t.Run("reads data objects with a new buffer pool for each task", func(t *testing.T) {
+		peers := newTestPeerPair(t)
+		var graph dag.Graph[physical.Node]
+		graph.Add(&physical.DeletionSweep{NodeID: ulid.Make(), Tenant: "tenant"})
+
+		var pools []*rangeio.BufferPool
+		bucket := &ctxRecordingBucket{Bucket: objstore.NewInMemBucket()}
+		th := &thread{
+			Logger:     log.NewNopLogger(),
+			Metrics:    newMetrics(),
+			DataBucket: bucket,
+			NewRangeIOConfig: func() (rangeio.Config, error) {
+				cfg, err := rangeio.DefaultConfigWithBufferPool(rangeio.DefaultBufferPoolSize)
+				pools = append(pools, cfg.BufferPool)
+				return cfg, err
+			},
+		}
+
+		th.runJob(t.Context(), newJob(peers, graph))
+		peers.waitForTaskResult(t, 2*time.Second)
+		firstTaskCtx := bucket.lastContext()
+		th.runJob(t.Context(), newJob(peers, graph))
+		peers.waitForTaskResult(t, 2*time.Second)
+		secondTaskCtx := bucket.lastContext()
+
+		require.Len(t, pools, 2)
+		readSmallRange(firstTaskCtx, t)
+		require.Positive(t, pools[0].IdleBytes())
+		require.Zero(t, pools[1].IdleBytes())
+		readSmallRange(secondTaskCtx, t)
+		require.Positive(t, pools[1].IdleBytes())
+	})
+
+	t.Run("reports a failed result with the cause, closes the sinks and runs no task when the range I/O config cannot be built", func(t *testing.T) {
+		peers := newTestPeerPair(t)
+		var graph dag.Graph[physical.Node]
+		graph.Add(&physical.DeletionSweep{NodeID: ulid.Make(), Tenant: "tenant"})
+
+		sink := &streamSink{}
+		sink.lazyInit()
+		job := newJob(peers, graph)
+		job.Sinks[ulid.Make()] = sink
+
+		bucket := &ctxRecordingBucket{Bucket: objstore.NewInMemBucket()}
+		th := &thread{
+			Logger:     log.NewNopLogger(),
+			Metrics:    newMetrics(),
+			DataBucket: bucket,
+			NewRangeIOConfig: func() (rangeio.Config, error) {
+				return rangeio.Config{}, errors.New("no pool")
+			},
+		}
+
+		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+		defer cancel()
+		th.runJob(ctx, job)
+
+		result := peers.waitForResult(t, 2*time.Second)
+		require.Equal(t, workflow.TaskOutcomeFailed, result.Outcome)
+		require.EqualError(t, result.Error, "building the range I/O config of the task: no pool")
+		require.ErrorIs(t, sink.ctx.Err(), context.Canceled)
+		require.Nil(t, bucket.lastContext())
+	})
 }
 
 func TestStreamSinkCloseIsIdempotent(t *testing.T) {
@@ -197,7 +264,7 @@ func TestStreamSinkCloseIsIdempotent(t *testing.T) {
 
 type testPeerPair struct {
 	workerPeer  *wire.Peer
-	taskResults chan workflow.TaskOutcome
+	taskResults chan workflow.TaskResult
 }
 
 func newTestPeerPair(t *testing.T) *testPeerPair {
@@ -228,7 +295,7 @@ func newTestPeerPair(t *testing.T) *testPeerPair {
 	case schedulerConn = <-acceptedConn:
 	}
 
-	pair := &testPeerPair{taskResults: make(chan workflow.TaskOutcome, 10)}
+	pair := &testPeerPair{taskResults: make(chan workflow.TaskResult, 10)}
 
 	schedulerPeer := &wire.Peer{
 		Logger:  log.NewNopLogger(),
@@ -236,7 +303,7 @@ func newTestPeerPair(t *testing.T) *testPeerPair {
 		Conn:    schedulerConn,
 		Handler: func(_ context.Context, _ *wire.Peer, message wire.Message) error {
 			if msg, ok := message.(wire.TaskResultMessage); ok {
-				pair.taskResults <- msg.Result.Outcome
+				pair.taskResults <- msg.Result
 			}
 			return nil
 		},
@@ -261,12 +328,18 @@ func newTestPeerPair(t *testing.T) *testPeerPair {
 func (p *testPeerPair) waitForTaskResult(t *testing.T, timeout time.Duration) workflow.TaskOutcome {
 	t.Helper()
 
+	return p.waitForResult(t, timeout).Outcome
+}
+
+func (p *testPeerPair) waitForResult(t *testing.T, timeout time.Duration) workflow.TaskResult {
+	t.Helper()
+
 	select {
-	case outcome := <-p.taskResults:
-		return outcome
+	case result := <-p.taskResults:
+		return result
 	case <-time.After(timeout):
 		t.Fatal("timed out waiting for task result")
-		return 0
+		return workflow.TaskResult{}
 	}
 }
 
@@ -294,4 +367,59 @@ func TestWorkerNewJobClosesSourcesListedInAssignment(t *testing.T) {
 	var input nodeSource
 	err = job.Sources[stream.ULID].Bind(&input)
 	require.ErrorIs(t, err, wire.ErrConnClosed)
+}
+
+// ctxRecordingBucket keeps the context of the last call that reads the bucket.
+type ctxRecordingBucket struct {
+	objstore.Bucket
+
+	mu  sync.Mutex
+	ctx context.Context
+}
+
+func (b *ctxRecordingBucket) lastContext() context.Context {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.ctx
+}
+
+func (b *ctxRecordingBucket) record(ctx context.Context) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.ctx = ctx
+}
+
+func (b *ctxRecordingBucket) Get(ctx context.Context, name string) (io.ReadCloser, error) {
+	b.record(ctx)
+	return b.Bucket.Get(ctx, name)
+}
+
+func (b *ctxRecordingBucket) Iter(ctx context.Context, dir string, f func(string) error, options ...objstore.IterOption) error {
+	b.record(ctx)
+	return b.Bucket.Iter(ctx, dir, f, options...)
+}
+
+func (b *ctxRecordingBucket) Exists(ctx context.Context, name string) (bool, error) {
+	b.record(ctx)
+	return b.Bucket.Exists(ctx, name)
+}
+
+func (b *ctxRecordingBucket) Attributes(ctx context.Context, name string) (objstore.ObjectAttributes, error) {
+	b.record(ctx)
+	return b.Bucket.Attributes(ctx, name)
+}
+
+// readSmallRange reads 100 bytes with the range I/O config of ctx.
+func readSmallRange(ctx context.Context, t *testing.T) {
+	t.Helper()
+
+	err := rangeio.ReadRanges(ctx, zeroRangeReader{}, []rangeio.Range{{Data: make([]byte, 100)}})
+
+	require.NoError(t, err)
+}
+
+type zeroRangeReader struct{}
+
+func (zeroRangeReader) ReadRange(_ context.Context, r rangeio.Range) (int, error) {
+	return len(r.Data), nil
 }

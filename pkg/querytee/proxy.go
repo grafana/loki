@@ -91,8 +91,8 @@ type DataObjConfig struct {
 
 // RegisterFlags registers the flags of the data object config.
 func (cfg *DataObjConfig) RegisterFlags(f *flag.FlagSet) {
-	f.BoolVar(&cfg.Enabled, "dataobj.enabled", false, "Enable data objects.")
-	f.DurationVar(&cfg.StorageLag, "dataobj.storage-lag", dataobjconfig.DefaultStorageLag, "Delay after which data objects hold all the data.")
+	f.BoolVar(&cfg.Enabled, "dataobj.enabled", false, "Experimental: Enable data objects.")
+	f.DurationVar(&cfg.StorageLag, "dataobj.storage-lag", dataobjconfig.DefaultStorageLag, "Experimental: Delay after which data objects hold all the data.")
 }
 
 type ProxyConfig struct {

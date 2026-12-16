@@ -429,12 +429,19 @@ type rowBufferPageValueReader struct {
 
 func (r *rowBufferPageValueReader) ReadValues(values []Value) (n int, err error) {
 	for n < len(values) && r.rowIndex < len(r.page.rows) {
-		for n < len(values) && r.valueIndex < len(r.page.rows[r.rowIndex]) {
-			if v := r.page.rows[r.rowIndex][r.valueIndex]; v.columnIndex == r.columnIndex {
-				values[n] = v
+		row, i := r.page.rows[r.rowIndex], r.valueIndex
+		for ; i < len(row); i++ {
+			if row[i].columnIndex == r.columnIndex {
+				if n == len(values) {
+					break // resume at this value on the next call
+				}
+				values[n] = row[i]
 				n++
 			}
-			r.valueIndex++
+		}
+		if i < len(row) {
+			r.valueIndex = i
+			break
 		}
 		r.rowIndex++
 		r.valueIndex = 0

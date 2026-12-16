@@ -3,6 +3,7 @@
 package delta
 
 import (
+	"math"
 	"simd/archsimd"
 
 	"github.com/parquet-go/bitpack/unsafecast"
@@ -69,13 +70,16 @@ var (
 )
 
 // decodeByteArrayLengths computes the exclusive prefix sum of lengths into
-// offsets, returning the total and the first negative length if any (the
-// caller reports it as a data corruption error).
+// offsets, returning the total, the first negative length if any (the caller
+// reports it as a data corruption error), and whether any prefix sum reached
+// 2^31 (the total may then have wrapped around).
 //
 // Unlike the assembly version, which reported any negative length as -1,
 // this reports the first negative value exactly like the purego version.
-func decodeByteArrayLengths(offsets []uint32, lengths []int32) (uint32, int32) {
+func decodeByteArrayLengths(offsets []uint32, lengths []int32) (uint32, int32, bool) {
 	lastOffset := uint32(0)
+	seen := uint32(0)
+	large := false
 	i := 0
 	switch {
 	case archsimd.X86.AVX512() && len(lengths) >= 16:
@@ -98,6 +102,7 @@ func decodeByteArrayLengths(offsets []uint32, lengths []int32) (uint32, int32) {
 		// the vector-resident carry costs one add (the prefix ladders
 		// pipeline across chunks; only the carry is serial).
 		carry := zero
+		sums := zero
 		cl := unsafecast.Slice[[16]int32](lengths)
 		co := unsafecast.Slice[[16]uint32](offsets)
 		for j := 0; j < len(cl) && j < len(co); j, i = j+1, i+16 {
@@ -112,9 +117,11 @@ func decodeByteArrayLengths(offsets []uint32, lengths []int32) (uint32, int32) {
 			s = s.Add(s.Permute(idx8).Merge(zero, m8))
 			ex := s.Permute(idx1).Merge(zero, m1).Add(carry)
 			ex.AsUint32x16().StoreSlice(co[j][:])
+			sums = sums.Or(ex)
 			carry = carry.Add(s.Permute(last))
 		}
 		lastOffset = uint32(carry.GetLo().GetLo().GetElem(0))
+		large = sums.Less(zero).ToBits() != 0
 		archsimd.ClearAVXUpperBits()
 	case archsimd.X86.AVX2() && len(lengths) >= 8:
 		zero := archsimd.BroadcastInt32x8(0)
@@ -130,6 +137,7 @@ func decodeByteArrayLengths(offsets []uint32, lengths []int32) (uint32, int32) {
 		m4 := iota8.Greater(archsimd.BroadcastInt32x8(3))
 		last := archsimd.LoadUint32x8Slice(lastLanex8[:])
 		carry := zero
+		sums := zero
 		cl := unsafecast.Slice[[8]int32](lengths)
 		co := unsafecast.Slice[[8]uint32](offsets)
 		for j := 0; j < len(cl) && j < len(co); j, i = j+1, i+8 {
@@ -146,19 +154,25 @@ func decodeByteArrayLengths(offsets []uint32, lengths []int32) (uint32, int32) {
 			// total: shift the inclusive sums up one lane.
 			ex := s.Permute(idx1).Merge(zero, m1).Add(carry)
 			ex.AsUint32x8().StoreSlice(co[j][:])
+			sums = sums.Or(ex)
 			carry = carry.Add(s.Permute(last))
 		}
 		lastOffset = uint32(carry.GetLo().GetElem(0))
+		large = sums.Less(zero).ToBits() != 0
 		archsimd.ClearAVXUpperBits()
 	}
+	// The vector loops accumulate the exclusive prefix sums, which leaves out
+	// the one they end on.
+	seen |= lastOffset
 	for ; i < len(lengths); i++ {
 		n := lengths[i]
 		if n < 0 {
-			return lastOffset, n
+			return lastOffset, n, false
 		}
 		offsets[i] = lastOffset
 		lastOffset += uint32(n)
+		seen |= lastOffset
 	}
 	offsets[len(lengths)] = lastOffset
-	return lastOffset, 0
+	return lastOffset, 0, large || seen > math.MaxInt32
 }
