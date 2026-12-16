@@ -64,7 +64,7 @@ func NewDecoder(consumer string, reg prometheus.Registerer) (*Decoder, error) {
 // Returns the decoded logproto.Stream, parsed labels, and any error encountered.
 func (d *Decoder) Decode(data []byte) (logproto.Stream, labels.Labels, error) {
 	if err := decodeStream(data, d.stream); err != nil {
-		d.recordDecodeFailure(err)
+		d.decodeFailures.WithLabelValues(d.consumer, "invalid_record").Inc()
 		return logproto.Stream{}, labels.EmptyLabels(), err
 	}
 
@@ -88,37 +88,17 @@ func (d *Decoder) Decode(data []byte) (logproto.Stream, labels.Labels, error) {
 func (d *Decoder) DecodeWithoutLabels(data []byte) (logproto.Stream, error) {
 	if len(data) == 0 {
 		err := errors.New("empty data received")
-		d.recordDecodeFailure(err)
+		d.decodeFailures.WithLabelValues(d.consumer, "invalid_record").Inc()
 		return logproto.Stream{}, err
 	}
 
 	stream := logproto.Stream{}
 	if err := decodeStream(data, &stream); err != nil {
-		d.recordDecodeFailure(err)
+		d.decodeFailures.WithLabelValues(d.consumer, "invalid_record").Inc()
 		return logproto.Stream{}, err
 	}
 
 	return stream, nil
-}
-
-// LegacyRecordError identifies a valid flat record that the nested-only decoder rejects.
-type LegacyRecordError struct {
-	cause error
-}
-
-func (e *LegacyRecordError) Error() string {
-	return fmt.Sprintf("legacy flat Kafka record is no longer supported: %v", e.cause)
-}
-
-func (e *LegacyRecordError) Unwrap() error { return e.cause }
-
-func (d *Decoder) recordDecodeFailure(err error) {
-	reason := "invalid_record"
-	var legacy *LegacyRecordError
-	if errors.As(err, &legacy) {
-		reason = "legacy_format"
-	}
-	d.decodeFailures.WithLabelValues(d.consumer, reason).Inc()
 }
 
 // StreamLabels returns the labels of the stream a record carries, without decoding its entries.
@@ -150,11 +130,6 @@ func StreamLabels(data []byte) ([]byte, error) {
 func decodeStream(data []byte, into *logproto.Stream) error {
 	var nested logproto.InternalStreamAdapter
 	if err := nested.Unmarshal(data); err != nil {
-		// Classify legacy records only on failure; they are never returned to consumers.
-		var flat logproto.Stream
-		if flat.Unmarshal(data) == nil && (len(flat.Entries) > 0 || flat.Hash != 0) {
-			return &LegacyRecordError{cause: err}
-		}
 		return fmt.Errorf("failed to unmarshal nested stream: %w", err)
 	}
 	nested.ToStream(into)

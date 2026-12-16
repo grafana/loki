@@ -669,7 +669,7 @@ func TestProcessRecordBatch(t *testing.T) {
 		previousBatch bool
 	}{
 		{name: "skip malformed records", bad: []byte("not-protobuf"), reason: "invalid_record"},
-		{name: "skip legacy records", bad: legacyData, reason: "legacy_format"},
+		{name: "skip legacy records", bad: legacyData, reason: "invalid_record"},
 		{name: "indexing failure in first batch", bad: []byte("not-protobuf"), failIndexing: true},
 		{name: "indexing failure after successful batch", bad: []byte("not-protobuf"), failIndexing: true, previousBatch: true},
 	} {

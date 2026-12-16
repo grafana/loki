@@ -1,7 +1,6 @@
 package kafka
 
 import (
-	"errors"
 	"fmt"
 	"math/rand"
 	"strings"
@@ -281,8 +280,8 @@ func TestDecoderFailures(t *testing.T) {
 		decodeReason        string
 		withoutLabelsReason string
 	}{
-		{"legacy entries", legacyData, "legacy_format", "legacy_format"},
-		{"legacy hash only", legacyHashOnlyData, "legacy_format", "legacy_format"},
+		{"legacy entries", legacyData, "invalid_record", "invalid_record"},
+		{"legacy hash only", legacyHashOnlyData, "invalid_record", "invalid_record"},
 		{"malformed", []byte("invalid data"), "invalid_record", "invalid_record"},
 		{"truncated nested", valid[:len(valid)-1], "invalid_record", "invalid_record"},
 		{"truncated flat", legacyData[:len(legacyData)-1], "invalid_record", "invalid_record"},
@@ -311,8 +310,6 @@ func TestDecoderFailures(t *testing.T) {
 						require.NoError(t, err)
 					} else {
 						require.Error(t, err)
-						var legacyErr *LegacyRecordError
-						require.Equal(t, method.reason == "legacy_format", errors.As(err, &legacyErr))
 					}
 
 					// The next valid record must decode cleanly.

@@ -933,8 +933,7 @@ func TestProcessor_AppendErrors(t *testing.T) {
 		require.NoError(t, testutil.GatherAndCompare(reg, strings.NewReader(`
 # HELP loki_kafka_decode_failures_total Number of Kafka records that failed decoding, by consumer and reason.
 # TYPE loki_kafka_decode_failures_total counter
-loki_kafka_decode_failures_total{consumer="dataobj-builder",reason="invalid_record"} 1
-loki_kafka_decode_failures_total{consumer="dataobj-builder",reason="legacy_format"} 1
+loki_kafka_decode_failures_total{consumer="dataobj-builder",reason="invalid_record"} 2
 `), "loki_kafka_decode_failures_total"))
 	})
 }

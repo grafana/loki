@@ -86,9 +86,6 @@ func (m *InternalPushRequest) GetFormat() string {
 type InternalStreamAdapter struct {
 	Labels string `protobuf:"bytes,1,opt,name=labels,proto3" json:"labels"`
 	// hash contains the original hash of the stream.
-	//
-	// Fields 2 and 3 use different wire types from StreamAdapter so legacy records
-	// with entries fail decoding instead of silently losing their logs.
 	Hash uint64 `protobuf:"varint,2,opt,name=hash,proto3" json:"-"`
 	// resourceLogs carries every entry of the stream, so a stream that shares nothing still
 	// carries one group whose attribute lists are both empty.

@@ -82,7 +82,7 @@ With time sharding enabled, entries are sorted within each resource/scope group 
 
 Kafka writes always use nested records. All services consuming log records from Kafka, including partition ingesters, pattern ingesters, data object builders, and logline index builders, must support this format (Loki 4.0 or later).
 
-Kafka consumers no longer decode legacy flat records. Undecodable records are skipped, logged with their offset, and counted in `loki_kafka_decode_failures_total`, labeled by `consumer` and `reason`. The `legacy_format` reason identifies valid flat records; malformed records use `invalid_record`, and consumers that parse stream labels also report `invalid_labels`. Skipped records aren't ingested by the consumer that rejects them.
+Kafka consumers no longer decode legacy flat records. Undecodable records are skipped, logged with their offset, and counted in `loki_kafka_decode_failures_total`, labeled by `consumer` and `reason`. Records that fail decoding, including legacy records, use the `invalid_record` reason; consumers that parse stream labels also report `invalid_labels`. Skipped records aren't ingested by the consumer that rejects them.
 
 Before upgrading consumers, ensure every Kafka-writing distributor writes nested records, using an intermediate release that supports both formats if necessary. Wait until all legacy records have expired and cannot be replayed. Allow for the configured Kafka retention period, not just current consumer lag. Do not roll distributors back to writing flat records while nested-only consumers are deployed.
 
