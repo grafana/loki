@@ -217,7 +217,7 @@ func (p *kafkaPositions) ensure(ctx context.Context, partitions int32) error {
 	adm := kadm.NewClient(p.writer)
 	topics, err := adm.ListTopics(ctx, p.cfg.Topic)
 	if err != nil {
-		return fmt.Errorf("failed to list the positions topic: %w", err)
+		return fmt.Errorf("failed to list the positions topic through -kafka.writer.address %s: %w", p.cfg.WriterConfig.Address, err)
 	}
 	if t, ok := topics[p.cfg.Topic]; ok && t.Err == nil {
 		if int32(len(t.Partitions)) >= partitions {

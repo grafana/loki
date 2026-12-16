@@ -238,13 +238,12 @@ func New(kafkaCfg kafka.Config, cfg Config, schemaCfg config.SchemaConfig, chunk
 	s.closers = []func(){writer.stop, ix.shipper.stop}
 	s.shutdownMarkerPath = cfg.ShutdownMarkerPath
 	s.positionsInterval = cfg.PositionsInterval
+	// The positions producer uses the writer's address and client ID, as
+	// distributors do, since some clusters serve produces and fetches on
+	// different addresses. Partition ingesters never produce, so a config
+	// copied from theirs must add them.
 	positionsCfg := readerCfg
 	positionsCfg.Topic = cfg.positionsTopic()
-	// The positions topic is in the cluster that the chunk-builder reads, and
-	// a start reads its newest record back with a reader client. So its
-	// producer uses the reader's address too: as for partition ingesters, the
-	// writer's is usually unset, and defaults to localhost.
-	positionsCfg.WriterConfig = readerCfg.ReaderConfig
 	s.newPositions = func() (positionsStore, error) {
 		return newKafkaPositions(positionsCfg, partitionID, int(cfg.PositionsMaxBytes), cfg.PositionsTopicRetention, cfg.PositionsTopicCreate, kafkaReg, partitionLogger)
 	}

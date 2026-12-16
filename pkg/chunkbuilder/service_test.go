@@ -248,37 +248,18 @@ func TestService_ResumesFromTheCommittedOffset(t *testing.T) {
 	require.Equal(t, float64(2), testutil.ToFloat64(m.records))
 }
 
-// The positions topic is in the cluster that the chunk-builder reads, so a
+// The positions producer uses the writer's address, as distributors do, so a
 // chunk-builder configured as a partition ingester, with the reader's address
-// only, writes its positions there, not to the writer's default address.
-func TestService_WritesPositionsToTheClusterItReads(t *testing.T) {
-	ctx := testContext(t)
+// only, fails to start with an error that names the flag to set.
+func TestService_ProducesPositionsThroughTheWriterAddress(t *testing.T) {
 	kafkaCfg := testKafkaConfig(t, 1)
-	producer := newTestProducer(t, kafkaCfg)
-	rec := flatRecord(t, 0, "tenant-a", `{app="test"}`, base, "line")
-	produce(t, producer, rec)
 	kafkaCfg.WriterConfig.Address = "127.0.0.1:1" // Nothing listens there.
-
 	cfg := testConfig(t, 0)
 	cfg.ConsumerGroup = "test-positions-address"
 	s, err := newTestKafkaService(kafkaCfg, cfg, prometheus.NewRegistry())
 	require.NoError(t, err)
-	require.NoError(t, services.StartAndAwaitRunning(ctx, s))
-	m := s.builder.metrics
-	require.Eventually(t, func() bool {
-		return testutil.ToFloat64(m.lastOffset) == float64(rec.Offset)
-	}, 10*time.Second, 10*time.Millisecond)
-	// The stop's last commit produces a record, which the next start reads.
-	require.NoError(t, services.StopAndAwaitTerminated(context.Background(), s))
-	require.Equal(t, 1.0, testutil.ToFloat64(m.positionsRecords))
-
-	s, err = newTestKafkaService(kafkaCfg, cfg, prometheus.NewRegistry())
-	require.NoError(t, err)
-	require.NoError(t, services.StartAndAwaitRunning(ctx, s))
-	t.Cleanup(func() {
-		require.NoError(t, services.StopAndAwaitTerminated(context.Background(), s))
-	})
-	require.Equal(t, 1.0, testutil.ToFloat64(s.builder.metrics.restartStarts.WithLabelValues(startFromRecord)))
+	err = services.StartAndAwaitRunning(testContext(t), s)
+	require.ErrorContains(t, err, "-kafka.writer.address 127.0.0.1:1")
 }
 
 // With -chunk-builder.start-from-end, a partition that the consumer group has
