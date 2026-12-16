@@ -787,6 +787,75 @@ func (c *MemChunk) SerializeForCheckpointTo(chk, head io.Writer) error {
 	return err
 }
 
+// A BlockInfo describes a cut block of a chunk, for a checkpoint that holds the
+// blocks apart from the rest of the chunk (see
+// SerializeForCheckpointWithoutBlocksTo).
+type BlockInfo struct {
+	// Ref is where the chunk's BlockStore holds the block, or zero.
+	Ref BlockRef
+	// Bytes are the compressed bytes of the block. They must not be written
+	// to.
+	Bytes            []byte
+	NumEntries       int
+	MinT, MaxT       int64
+	UncompressedSize int
+}
+
+// SerializeForCheckpointWithoutBlocksTo is SerializeForCheckpointTo, except
+// that chk holds the chunk without its cut blocks, which it returns in order,
+// so the caller can write them apart: for example only their refs, if a
+// BlockStore holds them.
+func (c *MemChunk) SerializeForCheckpointWithoutBlocksTo(chk, head io.Writer) ([]BlockInfo, error) {
+	// The head goes first, as in SerializeForCheckpointTo.
+	if err := c.head.CheckpointTo(head); err != nil {
+		return nil, err
+	}
+	withoutBlocks := *c
+	withoutBlocks.blocks = nil
+	if _, err := withoutBlocks.writeTo(chk, true); err != nil {
+		return nil, err
+	}
+	blocks := make([]BlockInfo, len(c.blocks))
+	for i, b := range c.blocks {
+		blocks[i] = BlockInfo{Ref: b.ref, Bytes: b.b, NumEntries: b.numEntries, MinT: b.mint, MaxT: b.maxt, UncompressedSize: b.uncompressedSize}
+	}
+	return blocks, nil
+}
+
+// MemchunkFromCheckpointWithoutBlocks rebuilds a chunk from the output of
+// SerializeForCheckpointWithoutBlocksTo, chk and head, and its blocks, in
+// order. Blocks with a ref are held by s, which also stores the blocks that
+// the chunk cuts from now on; the caller must call Release once nothing reads
+// the chunk any more. Without a store, every block must be on the heap.
+func MemchunkFromCheckpointWithoutBlocks(chk, head []byte, blocks []BlockInfo, desiredIfNotUnordered HeadBlockFmt, blockSize, targetSize int, s BlockStore) (*MemChunk, error) {
+	mc, err := MemchunkFromCheckpoint(chk, head, desiredIfNotUnordered, blockSize, targetSize)
+	if err != nil {
+		return nil, err
+	}
+	if len(mc.blocks) != 0 {
+		return nil, errors.New("the checkpoint of the chunk holds blocks")
+	}
+	mc.blocks = make([]block, 0, len(blocks))
+	for _, b := range blocks {
+		if b.Ref != 0 && s == nil {
+			return nil, errors.New("a block is in a block store, but the chunk has none")
+		}
+		mc.blocks = append(mc.blocks, block{
+			b:                b.Bytes,
+			ref:              b.Ref,
+			numEntries:       b.NumEntries,
+			mint:             b.MinT,
+			maxt:             b.MaxT,
+			uncompressedSize: b.UncompressedSize,
+		})
+		mc.cutBlockSize += len(b.Bytes)
+	}
+	mc.store = s
+	// The size of chk is not the chunk's; writeTo sets it again.
+	mc.compressedSize = 0
+	return mc, nil
+}
+
 func (c *MemChunk) CheckpointSize() (chunk, head int) {
 	return c.BytesSize(), c.head.CheckpointSize()
 }

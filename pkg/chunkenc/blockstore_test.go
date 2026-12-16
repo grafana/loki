@@ -192,3 +192,56 @@ func TestBlockStore_RewriteCopiesStoredBlocks(t *testing.T) {
 	require.NoError(t, it.Close())
 	require.Equal(t, 300, n)
 }
+
+// A chunk rebuilt from its checkpoint without blocks, and its blocks, is the
+// same chunk: the same bytes, and the same bytes after more appends.
+func TestBlockStore_CheckpointWithoutBlocksRoundTrips(t *testing.T) {
+	for name, withStore := range map[string]bool{"stored blocks": true, "heap blocks": false} {
+		t.Run(name, func(t *testing.T) {
+			orig := newBlockStoreTestChunk()
+			var store BlockStore
+			if withStore {
+				s := newTestBlockStore(t)
+				orig.SetBlockStore(s)
+				store = s
+			}
+			fillStoreTestChunk(t, orig, 300, func(i int) int64 { return int64(i) })
+			require.Greater(t, orig.BlockCount(), 1)
+
+			var chk, head bytes.Buffer
+			blocks, err := orig.SerializeForCheckpointWithoutBlocksTo(&chk, &head)
+			require.NoError(t, err)
+			require.Len(t, blocks, orig.BlockCount())
+			for _, b := range blocks {
+				require.Equal(t, withStore, b.Ref != 0)
+			}
+			full, _, _ := checkpointBytes(t, orig)
+			require.Less(t, chk.Len(), len(full), "the chunk's form holds no blocks")
+
+			rebuilt, err := MemchunkFromCheckpointWithoutBlocks(chk.Bytes(), head.Bytes(), blocks, UnorderedWithStructuredMetadataHeadBlockFmt, 1<<10, 1<<20, store)
+			require.NoError(t, err)
+			_, _, want := checkpointBytes(t, orig)
+			_, _, got := checkpointBytes(t, rebuilt)
+			require.Equal(t, want, got)
+
+			// Both continue, so the rebuilt chunk cuts the same blocks.
+			more := func(i int) int64 { return int64(300 + i) }
+			fillStoreTestChunk(t, orig, 200, more)
+			fillStoreTestChunk(t, rebuilt, 200, more)
+			_, _, want = checkpointBytes(t, orig)
+			_, _, got = checkpointBytes(t, rebuilt)
+			require.Equal(t, want, got)
+		})
+	}
+
+	t.Run("a stored block needs a store", func(t *testing.T) {
+		c := newBlockStoreTestChunk()
+		c.SetBlockStore(newTestBlockStore(t))
+		fillStoreTestChunk(t, c, 300, func(i int) int64 { return int64(i) })
+		var chk, head bytes.Buffer
+		blocks, err := c.SerializeForCheckpointWithoutBlocksTo(&chk, &head)
+		require.NoError(t, err)
+		_, err = MemchunkFromCheckpointWithoutBlocks(chk.Bytes(), head.Bytes(), blocks, UnorderedWithStructuredMetadataHeadBlockFmt, 1<<10, 1<<20, nil)
+		require.Error(t, err)
+	})
+}
