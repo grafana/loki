@@ -47,7 +47,9 @@ func chunkLines(t *testing.T, c checkpointChunk, cfg Config) []string {
 	period := testSchemaConfig("2020-10-24:v13").Configs[0]
 	_, headFmt, err := period.ChunkFormat()
 	require.NoError(t, err)
-	mc, err := chunkenc.MemchunkFromCheckpoint(c.data, c.head, headFmt, cfg.BlockSize, cfg.TargetChunkSize)
+	// The test's chunks keep their blocks on the heap, so the checkpoint
+	// holds them.
+	mc, err := memchunkFromCheckpoint(cfg, c, headFmt, nil)
 	require.NoError(t, err)
 	return memChunkLines(t, mc)
 }

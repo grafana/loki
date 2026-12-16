@@ -2729,8 +2729,10 @@ partition_ring:
 # Experimental: keep the compressed blocks that chunks cut in memory-mapped
 # segment files under -chunk-builder.checkpoint-directory instead of in memory,
 # so the chunks being built keep only the raw entries of their heads in memory.
-# The kernel pages the blocks in when a chunk is uploaded or checkpointed. A
-# block stays in memory when the disk is full or failing.
+# The kernel pages a block in when its chunk is uploaded. Checkpoints reference
+# the blocks instead of copying them, so the segments outlive the process, and a
+# restart maps them again. A block stays in memory when the disk is full or
+# failing.
 # CLI flag: -chunk-builder.block-store-enabled
 [block_store_enabled: <boolean> | default = false]
 

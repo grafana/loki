@@ -361,7 +361,17 @@ func (s *Service) starting(ctx context.Context) error {
 	// The block store starts before the restore, which moves the blocks of
 	// a checkpoint into it.
 	if s.blockStore != nil {
-		if err := s.blockStore.start(); err != nil {
+		// The checkpoints in the directory may reference the segments of
+		// the last process.
+		seqs, err := checkpointFiles(s.checkpointDir)
+		if err == nil {
+			var newest uint64
+			if len(seqs) > 0 {
+				newest = seqs[0]
+			}
+			err = s.blockStore.start(newest)
+		}
+		if err != nil {
 			s.closeWatcher()
 			s.close()
 			return err
@@ -525,6 +535,10 @@ func (s *Service) stopping(failureCase error) error {
 		if prepared {
 			// Everything is durable, and the partition may get another owner.
 			s.checkpointer.remove()
+			if s.blockStore != nil {
+				// No checkpoint references the segments any more.
+				s.blockStore.removeOnClose()
+			}
 		} else if err := s.checkpointer.checkpoint(time.Now()); err != nil {
 			// Nothing consumes, flushes or ships any more, so the checkpoint
 			// holds what the stop discards.
@@ -670,9 +684,7 @@ func (s *Service) newCheckpointer() error {
 		return err
 	}
 	if s.blockStore != nil {
-		// A checkpoint reads every block, which makes its pages recently
-		// used again.
-		c.afterCheckpoint = s.blockStore.cool
+		c.blocks = s.blockStore
 	}
 	s.checkpointer = c
 	return nil

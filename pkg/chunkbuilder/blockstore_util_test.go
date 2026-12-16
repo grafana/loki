@@ -46,6 +46,20 @@ func (s *poisonBlockStore) Release(ref chunkenc.BlockRef, n int) {
 	delete(s.blocks, ref)
 }
 
+// lookup implements blockResolver, for a checkpoint of the same process.
+func (s *poisonBlockStore) lookup(ref chunkenc.BlockRef, n int) ([]byte, error) {
+	s.mtx.Lock()
+	defer s.mtx.Unlock()
+	b, ok := s.blocks[ref]
+	if !ok || len(b) != n {
+		return nil, errBadBlock
+	}
+	return b[:n:n], nil
+}
+
+// retain implements blockResolver. The store holds a block until its release.
+func (s *poisonBlockStore) retain(chunkenc.BlockRef, int) {}
+
 // live returns the number of blocks the store holds.
 func (s *poisonBlockStore) live() int {
 	s.mtx.Lock()

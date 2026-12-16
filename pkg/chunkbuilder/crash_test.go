@@ -266,8 +266,19 @@ func (h *crashHarness) start() {
 		h.blocks.close() // The process ended, and its mappings with it.
 	}
 	if h.dir != "" {
+		// The segments survive the crash, as the checkpoints that reference
+		// them do, unless the disk damages them.
+		if h.flaky && h.rng.IntN(6) == 0 {
+			damageSegment(t, h.rng, filepath.Join(h.dir, blockStoreDir))
+		}
+		seqs, err := checkpointFiles(h.dir)
+		require.NoError(t, err)
+		var newest uint64
+		if len(seqs) > 0 {
+			newest = seqs[0]
+		}
 		h.blocks = newBlockStore(filepath.Join(h.dir, blockStoreDir), 8<<10, 0, m, logger)
-		require.NoError(t, h.blocks.start())
+		require.NoError(t, h.blocks.start(newest))
 		t.Cleanup(h.blocks.close)
 		b.blockStore = h.blocks
 	} else {
@@ -328,6 +339,7 @@ func (h *crashHarness) start() {
 	if h.dir != "" {
 		h.checkpointer, err = newCheckpointer(h.dir, checkpointHeader{topic: testTopic, partition: 0, run: run, settings: settings}, b, next, ix.shipped.Load, m, logger)
 		require.NoError(t, err)
+		h.checkpointer.blocks = h.blocks
 		if restored != nil && (!h.flaky || h.rng.IntN(4) != 0) {
 			// As the service, so the newest checkpoint is of this run.
 			require.NoError(t, h.checkpointer.checkpoint(h.now))
@@ -478,6 +490,26 @@ func (h *crashHarness) requireNoEntryInTwoChunks() {
 			seen[p] = struct{}{}
 		}
 	}
+}
+
+// damageSegment flips a byte of a random segment in dir, or removes it.
+func damageSegment(t *testing.T, rng *rand.Rand, dir string) {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil || len(entries) == 0 {
+		return
+	}
+	path := filepath.Join(dir, entries[rng.IntN(len(entries))].Name())
+	if rng.IntN(2) == 0 {
+		require.NoError(t, os.Remove(path))
+		return
+	}
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	// The written part of a segment is at its start.
+	i := rng.IntN(min(len(data), 2048))
+	data[i]++
+	require.NoError(t, os.WriteFile(path, data, 0o600))
 }
 
 // corruptNewestCheckpoint flips a byte in the middle of the newest checkpoint

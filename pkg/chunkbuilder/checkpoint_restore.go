@@ -31,9 +31,22 @@ const (
 	checkpointIgnoredPastEnd = "past_end"
 	// The consumer group's commit is past the record's W.
 	checkpointIgnoredCommitted = "committed"
+	// A block it references is missing from the block store, corrupt, or
+	// the block store is off.
+	checkpointIgnoredBlocks = "blocks"
 )
 
-var checkpointIgnoredReasons = []string{checkpointIgnoredCorrupt, checkpointIgnoredTopic, checkpointIgnoredSettings, checkpointIgnoredRun, checkpointIgnoredPastEnd, checkpointIgnoredCommitted}
+var checkpointIgnoredReasons = []string{checkpointIgnoredCorrupt, checkpointIgnoredTopic, checkpointIgnoredSettings, checkpointIgnoredRun, checkpointIgnoredPastEnd, checkpointIgnoredCommitted, checkpointIgnoredBlocks}
+
+// A blockResolver finds the blocks that a checkpoint references in the block
+// store.
+type blockResolver interface {
+	// lookup returns the n bytes of the block at ref, checked, or
+	// errBadBlock.
+	lookup(ref chunkenc.BlockRef, n int) ([]byte, error)
+	// retain makes the block at ref live again, for a restored chunk.
+	retain(ref chunkenc.BlockRef, n int)
+}
 
 // errUnusableCheckpoint ends the read of a checkpoint that a start cannot use.
 var errUnusableCheckpoint = errors.New("the start cannot use the checkpoint")
@@ -69,6 +82,9 @@ type restoredCheckpoint struct {
 type restoredStream struct {
 	s   *stream
 	raw uint64
+	// stored are the blocks of its chunks that the block store holds, which
+	// install retains.
+	stored []checkpointBlock
 }
 
 // load returns the newest checkpoint that a start can restore with rec, the
@@ -129,6 +145,8 @@ func (l *checkpointLoader) read(seq uint64, b *builder, rec *positionsRecord, co
 	switch {
 	case reason != "":
 		return nil, reason, nil
+	case errors.Is(err, errBadBlock):
+		return nil, checkpointIgnoredBlocks, err
 	case err != nil:
 		return nil, checkpointIgnoredCorrupt, err
 	}
@@ -214,6 +232,7 @@ func (k *restoredCheckpoint) restoreStream(b *builder, cs checkpointStream, rec 
 		p.gen = math.MaxUint64
 		s.pending = append(s.pending, p)
 	}
+	var stored []checkpointBlock
 	for i, cc := range cs.chunks {
 		if !cc.closed && i != len(cs.chunks)-1 {
 			return fmt.Errorf("%w: an open chunk before the last chunk of the stream %s", errCorruptCheckpoint, cs.labels)
@@ -221,9 +240,14 @@ func (k *restoredCheckpoint) restoreStream(b *builder, cs checkpointStream, rec 
 		if cc.start.before(durable) {
 			continue
 		}
-		c, err := restoreChunk(b.cfg, b.schemaCfg, cc, now)
+		c, err := restoreChunk(b.cfg, b.schemaCfg, cc, now, b.blockStore)
 		if err != nil {
 			return fmt.Errorf("the stream %s: %w", cs.labels, err)
+		}
+		for _, blk := range cc.blocks {
+			if blk.ref != 0 {
+				stored = append(stored, blk)
+			}
 		}
 		s.chunks = append(s.chunks, c)
 		if c.through.After(s.highest) {
@@ -232,13 +256,14 @@ func (k *restoredCheckpoint) restoreStream(b *builder, cs checkpointStream, rec 
 	}
 	k.chunks += len(s.chunks)
 	k.pending += len(s.pending)
-	k.streams = append(k.streams, restoredStream{s: s, raw: raw})
+	k.streams = append(k.streams, restoredStream{s: s, raw: raw, stored: stored})
 	return nil
 }
 
 // restoreChunk rebuilds cc, a chunk of a checkpoint, as appended to last at
-// now.
-func restoreChunk(cfg Config, schemaCfg config.SchemaConfig, cc checkpointChunk, now time.Time) (*chunkDesc, error) {
+// now. The blocks that cc references in store read straight from its mapping,
+// once their checksums match.
+func restoreChunk(cfg Config, schemaCfg config.SchemaConfig, cc checkpointChunk, now time.Time, store chunkenc.BlockStore) (*chunkDesc, error) {
 	period, ok := periodStartingAt(schemaCfg, cc.period)
 	if !ok {
 		return nil, fmt.Errorf("%w: no schema period starts at %d", errCorruptCheckpoint, cc.period)
@@ -250,9 +275,9 @@ func restoreChunk(cfg Config, schemaCfg config.SchemaConfig, cc checkpointChunk,
 	if format != cc.format {
 		return nil, fmt.Errorf("%w: a chunk of format %d in a period of format %d", errCorruptCheckpoint, cc.format, format)
 	}
-	mc, err := chunkenc.MemchunkFromCheckpoint(cc.data, cc.head, headFmt, cfg.BlockSize, cfg.TargetChunkSize)
+	mc, err := memchunkFromCheckpoint(cfg, cc, headFmt, store)
 	if err != nil {
-		return nil, fmt.Errorf("%w: a chunk: %v", errCorruptCheckpoint, err)
+		return nil, err
 	}
 	return &chunkDesc{
 		mc:           mc,
@@ -269,6 +294,40 @@ func restoreChunk(cfg Config, schemaCfg config.SchemaConfig, cc checkpointChunk,
 		closed:       cc.closed,
 		reason:       cc.reason,
 	}, nil
+}
+
+// memchunkFromCheckpoint rebuilds the MemChunk of cc: from its own form, which
+// holds its blocks in version 1, or from its form and its blocks, which the
+// block store may hold.
+func memchunkFromCheckpoint(cfg Config, cc checkpointChunk, headFmt chunkenc.HeadBlockFmt, store chunkenc.BlockStore) (*chunkenc.MemChunk, error) {
+	if len(cc.blocks) == 0 {
+		mc, err := chunkenc.MemchunkFromCheckpoint(cc.data, cc.head, headFmt, cfg.BlockSize, cfg.TargetChunkSize)
+		if err != nil {
+			return nil, fmt.Errorf("%w: a chunk: %v", errCorruptCheckpoint, err)
+		}
+		return mc, nil
+	}
+	resolver, _ := store.(blockResolver)
+	blocks := make([]chunkenc.BlockInfo, len(cc.blocks))
+	for i, b := range cc.blocks {
+		blocks[i] = chunkenc.BlockInfo{Ref: b.ref, Bytes: b.data, NumEntries: b.numEntries, MinT: b.minT, MaxT: b.maxT, UncompressedSize: b.uncompressedSize}
+		if b.ref == 0 {
+			continue
+		}
+		if resolver == nil {
+			return nil, fmt.Errorf("%w: the block store is off", errBadBlock)
+		}
+		data, err := resolver.lookup(b.ref, b.n)
+		if err != nil {
+			return nil, err
+		}
+		blocks[i].Bytes = data
+	}
+	mc, err := chunkenc.MemchunkFromCheckpointWithoutBlocks(cc.data, cc.head, blocks, headFmt, cfg.BlockSize, cfg.TargetChunkSize, store)
+	if err != nil {
+		return nil, fmt.Errorf("%w: a chunk: %v", errCorruptCheckpoint, err)
+	}
+	return mc, nil
 }
 
 // periodStartingAt returns the schema period that starts at from.
@@ -300,6 +359,13 @@ func (k *restoredCheckpoint) install(b *builder, h *head) {
 		t.streams[s.fp] = s
 		t.consistencyMtx.Unlock()
 
+		// The blocks that the checkpoint references are live again: the
+		// chunks release them in turn.
+		if resolver, ok := b.blockStore.(blockResolver); ok {
+			for _, blk := range rs.stored {
+				resolver.retain(blk.ref, blk.n)
+			}
+		}
 		s.chunkMtx.Lock()
 		for i := range s.pending {
 			s.pending[i].gen = h.append(t.id, s.labels, s.fp, s.pending[i].meta)

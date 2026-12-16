@@ -8,6 +8,7 @@ import (
 	"hash/crc32"
 	"io"
 	"io/fs"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -18,16 +19,23 @@ import (
 	"github.com/cespare/xxhash/v2"
 	"github.com/prometheus/prometheus/tsdb/fileutil"
 
+	"github.com/grafana/loki/v3/pkg/chunkenc"
 	"github.com/grafana/loki/v3/pkg/storage/config"
 	"github.com/grafana/loki/v3/pkg/storage/stores/shipper/indexshipper/tsdb/index"
 
 	"github.com/grafana/loki/pkg/push"
 )
 
-// checkpointVersion is the version of the checkpoint file format. A start
-// ignores a checkpoint of another version, which costs a replay from the low
-// watermark, never data.
-const checkpointVersion = 1
+// checkpointVersion is the version of the checkpoint file format that a
+// chunk-builder writes. Version 2 writes the cut blocks of each chunk apart,
+// so it can reference those that the block store holds; a start still reads
+// version 1, whose chunks hold their blocks. A start ignores a checkpoint of
+// another version, which costs a replay from the low watermark, never data.
+const (
+	checkpointVersion       = 2
+	checkpointVersionBlocks = 2
+	checkpointVersionFirst  = 1
+)
 
 // checkpointMagic starts every checkpoint file.
 var checkpointMagic = [4]byte{'L', 'C', 'B', 'K'}
@@ -126,7 +134,21 @@ type checkpointChunk struct {
 	start                                    position
 	closed                                   bool
 	reason                                   string
-	data, head                               []byte
+	// data is the chunk's checkpoint form, without its cut blocks from
+	// version 2, which blocks holds in order, and head the head's.
+	data, head []byte
+	blocks     []checkpointBlock
+}
+
+// A checkpointBlock is a cut block of a checkpoint's chunk: the ref of the
+// block store's copy, or its bytes if it is on the heap, and its metadata.
+type checkpointBlock struct {
+	ref              chunkenc.BlockRef
+	n                int
+	data             []byte
+	numEntries       int
+	minT, maxT       int64
+	uncompressedSize int
 }
 
 // A checkpointTrailer counts the records of a checkpoint, so a reader can
@@ -149,6 +171,8 @@ type checkpointWriter struct {
 	trailer   checkpointTrailer
 	stats     checkpointStats
 	buf       []byte
+	// version is the format version that the writer writes.
+	version uint64
 }
 
 // checkpointStats split what a checkpoint's chunks hold: the bytes of their
@@ -156,11 +180,21 @@ type checkpointWriter struct {
 // entries, and the number of head entries.
 type checkpointStats struct {
 	dataBytes, headBytes, headEntries int64
+	// storedBytes are the bytes of the blocks that the checkpoint references
+	// in the block store, which dataBytes does not count.
+	storedBytes int64
 }
 
 // add counts c.
 func (s *checkpointStats) add(c *checkpointChunk) {
 	s.dataBytes += int64(len(c.data))
+	for _, b := range c.blocks {
+		if b.ref != 0 {
+			s.storedBytes += int64(b.n)
+		} else {
+			s.dataBytes += int64(b.n)
+		}
+	}
 	s.headBytes += int64(len(c.head))
 	// The checkpoint form of a head is its format byte, then its number of
 	// entries.
@@ -174,15 +208,21 @@ func (s *checkpointStats) add(c *checkpointChunk) {
 // createCheckpoint creates the temporary file of checkpoint seq in dir, and
 // writes h.
 func createCheckpoint(dir string, seq uint64, h checkpointHeader) (*checkpointWriter, error) {
+	return createCheckpointVersion(dir, seq, h, checkpointVersion)
+}
+
+// createCheckpointVersion is createCheckpoint in format version, which tests
+// use to write older versions.
+func createCheckpointVersion(dir string, seq uint64, h checkpointHeader, version uint64) (*checkpointWriter, error) {
 	path := filepath.Join(dir, checkpointName(seq))
 	tmp := path + checkpointTmpSuffix
 	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o640)
 	if err != nil {
 		return nil, err
 	}
-	w := &checkpointWriter{path: path, tmp: tmp, f: f, w: bufio.NewWriterSize(f, 1<<20)}
+	w := &checkpointWriter{path: path, tmp: tmp, f: f, w: bufio.NewWriterSize(f, 1<<20), version: version}
 	head := append([]byte(nil), checkpointMagic[:]...)
-	head = binary.AppendUvarint(head, checkpointVersion)
+	head = binary.AppendUvarint(head, version)
 	if err := w.write(head); err != nil {
 		w.abort()
 		return nil, err
@@ -221,7 +261,7 @@ func (w *checkpointWriter) stream(s *checkpointStream) error {
 		return err
 	}
 	for i := range s.chunks {
-		if err := w.record(encodeCheckpointChunk(w.buf[:0], &s.chunks[i])); err != nil {
+		if err := w.record(encodeCheckpointChunk(w.buf[:0], &s.chunks[i], w.version)); err != nil {
 			return err
 		}
 		w.stats.add(&s.chunks[i])
@@ -320,7 +360,7 @@ func encodeCheckpointStream(buf []byte, s *checkpointStream) []byte {
 	return binary.AppendUvarint(buf, uint64(len(s.pending)))
 }
 
-func encodeCheckpointChunk(buf []byte, c *checkpointChunk) []byte {
+func encodeCheckpointChunk(buf []byte, c *checkpointChunk, version uint64) []byte {
 	buf = append(buf, checkpointChunkKind)
 	buf = binary.AppendVarint(buf, c.period)
 	buf = append(buf, c.format)
@@ -338,7 +378,24 @@ func encodeCheckpointChunk(buf []byte, c *checkpointChunk) []byte {
 	buf = binary.AppendUvarint(buf, uint64(len(c.data)))
 	buf = append(buf, c.data...)
 	buf = binary.AppendUvarint(buf, uint64(len(c.head)))
-	return append(buf, c.head...)
+	buf = append(buf, c.head...)
+	if version < checkpointVersionBlocks {
+		return buf
+	}
+	buf = binary.AppendUvarint(buf, uint64(len(c.blocks)))
+	for i := range c.blocks {
+		b := &c.blocks[i]
+		buf = binary.AppendUvarint(buf, uint64(b.ref))
+		buf = binary.AppendUvarint(buf, uint64(b.n))
+		buf = binary.AppendUvarint(buf, uint64(b.numEntries))
+		buf = binary.AppendVarint(buf, b.minT)
+		buf = binary.AppendVarint(buf, b.maxT)
+		buf = binary.AppendUvarint(buf, uint64(b.uncompressedSize))
+		if b.ref == 0 {
+			buf = append(buf, b.data...)
+		}
+	}
+	return buf
 }
 
 func encodeCheckpointPending(buf []byte, p *pendingRef) []byte {
@@ -393,11 +450,14 @@ func readCheckpoint(path string, v checkpointVisitor) (checkpointHeader, error) 
 	if _, err := io.ReadFull(r.r, magic[:]); err != nil || magic != checkpointMagic {
 		return checkpointHeader{}, fmt.Errorf("%w: no magic", errCorruptCheckpoint)
 	}
-	if version, err := binary.ReadUvarint(r.r); err != nil {
+	version, err := binary.ReadUvarint(r.r)
+	switch {
+	case err != nil:
 		return checkpointHeader{}, fmt.Errorf("%w: no version", errCorruptCheckpoint)
-	} else if version != checkpointVersion {
+	case version < checkpointVersionFirst || version > checkpointVersion:
 		return checkpointHeader{}, fmt.Errorf("%w: version %d", errCorruptCheckpoint, version)
 	}
+	r.version = version
 
 	d, kind, err := r.next()
 	if err != nil {
@@ -480,6 +540,8 @@ func readCheckpoint(path string, v checkpointVisitor) (checkpointHeader, error) 
 // A checkpointReader reads the records of a checkpoint file.
 type checkpointReader struct {
 	r *bufio.Reader
+	// version is the format version of the file.
+	version uint64
 }
 
 // next reads the next record and checks its CRC32. It returns a decoder of
@@ -513,7 +575,7 @@ func (r *checkpointReader) streamRecords(s *checkpointStream, chunks, pending ui
 		if kind != checkpointChunkKind {
 			return fmt.Errorf("%w: a stream misses its chunks", errCorruptCheckpoint)
 		}
-		c := decodeCheckpointChunk(d)
+		c := decodeCheckpointChunk(d, r.version)
 		if d.err != nil || len(d.buf) != 0 {
 			return fmt.Errorf("%w: a bad chunk", errCorruptCheckpoint)
 		}
@@ -581,7 +643,7 @@ func decodeCheckpointStream(d *decoder) (s checkpointStream, chunks, pending uin
 	return s, chunks, pending
 }
 
-func decodeCheckpointChunk(d *decoder) checkpointChunk {
+func decodeCheckpointChunk(d *decoder, version uint64) checkpointChunk {
 	var c checkpointChunk
 	c.period = d.varint()
 	c.format = d.bytes(1)[0]
@@ -594,6 +656,35 @@ func decodeCheckpointChunk(d *decoder) checkpointChunk {
 	c.reason = d.string()
 	c.data = d.blob()
 	c.head = d.blob()
+	if version < checkpointVersionBlocks {
+		return c
+	}
+	n := d.uvarint()
+	if n > uint64(len(d.buf)) {
+		d.err = errTruncated
+		return c
+	}
+	if n > 0 {
+		c.blocks = make([]checkpointBlock, 0, n)
+	}
+	for range n {
+		var b checkpointBlock
+		b.ref = chunkenc.BlockRef(d.uvarint())
+		size := d.uvarint()
+		b.numEntries = int(d.uvarint())
+		b.minT = d.varint()
+		b.maxT = d.varint()
+		b.uncompressedSize = int(d.uvarint())
+		if d.err != nil || size > math.MaxInt32 || (b.ref == 0 && size > uint64(len(d.buf))) {
+			d.err = errTruncated
+			return c
+		}
+		b.n = int(size)
+		if b.ref == 0 {
+			b.data = d.bytes(b.n)
+		}
+		c.blocks = append(c.blocks, b)
+	}
 	return c
 }
 

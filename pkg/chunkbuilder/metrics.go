@@ -109,8 +109,11 @@ type metrics struct {
 	checkpointDataBytes   prometheus.Gauge
 	checkpointHeadBytes   prometheus.Gauge
 	checkpointHeadEntries prometheus.Gauge
-	checkpointFailures    prometheus.Counter
-	lastCheckpoint        prometheus.Gauge
+	// checkpointStoredBlockBytes are the bytes of the blocks that the
+	// newest checkpoint references in the block store.
+	checkpointStoredBlockBytes prometheus.Gauge
+	checkpointFailures         prometheus.Counter
+	lastCheckpoint             prometheus.Gauge
 	// checkpointsIgnored counts the checkpoints that a start ignored, by
 	// reason, and checkpointRestoredChunks the chunks and pending refs that
 	// the start restored.
@@ -384,6 +387,10 @@ func newMetrics(reg prometheus.Registerer) *metrics {
 	m.checkpointHeadEntries = promauto.With(reg).NewGauge(prometheus.GaugeOpts{
 		Name: "loki_chunk_builder_checkpoint_head_entries",
 		Help: "The number of entries in the chunk heads of the newest checkpoint.",
+	})
+	m.checkpointStoredBlockBytes = promauto.With(reg).NewGauge(prometheus.GaugeOpts{
+		Name: "loki_chunk_builder_checkpoint_stored_block_bytes",
+		Help: "The bytes of the cut blocks that the newest checkpoint references in the block store instead of holding them.",
 	})
 	m.checkpointFailures = promauto.With(reg).NewCounter(prometheus.CounterOpts{
 		Name: "loki_chunk_builder_checkpoint_failures_total",

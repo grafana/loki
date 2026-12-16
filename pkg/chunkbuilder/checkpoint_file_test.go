@@ -44,7 +44,11 @@ func testCheckpointStreams() []checkpointStream {
 				{
 					period: 1000, format: 4, from: time.Unix(4, 0).UTC(), through: time.Unix(5, 0).UTC(),
 					newestRecord: time.Unix(6, 0).UTC(), startRecord: time.Unix(4, 5).UTC(),
-					start: position{offset: 35}, data: []byte("more blocks"), head: []byte("head entries"),
+					start: position{offset: 35}, data: []byte("a chunk without its blocks"), head: []byte("head entries"),
+					blocks: []checkpointBlock{
+						{ref: blockRef(7, 128), n: 300, numEntries: 3, minT: 1, maxT: 2, uncompressedSize: 900},
+						{n: 5, data: []byte("bytes"), numEntries: 1, minT: -3, maxT: 4, uncompressedSize: 9},
+					},
 				},
 			},
 			pending: []pendingRef{{
@@ -97,6 +101,30 @@ func TestCheckpointFile_RoundTrip(t *testing.T) {
 	// A visitor without funcs only checks the file.
 	_, err = readCheckpoint(path, checkpointVisitor{})
 	require.NoError(t, err)
+}
+
+// A start still reads a checkpoint of version 1, whose chunks hold their
+// blocks.
+func TestCheckpointFile_ReadsVersion1(t *testing.T) {
+	dir := t.TempDir()
+	w, err := createCheckpointVersion(dir, 1, testCheckpointHeader(), checkpointVersionFirst)
+	require.NoError(t, err)
+	streams := testCheckpointStreams()
+	for i := range streams {
+		for j := range streams[i].chunks {
+			streams[i].chunks[j].blocks = nil
+		}
+		require.NoError(t, w.stream(&streams[i]))
+	}
+	_, err = w.finish()
+	require.NoError(t, err)
+
+	var got []checkpointStream
+	_, err = readCheckpoint(filepath.Join(dir, checkpointName(1)), checkpointVisitor{
+		stream: func(s checkpointStream) error { got = append(got, s); return nil },
+	})
+	require.NoError(t, err)
+	require.Equal(t, streams, got)
 }
 
 func TestCheckpointFile_Corrupt(t *testing.T) {

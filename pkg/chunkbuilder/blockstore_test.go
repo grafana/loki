@@ -24,7 +24,7 @@ func newTestBlockStore(t *testing.T, segmentSize int, maxBytes int64) (*blockSto
 	t.Helper()
 	m := newMetrics(prometheus.NewRegistry())
 	s := newBlockStore(filepath.Join(t.TempDir(), "blocks"), segmentSize, maxBytes, m, log.NewNopLogger())
-	require.NoError(t, s.start())
+	require.NoError(t, s.start(0))
 	t.Cleanup(s.close)
 	return s, m
 }
@@ -59,7 +59,7 @@ func TestBlockStore_StoresBlocks(t *testing.T) {
 	require.NotZero(t, ref)
 	require.Equal(t, b, got)
 	require.Equal(t, len(got), cap(got))
-	require.Equal(t, 1000.0, testutil.ToFloat64(m.blockStoreLiveBytes))
+	require.Equal(t, 1000.0+blockHeaderSize, testutil.ToFloat64(m.blockStoreLiveBytes), "with its header")
 	require.Equal(t, []string{"blocks-0000000001"}, segmentFiles(t, s))
 
 	s.Release(ref, len(got))
@@ -98,7 +98,7 @@ func TestBlockStore_RemovesFullSegmentsWithoutLiveBlocks(t *testing.T) {
 
 	s.Release(ref, len(b))
 	s.close()
-	require.Empty(t, segmentFiles(t, s))
+	require.Equal(t, []string{"blocks-0000000002"}, segmentFiles(t, s), "a close keeps the segments for the next start")
 }
 
 // A block stays on the heap when it does not fit a segment, when the
@@ -176,7 +176,7 @@ func TestBlockStore_StartRemovesOldSegments(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "blocks-0000000001"), []byte("old"), 0o600))
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "unrelated"), nil, 0o600))
 	s := newBlockStore(dir, 4096, 0, newMetrics(prometheus.NewRegistry()), log.NewNopLogger())
-	require.NoError(t, s.start())
+	require.NoError(t, s.start(0))
 	defer s.close()
 	require.Equal(t, []string{"unrelated"}, segmentFiles(t, s))
 }
@@ -262,4 +262,117 @@ func TestBuilder_DiscardReleasesEveryBlock(t *testing.T) {
 	require.Positive(t, h.poison.live())
 	h.builder.discard()
 	require.Zero(t, h.poison.live())
+}
+
+// A start adopts the segments of the last process, whose blocks the
+// checkpoints reference, and new blocks go to new segments.
+func TestBlockStore_AdoptsTheSegmentsOfTheLastProcess(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "blocks")
+	m := newMetrics(prometheus.NewRegistry())
+	first := newBlockStore(dir, 4096, 0, m, log.NewNopLogger())
+	require.NoError(t, first.start(0))
+	rng := rand.New(rand.NewPCG(10, 11))
+	want := testBlock(rng, 500)
+	ref, _ := first.Store(want)
+	first.close()
+
+	second := newBlockStore(dir, 4096, 0, m, log.NewNopLogger())
+	require.NoError(t, second.start(5))
+	defer second.close()
+	got, err := second.lookup(ref, len(want))
+	require.NoError(t, err)
+	require.Equal(t, want, got)
+	second.retain(ref, len(want))
+
+	newRef, _ := second.Store(testBlock(rng, 100))
+	seq, _ := splitBlockRef(newRef)
+	require.Equal(t, uint32(2), seq, "the adopted segment is only read")
+
+	// Released, the adopted segment stays until two checkpoints that began
+	// after the newest one of the last process completed.
+	second.Release(ref, len(want))
+	for _, seq := range []uint64{6, 7} {
+		require.Contains(t, segmentFiles(t, second), "blocks-0000000001")
+		second.beginCheckpoint(seq)
+		require.NoError(t, second.sync())
+		second.checkpointDone(seq)
+	}
+	require.Equal(t, []string{"blocks-0000000002"}, segmentFiles(t, second))
+}
+
+// A start without checkpoints removes the segments, which nothing references.
+func TestBlockStore_RemovesSegmentsWithoutCheckpoints(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "blocks")
+	m := newMetrics(prometheus.NewRegistry())
+	first := newBlockStore(dir, 4096, 0, m, log.NewNopLogger())
+	require.NoError(t, first.start(0))
+	first.Store(testBlock(rand.New(rand.NewPCG(12, 13)), 100))
+	first.close()
+	second := newBlockStore(dir, 4096, 0, m, log.NewNopLogger())
+	require.NoError(t, second.start(0))
+	defer second.close()
+	require.Empty(t, segmentFiles(t, second))
+}
+
+// A lookup checks a block against its header, so a start never restores a
+// block that the disk damaged.
+func TestBlockStore_LookupChecksBlocks(t *testing.T) {
+	s, _ := newTestBlockStore(t, 4096, 0)
+	rng := rand.New(rand.NewPCG(14, 15))
+	ref, b := s.Store(testBlock(rng, 300))
+	_, err := s.lookup(ref, len(b))
+	require.NoError(t, err)
+
+	_, err = s.lookup(ref, len(b)-1)
+	require.ErrorIs(t, err, errBadBlock, "another length")
+	_, err = s.lookup(blockRef(9, 0), len(b))
+	require.ErrorIs(t, err, errBadBlock, "no such segment")
+	_, err = s.lookup(blockRef(1, 4090), len(b))
+	require.ErrorIs(t, err, errBadBlock, "past the end")
+
+	// The mapping is shared, so a write to the file shows through it.
+	seq, off := splitBlockRef(ref)
+	f, err := os.OpenFile(filepath.Join(s.dir, segmentFiles(t, s)[0]), os.O_WRONLY, 0)
+	require.NoError(t, err)
+	_, err = f.WriteAt([]byte{b[10] + 1}, int64(off+blockHeaderSize+10))
+	require.NoError(t, err)
+	require.NoError(t, f.Close())
+	require.Equal(t, uint32(1), seq)
+	_, err = s.lookup(ref, len(b))
+	require.ErrorIs(t, err, errBadBlock, "a damaged block")
+}
+
+// A segment that dies while checkpoints may reference it stays until two
+// checkpoints that began after its death completed.
+func TestBlockStore_KeepsDeadSegmentsForTheKeptCheckpoints(t *testing.T) {
+	s, _ := newTestBlockStore(t, 4096, 0)
+	rng := rand.New(rand.NewPCG(16, 17))
+	var refs []chunkenc.BlockRef
+	for range 4 {
+		ref, _ := s.Store(testBlock(rng, 1000))
+		refs = append(refs, ref)
+	}
+	s.Store(testBlock(rng, 1000)) // Seals the first segment.
+
+	s.beginCheckpoint(1) // It may reference the first segment's blocks.
+	for _, ref := range refs {
+		s.Release(ref, 1000)
+	}
+	require.Len(t, segmentFiles(t, s), 2)
+	s.checkpointDone(1)
+	for _, seq := range []uint64{2, 3} {
+		require.Len(t, segmentFiles(t, s), 2, "checkpoint 1 is kept, and references it")
+		s.beginCheckpoint(seq)
+		s.checkpointDone(seq)
+	}
+	require.Equal(t, []string{"blocks-0000000002"}, segmentFiles(t, s))
+}
+
+// A prepared stop removes the segments with the checkpoints.
+func TestBlockStore_RemoveOnClose(t *testing.T) {
+	s, _ := newTestBlockStore(t, 4096, 0)
+	s.Store(testBlock(rand.New(rand.NewPCG(18, 19)), 100))
+	s.removeOnClose()
+	s.close()
+	require.Empty(t, segmentFiles(t, s))
 }
