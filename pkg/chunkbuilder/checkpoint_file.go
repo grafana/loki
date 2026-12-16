@@ -147,7 +147,28 @@ type checkpointWriter struct {
 	w         *bufio.Writer
 	size      int64
 	trailer   checkpointTrailer
+	stats     checkpointStats
 	buf       []byte
+}
+
+// checkpointStats split what a checkpoint's chunks hold: the bytes of their
+// data, which are mostly compressed blocks, and of their heads, which are raw
+// entries, and the number of head entries.
+type checkpointStats struct {
+	dataBytes, headBytes, headEntries int64
+}
+
+// add counts c.
+func (s *checkpointStats) add(c *checkpointChunk) {
+	s.dataBytes += int64(len(c.data))
+	s.headBytes += int64(len(c.head))
+	// The checkpoint form of a head is its format byte, then its number of
+	// entries.
+	if len(c.head) > 1 {
+		if n, k := binary.Uvarint(c.head[1:]); k > 0 {
+			s.headEntries += int64(n)
+		}
+	}
 }
 
 // createCheckpoint creates the temporary file of checkpoint seq in dir, and
@@ -203,6 +224,7 @@ func (w *checkpointWriter) stream(s *checkpointStream) error {
 		if err := w.record(encodeCheckpointChunk(w.buf[:0], &s.chunks[i])); err != nil {
 			return err
 		}
+		w.stats.add(&s.chunks[i])
 	}
 	for i := range s.pending {
 		if err := w.record(encodeCheckpointPending(w.buf[:0], &s.pending[i])); err != nil {

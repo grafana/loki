@@ -67,7 +67,7 @@ func (c *checkpointer) checkpoint(now time.Time) error {
 	shipped := c.shipped()
 	h := c.header
 	h.next, h.created = next, now
-	size, chunks, err := c.write(h, shipped)
+	size, chunks, stats, err := c.write(h, shipped)
 	if err != nil {
 		c.metrics.checkpointFailures.Inc()
 		return err
@@ -75,6 +75,9 @@ func (c *checkpointer) checkpoint(now time.Time) error {
 	c.metrics.checkpointDuration.Observe(time.Since(start).Seconds())
 	c.metrics.checkpointBytes.Set(float64(size))
 	c.metrics.checkpointChunks.Set(float64(chunks))
+	c.metrics.checkpointDataBytes.Set(float64(stats.dataBytes))
+	c.metrics.checkpointHeadBytes.Set(float64(stats.headBytes))
+	c.metrics.checkpointHeadEntries.Set(float64(stats.headEntries))
 	c.metrics.lastCheckpoint.Set(float64(now.Unix()))
 	level.Info(c.logger).Log("msg", "checkpointed", "seq", c.seq, "next_offset", next, "chunks", chunks, "bytes", size, "duration", time.Since(start))
 	if err := removeCheckpoints(c.dir, checkpointsKept); err != nil {
@@ -83,21 +86,21 @@ func (c *checkpointer) checkpoint(now time.Time) error {
 	return nil
 }
 
-func (c *checkpointer) write(h checkpointHeader, shipped uint64) (size int64, chunks int, err error) {
+func (c *checkpointer) write(h checkpointHeader, shipped uint64) (size int64, chunks int, stats checkpointStats, err error) {
 	w, err := createCheckpoint(c.dir, c.seq+1, h)
 	if err != nil {
-		return 0, 0, fmt.Errorf("failed to create the checkpoint: %w", err)
+		return 0, 0, stats, fmt.Errorf("failed to create the checkpoint: %w", err)
 	}
 	if err := c.builder.writeCheckpoint(w, shipped); err != nil {
 		w.abort()
-		return 0, 0, fmt.Errorf("failed to write the checkpoint: %w", err)
+		return 0, 0, stats, fmt.Errorf("failed to write the checkpoint: %w", err)
 	}
-	chunks = w.trailer.chunks
+	chunks, stats = w.trailer.chunks, w.stats
 	if size, err = w.finish(); err != nil {
-		return 0, 0, fmt.Errorf("failed to finish the checkpoint: %w", err)
+		return 0, 0, stats, fmt.Errorf("failed to finish the checkpoint: %w", err)
 	}
 	c.seq++
-	return size, chunks, nil
+	return size, chunks, stats, nil
 }
 
 // remove removes every checkpoint, as a stop does once everything is durable,

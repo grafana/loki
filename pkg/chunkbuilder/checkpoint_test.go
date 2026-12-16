@@ -106,6 +106,11 @@ func TestCheckpoint_HoldsTheBuilderState(t *testing.T) {
 	require.Equal(t, map[uint64]position{unseen: {offset: 9}}, skips)
 	require.Positive(t, testutil.ToFloat64(m.checkpointBytes))
 	require.Equal(t, 3.0, testutil.ToFloat64(m.checkpointChunks))
+	// No chunk cut a block, so every entry is in a head: a2 and a3, b1, and
+	// c1, which no flush closed yet.
+	require.Positive(t, testutil.ToFloat64(m.checkpointDataBytes))
+	require.Positive(t, testutil.ToFloat64(m.checkpointHeadBytes))
+	require.Equal(t, 4.0, testutil.ToFloat64(m.checkpointHeadEntries))
 
 	h, streams := readTestCheckpoint(t, dir)
 	require.Equal(t, b.offset, h.next)
