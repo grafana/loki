@@ -116,6 +116,13 @@ type metrics struct {
 	// the start restored.
 	checkpointsIgnored       *prometheus.CounterVec
 	checkpointRestoredChunks prometheus.Gauge
+
+	// Block store.
+	blockStoreLiveBytes    prometheus.Gauge
+	blockStoreSegmentBytes prometheus.Gauge
+	blockStoreSegments     prometheus.Gauge
+	blockStoreFallbacks    *prometheus.CounterVec
+	blockStoreBadReleases  prometheus.Counter
 }
 
 func newMetrics(reg prometheus.Registerer) *metrics {
@@ -394,6 +401,29 @@ func newMetrics(reg prometheus.Registerer) *metrics {
 		Name: "loki_chunk_builder_checkpoint_restored_chunks",
 		Help: "The number of chunks and uploaded chunks whose index had not shipped that the last start restored from a checkpoint.",
 	})
+	m.blockStoreLiveBytes = promauto.With(reg).NewGauge(prometheus.GaugeOpts{
+		Name: "loki_chunk_builder_block_store_live_bytes",
+		Help: "The compressed bytes of the cut blocks of open and unflushed chunks that the block store holds on disk instead of in memory.",
+	})
+	m.blockStoreSegmentBytes = promauto.With(reg).NewGauge(prometheus.GaugeOpts{
+		Name: "loki_chunk_builder_block_store_segment_bytes",
+		Help: "The disk space of the block store's segment files, live blocks and released ones.",
+	})
+	m.blockStoreSegments = promauto.With(reg).NewGauge(prometheus.GaugeOpts{
+		Name: "loki_chunk_builder_block_store_segments",
+		Help: "The number of segment files of the block store.",
+	})
+	m.blockStoreFallbacks = promauto.With(reg).NewCounterVec(prometheus.CounterOpts{
+		Name: "loki_chunk_builder_block_store_fallbacks_total",
+		Help: "Total number of cut blocks that stayed in memory instead of the block store, by reason: full (the segments reached -chunk-builder.block-store-max-bytes), error (creating or writing a segment failed), too_large or closed.",
+	}, []string{"reason"})
+	m.blockStoreBadReleases = promauto.With(reg).NewCounter(prometheus.CounterOpts{
+		Name: "loki_chunk_builder_block_store_bad_releases_total",
+		Help: "Total number of releases of blocks that the block store does not hold, which it ignores. Any is a bug.",
+	})
+	for _, reason := range blockFallbackReasons {
+		m.blockStoreFallbacks.WithLabelValues(reason)
+	}
 	for _, reason := range checkpointIgnoredReasons {
 		m.checkpointsIgnored.WithLabelValues(reason)
 	}

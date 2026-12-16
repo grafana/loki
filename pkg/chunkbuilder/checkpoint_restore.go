@@ -305,6 +305,11 @@ func (k *restoredCheckpoint) install(b *builder, h *head) {
 			s.pending[i].gen = h.append(t.id, s.labels, s.fp, s.pending[i].meta)
 		}
 		for _, c := range s.chunks {
+			// The blocks move off the heap, which also frees the checkpoint
+			// record that they were read from.
+			if b.blockStore != nil {
+				c.mc.SetBlockStore(b.blockStore)
+			}
 			if c.closed {
 				m.unflushedChunks.Inc()
 				m.unflushedBytes.Add(float64(c.bytes))

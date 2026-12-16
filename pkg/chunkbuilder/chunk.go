@@ -72,14 +72,19 @@ type chunkDesc struct {
 	utilization float64
 }
 
-// newChunkDesc returns an empty chunk in the format of period.
-func newChunkDesc(period config.PeriodConfig, cfg Config) (*chunkDesc, error) {
+// newChunkDesc returns an empty chunk in the format of period, whose cut
+// blocks store keeps, or the heap if store is nil.
+func newChunkDesc(period config.PeriodConfig, cfg Config, store chunkenc.BlockStore) (*chunkDesc, error) {
 	format, headFmt, err := period.ChunkFormat()
 	if err != nil {
 		return nil, err
 	}
+	mc := chunkenc.NewMemChunk(format, cfg.codec, headFmt, cfg.BlockSize, cfg.TargetChunkSize)
+	if store != nil {
+		mc.SetBlockStore(store)
+	}
 	return &chunkDesc{
-		mc:     chunkenc.NewMemChunk(format, cfg.codec, headFmt, cfg.BlockSize, cfg.TargetChunkSize),
+		mc:     mc,
 		period: period.From,
 		format: format,
 	}, nil

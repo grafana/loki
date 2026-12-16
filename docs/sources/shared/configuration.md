@@ -2726,6 +2726,24 @@ partition_ring:
 # CLI flag: -chunk-builder.checkpoint-interval
 [checkpoint_interval: <duration> | default = 5m]
 
+# Experimental: keep the compressed blocks that chunks cut in memory-mapped
+# segment files under -chunk-builder.checkpoint-directory instead of in memory,
+# so the chunks being built keep only the raw entries of their heads in memory.
+# The kernel pages the blocks in when a chunk is uploaded or checkpointed. A
+# block stays in memory when the disk is full or failing.
+# CLI flag: -chunk-builder.block-store-enabled
+[block_store_enabled: <boolean> | default = false]
+
+# The size of each segment file of the block store. A segment is removed once it
+# is full and none of its blocks are live, so larger segments stay longer.
+# CLI flag: -chunk-builder.block-store-segment-size
+[block_store_segment_size: <int> | default = 64MB]
+
+# The most disk space that the block store's segments use together. Past it, new
+# blocks stay in memory. 0 is no limit but the disk.
+# CLI flag: -chunk-builder.block-store-max-bytes
+[block_store_max_bytes: <int> | default = 0B]
+
 # The retention of a positions topic that the chunk-builder creates when the
 # cluster refuses a compacted topic. A start that finds no record resumes after
 # the committed offset and skips nothing, which costs duplicates, never data.

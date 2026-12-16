@@ -1,6 +1,7 @@
 package chunkbuilder
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -213,6 +214,7 @@ func newTestFlusher(t *testing.T, cfg Config) (*testBuilder, func(), *fakeWriter
 	t.Helper()
 	m := newMetrics(prometheus.NewRegistry())
 	b := &testBuilder{builder: newBuilder(cfg, testSchemaConfig("2020-10-24:v13"), m, log.NewNopLogger()), writer: &fakeWriter{}}
+	b.blockStore = newPoisonBlockStore(t)
 	f := newFlusher(cfg, b.builder, b.writer, m, log.NewNopLogger())
 	b.flusher = f
 	b.enqueue = f.enqueue
@@ -247,7 +249,19 @@ func (w *fakeWriter) PutChunks(ctx context.Context, chunks []chunk.Chunk) error 
 		w.fails--
 		return errors.New("injected upload failure")
 	}
-	w.chunks = append(w.chunks, chunks...)
+	for _, ch := range chunks {
+		// Keep a chunk decoded from the uploaded bytes, as a store holds it,
+		// rather than the builder's, whose blocks it releases once flushed.
+		encoded, err := ch.Encoded()
+		if err != nil {
+			return err
+		}
+		uploaded := chunk.Chunk{ChunkRef: ch.ChunkRef}
+		if err := uploaded.Decode(chunk.NewDecodeContext(), bytes.Clone(encoded)); err != nil {
+			return err
+		}
+		w.chunks = append(w.chunks, uploaded)
+	}
 	return nil
 }
 

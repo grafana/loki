@@ -5,6 +5,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
@@ -591,6 +592,11 @@ func newTestServiceWithConfig(t *testing.T, cfg Config, reader *fakeReader, chec
 	s.ringKV, s.instanceID, s.partitionID = ringKV, cfg.InstanceID, 0
 	s.checkpointDir, s.checkpointInterval = cfg.CheckpointDirectory, cfg.CheckpointInterval
 	s.settings = newCheckpointSettings(cfg, schemaCfg)
+	if cfg.BlockStoreEnabled {
+		s.setBlockStore(newBlockStore(filepath.Join(cfg.CheckpointDirectory, blockStoreDir), int(cfg.BlockStoreSegmentSize), int64(cfg.BlockStoreMaxBytes), m, log.NewNopLogger()))
+	} else {
+		b.blockStore = newPoisonBlockStore(t)
+	}
 	t.Cleanup(func() {
 		require.True(t, offsets.isClosed(), "the service closes the Kafka client of its offsets")
 	})

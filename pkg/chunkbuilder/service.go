@@ -11,6 +11,7 @@ package chunkbuilder
 import (
 	"context"
 	"fmt"
+	"path/filepath"
 	"regexp"
 	"runtime"
 	"strconv"
@@ -107,7 +108,9 @@ type Service struct {
 	checkpointInterval time.Duration
 	settings           checkpointSettings
 	checkpointer       *checkpointer
-	stopCheckpoints    func()
+	// blockStore keeps the cut blocks of the chunks off the heap, or is nil.
+	blockStore      *blockStore
+	stopCheckpoints func()
 	// restoredCheckpoint is true once starting restored a checkpoint.
 	restoredCheckpoint bool
 	// closers stop the chunk and index clients, once nothing uploads.
@@ -251,6 +254,9 @@ func New(kafkaCfg kafka.Config, cfg Config, schemaCfg config.SchemaConfig, chunk
 	s.positionsMaxBytes, s.createPositionsTopic = int(cfg.PositionsMaxBytes), cfg.PositionsTopicCreate
 	s.startFromEnd = cfg.StartFromEnd
 	s.checkpointDir, s.checkpointInterval = cfg.CheckpointDirectory, cfg.CheckpointInterval
+	if cfg.BlockStoreEnabled {
+		s.setBlockStore(newBlockStore(filepath.Join(cfg.CheckpointDirectory, blockStoreDir), int(cfg.BlockStoreSegmentSize), int64(cfg.BlockStoreMaxBytes), metrics, partitionLogger))
+	}
 	s.settings = newCheckpointSettings(cfg, schemaCfg)
 	s.ringKV, s.instanceID, s.partitionID = ringKV, cfg.InstanceID, partitionID
 	return s, nil
@@ -351,6 +357,15 @@ func (s *Service) starting(ctx context.Context) error {
 		s.closeWatcher()
 		s.close()
 		return fmt.Errorf("failed to check the chunk-builder shutdown marker: %w", err)
+	}
+	// The block store starts before the restore, which moves the blocks of
+	// a checkpoint into it.
+	if s.blockStore != nil {
+		if err := s.blockStore.start(); err != nil {
+			s.closeWatcher()
+			s.close()
+			return err
+		}
 	}
 	// The head starts before the restore, which indexes the pending refs of
 	// a checkpoint in it.
@@ -654,6 +669,11 @@ func (s *Service) newCheckpointer() error {
 	if err != nil {
 		return err
 	}
+	if s.blockStore != nil {
+		// A checkpoint reads every block, which makes its pages recently
+		// used again.
+		c.afterCheckpoint = s.blockStore.cool
+	}
 	s.checkpointer = c
 	return nil
 }
@@ -678,6 +698,14 @@ func (s *Service) startCheckpoints() {
 			}
 		}
 	})
+}
+
+// setBlockStore makes the builder keep the cut blocks of its chunks in store,
+// which starting starts and the service closes once every chunk is released.
+func (s *Service) setBlockStore(store *blockStore) {
+	s.blockStore = store
+	s.builder.blockStore = store
+	s.closers = append(s.closers, store.close)
 }
 
 // startRotation rotates the TSDB head, which starting reset, until

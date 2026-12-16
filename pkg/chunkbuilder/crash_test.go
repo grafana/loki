@@ -13,6 +13,7 @@ import (
 
 	"github.com/go-kit/log"
 	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/prometheus/common/model"
 	"github.com/prometheus/prometheus/model/labels"
 	"github.com/stretchr/testify/require"
@@ -100,6 +101,11 @@ type crashHarness struct {
 	checkpointer *checkpointer
 	// restored is the checkpoint that the last start restored, or nil.
 	restored *restoredCheckpoint
+	// With checkpoints, blocks is the run's memory-mapped block store, with
+	// tiny segments, which a crash closes. Without, poison holds the blocks,
+	// and poisons those released.
+	blocks *blockStore
+	poison *poisonBlockStore
 	// ops holds the flushes that the builder queued, which the consumer's
 	// workers append to.
 	opsMtx sync.Mutex
@@ -177,6 +183,14 @@ func runCrashTest(t *testing.T, seed uint64, idle, checkpoints bool) {
 	if !idle {
 		h.requireNoEntryInTwoChunks()
 	}
+	// Every chunk was flushed, so every block was released.
+	if h.blocks != nil {
+		require.Zero(t, testutil.ToFloat64(h.builder.metrics.blockStoreLiveBytes))
+		require.Positive(t, testutil.ToFloat64(h.builder.metrics.blockStoreSegments), "the runs stored blocks")
+		require.Zero(t, testutil.ToFloat64(h.builder.metrics.blockStoreBadReleases))
+	} else {
+		require.Zero(t, h.poison.live())
+	}
 }
 
 // drain consumes the rest of the records, then finalizes, flushes, ships and
@@ -248,6 +262,18 @@ func (h *crashHarness) start() {
 	ix, err := newIndexer(h.cfg, h.schemaCfg, clients, fmt.Sprintf("chunk-builder-0-run%d", h.runs), m, logger)
 	require.NoError(t, err)
 	b := newBuilder(h.cfg, h.schemaCfg, m, logger)
+	if h.blocks != nil {
+		h.blocks.close() // The process ended, and its mappings with it.
+	}
+	if h.dir != "" {
+		h.blocks = newBlockStore(filepath.Join(h.dir, blockStoreDir), 8<<10, 0, m, logger)
+		require.NoError(t, h.blocks.start())
+		t.Cleanup(h.blocks.close)
+		b.blockStore = h.blocks
+	} else {
+		h.poison = newPoisonBlockStore(t)
+		b.blockStore = h.poison
+	}
 	f := newFlusher(h.cfg, b, h.writer, m, logger)
 	h.opsMtx.Lock()
 	h.ops = nil

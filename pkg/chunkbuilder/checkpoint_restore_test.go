@@ -110,6 +110,7 @@ func TestCheckpoint_RestoresWhereTheRunStopped(t *testing.T) {
 	require.Equal(t, 5.0, testutil.ToFloat64(m.restartReplayedOffsets), "the run consumed 5 records after the checkpoint")
 	require.Equal(t, want, builderState(t, h.builder))
 	require.Equal(t, float64(pending), testutil.ToFloat64(m.tsdbHeadChunks), "the new head indexes the pending refs")
+	require.Positive(t, testutil.ToFloat64(m.blockStoreLiveBytes), "the restored blocks move to the block store")
 	h.opsMtx.Lock()
 	queued := len(h.ops)
 	h.opsMtx.Unlock()
@@ -329,8 +330,9 @@ func TestCheckpoint_BuildsTheSameChunksAsARunWithoutRestarts(t *testing.T) {
 // consumes nothing again, while one without them consumes again from the low
 // watermark.
 func TestService_ResumesAfterItsCheckpoint(t *testing.T) {
-	for _, checkpoints := range []bool{false, true} {
-		t.Run(fmt.Sprintf("checkpoints=%t", checkpoints), func(t *testing.T) {
+	for _, tc := range []struct{ checkpoints, blockStore bool }{{false, false}, {true, false}, {true, true}} {
+		checkpoints := tc.checkpoints
+		t.Run(fmt.Sprintf("checkpoints=%t/block_store=%t", tc.checkpoints, tc.blockStore), func(t *testing.T) {
 			ctx := testContext(t)
 			kafkaCfg := testKafkaConfig(t, 1)
 			producer := newTestProducer(t, kafkaCfg)
@@ -345,6 +347,7 @@ func TestService_ResumesAfterItsCheckpoint(t *testing.T) {
 			if checkpoints {
 				cfg.CheckpointDirectory = t.TempDir()
 			}
+			cfg.BlockStoreEnabled = tc.blockStore
 			start := func() *Service {
 				t.Helper()
 				s, err := newTestKafkaService(kafkaCfg, cfg, prometheus.NewRegistry())

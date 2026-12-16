@@ -272,6 +272,7 @@ func TestWatermark_EveryEntryBeforeItIsShipped(t *testing.T) {
 	require.NoError(t, err)
 	w := &fakeWriter{}
 	b := newBuilder(cfg, schemaCfg, m, log.NewNopLogger())
+	b.blockStore = newPoisonBlockStore(t)
 	f := newFlusher(cfg, b, w, m, log.NewNopLogger())
 	b.enqueue, b.shipped, f.index = f.enqueue, ix.shipped.Load, ix.head.append
 	ix.head.reset(time.Now())

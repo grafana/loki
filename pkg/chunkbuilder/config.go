@@ -4,6 +4,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"math"
 	"os"
 	"time"
 
@@ -28,6 +29,13 @@ const (
 	defaultPositionsMaxBytes = 15 << 20
 	minPositionsMaxBytes     = 1 << 10
 	maxPositionsMaxBytes     = kafka.ProducerBatchMaxBytes - 64<<10
+)
+
+// The default and the minimum size of a block store segment. A segment holds
+// the compressed blocks of many chunks, and segment refs hold 32-bit offsets.
+const (
+	defaultBlockStoreSegmentSize = 64 << 20
+	minBlockStoreSegmentSize     = 4 << 10
 )
 
 // positionsTopic returns the positions topic of the config.
@@ -155,6 +163,13 @@ type Config struct {
 	// checkpoints.
 	CheckpointDirectory string        `yaml:"checkpoint_directory"`
 	CheckpointInterval  time.Duration `yaml:"checkpoint_interval"`
+
+	// BlockStoreEnabled keeps the cut blocks of chunks in memory-mapped
+	// segment files under the checkpoint directory, of BlockStoreSegmentSize
+	// bytes each and up to BlockStoreMaxBytes together, or 0 for no limit.
+	BlockStoreEnabled     bool             `yaml:"block_store_enabled"`
+	BlockStoreSegmentSize flagext.ByteSize `yaml:"block_store_segment_size"`
+	BlockStoreMaxBytes    flagext.ByteSize `yaml:"block_store_max_bytes"`
 
 	// PositionsTopicRetention is the retention of a positions topic that the
 	// chunk-builder creates when the cluster refuses a compacted one.
@@ -334,6 +349,23 @@ func (cfg *Config) RegisterFlagsWithPrefix(prefix string, f *flag.FlagSet) {
 		5*time.Minute,
 		"How often the chunk-builder checkpoints, with -chunk-builder.checkpoint-directory. It also checkpoints when it stops without prepare-shutdown.",
 	)
+	f.BoolVar(
+		&cfg.BlockStoreEnabled,
+		prefix+"block-store-enabled",
+		false,
+		"Experimental: keep the compressed blocks that chunks cut in memory-mapped segment files under -chunk-builder.checkpoint-directory instead of in memory, so the chunks being built keep only the raw entries of their heads in memory. The kernel pages the blocks in when a chunk is uploaded or checkpointed. A block stays in memory when the disk is full or failing.",
+	)
+	cfg.BlockStoreSegmentSize = flagext.ByteSize(defaultBlockStoreSegmentSize)
+	f.Var(
+		&cfg.BlockStoreSegmentSize,
+		prefix+"block-store-segment-size",
+		"The size of each segment file of the block store. A segment is removed once it is full and none of its blocks are live, so larger segments stay longer.",
+	)
+	f.Var(
+		&cfg.BlockStoreMaxBytes,
+		prefix+"block-store-max-bytes",
+		"The most disk space that the block store's segments use together. Past it, new blocks stay in memory. 0 is no limit but the disk.",
+	)
 }
 
 // Validate returns an error if the config is not valid. Loki calls it only
@@ -353,6 +385,16 @@ func (cfg *Config) Validate() error {
 	}
 	if cfg.CheckpointDirectory != "" && cfg.CheckpointInterval <= 0 {
 		return errors.New("the checkpoint interval must be positive")
+	}
+	if cfg.BlockStoreEnabled {
+		switch {
+		case cfg.CheckpointDirectory == "":
+			return errors.New("the block store needs a checkpoint directory")
+		case cfg.BlockStoreSegmentSize < minBlockStoreSegmentSize || cfg.BlockStoreSegmentSize > math.MaxUint32:
+			return fmt.Errorf("the block store segment size must be from %d bytes to 4GiB", minBlockStoreSegmentSize)
+		case cfg.BlockStoreMaxBytes != 0 && cfg.BlockStoreMaxBytes < cfg.BlockStoreSegmentSize:
+			return errors.New("the block store max bytes must be at least the segment size, or 0")
+		}
 	}
 	// A partition has exactly one chunk-builder (invariant 2), so a partition
 	// that waits for more owners never becomes ACTIVE.

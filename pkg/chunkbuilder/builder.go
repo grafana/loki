@@ -67,6 +67,9 @@ type builder struct {
 	// skips holds the durable positions that the start resumed with, until
 	// the low watermark passes them, or nil.
 	skips atomic.Pointer[skipMap]
+	// blockStore keeps the cut blocks of the chunks off the heap, or is nil.
+	// Every chunk that leaves the builder releases its blocks.
+	blockStore chunkenc.BlockStore
 
 	metrics *metrics
 	logger  log.Logger
@@ -268,7 +271,7 @@ func (b *builder) append(s *stream, period config.PeriodConfig, e *logproto.Entr
 	created := c == nil
 	if created {
 		var err error
-		if c, err = newChunkDesc(period, b.cfg); err != nil {
+		if c, err = newChunkDesc(period, b.cfg, b.blockStore); err != nil {
 			b.appendFailed(s, e, err)
 			return false
 		}
@@ -282,6 +285,9 @@ func (b *builder) append(s *stream, period config.PeriodConfig, e *logproto.Entr
 	if err != nil {
 		// A new chunk joins the stream only with an entry, so the sweep never
 		// finalizes an empty chunk.
+		if created {
+			c.mc.Release()
+		}
 		b.appendFailed(s, e, err)
 		return false
 	}
@@ -415,6 +421,11 @@ func (b *builder) flushed(s *stream, c *chunkDesc, gen uint64) {
 		s.chunks = slices.Delete(s.chunks, i, i+1)
 		s.pending = append(s.pending, pendingRef{start: c.start, startRecord: c.startRecord, gen: gen, meta: c.meta})
 	}
+	// Nothing reads the chunk again, so its blocks are released. Forgetting
+	// it, and its encoded form, whose facade wraps it, makes a later read
+	// fail plainly instead of reading released blocks.
+	c.mc.Release()
+	c.mc, c.encoded = nil, nil
 	b.metrics.unflushedChunks.Dec()
 	b.metrics.unflushedBytes.Sub(float64(c.bytes))
 }
@@ -433,6 +444,7 @@ func (b *builder) discard() (open, unflushed int) {
 				} else {
 					open++
 				}
+				c.mc.Release()
 			}
 		}
 	}

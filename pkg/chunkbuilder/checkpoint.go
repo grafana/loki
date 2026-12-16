@@ -32,6 +32,8 @@ type checkpointer struct {
 	seq     uint64
 	metrics *metrics
 	logger  log.Logger
+	// afterCheckpoint runs after each checkpoint that succeeded, or is nil.
+	afterCheckpoint func()
 }
 
 // newCheckpointer returns a checkpointer that writes to dir, which it creates,
@@ -80,6 +82,9 @@ func (c *checkpointer) checkpoint(now time.Time) error {
 	c.metrics.checkpointHeadEntries.Set(float64(stats.headEntries))
 	c.metrics.lastCheckpoint.Set(float64(now.Unix()))
 	level.Info(c.logger).Log("msg", "checkpointed", "seq", c.seq, "next_offset", next, "chunks", chunks, "bytes", size, "duration", time.Since(start))
+	if c.afterCheckpoint != nil {
+		c.afterCheckpoint()
+	}
 	if err := removeCheckpoints(c.dir, checkpointsKept); err != nil {
 		level.Warn(c.logger).Log("msg", "failed to remove old checkpoints", "err", err)
 	}

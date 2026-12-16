@@ -456,6 +456,9 @@ func newTestBuilder(t *testing.T, cfg Config, schemaCfg config.SchemaConfig) (*t
 	t.Helper()
 	m := newMetrics(prometheus.NewRegistry())
 	b := &testBuilder{builder: newBuilder(cfg, schemaCfg, m, log.NewNopLogger()), writer: &fakeWriter{}}
+	// Every test reads blocks through a store that poisons the released
+	// ones, so a read after a release shows.
+	b.blockStore = newPoisonBlockStore(t)
 	b.flusher = newFlusher(cfg, b.builder, b.writer, m, log.NewNopLogger())
 	b.enqueue = func(tenant string, fp model.Fingerprint, from model.Time) {
 		b.mtx.Lock()
