@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"sync"
 	"time"
 
 	"github.com/go-kit/log"
@@ -59,7 +60,11 @@ type chunkDesc struct {
 
 	// encoded is the chunk as uploaded. The flush worker sets it the first
 	// time, so a retry uploads the same bytes without encoding them again.
-	encoded *chunk.Chunk
+	// encodeMtx guards encoded, and mc while the worker encodes it: encoding
+	// closes mc, which changes it, outside the stream's lock, so anything else
+	// that reads a finalized chunk's mc, such as a checkpoint, holds it too.
+	encodeMtx sync.Mutex
+	encoded   *chunk.Chunk
 }
 
 // newChunkDesc returns an empty chunk in the format of period.

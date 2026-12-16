@@ -105,7 +105,8 @@ It follows the partition ingester's design, without limits, WAL or reads.
 - **Locks** (`builder.go`), as the ingester's:
   - `tenantsMtx` guards the tenants, as `Ingester.instancesMtx`;
   - a tenant's `consistencyMtx` guards its streams, and so the mapper, which reads them. It is read-locked to look a stream up and write-locked to create or remove one, as the ingester's `streamsMap`. `FpMapper.MapFP` runs only under the write lock;
-  - a stream's `chunkMtx` guards its chunks. A push holds it for the whole record, as the ingester's `chunkMtx`.
+  - a stream's `chunkMtx` guards its chunks. A push holds it for the whole record, as the ingester's `chunkMtx`;
+  - a chunk's `encodeMtx` guards its encoded form, and its `MemChunk` while the flush worker encodes it outside `chunkMtx`, since encoding closes it. Anything else that reads a finalized chunk's `MemChunk` holds it too.
 
   A stream is locked while `consistencyMtx` is held, and removed only under both locks and only without chunks, so a push never races its removal. Nothing holds `chunkMtx` while it encodes or uploads.
 - **Tenants and streams.** A tenant has its streams, keyed by fingerprint, and an `ingester.FpMapper` that resolves fingerprint collisions, as in ingesters.
@@ -157,7 +158,7 @@ It follows the partition ingester's design, without limits, WAL or reads.
 - **Durable positions** (`positions.go`). A chunk is durable once it is uploaded and the TSDB head that holds its ref shipped. The positions say where a restart must start to build again every entry that is not durable, so the commit can follow them (see Positions commit):
   - A `position` is `(offset, index)`: the offset of an entry's record and its index among the entries of the record's stream. Distributors write one stream per record, and the full rule cuts chunks within a record, so an offset alone cannot tell where a chunk starts. The index counts every entry of the record, discarded ones included, so it is the same whenever the record is read again. Timestamps never serve, since a late entry goes into the newest chunk of its stream.
   - A chunk records `start`, the position of its first entry, and `startRecord`, the Kafka timestamp of its record. A stream records `next`, the position after the last entry it saw.
-  - The flush worker gets the generation of the head from `append`, and `flushed` drops the chunk and keeps a `pendingRef` with its start, its record time and the generation, so the chunk still holds back the low watermark while its data leaves memory.
+  - The flush worker gets the generation of the head from `append`, and `flushed` drops the chunk and keeps a `pendingRef` with its start, its record time, the generation and its ref (`index.ChunkMeta`), so the chunk still holds back the low watermark while its data leaves memory, and a restore can index it again if its head never shipped.
   - Durability is a prefix of a stream: one worker flushes a stream, oldest chunk first, stopping at the first failure, and the heads ship in order. So a stream's durable position is the start of its oldest pending ref whose head has not shipped, else of its oldest chunk, else `next`. `durable` drops the pending refs whose head shipped.
   - The sweep removes a stream only once it is all durable, so a stream stays up to a rotation period after its last flush. A removed stream leaves a retired position, `next`, by its key, until the low watermark passes it, so a restart skips its records too. A stream that comes back drops its retired position.
   - The key of a stream is `xxhash64` of its tenant, `0xff` and the hash of its labels before the mapper, so it is the same in every process. Two streams with one key keep the lower position (`addPosition`), which only builds more again.

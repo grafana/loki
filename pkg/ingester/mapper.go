@@ -127,6 +127,32 @@ func (m *FpMapper) maybeAddMapping(fp model.Fingerprint, collidingMetric labels.
 	return mappedFP
 }
 
+// Restore records that metric, whose raw fingerprint is fp, was mapped to
+// mapped, as a process that restores its streams from a checkpoint needs: the
+// mapped fingerprint is part of what it stored, so a restored stream must map
+// to it again. A fingerprint above the mapped range that was not mapped
+// needs nothing; one in the range is always mapped, possibly to itself, so it
+// is recorded. Later mappings get higher fingerprints than any restored one.
+func (m *FpMapper) Restore(fp model.Fingerprint, metric labels.Labels, mapped model.Fingerprint) {
+	if fp == mapped && fp > maxMappedFP {
+		return
+	}
+	m.mtx.Lock()
+	defer m.mtx.Unlock()
+	mappedFPs, ok := m.mappings[fp]
+	if !ok {
+		mappedFPs = map[string]model.Fingerprint{}
+		m.mappings[fp] = mappedFPs
+	}
+	mappedFPs[metricToUniqueString(metric)] = mapped
+	for {
+		highest := m.highestMappedFP.Load()
+		if uint64(mapped) <= highest || m.highestMappedFP.CompareAndSwap(highest, uint64(mapped)) {
+			return
+		}
+	}
+}
+
 func (m *FpMapper) nextMappedFP() model.Fingerprint {
 	mappedFP := model.Fingerprint(m.highestMappedFP.Inc())
 	if mappedFP > maxMappedFP {

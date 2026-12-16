@@ -5,6 +5,8 @@ import (
 	"time"
 
 	"github.com/cespare/xxhash/v2"
+
+	"github.com/grafana/loki/v3/pkg/storage/stores/shipper/indexshipper/tsdb/index"
 )
 
 // A position is where an entry is in the partition: the offset of its record
@@ -52,8 +54,10 @@ type pendingRef struct {
 	// time of that entry's record.
 	start       position
 	startRecord time.Time
-	// gen is the generation of the TSDB head that holds the ref.
-	gen uint64
+	// gen is the generation of the TSDB head that holds the ref, and meta the
+	// ref, so a restore can index the chunk again if that head never shipped.
+	gen  uint64
+	meta index.ChunkMeta
 }
 
 // The states of what holds back the low watermark.

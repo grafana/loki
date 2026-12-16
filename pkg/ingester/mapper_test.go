@@ -118,3 +118,34 @@ func assertFingerprintEqual(t *testing.T, gotFP, wantFP model.Fingerprint) {
 		t.Errorf("got fingerprint %v, want fingerprint %v", gotFP, wantFP)
 	}
 }
+
+// A restored mapping maps its metric to the same fingerprint again, even once
+// no stream holds the metric, and later mappings get higher fingerprints.
+func TestFPMapper_Restore(t *testing.T) {
+	inMemory := map[model.Fingerprint]labels.Labels{}
+	mapper := NewFPMapper(func(fp model.Fingerprint) labels.Labels { return inMemory[fp] })
+
+	// cm11 is in memory under fp1, and cm12, which collides with it, was
+	// mapped to 7 before the restart.
+	inMemory[fp1] = cm11
+	mapper.Restore(fp1, cm11, fp1)
+	mapper.Restore(fp1, cm12, 7)
+	require.Equal(t, fp1, mapper.MapFP(fp1, cm11))
+	require.Equal(t, model.Fingerprint(7), mapper.MapFP(fp1, cm12))
+
+	// A new collision gets a fingerprint above the restored one.
+	require.Equal(t, model.Fingerprint(8), mapper.MapFP(fp1, cm13))
+
+	// The restored mapping holds once cm11 left memory too.
+	delete(inMemory, fp1)
+	require.Equal(t, model.Fingerprint(7), mapper.MapFP(fp1, cm12))
+
+	// A fingerprint at or below maxMappedFP is always mapped, so its restored
+	// mapping is what keeps it.
+	mapper.Restore(fp3, cm31, 3)
+	require.Equal(t, model.Fingerprint(3), mapper.MapFP(fp3, cm31))
+	// Even when it was mapped to itself.
+	other := NewFPMapper(func(model.Fingerprint) labels.Labels { return labels.EmptyLabels() })
+	other.Restore(fp3, cm32, fp3)
+	require.Equal(t, fp3, other.MapFP(fp3, cm32))
+}

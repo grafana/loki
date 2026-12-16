@@ -398,7 +398,7 @@ func (b *builder) flushed(s *stream, c *chunkDesc, gen uint64) {
 		// Delete zeroes the slot it vacates, so the backing array of the slice
 		// does not keep a flushed chunk in memory.
 		s.chunks = slices.Delete(s.chunks, i, i+1)
-		s.pending = append(s.pending, pendingRef{start: c.start, startRecord: c.startRecord, gen: gen})
+		s.pending = append(s.pending, pendingRef{start: c.start, startRecord: c.startRecord, gen: gen, meta: chunkMeta(c.encoded)})
 	}
 	b.metrics.unflushedChunks.Dec()
 	b.metrics.unflushedBytes.Sub(float64(c.bytes))
