@@ -544,8 +544,9 @@ func newTestServiceWithConfig(t *testing.T, cfg Config, reader *fakeReader, chec
 	b.shipped = ix.shipped.Load
 	f.index = ix.head.append
 	created = new(bool)
-	newReader := func() (services.Service, error) {
+	newReader := func(start int64) (services.Service, error) {
 		*created = true
+		reader.start = start
 		return reader, nil
 	}
 	offsets := &fakeOffsets{checkErr: checkErr, committedOffset: -1}
@@ -625,6 +626,8 @@ func (o *fakeOffsets) isClosed() bool {
 type fakeReader struct {
 	*services.BasicService
 	stop chan error
+	// start is the offset that the service created the reader with.
+	start int64
 }
 
 func newFakeReader() *fakeReader {

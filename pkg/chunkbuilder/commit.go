@@ -70,6 +70,7 @@ const (
 	startFromCommitted      = "committed"
 	startFromPartitionStart = "partition_start"
 	startFromPartitionEnd   = "partition_end"
+	startFromCheckpoint     = "checkpoint"
 )
 
 // A startPlan is where a start resumes, and what it skips.
@@ -431,22 +432,29 @@ func observeWatermark(m *metrics, wm watermark, now time.Time) {
 // resolveRestore finds where the partition resumes: after the committed
 // offset, or at the low watermark of the newest positions record in store if
 // it is higher, skipping each stream's entries before its position in the
-// record. It commits the start, so the reader resumes there, sets next and the
-// builder's skips, and returns the committer of the run, whose records carry
-// header. With fromEnd, a start with neither a commit nor a usable record
-// resumes at the end of the partition.
-func resolveRestore(ctx context.Context, offsets partitionOffsets, store positionsStore, header positionsRecord, b *builder, ix *indexer, next *atomic.Int64, maxBytes int, fromEnd bool, logger log.Logger) (*committer, error) {
+// record. It commits the start, sets next and the builder's skips, and returns
+// the committer of the run, whose records carry header. With fromEnd, a start
+// with neither a commit nor a usable record resumes at the end of the
+// partition.
+//
+// With checkpoints, it restores the newest checkpoint that the record agrees
+// with into the builder, and indexes its pending refs in ix's head, which
+// must be reset. It then resumes after the checkpoint, but still commits only
+// what the record says, so a lost checkpoint never loses data. It returns the
+// restored checkpoint, or nil. The reader must resume at next, not after the
+// commit.
+func resolveRestore(ctx context.Context, offsets partitionOffsets, store positionsStore, header positionsRecord, b *builder, ix *indexer, next *atomic.Int64, maxBytes int, fromEnd bool, checkpoints *checkpointLoader, logger log.Logger) (*committer, *restoredCheckpoint, error) {
 	committed, err := offsets.committed(ctx)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	partitionStart, partitionEnd, err := offsets.bounds(ctx)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	data, err := store.latest(ctx)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	m := b.metrics
@@ -472,18 +480,28 @@ func resolveRestore(ctx context.Context, offsets partitionOffsets, store positio
 	}
 	plan, err := resolveStart(committed, rec, partitionStart, partitionEnd, fromEnd)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
+	}
+	// The commit follows the record, never a checkpoint, which may be lost.
+	commitStart := plan.start
+	var restored *restoredCheckpoint
+	if checkpoints != nil {
+		if restored = checkpoints.load(b, rec, partitionEnd, logger); restored != nil {
+			plan = checkpointStart(committed, rec, restored, partitionStart)
+		}
 	}
 	if plan.lost > 0 {
 		m.lostOffsets.Add(float64(plan.lost))
 		level.Error(logger).Log("msg", "retention deleted records before their entries were durable", "lost", plan.lost, "partition_start", partitionStart)
 	}
-	if start := plan.start - 1; start > committed {
-		// The reader resumes after the committed offset.
+	if start := commitStart - 1; start > committed {
 		if err := offsets.commit(ctx, start); err != nil {
-			return nil, fmt.Errorf("failed to commit the start: %w", err)
+			return nil, nil, fmt.Errorf("failed to commit the start: %w", err)
 		}
 		committed = start
+	}
+	if restored != nil {
+		restored.install(b, ix.head)
 	}
 	next.Store(plan.start)
 	b.skips.Store(plan.skips)
@@ -496,6 +514,9 @@ func resolveRestore(ctx context.Context, offsets partitionOffsets, store positio
 		skipped = len(plan.skips.positions)
 	}
 	level.Info(logger).Log("msg", "restored the positions of the partition", "path", plan.path, "start", plan.start, "committed", committed, "replayed", plan.replayed, "positions", skipped)
+	if restored != nil {
+		level.Info(logger).Log("msg", "restored a checkpoint", "seq", restored.seq, "next_offset", restored.header.next, "created", restored.header.created, "streams", len(restored.streams), "dropped_streams", restored.dropped, "chunks", restored.chunks, "pending", restored.pending)
+	}
 
 	return &committer{
 		builder:   b,
@@ -508,5 +529,5 @@ func resolveRestore(ctx context.Context, offsets partitionOffsets, store positio
 		committed: committed,
 		metrics:   m,
 		logger:    logger,
-	}, nil
+	}, restored, nil
 }

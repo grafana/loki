@@ -346,8 +346,10 @@ func encodeCheckpointTrailer(buf []byte, t checkpointTrailer) []byte {
 }
 
 // A checkpointVisitor receives what a checkpoint holds, in its order. Nil
-// funcs skip their records, so a visitor with none only checks the file.
+// funcs skip their records, so a visitor with none only checks the file. An
+// error from header or stream ends the read with that error.
 type checkpointVisitor struct {
+	header  func(checkpointHeader) error
 	stream  func(checkpointStream) error
 	retired func(key uint64, p position)
 	skip    func(key uint64, p position)
@@ -356,8 +358,7 @@ type checkpointVisitor struct {
 // readCheckpoint reads the checkpoint at path and passes its records to v. It
 // fails with errCorruptCheckpoint on a file that is truncated, fails a
 // checksum or does not follow the format, after v may have seen some of it,
-// so a caller that must not act on a corrupt checkpoint reads it twice: once
-// to check it, once to act on it.
+// so a caller acts on what v saw only once the read succeeded.
 func readCheckpoint(path string, v checkpointVisitor) (checkpointHeader, error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -386,6 +387,11 @@ func readCheckpoint(path string, v checkpointVisitor) (checkpointHeader, error) 
 	h := decodeCheckpointHeader(d)
 	if d.err != nil || len(d.buf) != 0 {
 		return checkpointHeader{}, fmt.Errorf("%w: a bad header", errCorruptCheckpoint)
+	}
+	if v.header != nil {
+		if err := v.header(h); err != nil {
+			return checkpointHeader{}, err
+		}
 	}
 
 	var got checkpointTrailer

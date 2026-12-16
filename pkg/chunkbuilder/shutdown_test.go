@@ -185,7 +185,7 @@ func TestService_StopFailsWithTheLifecyclerFailure(t *testing.T) {
 			offsets, err := s.newOffsets()
 			require.NoError(t, err)
 			s.offsets = offsets
-			s.reader, err = s.newReader()
+			s.reader, err = s.newReader(-1)
 			require.NoError(t, err)
 
 			// The lifecycler fails, while running did not see it: without

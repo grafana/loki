@@ -111,9 +111,11 @@ func (c *checkpointer) remove() {
 
 // writeCheckpoint writes the builder's state to w: each stream under its own
 // lock, with no global pause, then the retired positions and the carried
-// skips, as a walk visits them. The caller read the next offset, then shipped,
-// before calling it.
+// skips, as a walk visits them. As the walk, it carries the skips of the
+// streams that this run has not seen only: a stream that it saw has its own
+// position. The caller read the next offset, then shipped, before calling it.
 func (b *builder) writeCheckpoint(w *checkpointWriter, shipped uint64) error {
+	seen := map[uint64]struct{}{}
 	for _, t := range b.tenantList() {
 		for _, s := range t.streamList() {
 			cs, err := s.snapshot(shipped)
@@ -123,6 +125,7 @@ func (b *builder) writeCheckpoint(w *checkpointWriter, shipped uint64) error {
 			if err := w.stream(&cs); err != nil {
 				return err
 			}
+			seen[s.key] = struct{}{}
 		}
 	}
 	b.retiredMtx.Lock()
@@ -132,9 +135,13 @@ func (b *builder) writeCheckpoint(w *checkpointWriter, shipped uint64) error {
 		if err := w.retired(key, p); err != nil {
 			return err
 		}
+		seen[key] = struct{}{}
 	}
 	if skips := b.skips.Load(); skips != nil {
 		for key, p := range skips.positions {
+			if _, ok := seen[key]; ok {
+				continue
+			}
 			if err := w.skip(key, p); err != nil {
 				return err
 			}

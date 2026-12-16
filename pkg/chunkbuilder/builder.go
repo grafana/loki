@@ -114,6 +114,10 @@ type stream struct {
 	// next is the position after the last entry of the stream that the
 	// builder saw, stored or not.
 	next position
+	// held is the position before which a stream that a start restored from
+	// a checkpoint holds its entries already, so pushes skip them, or the
+	// zero position.
+	held position
 	// last is the last entry appended to the stream, to skip an equal entry.
 	last lastEntry
 	// highest is the newest timestamp of the stream's entries.
@@ -196,10 +200,17 @@ func (b *builder) push(tenantID string, entries []push.Entry, ls labels.Labels, 
 func (b *builder) pushFrom(tenantID string, entries []push.Entry, from int, ls labels.Labels, offset int64, recordTime, now time.Time, buf *[]byte) {
 	t := b.tenant(tenantID)
 	var s *stream
+	skipped := 0
 	defer func() {
 		if s != nil {
-			s.next = recordEnd(offset, len(entries))
+			// A restored stream may see a record again that it holds.
+			if end := recordEnd(offset, len(entries)); s.next.before(end) {
+				s.next = end
+			}
 			s.chunkMtx.Unlock()
+		}
+		if skipped > 0 {
+			b.metrics.replaySkippedEntries.Add(float64(skipped))
 		}
 	}()
 	for i := from; i < len(entries); i++ {
@@ -213,6 +224,10 @@ func (b *builder) pushFrom(tenantID string, entries []push.Entry, from int, ls l
 		}
 		if s == nil {
 			s = b.lockStream(t, ls, buf)
+		}
+		if pos := (position{offset: offset, index: i}); pos.before(s.held) {
+			skipped++
+			continue
 		}
 		// Skip an entry equal to the one before it, as ingesters do.
 		if s.last.equal(e) {
@@ -563,6 +578,21 @@ func (t *tenant) labelsForFP(fp model.Fingerprint) labels.Labels {
 	return labels.EmptyLabels()
 }
 
+// newStream returns an empty stream of t with labels ls, which hash to raw,
+// and the fingerprint fp that the mapper gave them.
+func newStream(t *tenant, fp model.Fingerprint, raw uint64, ls labels.Labels) *stream {
+	metric := labels.NewBuilder(ls)
+	metric.Set(nameLabel, logsValue)
+	return &stream{
+		fp:       fp,
+		labels:   ls,
+		key:      streamKey(t.id, raw),
+		metric:   metric.Labels(),
+		backfill: ls.Get(constants.BackfillLabel) == "true",
+		tenant:   t,
+	}
+}
+
 // lockStream returns the stream of ls, locked, and creates it if needed, as
 // the ingester's streamsMap.LoadOrStoreNew. buf is the hash buffer of the
 // caller. Streams are keyed by fingerprint rather than by the label string of
@@ -586,16 +616,7 @@ func (b *builder) lockStream(t *tenant, ls labels.Labels, buf *[]byte) *stream {
 	fp := t.mapper.MapFP(model.Fingerprint(raw), ls)
 	s, ok := t.streams[fp]
 	if !ok {
-		metric := labels.NewBuilder(ls)
-		metric.Set(nameLabel, logsValue)
-		s = &stream{
-			fp:       fp,
-			labels:   ls,
-			key:      streamKey(t.id, raw),
-			metric:   metric.Labels(),
-			backfill: ls.Get(constants.BackfillLabel) == "true",
-			tenant:   t,
-		}
+		s = newStream(t, fp, raw, ls)
 		t.streams[fp] = s
 		// The stream is back, so its own positions replace the retired one.
 		b.retiredMtx.Lock()

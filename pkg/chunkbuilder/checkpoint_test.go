@@ -49,6 +49,12 @@ func chunkLines(t *testing.T, c checkpointChunk, cfg Config) []string {
 	require.NoError(t, err)
 	mc, err := chunkenc.MemchunkFromCheckpoint(c.data, c.head, headFmt, cfg.BlockSize, cfg.TargetChunkSize)
 	require.NoError(t, err)
+	return memChunkLines(t, mc)
+}
+
+// memChunkLines returns the lines that mc holds, in order.
+func memChunkLines(t *testing.T, mc *chunkenc.MemChunk) []string {
+	t.Helper()
 	it, err := mc.Iterator(context.Background(), time.Unix(0, 0), time.Unix(0, 0).Add(1<<62), logproto.FORWARD, logql_log.NewNoopPipeline().ForStream(labels.EmptyLabels()))
 	require.NoError(t, err)
 	defer it.Close()
@@ -82,12 +88,22 @@ func TestCheckpoint_HoldsTheBuilderState(t *testing.T) {
 	pushEntries(t, b, "tenant", a, base, entry(base.Add(time.Second), "a2"), entry(base.Add(2*time.Second), "a3"))
 	pushEntries(t, b, "tenant", sb, base, entry(base, "b1"))
 
+	// The start skipped entries of a and of a stream that this run has not
+	// seen. As the walk, the checkpoint carries only the second.
+	raw, _ := a.HashWithoutLabels(nil)
+	const unseen = 42
+	b.skips.Store(&skipMap{positions: map[uint64]position{streamKey("tenant", raw): {offset: 9}, unseen: {offset: 9}}, max: 9})
+
 	dir := t.TempDir()
 	next := atomic.NewInt64(b.offset)
 	header := checkpointHeader{topic: testTopic, partition: 0, run: "run", settings: newCheckpointSettings(cfg, testSchemaConfig("2020-10-24:v13"))}
 	ckpt, err := newCheckpointer(dir, header, b.builder, next, b.shipped, m, log.NewNopLogger())
 	require.NoError(t, err)
 	require.NoError(t, ckpt.checkpoint(testNow))
+	skips := map[uint64]position{}
+	_, err = readCheckpoint(filepath.Join(dir, checkpointName(1)), checkpointVisitor{skip: func(key uint64, p position) { skips[key] = p }})
+	require.NoError(t, err)
+	require.Equal(t, map[uint64]position{unseen: {offset: 9}}, skips)
 	require.Positive(t, testutil.ToFloat64(m.checkpointBytes))
 	require.Equal(t, 3.0, testutil.ToFloat64(m.checkpointChunks))
 

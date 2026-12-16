@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"math/rand/v2"
+	"os"
+	"path/filepath"
 	"sync"
 	"testing"
 	"time"
@@ -32,19 +34,26 @@ import (
 // Kafka hold: the chunks, the files, the positions records and the commit.
 // Every start resumes from them, as the service does.
 //
+// With checkpoints, it also checkpoints and stops at random, and corrupts or
+// deletes checkpoints, so a start restores the newest one that the positions
+// agree with, if any. A checkpoint survives a crash, as a local disk does.
+//
 // It checks after every commit that every entry before it is in a shipped
-// file, at every start that every entry that the start skips is, and at the
-// end that every entry is. With cuts that depend only on the data, it also
-// checks that no entry is in two indexed chunks: a start builds each chunk
-// that is not durable again from its first entry, so it uploads it again
-// under the same key.
+// file, at every start that every entry that the start skips is, or is held
+// in what the start restored, and at the end that every entry is in a shipped
+// file. With cuts that depend only on the data, it also checks that no entry
+// is in two indexed chunks: a start builds each chunk that is not durable
+// again from its first entry, or continues it from the checkpoint, so it
+// uploads it again under the same key.
 func TestPositions_NoEntryIsLostWhereverTheChunkBuilderCrashes(t *testing.T) {
-	for _, idle := range []bool{false, true} {
-		for seed := range uint64(12) {
-			t.Run(fmt.Sprintf("idle=%t/seed=%d", idle, seed), func(t *testing.T) {
-				t.Parallel()
-				runCrashTest(t, seed, idle)
-			})
+	for _, checkpoints := range []bool{false, true} {
+		for _, idle := range []bool{false, true} {
+			for seed := range uint64(12) {
+				t.Run(fmt.Sprintf("checkpoints=%t/idle=%t/seed=%d", checkpoints, idle, seed), func(t *testing.T) {
+					t.Parallel()
+					runCrashTest(t, seed, idle, checkpoints)
+				})
+			}
 		}
 	}
 }
@@ -68,22 +77,33 @@ type crashHarness struct {
 	store    *fakePositions
 	offsets  *fakeOffsets
 	shipped  *shippedIndex
+	// dir holds the checkpoints, or is empty without them. With flaky, a
+	// start skips its checkpoint at random, and checkpoints are corrupted or
+	// removed at random.
+	dir   string
+	flaky bool
 
 	// The chunk-builder of the last start.
-	runs      int
-	pos       int64
-	builder   *builder
-	flusher   *flusher
-	indexer   *indexer
-	consumer  *consumer
-	committer *committer
+	runs         int
+	pos          int64
+	builder      *builder
+	flusher      *flusher
+	indexer      *indexer
+	consumer     *consumer
+	committer    *committer
+	next         *atomic.Int64
+	checkpointer *checkpointer
+	// restored is the checkpoint that the last start restored, or nil.
+	restored *restoredCheckpoint
 	// ops holds the flushes that the builder queued, which the consumer's
 	// workers append to.
 	opsMtx sync.Mutex
 	ops    []*flushOp
 }
 
-func runCrashTest(t *testing.T, seed uint64, idle bool) {
+// newCrashHarness returns a harness with n records of 5 streams, whose
+// chunk-builder has not started yet.
+func newCrashHarness(t *testing.T, seed uint64, n int, idle, checkpoints bool) *crashHarness {
 	cfg := testBuilderConfig(t)
 	cfg.BlockSize = 1 << 10
 	cfg.TargetChunkSize = 4 << 10
@@ -103,8 +123,17 @@ func runCrashTest(t *testing.T, seed uint64, idle bool) {
 		store:     &fakePositions{},
 	}
 	h.shipped = newShippedIndex(h.objects.InMemoryObjectClient, h.writer)
-	h.generate(160, 5)
+	if checkpoints {
+		h.dir = t.TempDir()
+	}
+	h.generate(n, 5)
 	h.offsets = &fakeOffsets{committedOffset: -1, end: int64(len(h.records))}
+	return h
+}
+
+func runCrashTest(t *testing.T, seed uint64, idle, checkpoints bool) {
+	h := newCrashHarness(t, seed, 160, idle, checkpoints)
+	h.flaky = true
 	h.start()
 
 	for step := 0; step < 600 && h.pos < int64(len(h.records)); step++ {
@@ -112,29 +141,43 @@ func runCrashTest(t *testing.T, seed uint64, idle bool) {
 		switch n := h.rng.IntN(100); {
 		case n < 40:
 			h.consume(1 + h.rng.IntN(4))
-		case n < 55:
+		case n < 53:
 			h.builder.sweep(h.now)
-		case n < 70:
+		case n < 67:
 			if h.rng.IntN(4) == 0 {
 				h.writer.failNext(1)
 			}
 			h.flush()
-		case n < 80:
+		case n < 77:
 			if h.rng.IntN(3) == 0 {
 				// A file of the head fails, so the head waits, half shipped.
 				h.objects.failKeysWith(fmt.Sprintf("index_%d", 19723+h.rng.IntN(3)))
 			}
 			_, _ = h.indexer.rotate(context.Background(), h.now, true)
 			h.objects.failKeysWith("")
-		case n < 95:
+		case n < 91:
 			h.commit()
+		case n < 96:
+			h.checkpoint()
+		case n < 98:
+			h.stop()
+			h.start()
 		default:
 			h.start() // A crash.
 		}
 	}
 
-	// Drain: consume the rest, then finalize, flush, ship and commit
-	// everything, as a prepared stop does.
+	h.drain()
+	h.requireEveryEntryShipped()
+	if !idle {
+		h.requireNoEntryInTwoChunks()
+	}
+}
+
+// drain consumes the rest of the records, then finalizes, flushes, ships and
+// commits everything, as a prepared stop does.
+func (h *crashHarness) drain() {
+	t := h.t
 	for h.pos < int64(len(h.records)) {
 		h.consume(4)
 	}
@@ -146,16 +189,16 @@ func runCrashTest(t *testing.T, seed uint64, idle bool) {
 	h.store.putErr, h.offsets.commitErr = nil, nil
 	require.NoError(t, h.committer.commit(context.Background(), h.now))
 	require.Equal(t, int64(len(h.records)), h.store.newestRecord(t).low, "once everything is durable, W is the end")
+}
 
-	durable := h.shipped.update(t)
+// requireEveryEntryShipped checks that every entry is in a shipped file.
+func (h *crashHarness) requireEveryEntryShipped() {
+	durable := h.shipped.update(h.t)
 	for o, n := range h.sizes {
 		for i := range n {
 			_, ok := durable[position{offset: int64(o), index: i}]
-			require.True(t, ok, "the entry at %d/%d is in no shipped file", o, i)
+			require.True(h.t, ok, "the entry at %d/%d is in no shipped file", o, i)
 		}
-	}
-	if !idle {
-		h.requireNoEntryInTwoChunks()
 	}
 }
 
@@ -214,14 +257,20 @@ func (h *crashHarness) start() {
 	next := atomic.NewInt64(-1)
 	c, err := newConsumerFactory(b, 2, next, m, logger)(nil, logger)
 	require.NoError(t, err)
-	committer, err := resolveRestore(context.Background(), h.offsets, h.store, positionsRecord{topic: testTopic, partition: 0, run: fmt.Sprint(h.runs)}, b, ix, next, defaultPositionsMaxBytes, false, logger)
+	run := fmt.Sprint(h.runs)
+	settings := newCheckpointSettings(h.cfg, h.schemaCfg)
+	var loader *checkpointLoader
+	if h.dir != "" {
+		loader = &checkpointLoader{dir: h.dir, want: checkpointHeader{topic: testTopic, partition: 0, settings: settings}, now: func() time.Time { return h.now }}
+	}
+	committer, restored, err := resolveRestore(context.Background(), h.offsets, h.store, positionsRecord{topic: testTopic, partition: 0, run: run}, b, ix, next, defaultPositionsMaxBytes, false, loader, logger)
 	require.NoError(t, err)
-	h.builder, h.flusher, h.indexer, h.consumer, h.committer = b, f, ix, c.(*consumer), committer
+	h.builder, h.flusher, h.indexer, h.consumer, h.committer, h.next, h.restored = b, f, ix, c.(*consumer), committer, next, restored
 	h.pos = next.Load()
-
-	// Every entry that the start skips is durable: before the start, and
-	// before a stream's position.
+	// Every entry that the start skips is durable, or held in what it
+	// restored: before the start, and before a stream's position.
 	durable := h.shipped.update(t)
+	held := h.held()
 	skips := b.skips.Load()
 	for o, n := range h.sizes {
 		skipped := n
@@ -230,9 +279,80 @@ func (h *crashHarness) start() {
 			skipped = skips.skip(streamKey("tenant", raw), int64(o), n)
 		}
 		for i := range skipped {
-			_, ok := durable[position{offset: int64(o), index: i}]
-			require.True(t, ok, "start %d at %d skips the entry at %d/%d, which is in no shipped file", h.runs, h.pos, o, i)
+			p := position{offset: int64(o), index: i}
+			_, isDurable := durable[p]
+			_, isHeld := held[p]
+			require.True(t, isDurable || isHeld, "start %d at %d skips the entry at %d/%d, which is in no shipped file and not restored", h.runs, h.pos, o, i)
 		}
+	}
+
+	if h.dir != "" {
+		h.checkpointer, err = newCheckpointer(h.dir, checkpointHeader{topic: testTopic, partition: 0, run: run, settings: settings}, b, next, ix.shipped.Load, m, logger)
+		require.NoError(t, err)
+		if restored != nil && (!h.flaky || h.rng.IntN(4) != 0) {
+			// As the service, so the newest checkpoint is of this run.
+			require.NoError(t, h.checkpointer.checkpoint(h.now))
+		}
+	}
+}
+
+// held returns the positions of the entries that the builder holds: in its
+// chunks, and in the uploaded chunks of its pending refs.
+func (h *crashHarness) held() map[position]struct{} {
+	t := h.t
+	uploaded := map[string][]push.Entry{}
+	for _, ch := range h.writer.uploaded() {
+		key := fmt.Sprintf("%d/%d", ch.Fingerprint, ch.Checksum)
+		if _, ok := uploaded[key]; !ok {
+			uploaded[key] = chunkEntries(t, ch)
+		}
+	}
+	held := map[position]struct{}{}
+	for _, tn := range h.builder.tenantList() {
+		for _, s := range tn.streamList() {
+			for _, c := range s.chunks {
+				for _, line := range memChunkLines(t, c.mc) {
+					held[linePosition(t, line)] = struct{}{}
+				}
+			}
+			for _, p := range s.pending {
+				entries, ok := uploaded[fmt.Sprintf("%d/%d", s.fp, p.meta.Checksum)]
+				require.True(t, ok, "a pending ref of %s is not uploaded", s.labels)
+				for _, e := range entries {
+					held[linePosition(t, e.Line)] = struct{}{}
+				}
+			}
+		}
+	}
+	return held
+}
+
+// checkpoint checkpoints, then corrupts or removes the checkpoints at random,
+// as a disk may.
+func (h *crashHarness) checkpoint() {
+	if h.checkpointer == nil {
+		return
+	}
+	require.NoError(h.t, h.checkpointer.checkpoint(h.now))
+	if !h.flaky {
+		return
+	}
+	switch h.rng.IntN(8) {
+	case 0:
+		corruptNewestCheckpoint(h.t, h.dir)
+	case 1:
+		require.NoError(h.t, removeCheckpoints(h.dir, 0))
+	}
+}
+
+// stop stops the chunk-builder without prepare-shutdown, as the service does:
+// it ships the head, makes the last commit and checkpoints. The open and
+// unflushed chunks are dropped, as a crash drops them.
+func (h *crashHarness) stop() {
+	_, _ = h.indexer.rotate(context.Background(), h.now, true)
+	_ = h.committer.commit(context.Background(), h.now)
+	if h.checkpointer != nil {
+		require.NoError(h.t, h.checkpointer.checkpoint(h.now))
 	}
 }
 
@@ -308,4 +428,29 @@ func (h *crashHarness) requireNoEntryInTwoChunks() {
 	for p, chunks := range chunksOf {
 		require.Len(t, chunks, 1, "the entry at %v is in %d indexed chunks", p, len(chunks))
 	}
+	// Nor twice in one chunk, as a restored stream would append the entries
+	// that it holds again if the start did not skip them.
+	for key, entries := range entriesOf {
+		seen := map[position]struct{}{}
+		for _, e := range entries {
+			p := linePosition(t, e.Line)
+			_, dup := seen[p]
+			require.False(t, dup, "the entry at %v is twice in the chunk %s", p, key)
+			seen[p] = struct{}{}
+		}
+	}
+}
+
+// corruptNewestCheckpoint flips a byte in the middle of the newest checkpoint
+// in dir.
+func corruptNewestCheckpoint(t *testing.T, dir string) {
+	t.Helper()
+	seqs, err := checkpointFiles(dir)
+	require.NoError(t, err)
+	require.NotEmpty(t, seqs)
+	path := filepath.Join(dir, checkpointName(seqs[0]))
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	data[len(data)/2]++
+	require.NoError(t, os.WriteFile(path, data, 0o600))
 }

@@ -51,7 +51,7 @@ func TestService_RegistersItsPartition(t *testing.T) {
 		cfg := testConfig(t, 0)
 		reader := newBlockingReader()
 		s, _ := newTestServiceWithConfig(t, cfg, nil, nil)
-		s.newReader = func() (services.Service, error) { return reader, nil }
+		s.newReader = func(int64) (services.Service, error) { return reader, nil }
 		ctx := testContext(t)
 		require.NoError(t, s.StartAsync(ctx))
 

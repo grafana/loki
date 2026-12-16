@@ -47,10 +47,11 @@ type Service struct {
 	services.Service
 
 	// newReader returns the service that consumes the partition into the
-	// builder, as for partition ingesters: a [partition.ReaderService], or a
-	// fake in tests. starting calls it after the partition check, since the
-	// clients of a reader that never starts are never closed.
-	newReader func() (services.Service, error)
+	// builder from start, or after the committed offset if start is negative,
+	// as for partition ingesters: a [partition.ReaderService], or a fake in
+	// tests. starting calls it after the partition check, since the clients of
+	// a reader that never starts are never closed.
+	newReader func(start int64) (services.Service, error)
 	reader    services.Service
 	// newOffsets returns what checks the partition and polls the offset lag.
 	// starting calls it, and close releases it.
@@ -107,6 +108,8 @@ type Service struct {
 	settings           checkpointSettings
 	checkpointer       *checkpointer
 	stopCheckpoints    func()
+	// restoredCheckpoint is true once starting restored a checkpoint.
+	restoredCheckpoint bool
 	// closers stop the chunk and index clients, once nothing uploads.
 	closers []func()
 
@@ -194,8 +197,8 @@ func New(kafkaCfg kafka.Config, cfg Config, schemaCfg config.SchemaConfig, chunk
 
 	next := atomic.NewInt64(-1)
 	consumerFactory := newConsumerFactory(b, consumerWorkers(readerCfg.MaxConsumerWorkers), next, metrics, partitionLogger)
-	newReader := func() (services.Service, error) {
-		return partition.NewReaderService(
+	newReader := func(start int64) (services.Service, error) {
+		r, err := partition.NewReaderService(
 			readerCfg,
 			partitionID,
 			componentName, // The consumer group is set, so the instance ID is only a fallback.
@@ -204,6 +207,16 @@ func New(kafkaCfg kafka.Config, cfg Config, schemaCfg config.SchemaConfig, chunk
 			kafkaReg,
 			lifecycler,
 		)
+		if err != nil {
+			return nil, err
+		}
+		if start >= 0 {
+			// The reader starts where the restore resolved, without a
+			// commit: a restored checkpoint moves it past the commit, which
+			// stays where the positions record says.
+			r.SetStartOffsetFunc(func(context.Context, int64) (int64, bool, error) { return start, true, nil }, false)
+		}
+		return r, nil
 	}
 	// One Kafka client checks the partition and polls the offset lag, as the
 	// partition reader's offset manager fetches offsets.
@@ -277,7 +290,7 @@ func consumerWorkers(configured int) int {
 // ownership flags the streams that the ring routes to another partition. next
 // is the next offset to consume, which the reader's consumers set.
 func newService(
-	newReader func() (services.Service, error),
+	newReader func(start int64) (services.Service, error),
 	newOffsets func() (partitionOffsets, error),
 	b *builder,
 	f *flusher,
@@ -335,6 +348,9 @@ func (s *Service) starting(ctx context.Context) error {
 		s.close()
 		return fmt.Errorf("failed to check the chunk-builder shutdown marker: %w", err)
 	}
+	// The head starts before the restore, which indexes the pending refs of
+	// a checkpoint in it.
+	s.indexer.head.reset(time.Now())
 	if err := s.restore(ctx); err != nil {
 		s.closeWatcher()
 		s.close()
@@ -345,8 +361,16 @@ func (s *Service) starting(ctx context.Context) error {
 		s.close()
 		return err
 	}
+	if s.restoredCheckpoint {
+		// A start uses a checkpoint only with a positions record of its run.
+		// So write one of this run before the run's first record, or a
+		// crash after that record would find none it can use.
+		if err := s.checkpointer.checkpoint(time.Now()); err != nil {
+			level.Warn(s.logger).Log("msg", "failed to checkpoint the restored state, so a crash before the next checkpoint consumes again from the low watermark", "err", err)
+		}
+	}
 	s.startLag()
-	reader, err := s.newReader()
+	reader, err := s.newReader(s.next.Load())
 	if err != nil {
 		s.closeWatcher()
 		s.close()
@@ -602,7 +626,17 @@ func (s *Service) restore(ctx context.Context) error {
 	}
 	s.topicID = topicID
 	header := positionsRecord{topic: s.topic, topicID: topicID, partition: s.partitionID, run: s.run}
-	s.committer, err = resolveRestore(ctx, s.offsets, store, header, s.builder, s.indexer, s.next, s.positionsMaxBytes, s.startFromEnd, s.logger)
+	var checkpoints *checkpointLoader
+	if s.checkpointDir != "" {
+		checkpoints = &checkpointLoader{
+			dir:  s.checkpointDir,
+			want: checkpointHeader{topic: s.topic, topicID: topicID, partition: s.partitionID, settings: s.settings},
+			now:  time.Now,
+		}
+	}
+	var restored *restoredCheckpoint
+	s.committer, restored, err = resolveRestore(ctx, s.offsets, store, header, s.builder, s.indexer, s.next, s.positionsMaxBytes, s.startFromEnd, checkpoints, s.logger)
+	s.restoredCheckpoint = restored != nil
 	return err
 }
 
@@ -642,9 +676,9 @@ func (s *Service) startCheckpoints() {
 	})
 }
 
-// startRotation starts the TSDB head now, and rotates it until stopRotation.
+// startRotation rotates the TSDB head, which starting reset, until
+// stopRotation.
 func (s *Service) startRotation() {
-	s.indexer.head.reset(time.Now())
 	s.stopRotation = run(s.indexer.loop)
 }
 

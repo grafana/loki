@@ -106,6 +106,11 @@ type metrics struct {
 	checkpointChunks   prometheus.Gauge
 	checkpointFailures prometheus.Counter
 	lastCheckpoint     prometheus.Gauge
+	// checkpointsIgnored counts the checkpoints that a start ignored, by
+	// reason, and checkpointRestoredChunks the chunks and pending refs that
+	// the start restored.
+	checkpointsIgnored       *prometheus.CounterVec
+	checkpointRestoredChunks prometheus.Gauge
 }
 
 func newMetrics(reg prometheus.Registerer) *metrics {
@@ -317,7 +322,7 @@ func newMetrics(reg prometheus.Registerer) *metrics {
 	})
 	m.restartStarts = promauto.With(reg).NewCounterVec(prometheus.CounterOpts{
 		Name: "loki_chunk_builder_starts_total",
-		Help: "Total number of starts, by what decided where they resume: a positions record, the committed offset without a usable record, the start of the partition, or its end with -chunk-builder.start-from-end.",
+		Help: "Total number of starts, by what decided where they resume: a positions record, the committed offset without a usable record, the start of the partition, its end with -chunk-builder.start-from-end, or a checkpoint.",
 	}, []string{"path"})
 	m.positionsIgnored = promauto.With(reg).NewCounterVec(prometheus.CounterOpts{
 		Name: "loki_chunk_builder_positions_records_ignored_total",
@@ -364,10 +369,21 @@ func newMetrics(reg prometheus.Registerer) *metrics {
 		Name: "loki_chunk_builder_last_checkpoint_timestamp_seconds",
 		Help: "When the chunk-builder last wrote a checkpoint, as a Unix timestamp.",
 	})
+	m.checkpointsIgnored = promauto.With(reg).NewCounterVec(prometheus.CounterOpts{
+		Name: "loki_chunk_builder_checkpoints_ignored_total",
+		Help: "Total number of checkpoints that a start ignored, by reason: corrupt, topic, settings, run (the newest positions record is of another run, or there is none) or past_end. A start that ignores every checkpoint consumes again from the low watermark.",
+	}, []string{"reason"})
+	m.checkpointRestoredChunks = promauto.With(reg).NewGauge(prometheus.GaugeOpts{
+		Name: "loki_chunk_builder_checkpoint_restored_chunks",
+		Help: "The number of chunks and uploaded chunks whose index had not shipped that the last start restored from a checkpoint.",
+	})
+	for _, reason := range checkpointIgnoredReasons {
+		m.checkpointsIgnored.WithLabelValues(reason)
+	}
 	for _, state := range pinStates {
 		m.lowWatermarkPinnedBy.WithLabelValues(state)
 	}
-	for _, path := range []string{startFromRecord, startFromCommitted, startFromPartitionStart, startFromPartitionEnd} {
+	for _, path := range []string{startFromRecord, startFromCommitted, startFromPartitionStart, startFromPartitionEnd, startFromCheckpoint} {
 		m.restartStarts.WithLabelValues(path)
 	}
 	// Export every reason from the start, so rates work before the first one.
