@@ -284,12 +284,14 @@ func (f *flusher) flushChunk(ctx context.Context, tenant string, s *stream, c *c
 	// Index the chunk only once it is uploaded, as the ingester's store writes
 	// the index after the chunk, so the index never points at a missing chunk.
 	// head.append drops __name__, as ingesters do, since TSDB does not need it.
-	gen := f.index(tenant, s.labels, s.fp, chunkMeta(encoded))
-	f.observe(encoded)
+	gen := f.index(tenant, s.labels, s.fp, c.meta)
+	f.observe(c)
 	return gen, nil
 }
 
-// encodeOnce returns c encoded, encoding it the first time.
+// encodeOnce returns c encoded, encoding it the first time. It reads the index
+// entry and the utilization of the chunk then, since a checkpoint can change
+// mc once the lock is released.
 func (f *flusher) encodeOnce(tenant string, s *stream, c *chunkDesc) (*chunk.Chunk, error) {
 	c.encodeMtx.Lock()
 	defer c.encodeMtx.Unlock()
@@ -301,16 +303,17 @@ func (f *flusher) encodeOnce(tenant string, s *stream, c *chunkDesc) (*chunk.Chu
 		if decodeFailed {
 			f.metrics.chunkDecodeFailures.Inc()
 		}
-		c.encoded = &ch
+		c.encoded, c.meta, c.utilization = &ch, chunkMeta(&ch), ch.Data.Utilization()
 	}
 	return c.encoded, nil
 }
 
-func (f *flusher) observe(ch *chunk.Chunk) {
+// observe counts c, which encodeOnce encoded, as uploaded.
+func (f *flusher) observe(c *chunkDesc) {
 	f.metrics.chunksUploaded.Inc()
-	f.metrics.chunkUtilization.Observe(ch.Data.Utilization())
-	f.metrics.chunkEntries.Observe(float64(ch.Data.Entries()))
-	encoded, err := ch.Encoded()
+	f.metrics.chunkUtilization.Observe(c.utilization)
+	f.metrics.chunkEntries.Observe(float64(c.meta.Entries))
+	encoded, err := c.encoded.Encoded()
 	if err != nil {
 		level.Warn(f.logger).Log("msg", "failed to get the encoded chunk", "err", err)
 		return

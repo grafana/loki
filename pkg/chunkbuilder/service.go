@@ -96,6 +96,17 @@ type Service struct {
 	positionsMaxBytes    int
 	createPositionsTopic bool
 	startFromEnd         bool
+	// topicID is the ID of the topic, once starting restored.
+	topicID [16]byte
+	// checkpointDir is the checkpoint directory, or empty, checkpointInterval
+	// how often to checkpoint, and settings the settings that shape chunks.
+	// checkpointer writes the checkpoints once starting restored, or is nil,
+	// and stopCheckpoints stops its loop.
+	checkpointDir      string
+	checkpointInterval time.Duration
+	settings           checkpointSettings
+	checkpointer       *checkpointer
+	stopCheckpoints    func()
 	// closers stop the chunk and index clients, once nothing uploads.
 	closers []func()
 
@@ -222,6 +233,8 @@ func New(kafkaCfg kafka.Config, cfg Config, schemaCfg config.SchemaConfig, chunk
 	s.topic, s.run = cfg.Topic, run
 	s.positionsMaxBytes, s.createPositionsTopic = int(cfg.PositionsMaxBytes), cfg.PositionsTopicCreate
 	s.startFromEnd = cfg.StartFromEnd
+	s.checkpointDir, s.checkpointInterval = cfg.CheckpointDirectory, cfg.CheckpointInterval
+	s.settings = newCheckpointSettings(cfg, schemaCfg)
 	s.ringKV, s.instanceID, s.partitionID = ringKV, cfg.InstanceID, partitionID
 	return s, nil
 }
@@ -290,6 +303,7 @@ func newService(
 		watcher:          services.NewFailureWatcher(),
 		stopSweep:        func() {},
 		stopPositions:    func() {},
+		stopCheckpoints:  func() {},
 		stopLag:          func() {},
 		stopRotation:     func() {},
 	}
@@ -326,6 +340,11 @@ func (s *Service) starting(ctx context.Context) error {
 		s.close()
 		return fmt.Errorf("failed to restore the positions of the partition: %w", err)
 	}
+	if err := s.newCheckpointer(); err != nil {
+		s.closeWatcher()
+		s.close()
+		return err
+	}
 	s.startLag()
 	reader, err := s.newReader()
 	if err != nil {
@@ -344,6 +363,7 @@ func (s *Service) starting(ctx context.Context) error {
 	s.flusher.start()
 	s.startSweep()
 	s.startPositions()
+	s.startCheckpoints()
 	if err := services.StartAndAwaitRunning(ctx, s.reader); err != nil {
 		s.abortStart()
 		return fmt.Errorf("failed to start the partition reader: %w", err)
@@ -374,6 +394,7 @@ func (s *Service) abortStart() {
 	s.closeWatcher()
 	s.stopSweep()
 	s.stopPositions()
+	s.stopCheckpoints()
 	s.flusher.stop()
 	s.stopRotation()
 	s.builder.discard()
@@ -399,9 +420,10 @@ func (s *Service) running(ctx context.Context) error {
 //
 // After prepare-shutdown, it flushes the open and unflushed chunks, ships the
 // TSDB head, removes the shutdown marker and stops Loki, as the ingester does.
-// Otherwise it discards them and the head: nothing commits offsets yet, so the
-// next start consumes their entries again, and uploading or shipping them now
-// would add objects that a run to the end never produces.
+// Otherwise it ships the head once, makes the last commit, checkpoints if it
+// checkpoints, and discards the open and unflushed chunks: the next start
+// restores them or consumes their entries again from the low watermark, and
+// flushing them now would cut chunks where the stop happened.
 func (s *Service) stopping(failureCase error) error {
 	level.Info(s.logger).Log("msg", "stopping")
 	// stopService logs what fails, and running returned a reader that failed.
@@ -423,6 +445,7 @@ func (s *Service) stopping(failureCase error) error {
 	s.closeWatcher()
 	s.stopSweep()
 	s.stopPositions()
+	s.stopCheckpoints()
 	prepared := s.shutdownPrepared.Load()
 	if prepared {
 		level.Info(s.logger).Log("msg", "flushing the open and unflushed chunks on shutdown")
@@ -451,6 +474,19 @@ func (s *Service) stopping(failureCase error) error {
 			level.Warn(s.logger).Log("msg", "failed the last commit of the low watermark, so the next start resumes from the last one", "err", err)
 		}
 		cancel()
+	}
+	// The checkpoint follows the last commit, which is small, so a stop that
+	// runs out of time loses the checkpoint rather than the commit. A start
+	// can use a checkpoint older than the newest record.
+	if s.checkpointer != nil {
+		if prepared {
+			// Everything is durable, and the partition may get another owner.
+			s.checkpointer.remove()
+		} else if err := s.checkpointer.checkpoint(time.Now()); err != nil {
+			// Nothing consumes, flushes or ships any more, so the checkpoint
+			// holds what the stop discards.
+			level.Warn(s.logger).Log("msg", "failed to checkpoint on stop, so the next start restores an older checkpoint or consumes again from the low watermark", "err", err)
+		}
 	}
 	open, unflushed := s.builder.discard()
 	indexed, pending := s.indexer.discard()
@@ -564,9 +600,46 @@ func (s *Service) restore(ctx context.Context) error {
 			return err
 		}
 	}
+	s.topicID = topicID
 	header := positionsRecord{topic: s.topic, topicID: topicID, partition: s.partitionID, run: s.run}
 	s.committer, err = resolveRestore(ctx, s.offsets, store, header, s.builder, s.indexer, s.next, s.positionsMaxBytes, s.startFromEnd, s.logger)
 	return err
+}
+
+// newCheckpointer creates the checkpointer, if the chunk-builder checkpoints.
+func (s *Service) newCheckpointer() error {
+	if s.checkpointDir == "" {
+		return nil
+	}
+	header := checkpointHeader{topic: s.topic, topicID: s.topicID, partition: s.partitionID, run: s.run, settings: s.settings}
+	c, err := newCheckpointer(s.checkpointDir, header, s.builder, s.next, s.indexer.shipped.Load, s.builder.metrics, s.logger)
+	if err != nil {
+		return err
+	}
+	s.checkpointer = c
+	return nil
+}
+
+// startCheckpoints checkpoints every checkpoint interval until
+// stopCheckpoints. A failure is logged, and the next interval tries again.
+func (s *Service) startCheckpoints() {
+	if s.checkpointer == nil {
+		return
+	}
+	s.stopCheckpoints = run(func(ctx context.Context) {
+		ticker := time.NewTicker(s.checkpointInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ticker.C:
+				if err := s.checkpointer.checkpoint(time.Now()); err != nil {
+					level.Warn(s.logger).Log("msg", "failed to checkpoint, the next checkpoint interval tries again", "err", err)
+				}
+			case <-ctx.Done():
+				return
+			}
+		}
+	})
 }
 
 // startRotation starts the TSDB head now, and rotates it until stopRotation.

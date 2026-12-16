@@ -150,6 +150,12 @@ type Config struct {
 	// record at its end instead of its start.
 	StartFromEnd bool `yaml:"start_from_end"`
 
+	// CheckpointDirectory is the local directory of the checkpoints, or empty
+	// to never checkpoint, and CheckpointInterval how often the chunk-builder
+	// checkpoints.
+	CheckpointDirectory string        `yaml:"checkpoint_directory"`
+	CheckpointInterval  time.Duration `yaml:"checkpoint_interval"`
+
 	// PositionsTopicRetention is the retention of a positions topic that the
 	// chunk-builder creates when the cluster refuses a compacted one.
 	PositionsTopicRetention time.Duration `yaml:"positions_topic_retention"`
@@ -316,6 +322,18 @@ func (cfg *Config) RegisterFlagsWithPrefix(prefix string, f *flag.FlagSet) {
 		false,
 		"Start a partition that the consumer group has no committed offset for, and no usable positions record, at its end instead of its start. The chunk-builder then never builds the records the partition held before, so use it only for a chunk-builder whose chunks nothing needs, such as one that shadows the ingesters. A start with a commit or a record resumes from it as usual.",
 	)
+	f.StringVar(
+		&cfg.CheckpointDirectory,
+		prefix+"checkpoint-directory",
+		"",
+		"Experimental: the local directory where the chunk-builder checkpoints the chunks it holds in memory, so a restart restores them instead of consuming its partition again from the low watermark. Put it on a persistent volume. A checkpoint commits nothing: a start uses it only if the positions topic agrees with it. Empty never checkpoints.",
+	)
+	f.DurationVar(
+		&cfg.CheckpointInterval,
+		prefix+"checkpoint-interval",
+		5*time.Minute,
+		"How often the chunk-builder checkpoints, with -chunk-builder.checkpoint-directory. It also checkpoints when it stops without prepare-shutdown.",
+	)
 }
 
 // Validate returns an error if the config is not valid. Loki calls it only
@@ -332,6 +350,9 @@ func (cfg *Config) Validate() error {
 	}
 	if cfg.OwnedStreamsCheckInterval <= 0 {
 		return errors.New("the owned streams check interval must be positive")
+	}
+	if cfg.CheckpointDirectory != "" && cfg.CheckpointInterval <= 0 {
+		return errors.New("the checkpoint interval must be positive")
 	}
 	// A partition has exactly one chunk-builder (invariant 2), so a partition
 	// that waits for more owners never becomes ACTIVE.

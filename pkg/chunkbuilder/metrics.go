@@ -99,6 +99,13 @@ type metrics struct {
 	replaySkippedRecords   prometheus.Counter
 	replaySkippedEntries   prometheus.Counter
 	lostOffsets            prometheus.Counter
+
+	// Checkpoints.
+	checkpointDuration prometheus.Histogram
+	checkpointBytes    prometheus.Gauge
+	checkpointChunks   prometheus.Gauge
+	checkpointFailures prometheus.Counter
+	lastCheckpoint     prometheus.Gauge
 }
 
 func newMetrics(reg prometheus.Registerer) *metrics {
@@ -335,6 +342,27 @@ func newMetrics(reg prometheus.Registerer) *metrics {
 	m.lostOffsets = promauto.With(reg).NewCounter(prometheus.CounterOpts{
 		Name: "loki_chunk_builder_lost_offsets_total",
 		Help: "Total number of offsets that retention deleted before their entries were durable, which a start found below the start of the partition.",
+	})
+	m.checkpointDuration = promauto.With(reg).NewHistogram(prometheus.HistogramOpts{
+		Name:    "loki_chunk_builder_checkpoint_duration_seconds",
+		Help:    "How long a checkpoint of the chunks in memory takes to write.",
+		Buckets: prometheus.ExponentialBuckets(0.1, 2, 10),
+	})
+	m.checkpointBytes = promauto.With(reg).NewGauge(prometheus.GaugeOpts{
+		Name: "loki_chunk_builder_checkpoint_bytes",
+		Help: "The size of the newest checkpoint.",
+	})
+	m.checkpointChunks = promauto.With(reg).NewGauge(prometheus.GaugeOpts{
+		Name: "loki_chunk_builder_checkpoint_chunks",
+		Help: "The number of chunks in memory that the newest checkpoint holds.",
+	})
+	m.checkpointFailures = promauto.With(reg).NewCounter(prometheus.CounterOpts{
+		Name: "loki_chunk_builder_checkpoint_failures_total",
+		Help: "Total number of checkpoints that failed. The next checkpoint interval tries again, and a restart resumes from an older checkpoint or the low watermark.",
+	})
+	m.lastCheckpoint = promauto.With(reg).NewGauge(prometheus.GaugeOpts{
+		Name: "loki_chunk_builder_last_checkpoint_timestamp_seconds",
+		Help: "When the chunk-builder last wrote a checkpoint, as a Unix timestamp.",
 	})
 	for _, state := range pinStates {
 		m.lowWatermarkPinnedBy.WithLabelValues(state)

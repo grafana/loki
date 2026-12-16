@@ -14,6 +14,7 @@ import (
 	"github.com/grafana/loki/v3/pkg/logproto"
 	"github.com/grafana/loki/v3/pkg/storage/chunk"
 	"github.com/grafana/loki/v3/pkg/storage/config"
+	"github.com/grafana/loki/v3/pkg/storage/stores/shipper/indexshipper/tsdb/index"
 	"github.com/grafana/loki/v3/pkg/util"
 )
 
@@ -59,12 +60,16 @@ type chunkDesc struct {
 	flushed bool
 
 	// encoded is the chunk as uploaded. The flush worker sets it the first
-	// time, so a retry uploads the same bytes without encoding them again.
-	// encodeMtx guards encoded, and mc while the worker encodes it: encoding
-	// closes mc, which changes it, outside the stream's lock, so anything else
-	// that reads a finalized chunk's mc, such as a checkpoint, holds it too.
-	encodeMtx sync.Mutex
-	encoded   *chunk.Chunk
+	// time, so a retry uploads the same bytes without encoding them again,
+	// with meta, its index entry, and utilization, both read from mc right
+	// after encoding. encodeMtx guards them, and mc while the worker encodes
+	// it: encoding closes mc, which changes it, outside the stream's lock, and
+	// so does a checkpoint, which holds it too. So once mc is finalized, the
+	// worker reads it only under encodeMtx.
+	encodeMtx   sync.Mutex
+	encoded     *chunk.Chunk
+	meta        index.ChunkMeta
+	utilization float64
 }
 
 // newChunkDesc returns an empty chunk in the format of period.

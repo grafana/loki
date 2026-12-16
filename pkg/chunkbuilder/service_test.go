@@ -556,6 +556,8 @@ func newTestServiceWithConfig(t *testing.T, cfg Config, reader *fakeReader, chec
 	s = newService(newReader, newOffsets, b, f, ix, lifecycler, ownership, newNext(), cfg.FlushCheckPeriod, log.NewNopLogger())
 	s.shutdownMarkerPath = cfg.ShutdownMarkerPath
 	s.ringKV, s.instanceID, s.partitionID = ringKV, cfg.InstanceID, 0
+	s.checkpointDir, s.checkpointInterval = cfg.CheckpointDirectory, cfg.CheckpointInterval
+	s.settings = newCheckpointSettings(cfg, schemaCfg)
 	t.Cleanup(func() {
 		require.True(t, offsets.isClosed(), "the service closes the Kafka client of its offsets")
 	})

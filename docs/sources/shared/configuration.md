@@ -2710,6 +2710,20 @@ partition_ring:
 # CLI flag: -chunk-builder.start-from-end
 [start_from_end: <boolean> | default = false]
 
+# Experimental: the local directory where the chunk-builder checkpoints the
+# chunks it holds in memory, so a restart restores them instead of consuming its
+# partition again from the low watermark. Put it on a persistent volume. A
+# checkpoint commits nothing: a start uses it only if the positions topic agrees
+# with it. Empty never checkpoints.
+# CLI flag: -chunk-builder.checkpoint-directory
+[checkpoint_directory: <string> | default = ""]
+
+# How often the chunk-builder checkpoints, with
+# -chunk-builder.checkpoint-directory. It also checkpoints when it stops without
+# prepare-shutdown.
+# CLI flag: -chunk-builder.checkpoint-interval
+[checkpoint_interval: <duration> | default = 5m]
+
 # The retention of a positions topic that the chunk-builder creates when the
 # cluster refuses a compacted topic. A start that finds no record resumes after
 # the committed offset and skips nothing, which costs duplicates, never data.
