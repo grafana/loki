@@ -300,7 +300,7 @@ func TestHTTP2WriteBusyExcludesLockWait(t *testing.T) {
 	conn.setMetrics(metrics)
 
 	// Hold the write lock so the send has to wait to acquire it.
-	hold := conn.writeMu.Lock("test_hold")
+	hold := conn.writeMu.Site("test_hold").Lock()
 
 	const lockWait = 50 * time.Millisecond
 	sendErr := make(chan error, 1)

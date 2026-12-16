@@ -55,11 +55,13 @@ type Scheduler struct {
 	// Current set of connections, used for collecting metrics.
 	connections sync.Map // map[*workerConn]struct{}
 
-	resourcesMut obslock.RWMutex
-	streams      map[ulid.ULID]*stream // All known streams (regardless of state)
-	tasks        map[ulid.ULID]*task   // All known tasks (regardless of state)
+	resourcesMut   obslock.RWMutex
+	resourcesSites resourcesLockSites
+	streams        map[ulid.ULID]*stream // All known streams (regardless of state)
+	tasks          map[ulid.ULID]*task   // All known tasks (regardless of state)
 
 	assignMut        obslock.RWMutex
+	assignSites      assignLockSites
 	taskQueue        fair.Queue[*task]
 	connectedWorkers map[*workerConn]struct{}
 
@@ -74,6 +76,65 @@ type taskAssignment struct {
 	t   *task
 	pos fair.Position
 	msg wire.TaskAssignMessage
+}
+
+// resourcesLockSites holds one site for each call site that locks
+// resourcesMut.
+type resourcesLockSites struct {
+	handleStreamData       obslock.ReadSite
+	handleTaskResult       obslock.WriteSite
+	removeWorker           obslock.WriteSite
+	prepareAssignment      obslock.ReadSite
+	finalizeAssignment     obslock.WriteSite
+	registerManifest       obslock.WriteSite
+	unregisterManifest     obslock.WriteSite
+	listen                 obslock.WriteSite
+	findTasks              obslock.ReadSite
+	cancel                 obslock.WriteSite
+	collectorComputeLoad   obslock.ReadSite
+	collectorResourceStats obslock.ReadSite
+}
+
+func newResourcesLockSites(mut *obslock.RWMutex) resourcesLockSites {
+	return resourcesLockSites{
+		handleStreamData:       mut.ReadSite("handle_stream_data"),
+		handleTaskResult:       mut.WriteSite("handle_task_result"),
+		removeWorker:           mut.WriteSite("remove_worker"),
+		prepareAssignment:      mut.ReadSite("prepare_assignment"),
+		finalizeAssignment:     mut.WriteSite("finalize_assignment"),
+		registerManifest:       mut.WriteSite("register_manifest"),
+		unregisterManifest:     mut.WriteSite("unregister_manifest"),
+		listen:                 mut.WriteSite("listen"),
+		findTasks:              mut.ReadSite("find_tasks"),
+		cancel:                 mut.WriteSite("cancel"),
+		collectorComputeLoad:   mut.ReadSite("collector_compute_load"),
+		collectorResourceStats: mut.ReadSite("collector_resource_stats"),
+	}
+}
+
+// assignLockSites holds one site for each call site that locks assignMut.
+type assignLockSites struct {
+	markWorkerReady         obslock.WriteSite
+	removeWorker            obslock.WriteSite
+	prepareAssignment       obslock.WriteSite
+	requeueTask             obslock.WriteSite
+	registerManifestScope   obslock.WriteSite
+	unregisterManifestScope obslock.WriteSite
+	enqueueTasks            obslock.WriteSite
+	collectorAssignStats    obslock.ReadSite
+}
+
+func newAssignLockSites(mut *obslock.RWMutex) assignLockSites {
+	return assignLockSites{
+		markWorkerReady:         mut.WriteSite("mark_worker_ready"),
+		removeWorker:            mut.WriteSite("remove_worker"),
+		prepareAssignment:       mut.WriteSite("prepare_assignment"),
+		requeueTask:             mut.WriteSite("requeue_task"),
+		registerManifestScope:   mut.WriteSite("register_manifest_scope"),
+		unregisterManifestScope: mut.WriteSite("unregister_manifest_scope"),
+		enqueueTasks:            mut.WriteSite("enqueue_tasks"),
+		collectorAssignStats:    mut.ReadSite("collector_assign_stats"),
+	}
 }
 
 var _ workflow.Runner = (*Scheduler)(nil)
@@ -107,7 +168,9 @@ func New(config Config) (*Scheduler, error) {
 
 	s.metrics = newMetrics()
 	s.resourcesMut.Init("resourcesMut", s.metrics.lock)
+	s.resourcesSites = newResourcesLockSites(&s.resourcesMut)
 	s.assignMut.Init("assignMut", s.metrics.lock)
+	s.assignSites = newAssignLockSites(&s.assignMut)
 	s.collector = newCollector(s)
 
 	return s, nil
@@ -223,7 +286,7 @@ func (s *Scheduler) handleStreamData(ctx context.Context, worker *workerConn, ms
 		return err
 	}
 
-	resourcesGuard := s.resourcesMut.RLock("handle_stream_data")
+	resourcesGuard := s.resourcesSites.handleStreamData.RLock()
 	defer resourcesGuard.RUnlock()
 
 	registered, found := s.streams[msg.StreamID]
@@ -256,7 +319,7 @@ func (s *Scheduler) markWorkerReady(worker *workerConn) (err error) {
 		return fmt.Errorf("worker connection must be in state %q, got %q", want, got)
 	}
 
-	assignGuard := s.assignMut.Lock("mark_worker_ready")
+	assignGuard := s.assignSites.markWorkerReady.Lock()
 	defer assignGuard.Unlock()
 
 	if _, exists := s.connectedWorkers[worker]; exists {
@@ -298,7 +361,7 @@ func (s *Scheduler) handleTaskResult(ctx context.Context, worker *workerConn, ms
 	var n notifier
 	defer n.Notify(ctx)
 
-	resourcesGuard := s.resourcesMut.Lock("handle_task_result")
+	resourcesGuard := s.resourcesSites.handleTaskResult.Lock()
 	defer resourcesGuard.Unlock()
 
 	task, found := s.tasks[msg.ID]
@@ -388,10 +451,10 @@ func (s *Scheduler) removeWorker(ctx context.Context, worker *workerConn, reason
 	var n notifier
 	defer n.Notify(ctx)
 
-	resourcesGuard := s.resourcesMut.Lock("remove_worker")
+	resourcesGuard := s.resourcesSites.removeWorker.Lock()
 	defer resourcesGuard.Unlock()
 
-	assignGuard := s.assignMut.Lock("remove_worker")
+	assignGuard := s.assignSites.removeWorker.Lock()
 	defer assignGuard.Unlock()
 
 	for _, task := range assigned {
@@ -590,10 +653,10 @@ func (s *Scheduler) parkWorker(ctx context.Context, worker *workerConn) bool {
 //
 // Returns false if the queue is empty or if there are no ready workers.
 func (s *Scheduler) prepareAssignment() (taskAssignment, bool) {
-	resourcesGuard := s.resourcesMut.RLock("prepare_assignment")
+	resourcesGuard := s.resourcesSites.prepareAssignment.RLock()
 	defer resourcesGuard.RUnlock()
 
-	assignGuard := s.assignMut.Lock("prepare_assignment")
+	assignGuard := s.assignSites.prepareAssignment.Lock()
 	defer assignGuard.Unlock()
 
 	// clean up any terminal tasks at the front of the queue.
@@ -654,7 +717,7 @@ func (s *Scheduler) buildAssignMessage(t *task) wire.TaskAssignMessage {
 // requeueTask re-inserts a task at its original position after a failed
 // assignment, undoing the scope cost adjustment.
 func (s *Scheduler) requeueTask(t *task, pos fair.Position) {
-	assignGuard := s.assignMut.Lock("requeue_task")
+	assignGuard := s.assignSites.requeueTask.Lock()
 	defer assignGuard.Unlock()
 
 	if t.HasResult() {
@@ -695,7 +758,7 @@ func (s *Scheduler) finalizeAssignment(ctx context.Context, t *task, worker *wor
 
 	// Collect bookkeeping and messages under lock.
 	func() {
-		resourcesGuard := s.resourcesMut.Lock("finalize_assignment")
+		resourcesGuard := s.resourcesSites.finalizeAssignment.Lock()
 		defer resourcesGuard.Unlock()
 
 		assignTime := t.AssignTime() // Set by [task.TryAssign] by the previous caller before this runs.
@@ -845,7 +908,7 @@ func (s *Scheduler) RegisterManifest(ctx context.Context, manifest *workflow.Man
 		return err
 	}
 
-	resourcesGuard := s.resourcesMut.Lock("register_manifest")
+	resourcesGuard := s.resourcesSites.registerManifest.Lock()
 	defer resourcesGuard.Unlock()
 
 	var errs []error
@@ -947,7 +1010,7 @@ NextTask:
 func (s *Scheduler) registerManifestScope(manifest *workflow.Manifest) (fair.Scope, error) {
 	scope := manifestScope(manifest)
 
-	assignGuard := s.assignMut.Lock("register_manifest_scope")
+	assignGuard := s.assignSites.registerManifestScope.Lock()
 	defer assignGuard.Unlock()
 
 	if err := s.taskQueue.RegisterScope(scope); err != nil {
@@ -982,7 +1045,7 @@ func (s *Scheduler) UnregisterManifest(ctx context.Context, manifest *workflow.M
 		level.Warn(s.logger).Log("msg", "failed unregistering queue scope", "id", manifest.ID, "err", err)
 	}
 
-	resourcesGuard := s.resourcesMut.Lock("unregister_manifest")
+	resourcesGuard := s.resourcesSites.unregisterManifest.Lock()
 	defer resourcesGuard.Unlock()
 
 	var errs []error
@@ -1054,7 +1117,7 @@ func (s *Scheduler) UnregisterManifest(ctx context.Context, manifest *workflow.M
 func (s *Scheduler) unregisterManifestScope(manifest *workflow.Manifest) error {
 	scope := manifestScope(manifest)
 
-	assignGuard := s.assignMut.Lock("unregister_manifest_scope")
+	assignGuard := s.assignSites.unregisterManifestScope.Lock()
 	defer assignGuard.Unlock()
 
 	if err := s.taskQueue.UnregisterScope(scope); err != nil {
@@ -1079,7 +1142,7 @@ func (s *Scheduler) Listen(ctx context.Context, writer workflow.RecordWriter, st
 	var pending *pendingMessage
 
 	err := func() error {
-		resourcesGuard := s.resourcesMut.Lock("listen")
+		resourcesGuard := s.resourcesSites.listen.Lock()
 		defer resourcesGuard.Unlock()
 
 		registered, found := s.streams[stream.ULID]
@@ -1150,7 +1213,7 @@ func (s *Scheduler) Start(ctx context.Context, tasks ...*workflow.Task) error {
 // findTasks gets a list of [task] from workflow tasks. Returns an error if any
 // of the tasks weren't recognized.
 func (s *Scheduler) findTasks(tasks []*workflow.Task) ([]*task, error) {
-	resourcesGuard := s.resourcesMut.RLock("find_tasks")
+	resourcesGuard := s.resourcesSites.findTasks.RLock()
 	defer resourcesGuard.RUnlock()
 
 	res := make([]*task, 0, len(tasks))
@@ -1172,7 +1235,7 @@ func (s *Scheduler) findTasks(tasks []*workflow.Task) ([]*task, error) {
 }
 
 func (s *Scheduler) enqueueTasks(tasks []*task) {
-	assignGuard := s.assignMut.Lock("enqueue_tasks")
+	assignGuard := s.assignSites.enqueueTasks.Lock()
 	defer assignGuard.Unlock()
 
 	for _, task := range tasks {
@@ -1201,7 +1264,7 @@ func (s *Scheduler) Cancel(ctx context.Context, tasks ...*workflow.Task) error {
 	var n notifier
 	defer n.Notify(ctx)
 
-	resourcesGuard := s.resourcesMut.Lock("cancel")
+	resourcesGuard := s.resourcesSites.cancel.Lock()
 	defer resourcesGuard.Unlock()
 
 	var errs []error

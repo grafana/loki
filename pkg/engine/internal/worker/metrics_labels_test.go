@@ -81,6 +81,7 @@ func TestWorkerHandlerPhaseLabelsForTaskAssign(t *testing.T) {
 		sinks:       make(map[ulid.ULID]*streamSink),
 		jobs:        make(map[ulid.ULID]*threadJob),
 	}
+	w.resourcesSites = newResourcesLockSites(&w.resourcesMut)
 
 	workerDone := make(chan error, 1)
 	go func() { workerDone <- w.handleSchedulerConn(ctx, log.NewNopLogger(), workerConn) }()
@@ -137,6 +138,7 @@ func TestWorkerHandlerPhaseLabelsForStreamData(t *testing.T) {
 		metrics: m,
 		sources: map[ulid.ULID]*streamSource{streamID: source},
 	}
+	w.resourcesSites = newResourcesLockSites(&w.resourcesMut)
 	rec := arrowtest.Rows{{"a": int64(1)}}.Record(memory.DefaultAllocator, arrow.NewSchema([]arrow.Field{
 		{Name: "a", Type: arrow.PrimitiveTypes.Int64, Nullable: true},
 	}, nil))

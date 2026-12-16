@@ -177,9 +177,10 @@ type http2Conn struct {
 	responseController *http.ResponseController
 	cleanup            func() // Optional cleanup function
 
-	writeMu   obslock.Mutex
-	closeOnce sync.Once
-	closed    chan struct{}
+	writeMu    obslock.Mutex
+	writeSites writeLockSites
+	closeOnce  sync.Once
+	closed     chan struct{}
 
 	// scratch is the reusable encode buffer for this connection's sends. It is
 	// only ever touched while holding writeMu, so it needs no further guarding.
@@ -197,6 +198,19 @@ type incomingFrame struct {
 }
 
 var _ Conn = (*http2Conn)(nil)
+
+// writeLockSites holds one site for each call site that locks writeMu.
+type writeLockSites struct {
+	sendFrame obslock.WriteSite
+	close     obslock.WriteSite
+}
+
+func newWriteLockSites(mut *obslock.Mutex) writeLockSites {
+	return writeLockSites{
+		sendFrame: mut.Site("send_frame"),
+		close:     mut.Site("close"),
+	}
+}
 
 // newHTTP2Conn creates a new HTTP/2 connection tied to the lifetime of ctx.
 func newHTTP2Conn(
@@ -219,6 +233,7 @@ func newHTTP2Conn(
 		closed:             make(chan struct{}),
 		incomingCh:         make(chan incomingFrame),
 	}
+	c.writeSites = newWriteLockSites(&c.writeMu)
 	return c
 }
 
@@ -226,6 +241,7 @@ func (c *http2Conn) setMetrics(metrics *Metrics) {
 	c.metrics.Store(metrics)
 	if metrics != nil {
 		c.writeMu.Init("conn_write", metrics.lock)
+		c.writeSites = newWriteLockSites(&c.writeMu)
 	}
 }
 
@@ -295,7 +311,7 @@ func (c *http2Conn) sendFrame(ctx context.Context, frame Frame, sendMode sendMod
 	timer := metrics.startFrameSend(transportHTTP2, frame, sendMode)
 	defer timer.Done(outcomeNone)
 
-	guard := c.writeMu.Lock("send_frame")
+	guard := c.writeSites.sendFrame.Lock()
 	defer guard.Unlock()
 
 	select {
@@ -354,7 +370,7 @@ func (c *http2Conn) Recv(ctx context.Context) (Frame, error) {
 
 // Close closes the connection.
 func (c *http2Conn) Close() error {
-	guard := c.writeMu.Lock("close")
+	guard := c.writeSites.close.Lock()
 	defer guard.Unlock()
 
 	var err error

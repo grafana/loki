@@ -2,6 +2,16 @@
 // callers wait to acquire a lock and how long they hold it. The scheduler and
 // worker share it so both emit lock_wait_seconds and lock_hold_seconds with the
 // same lock, mode, and reason labels.
+//
+// Callers acquire a lock through a site: a [ReadSite] or [WriteSite] that a
+// mutex creates once for each call site. A site resolves its histogram
+// children when it is created. Lock and unlock then never look up a metric
+// vec, so they never wait on the lock of a vec.
+//
+// That matters because a registry scrape can hold the lock of a vec while it
+// waits for the scrape to make progress. A lock release that waits on that vec
+// stalls every goroutine queued on the observed mutex, and can deadlock the
+// scrape when the scrape itself takes the observed mutex.
 package obslock
 
 import (
@@ -53,18 +63,35 @@ func (m *Metrics) Describe(ch chan<- *prometheus.Desc) {
 	m.holdSeconds.Describe(ch)
 }
 
-func (m *Metrics) observeWait(lock, mode, reason string, d time.Duration) {
+// siteObservers returns the wait and hold histogram children for one call
+// site. A nil *Metrics returns observers that record nothing.
+func (m *Metrics) siteObservers(lock, mode, reason string) siteObservers {
 	if m == nil {
-		return
+		return siteObservers{}
 	}
-	m.waitSeconds.WithLabelValues(lock, mode, reason).Observe(d.Seconds())
+	return siteObservers{
+		wait: m.waitSeconds.WithLabelValues(lock, mode, reason),
+		hold: m.holdSeconds.WithLabelValues(lock, mode, reason),
+	}
 }
 
-func (m *Metrics) observeHold(lock, mode, reason string, d time.Duration) {
-	if m == nil {
-		return
+// siteObservers holds resolved histogram children. A nil observer records
+// nothing.
+type siteObservers struct {
+	wait prometheus.Observer
+	hold prometheus.Observer
+}
+
+func (o siteObservers) observeWait(d time.Duration) {
+	if o.wait != nil {
+		o.wait.Observe(d.Seconds())
 	}
-	m.holdSeconds.WithLabelValues(lock, mode, reason).Observe(d.Seconds())
+}
+
+func (o siteObservers) observeHold(d time.Duration) {
+	if o.hold != nil {
+		o.hold.Observe(d.Seconds())
+	}
 }
 
 // Lock and mode label values.
@@ -74,113 +101,134 @@ const (
 )
 
 // RWMutex wraps a [sync.RWMutex] with instrumentation for acquisition wait time
-// and critical-section hold time.
+// and critical-section hold time. Acquire it through a [ReadSite] from
+// [RWMutex.ReadSite] or a [WriteSite] from [RWMutex.WriteSite].
 //
-// The zero value is not usable; call [RWMutex.Init] before first use.
+// Call [RWMutex.Init] before creating sites. Sites created without metrics
+// lock the mutex but record nothing.
 type RWMutex struct {
 	mu   sync.RWMutex
 	name string
 	m    *Metrics
 }
 
-// Init binds the mutex to its metrics and lock name. It must be called once
-// before the mutex is used and before any goroutine can acquire it.
+// Init binds the mutex to its metrics and lock name. Init must be called once,
+// before the mutex creates any site and before any goroutine can acquire it.
 func (o *RWMutex) Init(name string, m *Metrics) {
 	o.name = name
 	o.m = m
 }
 
+// ReadSite returns the site that read-locks o for the given reason.
+//
+// ReadSite looks up the metric vec, so call it when the owner of o is built,
+// not on every acquisition.
+func (o *RWMutex) ReadSite(reason string) ReadSite {
+	return ReadSite{mu: &o.mu, observers: o.m.siteObservers(o.name, modeRead, reason)}
+}
+
+// WriteSite returns the site that write-locks o for the given reason.
+//
+// WriteSite looks up the metric vec, so call it when the owner of o is built,
+// not on every acquisition.
+func (o *RWMutex) WriteSite(reason string) WriteSite {
+	return WriteSite{mu: &o.mu, observers: o.m.siteObservers(o.name, modeWrite, reason)}
+}
+
 // Mutex wraps a [sync.Mutex] with instrumentation for acquisition wait time and
 // critical-section hold time. It is the exclusive-only counterpart to
-// [RWMutex] for locks that never need a shared read mode; its acquisitions are
-// always recorded with mode "write".
+// [RWMutex] for locks that never need a shared read mode. Acquire it through a
+// [WriteSite] from [Mutex.Site]; its acquisitions are always recorded with mode
+// "write".
 //
-// The zero value acquires the lock but records nothing until [Mutex.Init] binds
-// it to its metrics and lock name.
+// Sites created before [Mutex.Init] lock the mutex but record nothing.
 type Mutex struct {
 	mu   sync.Mutex
 	name string
 	m    *Metrics
 }
 
-// Init binds the mutex to its metrics and lock name. It should be called once
-// before the mutex is used and before any goroutine can acquire it.
+// Init binds the mutex to its metrics and lock name. Sites created after Init
+// record into m.
 func (o *Mutex) Init(name string, m *Metrics) {
 	o.name = name
 	o.m = m
 }
 
-// Lock acquires the mutex for the given reason and returns a guard that
-// releases it. The guard must be released exactly once with [Guard.Unlock].
-func (o *Mutex) Lock(reason string) Guard {
+// Site returns the site that locks o for the given reason.
+//
+// Site looks up the metric vec, so call it when the owner of o is built, not
+// on every acquisition.
+func (o *Mutex) Site(reason string) WriteSite {
+	return WriteSite{mu: &o.mu, observers: o.m.siteObservers(o.name, modeWrite, reason)}
+}
+
+// ReadSite read-locks one [RWMutex] for one call site. The zero value is not
+// usable.
+type ReadSite struct {
+	mu        *sync.RWMutex
+	observers siteObservers
+}
+
+// RLock acquires the read lock and returns a guard that releases it. The guard
+// must be released exactly once with [Guard.RUnlock].
+func (s ReadSite) RLock() Guard {
 	waitStart := time.Now()
-	o.mu.Lock()
+	s.mu.RLock()
 	wait := time.Since(waitStart)
-	o.m.observeWait(o.name, modeWrite, reason, wait)
+	s.observers.observeWait(wait)
 
 	holdStart := time.Now()
 	return Guard{
 		Wait: wait,
 		release: func() {
 			hold := time.Since(holdStart)
-			o.mu.Unlock()
-			o.m.observeHold(o.name, modeWrite, reason, hold)
+			s.mu.RUnlock()
+			s.observers.observeHold(hold)
 		},
 	}
 }
 
-// Guard releases a lock acquired from an [RWMutex]. Wait is the time spent
-// waiting to acquire the lock. The guard must be released exactly once with the
-// method matching how it was acquired.
+// WriteSite exclusively locks one [RWMutex] or [Mutex] for one call site. The
+// zero value is not usable.
+type WriteSite struct {
+	mu        sync.Locker
+	observers siteObservers
+}
+
+// Lock acquires the lock and returns a guard that releases it. The guard must
+// be released exactly once with [Guard.Unlock].
+func (s WriteSite) Lock() Guard {
+	waitStart := time.Now()
+	s.mu.Lock()
+	wait := time.Since(waitStart)
+	s.observers.observeWait(wait)
+
+	holdStart := time.Now()
+	return Guard{
+		Wait: wait,
+		release: func() {
+			hold := time.Since(holdStart)
+			s.mu.Unlock()
+			s.observers.observeHold(hold)
+		},
+	}
+}
+
+// Guard releases a lock acquired from a [ReadSite] or [WriteSite]. Wait is the
+// time spent waiting to acquire the lock. The guard must be released exactly
+// once with the method matching how it was acquired.
 type Guard struct {
 	Wait    time.Duration
 	release func()
 }
 
-// Unlock releases a write lock acquired by [RWMutex.Lock].
+// Unlock releases a lock acquired by [WriteSite.Lock].
 func (g Guard) Unlock() {
 	if g.release != nil {
 		g.release()
 	}
 }
 
-// RUnlock releases a read lock acquired by [RWMutex.RLock].
+// RUnlock releases a read lock acquired by [ReadSite.RLock].
 func (g Guard) RUnlock() { g.Unlock() }
-
-// Lock acquires the write lock for the given reason and returns a guard that
-// releases it. The guard must be released exactly once.
-func (o *RWMutex) Lock(reason string) Guard {
-	waitStart := time.Now()
-	o.mu.Lock()
-	wait := time.Since(waitStart)
-	o.m.observeWait(o.name, modeWrite, reason, wait)
-
-	holdStart := time.Now()
-	return Guard{
-		Wait: wait,
-		release: func() {
-			hold := time.Since(holdStart)
-			o.mu.Unlock()
-			o.m.observeHold(o.name, modeWrite, reason, hold)
-		},
-	}
-}
-
-// RLock acquires the read lock for the given reason and returns a guard that
-// releases it. The guard must be released exactly once.
-func (o *RWMutex) RLock(reason string) Guard {
-	waitStart := time.Now()
-	o.mu.RLock()
-	wait := time.Since(waitStart)
-	o.m.observeWait(o.name, modeRead, reason, wait)
-
-	holdStart := time.Now()
-	return Guard{
-		Wait: wait,
-		release: func() {
-			hold := time.Since(holdStart)
-			o.mu.RUnlock()
-			o.m.observeHold(o.name, modeRead, reason, hold)
-		},
-	}
-}

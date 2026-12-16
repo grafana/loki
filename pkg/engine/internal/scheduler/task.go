@@ -85,7 +85,7 @@ func (t *task) SetResult(m *metrics, result workflow.TaskResult) (bool, error) {
 	}
 
 	t.result = &result
-	m.taskResultsTotal.WithLabelValues(result.Outcome.String()).Inc()
+	m.incTaskResult(result.Outcome)
 	return true, nil
 }
 

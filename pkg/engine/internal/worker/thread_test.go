@@ -352,6 +352,7 @@ func TestWorkerNewJobClosesSourcesListedInAssignment(t *testing.T) {
 		metrics: metrics,
 	}
 	worker.resourcesMut.Init("resourcesMut", metrics.lock)
+	worker.resourcesSites = newResourcesLockSites(&worker.resourcesMut)
 
 	stream := &workflow.Stream{ULID: ulid.Make()}
 	job, err := worker.newJob(t.Context(), nil, log.NewNopLogger(), wire.TaskAssignMessage{

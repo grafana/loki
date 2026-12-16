@@ -122,10 +122,11 @@ type Worker struct {
 	dialer   wire.Dialer
 	listener wire.Listener
 
-	resourcesMut obslock.RWMutex
-	sources      map[ulid.ULID]*streamSource
-	sinks        map[ulid.ULID]*streamSink
-	jobs         map[ulid.ULID]*threadJob
+	resourcesMut   obslock.RWMutex
+	resourcesSites resourcesLockSites
+	sources        map[ulid.ULID]*streamSource
+	sinks          map[ulid.ULID]*streamSink
+	jobs           map[ulid.ULID]*threadJob
 
 	wireMetrics *wire.Metrics
 	metrics     *metrics
@@ -133,6 +134,28 @@ type Worker struct {
 
 	// jobManager used to manage task assignments.
 	jobManager *jobManager
+}
+
+// resourcesLockSites holds one site for each call site that locks
+// resourcesMut.
+type resourcesLockSites struct {
+	newJob             obslock.WriteSite
+	closeJob           obslock.WriteSite
+	handleCancel       obslock.ReadSite
+	handleBind         obslock.ReadSite
+	handleStreamClosed obslock.ReadSite
+	handleStreamData   obslock.ReadSite
+}
+
+func newResourcesLockSites(mut *obslock.RWMutex) resourcesLockSites {
+	return resourcesLockSites{
+		newJob:             mut.WriteSite("new_job"),
+		closeJob:           mut.WriteSite("close_job"),
+		handleCancel:       mut.ReadSite("handle_cancel"),
+		handleBind:         mut.ReadSite("handle_bind"),
+		handleStreamClosed: mut.ReadSite("handle_stream_closed"),
+		handleStreamData:   mut.ReadSite("handle_stream_data"),
+	}
 }
 
 // New creates a new instance of a worker. Use [Worker.Service] to manage
@@ -183,6 +206,7 @@ func New(config Config) (*Worker, error) {
 		jobManager: newJobManager(),
 	}
 	w.resourcesMut.Init("resourcesMut", w.metrics.lock)
+	w.resourcesSites = newResourcesLockSites(&w.resourcesMut)
 	return w, nil
 }
 
@@ -503,7 +527,7 @@ func (w *Worker) handleSchedulerConn(ctx context.Context, logger log.Logger, con
 // newJob returns an error if there was a ULID collision for the job or any of
 // its streams.
 func (w *Worker) newJob(ctx context.Context, scheduler *wire.Peer, logger log.Logger, msg wire.TaskAssignMessage) (job *threadJob, err error) {
-	guard := w.resourcesMut.Lock("new_job")
+	guard := w.resourcesSites.newJob.Lock()
 	defer guard.Unlock()
 
 	var (
@@ -602,7 +626,7 @@ func (w *Worker) newJob(ctx context.Context, scheduler *wire.Peer, logger log.Lo
 		Sinks:   sinks,
 
 		Close: func() {
-			guard := w.resourcesMut.Lock("close_job")
+			guard := w.resourcesSites.closeJob.Lock()
 			defer guard.Unlock()
 
 			for sourceID := range sources {
@@ -625,7 +649,7 @@ func (w *Worker) newJob(ctx context.Context, scheduler *wire.Peer, logger log.Lo
 }
 
 func (w *Worker) handleCancelMessage(msg wire.TaskCancelMessage) error {
-	guard := w.resourcesMut.RLock("handle_cancel")
+	guard := w.resourcesSites.handleCancel.RLock()
 	job, found := w.jobs[msg.ID]
 	guard.RUnlock()
 
@@ -642,7 +666,7 @@ func (w *Worker) handleCancelMessage(msg wire.TaskCancelMessage) error {
 }
 
 func (w *Worker) handleBindMessage(msg wire.StreamBindMessage) error {
-	guard := w.resourcesMut.RLock("handle_bind")
+	guard := w.resourcesSites.handleBind.RLock()
 	sink, found := w.sinks[msg.StreamID]
 	guard.RUnlock()
 
@@ -655,7 +679,7 @@ func (w *Worker) handleBindMessage(msg wire.StreamBindMessage) error {
 }
 
 func (w *Worker) handleStreamClosedMessage(msg wire.StreamClosedMessage) error {
-	guard := w.resourcesMut.RLock("handle_stream_closed")
+	guard := w.resourcesSites.handleStreamClosed.RLock()
 	source, found := w.sources[msg.StreamID]
 	guard.RUnlock()
 
@@ -673,7 +697,7 @@ func (w *Worker) handleDataMessage(ctx context.Context, msg wire.Message, phases
 		return fmt.Errorf("unsupported message type %T", msg)
 	}
 
-	guard := w.resourcesMut.RLock("handle_stream_data")
+	guard := w.resourcesSites.handleStreamData.RLock()
 	source, found := w.sources[streamData.StreamID]
 	guard.RUnlock()
 

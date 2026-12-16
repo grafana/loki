@@ -50,7 +50,7 @@ func requireWriteLockable(t *testing.T, mut *obslock.RWMutex) {
 
 	locked := make(chan struct{})
 	go func() {
-		guard := mut.Lock("test")
+		guard := mut.WriteSite("test").Lock()
 		guard.Unlock()
 		close(locked)
 	}()

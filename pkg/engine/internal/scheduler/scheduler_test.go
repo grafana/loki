@@ -687,7 +687,7 @@ func TestScheduler_worker(t *testing.T) {
 			}
 
 			synctest.Wait()
-			guard := sched.resourcesMut.RLock("test_wait_assignment_owner")
+			guard := sched.resourcesMut.ReadSite("test_wait_assignment_owner").RLock()
 			require.NotNil(t, sched.tasks[exampleTask.ULID].owner)
 			guard.RUnlock()
 
@@ -1651,7 +1651,7 @@ func TestScheduler_workerParkOnBackoff(t *testing.T) {
 
 		synctest.Wait()
 		require.GreaterOrEqual(t, testutil.ToFloat64(sched.metrics.backoffsTotal), float64(1))
-		guard := sched.assignMut.RLock("collector_assign_stats")
+		guard := sched.assignSites.collectorAssignStats.RLock()
 		require.Len(t, sched.connectedWorkers, 1)
 		guard.RUnlock()
 		require.Equal(t, float64(1), testutil.ToFloat64(sched.metrics.assignmentAttemptsTotal))

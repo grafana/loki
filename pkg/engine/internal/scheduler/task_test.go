@@ -4,6 +4,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/require"
 
 	"github.com/grafana/loki/v3/pkg/engine/internal/scheduler/schedulerstat"
@@ -99,4 +101,82 @@ func TestTaskFirstResultIsAuthoritative(t *testing.T) {
 	result, ok := testTask.Result()
 	require.True(t, ok)
 	require.Equal(t, workflow.TaskOutcomeCompleted, result.Outcome)
+}
+
+func TestMetrics_IncTaskResult(t *testing.T) {
+	t.Run("counts each valid outcome under its outcome label", func(t *testing.T) {
+		m := newMetrics()
+
+		m.incTaskResult(workflow.TaskOutcomeCompleted)
+		m.incTaskResult(workflow.TaskOutcomeCompleted)
+		m.incTaskResult(workflow.TaskOutcomeCancelled)
+		m.incTaskResult(workflow.TaskOutcomeFailed)
+
+		require.Equal(t, float64(2), testutil.ToFloat64(m.taskResultsTotal.WithLabelValues("Completed")))
+		require.Equal(t, float64(1), testutil.ToFloat64(m.taskResultsTotal.WithLabelValues("Cancelled")))
+		require.Equal(t, float64(1), testutil.ToFloat64(m.taskResultsTotal.WithLabelValues("Failed")))
+	})
+
+	t.Run("ignores an invalid outcome", func(t *testing.T) {
+		m := newMetrics()
+
+		m.incTaskResult(workflow.TaskOutcomeInvalid)
+
+		require.Equal(t, 3, testutil.CollectAndCount(m.taskResultsTotal))
+		require.Equal(t, float64(0), testutil.ToFloat64(m.taskResultsTotal.WithLabelValues("Completed")))
+	})
+
+	t.Run("counts a result while a scrape blocks new lookups on the results vec", func(t *testing.T) {
+		m := newMetrics()
+
+		collected := make(chan prometheus.Metric)
+		go func() {
+			m.taskResultsTotal.Collect(collected)
+			close(collected)
+		}()
+		t.Cleanup(func() {
+			for range collected {
+			}
+		})
+		select {
+		case <-collected:
+		case <-time.After(5 * time.Second):
+			t.Fatal("results vec did not start to collect")
+		}
+		go m.taskResultsTotal.WithLabelValues("pending_writer")
+		requireVecLookupsBlock(t, m.taskResultsTotal)
+
+		counted := make(chan struct{})
+		go func() {
+			m.incTaskResult(workflow.TaskOutcomeCompleted)
+			close(counted)
+		}()
+		select {
+		case <-counted:
+		case <-time.After(5 * time.Second):
+			t.Fatal("counting a task result waited on the results vec")
+		}
+	})
+}
+
+// requireVecLookupsBlock fails the test unless new lookups on vec block. A
+// probe lookup returns until a queued writer blocks new lookups.
+func requireVecLookupsBlock(t *testing.T, vec *prometheus.CounterVec) {
+	t.Helper()
+
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		probed := make(chan struct{})
+		go func() {
+			vec.WithLabelValues("probe")
+			close(probed)
+		}()
+
+		select {
+		case <-probed:
+		case <-time.After(50 * time.Millisecond):
+			return
+		}
+	}
+	t.Fatal("new lookups on vec did not block")
 }

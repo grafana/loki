@@ -9,6 +9,7 @@ import (
 	"github.com/grafana/loki/v3/pkg/engine/internal/metrictimer"
 	"github.com/grafana/loki/v3/pkg/engine/internal/obslock"
 	"github.com/grafana/loki/v3/pkg/engine/internal/scheduler/wire"
+	"github.com/grafana/loki/v3/pkg/engine/internal/workflow"
 )
 
 // metrics is a container of metrics for a scheduler.
@@ -31,6 +32,11 @@ type metrics struct {
 	handlerPhaseSeconds     *prometheus.HistogramVec
 	assignmentHopSeconds    *prometheus.HistogramVec
 	assignmentAttemptsTotal *prometheus.CounterVec
+
+	// taskResults holds the taskResultsTotal child for each valid outcome.
+	// Callers count results while they hold resourcesMut, so they must not
+	// look up the vec. A vec lookup can wait on a registry scrape.
+	taskResults map[workflow.TaskOutcome]prometheus.Counter
 
 	// lock holds the instruments for the scheduler's observed mutexes.
 	lock *obslock.Metrics
@@ -61,7 +67,7 @@ const (
 func newMetrics() *metrics {
 	reg := prometheus.NewRegistry()
 
-	return &metrics{
+	m := &metrics{
 		reg: reg,
 		lock: obslock.NewMetrics(reg,
 			"loki_engine_scheduler_lock_wait_seconds",
@@ -123,6 +129,20 @@ func newMetrics() *metrics {
 			Name: "loki_engine_scheduler_assignment_attempts_total",
 			Help: "Total number of scheduler TaskAssign attempts by outcome",
 		}, []string{"outcome"}),
+	}
+
+	m.taskResults = make(map[workflow.TaskOutcome]prometheus.Counter)
+	for _, outcome := range []workflow.TaskOutcome{workflow.TaskOutcomeCompleted, workflow.TaskOutcomeCancelled, workflow.TaskOutcomeFailed} {
+		m.taskResults[outcome] = m.taskResultsTotal.WithLabelValues(outcome.String())
+	}
+	return m
+}
+
+// incTaskResult counts one terminal task result. It ignores an outcome that
+// is not valid.
+func (m *metrics) incTaskResult(outcome workflow.TaskOutcome) {
+	if counter, ok := m.taskResults[outcome]; ok {
+		counter.Inc()
 	}
 }
 

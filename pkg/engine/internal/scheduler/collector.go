@@ -86,7 +86,7 @@ func newCollector(sched *Scheduler) *collector {
 
 // computeLoad returns the number of queued or assigned tasks without a terminal result.
 func computeLoad(sched *Scheduler) float64 {
-	guard := sched.resourcesMut.RLock("collector_compute_load")
+	guard := sched.resourcesSites.collectorComputeLoad.RLock()
 	defer guard.RUnlock()
 
 	var load uint64
@@ -128,7 +128,7 @@ func (mc *collector) Collect(ch chan<- prometheus.Metric) {
 func (mc *collector) collectResourceStats(ch chan<- prometheus.Metric) {
 	var tasksInflight, streamsInflight int
 
-	guard := mc.sched.resourcesMut.RLock("collector_resource_stats")
+	guard := mc.sched.resourcesSites.collectorResourceStats.RLock()
 	for _, t := range mc.sched.tasks {
 		if t.Queued() && !t.HasResult() {
 			tasksInflight++
@@ -166,7 +166,7 @@ func (mc *collector) collectConnStats(ch chan<- prometheus.Metric) {
 }
 
 func (mc *collector) collectAssignStats(ch chan<- prometheus.Metric) {
-	guard := mc.sched.assignMut.RLock("collector_assign_stats")
+	guard := mc.sched.assignSites.collectorAssignStats.RLock()
 	readyWorkers := len(mc.sched.connectedWorkers)
 	taskQueue := mc.sched.taskQueue.Len()
 	guard.RUnlock()

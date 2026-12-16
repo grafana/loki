@@ -71,6 +71,7 @@ func TestWorkerSelfBootstrapsAndRearmsReadyAfter429(t *testing.T) {
 			sinks:       make(map[ulid.ULID]*streamSink),
 			jobs:        make(map[ulid.ULID]*threadJob),
 		}
+		w.resourcesSites = newResourcesLockSites(&w.resourcesMut)
 
 		firstJob := make(chan *threadJob, 1)
 		firstRecvErr := make(chan error, 1)
@@ -125,7 +126,7 @@ func TestWorkerSelfBootstrapsAndRearmsReadyAfter429(t *testing.T) {
 		require.ErrorAs(t, err, &wireErr)
 		require.EqualValues(t, http.StatusTooManyRequests, wireErr.Code)
 
-		guard := w.resourcesMut.RLock("test_rejected_assignment_cleanup")
+		guard := w.resourcesMut.ReadSite("test_rejected_assignment_cleanup").RLock()
 		require.Empty(t, w.jobs)
 		require.Empty(t, w.sources)
 		require.Empty(t, w.sinks)
