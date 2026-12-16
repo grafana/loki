@@ -320,11 +320,14 @@ func (ds *deleteRequestsStoreSQLite) GetDeleteRequest(ctx context.Context, userI
 		requestID,
 		userID,
 	})
+	if err != nil {
+		return deletionproto.DeleteRequest{}, err
+	}
 	if len(reqs) == 0 {
 		return deletionproto.DeleteRequest{}, ErrDeleteRequestNotFound
 	}
 
-	return reqs[0], err
+	return reqs[0], nil
 }
 
 func (ds *deleteRequestsStoreSQLite) MergeShardedRequests(_ context.Context) error {
