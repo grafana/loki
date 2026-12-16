@@ -151,8 +151,8 @@ const (
 	ColumnTypeUncompressedSize // ColumnTypeUncompressedSize is a column containing uncompressed size per stream.
 
 	// ColumnTypeStartRow is a column containing the first row of each stream in
-	// the row sequence of the tenant. That sequence is the rows of all logs
-	// sections of the tenant, one section after the other.
+	// the row sequence of the object. That sequence is the rows of all logs
+	// sections, one section after the other.
 	//
 	// A section may not have this column. Use [Section.HasColumn] to check.
 	ColumnTypeStartRow
