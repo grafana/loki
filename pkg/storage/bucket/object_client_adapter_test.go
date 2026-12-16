@@ -252,3 +252,96 @@ func TestObjectClientAdapter_IsRetryableErr_S3Minio(t *testing.T) {
 	require.True(t, c.IsRetryableErr(fmt.Errorf("failed to load chunk: %w", minio.ErrorResponse{Code: "SlowDown", StatusCode: http.StatusServiceUnavailable})))
 	require.False(t, c.IsRetryableErr(minio.ErrorResponse{Code: minio.NoSuchKey, StatusCode: http.StatusNotFound}))
 }
+
+// TestObjectClientAdapter_GetObject_S3UnknownSize checks that a Get does not fail when the S3 response does not report
+// the object size. Some S3-compatible stores send the body with Transfer-Encoding: chunked and without Content-Length.
+// See https://github.com/grafana/loki/issues/27197.
+func TestObjectClientAdapter_GetObject_S3UnknownSize(t *testing.T) {
+	payload := []byte("some-object-contents")
+
+	tests := []struct {
+		name            string
+		omitLength      bool
+		notFound        bool
+		hedging         hedging.Config
+		wantSize        int64
+		wantNotFoundErr bool
+	}{
+		{
+			name:     "response with content-length",
+			wantSize: int64(len(payload)),
+		},
+		{
+			name:       "chunked response without content-length",
+			omitLength: true,
+			wantSize:   -1,
+		},
+		{
+			name:       "chunked response without content-length with hedging",
+			omitLength: true,
+			hedging:    hedging.Config{At: time.Hour, UpTo: 2, MaxPerSecond: 100},
+			wantSize:   -1,
+		},
+		{
+			name:            "missing object",
+			notFound:        true,
+			wantNotFoundErr: true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if tc.notFound {
+					w.Header().Set("Content-Type", "application/xml")
+					w.WriteHeader(http.StatusNotFound)
+					_, _ = io.WriteString(w, `<?xml version="1.0" encoding="UTF-8"?><Error><Code>NoSuchKey</Code><Message>The specified key does not exist.</Message></Error>`)
+					return
+				}
+				if !tc.omitLength {
+					w.Header().Set("Content-Length", strconv.Itoa(len(payload)))
+				}
+				w.Header().Set("ETag", `"d0be2dc421be4fcd0172e5afceea3970"`)
+				w.Header().Set("Last-Modified", time.Now().UTC().Format(http.TimeFormat))
+				w.WriteHeader(http.StatusOK)
+				if r.Method == http.MethodHead {
+					return
+				}
+				_, _ = w.Write(payload)
+				if tc.omitLength {
+					// A flush before the handler returns makes the server send the body chunked, without
+					// Content-Length.
+					w.(http.Flusher).Flush()
+				}
+			}))
+			t.Cleanup(srv.Close)
+
+			var cfg Config
+			flagext.DefaultValues(&cfg)
+			cfg.S3.Endpoint = strings.TrimPrefix(srv.URL, "http://")
+			cfg.S3.BucketName = "test-bucket"
+			cfg.S3.Region = "us-east-1"
+			cfg.S3.AccessKeyID = "access-key"
+			cfg.S3.SecretAccessKey = flagext.SecretWithValue("secret-key")
+			cfg.S3.Insecure = true
+			cfg.S3.MaxRetries = 1
+
+			c, err := NewObjectClient(context.Background(), S3, ConfigWithNamedStores{Config: cfg}, "test", tc.hedging, log.NewNopLogger())
+			require.NoError(t, err)
+
+			rc, size, err := c.GetObject(context.Background(), "index/table/file.tsdb.gz")
+			if tc.wantNotFoundErr {
+				require.Error(t, err)
+				require.True(t, c.IsObjectNotFoundErr(err), "expected a not-found error, got %v", err)
+				return
+			}
+			require.NoError(t, err)
+			defer rc.Close()
+			require.Equal(t, tc.wantSize, size)
+
+			got, err := io.ReadAll(rc)
+			require.NoError(t, err)
+			require.Equal(t, payload, got)
+		})
+	}
+}
