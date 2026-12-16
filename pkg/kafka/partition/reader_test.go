@@ -2,6 +2,7 @@ package partition
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"testing"
@@ -16,6 +17,7 @@ import (
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 	"github.com/twmb/franz-go/pkg/kadm"
+	"github.com/twmb/franz-go/pkg/kerr"
 	"github.com/twmb/franz-go/pkg/kfake"
 	"github.com/twmb/franz-go/pkg/kgo"
 
@@ -530,6 +532,120 @@ func TestReaderService_SASLAuthentication(t *testing.T) {
 			t.Cleanup(func() {
 				require.NoError(t, services.StopAndAwaitTerminated(context.Background(), partitionReader))
 			})
+		})
+	}
+}
+
+// TestPartitionReader_StartOffsetFunc checks that a start offset func overrides the offset after the consumer
+// group's last commit, that the reader catches up from it before it's running even when the group's commit is
+// already at the end, and that it commits the offset before it only when asked to.
+func TestPartitionReader_StartOffsetFunc(t *testing.T) {
+	for _, commitBefore := range []bool{true, false} {
+		t.Run(fmt.Sprintf("commit before=%t", commitBefore), func(t *testing.T) {
+			testPartitionReaderStartOffsetFunc(t, commitBefore)
+		})
+	}
+}
+
+func testPartitionReaderStartOffsetFunc(t *testing.T, commitBefore bool) {
+	const group = "test-consumer-group"
+	errPick := errors.New("no start offset")
+
+	for _, tc := range []struct {
+		name          string
+		commit        int64 // the group's last commit before starting, -1 for none
+		start         int64
+		ok            bool
+		err           error
+		wantCommitted int64 // passed to the func
+		wantOffsets   []int64
+		wantCommit    int64 // the group's commit once running, -1 for none
+	}{
+		{name: "the default when the func declines", commit: 4, wantCommitted: 4, wantCommit: 4},
+		{name: "an offset before the group's commit", commit: 4, start: 2, ok: true, wantCommitted: 4, wantOffsets: []int64{2, 3, 4}, wantCommit: 1},
+		{name: "offset 0 commits nothing", commit: 4, start: 0, ok: true, wantCommitted: 4, wantOffsets: []int64{0, 1, 2, 3, 4}, wantCommit: 4},
+		{name: "an offset after the group's commit", commit: 0, start: 3, ok: true, wantCommitted: 0, wantOffsets: []int64{3, 4}, wantCommit: 2},
+		{name: "no commit", commit: -1, start: 3, ok: true, wantCommitted: -1, wantOffsets: []int64{3, 4}, wantCommit: 2},
+		{name: "the end", commit: 1, start: 5, ok: true, wantCommitted: 1, wantCommit: 4},
+		{name: "an error fails the start", commit: 4, err: errPick, wantCommitted: 4, wantCommit: 4},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, kafkaCfg := testkafka.CreateCluster(t, 1, "test")
+			consumer := newMockConsumer()
+			consumerFactory := func(_ Committer, _ log.Logger) (Consumer, error) {
+				return consumer, nil
+			}
+
+			producer, err := client.NewWriterClient("test-client", kafkaCfg, log.NewNopLogger(), prometheus.NewRegistry())
+			require.NoError(t, err)
+			t.Cleanup(producer.Close)
+			for i := range 5 {
+				records, err := kafka.Encode(0, "test-tenant", logproto.Stream{
+					Labels:  labels.FromStrings("foo", "bar").String(),
+					Entries: []logproto.Entry{{Timestamp: time.Now(), Line: fmt.Sprintf("test-%d", i)}},
+				}, 10<<20)
+				require.NoError(t, err)
+				require.NoError(t, producer.ProduceSync(context.Background(), records...).FirstErr())
+			}
+
+			kafkaClient, err := client.NewReaderClient("test-client", kafkaCfg, log.NewNopLogger(), prometheus.NewRegistry())
+			require.NoError(t, err)
+			t.Cleanup(kafkaClient.Close)
+			adm := kadm.NewClient(kafkaClient)
+			if tc.commit >= 0 {
+				toCommit := kadm.Offsets{}
+				toCommit.AddOffset(kafkaCfg.Topic, 0, tc.commit, -1)
+				resp, err := adm.CommitOffsets(context.Background(), group, toCommit)
+				require.NoError(t, err)
+				require.NoError(t, resp.Error())
+			}
+			committed := func() int64 {
+				fetched, err := adm.FetchOffsets(context.Background(), group)
+				if errors.Is(err, kerr.GroupIDNotFound) {
+					// Nothing ever committed for the group.
+					return -1
+				}
+				require.NoError(t, err)
+				o, ok := fetched.Lookup(kafkaCfg.Topic, 0)
+				if !ok {
+					return -1
+				}
+				return o.At
+			}
+
+			_, partitionReader := readersFromKafkaCfg(t, kafkaCfg, consumerFactory, 0)
+			var gotCommitted []int64
+			partitionReader.SetStartOffsetFunc(func(_ context.Context, lastCommitted int64) (int64, bool, error) {
+				gotCommitted = append(gotCommitted, lastCommitted)
+				return tc.start, tc.ok, tc.err
+			}, commitBefore)
+
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			err = services.StartAndAwaitRunning(ctx, partitionReader)
+			require.Equal(t, []int64{tc.wantCommitted}, gotCommitted)
+			if tc.err != nil {
+				require.ErrorIs(t, err, errPick)
+				return
+			}
+			require.NoError(t, err)
+			t.Cleanup(func() { require.NoError(t, services.StopAndAwaitTerminated(context.Background(), partitionReader)) })
+
+			// The reader caught up before it was running.
+			var offsets []int64
+			for len(consumer.recordsChan) > 0 {
+				for _, r := range <-consumer.recordsChan {
+					offsets = append(offsets, r.Offset)
+				}
+			}
+			require.Equal(t, tc.wantOffsets, offsets)
+			// The mock consumer commits nothing: the reader committed the offset before the start one, if
+			// asked to, and left the group's commit alone otherwise.
+			wantCommit := tc.wantCommit
+			if !commitBefore {
+				wantCommit = tc.commit
+			}
+			require.Equal(t, wantCommit, committed())
 		})
 	}
 }
