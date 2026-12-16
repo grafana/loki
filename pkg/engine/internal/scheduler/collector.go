@@ -15,7 +15,13 @@ import (
 type collector struct {
 	sched *Scheduler
 
-	load        prometheus.GaugeFunc
+	// load describes a const metric that Collect builds. It is not a GaugeFunc
+	// because the registry writes a GaugeFunc in the goroutine that drains
+	// collected metrics. Computing the load takes resourcesMut, and obslock then
+	// records into a histogram vec. Another collector can hold the read lock of
+	// that vec while it waits for the drain. A pending vec writer then blocks the
+	// drain, and the scrape deadlocks.
+	load        *prometheus.Desc
 	loadAverage *ewma.EWMA
 
 	tasksInflight   *prometheus.Desc
@@ -28,19 +34,20 @@ type collector struct {
 
 var _ prometheus.Collector = (*collector)(nil)
 
-// newCollector returns a new collector for the given scheduler. Load and
-// saturation average metrics will only be computed after calling
-// [collector.Process].
+// newCollector returns a new collector for the given scheduler. Collect
+// reports the load average metric only after [collector.Process] starts.
 func newCollector(sched *Scheduler) *collector {
 	var loadSource ewma.SourceFunc = func() float64 { return computeLoad(sched) }
 
 	return &collector{
 		sched: sched,
 
-		load: prometheus.NewGaugeFunc(prometheus.GaugeOpts{
-			Name: "loki_engine_scheduler_load",
-			Help: "Current number of queued or assigned tasks without a terminal result",
-		}, loadSource),
+		load: prometheus.NewDesc(
+			"loki_engine_scheduler_load",
+			"Current number of queued or assigned tasks without a terminal result",
+			nil,
+			nil,
+		),
 		loadAverage: ewma.MustNew(ewma.Options{
 			Name: "loki_engine_scheduler_load_average",
 			Help: "Average load on the scheduler over time",
@@ -113,11 +120,13 @@ func (mc *collector) Process(ctx context.Context) error {
 // Collect sends the scheduler metrics to ch.
 //
 // Collect must not hold a scheduler lock while it sends to ch. A send can
-// block until the registry evaluates earlier metrics, and the load GaugeFunc
-// takes resourcesMut. A pending writer blocks that read lock, and the writer
-// waits for the lock that Collect holds, so the scheduler deadlocks.
+// block until the registry drains ch. Scheduler goroutines that need the lock
+// then stall.
+//
+// The metrics that Collect sends must not take scheduler locks in Write. The
+// registry calls Write in the goroutine that drains ch, so a lock there can
+// deadlock the scrape.
 func (mc *collector) Collect(ch chan<- prometheus.Metric) {
-	mc.load.Collect(ch)
 	mc.loadAverage.Collect(ch)
 
 	mc.collectResourceStats(ch)
@@ -141,6 +150,7 @@ func (mc *collector) collectResourceStats(ch chan<- prometheus.Metric) {
 	}
 	guard.RUnlock()
 
+	ch <- prometheus.MustNewConstMetric(mc.load, prometheus.GaugeValue, float64(tasksInflight))
 	ch <- prometheus.MustNewConstMetric(mc.tasksInflight, prometheus.GaugeValue, float64(tasksInflight))
 	ch <- prometheus.MustNewConstMetric(mc.streamsInflight, prometheus.GaugeValue, float64(streamsInflight))
 }
@@ -176,6 +186,8 @@ func (mc *collector) collectAssignStats(ch chan<- prometheus.Metric) {
 }
 
 func (mc *collector) Describe(ch chan<- *prometheus.Desc) {
+	ch <- mc.load
+	mc.loadAverage.Describe(ch)
 	ch <- mc.tasksInflight
 	ch <- mc.streamsInflight
 	ch <- mc.connections
