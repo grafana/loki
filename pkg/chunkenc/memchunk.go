@@ -894,6 +894,24 @@ func (c *MemChunk) Release() {
 	releaseBlocks(c.store, c.blocks)
 }
 
+// MoveBlocksToHeap copies the blocks that c's BlockStore holds to the heap,
+// releases them, and detaches the store, so the blocks that c cuts from now
+// on stay on the heap. A writer calls it when the store's space is to be
+// reused while c lives on, such as for the next chunk of the same stream.
+func (c *MemChunk) MoveBlocksToHeap() {
+	if c.store == nil {
+		return
+	}
+	for i := range c.blocks {
+		if c.blocks[i].ref != 0 {
+			b := bytes.Clone(c.blocks[i].b)
+			c.store.Release(c.blocks[i].ref, len(c.blocks[i].b))
+			c.blocks[i].ref, c.blocks[i].b = 0, b
+		}
+	}
+	c.store = nil
+}
+
 // releaseBlocks releases the blocks that s holds, and forgets their bytes.
 func releaseBlocks(s BlockStore, blocks []block) {
 	for i := range blocks {

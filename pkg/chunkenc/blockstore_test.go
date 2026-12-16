@@ -245,3 +245,35 @@ func TestBlockStore_CheckpointWithoutBlocksRoundTrips(t *testing.T) {
 		require.Error(t, err)
 	})
 }
+
+// Moving the blocks to the heap keeps the chunk the same, releases the stored
+// blocks, and keeps the blocks it cuts afterwards on the heap.
+func TestBlockStore_MoveBlocksToHeap(t *testing.T) {
+	plain := newBlockStoreTestChunk()
+	stored := newBlockStoreTestChunk()
+	store := newTestBlockStore(t)
+	stored.SetBlockStore(store)
+	ts := func(i int) int64 { return int64(i) }
+	fillStoreTestChunk(t, plain, 300, ts)
+	fillStoreTestChunk(t, stored, 300, ts)
+	require.NotEmpty(t, store.blocks)
+
+	stored.MoveBlocksToHeap()
+	require.Empty(t, store.blocks, "every stored block is released, and poisoned")
+	_, _, want := checkpointBytes(t, plain)
+	_, _, got := checkpointBytes(t, stored)
+	require.Equal(t, want, got, "the chunk reads its heap copies, not the poisoned blocks")
+
+	more := func(i int) int64 { return int64(300 + i) }
+	fillStoreTestChunk(t, plain, 200, more)
+	fillStoreTestChunk(t, stored, 200, more)
+	require.Empty(t, store.blocks, "new blocks stay on the heap")
+	require.NoError(t, plain.Close())
+	require.NoError(t, stored.Close())
+	want, err := plain.Bytes()
+	require.NoError(t, err)
+	got, err = stored.Bytes()
+	require.NoError(t, err)
+	require.Equal(t, want, got)
+	stored.MoveBlocksToHeap() // Again, without a store, which does nothing.
+}
