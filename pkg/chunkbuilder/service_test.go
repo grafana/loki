@@ -595,7 +595,7 @@ func newTestServiceWithConfig(t *testing.T, cfg Config, reader *fakeReader, chec
 	// Without the block store, checkpoints hold the blocks, so they outlive
 	// the service, as a test that reads them after a stop needs.
 	if cfg.BlockStoreEnabled {
-		s.setBlockStore(newBlockStore(filepath.Join(cfg.CheckpointDirectory, blockStoreDir), int(cfg.BlockStoreSegmentSize), int64(cfg.BlockStoreMaxBytes), m, log.NewNopLogger()))
+		s.setBlockStore(newBlockStore(filepath.Join(cfg.CheckpointDirectory, blockStoreDir), cfg.TargetChunkSize+blockFileSlack, cfg.BlockStoreMaxFiles, m, log.NewNopLogger()))
 	}
 	t.Cleanup(func() {
 		require.True(t, offsets.isClosed(), "the service closes the Kafka client of its offsets")

@@ -109,11 +109,8 @@ type metrics struct {
 	checkpointDataBytes   prometheus.Gauge
 	checkpointHeadBytes   prometheus.Gauge
 	checkpointHeadEntries prometheus.Gauge
-	// checkpointStoredBlockBytes are the bytes of the blocks that the
-	// newest checkpoint references in the block store.
-	checkpointStoredBlockBytes prometheus.Gauge
-	checkpointFailures         prometheus.Counter
-	lastCheckpoint             prometheus.Gauge
+	checkpointFailures    prometheus.Counter
+	lastCheckpoint        prometheus.Gauge
 	// checkpointsIgnored counts the checkpoints that a start ignored, by
 	// reason, and checkpointRestoredChunks the chunks and pending refs that
 	// the start restored.
@@ -121,11 +118,10 @@ type metrics struct {
 	checkpointRestoredChunks prometheus.Gauge
 
 	// Block store.
-	blockStoreLiveBytes    prometheus.Gauge
-	blockStoreSegmentBytes prometheus.Gauge
-	blockStoreSegments     prometheus.Gauge
-	blockStoreFallbacks    *prometheus.CounterVec
-	blockStoreBadReleases  prometheus.Counter
+	blockStoreLiveBytes   prometheus.Gauge
+	blockStoreFiles       prometheus.Gauge
+	blockStoreFallbacks   *prometheus.CounterVec
+	blockStoreBadReleases prometheus.Counter
 }
 
 func newMetrics(reg prometheus.Registerer) *metrics {
@@ -388,10 +384,6 @@ func newMetrics(reg prometheus.Registerer) *metrics {
 		Name: "loki_chunk_builder_checkpoint_head_entries",
 		Help: "The number of entries in the chunk heads of the newest checkpoint.",
 	})
-	m.checkpointStoredBlockBytes = promauto.With(reg).NewGauge(prometheus.GaugeOpts{
-		Name: "loki_chunk_builder_checkpoint_stored_block_bytes",
-		Help: "The bytes of the cut blocks that the newest checkpoint references in the block store instead of holding them.",
-	})
 	m.checkpointFailures = promauto.With(reg).NewCounter(prometheus.CounterOpts{
 		Name: "loki_chunk_builder_checkpoint_failures_total",
 		Help: "Total number of checkpoints that failed. The next checkpoint interval tries again, and a restart resumes from an older checkpoint or the low watermark.",
@@ -410,19 +402,15 @@ func newMetrics(reg prometheus.Registerer) *metrics {
 	})
 	m.blockStoreLiveBytes = promauto.With(reg).NewGauge(prometheus.GaugeOpts{
 		Name: "loki_chunk_builder_block_store_live_bytes",
-		Help: "The compressed bytes of the cut blocks of open and unflushed chunks that the block store holds on disk instead of in memory.",
+		Help: "The compressed bytes of the cut blocks of open chunks, with their headers, that the block store holds on disk instead of in memory.",
 	})
-	m.blockStoreSegmentBytes = promauto.With(reg).NewGauge(prometheus.GaugeOpts{
-		Name: "loki_chunk_builder_block_store_segment_bytes",
-		Help: "The disk space of the block store's segment files, live blocks and released ones.",
-	})
-	m.blockStoreSegments = promauto.With(reg).NewGauge(prometheus.GaugeOpts{
-		Name: "loki_chunk_builder_block_store_segments",
-		Help: "The number of segment files of the block store.",
+	m.blockStoreFiles = promauto.With(reg).NewGauge(prometheus.GaugeOpts{
+		Name: "loki_chunk_builder_block_store_files",
+		Help: "The number of stream files of the block store, each a memory mapping.",
 	})
 	m.blockStoreFallbacks = promauto.With(reg).NewCounterVec(prometheus.CounterOpts{
 		Name: "loki_chunk_builder_block_store_fallbacks_total",
-		Help: "Total number of cut blocks that stayed in memory instead of the block store, by reason: full (the segments reached -chunk-builder.block-store-max-bytes), error (creating or writing a segment failed), too_large or closed.",
+		Help: "Total number of cut blocks that stayed in memory instead of the block store, by reason: full (there are -chunk-builder.block-store-max-files files), error (creating or writing a file failed), too_large (the block does not fit its file), closed, or collision (another live stream has the same key).",
 	}, []string{"reason"})
 	m.blockStoreBadReleases = promauto.With(reg).NewCounter(prometheus.CounterOpts{
 		Name: "loki_chunk_builder_block_store_bad_releases_total",

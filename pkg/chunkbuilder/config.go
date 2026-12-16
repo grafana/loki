@@ -4,7 +4,6 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"math"
 	"os"
 	"time"
 
@@ -31,12 +30,9 @@ const (
 	maxPositionsMaxBytes     = kafka.ProducerBatchMaxBytes - 64<<10
 )
 
-// The default and the minimum size of a block store segment. A segment holds
-// the compressed blocks of many chunks, and segment refs hold 32-bit offsets.
-const (
-	defaultBlockStoreSegmentSize = 64 << 20
-	minBlockStoreSegmentSize     = 4 << 10
-)
+// defaultBlockStoreMaxFiles keeps the block store's mappings, one a stream
+// file, under the kernel's default cap of 65530 per process.
+const defaultBlockStoreMaxFiles = 50000
 
 // positionsTopic returns the positions topic of the config.
 func (cfg *Config) positionsTopic() string {
@@ -164,12 +160,11 @@ type Config struct {
 	CheckpointDirectory string        `yaml:"checkpoint_directory"`
 	CheckpointInterval  time.Duration `yaml:"checkpoint_interval"`
 
-	// BlockStoreEnabled keeps the cut blocks of chunks in memory-mapped
-	// segment files under the checkpoint directory, of BlockStoreSegmentSize
-	// bytes each and up to BlockStoreMaxBytes together, or 0 for no limit.
-	BlockStoreEnabled     bool             `yaml:"block_store_enabled"`
-	BlockStoreSegmentSize flagext.ByteSize `yaml:"block_store_segment_size"`
-	BlockStoreMaxBytes    flagext.ByteSize `yaml:"block_store_max_bytes"`
+	// BlockStoreEnabled keeps the cut blocks of each stream's open chunk in a
+	// memory-mapped file of the stream's own, under the checkpoint
+	// directory, up to BlockStoreMaxFiles files.
+	BlockStoreEnabled  bool `yaml:"block_store_enabled"`
+	BlockStoreMaxFiles int  `yaml:"block_store_max_files"`
 
 	// PositionsTopicRetention is the retention of a positions topic that the
 	// chunk-builder creates when the cluster refuses a compacted one.
@@ -353,18 +348,13 @@ func (cfg *Config) RegisterFlagsWithPrefix(prefix string, f *flag.FlagSet) {
 		&cfg.BlockStoreEnabled,
 		prefix+"block-store-enabled",
 		false,
-		"Experimental: keep the compressed blocks that chunks cut in memory-mapped segment files under -chunk-builder.checkpoint-directory instead of in memory, so the chunks being built keep only the raw entries of their heads in memory. The kernel pages a block in when its chunk is uploaded. Checkpoints reference the blocks instead of copying them, so the segments outlive the process, and a restart maps them again. A block stays in memory when the disk is full or failing.",
+		"Experimental: keep the compressed blocks that each stream's open chunk cuts in a memory-mapped file of the stream's own under -chunk-builder.checkpoint-directory instead of in memory, so the chunks being built keep only the raw entries of their heads in memory. A finalized chunk moves its blocks back to memory to wait for its flush, and the stream's file starts again for the next chunk. Checkpoints copy the blocks. A block stays in memory when the disk is full or failing.",
 	)
-	cfg.BlockStoreSegmentSize = flagext.ByteSize(defaultBlockStoreSegmentSize)
-	f.Var(
-		&cfg.BlockStoreSegmentSize,
-		prefix+"block-store-segment-size",
-		"The size of each segment file of the block store. A segment is removed once it is full and none of its blocks are live, so larger segments stay longer.",
-	)
-	f.Var(
-		&cfg.BlockStoreMaxBytes,
-		prefix+"block-store-max-bytes",
-		"The most disk space that the block store's segments use together. Past it, new blocks stay in memory. 0 is no limit but the disk.",
+	f.IntVar(
+		&cfg.BlockStoreMaxFiles,
+		prefix+"block-store-max-files",
+		defaultBlockStoreMaxFiles,
+		"The most stream files of the block store. Each is a memory mapping, which the kernel caps per process (vm.max_map_count, 65530 by default). Past it, the open chunks of new streams keep their blocks in memory.",
 	)
 }
 
@@ -390,10 +380,8 @@ func (cfg *Config) Validate() error {
 		switch {
 		case cfg.CheckpointDirectory == "":
 			return errors.New("the block store needs a checkpoint directory")
-		case cfg.BlockStoreSegmentSize < minBlockStoreSegmentSize || cfg.BlockStoreSegmentSize > math.MaxUint32:
-			return fmt.Errorf("the block store segment size must be from %d bytes to 4GiB", minBlockStoreSegmentSize)
-		case cfg.BlockStoreMaxBytes != 0 && cfg.BlockStoreMaxBytes < cfg.BlockStoreSegmentSize:
-			return errors.New("the block store max bytes must be at least the segment size, or 0")
+		case cfg.BlockStoreMaxFiles <= 0:
+			return errors.New("the block store max files must be positive")
 		}
 	}
 	// A partition has exactly one chunk-builder (invariant 2), so a partition

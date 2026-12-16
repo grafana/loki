@@ -255,7 +255,7 @@ func New(kafkaCfg kafka.Config, cfg Config, schemaCfg config.SchemaConfig, chunk
 	s.startFromEnd = cfg.StartFromEnd
 	s.checkpointDir, s.checkpointInterval = cfg.CheckpointDirectory, cfg.CheckpointInterval
 	if cfg.BlockStoreEnabled {
-		s.setBlockStore(newBlockStore(filepath.Join(cfg.CheckpointDirectory, blockStoreDir), int(cfg.BlockStoreSegmentSize), int64(cfg.BlockStoreMaxBytes), metrics, partitionLogger))
+		s.setBlockStore(newBlockStore(filepath.Join(cfg.CheckpointDirectory, blockStoreDir), cfg.TargetChunkSize+blockFileSlack, cfg.BlockStoreMaxFiles, metrics, partitionLogger))
 	}
 	s.settings = newCheckpointSettings(cfg, schemaCfg)
 	s.ringKV, s.instanceID, s.partitionID = ringKV, cfg.InstanceID, partitionID
@@ -361,17 +361,7 @@ func (s *Service) starting(ctx context.Context) error {
 	// The block store starts before the restore, which moves the blocks of
 	// a checkpoint into it.
 	if s.blockStore != nil {
-		// The checkpoints in the directory may reference the segments of
-		// the last process.
-		seqs, err := checkpointFiles(s.checkpointDir)
-		if err == nil {
-			var newest uint64
-			if len(seqs) > 0 {
-				newest = seqs[0]
-			}
-			err = s.blockStore.start(newest)
-		}
-		if err != nil {
+		if err := s.blockStore.start(); err != nil {
 			s.closeWatcher()
 			s.close()
 			return err
@@ -535,10 +525,6 @@ func (s *Service) stopping(failureCase error) error {
 		if prepared {
 			// Everything is durable, and the partition may get another owner.
 			s.checkpointer.remove()
-			if s.blockStore != nil {
-				// No checkpoint references the segments any more.
-				s.blockStore.removeOnClose()
-			}
 		} else if err := s.checkpointer.checkpoint(time.Now()); err != nil {
 			// Nothing consumes, flushes or ships any more, so the checkpoint
 			// holds what the stop discards.
@@ -684,7 +670,9 @@ func (s *Service) newCheckpointer() error {
 		return err
 	}
 	if s.blockStore != nil {
-		c.blocks = s.blockStore
+		// A checkpoint reads the blocks of the open chunks, which makes
+		// their pages recently used again.
+		c.afterCheckpoint = s.blockStore.cool
 	}
 	s.checkpointer = c
 	return nil
@@ -716,7 +704,7 @@ func (s *Service) startCheckpoints() {
 // which starting starts and the service closes once every chunk is released.
 func (s *Service) setBlockStore(store *blockStore) {
 	s.blockStore = store
-	s.builder.blockStore = store
+	s.builder.blockStores = store
 	s.closers = append(s.closers, store.close)
 }
 

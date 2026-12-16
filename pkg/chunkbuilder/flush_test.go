@@ -214,7 +214,7 @@ func newTestFlusher(t *testing.T, cfg Config) (*testBuilder, func(), *fakeWriter
 	t.Helper()
 	m := newMetrics(prometheus.NewRegistry())
 	b := &testBuilder{builder: newBuilder(cfg, testSchemaConfig("2020-10-24:v13"), m, log.NewNopLogger()), writer: &fakeWriter{}}
-	b.blockStore = newPoisonBlockStore(t)
+	b.blockStores = newPoisonBlockStore(t)
 	f := newFlusher(cfg, b.builder, b.writer, m, log.NewNopLogger())
 	b.flusher = f
 	b.enqueue = f.enqueue

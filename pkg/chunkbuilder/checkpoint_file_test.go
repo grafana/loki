@@ -46,7 +46,7 @@ func testCheckpointStreams() []checkpointStream {
 					newestRecord: time.Unix(6, 0).UTC(), startRecord: time.Unix(4, 5).UTC(),
 					start: position{offset: 35}, data: []byte("a chunk without its blocks"), head: []byte("head entries"),
 					blocks: []checkpointBlock{
-						{ref: blockRef(7, 128), n: 300, numEntries: 3, minT: 1, maxT: 2, uncompressedSize: 900},
+						{ref: 129, n: 300, numEntries: 3, minT: 1, maxT: 2, uncompressedSize: 900},
 						{n: 5, data: []byte("bytes"), numEntries: 1, minT: -3, maxT: 4, uncompressedSize: 9},
 					},
 				},

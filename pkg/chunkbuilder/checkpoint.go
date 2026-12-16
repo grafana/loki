@@ -32,18 +32,8 @@ type checkpointer struct {
 	seq     uint64
 	metrics *metrics
 	logger  log.Logger
-	// blocks is the block store, whose blocks the checkpoints reference, or
-	// nil.
-	blocks checkpointBlocks
-}
-
-// checkpointBlocks is what a checkpointer needs of the block store, so the
-// blocks that its checkpoints reference stay until no kept checkpoint does.
-type checkpointBlocks interface {
-	beginCheckpoint(seq uint64)
-	sync() error
-	checkpointDone(seq uint64)
-	cool()
+	// afterCheckpoint runs after each checkpoint that succeeded, or is nil.
+	afterCheckpoint func()
 }
 
 // newCheckpointer returns a checkpointer that writes to dir, which it creates,
@@ -90,14 +80,10 @@ func (c *checkpointer) checkpoint(now time.Time) error {
 	c.metrics.checkpointDataBytes.Set(float64(stats.dataBytes))
 	c.metrics.checkpointHeadBytes.Set(float64(stats.headBytes))
 	c.metrics.checkpointHeadEntries.Set(float64(stats.headEntries))
-	c.metrics.checkpointStoredBlockBytes.Set(float64(stats.storedBytes))
 	c.metrics.lastCheckpoint.Set(float64(now.Unix()))
 	level.Info(c.logger).Log("msg", "checkpointed", "seq", c.seq, "next_offset", next, "chunks", chunks, "bytes", size, "duration", time.Since(start))
-	if c.blocks != nil {
-		c.blocks.checkpointDone(c.seq)
-		// The checkpoint may have read blocks, which makes their pages
-		// recently used again.
-		c.blocks.cool()
+	if c.afterCheckpoint != nil {
+		c.afterCheckpoint()
 	}
 	if err := removeCheckpoints(c.dir, checkpointsKept); err != nil {
 		level.Warn(c.logger).Log("msg", "failed to remove old checkpoints", "err", err)
@@ -106,9 +92,6 @@ func (c *checkpointer) checkpoint(now time.Time) error {
 }
 
 func (c *checkpointer) write(h checkpointHeader, shipped uint64) (size int64, chunks int, stats checkpointStats, err error) {
-	if c.blocks != nil {
-		c.blocks.beginCheckpoint(c.seq + 1)
-	}
 	w, err := createCheckpoint(c.dir, c.seq+1, h)
 	if err != nil {
 		return 0, 0, stats, fmt.Errorf("failed to create the checkpoint: %w", err)
@@ -116,14 +99,6 @@ func (c *checkpointer) write(h checkpointHeader, shipped uint64) (size int64, ch
 	if err := c.builder.writeCheckpoint(w, shipped); err != nil {
 		w.abort()
 		return 0, 0, stats, fmt.Errorf("failed to write the checkpoint: %w", err)
-	}
-	if c.blocks != nil {
-		// The checkpoint references blocks, which must be durable before
-		// it is.
-		if err := c.blocks.sync(); err != nil {
-			w.abort()
-			return 0, 0, stats, fmt.Errorf("failed to sync the block store: %w", err)
-		}
 	}
 	chunks, stats = w.trailer.chunks, w.stats
 	if size, err = w.finish(); err != nil {
@@ -218,9 +193,10 @@ func (c *chunkDesc) snapshot() (checkpointChunk, error) {
 		defer c.encodeMtx.Unlock()
 	}
 	// The head's checkpoint ignores write errors, so it writes to buffers,
-	// which never fail. The cut blocks are written apart: the checkpoint
-	// references those of the block store, and holds the others. A block's
-	// bytes never change, so they are written after the lock is released.
+	// which never fail. The checkpoint holds every cut block. A block on the
+	// heap never changes, so it is written after the lock is released; one in
+	// the block store is copied first, since the stream's next chunk reuses
+	// its place once this one is finalized.
 	var data, head bytes.Buffer
 	infos, err := c.mc.SerializeForCheckpointWithoutBlocksTo(&data, &head)
 	if err != nil {
@@ -228,10 +204,11 @@ func (c *chunkDesc) snapshot() (checkpointChunk, error) {
 	}
 	blocks := make([]checkpointBlock, len(infos))
 	for i, b := range infos {
-		blocks[i] = checkpointBlock{ref: b.Ref, n: len(b.Bytes), numEntries: b.NumEntries, minT: b.MinT, maxT: b.MaxT, uncompressedSize: b.UncompressedSize}
-		if b.Ref == 0 {
-			blocks[i].data = b.Bytes
+		data := b.Bytes
+		if b.Ref != 0 {
+			data = bytes.Clone(data)
 		}
+		blocks[i] = checkpointBlock{n: len(data), data: data, numEntries: b.NumEntries, minT: b.MinT, maxT: b.MaxT, uncompressedSize: b.UncompressedSize}
 	}
 	return checkpointChunk{
 		period:       int64(c.period.Time),

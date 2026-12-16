@@ -73,7 +73,7 @@ type chunkDesc struct {
 }
 
 // newChunkDesc returns an empty chunk in the format of period, whose cut
-// blocks store keeps, or the heap if store is nil.
+// blocks store keeps until it is finalized, or the heap if store is nil.
 func newChunkDesc(period config.PeriodConfig, cfg Config, store chunkenc.BlockStore) (*chunkDesc, error) {
 	format, headFmt, err := period.ChunkFormat()
 	if err != nil {

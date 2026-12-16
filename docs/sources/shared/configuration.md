@@ -2726,25 +2726,21 @@ partition_ring:
 # CLI flag: -chunk-builder.checkpoint-interval
 [checkpoint_interval: <duration> | default = 5m]
 
-# Experimental: keep the compressed blocks that chunks cut in memory-mapped
-# segment files under -chunk-builder.checkpoint-directory instead of in memory,
-# so the chunks being built keep only the raw entries of their heads in memory.
-# The kernel pages a block in when its chunk is uploaded. Checkpoints reference
-# the blocks instead of copying them, so the segments outlive the process, and a
-# restart maps them again. A block stays in memory when the disk is full or
-# failing.
+# Experimental: keep the compressed blocks that each stream's open chunk cuts in
+# a memory-mapped file of the stream's own under
+# -chunk-builder.checkpoint-directory instead of in memory, so the chunks being
+# built keep only the raw entries of their heads in memory. A finalized chunk
+# moves its blocks back to memory to wait for its flush, and the stream's file
+# starts again for the next chunk. Checkpoints copy the blocks. A block stays in
+# memory when the disk is full or failing.
 # CLI flag: -chunk-builder.block-store-enabled
 [block_store_enabled: <boolean> | default = false]
 
-# The size of each segment file of the block store. A segment is removed once it
-# is full and none of its blocks are live, so larger segments stay longer.
-# CLI flag: -chunk-builder.block-store-segment-size
-[block_store_segment_size: <int> | default = 64MB]
-
-# The most disk space that the block store's segments use together. Past it, new
-# blocks stay in memory. 0 is no limit but the disk.
-# CLI flag: -chunk-builder.block-store-max-bytes
-[block_store_max_bytes: <int> | default = 0B]
+# The most stream files of the block store. Each is a memory mapping, which the
+# kernel caps per process (vm.max_map_count, 65530 by default). Past it, the
+# open chunks of new streams keep their blocks in memory.
+# CLI flag: -chunk-builder.block-store-max-files
+[block_store_max_files: <int> | default = 50000]
 
 # The retention of a positions topic that the chunk-builder creates when the
 # cluster refuses a compacted topic. A start that finds no record resumes after

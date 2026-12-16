@@ -8,10 +8,10 @@ import (
 	"github.com/grafana/loki/v3/pkg/chunkenc"
 )
 
-// poisonBlockStore is a chunkenc.BlockStore for tests. It keeps blocks on the
-// heap and overwrites a block when it is released, so a read after the
-// release finds garbage instead of the block, which -race cannot see for a
-// mapped block. A release of a block it does not hold fails the test.
+// poisonBlockStore is a block store for tests. It keeps blocks on the heap and
+// overwrites a block when it is released, so a read after the release finds
+// garbage instead of the block, which -race cannot see for a mapped block. A
+// release of a block it does not hold fails the test. Every stream shares it.
 type poisonBlockStore struct {
 	t      testing.TB
 	mtx    sync.Mutex
@@ -21,6 +21,11 @@ type poisonBlockStore struct {
 
 func newPoisonBlockStore(t testing.TB) *poisonBlockStore {
 	return &poisonBlockStore{t: t, blocks: map[chunkenc.BlockRef][]byte{}}
+}
+
+// forStream implements blockStores.
+func (s *poisonBlockStore) forStream(uint64) streamBlockStore {
+	return poisonStream{s}
 }
 
 func (s *poisonBlockStore) Store(b []byte) (chunkenc.BlockRef, []byte) {
@@ -46,23 +51,16 @@ func (s *poisonBlockStore) Release(ref chunkenc.BlockRef, n int) {
 	delete(s.blocks, ref)
 }
 
-// lookup implements blockResolver, for a checkpoint of the same process.
-func (s *poisonBlockStore) lookup(ref chunkenc.BlockRef, n int) ([]byte, error) {
-	s.mtx.Lock()
-	defer s.mtx.Unlock()
-	b, ok := s.blocks[ref]
-	if !ok || len(b) != n {
-		return nil, errBadBlock
-	}
-	return b[:n:n], nil
-}
-
-// retain implements blockResolver. The store holds a block until its release.
-func (s *poisonBlockStore) retain(chunkenc.BlockRef, int) {}
-
 // live returns the number of blocks the store holds.
 func (s *poisonBlockStore) live() int {
 	s.mtx.Lock()
 	defer s.mtx.Unlock()
 	return len(s.blocks)
 }
+
+// poisonStream is a stream's view of a poisonBlockStore.
+type poisonStream struct {
+	*poisonBlockStore
+}
+
+func (poisonStream) remove() {}

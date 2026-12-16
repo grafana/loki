@@ -47,9 +47,7 @@ func chunkLines(t *testing.T, c checkpointChunk, cfg Config) []string {
 	period := testSchemaConfig("2020-10-24:v13").Configs[0]
 	_, headFmt, err := period.ChunkFormat()
 	require.NoError(t, err)
-	// The test's chunks keep their blocks on the heap, so the checkpoint
-	// holds them.
-	mc, err := memchunkFromCheckpoint(cfg, c, headFmt, nil)
+	mc, err := memchunkFromCheckpoint(cfg, c, headFmt)
 	require.NoError(t, err)
 	return memChunkLines(t, mc)
 }
@@ -239,39 +237,72 @@ func TestService_Checkpoints(t *testing.T) {
 // Checkpoints read finalized chunks while the flush workers encode them, and
 // open chunks while pushes append to them.
 func TestCheckpoint_WhilePushingAndFlushing(t *testing.T) {
-	cfg := testConfig(t, 0)
-	cfg.CheckpointDirectory = t.TempDir()
-	cfg.CheckpointInterval = time.Hour
-	s, _ := newTestServiceWithConfig(t, cfg, newFakeReader(), nil)
-	require.NoError(t, services.StartAndAwaitRunning(testContext(t), s))
-	t.Cleanup(func() { require.NoError(t, services.StopAndAwaitTerminated(context.Background(), s)) })
-	s.next.Store(1)
+	for _, blockStore := range []bool{false, true} {
+		t.Run(fmt.Sprintf("block_store=%t", blockStore), func(t *testing.T) {
+			cfg := testConfig(t, 0)
+			cfg.CheckpointDirectory = t.TempDir()
+			cfg.CheckpointInterval = time.Hour
+			// Small blocks, so chunks cut them into the block store.
+			cfg.BlockSize, cfg.TargetChunkSize = 1<<10, 16<<10
+			cfg.BlockStoreEnabled = blockStore
+			s, _ := newTestServiceWithConfig(t, cfg, newFakeReader(), nil)
+			require.NoError(t, services.StartAndAwaitRunning(testContext(t), s))
+			t.Cleanup(func() { require.NoError(t, services.StopAndAwaitTerminated(context.Background(), s)) })
+			s.next.Store(1)
 
-	var wg sync.WaitGroup
-	done := make(chan struct{})
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		var buf []byte
-		for i := 0; ; i++ {
-			select {
-			case <-done:
-				return
-			default:
+			var wg sync.WaitGroup
+			done := make(chan struct{})
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				var buf []byte
+				for i := 0; ; i++ {
+					select {
+					case <-done:
+						return
+					default:
+					}
+					ls := labels.FromStrings("app", fmt.Sprint(i%8))
+					line := fmt.Sprintf("%08d with some padding so that the blocks fill up", i)
+					s.builder.push("tenant", []push.Entry{entry(base.Add(time.Duration(i)*time.Millisecond), line)}, ls, int64(i), base, testNow, &buf)
+					if i%500 == 0 {
+						// Finalize every open chunk, so the flush workers
+						// encode them, and the streams' next chunks reuse
+						// their files.
+						s.builder.sweep(testNow.Add(time.Hour))
+					}
+				}
+			}()
+			for range 20 {
+				require.NoError(t, s.checkpointer.checkpoint(testNow))
+				// Every chunk of the checkpoint holds the entries it says,
+				// within its bounds, even if its stream's file was reused.
+				_, streams := readTestCheckpoint(t, cfg.CheckpointDirectory)
+				period := testSchemaConfig("2020-10-24:v13").Configs[0]
+				_, headFmt, err := period.ChunkFormat()
+				require.NoError(t, err)
+				for _, st := range streams {
+					for _, cc := range st.chunks {
+						mc, err := memchunkFromCheckpoint(cfg, cc, headFmt)
+						require.NoError(t, err)
+						it, err := mc.Iterator(context.Background(), time.Unix(0, 0), time.Unix(0, 0).Add(1<<62), logproto.FORWARD, logql_log.NewNoopPipeline().ForStream(labels.EmptyLabels()))
+						require.NoError(t, err)
+						n := 0
+						for it.Next() {
+							e := it.At()
+							require.False(t, e.Timestamp.Before(cc.from) || e.Timestamp.After(cc.through), "an entry outside its chunk's bounds")
+							n++
+						}
+						require.NoError(t, it.Close())
+						require.Equal(t, mc.Size(), n)
+					}
+				}
 			}
-			ls := labels.FromStrings("app", fmt.Sprint(i%8))
-			s.builder.push("tenant", []push.Entry{entry(base.Add(time.Duration(i)*time.Millisecond), fmt.Sprint(i))}, ls, int64(i), base, testNow, &buf)
-			if i%50 == 0 {
-				// Finalize every open chunk, so the flush workers encode them.
-				s.builder.sweep(testNow.Add(time.Hour))
+			close(done)
+			wg.Wait()
+			if blockStore {
+				require.Positive(t, testutil.ToFloat64(s.builder.metrics.blockStoreFiles), "the store held blocks")
 			}
-		}
-	}()
-	for range 20 {
-		require.NoError(t, s.checkpointer.checkpoint(testNow))
+		})
 	}
-	close(done)
-	wg.Wait()
-	_, streams := readTestCheckpoint(t, cfg.CheckpointDirectory)
-	require.NotEmpty(t, streams)
 }

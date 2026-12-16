@@ -180,20 +180,13 @@ type checkpointWriter struct {
 // entries, and the number of head entries.
 type checkpointStats struct {
 	dataBytes, headBytes, headEntries int64
-	// storedBytes are the bytes of the blocks that the checkpoint references
-	// in the block store, which dataBytes does not count.
-	storedBytes int64
 }
 
 // add counts c.
 func (s *checkpointStats) add(c *checkpointChunk) {
 	s.dataBytes += int64(len(c.data))
 	for _, b := range c.blocks {
-		if b.ref != 0 {
-			s.storedBytes += int64(b.n)
-		} else {
-			s.dataBytes += int64(b.n)
-		}
+		s.dataBytes += int64(b.n)
 	}
 	s.headBytes += int64(len(c.head))
 	// The checkpoint form of a head is its format byte, then its number of

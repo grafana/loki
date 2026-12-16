@@ -3,7 +3,6 @@ package chunkbuilder
 import (
 	"context"
 	"fmt"
-	"os"
 	"path/filepath"
 	"slices"
 	"testing"
@@ -101,7 +100,6 @@ func TestCheckpoint_RestoresWhereTheRunStopped(t *testing.T) {
 	h.now = h.now.Add(time.Second)
 	require.NoError(t, h.committer.commit(context.Background(), h.now))
 	committed := h.offsets.committedOffset
-	require.Positive(t, testutil.ToFloat64(h.builder.metrics.checkpointStoredBlockBytes), "the checkpoint references the blocks of the store")
 
 	h.start() // A crash.
 	require.NotNil(t, h.restored)
@@ -125,61 +123,16 @@ func TestCheckpoint_RestoresWhereTheRunStopped(t *testing.T) {
 	require.Zero(t, testutil.ToFloat64(m.blockStoreLiveBytes))
 }
 
-// The segments that a kept checkpoint references stay after their blocks are
-// released, so a start can restore that checkpoint when the newer one is
-// corrupt.
-func TestCheckpoint_RestoresBlocksThatAnOlderCheckpointReferences(t *testing.T) {
-	h := newCrashHarness(t, 8, 60, false, true)
-	h.start()
-	h.consume(40)
-	require.NoError(t, h.committer.commit(context.Background(), h.now))
-	h.now = h.now.Add(time.Second)
-	h.checkpoint()
-	require.Positive(t, testutil.ToFloat64(h.builder.metrics.checkpointStoredBlockBytes))
-	// Every chunk is flushed, which releases its blocks, so their segments
-	// die while the first checkpoint references them.
-	h.builder.finalizeAll(h.builder.enqueue)
-	h.flush()
-	h.now = h.now.Add(time.Second)
-	h.checkpoint()
-	corruptNewestCheckpoint(t, h.dir)
-
-	h.start()
-	require.NotNil(t, h.restored)
-	require.Equal(t, uint64(1), h.restored.seq)
-	require.Equal(t, 1.0, testutil.ToFloat64(h.builder.metrics.checkpointsIgnored.WithLabelValues(checkpointIgnoredCorrupt)))
-
-	h.drain()
-	h.requireEveryEntryShipped()
-	h.requireNoEntryInTwoChunks()
-}
-
-// A start ignores a checkpoint that references a block that the disk
-// damaged, and resumes from the positions record instead.
-func TestCheckpoint_IgnoredWithADamagedBlock(t *testing.T) {
-	h := newCrashHarness(t, 9, 60, false, true)
-	h.start()
-	h.consume(40)
-	require.NoError(t, h.committer.commit(context.Background(), h.now))
-	h.checkpoint()
-	require.Positive(t, testutil.ToFloat64(h.builder.metrics.checkpointStoredBlockBytes))
-	// The first block of the first segment belongs to a chunk that the
-	// checkpoint holds, since nothing was flushed.
-	path := filepath.Join(h.dir, blockStoreDir, "blocks-0000000001")
-	data, err := os.ReadFile(path)
+// A start ignores a checkpoint that references a block of a block store
+// instead of holding it.
+func TestCheckpoint_IgnoresBlocksByRef(t *testing.T) {
+	cfg := testBuilderConfig(t)
+	cc := checkpointChunk{blocks: []checkpointBlock{{ref: 1, n: 10}}}
+	period := testSchemaConfig("2020-10-24:v13").Configs[0]
+	_, headFmt, err := period.ChunkFormat()
 	require.NoError(t, err)
-	data[blockHeaderSize+10]++
-	require.NoError(t, os.WriteFile(path, data, 0o600))
-
-	h.start()
-	require.Nil(t, h.restored)
-	m := h.builder.metrics
-	require.Equal(t, 1.0, testutil.ToFloat64(m.checkpointsIgnored.WithLabelValues(checkpointIgnoredBlocks)))
-	require.Equal(t, 1.0, testutil.ToFloat64(m.restartStarts.WithLabelValues(startFromRecord)))
-
-	h.drain()
-	h.requireEveryEntryShipped()
-	h.requireNoEntryInTwoChunks()
+	_, err = memchunkFromCheckpoint(cfg, cc, headFmt)
+	require.ErrorIs(t, err, errBadBlock)
 }
 
 // A record of the checkpoint's run that is newer than the checkpoint wins:
