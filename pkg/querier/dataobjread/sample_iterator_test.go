@@ -446,7 +446,7 @@ func TestSampleIterator(t *testing.T) {
 					require.Equal(t, layout.multipleTasks, len(fixture.tasks) > 1, layout.name)
 
 					for _, batchSize := range []int{1, 3, DefaultReadBatchSize} {
-						reader := NewLogReader(t.Context(), fixture.objects, queuedTasks(fixture.tasks...), DefaultMaxConcurrency, batchSize, NewMetrics(nil))
+						reader := NewLogReader(t.Context(), queuedTasks(fixture.tasks...), DefaultMaxConcurrency, batchSize, NewMetrics(nil))
 						it := NewSampleIterator(reader, sampleExtractor(t, tc.query))
 
 						var got []sampleRow
@@ -478,7 +478,7 @@ func TestSampleIterator(t *testing.T) {
 
 		for _, batchSize := range []int{1, 3, DefaultReadBatchSize} {
 			for _, samplesRead := range []int{0, 1, 7, 100} {
-				reader := NewLogReader(t.Context(), fixture.objects, queuedTasks(fixture.tasks...), DefaultMaxConcurrency, batchSize, NewMetrics(nil))
+				reader := NewLogReader(t.Context(), queuedTasks(fixture.tasks...), DefaultMaxConcurrency, batchSize, NewMetrics(nil))
 				it := NewSampleIterator(reader, sampleExtractor(t, query))
 
 				for range samplesRead {
@@ -502,7 +502,7 @@ func TestSampleIterator(t *testing.T) {
 		broken.sectionIdx = 999
 		tasks := append(slices.Clone(fixture.tasks), broken)
 
-		reader := NewLogReader(t.Context(), fixture.objects, queuedTasks(tasks...), DefaultMaxConcurrency, 1, NewMetrics(nil))
+		reader := NewLogReader(t.Context(), queuedTasks(tasks...), DefaultMaxConcurrency, 1, NewMetrics(nil))
 		it := NewSampleIterator(reader, sampleExtractor(t, query))
 
 		for it.Next() {
@@ -607,7 +607,7 @@ func BenchmarkSampleIterator(b *testing.B) {
 			b.Run(fmt.Sprintf("%s/query=%s", shape.name, query.name), func(b *testing.B) {
 				b.ReportAllocs()
 				for b.Loop() {
-					reader := NewLogReader(b.Context(), fixture.objects, queuedTasks(fixture.tasks...), DefaultMaxConcurrency, DefaultReadBatchSize, metrics)
+					reader := NewLogReader(b.Context(), queuedTasks(fixture.tasks...), DefaultMaxConcurrency, DefaultReadBatchSize, metrics)
 					it := NewSampleIterator(reader, sampleExtractor(b, query.expr))
 
 					var samples int

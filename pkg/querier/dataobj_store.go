@@ -226,16 +226,16 @@ func (s *DataObjStore) SelectSamples(ctx context.Context, req logql.SelectSample
 	ctx, _ = xcap.NewCapture(ctx, nil)
 	ctx = rangeio.WithConfig(ctx, &rangeIOConfig)
 
-	objects := dataobjread.NewOpenObjects(s.bucket, tenantID, s.prefetchBytes,
+	opener := dataobjread.NewObjectOpener(s.bucket, tenantID, s.prefetchBytes,
 		dataobjread.WithMetadataCache(s.metadataCache),
 		dataobjread.WithMetadataPrefetcher(s.metadataPrefetcher, projection.MetadataPrefetchSet()),
 	)
-	tasks := dataobjread.NewPlanner(s.metastore, objects, filterer).Plan(ctx, query)
+	tasks := dataobjread.NewPlanner(s.metastore, opener, filterer).Plan(ctx, query)
 
 	// The dataset layer records its statistics into the region the context carries, and nothing
 	// under logs.RowReader starts one, so without this the query's byte and row counts are lost.
 	readCtx, _ := xcap.StartRegion(ctx, logs.RegionRead)
-	reader := dataobjread.NewLogReader(readCtx, objects, tasks, s.maxConcurrency, dataobjread.DefaultReadBatchSize, s.metrics)
+	reader := dataobjread.NewLogReader(readCtx, tasks, s.maxConcurrency, dataobjread.DefaultReadBatchSize, s.metrics)
 
 	// Resolving no section is not an error: the reader then yields no sample and a nil error.
 	return dataobjread.NewSampleIterator(reader, extractor), nil

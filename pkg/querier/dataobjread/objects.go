@@ -10,7 +10,6 @@ import (
 
 	"github.com/prometheus/prometheus/model/labels"
 	"github.com/thanos-io/objstore"
-	"golang.org/x/sync/singleflight"
 
 	"github.com/grafana/loki/v3/pkg/dataobj"
 	"github.com/grafana/loki/v3/pkg/dataobj/metadata"
@@ -28,12 +27,11 @@ const DefaultHeadPrefetchBytes = 256 * 1024
 // time.
 const streamLabelsDecodeBatchSize = 1024
 
-// OpenObjects holds one opened copy of each data object and its opened sections.
+// ObjectOpener opens the data objects of one tenant.
 //
-// The same object is read first for its stream labels and then for its log rows, so keeping it
-// open avoids re-reading the object header and section metadata. Callers that ask for the same
-// new object at the same time share one open. Lifetime is one query.
-type OpenObjects struct {
+// It keeps no reference to an object it opens. When nothing else references an object, the garbage
+// collector frees it, together with the metadata that only the object references.
+type ObjectOpener struct {
 	bucket        objstore.BucketReader
 	tenant        string
 	prefetchBytes int64
@@ -45,34 +43,30 @@ type OpenObjects struct {
 	// metadataPrefetcher, when set, serves the metadata that the prefetch set reads.
 	metadataPrefetcher  metadata.Prefetcher
 	metadataPrefetchSet metadata.PrefetchSet
-
-	mu     sync.Mutex
-	byPath map[string]*openObject
-
-	// opening shares one open between the callers that ask for the same new path.
-	opening singleflight.Group
 }
 
-// OpenObjectsOption customizes an [OpenObjects].
-type OpenObjectsOption func(*OpenObjects)
+// ObjectOpenerOption customizes an [ObjectOpener].
+type ObjectOpenerOption func(*ObjectOpener)
 
 // WithMetadataCache caches the metadata region of every opened object in cache.
-func WithMetadataCache(cache dataobj.MetadataCache) OpenObjectsOption {
-	return func(o *OpenObjects) { o.metadataCache = cache }
+func WithMetadataCache(cache dataobj.MetadataCache) ObjectOpenerOption {
+	return func(o *ObjectOpener) { o.metadataCache = cache }
 }
 
 // WithMetadataPrefetcher serves the metadata of every opened object through prefetcher, which
 // returns the metadata that the prefetch set reads.
-func WithMetadataPrefetcher(prefetcher metadata.Prefetcher, prefetchSet metadata.PrefetchSet) OpenObjectsOption {
-	return func(o *OpenObjects) { o.metadataPrefetcher, o.metadataPrefetchSet = prefetcher, prefetchSet }
+func WithMetadataPrefetcher(prefetcher metadata.Prefetcher, prefetchSet metadata.PrefetchSet) ObjectOpenerOption {
+	return func(o *ObjectOpener) { o.metadataPrefetcher, o.metadataPrefetchSet = prefetcher, prefetchSet }
 }
 
-func NewOpenObjects(bucket objstore.BucketReader, tenant string, prefetchBytes int64, opts ...OpenObjectsOption) *OpenObjects {
-	o := &OpenObjects{
+// NewObjectOpener returns an ObjectOpener for the objects that bucket holds. Each open reads
+// prefetchBytes from the head of the object up front. The opened object lists only the sections
+// of tenant.
+func NewObjectOpener(bucket objstore.BucketReader, tenant string, prefetchBytes int64, opts ...ObjectOpenerOption) *ObjectOpener {
+	o := &ObjectOpener{
 		bucket:        bucket,
 		tenant:        tenant,
 		prefetchBytes: prefetchBytes,
-		byPath:        map[string]*openObject{},
 	}
 	for _, opt := range opts {
 		opt(o)
@@ -80,45 +74,11 @@ func NewOpenObjects(bucket objstore.BucketReader, tenant string, prefetchBytes i
 	return o
 }
 
-// get returns the opened object at path, opening it when no caller has yet. Callers that ask for the
-// same new path at the same time share one open.
-//
-// The open runs with the context of the first caller. When that context ends, the open fails for
-// every caller that waits on it.
+// open opens the object at path. Every call returns a new object, and the opener keeps no
+// reference to it.
 //
 // Safe for concurrent use.
-func (o *OpenObjects) get(ctx context.Context, path string) (*openObject, error) {
-	o.mu.Lock()
-	obj, ok := o.byPath[path]
-	o.mu.Unlock()
-	if ok {
-		return obj, nil
-	}
-
-	// A caller that shares an open here is a planner goroutine, and all of them share one context. So
-	// they lose the open together, and no waiting caller needs its own retry. A scan only asks for an
-	// object that the planner already opened.
-	opened, err, _ := o.opening.Do(path, func() (any, error) {
-		return o.open(ctx, path)
-	})
-	if err != nil {
-		return nil, err
-	}
-	return opened.(*openObject), nil
-}
-
-// open opens the object at path and stores it. It starts by looking the object up again, because
-// another shared open can have stored it after the caller looked.
-func (o *OpenObjects) open(ctx context.Context, path string) (*openObject, error) {
-	o.mu.Lock()
-	obj, ok := o.byPath[path]
-	o.mu.Unlock()
-	if ok {
-		return obj, nil
-	}
-
-	// Open outside the lock so concurrent opens of different objects do not serialize on the
-	// object-storage read.
+func (o *ObjectOpener) open(ctx context.Context, path string) (*openObject, error) {
 	openOpts := []dataobj.OpenOption{dataobj.WithMetadataCache(o.metadataCache)}
 	if o.metadataPrefetcher != nil {
 		openOpts = append(openOpts, dataobj.WithMetadataPrefetcher(o.metadataPrefetcher, o.metadataPrefetchSet))
@@ -132,34 +92,22 @@ func (o *OpenObjects) open(ctx context.Context, path string) (*openObject, error
 		return nil, fmt.Errorf("resolving sections of data object %q: %w", path, err)
 	}
 
-	obj = &openObject{path: path, tenant: tenantSections, logsSections: map[int]*logs.Section{}}
-	o.mu.Lock()
-	o.byPath[path] = obj
-	o.mu.Unlock()
-	return obj, nil
+	return &openObject{path: path, tenant: tenantSections}, nil
 }
 
-// release drops the opened objects.
+// openObject is one opened data object and the sections of it that belong to the tenant.
 //
-// It does not close the registry: a get after release reopens the object.
-func (o *OpenObjects) release() {
-	o.mu.Lock()
-	defer o.mu.Unlock()
-
-	// Objects hold no resources of their own, because reads go through the bucket reader,
-	// so we just release the reference.
-	clear(o.byPath)
-}
-
-// openObject is one opened data object and the sections of it that belong to the query's tenant.
+// It holds no resource beyond memory, because reads go through the bucket reader.
 type openObject struct {
 	path   string
 	tenant sections.TenantSet
 
-	// mu guards the lazily-opened sections below.
-	mu             sync.Mutex
+	// streamsSectionMu guards streamsSection.
+	streamsSectionMu sync.Mutex
+
+	// streamsSection is the tenant's streams section. openStreamsSection opens it on first use, and
+	// releaseStreamsSection clears it.
 	streamsSection *streams.Section
-	logsSections   map[int]*logs.Section
 }
 
 // shardBucketRange returns the bucket range that shard can hold in this object. The range depends
@@ -271,64 +219,51 @@ func (o *openObject) streamLabels(ctx context.Context, want []int64, shardBucket
 	}
 }
 
-// openStreamsSection opens the tenant's streams section once, and returns that same section to
-// every later caller. The caller must have checked that the tenant holds one.
+// openStreamsSection opens the tenant's streams section on the first call. Later calls return the
+// same section until releaseStreamsSection runs. Concurrent calls share one open. The tenant must
+// hold a streams section.
 func (o *openObject) openStreamsSection(ctx context.Context) (*streams.Section, error) {
-	o.mu.Lock()
-	if o.streamsSection != nil {
-		section := o.streamsSection
-		o.mu.Unlock()
-		return section, nil
-	}
-	descriptor := o.tenant.Streams
-	o.mu.Unlock()
+	o.streamsSectionMu.Lock()
+	defer o.streamsSectionMu.Unlock()
 
-	// Open outside the lock so it does not block a concurrent logs-section read of this object.
-	section, err := streams.Open(ctx, descriptor)
-	if err != nil {
-		return nil, fmt.Errorf("opening streams section of data object %q: %w", o.path, err)
-	}
-
-	o.mu.Lock()
-	defer o.mu.Unlock()
 	if o.streamsSection != nil {
 		return o.streamsSection, nil
+	}
+
+	section, err := streams.Open(ctx, o.tenant.Streams)
+	if err != nil {
+		return nil, fmt.Errorf("opening streams section of data object %q: %w", o.path, err)
 	}
 	o.streamsSection = section
 	return section, nil
 }
 
-// logsSection opens the tenant's logs section at the given logs-relative index. It is safe for
-// concurrent use.
+// releaseStreamsSection drops the reference to the streams section. The next openStreamsSection
+// call opens it again.
+func (o *openObject) releaseStreamsSection() {
+	o.streamsSectionMu.Lock()
+	defer o.streamsSectionMu.Unlock()
+
+	o.streamsSection = nil
+}
+
+// openLogsSection opens the tenant's logs section at the given logs-relative index. Every call
+// returns a new section, and the openObject keeps no reference to it.
 //
 // An index the object does not hold is an error. The index comes from a metastore descriptor for
 // this tenant, so an absent section means the index and the object disagree, and reading nothing
 // would under-count the query without saying so.
-func (o *openObject) logsSection(ctx context.Context, idx int) (*logs.Section, error) {
-	o.mu.Lock()
-	if section, ok := o.logsSections[idx]; ok {
-		o.mu.Unlock()
-		return section, nil
-	}
+//
+// Safe for concurrent use.
+func (o *openObject) openLogsSection(ctx context.Context, idx int) (*logs.Section, error) {
 	descriptor, ok := o.tenant.Logs[idx]
-	o.mu.Unlock()
-
 	if !ok {
 		return nil, fmt.Errorf("data object %q holds no logs section %d for the tenant", o.path, idx)
 	}
 
-	// Open outside the lock so concurrent reads of different sections of this object do not
-	// serialize on the section read.
 	section, err := logs.Open(ctx, descriptor)
 	if err != nil {
 		return nil, fmt.Errorf("opening logs section %d of data object %q: %w", idx, o.path, err)
 	}
-
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	if existing, ok := o.logsSections[idx]; ok {
-		return existing, nil
-	}
-	o.logsSections[idx] = section
 	return section, nil
 }
