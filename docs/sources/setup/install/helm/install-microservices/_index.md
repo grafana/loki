@@ -90,14 +90,16 @@ If this is the first time you have deployed the Loki Helm chart since the move t
          allow_structured_metadata: true
          volume_enabled: true
        storage:
-         type: s3
+         use_thanos_objstore: true
          bucketNames:
            chunks: <CHUNKS_BUCKET>
            ruler: <RULER_BUCKET>
-         s3:
-           endpoint: <S3_ENDPOINT>
-           accessKeyId: <KEY_ID>
-           secretAccessKey: <ACCESS_KEY>
+         object_store:
+           type: s3
+           s3:
+             endpoint: <S3_ENDPOINT>
+             access_key_id: <KEY_ID>
+             secret_access_key: <ACCESS_KEY>
 
      deploymentMode: Distributed
 
@@ -226,29 +228,23 @@ loki:
     max_concurrent: 4
 
   storage:
-    type: s3
+    use_thanos_objstore: true
     bucketNames:
       chunks: <CHUNKS_BUCKET>
       ruler: <RULER_BUCKET>
-    s3:
-      # s3 URL can be used to specify the endpoint, access key, secret key, and bucket name this works well for S3 compatible storage or if you are hosting Loki on-premises and want to use S3 as the storage backend. Either use the s3 URL or the individual fields below (AWS endpoint, region, secret).
-      s3: s3://access_key:secret_access_key@custom_endpoint/bucket_name
-      # AWS endpoint URL
-      endpoint: <ENDPOINT>
-      # AWS region where the S3 bucket is located
-      region: <REGION>
-      # AWS secret access key
-      secretAccessKey: <SECRET_ACCESS_KEY>
-      # AWS access key ID
-      accessKeyId: <ACCESS_KEY_ID>
-      # AWS signature version (e.g., v2 or v4)
-      signatureVersion: <SIGNATURE_VERSION>
-      # Forces the path style for S3 (true/false)
-      s3ForcePathStyle: false
-      # Allows insecure (HTTP) connections (true/false)
-      insecure: false
-      # HTTP configuration settings
-      http_config: {}
+    object_store:
+      type: s3
+      s3:
+        # AWS endpoint URL
+        endpoint: <ENDPOINT>
+        # AWS region where the S3 bucket is located
+        region: <REGION>
+        # AWS access key ID
+        access_key_id: <ACCESS_KEY_ID>
+        # AWS secret access key
+        secret_access_key: <SECRET_ACCESS_KEY>
+        # Allows insecure (HTTP) connections (true/false)
+        insecure: false
 
 deploymentMode: Distributed
 
@@ -323,27 +319,27 @@ loki:
     max_concurrent: 4
 
   storage:
-    type: azure
-    azure:
-      # Name of the Azure Blob Storage account
-      accountName: <ACCOUNT_NAME>
-      # Key associated with the Azure Blob Storage account
-      accountKey: <ACCOUNT_KEY>
-      # Comprehensive connection string for Azure Blob Storage account (Can be used to replace endpoint, accountName, and accountKey)
-      connectionString: <CONNECTION_STRING>
-      # Flag indicating whether to use Azure Managed Identity for authentication
-      useManagedIdentity: false
-      # Flag indicating whether to use a federated token for authentication
-      useFederatedToken: false
-      # Client ID of the user-assigned managed identity (if applicable)
-      userAssignedId: <USER_ASSIGNED_ID>
-      # Timeout duration for requests made to the Azure Blob Storage account (in seconds)
-      requestTimeout: <REQUEST_TIMEOUT>
-      # Domain suffix of the Azure Blob Storage service endpoint (e.g., core.windows.net)
-      endpointSuffix: <ENDPOINT_SUFFIX>
+    use_thanos_objstore: true
     bucketNames:
       chunks: <CHUNKS_BUCKET>
       ruler: <RULER_BUCKET>
+    object_store:
+      type: azure
+      azure:
+        # Name of the Azure Blob Storage account
+        account_name: <ACCOUNT_NAME>
+        # Key associated with the Azure Blob Storage account. Omit this to use
+        # Azure Managed Identity or Workload Identity Federation instead; the
+        # client falls back to Azure's default credential chain when no key
+        # is set. See the Azure Identity Client Module for Go docs:
+        # https://pkg.go.dev/github.com/Azure/azure-sdk-for-go/sdk/azidentity
+        account_key: <ACCOUNT_KEY>
+        # Comprehensive connection string for Azure Blob Storage account (Can be used to replace endpoint, account_name, and account_key)
+        connection_string: <CONNECTION_STRING>
+        # Client ID of the user-assigned managed identity (if applicable)
+        user_assigned_id: <USER_ASSIGNED_ID>
+        # Domain suffix of the Azure Blob Storage service endpoint (e.g., core.windows.net)
+        endpoint_suffix: <ENDPOINT_SUFFIX>
 deploymentMode: Distributed
 
 ingester:
