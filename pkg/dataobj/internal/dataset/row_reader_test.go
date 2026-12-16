@@ -89,6 +89,18 @@ func Test_RowReader_ReadAll(t *testing.T) {
 	require.Equal(t, basicReaderTestData, convertToTestPersons(actualRows))
 }
 
+func TestRowReader_Read(t *testing.T) {
+	t.Run("returns an error when the options hold a valued row range column", func(t *testing.T) {
+		dset, columns := buildTestDataset(t)
+		r := NewRowReader(RowReaderOptions{Dataset: dset, ProjectedColumns: []Column{columns[0]}, ValuedRowRangeColumn: &ValuedRowRangeColumn{Index: 1}})
+		t.Cleanup(func() { require.NoError(t, r.Close()) })
+		require.NoError(t, r.Open(t.Context()))
+
+		_, err := r.Read(t.Context(), make([]Row, 1))
+		require.EqualError(t, err, "Read does not support a valued row range column, use ReadRecordBatch")
+	})
+}
+
 func Test_RowReader_ReadBeforeOpen(t *testing.T) {
 	dset, columns := buildTestDataset(t)
 	r := NewRowReader(RowReaderOptions{Dataset: dset, ProjectedColumns: columns})
@@ -535,7 +547,7 @@ func Test_RowReader_ReadWithPredicate(t *testing.T) {
 
 		var expected []testPerson
 		for _, p := range basicReaderTestData {
-			if !(p.birthYear > 1985) {
+			if p.birthYear <= 1985 {
 				expected = append(expected, p)
 			}
 		}
@@ -2415,6 +2427,36 @@ func Test_RowReader_StatStreamRelevantRows(t *testing.T) {
 	}
 }
 
+func TestValuedRowRangeColumn_validate(t *testing.T) {
+	t.Run("accepts an index at either end of the projected columns and ranges that touch", func(t *testing.T) {
+		ranges := []ValuedRowRange{{Start: 0, End: 2}, {Start: 2, End: 4}, {Start: 6, End: 7}}
+
+		require.NoError(t, (&ValuedRowRangeColumn{Index: 0, Ranges: ranges}).validate(2))
+		require.NoError(t, (&ValuedRowRangeColumn{Index: 2, Ranges: ranges}).validate(2))
+	})
+
+	t.Run("accepts a column with no range", func(t *testing.T) {
+		require.NoError(t, (&ValuedRowRangeColumn{}).validate(1))
+	})
+
+	for _, tc := range []struct {
+		name    string
+		column  ValuedRowRangeColumn
+		wantErr string
+	}{
+		{"rejects an index below zero", ValuedRowRangeColumn{Index: -1}, "valued row range column index -1 is outside [0, 1]"},
+		{"rejects an index past the projected columns", ValuedRowRangeColumn{Index: 2}, "valued row range column index 2 is outside [0, 1]"},
+		{"rejects an empty range", ValuedRowRangeColumn{Ranges: []ValuedRowRange{{Start: 2, End: 2}}}, "invalid range [2, 2) in the valued row range column"},
+		{"rejects a range that starts below zero", ValuedRowRangeColumn{Ranges: []ValuedRowRange{{Start: -1, End: 2}}}, "invalid range [-1, 2) in the valued row range column"},
+		{"rejects ranges out of order", ValuedRowRangeColumn{Ranges: []ValuedRowRange{{Start: 4, End: 6}, {Start: 2, End: 3}}}, "range [2, 3) in the valued row range column is not after the range before it"},
+		{"rejects overlapping ranges", ValuedRowRangeColumn{Ranges: []ValuedRowRange{{Start: 0, End: 4}, {Start: 3, End: 6}}}, "range [3, 6) in the valued row range column is not after the range before it"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require.EqualError(t, tc.column.validate(1), tc.wantErr)
+		})
+	}
+}
+
 func Test_RowReader_Open(t *testing.T) {
 	t.Run("returns only the projected columns when Open runs again after it failed", func(t *testing.T) {
 		dset, columns := buildTestDataset(t)
@@ -2438,6 +2480,35 @@ func Test_RowReader_Open(t *testing.T) {
 		require.NotEmpty(t, want)
 		values, _ := readValuesAndIndexes(t.Context(), t, r, 2)
 		require.Equal(t, want, values)
+	})
+
+	t.Run("returns an error when the valued row range column does not fit the projected columns", func(t *testing.T) {
+		dset, columns := buildTestDataset(t)
+		r := NewRowReader(RowReaderOptions{Dataset: dset, ProjectedColumns: []Column{columns[0]}, ValuedRowRangeColumn: &ValuedRowRangeColumn{Index: 2}})
+		t.Cleanup(func() { require.NoError(t, r.Close()) })
+
+		require.EqualError(t, r.Open(t.Context()), "initializing reader: valued row range column index 2 is outside [0, 1]")
+	})
+
+	t.Run("downloads only the pages that overlap RowRanges", func(t *testing.T) {
+		dset, columns := buildTestDataset(t)
+		rows := rangeset.From(rangeset.Range{Start: 2, End: 4})
+		r := NewRowReader(RowReaderOptions{Dataset: dset, ProjectedColumns: columns, RowRanges: &rows, PrefetchAllOnOpen: true})
+		t.Cleanup(func() { require.NoError(t, r.Close()) })
+
+		require.NoError(t, r.Open(t.Context()))
+
+		var skipped int
+		for _, col := range r.dl.allColumns {
+			for _, page := range col.(*readerColumn).pages {
+				overlaps := page.rows.Start < 4 && page.rows.End > 2
+				require.Equal(t, overlaps, page.data != nil, "page of rows [%d, %d)", page.rows.Start, page.rows.End)
+				if !overlaps {
+					skipped++
+				}
+			}
+		}
+		require.NotZero(t, skipped, "the dataset must hold pages outside the ranges")
 	})
 
 	t.Run("returns an error when a predicate reads a nil column", func(t *testing.T) {

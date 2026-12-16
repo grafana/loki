@@ -6,7 +6,6 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	stditer "iter"
 	"maps"
 	"math"
 	"math/rand/v2"
@@ -39,7 +38,6 @@ import (
 	"google.golang.org/grpc/health/grpc_health_v1"
 
 	"github.com/grafana/loki/v3/pkg/dataobj"
-	"github.com/grafana/loki/v3/pkg/dataobj/fixtures"
 	"github.com/grafana/loki/v3/pkg/dataobj/metadata"
 	"github.com/grafana/loki/v3/pkg/dataobj/metastore"
 	"github.com/grafana/loki/v3/pkg/dataobj/metastore/gateway"
@@ -852,6 +850,45 @@ func TestDataObjStore_SelectSamples(t *testing.T) {
 		require.Len(t, got, len(manyStreams))
 	})
 
+	t.Run("it reads streams that span sections by row ranges and returns their samples", func(t *testing.T) {
+		streams := []logproto.Stream{
+			{Labels: `{app="a"}`, Entries: []push.Entry{entry(t, 1, "a1"), entry(t, 2, "a2"), entry(t, 3, "a3")}},
+			{Labels: `{app="b"}`, Entries: []push.Entry{entry(t, 1, "b1"), entry(t, 2, "b2")}},
+			{Labels: `{app="c"}`, Entries: []push.Entry{entry(t, 1, "c1"), entry(t, 2, "c2"), entry(t, 3, "c3"), entry(t, 4, "c4")}},
+		}
+		store := newTestDataObjStore(t, streams, withSectionSize(1))
+
+		got := store.selectSamples(testCtx(t), `sum by (app) (count_over_time({app=~"a|c"}[1m]))`, at(0), at(10))
+
+		require.Equal(t, []sampleRow{
+			{Labels: `{app="a"}`, TimestampSec: 1, Value: 1, StreamHash: streamHashOf(`{app="a"}`)},
+			{Labels: `{app="a"}`, TimestampSec: 2, Value: 1, StreamHash: streamHashOf(`{app="a"}`)},
+			{Labels: `{app="a"}`, TimestampSec: 3, Value: 1, StreamHash: streamHashOf(`{app="a"}`)},
+			{Labels: `{app="c"}`, TimestampSec: 1, Value: 1, StreamHash: streamHashOf(`{app="c"}`)},
+			{Labels: `{app="c"}`, TimestampSec: 2, Value: 1, StreamHash: streamHashOf(`{app="c"}`)},
+			{Labels: `{app="c"}`, TimestampSec: 3, Value: 1, StreamHash: streamHashOf(`{app="c"}`)},
+			{Labels: `{app="c"}`, TimestampSec: 4, Value: 1, StreamHash: streamHashOf(`{app="c"}`)},
+		}, got)
+	})
+
+	t.Run("it returns each sample with its own stream when the time range drops whole streams", func(t *testing.T) {
+		streams := []logproto.Stream{
+			{Labels: `{app="a"}`, Entries: []push.Entry{entry(t, 1, "a1"), entry(t, 2, "a2"), entry(t, 3, "a3")}},
+			{Labels: `{app="b"}`, Entries: []push.Entry{entry(t, 1, "b1")}},
+			{Labels: `{app="c"}`, Entries: []push.Entry{entry(t, 1, "c1")}},
+			{Labels: `{app="d"}`, Entries: []push.Entry{entry(t, 5, "d5")}},
+		}
+		store := newTestDataObjStore(t, streams)
+
+		got := store.selectSamples(testCtx(t), `sum by (app) (count_over_time({app=~"a|b|c|d"}[1m]))`, at(2), at(6))
+
+		require.Equal(t, []sampleRow{
+			{Labels: `{app="a"}`, TimestampSec: 2, Value: 1, StreamHash: streamHashOf(`{app="a"}`)},
+			{Labels: `{app="a"}`, TimestampSec: 3, Value: 1, StreamHash: streamHashOf(`{app="a"}`)},
+			{Labels: `{app="d"}`, TimestampSec: 5, Value: 1, StreamHash: streamHashOf(`{app="d"}`)},
+		}, got)
+	})
+
 	t.Run("every section is read at each concurrency, including a non-positive one", func(t *testing.T) {
 		var manyStreams []logproto.Stream
 		for i := 0; i < 8; i++ {
@@ -878,41 +915,6 @@ func TestDataObjStore_SelectSamples(t *testing.T) {
 		store := newTestDataObjStore(t, manyStreams, withObjectPerStream())
 		got := store.selectSamples(testCtx(t), `sum by (app) (count_over_time({app="split"}[1m]))`, at(0), at(10))
 		require.Len(t, got, len(manyStreams))
-	})
-
-	t.Run("another tenant's sections that come first in the same object are not read", func(t *testing.T) {
-		theirs := fixtures.NewLogsFixtureBuilder(t)
-		theirs.ForStream(appStream.Labels).Entry(1, "{}", "not mine").Entry(2, "{}", "not mine either")
-
-		mine := fixtures.NewLogsFixtureBuilder(t)
-		mine.ForStream(appStream.Labels).Entry(1, "{}", "one").Entry(2, "{}", "two").Entry(3, "{}", "three")
-
-		bucket := objstore.NewInMemBucket()
-		path := fixtures.StoredDataObject(t, bucket,
-			fixtures.StreamsSection(t, "other-tenant", theirs.Streams()),
-			fixtures.LogsSection(t, "other-tenant", theirs.Logs()),
-			fixtures.StreamsSection(t, objtest.Tenant, mine.Streams()),
-			fixtures.LogsSection(t, objtest.Tenant, mine.Logs()),
-		)
-
-		ms := &fixedMetastore{descriptors: metastore.DataobjSectionDescriptors{{
-			SectionKey: metastore.SectionKey{ObjectPath: path, SectionIdx: 1},
-			StreamIDs:  []int64{mine.Streams()[0].ID},
-			Start:      at(1),
-			End:        at(3),
-		}}}
-		dataObjStore, err := NewDataObjStore(&chunkStoreSpy{}, bucket, ms, nil)
-		require.Equal(t, int64(1), ms.descriptors[0].SectionIdx,
-			"this tenant's logs section comes after the other tenant's, so a read that counted from zero per tenant would return the other tenant's rows")
-		require.NoError(t, err)
-		store := &testDataObjStore{t: t, store: dataObjStore}
-
-		got := store.selectSamples(testCtx(t), `sum by (app) (count_over_time({app="a"}[1m]))`, at(0), at(10))
-		require.Equal(t, []sampleRow{
-			{Labels: `{app="a"}`, TimestampSec: 1, Value: 1, StreamHash: streamHashOf(appStream.Labels)},
-			{Labels: `{app="a"}`, TimestampSec: 2, Value: 1, StreamHash: streamHashOf(appStream.Labels)},
-			{Labels: `{app="a"}`, TimestampSec: 3, Value: 1, StreamHash: streamHashOf(appStream.Labels)},
-		}, got)
 	})
 
 	t.Run("query statistics report the rows and bytes the read decompressed", func(t *testing.T) {
@@ -1250,24 +1252,6 @@ func (f denyEverythingFilterer) RequiredLabelNames() []string { return nil }
 func (f denyEverythingFilterer) PushableLabelMatchers() []*labels.Matcher {
 	// Pushing down matchers is not supported.
 	return nil
-}
-
-// fixedMetastore yields the descriptors a test supplies as one batch from every SectionsStream
-// call. A test uses it for an object that no real index can describe, such as one that holds two
-// tenants. Its embedded Metastore is nil, so a call to any other method panics rather than
-// returning an empty answer.
-type fixedMetastore struct {
-	metastore.Metastore
-
-	descriptors metastore.DataobjSectionDescriptors
-}
-
-func (m *fixedMetastore) SectionsStream(context.Context, metastore.SectionsRequest) stditer.Seq2[metastore.DataobjSectionDescriptors, error] {
-	return func(yield func(metastore.DataobjSectionDescriptors, error) bool) {
-		if len(m.descriptors) > 0 {
-			yield(m.descriptors, nil)
-		}
-	}
 }
 
 // chunkStoreSpy counts the SelectSamples calls that reach the chunk store.

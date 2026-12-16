@@ -5,23 +5,33 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"runtime/debug"
 	"slices"
 	"sync"
 
+	"github.com/go-kit/log/level"
 	"github.com/prometheus/prometheus/model/labels"
 	"github.com/thanos-io/objstore"
+	"golang.org/x/sync/errgroup"
 
 	"github.com/grafana/loki/v3/pkg/dataobj"
 	"github.com/grafana/loki/v3/pkg/dataobj/metadata"
+	"github.com/grafana/loki/v3/pkg/dataobj/rowlayout"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/logs"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/streams"
+	util_log "github.com/grafana/loki/v3/pkg/util/log"
+	util_server "github.com/grafana/loki/v3/pkg/util/server"
 )
 
 // DefaultHeadPrefetchBytes is how many bytes an object open reads up front. The encoder packs
 // the file metadata and every section's metadata region contiguously at the head, and this
 // window is meant to cover them.
 const DefaultHeadPrefetchBytes = 256 * 1024
+
+// openLogsSectionsConcurrency is how many logs sections one object opens at a time for its row
+// layout.
+const openLogsSectionsConcurrency = 16
 
 // streamLabelsDecodeBatchSize is how many streams one read of a streams section decodes at a
 // time.
@@ -160,6 +170,8 @@ func (o *openObject) shardLayout(ctx context.Context) (streams.ShardLayout, erro
 // The read fails when the streams section carries no shard-bucket column, and when the object
 // holds no streams section for the tenant at all.
 func (o *openObject) streamLabels(ctx context.Context, want []int64, shardBuckets *shardBucketRange) (byID map[int64]labels.Labels, returnErr error) {
+	defer o.recoverPanic(&returnErr)
+
 	byID = make(map[int64]labels.Labels, len(want))
 	if len(want) == 0 {
 		return byID, nil
@@ -247,6 +259,30 @@ func (o *openObject) releaseStreamsSection() {
 	o.streamsSection = nil
 }
 
+// openLogsSections opens every logs section of the object, in section order. It opens sections the
+// query does not read, because the row layout needs all of them.
+//
+// A data object holds one tenant, so its logs sections are numbered from zero. It returns an error
+// when a number is missing.
+func (o *openObject) openLogsSections(ctx context.Context) ([]*logs.Section, error) {
+	opened := make([]*logs.Section, len(o.tenant.Logs))
+
+	group, ctx := errgroup.WithContext(ctx)
+	group.SetLimit(openLogsSectionsConcurrency)
+	for idx := range opened {
+		group.Go(func() (err error) {
+			defer o.recoverPanic(&err)
+
+			opened[idx], err = o.openLogsSection(ctx, idx)
+			return err
+		})
+	}
+	if err := group.Wait(); err != nil {
+		return nil, err
+	}
+	return opened, nil
+}
+
 // openLogsSection opens the tenant's logs section at the given logs-relative index. Every call
 // returns a new section, and the openObject keeps no reference to it.
 //
@@ -266,4 +302,49 @@ func (o *openObject) openLogsSection(ctx context.Context, idx int) (*logs.Sectio
 		return nil, fmt.Errorf("opening logs section %d of data object %q: %w", idx, o.path, err)
 	}
 	return section, nil
+}
+
+// readRowLayout returns the row layout of the tenant in the object. It returns an error when the
+// object has no streams section for the tenant, when a section does not open or cannot be read,
+// when a check of the layout fails, or when the code panics. The error names the object.
+func (o *openObject) readRowLayout(ctx context.Context) (layout *rowlayout.Layout, err error) {
+	defer o.recoverPanic(&err)
+
+	if o.tenant.Streams == nil {
+		return nil, fmt.Errorf("data object %q holds no streams section for the tenant", o.path)
+	}
+
+	logsSections, err := o.openLogsSections(ctx)
+	if err != nil {
+		return nil, err
+	}
+	streamsSection, err := o.openStreamsSection(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	layout, err = rowlayout.NewLayoutReader(streamsSection, logsSections).ReadLayout(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("data object %q: %w", o.path, err)
+	}
+	return layout, nil
+}
+
+// recoverPanic sets *err to an error that holds the object path and the panic value, counts the
+// panic in the panic metric, and logs the stack. err must point to the named error result of the
+// deferring function.
+//
+// recoverPanic must be the deferred call itself, because recover works only there. An errgroup does
+// not recover a panic, and an unrecovered panic on a goroutine ends the process.
+func (o *openObject) recoverPanic(err *error) {
+	if panicked := recover(); panicked != nil {
+		util_server.RecordPanic()
+		level.Error(util_log.Logger).Log(
+			"msg", "panic planning the reads of a data object",
+			"object", o.path,
+			"panic", panicked,
+			"stack", string(debug.Stack()),
+		)
+		*err = fmt.Errorf("planning the reads of data object %q: %v", o.path, panicked)
+	}
 }

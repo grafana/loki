@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"runtime"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -90,6 +89,23 @@ func TestLogReader(t *testing.T) {
 			return opened.Value() == nil
 		}, 10*time.Second, 10*time.Millisecond, "the closed reader still holds the opened object")
 		runtime.KeepAlive(reader)
+	})
+
+	t.Run("it reads the rows of the task's row ranges, not the rows of all its streams", func(t *testing.T) {
+		fixture := newReaderFixture(t, queryReturningLine,
+			logproto.Stream{Labels: `{app="a"}`, Entries: []push.Entry{entry(t, 1, "a1"), entry(t, 2, "a2")}},
+			logproto.Stream{Labels: `{app="b"}`, Entries: []push.Entry{entry(t, 1, "b1")}},
+		)
+		require.Len(t, fixture.tasks, 1)
+		task := fixture.tasks[0]
+		require.Len(t, task.rowRanges, 2)
+		task.rowRanges = task.rowRanges[:1]
+
+		reader := NewLogReader(t.Context(), queuedTasks(task), DefaultMaxConcurrency, DefaultReadBatchSize, metrics)
+		lines := drainReader(reader)
+		require.NoError(t, reader.Err())
+		require.NoError(t, reader.Close())
+		require.Len(t, lines, int(task.rowRanges[0].End-task.rowRanges[0].Start))
 	})
 
 	t.Run("a batch size of one recycles batches and still yields every distinct line", func(t *testing.T) {
@@ -763,7 +779,7 @@ func openRowReader(t *testing.T, task ReadTask) *logs.RowReader {
 
 	reader := logs.NewRowReader(section)
 	require.NoError(t, reader.SetProjectedColumns(task.columns, task.metadataNames))
-	require.NoError(t, reader.MatchStreams(slices.Values(task.streamIDs)))
+	require.NoError(t, reader.SetStreamRowRanges(task.rowRanges))
 	require.NoError(t, reader.SetPredicates(task.rowPredicates()))
 	require.NoError(t, reader.Open(t.Context()))
 	t.Cleanup(func() { require.NoError(t, reader.Close()) })

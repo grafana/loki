@@ -169,10 +169,10 @@ func readAtMost(r io.Reader, size, limit int64) ([]byte, error) {
 		return nil, fmt.Errorf("reading %d bytes: %w", size, err)
 	}
 	var extra [1]byte
-	switch _, err := io.ReadFull(r, extra[:]); {
-	case err == io.EOF:
+	switch _, err := io.ReadFull(r, extra[:]); err {
+	case io.EOF:
 		return data, nil
-	case err == nil:
+	case nil:
 		return nil, fmt.Errorf("the reader has more than its size of %d bytes", size)
 	default:
 		return nil, fmt.Errorf("reading past %d bytes: %w", size, err)
