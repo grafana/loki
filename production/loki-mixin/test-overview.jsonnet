@@ -1,0 +1,42 @@
+local contains(s, term) = std.length(std.findSubstr(term, s)) > 0;
+local mixin = import 'mixin.libsonnet';
+local filename = 'loki-overview.json';
+local dashboard(m) = m.grafanaDashboards[filename];
+local oss = dashboard(mixin { _config+: { thanos+: { enabled: false } } }).spec;
+local custom = dashboard(mixin {
+  _overview+: {
+    panels+: { reads+: { latency+: { spec+: { title: 'Custom latency' } } } },
+    rows+: {
+      writes+: { spec+: { title: 'Custom writes' } },
+      health+: { panels:: [super.panels[2], super.panels[1], super.panels[0]] },
+    },
+    requestJobs+: { read: 'read-proxy' },
+    links+: { read+: [{ title: 'Details', uid: 'details' }] },
+  },
+}).spec;
+local expr(spec, panel) = spec.elements[panel].spec.data.spec.queries[0].spec.query.spec.expr;
+local links = custom.elements['read-links'].spec.vizConfig.spec.options.content;
+local cluster = oss.variables[1].spec;
+local regional = dashboard(mixin {
+  _config+: { per_cluster_label: 'region', per_namespace_label: 'ns' },
+  _overview+: { config+: { datasource: 'metrics-uid' } },
+}).spec;
+assert regional.variables[2].spec.query.spec.query == 'label_values(loki_build_info{region=~"$cluster"}, ns)';
+assert regional.variables[2].spec.query.datasource.name == 'metrics-uid';
+assert regional.elements.status.spec.data.spec.queries[0].spec.query.datasource.name == 'metrics-uid';
+assert cluster.multi && cluster.includeAll && cluster.current.value == ['$__all'];
+assert contains(oss.variables[2].spec.query.spec.query, 'cluster=~"$cluster"');
+assert dashboard(mixin).metadata.name == std.md5(filename);
+assert !contains(oss.elements['health-links'].spec.vizConfig.spec.options.content, '/d/object-store');
+assert contains(expr(oss, 'read-requests'), 'query-frontend');
+assert contains(expr(custom, 'read-latency'), 'read-proxy');
+assert contains(expr(custom, 'queries'), 'read-proxy');
+assert contains(expr(custom, 'write-requests'), 'distributor');
+assert custom.elements['read-latency'].spec.title == 'Custom latency';
+assert custom.elements['write-latency'] == oss.elements['write-latency'];
+assert custom.layout.spec.rows[1].spec.title == 'Custom writes';
+assert custom.layout.spec.rows[0].spec.layout.spec.items[0].spec.element.name == 'alerts';
+assert custom.elements.status == oss.elements.status;
+assert contains(links, '/d/details?') && contains(links, '/d/reads?');
+assert contains(expr(dashboard(mixin { _config+: { per_job_label: 'service' } }).spec, 'write-latency'), 'service=~');
+true
