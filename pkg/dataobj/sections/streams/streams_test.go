@@ -75,3 +75,21 @@ func TestSection_HasColumn(t *testing.T) {
 		})
 	}
 }
+
+func TestParseColumnType(t *testing.T) {
+	t.Run("parses the name of every column type back to the same type", func(t *testing.T) {
+		for ct := ColumnTypeInvalid; ct <= ColumnTypeStartRow; ct++ {
+			parsed, err := ParseColumnType(ct.String())
+			require.NoError(t, err, ct.String())
+			require.Equal(t, ct, parsed)
+		}
+	})
+
+	t.Run("keeps start_row as the name of the start row column because the name is stored in the object", func(t *testing.T) {
+		require.Equal(t, "start_row", ColumnTypeStartRow.String())
+
+		parsed, err := ParseColumnType("start_row")
+		require.NoError(t, err)
+		require.Equal(t, ColumnTypeStartRow, parsed)
+	})
+}
