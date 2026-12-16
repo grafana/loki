@@ -1,6 +1,7 @@
 package queryrange
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -208,6 +209,7 @@ func Test_astMapper_QuerySizeLimits(t *testing.T) {
 		desc                string
 		query               string
 		maxQuerierBytesSize int
+		orgID               string // defaults to "1"
 
 		err                      string
 		expectedStatsHandlerHits int
@@ -222,7 +224,7 @@ func Test_astMapper_QuerySizeLimits(t *testing.T) {
 		},
 		{
 			desc:                     "Non shardable query too big",
-			query:                    `avg_over_time({job="foo"} | json busy="utilization" | unwrap busy [5m])`,
+			query:                    `quantile_over_time(0.99, {app="foo"} | json busy="utilization" | unwrap busy [5m])`,
 			maxQuerierBytesSize:      10,
 			err:                      fmt.Sprintf(limErrQuerierTooManyBytesUnshardableTmpl, "100 B", "10 B"),
 			expectedStatsHandlerHits: 1,
@@ -267,8 +269,31 @@ func Test_astMapper_QuerySizeLimits(t *testing.T) {
 			err:                      fmt.Sprintf(limErrQuerierTooManyBytesShardableTmpl, "500 B", "100 B"),
 			expectedStatsHandlerHits: 2,
 		},
+		{
+			desc:                "Federated shardable query",
+			query:               `count_over_time({app="foo"} |= "foo" [1h])`,
+			maxQuerierBytesSize: 100,
+			orgID:               "1|2",
+
+			err:                      noErr,
+			expectedStatsHandlerHits: 1,
+		},
+		{
+			desc:                "Federated shardable query too big",
+			query:               `count_over_time({app="foo"} |= "foo" [1h])`,
+			maxQuerierBytesSize: 10,
+			orgID:               "1|2",
+
+			err:                      fmt.Sprintf(limErrQuerierTooManyBytesShardableTmpl, "100 B", "10 B"),
+			expectedStatsHandlerHits: 1,
+		},
 	} {
 		t.Run(tc.desc, func(t *testing.T) {
+			orgID := tc.orgID
+			if orgID == "" {
+				orgID = "1"
+			}
+
 			statsCalled := 0
 			handler := queryrangebase.HandlerFunc(func(_ context.Context, req queryrangebase.Request) (queryrangebase.Response, error) {
 				if casted, ok := req.(*logproto.IndexStatsRequest); ok {
@@ -305,6 +330,10 @@ func Test_astMapper_QuerySizeLimits(t *testing.T) {
 				return nil, nil
 			})
 
+			var logBuf bytes.Buffer
+			// Sync logger: the sharding engine may log from multiple goroutines.
+			logger := log.NewSyncLogger(log.NewLogfmtLogger(&logBuf))
+
 			mware := newASTMapperware(
 				[]config.PeriodConfig{
 					{IndexType: types.IndexTypeTSDB},
@@ -313,7 +342,7 @@ func Test_astMapper_QuerySizeLimits(t *testing.T) {
 				handler,
 				handler,
 				nil,
-				log.NewNopLogger(),
+				logger,
 				nilShardingMetrics,
 				Config{},
 				fakeLimits{
@@ -329,13 +358,106 @@ func Test_astMapper_QuerySizeLimits(t *testing.T) {
 			req := defaultReq()
 			req.Query = tc.query
 			req.Plan = testutil.MustPlan(tc.query)
-			_, err := mware.Do(user.InjectOrgID(context.Background(), "1"), req)
-			if err != nil {
+			_, err := mware.Do(user.InjectOrgID(context.Background(), orgID), req)
+
+			// findLine returns the logged line containing marker, or "" if none.
+			// Both the rejection and accepted lines use a context-aware logger, but
+			// other lines in the buffer also carry org_id, so assertions must target
+			// the specific line.
+			findLine := func(marker string) string {
+				for _, line := range strings.Split(strings.TrimSpace(logBuf.String()), "\n") {
+					if strings.Contains(line, marker) {
+						return line
+					}
+				}
+				return ""
+			}
+
+			if tc.err == noErr {
+				require.NoError(t, err)
+
+				// The accepted line must carry the tenant (uses the context logger).
+				acceptedLine := findLine("Query is within limits")
+				require.NotEmpty(t, acceptedLine, "no accepted line logged")
+				require.Contains(t, acceptedLine, "org_id="+orgID)
+				require.Equal(t, 1, strings.Count(acceptedLine, "org_id="))
+			} else {
+				require.Error(t, err)
 				require.ErrorContains(t, err, tc.err)
+
+				// A query rejected for exceeding MaxQuerierBytesRead must log the query,
+				// its hash, and the tenant so the rejection can be correlated with the query.
+				rejectionLine := findLine("Query exceeds limits")
+				require.NotEmpty(t, rejectionLine, "no rejection line logged")
+				require.Contains(t, rejectionLine, "org_id="+orgID)
+				require.Equal(t, 1, strings.Count(rejectionLine, "org_id="))
+				require.Contains(t, rejectionLine, fmt.Sprintf("query=%q", tc.query))
+				require.Contains(t, rejectionLine, fmt.Sprintf("query_hash=%d", util.HashedQuery(tc.query)))
 			}
 
 			require.Equal(t, tc.expectedStatsHandlerHits, statsCalled)
 		})
+	}
+}
+
+func Test_astMapper_QuerySizeLimits_SplitInstantQueryLogsOriginalQuery(t *testing.T) {
+	const query = `sum(count_over_time({app="foo"} |= "foo" [3h]))`
+
+	// The index reports 100 B for every split and the limit is 10 B, so each split is rejected.
+	handler := queryrangebase.HandlerFunc(func(_ context.Context, req queryrangebase.Request) (queryrangebase.Response, error) {
+		if _, ok := req.(*logproto.IndexStatsRequest); ok {
+			return &IndexStatsResponse{Response: &logproto.IndexStatsResponse{Bytes: 100}}, nil
+		}
+		return nil, fmt.Errorf("unexpected request %T", req)
+	})
+
+	var logBuf bytes.Buffer
+	// Sync logger: the split and sharding engines log from multiple goroutines.
+	logger := log.NewSyncLogger(log.NewLogfmtLogger(&logBuf))
+
+	limits := fakeLimits{
+		maxSeries:                  math.MaxInt32,
+		maxQueryParallelism:        1,
+		tsdbMaxQueryParallelism:    1,
+		queryTimeout:               time.Minute,
+		maxQuerierBytesRead:        10,
+		instantMetricSplitDuration: map[string]time.Duration{"1": time.Hour},
+	}
+
+	shard := newASTMapperware(
+		[]config.PeriodConfig{{IndexType: types.IndexTypeTSDB}},
+		testEngineOpts,
+		handler,
+		handler,
+		nil,
+		logger,
+		nilShardingMetrics,
+		Config{},
+		limits,
+		0,
+	)
+	split := NewSplitByRangeMiddleware(logger, Config{}, testEngineOpts, limits, false, nilShardingMetrics).Wrap(shard)
+
+	req := &LokiInstantRequest{
+		Query:  query,
+		TimeTs: time.Unix(4*3600, 0),
+		Path:   "/loki/api/v1/query",
+		Plan:   testutil.MustPlan(query),
+	}
+	_, err := split.Do(user.InjectOrgID(context.Background(), "1"), req)
+	require.ErrorContains(t, err, fmt.Sprintf(limErrQuerierTooManyBytesShardableTmpl, "100 B", "10 B"))
+
+	// The rejection must carry the query and hash of the executing query line, not of the split.
+	var rejections []string
+	for _, line := range strings.Split(strings.TrimSpace(logBuf.String()), "\n") {
+		if strings.Contains(line, "Query exceeds limits") {
+			rejections = append(rejections, line)
+		}
+	}
+	require.NotEmpty(t, rejections, "no rejection line logged")
+	for _, line := range rejections {
+		require.Contains(t, line, fmt.Sprintf("query=%q", query))
+		require.Contains(t, line, fmt.Sprintf("query_hash=%d", util.HashedQuery(query)))
 	}
 }
 
