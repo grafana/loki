@@ -24,7 +24,6 @@ import (
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/postings"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/stats"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/streams"
-	"github.com/grafana/loki/v3/pkg/util/rangeio"
 )
 
 // Source is a built log object and the bucket key to use for it.
@@ -82,7 +81,7 @@ func seedSourceIndex(ctx context.Context, t *testing.T, bucket objstore.Bucket, 
 		TargetObjectSize: 4 * 1024 * 1024,
 		MaxPageRows:      10000, EstimatedCompressionRatio: 8,
 	}
-	obj, err := dataobj.FromBucket(ctx, bucket, sourcePath, 0, rangeio.DefaultRangesReader())
+	obj, err := dataobj.FromBucket(ctx, bucket, sourcePath, 0)
 	require.NoError(t, err)
 	tenant, err := obj.Tenant()
 	require.NoError(t, err)
@@ -195,7 +194,7 @@ func (s *Scenario) ReadReachableContents(ctx context.Context, t *testing.T, tena
 // [metastore.OpenTableOfContents] instead.
 func (s *Scenario) objectTenantSections(ctx context.Context, t *testing.T, path, tenant string) dataobj.Sections {
 	t.Helper()
-	obj, err := dataobj.FromBucket(ctx, s.Bucket, path, 0, rangeio.DefaultRangesReader())
+	obj, err := dataobj.FromBucket(ctx, s.Bucket, path, 0)
 	require.NoError(t, err)
 	return tenantSections(obj, tenant)
 }

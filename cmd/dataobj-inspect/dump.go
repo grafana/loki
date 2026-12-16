@@ -18,7 +18,6 @@ import (
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/postings"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/stats"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/streams"
-	"github.com/grafana/loki/v3/pkg/util/rangeio"
 )
 
 // dumpCommand dumps the contents of the data object.
@@ -46,7 +45,7 @@ func (cmd *dumpCommand) dumpFile(name string) {
 	if err != nil {
 		exitWithErr(fmt.Errorf("failed to read fileinfo: %w", err))
 	}
-	dataObj, err := dataobj.FromReaderAt(f, fi.Size(), rangeio.DefaultRangesReader())
+	dataObj, err := dataobj.FromReaderAt(f, fi.Size())
 	if err != nil {
 		exitWithErr(fmt.Errorf("failed to read dataobj: %w", err))
 	}

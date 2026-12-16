@@ -37,7 +37,6 @@ import (
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/streams"
 	"github.com/grafana/loki/v3/pkg/dataobj/uploader"
 	"github.com/grafana/loki/v3/pkg/logproto"
-	"github.com/grafana/loki/v3/pkg/util/rangeio"
 )
 
 // Tenant is the tenant a [Builder] stores logs for. A Builder holds one tenant
@@ -288,7 +287,7 @@ func (b *Builder) buildIndex(ctx context.Context) error {
 			return nil
 		}
 
-		reader, err := dataobj.FromBucket(ctx, b.bucket, name, 0, rangeio.DefaultRangesReader())
+		reader, err := dataobj.FromBucket(ctx, b.bucket, name, 0)
 		if err != nil {
 			return fmt.Errorf("reading object: %w", err)
 		}
@@ -469,7 +468,7 @@ func newTableOfContentsWriter(bucket objstore.Bucket, logger log.Logger) *metast
 func MetadataRegionEnd(t testing.TB, bucket objstore.BucketReader, path string) int64 {
 	t.Helper()
 
-	opened, err := dataobj.FromBucket(t.Context(), bucket, path, 0, rangeio.DefaultRangesReader())
+	opened, err := dataobj.FromBucket(t.Context(), bucket, path, 0)
 	require.NoError(t, err)
 
 	// The header holds the size of the file metadata after the magic.

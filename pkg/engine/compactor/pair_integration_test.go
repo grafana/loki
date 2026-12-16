@@ -205,7 +205,7 @@ func seedLegacyIndexRun(ctx context.Context, t *testing.T, stored *compactortest
 	require.NoError(t, err)
 	calculator := dataobjindex.NewCalculator(builder, dataobjindex.NewCalculatorMetrics(nil))
 	for _, path := range sourcePaths {
-		obj, err := dataobj.FromBucket(ctx, stored.Bucket, path, 0, rangeio.DefaultRangesReader())
+		obj, err := dataobj.FromBucket(ctx, stored.Bucket, path, 0)
 		require.NoError(t, err)
 		require.NoError(t, calculator.Calculate(ctx, log.NewNopLogger(), obj, path))
 	}

@@ -65,13 +65,55 @@ func TestFromBucket(t *testing.T) {
 			upload(t, bucket, key, tc.opts...)
 			ctx, recorded := xcaptest.NewRegion(t)
 
-			_, err := dataobj.FromBucket(ctx, bucket, key, 0, rangeio.DefaultRangesReader())
+			_, err := dataobj.FromBucket(ctx, bucket, key, 0)
 			require.NoError(t, err)
 
 			require.Equal(t, tc.wantCompacted, recorded(dataobj.StatObjectsOpenedCompacted))
 			require.Equal(t, tc.wantUncompact, recorded(dataobj.StatObjectsOpenedUncompacted))
 		})
 	}
+}
+
+func TestFromBucket_RangesReader(t *testing.T) {
+	raw := buildObject(t, sectionSpec{typ: logsSectionType, meta: []byte("meta"), data: []byte("data")})
+	bucket := objstore.NewInMemBucket()
+	require.NoError(t, bucket.Upload(t.Context(), "obj", bytes.NewReader(raw)))
+
+	t.Run("the sections of the object read with the ranges reader of the option", func(t *testing.T) {
+		rangesReader := rangeio.NewRangesReader(rangeio.DefaultConfig())
+
+		obj, err := dataobj.FromBucket(t.Context(), bucket, "obj", 0, dataobj.WithRangesReader(rangesReader))
+
+		require.NoError(t, err)
+		require.Same(t, rangesReader, obj.Sections()[0].Reader.RangesReader())
+	})
+
+	t.Run("the sections of the object read with no buffer pool when the option is missing", func(t *testing.T) {
+		obj, err := dataobj.FromBucket(t.Context(), bucket, "obj", 0)
+
+		require.NoError(t, err)
+		require.Nil(t, obj.Sections()[0].Reader.RangesReader().Config().BufferPool)
+	})
+}
+
+func TestFromReaderAt_RangesReader(t *testing.T) {
+	raw := buildObject(t, sectionSpec{typ: logsSectionType, meta: []byte("meta"), data: []byte("data")})
+
+	t.Run("the sections of the object read with the ranges reader of the option", func(t *testing.T) {
+		rangesReader := rangeio.NewRangesReader(rangeio.DefaultConfig())
+
+		obj, err := dataobj.FromReaderAt(bytes.NewReader(raw), int64(len(raw)), dataobj.WithRangesReader(rangesReader))
+
+		require.NoError(t, err)
+		require.Same(t, rangesReader, obj.Sections()[0].Reader.RangesReader())
+	})
+
+	t.Run("the sections of the object read with no buffer pool when the option is missing", func(t *testing.T) {
+		obj, err := dataobj.FromReaderAt(bytes.NewReader(raw), int64(len(raw)))
+
+		require.NoError(t, err)
+		require.Nil(t, obj.Sections()[0].Reader.RangesReader().Config().BufferPool)
+	})
 }
 
 func TestFromBucket_MetadataCache(t *testing.T) {
@@ -90,7 +132,7 @@ func TestFromBucket_MetadataCache(t *testing.T) {
 		t.Cleanup(metadataCache.Stop)
 
 		coldCtx, coldRecorded := xcaptest.NewRegion(t)
-		_, err := dataobj.FromBucket(coldCtx, cb, "obj", 0, rangeio.DefaultRangesReader(), dataobj.WithMetadataCache(metadataCache))
+		_, err := dataobj.FromBucket(coldCtx, cb, "obj", 0, dataobj.WithMetadataCache(metadataCache))
 		require.NoError(t, err)
 		require.Positive(t, cb.getRanges.Load(), "the cold open reads from object storage")
 		require.Equal(t, metadataStats{
@@ -101,7 +143,7 @@ func TestFromBucket_MetadataCache(t *testing.T) {
 
 		cb.reset()
 		warmCtx, warmRecorded := xcaptest.NewRegion(t)
-		obj, err := dataobj.FromBucket(warmCtx, cb, "obj", 0, rangeio.DefaultRangesReader(), dataobj.WithMetadataCache(metadataCache))
+		obj, err := dataobj.FromBucket(warmCtx, cb, "obj", 0, dataobj.WithMetadataCache(metadataCache))
 		require.NoError(t, err)
 		require.Zero(t, cb.getRanges.Load(), "the warm open is served entirely from the cache")
 		require.Equal(t, metadataStats{cacheRequests: 1, fromCache: int64(len(raw))}, recordedMetadataStats(warmRecorded))
@@ -123,12 +165,12 @@ func TestFromBucket_MetadataCache(t *testing.T) {
 		metadataCache := newMetadataCache(memoryCache, 0)
 		t.Cleanup(metadataCache.Stop)
 
-		_, err := dataobj.FromBucket(ctx, cb, "obj", 0, rangeio.DefaultRangesReader(), dataobj.WithMetadataCache(metadataCache))
+		_, err := dataobj.FromBucket(ctx, cb, "obj", 0, dataobj.WithMetadataCache(metadataCache))
 		require.NoError(t, err)
 		require.Equal(t, raw, onlyCachedBlob(t, memoryCache))
 
 		cb.reset()
-		obj, err := dataobj.FromBucket(ctx, cb, "obj", 0, rangeio.DefaultRangesReader(), dataobj.WithMetadataCache(metadataCache))
+		obj, err := dataobj.FromBucket(ctx, cb, "obj", 0, dataobj.WithMetadataCache(metadataCache))
 		require.NoError(t, err)
 		sec := obj.Sections()[0]
 		gotData := readAll(t, func() (io.ReadCloser, error) {
@@ -150,12 +192,12 @@ func TestFromBucket_MetadataCache(t *testing.T) {
 		metadataCache := newMetadataCache(memoryCache, 0)
 		t.Cleanup(metadataCache.Stop)
 
-		_, err := dataobj.FromBucket(ctx, cb, "obj", 0, rangeio.DefaultRangesReader(), dataobj.WithMetadataCache(metadataCache))
+		_, err := dataobj.FromBucket(ctx, cb, "obj", 0, dataobj.WithMetadataCache(metadataCache))
 		require.NoError(t, err)
 		require.Less(t, len(onlyCachedBlob(t, memoryCache)), len(raw))
 
 		cb.reset()
-		obj, err := dataobj.FromBucket(ctx, cb, "obj", 0, rangeio.DefaultRangesReader(), dataobj.WithMetadataCache(metadataCache))
+		obj, err := dataobj.FromBucket(ctx, cb, "obj", 0, dataobj.WithMetadataCache(metadataCache))
 		require.NoError(t, err)
 		sec := obj.Sections()[0]
 		gotData := readAll(t, func() (io.ReadCloser, error) {
@@ -175,12 +217,12 @@ func TestFromBucket_MetadataCache(t *testing.T) {
 		metadataCache := newMetadataCache(memoryCache, 0)
 		t.Cleanup(metadataCache.Stop)
 
-		_, err := dataobj.FromBucket(ctx, &truncatedHeadBucket{Bucket: inmem, limit: 12}, "obj", 0, rangeio.DefaultRangesReader(), dataobj.WithMetadataCache(metadataCache))
+		_, err := dataobj.FromBucket(ctx, &truncatedHeadBucket{Bucket: inmem, limit: 12}, "obj", 0, dataobj.WithMetadataCache(metadataCache))
 		require.NoError(t, err)
 
 		cb := &countingBucket{Bucket: inmem}
 		logger := &test.CapturingLogger{}
-		obj, err := dataobj.FromBucket(ctx, cb, "obj", 0, rangeio.DefaultRangesReader(), dataobj.WithMetadataCache(metadataCache), dataobj.WithLogger(logger))
+		obj, err := dataobj.FromBucket(ctx, cb, "obj", 0, dataobj.WithMetadataCache(metadataCache), dataobj.WithLogger(logger))
 		require.NoError(t, err)
 		require.Empty(t, logger.Entries(), "the cached region decodes, so the open does not fall back to a direct read")
 
@@ -201,15 +243,15 @@ func TestFromBucket_MetadataCache(t *testing.T) {
 		inmem := objstore.NewInMemBucket()
 		require.NoError(t, inmem.Upload(ctx, "obj", bytes.NewReader(raw)))
 
-		direct, err := dataobj.FromBucket(ctx, inmem, "obj", 0, rangeio.DefaultRangesReader())
+		direct, err := dataobj.FromBucket(ctx, inmem, "obj", 0)
 		require.NoError(t, err)
 
 		metadataCache := newMetadataCache(cache.NewMockCache(), 0)
 		t.Cleanup(metadataCache.Stop)
 
-		_, err = dataobj.FromBucket(ctx, inmem, "obj", 0, rangeio.DefaultRangesReader(), dataobj.WithMetadataCache(metadataCache))
+		_, err = dataobj.FromBucket(ctx, inmem, "obj", 0, dataobj.WithMetadataCache(metadataCache))
 		require.NoError(t, err)
-		cached, err := dataobj.FromBucket(ctx, inmem, "obj", 0, rangeio.DefaultRangesReader(), dataobj.WithMetadataCache(metadataCache))
+		cached, err := dataobj.FromBucket(ctx, inmem, "obj", 0, dataobj.WithMetadataCache(metadataCache))
 		require.NoError(t, err)
 
 		require.Equal(t, len(direct.Sections()), len(cached.Sections()))
@@ -243,13 +285,13 @@ func TestFromBucket_MetadataCache(t *testing.T) {
 		metadataCache := newMetadataCache(memoryCache, 0)
 		t.Cleanup(metadataCache.Stop)
 
-		_, err := dataobj.FromBucket(ctx, cb, "obj", 0, rangeio.DefaultRangesReader(), dataobj.WithMetadataCache(metadataCache))
+		_, err := dataobj.FromBucket(ctx, cb, "obj", 0, dataobj.WithMetadataCache(metadataCache))
 		require.NoError(t, err)
 		require.Less(t, len(onlyCachedBlob(t, memoryCache)), 20*1024, "the cached region excludes the logs section's metadata")
 		require.Less(t, len(onlyCachedBlob(t, memoryCache)), len(raw))
 
 		cb.reset()
-		obj, err := dataobj.FromBucket(ctx, cb, "obj", 0, rangeio.DefaultRangesReader(), dataobj.WithMetadataCache(metadataCache))
+		obj, err := dataobj.FromBucket(ctx, cb, "obj", 0, dataobj.WithMetadataCache(metadataCache))
 		require.NoError(t, err)
 		require.Zero(t, cb.getRanges.Load(), "opening from the metadata cache reads nothing from object storage")
 
@@ -283,12 +325,12 @@ func TestFromBucket_MetadataCache(t *testing.T) {
 		metadataCache := newMetadataCache(memoryCache, 0)
 		t.Cleanup(metadataCache.Stop)
 
-		_, err := dataobj.FromBucket(ctx, cb, "obj", 0, rangeio.DefaultRangesReader(), dataobj.WithMetadataCache(metadataCache))
+		_, err := dataobj.FromBucket(ctx, cb, "obj", 0, dataobj.WithMetadataCache(metadataCache))
 		require.NoError(t, err)
 		require.Greater(t, len(onlyCachedBlob(t, memoryCache)), len(logsMeta), "the cutoff must span past the logs section to reach the streams section's metadata")
 
 		cb.reset()
-		obj, err := dataobj.FromBucket(ctx, cb, "obj", 0, rangeio.DefaultRangesReader(), dataobj.WithMetadataCache(metadataCache))
+		obj, err := dataobj.FromBucket(ctx, cb, "obj", 0, dataobj.WithMetadataCache(metadataCache))
 		require.NoError(t, err)
 		require.Zero(t, cb.getRanges.Load())
 
@@ -317,12 +359,12 @@ func TestFromBucket_MetadataCache(t *testing.T) {
 		metadataCache := newMetadataCache(memoryCache, 0)
 		t.Cleanup(metadataCache.Stop)
 
-		_, err := dataobj.FromBucket(ctx, cb, "obj", 0, rangeio.DefaultRangesReader(), dataobj.WithMetadataCache(metadataCache))
+		_, err := dataobj.FromBucket(ctx, cb, "obj", 0, dataobj.WithMetadataCache(metadataCache))
 		require.NoError(t, err)
 		require.Less(t, len(onlyCachedBlob(t, memoryCache)), len(raw), "the cached region excludes the only section's metadata")
 
 		cb.reset()
-		obj, err := dataobj.FromBucket(ctx, cb, "obj", 0, rangeio.DefaultRangesReader(), dataobj.WithMetadataCache(metadataCache))
+		obj, err := dataobj.FromBucket(ctx, cb, "obj", 0, dataobj.WithMetadataCache(metadataCache))
 		require.NoError(t, err)
 		require.Zero(t, cb.getRanges.Load())
 
@@ -350,13 +392,13 @@ func TestFromBucket_MetadataCache(t *testing.T) {
 		metadataCache := newMetadataCache(memoryCache, 0)
 		t.Cleanup(metadataCache.Stop)
 
-		_, err := dataobj.FromBucket(ctx, cb, "obj", 0, rangeio.DefaultRangesReader(), dataobj.WithMetadataCache(metadataCache))
+		_, err := dataobj.FromBucket(ctx, cb, "obj", 0, dataobj.WithMetadataCache(metadataCache))
 		require.NoError(t, err)
 		require.Greater(t, len(onlyCachedBlob(t, memoryCache)), 8*1024, "the cutoff must span past the first logs section to reach the streams section's metadata")
 		require.Less(t, len(onlyCachedBlob(t, memoryCache)), len(raw), "the cutoff must not include the last logs section's metadata")
 
 		cb.reset()
-		obj, err := dataobj.FromBucket(ctx, cb, "obj", 0, rangeio.DefaultRangesReader(), dataobj.WithMetadataCache(metadataCache))
+		obj, err := dataobj.FromBucket(ctx, cb, "obj", 0, dataobj.WithMetadataCache(metadataCache))
 		require.NoError(t, err)
 		require.Zero(t, cb.getRanges.Load())
 
@@ -392,7 +434,7 @@ func TestFromBucket_MetadataCache(t *testing.T) {
 		t.Cleanup(metadataCache.Stop)
 
 		coldCtx, coldRecorded := xcaptest.NewRegion(t)
-		_, err := dataobj.FromBucket(coldCtx, cb, "obj", 0, rangeio.DefaultRangesReader(), dataobj.WithMetadataCache(metadataCache))
+		_, err := dataobj.FromBucket(coldCtx, cb, "obj", 0, dataobj.WithMetadataCache(metadataCache))
 		require.NoError(t, err)
 		cachedBlob := onlyCachedBlob(t, memoryCache)
 		require.Greater(t, len(cachedBlob), 16*1024, "the cached region exceeds the optimistic prefetch window")
@@ -409,7 +451,7 @@ func TestFromBucket_MetadataCache(t *testing.T) {
 
 		cb.reset()
 		warmCtx, warmRecorded := xcaptest.NewRegion(t)
-		obj, err := dataobj.FromBucket(warmCtx, cb, "obj", 0, rangeio.DefaultRangesReader(), dataobj.WithMetadataCache(metadataCache))
+		obj, err := dataobj.FromBucket(warmCtx, cb, "obj", 0, dataobj.WithMetadataCache(metadataCache))
 		require.NoError(t, err)
 		require.Zero(t, cb.getRanges.Load(), "a cache hit still reads nothing from object storage")
 		require.Equal(t, metadataStats{cacheRequests: 1, fromCache: int64(len(cachedBlob))}, recordedMetadataStats(warmRecorded))
@@ -437,7 +479,7 @@ func TestFromBucket_MetadataCache(t *testing.T) {
 		t.Cleanup(metadataCache.Stop)
 		logger := &test.CapturingLogger{}
 
-		obj, err := dataobj.FromBucket(ctx, cb, "obj", 0, rangeio.DefaultRangesReader(), dataobj.WithMetadataCache(metadataCache), dataobj.WithLogger(logger))
+		obj, err := dataobj.FromBucket(ctx, cb, "obj", 0, dataobj.WithMetadataCache(metadataCache), dataobj.WithLogger(logger))
 		require.NoError(t, err)
 		require.Empty(t, logger.Entries(), "caching only the file metadata is not a degradation, so nothing is logged")
 		require.Len(t, obj.Sections(), 1)
@@ -445,7 +487,7 @@ func TestFromBucket_MetadataCache(t *testing.T) {
 		require.Equal(t, int64(1), cb.getRanges.Load(), "caching the file metadata costs a single optimistic prefetch")
 
 		cb.reset()
-		reopened, err := dataobj.FromBucket(ctx, cb, "obj", 0, rangeio.DefaultRangesReader(), dataobj.WithMetadataCache(metadataCache))
+		reopened, err := dataobj.FromBucket(ctx, cb, "obj", 0, dataobj.WithMetadataCache(metadataCache))
 		require.NoError(t, err)
 		require.Zero(t, cb.getRanges.Load(), "the second open is served entirely from the cached file metadata")
 
@@ -489,7 +531,7 @@ func TestFromBucket_MetadataCache(t *testing.T) {
 		t.Cleanup(metadataCache.Stop)
 		logger := &test.CapturingLogger{}
 
-		obj, err := dataobj.FromBucket(ctx, cb, "obj", 0, rangeio.DefaultRangesReader(), dataobj.WithMetadataCache(metadataCache), dataobj.WithLogger(logger))
+		obj, err := dataobj.FromBucket(ctx, cb, "obj", 0, dataobj.WithMetadataCache(metadataCache), dataobj.WithLogger(logger))
 		require.NoError(t, err, "a corrupted header must degrade to a direct read, not fail the open")
 		require.Empty(t, memoryCache.GetInternal(), "a region derived from a corrupted header must never be cached")
 		require.Len(t, logger.Entries(), 1, "the fallback logs exactly once")
@@ -514,10 +556,10 @@ func TestFromBucket_MetadataCache(t *testing.T) {
 		metadataCache := newMetadataCache(memoryCache, 0)
 		t.Cleanup(metadataCache.Stop)
 
-		_, err := dataobj.FromBucket(ctx, inmem, "obj", 0, rangeio.DefaultRangesReader())
+		_, err := dataobj.FromBucket(ctx, inmem, "obj", 0)
 		require.NoError(t, err, "sanity: the uncached path only needs the file metadata, which survives the truncation")
 
-		_, err = dataobj.FromBucket(ctx, inmem, "obj", 0, rangeio.DefaultRangesReader(), dataobj.WithMetadataCache(metadataCache))
+		_, err = dataobj.FromBucket(ctx, inmem, "obj", 0, dataobj.WithMetadataCache(metadataCache))
 		require.Error(t, err, "the tail read past the file metadata fails on the truncated object, and a read failure never falls back")
 		require.Empty(t, memoryCache.GetInternal(), "a failed load must not be cached")
 	})
@@ -530,7 +572,7 @@ func TestFromBucket_MetadataCache(t *testing.T) {
 		metadataCache := newMetadataCache(memoryCache, 0)
 		t.Cleanup(metadataCache.Stop)
 
-		_, err := dataobj.FromBucket(ctx, bucket, "obj", 0, rangeio.DefaultRangesReader(), dataobj.WithMetadataCache(metadataCache))
+		_, err := dataobj.FromBucket(ctx, bucket, "obj", 0, dataobj.WithMetadataCache(metadataCache))
 		require.Error(t, err)
 		require.ErrorIs(t, err, wantErr)
 		require.Empty(t, memoryCache.GetInternal(), "a failed load must not poison the cache")
@@ -548,7 +590,7 @@ func TestFromBucket_MetadataCache(t *testing.T) {
 		metadataCache := newMetadataCache(cache.NewMockCache(), 0)
 		t.Cleanup(metadataCache.Stop)
 
-		_, err := dataobj.FromBucket(ctx, bucket, "obj", 0, rangeio.DefaultRangesReader(), dataobj.WithMetadataCache(metadataCache))
+		_, err := dataobj.FromBucket(ctx, bucket, "obj", 0, dataobj.WithMetadataCache(metadataCache))
 		require.Error(t, err, "fetchAndDecodeMetadata reads the same bytes on both paths, so this must not fall back and retry")
 		require.ErrorIs(t, err, wantErr)
 	})
@@ -569,7 +611,7 @@ func TestFromBucket_MetadataCache(t *testing.T) {
 		seedCache(ctx, t, metadataCache, "obj", []byte("garbage-not-a-dataobj-header"))
 		logger := &test.CapturingLogger{}
 
-		obj, err := dataobj.FromBucket(ctx, cb, "obj", 0, rangeio.DefaultRangesReader(), dataobj.WithMetadataCache(metadataCache), dataobj.WithLogger(logger))
+		obj, err := dataobj.FromBucket(ctx, cb, "obj", 0, dataobj.WithMetadataCache(metadataCache), dataobj.WithLogger(logger))
 		require.NoError(t, err, "a corrupt cached entry falls back to a direct read instead of failing")
 		require.Len(t, obj.Sections(), 2)
 		require.Positive(t, cb.getRanges.Load(), "the fallback reads from object storage")
@@ -599,7 +641,7 @@ func TestFromBucket_MetadataCache(t *testing.T) {
 		seedCache(ctx, t, metadataCache, "obj", truncatedBlob)
 		logger := &test.CapturingLogger{}
 
-		obj, err := dataobj.FromBucket(ctx, cb, "obj", 0, rangeio.DefaultRangesReader(), dataobj.WithMetadataCache(metadataCache), dataobj.WithLogger(logger))
+		obj, err := dataobj.FromBucket(ctx, cb, "obj", 0, dataobj.WithMetadataCache(metadataCache), dataobj.WithLogger(logger))
 		require.NoError(t, err, "a truncated cached entry falls back to a direct read instead of failing")
 		require.Positive(t, cb.getRanges.Load(), "the fallback reads from object storage")
 		require.Len(t, logger.Entries(), 1)
@@ -624,7 +666,7 @@ func TestFromBucket_MetadataCache(t *testing.T) {
 		seedCache(ctx, t, metadataCache, "obj", badBlob)
 		logger := &test.CapturingLogger{}
 
-		obj, err := dataobj.FromBucket(ctx, cb, "obj", 0, rangeio.DefaultRangesReader(), dataobj.WithMetadataCache(metadataCache), dataobj.WithLogger(logger))
+		obj, err := dataobj.FromBucket(ctx, cb, "obj", 0, dataobj.WithMetadataCache(metadataCache), dataobj.WithLogger(logger))
 		require.NoError(t, err, "a cached entry with an invalid payload falls back to a direct read instead of failing")
 		require.Positive(t, cb.getRanges.Load(), "the fallback reads from object storage")
 		require.Len(t, logger.Entries(), 1)
@@ -639,9 +681,9 @@ func TestFromBucket_MetadataCache(t *testing.T) {
 		inmem := objstore.NewInMemBucket()
 		require.NoError(t, inmem.Upload(ctx, "obj", bytes.NewReader(raw)))
 
-		noOption, err := dataobj.FromBucket(ctx, inmem, "obj", 0, rangeio.DefaultRangesReader())
+		noOption, err := dataobj.FromBucket(ctx, inmem, "obj", 0)
 		require.NoError(t, err)
-		nilCache, err := dataobj.FromBucket(ctx, inmem, "obj", 0, rangeio.DefaultRangesReader(), dataobj.WithMetadataCache(nil))
+		nilCache, err := dataobj.FromBucket(ctx, inmem, "obj", 0, dataobj.WithMetadataCache(nil))
 		require.NoError(t, err)
 
 		require.Equal(t, len(noOption.Sections()), len(nilCache.Sections()))
@@ -662,14 +704,14 @@ func TestFromBucket_MetadataCache(t *testing.T) {
 		inmem := objstore.NewInMemBucket()
 		require.NoError(t, inmem.Upload(ctx, "obj", bytes.NewReader(raw)))
 
-		noOption, err := dataobj.FromBucket(ctx, inmem, "obj", 0, rangeio.DefaultRangesReader())
+		noOption, err := dataobj.FromBucket(ctx, inmem, "obj", 0)
 		require.NoError(t, err)
 
 		// typedNil is *metadata.Cache, the real concrete type callers pass, not a test-only
 		// stand-in: this proves WithMetadataCache's typed-nil normalization covers it specifically,
 		// rather than panicking on first use the way a direct method call on it would.
 		var typedNil *metadata.Cache
-		typedNilCache, err := dataobj.FromBucket(ctx, inmem, "obj", 0, rangeio.DefaultRangesReader(), dataobj.WithMetadataCache(typedNil))
+		typedNilCache, err := dataobj.FromBucket(ctx, inmem, "obj", 0, dataobj.WithMetadataCache(typedNil))
 		require.NoError(t, err)
 
 		require.Equal(t, len(noOption.Sections()), len(typedNilCache.Sections()))
@@ -712,7 +754,7 @@ func TestFromBucket_MetadataPrefetcher(t *testing.T) {
 		t.Helper()
 
 		cb := &countingBucket{Bucket: bucket}
-		obj, openErr := dataobj.FromBucket(ctx, cb, "obj", 0, rangeio.DefaultRangesReader(), dataobj.WithMetadataPrefetcher(prefetcher, metadata.PrefetchSet{}))
+		obj, openErr := dataobj.FromBucket(ctx, cb, "obj", 0, dataobj.WithMetadataPrefetcher(prefetcher, metadata.PrefetchSet{}))
 		if openErr != nil {
 			return nil, cb.getRanges.Load(), openErr
 		}
@@ -789,7 +831,7 @@ func TestFromBucket_MetadataPrefetcher(t *testing.T) {
 		prefetcher := newPrefetcher(t, cache.NewMockCache())
 		openCtx, recorded := xcaptest.NewRegion(t)
 
-		_, err := dataobj.FromBucket(openCtx, &countingBucket{Bucket: inmem}, "obj", 0, rangeio.DefaultRangesReader(), dataobj.WithMetadataPrefetcher(prefetcher, wantSet))
+		_, err := dataobj.FromBucket(openCtx, &countingBucket{Bucket: inmem}, "obj", 0, dataobj.WithMetadataPrefetcher(prefetcher, wantSet))
 
 		require.NoError(t, err)
 		stats := recordedMetadataStats(recorded)
@@ -809,7 +851,7 @@ func TestFromBucket_MetadataPrefetcher(t *testing.T) {
 		prefetcher := newPrefetcher(t, cache.NewMockCache())
 		openCtx, recorded := xcaptest.NewRegion(t)
 
-		_, err := dataobj.FromBucket(openCtx, &countingBucket{Bucket: inmem}, "obj", 0, rangeio.DefaultRangesReader(),
+		_, err := dataobj.FromBucket(openCtx, &countingBucket{Bucket: inmem}, "obj", 0,
 			dataobj.WithMetadataCache(failingMetadataCache{t}),
 			dataobj.WithMetadataPrefetcher(prefetcher, metadata.PrefetchSet{}),
 		)

@@ -18,7 +18,6 @@ import (
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/postings"
 	statssection "github.com/grafana/loki/v3/pkg/dataobj/sections/stats"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/streams"
-	"github.com/grafana/loki/v3/pkg/util/rangeio"
 )
 
 // statsCommand prints stats for each data object in files.
@@ -44,7 +43,7 @@ func (cmd *statsCommand) printStats(name string) {
 	if err != nil {
 		exitWithErr(fmt.Errorf("failed to read fileinfo: %w", err))
 	}
-	obj, err := dataobj.FromReaderAt(f, fi.Size(), rangeio.DefaultRangesReader())
+	obj, err := dataobj.FromReaderAt(f, fi.Size())
 	if err != nil {
 		exitWithErr(fmt.Errorf("failed to read dataobj: %w", err))
 	}

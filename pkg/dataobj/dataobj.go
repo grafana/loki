@@ -132,6 +132,25 @@ type openOptions struct {
 	metadataPrefetcher  metadata.Prefetcher
 	metadataPrefetchSet metadata.PrefetchSet
 	logger              log.Logger
+	rangesReader        *rangeio.RangesReader
+}
+
+// newOpenOptions applies opts on top of the default ranges reader.
+func newOpenOptions(opts []OpenOption) openOptions {
+	o := openOptions{rangesReader: rangeio.DefaultRangesReader()}
+	for _, opt := range opts {
+		opt(&o)
+	}
+	return o
+}
+
+// WithRangesReader reads the object, and the ranges of its sections, with rangesReader. Objects that
+// share a rangesReader share its buffer pool.
+//
+// Without this option, the object reads with [rangeio.DefaultRangesReader], which has no buffer pool.
+// rangesReader must not be nil.
+func WithRangesReader(rangesReader *rangeio.RangesReader) OpenOption {
+	return func(o *openOptions) { o.rangesReader = rangesReader }
 }
 
 // WithMetadataPrefetcher serves the object's metadata through prefetcher, which returns the
@@ -179,26 +198,18 @@ func WithLogger(logger log.Logger) OpenOption {
 // FromBucket returns an error if the metadata of the Object cannot be read or
 // if the provided ctx times out.
 //
-// The Object reads its ranges, and the ranges of its sections, with
-// rangesReader. Objects that share a rangesReader share its buffer pool.
-// rangesReader must not be nil. [rangeio.DefaultRangesReader] reads with no
-// buffer pool.
-//
 // Every object-store request the Object makes records its statistics in the
 // [xcap.Region] of the context passed to the call that makes it. See
 // [NewInstrumentedBucketReader].
-func FromBucket(ctx context.Context, bucket objstore.BucketReader, path string, prefetchBytes int64, rangesReader *rangeio.RangesReader, opts ...OpenOption) (*Object, error) {
-	var o openOptions
-	for _, opt := range opts {
-		opt(&o)
-	}
+func FromBucket(ctx context.Context, bucket objstore.BucketReader, path string, prefetchBytes int64, opts ...OpenOption) (*Object, error) {
+	o := newOpenOptions(opts)
 	if o.logger == nil {
 		o.logger = log.NewNopLogger()
 	}
 
-	rr := &bucketRangeReader{bucket: NewInstrumentedBucketReader(bucket), path: path, rangesReader: rangesReader}
+	rr := &bucketRangeReader{bucket: NewInstrumentedBucketReader(bucket), path: path, rangesReader: o.rangesReader}
 
-	dec := &decoder{rr: rr, rangesReader: rangesReader, prefetchBytes: prefetchBytes, metadataCache: o.metadataCache, metadataPrefetcher: o.metadataPrefetcher, metadataPrefetchSet: o.metadataPrefetchSet, dataobjPath: path, logger: o.logger}
+	dec := &decoder{rr: rr, rangesReader: o.rangesReader, prefetchBytes: prefetchBytes, metadataCache: o.metadataCache, metadataPrefetcher: o.metadataPrefetcher, metadataPrefetchSet: o.metadataPrefetchSet, dataobjPath: path, logger: o.logger}
 	obj := &Object{rr: rr, dec: dec}
 	if err := obj.init(ctx); err != nil {
 		return nil, err
@@ -228,12 +239,12 @@ func isCompacted(obj *Object, path string) bool {
 // specifies the size of the data object in bytes. FromReaderAt returns an
 // error if the metadata of the Object cannot be read.
 //
-// The Object reads its ranges, and the ranges of its sections, with
-// rangesReader. rangesReader must not be nil. [rangeio.DefaultRangesReader]
-// reads with no buffer pool.
-func FromReaderAt(r io.ReaderAt, size int64, rangesReader *rangeio.RangesReader) (*Object, error) {
-	rr := &readerAtRangeReader{size: size, r: r, rangesReader: rangesReader}
-	dec := &decoder{rr: rr, size: size, rangesReader: rangesReader, logger: log.NewNopLogger()}
+// Only [WithRangesReader] applies to FromReaderAt. The other options serve
+// objects that live in a bucket.
+func FromReaderAt(r io.ReaderAt, size int64, opts ...OpenOption) (*Object, error) {
+	o := newOpenOptions(opts)
+	rr := &readerAtRangeReader{size: size, r: r, rangesReader: o.rangesReader}
+	dec := &decoder{rr: rr, size: size, rangesReader: o.rangesReader, logger: log.NewNopLogger()}
 	obj := &Object{rr: rr, dec: dec}
 	if err := obj.init(context.Background()); err != nil {
 		return nil, err

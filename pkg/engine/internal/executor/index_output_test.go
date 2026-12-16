@@ -15,7 +15,6 @@ import (
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/postings"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/stats"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/streams"
-	"github.com/grafana/loki/v3/pkg/util/rangeio"
 )
 
 func labelPostingsRow(column string) postings.Row {
@@ -156,7 +155,7 @@ func TestIndexOutput_Finish(t *testing.T) {
 		require.NoError(t, err)
 		require.Greater(t, len(artifacts), 1)
 		for _, artifact := range artifacts {
-			obj, err := dataobj.FromBucket(ctx, bucket, artifact.Path, 0, rangeio.DefaultRangesReader())
+			obj, err := dataobj.FromBucket(ctx, bucket, artifact.Path, 0)
 			require.NoError(t, err)
 			got, ok := obj.SizeLeveledCompaction()
 			require.True(t, ok, artifact.Path)

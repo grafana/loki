@@ -11,7 +11,6 @@ import (
 
 	"github.com/grafana/loki/v3/pkg/dataobj"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/logs"
-	"github.com/grafana/loki/v3/pkg/util/rangeio"
 )
 
 // printStreamsCommand prints the streams in the data object.
@@ -37,7 +36,7 @@ func (cmd *printStreamsCommand) printStreamsInFile(name string) {
 	if err != nil {
 		exitWithErr(fmt.Errorf("failed to read fileinfo: %w", err))
 	}
-	dataObj, err := dataobj.FromReaderAt(f, fi.Size(), rangeio.DefaultRangesReader())
+	dataObj, err := dataobj.FromReaderAt(f, fi.Size())
 	if err != nil {
 		exitWithErr(fmt.Errorf("failed to read dataobj: %w", err))
 	}

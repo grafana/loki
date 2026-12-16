@@ -75,7 +75,7 @@ func TestSimpleIndexer_Index(t *testing.T) {
 
 		// Read the uploaded bytes back: they must decode as an index object
 		// holding postings, and no streams section.
-		idxObj, err := dataobj.FromBucket(t.Context(), bucket, res.Path, 0, rangeio.DefaultRangesReader())
+		idxObj, err := dataobj.FromBucket(t.Context(), bucket, res.Path, 0)
 		require.NoError(t, err)
 		require.GreaterOrEqual(t, idxObj.Sections().Count(postings.CheckSection), 1)
 		require.Zero(t, idxObj.Sections().Count(streams.CheckSection))
@@ -107,7 +107,7 @@ func TestSimpleIndexer_Index(t *testing.T) {
 		res, err := idx.Index(t.Context(), createTestLogObject(t, 1), "objects/test")
 		require.NoError(t, err)
 
-		idxObj, err := dataobj.FromBucket(t.Context(), bucket, res.Path, 0, rangeio.DefaultRangesReader())
+		idxObj, err := dataobj.FromBucket(t.Context(), bucket, res.Path, 0)
 		require.NoError(t, err)
 		got, ok := idxObj.SizeLeveledCompaction()
 		require.True(t, ok)
@@ -135,7 +135,7 @@ func TestSimpleIndexer_Index(t *testing.T) {
 		require.True(t, ok)
 		require.Equal(t, layout.ShardLayout(), got)
 
-		idxObj, err := dataobj.FromBucket(t.Context(), bucket, res.Path, 0, rangeio.DefaultRangesReader())
+		idxObj, err := dataobj.FromBucket(t.Context(), bucket, res.Path, 0)
 		require.NoError(t, err)
 		want, err := indexobj.TenantShardBuckets(t.Context(), idxObj, "tenant-0")
 		require.NoError(t, err)
@@ -286,7 +286,7 @@ func TestSimpleIndexer_IndexConcurrently(t *testing.T) {
 	paths := make(map[string]struct{}, objects)
 	for i, res := range results {
 		require.NotEmpty(t, res.Path)
-		idxObj, err := dataobj.FromBucket(t.Context(), bucket, res.Path, 0, rangeio.DefaultRangesReader())
+		idxObj, err := dataobj.FromBucket(t.Context(), bucket, res.Path, 0)
 		require.NoError(t, err)
 		require.Equal(t, []string{fmt.Sprintf("objects/test-%d", i)}, indexedObjectPaths(t, idxObj))
 		paths[res.Path] = struct{}{}
@@ -407,7 +407,7 @@ func TestSimpleIndexer_BloomDenyList(t *testing.T) {
 			res, err := idx.Index(t.Context(), obj, "objects/test")
 			require.NoError(t, err)
 
-			idxObj, err := dataobj.FromBucket(t.Context(), bucket, res.Path, 0, rangeio.DefaultRangesReader())
+			idxObj, err := dataobj.FromBucket(t.Context(), bucket, res.Path, 0)
 			require.NoError(t, err)
 
 			matches := func(row postings.Row, value string) bool {

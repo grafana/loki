@@ -230,7 +230,7 @@ func (c *Context) collectLogSources(ctx context.Context, node *physical.LogMerge
 	sources := make([]*logSource, 0, len(paths))
 	for _, path := range paths {
 		want := wanted[path]
-		obj, err := dataobj.FromBucket(ctx, c.dataBucket, path, 1<<20, c.rangesReader) // 1MB
+		obj, err := dataobj.FromBucket(ctx, c.dataBucket, path, 1<<20, dataobj.WithRangesReader(c.rangesReader)) // 1MB
 		if err != nil {
 			return nil, fmt.Errorf("opening object %q: %w", path, err)
 		}

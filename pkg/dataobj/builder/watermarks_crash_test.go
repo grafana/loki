@@ -269,7 +269,7 @@ func (e *crashEnv) addLineCounts(t *testing.T, counts map[string]int, tenant str
 	t.Helper()
 	ctx := t.Context()
 	{
-		toc, err := dataobj.FromBucket(ctx, e.idxBucket, metastore.TableOfContentsPath(tenant, window), 0, rangeio.DefaultRangesReader())
+		toc, err := dataobj.FromBucket(ctx, e.idxBucket, metastore.TableOfContentsPath(tenant, window), 0)
 		if err != nil {
 			require.True(t, e.idxBucket.IsObjNotFoundErr(err), "ToC of %s: %v", tenant, err)
 			return
@@ -281,7 +281,7 @@ func (e *crashEnv) addLineCounts(t *testing.T, counts map[string]int, tenant str
 			logPath, ok := e.logObjectOf.Load(pointer.Path)
 			require.True(t, ok, "unknown index %s", pointer.Path)
 
-			obj, err := dataobj.FromBucket(ctx, e.bucket, logPath.(string), 0, rangeio.DefaultRangesReader())
+			obj, err := dataobj.FromBucket(ctx, e.bucket, logPath.(string), 0)
 			require.NoError(t, err)
 			for rec := range logs.Iter(ctx, obj) {
 				r, err := rec.Value()
@@ -488,13 +488,13 @@ func (e *crashEnv) lineKinds(t *testing.T, tenants []string, windows []time.Time
 	var objects [][]string
 	for _, tenant := range tenants {
 		for _, window := range windows {
-			toc, err := dataobj.FromBucket(ctx, e.idxBucket, metastore.TableOfContentsPath(tenant, window), 0, rangeio.DefaultRangesReader())
+			toc, err := dataobj.FromBucket(ctx, e.idxBucket, metastore.TableOfContentsPath(tenant, window), 0)
 			if err != nil {
 				require.True(t, e.idxBucket.IsObjNotFoundErr(err), "ToC of %s: %v", tenant, err)
 				continue
 			}
 			for _, logPath := range e.logPathsOf(t, toc) {
-				obj, err := dataobj.FromBucket(ctx, e.bucket, logPath, 0, rangeio.DefaultRangesReader())
+				obj, err := dataobj.FromBucket(ctx, e.bucket, logPath, 0)
 				require.NoError(t, err)
 				var kinds []string
 				for rec := range logs.Iter(ctx, obj) {

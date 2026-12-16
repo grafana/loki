@@ -14,7 +14,6 @@ import (
 
 	"github.com/grafana/loki/v3/pkg/dataobj"
 	"github.com/grafana/loki/v3/pkg/dataobj/bucketstat"
-	"github.com/grafana/loki/v3/pkg/util/rangeio"
 	"github.com/grafana/loki/v3/pkg/xcap"
 )
 
@@ -430,7 +429,7 @@ func TestFromBucket_RequestStatistics(t *testing.T) {
 	// requests that reach the bucket.
 	readEverything := func(ctx context.Context, t *testing.T, bucket objstore.BucketReader) {
 		t.Helper()
-		obj, err := dataobj.FromBucket(ctx, bucket, "obj", 0, rangeio.DefaultRangesReader())
+		obj, err := dataobj.FromBucket(ctx, bucket, "obj", 0)
 		require.NoError(t, err)
 		for _, sec := range obj.Sections() {
 			readAll(t, func() (io.ReadCloser, error) {

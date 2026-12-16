@@ -1054,7 +1054,7 @@ func (m *ObjectMetastore) openIndexObjects(ctx context.Context, entries []IndexE
 				}
 			}()
 
-			obj, err := dataobj.FromBucket(groupCtx, m.bucket, entry.Path, prefetchBytes, m.rangesReader, dataobj.WithMetadataCache(m.indexMetadataCache))
+			obj, err := dataobj.FromBucket(groupCtx, m.bucket, entry.Path, prefetchBytes, dataobj.WithRangesReader(m.rangesReader), dataobj.WithMetadataCache(m.indexMetadataCache))
 			if err != nil {
 				return fmt.Errorf("prepare obj %s: %w", entry.Path, err)
 			}

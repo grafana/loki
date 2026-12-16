@@ -51,23 +51,27 @@ pools times the limit.
 
 ## How the pool reaches the read
 
-The owner passes a `*rangeio.RangesReader` down to the object that it opens. No context carries it.
+The owner passes a `*rangeio.RangesReader` down to the object that it opens, with the option
+`dataobj.WithRangesReader`. No context carries it.
 
 ```
 SelectSamples ─ NewRangeIOConfig ─ RangesReader ─ OpenObjects ─┐
-                                                               ├─ dataobj.FromBucket ─ ReadRanges
+                                                               ├─ dataobj.FromBucket(WithRangesReader) ─ ReadRanges
 runJob ─ NewRangeIOConfig ─ RangesReader ─ executor ───────────┘
 ```
 
-- `dataobj.FromBucket` and `dataobj.FromReaderAt` require the `RangesReader`. A nil one is not valid.
+- `dataobj.FromBucket` and `dataobj.FromReaderAt` take the `RangesReader` as the option
+  `dataobj.WithRangesReader`. Without the option, the object reads with `rangeio.DefaultRangesReader()`,
+  which has no pool. A nil `RangesReader` is not valid.
 - The object and its sections use the same `RangesReader` for every read. `SectionReader.RangesReader`
   returns it.
 - `executor.Config.RangesReader`, `worker.Config.NewRangeIOConfig`, `compactor.WorkerParams.NewRangeIOConfig`,
   `compactor.PlannerParams.NewRangeIOConfig`, `logsobj.NewBuilderFactory` and `index.NewSimpleIndexer`
   require the function or the reader.
 
-A required parameter replaces a default that hides a missing pool. A caller that forgets it fails to
-compile or gets an error, and it does not read without a pool.
+The owners of a unit of work require the config or the function that builds it. A caller that forgets
+it fails to compile or gets an error. The reader of one object is an implementation detail of the
+owner, so `WithRangesReader` is an option and has a default without a pool.
 
 ## Rules for new code
 
@@ -76,5 +80,5 @@ compile or gets an error, and it does not read without a pool.
 - Give a builder the function with `dataobj.WithRangeIOConfig`, not a config. A builder flushes many
   objects, and each one needs its own pool.
 - Do not keep a `RangesReader` in an object that outlives the query or the task.
-- Use `rangeio.DefaultRangesReader()` when the reads are small or the data is in memory, for example
-  the table of contents of the metastore, tools and tests. It has no pool.
+- Do not pass `dataobj.WithRangesReader` when the reads are small or the data is in memory, for example
+  the table of contents of the metastore, tools and tests. The object then reads with no pool.

@@ -15,7 +15,6 @@ import (
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/logs"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/streams"
 	"github.com/grafana/loki/v3/pkg/engine/internal/planner/physical"
-	"github.com/grafana/loki/v3/pkg/util/rangeio"
 )
 
 // mergedRecord is one record read back from a compacted output object. It has
@@ -44,7 +43,7 @@ func readMergedRecords(ctx context.Context, t *testing.T, bucket objstore.Bucket
 
 	var out []mergedRecord
 	for _, path := range paths {
-		obj, err := dataobj.FromBucket(ctx, bucket, path, 0, rangeio.DefaultRangesReader())
+		obj, err := dataobj.FromBucket(ctx, bucket, path, 0)
 		require.NoError(t, err)
 
 		streamLabels := make(map[int64]string)

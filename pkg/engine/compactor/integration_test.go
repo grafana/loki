@@ -232,7 +232,7 @@ func seedLogCompactionRunIndex(ctx context.Context, t *testing.T, bucket objstor
 		})
 	}
 	for _, sourcePath := range statSources {
-		obj, err := dataobj.FromBucket(ctx, bucket, sourcePath, 0, rangeio.DefaultRangesReader())
+		obj, err := dataobj.FromBucket(ctx, bucket, sourcePath, 0)
 		require.NoError(t, err)
 		var uncompressedSize int64
 		for _, record := range fixtures.ReadTenantLogs(t, obj, tenant) {
@@ -365,7 +365,7 @@ func seedLogCompactionIndex(ctx context.Context, t *testing.T, bucket objstore.B
 	for _, sourcePath := range sourcePaths {
 		// LogMerge checks its input bytes against the stats, so they must hold
 		// the real size of the source records.
-		obj, err := dataobj.FromBucket(ctx, bucket, sourcePath, 0, rangeio.DefaultRangesReader())
+		obj, err := dataobj.FromBucket(ctx, bucket, sourcePath, 0)
 		require.NoError(t, err)
 		var uncompressedSize int64
 		for _, record := range fixtures.ReadTenantLogs(t, obj, tenant) {
@@ -534,7 +534,7 @@ func runConvergenceTest(t *testing.T, test convergenceCase) {
 		require.Equal(t, test.layouts[fileIdx], indexedLayout)
 
 		// Check the actual logs section is the correct shape too
-		obj, err := dataobj.FromBucket(ctx, scenario.stored.Bucket, source.Path, 0, rangeio.DefaultRangesReader())
+		obj, err := dataobj.FromBucket(ctx, scenario.stored.Bucket, source.Path, 0)
 		require.NoError(t, err)
 		tenantSections, err := sections.ForTenant(obj.Sections(), tenant)
 		require.NoError(t, err)
@@ -634,7 +634,7 @@ func requireSingleSortedRun(t *testing.T, scenario *compactionScenario, indexes 
 	var orderedKeys []logSortPrefix
 	for _, sectionRef := range runs[0].Sections() {
 		outputPaths[sectionRef.ObjectPath] = struct{}{}
-		obj, err := dataobj.FromBucket(t.Context(), scenario.stored.Bucket, sectionRef.ObjectPath, 0, rangeio.DefaultRangesReader())
+		obj, err := dataobj.FromBucket(t.Context(), scenario.stored.Bucket, sectionRef.ObjectPath, 0)
 		require.NoError(t, err)
 		streamKeys := make(map[int64]logSortPrefix)
 		for _, stream := range fixtures.ReadTenantStreams(t, obj, tenant) {
@@ -931,7 +931,7 @@ func requireToCShardBuckets(ctx context.Context, t *testing.T, bucket objstore.B
 	}
 	require.True(t, found, "ToC must hold %q", path)
 
-	obj, err := dataobj.FromBucket(ctx, bucket, path, prefetchBytes, rangeio.DefaultRangesReader())
+	obj, err := dataobj.FromBucket(ctx, bucket, path, prefetchBytes)
 	require.NoError(t, err)
 	want, err := indexobj.TenantShardBuckets(ctx, obj, tenant)
 	require.NoError(t, err)
@@ -1038,7 +1038,7 @@ func testCompactLegacyObjects(t *testing.T) {
 	for _, name := range []string{"legacy-cluster-a", "legacy-cluster-b"} {
 		data, err := os.ReadFile(filepath.Join("..", "..", "dataobj", "testdata", "legacy", name+".dataobj"))
 		require.NoError(t, err)
-		obj, err := dataobj.FromReaderAt(bytes.NewReader(data), int64(len(data)), rangeio.DefaultRangesReader())
+		obj, err := dataobj.FromReaderAt(bytes.NewReader(data), int64(len(data)))
 		require.NoError(t, err)
 		upload("objects/"+name, obj)
 	}
@@ -1127,7 +1127,7 @@ func TestReadLogSections_KeysMatchWorkerSortPrefixes(t *testing.T) {
 			read, err := readLogSections(ctx, scenario.Bucket, tenant, runOfPath(compactortest.IndexPath(0)), rangeio.DefaultRangesReader())
 			require.NoError(t, err)
 
-			obj, err := dataobj.FromBucket(ctx, scenario.Bucket, source.Path, 0, rangeio.DefaultRangesReader())
+			obj, err := dataobj.FromBucket(ctx, scenario.Bucket, source.Path, 0)
 			require.NoError(t, err)
 			tenantSections, err := sections.ForTenant(obj.Sections(), tenant)
 			require.NoError(t, err)

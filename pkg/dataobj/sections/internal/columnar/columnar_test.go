@@ -21,7 +21,6 @@ import (
 	"github.com/grafana/loki/v3/pkg/dataobj/internal/metadata/datasetmd"
 	"github.com/grafana/loki/v3/pkg/dataobj/internal/result"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/internal/columnar"
-	"github.com/grafana/loki/v3/pkg/util/rangeio"
 )
 
 var testColumnOptions = dataset.BuilderOptions{
@@ -429,7 +428,7 @@ func firstColumnMetadataOffset(t *testing.T, obj *dataobj.Object) uint64 {
 func truncateObject(t *testing.T, raw []byte, size int) *dataobj.Object {
 	t.Helper()
 
-	obj, err := dataobj.FromReaderAt(bytes.NewReader(raw[:size]), int64(size), rangeio.DefaultRangesReader())
+	obj, err := dataobj.FromReaderAt(bytes.NewReader(raw[:size]), int64(size))
 	require.NoError(t, err)
 	return obj
 }

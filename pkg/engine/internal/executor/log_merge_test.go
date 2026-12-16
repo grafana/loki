@@ -37,7 +37,6 @@ import (
 	"github.com/grafana/loki/v3/pkg/engine/internal/planner/physical"
 	"github.com/grafana/loki/v3/pkg/logproto"
 	"github.com/grafana/loki/v3/pkg/scratch"
-	"github.com/grafana/loki/v3/pkg/util/rangeio"
 )
 
 // sortSchemaOverrides is a logsobj.TenantOverrides stub returning a fixed sort
@@ -151,7 +150,7 @@ func sourceLogRuns(t testing.TB, bucket objstore.Bucket, tenant string, paths ..
 	t.Helper()
 	var runs []*compactionv2pb.RunRef
 	for _, path := range paths {
-		obj, err := dataobj.FromBucket(context.Background(), bucket, path, 0, rangeio.DefaultRangesReader())
+		obj, err := dataobj.FromBucket(context.Background(), bucket, path, 0)
 		require.NoError(t, err)
 		run := &compactionv2pb.RunRef{}
 		for i, section := range obj.Sections().Filter(logs.CheckSection) {
@@ -340,7 +339,7 @@ func readCompactedObjectsFromIndex(ctx context.Context, t *testing.T, dataBucket
 	t.Helper()
 
 	// Load the index from the index bucket
-	indexObj, err := dataobj.FromBucket(ctx, indexBucket, indexPath, 0, rangeio.DefaultRangesReader())
+	indexObj, err := dataobj.FromBucket(ctx, indexBucket, indexPath, 0)
 	require.NoError(t, err)
 
 	// Extract the compacted log object paths from the postings section
@@ -377,7 +376,7 @@ func readCompactedObjectsFromIndex(ctx context.Context, t *testing.T, dataBucket
 	var out []compactedObject
 
 	for _, logPath := range logObjectPaths {
-		logObj, err := dataobj.FromBucket(ctx, dataBucket, logPath, 0, rangeio.DefaultRangesReader())
+		logObj, err := dataobj.FromBucket(ctx, dataBucket, logPath, 0)
 		require.NoError(t, err, "compacted log object must exist at %s", logPath)
 
 		streamApp := make(map[int64]string)
@@ -774,7 +773,7 @@ func TestDoLogObjectMerge_WritesIndexOverCompactedObjects(t *testing.T) {
 	require.True(t, ok, "index object must be written at %s", indexPath)
 
 	// Index contains sections for the tenant only
-	indexObj, err := dataobj.FromBucket(ctx, indexBucket, indexPath, 0, rangeio.DefaultRangesReader())
+	indexObj, err := dataobj.FromBucket(ctx, indexBucket, indexPath, 0)
 	require.NoError(t, err)
 	require.Equal(t, []string{tenant}, indexObj.Tenants())
 	kinds := make(map[string]bool)
@@ -836,7 +835,7 @@ func TestDoLogObjectMerge_IndexCoversAllSplitObjects(t *testing.T) {
 	require.GreaterOrEqual(t, len(objs), 2, "merge should split into multiple objects")
 
 	// Index postings section must reference all compacted log objects by path
-	indexObj, err := dataobj.FromBucket(ctx, indexBucket, indexPath, 0, rangeio.DefaultRangesReader())
+	indexObj, err := dataobj.FromBucket(ctx, indexBucket, indexPath, 0)
 	require.NoError(t, err)
 
 	referencedPaths := make(map[string]bool)
@@ -1012,7 +1011,7 @@ type appTS struct {
 // Filter(logs.CheckSection) enumeration the index builder used to assign them.
 func logsSectionIndexesForTenant(ctx context.Context, t *testing.T, bucket objstore.Bucket, path, tenant string) []int {
 	t.Helper()
-	obj, err := dataobj.FromBucket(ctx, bucket, path, 0, rangeio.DefaultRangesReader())
+	obj, err := dataobj.FromBucket(ctx, bucket, path, 0)
 	require.NoError(t, err)
 
 	var idxs []int
@@ -1028,7 +1027,7 @@ func logsSectionIndexesForTenant(ctx context.Context, t *testing.T, bucket objst
 // holds for the tenant, resolving stream IDs to their app label.
 func readLogObjectRecords(ctx context.Context, t *testing.T, bucket objstore.Bucket, path, tenant string) map[appTS]int {
 	t.Helper()
-	obj, err := dataobj.FromBucket(ctx, bucket, path, 0, rangeio.DefaultRangesReader())
+	obj, err := dataobj.FromBucket(ctx, bucket, path, 0)
 	require.NoError(t, err)
 
 	streamApp := make(map[int64]string)
@@ -1431,7 +1430,7 @@ func TestDoLogObjectMerge(t *testing.T) {
 		arts, err := oneArtifact(t)(c.doLogObjectMerge(ctx, &physical.LogMerge{Tenant: tenant, Runs: runs, OutputLevel: 2}))
 		require.NoError(t, err)
 
-		indexObj, err := dataobj.FromBucket(ctx, indexBucket, arts.Path, 0, rangeio.DefaultRangesReader())
+		indexObj, err := dataobj.FromBucket(ctx, indexBucket, arts.Path, 0)
 		require.NoError(t, err)
 		got, ok := indexObj.SizeLeveledCompaction()
 		require.True(t, ok)
@@ -1551,7 +1550,7 @@ type streamAgg struct {
 func readCompactedStreamAggs(ctx context.Context, t *testing.T, dataBucket, indexBucket objstore.Bucket, indexPath, tenant string) (declared, actual []streamAgg) {
 	t.Helper()
 
-	indexObj, err := dataobj.FromBucket(ctx, indexBucket, indexPath, 0, rangeio.DefaultRangesReader())
+	indexObj, err := dataobj.FromBucket(ctx, indexBucket, indexPath, 0)
 	require.NoError(t, err)
 
 	var logObjectPaths []string
@@ -1580,7 +1579,7 @@ func readCompactedStreamAggs(ctx context.Context, t *testing.T, dataBucket, inde
 	}
 
 	for _, logPath := range logObjectPaths {
-		logObj, err := dataobj.FromBucket(ctx, dataBucket, logPath, 0, rangeio.DefaultRangesReader())
+		logObj, err := dataobj.FromBucket(ctx, dataBucket, logPath, 0)
 		require.NoError(t, err, "compacted log object must exist at %s", logPath)
 
 		type streamMeta struct {
@@ -2050,7 +2049,7 @@ func outputLayouts(t *testing.T, dataBucket objstore.Bucket, sources ...string) 
 		if slices.Contains(sources, path) {
 			return nil
 		}
-		obj, err := dataobj.FromBucket(t.Context(), dataBucket, path, 0, rangeio.DefaultRangesReader())
+		obj, err := dataobj.FromBucket(t.Context(), dataBucket, path, 0)
 		require.NoError(t, err)
 		for _, sec := range obj.Sections().Filter(streams.CheckSection) {
 			opened, err := streams.Open(t.Context(), sec)
@@ -2083,7 +2082,7 @@ func logsPageBytes(t *testing.T, bucket objstore.Bucket, tenant string, paths ..
 	t.Helper()
 	var total int64
 	for _, path := range paths {
-		obj, err := dataobj.FromBucket(t.Context(), bucket, path, 0, rangeio.DefaultRangesReader())
+		obj, err := dataobj.FromBucket(t.Context(), bucket, path, 0)
 		require.NoError(t, err)
 		for _, section := range obj.Sections().Filter(logs.CheckSection) {
 			if section.Tenant != tenant {

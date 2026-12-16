@@ -14,7 +14,6 @@ import (
 	"github.com/grafana/loki/v3/pkg/dataobj"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/watermarks"
 	"github.com/grafana/loki/v3/pkg/util"
-	"github.com/grafana/loki/v3/pkg/util/rangeio"
 )
 
 // maxTableOfContentsSize is the largest ToC, in bytes, that readTableOfContents reads. It bounds the memory of one read,
@@ -183,8 +182,7 @@ func readAtMost(r io.Reader, size, limit int64) ([]byte, error) {
 // decodeTableOfContents returns the ToC in data as a data object. The object reads only data and keeps a reference to
 // it, so the caller must not modify data while it uses the object.
 func decodeTableOfContents(data []byte) (*dataobj.Object, error) {
-	// The object reads from memory and a ToC is small, so the reads use no buffer pool.
-	return dataobj.FromReaderAt(bytes.NewReader(data), int64(len(data)), rangeio.DefaultRangesReader())
+	return dataobj.FromReaderAt(bytes.NewReader(data), int64(len(data)))
 }
 
 // isNotFound reports whether err, or an error it wraps, is a not-found error

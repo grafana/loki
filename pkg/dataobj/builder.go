@@ -165,7 +165,7 @@ func (b *Builder) Flush() (*Object, io.Closer, error) {
 		return nil, nil, errors.Join(fmt.Errorf("building the range I/O config of the object: %w", err), snapshot.Close())
 	}
 
-	obj, err := FromReaderAt(snapshot, snapshot.Size(), rangeio.NewRangesReader(rangeIOConfig))
+	obj, err := FromReaderAt(snapshot, snapshot.Size(), WithRangesReader(rangeio.NewRangesReader(rangeIOConfig)))
 	if err != nil {
 		// The snapshot took over the buffered sections and is never handed to
 		// the caller, so closing it here is the only way to release them.

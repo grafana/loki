@@ -712,7 +712,7 @@ func TestExecuteIndexFilter(t *testing.T) {
 		artifact, err := oneArtifact(t)(v2.DecodeResultArtifacts(rec))
 		require.NoError(t, err)
 
-		obj, err := dataobj.FromBucket(ctx, bucket, artifact.Path, 0, rangeio.DefaultRangesReader())
+		obj, err := dataobj.FromBucket(ctx, bucket, artifact.Path, 0)
 		require.NoError(t, err)
 		got, ok := obj.SizeLeveledCompaction()
 		require.True(t, ok)
@@ -737,7 +737,7 @@ func TestExecuteIndexFilter(t *testing.T) {
 		artifact, err := oneArtifact(t)(v2.DecodeResultArtifacts(rec))
 		require.NoError(t, err)
 
-		obj, err := dataobj.FromBucket(ctx, bucket, artifact.Path, 0, rangeio.DefaultRangesReader())
+		obj, err := dataobj.FromBucket(ctx, bucket, artifact.Path, 0)
 		require.NoError(t, err)
 		got, ok := obj.SizeLeveledCompaction()
 		require.True(t, ok)

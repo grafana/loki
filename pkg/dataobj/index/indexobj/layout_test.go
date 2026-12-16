@@ -13,7 +13,6 @@ import (
 	"github.com/grafana/loki/v3/pkg/dataobj"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/stats"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/streams"
-	"github.com/grafana/loki/v3/pkg/util/rangeio"
 )
 
 func TestTenantLayout(t *testing.T) {
@@ -222,7 +221,7 @@ func openLegacyIndex(t *testing.T) *dataobj.Object {
 
 	data, err := os.ReadFile(filepath.Join("..", "..", "testdata", "legacy", "legacy-index.dataobj"))
 	require.NoError(t, err)
-	obj, err := dataobj.FromReaderAt(bytes.NewReader(data), int64(len(data)), rangeio.DefaultRangesReader())
+	obj, err := dataobj.FromReaderAt(bytes.NewReader(data), int64(len(data)))
 	require.NoError(t, err)
 	return obj
 }

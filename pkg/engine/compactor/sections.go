@@ -400,7 +400,7 @@ func openRunObjects(ctx context.Context, bucket objstore.Bucket, tenant string, 
 	}
 	opened := make([]openedIndex, 0, len(run.entries))
 	for _, entry := range run.entries {
-		obj, err := dataobj.FromBucket(ctx, bucket, entry.Path, prefetchBytes, rangesReader)
+		obj, err := dataobj.FromBucket(ctx, bucket, entry.Path, prefetchBytes, dataobj.WithRangesReader(rangesReader))
 		if err != nil {
 			return nil, fmt.Errorf("open source index tenant=%s index=%s: %w", tenant, entry.Path, err)
 		}

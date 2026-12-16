@@ -100,11 +100,11 @@ func NewObjectOpener(bucket objstore.BucketReader, tenant string, prefetchBytes 
 //
 // Safe for concurrent use.
 func (o *ObjectOpener) open(ctx context.Context, path string) (*openObject, error) {
-	openOpts := []dataobj.OpenOption{dataobj.WithMetadataCache(o.metadataCache)}
+	openOpts := []dataobj.OpenOption{dataobj.WithMetadataCache(o.metadataCache), dataobj.WithRangesReader(o.rangesReader)}
 	if o.metadataPrefetcher != nil {
 		openOpts = append(openOpts, dataobj.WithMetadataPrefetcher(o.metadataPrefetcher, o.metadataPrefetchSet))
 	}
-	opened, err := dataobj.FromBucket(ctx, o.bucket, path, o.prefetchBytes, o.rangesReader, openOpts...)
+	opened, err := dataobj.FromBucket(ctx, o.bucket, path, o.prefetchBytes, openOpts...)
 	if err != nil {
 		return nil, fmt.Errorf("opening data object %q: %w", path, err)
 	}
