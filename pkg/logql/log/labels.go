@@ -646,9 +646,10 @@ func (b *LabelsBuilder) LabelsResult() LabelsResult {
 	return b.labelsResult(false)
 }
 
-// labelsResult returns the LabelsResult from the builder, without
-// the labels that have an empty value when dropEmpty is true.
-func (b *LabelsBuilder) labelsResult(dropEmpty bool) LabelsResult {
+// labelsResult returns the LabelsResult from the builder. For a metric sample, it drops the labels
+// that have an empty value, and a __error_details__ that has no __error__: a line whose error a
+// stage dropped counts as a success, as it does with grouping.
+func (b *LabelsBuilder) labelsResult(metric bool) LabelsResult {
 	// unchanged path.
 	if !b.hasDel() && !b.hasAdd() && !b.HasErr() {
 		return b.currentResult
@@ -656,8 +657,10 @@ func (b *LabelsBuilder) labelsResult(dropEmpty bool) LabelsResult {
 
 	// Get all labels at once and sort them without allocations.
 	b.buf = b.UnsortedLabels(b.buf)
-	if dropEmpty {
-		b.buf = slices.DeleteFunc(b.buf, func(l labels.Label) bool { return l.Value == "" })
+	if metric {
+		b.buf = slices.DeleteFunc(b.buf, func(l labels.Label) bool {
+			return l.Value == "" || (l.Name == logqlerr.ErrorDetailsLabel && !b.HasErr())
+		})
 	}
 	sortLabelPairsByName(b.buf)
 	hash := b.HashSorted(b.buf)
