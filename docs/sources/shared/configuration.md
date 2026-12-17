@@ -5178,6 +5178,19 @@ store:
   # CLI flag: -logline-store.min-date
   [min_date: <string> | default = ""]
 
+index_progress:
+  # How the logline ingester cutoff is computed. One of: off, dry_run, live. Off
+  # never reads Kafka and the cutoff stays at query_ingesters_within. Dry_run
+  # reads the builder's committed offsets and records the cutoff it would have
+  # used, but queries keep query_ingesters_within. Live uses the computed
+  # cutoff.
+  # CLI flag: -logline-index-progress.mode
+  [mode: <string> | default = "off"]
+
+  # How often to read the builder consumer group's committed offsets.
+  # CLI flag: -logline-index-progress.poll-interval
+  [poll_interval: <duration> | default = 1m]
+
 builder:
   kafka:
     # Comma-separated Kafka broker list. Defaults to the root kafka_config
@@ -5340,30 +5353,6 @@ query:
   # ranges still cover every match. 0 disables the limit.
   # CLI flag: -logline-query.max-hint-ranges-per-request
   [max_hint_ranges_per_request: <int> | default = 100000]
-
-  ingester_cutoff:
-    # How the logline ingester cutoff is computed. One of: off, dry_run, live.
-    # Off never reads Kafka and the cutoff stays at query_ingesters_within.
-    # Dry_run reads the builder's committed offsets and records the cutoff it
-    # would have used, but queries keep query_ingesters_within. Live uses the
-    # computed cutoff.
-    # CLI flag: -logline-query.ingester-cutoff.mode
-    [mode: <string> | default = "off"]
-
-    # How often to read the builder consumer group's committed offsets.
-    # CLI flag: -logline-query.ingester-cutoff.poll-interval
-    [poll_interval: <duration> | default = 1m]
-
-    # How old an offset read may be before the ingester cutoff stays at
-    # query_ingesters_within.
-    # CLI flag: -logline-query.ingester-cutoff.max-age
-    [max_age: <duration> | default = 3m]
-
-    # Most active indexes one shard may overlap a read. Unsharded indexes count
-    # as one shard. 0 leaves the cutoff at the last-indexed cutoff, which can be
-    # newer or older than query_ingesters_within.
-    # CLI flag: -logline-query.ingester-cutoff.max-indexes-per-shard
-    [max_indexes_per_shard: <int> | default = 0]
 
 correctness:
   # Comma-separated Loki query endpoint base URLs
