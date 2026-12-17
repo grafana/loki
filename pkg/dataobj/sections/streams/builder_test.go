@@ -190,6 +190,46 @@ func TestBuilder_AppendValue(t *testing.T) {
 	})
 }
 
+func TestBuilder_StreamCount(t *testing.T) {
+	newBuilder := func() *streams.Builder {
+		return streams.NewBuilder(nil, 1024, 0, streams.DefaultShardLayout())
+	}
+
+	t.Run("returns zero for a builder without streams", func(t *testing.T) {
+		require.Zero(t, newBuilder().StreamCount())
+	})
+
+	t.Run("counts each distinct label set once", func(t *testing.T) {
+		b := newBuilder()
+
+		b.Record(labels.FromStrings("app", "foo"), time.Unix(10, 0), 10)
+		b.Record(labels.FromStrings("app", "foo"), time.Unix(11, 0), 10)
+		b.Record(labels.FromStrings("app", "bar"), time.Unix(12, 0), 10)
+
+		require.Equal(t, 2, b.StreamCount())
+	})
+
+	t.Run("returns zero after Flush", func(t *testing.T) {
+		b := newBuilder()
+		b.Record(labels.FromStrings("app", "foo"), time.Unix(10, 0), 10)
+
+		_, closer, err := buildObject(b)
+		require.NoError(t, err)
+		require.NoError(t, closer.Close())
+
+		require.Zero(t, b.StreamCount())
+	})
+
+	t.Run("returns zero after Reset", func(t *testing.T) {
+		b := newBuilder()
+		b.Record(labels.FromStrings("app", "foo"), time.Unix(10, 0), 10)
+
+		b.Reset()
+
+		require.Zero(t, b.StreamCount())
+	})
+}
+
 func copyLabels(in labels.Labels) labels.Labels {
 	builder := labels.NewScratchBuilder(in.Len())
 

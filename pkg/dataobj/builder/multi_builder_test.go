@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"strings"
 	"testing"
 	"time"
 
@@ -28,7 +29,7 @@ func windowEntry(window time.Time, offset time.Duration, line string) push.Entry
 
 func TestMultiObjectBuilder_AppendSplitsAcrossWindows(t *testing.T) {
 	factory := newTestBuilderFactory()
-	m := NewMultiObjectBuilder(factory, math.MaxInt, newTestWatermarks(), testOverrides{})
+	m := NewMultiObjectBuilder(factory, noLimits, newTestWatermarks(), testOverrides{})
 
 	w1 := time.Date(2026, time.April, 17, 0, 0, 0, 0, time.UTC)
 	w2 := w1.Add(metastore.MetastoreWindowSize)
@@ -57,7 +58,7 @@ func TestMultiObjectBuilder_AppendSplitsAcrossWindows(t *testing.T) {
 
 func TestMultiObjectBuilder_AppendSplitsAcrossTenantsAndWindows(t *testing.T) {
 	factory := newTestBuilderFactory()
-	m := NewMultiObjectBuilder(factory, math.MaxInt, newTestWatermarks(), testOverrides{})
+	m := NewMultiObjectBuilder(factory, noLimits, newTestWatermarks(), testOverrides{})
 
 	w1 := time.Date(2026, time.April, 17, 0, 0, 0, 0, time.UTC)
 	w2 := w1.Add(metastore.MetastoreWindowSize)
@@ -96,7 +97,7 @@ func TestMultiObjectBuilder_AppendSplitsAcrossTenantsAndWindows(t *testing.T) {
 
 func TestMultiObjectBuilder_AppendReusesBuilderForSameWindow(t *testing.T) {
 	factory := newTestBuilderFactory()
-	m := NewMultiObjectBuilder(factory, math.MaxInt, newTestWatermarks(), testOverrides{})
+	m := NewMultiObjectBuilder(factory, noLimits, newTestWatermarks(), testOverrides{})
 
 	w1 := time.Date(2026, time.April, 17, 0, 0, 0, 0, time.UTC)
 
@@ -117,7 +118,7 @@ func TestMultiObjectBuilder_AppendReusesBuilderForSameWindow(t *testing.T) {
 
 func TestMultiObjectBuilder_GetBuildersSorted(t *testing.T) {
 	factory := newTestBuilderFactory()
-	m := NewMultiObjectBuilder(factory, math.MaxInt, newTestWatermarks(), testOverrides{})
+	m := NewMultiObjectBuilder(factory, noLimits, newTestWatermarks(), testOverrides{})
 
 	w1 := time.Date(2026, time.April, 17, 0, 0, 0, 0, time.UTC)
 	w2 := w1.Add(metastore.MetastoreWindowSize)
@@ -141,41 +142,231 @@ func TestMultiObjectBuilder_GetBuildersSorted(t *testing.T) {
 	require.Equal(t, w3, truncatedWindow(t, builders[2].inTime))
 }
 
-func TestMultiObjectBuilder_IsFullBoundsTotalMemory(t *testing.T) {
-	factory := newTestBuilderFactory()
-	m := NewMultiObjectBuilder(factory, math.MaxInt, newTestWatermarks(), testOverrides{})
+// appendThenFailBuilder appends the stream and then returns an error, like a
+// builder whose append fails after it added some lines.
+type appendThenFailBuilder struct{ logsBuilder }
 
+func (b appendThenFailBuilder) Append(stream logproto.Stream, recTime time.Time) error {
+	if err := b.logsBuilder.Append(stream, recTime); err != nil {
+		return err
+	}
+	return errors.New("append failed after it added lines")
+}
+
+func TestMultiObjectBuilder_BufferedRecords(t *testing.T) {
+	w1 := time.Date(2026, time.April, 17, 0, 0, 0, 0, time.UTC)
+	appendLines := func(m *MultiObjectBuilder, lineSize, entries int) error {
+		batch := make([]push.Entry, entries)
+		for i := range batch {
+			batch[i] = windowEntry(w1, time.Duration(i)*time.Second, strings.Repeat("a", lineSize))
+		}
+		return appendToTestBuilder(m, "tenant", logproto.Stream{Labels: `{app="foo"}`, Entries: batch}, w1)
+	}
+
+	t.Run("adds the records of each append", func(t *testing.T) {
+		m := NewMultiObjectBuilder(newTestBuilderFactory(), noLimits, newTestWatermarks(), testOverrides{})
+
+		require.NoError(t, appendLines(m, 10, 7))
+		require.NoError(t, appendLines(m, 10, 5))
+
+		require.Equal(t, 12, m.BufferedRecords())
+	})
+
+	t.Run("subtracts the records that a builder encodes in a section", func(t *testing.T) {
+		m := NewMultiObjectBuilder(newTestBuilderFactory(), noLimits, newTestWatermarks(), testOverrides{})
+
+		require.NoError(t, appendLines(m, 1<<20, 5))
+
+		builders := m.getBuilders()
+		require.Len(t, builders, 1)
+		require.Less(t, builders[0].inTime.BufferedRecords(), 5)
+		require.Equal(t, builders[0].inTime.BufferedRecords(), m.BufferedRecords())
+	})
+
+	t.Run("counts the lines that a failed append added to a builder", func(t *testing.T) {
+		m := NewMultiObjectBuilder(newTestBuilderFactory(), noLimits, newTestWatermarks(), testOverrides{})
+		require.NoError(t, appendLines(m, 10, 3))
+		builders := m.getBuilders()
+		require.Len(t, builders, 1)
+		builders[0].inTime = appendThenFailBuilder{builders[0].inTime}
+
+		require.Error(t, appendLines(m, 10, 4))
+
+		require.Equal(t, 7, m.BufferedRecords())
+		require.Equal(t, builders[0].inTime.BufferedRecords(), m.BufferedRecords())
+	})
+}
+
+func TestMultiObjectBuilder_BufferedStreams(t *testing.T) {
+	w1 := time.Date(2026, time.April, 17, 0, 0, 0, 0, time.UTC)
+	appendStream := func(m *MultiObjectBuilder, labels string) error {
+		entries := []push.Entry{windowEntry(w1, time.Second, "line")}
+		return appendToTestBuilder(m, "tenant", logproto.Stream{Labels: labels, Entries: entries}, w1)
+	}
+
+	t.Run("counts each distinct stream once", func(t *testing.T) {
+		m := NewMultiObjectBuilder(newTestBuilderFactory(), noLimits, newTestWatermarks(), testOverrides{})
+
+		require.NoError(t, appendStream(m, `{app="foo"}`))
+		require.NoError(t, appendStream(m, `{app="foo"}`))
+		require.NoError(t, appendStream(m, `{app="bar"}`))
+
+		require.Equal(t, 2, m.BufferedStreams())
+	})
+
+	t.Run("sums the streams of the in-time and the late builders of one window", func(t *testing.T) {
+		rec := testWindow1.Add(6 * time.Hour)
+		m := NewMultiObjectBuilder(newTestBuilderFactory(), noLimits, newTestWatermarks(), constThreshold(testLateThreshold))
+		_, err := m.Append(t.Context(), "tenant", lateAndFreshStream(rec, "1"), rec, 1)
+		require.NoError(t, err)
+		builders := m.getBuilders()
+		require.Len(t, builders, 1)
+		inTime := builders[0].inTime.BufferedStreams()
+		late := builders[0].late.BufferedStreams()
+		require.Positive(t, inTime)
+		require.Positive(t, late)
+
+		require.Equal(t, inTime+late, m.BufferedStreams())
+	})
+
+	t.Run("counts zero after a reset", func(t *testing.T) {
+		m := NewMultiObjectBuilder(newTestBuilderFactory(), noLimits, newTestWatermarks(), testOverrides{})
+		require.NoError(t, appendStream(m, `{app="foo"}`))
+		require.Positive(t, m.BufferedStreams())
+
+		m.Reset(1)
+
+		require.Zero(t, m.BufferedStreams())
+	})
+}
+
+func TestMultiObjectBuilder_IsFull(t *testing.T) {
 	w1 := time.Date(2026, time.April, 17, 0, 0, 0, 0, time.UTC)
 	w2 := w1.Add(metastore.MetastoreWindowSize)
 
-	// Fill a single window and record its size.
-	require.NoError(t, appendToTestBuilder(m, "tenant", logproto.Stream{
-		Labels:  `{app="foo"}`,
-		Entries: []push.Entry{windowEntry(w1, time.Minute, "some log line")},
-	}, w1))
-	single := m.GetEstimatedCompressedSize()
-	require.Positive(t, single)
-	require.False(t, m.IsFull())
+	tinyEntries := func(window time.Time) []push.Entry {
+		entries := make([]push.Entry, 500)
+		for i := range entries {
+			entries[i] = windowEntry(window, time.Duration(i)*time.Second, "a")
+		}
+		return entries
+	}
+	appendTiny := func(t *testing.T, m *MultiObjectBuilder, window time.Time) {
+		t.Helper()
+		require.NoError(t, appendToTestBuilder(m, "tenant", logproto.Stream{Labels: `{app="foo"}`, Entries: tinyEntries(window)}, w1))
+	}
 
-	// Fill a second window with comparable data; the total now exceeds a
-	// single window's footprint.
-	require.NoError(t, appendToTestBuilder(m, "tenant", logproto.Stream{
-		Labels:  `{app="foo"}`,
-		Entries: []push.Entry{windowEntry(w2, time.Minute, "some log line")},
-	}, w1))
-	total := m.GetEstimatedCompressedSize()
-	require.Greater(t, total, single)
+	t.Run("sums the compressed sizes across windows", func(t *testing.T) {
+		m := NewMultiObjectBuilder(newTestBuilderFactory(), noLimits, newTestWatermarks(), testOverrides{})
 
-	// With a target equal to a single window's size, neither builder is full on
-	// its own, but the group reports full because fullness is driven by the
-	// *sum* across windows.
-	m.maxBufferedBytes = single
-	require.True(t, m.IsFull())
+		require.NoError(t, appendToTestBuilder(m, "tenant", logproto.Stream{
+			Labels:  `{app="foo"}`,
+			Entries: []push.Entry{windowEntry(w1, time.Minute, "some log line")},
+		}, w1))
+		single := m.GetEstimatedCompressedSize()
+		require.Positive(t, single)
+		require.False(t, m.IsFull())
+
+		require.NoError(t, appendToTestBuilder(m, "tenant", logproto.Stream{
+			Labels:  `{app="foo"}`,
+			Entries: []push.Entry{windowEntry(w2, time.Minute, "some log line")},
+		}, w1))
+		require.Greater(t, m.GetEstimatedCompressedSize(), single)
+
+		m.limits.CompressedSize = uint64(single)
+		require.True(t, m.IsFull())
+	})
+
+	t.Run("sums the buffered records across windows", func(t *testing.T) {
+		m := NewMultiObjectBuilder(newTestBuilderFactory(), noLimits, newTestWatermarks(), testOverrides{})
+		appendTiny(t, m, w1)
+		single := m.BufferedRecords()
+		require.Positive(t, single)
+
+		appendTiny(t, m, w2)
+
+		require.Greater(t, m.BufferedRecords(), single)
+		m.limits.Records = uint64(single)
+		require.True(t, m.IsFull())
+	})
+
+	t.Run("sums the buffered streams across windows", func(t *testing.T) {
+		m := NewMultiObjectBuilder(newTestBuilderFactory(), noLimits, newTestWatermarks(), testOverrides{})
+		appendTiny(t, m, w1)
+		single := m.BufferedStreams()
+		require.Positive(t, single)
+
+		appendTiny(t, m, w2)
+
+		require.Greater(t, m.BufferedStreams(), single)
+		m.limits.Streams = uint64(single)
+		require.True(t, m.IsFull())
+	})
+
+	t.Run("sums the buffered records of the in-time and the late builders of one window", func(t *testing.T) {
+		rec := testWindow1.Add(6 * time.Hour)
+		m := NewMultiObjectBuilder(newTestBuilderFactory(), noLimits, newTestWatermarks(), constThreshold(testLateThreshold))
+		_, err := m.Append(t.Context(), "tenant", lateAndFreshStream(rec, "1"), rec, 1)
+		require.NoError(t, err)
+		builders := m.getBuilders()
+		require.Len(t, builders, 1)
+		inTime := builders[0].inTime.BufferedRecords()
+		late := builders[0].late.BufferedRecords()
+		require.Positive(t, inTime)
+		require.Positive(t, late)
+
+		require.Equal(t, inTime+late, m.BufferedRecords())
+		m.limits.Records = uint64(inTime)
+		require.True(t, m.IsFull())
+	})
+
+	t.Run("applies each limit to its own measure", func(t *testing.T) {
+		probe := NewMultiObjectBuilder(newTestBuilderFactory(), noLimits, newTestWatermarks(), testOverrides{})
+		appendTiny(t, probe, w1)
+		size, records, streams := probe.GetEstimatedCompressedSize(), probe.BufferedRecords(), probe.BufferedStreams()
+		require.Positive(t, size)
+		require.Positive(t, records)
+		require.Positive(t, streams)
+
+		for _, tc := range []struct {
+			name   string
+			limits MultiObjectBuilderLimits
+			full   bool
+		}{
+			{name: "reports full when the compressed size exceeds its limit", limits: MultiObjectBuilderLimits{CompressedSize: uint64(size - 1), Records: math.MaxUint64, Streams: math.MaxUint64}, full: true},
+			{name: "reports not full when the compressed size equals its limit", limits: MultiObjectBuilderLimits{CompressedSize: uint64(size), Records: math.MaxUint64, Streams: math.MaxUint64}},
+			{name: "reports full when the number of records exceeds its limit", limits: MultiObjectBuilderLimits{CompressedSize: math.MaxUint64, Records: uint64(records - 1), Streams: math.MaxUint64}, full: true},
+			{name: "reports not full when the number of records equals its limit", limits: MultiObjectBuilderLimits{CompressedSize: math.MaxUint64, Records: uint64(records), Streams: math.MaxUint64}},
+			{name: "reports full when the number of streams exceeds its limit", limits: MultiObjectBuilderLimits{CompressedSize: math.MaxUint64, Records: math.MaxUint64, Streams: uint64(streams - 1)}, full: true},
+			{name: "reports not full when the number of streams equals its limit", limits: MultiObjectBuilderLimits{CompressedSize: math.MaxUint64, Records: math.MaxUint64, Streams: uint64(streams)}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				m := NewMultiObjectBuilder(newTestBuilderFactory(), tc.limits, newTestWatermarks(), testOverrides{})
+				appendTiny(t, m, w1)
+
+				require.Equal(t, tc.full, m.IsFull())
+			})
+		}
+	})
+
+	t.Run("reports not full for an empty group when the limits are zero", func(t *testing.T) {
+		m := NewMultiObjectBuilder(newTestBuilderFactory(), MultiObjectBuilderLimits{}, newTestWatermarks(), testOverrides{})
+
+		require.False(t, m.IsFull())
+	})
+
+	t.Run("reports full for a group with a record when the limits are zero", func(t *testing.T) {
+		m := NewMultiObjectBuilder(newTestBuilderFactory(), MultiObjectBuilderLimits{}, newTestWatermarks(), testOverrides{})
+
+		appendTiny(t, m, w1)
+
+		require.True(t, m.IsFull())
+	})
 }
 
 func TestMultiObjectBuilder_AppendDoesNotKeepEmptyBuilderOnError(t *testing.T) {
 	factory := newTestBuilderFactory()
-	m := NewMultiObjectBuilder(factory, math.MaxInt, newTestWatermarks(), testOverrides{})
+	m := NewMultiObjectBuilder(factory, noLimits, newTestWatermarks(), testOverrides{})
 
 	w1 := time.Date(2026, time.April, 17, 0, 0, 0, 0, time.UTC)
 	// Invalid labels make the underlying builder's Append fail.
@@ -192,7 +383,7 @@ func TestMultiObjectBuilder_AppendDoesNotKeepEmptyBuilderOnError(t *testing.T) {
 func TestMultiObjectBuilder_AppendPropagatesFactoryError(t *testing.T) {
 	factory := newTestBuilderFactory()
 	factory.failAt = 0 // fail to create the very first builder
-	m := NewMultiObjectBuilder(factory, math.MaxInt, newTestWatermarks(), testOverrides{})
+	m := NewMultiObjectBuilder(factory, noLimits, newTestWatermarks(), testOverrides{})
 
 	w1 := time.Date(2026, time.April, 17, 0, 0, 0, 0, time.UTC)
 	err := appendToTestBuilder(m, "tenant", logproto.Stream{
@@ -207,7 +398,7 @@ func TestMultiObjectBuilder_AppendPropagatesFactoryError(t *testing.T) {
 func TestMultiObjectBuilder_Reset(t *testing.T) {
 	factory := newTestBuilderFactory()
 	watermarks := newTestWatermarks()
-	m := NewMultiObjectBuilder(factory, math.MaxInt, watermarks, testOverrides{})
+	m := NewMultiObjectBuilder(factory, noLimits, watermarks, testOverrides{})
 
 	w1 := time.Date(2026, time.April, 17, 0, 0, 0, 0, time.UTC)
 	require.NoError(t, appendToTestBuilder(m, "tenant", logproto.Stream{
@@ -216,11 +407,13 @@ func TestMultiObjectBuilder_Reset(t *testing.T) {
 	}, w1))
 	require.NotEmpty(t, m.getBuilders())
 	require.Positive(t, m.GetEstimatedCompressedSize())
+	require.Positive(t, m.BufferedRecords())
 
 	readsBefore := readSamples(t, watermarks, resultOK)
 	m.Reset(7)
 	require.Empty(t, m.getBuilders())
 	require.Equal(t, 0, m.GetEstimatedCompressedSize())
+	require.Zero(t, m.BufferedRecords())
 	require.False(t, m.IsFull())
 
 	// The cache keeps the ToC of the dropped builder at the flush offset.
@@ -250,7 +443,7 @@ func TestMultiObjectBuilder_AppendWatermarks(t *testing.T) {
 		bucket := objstore.NewInMemBucket()
 		writeTestWatermark(t, bucket, "tenant", testWindow1, 10)
 		factory := newTestBuilderFactory()
-		m := NewMultiObjectBuilder(factory, math.MaxInt, newBucketWatermarks(bucket), testOverrides{})
+		m := NewMultiObjectBuilder(factory, noLimits, newBucketWatermarks(bucket), testOverrides{})
 
 		res, err := m.Append(t.Context(), "tenant", stream, testWindow1, 10)
 		require.NoError(t, err)
@@ -269,7 +462,7 @@ func TestMultiObjectBuilder_AppendWatermarks(t *testing.T) {
 		writeTestWatermark(t, bucket, "tenant", testWindow1, 10)
 		w := newBucketWatermarks(bucket)
 		w.entries = newWatermarkEntries(1)
-		m := NewMultiObjectBuilder(newTestBuilderFactory(), math.MaxInt, w, testOverrides{})
+		m := NewMultiObjectBuilder(newTestBuilderFactory(), noLimits, w, testOverrides{})
 		_, err := m.Append(t.Context(), "tenant", stream, testWindow1, 11)
 		require.NoError(t, err)
 		// Another ToC pushes the first one out of the cache of one entry.
@@ -295,7 +488,7 @@ func TestMultiObjectBuilder_AppendWatermarks(t *testing.T) {
 		bucket := objstore.NewInMemBucket()
 		writeTestWatermark(t, bucket, "tenant", testWindow1, 10)
 		w := newBucketWatermarks(bucket)
-		m := NewMultiObjectBuilder(newTestBuilderFactory(), math.MaxInt, w, testOverrides{})
+		m := NewMultiObjectBuilder(newTestBuilderFactory(), noLimits, w, testOverrides{})
 		tocs := []struct {
 			tenant string
 			window time.Time
@@ -398,7 +591,7 @@ func TestMultiObjectBuilder_LateLogs(t *testing.T) {
 	rec := testWindow1.Add(6 * time.Hour)
 
 	newGroup := func(threshold time.Duration) *MultiObjectBuilder {
-		return NewMultiObjectBuilder(newTestBuilderFactory(), math.MaxInt, newTestWatermarks(), constThreshold(threshold))
+		return NewMultiObjectBuilder(newTestBuilderFactory(), noLimits, newTestWatermarks(), constThreshold(threshold))
 	}
 
 	for _, tc := range []struct {
@@ -444,7 +637,7 @@ func TestMultiObjectBuilder_LateLogs(t *testing.T) {
 	})
 
 	t.Run("separates late lines only for tenants with a threshold", func(t *testing.T) {
-		m := NewMultiObjectBuilder(newTestBuilderFactory(), math.MaxInt, newTestWatermarks(), testOverrides{threshold: func(tenant string) time.Duration {
+		m := NewMultiObjectBuilder(newTestBuilderFactory(), noLimits, newTestWatermarks(), testOverrides{threshold: func(tenant string) time.Duration {
 			if tenant == "separated" {
 				return testLateThreshold
 			}
@@ -483,7 +676,7 @@ func TestMultiObjectBuilder_LateLogs(t *testing.T) {
 	t.Run("keeps the in-time lines and reports them when creating the late builder fails", func(t *testing.T) {
 		factory := newTestBuilderFactory()
 		factory.failAt = 1
-		m := NewMultiObjectBuilder(factory, math.MaxInt, newTestWatermarks(), constThreshold(testLateThreshold))
+		m := NewMultiObjectBuilder(factory, noLimits, newTestWatermarks(), constThreshold(testLateThreshold))
 
 		res, err := m.Append(t.Context(), "tenant", lateAndFreshStream(rec, "1"), rec, 5)
 
@@ -497,7 +690,7 @@ func TestMultiObjectBuilder_LateLogs(t *testing.T) {
 	t.Run("stores no group when creating the first builder fails", func(t *testing.T) {
 		factory := newTestBuilderFactory()
 		factory.failAt = 0
-		m := NewMultiObjectBuilder(factory, math.MaxInt, newTestWatermarks(), constThreshold(testLateThreshold))
+		m := NewMultiObjectBuilder(factory, noLimits, newTestWatermarks(), constThreshold(testLateThreshold))
 
 		res, err := m.Append(t.Context(), "tenant", lateAndFreshStream(rec, "1"), rec, 5)
 
@@ -508,7 +701,7 @@ func TestMultiObjectBuilder_LateLogs(t *testing.T) {
 
 	t.Run("follows a threshold that changes at runtime", func(t *testing.T) {
 		threshold := time.Duration(0)
-		m := NewMultiObjectBuilder(newTestBuilderFactory(), math.MaxInt, newTestWatermarks(), testOverrides{threshold: func(string) time.Duration { return threshold }})
+		m := NewMultiObjectBuilder(newTestBuilderFactory(), noLimits, newTestWatermarks(), testOverrides{threshold: func(string) time.Duration { return threshold }})
 
 		_, err := m.Append(t.Context(), "tenant", lateAndFreshStream(rec, "1"), rec, 1)
 		require.NoError(t, err)
@@ -534,7 +727,7 @@ func TestMultiObjectBuilder_LateLogs(t *testing.T) {
 	t.Run("drops the window that the watermark covers and keeps the other window of the same record", func(t *testing.T) {
 		bucket := objstore.NewInMemBucket()
 		writeTestWatermark(t, bucket, "tenant", testWindow1, 10)
-		m := NewMultiObjectBuilder(newTestBuilderFactory(), math.MaxInt, newBucketWatermarks(bucket), constThreshold(testLateThreshold))
+		m := NewMultiObjectBuilder(newTestBuilderFactory(), noLimits, newBucketWatermarks(bucket), constThreshold(testLateThreshold))
 		rec2 := testWindow2.Add(6 * time.Hour)
 		stream := logproto.Stream{Labels: `{app="foo"}`, Entries: []push.Entry{
 			{Timestamp: testWindow1.Add(6 * time.Hour), Line: "w1-late"},
@@ -571,9 +764,9 @@ func TestMultiObjectBuilder_LateLogs(t *testing.T) {
 		require.Positive(t, scopedBuilders[0].late.GetEstimatedCompressedSize())
 		sum := scopedBuilders[0].inTime.GetEstimatedCompressedSize() + scopedBuilders[0].late.GetEstimatedCompressedSize()
 		require.Equal(t, sum, m.GetEstimatedCompressedSize())
-		m.maxBufferedBytes = sum - 1
+		m.limits.CompressedSize = uint64(sum - 1)
 		require.True(t, m.IsFull())
-		m.maxBufferedBytes = sum
+		m.limits.CompressedSize = uint64(sum)
 		require.False(t, m.IsFull())
 	})
 
@@ -581,7 +774,7 @@ func TestMultiObjectBuilder_LateLogs(t *testing.T) {
 		bucket := objstore.NewInMemBucket()
 		writeTestWatermark(t, bucket, "tenant", testWindow1, 10)
 		factory := newTestBuilderFactory()
-		m := NewMultiObjectBuilder(factory, math.MaxInt, newBucketWatermarks(bucket), constThreshold(testLateThreshold))
+		m := NewMultiObjectBuilder(factory, noLimits, newBucketWatermarks(bucket), constThreshold(testLateThreshold))
 
 		res, err := m.Append(t.Context(), "tenant", lateAndFreshStream(rec, "1"), rec, 10)
 		require.NoError(t, err)
@@ -598,7 +791,7 @@ func TestMultiObjectBuilder_LateLogs(t *testing.T) {
 		bucket := objstore.NewInMemBucket()
 		writeTestWatermark(t, bucket, "tenant", testWindow1, 10)
 		watermarks := newBucketWatermarks(bucket)
-		m := NewMultiObjectBuilder(newTestBuilderFactory(), math.MaxInt, watermarks, constThreshold(testLateThreshold))
+		m := NewMultiObjectBuilder(newTestBuilderFactory(), noLimits, watermarks, constThreshold(testLateThreshold))
 		fresh := logproto.Stream{Labels: `{app="foo"}`, Entries: []push.Entry{{Timestamp: rec, Line: "fresh"}}}
 
 		_, err := m.Append(t.Context(), "tenant", fresh, rec, 11)
@@ -653,7 +846,7 @@ func TestMultiObjectBuilder_LateLogsOffOutput(t *testing.T) {
 	}
 
 	t.Run("builds the same object as a plain builder when the separation is off", func(t *testing.T) {
-		m := NewMultiObjectBuilder(newTestBuilderFactory(), math.MaxInt, newTestWatermarks(), testOverrides{})
+		m := NewMultiObjectBuilder(newTestBuilderFactory(), noLimits, newTestWatermarks(), testOverrides{})
 		for i, s := range streams {
 			_, err := m.Append(t.Context(), "tenant", s, rec, int64(i))
 			require.NoError(t, err)
@@ -665,7 +858,7 @@ func TestMultiObjectBuilder_LateLogsOffOutput(t *testing.T) {
 	})
 
 	t.Run("builds the same object when the separation is on and no line is late", func(t *testing.T) {
-		m := NewMultiObjectBuilder(newTestBuilderFactory(), math.MaxInt, newTestWatermarks(), constThreshold(24*time.Hour))
+		m := NewMultiObjectBuilder(newTestBuilderFactory(), noLimits, newTestWatermarks(), constThreshold(24*time.Hour))
 		for i, s := range streams {
 			_, err := m.Append(t.Context(), "tenant", s, rec, int64(i))
 			require.NoError(t, err)
@@ -682,7 +875,7 @@ func TestMultiObjectBuilder_AppendRetention(t *testing.T) {
 	const retention = 7 * 24 * time.Hour
 	cutoff := now.Add(-retention - expiredLineBuffer)
 	newBuilder := func(watermarks *watermarkCache, retention time.Duration) *MultiObjectBuilder {
-		m := NewMultiObjectBuilder(newTestBuilderFactory(), math.MaxInt, watermarks, testOverrides{retention: retention})
+		m := NewMultiObjectBuilder(newTestBuilderFactory(), noLimits, watermarks, testOverrides{retention: retention})
 		m.now = func() time.Time { return now }
 		return m
 	}
@@ -754,7 +947,7 @@ func TestMultiObjectBuilder_AppendRetention(t *testing.T) {
 	})
 
 	t.Run("drops expired lines and splits the others into in-time and late builders", func(t *testing.T) {
-		m := NewMultiObjectBuilder(newTestBuilderFactory(), math.MaxInt, newTestWatermarks(), testOverrides{retention: retention, threshold: func(string) time.Duration { return 30 * time.Minute }})
+		m := NewMultiObjectBuilder(newTestBuilderFactory(), noLimits, newTestWatermarks(), testOverrides{retention: retention, threshold: func(string) time.Duration { return 30 * time.Minute }})
 		m.now = func() time.Time { return now }
 
 		res, err := m.Append(t.Context(), "tenant", stream(cutoff.Add(-time.Hour), now.Add(-45*time.Minute), now), now, 0)
@@ -780,7 +973,7 @@ func TestMultiObjectBuilder_AppendRetention(t *testing.T) {
 	t.Run("keeps the cutoff of a tenant when the clock and the period change until the next Reset", func(t *testing.T) {
 		period := retention
 		overrides := &changingRetention{period: &period}
-		m := NewMultiObjectBuilder(newTestBuilderFactory(), math.MaxInt, newTestWatermarks(), overrides)
+		m := NewMultiObjectBuilder(newTestBuilderFactory(), noLimits, newTestWatermarks(), overrides)
 		clock := now
 		m.now = func() time.Time { return clock }
 		line := cutoff.Add(time.Hour)

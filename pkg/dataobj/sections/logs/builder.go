@@ -183,6 +183,12 @@ func (b *Builder) UncompressedSize() int {
 	return b.recordsUncompressedSize
 }
 
+// RecordCount returns the number of buffered records. Flush and Reset set it
+// to zero.
+func (b *Builder) RecordCount() int {
+	return len(b.records)
+}
+
 // EstimatedCompressedSize returns the estimated compressed size of the Logs
 // section in bytes.
 //

@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -695,7 +694,7 @@ func TestFlushCommitter_LateLogs(t *testing.T) {
 	}
 	newBuilders := func(t *testing.T) []*tocScopedBuilders {
 		t.Helper()
-		m := NewMultiObjectBuilder(newTestBuilderFactory(), math.MaxInt, newTestWatermarks(), constThreshold(testLateThreshold))
+		m := NewMultiObjectBuilder(newTestBuilderFactory(), noLimits, newTestWatermarks(), constThreshold(testLateThreshold))
 		for i, tenant := range []string{"a", "b"} {
 			_, err := m.Append(t.Context(), tenant, lateAndFreshStream(rec, tenant), rec, int64(i))
 			require.NoError(t, err)

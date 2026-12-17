@@ -224,6 +224,10 @@ func (b *Builder) AppendValue(val Stream) error {
 	return nil
 }
 
+// StreamCount returns the number of streams that the builder holds. A
+// successful Flush and Reset set it to zero.
+func (b *Builder) StreamCount() int { return len(b.ordered) }
+
 // EstimatedCompressedSize returns the estimated compressed size of the Streams
 // section in bytes.
 func (b *Builder) EstimatedCompressedSize() int {

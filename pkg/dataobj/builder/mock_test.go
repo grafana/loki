@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"slices"
 	"sync"
 	"time"
@@ -71,8 +72,16 @@ func (m *mockBuilder) GetEstimatedCompressedSize() int {
 	return m.builder.GetEstimatedCompressedSize()
 }
 
-func (m *mockBuilder) IsFull() bool {
-	return m.full || m.builder.IsFull()
+func (m *mockBuilder) BufferedRecords() int {
+	return m.builder.BufferedRecords()
+}
+
+func (m *mockBuilder) BufferedStreams() int {
+	return m.builder.BufferedStreams()
+}
+
+func (m *mockBuilder) EstimatedCompressedSizeExceedsTarget() bool {
+	return m.full || m.builder.EstimatedCompressedSizeExceedsTarget()
 }
 
 func (m *mockBuilder) FlushAndSort(ctx context.Context) (*dataobj.Object, io.Closer, error) {
@@ -401,11 +410,14 @@ func (m *fixedCountMultiBuilder) Reset(flushOffset int64) {
 	m.MultiObjectBuilder.Reset(flushOffset)
 }
 
+// noLimits never reports a group of builders as full.
+var noLimits = MultiObjectBuilderLimits{CompressedSize: math.MaxUint64, Records: math.MaxUint64, Streams: math.MaxUint64}
+
 // newTestMultiBuilder returns a multiBuilder backed by real per-ToC
 // builders, suitable for driving the processor in tests.
 func newTestMultiBuilder() *mockMultiBuilder {
 	return &mockMultiBuilder{
-		MultiObjectBuilder: NewMultiObjectBuilder(newTestBuilderFactory(), int(testBuilderCfg.TargetObjectSize), newTestWatermarks(), testOverrides{}),
+		MultiObjectBuilder: NewMultiObjectBuilder(newTestBuilderFactory(), bufferLimits(testBuilderCfg), newTestWatermarks(), testOverrides{}),
 	}
 }
 
