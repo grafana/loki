@@ -123,6 +123,37 @@ func TestCheckpoint_RestoresWhereTheRunStopped(t *testing.T) {
 	require.Zero(t, testutil.ToFloat64(m.blockStoreLiveBytes))
 }
 
+// A start that restores a checkpoint after retention deleted records from the
+// record's W commits only before W, since the restored chunks hold the
+// entries of the deleted records. So a later start without the checkpoint
+// counts the deleted records as lost, instead of skipping their entries.
+func TestCheckpoint_RestoreAfterRetentionCommitsOnlyBeforeW(t *testing.T) {
+	h := newCrashHarness(t, 2, 60, false, true)
+	h.start()
+	h.consume(40)
+	require.NoError(t, h.committer.commit(context.Background(), h.now))
+	h.checkpoint()
+	rec := h.store.newestRecord(t)
+	require.Less(t, rec.low, int64(35), "the open chunks hold W back")
+	committed := h.offsets.committedOffset
+	h.offsets.mtx.Lock()
+	h.offsets.start = rec.low + 5 // Retention deleted 5 records from W.
+	h.offsets.mtx.Unlock()
+
+	h.start() // A crash.
+	require.NotNil(t, h.restored)
+	require.Equal(t, committed, h.offsets.committedOffset, "the start commits nothing past W")
+	require.Zero(t, testutil.ToFloat64(h.builder.metrics.lostOffsets), "the checkpoint holds what retention deleted")
+
+	// A crash before the restored chunks are durable, which loses the
+	// checkpoints.
+	require.NoError(t, removeCheckpoints(h.dir, 0))
+	h.skipped = rec.low + 5 // The entries that retention deleted are lost.
+	h.start()
+	require.Nil(t, h.restored)
+	require.Equal(t, 5.0, testutil.ToFloat64(h.builder.metrics.lostOffsets), "the start counts the deleted records")
+}
+
 // A start ignores a checkpoint that references a block of a block store
 // instead of holding it.
 func TestCheckpoint_IgnoresBlocksByRef(t *testing.T) {

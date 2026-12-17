@@ -487,6 +487,12 @@ func resolveRestore(ctx context.Context, offsets partitionOffsets, store positio
 	if checkpoints != nil && !fromEnd {
 		if restored = checkpoints.load(b, rec, committed, partitionEnd, logger); restored != nil {
 			plan = checkpointStart(committed, rec, restored, partitionStart)
+			// The restored chunks hold entries from the record's W, which
+			// retention may have deleted from the partition since. A commit
+			// after the start of the partition would mark them consumed, so
+			// a later start without the checkpoint would skip them without
+			// counting them as lost.
+			commitStart = rec.low
 		}
 	}
 	if plan.lost > 0 {
