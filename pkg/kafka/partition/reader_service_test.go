@@ -47,6 +47,45 @@ func TestReaderService_CatchUpStopsWithoutAReceiver(t *testing.T) {
 	}
 }
 
+// A service stopped right after it started, which never runs, still stops its
+// committer, which makes its last commit, before it closes the Kafka clients.
+func TestReaderService_StoppingStopsTheCommitterBeforeTheClients(t *testing.T) {
+	defer goleak.VerifyNone(t, goleak.IgnoreCurrent())
+
+	m := &committingOffsetManager{}
+	s := newReaderService(ReaderConfig{ConsumerGroupOffsetCommitFreq: time.Hour}, &endlessReader{polled: make(chan struct{})}, m, 0, nil, log.NewNopLogger(), prometheus.NewRegistry(), nil)
+	s.closers = []func(){m.close}
+	s.committer.EnqueueOffset(4)
+	require.NoError(t, s.stopping(nil))
+	require.Equal(t, []int64{4}, m.committed, "the last commit, through an open client")
+	require.True(t, m.closed)
+}
+
+// A committingOffsetManager records its commits, which fail once it is
+// closed.
+type committingOffsetManager struct {
+	fixedOffsetManager
+	mtx       sync.Mutex
+	committed []int64
+	closed    bool
+}
+
+func (m *committingOffsetManager) Commit(_ context.Context, _ int32, offset int64) error {
+	m.mtx.Lock()
+	defer m.mtx.Unlock()
+	if m.closed {
+		return context.Canceled
+	}
+	m.committed = append(m.committed, offset)
+	return nil
+}
+
+func (m *committingOffsetManager) close() {
+	m.mtx.Lock()
+	defer m.mtx.Unlock()
+	m.closed = true
+}
+
 // An endlessReader returns one record at every poll. polled is closed after
 // the first poll.
 type endlessReader struct {

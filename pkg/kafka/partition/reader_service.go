@@ -282,20 +282,20 @@ func (s *ReaderService) running(ctx context.Context) error {
 
 	consumer, err := s.consumerFactory(s.committer, log.With(s.logger, "phase", phaseRunning))
 	if err != nil {
-		s.committer.Stop()
 		return fmt.Errorf("creating consumer: %w", err)
 	}
 
 	recordsChan := s.startFetchLoop(ctx)
 	wait := consumer.Start(ctx, recordsChan)
 	wait()
-	s.committer.Stop()
 	return nil
 }
 
-// stopping closes the Kafka clients after running has stopped the committer,
-// which commits through one of them.
+// stopping stops the committer, which makes its last commit, then closes the
+// Kafka clients that it commits through. The service stops this way whether
+// running ran or not: a service stopped right after it started skips running.
 func (s *ReaderService) stopping(_ error) error {
+	s.committer.Stop()
 	s.close()
 	return nil
 }
