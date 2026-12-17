@@ -630,10 +630,8 @@ func TestGetRules(t *testing.T) {
 				totalConfiguredRules := 0
 
 				forEachRuler(func(rID string, r *Ruler) {
-					localRules, err := r.listRules(context.Background())
-					require.NoError(t, err)
-					for _, rules := range localRules {
-						totalLoadedRules += len(rules)
+					for userID := range allRulesByUser {
+						totalLoadedRules += len(r.manager.GetRules(userID))
 					}
 					totalConfiguredRules += len(allRulesByRuler[rID])
 				})
@@ -703,6 +701,27 @@ func TestSyncRulesFromBucket(t *testing.T) {
 			require.ElementsMatch(t, []string{"FirstAlert", "SecondAlert"}, names)
 		})
 	}
+}
+
+type recordingSyncManager struct {
+	MultiTenantManager
+	groups map[string]rulespb.RuleGroupList
+	calls  int
+}
+
+func (m *recordingSyncManager) SyncRuleGroups(_ context.Context, groups map[string]rulespb.RuleGroupList) {
+	m.groups = groups
+	m.calls++
+}
+
+type countingShardLimits struct {
+	RulesLimits
+	lookups map[string]int
+}
+
+func (l *countingShardLimits) RulerTenantShardSize(userID string) int {
+	l.lookups[userID]++
+	return l.RulesLimits.RulerTenantShardSize(userID)
 }
 
 func TestSharding(t *testing.T) {
@@ -1603,24 +1622,33 @@ func TestSharding(t *testing.T) {
 				time.Sleep(100 * time.Millisecond)
 			}
 
-			// Always add ruler1 to expected rulers, even if there is no ring (no sharding).
-			loadedRules1, err := r1.listRules(context.Background())
-			require.NoError(t, err)
+			syncGroups := func(r *Ruler) map[string]rulespb.RuleGroupList {
+				manager := &recordingSyncManager{}
+				limits := &countingShardLimits{RulesLimits: r.limits, lookups: map[string]int{}}
+				r.manager = manager
+				r.limits = limits
+				r.syncRules(context.Background(), rulerSyncReasonInitial)
+				require.Equal(t, 1, manager.calls)
+				if tc.sharding && tc.shardingStrategy == util.ShardingStrategyShuffle {
+					for userID := range allRules {
+						require.Equal(t, 1, limits.lookups[userID], "shuffle shard lookups for tenant %s", userID)
+					}
+				}
+				if manager.groups == nil {
+					return map[string]rulespb.RuleGroupList{}
+				}
+				return manager.groups
+			}
 
+			// Always add ruler1 to expected rulers, even if there is no ring (no sharding).
 			actual := expectedRulesMap{
-				ruler1: loadedRules1,
+				ruler1: syncGroups(r1),
 			}
 
 			addToActual := func(id string, r *Ruler) {
 				// Only expect rules from other rulers when using ring, and they are present in the ring.
 				if r != nil && rulerRing != nil && rulerRing.HasInstance(id) {
-					loaded, err := r.listRules(context.Background())
-					require.NoError(t, err)
-					// Normalize nil map to empty one.
-					if loaded == nil {
-						loaded = map[string]rulespb.RuleGroupList{}
-					}
-					actual[id] = loaded
+					actual[id] = syncGroups(r)
 				}
 			}
 
