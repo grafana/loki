@@ -55,9 +55,10 @@ var errObjectChanged = errors.New("object changed after it was read")
 // replace.
 //
 // The replacement must report its size to objstore.TryToGetSize. Otherwise
-// GetAndReplace returns an error and writes nothing. The S3 bucket sends a
-// conditional write as a single PutObject, which needs the size. Without it,
-// the S3 bucket reads the whole body into memory and logs a warning.
+// GetAndReplace returns an error and writes nothing. The S3 bucket needs the
+// size, because it sends a conditional write as a single PutObject. The check
+// applies to every bucket, so a caller that omits the size fails in tests on
+// the in-memory or filesystem bucket too, not only on S3.
 func GetAndReplace(ctx context.Context, bkt objstore.Bucket, name string, replace func(existing io.ReadCloser) (io.ReadCloser, error)) (err error) {
 	supported := bkt.SupportedObjectUploadOptions()
 	if !slices.Contains(supported, objstore.IfMatch) || !slices.Contains(supported, objstore.IfNotExists) {

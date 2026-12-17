@@ -439,8 +439,6 @@ github.com/grafana/jsonparser v0.0.0-20261127111657-0e8bf9e99bdb h1:4cccBRUF98dQ
 github.com/grafana/jsonparser v0.0.0-20261127111657-0e8bf9e99bdb/go.mod h1:796sq+UcONnSlzA3RtlBZ+b/hrerkZXiEmO8oMjyRwY=
 github.com/grafana/memberlist v0.3.1-0.20260921102813-8c522db348af h1:lrJdCKFFudfYdIQaOoYunORS8LGplY4QgK1iF9uj9b4=
 github.com/grafana/memberlist v0.3.1-0.20260921102813-8c522db348af/go.mod h1:hBsKPfoN6LPaWuxns4g43DDXMoktHb1q9R7aR+C7mPg=
-github.com/grafana/objstore v0.0.0-20261110104038-705ddbfb2bf3 h1:sNlLW+i0U2pNXeW8ScBTDXE7e5FebZ369D1vh69I4dc=
-github.com/grafana/objstore v0.0.0-20261110104038-705ddbfb2bf3/go.mod h1:EkKAp5jBL6QCAmYT6uwEUYQpq8aK/poDSbwKEJsZyEg=
 github.com/grafana/otel-profiling-go v0.7.0 h1:Q6CBLSgAnYmNQNNrj4ipG0S/K/K8iazA9E4kYRzZf0I=
 github.com/grafana/otel-profiling-go v0.7.0/go.mod h1:Gt7LHg3HEfBoU8ZVArhqYaiA65EjcBe3nd3+arX6eMY=
 github.com/grafana/pyroscope-go/godeltaprof v0.1.12 h1:X6OemT2WcLtxdmNukEQuIp0c+efWVI/tBTd0oeWeDHI=
@@ -772,6 +770,8 @@ github.com/stretchr/testify v1.12.1 h1:EuwCh5fleGS7H32xRwO3wRGT7DxrDhLAT6FF8MpWD
 github.com/stretchr/testify v1.12.1/go.mod h1:MDEgiDPPsNp5cuIrHPPCyornHKgEVbtFUmoNlxoYthg=
 github.com/tencentyun/cos-go-sdk-v5 v0.7.40 h1:W6vDGKCHe4wBACI1d2UgE6+50sJFhRWU4O8IB2ozzxM=
 github.com/tencentyun/cos-go-sdk-v5 v0.7.40/go.mod h1:4dCEtLHGh8QPxHEkgq+nFaky7yZxQuYwgSJM87icDaw=
+github.com/thanos-io/objstore v0.0.0-20261217161244-1bfee7d095b3 h1:XCaVEoaEsm6NL5V8K3zjehlYEq9CY1ZOceR+ezt23eI=
+github.com/thanos-io/objstore v0.0.0-20261217161244-1bfee7d095b3/go.mod h1:BYDx8ypaz5YS8Y+1FwzDx/e7Yh+J7fRvFgy6Z8Vw3V4=
 github.com/tinylib/msgp v1.1.5/go.mod h1:eQsjooMTnV42mHu917E26IogZ2930nFyBQdofk10Udg=
 github.com/tinylib/msgp v1.6.5 h1:iAH6XTP7BpzErjBZlujJQXxA+GmRi2YWs6M4KdLtNbE=
 github.com/tinylib/msgp v1.6.5/go.mod h1:RSp0LW9oSxFut3KzESt5Voq4GVWyS+PSulT77roAqEA=
