@@ -270,11 +270,6 @@ loki:
         index:
           prefix: loki_index_
           period: 24h
-  storage_config:
-    aws:
-      region: <S3 BUCKET REGION> # for example, eu-west-2  
-      bucketnames: <CHUNK BUCKET NAME> # Your actual S3 bucket name, for example, loki-aws-dev-chunks
-      s3forcepathstyle: false
   ingester:
     chunk_encoding: snappy
   pattern_ingester:
@@ -294,14 +289,15 @@ loki:
     max_concurrent: 4
 
   storage:
-    type: s3
+    use_thanos_objstore: true
     bucketNames:
       chunks: "<CHUNK BUCKET NAME>" # Your actual S3 bucket name (loki-aws-dev-chunks)
       ruler: "<RULER BUCKET NAME>" # Your actual S3 bucket name (loki-aws-dev-ruler)
-    s3:
-      region: <S3 BUCKET REGION> # eu-west-2
-      #insecure: false
-      # s3ForcePathStyle: false
+    object_store:
+      type: s3
+      s3:
+        region: <S3 BUCKET REGION> # eu-west-2
+        #insecure: false
 
 serviceAccount:
   create: true
@@ -395,16 +391,16 @@ It is critical to define a valid `values.yaml` file for the Loki deployment. To 
 - **Loki Config vs. Values Config:**
   - The `values.yaml` file contains a section called `loki`, which contains a direct representation of the Loki configuration file.
   - This section defines the Loki configuration, including the schema, storage, and querier configuration.
-  - The key configuration for chunks is `loki.storage` (type, `bucketNames`, and provider settings such as `loki.storage.s3.region`), which the chart maps into Loki's `common.storage` section. This tells Loki where to store the chunks.
-  - The `storage_config` section is a direct passthrough into Loki's `storage_config` block, which the `schema_config` entry's `object_store` references for schema-level object store access. It appears alongside `loki.storage` because both point at the same chunk bucket: `storage_config` controls schema-level access, while `loki.storage` drives the chart-managed `common.storage` block used for ruler and compactor bucket derivation.
+  - The key configuration for chunks is `loki.storage` (`use_thanos_objstore`, `bucketNames`, and provider settings under `loki.storage.object_store.s3`, such as `region`), which the chart maps into Loki's `common.storage` section using the Thanos-based object storage client. This tells Loki where to store the chunks.
+  - This example sets `loki.storage.use_thanos_objstore: true` to use the Thanos-based object storage client, which is Loki's default client as of 4.0; the Helm chart defaults this setting to `false` for backward compatibility, so it must be set explicitly. There is no separate `storage_config` passthrough section to duplicate, because `loki.storage.object_store` is the single source of truth for chunk storage; the chart derives Loki's `storage_config` for you.
   - The `rulerConfig` section defines ruler-specific settings such as `enable_api` and `alertmanager_url`. Ruler object storage is derived automatically from `loki.storage` and `loki.storage.bucketNames.ruler`.
   - For the full Loki configuration, refer to the [Loki Configuration](https://grafana.com/docs/loki/<LOKI_VERSION>/configure/) documentation.
 
 - **Storage:**
   - Defines where the Helm chart stores data.
-  - Set the type to `s3` since we are using Amazon S3.
+  - Set `object_store.type` to `s3` since we are using Amazon S3.
   - Configure the bucket names for the chunks and ruler to match the buckets created earlier.
-  - The `s3` section specifies the region of the bucket.
+  - The `object_store.s3` section specifies the region of the bucket.
 
 - **Service Account:**
   - The `serviceAccount` section is used to define the IAM role for the Loki service account.

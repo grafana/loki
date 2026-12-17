@@ -195,30 +195,24 @@ loki:
     retention_period: 672h # 28 days retention
 
   storage:
-    type: s3
+    use_thanos_objstore: true
     bucketNames:
       chunks: <Your AWS bucket for chunk, for example, `aws-loki-dev-chunk`>
       ruler: <Your AWS bucket for ruler, for example, `aws-loki-dev-ruler`>
       admin: <Your AWS bucket for admin, for example, `aws-loki-dev-admin`>
-    s3:
-      # s3 URL can be used to specify the endpoint, access key, secret key, and bucket name this works well for S3 compatible storages or are hosting Loki on-premises and want to use S3 as the storage backend. Either use the s3 URL or the individual fields below (AWS endpoint, region, secret).
-      s3: s3://access_key:secret_access_key@custom_endpoint/bucket_name
-      # AWS endpoint URL
-      endpoint: <your-endpoint>
-      # AWS region where the S3 bucket is located
-      region: <your-region>
-      # AWS secret access key
-      secretAccessKey: <your-secret-access-key>
-      # AWS access key ID
-      accessKeyId: <your-access-key-id>
-      # AWS signature version (e.g., v2 or v4)
-      signatureVersion: <your-signature-version>
-      # Forces the path style for S3 (true/false)
-      s3ForcePathStyle: false
-      # Allows insecure (HTTP) connections (true/false)
-      insecure: false
-      # HTTP configuration settings
-      http_config: {}
+    object_store:
+      type: s3
+      s3:
+        # AWS endpoint URL
+        endpoint: <your-endpoint>
+        # AWS region where the S3 bucket is located
+        region: <your-region>
+        # AWS access key ID
+        access_key_id: <your-access-key-id>
+        # AWS secret access key
+        secret_access_key: <your-secret-access-key>
+        # Allows insecure (HTTP) connections (true/false)
+        insecure: false
 
 deploymentMode: Monolithic
 
@@ -256,28 +250,28 @@ loki:
     retention_period: 672h # 28 days retention
 
   storage:
-    type: azure
-    azure:
-      # Name of the Azure Blob Storage account
-      accountName: <your-account-name>
-      # Key associated with the Azure Blob Storage account
-      accountKey: <your-account-key>
-      # Comprehensive connection string for Azure Blob Storage account (Can be used to replace endpoint, accountName, and accountKey)
-      connectionString: <your-connection-string>
-      # Flag indicating whether to use Azure Managed Identity for authentication
-      useManagedIdentity: false
-      # Flag indicating whether to use a federated token for authentication
-      useFederatedToken: false
-      # Client ID of the user-assigned managed identity (if applicable)
-      userAssignedId: <your-user-assigned-id>
-      # Timeout duration for requests made to the Azure Blob Storage account (in seconds)
-      requestTimeout: <your-request-timeout>
-      # Domain suffix of the Azure Blob Storage service endpoint (e.g., core.windows.net)
-      endpointSuffix: <your-endpoint-suffix>
+    use_thanos_objstore: true
     bucketNames:
       chunks: <Your Azure container for chunks, for example, `azure-loki-dev-chunks`>
       ruler: <Your Azure container for ruler, for example, `azure-loki-dev-ruler`>
       admin: <Your Azure container for admin, for example, `azure-loki-dev-admin`>
+    object_store:
+      type: azure
+      azure:
+        # Name of the Azure Blob Storage account
+        account_name: <your-account-name>
+        # Key associated with the Azure Blob Storage account. Omit this to use
+        # Azure Managed Identity or Workload Identity Federation instead; the
+        # client falls back to Azure's default credential chain when no key
+        # is set. See the Azure Identity Client Module for Go docs:
+        # https://pkg.go.dev/github.com/Azure/azure-sdk-for-go/sdk/azidentity
+        account_key: <your-account-key>
+        # Comprehensive connection string for Azure Blob Storage account (Can be used to replace endpoint, account_name, and account_key)
+        connection_string: <your-connection-string>
+        # Client ID of the user-assigned managed identity (if applicable)
+        user_assigned_id: <your-user-assigned-id>
+        # Domain suffix of the Azure Blob Storage service endpoint (e.g., core.windows.net)
+        endpoint_suffix: <your-endpoint-suffix>
 
   rulerConfig:
     enable_api: true
