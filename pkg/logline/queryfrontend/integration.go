@@ -235,10 +235,6 @@ func WrapMiddlewareWithStore(
 		}
 	}
 
-	if cfg.QueryIngestersWithin == 0 {
-		cfg.QueryIngestersWithin = deps.QueryIngestersWithin
-	}
-
 	prefetchMW := NewLoglinePrefetchMiddleware(baseHintProvider, hintCache, cfg, indexStore.IngesterCutoff, limits, metrics, logger, reg)
 	filterMW := NewLoglineFilterMiddleware(cfg.HintTimeout, metrics, logger)
 

@@ -212,7 +212,7 @@ func TestPrefetch_QueryGroupSplitHintResolver(t *testing.T) {
 	now := time.Now().Truncate(time.Millisecond)
 	groupFrom := now.Add(-72 * time.Hour)
 	query := `{job="test"} |= "timeout"`
-	cfg := Config{NgramLength: 6, HintTimeout: time.Second, QueryIngestersWithin: 2 * time.Hour}
+	cfg := ingesterWindow{Config{NgramLength: 6, HintTimeout: time.Second}, 2 * time.Hour}
 	limits := mockLimits{modes: map[string]Mode{"test": ModeLive}, defaultMinQueryBytes: 1, groupPlanning: true}
 	hint := hintprovider.HintTimeRange{Start: now.Add(-60 * time.Hour), End: now.Add(-59 * time.Hour)}
 	// The splits of a query limits context that covers the group. The request

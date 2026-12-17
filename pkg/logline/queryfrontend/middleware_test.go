@@ -249,14 +249,35 @@ func streamResponseWithEntries(entries ...logproto.Entry) *queryrange.LokiRespon
 // adapter and the hint cache, which these tests replace with a mock.
 func prefetchMiddlewareForTest(
 	hp hintprovider.QueryHintProvider,
-	cfg Config,
+	cfg testConfig,
 	limits logline_query_limits.Limits,
 	metrics *Metrics,
 	logger log.Logger,
 ) queryrangebase.Middleware {
+	c, cutoff := cfg.configAndCutoff()
 	return queryrangebase.MiddlewareFunc(func(next queryrangebase.Handler) queryrangebase.Handler {
-		return newLoglinePrefetchHandler(next, hp, cfg, fixedWindowCutoff(cfg.QueryIngestersWithin), limits, metrics, logger)
+		return newLoglinePrefetchHandler(next, hp, c, cutoff, limits, metrics, logger)
 	})
+}
+
+// testConfig is a Config, optionally with the ingester window a store would
+// supply. A plain Config has no ingester window.
+type testConfig interface {
+	configAndCutoff() (Config, func() time.Time)
+}
+
+func (c Config) configAndCutoff() (Config, func() time.Time) {
+	return c, fixedWindowCutoff(0)
+}
+
+// ingesterWindow is a Config together with a fixed ingester window.
+type ingesterWindow struct {
+	Config
+	window time.Duration
+}
+
+func (w ingesterWindow) configAndCutoff() (Config, func() time.Time) {
+	return w.Config, fixedWindowCutoff(w.window)
 }
 
 // fixedWindowCutoff is the ingester cutoff of a store with no index progress.
@@ -274,7 +295,7 @@ func fixedWindowCutoff(window time.Duration) func() time.Time {
 // This lets us test the two-layer interaction in isolation.
 func buildStack(
 	hp *mockHintProvider,
-	cfg Config,
+	cfg testConfig,
 	metrics *Metrics,
 	querier queryrangebase.Handler,
 	limits ...logline_query_limits.Limits,
@@ -290,7 +311,7 @@ func buildStack(
 
 func buildStackWithLogger(
 	hp *mockHintProvider,
-	cfg Config,
+	cfg testConfig,
 	metrics *Metrics,
 	logger log.Logger,
 	querier queryrangebase.Handler,
@@ -969,7 +990,7 @@ func TestDryRun_IngesterWindowOnly_SkipsDryRun(t *testing.T) {
 		return emptyStreamResponse(), nil
 	})
 
-	cfg := Config{DryRun: true, NgramLength: 3, QueryIngestersWithin: 3 * time.Hour}
+	cfg := ingesterWindow{Config{DryRun: true, NgramLength: 3}, 3 * time.Hour}
 	handler := buildStack(hp, cfg, newTestMetrics(), next)
 	ctx := testTenantContext()
 	req := newTestLokiRequest(`{job="test"} |= "failure"`, now.Add(-30*time.Minute), now)
@@ -1001,7 +1022,7 @@ func TestDryRun_IngesterWindowEntries_ExcludedFromVerification(t *testing.T) {
 
 	var logs bytes.Buffer
 	logger := log.NewLogfmtLogger(&logs)
-	cfg := Config{DryRun: true, NgramLength: 3, QueryIngestersWithin: 3 * time.Hour}
+	cfg := ingesterWindow{Config{DryRun: true, NgramLength: 3}, 3 * time.Hour}
 	handler := buildStackWithLogger(hp, cfg, newTestMetrics(), logger, next)
 	ctx := testTenantContext()
 	req := newTestLokiRequest(`{job="test"} |= "covered"`, now.Add(-6*time.Hour), now)
@@ -1792,7 +1813,7 @@ func TestPrefetchFilter_IngesterWindowSkipsQueryStats(t *testing.T) {
 			statsCalls := 0
 			querier := buildStatsAwareQuerier(&logproto.IndexStatsResponse{Bytes: 1 << 30}, nil, &statsCalls, next)
 			metrics := newTestMetrics()
-			cfg := Config{RequireOptInHeader: true, NgramLength: 6, QueryIngestersWithin: tc.queryIngestersWithin}
+			cfg := ingesterWindow{Config{RequireOptInHeader: true, NgramLength: 6}, tc.queryIngestersWithin}
 			handler := buildStack(hp, cfg, metrics, querier, mockLimits{defaultMinQueryBytes: 1, modes: tc.modes})
 
 			_, err := handler.Do(tc.ctx, tc.req)
@@ -2456,7 +2477,7 @@ func TestPrefetchFilter_IngesterWindowOnly(t *testing.T) {
 		return emptyStreamResponse(), nil
 	})
 
-	cfg := Config{QueryIngestersWithin: 3 * time.Hour}
+	cfg := ingesterWindow{Config{}, 3 * time.Hour}
 	handler := buildStack(hp, cfg, newTestMetrics(), next)
 	ctx := testTenantContextWithLive()
 	// Query last 2h — entirely within 3h ingester window.
@@ -2504,7 +2525,7 @@ func TestPrefetchFilter_IngesterWindowPassthrough(t *testing.T) {
 	// Simulate SplitByInterval dispatching two intervals:
 	// 1. Covered interval: [-6h, -3h]
 	// 2. Ingester interval: [-3h, now]
-	cfg := Config{QueryIngestersWithin: 3 * time.Hour}
+	cfg := ingesterWindow{Config{}, 3 * time.Hour}
 	metrics := newTestMetrics()
 
 	prefetchMW := prefetchMiddlewareForTest(hp, cfg, mockLimits{}, metrics, nil)
@@ -2590,7 +2611,7 @@ func TestPrefetchFilter_24hQueryWith3hIngesterWindow(t *testing.T) {
 		},
 	}
 
-	cfg := Config{QueryIngestersWithin: 3 * time.Hour}
+	cfg := ingesterWindow{Config{}, 3 * time.Hour}
 	metrics := newTestMetrics()
 
 	prefetchMW := prefetchMiddlewareForTest(hp, cfg, mockLimits{}, metrics, nil)
@@ -2668,7 +2689,7 @@ func TestPrefetchFilter_PassthroughIntervalsDoNotWaitForLookup(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			hp := &mockHintProvider{hints: &hintprovider.Hints{}, delay: time.Minute, minDate: minDate}
 			metrics := newTestMetrics()
-			prefetchMW := prefetchMiddlewareForTest(hp, Config{QueryIngestersWithin: 3 * time.Hour}, mockLimits{}, metrics, nil)
+			prefetchMW := prefetchMiddlewareForTest(hp, ingesterWindow{Config{}, 3 * time.Hour}, mockLimits{}, metrics, nil)
 			filterMW := NewLoglineFilterMiddleware(time.Minute, metrics, nil)
 
 			var gotHints []logproto.HintTimeRange
@@ -2746,7 +2767,7 @@ func TestPrefetchFilter_LimitReachedInPassthroughInterval(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			hp := &mockHintProvider{hints: &hintprovider.Hints{}, delay: time.Minute, minDate: minDate}
 			metrics := newTestMetrics()
-			prefetchMW := prefetchMiddlewareForTest(hp, Config{QueryIngestersWithin: 3 * time.Hour}, mockLimits{}, metrics, nil)
+			prefetchMW := prefetchMiddlewareForTest(hp, ingesterWindow{Config{}, 3 * time.Hour}, mockLimits{}, metrics, nil)
 			filterMW := NewLoglineFilterMiddleware(5*time.Second, metrics, nil)
 
 			var querierCalls atomic.Int64
@@ -2798,7 +2819,7 @@ func TestPrefetchFilter_LookupErrorDoesNotRelabelPassthroughIntervals(t *testing
 	now := time.Now().Truncate(time.Millisecond)
 	hp := &mockHintProvider{err: errors.New("index unavailable")}
 	metrics := newTestMetrics()
-	prefetchMW := prefetchMiddlewareForTest(hp, Config{QueryIngestersWithin: 3 * time.Hour}, mockLimits{}, metrics, nil)
+	prefetchMW := prefetchMiddlewareForTest(hp, ingesterWindow{Config{}, 3 * time.Hour}, mockLimits{}, metrics, nil)
 	filterMW := NewLoglineFilterMiddleware(5*time.Second, metrics, nil)
 
 	var querierCalls atomic.Int64
@@ -2878,7 +2899,7 @@ func TestPrefetchFilter_LoglineStatsAcrossSkipNarrowPassthrough(t *testing.T) {
 		hints: &hintprovider.Hints{TimeRanges: []hintprovider.HintTimeRange{hintRange}},
 	}
 
-	cfg := Config{QueryIngestersWithin: 2 * time.Hour}
+	cfg := ingesterWindow{Config{}, 2 * time.Hour}
 	metrics := newTestMetrics()
 	prefetchMW := prefetchMiddlewareForTest(hp, cfg, mockLimits{}, metrics, nil)
 	filterMW := NewLoglineFilterMiddleware(10*time.Second, metrics, nil)
@@ -2979,7 +3000,7 @@ func TestPrefetchFilter_LoglineHintStatus(t *testing.T) {
 			next := queryrangebase.HandlerFunc(func(_ context.Context, _ queryrangebase.Request) (queryrangebase.Response, error) {
 				return emptyStreamResponse(), nil
 			})
-			cfg := Config{RequireOptInHeader: true, QueryIngestersWithin: tc.queryIngestersWithin}
+			cfg := ingesterWindow{Config{RequireOptInHeader: true}, tc.queryIngestersWithin}
 			handler := buildStack(hp, cfg, newTestMetrics(), next)
 			req := newTestLokiRequest(`{job="test"} |= "error"`, now.Add(-1*time.Hour), now)
 
@@ -3047,7 +3068,7 @@ func TestPrefetchFilter_LoglineOutcome(t *testing.T) {
 				return resp, nil
 			})
 			querier := buildStatsAwareQuerier(&logproto.IndexStatsResponse{Bytes: 100}, tc.indexStatsErr, nil, next)
-			cfg := Config{RequireOptInHeader: true, NgramLength: tc.ngramLength, QueryIngestersWithin: tc.queryIngestersWithin}
+			cfg := ingesterWindow{Config{RequireOptInHeader: true, NgramLength: tc.ngramLength}, tc.queryIngestersWithin}
 			limits := mockLimits{defaultMinQueryBytes: tc.minQueryBytes}
 			if tc.tenantMode != ModeUnset {
 				limits.modes = map[string]Mode{"test": tc.tenantMode}
@@ -3788,11 +3809,10 @@ func TestDryRun_MetricRange_IngesterWindowSamplesExcluded(t *testing.T) {
 	})
 
 	var logs bytes.Buffer
-	handler := buildStackWithLogger(hp, Config{
-		DryRun:               true,
-		NgramLength:          6,
-		QueryIngestersWithin: 3 * time.Hour,
-	}, newTestMetrics(), log.NewLogfmtLogger(&logs), next)
+	handler := buildStackWithLogger(hp, ingesterWindow{Config{
+		DryRun:      true,
+		NgramLength: 6,
+	}, 3 * time.Hour}, newTestMetrics(), log.NewLogfmtLogger(&logs), next)
 	resp, err := handler.Do(testTenantContext(), newTestLokiRequest(`sum(count_over_time({app="api"} |= "timeout" [5m]))`, reqStart, now))
 	require.NoError(t, err)
 	require.Same(t, userResp, resp)
@@ -3830,11 +3850,10 @@ func TestDryRun_MetricRange_OldestLookbackPastCutoffSkipsLookup(t *testing.T) {
 	})
 
 	var logs bytes.Buffer
-	handler := buildStackWithLogger(hp, Config{
-		DryRun:               true,
-		NgramLength:          6,
-		QueryIngestersWithin: 3 * time.Hour,
-	}, newTestMetrics(), log.NewLogfmtLogger(&logs), next)
+	handler := buildStackWithLogger(hp, ingesterWindow{Config{
+		DryRun:      true,
+		NgramLength: 6,
+	}, 3 * time.Hour}, newTestMetrics(), log.NewLogfmtLogger(&logs), next)
 	resp, err := handler.Do(testTenantContext(), newTestLokiRequest(`sum(count_over_time({app="api"} |= "timeout" [1d]))`, reqStart, now))
 	require.NoError(t, err)
 	require.Same(t, userResp, resp)
@@ -4362,7 +4381,7 @@ func TestLive_MetricInstant_IngesterWindowSkipsLookup(t *testing.T) {
 		require.Empty(t, req.(*queryrange.LokiInstantRequest).HintRanges)
 		return userResp, nil
 	})
-	handler := buildStack(hp, Config{NgramLength: 6, QueryIngestersWithin: 3 * time.Hour}, newTestMetrics(), next)
+	handler := buildStack(hp, ingesterWindow{Config{NgramLength: 6}, 3 * time.Hour}, newTestMetrics(), next)
 
 	resp, err := handler.Do(testTenantContextWithLive(), newTestLokiInstantRequest(`sum(count_over_time({app="api"} |= "timeout" [5m]))`, now))
 	require.NoError(t, err)
@@ -5088,11 +5107,10 @@ func TestDryRun_MetricInstant_IngesterWindowOverlapSkipsLookup(t *testing.T) {
 	})
 
 	var logs bytes.Buffer
-	handler := buildStackWithLogger(hp, Config{
-		DryRun:               true,
-		NgramLength:          6,
-		QueryIngestersWithin: 3 * time.Hour,
-	}, newTestMetrics(), log.NewLogfmtLogger(&logs), next)
+	handler := buildStackWithLogger(hp, ingesterWindow{Config{
+		DryRun:      true,
+		NgramLength: 6,
+	}, 3 * time.Hour}, newTestMetrics(), log.NewLogfmtLogger(&logs), next)
 	resp, err := handler.Do(testTenantContext(), newTestLokiInstantRequest(`sum(count_over_time({app="api"} |= "timeout" [5m]))`, eval))
 	require.NoError(t, err)
 	require.Same(t, userResp, resp)
@@ -5650,7 +5668,7 @@ func TestPrefetch_QueryGroup(t *testing.T) {
 		})
 		hp := &mockHintProvider{hints: &hintprovider.Hints{}}
 		limits := mockLimits{defaultMinQueryBytes: 500, groupPlanning: groupPlanning}
-		handler := buildStack(hp, Config{QueryIngestersWithin: 2 * time.Hour}, newTestMetrics(), querier, limits)
+		handler := buildStack(hp, ingesterWindow{Config{}, 2 * time.Hour}, newTestMetrics(), querier, limits)
 		resp, err := handler.Do(queryGroupContext(groupFrom, now, estimate), newTestLokiRequest(`{job="test"} |= "error"`, splitStart, splitEnd))
 		require.NoError(t, err)
 		return resp, statsReqs, hp
@@ -5720,7 +5738,7 @@ func TestPrefetch_QueryGroupInstantRequests(t *testing.T) {
 			})
 			hp := &mockHintProvider{hints: &hintprovider.Hints{}}
 			limits := mockLimits{defaultMinQueryBytes: 500, groupPlanning: true}
-			handler := buildStack(hp, Config{QueryIngestersWithin: 2 * time.Hour, NgramLength: 3}, newTestMetrics(), querier, limits)
+			handler := buildStack(hp, ingesterWindow{Config{NgramLength: 3}, 2 * time.Hour}, newTestMetrics(), querier, limits)
 			req := newTestLokiInstantRequest(`sum(count_over_time({job="test"} |= "error" [30m]))`, tc.ts)
 			resp, err := handler.Do(queryGroupContext(groupFrom, now, tc.estimate), req)
 			require.NoError(t, err)
@@ -5757,7 +5775,7 @@ func TestPrefetch_QueryGroupLaterSplitsReadCachedDays(t *testing.T) {
 			return emptyStreamResponse(), nil
 		}))
 	limits := mockLimits{defaultMinQueryBytes: 500, groupPlanning: true}
-	handler := prefetchMiddlewareForTest(hp, Config{QueryIngestersWithin: 2 * time.Hour, HintTimeout: 10 * time.Second}, limits, metrics, nil).
+	handler := prefetchMiddlewareForTest(hp, ingesterWindow{Config{HintTimeout: 10 * time.Second}, 2 * time.Hour}, limits, metrics, nil).
 		Wrap(NewLoglineFilterMiddleware(10*time.Second, metrics, nil).Wrap(querier))
 	query := `{job="test"} |= "error"`
 
@@ -5790,7 +5808,7 @@ func TestPrefetch_QueryGroupLookupOutlivesFirstSplit(t *testing.T) {
 			return emptyStreamResponse(), nil
 		}))
 	limits := mockLimits{defaultMinQueryBytes: 500, groupPlanning: true}
-	handler := prefetchMiddlewareForTest(hp, Config{QueryIngestersWithin: 2 * time.Hour, HintTimeout: 10 * time.Second}, limits, metrics, nil).
+	handler := prefetchMiddlewareForTest(hp, ingesterWindow{Config{HintTimeout: 10 * time.Second}, 2 * time.Hour}, limits, metrics, nil).
 		Wrap(NewLoglineFilterMiddleware(10*time.Second, metrics, nil).Wrap(querier))
 	query := `{job="test"} |= "error"`
 
@@ -5824,7 +5842,7 @@ func TestPrefetch_QueryGroupFirstSplitWithoutSizeGate(t *testing.T) {
 					return emptyStreamResponse(), nil
 				}))
 			limits := mockLimits{defaultMinQueryBytes: tc.minQueryBytes, groupPlanning: true}
-			handler := buildStack(hp, Config{QueryIngestersWithin: 2 * time.Hour, HintTimeout: 10 * time.Second}, newTestMetrics(), querier, limits)
+			handler := buildStack(hp, ingesterWindow{Config{HintTimeout: 10 * time.Second}, 2 * time.Hour}, newTestMetrics(), querier, limits)
 			_, err := handler.Do(queryGroupContext(groupFrom, now, ""), newTestLokiRequest(`{job="test"} |= "error"`, tc.splitStart, tc.splitStart.Add(time.Hour)))
 			require.NoError(t, err)
 			require.Eventually(t, func() bool { return hp.Calls() == 1 }, 5*time.Second, 10*time.Millisecond)
@@ -5856,7 +5874,7 @@ func TestPrefetch_QueryGroupReportsEstimatedQueryBytes(t *testing.T) {
 				}))
 			limits := mockLimits{defaultMinQueryBytes: 500, groupPlanning: true, maxQueryLength: map[string]time.Duration{"test": tc.maxQueryLength}}
 			metrics := newTestMetrics()
-			handler := prefetchMiddlewareForTest(&mockHintProvider{hints: &hintprovider.Hints{}}, Config{QueryIngestersWithin: 2 * time.Hour, HintTimeout: 10 * time.Second}, limits, metrics, nil).
+			handler := prefetchMiddlewareForTest(&mockHintProvider{hints: &hintprovider.Hints{}}, ingesterWindow{Config{HintTimeout: 10 * time.Second}, 2 * time.Hour}, limits, metrics, nil).
 				Wrap(queryrange.StatsCollectorMiddleware().Wrap(NewLoglineFilterMiddleware(10*time.Second, metrics, nil).Wrap(querier)))
 			req := newTestLokiRequest(query, groupFrom, groupFrom.Add(24*time.Hour))
 			req.Plan = &plan.QueryPlan{AST: syntax.MustParseExpr(query)}
@@ -5891,7 +5909,7 @@ func TestPrefetch_QueryGroupEstimatesLongGroupsInPieces(t *testing.T) {
 	// once they reach the threshold. The estimate prorates the 2000 bytes of
 	// the first 48h over the 72h group.
 	limits := mockLimits{defaultMinQueryBytes: 1500, groupPlanning: true, maxQueryLength: map[string]time.Duration{"a": 48 * time.Hour, "b": 24 * time.Hour}}
-	handler := buildStack(&mockHintProvider{hints: &hintprovider.Hints{}}, Config{QueryIngestersWithin: 2 * time.Hour, HintTimeout: 10 * time.Second}, newTestMetrics(), querier, limits)
+	handler := buildStack(&mockHintProvider{hints: &hintprovider.Hints{}}, ingesterWindow{Config{HintTimeout: 10 * time.Second}, 2 * time.Hour}, newTestMetrics(), querier, limits)
 
 	ctx := user.InjectOrgID(queryGroupContext(groupFrom, now, ""), "a|b")
 	resp, err := handler.Do(ctx, newTestLokiRequest(`{job="test"} |= "error"`, groupFrom, groupFrom.Add(24*time.Hour)))
@@ -5902,7 +5920,7 @@ func TestPrefetch_QueryGroupEstimatesLongGroupsInPieces(t *testing.T) {
 	// A group below the threshold is estimated in full.
 	pieces = 0
 	limits.defaultMinQueryBytes = 5000
-	handler = buildStack(&mockHintProvider{hints: &hintprovider.Hints{}}, Config{QueryIngestersWithin: 2 * time.Hour, HintTimeout: 10 * time.Second}, newTestMetrics(), querier, limits)
+	handler = buildStack(&mockHintProvider{hints: &hintprovider.Hints{}}, ingesterWindow{Config{HintTimeout: 10 * time.Second}, 2 * time.Hour}, newTestMetrics(), querier, limits)
 
 	resp, err = handler.Do(ctx, newTestLokiRequest(`{job="test"} |= "error"`, groupFrom, groupFrom.Add(24*time.Hour)))
 	require.NoError(t, err)
@@ -5941,7 +5959,7 @@ func TestPrefetch_QueryGroupIgnoresInvalidHeaders(t *testing.T) {
 			hp := &mockHintProvider{hints: &hintprovider.Hints{}}
 			var logs bytes.Buffer
 			limits := mockLimits{defaultMinQueryBytes: 500, groupPlanning: true}
-			handler := buildStackWithLogger(hp, Config{QueryIngestersWithin: 2 * time.Hour}, newTestMetrics(), log.NewLogfmtLogger(log.NewSyncWriter(&logs)), querier, limits)
+			handler := buildStackWithLogger(hp, ingesterWindow{Config{}, 2 * time.Hour}, newTestMetrics(), log.NewLogfmtLogger(log.NewSyncWriter(&logs)), querier, limits)
 			_, err := handler.Do(ctx, newTestLokiRequest(`{job="test"} |= "error"`, splitStart, splitEnd))
 			require.NoError(t, err)
 

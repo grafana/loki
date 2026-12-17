@@ -42,11 +42,6 @@ type Config struct {
 	// share. 1 gives one set, the needles every branch shares. Defaults to 1
 	// when zero.
 	MaxConjunctions int `yaml:"max_conjunctions"`
-	// QueryIngestersWithin is the window of recent data that lives only in
-	// ingesters (not yet flushed to object storage). The logline index cannot
-	// cover this window, so it is always passed through to the Loki pipeline.
-	// Populated from Loki's querier.query_ingesters_within at assembly time.
-	QueryIngestersWithin time.Duration `yaml:"-"`
 	// HintTimeout is the maximum time to wait for the logline index hint
 	// lookup before falling back to passthrough. Defaults to 15s when zero.
 	HintTimeout time.Duration `yaml:"hint_timeout"`
