@@ -577,10 +577,12 @@ func (r *Ruler) syncRules(ctx context.Context, reason string) {
 		return
 	}
 
-	err = r.store.LoadRuleGroups(ctx, configs)
-	if err != nil {
-		level.Error(r.logger).Log("msg", "unable to load rules owned by this ruler", "err", err)
-		return
+	// With by-rule sharding, groups were loaded before being split into single-rule groups.
+	if !r.cfg.EnableSharding || r.cfg.ShardingAlgo != util.ShardingAlgoByRule {
+		if err := r.store.LoadRuleGroups(ctx, configs); err != nil {
+			level.Error(r.logger).Log("msg", "unable to load rules owned by this ruler", "err", err)
+			return
+		}
 	}
 
 	// This will also delete local group files for users that are no longer in 'configs' map.
@@ -598,13 +600,17 @@ func (r *Ruler) listRules(ctx context.Context) (result map[string]rulespb.RuleGr
 		return
 	}
 
-	for userID := range result {
+	r.removeDisallowedTenants(result)
+	return
+}
+
+func (r *Ruler) removeDisallowedTenants(configs map[string]rulespb.RuleGroupList) {
+	for userID := range configs {
 		if !r.allowedTenants.IsAllowed(userID) {
 			level.Debug(r.logger).Log("msg", "ignoring rule groups for user, not allowed", "user", userID)
-			delete(result, userID)
+			delete(configs, userID)
 		}
 	}
-	return
 }
 
 func (r *Ruler) listRulesNoSharding(ctx context.Context) (map[string]rulespb.RuleGroupList, error) {
@@ -625,14 +631,31 @@ func (r *Ruler) listRulesShardingDefault(ctx context.Context) (map[string]rulesp
 		return nil, err
 	}
 
-	filteredConfigs := make(map[string]rulespb.RuleGroupList)
-	for userID, groups := range configs {
-		filtered := filterRules(r.cfg.ShardingAlgo, userID, groups, r.ring, r.lifecycler.GetInstanceAddr(), r.logger, r.ringCheckErrors)
-		if len(filtered) > 0 {
-			filteredConfigs[userID] = filtered
+	return r.filterShardedRuleGroups(ctx, configs, nil)
+}
+
+func (r *Ruler) filterShardedRuleGroups(ctx context.Context, configs map[string]rulespb.RuleGroupList, userRings map[string]ring.ReadRing) (map[string]rulespb.RuleGroupList, error) {
+	if r.cfg.ShardingAlgo == util.ShardingAlgoByRule {
+		// Object stores list group metadata. Load the rules before hashing them for ownership.
+		r.removeDisallowedTenants(configs)
+		if err := r.store.LoadRuleGroups(ctx, configs); err != nil {
+			return nil, errors.Wrap(err, "failed to load rule groups for by-rule sharding")
 		}
 	}
-	return filteredConfigs, nil
+
+	for userID, groups := range configs {
+		var userRing ring.ReadRing = r.ring
+		if userRings != nil {
+			userRing = userRings[userID]
+		}
+		filtered := filterRules(r.cfg.ShardingAlgo, userID, groups, userRing, r.lifecycler.GetInstanceAddr(), r.logger, r.ringCheckErrors)
+		if len(filtered) == 0 {
+			delete(configs, userID)
+		} else {
+			configs[userID] = filtered
+		}
+	}
+	return configs, nil
 }
 
 func (r *Ruler) listRulesShuffleSharding(ctx context.Context) (map[string]rulespb.RuleGroupList, error) {
@@ -685,13 +708,15 @@ func (r *Ruler) listRulesShuffleSharding(ctx context.Context) (map[string]rulesp
 					return errors.Wrapf(err, "failed to fetch rule groups for user %s", userID)
 				}
 
-				filtered := filterRules(r.cfg.ShardingAlgo, userID, groups, userRings[userID], r.lifecycler.GetInstanceAddr(), r.logger, r.ringCheckErrors)
-				if len(filtered) == 0 {
+				if r.cfg.ShardingAlgo != util.ShardingAlgoByRule {
+					groups = filterRules(r.cfg.ShardingAlgo, userID, groups, userRings[userID], r.lifecycler.GetInstanceAddr(), r.logger, r.ringCheckErrors)
+				}
+				if len(groups) == 0 {
 					continue
 				}
 
 				mu.Lock()
-				result[userID] = filtered
+				result[userID] = groups
 				mu.Unlock()
 			}
 			return nil
@@ -699,6 +724,9 @@ func (r *Ruler) listRulesShuffleSharding(ctx context.Context) (map[string]rulesp
 	}
 
 	err = g.Wait()
+	if err == nil && r.cfg.ShardingAlgo == util.ShardingAlgoByRule {
+		return r.filterShardedRuleGroups(ctx, result, userRings)
+	}
 	return result, err
 }
 
