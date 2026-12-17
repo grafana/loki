@@ -8,10 +8,13 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 )
 
+// Reader answers how far the builders have indexed. In mode off it has no
+// poller. In dry_run it polls but IndexedThrough still returns the fallback.
 type Reader struct {
 	poller            *progressPoller
 	storePollInterval time.Duration
 	maxAge            time.Duration
+	dryRun            bool
 }
 
 const storePollSlack = time.Minute
@@ -34,6 +37,7 @@ func New(
 		return nil, err
 	}
 	r.poller = p
+	r.dryRun = cfg.Mode == ModeDryRun
 	return r, nil
 }
 
@@ -51,7 +55,7 @@ func (r *Reader) Close() {
 }
 
 func (r *Reader) IndexedThrough(fallback time.Time) time.Time {
-	if r.poller == nil {
+	if r.poller == nil || r.dryRun {
 		return fallback
 	}
 
