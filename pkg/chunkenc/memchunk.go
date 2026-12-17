@@ -136,6 +136,9 @@ type MemChunk struct {
 
 	// store holds the bytes of the blocks off the heap, or is nil.
 	store BlockStore
+	// headStore, if SetBlockStore was given one, holds the entries of the
+	// head off the heap too.
+	headStore HeadStore
 }
 
 // A BlockRef names the bytes of a cut block that a BlockStore holds. The zero
@@ -878,11 +881,24 @@ func MemchunkFromCheckpoint(chk, head []byte, desiredIfNotUnordered HeadBlockFmt
 // SetBlockStore makes c keep the bytes of its cut blocks in s: the blocks it
 // has, such as those of a checkpoint it was restored from, and those it cuts
 // from now on. The caller must call Release once nothing reads c any more.
+//
+// If s is a HeadStore and the head is unordered, c keeps the entries of its
+// head there too, those it has and those it appends, so its head keeps only
+// their timestamps and places in memory. When s cannot hold an entry, the head
+// moves to the heap until the next cut. Either way, c builds the same chunk.
 func (c *MemChunk) SetBlockStore(s BlockStore) {
 	c.store = s
 	for i := range c.blocks {
 		if c.blocks[i].ref == 0 {
 			c.blocks[i].ref, c.blocks[i].b = s.Store(c.blocks[i].b)
+		}
+	}
+	if hs, ok := s.(HeadStore); ok {
+		if h, ok := c.head.(*unorderedHeadBlock); ok {
+			c.headStore = hs
+			if d := diskHeadFrom(h, hs); d != nil {
+				c.head = d
+			}
 		}
 	}
 }
@@ -1004,6 +1020,12 @@ func (c *MemChunk) Append(entry *logproto.Entry) (bool, error) {
 		entry.StructuredMetadata = nil
 	}
 	dup, err := c.head.Append(entryTimestamp, entry.Line, logproto.FromLabelAdaptersToLabels(entry.StructuredMetadata))
+	if errors.Is(err, errHeadFull) {
+		// The head store cannot hold the entry, which changed nothing, so the
+		// head moves to the heap until the next cut.
+		c.head = c.head.(*diskHeadBlock).toHeap()
+		dup, err = c.head.Append(entryTimestamp, entry.Line, logproto.FromLabelAdaptersToLabels(entry.StructuredMetadata))
+	}
 	if err != nil {
 		return dup, err
 	}
@@ -1120,6 +1142,10 @@ func (c *MemChunk) cut() error {
 	c.cutBlockSize += len(b)
 
 	c.head.Reset()
+	if h, ok := c.head.(*unorderedHeadBlock); ok && c.headStore != nil {
+		// A head that moved to the heap goes back to the store.
+		c.head = newDiskHeadBlock(h.format, c.symbolizer, c.headStore)
+	}
 	return nil
 }
 
