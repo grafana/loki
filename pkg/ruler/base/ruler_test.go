@@ -703,6 +703,22 @@ func TestSyncRulesFromBucket(t *testing.T) {
 	}
 }
 
+func TestListRulesWithEmptyShuffleSelection(t *testing.T) {
+	ctx := context.Background()
+	storedGroups := map[string]rulespb.RuleGroupList{
+		"tenant": {{User: "tenant", Namespace: "namespace", Name: "group"}},
+	}
+	r := &Ruler{store: newMockRuleStore(storedGroups)}
+
+	groups, err := r.listRules(ctx, nil)
+	require.NoError(t, err)
+	require.Equal(t, storedGroups, groups)
+
+	groups, err = r.listRules(ctx, map[string]ring.ReadRing{})
+	require.NoError(t, err)
+	require.Empty(t, groups)
+}
+
 type recordingSyncManager struct {
 	MultiTenantManager
 	groups map[string]rulespb.RuleGroupList

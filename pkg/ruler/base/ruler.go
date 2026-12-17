@@ -571,7 +571,13 @@ func (r *Ruler) syncRules(ctx context.Context, reason string) {
 	level.Debug(r.logger).Log("msg", "syncing rules", "reason", reason)
 	r.rulerSync.WithLabelValues(reason).Inc()
 
-	configs, userRings, err := r.listRules(ctx)
+	userRings, err := r.selectUserRings(ctx)
+	if err != nil {
+		level.Error(r.logger).Log("msg", "unable to select tenant shards", "err", err)
+		return
+	}
+
+	configs, err := r.listRules(ctx, userRings)
 	if err != nil {
 		level.Error(r.logger).Log("msg", "unable to list rules", "err", err)
 		return
@@ -594,16 +600,6 @@ func (r *Ruler) syncRules(ctx context.Context, reason string) {
 
 	// This will also delete local group files for users that are no longer in 'configs' map.
 	r.manager.SyncRuleGroups(ctx, configs)
-}
-
-// listRules lists rule groups and returns the shuffle shards selected for this sync, if any.
-func (r *Ruler) listRules(ctx context.Context) (map[string]rulespb.RuleGroupList, map[string]ring.ReadRing, error) {
-	if r.cfg.EnableSharding && r.cfg.ShardingStrategy == util.ShardingStrategyShuffle {
-		return r.listRulesShuffleSharding(ctx)
-	}
-
-	configs, err := r.store.ListAllRuleGroups(ctx)
-	return configs, nil, err
 }
 
 func (r *Ruler) removeDisallowedTenants(configs map[string]rulespb.RuleGroupList) {
@@ -630,10 +626,15 @@ func (r *Ruler) filterOwnedRuleGroups(configs map[string]rulespb.RuleGroupList, 
 	}
 }
 
-func (r *Ruler) listRulesShuffleSharding(ctx context.Context) (map[string]rulespb.RuleGroupList, map[string]ring.ReadRing, error) {
+// selectUserRings returns nil when shuffle sharding is off, or an empty map when it selects no tenants.
+func (r *Ruler) selectUserRings(ctx context.Context) (map[string]ring.ReadRing, error) {
+	if !r.cfg.EnableSharding || r.cfg.ShardingStrategy != util.ShardingStrategyShuffle {
+		return nil, nil
+	}
+
 	users, err := r.store.ListAllUsers(ctx)
 	if err != nil {
-		return nil, nil, errors.Wrap(err, "unable to list users of ruler")
+		return nil, errors.Wrap(err, "unable to list users of ruler")
 	}
 
 	// Reuse these selections when filtering ownership, even if the ring changes during the sync.
@@ -652,9 +653,16 @@ func (r *Ruler) listRulesShuffleSharding(ctx context.Context) (map[string]rulesp
 			userRings[u] = r.ring
 		}
 	}
+	return userRings, nil
+}
+
+func (r *Ruler) listRules(ctx context.Context, userRings map[string]ring.ReadRing) (map[string]rulespb.RuleGroupList, error) {
+	if userRings == nil {
+		return r.store.ListAllRuleGroups(ctx)
+	}
 
 	if len(userRings) == 0 {
-		return nil, nil, nil
+		return nil, nil
 	}
 
 	userCh := make(chan string, len(userRings))
@@ -692,7 +700,7 @@ func (r *Ruler) listRulesShuffleSharding(ctx context.Context) (map[string]rulesp
 		})
 	}
 
-	return result, userRings, g.Wait()
+	return result, g.Wait()
 }
 
 // filterRules returns a list of rule groups, each with a single rule, ONLY for rules that are "owned" by the given ring instance.
