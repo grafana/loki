@@ -161,7 +161,7 @@ func WrapMiddleware(
 		})
 	}
 
-	var svc services.Service = store.NewPollingService(indexStore, "", func(_ error) error {
+	var svc = store.NewPollingService(indexStore, "", func(_ error) error {
 		cleanup()
 		return nil
 	})
