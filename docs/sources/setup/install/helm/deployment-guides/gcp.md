@@ -332,9 +332,6 @@ loki:
         index:
           prefix: loki_index_
           period: 24h
-  storage_config:
-    gcs:
-      bucket_name: <CHUNK_BUCKET_NAME> # Your actual gcs bucket name, for example, loki-gcp-chunks
   ingester:
     chunk_encoding: snappy
   pattern_ingester:
@@ -354,11 +351,15 @@ loki:
     max_concurrent: 4
 
   storage:
-    type: gcs
+    use_thanos_objstore: true
     bucketNames:
       chunks: <CHUNK_BUCKET_NAME> # Your actual gcs bucket name, for example, loki-gcp-chunks
       ruler: <RULER_BUCKET_NAME> # Your actual gcs bucket name, for example, loki-gcp-ruler
-      
+    object_store:
+      type: gcs
+      gcs: {} # Credentials come from the Workload Identity-bound service account below;
+               # set service_account here if you need to provide one explicitly instead.
+
 serviceAccount:
   create: false
   name: <KSA_NAME>
@@ -455,16 +456,16 @@ It is critical to define a valid `values.yaml` file for the Loki deployment. To 
 - **Loki Config vs. Values Config:**
   - The `values.yaml` file contains a section called `loki`, which contains a direct representation of the Loki configuration file.
   - This section defines the Loki configuration, including the schema, storage, and querier configuration.
-  - The key configuration for chunks is `loki.storage` (type, `bucketNames`, and provider settings), which the chart maps into Loki's `common.storage` section. This tells Loki where to store the chunks.
-  - The `storage_config` section is a direct passthrough into Loki's `storage_config` block, which the `schema_config` entry's `object_store` references for schema-level object store access. It appears alongside `loki.storage` because both point at the same chunk bucket: `storage_config` controls schema-level access, while `loki.storage` drives the chart-managed `common.storage` block used for ruler and compactor bucket derivation.
+  - The key configuration for chunks is `loki.storage` (`use_thanos_objstore`, `bucketNames`, and provider settings under `loki.storage.object_store.gcs`), which the chart maps into Loki's `common.storage` section using the Thanos-based object storage client. This tells Loki where to store the chunks.
+  - This example sets `loki.storage.use_thanos_objstore: true` to use the Thanos-based object storage client, which is Loki's default client as of 4.0; the Helm chart defaults this setting to `false` for backward compatibility, so it must be set explicitly. There is no separate `storage_config` passthrough section to duplicate, because `loki.storage.object_store` is the single source of truth for chunk storage; the chart derives Loki's `storage_config` for you.
   - The `rulerConfig` section defines ruler-specific settings such as `enable_api` and `alertmanager_url`. Ruler object storage is derived automatically from `loki.storage` and `loki.storage.bucketNames.ruler`.
   - For the full Loki configuration, refer to the [Loki Configuration](https://grafana.com/docs/loki/<LOKI_VERSION>/configure/) documentation.
 
 - **Storage:**
   - Defines where the Helm chart stores data.
-  - Set the type to `GCS` since we are using Google Cloud Storage.
+  - Set `object_store.type` to `gcs` since we are using Google Cloud Storage.
   - Configure the bucket names for the chunks and ruler to match the buckets created earlier.
-  - The `GCS` section specifies the region of the bucket.
+  - The `object_store.gcs` section is left empty because the Workload Identity-bound Kubernetes service account configured below provides credentials automatically; set `service_account` there only if you need to provide credentials explicitly instead.
 
 - **Service Account:**
   - The `serviceAccount` section is used to define the IAM role for the Loki service account.
