@@ -98,38 +98,84 @@ func TestProcessor_BuilderMaxAge(t *testing.T) {
 	})
 }
 
+func TestProcessor_EnqueueFlush(t *testing.T) {
+	t.Run("resets the size and heap gauges when no record follows the flush", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			var (
+				ctx  = t.Context()
+				proc = newProcessor(newTestMultiBuilder(), nil, &mockFlushCommitter{}, testOverrides{}, 5*time.Minute, 30*time.Minute, 0, log.NewNopLogger(), prometheus.NewRegistry())
+			)
+			startTestFlushLoop(ctx, t, proc)
+			require.NoError(t, proc.processRecord(ctx, newTestRecord(t, "tenant", time.Now())))
+			require.NotZero(t, testutil.ToFloat64(proc.metrics.compressedSizeEstimate))
+			require.NotZero(t, testutil.ToFloat64(proc.metrics.heapEstimate))
+
+			require.True(t, proc.enqueueFlush(ctx, flushReasonIdle))
+
+			require.Zero(t, testutil.ToFloat64(proc.metrics.compressedSizeEstimate))
+			require.Zero(t, testutil.ToFloat64(proc.metrics.heapEstimate))
+		})
+	})
+}
+
 func TestProcessor_FlushesWhenBuilderFull(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		var (
-			ctx            = t.Context()
-			reg            = prometheus.NewRegistry()
-			m              = newTestMultiBuilder()
-			flushCommitter = &mockFlushCommitter{}
-			proc           = newProcessor(m, nil, flushCommitter, testOverrides{}, 5*time.Minute, 30*time.Minute, 0, log.NewNopLogger(), reg)
-		)
-		startTestFlushLoop(ctx, t, proc)
+	t.Run("flushes before it appends a record when the builder is full", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			var (
+				ctx            = t.Context()
+				reg            = prometheus.NewRegistry()
+				m              = newTestMultiBuilder()
+				flushCommitter = &mockFlushCommitter{}
+				proc           = newProcessor(m, nil, flushCommitter, testOverrides{}, 5*time.Minute, 30*time.Minute, 0, log.NewNopLogger(), reg)
+			)
+			startTestFlushLoop(ctx, t, proc)
 
-		// While the builder is not full, processing a record should append
-		// without flushing.
-		require.NoError(t, proc.processRecord(ctx, newTestRecord(t, "tenant", time.Now())))
-		require.Equal(t, 0, flushCommitter.flushes)
-		require.Equal(t, time.Now(), proc.firstRecordProcessedAt)
+			// While the builder is not full, processing a record should append
+			// without flushing.
+			require.NoError(t, proc.processRecord(ctx, newTestRecord(t, "tenant", time.Now())))
+			require.Equal(t, 0, flushCommitter.flushes)
+			require.Equal(t, time.Now(), proc.firstRecordProcessedAt)
 
-		// Mark the builder as full. The next record should trigger a flush
-		// before it is appended, starting a new data object.
-		m.forceFull = true
-		flushedAt := time.Now()
-		time.Sleep(time.Minute)
-		require.NoError(t, proc.processRecord(ctx, newTestRecord(t, "tenant", time.Now())))
+			// Mark the builder as full. The next record should trigger a flush
+			// before it is appended, starting a new data object.
+			m.forceFull = true
+			flushedAt := time.Now()
+			time.Sleep(time.Minute)
+			require.NoError(t, proc.processRecord(ctx, newTestRecord(t, "tenant", time.Now())))
 
-		// Exactly one flush should have occurred, and the record should still
-		// have been appended afterwards, resetting firstRecordProcessedAt to the current
-		// time rather than the time of the first append.
-		synctest.Wait()
-		require.Equal(t, 1, flushCommitter.flushes)
-		require.NotEqual(t, flushedAt, proc.firstRecordProcessedAt)
-		require.Equal(t, time.Now(), proc.firstRecordProcessedAt)
-		require.Equal(t, time.Now(), proc.lastRecordProcessedAt)
+			// Exactly one flush should have occurred, and the record should still
+			// have been appended afterwards, resetting firstRecordProcessedAt to the current
+			// time rather than the time of the first append.
+			synctest.Wait()
+			require.Equal(t, 1, flushCommitter.flushes)
+			require.NotEqual(t, flushedAt, proc.firstRecordProcessedAt)
+			require.Equal(t, time.Now(), proc.firstRecordProcessedAt)
+			require.Equal(t, time.Now(), proc.lastRecordProcessedAt)
+		})
+	})
+
+	t.Run("flushes when the estimated heap exceeds its limit", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			var (
+				ctx            = t.Context()
+				reg            = prometheus.NewRegistry()
+				m              = newTestMultiBuilder()
+				flushCommitter = &mockFlushCommitter{}
+				proc           = newProcessor(m, nil, flushCommitter, testOverrides{}, 5*time.Minute, 30*time.Minute, 0, log.NewNopLogger(), reg)
+			)
+			startTestFlushLoop(ctx, t, proc)
+			m.limits.HeapSize = 1
+
+			require.NoError(t, proc.processRecord(ctx, newTestRecord(t, "tenant", time.Now())))
+			require.Equal(t, 0, flushCommitter.flushes)
+			require.Positive(t, m.GetEstimatedHeapSize())
+
+			require.NoError(t, proc.processRecord(ctx, newTestRecord(t, "tenant", time.Now())))
+
+			synctest.Wait()
+			require.Equal(t, 1, flushCommitter.flushes)
+			require.Equal(t, flushReasonBuilderFull, flushCommitter.lastReason)
+		})
 	})
 }
 
@@ -423,7 +469,7 @@ func TestProcessor_ConsumeDuringFlush(t *testing.T) {
 		})
 	})
 
-	t.Run("reports the time spent waiting for the previous flush and keeps the waiting builders in the size estimate", func(t *testing.T) {
+	t.Run("reports the time spent waiting for the previous flush and keeps the waiting builders in the size and heap estimates", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			ctx := t.Context()
 			proc, m, flushCommitter := newProc(nil)
@@ -433,12 +479,16 @@ func TestProcessor_ConsumeDuringFlush(t *testing.T) {
 			m.forceFull = true
 			require.NoError(t, proc.processRecord(ctx, newRecord(t, 2)))
 			waitingSize := float64(m.GetEstimatedCompressedSize())
-			require.Equal(t, waitingSize, testutil.ToFloat64(proc.metrics.sizeEstimate))
+			waitingHeap := float64(m.GetEstimatedHeapSize())
+			require.Positive(t, waitingHeap)
+			require.Equal(t, waitingSize, testutil.ToFloat64(proc.metrics.compressedSizeEstimate))
+			require.Equal(t, waitingHeap, testutil.ToFloat64(proc.metrics.heapEstimate))
 
 			processed := make(chan error)
 			go func() { processed <- proc.processRecord(ctx, newRecord(t, 3)) }()
 			time.Sleep(10 * time.Second)
-			require.Equal(t, waitingSize, testutil.ToFloat64(proc.metrics.sizeEstimate))
+			require.Equal(t, waitingSize, testutil.ToFloat64(proc.metrics.compressedSizeEstimate))
+			require.Equal(t, waitingHeap, testutil.ToFloat64(proc.metrics.heapEstimate))
 
 			flushCommitter.results <- nil
 			require.NoError(t, <-processed)
@@ -731,7 +781,7 @@ func flushSerially(t *testing.T, recordsByFlush [][]*kgo.Record) (map[string][]b
 	decoder, err := kafka.NewDecoder()
 	require.NoError(t, err)
 
-	m := NewMultiObjectBuilder(stack.factory, stack.targetSize, stack.watermarks, testOverrides{})
+	m := NewMultiObjectBuilder(stack.factory, MultiObjectBuilderLimits{CompressedSize: uint64(stack.targetSize), HeapSize: math.MaxUint64}, stack.watermarks, testOverrides{})
 	for _, records := range recordsByFlush {
 		for _, rec := range records {
 			stream, err := decoder.DecodeWithoutLabels(rec.Value)
@@ -758,7 +808,7 @@ func runWithRealStack(t *testing.T, recordsByFlush [][]*kgo.Record) (map[string]
 		stack   = newRealStack(t)
 		records = make(chan *kgo.Record)
 		m       = &fixedCountMultiBuilder{
-			MultiObjectBuilder: NewMultiObjectBuilder(stack.factory, stack.targetSize, stack.watermarks, testOverrides{}),
+			MultiObjectBuilder: NewMultiObjectBuilder(stack.factory, MultiObjectBuilderLimits{CompressedSize: uint64(stack.targetSize), HeapSize: math.MaxUint64}, stack.watermarks, testOverrides{}),
 			fullAfter:          len(recordsByFlush[0]),
 		}
 		proc = newProcessor(m, records, stack.flushCommitter, testOverrides{}, time.Hour, 0, 0, log.NewNopLogger(), prometheus.NewRegistry())
@@ -862,7 +912,7 @@ func (o fakeTenantOverrides) DataObjBloomDenyList(tenant string) []string { retu
 func TestProcessor_AppendErrors(t *testing.T) {
 	rec := testWindow1.Add(6 * time.Hour)
 	newProc := func(factory *testBuilderFactory) *processor {
-		m := NewMultiObjectBuilder(factory, math.MaxInt, newTestWatermarks(), constThreshold(testLateThreshold))
+		m := NewMultiObjectBuilder(factory, noLimits, newTestWatermarks(), constThreshold(testLateThreshold))
 		return newProcessor(m, make(chan *kgo.Record), &mockFlushCommitter{}, testOverrides{}, time.Hour, 0, 0, log.NewNopLogger(), prometheus.NewRegistry())
 	}
 	newRecord := func(t *testing.T, offset int64) *kgo.Record {
@@ -899,7 +949,7 @@ func TestProcessor_AppendErrors(t *testing.T) {
 
 	t.Run("does not count the record as processed when the error is unrecoverable", func(t *testing.T) {
 		watermarks := newBucketWatermarks(failingBucket{Bucket: objstore.NewInMemBucket(), err: errors.New("boom")})
-		m := NewMultiObjectBuilder(newTestBuilderFactory(), math.MaxInt, watermarks, constThreshold(testLateThreshold))
+		m := NewMultiObjectBuilder(newTestBuilderFactory(), noLimits, watermarks, constThreshold(testLateThreshold))
 		p := newProcessor(m, make(chan *kgo.Record), &mockFlushCommitter{}, testOverrides{}, time.Hour, 0, 0, log.NewNopLogger(), prometheus.NewRegistry())
 		p.lastOffset = 3
 
@@ -927,7 +977,7 @@ func TestProcessor_CommitDroppedRecords(t *testing.T) {
 	newProc := func(t *testing.T, fc flushCommitter, interval time.Duration, records chan *kgo.Record) (*processor, *mockMultiBuilder) {
 		bucket := objstore.NewInMemBucket()
 		writeTestWatermark(t, bucket, "dropped", testWindow1, 20)
-		m := &mockMultiBuilder{MultiObjectBuilder: NewMultiObjectBuilder(newTestBuilderFactory(), int(testBuilderCfg.TargetObjectSize), newBucketWatermarks(bucket), testOverrides{})}
+		m := &mockMultiBuilder{MultiObjectBuilder: NewMultiObjectBuilder(newTestBuilderFactory(), bufferLimits(testBuilderCfg), newBucketWatermarks(bucket), testOverrides{})}
 		return newProcessor(m, records, fc, testOverrides{}, 5*time.Minute, time.Hour, interval, log.NewNopLogger(), prometheus.NewRegistry()), m
 	}
 	feed := func(t *testing.T, p *processor, tenant string, offset int64) error {
@@ -1083,7 +1133,7 @@ func TestProcessor_CommitDroppedRecords(t *testing.T) {
 			stack := newRealStack(t)
 			bucket := objstore.NewInMemBucket()
 			writeTestWatermark(t, bucket, "dropped", testWindow1, 20)
-			m := NewMultiObjectBuilder(stack.factory, stack.targetSize, newBucketWatermarks(bucket), testOverrides{})
+			m := NewMultiObjectBuilder(stack.factory, MultiObjectBuilderLimits{CompressedSize: uint64(stack.targetSize), HeapSize: math.MaxUint64}, newBucketWatermarks(bucket), testOverrides{})
 			p := newProcessor(m, nil, stack.flushCommitter, testOverrides{}, 5*time.Minute, time.Hour, testDroppedRecordsCommitInterval, log.NewNopLogger(), prometheus.NewRegistry())
 			startTestFlushLoop(t.Context(), t, p)
 
@@ -1109,7 +1159,7 @@ func disabledFor(tenants ...string) testOverrides {
 
 func TestProcessor_ExpiredEntries(t *testing.T) {
 	newProc := func(logger log.Logger) (*processor, *MultiObjectBuilder) {
-		m := NewMultiObjectBuilder(newTestBuilderFactory(), 1<<20, newTestWatermarks(), testOverrides{retention: time.Hour})
+		m := NewMultiObjectBuilder(newTestBuilderFactory(), MultiObjectBuilderLimits{CompressedSize: 1 << 20, HeapSize: math.MaxUint64}, newTestWatermarks(), testOverrides{retention: time.Hour})
 		return newProcessor(m, nil, &mockFlushCommitter{}, testOverrides{}, time.Hour, 0, 0, logger, prometheus.NewRegistry()), m
 	}
 	expiredRecord := func(t *testing.T, tenant string) *kgo.Record {
@@ -1165,7 +1215,7 @@ func TestProcessor_DisabledTenant(t *testing.T) {
 
 	t.Run("drops the record as processed without decode, ToC read or builder", func(t *testing.T) {
 		factory := newTestBuilderFactory()
-		m := NewMultiObjectBuilder(factory, 1<<20, newBucketWatermarks(failingToCBucket), testOverrides{})
+		m := NewMultiObjectBuilder(factory, MultiObjectBuilderLimits{CompressedSize: 1 << 20, HeapSize: math.MaxUint64}, newBucketWatermarks(failingToCBucket), testOverrides{})
 		p := newProc(m, disabledFor("off"), log.NewNopLogger())
 
 		rec := &kgo.Record{Key: []byte("off"), Value: undecodableValue, Offset: 7, Timestamp: now}

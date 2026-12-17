@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unsafe"
 
 	"github.com/go-kit/log"
 	"github.com/grafana/dskit/flagext"
@@ -104,13 +105,33 @@ func TestPlanSortRanges(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			require.Equal(t, tc.want, idsOf(planSortRanges(streamsOf(tc.sizes, tc.keys), 100)))
+			require.Equal(t, tc.want, idsOf(planSortRanges(streamsOf(tc.sizes, tc.keys), 100, 200)))
 		})
 	}
 
+	t.Run("ends a range earlier when the heap of the records exceeds their uncompressed size", func(t *testing.T) {
+		withRows := func(rows int64) [][]int64 {
+			sorted := streamsOf([]int64{40, 40, 40}, distinctKeys(3))
+			for i := range sorted {
+				sorted[i].rows = rows
+			}
+			return idsOf(planSortRanges(sorted, 100, 200))
+		}
+
+		require.Equal(t, [][]int64{{1, 2}, {3}}, withRows(0))
+		require.Equal(t, [][]int64{{1}, {2}, {3}}, withRows(1))
+	})
+
+	t.Run("keeps streams in one range while each total stays within its own limit", func(t *testing.T) {
+		sorted := streamsOf([]int64{60, 10}, distinctKeys(2))
+		sorted[1].rows = 1
+
+		require.Equal(t, [][]int64{{1, 2}}, idsOf(planSortRanges(sorted, 100, 200)))
+	})
+
 	t.Run("returns ranges that share the memory of the sorted streams", func(t *testing.T) {
 		sortedStreams := streamsOf([]int64{60, 60}, distinctKeys(2))
-		ranges := planSortRanges(sortedStreams, 100)
+		ranges := planSortRanges(sortedStreams, 100, 200)
 		require.Len(t, ranges, 2)
 
 		ranges[1][0].Rows = 7
@@ -452,6 +473,115 @@ func TestBuilder_WriteLogsSections(t *testing.T) {
 
 // BenchmarkBuilder_FlushAndSortParallelism sorts an object with compressible
 // logfmt lines, many streams and structured metadata.
+// sortedSectionRows sorts a builder that holds streams streams of perStream
+// records each, with lines of lineSize bytes, and returns the number of rows of
+// each logs section. It also reports whether the timestamps of the rows fall in
+// order across the sections.
+func sortedSectionRows(t *testing.T, streams, perStream, lineSize, sectionSize, parallelism int) (rows []int, descending bool) {
+	t.Helper()
+	cfg := testBuilderConfig
+	cfg.TargetSectionSize = flagext.Bytes(sectionSize)
+	cfg.SortParallelism = parallelism
+	b, err := NewBuilder(testTenant, cfg, nil, NewBuilderMetrics(), log.NewNopLogger(), NoTenantOverrides{})
+	require.NoError(t, err)
+
+	base := time.Date(2025, time.September, 17, 0, 0, 0, 0, time.UTC)
+	line := strings.Repeat("a", lineSize)
+	for i := 0; i < streams; i++ {
+		batch := make([]push.Entry, perStream)
+		for j := range batch {
+			batch[j] = push.Entry{Timestamp: base.Add(time.Duration(j) * time.Second), Line: line}
+		}
+		require.NoError(t, b.Append(logproto.Stream{Labels: fmt.Sprintf(`{app="app-%03d"}`, i), Entries: batch}, base))
+	}
+
+	obj, closer, err := b.FlushAndSort(t.Context())
+	require.NoError(t, err)
+	defer closer.Close()
+
+	descending = true
+	prev := time.Unix(0, 1<<62)
+	for _, sec := range obj.Sections().Filter(logs.CheckSection) {
+		n := 0
+		for res := range iterLogsSection(t, sec) {
+			rec, err := res.Value()
+			require.NoError(t, err)
+			n++
+			descending = descending && !rec.Timestamp.After(prev)
+			prev = rec.Timestamp
+		}
+		rows = append(rows, n)
+	}
+	return rows, descending
+}
+
+func testFlushAndSortSectionHeap(t *testing.T) {
+	sum := func(rows []int) int {
+		total := 0
+		for _, n := range rows {
+			total += n
+		}
+		return total
+	}
+
+	t.Run("keeps every row in timestamp order when the heap cuts sections of one-byte lines", func(t *testing.T) {
+		rows, descending := sortedSectionRows(t, 1, 30000, 1, 1<<20, 1)
+
+		require.Greater(t, len(rows), 1)
+		require.Equal(t, 30000, sum(rows))
+		require.True(t, descending)
+	})
+
+	t.Run("writes a few sections and not one per record for one-byte lines", func(t *testing.T) {
+		rows, _ := sortedSectionRows(t, 1, 30000, 1, 1<<20, 1)
+
+		require.Greater(t, len(rows), 1)
+		require.LessOrEqual(t, len(rows), 10)
+	})
+
+	t.Run("cuts sections of 300-byte lines on the uncompressed size and not on the heap", func(t *testing.T) {
+		rows, _ := sortedSectionRows(t, 1, 3000, 300, 256<<10, 1)
+
+		require.Equal(t, 3000, sum(rows))
+		require.Len(t, rows, 4)
+	})
+
+	t.Run("writes one section for each range of 90-byte lines", func(t *testing.T) {
+		rows, _ := sortedSectionRows(t, 100, 1000, 90, 1<<20, 1)
+
+		require.Equal(t, slices.Repeat([]int{10000}, 10), rows)
+	})
+
+	t.Run("writes one section for each range of 50-byte lines", func(t *testing.T) {
+		rows, _ := sortedSectionRows(t, 100, 1000, 50, 1<<20, 1)
+
+		require.Equal(t, append(slices.Repeat([]int{13000}, 7), 9000), rows)
+	})
+
+	t.Run("cuts a section only when the uncompressed size exceeds the target section size", func(t *testing.T) {
+		rows, _ := sortedSectionRows(t, 1, 30, 400, 2000, 1)
+
+		require.Equal(t, slices.Repeat([]int{6}, 5), rows)
+	})
+
+	t.Run("cuts a section only when the heap exceeds the section heap limit", func(t *testing.T) {
+		recordSize := int(unsafe.Sizeof(logs.Record{}))
+
+		rows, _ := sortedSectionRows(t, 1, 63, 0, 10*recordSize, 1)
+
+		require.Equal(t, slices.Repeat([]int{21}, 3), rows)
+	})
+
+	t.Run("writes the same sections for every sort parallelism when the heap cuts sections", func(t *testing.T) {
+		serial, _ := sortedSectionRows(t, 30, 1000, 40, 256<<10, 1)
+		parallel, _ := sortedSectionRows(t, 30, 1000, 40, 256<<10, 4)
+
+		require.Greater(t, len(serial), 1)
+		require.Equal(t, 30000, sum(serial))
+		require.Equal(t, serial, parallel)
+	})
+}
+
 func BenchmarkBuilder_FlushAndSortParallelism(b *testing.B) {
 	const (
 		numRows    = 600_000

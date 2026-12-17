@@ -2,11 +2,14 @@ package logs_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
+	"unsafe"
 
 	"github.com/prometheus/prometheus/model/labels"
 	"github.com/stretchr/testify/require"
@@ -248,6 +251,161 @@ func BenchmarkLogsBuilder_10000Columns(b *testing.B) {
 		require.NoError(b, err)
 		require.NoError(b, closer.Close())
 	}
+}
+
+type failingSectionWriter struct{}
+
+func (failingSectionWriter) WriteSection(*dataobj.WriteSectionOptions, []byte, []byte) (int64, error) {
+	return 0, errors.New("write failed")
+}
+
+func newHeapTestBuilder() *logs.Builder {
+	return logs.NewBuilder(nil, logs.BuilderOptions{
+		PageSizeHint:    2 << 20,
+		PageMaxRowCount: 10000,
+		SortOrder:       logs.SortSchemaASC,
+	})
+}
+
+func appendHeapTestRecords(b *logs.Builder, n, lineSize int, metadata func(i int) labels.Labels) {
+	base := time.Unix(0, 0)
+	for i := 0; i < n; i++ {
+		rec := logs.Record{
+			StreamID:  int64(i % 8),
+			Timestamp: base.Add(time.Duration(i)),
+			Line:      make([]byte, lineSize),
+		}
+		if metadata != nil {
+			rec.Metadata = metadata(i)
+		}
+		b.Append(rec)
+	}
+}
+
+func TestBuilder_EstimatedHeapSize(t *testing.T) {
+	structSize := int(unsafe.Sizeof(logs.Record{}))
+
+	heapOf := func(build func() *logs.Builder) (b *logs.Builder, held int64) {
+		runtime.GC()
+		runtime.GC()
+		var before runtime.MemStats
+		runtime.ReadMemStats(&before)
+
+		b = build()
+
+		runtime.GC()
+		runtime.GC()
+		var after runtime.MemStats
+		runtime.ReadMemStats(&after)
+		runtime.KeepAlive(b)
+		return b, int64(after.HeapAlloc) - int64(before.HeapAlloc)
+	}
+
+	exactCases := []struct {
+		name     string
+		line     string
+		metadata labels.Labels
+		want     int
+	}{
+		{name: "counts only the struct for an empty record", want: structSize},
+		{name: "adds the line length", line: "0123456789", want: structSize + 10},
+		{
+			name:     "adds the byte size of the labels",
+			metadata: labels.FromStrings("a", "1", "trace_id", "0123456789abcdef"),
+			want:     structSize + int(labels.FromStrings("a", "1", "trace_id", "0123456789abcdef").ByteSize()),
+		},
+	}
+	for _, tc := range exactCases {
+		t.Run(tc.name, func(t *testing.T) {
+			b := newHeapTestBuilder()
+
+			b.Append(logs.Record{Line: []byte(tc.line), Metadata: tc.metadata})
+
+			require.Equal(t, tc.want, b.RecordsHeapSize())
+		})
+	}
+
+	oneLabel := func(i int) labels.Labels { return labels.FromStrings("trace_id", fmt.Sprintf("%016x", i)) }
+	fiveLabels := func(i int) labels.Labels {
+		return labels.FromStrings("a", "value-a", "b", "value-b", "c", "value-c", "d", "value-d", "trace_id", fmt.Sprintf("%016x", i))
+	}
+	heapCases := []struct {
+		name     string
+		records  int
+		lineSize int
+		metadata func(i int) labels.Labels
+	}{
+		{name: "stays within 20 percent under the heap for 1000 byte lines", records: 16000, lineSize: 1000},
+		{name: "stays within 20 percent under the heap for 100 byte lines", records: 100000, lineSize: 100},
+		{name: "stays within 20 percent under the heap for 10 byte lines", records: 200000, lineSize: 10},
+		{name: "stays within 20 percent under the heap for 10 byte lines with one metadata label", records: 200000, lineSize: 10, metadata: oneLabel},
+		{name: "stays within 20 percent under the heap for 10 byte lines with five metadata labels", records: 200000, lineSize: 10, metadata: fiveLabels},
+	}
+	for _, tc := range heapCases {
+		t.Run(tc.name, func(t *testing.T) {
+			b, held := heapOf(func() *logs.Builder {
+				b := newHeapTestBuilder()
+				appendHeapTestRecords(b, tc.records, tc.lineSize, tc.metadata)
+				return b
+			})
+
+			estimated := int64(b.EstimatedHeapSize())
+			require.LessOrEqual(t, estimated, held)
+			require.GreaterOrEqual(t, estimated, held*4/5)
+		})
+	}
+
+	t.Run("adds the unused capacity of the records slice to the heap of the records", func(t *testing.T) {
+		b := newHeapTestBuilder()
+
+		appendHeapTestRecords(b, 3, 10, nil)
+
+		unused := b.EstimatedHeapSize() - b.RecordsHeapSize()
+		require.Positive(t, unused)
+		require.Zero(t, unused%structSize)
+		require.Equal(t, 3*structSize+3*10, b.RecordsHeapSize())
+	})
+
+	t.Run("keeps the capacity of the records slice after Reset", func(t *testing.T) {
+		b := newHeapTestBuilder()
+		appendHeapTestRecords(b, 100, 10, nil)
+
+		b.Reset()
+
+		require.GreaterOrEqual(t, b.EstimatedHeapSize(), 100*structSize)
+	})
+
+	t.Run("keeps the capacity of the records slice after Flush", func(t *testing.T) {
+		b := newHeapTestBuilder()
+		appendHeapTestRecords(b, 100, 10, nil)
+
+		_, closer, err := buildObject(b)
+		require.NoError(t, err)
+		require.NoError(t, closer.Close())
+
+		require.GreaterOrEqual(t, b.EstimatedHeapSize(), 100*structSize)
+	})
+
+	t.Run("stops counting the records after a Flush that fails to write", func(t *testing.T) {
+		b := newHeapTestBuilder()
+		appendHeapTestRecords(b, 100, 1000, nil)
+		before := b.EstimatedHeapSize()
+
+		_, err := b.Flush(failingSectionWriter{})
+		require.Error(t, err)
+
+		require.Equal(t, before-100*1000, b.EstimatedHeapSize())
+	})
+
+	t.Run("stops counting the records after Reset", func(t *testing.T) {
+		b := newHeapTestBuilder()
+		appendHeapTestRecords(b, 100, 1000, nil)
+		before := b.EstimatedHeapSize()
+
+		b.Reset()
+
+		require.Equal(t, before-100*1000, b.EstimatedHeapSize())
+	})
 }
 
 func buildObject(lt *logs.Builder) (*dataobj.Object, io.Closer, error) {

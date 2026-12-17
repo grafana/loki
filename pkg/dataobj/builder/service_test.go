@@ -11,9 +11,15 @@ import (
 	"github.com/grafana/dskit/services"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/stretchr/testify/require"
+	"github.com/thanos-io/objstore"
 
+	"github.com/grafana/loki/pkg/push"
+
+	"github.com/grafana/loki/v3/pkg/dataobj/logsobj"
 	dataobj_uploader "github.com/grafana/loki/v3/pkg/dataobj/uploader"
 	"github.com/grafana/loki/v3/pkg/kafka"
+	"github.com/grafana/loki/v3/pkg/logproto"
+	"github.com/grafana/loki/v3/pkg/scratch"
 )
 
 func TestNew(t *testing.T) {
@@ -25,6 +31,26 @@ func TestNew(t *testing.T) {
 
 		_, err := New(kafka.Config{}, cfg, dataobj_uploader.Config{}, nil, nil, prometheus.NewRegistry(), log.NewNopLogger(), nil, false)
 		require.ErrorContains(t, err, "flush concurrency must be at least 1")
+	})
+
+	t.Run("limits the group of builders to the limits of the logsobj config", func(t *testing.T) {
+		var cfg Config
+		cfg.RegisterFlags(flag.NewFlagSet("test", flag.PanicOnError))
+		cfg.Topic = "test"
+		cfg.PartitionID = 1
+		cfg.LogsobjBuilder.EstimatedCompressionRatio = 4
+
+		var kafkaCfg kafka.Config
+		kafkaCfg.RegisterFlags(flag.NewFlagSet("kafka", flag.PanicOnError))
+		kafkaCfg.Address = "localhost:9092"
+
+		svc, err := New(kafkaCfg, cfg, dataobj_uploader.Config{}, objstore.NewInMemBucket(), scratch.NewMemory(), prometheus.NewRegistry(), log.NewNopLogger(), testOverrides{}, false)
+		require.NoError(t, err)
+
+		group := svc.processor.(*processor).builder.(*MultiObjectBuilder)
+		want := bufferLimits(logsobjBuilderConfig(cfg))
+		require.Equal(t, want.CompressedSize, group.limits.CompressedSize)
+		require.Equal(t, want.HeapSize, group.limits.HeapSize)
 	})
 }
 
@@ -168,4 +194,76 @@ type fakeResumeOffsetReader struct{}
 
 func (fakeResumeOffsetReader) ResumeOffset(context.Context, string, int32) (int64, error) {
 	return 0, nil
+}
+
+func TestBufferLimits(t *testing.T) {
+	t.Run("sets the limits from the target object size and the compression ratio", func(t *testing.T) {
+		for _, tc := range []struct {
+			name  string
+			ratio int
+			want  MultiObjectBuilderLimits
+		}{
+			{
+				name:  "sets the heap limit to twice the target object size when the compression ratio is zero",
+				ratio: 0,
+				want:  MultiObjectBuilderLimits{CompressedSize: 1 << 20, HeapSize: 2 << 20},
+			},
+			{
+				name:  "sets the heap limit to twice the target object size when the compression ratio is one",
+				ratio: 1,
+				want:  MultiObjectBuilderLimits{CompressedSize: 1 << 20, HeapSize: 2 << 20},
+			},
+			{
+				name:  "sets the heap limit to twice the target object size when the compression ratio is negative",
+				ratio: -3,
+				want:  MultiObjectBuilderLimits{CompressedSize: 1 << 20, HeapSize: 2 << 20},
+			},
+			{
+				name:  "scales the heap limit by the compression ratio",
+				ratio: 8,
+				want:  MultiObjectBuilderLimits{CompressedSize: 1 << 20, HeapSize: 16 << 20},
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				cfg := logsobj.BuilderBaseConfig{TargetObjectSize: 1 << 20, EstimatedCompressionRatio: tc.ratio}
+
+				require.Equal(t, tc.want, bufferLimits(cfg))
+			})
+		}
+	})
+
+	t.Run("reaches the compressed size limit before the heap limit for long lines", func(t *testing.T) {
+		m, limits := fillUntilFull(t, 300)
+
+		require.Greater(t, uint64(m.GetEstimatedCompressedSize()), limits.CompressedSize)
+		require.LessOrEqual(t, uint64(m.GetEstimatedHeapSize()), limits.HeapSize)
+	})
+
+	t.Run("reaches the heap limit before the compressed size limit for tiny lines", func(t *testing.T) {
+		m, limits := fillUntilFull(t, 20)
+
+		require.Greater(t, uint64(m.GetEstimatedHeapSize()), limits.HeapSize)
+		require.LessOrEqual(t, uint64(m.GetEstimatedCompressedSize()), limits.CompressedSize)
+	})
+}
+
+// fillUntilFull appends batches of lines of lineSize bytes to a group with the
+// limits of a small target object size, until the group is full.
+func fillUntilFull(t *testing.T, lineSize int) (*MultiObjectBuilder, MultiObjectBuilderLimits) {
+	t.Helper()
+	cfg := testBuilderCfg
+	cfg.TargetObjectSize = 256 << 10
+	limits := bufferLimits(cfg)
+	m := NewMultiObjectBuilder(newTestBuilderFactory(), limits, newTestWatermarks(), testOverrides{})
+
+	line := string(make([]byte, lineSize))
+	for i := 0; !m.IsFull(); i++ {
+		require.Less(t, i, 1000, "the group is not full after 1000 batches")
+		entries := make([]push.Entry, 50)
+		for j := range entries {
+			entries[j] = windowEntry(testWindow1, time.Duration(i*len(entries)+j)*time.Millisecond, line)
+		}
+		require.NoError(t, appendToTestBuilder(m, "tenant", logproto.Stream{Labels: `{app="foo"}`, Entries: entries}, testWindow1))
+	}
+	return m, limits
 }

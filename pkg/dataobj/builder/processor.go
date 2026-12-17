@@ -25,6 +25,7 @@ type multiBuilder interface {
 	// the caller must stop and read the record again.
 	Append(ctx context.Context, tenant string, stream logproto.Stream, recTime time.Time, offset int64) (AppendResult, error)
 	GetEstimatedCompressedSize() int
+	GetEstimatedHeapSize() int
 	// IsEmpty reports whether no builder holds a record.
 	IsEmpty() bool
 	IsFull() bool
@@ -39,7 +40,8 @@ type multiBuilder interface {
 type logsBuilder interface {
 	Append(stream logproto.Stream, recTime time.Time) error
 	GetEstimatedCompressedSize() int
-	IsFull() bool
+	GetEstimatedHeapSize() int
+	EstimatedCompressedSizeExceedsTarget() bool
 	FlushAndSort(ctx context.Context) (*dataobj.Object, io.Closer, error)
 	TimeRange() dataobj.TimeRange
 	GetEarliestRecordTime() time.Time
@@ -314,7 +316,8 @@ func (p *processor) processRecord(ctx context.Context, rec *kgo.Record) error {
 		}
 		return fmt.Errorf("failed to append stream: %w", err)
 	}
-	p.metrics.sizeEstimate.Set(float64(p.builder.GetEstimatedCompressedSize()))
+	p.metrics.compressedSizeEstimate.Set(float64(p.builder.GetEstimatedCompressedSize()))
+	p.metrics.heapEstimate.Set(float64(p.builder.GetEstimatedHeapSize()))
 	p.markProcessed(rec, now)
 
 	return nil
@@ -397,9 +400,10 @@ func (p *processor) enqueueFlush(ctx context.Context, reason string) bool {
 	p.builder.Reset(p.lastOffset)
 	p.logExpiredEntries()
 
-	// The size estimate includes these builders until the flush loop takes
-	// them.
-	defer p.metrics.sizeEstimate.Set(0)
+	// The compressed size and heap estimates include these builders until the
+	// flush loop takes them.
+	defer p.metrics.compressedSizeEstimate.Set(0)
+	defer p.metrics.heapEstimate.Set(0)
 
 	waitStart := time.Now()
 	select {

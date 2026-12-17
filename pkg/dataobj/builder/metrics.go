@@ -8,16 +8,17 @@ import (
 )
 
 type metrics struct {
-	lastOffset            prometheus.Gauge
-	consumptionLag        prometheus.Gauge
-	receivedBytes         prometheus.Counter
-	discardedBytes        prometheus.Counter
-	records               prometheus.Counter
-	recordFailures        prometheus.Counter
-	droppedRecords        prometheus.Counter
-	disabledTenantRecords prometheus.Counter
-	expiredEntries        prometheus.Counter
-	sizeEstimate          prometheus.Gauge
+	lastOffset             prometheus.Gauge
+	consumptionLag         prometheus.Gauge
+	receivedBytes          prometheus.Counter
+	discardedBytes         prometheus.Counter
+	records                prometheus.Counter
+	recordFailures         prometheus.Counter
+	droppedRecords         prometheus.Counter
+	disabledTenantRecords  prometheus.Counter
+	expiredEntries         prometheus.Counter
+	compressedSizeEstimate prometheus.Gauge
+	heapEstimate           prometheus.Gauge
 
 	flushWaitSeconds prometheus.Counter
 }
@@ -60,9 +61,13 @@ func newMetrics(r prometheus.Registerer) *metrics {
 			Name: "loki_dataobj_builder_expired_entries_total",
 			Help: "Total number of log entries that the builder dropped because they are older than the retention period of their tenant plus a buffer of one hour. The builder logs the count of each tenant when it flushes.",
 		}),
-		sizeEstimate: promauto.With(r).NewGauge(prometheus.GaugeOpts{
+		compressedSizeEstimate: promauto.With(r).NewGauge(prometheus.GaugeOpts{
 			Name: "loki_dataobj_builder_size_estimate_bytes",
-			Help: "Current estimated size in bytes buffered across all window-specific builders for the partition. It does not include the builders of a flush in progress.",
+			Help: "Current estimated compressed size in bytes of the records buffered for the next data objects. The gauge drops to zero when the flush loop takes the builders.",
+		}),
+		heapEstimate: promauto.With(r).NewGauge(prometheus.GaugeOpts{
+			Name: "loki_dataobj_builder_heap_estimate_bytes",
+			Help: "Current estimated heap in bytes of the records buffered for the next data objects. The gauge drops to zero when the flush loop takes the builders.",
 		}),
 		flushWaitSeconds: promauto.With(r).NewCounter(prometheus.CounterOpts{
 			Name: "loki_dataobj_builder_flush_wait_seconds_total",

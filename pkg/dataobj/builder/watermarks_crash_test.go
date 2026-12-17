@@ -198,7 +198,7 @@ func (e *crashEnv) run(t *testing.T, records []*kgo.Record, flushEvery, concurre
 		overrides = constThreshold(e.lateLogs)
 	}
 	m := &fixedCountMultiBuilder{
-		MultiObjectBuilder: NewMultiObjectBuilder(factory, int(cfg.LogsobjBuilder.TargetObjectSize), w, overrides),
+		MultiObjectBuilder: NewMultiObjectBuilder(factory, bufferLimits(cfg.LogsobjBuilder), w, overrides),
 		fullAfter:          flushEvery,
 	}
 	proc := newProcessor(m, input, flushCommitter, testOverrides{}, time.Hour, 0, 0, logger, reg)

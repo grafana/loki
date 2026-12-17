@@ -182,6 +182,11 @@ type Builder struct {
 	sortLogsMetrics    *logs.Metrics
 	sortStreamsMetrics *streams.Metrics
 
+	// sectionHeapLimit is the estimated heap of buffered records above which
+	// the sort cuts a section. The sort does not check the heap limit of the
+	// builder group, so this limit bounds the memory of one section builder.
+	sectionHeapLimit int
+
 	objEstimatedCompressedSize int
 
 	builder *dataobj.Builder // Inner builder for accumulating sections.
@@ -246,6 +251,7 @@ func NewBuilder(tenant string, cfg BuilderBaseConfig, scratchStore scratch.Store
 
 		sortLogsMetrics:    logs.NewMetrics(),
 		sortStreamsMetrics: streams.NewMetrics(),
+		sectionHeapLimit:   int(cfg.TargetSectionSize) * HeapLimitFactor,
 	}, nil
 }
 
@@ -285,12 +291,28 @@ func (b *Builder) GetEstimatedCompressedSize() int {
 	return b.objEstimatedCompressedSize
 }
 
-func (b *Builder) IsFull() bool {
+// HeapLimitFactor is the number of times the estimated heap of buffered
+// records may exceed the limit on their uncompressed size.
+const HeapLimitFactor = 2
+
+// GetEstimatedHeapSize returns the estimated heap in bytes that the builder
+// holds, including the log records that it has not encoded yet.
+func (b *Builder) GetEstimatedHeapSize() int {
+	size := b.builder.Bytes()
+	if b.streams != nil {
+		size += b.streams.EstimatedHeapSize() + b.logs.EstimatedHeapSize()
+	}
+	return size
+}
+
+// EstimatedCompressedSizeExceedsTarget reports whether the estimated compressed
+// size exceeds TargetObjectSize. It ignores the estimated heap.
+func (b *Builder) EstimatedCompressedSizeExceedsTarget() bool {
 	return b.objEstimatedCompressedSize > int(b.cfg.TargetObjectSize)
 }
 
 // Append buffers a stream to be written to a data object.
-// Callers are expected to poll [Builder.IsFull] before appending and
+// Callers are expected to poll [Builder.EstimatedCompressedSizeExceedsTarget] before appending and
 // to flush the builder once it reports full. Appending entries to a full
 // builder is permitted.
 func (b *Builder) Append(stream logproto.Stream, recTime time.Time) error {
@@ -322,7 +344,7 @@ func (b *Builder) Append(stream logproto.Stream, recTime time.Time) error {
 }
 
 // AppendRecord buffers a pre-existing log record to be written to a data object.
-// Callers are expected to poll [Builder.IsFull] before appending and
+// Callers are expected to poll [Builder.EstimatedCompressedSizeExceedsTarget] before appending and
 // to flush the builder once it reports full. Appending entries to a full
 // builder is permitted.
 // The SchemaKey, ShardBucket, StreamHash, and StreamID fields of the given
