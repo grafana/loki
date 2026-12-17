@@ -1,5 +1,5 @@
 local contains(s, term) = std.length(std.findSubstr(term, s)) > 0;
-local mixin = import 'mixin.libsonnet';
+local mixin = import '../../mixin.libsonnet';
 local filename = 'loki-overview.json';
 local dashboard(m) = m.grafanaDashboards[filename];
 local oss = dashboard(mixin { _config+: { thanos+: { enabled: false } } }).spec;
