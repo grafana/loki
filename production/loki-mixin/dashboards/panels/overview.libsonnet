@@ -41,7 +41,7 @@ local requestErrors(labels) = lib.promql.errors(
   labels=labels,
 );
 
-local latency(query, clusterLabel, jobLabel, labels) =
+local classicLatencyFallback(clusterLabel, jobLabel, labels) =
   // Recording rules group by the literal job label. Use raw rates for custom labels.
   local rate(part) =
     if jobLabel == 'job' then
@@ -49,10 +49,13 @@ local latency(query, clusterLabel, jobLabel, labels) =
     else
       'rate(loki_request_duration_seconds_%s{%s}[$__rate_interval])' % [part, labels];
 
-  // The mixin records only classic rates. Native histograms use the raw metric.
+  lib.promql.classicLatency(rate('bucket'), rate('sum'), rate('count'));
+
+local latency(query, clusterLabel, jobLabel, labels) =
+  // Use native histograms first. Only the classic fallback uses recording rules.
   local rates = lib.promql.latency(
     'rate(loki_request_duration_seconds{%s}[$__rate_interval])' % labels,
-    fallback=lib.promql.classicLatency(rate('bucket'), rate('sum'), rate('count')),
+    fallback=classicLatencyFallback(clusterLabel, jobLabel, labels),
   );
 
   [
@@ -184,7 +187,7 @@ function(database, jobLabel, components, requestJobs, links)
       ingestion: database.overview.series(
         'ingestion',
         title='Ingestion / sec',
-        unit='cps',
+        unit='cps',  // Counts per second, here log lines per second.
         queries=q.ingestion,
         stacked=true,
       ),
