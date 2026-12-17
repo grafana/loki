@@ -2,6 +2,7 @@ package chunkenc
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"math"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/grafana/loki/v3/pkg/compression"
 	"github.com/grafana/loki/v3/pkg/logproto"
+	"github.com/grafana/loki/v3/pkg/logql/log"
 
 	"github.com/grafana/loki/pkg/push"
 )
@@ -381,6 +383,55 @@ func TestDiskHead_ARestoredHeadThatDoesNotFitStaysOnTheHeap(t *testing.T) {
 	rb, err := restored.Bytes()
 	require.NoError(t, err)
 	require.Equal(t, pb, rb)
+}
+
+// Entries with an empty line and no structured metadata are entries: a chunk
+// whose head holds only them cuts them into a block, and the head's checkpoint
+// restores them, whether the head is on the heap or in a HeadStore.
+func TestMemChunk_KeepsEntriesWithEmptyLines(t *testing.T) {
+	for _, onDisk := range []bool{false, true} {
+		t.Run(fmt.Sprintf("disk=%t", onDisk), func(t *testing.T) {
+			newChunk := func() *MemChunk {
+				// Three lines of 35 bytes cut a block of 100.
+				c := NewMemChunk(ChunkFormatV4, compression.Snappy, UnorderedWithStructuredMetadataHeadBlockFmt, 100, 0)
+				if onDisk {
+					c.SetBlockStore(newTestHeadStore(t, 1<<20))
+				}
+				return c
+			}
+			c := newChunk()
+			for i := range 3 {
+				_, err := c.Append(&logproto.Entry{Timestamp: time.Unix(0, int64(i+1)), Line: fmt.Sprintf("a line long enough to cut a block %d", i)})
+				require.NoError(t, err)
+			}
+			require.Len(t, c.blocks, 1)
+			require.True(t, c.head.IsEmpty())
+			for i := range 3 {
+				_, err := c.Append(&logproto.Entry{Timestamp: time.Unix(0, int64(10+i))})
+				require.NoError(t, err)
+			}
+			require.False(t, c.head.IsEmpty(), "the head holds entries")
+			mint, _ := c.head.Bounds()
+			require.Equal(t, int64(10), mint)
+
+			// The head's checkpoint restores its entries.
+			chk, head := checkpointForms(t, c)
+			restored, err := MemchunkFromCheckpoint(chk, head, UnorderedWithStructuredMetadataHeadBlockFmt, 100, 0)
+			require.NoError(t, err)
+			require.Equal(t, 3, restored.head.Entries())
+
+			require.NoError(t, c.Close())
+			require.Equal(t, 6, c.Size())
+			it, err := c.Iterator(context.Background(), time.Unix(0, 0), time.Unix(0, 100), logproto.FORWARD, log.NewNoopPipeline().ForStream(labels.EmptyLabels()))
+			require.NoError(t, err)
+			n := 0
+			for it.Next() {
+				n++
+			}
+			require.NoError(t, it.Close())
+			require.Equal(t, 6, n, "every entry is in a block")
+		})
+	}
 }
 
 // A chunk restored from a checkpoint and given a HeadStore moves its head

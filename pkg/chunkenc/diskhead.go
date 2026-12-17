@@ -103,7 +103,8 @@ func diskHeadFrom(h *unorderedHeadBlock, store HeadStore) *diskHeadBlock {
 
 func (hb *diskHeadBlock) Format() HeadBlockFmt { return hb.format }
 
-func (hb *diskHeadBlock) IsEmpty() bool { return hb.size == 0 }
+// IsEmpty implements HeadBlock, as unorderedHeadBlock.IsEmpty.
+func (hb *diskHeadBlock) IsEmpty() bool { return hb.lines == 0 }
 
 func (hb *diskHeadBlock) Bounds() (int64, int64) { return hb.mint, hb.maxt }
 
@@ -139,7 +140,7 @@ func (hb *diskHeadBlock) Append(ts int64, line string, structuredMetadata labels
 		return false, err
 	}
 	// Update hb metdata
-	if hb.size == 0 || hb.mint > ts {
+	if hb.lines == 0 || hb.mint > ts {
 		hb.mint = ts
 	}
 	if hb.maxt < ts {

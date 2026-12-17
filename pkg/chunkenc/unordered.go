@@ -76,8 +76,10 @@ func newUnorderedHeadBlock(headBlockFmt HeadBlockFmt, symbolizer *symbolizer) *u
 
 func (hb *unorderedHeadBlock) Format() HeadBlockFmt { return hb.format }
 
+// IsEmpty reports whether the head has no entries. Its size cannot tell,
+// since an entry with an empty line and no structured metadata adds none.
 func (hb *unorderedHeadBlock) IsEmpty() bool {
-	return hb.size == 0
+	return hb.lines == 0
 }
 
 func (hb *unorderedHeadBlock) Bounds() (int64, int64) {
@@ -158,7 +160,7 @@ func (hb *unorderedHeadBlock) Append(ts int64, line string, structuredMetadata l
 	}
 
 	// Update hb metdata
-	if hb.size == 0 || hb.mint > ts {
+	if hb.lines == 0 || hb.mint > ts {
 		hb.mint = ts
 	}
 
