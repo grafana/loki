@@ -135,12 +135,16 @@ func resolveStart(committed int64, rec *positionsRecord, partitionStart, partiti
 	return plan, nil
 }
 
-// usableRecord returns why a start cannot use rec, the newest record of the
-// positions partition, or "" if it can: a record of another topic, of a topic
-// that was recreated, or of another partition would skip entries that are not
-// durable.
-func usableRecord(rec *positionsRecord, topic string, topicID [16]byte, partition int32, partitionEnd int64) string {
+// usableRecord returns why a start with header cannot use rec, the newest
+// record of the positions partition, or "" if it can: a record of another
+// topic, of a topic that was recreated, of another partition, or of another
+// consumer group, which builds into another store, would skip entries that
+// are not durable. A record of version 1 has no consumer group.
+func usableRecord(rec *positionsRecord, header positionsRecord, partitionEnd int64) string {
+	topic, topicID, partition := header.topic, header.topicID, header.partition
 	switch {
+	case rec.group != "" && rec.group != header.group:
+		return "consumer_group"
 	case rec.topic != topic:
 		return "topic"
 	case rec.topicID != topicID:
@@ -467,7 +471,7 @@ func resolveRestore(ctx context.Context, offsets partitionOffsets, store positio
 		case err != nil:
 			reason = "corrupt"
 		default:
-			reason = usableRecord(rec, header.topic, header.topicID, header.partition, partitionEnd)
+			reason = usableRecord(rec, header, partitionEnd)
 		}
 		if reason != "" {
 			// Resuming without it costs duplicates, never data: the commit is

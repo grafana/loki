@@ -341,7 +341,7 @@ func newMetrics(reg prometheus.Registerer) *metrics {
 	}, []string{"path"})
 	m.positionsIgnored = promauto.With(reg).NewCounterVec(prometheus.CounterOpts{
 		Name: "loki_chunk_builder_positions_records_ignored_total",
-		Help: "Total number of positions records that a start could not use, by reason: corrupt, version, topic, topic_id, partition or past_end. The start then skips nothing, which costs duplicates.",
+		Help: "Total number of positions records that a start could not use, by reason: corrupt, version, consumer_group, topic, topic_id, partition or past_end. The start then skips nothing, which costs duplicates.",
 	}, []string{"reason"})
 	m.restartReplayedOffsets = promauto.With(reg).NewGauge(prometheus.GaugeOpts{
 		Name: "loki_chunk_builder_start_replayed_offsets",

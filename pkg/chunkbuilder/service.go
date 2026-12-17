@@ -95,6 +95,7 @@ type Service struct {
 	// start and the committer need.
 	topic                string
 	run                  string
+	consumerGroup        string
 	positionsMaxBytes    int
 	createPositionsTopic bool
 	startFromEnd         bool
@@ -250,7 +251,7 @@ func New(kafkaCfg kafka.Config, cfg Config, schemaCfg config.SchemaConfig, chunk
 	s.newPositions = func() (positionsStore, error) {
 		return newKafkaPositions(positionsCfg, partitionID, int(cfg.PositionsMaxBytes), cfg.PositionsTopicRetention, cfg.PositionsTopicCreate, kafkaReg, partitionLogger)
 	}
-	s.topic, s.run = cfg.Topic, run
+	s.topic, s.run, s.consumerGroup = cfg.Topic, run, cfg.ConsumerGroup
 	s.positionsMaxBytes, s.createPositionsTopic = int(cfg.PositionsMaxBytes), cfg.PositionsTopicCreate
 	s.startFromEnd = cfg.StartFromEnd
 	s.checkpointDir, s.checkpointInterval = cfg.CheckpointDirectory, cfg.CheckpointInterval
@@ -655,7 +656,7 @@ func (s *Service) restore(ctx context.Context) error {
 		}
 	}
 	s.topicID = topicID
-	header := positionsRecord{topic: s.topic, topicID: topicID, partition: s.partitionID, run: s.run}
+	header := positionsRecord{topic: s.topic, topicID: topicID, partition: s.partitionID, run: s.run, group: s.consumerGroup}
 	var checkpoints *checkpointLoader
 	if s.checkpointDir != "" {
 		checkpoints = &checkpointLoader{

@@ -16,6 +16,7 @@ func testPositionsRecord() *positionsRecord {
 		topicID:   [16]byte{1, 2, 3},
 		partition: 3,
 		run:       "01JDZ8M4V3X5Q2W9K7B6N4R1TC",
+		group:     "chunk-builder",
 		low:       100,
 		next:      250,
 		lowTime:   time.Date(2026, 1, 1, 0, 0, 0, 42, time.UTC),
@@ -46,6 +47,17 @@ func TestPositionsRecord_RoundTrips(t *testing.T) {
 	require.Equal(t, rec, got)
 }
 
+// A start still reads a record of version 1, which has no consumer group.
+func TestPositionsRecord_ReadsVersion1(t *testing.T) {
+	rec := testPositionsRecord()
+	data, _, err := rec.encodeVersion(defaultPositionsMaxBytes, positionsRecordVersionFirst)
+	require.NoError(t, err)
+	got, err := decodePositionsRecord(data)
+	require.NoError(t, err)
+	rec.group = ""
+	require.Equal(t, rec, got)
+}
+
 func TestPositionsRecord_DropsThePositionsNearestWToFit(t *testing.T) {
 	rec := &positionsRecord{topic: testTopic, low: 1000, next: 5000, positions: map[uint64]position{}}
 	for i := range 1000 {
@@ -55,7 +67,7 @@ func TestPositionsRecord_DropsThePositionsNearestWToFit(t *testing.T) {
 	require.NoError(t, err)
 	require.Zero(t, dropped)
 
-	header := len(rec.encodeHeader())
+	header := len(rec.encodeHeader(positionsRecordVersion))
 	maxBytes := header + 400*11 // About 400 positions of 11 bytes each.
 	data, dropped, err := rec.encode(maxBytes)
 	require.NoError(t, err)

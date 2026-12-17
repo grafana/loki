@@ -13,8 +13,13 @@ import (
 
 // positionsRecordVersion is the version of the positions record format. A
 // start ignores a record of another version, which costs duplicates, never
-// data, since the commit is W - 1.
-const positionsRecordVersion = 1
+// data, since the commit is W - 1. Version 2 adds the consumer group; a start
+// still reads version 1, whose records hold none.
+const (
+	positionsRecordVersion      = 2
+	positionsRecordVersionGroup = 2
+	positionsRecordVersionFirst = 1
+)
 
 // positionsRecordMagic starts every positions record.
 var positionsRecordMagic = [4]byte{'L', 'C', 'B', 'P'}
@@ -30,8 +35,11 @@ type positionsRecord struct {
 	topic     string
 	topicID   [16]byte
 	partition int32
-	// run is the run of the chunk-builder that wrote the record.
-	run string
+	// run is the run of the chunk-builder that wrote the record, and group
+	// its consumer group, so a start never uses the record of a deployment
+	// that builds into another store, or "" for a record of version 1.
+	run   string
+	group string
 	// low is W, and next N, the next offset to consume. lowTime is the time of
 	// the record at W, or zero if every entry before next is durable.
 	low     int64
@@ -55,6 +63,12 @@ type positionEntry struct {
 // with their offsets as deltas, and a CRC32 of all of it, compressed with
 // snappy.
 func (r *positionsRecord) encode(maxBytes int) ([]byte, int, error) {
+	return r.encodeVersion(maxBytes, positionsRecordVersion)
+}
+
+// encodeVersion is encode in format version, which tests use to write older
+// versions.
+func (r *positionsRecord) encodeVersion(maxBytes int, version uint64) ([]byte, int, error) {
 	entries := make([]positionEntry, 0, len(r.positions))
 	for key, p := range r.positions {
 		if p.offset < r.low {
@@ -78,7 +92,7 @@ func (r *positionsRecord) encode(maxBytes int) ([]byte, int, error) {
 		return 0
 	})
 
-	header := r.encodeHeader()
+	header := r.encodeHeader(version)
 	// An entry takes at most this many bytes: two varints and the key.
 	const maxEntryBytes = 2*binary.MaxVarintLen64 + 8
 	dropped := 0
@@ -124,13 +138,16 @@ func entrySizes(entries []positionEntry, low int64) []int {
 	return sizes
 }
 
-func (r *positionsRecord) encodeHeader() []byte {
+func (r *positionsRecord) encodeHeader(version uint64) []byte {
 	buf := append([]byte(nil), positionsRecordMagic[:]...)
-	buf = binary.AppendUvarint(buf, positionsRecordVersion)
+	buf = binary.AppendUvarint(buf, version)
 	buf = appendString(buf, r.topic)
 	buf = append(buf, r.topicID[:]...)
 	buf = binary.AppendVarint(buf, int64(r.partition))
 	buf = appendString(buf, r.run)
+	if version >= positionsRecordVersionGroup {
+		buf = appendString(buf, r.group)
+	}
 	buf = binary.AppendVarint(buf, r.low)
 	buf = binary.AppendVarint(buf, r.next)
 	buf = binary.AppendVarint(buf, unixNanos(r.lowTime))
@@ -177,14 +194,18 @@ func decodePositionsRecord(data []byte) (*positionsRecord, error) {
 		return nil, errors.New("the positions record fails its checksum")
 	}
 	d := decoder{buf: body[len(positionsRecordMagic):]}
-	if v := d.uvarint(); d.err == nil && v != positionsRecordVersion {
-		return nil, fmt.Errorf("%w: %d", errPositionsRecordVersion, v)
+	version := d.uvarint()
+	if d.err == nil && (version < positionsRecordVersionFirst || version > positionsRecordVersion) {
+		return nil, fmt.Errorf("%w: %d", errPositionsRecordVersion, version)
 	}
 	r := &positionsRecord{}
 	r.topic = d.string()
 	copy(r.topicID[:], d.bytes(len(r.topicID)))
 	r.partition = int32(d.varint())
 	r.run = d.string()
+	if version >= positionsRecordVersionGroup {
+		r.group = d.string()
+	}
 	r.low = d.varint()
 	r.next = d.varint()
 	r.lowTime = fromUnixNanos(d.varint())

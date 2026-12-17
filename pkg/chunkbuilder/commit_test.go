@@ -113,15 +113,20 @@ func TestResolveStart(t *testing.T) {
 
 func TestUsableRecord(t *testing.T) {
 	id := [16]byte{9}
-	good := positionsRecord{topic: testTopic, topicID: id, partition: 2, low: 5}
-	require.Empty(t, usableRecord(&good, testTopic, id, 2, 10))
+	header := positionsRecord{topic: testTopic, topicID: id, partition: 2, group: "group"}
+	good := positionsRecord{topic: testTopic, topicID: id, partition: 2, group: "group", low: 5}
+	require.Empty(t, usableRecord(&good, header, 10))
+	v1 := good
+	v1.group = ""
+	require.Empty(t, usableRecord(&v1, header, 10), "a record of version 1 has no consumer group")
 	for reason, rec := range map[string]positionsRecord{
-		"topic":     {topic: "other", topicID: id, partition: 2, low: 5},
-		"topic_id":  {topic: testTopic, topicID: [16]byte{8}, partition: 2, low: 5},
-		"partition": {topic: testTopic, topicID: id, partition: 3, low: 5},
-		"past_end":  {topic: testTopic, topicID: id, partition: 2, low: 11},
+		"consumer_group": {topic: testTopic, topicID: id, partition: 2, group: "other", low: 5},
+		"topic":          {topic: "other", topicID: id, partition: 2, low: 5},
+		"topic_id":       {topic: testTopic, topicID: [16]byte{8}, partition: 2, low: 5},
+		"partition":      {topic: testTopic, topicID: id, partition: 3, low: 5},
+		"past_end":       {topic: testTopic, topicID: id, partition: 2, low: 11},
 	} {
-		require.Equal(t, reason, usableRecord(&rec, testTopic, id, 2, 10))
+		require.Equal(t, reason, usableRecord(&rec, header, 10))
 	}
 }
 
