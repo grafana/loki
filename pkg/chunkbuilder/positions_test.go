@@ -177,6 +177,39 @@ func TestWatermark_IsNextWithoutEntriesThatAreNotDurable(t *testing.T) {
 	require.Empty(t, wm.positions)
 }
 
+// A walk never records a position after the start of the record at next,
+// live or retired: a stream that it visits late may have seen records consumed
+// after it read next, while a stream that it missed, created by one of them,
+// may share its key.
+func TestWatermark_NeverRecordsAPositionPastNext(t *testing.T) {
+	cfg := testBuilderConfig(t)
+	b, _, shipped := newPositionsTestBuilder(t, cfg)
+	a, c := labels.FromStrings("app", "a"), labels.FromStrings("app", "c")
+	// c keeps a chunk open at offset 0, which holds W there.
+	pushEntriesAt(t, b, testNow.Add(cfg.ChunkIdlePeriod), "tenant", c, base, entry(base, "c1"))
+	for i := range 3 {
+		pushEntriesAt(t, b, testNow, "tenant", a, base, entry(base.Add(time.Duration(i)*time.Second), fmt.Sprintf("a%d", i))) // offsets 1 to 3
+	}
+	b.sweep(testNow.Add(cfg.ChunkIdlePeriod + time.Second))
+	b.takeFinalized(t)
+	*shipped = 1
+
+	// The walk read next 2, then records 2 and 3 were consumed.
+	wm := b.watermark(2, *shipped)
+	require.Equal(t, int64(0), wm.offset)
+	require.Equal(t, map[uint64]position{testKey(a): {offset: 2}}, wm.positions, "a's position is (3, 1), past the record at next")
+	wm = b.watermark(4, *shipped)
+	require.Equal(t, map[uint64]position{testKey(a): recordEnd(3, 1)}, wm.positions)
+
+	// The same once a is removed.
+	b.sweep(testNow.Add(cfg.ChunkIdlePeriod + 2*time.Second))
+	require.Equal(t, map[uint64]position{testKey(a): recordEnd(3, 1)}, b.retired)
+	wm = b.watermark(2, *shipped)
+	require.Equal(t, map[uint64]position{testKey(a): {offset: 2}}, wm.positions)
+	wm = b.watermark(4, *shipped)
+	require.Equal(t, map[uint64]position{testKey(a): recordEnd(3, 1)}, wm.positions)
+}
+
 func TestBuilder_KeepsAStreamUntilItsHeadShips(t *testing.T) {
 	cfg := testBuilderConfig(t)
 	b, _, shipped := newPositionsTestBuilder(t, cfg)

@@ -101,6 +101,14 @@ func addPosition(positions map[uint64]position, key uint64, p position) {
 	}
 }
 
+// earlierPosition returns the earlier of a and b.
+func earlierPosition(a, b position) position {
+	if b.before(a) {
+		return b
+	}
+	return a
+}
+
 // durable returns the durable position of s, which must be locked, at shipped,
 // the newest generation of the TSDB head that shipped: the position of its
 // oldest entry that is not durable, with the time of its record and the state
@@ -139,8 +147,14 @@ func (s *stream) durable(shipped uint64) (position, time.Time, string) {
 // removed meanwhile, has no position, so a restart builds it again from W,
 // which costs duplicates, never data. It prunes the retired streams that W
 // passed.
+//
+// No position is after the start of the record at next: a stream that the
+// walk visits late may have seen records that were consumed after the walk
+// read next, while a stream that the walk missed, created by one of them, may
+// share its key, whose position would then skip the missed stream's entries.
 func (b *builder) watermark(next int64, shipped uint64) watermark {
 	wm := watermark{next: next, offset: next, positions: map[uint64]position{}}
+	ceiling := position{offset: next}
 	// seen holds the keys of the streams of this run, live or retired.
 	seen := map[uint64]struct{}{}
 	for _, t := range b.tenantList() {
@@ -149,7 +163,7 @@ func (b *builder) watermark(next int64, shipped uint64) watermark {
 			p, recordTime, pin := s.durable(shipped)
 			key := s.key
 			s.chunkMtx.Unlock()
-			addPosition(wm.positions, key, p)
+			addPosition(wm.positions, key, earlierPosition(p, ceiling))
 			seen[key] = struct{}{}
 			if pin != "" && p.offset < wm.offset {
 				wm.offset, wm.recordTime, wm.pin = p.offset, recordTime, pin
@@ -164,7 +178,7 @@ func (b *builder) watermark(next int64, shipped uint64) watermark {
 			delete(b.retired, key)
 			continue
 		}
-		addPosition(wm.positions, key, end)
+		addPosition(wm.positions, key, earlierPosition(end, ceiling))
 		seen[key] = struct{}{}
 	}
 	retired := len(b.retired)
