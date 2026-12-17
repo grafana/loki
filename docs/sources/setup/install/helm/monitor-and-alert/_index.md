@@ -29,7 +29,7 @@ monitoring:
     enabled: true
 ```
 
-All monitoring resources are disabled by default and are created in the release namespace. Set `monitoring.namespace` to deploy them into a different namespace instead.
+All monitoring resources are disabled by default and are created in the release namespace. Set `monitoring.namespace` to deploy PrometheusRules and dashboards into a different namespace. The ServiceMonitor is always created in the release namespace regardless of this setting.
 
 As of chart 18.0.0, alert rules are managed under `monitoring.alerts`, not `monitoring.rules` (which now controls recording rules only). The metric label that identifies the Helm release is `app_instance` by default, set by `monitoring.appInstanceLabelName` (the label name) and `monitoring.appInstanceLabelValue` (the label value). If you change the label name, also set the label value so both stay in sync.
 
@@ -83,7 +83,7 @@ Leave `clusterName` empty to enable only the dashboard cluster selector. Use thi
 
 ### Deploying dashboards via ConfigMaps (sidecar)
 
-When `monitoring.dashboards.enabled` is `true` and `monitoring.dashboards.grafanaOperator.enabled` is `false` (the default), the chart renders each dashboard as a ConfigMap. These ConfigMaps are labeled `grafana_dashboard: "1"` by default (`monitoring.dashboards.labels`), which is the label the standard Grafana sidecar watches for. If your sidecar is configured to watch a different label, update `monitoring.dashboards.labels` to match.
+When `monitoring.dashboards.enabled` is `true`, the chart renders each dashboard as a ConfigMap. These ConfigMaps are labeled `grafana_dashboard: "1"` by default (`monitoring.dashboards.labels`), which is the label the standard Grafana sidecar watches for. If your sidecar is configured to watch a different label, update `monitoring.dashboards.labels` to match.
 
 ### Deploying dashboards via the Grafana Operator
 
