@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"runtime"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -15,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/grafana/loki/v3/pkg/columnar"
+	"github.com/grafana/loki/v3/pkg/dataobj/fixtures"
 	"github.com/grafana/loki/v3/pkg/dataobj/metastore"
 	"github.com/grafana/loki/v3/pkg/dataobj/objtest"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/logs"
@@ -90,6 +90,38 @@ func TestLogReader(t *testing.T) {
 			return opened.Value() == nil
 		}, 10*time.Second, 10*time.Millisecond, "the closed reader still holds the opened object")
 		runtime.KeepAlive(reader)
+	})
+
+	t.Run("it reads the rows of the task's row ranges, not the rows of all its streams", func(t *testing.T) {
+		fixture := newReaderFixture(t, queryReturningLine,
+			logproto.Stream{Labels: `{app="a"}`, Entries: []push.Entry{entry(t, 1, "a1"), entry(t, 2, "a2")}},
+			logproto.Stream{Labels: `{app="b"}`, Entries: []push.Entry{entry(t, 1, "b1")}},
+		)
+		require.Len(t, fixture.tasks, 1)
+		task := fixture.tasks[0]
+		require.Len(t, task.streamRowRanges, 2)
+		task.streamRowRanges = task.streamRowRanges[:1]
+
+		reader := NewLogReader(t.Context(), queuedTasks(task), DefaultMaxConcurrency, DefaultReadBatchSize, metrics)
+		lines := drainReader(reader)
+		require.NoError(t, reader.Err())
+		require.NoError(t, reader.Close())
+		require.ElementsMatch(t, []string{"b1"}, lines)
+	})
+
+	t.Run("it reads the rows of the task's streams by stream ID when the object has no start_row column", func(t *testing.T) {
+		rows := fixtures.NewLogsFixtureBuilder(t)
+		rows.ForStream(`{app="a"}`).Entry(1, "{}", "a1").Entry(2, "{}", "a2")
+		rows.ForStream(`{app="b"}`).Entry(1, "{}", "b1")
+		fixture := planReaderFixture(t, queryReturningLine, newObjectsFixtureWithoutStartRow(t, rows))
+		require.Len(t, fixture.tasks, 1)
+		require.Nil(t, fixture.tasks[0].streamRowRanges)
+
+		reader := NewLogReader(t.Context(), queuedTasks(fixture.tasks...), DefaultMaxConcurrency, DefaultReadBatchSize, metrics)
+		lines := drainReader(reader)
+		require.NoError(t, reader.Err())
+		require.NoError(t, reader.Close())
+		require.ElementsMatch(t, []string{"a1", "a2", "b1"}, lines)
 	})
 
 	t.Run("a batch size of one recycles batches and still yields every distinct line", func(t *testing.T) {
@@ -509,7 +541,11 @@ func TestLogReader(t *testing.T) {
 
 		reader := NewLogReader(t.Context(), queuedTasks(task), DefaultMaxConcurrency, DefaultReadBatchSize, NewMetrics(nil))
 		require.Empty(t, drainReader(reader))
-		require.ErrorContains(t, reader.Err(), "kept index 1000")
+		require.EqualError(t, reader.Err(), fmt.Sprintf(
+			"reading data object %q logs section %d: reading record batch: evaluating predicate 1: "+
+				"batch predicate kept index 1000 of 2 values after index -1, want ascending indexes in range",
+			task.object.path, task.sectionIdx,
+		))
 		require.Error(t, reader.Close())
 	})
 
@@ -763,7 +799,7 @@ func openRowReader(t *testing.T, task ReadTask) *logs.RowReader {
 
 	reader := logs.NewRowReader(section)
 	require.NoError(t, reader.SetProjectedColumns(task.columns, task.metadataNames))
-	require.NoError(t, reader.MatchStreams(slices.Values(task.streamIDs)))
+	require.NoError(t, reader.SetStreamRowRanges(task.streamRowRanges))
 	require.NoError(t, reader.SetPredicates(task.rowPredicates()))
 	require.NoError(t, reader.Open(t.Context()))
 	t.Cleanup(func() { require.NoError(t, reader.Close()) })

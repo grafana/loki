@@ -336,5 +336,5 @@ func twoStreamTask() ReadTask {
 		map[int64]labels.Labels{7: labels.FromStrings("app", "a"), 8: labels.FromStrings("app", "b")},
 		func(labels.Labels, uint64) bool { return true },
 	)
-	return ReadTask{object: &openObject{path: "objects/ab/cd"}, sectionIdx: 3, streamIDs: []int64{7, 8}, streams: streams, needReturningLine: true}
+	return ReadTask{object: &openObject{path: "objects/ab/cd"}, sectionIdx: 3, streams: streams, needReturningLine: true}
 }

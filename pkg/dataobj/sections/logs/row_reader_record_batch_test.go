@@ -121,7 +121,7 @@ func TestRowReader_ReadRecordBatch(t *testing.T) {
 								require.NoError(t, r.SetProjectedColumns(projection.types, projection.metadataNames))
 							}
 							if predicate.streams != nil {
-								require.NoError(t, r.MatchStreams(slices.Values(predicate.streams)))
+								require.NoError(t, r.SetStreamIDs(predicate.streams))
 							}
 							require.NoError(t, r.SetPredicates(predicate.predicates))
 							require.NoError(t, r.Open(t.Context()))
@@ -133,6 +133,72 @@ func TestRowReader_ReadRecordBatch(t *testing.T) {
 						require.NoError(t, reader.Close())
 
 						reader = open()
+						got := readAllBatchRecords(t, reader, batchSize)
+						require.NoError(t, reader.Close())
+
+						requireSameRecords(t, want, got)
+					})
+				}
+			}
+		}
+	})
+
+	t.Run("returns the same records for stream row ranges as for the same stream IDs", func(t *testing.T) {
+		section := buildSectionFromRecords(t, SortStreamASC, randomRecords(rand.New(rand.NewSource(1)), 3000))
+
+		reader := NewRowReader(section)
+		require.NoError(t, reader.Open(t.Context()))
+		sectionRecords := readAllRecords(t, reader)
+		require.NoError(t, reader.Close())
+
+		lineHasError := func(line []byte) bool { return bytes.Contains(line, []byte("error")) }
+		projections := []struct {
+			name          string
+			types         []ColumnType
+			metadataNames []string
+		}{
+			{name: "every column"},
+			{name: "stream ID and timestamp", types: []ColumnType{ColumnTypeStreamID, ColumnTypeTimestamp}},
+			{name: "with the message", types: []ColumnType{ColumnTypeStreamID, ColumnTypeTimestamp, ColumnTypeMessage}},
+			{name: "with one metadata key", types: []ColumnType{ColumnTypeStreamID, ColumnTypeTimestamp}, metadataNames: []string{"env"}},
+		}
+		predicates := []struct {
+			name       string
+			predicates []RowPredicate
+		}{
+			{name: "no predicate"},
+			{name: "a time range", predicates: []RowPredicate{TimeRangeRowPredicate{StartTime: unixSecond(500), EndTime: unixSecond(2500), IncludeStart: true}}},
+			{name: "a metadata equality", predicates: []RowPredicate{MetadataMatcherRowPredicate{Key: "env", Value: "prod"}}},
+			{name: "a line filter", predicates: []RowPredicate{LogMessageFilterRowPredicate{Keep: lineHasError, KeepBatch: keepBatchOf(lineHasError)}}},
+			{name: "a time range, a metadata equality and a line filter", predicates: []RowPredicate{
+				TimeRangeRowPredicate{StartTime: unixSecond(500), EndTime: unixSecond(2500), IncludeStart: true},
+				MetadataMatcherRowPredicate{Key: "env", Value: "prod"},
+				LogMessageFilterRowPredicate{Keep: lineHasError, KeepBatch: keepBatchOf(lineHasError)},
+			}},
+		}
+
+		const batchSize = 7
+		for _, streamIDs := range [][]int64{{2, 4}, {1, 2, 3}, {6}, {1, 2, 3, 4, 5, 6}} {
+			ranges := streamRowRangesOf(sectionRecords, streamIDs)
+			for _, projection := range projections {
+				for _, predicate := range predicates {
+					t.Run(fmt.Sprintf("streams %v/%s/%s", streamIDs, projection.name, predicate.name), func(t *testing.T) {
+						open := func(setStreams func(*RowReader) error) *RowReader {
+							r := NewRowReader(section)
+							if projection.types != nil || projection.metadataNames != nil {
+								require.NoError(t, r.SetProjectedColumns(projection.types, projection.metadataNames))
+							}
+							require.NoError(t, setStreams(r))
+							require.NoError(t, r.SetPredicates(predicate.predicates))
+							require.NoError(t, r.Open(t.Context()))
+							return r
+						}
+
+						reader := open(func(r *RowReader) error { return r.SetStreamIDs(streamIDs) })
+						want := readAllBatchRecords(t, reader, batchSize)
+						require.NoError(t, reader.Close())
+
+						reader = open(func(r *RowReader) error { return r.SetStreamRowRanges(ranges) })
 						got := readAllBatchRecords(t, reader, batchSize)
 						require.NoError(t, reader.Close())
 
@@ -565,6 +631,23 @@ func randomRecords(rng *rand.Rand, n int) []Record {
 		records = append(records, record)
 	}
 	return records
+}
+
+// streamRowRangesOf returns the row ranges of streamIDs in records. It requires that records hold
+// the rows of each stream next to each other, sorted by stream ID.
+func streamRowRangesOf(records []Record, streamIDs []int64) StreamRowRanges {
+	var ranges StreamRowRanges
+	for row, record := range records {
+		if !slices.Contains(streamIDs, record.StreamID) {
+			continue
+		}
+		if n := len(ranges); n > 0 && ranges[n-1].StreamID == record.StreamID && ranges[n-1].SectionEndRow == int64(row) {
+			ranges[n-1].SectionEndRow++
+			continue
+		}
+		ranges = append(ranges, StreamRowRange{StreamID: record.StreamID, SectionStartRow: int64(row), SectionEndRow: int64(row) + 1})
+	}
+	return ranges
 }
 
 // readAllBatchRecords drains reader with ReadRecordBatch into records. It decodes each batch into

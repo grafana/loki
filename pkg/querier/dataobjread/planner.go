@@ -11,6 +11,7 @@ import (
 	"golang.org/x/sync/errgroup"
 
 	"github.com/grafana/loki/v3/pkg/dataobj/metastore"
+	"github.com/grafana/loki/v3/pkg/dataobj/sections/logs"
 	"github.com/grafana/loki/v3/pkg/storage/chunk"
 	util_log "github.com/grafana/loki/v3/pkg/util/log"
 	util_server "github.com/grafana/loki/v3/pkg/util/server"
@@ -176,8 +177,9 @@ func (p *Planner) planSections(ctx, planCtx context.Context, query QueryParams, 
 	return group.Wait()
 }
 
-// planObject opens the object, and reads the streams of the given sections in one read. It then
-// plans one task for each logs section that keeps a stream after filtering.
+// planObject opens the object, and reads the streams of the given sections in one read. When the
+// streams section has the start_row column, it also builds the row layout from all logs sections
+// of the object. It then plans one task for each logs section that keeps a stream after filtering.
 //
 // The tasks share the opened object.
 //
@@ -201,9 +203,42 @@ func (p *Planner) planObject(ctx context.Context, path string, descriptors metas
 		return nil, err
 	}
 
-	decoded, err := object.streamLabels(ctx, descriptors.StreamIDs(), buckets)
+	// A streams section with the start_row column places each stream in the row sequence of the
+	// object. The tasks then read row ranges. Without the column, they match stream IDs against the
+	// stream-ID column of the logs sections.
+	hasStartRow, err := object.hasStartRow(ctx)
 	if err != nil {
 		return nil, err
+	}
+
+	// With the start_row column, open all logs sections while the streams read runs. The row layout
+	// needs all of them.
+	var (
+		decoded        map[int64]labels.Labels
+		streamRowSpans []logs.StreamRowSpan
+		logsSections   []*logs.Section
+	)
+	group, groupCtx := errgroup.WithContext(ctx)
+	group.Go(func() (err error) {
+		decoded, streamRowSpans, err = object.readStreams(groupCtx, descriptors.StreamIDs(), buckets)
+		return err
+	})
+	if hasStartRow {
+		group.Go(func() (err error) {
+			logsSections, err = object.openLogsSections(groupCtx)
+			return err
+		})
+	}
+	if err := group.Wait(); err != nil {
+		return nil, err
+	}
+
+	var layout *logs.RowLayout
+	if hasStartRow {
+		layout, err = logs.NewRowLayout(logsSections, streamRowSpans)
+		if err != nil {
+			return nil, fmt.Errorf("data object %q: %w", path, err)
+		}
 	}
 
 	streams := newObjectStreams(decoded, func(streamLabels labels.Labels, streamHash uint64) bool {
@@ -212,7 +247,7 @@ func (p *Planner) planObject(ctx context.Context, path string, descriptors metas
 
 	tasks := make([]ReadTask, 0, len(descriptors))
 	for _, descriptor := range descriptors {
-		task, ok, err := p.planSection(object, descriptor, streams, query, buckets != nil)
+		task, ok, err := p.planSection(object, descriptor, streams, query, buckets != nil, layout)
 		if err != nil {
 			return nil, err
 		}
@@ -237,7 +272,11 @@ func (p *Planner) planObject(ctx context.Context, path string, descriptors metas
 // A read with a shard bucket range pushes the shard bucket predicate down, so a missing stream is
 // out of shard. One pruned read cannot tell that from a genuinely missing stream, and the extra
 // read it would take to find out costs more than the invariant is worth here.
-func (p *Planner) planSection(object *openObject, descriptor *metastore.DataobjSectionDescriptor, streams *objectStreams, query QueryParams, prunedShardBuckets bool) (ReadTask, bool, error) {
+//
+// layout locates the streams in the rows of the object, and is nil for an object whose streams
+// section has no start_row column. With a layout, a stream that the layout does not place in the
+// section fails the query. Without one, the task matches the stream IDs while it reads the section.
+func (p *Planner) planSection(object *openObject, descriptor *metastore.DataobjSectionDescriptor, streams *objectStreams, query QueryParams, prunedShardBuckets bool, layout *logs.RowLayout) (ReadTask, bool, error) {
 	if len(descriptor.StreamIDs) == 0 {
 		return ReadTask{}, false, fmt.Errorf(
 			"data object %q logs section %d: the resolver listed no stream for the section",
@@ -279,10 +318,21 @@ func (p *Planner) planSection(object *openObject, descriptor *metastore.DataobjS
 	// Decide pushdown against this section's stream labels alone, so the gate stays as narrow
 	// as it can be: a key that is a stream label in another section can still be pushed here.
 	columns, metadataNames, predicates := query.Projection.forStreams(labelNames)
+
+	var streamRowRanges logs.StreamRowRanges
+	if layout != nil {
+		var err error
+		streamRowRanges, err = layout.StreamRowRanges(int(descriptor.SectionIdx), streamIDs)
+		if err != nil {
+			return ReadTask{}, false, fmt.Errorf("data object %q logs section %d: %w", descriptor.ObjectPath, descriptor.SectionIdx, err)
+		}
+	}
+
 	return ReadTask{
 		object:            object,
 		sectionIdx:        int(descriptor.SectionIdx),
 		streamIDs:         streamIDs,
+		streamRowRanges:   streamRowRanges,
 		streams:           streams,
 		columns:           columns,
 		metadataNames:     metadataNames,

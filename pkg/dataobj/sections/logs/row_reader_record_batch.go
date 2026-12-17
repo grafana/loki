@@ -79,8 +79,10 @@ func (b *RecordBatch) UnsafeMetadataLabels(i int, scratch *labels.ScratchBuilder
 // the end of the section.
 //
 // It returns the same records as [RowReader.Read], in the same order, and calls of the two methods
-// can follow each other. It returns the values of a column as one array, where Read returns one
-// [Record] for each row.
+// can follow each other. ReadRecordBatch returns the values of a column as one array, where Read
+// returns one [Record] for each row.
+//
+// With stream row ranges, Read returns an error, so only ReadRecordBatch works.
 //
 // ReadRecordBatch applies the predicates to one run of at most batchSize consecutive records. It
 // skips a run in which no record passes. A batch can hold fewer than batchSize records, so a short
