@@ -1,7 +1,5 @@
 local lib = import 'grafana-databases-lib/main.libsonnet';
 
-local utils = import 'mixin-utils/utils.libsonnet';
-
 // Health includes gRPC calls. Traffic and latency use only the HTTP routes.
 local writeHTTP = [
   'api_prom_push',
@@ -52,19 +50,16 @@ local latency(query, clusterLabel, jobLabel, labels) =
       'rate(loki_request_duration_seconds_%s{%s}[$__rate_interval])' % [part, labels];
 
   // The mixin records only classic rates. Native histograms use the raw metric.
-  local native = lib.promql.latency('rate(loki_request_duration_seconds{%s}[$__rate_interval])' % labels);
-  local classic = lib.promql.classicLatency(rate('bucket'), rate('sum'), rate('count'));
+  local rates = lib.promql.latency(
+    'rate(loki_request_duration_seconds{%s}[$__rate_interval])' % labels,
+    fallback=lib.promql.classicLatency(rate('bucket'), rate('sum'), rate('count')),
+  );
 
-  local targets(legend, expressions) = [
-    query(legend, utils.showNativeHistogramQuery(expressions)),
-    query(legend, utils.showClassicHistogramQuery(expressions)),
+  [
+    query('99th percentile', rates.percentile(0.99)),
+    query('50th percentile', rates.percentile(0.50)),
+    query('Average', rates.average),
   ];
-
-  std.flattenArrays([
-    targets('99th percentile', { native: native.percentile(0.99), classic: classic.percentile(0.99) }),
-    targets('50th percentile', { native: native.percentile(0.50), classic: classic.percentile(0.50) }),
-    targets('Average', { native: native.average, classic: classic.average }),
-  ]);
 
 // Request jobs may be overridden independently of the components reporting health.
 local buildQueries(database, jobLabel, components, requestJobs) =

@@ -8,26 +8,6 @@ local components = {
   read: '(query-frontend|querier|loki|loki-read.*|loki-single-binary)',
 };
 
-// The values match the native and classic query guards in mixin-utils.
-local latencyMetrics = {
-  kind: 'CustomVariable',
-  spec: {
-    name: 'latency_metrics',
-    label: 'Latency metrics',
-    query: 'native : -1,classic : 1',
-    current: { text: 'native', value: '-1' },
-    options: [
-      { text: 'native', value: '-1', selected: true },
-      { text: 'classic', value: '1', selected: false },
-    ],
-    multi: false,
-    includeAll: false,
-    allowCustomValue: false,
-    hide: 'dontHide',
-    skipUrlSync: false,
-  },
-};
-
 local link(title, uid) = { title: title, uid: uid };
 
 {
@@ -55,7 +35,6 @@ local link(title, uid) = { title: title, uid: uid };
             label=shared.namespaceLabel,
             datasource=shared.datasource,
           ),
-          latencyMetrics,
         ],
       },
     },
