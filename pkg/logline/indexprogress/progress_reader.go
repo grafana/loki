@@ -37,9 +37,6 @@ func New(
 	return r, nil
 }
 
-// RunWith runs the reader's poller beside svc as one service. The poller starts
-// after svc and stops before it. With no poller (mode off) it returns svc
-// unchanged.
 func RunWith(svc services.Service, r *Reader) services.Service {
 	if r == nil || r.poller == nil {
 		return svc
@@ -47,9 +44,6 @@ func RunWith(svc services.Service, r *Reader) services.Service {
 	return withProgressPoller(svc, r.poller)
 }
 
-// Close releases the Kafka client of a reader whose service never started, for
-// example when setup fails after New. It is not needed once the service from
-// RunWith has run.
 func (r *Reader) Close() {
 	if r != nil && r.poller != nil {
 		r.poller.client.Close()
