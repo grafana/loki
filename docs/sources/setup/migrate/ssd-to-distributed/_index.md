@@ -1,7 +1,7 @@
 ---
 title: Migrate from SSD to distributed
 menuTitle: Migrate from SSD to distributed
-description: Migration guide from migrating from a simple scalable deployment to a distributed microservices deployment.
+description: Guide for migrating from a simple scalable deployment to a distributed microservices deployment.
 weight: 400
 keywords:
   - migrate
@@ -15,7 +15,7 @@ keywords:
 This guide provides instructions for migrating from a [simple scalable deployment (SSD)](https://grafana.com/docs/loki/v3.7.x/get-started/deployment-modes/#simple-scalable) to a [distributed microservices deployment](https://grafana.com/docs/loki/<LOKI_VERSION>/get-started/deployment-modes/#microservices-mode) of Loki. Before starting the migration, make sure you have read the [considerations](#considerations) section.
 
 {{< admonition type="caution" >}}
-Simple Scalable Deployment (SSD) mode is being deprecated and will be removed with the Loki 4.0 release. You should plan to migrate from SSD to microservices or HA monolithic deployment. You will not be able to run Loki 4.0 in SSD mode.
+Simple Scalable Deployment (SSD) mode is being deprecated and will be removed with the Loki 4.0 release. You should plan to migrate from SSD to microservices (this guide) or [HA monolithic](https://grafana.com/docs/loki/<LOKI_VERSION>/setup/migrate/ssd-to-ha-monolithic/) deployment. You will not be able to run Loki 4.0 in SSD mode.
 {{< /admonition >}}
 
 {{< admonition type="note" >}}
@@ -26,7 +26,7 @@ In this guide, an AWS deployment is used as an example. However, the migration p
 
 Migrating from a simple scalable deployment to a distributed deployment requires careful planning. Each `helm upgrade` in this guide restarts pods, so requests can fail for a short time. The following considerations should be taken into account:
 
-1. **Helm Deployment:** This guide assumes that you have deploying Loki using Helm. Other migration methods are possible but are not covered in this guide.
+1. **Helm Deployment:** This guide assumes that you have deployed Loki using Helm. Other migration methods are possible but are not covered in this guide.
 1. **Loki version:** Loki 4.0 removes SSD mode. The `read`, `write`, and `backend` targets don't exist in Loki 4.x, so SSD pods can't run on a 4.x image. Run stage 1 and stage 2 on Loki 3.7.x and [upgrade to Loki 4.0](#upgrade-to-loki-40) after the migration is complete. If you don't set `loki.image.tag`, the Helm chart uses the Loki version of its `appVersion`. Verify that this is a 3.7.x version.
 1. **Kubernetes Resources:** This migration method requires you to spin up distributed Loki pods before shutting down the SSD pods. This means that you need to have enough resources in your Kubernetes cluster to run both the SSD and distributed Loki pods at the same time.
 1. **Short interruptions:** Both stages restart pods, and stage 2 also switches the gateway routes. Pushes and queries through the gateway can fail with `502` responses or time out during each `helm upgrade`. The duration depends on your cluster. Make sure that the clients that push logs retry failed requests, and run the migration when traffic is low.
@@ -429,7 +429,7 @@ After stage 2, the deployment runs only distributed components and you can upgra
 
 The Helm chart renders a `storage_config.boltdb_shipper` block by default. Loki 4.0 removed BoltDB and fails to start with the error `field boltdb_shipper not found in type storage.Config`. To set the image version and remove the block:
 
-1. Create a file named `values-loki-4.yaml`.
+1. Create a file named `values-loki-4.yaml`. Replace `4.0.0` with the actual Loki 4.x version you are upgrading to.
 
     ```yaml
     loki:
@@ -446,7 +446,17 @@ The Helm chart renders a `storage_config.boltdb_shipper` block by default. Loki 
     helm upgrade --values values-distributed.yaml --values values-loki-4.yaml loki grafana-community/loki -n loki
     ```
 
+{{< admonition type="note" >}}
+Loki 4.0 also changes the default of `storage_config.use_thanos_objstore` from `false` to `true`. The Helm chart keeps the legacy object storage clients active for you during this upgrade by explicitly setting `use_thanos_objstore: false`, so the `storage_config.aws` block in the examples above continues to work. However, the legacy clients are deprecated, and Loki logs a warning on startup while they are in use. Plan a follow-up migration to the Thanos-based clients using the [storage client migration guide](https://grafana.com/docs/loki/<LOKI_VERSION>/setup/migrate/migrate-storage-clients/).
+{{< /admonition >}}
+
 ## What's next?
 
 Loki in distributed mode is inherently more complex than SSD mode. It is recommended to meta-monitor your Loki deployment to ensure that everything is running smoothly. You can do this by following the [meta-monitoring guide](https://grafana.com/docs/loki/<LOKI_VERSION>/operations/meta-monitoring/).
+
+Other recommended follow-up reading:
+
+- [Migrate to Thanos storage clients](https://grafana.com/docs/loki/<LOKI_VERSION>/setup/migrate/migrate-storage-clients/): Loki 4.0 deprecates the legacy object storage clients used in this guide's examples.
+- [Upgrade notes for Loki 4.0](https://grafana.com/docs/loki/<LOKI_VERSION>/setup/upgrade/#specific-considerations-before-upgrading-to-loki-40): the full list of breaking changes beyond SSD removal and the BoltDB Shipper, including removed configuration options and changed metrics.
+- [Zone aware ingesters](https://grafana.com/docs/loki/<LOKI_VERSION>/operations/zone-ingesters/): this migration guide doesn't cover Zone Aware Ingesters. Review zone-aware replication before enabling it on your distributed deployment.
 
