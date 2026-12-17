@@ -276,7 +276,7 @@ func (hb *unorderedHeadBlock) Iterator(ctx context.Context, direction logproto.D
 			if err != nil {
 				return fmt.Errorf("symbolizer lookup: %w", err)
 			}
-			newLine, parsedLbs, matches := pipeline.ProcessString(ts, line, structuredMetadata)
+			newLine, parsedLbs, matches := pipeline.ProcessString(ts, line, log.UnsafeLabels{UnsafeData: structuredMetadata})
 			if !matches {
 				return nil
 			}
@@ -342,7 +342,7 @@ func (hb *unorderedHeadBlock) SampleIterator(
 				return fmt.Errorf("symbolizer lookup: %w", err)
 			}
 
-			sample, ok := extractor.ProcessString(ts, line, structuredMetadata)
+			sample, ok := extractor.ProcessString(ts, line, log.UnsafeLabels{UnsafeData: structuredMetadata})
 			if !ok {
 				return nil
 			}

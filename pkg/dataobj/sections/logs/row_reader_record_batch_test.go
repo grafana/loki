@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/grafana/loki/v3/pkg/columnar"
+	logqllog "github.com/grafana/loki/v3/pkg/logql/log"
 	"github.com/grafana/loki/v3/pkg/memory"
 )
 
@@ -44,10 +45,10 @@ func TestRowReader_ReadRecordBatch(t *testing.T) {
 		require.Equal(t, "trace_id", batch.Metadata[1].Name)
 
 		scratch := labels.NewScratchBuilder(0)
-		var metadata labels.Labels
+		var metadata logqllog.UnsafeLabels
 		for i, want := range []string{`{env="prod", trace_id="t1"}`, `{env="dev", trace_id="t3"}`, `{env="prod", trace_id="t2"}`} {
 			batch.UnsafeMetadataLabels(i, &scratch, &metadata)
-			require.Equal(t, want, metadata.String(), "record %d", i)
+			require.Equal(t, want, metadata.UnsafeData.String(), "record %d", i)
 		}
 
 		_, err = reader.ReadRecordBatch(t.Context(), &alloc, 100)
@@ -396,11 +397,11 @@ func TestRecordBatch_UnsafeMetadataLabels(t *testing.T) {
 
 	t.Run("clears dst when the batch holds no metadata column", func(t *testing.T) {
 		batch := &RecordBatch{Rows: 1}
-		dst := labels.FromStrings("stale", "value")
+		dst := logqllog.UnsafeLabels{UnsafeData: labels.FromStrings("stale", "value")}
 
 		batch.UnsafeMetadataLabels(0, &scratch, &dst)
 
-		require.True(t, dst.IsEmpty())
+		require.True(t, dst.UnsafeData.IsEmpty())
 	})
 
 	t.Run("builds the labels of each record, including a shorter value after a longer one and a null or empty element, when it reuses dst and scratch", func(t *testing.T) {
@@ -430,11 +431,11 @@ func TestRecordBatch_UnsafeMetadataLabels(t *testing.T) {
 			`{first="1", second="z"}`,
 			`{}`,
 		}
-		var dst labels.Labels
+		var dst logqllog.UnsafeLabels
 		for i, want := range wantLabels {
 			batch.UnsafeMetadataLabels(i, &scratch, &dst)
 
-			require.Equal(t, want, dst.String(), "record %d", i)
+			require.Equal(t, want, dst.UnsafeData.String(), "record %d", i)
 		}
 	})
 }
@@ -500,9 +501,9 @@ func TestRowReader_newRecordBatch(t *testing.T) {
 		require.Equal(t, "b", batch.Metadata[1].Name)
 
 		scratch := labels.NewScratchBuilder(0)
-		var metadata labels.Labels
+		var metadata logqllog.UnsafeLabels
 		batch.UnsafeMetadataLabels(0, &scratch, &metadata)
-		require.Equal(t, labels.FromStrings("a", "1", "b", "2"), metadata)
+		require.Equal(t, labels.FromStrings("a", "1", "b", "2"), metadata.UnsafeData)
 	})
 
 	t.Run("keeps a null message and a null metadata element", func(t *testing.T) {
@@ -586,7 +587,7 @@ func BenchmarkRecordBatch_UnsafeMetadataLabels(b *testing.B) {
 
 		b.Run(fmt.Sprintf("columns=%d", columns), func(b *testing.B) {
 			scratch := labels.NewScratchBuilder(columns)
-			var dst labels.Labels
+			var dst logqllog.UnsafeLabels
 
 			b.ReportAllocs()
 			for i := 0; b.Loop(); i++ {
@@ -677,6 +678,7 @@ func readAllBatchRecords(t *testing.T, reader *RowReader, batchSize int) []Recor
 // valid after the caller reclaims the memory of the batch.
 func batchRecords(batch *RecordBatch) []Record {
 	scratch := labels.NewScratchBuilder(len(batch.Metadata))
+	var metadata logqllog.UnsafeLabels
 	records := make([]Record, 0, batch.Rows)
 	for i := range batch.Rows {
 		var record Record
@@ -689,8 +691,8 @@ func batchRecords(batch *RecordBatch) []Record {
 		if batch.Message != nil {
 			record.Line = bytes.Clone(batch.Message.Get(i))
 		}
-		batch.UnsafeMetadataLabels(i, &scratch, &record.Metadata)
-		record.Metadata = record.Metadata.Copy()
+		batch.UnsafeMetadataLabels(i, &scratch, &metadata)
+		record.Metadata = metadata.UnsafeData.Copy()
 		records = append(records, record)
 	}
 	return records

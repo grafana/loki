@@ -278,7 +278,7 @@ func TestSampleIterator(t *testing.T) {
 						metadata, err = syntax.ParseLabels(row.metadata)
 						require.NoError(t, err)
 					}
-					sample, ok := stream.Process(row.timestampSec*1e9, logqllog.UnsafeBytes{UnsafeData: []byte(row.line)}, metadata)
+					sample, ok := stream.Process(row.timestampSec*1e9, logqllog.UnsafeBytes{UnsafeData: []byte(row.line)}, logqllog.UnsafeLabels{UnsafeData: metadata})
 					if ok {
 						want = append(want, sampleRow{Labels: sample.Labels.String(), TimestampSec: row.timestampSec, Value: sample.Value})
 					}

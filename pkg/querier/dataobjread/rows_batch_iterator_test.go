@@ -76,7 +76,7 @@ func TestRowsBatchIterator(t *testing.T) {
 		it := newTestRowsBatchIterator(t, newTestBatch(t, pool, testRow{streamLabels: `{app="a"}`, timestampSec: 1, line: "one"}))
 
 		require.True(t, it.Next())
-		require.True(t, it.At().metadata.IsEmpty())
+		require.True(t, it.At().metadata.UnsafeData.IsEmpty())
 	})
 
 	t.Run("the zero iterator yields no row and closes without effect", func(t *testing.T) {
@@ -144,8 +144,8 @@ func TestRowsBatchIterator(t *testing.T) {
 		require.True(t, first.Next())
 		require.True(t, second.Next())
 
-		require.Equal(t, `{level="error"}`, first.At().metadata.String())
-		require.Equal(t, `{level="debug"}`, second.At().metadata.String())
+		require.Equal(t, `{level="error"}`, first.At().metadata.UnsafeData.String())
+		require.Equal(t, `{level="debug"}`, second.At().metadata.UnsafeData.String())
 	})
 
 	t.Run("a row with metadata allocates nothing once the metadata buffer is large enough", func(t *testing.T) {
@@ -201,7 +201,7 @@ func drainRows(it *rowsBatchIterator) []rowView {
 		rows = append(rows, rowView{
 			TimestampSec: currRow.timestamp / 1e9,
 			Line:         currRow.line.SafeCopyString(),
-			Metadata:     currRow.metadata.String(),
+			Metadata:     currRow.metadata.UnsafeData.String(),
 			Stream:       currRow.stream.streamLabels.String(),
 			StreamHash:   currRow.stream.streamHash,
 			StartsRun:    currRow.startsRun,
