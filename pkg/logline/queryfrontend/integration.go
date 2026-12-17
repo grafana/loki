@@ -165,7 +165,7 @@ func WrapMiddleware(
 		cleanup()
 		return nil
 	})
-	svc = indexprogress.WithStore(svc, progress)
+	svc = indexprogress.RunWith(svc, progress)
 
 	return wrapped, svc, cleanup, nil
 }
