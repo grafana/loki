@@ -4,14 +4,16 @@ local filename = 'loki-overview.json';
 local dashboard(m) = m.grafanaDashboards[filename];
 local oss = dashboard(mixin { _config+: { thanos+: { enabled: false } } }).spec;
 local custom = dashboard(mixin {
-  _overview+: {
-    panels+: { reads+: { latency+: { spec+: { title: 'Custom latency' } } } },
-    rows+: {
-      writes+: { spec+: { title: 'Custom writes' } },
-      health+: { panels:: [super.panels[2], super.panels[1], super.panels[0]] },
+  _lib+: {
+    overview+: {
+      panels+: { reads+: { latency+: { spec+: { title: 'Custom latency' } } } },
+      rows+: {
+        writes+: { spec+: { title: 'Custom writes' } },
+        health+: { panels:: [super.panels[2], super.panels[1], super.panels[0]] },
+      },
+      requestJobs+: { read: 'read-proxy' },
+      links+: { read+: [{ title: 'Details', uid: 'details' }] },
     },
-    requestJobs+: { read: 'read-proxy' },
-    links+: { read+: [{ title: 'Details', uid: 'details' }] },
   },
 }).spec;
 local expr(spec, panel) = spec.elements[panel].spec.data.spec.queries[0].spec.query.spec.expr;
@@ -19,7 +21,7 @@ local links = custom.elements['read-links'].spec.vizConfig.spec.options.content;
 local cluster = oss.variables[1].spec;
 local regional = dashboard(mixin {
   _config+: { per_cluster_label: 'region', per_namespace_label: 'ns', per_job_label: 'service' },
-  _overview+: { config+: { datasource: 'metrics-uid' } },
+  _lib+: { config+: { datasource: 'metrics-uid' } },
 }).spec;
 assert regional.variables[2].spec.query.spec.query == 'label_values(loki_build_info{region=~"$cluster"}, ns)';
 assert regional.variables[2].spec.query.datasource.name == 'metrics-uid';

@@ -11,93 +11,92 @@ local components = {
 local link(title, uid) = { title: title, uid: uid };
 
 {
-  _overview+:: {
-    local opts = self,
-
-    config: {
-      local shared = self,
-      clusterLabel: $._config.per_cluster_label,
-      namespaceLabel: $._config.per_namespace_label,
-      overview+: {
-        // A Loki namespace identifies a cell even when its cluster is unknown.
-        variables: [
-          lib.variables.datasource(),
-          lib.variables.labels(
-            name='cluster',
-            metric='loki_build_info',
-            label=shared.clusterLabel,
-            datasource=shared.datasource,
-            allByDefault=true,
-          ),
-          lib.variables.labels(
-            name='namespace',
-            metric='loki_build_info{%s=~"$cluster"}' % shared.clusterLabel,
-            label=shared.namespaceLabel,
-            datasource=shared.datasource,
-          ),
-        ],
-      },
-    },
-    database:: lib.new(opts.config),
-
-    requestJobs: components,
-    local storage = if $._config.thanos.enabled then [link('Object storage', 'object-store')] else [],
-    links: {
-      health: [
-        link('Writes', 'writes'),
-        link('Reads', 'reads'),
-        link('Recording rules', 'recording-rules'),
-      ] + storage,
-      write: [
-        link('Writes', 'writes'),
-        link('Writes resources', 'writes-resources'),
-        link('Retention', 'retention'),
+  _lib:: lib.new({
+    local shared = self,
+    clusterLabel: $._config.per_cluster_label,
+    namespaceLabel: $._config.per_namespace_label,
+    overview+: {
+      // A Loki namespace identifies a cell even when its cluster is unknown.
+      variables: [
+        lib.variables.datasource(),
+        lib.variables.labels(
+          name='cluster',
+          metric='loki_build_info',
+          label=shared.clusterLabel,
+          datasource=shared.datasource,
+          allByDefault=true,
+        ),
+        lib.variables.labels(
+          name='namespace',
+          metric='loki_build_info{%s=~"$cluster"}' % shared.clusterLabel,
+          label=shared.namespaceLabel,
+          datasource=shared.datasource,
+        ),
       ],
-      read: [link('Reads', 'reads'), link('Reads resources', 'reads-resources')],
-      rules: [link('Recording rules', 'recording-rules')],
-      storage: storage + [link('Retention', 'retention')],
     },
+  }) {
+    overview+: {
+      local overview = self,
 
-    // Override individual panels within a section, e.g. panels+: { reads+: { latency+: ... } }.
-    panels:: buildPanels(
-      database=opts.database,
-      jobLabel=$._config.per_job_label,
-      components=components,
-      requestJobs=opts.requestJobs,
-      links=opts.links,
-    ),
+      requestJobs: components,
+      local storage = if $._config.thanos.enabled then [link('Object storage', 'object-store')] else [],
+      links: {
+        health: [
+          link('Writes', 'writes'),
+          link('Reads', 'reads'),
+          link('Recording rules', 'recording-rules'),
+        ] + storage,
+        write: [
+          link('Writes', 'writes'),
+          link('Writes resources', 'writes-resources'),
+          link('Retention', 'retention'),
+        ],
+        read: [link('Reads', 'reads'), link('Reads resources', 'reads-resources')],
+        rules: [link('Recording rules', 'recording-rules')],
+        storage: storage + [link('Retention', 'retention')],
+      },
 
-    rows:: {
-      local p = opts.panels,
-      local overview = opts.database.overview,
-      health: overview.row(
-        'Loki cluster health',
-        [p.health.links, p.health.status, p.health.alerts],
-        widths=[6, 12, 6],
+      // Override individual panels within a section, e.g. panels+: { reads+: { latency+: ... } }.
+      panels+:: buildPanels(
+        database=$._lib,
+        jobLabel=$._config.per_job_label,
+        components=components,
+        requestJobs=overview.requestJobs,
+        links=overview.links,
       ),
-      writes: overview.row(
-        'Writes',
-        [p.writes.links, p.writes.requests, p.writes.latency, p.writes.ingestion],
-      ),
-      reads: overview.row(
-        'Reads',
-        [p.reads.links, p.reads.requests, p.reads.latency, p.reads.queries],
-      ),
-      rules: overview.row(
-        'Recording and alerting rules',
-        [p.rules.links, p.rules.evaluations, p.rules.latency, p.rules.notifications],
-      ),
-      storage: overview.row(
-        'Long-term storage (object storage)',
-        [p.storage.links, p.storage.requests, p.storage.operations, p.storage.chunks],
-      ),
+
+      rows:: {
+        local p = overview.panels,
+        health: overview.row(
+          'Loki cluster health',
+          [p.clusterHealth.links, p.clusterHealth.status, p.clusterHealth.alerts],
+          widths=[6, 12, 6],
+        ),
+        writes: overview.row(
+          'Writes',
+          [p.writes.links, p.writes.requests, p.writes.latency, p.writes.ingestion],
+        ),
+        reads: overview.row(
+          'Reads',
+          [p.reads.links, p.reads.requests, p.reads.latency, p.reads.queries],
+        ),
+        rules: overview.row(
+          'Recording and alerting rules',
+          [p.ruleEvaluations.links, p.ruleEvaluations.evaluations, p.ruleEvaluations.latency, p.ruleEvaluations.notifications],
+        ),
+        storage: overview.row(
+          'Long-term storage (object storage)',
+          [p.objectStorage.links, p.objectStorage.requests, p.objectStorage.operations, p.objectStorage.chunks],
+        ),
+      },
     },
   },
 
   grafanaDashboards+: {
-    local rows = $._overview.rows,
+    local overview = $._lib.overview,
+    local rows = overview.rows,
     [filename]:
-      $._overview.database.overview.dashboard(
+      overview.dashboard(
         uid=std.md5(filename),
         title='Loki / Overview',
         rows=[rows.health, rows.writes, rows.reads, rows.rules, rows.storage],

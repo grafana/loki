@@ -168,11 +168,11 @@ local queryOverrides = [
 ];
 
 // Extend the shared groups with Loki-specific ingestion, query and chunk panels.
-// Each section is independently overridable through _overview.panels.
+// Each section is independently overridable through _lib.overview.panels.
 function(database, jobLabel, components, requestJobs, links)
   local q = buildQueries(database, jobLabel, components, requestJobs);
   {
-    health: database.overview.panels.health(links.health, q.scope, q.status),
+    clusterHealth: database.overview.panels.health(links.health, q.scope, q.status),
 
     writes: database.overview.panels.traffic(
       key='write',
@@ -207,14 +207,14 @@ function(database, jobLabel, components, requestJobs, links)
       ),
     },
 
-    rules: database.overview.panels.rules(
+    ruleEvaluations: database.overview.panels.rules(
       links=links.rules,
       evaluations=q.evaluations,
       latency=q.evaluationLatency,
       notifications=q.notifications,
     ),
 
-    storage: database.overview.panels.storage(
+    objectStorage: database.overview.panels.storage(
       links=links.storage,
       requests=q.storageRequests,
       operations=q.operations,
