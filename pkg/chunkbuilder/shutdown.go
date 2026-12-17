@@ -55,6 +55,13 @@ func (s *Service) PrepareShutdownHandler(w http.ResponseWriter, r *http.Request)
 			util.WriteTextResponse(w, "unset")
 		}
 	case http.MethodPost:
+		s.shutdownMtx.Lock()
+		defer s.shutdownMtx.Unlock()
+		if s.stoppingStarted {
+			// The stop already read the preparation.
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
 		if err := shutdownmarker.Create(p); err != nil {
 			level.Error(s.logger).Log("msg", "unable to create prepare-shutdown marker file", "path", p, "err", err)
 			w.WriteHeader(http.StatusInternalServerError)
@@ -64,6 +71,12 @@ func (s *Service) PrepareShutdownHandler(w http.ResponseWriter, r *http.Request)
 		level.Info(s.logger).Log("msg", "created prepare-shutdown marker file", "path", p)
 		w.WriteHeader(http.StatusNoContent)
 	case http.MethodDelete:
+		s.shutdownMtx.Lock()
+		defer s.shutdownMtx.Unlock()
+		if s.stoppingStarted {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
 		if err := shutdownmarker.Remove(p); err != nil {
 			level.Error(s.logger).Log("msg", "unable to remove prepare-shutdown marker file", "path", p, "err", err)
 			w.WriteHeader(http.StatusInternalServerError)

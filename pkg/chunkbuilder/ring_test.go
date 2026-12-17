@@ -67,7 +67,10 @@ func TestService_RegistersItsPartition(t *testing.T) {
 	})
 }
 
-func TestService_UndoesTheStartWhenTheLifecyclerFails(t *testing.T) {
+// A start that times out while the lifecycler waits for its partition stops as
+// a running chunk-builder does, since the start was cut short rather than
+// failed, and fails with the lifecycler's failure.
+func TestService_StopsWhenItsStartTimesOutOnTheLifecycler(t *testing.T) {
 	cfg := testConfig(t, 0)
 	reader := newFakeReader()
 	s, _ := newTestServiceWithConfig(t, cfg, reader, nil)
@@ -79,7 +82,7 @@ func TestService_UndoesTheStartWhenTheLifecyclerFails(t *testing.T) {
 
 	require.NoError(t, s.StartAsync(ctx))
 	require.Error(t, s.AwaitTerminated(context.Background()))
-	require.ErrorContains(t, s.FailureCase(), "failed to start the partition ring lifecycler")
+	require.ErrorContains(t, s.FailureCase(), "the partition ring lifecycler failed")
 	require.Equal(t, services.Terminated, reader.State(), "the reader stops")
 	require.Empty(t, partitionRing(t, cfg.PartitionRing.KVStore.Mock).Partitions)
 }

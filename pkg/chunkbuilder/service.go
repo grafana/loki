@@ -15,6 +15,7 @@ import (
 	"regexp"
 	"runtime"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/go-kit/log"
@@ -124,6 +125,11 @@ type Service struct {
 	// everything and stops Loki, as the ingester's flush and terminate on
 	// shutdown.
 	shutdownPrepared atomic.Bool
+	// shutdownMtx serializes prepare-shutdown requests with the start of the
+	// stop, which reads the preparation once, so a request that arrives
+	// later cannot change what the stop does; stoppingStarted is set then.
+	shutdownMtx     sync.Mutex
+	stoppingStarted bool
 	// ringKV is the KV store of the partition ring, where a prepared stop
 	// checks that the lifecycler removed instanceID, the owner of
 	// partitionID.
@@ -419,13 +425,24 @@ func (s *Service) starting(ctx context.Context) error {
 	s.startSweep()
 	s.startPositions()
 	s.startCheckpoints()
+	// From here on, a start that is stopped, as by a SIGTERM during the
+	// reader's catch-up, returns without an error, so the service stops as
+	// a running one does: it ships, commits and checkpoints what the catch-up
+	// built, or flushes it after prepare-shutdown. Undoing the start would
+	// discard it, which a partition that is being removed never builds again.
 	if err := services.StartAndAwaitRunning(ctx, s.reader); err != nil {
+		if ctx.Err() != nil {
+			return nil
+		}
 		s.abortStart()
 		return fmt.Errorf("failed to start the partition reader: %w", err)
 	}
 	// The ownership checks start once the reader caught up, as in ingesters,
 	// so the streams of the catch-up are not flushed as not owned.
 	if err := services.StartAndAwaitRunning(ctx, s.ownership); err != nil {
+		if ctx.Err() != nil {
+			return nil
+		}
 		s.abortStart()
 		return fmt.Errorf("failed to start the owned streams checks: %w", err)
 	}
@@ -433,6 +450,9 @@ func (s *Service) starting(ctx context.Context) error {
 	// partition in the PENDING state if it is missing. The partition becomes
 	// ACTIVE once it has had enough owners for long enough.
 	if err := services.StartAndAwaitRunning(ctx, s.lifecycler); err != nil {
+		if ctx.Err() != nil {
+			return nil
+		}
 		s.abortStart()
 		return fmt.Errorf("failed to start the partition ring lifecycler: %w", err)
 	}
@@ -481,6 +501,13 @@ func (s *Service) running(ctx context.Context) error {
 // flushing them now would cut chunks where the stop happened.
 func (s *Service) stopping(failureCase error) error {
 	level.Info(s.logger).Log("msg", "stopping")
+	// The preparation is read once, before the lifecycler stops, which
+	// removes the owner only if it was prepared, and prepare-shutdown
+	// requests answer 503 from now on, so the stop does what it read.
+	s.shutdownMtx.Lock()
+	s.stoppingStarted = true
+	prepared := s.shutdownPrepared.Load()
+	s.shutdownMtx.Unlock()
 	// stopService logs what fails, and running returned a reader that failed.
 	_ = s.stopService(s.reader, "partition reader")
 	_ = s.stopService(s.ownership, "owned streams checks")
@@ -501,7 +528,6 @@ func (s *Service) stopping(failureCase error) error {
 	s.stopSweep()
 	s.stopPositions()
 	s.stopCheckpoints()
-	prepared := s.shutdownPrepared.Load()
 	if prepared {
 		level.Info(s.logger).Log("msg", "flushing the open and unflushed chunks on shutdown")
 		s.builder.finalizeAll(s.flusher.enqueueImmediate)

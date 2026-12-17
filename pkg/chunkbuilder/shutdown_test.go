@@ -24,6 +24,53 @@ import (
 	"github.com/grafana/loki/pkg/push"
 )
 
+// A stop during the start, as a SIGTERM while the reader catches up, stops as
+// a running chunk-builder does, so what the catch-up built is checkpointed,
+// or flushed after prepare-shutdown, instead of discarded: a partition that
+// is being removed never builds it again.
+func TestService_AStopDuringTheCatchUpStopsAsARunningOne(t *testing.T) {
+	for _, prepared := range []bool{false, true} {
+		t.Run(fmt.Sprintf("prepared=%t", prepared), func(t *testing.T) {
+			cfg := testConfig(t, 0)
+			cfg.ShutdownMarkerPath = t.TempDir()
+			cfg.CheckpointDirectory = t.TempDir()
+			marker := shutdownMarkerFile(cfg.ShutdownMarkerPath)
+			if prepared {
+				require.NoError(t, shutdownmarker.Create(marker))
+			}
+			catchingUp := make(chan struct{})
+			reader := &fakeReader{stop: make(chan error, 1)}
+			reader.BasicService = services.NewBasicService(func(ctx context.Context) error {
+				close(catchingUp)
+				<-ctx.Done()
+				return ctx.Err()
+			}, func(ctx context.Context) error {
+				<-ctx.Done()
+				return nil
+			}, nil).WithName("catching-up-reader")
+			s, _ := newTestServiceWithConfig(t, cfg, reader, nil)
+			require.NoError(t, s.StartAsync(context.Background()))
+			<-catchingUp
+			// The catch-up builds a chunk.
+			s.next.Store(1)
+			var buf []byte
+			s.builder.push("tenant", []push.Entry{entry(base, "a1")}, labels.FromStrings("app", "a"), 0, base, testNow, &buf)
+
+			s.StopAsync()
+			err := s.AwaitTerminated(context.Background())
+			if prepared {
+				require.ErrorIs(t, err, modules.ErrStopProcess, "a prepared stop stops Loki")
+				require.Len(t, s.flusher.writer.(*fakeWriter).uploaded(), 1, "the prepared stop flushed the chunk")
+				requireMarker(t, marker, false)
+				return
+			}
+			require.NoError(t, err)
+			_, streams := readTestCheckpoint(t, cfg.CheckpointDirectory)
+			require.Len(t, streams, 1, "the stop checkpointed the chunk")
+		})
+	}
+}
+
 func TestService_PrepareShutdownHandler(t *testing.T) {
 	t.Run("fails without a shutdown marker path", func(t *testing.T) {
 		s, _ := newTestService(t, newFakeReader(), nil)
@@ -73,6 +120,14 @@ func TestService_PrepareShutdownHandler(t *testing.T) {
 		require.Equal(t, http.StatusMethodNotAllowed, code)
 
 		require.NoError(t, services.StopAndAwaitTerminated(ctx, s), "an unprepared stop does not stop Loki")
+
+		// The stop read the preparation, so a request that arrives once it
+		// started cannot change it.
+		for _, method := range []string{http.MethodPost, http.MethodDelete} {
+			code, _ = request(s.PrepareShutdownHandler, method)
+			require.Equal(t, http.StatusServiceUnavailable, code, method)
+		}
+		requireMarker(t, marker, false)
 	})
 }
 
