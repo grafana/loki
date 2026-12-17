@@ -1083,6 +1083,9 @@ func newTestService(t *testing.T, indexStore *store.Store, endpoint string, star
 	svc.nowFn = func() time.Time {
 		return start.Add(3 * time.Minute)
 	}
+	svc.ingesterCutoff = func() time.Time {
+		return svc.nowFn().UTC().Add(-cfg.QueryIngestersWithin)
+	}
 	return svc
 }
 
@@ -1195,6 +1198,9 @@ func TestRunning_CompletesTests(t *testing.T) {
 	svc.startedAt = base
 	svc.nowFn = func() time.Time {
 		return base.Add(3 * time.Minute)
+	}
+	svc.ingesterCutoff = func() time.Time {
+		return svc.nowFn().UTC().Add(-cfg.QueryIngestersWithin)
 	}
 	useLogHintSeed(svc)
 
@@ -1341,8 +1347,9 @@ func TestPickRandomRange_ClampsToMaxLookback(t *testing.T) {
 			QueryRangeMax:        rangeDur,
 			MaxLookback:          maxLookback,
 		},
-		startedAt: startedAt,
-		rand:      rand.New(rand.NewSource(1)),
+		startedAt:      startedAt,
+		ingesterCutoff: func() time.Time { return now.Add(-3 * time.Hour) },
+		rand:           rand.New(rand.NewSource(1)),
 	}
 
 	earliest := now.Add(-maxLookback)
@@ -1371,8 +1378,9 @@ func TestPickRandomRange_RespectsRecentStartedAt(t *testing.T) {
 			QueryRangeMax:        rangeDur,
 			MaxLookback:          maxLookback,
 		},
-		startedAt: startedAt,
-		rand:      rand.New(rand.NewSource(1)),
+		startedAt:      startedAt,
+		ingesterCutoff: func() time.Time { return now.Add(-3 * time.Hour) },
+		rand:           rand.New(rand.NewSource(1)),
 	}
 
 	for i := 0; i < 50; i++ {
@@ -1396,8 +1404,9 @@ func TestPickRandomRange_EndsOnMinute(t *testing.T) {
 				QueryRangeMax:        30 * time.Minute,
 				MaxLookback:          30 * 24 * time.Hour,
 			},
-			startedAt: startedAt,
-			rand:      rand.New(rand.NewSource(1)), //#nosec G404 -- Test sampling is not security-sensitive. -- nosemgrep: math-random-used
+			startedAt:      startedAt,
+			ingesterCutoff: func() time.Time { return now.Add(-3 * time.Hour) },
+			rand:           rand.New(rand.NewSource(1)), //#nosec G404 -- Test sampling is not security-sensitive. -- nosemgrep: math-random-used
 		}
 		eligibleEnd := now.Add(-3 * time.Hour)
 
@@ -1425,8 +1434,9 @@ func TestPickRandomRange_EndsOnMinute(t *testing.T) {
 				QueryRangeMax:        10*time.Minute + 15*time.Second,
 				MaxLookback:          30 * 24 * time.Hour,
 			},
-			startedAt: startedAt,
-			rand:      rand.New(rand.NewSource(1)), //#nosec G404 -- Test sampling is not security-sensitive. -- nosemgrep: math-random-used
+			startedAt:      startedAt,
+			ingesterCutoff: func() time.Time { return now.Add(-3 * time.Hour) },
+			rand:           rand.New(rand.NewSource(1)), //#nosec G404 -- Test sampling is not security-sensitive. -- nosemgrep: math-random-used
 		}
 
 		start, end, skip := svc.pickRandomRange(now)

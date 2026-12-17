@@ -79,6 +79,9 @@ type Service struct {
 
 	startedAt time.Time
 	nowFn     func() time.Time
+	// ingesterCutoff is the oldest time queriers read from ingesters. Ranges
+	// that end after it are not checked.
+	ingesterCutoff func() time.Time
 
 	randMu sync.Mutex
 	rand   *rand.Rand
@@ -146,15 +149,16 @@ func New(indexStore *store.Store, cfg Config, logger log.Logger, reg prometheus.
 	}
 
 	s := &Service{
-		cfg:          cfg,
-		indexStore:   indexStore,
-		hintProvider: hintProvider,
-		logger:       logger,
-		metrics:      NewMetrics(reg),
-		lokiClients:  newLokiEndpointClients(cfg),
-		startedAt:    startedAt,
-		nowFn:        time.Now,
-		rand:         rand.New(rand.NewSource(time.Now().UnixNano())), //#nosec G404 -- Cycle sampling is not security-sensitive. -- nosemgrep: math-random-used
+		cfg:            cfg,
+		indexStore:     indexStore,
+		hintProvider:   hintProvider,
+		logger:         logger,
+		metrics:        NewMetrics(reg),
+		lokiClients:    newLokiEndpointClients(cfg),
+		startedAt:      startedAt,
+		nowFn:          time.Now,
+		ingesterCutoff: indexStore.IngesterCutoff,
+		rand:           rand.New(rand.NewSource(time.Now().UnixNano())), //#nosec G404 -- Cycle sampling is not security-sensitive. -- nosemgrep: math-random-used
 	}
 	s.Service = services.NewBasicService(s.starting, s.running, s.stopping)
 	return s, nil
@@ -596,7 +600,7 @@ func metaCoversAnyTimestamp(m store.Meta, timestamps []time.Time) bool {
 }
 
 func (s *Service) pickRandomRange(now time.Time) (time.Time, time.Time, string) {
-	eligibleEnd := now.Add(-s.cfg.QueryIngestersWithin)
+	eligibleEnd := s.ingesterCutoff()
 	// earliest = max(startedAt, now-maxLookback): started_at is the farthest
 	// allowed lookback, but never sample beyond max_lookback (retention safety).
 	earliest := s.startedAt
@@ -1170,8 +1174,7 @@ func (s *Service) metricRangeUsable(start, end, needleTs time.Time, expr syntax.
 	if needleTs.After(qb.ReadEnd) {
 		return false
 	}
-	ingesterCutoff := s.nowFn().UTC().Add(-s.cfg.QueryIngestersWithin)
-	return !qb.ReadEnd.After(ingesterCutoff)
+	return !qb.ReadEnd.After(s.ingesterCutoff())
 }
 
 // earliestQueryable is the oldest timestamp a metric cycle may read:
