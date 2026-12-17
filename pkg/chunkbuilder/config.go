@@ -165,6 +165,8 @@ type Config struct {
 	// directory, up to BlockStoreMaxFiles files.
 	BlockStoreEnabled  bool `yaml:"block_store_enabled"`
 	BlockStoreMaxFiles int  `yaml:"block_store_max_files"`
+	// BlockStoreHeads keeps the heads of the chunks in their files too.
+	BlockStoreHeads bool `yaml:"block_store_heads"`
 
 	// PositionsTopicRetention is the retention of a positions topic that the
 	// chunk-builder creates when the cluster refuses a compacted one.
@@ -349,6 +351,12 @@ func (cfg *Config) RegisterFlagsWithPrefix(prefix string, f *flag.FlagSet) {
 		prefix+"block-store-enabled",
 		false,
 		"Experimental: keep the compressed blocks that each chunk cuts in a memory-mapped file of the chunk's own under -chunk-builder.checkpoint-directory instead of in memory, from its first block until it is flushed, so the chunks being built or waiting to be flushed keep only the raw entries of their heads in memory. The chunk is encoded into its file and uploads from there. Checkpoints copy the blocks. A block stays in memory when the disk is full or failing. Needs a unix system.",
+	)
+	f.BoolVar(
+		&cfg.BlockStoreHeads,
+		prefix+"block-store-heads",
+		true,
+		"Experimental: with -chunk-builder.block-store-enabled, keep the entries of each chunk's head in its file too, so memory keeps 16 bytes for each, and every open chunk has a file from its first entry. Disable it to keep heads in memory, as without the block store.",
 	)
 	f.IntVar(
 		&cfg.BlockStoreMaxFiles,

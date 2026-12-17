@@ -26,3 +26,9 @@ func adviseCold(b []byte) {
 func reserve(f *os.File, off, n int64) error {
 	return unix.Fallocate(int(f.Fd()), 0, off, n)
 }
+
+// punch frees the n bytes of f at off on disk, which drops their pages from
+// the page cache, and keeps the file's size. They read as zeros afterwards.
+func punch(f *os.File, off, n int64) error {
+	return unix.Fallocate(int(f.Fd()), unix.FALLOC_FL_PUNCH_HOLE|unix.FALLOC_FL_KEEP_SIZE, off, n)
+}

@@ -29,21 +29,29 @@ const (
 	// blockFileSlack is the room in a chunk file for the headers of its
 	// blocks, beyond the target chunk size, which bounds the blocks of a chunk.
 	blockFileSlack = 64 << 10
+	// headStep is how much of a chunk file's head area the store reserves on
+	// disk at a time.
+	headStep = 64 << 10
+	// headAreaBlocks is the size of a chunk file's head area, in blocks: a
+	// head holds a block's worth of entries, plus the bytes that encode them.
+	headAreaBlocks = 4
 )
 
-// What a block store left on the heap: a cut block, or an encoded chunk.
+// What a block store left on the heap: a cut block, an encoded chunk, or a
+// chunk's head.
 const (
 	blockFallbackBlock   = "block"
 	blockFallbackEncoded = "encoded"
+	blockFallbackHead    = "head"
 )
 
-var blockFallbackKinds = []string{blockFallbackBlock, blockFallbackEncoded}
+var blockFallbackKinds = []string{blockFallbackBlock, blockFallbackEncoded, blockFallbackHead}
 
 // Why a block store left a block or an encoded chunk on the heap.
 const (
 	blockFallbackFull     = "full"      // There are -chunk-builder.block-store-max-files files.
 	blockFallbackError    = "error"     // Creating a file or writing to it failed.
-	blockFallbackTooLarge = "too_large" // The block or the encoded chunk does not fit the rest of its file.
+	blockFallbackTooLarge = "too_large" // The block, the encoded chunk or the head does not fit the rest of its file or area.
 	blockFallbackClosed   = "closed"    // The store or the chunk's file is closed.
 )
 
@@ -55,6 +63,10 @@ var blockCRCTable = crc32.MakeTable(crc32.Castagnoli)
 // this version does not read: its checkpoints hold the blocks.
 var errBadBlock = errors.New("the checkpoint references a block of a block store")
 
+// errNoHeadRoom means a chunk file cannot hold more of its chunk's head, which
+// then moves to the heap until its next cut.
+var errNoHeadRoom = errors.New("the chunk file cannot hold more of the head")
+
 // blockFileSize returns the size of a chunk file for chunks of targetSize:
 // room for the chunk's blocks, which the target size bounds, for the blocks
 // that a reorder writes again when the chunk closes, for the encoded chunk,
@@ -62,6 +74,15 @@ var errBadBlock = errors.New("the checkpoint references a block of a block store
 // is written.
 func blockFileSize(targetSize int) int {
 	return 3*targetSize + blockFileSlack
+}
+
+// blockHeadSize returns the size of a chunk file's head area with cfg, or 0
+// to keep heads on the heap.
+func blockHeadSize(cfg Config) int {
+	if !cfg.BlockStoreHeads {
+		return 0
+	}
+	return headAreaBlocks * cfg.BlockSize
 }
 
 // blockStores gives each chunk the store of the blocks that it cuts. The
@@ -92,18 +113,24 @@ type chunkBlockStore interface {
 // the chunk's own, so the chunks that the chunk-builder holds, open or waiting
 // to be flushed, keep only their heads and their blocks' metadata on the
 // heap, and the chunk is encoded into the same file, so it uploads from
-// there. A chunk's file, named after its stream's key and a generation, is
-// sparse, sized to hold the largest chunk, and mapped once, read-write. A
-// block is written with pwrite after a header with its length and checksum,
-// so a full or failing disk is an error, which leaves the block on the heap,
-// rather than a fault, and is read through the mapping. The encoded chunk is
-// written through the mapping, to a range that is first reserved on disk. The
-// file lives as long as its chunk: the stream's next chunk gets another one,
+// there. With a head area, the file holds the chunk's head too, so the heap
+// keeps only 16 bytes for each of its entries (see chunkenc.HeadStore). A
+// chunk's file, named after its stream's key and a generation, is sparse,
+// sized to hold the largest chunk, and mapped once, read-write. A block is
+// written with pwrite after a header with its length and checksum, so a full
+// or failing disk is an error, which leaves the block on the heap, rather
+// than a fault, and is read through the mapping. The encoded chunk and the
+// head are written through the mapping, to ranges that are first reserved on
+// disk. The file lives as long as its chunk: the stream's next chunk gets another one,
 // and a flushed or discarded chunk's file is removed. Checkpoints copy the
 // blocks, so the files are scratch.
 type blockStore struct {
-	dir      string
+	dir string
+	// fileSize is the size of a file's blocks and encoded chunk, and
+	// headSize that of its head area, which follows them, or 0 to keep heads
+	// on the heap.
 	fileSize int
+	headSize int
 	maxFiles int
 	metrics  *metrics
 	logger   log.Logger
@@ -115,10 +142,12 @@ type blockStore struct {
 	// chunks holds the store of every chunk that is not closed.
 	chunks map[*chunkFile]struct{}
 	// files is the number of files that exist, live the bytes of the live
-	// blocks and their headers, and encoded those of the encoded chunks.
+	// blocks and their headers, encoded those of the encoded chunks, and head
+	// those reserved for heads.
 	files   int
 	live    int64
 	encoded int64
+	head    int64
 	// retryAt is when the store tries to create a file again after a
 	// failure.
 	retryAt time.Time
@@ -136,23 +165,27 @@ type chunkFile struct {
 	f    *os.File
 	data []byte
 	// next is where the next block or encoded chunk goes, live the bytes of
-	// the live blocks and their headers, and encoded those of the encoded
-	// chunk.
-	next, live, encoded int
-	closed              bool
+	// the live blocks and their headers, encoded those of the encoded chunk,
+	// and head those of the head area that are reserved on disk.
+	next, live, encoded, head int
+	closed                    bool
 }
 
 var (
-	_ blockStores     = (*blockStore)(nil)
-	_ chunkBlockStore = (*chunkFile)(nil)
+	_ blockStores        = (*blockStore)(nil)
+	_ chunkBlockStore    = (*chunkFile)(nil)
+	_ chunkenc.HeadStore = (*chunkFile)(nil)
+	_ chunkBlockStore    = blocksOnly{}
 )
 
-// newBlockStore returns a store of files in dir, each of fileSize bytes, and
-// at most maxFiles of them.
-func newBlockStore(dir string, fileSize, maxFiles int, m *metrics, logger log.Logger) *blockStore {
+// newBlockStore returns a store of files in dir, each with fileSize bytes for
+// its blocks and encoded chunk and headSize bytes for its head, or none to
+// keep heads on the heap, and at most maxFiles of them.
+func newBlockStore(dir string, fileSize, headSize, maxFiles int, m *metrics, logger log.Logger) *blockStore {
 	return &blockStore{
 		dir:      dir,
 		fileSize: fileSize,
+		headSize: headSize,
 		maxFiles: maxFiles,
 		metrics:  m,
 		logger:   logger,
@@ -178,7 +211,8 @@ func (s *blockStore) start() error {
 }
 
 // forChunk implements blockStores. The file is created at the chunk's first
-// block.
+// block, or its head's first entry. Without a head area, the store is not a
+// chunkenc.HeadStore, so the chunk keeps its head on the heap.
 func (s *blockStore) forChunk(key uint64) chunkBlockStore {
 	s.mtx.Lock()
 	defer s.mtx.Unlock()
@@ -188,8 +222,21 @@ func (s *blockStore) forChunk(key uint64) chunkBlockStore {
 	s.gen++
 	f := &chunkFile{store: s, key: key, gen: s.gen}
 	s.chunks[f] = struct{}{}
+	if s.headSize == 0 {
+		return blocksOnly{f}
+	}
 	return f
 }
+
+// blocksOnly is a chunk file without its head methods, so the chunk keeps its
+// head on the heap.
+type blocksOnly struct{ f *chunkFile }
+
+func (b blocksOnly) Store(blk []byte) (chunkenc.BlockRef, []byte) { return b.f.Store(blk) }
+func (b blocksOnly) Release(ref chunkenc.BlockRef, n int)         { b.f.Release(ref, n) }
+func (b blocksOnly) encodeArea(n int) []byte                      { return b.f.encodeArea(n) }
+func (b blocksOnly) encodedOnHeap()                               { b.f.encodedOnHeap() }
+func (b blocksOnly) close()                                       { b.f.close() }
 
 // Store implements chunkenc.BlockStore.
 func (f *chunkFile) Store(b []byte) (chunkenc.BlockRef, []byte) {
@@ -204,7 +251,8 @@ func (f *chunkFile) Store(b []byte) (chunkenc.BlockRef, []byte) {
 	case f.data == nil:
 		reason = f.store.create(f)
 	}
-	if reason == "" && f.next+size > len(f.data) {
+	// The blocks and the encoded chunk never reach the head area.
+	if reason == "" && f.next+size > f.store.fileSize {
 		reason = blockFallbackTooLarge
 	}
 	if reason != "" {
@@ -247,7 +295,7 @@ func (f *chunkFile) encodeArea(n int) []byte {
 	case f.data == nil:
 		reason = f.store.create(f)
 	}
-	if reason == "" && f.next+n > len(f.data) {
+	if reason == "" && f.next+n > f.store.fileSize {
 		reason = blockFallbackTooLarge
 	}
 	if reason == "" {
@@ -272,8 +320,78 @@ func (f *chunkFile) encodedOnHeap() {
 	f.store.fallback(blockFallbackEncoded, blockFallbackTooLarge)
 }
 
+// GrowHead implements chunkenc.HeadStore: it returns the head area, which
+// follows the blocks and the encoded chunk, with at least n bytes reserved on
+// disk, which it reserves headStep bytes at a time, so a write to them
+// through the mapping never faults on a full disk.
+func (f *chunkFile) GrowHead(n int) ([]byte, error) {
+	f.mtx.Lock()
+	defer f.mtx.Unlock()
+	s := f.store
+	reason := ""
+	switch {
+	case f.closed:
+		reason = blockFallbackClosed
+	case n > s.headSize:
+		reason = blockFallbackTooLarge
+	case f.data == nil:
+		reason = s.create(f)
+	}
+	if reason == "" && n > f.head {
+		want := min((n+headStep-1)/headStep*headStep, s.headSize)
+		if s.retrying(time.Now()) {
+			reason = blockFallbackError
+		} else if err := reserve(f.f, int64(s.fileSize+f.head), int64(want-f.head)); err != nil {
+			level.Warn(s.logger).Log("msg", "failed to reserve the disk space of a head, so heads stay in memory for a while", "retry_in", blockStoreRetryPeriod, "err", err)
+			s.failed(time.Now())
+			reason = blockFallbackError
+		} else {
+			s.addHead(want - f.head)
+			f.head = want
+		}
+	}
+	if reason != "" {
+		s.fallback(blockFallbackHead, reason)
+		return nil, errNoHeadRoom
+	}
+	start := s.fileSize
+	return f.data[start : start+f.head : start+f.head], nil
+}
+
+// ResetHead implements chunkenc.HeadStore: once the head is cut, it frees the
+// disk space of the head area and drops its pages from the page cache, so a
+// head costs them only for the entries it holds.
+func (f *chunkFile) ResetHead() {
+	f.mtx.Lock()
+	defer f.mtx.Unlock()
+	if f.data == nil || f.head == 0 {
+		return
+	}
+	if err := punch(f.f, int64(f.store.fileSize), int64(f.head)); err != nil {
+		level.Warn(f.store.logger).Log("msg", "failed to free the disk space of a cut head", "stream", f.key, "err", err)
+		return
+	}
+	f.store.addHead(-f.head)
+	f.head = 0
+}
+
 func (s *blockStore) fallback(kind, reason string) {
 	s.metrics.blockStoreFallbacks.WithLabelValues(kind, reason).Inc()
+}
+
+// retrying reports whether the store waits to try the disk again after a
+// failure.
+func (s *blockStore) retrying(now time.Time) bool {
+	s.mtx.Lock()
+	defer s.mtx.Unlock()
+	return now.Before(s.retryAt)
+}
+
+// failed makes the store wait before it tries the disk again.
+func (s *blockStore) failed(now time.Time) {
+	s.mtx.Lock()
+	defer s.mtx.Unlock()
+	s.retryAt = now.Add(blockStoreRetryPeriod)
 }
 
 // create creates and maps f's file, or returns why it cannot.
@@ -290,7 +408,7 @@ func (s *blockStore) create(f *chunkFile) string {
 		return blockFallbackError
 	}
 	path := filepath.Join(s.dir, fmt.Sprintf("%016x-%d", f.key, f.gen))
-	file, data, err := createChunkFile(path, s.fileSize)
+	file, data, err := createChunkFile(path, s.fileSize+s.headSize)
 	if err != nil {
 		level.Warn(s.logger).Log("msg", "failed to create a chunk file, so blocks stay in memory for a while", "retry_in", blockStoreRetryPeriod, "err", err)
 		s.retryAt = now.Add(blockStoreRetryPeriod)
@@ -372,6 +490,11 @@ func (s *blockStore) drop(f *chunkFile) {
 		f.encoded = 0
 		s.metrics.blockStoreEncodedBytes.Set(float64(s.encoded))
 	}
+	if f.head > 0 {
+		s.head -= int64(f.head)
+		f.head = 0
+		s.metrics.blockStoreHeadBytes.Set(float64(s.head))
+	}
 	if f.data == nil {
 		return
 	}
@@ -389,6 +512,13 @@ func (s *blockStore) addLive(n int) {
 	defer s.mtx.Unlock()
 	s.live += int64(n)
 	s.metrics.blockStoreLiveBytes.Set(float64(s.live))
+}
+
+func (s *blockStore) addHead(n int) {
+	s.mtx.Lock()
+	defer s.mtx.Unlock()
+	s.head += int64(n)
+	s.metrics.blockStoreHeadBytes.Set(float64(s.head))
 }
 
 func (s *blockStore) addEncoded(n int) {
@@ -423,9 +553,9 @@ func (s *blockStore) close() {
 	}
 }
 
-// cool tells the kernel that the pages of the chunk files are unlikely to be
-// read soon, after a checkpoint read them, so they leave the working set
-// first (see adviseCold).
+// cool tells the kernel that the pages of the chunk files' blocks are unlikely
+// to be read soon, after a checkpoint read them, so they leave the working
+// set first (see adviseCold). The heads are being written, so it leaves them.
 func (s *blockStore) cool() {
 	for _, f := range s.chunkFiles() {
 		f.mtx.Lock()

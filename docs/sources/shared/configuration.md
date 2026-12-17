@@ -2743,6 +2743,13 @@ partition_ring:
 # CLI flag: -chunk-builder.block-store-max-files
 [block_store_max_files: <int> | default = 50000]
 
+# Experimental: with -chunk-builder.block-store-enabled, keep the entries of
+# each chunk's head in its file too, so memory keeps 16 bytes for each, and
+# every open chunk has a file from its first entry. Disable it to keep heads in
+# memory, as without the block store.
+# CLI flag: -chunk-builder.block-store-heads
+[block_store_heads: <boolean> | default = true]
+
 # The retention of a positions topic that the chunk-builder creates when the
 # cluster refuses a compacted topic. A start that finds no record resumes after
 # the committed offset and skips nothing, which costs duplicates, never data.

@@ -121,6 +121,7 @@ type metrics struct {
 	blockStoreLiveBytes    prometheus.Gauge
 	blockStoreFiles        prometheus.Gauge
 	blockStoreEncodedBytes prometheus.Gauge
+	blockStoreHeadBytes    prometheus.Gauge
 	blockStoreFallbacks    *prometheus.CounterVec
 	blockStoreBadReleases  prometheus.Counter
 }
@@ -413,9 +414,13 @@ func newMetrics(reg prometheus.Registerer) *metrics {
 		Name: "loki_chunk_builder_block_store_encoded_bytes",
 		Help: "The bytes that the block store holds on disk for encoded chunks, which upload from there, until they are flushed.",
 	})
+	m.blockStoreHeadBytes = promauto.With(reg).NewGauge(prometheus.GaugeOpts{
+		Name: "loki_chunk_builder_block_store_head_bytes",
+		Help: "The bytes that the block store reserves on disk for the heads of chunks, which it frees when a head is cut.",
+	})
 	m.blockStoreFallbacks = promauto.With(reg).NewCounterVec(prometheus.CounterOpts{
 		Name: "loki_chunk_builder_block_store_fallbacks_total",
-		Help: "Total number of cut blocks (kind block) and encoded chunks (kind encoded) that stayed in memory instead of the block store, by reason: full (there are -chunk-builder.block-store-max-files files), error (creating, writing or reserving a file failed), too_large (it does not fit its file), or closed.",
+		Help: "Total number of cut blocks (kind block), encoded chunks (kind encoded) and heads (kind head, until their next cut) that stayed in memory instead of the block store, by reason: full (there are -chunk-builder.block-store-max-files files), error (creating, writing or reserving a file failed), too_large (it does not fit its file or area), or closed.",
 	}, []string{"kind", "reason"})
 	m.blockStoreBadReleases = promauto.With(reg).NewCounter(prometheus.CounterOpts{
 		Name: "loki_chunk_builder_block_store_bad_releases_total",

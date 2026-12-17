@@ -267,7 +267,7 @@ func (h *crashHarness) start() {
 		h.blocks.close() // The process ended, and its mappings with it.
 	}
 	if h.dir != "" {
-		h.blocks = newBlockStore(filepath.Join(h.dir, blockStoreDir), blockFileSize(h.cfg.TargetChunkSize), 1000, m, logger)
+		h.blocks = newBlockStore(filepath.Join(h.dir, blockStoreDir), blockFileSize(h.cfg.TargetChunkSize), blockHeadSize(h.cfg), 1000, m, logger)
 		require.NoError(t, h.blocks.start())
 		t.Cleanup(h.blocks.close)
 		b.blockStores = h.blocks

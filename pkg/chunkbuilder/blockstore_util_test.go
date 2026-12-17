@@ -75,12 +75,41 @@ func (s *poisonBlockStore) open() int {
 	return s.stores
 }
 
-// poisonChunk is a chunk's view of a poisonBlockStore. Its encoded chunk goes
-// to an area on the heap, which close poisons.
+// poisonHeadSize is the head area of a poisonChunk. Heads that outgrow it
+// move to the heap until their next cut, so tests with large blocks cover
+// that too.
+const poisonHeadSize = 64 << 10
+
+// poisonChunk is a chunk's view of a poisonBlockStore. Its encoded chunk and
+// its head go to areas on the heap, which close poisons, and so does a reset
+// of the head.
 type poisonChunk struct {
 	*poisonBlockStore
 	closed bool
 	area   []byte
+	head   []byte
+}
+
+func (c *poisonChunk) GrowHead(n int) ([]byte, error) {
+	c.mtx.Lock()
+	defer c.mtx.Unlock()
+	if c.closed || n > poisonHeadSize {
+		return nil, errNoHeadRoom
+	}
+	if c.head == nil {
+		c.head = make([]byte, poisonHeadSize)
+	}
+	return c.head, nil
+}
+
+func (c *poisonChunk) ResetHead() {
+	c.mtx.Lock()
+	defer c.mtx.Unlock()
+	for i := range c.head {
+		c.head[i] = 0x5a
+	}
+	// The next head gets another area, so a read of this one shows.
+	c.head = nil
 }
 
 func (c *poisonChunk) encodeArea(n int) []byte {
@@ -108,5 +137,8 @@ func (c *poisonChunk) close() {
 	c.stores--
 	for i := range c.area {
 		c.area[i] = 0x5a
+	}
+	for i := range c.head {
+		c.head[i] = 0x5a
 	}
 }

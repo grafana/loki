@@ -255,7 +255,7 @@ func New(kafkaCfg kafka.Config, cfg Config, schemaCfg config.SchemaConfig, chunk
 	s.startFromEnd = cfg.StartFromEnd
 	s.checkpointDir, s.checkpointInterval = cfg.CheckpointDirectory, cfg.CheckpointInterval
 	if cfg.BlockStoreEnabled {
-		s.setBlockStore(newBlockStore(filepath.Join(cfg.CheckpointDirectory, blockStoreDir), blockFileSize(cfg.TargetChunkSize), cfg.BlockStoreMaxFiles, metrics, partitionLogger))
+		s.setBlockStore(newBlockStore(filepath.Join(cfg.CheckpointDirectory, blockStoreDir), blockFileSize(cfg.TargetChunkSize), blockHeadSize(cfg), cfg.BlockStoreMaxFiles, metrics, partitionLogger))
 	}
 	s.settings = newCheckpointSettings(cfg, schemaCfg)
 	s.ringKV, s.instanceID, s.partitionID = ringKV, cfg.InstanceID, partitionID
