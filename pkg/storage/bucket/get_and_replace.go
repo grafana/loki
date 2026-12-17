@@ -65,6 +65,14 @@ func GetAndReplace(ctx context.Context, bkt objstore.Bucket, name string, replac
 		return fmt.Errorf("%w: provider %s", ErrConditionalWriteUnsupported, bkt.Provider())
 	}
 
+	// A missing object and a lost conditional write are normal results of a
+	// replace, so they must not count as failures in the bucket metrics.
+	if instrumented, ok := bkt.(objstore.InstrumentedBucket); ok {
+		bkt = instrumented.WithExpectedErrs(func(err error) bool {
+			return instrumented.IsObjNotFoundErr(err) || isConditionNotMet(instrumented, err)
+		})
+	}
+
 	existing, condition, err := readForReplace(ctx, bkt, name)
 	if err != nil {
 		return err
@@ -84,15 +92,22 @@ func GetAndReplace(ctx context.Context, bkt objstore.Bucket, name string, replac
 	}
 
 	err = bkt.Upload(ctx, name, replacement, condition...)
-	// The filesystem bucket also reports fs.ErrExist as a failed condition. It
-	// returns that error when the swap file of another upload exists. A crashed
-	// upload leaves that file behind, and every later upload fails until an
-	// operator removes it. The error must not look like a conflict, so that
-	// callers log its cause.
-	if err != nil && bkt.IsConditionNotMetErr(err) && !errors.Is(err, fs.ErrExist) {
+	if isConditionNotMet(bkt, err) {
 		return fmt.Errorf("%w: %w", errObjectChanged, err)
 	}
 	return err
+}
+
+// isConditionNotMet reports whether err is an upload that bkt rejected
+// because its condition did not hold.
+//
+// The filesystem bucket also reports fs.ErrExist as a failed condition. It
+// returns that error when the swap file of another upload exists. A crashed
+// upload leaves that file behind, and every later upload fails until an
+// operator removes it. That error must not look like a conflict, so that
+// callers log its cause.
+func isConditionNotMet(bkt objstore.Bucket, err error) bool {
+	return err != nil && bkt.IsConditionNotMetErr(err) && !errors.Is(err, fs.ErrExist)
 }
 
 // readForReplace returns the stored object at name, or nil if no object is

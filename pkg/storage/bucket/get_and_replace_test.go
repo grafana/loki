@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/stretchr/testify/require"
 	"github.com/thanos-io/objstore"
 	thanosfs "github.com/thanos-io/objstore/providers/filesystem"
@@ -104,6 +105,33 @@ func TestGetAndReplace(t *testing.T) {
 		err := GetAndReplace(t.Context(), bkt, "obj", failIfCalled(t))
 		require.ErrorIs(t, err, ErrConditionalWriteUnsupported)
 		require.Equal(t, "old", readObject(t, inner, "obj"))
+	})
+
+	t.Run("does not count a missing object or a lost conditional write as a bucket failure through prefixed buckets", func(t *testing.T) {
+		reg := prometheus.NewRegistry()
+		inner := objstore.NewInMemBucket()
+		bkt := NewPrefixedBucket(NewPrefixedBucket(objstore.WrapWithMetrics(inner, reg, "test"), "data"), "index")
+
+		require.NoError(t, GetAndReplace(t.Context(), bkt, "obj", func(io.ReadCloser) (io.ReadCloser, error) {
+			return objstore.NopCloserWithSize(strings.NewReader("old")), nil
+		}))
+		err := GetAndReplace(t.Context(), bkt, "obj", func(existing io.ReadCloser) (io.ReadCloser, error) {
+			require.NoError(t, inner.Upload(t.Context(), "data/index/obj", strings.NewReader("other")))
+			return appendSuffix("+new")(existing)
+		})
+		require.True(t, IsConditionalWriteConflict(err), "got error %v", err)
+		require.Zero(t, sumMetric(t, reg, "objstore_bucket_operation_failures_total"))
+		require.Positive(t, sumMetric(t, reg, "objstore_bucket_operations_total"))
+	})
+
+	t.Run("counts a read error as a bucket failure", func(t *testing.T) {
+		reg := prometheus.NewRegistry()
+		inner := objstore.NewInMemBucket()
+		require.NoError(t, inner.Upload(t.Context(), "obj", strings.NewReader("old")))
+		bkt := objstore.WrapWithMetrics(&failingGetBucket{Bucket: inner, err: errors.New("read failed")}, reg, "test")
+
+		require.Error(t, GetAndReplace(t.Context(), bkt, "obj", failIfCalled(t)))
+		require.Equal(t, float64(1), sumMetric(t, reg, "objstore_bucket_operation_failures_total"))
 	})
 
 	t.Run("returns the replace error without a write", func(t *testing.T) {
@@ -211,6 +239,23 @@ func newFilesystemBucket(t *testing.T) (*thanosfs.Bucket, string) {
 		t.Skip("the filesystem has no extended attributes, so the filesystem bucket has no conditional writes")
 	}
 	return bkt, root
+}
+
+// sumMetric returns the sum of all series of the counter name in reg.
+func sumMetric(t *testing.T, reg *prometheus.Registry, name string) float64 {
+	t.Helper()
+	families, err := reg.Gather()
+	require.NoError(t, err)
+	var sum float64
+	for _, family := range families {
+		if family.GetName() != name {
+			continue
+		}
+		for _, metric := range family.GetMetric() {
+			sum += metric.GetCounter().GetValue()
+		}
+	}
+	return sum
 }
 
 func appendSuffix(suffix string) func(io.ReadCloser) (io.ReadCloser, error) {

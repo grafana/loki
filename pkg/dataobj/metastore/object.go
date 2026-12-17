@@ -26,6 +26,7 @@ import (
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/indexpointers"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/postings"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/streams"
+	"github.com/grafana/loki/v3/pkg/storage/bucket"
 	utillog "github.com/grafana/loki/v3/pkg/util/log"
 	"github.com/grafana/loki/v3/pkg/util/rangeio"
 	serverutil "github.com/grafana/loki/v3/pkg/util/server"
@@ -1134,7 +1135,7 @@ const IndexStoragePrefix = "index/v0"
 // metastore. [NewObjectMetastore] adds the prefix itself, so pass it the
 // unwrapped bucket.
 func NewIndexBucket(b objstore.Bucket) objstore.Bucket {
-	return objstore.NewPrefixedBucket(b, IndexStoragePrefix)
+	return bucket.NewPrefixedBucket(b, IndexStoragePrefix)
 }
 
 // validateSectionsFromIndexRunRequest returns an error when req or run is invalid. It reads no
