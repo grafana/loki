@@ -80,5 +80,5 @@ func (r *Reader) IndexedThrough(fallback time.Time) time.Time {
 		}
 	}
 	buffer := r.storePollInterval + storePollSlack
-	return cutoff.Add(-buffer)
+	return cutoff.Add(-buffer).UTC()
 }

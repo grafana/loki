@@ -447,7 +447,7 @@ func (s *Store) indexesForRange(start, end time.Time, onlyIngesterWindow bool) [
 	if snap == nil {
 		return []Meta{}
 	}
-	ingesterCutoff := s.ingesterCutoff()
+	ingesterCutoff := s.IngesterCutoff()
 	var result []Meta
 	for _, m := range snap.active {
 		if m.Date < s.cfg.MinDate {
@@ -642,7 +642,7 @@ func (s *Store) poll(ctx context.Context) error {
 	// Per-date index counts and bytes.
 	s.metrics.indexes.Reset()
 	s.metrics.indexBytes.Reset()
-	ingesterCutoff := s.ingesterCutoff()
+	ingesterCutoff := s.IngesterCutoff()
 	now := time.Now()
 	dateCutoff := now.AddDate(0, 0, -7).Format("2006-01-02")
 	for _, m := range snap.all {
