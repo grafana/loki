@@ -22,11 +22,14 @@ import (
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 
+	"github.com/grafana/loki/v3/pkg/dataobj"
 	"github.com/grafana/loki/v3/pkg/dataobj/metastore"
 	"github.com/grafana/loki/v3/pkg/dataobj/metastore/gateway/gatewaypb"
 	"github.com/grafana/loki/v3/pkg/dataobj/objtest"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/postings"
 	utiltest "github.com/grafana/loki/v3/pkg/util/test"
+	"github.com/grafana/loki/v3/pkg/xcap"
+	"github.com/grafana/loki/v3/pkg/xcap/xcaptest"
 )
 
 func TestServer_SectionsFromIndexRunsWithFakeResolver(t *testing.T) {
@@ -38,10 +41,10 @@ func TestServer_SectionsFromIndexRunsWithFakeResolver(t *testing.T) {
 		const runs = 16
 		var allRunsStarted sync.WaitGroup
 		allRunsStarted.Add(runs)
-		resolver := resolverFunc(func(_ context.Context, _ metastore.SectionsRequest, run metastore.IndexRun) ([]metastore.SectionStreams, int, error) {
+		resolver := resolverFunc(func(_ context.Context, _ metastore.SectionsRequest, run metastore.IndexRun) ([]metastore.SectionStreams, error) {
 			allRunsStarted.Done()
 			allRunsStarted.Wait()
-			return wideSections(run[0].Path, 3), 1, nil
+			return wideSections(run[0].Path, 3), nil
 		})
 		client := startServer(t, NewServer(resolver, prometheus.NewRegistry()))
 
@@ -81,7 +84,7 @@ func TestServer_SectionsFromIndexRunsWithFakeResolver(t *testing.T) {
 
 	t.Run("reads at most maxParallelIndexRunsPerRequest index runs of a request at the same time", func(t *testing.T) {
 		var running, peak atomic.Int32
-		resolver := resolverFunc(func(_ context.Context, _ metastore.SectionsRequest, _ metastore.IndexRun) ([]metastore.SectionStreams, int, error) {
+		resolver := resolverFunc(func(_ context.Context, _ metastore.SectionsRequest, _ metastore.IndexRun) ([]metastore.SectionStreams, error) {
 			now := running.Inc()
 			defer running.Dec()
 			for {
@@ -91,7 +94,7 @@ func TestServer_SectionsFromIndexRunsWithFakeResolver(t *testing.T) {
 				}
 			}
 			time.Sleep(5 * time.Millisecond)
-			return nil, 0, nil
+			return nil, nil
 		})
 		client := startServer(t, NewServer(resolver, prometheus.NewRegistry()))
 		var requestRuns []metastore.IndexRun
@@ -114,18 +117,19 @@ func TestServer_SectionsFromIndexRunsWithFakeResolver(t *testing.T) {
 		require.Greater(t, int(peak.Load()), 1, "the runs read in parallel")
 	})
 
-	t.Run("stops the other runs and returns the error of the run that failed", func(t *testing.T) {
+	t.Run("stops the other runs and returns the error of the run that failed, and reports in the trailer what the runs read before", func(t *testing.T) {
 		otherRunStarted := make(chan struct{})
 		stopped := make(chan struct{}, 1)
-		resolver := resolverFunc(func(ctx context.Context, _ metastore.SectionsRequest, run metastore.IndexRun) ([]metastore.SectionStreams, int, error) {
+		resolver := resolverFunc(func(ctx context.Context, _ metastore.SectionsRequest, run metastore.IndexRun) ([]metastore.SectionStreams, error) {
 			if run[0].Path == "index-0" {
 				<-otherRunStarted
-				return nil, 0, fmt.Errorf("resolving run: %w", metastore.ErrCorruptIndex)
+				return nil, fmt.Errorf("resolving run: %w", metastore.ErrCorruptIndex)
 			}
+			xcap.RegionFromContext(ctx).Record(dataobj.StatObjectsOpenedUncompacted.Observe(2))
 			close(otherRunStarted)
 			<-ctx.Done()
 			stopped <- struct{}{}
-			return nil, 0, ctx.Err()
+			return nil, ctx.Err()
 		})
 		server := NewServer(resolver, prometheus.NewRegistry())
 		client := startServer(t, server)
@@ -137,10 +141,15 @@ func TestServer_SectionsFromIndexRunsWithFakeResolver(t *testing.T) {
 
 		ctx, cancel := context.WithTimeout(user.InjectOrgID(t.Context(), objtest.Tenant), callTimeout)
 		defer cancel()
-		err = utiltest.RecvAndDiscardAll(client.SectionsFromIndexRuns(ctx, req))
+		stream, err := client.SectionsFromIndexRuns(ctx, req)
+		require.NoError(t, err)
+		err = utiltest.RecvAndDiscardAll(stream, nil)
 
 		require.Equal(t, codes.DataLoss, status.Code(err), "error: %v", err)
 		require.Equal(t, 1.0, testutil.ToFloat64(server.requests.WithLabelValues("DataLoss")))
+		callerCtx, recorded := xcaptest.NewRegion(t)
+		require.NoError(t, recordSectionsFromIndexRunsStats(callerCtx, stream.Trailer()))
+		require.Equal(t, int64(2), recorded(dataobj.StatObjectsOpenedUncompacted), "the run that the failure stopped had opened its index objects before")
 		select {
 		case <-stopped:
 		case <-time.After(callTimeout):
@@ -150,10 +159,10 @@ func TestServer_SectionsFromIndexRunsWithFakeResolver(t *testing.T) {
 
 	t.Run("ends with the code Canceled when the caller cancels the request", func(t *testing.T) {
 		reading := make(chan struct{})
-		resolver := resolverFunc(func(ctx context.Context, _ metastore.SectionsRequest, _ metastore.IndexRun) ([]metastore.SectionStreams, int, error) {
+		resolver := resolverFunc(func(ctx context.Context, _ metastore.SectionsRequest, _ metastore.IndexRun) ([]metastore.SectionStreams, error) {
 			close(reading)
 			<-ctx.Done()
-			return nil, 0, fmt.Errorf("resolving run: %w", ctx.Err())
+			return nil, fmt.Errorf("resolving run: %w", ctx.Err())
 		})
 		reg := prometheus.NewRegistry()
 		server := NewServer(resolver, reg)
@@ -180,9 +189,9 @@ func TestServer_SectionsFromIndexRunsWithFakeResolver(t *testing.T) {
 
 	t.Run("ends with the code Canceled without reading a run when the request ended before the first run started", func(t *testing.T) {
 		var reads atomic.Int32
-		resolver := resolverFunc(func(_ context.Context, _ metastore.SectionsRequest, _ metastore.IndexRun) ([]metastore.SectionStreams, int, error) {
+		resolver := resolverFunc(func(_ context.Context, _ metastore.SectionsRequest, _ metastore.IndexRun) ([]metastore.SectionStreams, error) {
 			reads.Inc()
-			return nil, 0, nil
+			return nil, nil
 		})
 		server := NewServer(resolver, prometheus.NewRegistry())
 		req, err := EncodeSectionsFromIndexRunsRequest(
@@ -205,7 +214,9 @@ func TestServer_SectionsFromIndexRunsWithFakeResolver(t *testing.T) {
 		server := NewServer(resolverFunc(nil), reg)
 		req := &gatewaypb.SectionsFromIndexRunsRequest{ProtocolVersion: protocolVersion + 1}
 
-		require.Panics(t, func() { _ = server.SectionsFromIndexRuns(req, &fakeServerStream{ctx: t.Context()}) })
+		require.Panics(t, func() {
+			_ = server.SectionsFromIndexRuns(req, &fakeServerStream{ctx: t.Context(), panicOnTrailer: true})
+		})
 
 		requests, err := testutil.GatherAndCount(reg, "loki_dataobj_metastore_gateway_requests_total")
 		require.NoError(t, err)
@@ -213,8 +224,8 @@ func TestServer_SectionsFromIndexRunsWithFakeResolver(t *testing.T) {
 	})
 
 	t.Run("ends with the status of the send when the response does not fit the message limit of the transport", func(t *testing.T) {
-		resolver := resolverFunc(func(_ context.Context, _ metastore.SectionsRequest, run metastore.IndexRun) ([]metastore.SectionStreams, int, error) {
-			return wideSections(run[0].Path, 1), 1, nil
+		resolver := resolverFunc(func(_ context.Context, _ metastore.SectionsRequest, run metastore.IndexRun) ([]metastore.SectionStreams, error) {
+			return wideSections(run[0].Path, 1), nil
 		})
 		server := NewServer(resolver, prometheus.NewRegistry())
 		client := startServer(t, server, grpc.MaxSendMsgSize(maxResponseMessageBytes))
@@ -274,9 +285,9 @@ func TestStatusOf(t *testing.T) {
 	})
 }
 
-type resolverFunc func(ctx context.Context, req metastore.SectionsRequest, run metastore.IndexRun) ([]metastore.SectionStreams, int, error)
+type resolverFunc func(ctx context.Context, req metastore.SectionsRequest, run metastore.IndexRun) ([]metastore.SectionStreams, error)
 
-func (f resolverFunc) SectionsFromIndexRun(ctx context.Context, req metastore.SectionsRequest, run metastore.IndexRun) ([]metastore.SectionStreams, int, error) {
+func (f resolverFunc) SectionsFromIndexRun(ctx context.Context, req metastore.SectionsRequest, run metastore.IndexRun) ([]metastore.SectionStreams, error) {
 	return f(ctx, req, run)
 }
 
@@ -303,15 +314,21 @@ func startServer(t *testing.T, server gatewaypb.DataObjMetastoreGatewayServer, s
 	return gatewaypb.NewDataObjMetastoreGatewayClient(utiltest.DialGRPC(t, address))
 }
 
-// fakeServerStream is a server stream with the context ctx. It discards the responses. It panics
-// when the server sets a trailer.
+// fakeServerStream is a server stream with the context ctx. It discards the responses and the
+// trailers. With panicOnTrailer, it panics when the server sets a trailer, which makes the handler
+// panic on its own goroutine.
 type fakeServerStream struct {
 	grpc.ServerStream
-	ctx context.Context
+	ctx            context.Context
+	panicOnTrailer bool
 }
 
 func (s *fakeServerStream) Context() context.Context { return s.ctx }
 
 func (s *fakeServerStream) Send(*gatewaypb.SectionsFromIndexRunsResponse) error { return nil }
 
-func (s *fakeServerStream) SetTrailer(metadata.MD) { panic("the fake stream does not take trailers") }
+func (s *fakeServerStream) SetTrailer(metadata.MD) {
+	if s.panicOnTrailer {
+		panic("the fake stream does not take trailers")
+	}
+}

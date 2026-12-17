@@ -4,20 +4,17 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
-	"slices"
+	"runtime"
 	"strings"
-	"sync"
 	"testing"
-	"testing/synctest"
 	"time"
+	"weak"
 
 	"github.com/prometheus/prometheus/model/labels"
 	"github.com/stretchr/testify/require"
-	"github.com/thanos-io/objstore"
 
 	"github.com/grafana/loki/v3/pkg/columnar"
-	"github.com/grafana/loki/v3/pkg/dataobj"
+	"github.com/grafana/loki/v3/pkg/dataobj/fixtures"
 	"github.com/grafana/loki/v3/pkg/dataobj/metastore"
 	"github.com/grafana/loki/v3/pkg/dataobj/objtest"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/logs"
@@ -41,12 +38,90 @@ func TestLogReader(t *testing.T) {
 			logproto.Stream{Labels: `{app="a"}`, Entries: []push.Entry{entry(t, 1, "one"), entry(t, 2, "two")}},
 			logproto.Stream{Labels: `{app="b"}`, Entries: []push.Entry{entry(t, 1, "three")}},
 		)
-		reader := NewLogReader(t.Context(), fixture.objects, queuedTasks(fixture.tasks...), DefaultMaxConcurrency, DefaultReadBatchSize, metrics)
+		reader := NewLogReader(t.Context(), queuedTasks(fixture.tasks...), DefaultMaxConcurrency, DefaultReadBatchSize, metrics)
 
 		lines := drainReader(reader)
 		require.NoError(t, reader.Err())
 		require.NoError(t, reader.Close())
 		require.ElementsMatch(t, []string{"one", "two", "three"}, lines)
+	})
+
+	t.Run("an opened object is freed once the reader scanned its last task", func(t *testing.T) {
+		reader, opened := func() (*LogReader, weak.Pointer[openObject]) {
+			fixture := newReaderFixture(t, queryReturningLine,
+				logproto.Stream{Labels: `{app="a"}`, Entries: []push.Entry{entry(t, 1, "one")}},
+			)
+			reader := NewLogReader(t.Context(), queuedTasks(fixture.tasks...), DefaultMaxConcurrency, DefaultReadBatchSize, metrics)
+			return reader, weak.Make(fixture.tasks[0].object)
+		}()
+
+		require.Equal(t, []string{"one"}, drainReader(reader))
+		require.NoError(t, reader.Err())
+
+		require.Eventually(t, func() bool {
+			runtime.GC()
+			return opened.Value() == nil
+		}, 10*time.Second, 10*time.Millisecond, "the reader still holds the opened object")
+		runtime.KeepAlive(reader)
+	})
+
+	t.Run("closing the reader before it scans every task frees the opened object", func(t *testing.T) {
+		reader, opened := func() (*LogReader, weak.Pointer[openObject]) {
+			var streams []logproto.Stream
+			for s := range 8 {
+				stream := logproto.Stream{Labels: fmt.Sprintf(`{app="app-%d"}`, s)}
+				for i := range 50 {
+					stream.Entries = append(stream.Entries, entry(t, i+1, fmt.Sprintf("stream-%d-line-%d", s, i)))
+				}
+				streams = append(streams, stream)
+			}
+			smallSections := []objtest.Option{objtest.WithTargetSectionSize(1 << 10)}
+			fixture := planReaderFixture(t, queryReturningLine, newObjectsFixtureWithOptions(t, smallSections, streams...))
+			require.Greater(t, len(fixture.tasks), 3)
+
+			reader := NewLogReader(t.Context(), queuedTasks(fixture.tasks...), 1, 1, metrics)
+			return reader, weak.Make(fixture.tasks[0].object)
+		}()
+
+		require.NoError(t, reader.Close())
+
+		require.Eventually(t, func() bool {
+			runtime.GC()
+			return opened.Value() == nil
+		}, 10*time.Second, 10*time.Millisecond, "the closed reader still holds the opened object")
+		runtime.KeepAlive(reader)
+	})
+
+	t.Run("it reads the rows of the task's row ranges, not the rows of all its streams", func(t *testing.T) {
+		fixture := newReaderFixture(t, queryReturningLine,
+			logproto.Stream{Labels: `{app="a"}`, Entries: []push.Entry{entry(t, 1, "a1"), entry(t, 2, "a2")}},
+			logproto.Stream{Labels: `{app="b"}`, Entries: []push.Entry{entry(t, 1, "b1")}},
+		)
+		require.Len(t, fixture.tasks, 1)
+		task := fixture.tasks[0]
+		require.Len(t, task.streamRowRanges, 2)
+		task.streamRowRanges = task.streamRowRanges[:1]
+
+		reader := NewLogReader(t.Context(), queuedTasks(task), DefaultMaxConcurrency, DefaultReadBatchSize, metrics)
+		lines := drainReader(reader)
+		require.NoError(t, reader.Err())
+		require.NoError(t, reader.Close())
+		require.ElementsMatch(t, []string{"b1"}, lines)
+	})
+
+	t.Run("it reads the rows of the task's streams by stream ID when the object has no start_row column", func(t *testing.T) {
+		rows := fixtures.NewLogsFixtureBuilder(t)
+		rows.ForStream(`{app="a"}`).Entry(1, "{}", "a1").Entry(2, "{}", "a2")
+		rows.ForStream(`{app="b"}`).Entry(1, "{}", "b1")
+		fixture := planReaderFixture(t, queryReturningLine, newObjectsFixtureWithoutStartRow(t, rows))
+		require.Len(t, fixture.tasks, 1)
+		require.Nil(t, fixture.tasks[0].streamRowRanges)
+
+		reader := NewLogReader(t.Context(), queuedTasks(fixture.tasks...), DefaultMaxConcurrency, DefaultReadBatchSize, metrics)
+		lines := drainReader(reader)
+		require.NoError(t, reader.Err())
+		require.NoError(t, reader.Close())
+		require.ElementsMatch(t, []string{"a1", "a2", "b1"}, lines)
 	})
 
 	t.Run("a batch size of one recycles batches and still yields every distinct line", func(t *testing.T) {
@@ -59,7 +134,7 @@ func TestLogReader(t *testing.T) {
 		}
 		fixture := newReaderFixture(t, queryReturningLine, logproto.Stream{Labels: `{app="a"}`, Entries: entries})
 
-		reader := NewLogReader(t.Context(), fixture.objects, queuedTasks(fixture.tasks...), 1, 1, metrics)
+		reader := NewLogReader(t.Context(), queuedTasks(fixture.tasks...), 1, 1, metrics)
 		lines := drainReader(reader)
 		require.NoError(t, reader.Err())
 		require.NoError(t, reader.Close())
@@ -86,7 +161,7 @@ func TestLogReader(t *testing.T) {
 
 		for _, batchSize := range []int{1, 3, DefaultReadBatchSize} {
 			t.Run(fmt.Sprintf("at batch size %d it yields every distinct line", batchSize), func(t *testing.T) {
-				reader := NewLogReader(t.Context(), fixture.objects, queuedTasks(fixture.tasks...), DefaultMaxConcurrency, batchSize, metrics)
+				reader := NewLogReader(t.Context(), queuedTasks(fixture.tasks...), DefaultMaxConcurrency, batchSize, metrics)
 				lines := drainReader(reader)
 				require.NoError(t, reader.Err())
 				require.NoError(t, reader.Close())
@@ -113,7 +188,7 @@ func TestLogReader(t *testing.T) {
 		require.Greater(t, len(fixture.tasks), 1)
 
 		const maxConcurrency = 1
-		reader := NewLogReader(t.Context(), fixture.objects, queuedTasks(fixture.tasks...), maxConcurrency, 1, metrics)
+		reader := NewLogReader(t.Context(), queuedTasks(fixture.tasks...), maxConcurrency, 1, metrics)
 		batches := make(map[*rowsBatch]struct{})
 		var read int
 		for batch := reader.nextRowsBatch(); batch != nil; batch = reader.nextRowsBatch() {
@@ -134,7 +209,7 @@ func TestLogReader(t *testing.T) {
 		}
 		fixture := newReaderFixture(t, queryReturningLine, logproto.Stream{Labels: `{app="a"}`, Entries: entries})
 
-		reader := NewLogReader(t.Context(), fixture.objects, queuedTasks(fixture.tasks...), 4, 1, metrics)
+		reader := NewLogReader(t.Context(), queuedTasks(fixture.tasks...), 4, 1, metrics)
 		held := reader.nextRowsBatch()
 		require.NotNil(t, held)
 		require.Eventually(t, func() bool { return len(reader.batches) == cap(reader.batches) }, 10*time.Second, time.Millisecond)
@@ -153,7 +228,7 @@ func TestLogReader(t *testing.T) {
 		skipWithoutPoisoning(t)
 		fixture := newReaderFixture(t, queryReturningLine, logproto.Stream{Labels: `{app="a"}`, Entries: []push.Entry{entry(t, 1, "one line")}})
 
-		reader := NewLogReader(t.Context(), fixture.objects, queuedTasks(fixture.tasks...), 1, 1, metrics)
+		reader := NewLogReader(t.Context(), queuedTasks(fixture.tasks...), 1, 1, metrics)
 		batch := reader.nextRowsBatch()
 		require.NotNil(t, batch)
 		line := batch.line(0)
@@ -187,7 +262,7 @@ func TestLogReader(t *testing.T) {
 		}
 
 		for _, batchSize := range []int{1, 4, DefaultReadBatchSize} {
-			reader := NewLogReader(t.Context(), fixture.objects, queuedTasks(fixture.tasks...), DefaultMaxConcurrency, batchSize, metrics)
+			reader := NewLogReader(t.Context(), queuedTasks(fixture.tasks...), DefaultMaxConcurrency, batchSize, metrics)
 
 			var timestamps []int64
 			for batch := reader.nextRowsBatch(); batch != nil; batch = reader.nextRowsBatch() {
@@ -208,21 +283,9 @@ func TestLogReader(t *testing.T) {
 		task := fixture.tasks[0]
 		task.sectionIdx = 999
 
-		reader := NewLogReader(t.Context(), fixture.objects, queuedTasks(task), DefaultMaxConcurrency, DefaultReadBatchSize, metrics)
+		reader := NewLogReader(t.Context(), queuedTasks(task), DefaultMaxConcurrency, DefaultReadBatchSize, metrics)
 		require.Empty(t, drainReader(reader))
 		require.ErrorContains(t, reader.Err(), "holds no logs section 999")
-		require.Error(t, reader.Close())
-	})
-
-	t.Run("a task naming an object the bucket does not hold fails the read", func(t *testing.T) {
-		fixture := newReaderFixture(t, queryReturningLine, logproto.Stream{Labels: `{app="a"}`, Entries: []push.Entry{entry(t, 1, "one")}})
-
-		task := fixture.tasks[0]
-		task.objectPath = "objects/does-not-exist"
-
-		reader := NewLogReader(t.Context(), fixture.objects, queuedTasks(task), DefaultMaxConcurrency, DefaultReadBatchSize, metrics)
-		require.Empty(t, drainReader(reader))
-		require.Error(t, reader.Err())
 		require.Error(t, reader.Close())
 	})
 
@@ -236,7 +299,7 @@ func TestLogReader(t *testing.T) {
 		broken.sectionIdx = 999
 		tasks := append([]ReadTask{broken}, fixture.tasks...)
 
-		reader := NewLogReader(t.Context(), fixture.objects, queuedTasks(tasks...), DefaultMaxConcurrency, DefaultReadBatchSize, metrics)
+		reader := NewLogReader(t.Context(), queuedTasks(tasks...), DefaultMaxConcurrency, DefaultReadBatchSize, metrics)
 		drainReader(reader)
 		require.Error(t, reader.Err(), "a failed scan must not be reported as success")
 		require.Error(t, reader.Close())
@@ -248,19 +311,17 @@ func TestLogReader(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		cancel()
 
-		reader := NewLogReader(ctx, fixture.objects, queuedTasks(fixture.tasks...), DefaultMaxConcurrency, DefaultReadBatchSize, metrics)
+		reader := NewLogReader(ctx, queuedTasks(fixture.tasks...), DefaultMaxConcurrency, DefaultReadBatchSize, metrics)
 		drainReader(reader)
 		require.ErrorIs(t, reader.Err(), context.Canceled, "a cancelled query must not return a truncated result with no error")
 	})
 
 	t.Run("a planning error surfaces even when no task was planned", func(t *testing.T) {
-		fixture := newReaderFixture(t, queryReturningLine, logproto.Stream{Labels: `{app="a"}`, Entries: []push.Entry{entry(t, 1, "one")}})
-
 		tasks := queuedTasks()
 		wantErr := errors.New("resolution failed")
 		tasks.setErr(wantErr)
 
-		reader := NewLogReader(t.Context(), fixture.objects, tasks, DefaultMaxConcurrency, DefaultReadBatchSize, metrics)
+		reader := NewLogReader(t.Context(), tasks, DefaultMaxConcurrency, DefaultReadBatchSize, metrics)
 		require.Empty(t, drainReader(reader))
 		require.ErrorIs(t, reader.Err(), wantErr)
 	})
@@ -275,7 +336,7 @@ func TestLogReader(t *testing.T) {
 		// One batch per row and a batch channel of one, so the scan is certainly blocked on a
 		// send when Close cancels it. At the default batch size the scan finishes first and
 		// reports nothing, so the suppression this asserts is never reached.
-		reader := NewLogReader(t.Context(), fixture.objects, queuedTasks(fixture.tasks...), 1, 1, metrics)
+		reader := NewLogReader(t.Context(), queuedTasks(fixture.tasks...), 1, 1, metrics)
 		first := reader.nextRowsBatch()
 		require.NotNil(t, first)
 
@@ -302,7 +363,7 @@ func TestLogReader(t *testing.T) {
 		})
 
 		ctx, cancel := context.WithCancel(t.Context())
-		reader := NewLogReader(ctx, fixture.objects, queuedTasks(fixture.tasks...), DefaultMaxConcurrency, DefaultReadBatchSize, metrics)
+		reader := NewLogReader(ctx, queuedTasks(fixture.tasks...), DefaultMaxConcurrency, DefaultReadBatchSize, metrics)
 		cancel()
 
 		require.ErrorIs(t, reader.Close(), context.Canceled)
@@ -310,14 +371,12 @@ func TestLogReader(t *testing.T) {
 	})
 
 	t.Run("a planning cancellation the reader did not cause still fails the read", func(t *testing.T) {
-		fixture := newReaderFixture(t, queryReturningLine, logproto.Stream{Labels: `{app="a"}`, Entries: []push.Entry{entry(t, 1, "one")}})
-
 		// The caller's context is alive and the reader has stopped nothing, so a cancellation
 		// arriving from the planner is somebody else's, and a real failure.
 		tasks := queuedTasks()
 		tasks.setErr(context.Canceled)
 
-		reader := NewLogReader(t.Context(), fixture.objects, tasks, DefaultMaxConcurrency, DefaultReadBatchSize, metrics)
+		reader := NewLogReader(t.Context(), tasks, DefaultMaxConcurrency, DefaultReadBatchSize, metrics)
 		require.Empty(t, drainReader(reader))
 
 		require.ErrorIs(t, reader.Err(), context.Canceled)
@@ -330,16 +389,14 @@ func TestLogReader(t *testing.T) {
 		ctx, cancel := context.WithCancelCause(t.Context())
 		cancel(errors.New("query timed out upstream"))
 
-		reader := NewLogReader(ctx, fixture.objects, queuedTasks(fixture.tasks...), DefaultMaxConcurrency, DefaultReadBatchSize, metrics)
+		reader := NewLogReader(ctx, queuedTasks(fixture.tasks...), DefaultMaxConcurrency, DefaultReadBatchSize, metrics)
 		drainReader(reader)
 
 		require.ErrorContains(t, reader.Err(), "query timed out upstream", "the cause says why, where the bare cancellation does not")
 	})
 
 	t.Run("the first failure reported is the one kept", func(t *testing.T) {
-		fixture := newReaderFixture(t, queryReturningLine, logproto.Stream{Labels: `{app="a"}`, Entries: []push.Entry{entry(t, 1, "one")}})
-
-		reader := NewLogReader(t.Context(), fixture.objects, queuedTasks(), DefaultMaxConcurrency, DefaultReadBatchSize, metrics)
+		reader := NewLogReader(t.Context(), queuedTasks(), DefaultMaxConcurrency, DefaultReadBatchSize, metrics)
 		require.Empty(t, drainReader(reader))
 
 		// A scan cut short by a sibling's failure reports its own cancellation afterwards. The
@@ -357,7 +414,7 @@ func TestLogReader(t *testing.T) {
 		task := fixture.tasks[0]
 		task.streams = nil
 
-		reader := NewLogReader(t.Context(), fixture.objects, queuedTasks(task), DefaultMaxConcurrency, DefaultReadBatchSize, metrics)
+		reader := NewLogReader(t.Context(), queuedTasks(task), DefaultMaxConcurrency, DefaultReadBatchSize, metrics)
 		require.Empty(t, drainReader(reader))
 
 		require.ErrorContains(t, reader.Err(), "runtime error")
@@ -375,7 +432,7 @@ func TestLogReader(t *testing.T) {
 		fixture := newReaderFixture(t, queryReturningLine, logproto.Stream{Labels: `{app="a"}`, Entries: entries})
 
 		ctx, cancel := context.WithCancel(t.Context())
-		reader := NewLogReader(ctx, fixture.objects, queuedTasks(fixture.tasks...), DefaultMaxConcurrency, DefaultReadBatchSize, metrics)
+		reader := NewLogReader(ctx, queuedTasks(fixture.tasks...), DefaultMaxConcurrency, DefaultReadBatchSize, metrics)
 
 		// Wait for the scan to finish, so every row is decoded and queued, then cancel.
 		// Dropping the queued batches would under-count a query that read all it planned to.
@@ -389,16 +446,14 @@ func TestLogReader(t *testing.T) {
 	t.Run("closing twice reports no error the second time", func(t *testing.T) {
 		fixture := newReaderFixture(t, queryReturningLine, logproto.Stream{Labels: `{app="a"}`, Entries: []push.Entry{entry(t, 1, "one")}})
 
-		reader := NewLogReader(t.Context(), fixture.objects, queuedTasks(fixture.tasks...), DefaultMaxConcurrency, DefaultReadBatchSize, metrics)
+		reader := NewLogReader(t.Context(), queuedTasks(fixture.tasks...), DefaultMaxConcurrency, DefaultReadBatchSize, metrics)
 		drainReader(reader)
 		require.NoError(t, reader.Close())
 		require.NoError(t, reader.Close())
 	})
 
 	t.Run("a plan with no task yields nothing and reports no error", func(t *testing.T) {
-		fixture := newReaderFixture(t, queryReturningLine, logproto.Stream{Labels: `{app="a"}`, Entries: []push.Entry{entry(t, 1, "one")}})
-
-		reader := NewLogReader(t.Context(), fixture.objects, queuedTasks(), DefaultMaxConcurrency, DefaultReadBatchSize, metrics)
+		reader := NewLogReader(t.Context(), queuedTasks(), DefaultMaxConcurrency, DefaultReadBatchSize, metrics)
 		require.Empty(t, drainReader(reader))
 		require.NoError(t, reader.Err())
 		require.NoError(t, reader.Close())
@@ -413,7 +468,7 @@ func TestLogReader(t *testing.T) {
 			region.Record(metastore.StatMetastoreSectionsDuration.Observe(int64(d)))
 		}
 
-		reader := NewLogReader(ctx, fixture.objects, queuedTasks(fixture.tasks...), DefaultMaxConcurrency, DefaultReadBatchSize, metrics)
+		reader := NewLogReader(ctx, queuedTasks(fixture.tasks...), DefaultMaxConcurrency, DefaultReadBatchSize, metrics)
 		drainReader(reader)
 		require.NoError(t, reader.Close())
 
@@ -425,7 +480,7 @@ func TestLogReader(t *testing.T) {
 		statsCtx, ctx := stats.NewContext(t.Context())
 		ctx, _ = xcap.NewCapture(ctx, nil)
 
-		reader := NewLogReader(ctx, fixture.objects, queuedTasks(fixture.tasks...), DefaultMaxConcurrency, DefaultReadBatchSize, metrics)
+		reader := NewLogReader(ctx, queuedTasks(fixture.tasks...), DefaultMaxConcurrency, DefaultReadBatchSize, metrics)
 		drainReader(reader)
 		require.NoError(t, reader.Close())
 
@@ -437,7 +492,7 @@ func TestLogReader(t *testing.T) {
 		task := fixture.tasks[0]
 		task.streams = newObjectStreams(nil, func(labels.Labels, uint64) bool { return true })
 
-		reader := NewLogReader(t.Context(), fixture.objects, queuedTasks(task), DefaultMaxConcurrency, DefaultReadBatchSize, metrics)
+		reader := NewLogReader(t.Context(), queuedTasks(task), DefaultMaxConcurrency, DefaultReadBatchSize, metrics)
 		require.Empty(t, drainReader(reader))
 		require.ErrorContains(t, reader.Err(), "unexpected stream ID")
 		require.Error(t, reader.Close())
@@ -449,7 +504,7 @@ func TestLogReader(t *testing.T) {
 		task.columns = nil
 		task.metadataNames = []string{"missing"}
 
-		reader := NewLogReader(t.Context(), fixture.objects, queuedTasks(task), DefaultMaxConcurrency, DefaultReadBatchSize, metrics)
+		reader := NewLogReader(t.Context(), queuedTasks(task), DefaultMaxConcurrency, DefaultReadBatchSize, metrics)
 		require.Empty(t, drainReader(reader))
 		require.ErrorContains(t, reader.Err(), "none of the projected columns are present in the section")
 		require.Error(t, reader.Close())
@@ -463,7 +518,7 @@ func TestLogReader(t *testing.T) {
 		fixture := newReaderFixture(t, `bytes_over_time({app=~".+"}[1m])`, logproto.Stream{Labels: `{app="a"}`, Entries: entries})
 
 		const batchSize = 100
-		reader := NewLogReader(t.Context(), fixture.objects, queuedTasks(fixture.tasks...), 1, batchSize, NewMetrics(nil))
+		reader := NewLogReader(t.Context(), queuedTasks(fixture.tasks...), 1, batchSize, NewMetrics(nil))
 
 		var records int
 		for batch := reader.nextRowsBatch(); batch != nil; batch = reader.nextRowsBatch() {
@@ -484,9 +539,13 @@ func TestLogReader(t *testing.T) {
 			KeepBatch: func(_ []byte, _ []int32, dst []int32) []int32 { return append(dst, 1000) },
 		}}
 
-		reader := NewLogReader(t.Context(), fixture.objects, queuedTasks(task), DefaultMaxConcurrency, DefaultReadBatchSize, NewMetrics(nil))
+		reader := NewLogReader(t.Context(), queuedTasks(task), DefaultMaxConcurrency, DefaultReadBatchSize, NewMetrics(nil))
 		require.Empty(t, drainReader(reader))
-		require.ErrorContains(t, reader.Err(), "kept index 1000")
+		require.EqualError(t, reader.Err(), fmt.Sprintf(
+			"reading data object %q logs section %d: reading record batch: evaluating predicate 1: "+
+				"batch predicate kept index 1000 of 2 values after index -1, want ascending indexes in range",
+			task.object.path, task.sectionIdx,
+		))
 		require.Error(t, reader.Close())
 	})
 
@@ -497,7 +556,7 @@ func TestLogReader(t *testing.T) {
 		}
 		fixture := newReaderFixture(t, queryReturningLine, logproto.Stream{Labels: `{app="a"}`, Entries: entries})
 
-		reader := NewLogReader(t.Context(), fixture.objects, queuedTasks(fixture.tasks...), 4, 1, metrics)
+		reader := NewLogReader(t.Context(), queuedTasks(fixture.tasks...), 4, 1, metrics)
 
 		var (
 			held     []*rowsBatch
@@ -538,7 +597,7 @@ func TestLogReader(t *testing.T) {
 		fixture := planReaderFixture(t, queryReturningLine, newObjectsFixtureWithOptions(t, smallSections, streams...))
 
 		for _, batchSize := range []int{1, 7, DefaultReadBatchSize} {
-			reader := NewLogReader(t.Context(), fixture.objects, queuedTasks(fixture.tasks...), DefaultMaxConcurrency, batchSize, metrics)
+			reader := NewLogReader(t.Context(), queuedTasks(fixture.tasks...), DefaultMaxConcurrency, batchSize, metrics)
 			lines := drainReader(reader)
 			require.NoError(t, reader.Err())
 			require.NoError(t, reader.Close())
@@ -558,7 +617,7 @@ func TestLogReader_SendBatches(t *testing.T) {
 	t.Run("it sends one batch for each read, and releases the batch that meets the end of the section", func(t *testing.T) {
 		reader := newTrackedReader(len(entries))
 
-		require.NoError(t, reader.sendBatches(t.Context(), openRowReader(t, fixture, task), task, batchSize))
+		require.NoError(t, reader.sendBatches(t.Context(), openRowReader(t, task), task, batchSize))
 		require.Len(t, reader.batches, len(entries))
 
 		require.Len(t, reader.created, len(entries)+1)
@@ -570,7 +629,7 @@ func TestLogReader_SendBatches(t *testing.T) {
 
 	t.Run("it releases the batch when the read fails", func(t *testing.T) {
 		reader := newTrackedReader(len(entries))
-		rowReader := openRowReader(t, fixture, task)
+		rowReader := openRowReader(t, task)
 
 		ctx, cancel := context.WithCancel(t.Context())
 		cancel()
@@ -586,7 +645,7 @@ func TestLogReader_SendBatches(t *testing.T) {
 		unplanned := task
 		unplanned.streams = newObjectStreams(nil, func(labels.Labels, uint64) bool { return true })
 
-		err := reader.sendBatches(t.Context(), openRowReader(t, fixture, task), unplanned, batchSize)
+		err := reader.sendBatches(t.Context(), openRowReader(t, task), unplanned, batchSize)
 
 		require.ErrorContains(t, err, "unexpected stream ID")
 		require.Len(t, reader.created, 1)
@@ -613,7 +672,7 @@ func TestLogReader_SendBatches(t *testing.T) {
 			},
 		}}
 
-		err := reader.sendBatches(t.Context(), openRowReader(t, fixture, failing), failing, batchSize)
+		err := reader.sendBatches(t.Context(), openRowReader(t, failing), failing, batchSize)
 
 		require.ErrorContains(t, err, "kept index 1000")
 		require.Len(t, reader.created, 2)
@@ -632,49 +691,11 @@ func TestLogReader_SendBatches(t *testing.T) {
 		cancelling.predicates = []logs.RowPredicate{cancelOnFirstRow(cancel)}
 		reader := newTrackedReader(0)
 
-		err := reader.sendBatches(ctx, openRowReader(t, fixture, cancelling), cancelling, batchSize)
+		err := reader.sendBatches(ctx, openRowReader(t, cancelling), cancelling, batchSize)
 
 		require.ErrorIs(t, err, context.Canceled)
 		require.Len(t, reader.created, 1)
 		require.True(t, reader.created[0].pooled)
-	})
-}
-
-// TestLogReader_ConcurrentObjectOpens drives the open-object registry the way the planner
-// and the scans do: two goroutines asking for one path at once. They must share one open, so both
-// callers get the same opened object and the path counts as one opened object.
-func TestLogReader_ConcurrentObjectOpens(t *testing.T) {
-	fixture := newObjectsFixture(t, logproto.Stream{
-		Labels:  `{app="a"}`,
-		Entries: []push.Entry{entry(t, 1, "one")},
-	})
-	path := fixture.descriptors[0].ObjectPath
-
-	synctest.Test(t, func(t *testing.T) {
-		release := make(chan struct{})
-		objects := NewOpenObjects(&holdBucket{Bucket: fixture.bucket, release: release}, objtest.Tenant, DefaultHeadPrefetchBytes)
-		ctx, capture := xcap.NewCapture(t.Context(), nil)
-		ctx, _ = xcap.StartRegion(ctx, regionStreamsReader)
-
-		const callers = 2
-		opened := make([]*openObject, callers)
-		errs := make([]error, callers)
-		var wg sync.WaitGroup
-		for i := range callers {
-			wg.Go(func() { opened[i], errs[i] = objects.get(ctx, path) })
-		}
-
-		// Both callers are blocked now. One waits on the bucket, and the other waits on its open, unless
-		// the registry lets each caller open the object itself.
-		synctest.Wait()
-		close(release)
-		wg.Wait()
-
-		for i := range callers {
-			require.NoError(t, errs[i])
-			require.Same(t, opened[0], opened[i], "every caller must share one opened object")
-		}
-		require.Equal(t, int64(1), xcap.Value[int64](capture, dataobj.StatObjectsOpenedUncompacted), "the callers must share one open")
 	})
 }
 
@@ -712,7 +733,7 @@ func BenchmarkLogReader(b *testing.B) {
 				b.SetBytes(lineBytes)
 				b.ReportAllocs()
 				for b.Loop() {
-					reader := NewLogReader(b.Context(), fixture.objects, queuedTasks(fixture.tasks...), DefaultMaxConcurrency, DefaultReadBatchSize, metrics)
+					reader := NewLogReader(b.Context(), queuedTasks(fixture.tasks...), DefaultMaxConcurrency, DefaultReadBatchSize, metrics)
 					for batch := reader.nextRowsBatch(); batch != nil; batch = reader.nextRowsBatch() {
 						batch.release()
 					}
@@ -723,11 +744,9 @@ func BenchmarkLogReader(b *testing.B) {
 	}
 }
 
-// readerFixture is an open-object registry together with the real tasks a plan produced over it,
-// so a reader test drives the same tasks production would.
+// readerFixture holds the tasks that Planner.Plan produced, not hand-built ones.
 type readerFixture struct {
-	objects *OpenObjects
-	tasks   []ReadTask
+	tasks []ReadTask
 }
 
 // newReaderFixture plans the read of query over streams.
@@ -740,15 +759,14 @@ func newReaderFixture(t testing.TB, query string, streams ...logproto.Stream) re
 func planReaderFixture(t testing.TB, query string, fixture objectsFixture) readerFixture {
 	t.Helper()
 
-	objects := NewOpenObjects(fixture.bucket, objtest.Tenant, DefaultHeadPrefetchBytes)
-	t.Cleanup(objects.release)
+	opener := NewObjectOpener(fixture.bucket, objtest.Tenant, DefaultHeadPrefetchBytes)
 
 	expr, err := syntax.ParseSampleExpr(query)
 	require.NoError(t, err)
 	projection, err := NewProjectionPlan(expr, nil)
 	require.NoError(t, err)
 
-	readPlanner := NewPlanner(&fixedMetastore{descriptors: fixture.descriptors}, objects, nil)
+	readPlanner := NewPlanner(&fixedMetastore{descriptors: fixture.descriptors}, opener, nil)
 	tasks, err := drainTasks(readPlanner.Plan(t.Context(), QueryParams{
 		Start:      at(0),
 		End:        at(100),
@@ -758,7 +776,7 @@ func planReaderFixture(t testing.TB, query string, fixture objectsFixture) reade
 	require.NoError(t, err)
 	require.NotEmpty(t, tasks)
 
-	return readerFixture{objects: objects, tasks: tasks}
+	return readerFixture{tasks: tasks}
 }
 
 // drainReader collects every line the reader yields, in no fixed order. It releases each batch
@@ -773,17 +791,15 @@ func drainReader(r *LogReader) []string {
 }
 
 // openRowReader returns a row reader that is open over the section of task, as a scan has it.
-func openRowReader(t *testing.T, fixture readerFixture, task ReadTask) *logs.RowReader {
+func openRowReader(t *testing.T, task ReadTask) *logs.RowReader {
 	t.Helper()
 
-	object, err := fixture.objects.get(t.Context(), task.objectPath)
-	require.NoError(t, err)
-	section, err := object.logsSection(t.Context(), task.sectionIdx)
+	section, err := task.object.openLogsSection(t.Context(), task.sectionIdx)
 	require.NoError(t, err)
 
 	reader := logs.NewRowReader(section)
 	require.NoError(t, reader.SetProjectedColumns(task.columns, task.metadataNames))
-	require.NoError(t, reader.MatchStreams(slices.Values(task.streamIDs)))
+	require.NoError(t, reader.SetStreamRowRanges(task.streamRowRanges))
 	require.NoError(t, reader.SetPredicates(task.rowPredicates()))
 	require.NoError(t, reader.Open(t.Context()))
 	t.Cleanup(func() { require.NoError(t, reader.Close()) })
@@ -828,29 +844,6 @@ func benchmarkStreams(streamCount, entriesPerStream int) ([]logproto.Stream, int
 		streams = append(streams, stream)
 	}
 	return streams, lineBytes
-}
-
-// holdBucket holds each Attributes, Get and GetRange call until release closes, then passes the
-// call through.
-type holdBucket struct {
-	objstore.Bucket
-
-	release chan struct{}
-}
-
-func (b *holdBucket) Attributes(ctx context.Context, name string) (objstore.ObjectAttributes, error) {
-	<-b.release
-	return b.Bucket.Attributes(ctx, name)
-}
-
-func (b *holdBucket) Get(ctx context.Context, name string) (io.ReadCloser, error) {
-	<-b.release
-	return b.Bucket.Get(ctx, name)
-}
-
-func (b *holdBucket) GetRange(ctx context.Context, name string, offset, length int64) (io.ReadCloser, error) {
-	<-b.release
-	return b.Bucket.GetRange(ctx, name, offset, length)
 }
 
 // cancelOnFirstRow returns a row predicate that keeps every row and calls cancel each time it tests

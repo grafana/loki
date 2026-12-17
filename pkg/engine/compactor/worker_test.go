@@ -12,6 +12,7 @@ import (
 	"github.com/thanos-io/objstore"
 
 	"github.com/grafana/loki/v3/pkg/scratch"
+	"github.com/grafana/loki/v3/pkg/util/rangeio"
 )
 
 // validWorkerCfg returns a minimal valid WorkerConfig for tests. The
@@ -33,13 +34,14 @@ func validWorkerCfg() WorkerConfig {
 // attempts DNS-SRV lookup, finds no scheduler, and shuts down cleanly.
 func TestWorker_BootShutdown(t *testing.T) {
 	w, err := NewWorker(WorkerParams{
-		TenantOverrides: fakeTenantOverrides{},
-		Config:          validWorkerCfg(),
-		IndexBucket:     objstore.NewInMemBucket(),
-		DataBucket:      objstore.NewInMemBucket(),
-		ScratchStore:    scratch.NewMemory(),
-		Logger:          log.NewNopLogger(),
-		Registerer:      prometheus.NewRegistry(),
+		TenantOverrides:  fakeTenantOverrides{},
+		Config:           validWorkerCfg(),
+		IndexBucket:      objstore.NewInMemBucket(),
+		DataBucket:       objstore.NewInMemBucket(),
+		ScratchStore:     scratch.NewMemory(),
+		Logger:           log.NewNopLogger(),
+		Registerer:       prometheus.NewRegistry(),
+		NewRangeIOConfig: defaultRangeIOConfig,
 	})
 	require.NoError(t, err)
 	require.NotNil(t, w)
@@ -65,13 +67,14 @@ func TestWorker_BootShutdown(t *testing.T) {
 func TestNewWorker_RequiresBuckets(t *testing.T) {
 	newParams := func() WorkerParams {
 		return WorkerParams{
-			TenantOverrides: fakeTenantOverrides{},
-			Config:          validWorkerCfg(),
-			IndexBucket:     objstore.NewInMemBucket(),
-			DataBucket:      objstore.NewInMemBucket(),
-			ScratchStore:    scratch.NewMemory(),
-			Logger:          log.NewNopLogger(),
-			Registerer:      prometheus.NewRegistry(),
+			TenantOverrides:  fakeTenantOverrides{},
+			Config:           validWorkerCfg(),
+			IndexBucket:      objstore.NewInMemBucket(),
+			DataBucket:       objstore.NewInMemBucket(),
+			ScratchStore:     scratch.NewMemory(),
+			Logger:           log.NewNopLogger(),
+			Registerer:       prometheus.NewRegistry(),
+			NewRangeIOConfig: defaultRangeIOConfig,
 		}
 	}
 
@@ -90,6 +93,22 @@ func TestNewWorker_RequiresBuckets(t *testing.T) {
 	})
 }
 
+func TestNewWorker_RequiresRangeIOConfig(t *testing.T) {
+	t.Run("returns an error when the range I/O config function is nil", func(t *testing.T) {
+		_, err := NewWorker(WorkerParams{
+			TenantOverrides: fakeTenantOverrides{},
+			Config:          validWorkerCfg(),
+			IndexBucket:     objstore.NewInMemBucket(),
+			DataBucket:      objstore.NewInMemBucket(),
+			ScratchStore:    scratch.NewMemory(),
+			Logger:          log.NewNopLogger(),
+			Registerer:      prometheus.NewRegistry(),
+		})
+
+		require.EqualError(t, err, "dataobj compaction worker: range I/O config function is required")
+	})
+}
+
 // TestNewWorker_RequiresSchedulerLookupAddress pins the worker-side
 // precondition that is intentionally NOT enforced in Config.Validate
 // (so planner-only deployments stay valid).
@@ -97,13 +116,14 @@ func TestNewWorker_RequiresSchedulerLookupAddress(t *testing.T) {
 	cfg := validWorkerCfg()
 	cfg.SchedulerLookupAddress = ""
 	_, err := NewWorker(WorkerParams{
-		TenantOverrides: fakeTenantOverrides{},
-		Config:          cfg,
-		IndexBucket:     objstore.NewInMemBucket(),
-		DataBucket:      objstore.NewInMemBucket(),
-		ScratchStore:    scratch.NewMemory(),
-		Logger:          log.NewNopLogger(),
-		Registerer:      prometheus.NewRegistry(),
+		TenantOverrides:  fakeTenantOverrides{},
+		Config:           cfg,
+		IndexBucket:      objstore.NewInMemBucket(),
+		DataBucket:       objstore.NewInMemBucket(),
+		ScratchStore:     scratch.NewMemory(),
+		Logger:           log.NewNopLogger(),
+		Registerer:       prometheus.NewRegistry(),
+		NewRangeIOConfig: defaultRangeIOConfig,
 	})
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "scheduler_lookup_address",
@@ -118,13 +138,14 @@ func TestNewWorker_RequiresAdvertiseAddr(t *testing.T) {
 	cfg := validWorkerCfg()
 	cfg.AdvertiseAddr = ""
 	_, err := NewWorker(WorkerParams{
-		TenantOverrides: fakeTenantOverrides{},
-		Config:          cfg,
-		IndexBucket:     objstore.NewInMemBucket(),
-		DataBucket:      objstore.NewInMemBucket(),
-		ScratchStore:    scratch.NewMemory(),
-		Logger:          log.NewNopLogger(),
-		Registerer:      prometheus.NewRegistry(),
+		TenantOverrides:  fakeTenantOverrides{},
+		Config:           cfg,
+		IndexBucket:      objstore.NewInMemBucket(),
+		DataBucket:       objstore.NewInMemBucket(),
+		ScratchStore:     scratch.NewMemory(),
+		Logger:           log.NewNopLogger(),
+		Registerer:       prometheus.NewRegistry(),
+		NewRangeIOConfig: defaultRangeIOConfig,
 	})
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "advertise_addr",
@@ -139,13 +160,14 @@ func TestNewWorker_RequiresEndpoint(t *testing.T) {
 	cfg := validWorkerCfg()
 	cfg.Endpoint = ""
 	_, err := NewWorker(WorkerParams{
-		TenantOverrides: fakeTenantOverrides{},
-		Config:          cfg,
-		IndexBucket:     objstore.NewInMemBucket(),
-		DataBucket:      objstore.NewInMemBucket(),
-		ScratchStore:    scratch.NewMemory(),
-		Logger:          log.NewNopLogger(),
-		Registerer:      prometheus.NewRegistry(),
+		TenantOverrides:  fakeTenantOverrides{},
+		Config:           cfg,
+		IndexBucket:      objstore.NewInMemBucket(),
+		DataBucket:       objstore.NewInMemBucket(),
+		ScratchStore:     scratch.NewMemory(),
+		Logger:           log.NewNopLogger(),
+		Registerer:       prometheus.NewRegistry(),
+		NewRangeIOConfig: defaultRangeIOConfig,
 	})
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "endpoint",
@@ -159,13 +181,14 @@ func TestNewWorker_InvalidAdvertiseAddr(t *testing.T) {
 	cfg := validWorkerCfg()
 	cfg.AdvertiseAddr = "not-a-valid-host:port:::"
 	_, err := NewWorker(WorkerParams{
-		TenantOverrides: fakeTenantOverrides{},
-		Config:          cfg,
-		IndexBucket:     objstore.NewInMemBucket(),
-		DataBucket:      objstore.NewInMemBucket(),
-		ScratchStore:    scratch.NewMemory(),
-		Logger:          log.NewNopLogger(),
-		Registerer:      prometheus.NewRegistry(),
+		TenantOverrides:  fakeTenantOverrides{},
+		Config:           cfg,
+		IndexBucket:      objstore.NewInMemBucket(),
+		DataBucket:       objstore.NewInMemBucket(),
+		ScratchStore:     scratch.NewMemory(),
+		Logger:           log.NewNopLogger(),
+		Registerer:       prometheus.NewRegistry(),
+		NewRangeIOConfig: defaultRangeIOConfig,
 	})
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "resolve worker advertise address",
@@ -177,3 +200,5 @@ func TestNewWorker_InvalidAdvertiseAddr(t *testing.T) {
 type fakeTenantOverrides map[string][]string
 
 func (o fakeTenantOverrides) DataObjBloomDenyList(tenant string) []string { return o[tenant] }
+
+func defaultRangeIOConfig() (rangeio.Config, error) { return rangeio.DefaultConfig(), nil }

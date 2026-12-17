@@ -237,7 +237,7 @@ func StreamsSection(t *testing.T, tenant string, labelSets []streams.Stream, opt
 	sectionBuilder.SetTenant(tenant)
 
 	for _, stream := range labelSets {
-		sectionBuilder.AppendValue(stream)
+		require.NoError(t, sectionBuilder.AppendValue(stream))
 	}
 
 	return sectionBuilder

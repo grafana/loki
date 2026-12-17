@@ -37,17 +37,12 @@ import (
 func ListTableOfContentsWindows(ctx context.Context, bucket objstore.BucketReader) ([]time.Time, error) {
 	var windows []time.Time
 	err := bucket.Iter(ctx, TocPrefix, func(name string) error {
-		dir, ok := strings.CutSuffix(strings.TrimPrefix(name, TocPrefix), objstore.DirDelim)
-		if !ok {
+		if !strings.HasSuffix(name, objstore.DirDelim) {
 			return nil
 		}
-		window, err := time.Parse(time.RFC3339, strings.ReplaceAll(dir, "_", ":"))
+		window, err := ParseTableOfContentsWindowPrefix(name)
 		if err != nil {
-			return fmt.Errorf("ToC directory %s is not a window: %w", name, err)
-		}
-		window = window.UTC()
-		if want := TableOfContentsWindowPrefix(window); name != want {
-			return fmt.Errorf("ToC directory %s is not a window: the window %s has the directory %s", name, window.Format(time.RFC3339), want)
+			return err
 		}
 		windows = append(windows, window)
 		return nil
@@ -57,6 +52,25 @@ func ListTableOfContentsWindows(ctx context.Context, bucket objstore.BucketReade
 	}
 	slices.SortFunc(windows, time.Time.Compare)
 	return windows, nil
+}
+
+// ParseTableOfContentsWindowPrefix returns the window of a ToC directory.
+// prefix must have the form that [TableOfContentsWindowPrefix] writes, such as
+// "tocs/2026-11-04T12_00_00Z/". It returns an error for any other form.
+func ParseTableOfContentsWindowPrefix(prefix string) (time.Time, error) {
+	dir, ok := strings.CutSuffix(strings.TrimPrefix(prefix, TocPrefix), objstore.DirDelim)
+	if !ok {
+		return time.Time{}, fmt.Errorf("ToC directory %s is not a window", prefix)
+	}
+	window, err := time.Parse(time.RFC3339, strings.ReplaceAll(dir, "_", ":"))
+	if err != nil {
+		return time.Time{}, fmt.Errorf("ToC directory %s is not a window: %w", prefix, err)
+	}
+	window = window.UTC()
+	if want := TableOfContentsWindowPrefix(window); prefix != want {
+		return time.Time{}, fmt.Errorf("ToC directory %s is not a window: the window %s has the directory %s", prefix, window.Format(time.RFC3339), want)
+	}
+	return window, nil
 }
 
 // ReachableObjects returns the sorted paths of the objects that the ToCs of

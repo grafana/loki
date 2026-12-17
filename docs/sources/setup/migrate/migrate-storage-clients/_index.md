@@ -59,6 +59,10 @@ Refer to the [Thanos storage configuration reference](https://grafana.com/docs/l
          bucket_name: "example-bucket"
    ```
 
+   {{< admonition type="warning" >}}
+   If you previously configured ruler storage under the deprecated `ruler.storage` block, that configuration is silently ignored once `use_thanos_objstore` is `true`. Loki logs a warning (`ruler.storage exists and is not empty, but will be ignored in favour of ruler_storage`), but the ruler doesn't fail to start. If you don't also configure `ruler_storage`, the ruler won't evaluate rules. Migrate your `ruler.storage` settings to `ruler_storage` as shown above.
+   {{< /admonition >}}
+
 1. If you are using `store.object-prefix` flag or the corresponding `object_prefix` YAML setting, you'll need to update your configuration to use the new `object_store.storage-prefix` flag or the corresponding `storage_prefix` YAML setting.
 
    ```yaml
@@ -68,6 +72,10 @@ Refer to the [Thanos storage configuration reference](https://grafana.com/docs/l
       object_store:
          storage_prefix: "prefix"
    ```
+
+   {{< admonition type="warning" >}}
+   `storage_prefix` only accepts digits, English alphabet letters, and dashes. Unlike `object_prefix`, it doesn't accept slashes or other special characters. If your existing `object_prefix` contains a slash, such as `loki-instances/west/`, you must remove the slashes or choose a different prefix.
+   {{< /admonition >}}
 
 ### GCS Storage Migration
 
@@ -80,6 +88,7 @@ When migrating from the existing [Google Cloud Storage (GCS)](https://grafana.co
 | `service_account`   | `service_account`     | No changes required                                                                                          |
 | `chunk_buffer_size` | `chunk_buffer_size`   | No changes required                                                                                          |
 | `enable_retries`    | `max_retries`         | Replace `enable_retries` (bool) with `max_retries` (int). Set a value > 1 to enable retries, or 1 to disable |
+| `endpoint`          | Removed, no replacement | The Thanos-based GCS client doesn't support overriding the service endpoint, for example for the fake-gcs-server emulator. Remove this parameter. |
 | `request_timeout`   | Removed              | Remove parameter                                                                                             |
 | `enable_opencensus` | Removed              | Remove parameter                                                                                             |
 | `enable_http2`      | Removed              | Remove parameter                                                                                             |
@@ -111,12 +120,12 @@ storage_config:
 
 ### Amazon S3 Storage Migration
 
-When migrating from the existing [Amazon S3](https://grafana.com/docs/loki/<LOKI_VERSION>/configure/#aws_storage_config) storage client to the new Thanos-based client, update or remove parameters as follows:
+When migrating from the existing [Amazon S3](https://grafana.com/docs/loki/<LOKI_VERSION>/configure/#s3_storage_config) storage client to the new Thanos-based client, update or remove parameters as follows:
 
 {{< responsive-table >}}
 | Existing Parameter    | New Parameter         | Required Changes                                                                                                                   |
 |---------------------|-----------------------|------------------------------------------------------------------------------------------------------------------------------------|
-| `bucket_names`      | `bucket_name`         | Rename this parameter. If you previously used multiple buckets, you must consolidate to a single bucket (Thanos supports only one). |
+| `bucketnames`       | `bucket_name`         | Rename this parameter. If you previously used multiple buckets, you must consolidate to a single bucket (Thanos supports only one). |
 | `endpoint`          | `endpoint`            | No changes required.                                                                                                               |
 | `region`            | `region`              | No changes required.                                                                                                               |
 | `access_key_id`     | `access_key_id`       | No changes required.                                                                                                               |
@@ -128,7 +137,8 @@ When migrating from the existing [Amazon S3](https://grafana.com/docs/loki/<LOKI
 | `s3`                | Removed               | Remove or replace with `endpoint` if you used the URL-based setup.                                                                 |
 | `S3ForcePathStyle`  | Removed or replaced   | If you need path-based addressing, set `bucket_lookup_type: path` in the new config. Otherwise, remove it.                         |
 | `signature_version` | Removed               | Remove parameter. Thanos always uses Signature Version 4 (V4).                                                                     |
-| `http_config`      | `http`       | Move subfields (such as timeouts, CA file, etc.) into the `http:` block in the Thanos configuration. |
+| `chunk_delimiter`   | Removed, no replacement | The Thanos-based S3 client doesn't rewrite `:` characters in chunk object keys. If you set this (for example, to run MinIO on Windows), you may be unable to read chunks written before the migration. Remove this parameter and verify you can still read existing chunks before relying on the new client. |
+| `http_config`      | `http`       | Move subfields into the `http:` block in the Thanos configuration. `idle_conn_timeout`, `response_header_timeout`, and `insecure_skip_verify` keep the same names. `timeout` is removed with no replacement. `ca_file` is renamed to `tls_ca_path`. |
 | `sse`              | `sse`        | Migrate any SSE settings (e.g., `type`, `kms_key_id`) into the `sse:` block in the Thanos configuration. |
 | `backoff_config`   | `max_retries`| Replace the advanced backoff settings with a single integer (`max_retries`). Set to 1 to disable retries, or a higher value to enable them. |
 {{< /responsive-table >}}
@@ -140,7 +150,7 @@ _**Existing configuration**_
 ```yaml
 storage_config:
   aws:
-    bucket_names: my-bucket1,my-bucket2   # multiple buckets no longer supported
+    bucketnames: my-bucket1,my-bucket2    # multiple buckets no longer supported
     endpoint: s3.amazonaws.com
     region: us-west-2
     access_key_id: example-key
@@ -149,7 +159,7 @@ storage_config:
     disable_dualstack: true
     storage_class: STANDARD
     http_config:
-      timeout: 1m
+      timeout: 1m                       # removed, no replacement
       insecure_skip_verify: false
     # ...
     backoff_config:
@@ -200,6 +210,27 @@ When migrating from the existing [Azure](https://grafana.com/docs/loki/<LOKI_VER
 | `chunk_delimiter` | `chunk_delimiter` | No changes required |
 {{< /responsive-table >}}
 
+The following parameters have no equivalent in the Thanos-based client and must be removed. If you rely on one of these authentication methods, pass the necessary credentials using environment variables instead, as described below.
+
+{{< responsive-table >}}
+| Existing Parameter | New Parameter | Required Changes |
+|-----------------|---------------|------------------|
+| `environment` | Removed | Remove parameter. If you used a non-global environment such as `AzureChinaCloud` or `AzureUSGovernment`, set `endpoint_suffix` to the blob storage endpoint for your environment (for example, `blob.core.chinacloudapi.cn` for China Cloud) and set the `AZURE_AUTHORITY_HOST` environment variable so that authentication targets the correct Azure AD authority. |
+| `active_directory_endpoint` | Removed | Remove parameter. If you need a custom Azure AD endpoint, set the `AZURE_AUTHORITY_HOST` environment variable instead. |
+| `use_managed_identity` | Removed | Remove parameter. The Thanos-based client uses the Azure Identity SDK default credential chain when `account_key` and `connection_string` are unset, which includes managed identity automatically. |
+| `use_federated_token` | Removed | Remove parameter. Use environment variables instead. |
+| `use_service_principal` | Removed | Remove parameter. Use environment variables instead. |
+| `client_id` | Removed | Remove parameter. Use the `AZURE_CLIENT_ID` environment variable instead. |
+| `client_secret` | Removed | Remove parameter. Use the `AZURE_CLIENT_SECRET` environment variable instead. |
+| `tenant_id` | Removed | Remove parameter. Use the `AZURE_TENANT_ID` environment variable instead. |
+| `download_buffer_size` | Removed, no replacement | Remove parameter |
+| `upload_buffer_size` | Removed, no replacement | Remove parameter |
+| `upload_buffer_count` | Removed, no replacement | Remove parameter |
+| `request_timeout` | Removed, no replacement | Remove parameter |
+| `min_retry_delay` | Removed, no replacement | Remove parameter |
+| `max_retry_delay` | Removed, no replacement | Remove parameter |
+{{< /responsive-table >}}
+
 If you are using an authentication method other than storage account key or user-assigned managed identity, you'll have to pass the necessary credentials using environment variables.
 For more details, refer to [Azure Identity Client Module for Go](https://pkg.go.dev/github.com/Azure/azure-sdk-for-go/sdk/azidentity).
 
@@ -233,6 +264,10 @@ storage_config:
     filesystem:
       dir: /var/loki/chunks
 ```
+
+{{< admonition type="note" >}}
+If you configure the filesystem directory using the `common.storage.filesystem.chunks_directory` shorthand instead of `storage_config.filesystem.directory` directly, no migration is needed. Loki applies `chunks_directory` to both the Thanos-based client and the legacy client automatically. The migration guidance above only applies if you configure `storage_config.filesystem.directory` directly.
+{{< /admonition >}}
 
 {{< admonition type="note" >}}
 For providers not listed here, refer to the [Thanos storage configuration reference](https://grafana.com/docs/loki/<LOKI_VERSION>/configure/#thanos_object_store_config).

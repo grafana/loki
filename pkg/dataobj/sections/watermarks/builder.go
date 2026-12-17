@@ -84,27 +84,8 @@ func (b *Builder) Set(topic string, partition int32, watermark int64) error {
 	return nil
 }
 
-// EstimatedSize returns the estimated size of the watermarks section in
-// bytes. It returns 0 when the builder holds no rows.
-//
-// The estimate counts the topic bytes, 8 bytes for each partition and
-// watermark, and a fixed metadata overhead for each column. The delta encoding
-// of the numbers makes the real size smaller, so the estimate is an upper
-// bound.
-func (b *Builder) EstimatedSize() int {
-	if len(b.watermarks) == 0 {
-		return 0
-	}
-
-	const (
-		numbersSize      = 8 + 8
-		metadataOverhead = 100
-	)
-	size := len(sectionColumns) * metadataOverhead
-	for key := range b.watermarks {
-		size += len(key.topic) + numbersSize
-	}
-	return size
+func (b *Builder) IsEmpty() bool {
+	return len(b.watermarks) == 0
 }
 
 // Flush writes the watermarks section to w. On success, Flush resets b.

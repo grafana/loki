@@ -20,6 +20,7 @@ func TestForTenant(t *testing.T) {
 	logsBuilder.Append(logs.Record{StreamID: 1, Timestamp: time.Unix(1, 0), Line: []byte("line")})
 
 	streamsBuilder := streams.NewBuilder(nil, 1, 0, streams.DefaultShardLayout())
+	streamsBuilder.SetLayout(streams.NewLayout(streams.DefaultShardLayout(), nil))
 	streamsBuilder.Record(labels.FromStrings("app", "foo"), time.Unix(1, 0), 4)
 
 	builder := dataobj.NewBuilder(nil)

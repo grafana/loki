@@ -185,7 +185,7 @@ func (c *flushCommitterImpl) flushAll(ctx context.Context, scopedBuilders []*toc
 		// time, which raises peak memory.
 		ordered = slices.Clone(scopedBuilders)
 		slices.SortStableFunc(ordered, func(a, b *tocScopedBuilders) int {
-			return cmp.Compare(b.estimatedSize(), a.estimatedSize())
+			return cmp.Compare(b.estimatedCompressedSize(), a.estimatedCompressedSize())
 		})
 	}
 	for _, sb := range ordered {

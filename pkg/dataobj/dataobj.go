@@ -85,6 +85,7 @@ import (
 
 	"github.com/grafana/loki/v3/pkg/dataobj/internal/metadata/filemd"
 	"github.com/grafana/loki/v3/pkg/dataobj/metadata"
+	"github.com/grafana/loki/v3/pkg/util/rangeio"
 	"github.com/grafana/loki/v3/pkg/xcap"
 )
 
@@ -103,16 +104,17 @@ type Object struct {
 // do not cache a ToC. Implementations must be safe for concurrent use.
 type MetadataCache interface {
 	// GetOrLoadMetadataRegion returns the metadata region for key. On a miss it calls load, stores the
-	// result, and returns it; concurrent calls for the same key share a single load. A load error is
-	// returned unchanged, or wrapped with %w, so a caller can still match a sentinel in it via errors.Is.
+	// result, and returns it. Concurrent calls for the same key share one call of load. Only the load of
+	// the call that starts the shared work runs. A load error is returned unchanged, or wrapped with %w,
+	// so a caller can still match a sentinel in it via errors.Is.
 	//
 	// The key must uniquely identify the object across whatever scope a single cache instance is shared
 	// over. A bucket-relative path is enough as long as one cache instance serves one bucket. A caller
-	// that shares one instance more broadly, across buckets or tenants whose paths can collide, must fold
-	// that scope into the key.
+	// that shares one instance more broadly, across buckets or tenants whose paths can collide, must add
+	// that scope to the key.
 	//
-	// The returned slice is read-only and may be shared between concurrent callers (a coalesced miss
-	// hands them the same backing array). Callers may retain it but must not mutate it; clone first to
+	// The returned slice is read-only and may be shared between concurrent callers (calls that share a
+	// result get the same backing array). Callers may retain it but must not mutate it; clone first to
 	// modify.
 	GetOrLoadMetadataRegion(ctx context.Context, key string, load func(ctx context.Context) ([]byte, error)) ([]byte, error)
 
@@ -130,6 +132,25 @@ type openOptions struct {
 	metadataPrefetcher  metadata.Prefetcher
 	metadataPrefetchSet metadata.PrefetchSet
 	logger              log.Logger
+	rangesReader        *rangeio.RangesReader
+}
+
+// newOpenOptions applies opts on top of the default ranges reader.
+func newOpenOptions(opts []OpenOption) openOptions {
+	o := openOptions{rangesReader: rangeio.DefaultRangesReader()}
+	for _, opt := range opts {
+		opt(&o)
+	}
+	return o
+}
+
+// WithRangesReader reads the object, and the ranges of its sections, with rangesReader. Objects that
+// share a rangesReader share its buffer pool.
+//
+// Without this option, the object reads with [rangeio.DefaultRangesReader], which has no buffer pool.
+// rangesReader must not be nil.
+func WithRangesReader(rangesReader *rangeio.RangesReader) OpenOption {
+	return func(o *openOptions) { o.rangesReader = rangesReader }
 }
 
 // WithMetadataPrefetcher serves the object's metadata through prefetcher, which returns the
@@ -181,17 +202,14 @@ func WithLogger(logger log.Logger) OpenOption {
 // [xcap.Region] of the context passed to the call that makes it. See
 // [NewInstrumentedBucketReader].
 func FromBucket(ctx context.Context, bucket objstore.BucketReader, path string, prefetchBytes int64, opts ...OpenOption) (*Object, error) {
-	var o openOptions
-	for _, opt := range opts {
-		opt(&o)
-	}
+	o := newOpenOptions(opts)
 	if o.logger == nil {
 		o.logger = log.NewNopLogger()
 	}
 
-	rr := &bucketRangeReader{bucket: NewInstrumentedBucketReader(bucket), path: path}
+	rr := &bucketRangeReader{bucket: NewInstrumentedBucketReader(bucket), path: path, rangesReader: o.rangesReader}
 
-	dec := &decoder{rr: rr, prefetchBytes: prefetchBytes, metadataCache: o.metadataCache, metadataPrefetcher: o.metadataPrefetcher, metadataPrefetchSet: o.metadataPrefetchSet, dataobjPath: path, logger: o.logger}
+	dec := &decoder{rr: rr, rangesReader: o.rangesReader, prefetchBytes: prefetchBytes, metadataCache: o.metadataCache, metadataPrefetcher: o.metadataPrefetcher, metadataPrefetchSet: o.metadataPrefetchSet, dataobjPath: path, logger: o.logger}
 	obj := &Object{rr: rr, dec: dec}
 	if err := obj.init(ctx); err != nil {
 		return nil, err
@@ -217,12 +235,16 @@ func isCompacted(obj *Object, path string) bool {
 	return found && strings.HasPrefix(rest, tenantsSegment)
 }
 
-// FromReadSeeker opens an Object from the given ReaderAt. The size argument
+// FromReaderAt opens an Object from the given ReaderAt. The size argument
 // specifies the size of the data object in bytes. FromReaderAt returns an
 // error if the metadata of the Object cannot be read.
-func FromReaderAt(r io.ReaderAt, size int64) (*Object, error) {
-	rr := &readerAtRangeReader{size: size, r: r}
-	dec := &decoder{rr: rr, size: size, logger: log.NewNopLogger()}
+//
+// Only [WithRangesReader] applies to FromReaderAt. The other options serve
+// objects that live in a bucket.
+func FromReaderAt(r io.ReaderAt, size int64, opts ...OpenOption) (*Object, error) {
+	o := newOpenOptions(opts)
+	rr := &readerAtRangeReader{size: size, r: r, rangesReader: o.rangesReader}
+	dec := &decoder{rr: rr, size: size, rangesReader: o.rangesReader, logger: log.NewNopLogger()}
 	obj := &Object{rr: rr, dec: dec}
 	if err := obj.init(context.Background()); err != nil {
 		return nil, err

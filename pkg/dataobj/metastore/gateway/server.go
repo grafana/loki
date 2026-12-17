@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/go-kit/log/level"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
 	"golang.org/x/sync/errgroup"
@@ -18,6 +19,8 @@ import (
 	"github.com/grafana/loki/v3/pkg/dataobj/metastore"
 	"github.com/grafana/loki/v3/pkg/dataobj/metastore/gateway/gatewaypb"
 	"github.com/grafana/loki/v3/pkg/util/constants"
+	util_log "github.com/grafana/loki/v3/pkg/util/log"
+	"github.com/grafana/loki/v3/pkg/xcap"
 )
 
 const (
@@ -33,7 +36,7 @@ const (
 
 // sectionsResolver lists the logs sections of one index run.
 type sectionsResolver interface {
-	SectionsFromIndexRun(ctx context.Context, req metastore.SectionsRequest, run metastore.IndexRun) (sections []metastore.SectionStreams, listedStreams int, err error)
+	SectionsFromIndexRun(ctx context.Context, req metastore.SectionsRequest, run metastore.IndexRun) (sections []metastore.SectionStreams, err error)
 }
 
 // Server is the gRPC server of the dataobj-metastore-gateway. It serves the logs sections of index
@@ -99,20 +102,25 @@ func (s *Server) sectionsFromIndexRuns(req *gatewaypb.SectionsFromIndexRunsReque
 		return status.Error(codes.InvalidArgument, "at least one index run is required")
 	}
 
-	ctx := stream.Context()
+	// The reads of the call record their statistics in the region of one span. The runs use a context
+	// without the capture, so the capture holds one region however many runs the call has.
+	ctx, capture := xcap.NewCapture(stream.Context(), nil)
+	defer capture.End()
+	ctx, span := xcap.StartSpan(ctx, tracer, regionSectionsFromIndexRuns)
+	defer span.End()
 
 	// sendMu serializes stream.Send, which is not safe for concurrent use. It also keeps the messages
 	// of one run next to each other in the stream.
 	var sendMu sync.Mutex
 
-	g, groupCtx := errgroup.WithContext(ctx)
+	g, groupCtx := errgroup.WithContext(xcap.ContextWithoutCapture(ctx))
 	g.SetLimit(maxParallelIndexRunsPerRequest)
 	for i, run := range runs {
 		if groupCtx.Err() != nil {
 			break
 		}
 		g.Go(func() error {
-			sections, _, err := s.resolver.SectionsFromIndexRun(groupCtx, sectionsReq, run)
+			sections, err := s.resolver.SectionsFromIndexRun(groupCtx, sectionsReq, run)
 			if err != nil {
 				return err
 			}
@@ -132,6 +140,14 @@ func (s *Server) sectionsFromIndexRuns(req *gatewaypb.SectionsFromIndexRunsReque
 	if err == nil && ctx.Err() != nil {
 		// The request ended before every run finished.
 		err = ctx.Err()
+	}
+
+	// Report the statistics before the status, so a call that fails reports what it read.
+	trailer, trailerErr := encodeSectionsFromIndexRunsStats(sectionsFromIndexRunsStatsOf(span.Region()))
+	if trailerErr != nil {
+		level.Warn(util_log.Logger).Log("msg", "the metastore gateway could not report the statistics of a call", "err", trailerErr)
+	} else {
+		stream.SetTrailer(trailer)
 	}
 	return statusOf(ctx, err)
 }

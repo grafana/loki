@@ -22,18 +22,19 @@ import (
 func validatePrefixAndSuffixLengthValuesSIMD(prefix, suffix []int32, maxLength int) (totalPrefixLength, totalSuffixLength int, ok bool) {
 	n := min(len(prefix), len(suffix))
 	i := 0
-	lastValueLength := int32(0)
+	last := 0
 
 	if n >= 8 {
 		zero := archsimd.BroadcastInt32x8(0)
 		rot := archsimd.LoadUint32x8Slice(rotate1x8x32Delta[:])
 		bc7 := archsimd.LoadUint32x8Slice(lastLane8x32Delta[:])
 		iota8 := archsimd.LoadInt32x8Slice(laneIndexes[:])
-		tail := iota8.Greater(zero)
+		tailMask := iota8.Greater(zero)
 		carry := zero
 		negAcc := zero
 		sumP := zero
 		sumS := zero
+		sign := zero
 		m := n / 8
 		cp := unsafecast.Slice[[8]int32](prefix)[:m]
 		cs := unsafecast.Slice[[8]int32](suffix)[:m]
@@ -42,7 +43,7 @@ func validatePrefixAndSuffixLengthValuesSIMD(prefix, suffix []int32, maxLength i
 			s := archsimd.LoadInt32x8Slice(cs[j][:])
 			negAcc = negAcc.Or(p).Or(s)
 			lens := p.Add(s)
-			lastLens := lens.Permute(rot).Merge(carry, tail)
+			lastLens := lens.Permute(rot).Merge(carry, tailMask)
 			if p.Greater(lastLens).ToBits() != 0 {
 				archsimd.ClearAVXUpperBits()
 				return 0, 0, false
@@ -50,27 +51,32 @@ func validatePrefixAndSuffixLengthValuesSIMD(prefix, suffix []int32, maxLength i
 			carry = lens.Permute(bc7)
 			sumP = sumP.Add(p)
 			sumS = sumS.Add(s)
+			// Lane totals are int32. Reaching 2^31 sets the sign bit, and a
+			// later add can clear it, so retain every intermediate sign bit.
+			sign = sign.Or(sumP).Or(sumS)
 		}
-		if zero.Greater(negAcc).ToBits() != 0 {
+		if zero.Greater(negAcc).ToBits() != 0 || zero.Greater(sign).ToBits() != 0 {
 			archsimd.ClearAVXUpperBits()
 			return 0, 0, false
 		}
-		totalPrefixLength = int(reduceAddInt32x8(sumP))
-		totalSuffixLength = int(reduceAddInt32x8(sumS))
-		lastValueLength = carry.GetLo().GetElem(0)
+		totalPrefixLength = reduceNonNegInt32x8(sumP)
+		totalSuffixLength = reduceNonNegInt32x8(sumS)
+		// Nonnegative int32 lengths add to less than 2^32, so the
+		// zero-extended bit pattern is the full last value length.
+		last = int(uint32(carry.GetLo().GetElem(0)))
 		i = m * 8
 		archsimd.ClearAVXUpperBits()
 	}
 
 	for ; i < n; i++ {
-		p := prefix[i]
-		s := suffix[i]
-		if p < 0 || s < 0 || p > lastValueLength {
+		p := int(prefix[i])
+		s := int(suffix[i])
+		if p < 0 || s < 0 || p > last {
 			return 0, 0, false
 		}
-		totalPrefixLength += int(p)
-		totalSuffixLength += int(s)
-		lastValueLength = p + s
+		totalPrefixLength += p
+		totalSuffixLength += s
+		last = p + s
 	}
 
 	if totalSuffixLength > maxLength {
@@ -114,13 +120,14 @@ func searchPrefixLength(base, data []byte) int {
 	return wordSearchPrefixLength(base, data)
 }
 
-func reduceAddInt32x8(v archsimd.Int32x8) int32 {
-	q := v.GetLo().Add(v.GetHi())
-	p := q.AsFloat32x4().SelectFromPair(2, 3, 0, 1, q.AsFloat32x4()).AsInt32x4()
-	q = q.Add(p)
-	p = q.AsFloat32x4().SelectFromPair(1, 0, 3, 2, q.AsFloat32x4()).AsInt32x4()
-	q = q.Add(p)
-	return q.GetElem(0)
+// reduceNonNegInt32x8 sums eight lanes that are each in [0, 2^31). The total
+// is accumulated in int64 so a sum at or above 2^31 is preserved.
+func reduceNonNegInt32x8(v archsimd.Int32x8) int {
+	lo := v.GetLo().ExtendToInt64()
+	hi := v.GetHi().ExtendToInt64()
+	sum := lo.Add(hi)
+	pair := sum.GetLo().Add(sum.GetHi())
+	return int(pair.GetElem(0) + pair.GetElem(1))
 }
 
 func validatePrefixAndSuffixLengthValues(prefix, suffix []int32, maxLength int) (totalPrefixLength, totalSuffixLength int, err error) {
@@ -283,7 +290,7 @@ func decodeByteArray(dst, src []byte, prefix, suffix []int32, offsets []uint32) 
 
 		if k > 0 && n >= padding {
 			i = decodeByteArraySIMD(dst, src, prefix[:k], suffix[:k])
-			j = len(src) - n
+			j = totalSuffixLength - n
 			lastValue = dst[i-(int(prefix[k-1])+int(suffix[k-1])):]
 			prefix = prefix[k:]
 			suffix = suffix[k:]
@@ -334,7 +341,7 @@ func decodeFixedLenByteArray(dst, src []byte, size int, prefix, suffix []int32) 
 			} else {
 				i = decodeByteArraySIMD(dst, src, prefix[:k], suffix[:k])
 			}
-			j = len(src) - n
+			j = totalSuffixLength - n
 			prefix = prefix[k:]
 			suffix = suffix[k:]
 			if i >= size {

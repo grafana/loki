@@ -307,7 +307,7 @@ func newFileIterator(
 
 	processLine := func(line string) {
 		ts := time.Now()
-		parsedLine, parsedLabels, matches := pipeline.ProcessString(ts.UnixNano(), line, labels.EmptyLabels())
+		parsedLine, parsedLabels, matches := pipeline.ProcessString(ts.UnixNano(), line, logqllog.UnsafeLabels{})
 		if !matches {
 			return
 		}

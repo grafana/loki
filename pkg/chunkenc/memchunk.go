@@ -1347,7 +1347,7 @@ func (hb *headBlock) Iterator(ctx context.Context, direction logproto.Direction,
 			return
 		}
 		stats.AddHeadChunkBytes(int64(len(e.s)))
-		newLine, parsedLbs, matches := pipeline.ProcessString(e.t, e.s, e.structuredMetadata)
+		newLine, parsedLbs, matches := pipeline.ProcessString(e.t, e.s, log.UnsafeLabels{UnsafeData: e.structuredMetadata})
 		if !matches {
 			return
 		}
@@ -1415,7 +1415,7 @@ func (hb *headBlock) SampleIterator(
 	for _, e := range hb.entries {
 		stats.AddHeadChunkBytes(int64(len(e.s)))
 
-		sample, ok := extractor.ProcessString(e.t, e.s, e.structuredMetadata)
+		sample, ok := extractor.ProcessString(e.t, e.s, log.UnsafeLabels{UnsafeData: e.structuredMetadata})
 		if !ok {
 			continue
 		}
@@ -1826,7 +1826,7 @@ func (e *entryBufferedIterator) Next() bool {
 			return true
 		}
 
-		newLine, lbs, matches := e.pipeline.Process(e.currTs, log.UnsafeBytes{UnsafeData: e.currLine}, e.currStructuredMetadata)
+		newLine, lbs, matches := e.pipeline.Process(e.currTs, log.UnsafeBytes{UnsafeData: e.currLine}, log.UnsafeLabels{UnsafeData: e.currStructuredMetadata})
 		if !matches {
 			continue
 		}
@@ -1883,7 +1883,7 @@ type sampleBufferedIterator struct {
 
 func (e *sampleBufferedIterator) Next() bool {
 	for e.bufferedIterator.Next() {
-		sample, ok := e.extractor.Process(e.currTs, log.UnsafeBytes{UnsafeData: e.currLine}, e.currStructuredMetadata)
+		sample, ok := e.extractor.Process(e.currTs, log.UnsafeBytes{UnsafeData: e.currLine}, log.UnsafeLabels{UnsafeData: e.currStructuredMetadata})
 		if !ok {
 			continue
 		}

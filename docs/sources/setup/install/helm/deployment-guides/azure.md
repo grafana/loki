@@ -25,7 +25,7 @@ In this guide, we will use the federated token method to deploy Loki on Azure. T
 ## Considerations
 
 {{< admonition type="caution" >}}
-This guide was accurate at the time it was last updated on **6th of February, 2026**.  As cloud providers frequently update their services and offerings, as a best practice, you should refer to the [Azure documentation](https://learn.microsoft.com/en-us/azure/) before creating your storage account and assigning roles.
+This guide was accurate at the time it was last updated on **14th December, 2026**.  As cloud providers frequently update their services and offerings, as a best practice, you should refer to the [Azure documentation](https://learn.microsoft.com/en-us/azure/) before creating your storage account and assigning roles.
 {{< /admonition >}}
 
 - **AD Role:** In this tutorial we will create a role in Azure Active Directory (Azure AD) to allow Loki to read and write from Azure Blob Storage. This role will be assigned to the Loki service account. You may want to adjust the permissions based on your requirements.
@@ -39,7 +39,7 @@ This guide was accurate at the time it was last updated on **6th of February, 20
 ## Prerequisites
 
 - Helm 3 or above. Refer to [Installing Helm](https://helm.sh/docs/intro/install/). This should be installed on your local machine.
-- Kubernetes 1.25 or later.
+- Kubernetes 1.25 or later (the Helm chart's minimum supported version). This guide's example AKS cluster targets Kubernetes 1.30 or later, this guide's recommended minimum; see [AKS minimum requirements](#aks-minimum-requirements) below.
 - Kubectl installed on your local machine. Refer to [Install and Set Up kubectl](https://kubernetes.io/docs/tasks/tools/install-kubectl/).
 - Azure CLI installed on your local machine. Refer to [Installing the Azure CLI](https://learn.microsoft.com/en-us/cli/azure/install-azure-cli). This is a requirement for following this guide as all resources will be created using the Azure CLI.
   
@@ -95,14 +95,10 @@ az aks get-credentials --resource-group <MY_RESOURCE_GROUP_NAME> --name <MY_AKS_
 ## Configuring Azure Blob Storage
 
 {{< admonition type="tip" >}}
- Consider using unique bucket names rather than:  `chunk`, `ruler`, and `admin`. Although Azure Blog Storage is not directly affected by this [security update](https://grafana.com/blog/2024/06/27/grafana-security-update-grafana-loki-and-unintended-data-write-attempts-to-amazon-s3-buckets/) it is a best practice to use unique container names for buckets.
+ Consider using unique bucket names rather than:  `chunk` and `ruler`. Although Azure Blob Storage is not directly affected by this [security update](https://grafana.com/blog/2024/06/27/grafana-security-update-grafana-loki-and-unintended-data-write-attempts-to-amazon-s3-buckets/) it is a best practice to use unique container names for buckets.
 {{< /admonition >}}
 
 Before deploying Loki, you need to create two Azure storage containers; one to store logs (chunks), the second to store alert rules. You can create the containers using the Azure CLI. Containers must exist inside a storage account.
-
-{{< admonition type="note" >}}
-GEL customers will require a third container to store the admin data. This container is not required for OSS users.
-{{< /admonition >}}
 
 1. Create a storage account:
 
@@ -289,27 +285,31 @@ loki:
           prefix: loki_index_
           period: 24h
   storage:
-    type: azure
+    use_thanos_objstore: true
     bucketNames:
       chunks: "<CHUNK-CONTAINER-NAME>" # Your actual Azure Blob Storage container name (loki-azure-dev-chunks)
       ruler: "<RULER-CONTAINER-NAME>" # Your actual Azure Blob Storage container name (loki-azure-dev-ruler)
-      # admin: "admin-loki-devrel" # Your actual Azure Blob Storage container name (loki-azure-dev-admin)
-    azure:
-      accountName: <INSERT-STORAGE-ACCOUNT-NAME>
-      useFederatedToken: true # Use federated token for authentication
+    object_store:
+      type: azure
+      azure:
+        account_name: <INSERT-STORAGE-ACCOUNT-NAME>
+        # account_key is intentionally omitted: the client falls back to
+        # Azure's default credential chain, which picks up the workload
+        # identity federation configured below via podLabels and the
+        # serviceAccount annotation.
   ingester:
     chunk_encoding: snappy
   pattern_ingester:
     enabled: true
   limits_config:
-    allow_structured_metadata: true
+    allow_structured_metadata: true # already Loki's default; shown here for clarity
     volume_enabled: true
     retention_period: 672h # 28 days retention
   compactor:
     retention_enabled: true
     delete_request_store: azure
   rulerConfig:
-    enable_api: true
+    enable_api: true # already Loki's default; shown here for clarity
     alertmanager_url: http://prom:9093
 
   querier:
@@ -330,25 +330,29 @@ ingester:
 
 querier:
   replicas: 3
-  maxUnavailable: 2
+  podDisruptionBudget:
+    maxUnavailable: 2
 
 queryFrontend:
   replicas: 2
-  maxUnavailable: 1
+  podDisruptionBudget:
+    maxUnavailable: 1
 
 queryScheduler:
   replicas: 2
 
 distributor:
   replicas: 3
-  maxUnavailable: 2
+  podDisruptionBudget:
+    maxUnavailable: 2
 
 compactor:
   replicas: 1
 
 indexGateway:
   replicas: 2
-  maxUnavailable: 1
+  podDisruptionBudget:
+    maxUnavailable: 1
 
 patternIngester:
   enabled: true
@@ -356,7 +360,8 @@ patternIngester:
 
 ruler:
   replicas: 1
-  maxUnavailable: 1
+  podDisruptionBudget:
+    maxUnavailable: 1
 
 
 # This exposes the Loki gateway so it can be written to and queried externaly
@@ -404,15 +409,17 @@ It is critical to define a valid `values.yaml` file for the Loki deployment. To 
 - **Loki Config vs. Values Config:**
   - The `values.yaml` file contains a section called `loki`, which contains a direct representation of the Loki configuration file.
   - This section defines the Loki configuration, including the schema, storage, and querier configuration.
-  - The key configuration for chunks is `loki.storage` (type, `bucketNames`, and provider settings such as the Azure account name), which the chart maps into Loki's `common.storage` section. This tells Loki where to store the chunks.
+  - The key configuration for chunks is `loki.storage` (`use_thanos_objstore`, `bucketNames`, and provider settings under `loki.storage.object_store.azure`, such as the Azure account name), which the chart maps into Loki's `common.storage` section using the Thanos-based object storage client. This tells Loki where to store the chunks.
+  - This example sets `loki.storage.use_thanos_objstore: true` to use the Thanos-based object storage client, which is Loki's default client as of 4.0; the Helm chart defaults this setting to `false` for backward compatibility, so it must be set explicitly.
   - The `rulerConfig` section defines ruler-specific settings such as `enable_api` and `alertmanager_url`. Ruler object storage is derived automatically from `loki.storage` and `loki.storage.bucketNames.ruler`.
+  - This example configures object storage entirely through `loki.storage`, so there's no separate `storage_config` passthrough section to duplicate it. The chart derives Loki's `storage_config` for you.
   - For the full Loki configuration, refer to the [Loki Configuration](https://grafana.com/docs/loki/<LOKI_VERSION>/configure/) documentation.
 
 - **Storage:**
   - Defines where the Helm chart stores data.
-  - Set the type to `azure` since we are using Azure Blob Storage.
+  - Set `object_store.type` to `azure` since we are using Azure Blob Storage.
   - Configure the container names for the chunks and ruler to match the containers created earlier.
-  - The `azure` section specifies the storage account name and also sets `useFederatedToken` to `true`. This tells Loki to use federated credentials for authentication.
+  - The `object_store.azure` section specifies the storage account name and intentionally omits `account_key`. The Thanos-based Azure client has no explicit "use federated token" flag; instead, leaving `account_key` unset makes the client fall back to Azure's default credential chain, which authenticates using the workload identity federation configured through `podLabels` and the `serviceAccount` annotation below. For details, refer to the [Azure Identity Client Module for Go](https://pkg.go.dev/github.com/Azure/azure-sdk-for-go/sdk/azidentity).
 
 - **Service Account:**
   - The `serviceAccount` section is used to define the federated workload identity Loki will use to authenticate with Azure AD.
@@ -420,7 +427,7 @@ It is critical to define a valid `values.yaml` file for the Loki deployment. To 
 
 - **Zone-Aware Replication:**
   - The Helm chart enables zone-aware ingester replication by default, which creates three ingester StatefulSets (zone-a, zone-b, zone-c) for faster rollouts.
-  - In this guide, zone-aware replication is explicitly disabled (`ingester.zoneAwareReplication.enabled: false`) for simplicity. For production deployments, consider enabling it to improve rollout resilience.
+  - In this guide, zone-aware replication is explicitly disabled (`ingester.zoneAwareReplication.enabled: false`) for simplicity. For production deployments, consider enabling it to improve rollout resilience. Production use also requires enabling the `rollout-operator` subchart (`rollout_operator.enabled: true`, disabled by default) to coordinate zone rollouts safely. Refer to [Helm chart components](https://grafana.com/docs/loki/<LOKI_VERSION>/setup/install/helm/concepts/#zone-aware-replication) for details.
 
 - **Gateway:**
   - Defines how the Loki gateway will be exposed.

@@ -9,6 +9,7 @@ import (
 
 	"github.com/grafana/loki/v3/pkg/dataobj"
 	"github.com/grafana/loki/v3/pkg/scratch"
+	"github.com/grafana/loki/v3/pkg/util/rangeio"
 )
 
 func TestBuilder_preserve_section_version(t *testing.T) {
@@ -153,6 +154,51 @@ func TestBuilder_ReleasesScratchStorage(t *testing.T) {
 
 		_, closer, err := builder.Flush()
 		require.ErrorContains(t, err, "error building object")
+		require.Nil(t, closer)
+		store.requireReleased(t)
+	})
+}
+
+func TestBuilder_RangeIOConfig(t *testing.T) {
+	appendSection := func(t *testing.T, b *dataobj.Builder) {
+		t.Helper()
+		require.NoError(t, b.Append(fakeSectionBuilder{
+			SectionType: dataobj.SectionType{Namespace: "github.com/grafana/loki", Kind: "logs"},
+			FlushFunc: func(w dataobj.SectionWriter) (n int64, err error) {
+				return w.WriteSection(nil, []byte("test data"), []byte("test metadata"))
+			},
+		}))
+	}
+
+	t.Run("builds a new config for each flush", func(t *testing.T) {
+		var pools []*rangeio.BufferPool
+		builder := dataobj.NewBuilder(nil, dataobj.WithRangeIOConfig(func() (rangeio.Config, error) {
+			cfg, err := rangeio.DefaultConfigWithBufferPool(rangeio.DefaultBufferPoolSize)
+			pools = append(pools, cfg.BufferPool)
+			return cfg, err
+		}))
+
+		for range 2 {
+			appendSection(t, builder)
+			_, closer, err := builder.Flush()
+			require.NoError(t, err)
+			require.NoError(t, closer.Close())
+		}
+
+		require.Len(t, pools, 2)
+		require.NotSame(t, pools[0], pools[1])
+	})
+
+	t.Run("returns the error of the config function and releases the buffered sections", func(t *testing.T) {
+		errConfig := errors.New("no config")
+		store := newTrackingStore(false)
+		builder := dataobj.NewBuilder(store, dataobj.WithRangeIOConfig(func() (rangeio.Config, error) {
+			return rangeio.Config{}, errConfig
+		}))
+		appendSection(t, builder)
+
+		_, closer, err := builder.Flush()
+		require.ErrorIs(t, err, errConfig)
 		require.Nil(t, closer)
 		store.requireReleased(t)
 	})

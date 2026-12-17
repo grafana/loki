@@ -10,6 +10,7 @@ import (
 	"github.com/grafana/loki/v3/pkg/dataobj/bucketstat"
 	"github.com/grafana/loki/v3/pkg/dataobj/internal/metadata/filemd"
 	"github.com/grafana/loki/v3/pkg/dataobj/metadata"
+	"github.com/grafana/loki/v3/pkg/util/rangeio"
 	"github.com/grafana/loki/v3/pkg/xcap"
 )
 
@@ -22,9 +23,14 @@ type sectionReader struct {
 	startOff int64
 
 	extensionData []byte
+
+	// rangesReader is the reader of the object. It is never nil.
+	rangesReader *rangeio.RangesReader
 }
 
 func (sr *sectionReader) ExtensionData() []byte { return sr.extensionData }
+
+func (sr *sectionReader) RangesReader() *rangeio.RangesReader { return sr.rangesReader }
 
 func (sr *sectionReader) DataRange(ctx context.Context, r RelativeByteRange) (io.ReadCloser, error) {
 	if r.Offset < 0 || r.Length < 0 {

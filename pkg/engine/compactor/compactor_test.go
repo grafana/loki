@@ -120,11 +120,12 @@ func TestPlanner_BootShutdown(t *testing.T) {
 	bucket := objstore.NewInMemBucket()
 	tocWriter := metastore.NewTableOfContentsWriter(bucket, metastore.DefaultTocWriterBackoffConfig, metastore.DefaultTocBuilderConfig, log.NewNopLogger(), metastore.NewTocWriterMetrics(nil), indexobj.NewBuilderMetrics(nil))
 	c, err := New(PlannerParams{
-		Config:          cfg,
-		IndexBucket:     bucket,
-		MetastoreWriter: tocWriter,
-		Limits:          newFakeLimits(),
-		Logger:          log.NewNopLogger(),
+		Config:           cfg,
+		IndexBucket:      bucket,
+		MetastoreWriter:  tocWriter,
+		Limits:           newFakeLimits(),
+		NewRangeIOConfig: defaultRangeIOConfig,
+		Logger:           log.NewNopLogger(),
 	})
 	require.NoError(t, err)
 	require.NotNil(t, c.Scheduler(), "scheduler must be constructed")
@@ -234,10 +235,11 @@ func TestNew_InvalidAdvertiseAddr(t *testing.T) {
 	bucket := objstore.NewInMemBucket()
 	tocWriter := metastore.NewTableOfContentsWriter(bucket, metastore.DefaultTocWriterBackoffConfig, metastore.DefaultTocBuilderConfig, log.NewNopLogger(), metastore.NewTocWriterMetrics(nil), indexobj.NewBuilderMetrics(nil))
 	_, err := New(PlannerParams{
-		Config:          cfg,
-		IndexBucket:     bucket,
-		MetastoreWriter: tocWriter,
-		Limits:          newFakeLimits(),
+		Config:           cfg,
+		IndexBucket:      bucket,
+		MetastoreWriter:  tocWriter,
+		Limits:           newFakeLimits(),
+		NewRangeIOConfig: defaultRangeIOConfig,
 	})
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "resolve advertise address",
@@ -258,6 +260,22 @@ func TestNew_NilLimitsErrors(t *testing.T) {
 	require.Contains(t, err.Error(), "limits is required")
 }
 
+func TestNew_RangeIOConfig(t *testing.T) {
+	t.Run("returns an error when the range I/O config function is nil", func(t *testing.T) {
+		bucket := objstore.NewInMemBucket()
+		tocWriter := metastore.NewTableOfContentsWriter(bucket, metastore.DefaultTocWriterBackoffConfig, metastore.DefaultTocBuilderConfig, log.NewNopLogger(), metastore.NewTocWriterMetrics(nil), indexobj.NewBuilderMetrics(nil))
+
+		_, err := New(PlannerParams{
+			Config:          Config{Enabled: true, Scheduler: SchedulerConfig{Endpoint: defaultEndpoint}},
+			IndexBucket:     bucket,
+			MetastoreWriter: tocWriter,
+			Limits:          newFakeLimits(),
+		})
+
+		require.EqualError(t, err, "dataobj compaction planner: range I/O config function is required")
+	})
+}
+
 func TestNew_DeletionSweep(t *testing.T) {
 	newParams := func(dataBucket objstore.BucketReader) PlannerParams {
 		var cfg Config
@@ -266,12 +284,13 @@ func TestNew_DeletionSweep(t *testing.T) {
 		cfg.DeletionSweep.Enabled = true
 		bucket := objstore.NewInMemBucket()
 		return PlannerParams{
-			Config:          cfg,
-			IndexBucket:     bucket,
-			DataBucket:      dataBucket,
-			MetastoreWriter: metastore.NewTableOfContentsWriter(bucket, metastore.DefaultTocWriterBackoffConfig, metastore.DefaultTocBuilderConfig, log.NewNopLogger(), metastore.NewTocWriterMetrics(nil), indexobj.NewBuilderMetrics(nil)),
-			Limits:          newFakeLimits(),
-			Logger:          log.NewNopLogger(),
+			Config:           cfg,
+			IndexBucket:      bucket,
+			DataBucket:       dataBucket,
+			MetastoreWriter:  metastore.NewTableOfContentsWriter(bucket, metastore.DefaultTocWriterBackoffConfig, metastore.DefaultTocBuilderConfig, log.NewNopLogger(), metastore.NewTocWriterMetrics(nil), indexobj.NewBuilderMetrics(nil)),
+			Limits:           newFakeLimits(),
+			NewRangeIOConfig: defaultRangeIOConfig,
+			Logger:           log.NewNopLogger(),
 		}
 	}
 
@@ -300,12 +319,13 @@ func TestNew_Retention(t *testing.T) {
 		cfg.Retention.Enabled = true
 		bucket := objstore.NewInMemBucket()
 		return PlannerParams{
-			Config:          cfg,
-			IndexBucket:     bucket,
-			DataBucket:      dataBucket,
-			MetastoreWriter: metastore.NewTableOfContentsWriter(bucket, metastore.DefaultTocWriterBackoffConfig, metastore.DefaultTocBuilderConfig, log.NewNopLogger(), metastore.NewTocWriterMetrics(nil), indexobj.NewBuilderMetrics(nil)),
-			Limits:          newFakeLimits(),
-			Logger:          log.NewNopLogger(),
+			Config:           cfg,
+			IndexBucket:      bucket,
+			DataBucket:       dataBucket,
+			MetastoreWriter:  metastore.NewTableOfContentsWriter(bucket, metastore.DefaultTocWriterBackoffConfig, metastore.DefaultTocBuilderConfig, log.NewNopLogger(), metastore.NewTocWriterMetrics(nil), indexobj.NewBuilderMetrics(nil)),
+			Limits:           newFakeLimits(),
+			NewRangeIOConfig: defaultRangeIOConfig,
+			Logger:           log.NewNopLogger(),
 		}
 	}
 

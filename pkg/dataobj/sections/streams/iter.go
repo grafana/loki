@@ -210,6 +210,12 @@ func decodeRow(columns []*Column, row dataset.Row, stream *Stream, sym *symboliz
 			}
 			stream.UncompressedSize = columnValue.Int64()
 
+		case ColumnTypeStartRow:
+			if ty := columnValue.Type(); ty != datasetmd.PHYSICAL_TYPE_INT64 {
+				return fmt.Errorf("invalid type %s for %s", ty, column.Type)
+			}
+			stream.StartRow = columnValue.Int64()
+
 		case ColumnTypeLabel:
 			if ty := columnValue.Type(); ty != datasetmd.PHYSICAL_TYPE_BINARY {
 				return fmt.Errorf("invalid type %s for %s", ty, column.Type)

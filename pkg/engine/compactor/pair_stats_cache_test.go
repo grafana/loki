@@ -17,6 +17,7 @@ import (
 
 	"github.com/grafana/loki/v3/pkg/dataobj/metastore"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/indexpointers"
+	"github.com/grafana/loki/v3/pkg/util/rangeio"
 )
 
 // countingBucket counts the reads of index objects, and fails them while
@@ -66,10 +67,10 @@ func TestLogSectionsCache(t *testing.T) {
 	t.Run("a second read of an index run returns the cached read without a bucket read", func(t *testing.T) {
 		cache, metrics, counting, bucket := newCache(t)
 
-		first, err := cache.read(ctx, bucket, imWindow(), runOfPath("indexes/a"))
+		first, err := cache.read(ctx, bucket, imWindow(), runOfPath("indexes/a"), rangeio.DefaultRangesReader())
 		require.NoError(t, err)
 		readsAfterFirst := counting.reads.Load()
-		second, err := cache.read(ctx, bucket, imWindow(), runOfPath("indexes/a"))
+		second, err := cache.read(ctx, bucket, imWindow(), runOfPath("indexes/a"), rangeio.DefaultRangesReader())
 		require.NoError(t, err)
 
 		require.NotZero(t, readsAfterFirst)
@@ -83,10 +84,10 @@ func TestLogSectionsCache(t *testing.T) {
 		cache, metrics, counting, bucket := newCache(t)
 		counting.fail.Store(true)
 
-		_, err := cache.read(ctx, bucket, imWindow(), runOfPath("indexes/a"))
+		_, err := cache.read(ctx, bucket, imWindow(), runOfPath("indexes/a"), rangeio.DefaultRangesReader())
 		require.Error(t, err)
 		counting.fail.Store(false)
-		_, err = cache.read(ctx, bucket, imWindow(), runOfPath("indexes/a"))
+		_, err = cache.read(ctx, bucket, imWindow(), runOfPath("indexes/a"), rangeio.DefaultRangesReader())
 		require.NoError(t, err)
 
 		require.Equal(t, float64(2), requests(metrics, statsCacheMiss))
@@ -94,20 +95,20 @@ func TestLogSectionsCache(t *testing.T) {
 
 	t.Run("a hit returns a corrupt index error when the ToC lists the paths with another run length", func(t *testing.T) {
 		cache, _, _, bucket := newCache(t)
-		_, err := cache.read(ctx, bucket, imWindow(), runOfPath("indexes/a"))
+		_, err := cache.read(ctx, bucket, imWindow(), runOfPath("indexes/a"), rangeio.DefaultRangesReader())
 		require.NoError(t, err)
 		run := runOfEntry(indexpointers.IndexPointer{Path: "indexes/a", RunID: 1, RunLength: 2})
 
-		_, err = cache.read(ctx, bucket, imWindow(), run)
+		_, err = cache.read(ctx, bucket, imWindow(), run, rangeio.DefaultRangesReader())
 
 		require.ErrorIs(t, err, errCorruptIndex)
 	})
 
 	t.Run("a ToC drops the cached reads of its window that it does not list and keeps the others", func(t *testing.T) {
 		cache, metrics, _, bucket := newCache(t)
-		_, err := cache.read(ctx, bucket, imWindow(), runOfPath("indexes/a"))
+		_, err := cache.read(ctx, bucket, imWindow(), runOfPath("indexes/a"), rangeio.DefaultRangesReader())
 		require.NoError(t, err)
-		_, err = cache.read(ctx, bucket, imWindow(), runOfPath("indexes/b"))
+		_, err = cache.read(ctx, bucket, imWindow(), runOfPath("indexes/b"), rangeio.DefaultRangesReader())
 		require.NoError(t, err)
 		require.Equal(t, float64(2), testutil.ToFloat64(metrics.pairStatsCacheIndexRuns.WithLabelValues("acme")))
 		require.Equal(t, float64(4), testutil.ToFloat64(metrics.pairStatsCacheKeys.WithLabelValues("acme")))
@@ -116,14 +117,14 @@ func TestLogSectionsCache(t *testing.T) {
 
 		require.Equal(t, float64(1), testutil.ToFloat64(metrics.pairStatsCacheIndexRuns.WithLabelValues("acme")))
 		require.Equal(t, float64(2), testutil.ToFloat64(metrics.pairStatsCacheKeys.WithLabelValues("acme")))
-		_, err = cache.read(ctx, bucket, imWindow(), runOfPath("indexes/b"))
+		_, err = cache.read(ctx, bucket, imWindow(), runOfPath("indexes/b"), rangeio.DefaultRangesReader())
 		require.NoError(t, err)
 		require.Equal(t, float64(1), requests(metrics, statsCacheHit))
 	})
 
 	t.Run("a ToC drops no cached read of another window", func(t *testing.T) {
 		cache, metrics, _, bucket := newCache(t)
-		_, err := cache.read(ctx, bucket, imWindow(), runOfPath("indexes/a"))
+		_, err := cache.read(ctx, bucket, imWindow(), runOfPath("indexes/a"), rangeio.DefaultRangesReader())
 		require.NoError(t, err)
 
 		cache.dropUnlisted(imWindow().Add(-metastore.MetastoreWindowSize), nil)
@@ -133,7 +134,7 @@ func TestLogSectionsCache(t *testing.T) {
 
 	t.Run("a window without a ToC drops every cached read of the window", func(t *testing.T) {
 		cache, metrics, _, bucket := newCache(t)
-		_, err := cache.read(ctx, bucket, imWindow(), runOfPath("indexes/a"))
+		_, err := cache.read(ctx, bucket, imWindow(), runOfPath("indexes/a"), rangeio.DefaultRangesReader())
 		require.NoError(t, err)
 
 		cache.dropUnlisted(imWindow(), nil)
@@ -163,7 +164,7 @@ func TestLogSectionsCache(t *testing.T) {
 		var reads sync.WaitGroup
 		for range 2 {
 			reads.Go(func() {
-				_, err := cache.read(ctx, barrier, imWindow(), runOfPath("indexes/a"))
+				_, err := cache.read(ctx, barrier, imWindow(), runOfPath("indexes/a"), rangeio.DefaultRangesReader())
 				errs <- err
 			})
 		}
@@ -180,10 +181,10 @@ func TestLogSectionsCache(t *testing.T) {
 		cache, metrics, counting, bucket := newCache(t)
 		previous := imWindow().Add(-metastore.MetastoreWindowSize)
 
-		first, err := cache.read(ctx, bucket, previous, runOfPath("indexes/a"))
+		first, err := cache.read(ctx, bucket, previous, runOfPath("indexes/a"), rangeio.DefaultRangesReader())
 		require.NoError(t, err)
 		readsAfterFirst := counting.reads.Load()
-		second, err := cache.read(ctx, bucket, previous, runOfPath("indexes/a"))
+		second, err := cache.read(ctx, bucket, previous, runOfPath("indexes/a"), rangeio.DefaultRangesReader())
 		require.NoError(t, err)
 
 		require.Equal(t, readsAfterFirst, counting.reads.Load())
@@ -195,13 +196,13 @@ func TestLogSectionsCache(t *testing.T) {
 
 	t.Run("a window that leaves the key windows keeps its reads without keys and without a bucket read", func(t *testing.T) {
 		cache, metrics, counting, bucket := newCache(t)
-		first, err := cache.read(ctx, bucket, imWindow(), runOfPath("indexes/a"))
+		first, err := cache.read(ctx, bucket, imWindow(), runOfPath("indexes/a"), rangeio.DefaultRangesReader())
 		require.NoError(t, err)
 		readsBefore := counting.reads.Load()
 
 		next := imWindow().Add(metastore.MetastoreWindowSize)
 		cache.retainWindows([]time.Time{imWindow(), next, next.Add(metastore.MetastoreWindowSize)})
-		second, err := cache.read(ctx, bucket, imWindow(), runOfPath("indexes/a"))
+		second, err := cache.read(ctx, bucket, imWindow(), runOfPath("indexes/a"), rangeio.DefaultRangesReader())
 		require.NoError(t, err)
 
 		require.Equal(t, readsBefore, counting.reads.Load())
@@ -214,7 +215,7 @@ func TestLogSectionsCache(t *testing.T) {
 		cache, metrics, _, bucket := newCache(t)
 		cache.retainWindows([]time.Time{imWindow().In(time.FixedZone("other", 3600))})
 
-		_, err := cache.read(ctx, bucket, imWindow(), runOfPath("indexes/a"))
+		_, err := cache.read(ctx, bucket, imWindow(), runOfPath("indexes/a"), rangeio.DefaultRangesReader())
 		require.NoError(t, err)
 
 		require.Equal(t, float64(2), testutil.ToFloat64(metrics.pairStatsCacheKeys.WithLabelValues("acme")))
@@ -226,7 +227,7 @@ func TestLogSectionsCache(t *testing.T) {
 		metrics := newCoordinatorMetrics(prometheus.NewRegistry())
 		cache := newLogSectionsCache("acme", metrics)
 
-		_, err := cache.read(ctx, bucket, imWindow(), runOfPath("indexes/a"))
+		_, err := cache.read(ctx, bucket, imWindow(), runOfPath("indexes/a"), rangeio.DefaultRangesReader())
 		require.NoError(t, err)
 
 		require.Equal(t, float64(1), testutil.ToFloat64(metrics.pairStatsCacheIndexRuns.WithLabelValues("acme")))
@@ -235,7 +236,7 @@ func TestLogSectionsCache(t *testing.T) {
 
 	t.Run("a window that leaves the planned range drops its cached reads", func(t *testing.T) {
 		cache, metrics, _, bucket := newCache(t)
-		_, err := cache.read(ctx, bucket, imWindow(), runOfPath("indexes/a"))
+		_, err := cache.read(ctx, bucket, imWindow(), runOfPath("indexes/a"), rangeio.DefaultRangesReader())
 		require.NoError(t, err)
 
 		cache.retainWindows([]time.Time{imWindow().Add(metastore.MetastoreWindowSize)})

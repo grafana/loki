@@ -375,6 +375,7 @@ func (t *table) Sync(ctx context.Context) error {
 	users := slices.Collect(maps.Keys(t.indexSets))
 	t.indexSetsMtx.RUnlock()
 
+	var firstErr error
 	for _, userID := range users {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -388,12 +389,13 @@ func (t *table) Sync(ctx context.Context) error {
 			continue
 		}
 
-		if err := indexSet.Sync(ctx); err != nil {
-			return errors.Wrap(err, fmt.Sprintf("failed to sync index set %s for table %s", userID, t.name))
+		// record the error but don't stop the loop so healthy sets still advance
+		if err := indexSet.Sync(ctx); err != nil && firstErr == nil {
+			firstErr = errors.Wrapf(err, "failed to sync index set %s for table %s", userID, t.name)
 		}
 	}
 
-	return nil
+	return firstErr
 }
 
 // getOrCreateIndexSet reports whether it created a set and started initializing it.
@@ -480,8 +482,10 @@ func (t *table) EnsureQueryReadiness(ctx context.Context, users []tenantPreload)
 	if err != nil {
 		return err
 	}
-	err = commonIndexSet.AwaitReady(ctx, "ensure query readiness")
-	if err != nil {
+	if err := commonIndexSet.AwaitReady(ctx, "ensure query readiness"); err != nil {
+		return err
+	}
+	if err := commonIndexSet.Err(); err != nil {
 		return err
 	}
 
@@ -518,13 +522,14 @@ func (t *table) ensureUserQueryReadiness(ctx context.Context, user tenantPreload
 		return err
 	}
 
-	if created || user.selectedFiles != nil {
+	// A previous attempt can leave an existing set that is still initializing.
+	if created || user.selectedFiles != nil || !isIndexSetReady(indexSet) {
 		if err := indexSet.AwaitReady(ctx, "ensure user index readiness"); err != nil {
 			return err
 		}
-		if err := indexSet.Err(); err != nil {
-			return err
-		}
+	}
+	if err := indexSet.Err(); err != nil {
+		return err
 	}
 
 	indexSet.MarkQueryReady()

@@ -287,7 +287,16 @@ func decodeInt32(dst, src []byte) ([]byte, []byte, error) {
 	if firstValue < math.MinInt32 || firstValue > math.MaxInt32 {
 		return dst, src, fmt.Errorf("first value out of range: %d", firstValue)
 	}
+	if err := checkBinaryPackedSize(totalValues, blockSize, numMiniBlocks, len(src), len(dst), 4); err != nil {
+		return dst, src, err
+	}
+	return decodeInt32Blocks(dst, src, blockSize, numMiniBlocks, totalValues, firstValue)
+}
 
+// decodeInt32Blocks is the value loop. It is separate from the size check so
+// that check does not sit in the generated loop.
+func decodeInt32Blocks(dst, src []byte, blockSize, numMiniBlocks, totalValues int, firstValue int64) ([]byte, []byte, error) {
+	var err error
 	writeOffset := len(dst)
 	dst = resize(dst, len(dst)+4*totalValues)
 	out := unsafecast.Slice[int32](dst)
@@ -314,12 +323,12 @@ func decodeInt32(dst, src []byte) ([]byte, []byte, error) {
 			n := min(numValuesInMiniBlock, totalValues)
 			if bitWidth != 0 {
 				miniBlockSize := (numValuesInMiniBlock * int(bitWidth)) / 8
-				miniBlockData := src
-				if miniBlockSize <= len(src) {
-					miniBlockData = miniBlockData[:miniBlockSize]
+				if len(src) < miniBlockSize {
+					return dst, src, io.ErrUnexpectedEOF
 				}
-				src = src[len(miniBlockData):]
-				if len(miniBlockData) < miniBlockSize || cap(miniBlockData) < miniBlockSize+bitpack.PaddingInt32 {
+				miniBlockData := src[:miniBlockSize]
+				src = src[miniBlockSize:]
+				if cap(miniBlockData) < miniBlockSize+bitpack.PaddingInt32 {
 					miniBlockTemp = resize(miniBlockTemp[:0], miniBlockSize+bitpack.PaddingInt32)
 					miniBlockData = miniBlockTemp[:copy(miniBlockTemp, miniBlockData)]
 				}
@@ -351,7 +360,16 @@ func decodeInt64(dst, src []byte) ([]byte, []byte, error) {
 	if totalValues == 0 {
 		return dst, src, nil
 	}
+	if err := checkBinaryPackedSize(totalValues, blockSize, numMiniBlocks, len(src), len(dst), 8); err != nil {
+		return dst, src, err
+	}
+	return decodeInt64Blocks(dst, src, blockSize, numMiniBlocks, totalValues, firstValue)
+}
 
+// decodeInt64Blocks is the value loop. It is separate from the size check so
+// that check does not sit in the generated loop.
+func decodeInt64Blocks(dst, src []byte, blockSize, numMiniBlocks, totalValues int, firstValue int64) ([]byte, []byte, error) {
+	var err error
 	writeOffset := len(dst)
 	dst = resize(dst, len(dst)+8*totalValues)
 	out := unsafecast.Slice[int64](dst)
@@ -377,12 +395,12 @@ func decodeInt64(dst, src []byte) ([]byte, []byte, error) {
 			n := min(numValuesInMiniBlock, totalValues)
 			if bitWidth != 0 {
 				miniBlockSize := (numValuesInMiniBlock * int(bitWidth)) / 8
-				miniBlockData := src
-				if miniBlockSize <= len(src) {
-					miniBlockData = src[:miniBlockSize]
+				if len(src) < miniBlockSize {
+					return dst, src, io.ErrUnexpectedEOF
 				}
-				src = src[len(miniBlockData):]
-				if len(miniBlockData) < miniBlockSize || cap(miniBlockData) < miniBlockSize+bitpack.PaddingInt64 {
+				miniBlockData := src[:miniBlockSize]
+				src = src[miniBlockSize:]
+				if cap(miniBlockData) < miniBlockSize+bitpack.PaddingInt64 {
 					miniBlockTemp = resize(miniBlockTemp[:0], miniBlockSize+bitpack.PaddingInt64)
 					miniBlockData = miniBlockTemp[:copy(miniBlockTemp, miniBlockData)]
 				}
@@ -407,48 +425,107 @@ func decodeInt64(dst, src []byte) ([]byte, []byte, error) {
 }
 
 func decodeBinaryPackedHeader(src []byte) (blockSize, numMiniBlocks, totalValues int, firstValue int64, next []byte, err error) {
-	u := uint64(0)
-	n := 0
 	i := 0
+	var n int
+	var blockSizeU, numMiniBlocksU, totalValuesU uint64
 
-	if u, n, err = decodeUvarint(src[i:], "block size"); err != nil {
+	// Counts stay uint64 until they are known to fit. On a 32-bit
+	// platform int(uint64) keeps only the low bits, so a count above
+	// MaxInt could pass the later int checks and allocate the wrong size.
+	if blockSizeU, n, err = decodeUvarint(src[i:], "block size"); err != nil {
 		return
 	}
 	i += n
-	blockSize = int(u)
 
-	if u, n, err = decodeUvarint(src[i:], "number of mini-blocks"); err != nil {
+	if numMiniBlocksU, n, err = decodeUvarint(src[i:], "number of mini-blocks"); err != nil {
 		return
 	}
 	i += n
-	numMiniBlocks = int(u)
 
-	if u, n, err = decodeUvarint(src[i:], "total values"); err != nil {
+	if totalValuesU, n, err = decodeUvarint(src[i:], "total values"); err != nil {
 		return
 	}
 	i += n
-	totalValues = int(u)
 
 	if firstValue, n, err = decodeVarint(src[i:], "first value"); err != nil {
 		return
 	}
 	i += n
+	next = src[i:]
 
-	if numMiniBlocks == 0 {
-		err = fmt.Errorf("invalid number of mini block (%d)", numMiniBlocks)
-	} else if (blockSize <= 0) || (blockSize%128) != 0 {
-		err = fmt.Errorf("invalid block size is not a multiple of 128 (%d)", blockSize)
-	} else if blockSize > maxSupportedBlockSize {
-		err = fmt.Errorf("invalid block size is too large (%d)", blockSize)
-	} else if miniBlockSize := blockSize / numMiniBlocks; (numMiniBlocks <= 0) || (miniBlockSize%32) != 0 {
-		err = fmt.Errorf("invalid mini block size is not a multiple of 32 (%d)", miniBlockSize)
-	} else if totalValues < 0 {
-		err = fmt.Errorf("invalid total number of values is negative (%d)", totalValues)
-	} else if totalValues > math.MaxInt32 {
-		err = fmt.Errorf("too many values: %d", totalValues)
+	switch {
+	case numMiniBlocksU == 0:
+		err = fmt.Errorf("invalid number of mini block (%d)", numMiniBlocksU)
+	case blockSizeU == 0 || blockSizeU%128 != 0:
+		err = fmt.Errorf("invalid block size is not a multiple of 128 (%d)", blockSizeU)
+	case blockSizeU > maxSupportedBlockSize:
+		err = fmt.Errorf("invalid block size is too large (%d)", blockSizeU)
+	case numMiniBlocksU > math.MaxInt:
+		err = fmt.Errorf("invalid number of mini block (%d)", numMiniBlocksU)
+	default:
+		mini := blockSizeU / numMiniBlocksU
+		if mini%32 != 0 {
+			err = fmt.Errorf("invalid mini block size is not a multiple of 32 (%d)", mini)
+			break
+		}
+		if totalValuesU > math.MaxInt32 {
+			err = fmt.Errorf("too many values: %d", totalValuesU)
+			break
+		}
+		blockSize = int(blockSizeU)
+		numMiniBlocks = int(numMiniBlocksU)
+		totalValues = int(totalValuesU)
 	}
+	return blockSize, numMiniBlocks, totalValues, firstValue, next, err
+}
 
-	return blockSize, numMiniBlocks, totalValues, firstValue, src[i:], err
+// checkBinaryPackedSize rejects a value count before the output buffer is
+// grown. A count whose bytes do not fit in an int cannot be returned. A
+// count the remaining input cannot hold, even when every mini block has bit
+// width zero, is truncated input.
+func checkBinaryPackedSize(totalValues, blockSize, numMiniBlocks, srcLen, dstLen, word int) error {
+	if !outputBytesFit(dstLen, totalValues, word) {
+		return fmt.Errorf("too many values: %d", totalValues)
+	}
+	if !binaryPackedPayloadFits(totalValues, blockSize, numMiniBlocks, srcLen) {
+		return fmt.Errorf("%d missing values: %w", totalValues, io.ErrUnexpectedEOF)
+	}
+	return nil
+}
+
+// outputBytesFit reports whether count values of word bytes fit after dstLen
+// without overflowing an int. A non-positive count does not grow the buffer.
+func outputBytesFit(dstLen, count, word int) bool {
+	if count < 0 || word <= 0 || dstLen < 0 {
+		return false
+	}
+	if count == 0 {
+		return true
+	}
+	if dstLen > math.MaxInt-word {
+		return false
+	}
+	return count <= (math.MaxInt-dstLen)/word
+}
+
+// binaryPackedPayloadFits reports whether srcLen can hold totalValues.
+// The first value lives in the header. Every later block takes at least one
+// byte of min-delta and one byte of bit width per mini block.
+func binaryPackedPayloadFits(totalValues, blockSize, numMiniBlocks, srcLen int) bool {
+	if totalValues <= 1 {
+		return true
+	}
+	if blockSize <= 0 || numMiniBlocks < 0 || srcLen < 0 {
+		return false
+	}
+	remaining := uint64(totalValues - 1)
+	blocks := (remaining + uint64(blockSize) - 1) / uint64(blockSize)
+	per := uint64(numMiniBlocks) + 1
+	hi, need := bits.Mul64(blocks, per)
+	if hi != 0 {
+		return false
+	}
+	return need <= uint64(srcLen)
 }
 
 func decodeBinaryPackedBlock(src []byte, numMiniBlocks int) (minDelta int64, bitWidths, next []byte, err error) {
@@ -458,11 +535,9 @@ func decodeBinaryPackedBlock(src []byte, numMiniBlocks int) (minDelta int64, bit
 	}
 	src = src[n:]
 	if len(src) < numMiniBlocks {
-		bitWidths, next = src, nil
-	} else {
-		bitWidths, next = src[:numMiniBlocks], src[numMiniBlocks:]
+		return 0, nil, src, io.ErrUnexpectedEOF
 	}
-	return minDelta, bitWidths, next, nil
+	return minDelta, src[:numMiniBlocks], src[numMiniBlocks:], nil
 }
 
 func decodeUvarint(buf []byte, what string) (u uint64, n int, err error) {

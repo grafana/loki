@@ -20,7 +20,7 @@ There are two methods for authenticating and connecting Loki to AWS S3. We will 
 ## Considerations
 
 {{< admonition type="caution" >}}
-This guide was accurate at the time it was last updated on **31st October, 2024**.  As cloud providers frequently update their services and offerings, as a best practice, you should refer to the [AWS S3 documentation](https://docs.aws.amazon.com/AmazonS3/latest/userguide/Welcome.html) before creating your buckets and assigning roles.
+This guide was accurate at the time it was last updated on **14th December, 2026**.  As cloud providers frequently update their services and offerings, as a best practice, you should refer to the [AWS S3 documentation](https://docs.aws.amazon.com/AmazonS3/latest/userguide/Welcome.html) before creating your buckets and assigning roles.
 {{< /admonition >}}
 
 - **IAM Role:** The IAM role created in this guide is a basic role that allows Loki to read and write to the S3 bucket. You may wish to add more granular permissions based on your requirements.
@@ -34,7 +34,7 @@ This guide was accurate at the time it was last updated on **31st October, 2024*
 ## Prerequisites
 
 - Helm 3 or above. Refer to [Installing Helm](https://helm.sh/docs/intro/install/). This should be installed on your local machine.
-- Kubernetes 1.25 or later.
+- Kubernetes 1.25 or later (the Helm chart's minimum supported version). This guide's example EKS cluster targets Kubernetes 1.30 or later, this guide's recommended minimum; see [EKS Minimum Requirements](#eks-minimum-requirements) below.
 - A running Kubernetes cluster on AWS. A simple way to get started is by using EKSctl. Refer to [Getting started with EKSctl](https://eksctl.io/).
 - Kubectl installed on your local machine. Refer to [Install and Set Up kubectl](https://kubernetes.io/docs/tasks/tools/install-kubectl/).
 - (Optional) AWS CLI installed on your local machine. Refer to [Installing the AWS CLI](https://docs.aws.amazon.com/cli/latest/userguide/install-cliv2.html). This is required if you plan to use EKSctl to create the EKS cluster and modify the IAM roles and policies locally.
@@ -106,14 +106,10 @@ eksctl utils associate-iam-oidc-provider --cluster loki --approve
 ## Create S3 buckets
 
 {{< admonition type="warning" >}}
- **DO NOT** use the default bucket names;  `chunk`, `ruler` and `admin`. Choose a **unique** name for each bucket. For more information see the following [security update](https://grafana.com/blog/2024/06/27/grafana-security-update-grafana-loki-and-unintended-data-write-attempts-to-amazon-s3-buckets/).
+ **DO NOT** use the default bucket names;  `chunk` and `ruler`. Choose a **unique** name for each bucket. For more information see the following [security update](https://grafana.com/blog/2024/06/27/grafana-security-update-grafana-loki-and-unintended-data-write-attempts-to-amazon-s3-buckets/).
 {{< /admonition >}}
 
 Before deploying Loki, you need to create two S3 buckets; one to store logs (chunks), the second to store alert rules. You can create the bucket using the AWS Management Console or the AWS CLI. The bucket name must be globally unique.
-
-{{< admonition type="note" >}}
-GEL customers will require a third bucket to store the admin data. This bucket is not required for OSS users.
-{{< /admonition >}}
 
 ```bash
 aws s3api create-bucket --bucket  <YOUR CHUNK BUCKET NAME e.g. `loki-aws-dev-chunks`> --region <S3 region your account is on, e.g. `eu-west-2`> --create-bucket-configuration LocationConstraint=<S3 region your account is on, e.g. `eu-west-2`> \
@@ -274,39 +270,34 @@ loki:
         index:
           prefix: loki_index_
           period: 24h
-  storage_config:
-    aws:
-      region: <S3 BUCKET REGION> # for example, eu-west-2  
-      bucketnames: <CHUNK BUCKET NAME> # Your actual S3 bucket name, for example, loki-aws-dev-chunks
-      s3forcepathstyle: false
   ingester:
     chunk_encoding: snappy
   pattern_ingester:
     enabled: true
   limits_config:
-    allow_structured_metadata: true
+    allow_structured_metadata: true # already Loki's default; shown here for clarity
     volume_enabled: true
     retention_period: 672h # 28 days retention
   compactor:
     retention_enabled: true
     delete_request_store: s3
   rulerConfig:
-    enable_api: true
+    enable_api: true # already Loki's default; shown here for clarity
     alertmanager_url: http://prom:9093
 
   querier:
     max_concurrent: 4
 
   storage:
-    type: s3
+    use_thanos_objstore: true
     bucketNames:
       chunks: "<CHUNK BUCKET NAME>" # Your actual S3 bucket name (loki-aws-dev-chunks)
       ruler: "<RULER BUCKET NAME>" # Your actual S3 bucket name (loki-aws-dev-ruler)
-      # admin: "<Insert s3 bucket name>" # Your actual S3 bucket name (loki-aws-dev-admin) - GEL customers only
-    s3:
-      region: <S3 BUCKET REGION> # eu-west-2
-      #insecure: false
-      # s3forcepathstyle: false
+    object_store:
+      type: s3
+      s3:
+        region: <S3 BUCKET REGION> # eu-west-2
+        #insecure: false
 
 serviceAccount:
   create: true
@@ -322,24 +313,28 @@ ingester:
 
 querier:
   replicas: 3
-  maxUnavailable: 2
+  podDisruptionBudget:
+    maxUnavailable: 2
 
 queryFrontend:
   replicas: 2
-  maxUnavailable: 1
+  podDisruptionBudget:
+    maxUnavailable: 1
 
 queryScheduler:
   replicas: 2
 
 distributor:
   replicas: 3
-  maxUnavailable: 2
+  podDisruptionBudget:
+    maxUnavailable: 2
 compactor:
   replicas: 1
 
 indexGateway:
   replicas: 2
-  maxUnavailable: 1
+  podDisruptionBudget:
+    maxUnavailable: 1
 
 patternIngester:
   enabled: true
@@ -347,7 +342,8 @@ patternIngester:
 
 ruler:
   replicas: 1
-  maxUnavailable: 1
+  podDisruptionBudget:
+    maxUnavailable: 1
 
 
 # This exposes the Loki gateway so it can be written to and queried externaly
@@ -395,15 +391,16 @@ It is critical to define a valid `values.yaml` file for the Loki deployment. To 
 - **Loki Config vs. Values Config:**
   - The `values.yaml` file contains a section called `loki`, which contains a direct representation of the Loki configuration file.
   - This section defines the Loki configuration, including the schema, storage, and querier configuration.
-  - The key configuration for chunks is `loki.storage` (type, `bucketNames`, and provider settings such as `loki.storage.s3.region`), which the chart maps into Loki's `common.storage` section. This tells Loki where to store the chunks.
+  - The key configuration for chunks is `loki.storage` (`use_thanos_objstore`, `bucketNames`, and provider settings under `loki.storage.object_store.s3`, such as `region`), which the chart maps into Loki's `common.storage` section using the Thanos-based object storage client. This tells Loki where to store the chunks.
+  - This example sets `loki.storage.use_thanos_objstore: true` to use the Thanos-based object storage client, which is Loki's default client as of 4.0; the Helm chart defaults this setting to `false` for backward compatibility, so it must be set explicitly. There is no separate `storage_config` passthrough section to duplicate, because `loki.storage.object_store` is the single source of truth for chunk storage; the chart derives Loki's `storage_config` for you.
   - The `rulerConfig` section defines ruler-specific settings such as `enable_api` and `alertmanager_url`. Ruler object storage is derived automatically from `loki.storage` and `loki.storage.bucketNames.ruler`.
   - For the full Loki configuration, refer to the [Loki Configuration](https://grafana.com/docs/loki/<LOKI_VERSION>/configure/) documentation.
 
 - **Storage:**
   - Defines where the Helm chart stores data.
-  - Set the type to `s3` since we are using Amazon S3.
+  - Set `object_store.type` to `s3` since we are using Amazon S3.
   - Configure the bucket names for the chunks and ruler to match the buckets created earlier.
-  - The `s3` section specifies the region of the bucket.
+  - The `object_store.s3` section specifies the region of the bucket.
 
 - **Service Account:**
   - The `serviceAccount` section is used to define the IAM role for the Loki service account.
@@ -411,7 +408,7 @@ It is critical to define a valid `values.yaml` file for the Loki deployment. To 
 
 - **Zone-Aware Replication:**
   - The Helm chart enables zone-aware ingester replication by default, which creates three ingester StatefulSets (zone-a, zone-b, zone-c) for faster rollouts.
-  - In this guide, zone-aware replication is explicitly disabled (`ingester.zoneAwareReplication.enabled: false`) for simplicity. For production deployments, consider enabling it to improve rollout resilience.
+  - In this guide, zone-aware replication is explicitly disabled (`ingester.zoneAwareReplication.enabled: false`) for simplicity. For production deployments, consider enabling it to improve rollout resilience. Production use also requires enabling the `rollout-operator` subchart (`rollout_operator.enabled: true`, disabled by default) to coordinate zone rollouts safely. Refer to [Helm chart components](https://grafana.com/docs/loki/<LOKI_VERSION>/setup/install/helm/concepts/#zone-aware-replication) for details.
 
 - **Gateway:**
   - Defines how the Loki gateway will be exposed.
