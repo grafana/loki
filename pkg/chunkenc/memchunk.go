@@ -435,8 +435,10 @@ func newByteChunk(b []byte, blockSize, targetSize int, fromCheckpoint bool) (*Me
 	// Set the correct headblock format based on chunk format
 	bc.headFmt = ChunkHeadFormatFor(version)
 
+	// 4-byte checksum plus 8-byte metas offset
 	trailerLen := 12
 	if version >= ChunkFormatV4 {
+		// four big-endian uint64 values: structured metadata length, structured metadata offset, metas length, metas offset
 		trailerLen = 32
 	}
 	if len(b) < trailerLen {
