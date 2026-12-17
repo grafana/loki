@@ -4,6 +4,9 @@ loki-mixin is a jsonnet library containing a set of Loki monitoring dashboards, 
 
 ## Dashboards
 
+The **Loki / Overview** dashboard uses native histograms for read and write latency by default.
+If your Prometheus setup only scrapes classic histograms, set **Latency metrics** to **classic**.
+
 To test the dashboards against a local grafana & Loki setup perform the following steps.
 
 ### Pre-requisites

@@ -18,12 +18,21 @@ local expr(spec, panel) = spec.elements[panel].spec.data.spec.queries[0].spec.qu
 local links = custom.elements['read-links'].spec.vizConfig.spec.options.content;
 local cluster = oss.variables[1].spec;
 local regional = dashboard(mixin {
-  _config+: { per_cluster_label: 'region', per_namespace_label: 'ns' },
+  _config+: { per_cluster_label: 'region', per_namespace_label: 'ns', per_job_label: 'service' },
   _overview+: { config+: { datasource: 'metrics-uid' } },
 }).spec;
 assert regional.variables[2].spec.query.spec.query == 'label_values(loki_build_info{region=~"$cluster"}, ns)';
 assert regional.variables[2].spec.query.datasource.name == 'metrics-uid';
 assert regional.elements.status.spec.data.spec.queries[0].spec.query.datasource.name == 'metrics-uid';
+local mode = oss.variables[3].spec;
+assert mode.name == 'latency_metrics' && mode.current.value == '-1';
+local latencyQueries(spec, name) = [q.spec.query.spec.expr for q in spec.elements[name].spec.data.spec.queries];
+local reads = latencyQueries(oss, 'read-latency');
+assert std.length(reads) == 6 && std.all([contains(q, '$latency_metrics') for q in reads]);
+assert contains(reads[0], 'histogram_quantile(') && contains(reads[0], 'rate(loki_request_duration_seconds{');
+assert contains(reads[1], 'cluster_job_route:loki_request_duration_seconds_bucket:sum_rate');
+assert contains(reads[4], 'histogram_avg(');
+assert contains(latencyQueries(regional, 'write-latency')[1], 'rate(loki_request_duration_seconds_bucket{');
 assert cluster.multi && cluster.includeAll && cluster.current.value == ['$__all'];
 assert contains(oss.variables[2].spec.query.spec.query, 'cluster=~"$cluster"');
 assert dashboard(mixin).metadata.name == std.md5(filename);
@@ -38,5 +47,5 @@ assert custom.layout.spec.rows[1].spec.title == 'Custom writes';
 assert custom.layout.spec.rows[0].spec.layout.spec.items[0].spec.element.name == 'alerts';
 assert custom.elements.status == oss.elements.status;
 assert contains(links, '/d/details?') && contains(links, '/d/reads?');
-assert contains(expr(dashboard(mixin { _config+: { per_job_label: 'service' } }).spec, 'write-latency'), 'service=~');
+assert contains(expr(regional, 'write-latency'), 'service=~');
 true
