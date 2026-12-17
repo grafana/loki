@@ -147,7 +147,7 @@ func testLogCompactionSortSchemaGroup(t *testing.T, indexGroups []sortSchemaInde
 	window := time.Date(2026, 5, 14, 0, 0, 0, 0, time.UTC).Truncate(metastore.MetastoreWindowSize)
 	base := window.Add(time.Hour)
 
-	bucket := compactortest.NewBucket()
+	bucket := objstore.NewInMemBucket()
 	var sourceLines []string
 	var tocIndexes []testIndex
 	for i, group := range indexGroups {
@@ -1020,7 +1020,7 @@ func testCompactLegacyObjects(t *testing.T) {
 	schema := []string{"label:cluster"}
 	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	window := base.Truncate(metastore.MetastoreWindowSize)
-	bucket := compactortest.NewBucket()
+	bucket := objstore.NewInMemBucket()
 
 	var (
 		sourcePaths []string

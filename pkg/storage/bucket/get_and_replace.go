@@ -1,0 +1,128 @@
+package bucket
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"slices"
+
+	"github.com/thanos-io/objstore"
+
+	"github.com/grafana/loki/v3/pkg/util"
+)
+
+// ErrConditionalWriteUnsupported means that GetAndReplace cannot detect a
+// concurrent writer for the object. Either the bucket does not support the
+// IfMatch and IfNotExists upload options, or it keeps no version for the
+// object.
+var ErrConditionalWriteUnsupported = errors.New("bucket does not support conditional writes")
+
+// errObjectChanged marks an error of GetAndReplace that means another writer
+// changed the object after GetAndReplace read it.
+var errObjectChanged = errors.New("object changed after it was read")
+
+// GetAndReplace replaces the object at name with the object that replace
+// returns.
+//
+// GetAndReplace calls replace with the stored object, or with nil if no object
+// is stored. replace must close a non-nil existing reader. GetAndReplace
+// closes the reader that replace returns.
+//
+// The write succeeds only if no other writer changed the object after
+// GetAndReplace read it. Otherwise GetAndReplace writes nothing and returns an
+// error for which IsConditionalWriteConflict reports true. The caller can then
+// call GetAndReplace again. If bkt does not support conditional writes,
+// GetAndReplace returns an error that wraps ErrConditionalWriteUnsupported and
+// does not call replace.
+//
+// GetAndReplace reads the version of the object before the object itself. A
+// write between the two reads then makes the conditional write fail, so the
+// write never drops a change that replace did not see.
+//
+// S3 and the filesystem bucket have one exception, because they derive the
+// version from the content. If another writer changes the object between the
+// two reads and then stores the first content again before the write, the
+// write succeeds. It drops the change that restored the first content.
+//
+// The filesystem bucket stores the version of an object as a checksum in an
+// extended attribute. Some objects lack that attribute. The first write to
+// such an object succeeds and stores the checksum. A concurrent write that
+// read the object before that first write then fails as a conflict. On other
+// buckets, an object without a version makes GetAndReplace return an error
+// that wraps ErrConditionalWriteUnsupported. GetAndReplace then does not call
+// replace.
+//
+// The replacement must report its size to objstore.TryToGetSize. Otherwise
+// GetAndReplace returns an error and writes nothing. The S3 bucket sends a
+// conditional write as a single PutObject, which needs the size. Without it,
+// the S3 bucket reads the whole body into memory and logs a warning.
+func GetAndReplace(ctx context.Context, bkt objstore.Bucket, name string, replace func(existing io.ReadCloser) (io.ReadCloser, error)) (err error) {
+	supported := bkt.SupportedObjectUploadOptions()
+	if !slices.Contains(supported, objstore.IfMatch) || !slices.Contains(supported, objstore.IfNotExists) {
+		return fmt.Errorf("%w: provider %s", ErrConditionalWriteUnsupported, bkt.Provider())
+	}
+
+	existing, condition, err := readForReplace(ctx, bkt, name)
+	if err != nil {
+		return err
+	}
+
+	replacement, err := replace(existing)
+	if err != nil {
+		return err
+	}
+	if replacement == nil {
+		return fmt.Errorf("replacing %s: replace returned no object", name)
+	}
+	defer util.CloseAndHandleError(replacement, &err)
+
+	if _, err := objstore.TryToGetSize(replacement); err != nil {
+		return fmt.Errorf("replacing %s: replacement does not report its size: %w", name, err)
+	}
+
+	err = bkt.Upload(ctx, name, replacement, condition...)
+	// The filesystem bucket also reports fs.ErrExist as a failed condition. It
+	// returns that error when the swap file of another upload exists. A crashed
+	// upload leaves that file behind, and every later upload fails until an
+	// operator removes it. The error must not look like a conflict, so that
+	// callers log its cause.
+	if err != nil && bkt.IsConditionNotMetErr(err) && !errors.Is(err, fs.ErrExist) {
+		return fmt.Errorf("%w: %w", errObjectChanged, err)
+	}
+	return err
+}
+
+// readForReplace returns the stored object at name, or nil if no object is
+// stored. It also returns the upload options that make a later write succeed
+// only if the object stays as read.
+func readForReplace(ctx context.Context, bkt objstore.Bucket, name string) (io.ReadCloser, []objstore.ObjectUploadOption, error) {
+	attrs, err := bkt.Attributes(ctx, name)
+	if err != nil {
+		if bkt.IsObjNotFoundErr(err) {
+			return nil, []objstore.ObjectUploadOption{objstore.WithIfNotExists()}, nil
+		}
+		return nil, nil, err
+	}
+	if attrs.Version == nil && bkt.Provider() != objstore.FILESYSTEM {
+		return nil, nil, fmt.Errorf("%w: provider %s keeps no version for %s", ErrConditionalWriteUnsupported, bkt.Provider(), name)
+	}
+
+	existing, err := bkt.Get(ctx, name)
+	if err != nil {
+		if bkt.IsObjNotFoundErr(err) {
+			return nil, nil, fmt.Errorf("%w: deleted: %w", errObjectChanged, err)
+		}
+		return nil, nil, err
+	}
+
+	if attrs.Version == nil {
+		// The filesystem bucket accepts any ETag condition for an object
+		// without a stored checksum, and it stores one on each write. An empty
+		// ETag never equals a stored checksum. So the write succeeds only if no
+		// other writer stored a checksum after the read.
+		return existing, []objstore.ObjectUploadOption{objstore.WithIfMatch(&objstore.ObjectVersion{Type: objstore.ETag, Value: ""})}, nil
+	}
+	return existing, []objstore.ObjectUploadOption{objstore.WithIfMatch(attrs.Version)}, nil
+}

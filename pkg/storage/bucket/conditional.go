@@ -13,12 +13,15 @@ import (
 // it. The store wrote nothing in that case, so the caller can read the object
 // again and retry.
 //
-// It recognizes the errors of the S3 and GCS clients. Other backends do not
-// return such an error: the filesystem bucket locks the file instead, and the
-// in-memory bucket does not check the condition.
+// It recognizes the conflicts that GetAndReplace reports for any bucket, and
+// the conflict errors of the S3 and GCS clients.
 func IsConditionalWriteConflict(err error) bool {
 	if err == nil {
 		return false
+	}
+
+	if errors.Is(err, errObjectChanged) {
+		return true
 	}
 
 	if s3Err, ok := errors.AsType[minio.ErrorResponse](err); ok {

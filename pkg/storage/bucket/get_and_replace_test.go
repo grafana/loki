@@ -1,0 +1,283 @@
+package bucket
+
+import (
+	"context"
+	"errors"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+	"github.com/thanos-io/objstore"
+	thanosfs "github.com/thanos-io/objstore/providers/filesystem"
+)
+
+func TestGetAndReplace(t *testing.T) {
+	t.Run("creates the object and gives replace nil when no object is stored", func(t *testing.T) {
+		bkt := objstore.NewInMemBucket()
+
+		var gotExisting bool
+		err := GetAndReplace(t.Context(), bkt, "obj", func(existing io.ReadCloser) (io.ReadCloser, error) {
+			gotExisting = existing != nil
+			return objstore.NopCloserWithSize(strings.NewReader("new")), nil
+		})
+		require.NoError(t, err)
+		require.False(t, gotExisting)
+		require.Equal(t, "new", readObject(t, bkt, "obj"))
+	})
+
+	t.Run("gives replace the stored object and stores the replacement", func(t *testing.T) {
+		bkt := objstore.NewInMemBucket()
+		require.NoError(t, bkt.Upload(t.Context(), "obj", strings.NewReader("old")))
+
+		err := GetAndReplace(t.Context(), bkt, "obj", appendSuffix("+new"))
+		require.NoError(t, err)
+		require.Equal(t, "old+new", readObject(t, bkt, "obj"))
+	})
+
+	t.Run("returns a conflict and keeps the other write when another writer replaces the object during replace", func(t *testing.T) {
+		bkt := objstore.NewInMemBucket()
+		require.NoError(t, bkt.Upload(t.Context(), "obj", strings.NewReader("old")))
+
+		err := GetAndReplace(t.Context(), bkt, "obj", func(existing io.ReadCloser) (io.ReadCloser, error) {
+			require.NoError(t, bkt.Upload(t.Context(), "obj", strings.NewReader("other")))
+			return appendSuffix("+new")(existing)
+		})
+		require.True(t, IsConditionalWriteConflict(err), "got error %v", err)
+		require.Equal(t, "other", readObject(t, bkt, "obj"))
+	})
+
+	t.Run("returns a conflict and keeps the other write when another writer creates the object during replace", func(t *testing.T) {
+		bkt := objstore.NewInMemBucket()
+
+		err := GetAndReplace(t.Context(), bkt, "obj", func(io.ReadCloser) (io.ReadCloser, error) {
+			require.NoError(t, bkt.Upload(t.Context(), "obj", strings.NewReader("other")))
+			return objstore.NopCloserWithSize(strings.NewReader("new")), nil
+		})
+		require.True(t, IsConditionalWriteConflict(err), "got error %v", err)
+		require.Equal(t, "other", readObject(t, bkt, "obj"))
+	})
+
+	t.Run("returns a conflict when another writer replaces the object between the version read and the object read", func(t *testing.T) {
+		inner := objstore.NewInMemBucket()
+		require.NoError(t, inner.Upload(t.Context(), "obj", strings.NewReader("old")))
+		bkt := &beforeGetBucket{Bucket: inner, hook: func() {
+			require.NoError(t, inner.Upload(t.Context(), "obj", strings.NewReader("other")))
+		}}
+
+		err := GetAndReplace(t.Context(), bkt, "obj", appendSuffix("+new"))
+		require.True(t, IsConditionalWriteConflict(err), "got error %v", err)
+		require.Equal(t, "other", readObject(t, inner, "obj"))
+	})
+
+	t.Run("returns a conflict without calling replace when another writer deletes the object between the version read and the object read", func(t *testing.T) {
+		inner := objstore.NewInMemBucket()
+		require.NoError(t, inner.Upload(t.Context(), "obj", strings.NewReader("old")))
+		bkt := &beforeGetBucket{Bucket: inner, hook: func() {
+			require.NoError(t, inner.Delete(t.Context(), "obj"))
+		}}
+
+		err := GetAndReplace(t.Context(), bkt, "obj", failIfCalled(t))
+		require.True(t, IsConditionalWriteConflict(err), "got error %v", err)
+	})
+
+	t.Run("returns the Get error without calling replace or writing when reading the object fails", func(t *testing.T) {
+		inner := objstore.NewInMemBucket()
+		require.NoError(t, inner.Upload(t.Context(), "obj", strings.NewReader("old")))
+		readErr := errors.New("read failed")
+		bkt := &failingGetBucket{Bucket: inner, err: readErr}
+
+		err := GetAndReplace(t.Context(), bkt, "obj", failIfCalled(t))
+		require.ErrorIs(t, err, readErr)
+		require.False(t, IsConditionalWriteConflict(err))
+		require.Equal(t, "old", readObject(t, inner, "obj"))
+	})
+
+	t.Run("returns ErrConditionalWriteUnsupported without calling replace or writing when a bucket other than the filesystem bucket keeps no version", func(t *testing.T) {
+		inner := objstore.NewInMemBucket()
+		require.NoError(t, inner.Upload(t.Context(), "obj", strings.NewReader("old")))
+		bkt := &unversionedBucket{Bucket: inner}
+
+		err := GetAndReplace(t.Context(), bkt, "obj", failIfCalled(t))
+		require.ErrorIs(t, err, ErrConditionalWriteUnsupported)
+		require.Equal(t, "old", readObject(t, inner, "obj"))
+	})
+
+	t.Run("returns the replace error without a write", func(t *testing.T) {
+		bkt := objstore.NewInMemBucket()
+		replaceErr := errors.New("replace failed")
+
+		err := GetAndReplace(t.Context(), bkt, "obj", func(io.ReadCloser) (io.ReadCloser, error) {
+			return nil, replaceErr
+		})
+		require.ErrorIs(t, err, replaceErr)
+		require.False(t, IsConditionalWriteConflict(err))
+		exists, err := bkt.Exists(t.Context(), "obj")
+		require.NoError(t, err)
+		require.False(t, exists)
+	})
+
+	t.Run("returns an error without a write when replace returns no object", func(t *testing.T) {
+		bkt := objstore.NewInMemBucket()
+
+		err := GetAndReplace(t.Context(), bkt, "obj", func(io.ReadCloser) (io.ReadCloser, error) {
+			return nil, nil
+		})
+		require.ErrorContains(t, err, "replace returned no object")
+		exists, err := bkt.Exists(t.Context(), "obj")
+		require.NoError(t, err)
+		require.False(t, exists)
+	})
+
+	t.Run("returns ErrConditionalWriteUnsupported without calling replace when the bucket has no conditional writes", func(t *testing.T) {
+		bkt := &unconditionalBucket{Bucket: objstore.NewInMemBucket()}
+
+		err := GetAndReplace(t.Context(), bkt, "obj", failIfCalled(t))
+		require.ErrorIs(t, err, ErrConditionalWriteUnsupported)
+	})
+
+	t.Run("returns an error without a write when the replacement does not report its size", func(t *testing.T) {
+		bkt := objstore.NewInMemBucket()
+
+		err := GetAndReplace(t.Context(), bkt, "obj", func(io.ReadCloser) (io.ReadCloser, error) {
+			return io.NopCloser(strings.NewReader("content")), nil
+		})
+		require.ErrorContains(t, err, "replacement does not report its size")
+		require.False(t, IsConditionalWriteConflict(err))
+		exists, err := bkt.Exists(t.Context(), "obj")
+		require.NoError(t, err)
+		require.False(t, exists)
+	})
+
+	t.Run("returns a conflict on a filesystem bucket when another writer replaces the object during replace", func(t *testing.T) {
+		bkt, _ := newFilesystemBucket(t)
+		require.NoError(t, bkt.Upload(t.Context(), "dir/obj", strings.NewReader("old")))
+
+		err := GetAndReplace(t.Context(), bkt, "dir/obj", func(existing io.ReadCloser) (io.ReadCloser, error) {
+			require.NoError(t, bkt.Upload(t.Context(), "dir/obj", strings.NewReader("other")))
+			return appendSuffix("+new")(existing)
+		})
+		require.True(t, IsConditionalWriteConflict(err), "got error %v", err)
+		require.Equal(t, "other", readObject(t, bkt, "dir/obj"))
+	})
+
+	t.Run("returns an error that is not a conflict when a crashed filesystem upload left its swap file", func(t *testing.T) {
+		bkt, root := newFilesystemBucket(t)
+		require.NoError(t, bkt.Upload(t.Context(), "dir/obj", strings.NewReader("old")))
+		require.NoError(t, os.WriteFile(filepath.Join(root, "dir", "obj.swap"), nil, 0o600))
+
+		err := GetAndReplace(t.Context(), bkt, "dir/obj", appendSuffix("+new"))
+		require.ErrorIs(t, err, fs.ErrExist)
+		require.False(t, IsConditionalWriteConflict(err))
+		require.Equal(t, "old", readObject(t, bkt, "dir/obj"))
+	})
+
+	t.Run("replaces a filesystem object that has no version", func(t *testing.T) {
+		bkt, root := newFilesystemBucket(t)
+		require.NoError(t, os.MkdirAll(filepath.Join(root, "dir"), 0o750))
+		require.NoError(t, os.WriteFile(filepath.Join(root, "dir", "obj"), []byte("old"), 0o600))
+
+		err := GetAndReplace(t.Context(), bkt, "dir/obj", appendSuffix("+new"))
+		require.NoError(t, err)
+		require.Equal(t, "old+new", readObject(t, bkt, "dir/obj"))
+	})
+
+	t.Run("returns a conflict and keeps the other write when another writer replaces a filesystem object that had no version during replace", func(t *testing.T) {
+		bkt, root := newFilesystemBucket(t)
+		require.NoError(t, os.MkdirAll(filepath.Join(root, "dir"), 0o750))
+		require.NoError(t, os.WriteFile(filepath.Join(root, "dir", "obj"), []byte("old"), 0o600))
+
+		err := GetAndReplace(t.Context(), bkt, "dir/obj", func(existing io.ReadCloser) (io.ReadCloser, error) {
+			require.NoError(t, GetAndReplace(t.Context(), bkt, "dir/obj", appendSuffix("+other")))
+			return appendSuffix("+new")(existing)
+		})
+		require.True(t, IsConditionalWriteConflict(err), "got error %v", err)
+		require.Equal(t, "old+other", readObject(t, bkt, "dir/obj"))
+	})
+}
+
+// newFilesystemBucket returns a filesystem bucket and its root directory. It
+// skips the test if the filesystem has no extended attributes, because the
+// bucket then has no conditional writes.
+func newFilesystemBucket(t *testing.T) (*thanosfs.Bucket, string) {
+	t.Helper()
+	root := t.TempDir()
+	bkt, err := thanosfs.NewBucket(root)
+	require.NoError(t, err)
+	if len(bkt.SupportedObjectUploadOptions()) == 0 {
+		t.Skip("the filesystem has no extended attributes, so the filesystem bucket has no conditional writes")
+	}
+	return bkt, root
+}
+
+func appendSuffix(suffix string) func(io.ReadCloser) (io.ReadCloser, error) {
+	return func(existing io.ReadCloser) (io.ReadCloser, error) {
+		defer existing.Close()
+		data, err := io.ReadAll(existing)
+		if err != nil {
+			return nil, err
+		}
+		return objstore.NopCloserWithSize(strings.NewReader(string(data) + suffix)), nil
+	}
+}
+
+func failIfCalled(t *testing.T) func(io.ReadCloser) (io.ReadCloser, error) {
+	return func(io.ReadCloser) (io.ReadCloser, error) {
+		t.Fatal("replace must not be called")
+		return nil, nil
+	}
+}
+
+func readObject(t *testing.T, bkt objstore.BucketReader, name string) string {
+	t.Helper()
+	rc, err := bkt.Get(t.Context(), name)
+	require.NoError(t, err)
+	defer rc.Close()
+	data, err := io.ReadAll(rc)
+	require.NoError(t, err)
+	return string(data)
+}
+
+// beforeGetBucket runs hook before each Get call.
+type beforeGetBucket struct {
+	objstore.Bucket
+	hook func()
+}
+
+func (b *beforeGetBucket) Get(ctx context.Context, name string) (io.ReadCloser, error) {
+	b.hook()
+	return b.Bucket.Get(ctx, name)
+}
+
+// failingGetBucket returns err from every Get call.
+type failingGetBucket struct {
+	objstore.Bucket
+	err error
+}
+
+func (b *failingGetBucket) Get(context.Context, string) (io.ReadCloser, error) {
+	return nil, b.err
+}
+
+// unversionedBucket returns object attributes without a version.
+type unversionedBucket struct {
+	objstore.Bucket
+}
+
+func (b *unversionedBucket) Attributes(ctx context.Context, name string) (objstore.ObjectAttributes, error) {
+	attrs, err := b.Bucket.Attributes(ctx, name)
+	attrs.Version = nil
+	return attrs, err
+}
+
+// unconditionalBucket supports no conditional upload option.
+type unconditionalBucket struct {
+	objstore.Bucket
+}
+
+func (*unconditionalBucket) SupportedObjectUploadOptions() []objstore.ObjectUploadOptionType {
+	return []objstore.ObjectUploadOptionType{objstore.ContentType}
+}

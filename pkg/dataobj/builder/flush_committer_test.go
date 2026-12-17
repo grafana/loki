@@ -463,7 +463,7 @@ func TestFlushCommitter_Concurrency(t *testing.T) {
 
 		require.NoError(t, flush.committer.Flush(t.Context(), builders, "test", 7))
 		require.Equal(t, []int64{7}, flush.offsets.offsets)
-		require.Len(t, flush.bucket.tocPaths(), len(tenants))
+		require.Len(t, flush.tocBucket.tocPaths(), len(tenants))
 	})
 
 	t.Run("should start the builders in the given order when the concurrency is 1", func(t *testing.T) {
