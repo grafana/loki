@@ -70,6 +70,11 @@ var blockCRCTable = crc32.MakeTable(crc32.Castagnoli)
 // this version does not read: its checkpoints hold the blocks.
 var errBadBlock = errors.New("the checkpoint references a block of a block store")
 
+// errCorruptChunkFile means a chunk file does not hold what was written to it,
+// as after a write that failed in the kernel's writeback: the chunk is lost
+// here, and only consuming its records again, after a restart, rebuilds it.
+var errCorruptChunkFile = errors.New("a chunk file does not hold what was written to it; restart the chunk-builder to build the chunk again from Kafka")
+
 // errNoHeadRoom means a chunk file cannot hold more of its chunk's head, which
 // then moves to the heap until its next cut.
 var errNoHeadRoom = errors.New("the chunk file cannot hold more of the head")
@@ -126,6 +131,10 @@ type chunkBlockStore interface {
 	// encodedOnHeap counts an encoded chunk that outgrew its area, and so
 	// moved to the heap.
 	encodedOnHeap()
+	// verify checks that the store holds the chunk's blocks as they were
+	// stored, first syncing them to disk if sync, which reports any write
+	// that failed since, and returns errCorruptChunkFile if not.
+	verify(sync bool) error
 	// close frees the store once nothing reads the chunk any more: its
 	// blocks were released, its encoded form uploaded, and it is never read
 	// again.
@@ -202,6 +211,15 @@ type chunkFile struct {
 	// reserved on disk.
 	next, live, encoded, head, symbols int
 	closed                             bool
+	// sums holds the CRC32C of every live block when it was stored, by the
+	// offset of its header, so verify can tell a block that the file lost.
+	sums map[int]blockSum
+}
+
+// blockSum is the size and CRC32C of a stored block.
+type blockSum struct {
+	n   int
+	crc uint32
 }
 
 var (
@@ -306,6 +324,7 @@ func (b blocksOnly) Store(blk []byte) (chunkenc.BlockRef, []byte) { return b.f.S
 func (b blocksOnly) Release(ref chunkenc.BlockRef, n int)         { b.f.Release(ref, n) }
 func (b blocksOnly) encodeArea(n int) []byte                      { return b.f.encodeArea(n) }
 func (b blocksOnly) encodedOnHeap()                               { b.f.encodedOnHeap() }
+func (b blocksOnly) verify(sync bool) error                       { return b.f.verify(sync) }
 func (b blocksOnly) close()                                       { b.f.close() }
 
 // headsOnly is a chunk file that holds its chunk's head but not its symbols.
@@ -342,8 +361,9 @@ func (f *chunkFile) Store(b []byte) (chunkenc.BlockRef, []byte) {
 		return 0, b
 	}
 	var header [blockHeaderSize]byte
+	sum := crc32.Checksum(b, blockCRCTable)
 	binary.LittleEndian.PutUint32(header[:4], uint32(n))
-	binary.LittleEndian.PutUint32(header[4:], crc32.Checksum(b, blockCRCTable))
+	binary.LittleEndian.PutUint32(header[4:], sum)
 	off := f.next
 	_, err := f.f.WriteAt(header[:], int64(off))
 	if err == nil {
@@ -354,6 +374,10 @@ func (f *chunkFile) Store(b []byte) (chunkenc.BlockRef, []byte) {
 		f.store.fallback(blockFallbackBlock, blockFallbackError)
 		return 0, b
 	}
+	if f.sums == nil {
+		f.sums = map[int]blockSum{}
+	}
+	f.sums[off] = blockSum{n: n, crc: sum}
 	f.next += size
 	f.live += size
 	f.store.addLive(size)
@@ -608,6 +632,34 @@ func (f *chunkFile) Release(ref chunkenc.BlockRef, n int) {
 	}
 	f.live -= size
 	f.store.addLive(-size)
+	delete(f.sums, int(ref)-1)
+}
+
+// verify implements chunkBlockStore. A kernel that fails to write a page back
+// marks it clean, so once it is reclaimed, the mapping reads zeros or stale
+// bytes, which checksums computed from the mapping would not show.
+func (f *chunkFile) verify(sync bool) error {
+	f.mtx.Lock()
+	defer f.mtx.Unlock()
+	if f.data == nil {
+		return nil
+	}
+	if sync {
+		if err := f.f.Sync(); err != nil {
+			f.store.metrics.blockStoreCorruptChunks.Inc()
+			level.Error(f.store.logger).Log("msg", "a chunk file failed to sync, so its chunk is not uploaded", "stream", f.key, "err", err)
+			return fmt.Errorf("%w: %v", errCorruptChunkFile, err)
+		}
+	}
+	for off, b := range f.sums {
+		start := off + blockHeaderSize
+		if crc32.Checksum(f.data[start:start+b.n], blockCRCTable) != b.crc {
+			f.store.metrics.blockStoreCorruptChunks.Inc()
+			level.Error(f.store.logger).Log("msg", "a block of a chunk file does not match its checksum, so its chunk is not uploaded", "stream", f.key, "offset", off)
+			return errCorruptChunkFile
+		}
+	}
+	return nil
 }
 
 // close implements chunkBlockStore: it unmaps and removes the file. Nothing

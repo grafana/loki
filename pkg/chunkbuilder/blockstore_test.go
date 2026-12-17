@@ -492,6 +492,118 @@ func TestBlockStore_AFailedReservationLeavesFileCreationAlone(t *testing.T) {
 	require.Zero(t, testutil.ToFloat64(m.blockStoreFallbacks.WithLabelValues(blockFallbackBlock, blockFallbackError)))
 }
 
+// A chunk file that lost a block, as after a write that failed in the
+// kernel's writeback, fails verify, until the block is released.
+func TestBlockStore_VerifyFindsALostBlock(t *testing.T) {
+	s, m := newTestBlockStore(t, 8192, 10)
+	f := s.forChunk(1).(*chunkFile)
+	require.NoError(t, f.verify(true), "a file without blocks")
+	ref, b := f.Store(testBlock(rand.New(rand.NewPCG(18, 19)), 1000))
+	require.NotZero(t, ref)
+	require.NoError(t, f.verify(true))
+	loseByte(f, ref)
+	require.ErrorIs(t, f.verify(false), errCorruptChunkFile)
+	require.Equal(t, 1.0, testutil.ToFloat64(m.blockStoreCorruptChunks))
+	f.Release(ref, len(b))
+	require.NoError(t, f.verify(true), "nothing reads a released block")
+}
+
+// loseByte changes a byte of the block at ref in f, as a page that the kernel
+// failed to write back and reclaimed reads back other bytes.
+func loseByte(f *chunkFile, ref chunkenc.BlockRef) {
+	f.data[int(ref)-1+blockHeaderSize] ^= 0xff
+}
+
+// newLosingBuilder returns a builder with a real block store whose stream has
+// a finalized chunk with blocks in its file, waiting for its flush, and the
+// chunk's file.
+func newLosingBuilder(t *testing.T) (*testBuilder, *metrics, *stream, *chunkFile) {
+	cfg := testBuilderConfig(t)
+	cfg.BlockSize, cfg.TargetChunkSize = 1<<10, 4<<10
+	b, m := newTestBuilder(t, cfg, testSchemaConfig("2020-10-24:v13"))
+	store, _ := newTestBlockStore(t, blockFileSize(cfg.TargetChunkSize), 100)
+	store.metrics = m
+	b.blockStores = store
+	ls := labels.FromStrings("app", "a")
+	rng := rand.New(rand.NewPCG(28, 29))
+	for i := 0; ; i++ {
+		b.mtx.Lock()
+		finalized := len(b.ops) > 0
+		b.mtx.Unlock()
+		if finalized {
+			break
+		}
+		pushEntries(t, b, "tenant", ls, base, entry(base.Add(time.Duration(i)*time.Millisecond), fmt.Sprintf("line %d %x", i, testBlock(rng, 60))))
+	}
+	s := b.tenantList()[0].streamList()[0]
+	f := s.chunks[0].store.(*chunkFile)
+	require.NotEmpty(t, f.sums)
+	return b, m, s, f
+}
+
+// A finalized chunk whose file lost a block is never uploaded: its flush
+// fails, so the chunk holds back the low watermark until a restart builds it
+// again.
+func TestBlockStore_AChunkThatLostABlockIsNotUploaded(t *testing.T) {
+	b, m, s, f := newLosingBuilder(t)
+	for off := range f.sums {
+		loseByte(f, chunkenc.BlockRef(off+1))
+		break
+	}
+	b.mtx.Lock()
+	op := b.ops[0]
+	b.mtx.Unlock()
+	require.ErrorIs(t, b.flusher.flushStream(context.Background(), op), errCorruptChunkFile)
+	require.Empty(t, b.writer.uploaded())
+	require.Positive(t, testutil.ToFloat64(m.blockStoreCorruptChunks))
+	require.False(t, s.chunks[0].flushed)
+}
+
+// An encoded chunk that lost bytes while it waited for its upload is encoded
+// again from its blocks, and the next attempt uploads the chunk it should.
+func TestBlockStore_ALostEncodedChunkIsEncodedAgain(t *testing.T) {
+	b, m, s, _ := newLosingBuilder(t)
+	c := s.chunks[0]
+	encoded, err := b.flusher.encodeOnce("tenant", s, c)
+	require.NoError(t, err)
+	want, err := encoded.Encoded()
+	require.NoError(t, err)
+	want = bytes.Clone(want)
+	bs, err := encoded.Encoded()
+	require.NoError(t, err)
+	bs[len(bs)/2] ^= 0xff
+
+	b.mtx.Lock()
+	op := b.ops[0]
+	b.mtx.Unlock()
+	require.ErrorIs(t, b.flusher.flushStream(context.Background(), op), errCorruptChunkFile)
+	require.Nil(t, c.encoded, "the next attempt encodes it again")
+	require.Equal(t, 1.0, testutil.ToFloat64(m.blockStoreCorruptChunks))
+
+	var sent []byte
+	b.writer.onPut = func(ch chunk.Chunk) {
+		got, err := ch.Encoded()
+		require.NoError(t, err)
+		sent = bytes.Clone(got)
+	}
+	require.NoError(t, b.flusher.flushStream(context.Background(), op))
+	require.Equal(t, want, sent)
+}
+
+// A checkpoint never holds a block that its chunk file lost, which a restore
+// would build into a chunk.
+func TestBlockStore_ACheckpointRefusesALostBlock(t *testing.T) {
+	_, _, s, f := newLosingBuilder(t)
+	for off := range f.sums {
+		loseByte(f, chunkenc.BlockRef(off+1))
+		break
+	}
+	w, err := createCheckpoint(t.TempDir(), 1, testCheckpointHeader())
+	require.NoError(t, err)
+	defer w.abort()
+	require.ErrorIs(t, s.writeCheckpoint(w, 0), errCorruptChunkFile)
+}
+
 // A release of a block that a file does not hold is counted and ignored.
 func TestBlockStore_IgnoresBadReleases(t *testing.T) {
 	s, m := newTestBlockStore(t, 4096, 10)

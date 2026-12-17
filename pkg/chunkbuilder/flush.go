@@ -3,6 +3,7 @@ package chunkbuilder
 import (
 	"context"
 	"fmt"
+	"hash/crc32"
 	"math/rand" //#nosec G404 -- The sweep's jitter is not security-sensitive. -- nosemgrep: math-random-used
 	"sync"
 	"time"
@@ -278,6 +279,16 @@ func (f *flusher) flushChunk(ctx context.Context, tenant string, s *stream, c *c
 	if err != nil {
 		return 0, err
 	}
+	// An encoded chunk in a chunk file can lose its bytes to a failed write
+	// to disk while it waits for an upload, so every attempt checks them.
+	if err := verifyEncoded(encoded); err != nil {
+		f.metrics.blockStoreCorruptChunks.Inc()
+		level.Error(f.logger).Log("msg", "an encoded chunk does not match its checksum, so it is encoded again", "err", err)
+		c.encodeMtx.Lock()
+		c.encoded = nil
+		c.encodeMtx.Unlock()
+		return 0, err
+	}
 	if err := f.writer.PutChunks(ctx, []chunk.Chunk{*encoded}); err != nil {
 		return 0, err
 	}
@@ -287,6 +298,19 @@ func (f *flusher) flushChunk(ctx context.Context, tenant string, s *stream, c *c
 	gen := f.index(tenant, s.labels, s.fp, c.meta)
 	f.observe(c)
 	return gen, nil
+}
+
+// verifyEncoded checks that the bytes of ch are those it was encoded to,
+// whose CRC32C its checksum holds.
+func verifyEncoded(ch *chunk.Chunk) error {
+	b, err := ch.Encoded()
+	if err != nil {
+		return err
+	}
+	if crc32.Checksum(b, blockCRCTable) != ch.Checksum {
+		return errCorruptChunkFile
+	}
+	return nil
 }
 
 // encodeOnce returns c encoded, encoding it the first time. It reads the index

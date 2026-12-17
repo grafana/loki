@@ -137,6 +137,8 @@ func (c *poisonChunk) encodeArea(n int) []byte {
 	return c.area[:n:n]
 }
 
+func (c *poisonChunk) verify(bool) error { return nil }
+
 func (c *poisonChunk) encodedOnHeap() {
 	c.mtx.Lock()
 	defer c.mtx.Unlock()

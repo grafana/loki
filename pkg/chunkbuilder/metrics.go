@@ -118,13 +118,14 @@ type metrics struct {
 	checkpointRestoredChunks prometheus.Gauge
 
 	// Block store.
-	blockStoreLiveBytes    prometheus.Gauge
-	blockStoreFiles        prometheus.Gauge
-	blockStoreEncodedBytes prometheus.Gauge
-	blockStoreHeadBytes    prometheus.Gauge
-	blockStoreSymbolsBytes prometheus.Gauge
-	blockStoreFallbacks    *prometheus.CounterVec
-	blockStoreBadReleases  prometheus.Counter
+	blockStoreLiveBytes     prometheus.Gauge
+	blockStoreFiles         prometheus.Gauge
+	blockStoreEncodedBytes  prometheus.Gauge
+	blockStoreHeadBytes     prometheus.Gauge
+	blockStoreSymbolsBytes  prometheus.Gauge
+	blockStoreCorruptChunks prometheus.Counter
+	blockStoreFallbacks     *prometheus.CounterVec
+	blockStoreBadReleases   prometheus.Counter
 }
 
 func newMetrics(reg prometheus.Registerer) *metrics {
@@ -422,6 +423,10 @@ func newMetrics(reg prometheus.Registerer) *metrics {
 	m.blockStoreSymbolsBytes = promauto.With(reg).NewGauge(prometheus.GaugeOpts{
 		Name: "loki_chunk_builder_block_store_symbols_bytes",
 		Help: "The bytes that the block store reserves on disk for the structured metadata symbols of chunks, which it frees with their files.",
+	})
+	m.blockStoreCorruptChunks = promauto.With(reg).NewCounter(prometheus.CounterOpts{
+		Name: "loki_chunk_builder_block_store_corrupt_chunks_total",
+		Help: "Total number of times that a chunk file did not hold what was written to it, as after a failed write to disk, or an encoded chunk did not match its checksum, so the chunk was neither uploaded nor checkpointed. Its chunk only builds again from Kafka after a restart, and it holds back the low watermark until then.",
 	})
 	m.blockStoreFallbacks = promauto.With(reg).NewCounterVec(prometheus.CounterOpts{
 		Name: "loki_chunk_builder_block_store_fallbacks_total",

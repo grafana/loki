@@ -153,6 +153,12 @@ func (c *chunkDesc) append(e *logproto.Entry, recordTime time.Time) (dup bool, e
 // which ingesters tolerate. It must be called only on a finalized chunk, which
 // no append touches again, so it needs no lock.
 func (c *chunkDesc) encode(tenant string, s *stream, cfg Config, schemaCfg config.SchemaConfig, logger log.Logger) (ch chunk.Chunk, decodeFailed bool, err error) {
+	// A chunk whose file lost what was written to it is never uploaded.
+	if c.store != nil {
+		if err := c.store.verify(true); err != nil {
+			return chunk.Chunk{}, false, err
+		}
+	}
 	if err := c.mc.Close(); err != nil {
 		return chunk.Chunk{}, false, fmt.Errorf("failed to close chunk: %w", err)
 	}

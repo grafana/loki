@@ -193,6 +193,13 @@ func (c *chunkDesc) writeCheckpoint(w *checkpointWriter) error {
 		c.encodeMtx.Lock()
 		defer c.encodeMtx.Unlock()
 	}
+	// A checkpoint never holds blocks that a chunk file lost, which a
+	// restore would build into a chunk.
+	if c.store != nil {
+		if err := c.store.verify(false); err != nil {
+			return err
+		}
+	}
 	// The head's checkpoint ignores write errors, so it writes to buffers,
 	// which never fail.
 	w.form.Reset()
