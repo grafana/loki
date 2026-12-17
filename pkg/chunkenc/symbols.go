@@ -50,6 +50,9 @@ type symbolizer struct {
 	readOnly       bool
 	// Runtime-only map to track which symbols are label names and have been normalized
 	normalizedNames map[uint32]string
+	// disk, if set, holds the labels in a SymbolStore instead of symbolsMap
+	// and labels (see moveToDisk).
+	disk *diskSymbols
 }
 
 func newSymbolizer() *symbolizer {
@@ -67,6 +70,11 @@ func (s *symbolizer) Add(lbls labels.Labels) (symbols, error) {
 	if lbls.IsEmpty() {
 		return nil, nil
 	}
+	if s.disk != nil {
+		if syms, ok := s.addAllDisk(lbls); ok {
+			return syms, nil
+		}
+	}
 
 	syms := make([]symbol, 0, lbls.Len())
 
@@ -81,6 +89,11 @@ func (s *symbolizer) Add(lbls labels.Labels) (symbols, error) {
 }
 
 func (s *symbolizer) add(lbl string) uint32 {
+	if s.disk != nil {
+		if idx, ok := s.addDisk(lbl); ok {
+			return idx
+		}
+	}
 	s.mtx.RLock()
 	idx, ok := s.symbolsMap[lbl]
 	s.mtx.RUnlock()
@@ -107,6 +120,10 @@ func (s *symbolizer) add(lbl string) uint32 {
 // clone returns a writable copy that keeps every symbol at its position, so a
 // chunk reusing an already encoded block still resolves it correctly.
 func (s *symbolizer) clone() *symbolizer {
+	if s.disk != nil {
+		// The copy is on the heap, so it reads the labels of the store once.
+		s.materialize()
+	}
 	s.mtx.RLock()
 	defer s.mtx.RUnlock()
 
@@ -130,6 +147,9 @@ func (s *symbolizer) clone() *symbolizer {
 // positionOf returns the position add() would resolve lbl to, without filing it
 // as a side effect of asking.
 func (s *symbolizer) positionOf(lbl string) (uint32, bool) {
+	if s.disk != nil {
+		s.materialize()
+	}
 	s.mtx.RLock()
 	defer s.mtx.RUnlock()
 
@@ -144,6 +164,7 @@ func (s *symbolizer) positionOf(lbl string) (uint32, bool) {
 func (s *symbolizer) retainOnly(used []bool) error {
 	s.mtx.Lock()
 	defer s.mtx.Unlock()
+	s.materializeLocked()
 
 	if s.readOnly {
 		return errSymbolizerReadOnly
@@ -226,6 +247,14 @@ func (s *symbolizer) lookup(idx uint32) string {
 		defer s.mtx.RUnlock()
 	}
 
+	if d := s.disk; d != nil {
+		if idx >= uint32(len(d.offs)) {
+			return ""
+		}
+		// A copy, since what reads it may outlive the store.
+		return string(d.label(idx))
+	}
+
 	if idx >= uint32(len(s.labels)) {
 		return ""
 	}
@@ -261,11 +290,19 @@ func (s *symbolizer) CheckpointSize() int {
 	s.mtx.RLock()
 	defer s.mtx.RUnlock()
 
-	size := binary.MaxVarintLen32                 // number of labels
-	size += len(s.labels) * binary.MaxVarintLen32 // length of each label
-	size += s.size                                // number of bytes occupied by labels
+	size := binary.MaxVarintLen32             // number of labels
+	size += s.count() * binary.MaxVarintLen32 // length of each label
+	size += s.size                            // number of bytes occupied by labels
 
 	return size
+}
+
+// count returns the number of symbols. It must be called with s's lock held.
+func (s *symbolizer) count() int {
+	if s.disk != nil {
+		return len(s.disk.offs)
+	}
+	return len(s.labels)
 }
 
 // SerializeTo serializes all the labels and writes to the writer in compressed format.
@@ -285,7 +322,7 @@ func (s *symbolizer) SerializeTo(w io.Writer, pool compression.WriterPool) (int,
 	defer s.mtx.RUnlock()
 
 	// write the number of labels without compressing it to make it easier to read the number of labels
-	eb.putUvarint(len(s.labels))
+	eb.putUvarint(s.count())
 
 	_, err := crc32Hash.Write(eb.get())
 	if err != nil {
@@ -304,22 +341,30 @@ func (s *symbolizer) SerializeTo(w io.Writer, pool compression.WriterPool) (int,
 	}()
 	outBuf := &bytes.Buffer{}
 
-	encBuf := make([]byte, binary.MaxVarintLen64)
-	// write the labels
-	for _, label := range s.labels {
-		// write the length of the label
-		n := binary.PutUvarint(encBuf, uint64(len(label)))
-		inBuf.Write(encBuf[:n])
+	// A store holds the labels as they are written, so they are compressed as
+	// they are.
+	in := []byte(nil)
+	if s.disk != nil {
+		in = s.disk.area[:s.disk.used]
+	} else {
+		encBuf := make([]byte, binary.MaxVarintLen64)
+		// write the labels
+		for _, label := range s.labels {
+			// write the length of the label
+			n := binary.PutUvarint(encBuf, uint64(len(label)))
+			inBuf.Write(encBuf[:n])
 
-		// write the label
-		inBuf.WriteString(label)
+			// write the label
+			inBuf.WriteString(label)
+		}
+		in = inBuf.Bytes()
 	}
 
 	// compress the labels block
 	compressedWriter := pool.GetWriter(outBuf)
 	defer pool.PutWriter(compressedWriter)
 
-	if _, err := compressedWriter.Write(inBuf.Bytes()); err != nil {
+	if _, err := compressedWriter.Write(in); err != nil {
 		return 0, nil, errors.Wrap(err, "appending entry")
 	}
 	if err := compressedWriter.Close(); err != nil {
@@ -360,7 +405,7 @@ func (s *symbolizer) CheckpointTo(w io.Writer) (int, []byte, error) {
 	defer s.mtx.RUnlock()
 
 	// write the number of labels
-	eb.putUvarint(len(s.labels))
+	eb.putUvarint(s.count())
 	n, err := w.Write(eb.get())
 	if err != nil {
 		return 0, nil, err
@@ -373,6 +418,20 @@ func (s *symbolizer) CheckpointTo(w io.Writer) (int, []byte, error) {
 
 	eb.reset()
 	writtenBytes += n
+
+	if d := s.disk; d != nil {
+		// A store holds the labels as this writes them.
+		labels := d.area[:d.used]
+		if _, err := crcHash.Write(labels); err != nil {
+			return writtenBytes, nil, err
+		}
+		n, err := w.Write(labels)
+		writtenBytes += n
+		if err != nil {
+			return writtenBytes, nil, err
+		}
+		return writtenBytes, crcHash.Sum(nil), nil
+	}
 
 	for _, label := range s.labels {
 		// write label length

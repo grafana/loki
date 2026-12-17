@@ -256,8 +256,8 @@ func (hb *diskHeadBlock) forEntries(fn func(e []byte)) {
 }
 
 // Serialise implements HeadBlock: it writes the same compressed block as
-// unorderedHeadBlock.Serialise, with one write of the uncompressed entries, as
-// some compressors' output depends on how the input is split.
+// unorderedHeadBlock.Serialise, from the same uncompressed entries, in one
+// write as it does.
 func (hb *diskHeadBlock) Serialise(pool compression.WriterPool) ([]byte, error) {
 	outBuf := &bytes.Buffer{}
 	compressedWriter := pool.GetWriter(outBuf)

@@ -19,18 +19,29 @@ import (
 	"github.com/grafana/loki/pkg/push"
 )
 
-// testHeadStore is a HeadStore on the heap: a testBlockStore for the blocks,
-// and an area of up to its size for the head. ResetHead poisons the area, so
-// a head that reads it after a reset shows.
+// testHeadStore is a HeadStore and a SymbolStore on the heap: a
+// testBlockStore for the blocks, an area of up to its size for the head, and
+// one of 1MB for the symbols. ResetHead poisons the head's area, so a head
+// that reads it after a reset shows.
 type testHeadStore struct {
 	*testBlockStore
-	area []byte
-	// grows and resets count the calls, and full the grows it refused.
-	grows, resets, full int
+	area    []byte
+	symbols []byte
+	// grows and resets count the calls, and full and symbolsFull the grows
+	// it refused.
+	grows, resets, full, symbolsFull int
 }
 
 func newTestHeadStore(t *testing.T, size int) *testHeadStore {
-	return &testHeadStore{testBlockStore: newTestBlockStore(t), area: make([]byte, size)}
+	return &testHeadStore{testBlockStore: newTestBlockStore(t), area: make([]byte, size), symbols: make([]byte, 1<<20)}
+}
+
+func (s *testHeadStore) GrowSymbols(n int) ([]byte, error) {
+	if n > len(s.symbols) {
+		s.symbolsFull++
+		return nil, errTestHeadFull
+	}
+	return s.symbols[:min(len(s.symbols), (n+4095)/4096*4096)], nil
 }
 
 var errTestHeadFull = errors.New("the test head store is full")

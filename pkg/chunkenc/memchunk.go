@@ -886,6 +886,11 @@ func MemchunkFromCheckpoint(chk, head []byte, desiredIfNotUnordered HeadBlockFmt
 // head there too, those it has and those it appends, so its head keeps only
 // their timestamps and places in memory. When s cannot hold an entry, the head
 // moves to the heap until the next cut. Either way, c builds the same chunk.
+//
+// If s is a SymbolStore and the chunk has structured metadata, c keeps the
+// labels of its symbols there, and in memory only where each starts and a
+// hash table of them. When s cannot hold a label, the symbols move to the heap
+// for good. Either way, c builds the same chunk.
 func (c *MemChunk) SetBlockStore(s BlockStore) {
 	c.store = s
 	for i := range c.blocks {
@@ -900,6 +905,11 @@ func (c *MemChunk) SetBlockStore(s BlockStore) {
 				c.head = d
 			}
 		}
+	}
+	if ss, ok := s.(SymbolStore); ok && c.format >= ChunkFormatV4 {
+		// The head shares the symbolizer, which moves in place. One that
+		// does not fit stays on the heap.
+		_ = c.symbolizer.moveToDisk(ss)
 	}
 }
 
