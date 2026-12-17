@@ -17,6 +17,7 @@ eval range from 60s to 180s step 120s count_over_time({app="a"} | logfmt [1m]) #
 # - Empty values are kept only when --keep-empty is specified.
 # - A duplicate key keeps the first.
 # - A quoted value holds spaces.
+# - A log query keeps the empty value that --keep-empty adds. A metric query drops it.
 clear
 load
   {app="a"} `a-b=1 9x=2 dup=first dup=second msg="hi there" empty=` @ 20s [repeat every 20s for 3]
@@ -25,12 +26,21 @@ load
 eval instant at 60s count_over_time({app="a"} | logfmt [1m])
   {app="a", a_b="1", _9x="2", dup="first", msg="hi there"} 3
 eval instant at 60s count_over_time({app="a"} | logfmt --keep-empty [1m])
-  {app="a", a_b="1", _9x="2", dup="first", msg="hi there", empty=""} 3
+  {app="a", a_b="1", _9x="2", dup="first", msg="hi there"} 3   # empty="" leaves the label set
 
 eval range from 40s to 60s step 20s count_over_time({app="a"} | logfmt [1m])
   {app="a", a_b="1", _9x="2", dup="first", msg="hi there"} 2 3
 eval range from 40s to 60s step 20s count_over_time({app="a"} | logfmt --keep-empty [1m])
-  {app="a", a_b="1", _9x="2", dup="first", msg="hi there", empty=""} 2 3
+  {app="a", a_b="1", _9x="2", dup="first", msg="hi there"} 2 3
+
+eval select from 0 to 61s forward {app="a"} | logfmt
+  {app="a"} `a-b=1 9x=2 dup=first dup=second msg="hi there" empty=` @ 20s [parsed a_b="1" _9x="2" dup="first" msg="hi there"]
+  {app="a"} `a-b=1 9x=2 dup=first dup=second msg="hi there" empty=` @ 40s [parsed a_b="1" _9x="2" dup="first" msg="hi there"]
+  {app="a"} `a-b=1 9x=2 dup=first dup=second msg="hi there" empty=` @ 60s [parsed a_b="1" _9x="2" dup="first" msg="hi there"]
+eval select from 0 to 61s forward {app="a"} | logfmt --keep-empty
+  {app="a"} `a-b=1 9x=2 dup=first dup=second msg="hi there" empty=` @ 20s [parsed a_b="1" _9x="2" dup="first" msg="hi there" empty=""]
+  {app="a"} `a-b=1 9x=2 dup=first dup=second msg="hi there" empty=` @ 40s [parsed a_b="1" _9x="2" dup="first" msg="hi there" empty=""]
+  {app="a"} `a-b=1 9x=2 dup=first dup=second msg="hi there" empty=` @ 60s [parsed a_b="1" _9x="2" dup="first" msg="hi there" empty=""]
 
 # logfmt() edge cases:
 # - A quoted value decodes `\/` to `/`.
@@ -372,7 +382,14 @@ eval range from 40s to 80s step 20s count_over_time({app="a"} | json who="user.i
 eval range from 60s to 180s step 120s count_over_time({app="a"} | json who="user.id", tag="tags[0]" [1m]) # non-overlapping
   {app="a", who="u1", tag="x"} 3 _
 eval instant at 60s count_over_time({app="a"} | json age="user.age" [1m])
-  {app="a", age=""} 3
+  {app="a"} 3   # age="" leaves the label set
+
+# A log query keeps the empty value.
+eval select from 0 to 61s forward {app="a"} | json age="user.age"
+  {app="a"} `{"user":{"id":"u1","name":"alice"},"tags":["x","y"]}` @ 20s [parsed age=""]
+  {app="a"} `{"user":{"id":"u1","name":"alice"},"tags":["x","y"]}` @ 40s [parsed age=""]
+  {app="a"} `{"user":{"id":"u1","name":"alice"},"tags":["x","y"]}` @ 60s [parsed age=""]
+
 eval instant at 60s count_over_time({app="a"} | json bad="user[" [1m])
   expect fail msg: cannot parse expression
 

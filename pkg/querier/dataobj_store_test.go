@@ -602,9 +602,9 @@ func TestDataObjStore_SelectSamples(t *testing.T) {
 		store := newTestDataObjStore(t, []logproto.Stream{metadataStream})
 		got := store.selectSamples(testCtx(t), `count_over_time({app="c"}[1m])`, at(0), at(10))
 		require.Equal(t, []sampleRow{
-			{Labels: `{app="c", level=""}`, TimestampSec: 3, Value: 1, StreamHash: streamHashOf(metadataStream.Labels)},
 			{Labels: `{app="c", level="error"}`, TimestampSec: 1, Value: 1, StreamHash: streamHashOf(metadataStream.Labels)},
 			{Labels: `{app="c", level="warn"}`, TimestampSec: 2, Value: 1, StreamHash: streamHashOf(metadataStream.Labels)},
+			{Labels: `{app="c"}`, TimestampSec: 3, Value: 1, StreamHash: streamHashOf(metadataStream.Labels)},
 		}, got)
 	})
 
@@ -612,9 +612,9 @@ func TestDataObjStore_SelectSamples(t *testing.T) {
 		store := newTestDataObjStore(t, []logproto.Stream{metadataStream})
 		got := store.selectSamples(testCtx(t), `sum by (level) (count_over_time({app="c"}[1m]))`, at(0), at(10))
 		require.Equal(t, []sampleRow{
-			{Labels: `{level=""}`, TimestampSec: 3, Value: 1, StreamHash: streamHashOf(metadataStream.Labels)},
 			{Labels: `{level="error"}`, TimestampSec: 1, Value: 1, StreamHash: streamHashOf(metadataStream.Labels)},
 			{Labels: `{level="warn"}`, TimestampSec: 2, Value: 1, StreamHash: streamHashOf(metadataStream.Labels)},
+			{Labels: `{}`, TimestampSec: 3, Value: 1, StreamHash: streamHashOf(metadataStream.Labels)},
 		}, got)
 	})
 
@@ -630,8 +630,8 @@ func TestDataObjStore_SelectSamples(t *testing.T) {
 		store := newTestDataObjStore(t, []logproto.Stream{metadataStream})
 		got := store.selectSamples(testCtx(t), `sum by (level) (count_over_time({app="c"} | level!="error" [1m]))`, at(0), at(10))
 		require.Equal(t, []sampleRow{
-			{Labels: `{level=""}`, TimestampSec: 3, Value: 1, StreamHash: streamHashOf(metadataStream.Labels)},
 			{Labels: `{level="warn"}`, TimestampSec: 2, Value: 1, StreamHash: streamHashOf(metadataStream.Labels)},
+			{Labels: `{}`, TimestampSec: 3, Value: 1, StreamHash: streamHashOf(metadataStream.Labels)},
 		}, got)
 	})
 
@@ -654,8 +654,8 @@ func TestDataObjStore_SelectSamples(t *testing.T) {
 		got := store.selectSamples(ctx, `sum by (level) (count_over_time({app="c"} | level!="error" | logfmt [1m]))`, at(0), at(10))
 
 		require.Equal(t, []sampleRow{
-			{Labels: `{level=""}`, TimestampSec: 3, Value: 1, StreamHash: streamHashOf(metadataStream.Labels)},
 			{Labels: `{level="warn"}`, TimestampSec: 2, Value: 1, StreamHash: streamHashOf(metadataStream.Labels)},
+			{Labels: `{}`, TimestampSec: 3, Value: 1, StreamHash: streamHashOf(metadataStream.Labels)},
 		}, got)
 		require.EqualValues(t, 2, statsCtx.Result(time.Second, 0, len(got)).Querier.Store.Dataobj.PostFilterRows)
 	})
@@ -667,8 +667,8 @@ func TestDataObjStore_SelectSamples(t *testing.T) {
 		got := store.selectSamples(ctx, `sum by (level) (count_over_time({app="c"} | level!~"err.*" | logfmt [1m]))`, at(0), at(10))
 
 		require.Equal(t, []sampleRow{
-			{Labels: `{level=""}`, TimestampSec: 3, Value: 1, StreamHash: streamHashOf(metadataStream.Labels)},
 			{Labels: `{level="warn"}`, TimestampSec: 2, Value: 1, StreamHash: streamHashOf(metadataStream.Labels)},
+			{Labels: `{}`, TimestampSec: 3, Value: 1, StreamHash: streamHashOf(metadataStream.Labels)},
 		}, got)
 		require.EqualValues(t, 2, statsCtx.Result(time.Second, 0, len(got)).Querier.Store.Dataobj.PostFilterRows)
 	})
@@ -734,9 +734,9 @@ func TestDataObjStore_SelectSamples(t *testing.T) {
 		store := newTestDataObjStore(t, []logproto.Stream{metadataStream})
 		got := store.selectSamples(testCtx(t), `sum by (level) (count_over_time({app="c"} | app="c" | logfmt [1m]))`, at(0), at(10))
 		require.Equal(t, []sampleRow{
-			{Labels: `{level=""}`, TimestampSec: 3, Value: 1, StreamHash: streamHashOf(metadataStream.Labels)},
 			{Labels: `{level="error"}`, TimestampSec: 1, Value: 1, StreamHash: streamHashOf(metadataStream.Labels)},
 			{Labels: `{level="warn"}`, TimestampSec: 2, Value: 1, StreamHash: streamHashOf(metadataStream.Labels)},
+			{Labels: `{}`, TimestampSec: 3, Value: 1, StreamHash: streamHashOf(metadataStream.Labels)},
 		}, got)
 	})
 

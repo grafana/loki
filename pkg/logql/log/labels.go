@@ -639,7 +639,16 @@ func (b *LabelsBuilder) Map() (map[string]string, bool) {
 
 // LabelsResult returns the LabelsResult from the builder.
 // No grouping is applied and the cache is used when possible.
+//
+// The result keeps labels with an empty value, so a log query
+// still shows them, such as the labels that `logfmt --keep-empty` adds.
 func (b *LabelsBuilder) LabelsResult() LabelsResult {
+	return b.labelsResult(false)
+}
+
+// labelsResult returns the LabelsResult from the builder, without
+// the labels that have an empty value when dropEmpty is true.
+func (b *LabelsBuilder) labelsResult(dropEmpty bool) LabelsResult {
 	// unchanged path.
 	if !b.hasDel() && !b.hasAdd() && !b.HasErr() {
 		return b.currentResult
@@ -647,6 +656,9 @@ func (b *LabelsBuilder) LabelsResult() LabelsResult {
 
 	// Get all labels at once and sort them without allocations.
 	b.buf = b.UnsortedLabels(b.buf)
+	if dropEmpty {
+		b.buf = slices.DeleteFunc(b.buf, func(l labels.Label) bool { return l.Value == "" })
+	}
 	sortLabelPairsByName(b.buf)
 	hash := b.HashSorted(b.buf)
 
@@ -725,6 +737,9 @@ func (b *BaseLabelsBuilder) toUncategorizedResult(buf []labels.Label) LabelsResu
 // Groups are applied and the cache is used when possible.
 //
 // The special error labels that carry a pipeline error survive the grouping.
+//
+// Grouping treats an empty label value as a missing label, as in Prometheus.
+// Log queries use LabelsResult, which keeps them.
 func (b *LabelsBuilder) GroupedLabels() LabelsResult {
 	if b.noLabels {
 		return b.toNoLabelsGroup()
@@ -739,7 +754,7 @@ func (b *LabelsBuilder) GroupedLabels() LabelsResult {
 	}
 	// no grouping
 	if len(b.groups) == 0 {
-		return b.LabelsResult()
+		return b.labelsResult(true)
 	}
 
 	if b.without {
@@ -781,7 +796,15 @@ Outer:
 					if LabelCategory(category) == StructuredMetadataLabel {
 						b.referencedStructuredMetadata = true
 					}
-					b.buf = append(b.buf, l)
+
+					// An empty value is treated as a missing label.
+					//
+					// An empty label in b.add hides a stream label in b.base
+					// with the same name, so we continue here even when the
+					// value is empty.
+					if l.Value != "" {
+						b.buf = append(b.buf, l)
+					}
 					continue Outer
 				}
 			}
@@ -844,6 +867,11 @@ func (b *LabelsBuilder) toWithoutGroup() LabelsResult {
 					}
 					continue OuterAdd
 				}
+			}
+
+			// An empty value is treated as a missing label.
+			if la.Value == "" {
+				continue
 			}
 			b.buf = append(b.buf, la)
 		}
