@@ -94,6 +94,7 @@ func (e *RAMRoleArnCredentialsProvider) GetCredential() (*CredentialModel, error
 		AccessKeySecret: tea.String(e.sessionCredential.AccessKeySecret),
 		SecurityToken:   tea.String(e.sessionCredential.SecurityToken),
 		Type:            tea.String("ram_role_arn"),
+		CredentialPath:  tea.String(ramBaseCredentialPath(e.SecurityToken)),
 	}
 	return credential, nil
 }
@@ -142,6 +143,19 @@ func (r *RAMRoleArnCredentialsProvider) GetBearerToken() *string {
 // GetType reutrns RAMRoleArnCredentialsProvider's type
 func (r *RAMRoleArnCredentialsProvider) GetType() *string {
 	return tea.String("ram_role_arn")
+}
+
+// GetCredentialPath returns the path of the base credential followed by the
+// AssumeRole action and the final STS material.
+func (r *RAMRoleArnCredentialsProvider) GetCredentialPath() *string {
+	return tea.String(ramBaseCredentialPath(r.SecurityToken))
+}
+
+func ramBaseCredentialPath(securityToken string) string {
+	if securityToken != "" {
+		return "p,t,r,t"
+	}
+	return "p,a,r,t"
 }
 
 func (r *RAMRoleArnCredentialsProvider) updateCredential() (err error) {

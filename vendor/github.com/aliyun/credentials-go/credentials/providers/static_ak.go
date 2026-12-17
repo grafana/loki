@@ -8,6 +8,7 @@ import (
 type StaticAKCredentialsProvider struct {
 	accessKeyId     string
 	accessKeySecret string
+	source          string
 }
 
 type StaticAKCredentialsProviderBuilder struct {
@@ -31,8 +32,12 @@ func (builder *StaticAKCredentialsProviderBuilder) WithAccessKeySecret(accessKey
 }
 
 func (builder *StaticAKCredentialsProviderBuilder) Build() (provider *StaticAKCredentialsProvider, err error) {
+	explicit, env := 0, 0
 	if builder.provider.accessKeyId == "" {
+		env++
 		builder.provider.accessKeyId = os.Getenv("ALIBABA_CLOUD_ACCESS_KEY_ID")
+	} else {
+		explicit++
 	}
 
 	if builder.provider.accessKeyId == "" {
@@ -41,7 +46,10 @@ func (builder *StaticAKCredentialsProviderBuilder) Build() (provider *StaticAKCr
 	}
 
 	if builder.provider.accessKeySecret == "" {
+		env++
 		builder.provider.accessKeySecret = os.Getenv("ALIBABA_CLOUD_ACCESS_KEY_SECRET")
+	} else {
+		explicit++
 	}
 
 	if builder.provider.accessKeySecret == "" {
@@ -49,6 +57,7 @@ func (builder *StaticAKCredentialsProviderBuilder) Build() (provider *StaticAKCr
 		return
 	}
 
+	builder.provider.source = credentialMaterialSource(explicit, env)
 	provider = builder.provider
 	return
 }
@@ -58,6 +67,7 @@ func (provider *StaticAKCredentialsProvider) GetCredentials() (cc *Credentials, 
 		AccessKeyId:     provider.accessKeyId,
 		AccessKeySecret: provider.accessKeySecret,
 		ProviderName:    provider.GetProviderName(),
+		CredentialPath:  provider.source + "," + credentialPathTypeAK,
 	}
 	return
 }
