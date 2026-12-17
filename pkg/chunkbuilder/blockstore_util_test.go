@@ -20,6 +20,10 @@ type poisonBlockStore struct {
 	blocks map[chunkenc.BlockRef][]byte
 	// stores is the number of chunk stores that are not closed.
 	stores int
+	// areaShort makes every encode area that many bytes shorter than asked,
+	// and onHeap counts the encoded chunks that outgrew theirs.
+	areaShort int
+	onHeap    int
 }
 
 func newPoisonBlockStore(t testing.TB) *poisonBlockStore {
@@ -71,10 +75,26 @@ func (s *poisonBlockStore) open() int {
 	return s.stores
 }
 
-// poisonChunk is a chunk's view of a poisonBlockStore.
+// poisonChunk is a chunk's view of a poisonBlockStore. Its encoded chunk goes
+// to an area on the heap, which close poisons.
 type poisonChunk struct {
 	*poisonBlockStore
 	closed bool
+	area   []byte
+}
+
+func (c *poisonChunk) encodeArea(n int) []byte {
+	c.mtx.Lock()
+	defer c.mtx.Unlock()
+	n = max(n-c.areaShort, 1)
+	c.area = make([]byte, n)
+	return c.area[:n:n]
+}
+
+func (c *poisonChunk) encodedOnHeap() {
+	c.mtx.Lock()
+	defer c.mtx.Unlock()
+	c.onHeap++
 }
 
 func (c *poisonChunk) close() {
@@ -86,4 +106,7 @@ func (c *poisonChunk) close() {
 	}
 	c.closed = true
 	c.stores--
+	for i := range c.area {
+		c.area[i] = 0x5a
+	}
 }

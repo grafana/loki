@@ -164,12 +164,27 @@ func (c *chunkDesc) encode(tenant string, s *stream, cfg Config, schemaCfg confi
 		c.ingestedAt(s, from, schemaCfg),
 	)
 	// The size plus 4KiB leaves room for the chunk header, as in ingesters.
-	buf := bytes.NewBuffer(make([]byte, 0, c.mc.BytesSize()+4<<10))
+	// With a block store, the chunk is encoded into its file, so it uploads
+	// from there and nothing of it is on the heap while it waits for a retry.
+	size := c.mc.BytesSize() + 4<<10
+	var area []byte
+	if c.store != nil {
+		area = c.store.encodeArea(size)
+	}
+	buf := bytes.NewBuffer(area[:0])
+	if area == nil {
+		buf = bytes.NewBuffer(make([]byte, 0, size))
+	}
 	if err := ch.EncodeTo(buf, logger); err != nil {
 		if !errors.Is(err, chunk.ErrChunkDecode) {
 			return chunk.Chunk{}, false, fmt.Errorf("failed to encode chunk: %w", err)
 		}
 		decodeFailed = true
+	}
+	// A chunk that outgrew its area moved to the heap, as bytes.Buffer
+	// grows.
+	if encoded := buf.Bytes(); area != nil && (len(encoded) == 0 || &encoded[0] != &area[0]) {
+		c.store.encodedOnHeap()
 	}
 	return ch, decodeFailed, nil
 }

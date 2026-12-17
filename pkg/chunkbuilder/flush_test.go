@@ -234,6 +234,8 @@ type fakeWriter struct {
 	fails     int
 	block     bool
 	isBlocked bool
+	// onPut, if set, sees every chunk that an upload attempt sends.
+	onPut func(chunk.Chunk)
 }
 
 func (w *fakeWriter) PutChunks(ctx context.Context, chunks []chunk.Chunk) error {
@@ -245,6 +247,11 @@ func (w *fakeWriter) PutChunks(ctx context.Context, chunks []chunk.Chunk) error 
 		return ctx.Err()
 	}
 	defer w.mtx.Unlock()
+	if w.onPut != nil {
+		for _, ch := range chunks {
+			w.onPut(ch)
+		}
+	}
 	if w.fails > 0 {
 		w.fails--
 		return errors.New("injected upload failure")

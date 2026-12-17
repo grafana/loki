@@ -2,14 +2,17 @@ package chunkbuilder
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"math/rand/v2"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"sync"
 	"testing"
 	"time"
+	"unsafe"
 
 	"github.com/go-kit/log"
 	"github.com/prometheus/client_golang/prometheus"
@@ -19,6 +22,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/grafana/loki/v3/pkg/chunkenc"
+	"github.com/grafana/loki/v3/pkg/storage/chunk"
 )
 
 func newTestBlockStore(t *testing.T, fileSize, maxFiles int) (*blockStore, *metrics) {
@@ -115,7 +119,7 @@ func TestBlockStore_FilesAreSparse(t *testing.T) {
 func TestBlockStore_FallsBackToTheHeap(t *testing.T) {
 	rng := rand.New(rand.NewPCG(5, 6))
 	fallbacks := func(m *metrics, reason string) float64 {
-		return testutil.ToFloat64(m.blockStoreFallbacks.WithLabelValues(reason))
+		return testutil.ToFloat64(m.blockStoreFallbacks.WithLabelValues(blockFallbackBlock, reason))
 	}
 
 	t.Run("too large", func(t *testing.T) {
@@ -168,6 +172,38 @@ func TestBlockStore_FallsBackToTheHeap(t *testing.T) {
 		require.Zero(t, ref)
 		require.Equal(t, 1.0, fallbacks(m, blockFallbackClosed))
 	})
+}
+
+// The encoded chunk goes after the chunk's blocks, in a range of the file that
+// the store reserved, and writes to it through the mapping reach the file.
+// Blocks stored after it go after it.
+func TestBlockStore_EncodesIntoTheChunksFile(t *testing.T) {
+	s, m := newTestBlockStore(t, 8192, 10)
+	rng := rand.New(rand.NewPCG(11, 12))
+	f := s.forChunk(1)
+	ref, block := f.Store(testBlock(rng, 1000))
+	require.NotZero(t, ref)
+	area := f.encodeArea(3000)
+	require.Len(t, area, 3000)
+	require.Equal(t, 3000, cap(area), "an append never writes past the area")
+	encoded := testBlock(rng, 3000)
+	copy(area, encoded)
+	require.Equal(t, 3000.0, testutil.ToFloat64(m.blockStoreEncodedBytes))
+
+	file, err := os.ReadFile(filepath.Join(s.dir, chunkFiles(t, s)[0]))
+	require.NoError(t, err)
+	off := 1000 + blockHeaderSize
+	require.Equal(t, encoded, file[off:off+3000], "the mapping writes to the file")
+	next, _ := f.Store(testBlock(rng, 100))
+	require.Equal(t, chunkenc.BlockRef(off+3000+1), next, "a later block goes after the area")
+
+	require.Nil(t, f.encodeArea(8192), "an area that does not fit")
+	require.Equal(t, 1.0, testutil.ToFloat64(m.blockStoreFallbacks.WithLabelValues(blockFallbackEncoded, blockFallbackTooLarge)))
+	f.Release(ref, len(block))
+	f.Release(next, 100)
+	f.close()
+	require.Nil(t, f.encodeArea(10), "a closed file")
+	require.Zero(t, testutil.ToFloat64(m.blockStoreEncodedBytes))
 }
 
 // A release of a block that a file does not hold is counted and ignored.
@@ -327,6 +363,141 @@ func TestBlockStore_AFinalizedChunkKeepsItsFile(t *testing.T) {
 	require.Equal(t, lines[:len(lines)-1], got)
 	require.True(t, first.closed, "the flushed chunk closed its file")
 	require.Len(t, chunkFiles(t, store), 1, "only the open chunk's file is left")
+}
+
+// A finalized chunk is encoded into its file, so its upload, and every retry
+// of it, sends the same bytes from there, and encoding it allocates nothing
+// of its size on the heap.
+func TestBlockStore_ChunksUploadFromTheirFiles(t *testing.T) {
+	cfg := testBuilderConfig(t)
+	cfg.BlockSize, cfg.TargetChunkSize = 256<<10, 4<<20
+	period := testSchemaConfig("2020-10-24:v13")
+	// fill pushes about 6MB of random lines, which compress to about half,
+	// and finalizes the chunk. Encoding has fixed costs of a few hundred KB,
+	// such as its decoders, so the chunk is large next to them.
+	fill := func(b *testBuilder) *stream {
+		rng := rand.New(rand.NewPCG(30, 31))
+		ls := labels.FromStrings("app", "a")
+		for i := range 12000 {
+			pushEntries(t, b, "tenant", ls, base, entry(base.Add(time.Duration(i)*time.Millisecond), fmt.Sprintf("line %d %x", i, testBlock(rng, 250))))
+		}
+		b.finalizeAll(func(string, model.Fingerprint, model.Time) {})
+		s := b.tenantList()[0].streamList()[0]
+		require.Len(t, s.chunks, 1)
+		return s
+	}
+	// encodeAlloc returns the bytes that encoding the stream's chunk
+	// allocates, and the size of the encoded chunk. A GC would empty the
+	// pools of compressors, whose new ones would count, so it measures the
+	// store after the heap, which filled them.
+	encodeAlloc := func(b *testBuilder, s *stream) (allocated uint64, size int) {
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		ch, err := b.flusher.encodeOnce("tenant", s, s.chunks[0])
+		require.NoError(t, err)
+		runtime.ReadMemStats(&after)
+		encoded, err := ch.Encoded()
+		require.NoError(t, err)
+		return after.TotalAlloc - before.TotalAlloc, len(encoded)
+	}
+
+	heap, _ := newTestBuilder(t, cfg, period)
+	heap.blockStores = nil
+	heapAlloc, size := encodeAlloc(heap, fill(heap))
+	require.Greater(t, size, 2<<20)
+	require.Greater(t, heapAlloc, uint64(size), "on the heap, the encoded chunk is allocated")
+	want := finalizeAll(t, heap)
+
+	b, m := newTestBuilder(t, cfg, period)
+	store, _ := newTestBlockStore(t, blockFileSize(cfg.TargetChunkSize), 100)
+	store.metrics = m
+	b.blockStores = store
+	s := fill(b)
+	f := s.chunks[0].store.(*chunkFile)
+	allocated, _ := encodeAlloc(b, s)
+	if !raceEnabled {
+		require.Less(t, allocated, uint64(size/4), "the encoded chunk is in its file")
+	}
+
+	var sent [][]byte
+	b.writer.onPut = func(ch chunk.Chunk) {
+		encoded, err := ch.Encoded()
+		require.NoError(t, err)
+		require.True(t, inMapping(encoded, f.data), "the upload reads the chunk's file")
+		sent = append(sent, bytes.Clone(encoded))
+	}
+	b.writer.failNext(2)
+	b.enqueue("tenant", s.fp, s.oldestFrom())
+	for range 2 {
+		b.mtx.Lock()
+		op := b.ops[0]
+		b.mtx.Unlock()
+		require.Error(t, b.flusher.flushStream(context.Background(), op))
+		require.False(t, f.closed, "a failed upload keeps the file")
+	}
+	got := b.takeFinalized(t)
+	require.Len(t, sent, 3)
+	require.Equal(t, sent[0], sent[1], "a retry sends the same bytes")
+	require.Equal(t, sent[0], sent[2])
+	require.Equal(t, chunkKeys(want), chunkKeys(got), "the same chunk as on the heap")
+	require.True(t, f.closed, "the flush closes the file")
+	require.Zero(t, testutil.ToFloat64(m.blockStoreEncodedBytes))
+}
+
+// A chunk whose encoded form does not fit its area is encoded on the heap, as
+// without a store, whether the store has no room for it or it outgrows the
+// area it got.
+func TestBlockStore_EncodesOnTheHeapWithoutRoom(t *testing.T) {
+	cfg := testBuilderConfig(t)
+	cfg.BlockSize, cfg.TargetChunkSize = 1<<10, 8<<10
+	period := testSchemaConfig("2020-10-24:v13")
+	fill := func(b *testBuilder) []chunk.Chunk {
+		rng := rand.New(rand.NewPCG(32, 33))
+		ls := labels.FromStrings("app", "a")
+		for i := range 60 {
+			pushEntries(t, b, "tenant", ls, base, entry(base.Add(time.Duration(i)*time.Millisecond), fmt.Sprintf("line %d %x", i, testBlock(rng, 60))))
+		}
+		return finalizeAll(t, b)
+	}
+	heap, _ := newTestBuilder(t, cfg, period)
+	heap.blockStores = nil
+	want := chunkKeys(fill(heap))
+
+	t.Run("no room", func(t *testing.T) {
+		b, m := newTestBuilder(t, cfg, period)
+		// Room for the blocks only.
+		store, _ := newTestBlockStore(t, cfg.TargetChunkSize*3/2, 100)
+		store.metrics = m
+		b.blockStores = store
+		require.Equal(t, want, chunkKeys(fill(b)))
+		require.Positive(t, testutil.ToFloat64(m.blockStoreFallbacks.WithLabelValues(blockFallbackEncoded, blockFallbackTooLarge)))
+	})
+
+	t.Run("outgrown", func(t *testing.T) {
+		b, _ := newTestBuilder(t, cfg, period)
+		poison := newPoisonBlockStore(t)
+		poison.areaShort = 1 << 20
+		b.blockStores = poison
+		require.Equal(t, want, chunkKeys(fill(b)))
+		require.Positive(t, poison.onHeap)
+	})
+}
+
+// chunkKeys returns the keys of chunks, sorted.
+func chunkKeys(chunks []chunk.Chunk) []string {
+	var keys []string
+	for _, ch := range chunks {
+		keys = append(keys, fmt.Sprintf("%d/%d/%d/%d", ch.Fingerprint, ch.From, ch.Through, ch.Checksum))
+	}
+	slices.Sort(keys)
+	return keys
+}
+
+// inMapping reports whether b lies within data.
+func inMapping(b, data []byte) bool {
+	start := uintptr(unsafe.Pointer(unsafe.SliceData(data)))
+	p := uintptr(unsafe.Pointer(unsafe.SliceData(b)))
+	return len(b) > 0 && p >= start && p+uintptr(len(b)) <= start+uintptr(len(data))
 }
 
 // A start gives every chunk that it restores, open or finalized, a file of its

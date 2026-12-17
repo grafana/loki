@@ -118,10 +118,11 @@ type metrics struct {
 	checkpointRestoredChunks prometheus.Gauge
 
 	// Block store.
-	blockStoreLiveBytes   prometheus.Gauge
-	blockStoreFiles       prometheus.Gauge
-	blockStoreFallbacks   *prometheus.CounterVec
-	blockStoreBadReleases prometheus.Counter
+	blockStoreLiveBytes    prometheus.Gauge
+	blockStoreFiles        prometheus.Gauge
+	blockStoreEncodedBytes prometheus.Gauge
+	blockStoreFallbacks    *prometheus.CounterVec
+	blockStoreBadReleases  prometheus.Counter
 }
 
 func newMetrics(reg prometheus.Registerer) *metrics {
@@ -408,16 +409,22 @@ func newMetrics(reg prometheus.Registerer) *metrics {
 		Name: "loki_chunk_builder_block_store_files",
 		Help: "The number of chunk files of the block store, one for each open chunk or chunk waiting to be flushed that cut a block, each a memory mapping.",
 	})
+	m.blockStoreEncodedBytes = promauto.With(reg).NewGauge(prometheus.GaugeOpts{
+		Name: "loki_chunk_builder_block_store_encoded_bytes",
+		Help: "The bytes that the block store holds on disk for encoded chunks, which upload from there, until they are flushed.",
+	})
 	m.blockStoreFallbacks = promauto.With(reg).NewCounterVec(prometheus.CounterOpts{
 		Name: "loki_chunk_builder_block_store_fallbacks_total",
-		Help: "Total number of cut blocks that stayed in memory instead of the block store, by reason: full (there are -chunk-builder.block-store-max-files files), error (creating or writing a file failed), too_large (the block does not fit its file), or closed.",
-	}, []string{"reason"})
+		Help: "Total number of cut blocks (kind block) and encoded chunks (kind encoded) that stayed in memory instead of the block store, by reason: full (there are -chunk-builder.block-store-max-files files), error (creating, writing or reserving a file failed), too_large (it does not fit its file), or closed.",
+	}, []string{"kind", "reason"})
 	m.blockStoreBadReleases = promauto.With(reg).NewCounter(prometheus.CounterOpts{
 		Name: "loki_chunk_builder_block_store_bad_releases_total",
 		Help: "Total number of releases of blocks that the block store does not hold, which it ignores. Any is a bug.",
 	})
-	for _, reason := range blockFallbackReasons {
-		m.blockStoreFallbacks.WithLabelValues(reason)
+	for _, kind := range blockFallbackKinds {
+		for _, reason := range blockFallbackReasons {
+			m.blockStoreFallbacks.WithLabelValues(kind, reason)
+		}
 	}
 	for _, reason := range checkpointIgnoredReasons {
 		m.checkpointsIgnored.WithLabelValues(reason)

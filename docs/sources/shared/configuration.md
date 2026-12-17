@@ -2730,8 +2730,9 @@ partition_ring:
 # memory-mapped file of the chunk's own under
 # -chunk-builder.checkpoint-directory instead of in memory, from its first block
 # until it is flushed, so the chunks being built or waiting to be flushed keep
-# only the raw entries of their heads in memory. Checkpoints copy the blocks. A
-# block stays in memory when the disk is full or failing.
+# only the raw entries of their heads in memory. The chunk is encoded into its
+# file and uploads from there. Checkpoints copy the blocks. A block stays in
+# memory when the disk is full or failing. Needs a unix system.
 # CLI flag: -chunk-builder.block-store-enabled
 [block_store_enabled: <boolean> | default = false]
 

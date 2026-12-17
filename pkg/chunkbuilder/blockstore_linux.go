@@ -1,6 +1,11 @@
 package chunkbuilder
 
-import "syscall"
+import (
+	"os"
+	"syscall"
+
+	"golang.org/x/sys/unix"
+)
 
 // madvCold is MADV_COLD, from Linux 5.4, which the syscall package lacks.
 const madvCold = 20
@@ -13,4 +18,11 @@ func adviseCold(b []byte) {
 	if len(b) > 0 {
 		_ = syscall.Madvise(b, madvCold)
 	}
+}
+
+// reserve allocates the n bytes of f at off on disk, inside the file's size,
+// so a write to them through a mapping never faults when the disk fills up:
+// fallocate fails plainly instead.
+func reserve(f *os.File, off, n int64) error {
+	return unix.Fallocate(int(f.Fd()), 0, off, n)
 }
