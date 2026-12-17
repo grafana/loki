@@ -11,7 +11,7 @@ import (
 	"golang.org/x/sync/errgroup"
 
 	"github.com/grafana/loki/v3/pkg/dataobj/metastore"
-	"github.com/grafana/loki/v3/pkg/dataobj/rowlayout"
+	"github.com/grafana/loki/v3/pkg/dataobj/sections/logs"
 	"github.com/grafana/loki/v3/pkg/storage/chunk"
 	util_log "github.com/grafana/loki/v3/pkg/util/log"
 	util_server "github.com/grafana/loki/v3/pkg/util/server"
@@ -203,22 +203,41 @@ func (p *Planner) planObject(ctx context.Context, path string, descriptors metas
 		return nil, err
 	}
 
-	// The row layout check opens the logs sections while the streams read runs.
+	// A streams section with the start_row column places each stream in the row sequence of the
+	// object. The tasks then read row ranges. Without the column, they match stream IDs against the
+	// stream-ID column of the logs sections.
+	hasStartRow, err := object.hasStartRow(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	// The row layout needs every logs section, and opening them runs while the streams read runs.
 	var (
-		decoded map[int64]labels.Labels
-		layout  *rowlayout.Layout
+		decoded        map[int64]labels.Labels
+		streamRowSpans []logs.StreamRowSpan
+		logsSections   []*logs.Section
 	)
 	group, groupCtx := errgroup.WithContext(ctx)
 	group.Go(func() (err error) {
-		decoded, err = object.streamLabels(groupCtx, descriptors.StreamIDs(), buckets)
+		decoded, streamRowSpans, err = object.readStreams(groupCtx, descriptors.StreamIDs(), buckets)
 		return err
 	})
-	group.Go(func() (err error) {
-		layout, err = object.readRowLayout(groupCtx)
-		return err
-	})
+	if hasStartRow {
+		group.Go(func() (err error) {
+			logsSections, err = object.openLogsSections(groupCtx)
+			return err
+		})
+	}
 	if err := group.Wait(); err != nil {
 		return nil, err
+	}
+
+	var layout *logs.RowLayout
+	if hasStartRow {
+		layout, err = logs.NewRowLayout(logsSections, streamRowSpans)
+		if err != nil {
+			return nil, fmt.Errorf("data object %q: %w", path, err)
+		}
 	}
 
 	streams := newObjectStreams(decoded, func(streamLabels labels.Labels, streamHash uint64) bool {
@@ -253,9 +272,10 @@ func (p *Planner) planObject(ctx context.Context, path string, descriptors metas
 // out of shard. One pruned read cannot tell that from a genuinely missing stream, and the extra
 // read it would take to find out costs more than the invariant is worth here.
 //
-// layout locates the streams in the rows of the object. A stream that the layout does not place in
-// the section fails the query.
-func (p *Planner) planSection(object *openObject, descriptor *metastore.DataobjSectionDescriptor, streams *objectStreams, query QueryParams, prunedShardBuckets bool, layout *rowlayout.Layout) (ReadTask, bool, error) {
+// layout locates the streams in the rows of the object, and is nil for an object whose streams
+// section has no start_row column. With a layout, a stream that the layout does not place in the
+// section fails the query. Without one, the task matches the stream IDs while it reads the section.
+func (p *Planner) planSection(object *openObject, descriptor *metastore.DataobjSectionDescriptor, streams *objectStreams, query QueryParams, prunedShardBuckets bool, layout *logs.RowLayout) (ReadTask, bool, error) {
 	if len(descriptor.StreamIDs) == 0 {
 		return ReadTask{}, false, fmt.Errorf(
 			"data object %q logs section %d: the resolver listed no stream for the section",
@@ -298,14 +318,19 @@ func (p *Planner) planSection(object *openObject, descriptor *metastore.DataobjS
 	// as it can be: a key that is a stream label in another section can still be pushed here.
 	columns, metadataNames, predicates := query.Projection.forStreams(labelNames)
 
-	rowRanges, err := layout.StreamRowRanges(int(descriptor.SectionIdx), streamIDs)
-	if err != nil {
-		return ReadTask{}, false, fmt.Errorf("data object %q logs section %d: %w", descriptor.ObjectPath, descriptor.SectionIdx, err)
+	var rowRanges logs.StreamRowRanges
+	if layout != nil {
+		var err error
+		rowRanges, err = layout.StreamRowRanges(int(descriptor.SectionIdx), streamIDs)
+		if err != nil {
+			return ReadTask{}, false, fmt.Errorf("data object %q logs section %d: %w", descriptor.ObjectPath, descriptor.SectionIdx, err)
+		}
 	}
 
 	return ReadTask{
 		object:            object,
 		sectionIdx:        int(descriptor.SectionIdx),
+		streamIDs:         streamIDs,
 		rowRanges:         rowRanges,
 		streams:           streams,
 		columns:           columns,

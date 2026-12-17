@@ -97,8 +97,12 @@ type ReadTask struct {
 	// numbering the metastore's section descriptors use.
 	sectionIdx int
 
-	// rowRanges are the rows of the streams to read in the section, after filtering, sorted by row.
-	// The reader reads these rows and does not read the stream-ID column.
+	// streamIDs are the streams to read, after filtering.
+	streamIDs []int64
+
+	// rowRanges are the rows of those streams in the section, sorted by row. The reader reads
+	// these rows and does not read the stream-ID column. It is nil when the streams section of the
+	// object has no start_row column, and the reader then matches streamIDs instead.
 	rowRanges logs.StreamRowRanges
 
 	// streams is shared with the other tasks of the same planObject call.

@@ -3,6 +3,8 @@
 A query reads the logs of a few streams from the logs sections of a data object.
 The querier finds the exact rows of these streams from the streams section.
 So it downloads fewer pages of the logs sections, and it does not read their stream-ID column.
+This works for objects whose streams section has the `start_row` column.
+The querier reads other objects by stream ID.
 This page explains the idea and the steps.
 
 ## The problem
@@ -25,15 +27,6 @@ Each stream-ID page holds 10,000 rows.
 The wanted stream has 1,000 rows, and it is in the first stream-ID page.
 The `pod` column is a metadata column.
 
-Legend:
-
-- In `wanted rows`, `#` is a wanted row.
-- In `rows kept`, `=` is a kept row.
-- In the page lines:
-  - `|` starts a page.
-  - `#` is a downloaded page.
-  - `-` is a page that the reader does not download.
-
 ```text
 wanted rows       ...##...................................
 stream-ID pages   |###################|-------------------  1 page
@@ -45,19 +38,35 @@ message pages     |####|####|####|####|----|----|----|----  4 pages
 The reader keeps 10,000 rows to find 1,000 rows, and it downloads seven pages.
 Most of these pages hold no wanted row.
 
+Legend:
+
+- In `wanted rows`, `#` is a wanted row.
+- In `rows kept`, `=` is a kept row.
+- In the page lines:
+  - `|` starts a page.
+  - `#` is a downloaded page.
+  - `-` is a page that the reader does not download.
+
 ## The idea
 
-The streams section holds the number of rows of each stream.
+The streams section holds two numbers for each stream:
+
+- `start_row` is the first row of the stream in the row sequence of the object.
+- `rows` is the number of rows of the stream.
+
 The logs sections of a data object hold its rows, sorted by stream ID.
 So the rows of stream 1 come first, then the rows of stream 2, and so on.
 The first row of a stream comes after the rows of all streams with a smaller ID.
+The writer adds up the row counts and records the result in `start_row`.
 
-The planner adds up the row counts and gets the row range of each stream.
+The logs sections split the row sequence between them.
+The planner adds up the row counts of the logs sections, and gets the first row of each section.
+It clips the rows of a stream to each section.
 It reads no row of a logs section to do this.
 
 ```text
 streams section     stream 1      stream 2            stream 3
-rows of each stream 4 rows        6 rows              5 rows
+start_row, rows     0, 4          4, 6                10, 5
 
 row sequence        [0 ...... 4)  [4 ........... 10)  [10 .......... 15)
 
@@ -81,10 +90,11 @@ The planner clips its range to each section.
 ```mermaid
 flowchart TD
     metastore["Metastore: the logs sections and stream IDs of the query"] --> planner["Planner: one run for each data object"]
-    planner --> counts["Read the rows of each stream from the streams section"]
-    planner --> bounds["Read the row count and stream ID range of each logs section from its metadata"]
-    counts --> check{"Does the layout hold?"}
-    bounds --> check
+    planner --> streams["Read the labels, start rows and row counts of the streams of the query"]
+    streams --> column{"Does the streams section have the start_row column?"}
+    column -->|"no"| match["One read task for each logs section, with its stream IDs<br/>The reader matches them against the stream-ID column"]
+    column -->|"yes"| bounds["Read the row count and stream ID range of each logs section from its metadata"]
+    bounds --> check{"Do the rows of each stream fit its logs section?"}
     check -->|"no"| fail["The query fails with an error"]
     check -->|"yes"| ranges["Compute the row ranges of the streams in each logs section"]
     ranges --> task["One read task for each logs section, with its row ranges"]
@@ -93,14 +103,23 @@ flowchart TD
 ```
 
 1. The metastore returns the logs sections and the stream IDs that the query needs.
-2. The planner reads the row count of each stream and the layout of the logs sections.
-   It checks that the layout holds.
-3. The planner computes the row ranges of the streams in each logs section.
+2. The planner reads the streams of the query from the streams section.
+   It needs their labels in any case.
+   The same read returns the start row and the row count of each stream.
+3. The planner opens all logs sections of the object, and reads their metadata.
+   This runs while the streams read runs.
+4. The planner computes the row ranges of the streams in each logs section.
    It puts them in the read task of the section.
-4. The reader reads only the rows in the ranges.
+5. The reader reads only the rows in the ranges.
    It does not download the stream-ID column.
-5. The reader gives each row the ID of the stream whose range holds the row.
+6. The reader gives each row the ID of the stream whose range holds the row.
    The rest of the query needs this ID to find the labels of the stream.
+
+An object without the `start_row` column goes the other way at step 2.
+The planner puts the stream IDs in the read task, and the reader matches them against the
+stream-ID column of the logs section.
+The planner does not open the logs sections of such an object.
+Objects from older writers have no `start_row` column.
 
 ## What the layout must be
 
@@ -108,17 +127,32 @@ The row ranges are right only if the object has this layout:
 
 - Each logs section is sorted by stream ID, in ascending order.
 - The logs sections of the object follow each other in stream ID order.
-- The streams section numbers the streams 1, 2, 3, and so on, and records a layout.
-  The recorded layout says that the logs sections sort their rows by these IDs.
-- The streams section and the logs sections hold the same number of rows.
-- The first row of each logs section is in its first stream.
-  The last row is in its last stream.
+- The `start_row` of a stream is the sum of the row counts of all streams with a smaller ID.
+- The logs sections and the streams section hold the same rows.
 
-The checks read only metadata and the streams section.
+The writer records `start_row` only when it records a stream layout in the streams section.
+The recorded layout is the promise that the logs sections sort their rows by stream ID.
+So the column and the sort order go together.
+The writer fails when the streams do not arrive in ascending ID order.
+
+The planner does not trust the column without a check.
+It checks the start rows of the streams that the query reads against the metadata of the logs
+sections.
+A check fails when:
+
+- A logs section is not sorted by stream ID, or has no stream-ID statistics.
+- A logs section does not start in the last stream of the section before it, or in the next stream.
+- The rows of a stream end after the last row of the logs sections.
+- A stream has no rows in a section that the metastore lists it for.
+- The ID of a stream is outside the stream ID range of the section.
+- The rows of a stream start before the section, and the stream is not the first stream of the
+  section.
+- The rows of a stream end after the section, and the stream is not the last stream of the section.
+
 When a check fails, the query fails with an error that names the object and the reason.
-There is no fallback to reading the stream-ID column.
-Objects from older builders can fail the checks.
-They did not record the layout, or they counted duplicate lines that they dropped later.
+The checks read only metadata and the streams that the query reads.
+They do not find a start row that is wrong by a few rows inside one section, because the
+statistics hold only the first and last stream of a section.
 
 ## Cost and effect
 
@@ -142,12 +176,14 @@ The stream-ID pages are only a small part of it.
 | Rows kept | All rows of each stream-ID page that holds a wanted stream | Only the rows of the wanted streams |
 | Other columns | Every page that overlaps these rows | Every page that overlaps the wanted rows |
 | Stream-ID column | Downloaded and tested | Not downloaded |
-| Extra work for each object | None | Read the row counts of the streams section and the metadata of all logs sections of the object |
+| Extra work for each object | None | Open all logs sections of the object, and read their metadata |
 
 - The saving is the pages that the reader no longer downloads for nothing.
   It is large when the query selects few streams.
   It is small when the query selects most of the streams of the object, because the wanted rows
   then fill most pages.
+- The reading of the start rows adds no read. The planner reads every column of the streams it needs
+  already, to get their labels.
 - The reader never reads the stream-ID column when it has row ranges. It sets the stream ID from
   the ranges when the projection holds it. A projection of only the stream ID is an error. A query
   always projects the stream ID and the timestamp.

@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"math/rand"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -121,7 +120,7 @@ func TestRowReader_ReadRecordBatch(t *testing.T) {
 								require.NoError(t, r.SetProjectedColumns(projection.types, projection.metadataNames))
 							}
 							if predicate.streams != nil {
-								require.NoError(t, r.MatchStreams(slices.Values(predicate.streams)))
+								require.NoError(t, r.SetStreamIDs(predicate.streams))
 							}
 							require.NoError(t, r.SetPredicates(predicate.predicates))
 							require.NoError(t, r.Open(t.Context()))

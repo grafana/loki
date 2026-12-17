@@ -216,7 +216,12 @@ func (r *LogReader) runTask(ctx context.Context, task ReadTask, batchSize int) (
 	if err := reader.SetProjectedColumns(task.columns, task.metadataNames); err != nil {
 		return err
 	}
-	if err := reader.SetStreamRowRanges(task.rowRanges); err != nil {
+	if task.rowRanges != nil {
+		err = reader.SetStreamRowRanges(task.rowRanges)
+	} else {
+		err = reader.SetStreamIDs(task.streamIDs)
+	}
+	if err != nil {
 		return err
 	}
 	if err := reader.SetPredicates(task.rowPredicates()); err != nil {

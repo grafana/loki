@@ -5,8 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"iter"
-	"maps"
 	"slices"
 	"strconv"
 	"unsafe"
@@ -18,33 +16,6 @@ import (
 	"github.com/grafana/loki/v3/pkg/dataobj/internal/util/slicegrow"
 )
 
-// StreamRowRange is the half-open range [Start, End) of section rows that belong to one stream.
-type StreamRowRange struct {
-	StreamID   int64
-	Start, End int64
-}
-
-// StreamRowRanges is a list of [StreamRowRange] values.
-type StreamRowRanges []StreamRowRange
-
-// ToRangeSet returns the rows of the ranges as a set of dataset row numbers.
-func (r StreamRowRanges) ToRangeSet() rangeset.Set {
-	rows := make([]rangeset.Range, len(r))
-	for i, rng := range r {
-		rows[i] = rangeset.Range{Start: uint64(rng.Start), End: uint64(rng.End)}
-	}
-	return rangeset.From(rows...)
-}
-
-// ToValuedRowRanges returns the ranges as dataset ranges that hold the stream ID as value.
-func (r StreamRowRanges) ToValuedRowRanges() []dataset.ValuedRowRange {
-	values := make([]dataset.ValuedRowRange, len(r))
-	for i, rng := range r {
-		values[i] = dataset.ValuedRowRange{Start: rng.Start, End: rng.End, Value: rng.StreamID}
-	}
-	return values
-}
-
 // RowReader reads the set of logs from an [Object].
 //
 // [RowReader.Read] returns the logs as [Record] values. [RowReader.ReadRecordBatch] returns them
@@ -54,7 +25,10 @@ type RowReader struct {
 	sec   *Section
 	ready bool
 
-	matchIDs   map[int64]struct{}
+	// streamIDs are the streams to read, set by SetStreamIDs. Nil means the reader has no stream
+	// filter.
+	streamIDs []int64
+
 	predicates []RowPredicate
 
 	// streamRowRanges are the rows to read, set by SetStreamRowRanges. When the projection holds
@@ -112,27 +86,28 @@ func (r *RowReader) Open(ctx context.Context) error {
 	return nil
 }
 
-// MatchStreams provides a sequence of stream IDs for the logs reader to match.
-// [RowReader.Read] will only return logs for the provided stream IDs.
+// SetStreamIDs makes the reader return only the logs of the streams in ids.
 //
-// MatchStreams may be called multiple times to match multiple sets of streams.
+// ids must hold at least one stream ID. The reader keeps the slice and never changes it, so the
+// caller must not change it before the next [RowReader.Reset].
 //
-// MatchStreams may only be called before reading begins or after a call to
-// [RowReader.Reset].
-func (r *RowReader) MatchStreams(ids iter.Seq[int64]) error {
+// SetStreamIDs returns an error when the reader already has stream IDs or stream row ranges. It
+// may only be called before reading begins or after a call to [RowReader.Reset].
+func (r *RowReader) SetStreamIDs(ids []int64) error {
 	if r.ready {
-		return fmt.Errorf("cannot change matched streams after reading has started")
+		return errors.New("cannot change stream IDs after reading has started")
 	}
 	if r.streamRowRanges != nil {
-		return errors.New("cannot match streams after matching stream row ranges")
+		return errors.New("cannot set stream IDs after setting stream row ranges")
+	}
+	if r.streamIDs != nil {
+		return errors.New("stream IDs are already set")
+	}
+	if len(ids) == 0 {
+		return errors.New("stream IDs must not be empty")
 	}
 
-	if r.matchIDs == nil {
-		r.matchIDs = make(map[int64]struct{})
-	}
-	for id := range ids {
-		r.matchIDs[id] = struct{}{}
-	}
+	r.streamIDs = ids
 	return nil
 }
 
@@ -146,30 +121,30 @@ func (r *RowReader) MatchStreams(ids iter.Seq[int64]) error {
 // [RowReader.Read] returns an error when ranges are set.
 //
 // ranges must hold at least one range. Each range must hold at least one row and start at row 0 or
-// later. The ranges must be sorted by Start and must not overlap. The reader keeps the slice and
+// later. The ranges must be sorted by SectionStartRow and must not overlap. The reader keeps the slice and
 // never changes it, so the caller must not change it before the next [RowReader.Reset].
 //
-// SetStreamRowRanges returns an error when the reader already has stream row ranges or matched
-// streams. It may only be called before reading begins or after a call to [RowReader.Reset].
+// SetStreamRowRanges returns an error when the reader already has stream row ranges or stream IDs.
+// It may only be called before reading begins or after a call to [RowReader.Reset].
 func (r *RowReader) SetStreamRowRanges(ranges StreamRowRanges) error {
 	if r.ready {
-		return errors.New("cannot change matched stream row ranges after reading has started")
+		return errors.New("cannot change stream row ranges after reading has started")
 	}
-	if len(r.matchIDs) > 0 {
-		return errors.New("cannot match stream row ranges after matching streams")
+	if r.streamIDs != nil {
+		return errors.New("cannot set stream row ranges after setting stream IDs")
 	}
 	if r.streamRowRanges != nil {
-		return errors.New("stream row ranges are already matched")
+		return errors.New("stream row ranges are already set")
 	}
 	if len(ranges) == 0 {
 		return errors.New("stream row ranges must not be empty")
 	}
 	for i, rng := range ranges {
-		if rng.Start < 0 || rng.End <= rng.Start {
-			return fmt.Errorf("invalid stream row range [%d, %d)", rng.Start, rng.End)
+		if rng.SectionStartRow < 0 || rng.SectionEndRow <= rng.SectionStartRow {
+			return fmt.Errorf("invalid stream row range [%d, %d)", rng.SectionStartRow, rng.SectionEndRow)
 		}
-		if i > 0 && rng.Start < ranges[i-1].End {
-			return fmt.Errorf("stream row range [%d, %d) is not after the range before it", rng.Start, rng.End)
+		if i > 0 && rng.SectionStartRow < ranges[i-1].SectionEndRow {
+			return fmt.Errorf("stream row range [%d, %d) is not after the range before it", rng.SectionStartRow, rng.SectionEndRow)
 		}
 	}
 
@@ -305,7 +280,7 @@ func (r *RowReader) initReader(ctx context.Context) error {
 	// The matched stream IDs are not part of r.predicates, so build them as a separate
 	// predicate; RowReaderOptions.Predicates are ANDed together.
 	var predicates []dataset.Predicate
-	if p := streamIDPredicate(maps.Keys(r.matchIDs), datasetColumns, sectionColumns); p != nil {
+	if p := streamIDPredicate(r.streamIDs, datasetColumns, sectionColumns); p != nil {
 		predicates = append(predicates, p)
 	}
 
@@ -406,7 +381,7 @@ func (r *RowReader) Reset(sec *Section) {
 	r.sec = sec
 	r.ready = false
 
-	clear(r.matchIDs)
+	r.streamIDs = nil
 	r.predicates = nil
 	r.streamRowRanges = nil
 
@@ -429,13 +404,11 @@ func (r *RowReader) Close() error {
 	return nil
 }
 
-func streamIDPredicate(ids iter.Seq[int64], columns []dataset.Column, columnDesc []*Column) dataset.Predicate {
-	members := slices.Collect(ids)
-
+func streamIDPredicate(ids []int64, columns []dataset.Column, columnDesc []*Column) dataset.Predicate {
 	// No IDs means no stream filter at all. Decide that before looking the column up, so an
 	// unmatched read does not depend on whether the column was projected: reading the whole
 	// section without projecting the stream ID would otherwise drop every row.
-	if len(members) == 0 {
+	if len(ids) == 0 {
 		return nil
 	}
 
@@ -453,7 +426,7 @@ func streamIDPredicate(ids iter.Seq[int64], columns []dataset.Column, columnDesc
 	// reader that owns the predicate uses it on one goroutine.
 	return dataset.InPredicate{
 		Column: streamIDColumn,
-		Values: dataset.NewMemoizedInt64ValueSetOf(members...),
+		Values: dataset.NewMemoizedInt64ValueSetOf(ids...),
 	}
 }
 

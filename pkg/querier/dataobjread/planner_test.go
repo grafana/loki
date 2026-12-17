@@ -86,15 +86,30 @@ func TestPlanner_Plan(t *testing.T) {
 		}
 	})
 
-	t.Run("it fails the query with the object path when the row layout cannot be read", func(t *testing.T) {
+	t.Run("it plans the stream IDs and no row ranges when the streams section has no start_row column", func(t *testing.T) {
+		rows := fixtures.NewLogsFixtureBuilder(t)
+		rows.ForStream(`{app="a"}`).Entry(1, "{}", "a1").Entry(2, "{}", "a2")
+		fixture := newObjectsFixtureWithoutStartRow(t, rows)
+		opener := NewObjectOpener(fixture.bucket, objtest.Tenant, DefaultHeadPrefetchBytes)
+
+		tasks, err := drainTasks(NewPlanner(&fixedMetastore{descriptors: fixture.descriptors}, opener, nil).Plan(t.Context(), plainQuery(t)))
+
+		require.NoError(t, err)
+		require.Len(t, tasks, 1)
+		require.Equal(t, []int64{1}, tasks[0].streamIDs)
+		require.Nil(t, tasks[0].rowRanges)
+	})
+
+	t.Run("it fails the query with the object path when the logs sections are not sorted by stream ID", func(t *testing.T) {
 		rows := fixtures.NewLogsFixtureBuilder(t)
 		rows.ForStream(`{app="a"}`).Entry(1, "{}", "a1").Entry(2, "{}", "a2")
 
 		bucket := objstore.NewInMemBucket()
 		t.Cleanup(func() { require.NoError(t, bucket.Close()) })
+		sortedByTimestamp := fixtures.WithBuilderOptions(&logs.BuilderOptions{PageSizeHint: 1024 * 1024, PageMaxRowCount: 10000, SortOrder: logs.SortTimestampDESC})
 		path := fixtures.StoredDataObject(t, bucket,
-			fixtures.StreamsSection(t, objtest.Tenant, rows.Streams(), fixtures.WithoutStreamsLayout()),
-			fixtures.LogsSection(t, objtest.Tenant, rows.Logs()),
+			fixtures.StreamsSection(t, objtest.Tenant, rows.Streams()),
+			fixtures.LogsSection(t, objtest.Tenant, rows.Logs(), sortedByTimestamp),
 		)
 		opener := NewObjectOpener(bucket, objtest.Tenant, DefaultHeadPrefetchBytes)
 
@@ -106,7 +121,7 @@ func TestPlanner_Plan(t *testing.T) {
 
 		_, err := drainTasks(readPlanner.Plan(t.Context(), plainQuery(t)))
 
-		require.EqualError(t, err, fmt.Sprintf("data object %q: the streams section records no layout", path))
+		require.EqualError(t, err, fmt.Sprintf("data object %q: logs section 0 is not sorted by stream ID", path))
 	})
 
 	t.Run("it fails the query when the metastore lists a stream that the logs section does not hold", func(t *testing.T) {
@@ -142,9 +157,10 @@ func TestPlanner_Plan(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, tasks, 1)
 		require.Equal(t, logs.StreamRowRanges{
-			{StreamID: 1, Start: 0, End: 1},
-			{StreamID: 3, Start: 4, End: 5},
+			{StreamID: 1, SectionStartRow: 0, SectionEndRow: 1},
+			{StreamID: 3, SectionStartRow: 4, SectionEndRow: 5},
 		}, tasks[0].rowRanges, "the rows of stream 2 sit between the two ranges")
+		require.Equal(t, []int64{1, 3}, tasks[0].streamIDs)
 	})
 
 	t.Run("it forwards the query's metadata predicates to the metastore for bloom pruning", func(t *testing.T) {

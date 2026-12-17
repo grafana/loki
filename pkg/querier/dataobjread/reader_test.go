@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/grafana/loki/v3/pkg/columnar"
+	"github.com/grafana/loki/v3/pkg/dataobj/fixtures"
 	"github.com/grafana/loki/v3/pkg/dataobj/metastore"
 	"github.com/grafana/loki/v3/pkg/dataobj/objtest"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/logs"
@@ -105,7 +106,22 @@ func TestLogReader(t *testing.T) {
 		lines := drainReader(reader)
 		require.NoError(t, reader.Err())
 		require.NoError(t, reader.Close())
-		require.Len(t, lines, int(task.rowRanges[0].End-task.rowRanges[0].Start))
+		require.Len(t, lines, int(task.rowRanges[0].SectionEndRow-task.rowRanges[0].SectionStartRow))
+	})
+
+	t.Run("it reads the rows of the task's streams by stream ID when the object has no start_row column", func(t *testing.T) {
+		rows := fixtures.NewLogsFixtureBuilder(t)
+		rows.ForStream(`{app="a"}`).Entry(1, "{}", "a1").Entry(2, "{}", "a2")
+		rows.ForStream(`{app="b"}`).Entry(1, "{}", "b1")
+		fixture := planReaderFixture(t, queryReturningLine, newObjectsFixtureWithoutStartRow(t, rows))
+		require.Len(t, fixture.tasks, 1)
+		require.Nil(t, fixture.tasks[0].rowRanges)
+
+		reader := NewLogReader(t.Context(), queuedTasks(fixture.tasks...), DefaultMaxConcurrency, DefaultReadBatchSize, metrics)
+		lines := drainReader(reader)
+		require.NoError(t, reader.Err())
+		require.NoError(t, reader.Close())
+		require.ElementsMatch(t, []string{"a1", "a2", "b1"}, lines)
 	})
 
 	t.Run("a batch size of one recycles batches and still yields every distinct line", func(t *testing.T) {

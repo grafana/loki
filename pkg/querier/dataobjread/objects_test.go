@@ -17,6 +17,7 @@ import (
 	"go.uber.org/atomic"
 
 	"github.com/grafana/loki/v3/pkg/dataobj/fixtures"
+	"github.com/grafana/loki/v3/pkg/dataobj/sections/logs"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/streams"
 )
 
@@ -99,7 +100,27 @@ func TestObjectOpener(t *testing.T) {
 	})
 }
 
-func TestOpenObject_StreamLabels(t *testing.T) {
+func TestOpenObject_hasStartRow(t *testing.T) {
+	const fixtureTenant = "fixture-tenant"
+
+	t.Run("it reports a streams section that holds the start_row column", func(t *testing.T) {
+		object, _ := createAndOpenTestStoredObject(t, fixtureTenant, &defaultStoredLayout, `{app="a"}`)
+
+		has, err := object.hasStartRow(t.Context())
+		require.NoError(t, err)
+		require.True(t, has)
+	})
+
+	t.Run("it reports a streams section that does not hold the start_row column", func(t *testing.T) {
+		object, _ := createAndOpenTestStoredObject(t, fixtureTenant, nil, `{app="a"}`)
+
+		has, err := object.hasStartRow(t.Context())
+		require.NoError(t, err)
+		require.False(t, has)
+	})
+}
+
+func TestOpenObject_ReadStreams(t *testing.T) {
 	const fixtureTenant = "fixture-tenant"
 
 	// Three streams, so a read can be asked for a subset and a bucket range can prune one.
@@ -108,7 +129,7 @@ func TestOpenObject_StreamLabels(t *testing.T) {
 	t.Run("it decodes only the stream IDs it was asked for", func(t *testing.T) {
 		object, ids := createAndOpenTestStoredObject(t, fixtureTenant, &defaultStoredLayout, fixtureStreams...)
 
-		decoded, err := object.streamLabels(t.Context(), ids[:1], nil)
+		decoded, _, err := object.readStreams(t.Context(), ids[:1], nil)
 		require.NoError(t, err)
 		require.Len(t, decoded, 1)
 		require.Contains(t, decoded, ids[0])
@@ -117,15 +138,35 @@ func TestOpenObject_StreamLabels(t *testing.T) {
 	t.Run("an empty set of stream IDs reads nothing", func(t *testing.T) {
 		object, _ := createAndOpenTestStoredObject(t, fixtureTenant, &defaultStoredLayout, fixtureStreams...)
 
-		decoded, err := object.streamLabels(t.Context(), nil, nil)
+		decoded, _, err := object.readStreams(t.Context(), nil, nil)
 		require.NoError(t, err)
 		require.Empty(t, decoded)
+	})
+
+	t.Run("it returns the row span of each stream sorted by stream ID when the streams section holds the start_row column", func(t *testing.T) {
+		object, ids := createAndOpenTestStoredObject(t, fixtureTenant, &defaultStoredLayout, fixtureStreams...)
+
+		_, streamRowSpans, err := object.readStreams(t.Context(), []int64{ids[2], ids[1]}, nil)
+		require.NoError(t, err)
+		require.Equal(t, []logs.StreamRowSpan{
+			{StreamID: ids[1], StartRow: 1, Rows: 1},
+			{StreamID: ids[2], StartRow: 2, Rows: 1},
+		}, streamRowSpans)
+	})
+
+	t.Run("it returns no rows when the streams section has no start_row column", func(t *testing.T) {
+		object, ids := createAndOpenTestStoredObject(t, fixtureTenant, nil, fixtureStreams...)
+
+		decoded, streamRowSpans, err := object.readStreams(t.Context(), ids, nil)
+		require.NoError(t, err)
+		require.Len(t, decoded, len(ids))
+		require.Nil(t, streamRowSpans)
 	})
 
 	t.Run("a bucket range covering every bucket keeps every stream", func(t *testing.T) {
 		object, ids := createAndOpenTestStoredObject(t, fixtureTenant, &defaultStoredLayout, fixtureStreams...)
 
-		decoded, err := object.streamLabels(t.Context(), ids, &shardBucketRange{from: 0, to: streams.DefaultShardLayout().Buckets() - 1})
+		decoded, _, err := object.readStreams(t.Context(), ids, &shardBucketRange{from: 0, to: streams.DefaultShardLayout().Buckets() - 1})
 		require.NoError(t, err)
 		require.Len(t, decoded, len(ids))
 	})
@@ -133,7 +174,7 @@ func TestOpenObject_StreamLabels(t *testing.T) {
 	t.Run("a bucket range keeps only the streams whose bucket falls inside it", func(t *testing.T) {
 		object, ids := createAndOpenTestStoredObject(t, fixtureTenant, &defaultStoredLayout, fixtureStreams...)
 
-		all, err := object.streamLabels(t.Context(), ids, nil)
+		all, _, err := object.readStreams(t.Context(), ids, nil)
 		require.NoError(t, err)
 
 		bucketOf := func(id int64) uint32 {
@@ -149,7 +190,7 @@ func TestOpenObject_StreamLabels(t *testing.T) {
 		require.True(t, slices.ContainsFunc(ids, func(id int64) bool { return bucketOf(id) != bucket }),
 			"the fixture streams share one bucket: pick labels that hash into different ones")
 
-		decoded, err := object.streamLabels(t.Context(), ids, &shardBucketRange{from: bucket, to: bucket})
+		decoded, _, err := object.readStreams(t.Context(), ids, &shardBucketRange{from: bucket, to: bucket})
 		require.NoError(t, err)
 		require.Contains(t, decoded, target)
 		require.Less(t, len(decoded), len(all), "the pruned read must drop the streams outside the bucket")

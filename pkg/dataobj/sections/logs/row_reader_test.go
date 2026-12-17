@@ -64,7 +64,7 @@ func TestRowReader_StreamIDPredicate(t *testing.T) {
 		reader := NewRowReader(section)
 		defer reader.Close()
 
-		if err := reader.MatchStreams(slices.Values(streamIDs)); err != nil {
+		if err := reader.SetStreamIDs(streamIDs); err != nil {
 			return nil, err
 		}
 		if err := reader.Open(ctx); err != nil {
@@ -104,7 +104,7 @@ func TestRowReader_StreamIDPredicate(t *testing.T) {
 		readBuf := make([]Record, 3)
 		rowReader := NewRowReader(logsSection)
 
-		err := rowReader.MatchStreams(slices.Values([]int64{1}))
+		err := rowReader.SetStreamIDs([]int64{1})
 		require.NoError(t, err)
 		require.NoError(t, rowReader.Open(t.Context()))
 		n, err := rowReader.Read(t.Context(), readBuf)
@@ -225,7 +225,7 @@ func TestRowReader_SetProjectedColumns(t *testing.T) {
 			t.Run(tc.name, func(t *testing.T) {
 				reader := NewRowReader(section)
 				require.NoError(t, reader.SetProjectedColumns(tc.types, tc.metadata))
-				require.NoError(t, reader.MatchStreams(slices.Values([]int64{1})))
+				require.NoError(t, reader.SetStreamIDs([]int64{1}))
 				require.NoError(t, reader.Open(context.Background()))
 				t.Cleanup(func() { require.NoError(t, reader.Close()) })
 
@@ -345,7 +345,7 @@ func TestRowReader_SetProjectedColumns(t *testing.T) {
 	t.Run("a stream match filters on the stream ID even when the projection omits it", func(t *testing.T) {
 		reader := NewRowReader(section)
 		require.NoError(t, reader.SetProjectedColumns([]ColumnType{ColumnTypeMessage}, nil))
-		require.NoError(t, reader.MatchStreams(slices.Values([]int64{2})))
+		require.NoError(t, reader.SetStreamIDs([]int64{2}))
 		require.NoError(t, reader.Open(context.Background()))
 		t.Cleanup(func() { require.NoError(t, reader.Close()) })
 
@@ -365,7 +365,7 @@ func TestRowReader_SetProjectedColumns(t *testing.T) {
 
 		reader := NewRowReader(section)
 		require.NoError(t, reader.SetProjectedColumns([]ColumnType{ColumnTypeStreamID}, nil))
-		require.NoError(t, reader.MatchStreams(slices.Values([]int64{1, 2})))
+		require.NoError(t, reader.SetStreamIDs([]int64{1, 2}))
 		require.NoError(t, reader.SetPredicates([]RowPredicate{LogMessageFilterRowPredicate{Keep: keep}}))
 		require.NoError(t, reader.Open(t.Context()))
 		t.Cleanup(func() { require.NoError(t, reader.Close()) })
@@ -545,7 +545,7 @@ func TestRowReader_SetPredicates(t *testing.T) {
 	t.Run("a message predicate listed last runs only on the rows of the matched streams", func(t *testing.T) {
 		var seen []string
 		reader := NewRowReader(section)
-		require.NoError(t, reader.MatchStreams(slices.Values([]int64{2})))
+		require.NoError(t, reader.SetStreamIDs([]int64{2}))
 		require.NoError(t, reader.SetProjectedColumns([]ColumnType{ColumnTypeStreamID, ColumnTypeMessage}, nil))
 		require.NoError(t, reader.SetPredicates([]RowPredicate{
 			LogMessageFilterRowPredicate{Keep: func(line []byte) bool {
@@ -624,14 +624,55 @@ func TestRowReader_SetPredicates(t *testing.T) {
 	})
 }
 
+func TestRowReader_SetStreamIDs(t *testing.T) {
+	section := buildTestProjectionSection(t)
+	ranges := StreamRowRanges{{StreamID: 1, SectionStartRow: 0, SectionEndRow: 1}}
+
+	t.Run("fails when the stream IDs are already set", func(t *testing.T) {
+		reader := NewRowReader(section)
+		require.NoError(t, reader.SetStreamIDs([]int64{1}))
+
+		require.EqualError(t, reader.SetStreamIDs([]int64{2}), "stream IDs are already set")
+	})
+
+	t.Run("fails when ids is empty", func(t *testing.T) {
+		reader := NewRowReader(section)
+
+		require.EqualError(t, reader.SetStreamIDs(nil), "stream IDs must not be empty")
+		require.EqualError(t, reader.SetStreamIDs([]int64{}), "stream IDs must not be empty")
+	})
+
+	t.Run("fails when the reader has stream row ranges", func(t *testing.T) {
+		reader := NewRowReader(section)
+		require.NoError(t, reader.SetStreamRowRanges(ranges))
+
+		require.EqualError(t, reader.SetStreamIDs([]int64{1}), "cannot set stream IDs after setting stream row ranges")
+	})
+
+	t.Run("makes SetStreamRowRanges fail", func(t *testing.T) {
+		reader := NewRowReader(section)
+		require.NoError(t, reader.SetStreamIDs([]int64{1}))
+
+		require.EqualError(t, reader.SetStreamRowRanges(ranges), "cannot set stream row ranges after setting stream IDs")
+	})
+
+	t.Run("fails when reading has started", func(t *testing.T) {
+		reader := NewRowReader(section)
+		require.NoError(t, reader.Open(t.Context()))
+		t.Cleanup(func() { require.NoError(t, reader.Close()) })
+
+		require.EqualError(t, reader.SetStreamIDs([]int64{1}), "cannot change stream IDs after reading has started")
+	})
+}
+
 func TestRowReader_SetStreamRowRanges(t *testing.T) {
 	section := buildTestProjectionSection(t)
-	ranges := StreamRowRanges{{StreamID: 1, Start: 0, End: 1}, {StreamID: 2, Start: 1, End: 3}}
+	ranges := StreamRowRanges{{StreamID: 1, SectionStartRow: 0, SectionEndRow: 1}, {StreamID: 2, SectionStartRow: 1, SectionEndRow: 3}}
 
 	t.Run("a projection without the stream ID reads the rows of the ranges and sets no stream ID", func(t *testing.T) {
 		reader := NewRowReader(section)
 		require.NoError(t, reader.SetProjectedColumns([]ColumnType{ColumnTypeTimestamp}, nil))
-		require.NoError(t, reader.SetStreamRowRanges(StreamRowRanges{{StreamID: 2, Start: 1, End: 3}}))
+		require.NoError(t, reader.SetStreamRowRanges(StreamRowRanges{{StreamID: 2, SectionStartRow: 1, SectionEndRow: 3}}))
 		require.NoError(t, reader.Open(t.Context()))
 		t.Cleanup(func() { require.NoError(t, reader.Close()) })
 
@@ -762,7 +803,7 @@ func TestRowReader_Reset(t *testing.T) {
 
 	t.Run("the stream match is cleared, so every stream is read again", func(t *testing.T) {
 		reader := NewRowReader(section)
-		require.NoError(t, reader.MatchStreams(slices.Values([]int64{1})))
+		require.NoError(t, reader.SetStreamIDs([]int64{1}))
 		reader.Reset(section)
 		require.NoError(t, reader.Open(context.Background()))
 		t.Cleanup(func() { require.NoError(t, reader.Close()) })
@@ -772,7 +813,7 @@ func TestRowReader_Reset(t *testing.T) {
 
 	t.Run("the stream row ranges are cleared, so every row is read again", func(t *testing.T) {
 		reader := NewRowReader(section)
-		require.NoError(t, reader.SetStreamRowRanges(StreamRowRanges{{StreamID: 1, Start: 0, End: 1}}))
+		require.NoError(t, reader.SetStreamRowRanges(StreamRowRanges{{StreamID: 1, SectionStartRow: 0, SectionEndRow: 1}}))
 		reader.Reset(section)
 		require.NoError(t, reader.Open(t.Context()))
 		t.Cleanup(func() { require.NoError(t, reader.Close()) })
