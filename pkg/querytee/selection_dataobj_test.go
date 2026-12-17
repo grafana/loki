@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/grafana/dskit/flagext"
+	"github.com/prometheus/common/model"
 	"github.com/stretchr/testify/require"
 
 	"github.com/grafana/loki/v3/pkg/logql/syntax"
@@ -107,6 +108,41 @@ func TestDataObjStrategy_Select(t *testing.T) {
 			end:      now.Add(-1 * time.Hour),
 			expected: Selection{Selected: false, Reason: "outside_data_object_range"},
 		},
+		"selects a time range older than 24h for a tenant without a retention period": {
+			tenants:  []string{"enabled"},
+			query:    eligibleQuery,
+			start:    now.Add(-36 * time.Hour),
+			end:      now.Add(-30 * time.Hour),
+			expected: Selection{Selected: true},
+		},
+		"does not select a time range older than the retention period of one of several tenants": {
+			tenants:  []string{"enabled", "short-retention"},
+			query:    eligibleQuery,
+			start:    now.Add(-36 * time.Hour),
+			end:      now.Add(-30 * time.Hour),
+			expected: Selection{Selected: false, Reason: "outside_data_object_range"},
+		},
+		"selects a time range inside the retention period of every one of several tenants": {
+			tenants:  []string{"enabled", "short-retention"},
+			query:    eligibleQuery,
+			start:    now.Add(-20 * time.Hour),
+			end:      now.Add(-12 * time.Hour),
+			expected: Selection{Selected: true},
+		},
+		"does not select a time range after the start time but older than the retention period": {
+			tenants:  []string{"short-retention"},
+			query:    eligibleQuery,
+			start:    now.Add(-36 * time.Hour),
+			end:      now.Add(-30 * time.Hour),
+			expected: Selection{Selected: false, Reason: "outside_data_object_range"},
+		},
+		"selects a time range inside the retention period": {
+			tenants:  []string{"short-retention"},
+			query:    eligibleQuery,
+			start:    now.Add(-20 * time.Hour),
+			end:      now.Add(-12 * time.Hour),
+			expected: Selection{Selected: true},
+		},
 		"selects a query that data objects hold only a small part of": {
 			tenants:  []string{"enabled"},
 			query:    eligibleQuery,
@@ -186,8 +222,9 @@ func (f fixedTenantLimits) TenantLimits(userID string) *validation.Limits { retu
 
 func (f fixedTenantLimits) AllByUserID() map[string]*validation.Limits { return f }
 
-// newTestLokiLimits returns a config where the tenant "enabled" reads data objects from dataObjStart on,
-// and every other tenant has stream-first off.
+// newTestLokiLimits returns a config where the tenants "enabled" and "short-retention" read data
+// objects from dataObjStart on, and every other tenant has stream-first off. The tenant
+// "short-retention" has a retention period of 24h.
 func newTestLokiLimits(t *testing.T, dataObjStart time.Time) *LokiLimits {
 	t.Helper()
 
@@ -195,6 +232,11 @@ func newTestLokiLimits(t *testing.T, dataObjStart time.Time) *LokiLimits {
 		"enabled": {
 			StreamFirstExecutionEnabled: true,
 			DataObjQueryStartTime:       flagext.Time(dataObjStart),
+		},
+		"short-retention": {
+			StreamFirstExecutionEnabled: true,
+			DataObjQueryStartTime:       flagext.Time(dataObjStart),
+			RetentionPeriod:             model.Duration(24 * time.Hour),
 		},
 	})
 	require.NoError(t, err)
