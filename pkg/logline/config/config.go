@@ -8,6 +8,7 @@ import (
 	"github.com/grafana/loki/v3/pkg/logline"
 	"github.com/grafana/loki/v3/pkg/logline/builder"
 	"github.com/grafana/loki/v3/pkg/logline/correctness"
+	"github.com/grafana/loki/v3/pkg/logline/indexprogress"
 	"github.com/grafana/loki/v3/pkg/logline/queryfrontend"
 	"github.com/grafana/loki/v3/pkg/logline/store"
 )
@@ -19,6 +20,10 @@ type Config struct {
 
 	// Store addresses the index in object storage.
 	Store store.Config `yaml:"store"`
+
+	// IndexProgress is how far the builders have indexed, used to move the
+	// ingester cutoff.
+	IndexProgress indexprogress.Config `yaml:"index_progress"`
 
 	// Builder is the index building config.
 	Builder builder.Config `yaml:"builder"`
@@ -39,6 +44,7 @@ type Config struct {
 func (cfg *Config) RegisterFlags(f *flag.FlagSet) {
 	cfg.Index.RegisterFlagsWithPrefix("logline-index", f)
 	cfg.Store.RegisterFlags(f)
+	cfg.IndexProgress.RegisterFlagsWithPrefix("logline-index-progress", f)
 	cfg.Builder.RegisterFlagsWithPrefix("logline-builder", f)
 	cfg.Query.RegisterFlagsWithPrefix("logline-query", f)
 	cfg.Correctness.RegisterFlagsWithPrefix("logline-correctness", f)
@@ -74,6 +80,9 @@ func (cfg *Config) ValidateQueryConfig() error {
 	}
 	if err := cfg.Query.Validate(); err != nil {
 		return fmt.Errorf("invalid query config: %w", err)
+	}
+	if err := cfg.IndexProgress.Validate(); err != nil {
+		return fmt.Errorf("invalid index progress config: %w", err)
 	}
 	return nil
 }
