@@ -6,7 +6,9 @@ import (
 	"context"
 	"github.com/aws/aws-sdk-go-v2/aws/signer/v4"
 	s3cust "github.com/aws/aws-sdk-go-v2/service/s3/internal/customizations"
+	"github.com/aws/aws-sdk-go-v2/service/s3/schemas"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+	smithy "github.com/aws/smithy-go"
 	"github.com/aws/smithy-go/middleware"
 )
 
@@ -89,6 +91,26 @@ type GetObjectRetentionInput struct {
 	noSmithyDocumentSerde
 }
 
+func (v *GetObjectRetentionInput) Serialize(s smithy.ShapeSerializer) {
+	s.WriteStruct(schemas.GetObjectRetentionRequest)
+	v.SerializeMembers(s)
+	s.CloseStruct()
+}
+
+func (v *GetObjectRetentionInput) SerializeMembers(s smithy.ShapeSerializer) {
+	if v.ExpectedBucketOwner != nil {
+		s.WriteString(schemas.GetObjectRetentionRequest_ExpectedBucketOwner, *v.ExpectedBucketOwner)
+	}
+	if v.Key != nil {
+		s.WriteString(schemas.GetObjectRetentionRequest_Key, *v.Key)
+	}
+	if v.RequestPayer != "" {
+		s.WriteString(schemas.GetObjectRetentionRequest_RequestPayer, string(v.RequestPayer))
+	}
+	if v.VersionId != nil {
+		s.WriteString(schemas.GetObjectRetentionRequest_VersionId, *v.VersionId)
+	}
+}
 func (in *GetObjectRetentionInput) bindEndpointParams(p *EndpointParameters) {
 
 	p.Bucket = in.Bucket
@@ -106,13 +128,34 @@ type GetObjectRetentionOutput struct {
 	noSmithyDocumentSerde
 }
 
+func (v *GetObjectRetentionOutput) Serialize(s smithy.ShapeSerializer) {
+	s.WriteStruct(schemas.GetObjectRetentionOutput)
+	v.SerializeMembers(s)
+	s.CloseStruct()
+}
+
+func (v *GetObjectRetentionOutput) SerializeMembers(s smithy.ShapeSerializer) {
+	if v.Retention != nil {
+		s.WriteStruct(schemas.GetObjectRetentionOutput_Retention)
+		v.Retention.SerializeMembers(s)
+		s.CloseStruct()
+	}
+}
+func (v *GetObjectRetentionOutput) Deserialize(d smithy.ShapeDeserializer) error {
+	return smithy.ReadStruct(d, schemas.GetObjectRetentionOutput, func(s *smithy.Schema) error {
+		switch s {
+		case schemas.GetObjectRetentionOutput_Retention:
+			v.Retention = &types.ObjectLockRetention{}
+			return v.Retention.Deserialize(d)
+		}
+		return nil
+	})
+}
 func (c *Client) addOperationGetObjectRetentionMiddlewares(stack *middleware.Stack, options Options) (err error) {
-	err = stack.Serialize.Add(&awsRestxml_serializeOpGetObjectRetention{}, middleware.After)
-	if err != nil {
+	if err := stack.Serialize.Add(&serializeRequestMiddleware{options: &options, operationSchema: smithy.NewOperationSchema(schemas.GetObjectRetention, schemas.GetObjectRetentionRequest, schemas.GetObjectRetentionOutput)}, middleware.After); err != nil {
 		return err
 	}
-	err = stack.Deserialize.Add(&awsRestxml_deserializeOpGetObjectRetention{}, middleware.After)
-	if err != nil {
+	if err := stack.Deserialize.Add(&deserializeResponseMiddleware{options: &options, operationSchema: smithy.NewOperationSchema(schemas.GetObjectRetention, schemas.GetObjectRetentionRequest, schemas.GetObjectRetentionOutput), output: &GetObjectRetentionOutput{}}, middleware.After); err != nil {
 		return err
 	}
 
@@ -153,6 +196,9 @@ func (c *Client) addOperationGetObjectRetentionMiddlewares(stack *middleware.Sta
 		return err
 	}
 	if err = s3cust.HandleResponseErrorWith200Status(stack); err != nil {
+		return err
+	}
+	if err = s3cust.HandleErrorResponseWithoutCode(stack); err != nil {
 		return err
 	}
 	if err = addRequestResponseLogging(stack, options); err != nil {

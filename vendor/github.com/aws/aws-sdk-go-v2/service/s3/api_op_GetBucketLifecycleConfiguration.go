@@ -6,7 +6,9 @@ import (
 	"context"
 	"github.com/aws/aws-sdk-go-v2/aws/signer/v4"
 	s3cust "github.com/aws/aws-sdk-go-v2/service/s3/internal/customizations"
+	"github.com/aws/aws-sdk-go-v2/service/s3/schemas"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+	smithy "github.com/aws/smithy-go"
 	"github.com/aws/smithy-go/middleware"
 	"github.com/aws/smithy-go/ptr"
 )
@@ -121,6 +123,17 @@ type GetBucketLifecycleConfigurationInput struct {
 	noSmithyDocumentSerde
 }
 
+func (v *GetBucketLifecycleConfigurationInput) Serialize(s smithy.ShapeSerializer) {
+	s.WriteStruct(schemas.GetBucketLifecycleConfigurationRequest)
+	v.SerializeMembers(s)
+	s.CloseStruct()
+}
+
+func (v *GetBucketLifecycleConfigurationInput) SerializeMembers(s smithy.ShapeSerializer) {
+	if v.ExpectedBucketOwner != nil {
+		s.WriteString(schemas.GetBucketLifecycleConfigurationRequest_ExpectedBucketOwner, *v.ExpectedBucketOwner)
+	}
+}
 func (in *GetBucketLifecycleConfigurationInput) bindEndpointParams(p *EndpointParameters) {
 
 	p.Bucket = in.Bucket
@@ -157,13 +170,41 @@ type GetBucketLifecycleConfigurationOutput struct {
 	noSmithyDocumentSerde
 }
 
+func (v *GetBucketLifecycleConfigurationOutput) Serialize(s smithy.ShapeSerializer) {
+	s.WriteStruct(schemas.GetBucketLifecycleConfigurationOutput)
+	v.SerializeMembers(s)
+	s.CloseStruct()
+}
+
+func (v *GetBucketLifecycleConfigurationOutput) SerializeMembers(s smithy.ShapeSerializer) {
+	if v.Rules != nil {
+		serializeLifecycleRules(s, schemas.GetBucketLifecycleConfigurationOutput_Rules, v.Rules)
+	}
+	if v.TransitionDefaultMinimumObjectSize != "" {
+		s.WriteString(schemas.GetBucketLifecycleConfigurationOutput_TransitionDefaultMinimumObjectSize, string(v.TransitionDefaultMinimumObjectSize))
+	}
+}
+func (v *GetBucketLifecycleConfigurationOutput) Deserialize(d smithy.ShapeDeserializer) error {
+	return smithy.ReadStruct(d, schemas.GetBucketLifecycleConfigurationOutput, func(s *smithy.Schema) error {
+		switch s {
+		case schemas.GetBucketLifecycleConfigurationOutput_Rules:
+			return deserializeLifecycleRules(d, schemas.GetBucketLifecycleConfigurationOutput_Rules, &v.Rules)
+		case schemas.GetBucketLifecycleConfigurationOutput_TransitionDefaultMinimumObjectSize:
+			var ev string
+			if err := d.ReadString(schemas.GetBucketLifecycleConfigurationOutput_TransitionDefaultMinimumObjectSize, &ev); err != nil {
+				return err
+			}
+			v.TransitionDefaultMinimumObjectSize = types.TransitionDefaultMinimumObjectSize(ev)
+			return nil
+		}
+		return nil
+	})
+}
 func (c *Client) addOperationGetBucketLifecycleConfigurationMiddlewares(stack *middleware.Stack, options Options) (err error) {
-	err = stack.Serialize.Add(&awsRestxml_serializeOpGetBucketLifecycleConfiguration{}, middleware.After)
-	if err != nil {
+	if err := stack.Serialize.Add(&serializeRequestMiddleware{options: &options, operationSchema: smithy.NewOperationSchema(schemas.GetBucketLifecycleConfiguration, schemas.GetBucketLifecycleConfigurationRequest, schemas.GetBucketLifecycleConfigurationOutput)}, middleware.After); err != nil {
 		return err
 	}
-	err = stack.Deserialize.Add(&awsRestxml_deserializeOpGetBucketLifecycleConfiguration{}, middleware.After)
-	if err != nil {
+	if err := stack.Deserialize.Add(&deserializeResponseMiddleware{options: &options, operationSchema: smithy.NewOperationSchema(schemas.GetBucketLifecycleConfiguration, schemas.GetBucketLifecycleConfigurationRequest, schemas.GetBucketLifecycleConfigurationOutput), output: &GetBucketLifecycleConfigurationOutput{}}, middleware.After); err != nil {
 		return err
 	}
 
@@ -204,6 +245,9 @@ func (c *Client) addOperationGetBucketLifecycleConfigurationMiddlewares(stack *m
 		return err
 	}
 	if err = s3cust.HandleResponseErrorWith200Status(stack); err != nil {
+		return err
+	}
+	if err = s3cust.HandleErrorResponseWithoutCode(stack); err != nil {
 		return err
 	}
 	if err = addRequestResponseLogging(stack, options); err != nil {

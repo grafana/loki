@@ -6,7 +6,9 @@ import (
 	"context"
 	"github.com/aws/aws-sdk-go-v2/aws/signer/v4"
 	s3cust "github.com/aws/aws-sdk-go-v2/service/s3/internal/customizations"
+	"github.com/aws/aws-sdk-go-v2/service/s3/schemas"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+	smithy "github.com/aws/smithy-go"
 	"github.com/aws/smithy-go/middleware"
 )
 
@@ -43,6 +45,17 @@ type GetBucketAbacInput struct {
 	noSmithyDocumentSerde
 }
 
+func (v *GetBucketAbacInput) Serialize(s smithy.ShapeSerializer) {
+	s.WriteStruct(schemas.GetBucketAbacRequest)
+	v.SerializeMembers(s)
+	s.CloseStruct()
+}
+
+func (v *GetBucketAbacInput) SerializeMembers(s smithy.ShapeSerializer) {
+	if v.ExpectedBucketOwner != nil {
+		s.WriteString(schemas.GetBucketAbacRequest_ExpectedBucketOwner, *v.ExpectedBucketOwner)
+	}
+}
 func (in *GetBucketAbacInput) bindEndpointParams(p *EndpointParameters) {
 
 	p.Bucket = in.Bucket
@@ -60,13 +73,34 @@ type GetBucketAbacOutput struct {
 	noSmithyDocumentSerde
 }
 
+func (v *GetBucketAbacOutput) Serialize(s smithy.ShapeSerializer) {
+	s.WriteStruct(schemas.GetBucketAbacOutput)
+	v.SerializeMembers(s)
+	s.CloseStruct()
+}
+
+func (v *GetBucketAbacOutput) SerializeMembers(s smithy.ShapeSerializer) {
+	if v.AbacStatus != nil {
+		s.WriteStruct(schemas.GetBucketAbacOutput_AbacStatus)
+		v.AbacStatus.SerializeMembers(s)
+		s.CloseStruct()
+	}
+}
+func (v *GetBucketAbacOutput) Deserialize(d smithy.ShapeDeserializer) error {
+	return smithy.ReadStruct(d, schemas.GetBucketAbacOutput, func(s *smithy.Schema) error {
+		switch s {
+		case schemas.GetBucketAbacOutput_AbacStatus:
+			v.AbacStatus = &types.AbacStatus{}
+			return v.AbacStatus.Deserialize(d)
+		}
+		return nil
+	})
+}
 func (c *Client) addOperationGetBucketAbacMiddlewares(stack *middleware.Stack, options Options) (err error) {
-	err = stack.Serialize.Add(&awsRestxml_serializeOpGetBucketAbac{}, middleware.After)
-	if err != nil {
+	if err := stack.Serialize.Add(&serializeRequestMiddleware{options: &options, operationSchema: smithy.NewOperationSchema(schemas.GetBucketAbac, schemas.GetBucketAbacRequest, schemas.GetBucketAbacOutput)}, middleware.After); err != nil {
 		return err
 	}
-	err = stack.Deserialize.Add(&awsRestxml_deserializeOpGetBucketAbac{}, middleware.After)
-	if err != nil {
+	if err := stack.Deserialize.Add(&deserializeResponseMiddleware{options: &options, operationSchema: smithy.NewOperationSchema(schemas.GetBucketAbac, schemas.GetBucketAbacRequest, schemas.GetBucketAbacOutput), output: &GetBucketAbacOutput{}}, middleware.After); err != nil {
 		return err
 	}
 
@@ -107,6 +141,9 @@ func (c *Client) addOperationGetBucketAbacMiddlewares(stack *middleware.Stack, o
 		return err
 	}
 	if err = s3cust.HandleResponseErrorWith200Status(stack); err != nil {
+		return err
+	}
+	if err = s3cust.HandleErrorResponseWithoutCode(stack); err != nil {
 		return err
 	}
 	if err = addRequestResponseLogging(stack, options); err != nil {

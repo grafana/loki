@@ -1,3 +1,16 @@
+# Release (2026-12-14)
+
+## General Highlights
+* **Dependency Update**: Updated to the latest SDK module versions
+
+## Module Highlights
+* `github.com/aws/smithy-go`: v1.30.1
+  * **Bug Fix**: Errors from the restXml, awsQuery and ec2Query protocols now also report the S3 host ID found in the XML error body (the <HostId> element) through a ServiceHostID() method, alongside ServiceRequestID(). The AWS SDK for Go v2 uses it when the response has no host ID header.
+  * **Bug Fix**: Fix restXml schema serialization leaving out the @xmlNamespace of the member holding a flattened map on each of the map's entry elements.
+  * **Bug Fix**: Fix restXml schema serialization naming each element of a flattened list of lists or maps "member" instead of the name of the member holding the list.
+  * **Bug Fix**: Fix restXml schema serialization sending the JSON body "{}" when an optional @httpPayload structure is unset, such as S3 CreateBucket without a CreateBucketConfiguration. No body is sent, as before schema serde.
+  * **Bug Fix**: Fix restXml schema serialization writing a float or double in exponent form in the XML body when it is 1e6 or more, or non-zero and below 1e-4 (1.2345675e+06, 9e-05). Numbers use the same text as before schema serde, with an exponent only below 1e-6 or from 1e21.
+
 # Release (2026-12-11)
 
 ## General Highlights

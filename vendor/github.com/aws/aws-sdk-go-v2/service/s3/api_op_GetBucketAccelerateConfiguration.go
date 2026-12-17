@@ -6,7 +6,9 @@ import (
 	"context"
 	"github.com/aws/aws-sdk-go-v2/aws/signer/v4"
 	s3cust "github.com/aws/aws-sdk-go-v2/service/s3/internal/customizations"
+	"github.com/aws/aws-sdk-go-v2/service/s3/schemas"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+	smithy "github.com/aws/smithy-go"
 	"github.com/aws/smithy-go/middleware"
 	"github.com/aws/smithy-go/ptr"
 )
@@ -86,6 +88,20 @@ type GetBucketAccelerateConfigurationInput struct {
 	noSmithyDocumentSerde
 }
 
+func (v *GetBucketAccelerateConfigurationInput) Serialize(s smithy.ShapeSerializer) {
+	s.WriteStruct(schemas.GetBucketAccelerateConfigurationRequest)
+	v.SerializeMembers(s)
+	s.CloseStruct()
+}
+
+func (v *GetBucketAccelerateConfigurationInput) SerializeMembers(s smithy.ShapeSerializer) {
+	if v.ExpectedBucketOwner != nil {
+		s.WriteString(schemas.GetBucketAccelerateConfigurationRequest_ExpectedBucketOwner, *v.ExpectedBucketOwner)
+	}
+	if v.RequestPayer != "" {
+		s.WriteString(schemas.GetBucketAccelerateConfigurationRequest_RequestPayer, string(v.RequestPayer))
+	}
+}
 func (in *GetBucketAccelerateConfigurationInput) bindEndpointParams(p *EndpointParameters) {
 
 	p.Bucket = in.Bucket
@@ -112,13 +128,46 @@ type GetBucketAccelerateConfigurationOutput struct {
 	noSmithyDocumentSerde
 }
 
+func (v *GetBucketAccelerateConfigurationOutput) Serialize(s smithy.ShapeSerializer) {
+	s.WriteStruct(schemas.GetBucketAccelerateConfigurationOutput)
+	v.SerializeMembers(s)
+	s.CloseStruct()
+}
+
+func (v *GetBucketAccelerateConfigurationOutput) SerializeMembers(s smithy.ShapeSerializer) {
+	if v.RequestCharged != "" {
+		s.WriteString(schemas.GetBucketAccelerateConfigurationOutput_RequestCharged, string(v.RequestCharged))
+	}
+	if v.Status != "" {
+		s.WriteString(schemas.GetBucketAccelerateConfigurationOutput_Status, string(v.Status))
+	}
+}
+func (v *GetBucketAccelerateConfigurationOutput) Deserialize(d smithy.ShapeDeserializer) error {
+	return smithy.ReadStruct(d, schemas.GetBucketAccelerateConfigurationOutput, func(s *smithy.Schema) error {
+		switch s {
+		case schemas.GetBucketAccelerateConfigurationOutput_RequestCharged:
+			var ev string
+			if err := d.ReadString(schemas.GetBucketAccelerateConfigurationOutput_RequestCharged, &ev); err != nil {
+				return err
+			}
+			v.RequestCharged = types.RequestCharged(ev)
+			return nil
+		case schemas.GetBucketAccelerateConfigurationOutput_Status:
+			var ev string
+			if err := d.ReadString(schemas.GetBucketAccelerateConfigurationOutput_Status, &ev); err != nil {
+				return err
+			}
+			v.Status = types.BucketAccelerateStatus(ev)
+			return nil
+		}
+		return nil
+	})
+}
 func (c *Client) addOperationGetBucketAccelerateConfigurationMiddlewares(stack *middleware.Stack, options Options) (err error) {
-	err = stack.Serialize.Add(&awsRestxml_serializeOpGetBucketAccelerateConfiguration{}, middleware.After)
-	if err != nil {
+	if err := stack.Serialize.Add(&serializeRequestMiddleware{options: &options, operationSchema: smithy.NewOperationSchema(schemas.GetBucketAccelerateConfiguration, schemas.GetBucketAccelerateConfigurationRequest, schemas.GetBucketAccelerateConfigurationOutput)}, middleware.After); err != nil {
 		return err
 	}
-	err = stack.Deserialize.Add(&awsRestxml_deserializeOpGetBucketAccelerateConfiguration{}, middleware.After)
-	if err != nil {
+	if err := stack.Deserialize.Add(&deserializeResponseMiddleware{options: &options, operationSchema: smithy.NewOperationSchema(schemas.GetBucketAccelerateConfiguration, schemas.GetBucketAccelerateConfigurationRequest, schemas.GetBucketAccelerateConfigurationOutput), output: &GetBucketAccelerateConfigurationOutput{}}, middleware.After); err != nil {
 		return err
 	}
 
@@ -159,6 +208,9 @@ func (c *Client) addOperationGetBucketAccelerateConfigurationMiddlewares(stack *
 		return err
 	}
 	if err = s3cust.HandleResponseErrorWith200Status(stack); err != nil {
+		return err
+	}
+	if err = s3cust.HandleErrorResponseWithoutCode(stack); err != nil {
 		return err
 	}
 	if err = addRequestResponseLogging(stack, options); err != nil {

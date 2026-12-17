@@ -6,7 +6,9 @@ import (
 	"context"
 	"github.com/aws/aws-sdk-go-v2/aws/signer/v4"
 	s3cust "github.com/aws/aws-sdk-go-v2/service/s3/internal/customizations"
+	"github.com/aws/aws-sdk-go-v2/service/s3/schemas"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+	smithy "github.com/aws/smithy-go"
 	"github.com/aws/smithy-go/middleware"
 	"github.com/aws/smithy-go/ptr"
 )
@@ -65,6 +67,17 @@ type GetBucketWebsiteInput struct {
 	noSmithyDocumentSerde
 }
 
+func (v *GetBucketWebsiteInput) Serialize(s smithy.ShapeSerializer) {
+	s.WriteStruct(schemas.GetBucketWebsiteRequest)
+	v.SerializeMembers(s)
+	s.CloseStruct()
+}
+
+func (v *GetBucketWebsiteInput) SerializeMembers(s smithy.ShapeSerializer) {
+	if v.ExpectedBucketOwner != nil {
+		s.WriteString(schemas.GetBucketWebsiteRequest_ExpectedBucketOwner, *v.ExpectedBucketOwner)
+	}
+}
 func (in *GetBucketWebsiteInput) bindEndpointParams(p *EndpointParameters) {
 
 	p.Bucket = in.Bucket
@@ -92,13 +105,55 @@ type GetBucketWebsiteOutput struct {
 	noSmithyDocumentSerde
 }
 
+func (v *GetBucketWebsiteOutput) Serialize(s smithy.ShapeSerializer) {
+	s.WriteStruct(schemas.GetBucketWebsiteOutput)
+	v.SerializeMembers(s)
+	s.CloseStruct()
+}
+
+func (v *GetBucketWebsiteOutput) SerializeMembers(s smithy.ShapeSerializer) {
+	if v.ErrorDocument != nil {
+		s.WriteStruct(schemas.GetBucketWebsiteOutput_ErrorDocument)
+		v.ErrorDocument.SerializeMembers(s)
+		s.CloseStruct()
+	}
+	if v.IndexDocument != nil {
+		s.WriteStruct(schemas.GetBucketWebsiteOutput_IndexDocument)
+		v.IndexDocument.SerializeMembers(s)
+		s.CloseStruct()
+	}
+	if v.RedirectAllRequestsTo != nil {
+		s.WriteStruct(schemas.GetBucketWebsiteOutput_RedirectAllRequestsTo)
+		v.RedirectAllRequestsTo.SerializeMembers(s)
+		s.CloseStruct()
+	}
+	if v.RoutingRules != nil {
+		serializeRoutingRules(s, schemas.GetBucketWebsiteOutput_RoutingRules, v.RoutingRules)
+	}
+}
+func (v *GetBucketWebsiteOutput) Deserialize(d smithy.ShapeDeserializer) error {
+	return smithy.ReadStruct(d, schemas.GetBucketWebsiteOutput, func(s *smithy.Schema) error {
+		switch s {
+		case schemas.GetBucketWebsiteOutput_ErrorDocument:
+			v.ErrorDocument = &types.ErrorDocument{}
+			return v.ErrorDocument.Deserialize(d)
+		case schemas.GetBucketWebsiteOutput_IndexDocument:
+			v.IndexDocument = &types.IndexDocument{}
+			return v.IndexDocument.Deserialize(d)
+		case schemas.GetBucketWebsiteOutput_RedirectAllRequestsTo:
+			v.RedirectAllRequestsTo = &types.RedirectAllRequestsTo{}
+			return v.RedirectAllRequestsTo.Deserialize(d)
+		case schemas.GetBucketWebsiteOutput_RoutingRules:
+			return deserializeRoutingRules(d, schemas.GetBucketWebsiteOutput_RoutingRules, &v.RoutingRules)
+		}
+		return nil
+	})
+}
 func (c *Client) addOperationGetBucketWebsiteMiddlewares(stack *middleware.Stack, options Options) (err error) {
-	err = stack.Serialize.Add(&awsRestxml_serializeOpGetBucketWebsite{}, middleware.After)
-	if err != nil {
+	if err := stack.Serialize.Add(&serializeRequestMiddleware{options: &options, operationSchema: smithy.NewOperationSchema(schemas.GetBucketWebsite, schemas.GetBucketWebsiteRequest, schemas.GetBucketWebsiteOutput)}, middleware.After); err != nil {
 		return err
 	}
-	err = stack.Deserialize.Add(&awsRestxml_deserializeOpGetBucketWebsite{}, middleware.After)
-	if err != nil {
+	if err := stack.Deserialize.Add(&deserializeResponseMiddleware{options: &options, operationSchema: smithy.NewOperationSchema(schemas.GetBucketWebsite, schemas.GetBucketWebsiteRequest, schemas.GetBucketWebsiteOutput), output: &GetBucketWebsiteOutput{}}, middleware.After); err != nil {
 		return err
 	}
 
@@ -139,6 +194,9 @@ func (c *Client) addOperationGetBucketWebsiteMiddlewares(stack *middleware.Stack
 		return err
 	}
 	if err = s3cust.HandleResponseErrorWith200Status(stack); err != nil {
+		return err
+	}
+	if err = s3cust.HandleErrorResponseWithoutCode(stack); err != nil {
 		return err
 	}
 	if err = addRequestResponseLogging(stack, options); err != nil {

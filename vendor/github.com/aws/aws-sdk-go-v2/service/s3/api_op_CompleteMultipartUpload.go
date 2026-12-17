@@ -6,7 +6,9 @@ import (
 	"context"
 	"github.com/aws/aws-sdk-go-v2/aws/signer/v4"
 	s3cust "github.com/aws/aws-sdk-go-v2/service/s3/internal/customizations"
+	"github.com/aws/aws-sdk-go-v2/service/s3/schemas"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+	smithy "github.com/aws/smithy-go"
 	"github.com/aws/smithy-go/middleware"
 )
 
@@ -388,6 +390,82 @@ type CompleteMultipartUploadInput struct {
 	noSmithyDocumentSerde
 }
 
+func (v *CompleteMultipartUploadInput) Serialize(s smithy.ShapeSerializer) {
+	s.WriteStruct(schemas.CompleteMultipartUploadRequest)
+	v.SerializeMembers(s)
+	s.CloseStruct()
+}
+
+func (v *CompleteMultipartUploadInput) SerializeMembers(s smithy.ShapeSerializer) {
+	if v.ChecksumCRC32 != nil {
+		s.WriteString(schemas.CompleteMultipartUploadRequest_ChecksumCRC32, *v.ChecksumCRC32)
+	}
+	if v.ChecksumCRC32C != nil {
+		s.WriteString(schemas.CompleteMultipartUploadRequest_ChecksumCRC32C, *v.ChecksumCRC32C)
+	}
+	if v.ChecksumCRC64NVME != nil {
+		s.WriteString(schemas.CompleteMultipartUploadRequest_ChecksumCRC64NVME, *v.ChecksumCRC64NVME)
+	}
+	if v.ChecksumMD5 != nil {
+		s.WriteString(schemas.CompleteMultipartUploadRequest_ChecksumMD5, *v.ChecksumMD5)
+	}
+	if v.ChecksumSHA1 != nil {
+		s.WriteString(schemas.CompleteMultipartUploadRequest_ChecksumSHA1, *v.ChecksumSHA1)
+	}
+	if v.ChecksumSHA256 != nil {
+		s.WriteString(schemas.CompleteMultipartUploadRequest_ChecksumSHA256, *v.ChecksumSHA256)
+	}
+	if v.ChecksumSHA512 != nil {
+		s.WriteString(schemas.CompleteMultipartUploadRequest_ChecksumSHA512, *v.ChecksumSHA512)
+	}
+	if v.ChecksumType != "" {
+		s.WriteString(schemas.CompleteMultipartUploadRequest_ChecksumType, string(v.ChecksumType))
+	}
+	if v.ChecksumXXHASH128 != nil {
+		s.WriteString(schemas.CompleteMultipartUploadRequest_ChecksumXXHASH128, *v.ChecksumXXHASH128)
+	}
+	if v.ChecksumXXHASH3 != nil {
+		s.WriteString(schemas.CompleteMultipartUploadRequest_ChecksumXXHASH3, *v.ChecksumXXHASH3)
+	}
+	if v.ChecksumXXHASH64 != nil {
+		s.WriteString(schemas.CompleteMultipartUploadRequest_ChecksumXXHASH64, *v.ChecksumXXHASH64)
+	}
+	if v.ExpectedBucketOwner != nil {
+		s.WriteString(schemas.CompleteMultipartUploadRequest_ExpectedBucketOwner, *v.ExpectedBucketOwner)
+	}
+	if v.IfMatch != nil {
+		s.WriteString(schemas.CompleteMultipartUploadRequest_IfMatch, *v.IfMatch)
+	}
+	if v.IfNoneMatch != nil {
+		s.WriteString(schemas.CompleteMultipartUploadRequest_IfNoneMatch, *v.IfNoneMatch)
+	}
+	if v.Key != nil {
+		s.WriteString(schemas.CompleteMultipartUploadRequest_Key, *v.Key)
+	}
+	if v.MpuObjectSize != nil {
+		s.WriteInt64(schemas.CompleteMultipartUploadRequest_MpuObjectSize, *v.MpuObjectSize)
+	}
+	if v.MultipartUpload != nil {
+		s.WriteStruct(schemas.CompleteMultipartUploadRequest_MultipartUpload)
+		v.MultipartUpload.SerializeMembers(s)
+		s.CloseStruct()
+	}
+	if v.RequestPayer != "" {
+		s.WriteString(schemas.CompleteMultipartUploadRequest_RequestPayer, string(v.RequestPayer))
+	}
+	if v.SSECustomerAlgorithm != nil {
+		s.WriteString(schemas.CompleteMultipartUploadRequest_SSECustomerAlgorithm, *v.SSECustomerAlgorithm)
+	}
+	if v.SSECustomerKey != nil {
+		s.WriteString(schemas.CompleteMultipartUploadRequest_SSECustomerKey, *v.SSECustomerKey)
+	}
+	if v.SSECustomerKeyMD5 != nil {
+		s.WriteString(schemas.CompleteMultipartUploadRequest_SSECustomerKeyMD5, *v.SSECustomerKeyMD5)
+	}
+	if v.UploadId != nil {
+		s.WriteString(schemas.CompleteMultipartUploadRequest_UploadId, *v.UploadId)
+	}
+}
 func (in *CompleteMultipartUploadInput) bindEndpointParams(p *EndpointParameters) {
 
 	p.Bucket = in.Bucket
@@ -551,13 +629,164 @@ type CompleteMultipartUploadOutput struct {
 	noSmithyDocumentSerde
 }
 
+func (v *CompleteMultipartUploadOutput) Serialize(s smithy.ShapeSerializer) {
+	s.WriteStruct(schemas.CompleteMultipartUploadOutput)
+	v.SerializeMembers(s)
+	s.CloseStruct()
+}
+
+func (v *CompleteMultipartUploadOutput) SerializeMembers(s smithy.ShapeSerializer) {
+	if v.Bucket != nil {
+		s.WriteString(schemas.CompleteMultipartUploadOutput_Bucket, *v.Bucket)
+	}
+	if v.BucketKeyEnabled != nil {
+		s.WriteBool(schemas.CompleteMultipartUploadOutput_BucketKeyEnabled, *v.BucketKeyEnabled)
+	}
+	if v.ChecksumCRC32 != nil {
+		s.WriteString(schemas.CompleteMultipartUploadOutput_ChecksumCRC32, *v.ChecksumCRC32)
+	}
+	if v.ChecksumCRC32C != nil {
+		s.WriteString(schemas.CompleteMultipartUploadOutput_ChecksumCRC32C, *v.ChecksumCRC32C)
+	}
+	if v.ChecksumCRC64NVME != nil {
+		s.WriteString(schemas.CompleteMultipartUploadOutput_ChecksumCRC64NVME, *v.ChecksumCRC64NVME)
+	}
+	if v.ChecksumMD5 != nil {
+		s.WriteString(schemas.CompleteMultipartUploadOutput_ChecksumMD5, *v.ChecksumMD5)
+	}
+	if v.ChecksumSHA1 != nil {
+		s.WriteString(schemas.CompleteMultipartUploadOutput_ChecksumSHA1, *v.ChecksumSHA1)
+	}
+	if v.ChecksumSHA256 != nil {
+		s.WriteString(schemas.CompleteMultipartUploadOutput_ChecksumSHA256, *v.ChecksumSHA256)
+	}
+	if v.ChecksumSHA512 != nil {
+		s.WriteString(schemas.CompleteMultipartUploadOutput_ChecksumSHA512, *v.ChecksumSHA512)
+	}
+	if v.ChecksumType != "" {
+		s.WriteString(schemas.CompleteMultipartUploadOutput_ChecksumType, string(v.ChecksumType))
+	}
+	if v.ChecksumXXHASH128 != nil {
+		s.WriteString(schemas.CompleteMultipartUploadOutput_ChecksumXXHASH128, *v.ChecksumXXHASH128)
+	}
+	if v.ChecksumXXHASH3 != nil {
+		s.WriteString(schemas.CompleteMultipartUploadOutput_ChecksumXXHASH3, *v.ChecksumXXHASH3)
+	}
+	if v.ChecksumXXHASH64 != nil {
+		s.WriteString(schemas.CompleteMultipartUploadOutput_ChecksumXXHASH64, *v.ChecksumXXHASH64)
+	}
+	if v.ETag != nil {
+		s.WriteString(schemas.CompleteMultipartUploadOutput_ETag, *v.ETag)
+	}
+	if v.Expiration != nil {
+		s.WriteString(schemas.CompleteMultipartUploadOutput_Expiration, *v.Expiration)
+	}
+	if v.Key != nil {
+		s.WriteString(schemas.CompleteMultipartUploadOutput_Key, *v.Key)
+	}
+	if v.Location != nil {
+		s.WriteString(schemas.CompleteMultipartUploadOutput_Location, *v.Location)
+	}
+	if v.RequestCharged != "" {
+		s.WriteString(schemas.CompleteMultipartUploadOutput_RequestCharged, string(v.RequestCharged))
+	}
+	if v.SSEKMSKeyId != nil {
+		s.WriteString(schemas.CompleteMultipartUploadOutput_SSEKMSKeyId, *v.SSEKMSKeyId)
+	}
+	if v.ServerSideEncryption != "" {
+		s.WriteString(schemas.CompleteMultipartUploadOutput_ServerSideEncryption, string(v.ServerSideEncryption))
+	}
+	if v.VersionId != nil {
+		s.WriteString(schemas.CompleteMultipartUploadOutput_VersionId, *v.VersionId)
+	}
+}
+func (v *CompleteMultipartUploadOutput) Deserialize(d smithy.ShapeDeserializer) error {
+	return smithy.ReadStruct(d, schemas.CompleteMultipartUploadOutput, func(s *smithy.Schema) error {
+		switch s {
+		case schemas.CompleteMultipartUploadOutput_Bucket:
+			v.Bucket = new(string)
+			return d.ReadString(schemas.CompleteMultipartUploadOutput_Bucket, v.Bucket)
+		case schemas.CompleteMultipartUploadOutput_BucketKeyEnabled:
+			v.BucketKeyEnabled = new(bool)
+			return d.ReadBool(schemas.CompleteMultipartUploadOutput_BucketKeyEnabled, v.BucketKeyEnabled)
+		case schemas.CompleteMultipartUploadOutput_ChecksumCRC32:
+			v.ChecksumCRC32 = new(string)
+			return d.ReadString(schemas.CompleteMultipartUploadOutput_ChecksumCRC32, v.ChecksumCRC32)
+		case schemas.CompleteMultipartUploadOutput_ChecksumCRC32C:
+			v.ChecksumCRC32C = new(string)
+			return d.ReadString(schemas.CompleteMultipartUploadOutput_ChecksumCRC32C, v.ChecksumCRC32C)
+		case schemas.CompleteMultipartUploadOutput_ChecksumCRC64NVME:
+			v.ChecksumCRC64NVME = new(string)
+			return d.ReadString(schemas.CompleteMultipartUploadOutput_ChecksumCRC64NVME, v.ChecksumCRC64NVME)
+		case schemas.CompleteMultipartUploadOutput_ChecksumMD5:
+			v.ChecksumMD5 = new(string)
+			return d.ReadString(schemas.CompleteMultipartUploadOutput_ChecksumMD5, v.ChecksumMD5)
+		case schemas.CompleteMultipartUploadOutput_ChecksumSHA1:
+			v.ChecksumSHA1 = new(string)
+			return d.ReadString(schemas.CompleteMultipartUploadOutput_ChecksumSHA1, v.ChecksumSHA1)
+		case schemas.CompleteMultipartUploadOutput_ChecksumSHA256:
+			v.ChecksumSHA256 = new(string)
+			return d.ReadString(schemas.CompleteMultipartUploadOutput_ChecksumSHA256, v.ChecksumSHA256)
+		case schemas.CompleteMultipartUploadOutput_ChecksumSHA512:
+			v.ChecksumSHA512 = new(string)
+			return d.ReadString(schemas.CompleteMultipartUploadOutput_ChecksumSHA512, v.ChecksumSHA512)
+		case schemas.CompleteMultipartUploadOutput_ChecksumType:
+			var ev string
+			if err := d.ReadString(schemas.CompleteMultipartUploadOutput_ChecksumType, &ev); err != nil {
+				return err
+			}
+			v.ChecksumType = types.ChecksumType(ev)
+			return nil
+		case schemas.CompleteMultipartUploadOutput_ChecksumXXHASH128:
+			v.ChecksumXXHASH128 = new(string)
+			return d.ReadString(schemas.CompleteMultipartUploadOutput_ChecksumXXHASH128, v.ChecksumXXHASH128)
+		case schemas.CompleteMultipartUploadOutput_ChecksumXXHASH3:
+			v.ChecksumXXHASH3 = new(string)
+			return d.ReadString(schemas.CompleteMultipartUploadOutput_ChecksumXXHASH3, v.ChecksumXXHASH3)
+		case schemas.CompleteMultipartUploadOutput_ChecksumXXHASH64:
+			v.ChecksumXXHASH64 = new(string)
+			return d.ReadString(schemas.CompleteMultipartUploadOutput_ChecksumXXHASH64, v.ChecksumXXHASH64)
+		case schemas.CompleteMultipartUploadOutput_ETag:
+			v.ETag = new(string)
+			return d.ReadString(schemas.CompleteMultipartUploadOutput_ETag, v.ETag)
+		case schemas.CompleteMultipartUploadOutput_Expiration:
+			v.Expiration = new(string)
+			return d.ReadString(schemas.CompleteMultipartUploadOutput_Expiration, v.Expiration)
+		case schemas.CompleteMultipartUploadOutput_Key:
+			v.Key = new(string)
+			return d.ReadString(schemas.CompleteMultipartUploadOutput_Key, v.Key)
+		case schemas.CompleteMultipartUploadOutput_Location:
+			v.Location = new(string)
+			return d.ReadString(schemas.CompleteMultipartUploadOutput_Location, v.Location)
+		case schemas.CompleteMultipartUploadOutput_RequestCharged:
+			var ev string
+			if err := d.ReadString(schemas.CompleteMultipartUploadOutput_RequestCharged, &ev); err != nil {
+				return err
+			}
+			v.RequestCharged = types.RequestCharged(ev)
+			return nil
+		case schemas.CompleteMultipartUploadOutput_SSEKMSKeyId:
+			v.SSEKMSKeyId = new(string)
+			return d.ReadString(schemas.CompleteMultipartUploadOutput_SSEKMSKeyId, v.SSEKMSKeyId)
+		case schemas.CompleteMultipartUploadOutput_ServerSideEncryption:
+			var ev string
+			if err := d.ReadString(schemas.CompleteMultipartUploadOutput_ServerSideEncryption, &ev); err != nil {
+				return err
+			}
+			v.ServerSideEncryption = types.ServerSideEncryption(ev)
+			return nil
+		case schemas.CompleteMultipartUploadOutput_VersionId:
+			v.VersionId = new(string)
+			return d.ReadString(schemas.CompleteMultipartUploadOutput_VersionId, v.VersionId)
+		}
+		return nil
+	})
+}
 func (c *Client) addOperationCompleteMultipartUploadMiddlewares(stack *middleware.Stack, options Options) (err error) {
-	err = stack.Serialize.Add(&awsRestxml_serializeOpCompleteMultipartUpload{}, middleware.After)
-	if err != nil {
+	if err := stack.Serialize.Add(&serializeRequestMiddleware{options: &options, operationSchema: smithy.NewOperationSchema(schemas.CompleteMultipartUpload, schemas.CompleteMultipartUploadRequest, schemas.CompleteMultipartUploadOutput)}, middleware.After); err != nil {
 		return err
 	}
-	err = stack.Deserialize.Add(&awsRestxml_deserializeOpCompleteMultipartUpload{}, middleware.After)
-	if err != nil {
+	if err := stack.Deserialize.Add(&deserializeResponseMiddleware{options: &options, operationSchema: smithy.NewOperationSchema(schemas.CompleteMultipartUpload, schemas.CompleteMultipartUploadRequest, schemas.CompleteMultipartUploadOutput), output: &CompleteMultipartUploadOutput{}}, middleware.After); err != nil {
 		return err
 	}
 
@@ -598,6 +827,9 @@ func (c *Client) addOperationCompleteMultipartUploadMiddlewares(stack *middlewar
 		return err
 	}
 	if err = s3cust.HandleResponseErrorWith200Status(stack); err != nil {
+		return err
+	}
+	if err = s3cust.HandleErrorResponseWithoutCode(stack); err != nil {
 		return err
 	}
 	if err = addRequestResponseLogging(stack, options); err != nil {

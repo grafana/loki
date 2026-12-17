@@ -7,7 +7,9 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws/signer/v4"
 	internalChecksum "github.com/aws/aws-sdk-go-v2/service/internal/checksum"
 	s3cust "github.com/aws/aws-sdk-go-v2/service/s3/internal/customizations"
+	"github.com/aws/aws-sdk-go-v2/service/s3/schemas"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+	smithy "github.com/aws/smithy-go"
 	"github.com/aws/smithy-go/middleware"
 )
 
@@ -243,6 +245,34 @@ type RestoreObjectInput struct {
 	noSmithyDocumentSerde
 }
 
+func (v *RestoreObjectInput) Serialize(s smithy.ShapeSerializer) {
+	s.WriteStruct(schemas.RestoreObjectRequest)
+	v.SerializeMembers(s)
+	s.CloseStruct()
+}
+
+func (v *RestoreObjectInput) SerializeMembers(s smithy.ShapeSerializer) {
+	if v.ChecksumAlgorithm != "" {
+		s.WriteString(schemas.RestoreObjectRequest_ChecksumAlgorithm, string(v.ChecksumAlgorithm))
+	}
+	if v.ExpectedBucketOwner != nil {
+		s.WriteString(schemas.RestoreObjectRequest_ExpectedBucketOwner, *v.ExpectedBucketOwner)
+	}
+	if v.Key != nil {
+		s.WriteString(schemas.RestoreObjectRequest_Key, *v.Key)
+	}
+	if v.RequestPayer != "" {
+		s.WriteString(schemas.RestoreObjectRequest_RequestPayer, string(v.RequestPayer))
+	}
+	if v.RestoreRequest != nil {
+		s.WriteStruct(schemas.RestoreObjectRequest_RestoreRequest)
+		v.RestoreRequest.SerializeMembers(s)
+		s.CloseStruct()
+	}
+	if v.VersionId != nil {
+		s.WriteString(schemas.RestoreObjectRequest_VersionId, *v.VersionId)
+	}
+}
 func (in *RestoreObjectInput) bindEndpointParams(p *EndpointParameters) {
 
 	p.Bucket = in.Bucket
@@ -270,13 +300,42 @@ type RestoreObjectOutput struct {
 	noSmithyDocumentSerde
 }
 
+func (v *RestoreObjectOutput) Serialize(s smithy.ShapeSerializer) {
+	s.WriteStruct(schemas.RestoreObjectOutput)
+	v.SerializeMembers(s)
+	s.CloseStruct()
+}
+
+func (v *RestoreObjectOutput) SerializeMembers(s smithy.ShapeSerializer) {
+	if v.RequestCharged != "" {
+		s.WriteString(schemas.RestoreObjectOutput_RequestCharged, string(v.RequestCharged))
+	}
+	if v.RestoreOutputPath != nil {
+		s.WriteString(schemas.RestoreObjectOutput_RestoreOutputPath, *v.RestoreOutputPath)
+	}
+}
+func (v *RestoreObjectOutput) Deserialize(d smithy.ShapeDeserializer) error {
+	return smithy.ReadStruct(d, schemas.RestoreObjectOutput, func(s *smithy.Schema) error {
+		switch s {
+		case schemas.RestoreObjectOutput_RequestCharged:
+			var ev string
+			if err := d.ReadString(schemas.RestoreObjectOutput_RequestCharged, &ev); err != nil {
+				return err
+			}
+			v.RequestCharged = types.RequestCharged(ev)
+			return nil
+		case schemas.RestoreObjectOutput_RestoreOutputPath:
+			v.RestoreOutputPath = new(string)
+			return d.ReadString(schemas.RestoreObjectOutput_RestoreOutputPath, v.RestoreOutputPath)
+		}
+		return nil
+	})
+}
 func (c *Client) addOperationRestoreObjectMiddlewares(stack *middleware.Stack, options Options) (err error) {
-	err = stack.Serialize.Add(&awsRestxml_serializeOpRestoreObject{}, middleware.After)
-	if err != nil {
+	if err := stack.Serialize.Add(&serializeRequestMiddleware{options: &options, operationSchema: smithy.NewOperationSchema(schemas.RestoreObject, schemas.RestoreObjectRequest, schemas.RestoreObjectOutput)}, middleware.After); err != nil {
 		return err
 	}
-	err = stack.Deserialize.Add(&awsRestxml_deserializeOpRestoreObject{}, middleware.After)
-	if err != nil {
+	if err := stack.Deserialize.Add(&deserializeResponseMiddleware{options: &options, operationSchema: smithy.NewOperationSchema(schemas.RestoreObject, schemas.RestoreObjectRequest, schemas.RestoreObjectOutput), output: &RestoreObjectOutput{}}, middleware.After); err != nil {
 		return err
 	}
 
@@ -323,6 +382,9 @@ func (c *Client) addOperationRestoreObjectMiddlewares(stack *middleware.Stack, o
 		return err
 	}
 	if err = s3cust.HandleResponseErrorWith200Status(stack); err != nil {
+		return err
+	}
+	if err = s3cust.HandleErrorResponseWithoutCode(stack); err != nil {
 		return err
 	}
 	if err = addRequestResponseLogging(stack, options); err != nil {
