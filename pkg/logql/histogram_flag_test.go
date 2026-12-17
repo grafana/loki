@@ -106,7 +106,7 @@ func TestEngine_HistogramsCanBeEnabled(t *testing.T) {
 	}
 
 	t.Run("a result", func(t *testing.T) {
-		res, err := histogramRunQueryWith(t, EngineOpts{EnableHistograms: true}, histogramSevenValues, `histogram_count(`+histogramSevenBuckets+`)`)
+		res, err := histogramRunQueryWith(t, EngineOpts{EnableHistograms: true}, histogramSevenValues, `histogram_count(`+histogramCustomBuckets+`)`)
 		require.NoError(t, err)
 		require.Len(t, res, 1)
 		require.Equal(t, 7.0, res[0].F)
@@ -178,12 +178,9 @@ func TestDownstreamEngine_HistogramsAreOffByDefault(t *testing.T) {
 	}
 }
 
-// A query that has a sharded part and a part that uses histograms is evaluated by the engine of the query
-// frontend, which downstreams the histogram part, so both the frontend and the querier have to enable the
-// flag. A query that is only histograms is not sharded, and the frontend does not evaluate it.
 func TestDownstreamEngine_HistogramsInAShardedQuery(t *testing.T) {
 	ctx := user.InjectOrgID(context.Background(), "fake")
-	const query = `sum by (app) (count_over_time({app="a"} | logfmt | duration > 0 [1m])) + on (app) histogram_count(` + histogramSevenBuckets + ` by (app))`
+	const query = `sum by (app) (count_over_time({app="a"} | logfmt | duration > 0 [1m])) + on (app) histogram_count(` + histogramCustomBuckets + ` by (app))`
 
 	params, err := NewLiteralParams(query, time.Unix(60, 0), time.Unix(60, 0), 0, 0, logproto.FORWARD, 100, nil, nil)
 	require.NoError(t, err)
@@ -253,9 +250,6 @@ func TestEngineOpts_EnableHistogramsConfig(t *testing.T) {
 	})
 }
 
-// A query gets the options of the engine that runs it. The downstream engine of the query frontend builds
-// them on its own, and it must not leave one out: that would ignore the setting of a frontend without a
-// sign of it.
 func TestEngine_QueryOpts(t *testing.T) {
 	opts := EngineOpts{EnableHistograms: true, MaxQuerySeriesCutoff: true, LogExecutingQuery: true}
 	params, err := NewLiteralParams(`count_over_time({app="a"}[1m])`, time.Unix(60, 0), time.Unix(60, 0), 0, 0, logproto.FORWARD, 100, nil, nil)

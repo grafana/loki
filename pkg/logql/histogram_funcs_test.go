@@ -21,8 +21,6 @@ import (
 	"github.com/grafana/loki/v3/pkg/util/server"
 )
 
-// histogramRunQuery runs a query like the engine of a querier does, with the histograms enabled: the query is parsed
-// and validated, and its result is the one that the API returns.
 func histogramRunQuery(t *testing.T, streams []logproto.Stream, query string, start, end time.Time, step time.Duration) (promql_parser.Value, error) {
 	t.Helper()
 	return histogramRunQueryAt(t, EngineOpts{EnableHistograms: true}, streams, query, start, end, step)
@@ -52,7 +50,6 @@ func histogramRunQueryAt(t *testing.T, opts EngineOpts, streams []logproto.Strea
 	return res.Data, nil
 }
 
-// histogramInstant returns the result of an histogramInstant query at 60s, as a value for each series.
 func histogramInstant(t *testing.T, streams []logproto.Stream, query string) map[string]float64 {
 	t.Helper()
 	res, err := histogramRunQuery(t, streams, query, time.Unix(60, 0), time.Unix(60, 0), 0)
@@ -67,7 +64,6 @@ func histogramInstant(t *testing.T, streams []logproto.Stream, query string) map
 	return out
 }
 
-// histogramScalar returns the value of the only series of an instant query.
 func histogramScalar(t *testing.T, streams []logproto.Stream, query string) float64 {
 	t.Helper()
 	got := histogramInstant(t, streams, query)
@@ -91,22 +87,18 @@ var histogramSevenValues = []logproto.Stream{
 		timedValue{time.Unix(25, 0), "3"}, timedValue{time.Unix(30, 0), "6"}, timedValue{time.Unix(35, 0), "6"}, timedValue{time.Unix(40, 0), "100"}),
 }
 
-const histogramSevenBuckets = `histogram_over_time(buckets(1, 2, 4, 8), {app="a"} | logfmt | unwrap duration [1m])`
+const histogramCustomBuckets = `histogram_over_time(buckets(1, 2, 4, 8), {app="a"} | logfmt | unwrap duration [1m])`
 
 func TestHistogramFuncs_countSumAvg(t *testing.T) {
-	require.Equal(t, 7.0, histogramScalar(t, histogramSevenValues, `histogram_count(`+histogramSevenBuckets+`)`))
-	require.InDelta(t, 118.5, histogramScalar(t, histogramSevenValues, `histogram_sum(`+histogramSevenBuckets+`)`), 1e-9)
-	require.InDelta(t, 118.5/7, histogramScalar(t, histogramSevenValues, `histogram_avg(`+histogramSevenBuckets+`)`), 1e-9)
+	require.Equal(t, 7.0, histogramScalar(t, histogramSevenValues, `histogram_count(`+histogramCustomBuckets+`)`))
+	require.InDelta(t, 118.5, histogramScalar(t, histogramSevenValues, `histogram_sum(`+histogramCustomBuckets+`)`), 1e-9)
+	require.InDelta(t, 118.5/7, histogramScalar(t, histogramSevenValues, `histogram_avg(`+histogramCustomBuckets+`)`), 1e-9)
 
-	// The buckets do not change what is counted, they only place it.
 	const exponential = `histogram_over_time({app="a"} | logfmt | unwrap duration [1m])`
 	require.Equal(t, 7.0, histogramScalar(t, histogramSevenValues, `histogram_count(`+exponential+`)`))
 	require.InDelta(t, 118.5, histogramScalar(t, histogramSevenValues, `histogram_sum(`+exponential+`)`), 1e-9)
 }
 
-// The expected values are worked out from the definition of the quantile of a histogram: the
-// observations of a bucket are taken to be evenly spread in it, and the buckets above the last bound
-// return that bound.
 func TestHistogramFuncs_quantile(t *testing.T) {
 	for _, tc := range []struct {
 		q    float64
@@ -120,14 +112,14 @@ func TestHistogramFuncs_quantile(t *testing.T) {
 		{1, 8, "the highest value is in the bucket above the last bound"},
 	} {
 		t.Run(fmt.Sprint(tc.q), func(t *testing.T) {
-			got := histogramScalar(t, histogramSevenValues, fmt.Sprintf(`histogram_quantile(%v, %s)`, tc.q, histogramSevenBuckets))
+			got := histogramScalar(t, histogramSevenValues, fmt.Sprintf(`histogram_quantile(%v, %s)`, tc.q, histogramCustomBuckets))
 			require.InDelta(t, tc.want, got, 1e-9, tc.why)
 		})
 	}
 
 	t.Run("a quantile out of range", func(t *testing.T) {
-		require.True(t, math.IsInf(histogramScalar(t, histogramSevenValues, `histogram_quantile(-0.5, `+histogramSevenBuckets+`)`), -1))
-		require.True(t, math.IsInf(histogramScalar(t, histogramSevenValues, `histogram_quantile(1.5, `+histogramSevenBuckets+`)`), 1))
+		require.True(t, math.IsInf(histogramScalar(t, histogramSevenValues, `histogram_quantile(-0.5, `+histogramCustomBuckets+`)`), -1))
+		require.True(t, math.IsInf(histogramScalar(t, histogramSevenValues, `histogram_quantile(1.5, `+histogramCustomBuckets+`)`), 1))
 	})
 }
 
@@ -146,20 +138,19 @@ func TestHistogramFuncs_fraction(t *testing.T) {
 		{"8", "2", 0, "an interval that ends before it starts"},
 	} {
 		t.Run(tc.lower+"_"+tc.upper, func(t *testing.T) {
-			got := histogramScalar(t, histogramSevenValues, fmt.Sprintf(`histogram_fraction(%s, %s, %s)`, tc.lower, tc.upper, histogramSevenBuckets))
+			got := histogramScalar(t, histogramSevenValues, fmt.Sprintf(`histogram_fraction(%s, %s, %s)`, tc.lower, tc.upper, histogramCustomBuckets))
 			require.InDelta(t, tc.want, got, 1e-9, tc.why)
 		})
 	}
 
 	t.Run("a threshold on a bound is exact", func(t *testing.T) {
-		// "The share of requests that are 2 or less", which the bounds were chosen to answer.
-		got := histogramScalar(t, histogramSevenValues, `histogram_fraction(0, 2, `+histogramSevenBuckets+`)`)
+		got := histogramScalar(t, histogramSevenValues, `histogram_fraction(0, 2, `+histogramCustomBuckets+`)`)
 		require.Equal(t, 3.0/7, got)
 	})
 }
 
 func TestHistogramFuncs_quantiles(t *testing.T) {
-	got := histogramInstant(t, histogramSevenValues, `histogram_quantiles(`+histogramSevenBuckets+`, "quantile", 0.1, 0.5, 0.9, 0.999)`)
+	got := histogramInstant(t, histogramSevenValues, `histogram_quantiles(`+histogramCustomBuckets+`, "quantile", 0.1, 0.5, 0.9, 0.999)`)
 	require.Len(t, got, 4)
 	require.InDelta(t, 0.7, got[`{app="a", quantile="0.1"}`], 1e-9)
 	require.InDelta(t, 3.0, got[`{app="a", quantile="0.5"}`], 1e-9)
@@ -167,20 +158,19 @@ func TestHistogramFuncs_quantiles(t *testing.T) {
 	require.InDelta(t, 8.0, got[`{app="a", quantile="0.999"}`], 1e-9)
 
 	t.Run("the label has the name that was asked for", func(t *testing.T) {
-		got := histogramInstant(t, histogramSevenValues, `histogram_quantiles(`+histogramSevenBuckets+`, "q", 0.5)`)
+		got := histogramInstant(t, histogramSevenValues, `histogram_quantiles(`+histogramCustomBuckets+`, "q", 0.5)`)
 		require.Equal(t, map[string]float64{`{app="a", q="0.5"}`: 3}, got)
 	})
 
 	t.Run("the same values as histogram_quantile", func(t *testing.T) {
 		for _, q := range []string{"0.1", "0.5", "0.9"} {
-			single := histogramScalar(t, histogramSevenValues, `histogram_quantile(`+q+`, `+histogramSevenBuckets+`)`)
-			many := histogramInstant(t, histogramSevenValues, `histogram_quantiles(`+histogramSevenBuckets+`, "quantile", `+q+`, 0.99)`)
+			single := histogramScalar(t, histogramSevenValues, `histogram_quantile(`+q+`, `+histogramCustomBuckets+`)`)
+			many := histogramInstant(t, histogramSevenValues, `histogram_quantiles(`+histogramCustomBuckets+`, "quantile", `+q+`, 0.99)`)
 			require.Equal(t, single, many[`{app="a", quantile="`+q+`"}`])
 		}
 	})
 }
 
-// requireSameFloats fails unless got has the series of want with the same values. NaN is the same as NaN.
 func requireSameFloats(t *testing.T, want, got map[string]float64) {
 	t.Helper()
 	require.Len(t, got, len(want))
@@ -195,8 +185,6 @@ func requireSameFloats(t *testing.T, want, got map[string]float64) {
 	}
 }
 
-// NaN and the infinities are values like the others, as they are for count_over_time, sum_over_time and
-// avg_over_time, so the count, the sum and the average of a histogram are the ones of those functions.
 func TestHistogramFuncs_nonFiniteValues(t *testing.T) {
 	stream := func(lbs string, values ...string) logproto.Stream {
 		var timed []timedValue
@@ -231,7 +219,6 @@ func TestHistogramFuncs_nonFiniteValues(t *testing.T) {
 		})
 	}
 
-	// The largest value is +Inf and the smallest is -Inf, and a quantile of a histogram can say so.
 	t.Run("a quantile can be infinite", func(t *testing.T) {
 		const inf = `histogram_over_time({app="inf"} | logfmt | unwrap duration [1m])`
 		const neg = `histogram_over_time({app="neg"} | logfmt | unwrap duration [1m])`
@@ -272,14 +259,6 @@ func TestHistogramFuncs_nonFiniteValues(t *testing.T) {
 	})
 }
 
-// With many observations, a histogram with the default buckets gives the quantiles of the values closely.
-//
-// A bucket of schema 3 is 9% wider than the one before it, so a value is known to within 4.4% of the middle
-// of its bucket, and a quantile is interpolated inside its bucket. How close the interpolation is depends on
-// the observations in the bucket. Measured against quantile_over_time on log-normal values, the mean error
-// is 0.1% for 100000 observations and the worst one is 1.3%. For 5000 it is 0.3% and 5%. For 600 the worst
-// is 25%, and for 100 it is 79%. That is the tail: the exact quantile of a few observations is an
-// interpolation between values that are far apart, and the histogram does not have them.
 func TestHistogramFuncs_quantileMatchesQuantileOverTime(t *testing.T) {
 	const n = 20000
 	r := rand.New(rand.NewSource(1))
@@ -419,7 +398,6 @@ func TestHistogramFuncs_errors(t *testing.T) {
 	})
 }
 
-// The label of the quantile replaces a label of the series that has the same name.
 func TestHistogramFuncs_quantilesReplaceALabelOfTheSeries(t *testing.T) {
 	streams := []logproto.Stream{histogramStream(`{app="a", quantile="old"}`, timedValue{time.Unix(10, 0), "1"}, timedValue{time.Unix(20, 0), "3"})}
 	const h = `histogram_over_time(buckets(1, 2, 4), {app="a"} | logfmt | unwrap duration [1m])`
@@ -429,8 +407,6 @@ func TestHistogramFuncs_quantilesReplaceALabelOfTheSeries(t *testing.T) {
 	require.Equal(t, map[string]float64{`{app="a", quantile="0.5"}`: want}, got)
 }
 
-// Series that differ only in the label that the quantile replaces become one series, which PromQL fails at, as the
-// parser cannot know. A series is not the same as another only because it has the label.
 func TestHistogramFuncs_quantilesFailWhenTheLabelMakesTwoSeriesTheSame(t *testing.T) {
 	const h = `histogram_over_time(buckets(1, 2, 4), {app="a"} | logfmt | unwrap duration [1m])`
 	values := []timedValue{{time.Unix(10, 0), "1"}, {time.Unix(20, 0), "3"}}
