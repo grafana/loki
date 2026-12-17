@@ -204,11 +204,53 @@ func observationsInBuckets(h *histogram.FloatHistogram) float64 {
 	return total
 }
 
-// requireSameObservations compares counts as floats, which differ in the last digits when they are summed in
-// another order.
+// observationTerms is the most terms that the observations of two histograms are added up from: a histogram has
+// the zero bucket and at most maxHistogramBuckets buckets on each side.
+const observationTerms = 2 * (2*maxHistogramBuckets + 1)
+
+// sameObservations returns whether want and got are the same number of observations, when one is summed in another
+// order than the other.
+//
+// Observations are whole numbers, and a sum of them is exact up to maxHistogramCount whatever the order is, so up to
+// it not a single one may be lost or made up: a sum of 0 and one of 1 are not the same, and neither are two that are
+// a count apart. Above it the floats round, each addition by at most half a unit in the last place of its result, so
+// the two sums can differ by that for each of the terms.
+func sameObservations(want, got float64) bool {
+	if want < maxHistogramCount {
+		return want == got
+	}
+	larger := math.Max(want, got)
+	ulp := math.Nextafter(larger, math.Inf(1)) - larger
+	return math.Abs(want-got) <= observationTerms*ulp
+}
+
+// requireSameObservations compares counts as floats, see sameObservations.
 func requireSameObservations(t *testing.T, what string, want, got float64) {
 	t.Helper()
-	require.InEpsilon(t, math.Max(want, 1), math.Max(got, 1), 1e-9, "%s of the sum: want %v, got %v", what, want, got)
+	require.True(t, sameObservations(want, got), "%s of the sum: want %v, got %v", what, want, got)
+}
+
+func TestSameObservations(t *testing.T) {
+	const limit = float64(maxHistogramCount)
+	for name, tc := range map[string]struct {
+		want, got float64
+		same      bool
+	}{
+		"none":                          {0, 0, true},
+		"one made up":                   {0, 1, false},
+		"one lost":                      {1, 0, false},
+		"the same":                      {7, 7, true},
+		"one more":                      {1000, 1001, false},
+		"one less just below the limit": {limit - 1, limit - 2, false},
+		"the same at the limit":         {limit, limit, true},
+		"the rounding of each term":     {2 * limit, 2*limit + 4, true},
+		"millions lost above the limit": {2 * limit, 2*limit - 1e7, false},
+		"a count that is not a number":  {5, math.NaN(), false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			require.Equal(t, tc.same, sameObservations(tc.want, tc.got))
+		})
+	}
 }
 
 // histogramSeedProto is the wire form of the histogram of the values, which is what a shard sends.
