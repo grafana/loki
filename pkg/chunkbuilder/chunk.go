@@ -30,6 +30,9 @@ const (
 // be flushed. A finalized chunk is never appended to again.
 type chunkDesc struct {
 	mc *chunkenc.MemChunk
+	// store keeps the chunk's cut blocks off the heap, from its first block
+	// until it is flushed or discarded, or is nil.
+	store chunkBlockStore
 	// period is the start of the schema period of the chunk's entries. A chunk
 	// holds entries of one period only.
 	period config.DayTime
@@ -72,22 +75,43 @@ type chunkDesc struct {
 	utilization float64
 }
 
-// newChunkDesc returns an empty chunk in the format of period, whose cut
-// blocks store keeps until it is finalized, or the heap if store is nil.
-func newChunkDesc(period config.PeriodConfig, cfg Config, store chunkenc.BlockStore) (*chunkDesc, error) {
+// newChunkDesc returns an empty chunk in the format of period for the stream
+// with key, whose cut blocks a store of stores keeps until it is flushed, or
+// the heap if stores is nil or gives it none.
+func newChunkDesc(period config.PeriodConfig, cfg Config, stores blockStores, key uint64) (*chunkDesc, error) {
 	format, headFmt, err := period.ChunkFormat()
 	if err != nil {
 		return nil, err
 	}
-	mc := chunkenc.NewMemChunk(format, cfg.codec, headFmt, cfg.BlockSize, cfg.TargetChunkSize)
-	if store != nil {
-		mc.SetBlockStore(store)
-	}
-	return &chunkDesc{
-		mc:     mc,
+	c := &chunkDesc{
+		mc:     chunkenc.NewMemChunk(format, cfg.codec, headFmt, cfg.BlockSize, cfg.TargetChunkSize),
 		period: period.From,
 		format: format,
-	}, nil
+	}
+	c.setStore(stores, key)
+	return c, nil
+}
+
+// setStore makes a store of stores keep the cut blocks of c, a chunk of the
+// stream with key: those it has and those it cuts from now on. It does
+// nothing if stores is nil or gives it none.
+func (c *chunkDesc) setStore(stores blockStores, key uint64) {
+	if stores == nil {
+		return
+	}
+	if store := stores.forChunk(key); store != nil {
+		c.store = store
+		c.mc.SetBlockStore(store)
+	}
+}
+
+// release releases the chunk's blocks and closes its store. Nothing may read
+// the chunk after it.
+func (c *chunkDesc) release() {
+	c.mc.Release()
+	if c.store != nil {
+		c.store.close()
+	}
 }
 
 // spanWith returns the span of data time of the chunk with an entry at ts.

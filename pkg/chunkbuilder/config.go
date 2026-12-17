@@ -30,7 +30,7 @@ const (
 	maxPositionsMaxBytes     = kafka.ProducerBatchMaxBytes - 64<<10
 )
 
-// defaultBlockStoreMaxFiles keeps the block store's mappings, one a stream
+// defaultBlockStoreMaxFiles keeps the block store's mappings, one a chunk
 // file, under the kernel's default cap of 65530 per process.
 const defaultBlockStoreMaxFiles = 50000
 
@@ -160,8 +160,8 @@ type Config struct {
 	CheckpointDirectory string        `yaml:"checkpoint_directory"`
 	CheckpointInterval  time.Duration `yaml:"checkpoint_interval"`
 
-	// BlockStoreEnabled keeps the cut blocks of each stream's open chunk in a
-	// memory-mapped file of the stream's own, under the checkpoint
+	// BlockStoreEnabled keeps the cut blocks of each chunk in a memory-mapped
+	// file of the chunk's own until it is flushed, under the checkpoint
 	// directory, up to BlockStoreMaxFiles files.
 	BlockStoreEnabled  bool `yaml:"block_store_enabled"`
 	BlockStoreMaxFiles int  `yaml:"block_store_max_files"`
@@ -348,13 +348,13 @@ func (cfg *Config) RegisterFlagsWithPrefix(prefix string, f *flag.FlagSet) {
 		&cfg.BlockStoreEnabled,
 		prefix+"block-store-enabled",
 		false,
-		"Experimental: keep the compressed blocks that each stream's open chunk cuts in a memory-mapped file of the stream's own under -chunk-builder.checkpoint-directory instead of in memory, so the chunks being built keep only the raw entries of their heads in memory. A finalized chunk moves its blocks back to memory to wait for its flush, and the stream's file starts again for the next chunk. Checkpoints copy the blocks. A block stays in memory when the disk is full or failing.",
+		"Experimental: keep the compressed blocks that each chunk cuts in a memory-mapped file of the chunk's own under -chunk-builder.checkpoint-directory instead of in memory, from its first block until it is flushed, so the chunks being built or waiting to be flushed keep only the raw entries of their heads in memory. Checkpoints copy the blocks. A block stays in memory when the disk is full or failing.",
 	)
 	f.IntVar(
 		&cfg.BlockStoreMaxFiles,
 		prefix+"block-store-max-files",
 		defaultBlockStoreMaxFiles,
-		"The most stream files of the block store. Each is a memory mapping, which the kernel caps per process (vm.max_map_count, 65530 by default). Past it, the open chunks of new streams keep their blocks in memory.",
+		"The most chunk files of the block store, one for each open chunk or chunk waiting to be flushed. Each is a memory mapping, which the kernel caps per process (vm.max_map_count, 65530 by default). Past it, new chunks keep their blocks in memory.",
 	)
 }
 

@@ -67,9 +67,9 @@ type builder struct {
 	// skips holds the durable positions that the start resumed with, until
 	// the low watermark passes them, or nil.
 	skips atomic.Pointer[skipMap]
-	// blockStores gives each stream a store that keeps the cut blocks of its
-	// open chunk off the heap, or is nil. Every chunk that leaves the builder
-	// releases its blocks, and every stream that leaves it its store.
+	// blockStores gives each chunk a store that keeps its cut blocks off the
+	// heap until it is flushed, or is nil. Every chunk that leaves the
+	// builder releases its blocks and closes its store.
 	blockStores blockStores
 
 	metrics *metrics
@@ -126,8 +126,6 @@ type stream struct {
 	last lastEntry
 	// highest is the newest timestamp of the stream's entries.
 	highest time.Time
-	// blocks keeps the cut blocks of the open chunk off the heap, or is nil.
-	blocks streamBlockStore
 	// notOwned reports that the partition ring routes the stream to another
 	// partition, so the sweep finalizes its open chunk, as ingesters flush
 	// the streams they do not own. A new stream is owned until the next
@@ -274,7 +272,7 @@ func (b *builder) append(s *stream, period config.PeriodConfig, e *logproto.Entr
 	created := c == nil
 	if created {
 		var err error
-		if c, err = newChunkDesc(period, b.cfg, s.blocks); err != nil {
+		if c, err = newChunkDesc(period, b.cfg, b.blockStores, s.key); err != nil {
 			b.appendFailed(s, e, err)
 			return false
 		}
@@ -289,7 +287,7 @@ func (b *builder) append(s *stream, period config.PeriodConfig, e *logproto.Entr
 		// A new chunk joins the stream only with an entry, so the sweep never
 		// finalizes an empty chunk.
 		if created {
-			c.mc.Release()
+			c.release()
 		}
 		b.appendFailed(s, e, err)
 		return false
@@ -335,9 +333,6 @@ func (b *builder) finalize(s *stream, c *chunkDesc, reason string) {
 func (b *builder) closeChunk(c *chunkDesc, reason string) {
 	c.closed = true
 	c.reason = reason
-	// The chunk waits to be flushed in memory, and the stream's next chunk
-	// takes its place in the block store.
-	c.mc.MoveBlocksToHeap()
 	b.metrics.openChunks.Dec()
 	b.metrics.openEntries.Sub(float64(c.entries))
 	b.metrics.openBytes.Sub(float64(c.bytes))
@@ -427,10 +422,10 @@ func (b *builder) flushed(s *stream, c *chunkDesc, gen uint64) {
 		s.chunks = slices.Delete(s.chunks, i, i+1)
 		s.pending = append(s.pending, pendingRef{start: c.start, startRecord: c.startRecord, gen: gen, meta: c.meta})
 	}
-	// Nothing reads the chunk again, so its blocks are released. Forgetting
-	// it, and its encoded form, whose facade wraps it, makes a later read
-	// fail plainly instead of reading released blocks.
-	c.mc.Release()
+	// Nothing reads the chunk again, so its blocks are released and its file
+	// removed. Forgetting it, and its encoded form, whose facade wraps it,
+	// makes a later read fail plainly instead of reading released blocks.
+	c.release()
 	c.mc, c.encoded = nil, nil
 	b.metrics.unflushedChunks.Dec()
 	b.metrics.unflushedBytes.Sub(float64(c.bytes))
@@ -450,10 +445,7 @@ func (b *builder) discard() (open, unflushed int) {
 				} else {
 					open++
 				}
-				c.mc.Release()
-			}
-			if s.blocks != nil {
-				s.blocks.remove()
+				c.release()
 			}
 		}
 	}
@@ -545,9 +537,6 @@ func (b *builder) removeIfDurable(t *tenant, s *stream, shipped uint64) {
 	delete(t.streams, s.fp)
 	if s.notOwned {
 		b.metrics.notOwnedStreams.Dec()
-	}
-	if s.blocks != nil {
-		s.blocks.remove()
 	}
 	b.retiredMtx.Lock()
 	addPosition(b.retired, s.key, s.next)
@@ -641,9 +630,6 @@ func (b *builder) lockStream(t *tenant, ls labels.Labels, buf *[]byte) *stream {
 	s, ok := t.streams[fp]
 	if !ok {
 		s = newStream(t, fp, raw, ls)
-		if b.blockStores != nil {
-			s.blocks = b.blockStores.forStream(s.key)
-		}
 		t.streams[fp] = s
 		// The stream is back, so its own positions replace the retired one.
 		b.retiredMtx.Lock()

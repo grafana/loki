@@ -329,24 +329,18 @@ func (k *restoredCheckpoint) install(b *builder, h *head) {
 		t.streams[s.fp] = s
 		t.consistencyMtx.Unlock()
 
-		if b.blockStores != nil {
-			s.blocks = b.blockStores.forStream(s.key)
-		}
 		s.chunkMtx.Lock()
 		for i := range s.pending {
 			s.pending[i].gen = h.append(t.id, s.labels, s.fp, s.pending[i].meta)
 		}
 		for _, c := range s.chunks {
+			// Each chunk's blocks move to a file of its own, which also frees
+			// the checkpoint record that they were read from.
+			c.setStore(b.blockStores, s.key)
 			if c.closed {
 				m.unflushedChunks.Inc()
 				m.unflushedBytes.Add(float64(c.bytes))
 				continue
-			}
-			// The open chunk's blocks move to its stream's file, which also
-			// frees the checkpoint record that they were read from. The
-			// finalized ones wait to be flushed in memory.
-			if s.blocks != nil {
-				c.mc.SetBlockStore(s.blocks)
 			}
 			m.openChunks.Inc()
 			m.openEntries.Add(float64(c.entries))

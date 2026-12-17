@@ -102,7 +102,7 @@ type crashHarness struct {
 	// restored is the checkpoint that the last start restored, or nil.
 	restored *restoredCheckpoint
 	// With checkpoints, blocks is the run's block store of memory-mapped
-	// stream files, which a crash closes. Without, poison holds the blocks,
+	// chunk files, which a crash closes. Without, poison holds the blocks,
 	// and poisons those released.
 	blocks *blockStore
 	poison *poisonBlockStore
@@ -187,8 +187,10 @@ func runCrashTest(t *testing.T, seed uint64, idle, checkpoints bool) {
 	if h.blocks != nil {
 		require.Zero(t, testutil.ToFloat64(h.builder.metrics.blockStoreLiveBytes))
 		require.Zero(t, testutil.ToFloat64(h.builder.metrics.blockStoreBadReleases))
+		require.Zero(t, testutil.ToFloat64(h.builder.metrics.blockStoreFiles))
 	} else {
 		require.Zero(t, h.poison.live())
+		require.Zero(t, h.poison.open(), "every chunk closed its store")
 	}
 }
 
@@ -265,7 +267,7 @@ func (h *crashHarness) start() {
 		h.blocks.close() // The process ended, and its mappings with it.
 	}
 	if h.dir != "" {
-		h.blocks = newBlockStore(filepath.Join(h.dir, blockStoreDir), h.cfg.TargetChunkSize+blockFileSlack, 1000, m, logger)
+		h.blocks = newBlockStore(filepath.Join(h.dir, blockStoreDir), blockFileSize(h.cfg.TargetChunkSize), 1000, m, logger)
 		require.NoError(t, h.blocks.start())
 		t.Cleanup(h.blocks.close)
 		b.blockStores = h.blocks

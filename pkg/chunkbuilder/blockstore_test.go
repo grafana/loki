@@ -30,8 +30,8 @@ func newTestBlockStore(t *testing.T, fileSize, maxFiles int) (*blockStore, *metr
 	return s, m
 }
 
-// streamFiles returns the files in the store's directory.
-func streamFiles(t *testing.T, s *blockStore) []string {
+// chunkFiles returns the files in the store's directory.
+func chunkFiles(t *testing.T, s *blockStore) []string {
 	t.Helper()
 	entries, err := os.ReadDir(s.dir)
 	require.NoError(t, err)
@@ -50,15 +50,16 @@ func testBlock(rng *rand.Rand, n int) []byte {
 	return b
 }
 
-// A stream's file holds its blocks, which read back the same through the
-// mapping, and an append to one can never write to the mapping. Once every
-// block is released, the file starts again from zero.
-func TestBlockStore_StoresAStreamsBlocks(t *testing.T) {
+// A chunk's file holds its blocks, which read back the same through the
+// mapping, and an append to one can never write to the mapping. The file
+// stays until the chunk closes it, and another chunk of the same stream gets
+// a file of its own.
+func TestBlockStore_StoresAChunksBlocks(t *testing.T) {
 	s, m := newTestBlockStore(t, 8192, 10)
 	rng := rand.New(rand.NewPCG(1, 2))
-	f := s.forStream(0xabc)
+	f := s.forChunk(0xabc)
 	require.NotNil(t, f)
-	require.Empty(t, streamFiles(t, s), "the file is created at the first block")
+	require.Empty(t, chunkFiles(t, s), "the file is created at the first block")
 
 	want := [][]byte{testBlock(rng, 1000), testBlock(rng, 2000)}
 	var refs []chunkenc.BlockRef
@@ -70,38 +71,47 @@ func TestBlockStore_StoresAStreamsBlocks(t *testing.T) {
 		refs, got = append(refs, ref), append(got, stored)
 	}
 	require.Equal(t, want, got)
-	require.Equal(t, []string{"0000000000000abc"}, streamFiles(t, s))
+	require.Equal(t, []string{"0000000000000abc-1"}, chunkFiles(t, s))
 	require.Equal(t, 1.0, testutil.ToFloat64(m.blockStoreFiles))
 	require.Equal(t, 3000.0+2*blockHeaderSize, testutil.ToFloat64(m.blockStoreLiveBytes), "with their headers")
 
-	// As when the chunk is finalized: every block is released, and the next
-	// chunk's first block goes at the start of the file again.
+	// The stream's next chunk writes another file, while the first one
+	// still holds its blocks.
+	next := s.forChunk(0xabc)
+	nextRef, nextBlock := next.Store(testBlock(rng, 500))
+	require.Equal(t, chunkenc.BlockRef(1), nextRef, "the first block of its own file")
+	require.Equal(t, []string{"0000000000000abc-1", "0000000000000abc-2"}, chunkFiles(t, s))
+	require.Equal(t, want, got, "the first chunk's blocks are untouched")
+
+	// As when the chunk is flushed: every block is released, and the file
+	// removed.
 	for i, ref := range refs {
 		f.Release(ref, len(got[i]))
 	}
-	require.Zero(t, testutil.ToFloat64(m.blockStoreLiveBytes))
-	ref, _ := f.Store(testBlock(rng, 500))
-	require.Equal(t, chunkenc.BlockRef(1), ref, "the first block of the file")
-
-	f.Release(ref, 500)
-	f.remove()
-	require.Empty(t, streamFiles(t, s))
+	require.Len(t, chunkFiles(t, s), 2, "a file stays until its chunk closes it")
+	f.close()
+	require.Equal(t, []string{"0000000000000abc-2"}, chunkFiles(t, s))
+	next.Release(nextRef, len(nextBlock))
+	next.close()
+	next.close() // Again, which does nothing.
+	require.Empty(t, chunkFiles(t, s))
 	require.Zero(t, testutil.ToFloat64(m.blockStoreFiles))
+	require.Zero(t, testutil.ToFloat64(m.blockStoreLiveBytes))
 }
 
 // The file is sized to the largest chunk without taking the disk space.
 func TestBlockStore_FilesAreSparse(t *testing.T) {
 	s, _ := newTestBlockStore(t, 8<<20, 10)
-	f := s.forStream(1)
+	f := s.forChunk(1)
 	f.Store(testBlock(rand.New(rand.NewPCG(3, 4)), 100))
-	info, err := os.Stat(filepath.Join(s.dir, streamFiles(t, s)[0]))
+	info, err := os.Stat(filepath.Join(s.dir, chunkFiles(t, s)[0]))
 	require.NoError(t, err)
 	require.Equal(t, int64(8<<20), info.Size())
 }
 
 // A block stays on the heap when it does not fit the rest of its file, when
-// there are as many files as allowed, when two live streams share a key, and
-// for a while after a file cannot be created.
+// there are as many files as allowed, and for a while after a file cannot be
+// created.
 func TestBlockStore_FallsBackToTheHeap(t *testing.T) {
 	rng := rand.New(rand.NewPCG(5, 6))
 	fallbacks := func(m *metrics, reason string) float64 {
@@ -110,7 +120,7 @@ func TestBlockStore_FallsBackToTheHeap(t *testing.T) {
 
 	t.Run("too large", func(t *testing.T) {
 		s, m := newTestBlockStore(t, 4096, 10)
-		f := s.forStream(1)
+		f := s.forChunk(1)
 		ref, _ := f.Store(testBlock(rng, 3000))
 		require.NotZero(t, ref)
 		b := testBlock(rng, 3000)
@@ -122,24 +132,18 @@ func TestBlockStore_FallsBackToTheHeap(t *testing.T) {
 
 	t.Run("full", func(t *testing.T) {
 		s, m := newTestBlockStore(t, 4096, 1)
-		ref, _ := s.forStream(1).Store(testBlock(rng, 100))
+		ref, _ := s.forChunk(1).Store(testBlock(rng, 100))
 		require.NotZero(t, ref)
-		ref, _ = s.forStream(2).Store(testBlock(rng, 100))
+		// Another chunk of the same stream counts too.
+		ref, _ = s.forChunk(1).Store(testBlock(rng, 100))
 		require.Zero(t, ref)
 		require.Equal(t, 1.0, fallbacks(m, blockFallbackFull))
-	})
-
-	t.Run("collision", func(t *testing.T) {
-		s, m := newTestBlockStore(t, 4096, 10)
-		require.NotNil(t, s.forStream(1))
-		require.Nil(t, s.forStream(1))
-		require.Equal(t, 1.0, fallbacks(m, blockFallbackCollision))
 	})
 
 	t.Run("a file cannot be created", func(t *testing.T) {
 		s, m := newTestBlockStore(t, 4096, 10)
 		require.NoError(t, os.RemoveAll(s.dir))
-		f := s.forStream(1)
+		f := s.forChunk(1)
 		ref, _ := f.Store(testBlock(rng, 100))
 		require.Zero(t, ref)
 		require.Equal(t, 1.0, fallbacks(m, blockFallbackError))
@@ -157,20 +161,19 @@ func TestBlockStore_FallsBackToTheHeap(t *testing.T) {
 
 	t.Run("closed", func(t *testing.T) {
 		s, m := newTestBlockStore(t, 4096, 10)
-		f := s.forStream(1)
+		f := s.forChunk(1)
 		s.close()
-		require.Nil(t, s.forStream(2))
+		require.Nil(t, s.forChunk(2))
 		ref, _ := f.Store(testBlock(rng, 100))
 		require.Zero(t, ref)
 		require.Equal(t, 1.0, fallbacks(m, blockFallbackClosed))
 	})
 }
 
-// A release of a block that a file does not hold is counted and ignored, so
-// the next chunk never overwrites blocks that are still read.
+// A release of a block that a file does not hold is counted and ignored.
 func TestBlockStore_IgnoresBadReleases(t *testing.T) {
 	s, m := newTestBlockStore(t, 4096, 10)
-	f := s.forStream(1)
+	f := s.forChunk(1)
 	ref, b := f.Store(testBlock(rand.New(rand.NewPCG(7, 8)), 100))
 	f.Release(0, 100)
 	f.Release(ref, len(b))
@@ -183,18 +186,19 @@ func TestBlockStore_IgnoresBadReleases(t *testing.T) {
 func TestBlockStore_FilesAreScratch(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), blockStoreDir)
 	require.NoError(t, os.MkdirAll(dir, 0o750))
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "0000000000000001"), []byte("old"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "0000000000000001-1"), []byte("old"), 0o600))
 	s := newBlockStore(dir, 4096, 10, newMetrics(prometheus.NewRegistry()), log.NewNopLogger())
 	require.NoError(t, s.start())
-	require.Empty(t, streamFiles(t, s))
-	s.forStream(2).Store(testBlock(rand.New(rand.NewPCG(9, 10)), 100))
-	require.Len(t, streamFiles(t, s), 1)
+	require.Empty(t, chunkFiles(t, s))
+	s.forChunk(2).Store(testBlock(rand.New(rand.NewPCG(9, 10)), 100))
+	s.forChunk(2).Store(testBlock(rand.New(rand.NewPCG(9, 10)), 100))
+	require.Len(t, chunkFiles(t, s), 2)
 	s.close()
-	require.Empty(t, streamFiles(t, s))
+	require.Empty(t, chunkFiles(t, s))
 }
 
-// Streams store and release blocks concurrently, each in its own file, and
-// every block reads back what was stored until it is released.
+// Chunks store and release blocks concurrently, each in its own file, and
+// every block reads back what was stored until its chunk closes.
 func TestBlockStore_StoresAndReleasesConcurrently(t *testing.T) {
 	s, m := newTestBlockStore(t, 64<<10, 100)
 	var wg sync.WaitGroup
@@ -203,49 +207,64 @@ func TestBlockStore_StoresAndReleasesConcurrently(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			rng := rand.New(rand.NewPCG(uint64(w), 9))
-			f := s.forStream(uint64(w))
 			type stored struct {
 				ref       chunkenc.BlockRef
 				want, got []byte
 			}
+			// Each stream keeps a finalized chunk, which waits to be flushed
+			// while the next one stores its blocks.
+			var finalized chunkBlockStore
+			var waiting []stored
+			flush := func() {
+				for _, st := range waiting {
+					if !bytes.Equal(st.want, st.got) {
+						panic("a stored block changed")
+					}
+					finalized.Release(st.ref, len(st.got))
+				}
+				finalized.close()
+			}
+			f := s.forChunk(uint64(w))
 			var live []stored
 			for range 300 {
 				want := testBlock(rng, 1+rng.IntN(3000))
 				ref, got := f.Store(want)
 				if ref == 0 {
-					// The chunk is full: it is finalized, and its blocks
-					// released.
-					for _, st := range live {
-						if !bytes.Equal(st.want, st.got) {
-							panic("a stored block changed")
-						}
-						f.Release(st.ref, len(st.got))
+					// The chunk is full: it is finalized, and the one before
+					// it flushed.
+					if finalized != nil {
+						flush()
 					}
-					live = live[:0]
+					finalized, waiting = f, live
+					f, live = s.forChunk(uint64(w)), nil
 					continue
 				}
 				live = append(live, stored{ref, want, got})
 			}
-			for _, st := range live {
-				f.Release(st.ref, len(st.got))
+			if finalized != nil {
+				flush()
 			}
-			f.remove()
+			finalized, waiting = f, live
+			flush()
 		}()
 	}
 	wg.Wait()
 	require.Zero(t, testutil.ToFloat64(m.blockStoreLiveBytes))
 	require.Zero(t, testutil.ToFloat64(m.blockStoreBadReleases))
-	require.Empty(t, streamFiles(t, s))
+	require.Empty(t, chunkFiles(t, s))
 }
 
 // The chunk-builder builds the same chunks, under the same keys, whether a
 // block store holds the blocks of the open chunks or the heap does.
 func TestBlockStore_BuildsTheSameChunksAsTheHeap(t *testing.T) {
+	store, m := newTestBlockStore(t, blockFileSize(4<<10), 100)
+	var held float64
 	build := func(stores blockStores) []string {
 		h := newCrashHarness(t, 11, 120, false, false)
 		h.start()
 		h.builder.blockStores = stores
 		h.consume(60)
+		held = max(held, testutil.ToFloat64(m.blockStoreFiles))
 		h.flush()
 		h.consume(60)
 		h.drain()
@@ -256,23 +275,24 @@ func TestBlockStore_BuildsTheSameChunksAsTheHeap(t *testing.T) {
 		slices.Sort(keys)
 		return keys
 	}
-	store, m := newTestBlockStore(t, 4<<10+blockFileSlack, 100)
 	heap := build(nil)
 	require.NotEmpty(t, heap)
 	require.Equal(t, heap, build(store))
-	require.Positive(t, testutil.ToFloat64(m.blockStoreFiles), "the store held blocks")
+	require.Positive(t, held, "the store held blocks")
+	require.Zero(t, testutil.ToFloat64(m.blockStoreFiles), "every chunk was flushed, and its file removed")
 	require.Zero(t, testutil.ToFloat64(m.blockStoreLiveBytes))
 	require.Zero(t, testutil.ToFloat64(m.blockStoreBadReleases))
 }
 
-// A finalized chunk moves its blocks to the heap before the stream's next
-// chunk reuses the stream's file from its start, so the finalized chunk still
-// uploads its own blocks.
-func TestBlockStore_ANewChunkReusesTheStreamsFile(t *testing.T) {
+// A finalized chunk keeps its blocks in its file while it waits to be flushed,
+// and the stream's next chunk writes a file of its own, so the finalized
+// chunk uploads its own blocks. Its file goes once it is flushed.
+func TestBlockStore_AFinalizedChunkKeepsItsFile(t *testing.T) {
 	cfg := testBuilderConfig(t)
 	cfg.BlockSize, cfg.TargetChunkSize = 1<<10, 4<<10
-	b, _ := newTestBuilder(t, cfg, testSchemaConfig("2020-10-24:v13"))
-	store, _ := newTestBlockStore(t, cfg.TargetChunkSize+blockFileSlack, 100)
+	b, m := newTestBuilder(t, cfg, testSchemaConfig("2020-10-24:v13"))
+	store, _ := newTestBlockStore(t, blockFileSize(cfg.TargetChunkSize), 100)
+	store.metrics = m
 	b.blockStores = store
 	ls := labels.FromStrings("app", "a")
 	rng := rand.New(rand.NewPCG(20, 21))
@@ -287,16 +307,17 @@ func TestBlockStore_ANewChunkReusesTheStreamsFile(t *testing.T) {
 		lines = append(lines, line)
 		pushEntries(t, b, "tenant", ls, base, entry(base.Add(time.Duration(i)*time.Millisecond), line))
 	}
-	// The entry that did not fit opened the next chunk, and the file starts
-	// again for it.
 	s := b.tenantList()[0].streamList()[0]
-	f := store.streams[s.key]
-	require.NotNil(t, f)
-	require.Less(t, f.next, 2<<10, "the next chunk writes from the start of the file")
-	// More appends overwrite the finalized chunk's old place in the file.
+	require.Len(t, s.chunks, 2, "the entry that did not fit opened the next chunk")
+	first, next := s.chunks[0].store.(*chunkFile), s.chunks[1].store.(*chunkFile)
+	require.NotSame(t, first, next)
+	// The next chunk cuts blocks into its own file.
 	for i := range 40 {
 		pushEntries(t, b, "tenant", ls, base, entry(base.Add(time.Hour+time.Duration(i)*time.Millisecond), fmt.Sprintf("next %d %x", i, testBlock(rng, 60))))
 	}
+	require.Len(t, chunkFiles(t, store), 2)
+	require.Positive(t, testutil.ToFloat64(m.blockStoreLiveBytes))
+
 	uploaded := b.takeFinalized(t)
 	require.NotEmpty(t, uploaded)
 	var got []string
@@ -304,6 +325,42 @@ func TestBlockStore_ANewChunkReusesTheStreamsFile(t *testing.T) {
 		got = append(got, e.Line)
 	}
 	require.Equal(t, lines[:len(lines)-1], got)
+	require.True(t, first.closed, "the flushed chunk closed its file")
+	require.Len(t, chunkFiles(t, store), 1, "only the open chunk's file is left")
+}
+
+// A start gives every chunk that it restores, open or finalized, a file of its
+// own, so the blocks leave the checkpoint record they were read from.
+func TestBlockStore_RestoredChunksMoveToFiles(t *testing.T) {
+	cfg := testBuilderConfig(t)
+	cfg.BlockSize, cfg.TargetChunkSize = 1<<10, 4<<10
+	b, _ := newTestBuilder(t, cfg, testSchemaConfig("2020-10-24:v13"))
+	ls := labels.FromStrings("app", "a")
+	rng := rand.New(rand.NewPCG(24, 25))
+	for i := range 120 {
+		pushEntries(t, b, "tenant", ls, base, entry(base.Add(time.Duration(i)*time.Millisecond), fmt.Sprintf("line %d %x", i, testBlock(rng, 60))))
+	}
+	s := b.tenantList()[0].streamList()[0]
+	require.GreaterOrEqual(t, len(s.chunks), 2, "finalized chunks wait for their flush")
+	cs, err := s.snapshot(0)
+	require.NoError(t, err)
+
+	restored, m := newTestBuilder(t, cfg, testSchemaConfig("2020-10-24:v13"))
+	store, _ := newTestBlockStore(t, blockFileSize(cfg.TargetChunkSize), 100)
+	store.metrics = m
+	restored.blockStores = store
+	k := &restoredCheckpoint{}
+	var buf []byte
+	require.NoError(t, k.restoreStream(restored.builder, cs, &positionsRecord{}, testNow, &buf))
+	// Nothing was flushed, so no pending ref needs a head.
+	require.Empty(t, cs.pending)
+	k.install(restored.builder, nil)
+	rsStream := restored.tenantList()[0].streamList()[0]
+	require.Len(t, rsStream.chunks, len(cs.chunks))
+	for _, c := range rsStream.chunks {
+		require.NotNil(t, c.store, "every restored chunk has a store")
+	}
+	require.Len(t, chunkFiles(t, store), len(cs.chunks), "every restored chunk with blocks has a file")
 }
 
 // A discard, as at a stop, releases the blocks of every open and unflushed
@@ -315,18 +372,20 @@ func TestBuilder_DiscardReleasesEveryBlock(t *testing.T) {
 	h.builder.finalizeAll(func(string, model.Fingerprint, model.Time) {})
 	h.consume(40)
 	require.Positive(t, h.poison.live())
+	require.Positive(t, h.poison.open())
 	h.builder.discard()
 	require.Zero(t, h.poison.live())
+	require.Zero(t, h.poison.open(), "every chunk closed its store")
 }
 
 // A checkpoint copies the stored blocks of a stream while it holds the
-// stream's lock: once the chunk is finalized, the stream's next chunk
-// overwrites the file before the checkpoint writes what it copied.
+// stream's lock: the chunk can be flushed, which removes its file, before the
+// checkpoint writes what it copied.
 func TestBlockStore_ASnapshotCopiesStoredBlocks(t *testing.T) {
 	cfg := testBuilderConfig(t)
 	cfg.BlockSize, cfg.TargetChunkSize = 1<<10, 4<<10
 	b, _ := newTestBuilder(t, cfg, testSchemaConfig("2020-10-24:v13"))
-	store, _ := newTestBlockStore(t, cfg.TargetChunkSize+blockFileSlack, 100)
+	store, _ := newTestBlockStore(t, blockFileSize(cfg.TargetChunkSize), 100)
 	b.blockStores = store
 	ls := labels.FromStrings("app", "a")
 	rng := rand.New(rand.NewPCG(22, 23))
@@ -342,10 +401,10 @@ func TestBlockStore_ASnapshotCopiesStoredBlocks(t *testing.T) {
 	require.Len(t, cs.chunks, 1)
 	require.NotEmpty(t, cs.chunks[0].blocks, "the chunk cut blocks into its file")
 
-	// The chunk is finalized, and the next one overwrites the file.
+	// The chunk is finalized and flushed, which removes its file.
 	b.finalizeAll(func(string, model.Fingerprint, model.Time) {})
-	for i := range 20 {
-		pushEntries(t, b, "tenant", ls, base, entry(base.Add(time.Hour+time.Duration(i)*time.Millisecond), fmt.Sprintf("next %d %x", i, testBlock(rng, 60))))
-	}
+	b.enqueue("tenant", s.fp, s.oldestFrom())
+	require.NotEmpty(t, b.takeFinalized(t))
+	require.Empty(t, chunkFiles(t, store))
 	require.Equal(t, lines, chunkLines(t, cs.chunks[0], cfg))
 }

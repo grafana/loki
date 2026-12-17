@@ -2726,19 +2726,19 @@ partition_ring:
 # CLI flag: -chunk-builder.checkpoint-interval
 [checkpoint_interval: <duration> | default = 5m]
 
-# Experimental: keep the compressed blocks that each stream's open chunk cuts in
-# a memory-mapped file of the stream's own under
-# -chunk-builder.checkpoint-directory instead of in memory, so the chunks being
-# built keep only the raw entries of their heads in memory. A finalized chunk
-# moves its blocks back to memory to wait for its flush, and the stream's file
-# starts again for the next chunk. Checkpoints copy the blocks. A block stays in
-# memory when the disk is full or failing.
+# Experimental: keep the compressed blocks that each chunk cuts in a
+# memory-mapped file of the chunk's own under
+# -chunk-builder.checkpoint-directory instead of in memory, from its first block
+# until it is flushed, so the chunks being built or waiting to be flushed keep
+# only the raw entries of their heads in memory. Checkpoints copy the blocks. A
+# block stays in memory when the disk is full or failing.
 # CLI flag: -chunk-builder.block-store-enabled
 [block_store_enabled: <boolean> | default = false]
 
-# The most stream files of the block store. Each is a memory mapping, which the
-# kernel caps per process (vm.max_map_count, 65530 by default). Past it, the
-# open chunks of new streams keep their blocks in memory.
+# The most chunk files of the block store, one for each open chunk or chunk
+# waiting to be flushed. Each is a memory mapping, which the kernel caps per
+# process (vm.max_map_count, 65530 by default). Past it, new chunks keep their
+# blocks in memory.
 # CLI flag: -chunk-builder.block-store-max-files
 [block_store_max_files: <int> | default = 50000]
 

@@ -402,15 +402,15 @@ func newMetrics(reg prometheus.Registerer) *metrics {
 	})
 	m.blockStoreLiveBytes = promauto.With(reg).NewGauge(prometheus.GaugeOpts{
 		Name: "loki_chunk_builder_block_store_live_bytes",
-		Help: "The compressed bytes of the cut blocks of open chunks, with their headers, that the block store holds on disk instead of in memory.",
+		Help: "The compressed bytes of the cut blocks of open chunks and of chunks waiting to be flushed, with their headers, that the block store holds on disk instead of in memory.",
 	})
 	m.blockStoreFiles = promauto.With(reg).NewGauge(prometheus.GaugeOpts{
 		Name: "loki_chunk_builder_block_store_files",
-		Help: "The number of stream files of the block store, each a memory mapping.",
+		Help: "The number of chunk files of the block store, one for each open chunk or chunk waiting to be flushed that cut a block, each a memory mapping.",
 	})
 	m.blockStoreFallbacks = promauto.With(reg).NewCounterVec(prometheus.CounterOpts{
 		Name: "loki_chunk_builder_block_store_fallbacks_total",
-		Help: "Total number of cut blocks that stayed in memory instead of the block store, by reason: full (there are -chunk-builder.block-store-max-files files), error (creating or writing a file failed), too_large (the block does not fit its file), closed, or collision (another live stream has the same key).",
+		Help: "Total number of cut blocks that stayed in memory instead of the block store, by reason: full (there are -chunk-builder.block-store-max-files files), error (creating or writing a file failed), too_large (the block does not fit its file), or closed.",
 	}, []string{"reason"})
 	m.blockStoreBadReleases = promauto.With(reg).NewCounter(prometheus.CounterOpts{
 		Name: "loki_chunk_builder_block_store_bad_releases_total",

@@ -11,21 +11,27 @@ import (
 // poisonBlockStore is a block store for tests. It keeps blocks on the heap and
 // overwrites a block when it is released, so a read after the release finds
 // garbage instead of the block, which -race cannot see for a mapped block. A
-// release of a block it does not hold fails the test. Every stream shares it.
+// release of a block it does not hold fails the test, and so does closing a
+// chunk's store twice. Every chunk shares its blocks.
 type poisonBlockStore struct {
 	t      testing.TB
 	mtx    sync.Mutex
 	next   chunkenc.BlockRef
 	blocks map[chunkenc.BlockRef][]byte
+	// stores is the number of chunk stores that are not closed.
+	stores int
 }
 
 func newPoisonBlockStore(t testing.TB) *poisonBlockStore {
 	return &poisonBlockStore{t: t, blocks: map[chunkenc.BlockRef][]byte{}}
 }
 
-// forStream implements blockStores.
-func (s *poisonBlockStore) forStream(uint64) streamBlockStore {
-	return poisonStream{s}
+// forChunk implements blockStores.
+func (s *poisonBlockStore) forChunk(uint64) chunkBlockStore {
+	s.mtx.Lock()
+	defer s.mtx.Unlock()
+	s.stores++
+	return &poisonChunk{poisonBlockStore: s}
 }
 
 func (s *poisonBlockStore) Store(b []byte) (chunkenc.BlockRef, []byte) {
@@ -58,9 +64,26 @@ func (s *poisonBlockStore) live() int {
 	return len(s.blocks)
 }
 
-// poisonStream is a stream's view of a poisonBlockStore.
-type poisonStream struct {
-	*poisonBlockStore
+// open returns the number of chunk stores that are not closed.
+func (s *poisonBlockStore) open() int {
+	s.mtx.Lock()
+	defer s.mtx.Unlock()
+	return s.stores
 }
 
-func (poisonStream) remove() {}
+// poisonChunk is a chunk's view of a poisonBlockStore.
+type poisonChunk struct {
+	*poisonBlockStore
+	closed bool
+}
+
+func (c *poisonChunk) close() {
+	c.mtx.Lock()
+	defer c.mtx.Unlock()
+	if c.closed {
+		c.t.Errorf("closed a chunk's block store twice")
+		return
+	}
+	c.closed = true
+	c.stores--
+}

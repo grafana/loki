@@ -20,28 +20,27 @@ import (
 const (
 	// blockStoreDir is the block store's directory, in the checkpoint
 	// directory.
-	blockStoreDir = "streams"
+	blockStoreDir = "chunks"
 	// blockStoreRetryPeriod is how long a block store keeps blocks on the
-	// heap after it failed to create a stream file, before it tries again.
+	// heap after it failed to create a chunk file, before it tries again.
 	blockStoreRetryPeriod = 30 * time.Second
 	// blockHeaderSize is the size of the header before each block in a
-	// stream file: the block's length and its CRC32C, little-endian.
+	// chunk file: the block's length and its CRC32C, little-endian.
 	blockHeaderSize = 8
-	// blockFileSlack is the room in a stream file for the headers of its
+	// blockFileSlack is the room in a chunk file for the headers of its
 	// blocks, beyond the target chunk size, which bounds the blocks of a chunk.
 	blockFileSlack = 64 << 10
 )
 
 // Why a block store left a block on the heap.
 const (
-	blockFallbackFull      = "full"      // There are -chunk-builder.block-store-max-files files.
-	blockFallbackError     = "error"     // Creating a file or writing to it failed.
-	blockFallbackTooLarge  = "too_large" // The block does not fit the rest of its file.
-	blockFallbackClosed    = "closed"    // The store or the stream's file is closed.
-	blockFallbackCollision = "collision" // Another live stream has the same key.
+	blockFallbackFull     = "full"      // There are -chunk-builder.block-store-max-files files.
+	blockFallbackError    = "error"     // Creating a file or writing to it failed.
+	blockFallbackTooLarge = "too_large" // The block does not fit the rest of its file.
+	blockFallbackClosed   = "closed"    // The store or the chunk's file is closed.
 )
 
-var blockFallbackReasons = []string{blockFallbackFull, blockFallbackError, blockFallbackTooLarge, blockFallbackClosed, blockFallbackCollision}
+var blockFallbackReasons = []string{blockFallbackFull, blockFallbackError, blockFallbackTooLarge, blockFallbackClosed}
 
 var blockCRCTable = crc32.MakeTable(crc32.Castagnoli)
 
@@ -49,31 +48,42 @@ var blockCRCTable = crc32.MakeTable(crc32.Castagnoli)
 // this version does not read: its checkpoints hold the blocks.
 var errBadBlock = errors.New("the checkpoint references a block of a block store")
 
-// blockStores gives each stream the store of the blocks that its open chunk
-// cuts. The block store and the test stores implement it.
+// blockFileSize returns the size of a chunk file for chunks of targetSize:
+// room for the chunk's blocks, which the target size bounds, for the blocks
+// that a reorder writes again when the chunk closes, and for their headers.
+// Files are sparse, so the room costs no disk until it is written.
+func blockFileSize(targetSize int) int {
+	return 2*targetSize + blockFileSlack
+}
+
+// blockStores gives each chunk the store of the blocks that it cuts. The
+// block store and the test stores implement it.
 type blockStores interface {
-	// forStream returns the store of the stream with key, or nil to keep
-	// its blocks on the heap.
-	forStream(key uint64) streamBlockStore
+	// forChunk returns the store of a new chunk of the stream with key, or
+	// nil to keep its blocks on the heap.
+	forChunk(key uint64) chunkBlockStore
 }
 
-// A streamBlockStore holds the cut blocks of a stream's open chunk.
-type streamBlockStore interface {
+// A chunkBlockStore holds the cut blocks of one chunk, from its first block
+// until it is flushed or discarded.
+type chunkBlockStore interface {
 	chunkenc.BlockStore
-	// remove frees the store, once the stream has no chunks.
-	remove()
+	// close frees the store once nothing reads the chunk any more: its
+	// blocks were released, and it is never read again.
+	close()
 }
 
-// A blockStore keeps the compressed blocks that each stream's open chunk
-// cuts in a file of the stream's own, so the chunks that the chunk-builder
-// builds keep only their heads and their blocks' metadata on the heap. A
-// stream's file, named after its key, is sparse, sized to the largest chunk,
-// and mapped once, read-only. A block is written with pwrite after a header
-// with its length and checksum, so a full or failing disk is an error, which
-// leaves the block on the heap, rather than a fault, and is read through the
-// mapping. When the chunk is finalized, its blocks move to the heap, as the
-// chunk waits to be flushed, and the file starts again from zero for the next
-// chunk. Checkpoints copy the blocks, so the files are scratch.
+// A blockStore keeps the compressed blocks that each chunk cuts in a file of
+// the chunk's own, so the chunks that the chunk-builder holds, open or waiting
+// to be flushed, keep only their heads and their blocks' metadata on the
+// heap. A chunk's file, named after its stream's key and a generation, is
+// sparse, sized to hold the largest chunk, and mapped once, read-only. A block
+// is written with pwrite after a header with its length and checksum, so a
+// full or failing disk is an error, which leaves the block on the heap, rather
+// than a fault, and is read through the mapping. The file lives as long as its
+// chunk: the stream's next chunk gets another one, and a flushed or discarded
+// chunk's file is removed. Checkpoints copy the blocks, so the files are
+// scratch.
 type blockStore struct {
 	dir      string
 	fileSize int
@@ -83,8 +93,10 @@ type blockStore struct {
 
 	mtx  sync.Mutex
 	open bool
-	// streams holds the store of every live stream, by key.
-	streams map[uint64]*streamFile
+	// gen numbers the chunks, so no two files ever share a name.
+	gen uint64
+	// chunks holds the store of every chunk that is not closed.
+	chunks map[*chunkFile]struct{}
 	// files is the number of files that exist, and live the bytes of the
 	// live blocks and their headers.
 	files int
@@ -94,11 +106,12 @@ type blockStore struct {
 	retryAt time.Time
 }
 
-// A streamFile holds the cut blocks of one stream's open chunk. Its own lock
-// guards it; the stream's lock already serializes its callers.
-type streamFile struct {
+// A chunkFile holds the cut blocks of one chunk. Its own lock guards it; the
+// chunk's stream lock or its encodeMtx already serialize its callers.
+type chunkFile struct {
 	store *blockStore
 	key   uint64
+	gen   uint64
 
 	mtx sync.Mutex
 	// f writes the file, and m maps it, once the first block is stored.
@@ -108,12 +121,12 @@ type streamFile struct {
 	// next is where the next block goes, and live the bytes of the live
 	// blocks and their headers.
 	next, live int
-	removed    bool
+	closed     bool
 }
 
 var (
-	_ blockStores      = (*blockStore)(nil)
-	_ streamBlockStore = (*streamFile)(nil)
+	_ blockStores     = (*blockStore)(nil)
+	_ chunkBlockStore = (*chunkFile)(nil)
 )
 
 // newBlockStore returns a store of files in dir, each of fileSize bytes, and
@@ -125,14 +138,14 @@ func newBlockStore(dir string, fileSize, maxFiles int, m *metrics, logger log.Lo
 		maxFiles: maxFiles,
 		metrics:  m,
 		logger:   logger,
-		streams:  map[uint64]*streamFile{},
+		chunks:   map[*chunkFile]struct{}{},
 	}
 }
 
 // start creates the directory and removes the files of an earlier process.
 func (s *blockStore) start() error {
 	if err := os.RemoveAll(s.dir); err != nil {
-		return fmt.Errorf("failed to remove the old stream files: %w", err)
+		return fmt.Errorf("failed to remove the old chunk files: %w", err)
 	}
 	if err := os.MkdirAll(s.dir, 0o750); err != nil {
 		return fmt.Errorf("failed to create the block store directory: %w", err)
@@ -143,33 +156,29 @@ func (s *blockStore) start() error {
 	return nil
 }
 
-// forStream implements blockStores. The file is created on the stream's
-// first block.
-func (s *blockStore) forStream(key uint64) streamBlockStore {
+// forChunk implements blockStores. The file is created at the chunk's first
+// block.
+func (s *blockStore) forChunk(key uint64) chunkBlockStore {
 	s.mtx.Lock()
 	defer s.mtx.Unlock()
 	if !s.open {
 		return nil
 	}
-	if _, ok := s.streams[key]; ok {
-		// Two live streams with one key would share a file.
-		s.metrics.blockStoreFallbacks.WithLabelValues(blockFallbackCollision).Inc()
-		return nil
-	}
-	f := &streamFile{store: s, key: key}
-	s.streams[key] = f
+	s.gen++
+	f := &chunkFile{store: s, key: key, gen: s.gen}
+	s.chunks[f] = struct{}{}
 	return f
 }
 
 // Store implements chunkenc.BlockStore.
-func (f *streamFile) Store(b []byte) (chunkenc.BlockRef, []byte) {
+func (f *chunkFile) Store(b []byte) (chunkenc.BlockRef, []byte) {
 	f.mtx.Lock()
 	defer f.mtx.Unlock()
 	n := len(b)
 	size := n + blockHeaderSize
 	reason := ""
 	switch {
-	case f.removed:
+	case f.closed:
 		reason = blockFallbackClosed
 	case f.data == nil:
 		reason = f.store.create(f)
@@ -190,7 +199,7 @@ func (f *streamFile) Store(b []byte) (chunkenc.BlockRef, []byte) {
 		_, err = f.f.WriteAt(b, int64(off+blockHeaderSize))
 	}
 	if err != nil {
-		level.Warn(f.store.logger).Log("msg", "failed to write a block to its stream file, so it stays in memory", "stream", f.key, "err", err)
+		level.Warn(f.store.logger).Log("msg", "failed to write a block to its chunk file, so it stays in memory", "stream", f.key, "err", err)
 		f.store.metrics.blockStoreFallbacks.WithLabelValues(blockFallbackError).Inc()
 		return 0, b
 	}
@@ -204,7 +213,7 @@ func (f *streamFile) Store(b []byte) (chunkenc.BlockRef, []byte) {
 }
 
 // create creates and maps f's file, or returns why it cannot.
-func (s *blockStore) create(f *streamFile) string {
+func (s *blockStore) create(f *chunkFile) string {
 	s.mtx.Lock()
 	defer s.mtx.Unlock()
 	now := time.Now()
@@ -216,10 +225,10 @@ func (s *blockStore) create(f *streamFile) string {
 	case now.Before(s.retryAt):
 		return blockFallbackError
 	}
-	path := filepath.Join(s.dir, fmt.Sprintf("%016x", f.key))
-	file, m, err := createStreamFile(path, s.fileSize)
+	path := filepath.Join(s.dir, fmt.Sprintf("%016x-%d", f.key, f.gen))
+	file, m, err := createChunkFile(path, s.fileSize)
 	if err != nil {
-		level.Warn(s.logger).Log("msg", "failed to create a stream file, so blocks stay in memory for a while", "retry_in", blockStoreRetryPeriod, "err", err)
+		level.Warn(s.logger).Log("msg", "failed to create a chunk file, so blocks stay in memory for a while", "retry_in", blockStoreRetryPeriod, "err", err)
 		s.retryAt = now.Add(blockStoreRetryPeriod)
 		return blockFallbackError
 	}
@@ -229,10 +238,10 @@ func (s *blockStore) create(f *streamFile) string {
 	return ""
 }
 
-// createStreamFile creates the sparse file at path, of size bytes, and maps
+// createChunkFile creates the sparse file at path, of size bytes, and maps
 // it. Reads only touch the parts that pwrite wrote, so its holes are never
 // read.
-func createStreamFile(path string, size int) (_ *os.File, _ *fileutil.MmapFile, err error) {
+func createChunkFile(path string, size int) (_ *os.File, _ *fileutil.MmapFile, err error) {
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o640)
 	if err != nil {
 		return nil, nil, err
@@ -244,57 +253,52 @@ func createStreamFile(path string, size int) (_ *os.File, _ *fileutil.MmapFile, 
 		}
 	}()
 	if err := f.Truncate(int64(size)); err != nil {
-		return nil, nil, fmt.Errorf("failed to size the stream file: %w", err)
+		return nil, nil, fmt.Errorf("failed to size the chunk file: %w", err)
 	}
 	m, err := fileutil.OpenMmapFileWithSize(path, size)
 	if err != nil {
-		return nil, nil, fmt.Errorf("failed to map the stream file: %w", err)
+		return nil, nil, fmt.Errorf("failed to map the chunk file: %w", err)
 	}
 	return f, m, nil
 }
 
-// Release implements chunkenc.BlockStore. Once no block is live, the file
-// starts again from zero for the stream's next chunk.
-func (f *streamFile) Release(ref chunkenc.BlockRef, n int) {
+// Release implements chunkenc.BlockStore. The file keeps its space until
+// the chunk closes it.
+func (f *chunkFile) Release(ref chunkenc.BlockRef, n int) {
 	f.mtx.Lock()
 	defer f.mtx.Unlock()
 	size := n + blockHeaderSize
 	if ref == 0 || f.live < size {
-		// A release of a block that the file does not hold would let the
-		// next chunk overwrite blocks that are still read.
-		level.Error(f.store.logger).Log("msg", "released a block that its stream file does not hold, so it is ignored", "stream", f.key, "bytes", n)
+		// A release of a block that the file does not hold means that
+		// something reads blocks that it does not account for.
+		level.Error(f.store.logger).Log("msg", "released a block that its chunk file does not hold, so it is ignored", "stream", f.key, "bytes", n)
 		f.store.metrics.blockStoreBadReleases.Inc()
 		return
 	}
 	f.live -= size
 	f.store.addLive(-size)
-	if f.live == 0 {
-		f.next = 0
-	}
 }
 
-// remove implements streamBlockStore: it unmaps and removes the file.
-// Nothing may read its blocks any more.
-func (f *streamFile) remove() {
+// close implements chunkBlockStore: it unmaps and removes the file. Nothing
+// may read its blocks any more.
+func (f *chunkFile) close() {
 	f.mtx.Lock()
 	defer f.mtx.Unlock()
-	if f.removed {
+	if f.closed {
 		return
 	}
-	f.removed = true
-	f.store.dropStream(f)
+	f.closed = true
+	f.store.drop(f)
 }
 
-// dropStream forgets f, unmaps it and removes its file. It must be called
-// with f's lock held.
-func (s *blockStore) dropStream(f *streamFile) {
+// drop forgets f, unmaps it and removes its file. It must be called with f's
+// lock held.
+func (s *blockStore) drop(f *chunkFile) {
 	s.mtx.Lock()
 	defer s.mtx.Unlock()
-	if s.streams[f.key] == f {
-		delete(s.streams, f.key)
-	}
+	delete(s.chunks, f)
 	if f.live > 0 {
-		level.Warn(s.logger).Log("msg", "removing a stream file with live blocks", "stream", f.key, "bytes", f.live)
+		level.Warn(s.logger).Log("msg", "removing a chunk file with live blocks", "stream", f.key, "bytes", f.live)
 		s.live -= int64(f.live)
 		f.live = 0
 		s.metrics.blockStoreLiveBytes.Set(float64(s.live))
@@ -304,7 +308,7 @@ func (s *blockStore) dropStream(f *streamFile) {
 	}
 	err := errors.Join(f.m.Close(), f.f.Close(), os.Remove(f.f.Name()))
 	if err != nil {
-		level.Warn(s.logger).Log("msg", "failed to remove a stream file", "stream", f.key, "err", err)
+		level.Warn(s.logger).Log("msg", "failed to remove a chunk file", "stream", f.key, "err", err)
 	}
 	f.f, f.m, f.data = nil, nil, nil
 	s.files--
@@ -318,35 +322,36 @@ func (s *blockStore) addLive(n int) {
 	s.metrics.blockStoreLiveBytes.Set(float64(s.live))
 }
 
-// close removes every stream file. Nothing may read a block it holds any
-// more, so it is called once every chunk was released.
+// chunkFiles returns the store of every chunk that is not closed.
+func (s *blockStore) chunkFiles() []*chunkFile {
+	s.mtx.Lock()
+	defer s.mtx.Unlock()
+	out := make([]*chunkFile, 0, len(s.chunks))
+	for f := range s.chunks {
+		out = append(out, f)
+	}
+	return out
+}
+
+// close removes every chunk file. Nothing may read a block it holds any more,
+// so it is called once every chunk was released.
 func (s *blockStore) close() {
 	s.mtx.Lock()
 	if s.live > 0 {
 		level.Warn(s.logger).Log("msg", "closing the block store with live blocks", "bytes", s.live)
 	}
 	s.open = false
-	streams := make([]*streamFile, 0, len(s.streams))
-	for _, f := range s.streams {
-		streams = append(streams, f)
-	}
 	s.mtx.Unlock()
-	for _, f := range streams {
-		f.remove()
+	for _, f := range s.chunkFiles() {
+		f.close()
 	}
 }
 
-// cool tells the kernel that the pages of the stream files are unlikely to be
+// cool tells the kernel that the pages of the chunk files are unlikely to be
 // read soon, after a checkpoint read them, so they leave the working set
 // first (see adviseCold).
 func (s *blockStore) cool() {
-	s.mtx.Lock()
-	streams := make([]*streamFile, 0, len(s.streams))
-	for _, f := range s.streams {
-		streams = append(streams, f)
-	}
-	s.mtx.Unlock()
-	for _, f := range streams {
+	for _, f := range s.chunkFiles() {
 		f.mtx.Lock()
 		if f.data != nil {
 			adviseCold(f.data[:f.next])
