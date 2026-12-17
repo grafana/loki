@@ -11,30 +11,30 @@ local components = {
 local link(title, uid) = { title: title, uid: uid };
 
 {
-  _lib:: lib.new({
-    local shared = self,
-    clusterLabel: $._config.per_cluster_label,
-    namespaceLabel: $._config.per_namespace_label,
-    overview+: {
-      // A Loki namespace identifies a cell even when its cluster is unknown.
-      variables: [
-        lib.variables.datasource(),
-        lib.variables.labels(
-          name='cluster',
-          metric='loki_build_info',
-          label=shared.clusterLabel,
-          datasource=shared.datasource,
-          allByDefault=true,
-        ),
-        lib.variables.labels(
-          name='namespace',
-          metric='loki_build_info{%s=~"$cluster"}' % shared.clusterLabel,
-          label=shared.namespaceLabel,
-          datasource=shared.datasource,
-        ),
-      ],
+  _lib+:: {
+    config+: {
+      local shared = self,
+      overview+: {
+        // A Loki namespace identifies a cell even when its cluster is unknown.
+        variables: [
+          lib.variables.datasource(),
+          lib.variables.labels(
+            name='cluster',
+            metric='loki_build_info',
+            label=shared.clusterLabel,
+            datasource=shared.datasource,
+            allByDefault=true,
+          ),
+          lib.variables.labels(
+            name='namespace',
+            metric='loki_build_info{%s=~"$cluster"}' % shared.clusterLabel,
+            label=shared.namespaceLabel,
+            datasource=shared.datasource,
+          ),
+        ],
+      },
     },
-  }) {
+
     overview+: {
       local overview = self,
 
