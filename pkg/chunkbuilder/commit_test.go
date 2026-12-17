@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/twmb/franz-go/pkg/kadm"
 	"github.com/twmb/franz-go/pkg/kerr"
+	"github.com/twmb/franz-go/pkg/kgo"
 	"github.com/twmb/franz-go/pkg/kfake"
 	"go.uber.org/atomic"
 
@@ -430,6 +431,46 @@ func TestKafkaPositions_ReadsTheMaxMessageBytesOfItsTopic(t *testing.T) {
 	require.Equal(t, 1048588-positionsRecordSlack, recordBytesFor(limit, defaultPositionsMaxBytes))
 	require.Equal(t, 4096, recordBytesFor(limit, 4096), "a smaller max stays")
 	require.Equal(t, minPositionsMaxBytes, recordBytesFor(1024, defaultPositionsMaxBytes))
+}
+
+// The newest record is read within a timeout, with offsets listed through the
+// reader, which fetches it, and a tombstone at the end is no record.
+func TestKafkaPositions_ReadsTheNewestRecordFromTheReader(t *testing.T) {
+	ctx := testContext(t)
+	_, readerCfg := testkafka.CreateCluster(t, 1, testTopic)
+	_, writerCfg := testkafka.CreateCluster(t, 1, testTopic)
+	topic := testTopic + ".positions"
+	readerCfg.Topic, writerCfg.Topic = topic, topic
+	for _, cfg := range []kafka.Config{readerCfg, writerCfg} {
+		resp, err := kadm.NewClient(newTestProducer(t, cfg)).CreateTopic(ctx, 1, -1, nil, topic)
+		require.NoError(t, err)
+		require.NoError(t, resp.Err)
+	}
+	put := func(cfg kafka.Config, values ...[]byte) {
+		t.Helper()
+		producer := newTestProducer(t, cfg)
+		for _, v := range values {
+			require.NoError(t, producer.ProduceSync(ctx, &kgo.Record{Topic: topic, Partition: 0, Value: v}).FirstErr())
+		}
+	}
+	// The writer's cluster holds more records than the reader's, so its end
+	// offset is one that the reader never serves.
+	put(readerCfg, []byte("newest"))
+	put(writerCfg, []byte("a"), []byte("b"), []byte("c"))
+	cfg := readerCfg
+	cfg.WriterConfig = writerCfg.WriterConfig
+	p, err := newKafkaPositions(cfg, 0, defaultPositionsMaxBytes, time.Hour, false, prometheus.NewRegistry(), log.NewNopLogger())
+	require.NoError(t, err)
+	t.Cleanup(p.close)
+	p.latestTimeout = 5 * time.Second
+	data, err := p.latest(ctx)
+	require.NoError(t, err)
+	require.Equal(t, []byte("newest"), data)
+
+	put(readerCfg, nil)
+	data, err = p.latest(ctx)
+	require.NoError(t, err)
+	require.Nil(t, data, "a tombstone is no record")
 }
 
 // A topic that refuses a record as too large makes the next records smaller,

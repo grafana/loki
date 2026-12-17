@@ -183,6 +183,10 @@ type positionsStore interface {
 // fails the attempt instead of blocking the next ones.
 const positionsPutTimeout = 30 * time.Second
 
+// positionsLatestTimeout bounds the read of the newest positions record at a
+// start, which then fails rather than hang.
+const positionsLatestTimeout = time.Minute
+
 // positionsTopicSegment is the segment.ms of a compacted positions topic, so
 // compaction keeps about an hour of records besides the newest one.
 const positionsTopicSegment = time.Hour
@@ -202,7 +206,9 @@ type kafkaPositions struct {
 	createTopic bool
 	partitions  int32
 	writer      *kgo.Client
-	logger      log.Logger
+	// latestTimeout bounds latest.
+	latestTimeout time.Duration
+	logger        log.Logger
 }
 
 func newKafkaPositions(cfg kafka.Config, partition int32, maxBytes int, retention time.Duration, create bool, reg prometheus.Registerer, logger log.Logger) (*kafkaPositions, error) {
@@ -215,7 +221,7 @@ func newKafkaPositions(cfg kafka.Config, partition int32, maxBytes int, retentio
 	if err != nil {
 		return nil, fmt.Errorf("failed to create the positions writer: %w", err)
 	}
-	return &kafkaPositions{cfg: cfg, partition: partition, maxBytes: maxBytes, retention: retention, createTopic: create, writer: writer, logger: logger}, nil
+	return &kafkaPositions{cfg: cfg, partition: partition, maxBytes: maxBytes, retention: retention, createTopic: create, writer: writer, latestTimeout: positionsLatestTimeout, logger: logger}, nil
 }
 
 // ensure implements positionsStore. It creates the topic compacted, with room
@@ -298,9 +304,20 @@ func (p *kafkaPositions) put(ctx context.Context, data []byte) error {
 }
 
 // latest implements positionsStore. It reads the last record of the
-// partition, if any is left.
+// partition, if any is left, within latestTimeout. It lists the partition's
+// offsets through the client that fetches the record, since a writer that
+// serves another cluster may list offsets that the reader never serves, and a
+// record without a value, a tombstone, is no record.
 func (p *kafkaPositions) latest(ctx context.Context) ([]byte, error) {
-	adm := kadm.NewClient(p.writer)
+	ctx, cancel := context.WithTimeout(ctx, p.latestTimeout)
+	defer cancel()
+	// A registry of its own, since a start may read again in the same process.
+	reader, err := client.NewReaderClient("chunk-builder-positions-reader", p.cfg, p.logger, prometheus.NewRegistry())
+	if err != nil {
+		return nil, fmt.Errorf("failed to create the positions reader: %w", err)
+	}
+	defer reader.Close()
+	adm := kadm.NewClient(reader)
 	starts, err := adm.ListStartOffsets(ctx, p.cfg.Topic)
 	if err != nil {
 		return nil, fmt.Errorf("failed to list the start offsets of the positions topic: %w", err)
@@ -322,30 +339,28 @@ func (p *kafkaPositions) latest(ctx context.Context) ([]byte, error) {
 	}
 
 	last := end.Offset - 1
-	// A registry of its own, since a start may read again in the same process.
-	reader, err := client.NewReaderClient("chunk-builder-positions-reader", p.cfg, p.logger, prometheus.NewRegistry(),
-		kgo.ConsumePartitions(map[string]map[int32]kgo.Offset{p.cfg.Topic: {p.partition: kgo.NewOffset().At(last)}}))
-	if err != nil {
-		return nil, fmt.Errorf("failed to create the positions reader: %w", err)
-	}
-	defer reader.Close()
+	reader.AddConsumePartitions(map[string]map[int32]kgo.Offset{p.cfg.Topic: {p.partition: kgo.NewOffset().At(last)}})
 	for {
 		fetches := reader.PollFetches(ctx)
 		if err := ctx.Err(); err != nil {
-			return nil, err
+			return nil, fmt.Errorf("failed to read the newest positions record, at offset %d: %w", last, err)
 		}
 		var fetchErr error
 		fetches.EachError(func(_ string, _ int32, err error) { fetchErr = errors.Join(fetchErr, err) })
 		if fetchErr != nil {
 			return nil, fmt.Errorf("failed to fetch the positions record: %w", fetchErr)
 		}
+		found := false
 		var value []byte
 		fetches.EachRecord(func(r *kgo.Record) {
 			if r.Offset == last {
-				value = r.Value
+				found, value = true, r.Value
 			}
 		})
-		if value != nil {
+		if found {
+			if len(value) == 0 {
+				return nil, nil
+			}
 			return value, nil
 		}
 	}
