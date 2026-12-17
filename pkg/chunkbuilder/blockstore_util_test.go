@@ -80,14 +80,31 @@ func (s *poisonBlockStore) open() int {
 // that too.
 const poisonHeadSize = 64 << 10
 
-// poisonChunk is a chunk's view of a poisonBlockStore. Its encoded chunk and
-// its head go to areas on the heap, which close poisons, and so does a reset
-// of the head.
+// poisonSymbolsSize is the symbols area of a poisonChunk. Chunks with more
+// symbols move them to the heap, so tests with many cover that too.
+const poisonSymbolsSize = 256 << 10
+
+// poisonChunk is a chunk's view of a poisonBlockStore. Its encoded chunk, its
+// head and its symbols go to areas on the heap, which close poisons, and so
+// does a reset of the head.
 type poisonChunk struct {
 	*poisonBlockStore
-	closed bool
-	area   []byte
-	head   []byte
+	closed  bool
+	area    []byte
+	head    []byte
+	symbols []byte
+}
+
+func (c *poisonChunk) GrowSymbols(n int) ([]byte, error) {
+	c.mtx.Lock()
+	defer c.mtx.Unlock()
+	if c.closed || n > poisonSymbolsSize {
+		return nil, errNoSymbolRoom
+	}
+	if c.symbols == nil {
+		c.symbols = make([]byte, poisonSymbolsSize)
+	}
+	return c.symbols, nil
 }
 
 func (c *poisonChunk) GrowHead(n int) ([]byte, error) {
@@ -140,5 +157,8 @@ func (c *poisonChunk) close() {
 	}
 	for i := range c.head {
 		c.head[i] = 0x5a
+	}
+	for i := range c.symbols {
+		c.symbols[i] = 0x5a
 	}
 }

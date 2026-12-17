@@ -167,6 +167,9 @@ type Config struct {
 	BlockStoreMaxFiles int  `yaml:"block_store_max_files"`
 	// BlockStoreHeads keeps the heads of the chunks in their files too.
 	BlockStoreHeads bool `yaml:"block_store_heads"`
+	// BlockStoreSymbols keeps the structured metadata symbols of the chunks
+	// in their files too.
+	BlockStoreSymbols bool `yaml:"block_store_symbols"`
 
 	// PositionsTopicRetention is the retention of a positions topic that the
 	// chunk-builder creates when the cluster refuses a compacted one.
@@ -357,6 +360,12 @@ func (cfg *Config) RegisterFlagsWithPrefix(prefix string, f *flag.FlagSet) {
 		prefix+"block-store-heads",
 		true,
 		"Experimental: with -chunk-builder.block-store-enabled, keep the entries of each chunk's head in its file too, so memory keeps 16 bytes for each, and every open chunk has a file from its first entry. Disable it to keep heads in memory, as without the block store.",
+	)
+	f.BoolVar(
+		&cfg.BlockStoreSymbols,
+		prefix+"block-store-symbols",
+		true,
+		"Experimental: with -chunk-builder.block-store-enabled, keep the labels of each chunk's structured metadata symbols in its file too, so memory keeps about 13 bytes for each and no pointers. Disable it to keep them in memory, as without the block store.",
 	)
 	f.IntVar(
 		&cfg.BlockStoreMaxFiles,

@@ -26,5 +26,5 @@ func TestBlockStore_ReservesAndFreesHeadsOnDisk(t *testing.T) {
 	require.Less(t, allocated(), int64(headStep), "the punch freed it")
 	info, err := os.Stat(filepath.Join(s.dir, chunkFiles(t, s)[0]))
 	require.NoError(t, err)
-	require.Equal(t, int64(8192+4*headStep), info.Size(), "the file keeps its size")
+	require.Equal(t, int64(8192+4*headStep+64<<10), info.Size(), "the file keeps its size")
 }

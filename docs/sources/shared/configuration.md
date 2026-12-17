@@ -2750,6 +2750,13 @@ partition_ring:
 # CLI flag: -chunk-builder.block-store-heads
 [block_store_heads: <boolean> | default = true]
 
+# Experimental: with -chunk-builder.block-store-enabled, keep the labels of each
+# chunk's structured metadata symbols in its file too, so memory keeps about 13
+# bytes for each and no pointers. Disable it to keep them in memory, as without
+# the block store.
+# CLI flag: -chunk-builder.block-store-symbols
+[block_store_symbols: <boolean> | default = true]
+
 # The retention of a positions topic that the chunk-builder creates when the
 # cluster refuses a compacted topic. A start that finds no record resumes after
 # the committed offset and skips nothing, which costs duplicates, never data.
