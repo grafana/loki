@@ -143,14 +143,14 @@ func resolveStart(committed int64, rec *positionsRecord, partitionStart, partiti
 func usableRecord(rec *positionsRecord, header positionsRecord, partitionEnd int64) string {
 	topic, topicID, partition := header.topic, header.topicID, header.partition
 	switch {
-	case rec.group != "" && rec.group != header.group:
-		return "consumer_group"
 	case rec.topic != topic:
 		return "topic"
 	case rec.topicID != topicID:
 		return "topic_id"
 	case rec.partition != partition:
 		return "partition"
+	case rec.group != header.group:
+		return "consumer_group"
 	case rec.low > partitionEnd || rec.next > partitionEnd:
 		// The partition lost records after the record was written: the
 		// broker has no topic IDs and the topic was recreated, or the log was
@@ -511,6 +511,18 @@ func resolveRestore(ctx context.Context, offsets partitionOffsets, store positio
 	if err != nil {
 		return nil, nil, err
 	}
+	// A commit names the topic ID it was made on, so a commit of the topic
+	// before it was recreated is known. One of an older version, or without
+	// topic IDs, names none, and the records tell instead.
+	commitTopic, commitNamesTopic, err := offsets.committedTopic(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	hasIDs := header.topicID != ([16]byte{})
+	if committed >= 0 && commitNamesTopic && hasIDs && commitTopic != header.topicID {
+		return nil, nil, fmt.Errorf("the committed offset %d of the consumer group was made on another incarnation of the topic, which was recreated: delete the consumer group's offset of the partition", committed)
+	}
+	commitOfThisTopic := commitNamesTopic && hasIDs
 	partitionStart, partitionEnd, err := offsets.bounds(ctx)
 	if err != nil {
 		return nil, nil, err
@@ -522,8 +534,9 @@ func resolveRestore(ctx context.Context, offsets partitionOffsets, store positio
 
 	m := b.metrics
 	var rec *positionsRecord
-	// foreign is a newest record of another incarnation of the topic, so a
-	// commit made after it was made on the old topic.
+	// foreign is a newest record of another incarnation of the topic, of any
+	// consumer group, so a commit that names no topic may be the old
+	// topic's.
 	foreign := false
 	if data != nil {
 		rec, err = decodePositionsRecord(data)
@@ -536,13 +549,21 @@ func resolveRestore(ctx context.Context, offsets partitionOffsets, store positio
 		default:
 			reason = usableRecord(rec, header, partitionEnd)
 		}
-		if reason == "topic_id" && rec.topicID != ([16]byte{}) && header.topicID != ([16]byte{}) {
-			foreign = true
-			if committed >= 0 {
-				// The commit is the old topic's W - 1: resuming after it
-				// would skip the new topic's records before it.
-				return nil, nil, fmt.Errorf("the newest positions record is of another incarnation of the topic, which was recreated, while the consumer group has the committed offset %d, of the old topic: delete the consumer group's offset of the partition", committed)
+		if err == nil && rec.topic == header.topic && rec.partition == header.partition {
+			switch {
+			case hasIDs && rec.topicID != ([16]byte{}) && rec.topicID != header.topicID:
+				foreign = true
+			case !hasIDs && (rec.low > partitionEnd || rec.next > partitionEnd):
+				// Without topic IDs, a recreated topic and a truncated log
+				// look the same: the partition lost the records after the
+				// record.
+				foreign = true
 			}
+		}
+		if foreign && committed >= 0 && !commitOfThisTopic {
+			// The commit may be the old topic's W - 1: resuming after it
+			// would skip the new topic's records before it.
+			return nil, nil, fmt.Errorf("the newest positions record is of another incarnation of the topic, which was recreated or lost records, while the consumer group has the committed offset %d, which names no topic: delete the consumer group's offset of the partition", committed)
 		}
 		if reason != "" {
 			// Resuming without it costs duplicates, never data: the commit is

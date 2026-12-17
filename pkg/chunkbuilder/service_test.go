@@ -616,6 +616,16 @@ type fakeOffsets struct {
 	commits         []int64
 	commitErr       error
 	id              [16]byte
+	// commitTopic is the topic ID that the commit names, if
+	// commitNamesTopic. A commit names id, as kafkaOffsets' do.
+	commitTopic      [16]byte
+	commitNamesTopic bool
+}
+
+func (o *fakeOffsets) committedTopic(context.Context) ([16]byte, bool, error) {
+	o.mtx.Lock()
+	defer o.mtx.Unlock()
+	return o.commitTopic, o.commitNamesTopic, nil
 }
 
 func (o *fakeOffsets) check(context.Context) error               { return o.checkErr }
@@ -641,6 +651,7 @@ func (o *fakeOffsets) commit(_ context.Context, offset int64) error {
 	}
 	o.commits = append(o.commits, offset)
 	o.committedOffset = offset
+	o.commitTopic, o.commitNamesTopic = o.id, o.id != ([16]byte{})
 	return nil
 }
 

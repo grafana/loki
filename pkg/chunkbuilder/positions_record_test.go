@@ -47,15 +47,13 @@ func TestPositionsRecord_RoundTrips(t *testing.T) {
 	require.Equal(t, rec, got)
 }
 
-// A start still reads a record of version 1, which has no consumer group.
-func TestPositionsRecord_ReadsVersion1(t *testing.T) {
-	rec := testPositionsRecord()
-	data, _, err := rec.encodeVersion(defaultPositionsMaxBytes, positionsRecordVersionFirst)
+// A start ignores a record of version 1, which has no consumer group, so any
+// group would take it as its own.
+func TestPositionsRecord_IgnoresVersion1(t *testing.T) {
+	data, _, err := testPositionsRecord().encodeVersion(defaultPositionsMaxBytes, positionsRecordVersionFirst)
 	require.NoError(t, err)
-	got, err := decodePositionsRecord(data)
-	require.NoError(t, err)
-	rec.group = ""
-	require.Equal(t, rec, got)
+	_, err = decodePositionsRecord(data)
+	require.ErrorIs(t, err, errPositionsRecordVersion)
 }
 
 func TestPositionsRecord_DropsThePositionsNearestWToFit(t *testing.T) {

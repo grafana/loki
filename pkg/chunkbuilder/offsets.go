@@ -2,8 +2,10 @@ package chunkbuilder
 
 import (
 	"context"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/go-kit/log"
@@ -43,11 +45,16 @@ type partitionOffsets interface {
 	// committed returns the consumer group's committed offset of the
 	// partition, or a negative offset if there is none.
 	committed(ctx context.Context) (int64, error)
+	// committedTopic returns the ID of the topic that the committed offset
+	// was made on, which commit puts in its metadata, or false if it names
+	// none, as a commit of an older version or without topic IDs.
+	committedTopic(ctx context.Context) ([16]byte, bool, error)
 	// bounds returns the start offset of the partition, which retention
 	// moves, and its end offset, the offset of the next record produced.
 	bounds(ctx context.Context) (start, end int64, err error)
 	// commit commits offset to the consumer group, as the partition reader's
-	// committer does.
+	// committer does, with the ID of the topic that describe found in its
+	// metadata.
 	commit(ctx context.Context, offset int64) error
 	// describe returns the ID of the topic, all zeros if the brokers have no
 	// topic IDs, and its number of partitions.
@@ -64,7 +71,13 @@ type kafkaOffsets struct {
 	topic      string
 	partition  int32
 	autoCreate bool
+	// topicID is the ID of the topic, once describe found it, which commits
+	// carry.
+	topicID [16]byte
 }
+
+// commitTopicPrefix starts the metadata of a commit that names its topic ID.
+const commitTopicPrefix = "topic-id="
 
 // check implements partitionOffsets.
 func (o *kafkaOffsets) check(ctx context.Context) error {
@@ -118,7 +131,38 @@ func (o *kafkaOffsets) bounds(ctx context.Context) (int64, int64, error) {
 
 // commit implements partitionOffsets.
 func (o *kafkaOffsets) commit(ctx context.Context, offset int64) error {
-	return o.manager.Commit(ctx, o.partition, offset)
+	metadata := ""
+	if o.topicID != ([16]byte{}) {
+		metadata = commitTopicPrefix + hex.EncodeToString(o.topicID[:])
+	}
+	toCommit := kadm.Offsets{}
+	toCommit.Add(kadm.Offset{Topic: o.topic, Partition: o.partition, At: offset, LeaderEpoch: -1, Metadata: metadata})
+	committed, err := kadm.NewClient(o.client).CommitOffsets(ctx, o.manager.ConsumerGroup(), toCommit)
+	if err != nil {
+		return err
+	}
+	return committed.Error()
+}
+
+// committedTopic implements partitionOffsets.
+func (o *kafkaOffsets) committedTopic(ctx context.Context) ([16]byte, bool, error) {
+	resp, err := kadm.NewClient(o.client).FetchOffsets(ctx, o.manager.ConsumerGroup())
+	if errors.Is(err, kerr.GroupIDNotFound) {
+		// A group that never committed.
+		return [16]byte{}, false, nil
+	}
+	if err != nil {
+		return [16]byte{}, false, fmt.Errorf("failed to fetch the committed offset: %w", err)
+	}
+	r, ok := resp.Lookup(o.topic, o.partition)
+	if !ok || r.Err != nil || !strings.HasPrefix(r.Metadata, commitTopicPrefix) {
+		return [16]byte{}, false, nil
+	}
+	b, err := hex.DecodeString(strings.TrimPrefix(r.Metadata, commitTopicPrefix))
+	if err != nil || len(b) != 16 {
+		return [16]byte{}, false, nil
+	}
+	return [16]byte(b), true, nil
 }
 
 // describe implements partitionOffsets.
@@ -134,6 +178,7 @@ func (o *kafkaOffsets) describe(ctx context.Context) ([16]byte, int32, error) {
 	if t.Err != nil {
 		return [16]byte{}, 0, fmt.Errorf("failed to describe the topic: %w", t.Err)
 	}
+	o.topicID = t.ID
 	return t.ID, int32(len(t.Partitions)), nil
 }
 

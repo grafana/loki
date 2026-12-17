@@ -122,7 +122,10 @@ func (o *erroringOffsets) check(context.Context) error               { return ni
 func (o *erroringOffsets) lag(context.Context, int64) (int64, error) { return 0, o.err }
 func (o *erroringOffsets) close()                                    {}
 
-func (o *erroringOffsets) committed(context.Context) (int64, error)     { return 0, o.err }
+func (o *erroringOffsets) committed(context.Context) (int64, error) { return 0, o.err }
+func (o *erroringOffsets) committedTopic(context.Context) ([16]byte, bool, error) {
+	return [16]byte{}, false, o.err
+}
 func (o *erroringOffsets) bounds(context.Context) (int64, int64, error) { return 0, 0, o.err }
 func (o *erroringOffsets) commit(context.Context, int64) error          { return o.err }
 func (o *erroringOffsets) describe(context.Context) ([16]byte, int32, error) {

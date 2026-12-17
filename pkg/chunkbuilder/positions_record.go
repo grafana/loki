@@ -13,8 +13,9 @@ import (
 
 // positionsRecordVersion is the version of the positions record format. A
 // start ignores a record of another version, which costs duplicates, never
-// data, since the commit is W - 1. Version 2 adds the consumer group; a start
-// still reads version 1, whose records hold none.
+// data, since the commit is W - 1. Version 2 added the consumer group, so a
+// start ignores version 1, whose records any consumer group would take as its
+// own.
 const (
 	positionsRecordVersion      = 2
 	positionsRecordVersionGroup = 2
@@ -195,7 +196,7 @@ func decodePositionsRecord(data []byte) (*positionsRecord, error) {
 	}
 	d := decoder{buf: body[len(positionsRecordMagic):]}
 	version := d.uvarint()
-	if d.err == nil && (version < positionsRecordVersionFirst || version > positionsRecordVersion) {
+	if d.err == nil && version != positionsRecordVersion {
 		return nil, fmt.Errorf("%w: %d", errPositionsRecordVersion, version)
 	}
 	r := &positionsRecord{}

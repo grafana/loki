@@ -20,6 +20,8 @@ import (
 	"go.uber.org/atomic"
 
 	"github.com/grafana/loki/v3/pkg/kafka"
+	"github.com/grafana/loki/v3/pkg/kafka/client"
+	"github.com/grafana/loki/v3/pkg/kafka/partition"
 	"github.com/grafana/loki/v3/pkg/kafka/testkafka"
 	"github.com/grafana/loki/v3/pkg/logproto"
 	chunkclient "github.com/grafana/loki/v3/pkg/storage/chunk/client"
@@ -118,15 +120,12 @@ func TestUsableRecord(t *testing.T) {
 	header := positionsRecord{topic: testTopic, topicID: id, partition: 2, group: "group"}
 	good := positionsRecord{topic: testTopic, topicID: id, partition: 2, group: "group", low: 5}
 	require.Empty(t, usableRecord(&good, header, 10))
-	v1 := good
-	v1.group = ""
-	require.Empty(t, usableRecord(&v1, header, 10), "a record of version 1 has no consumer group")
 	for reason, rec := range map[string]positionsRecord{
 		"consumer_group": {topic: testTopic, topicID: id, partition: 2, group: "other", low: 5},
-		"topic":          {topic: "other", topicID: id, partition: 2, low: 5},
-		"topic_id":       {topic: testTopic, topicID: [16]byte{8}, partition: 2, low: 5},
-		"partition":      {topic: testTopic, topicID: id, partition: 3, low: 5},
-		"past_end":       {topic: testTopic, topicID: id, partition: 2, low: 11},
+		"topic":          {topic: "other", topicID: id, partition: 2, group: "group", low: 5},
+		"topic_id":       {topic: testTopic, topicID: [16]byte{8}, partition: 2, group: "other", low: 5},
+		"partition":      {topic: testTopic, topicID: id, partition: 3, group: "group", low: 5},
+		"past_end":       {topic: testTopic, topicID: id, partition: 2, group: "group", low: 11},
 	} {
 		require.Equal(t, reason, usableRecord(&rec, header, 10))
 	}
@@ -153,16 +152,79 @@ func TestResolveRestore_FailsOnACommitOfARecreatedTopic(t *testing.T) {
 	store := &fakePositions{records: [][]byte{data}}
 	header := positionsRecord{topic: testTopic, topicID: [16]byte{2}, partition: 0, run: "new"}
 
+	resolve := func(offsets *fakeOffsets, store *fakePositions, header positionsRecord) (int64, error) {
+		next := atomic.NewInt64(-1)
+		_, _, err := resolveRestore(context.Background(), offsets, store, header, b.builder, &indexer{}, next, defaultPositionsMaxBytes, false, nil, log.NewNopLogger())
+		return next.Load(), err
+	}
+
 	offsets := &fakeOffsets{committedOffset: 99, start: 10, end: 5000}
-	_, _, err = resolveRestore(context.Background(), offsets, store, header, b.builder, &indexer{}, atomic.NewInt64(-1), defaultPositionsMaxBytes, false, nil, log.NewNopLogger())
+	_, err = resolve(offsets, store, header)
 	require.ErrorContains(t, err, "another incarnation of the topic")
 
-	offsets = &fakeOffsets{committedOffset: -1, start: 10, end: 5000}
-	next := atomic.NewInt64(-1)
-	_, _, err = resolveRestore(context.Background(), offsets, store, header, b.builder, &indexer{}, next, defaultPositionsMaxBytes, false, nil, log.NewNopLogger())
+	offsets = &fakeOffsets{committedOffset: -1, start: 10, end: 5000, id: header.topicID}
+	next, err := resolve(offsets, store, header)
 	require.NoError(t, err)
-	require.Equal(t, int64(10), next.Load(), "the start resumes at the start of the partition")
+	require.Equal(t, int64(10), next, "the start resumes at the start of the partition")
 	require.Empty(t, offsets.commits, "nor commits while the newest record is of the old topic")
+
+	// The newest record of another consumer group tells the same, as the
+	// group shares the positions topic, and the commit names no topic.
+	other := old
+	other.group = "other"
+	data, _, err = other.encode(defaultPositionsMaxBytes)
+	require.NoError(t, err)
+	_, err = resolve(&fakeOffsets{committedOffset: 99, start: 10, end: 5000}, &fakePositions{records: [][]byte{data}}, header)
+	require.ErrorContains(t, err, "another incarnation of the topic")
+
+	// A commit that names the old topic fails the start whatever the
+	// records say, and one that names this topic is of this topic.
+	_, err = resolve(&fakeOffsets{committedOffset: 99, start: 10, end: 5000, commitTopic: old.topicID, commitNamesTopic: true}, &fakePositions{}, header)
+	require.ErrorContains(t, err, "was made on another incarnation of the topic")
+	next, err = resolve(&fakeOffsets{committedOffset: 99, start: 10, end: 5000, commitTopic: header.topicID, commitNamesTopic: true}, store, header)
+	require.NoError(t, err)
+	require.Equal(t, int64(100), next)
+}
+
+// Without topic IDs, a newest record past the end of the partition means the
+// topic was recreated or its log truncated, which look the same, so a commit,
+// which names no topic, may be the old topic's: the start fails.
+func TestResolveRestore_FailsOnACommitWithARecordPastTheEndWithoutTopicIDs(t *testing.T) {
+	cfg := testBuilderConfig(t)
+	b, _, _ := newPositionsTestBuilder(t, cfg)
+	rec := positionsRecord{topic: testTopic, partition: 0, run: "old", low: 100, next: 300, positions: map[uint64]position{}}
+	data, _, err := rec.encode(defaultPositionsMaxBytes)
+	require.NoError(t, err)
+	header := positionsRecord{topic: testTopic, partition: 0, run: "new"}
+	_, _, err = resolveRestore(context.Background(), &fakeOffsets{committedOffset: 99, end: 200}, &fakePositions{records: [][]byte{data}}, header, b.builder, &indexer{}, atomic.NewInt64(-1), defaultPositionsMaxBytes, false, nil, log.NewNopLogger())
+	require.ErrorContains(t, err, "another incarnation of the topic")
+
+	next := atomic.NewInt64(-1)
+	_, _, err = resolveRestore(context.Background(), &fakeOffsets{committedOffset: -1, end: 200}, &fakePositions{records: [][]byte{data}}, header, b.builder, &indexer{}, next, defaultPositionsMaxBytes, false, nil, log.NewNopLogger())
+	require.NoError(t, err)
+	require.Zero(t, next.Load())
+}
+
+// A commit carries the ID of its topic in its metadata, which a start reads.
+func TestKafkaOffsets_CommitsNameTheirTopic(t *testing.T) {
+	ctx := testContext(t)
+	_, kafkaCfg := testkafka.CreateCluster(t, 1, testTopic)
+	kafkaCfg.ConsumerGroup = "test-commit-metadata"
+	c, err := client.NewReaderClient("test", kafkaCfg, log.NewNopLogger(), prometheus.NewRegistry())
+	require.NoError(t, err)
+	t.Cleanup(c.Close)
+	o := &kafkaOffsets{client: c, manager: partition.NewKafkaOffsetManagerFromClient(c, kafkaCfg, "test", log.NewNopLogger()), topic: testTopic, partition: 0}
+	id, _, err := o.describe(ctx)
+	require.NoError(t, err)
+	require.NotEqual(t, [16]byte{}, id)
+	require.NoError(t, o.commit(ctx, 41))
+	committed, err := o.committed(ctx)
+	require.NoError(t, err)
+	require.Equal(t, int64(41), committed)
+	got, ok, err := o.committedTopic(ctx)
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.Equal(t, id, got)
 }
 
 func TestSkipMap_Skip(t *testing.T) {
