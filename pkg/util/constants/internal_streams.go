@@ -15,6 +15,10 @@ const (
 	// StreamShardLabel is the label the distributor adds when it divides a stream into smaller
 	// pieces. Its value is the shard number, counting up from 0 and wrapping at the shard count.
 	StreamShardLabel = "__stream_shard__"
+	// AggregatedLabel is the label the distributor adds to a stream when it demotes labels of the
+	// stream to structured metadata. Its value lists the names of the demoted labels, separated by
+	// commas.
+	AggregatedLabel = "__aggregated__"
 	// LogsDrilldownAppName is the app name used to identify requests from Logs Drilldown
 	LogsDrilldownAppName = "grafana-lokiexplore-app"
 )

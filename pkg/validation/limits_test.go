@@ -239,8 +239,9 @@ policy_enforced_labels:
 						Selector: `{a="b"}`,
 					},
 				},
-				OTLPConfig:     &defaultOTLPConfig,
-				EnforcedLabels: []string{},
+				OTLPConfig:       &defaultOTLPConfig,
+				EnforcedLabels:   []string{},
+				AggregatedLabels: []string{},
 				PolicyEnforcedLabels: map[string][]string{
 					"default-policy": {"foo", "bar"},
 					"tenant-policy":  {"baz"},
@@ -268,8 +269,9 @@ policy_enforced_labels: {}
 						Selector: `{a="b"}`,
 					},
 				},
-				OTLPConfig:     &defaultOTLPConfig,
-				EnforcedLabels: []string{},
+				OTLPConfig:       &defaultOTLPConfig,
+				EnforcedLabels:   []string{},
+				AggregatedLabels: []string{},
 				PolicyEnforcedLabels: map[string][]string{
 					"default-policy": {"foo", "bar"},
 				},
@@ -299,6 +301,7 @@ retention_stream:
 				// Rest from new defaults
 				OTLPConfig:                &defaultOTLPConfig,
 				EnforcedLabels:            []string{},
+				AggregatedLabels:          []string{},
 				PolicyEnforcedLabels:      map[string][]string{"default-policy": {"foo", "bar"}},
 				PolicyStreamMapping:       PolicyStreamMapping{},
 				PolicyOverrideLimits:      map[string]PolicyOverridableLimits{},
@@ -325,6 +328,7 @@ reject_old_samples: true
 				},
 				OTLPConfig:                &defaultOTLPConfig,
 				EnforcedLabels:            []string{},
+				AggregatedLabels:          []string{},
 				PolicyEnforcedLabels:      map[string][]string{"default-policy": {"foo", "bar"}},
 				PolicyStreamMapping:       PolicyStreamMapping{},
 				PolicyOverrideLimits:      map[string]PolicyOverridableLimits{},
@@ -352,6 +356,7 @@ query_timeout: 5m
 				},
 				OTLPConfig:                &defaultOTLPConfig,
 				EnforcedLabels:            []string{},
+				AggregatedLabels:          []string{},
 				PolicyEnforcedLabels:      map[string][]string{"default-policy": {"foo", "bar"}},
 				PolicyStreamMapping:       PolicyStreamMapping{},
 				PolicyOverrideLimits:      map[string]PolicyOverridableLimits{},
@@ -934,6 +939,7 @@ reject_old_samples: true
 				DiscoverServiceName:       []string{},
 				LogLevelFields:            []string{},
 				EnforcedLabels:            []string{},
+				AggregatedLabels:          []string{},
 				PolicyEnforcedLabels:      map[string][]string{},
 				PolicyStreamMapping:       PolicyStreamMapping{},
 				PolicyOverrideLimits:      map[string]PolicyOverridableLimits{},
@@ -984,6 +990,7 @@ reject_old_samples: true
 				DiscoverServiceName:       []string{},
 				LogLevelFields:            []string{},
 				EnforcedLabels:            []string{},
+				AggregatedLabels:          []string{},
 				PolicyEnforcedLabels:      map[string][]string{},
 				PolicyStreamMapping:       PolicyStreamMapping{},
 				PolicyOverrideLimits:      map[string]PolicyOverridableLimits{},
@@ -1015,6 +1022,7 @@ reject_old_samples: true
 				DiscoverServiceName:       []string{},
 				LogLevelFields:            []string{},
 				EnforcedLabels:            []string{},
+				AggregatedLabels:          []string{},
 				PolicyEnforcedLabels:      map[string][]string{},
 				PolicyStreamMapping:       PolicyStreamMapping{},
 				PolicyOverrideLimits:      map[string]PolicyOverridableLimits{},
@@ -1072,6 +1080,7 @@ reject_old_samples: true
 				DiscoverServiceName:       []string{},
 				LogLevelFields:            []string{},
 				EnforcedLabels:            []string{},
+				AggregatedLabels:          []string{},
 				PolicyEnforcedLabels:      map[string][]string{},
 				PolicyStreamMapping:       PolicyStreamMapping{},
 				PolicyOverrideLimits:      map[string]PolicyOverridableLimits{},
@@ -1127,6 +1136,7 @@ otlp_config:
 				DiscoverServiceName:       []string{},
 				LogLevelFields:            []string{},
 				EnforcedLabels:            []string{},
+				AggregatedLabels:          []string{},
 				PolicyEnforcedLabels:      map[string][]string{},
 				PolicyStreamMapping:       PolicyStreamMapping{},
 				PolicyOverrideLimits:      map[string]PolicyOverridableLimits{},
@@ -1180,6 +1190,7 @@ otlp_config:
 				DiscoverServiceName:       []string{},
 				LogLevelFields:            []string{},
 				EnforcedLabels:            []string{},
+				AggregatedLabels:          []string{},
 				PolicyEnforcedLabels:      map[string][]string{},
 				PolicyStreamMapping:       PolicyStreamMapping{},
 				PolicyOverrideLimits:      map[string]PolicyOverridableLimits{},
@@ -1418,6 +1429,32 @@ logline_query_group_planning: true
 		negative := defaults
 		negative.LoglineQueryMinQueryBytesForIndex = -1
 		require.ErrorContains(t, negative.Validate(), "logline_query_min_query_bytes_for_index")
+	})
+}
+
+func TestLimits_AggregatedLabels(t *testing.T) {
+	var defaults Limits
+	dskit_flagext.DefaultValues(&defaults)
+	require.Empty(t, defaults.AggregatedLabels, "no labels are demoted by default")
+
+	tenant := defaults
+	require.NoError(t, yaml.Unmarshal([]byte(`
+aggregated_labels:
+  - pod
+  - k8s_pod_name
+`), &tenant))
+	overrides, err := NewOverrides(defaults, newMockTenantLimits(map[string]*Limits{"tenant": &tenant}))
+	require.NoError(t, err)
+
+	require.Equal(t, []string{"pod", "k8s_pod_name"}, overrides.AggregatedLabels("tenant"))
+	require.Empty(t, overrides.AggregatedLabels("other"))
+
+	t.Run("validation", func(t *testing.T) {
+		require.NoError(t, tenant.Validate())
+
+		bad := defaults
+		bad.AggregatedLabels = []string{"pod", "__time_shard__"}
+		require.ErrorContains(t, bad.Validate(), "aggregated_labels")
 	})
 }
 
