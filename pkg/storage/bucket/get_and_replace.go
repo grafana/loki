@@ -46,6 +46,11 @@ var errObjectChanged = errors.New("object changed after it was read")
 // two reads and then stores the first content again before the write, the
 // write succeeds. It drops the change that restored the first content.
 //
+// To prevent this, a caller must make the content of the object differ after
+// every write. For example, it can store a value that increases on every
+// write, such as a counter or a creation time that must always grow. The file
+// lists of the deletion sweep do this with their creation time.
+//
 // The filesystem bucket stores the version of an object as a checksum in an
 // extended attribute. Some objects lack that attribute. The first write to
 // such an object succeeds and stores the checksum. A concurrent write that
