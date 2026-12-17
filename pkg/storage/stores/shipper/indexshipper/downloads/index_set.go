@@ -77,6 +77,10 @@ type indexSet struct {
 	indexMtx   *mtxWithReadiness
 	err        error
 
+	// A failed refresh can leave a ready index set missing files. Keep the
+	// cached files for the next refresh, but surface the failure to readers.
+	syncErr atomic.Error
+
 	// queryReady records whether this set is kept ready for queries.
 	queryReady atomic.Bool
 	// evicted is set by Evict, under the write lock.
@@ -229,6 +233,9 @@ func (t *indexSet) ForEach(ctx context.Context, callback index.ForEachIndexCallb
 	if t.evicted.Load() {
 		return errIndexSetEvicted
 	}
+	if err := t.syncErr.Load(); err != nil {
+		return err
+	}
 
 	logger := spanlogger.FromContext(ctx, t.logger)
 	level.Debug(logger).Log("index-files-count", len(t.index))
@@ -254,6 +261,9 @@ func (t *indexSet) ForEachConcurrent(ctx context.Context, callback index.ForEach
 	}
 	if t.evicted.Load() {
 		return errIndexSetEvicted
+	}
+	if err := t.syncErr.Load(); err != nil {
+		return err
 	}
 
 	logger := spanlogger.FromContext(ctx, t.logger)
@@ -374,7 +384,12 @@ func (t *indexSet) syncWithFiles(ctx context.Context, files []storage.IndexFile)
 		return nil
 	}
 
-	return t.syncWithRetry(ctx, true, false, files)
+	if err := t.syncWithRetry(ctx, true, false, files); err != nil {
+		t.syncErr.Store(fmt.Errorf("index set %q for table %q failed to sync: %w", t.userID, t.tableName, err))
+		return err
+	}
+	t.syncErr.Store(nil)
+	return nil
 }
 
 // syncWithRetry runs a sync with upto maxSyncRetries on failure
