@@ -293,6 +293,23 @@ func TestOffsetReader_LastCommittedOffsets(t *testing.T) {
 	})
 }
 
+func TestOffsetReader_CommittedOffsets(t *testing.T) {
+	const testTopic = "test-topic"
+	_, client := newTestCluster(t, testTopic, 2)
+
+	offsets := kadm.Offsets{}
+	offsets.Add(kadm.Offset{
+		Topic: testTopic, Partition: 0, At: 4, LeaderEpoch: -1,
+		Metadata: "1795982400000000000",
+	})
+	require.NoError(t, kadm.NewClient(client).CommitAllOffsets(t.Context(), "group-0", offsets))
+
+	got, err := NewOffsetReader(client, testTopic).CommittedOffsets(t.Context(), "group-0", []int32{0, 1})
+	require.NoError(t, err)
+	require.Equal(t, CommittedOffset{Offset: 4, Metadata: "1795982400000000000"}, got[0])
+	require.Equal(t, CommittedOffset{Offset: noCommittedOffset}, got[1])
+}
+
 // newTestCluster returns a fake cluster with one topic of the given number of
 // partitions, and a client for it.
 func newTestCluster(t *testing.T, topic string, partitions int32) (*kfake.Cluster, *kgo.Client) {

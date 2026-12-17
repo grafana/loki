@@ -75,8 +75,10 @@ the querier rejects it.
 ### Ingester window
 
 The logline index only covers data in object storage. Recent data still in ingesters
-is always passed through. The `ingesterCutoff` is computed from
-`QueryIngestersWithin` (from Loki's querier config).
+is always passed through. The ingester cutoff comes from `Store.IngesterCutoff()`,
+which the prefetch handler receives as a function. It is `now - QueryIngestersWithin`
+(from Loki's querier config), or how far the builders have indexed when
+`logline.index_progress` is set.
 
 The prefetch middleware reads the clock once per query, before the byte threshold, and
 the dry-run and live paths use that cutoff. When the lookup would only read the ingester

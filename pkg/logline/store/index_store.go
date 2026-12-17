@@ -19,6 +19,7 @@ import (
 	"golang.org/x/sync/errgroup"
 
 	"github.com/grafana/loki/v3/pkg/logline/format"
+	"github.com/grafana/loki/v3/pkg/logline/indexprogress"
 )
 
 var errInvalidMeta = errors.New("invalid meta")
@@ -132,20 +133,37 @@ type Store struct {
 	snapshot   atomic.Pointer[Snapshot]
 	pollCh     chan *Snapshot
 	knownMetas map[string]Meta // cache of already-fetched metas; keyed by Meta.ID() ("date/storageID")
+
+	// indexProgress, when set, moves the ingester cutoff with how far the
+	// builders have indexed. Nil keeps the fixed query_ingesters_within cutoff.
+	indexProgress *indexprogress.Reader
+}
+
+// Option configures optional behavior of a Store.
+type Option func(*Store)
+
+// WithIndexProgress has the Store consult r for how far the builders have indexed.
+// A nil r is ignored.
+func WithIndexProgress(r *indexprogress.Reader) Option {
+	return func(s *Store) {
+		if r != nil {
+			s.indexProgress = r
+		}
+	}
 }
 
 // NewStore creates a Store with a pre-existing bucket. Validates cfg and applies defaults.
-func NewStore(bucket objstore.Bucket, cfg Config, logger log.Logger, reg prometheus.Registerer) (*Store, error) {
+func NewStore(bucket objstore.Bucket, cfg Config, logger log.Logger, reg prometheus.Registerer, opts ...Option) (*Store, error) {
 	if bucket == nil {
 		return nil, fmt.Errorf("bucket cannot be nil")
 	}
 	if err := cfg.Validate(); err != nil {
 		return nil, fmt.Errorf("invalid store config: %w", err)
 	}
-	return newStore(bucket, cfg, logger, reg)
+	return newStore(bucket, cfg, logger, reg, opts...)
 }
 
-func newStore(bucket objstore.Bucket, cfg Config, logger log.Logger, reg prometheus.Registerer) (*Store, error) {
+func newStore(bucket objstore.Bucket, cfg Config, logger log.Logger, reg prometheus.Registerer, opts ...Option) (*Store, error) {
 	if logger == nil {
 		logger = log.NewNopLogger()
 	}
@@ -156,6 +174,9 @@ func newStore(bucket objstore.Bucket, cfg Config, logger log.Logger, reg prometh
 		metrics:    NewMetrics(reg),
 		pollCh:     make(chan *Snapshot, 1),
 		knownMetas: make(map[string]Meta),
+	}
+	for _, opt := range opts {
+		opt(s)
 	}
 	// Initialize with empty snapshot so Indexes() never races on nil pointer.
 	s.snapshot.Store(&Snapshot{allIDs: map[string]struct{}{}, compactedAt: map[string]time.Time{}})
@@ -407,15 +428,15 @@ func NewPollingService(s *Store, name string, stopping services.StoppingFn) serv
 }
 
 // IndexesForRange returns active indexes whose time range overlaps [start, end].
-// Indexes whose MinRecordTs falls within the ingester window (configured via
-// QueryIngestersWithin) are excluded — ingesters cover that data.
+// Indexes whose MinRecordTs is after the ingester cutoff are excluded —
+// ingesters cover that data.
 // No I/O; reads from the current snapshot. Always returns non-nil.
 func (s *Store) IndexesForRange(start, end time.Time) []Meta {
 	return s.indexesForRange(start, end, false)
 }
 
 // IndexesExcludedByIngesterWindow returns active indexes whose log time range
-// overlaps [start, end] but whose MinRecordTs falls inside the ingester window
+// overlaps [start, end] but whose MinRecordTs is after the ingester cutoff
 // (so IndexesForRange would omit them). No I/O; always returns non-nil.
 func (s *Store) IndexesExcludedByIngesterWindow(start, end time.Time) []Meta {
 	return s.indexesForRange(start, end, true)
@@ -426,10 +447,7 @@ func (s *Store) indexesForRange(start, end time.Time, onlyIngesterWindow bool) [
 	if snap == nil {
 		return []Meta{}
 	}
-	ingesterCutoff := time.Time{}
-	if s.cfg.QueryIngestersWithin > 0 {
-		ingesterCutoff = time.Now().Add(-s.cfg.QueryIngestersWithin)
-	}
+	ingesterCutoff := s.IngesterCutoff()
 	var result []Meta
 	for _, m := range snap.active {
 		if m.Date < s.cfg.MinDate {
@@ -624,11 +642,8 @@ func (s *Store) poll(ctx context.Context) error {
 	// Per-date index counts and bytes.
 	s.metrics.indexes.Reset()
 	s.metrics.indexBytes.Reset()
+	ingesterCutoff := s.IngesterCutoff()
 	now := time.Now()
-	ingesterCutoff := time.Time{}
-	if s.cfg.QueryIngestersWithin > 0 {
-		ingesterCutoff = now.Add(-s.cfg.QueryIngestersWithin)
-	}
 	dateCutoff := now.AddDate(0, 0, -7).Format("2006-01-02")
 	for _, m := range snap.all {
 		state := "active"

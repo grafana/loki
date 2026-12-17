@@ -68,7 +68,7 @@ Both `indexes` and `indexBytes` carry `state` and `date` labels.
 
 State values:
 - `"active"` — queryable, not compacted, MinRecordTs outside the ingester window
-- `"ingester_window"` — active but MinRecordTs falls within `QueryIngestersWithin` of now (not yet queryable)
+- `"ingester_window"` — active but MinRecordTs is after the ingester cutoff (not yet queryable). The cutoff is `now - QueryIngestersWithin`, or how far the builders have indexed when index progress is set
 - `"compacted"` — source index covered by a merged index
 
 Date label: individual date strings for the past 7 days, `"past"` for everything older.

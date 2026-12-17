@@ -5178,6 +5178,19 @@ store:
   # CLI flag: -logline-store.min-date
   [min_date: <string> | default = ""]
 
+index_progress:
+  # How the logline ingester cutoff is computed. One of: off, dry_run, live. Off
+  # never reads Kafka and the cutoff stays at query_ingesters_within. Dry_run
+  # reads the builder's committed offsets and records the cutoff it would have
+  # used, but queries keep query_ingesters_within. Live uses the computed
+  # cutoff.
+  # CLI flag: -logline-index-progress.mode
+  [mode: <string> | default = "off"]
+
+  # How often to read the builder consumer group's committed offsets.
+  # CLI flag: -logline-index-progress.poll-interval
+  [poll_interval: <duration> | default = 1m]
+
 builder:
   kafka:
     # Comma-separated Kafka broker list. Defaults to the root kafka_config

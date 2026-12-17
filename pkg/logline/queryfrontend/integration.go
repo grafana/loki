@@ -11,6 +11,7 @@ import (
 	"github.com/grafana/dskit/services"
 	"github.com/prometheus/client_golang/prometheus"
 
+	"github.com/grafana/loki/v3/pkg/logline/indexprogress"
 	logline_query_limits "github.com/grafana/loki/v3/pkg/logline/queryfrontend/limits"
 	"github.com/grafana/loki/v3/pkg/logql/model/stats"
 	"github.com/grafana/loki/v3/pkg/querier/queryrange/queryrangebase"
@@ -63,6 +64,10 @@ type Deps struct {
 	ResultsCache cache.Config
 	// QueryIngestersWithin is querier.query_ingesters_within.
 	QueryIngestersWithin time.Duration
+	// IndexProgress is the shared logline.index_progress section, with its
+	// Source filled in from the root kafka_config and the builder's consumer
+	// group. Mode off reads no Kafka.
+	IndexProgress indexprogress.Config
 }
 
 type identityMiddleware struct{}
@@ -103,6 +108,22 @@ func WrapMiddleware(
 	// of it, so the read path cannot drift from the index the builder writes.
 	storeCfg := deps.Store
 	storeCfg.QueryIngestersWithin = lokiQIW
+	if storeCfg.PollInterval == 0 {
+		storeCfg.PollInterval = store.DefaultPollInterval
+	}
+
+	// The reader is created first so the store can hold it. In mode off it reads
+	// no Kafka and always returns the default cutoff (lokiQIW before now).
+	progress, err := indexprogress.New(
+		deps.IndexProgress,
+		storeCfg.PollInterval,
+		logger,
+		reg,
+	)
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("create index progress reader: %w", err)
+	}
+
 	indexStore, err := store.New(
 		context.Background(),
 		deps.SchemaConfig,
@@ -110,8 +131,10 @@ func WrapMiddleware(
 		storeCfg,
 		logger,
 		prometheus.WrapRegistererWith(prometheus.Labels{"component": "query-frontend"}, reg),
+		store.WithIndexProgress(progress),
 	)
 	if err != nil {
+		progress.Close()
 		return nil, nil, nil, fmt.Errorf("create logline index store: %w", err)
 	}
 
@@ -125,6 +148,7 @@ func WrapMiddleware(
 		reg,
 	)
 	if err != nil {
+		progress.Close()
 		return nil, nil, nil, err
 	}
 
@@ -137,12 +161,13 @@ func WrapMiddleware(
 		})
 	}
 
-	storeSvc := store.NewPollingService(indexStore, "", func(_ error) error {
+	var svc = store.NewPollingService(indexStore, "", func(_ error) error {
 		cleanup()
 		return nil
 	})
+	svc = indexprogress.RunWith(svc, progress)
 
-	return wrapped, storeSvc, cleanup, nil
+	return wrapped, svc, cleanup, nil
 }
 
 // WrapMiddlewareWithStore injects logline middlewares around an existing
@@ -210,11 +235,7 @@ func WrapMiddlewareWithStore(
 		}
 	}
 
-	if cfg.QueryIngestersWithin == 0 {
-		cfg.QueryIngestersWithin = deps.QueryIngestersWithin
-	}
-
-	prefetchMW := NewLoglinePrefetchMiddleware(baseHintProvider, hintCache, cfg, limits, metrics, logger, reg)
+	prefetchMW := NewLoglinePrefetchMiddleware(baseHintProvider, hintCache, cfg, indexStore.IngesterCutoff, limits, metrics, logger, reg)
 	filterMW := NewLoglineFilterMiddleware(cfg.HintTimeout, metrics, logger)
 
 	if existing == nil {
