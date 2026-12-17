@@ -159,7 +159,7 @@ func (o *openObject) shardLayout(ctx context.Context) (streams.ShardLayout, erro
 }
 
 // hasStartRow reports whether the streams section of the tenant holds the start_row column. A
-// section written before that column existed does not hold it.
+// section written without a stream layout, or before that column existed, does not hold it.
 //
 // It returns an error when the object holds no streams section for the tenant, or when the section
 // does not open.
@@ -286,8 +286,8 @@ func (o *openObject) releaseStreamsSection() {
 // openLogsSections opens every logs section of the object, in section order. It opens sections the
 // query does not read, because the row layout needs all of them.
 //
-// A data object holds one tenant, so its logs sections are numbered from zero. It returns an error
-// when a number is missing.
+// The uploader accepts only objects of one tenant, so the logs sections of the tenant are numbered
+// from zero. It returns an error when a number is missing.
 func (o *openObject) openLogsSections(ctx context.Context) ([]*logs.Section, error) {
 	opened := make([]*logs.Section, len(o.tenant.Logs))
 

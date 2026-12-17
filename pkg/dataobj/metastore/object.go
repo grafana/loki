@@ -187,6 +187,7 @@ type SectionKey struct {
 type DataobjSectionDescriptor struct {
 	SectionKey
 
+	// StreamIDs lists the streams of the section in ascending order.
 	StreamIDs []int64
 	Start     time.Time
 	End       time.Time

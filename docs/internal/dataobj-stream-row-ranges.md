@@ -19,8 +19,9 @@ So the columns of one section do not have the same page boundaries:
 
 To read the rows of a few streams, a reader can test the stream-ID column.
 It uses the statistics of each stream-ID page to find the pages that hold a wanted stream.
-It keeps all rows of such a page, and it downloads every page of the other columns that overlaps
+It reads all rows of such a page, and it downloads every page of the other columns that overlaps
 these rows.
+The predicate then drops the rows of the other streams.
 
 The diagram shows a section of 20,000 rows, where one mark is 500 rows.
 Each stream-ID page holds 10,000 rows.
@@ -30,18 +31,18 @@ The `pod` column is a metadata column.
 ```text
 wanted rows       ...##...................................
 stream-ID pages   |###################|-------------------  1 page
-rows kept         ====================....................
+rows read         ====================....................
 pod pages         |#############|#############|-----------  2 pages
 message pages     |####|####|####|####|----|----|----|----  4 pages
 ```
 
-The reader keeps 10,000 rows to find 1,000 rows, and it downloads seven pages.
+The reader reads 10,000 rows to find 1,000 rows, and it downloads seven pages.
 Most of these pages hold no wanted row.
 
 Legend:
 
 - In `wanted rows`, `#` is a wanted row.
-- In `rows kept`, `=` is a kept row.
+- In `rows read`, `=` is a row that the reader reads.
 - In the page lines:
   - `|` starts a page.
   - `#` is a downloaded page.
@@ -90,11 +91,11 @@ The planner clips its range to each section.
 ```mermaid
 flowchart TD
     metastore["Metastore: the logs sections and stream IDs of the query"] --> planner["Planner: one run for each data object"]
-    planner --> streams["Read the labels, start rows and row counts of the streams of the query"]
-    streams --> column{"Does the streams section have the start_row column?"}
-    column -->|"no"| match["One read task for each logs section, with its stream IDs<br/>The reader matches them against the stream-ID column"]
-    column -->|"yes"| bounds["Read the row count and stream ID range of each logs section from its metadata"]
-    bounds --> check{"Do the rows of each stream fit its logs section?"}
+    planner --> column{"Does the streams section have the start_row column?"}
+    column -->|"no"| labels["Read the labels of the streams of the query"]
+    labels --> match["One read task for each logs section, with its stream IDs<br/>The reader matches them against the stream-ID column"]
+    column -->|"yes"| streams["Read the labels, start rows and row counts of the streams of the query<br/>At the same time, read the row count and stream ID range of each logs section from its metadata"]
+    streams --> check{"Do the rows of each stream fit its logs section?"}
     check -->|"no"| fail["The query fails with an error"]
     check -->|"yes"| ranges["Compute the row ranges of the streams in each logs section"]
     ranges --> task["One read task for each logs section, with its row ranges"]
@@ -119,7 +120,8 @@ An object without the `start_row` column goes the other way at step 2.
 The planner puts the stream IDs in the read task, and the reader matches them against the
 stream-ID column of the logs section.
 The planner does not open the logs sections of such an object.
-Objects from older writers have no `start_row` column.
+A writer that records no stream layout writes no `start_row` column.
+A writer from before the column existed writes none either.
 
 ## What the layout must be
 
@@ -133,26 +135,41 @@ The row ranges are right only if the object has this layout:
 The writer records `start_row` only when it records a stream layout in the streams section.
 The recorded layout is the promise that the logs sections sort their rows by stream ID.
 So the column and the sort order go together.
-The writer fails when the streams do not arrive in ascending ID order.
+The streams builder returns an error when a stream does not have a larger ID than the stream
+before it.
+The logs builder returns an error from `Flush` when the streams did not arrive in sort order.
 
 The planner does not trust the column without a check.
 It checks the start rows of the streams that the query reads against the metadata of the logs
 sections.
-A check fails when:
+The check of the object fails when:
 
-- A logs section is not sorted by stream ID, or has no stream-ID statistics.
+- A logs section is not sorted by stream ID, or has no rows or stream-ID statistics.
+- The smallest stream ID of a logs section is below 1, or above its largest stream ID.
 - A logs section does not start in the last stream of the section before it, or in the next stream.
+- The streams are not sorted by ID, or a stream appears twice.
+- The start row or the row count of a stream is negative.
 - The rows of a stream end after the last row of the logs sections.
+- A stream starts before the end of the stream before it.
+
+The check of a logs section fails when:
+
+- The layout holds no rows for a stream that the metastore lists.
 - A stream has no rows in a section that the metastore lists it for.
 - The ID of a stream is outside the stream ID range of the section.
-- The rows of a stream start before the section, and the stream is not the first stream of the
-  section.
-- The rows of a stream end after the section, and the stream is not the last stream of the section.
+- A stream is not the first stream of the section, and its rows start at the start of the section or
+  before it.
+- A stream is the first stream of the section, and its rows start after the start of the section.
+- A stream is not the last stream of the section, and its rows end at the end of the section or
+  after it.
+- A stream is the last stream of the section, and its rows end before the end of the section.
 
 When a check fails, the query fails with an error that names the object and the reason.
 The checks read only metadata and the streams that the query reads.
-They do not find a start row that is wrong by a few rows inside one section, because the
-statistics hold only the first and last stream of a section.
+They do not find a wrong start row of a stream inside a section, because the statistics hold only
+the first and last stream of a section.
+The reader trusts the writer for these streams.
+A wrong start row gives the rows of such a stream the ID of another stream.
 
 ## Cost and effect
 
@@ -161,19 +178,19 @@ The same section, read by row ranges:
 ```text
 wanted rows       ...##...................................
 stream-ID pages   |-------------------|-------------------  0 pages
-rows kept         ...==...................................
+rows read         ...==...................................
 pod pages         |#############|-------------|-----------  1 page
 message pages     |####|----|----|----|----|----|----|----  1 page
 ```
 
-The reader keeps only the 1,000 wanted rows.
+The reader reads only the 1,000 wanted rows.
 It downloads two pages, and it does not download any stream-ID page.
 Most of the saving comes from the pod and message pages that the reader no longer downloads.
 The stream-ID pages are only a small part of it.
 
 | | Reading by stream ID | Reading by row ranges |
 |---|---|---|
-| Rows kept | All rows of each stream-ID page that holds a wanted stream | Only the rows of the wanted streams |
+| Rows read | All rows of each stream-ID page that holds a wanted stream | Only the rows of the wanted streams |
 | Other columns | Every page that overlaps these rows | Every page that overlaps the wanted rows |
 | Stream-ID column | Downloaded and tested | Not downloaded |
 | Extra work for each object | None | Open all logs sections of the object, and read their metadata |
@@ -187,4 +204,5 @@ The stream-ID pages are only a small part of it.
 - The reader never reads the stream-ID column when it has row ranges. It sets the stream ID from
   the ranges when the projection holds it. A projection of only the stream ID is an error. A query
   always projects the stream ID and the timestamp.
-- The `total_bytes` of the query stats goes down, because the reader reads fewer bytes.
+- The `total_bytes` of the query stats goes down, because the reader no longer counts the
+  stream-ID column.

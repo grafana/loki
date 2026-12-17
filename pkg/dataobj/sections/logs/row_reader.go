@@ -121,8 +121,8 @@ func (r *RowReader) SetStreamIDs(ids []int64) error {
 // [RowReader.Read] returns an error when ranges are set.
 //
 // ranges must hold at least one range. Each range must hold at least one row and start at row 0 or
-// later. The ranges must be sorted by SectionStartRow and must not overlap. The reader keeps the slice and
-// never changes it, so the caller must not change it before the next [RowReader.Reset].
+// later. The ranges must be sorted by SectionStartRow and must not overlap. The reader keeps the
+// slice and never changes it, so the caller must not change it before the next [RowReader.Reset].
 //
 // SetStreamRowRanges returns an error when the reader already has stream row ranges or stream IDs.
 // It may only be called before reading begins or after a call to [RowReader.Reset].
@@ -374,7 +374,8 @@ func projectColumns(datasetColumns []dataset.Column, sectionColumns []*Column, t
 // Reset resets the RowReader with a new Section to read from. Reset allows
 // reusing a RowReader without allocating a new one.
 //
-// Any set predicate, stream match and column projection are cleared when Reset is called.
+// Any set predicate, stream IDs, stream row ranges and column projection are cleared when Reset
+// is called.
 //
 // Reset may be called with a nil section to clear the RowReader without needing a new one.
 func (r *RowReader) Reset(sec *Section) {

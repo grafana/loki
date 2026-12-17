@@ -177,9 +177,9 @@ func (p *Planner) planSections(ctx, planCtx context.Context, query QueryParams, 
 	return group.Wait()
 }
 
-// planObject opens the object, and reads the streams of the given sections in one read. It also
-// reads the row layout of the object. It then plans one task for each logs section that keeps a
-// stream after filtering.
+// planObject opens the object, and reads the streams of the given sections in one read. When the
+// streams section has the start_row column, it also builds the row layout from all logs sections
+// of the object. It then plans one task for each logs section that keeps a stream after filtering.
 //
 // The tasks share the opened object.
 //
@@ -211,7 +211,8 @@ func (p *Planner) planObject(ctx context.Context, path string, descriptors metas
 		return nil, err
 	}
 
-	// The row layout needs every logs section, and opening them runs while the streams read runs.
+	// With the start_row column, open all logs sections while the streams read runs. The row layout
+	// needs all of them.
 	var (
 		decoded        map[int64]labels.Labels
 		streamRowSpans []logs.StreamRowSpan
@@ -318,10 +319,10 @@ func (p *Planner) planSection(object *openObject, descriptor *metastore.DataobjS
 	// as it can be: a key that is a stream label in another section can still be pushed here.
 	columns, metadataNames, predicates := query.Projection.forStreams(labelNames)
 
-	var rowRanges logs.StreamRowRanges
+	var streamRowRanges logs.StreamRowRanges
 	if layout != nil {
 		var err error
-		rowRanges, err = layout.StreamRowRanges(int(descriptor.SectionIdx), streamIDs)
+		streamRowRanges, err = layout.StreamRowRanges(int(descriptor.SectionIdx), streamIDs)
 		if err != nil {
 			return ReadTask{}, false, fmt.Errorf("data object %q logs section %d: %w", descriptor.ObjectPath, descriptor.SectionIdx, err)
 		}
@@ -331,7 +332,7 @@ func (p *Planner) planSection(object *openObject, descriptor *metastore.DataobjS
 		object:            object,
 		sectionIdx:        int(descriptor.SectionIdx),
 		streamIDs:         streamIDs,
-		rowRanges:         rowRanges,
+		streamRowRanges:   streamRowRanges,
 		streams:           streams,
 		columns:           columns,
 		metadataNames:     metadataNames,

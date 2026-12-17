@@ -12,13 +12,13 @@ import (
 // StreamRowSpan holds where the rows of one stream sit in the row sequence of a data object, as a
 // start row and a number of rows. The streams section records both values.
 type StreamRowSpan struct {
-	StreamID int64 // ID of the stream.
+	StreamID int64
 
 	// StartRow is the first row of the stream in the row sequence of all logs sections of the
 	// object, not in the rows of one logs section.
 	StartRow int64
 
-	Rows int64 // Number of rows of the stream.
+	Rows int64
 }
 
 // StreamRowRange is the half-open range [SectionStartRow, SectionEndRow) of rows that belong to one
@@ -28,7 +28,8 @@ type StreamRowRange struct {
 	SectionStartRow, SectionEndRow int64
 }
 
-// StreamRowRanges is a list of [StreamRowRange] values.
+// StreamRowRanges is a list of [StreamRowRange] values. A valid list is sorted by row, and its
+// ranges do not overlap.
 type StreamRowRanges []StreamRowRange
 
 // ToRangeSet returns the rows of the ranges as a set of dataset row numbers.
@@ -82,17 +83,20 @@ type RowLayout struct {
 // sections of the tenant in section order, so element i is logs section i. The rows of a section
 // start after the rows of all earlier sections.
 //
-// The layout keeps streamRowSpans, so the caller must not change it. streamRowSpans must be sorted by
-// stream ID and must hold each stream once.
+// The layout keeps streamRowSpans, so the caller must not change it.
 //
-// It reads the metadata of the logs sections only. It returns an error when a check fails:
+// It reads the metadata of the logs sections only. It returns an error when one of these does not
+// hold:
 //   - Each logs section is sorted by stream ID in ascending order.
 //   - Each logs section has rows and stream-ID statistics in its metadata.
+//   - Each logs section has a smallest stream ID of at least 1, and not above its largest ID.
 //   - Each logs section starts in the last stream of the section before it, or in the next stream.
 //   - streamRowSpans is sorted by stream ID, and holds each stream once.
+//   - Each stream holds rows inside the row sequence, and starts after the last row of the stream
+//     before it.
 //
-// NewRowLayout trusts the start rows in streamRowSpans. [RowLayout.StreamRowRanges] checks them against the
-// metadata of the logs sections that it clips them to.
+// NewRowLayout does not check which logs sections hold the rows of a stream.
+// [RowLayout.StreamRowRanges] does.
 func NewRowLayout(logsSections []*Section, streamRowSpans []StreamRowSpan) (*RowLayout, error) {
 	var (
 		bounds    = make([]sectionBounds, 0, len(logsSections))
@@ -138,9 +142,22 @@ func (l *RowLayout) validate() error {
 			}
 		}
 	}
-	for i := 1; i < len(l.streamRowSpans); i++ {
-		if l.streamRowSpans[i].StreamID <= l.streamRowSpans[i-1].StreamID {
-			return fmt.Errorf("the streams are not sorted by ID: stream %d follows stream %d", l.streamRowSpans[i].StreamID, l.streamRowSpans[i-1].StreamID)
+
+	for i, span := range l.streamRowSpans {
+		// Compare Rows with the rows after StartRow, so the check cannot overflow.
+		if span.StartRow < 0 || span.Rows < 0 || span.Rows > l.totalRows-span.StartRow {
+			return fmt.Errorf("stream %d holds %d rows from row %d, but the logs sections hold %d rows", span.StreamID, span.Rows, span.StartRow, l.totalRows)
+		}
+		if i == 0 {
+			continue
+		}
+
+		previous := l.streamRowSpans[i-1]
+		if span.StreamID <= previous.StreamID {
+			return fmt.Errorf("the streams are not sorted by ID: stream %d follows stream %d", span.StreamID, previous.StreamID)
+		}
+		if previousEnd := previous.StartRow + previous.Rows; span.StartRow < previousEnd {
+			return fmt.Errorf("stream %d starts at row %d, but stream %d holds the rows up to row %d", span.StreamID, span.StartRow, previous.StreamID, previousEnd)
 		}
 	}
 	return nil
@@ -148,18 +165,9 @@ func (l *RowLayout) validate() error {
 
 // StreamRowRanges returns the row range of each stream in streamIDs, clipped to logs section
 // sectionIdx. A range counts rows from the start of the section. The ranges follow the order of
-// streamIDs, which must ascend strictly.
+// streamIDs, which must ascend strictly. They are sorted by row and do not overlap.
 //
-// It returns an error when sectionIdx is not a logs section of the layout, when streamIDs does not
-// ascend strictly, when the layout holds no rows for a stream, or when the rows of a stream do not
-// fit the section. An empty streamIDs gives an empty result.
-//
-// The rows of a stream do not fit when any of these holds:
-//   - They end after the last row of the logs sections.
-//   - The stream has no rows in the section.
-//   - The stream ID is outside the stream ID range of the section.
-//   - The rows start before the section, and the stream is not the first stream of the section.
-//   - The rows end after the section, and the stream is not the last stream of the section.
+// An empty streamIDs gives an empty result that is not nil.
 func (l *RowLayout) StreamRowRanges(sectionIdx int, streamIDs []int64) (StreamRowRanges, error) {
 	if sectionIdx < 0 || sectionIdx >= len(l.logsSections) {
 		return nil, fmt.Errorf("the layout holds no logs section %d", sectionIdx)
@@ -188,9 +196,6 @@ func (l *RowLayout) StreamRowRanges(sectionIdx int, streamIDs []int64) (StreamRo
 		}
 		streamRowSpan := l.streamRowSpans[next]
 		streamEnd := streamRowSpan.StartRow + streamRowSpan.Rows
-		if streamRowSpan.StartRow < 0 || streamRowSpan.Rows < 0 || streamEnd > l.totalRows {
-			return nil, fmt.Errorf("stream %d holds the rows %d to %d, but the logs sections hold %d rows", id, streamRowSpan.StartRow, streamEnd, l.totalRows)
-		}
 
 		// Clip the stream to the section, and count its rows from the start of the section. A stream
 		// with no rows in the section is an error, not a skip. A skip would hide a mismatch between
@@ -201,15 +206,22 @@ func (l *RowLayout) StreamRowRanges(sectionIdx int, streamIDs []int64) (StreamRo
 			return nil, fmt.Errorf("stream %d has no rows in the section", id)
 		}
 
-		// The statistics of the logs section come from the logs section, not from the streams
-		// section. Checking the rows against them finds start rows that point to the wrong place.
+		// Check the rows against the statistics of the logs section. The section is sorted by
+		// stream ID, so its first row belongs to its first stream and its last row to its last
+		// stream. Any other stream starts after the first row and ends before the last row. A
+		// start row that moves a stream outside the section, or past one of its edges, breaks one of
+		// these rules. A small shift of a stream inside the section does not.
 		switch {
 		case id < logsSection.firstStreamID || id > logsSection.lastStreamID:
 			return nil, fmt.Errorf("stream %d has rows in the section, but the section holds the streams %d to %d", id, logsSection.firstStreamID, logsSection.lastStreamID)
-		case streamRowSpan.StartRow < logsSection.startRow && id != logsSection.firstStreamID:
-			return nil, fmt.Errorf("stream %d starts before the section, but the first stream of the section is stream %d", id, logsSection.firstStreamID)
-		case streamEnd > sectionEnd && id != logsSection.lastStreamID:
-			return nil, fmt.Errorf("stream %d ends after the section, but the last stream of the section is stream %d", id, logsSection.lastStreamID)
+		case id != logsSection.firstStreamID && streamRowSpan.StartRow <= logsSection.startRow:
+			return nil, fmt.Errorf("stream %d starts at the start of the section or before it, but the first stream of the section is stream %d", id, logsSection.firstStreamID)
+		case id == logsSection.firstStreamID && streamRowSpan.StartRow > logsSection.startRow:
+			return nil, fmt.Errorf("stream %d is the first stream of the section, but it starts after the start of the section", id)
+		case id != logsSection.lastStreamID && streamEnd >= sectionEnd:
+			return nil, fmt.Errorf("stream %d ends at the end of the section or after it, but the last stream of the section is stream %d", id, logsSection.lastStreamID)
+		case id == logsSection.lastStreamID && streamEnd < sectionEnd:
+			return nil, fmt.Errorf("stream %d is the last stream of the section, but it ends before the end of the section", id)
 		}
 
 		ranges = append(ranges, StreamRowRange{StreamID: id, SectionStartRow: start - logsSection.startRow, SectionEndRow: end - logsSection.startRow})

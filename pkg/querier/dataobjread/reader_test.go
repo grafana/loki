@@ -99,14 +99,14 @@ func TestLogReader(t *testing.T) {
 		)
 		require.Len(t, fixture.tasks, 1)
 		task := fixture.tasks[0]
-		require.Len(t, task.rowRanges, 2)
-		task.rowRanges = task.rowRanges[:1]
+		require.Len(t, task.streamRowRanges, 2)
+		task.streamRowRanges = task.streamRowRanges[:1]
 
 		reader := NewLogReader(t.Context(), queuedTasks(task), DefaultMaxConcurrency, DefaultReadBatchSize, metrics)
 		lines := drainReader(reader)
 		require.NoError(t, reader.Err())
 		require.NoError(t, reader.Close())
-		require.Len(t, lines, int(task.rowRanges[0].SectionEndRow-task.rowRanges[0].SectionStartRow))
+		require.ElementsMatch(t, []string{"b1"}, lines)
 	})
 
 	t.Run("it reads the rows of the task's streams by stream ID when the object has no start_row column", func(t *testing.T) {
@@ -115,7 +115,7 @@ func TestLogReader(t *testing.T) {
 		rows.ForStream(`{app="b"}`).Entry(1, "{}", "b1")
 		fixture := planReaderFixture(t, queryReturningLine, newObjectsFixtureWithoutStartRow(t, rows))
 		require.Len(t, fixture.tasks, 1)
-		require.Nil(t, fixture.tasks[0].rowRanges)
+		require.Nil(t, fixture.tasks[0].streamRowRanges)
 
 		reader := NewLogReader(t.Context(), queuedTasks(fixture.tasks...), DefaultMaxConcurrency, DefaultReadBatchSize, metrics)
 		lines := drainReader(reader)
@@ -541,7 +541,11 @@ func TestLogReader(t *testing.T) {
 
 		reader := NewLogReader(t.Context(), queuedTasks(task), DefaultMaxConcurrency, DefaultReadBatchSize, NewMetrics(nil))
 		require.Empty(t, drainReader(reader))
-		require.ErrorContains(t, reader.Err(), "kept index 1000")
+		require.EqualError(t, reader.Err(), fmt.Sprintf(
+			"reading data object %q logs section %d: reading record batch: evaluating predicate 1: "+
+				"batch predicate kept index 1000 of 2 values after index -1, want ascending indexes in range",
+			task.object.path, task.sectionIdx,
+		))
 		require.Error(t, reader.Close())
 	})
 
@@ -795,7 +799,7 @@ func openRowReader(t *testing.T, task ReadTask) *logs.RowReader {
 
 	reader := logs.NewRowReader(section)
 	require.NoError(t, reader.SetProjectedColumns(task.columns, task.metadataNames))
-	require.NoError(t, reader.SetStreamRowRanges(task.rowRanges))
+	require.NoError(t, reader.SetStreamRowRanges(task.streamRowRanges))
 	require.NoError(t, reader.SetPredicates(task.rowPredicates()))
 	require.NoError(t, reader.Open(t.Context()))
 	t.Cleanup(func() { require.NoError(t, reader.Close()) })

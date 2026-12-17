@@ -253,11 +253,6 @@ func buildTestStreamsSection(t *testing.T, pageSize, pageRows int) *streams.Sect
 	for _, d := range streamsTestdata {
 		s.Record(d.Labels, d.Timestamp, d.UncompressedSize)
 	}
-	return openStreamsSection(t, s)
-}
-
-func openStreamsSection(t *testing.T, s *streams.Builder) *streams.Section {
-	t.Helper()
 
 	builder := dataobj.NewBuilder(nil)
 	require.NoError(t, builder.Append(s))

@@ -623,6 +623,21 @@ func TestRowReader_ReadRecordBatch(t *testing.T) {
 		}
 	})
 
+	t.Run("returns an error when a row is before the first range of the valued row range column", func(t *testing.T) {
+		dset, columns := buildTestDataset(t)
+		r := NewRowReader(RowReaderOptions{
+			Dataset:              dset,
+			ProjectedColumns:     []Column{columns[0]},
+			ValuedRowRangeColumn: &ValuedRowRangeColumn{Index: 1, Ranges: []ValuedRowRange{{Start: 2, End: 5, Value: 100}}},
+		})
+		t.Cleanup(func() { require.NoError(t, r.Close()) })
+		require.NoError(t, r.Open(t.Context()))
+
+		var alloc memory.Allocator
+		_, err := r.ReadRecordBatch(t.Context(), &alloc, 10)
+		require.EqualError(t, err, "row 0 is in no range of the valued row range column")
+	})
+
 	t.Run("returns an error when it opens with a predicate that reads a nil column", func(t *testing.T) {
 		dset, columns := buildTestDataset(t)
 		r := NewRowReader(RowReaderOptions{

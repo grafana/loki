@@ -547,7 +547,7 @@ func Test_RowReader_ReadWithPredicate(t *testing.T) {
 
 		var expected []testPerson
 		for _, p := range basicReaderTestData {
-			if p.birthYear <= 1985 {
+			if !(p.birthYear > 1985) {
 				expected = append(expected, p)
 			}
 		}
@@ -2509,6 +2509,29 @@ func Test_RowReader_Open(t *testing.T) {
 			}
 		}
 		require.NotZero(t, skipped, "the dataset must hold pages outside the ranges")
+	})
+
+	t.Run("downloads only the pages of the rows that an equality predicate keeps when RowRanges cover every row", func(t *testing.T) {
+		dset, columns := buildTestDataset(t)
+		rows := rangeset.From(rangeset.Range{Start: 0, End: uint64(len(basicReaderTestData))})
+		predicate := EqualPredicate{Column: columns[0], Value: BinaryValue([]byte("Alice"))}
+		r := NewRowReader(RowReaderOptions{Dataset: dset, ProjectedColumns: columns, Predicates: []Predicate{predicate}, RowRanges: &rows, PrefetchAllOnOpen: true})
+		t.Cleanup(func() { require.NoError(t, r.Close()) })
+
+		require.NoError(t, r.Open(t.Context()))
+
+		var skipped int
+		for _, col := range r.dl.allColumns {
+			for _, page := range col.(*readerColumn).pages {
+				if page.rows.Start <= 2 && page.rows.End > 2 {
+					require.NotNil(t, page.data, "page of rows [%d, %d)", page.rows.Start, page.rows.End)
+				}
+				if page.data == nil {
+					skipped++
+				}
+			}
+		}
+		require.NotZero(t, skipped, "the predicate must prune pages that RowRanges keep")
 	})
 
 	t.Run("returns an error when a predicate reads a nil column", func(t *testing.T) {

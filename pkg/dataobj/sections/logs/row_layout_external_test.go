@@ -51,6 +51,37 @@ func TestNewRowLayout(t *testing.T) {
 		_, err := logs.NewRowLayout(sections, nil)
 		require.EqualError(t, err, "logs section 0 is not sorted by stream ID")
 	})
+
+	t.Run("returns an error when a logs section skips a stream after the section before it", func(t *testing.T) {
+		rows := fixtures.NewLogsFixtureBuilder(t)
+		rows.ForStream(`{app="a"}`).Entry(1, "{}", "a1")
+		rows.ForStream(`{app="b"}`).Entry(1, "{}", "b1")
+		rows.ForStream(`{app="c"}`).Entry(1, "{}", "c1")
+		records := rows.Logs()
+		slices.SortStableFunc(records, func(a, b logs.Record) int { return cmp.Compare(a.StreamID, b.StreamID) })
+
+		sections := openLogsSections(t,
+			fixtures.LogsSection(t, testTenant, records[:1]),
+			fixtures.LogsSection(t, testTenant, records[2:]),
+		)
+
+		_, err := logs.NewRowLayout(sections, nil)
+		require.EqualError(t, err, "logs section 1 starts at stream 3, but the section before it ends at stream 1")
+	})
+
+	t.Run("returns an error when the streams are not sorted by ID", func(t *testing.T) {
+		rows := fixtures.NewLogsFixtureBuilder(t)
+		rows.ForStream(`{app="a"}`).Entry(1, "{}", "a1")
+		rows.ForStream(`{app="b"}`).Entry(1, "{}", "b1")
+		records := rows.Logs()
+		slices.SortStableFunc(records, func(a, b logs.Record) int { return cmp.Compare(a.StreamID, b.StreamID) })
+
+		sections := openLogsSections(t, fixtures.LogsSection(t, testTenant, records))
+		streamRowSpans := []logs.StreamRowSpan{{StreamID: 2, StartRow: 1, Rows: 1}, {StreamID: 1, StartRow: 0, Rows: 1}}
+
+		_, err := logs.NewRowLayout(sections, streamRowSpans)
+		require.EqualError(t, err, "the streams are not sorted by ID: stream 1 follows stream 2")
+	})
 }
 
 // openLogsSections writes the logs sections to a data object, and returns them opened, in order.

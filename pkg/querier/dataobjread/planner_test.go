@@ -97,7 +97,7 @@ func TestPlanner_Plan(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, tasks, 1)
 		require.Equal(t, []int64{1}, tasks[0].streamIDs)
-		require.Nil(t, tasks[0].rowRanges)
+		require.Nil(t, tasks[0].streamRowRanges)
 	})
 
 	t.Run("it fails the query with the object path when the logs sections are not sorted by stream ID", func(t *testing.T) {
@@ -159,7 +159,7 @@ func TestPlanner_Plan(t *testing.T) {
 		require.Equal(t, logs.StreamRowRanges{
 			{StreamID: 1, SectionStartRow: 0, SectionEndRow: 1},
 			{StreamID: 3, SectionStartRow: 4, SectionEndRow: 5},
-		}, tasks[0].rowRanges, "the rows of stream 2 sit between the two ranges")
+		}, tasks[0].streamRowRanges, "the rows of stream 2 sit between the two ranges")
 		require.Equal(t, []int64{1, 3}, tasks[0].streamIDs)
 	})
 
@@ -275,7 +275,7 @@ func TestPlanner_Plan(t *testing.T) {
 		require.NoError(t, err)
 		require.NotEmpty(t, tasks)
 		for _, task := range tasks {
-			for _, rng := range task.rowRanges {
+			for _, rng := range task.streamRowRanges {
 				require.NotEqual(t, int64(9999), rng.StreamID)
 			}
 		}

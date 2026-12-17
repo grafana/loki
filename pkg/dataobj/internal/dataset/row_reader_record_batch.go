@@ -22,14 +22,17 @@ import (
 // hold row indexes.
 //
 // ReadRecordBatch returns the same rows as [RowReader.Read], in the same order.
-// Two cases differ from Read:
+// Calls of Read and ReadRecordBatch can follow each other. Two cases differ from
+// Read:
 //   - A first predicate that reads no column and keeps every row, such as
 //     [TruePredicate], is valid. Read returns an error.
 //   - Read ends at the last row that the columns of its first predicate hold.
 //     ReadRecordBatch reads the rows past the end of a column as null.
 //
 // A [ValuedRowRangeColumn] in the options adds one int64 array at the index of
-// the column. Each element is the value of the range that holds the row.
+// the column. Each element is the value of the range that holds the row. Read
+// returns an error when the options hold this column, so only ReadRecordBatch
+// works then.
 //
 // Inside an And or an Or, ReadRecordBatch reads a column only for the rows that
 // reach it, so it can count fewer bytes in the read statistics than Read.

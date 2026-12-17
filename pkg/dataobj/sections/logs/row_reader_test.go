@@ -649,13 +649,6 @@ func TestRowReader_SetStreamIDs(t *testing.T) {
 		require.EqualError(t, reader.SetStreamIDs([]int64{1}), "cannot set stream IDs after setting stream row ranges")
 	})
 
-	t.Run("makes SetStreamRowRanges fail", func(t *testing.T) {
-		reader := NewRowReader(section)
-		require.NoError(t, reader.SetStreamIDs([]int64{1}))
-
-		require.EqualError(t, reader.SetStreamRowRanges(ranges), "cannot set stream row ranges after setting stream IDs")
-	})
-
 	t.Run("fails when reading has started", func(t *testing.T) {
 		reader := NewRowReader(section)
 		require.NoError(t, reader.Open(t.Context()))
@@ -691,6 +684,72 @@ func TestRowReader_SetStreamRowRanges(t *testing.T) {
 
 		require.EqualError(t, reader.Open(t.Context()), "initializing row reader: stream row ranges need a second projected column besides the stream ID")
 	})
+
+	t.Run("binds the predicates to their columns and sets the stream ID when no column is projected", func(t *testing.T) {
+		reader := NewRowReader(section)
+		require.NoError(t, reader.SetStreamRowRanges(StreamRowRanges{{StreamID: 2, SectionStartRow: 1, SectionEndRow: 3}}))
+		require.NoError(t, reader.SetPredicates([]RowPredicate{LogMessageFilterRowPredicate{Keep: func(line []byte) bool { return string(line) != "line-2" }}}))
+		require.NoError(t, reader.Open(t.Context()))
+		t.Cleanup(func() { require.NoError(t, reader.Close()) })
+
+		var alloc memory.Allocator
+		batch, err := reader.ReadRecordBatch(t.Context(), &alloc, 100)
+		require.NoError(t, err)
+
+		require.Equal(t, 1, batch.Rows)
+		require.Equal(t, []int64{2}, batch.StreamID.Values())
+		require.Equal(t, "line-3", string(batch.Message.Get(0)))
+	})
+
+	t.Run("fails when the stream row ranges are already set", func(t *testing.T) {
+		reader := NewRowReader(section)
+		require.NoError(t, reader.SetStreamRowRanges(ranges))
+
+		require.EqualError(t, reader.SetStreamRowRanges(ranges), "stream row ranges are already set")
+	})
+
+	t.Run("fails when the reader has stream IDs", func(t *testing.T) {
+		reader := NewRowReader(section)
+		require.NoError(t, reader.SetStreamIDs([]int64{1}))
+
+		require.EqualError(t, reader.SetStreamRowRanges(ranges), "cannot set stream row ranges after setting stream IDs")
+	})
+
+	t.Run("fails when reading has started", func(t *testing.T) {
+		reader := NewRowReader(section)
+		require.NoError(t, reader.Open(t.Context()))
+		t.Cleanup(func() { require.NoError(t, reader.Close()) })
+
+		require.EqualError(t, reader.SetStreamRowRanges(ranges), "cannot change stream row ranges after reading has started")
+	})
+
+	t.Run("fails Read when stream row ranges are set", func(t *testing.T) {
+		reader := NewRowReader(section)
+		require.NoError(t, reader.SetStreamRowRanges(ranges))
+		require.NoError(t, reader.Open(t.Context()))
+		t.Cleanup(func() { require.NoError(t, reader.Close()) })
+
+		_, err := reader.Read(t.Context(), make([]Record, 3))
+		require.EqualError(t, err, "reading rows does not support stream row ranges, use ReadRecordBatch")
+	})
+
+	for _, tc := range []struct {
+		name    string
+		ranges  StreamRowRanges
+		wantErr string
+	}{
+		{"fails when ranges is empty", nil, "stream row ranges must not be empty"},
+		{"fails when a range holds no row", StreamRowRanges{{StreamID: 1, SectionStartRow: 2, SectionEndRow: 2}}, "invalid stream row range [2, 2)"},
+		{"fails when a range starts below row 0", StreamRowRanges{{StreamID: 1, SectionStartRow: -1, SectionEndRow: 2}}, "invalid stream row range [-1, 2)"},
+		{"fails when a range overlaps the range before it", StreamRowRanges{{StreamID: 1, SectionStartRow: 0, SectionEndRow: 2}, {StreamID: 2, SectionStartRow: 1, SectionEndRow: 3}}, "stream row range [1, 3) is not after the range before it"},
+		{"fails when the ranges are not sorted by row", StreamRowRanges{{StreamID: 1, SectionStartRow: 2, SectionEndRow: 3}, {StreamID: 2, SectionStartRow: 0, SectionEndRow: 1}}, "stream row range [0, 1) is not after the range before it"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reader := NewRowReader(section)
+
+			require.EqualError(t, reader.SetStreamRowRanges(tc.ranges), tc.wantErr)
+		})
+	}
 }
 
 func TestTranslateLogsPredicate(t *testing.T) {
