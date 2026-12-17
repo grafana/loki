@@ -63,6 +63,7 @@ import (
 	loglinebuilder "github.com/grafana/loki/v3/pkg/logline/builder"
 	loglinecompactor "github.com/grafana/loki/v3/pkg/logline/compactor"
 	loglinecorrectness "github.com/grafana/loki/v3/pkg/logline/correctness"
+	loglineindexprogress "github.com/grafana/loki/v3/pkg/logline/indexprogress"
 	loglinelimits "github.com/grafana/loki/v3/pkg/logline/limits"
 	loglinequeryfrontend "github.com/grafana/loki/v3/pkg/logline/queryfrontend"
 	loglinescheduler "github.com/grafana/loki/v3/pkg/logline/scheduler"
@@ -2616,6 +2617,18 @@ func (t *Loki) loglineStoreConfig() loglinestore.Config {
 	return cfg
 }
 
+// loglineIndexProgressConfig is the logline.index_progress section with its
+// source filled in: the root kafka_config and the consumer group the builders
+// commit their offsets to.
+func (t *Loki) loglineIndexProgressConfig() loglineindexprogress.Config {
+	cfg := t.Cfg.Logline.IndexProgress
+	cfg.Source = loglineindexprogress.Source{
+		Kafka:         t.Cfg.KafkaConfig,
+		ConsumerGroup: t.Cfg.Logline.Builder.Kafka.ConsumerGroupName,
+	}
+	return cfg
+}
+
 func (t *Loki) initLoglineBuilderPartitionRing() (services.Service, error) {
 	logger := log.With(util_log.Logger, "module", LoglineIndexBuilder)
 
@@ -2659,8 +2672,7 @@ func (t *Loki) initLoglineQueryFrontendTripperware() (services.Service, error) {
 			ObjectStore:          t.Cfg.StorageConfig.ObjectStore,
 			ResultsCache:         t.Cfg.QueryRange.ResultsCacheConfig.CacheConfig,
 			QueryIngestersWithin: t.Cfg.Querier.QueryIngestersWithin,
-			BuilderConsumerGroup: t.Cfg.Logline.Builder.Kafka.ConsumerGroupName,
-			Kafka:                t.Cfg.KafkaConfig,
+			IndexProgress:        t.loglineIndexProgressConfig(),
 		},
 		// Per-tenant mode and minimum query bytes are limits_config settings,
 		// so tenants override them in the runtime config like any limit.

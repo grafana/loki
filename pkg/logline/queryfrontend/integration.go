@@ -11,7 +11,7 @@ import (
 	"github.com/grafana/dskit/services"
 	"github.com/prometheus/client_golang/prometheus"
 
-	"github.com/grafana/loki/v3/pkg/kafka"
+	"github.com/grafana/loki/v3/pkg/logline/indexprogress"
 	logline_query_limits "github.com/grafana/loki/v3/pkg/logline/queryfrontend/limits"
 	"github.com/grafana/loki/v3/pkg/logql/model/stats"
 	"github.com/grafana/loki/v3/pkg/querier/queryrange/queryrangebase"
@@ -64,13 +64,10 @@ type Deps struct {
 	ResultsCache cache.Config
 	// QueryIngestersWithin is querier.query_ingesters_within.
 	QueryIngestersWithin time.Duration
-	// BuilderConsumerGroup is the consumer group the logline builders commit
-	// to (logline.builder.kafka.consumer_group_name). The ingester cutoff
-	// reads its committed offsets.
-	BuilderConsumerGroup string
-	// Kafka is the root kafka_config. The ingester cutoff reads the builder
-	// group's committed offsets from it when its mode is not off.
-	Kafka kafka.Config
+	// IndexProgress is the shared logline.index_progress section, with its
+	// Source filled in from the root kafka_config and the builder's consumer
+	// group. Mode off reads no Kafka.
+	IndexProgress indexprogress.Config
 }
 
 type identityMiddleware struct{}
@@ -111,6 +108,22 @@ func WrapMiddleware(
 	// of it, so the read path cannot drift from the index the builder writes.
 	storeCfg := deps.Store
 	storeCfg.QueryIngestersWithin = lokiQIW
+	if storeCfg.PollInterval == 0 {
+		storeCfg.PollInterval = store.DefaultPollInterval
+	}
+
+	// The reader is created first so the store can hold it. In mode off it reads
+	// no Kafka and always returns the default cutoff (lokiQIW before now).
+	progress, err := indexprogress.New(
+		deps.IndexProgress,
+		storeCfg.PollInterval,
+		logger,
+		reg,
+	)
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("create index progress reader: %w", err)
+	}
+
 	indexStore, err := store.New(
 		context.Background(),
 		deps.SchemaConfig,
@@ -118,18 +131,11 @@ func WrapMiddleware(
 		storeCfg,
 		logger,
 		prometheus.WrapRegistererWith(prometheus.Labels{"component": "query-frontend"}, reg),
+		store.WithIndexProgress(progress),
 	)
 	if err != nil {
+		progress.Close()
 		return nil, nil, nil, fmt.Errorf("create logline index store: %w", err)
-	}
-
-	// Off reads no Kafka, so there is no poller.
-	var poller *progressPoller
-	if cfg.IngesterCutoff.Mode != IngesterCutoffModeOff {
-		poller, err = newProgressPoller(cfg.IngesterCutoff, deps.Kafka, deps.BuilderConsumerGroup, logger, reg)
-		if err != nil {
-			return nil, nil, nil, err
-		}
 	}
 
 	wrapped, hintCache, err := WrapMiddlewareWithStore(
@@ -142,9 +148,7 @@ func WrapMiddleware(
 		reg,
 	)
 	if err != nil {
-		if poller != nil {
-			poller.client.Close()
-		}
+		progress.Close()
 		return nil, nil, nil, err
 	}
 
@@ -161,9 +165,7 @@ func WrapMiddleware(
 		cleanup()
 		return nil
 	})
-	if poller != nil {
-		svc = withProgressPoller(svc, poller)
-	}
+	svc = indexprogress.WithStore(svc, progress)
 
 	return wrapped, svc, cleanup, nil
 }
