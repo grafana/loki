@@ -26,7 +26,7 @@ Because Loki decouples the data it stores from the software which ingests and qu
 
 ## Monolithic mode
 
-Sometimes also referred to as **single binary** deployment.
+Sometimes also referred to as **single-binary** deployment.
 
 The simplest mode of operation is the monolithic deployment mode. You enable monolithic mode by setting the `-target=all` command line parameter. This mode runs all of Loki’s microservice components inside a single process as a single binary or Docker image.
 
@@ -50,7 +50,7 @@ Query parallelization is limited by the number of instances and the setting `max
 
 ## HA Monolithic mode
 
-Sometimes also referred to as **HA single binary** deployment. This mode replaces the deprecated Simple Scalable Deployment (SSD), which Loki 4.0 removes.
+Sometimes also referred to as **HA single-binary** deployment. This mode replaces Simple Scalable Deployment (SSD) mode, which was removed in Loki 4.0.
 
 HA monolithic mode sits between [monolithic mode](#monolithic-mode) and [microservices mode](#microservices-mode): it provides high availability and moderate horizontal scalability without the operational complexity of managing individual microservices.
 If you need fine-grained, per-component scaling, use microservices mode instead.
@@ -135,7 +135,7 @@ The following requirements must be met to run Loki in HA monolithic mode:
 1. **Load balancer in front of all instances.**
    Route all inbound push and query traffic to every replica in round-robin order.
 
-See the [Loki HA Monolithic example](https://github.com/grafana/loki/tree/main/examples/ha-monolithic) for a more complete configuration.
+If you run Loki on Kubernetes, refer to [Install the HA monolithic Helm chart](https://grafana.com/docs/loki/<LOKI_VERSION>/setup/install/helm/install-ha-monolithic/) for a complete Helm chart configuration. Otherwise, see the [Loki HA Monolithic example](https://github.com/grafana/loki/tree/main/examples/ha-monolithic) for a Docker Compose reference configuration.
 
 ## Microservices mode
 

@@ -417,6 +417,7 @@ Stores stream metadata and statistics in logs objects.
 - `min_timestamp` (int64): Earliest timestamp in stream
 - `max_timestamp` (int64): Latest timestamp in stream
 - `labels` (binary): Label key-value pairs for the stream, one column per key
+- `start_row` (int64): First row of the stream in the row sequence of the object. The sequence is the rows of all logs sections, one section after the other. The stream holds `rows` consecutive rows from this row. Objects written before this column existed do not have it
 - `rows` (uint64): Number of log records
 - `uncompressed_size` (uint64): Uncompressed data size
 

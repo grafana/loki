@@ -9,7 +9,7 @@ keywords:
 
 # Migrate to Alloy
 
-Grafana Alloy is the new name for the Grafana Labs distribution of the OpenTelemetry collector. Grafana Agent Static, Grafana Agent Flow, and Grafana Agent Operator reached End-of-Life (EOL) on November 1, 2025. Grafana Labs has provided tools and migration documentation to assist you in migrating to Grafana Alloy.
+Grafana Alloy is a vendor-neutral distribution of the OpenTelemetry Collector, built by Grafana Labs. It replaces Grafana Agent Static, Grafana Agent Flow, and Grafana Agent Operator, all of which have reached End-of-Life (EOL) and are no longer maintained. Promtail reached EOL on March 2, 2026, and is also no longer maintained. This does not include the lambda-promtail client, which remains supported. Grafana Labs has provided tools and migration documentation to assist you in migrating to Grafana Alloy.
 
 Read more about why we recommend migrating to [Grafana Alloy](https://grafana.com/blog/2024/04/09/grafana-alloy-opentelemetry-collector-with-prometheus-pipelines/).
 

@@ -354,7 +354,9 @@ func (b *Builder) writeStreamsSection(ctx context.Context, tenant string, plan *
 			return ctx.Err()
 		default:
 		}
-		sb.AppendValue(plan.streams[i].Stream)
+		if err := sb.AppendValue(plan.streams[i].Stream); err != nil {
+			return fmt.Errorf("appending a stream to the sorted streams section of tenant %s: %w", tenant, err)
+		}
 	}
 	return b.builder.Append(sb)
 }

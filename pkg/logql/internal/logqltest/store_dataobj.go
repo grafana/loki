@@ -100,7 +100,7 @@ func newTestingMetastoreGateway(t *testing.T) *testingMetastoreGateway {
 }
 
 // SectionsFromIndexRun lists the logs sections of run in the data objects that the gateway serves.
-func (g *testingMetastoreGateway) SectionsFromIndexRun(ctx context.Context, req metastore.SectionsRequest, run metastore.IndexRun) ([]metastore.SectionStreams, int, error) {
+func (g *testingMetastoreGateway) SectionsFromIndexRun(ctx context.Context, req metastore.SectionsRequest, run metastore.IndexRun) ([]metastore.SectionStreams, error) {
 	g.mu.RLock()
 	store := g.store
 	g.mu.RUnlock()

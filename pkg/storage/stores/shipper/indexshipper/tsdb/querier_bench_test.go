@@ -48,6 +48,25 @@ func BenchmarkPostingsForMatchers(b *testing.B) {
 			},
 		},
 		{
+			// Matches ~0.1% of the pod values: the filtered values are few.
+			name:     "pod_regexp_selective",
+			matchers: []*labels.Matcher{m(labels.MatchRegexp, "pod", ".*000")},
+		},
+		{
+			// l="" style: label matchers that all match empty go to the inverse path,
+			// which returns the values matching pod!~"..." - here almost all of them.
+			name: "pod_not_regexp_inverse_keeps_most",
+			matchers: []*labels.Matcher{
+				m(labels.MatchEqual, "namespace", "namespace-a000"),
+				m(labels.MatchNotRegexp, "pod", "pod-.*[1-9].*"),
+			},
+		},
+		{
+			// Inverse path again, but only ~0.1% of the pod values are kept.
+			name:     "pod_not_regexp_inverse_selective",
+			matchers: []*labels.Matcher{m(labels.MatchNotRegexp, "pod", "pod-.*000")},
+		},
+		{
 			name: "match_all_regexp_and_equal",
 			matchers: []*labels.Matcher{
 				m(labels.MatchRegexp, "pod", ".*"),

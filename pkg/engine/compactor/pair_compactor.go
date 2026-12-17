@@ -14,6 +14,8 @@ import (
 	"github.com/go-kit/log"
 	"github.com/go-kit/log/level"
 	"github.com/thanos-io/objstore"
+
+	"github.com/grafana/loki/v3/pkg/util/rangeio"
 )
 
 // Values of the outcome label of pairJobsTotal.
@@ -65,6 +67,10 @@ type pairCompactor struct {
 	// IndexMerge task. 0 disables the split.
 	maxIndexTaskSize uint64
 
+	// newRangeIOConfig returns the range I/O config of one read of a job. It
+	// must not be nil.
+	newRangeIOConfig func() (rangeio.Config, error)
+
 	slots       *taskSlots
 	leases      *runLeases
 	runningJobs sync.WaitGroup
@@ -86,6 +92,7 @@ func (c *coordinator) newPairPlanner(cache *logSectionsCache) *pairPlanner {
 		maxLogTaskSize:              uint64(c.cfg.MaxLogTaskSize),
 		maxLogKeySize:               uint64(c.cfg.MaxLogKeySize),
 		cache:                       cache,
+		newRangeIOConfig:            c.newRangeIOConfig,
 	}
 }
 
@@ -106,6 +113,7 @@ func (c *coordinator) newPairCompactor(tenant string) *pairCompactor {
 		sleep:            c.sleep,
 		rescanInterval:   c.cfg.RescanInterval,
 		maxIndexTaskSize: uint64(c.cfg.MaxIndexTaskSize),
+		newRangeIOConfig: c.newRangeIOConfig,
 		slots:            newTaskSlots(c.cfg.MaxRunningCompactionTasks),
 		leases:           newRunLeases(),
 	}
@@ -247,6 +255,7 @@ func (p *pairCompactor) runJob(ctx context.Context, job pairJob, planOrder uint6
 		dispatcher:       p.dispatcher,
 		slots:            slots,
 		maxIndexTaskSize: p.maxIndexTaskSize,
+		newRangeIOConfig: p.newRangeIOConfig,
 	}
 	newRuns, tasks, err := job.execute(ctx, env)
 	if err != nil {

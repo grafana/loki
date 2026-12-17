@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/grafana/loki/v3/pkg/columnar"
+	logqllog "github.com/grafana/loki/v3/pkg/logql/log"
 	"github.com/grafana/loki/v3/pkg/memory"
 )
 
@@ -44,9 +45,11 @@ func TestRowReader_ReadRecordBatch(t *testing.T) {
 		require.Equal(t, "trace_id", batch.Metadata[1].Name)
 
 		scratch := labels.NewScratchBuilder(0)
-		require.Equal(t, `{env="prod", trace_id="t1"}`, batch.MetadataLabels(0, &scratch).String())
-		require.Equal(t, `{env="dev", trace_id="t3"}`, batch.MetadataLabels(1, &scratch).String())
-		require.Equal(t, `{env="prod", trace_id="t2"}`, batch.MetadataLabels(2, &scratch).String())
+		var metadata logqllog.UnsafeLabels
+		for i, want := range []string{`{env="prod", trace_id="t1"}`, `{env="dev", trace_id="t3"}`, `{env="prod", trace_id="t2"}`} {
+			batch.UnsafeMetadataLabels(i, &scratch, &metadata)
+			require.Equal(t, want, metadata.UnsafeData.String(), "record %d", i)
+		}
 
 		_, err = reader.ReadRecordBatch(t.Context(), &alloc, 100)
 		require.ErrorIs(t, err, io.EOF)
@@ -100,6 +103,7 @@ func TestRowReader_ReadRecordBatch(t *testing.T) {
 				Right: LogMessageFilterRowPredicate{Keep: lineHasError, KeepBatch: keepBatchOf(lineHasError)},
 			}}},
 			{name: "a negated line filter", predicates: []RowPredicate{NotRowPredicate{Inner: LogMessageFilterRowPredicate{Keep: lineHasError}}}},
+			{name: "a negated line filter with a batch function", predicates: []RowPredicate{NotRowPredicate{Inner: LogMessageFilterRowPredicate{Keep: lineHasError, KeepBatch: keepBatchOf(lineHasError)}}}},
 			{name: "streams, a time range, a metadata equality and a line filter", streams: []int64{1, 2, 3}, predicates: []RowPredicate{
 				TimeRangeRowPredicate{StartTime: unixSecond(500), EndTime: unixSecond(2500), IncludeStart: true},
 				MetadataMatcherRowPredicate{Key: "env", Value: "prod"},
@@ -118,7 +122,7 @@ func TestRowReader_ReadRecordBatch(t *testing.T) {
 								require.NoError(t, r.SetProjectedColumns(projection.types, projection.metadataNames))
 							}
 							if predicate.streams != nil {
-								require.NoError(t, r.MatchStreams(slices.Values(predicate.streams)))
+								require.NoError(t, r.SetStreamIDs(predicate.streams))
 							}
 							require.NoError(t, r.SetPredicates(predicate.predicates))
 							require.NoError(t, r.Open(t.Context()))
@@ -130,6 +134,72 @@ func TestRowReader_ReadRecordBatch(t *testing.T) {
 						require.NoError(t, reader.Close())
 
 						reader = open()
+						got := readAllBatchRecords(t, reader, batchSize)
+						require.NoError(t, reader.Close())
+
+						requireSameRecords(t, want, got)
+					})
+				}
+			}
+		}
+	})
+
+	t.Run("returns the same records for stream row ranges as for the same stream IDs", func(t *testing.T) {
+		section := buildSectionFromRecords(t, SortStreamASC, randomRecords(rand.New(rand.NewSource(1)), 3000))
+
+		reader := NewRowReader(section)
+		require.NoError(t, reader.Open(t.Context()))
+		sectionRecords := readAllRecords(t, reader)
+		require.NoError(t, reader.Close())
+
+		lineHasError := func(line []byte) bool { return bytes.Contains(line, []byte("error")) }
+		projections := []struct {
+			name          string
+			types         []ColumnType
+			metadataNames []string
+		}{
+			{name: "every column"},
+			{name: "stream ID and timestamp", types: []ColumnType{ColumnTypeStreamID, ColumnTypeTimestamp}},
+			{name: "with the message", types: []ColumnType{ColumnTypeStreamID, ColumnTypeTimestamp, ColumnTypeMessage}},
+			{name: "with one metadata key", types: []ColumnType{ColumnTypeStreamID, ColumnTypeTimestamp}, metadataNames: []string{"env"}},
+		}
+		predicates := []struct {
+			name       string
+			predicates []RowPredicate
+		}{
+			{name: "no predicate"},
+			{name: "a time range", predicates: []RowPredicate{TimeRangeRowPredicate{StartTime: unixSecond(500), EndTime: unixSecond(2500), IncludeStart: true}}},
+			{name: "a metadata equality", predicates: []RowPredicate{MetadataMatcherRowPredicate{Key: "env", Value: "prod"}}},
+			{name: "a line filter", predicates: []RowPredicate{LogMessageFilterRowPredicate{Keep: lineHasError, KeepBatch: keepBatchOf(lineHasError)}}},
+			{name: "a time range, a metadata equality and a line filter", predicates: []RowPredicate{
+				TimeRangeRowPredicate{StartTime: unixSecond(500), EndTime: unixSecond(2500), IncludeStart: true},
+				MetadataMatcherRowPredicate{Key: "env", Value: "prod"},
+				LogMessageFilterRowPredicate{Keep: lineHasError, KeepBatch: keepBatchOf(lineHasError)},
+			}},
+		}
+
+		const batchSize = 7
+		for _, streamIDs := range [][]int64{{2, 4}, {1, 2, 3}, {6}, {1, 2, 3, 4, 5, 6}} {
+			ranges := streamRowRangesOf(sectionRecords, streamIDs)
+			for _, projection := range projections {
+				for _, predicate := range predicates {
+					t.Run(fmt.Sprintf("streams %v/%s/%s", streamIDs, projection.name, predicate.name), func(t *testing.T) {
+						open := func(setStreams func(*RowReader) error) *RowReader {
+							r := NewRowReader(section)
+							if projection.types != nil || projection.metadataNames != nil {
+								require.NoError(t, r.SetProjectedColumns(projection.types, projection.metadataNames))
+							}
+							require.NoError(t, setStreams(r))
+							require.NoError(t, r.SetPredicates(predicate.predicates))
+							require.NoError(t, r.Open(t.Context()))
+							return r
+						}
+
+						reader := open(func(r *RowReader) error { return r.SetStreamIDs(streamIDs) })
+						want := readAllBatchRecords(t, reader, batchSize)
+						require.NoError(t, reader.Close())
+
+						reader = open(func(r *RowReader) error { return r.SetStreamRowRanges(ranges) })
 						got := readAllBatchRecords(t, reader, batchSize)
 						require.NoError(t, reader.Close())
 
@@ -322,53 +392,51 @@ func TestRowReader_ReadRecordBatch(t *testing.T) {
 	})
 }
 
-func TestRecordBatch_MetadataLabels(t *testing.T) {
+func TestRecordBatch_UnsafeMetadataLabels(t *testing.T) {
 	scratch := labels.NewScratchBuilder(0)
 
-	t.Run("returns no labels when the batch holds no metadata column", func(t *testing.T) {
+	t.Run("clears dst when the batch holds no metadata column", func(t *testing.T) {
 		batch := &RecordBatch{Rows: 1}
-		require.True(t, batch.MetadataLabels(0, &scratch).IsEmpty())
+		dst := logqllog.UnsafeLabels{UnsafeData: labels.FromStrings("stale", "value")}
+
+		batch.UnsafeMetadataLabels(0, &scratch, &dst)
+
+		require.True(t, dst.UnsafeData.IsEmpty())
 	})
 
-	t.Run("skips a null element and keeps an empty one", func(t *testing.T) {
+	t.Run("builds the labels of each record, including a shorter value after a longer one and a null or empty element, when it reuses dst and scratch", func(t *testing.T) {
 		alloc := memory.NewAllocator(nil)
-		builder := columnar.NewUTF8Builder(alloc)
-		builder.AppendNull()
-		builder.AppendValue([]byte(""))
-		builder.AppendValue([]byte("v"))
-		values := builder.BuildArray().(*columnar.UTF8)
+		first := columnar.NewUTF8Builder(alloc)
+		first.AppendValue([]byte("a value that is longer than any other value"))
+		first.AppendNull()
+		first.AppendValue([]byte(""))
+		first.AppendValue([]byte("1"))
+		first.AppendNull()
+		second := columnar.NewUTF8Builder(alloc)
+		second.AppendValue([]byte("x"))
+		second.AppendValue([]byte("y"))
+		second.AppendNull()
+		second.AppendValue([]byte("z"))
+		second.AppendNull()
 
-		batch := &RecordBatch{Rows: 3, Metadata: []MetadataColumn{{Name: "key", Values: values}}}
-		require.True(t, batch.MetadataLabels(0, &scratch).IsEmpty())
-		require.Equal(t, labels.FromStrings("key", ""), batch.MetadataLabels(1, &scratch))
-		require.Equal(t, labels.FromStrings("key", "v"), batch.MetadataLabels(2, &scratch))
-	})
+		batch := &RecordBatch{Rows: 5, Metadata: []MetadataColumn{
+			{Name: "first", Values: first.BuildArray().(*columnar.UTF8)},
+			{Name: "second", Values: second.BuildArray().(*columnar.UTF8)},
+		}}
 
-	t.Run("keeps the labels of earlier calls valid when it reuses the scratch builder", func(t *testing.T) {
-		alloc := memory.NewAllocator(nil)
-		builder := columnar.NewUTF8Builder(alloc)
-		builder.AppendValue([]byte("first"))
-		builder.AppendValue([]byte("second"))
-		values := builder.BuildArray().(*columnar.UTF8)
-
-		batch := &RecordBatch{Rows: 2, Metadata: []MetadataColumn{{Name: "key", Values: values}}}
-		first := batch.MetadataLabels(0, &scratch)
-		second := batch.MetadataLabels(1, &scratch)
-
-		require.Equal(t, labels.FromStrings("key", "first"), first)
-		require.Equal(t, labels.FromStrings("key", "second"), second)
-	})
-
-	t.Run("returns the labels in the order of the columns", func(t *testing.T) {
-		alloc := memory.NewAllocator(nil)
-		build := func(value string) *columnar.UTF8 {
-			builder := columnar.NewUTF8Builder(alloc)
-			builder.AppendValue([]byte(value))
-			return builder.BuildArray().(*columnar.UTF8)
+		wantLabels := []string{
+			`{first="a value that is longer than any other value", second="x"}`,
+			`{second="y"}`,
+			`{first=""}`,
+			`{first="1", second="z"}`,
+			`{}`,
 		}
+		var dst logqllog.UnsafeLabels
+		for i, want := range wantLabels {
+			batch.UnsafeMetadataLabels(i, &scratch, &dst)
 
-		batch := &RecordBatch{Rows: 1, Metadata: []MetadataColumn{{Name: "a", Values: build("1")}, {Name: "b", Values: build("2")}}}
-		require.Equal(t, labels.FromStrings("a", "1", "b", "2"), batch.MetadataLabels(0, &scratch))
+			require.Equal(t, want, dst.UnsafeData.String(), "record %d", i)
+		}
 	})
 }
 
@@ -433,7 +501,9 @@ func TestRowReader_newRecordBatch(t *testing.T) {
 		require.Equal(t, "b", batch.Metadata[1].Name)
 
 		scratch := labels.NewScratchBuilder(0)
-		require.Equal(t, labels.FromStrings("a", "1", "b", "2"), batch.MetadataLabels(0, &scratch))
+		var metadata logqllog.UnsafeLabels
+		batch.UnsafeMetadataLabels(0, &scratch, &metadata)
+		require.Equal(t, labels.FromStrings("a", "1", "b", "2"), metadata.UnsafeData)
 	})
 
 	t.Run("keeps a null message and a null metadata element", func(t *testing.T) {
@@ -501,6 +571,32 @@ func TestRowReader_newRecordBatch(t *testing.T) {
 	})
 }
 
+func BenchmarkRecordBatch_UnsafeMetadataLabels(b *testing.B) {
+	const rows = 1024
+
+	for _, columns := range []int{1, 3, 8} {
+		alloc := memory.NewAllocator(nil)
+		batch := &RecordBatch{Rows: rows}
+		for column := range columns {
+			values := columnar.NewUTF8Builder(alloc)
+			for row := range rows {
+				values.AppendValue(fmt.Appendf(nil, "value-%d-%d", column, row))
+			}
+			batch.Metadata = append(batch.Metadata, MetadataColumn{Name: fmt.Sprintf("key%d", column), Values: values.BuildArray().(*columnar.UTF8)})
+		}
+
+		b.Run(fmt.Sprintf("columns=%d", columns), func(b *testing.B) {
+			scratch := labels.NewScratchBuilder(columns)
+			var dst logqllog.UnsafeLabels
+
+			b.ReportAllocs()
+			for i := 0; b.Loop(); i++ {
+				batch.UnsafeMetadataLabels(i%rows, &scratch, &dst)
+			}
+		})
+	}
+}
+
 // randomRecords returns n records across six streams, with a time range of about an hour, lines
 // that mention a level, empty lines, and metadata that some records lack.
 func randomRecords(rng *rand.Rand, n int) []Record {
@@ -538,6 +634,23 @@ func randomRecords(rng *rand.Rand, n int) []Record {
 	return records
 }
 
+// streamRowRangesOf returns the row ranges of streamIDs in records. It requires that records hold
+// the rows of each stream next to each other, sorted by stream ID.
+func streamRowRangesOf(records []Record, streamIDs []int64) StreamRowRanges {
+	var ranges StreamRowRanges
+	for row, record := range records {
+		if !slices.Contains(streamIDs, record.StreamID) {
+			continue
+		}
+		if n := len(ranges); n > 0 && ranges[n-1].StreamID == record.StreamID && ranges[n-1].SectionEndRow == int64(row) {
+			ranges[n-1].SectionEndRow++
+			continue
+		}
+		ranges = append(ranges, StreamRowRange{StreamID: record.StreamID, SectionStartRow: int64(row), SectionEndRow: int64(row) + 1})
+	}
+	return ranges
+}
+
 // readAllBatchRecords drains reader with ReadRecordBatch into records. It decodes each batch into
 // records and then reclaims the memory of the batch, as a caller of the reader does.
 func readAllBatchRecords(t *testing.T, reader *RowReader, batchSize int) []Record {
@@ -565,6 +678,7 @@ func readAllBatchRecords(t *testing.T, reader *RowReader, batchSize int) []Recor
 // valid after the caller reclaims the memory of the batch.
 func batchRecords(batch *RecordBatch) []Record {
 	scratch := labels.NewScratchBuilder(len(batch.Metadata))
+	var metadata logqllog.UnsafeLabels
 	records := make([]Record, 0, batch.Rows)
 	for i := range batch.Rows {
 		var record Record
@@ -577,7 +691,8 @@ func batchRecords(batch *RecordBatch) []Record {
 		if batch.Message != nil {
 			record.Line = bytes.Clone(batch.Message.Get(i))
 		}
-		record.Metadata = batch.MetadataLabels(i, &scratch)
+		batch.UnsafeMetadataLabels(i, &scratch, &metadata)
+		record.Metadata = metadata.UnsafeData.Copy()
 		records = append(records, record)
 	}
 	return records

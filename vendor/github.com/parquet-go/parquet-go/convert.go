@@ -7,6 +7,7 @@ import (
 	"io"
 	"math"
 	"math/big"
+	"reflect"
 	"strconv"
 	"time"
 
@@ -70,6 +71,8 @@ type conversion struct {
 	// This field is used to size the column buffers held in the memory.Pool since
 	// they are intended to store the source rows being converted from.
 	numberOfSourceColumns int
+	// original is set only on the private sparse-input view.
+	original *conversion
 }
 
 type conversionBuffer struct {
@@ -79,6 +82,15 @@ type conversionBuffer struct {
 	variants []variantScratch
 	// scratch holds one missing column's projected values for the current row.
 	scratch []Value
+	compact *compactConversionBuffer
+}
+
+// Compact layout metadata belongs to a pooled buffer, not the conversion.
+// Full-layout callers and compact readers share the original pool without
+// changing the conversion's public column mapping.
+type compactConversionBuffer struct {
+	sourceIndexes []int // original index -> buffer index plus one; zero is unused
+	conversion
 }
 
 type conversionColumn struct {
@@ -206,6 +218,71 @@ func (c *conversion) getBuffer() *conversionBuffer {
 	)
 }
 
+func (c *conversion) getCompactBuffer() *conversionBuffer {
+	return c.buffers.Get(
+		func() *conversionBuffer {
+			b := &conversionBuffer{variants: make([]variantScratch, len(c.variants))}
+			c.compactBuffer(b)
+			return b
+		},
+		func(b *conversionBuffer) {
+			if b.compact == nil {
+				c.compactBuffer(b)
+			}
+		},
+	)
+}
+
+func (c *conversion) compactBuffer(b *conversionBuffer) {
+	layout := &compactConversionBuffer{
+		sourceIndexes: make([]int, c.numberOfSourceColumns),
+		conversion: conversion{
+			columns:  append([]conversionColumn(nil), c.columns...),
+			variants: append([]variantConversion(nil), c.variants...),
+		},
+	}
+	for _, col := range c.columns {
+		if col.sourceIndex >= 0 {
+			layout.sourceIndexes[col.sourceIndex] = 1
+		}
+	}
+	for _, vc := range c.variants {
+		for i := vc.sourceStart; i < vc.sourceStart+vc.numCols; i++ {
+			layout.sourceIndexes[i] = 1
+		}
+	}
+	n := 0
+	for i, needed := range layout.sourceIndexes {
+		if needed != 0 {
+			n++
+			layout.sourceIndexes[i] = n
+		}
+	}
+	columns := make([][]Value, n)
+	values := make([]Value, n)
+	for i, index := range layout.sourceIndexes {
+		if index == 0 {
+			continue
+		}
+		j := index - 1
+		if i < len(b.columns) && cap(b.columns[i]) > 1 {
+			columns[j] = b.columns[i]
+		} else {
+			columns[j] = values[j : j : j+1]
+		}
+	}
+	for i := range layout.columns {
+		if j := layout.columns[i].sourceIndex; j >= 0 {
+			layout.columns[i].sourceIndex = layout.sourceIndexes[j] - 1
+		}
+	}
+	for i := range layout.variants {
+		layout.variants[i].sourceStart = layout.sourceIndexes[layout.variants[i].sourceStart] - 1
+	}
+	b.columns = columns
+	b.compact = layout
+}
+
 func (c *conversion) putBuffer(b *conversionBuffer) {
 	c.buffers.Put(b)
 }
@@ -213,17 +290,34 @@ func (c *conversion) putBuffer(b *conversionBuffer) {
 // Convert here satisfies the Conversion interface, and does the actual work
 // to convert between the source and target Rows.
 func (c *conversion) Convert(rows []Row) (int, error) {
-	source := c.getBuffer()
+	compact := c.original != nil
+	if compact {
+		c = c.original
+	}
+	var source *conversionBuffer
+	if compact {
+		source = c.getCompactBuffer()
+	} else {
+		source = c.getBuffer()
+	}
 	defer c.putBuffer(source)
+
+	if source.compact != nil {
+		c = &source.compact.conversion
+	}
 
 	for n, row := range rows {
 		for i, values := range source.columns {
 			source.columns[i] = values[:0]
 		}
-		row.Range(func(columnIndex int, columnValues []Value) bool {
-			source.columns[columnIndex] = append(source.columns[columnIndex], columnValues...)
-			return true
-		})
+		if source.compact != nil {
+			source.collectColumns(row, compact)
+		} else {
+			row.Range(func(columnIndex int, columnValues []Value) bool {
+				source.columns[columnIndex] = append(source.columns[columnIndex], columnValues...)
+				return true
+			})
+		}
 		row = row[:0]
 
 		// Reconstruct shredded variant columns once per row; the column
@@ -310,6 +404,34 @@ func (c *conversion) Convert(rows []Row) (int, error) {
 	return len(rows), nil
 }
 
+func (b *conversionBuffer) collectColumns(row Row, compact bool) {
+	sourceIndexes := b.compact.sourceIndexes
+	if compact {
+		// Row.Range assumes sequential indexes starting at zero, but
+		// this private input retains the selected columns' source indexes.
+		for values := row; len(values) > 0; {
+			columnIndex := values[0].columnIndex
+			n := 1
+			for n < len(values) && values[n].columnIndex == columnIndex {
+				n++
+			}
+			if i := sourceIndexes[int(^columnIndex)] - 1; i >= 0 {
+				b.columns[i] = append(b.columns[i], values[:n]...)
+			}
+			values = values[n:]
+		}
+	} else {
+		// Full-layout callers may reuse a buffer after a compact reader.
+		// Preserve public Convert's grouping while skipping unused columns.
+		row.Range(func(columnIndex int, columnValues []Value) bool {
+			if i := sourceIndexes[columnIndex] - 1; i >= 0 {
+				b.columns[i] = append(b.columns[i], columnValues...)
+			}
+			return true
+		})
+	}
+}
+
 func (c *conversion) Column(i int) int {
 	return c.columns[i].sourceIndex
 }
@@ -386,7 +508,11 @@ func Convert(to, from Node) (conv Conversion, err error) {
 	// the "list"/"element" paths of a Go schema. Resolve them before the
 	// missing-column path, which would otherwise copy the sibling levels and
 	// replace the values with zeros.
-	var normalized normalizedLists
+	var normalized normalizedCollections
+	var mapListTarget Node
+	var mapListMapping columnMappingGroup
+	var mapListColumns [][]string
+	mapListsReady := false
 
 	// Helper function to get or build field map for a node
 	getFieldMap := func(cache map[Node]map[string]Field, node Node) map[string]Field {
@@ -402,6 +528,43 @@ func Convert(to, from Node) (conv Conversion, err error) {
 		return fieldMap
 	}
 
+	getField := func(cache map[Node]map[string]Field, node Node, name string) Field {
+		if reflect.TypeOf(node).Kind() != reflect.Pointer && !reflect.ValueOf(node).Comparable() {
+			return fieldByName(node, name)
+		}
+		return getFieldMap(cache, node)[name]
+	}
+
+	// Only a repeated Go value below a MAP can need the LIST-shaped target.
+	// Missing fields elsewhere must not trigger a traversal of both schemas.
+	needsMapListTarget := func(path columnPath) bool {
+		var target Node = to
+		inMap := false
+		for i := 0; ; i++ {
+			inMap = inMap || (!target.Leaf() && isMap(target))
+			if inMap && target.Repeated() {
+				source, mapping := normalized.root, normalized.mapping
+				if mapping.descend(path[:i]) == nil {
+					return false
+				}
+				for _, name := range path[:i] {
+					source = getField(sourceFieldCache, source, name)
+					if source == nil {
+						break
+					}
+				}
+				if source != nil && isList(source) {
+					_, _, ok := listLogicalElement(source, "")
+					return ok
+				}
+			}
+			if i == len(path) || target.Leaf() || (!inMap && i+1 == len(path)) {
+				return false
+			}
+			target = getField(targetFieldCache, target, path[i])
+		}
+	}
+
 	for i, path := range targetColumns {
 		if cc, ok := variantColumns[i]; ok {
 			columns[i] = cc
@@ -410,11 +573,30 @@ func Convert(to, from Node) (conv Conversion, err error) {
 
 		targetColumn := targetMapping.lookup(path)
 		sourceColumn := sourceMapping.lookup(path)
+		targetRoot := to
 		sourceRoot := from
 		if sourceColumn.node == nil {
 			if col, root, found := normalized.lookup(from, path); found {
 				sourceColumn = col
 				sourceRoot = root
+			} else {
+				if !mapListsReady && normalized.root != nil && targetColumn.maxRepetitionLevel > 0 && needsMapListTarget(path) {
+					mapListsReady = true
+					if root := mapListConversionTarget(to, normalized.root, false); root != to {
+						mapListTarget = root
+						mapListMapping, mapListColumns = columnMappingOf(root)
+					}
+				}
+				if mapListTarget != nil {
+					targetRoot = mapListTarget
+					path = mapListColumns[i]
+					targetColumn = mapListMapping.lookup(path)
+					sourceColumn = sourceMapping.lookup(path)
+					if col, root, found := normalized.lookup(from, path); found {
+						sourceColumn = col
+						sourceRoot = root
+					}
+				}
 			}
 		}
 
@@ -432,7 +614,7 @@ func Convert(to, from Node) (conv Conversion, err error) {
 			targetDefinitionLevel := byte(0)
 			sourceRepetitionLevel := byte(0)
 			sourceDefinitionLevel := byte(0)
-			targetNode := to
+			targetNode := targetRoot
 			sourceNode := sourceRoot
 
 			levelsOK := true
@@ -496,7 +678,24 @@ func Convert(to, from Node) (conv Conversion, err error) {
 		var missing *missingProjection
 		sourceIndex := -1
 		if isMissingColumn {
-			missing, sourceIndex = missingProjectionOf(to, from, path, targetColumn, sourceMapping)
+			missingRoot, missingMapping := from, sourceMapping
+			if normalized.root != nil {
+				// Use the layout matching the longest parent path. Explicit
+				// legacy targets still need the original repetition boundaries.
+				original, standard := sourceMapping, normalized.mapping
+				for _, name := range path[:len(path)-1] {
+					original, _ = original[name].(columnMappingGroup)
+					standard, _ = standard[name].(columnMappingGroup)
+					if standard == nil {
+						break
+					}
+					if original == nil {
+						missingRoot, missingMapping = normalized.root, normalized.mapping
+						break
+					}
+				}
+			}
+			missing, sourceIndex = missingProjectionOf(targetRoot, missingRoot, path, targetColumn, missingMapping)
 		} else {
 			sourceIndex = int(sourceColumn.columnIndex)
 		}
@@ -911,6 +1110,12 @@ func ConvertRowGroup(rowGroup RowGroup, conv Conversion) RowGroup {
 		sorting = append(sorting, col)
 	}
 
+	masked := maskMissingRowGroupColumns(rowGroup, conv)
+	rowConversion := conv
+	if c, ok := conv.(*conversion); ok && len(masked.columns) < len(rowGroupColumns) {
+		rowConversion = &conversion{columns: c.columns, schema: c.schema, original: c}
+	}
+
 	return &convertedRowGroup{
 		// The pair of rowGroup+conv is retained to construct a converted row
 		// reader by wrapping the underlying row reader of the row group because
@@ -920,14 +1125,14 @@ func ConvertRowGroup(rowGroup RowGroup, conv Conversion) RowGroup {
 		// Columns of the source row group which do not exist in the target are
 		// masked to prevent loading unneeded pages when reading rows from the
 		// converted row group.
-		rowGroup: maskMissingRowGroupColumns(rowGroup, conv),
+		rowGroup: masked,
 		columns:  columns,
 		sorting:  sorting,
-		conv:     conv,
+		conv:     rowConversion,
 	}
 }
 
-func maskMissingRowGroupColumns(r RowGroup, conv Conversion) RowGroup {
+func maskMissingRowGroupColumns(r RowGroup, conv Conversion) *rowGroup {
 	rowGroupColumns := r.ColumnChunks()
 	columns := make([]ColumnChunk, len(rowGroupColumns))
 	missing := make([]missingColumnChunk, len(columns))
@@ -963,12 +1168,27 @@ func maskMissingRowGroupColumns(r RowGroup, conv Conversion) RowGroup {
 	// The sibling stays in place when it is the only column that can produce
 	// the row count.
 	targetSchema := conv.Schema()
+	c, standard := conv.(*conversion)
+	compact := standard && len(columns) == c.numberOfSourceColumns && len(columns) > 1 && len(columns) > 2*len(c.columns)
+	numNeeded := 0
+	markNeeded := func(i int) {
+		if compact && !missing[i].needed {
+			missing[i].needed = true
+			numNeeded++
+		}
+	}
 	rowCountFallback := -1
 	forEachLeafColumnOf(targetSchema, func(leaf leafColumn) {
 		j := conv.Column(int(leaf.columnIndex))
 		if j < 0 || j >= len(columns) {
+			// Invalid variant schemas may defer an error until Convert.
+			// Preserve that path instead of remapping an invalid index.
+			if j >= len(columns) {
+				compact = false
+			}
 			return
 		}
+		markNeeded(j)
 		if sourceHasLeaf(sourceLeaves, leaf.path) {
 			columns[j] = rowGroupColumns[j]
 			return
@@ -1001,9 +1221,28 @@ func maskMissingRowGroupColumns(r RowGroup, conv Conversion) RowGroup {
 		for k := range c.variants {
 			vc := &c.variants[k]
 			for j := vc.sourceStart; j < vc.sourceStart+vc.numCols && j < len(columns); j++ {
+				markNeeded(j)
 				columns[j] = rowGroupColumns[j]
 			}
 		}
+	}
+
+	// Keep dense projections on the existing path. Only active chunks of a
+	// sparse projection need pages, value buffers, and per-row placeholders.
+	if compact && len(columns) > 2*numNeeded {
+		n := 0
+		for i, column := range columns {
+			if missing[i].needed {
+				columns[n] = column
+				n++
+			}
+		}
+		// One masked column drives row counts for an empty target schema.
+		if n == 0 {
+			n = 1
+		}
+		clear(columns[n:])
+		columns = columns[:n:n]
 	}
 
 	return &rowGroup{
@@ -1027,6 +1266,7 @@ type missingColumnChunk struct {
 	project             *missingProjection
 	projectErr          error // counting projected values failed
 	alwaysNull          bool  // every synthesized value is null
+	needed              bool  // chunk retained by the private row reader
 	rowOff              int64 // row index of this view within the original column
 }
 

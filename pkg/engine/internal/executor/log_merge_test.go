@@ -1539,6 +1539,7 @@ func TestSortPrefixRange(t *testing.T) {
 type streamAgg struct {
 	app              string
 	rows             int
+	startRow         int64
 	uncompressedSize int64
 	minTS, maxTS     time.Time
 }
@@ -1584,6 +1585,7 @@ func readCompactedStreamAggs(ctx context.Context, t *testing.T, dataBucket, inde
 		type streamMeta struct {
 			app              string
 			rows             int
+			startRow         int64
 			uncompressedSize int64
 			minTS, maxTS     time.Time
 		}
@@ -1600,6 +1602,7 @@ func readCompactedStreamAggs(ctx context.Context, t *testing.T, dataBucket, inde
 				declaredByID[s.ID] = streamMeta{
 					app:              s.Labels.Get("app"),
 					rows:             s.Rows,
+					startRow:         s.StartRow,
 					uncompressedSize: s.UncompressedSize,
 					minTS:            s.MinTimestamp,
 					maxTS:            s.MaxTimestamp,
@@ -1608,6 +1611,7 @@ func readCompactedStreamAggs(ctx context.Context, t *testing.T, dataBucket, inde
 		}
 
 		actualByID := make(map[int64]streamMeta)
+		var row int64
 		for _, sec := range logObj.Sections().Filter(logs.CheckSection) {
 			if sec.Tenant != tenant {
 				continue
@@ -1618,6 +1622,10 @@ func readCompactedStreamAggs(ctx context.Context, t *testing.T, dataBucket, inde
 				rec, err := res.Value()
 				require.NoError(t, err)
 				m := actualByID[rec.StreamID]
+				if m.rows == 0 {
+					m.startRow = row
+				}
+				row++
 				size := int64(len(rec.Line))
 				rec.Metadata.Range(func(l labels.Label) { size += int64(len(l.Value)) })
 				m.uncompressedSize += size
@@ -1635,7 +1643,7 @@ func readCompactedStreamAggs(ctx context.Context, t *testing.T, dataBucket, inde
 		for id, d := range declaredByID {
 			a := actualByID[id]
 			declared = append(declared, streamAgg(d))
-			actual = append(actual, streamAgg{app: d.app, rows: a.rows, uncompressedSize: a.uncompressedSize, minTS: a.minTS, maxTS: a.maxTS})
+			actual = append(actual, streamAgg{app: d.app, rows: a.rows, startRow: a.startRow, uncompressedSize: a.uncompressedSize, minTS: a.minTS, maxTS: a.maxTS})
 		}
 	}
 	return declared, actual
@@ -1647,6 +1655,9 @@ func readCompactedStreamAggs(ctx context.Context, t *testing.T, dataBucket, inde
 // range) covering only the records that task actually merged, not the full
 // source stream. Copying the source aggregate verbatim inflates every task's
 // stream metadata to span data it never wrote.
+//
+// Each value of the start row column must also equal the first row of its
+// stream in the logs sections that the task wrote.
 func TestDoLogObjectMerge_StreamMetadataMatchesMergedRecords(t *testing.T) {
 	ctx := context.Background()
 	dataBucket := objstore.NewInMemBucket()

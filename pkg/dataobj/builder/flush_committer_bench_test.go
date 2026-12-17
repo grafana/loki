@@ -24,6 +24,7 @@ import (
 	dataobj_uploader "github.com/grafana/loki/v3/pkg/dataobj/uploader"
 	"github.com/grafana/loki/v3/pkg/logproto"
 	"github.com/grafana/loki/v3/pkg/scratch"
+	"github.com/grafana/loki/v3/pkg/util/rangeio"
 )
 
 // BenchmarkFlushCommitter_Concurrency flushes 50 real builders through the
@@ -144,12 +145,12 @@ func newBenchFlush(tb testing.TB, latency benchBucketLatency, concurrency int) *
 		idxBucket    = objstore.NewPrefixedBucket(bucket, "index/")
 		offsets      = &mockCommitter{}
 	)
-	factory, err := logsobj.NewBuilderFactory(cfg.LogsobjBuilder, scratchStore, logsobj.NewBuilderMetrics(), logger, logsobj.NoTenantOverrides{})
+	factory, err := logsobj.NewBuilderFactory(cfg.LogsobjBuilder, scratchStore, logsobj.NewBuilderMetrics(), logger, logsobj.NoTenantOverrides{}, rangeio.NewDefaultConfig)
 	if err != nil {
 		tb.Fatal(err)
 	}
 	indexobjMetrics := indexobj.NewBuilderMetrics(reg)
-	indexer, err := index.NewSimpleIndexer(cfg.IndexobjBuilder, scratchStore, logger, idxBucket, index.NewIndexerMetrics(reg), indexobjMetrics, index.NewCalculatorMetrics(reg), fakeTenantOverrides{})
+	indexer, err := index.NewSimpleIndexer(cfg.IndexobjBuilder, scratchStore, logger, idxBucket, index.NewIndexerMetrics(reg), indexobjMetrics, index.NewCalculatorMetrics(reg), fakeTenantOverrides{}, rangeio.NewDefaultConfig)
 	if err != nil {
 		tb.Fatal(err)
 	}

@@ -32,6 +32,7 @@ import (
 	"github.com/grafana/loki/v3/pkg/engine/internal/workflow"
 	"github.com/grafana/loki/v3/pkg/scratch"
 	utillog "github.com/grafana/loki/v3/pkg/util/log"
+	"github.com/grafana/loki/v3/pkg/util/rangeio"
 	"github.com/grafana/loki/v3/pkg/xcap"
 )
 
@@ -107,6 +108,9 @@ type thread struct {
 	// fails if it is nil.
 	DeletionSweepMetrics *deletion.SweepMetrics
 
+	// NewRangeIOConfig is required. The thread calls it once for each task.
+	NewRangeIOConfig func() (rangeio.Config, error)
+
 	Metrics    *metrics
 	JobManager *jobManager
 
@@ -153,6 +157,16 @@ func (t *thread) Run(ctx context.Context) error {
 	}
 }
 
+// newRangesReader returns a new ranges reader for one task, built from the
+// result of NewRangeIOConfig.
+func (t *thread) newRangesReader() (*rangeio.RangesReader, error) {
+	cfg, err := t.NewRangeIOConfig()
+	if err != nil {
+		return nil, fmt.Errorf("building the range I/O config of the task: %w", err)
+	}
+	return rangeio.NewRangesReader(cfg), nil
+}
+
 func (t *thread) setState(state threadState) {
 	t.stateMut.Lock()
 	defer t.stateMut.Unlock()
@@ -182,15 +196,19 @@ func (t *thread) runJob(ctx context.Context, job *threadJob) {
 	)
 	defer span.End()
 
-	root, err := job.Task.Fragment.Root()
-	if err != nil {
-		level.Error(logger).Log("msg", "failed to get root node", "err", err)
+	failBeforeStart := func(msg string, err error) {
+		level.Error(logger).Log("msg", msg, "err", err)
 
 		closeSinks(job)
 		span.End()
 		capture.End()
 		result := workflow.TaskResult{Outcome: workflow.TaskOutcomeFailed, Error: err, Capture: capture}
 		slotOutcome = t.sendTaskResult(ctx, job, taskType, result, slotPhase, logger)
+	}
+
+	root, err := job.Task.Fragment.Root()
+	if err != nil {
+		failBeforeStart("failed to get root node", err)
 		return
 	}
 	// A root without a task name gets no task key, because node_type on the
@@ -288,6 +306,12 @@ func (t *thread) runJob(ctx context.Context, job *threadJob) {
 	}
 
 	ctx = user.InjectOrgID(ctx, job.Task.TenantID)
+
+	cfg.RangesReader, err = t.newRangesReader()
+	if err != nil {
+		failBeforeStart("failed to build the range I/O config of the task", err)
+		return
+	}
 
 	pipeline := executor.Run(ctx, cfg, job.Task.Fragment, logger)
 

@@ -74,7 +74,7 @@ func (b *rowsBatch) init(task ReadTask, records *logs.RecordBatch) error {
 		panic("dataobjread: batch initialised twice")
 	}
 	if records.StreamID == nil || records.Timestamp == nil {
-		return fmt.Errorf("data object %q logs section %d returned a batch without the stream ID or timestamp column", task.objectPath, task.sectionIdx)
+		return fmt.Errorf("data object %q logs section %d returned a batch without the stream ID or timestamp column", task.object.path, task.sectionIdx)
 	}
 
 	// The layouts that the production builder writes keep the records of one stream together. So a
@@ -89,7 +89,7 @@ func (b *rowsBatch) init(task ReadTask, records *logs.RecordBatch) error {
 
 		stream, ok := task.streams.admittedByID[streamID]
 		if !ok {
-			return fmt.Errorf("data object %q logs section %d returned unexpected stream ID %d", task.objectPath, task.sectionIdx, streamID)
+			return fmt.Errorf("data object %q logs section %d returned unexpected stream ID %d", task.object.path, task.sectionIdx, streamID)
 		}
 		if len(b.streamRuns) > 0 {
 			b.streamRuns[len(b.streamRuns)-1].end = i

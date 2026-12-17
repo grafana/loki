@@ -1,7 +1,7 @@
 ---
 title: Install the monolithic Helm chart
 menuTitle: Install monolithic Loki
-description: Installing Loki in monolithic, single binary mode using the Helm chart.
+description: Installing Loki in monolithic, single-binary mode using the Helm chart.
 aliases:
  - ../../../installation/helm/monolithic
  - ../../../installation/helm/install-monolithic/
@@ -32,13 +32,11 @@ As of community chart 12.0.0, `SingleBinary` was renamed to `Monolithic`. Set `d
 
 ## Single Replica or Multiple Replicas
 
-There are two ways to deploy Loki in monolithic mode:
+A monolithic deployment can run as a single replica or as multiple replicas:
 
-1. **Single Replica**: Run Loki with a single replica. This mode is useful for testing and development or if you are planning to run Loki as a meta-monitoring system.
-2. **Multiple Replicas**: Run Loki with multiple replicas. This mode is useful for high availability. This mode is less economical than microservice mode, but it is simpler to operate. We recommend running at least three replicas for high availability.
+1. **Single Replica**: Useful for testing, development, or as a meta-monitoring system. Configuration and deployment steps are on this page.
+2. **Multiple Replicas**: Useful for high availability. Refer to [Install the HA monolithic Helm chart](https://grafana.com/docs/loki/<LOKI_VERSION>/setup/install/helm/install-ha-monolithic/) for the dedicated guide.
 
-Once you have selected how many replicas you would like to deploy, choose the appropriate `values.yaml` configuration file below and then continue with the deployment steps.
-  
 ### Single Replica
 
 Deploying the Helm chart with a single replica deploys the following components:
@@ -82,127 +80,51 @@ deploymentMode: Monolithic
 
 singleBinary:
   replicas: 1
-
-# Zero out replica counts of other deployment modes
-backend:
-  replicas: 0
-read:
-  replicas: 0
-write:
-  replicas: 0
-
-ingester:
-  replicas: 0
-querier:
-  replicas: 0
-queryFrontend:
-  replicas: 0
-queryScheduler:
-  replicas: 0
-distributor:
-  replicas: 0
-compactor:
-  replicas: 0
-indexGateway:
-  replicas: 0
-bloomPlanner:
-  replicas: 0
-bloomBuilder:
-  replicas: 0
-bloomGateway:
-  replicas: 0
 ```
+
+{{< admonition type="note" >}}
+`allow_structured_metadata`, `volume_enabled`, and `rulerConfig.enable_api` are all `true` by default as of Loki 4.0. They're shown explicitly here for clarity, but you don't need to set them unless you want to override them.
+{{< /admonition >}}
 
 This configuration uses filesystem storage for convenience. For production deployments, configure an external object storage provider such as AWS S3, GCS, or Azure Blob Storage.
 
-### Multiple Replicas  
+### Multiple Replicas
 
-Deploying the Helm chart with multiple replicas deploys the following components:
+Running the `singleBinary` component with 2 or more replicas configures Loki to run in a replicated, highly available mode, sometimes called HA monolithic. When running replicas of a single binary, you must configure object storage.
 
-- Loki (3 replicas)
-- Loki Canary (1 DaemonSet)
-- Loki Gateway (1 nginx replica)
-- Chunks cache (1 StatefulSet)
-- Results cache (1 StatefulSet)
+This mode has its own dedicated guide with the HA-specific configuration requirements, a complete `values.yaml` example, deployment steps, and verification and operations guidance. Refer to [Install the HA monolithic Helm chart](https://grafana.com/docs/loki/<LOKI_VERSION>/setup/install/helm/install-ha-monolithic/).
 
-Create the configuration file `values.yaml`:
+## Deploy the Helm chart
 
 {{< admonition type="note" >}}
-If you set the `singleBinary.replicas` value to 2 or more, this chart configures Loki to run a *single binary* in a replicated, highly available mode. When running replicas of a single binary, you must configure object storage.
+If this is the first time you have deployed the Loki Helm chart since the move to the Community managed Helm chart, note that the URL for the chart has changed. For more information see the [Upgrade to Community Helm chart](https://grafana.com/docs/loki/<LOKI_VERSION>/setup/upgrade/upgrade-helm-to-community/).
 {{< /admonition >}}
 
-```yaml
-loki:
-  commonConfig:
-    replication_factor: 3
-  schemaConfig:
-    configs:
-      - from: "2024-04-01"
-        store: tsdb
-        object_store: s3
-        schema: v13
-        index:
-          prefix: loki_index_
-          period: 24h
-  storage:
-    type: s3
-    bucketNames:
-      chunks: <CHUNKS-BUCKET>
-      ruler: <RULER_BUCKET>
-    s3:
-      endpoint: <S3-ENDPOINT>
-      accessKeyId: <KEY-ID>
-      secretAccessKey: <ACCESS-KEY>
-  pattern_ingester:
-    enabled: true
-  limits_config:
-    allow_structured_metadata: true
-    volume_enabled: true
-  rulerConfig:
-    enable_api: true
+### OCI registry (recommended)
 
-deploymentMode: Monolithic
+OCI registries are the preferred way to install the chart, because they implement unified storage, distribution, and improved security.
 
-singleBinary:
-  replicas: 3
+1. Install or upgrade the Loki deployment:
 
-# Zero out replica counts of other deployment modes
-backend:
-  replicas: 0
-read:
-  replicas: 0
-write:
-  replicas: 0
+   - To install:
 
-ingester:
-  replicas: 0
-querier:
-  replicas: 0
-queryFrontend:
-  replicas: 0
-queryScheduler:
-  replicas: 0
-distributor:
-  replicas: 0
-compactor:
-  replicas: 0
-indexGateway:
-  replicas: 0
-bloomPlanner:
-  replicas: 0
-bloomBuilder:
-  replicas: 0
-bloomGateway:
-  replicas: 0
-```
+     ```bash
+     helm install --values values.yaml loki oci://ghcr.io/grafana-community/helm-charts/loki -n loki --create-namespace
+     ```
 
-In this configuration, update `commonConfig.replication_factor` and `singleBinary.replicas` to your desired number of replicas. This configuration uses S3-compatible object storage. Replace the placeholders with your own S3-compatible endpoint and credentials. For production deployments, configure an external object storage provider such as AWS S3, GCS, or Azure Blob Storage.
+   - To upgrade:
 
-## Deploying the Helm chart for development and testing
+     ```bash
+     helm upgrade --values values.yaml loki oci://ghcr.io/grafana-community/helm-charts/loki -n loki
+     ```
 
-{{< admonition type="note" >}}
-If this is the first time you have deployed the Loki Helm chart since the move to the Community managed Helm chart, note that the URL for the chart has changed. For more information see the [Upgrade documentation](https://grafana.com/docs/loki/<LOKI_VERSION>/setup/upgrade/upgrade-helm-to-6.x/).
-{{< /admonition >}}
+1. Verify that Loki is running:
+
+   ```bash
+   kubectl get pods -n loki
+   ```
+
+### HTTP registry (alternative)
 
 1. Add the [Grafana Community chart repository](https://github.com/grafana-community/helm-charts) to Helm:
 
@@ -216,37 +138,32 @@ If this is the first time you have deployed the Loki Helm chart since the move t
    helm repo update
    ```
 
-1. Deploy Loki using the configuration file `values.yaml`:
+1. Install or upgrade the Loki deployment:
 
-   ```bash
-    helm install loki grafana-community/loki -f values.yaml -n loki --create-namespace
-    ```
+   - To install:
 
-1. Install or upgrade the Loki deployment.
-     - To install:
+     ```bash
+     helm install --values values.yaml loki grafana-community/loki -n loki --create-namespace
+     ```
 
-        ```bash
-       helm install --values values.yaml loki grafana-community/loki -n loki --create-namespace
-       ```
+   - To upgrade:
 
-     - To upgrade:
-
-       ```bash
-       helm upgrade --values values.yaml loki grafana-community/loki -n loki
-       ```
+     ```bash
+     helm upgrade --values values.yaml loki grafana-community/loki -n loki
+     ```
 
 1. Verify that Loki is running:
 
-    ```bash
-    kubectl get pods -n loki
-    ```
+   ```bash
+   kubectl get pods -n loki
+   ```
 
 ## Object Storage Configuration
 
 We recommend configuring Loki with an object storage provider for production deployments. The following examples show how to configure Loki with different object storage providers:
 
 {{< admonition type="note" >}}
-As of chart 18.3.0, `singleBinary.persistence.enableStatefulSetAutoDeletePVC` defaults to `false` (it defaulted to `true` before). This means the persistent volume claims (PVCs) for the single binary StatefulSet are retained, not automatically deleted, when the StatefulSet is deleted or scaled down. Set `singleBinary.persistence.enableStatefulSetAutoDeletePVC: true` in your values file to restore the old auto-delete behavior.
+As of chart 18.3.0, `singleBinary.persistence.enableStatefulSetAutoDeletePVC` defaults to `false` (it defaulted to `true` before). This means the persistent volume claims (PVCs) for the single-binary StatefulSet are retained, not automatically deleted, when the StatefulSet is deleted or scaled down. Set `singleBinary.persistence.enableStatefulSetAutoDeletePVC: true` in your values file to restore the old auto-delete behavior.
 {{< /admonition >}}
 
 {{< admonition type="caution" >}}
@@ -258,7 +175,7 @@ When deploying Loki using S3 Storage **DO NOT** use the default bucket names;  `
 ```yaml
 loki:
   commonConfig:
-    replication_factor: 3
+    replication_factor: 1
   schemaConfig:
     configs:
       - from: "2024-04-01"
@@ -268,82 +185,44 @@ loki:
         index:
           prefix: loki_index_
           period: 24h
-  storage_config:
-    aws:
-      region: <AWS region your bucket is in, for example, `eu-west-2`>
-      bucketnames: <Your AWS bucket for chunk, for exaxmple,  `aws-loki-dev-chunk`>
-      s3forcepathstyle: false
   pattern_ingester:
     enabled: true
+  rulerConfig:
+    enable_api: true
   limits_config:
     allow_structured_metadata: true
     volume_enabled: true
     retention_period: 672h # 28 days retention
 
   storage:
-    type: s3
+    use_thanos_objstore: true
     bucketNames:
       chunks: <Your AWS bucket for chunk, for example, `aws-loki-dev-chunk`>
       ruler: <Your AWS bucket for ruler, for example, `aws-loki-dev-ruler`>
       admin: <Your AWS bucket for admin, for example, `aws-loki-dev-admin`>
-    s3:
-      # s3 URL can be used to specify the endpoint, access key, secret key, and bucket name this works well for S3 compatible storages or are hosting Loki on-premises and want to use S3 as the storage backend. Either use the s3 URL or the individual fields below (AWS endpoint, region, secret).
-      s3: s3://access_key:secret_access_key@custom_endpoint/bucket_name
-      # AWS endpoint URL
-      endpoint: <your-endpoint>
-      # AWS region where the S3 bucket is located
-      region: <your-region>
-      # AWS secret access key
-      secretAccessKey: <your-secret-access-key>
-      # AWS access key ID
-      accessKeyId: <your-access-key-id>
-      # AWS signature version (e.g., v2 or v4)
-      signatureVersion: <your-signature-version>
-      # Forces the path style for S3 (true/false)
-      s3ForcePathStyle: false
-      # Allows insecure (HTTP) connections (true/false)
-      insecure: false
-      # HTTP configuration settings
-      http_config: {}
+    object_store:
+      type: s3
+      s3:
+        # AWS endpoint URL
+        endpoint: <your-endpoint>
+        # AWS region where the S3 bucket is located
+        region: <your-region>
+        # AWS access key ID
+        access_key_id: <your-access-key-id>
+        # AWS secret access key
+        secret_access_key: <your-secret-access-key>
+        # Allows insecure (HTTP) connections (true/false)
+        insecure: false
 
 deploymentMode: Monolithic
 
 singleBinary:
-  replicas: 3
+  replicas: 1
   persistence:
     storageClass: gp2
     accessModes:
       - ReadWriteOnce
     size: 30Gi
-
-# Zero out replica counts of other deployment modes
-backend:
-  replicas: 0
-read:
-  replicas: 0
-write:
-  replicas: 0
-
-ingester:
-  replicas: 0
-querier:
-  replicas: 0
-queryFrontend:
-  replicas: 0
-queryScheduler:
-  replicas: 0
-distributor:
-  replicas: 0
-compactor:
-  replicas: 0
-indexGateway:
-  replicas: 0
-bloomPlanner:
-  replicas: 0
-bloomBuilder:
-  replicas: 0
-bloomGateway:
-  replicas: 0
 ```
 
 {{< /collapse >}}
@@ -352,6 +231,8 @@ bloomGateway:
 
 ```yaml
 loki:
+  commonConfig:
+    replication_factor: 1
   schemaConfig:
     configs:
       - from: "2024-04-01"
@@ -361,74 +242,51 @@ loki:
         index:
           prefix: loki_index_
           period: 24h
-  ingester:
-    chunk_encoding: snappy
+  pattern_ingester:
+    enabled: true
+  limits_config:
+    allow_structured_metadata: true
+    volume_enabled: true
+    retention_period: 672h # 28 days retention
 
   storage:
-    type: azure
-    azure:
-      # Name of the Azure Blob Storage account
-      accountName: <your-account-name>
-      # Key associated with the Azure Blob Storage account
-      accountKey: <your-account-key>
-      # Comprehensive connection string for Azure Blob Storage account (Can be used to replace endpoint, accountName, and accountKey)
-      connectionString: <your-connection-string>
-      # Flag indicating whether to use Azure Managed Identity for authentication
-      useManagedIdentity: false
-      # Flag indicating whether to use a federated token for authentication
-      useFederatedToken: false
-      # Client ID of the user-assigned managed identity (if applicable)
-      userAssignedId: <your-user-assigned-id>
-      # Timeout duration for requests made to the Azure Blob Storage account (in seconds)
-      requestTimeout: <your-request-timeout>
-      # Domain suffix of the Azure Blob Storage service endpoint (e.g., core.windows.net)
-      endpointSuffix: <your-endpoint-suffix>
+    use_thanos_objstore: true
     bucketNames:
-      chunks: "chunks"
-      ruler: "ruler"
-      admin: "admin"
+      chunks: <Your Azure container for chunks, for example, `azure-loki-dev-chunks`>
+      ruler: <Your Azure container for ruler, for example, `azure-loki-dev-ruler`>
+      admin: <Your Azure container for admin, for example, `azure-loki-dev-admin`>
+    object_store:
+      type: azure
+      azure:
+        # Name of the Azure Blob Storage account
+        account_name: <your-account-name>
+        # Key associated with the Azure Blob Storage account. Omit this to use
+        # Azure Managed Identity or Workload Identity Federation instead; the
+        # client falls back to Azure's default credential chain when no key
+        # is set. See the Azure Identity Client Module for Go docs:
+        # https://pkg.go.dev/github.com/Azure/azure-sdk-for-go/sdk/azidentity
+        account_key: <your-account-key>
+        # Comprehensive connection string for Azure Blob Storage account (Can be used to replace endpoint, account_name, and account_key)
+        connection_string: <your-connection-string>
+        # Client ID of the user-assigned managed identity (if applicable)
+        user_assigned_id: <your-user-assigned-id>
+        # Domain suffix of the Azure Blob Storage service endpoint (e.g., core.windows.net)
+        endpoint_suffix: <your-endpoint-suffix>
+
+  rulerConfig:
+    enable_api: true
 
 deploymentMode: Monolithic
 
 singleBinary:
-  replicas: 3
+  replicas: 1
   persistence:
     storageClass: managed-csi
     accessModes:
       - ReadWriteOnce
     size: 30Gi
-
-# Zero out replica counts of other deployment modes
-backend:
-  replicas: 0
-read:
-  replicas: 0
-write:
-  replicas: 0
-
-ingester:
-  replicas: 0
-querier:
-  replicas: 0
-queryFrontend:
-  replicas: 0
-queryScheduler:
-  replicas: 0
-distributor:
-  replicas: 0
-compactor:
-  replicas: 0
-indexGateway:
-  replicas: 0
-bloomPlanner:
-  replicas: 0
-bloomBuilder:
-  replicas: 0
-bloomGateway:
-  replicas: 0
-
 ```
-  
+
 {{< /collapse >}}
 
 To configure other storage providers, refer to the [Helm Chart Reference](https://grafana.com/docs/loki/<LOKI_VERSION>/setup/install/helm/reference/).
@@ -439,11 +297,13 @@ To configure other storage providers, refer to the [Helm Chart Reference](https:
 We are actively working on providing more guides for deploying Loki in production.
 {{< /admonition >}}
 
-We recommend running Loki at scale within a cloud environment like AWS, Azure, or GCP. The below guides will show you how to deploy a minimally viable production environment.
+We recommend running Loki at scale within a cloud environment like AWS, Azure, or GCP. The following guides will show you how to deploy a minimally viable production environment:
 
-- [Deploy Loki on AWS](https://grafana.com/docs/loki/<LOKI_VERSION>/setup/install/helm/deployment-guides/aws)
+- [Deploy Loki on AWS](https://grafana.com/docs/loki/<LOKI_VERSION>/setup/install/helm/deployment-guides/aws/)
+- [Deploy Loki on Azure](https://grafana.com/docs/loki/<LOKI_VERSION>/setup/install/helm/deployment-guides/azure/)
+- [Deploy Loki on GCP](https://grafana.com/docs/loki/<LOKI_VERSION>/setup/install/helm/deployment-guides/gcp/)
 
 ## Next Steps
 
-* Configure an agent to [send log data to Loki](/docs/loki/<LOKI_VERSION>/send-data/).
-* [Monitor the Loki deployment](/docs/loki/<LOKI_VERSION>/setup/install/helm/monitor-and-alert/), using the recommended Kubernetes monitoring Helm chart.
+* Configure an agent to [send log data to Loki](https://grafana.com/docs/loki/<LOKI_VERSION>/send-data/).
+* [Monitor the Loki deployment](https://grafana.com/docs/loki/<LOKI_VERSION>/setup/install/helm/monitor-and-alert/), using the recommended Kubernetes monitoring Helm chart.

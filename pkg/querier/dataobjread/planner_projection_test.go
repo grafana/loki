@@ -95,8 +95,41 @@ func TestNewProjectionPlan(t *testing.T) {
 			wantColumns:             []logs.ColumnType{logs.ColumnTypeStreamID, logs.ColumnTypeTimestamp, logs.ColumnTypeMetadata},
 			wantMetadataPrefetchSet: metadata.PrefetchSet{AllMetadata: true},
 		},
-		"a non-sum vector aggregation reads all metadata, because only a sum may reduce labels at the source": {
+		"max over count_over_time reads all metadata, because group pushdown is not allowed for this pair": {
 			query:                   `max by (app) (count_over_time({app="x"}[1m]))`,
+			wantColumns:             []logs.ColumnType{logs.ColumnTypeStreamID, logs.ColumnTypeTimestamp, logs.ColumnTypeMetadata},
+			wantMetadataPrefetchSet: metadata.PrefetchSet{AllMetadata: true},
+		},
+		"max by over max_over_time narrows the metadata to the grouping key and the unwrapped name": {
+			query:                   `max by (app) (max_over_time({app="x"} | unwrap duration | __error__="" [1m]))`,
+			wantColumns:             []logs.ColumnType{logs.ColumnTypeStreamID, logs.ColumnTypeTimestamp},
+			wantMetadata:            []string{"__error__", "__error_details__", "app", "duration"},
+			wantMetadataPrefetchSet: metadata.PrefetchSet{MetadataNames: []string{"__error__", "__error_details__", "app", "duration"}},
+		},
+		"min by over min_over_time narrows the metadata to the grouping key and the unwrapped name": {
+			query:                   `min by (app) (min_over_time({app="x"} | unwrap duration | __error__="" [1m]))`,
+			wantColumns:             []logs.ColumnType{logs.ColumnTypeStreamID, logs.ColumnTypeTimestamp},
+			wantMetadata:            []string{"__error__", "__error_details__", "app", "duration"},
+			wantMetadataPrefetchSet: metadata.PrefetchSet{MetadataNames: []string{"__error__", "__error_details__", "app", "duration"}},
+		},
+		"min with no grouping over min_over_time reads only the unwrapped name and the error labels": {
+			query:                   `min(min_over_time({app="x"} | unwrap duration | __error__="" [1m]))`,
+			wantColumns:             []logs.ColumnType{logs.ColumnTypeStreamID, logs.ColumnTypeTimestamp},
+			wantMetadata:            []string{"__error__", "__error_details__", "duration"},
+			wantMetadataPrefetchSet: metadata.PrefetchSet{MetadataNames: []string{"__error__", "__error_details__", "duration"}},
+		},
+		"max by the unwrapped name reads all metadata, because its grouping is not pushed down": {
+			query:                   `max by (duration) (max_over_time({app="x"} | unwrap duration | __error__="" [1m]))`,
+			wantColumns:             []logs.ColumnType{logs.ColumnTypeStreamID, logs.ColumnTypeTimestamp, logs.ColumnTypeMetadata},
+			wantMetadataPrefetchSet: metadata.PrefetchSet{AllMetadata: true},
+		},
+		"min without over min_over_time reads all metadata, because it cannot list the surviving keys": {
+			query:                   `min without (app) (min_over_time({app="x"} | unwrap duration | __error__="" [1m]))`,
+			wantColumns:             []logs.ColumnType{logs.ColumnTypeStreamID, logs.ColumnTypeTimestamp, logs.ColumnTypeMetadata},
+			wantMetadataPrefetchSet: metadata.PrefetchSet{AllMetadata: true},
+		},
+		"max over min_over_time reads all metadata, because group pushdown is not allowed for this pair": {
+			query:                   `max by (app) (min_over_time({app="x"} | unwrap duration | __error__="" [1m]))`,
 			wantColumns:             []logs.ColumnType{logs.ColumnTypeStreamID, logs.ColumnTypeTimestamp, logs.ColumnTypeMetadata},
 			wantMetadataPrefetchSet: metadata.PrefetchSet{AllMetadata: true},
 		},
@@ -745,7 +778,7 @@ func TestNewProjectionPlan(t *testing.T) {
 
 		for _, line := range lines {
 			for _, md := range metadata {
-				want, wantOK := wholeStream.Process(0, logqllog.UnsafeBytes{UnsafeData: []byte(line)}, md)
+				want, wantOK := wholeStream.Process(0, logqllog.UnsafeBytes{UnsafeData: []byte(line)}, logqllog.UnsafeLabels{UnsafeData: md})
 
 				var (
 					got   logqllog.ExtractedSample
@@ -760,7 +793,7 @@ func TestNewProjectionPlan(t *testing.T) {
 					if !plan.needAllMetadata {
 						stored = md.MatchLabels(true, plan.metadataNames...)
 					}
-					got, gotOK = pipelineStream.Process(0, logqllog.UnsafeBytes{UnsafeData: input}, stored)
+					got, gotOK = pipelineStream.Process(0, logqllog.UnsafeBytes{UnsafeData: input}, logqllog.UnsafeLabels{UnsafeData: stored})
 				}
 
 				require.Equal(t, wantOK, gotOK, "line %q, metadata %s", line, md)

@@ -3,6 +3,7 @@ package streams_test
 import (
 	"context"
 	"io"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -34,6 +35,7 @@ func Test(t *testing.T) {
 	}
 
 	tracker := streams.NewBuilder(nil, 1024, 0, streams.DefaultShardLayout())
+	tracker.SetLayout(streams.NewLayout(streams.DefaultShardLayout(), nil))
 	for _, tc := range tt {
 		tracker.Record(tc.Labels, tc.Time, tc.Size)
 	}
@@ -58,6 +60,7 @@ func Test(t *testing.T) {
 			MinTimestamp:     time.Unix(100, 0).UTC(),
 			MaxTimestamp:     time.Unix(100, 0).UTC(),
 			Rows:             1,
+			StartRow:         3,
 			UncompressedSize: 20,
 			ShardBucket:      int64(streams.DefaultShardLayout().BucketFromLabels(labels.FromStrings("cluster", "test", "app", "bar", "special", "yes"))),
 		},
@@ -67,6 +70,7 @@ func Test(t *testing.T) {
 			MinTimestamp:     time.Unix(1, 0).UTC(),
 			MaxTimestamp:     time.Unix(1, 0).UTC(),
 			Rows:             1,
+			StartRow:         4,
 			UncompressedSize: 0,
 			ShardBucket:      int64(streams.DefaultShardLayout().BucketFromLabels(labels.FromStrings("cluster", "test", "app", "empty"))),
 		},
@@ -80,6 +84,14 @@ func Test(t *testing.T) {
 	}
 
 	require.Equal(t, expect, actual)
+
+	var types []streams.ColumnType
+	for _, column := range openSection(t, obj).Columns() {
+		types = append(types, column.Type)
+	}
+	rowsIdx := slices.Index(types, streams.ColumnTypeRows)
+	require.Greater(t, rowsIdx, 0)
+	require.Equal(t, streams.ColumnTypeStartRow, types[rowsIdx-1], "start_row must precede rows so that readers fetch both in one request")
 
 	// test with reuse labels buffer
 	actual = actual[:0]
@@ -96,6 +108,7 @@ func Test(t *testing.T) {
 func TestBuilder_Flush(t *testing.T) {
 	t.Run("writes a section of version 4 whose page descriptors have no checksum", func(t *testing.T) {
 		builder := streams.NewBuilder(nil, 1024, 0, streams.DefaultShardLayout())
+		builder.SetLayout(streams.NewLayout(streams.DefaultShardLayout(), nil))
 		builder.Record(labels.FromStrings("cluster", "test", "app", "foo"), time.Unix(10, 0), 10)
 
 		obj, closer, err := buildObject(builder)
@@ -119,6 +132,62 @@ func TestBuilder_Flush(t *testing.T) {
 			}
 		}
 	})
+
+	t.Run("writes the sum of the rows of the streams before each stream and ignores the copied start rows", func(t *testing.T) {
+		builder := streams.NewBuilder(nil, 1024, 0, streams.DefaultShardLayout())
+		builder.SetLayout(streams.NewLayout(streams.DefaultShardLayout(), nil))
+		for _, stream := range []streams.Stream{
+			{ID: 1, Labels: labels.FromStrings("app", "foo"), MinTimestamp: time.Unix(10, 0), MaxTimestamp: time.Unix(20, 0), Rows: 2, StartRow: 50},
+			{ID: 2, Labels: labels.FromStrings("app", "bar"), MinTimestamp: time.Unix(10, 0), MaxTimestamp: time.Unix(20, 0), Rows: 5, StartRow: 70},
+		} {
+			require.NoError(t, builder.AppendValue(stream))
+		}
+
+		obj, closer, err := buildObject(builder)
+		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, closer.Close()) })
+
+		startRows, rows := readStartRowsAndRows(t, obj)
+		require.Equal(t, []int64{0, 2}, startRows)
+		require.Equal(t, []int64{2, 5}, rows)
+	})
+
+	t.Run("writes no start row column when the builder has no layout", func(t *testing.T) {
+		builder := streams.NewBuilder(nil, 1024, 0, streams.DefaultShardLayout())
+		builder.Record(labels.FromStrings("app", "foo"), time.Unix(10, 0), 1)
+		builder.Record(labels.FromStrings("app", "bar"), time.Unix(10, 0), 1)
+
+		obj, closer, err := buildObject(builder)
+		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, closer.Close()) })
+
+		require.False(t, openSection(t, obj).HasColumn(streams.ColumnTypeStartRow))
+	})
+}
+
+func TestBuilder_AppendValue(t *testing.T) {
+	t.Run("returns an error when the ID is lower than the ID of the previous stream", func(t *testing.T) {
+		builder := streams.NewBuilder(nil, 1024, 0, streams.DefaultShardLayout())
+		require.NoError(t, builder.AppendValue(streams.Stream{ID: 1, Labels: labels.FromStrings("app", "foo"), Rows: 1}))
+		require.NoError(t, builder.AppendValue(streams.Stream{ID: 3, Labels: labels.FromStrings("app", "bar"), Rows: 2}))
+
+		err := builder.AppendValue(streams.Stream{ID: 2, Labels: labels.FromStrings("app", "baz"), Rows: 4})
+		require.EqualError(t, err, "stream ID 2 is not greater than the ID 3 of the previous stream")
+
+		obj, closer, err := buildObject(builder)
+		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, closer.Close()) })
+		_, rows := readStartRowsAndRows(t, obj)
+		require.Equal(t, []int64{1, 2}, rows)
+	})
+
+	t.Run("returns an error when the ID equals the ID of the previous stream", func(t *testing.T) {
+		builder := streams.NewBuilder(nil, 1024, 0, streams.DefaultShardLayout())
+		require.NoError(t, builder.AppendValue(streams.Stream{ID: 1, Labels: labels.FromStrings("app", "foo")}))
+
+		err := builder.AppendValue(streams.Stream{ID: 1, Labels: labels.FromStrings("app", "bar")})
+		require.EqualError(t, err, "stream ID 1 is not greater than the ID 1 of the previous stream")
+	})
 }
 
 func copyLabels(in labels.Labels) labels.Labels {
@@ -130,6 +199,26 @@ func copyLabels(in labels.Labels) labels.Labels {
 
 	builder.Sort()
 	return builder.Labels()
+}
+
+func openSection(t *testing.T, obj *dataobj.Object) *streams.Section {
+	t.Helper()
+	section, err := streams.Open(t.Context(), obj.Sections()[0])
+	require.NoError(t, err)
+	return section
+}
+
+// readStartRowsAndRows returns the start row column and the rows column of the
+// streams, in section order.
+func readStartRowsAndRows(t *testing.T, obj *dataobj.Object) (startRows, rows []int64) {
+	t.Helper()
+	for res := range streams.Iter(t.Context(), obj) {
+		stream, err := res.Value()
+		require.NoError(t, err)
+		startRows = append(startRows, stream.StartRow)
+		rows = append(rows, int64(stream.Rows))
+	}
+	return startRows, rows
 }
 
 func buildObject(st *streams.Builder) (*dataobj.Object, io.Closer, error) {

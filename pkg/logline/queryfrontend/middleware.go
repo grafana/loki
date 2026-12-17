@@ -994,6 +994,12 @@ func (h *loglinePrefetchHandler) queryGroup(ctx context.Context, logger log.Logg
 		}
 		group.estimated, group.estimatedBytes = true, bytes
 	}
+	if _, instant := req.(*queryrange.LokiInstantRequest); instant && !group.estimated {
+		// Logs volume splits send instant requests for partial edge buckets in
+		// parallel with the range request (standalone instant queries aren't
+		// split), so only let the range request act as the first split.
+		return nil
+	}
 	return group
 }
 

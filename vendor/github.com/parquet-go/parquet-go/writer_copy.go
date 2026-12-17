@@ -214,7 +214,7 @@ func columnChunkIsCopyable(dst *ColumnWriter, src *FileColumnChunk) bool {
 	meta := &src.chunk.MetaData
 
 	// Physical type must match.
-	if meta.Type != format.Type(dst.columnType.Kind()) {
+	if meta.Type != dst.columnChunk.MetaData.Type {
 		return false
 	}
 	// Compression codec must match the configured codec.
@@ -354,9 +354,9 @@ func (c *ColumnWriter) loadCopiedChunk(src *FileColumnChunk) error {
 	if err != nil {
 		return fmt.Errorf("reading source offset index: %w", err)
 	}
-	srcLocations := oi.(*FileOffsetIndex).index.PageLocations
-	locations := make([]format.PageLocation, len(srcLocations))
-	for i, loc := range srcLocations {
+	srcIndex := oi.(*FileOffsetIndex).index
+	locations := make([]format.PageLocation, len(srcIndex.PageLocations))
+	for i, loc := range srcIndex.PageLocations {
 		loc.Offset -= meta.DataPageOffset
 		locations[i] = loc
 	}
@@ -390,6 +390,12 @@ func (c *ColumnWriter) loadCopiedChunk(src *FileColumnChunk) error {
 	c.numRows = cc.numRows
 	c.numPages = len(locations)
 	c.offsetIndex.PageLocations = locations
+	sizes := srcIndex.UnencodedByteArrayDataBytes
+	if meta.Type == format.ByteArray && len(sizes) > 0 && len(sizes) == len(locations) {
+		c.offsetIndex.UnencodedByteArrayDataBytes = append(c.offsetIndex.UnencodedByteArrayDataBytes[:0], sizes...)
+	} else {
+		c.offsetIndex.UnencodedByteArrayDataBytes = nil
+	}
 	copyPathCounter.Add(1)
 
 	// Populate the column chunk metadata that the regular path would accumulate

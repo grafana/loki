@@ -53,13 +53,13 @@ func TestSetupLineFilterPipeline(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			p := SetupLineFilterPipeline(dropLinesFilterer{}, log.NewNoopPipeline())
 
-			line, _, ok := p.ForStream(tt.stream).Process(0, log.UnsafeBytes{UnsafeData: []byte(tt.line)}, labels.EmptyLabels())
+			line, _, ok := p.ForStream(tt.stream).Process(0, log.UnsafeBytes{UnsafeData: []byte(tt.line)}, log.UnsafeLabels{})
 			require.Equal(t, tt.want, ok)
 			if ok {
 				require.Equal(t, tt.line, line.SafeCopyString())
 			}
 
-			lineStr, _, ok := p.ForStream(tt.stream).ProcessString(0, tt.line, labels.EmptyLabels())
+			lineStr, _, ok := p.ForStream(tt.stream).ProcessString(0, tt.line, log.UnsafeLabels{})
 			require.Equal(t, tt.want, ok)
 			if ok {
 				require.Equal(t, tt.line, lineStr)
@@ -106,13 +106,13 @@ func TestSetupLineFilterExtractor(t *testing.T) {
 			require.NoError(t, err)
 			e := SetupLineFilterExtractor(dropLinesFilterer{}, inner)
 
-			sample, ok := e.ForStream(tt.stream).Process(0, log.UnsafeBytes{UnsafeData: []byte(tt.line)}, labels.EmptyLabels())
+			sample, ok := e.ForStream(tt.stream).Process(0, log.UnsafeBytes{UnsafeData: []byte(tt.line)}, log.UnsafeLabels{})
 			require.Equal(t, tt.want, ok)
 			if ok {
 				require.Equal(t, 1.0, sample.Value)
 			}
 
-			sample, ok = e.ForStream(tt.stream).ProcessString(0, tt.line, labels.EmptyLabels())
+			sample, ok = e.ForStream(tt.stream).ProcessString(0, tt.line, log.UnsafeLabels{})
 			require.Equal(t, tt.want, ok)
 			if ok {
 				require.Equal(t, 1.0, sample.Value)

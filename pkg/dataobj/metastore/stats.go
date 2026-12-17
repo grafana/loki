@@ -30,6 +30,20 @@ var (
 	// StatMetastoreIndexObjects is the number of index objects resolved from the TOC lookup.
 	StatMetastoreIndexObjects = xcap.NewStatisticInt64("metastore.index.objects", xcap.AggregationTypeSum)
 
+	// StatMetastoreIndexObjectsResolvedFromCache is the number of index objects that the sections
+	// resolver cache covered for a lookup, so the lookup did not read them. A lookup that succeeds
+	// counts the index objects of its run when it finds its value in the cache, or waits for the load
+	// of another lookup. A lookup that runs a load does not count. The reads of that load count in
+	// the opened objects, the bytes and the requests of the data object statistics. A lookup that
+	// fails counts nothing.
+	//
+	// So each read counts once, in the query of the lookup that ran the load. This holds when that
+	// lookup waits for the load and the client reads the trailer of the call. Reads that a load makes
+	// after the gateway ended the call record in a region that has ended, and nothing counts them.
+	//
+	// The local read never uses the cache, so it never records the statistic.
+	StatMetastoreIndexObjectsResolvedFromCache = xcap.NewStatisticInt64("metastore.index.objects.resolved_from_cache", xcap.AggregationTypeSum)
+
 	// StatMetastoreSectionsResolved is the number of logs section resolved by the metastore query.
 	StatMetastoreSectionsResolved = xcap.NewStatisticInt64("metastore.logs.sections.resolved", xcap.AggregationTypeSum)
 

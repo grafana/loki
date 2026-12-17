@@ -5,6 +5,8 @@ import (
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/metadata"
+
+	"github.com/grafana/loki/v3/pkg/util/grpcmeta"
 )
 
 const (
@@ -13,33 +15,26 @@ const (
 )
 
 func injectIntoGRPCRequest(ctx context.Context) (context.Context, error) {
-	// inject into GRPC metadata
-	md, ok := metadata.FromOutgoingContext(ctx)
-	if !ok {
-		md = metadata.New(map[string]string{})
-	}
-	md = md.Copy()
-
 	limits := ExtractQueryLimitsFromContext(ctx)
+	limitsCtx := ExtractQueryLimitsContextFromContext(ctx)
+
 	if limits != nil {
 		headerValue, err := MarshalQueryLimits(limits)
 		if err != nil {
 			return nil, err
 		}
-		md.Set(lowerQueryLimitsHeaderName, string(headerValue))
+		ctx = grpcmeta.SetOutgoing(ctx, lowerQueryLimitsHeaderName, string(headerValue))
 	}
 
-	limitsCtx := ExtractQueryLimitsContextFromContext(ctx)
 	if limitsCtx != nil {
 		headerValue, err := MarshalQueryLimitsContext(limitsCtx)
 		if err != nil {
 			return nil, err
 		}
-		md.Set(lowerQueryLimitsContextHeaderName, string(headerValue))
+		ctx = grpcmeta.SetOutgoing(ctx, lowerQueryLimitsContextHeaderName, string(headerValue))
 	}
 
-	newCtx := metadata.NewOutgoingContext(ctx, md)
-	return newCtx, nil
+	return ctx, nil
 }
 
 func ClientQueryLimitsInterceptor(ctx context.Context, method string, req, reply interface{}, cc *grpc.ClientConn, invoker grpc.UnaryInvoker, opts ...grpc.CallOption) error {
@@ -61,14 +56,8 @@ func StreamClientQueryLimitsInterceptor(ctx context.Context, desc *grpc.StreamDe
 }
 
 func extractFromGRPCRequest(ctx context.Context) (context.Context, error) {
-	md, ok := metadata.FromIncomingContext(ctx)
-	if !ok {
-		// No metadata, just return as is
-		return ctx, nil
-	}
-
-	headerValues, ok := md[lowerQueryLimitsHeaderName]
-	if ok && len(headerValues) > 0 {
+	headerValues := metadata.ValueFromIncomingContext(ctx, lowerQueryLimitsHeaderName)
+	if len(headerValues) > 0 {
 		// Pick first header
 		limits, err := UnmarshalQueryLimits([]byte(headerValues[0]))
 		if err != nil {
@@ -78,8 +67,8 @@ func extractFromGRPCRequest(ctx context.Context) (context.Context, error) {
 	}
 
 	// Extract QueryLimitsContext if present
-	headerContextValues, ok := md[lowerQueryLimitsContextHeaderName]
-	if ok && len(headerContextValues) > 0 {
+	headerContextValues := metadata.ValueFromIncomingContext(ctx, lowerQueryLimitsContextHeaderName)
+	if len(headerContextValues) > 0 {
 		// Pick first header
 		limitsCtx, err := UnmarshalQueryLimitsContext([]byte(headerContextValues[0]))
 		if err != nil {

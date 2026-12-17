@@ -133,7 +133,7 @@ func (c *Context) openFilterSources(ctx context.Context, node *physical.IndexFil
 		compaction sourceCompaction
 	)
 	for _, path := range node.SourceIndexPaths {
-		obj, err := dataobj.FromBucket(ctx, c.indexBucket, path, indexPrefetchBytes)
+		obj, err := dataobj.FromBucket(ctx, c.indexBucket, path, indexPrefetchBytes, dataobj.WithRangesReader(c.rangesReader))
 		if err != nil {
 			return nil, sourceTraits{}, fmt.Errorf("opening source index %q: %w", path, err)
 		}

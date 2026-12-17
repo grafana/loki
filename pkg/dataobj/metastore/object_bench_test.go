@@ -295,14 +295,14 @@ func BenchmarkObjectMetastore_SectionsFromIndexRun(b *testing.B) {
 			m := newTestObjectMetastoreWithConfig(bucket, test.config)
 			indexes, err := m.GetIndexes(ctx, GetIndexesRequest{Start: request.Start, End: request.End})
 			require.NoError(b, err)
-			_, _, err = m.SectionsFromIndexRun(ctx, request, indexes.Indexes)
+			_, err = m.SectionsFromIndexRun(ctx, request, indexes.Indexes)
 			require.NoError(b, err)
 
 			b.ReportAllocs()
 
 			var sections int
 			for b.Loop() {
-				got, _, err := m.SectionsFromIndexRun(ctx, request, indexes.Indexes)
+				got, err := m.SectionsFromIndexRun(ctx, request, indexes.Indexes)
 				require.NoError(b, err)
 				require.NotEmpty(b, got)
 				sections = len(got)

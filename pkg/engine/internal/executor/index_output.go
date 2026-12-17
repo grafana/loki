@@ -94,7 +94,7 @@ func (b keyBounds) keyRange() (postings.KeyRange, error) {
 // compaction in the file metadata of every index object. The caller must call
 // reset when it is done with the output.
 func (c *Context) newIndexOutput(tenant string, layout streams.Layout, compaction dataobj.SizeLeveledCompaction) (*indexOutput, error) {
-	builder, err := indexobj.NewMergeBuilder(c.indexobjCfg, c.scratchStore, tenant, layout, c.tenantOverrides.DataObjBloomDenyList(tenant), compaction)
+	builder, err := indexobj.NewMergeBuilder(c.indexobjCfg, c.scratchStore, tenant, layout, c.tenantOverrides.DataObjBloomDenyList(tenant), compaction, c.builderOptions()...)
 	if err != nil {
 		return nil, fmt.Errorf("creating index builder: %w", err)
 	}
@@ -196,7 +196,7 @@ func (o *indexOutput) uploadCurrent(ctx context.Context) error {
 // object.
 func (o *indexOutput) flushAndUpload(ctx context.Context) (artifact v2.ResultArtifact, sizes outputSizes, err error) {
 	// Read the size before Flush, because Flush resets the builder.
-	uncompressedBytes := int64(o.builder.GetEstimatedSize())
+	uncompressedBytes := int64(o.builder.GetEstimatedCompressedSize())
 
 	obj, closer, err := o.builder.Flush()
 	if err != nil {

@@ -253,10 +253,12 @@ type Ingester struct {
 
 	lifecyclerWatcher *services.FailureWatcher
 
-	cfg        Config
-	limits     Limits
-	registerer prometheus.Registerer
-	logger     log.Logger
+	cfg    Config
+	limits Limits
+	reg    prometheus.Registerer
+	// prefixedReg is registerer with the metrics namespace prefix.
+	prefixedReg prometheus.Registerer
+	logger      log.Logger
 
 	instancesMtx sync.RWMutex
 	instances    map[string]*instance
@@ -286,11 +288,11 @@ func New(
 	limits Limits,
 	ringClient RingClient,
 	metricsNamespace string,
-	registerer prometheus.Registerer,
+	reg prometheus.Registerer,
 	logger log.Logger,
 ) (*Ingester, error) {
-	metrics := newIngesterMetrics(registerer, metricsNamespace)
-	registerer = prometheus.WrapRegistererWithPrefix(metricsNamespace+"_", registerer)
+	metrics := newIngesterMetrics(reg, metricsNamespace)
+	prefixedReg := prometheus.WrapRegistererWithPrefix(metricsNamespace+"_", reg)
 
 	drainCfg := drain.DefaultConfig()
 	drainCfg.MaxClusters = cfg.MaxClusters
@@ -303,7 +305,8 @@ func New(
 		limits:      limits,
 		ringClient:  ringClient,
 		logger:      log.With(logger, "component", "pattern-ingester"),
-		registerer:  registerer,
+		reg:         reg,
+		prefixedReg: prefixedReg,
 		metrics:     metrics,
 		instances:   make(map[string]*instance),
 		flushQueues: make([]*util.PriorityQueue, cfg.ConcurrentFlushes),
@@ -312,7 +315,7 @@ func New(
 	}
 	i.Service = services.NewBasicService(i.starting, i.running, i.stopping)
 	var err error
-	i.lifecycler, err = ring.NewLifecycler(cfg.LifecyclerConfig, i, "pattern-ingester", "pattern-ring", true, i.logger, registerer)
+	i.lifecycler, err = ring.NewLifecycler(cfg.LifecyclerConfig, i, "pattern-ingester", "pattern-ring", true, i.logger, prefixedReg)
 	if err != nil {
 		return nil, err
 	}
@@ -548,7 +551,7 @@ func (i *Ingester) GetOrCreateInstance(instanceID string) (*instance, error) { /
 	inst, ok = i.instances[instanceID]
 	if !ok {
 		var err error
-		aggregationMetrics := aggregation.NewMetrics(i.registerer)
+		aggregationMetrics := aggregation.NewMetrics(i.reg)
 
 		var metricWriter aggregation.EntryWriter
 		aggCfg := i.cfg.MetricAggregation

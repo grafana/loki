@@ -34,6 +34,7 @@ import (
 	iter "github.com/grafana/loki/v3/pkg/iter/v2"
 	"github.com/grafana/loki/v3/pkg/scratch"
 	"github.com/grafana/loki/v3/pkg/util/loser"
+	"github.com/grafana/loki/v3/pkg/util/rangeio"
 )
 
 // intRecord is a simple test record for the merge heap tests.
@@ -1240,6 +1241,7 @@ func newTestExecutorContext(t testing.TB, bucket objstore.Bucket) *Context {
 	return &Context{
 		indexBucket:     bucket,
 		dataBucket:      bucket,
+		rangesReader:    rangeio.DefaultRangesReader(),
 		scratchStore:    scratch.NewMemory(),
 		indexobjCfg:     testBuilderCfg,
 		tenantOverrides: fakeTenantOverrides{},
