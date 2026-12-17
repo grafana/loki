@@ -128,6 +128,39 @@ func TestUsableRecord(t *testing.T) {
 	} {
 		require.Equal(t, reason, usableRecord(&rec, header, 10))
 	}
+	// A record whose next offset is past the end, after the log was
+	// truncated, has records at the same offsets that it does not describe.
+	for reason, rec := range map[string]positionsRecord{
+		"past_end": {topic: testTopic, topicID: id, partition: 2, group: "group", low: 5, next: 11},
+	} {
+		require.Equal(t, reason, usableRecord(&rec, header, 10))
+	}
+}
+
+// After the topic was recreated, the newest record is of the old topic, and a
+// commit made after it is the old topic's: resuming after it would skip the
+// new topic's records before it, so the start fails until the commit is
+// deleted. Then the start commits nothing while the newest record is still of
+// the old topic, so a restart never takes its commit for the old one.
+func TestResolveRestore_FailsOnACommitOfARecreatedTopic(t *testing.T) {
+	cfg := testBuilderConfig(t)
+	b, _, _ := newPositionsTestBuilder(t, cfg)
+	old := positionsRecord{topic: testTopic, topicID: [16]byte{1}, partition: 0, run: "old", low: 100, next: 120, positions: map[uint64]position{}}
+	data, _, err := old.encode(defaultPositionsMaxBytes)
+	require.NoError(t, err)
+	store := &fakePositions{records: [][]byte{data}}
+	header := positionsRecord{topic: testTopic, topicID: [16]byte{2}, partition: 0, run: "new"}
+
+	offsets := &fakeOffsets{committedOffset: 99, start: 10, end: 5000}
+	_, _, err = resolveRestore(context.Background(), offsets, store, header, b.builder, &indexer{}, atomic.NewInt64(-1), defaultPositionsMaxBytes, false, nil, log.NewNopLogger())
+	require.ErrorContains(t, err, "another incarnation of the topic")
+
+	offsets = &fakeOffsets{committedOffset: -1, start: 10, end: 5000}
+	next := atomic.NewInt64(-1)
+	_, _, err = resolveRestore(context.Background(), offsets, store, header, b.builder, &indexer{}, next, defaultPositionsMaxBytes, false, nil, log.NewNopLogger())
+	require.NoError(t, err)
+	require.Equal(t, int64(10), next.Load(), "the start resumes at the start of the partition")
+	require.Empty(t, offsets.commits, "nor commits while the newest record is of the old topic")
 }
 
 func TestSkipMap_Skip(t *testing.T) {

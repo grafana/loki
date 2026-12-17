@@ -151,8 +151,11 @@ func usableRecord(rec *positionsRecord, header positionsRecord, partitionEnd int
 		return "topic_id"
 	case rec.partition != partition:
 		return "partition"
-	case rec.low > partitionEnd:
-		// The broker has no topic IDs, and the topic was recreated.
+	case rec.low > partitionEnd || rec.next > partitionEnd:
+		// The partition lost records after the record was written: the
+		// broker has no topic IDs and the topic was recreated, or the log was
+		// truncated. New records at the same offsets are not those the
+		// positions describe.
 		return "past_end"
 	}
 	return ""
@@ -462,6 +465,9 @@ func resolveRestore(ctx context.Context, offsets partitionOffsets, store positio
 
 	m := b.metrics
 	var rec *positionsRecord
+	// foreign is a newest record of another incarnation of the topic, so a
+	// commit made after it was made on the old topic.
+	foreign := false
 	if data != nil {
 		rec, err = decodePositionsRecord(data)
 		reason := ""
@@ -472,6 +478,14 @@ func resolveRestore(ctx context.Context, offsets partitionOffsets, store positio
 			reason = "corrupt"
 		default:
 			reason = usableRecord(rec, header, partitionEnd)
+		}
+		if reason == "topic_id" && rec.topicID != ([16]byte{}) && header.topicID != ([16]byte{}) {
+			foreign = true
+			if committed >= 0 {
+				// The commit is the old topic's W - 1: resuming after it
+				// would skip the new topic's records before it.
+				return nil, nil, fmt.Errorf("the newest positions record is of another incarnation of the topic, which was recreated, while the consumer group has the committed offset %d, of the old topic: delete the consumer group's offset of the partition", committed)
+			}
 		}
 		if reason != "" {
 			// Resuming without it costs duplicates, never data: the commit is
@@ -503,7 +517,9 @@ func resolveRestore(ctx context.Context, offsets partitionOffsets, store positio
 		m.lostOffsets.Add(float64(plan.lost))
 		level.Error(logger).Log("msg", "retention deleted records before their entries were durable", "lost", plan.lost, "partition_start", partitionStart)
 	}
-	if start := commitStart - 1; start > committed {
+	// While the newest record is of the old topic, a commit would look like
+	// the old topic's to the next start, so the start commits nothing.
+	if start := commitStart - 1; start > committed && !foreign {
 		if err := offsets.commit(ctx, start); err != nil {
 			return nil, nil, fmt.Errorf("failed to commit the start: %w", err)
 		}
