@@ -184,6 +184,14 @@ func TestHistogramMatrix_fromProtoRefusesWhatIsNotAHistogramOfAQuery(t *testing.
 		}
 		return &logproto.NativeHistogram{Schema: 3, ZeroThreshold: prometheus.DefNativeHistogramZeroThreshold, PositiveSpans: spans}
 	}
+	// customBound is a histogram of the bounds 1 and 10 that has v as the bound i.
+	customBound := func(i int, v float64) *logproto.NativeHistogram {
+		p, err := histogramToProto(histogramObserved(t, &syntax.BucketSpec{Bounds: []float64{1, 10}}, 5))
+		require.NoError(t, err)
+		require.Len(t, p.CustomValues, 2)
+		p.CustomValues[i] = v
+		return p
+	}
 
 	for name, tc := range map[string]struct {
 		h       *logproto.NativeHistogram
@@ -209,6 +217,12 @@ func TestHistogramMatrix_fromProtoRefusesWhatIsNotAHistogramOfAQuery(t *testing.
 			}(),
 			wantErr: "custom bounds",
 		},
+		// Prometheus refuses a NaN bound, and lets the first bound be -Inf, which is for checkHistogramValues. It
+		// refuses a NaN as well, see TestCheckHistogramValues_customBoundsAreFinite.
+		"a custom bound that is NaN":                  {h: customBound(0, math.NaN()), wantErr: "must not be NaN"},
+		"a custom bound that is NaN after one":        {h: customBound(1, math.NaN()), wantErr: "must not be NaN"},
+		"a custom bound that is -Inf":                 {h: customBound(0, math.Inf(-1)), wantErr: "not finite"},
+		"custom bounds that are finite":               {h: customBound(1, 20)},
 		"too many buckets on a side":                  {h: manyBuckets(maxHistogramBuckets+1, 0), wantErr: "positive side"},
 		"too many non-empty buckets on the two sides": {h: manyBuckets(maxHistogramBuckets/2+1, maxHistogramBuckets/2), wantErr: "non-empty buckets", wantIs: logqlerr.ErrHistogramBucketLimit},
 		"as many as are allowed":                      {h: manyBuckets(maxHistogramBuckets, 0)},
@@ -266,6 +280,33 @@ func TestHistogramMatrix_fromProtoRefusesWhatIsNotAHistogramOfAQuery(t *testing.
 			if tc.wantIs != nil {
 				require.ErrorIs(t, err, tc.wantIs)
 			}
+		})
+	}
+}
+
+// The bounds of custom buckets are finite, and checkHistogramValues says so for itself: Validate is not what keeps a
+// NaN out, as it is for a bound that is -Inf, which it lets through. A NaN is not equal to itself, so the histograms
+// that have one are not those of the same bounds, and cannot be added up.
+func TestCheckHistogramValues_customBoundsAreFinite(t *testing.T) {
+	for name, tc := range map[string]struct {
+		bounds  []float64
+		wantErr bool
+	}{
+		"finite":        {bounds: []float64{1, 10}},
+		"none":          {bounds: nil},
+		"NaN":           {bounds: []float64{math.NaN()}, wantErr: true},
+		"NaN after one": {bounds: []float64{1, math.NaN()}, wantErr: true},
+		"-Inf":          {bounds: []float64{math.Inf(-1), 1}, wantErr: true},
+		"+Inf":          {bounds: []float64{1, math.Inf(1)}, wantErr: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			// It does not go through Validate, which is the point.
+			err := checkHistogramValues(&histogram.Histogram{Schema: histogram.CustomBucketsSchema, CustomValues: tc.bounds})
+			if tc.wantErr {
+				require.ErrorContains(t, err, "not finite")
+				return
+			}
+			require.NoError(t, err)
 		})
 	}
 }

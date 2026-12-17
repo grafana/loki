@@ -218,7 +218,9 @@ func checkEncodedBuckets(p *logproto.NativeHistogram) error {
 //     in the zero bucket and in the bucket, and the sum has more of them than the two.
 //   - The buckets of an exponential schema have an index that a float can have, see bucketIndexRange. The indexes
 //     are added in 32 bits when histograms are added up, and one near the limit of them wraps around and panics.
-//   - The custom bounds are finite, as the bounds of buckets(...) are. Validate lets the first one be -Inf.
+//   - The custom bounds are finite, as the bounds of buckets(...) are. Validate lets the first one be -Inf. It refuses
+//     a NaN, but this does not rely on it: a NaN is not equal to itself, so histograms that have one are never the
+//     histograms of the same bounds.
 //   - The count is the number of observations in the buckets, with one exception. The builder puts a NaN in no
 //     exponential bucket, so the count of a histogram of those is more than its buckets hold, by the NaNs, and its
 //     sum is NaN. Validate lets any histogram with a NaN sum have more than its buckets hold, and a NaN is in the
@@ -239,7 +241,7 @@ func checkHistogramValues(h *histogram.Histogram) error {
 
 	if h.UsesCustomBuckets() {
 		for _, v := range h.CustomValues {
-			if math.IsInf(v, 0) {
+			if math.IsNaN(v) || math.IsInf(v, 0) {
 				return fmt.Errorf("custom bound %v is not finite", v)
 			}
 		}
