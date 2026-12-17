@@ -255,8 +255,18 @@ func prefetchMiddlewareForTest(
 	logger log.Logger,
 ) queryrangebase.Middleware {
 	return queryrangebase.MiddlewareFunc(func(next queryrangebase.Handler) queryrangebase.Handler {
-		return newLoglinePrefetchHandler(next, hp, cfg, limits, metrics, logger)
+		return newLoglinePrefetchHandler(next, hp, cfg, fixedWindowCutoff(cfg.QueryIngestersWithin), limits, metrics, logger)
 	})
+}
+
+// fixedWindowCutoff is the ingester cutoff of a store with no index progress.
+func fixedWindowCutoff(window time.Duration) func() time.Time {
+	return func() time.Time {
+		if window <= 0 {
+			return time.Time{}
+		}
+		return time.Now().Add(-window).UTC()
+	}
 }
 
 // buildStack wires prefetch + filter middleware the same way integration.go does,
