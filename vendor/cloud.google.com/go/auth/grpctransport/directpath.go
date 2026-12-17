@@ -21,6 +21,7 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -68,13 +69,6 @@ var (
 	metadataUDProviderHost string
 	metadataUDProvider     *internal.ComputeUniverseDomainProvider
 )
-
-func resetMetadataUniverseDomainCache() {
-	metadataUDProviderMu.Lock()
-	metadataUDProviderHost = ""
-	metadataUDProvider = nil
-	metadataUDProviderMu.Unlock()
-}
 
 func fetchMetadataUniverseDomain(ctx context.Context) (string, error) {
 	host := os.Getenv("GCE_METADATA_HOST")
@@ -267,11 +261,6 @@ func checkDirectPathEnabled(endpoint string, opts *Options) (string, bool) {
 	return "", true
 }
 
-func isDirectPathEnabled(endpoint string, opts *Options) bool {
-	_, ok := checkDirectPathEnabled(endpoint, opts)
-	return ok
-}
-
 func checkDirectPathEndPoint(endpoint string) bool {
 	// Only [dns:///]host[:port] or google-c2p:/// is supported, not other schemes (e.g., "tcp://" or "unix://").
 	if strings.Contains(endpoint, "://") &&
@@ -304,16 +293,6 @@ func isTokenProviderComputeEngine(ctx context.Context, tp auth.TokenProvider) bo
 	return true
 }
 
-func isTokenProviderDirectPathCompatible(ctx context.Context, tp auth.TokenProvider, o *Options) bool {
-	if tp == nil {
-		return false
-	}
-	if o != nil && o.InternalOptions != nil && o.InternalOptions.EnableNonDefaultSAForDirectPath {
-		return true
-	}
-	return isTokenProviderComputeEngine(ctx, tp)
-}
-
 func isDirectPathXdsUsed(o *Options) bool {
 	// Method 1: Enable DirectPath xDS by env;
 	if b, _ := strconv.ParseBool(os.Getenv(enableDirectPathXdsEnvVar)); b {
@@ -330,20 +309,7 @@ func isDirectPathBoundTokenEnabled(opts *InternalOptions) bool {
 	if opts == nil {
 		return false
 	}
-	for _, ev := range opts.AllowHardBoundTokens {
-		if ev == "ALTS" {
-			return true
-		}
-	}
-	return false
-}
-
-// canUseDirectPath reports whether DirectPath can be used for the dial.
-// When DirectPath cannot be used, it optionally returns a human-readable
-// warning reason explaining the rejection.
-func canUseDirectPath(ctx context.Context, endpoint string, opts *Options, creds *auth.Credentials) (string, bool) {
-	reason, ok, _ := evaluateDirectPath(ctx, endpoint, opts, creds)
-	return reason, ok
+	return slices.Contains(opts.AllowHardBoundTokens, "ALTS")
 }
 
 func evaluateDirectPath(ctx context.Context, endpoint string, opts *Options, creds *auth.Credentials) (reason string, ok bool, isComputeToken bool) {
@@ -456,11 +422,7 @@ func (c *interconnectCredentials) NewWithMode(string) (grpccreds.Bundle, error) 
 // directPathCredentialsBundle returns the credentials bundle for a DirectPath
 // channel: TLS-only credentials over Interconnect, or the Google Default bundle
 // (with ALTS hard-bound tokens when enabled) otherwise.
-func directPathCredentialsBundle(ctx context.Context, interconnect bool, opts *Options, endpoint string, creds *auth.Credentials, perRPCCreds grpccreds.PerRPCCredentials) (grpccreds.Bundle, error) {
-	return directPathCredentialsBundleWithComputeCheck(ctx, interconnect, opts, endpoint, creds, perRPCCreds, false)
-}
-
-func directPathCredentialsBundleWithComputeCheck(ctx context.Context, interconnect bool, opts *Options, endpoint string, creds *auth.Credentials, perRPCCreds grpccreds.PerRPCCredentials, knownComputeToken bool) (grpccreds.Bundle, error) {
+func directPathCredentialsBundle(ctx context.Context, interconnect bool, opts *Options, endpoint string, creds *auth.Credentials, perRPCCreds grpccreds.PerRPCCredentials, knownComputeToken bool) (grpccreds.Bundle, error) {
 	if interconnect {
 		return newInterconnectCredentials(perRPCCreds), nil
 	}
@@ -491,11 +453,7 @@ func directPathCredentialsBundleWithComputeCheck(ctx context.Context, interconne
 func configureDirectPath(ctx context.Context, grpcOpts []grpc.DialOption, opts *Options, endpoint string, creds *auth.Credentials, metadata map[string]string) ([]grpc.DialOption, string, error) {
 	reason, ok, isComputeToken := evaluateDirectPath(ctx, endpoint, opts, creds)
 	if !ok {
-		if reason != "" && opts != nil && (isDirectPathXdsUsed(opts) || isDirectPathXdsOverInterconnectUsed(endpoint, opts)) {
-			logRateLimiter.Do(func() {
-				logDirectPathMisconfig(opts, endpoint, reason)
-			})
-		}
+		logDirectPathMisconfig(opts, endpoint, reason)
 		if isGoogleC2PEndpoint(endpoint) {
 			if reason != "" {
 				return nil, "", fmt.Errorf("grpctransport: %s", reason)
@@ -514,7 +472,7 @@ func configureDirectPath(ctx context.Context, grpcOpts []grpc.DialOption, opts *
 	if opts != nil {
 		perRPCCreds.clientUniverseDomain = opts.UniverseDomain
 	}
-	bundle, err := directPathCredentialsBundleWithComputeCheck(ctx, interconnect, opts, endpoint, creds, perRPCCreds, isComputeToken)
+	bundle, err := directPathCredentialsBundle(ctx, interconnect, opts, endpoint, creds, perRPCCreds, isComputeToken)
 	if err != nil {
 		return nil, "", err
 	}
@@ -571,5 +529,7 @@ func logDirectPathMisconfig(o *Options, endpoint, reason string) {
 	if !isDirectPathXdsUsed(o) && !isDirectPathXdsOverInterconnectUsed(endpoint, o) {
 		return
 	}
-	o.logger().Warn(reason)
+	logRateLimiter.Do(func() {
+		o.logger().Warn(reason)
+	})
 }

@@ -9,6 +9,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -37,6 +38,9 @@ type Config struct {
 func TokenSource(ctx context.Context, ts oauth2.TokenSource, config *Config) (oauth2.TokenSource, error) {
 	if len(config.Scopes) == 0 {
 		return nil, fmt.Errorf("impersonate: scopes must be provided")
+	}
+	if ctx == nil {
+		return nil, errors.New("impersonate: nil context")
 	}
 	its := impersonatedTokenSource{
 		ctx:  ctx,
@@ -91,9 +95,23 @@ func (i impersonatedTokenSource) getUniverseDomain() string {
 	return i.universeDomain
 }
 
+func disableRedirects(*http.Request, []*http.Request) error {
+	return http.ErrUseLastResponse
+}
+
+func (i impersonatedTokenSource) httpClient() *http.Client {
+	ctx := i.ctx
+	if hc, ok := ctx.Value(oauth2.HTTPClient).(*http.Client); !ok || hc == nil {
+		ctx = context.WithValue(ctx, oauth2.HTTPClient, &http.Client{
+			CheckRedirect: disableRedirects,
+		})
+	}
+	return oauth2.NewClient(ctx, i.ts)
+}
+
 // Token returns an impersonated Token.
 func (i impersonatedTokenSource) Token() (*oauth2.Token, error) {
-	hc := oauth2.NewClient(i.ctx, i.ts)
+	hc := i.httpClient()
 	reqBody := generateAccessTokenReq{
 		Delegates: i.delegates,
 		Lifetime:  i.lifetime,
