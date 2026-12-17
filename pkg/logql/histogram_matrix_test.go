@@ -299,7 +299,7 @@ func TestHistogramMatrixStepEvaluator(t *testing.T) {
 	}
 
 	t.Run("a range query has a vector for each step", func(t *testing.T) {
-		params, err := NewLiteralParams(`count_over_time({app="a"}[1m])`, histogramAt(60), histogramAt(180), time.Minute, 0, logproto.FORWARD, 100, nil, nil)
+		params, err := NewLiteralParams(`count_over_time({app="a"}[1m])`, time.Unix(60, 0), time.Unix(180, 0), time.Minute, 0, logproto.FORWARD, 100, nil, nil)
 		require.NoError(t, err)
 
 		ev, err := NewResultStepEvaluator(logqlmodel.Result{Data: m}, params)
@@ -320,7 +320,7 @@ func TestHistogramMatrixStepEvaluator(t *testing.T) {
 	})
 
 	t.Run("an instant query has one", func(t *testing.T) {
-		params, err := NewLiteralParams(`count_over_time({app="a"}[1m])`, histogramAt(60), histogramAt(60), 0, 0, logproto.FORWARD, 100, nil, nil)
+		params, err := NewLiteralParams(`count_over_time({app="a"}[1m])`, time.Unix(60, 0), time.Unix(60, 0), 0, 0, logproto.FORWARD, 100, nil, nil)
 		require.NoError(t, err)
 
 		ev := NewHistogramMatrixStepEvaluator(m[:1], params)
@@ -335,7 +335,7 @@ func TestHistogramMatrixStepEvaluator(t *testing.T) {
 
 	// The shards of a query are read together, and what they return is one vector for each step.
 	t.Run("the matrices of the shards are concatenated step by step", func(t *testing.T) {
-		params, err := NewLiteralParams(`count_over_time({app="a"}[1m])`, histogramAt(60), histogramAt(120), time.Minute, 0, logproto.FORWARD, 100, nil, nil)
+		params, err := NewLiteralParams(`count_over_time({app="a"}[1m])`, time.Unix(60, 0), time.Unix(120, 0), time.Minute, 0, logproto.FORWARD, 100, nil, nil)
 		require.NoError(t, err)
 
 		first := HistogramMatrix{{histogramSample(60_000, "a", a)}, {histogramSample(120_000, "a", a)}}
@@ -365,11 +365,11 @@ func histogramShardEngine(maxSeries int) *QueryEngine {
 func histogramShardStreams() []logproto.Stream {
 	return []logproto.Stream{
 		histogramStream(`{app="a"}`,
-			histogramTimedValue{histogramSeconds(10), "0.1"}, histogramTimedValue{histogramSeconds(20), "0.2"},
-			histogramTimedValue{histogramSeconds(70), "2.0"}),
+			timedValue{time.Unix(10, 0), "0.1"}, timedValue{time.Unix(20, 0), "0.2"},
+			timedValue{time.Unix(70, 0), "2.0"}),
 		histogramStream(`{app="b"}`,
-			histogramTimedValue{histogramSeconds(15), "5"},
-			histogramTimedValue{histogramSeconds(80), "6"}, histogramTimedValue{histogramSeconds(90), "7"}),
+			timedValue{time.Unix(15, 0), "5"},
+			timedValue{time.Unix(80, 0), "6"}, timedValue{time.Unix(90, 0), "7"}),
 	}
 }
 
@@ -402,12 +402,12 @@ func TestEngine_AHistogramAtTheRootNeedsShards(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			for _, shards := range [][]string{nil, {}} {
-				res, err := histogramPlanQuery(t, histogramShardEngine(100), query, shards, histogramAt(60), histogramAt(120), time.Minute)
+				res, err := histogramPlanQuery(t, histogramShardEngine(100), query, shards, time.Unix(60, 0), time.Unix(120, 0), time.Minute)
 				require.ErrorIs(t, err, logqlerr.ErrParse, "%v", res.Data)
 				require.ErrorContains(t, err, "a query cannot return a histogram")
 			}
 
-			res, err := histogramPlanQuery(t, histogramShardEngine(100), query, []string{"0_of_1"}, histogramAt(60), histogramAt(120), time.Minute)
+			res, err := histogramPlanQuery(t, histogramShardEngine(100), query, []string{"0_of_1"}, time.Unix(60, 0), time.Unix(120, 0), time.Minute)
 			require.NoError(t, err)
 			require.IsType(t, HistogramMatrix{}, res.Data)
 		})
@@ -415,7 +415,7 @@ func TestEngine_AHistogramAtTheRootNeedsShards(t *testing.T) {
 
 	// A query that reads the histogram has floats at its root, and it needs no shard.
 	t.Run("a reader needs none", func(t *testing.T) {
-		res, err := histogramPlanQuery(t, histogramShardEngine(100), `histogram_count(sum by (app) (histogram_over_time(`+rng+` [1m])))`, nil, histogramAt(60), histogramAt(120), time.Minute)
+		res, err := histogramPlanQuery(t, histogramShardEngine(100), `histogram_count(sum by (app) (histogram_over_time(`+rng+` [1m])))`, nil, time.Unix(60, 0), time.Unix(120, 0), time.Minute)
 		require.NoError(t, err)
 		require.IsType(t, promql.Matrix{}, res.Data)
 	})
@@ -427,12 +427,12 @@ func TestEngine_AHistogramAtTheRootNeedsShards(t *testing.T) {
 		eng := NewEngine(EngineOpts{EnableHistograms: true}, q, &fakeLimits{maxSeries: 100, timeout: time.Minute}, log.NewNopLogger())
 		const query = `sum by (app) (histogram_over_time(` + rng + ` [1m]))`
 
-		_, err := histogramPlanQuery(t, eng, query, nil, histogramAt(60), histogramAt(120), time.Minute)
+		_, err := histogramPlanQuery(t, eng, query, nil, time.Unix(60, 0), time.Unix(120, 0), time.Minute)
 		require.ErrorIs(t, err, logqlerr.ErrParse)
 		require.Zero(t, read.Load())
 
 		// The same query is read when it is a shard, so the count is one that the query has.
-		_, err = histogramPlanQuery(t, eng, query, []string{"0_of_1"}, histogramAt(60), histogramAt(120), time.Minute)
+		_, err = histogramPlanQuery(t, eng, query, []string{"0_of_1"}, time.Unix(60, 0), time.Unix(120, 0), time.Minute)
 		require.NoError(t, err)
 		require.NotZero(t, read.Load())
 	})
@@ -448,7 +448,7 @@ func TestEngine_AHistogramAtTheRootIsAHistogramMatrix(t *testing.T) {
 		"a grouped range":     `histogram_over_time(` + rng + ` [1m]) by (app)`,
 	} {
 		t.Run(name+"/range", func(t *testing.T) {
-			res, err := histogramShardQuery(t, histogramShardEngine(100), query, histogramAt(60), histogramAt(120), time.Minute)
+			res, err := histogramShardQuery(t, histogramShardEngine(100), query, time.Unix(60, 0), time.Unix(120, 0), time.Minute)
 			require.NoError(t, err)
 
 			m, ok := res.Data.(HistogramMatrix)
@@ -475,7 +475,7 @@ func TestEngine_AHistogramAtTheRootIsAHistogramMatrix(t *testing.T) {
 		})
 
 		t.Run(name+"/instant", func(t *testing.T) {
-			res, err := histogramShardQuery(t, histogramShardEngine(100), query, histogramAt(120), histogramAt(120), 0)
+			res, err := histogramShardQuery(t, histogramShardEngine(100), query, time.Unix(120, 0), time.Unix(120, 0), 0)
 			require.NoError(t, err)
 			m, ok := res.Data.(HistogramMatrix)
 			require.True(t, ok, "%T", res.Data)
@@ -485,7 +485,7 @@ func TestEngine_AHistogramAtTheRootIsAHistogramMatrix(t *testing.T) {
 	}
 
 	t.Run("a step without series is kept", func(t *testing.T) {
-		res, err := histogramShardQuery(t, histogramShardEngine(100), `sum by (app) (histogram_over_time(`+rng+` [1m]))`, histogramAt(300), histogramAt(420), time.Minute)
+		res, err := histogramShardQuery(t, histogramShardEngine(100), `sum by (app) (histogram_over_time(`+rng+` [1m]))`, time.Unix(300, 0), time.Unix(420, 0), time.Minute)
 		require.NoError(t, err)
 		m, ok := res.Data.(HistogramMatrix)
 		require.True(t, ok, "%T", res.Data)
@@ -496,17 +496,17 @@ func TestEngine_AHistogramAtTheRootIsAHistogramMatrix(t *testing.T) {
 	})
 
 	t.Run("the series limit applies to the series of all the steps", func(t *testing.T) {
-		_, err := histogramShardQuery(t, histogramShardEngine(1), `sum by (app) (histogram_over_time(`+rng+` [1m]))`, histogramAt(60), histogramAt(120), time.Minute)
+		_, err := histogramShardQuery(t, histogramShardEngine(1), `sum by (app) (histogram_over_time(`+rng+` [1m]))`, time.Unix(60, 0), time.Unix(120, 0), time.Minute)
 		require.ErrorIs(t, err, logqlerr.ErrLimit)
 
 		// One series that is in both steps is one series.
-		_, err = histogramShardQuery(t, histogramShardEngine(1), `sum by (app) (histogram_over_time({app="a"} | logfmt | unwrap duration [1m]))`, histogramAt(60), histogramAt(120), time.Minute)
+		_, err = histogramShardQuery(t, histogramShardEngine(1), `sum by (app) (histogram_over_time({app="a"} | logfmt | unwrap duration [1m]))`, time.Unix(60, 0), time.Unix(120, 0), time.Minute)
 		require.NoError(t, err)
 	})
 
 	t.Run("the flag still applies", func(t *testing.T) {
 		eng := NewEngine(EngineOpts{}, NewMockQuerier(0, nil), NoLimits, log.NewNopLogger())
-		_, err := histogramShardQuery(t, eng, `sum by (app) (histogram_over_time(`+rng+` [1m]))`, histogramAt(60), histogramAt(60), 0)
+		_, err := histogramShardQuery(t, eng, `sum by (app) (histogram_over_time(`+rng+` [1m]))`, time.Unix(60, 0), time.Unix(60, 0), 0)
 		require.ErrorIs(t, err, logqlerr.ErrParse)
 		require.ErrorContains(t, err, "-"+histogramFlagName)
 	})

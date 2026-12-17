@@ -177,7 +177,7 @@ func (cmd *dumpCommand) dumpLogsSection(ctx context.Context, offset int, sec *da
 }
 
 func (cmd *dumpCommand) dumpPostingsSection(ctx context.Context, offset int, sec *dataobj.Section) {
-	postingsSec, err := postings.Open(ctx, sec)
+	postingsSec, err := postings.Open(ctx, sec, postings.SectionRef{})
 	if err != nil {
 		exitWithErr(err)
 	}

@@ -351,7 +351,7 @@ There are two options for upgrade if you are not on version 1.3.0 and are using 
 
 OR
 
-- If you are running a single binary you only need to add this flag to your single binary command.
+- If you are running a single binary you only need to add this flag to your single-binary command.
 
 1. Add the following configuration to your ingesters command: `-ingester.normalise-tokens=true`
 1. Restart your ingesters with this config

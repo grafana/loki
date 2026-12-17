@@ -24,11 +24,23 @@ var (
 	// pages skipped".
 	StatDatasetPagesPruned = xcap.NewStatisticInt64("dataobj.dataset.pages.pruned", xcap.AggregationTypeSum)
 
-	// StatObjectsOpened* count the objects that [FromBucket] opened. The compaction state of the key
-	// picks the statistic. See [IsCompactedObjectPath].
+	// StatObjectsOpened* count the objects that [FromBucket] opened. The file metadata picks the
+	// statistic: an object that records a size-leveled compaction above level 0 counts as
+	// compacted. See [Object.SizeLeveledCompaction].
+	//
+	// The compactor records a level above 0 in the log objects and the index objects that it writes.
+	// The builders and the table of contents writer record level 0. An object that an older version
+	// wrote may record no level. The key then decides: the object counts as compacted when it is in a
+	// tenant directory, because only the older compactor wrote there.
 	//
 	// An open counts once it has read the object metadata, even when a cache served the read. A failed
 	// open counts nothing. Opening one key twice counts twice.
+	//
+	// A query that the metastore gateway serves also counts the index objects that the gateway opened
+	// for it. The gateway opens an index object once for the stream selector and once for each
+	// equality predicate with a non-empty value, so a query with such predicates counts more opens
+	// than the local read. An index lookup that the sections resolver cache answered opens nothing,
+	// and counts in the metastore statistic metastore.index.objects.resolved_from_cache.
 	StatObjectsOpenedCompacted   = xcap.NewStatisticInt64("dataobj.objects.opened.compacted", xcap.AggregationTypeSum)
 	StatObjectsOpenedUncompacted = xcap.NewStatisticInt64("dataobj.objects.opened.uncompacted", xcap.AggregationTypeSum)
 

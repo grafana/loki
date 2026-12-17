@@ -2,6 +2,7 @@ package downloads
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"path/filepath"
@@ -13,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.uber.org/atomic"
 
+	"github.com/grafana/loki/v3/pkg/storage/chunk/client"
 	"github.com/grafana/loki/v3/pkg/storage/chunk/client/local"
 	"github.com/grafana/loki/v3/pkg/storage/config"
 	"github.com/grafana/loki/v3/pkg/storage/stores/shipper/indexshipper/index"
@@ -663,6 +665,67 @@ func TestTableManager_SkipInitialQueryReadiness(t *testing.T) {
 			require.Equal(t, wantCalls+1, client.listTablesCalls)
 		})
 	}
+}
+
+type objectClientWithFailedTableRefresh struct {
+	client.ObjectClient
+	tableListCalls int
+}
+
+func (c *objectClientWithFailedTableRefresh) List(ctx context.Context, prefix, delimiter string) ([]client.StorageObject, []client.StorageCommonPrefix, error) {
+	if prefix == "" {
+		c.tableListCalls++
+		if c.tableListCalls > 1 {
+			return nil, nil, errors.New("transient table listing error")
+		}
+	}
+	return c.ObjectClient.List(ctx, prefix, delimiter)
+}
+
+func TestTableManager_PreloadUsesCachedTableNamesAfterRefreshFailure(t *testing.T) {
+	dir := t.TempDir()
+	objectsDir := filepath.Join(dir, objectsStorageDirName)
+	tableName := buildTableName(0)
+	files := setupIndexesAtPath(t, "", filepath.Join(objectsDir, tableName), 0, 1)
+	fsClient, err := local.NewFSObjectClient(local.FSConfig{Directory: objectsDir})
+	require.NoError(t, err)
+	flakyClient := &objectClientWithFailedTableRefresh{ObjectClient: fsClient}
+	storageClient := storage.NewIndexStorageClient(flakyClient, "")
+
+	tables, err := storageClient.ListTables(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, []string{tableName}, tables)
+
+	cfg := Config{
+		CacheDir:                  filepath.Join(dir, cacheDirName),
+		SyncInterval:              time.Hour,
+		CacheTTL:                  time.Hour,
+		DownloadTimeout:           time.Minute,
+		QueryReadyNumDays:         1,
+		Limits:                    &mockLimits{},
+		SkipInitialQueryReadiness: true,
+	}
+	tableRange := config.TableRange{
+		Start: 0,
+		End:   math.MaxInt64,
+		PeriodConfig: &config.PeriodConfig{
+			IndexTables: config.IndexPeriodicTableConfig{
+				PeriodicTableConfig: config.PeriodicTableConfig{
+					Prefix: indexTablePrefix,
+					Period: indexTablePeriod,
+				},
+			},
+		},
+	}
+	tm, err := NewTableManager(cfg, func(path string) (index.Index, error) {
+		return openMockIndexFile(t, path), nil
+	}, storageClient, tableRange, nil, log.NewNopLogger())
+	require.NoError(t, err)
+	t.Cleanup(tm.Stop)
+
+	require.NoError(t, tm.EnsureQueryReadiness(t.Context()))
+	require.Equal(t, 2, flakyClient.tableListCalls)
+	require.FileExists(t, filepath.Join(cfg.CacheDir, tableName, filepath.Base(files[0])))
 }
 
 // blockingIndexStorageClient blocks ListTables until its context is done.

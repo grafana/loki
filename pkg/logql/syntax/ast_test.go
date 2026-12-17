@@ -1052,38 +1052,108 @@ func mustNewPatternParser(p string) log.Stage {
 	return r
 }
 
-func Test_CanInjectVectorGrouping(t *testing.T) {
-	tests := []struct {
-		vecOp   string
-		rangeOp string
-		want    bool
-	}{
-		{OpTypeSum, OpRangeTypeBytes, true},
-		{OpTypeSum, OpRangeTypeBytesRate, true},
-		{OpTypeSum, OpRangeTypeSum, true},
-		{OpTypeSum, OpRangeTypeRate, true},
-		{OpTypeSum, OpRangeTypeCount, true},
-
-		{OpTypeSum, OpRangeTypeAvg, false},
-		{OpTypeSum, OpRangeTypeMax, false},
-		{OpTypeSum, OpRangeTypeQuantile, false},
-		{OpTypeSum, OpRangeTypeStddev, false},
-		{OpTypeSum, OpRangeTypeStdvar, false},
-		{OpTypeSum, OpRangeTypeMin, false},
-		{OpTypeSum, OpRangeTypeMax, false},
-
-		{OpTypeAvg, OpRangeTypeBytes, false},
-		{OpTypeCount, OpRangeTypeBytesRate, false},
-		{OpTypeBottomK, OpRangeTypeSum, false},
-		{OpTypeMax, OpRangeTypeRate, false},
-		{OpTypeMin, OpRangeTypeCount, false},
-		{OpTypeTopK, OpRangeTypeCount, false},
+func Test_allowedAggPairs(t *testing.T) {
+	vecOps := []string{
+		OpTypeSum, OpTypeAvg, OpTypeMax, OpTypeMin, OpTypeCount, OpTypeStddev, OpTypeStdvar,
+		OpTypeBottomK, OpTypeTopK, OpTypeSort, OpTypeSortDesc, OpTypeApproxTopK,
 	}
-	for _, tt := range tests {
-		t.Run(tt.vecOp+"_"+tt.rangeOp, func(t *testing.T) {
-			if got := CanInjectVectorGrouping(tt.vecOp, tt.rangeOp); got != tt.want {
-				t.Errorf("CanInjectVectorGrouping() = %v, want %v", got, tt.want)
+	rangeOps := []string{
+		OpRangeTypeCount, OpRangeTypeRate, OpRangeTypeRateCounter, OpRangeTypeBytes, OpRangeTypeBytesRate,
+		OpRangeTypeAvg, OpRangeTypeSum, OpRangeTypeMin, OpRangeTypeMax, OpRangeTypeStdvar, OpRangeTypeStddev,
+		OpRangeTypeQuantile, OpRangeTypeFirst, OpRangeTypeLast, OpRangeTypeAbsent, OpRangeTypeHistogram,
+	}
+	allowed := map[[2]string]bool{
+		{OpTypeSum, OpRangeTypeCount}:     true,
+		{OpTypeSum, OpRangeTypeRate}:      true,
+		{OpTypeSum, OpRangeTypeBytes}:     true,
+		{OpTypeSum, OpRangeTypeBytesRate}: true,
+		{OpTypeSum, OpRangeTypeSum}:       true,
+		{OpTypeMin, OpRangeTypeMin}:       true,
+		{OpTypeMax, OpRangeTypeMax}:       true,
+	}
+	for _, vecOp := range vecOps {
+		for _, rangeOp := range rangeOps {
+			t.Run(vecOp+"_"+rangeOp, func(t *testing.T) {
+				require.Equal(t, allowed[[2]string{vecOp, rangeOp}], allowedAggPairs(vecOp, rangeOp))
+			})
+		}
+	}
+}
+
+func TestVectorAggregationExpr_CanInjectVectorGrouping(t *testing.T) {
+	tests := map[string]struct {
+		query string
+		// want is the grouping pushed down, or nil when none is.
+		want *Grouping
+	}{
+		"sum by pushes its grouping": {
+			query: `sum by (a) (count_over_time({app="x"}[1m]))`,
+			want:  &Grouping{Groups: []string{"a"}},
+		},
+		"sum without pushes its grouping": {
+			query: `sum without (a) (rate({app="x"}[1m]))`,
+			want:  &Grouping{Groups: []string{"a"}, Without: true},
+		},
+		"sum by the unwrapped label still pushes its grouping, as before": {
+			query: `sum by (v) (sum_over_time({app="x"} | unwrap v [1m]))`,
+			want:  &Grouping{Groups: []string{"v"}},
+		},
+		"sum over a non-additive range aggregation does not push": {
+			query: `sum by (a) (max_over_time({app="x"} | unwrap v [1m]))`,
+		},
+		"min with no grouping pushes the empty by": {
+			query: `min(min_over_time({app="x"} | unwrap v [1m]))`,
+			want:  &Grouping{},
+		},
+		"min by () pushes the empty by": {
+			query: `min by () (min_over_time({app="x"} | unwrap v [1m]))`,
+			want:  &Grouping{},
+		},
+		"max by pushes its grouping": {
+			query: `max by (a, b) (max_over_time({app="x"} | unwrap v [1m]))`,
+			want:  &Grouping{Groups: []string{"a", "b"}},
+		},
+		"min without pushes its grouping": {
+			query: `min without (a) (min_over_time({app="x"} | unwrap v [1m]))`,
+			want:  &Grouping{Groups: []string{"a"}, Without: true},
+		},
+		"max without () pushes its grouping": {
+			query: `max without () (max_over_time({app="x"} | unwrap v [1m]))`,
+			want:  &Grouping{Without: true},
+		},
+		"max without the unwrapped label does not push": {
+			query: `max without (v) (max_over_time({app="x"} | unwrap v [1m]))`,
+		},
+		"min by the unwrapped label does not push": {
+			query: `min by (v) (min_over_time({app="x"} | unwrap v [1m]))`,
+		},
+		"range aggregation's own grouping wins, so nothing is pushed": {
+			query: `max by (a) (max_over_time({app="x"} | unwrap v [1m]) by (b))`,
+		},
+		"max over min_over_time does not push": {
+			query: `max by (a) (min_over_time({app="x"} | unwrap v [1m]))`,
+		},
+		"min over max_over_time does not push": {
+			query: `min by (a) (max_over_time({app="x"} | unwrap v [1m]))`,
+		},
+		"max over count_over_time does not push": {
+			query: `max by (a) (count_over_time({app="x"}[1m]))`,
+		},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			expr, err := ParseSampleExpr(tc.query)
+			require.NoError(t, err)
+			vec, ok := expr.(*VectorAggregationExpr)
+			require.True(t, ok, "expected a VectorAggregationExpr, got %T", expr)
+
+			if tc.want == nil {
+				require.False(t, vec.CanInjectVectorGrouping())
+				return
 			}
+			require.True(t, vec.CanInjectVectorGrouping())
+			require.Equal(t, tc.want.Without, vec.Grouping.Without)
+			require.ElementsMatch(t, tc.want.Groups, vec.Grouping.Groups)
 		})
 	}
 }

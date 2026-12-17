@@ -43,6 +43,7 @@ import (
 	dataobjconfig "github.com/grafana/loki/v3/pkg/dataobj/config"
 	"github.com/grafana/loki/v3/pkg/dataobj/metadata"
 	"github.com/grafana/loki/v3/pkg/dataobj/metastore"
+	"github.com/grafana/loki/v3/pkg/dataobj/metastore/gateway"
 	"github.com/grafana/loki/v3/pkg/distributor"
 	enginecompactor "github.com/grafana/loki/v3/pkg/engine/compactor"
 	"github.com/grafana/loki/v3/pkg/indexgateway"
@@ -499,6 +500,7 @@ type Loki struct {
 	querySchedulerRingManager *lokiring.RingManager
 	usageReport               *analytics.Reporter
 	indexGatewayRingManager   *lokiring.RingManager
+	indexPreloadPending       atomic.Bool
 	PartitionRingWatcher      *ring.PartitionRingWatcher
 	partitionRing             *ring.PartitionInstanceRing
 	dataObjBuilder            *dataobjbuilder.Service
@@ -515,6 +517,10 @@ type Loki struct {
 	dataObjTOCCache   *metadata.Cache
 	dataObjBucket     objstore.Bucket
 	dataObjMetastore  *metastore.ObjectMetastore
+
+	// The DataObjMetastoreGatewayClient module sets the client of the dataobj-metastore-gateway. It is nil when data
+	// objects or the client are disabled, and in a process that runs the gateway and no querier.
+	dataObjMetastoreGatewayClient *gateway.Client
 
 	// The DataObjCache module sets the metadata prefetcher. It is nil when data objects or the prefetcher are
 	// disabled.
@@ -660,7 +666,7 @@ func (t *Loki) Run(opts RunOpts) error {
 
 	t.Server.HTTP.Path("/log_level").Methods("GET", "POST").Handler(util_log.LevelHandler(&t.Cfg.Server.LogLevel))
 
-	grpc_health_v1.RegisterHealthServer(t.Server.GRPC, grpcutil.NewHealthCheck(sm))
+	grpc_health_v1.RegisterHealthServer(t.Server.GRPC, t.grpcHealthCheck(sm))
 
 	// Config endpoint adds a way to see the config and the changes compared to the defaults.
 	t.bindConfigEndpoint(opts)
@@ -748,6 +754,14 @@ func (t *Loki) Run(opts RunOpts) error {
 	return err
 }
 
+func (t *Loki) grpcHealthCheck(sm *services.Manager) *grpcutil.HealthCheck {
+	return grpcutil.NewHealthCheckFrom(grpcutil.WithManager(sm), t.indexPreloadReady)
+}
+
+func (t *Loki) indexPreloadReady(_ context.Context) bool {
+	return !t.indexPreloadPending.Load()
+}
+
 func (t *Loki) readyHandler(sm *services.Manager, shutdownRequested *atomic.Bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if shutdownRequested.Load() {
@@ -765,6 +779,11 @@ func (t *Loki) readyHandler(sm *services.Manager, shutdownRequested *atomic.Bool
 			}
 
 			http.Error(w, msg.String(), http.StatusServiceUnavailable)
+			return
+		}
+
+		if !t.indexPreloadReady(r.Context()) {
+			http.Error(w, "Index preload is in progress", http.StatusServiceUnavailable)
 			return
 		}
 
@@ -839,6 +858,7 @@ func (t *Loki) setupModuleManager() error {
 	mm.RegisterModule(Store, t.initStore, modules.UserInvisibleModule)
 	mm.RegisterModule(DataObjCache, t.initDataObjCache, modules.UserInvisibleModule)
 	mm.RegisterModule(DataObjMetastore, t.initDataObjMetastore, modules.UserInvisibleModule)
+	mm.RegisterModule(DataObjMetastoreGatewayClient, t.initDataObjMetastoreGatewayClient, modules.UserInvisibleModule)
 	mm.RegisterModule(Querier, t.initQuerier)
 	mm.RegisterModule(Ingester, t.initIngester)
 	mm.RegisterModule(IngesterQuerier, t.initIngesterQuerier, modules.UserInvisibleModule)
@@ -886,46 +906,47 @@ func (t *Loki) setupModuleManager() error {
 
 	// Add dependencies
 	deps := map[string][]string{
-		Ring:                     {RuntimeConfig, Server, MemberlistKV},
-		Analytics:                {},
-		Overrides:                {RuntimeConfig},
-		OverridesExporter:        {Overrides, Server},
-		TenantConfigs:            {RuntimeConfig},
-		Distributor:              {Ring, Server, Overrides, TenantConfigs, PatternRingClient, PatternIngesterTee, Analytics, PartitionRing, IngestLimitsFrontendRing},
-		IngestLimitsRing:         {RuntimeConfig, Server, MemberlistKV},
-		IngestLimits:             {MemberlistKV, Overrides, Server},
-		IngestLimitsFrontend:     {IngestLimitsRing, Overrides, Server, MemberlistKV},
-		IngestLimitsFrontendRing: {RuntimeConfig, Server, MemberlistKV},
-		Store:                    {Overrides, IndexGatewayRing},
-		Ingester:                 {Store, Server, MemberlistKV, TenantConfigs, Analytics, PartitionRing},
-		DataObjCache:             {},
-		DataObjMetastore:         {DataObjCache},
-		DataObjMetastoreGateway:  {Server, DataObjMetastore, RuntimeConfig, MemberlistKV},
-		Querier:                  {Store, Ring, Server, IngesterQuerier, PatternRingClient, Overrides, Analytics, CacheGenerationLoader, QuerySchedulerRing, DataObjCache, DataObjMetastore},
-		QueryFrontendTripperware: {Server, Overrides, TenantConfigs},
-		QueryFrontend:            {QueryFrontendTripperware, LoglineQueryFrontendTripperware, Analytics, CacheGenerationLoader, QuerySchedulerRing},
-		QueryScheduler:           {Server, Overrides, MemberlistKV, Analytics, QuerySchedulerRing},
-		Ruler:                    {Ring, Server, RulerStorage, RuleEvaluator, Overrides, TenantConfigs, Analytics},
-		RuleEvaluator:            {Ring, Server, Store, IngesterQuerier, Overrides, TenantConfigs, Analytics},
-		Compactor:                {Server, Overrides, MemberlistKV, Analytics},
-		IndexGateway:             {Server, Store, BloomStore, IndexGatewayRing, IndexGatewayInterceptors, Analytics},
-		BloomGateway:             {Server, BloomStore, Analytics},
-		BloomPlanner:             {Server, BloomStore, Analytics, Store},
-		BloomBuilder:             {Server, BloomStore, Analytics, Store},
-		BloomStore:               {IndexGatewayRing, BloomGatewayClient},
-		PatternRingClient:        {Server, MemberlistKV, Analytics},
-		PatternIngesterTee:       {Server, Overrides, MemberlistKV, Analytics, PatternRingClient},
-		PatternIngester:          {Server, MemberlistKV, Analytics, PatternRingClient, PatternIngesterTee, Overrides},
-		IngesterQuerier:          {Ring, PartitionRing, Overrides},
-		QuerySchedulerRing:       {Overrides, MemberlistKV},
-		IndexGatewayRing:         {Overrides, MemberlistKV},
-		PartitionRing:            {MemberlistKV, Server, Ring},
-		MemberlistKV:             {Server},
-		DataObjExplorer:          {Server},
-		DataObjBuilder:           {ScratchStore, Server, Overrides},
-		DataObjCompactionPlanner: {Server, Overrides},
-		DataObjCompactionWorker:  {ScratchStore, Server, Overrides},
-		ScratchStore:             {},
+		Ring:                          {RuntimeConfig, Server, MemberlistKV},
+		Analytics:                     {},
+		Overrides:                     {RuntimeConfig},
+		OverridesExporter:             {Overrides, Server},
+		TenantConfigs:                 {RuntimeConfig},
+		Distributor:                   {Ring, Server, Overrides, TenantConfigs, PatternRingClient, PatternIngesterTee, Analytics, PartitionRing, IngestLimitsFrontendRing},
+		IngestLimitsRing:              {RuntimeConfig, Server, MemberlistKV},
+		IngestLimits:                  {MemberlistKV, Overrides, Server},
+		IngestLimitsFrontend:          {IngestLimitsRing, Overrides, Server, MemberlistKV},
+		IngestLimitsFrontendRing:      {RuntimeConfig, Server, MemberlistKV},
+		Store:                         {Overrides, IndexGatewayRing},
+		Ingester:                      {Store, Server, MemberlistKV, TenantConfigs, Analytics, PartitionRing},
+		DataObjCache:                  {},
+		DataObjMetastore:              {DataObjCache, DataObjMetastoreGatewayClient},
+		DataObjMetastoreGateway:       {Server, DataObjMetastore, RuntimeConfig, MemberlistKV},
+		DataObjMetastoreGatewayClient: {RuntimeConfig, MemberlistKV},
+		Querier:                       {Store, Ring, Server, IngesterQuerier, PatternRingClient, Overrides, Analytics, CacheGenerationLoader, QuerySchedulerRing, DataObjCache, DataObjMetastore},
+		QueryFrontendTripperware:      {Server, Overrides, TenantConfigs},
+		QueryFrontend:                 {QueryFrontendTripperware, LoglineQueryFrontendTripperware, Analytics, CacheGenerationLoader, QuerySchedulerRing},
+		QueryScheduler:                {Server, Overrides, MemberlistKV, Analytics, QuerySchedulerRing},
+		Ruler:                         {Ring, Server, RulerStorage, RuleEvaluator, Overrides, TenantConfigs, Analytics},
+		RuleEvaluator:                 {Ring, Server, Store, IngesterQuerier, Overrides, TenantConfigs, Analytics},
+		Compactor:                     {Server, Overrides, MemberlistKV, Analytics},
+		IndexGateway:                  {Server, Store, BloomStore, IndexGatewayRing, IndexGatewayInterceptors, Analytics},
+		BloomGateway:                  {Server, BloomStore, Analytics},
+		BloomPlanner:                  {Server, BloomStore, Analytics, Store},
+		BloomBuilder:                  {Server, BloomStore, Analytics, Store},
+		BloomStore:                    {IndexGatewayRing, BloomGatewayClient},
+		PatternRingClient:             {Server, MemberlistKV, Analytics},
+		PatternIngesterTee:            {Server, Overrides, MemberlistKV, Analytics, PatternRingClient},
+		PatternIngester:               {Server, MemberlistKV, Analytics, PatternRingClient, PatternIngesterTee, Overrides},
+		IngesterQuerier:               {Ring, PartitionRing, Overrides},
+		QuerySchedulerRing:            {Overrides, MemberlistKV},
+		IndexGatewayRing:              {Overrides, MemberlistKV},
+		PartitionRing:                 {MemberlistKV, Server, Ring},
+		MemberlistKV:                  {Server},
+		DataObjExplorer:               {Server},
+		DataObjBuilder:                {ScratchStore, Server, Overrides},
+		DataObjCompactionPlanner:      {Server, Overrides},
+		DataObjCompactionWorker:       {ScratchStore, Server, Overrides},
+		ScratchStore:                  {},
 
 		LoglineIndexBuilder:             {LoglineBuilderPartitionRing, Server},
 		LoglineBuilderPartitionRing:     {MemberlistKV, Server},

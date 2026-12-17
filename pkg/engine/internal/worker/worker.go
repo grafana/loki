@@ -31,6 +31,7 @@ import (
 	"github.com/grafana/loki/v3/pkg/engine/internal/scheduler/wire"
 	"github.com/grafana/loki/v3/pkg/scratch"
 	"github.com/grafana/loki/v3/pkg/util/httpreq"
+	"github.com/grafana/loki/v3/pkg/util/rangeio"
 )
 
 // Config holds configuration options for [Worker].
@@ -100,6 +101,11 @@ type Config struct {
 	// DeletionSweepMetrics is shared by the deletion sweeps of all threads.
 	// Optional. A DeletionSweep task that deletes fails if it is nil.
 	DeletionSweepMetrics *deletion.SweepMetrics
+
+	// NewRangeIOConfig returns the range I/O config of one task. A thread calls it
+	// once for each task. Optional. Without it, a task reads with the result of
+	// [rangeio.DefaultConfig].
+	NewRangeIOConfig func() (rangeio.Config, error)
 }
 
 // Worker requests tasks from a set of [scheduler.Scheduler] instances and
@@ -215,6 +221,7 @@ func (w *Worker) run(ctx context.Context) error {
 			IndexMergeObserver:   w.config.IndexMergeObserver,
 			LogMergeObserver:     logMergeObserver,
 			DeletionSweepMetrics: w.config.DeletionSweepMetrics,
+			NewRangeIOConfig:     w.config.NewRangeIOConfig,
 
 			Metrics:    w.metrics,
 			JobManager: w.jobManager,

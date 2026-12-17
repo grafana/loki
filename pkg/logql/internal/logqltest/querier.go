@@ -11,6 +11,7 @@ import (
 
 	"github.com/grafana/loki/v3/pkg/compactor/deletion"
 	"github.com/grafana/loki/v3/pkg/compactor/deletion/deletionproto"
+	"github.com/grafana/loki/v3/pkg/dataobj/metastore"
 	"github.com/grafana/loki/v3/pkg/logql"
 	"github.com/grafana/loki/v3/pkg/querier"
 	"github.com/grafana/loki/v3/pkg/validation"
@@ -26,9 +27,14 @@ import (
 //
 // The data objects and the chunks both hold every stream, so the querier's routing alone decides
 // which one a sample comes from.
-func newScriptQuerier(t *testing.T, stores *scriptStores, dataObjQueryStart time.Time) logql.Querier {
+func newScriptQuerier(t *testing.T, stores *scriptStores, dataObjQueryStart time.Time, opts ...scriptQuerierOption) logql.Querier {
 	t.Helper()
 	chunks := stores.chunks
+
+	var o scriptQuerierOptions
+	for _, opt := range opts {
+		opt(&o)
+	}
 
 	var cfg querier.Config
 	flagext.DefaultValues(&cfg)
@@ -44,7 +50,8 @@ func newScriptQuerier(t *testing.T, stores *scriptStores, dataObjQueryStart time
 		cfg.DataObjEnabled = true
 		limits.DataObjQueryStartTime = flagext.Time(dataObjQueryStart)
 
-		store, err := querier.NewDataObjStore(chunks.store, stores.dataObjBucket, stores.dataObjMetastore, nil)
+		dataObjMetastore := metastore.NewObjectMetastore(stores.dataObjBucket, metastore.Config{}, nil, nil, o.metastoreOpts...)
+		store, err := querier.NewDataObjStore(chunks.store, stores.dataObjBucket, dataObjMetastore, nil)
 		require.NoError(t, err)
 		dataObjStore = store
 	}
@@ -56,6 +63,21 @@ func newScriptQuerier(t *testing.T, stores *scriptStores, dataObjQueryStart time
 	require.NoError(t, err)
 
 	return q
+}
+
+// scriptQuerierOptions change a script querier from its defaults. The zero value changes nothing.
+type scriptQuerierOptions struct {
+	// metastoreOpts change the metastore that resolves the data objects.
+	metastoreOpts []metastore.ObjectMetastoreOption
+}
+
+// scriptQuerierOption changes one aspect of a script querier from its default.
+type scriptQuerierOption func(*scriptQuerierOptions)
+
+// withMetastoreOptions returns the scriptQuerierOption that changes the metastore of the querier
+// with opts.
+func withMetastoreOptions(opts ...metastore.ObjectMetastoreOption) scriptQuerierOption {
+	return func(o *scriptQuerierOptions) { o.metastoreOpts = append(o.metastoreOpts, opts...) }
 }
 
 // noDeletes is a deletion.DeleteGetter with no delete requests.

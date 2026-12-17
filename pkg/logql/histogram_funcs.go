@@ -21,8 +21,6 @@ func newHistogramFuncEvaluator(
 	expr *syntax.HistogramFuncExpr,
 	q Params,
 ) (*HistogramFuncEvaluator, error) {
-	// The context is the conservative one, as label_replace has it: what the function returns is not
-	// known to keep every series that the operand has.
 	nextEvaluator, err := evFactory.NewStepEvaluator(ctx, evFactory, expr.Left, q, NodeContext{})
 	if err != nil {
 		return nil, err
@@ -31,8 +29,7 @@ func newHistogramFuncEvaluator(
 }
 
 // HistogramFuncEvaluator evaluates histogram_quantile, histogram_quantiles, histogram_fraction,
-// histogram_count, histogram_sum and histogram_avg. They use the functions that PromQL uses, so a
-// quantile or a fraction is interpolated in the same way, and returns the same value, as in Prometheus.
+// histogram_count, histogram_sum and histogram_avg. They use the functions that PromQL uses.
 //
 // The series of the result have the labels of the series of the histograms, and histogram_quantiles adds
 // the label of the quantile. The annotations that PromQL returns, for example when the histogram has no
@@ -40,9 +37,7 @@ func newHistogramFuncEvaluator(
 type HistogramFuncEvaluator struct {
 	nextEvaluator StepEvaluator
 	expr          *syntax.HistogramFuncExpr
-
-	// err is the error of the function itself. The error of the operand is returned by the operand.
-	err error
+	err           error
 }
 
 func (e *HistogramFuncEvaluator) Next() (bool, int64, StepResult) {
@@ -62,8 +57,7 @@ func (e *HistogramFuncEvaluator) Next() (bool, int64, StepResult) {
 	out := make(promql.Vector, 0, size)
 	for _, s := range vec {
 		if s.H == nil {
-			// The parser only allows a histogram as the operand, so this is not a query that can be written.
-			// It is a client error, as the query is what is wrong, and it is the same on every retry.
+			// The parser only allows a histogram as the operand.
 			e.err = fmt.Errorf("%w: %s needs a histogram", logqlerr.ErrParse, e.expr.Operation)
 			return false, 0, SampleVector{}
 		}
@@ -79,8 +73,7 @@ func (e *HistogramFuncEvaluator) Next() (bool, int64, StepResult) {
 // checkQuantileLabel fails when histogram_quantiles made two series of one with the same labels. The label of the
 // quantile replaces a label of the series that has its name, as it does in PromQL, so series that differ only in
 // that label become the same one, which PromQL fails at as well. The parser cannot see it, the labels of the
-// series are not known until the query is evaluated. It is a client error, as the query and its data are what
-// is wrong, and it is the same on every retry.
+// series are not known until the query is evaluated.
 func (e *HistogramFuncEvaluator) checkQuantileLabel(in, out promql.Vector) error {
 	if e.expr.Operation != syntax.OpHistogramQuantiles {
 		return nil

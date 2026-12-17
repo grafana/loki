@@ -30,10 +30,7 @@ import (
 var DefaultTocBuilderConfig = logsobj.BuilderBaseConfig{
 	TargetObjectSize:  32 * 1024 * 1024,
 	TargetPageSize:    4 * 1024 * 1024,
-	BufferSize:        32 * 1024 * 1024, // 8x page size
-	TargetSectionSize: 4 * 1024 * 1024,  // object size / 8
-
-	SectionStripeMergeLimit: 2,
+	TargetSectionSize: 4 * 1024 * 1024, // object size / 8
 }
 
 // DefaultTocWriterBackoffConfig is the retry policy of a ToC change. It makes
@@ -515,7 +512,7 @@ func (m *TableOfContentsWriter) applyChange(ctx context.Context, op tocOp, tenan
 	}()
 
 	tocPath := TableOfContentsPath(tenant, window)
-	builder, err := indexobj.NewBuilder(tenant, m.builderCfg, nil, m.builderMetrics, nil)
+	builder, err := indexobj.NewBuilder(tenant, m.builderCfg, nil, m.builderMetrics, nil, dataobj.Uncompacted)
 	if err != nil {
 		return err
 	}

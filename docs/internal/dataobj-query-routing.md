@@ -72,20 +72,38 @@ is working on:
 ## How time splitting changes
 
 When splitting is on, a query that prefers data objects gets a split interval of at least the
-minimum split interval. The setting `-querier.dataobj-min-split-interval` sets it. The default is 12
-hours, the window that one Table of Contents file of the metastore covers. The query-frontend rounds
-a longer interval up to a multiple of the minimum. Splitting is on unless every tenant of the query
+minimum split interval, except in the range query case below. The setting
+`-querier.dataobj-min-split-interval` sets the minimum. The default is 12 hours, the window that one
+Table of Contents file of the metastore covers. Except in that case, the query-frontend rounds a
+longer interval up to a multiple of the minimum. Splitting is on unless every tenant of the query
 turns it off. A query of several tenants uses the smallest interval above 0 among them. The step
 alignment and the ingester window work as for any other query. An instant query uses the same
 interval for the split of its range vector.
 
-A range query cuts its time range at UTC multiples of the interval. An instant query cuts its range
-vector back from its evaluation time. Its cut points align to UTC only when
-`-querier.instant-metric-query-split-align` is on, and only if the query has no `offset`, or an
-`offset` that is a multiple of the interval. Otherwise, a sub-query can span two metastore windows.
-A minimum split interval that is not a multiple of 12 hours can have the same effect. This holds for
-both kinds of query. The interval is a multiple of the minimum, so it is not always a multiple of 12
-hours.
+A range query cuts its time range at UTC multiples of the interval, except when the interval is no
+longer than the step. An instant query cuts its range vector back from its evaluation time. Its cut
+points align to UTC only when `-querier.instant-metric-query-split-align` is on, and only if the
+query has no `offset`, or an `offset` that is a multiple of the interval. Otherwise, a sub-query can
+span two metastore windows. A minimum split interval that is not a multiple of 12 hours can have the
+same effect. This holds for both kinds of query. Apart from the range query case below, the interval
+is a multiple of the minimum, so it is not always a multiple of 12 hours.
+
+The query-frontend skips the rounding up to a multiple of the minimum split interval, and the raise
+to the minimum, when both of these hold:
+
+- every range vector is shorter than the step;
+- the step is at least the smallest value above 0 of `-querier.split-queries-by-interval` among the
+  tenants.
+
+The query-frontend skips them to avoid reading the gaps between steps. When every range vector is
+shorter than the step, the range vectors of two steps do not touch. The query needs no data from the
+gap between them, but a split of several steps would read it. When the interval is no longer than
+the step, a range query gets one split per step. That split reads only its range vector. The raise
+to the minimum and the rounding up can make the interval longer than the step. Each split would then
+cover several steps. With a step shorter than the smallest value above 0 of
+`-querier.split-queries-by-interval`, a split covers several steps whatever the rounding. When the
+query-frontend skips the rounding, the interval can be shorter than the minimum split interval, and
+it need not be a multiple of it.
 
 Time splitting runs before sharding, so the query-frontend cannot yet see the sub-queries that the
 queriers will receive. It predicts from the whole query. It treats the query as data-object shaped

@@ -78,14 +78,27 @@ func TestFanOutHandler_Do(t *testing.T) {
 		return fmt.Sprintf(`{"status":"success","data":{"resultType":"streams","result":[{"stream":{"app":"test"},"values":[["1000000000","line"]]}],"stats":{"summary":%s,"querier":{"querierExecTime":%v}}}}`, summary, querierWallTime)
 	}
 
-	// statRatio returns the count and the sum of the observed ratios of a stat.
-	statRatio := func(t *testing.T, handler *FanOutHandler, stat, primaryBucket, queriersLoadStatus, resultCacheStatus string) (uint64, float64) {
+	// statRatio returns the count and the sum of the observed ratios of a stat, bucketed by the
+	// primary value of primaryBucketStat. It also checks the label names of the series.
+	statRatio := func(t *testing.T, handler *FanOutHandler, stat, primaryBucketStat, primaryBucket, queriersLoadStatus, resultCacheStatus string) (uint64, float64) {
 		t.Helper()
 
-		ratio, err := handler.metrics.secondaryBackendStatsRatio.GetMetricWithLabelValues(routeName, stat, primaryBucket, queriersLoadStatus, resultCacheStatus)
+		ratio, err := handler.metrics.secondaryBackendStatsRatio.GetMetricWithLabelValues(routeName, stat, primaryBucketStat, primaryBucket, queriersLoadStatus, resultCacheStatus)
 		require.NoError(t, err)
 		var observed dto.Metric
 		require.NoError(t, ratio.(prometheus.Metric).Write(&observed))
+		labels := map[string]string{}
+		for _, label := range observed.GetLabel() {
+			labels[label.GetName()] = label.GetValue()
+		}
+		require.Equal(t, map[string]string{
+			"route":                routeName,
+			"stat":                 stat,
+			"primary_bucket_stat":  primaryBucketStat,
+			"primary_bucket":       primaryBucket,
+			"queriers_load_status": queriersLoadStatus,
+			"result_cache_status":  resultCacheStatus,
+		}, labels)
 		return observed.GetHistogram().GetSampleCount(), observed.GetHistogram().GetSampleSum()
 	}
 
@@ -191,11 +204,14 @@ func TestFanOutHandler_Do(t *testing.T) {
 			"exec_time":         {primaryBucket: "1s_to_5s", expectedRatio: 0.5},
 			"querier_wall_time": {primaryBucket: "10s_to_30s", expectedRatio: 0.25},
 		} {
-			count, sum := statRatio(t, handler, stat, tc.primaryBucket, "both_idle", "both_miss")
+			count, sum := statRatio(t, handler, stat, stat, tc.primaryBucket, "both_idle", "both_miss")
 			require.Equal(t, uint64(1), count, stat)
 			require.InDelta(t, tc.expectedRatio, sum, 1e-9, stat)
 		}
-		require.Equal(t, 3, prom_testutil.CollectAndCount(handler.metrics.secondaryBackendStatsRatio))
+		count, sum := statRatio(t, handler, "exec_time", "bytes_processed", "less_than_1gb", "both_idle", "both_miss")
+		require.Equal(t, uint64(1), count)
+		require.InDelta(t, 0.5, sum, 1e-9)
+		require.Equal(t, 4, prom_testutil.CollectAndCount(handler.metrics.secondaryBackendStatsRatio))
 	})
 
 	for name, tc := range map[string]struct {
@@ -227,7 +243,7 @@ func TestFanOutHandler_Do(t *testing.T) {
 
 			require.NoError(t, err)
 			require.Eventually(t, func() bool { return comparedCount(handler, secondary, comparisonMatch, "") == 1 }, 5*time.Second, 10*time.Millisecond)
-			count, sum := statRatio(t, handler, "querier_wall_time", tc.bucket, "both_idle", "both_miss")
+			count, sum := statRatio(t, handler, "querier_wall_time", "querier_wall_time", tc.bucket, "both_idle", "both_miss")
 			require.Equal(t, uint64(1), count)
 			require.InDelta(t, 1, sum, 1e-9)
 			require.Equal(t, 1, prom_testutil.CollectAndCount(handler.metrics.secondaryBackendStatsRatio))
@@ -266,10 +282,49 @@ func TestFanOutHandler_Do(t *testing.T) {
 
 			require.NoError(t, err)
 			require.Eventually(t, func() bool { return comparedCount(handler, secondary, comparisonMatch, "") == 1 }, 5*time.Second, 10*time.Millisecond)
-			count, sum := statRatio(t, handler, tc.stat, tc.bucket, "both_idle", "both_miss")
+			count, sum := statRatio(t, handler, tc.stat, tc.stat, tc.bucket, "both_idle", "both_miss")
 			require.Equal(t, uint64(1), count)
 			require.InDelta(t, 1, sum, 1e-9)
-			require.Equal(t, 1, prom_testutil.CollectAndCount(handler.metrics.secondaryBackendStatsRatio))
+			expectedSeries := 1
+			if tc.stat == "exec_time" {
+				expectedSeries = 2
+			}
+			require.Equal(t, expectedSeries, prom_testutil.CollectAndCount(handler.metrics.secondaryBackendStatsRatio))
+		})
+	}
+
+	for name, tc := range map[string]struct {
+		primarySummary, secondarySummary string
+		bucket                           string
+		expectedRatio                    float64
+		expectedSeries                   int
+	}{
+		"puts the execution time ratio in the bucket of the primary bytes and not of the secondary bytes": {
+			primarySummary:   `{"totalBytesProcessed":50000000000,"execTime":1}`,
+			secondarySummary: `{"totalBytesProcessed":500000000,"execTime":1}`,
+			bucket:           "10gb_to_100gb", expectedRatio: 1, expectedSeries: 3,
+		},
+		"puts the execution time ratio in the zero bucket and skips the bytes ratio when the primary processed no bytes": {
+			primarySummary:   `{"execTime":2}`,
+			secondarySummary: `{"totalBytesProcessed":500000000,"execTime":1}`,
+			bucket:           "zero", expectedRatio: 0.5, expectedSeries: 2,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			secondary := newTestBackend(t, "backend-2", RoleSecondary, 0, http.StatusOK, bodyWithSummary(tc.secondarySummary, 0))
+			handler := newHandler(staticComparator{summary: &comparator.ComparisonSummary{}},
+				newTestBackend(t, "backend-1", RolePrimary, 0, http.StatusOK, bodyWithSummary(tc.primarySummary, 0)),
+				secondary,
+			)
+
+			_, err := handler.Do(user.InjectOrgID(t.Context(), tenantID), req)
+
+			require.NoError(t, err)
+			require.Eventually(t, func() bool { return comparedCount(handler, secondary, comparisonMatch, "") == 1 }, 5*time.Second, 10*time.Millisecond)
+			count, sum := statRatio(t, handler, "exec_time", "bytes_processed", tc.bucket, "both_idle", "both_miss")
+			require.Equal(t, uint64(1), count)
+			require.InDelta(t, tc.expectedRatio, sum, 1e-9)
+			require.Equal(t, tc.expectedSeries, prom_testutil.CollectAndCount(handler.metrics.secondaryBackendStatsRatio))
 		})
 	}
 
@@ -305,7 +360,7 @@ func TestFanOutHandler_Do(t *testing.T) {
 
 			require.NoError(t, err)
 			require.Eventually(t, func() bool { return comparedCount(handler, secondary, comparisonMatch, "") == 1 }, 5*time.Second, 10*time.Millisecond)
-			count, sum := statRatio(t, handler, "bytes_processed", "less_than_1gb", tc.expectedLoad, tc.expectedCache)
+			count, sum := statRatio(t, handler, "bytes_processed", "bytes_processed", "less_than_1gb", tc.expectedLoad, tc.expectedCache)
 			require.Equal(t, uint64(1), count)
 			require.InDelta(t, 0.5, sum, 1e-9)
 		})
@@ -336,7 +391,7 @@ func TestFanOutHandler_Do(t *testing.T) {
 
 		require.NoError(t, err)
 		require.Eventually(t, func() bool { return comparedCount(handler, secondary, comparisonFailed, "http_4xx") == 1 }, 5*time.Second, 10*time.Millisecond)
-		count, _ := statRatio(t, handler, "bytes_processed", "less_than_1gb", "both_idle", "both_miss")
+		count, _ := statRatio(t, handler, "bytes_processed", "bytes_processed", "less_than_1gb", "both_idle", "both_miss")
 		require.Zero(t, count)
 		require.Contains(t, logs.String(), "secondary_err=")
 		require.Contains(t, logs.String(), "desc = invalid query")
@@ -405,7 +460,7 @@ func TestFanOutHandler_Do(t *testing.T) {
 		} {
 			require.Contains(t, output, expected)
 		}
-		count, sum := statRatio(t, handler, "bytes_processed", "less_than_1gb", "both_idle", "both_miss")
+		count, sum := statRatio(t, handler, "bytes_processed", "bytes_processed", "less_than_1gb", "both_idle", "both_miss")
 		require.Equal(t, uint64(1), count)
 		require.InDelta(t, 0.5, sum, 1e-9)
 	})
@@ -431,7 +486,7 @@ func TestFanOutHandler_Do(t *testing.T) {
 
 		require.NoError(t, err)
 		require.Eventually(t, func() bool { return comparedCount(handler, secondary, comparisonMatch, "") == 1 }, 5*time.Second, 10*time.Millisecond)
-		count, sum := statRatio(t, handler, "bytes_processed", "less_than_1gb", "both_idle", "both_miss")
+		count, sum := statRatio(t, handler, "bytes_processed", "bytes_processed", "less_than_1gb", "both_idle", "both_miss")
 		require.Equal(t, uint64(1), count)
 		require.InDelta(t, 0.5, sum, 1e-9)
 	})

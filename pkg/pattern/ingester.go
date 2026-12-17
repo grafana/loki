@@ -28,6 +28,7 @@ import (
 	"github.com/grafana/loki/v3/pkg/pattern/clientpool"
 	"github.com/grafana/loki/v3/pkg/pattern/drain"
 	"github.com/grafana/loki/v3/pkg/pattern/iter"
+	"github.com/grafana/loki/v3/pkg/storage/chunk"
 	"github.com/grafana/loki/v3/pkg/util"
 	util_log "github.com/grafana/loki/v3/pkg/util/log"
 )
@@ -52,6 +53,9 @@ type Config struct {
 	PatternSampleInterval time.Duration         `yaml:"pattern_sample_interval,omitempty" doc:"description=The time resolution for pattern samples within chunks."`
 	VolumeThreshold       float64               `yaml:"volume_threshold,omitempty" doc:"description=The threshold for filtering patterns by volume. Only patterns representing the top X% of log volume will be persisted (0-1)."`
 	KafkaIngestion        KafkaIngestionConfig  `yaml:"kafka_ingestion,omitempty" category:"experimental" doc:"description=Configures consumption of log entries from Kafka."`
+
+	// ChunkFilterer filters streams returned by queries, e.g. for label-based access control.
+	ChunkFilterer chunk.RequestChunkFilterer `yaml:"-"`
 
 	// For testing.
 	factory ring_client.PoolFactory `yaml:"-"`
@@ -600,6 +604,7 @@ func (i *Ingester) GetOrCreateInstance(instanceID string) (*instance, error) { /
 			aggregationMetrics,
 			i.cfg.MetricAggregation.SamplePeriod,
 			i.cfg.VolumeThreshold,
+			i.cfg.ChunkFilterer,
 		)
 		if err != nil {
 			return nil, err

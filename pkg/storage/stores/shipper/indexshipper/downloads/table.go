@@ -480,8 +480,10 @@ func (t *table) EnsureQueryReadiness(ctx context.Context, users []tenantPreload)
 	if err != nil {
 		return err
 	}
-	err = commonIndexSet.AwaitReady(ctx, "ensure query readiness")
-	if err != nil {
+	if err := commonIndexSet.AwaitReady(ctx, "ensure query readiness"); err != nil {
+		return err
+	}
+	if err := commonIndexSet.Err(); err != nil {
 		return err
 	}
 
@@ -518,13 +520,14 @@ func (t *table) ensureUserQueryReadiness(ctx context.Context, user tenantPreload
 		return err
 	}
 
-	if created || user.selectedFiles != nil {
+	// A previous attempt can leave an existing set that is still initializing.
+	if created || user.selectedFiles != nil || !isIndexSetReady(indexSet) {
 		if err := indexSet.AwaitReady(ctx, "ensure user index readiness"); err != nil {
 			return err
 		}
-		if err := indexSet.Err(); err != nil {
-			return err
-		}
+	}
+	if err := indexSet.Err(); err != nil {
+		return err
 	}
 
 	indexSet.MarkQueryReady()

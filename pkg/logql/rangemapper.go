@@ -134,6 +134,58 @@ func (m RangeMapper) Parse(expr syntax.Expr) (bool, syntax.Expr, error) {
 	return noop, modExpr, err
 }
 
+// ParseExact is like Parse, but it does not rewrite expr when the rewritten expression can
+// have a different result than expr.
+func (m RangeMapper) ParseExact(expr syntax.Expr) (bool, syntax.Expr, error) {
+	if sampleExpr, ok := expr.(syntax.SampleExpr); ok && !m.mapsExactly(sampleExpr, nil) {
+		m.metrics.ParsedQueries.WithLabelValues(NoopKey).Inc()
+		return true, sampleExpr, nil
+	}
+	return m.Parse(expr)
+}
+
+// mapsExactly returns whether Map(expr, vectorAggrPushdown) has the same result as expr. It
+// follows the rewrite rules of Map.
+//
+// The downstream queries of a split range aggregation are merged with the vector aggregation
+// that combines the range aggregation over time, such as sum for count_over_time. A vector
+// aggregation that is pushed down to the downstream queries runs before that merge, so the
+// result is the same only when both are the same aggregation.
+func (m RangeMapper) mapsExactly(expr syntax.SampleExpr, vectorAggrPushdown *syntax.VectorAggregationExpr) bool {
+	switch e := expr.(type) {
+	case *syntax.VectorAggregationExpr:
+		if getRangeInterval(e) <= m.splitByInterval {
+			return true
+		}
+		return m.mapsExactly(e.Left, pushdownVectorAggr(e))
+	case *syntax.RangeAggregationExpr:
+		if e.Left.Interval <= m.splitByInterval {
+			return true
+		}
+		var merge string
+		switch e.Operation {
+		case syntax.OpRangeTypeSum, syntax.OpRangeTypeBytes, syntax.OpRangeTypeCount, syntax.OpRangeTypeRate, syntax.OpRangeTypeBytesRate:
+			merge = syntax.OpTypeSum
+		case syntax.OpRangeTypeMax:
+			merge = syntax.OpTypeMax
+		case syntax.OpRangeTypeMin:
+			merge = syntax.OpTypeMin
+		default:
+			// A range aggregation is not mapped until it is listed here, even if Map can split it.
+			return false
+		}
+		return vectorAggrPushdown == nil || vectorAggrPushdown.Operation == merge
+	case *syntax.BinOpExpr:
+		return m.mapsExactly(e.SampleExpr, vectorAggrPushdown) && m.mapsExactly(e.RHS, vectorAggrPushdown)
+	case *syntax.LabelReplaceExpr:
+		// The pushed down vector aggregation runs before label_replace, which can change the
+		// labels that it groups by.
+		return vectorAggrPushdown == nil && m.mapsExactly(e.Left, nil)
+	default:
+		return true
+	}
+}
+
 // Map rewrites sample expression expr and returns the resultant sample expression to be executed by the downstream engine
 // It is called recursively on the expression tree.
 // The function takes an optional vector aggregation as second argument, that
@@ -467,17 +519,8 @@ func (m RangeMapper) mapVectorAggregationExpr(expr *syntax.VectorAggregationExpr
 		return expr, nil
 	}
 
-	// In order to minimize the amount of streams on the downstream query,
-	// we can push down the outer vector aggregation to the downstream query.
-	// This does not work for `count()` and `topk()`, though.
-	// We also do not want to push down, if the inner expression is a binary operation.
-	var vectorAggrPushdown *syntax.VectorAggregationExpr
-	if _, ok := expr.Left.(*syntax.BinOpExpr); !ok && expr.Operation != syntax.OpTypeCount && expr.Operation != syntax.OpTypeTopK && expr.Operation != syntax.OpTypeSort && expr.Operation != syntax.OpTypeSortDesc {
-		vectorAggrPushdown = expr
-	}
-
 	// Split the vector aggregation's inner expression
-	lhsMapped, err := m.Map(expr.Left, vectorAggrPushdown, recorder)
+	lhsMapped, err := m.Map(expr.Left, pushdownVectorAggr(expr), recorder)
 	if err != nil {
 		return nil, err
 	}
@@ -488,6 +531,23 @@ func (m RangeMapper) mapVectorAggregationExpr(expr *syntax.VectorAggregationExpr
 		Params:    expr.Params,
 		Operation: expr.Operation,
 	}, nil
+}
+
+// pushdownVectorAggr returns the vector aggregation that Map pushes down to the downstream
+// queries of the inner expression of expr, or nil.
+func pushdownVectorAggr(expr *syntax.VectorAggregationExpr) *syntax.VectorAggregationExpr {
+	// In order to minimize the amount of streams on the downstream query,
+	// we can push down the outer vector aggregation to the downstream query.
+	// This does not work for `count()` and `topk()`, though.
+	// We also do not want to push down, if the inner expression is a binary operation.
+	if _, ok := expr.Left.(*syntax.BinOpExpr); ok {
+		return nil
+	}
+	switch expr.Operation {
+	case syntax.OpTypeCount, syntax.OpTypeTopK, syntax.OpTypeSort, syntax.OpTypeSortDesc:
+		return nil
+	}
+	return expr
 }
 
 // mapRangeAggregationExpr maps expr into a new SampleExpr with multiple downstream subqueries split by range interval

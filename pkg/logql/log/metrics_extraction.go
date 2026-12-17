@@ -41,14 +41,18 @@ type StreamSampleExtractor interface {
 	// Process extracts the sample for a log line. It returns the zero sample and
 	// false when it extracts none. A true result always carries non-nil Labels.
 	//
-	// The line is only valid until Process returns. The caller can reuse or overwrite its memory
-	// right after. So Process must not retain the line, or any portion of it.
+	// The line and structuredMetadata are valid only until Process returns, because the caller can
+	// overwrite their memory afterwards. Process must not use them, or any part of them such as a
+	// label name or value, after it returns. It must copy what it needs later. The returned sample
+	// does not alias them.
 	Process(ts int64, line UnsafeBytes, structuredMetadata labels.Labels) (ExtractedSample, bool)
 	// ProcessString extracts the sample for a log line. It returns the zero sample
 	// and false when it extracts none. A true result always carries non-nil Labels.
 	//
-	// The line is only valid until ProcessString returns. The caller can reuse or overwrite its
-	// memory right after. So ProcessString must not retain the line, or any portion of it.
+	// The line and structuredMetadata are valid only until ProcessString returns, because the
+	// caller can overwrite their memory afterwards. ProcessString must not use them, or any part of
+	// them such as a label name or value, after it returns. It must copy what it needs later. The
+	// returned sample does not alias them.
 	ProcessString(ts int64, line string, structuredMetadata labels.Labels) (ExtractedSample, bool)
 	ReferencedStructuredMetadata() bool
 }

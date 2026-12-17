@@ -126,7 +126,7 @@ A query never reads stats rows.
 A sharded query takes the shard layout of each index object from `shard_buckets`.
 If the entry has none, the query reads the layout from the stats section metadata of the index
 object.
-The query fails with `errRunShardLayouts` if the index objects that it reads disagree.
+The query fails with `streams.ErrMixedShardLayouts` if the index objects that it reads disagree.
 
 ## How an index merge cuts a run
 

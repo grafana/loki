@@ -48,21 +48,21 @@ type MetadataColumn struct {
 	Values *columnar.UTF8
 }
 
-// MetadataLabels returns the structured metadata of record i as labels. It skips a null element
-// and keeps an empty one, as [DecodeRow] does.
+// UnsafeMetadataLabels builds the structured metadata of record i into dst. It skips a null
+// element and keeps an empty one, as [DecodeRow] does. dst is empty when the record has no
+// metadata.
 //
-// MetadataLabels resets scratch and builds the labels in it. A caller that reads many records
-// passes the same scratch to each call, so no call takes a builder from a pool. The caller must
-// not use scratch in another goroutine during the call.
+// The labels in dst do not own their data. They stay valid until the next call with the same
+// scratch or the same dst. That call can overwrite their memory in place, so an earlier copy of
+// dst changes too.
 //
-// The labels own their strings, so they stay valid after the caller reclaims the memory of the
-// batch, and after the next call that uses scratch. The index i must be in the range [0, Rows).
-//
-// MetadataLabels does not check the order of the columns, because it runs once for each record.
-// The columns of Metadata must be sorted by name, as ReadRecordBatch returns them.
-func (b *RecordBatch) MetadataLabels(i int, scratch *labels.ScratchBuilder) labels.Labels {
+// The caller must not use scratch in another goroutine during the call. The index i must be in
+// [0, Rows). The columns of Metadata must be sorted by name, as ReadRecordBatch returns them.
+// UnsafeMetadataLabels does not check the order.
+func (b *RecordBatch) UnsafeMetadataLabels(i int, scratch *labels.ScratchBuilder, dst *labels.Labels) {
 	if len(b.Metadata) == 0 {
-		return labels.EmptyLabels()
+		*dst = labels.EmptyLabels()
+		return
 	}
 
 	scratch.Reset()
@@ -71,7 +71,7 @@ func (b *RecordBatch) MetadataLabels(i int, scratch *labels.ScratchBuilder) labe
 			scratch.Add(column.Name, metadataValue(column.Values.Get(i)))
 		}
 	}
-	return scratch.Labels()
+	scratch.Overwrite(dst)
 }
 
 // ReadRecordBatch reads the next records of the section that pass the predicates, at most
@@ -167,7 +167,7 @@ func (r *RowReader) newRecordBatch(rb *columnar.RecordBatch) (*RecordBatch, erro
 	}
 
 	// A section stores its metadata columns sorted by name, so this check costs one pass over the
-	// columns and no sort. It lets MetadataLabels skip the order check for each record.
+	// columns and no sort. It lets UnsafeMetadataLabels skip the order check for each record.
 	byName := func(a, b MetadataColumn) int { return cmp.Compare(a.Name, b.Name) }
 	if !slices.IsSortedFunc(batch.Metadata, byName) {
 		slices.SortStableFunc(batch.Metadata, byName)
