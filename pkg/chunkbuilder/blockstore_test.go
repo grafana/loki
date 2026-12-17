@@ -513,8 +513,7 @@ func TestBlockStore_RestoredChunksMoveToFiles(t *testing.T) {
 	}
 	s := b.tenantList()[0].streamList()[0]
 	require.GreaterOrEqual(t, len(s.chunks), 2, "finalized chunks wait for their flush")
-	cs, err := s.snapshot(0)
-	require.NoError(t, err)
+	cs := checkpointOf(t, s)
 
 	restored, m := newTestBuilder(t, cfg, testSchemaConfig("2020-10-24:v13"))
 	store, _ := newTestBlockStore(t, blockFileSize(cfg.TargetChunkSize), 100)
@@ -549,33 +548,71 @@ func TestBuilder_DiscardReleasesEveryBlock(t *testing.T) {
 	require.Zero(t, h.poison.open(), "every chunk closed its store")
 }
 
-// A checkpoint copies the stored blocks of a stream while it holds the
-// stream's lock: the chunk can be flushed, which removes its file, before the
-// checkpoint writes what it copied.
-func TestBlockStore_ASnapshotCopiesStoredBlocks(t *testing.T) {
-	cfg := testBuilderConfig(t)
-	cfg.BlockSize, cfg.TargetChunkSize = 1<<10, 4<<10
-	b, _ := newTestBuilder(t, cfg, testSchemaConfig("2020-10-24:v13"))
-	store, _ := newTestBlockStore(t, blockFileSize(cfg.TargetChunkSize), 100)
-	b.blockStores = store
-	ls := labels.FromStrings("app", "a")
-	rng := rand.New(rand.NewPCG(22, 23))
-	var lines []string
-	for i := range 20 {
-		line := fmt.Sprintf("line %d %x", i, testBlock(rng, 60))
-		lines = append(lines, line)
-		pushEntries(t, b, "tenant", ls, base, entry(base.Add(time.Duration(i)*time.Millisecond), line))
-	}
-	s := b.tenantList()[0].streamList()[0]
-	cs, err := s.snapshot(0)
+// checkpointOf returns s as a checkpoint holds it: it checkpoints s alone and
+// reads the checkpoint back.
+func checkpointOf(t *testing.T, s *stream) checkpointStream {
+	t.Helper()
+	dir := t.TempDir()
+	w, err := createCheckpoint(dir, 1, testCheckpointHeader())
 	require.NoError(t, err)
-	require.Len(t, cs.chunks, 1)
-	require.NotEmpty(t, cs.chunks[0].blocks, "the chunk cut blocks into its file")
+	require.NoError(t, s.writeCheckpoint(w, 0))
+	_, err = w.finish()
+	require.NoError(t, err)
+	_, streams := readTestCheckpoint(t, dir)
+	require.Len(t, streams, 1)
+	return streams[s.labels.String()]
+}
 
-	// The chunk is finalized and flushed, which removes its file.
-	b.finalizeAll(func(string, model.Fingerprint, model.Time) {})
-	b.enqueue("tenant", s.fp, s.oldestFrom())
-	require.NotEmpty(t, b.takeFinalized(t))
-	require.Empty(t, chunkFiles(t, store))
-	require.Equal(t, lines, chunkLines(t, cs.chunks[0], cfg))
+// A checkpoint writes the stored blocks of each stream from the block store's
+// mappings while it holds the stream's lock, so it copies nothing of them to
+// the heap, and holds what the chunks hold.
+func TestBlockStore_CheckpointsWriteStoredBlocksWithoutCopying(t *testing.T) {
+	cfg := testBuilderConfig(t)
+	cfg.BlockSize, cfg.TargetChunkSize = 64<<10, 1<<20
+	b, m := newTestBuilder(t, cfg, testSchemaConfig("2020-10-24:v13"))
+	store, _ := newTestBlockStore(t, blockFileSize(cfg.TargetChunkSize), 100)
+	store.metrics = m
+	b.blockStores = store
+	rng := rand.New(rand.NewPCG(26, 27))
+	want := map[string][]string{}
+	// About 12MB of random lines over 20 streams, which compress to about
+	// half, so the open chunks cut about 6MB of blocks into their files.
+	for st := range 20 {
+		ls := labels.FromStrings("app", fmt.Sprint(st))
+		for i := range 1200 {
+			line := fmt.Sprintf("line %d %x", i, testBlock(rng, 250))
+			want[ls.String()] = append(want[ls.String()], line)
+			pushEntries(t, b, "tenant", ls, base, entry(base.Add(time.Duration(i)*time.Millisecond), line))
+		}
+	}
+	stored := testutil.ToFloat64(m.blockStoreLiveBytes)
+	require.Greater(t, stored, float64(4<<20))
+
+	dir := t.TempDir()
+	write := func() (allocated uint64) {
+		w, err := createCheckpoint(dir, 1, testCheckpointHeader())
+		require.NoError(t, err)
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		require.NoError(t, b.writeCheckpoint(w, 0))
+		runtime.ReadMemStats(&after)
+		_, err = w.finish()
+		require.NoError(t, err)
+		return after.TotalAlloc - before.TotalAlloc
+	}
+	allocated := write()
+	if !raceEnabled {
+		// The buffers of the chunks' forms and heads, which the writer
+		// reuses, grow to the largest head once.
+		require.Less(t, allocated, uint64(1<<20), "nothing of the %.0f stored bytes is copied", stored)
+	}
+	_, streams := readTestCheckpoint(t, dir)
+	require.Len(t, streams, 20)
+	for ls, cs := range streams {
+		var got []string
+		for _, c := range cs.chunks {
+			got = append(got, chunkLines(t, c, cfg)...)
+		}
+		require.Equal(t, want[ls], got)
+	}
 }

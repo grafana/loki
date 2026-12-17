@@ -2,6 +2,7 @@ package chunkbuilder
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -173,6 +174,12 @@ type checkpointWriter struct {
 	buf       []byte
 	// version is the format version that the writer writes.
 	version uint64
+	// form, head, blocks and ends are the buffers of the chunk records,
+	// which it reuses: the chunk's form and head, its blocks, and where each
+	// part of the record's fields ends in buf (see chunk).
+	form, head bytes.Buffer
+	blocks     []checkpointBlock
+	ends       []int
 }
 
 // checkpointStats split what a checkpoint's chunks hold: the bytes of their
@@ -248,26 +255,83 @@ func (w *checkpointWriter) record(rec []byte) error {
 	return w.write(sum[:])
 }
 
-// stream writes s, then its chunks, then its pending refs.
-func (w *checkpointWriter) stream(s *checkpointStream) error {
-	if err := w.record(encodeCheckpointStream(w.buf[:0], s)); err != nil {
+// stream writes the record of s, whose chunks and pending refs the caller
+// writes next, as many as it says, with chunk and pending.
+func (w *checkpointWriter) stream(s *checkpointStream, chunks, pending int) error {
+	w.trailer.streams++
+	return w.record(encodeCheckpointStream(w.buf[:0], s, chunks, pending))
+}
+
+// pending writes the pending ref p of the stream written last.
+func (w *checkpointWriter) pending(p *pendingRef) error {
+	w.trailer.pending++
+	return w.record(encodeCheckpointPending(w.buf[:0], p))
+}
+
+// chunk writes c, a chunk of the stream written last. From version 2, it
+// writes the record in parts, so its form, its head and its blocks go to the
+// file from where they are, without being copied into one record first: the
+// blocks may be in the block store's mappings. The record is the same as
+// encodeCheckpointChunk's.
+func (w *checkpointWriter) chunk(c *checkpointChunk) error {
+	w.trailer.chunks++
+	w.stats.add(c)
+	if w.version < checkpointVersionBlocks {
+		return w.record(encodeCheckpointChunk(w.buf[:0], c, w.version))
+	}
+	// The fields between the parts that are written from where they are:
+	// before the form, before the head, then before each block.
+	buf := appendCheckpointChunkFields(w.buf[:0], c)
+	buf = binary.AppendUvarint(buf, uint64(len(c.data)))
+	ends := append(w.ends[:0], len(buf))
+	buf = binary.AppendUvarint(buf, uint64(len(c.head)))
+	ends = append(ends, len(buf))
+	buf = binary.AppendUvarint(buf, uint64(len(c.blocks)))
+	size := len(c.data) + len(c.head)
+	for i := range c.blocks {
+		if i > 0 {
+			ends = append(ends, len(buf))
+		}
+		buf = appendCheckpointBlockFields(buf, &c.blocks[i])
+		if c.blocks[i].ref == 0 {
+			size += len(c.blocks[i].data)
+		}
+	}
+	ends = append(ends, len(buf))
+	w.buf, w.ends = buf, ends
+	size += len(buf)
+
+	var lenBuf [binary.MaxVarintLen64]byte
+	if err := w.write(lenBuf[:binary.PutUvarint(lenBuf[:], uint64(size))]); err != nil {
 		return err
 	}
-	for i := range s.chunks {
-		if err := w.record(encodeCheckpointChunk(w.buf[:0], &s.chunks[i], w.version)); err != nil {
+	var sum uint32
+	part := func(b []byte) error {
+		sum = crc32.Update(sum, crc32.IEEETable, b)
+		return w.write(b)
+	}
+	from := 0
+	for i, end := range ends {
+		if err := part(buf[from:end]); err != nil {
 			return err
 		}
-		w.stats.add(&s.chunks[i])
-	}
-	for i := range s.pending {
-		if err := w.record(encodeCheckpointPending(w.buf[:0], &s.pending[i])); err != nil {
+		from = end
+		var after []byte
+		switch {
+		case i == 0:
+			after = c.data
+		case i == 1:
+			after = c.head
+		case i-2 < len(c.blocks) && c.blocks[i-2].ref == 0:
+			after = c.blocks[i-2].data
+		}
+		if err := part(after); err != nil {
 			return err
 		}
 	}
-	w.trailer.streams++
-	w.trailer.chunks += len(s.chunks)
-	w.trailer.pending += len(s.pending)
-	return nil
+	var crc [crc32.Size]byte
+	binary.LittleEndian.PutUint32(crc[:], sum)
+	return w.write(crc[:])
 }
 
 // retired writes the retired position p of the stream with key.
@@ -335,7 +399,7 @@ func appendPosition(buf []byte, p position) []byte {
 	return binary.AppendVarint(buf, int64(p.index))
 }
 
-func encodeCheckpointStream(buf []byte, s *checkpointStream) []byte {
+func encodeCheckpointStream(buf []byte, s *checkpointStream, chunks, pending int) []byte {
 	buf = append(buf, checkpointStreamKind)
 	buf = appendString(buf, s.tenant)
 	buf = appendString(buf, s.labels)
@@ -349,11 +413,34 @@ func encodeCheckpointStream(buf []byte, s *checkpointStream) []byte {
 		buf = appendString(buf, l.Name)
 		buf = appendString(buf, l.Value)
 	}
-	buf = binary.AppendUvarint(buf, uint64(len(s.chunks)))
-	return binary.AppendUvarint(buf, uint64(len(s.pending)))
+	buf = binary.AppendUvarint(buf, uint64(chunks))
+	return binary.AppendUvarint(buf, uint64(pending))
 }
 
+// encodeCheckpointChunk returns the record of c in format version, which
+// checkpointWriter.chunk writes in parts from version 2.
 func encodeCheckpointChunk(buf []byte, c *checkpointChunk, version uint64) []byte {
+	buf = appendCheckpointChunkFields(buf, c)
+	buf = binary.AppendUvarint(buf, uint64(len(c.data)))
+	buf = append(buf, c.data...)
+	buf = binary.AppendUvarint(buf, uint64(len(c.head)))
+	buf = append(buf, c.head...)
+	if version < checkpointVersionBlocks {
+		return buf
+	}
+	buf = binary.AppendUvarint(buf, uint64(len(c.blocks)))
+	for i := range c.blocks {
+		buf = appendCheckpointBlockFields(buf, &c.blocks[i])
+		if c.blocks[i].ref == 0 {
+			buf = append(buf, c.blocks[i].data...)
+		}
+	}
+	return buf
+}
+
+// appendCheckpointChunkFields appends the fields of a chunk record before its
+// form.
+func appendCheckpointChunkFields(buf []byte, c *checkpointChunk) []byte {
 	buf = append(buf, checkpointChunkKind)
 	buf = binary.AppendVarint(buf, c.period)
 	buf = append(buf, c.format)
@@ -367,28 +454,18 @@ func encodeCheckpointChunk(buf []byte, c *checkpointChunk, version uint64) []byt
 		closed = 1
 	}
 	buf = append(buf, closed)
-	buf = appendString(buf, c.reason)
-	buf = binary.AppendUvarint(buf, uint64(len(c.data)))
-	buf = append(buf, c.data...)
-	buf = binary.AppendUvarint(buf, uint64(len(c.head)))
-	buf = append(buf, c.head...)
-	if version < checkpointVersionBlocks {
-		return buf
-	}
-	buf = binary.AppendUvarint(buf, uint64(len(c.blocks)))
-	for i := range c.blocks {
-		b := &c.blocks[i]
-		buf = binary.AppendUvarint(buf, uint64(b.ref))
-		buf = binary.AppendUvarint(buf, uint64(b.n))
-		buf = binary.AppendUvarint(buf, uint64(b.numEntries))
-		buf = binary.AppendVarint(buf, b.minT)
-		buf = binary.AppendVarint(buf, b.maxT)
-		buf = binary.AppendUvarint(buf, uint64(b.uncompressedSize))
-		if b.ref == 0 {
-			buf = append(buf, b.data...)
-		}
-	}
-	return buf
+	return appendString(buf, c.reason)
+}
+
+// appendCheckpointBlockFields appends the fields of a block of a chunk record
+// before its bytes.
+func appendCheckpointBlockFields(buf []byte, b *checkpointBlock) []byte {
+	buf = binary.AppendUvarint(buf, uint64(b.ref))
+	buf = binary.AppendUvarint(buf, uint64(b.n))
+	buf = binary.AppendUvarint(buf, uint64(b.numEntries))
+	buf = binary.AppendVarint(buf, b.minT)
+	buf = binary.AppendVarint(buf, b.maxT)
+	return binary.AppendUvarint(buf, uint64(b.uncompressedSize))
 }
 
 func encodeCheckpointPending(buf []byte, p *pendingRef) []byte {

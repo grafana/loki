@@ -60,6 +60,24 @@ func testCheckpointStreams() []checkpointStream {
 	}
 }
 
+// writeStream writes s, then its chunks, then its pending refs.
+func (w *checkpointWriter) writeStream(s *checkpointStream) error {
+	if err := w.stream(s, len(s.chunks), len(s.pending)); err != nil {
+		return err
+	}
+	for i := range s.chunks {
+		if err := w.chunk(&s.chunks[i]); err != nil {
+			return err
+		}
+	}
+	for i := range s.pending {
+		if err := w.pending(&s.pending[i]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // writeTestCheckpoint writes the test checkpoint as seq in dir, and returns
 // its path.
 func writeTestCheckpoint(t *testing.T, dir string, seq uint64) string {
@@ -68,7 +86,7 @@ func writeTestCheckpoint(t *testing.T, dir string, seq uint64) string {
 	require.NoError(t, err)
 	streams := testCheckpointStreams()
 	for i := range streams {
-		require.NoError(t, w.stream(&streams[i]))
+		require.NoError(t, w.writeStream(&streams[i]))
 	}
 	require.NoError(t, w.retired(11, position{offset: 39, index: 1}))
 	require.NoError(t, w.skip(12, position{offset: 43}))
@@ -103,6 +121,33 @@ func TestCheckpointFile_RoundTrip(t *testing.T) {
 	require.NoError(t, err)
 }
 
+// A chunk record written in parts, from where its form, head and blocks are,
+// is the record that encodeCheckpointChunk encodes.
+func TestCheckpointFile_WritesChunksInParts(t *testing.T) {
+	write := func(t *testing.T, chunk func(w *checkpointWriter, c *checkpointChunk) error) []byte {
+		dir := t.TempDir()
+		w, err := createCheckpoint(dir, 1, testCheckpointHeader())
+		require.NoError(t, err)
+		for _, s := range testCheckpointStreams() {
+			require.NoError(t, w.stream(&s, len(s.chunks), 0))
+			for i := range s.chunks {
+				require.NoError(t, chunk(w, &s.chunks[i]))
+			}
+		}
+		_, err = w.finish()
+		require.NoError(t, err)
+		b, err := os.ReadFile(filepath.Join(dir, checkpointName(1)))
+		require.NoError(t, err)
+		return b
+	}
+	whole := write(t, func(w *checkpointWriter, c *checkpointChunk) error {
+		w.trailer.chunks++
+		return w.record(encodeCheckpointChunk(nil, c, checkpointVersion))
+	})
+	inParts := write(t, (*checkpointWriter).chunk)
+	require.Equal(t, whole, inParts)
+}
+
 // A start still reads a checkpoint of version 1, whose chunks hold their
 // blocks.
 func TestCheckpointFile_ReadsVersion1(t *testing.T) {
@@ -114,7 +159,7 @@ func TestCheckpointFile_ReadsVersion1(t *testing.T) {
 		for j := range streams[i].chunks {
 			streams[i].chunks[j].blocks = nil
 		}
-		require.NoError(t, w.stream(&streams[i]))
+		require.NoError(t, w.writeStream(&streams[i]))
 	}
 	_, err = w.finish()
 	require.NoError(t, err)
@@ -155,7 +200,7 @@ func TestCheckpointFile_Corrupt(t *testing.T) {
 		require.NoError(t, err)
 		s := testCheckpointStreams()[0]
 		// The stream record says two chunks; write none of them.
-		require.NoError(t, w.record(encodeCheckpointStream(nil, &s)))
+		require.NoError(t, w.record(encodeCheckpointStream(nil, &s, len(s.chunks), len(s.pending))))
 		w.trailer.streams++
 		_, err = w.finish()
 		require.NoError(t, err)

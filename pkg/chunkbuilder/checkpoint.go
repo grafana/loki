@@ -1,11 +1,9 @@
 package chunkbuilder
 
 import (
-	"bytes"
 	"fmt"
 	"maps"
 	"os"
-	"slices"
 	"time"
 
 	"github.com/go-kit/log"
@@ -126,12 +124,8 @@ func (b *builder) writeCheckpoint(w *checkpointWriter, shipped uint64) error {
 	seen := map[uint64]struct{}{}
 	for _, t := range b.tenantList() {
 		for _, s := range t.streamList() {
-			cs, err := s.snapshot(shipped)
-			if err != nil {
+			if err := s.writeCheckpoint(w, shipped); err != nil {
 				return fmt.Errorf("the stream %s of the tenant %s: %w", s.labels, t.id, err)
-			}
-			if err := w.stream(&cs); err != nil {
-				return err
 			}
 			seen[s.key] = struct{}{}
 		}
@@ -158,9 +152,12 @@ func (b *builder) writeCheckpoint(w *checkpointWriter, shipped uint64) error {
 	return nil
 }
 
-// snapshot returns s as a checkpoint holds it, under its lock. It copies the
-// chunks' data, so the checkpoint is written after the lock is released.
-func (s *stream) snapshot(shipped uint64) (checkpointStream, error) {
+// writeCheckpoint writes s to w as a checkpoint holds it, with its chunks and
+// pending refs, under its lock. It writes the chunks' blocks straight from
+// where they are, the block store's mappings or the heap, so nothing of them
+// is copied or kept once the lock is released; only the chunks' forms and
+// heads go through w's buffers, which it reuses.
+func (s *stream) writeCheckpoint(w *checkpointWriter, shipped uint64) error {
 	s.chunkMtx.Lock()
 	defer s.chunkMtx.Unlock()
 	durable, _, _ := s.durable(shipped)
@@ -170,47 +167,46 @@ func (s *stream) snapshot(shipped uint64) (checkpointStream, error) {
 		fp:      uint64(s.fp),
 		next:    s.next,
 		durable: durable,
-		last:    lastEntry{ts: s.last.ts, line: s.last.line, metadata: slices.Clone(s.last.metadata)},
-		pending: slices.Clone(s.pending),
-		chunks:  make([]checkpointChunk, 0, len(s.chunks)),
+		last:    s.last,
+	}
+	if err := w.stream(&cs, len(s.chunks), len(s.pending)); err != nil {
+		return err
 	}
 	for _, c := range s.chunks {
-		cc, err := c.snapshot()
-		if err != nil {
-			return checkpointStream{}, err
+		if err := c.writeCheckpoint(w); err != nil {
+			return err
 		}
-		cs.chunks = append(cs.chunks, cc)
 	}
-	return cs, nil
+	for i := range s.pending {
+		if err := w.pending(&s.pending[i]); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
-// snapshot returns c as a checkpoint holds it. Its stream must be locked, so
-// no push appends to it. A finalized chunk may be encoding on a flush worker,
-// which closes it, so it also holds the chunk's encodeMtx.
-func (c *chunkDesc) snapshot() (checkpointChunk, error) {
+// writeCheckpoint writes c to w as a checkpoint holds it. Its stream must be
+// locked, so no push appends to it. A finalized chunk may be encoding on a
+// flush worker, which closes it, so it also holds the chunk's encodeMtx.
+func (c *chunkDesc) writeCheckpoint(w *checkpointWriter) error {
 	if c.closed {
 		c.encodeMtx.Lock()
 		defer c.encodeMtx.Unlock()
 	}
 	// The head's checkpoint ignores write errors, so it writes to buffers,
-	// which never fail. The checkpoint holds every cut block. A block on the
-	// heap never changes, so it is written after the lock is released; one in
-	// the block store is copied first, since the stream's next chunk reuses
-	// its place once this one is finalized.
-	var data, head bytes.Buffer
-	infos, err := c.mc.SerializeForCheckpointWithoutBlocksTo(&data, &head)
+	// which never fail.
+	w.form.Reset()
+	w.head.Reset()
+	infos, err := c.mc.SerializeForCheckpointWithoutBlocksTo(&w.form, &w.head)
 	if err != nil {
-		return checkpointChunk{}, fmt.Errorf("failed to serialize a chunk: %w", err)
+		return fmt.Errorf("failed to serialize a chunk: %w", err)
 	}
-	blocks := make([]checkpointBlock, len(infos))
-	for i, b := range infos {
-		data := b.Bytes
-		if b.Ref != 0 {
-			data = bytes.Clone(data)
-		}
-		blocks[i] = checkpointBlock{n: len(data), data: data, numEntries: b.NumEntries, minT: b.MinT, maxT: b.MaxT, uncompressedSize: b.UncompressedSize}
+	blocks := w.blocks[:0]
+	for _, b := range infos {
+		blocks = append(blocks, checkpointBlock{n: len(b.Bytes), data: b.Bytes, numEntries: b.NumEntries, minT: b.MinT, maxT: b.MaxT, uncompressedSize: b.UncompressedSize})
 	}
-	return checkpointChunk{
+	w.blocks = blocks
+	return w.chunk(&checkpointChunk{
 		period:       int64(c.period.Time),
 		format:       c.format,
 		from:         c.from,
@@ -220,8 +216,8 @@ func (c *chunkDesc) snapshot() (checkpointChunk, error) {
 		start:        c.start,
 		closed:       c.closed,
 		reason:       c.reason,
-		data:         data.Bytes(),
-		head:         head.Bytes(),
+		data:         w.form.Bytes(),
+		head:         w.head.Bytes(),
 		blocks:       blocks,
-	}, nil
+	})
 }
