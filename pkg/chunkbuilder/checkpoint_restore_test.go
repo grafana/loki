@@ -11,6 +11,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/require"
+	"github.com/twmb/franz-go/pkg/kadm"
 	"github.com/twmb/franz-go/pkg/kgo"
 
 	"github.com/grafana/dskit/services"
@@ -374,6 +375,27 @@ func TestCheckpoint_BuildsTheSameChunksAsARunWithoutRestarts(t *testing.T) {
 // A restart with checkpoints resumes after the checkpoint of its stop, so it
 // consumes nothing again, while one without them consumes again from the low
 // watermark.
+// A start on a positions topic that another created, which accepts smaller
+// messages than the max record, caps its records below them, so its commits
+// fit.
+func TestService_CapsRecordsAtThePositionsTopicsMaxMessage(t *testing.T) {
+	ctx := testContext(t)
+	kafkaCfg := testKafkaConfig(t, 1)
+	cfg := testConfig(t, 0)
+	cfg.PositionsTopicCreate = false
+	positionsCfg := kafkaCfg
+	positionsCfg.Topic = cfg.positionsTopic()
+	resp, err := kadm.NewClient(newTestProducer(t, positionsCfg)).CreateTopic(ctx, 1, -1, map[string]*string{"max.message.bytes": kadm.StringPtr("1048588")}, positionsCfg.Topic)
+	require.NoError(t, err)
+	require.NoError(t, resp.Err)
+
+	s, err := newTestKafkaService(kafkaCfg, cfg, prometheus.NewRegistry())
+	require.NoError(t, err)
+	require.NoError(t, services.StartAndAwaitRunning(ctx, s))
+	t.Cleanup(func() { require.NoError(t, services.StopAndAwaitTerminated(context.Background(), s)) })
+	require.Equal(t, 1048588-positionsRecordSlack, s.committer.maxBytes)
+}
+
 func TestService_ResumesAfterItsCheckpoint(t *testing.T) {
 	for _, tc := range []struct{ checkpoints, blockStore bool }{{false, false}, {true, false}, {true, true}} {
 		checkpoints := tc.checkpoints

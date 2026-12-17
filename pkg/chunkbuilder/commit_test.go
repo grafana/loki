@@ -14,6 +14,7 @@ import (
 	"github.com/prometheus/prometheus/model/labels"
 	"github.com/stretchr/testify/require"
 	"github.com/twmb/franz-go/pkg/kadm"
+	"github.com/twmb/franz-go/pkg/kerr"
 	"github.com/twmb/franz-go/pkg/kfake"
 	"go.uber.org/atomic"
 
@@ -176,12 +177,16 @@ func TestSkipMap_Skip(t *testing.T) {
 	require.Zero(t, none.skip(1, 4, 4))
 }
 
-// fakePositions is a positionsStore in memory.
+// fakePositions is a positionsStore in memory. maxMessage is what
+// maxMessageBytes returns.
 type fakePositions struct {
-	mtx     sync.Mutex
-	records [][]byte
-	putErr  error
+	mtx        sync.Mutex
+	records    [][]byte
+	putErr     error
+	maxMessage int
 }
+
+func (p *fakePositions) maxMessageBytes(context.Context) (int, error) { return p.maxMessage, nil }
 
 func (p *fakePositions) ensure(context.Context, int32) error { return nil }
 
@@ -404,6 +409,44 @@ func TestKafkaPositions_CreatesItsTopicCompactedWithAutoCreation(t *testing.T) {
 		}
 	}
 	require.Equal(t, "compact", cleanup)
+}
+
+// A positions topic that the chunk-builder did not create may accept
+// messages of about 1MB, the cluster's default, so records are capped below
+// its max.message.bytes.
+func TestKafkaPositions_ReadsTheMaxMessageBytesOfItsTopic(t *testing.T) {
+	ctx := testContext(t)
+	_, kafkaCfg := testkafka.CreateCluster(t, 1, testTopic)
+	kafkaCfg.Topic = testTopic + ".positions"
+	resp, err := kadm.NewClient(newTestProducer(t, kafkaCfg)).CreateTopic(ctx, 1, -1, map[string]*string{"max.message.bytes": kadm.StringPtr("1048588")}, kafkaCfg.Topic)
+	require.NoError(t, err)
+	require.NoError(t, resp.Err)
+	p, err := newKafkaPositions(kafkaCfg, 0, defaultPositionsMaxBytes, time.Hour, false, prometheus.NewRegistry(), log.NewNopLogger())
+	require.NoError(t, err)
+	t.Cleanup(p.close)
+	limit, err := p.maxMessageBytes(ctx)
+	require.NoError(t, err)
+	require.Equal(t, 1048588, limit)
+	require.Equal(t, 1048588-positionsRecordSlack, recordBytesFor(limit, defaultPositionsMaxBytes))
+	require.Equal(t, 4096, recordBytesFor(limit, 4096), "a smaller max stays")
+	require.Equal(t, minPositionsMaxBytes, recordBytesFor(1024, defaultPositionsMaxBytes))
+}
+
+// A topic that refuses a record as too large makes the next records smaller,
+// so commits start again.
+func TestCommitter_ShrinksRecordsThatTheTopicRefuses(t *testing.T) {
+	cfg := testBuilderConfig(t)
+	b, _, _ := newPositionsTestBuilder(t, cfg)
+	store := &fakePositions{putErr: kerr.MessageTooLarge}
+	offsets := &fakeOffsets{committedOffset: -1}
+	next := atomic.NewInt64(0)
+	c := &committer{builder: b.builder, indexer: &indexer{}, store: store, offsets: offsets, next: next, header: positionsRecord{topic: testTopic}, maxBytes: defaultPositionsMaxBytes, committed: -1, metrics: b.metrics, logger: log.NewNopLogger()}
+	require.ErrorIs(t, c.commit(context.Background(), testNow), kerr.MessageTooLarge)
+	require.Equal(t, defaultPositionsMaxBytes/2, c.maxBytes)
+	require.Error(t, c.commit(context.Background(), testNow))
+	require.Equal(t, defaultPositionsMaxBytes/4, c.maxBytes)
+	store.putErr = nil
+	require.NoError(t, c.commit(context.Background(), testNow))
 }
 
 // TestKafkaPositions_RecoversFromATopicThatIsDeletedOrCreatedAgain checks that

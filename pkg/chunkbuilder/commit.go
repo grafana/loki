@@ -171,6 +171,9 @@ type positionsStore interface {
 	put(ctx context.Context, data []byte) error
 	// latest returns the newest record, or nil if there is none.
 	latest(ctx context.Context) ([]byte, error)
+	// maxMessageBytes returns the largest message that the topic accepts,
+	// or 0 if it cannot tell.
+	maxMessageBytes(ctx context.Context) (int, error)
 	// close releases the Kafka client.
 	close()
 }
@@ -348,6 +351,39 @@ func (p *kafkaPositions) latest(ctx context.Context) ([]byte, error) {
 	}
 }
 
+// maxMessageBytes implements positionsStore, with the topic's
+// max.message.bytes, which a topic that ensure did not create may hold at the
+// cluster's default, about 1MB.
+func (p *kafkaPositions) maxMessageBytes(ctx context.Context) (int, error) {
+	configs, err := kadm.NewClient(p.writer).DescribeTopicConfigs(ctx, p.cfg.Topic)
+	if err != nil {
+		return 0, err
+	}
+	rc, err := configs.On(p.cfg.Topic, nil)
+	if err != nil {
+		return 0, err
+	}
+	if rc.Err != nil {
+		return 0, rc.Err
+	}
+	for _, c := range rc.Configs {
+		if c.Key == "max.message.bytes" && c.Value != nil {
+			return strconv.Atoi(*c.Value)
+		}
+	}
+	return 0, nil
+}
+
+// positionsRecordSlack is the room in a message for what Kafka adds to a
+// positions record.
+const positionsRecordSlack = 64 << 10
+
+// recordBytesFor returns the largest positions record, before compression,
+// that fits a message of limit bytes, or configured if it is smaller.
+func recordBytesFor(limit, configured int) int {
+	return min(configured, max(limit-positionsRecordSlack, minPositionsMaxBytes))
+}
+
 // close implements positionsStore.
 func (p *kafkaPositions) close() {
 	p.writer.Close()
@@ -401,6 +437,12 @@ func (c *committer) commit(ctx context.Context, now time.Time) error {
 	cancel()
 	if err != nil {
 		c.metrics.positionsFailures.Inc()
+		if errors.Is(err, kerr.MessageTooLarge) && c.maxBytes > minPositionsMaxBytes {
+			// The topic accepts smaller messages than the max, so the next
+			// record drops more positions.
+			c.maxBytes = max(c.maxBytes/2, minPositionsMaxBytes)
+			level.Warn(c.logger).Log("msg", "the positions topic refused a record as too large, so the next records are smaller", "max_bytes", c.maxBytes)
+		}
 		return fmt.Errorf("failed to produce the positions record: %w", err)
 	}
 	c.metrics.positionsRecords.Inc()

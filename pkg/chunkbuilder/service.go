@@ -655,6 +655,15 @@ func (s *Service) restore(ctx context.Context) error {
 			return err
 		}
 	}
+	// A topic that the chunk-builder did not create may accept smaller
+	// messages than the max record, which would fail every commit.
+	maxBytes := s.positionsMaxBytes
+	if limit, err := store.maxMessageBytes(ctx); err != nil {
+		level.Warn(s.logger).Log("msg", "failed to read the max message size of the positions topic, so records keep their max size until the topic refuses one", "err", err)
+	} else if limit > 0 && recordBytesFor(limit, maxBytes) < maxBytes {
+		maxBytes = recordBytesFor(limit, maxBytes)
+		level.Warn(s.logger).Log("msg", "the positions topic accepts smaller messages than -chunk-builder.positions-max-bytes, so records are smaller", "max_message_bytes", limit, "max_bytes", maxBytes)
+	}
 	s.topicID = topicID
 	header := positionsRecord{topic: s.topic, topicID: topicID, partition: s.partitionID, run: s.run, group: s.consumerGroup}
 	var checkpoints *checkpointLoader
@@ -666,7 +675,7 @@ func (s *Service) restore(ctx context.Context) error {
 		}
 	}
 	var restored *restoredCheckpoint
-	s.committer, restored, err = resolveRestore(ctx, s.offsets, store, header, s.builder, s.indexer, s.next, s.positionsMaxBytes, s.startFromEnd, checkpoints, s.logger)
+	s.committer, restored, err = resolveRestore(ctx, s.offsets, store, header, s.builder, s.indexer, s.next, maxBytes, s.startFromEnd, checkpoints, s.logger)
 	s.restoredCheckpoint = restored != nil
 	return err
 }
