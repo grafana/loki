@@ -5,8 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"time"
 
-	"github.com/apache/arrow-go/v18/arrow/scalar"
 	"github.com/grafana/dskit/user"
 
 	"github.com/grafana/loki/v3/pkg/dataobj"
@@ -18,7 +18,7 @@ import (
 func forEachIndexPointer(
 	ctx context.Context,
 	object *dataobj.Object,
-	sStart, sEnd *scalar.Timestamp,
+	start, end time.Time,
 	f func(pointer indexpointers.IndexPointer),
 ) (err error) {
 	targetTenant, err := user.ExtractOrgID(ctx)
@@ -74,9 +74,9 @@ func forEachIndexPointer(
 		}
 
 		reader.Reset(indexpointers.ReaderOptions{
-			Columns: sec.Columns(),
+			ProjectedColumns: sec.Columns(),
 			Predicates: []indexpointers.Predicate{
-				indexpointers.WhereTimeRangeOverlapsWith(colMinTimestamp, colMaxTimestamp, sStart, sEnd),
+				indexpointers.WhereTimeRangeOverlapsWith(colMinTimestamp, colMaxTimestamp, start, end),
 			},
 		})
 		if err := reader.Open(ctx); err != nil {

@@ -446,13 +446,14 @@ func (m *DependencyManager) populateAggregateClusterLocked(clusterName string, u
 }
 
 func (m *DependencyManager) applyRouteConfigUpdateLocked(update *xdsresource.RouteConfigUpdate) {
-	matchVH := xdsresource.FindBestMatchingVirtualHost(m.dataplaneAuthority, update.VirtualHosts)
-	if matchVH == nil {
+	idx := xdsresource.FindBestMatchingVirtualHostIndex(m.dataplaneAuthority, update.VirtualHosts)
+	if idx == -1 {
 		err := m.annotateErrorWithNodeID(fmt.Errorf("could not find VirtualHost for %q", m.dataplaneAuthority))
 		m.routeConfigWatcher.setLastError(err)
 		m.watcher.Error(err)
 		return
 	}
+	matchVH := update.VirtualHosts[idx]
 	m.routeConfigWatcher.setLastUpdate(update)
 	m.routeConfigWatcher.extras.virtualHost = matchVH
 
@@ -976,10 +977,16 @@ type clusterRef struct {
 // map. It returns a function to unsubscribe from the cluster i.e. decrease its
 // refcount. This returned function is idempotent, meaning it can be called
 // multiple times without any additional effect. Calling Subscribe in a blocking
-// manner while handling an update will lead to a deadlock.
+// manner while handling an update will lead to a deadlock. After Close, this is
+// a no-op and returns a no-op unsubscribe function.
 func (m *DependencyManager) SubscribeToCluster(name string) func() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	// Balancers can subscribe after Close has already torn down all watchers
+	// and dropped m.watcher / m.xdsClient.
+	if m.stopped {
+		return func() {}
+	}
 
 	// If the cluster is already being tracked, increment its dynamic refcount
 	// and return.

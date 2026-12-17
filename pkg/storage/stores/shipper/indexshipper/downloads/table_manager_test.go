@@ -2,6 +2,7 @@ package downloads
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"path/filepath"
@@ -13,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.uber.org/atomic"
 
+	"github.com/grafana/loki/v3/pkg/storage/chunk/client"
 	"github.com/grafana/loki/v3/pkg/storage/chunk/client/local"
 	"github.com/grafana/loki/v3/pkg/storage/config"
 	"github.com/grafana/loki/v3/pkg/storage/stores/shipper/indexshipper/index"
@@ -64,7 +66,7 @@ func buildTestTableManager(t *testing.T, path string, tableRangeToHandle *config
 	}
 	tblManager, err := NewTableManager(cfg, func(s string) (index.Index, error) {
 		return openMockIndexFile(t, s), nil
-	}, indexStorageClient, nil, *tableRangeToHandle, nil, log.NewNopLogger())
+	}, indexStorageClient, *tableRangeToHandle, nil, log.NewNopLogger())
 	require.NoError(t, err)
 
 	return tblManager.(*tableManager), func() {
@@ -176,7 +178,7 @@ func TestTableManager_ensureQueryReadiness(t *testing.T) {
 		queryReadyNumDaysCfg int
 		queryReadinessLimits mockLimits
 		tableRangeToHandle   *config.TableRange
-		tenantFilter         TenantFilter
+		fileFilter           FileFilter
 
 		expectedQueryReadinessDoneForUsers map[string][]string
 	}{
@@ -277,24 +279,21 @@ func TestTableManager_ensureQueryReadiness(t *testing.T) {
 			},
 		},
 		{
-			name: "tenant filter by table, user index default: 2 days",
+			name: "file filter by table, user index default: 2 days",
 			queryReadinessLimits: mockLimits{
 				queryReadyIndexNumDaysDefault: 2,
 			},
 			// user1 owns its index in tables 0 and 2, user2 in table 1.
-			tenantFilter: func(table string, tenants []string) ([]string, error) {
+			fileFilter: func(table, tenant string, files []storage.IndexFile) ([]storage.IndexFile, error) {
 				owner := map[string]string{
 					buildTableName(0): "user1",
 					buildTableName(1): "user2",
 					buildTableName(2): "user1",
 				}[table]
-				var out []string
-				for _, tenant := range tenants {
-					if tenant == owner {
-						out = append(out, tenant)
-					}
+				if tenant == owner {
+					return files, nil
 				}
-				return out, nil
+				return nil, nil
 			},
 			expectedQueryReadinessDoneForUsers: map[string][]string{
 				buildTableName(0): {"user1"},
@@ -303,18 +302,18 @@ func TestTableManager_ensureQueryReadiness(t *testing.T) {
 			},
 		},
 		{
-			name: "tenant filter owns nothing, common index: 1 day, user index default: 2 days",
+			name: "file filter selects nothing, common index: 1 day, user index default: 2 days",
 			queryReadinessLimits: mockLimits{
 				queryReadyIndexNumDaysDefault: 2,
 			},
 			queryReadyNumDaysCfg: 1,
-			tenantFilter: func(_ string, _ []string) ([]string, error) {
+			fileFilter: func(_, _ string, _ []storage.IndexFile) ([]storage.IndexFile, error) {
 				return nil, nil
 			},
 			// the common index is still kept query ready.
 			expectedQueryReadinessDoneForUsers: map[string][]string{
-				buildTableName(0): nil,
-				buildTableName(1): nil,
+				buildTableName(0): {},
+				buildTableName(1): {},
 			},
 		},
 		// includes limited table range
@@ -368,7 +367,7 @@ func TestTableManager_ensureQueryReadiness(t *testing.T) {
 			resetTables()
 			tableManager.cfg.QueryReadyNumDays = tc.queryReadyNumDaysCfg
 			tableManager.cfg.Limits = &tc.queryReadinessLimits
-			tableManager.tenantFilter = tc.tenantFilter
+			tableManager.cfg.FileFilter = tc.fileFilter
 			if tc.tableRangeToHandle == nil {
 				tableManager.tableRangeToHandle = config.TableRange{
 					Start: 0, End: math.MaxInt64, PeriodConfig: &config.PeriodConfig{
@@ -453,6 +452,75 @@ func TestTableManager_loadTables(t *testing.T) {
 	verifyTables(tableManager, tables)
 }
 
+type countingUserListings struct {
+	storage.Client
+	calls int
+}
+
+func (c *countingUserListings) ListUserFiles(ctx context.Context, tableName, userID string, bypassCache bool) ([]storage.IndexFile, error) {
+	c.calls++
+	return c.Client.ListUserFiles(ctx, tableName, userID, bypassCache)
+}
+
+func TestTableManager_QueryReadinessSelectsFilesBeforePreloading(t *testing.T) {
+	ctx := context.Background()
+	tempDir := t.TempDir()
+	activeTable, otherTable := buildTableName(0), buildTableName(1)
+	for _, tableName := range []string{activeTable, otherTable} {
+		for _, user := range []string{"", "u1", "u2"} {
+			setupIndexesAtPath(t, user, filepath.Join(tempDir, objectsStorageDirName, tableName, user), 0, 2)
+		}
+	}
+
+	tm, stop := buildTestTableManager(t, tempDir, nil)
+	t.Cleanup(stop)
+	client := &countingUserListings{Client: tm.indexStorageClient}
+	tm.indexStorageClient = client
+	tm.cfg.Limits = &mockLimits{queryReadyIndexNumDaysDefault: 2}
+	keep := "u1-0"
+	filterCalls := 0
+	tm.cfg.FileFilter = func(tableName, userID string, files []storage.IndexFile) ([]storage.IndexFile, error) {
+		filterCalls++
+		if tableName == activeTable && userID == "u1" {
+			for _, file := range files {
+				if file.Name == keep {
+					return []storage.IndexFile{file}, nil
+				}
+			}
+		}
+		return nil, nil
+	}
+
+	require.NoError(t, tm.EnsureQueryReadiness(ctx))
+	require.Equal(t, 4, client.calls)
+	require.Equal(t, 4, filterCalls)
+	require.NotContains(t, tm.tables, otherTable)
+	require.NoDirExists(t, filepath.Join(tm.cfg.CacheDir, otherTable))
+	tbl := tm.tables[activeTable].(*table)
+	require.NotContains(t, tbl.indexSets, "u2")
+	require.NoDirExists(t, filepath.Join(tm.cfg.CacheDir, activeTable, "u2"))
+	require.True(t, tbl.indexSets["u1"].QueryReady())
+	require.Equal(t, []string{"0", "1", "u1-0"}, forEachNames(t, tbl, "u1"))
+
+	keep = "u1-1"
+	require.NoError(t, tm.EnsureQueryReadiness(ctx))
+	require.Equal(t, 8, client.calls)
+	require.Equal(t, 8, filterCalls)
+	require.Equal(t, []string{"0", "1", "u1-1"}, forEachNames(t, tbl, "u1"))
+
+	require.Equal(t, []string{"0", "1", "u2-0", "u2-1"}, forEachNames(t, tbl, "u2"))
+	require.False(t, tbl.indexSets["u2"].QueryReady())
+	require.Equal(t, 8, filterCalls)
+
+	evicted := tbl.indexSets["u1"]
+	keep = ""
+	tm.cfg.DropFilter = func(_ string, tenants []string) ([]string, error) { return tenants, nil }
+	require.NoError(t, tm.EnsureQueryReadiness(ctx))
+	require.NotContains(t, tbl.indexSets, "u1")
+	require.Contains(t, tbl.indexSets, "u2")
+	require.ErrorIs(t, evicted.ForEach(ctx, func(bool, index.Index) error { return nil }), errIndexSetEvicted)
+}
+
 type mockLimits struct {
 	queryReadyIndexNumDaysDefault int
 	queryReadyIndexNumDaysByUser  map[string]int
@@ -502,8 +570,11 @@ func (m *mockTable) Sync(_ context.Context) error {
 	return nil
 }
 
-func (m *mockTable) EnsureQueryReadiness(_ context.Context, userIDs []string) error {
-	m.queryReadinessDoneForUsers = userIDs
+func (m *mockTable) EnsureQueryReadiness(_ context.Context, users []tenantPreload) error {
+	m.queryReadinessDoneForUsers = make([]string, 0, len(users))
+	for _, user := range users {
+		m.queryReadinessDoneForUsers = append(m.queryReadinessDoneForUsers, user.tenantID)
+	}
 	return nil
 }
 
@@ -519,6 +590,10 @@ func (m *mockIndexStorageClient) ListTables(_ context.Context) ([]string, error)
 
 func (m *mockIndexStorageClient) ListFiles(_ context.Context, tableName string, _ bool) ([]storage.IndexFile, []string, error) {
 	return []storage.IndexFile{}, m.userIndexesInTables[tableName], nil
+}
+
+func (m *mockIndexStorageClient) ListUserFiles(_ context.Context, _, userID string, _ bool) ([]storage.IndexFile, error) {
+	return []storage.IndexFile{{Name: userID + "-0"}}, nil
 }
 
 func (m *mockIndexStorageClient) RefreshIndexTableNamesCache(_ context.Context) {}
@@ -575,7 +650,7 @@ func TestTableManager_SkipInitialQueryReadiness(t *testing.T) {
 			}
 			tm, err := NewTableManager(cfg, func(s string) (index.Index, error) {
 				return openMockIndexFile(t, s), nil
-			}, client, nil, tableRange, nil, log.NewNopLogger())
+			}, client, tableRange, nil, log.NewNopLogger())
 			require.NoError(t, err)
 			defer tm.Stop()
 
@@ -590,6 +665,67 @@ func TestTableManager_SkipInitialQueryReadiness(t *testing.T) {
 			require.Equal(t, wantCalls+1, client.listTablesCalls)
 		})
 	}
+}
+
+type objectClientWithFailedTableRefresh struct {
+	client.ObjectClient
+	tableListCalls int
+}
+
+func (c *objectClientWithFailedTableRefresh) List(ctx context.Context, prefix, delimiter string) ([]client.StorageObject, []client.StorageCommonPrefix, error) {
+	if prefix == "" {
+		c.tableListCalls++
+		if c.tableListCalls > 1 {
+			return nil, nil, errors.New("transient table listing error")
+		}
+	}
+	return c.ObjectClient.List(ctx, prefix, delimiter)
+}
+
+func TestTableManager_PreloadUsesCachedTableNamesAfterRefreshFailure(t *testing.T) {
+	dir := t.TempDir()
+	objectsDir := filepath.Join(dir, objectsStorageDirName)
+	tableName := buildTableName(0)
+	files := setupIndexesAtPath(t, "", filepath.Join(objectsDir, tableName), 0, 1)
+	fsClient, err := local.NewFSObjectClient(local.FSConfig{Directory: objectsDir})
+	require.NoError(t, err)
+	flakyClient := &objectClientWithFailedTableRefresh{ObjectClient: fsClient}
+	storageClient := storage.NewIndexStorageClient(flakyClient, "")
+
+	tables, err := storageClient.ListTables(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, []string{tableName}, tables)
+
+	cfg := Config{
+		CacheDir:                  filepath.Join(dir, cacheDirName),
+		SyncInterval:              time.Hour,
+		CacheTTL:                  time.Hour,
+		DownloadTimeout:           time.Minute,
+		QueryReadyNumDays:         1,
+		Limits:                    &mockLimits{},
+		SkipInitialQueryReadiness: true,
+	}
+	tableRange := config.TableRange{
+		Start: 0,
+		End:   math.MaxInt64,
+		PeriodConfig: &config.PeriodConfig{
+			IndexTables: config.IndexPeriodicTableConfig{
+				PeriodicTableConfig: config.PeriodicTableConfig{
+					Prefix: indexTablePrefix,
+					Period: indexTablePeriod,
+				},
+			},
+		},
+	}
+	tm, err := NewTableManager(cfg, func(path string) (index.Index, error) {
+		return openMockIndexFile(t, path), nil
+	}, storageClient, tableRange, nil, log.NewNopLogger())
+	require.NoError(t, err)
+	t.Cleanup(tm.Stop)
+
+	require.NoError(t, tm.EnsureQueryReadiness(t.Context()))
+	require.Equal(t, 2, flakyClient.tableListCalls)
+	require.FileExists(t, filepath.Join(cfg.CacheDir, tableName, filepath.Base(files[0])))
 }
 
 // blockingIndexStorageClient blocks ListTables until its context is done.
@@ -620,7 +756,7 @@ func TestTableManager_StopEndsQueryReadiness(t *testing.T) {
 	}
 	tm, err := NewTableManager(cfg, func(s string) (index.Index, error) {
 		return openMockIndexFile(t, s), nil
-	}, client, nil, tableRange, nil, log.NewNopLogger())
+	}, client, tableRange, nil, log.NewNopLogger())
 	require.NoError(t, err)
 
 	// A run with a context that is never cancelled, as the preload's would be
@@ -647,4 +783,4 @@ func TestTableManager_StopEndsQueryReadiness(t *testing.T) {
 	require.Equal(t, int32(1), client.listTablesCalls.Load())
 }
 
-func (m *mockTable) DropNotOwned(_ context.Context, _ TenantFilter) error { return nil }
+func (m *mockTable) DropNotOwned(_ context.Context, _ DropFilter) error { return nil }

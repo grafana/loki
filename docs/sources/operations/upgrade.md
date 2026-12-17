@@ -6,6 +6,6 @@ weight:
 ---
 # Manage version upgrades
 
-- [Upgrade](https://grafana.com/docs/loki/<LOKI_VERSION>/setup/upgrade/) from one Loki version to a newer version.
+- [Upgrade to community maintained Helm Charts](https://grafana.com/docs/loki/<LOKI_VERSION>/setup/upgrade/upgrade-to-community/)
 
-- [Upgrade Helm](https://grafana.com/docs/loki/<LOKI_VERSION>/setup/upgrade/) from Helm v2.x to Helm v3.x.
+- [Upgrade Loki](https://grafana.com/docs/loki/<LOKI_VERSION>/setup/upgrade/) from one Loki version to a newer version.

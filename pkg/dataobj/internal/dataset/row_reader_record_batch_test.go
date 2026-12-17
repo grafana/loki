@@ -18,7 +18,9 @@ import (
 	"github.com/grafana/loki/v3/pkg/dataobj"
 	"github.com/grafana/loki/v3/pkg/dataobj/internal/metadata/datasetmd"
 	"github.com/grafana/loki/v3/pkg/dataobj/internal/result"
+	"github.com/grafana/loki/v3/pkg/dataobj/internal/util/rangeset"
 	"github.com/grafana/loki/v3/pkg/memory"
+	"github.com/grafana/loki/v3/pkg/xcap"
 )
 
 // recordBatchTestSizes covers a record batch of one row, record batches that
@@ -471,6 +473,21 @@ func TestRowReader_ReadRecordBatch(t *testing.T) {
 		require.Equal(t, int64(len(columns)), batch.NumCols())
 	})
 
+	t.Run("returns an empty record batch with a column for the valued row range column when it is read before it is opened", func(t *testing.T) {
+		dset, columns := buildTestDataset(t)
+		r := NewRowReader(RowReaderOptions{
+			Dataset:              dset,
+			ProjectedColumns:     columns,
+			ValuedRowRangeColumn: &ValuedRowRangeColumn{Index: 0},
+		})
+		t.Cleanup(func() { require.NoError(t, r.Close()) })
+
+		var alloc memory.Allocator
+		batch, err := r.ReadRecordBatch(t.Context(), &alloc, 1)
+		require.ErrorIs(t, err, errRowReaderNotOpen)
+		require.Equal(t, int64(len(columns)+1), batch.NumCols())
+	})
+
 	t.Run("returns an error when the batch size is not positive", func(t *testing.T) {
 		dset, columns := buildTestDataset(t)
 		r := NewRowReader(RowReaderOptions{Dataset: dset, ProjectedColumns: columns})
@@ -508,6 +525,117 @@ func TestRowReader_ReadRecordBatch(t *testing.T) {
 		var alloc memory.Allocator
 		_, err := r.ReadRecordBatch(ctx, &alloc, 1)
 		require.EqualError(t, err, "context canceled")
+	})
+
+	t.Run("adds the value of the range of each row that the predicates keep, at the index of the valued row range column", func(t *testing.T) {
+		dset, columns := buildTestDataset(t)
+		opts := RowReaderOptions{
+			Dataset:          dset,
+			ProjectedColumns: []Column{columns[0]},
+			Predicates:       []Predicate{GreaterThanPredicate{Column: columns[3], Value: Int64Value(1982)}},
+			ValuedRowRangeColumn: &ValuedRowRangeColumn{Index: 1, Ranges: []ValuedRowRange{
+				{Start: 0, End: 3, Value: 100},
+				{Start: 3, End: 6, Value: 200},
+				{Start: 6, End: 10, Value: 300},
+			}},
+		}
+
+		want := [][]string{{"Jane", "100"}, {"Alice", "100"}, {"David", "200"}, {"Frank", "300"}, {"Grace", "300"}}
+		for _, size := range recordBatchTestSizes {
+			require.Equal(t, want, readAllRecordBatches(t.Context(), t, opts, size), "batch size %d", size)
+		}
+	})
+
+	t.Run("adds the valued row range column before the projected columns when its index is zero", func(t *testing.T) {
+		dset, columns := buildTestDataset(t)
+		opts := RowReaderOptions{
+			Dataset:          dset,
+			ProjectedColumns: []Column{columns[0]},
+			ValuedRowRangeColumn: &ValuedRowRangeColumn{Index: 0, Ranges: []ValuedRowRange{
+				{Start: 0, End: 4, Value: 7},
+				{Start: 4, End: 10, Value: 9},
+			}},
+		}
+
+		var want [][]string
+		for i, person := range basicReaderTestData {
+			value := "9"
+			if i < 4 {
+				value = "7"
+			}
+			want = append(want, []string{value, person.firstName})
+		}
+		for _, size := range recordBatchTestSizes {
+			require.Equal(t, want, readAllRecordBatches(t.Context(), t, opts, size), "batch size %d", size)
+		}
+	})
+
+	t.Run("returns only the rows of RowRanges, each with the value of its range, when RowRanges leave gaps", func(t *testing.T) {
+		dset, columns := buildTestDataset(t)
+		rows := rangeset.From(
+			rangeset.Range{Start: 1, End: 3},
+			rangeset.Range{Start: 4, End: 5},
+			rangeset.Range{Start: 6, End: 9},
+		)
+		opts := RowReaderOptions{
+			Dataset:          dset,
+			ProjectedColumns: []Column{columns[0]},
+			RowRanges:        &rows,
+			ValuedRowRangeColumn: &ValuedRowRangeColumn{Index: 1, Ranges: []ValuedRowRange{
+				{Start: 0, End: 2, Value: 10},
+				{Start: 2, End: 6, Value: 20},
+				{Start: 6, End: 10, Value: 30},
+			}},
+		}
+
+		want := [][]string{
+			{basicReaderTestData[1].firstName, "10"},
+			{basicReaderTestData[2].firstName, "20"},
+			{basicReaderTestData[4].firstName, "20"},
+			{basicReaderTestData[6].firstName, "30"},
+			{basicReaderTestData[7].firstName, "30"},
+			{basicReaderTestData[8].firstName, "30"},
+		}
+		for _, size := range recordBatchTestSizes {
+			require.Equal(t, want, readAllRecordBatches(t.Context(), t, opts, size), "batch size %d", size)
+		}
+	})
+
+	t.Run("returns an error when a row is in no range of the valued row range column", func(t *testing.T) {
+		dset, columns := buildTestDataset(t)
+		r := NewRowReader(RowReaderOptions{
+			Dataset:              dset,
+			ProjectedColumns:     []Column{columns[0]},
+			ValuedRowRangeColumn: &ValuedRowRangeColumn{Index: 1, Ranges: []ValuedRowRange{{Start: 0, End: 3, Value: 100}}},
+		})
+		t.Cleanup(func() { require.NoError(t, r.Close()) })
+		require.NoError(t, r.Open(t.Context()))
+
+		ctx, _ := xcap.NewCapture(t.Context(), nil)
+		ctx, region := xcap.StartRegion(ctx, "logs.Reader")
+		defer region.End()
+
+		var alloc memory.Allocator
+		_, err := r.ReadRecordBatch(ctx, &alloc, 10)
+		require.EqualError(t, err, "row 3 is in no range of the valued row range column")
+		for _, obs := range region.Observations() {
+			require.NotEqual(t, dataobj.StatDatasetPrimaryRowsRead.Name(), obs.Statistic.Name(), "a failed read must not count its record batch")
+		}
+	})
+
+	t.Run("returns an error when a row is before the first range of the valued row range column", func(t *testing.T) {
+		dset, columns := buildTestDataset(t)
+		r := NewRowReader(RowReaderOptions{
+			Dataset:              dset,
+			ProjectedColumns:     []Column{columns[0]},
+			ValuedRowRangeColumn: &ValuedRowRangeColumn{Index: 1, Ranges: []ValuedRowRange{{Start: 2, End: 5, Value: 100}}},
+		})
+		t.Cleanup(func() { require.NoError(t, r.Close()) })
+		require.NoError(t, r.Open(t.Context()))
+
+		var alloc memory.Allocator
+		_, err := r.ReadRecordBatch(t.Context(), &alloc, 10)
+		require.EqualError(t, err, "row 0 is in no range of the valued row range column")
 	})
 
 	t.Run("returns an error when it opens with a predicate that reads a nil column", func(t *testing.T) {
@@ -1357,6 +1485,15 @@ func TestRowReader_ReadRecordBatch(t *testing.T) {
 				Predicates:       []Predicate{InPredicate{Column: stream, Values: NewInt64ValueSetOf(streamRange(0, 40)...)}},
 			}, 64)
 		})
+
+		for name, predicates := range map[string][]Predicate{
+			"after a stream ID predicate": {InPredicate{Column: stream, Values: NewInt64ValueSetOf(streamRange(0, 40)...)}, containsNeedle(msg, "7x")},
+			"as the first predicate":      {containsNeedle(msg, "7x")},
+		} {
+			t.Run("when a func predicate with KeepBatch reads a column that is not projected, "+name, func(t *testing.T) {
+				requireSameStats(t, RowReaderOptions{Dataset: dset, ProjectedColumns: []Column{ts, label}, Predicates: predicates}, 64)
+			})
+		}
 
 		t.Run("when predicates read every projected column", func(t *testing.T) {
 			requireSameStats(t, RowReaderOptions{

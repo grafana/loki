@@ -201,7 +201,7 @@ func (e *crashEnv) run(t *testing.T, records []*kgo.Record, flushEvery, concurre
 		MultiObjectBuilder: NewMultiObjectBuilder(factory, int(cfg.LogsobjBuilder.TargetObjectSize), w, overrides),
 		fullAfter:          flushEvery,
 	}
-	proc := newProcessor(m, input, flushCommitter, time.Hour, 0, logger, reg)
+	proc := newProcessor(m, input, flushCommitter, testOverrides{}, time.Hour, 0, 0, logger, reg)
 
 	// Run returns an error for a crash that fails a flush, and nil for a crash
 	// that cancels the context. Both end the run.

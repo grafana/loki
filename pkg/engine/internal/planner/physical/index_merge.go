@@ -20,7 +20,7 @@ type IndexMerge struct {
 	// compacted.
 	ToCWindowStart int64
 
-	// Runs are the K piles (K ≤ max_runs_per_task) the merge consumes.
+	// Runs are the piles the merge consumes.
 	// Each RunRef is a sorted, non-overlapping sequence of SectionRefs
 	// pointing at INDEX sections (postings + stats) in object storage.
 	// The executor sources source-index paths from Runs[*].Sections[*].ObjectPath;

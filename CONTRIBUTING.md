@@ -127,8 +127,6 @@ Before marking a PR as ready for review:
 
 **Note:** A maintainer must approve and trigger CI for community contributions.
 
-**Note:** For automated agent PRs, append 🤖🤖🤖 to the PR title to opt into a dedicated agent review process.
-
 ## Dependency management
 
 Loki uses [Go modules](https://golang.org/cmd/go/#hdr-Modules__module_versions__and_more) for dependency management.

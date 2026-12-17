@@ -14,9 +14,9 @@ import (
 	"github.com/grafana/loki/v3/pkg/dataobj/internal/dataset"
 	"github.com/grafana/loki/v3/pkg/dataobj/internal/metadata/datasetmd"
 	"github.com/grafana/loki/v3/pkg/dataobj/internal/result"
-	"github.com/grafana/loki/v3/pkg/dataobj/internal/util/symbolizer"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/internal/columnar"
 	"github.com/grafana/loki/v3/pkg/util/labelpool"
+	"github.com/grafana/loki/v3/pkg/util/symbolizer"
 )
 
 // IterOption configures iteration behavior.
@@ -210,13 +210,19 @@ func decodeRow(columns []*Column, row dataset.Row, stream *Stream, sym *symboliz
 			}
 			stream.UncompressedSize = columnValue.Int64()
 
+		case ColumnTypeStartRow:
+			if ty := columnValue.Type(); ty != datasetmd.PHYSICAL_TYPE_INT64 {
+				return fmt.Errorf("invalid type %s for %s", ty, column.Type)
+			}
+			stream.StartRow = columnValue.Int64()
+
 		case ColumnTypeLabel:
 			if ty := columnValue.Type(); ty != datasetmd.PHYSICAL_TYPE_BINARY {
 				return fmt.Errorf("invalid type %s for %s", ty, column.Type)
 			}
 
 			if sym != nil {
-				labelBuilder.Add(column.Name, sym.Get(unsafeString(columnValue.Binary())))
+				labelBuilder.Add(column.Name, sym.GetString(unsafeString(columnValue.Binary())))
 			} else {
 				labelBuilder.Add(column.Name, string(columnValue.Binary()))
 			}

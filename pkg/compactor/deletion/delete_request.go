@@ -13,6 +13,7 @@ import (
 
 	"github.com/grafana/loki/v3/pkg/compactor/deletion/deletionproto"
 	"github.com/grafana/loki/v3/pkg/compactor/retention"
+	"github.com/grafana/loki/v3/pkg/logql/log"
 	"github.com/grafana/loki/v3/pkg/logql/syntax"
 	"github.com/grafana/loki/v3/pkg/util/filter"
 	util_log "github.com/grafana/loki/v3/pkg/util/log"
@@ -93,7 +94,7 @@ func (d *deleteRequest) FilterFunction(lbls labels.Labels) (filter.Func, error) 
 			return false
 		}
 
-		result, _, skip := f(0, s, structuredMetadata)
+		result, _, skip := f(0, s, log.UnsafeLabels{UnsafeData: structuredMetadata})
 		if len(result) != 0 || skip {
 			d.TotalLinesDeletedMetric.WithLabelValues(d.UserID).Inc()
 			d.DeletedLines.Add(1)

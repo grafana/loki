@@ -38,6 +38,11 @@ type Stream struct {
 	// Total number of log records in the stream.
 	Rows int
 
+	// StartRow is the first row of the stream in the row sequence of the
+	// object. It is valid only when the section has the [ColumnTypeStartRow]
+	// column. Otherwise it is 0, which is also a valid start row.
+	StartRow int64
+
 	// ShardBucket is the bucket that the builder's [ShardLayout] assigned
 	// to Labels, in [0, Buckets()).
 	ShardBucket int64
@@ -52,10 +57,11 @@ func (s *Stream) Reset() {
 	s.MaxTimestamp = time.Time{}
 	s.UncompressedSize = 0
 	s.Rows = 0
+	s.StartRow = 0
 }
 
 var streamPool = sync.Pool{
-	New: func() interface{} {
+	New: func() any {
 		return &Stream{}
 	},
 }
@@ -72,16 +78,17 @@ type Builder struct {
 	shardLayout ShardLayout
 
 	// layout is the layout that Flush records in the section metadata, or nil
-	// to record none. Reset clears it.
+	// to record none. A layout also makes Flush write the start row column.
+	// Reset clears it.
 	layout *Layout
 
 	// The optional tenant that owns the builder. If specified, the section
 	// must only contain streams owned by the tenant, and no other tenants.
 	tenant string
 
-	// Size of all label values across all streams; used for
-	// [Streams.EstimatedSize]. Resets on [Streams.Reset].
-	currentLabelsSize int
+	// Uncompressed size of all label values across all streams. It feeds
+	// [Builder.EstimatedCompressedSize]. Resets on [Builder.Reset].
+	currentLabelValuesUncompressedSize int
 
 	globalMinTimestamp time.Time // Minimum timestamp across all streams, used for metrics.
 	globalMaxTimestamp time.Time // Maximum timestamp across all streams, used for metrics.
@@ -95,8 +102,8 @@ type Builder struct {
 // page size in bytes. shardLayout selects the shard bucket of each stream
 // that the builder adds.
 //
-// The builder records no layout until SetLayout is called, and again after
-// [Builder.Reset].
+// The builder records no layout and writes no start row column until SetLayout
+// is called, and again after [Builder.Reset].
 func NewBuilder(metrics *Metrics, pageSize, pageRowCount int, shardLayout ShardLayout) *Builder {
 	if metrics == nil {
 		metrics = NewMetrics()
@@ -111,8 +118,14 @@ func NewBuilder(metrics *Metrics, pageSize, pageRowCount int, shardLayout ShardL
 	}
 }
 
-// SetLayout makes b record layout in the section metadata on Flush. The
-// layout applies until the next [Builder.Reset].
+// SetLayout makes b record layout in the section metadata on Flush. Flush then
+// also writes the start row column.
+//
+// A layout states that the rows of the logs sections are sorted by stream ID
+// first. The caller of SetLayout guarantees this order. The builder never sees
+// the logs sections, so Flush trusts the caller and does not check their rows.
+//
+// The layout applies until the next [Builder.Reset].
 //
 // SetLayout panics if layout has another shard layout than b, because the
 // shard buckets of the streams would not match the recorded layout. It also
@@ -148,7 +161,7 @@ func (b *Builder) TimeRange() (time.Time, time.Time) {
 // used to track the uncompressed size of the stream.
 //
 // The stream ID of the recorded stream is returned.
-func (b *Builder) Record(streamLabels labels.Labels, ts time.Time, recordSize int64) int64 {
+func (b *Builder) Record(streamLabels labels.Labels, ts time.Time, recordUncompressedSize int64) int64 {
 	ts = ts.UTC()
 	b.observeRecord(ts)
 
@@ -160,7 +173,7 @@ func (b *Builder) Record(streamLabels labels.Labels, ts time.Time, recordSize in
 		stream.MaxTimestamp = ts
 	}
 	stream.Rows++
-	stream.UncompressedSize += recordSize
+	stream.UncompressedSize += recordUncompressedSize
 
 	return stream.ID
 }
@@ -179,7 +192,18 @@ func (b *Builder) observeRecord(ts time.Time) {
 }
 
 // AppendValue may only be used for copying streams from an existing section.
-func (b *Builder) AppendValue(val Stream) {
+//
+// AppendValue returns an error, and does not add the stream, if val.ID is not
+// greater than the ID of the stream added before it. The IDs of a section
+// ascend, and the start row column relies on that order.
+//
+// AppendValue ignores val.StartRow. Flush derives the start row column from
+// Rows.
+func (b *Builder) AppendValue(val Stream) error {
+	if n := len(b.ordered); n > 0 && val.ID <= b.ordered[n-1].ID {
+		return fmt.Errorf("stream ID %d is not greater than the ID %d of the previous stream", val.ID, b.ordered[n-1].ID)
+	}
+
 	newStream := streamPool.Get().(*Stream)
 	newStream.Reset()
 
@@ -191,16 +215,18 @@ func (b *Builder) AppendValue(val Stream) {
 	newStream.Rows = val.Rows
 
 	newStream.Labels.Range(func(l labels.Label) {
-		b.currentLabelsSize += len(l.Value)
+		b.currentLabelValuesUncompressedSize += len(l.Value)
 	})
 
 	hash := labels.StableHash(newStream.Labels)
 	b.lookup[hash] = append(b.lookup[hash], newStream)
 	b.ordered = append(b.ordered, newStream)
+	return nil
 }
 
-// EstimatedSize returns the estimated size of the Streams section in bytes.
-func (b *Builder) EstimatedSize() int {
+// EstimatedCompressedSize returns the estimated compressed size of the Streams
+// section in bytes.
+func (b *Builder) EstimatedCompressedSize() int {
 	// Since columns are only built when encoding, we can't use
 	// [dataset.ColumnBuilder.EstimatedSize] here.
 	//
@@ -210,7 +236,10 @@ func (b *Builder) EstimatedSize() int {
 	// 1. Assume an ID delta of 1.
 	// 2. Assume a timestamp delta of 1s.
 	// 3. Assume a row count delta of 500.
-	// 4. Assume (conservative) 2x compression ratio of all label values.
+	// 4. Assume a delta of 500 for the start row column, like the row count.
+	//    Count it with or without a layout, because [Builder.SetLayout] can run
+	//    after the estimate.
+	// 5. Assume (conservative) 2x compression ratio of all label values.
 
 	var (
 		idDeltaSize          = streamio.VarintSize(1)
@@ -219,16 +248,17 @@ func (b *Builder) EstimatedSize() int {
 		rowDeltaSize         = streamio.VarintSize(500)
 	)
 
-	var sizeEstimate int
+	var estimate int
 
-	sizeEstimate += len(b.ordered) * idDeltaSize          // ID
-	sizeEstimate += len(b.ordered) * shardBucketDeltaSize // Shard bucket
-	sizeEstimate += len(b.ordered) * timestampDeltaSize   // Min timestamp
-	sizeEstimate += len(b.ordered) * timestampDeltaSize   // Max timestamp
-	sizeEstimate += len(b.ordered) * rowDeltaSize         // Rows
-	sizeEstimate += b.currentLabelsSize / 2               // All labels (2x compression ratio)
+	estimate += len(b.ordered) * idDeltaSize             // ID
+	estimate += len(b.ordered) * shardBucketDeltaSize    // Shard bucket
+	estimate += len(b.ordered) * timestampDeltaSize      // Min timestamp
+	estimate += len(b.ordered) * timestampDeltaSize      // Max timestamp
+	estimate += len(b.ordered) * rowDeltaSize            // Rows (row count)
+	estimate += len(b.ordered) * rowDeltaSize            // Start row column
+	estimate += b.currentLabelValuesUncompressedSize / 2 // All label values (2x compression ratio)
 
-	return sizeEstimate
+	return estimate
 }
 
 func (b *Builder) getOrAddStream(streamLabels labels.Labels) *Stream {
@@ -249,7 +279,7 @@ func (b *Builder) getOrAddStream(streamLabels labels.Labels) *Stream {
 
 func (b *Builder) addStream(hash uint64, streamLabels labels.Labels) *Stream {
 	streamLabels.Range(func(l labels.Label) {
-		b.currentLabelsSize += len(l.Value)
+		b.currentLabelValuesUncompressedSize += len(l.Value)
 	})
 
 	newStream := streamPool.Get().(*Stream)
@@ -342,6 +372,18 @@ func (b *Builder) encodeTo(enc *columnar.Encoder) error {
 		return fmt.Errorf("creating uncompressed size column: %w", err)
 	}
 
+	// Only a layout says that the logs rows follow the order of the stream IDs.
+	// Without that order, the start row column would not hold, for each stream,
+	// the sum of the rows of the streams before it. So write the column only
+	// with a layout.
+	var startRowBuilder *dataset.ColumnBuilder
+	if b.layout != nil {
+		startRowBuilder, err = numberColumnBuilder(ColumnTypeStartRow, b.pageSize, b.pageRowCount)
+		if err != nil {
+			return fmt.Errorf("creating start row column: %w", err)
+		}
+	}
+
 	var (
 		labelBuilders      []*dataset.ColumnBuilder
 		labelBuilderlookup = map[string]int{} // Name to index
@@ -376,6 +418,7 @@ func (b *Builder) encodeTo(enc *columnar.Encoder) error {
 	}
 
 	// Populate our column builders.
+	var startRow int64
 	for i, stream := range b.ordered {
 		// Append only fails if the rows are out-of-order, which can't happen here.
 		_ = idBuilder.Append(i, dataset.Int64Value(stream.ID))
@@ -383,6 +426,10 @@ func (b *Builder) encodeTo(enc *columnar.Encoder) error {
 		_ = minTimestampBuilder.Append(i, dataset.Int64Value(stream.MinTimestamp.UnixNano()))
 		_ = maxTimestampBuilder.Append(i, dataset.Int64Value(stream.MaxTimestamp.UnixNano()))
 		_ = rowsCountBuilder.Append(i, dataset.Int64Value(int64(stream.Rows)))
+		if startRowBuilder != nil {
+			_ = startRowBuilder.Append(i, dataset.Int64Value(startRow))
+			startRow += int64(stream.Rows)
+		}
 		_ = uncompressedSizeBuilder.Append(i, dataset.Int64Value(stream.UncompressedSize))
 
 		err := stream.Labels.Validate(func(label labels.Label) error {
@@ -406,6 +453,11 @@ func (b *Builder) encodeTo(enc *columnar.Encoder) error {
 		errs = append(errs, encodeColumn(enc, ColumnTypeStreamID, idBuilder))
 		errs = append(errs, encodeColumn(enc, ColumnTypeMinTimestamp, minTimestampBuilder))
 		errs = append(errs, encodeColumn(enc, ColumnTypeMaxTimestamp, maxTimestampBuilder))
+		// Write start_row right before rows. The encoder stores columns in call
+		// order, and readers merge close ranges, so one request can fetch both.
+		if startRowBuilder != nil {
+			errs = append(errs, encodeColumn(enc, ColumnTypeStartRow, startRowBuilder))
+		}
 		errs = append(errs, encodeColumn(enc, ColumnTypeRows, rowsCountBuilder))
 		errs = append(errs, encodeColumn(enc, ColumnTypeUncompressedSize, uncompressedSizeBuilder))
 		if err := errors.Join(errs...); err != nil {
@@ -487,7 +539,7 @@ func (b *Builder) Reset() {
 	b.tenant = ""
 	b.layout = nil
 	b.ordered = sliceclear.Clear(b.ordered)
-	b.currentLabelsSize = 0
+	b.currentLabelValuesUncompressedSize = 0
 	b.globalMinTimestamp = time.Time{}
 	b.globalMaxTimestamp = time.Time{}
 

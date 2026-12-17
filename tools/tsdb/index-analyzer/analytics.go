@@ -69,7 +69,7 @@ func analyze(indexShipper indexshipper.IndexShipper, tableName string, tenants [
 
 				chunks += len(chunkRes)
 
-				err = casted.Index.(*tsdb.TSDBIndex).ForSeries(
+				err = casted.ForSeries(
 					context.Background(),
 					"", nil,
 					model.Earliest,

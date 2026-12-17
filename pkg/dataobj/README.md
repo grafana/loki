@@ -227,8 +227,7 @@ In section versions 2 and 3, the checksum in the descriptor also detects a descr
 ┌──────────────────┐
 │ Section Builder  │  (e.g., logs.Builder)
 │ - Buffer records │
-│ - Create stripes │
-│ - Merge stripes  │
+│ - Sort and build │
 └──────┬───────────┘
        │
        │ Flush
@@ -266,10 +265,8 @@ In section versions 2 and 3, the checksum in the descriptor also detects a descr
 #### 1. Section builders
 
 A section builder:
-1. Buffers records in memory up to `BufferSize`
-2. When buffer is full, sorts records and creates a **stripe**
-3. Stripes are intermediate compressed tables
-4. Multiple stripes are merged when flushing the section
+1. Buffers records in memory
+2. When flushing the section, sorts the records and builds a single compressed table
 
 #### 2. Encoding to Columnar Format
 
@@ -293,11 +290,7 @@ Column metadata includes:
 
 #### 4. Compression Strategy
 
-The encoding uses a multi-level compression strategy:
-
-- **Stripes** (intermediate): zstd with `SpeedFastest` for quick buffering
-- **Sections** (final): zstd with `SpeedDefault` for better compression
-- **Ordered Appends**: When logs arrive pre-sorted, skips stripe creation for better performance
+A section builder compresses each section once, when it flushes the section, with zstd at `SpeedDefault`.
 
 ---
 
@@ -424,6 +417,7 @@ Stores stream metadata and statistics in logs objects.
 - `min_timestamp` (int64): Earliest timestamp in stream
 - `max_timestamp` (int64): Latest timestamp in stream
 - `labels` (binary): Label key-value pairs for the stream, one column per key
+- `start_row` (int64): First row of the stream in the row sequence of the object. The sequence is the rows of all logs sections, one section after the other. The stream holds `rows` consecutive rows from this row. Objects written before this column existed do not have it
 - `rows` (uint64): Number of log records
 - `uncompressed_size` (uint64): Uncompressed data size
 
@@ -482,6 +476,8 @@ The builder (the `dataobj-builder` target) reads log data from Kafka and builds 
 - Flushes based on size or idle timeout
 - Commits offsets after successful upload
 - Builds an index object for each uploaded data object and records it in the Table of Contents.
+- Uploads each data object to the directory of its tenant: `objects/tenants/<tenant>/<prefix>/<rest>`. `<prefix>` is the first `-dataobj.uploader.sha-prefix-size` characters of the SHA-224 of the object, and `<rest>` is the remainder. The compactor writes its log objects to the same tenant directories, but its `<prefix>` is always two characters long.
+- Uploads each index object to `indexes/tenants/<tenant>/<prefix>/<rest>` in the index storage. `<prefix>` is always the first two characters of the SHA-224.
 
 ### Metastore
 
@@ -513,10 +509,10 @@ HTTP service for inspecting data objects.
 
 ```bash
 # Inspect data object structure
-go run ./pkg/dataobj/tools/inspect.go -path objects/ab/cd123...
+go run ./pkg/dataobj/tools/inspect.go -path objects/tenants/<tenant>/ab/cd123...
 
 # Show statistics
-go run ./pkg/dataobj/tools/stats.go -path objects/ab/cd123...
+go run ./pkg/dataobj/tools/stats.go -path objects/tenants/<tenant>/ab/cd123...
 ```
 
 ### Explorer Service

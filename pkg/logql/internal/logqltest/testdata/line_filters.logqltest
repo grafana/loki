@@ -131,6 +131,7 @@ clear
 load
   {app="a"} "GET /api 200" @ 20s [repeat every 20s for 4]
   {app="a"} "POST /api 500" @ 30s [repeat every 20s for 2]
+  {app="a"} "retry GET /api 200" @ 45s   # text before the leading literal
 
 eval instant at 60s count_over_time({app="a"} |> "GET <_> 200" [1m])
   {app="a"} 3
@@ -140,9 +141,13 @@ eval range from 60s to 180s step 120s count_over_time({app="a"} |> "GET <_> 200"
   {app="a"} 3 _
 # !> keeps the lines the pattern does not match.
 eval instant at 60s count_over_time({app="a"} !> "GET <_> 200" [1m])
-  {app="a"} 2
+  {app="a"} 3
 eval instant at 60s sum(count_over_time({app="a"} |> "GET <_> 200" [1m]))
   {} 3
+# A leading literal anchors the start of the line, so "retry GET /api 200" does not match.
+# A leading <_> allows text before the literal, so it does match.
+eval instant at 60s count_over_time({app="a"} |> "<_> /api 200" [1m])
+  {app="a"} 4
 # A pattern with no <_> matches the whole line, so a substring pattern matches nothing.
 eval instant at 60s count_over_time({app="a"} |> "GET /api" [1m])
   expect empty

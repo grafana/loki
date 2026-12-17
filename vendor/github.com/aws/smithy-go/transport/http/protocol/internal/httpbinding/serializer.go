@@ -69,8 +69,18 @@ func NewShapeSerializer(op *smithy.Schema, req *smithyhttp.Request, in smithy.Sh
 	}
 
 	req.Method = httpTrait.Method
-	path, query := httpbinding.SplitURI(httpTrait.URI)
-	enc, err := httpbinding.NewEncoder(path, query, req.Header)
+	opPath, opQuery := httpbinding.SplitURI(httpTrait.URI)
+	path := smithyhttp.JoinPath(req.URL.Path, opPath)
+	query := smithyhttp.JoinRawQuery(req.URL.RawQuery, opQuery)
+
+	var enc *httpbinding.Encoder
+	var err error
+	if req.URL.RawPath == "" {
+		enc, err = httpbinding.NewEncoder(path, query, req.Header)
+	} else {
+		rawPath := smithyhttp.JoinPath(req.URL.RawPath, opPath)
+		enc, err = httpbinding.NewEncoderWithRawPath(path, rawPath, query, req.Header)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("new encoder: %w", err)
 	}

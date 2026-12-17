@@ -1,10 +1,15 @@
 package indexpointers
 
 import (
-	"github.com/apache/arrow-go/v18/arrow/scalar"
+	"time"
+
+	"github.com/grafana/loki/v3/pkg/dataobj/internal/dataset"
 )
 
 // Predicate is an expression used to filter column values in a [Reader].
+//
+// A [dataset.Value] in a predicate must have the physical type of its Column.
+// The min and max timestamp columns hold an int64 in Unix nanoseconds.
 type Predicate interface{ isPredicate() }
 
 // Supported predicates.
@@ -31,28 +36,28 @@ type (
 	// included if the Value of the Column is equal to the Value.
 	EqualPredicate struct {
 		Column *Column       // Column to check.
-		Value  scalar.Scalar // Value to check equality for.
+		Value  dataset.Value // Value to check equality for.
 	}
 
 	// An InPredicate is a [Predicate] which asserts that a row may only be
 	// included if the Value of the Column is present in the provided Values.
 	InPredicate struct {
 		Column *Column         // Column to check.
-		Values []scalar.Scalar // Values to check for inclusion.
+		Values []dataset.Value // Values to check for inclusion.
 	}
 
 	// A GreaterThanPredicate is a [Predicate] which asserts that a row may only
 	// be included if the Value of the Column is greater than the provided Value.
 	GreaterThanPredicate struct {
 		Column *Column       // Column to check.
-		Value  scalar.Scalar // Value for which rows in Column must be greater than.
+		Value  dataset.Value // Value for which rows in Column must be greater than.
 	}
 
 	// A LessThanPredicate is a [Predicate] which asserts that a row may only be
 	// included if the Value of the Column is less than the provided Value.
 	LessThanPredicate struct {
 		Column *Column       // Column to check.
-		Value  scalar.Scalar // Value for which rows in Column must be less than.
+		Value  dataset.Value // Value for which rows in Column must be less than.
 	}
 
 	// FuncPredicate is a [Predicate] which asserts that a row may only be
@@ -67,8 +72,11 @@ type (
 		// the Column instance to allow for reusing the same function across
 		// multiple columns, if necessary.
 		//
+		// value has the physical type of Column. It is nil when the row holds a null.
+		// The typed accessors of [dataset.Value] panic on a nil Value.
+		//
 		// If Keep returns true, the row is kept.
-		Keep func(column *Column, value scalar.Scalar) bool
+		Keep func(column *Column, value dataset.Value) bool
 	}
 )
 
@@ -119,31 +127,41 @@ func walkPredicate(p Predicate, fn func(Predicate) bool) {
 	fn(nil)
 }
 
+// WhereTimeRangeOverlapsWith returns a [Predicate] that keeps a row when its
+// time range [colMinTimestamp, colMaxTimestamp] overlaps [start, end]. Both
+// ranges are closed: a row whose maximum equals start, or whose minimum equals
+// end, is kept.
+//
+// start and end must be between the years 1678 and 2262. An int64 count of
+// Unix nanoseconds cannot hold a time outside this range.
 func WhereTimeRangeOverlapsWith(
 	colMinTimestamp *Column,
 	colMaxTimestamp *Column,
-	start scalar.Scalar,
-	end scalar.Scalar,
+	start time.Time,
+	end time.Time,
 ) Predicate {
+	startValue := dataset.Int64Value(start.UnixNano())
+	endValue := dataset.Int64Value(end.UnixNano())
+
 	return AndPredicate{
 		Left: OrPredicate{
 			Left: EqualPredicate{
 				Column: colMaxTimestamp,
-				Value:  start,
+				Value:  startValue,
 			},
 			Right: GreaterThanPredicate{
 				Column: colMaxTimestamp,
-				Value:  start,
+				Value:  startValue,
 			},
 		},
 		Right: OrPredicate{
 			Left: EqualPredicate{
 				Column: colMinTimestamp,
-				Value:  end,
+				Value:  endValue,
 			},
 			Right: LessThanPredicate{
 				Column: colMinTimestamp,
-				Value:  end,
+				Value:  endValue,
 			},
 		},
 	}

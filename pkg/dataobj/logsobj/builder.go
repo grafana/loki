@@ -34,18 +34,22 @@ var (
 
 	// ErrFlushDropDuplicates is returned by [Builder.Flush] when DropDuplicates is set.
 	ErrFlushDropDuplicates = errors.New("flush does not support DropDuplicates, use FlushAndSort")
+
+	// ErrFlushOutOfOrder is returned by [Builder.Flush] when the streams were not
+	// appended in stream key order.
+	ErrFlushOutOfOrder = errors.New("flush needs the streams in stream key order, use FlushAndSort")
 )
 
 // BuilderBaseConfig configures a data object builder.
 type BuilderBaseConfig struct {
 	// TargetPageSize configures a target size for encoded pages within the data
 	// object. TargetPageSize accounts for encoding, but not for compression.
-	TargetPageSize flagext.Bytes `yaml:"target_page_size"`
+	TargetPageSize flagext.Bytes `yaml:"target_page_size" category:"experimental"`
 
 	// MaxPageRows configures a maximum row count for encoded pages within the data
 	// object. If set to 0 or negative number, the page size will not be limited by a
 	// row count.
-	MaxPageRows int `yaml:"max_page_rows"`
+	MaxPageRows int `yaml:"max_page_rows" category:"experimental"`
 
 	// TODO(rfratto): We need an additional parameter for TargetMetadataSize, as
 	// metadata payloads can't be split and must be downloaded in a single
@@ -56,29 +60,19 @@ type BuilderBaseConfig struct {
 	// combinations), so the option is omitted for now.
 
 	// TargetObjectSize configures a target size for data objects.
-	TargetObjectSize flagext.Bytes `yaml:"target_object_size"`
+	TargetObjectSize flagext.Bytes `yaml:"target_object_size" category:"experimental"`
 
 	// TargetSectionSize configures the maximum size of data in a section. Sections
 	// which support this parameter will place overflow data into new sections of
 	// the same type.
-	TargetSectionSize flagext.Bytes `yaml:"target_section_size"`
-
-	// BufferSize configures the size of the buffer used to accumulate
-	// uncompressed logs in memory prior to sorting.
-	BufferSize flagext.Bytes `yaml:"buffer_size"`
-
-	// SectionStripeMergeLimit configures the number of stripes to merge at once when
-	// flushing stripes into a section. MergeSize must be larger than 1. Lower
-	// values of MergeSize trade off lower memory overhead for higher time spent
-	// merging.
-	SectionStripeMergeLimit int `yaml:"section_stripe_merge_limit"`
+	TargetSectionSize flagext.Bytes `yaml:"target_section_size" category:"experimental"`
 
 	// EstimatedCompressionRatio is the expected compression ratio for log data,
 	// used to approximate compressed output size from uncompressed buffered
-	// records. This only takes effect when using the AppendOrdered strategy.
+	// records.
 	// Higher values allow more data to accumulate before the builder reports
 	// full, producing larger objects. Set to either 0 or 1 to disable.
-	EstimatedCompressionRatio int `yaml:"estimated_compression_ratio"`
+	EstimatedCompressionRatio int `yaml:"estimated_compression_ratio" category:"experimental"`
 
 	// SortParallelism is the maximum number of goroutines that sort the logs in
 	// FlushAndSort. A value of 1 or less sorts the stream ranges one at a time.
@@ -92,13 +86,11 @@ type BuilderBaseConfig struct {
 
 // RegisterFlagsWithPrefix registers flags with the given prefix.
 func (cfg *BuilderBaseConfig) RegisterFlagsWithPrefix(prefix string, f *flag.FlagSet) {
-	f.Var(&cfg.TargetPageSize, prefix+"target-page-size", "The target maximum amount of uncompressed data to hold in data pages (for columnar sections). Uncompressed size is used for consistent I/O and planning.")
-	f.IntVar(&cfg.MaxPageRows, prefix+"max-page-rows", 10000, "The maximum row count for pages to use for the data object builder. A value of 0 means no limit.")
-	f.Var(&cfg.TargetObjectSize, prefix+"target-builder-memory-limit", "The target maximum size of the encoded object and all of its encoded sections (after compression), to limit memory usage of a builder.")
-	f.Var(&cfg.TargetSectionSize, prefix+"target-section-size", "The target maximum amount of uncompressed data to hold in sections, for sections that support being limited by size. Uncompressed size is used for consistent I/O and planning.")
-	f.Var(&cfg.BufferSize, prefix+"buffer-size", "The size of logs to buffer in memory before adding into columnar builders, used to reduce CPU load of sorting.")
-	f.IntVar(&cfg.SectionStripeMergeLimit, prefix+"section-stripe-merge-limit", 2, "The maximum number of dataobj section stripes to merge into a section at once. Must be greater than 1.")
-	f.IntVar(&cfg.EstimatedCompressionRatio, prefix+"estimated-compression-ratio", 8, "Expected compression ratio for log data, used to estimate compressed output size from uncompressed buffered records. Only takes effect with ordered append. Set to either 0 or 1 to disable.")
+	f.Var(&cfg.TargetPageSize, prefix+"target-page-size", "Experimental: The target maximum amount of uncompressed data to hold in data pages (for columnar sections). Uncompressed size is used for consistent I/O and planning.")
+	f.IntVar(&cfg.MaxPageRows, prefix+"max-page-rows", 10000, "Experimental: The maximum row count for pages to use for the data object builder. A value of 0 means no limit.")
+	f.Var(&cfg.TargetObjectSize, prefix+"target-builder-memory-limit", "Experimental: The target maximum size of the encoded object and all of its encoded sections (after compression), to limit memory usage of a builder.")
+	f.Var(&cfg.TargetSectionSize, prefix+"target-section-size", "Experimental: The target maximum amount of uncompressed data to hold in sections, for sections that support being limited by size. Uncompressed size is used for consistent I/O and planning.")
+	f.IntVar(&cfg.EstimatedCompressionRatio, prefix+"estimated-compression-ratio", 8, "Experimental: Expected compression ratio for log data, used to estimate compressed output size from uncompressed buffered records. Set to either 0 or 1 to disable.")
 }
 
 // Validate validates the BuilderBaseConfig.
@@ -115,16 +107,8 @@ func (cfg *BuilderBaseConfig) Validate() error {
 		errs = append(errs, errors.New("TargetObjectSize must be greater than 0"))
 	}
 
-	if cfg.BufferSize <= 0 {
-		errs = append(errs, errors.New("BufferSize must be greater than 0"))
-	}
-
 	if cfg.TargetSectionSize <= 0 || cfg.TargetSectionSize > cfg.TargetObjectSize {
 		errs = append(errs, errors.New("SectionSize must be greater than 0 and less than or equal to TargetObjectSize"))
-	}
-
-	if cfg.SectionStripeMergeLimit < 2 {
-		errs = append(errs, errors.New("LogsMergeStripesMax must be greater than 1"))
 	}
 
 	return errors.Join(errs...)
@@ -158,8 +142,8 @@ var (
 
 // A Builder constructs a logs-oriented data object of one tenant from a set of
 // incoming log data. [Builder.Append] and [Builder.AppendRecord] add log data.
-// [Builder.FlushAndSort] sorts the data object-wide. [Builder.Flush]
-// requires the caller to append records in stream key order.
+// [Builder.FlushAndSort] sorts the data object-wide. [Builder.Flush] needs
+// records in stream key order and returns [ErrFlushOutOfOrder] otherwise.
 //
 // Methods on Builder are not goroutine-safe; callers are responsible for
 // synchronization.
@@ -187,13 +171,18 @@ type Builder struct {
 	// current object.
 	lastTarget *streamTarget
 
+	// appendedOutOfOrder is true when a stream did not sort after the stream
+	// appended before it. A stream that returns after another stream counts
+	// too. Reset clears it.
+	appendedOutOfOrder bool
+
 	// sortLogsMetrics and sortStreamsMetrics are never registered. They absorb
 	// the section metrics of the sort in FlushAndSort, which would otherwise
 	// count data that metrics already observed during the build.
 	sortLogsMetrics    *logs.Metrics
 	sortStreamsMetrics *streams.Metrics
 
-	currentSizeEstimate int
+	objEstimatedCompressedSize int
 
 	builder *dataobj.Builder // Inner builder for accumulating sections.
 
@@ -250,7 +239,10 @@ func NewBuilder(tenant string, cfg BuilderBaseConfig, scratchStore scratch.Store
 		scratch:    scratchStore,
 		overrides:  overrides,
 		labelCache: labelCache,
-		builder:    dataobj.NewBuilder(scratchStore, append([]dataobj.BuilderOption{dataobj.WithPrioritySections(streams.SectionType())}, opts...)...),
+		builder: dataobj.NewBuilder(scratchStore, append([]dataobj.BuilderOption{
+			dataobj.WithPrioritySections(streams.SectionType()),
+			dataobj.WithSizeLeveledCompaction(dataobj.Uncompacted),
+		}, opts...)...),
 
 		sortLogsMetrics:    logs.NewMetrics(),
 		sortStreamsMetrics: streams.NewMetrics(),
@@ -273,14 +265,9 @@ func (b *Builder) init() {
 	b.streams = streams.NewBuilder(b.metrics.streams, int(b.cfg.TargetPageSize), b.cfg.MaxPageRows, b.layout.ShardLayout())
 	b.streams.SetTenant(b.tenant)
 
-	// SortSchemaASC does not support AppendUnordered, because stripe merging
-	// cannot use schema keys. Force AppendOrdered.
 	b.logs = logs.NewBuilder(b.metrics.logs, logs.BuilderOptions{
 		PageSizeHint:              int(b.cfg.TargetPageSize),
 		PageMaxRowCount:           b.cfg.MaxPageRows,
-		BufferSize:                int(b.cfg.BufferSize),
-		StripeMergeLimit:          b.cfg.SectionStripeMergeLimit,
-		AppendStrategy:            logs.AppendOrdered,
 		EstimatedCompressionRatio: b.cfg.EstimatedCompressionRatio,
 		SortOrder:                 logs.SortSchemaASC,
 		DropDuplicates:            b.cfg.DropDuplicates,
@@ -292,12 +279,14 @@ func (b *Builder) GetEarliestRecordTime() time.Time {
 	return b.earliestRecordTime
 }
 
-func (b *Builder) GetEstimatedSize() int {
-	return b.currentSizeEstimate
+// GetEstimatedCompressedSize returns the estimated compressed size of the
+// object that the builder builds, as of the last append.
+func (b *Builder) GetEstimatedCompressedSize() int {
+	return b.objEstimatedCompressedSize
 }
 
 func (b *Builder) IsFull() bool {
-	return b.currentSizeEstimate > int(b.cfg.TargetObjectSize)
+	return b.objEstimatedCompressedSize > int(b.cfg.TargetObjectSize)
 }
 
 // Append buffers a stream to be written to a data object.
@@ -365,6 +354,10 @@ type streamTarget struct {
 	shard     uint32
 }
 
+func (t *streamTarget) sortKey() streams.SortKey {
+	return streams.SortKey{ShardBucket: t.shard, SchemaKey: t.schemaKey, Hash: t.hash, Labels: t.labels}
+}
+
 // targetFor returns the target of the stream with labels ls. It returns the
 // last target again when ls matches it.
 func (b *Builder) targetFor(ls labels.Labels) (*streamTarget, error) {
@@ -379,13 +372,17 @@ func (b *Builder) targetFor(ls labels.Labels) (*streamTarget, error) {
 	}
 	hash := labels.StableHash(ls)
 
-	b.lastTarget = &streamTarget{
+	target := &streamTarget{
 		labels:    ls,
 		schemaKey: schemaKey,
 		hash:      hash,
 		shard:     b.layout.ShardLayout().BucketFromHash(hash),
 	}
-	return b.lastTarget, nil
+	if last := b.lastTarget; last != nil && streams.CompareSortKey(last.sortKey(), target.sortKey()) >= 0 {
+		b.appendedOutOfOrder = true
+	}
+	b.lastTarget = target
+	return target, nil
 }
 
 // appendTo appends rec to the logs builder and records its stream. It replaces
@@ -417,7 +414,7 @@ func (b *Builder) markAppended(recordTime time.Time) {
 	if b.earliestRecordTime.IsZero() || recordTime.Before(b.earliestRecordTime) {
 		b.earliestRecordTime = recordTime
 	}
-	b.currentSizeEstimate = b.estimatedSize()
+	b.objEstimatedCompressedSize = b.estimatedCompressedSize()
 	b.state = builderStateDirty
 }
 
@@ -446,10 +443,13 @@ func convertMetadata(md push.LabelsAdapter) labels.Labels {
 	return l.Labels()
 }
 
-func (b *Builder) estimatedSize() int {
+// estimatedCompressedSize adds the estimated compressed size of the sections
+// that the builder holds to the encoded size of the sections that it already
+// cut.
+func (b *Builder) estimatedCompressedSize() int {
 	size := b.builder.Bytes()
 	if b.streams != nil {
-		size += b.streams.EstimatedSize() + b.logs.EstimatedSize()
+		size += b.streams.EstimatedCompressedSize() + b.logs.EstimatedCompressedSize()
 	}
 	return size
 }
@@ -465,12 +465,12 @@ func (b *Builder) TimeRange() dataobj.TimeRange {
 }
 
 // Flush builds a data object from all buffered data, as appended, and records
-// the layout in its streams section. Calling Flush on an empty builder returns
-// [ErrBuilderEmpty].
+// the layout and the start row column in its streams section. Calling Flush on
+// an empty builder returns [ErrBuilderEmpty].
 //
-// The caller must append records in stream key order, so stream IDs and rows
-// already follow the layout. The recorded layout states this order, and
-// readers trust it without a check. Use [Builder.FlushAndSort] otherwise.
+// Flush needs the streams in stream key order. Then the stream IDs and the rows
+// follow the layout, and readers trust the layout and the start row column
+// without a check.
 //
 // On success the caller owns the returned [io.Closer] and must close it to
 // release the object's backing scratch storage; reads of the object fail once
@@ -481,12 +481,21 @@ func (b *Builder) TimeRange() dataobj.TimeRange {
 // section counted them, so the stream stats would be wrong. Use
 // [Builder.FlushAndSort] instead.
 //
+// Flush returns [ErrFlushOutOfOrder] if the streams were appended out of stream
+// key order, because the start row column would be wrong. Use
+// [Builder.FlushAndSort] instead.
+//
 // Flush always resets Builder.
 func (b *Builder) Flush() (*dataobj.Object, io.Closer, error) {
 	if b.cfg.DropDuplicates && b.state != builderStateEmpty {
 		b.Reset()
 		b.metrics.flushFailures.Inc()
 		return nil, nil, ErrFlushDropDuplicates
+	}
+	if b.appendedOutOfOrder {
+		b.Reset()
+		b.metrics.flushFailures.Inc()
+		return nil, nil, ErrFlushOutOfOrder
 	}
 	return b.flush(true)
 }
@@ -630,9 +639,10 @@ func (b *Builder) Reset() {
 	b.streams = nil
 	b.layout = streams.Layout{}
 	b.lastTarget = nil
+	b.appendedOutOfOrder = false
 
 	b.earliestRecordTime = time.Time{}
-	b.currentSizeEstimate = 0
+	b.objEstimatedCompressedSize = 0
 	b.state = builderStateEmpty
 }
 

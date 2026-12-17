@@ -1,6 +1,8 @@
 package delta
 
 import (
+	"math"
+
 	"github.com/parquet-go/parquet-go/encoding"
 	"github.com/parquet-go/parquet-go/format"
 )
@@ -51,12 +53,22 @@ func (e *LengthByteArrayEncoding) DecodeByteArray(dst []byte, src []byte, offset
 		offsets = offsets[:size]
 	}
 
-	lastOffset, invalidLength := decodeByteArrayLengths(offsets, length.values)
+	lastOffset, invalidLength, large := decodeByteArrayLengths(offsets, length.values)
 	if invalidLength != 0 {
-		return dst, offsets, e.wrap(errInvalidNegativeValueLength(int(invalidLength)))
+		return dst, offsets[:0], e.wrap(errInvalidNegativeValueLength(int(invalidLength)))
 	}
-	if int(lastOffset) > len(src) {
-		return dst, offsets, e.wrap(errValueLengthOutOfBounds(int(lastOffset), len(src)))
+	// Lengths are less than 2^31, so the uint32 prefix sum cannot wrap around
+	// without one of the sums reaching 2^31 first. Only then is it necessary to
+	// compute the exact total.
+	total := uint64(lastOffset)
+	if large {
+		total = 0
+		for _, n := range length.values {
+			total += uint64(n)
+		}
+	}
+	if total > uint64(len(src)) || total > math.MaxUint32 {
+		return dst, offsets[:0], e.wrap(errValueLengthOutOfBounds(total, len(src)))
 	}
 
 	return append(dst, src[:lastOffset]...), offsets, nil
@@ -65,8 +77,13 @@ func (e *LengthByteArrayEncoding) DecodeByteArray(dst []byte, src []byte, offset
 func (e *LengthByteArrayEncoding) EstimateDecodeByteArraySize(src []byte) int {
 	length := getInt32Buffer()
 	defer putInt32Buffer(length)
-	length.decode(src)
-	return int(length.sum())
+	payload, err := length.decode(src)
+	if err != nil {
+		return 0
+	}
+	// Values are the payload after the length list. A sum that fits in the
+	// whole page can still be larger than those bytes.
+	return sumNonNegative(length.values, len(payload))
 }
 
 func (e *LengthByteArrayEncoding) CanDecodeInPlace() bool {

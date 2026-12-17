@@ -70,6 +70,10 @@ The following changes affect rolling back to Loki 3.x:
 
 ## Main / Unreleased
 
+### Simple-mode index gateways wait for index preload by default
+
+Simple-mode index gateways now wait for runtime configuration to load and preload the configured indexes before reporting ready. This can increase the time new replicas take to become ready during a rollout. To use the previous startup behavior, set `index_gateway.wait_for_index_preload` to `false`.
+
 ### Experimental per-push stream packing
 
 The new `distributor.pack_streams` setting defaults to `false`. Enabling it changes rate-shard assignments and packs each push toward the byte value of `shard_streams.desired_rate`. See [automatic stream sharding](../../operations/automatic-stream-sharding/#limit-the-number-of-shards-used-by-each-push) for sizing and ordering considerations.
@@ -77,6 +81,14 @@ The new `distributor.pack_streams` setting defaults to `false`. Enabling it chan
 ### A `logfmt` expression no longer replaces a value from an earlier parser with an empty one
 
 A `logfmt` parser with label extraction expressions, for example `| logfmt foo, bar`, sets an empty label for a name that the log line does not contain. Loki used to set the empty label even when an earlier stage extracting or setting labels, for example `| json`, had already extracted a value with that name, so the empty value replaced the extracted value. Loki now keeps the value of the earlier stage.
+
+### The `unpack` parser keeps the first of two keys with the same name
+
+A packed entry can hold the same key twice, for example `{"a":"1","a":"2","_entry":"msg"}`. The `unpack` parser used to keep the last value, while the `json`, `logfmt`, `regexp`, and `pattern` parsers keep the first. The `unpack` parser now keeps the first value, as the [log queries documentation](https://grafana.com/docs/loki/<LOKI_VERSION>/query/log_queries/#parser-expression) describes. This also applies when a key and a colliding key that Loki renames to the same `_extracted` name are in one packed entry. A label filter after `unpack` now judges the final value, so it no longer drops a line that the final value keeps.
+
+### A `json` expression no longer replaces a value that is already written with a renamed key
+
+A `json` parser with label extraction expressions, for example `| json foo, foo_extracted`, renames a key to `<name>_extracted` when the stream or the structured metadata already has a label with the name `<name>`. Loki used to let the renamed key overwrite a value that an earlier stage, or an earlier key of the same expression, had already written under `<name>_extracted`. The result then depended on the order of the keys in the log line. Loki now keeps the value that is already written. A literal key that the expression lists, such as `foo_extracted` in this example, wins over a renamed key in any order. A `drop` stage does not free the name: after `| json | drop foo_extracted`, a later `| json foo` does not write `foo_extracted` again. The line parsers and the `logfmt` expression already behave this way.
 
 ### `GET` on `/flush` and `/ingester/shutdown` can be turned off
 
@@ -108,6 +120,14 @@ The logline index builder inherits the SASL mechanism from the root `kafka_confi
 ### `max_query_bytes_read` counts the data that split metric queries read again
 
 The query-frontend splits a metric range query by time. Each split of a range aggregation, for example `count_over_time({app="foo"}[1h])`, also reads the range vector interval before it, so the splits read some data more than once. The `max_query_bytes_read` estimate now includes this data, also for the full query range that a client sends in the `X-Loki-Query-Limits-Context` header. Metric queries with a long range vector, for example `[1h]` or `[6h]`, can now exceed the limit when they did not before.
+
+### `max_query_bytes_read` counts the chunks that Logline lets a log query read
+
+When the Logline Full-Text Index narrows a log query, `max_query_bytes_read` now counts only the chunks that the queriers read instead of every chunk in the time range, so the query can pass the limit when it did not before. A query with the `X-Loki-Query-Limits-Context` header can still be rejected based on every chunk in its time range.
+
+### `max_query_bytes_read` estimates use 8-hour index stats splits
+
+The query size estimate that Loki checks against `max_query_bytes_read` now comes from index stats split into 8-hour intervals instead of 24-hour intervals. When a query covers only part of an interval, Loki estimates its size as if log volume were constant across that interval. Log volume usually follows a daily pattern, so estimating from a full day underestimated busy hours and overestimated quiet hours. Estimating from 8 hours gives more accurate estimates for queries over part of a day. As a result, a short query over a busy period can now exceed `max_query_bytes_read` when it did not before, and a query over a quiet period can pass when it did not before.
 
 ### Kafka client upgraded to franz-go 1.22
 

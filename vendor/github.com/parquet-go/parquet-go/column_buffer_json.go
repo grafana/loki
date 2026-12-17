@@ -6,6 +6,7 @@ import (
 	"math"
 	"reflect"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/parquet-go/bitpack/unsafecast"
@@ -14,6 +15,14 @@ import (
 )
 
 var jsonNull jsonlite.Value
+
+// MAP entry writers look up the key and value by their parquet field names.
+type jsonMapEntry struct {
+	Key   string          `parquet:"key"`
+	Value *jsonlite.Value `parquet:"value"`
+}
+
+var jsonMapScratchPool = sync.Pool{New: func() any { return new(jsonMapEntry) }}
 
 func init() {
 	v, _ := jsonlite.Parse("null")
@@ -74,6 +83,34 @@ func writeJSONToGroup(columns []ColumnBuffer, levels columnLevels, val *jsonlite
 		} else {
 			w.writeValue(columns, levels, reflect.ValueOf(f))
 		}
+	}
+}
+
+// writeJSONToMap writes a JSON object as map entries. Null and an empty
+// object write no entries. The pooled struct's first field is the string key
+// and its second field is the *jsonlite.Value.
+func writeJSONToMap(columns []ColumnBuffer, levels columnLevels, val *jsonlite.Value, writeValue writeValueFunc, zero reflect.Value, elemPool *sync.Pool) {
+	if val == nil || val.Kind() == jsonlite.Null || (val.Kind() == jsonlite.Object && val.Len() == 0) {
+		writeValue(columns, levels, zero)
+		return
+	}
+	if val.Kind() != jsonlite.Object {
+		panic(fmt.Errorf("cannot write JSON value to map column"))
+	}
+
+	entry := elemPool.Get().(*jsonMapEntry)
+	defer func() {
+		*entry = jsonMapEntry{}
+		elemPool.Put(entry)
+	}()
+	elem := reflect.ValueOf(entry).Elem()
+	levels.repetitionDepth++
+	levels.definitionLevel++
+	for k, v := range val.Object {
+		entry.Key = k
+		entry.Value = v
+		writeValue(columns, levels, elem)
+		levels.repetitionLevel = levels.repetitionDepth
 	}
 }
 

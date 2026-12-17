@@ -1,6 +1,9 @@
 package parquet
 
 import (
+	"encoding/binary"
+	"math"
+
 	"github.com/parquet-go/bitpack/unsafecast"
 	"github.com/parquet-go/parquet-go/deprecated"
 	"github.com/parquet-go/parquet-go/encoding/plain"
@@ -33,18 +36,24 @@ type ColumnIndex interface {
 	IsDescending() bool
 }
 
+type columnIndexNullCounts interface {
+	hasNullCount(int) bool
+}
+
 // NewColumnIndex constructs a ColumnIndex instance from the given parquet
 // format column index. The kind argument configures the type of values
 func NewColumnIndex(kind Kind, index *format.ColumnIndex) ColumnIndex {
 	return &formatColumnIndex{
-		kind:  kind,
-		index: index,
+		kind:      kind,
+		index:     index,
+		nanBounds: floatingPageBoundsAreNaN(kind, index),
 	}
 }
 
 type formatColumnIndex struct {
-	kind  Kind
-	index *format.ColumnIndex
+	kind      Kind
+	index     *format.ColumnIndex
+	nanBounds bool
 }
 
 func (f *formatColumnIndex) NumPages() int {
@@ -56,6 +65,10 @@ func (f *formatColumnIndex) NullCount(i int) int64 {
 		return f.index.NullCounts[i]
 	}
 	return 0
+}
+
+func (f *formatColumnIndex) hasNullCount(int) bool {
+	return len(f.index.NullCounts) > 0
 }
 
 func (f *formatColumnIndex) NullPage(i int) bool {
@@ -84,9 +97,21 @@ func (f *formatColumnIndex) IsDescending() bool {
 	return f.index.BoundaryOrder == format.Descending
 }
 
+func (f *formatColumnIndex) hasNaNBounds() bool { return f.nanBounds }
+
 type FileColumnIndex struct {
-	index *format.ColumnIndex
-	kind  Kind
+	index     *format.ColumnIndex
+	kind      Kind
+	nanBounds bool
+}
+
+func makeFileColumnIndex(index *format.ColumnIndex, typ Type) FileColumnIndex {
+	kind := typ.Kind()
+	return FileColumnIndex{
+		index:     index,
+		kind:      kind,
+		nanBounds: floatingPageBoundsAreNaN(kind, index) || float16FormatIndexHasNaN(typ, index),
+	}
 }
 
 func (i *FileColumnIndex) NumPages() int {
@@ -98,6 +123,10 @@ func (i *FileColumnIndex) NullCount(j int) int64 {
 		return i.index.NullCounts[j]
 	}
 	return 0
+}
+
+func (i *FileColumnIndex) hasNullCount(int) bool {
+	return len(i.index.NullCounts) > 0
 }
 
 func (i *FileColumnIndex) NullPage(j int) bool {
@@ -126,12 +155,94 @@ func (i *FileColumnIndex) IsDescending() bool {
 	return i.index.BoundaryOrder == format.Descending
 }
 
+func (i *FileColumnIndex) hasNaNBounds() bool { return i.nanBounds }
+
 func (i *FileColumnIndex) makeValue(b []byte) Value {
 	return i.kind.Value(b)
 }
 
 func isNullPage(j int, index *format.ColumnIndex) bool {
 	return len(index.NullPages) > 0 && index.NullPages[j]
+}
+
+// columnIndexNaNBounds is implemented by column indexes that know whether any
+// non-null page stores a NaN FLOAT or DOUBLE endpoint. FLOAT16 indexes report
+// the same fact from their own type, because their physical kind is shared
+// with every other fixed-length byte array.
+type columnIndexNaNBounds interface {
+	hasNaNBounds() bool
+}
+
+func columnIndexHasNaNBounds(index ColumnIndex) bool {
+	if n, ok := index.(columnIndexNaNBounds); ok {
+		return n.hasNaNBounds()
+	}
+	for i := range index.NumPages() {
+		if index.NullPage(i) {
+			continue
+		}
+		if valueIsNaN(index.MinValue(i)) || valueIsNaN(index.MaxValue(i)) {
+			return true
+		}
+	}
+	return false
+}
+
+func valueIsNaN(v Value) bool {
+	switch v.Kind() {
+	case Float:
+		return math.IsNaN(float64(v.float()))
+	case Double:
+		return math.IsNaN(v.double())
+	default:
+		return false
+	}
+}
+
+// floatingPageBoundsAreNaN reports whether a type-defined FLOAT or DOUBLE
+// column index has a NaN endpoint on a page whose null_pages flag is false.
+// Those endpoints are not valid bounds: readers ignore them instead of
+// ordering on them.
+func floatingPageBoundsAreNaN(kind Kind, index *format.ColumnIndex) bool {
+	if index == nil || (kind != Float && kind != Double) {
+		return false
+	}
+	n := len(index.MinValues)
+	if m := len(index.MaxValues); m > n {
+		n = m
+	}
+	if m := len(index.NullPages); m > n {
+		n = m
+	}
+	for i := range n {
+		if i < len(index.NullPages) && index.NullPages[i] {
+			continue
+		}
+		if i < len(index.MinValues) && encodedFloatIsNaN(kind, index.MinValues[i]) {
+			return true
+		}
+		if i < len(index.MaxValues) && encodedFloatIsNaN(kind, index.MaxValues[i]) {
+			return true
+		}
+	}
+	return false
+}
+
+func encodedFloatIsNaN(kind Kind, b []byte) bool {
+	switch kind {
+	case Float:
+		if len(b) != 4 {
+			return false
+		}
+		return math.IsNaN(float64(math.Float32frombits(binary.LittleEndian.Uint32(b))))
+	case Double:
+		if len(b) != 8 {
+			return false
+		}
+		return math.IsNaN(math.Float64frombits(binary.LittleEndian.Uint64(b)))
+	default:
+		return false
+	}
 }
 
 type emptyColumnIndex struct{}
@@ -282,11 +393,18 @@ type ColumnIndexer interface {
 type baseColumnIndexer struct {
 	nullPages  []bool
 	nullCounts []int64
+
+	// missingBounds records that a non-null page was indexed without min and max.
+	// The format requires both bounds on every page that is not a null page.
+	// Storing the zero value instead would publish a real bound ("" for
+	// BYTE_ARRAY, 0 for integers), so the column index carries no page entries.
+	missingBounds bool
 }
 
 func (i *baseColumnIndexer) reset() {
 	i.nullPages = i.nullPages[:0]
 	i.nullCounts = i.nullCounts[:0]
+	i.missingBounds = false
 }
 
 func (i *baseColumnIndexer) observe(numValues, numNulls int64) {
@@ -294,11 +412,49 @@ func (i *baseColumnIndexer) observe(numValues, numNulls int64) {
 	i.nullCounts = append(i.nullCounts, numNulls)
 }
 
+// observeBounds records a page and reports whether it has usable bounds.
+// A null page has no bounds. A non-null page without bounds marks the column
+// index to be dropped: an empty or zero stand-in would be read as a real bound.
+func (i *baseColumnIndexer) observeBounds(numValues, numNulls int64, min, max Value) bool {
+	i.observe(numValues, numNulls)
+	if numValues == numNulls {
+		return false
+	}
+	if min.IsNull() || max.IsNull() {
+		i.missingBounds = true
+		return false
+	}
+	return true
+}
+
+// fixedSizeColumnIndex formats the bounds of a fixed-size byte array column.
+// Null pages hold byte[0] as the format requires, and only the other pages
+// take part in the boundary order.
+func (i *baseColumnIndexer) fixedSizeColumnIndex(minValues, maxValues [][]byte) format.ColumnIndex {
+	minBounded := make([][]byte, 0, len(minValues))
+	maxBounded := make([][]byte, 0, len(maxValues))
+	for j, nullPage := range i.nullPages {
+		if nullPage {
+			minValues[j], maxValues[j] = []byte{}, []byte{}
+			continue
+		}
+		minBounded = append(minBounded, minValues[j])
+		maxBounded = append(maxBounded, maxValues[j])
+	}
+	return i.columnIndex(minValues, maxValues, orderOfBytes(minBounded), orderOfBytes(maxBounded))
+}
+
 func (i *baseColumnIndexer) columnIndex(minValues, maxValues [][]byte, minOrder, maxOrder int) format.ColumnIndex {
 	nullPages := make([]bool, len(i.nullPages))
 	copy(nullPages, i.nullPages)
 	nullCounts := make([]int64, len(i.nullCounts))
 	copy(nullCounts, i.nullCounts)
+	// Truncation reslices a buffer that still holds the untruncated page
+	// bounds. The column index is retained until the file is closed, so
+	// each committed row group would otherwise pin every page's full min
+	// and max. Publish a copy that keeps only the truncated bytes.
+	minValues = clipTruncatedBytes(minValues)
+	maxValues = clipTruncatedBytes(maxValues)
 	return format.ColumnIndex{
 		NullPages:     nullPages,
 		NullCounts:    nullCounts,
@@ -306,6 +462,40 @@ func (i *baseColumnIndexer) columnIndex(minValues, maxValues [][]byte, minOrder,
 		MaxValues:     maxValues,
 		BoundaryOrder: boundaryOrderOf(minOrder, maxOrder),
 	}
+}
+
+// clipTruncatedBytes copies values into a buffer of exactly sum(len) bytes
+// when any slice can see past its length. Slices that already stop at len
+// are returned unchanged. Empty values keep their nil or non-nil identity
+// and do not pin the new buffer.
+func clipTruncatedBytes(values [][]byte) [][]byte {
+	n := 0
+	oversized := false
+	for _, v := range values {
+		n += len(v)
+		if cap(v) > len(v) {
+			oversized = true
+		}
+	}
+	if !oversized {
+		return values
+	}
+	buf := make([]byte, n)
+	off := 0
+	for i, v := range values {
+		switch {
+		case len(v) == 0 && v == nil:
+			values[i] = nil
+		case len(v) == 0:
+			values[i] = []byte{}
+		default:
+			end := off + len(v)
+			copy(buf[off:end], v)
+			values[i] = buf[off:end:end]
+			off = end
+		}
+	}
+	return values
 }
 
 type booleanColumnIndexer struct {
@@ -325,12 +515,21 @@ func (i *booleanColumnIndexer) Reset() {
 }
 
 func (i *booleanColumnIndexer) IndexPage(numValues, numNulls int64, min, max Value) {
-	i.observe(numValues, numNulls)
+	if i.missingBounds {
+		return
+	}
+	i.observeBounds(numValues, numNulls, min, max)
+	if i.missingBounds {
+		return
+	}
 	i.minValues = append(i.minValues, min.boolean())
 	i.maxValues = append(i.maxValues, max.boolean())
 }
 
 func (i *booleanColumnIndexer) ColumnIndex() format.ColumnIndex {
+	if i.missingBounds {
+		return format.ColumnIndex{}
+	}
 	return i.columnIndex(
 		splitFixedLenByteArrays(unsafecast.Slice[byte](i.minValues), 1),
 		splitFixedLenByteArrays(unsafecast.Slice[byte](i.maxValues), 1),
@@ -356,12 +555,21 @@ func (i *int32ColumnIndexer) Reset() {
 }
 
 func (i *int32ColumnIndexer) IndexPage(numValues, numNulls int64, min, max Value) {
-	i.observe(numValues, numNulls)
+	if i.missingBounds {
+		return
+	}
+	i.observeBounds(numValues, numNulls, min, max)
+	if i.missingBounds {
+		return
+	}
 	i.minValues = append(i.minValues, min.int32())
 	i.maxValues = append(i.maxValues, max.int32())
 }
 
 func (i *int32ColumnIndexer) ColumnIndex() format.ColumnIndex {
+	if i.missingBounds {
+		return format.ColumnIndex{}
+	}
 	return i.columnIndex(
 		splitFixedLenByteArrays(columnIndexInt32Values(i.minValues), 4),
 		splitFixedLenByteArrays(columnIndexInt32Values(i.maxValues), 4),
@@ -387,12 +595,21 @@ func (i *int64ColumnIndexer) Reset() {
 }
 
 func (i *int64ColumnIndexer) IndexPage(numValues, numNulls int64, min, max Value) {
-	i.observe(numValues, numNulls)
+	if i.missingBounds {
+		return
+	}
+	i.observeBounds(numValues, numNulls, min, max)
+	if i.missingBounds {
+		return
+	}
 	i.minValues = append(i.minValues, min.int64())
 	i.maxValues = append(i.maxValues, max.int64())
 }
 
 func (i *int64ColumnIndexer) ColumnIndex() format.ColumnIndex {
+	if i.missingBounds {
+		return format.ColumnIndex{}
+	}
 	return i.columnIndex(
 		splitFixedLenByteArrays(columnIndexInt64Values(i.minValues), 8),
 		splitFixedLenByteArrays(columnIndexInt64Values(i.maxValues), 8),
@@ -418,12 +635,21 @@ func (i *int96ColumnIndexer) Reset() {
 }
 
 func (i *int96ColumnIndexer) IndexPage(numValues, numNulls int64, min, max Value) {
-	i.observe(numValues, numNulls)
+	if i.missingBounds {
+		return
+	}
+	i.observeBounds(numValues, numNulls, min, max)
+	if i.missingBounds {
+		return
+	}
 	i.minValues = append(i.minValues, min.Int96())
 	i.maxValues = append(i.maxValues, max.Int96())
 }
 
 func (i *int96ColumnIndexer) ColumnIndex() format.ColumnIndex {
+	if i.missingBounds {
+		return format.ColumnIndex{}
+	}
 	return i.columnIndex(
 		splitFixedLenByteArrays(columnIndexInt96Values(i.minValues), 12),
 		splitFixedLenByteArrays(columnIndexInt96Values(i.maxValues), 12),
@@ -449,12 +675,21 @@ func (i *floatColumnIndexer) Reset() {
 }
 
 func (i *floatColumnIndexer) IndexPage(numValues, numNulls int64, min, max Value) {
-	i.observe(numValues, numNulls)
+	if i.missingBounds {
+		return
+	}
+	i.observeBounds(numValues, numNulls, min, max)
+	if i.missingBounds {
+		return
+	}
 	i.minValues = append(i.minValues, min.float())
 	i.maxValues = append(i.maxValues, max.float())
 }
 
 func (i *floatColumnIndexer) ColumnIndex() format.ColumnIndex {
+	if i.missingBounds {
+		return format.ColumnIndex{}
+	}
 	return i.columnIndex(
 		splitFixedLenByteArrays(columnIndexFloatValues(i.minValues), 4),
 		splitFixedLenByteArrays(columnIndexFloatValues(i.maxValues), 4),
@@ -480,12 +715,21 @@ func (i *doubleColumnIndexer) Reset() {
 }
 
 func (i *doubleColumnIndexer) IndexPage(numValues, numNulls int64, min, max Value) {
-	i.observe(numValues, numNulls)
+	if i.missingBounds {
+		return
+	}
+	i.observeBounds(numValues, numNulls, min, max)
+	if i.missingBounds {
+		return
+	}
 	i.minValues = append(i.minValues, min.double())
 	i.maxValues = append(i.maxValues, max.double())
 }
 
 func (i *doubleColumnIndexer) ColumnIndex() format.ColumnIndex {
+	if i.missingBounds {
+		return format.ColumnIndex{}
+	}
 	return i.columnIndex(
 		splitFixedLenByteArrays(columnIndexDoubleValues(i.minValues), 8),
 		splitFixedLenByteArrays(columnIndexDoubleValues(i.maxValues), 8),
@@ -512,12 +756,21 @@ func (i *byteArrayColumnIndexer) Reset() {
 }
 
 func (i *byteArrayColumnIndexer) IndexPage(numValues, numNulls int64, min, max Value) {
-	i.observe(numValues, numNulls)
+	if i.missingBounds {
+		return
+	}
+	i.observeBounds(numValues, numNulls, min, max)
+	if i.missingBounds {
+		return
+	}
 	i.minValues = plain.AppendByteArray(i.minValues, min.byteArray())
 	i.maxValues = plain.AppendByteArray(i.maxValues, max.byteArray())
 }
 
 func (i *byteArrayColumnIndexer) ColumnIndex() format.ColumnIndex {
+	if i.missingBounds {
+		return format.ColumnIndex{}
+	}
 	minValues := splitByteArrays(i.minValues)
 	maxValues := splitByteArrays(i.maxValues)
 	if sizeLimit := i.sizeLimit; sizeLimit > 0 {
@@ -558,12 +811,22 @@ func (i *fixedLenByteArrayColumnIndexer) Reset() {
 }
 
 func (i *fixedLenByteArrayColumnIndexer) IndexPage(numValues, numNulls int64, min, max Value) {
-	i.observe(numValues, numNulls)
+	if i.missingBounds {
+		return
+	}
+	if !i.observeBounds(numValues, numNulls, min, max) {
+		i.minValues = append(i.minValues, make([]byte, i.size)...)
+		i.maxValues = append(i.maxValues, make([]byte, i.size)...)
+		return
+	}
 	i.minValues = append(i.minValues, min.byteArray()...)
 	i.maxValues = append(i.maxValues, max.byteArray()...)
 }
 
 func (i *fixedLenByteArrayColumnIndexer) ColumnIndex() format.ColumnIndex {
+	if i.missingBounds {
+		return format.ColumnIndex{}
+	}
 	minValues := splitFixedLenByteArrays(i.minValues, i.size)
 	maxValues := splitFixedLenByteArrays(i.maxValues, i.size)
 	if sizeLimit := i.sizeLimit; sizeLimit > 0 {
@@ -574,12 +837,7 @@ func (i *fixedLenByteArrayColumnIndexer) ColumnIndex() format.ColumnIndex {
 			maxValues[i] = truncateLargeMaxByteArrayValue(v, sizeLimit)
 		}
 	}
-	return i.columnIndex(
-		minValues,
-		maxValues,
-		orderOfBytes(minValues),
-		orderOfBytes(maxValues),
-	)
+	return i.fixedSizeColumnIndex(minValues, maxValues)
 }
 
 type uint32ColumnIndexer struct {
@@ -599,12 +857,21 @@ func (i *uint32ColumnIndexer) Reset() {
 }
 
 func (i *uint32ColumnIndexer) IndexPage(numValues, numNulls int64, min, max Value) {
-	i.observe(numValues, numNulls)
+	if i.missingBounds {
+		return
+	}
+	i.observeBounds(numValues, numNulls, min, max)
+	if i.missingBounds {
+		return
+	}
 	i.minValues = append(i.minValues, min.uint32())
 	i.maxValues = append(i.maxValues, max.uint32())
 }
 
 func (i *uint32ColumnIndexer) ColumnIndex() format.ColumnIndex {
+	if i.missingBounds {
+		return format.ColumnIndex{}
+	}
 	return i.columnIndex(
 		splitFixedLenByteArrays(columnIndexUint32Values(i.minValues), 4),
 		splitFixedLenByteArrays(columnIndexUint32Values(i.maxValues), 4),
@@ -630,12 +897,21 @@ func (i *uint64ColumnIndexer) Reset() {
 }
 
 func (i *uint64ColumnIndexer) IndexPage(numValues, numNulls int64, min, max Value) {
-	i.observe(numValues, numNulls)
+	if i.missingBounds {
+		return
+	}
+	i.observeBounds(numValues, numNulls, min, max)
+	if i.missingBounds {
+		return
+	}
 	i.minValues = append(i.minValues, min.uint64())
 	i.maxValues = append(i.maxValues, max.uint64())
 }
 
 func (i *uint64ColumnIndexer) ColumnIndex() format.ColumnIndex {
+	if i.missingBounds {
+		return format.ColumnIndex{}
+	}
 	return i.columnIndex(
 		splitFixedLenByteArrays(columnIndexUint64Values(i.minValues), 8),
 		splitFixedLenByteArrays(columnIndexUint64Values(i.maxValues), 8),
@@ -661,24 +937,25 @@ func (i *be128ColumnIndexer) Reset() {
 }
 
 func (i *be128ColumnIndexer) IndexPage(numValues, numNulls int64, min, max Value) {
-	i.observe(numValues, numNulls)
-	if !min.IsNull() {
-		i.minValues = append(i.minValues, *(*[16]byte)(min.byteArray()))
+	if i.missingBounds {
+		return
 	}
-	if !max.IsNull() {
-		i.maxValues = append(i.maxValues, *(*[16]byte)(max.byteArray()))
+	var minValue, maxValue [16]byte
+	if i.observeBounds(numValues, numNulls, min, max) {
+		minValue = *(*[16]byte)(min.byteArray())
+		maxValue = *(*[16]byte)(max.byteArray())
 	}
+	i.minValues = append(i.minValues, minValue)
+	i.maxValues = append(i.maxValues, maxValue)
 }
 
 func (i *be128ColumnIndexer) ColumnIndex() format.ColumnIndex {
+	if i.missingBounds {
+		return format.ColumnIndex{}
+	}
 	minValues := splitFixedLenByteArrays(unsafecast.Slice[byte](i.minValues), 16)
 	maxValues := splitFixedLenByteArrays(unsafecast.Slice[byte](i.maxValues), 16)
-	return i.columnIndex(
-		minValues,
-		maxValues,
-		orderOfBytes(minValues),
-		orderOfBytes(maxValues),
-	)
+	return i.fixedSizeColumnIndex(minValues, maxValues)
 }
 
 func truncateLargeMinByteArrayValue(value []byte, sizeLimit int) []byte {
@@ -688,12 +965,25 @@ func truncateLargeMinByteArrayValue(value []byte, sizeLimit int) []byte {
 	return value
 }
 
-// truncateLargeMaxByteArrayValue truncates the given byte array to the given size limit.
-// If the given byte array is truncated, it is incremented by 1 in place.
+// truncateLargeMaxByteArrayValue truncates value to sizeLimit and increments
+// the prefix so the result remains an upper bound.
+//
+// When every byte of the prefix is 0xFF, the increment overflows. The
+// original value is kept, matching parquet-java where BinaryTruncator.increment
+// returns null. An empty prefix, from a size limit of zero, stays empty.
 func truncateLargeMaxByteArrayValue(value []byte, sizeLimit int) []byte {
-	if len(value) > sizeLimit {
-		value = value[:sizeLimit]
-		incrementByteArrayInplace(value)
+	if len(value) <= sizeLimit {
+		return value
+	}
+	prefix := value[:sizeLimit]
+	for _, b := range prefix {
+		if b != 0xFF {
+			incrementByteArrayInplace(prefix)
+			return prefix
+		}
+	}
+	if len(prefix) == 0 {
+		return prefix
 	}
 	return value
 }
@@ -715,13 +1005,16 @@ func incrementByteArrayInplace(value []byte) {
 
 func splitByteArrays(data []byte) [][]byte {
 	length := 0
-	plain.RangeByteArray(data, func([]byte) error {
+	// data is produced by plain.AppendByteArray in IndexPage. The callback
+	// does not fail, and ColumnIndex has no error to report if the buffer
+	// were somehow corrupt.
+	_ = plain.RangeByteArray(data, func([]byte) error {
 		length++
 		return nil
 	})
 	buffer := make([]byte, 0, len(data)-(4*length))
 	values := make([][]byte, 0, length)
-	plain.RangeByteArray(data, func(value []byte) error {
+	_ = plain.RangeByteArray(data, func(value []byte) error {
 		offset := len(buffer)
 		buffer = append(buffer, value...)
 		values = append(values, buffer[offset:])
@@ -766,9 +1059,15 @@ func (i *nullColumnIndexer) Reset() {
 }
 
 func (i *nullColumnIndexer) IndexPage(numValues, numNulls int64, min, max Value) {
-	i.observe(numValues, numNulls)
+	if i.missingBounds {
+		return
+	}
+	i.observeBounds(numValues, numNulls, min, max)
 }
 
 func (i *nullColumnIndexer) ColumnIndex() format.ColumnIndex {
+	if i.missingBounds {
+		return format.ColumnIndex{}
+	}
 	return i.columnIndex(nil, nil, 0, 0)
 }

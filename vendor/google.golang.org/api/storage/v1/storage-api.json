@@ -253,7 +253,7 @@
       "location": "northamerica-south1"
     }
   ],
-  "etag": "\"3133333534363036353333363239373332313233\"",
+  "etag": "\"3134343630363937323836343339353332343733\"",
   "icons": {
     "x16": "https://www.google.com/images/icons/product/cloud_storage-16.png",
     "x32": "https://www.google.com/images/icons/product/cloud_storage-32.png"
@@ -4729,7 +4729,7 @@
       }
     }
   },
-  "revision": "20261111",
+  "revision": "20261117",
   "rootUrl": "https://storage.googleapis.com/",
   "schemas": {
     "AdvanceRelocateBucketOperationRequest": {
@@ -4771,7 +4771,7 @@
           "type": "string"
         },
         "id": {
-          "description": "The ID of the resource, including the project number, bucket name and anywhere cache ID.",
+          "description": "The ID of the resource, including the bucket name and Anywhere Cache ID, in the format {bucket}/{anywhereCacheId}. For example, example-bucket/us-east1-b.",
           "type": "string"
         },
         "ingestOnWrite": {
@@ -6694,7 +6694,7 @@
           "type": "string"
         },
         "id": {
-          "description": "The ID of the resource, including the project number, bucket name and rapid cache ID.",
+          "description": "The ID of the resource, including the bucket name and Rapid Cache ID, in the format {bucket}/{rapidCacheId}. For example, example-bucket/us-east1-b.",
           "type": "string"
         },
         "ingestOnWrite": {

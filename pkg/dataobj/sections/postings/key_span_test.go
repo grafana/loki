@@ -163,7 +163,7 @@ func TestKeySpan_Predicate(t *testing.T) {
 		t.Helper()
 		predicate, err := span.Predicate(section)
 		require.NoError(t, err)
-		opts := postings.ReaderOptions{Columns: section.Columns()}
+		opts := postings.ReaderOptions{ProjectedColumns: section.Columns()}
 		if predicate != nil {
 			opts.Predicates = []postings.Predicate{predicate}
 		}

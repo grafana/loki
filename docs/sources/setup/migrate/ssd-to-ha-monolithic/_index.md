@@ -11,7 +11,7 @@ keywords:
 
 # Migrate from SSD to highly available monolithic deployment
 
-This guide provides instructions for migrating from a [simple scalable deployment (SSD)](https://grafana.com/docs/loki/<LOKI_VERSION>/get-started/deployment-modes/#simple-scalable) to a highly available (HA) monolithic deployment of Loki. Before starting the migration, make sure you have read the [planning](#planning-your-migration) section.
+This guide provides instructions for migrating from a [simple scalable deployment (SSD)](https://grafana.com/docs/loki/v3.7.x/get-started/deployment-modes/#simple-scalable) to a highly available (HA) monolithic deployment of Loki. Before starting the migration, make sure you have read the [planning](#planning-your-migration) section.
 
 {{< admonition type="warning" >}}
 Loki 4.0 removes Simple Scalable Deployment (SSD) mode. Migrate from SSD to a microservices or HA monolithic deployment before you upgrade to Loki 4.0. You can't run Loki 4.0 in SSD mode.
@@ -23,6 +23,8 @@ This guide describes the migration independent of how you deploy Loki. The steps
 The examples use Loki configuration and NGINX as the reverse proxy. Replace names, addresses, and commands with the equivalents of your environment.
 
 The configuration in this guide is for Loki 4.0. The HA monolithic instances can run Loki 4.0 while the existing SSD instances still run the latest Loki 3.x release.
+
+If you deploy with the Loki Helm chart, refer to [Install the HA monolithic Helm chart](https://grafana.com/docs/loki/<LOKI_VERSION>/setup/install/helm/install-ha-monolithic/) for the chart-specific `values.yaml` settings that correspond to the configuration changes described in this guide.
 {{< /admonition >}}
 
 ## Planning your migration
@@ -174,9 +176,9 @@ The following settings of a typical SSD configuration need to change.
 | SSD setting | HA monolithic | Effect if you keep it |
 |---|---|---|
 | `-target=read`, `-target=write`, `-target=backend`, `-legacy-read-mode` | `-target=all` | Loki 4.0 fails to start |
-| `common.compactor_address` | `common.compactor_grpc_address` | Worker instances fail to start without `compactor_grpc_address` |
+| `common.compactor_address` | `common.compactor_grpc_address` | `common.compactor_address` (HTTP) still exists, but workers also require `compactor_grpc_address` (gRPC) to connect to the main compactor. Workers fail to start without it. |
 | `table_manager` | Remove the block | Loki 4.0 fails to start with `field table_manager not found` |
-| `ruler.storage` | `ruler_storage` | The ruler doesn't start and logs `Ruler storage is not configured; ruler will not be started` |
+| `ruler.storage` | `ruler_storage` | The ruler doesn't start and logs `Ruler storage is not configured; ruler will not be started.` |
 | `storage_config.aws` and the other legacy storage blocks | `storage_config.object_store` | Loki fails to start. If `use_thanos_objstore` is `false`, Loki will use `storage_config.aws` to initialize the legacy client. |
 
 ### Configure the ruler
@@ -277,8 +279,8 @@ Terminate all old `read` and `backend` instances, and remove the old `write` ins
 | An instance exits with `no job runners registered` | `horizontal_scaling_mode` is `worker` and `retention_enabled` is `false` | Set `compactor.retention_enabled: true` and `compactor.delete_request_store` |
 | Loki fails with `field table_manager not found` | Removed setting | Remove the `table_manager` block |
 | Loki fails with `when use_thanos_objstore is true, config must be specified in the object_store section` | Legacy storage configuration with the 4.0 default | Convert the storage configuration or set `use_thanos_objstore: false` |
-| The ruler doesn't evaluate rules and the log says `Ruler storage is not configured; ruler will not be started` | `ruler.storage` is ignored when `use_thanos_objstore` is `true` | Use `ruler_storage` |
+| The ruler doesn't evaluate rules and the log says `Ruler storage is not configured; ruler will not be started.` | `ruler.storage` is ignored when `use_thanos_objstore` is `true` | Use `ruler_storage` |
 | Existing SSD instances are unready or queries time out after Stage 1, and the log says `discarding stream with unacceptable label` | The label was set on all instances in one rolling restart | Finish the restart of all instances, or use the three-step rollout |
 | The proxy returns `502 Bad Gateway` after instances restarted | The proxy still uses old instance addresses | Reload the proxy, and configure it to re-resolve names |
 | Tailing logs returns `400 Bad Request` | The proxy doesn't forward the WebSocket upgrade | Add the upgrade headers for `/loki/api/v1/tail` |
-| `failed loading deletes for user` with `unknown service grpc.Compactor` in the logs of worker instances | Worker instances don't serve delete requests | Refer to the warning in [Planning your migration](#does-ha-monolithic-deployment-fit-my-purpose) |
+| `failed loading deletes for user` with `unknown service grpc.Compactor` in the logs of worker instances | A worker instance's querier can't reach the main compactor's gRPC API to filter deleted log lines at query time | Verify that `common.compactor_grpc_address` points to the main compactor instance's gRPC address |
