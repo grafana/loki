@@ -537,7 +537,7 @@ func TestService_FlushTickerTriggersMaxAge(t *testing.T) {
 // TestService_PreMinDateOffsetCommit verifies that Kafka offsets are committed
 // even when all records in a flush cycle are filtered by the minDate check
 // (i.e., executeFlush produces zero index files). Before the bug fix, the
-// early-return in executeFlush discarded lastConsumedOffsets without committing,
+// early-return in executeFlush discarded lastConsumedRecords without committing,
 // causing infinite re-consumption on restart.
 func TestService_PreMinDateOffsetCommit(t *testing.T) {
 	cluster, cfg := setupKafkaTest(t)
@@ -658,9 +658,9 @@ func snapshotLastConsumedRecords(svc *Service) map[kafka.PartitionID]consumedRec
 	svc.builderMtx.Lock()
 	defer svc.builderMtx.Unlock()
 
-	offsets := make(map[kafka.PartitionID]consumedRecord, len(svc.lastConsumedOffsets))
-	maps.Copy(offsets, svc.lastConsumedOffsets)
-	return offsets
+	lastRecords := make(map[kafka.PartitionID]consumedRecord, len(svc.lastConsumedRecords))
+	maps.Copy(lastRecords, svc.lastConsumedRecords)
+	return lastRecords
 }
 
 // TestMultiPartitionOffsetTracking verifies that processRecordBatch tracks
@@ -689,11 +689,11 @@ func TestMultiPartitionOffsetTracking(t *testing.T) {
 	}
 	require.NoError(t, svc.processRecordBatch(records))
 
-	offsets := snapshotLastConsumedRecords(svc)
-	require.Equal(t, kafka.Offset(15), offsets[0].offset, "partition 0 should track highest offset")
-	require.Equal(t, kafka.Offset(5), offsets[2].offset, "partition 2 should track highest offset")
-	require.True(t, now.Equal(offsets[0].timestamp))
-	require.True(t, now.Equal(offsets[2].timestamp))
+	lastRecords := snapshotLastConsumedRecords(svc)
+	require.Equal(t, kafka.Offset(15), lastRecords[0].offset, "partition 0 should track highest offset")
+	require.Equal(t, kafka.Offset(5), lastRecords[2].offset, "partition 2 should track highest offset")
+	require.True(t, now.Equal(lastRecords[0].timestamp))
+	require.True(t, now.Equal(lastRecords[2].timestamp))
 }
 
 // TestProcessRecordBatch_DecodeErrorFailsFast verifies that an undecodable
