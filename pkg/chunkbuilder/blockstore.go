@@ -175,8 +175,14 @@ type blockStore struct {
 	head    int64
 	symbols int64
 	// retryAt is when the store tries to create a file again after a
-	// failure.
-	retryAt time.Time
+	// failure, and reserveRetryAt when it tries to reserve an area again.
+	retryAt        time.Time
+	reserveRetryAt time.Time
+	// reserve reserves disk space (see reserveArea), and noReserve means the
+	// filesystem cannot, so chunks keep their heads, symbols and encoded
+	// form on the heap.
+	reserve   func(f *os.File, off, n int64) error
+	noReserve bool
 }
 
 // A chunkFile holds the cut blocks of one chunk. Its own lock guards it; the
@@ -217,6 +223,7 @@ func newBlockStore(dir string, sizes chunkFileSizes, maxFiles int, m *metrics, l
 		headSize:    sizes.head,
 		symbolsSize: sizes.symbols,
 		maxFiles:    maxFiles,
+		reserve:     reserve,
 		metrics:     m,
 		logger:      logger,
 		chunks:      map[*chunkFile]struct{}{},
@@ -253,6 +260,9 @@ func (s *blockStore) start() error {
 	if others > 0 {
 		level.Warn(s.logger).Log("msg", "the block store directory holds entries that are not chunk files, which it leaves alone", "dir", s.dir, "entries", others)
 	}
+	if err := s.probeReserve(); err != nil {
+		return err
+	}
 	s.mtx.Lock()
 	defer s.mtx.Unlock()
 	s.open = true
@@ -273,6 +283,10 @@ func (s *blockStore) forChunk(key uint64) chunkBlockStore {
 	f := &chunkFile{store: s, key: key, gen: s.gen}
 	s.chunks[f] = struct{}{}
 	switch {
+	case s.noReserve:
+		// Heads and symbols are written through the mapping, which needs
+		// the space reserved first.
+		return blocksOnly{f}
 	case s.headSize > 0 && s.symbolsSize > 0:
 		return f
 	case s.headSize > 0:
@@ -367,10 +381,7 @@ func (f *chunkFile) encodeArea(n int) []byte {
 		reason = blockFallbackTooLarge
 	}
 	if reason == "" {
-		if err := reserve(f.f, int64(f.next), int64(n)); err != nil {
-			level.Warn(f.store.logger).Log("msg", "failed to reserve the disk space of an encoded chunk, so it is encoded in memory", "stream", f.key, "err", err)
-			reason = blockFallbackError
-		}
+		reason = f.store.reserveArea(f.f, int64(f.next), int64(n), "an encoded chunk")
 	}
 	if reason != "" {
 		f.store.fallback(blockFallbackEncoded, reason)
@@ -407,13 +418,7 @@ func (f *chunkFile) GrowHead(n int) ([]byte, error) {
 	}
 	if reason == "" && n > f.head {
 		want := min((n+headStep-1)/headStep*headStep, s.headSize)
-		if s.retrying(time.Now()) {
-			reason = blockFallbackError
-		} else if err := reserve(f.f, int64(s.fileSize+f.head), int64(want-f.head)); err != nil {
-			level.Warn(s.logger).Log("msg", "failed to reserve the disk space of a head, so heads stay in memory for a while", "retry_in", blockStoreRetryPeriod, "err", err)
-			s.failed(time.Now())
-			reason = blockFallbackError
-		} else {
+		if reason = s.reserveArea(f.f, int64(s.fileSize+f.head), int64(want-f.head), "a head"); reason == "" {
 			s.addHead(want - f.head)
 			f.head = want
 		}
@@ -446,13 +451,7 @@ func (f *chunkFile) GrowSymbols(n int) ([]byte, error) {
 	start := s.fileSize + s.headSize
 	if reason == "" && n > f.symbols {
 		want := min((n+headStep-1)/headStep*headStep, s.symbolsSize)
-		if s.retrying(time.Now()) {
-			reason = blockFallbackError
-		} else if err := reserve(f.f, int64(start+f.symbols), int64(want-f.symbols)); err != nil {
-			level.Warn(s.logger).Log("msg", "failed to reserve the disk space of symbols, so symbols stay in memory for a while", "retry_in", blockStoreRetryPeriod, "err", err)
-			s.failed(time.Now())
-			reason = blockFallbackError
-		} else {
+		if reason = s.reserveArea(f.f, int64(start+f.symbols), int64(want-f.symbols), "symbols"); reason == "" {
 			s.addSymbols(want - f.symbols)
 			f.symbols = want
 		}
@@ -485,19 +484,61 @@ func (s *blockStore) fallback(kind, reason string) {
 	s.metrics.blockStoreFallbacks.WithLabelValues(kind, reason).Inc()
 }
 
-// retrying reports whether the store waits to try the disk again after a
-// failure.
-func (s *blockStore) retrying(now time.Time) bool {
+// reserveArea reserves the n bytes of f at off on disk for what, so writes to
+// them through the mapping cannot fault on a full disk, or returns why it
+// cannot. After a failure, the store tries to reserve again only after
+// blockStoreRetryPeriod, which leaves the creation of files alone, and a
+// filesystem that cannot reserve space turns reservations off for good. It
+// must be called with f's lock held, not the store's.
+func (s *blockStore) reserveArea(f *os.File, off, n int64, what string) string {
+	now := time.Now()
+	s.mtx.Lock()
+	if s.noReserve || now.Before(s.reserveRetryAt) {
+		s.mtx.Unlock()
+		return blockFallbackError
+	}
+	s.mtx.Unlock()
+	err := s.reserve(f, off, n)
+	if err == nil {
+		return ""
+	}
 	s.mtx.Lock()
 	defer s.mtx.Unlock()
-	return now.Before(s.retryAt)
+	if errors.Is(err, errors.ErrUnsupported) {
+		if !s.noReserve {
+			level.Warn(s.logger).Log("msg", "the filesystem of the block store cannot reserve disk space, so chunks keep their heads, symbols and encoded form in memory, and only their blocks go to disk", "dir", s.dir, "err", err)
+		}
+		s.noReserve = true
+		return blockFallbackError
+	}
+	level.Warn(s.logger).Log("msg", "failed to reserve disk space, so heads, symbols and encoded chunks stay in memory for a while", "for", what, "retry_in", blockStoreRetryPeriod, "err", err)
+	s.reserveRetryAt = now.Add(blockStoreRetryPeriod)
+	return blockFallbackError
 }
 
-// failed makes the store wait before it tries the disk again.
-func (s *blockStore) failed(now time.Time) {
-	s.mtx.Lock()
-	defer s.mtx.Unlock()
-	s.retryAt = now.Add(blockStoreRetryPeriod)
+// probeReserve finds out whether the store's filesystem can reserve disk
+// space, as NFS and some others cannot, so chunks keep on the heap what they
+// would write through the mapping. Other failures, such as a full disk, are
+// left to each reservation.
+func (s *blockStore) probeReserve() error {
+	f, err := os.CreateTemp(s.dir, ".probe-")
+	if err != nil {
+		return fmt.Errorf("failed to create the block store's probe file: %w", err)
+	}
+	defer func() {
+		_ = f.Close()
+		_ = os.Remove(f.Name())
+	}()
+	if err := f.Truncate(headStep); err != nil {
+		return fmt.Errorf("failed to size the block store's probe file: %w", err)
+	}
+	if err := s.reserve(f, 0, headStep); err != nil && errors.Is(err, errors.ErrUnsupported) {
+		s.mtx.Lock()
+		s.noReserve = true
+		s.mtx.Unlock()
+		level.Warn(s.logger).Log("msg", "the filesystem of the block store cannot reserve disk space, so chunks keep their heads, symbols and encoded form in memory, and only their blocks go to disk", "dir", s.dir, "err", err)
+	}
+	return nil
 }
 
 // create creates and maps f's file, or returns why it cannot.

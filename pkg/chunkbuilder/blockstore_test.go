@@ -3,6 +3,7 @@ package chunkbuilder
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"math/rand/v2"
@@ -431,6 +432,64 @@ func TestBlockStore_NeverReusesAFileThatExists(t *testing.T) {
 	b, err := os.ReadFile(theirs)
 	require.NoError(t, err)
 	require.Equal(t, "theirs", string(b))
+}
+
+// newStoreWithReserve returns a started store whose reservations reserve
+// does.
+func newStoreWithReserve(t *testing.T, reserve func(*os.File, int64, int64) error) (*blockStore, *metrics) {
+	t.Helper()
+	m := newMetrics(prometheus.NewRegistry())
+	s := newBlockStore(filepath.Join(t.TempDir(), blockStoreDir), chunkFileSizes{blocks: 8192, head: 4 * headStep, symbols: 4 * headStep}, 100, m, log.NewNopLogger())
+	s.reserve = reserve
+	require.NoError(t, s.start())
+	t.Cleanup(s.close)
+	return s, m
+}
+
+// On a filesystem that cannot reserve disk space, as NFS, the store finds out
+// at start, and chunks keep their heads, symbols and encoded form on the
+// heap, which writing through the mapping would need, while their blocks
+// still go to their files.
+func TestBlockStore_WithoutReservationsKeepsBlocksOnDisk(t *testing.T) {
+	s, m := newStoreWithReserve(t, func(*os.File, int64, int64) error {
+		return fmt.Errorf("fallocate: %w", errors.ErrUnsupported)
+	})
+	require.True(t, s.noReserve)
+	f := s.forChunk(1)
+	_, isHeadStore := f.(chunkenc.HeadStore)
+	_, isSymbolStore := f.(chunkenc.SymbolStore)
+	require.False(t, isHeadStore)
+	require.False(t, isSymbolStore)
+	ref, _ := f.Store(testBlock(rand.New(rand.NewPCG(14, 15)), 100))
+	require.NotZero(t, ref, "the blocks still go to the file")
+	require.Nil(t, f.encodeArea(100))
+	require.Zero(t, testutil.ToFloat64(m.blockStoreFallbacks.WithLabelValues(blockFallbackBlock, blockFallbackError)))
+}
+
+// A reservation that fails, as on a full disk, keeps that head on the heap
+// and waits before the store reserves again, but leaves the creation of
+// files alone, so other chunks still store their blocks.
+func TestBlockStore_AFailedReservationLeavesFileCreationAlone(t *testing.T) {
+	calls := 0
+	s, m := newStoreWithReserve(t, func(*os.File, int64, int64) error {
+		calls++
+		return errors.New("no space left on device")
+	})
+	require.False(t, s.noReserve, "a full disk is not a filesystem without reservations")
+	calls = 0
+	_, err := s.forChunk(1).(*chunkFile).GrowHead(10)
+	require.ErrorIs(t, err, errNoHeadRoom)
+	_, err = s.forChunk(2).(*chunkFile).GrowHead(10)
+	require.ErrorIs(t, err, errNoHeadRoom)
+	require.Equal(t, 1, calls, "the store waits before it reserves again")
+	require.Equal(t, 2.0, testutil.ToFloat64(m.blockStoreFallbacks.WithLabelValues(blockFallbackHead, blockFallbackError)))
+
+	rng := rand.New(rand.NewPCG(16, 17))
+	for key := range uint64(5) {
+		ref, _ := s.forChunk(key + 3).Store(testBlock(rng, 100))
+		require.NotZero(t, ref, "new chunks still create their files")
+	}
+	require.Zero(t, testutil.ToFloat64(m.blockStoreFallbacks.WithLabelValues(blockFallbackBlock, blockFallbackError)))
 }
 
 // A release of a block that a file does not hold is counted and ignored.
