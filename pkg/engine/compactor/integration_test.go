@@ -44,6 +44,7 @@ import (
 	"github.com/grafana/loki/v3/pkg/engine/internal/worker"
 	"github.com/grafana/loki/v3/pkg/engine/internal/workflow"
 	"github.com/grafana/loki/v3/pkg/scratch"
+	"github.com/grafana/loki/v3/pkg/util/rangeio"
 )
 
 // compactionScenario owns the durable inputs and scheduler/worker used by one
@@ -523,7 +524,7 @@ func runConvergenceTest(t *testing.T, test convergenceCase) {
 		}), "index for source %q must be in the ToC", source.Path)
 
 		// Check the file pointed to by this index is the correct shape according to the index
-		read, err := readLogSections(ctx, scenario.stored.Bucket, tenant, runOfPath(indexPath))
+		read, err := readLogSections(ctx, scenario.stored.Bucket, tenant, runOfPath(indexPath), rangeio.DefaultRangesReader())
 		require.NoError(t, err)
 		require.NotEmpty(t, read.sections)
 		require.Equal(t, source.Path, read.sections[0].Ref.ObjectPath)
@@ -617,7 +618,7 @@ func requireSingleSortedRun(t *testing.T, scenario *compactionScenario, indexes 
 	require.Len(t, indexes, 1, "all overlapping indexes should consolidate")
 	schema := layout.SchemaLabels()
 
-	read, err := readLogSections(t.Context(), scenario.stored.Bucket, tenant, runOfPath(indexes[0].Path))
+	read, err := readLogSections(t.Context(), scenario.stored.Bucket, tenant, runOfPath(indexes[0].Path), rangeio.DefaultRangesReader())
 	require.NoError(t, err)
 	sections := read.sections
 	indexedLayout, ok, err := indexLayoutAt(t.Context(), scenario.stored.Bucket, tenant, indexes[0].Path)
@@ -723,6 +724,7 @@ func newIntegrationCoordinatorWithIndexConfig(ctx context.Context, t *testing.T,
 		ScratchStore:     scratch.NewMemory(),
 		IndexobjCfg:      compactionCfg.IndexobjBuilder,
 		LogsobjCfg:       compactionCfg.LogsobjBuilder,
+		NewRangeIOConfig: defaultRangeIOConfig,
 	})
 	require.NoError(t, err)
 	require.NoError(t, services.StartAndAwaitRunning(ctx, w.Service()))
@@ -747,6 +749,7 @@ func newIntegrationCoordinatorWithIndexConfig(ctx context.Context, t *testing.T,
 		metrics: metrics,
 
 		logMergePlanningStrategy: newTestLogMergePlanningStrategy(t, compactionCfg.MaxRunsPerTask),
+		newRangeIOConfig:         defaultRangeIOConfig,
 	}
 	c.sweeps = newSweepScheduler(DeletionSweepConfig{MaxConcurrentSweeps: 1, DryRun: true}, log.NewNopLogger(), bucket, integrationLimits{}, run, metrics.taskAttemptsTotal)
 	c.retention = newRetentionScheduler(RetentionConfig{MaxConcurrentTasks: 1, DryRun: true}, log.NewNopLogger(), bucket, bucket, integrationLimits{}, run, metrics.taskAttemptsTotal)
@@ -826,7 +829,7 @@ func TestRunPlan(t *testing.T) {
 		entries := mustLoadTenantIndexes(ctx, t, bucket, window)["acme"]
 		var sections []v2.Section[indexSortKey]
 		for _, run := range groupIndexRuns(entries) {
-			read, err := readIndexRun(ctx, bucket, "acme", run)
+			read, err := readIndexRun(ctx, bucket, "acme", run, rangeio.DefaultRangesReader())
 			require.NoError(t, err)
 			sections = append(sections, read.sections...)
 		}
@@ -1121,7 +1124,7 @@ func TestReadLogSections_KeysMatchWorkerSortPrefixes(t *testing.T) {
 			source := newScenarioLogSource(t, "objects/source-0", tenant, entries, layout)
 			scenario := compactortest.New(ctx, t, window, []compactortest.Source{source})
 
-			read, err := readLogSections(ctx, scenario.Bucket, tenant, runOfPath(compactortest.IndexPath(0)))
+			read, err := readLogSections(ctx, scenario.Bucket, tenant, runOfPath(compactortest.IndexPath(0)), rangeio.DefaultRangesReader())
 			require.NoError(t, err)
 
 			obj, err := dataobj.FromBucket(ctx, scenario.Bucket, source.Path, 0)

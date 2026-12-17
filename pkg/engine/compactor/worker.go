@@ -42,7 +42,7 @@ type WorkerParams struct {
 	LogsobjCfg logsobj.BuilderBaseConfig
 
 	// NewRangeIOConfig returns the range I/O config of one task. The worker
-	// calls it once for each task. Optional.
+	// calls it once for each task. It is required.
 	NewRangeIOConfig func() (rangeio.Config, error)
 }
 
@@ -71,6 +71,9 @@ func NewWorker(params WorkerParams) (*Worker, error) {
 	}
 	if params.ScratchStore == nil {
 		return nil, errors.New("dataobj compaction worker: scratch store is required")
+	}
+	if params.NewRangeIOConfig == nil {
+		return nil, errors.New("dataobj compaction worker: range I/O config function is required")
 	}
 	if params.Config.SchedulerLookupAddress == "" {
 		return nil, errors.New("dataobj compaction worker: scheduler_lookup_address is required")

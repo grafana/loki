@@ -94,7 +94,7 @@ func (b keyBounds) keyRange() (postings.KeyRange, error) {
 // compaction in the file metadata of every index object. The caller must call
 // reset when it is done with the output.
 func (c *Context) newIndexOutput(tenant string, layout streams.Layout, compaction dataobj.SizeLeveledCompaction) (*indexOutput, error) {
-	builder, err := indexobj.NewMergeBuilder(c.indexobjCfg, c.scratchStore, tenant, layout, c.tenantOverrides.DataObjBloomDenyList(tenant), compaction)
+	builder, err := indexobj.NewMergeBuilder(c.indexobjCfg, c.scratchStore, tenant, layout, c.tenantOverrides.DataObjBloomDenyList(tenant), compaction, c.builderOptions()...)
 	if err != nil {
 		return nil, fmt.Errorf("creating index builder: %w", err)
 	}

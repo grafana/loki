@@ -75,7 +75,7 @@ type Reader interface {
 	ReadRange(ctx context.Context, r Range) (int, error)
 }
 
-// Config configures the behavior of [ReadRanges]. MinRangeSize and
+// Config configures the behavior of [RangesReader.ReadRanges]. MinRangeSize and
 // MaxRangeSize must be above 0.
 type Config struct {
 	// MaxParallelism is the maximum number of goroutines that may be used to
@@ -145,6 +145,11 @@ func DefaultConfig() Config {
 	}
 }
 
+// NewDefaultConfig returns the result of [DefaultConfig] and a nil error. It has
+// the type of a function that builds a config for one unit of work, and the
+// config has no [BufferPool].
+func NewDefaultConfig() (Config, error) { return DefaultConfig(), nil }
+
 // DefaultConfigWithBufferPool returns the result of [DefaultConfig] with a new
 // [BufferPool]. The limit of the pool is maxIdleBytes.
 //
@@ -167,16 +172,37 @@ func DefaultConfigWithBufferPool(maxIdleBytes uint64) (Config, error) {
 	return cfg, nil
 }
 
+// RangesReader reads sets of ranges with the settings of a [Config]. The
+// BufferPool of the config belongs to the RangesReader, so every call of
+// ReadRanges on it uses the same pool.
+//
+// A RangesReader is safe for concurrent use. A caller must use the result of
+// [NewRangesReader] or [DefaultRangesReader]. A nil *RangesReader is not valid.
+type RangesReader struct {
+	cfg Config
+}
+
+// NewRangesReader returns a RangesReader that reads with cfg.
+func NewRangesReader(cfg Config) *RangesReader {
+	return &RangesReader{cfg: cfg}
+}
+
+// DefaultRangesReader returns a RangesReader that reads with the result of
+// [DefaultConfig]. It has no [BufferPool], so it allocates every buffer.
+func DefaultRangesReader() *RangesReader {
+	return NewRangesReader(DefaultConfig())
+}
+
+// Config returns the config of rr. The copy shares the [BufferPool] of rr.
+func (rr *RangesReader) Config() Config { return rr.cfg }
+
 // ReadRanges reads the set of ranges from the provided Reader, populating Data
 // for each element in ranges.
 //
 // ReadRanges makes a copy of ranges and optimizes them for performance:
 // coalescing ranges that are close together and splitting ranges that are too
-// large. The optimized set of ranges are read in parallel.
-//
-// The optimization behavior of ReadRanges can be controlled by providing a
-// context injected with custom configuration by [WithConfig]. If there is no
-// custom configuration in the context, the result of [DefaultConfig] is used.
+// large. The optimized set of ranges are read in parallel. The [Config] of rr
+// controls these optimizations.
 //
 // ReadRanges returns an error if a call to r.ReadRange reads fewer bytes than
 // requested. It ignores the error of a call that reads all the requested
@@ -186,19 +212,14 @@ func DefaultConfigWithBufferPool(maxIdleBytes uint64) (Config, error) {
 // error, makes ReadRanges return an error that wraps [io.ErrUnexpectedEOF].
 // ReadRanges never returns [io.EOF]. A caller that reads until [io.EOF] would
 // take a truncated input for a clean end.
-func ReadRanges(ctx context.Context, r Reader, ranges []Range) error {
+func (rr *RangesReader) ReadRanges(ctx context.Context, r Reader, ranges []Range) error {
 	// We store our own start time so we can calculate read throughput at the
 	// end.
 	startTime := time.Now()
 	ctx, span := tracer.Start(ctx, "ReadRanges")
 	defer span.End()
 
-	cfg := configFromContext(ctx)
-	if cfg == nil {
-		defaultCfg := DefaultConfig()
-		cfg = &defaultCfg
-		span.SetAttributes(attribute.Bool("config.default", true))
-	}
+	cfg := &rr.cfg
 
 	optimized, releaseBuffers := optimizeRanges(cfg, ranges)
 	defer releaseBuffers()
@@ -453,7 +474,7 @@ func rangesSize(ranges []Range) uint64 {
 	return total
 }
 
-// readRangesAttributes retrieves attributes about [ReadRanges] to be injected in spans.
+// readRangesAttributes retrieves attributes about [RangesReader.ReadRanges] to be injected in spans.
 func readRangesAttributes(cfg *Config, ranges, optimizedRanges []Range) []attribute.KeyValue {
 	origSize := rangesSize(ranges)
 	optimizedSize := rangesSize(optimizedRanges)

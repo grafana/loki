@@ -103,6 +103,7 @@ import (
 	util_log "github.com/grafana/loki/v3/pkg/util/log"
 	"github.com/grafana/loki/v3/pkg/util/mempool"
 	"github.com/grafana/loki/v3/pkg/util/querylimits"
+	"github.com/grafana/loki/v3/pkg/util/rangeio"
 	lokiring "github.com/grafana/loki/v3/pkg/util/ring"
 	serverutil "github.com/grafana/loki/v3/pkg/util/server"
 	"github.com/grafana/loki/v3/pkg/validation"
@@ -858,14 +859,14 @@ func (t *Loki) initDataObjMetastore() (services.Service, error) {
 		return nil, err
 	}
 
-	// The metastore reads with this config when the context of a call holds none.
+	// The metastore reads the index objects with this reader for its whole life.
 	rangeIOConfig, err := t.Cfg.DataObj.NewRangeIOConfig()
 	if err != nil {
 		return nil, gerrors.Wrap(err, "new dataobj range I/O config")
 	}
 
 	// A nil cache must not reach WithIndexMetadataCache: it takes an interface, so it would hold a typed nil pointer.
-	metastoreOpts := []metastore.ObjectMetastoreOption{metastore.WithTOCResolverCache(t.dataObjTOCCache), metastore.WithFallbackRangeIOConfig(rangeIOConfig)}
+	metastoreOpts := []metastore.ObjectMetastoreOption{metastore.WithTOCResolverCache(t.dataObjTOCCache), metastore.WithRangesReader(rangeio.NewRangesReader(rangeIOConfig))}
 	if t.dataObjIndexCache != nil {
 		metastoreOpts = append(metastoreOpts, metastore.WithIndexMetadataCache(t.dataObjIndexCache))
 	}
@@ -2274,6 +2275,7 @@ func (t *Loki) initDataObjBuilder() (services.Service, error) {
 		util_log.Logger,
 		t.Overrides,
 		t.Cfg.CompactorConfig.RetentionEnabled,
+		t.Cfg.DataObj.NewRangeIOConfig,
 	)
 	if err != nil {
 		return nil, err
@@ -2315,13 +2317,14 @@ func (t *Loki) initDataObjCompactionPlanner() (services.Service, error) {
 	)
 
 	c, err := enginecompactor.New(enginecompactor.PlannerParams{
-		Config:          t.Cfg.DataObj.Compaction,
-		IndexBucket:     indexBucket,
-		DataBucket:      store,
-		MetastoreWriter: tocWriter,
-		Limits:          t.Overrides,
-		Logger:          util_log.Logger,
-		Registerer:      prometheus.DefaultRegisterer,
+		Config:           t.Cfg.DataObj.Compaction,
+		IndexBucket:      indexBucket,
+		DataBucket:       store,
+		MetastoreWriter:  tocWriter,
+		Limits:           t.Overrides,
+		Logger:           util_log.Logger,
+		Registerer:       prometheus.DefaultRegisterer,
+		NewRangeIOConfig: t.Cfg.DataObj.NewRangeIOConfig,
 	})
 	if err != nil {
 		return nil, err

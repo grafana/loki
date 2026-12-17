@@ -202,6 +202,7 @@ func newTestCoordinator(t *testing.T, bucket objstore.Bucket, runner *fakeRunner
 		limits:         limits,
 
 		logMergePlanningStrategy: newTestLogMergePlanningStrategy(t, cfg.MaxRunsPerTask),
+		newRangeIOConfig:         defaultRangeIOConfig,
 	}
 }
 
@@ -214,14 +215,14 @@ func TestNewCoordinator(t *testing.T) {
 			MaxRunsPerTask:      2,
 		}
 
-		c, err := newCoordinator(cfg, log.NewNopLogger(), objstore.NewInMemBucket(), nil, nil, nil, prometheus.NewRegistry(), newFakeLimits())
+		c, err := newCoordinator(cfg, log.NewNopLogger(), objstore.NewInMemBucket(), nil, nil, nil, prometheus.NewRegistry(), newFakeLimits(), defaultRangeIOConfig)
 		require.NoError(t, err)
 		require.Equal(t, 2, c.pairDispatcher.maxRetries)
 		require.Equal(t, backoff.Config{MinBackoff: 3 * time.Second, MaxBackoff: 4 * time.Second}, c.pairDispatcher.retryBackoff)
 	})
 
 	t.Run("returns an error when max runs per task is below 2", func(t *testing.T) {
-		_, err := newCoordinator(Config{MaxRunsPerTask: 1}, log.NewNopLogger(), objstore.NewInMemBucket(), nil, nil, nil, prometheus.NewRegistry(), newFakeLimits())
+		_, err := newCoordinator(Config{MaxRunsPerTask: 1}, log.NewNopLogger(), objstore.NewInMemBucket(), nil, nil, nil, prometheus.NewRegistry(), newFakeLimits(), defaultRangeIOConfig)
 		require.Error(t, err)
 	})
 }
