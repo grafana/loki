@@ -16,9 +16,10 @@ func newBearerTokenCredential(token string) *BearerTokenCredential {
 
 func (s *BearerTokenCredential) GetCredential() (*CredentialModel, error) {
 	credential := &CredentialModel{
-		BearerToken:  tea.String(s.BearerToken),
-		Type:         tea.String("bearer"),
-		ProviderName: tea.String("bearer"),
+		BearerToken:    tea.String(s.BearerToken),
+		Type:           tea.String("bearer"),
+		ProviderName:   tea.String("bearer"),
+		CredentialPath: tea.String("p,b"),
 	}
 	return credential, nil
 }
@@ -46,4 +47,9 @@ func (b *BearerTokenCredential) GetBearerToken() *string {
 // GetType reutrns  BearerTokenCredential's type
 func (b *BearerTokenCredential) GetType() *string {
 	return tea.String("bearer")
+}
+
+// GetCredentialPath returns the configured credential path.
+func (b *BearerTokenCredential) GetCredentialPath() *string {
+	return tea.String("p,b")
 }

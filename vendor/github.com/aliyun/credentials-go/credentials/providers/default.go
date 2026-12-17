@@ -75,6 +75,7 @@ func (provider *DefaultCredentialsProvider) GetCredentials() (cc *Credentials, e
 			AccessKeySecret: inner.AccessKeySecret,
 			SecurityToken:   inner.SecurityToken,
 			ProviderName:    fmt.Sprintf("%s/%s", provider.GetProviderName(), providerName),
+			CredentialPath:  inner.CredentialPath,
 		}
 		return
 	}
@@ -99,6 +100,7 @@ func (provider *DefaultCredentialsProvider) GetCredentials() (cc *Credentials, e
 				AccessKeySecret: inner.AccessKeySecret,
 				SecurityToken:   inner.SecurityToken,
 				ProviderName:    fmt.Sprintf("%s/%s", provider.GetProviderName(), providerName),
+				CredentialPath:  inner.CredentialPath,
 			}
 			return
 		}
