@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"sync"
 	"time"
+	"unsafe"
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/prometheus/model/labels"
@@ -89,6 +90,10 @@ type Builder struct {
 	// Uncompressed size of all label values across all streams. It feeds
 	// [Builder.EstimatedCompressedSize]. Resets on [Builder.Reset].
 	currentLabelValuesUncompressedSize int
+
+	// Heap size of the labels of all streams. It feeds
+	// [Builder.EstimatedHeapSize]. Resets on [Builder.Reset].
+	currentLabelsHeapSize int
 
 	globalMinTimestamp time.Time // Minimum timestamp across all streams, used for metrics.
 	globalMaxTimestamp time.Time // Maximum timestamp across all streams, used for metrics.
@@ -261,6 +266,24 @@ func (b *Builder) EstimatedCompressedSize() int {
 	return estimate
 }
 
+// streamIndexHeapSize is the heap in bytes that the builder adds for each
+// stream on top of the [Stream] struct and its labels. It covers:
+//   - the slot in the ordered slice;
+//   - the entry in the lookup map, with the spare room of the map;
+//   - the one-element slice in that entry.
+//
+// The value comes from a measurement of a builder with 200000 streams.
+const streamIndexHeapSize = 96
+
+// EstimatedHeapSize returns the estimated heap in bytes that the streams of
+// the builder hold. It counts the stream structs, their labels, and the index
+// that finds a stream by its labels. It does not count the pooled streams that
+// the builder released.
+func (b *Builder) EstimatedHeapSize() int {
+	perStream := int(unsafe.Sizeof(Stream{})) + streamIndexHeapSize
+	return len(b.ordered)*perStream + b.currentLabelsHeapSize
+}
+
 func (b *Builder) getOrAddStream(streamLabels labels.Labels) *Stream {
 	hash := labels.StableHash(streamLabels)
 	matches, ok := b.lookup[hash]
@@ -281,6 +304,7 @@ func (b *Builder) addStream(hash uint64, streamLabels labels.Labels) *Stream {
 	streamLabels.Range(func(l labels.Label) {
 		b.currentLabelValuesUncompressedSize += len(l.Value)
 	})
+	b.currentLabelsHeapSize += int(streamLabels.ByteSize())
 
 	newStream := streamPool.Get().(*Stream)
 	newStream.Reset()
@@ -540,6 +564,7 @@ func (b *Builder) Reset() {
 	b.layout = nil
 	b.ordered = sliceclear.Clear(b.ordered)
 	b.currentLabelValuesUncompressedSize = 0
+	b.currentLabelsHeapSize = 0
 	b.globalMinTimestamp = time.Time{}
 	b.globalMaxTimestamp = time.Time{}
 

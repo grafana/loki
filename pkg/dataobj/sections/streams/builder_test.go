@@ -2,7 +2,9 @@ package streams_test
 
 import (
 	"context"
+	"fmt"
 	"io"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -187,6 +189,68 @@ func TestBuilder_AppendValue(t *testing.T) {
 
 		err := builder.AppendValue(streams.Stream{ID: 1, Labels: labels.FromStrings("app", "bar")})
 		require.EqualError(t, err, "stream ID 1 is not greater than the ID 1 of the previous stream")
+	})
+}
+
+func TestBuilder_EstimatedHeapSize(t *testing.T) {
+	newBuilder := func() *streams.Builder {
+		return streams.NewBuilder(nil, 1024, 0, streams.DefaultShardLayout())
+	}
+
+	t.Run("returns zero for a builder without streams", func(t *testing.T) {
+		require.Zero(t, newBuilder().EstimatedHeapSize())
+	})
+
+	t.Run("adds the byte size of the labels for each new stream", func(t *testing.T) {
+		short := labels.FromStrings("app", "a")
+		long := labels.FromStrings("app", "a", "pod", strings.Repeat("p", 100))
+		onlyShort, onlyLong := newBuilder(), newBuilder()
+		onlyShort.Record(short, time.Unix(1, 0), 1)
+		onlyLong.Record(long, time.Unix(1, 0), 1)
+
+		require.Equal(t, int(long.ByteSize()-short.ByteSize()), onlyLong.EstimatedHeapSize()-onlyShort.EstimatedHeapSize())
+	})
+
+	t.Run("counts a stream once when it is recorded again", func(t *testing.T) {
+		b := newBuilder()
+		ls := labels.FromStrings("app", "a")
+		b.Record(ls, time.Unix(1, 0), 1)
+		want := b.EstimatedHeapSize()
+
+		b.Record(ls, time.Unix(2, 0), 1)
+
+		require.Equal(t, want, b.EstimatedHeapSize())
+	})
+
+	t.Run("returns zero after Reset", func(t *testing.T) {
+		b := newBuilder()
+		b.Record(labels.FromStrings("app", "a"), time.Unix(1, 0), 1)
+
+		b.Reset()
+
+		require.Zero(t, b.EstimatedHeapSize())
+	})
+
+	t.Run("stays within 20 percent of the heap that 20000 streams hold", func(t *testing.T) {
+		runtime.GC()
+		runtime.GC()
+		var before runtime.MemStats
+		runtime.ReadMemStats(&before)
+
+		b := newBuilder()
+		for i := range 20000 {
+			ls := labels.FromStrings("app", "service-name", "cluster", "cluster-a", "namespace", "ns-prod", "pod", fmt.Sprintf("pod-%08d", i))
+			b.Record(ls, time.Unix(int64(i), 0), 10)
+		}
+
+		runtime.GC()
+		runtime.GC()
+		var after runtime.MemStats
+		runtime.ReadMemStats(&after)
+		runtime.KeepAlive(b)
+
+		held := float64(after.HeapAlloc) - float64(before.HeapAlloc)
+		require.InEpsilon(t, held, float64(b.EstimatedHeapSize()), 0.2)
 	})
 }
 

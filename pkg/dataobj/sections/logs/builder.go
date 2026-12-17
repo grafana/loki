@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unsafe"
 
 	"github.com/klauspost/compress/zstd"
 	"github.com/prometheus/client_golang/prometheus"
@@ -131,6 +132,9 @@ type Builder struct {
 	// recordsUncompressedSize is the sum of [Record.UncompressedSize] over records.
 	recordsUncompressedSize int
 
+	// recordsHeapSize is the sum of recordHeapSize over records.
+	recordsHeapSize int
+
 	sectionBuffer tableBuffer
 }
 
@@ -163,6 +167,18 @@ func (b *Builder) Append(entry Record) {
 
 	b.records = append(b.records, entry)
 	b.recordsUncompressedSize += int(entry.UncompressedSize())
+	b.recordsHeapSize += recordHeapSize(entry)
+}
+
+// recordHeapSize estimates the heap of a buffered record. It adds the sizes
+// that the record owns: the [Record] struct, the line, and the labels.
+//
+// It skips the bytes that the records of a stream share, such as SchemaKey.
+// Counting them for each record would count the same bytes many times. It also
+// skips allocator rounding, which depends on the size classes of the allocator.
+// So the estimate is lower than the real heap.
+func recordHeapSize(record Record) int {
+	return int(unsafe.Sizeof(record)) + len(record.Line) + int(record.Metadata.ByteSize())
 }
 
 func (b *Builder) flushSection() *table {
@@ -174,6 +190,7 @@ func (b *Builder) flushSection() *table {
 
 	b.records = sliceclear.Clear(b.records)
 	b.recordsUncompressedSize = 0
+	b.recordsHeapSize = 0
 	return section
 }
 
@@ -181,6 +198,23 @@ func (b *Builder) flushSection() *table {
 // buffered records.
 func (b *Builder) UncompressedSize() int {
 	return b.recordsUncompressedSize
+}
+
+// RecordsHeapSize returns the estimated heap in bytes of the buffered records.
+// For small records it is much larger than UncompressedSize.
+func (b *Builder) RecordsHeapSize() int {
+	return b.recordsHeapSize
+}
+
+// EstimatedHeapSize returns the estimated heap in bytes that b holds for the
+// buffered records. It is RecordsHeapSize plus the unused capacity of the
+// records slice.
+//
+// b keeps that capacity after Flush and Reset. The next section then does not
+// grow the slice again.
+func (b *Builder) EstimatedHeapSize() int {
+	unused := cap(b.records) - len(b.records)
+	return b.recordsHeapSize + unused*int(unsafe.Sizeof(Record{}))
 }
 
 // EstimatedCompressedSize returns the estimated compressed size of the Logs
@@ -323,6 +357,7 @@ func (b *Builder) Reset() {
 
 	b.records = sliceclear.Clear(b.records)
 	b.recordsUncompressedSize = 0
+	b.recordsHeapSize = 0
 
 	b.sectionBuffer.Reset()
 }

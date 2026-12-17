@@ -170,7 +170,7 @@ func TestBuilder_Append(t *testing.T) {
 		require.NoError(t, ctx.Err())
 
 		// Append until the builder reports that it is full.
-		if builder.IsFull() {
+		if builder.EstimatedCompressedSizeExceedsTarget() {
 			break
 		}
 
@@ -216,7 +216,7 @@ func TestBuilder_AppendRecord(t *testing.T) {
 			require.NoError(t, ctx.Err())
 
 			// Append until the builder reports that it is full.
-			if builder.IsFull() {
+			if builder.EstimatedCompressedSizeExceedsTarget() {
 				break
 			}
 
@@ -1917,6 +1917,7 @@ func TestBuilder_FlushAndSort(t *testing.T) {
 	t.Run("orders streams by the sort schema of the tenant", testFlushAndSortSchema)
 	t.Run("reads the layout once per object", testFlushAndSortLayoutPerObject)
 	t.Run("returns errors and leaves the builder empty on failure", testFlushAndSortErrors)
+	t.Run("cuts sections on the heap estimate", testFlushAndSortSectionHeap)
 }
 
 // failingRemoveStore is a scratch store whose removes always fail.
@@ -2291,4 +2292,115 @@ func sameBucketStreamLabelsPair(t *testing.T) (lowHash, highHash labels.Labels) 
 	}
 	require.FailNow(t, "found no streams of one shard bucket whose hash order differs from the label order")
 	return labels.EmptyLabels(), labels.EmptyLabels()
+}
+
+func TestBuilder_EstimatedCompressedSizeExceedsTarget(t *testing.T) {
+	cfg := testBuilderConfig
+	cfg.TargetSectionSize = cfg.TargetObjectSize
+
+	newBuilder := func(t *testing.T) *Builder {
+		t.Helper()
+		b, err := NewBuilder(testTenant, cfg, nil, NewBuilderMetrics(), log.NewNopLogger(), NoTenantOverrides{})
+		require.NoError(t, err)
+		return b
+	}
+	appendLines := func(t *testing.T, b *Builder, lineSize, entries int) {
+		t.Helper()
+		batch := make([]push.Entry, entries)
+		for i := range batch {
+			batch[i] = push.Entry{Timestamp: time.Now().UTC(), Line: strings.Repeat("a", lineSize)}
+		}
+		require.NoError(t, b.Append(logproto.Stream{Labels: `{app="foo"}`, Entries: batch}, time.Now()))
+	}
+
+	t.Run("reports false when only the estimated heap exceeds the target object size", func(t *testing.T) {
+		b := newBuilder(t)
+
+		appendLines(t, b, 1, 20_000)
+
+		require.Greater(t, b.GetEstimatedHeapSize(), int(cfg.TargetObjectSize))
+		require.False(t, b.EstimatedCompressedSizeExceedsTarget())
+	})
+
+	t.Run("reports false when the estimated compressed size equals the target object size", func(t *testing.T) {
+		b := newBuilder(t)
+		b.objEstimatedCompressedSize = int(cfg.TargetObjectSize)
+
+		require.False(t, b.EstimatedCompressedSizeExceedsTarget())
+	})
+
+	t.Run("reports true when the estimated compressed size is one byte over the target object size", func(t *testing.T) {
+		b := newBuilder(t)
+		b.objEstimatedCompressedSize = int(cfg.TargetObjectSize) + 1
+
+		require.True(t, b.EstimatedCompressedSizeExceedsTarget())
+	})
+
+	t.Run("reports true when the estimated compressed size grows past the target object size", func(t *testing.T) {
+		b := newBuilder(t)
+
+		for !b.EstimatedCompressedSizeExceedsTarget() {
+			require.Less(t, b.GetEstimatedCompressedSize(), 2*int(cfg.TargetObjectSize))
+			appendLines(t, b, 1024, 100)
+		}
+
+		require.Greater(t, b.GetEstimatedCompressedSize(), int(cfg.TargetObjectSize))
+	})
+}
+
+func TestBuilder_GetEstimatedHeapSize(t *testing.T) {
+	cfg := testBuilderConfig
+	cfg.TargetSectionSize = 1 << 20
+
+	newBuilder := func(t *testing.T) *Builder {
+		t.Helper()
+		b, err := NewBuilder(testTenant, cfg, nil, NewBuilderMetrics(), log.NewNopLogger(), NoTenantOverrides{})
+		require.NoError(t, err)
+		return b
+	}
+	appendBatch := func(t *testing.T, b *Builder, lineSize, entries int) {
+		t.Helper()
+		batch := make([]push.Entry, entries)
+		for i := range batch {
+			batch[i] = push.Entry{Timestamp: time.Now().UTC(), Line: strings.Repeat("a", lineSize)}
+		}
+		require.NoError(t, b.Append(logproto.Stream{Labels: `{app="foo"}`, Entries: batch}, time.Now()))
+	}
+
+	t.Run("returns zero for a builder that never appended", func(t *testing.T) {
+		require.Zero(t, newBuilder(t).GetEstimatedHeapSize())
+	})
+
+	t.Run("returns zero after a flush discards the logs builder", func(t *testing.T) {
+		b := newBuilder(t)
+		appendBatch(t, b, 1, 100)
+
+		_, closer, err := b.flushWithoutLayout()
+		require.NoError(t, err)
+		require.NoError(t, closer.Close())
+
+		require.Zero(t, b.GetEstimatedHeapSize())
+	})
+
+	t.Run("adds the encoded sections and the streams to the buffered records", func(t *testing.T) {
+		b := newBuilder(t)
+		for i := 0; i < 400; i++ {
+			appendBatch(t, b, 10, 1000)
+		}
+		require.Positive(t, b.builder.Bytes())
+		require.Positive(t, b.streams.EstimatedHeapSize())
+
+		want := b.logs.EstimatedHeapSize() + b.builder.Bytes() + b.streams.EstimatedHeapSize()
+
+		require.Equal(t, want, b.GetEstimatedHeapSize())
+	})
+
+	t.Run("does not cut a section when only the heap exceeds the target section size", func(t *testing.T) {
+		b := newBuilder(t)
+
+		appendBatch(t, b, 1, 30000)
+
+		require.Zero(t, b.builder.Bytes())
+		require.Greater(t, b.GetEstimatedHeapSize(), int(cfg.TargetSectionSize))
+	})
 }

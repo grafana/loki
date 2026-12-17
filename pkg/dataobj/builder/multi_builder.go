@@ -37,11 +37,11 @@ type builderFactory interface {
 // tenant with a late log threshold can get a second builder per window, for the
 // late lines of that window.
 type MultiObjectBuilder struct {
-	buildersByToc    map[tocKey]*tocScopedBuilders
-	builderFactory   builderFactory
-	maxBufferedBytes int
-	watermarks       *watermarkCache
-	overrides        TenantOverrides
+	buildersByToc  map[tocKey]*tocScopedBuilders
+	builderFactory builderFactory
+	limits         MultiObjectBuilderLimits
+	watermarks     *watermarkCache
+	overrides      TenantOverrides
 	// cutoffByTenant holds the retention cutoff of each tenant that Append saw
 	// after the last Reset. Append computes it for the first record of the
 	// tenant, so the cutoff does not move while the builders of the tenant
@@ -133,10 +133,34 @@ func (t *tocScopedBuilders) estimatedCompressedSize() int {
 	return size
 }
 
+func (t *tocScopedBuilders) estimatedHeapSize() int {
+	size := 0
+	if t.inTime != nil {
+		size += t.inTime.GetEstimatedHeapSize()
+	}
+	if t.late != nil {
+		size += t.late.GetEstimatedHeapSize()
+	}
+	return size
+}
+
+// MultiObjectBuilderLimits are the limits of a [MultiObjectBuilder]. Each limit
+// applies to the sum over all builders of the group.
+//
+// The group is full when an estimate is greater than its limit. A zero limit
+// makes the group full as soon as its estimate is greater than zero.
+type MultiObjectBuilderLimits struct {
+	// CompressedSize limits the estimated compressed size in bytes. It sets the
+	// approximate size of the objects.
+	CompressedSize uint64
+	// HeapSize limits the estimated heap in bytes. It protects the process from
+	// out-of-memory kills.
+	HeapSize uint64
+}
+
 // NewMultiObjectBuilder creates a builder group. It keeps the builders of each
-// ToC (tenant and window). maxBufferedBytes is the combined upper bound across
-// all builders. The group drops the records that the ToC watermarks already
-// cover.
+// ToC (tenant and window). The group drops the records that the ToC watermarks
+// already cover.
 //
 // The group puts a line in a separate builder if its record reached Kafka more
 // than the late threshold of the tenant after the line timestamp. It drops a
@@ -144,15 +168,15 @@ func (t *tocScopedBuilders) estimatedCompressedSize() int {
 // unless the period is 0 or less. It reads the late threshold for each
 // record. It computes the retention cutoff once for each tenant between two
 // calls to Reset, so the cutoff does not move in the middle of an object.
-func NewMultiObjectBuilder(builderFactory builderFactory, maxBufferedBytes int, watermarks *watermarkCache, overrides TenantOverrides) *MultiObjectBuilder {
+func NewMultiObjectBuilder(builderFactory builderFactory, limits MultiObjectBuilderLimits, watermarks *watermarkCache, overrides TenantOverrides) *MultiObjectBuilder {
 	return &MultiObjectBuilder{
-		watermarks:       watermarks,
-		buildersByToc:    make(map[tocKey]*tocScopedBuilders),
-		cutoffByTenant:   make(map[string]time.Time),
-		builderFactory:   builderFactory,
-		maxBufferedBytes: maxBufferedBytes,
-		overrides:        overrides,
-		now:              time.Now,
+		watermarks:     watermarks,
+		buildersByToc:  make(map[tocKey]*tocScopedBuilders),
+		cutoffByTenant: make(map[string]time.Time),
+		builderFactory: builderFactory,
+		limits:         limits,
+		overrides:      overrides,
+		now:            time.Now,
 	}
 }
 
@@ -299,15 +323,14 @@ func (m *MultiObjectBuilder) appendTo(builder *logsBuilder, kind string, toc toc
 	return true, nil
 }
 
-// IsFull reports whether the combined buffered size across all builders has
-// exceeded the configured target object size.
+// IsFull reports whether the combined compressed size estimate or the combined
+// heap estimate of all builders exceeds its limit.
 //
-// We intentionally compare the *sum* (rather than each individual builder's
-// IsFull) so that a partition that receives records spanning many tenants and
-// windows is still bounded to roughly MaxBufferedBytes of buffered memory,
-// rather than K*MaxBufferedBytes.
+// IsFull compares the sums, not the state of each builder. A partition with
+// records for many tenants and windows then stays near one limit. It does not
+// reach the limit once for each builder.
 func (m *MultiObjectBuilder) IsFull() bool {
-	return m.GetEstimatedCompressedSize() > m.maxBufferedBytes
+	return uint64(m.GetEstimatedCompressedSize()) > m.limits.CompressedSize || uint64(m.GetEstimatedHeapSize()) > m.limits.HeapSize
 }
 
 // IsEmpty reports whether no builder holds a record. A builder enters the map
@@ -322,6 +345,15 @@ func (m *MultiObjectBuilder) GetEstimatedCompressedSize() int {
 	size := 0
 	for _, t := range m.buildersByToc {
 		size += t.estimatedCompressedSize()
+	}
+	return size
+}
+
+// GetEstimatedHeapSize returns the sum of the estimated heap of all builders.
+func (m *MultiObjectBuilder) GetEstimatedHeapSize() int {
+	size := 0
+	for _, t := range m.buildersByToc {
+		size += t.estimatedHeapSize()
 	}
 	return size
 }
