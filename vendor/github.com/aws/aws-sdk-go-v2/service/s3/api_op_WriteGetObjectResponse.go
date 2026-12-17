@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"github.com/aws/aws-sdk-go-v2/aws/signer/v4"
 	s3cust "github.com/aws/aws-sdk-go-v2/service/s3/internal/customizations"
+	"github.com/aws/aws-sdk-go-v2/service/s3/schemas"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	smithy "github.com/aws/smithy-go"
 	"github.com/aws/smithy-go/middleware"
@@ -383,6 +384,157 @@ type WriteGetObjectResponseInput struct {
 	noSmithyDocumentSerde
 }
 
+func (v *WriteGetObjectResponseInput) Serialize(s smithy.ShapeSerializer) {
+	s.WriteStruct(schemas.WriteGetObjectResponseRequest)
+	v.SerializeMembers(s)
+	s.CloseStruct()
+}
+
+func (v *WriteGetObjectResponseInput) SerializeMembers(s smithy.ShapeSerializer) {
+	if v.AcceptRanges != nil {
+		s.WriteString(schemas.WriteGetObjectResponseRequest_AcceptRanges, *v.AcceptRanges)
+	}
+	if v.BucketKeyEnabled != nil {
+		s.WriteBool(schemas.WriteGetObjectResponseRequest_BucketKeyEnabled, *v.BucketKeyEnabled)
+	}
+	if v.CacheControl != nil {
+		s.WriteString(schemas.WriteGetObjectResponseRequest_CacheControl, *v.CacheControl)
+	}
+	if v.ChecksumCRC32 != nil {
+		s.WriteString(schemas.WriteGetObjectResponseRequest_ChecksumCRC32, *v.ChecksumCRC32)
+	}
+	if v.ChecksumCRC32C != nil {
+		s.WriteString(schemas.WriteGetObjectResponseRequest_ChecksumCRC32C, *v.ChecksumCRC32C)
+	}
+	if v.ChecksumCRC64NVME != nil {
+		s.WriteString(schemas.WriteGetObjectResponseRequest_ChecksumCRC64NVME, *v.ChecksumCRC64NVME)
+	}
+	if v.ChecksumMD5 != nil {
+		s.WriteString(schemas.WriteGetObjectResponseRequest_ChecksumMD5, *v.ChecksumMD5)
+	}
+	if v.ChecksumSHA1 != nil {
+		s.WriteString(schemas.WriteGetObjectResponseRequest_ChecksumSHA1, *v.ChecksumSHA1)
+	}
+	if v.ChecksumSHA256 != nil {
+		s.WriteString(schemas.WriteGetObjectResponseRequest_ChecksumSHA256, *v.ChecksumSHA256)
+	}
+	if v.ChecksumSHA512 != nil {
+		s.WriteString(schemas.WriteGetObjectResponseRequest_ChecksumSHA512, *v.ChecksumSHA512)
+	}
+	if v.ChecksumXXHASH128 != nil {
+		s.WriteString(schemas.WriteGetObjectResponseRequest_ChecksumXXHASH128, *v.ChecksumXXHASH128)
+	}
+	if v.ChecksumXXHASH3 != nil {
+		s.WriteString(schemas.WriteGetObjectResponseRequest_ChecksumXXHASH3, *v.ChecksumXXHASH3)
+	}
+	if v.ChecksumXXHASH64 != nil {
+		s.WriteString(schemas.WriteGetObjectResponseRequest_ChecksumXXHASH64, *v.ChecksumXXHASH64)
+	}
+	if v.ContentDisposition != nil {
+		s.WriteString(schemas.WriteGetObjectResponseRequest_ContentDisposition, *v.ContentDisposition)
+	}
+	if v.ContentEncoding != nil {
+		s.WriteString(schemas.WriteGetObjectResponseRequest_ContentEncoding, *v.ContentEncoding)
+	}
+	if v.ContentLanguage != nil {
+		s.WriteString(schemas.WriteGetObjectResponseRequest_ContentLanguage, *v.ContentLanguage)
+	}
+	if v.ContentLength != nil {
+		s.WriteInt64(schemas.WriteGetObjectResponseRequest_ContentLength, *v.ContentLength)
+	}
+	if v.ContentRange != nil {
+		s.WriteString(schemas.WriteGetObjectResponseRequest_ContentRange, *v.ContentRange)
+	}
+	if v.ContentType != nil {
+		s.WriteString(schemas.WriteGetObjectResponseRequest_ContentType, *v.ContentType)
+	}
+	if v.DeleteMarker != nil {
+		s.WriteBool(schemas.WriteGetObjectResponseRequest_DeleteMarker, *v.DeleteMarker)
+	}
+	if v.ETag != nil {
+		s.WriteString(schemas.WriteGetObjectResponseRequest_ETag, *v.ETag)
+	}
+	if v.ErrorCode != nil {
+		s.WriteString(schemas.WriteGetObjectResponseRequest_ErrorCode, *v.ErrorCode)
+	}
+	if v.ErrorMessage != nil {
+		s.WriteString(schemas.WriteGetObjectResponseRequest_ErrorMessage, *v.ErrorMessage)
+	}
+	if v.Expiration != nil {
+		s.WriteString(schemas.WriteGetObjectResponseRequest_Expiration, *v.Expiration)
+	}
+	if v.Expires != nil {
+		s.WriteTime(schemas.WriteGetObjectResponseRequest_Expires, *v.Expires)
+	}
+	if v.LastModified != nil {
+		s.WriteTime(schemas.WriteGetObjectResponseRequest_LastModified, *v.LastModified)
+	}
+	if v.Metadata != nil {
+		serializeMetadata(s, schemas.WriteGetObjectResponseRequest_Metadata, v.Metadata)
+	}
+	if v.MissingMeta != nil {
+		s.WriteInt32(schemas.WriteGetObjectResponseRequest_MissingMeta, *v.MissingMeta)
+	}
+	if v.ObjectLockLegalHoldStatus != "" {
+		s.WriteString(schemas.WriteGetObjectResponseRequest_ObjectLockLegalHoldStatus, string(v.ObjectLockLegalHoldStatus))
+	}
+	if v.ObjectLockMode != "" {
+		s.WriteString(schemas.WriteGetObjectResponseRequest_ObjectLockMode, string(v.ObjectLockMode))
+	}
+	if v.ObjectLockRetainUntilDate != nil {
+		s.WriteTime(schemas.WriteGetObjectResponseRequest_ObjectLockRetainUntilDate, *v.ObjectLockRetainUntilDate)
+	}
+	if v.PartsCount != nil {
+		s.WriteInt32(schemas.WriteGetObjectResponseRequest_PartsCount, *v.PartsCount)
+	}
+	if v.ReplicationStatus != "" {
+		s.WriteString(schemas.WriteGetObjectResponseRequest_ReplicationStatus, string(v.ReplicationStatus))
+	}
+	if v.RequestCharged != "" {
+		s.WriteString(schemas.WriteGetObjectResponseRequest_RequestCharged, string(v.RequestCharged))
+	}
+	if v.RequestRoute != nil {
+		s.WriteString(schemas.WriteGetObjectResponseRequest_RequestRoute, *v.RequestRoute)
+	}
+	if v.RequestToken != nil {
+		s.WriteString(schemas.WriteGetObjectResponseRequest_RequestToken, *v.RequestToken)
+	}
+	if v.Restore != nil {
+		s.WriteString(schemas.WriteGetObjectResponseRequest_Restore, *v.Restore)
+	}
+	if v.SSECustomerAlgorithm != nil {
+		s.WriteString(schemas.WriteGetObjectResponseRequest_SSECustomerAlgorithm, *v.SSECustomerAlgorithm)
+	}
+	if v.SSECustomerKeyMD5 != nil {
+		s.WriteString(schemas.WriteGetObjectResponseRequest_SSECustomerKeyMD5, *v.SSECustomerKeyMD5)
+	}
+	if v.SSEKMSKeyId != nil {
+		s.WriteString(schemas.WriteGetObjectResponseRequest_SSEKMSKeyId, *v.SSEKMSKeyId)
+	}
+	if v.ServerSideEncryption != "" {
+		s.WriteString(schemas.WriteGetObjectResponseRequest_ServerSideEncryption, string(v.ServerSideEncryption))
+	}
+	if v.StatusCode != nil {
+		s.WriteInt32(schemas.WriteGetObjectResponseRequest_StatusCode, *v.StatusCode)
+	}
+	if v.StorageClass != "" {
+		s.WriteString(schemas.WriteGetObjectResponseRequest_StorageClass, string(v.StorageClass))
+	}
+	if v.TagCount != nil {
+		s.WriteInt32(schemas.WriteGetObjectResponseRequest_TagCount, *v.TagCount)
+	}
+	if v.VersionId != nil {
+		s.WriteString(schemas.WriteGetObjectResponseRequest_VersionId, *v.VersionId)
+	}
+}
+func (v *WriteGetObjectResponseInput) GetPayloadStream() io.Reader { return v.Body }
+
+var _ smithy.StreamingInput = (*WriteGetObjectResponseInput)(nil)
+
+func (v *WriteGetObjectResponseInput) SetPayloadStream(r io.ReadCloser) { v.Body = r }
+
+var _ smithy.StreamingOutput = (*WriteGetObjectResponseInput)(nil)
+
 func (in *WriteGetObjectResponseInput) bindEndpointParams(p *EndpointParameters) {
 
 	p.UseObjectLambdaEndpoint = ptr.Bool(true)
@@ -395,13 +547,26 @@ type WriteGetObjectResponseOutput struct {
 	noSmithyDocumentSerde
 }
 
+func (v *WriteGetObjectResponseOutput) Serialize(s smithy.ShapeSerializer) {
+	s.WriteStruct(nil)
+	v.SerializeMembers(s)
+	s.CloseStruct()
+}
+
+func (v *WriteGetObjectResponseOutput) SerializeMembers(s smithy.ShapeSerializer) {
+}
+func (v *WriteGetObjectResponseOutput) Deserialize(d smithy.ShapeDeserializer) error {
+	return smithy.ReadStruct(d, nil, func(s *smithy.Schema) error {
+		switch s {
+		}
+		return nil
+	})
+}
 func (c *Client) addOperationWriteGetObjectResponseMiddlewares(stack *middleware.Stack, options Options) (err error) {
-	err = stack.Serialize.Add(&awsRestxml_serializeOpWriteGetObjectResponse{}, middleware.After)
-	if err != nil {
+	if err := stack.Serialize.Add(&serializeRequestMiddleware{options: &options, operationSchema: smithy.NewOperationSchema(schemas.WriteGetObjectResponse, schemas.WriteGetObjectResponseRequest, nil)}, middleware.After); err != nil {
 		return err
 	}
-	err = stack.Deserialize.Add(&awsRestxml_deserializeOpWriteGetObjectResponse{}, middleware.After)
-	if err != nil {
+	if err := stack.Deserialize.Add(&deserializeResponseMiddleware{options: &options, operationSchema: smithy.NewOperationSchema(schemas.WriteGetObjectResponse, schemas.WriteGetObjectResponseRequest, nil), output: &WriteGetObjectResponseOutput{}}, middleware.After); err != nil {
 		return err
 	}
 
@@ -448,6 +613,9 @@ func (c *Client) addOperationWriteGetObjectResponseMiddlewares(stack *middleware
 		return err
 	}
 	if err = s3cust.HandleResponseErrorWith200Status(stack); err != nil {
+		return err
+	}
+	if err = s3cust.HandleErrorResponseWithoutCode(stack); err != nil {
 		return err
 	}
 	if err = addRequestResponseLogging(stack, options); err != nil {

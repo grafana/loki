@@ -6,7 +6,9 @@ import (
 	"context"
 	"github.com/aws/aws-sdk-go-v2/aws/signer/v4"
 	s3cust "github.com/aws/aws-sdk-go-v2/service/s3/internal/customizations"
+	"github.com/aws/aws-sdk-go-v2/service/s3/schemas"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+	smithy "github.com/aws/smithy-go"
 	"github.com/aws/smithy-go/middleware"
 	"github.com/aws/smithy-go/ptr"
 )
@@ -65,6 +67,17 @@ type GetBucketDefaultStorageClassInput struct {
 	noSmithyDocumentSerde
 }
 
+func (v *GetBucketDefaultStorageClassInput) Serialize(s smithy.ShapeSerializer) {
+	s.WriteStruct(schemas.GetBucketDefaultStorageClassRequest)
+	v.SerializeMembers(s)
+	s.CloseStruct()
+}
+
+func (v *GetBucketDefaultStorageClassInput) SerializeMembers(s smithy.ShapeSerializer) {
+	if v.ExpectedBucketOwner != nil {
+		s.WriteString(schemas.GetBucketDefaultStorageClassRequest_ExpectedBucketOwner, *v.ExpectedBucketOwner)
+	}
+}
 func (in *GetBucketDefaultStorageClassInput) bindEndpointParams(p *EndpointParameters) {
 
 	p.Bucket = in.Bucket
@@ -83,13 +96,34 @@ type GetBucketDefaultStorageClassOutput struct {
 	noSmithyDocumentSerde
 }
 
+func (v *GetBucketDefaultStorageClassOutput) Serialize(s smithy.ShapeSerializer) {
+	s.WriteStruct(schemas.GetBucketDefaultStorageClassOutput)
+	v.SerializeMembers(s)
+	s.CloseStruct()
+}
+
+func (v *GetBucketDefaultStorageClassOutput) SerializeMembers(s smithy.ShapeSerializer) {
+	if v.DefaultStorageClassConfiguration != nil {
+		s.WriteStruct(schemas.GetBucketDefaultStorageClassOutput_DefaultStorageClassConfiguration)
+		v.DefaultStorageClassConfiguration.SerializeMembers(s)
+		s.CloseStruct()
+	}
+}
+func (v *GetBucketDefaultStorageClassOutput) Deserialize(d smithy.ShapeDeserializer) error {
+	return smithy.ReadStruct(d, schemas.GetBucketDefaultStorageClassOutput, func(s *smithy.Schema) error {
+		switch s {
+		case schemas.GetBucketDefaultStorageClassOutput_DefaultStorageClassConfiguration:
+			v.DefaultStorageClassConfiguration = &types.DefaultStorageClassConfiguration{}
+			return v.DefaultStorageClassConfiguration.Deserialize(d)
+		}
+		return nil
+	})
+}
 func (c *Client) addOperationGetBucketDefaultStorageClassMiddlewares(stack *middleware.Stack, options Options) (err error) {
-	err = stack.Serialize.Add(&awsRestxml_serializeOpGetBucketDefaultStorageClass{}, middleware.After)
-	if err != nil {
+	if err := stack.Serialize.Add(&serializeRequestMiddleware{options: &options, operationSchema: smithy.NewOperationSchema(schemas.GetBucketDefaultStorageClass, schemas.GetBucketDefaultStorageClassRequest, schemas.GetBucketDefaultStorageClassOutput)}, middleware.After); err != nil {
 		return err
 	}
-	err = stack.Deserialize.Add(&awsRestxml_deserializeOpGetBucketDefaultStorageClass{}, middleware.After)
-	if err != nil {
+	if err := stack.Deserialize.Add(&deserializeResponseMiddleware{options: &options, operationSchema: smithy.NewOperationSchema(schemas.GetBucketDefaultStorageClass, schemas.GetBucketDefaultStorageClassRequest, schemas.GetBucketDefaultStorageClassOutput), output: &GetBucketDefaultStorageClassOutput{}}, middleware.After); err != nil {
 		return err
 	}
 
@@ -130,6 +164,9 @@ func (c *Client) addOperationGetBucketDefaultStorageClassMiddlewares(stack *midd
 		return err
 	}
 	if err = s3cust.HandleResponseErrorWith200Status(stack); err != nil {
+		return err
+	}
+	if err = s3cust.HandleErrorResponseWithoutCode(stack); err != nil {
 		return err
 	}
 	if err = addRequestResponseLogging(stack, options); err != nil {

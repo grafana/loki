@@ -6,7 +6,9 @@ import (
 	"context"
 	"github.com/aws/aws-sdk-go-v2/aws/signer/v4"
 	s3cust "github.com/aws/aws-sdk-go-v2/service/s3/internal/customizations"
+	"github.com/aws/aws-sdk-go-v2/service/s3/schemas"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+	smithy "github.com/aws/smithy-go"
 	"github.com/aws/smithy-go/middleware"
 )
 
@@ -113,6 +115,26 @@ type GetObjectTaggingInput struct {
 	noSmithyDocumentSerde
 }
 
+func (v *GetObjectTaggingInput) Serialize(s smithy.ShapeSerializer) {
+	s.WriteStruct(schemas.GetObjectTaggingRequest)
+	v.SerializeMembers(s)
+	s.CloseStruct()
+}
+
+func (v *GetObjectTaggingInput) SerializeMembers(s smithy.ShapeSerializer) {
+	if v.ExpectedBucketOwner != nil {
+		s.WriteString(schemas.GetObjectTaggingRequest_ExpectedBucketOwner, *v.ExpectedBucketOwner)
+	}
+	if v.Key != nil {
+		s.WriteString(schemas.GetObjectTaggingRequest_Key, *v.Key)
+	}
+	if v.RequestPayer != "" {
+		s.WriteString(schemas.GetObjectTaggingRequest_RequestPayer, string(v.RequestPayer))
+	}
+	if v.VersionId != nil {
+		s.WriteString(schemas.GetObjectTaggingRequest_VersionId, *v.VersionId)
+	}
+}
 func (in *GetObjectTaggingInput) bindEndpointParams(p *EndpointParameters) {
 
 	p.Bucket = in.Bucket
@@ -135,13 +157,37 @@ type GetObjectTaggingOutput struct {
 	noSmithyDocumentSerde
 }
 
+func (v *GetObjectTaggingOutput) Serialize(s smithy.ShapeSerializer) {
+	s.WriteStruct(schemas.GetObjectTaggingOutput)
+	v.SerializeMembers(s)
+	s.CloseStruct()
+}
+
+func (v *GetObjectTaggingOutput) SerializeMembers(s smithy.ShapeSerializer) {
+	if v.TagSet != nil {
+		serializeTagSet(s, schemas.GetObjectTaggingOutput_TagSet, v.TagSet)
+	}
+	if v.VersionId != nil {
+		s.WriteString(schemas.GetObjectTaggingOutput_VersionId, *v.VersionId)
+	}
+}
+func (v *GetObjectTaggingOutput) Deserialize(d smithy.ShapeDeserializer) error {
+	return smithy.ReadStruct(d, schemas.GetObjectTaggingOutput, func(s *smithy.Schema) error {
+		switch s {
+		case schemas.GetObjectTaggingOutput_TagSet:
+			return deserializeTagSet(d, schemas.GetObjectTaggingOutput_TagSet, &v.TagSet)
+		case schemas.GetObjectTaggingOutput_VersionId:
+			v.VersionId = new(string)
+			return d.ReadString(schemas.GetObjectTaggingOutput_VersionId, v.VersionId)
+		}
+		return nil
+	})
+}
 func (c *Client) addOperationGetObjectTaggingMiddlewares(stack *middleware.Stack, options Options) (err error) {
-	err = stack.Serialize.Add(&awsRestxml_serializeOpGetObjectTagging{}, middleware.After)
-	if err != nil {
+	if err := stack.Serialize.Add(&serializeRequestMiddleware{options: &options, operationSchema: smithy.NewOperationSchema(schemas.GetObjectTagging, schemas.GetObjectTaggingRequest, schemas.GetObjectTaggingOutput)}, middleware.After); err != nil {
 		return err
 	}
-	err = stack.Deserialize.Add(&awsRestxml_deserializeOpGetObjectTagging{}, middleware.After)
-	if err != nil {
+	if err := stack.Deserialize.Add(&deserializeResponseMiddleware{options: &options, operationSchema: smithy.NewOperationSchema(schemas.GetObjectTagging, schemas.GetObjectTaggingRequest, schemas.GetObjectTaggingOutput), output: &GetObjectTaggingOutput{}}, middleware.After); err != nil {
 		return err
 	}
 
@@ -182,6 +228,9 @@ func (c *Client) addOperationGetObjectTaggingMiddlewares(stack *middleware.Stack
 		return err
 	}
 	if err = s3cust.HandleResponseErrorWith200Status(stack); err != nil {
+		return err
+	}
+	if err = s3cust.HandleErrorResponseWithoutCode(stack); err != nil {
 		return err
 	}
 	if err = addRequestResponseLogging(stack, options); err != nil {

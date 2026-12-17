@@ -53,11 +53,18 @@ type ShapeSerializer struct {
 	noBody           bool
 	hasStructPayload bool
 
+	omitEmptyStructPayload bool
+
 	depth int
 }
 
 // ShapeSerializerOptions configures a ShapeSerializer.
-type ShapeSerializerOptions struct{}
+type ShapeSerializerOptions struct {
+	// OmitEmptyStructPayload sends no body, instead of the JSON "{}", when the
+	// operation's @httpPayload structure member is unset. "{}" is only
+	// meaningful to JSON protocols.
+	OmitEmptyStructPayload bool
+}
 
 // NewShapeSerializer creates a ShapeSerializer for the given operation schema
 // and request. It handles the initial setup from use of an
@@ -66,6 +73,11 @@ func NewShapeSerializer(op *smithy.Schema, req *smithyhttp.Request, in smithy.Sh
 	httpTrait, ok := smithy.SchemaTrait[*traits.HTTP](op)
 	if !ok {
 		return nil, fmt.Errorf("no @http trait on op schema")
+	}
+
+	var o ShapeSerializerOptions
+	for _, fn := range opts {
+		fn(&o)
 	}
 
 	req.Method = httpTrait.Method
@@ -86,9 +98,10 @@ func NewShapeSerializer(op *smithy.Schema, req *smithyhttp.Request, in smithy.Sh
 	}
 
 	return &ShapeSerializer{
-		request: req,
-		encoder: enc,
-		input:   in,
+		request:                req,
+		encoder:                enc,
+		input:                  in,
+		omitEmptyStructPayload: o.OmitEmptyStructPayload,
 	}, nil
 }
 
@@ -100,7 +113,8 @@ func NewShapeSerializer(op *smithy.Schema, req *smithyhttp.Request, in smithy.Sh
 //  1. Streaming payload (input implements StreamingInput with non-nil stream)
 //  2. Raw payload bytes (blob/string member with @httpPayload)
 //  3. Serialized protocol body (e.g. JSON)
-//  4. Empty struct payload (struct member with @httpPayload, sends "{}")
+//  4. Empty struct payload (struct member with @httpPayload, sends "{}" unless
+//     OmitEmptyStructPayload is set)
 func (s *ShapeSerializer) Build(in smithy.Serializable, defaultContentType string) error {
 	req := s.request
 
@@ -132,7 +146,7 @@ func (s *ShapeSerializer) Build(in smithy.Serializable, defaultContentType strin
 	}
 
 	// (4) empty struct @httpPayload
-	if len(payload) == 0 && s.hasStructPayload {
+	if len(payload) == 0 && s.hasStructPayload && !s.omitEmptyStructPayload {
 		payload = []byte("{}")
 		contentType = defaultContentType
 	}

@@ -6,7 +6,9 @@ import (
 	"context"
 	"github.com/aws/aws-sdk-go-v2/aws/signer/v4"
 	s3cust "github.com/aws/aws-sdk-go-v2/service/s3/internal/customizations"
+	"github.com/aws/aws-sdk-go-v2/service/s3/schemas"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+	smithy "github.com/aws/smithy-go"
 	"github.com/aws/smithy-go/middleware"
 	"github.com/aws/smithy-go/ptr"
 )
@@ -66,6 +68,17 @@ type GetBucketVersioningInput struct {
 	noSmithyDocumentSerde
 }
 
+func (v *GetBucketVersioningInput) Serialize(s smithy.ShapeSerializer) {
+	s.WriteStruct(schemas.GetBucketVersioningRequest)
+	v.SerializeMembers(s)
+	s.CloseStruct()
+}
+
+func (v *GetBucketVersioningInput) SerializeMembers(s smithy.ShapeSerializer) {
+	if v.ExpectedBucketOwner != nil {
+		s.WriteString(schemas.GetBucketVersioningRequest_ExpectedBucketOwner, *v.ExpectedBucketOwner)
+	}
+}
 func (in *GetBucketVersioningInput) bindEndpointParams(p *EndpointParameters) {
 
 	p.Bucket = in.Bucket
@@ -88,13 +101,46 @@ type GetBucketVersioningOutput struct {
 	noSmithyDocumentSerde
 }
 
+func (v *GetBucketVersioningOutput) Serialize(s smithy.ShapeSerializer) {
+	s.WriteStruct(schemas.GetBucketVersioningOutput)
+	v.SerializeMembers(s)
+	s.CloseStruct()
+}
+
+func (v *GetBucketVersioningOutput) SerializeMembers(s smithy.ShapeSerializer) {
+	if v.MFADelete != "" {
+		s.WriteString(schemas.GetBucketVersioningOutput_MFADelete, string(v.MFADelete))
+	}
+	if v.Status != "" {
+		s.WriteString(schemas.GetBucketVersioningOutput_Status, string(v.Status))
+	}
+}
+func (v *GetBucketVersioningOutput) Deserialize(d smithy.ShapeDeserializer) error {
+	return smithy.ReadStruct(d, schemas.GetBucketVersioningOutput, func(s *smithy.Schema) error {
+		switch s {
+		case schemas.GetBucketVersioningOutput_MFADelete:
+			var ev string
+			if err := d.ReadString(schemas.GetBucketVersioningOutput_MFADelete, &ev); err != nil {
+				return err
+			}
+			v.MFADelete = types.MFADeleteStatus(ev)
+			return nil
+		case schemas.GetBucketVersioningOutput_Status:
+			var ev string
+			if err := d.ReadString(schemas.GetBucketVersioningOutput_Status, &ev); err != nil {
+				return err
+			}
+			v.Status = types.BucketVersioningStatus(ev)
+			return nil
+		}
+		return nil
+	})
+}
 func (c *Client) addOperationGetBucketVersioningMiddlewares(stack *middleware.Stack, options Options) (err error) {
-	err = stack.Serialize.Add(&awsRestxml_serializeOpGetBucketVersioning{}, middleware.After)
-	if err != nil {
+	if err := stack.Serialize.Add(&serializeRequestMiddleware{options: &options, operationSchema: smithy.NewOperationSchema(schemas.GetBucketVersioning, schemas.GetBucketVersioningRequest, schemas.GetBucketVersioningOutput)}, middleware.After); err != nil {
 		return err
 	}
-	err = stack.Deserialize.Add(&awsRestxml_deserializeOpGetBucketVersioning{}, middleware.After)
-	if err != nil {
+	if err := stack.Deserialize.Add(&deserializeResponseMiddleware{options: &options, operationSchema: smithy.NewOperationSchema(schemas.GetBucketVersioning, schemas.GetBucketVersioningRequest, schemas.GetBucketVersioningOutput), output: &GetBucketVersioningOutput{}}, middleware.After); err != nil {
 		return err
 	}
 
@@ -135,6 +181,9 @@ func (c *Client) addOperationGetBucketVersioningMiddlewares(stack *middleware.St
 		return err
 	}
 	if err = s3cust.HandleResponseErrorWith200Status(stack); err != nil {
+		return err
+	}
+	if err = s3cust.HandleErrorResponseWithoutCode(stack); err != nil {
 		return err
 	}
 	if err = addRequestResponseLogging(stack, options); err != nil {

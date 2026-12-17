@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"github.com/aws/aws-sdk-go-v2/aws/signer/v4"
 	s3cust "github.com/aws/aws-sdk-go-v2/service/s3/internal/customizations"
+	"github.com/aws/aws-sdk-go-v2/service/s3/schemas"
+	smithy "github.com/aws/smithy-go"
 	"github.com/aws/smithy-go/middleware"
 	"time"
 )
@@ -156,6 +158,47 @@ type RenameObjectInput struct {
 	noSmithyDocumentSerde
 }
 
+func (v *RenameObjectInput) Serialize(s smithy.ShapeSerializer) {
+	s.WriteStruct(schemas.RenameObjectRequest)
+	v.SerializeMembers(s)
+	s.CloseStruct()
+}
+
+func (v *RenameObjectInput) SerializeMembers(s smithy.ShapeSerializer) {
+	if v.ClientToken != nil {
+		s.WriteString(schemas.RenameObjectRequest_ClientToken, *v.ClientToken)
+	}
+	if v.DestinationIfMatch != nil {
+		s.WriteString(schemas.RenameObjectRequest_DestinationIfMatch, *v.DestinationIfMatch)
+	}
+	if v.DestinationIfModifiedSince != nil {
+		s.WriteTime(schemas.RenameObjectRequest_DestinationIfModifiedSince, *v.DestinationIfModifiedSince)
+	}
+	if v.DestinationIfNoneMatch != nil {
+		s.WriteString(schemas.RenameObjectRequest_DestinationIfNoneMatch, *v.DestinationIfNoneMatch)
+	}
+	if v.DestinationIfUnmodifiedSince != nil {
+		s.WriteTime(schemas.RenameObjectRequest_DestinationIfUnmodifiedSince, *v.DestinationIfUnmodifiedSince)
+	}
+	if v.Key != nil {
+		s.WriteString(schemas.RenameObjectRequest_Key, *v.Key)
+	}
+	if v.RenameSource != nil {
+		s.WriteString(schemas.RenameObjectRequest_RenameSource, *v.RenameSource)
+	}
+	if v.SourceIfMatch != nil {
+		s.WriteString(schemas.RenameObjectRequest_SourceIfMatch, *v.SourceIfMatch)
+	}
+	if v.SourceIfModifiedSince != nil {
+		s.WriteTime(schemas.RenameObjectRequest_SourceIfModifiedSince, *v.SourceIfModifiedSince)
+	}
+	if v.SourceIfNoneMatch != nil {
+		s.WriteString(schemas.RenameObjectRequest_SourceIfNoneMatch, *v.SourceIfNoneMatch)
+	}
+	if v.SourceIfUnmodifiedSince != nil {
+		s.WriteTime(schemas.RenameObjectRequest_SourceIfUnmodifiedSince, *v.SourceIfUnmodifiedSince)
+	}
+}
 func (in *RenameObjectInput) bindEndpointParams(p *EndpointParameters) {
 
 	p.Bucket = in.Bucket
@@ -170,13 +213,26 @@ type RenameObjectOutput struct {
 	noSmithyDocumentSerde
 }
 
+func (v *RenameObjectOutput) Serialize(s smithy.ShapeSerializer) {
+	s.WriteStruct(schemas.RenameObjectOutput)
+	v.SerializeMembers(s)
+	s.CloseStruct()
+}
+
+func (v *RenameObjectOutput) SerializeMembers(s smithy.ShapeSerializer) {
+}
+func (v *RenameObjectOutput) Deserialize(d smithy.ShapeDeserializer) error {
+	return smithy.ReadStruct(d, schemas.RenameObjectOutput, func(s *smithy.Schema) error {
+		switch s {
+		}
+		return nil
+	})
+}
 func (c *Client) addOperationRenameObjectMiddlewares(stack *middleware.Stack, options Options) (err error) {
-	err = stack.Serialize.Add(&awsRestxml_serializeOpRenameObject{}, middleware.After)
-	if err != nil {
+	if err := stack.Serialize.Add(&serializeRequestMiddleware{options: &options, operationSchema: smithy.NewOperationSchema(schemas.RenameObject, schemas.RenameObjectRequest, schemas.RenameObjectOutput)}, middleware.After); err != nil {
 		return err
 	}
-	err = stack.Deserialize.Add(&awsRestxml_deserializeOpRenameObject{}, middleware.After)
-	if err != nil {
+	if err := stack.Deserialize.Add(&deserializeResponseMiddleware{options: &options, operationSchema: smithy.NewOperationSchema(schemas.RenameObject, schemas.RenameObjectRequest, schemas.RenameObjectOutput), output: &RenameObjectOutput{}}, middleware.After); err != nil {
 		return err
 	}
 
@@ -220,6 +276,9 @@ func (c *Client) addOperationRenameObjectMiddlewares(stack *middleware.Stack, op
 		return err
 	}
 	if err = s3cust.HandleResponseErrorWith200Status(stack); err != nil {
+		return err
+	}
+	if err = s3cust.HandleErrorResponseWithoutCode(stack); err != nil {
 		return err
 	}
 	if err = addRequestResponseLogging(stack, options); err != nil {
