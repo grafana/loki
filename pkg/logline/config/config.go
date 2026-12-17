@@ -101,6 +101,9 @@ func (cfg *Config) ValidateCorrectness() error {
 	if err := cfg.Store.Validate(); err != nil {
 		return fmt.Errorf("invalid store config: %w", err)
 	}
+	if err := cfg.IndexProgress.Validate(); err != nil {
+		return fmt.Errorf("invalid index progress config: %w", err)
+	}
 	return cfg.Correctness.Validate()
 }
 

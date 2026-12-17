@@ -2737,15 +2737,28 @@ func (t *Loki) initLoglineCorrectness() (services.Service, error) {
 	cfg.NgramLength = t.Cfg.Logline.Index.NgramLength
 	cfg.AlignQueriesWithStep = t.Cfg.QueryRange.AlignQueriesWithStep
 
+	storeCfg := t.loglineStoreConfig()
+	storeReg := prometheus.WrapRegistererWith(prometheus.Labels{"component": "correctness"}, prometheus.DefaultRegisterer)
+
+	// Correctness samples ranges the query frontend would trust the index for,
+	// so it follows the same dynamic ingester cutoff. It polls Kafka itself
+	// because it runs in its own process.
+	progress, err := loglineindexprogress.New(t.loglineIndexProgressConfig(), storeCfg.PollInterval, logger, storeReg)
+	if err != nil {
+		return nil, fmt.Errorf("creating logline index progress reader: %w", err)
+	}
+
 	indexStore, err := loglinestore.New(
 		context.Background(),
 		t.Cfg.SchemaConfig,
 		t.Cfg.StorageConfig.ObjectStore,
-		t.loglineStoreConfig(),
+		storeCfg,
 		logger,
-		prometheus.WrapRegistererWith(prometheus.Labels{"component": "correctness"}, prometheus.DefaultRegisterer),
+		storeReg,
+		loglinestore.WithIndexProgress(progress),
 	)
 	if err != nil {
+		progress.Close()
 		return nil, fmt.Errorf("creating logline index store: %w", err)
 	}
 
@@ -2756,11 +2769,12 @@ func (t *Loki) initLoglineCorrectness() (services.Service, error) {
 		prometheus.DefaultRegisterer,
 	)
 	if err != nil {
+		progress.Close()
 		return nil, err
 	}
 
 	loglinecorrectness.RegisterHandlers(t.Server, svc, logger)
-	return svc, nil
+	return loglineindexprogress.RunWith(svc, progress), nil
 }
 
 // initLoglineScheduler plans compaction jobs, hands them to logline workers,
