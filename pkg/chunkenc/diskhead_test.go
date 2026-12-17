@@ -349,12 +349,38 @@ func TestDiskHead_AHeadOnTheHeapGoesBackAtTheNextCut(t *testing.T) {
 		require.NoError(t, err)
 	}
 	require.Equal(t, 1, store.full)
+	require.Equal(t, 1, store.resets, "the store freed the area of the head that moved")
 	require.Empty(t, c.blocks, "the head moved before it filled a block")
 	for i := 1000; len(c.blocks) == 0; i++ {
 		_, err := c.Append(&logproto.Entry{Timestamp: time.Unix(0, int64(i)), Line: fmt.Sprintf("line %d of the head %0100d", i, i)})
 		require.NoError(t, err)
 	}
 	require.True(t, onDisk(), "the cut put the head back in the store")
+}
+
+// A restored head that its store cannot hold stays on the heap, and the store
+// frees what it reserved for it.
+func TestDiskHead_ARestoredHeadThatDoesNotFitStaysOnTheHeap(t *testing.T) {
+	entries := testDiskHeadEntries(200)
+	plain := NewMemChunk(ChunkFormatV4, compression.Snappy, UnorderedWithStructuredMetadataHeadBlockFmt, 1<<20, 0)
+	for i := range entries {
+		e := entries[i]
+		_, err := plain.Append(&e)
+		require.NoError(t, err)
+	}
+	chk, head := checkpointForms(t, plain)
+	restored, err := MemchunkFromCheckpoint(chk, head, UnorderedWithStructuredMetadataHeadBlockFmt, 1<<20, 0)
+	require.NoError(t, err)
+	store := newTestHeadStore(t, 4<<10)
+	restored.SetBlockStore(store)
+	_, onDisk := restored.head.(*diskHeadBlock)
+	require.False(t, onDisk)
+	require.Equal(t, 1, store.resets)
+	pb, err := plain.Bytes()
+	require.NoError(t, err)
+	rb, err := restored.Bytes()
+	require.NoError(t, err)
+	require.Equal(t, pb, rb)
 }
 
 // A chunk restored from a checkpoint and given a HeadStore moves its head

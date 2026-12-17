@@ -90,6 +90,9 @@ func diskHeadFrom(h *unorderedHeadBlock, store HeadStore) *diskHeadBlock {
 		es := e.(*nsEntries)
 		for _, ne := range es.entries {
 			if err = d.add(es.ts, ne.line, ne.structuredMetadataSymbols, len(ne.structuredMetadataSymbols)); err != nil {
+				// The head stays on the heap, so the store frees what it
+				// held for it.
+				store.ResetHead()
 				return nil
 			}
 		}

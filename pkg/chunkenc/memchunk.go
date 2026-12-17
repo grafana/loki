@@ -1032,8 +1032,11 @@ func (c *MemChunk) Append(entry *logproto.Entry) (bool, error) {
 	dup, err := c.head.Append(entryTimestamp, entry.Line, logproto.FromLabelAdaptersToLabels(entry.StructuredMetadata))
 	if errors.Is(err, errHeadFull) {
 		// The head store cannot hold the entry, which changed nothing, so the
-		// head moves to the heap until the next cut.
-		c.head = c.head.(*diskHeadBlock).toHeap()
+		// head moves to the heap until the next cut, and the store frees what
+		// it held for it.
+		d := c.head.(*diskHeadBlock)
+		c.head = d.toHeap()
+		d.store.ResetHead()
 		dup, err = c.head.Append(entryTimestamp, entry.Line, logproto.FromLabelAdaptersToLabels(entry.StructuredMetadata))
 	}
 	if err != nil {
