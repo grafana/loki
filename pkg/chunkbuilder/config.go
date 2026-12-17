@@ -341,7 +341,7 @@ func (cfg *Config) RegisterFlagsWithPrefix(prefix string, f *flag.FlagSet) {
 		&cfg.CheckpointDirectory,
 		prefix+"checkpoint-directory",
 		"",
-		"Experimental: the local directory where the chunk-builder checkpoints the chunks it holds in memory, so a restart restores them instead of consuming its partition again from the low watermark. Put it on a persistent volume. A checkpoint commits nothing: a start uses it only if the positions topic agrees with it. Empty never checkpoints.",
+		"Experimental: the local directory where the chunk-builder checkpoints the chunks it holds in memory, so a restart restores them instead of consuming its partition again from the low watermark. Put it on a persistent volume. A checkpoint commits nothing: a start uses it only if the positions topic agrees with it. One chunk-builder uses it at a time: a start locks it, and fails if another holds the lock. Empty never checkpoints.",
 	)
 	f.DurationVar(
 		&cfg.CheckpointInterval,
@@ -353,7 +353,7 @@ func (cfg *Config) RegisterFlagsWithPrefix(prefix string, f *flag.FlagSet) {
 		&cfg.BlockStoreEnabled,
 		prefix+"block-store-enabled",
 		false,
-		"Experimental: keep the compressed blocks that each chunk cuts in a memory-mapped file of the chunk's own under -chunk-builder.checkpoint-directory instead of in memory, from its first block until it is flushed, so the chunks being built or waiting to be flushed keep only the raw entries of their heads in memory. The chunk is encoded into its file and uploads from there. Checkpoints copy the blocks. A block stays in memory when the disk is full or failing. Needs a unix system.",
+		"Experimental: keep the compressed blocks that each chunk cuts in a memory-mapped file of the chunk's own under -chunk-builder.checkpoint-directory instead of in memory, from its first block until it is flushed, so the chunks being built or waiting to be flushed keep only the raw entries of their heads in memory. The chunk is encoded into its file and uploads from there. Checkpoints copy the blocks. A block stays in memory when the disk is full or failing. The chunk files are scratch, in <checkpoint-directory>/block-store: a start removes those of an earlier process. Needs a unix system.",
 	)
 	f.BoolVar(
 		&cfg.BlockStoreHeads,

@@ -7,6 +7,7 @@ import (
 	"hash/crc32"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sync"
 	"time"
 
@@ -18,8 +19,13 @@ import (
 
 const (
 	// blockStoreDir is the block store's directory, in the checkpoint
-	// directory.
-	blockStoreDir = "chunks"
+	// directory. Its name is the store's own, so it never meets another
+	// directory, such as the chunks directory of a filesystem object store
+	// under the same path.
+	blockStoreDir = "block-store"
+	// dirLockName is the file of the checkpoint directory's lock (see
+	// lockDirectory).
+	dirLockName = "lock"
 	// blockStoreRetryPeriod is how long a block store keeps blocks on the
 	// heap after it failed to create a chunk file, before it tries again.
 	blockStoreRetryPeriod = 30 * time.Second
@@ -217,16 +223,35 @@ func newBlockStore(dir string, sizes chunkFileSizes, maxFiles int, m *metrics, l
 	}
 }
 
-// start creates the directory and removes the files of an earlier process.
+// chunkFileName matches the names of chunk files, the stream key in hex and
+// the chunk's generation.
+var chunkFileName = regexp.MustCompile(`^[0-9a-f]{16}-[0-9]+$`)
+
+// start creates the directory and removes the chunk files of an earlier
+// process. It leaves anything else in the directory alone.
 func (s *blockStore) start() error {
 	if err := mmapSupported(); err != nil {
 		return err
 	}
-	if err := os.RemoveAll(s.dir); err != nil {
-		return fmt.Errorf("failed to remove the old chunk files: %w", err)
-	}
 	if err := os.MkdirAll(s.dir, 0o750); err != nil {
 		return fmt.Errorf("failed to create the block store directory: %w", err)
+	}
+	entries, err := os.ReadDir(s.dir)
+	if err != nil {
+		return fmt.Errorf("failed to list the old chunk files: %w", err)
+	}
+	others := 0
+	for _, e := range entries {
+		if !e.Type().IsRegular() || !chunkFileName.MatchString(e.Name()) {
+			others++
+			continue
+		}
+		if err := os.Remove(filepath.Join(s.dir, e.Name())); err != nil {
+			return fmt.Errorf("failed to remove an old chunk file: %w", err)
+		}
+	}
+	if others > 0 {
+		level.Warn(s.logger).Log("msg", "the block store directory holds entries that are not chunk files, which it leaves alone", "dir", s.dir, "entries", others)
 	}
 	s.mtx.Lock()
 	defer s.mtx.Unlock()
@@ -505,7 +530,9 @@ func (s *blockStore) create(f *chunkFile) string {
 // it. Reads only touch the parts that were written, so its holes are never
 // read.
 func createChunkFile(path string, size int) (_ *os.File, _ []byte, err error) {
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_TRUNC|os.O_RDWR, 0o640)
+	// A file that exists is another chunk's, which only another process
+	// would have created.
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0o640)
 	if err != nil {
 		return nil, nil, err
 	}

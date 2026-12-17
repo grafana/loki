@@ -358,6 +358,17 @@ func (s *Service) starting(ctx context.Context) error {
 		s.close()
 		return fmt.Errorf("failed to check the chunk-builder shutdown marker: %w", err)
 	}
+	// Two chunk-builders that share a checkpoint directory would read and
+	// remove each other's checkpoints and chunk files, so the second fails.
+	if s.checkpointDir != "" {
+		unlock, err := lockDirectory(s.checkpointDir)
+		if err != nil {
+			s.closeWatcher()
+			s.close()
+			return err
+		}
+		s.closers = append(s.closers, unlock)
+	}
 	// The block store starts before the restore, which moves the blocks of
 	// a checkpoint into it.
 	if s.blockStore != nil {

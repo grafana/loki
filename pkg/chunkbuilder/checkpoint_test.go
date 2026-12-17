@@ -184,6 +184,26 @@ func TestCheckpointer_KeepsTheNewest(t *testing.T) {
 	})
 }
 
+// A chunk-builder whose checkpoint directory another one uses fails to start,
+// since they would read and remove each other's checkpoints and chunk files,
+// and one starts once the other stopped.
+func TestService_OneChunkBuilderPerCheckpointDirectory(t *testing.T) {
+	cfg := testConfig(t, 0)
+	cfg.CheckpointDirectory = t.TempDir()
+	cfg.BlockStoreEnabled = true
+	first, _ := newTestServiceWithConfig(t, cfg, newFakeReader(), nil)
+	require.NoError(t, services.StartAndAwaitRunning(testContext(t), first))
+
+	second, _ := newTestServiceWithConfig(t, cfg, newFakeReader(), nil)
+	err := services.StartAndAwaitRunning(testContext(t), second)
+	require.ErrorContains(t, err, "another chunk-builder uses the checkpoint directory")
+
+	require.NoError(t, services.StopAndAwaitTerminated(context.Background(), first))
+	third, _ := newTestServiceWithConfig(t, cfg, newFakeReader(), nil)
+	require.NoError(t, services.StartAndAwaitRunning(testContext(t), third))
+	require.NoError(t, services.StopAndAwaitTerminated(context.Background(), third))
+}
+
 // A running chunk-builder checkpoints every interval and when it stops, and
 // removes its checkpoints on a prepared stop, once everything is durable.
 func TestService_Checkpoints(t *testing.T) {

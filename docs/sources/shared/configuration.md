@@ -2716,7 +2716,8 @@ partition_ring:
 # chunks it holds in memory, so a restart restores them instead of consuming its
 # partition again from the low watermark. Put it on a persistent volume. A
 # checkpoint commits nothing: a start uses it only if the positions topic agrees
-# with it. Empty never checkpoints.
+# with it. One chunk-builder uses it at a time: a start locks it, and fails if
+# another holds the lock. Empty never checkpoints.
 # CLI flag: -chunk-builder.checkpoint-directory
 [checkpoint_directory: <string> | default = ""]
 
@@ -2732,7 +2733,9 @@ partition_ring:
 # until it is flushed, so the chunks being built or waiting to be flushed keep
 # only the raw entries of their heads in memory. The chunk is encoded into its
 # file and uploads from there. Checkpoints copy the blocks. A block stays in
-# memory when the disk is full or failing. Needs a unix system.
+# memory when the disk is full or failing. The chunk files are scratch, in
+# <checkpoint-directory>/block-store: a start removes those of an earlier
+# process. Needs a unix system.
 # CLI flag: -chunk-builder.block-store-enabled
 [block_store_enabled: <boolean> | default = false]
 

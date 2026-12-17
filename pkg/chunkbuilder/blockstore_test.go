@@ -419,6 +419,20 @@ func TestBlockStore_RestoredSymbolsContinueTheSame(t *testing.T) {
 	require.Equal(t, want, chunkKeys(finalizeAll(t, restored)))
 }
 
+// A chunk file that exists already is another process's, so the store never
+// truncates it, and keeps the chunk's blocks on the heap.
+func TestBlockStore_NeverReusesAFileThatExists(t *testing.T) {
+	s, m := newTestBlockStore(t, 4096, 10)
+	theirs := filepath.Join(s.dir, "0000000000000001-1")
+	require.NoError(t, os.WriteFile(theirs, []byte("theirs"), 0o600))
+	ref, _ := s.forChunk(1).Store(testBlock(rand.New(rand.NewPCG(12, 13)), 100))
+	require.Zero(t, ref)
+	require.Equal(t, 1.0, testutil.ToFloat64(m.blockStoreFallbacks.WithLabelValues(blockFallbackBlock, blockFallbackError)))
+	b, err := os.ReadFile(theirs)
+	require.NoError(t, err)
+	require.Equal(t, "theirs", string(b))
+}
+
 // A release of a block that a file does not hold is counted and ignored.
 func TestBlockStore_IgnoresBadReleases(t *testing.T) {
 	s, m := newTestBlockStore(t, 4096, 10)
@@ -430,15 +444,19 @@ func TestBlockStore_IgnoresBadReleases(t *testing.T) {
 	require.Equal(t, 2.0, testutil.ToFloat64(m.blockStoreBadReleases))
 }
 
-// The files are scratch: a start removes those of an earlier process, and a
-// close removes every file.
+// The files are scratch: a start removes the chunk files of an earlier
+// process, and a close removes every file. A start leaves anything else in the
+// directory alone.
 func TestBlockStore_FilesAreScratch(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), blockStoreDir)
-	require.NoError(t, os.MkdirAll(dir, 0o750))
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, "a-directory"), 0o750))
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "0000000000000001-1"), []byte("old"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "not-a-chunk-file"), []byte("keep"), 0o600))
 	s := newBlockStore(dir, chunkFileSizes{blocks: 4096}, 10, newMetrics(prometheus.NewRegistry()), log.NewNopLogger())
 	require.NoError(t, s.start())
-	require.Empty(t, chunkFiles(t, s))
+	require.Equal(t, []string{"a-directory", "not-a-chunk-file"}, chunkFiles(t, s))
+	require.NoError(t, os.RemoveAll(filepath.Join(dir, "a-directory")))
+	require.NoError(t, os.Remove(filepath.Join(dir, "not-a-chunk-file")))
 	s.forChunk(2).Store(testBlock(rand.New(rand.NewPCG(9, 10)), 100))
 	s.forChunk(2).Store(testBlock(rand.New(rand.NewPCG(9, 10)), 100))
 	require.Len(t, chunkFiles(t, s), 2)
