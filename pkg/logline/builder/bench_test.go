@@ -257,7 +257,7 @@ func BenchmarkCapturedPipeline(b *testing.B) {
 		b.Skipf("No captured data at %s (run TestCaptureKafkaRecords first): %v", capturedDataFile, err)
 	}
 
-	decoder, err := kafka.NewDecoder()
+	decoder, err := kafka.NewDecoder("test", nil)
 	if err != nil {
 		b.Fatalf("create decoder: %v", err)
 	}
@@ -404,7 +404,7 @@ func BenchmarkCapturedPipeline(b *testing.B) {
 //
 //	go test ./pkg/logline/builder/ -bench BenchmarkPartitionComparison -benchmem -benchtime 1x -timeout 30m
 func BenchmarkPartitionComparison(b *testing.B) {
-	decoder, err := kafka.NewDecoder()
+	decoder, err := kafka.NewDecoder("test", nil)
 	if err != nil {
 		b.Fatalf("create decoder: %v", err)
 	}
@@ -567,7 +567,7 @@ func TestBuilderE2E(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load %s: %v", dataFile, err)
 	}
-	decoder, err := kafka.NewDecoder()
+	decoder, err := kafka.NewDecoder("test", nil)
 	if err != nil {
 		t.Fatal(err)
 	}

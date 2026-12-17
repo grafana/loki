@@ -485,7 +485,7 @@ func TestRevokeDuringFlushThenShutdown(t *testing.T) {
 		Labels:  `{job="test"}`,
 		Entries: []logproto.Entry{{Timestamp: time.Now(), Line: "revoke-during-flush test line"}},
 	}
-	data, err := stream.Marshal()
+	data, err := logproto.FromStream(stream).Marshal()
 	require.NoError(t, err)
 
 	require.NoError(t, svc.processRecordBatch([]rawRecord{

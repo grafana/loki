@@ -22,6 +22,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/grafana/loki/v3/pkg/loghttp/push/otlpattrs"
+	"github.com/grafana/loki/v3/pkg/logql/syntax"
 	"github.com/grafana/loki/v3/pkg/runtime"
 	"github.com/grafana/loki/v3/pkg/util"
 	"github.com/grafana/loki/v3/pkg/util/constants"
@@ -301,16 +302,16 @@ func TestOTLPToLokiPushRequest(t *testing.T) {
 								Line:      "test body - 0",
 								StructuredMetadata: push.LabelsAdapter{
 									{
-										Name:  "service_image",
-										Value: "loki",
-									},
-									{
 										Name:  "op",
 										Value: "buzz",
 									},
 									{
 										Name:  "scope_name",
 										Value: "fizz",
+									},
+									{
+										Name:  "service_image",
+										Value: "loki",
 									},
 								},
 							},
@@ -319,16 +320,16 @@ func TestOTLPToLokiPushRequest(t *testing.T) {
 								Line:      "test body - 1",
 								StructuredMetadata: push.LabelsAdapter{
 									{
-										Name:  "service_image",
-										Value: "loki",
-									},
-									{
 										Name:  "op",
 										Value: "buzz",
 									},
 									{
 										Name:  "scope_name",
 										Value: "fizz",
+									},
+									{
+										Name:  "service_image",
+										Value: "loki",
 									},
 								},
 							},
@@ -389,16 +390,16 @@ func TestOTLPToLokiPushRequest(t *testing.T) {
 										Value: "bar - 0",
 									},
 									{
-										Name:  "resource_nested_foo",
-										Value: "bar",
-									},
-									{
 										Name:  "scope_nested_foo",
 										Value: "bar",
 									},
 									{
 										Name:  "scope_name",
 										Value: "fizz",
+									},
+									{
+										Name:  "resource_nested_foo",
+										Value: "bar",
 									},
 								},
 							},
@@ -411,16 +412,16 @@ func TestOTLPToLokiPushRequest(t *testing.T) {
 										Value: "bar - 1",
 									},
 									{
-										Name:  "resource_nested_foo",
-										Value: "bar",
-									},
-									{
 										Name:  "scope_nested_foo",
 										Value: "bar",
 									},
 									{
 										Name:  "scope_name",
 										Value: "fizz",
+									},
+									{
+										Name:  "resource_nested_foo",
+										Value: "bar",
 									},
 								},
 							},
@@ -529,20 +530,20 @@ func TestOTLPToLokiPushRequest(t *testing.T) {
 										Value: "o1",
 									},
 									{
-										Name:  "pod_ip",
-										Value: "10.200.200.200",
-									},
-									{
-										Name:  "resource_nested_foo",
-										Value: "bar",
-									},
-									{
 										Name:  "scope_nested_foo",
 										Value: "bar",
 									},
 									{
 										Name:  "scope_name",
 										Value: "fizz",
+									},
+									{
+										Name:  "pod_ip",
+										Value: "10.200.200.200",
+									},
+									{
+										Name:  "resource_nested_foo",
+										Value: "bar",
 									},
 								},
 							},
@@ -559,20 +560,20 @@ func TestOTLPToLokiPushRequest(t *testing.T) {
 										Value: "o1",
 									},
 									{
-										Name:  "pod_ip",
-										Value: "10.200.200.200",
-									},
-									{
-										Name:  "resource_nested_foo",
-										Value: "bar",
-									},
-									{
 										Name:  "scope_nested_foo",
 										Value: "bar",
 									},
 									{
 										Name:  "scope_name",
 										Value: "fizz",
+									},
+									{
+										Name:  "pod_ip",
+										Value: "10.200.200.200",
+									},
+									{
+										Name:  "resource_nested_foo",
+										Value: "bar",
 									},
 								},
 							},
@@ -629,7 +630,6 @@ func TestOTLPToLokiPushRequest(t *testing.T) {
 				log.NewNopLogger(),
 				streamResolver,
 				constants.OTLP,
-				false,
 			)
 			require.NoError(t, err)
 			require.Equal(t, tc.expectedPushRequest, flatOTLPRequest(pushReq))
@@ -724,7 +724,6 @@ func TestOTLPToLokiPushRequestAttributeExpansionReport(t *testing.T) {
 				log.NewNopLogger(),
 				streamResolver,
 				constants.OTLP,
-				false,
 			)
 			require.NoError(t, err)
 
@@ -799,35 +798,50 @@ func TestOTLPAttributeExpansion(t *testing.T) {
 			resolver.policyForOverride = func(_ context.Context, lbs labels.Labels) string {
 				return lbs.Get("service_name") + "/" + lbs.Get("route")
 			}
-			parse := func(deferExpansion bool) (*logproto.InternalPushRequest, *Stats, float64) {
-				stats, tracker := NewPushStats(), NewMockTracker()
-				req, err := otlpToLokiPushRequest(ctx, logs, "test", cfg, configs, nil, tracker, stats, log.NewNopLogger(), resolver, constants.OTLP, deferExpansion)
-				require.NoError(t, err)
-				return req, stats, tracker.Total()
+			stats, tracker := NewPushStats(), NewMockTracker()
+			nested, err := otlpToLokiPushRequest(ctx, logs, "test", cfg, configs, nil, tracker, stats, log.NewNopLogger(), resolver, constants.OTLP)
+			require.NoError(t, err)
+			wantStreams := 2
+			if tc.name == "log attributes split scopes" || tc.name == "severity splits scopes" {
+				wantStreams = 4
 			}
+			require.Len(t, nested.Streams, wantStreams)
+			seen := map[string]bool{}
+			var expandedBytes int64
 
-			// parse the push request with and without expansion
-			expanded, expandedStats, expandedTracked := parse(false)
-			nested, nestedStats, nestedTracked := parse(true)
-
-			// ensure both of them have same logical data and statistics
-			require.Equal(t, expandedStats, nestedStats, "representation must not change parser statistics")
-			require.Equal(t, expandedTracked, nestedTracked)
-			require.Len(t, nested.Streams, len(expanded.Streams))
-			want := map[string]logproto.Stream{}
-			for _, stream := range expanded.Streams {
-				want[stream.Labels] = stream.FlatView()
-			}
 			for _, stream := range nested.Streams {
 				flat := stream.FlatView()
-				expected, ok := want[flat.Labels]
-				require.True(t, ok)
-				require.Len(t, flat.Entries, len(expected.Entries))
-				for i, entry := range flat.Entries {
-					require.Equal(t, expected.Entries[i].Timestamp, entry.Timestamp)
-					require.Equal(t, expected.Entries[i].Line, entry.Line)
-					require.ElementsMatch(t, expected.Entries[i].StructuredMetadata, entry.StructuredMetadata)
+				streamLabels, err := syntax.ParseLabels(stream.Labels)
+				require.NoError(t, err)
+				for _, entry := range flat.Entries {
+					var r, scope, e int
+					_, err := fmt.Sscanf(entry.Line, "resource-%d/scope-%d/entry-%d", &r, &scope, &e)
+					require.NoError(t, err)
+					require.Contains(t, []int{0, 1, 2}, r)
+					require.Contains(t, []int{0, 2}, scope)
+					require.Contains(t, []int{0, 1, 2, 3}, e)
+					require.False(t, seen[entry.Line], "entry duplicated across streams")
+					seen[entry.Line] = true
+					require.True(t, (at + pcommon.Timestamp(e)).AsTime().Equal(entry.Timestamp))
+					require.Equal(t, fmt.Sprintf("service-%d", r/2), streamLabels.Get("service_name"))
+					severity := []string{"INFO", "ERROR"}[e%2]
+					var metadata []logproto.LabelAdapter
+					if tc.name != "dropped attributes" {
+						metadata = append(metadata, logproto.LabelAdapter{Name: "resource_id", Value: fmt.Sprint(r)}, logproto.LabelAdapter{Name: "scope_id", Value: fmt.Sprint(scope)})
+						if tc.name == "log attributes split scopes" {
+							require.Equal(t, fmt.Sprint(e%2), streamLabels.Get("route"))
+						} else {
+							metadata = append(metadata, logproto.LabelAdapter{Name: "route", Value: fmt.Sprint(e % 2)})
+						}
+					}
+					if cfg.SeverityTextAsLabel {
+						require.Equal(t, severity, streamLabels.Get(OTLPSeverityText))
+					}
+					metadata = append(metadata, logproto.LabelAdapter{Name: OTLPSeverityText, Value: severity})
+					require.ElementsMatch(t, metadata, entry.StructuredMetadata)
+					expandedBytes += int64(len(entry.Line) + util.StructuredMetadataSize(metadata))
 				}
+
 				if tc.backfill {
 					requireBackfillLabels(t, stream.Labels)
 				}
@@ -848,6 +862,10 @@ func TestOTLPAttributeExpansion(t *testing.T) {
 					}
 				}
 			}
+			require.Len(t, seen, 24)
+			require.Equal(t, expandedBytes, stats.TotalExpandedEntriesSize)
+			require.Positive(t, tracker.Total())
+
 		})
 	}
 }
@@ -902,46 +920,44 @@ func TestOTLPStreamCreation(t *testing.T) {
 			wantStreams: map[string][]string{},
 		},
 	} {
-		for _, deferExpansion := range []bool{false, true} {
-			t.Run(fmt.Sprintf("%s/deferExpansion=%t", tc.name, deferExpansion), func(t *testing.T) {
-				cfg := DefaultOTLPConfig(defaultGlobalOTLPConfig)
-				cfg.LogAttributes = []AttributesConfig{{Action: IndexLabel, Attributes: []string{"route"}}}
-				logs := plog.NewLogs()
-				// An empty resource must not create an extra stream in a populated request.
-				logs.ResourceLogs().AppendEmpty().Resource().Attributes().PutStr("service.name", "empty-resource")
-				resource := logs.ResourceLogs().AppendEmpty()
-				resource.Resource().Attributes().PutStr("service.name", "test-service")
-				scope := resource.ScopeLogs().AppendEmpty()
-				for i, route := range tc.routes {
-					record := scope.LogRecords().AppendEmpty()
-					record.SetTimestamp(123456)
-					record.Body().SetStr(fmt.Sprintf("entry-%d", i))
-					if route != "" {
-						record.Attributes().PutStr("route", route)
-					}
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := DefaultOTLPConfig(defaultGlobalOTLPConfig)
+			cfg.LogAttributes = []AttributesConfig{{Action: IndexLabel, Attributes: []string{"route"}}}
+			logs := plog.NewLogs()
+			// An empty resource must not create an extra stream in a populated request.
+			logs.ResourceLogs().AppendEmpty().Resource().Attributes().PutStr("service.name", "empty-resource")
+			resource := logs.ResourceLogs().AppendEmpty()
+			resource.Resource().Attributes().PutStr("service.name", "test-service")
+			scope := resource.ScopeLogs().AppendEmpty()
+			for i, route := range tc.routes {
+				record := scope.LogRecords().AppendEmpty()
+				record.SetTimestamp(123456)
+				record.Body().SetStr(fmt.Sprintf("entry-%d", i))
+				if route != "" {
+					record.Attributes().PutStr("route", route)
 				}
+			}
 
-				stats := NewPushStats()
-				req, err := otlpToLokiPushRequest(t.Context(), logs, "test", cfg, nil, nil, nil, stats, log.NewNopLogger(), newMockStreamResolver("test", &fakeLimits{}), constants.OTLP, deferExpansion)
-				require.NoError(t, err)
-				require.Len(t, stats.Errs, tc.wantErrors)
-				for _, err := range stats.Errs {
-					require.ErrorContains(t, err, "invalid labels with log attributes")
+			stats := NewPushStats()
+			req, err := otlpToLokiPushRequest(t.Context(), logs, "test", cfg, nil, nil, nil, stats, log.NewNopLogger(), newMockStreamResolver("test", &fakeLimits{}), constants.OTLP)
+			require.NoError(t, err)
+			require.Len(t, stats.Errs, tc.wantErrors)
+			for _, err := range stats.Errs {
+				require.ErrorContains(t, err, "invalid labels with log attributes")
+			}
+			require.Len(t, req.Streams, len(tc.wantStreams))
+			got := make(map[string][]string, len(req.Streams))
+			for _, stream := range req.Streams {
+				require.Positive(t, stream.EntryCount())
+				for _, entry := range stream.FlatView().Entries {
+					got[stream.Labels] = append(got[stream.Labels], entry.Line)
 				}
-				require.Len(t, req.Streams, len(tc.wantStreams))
-				got := make(map[string][]string, len(req.Streams))
-				for _, stream := range req.Streams {
-					require.Positive(t, stream.EntryCount())
-					for _, entry := range stream.FlatView().Entries {
-						got[stream.Labels] = append(got[stream.Labels], entry.Line)
-					}
-				}
-				require.Equal(t, tc.wantStreams, got)
-				if len(tc.wantStreams) == 0 {
-					require.Zero(t, stats.StreamLabelsSize)
-				}
-			})
-		}
+			}
+			require.Equal(t, tc.wantStreams, got)
+			if len(tc.wantStreams) == 0 {
+				require.Zero(t, stats.StreamLabelsSize)
+			}
+		})
 	}
 }
 
@@ -960,7 +976,7 @@ func TestOTLPUnexpandedAttributePrecedence(t *testing.T) {
 			record.Attributes().PutStr("key", "entry")
 		}
 	}
-	req, err := otlpToLokiPushRequest(context.Background(), logs, "test", DefaultOTLPConfig(defaultGlobalOTLPConfig), nil, nil, nil, NewPushStats(), log.NewNopLogger(), newMockStreamResolver("test", &fakeLimits{}), constants.OTLP, true)
+	req, err := otlpToLokiPushRequest(context.Background(), logs, "test", DefaultOTLPConfig(defaultGlobalOTLPConfig), nil, nil, nil, NewPushStats(), log.NewNopLogger(), newMockStreamResolver("test", &fakeLimits{}), constants.OTLP)
 	require.NoError(t, err)
 	require.Len(t, req.Streams, 1)
 	res := req.Streams[0].ResourceLogs[0]
@@ -990,16 +1006,12 @@ func BenchmarkOTLPAttributeExpansion(b *testing.B) {
 	}
 	cfg := DefaultOTLPConfig(defaultGlobalOTLPConfig)
 	resolver := newMockStreamResolver("test", &fakeLimits{})
-	for _, deferExpansion := range []bool{false, true} {
-		b.Run(fmt.Sprintf("deferExpansion=%t", deferExpansion), func(b *testing.B) {
-			b.ReportAllocs()
-			for b.Loop() {
-				_, err := otlpToLokiPushRequest(context.Background(), logs, "test", cfg, nil, nil, nil, NewPushStats(), log.NewNopLogger(), resolver, constants.OTLP, deferExpansion)
-				if err != nil {
-					b.Fatal(err)
-				}
-			}
-		})
+	b.ReportAllocs()
+	for b.Loop() {
+		_, err := otlpToLokiPushRequest(context.Background(), logs, "test", cfg, nil, nil, nil, NewPushStats(), log.NewNopLogger(), resolver, constants.OTLP)
+		if err != nil {
+			b.Fatal(err)
+		}
 	}
 }
 
@@ -1256,7 +1268,6 @@ func TestOTLPLogAttributesAsIndexLabels(t *testing.T) {
 		log.NewNopLogger(),
 		streamResolver,
 		constants.OTLP,
-		false,
 	)
 	require.NoError(t, err)
 
@@ -1352,7 +1363,6 @@ func TestOTLPStructuredMetadataCalculation(t *testing.T) {
 		log.NewNopLogger(),
 		streamResolver,
 		constants.OTLP,
-		false,
 	)
 	require.NoError(t, err)
 
@@ -1539,7 +1549,6 @@ func TestOTLPSeverityTextAsLabel(t *testing.T) {
 		log.NewNopLogger(),
 		streamResolver,
 		constants.OTLP,
-		false,
 	)
 	require.NoError(t, err)
 

@@ -139,7 +139,7 @@ func New(
 		return nil, fmt.Errorf("failed to create initial builder: %w", err)
 	}
 
-	decoder, err := kafka.NewDecoder()
+	decoder, err := kafka.NewDecoder("logline-index-builder", reg)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create kafka decoder: %w", err)
 	}

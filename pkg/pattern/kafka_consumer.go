@@ -17,9 +17,9 @@ import (
 
 // initKafka creates the Kafka client and group consumer. The consumer is
 // started and stopped with the ingester.
-func (i *Ingester) initKafka() error {
+func (i *Ingester) initKafka(decoderRegisterer prometheus.Registerer) error {
 	cfg := i.cfg.KafkaIngestion
-	decoder, err := kafka.NewDecoder()
+	decoder, err := kafka.NewDecoder("pattern-ingester", decoderRegisterer)
 	if err != nil {
 		return fmt.Errorf("failed to create kafka decoder: %w", err)
 	}

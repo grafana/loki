@@ -662,7 +662,7 @@ func newTestFlushRecords(t *testing.T, n, size int) [][]*kgo.Record {
 				Labels:  fmt.Sprintf(`{app="app-%d", pod="pod-%d"}`, i%4, i%7),
 				Entries: []push.Entry{{Timestamp: ts, Line: fmt.Sprintf("level=info flush=%d line=%d", f, i)}},
 			}
-			value, err := stream.Marshal()
+			value, err := logproto.FromStream(stream).Marshal()
 			require.NoError(t, err)
 			records = append(records, &kgo.Record{
 				Key:       []byte(fmt.Sprintf("tenant-%d", i%3)),
@@ -728,7 +728,7 @@ func newRealStack(t *testing.T) *realStack {
 // bucket and the committed offsets.
 func flushSerially(t *testing.T, recordsByFlush [][]*kgo.Record) (map[string][]byte, []int64) {
 	stack := newRealStack(t)
-	decoder, err := kafka.NewDecoder()
+	decoder, err := kafka.NewDecoder("test", nil)
 	require.NoError(t, err)
 
 	m := NewMultiObjectBuilder(stack.factory, stack.targetSize, stack.watermarks, testOverrides{})
@@ -826,7 +826,7 @@ func newTestRecord(t *testing.T, tenant string, now time.Time) *kgo.Record {
 		}},
 	}
 	var err error
-	rec.Value, err = stream.Marshal()
+	rec.Value, err = logproto.FromStream(stream).Marshal()
 	require.NoError(t, err)
 	return &rec
 }
@@ -848,7 +848,7 @@ func newTestMultiWindowRecord(t *testing.T, tenant string, windows []time.Time) 
 		})
 	}
 	var err error
-	rec.Value, err = stream.Marshal()
+	rec.Value, err = logproto.FromStream(stream).Marshal()
 	require.NoError(t, err)
 	return &rec
 }
@@ -867,7 +867,7 @@ func TestProcessor_AppendErrors(t *testing.T) {
 	}
 	newRecord := func(t *testing.T, offset int64) *kgo.Record {
 		stream := lateAndFreshStream(rec, "1")
-		value, err := stream.Marshal()
+		value, err := logproto.FromStream(stream).Marshal()
 		require.NoError(t, err)
 		return &kgo.Record{Key: []byte("tenant"), Value: value, Timestamp: rec, Offset: offset}
 	}

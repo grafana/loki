@@ -401,7 +401,7 @@ func produceLogLine(t *testing.T, producer *kgo.Client, ctx context.Context, top
 		},
 	}
 
-	data, err := stream.Marshal()
+	data, err := logproto.FromStream(stream).Marshal()
 	require.NoError(t, err)
 
 	record := &kgo.Record{

@@ -140,7 +140,7 @@ func newProcessor(
 	logger log.Logger,
 	reg prometheus.Registerer,
 ) *processor {
-	decoder, err := kafka.NewDecoder()
+	decoder, err := kafka.NewDecoder("dataobj-builder", reg)
 	if err != nil {
 		panic(err)
 	}

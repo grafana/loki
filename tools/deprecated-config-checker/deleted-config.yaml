@@ -5,6 +5,8 @@
 legacy-read-mode: "Legacy read SSD mode is deprecated and will be eventually removed. Use the new read and backend targets."
 
 distributor:
+  otlp_config:
+    defer_attribute_expansion: "OTLP resource and scope attributes now remain shared until needed downstream. Remove this setting."
   max_recv_msg_size: "Replaced by max_push_size_bytes which includes both max_recv_msg_size and max_decompressed_size."
   max_decompressed_size: "Replaced by max_push_size_bytes which includes both max_recv_msg_size and max_decompressed_size."
 

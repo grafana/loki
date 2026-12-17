@@ -1430,13 +1430,7 @@ func (d *Distributor) recordsForStreams(
 		if err != nil {
 			return nil, fmt.Errorf("failed to find partition for stream: %w", err)
 		}
-		var streamRecords []*kgo.Record
-		if d.cfg.OTLPConfig.DeferAttributeExpansion {
-			streamRecords, err = kafka.EncodeInternal(partition, tenant, stream.Stream, d.cfg.KafkaConfig.ProducerMaxRecordSizeBytes)
-		} else {
-			// Encode reads the view synchronously without modifying it.
-			streamRecords, err = kafka.Encode(partition, tenant, stream.Stream.FlatView(), d.cfg.KafkaConfig.ProducerMaxRecordSizeBytes)
-		}
+		streamRecords, err := kafka.EncodeInternal(partition, tenant, stream.Stream, d.cfg.KafkaConfig.ProducerMaxRecordSizeBytes)
 		if err != nil {
 			return nil, fmt.Errorf("failed to marshal streams to records: %w", err)
 		}

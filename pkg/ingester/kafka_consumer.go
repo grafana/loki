@@ -64,7 +64,7 @@ func NewKafkaConsumerFactory(pusher timestampedPusher, reg prometheus.Registerer
 	metrics.consumeWorkersCount.Set(float64(maxConsumerWorkers))
 
 	return func(committer partition.Committer, logger log.Logger) (partition.Consumer, error) {
-		decoder, err := kafka.NewDecoder()
+		decoder, err := kafka.NewDecoder("partition-ingester", reg)
 		if err != nil {
 			return nil, err
 		}

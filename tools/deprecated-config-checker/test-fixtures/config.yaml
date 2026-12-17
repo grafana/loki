@@ -15,6 +15,10 @@ common:
       s3: "bucket.123abc.net"
       sse_encryption: true # DELETED
 
+distributor:
+  otlp_config:
+    defer_attribute_expansion: true # DELETED
+
 ingester:
   chunk_target_size: 1000
   max_chunk_age: 1h30m
