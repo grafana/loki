@@ -217,12 +217,18 @@ func TestHistogramMatrix_fromProtoRefusesWhatIsNotAHistogramOfAQuery(t *testing.
 			}(),
 			wantErr: "custom bounds",
 		},
-		// Prometheus refuses a NaN bound, and lets the first bound be -Inf, which is for checkHistogramValues. It
-		// refuses a NaN as well, see TestCheckHistogramValues_customBoundsAreFinite.
-		"a custom bound that is NaN":                  {h: customBound(0, math.NaN()), wantErr: "must not be NaN"},
-		"a custom bound that is NaN after one":        {h: customBound(1, math.NaN()), wantErr: "must not be NaN"},
-		"a custom bound that is -Inf":                 {h: customBound(0, math.Inf(-1)), wantErr: "not finite"},
-		"custom bounds that are finite":               {h: customBound(1, 20)},
+		// Prometheus refuses a NaN bound, and lets the first bound be -Inf, and lets a histogram have no bounds, which
+		// is for checkHistogramValues. It refuses a NaN as well, see TestCheckHistogramValues_customBounds.
+		"a custom bound that is NaN":           {h: customBound(0, math.NaN()), wantErr: "must not be NaN"},
+		"a custom bound that is NaN after one": {h: customBound(1, math.NaN()), wantErr: "must not be NaN"},
+		"a custom bound that is -Inf":          {h: customBound(0, math.Inf(-1)), wantErr: "not finite"},
+		"custom bounds that are finite":        {h: customBound(1, 20)},
+		// A query has at least one bound, and a histogram of none that is added to one that has some makes the sum a
+		// histogram of the one bucket of everything.
+		"custom buckets that have no bounds": {h: &logproto.NativeHistogram{
+			Schema: histogram.CustomBucketsSchema, Count: 3, Sum: 30,
+			PositiveSpans: []*logproto.BucketSpan{{Offset: 0, Length: 1}}, PositiveDeltas: []int64{3},
+		}, wantErr: "no custom bounds"},
 		"too many buckets on a side":                  {h: manyBuckets(maxHistogramBuckets+1, 0), wantErr: "positive side"},
 		"too many non-empty buckets on the two sides": {h: manyBuckets(maxHistogramBuckets/2+1, maxHistogramBuckets/2), wantErr: "non-empty buckets", wantIs: logqlerr.ErrHistogramBucketLimit},
 		"as many as are allowed":                      {h: manyBuckets(maxHistogramBuckets, 0)},
@@ -284,31 +290,93 @@ func TestHistogramMatrix_fromProtoRefusesWhatIsNotAHistogramOfAQuery(t *testing.
 	}
 }
 
-// The bounds of custom buckets are finite, and checkHistogramValues says so for itself: Validate is not what keeps a
-// NaN out, as it is for a bound that is -Inf, which it lets through. A NaN is not equal to itself, so the histograms
-// that have one are not those of the same bounds, and cannot be added up.
-func TestCheckHistogramValues_customBoundsAreFinite(t *testing.T) {
+// The bounds of custom buckets are finite, and there is at least one, as buckets(...) has. checkHistogramValues says so
+// for itself: Validate is not what keeps a NaN out, as it is for a bound that is -Inf, which it lets through, and it
+// lets a histogram have no bounds. A NaN is not equal to itself, so the histograms that have one are not those of the
+// same bounds, and cannot be added up. A histogram that has none is added to another as the one bucket of everything,
+// which is what the sum becomes, so the buckets of the other are lost.
+func TestCheckHistogramValues_customBounds(t *testing.T) {
 	for name, tc := range map[string]struct {
 		bounds  []float64
-		wantErr bool
+		wantErr string
 	}{
 		"finite":        {bounds: []float64{1, 10}},
-		"none":          {bounds: nil},
-		"NaN":           {bounds: []float64{math.NaN()}, wantErr: true},
-		"NaN after one": {bounds: []float64{1, math.NaN()}, wantErr: true},
-		"-Inf":          {bounds: []float64{math.Inf(-1), 1}, wantErr: true},
-		"+Inf":          {bounds: []float64{1, math.Inf(1)}, wantErr: true},
+		"one":           {bounds: []float64{1}},
+		"none":          {bounds: nil, wantErr: "no custom bounds"},
+		"empty":         {bounds: []float64{}, wantErr: "no custom bounds"},
+		"NaN":           {bounds: []float64{math.NaN()}, wantErr: "not finite"},
+		"NaN after one": {bounds: []float64{1, math.NaN()}, wantErr: "not finite"},
+		"-Inf":          {bounds: []float64{math.Inf(-1), 1}, wantErr: "not finite"},
+		"+Inf":          {bounds: []float64{1, math.Inf(1)}, wantErr: "not finite"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			// It does not go through Validate, which is the point.
 			err := checkHistogramValues(&histogram.Histogram{Schema: histogram.CustomBucketsSchema, CustomValues: tc.bounds})
-			if tc.wantErr {
-				require.ErrorContains(t, err, "not finite")
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr)
 				return
 			}
 			require.NoError(t, err)
 		})
 	}
+}
+
+// A response is not trusted to send the labels of a series in order, and the frontend groups the histograms of the
+// shards by a hash of them, which is that of the labels in order: the same series that is sent in another order would
+// be a group of its own, and its histogram would not be added to the others.
+func TestHistogramMatrix_fromProtoLabels(t *testing.T) {
+	h, err := histogramToProto(histogramObserved(t, nil, 1, 2))
+	require.NoError(t, err)
+	decode := func(pairs ...string) (promql.Sample, error) {
+		var metric []*logproto.LabelPair
+		for i := 0; i < len(pairs); i += 2 {
+			metric = append(metric, &logproto.LabelPair{Name: pairs[i], Value: pairs[i+1]})
+		}
+		m, err := HistogramMatrixFromProto(&logproto.HistogramMatrix{Values: []*logproto.HistogramVector{{
+			Samples: []*logproto.HistogramSample{{H: h, TimestampMs: 1000, Metric: metric}},
+		}}})
+		if err != nil {
+			return promql.Sample{}, err
+		}
+		return m[0][0], nil
+	}
+
+	t.Run("labels that are not in order are the same series", func(t *testing.T) {
+		inOrder, err := decode("a", "1", "b", "2", "c", "3")
+		require.NoError(t, err)
+		for _, pairs := range [][]string{
+			{"c", "3", "b", "2", "a", "1"},
+			{"b", "2", "c", "3", "a", "1"},
+			{"c", "3", "a", "1", "b", "2"},
+		} {
+			got, err := decode(pairs...)
+			require.NoError(t, err)
+			require.True(t, labels.Equal(inOrder.Metric, got.Metric), "%s and %s", inOrder.Metric, got.Metric)
+			require.Equal(t, inOrder.Metric.Hash(), got.Metric.Hash(), "the hash of %s", got.Metric)
+			require.Equal(t, `{a="1", b="2", c="3"}`, got.Metric.String())
+
+			// What the frontend groups by.
+			wantBy, _ := inOrder.Metric.HashForLabels(nil, "a", "c")
+			gotBy, _ := got.Metric.HashForLabels(nil, "a", "c")
+			require.Equal(t, wantBy, gotBy, "the hash of the labels a and c of %s", got.Metric)
+		}
+	})
+
+	t.Run("a label that is repeated is refused", func(t *testing.T) {
+		for _, pairs := range [][]string{
+			{"a", "1", "a", "2"},
+			{"b", "2", "a", "1", "b", "2"},
+		} {
+			_, err := decode(pairs...)
+			require.ErrorContains(t, err, "is repeated", pairs)
+		}
+	})
+
+	t.Run("no labels", func(t *testing.T) {
+		got, err := decode()
+		require.NoError(t, err)
+		require.Zero(t, got.Metric.Len())
+	})
 }
 
 // The buckets that a response holds are in memory when they are read, so what the reader may do is not to make

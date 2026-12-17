@@ -79,15 +79,32 @@ func HistogramMatrixFromProto(proto *logproto.HistogramMatrix) (HistogramMatrix,
 			if err != nil {
 				return nil, fmt.Errorf("the sample %d of step %d of a histogram matrix: %w", j, i, err)
 			}
-			b := labels.NewScratchBuilder(len(s.Metric))
-			for _, p := range s.Metric {
-				b.Add(p.Name, p.Value)
+			metric, err := labelsFromProto(s.Metric)
+			if err != nil {
+				return nil, fmt.Errorf("the sample %d of step %d of a histogram matrix: %w", j, i, err)
 			}
-			vec[j] = promql.Sample{T: s.TimestampMs, H: h, Metric: b.Labels()}
+			vec[j] = promql.Sample{T: s.TimestampMs, H: h, Metric: metric}
 		}
 		out[i] = vec
 	}
 	return out, nil
+}
+
+// labelsFromProto returns the labels of a series that was sent in a response. A response is not trusted to send them
+// in order, and a hash of labels and the lookup of one assume that they are, so the frontend would put the same series
+// in a different group when it is sent in another order. It fails for a name that is repeated, as it does not say
+// which of the values is the one of the series.
+func labelsFromProto(pairs []*logproto.LabelPair) (labels.Labels, error) {
+	b := labels.NewScratchBuilder(len(pairs))
+	for _, p := range pairs {
+		b.Add(p.Name, p.Value)
+	}
+	b.Sort()
+	lbs := b.Labels()
+	if name, repeated := lbs.HasDuplicateLabelNames(); repeated {
+		return labels.EmptyLabels(), fmt.Errorf("the label %q is repeated", name)
+	}
+	return lbs, nil
 }
 
 // histogramToProto returns the wire form of h, which has the counts of the buckets as integers. The counts of the
@@ -218,9 +235,11 @@ func checkEncodedBuckets(p *logproto.NativeHistogram) error {
 //     in the zero bucket and in the bucket, and the sum has more of them than the two.
 //   - The buckets of an exponential schema have an index that a float can have, see bucketIndexRange. The indexes
 //     are added in 32 bits when histograms are added up, and one near the limit of them wraps around and panics.
-//   - The custom bounds are finite, as the bounds of buckets(...) are. Validate lets the first one be -Inf. It refuses
-//     a NaN, but this does not rely on it: a NaN is not equal to itself, so histograms that have one are never the
-//     histograms of the same bounds.
+//   - The custom bounds are finite, as the bounds of buckets(...) are, and there is at least one, as it has. Validate
+//     lets the first one be -Inf, and lets a histogram have none. It refuses a NaN, but this does not rely on it: a NaN
+//     is not equal to itself, so histograms that have one are never the histograms of the same bounds. The sum of
+//     histograms keeps the bounds that all of them have, so one that has none makes the sum a histogram of one
+//     bucket, and the buckets of the others are lost.
 //   - The count is the number of observations in the buckets, with one exception. The builder puts a NaN in no
 //     exponential bucket, so the count of a histogram of those is more than its buckets hold, by the NaNs, and its
 //     sum is NaN. Validate lets any histogram with a NaN sum have more than its buckets hold, and a NaN is in the
@@ -240,6 +259,9 @@ func checkHistogramValues(h *histogram.Histogram) error {
 	}
 
 	if h.UsesCustomBuckets() {
+		if len(h.CustomValues) == 0 {
+			return fmt.Errorf("a histogram of custom buckets has no custom bounds")
+		}
 		for _, v := range h.CustomValues {
 			if math.IsNaN(v) || math.IsInf(v, 0) {
 				return fmt.Errorf("custom bound %v is not finite", v)
