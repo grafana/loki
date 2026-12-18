@@ -13,9 +13,9 @@ import (
 	"github.com/prometheus/prometheus/model/labels"
 	"go.uber.org/atomic"
 
-	"github.com/grafana/loki/v3/pkg/kafka"
 	"github.com/grafana/loki/v3/pkg/kafka/partition"
-	"github.com/grafana/loki/v3/pkg/logproto"
+
+	"github.com/grafana/loki/pkg/push"
 )
 
 var (
@@ -29,7 +29,7 @@ var (
 // A worker holds what one consumer worker needs, since a decoder is not safe
 // for concurrent use.
 type worker struct {
-	decoder *kafka.Decoder
+	decoder streamDecoder
 	// buf is the buffer that hashes the labels of streams.
 	buf []byte
 }
@@ -42,13 +42,7 @@ type worker struct {
 func newConsumerFactory(b *builder, workers int, next *atomic.Int64, metrics *metrics, logger log.Logger) partition.ConsumerFactory {
 	pool := make(chan *worker, workers)
 	for range workers {
-		decoder, err := kafka.NewDecoder()
-		if err != nil {
-			// NewDecoder fails only if the size of its label cache is not
-			// positive.
-			panic(err)
-		}
-		pool <- &worker{decoder: decoder, buf: make([]byte, 0, 1024)}
+		pool <- &worker{decoder: newStreamDecoder(b.cfg.ZeroCopyDecoding, metrics.decodeCopies), buf: make([]byte, 0, 1024)}
 	}
 	failureLogger := dslog.NewRateLimitedLogger(logger, failureLogsPerSecond, failureLogsBurst, nil)
 	return func(_ partition.Committer, logger log.Logger) (partition.Consumer, error) {
@@ -159,7 +153,10 @@ func (c *consumer) consume(ctx context.Context, batch []partition.Record, now ti
 // the entries of a stream before its durable position, before it creates the
 // stream, so the stream's chunks start where they started before.
 func (c *consumer) apply(w *worker, rec *partition.Record, now time.Time) {
-	stream, ls, err := decode(w.decoder, rec)
+	entries, ls, err := decode(w.decoder, rec)
+	// The entries may point into the record, which nothing keeps once they
+	// are pushed: the chunks and the stream's last entry copy them.
+	defer w.decoder.release()
 	if err != nil {
 		c.metrics.decodeFailures.Inc()
 		level.Warn(c.failureLogger).Log("msg", "skipping a record that failed to decode", "offset", rec.Offset, "err", err)
@@ -169,29 +166,29 @@ func (c *consumer) apply(w *worker, rec *partition.Record, now time.Time) {
 	if skips := c.builder.skips.Load(); skips != nil && rec.Offset <= skips.max {
 		var raw uint64
 		raw, w.buf = ls.HashWithoutLabels(w.buf)
-		from = skips.skip(streamKey(rec.TenantID, raw), rec.Offset, len(stream.Entries))
+		from = skips.skip(streamKey(rec.TenantID, raw), rec.Offset, len(entries))
 		c.metrics.replaySkippedEntries.Add(float64(from))
-		if from > 0 && from == len(stream.Entries) {
+		if from > 0 && from == len(entries) {
 			c.metrics.replaySkippedRecords.Inc()
 			return
 		}
 	}
-	c.builder.pushFrom(rec.TenantID, stream.Entries, from, ls, rec.Offset, rec.Timestamp, now, &w.buf)
+	c.builder.pushFrom(rec.TenantID, entries, from, ls, rec.Offset, rec.Timestamp, now, &w.buf)
 }
 
 // decode decodes the stream in rec, in either record encoding, and parses its
-// labels. The entries of the stream are only valid until the decoder decodes
-// again.
-func decode(decoder *kafka.Decoder, rec *partition.Record) (logproto.Stream, labels.Labels, error) {
+// labels. Its entries are only valid until the decoder's release, and may
+// point into rec's content (see viewDecoder).
+func decode(decoder streamDecoder, rec *partition.Record) ([]push.Entry, labels.Labels, error) {
 	if rec.TenantID == "" {
-		return logproto.Stream{}, labels.EmptyLabels(), errNoTenant
+		return nil, labels.EmptyLabels(), errNoTenant
 	}
-	stream, ls, err := decoder.Decode(rec.Content)
+	entries, ls, err := decoder.decode(rec.Content)
 	if err != nil {
-		return logproto.Stream{}, labels.EmptyLabels(), err
+		return nil, labels.EmptyLabels(), err
 	}
 	if ls.IsEmpty() {
-		return logproto.Stream{}, labels.EmptyLabels(), errNoLabels
+		return nil, labels.EmptyLabels(), errNoLabels
 	}
-	return stream, ls, nil
+	return entries, ls, nil
 }

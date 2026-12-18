@@ -30,6 +30,7 @@ type metrics struct {
 	records        prometheus.Counter
 	receivedBytes  prometheus.Counter
 	decodeFailures prometheus.Counter
+	decodeCopies   prometheus.Counter
 	lastOffset     prometheus.Gauge
 	consumptionLag prometheus.Gauge
 	offsetLag      prometheus.Gauge
@@ -141,6 +142,10 @@ func newMetrics(reg prometheus.Registerer) *metrics {
 		decodeFailures: promauto.With(reg).NewCounter(prometheus.CounterOpts{
 			Name: "loki_chunk_builder_decode_failures_total",
 			Help: "Total number of consumed Kafka records that failed to decode. The chunk-builder skips them.",
+		}),
+		decodeCopies: promauto.With(reg).NewCounter(prometheus.CounterOpts{
+			Name: "loki_chunk_builder_decode_copies_total",
+			Help: "Total number of consumed Kafka records that the zero-copy decoder did not read, since they are not in the form that distributors write, so the copying decoder decoded them, or failed to.",
 		}),
 		lastOffset: promauto.With(reg).NewGauge(prometheus.GaugeOpts{
 			Name: "loki_chunk_builder_last_offset",

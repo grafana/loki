@@ -170,6 +170,9 @@ type Config struct {
 	// BlockStoreSymbols keeps the structured metadata symbols of the chunks
 	// in their files too.
 	BlockStoreSymbols bool `yaml:"block_store_symbols"`
+	// ZeroCopyDecoding decodes the records' lines and structured metadata as
+	// views of the records instead of copies (see decode.go).
+	ZeroCopyDecoding bool `yaml:"zero_copy_decoding"`
 
 	// PositionsTopicRetention is the retention of a positions topic that the
 	// chunk-builder creates when the cluster refuses a compacted one.
@@ -366,6 +369,12 @@ func (cfg *Config) RegisterFlagsWithPrefix(prefix string, f *flag.FlagSet) {
 		prefix+"block-store-symbols",
 		true,
 		"Experimental: with -chunk-builder.block-store-enabled, keep the labels of each chunk's structured metadata symbols in its file too, so memory keeps about 13 bytes for each and no pointers. Disable it to keep them in memory, as without the block store.",
+	)
+	f.BoolVar(
+		&cfg.ZeroCopyDecoding,
+		prefix+"zero-copy-decoding",
+		true,
+		"Experimental: decode the lines and structured metadata of the Kafka records as views of the records instead of copies, since the chunks copy them anyway. Disable it to decode copies, as partition ingesters do.",
 	)
 	f.IntVar(
 		&cfg.BlockStoreMaxFiles,

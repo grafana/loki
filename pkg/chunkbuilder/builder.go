@@ -3,6 +3,7 @@ package chunkbuilder
 import (
 	"math"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -155,12 +156,21 @@ func (s *stream) hasUnflushed() bool {
 	return len(s.chunks) > 0 && s.chunks[0].closed
 }
 
-// lastEntry is a copy of an entry, since the decoder reuses its entries.
+// lastEntry is a copy of an entry: its line and structured metadata are in
+// buf, which set reuses, since the entries that it copies may point into the
+// records that they were decoded from (see viewDecoder), which the stream
+// must not keep alive.
 type lastEntry struct {
 	ts       time.Time
 	line     string
 	metadata push.LabelsAdapter
+	buf      []byte
 }
+
+// lastEntryShrink is the size of a lastEntry's buffer above which set gives it
+// a smaller one for an entry that takes less than a quarter of it, so a stream
+// does not keep the buffer of a large line it saw once.
+const lastEntryShrink = 4 << 10
 
 func (l *lastEntry) equal(e *logproto.Entry) bool {
 	if !e.Timestamp.Equal(l.ts) || e.Line != l.line || len(e.StructuredMetadata) != len(l.metadata) {
@@ -174,9 +184,30 @@ func (l *lastEntry) equal(e *logproto.Entry) bool {
 	return true
 }
 
+// set makes l a copy of e. The strings of the previous copy are written over,
+// so nothing may keep them.
 func (l *lastEntry) set(e *logproto.Entry) {
-	l.ts, l.line = e.Timestamp, e.Line
-	l.metadata = append(l.metadata[:0], e.StructuredMetadata...)
+	n := len(e.Line)
+	for _, m := range e.StructuredMetadata {
+		n += len(m.Name) + len(m.Value)
+	}
+	if cap(l.buf) < n || (cap(l.buf) > lastEntryShrink && cap(l.buf) > 4*n) {
+		l.buf = make([]byte, 0, n)
+	}
+	// buf has room for all of e, so the appends never move it, and the views
+	// stay valid.
+	buf := append(l.buf[:0], e.Line...)
+	l.line = viewOf(buf)
+	l.metadata = l.metadata[:0]
+	for _, m := range e.StructuredMetadata {
+		start := len(buf)
+		buf = append(buf, m.Name...)
+		name := viewOf(buf[start:])
+		start = len(buf)
+		buf = append(buf, m.Value...)
+		l.metadata = append(l.metadata, push.LabelAdapter{Name: name, Value: viewOf(buf[start:])})
+	}
+	l.ts, l.buf = e.Timestamp, buf
 }
 
 func newBuilder(cfg Config, schemaCfg config.SchemaConfig, metrics *metrics, logger log.Logger) *builder {
@@ -283,6 +314,14 @@ func (b *builder) append(s *stream, period config.PeriodConfig, e *logproto.Entr
 		c.start, c.startRecord = pos, recordTime
 	}
 
+	if b.cfg.ZeroCopyDecoding && !c.mc.HeadInStore() {
+		// A head on the heap keeps the line, which may point into the record
+		// that it was decoded from, so it gets a copy (see viewDecoder). A
+		// head in a store copies the line itself.
+		copied := *e
+		copied.Line = strings.Clone(e.Line)
+		e = &copied
+	}
 	// Append drops the structured metadata of chunks before V4, so check first.
 	dropsMetadata := c.format < chunkenc.ChunkFormatV4 && len(e.StructuredMetadata) > 0
 	entries, bytes := c.entries, c.bytes

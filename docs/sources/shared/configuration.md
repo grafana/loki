@@ -2760,6 +2760,12 @@ partition_ring:
 # CLI flag: -chunk-builder.block-store-symbols
 [block_store_symbols: <boolean> | default = true]
 
+# Experimental: decode the lines and structured metadata of the Kafka records as
+# views of the records instead of copies, since the chunks copy them anyway.
+# Disable it to decode copies, as partition ingesters do.
+# CLI flag: -chunk-builder.zero-copy-decoding
+[zero_copy_decoding: <boolean> | default = true]
+
 # The retention of a positions topic that the chunk-builder creates when the
 # cluster refuses a compacted topic. A start that finds no record resumes after
 # the committed offset and skips nothing, which costs duplicates, never data.
