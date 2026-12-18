@@ -1,3 +1,9 @@
+# v1.119.1 (2026-12-15)
+
+* **Bug Fix**: Fix deserialization of flattened lists and maps dropping earlier elements when other members are interleaved between them in the response, such as `ListObjectVersions` dropping `Version` elements that precede a `DeleteMarker`.
+* **Dependency Update**: Update to smithy-go v1.31.0.
+* **Dependency Update**: Updated to the latest SDK module versions
+
 # v1.119.0 (2026-12-14)
 
 * **Feature**: Add new cred caching refresh/invalidate behavior for in scope credential providers
