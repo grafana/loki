@@ -227,6 +227,9 @@ func evalTestIntPredicates(col Column) []Predicate {
 		InPredicate{Column: col, Values: NewInt64ValueSetOf()},
 		FuncPredicate{Column: col, Keep: func(_ Column, v Value) bool { return v.IsNil() || v.Int64()%2 == 0 }},
 		FuncPredicate{Column: col, Keep: func(_ Column, v Value) bool { return !v.IsNil() && v.Int64() > 0 }},
+		InInt64RangesPredicate{Column: col, Ranges: NewInt64RangeSet([]Int64Range{{Start: 0, End: 1}, {Start: 3, End: 4}})},
+		InInt64RangesPredicate{Column: col, Ranges: NewInt64RangeSet([]Int64Range{{Start: -10, End: 100}})},
+		InInt64RangesPredicate{Column: col},
 	}
 }
 

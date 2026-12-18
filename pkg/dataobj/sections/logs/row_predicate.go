@@ -2,6 +2,8 @@ package logs
 
 import (
 	"time"
+
+	"github.com/grafana/loki/v3/pkg/dataobj/internal/dataset"
 )
 
 // RowPredicate is an expression used to filter rows in a data object.
@@ -29,6 +31,19 @@ type (
 		StartTime, EndTime time.Time
 		IncludeStart       bool // Whether StartTime is inclusive.
 		IncludeEnd         bool // Whether EndTime is inclusive.
+	}
+
+	// A TimeRangesRowPredicate is a RowPredicate which requires the timestamp of
+	// the entry to lie in one of several half-open time ranges. Build it with
+	// [NewTimeRangesRowPredicate].
+	//
+	// A predicate with no range keeps no entry. That differs from having no
+	// predicate, which keeps every entry.
+	//
+	// Readers share the normalized ranges and never modify them, so one
+	// predicate can serve every reader of a query.
+	TimeRangesRowPredicate struct {
+		ranges dataset.Int64RangeSet // Unix nanoseconds.
 	}
 
 	// A LogMessageFilterRowPredicate is a RowPredicate that requires the log
@@ -81,6 +96,19 @@ func (AndRowPredicate) isRowPredicate()              {}
 func (OrRowPredicate) isRowPredicate()               {}
 func (NotRowPredicate) isRowPredicate()              {}
 func (TimeRangeRowPredicate) isRowPredicate()        {}
+func (TimeRangesRowPredicate) isRowPredicate()       {}
 func (MetadataMatcherRowPredicate) isRowPredicate()  {}
 func (MetadataFilterRowPredicate) isRowPredicate()   {}
 func (LogMessageFilterRowPredicate) isRowPredicate() {}
+
+// TimeRange is the half-open time range [Start, End).
+type TimeRange struct{ Start, End time.Time }
+
+// NewTimeRangesRowPredicate returns a [TimeRangesRowPredicate] for ranges.
+func NewTimeRangesRowPredicate(ranges []TimeRange) TimeRangesRowPredicate {
+	nanos := make([]dataset.Int64Range, len(ranges))
+	for i, r := range ranges {
+		nanos[i] = dataset.Int64Range{Start: r.Start.UnixNano(), End: r.End.UnixNano()}
+	}
+	return TimeRangesRowPredicate{ranges: dataset.NewInt64RangeSet(nanos)}
+}

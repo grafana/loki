@@ -1,6 +1,7 @@
 package logs
 
 import (
+	"slices"
 	"testing"
 	"time"
 
@@ -183,4 +184,40 @@ func evaluateRecordPredicate(p dataset.Predicate, ts time.Time) bool {
 	default:
 		panic("unexpected predicate")
 	}
+}
+
+func TestNewTimeRangesRowPredicate(t *testing.T) {
+	at := func(sec int64) time.Time { return time.Unix(sec, 0) }
+	nanos := func(sec int64) int64 { return sec * int64(time.Second) }
+
+	t.Run("sorts the ranges and merges the ones that overlap or touch", func(t *testing.T) {
+		predicate := NewTimeRangesRowPredicate([]TimeRange{
+			{Start: at(30), End: at(40)},
+			{Start: at(10), End: at(20)},
+			{Start: at(20), End: at(25)},
+			{Start: at(35), End: at(50)},
+		})
+
+		require.Equal(t, []dataset.Int64Range{
+			{Start: nanos(10), End: nanos(25)},
+			{Start: nanos(30), End: nanos(50)},
+		}, slices.Collect(predicate.ranges.Iter()))
+	})
+
+	t.Run("drops the empty and inverted ranges", func(t *testing.T) {
+		predicate := NewTimeRangesRowPredicate([]TimeRange{
+			{Start: at(10), End: at(10)},
+			{Start: at(30), End: at(20)},
+			{Start: at(40), End: at(50)},
+		})
+
+		require.Equal(t, []dataset.Int64Range{{Start: nanos(40), End: nanos(50)}}, slices.Collect(predicate.ranges.Iter()))
+	})
+
+	t.Run("leaves the caller's slice unchanged", func(t *testing.T) {
+		ranges := []TimeRange{{Start: at(30), End: at(40)}, {Start: at(10), End: at(35)}}
+		NewTimeRangesRowPredicate(ranges)
+
+		require.Equal(t, []TimeRange{{Start: at(30), End: at(40)}, {Start: at(10), End: at(35)}}, ranges)
+	})
 }

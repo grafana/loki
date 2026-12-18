@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/rand"
 	"slices"
 	"sync"
 	"testing"
@@ -445,6 +446,85 @@ func TestRowReader_SetPredicates(t *testing.T) {
 		}
 	})
 
+	t.Run("a time ranges predicate keeps the rows inside the ranges", func(t *testing.T) {
+		reader := NewRowReader(section)
+		require.NoError(t, reader.SetPredicates([]RowPredicate{NewTimeRangesRowPredicate([]TimeRange{
+			{Start: unixSecond(10), End: unixSecond(15)},
+			{Start: unixSecond(25), End: unixSecond(31)},
+		})}))
+		require.NoError(t, reader.Open(t.Context()))
+		t.Cleanup(func() { require.NoError(t, reader.Close()) })
+
+		require.Equal(t, []string{"line-1", "line-3"}, recordLines(readAllRecords(t, reader)))
+	})
+
+	t.Run("a time ranges predicate keeps a row at a range start and drops a row at a range end", func(t *testing.T) {
+		reader := NewRowReader(section)
+		require.NoError(t, reader.SetPredicates([]RowPredicate{NewTimeRangesRowPredicate([]TimeRange{
+			{Start: unixSecond(20), End: unixSecond(30)},
+		})}))
+		require.NoError(t, reader.Open(t.Context()))
+		t.Cleanup(func() { require.NoError(t, reader.Close()) })
+
+		require.Equal(t, []string{"line-2"}, recordLines(readAllRecords(t, reader)))
+	})
+
+	t.Run("a time ranges predicate with no range keeps no row", func(t *testing.T) {
+		reader := NewRowReader(section)
+		require.NoError(t, reader.SetPredicates([]RowPredicate{NewTimeRangesRowPredicate(nil)}))
+		require.NoError(t, reader.Open(t.Context()))
+		t.Cleanup(func() { require.NoError(t, reader.Close()) })
+
+		require.Empty(t, readAllRecords(t, reader))
+	})
+
+	t.Run("a time ranges predicate and a metadata predicate keep the rows that satisfy both", func(t *testing.T) {
+		reader := NewRowReader(section)
+		require.NoError(t, reader.SetPredicates([]RowPredicate{
+			NewTimeRangesRowPredicate([]TimeRange{{Start: unixSecond(15), End: unixSecond(35)}}),
+			MetadataMatcherRowPredicate{Key: "env", Value: "prod"},
+		}))
+		require.NoError(t, reader.Open(t.Context()))
+		t.Cleanup(func() { require.NoError(t, reader.Close()) })
+
+		require.Equal(t, []string{"line-2"}, recordLines(readAllRecords(t, reader)))
+	})
+
+	t.Run("a time ranges predicate keeps the same rows as an or of time range predicates", func(t *testing.T) {
+		records := randomRecords(rand.New(rand.NewSource(1)), 3000)
+		randomSection := buildSectionFromRecords(t, SortStreamASC, records)
+
+		for seed := int64(1); seed <= 10; seed++ {
+			rng := rand.New(rand.NewSource(seed))
+
+			ranges := make([]TimeRange, 1+rng.Intn(30))
+			var oracle RowPredicate
+			for i := range ranges {
+				start := time.Unix(rng.Int63n(3600), rng.Int63n(1_000_000))
+				ranges[i] = TimeRange{Start: start, End: start.Add(time.Duration(rng.Int63n(int64(5 * time.Minute))))}
+
+				inRange := TimeRangeRowPredicate{StartTime: ranges[i].Start, EndTime: ranges[i].End, IncludeStart: true}
+				if oracle == nil {
+					oracle = inRange
+				} else {
+					oracle = OrRowPredicate{Left: oracle, Right: inRange}
+				}
+			}
+
+			want := readWithPredicate(t, randomSection, oracle)
+			got := readWithPredicate(t, randomSection, NewTimeRangesRowPredicate(ranges))
+			require.NotEmpty(t, want, "seed %d", seed)
+			requireSameRecords(t, want, got)
+
+			reader := NewRowReader(randomSection)
+			require.NoError(t, reader.SetPredicates([]RowPredicate{NewTimeRangesRowPredicate(ranges)}))
+			require.NoError(t, reader.Open(t.Context()))
+			batched := readAllBatchRecords(t, reader, 100)
+			require.NoError(t, reader.Close())
+			requireSameRecords(t, want, batched)
+		}
+	})
+
 	t.Run("a composite whose operands reduce to constants is folded away", func(t *testing.T) {
 		// Those constants come from the reduction above. Folding must collapse them, so the
 		// composite never reaches the dataset reader naming no column: that either fails the
@@ -812,6 +892,48 @@ func TestTranslateLogsPredicate(t *testing.T) {
 		require.Nil(t, funcPredicate.KeepBatch)
 	})
 
+	t.Run("time ranges translate to an in int64 ranges predicate on the timestamp column", func(t *testing.T) {
+		section := buildTestProjectionSection(t)
+		dset, err := section.makeDataset()
+		require.NoError(t, err)
+
+		predicate := translateLogsPredicate(
+			NewTimeRangesRowPredicate([]TimeRange{{Start: unixSecond(10), End: unixSecond(20)}}),
+			dset.Columns(), section.Columns(),
+		)
+
+		inInt64Ranges, ok := predicate.(dataset.InInt64RangesPredicate)
+		require.True(t, ok, "want an in int64 ranges predicate, got %T", predicate)
+		require.Equal(t, []dataset.Int64Range{{Start: 10e9, End: 20e9}}, slices.Collect(inInt64Ranges.Ranges.Iter()))
+
+		timestampIdx := slices.IndexFunc(section.Columns(), func(c *Column) bool { return c.Type == ColumnTypeTimestamp })
+		require.GreaterOrEqual(t, timestampIdx, 0)
+		require.Equal(t, dset.Columns()[timestampIdx], inInt64Ranges.Column)
+	})
+
+	t.Run("time ranges translate to a false predicate when the section has no timestamp column", func(t *testing.T) {
+		predicate := translateLogsPredicate(
+			NewTimeRangesRowPredicate([]TimeRange{{Start: unixSecond(10), End: unixSecond(20)}}),
+			nil, nil,
+		)
+
+		keep, isConst := dataset.IsConstPredicate(predicate)
+		require.True(t, isConst, "want a constant predicate, got %T", predicate)
+		require.False(t, keep)
+	})
+
+	t.Run("no time range translates to a false predicate", func(t *testing.T) {
+		section := buildTestProjectionSection(t)
+		dset, err := section.makeDataset()
+		require.NoError(t, err)
+
+		predicate := translateLogsPredicate(NewTimeRangesRowPredicate(nil), dset.Columns(), section.Columns())
+
+		keep, isConst := dataset.IsConstPredicate(predicate)
+		require.True(t, isConst, "want a constant predicate, got %T", predicate)
+		require.False(t, keep)
+	})
+
 	t.Run("a message predicate on a section with no message column reduces against the empty line", func(t *testing.T) {
 		for _, tc := range []struct {
 			name     string
@@ -991,4 +1113,23 @@ func buildSectionFromRecords(t *testing.T, sortOrder SortOrder, records []Record
 		require.NoError(t, err)
 	}
 	return logsSection
+}
+
+func recordLines(records []Record) []string {
+	lines := make([]string, len(records))
+	for i, record := range records {
+		lines[i] = string(record.Line)
+	}
+	return lines
+}
+
+func readWithPredicate(t *testing.T, section *Section, predicate RowPredicate) []Record {
+	t.Helper()
+
+	reader := NewRowReader(section)
+	require.NoError(t, reader.SetPredicates([]RowPredicate{predicate}))
+	require.NoError(t, reader.Open(t.Context()))
+	t.Cleanup(func() { require.NoError(t, reader.Close()) })
+
+	return readAllRecords(t, reader)
 }

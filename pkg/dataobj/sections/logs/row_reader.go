@@ -462,6 +462,15 @@ func translateLogsPredicate(p RowPredicate, dsetColumns []dataset.Column, actual
 		}
 		return convertLogsTimePredicate(p, timeColumn)
 
+	case TimeRangesRowPredicate:
+		timeColumn := findDatasetColumn(dsetColumns, actualColumns, func(col *Column) bool {
+			return col.Type == ColumnTypeTimestamp
+		})
+		if timeColumn == nil || p.ranges.Len() == 0 {
+			return dataset.FalsePredicate{}
+		}
+		return dataset.InInt64RangesPredicate{Column: timeColumn, Ranges: p.ranges}
+
 	case LogMessageFilterRowPredicate:
 		messageColumn := findDatasetColumn(dsetColumns, actualColumns, func(col *Column) bool {
 			return col.Type == ColumnTypeMessage

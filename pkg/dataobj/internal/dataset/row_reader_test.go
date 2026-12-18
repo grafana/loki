@@ -329,6 +329,32 @@ func Test_RowReader_ReadWithPredicate(t *testing.T) {
 		require.Equal(t, expected, convertToTestPersons(actualRows))
 	})
 
+	t.Run("in int64 ranges keeps a row whose value lies in a range", func(t *testing.T) {
+		dset, columns := buildTestDataset(t)
+
+		r := NewRowReader(RowReaderOptions{
+			Dataset:          dset,
+			ProjectedColumns: columns,
+			Predicates: []Predicate{
+				InInt64RangesPredicate{Column: columns[3], Ranges: NewInt64RangeSet([]Int64Range{{Start: 1975, End: 1981}, {Start: 1990, End: 1991}})},
+			},
+		})
+		t.Cleanup(func() { require.NoError(t, r.Close()) })
+
+		actualRows, err := readDataset(t.Context(), r, 3)
+		require.NoError(t, err)
+
+		var expected []testPerson
+		for _, p := range basicReaderTestData {
+			if (p.birthYear >= 1975 && p.birthYear < 1981) || p.birthYear == 1990 {
+				expected = append(expected, p)
+			}
+		}
+		require.NotEmpty(t, expected)
+		require.Less(t, len(expected), len(basicReaderTestData))
+		require.Equal(t, expected, convertToTestPersons(actualRows))
+	})
+
 	t.Run("in keeps a row whose value is one of the set", func(t *testing.T) {
 		dset, columns := buildTestDataset(t)
 
@@ -1433,6 +1459,61 @@ func Test_BuildPredicateRanges(t *testing.T) {
 				Values: NewInt64ValueSetOf(150, 600), // Both outside all pages
 			},
 			want: rangeset.Set{}, // No pages should be included
+		},
+		{
+			name: "in int64 ranges predicate keeps the pages that overlap a range",
+			predicate: InInt64RangesPredicate{
+				Column: cols[1],
+				Ranges: NewInt64RangeSet([]Int64Range{{Start: 50, End: 60}, {Start: 900, End: 950}}),
+			},
+			want: rangeset.From(rangeset.Range{Start: 0, End: 250}, rangeset.Range{Start: 750, End: 1000}), // Pages 1 and 3 of Timestamp column
+		},
+		{
+			name:      "in int64 ranges predicate keeps a page whose maximum equals a range start",
+			predicate: InInt64RangesPredicate{Column: cols[1], Ranges: NewInt64RangeSet([]Int64Range{{Start: 100, End: 150}})},
+			want:      rangeset.From(rangeset.Range{Start: 0, End: 250}), // Page 1 of Timestamp column
+		},
+		{
+			name:      "in int64 ranges predicate prunes a page whose minimum equals a range end",
+			predicate: InInt64RangesPredicate{Column: cols[1], Ranges: NewInt64RangeSet([]Int64Range{{Start: 150, End: 200}})},
+			want:      rangeset.Set{},
+		},
+		{
+			name: "in int64 ranges predicate prunes the pages that lie between two ranges",
+			predicate: InInt64RangesPredicate{
+				Column: cols[1],
+				Ranges: NewInt64RangeSet([]Int64Range{{Start: 0, End: 10}, {Start: 990, End: 1010}}),
+			},
+			want: rangeset.From(rangeset.Range{Start: 0, End: 250}, rangeset.Range{Start: 750, End: 1000}),
+		},
+		{
+			name:      "in int64 ranges predicate keeps a page that holds several ranges",
+			predicate: InInt64RangesPredicate{Column: cols[1], Ranges: NewInt64RangeSet([]Int64Range{{Start: 210, End: 220}, {Start: 300, End: 310}})},
+			want:      rangeset.From(rangeset.Range{Start: 250, End: 750}), // Page 2 of Timestamp column
+		},
+		{
+			name:      "in int64 ranges predicate with no range matches no page",
+			predicate: InInt64RangesPredicate{Column: cols[1]},
+			want:      rangeset.Set{},
+		},
+		{
+			name:      "not of an in int64 ranges predicate keeps every page",
+			predicate: NotPredicate{Inner: InInt64RangesPredicate{Column: cols[1], Ranges: NewInt64RangeSet([]Int64Range{{Start: 0, End: 10}})}},
+			want:      rangeset.From(rangeset.Range{Start: 0, End: 1000}),
+		},
+		{
+			name: "in int64 ranges predicate selects the same pages as the or of its ranges",
+			predicate: OrPredicate{
+				Left: AndPredicate{
+					Left:  GreaterThanOrEqualPredicate{Column: cols[1], Value: Int64Value(210)},
+					Right: LessThanPredicate{Column: cols[1], Value: Int64Value(220)},
+				},
+				Right: AndPredicate{
+					Left:  GreaterThanOrEqualPredicate{Column: cols[1], Value: Int64Value(850)},
+					Right: LessThanPredicate{Column: cols[1], Value: Int64Value(860)},
+				},
+			},
+			want: rangeset.From(rangeset.Range{Start: 250, End: 1000}),
 		},
 		{
 			// A constant inner predicate reaches here whenever a translation layer reduces a
