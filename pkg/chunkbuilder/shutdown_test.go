@@ -293,6 +293,7 @@ func TestService_PreparedStopFailsWhenTheOwnerStays(t *testing.T) {
 	store := &failingCASKV{Client: cfg.PartitionRing.KVStore.Mock}
 	cfg.PartitionRing.KVStore.Mock = store
 	s, _ := newTestServiceWithConfig(t, cfg, newFakeReader(), nil)
+	s.ownerCheckTimeout = 300 * time.Millisecond
 	ctx := testContext(t)
 	require.NoError(t, services.StartAndAwaitRunning(ctx, s))
 	code, _ := request(s.PrepareShutdownHandler, http.MethodPost)
@@ -307,6 +308,68 @@ func TestService_PreparedStopFailsWhenTheOwnerStays(t *testing.T) {
 	require.NotErrorIs(t, err, modules.ErrStopProcess, "a stop that left the owner in the ring does not stop Loki")
 	requireMarker(t, shutdownMarkerFile(cfg.ShutdownMarkerPath), true)
 	require.Equal(t, []string{"chunk-builder-0"}, ownersOf(partitionRing(t, store), 0))
+}
+
+// A prepared stop during the catch-up, before the lifecycler ran, removes the
+// owner that the previous run left, as an unprepared stop keeps it, since the
+// lifecycler that would remove it never runs its stopping.
+func TestService_APreparedStopDuringTheCatchUpRemovesTheOwner(t *testing.T) {
+	cfg := testConfig(t, 0)
+	cfg.ShutdownMarkerPath = t.TempDir()
+	store := cfg.PartitionRing.KVStore.Mock
+	// The previous run's owner.
+	require.NoError(t, store.CAS(t.Context(), PartitionRingKey, func(any) (any, bool, error) {
+		desc := ring.NewPartitionRingDesc()
+		desc.AddPartition(0, ring.PartitionActive, time.Now())
+		desc.AddOrUpdateOwner("chunk-builder-0", ring.OwnerActive, 0, time.Now())
+		return desc, true, nil
+	}))
+	catchingUp := make(chan struct{})
+	reader := &fakeReader{stop: make(chan error, 1)}
+	reader.BasicService = services.NewBasicService(func(ctx context.Context) error {
+		close(catchingUp)
+		<-ctx.Done()
+		return ctx.Err()
+	}, func(ctx context.Context) error {
+		<-ctx.Done()
+		return nil
+	}, nil).WithName("catching-up-reader")
+	s, _ := newTestServiceWithConfig(t, cfg, reader, nil)
+	require.NoError(t, s.StartAsync(context.Background()))
+	<-catchingUp
+	code, _ := request(s.PrepareShutdownHandler, http.MethodPost)
+	require.Equal(t, http.StatusNoContent, code)
+	require.Equal(t, services.New, s.lifecycler.State(), "the lifecycler starts after the catch-up")
+
+	s.StopAsync()
+	require.ErrorIs(t, s.AwaitTerminated(context.Background()), modules.ErrStopProcess)
+	require.Empty(t, ownersOf(partitionRing(t, store), 0))
+	requireMarker(t, shutdownMarkerFile(cfg.ShutdownMarkerPath), false)
+}
+
+// A SIGTERM that arrives while a prepare-shutdown request is being answered
+// stops prepared: the lifecycler runs with a context of its own, so only the
+// stop stops it, once it read the preparation, and it removes the owner.
+func TestService_ASIGTERMDuringAPrepareShutdownRequestStopsPrepared(t *testing.T) {
+	cfg := testConfig(t, 0)
+	cfg.ShutdownMarkerPath = t.TempDir()
+	s, _ := newTestServiceWithConfig(t, cfg, newFakeReader(), nil)
+	require.NoError(t, services.StartAndAwaitRunning(testContext(t), s))
+	store := cfg.PartitionRing.KVStore.Mock
+	require.Equal(t, []string{"chunk-builder-0"}, ownersOf(partitionRing(t, store), 0))
+
+	// The request holds the lock while it creates the marker.
+	s.shutdownMtx.Lock()
+	s.StopAsync()
+	require.Never(t, func() bool { return s.lifecycler.State() != services.Running }, 300*time.Millisecond, 10*time.Millisecond,
+		"the SIGTERM does not stop the lifecycler before the stop reads the preparation")
+	require.NoError(t, shutdownmarker.Create(shutdownMarkerFile(cfg.ShutdownMarkerPath)))
+	s.setPrepareShutdown()
+	s.shutdownMtx.Unlock()
+
+	require.ErrorIs(t, s.AwaitTerminated(context.Background()), modules.ErrStopProcess)
+	require.Empty(t, ownersOf(partitionRing(t, store), 0))
+	requireMarker(t, shutdownMarkerFile(cfg.ShutdownMarkerPath), false)
 }
 
 func TestService_KeepsItsShutdownMarkerApartFromTheIngesters(t *testing.T) {

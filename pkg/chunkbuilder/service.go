@@ -122,6 +122,9 @@ type Service struct {
 	// shutdownMarkerPath is the directory of the shutdown marker, or empty
 	// if the prepare-shutdown endpoint is off.
 	shutdownMarkerPath string
+	// ownerCheckTimeout bounds how long a prepared stop waits for the
+	// partition ring to show that the owner left.
+	ownerCheckTimeout time.Duration
 	// shutdownPrepared is set after prepare-shutdown, so the stop flushes
 	// everything and stops Loki, as the ingester's flush and terminate on
 	// shutdown.
@@ -325,24 +328,25 @@ func newService(
 	logger log.Logger,
 ) *Service {
 	s := &Service{
-		newReader:        newReader,
-		newOffsets:       newOffsets,
-		builder:          b,
-		flusher:          f,
-		indexer:          ix,
-		lifecycler:       lifecycler,
-		ownership:        ownership,
-		next:             next,
-		flushCheckPeriod: flushCheckPeriod,
-		lagPollInterval:  offsetLagPollInterval,
-		logger:           logger,
-		watcher:          services.NewFailureWatcher(),
-		lost:             make(chan error, 1),
-		stopSweep:        func() {},
-		stopPositions:    func() {},
-		stopCheckpoints:  func() {},
-		stopLag:          func() {},
-		stopRotation:     func() {},
+		newReader:         newReader,
+		newOffsets:        newOffsets,
+		builder:           b,
+		flusher:           f,
+		indexer:           ix,
+		lifecycler:        lifecycler,
+		ownership:         ownership,
+		next:              next,
+		flushCheckPeriod:  flushCheckPeriod,
+		lagPollInterval:   offsetLagPollInterval,
+		ownerCheckTimeout: ownerCheckTimeout,
+		logger:            logger,
+		watcher:           services.NewFailureWatcher(),
+		lost:              make(chan error, 1),
+		stopSweep:         func() {},
+		stopPositions:     func() {},
+		stopCheckpoints:   func() {},
+		stopLag:           func() {},
+		stopRotation:      func() {},
 	}
 	f.onLost = s.chunkLost
 	s.Service = services.NewBasicService(s.starting, s.running, s.stopping).WithName(componentName)
@@ -449,7 +453,12 @@ func (s *Service) starting(ctx context.Context) error {
 	// a running one does: it ships, commits and checkpoints what the catch-up
 	// built, or flushes it after prepare-shutdown. Undoing the start would
 	// discard it, which a partition that is being removed never builds again.
-	if err := services.StartAndAwaitRunning(ctx, s.reader); err != nil {
+	// The reader, the checks and the lifecycler run with contexts of their
+	// own, as the ingester's lifecycler does, so only stopping stops them, in
+	// its order, once it read the preparation: with the start's context, a
+	// SIGTERM would stop the lifecycler before a prepare-shutdown request
+	// that was being answered took effect.
+	if err := startService(ctx, s.reader); err != nil {
 		if ctx.Err() != nil {
 			return nil
 		}
@@ -458,7 +467,7 @@ func (s *Service) starting(ctx context.Context) error {
 	}
 	// The ownership checks start once the reader caught up, as in ingesters,
 	// so the streams of the catch-up are not flushed as not owned.
-	if err := services.StartAndAwaitRunning(ctx, s.ownership); err != nil {
+	if err := startService(ctx, s.ownership); err != nil {
 		if ctx.Err() != nil {
 			return nil
 		}
@@ -468,7 +477,7 @@ func (s *Service) starting(ctx context.Context) error {
 	// The lifecycler registers the owner of the partition, and creates the
 	// partition in the PENDING state if it is missing. The partition becomes
 	// ACTIVE once it has had enough owners for long enough.
-	if err := services.StartAndAwaitRunning(ctx, s.lifecycler); err != nil {
+	if err := startService(ctx, s.lifecycler); err != nil {
 		if ctx.Err() != nil {
 			return nil
 		}
@@ -476,6 +485,15 @@ func (s *Service) starting(ctx context.Context) error {
 		return fmt.Errorf("failed to start the partition ring lifecycler: %w", err)
 	}
 	return nil
+}
+
+// startService starts svc with a context of its own, so that only stopping or
+// abortStart stop it, and waits until it runs, fails, or ctx ends.
+func startService(ctx context.Context, svc services.Service) error {
+	if err := svc.StartAsync(context.Background()); err != nil {
+		return err
+	}
+	return svc.AwaitRunning(ctx)
 }
 
 // abortStart undoes a start that failed once the reader exists.
@@ -532,17 +550,7 @@ func (s *Service) stopping(failureCase error) error {
 	// stopService logs what fails, and running returned a reader that failed.
 	_ = s.stopService(s.reader, "partition reader")
 	_ = s.stopService(s.ownership, "owned streams checks")
-	// The lifecycler removes the owner of the partition only after
-	// prepare-shutdown, as the partition ingester's. It logs a failure to
-	// remove it but stops cleanly, so the stop checks the ring itself.
-	lifecyclerErr := s.stopService(s.lifecycler, "partition ring lifecycler")
-	if lifecyclerErr != nil {
-		lifecyclerErr = fmt.Errorf("the partition ring lifecycler failed: %w", lifecyclerErr)
-	} else if s.lifecycler.RemoveOwnerOnShutdown() {
-		ctx, cancel := context.WithTimeout(context.Background(), ownerCheckTimeout)
-		lifecyclerErr = checkOwnerRemoved(ctx, s.ringKV, s.instanceID, s.partitionID)
-		cancel()
-	}
+	lifecyclerErr := s.stopLifecycler()
 	// Every watched service is terminated, so the watcher has nothing left to
 	// report.
 	s.closeWatcher()
@@ -622,14 +630,50 @@ func (s *Service) stopping(failureCase error) error {
 // with. A service that already failed cannot be stopped, and running returned
 // its failure.
 func (s *Service) stopService(svc services.Service, name string) error {
-	if svc.State() == services.Failed {
+	switch svc.State() {
+	case services.Failed:
 		return svc.FailureCase()
+	case services.Starting:
+		// The stop cuts its start short, as a SIGTERM during the reader's
+		// catch-up does, which fails it: that is no failure of its own.
+		_ = services.StopAndAwaitTerminated(context.Background(), svc)
+		return nil
 	}
 	if err := services.StopAndAwaitTerminated(context.Background(), svc); err != nil {
 		level.Warn(s.logger).Log("msg", "failed to stop the "+name, "err", err)
 		return err
 	}
 	return nil
+}
+
+// stopLifecycler stops the lifecycler, and returns an error if it failed or,
+// after prepare-shutdown, if the owner of the partition is still in the ring.
+// The lifecycler removes the owner only after prepare-shutdown, as the
+// partition ingester's, in its stopping. It logs a failure to remove it but
+// stops cleanly, so the stop checks the ring itself.
+//
+// A lifecycler whose start the stop cut short, or that never started, as
+// after a SIGTERM during the reader's catch-up, never runs its stopping. The
+// previous run's owner may then still be in the ring, since a stop without
+// prepare-shutdown keeps it, so a prepared stop removes it itself, as the
+// lifecycler would.
+func (s *Service) stopLifecycler() error {
+	state := s.lifecycler.State()
+	ran := state != services.New && state != services.Starting
+	if err := s.stopService(s.lifecycler, "partition ring lifecycler"); err != nil {
+		return fmt.Errorf("the partition ring lifecycler failed: %w", err)
+	}
+	if !s.lifecycler.RemoveOwnerOnShutdown() {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), s.ownerCheckTimeout)
+	defer cancel()
+	if !ran {
+		if err := removeOwner(ctx, s.ringKV, s.instanceID); err != nil {
+			return fmt.Errorf("failed to remove the owner %s of partition %d from the partition ring: %w", s.instanceID, s.partitionID, err)
+		}
+	}
+	return checkOwnerRemoved(ctx, s.ringKV, s.instanceID, s.partitionID)
 }
 
 // startSweep runs the sweep until stopSweep. After each sweep, the flush rate

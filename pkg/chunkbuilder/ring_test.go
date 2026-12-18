@@ -69,7 +69,8 @@ func TestService_RegistersItsPartition(t *testing.T) {
 
 // A start that times out while the lifecycler waits for its partition stops as
 // a running chunk-builder does, since the start was cut short rather than
-// failed, and fails with the lifecycler's failure.
+// failed. The stop cuts the lifecycler's start short, which is no failure of
+// its own, and it registered nothing.
 func TestService_StopsWhenItsStartTimesOutOnTheLifecycler(t *testing.T) {
 	cfg := testConfig(t, 0)
 	reader := newFakeReader()
@@ -81,9 +82,9 @@ func TestService_StopsWhenItsStartTimesOutOnTheLifecycler(t *testing.T) {
 	defer cancel()
 
 	require.NoError(t, s.StartAsync(ctx))
-	require.Error(t, s.AwaitTerminated(context.Background()))
-	require.ErrorContains(t, s.FailureCase(), "the partition ring lifecycler failed")
+	require.NoError(t, s.AwaitTerminated(context.Background()))
 	require.Equal(t, services.Terminated, reader.State(), "the reader stops")
+	require.Equal(t, services.Failed, s.lifecycler.State(), "the stop cut the lifecycler's start short")
 	require.Empty(t, partitionRing(t, cfg.PartitionRing.KVStore.Mock).Partitions)
 }
 
@@ -150,6 +151,48 @@ func partitionRing(t *testing.T, store kv.Client) *ring.PartitionRingDesc {
 	v, err := store.Get(t.Context(), PartitionRingKey)
 	require.NoError(t, err)
 	return ring.GetOrCreatePartitionRingDesc(v)
+}
+
+// A prepared stop reads the partition ring again until the owner is gone, so
+// a KV store that serves stale reads, as consul does by default, does not make
+// a clean stop look failed.
+func TestCheckOwnerRemoved_ReadsTheRingAgainAfterAStaleRead(t *testing.T) {
+	store := &staleKV{Client: newTestKV(t), stale: 2}
+	require.NoError(t, store.CAS(t.Context(), PartitionRingKey, func(any) (any, bool, error) {
+		desc := ring.NewPartitionRingDesc()
+		desc.AddPartition(0, ring.PartitionActive, time.Now())
+		desc.AddOrUpdateOwner("chunk-builder-0", ring.OwnerActive, 0, time.Now())
+		return desc, true, nil
+	}))
+	store.old = partitionRing(t, store.Client)
+	require.NoError(t, removeOwner(t.Context(), store, "chunk-builder-0"))
+
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	require.NoError(t, checkOwnerRemoved(ctx, store, "chunk-builder-0", 0))
+	require.Equal(t, 3, store.gets, "two stale reads, then the update")
+
+	// An owner that stays fails the check once ctx ends.
+	store.stale = 1 << 30
+	ctx, cancel = context.WithTimeout(t.Context(), 300*time.Millisecond)
+	defer cancel()
+	require.EqualError(t, checkOwnerRemoved(ctx, store, "chunk-builder-0", 0), "the owner chunk-builder-0 of partition 0 is still in the partition ring")
+}
+
+// A staleKV serves old for its first stale reads.
+type staleKV struct {
+	kv.Client
+	old   *ring.PartitionRingDesc
+	stale int
+	gets  int
+}
+
+func (s *staleKV) Get(ctx context.Context, key string) (any, error) {
+	s.gets++
+	if s.gets <= s.stale {
+		return s.old, nil
+	}
+	return s.Client.Get(ctx, key)
 }
 
 // ownersOf returns the owners of partition in desc, sorted.
