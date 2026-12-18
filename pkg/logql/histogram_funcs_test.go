@@ -105,11 +105,11 @@ func TestHistogramFuncs_quantile(t *testing.T) {
 		want float64
 		why  string
 	}{
-		{0.1, 0.7, "rank 0.7 of the 1 in (0, 1]"},
-		{0.5, 3.0, "rank 3.5, which is the middle of the 1 in (2, 4]"},
-		{0.6, 4.4, "rank 4.2, which is a tenth into the 2 in (4, 8]"},
-		{0.9, 8, "rank 6.3 is in the bucket above the last bound, which returns that bound"},
-		{1, 8, "the highest value is in the bucket above the last bound"},
+		{0.1, 0.7, "rank 0.7 is 70% of the way through the lowest bucket, which is taken as (0, 1] and contains one observation"},
+		{0.5, 3.0, "rank 3.5 is halfway through the (2, 4] bucket, which contains one observation"},
+		{0.6, 4.4, "rank 4.2 is a tenth of the way through the (4, 8] bucket, which contains two observations"},
+		{0.9, 8, "rank 6.3 is past the 6 observations up to 8, so it is in the bucket above the last bound, and the result is that bound"},
+		{1, 8, "rank 7 is the highest observation, which is in the bucket above the last bound, so the result is that bound"},
 	} {
 		t.Run(fmt.Sprint(tc.q), func(t *testing.T) {
 			got := histogramScalar(t, histogramSevenValues, fmt.Sprintf(`histogram_quantile(%v, %s)`, tc.q, histogramCustomBuckets))
@@ -202,20 +202,38 @@ func TestHistogramFuncs_nonFiniteValues(t *testing.T) {
 	}
 	const rng = `{app=~".+"} | logfmt | unwrap duration [1m]`
 
+	// What the functions have to return, from the lines above. Each line is a value, so the count is the number of
+	// lines. The sum follows the IEEE rules. The average is the sum over the count, which is not zero, so it is
+	// the same as sum when that is NaN or infinite.
+	wantCount := map[string]float64{`{app="nan"}`: 3, `{app="inf"}`: 3, `{app="neg"}`: 3, `{app="both"}`: 2, `{app="only a NaN"}`: 1}
+	wantSum := map[string]float64{
+		`{app="nan"}`:        math.NaN(),
+		`{app="inf"}`:        math.Inf(1),
+		`{app="neg"}`:        math.Inf(-1),
+		`{app="both"}`:       math.NaN(),
+		`{app="only a NaN"}`: math.NaN(),
+	}
+	wantAvg := wantSum
+
 	for name, buckets := range map[string]string{"exponential": "", "custom": "buckets(1, 2, 4), "} {
 		t.Run(name, func(t *testing.T) {
 			h := `histogram_over_time(` + buckets + rng + `) by (app)`
 
-			// Each line is a value, so the count of the lines is the count of the observations.
-			requireSameFloats(t,
-				histogramInstant(t, streams, `sum by (app) (count_over_time({app=~".+"} | logfmt [1m]))`),
-				histogramInstant(t, streams, `histogram_count(`+h+`)`))
-			requireSameFloats(t,
-				histogramInstant(t, streams, `sum by (app) (sum_over_time(`+rng+`))`),
-				histogramInstant(t, streams, `histogram_sum(`+h+`)`))
-			requireSameFloats(t,
-				histogramInstant(t, streams, `avg_over_time(`+rng+`) by (app)`),
-				histogramInstant(t, streams, `histogram_avg(`+h+`)`))
+			for _, fn := range []struct {
+				name   string
+				want   map[string]float64
+				sameAs string
+			}{
+				{"histogram_count", wantCount, `sum by (app) (count_over_time({app=~".+"} | logfmt [1m]))`},
+				{"histogram_sum", wantSum, `sum by (app) (sum_over_time(` + rng + `))`},
+				{"histogram_avg", wantAvg, `avg_over_time(` + rng + `) by (app)`},
+			} {
+				t.Run(fn.name, func(t *testing.T) {
+					got := histogramInstant(t, streams, fn.name+`(`+h+`)`)
+					requireSameFloats(t, fn.want, got)
+					requireSameFloats(t, histogramInstant(t, streams, fn.sameAs), got)
+				})
+			}
 		})
 	}
 
@@ -227,8 +245,7 @@ func TestHistogramFuncs_nonFiniteValues(t *testing.T) {
 	})
 
 	// A NaN is above every number, as it is for Prometheus: it is in the count and in no exponential bucket, so a
-	// quantile that is below its share of the observations is the one of the numbers, and the others are NaN. A
-	// version of Prometheus that is older than #19973 interpolates in the last bucket whatever the quantile is.
+	// quantile that is below its share of the observations is the one of the numbers, and the others are NaN.
 	t.Run("a quantile of a window that has a NaN", func(t *testing.T) {
 		nan := []logproto.Stream{stream(`{app="a"}`, "1", "2", "NaN", "3")}
 		const exponential = `histogram_over_time({app="a"} | logfmt | unwrap duration [1m])`
@@ -261,9 +278,10 @@ func TestHistogramFuncs_nonFiniteValues(t *testing.T) {
 
 func TestHistogramFuncs_quantileMatchesQuantileOverTime(t *testing.T) {
 	const n = 20000
+	// Pseudo random with a fixed seed gives the same values each run.
 	r := rand.New(rand.NewSource(1))
 	entries := make([]timedValue, 0, n)
-	for i := 0; i < n; i++ {
+	for i := range n {
 		// A log-normal distribution, like a latency: from a millisecond to ten seconds.
 		v := math.Exp(r.NormFloat64()*1.2 - 1)
 		entries = append(entries, timedValue{time.Unix(0, 0).Add(time.Duration(i+1) * 2900 * time.Microsecond), strconv.FormatFloat(v, 'g', -1, 64)})
@@ -271,12 +289,27 @@ func TestHistogramFuncs_quantileMatchesQuantileOverTime(t *testing.T) {
 	streams := []logproto.Stream{histogramStream(`{app="a"}`, entries...)}
 	const rng = `{app="a"} | logfmt | unwrap duration [1m]`
 
-	// A quantile that is one bucket off is 9% off, so this catches it.
+	const pinned = 1e-9
+	// The estimate is also close to the exact quantile. A quantile that is one bucket off is 9% off, so this
+	// catches it.
 	const tolerance = 0.05
-	for _, q := range []string{"0.1", "0.5", "0.9", "0.99"} {
-		t.Run(q, func(t *testing.T) {
-			exact := histogramScalar(t, streams, `quantile_over_time(`+q+`, `+rng+`)`)
-			estimated := histogramScalar(t, streams, `histogram_quantile(`+q+`, histogram_over_time(`+rng+`))`)
+	for _, tc := range []struct {
+		q                string
+		exact, estimated float64
+	}{
+		// exact is the quantile of the sorted values. estimated is the quatile of their histogram.
+		// Both are calculated from the entries directly. If a seed, number of entries, or the formula changes
+		// then those constants need to be recalculated.
+		{"0.1", 0.0774534885589, 0.0777321468629},
+		{"0.5", 0.369922852168, 0.370616291245},
+		{"0.9", 1.77136570466, 1.77166402762},
+		{"0.99", 6.43540675804, 6.41937318104},
+	} {
+		t.Run(tc.q, func(t *testing.T) {
+			exact := histogramScalar(t, streams, `quantile_over_time(`+tc.q+`, `+rng+`)`)
+			estimated := histogramScalar(t, streams, `histogram_quantile(`+tc.q+`, histogram_over_time(`+rng+`))`)
+			require.InEpsilon(t, tc.exact, exact, pinned, "quantile_over_time")
+			require.InEpsilon(t, tc.estimated, estimated, pinned, "histogram_quantile")
 			require.InEpsilon(t, exact, estimated, tolerance, "exact %v, estimated %v", exact, estimated)
 		})
 	}
@@ -348,7 +381,7 @@ func TestHistogramFuncs_withTheRestOfTheQuery(t *testing.T) {
 func TestHistogramFuncs_errors(t *testing.T) {
 	t.Run("a bucket limit error fails the query", func(t *testing.T) {
 		values := make([]timedValue, 0, maxHistogramBuckets+1)
-		for i := 0; i <= maxHistogramBuckets; i++ {
+		for i := range maxHistogramBuckets + 1 {
 			values = append(values, timedValue{time.Unix(int64(1+i%50), 0), strconv.FormatFloat(histogramValueInBucket(i), 'g', -1, 64)})
 		}
 		streams := []logproto.Stream{histogramStream(`{app="a"}`, values...)}
@@ -387,7 +420,7 @@ func TestHistogramFuncs_errors(t *testing.T) {
 
 	t.Run("a series limit applies to the series that the query returns", func(t *testing.T) {
 		streams := make([]logproto.Stream, 0, 5)
-		for i := 0; i < 5; i++ {
+		for i := range 5 {
 			streams = append(streams, histogramStream(fmt.Sprintf(`{app="a", pod="%d"}`, i), timedValue{time.Unix(10, 0), "1"}))
 		}
 		// Five histograms are one series each. The readers return a series for each histogram.
@@ -418,8 +451,7 @@ func TestHistogramFuncs_quantilesFailWhenTheLabelMakesTwoSeriesTheSame(t *testin
 		}
 		_, err := histogramRunQuery(t, streams, `histogram_quantiles(`+h+`, "quantile", 0.5, 0.9)`, time.Unix(60, 0), time.Unix(60, 0), 0)
 		require.ErrorIs(t, err, logqlerr.ErrParse)
-		require.ErrorContains(t, err, `the label "quantile" replaces a label of the series`)
-		require.ErrorContains(t, err, `{app="a", quantile="0.5"}`)
+		require.ErrorContains(t, err, `the label "quantile" makes two or more series identical ({app="a", quantile="0.5"})`)
 	})
 
 	t.Run("a series with the label and a series without it", func(t *testing.T) {

@@ -70,7 +70,7 @@ func (e *HistogramFuncEvaluator) Next() (bool, int64, StepResult) {
 	return next, ts, SampleVector(out)
 }
 
-// checkQuantileLabel fails when histogram_quantiles made two series of one with the same labels. The label of the
+// checkQuantileLabel fails when histogram_quantiles gives the same labels to two different series. The label of the
 // quantile replaces a label of the series that has its name, as it does in PromQL, so series that differ only in
 // that label become the same one, which PromQL fails at as well. The parser cannot see it, the labels of the
 // series are not known until the query is evaluated.
@@ -86,7 +86,7 @@ func (e *HistogramFuncEvaluator) checkQuantileLabel(in, out promql.Vector) error
 	for _, s := range out {
 		key := s.Metric.String()
 		if _, ok := seen[key]; ok {
-			return fmt.Errorf("%w: %s: the label %q replaces a label of the series that has its name, and %s is then the labels of more than one series",
+			return fmt.Errorf("%w: %s: the label %q makes two or more series identical (%s)",
 				logqlerr.ErrParse, e.expr.Operation, e.expr.Label, key)
 		}
 		seen[key] = struct{}{}
