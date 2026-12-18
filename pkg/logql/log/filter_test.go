@@ -10,7 +10,7 @@ import (
 func Test_SimplifiedRegex(t *testing.T) {
 	fixtures := []string{
 		"foo", "foobar", "bar", "foobuzz", "buzz", "f", "  ", "fba", "foofoofoo", "b", "foob", "bfoo", "FoO",
-		"foo, 世界", allunicode(), "fooÏbar",
+		"foo, 世界", allunicode(), "fooÏbar", "fOo", "fOO", "FOO",
 	}
 	for _, test := range []struct {
 		re string
@@ -84,6 +84,7 @@ func Test_SimplifiedRegex(t *testing.T) {
 		{`(\w\d+)`, true, nil, true},
 		{`.*f.*oo|fo{1,2}`, true, nil, true},
 		{"f|f(?i)oo", true, nil, true},
+		{"(?i:f)(?-i:OO|oo)", true, nil, true},
 		{".foo+", true, nil, true},
 		{"foo.*(bar|uzz)", true, nil, true},
 		{"foo(.*bar|uzz)", true, nil, true},
