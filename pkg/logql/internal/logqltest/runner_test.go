@@ -196,15 +196,15 @@ func requireSameOutcomes(t *testing.T, want, got []evalOutcome) {
 	}
 }
 
-func TestRunScript_ShouldApplyALimitsDirectiveToTheNextEvalOnly(t *testing.T) {
+func TestRunScript_ShouldApplyALimitsLineToItsEvalOnly(t *testing.T) {
 	RunScript(t, "limits", `
 load
   {app="a"} "x" @ 30s
   {app="b"} "x" @ 30s
   {app="c"} "x" @ 30s
 
-limits max_query_series=2
 eval instant at 60s count_over_time({app=~"a|b|c"}[1m])
+  limits max_query_series=2
   expect fail msg: maximum number of series (2) reached
 
 eval instant at 60s count_over_time({app=~"a|b|c"}[1m])
@@ -212,23 +212,23 @@ eval instant at 60s count_over_time({app=~"a|b|c"}[1m])
   {app="b"} 1
   {app="c"} 1
 
-limits max_query_series=3
 eval range from 0s to 60s step 30s count_over_time({app=~"a|b|c"}[1m])
+  limits max_query_series=3
   {app="a"} _ 1 1
   {app="b"} _ 1 1
   {app="c"} _ 1 1
 `)
 }
 
-func TestRunScriptOutcomes_ShouldLetALimitsDirectiveOverrideTheStackSeriesLimit(t *testing.T) {
+func TestRunScriptOutcomes_ShouldLetALimitsLineOverrideTheStackSeriesLimit(t *testing.T) {
 	const script = `
 load
   {app="a"} "x" @ 30s
   {app="b"} "x" @ 30s
   {app="c"} "x" @ 30s
 
-limits max_query_series=3
 eval instant at 60s count_over_time({app=~"a|b|c"}[1m])
+  limits max_query_series=3
   {app="a"} 1
   {app="b"} 1
   {app="c"} 1
@@ -254,29 +254,19 @@ eval instant at 60s count_over_time({app=~"a|b|c"}[1m])
 	}
 }
 
-func TestPendingLimits_ShouldHoldTheLimitsForTheNextEvalOnly(t *testing.T) {
-	var p pendingLimits
-	require.NoError(t, p.checkNoneBefore("`load`"))
-	require.Equal(t, evalLimits{}, p.take())
-
-	require.NoError(t, p.set(evalLimits{maxQuerySeries: 5}))
-	require.Equal(t, evalLimits{maxQuerySeries: 5}, p.take())
-	require.Equal(t, evalLimits{}, p.take())
-	require.NoError(t, p.checkNoneBefore("`load`"))
+func TestEvalBlockParser_ShouldReadLimitsAndExpectations(t *testing.T) {
+	b := newEvalBlockParser()
+	require.NoError(t, b.parse(`limits max_query_series=5`))
+	require.NoError(t, b.parse(`expect empty`))
+	require.Equal(t, evalLimits{maxQuerySeries: 5}, b.limits)
+	require.True(t, b.expected.get().empty)
 }
 
-func TestPendingLimits_ShouldRejectADirectiveThatIsNotRightBeforeAnEval(t *testing.T) {
-	t.Run("another command in between", func(t *testing.T) {
-		var p pendingLimits
-		require.NoError(t, p.set(evalLimits{maxQuerySeries: 5}))
-		require.ErrorContains(t, p.checkNoneBefore("`load`"), "must come right before an eval, not before `load`")
-	})
-
-	t.Run("a second directive", func(t *testing.T) {
-		var p pendingLimits
-		require.NoError(t, p.set(evalLimits{maxQuerySeries: 5}))
-		require.ErrorContains(t, p.set(evalLimits{maxQuerySeries: 6}), "a second `limits` directive")
-	})
+func TestEvalBlockParser_ShouldRejectABadLimitsLine(t *testing.T) {
+	b := newEvalBlockParser()
+	require.NoError(t, b.parse(`limits max_query_series=5`))
+	require.ErrorContains(t, b.parse(`limits max_query_intermediate_series=6`), "a second `limits` line")
+	require.ErrorContains(t, newEvalBlockParser().parse(`limits`), "requires at least one")
 }
 
 func TestRunScript_ShouldSupportClear(t *testing.T) {
@@ -875,12 +865,6 @@ func TestRunScript_ShouldClearTheLimitsOfAnEvalThatFails(t *testing.T) {
 		require.Nil(t, queryFrontend.tenantLimits.eval.Load())
 		require.Empty(t, queryFrontend.evals.limits)
 	})
-}
-
-func TestRunScript_ShouldRejectALimitsDirectiveAtTheEndOfTheScript(t *testing.T) {
-	var p pendingLimits
-	require.NoError(t, p.set(evalLimits{maxQuerySeries: 5}))
-	require.ErrorContains(t, p.checkNoneBefore("the end of the script"), "must come right before an eval, not before the end of the script")
 }
 
 func TestQueryFrontendTenantLimits_ShouldOnlyChangeTheSeriesLimitsOfAnEval(t *testing.T) {

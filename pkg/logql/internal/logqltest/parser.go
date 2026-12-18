@@ -246,7 +246,7 @@ type evalCmd struct {
 	start, end, step time.Duration      // range and select queries
 	direction        logproto.Direction // select queries
 	query            string
-	limits           evalLimits // set by a `limits` directive before the eval
+	limits           evalLimits // set by a `limits` line in the eval block
 }
 
 // getTimeRange returns the query's [start, end] range and step.
@@ -343,17 +343,17 @@ func parseEval(line string) (evalCmd, error) {
 	}
 }
 
-// evalLimits holds overrides for the next eval. Positive fields override stack limits; zero fields
+// evalLimits holds the overrides of one eval. Positive fields override stack limits; zero fields
 // retain them.
 type evalLimits struct {
 	maxQuerySeries             int
 	maxQueryIntermediateSeries int
 }
 
-// limitNames are the keys a `limits` directive accepts.
+// limitNames are the keys a `limits` line accepts.
 var limitNames = []string{"max_query_series", "max_query_intermediate_series"}
 
-// parseLimits parses a `limits <key>=<value> ...` directive. It returns zero limits and an error for
+// parseLimits parses a `limits <key>=<value> ...` line. It returns zero limits and an error for
 // missing or malformed pairs, unknown or duplicate keys, or values that are not positive integers.
 func parseLimits(line string) (evalLimits, error) {
 	var (

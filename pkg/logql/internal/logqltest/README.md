@@ -14,7 +14,7 @@ in the `grafana/loki-toolbox` repository.
 
 ## Commands
 
-A script is a sequence of `load`, `clear`, `limits` and `eval` commands. Blank lines separate blocks, and
+A script is a sequence of `load`, `clear` and `eval` commands. Blank lines separate blocks, and
 `#` starts a comment (ignored to end of line, except inside `"…"` or `` `…` `` quotes).
 
 ### `clear`
@@ -74,21 +74,20 @@ eval select from <t0> to <t1> <forward|backward> <logql>
 
 ### `limits`
 
-Sets per-tenant limits for the `eval` that follows it, and that eval only:
+A `limits` line inside an `eval` block sets per-tenant limits for that eval only:
 
 ```
-limits max_query_series=2
 eval instant at 60s count_over_time({app=~"a|b|c"}[1m])
+  limits max_query_series=2
   expect fail msg: maximum number of series (2) reached
 ```
 
 - Pairs are `<key>=<value>`, space-separated, all on one line. Every value is a positive integer.
-- Known keys: `max_query_series` and `max_query_intermediate_series`. Loki doesn't enforce
-  `max_query_intermediate_series` yet, so it can't make a query fail until it does.
+- Known keys: `max_query_series` and `max_query_intermediate_series`. Loki never applies an
+  intermediate series limit below the series limit, so set both to fail a query on the intermediate one.
 - The limits apply on every stack, in the querier and in the query-frontend, and replace the
   stack's own limit for that eval.
-- `limits` must come right before its `eval`. An unknown or repeated key, a second `limits`
-  line, or any other command between `limits` and its `eval` fails the script.
+- An unknown or repeated key, or a second `limits` line in the same block, fails the script.
 
 ## Expected results
 

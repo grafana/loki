@@ -115,7 +115,6 @@ func runScriptWith(t *testing.T, name, script string, stacks []executionStack, r
 	}
 
 	lines := strings.Split(script, "\n")
-	var limits pendingLimits
 
 	for i := 0; i < len(lines); {
 		trimmed := strings.TrimSpace(stripComment(lines[i]))
@@ -125,21 +124,7 @@ func runScriptWith(t *testing.T, name, script string, stacks []executionStack, r
 		}
 
 		fields := strings.Fields(trimmed)
-		if fields[0] != "eval" && fields[0] != "limits" {
-			if err := limits.checkNoneBefore("`" + fields[0] + "`"); err != nil {
-				t.Fatalf("%s: %v", name, err)
-			}
-		}
 		switch fields[0] {
-		case "limits":
-			l, err := parseLimits(trimmed)
-			if err != nil {
-				t.Fatalf("%s: %v", name, err)
-			}
-			if err := limits.set(l); err != nil {
-				t.Fatalf("%s: %v", name, err)
-			}
-			i++
 		case "clear":
 			// Reset the loaded streams so the next scenario starts from a clean slate.
 			streams = newStreamsParser()
@@ -157,15 +142,15 @@ func runScriptWith(t *testing.T, name, script string, stacks []executionStack, r
 			if err != nil {
 				t.Fatalf("%s: %v", name, err)
 			}
-			cmd.limits = limits.take()
 			i++
-			expected := newExpectationsParser()
+			block := newEvalBlockParser()
 			i = consumeBlock(lines, i, func(content string) {
-				if err := expected.parse(content); err != nil {
-					t.Fatalf("%s: invalid expectation %q: %v", name, content, err)
+				if err := block.parse(content); err != nil {
+					t.Fatalf("%s: invalid eval line %q: %v", name, content, err)
 				}
 			})
-			exp := expected.get()
+			cmd.limits = block.limits
+			exp := block.expected.get()
 			if err := exp.validate(); err != nil {
 				t.Fatalf("%s: eval %q: %v", name, cmd.query, err)
 			}
@@ -175,42 +160,35 @@ func runScriptWith(t *testing.T, name, script string, stacks []executionStack, r
 			t.Fatalf("%s: unexpected command %q", name, fields[0])
 		}
 	}
-	if err := limits.checkNoneBefore("the end of the script"); err != nil {
-		t.Fatalf("%s: %v", name, err)
-	}
 }
 
-// pendingLimits holds one directive's limits until take clears them. The zero value has no pending
-// limits.
-type pendingLimits struct {
-	limits *evalLimits
+// evalBlockParser parses the indented lines under an `eval`: at most one `limits` line and the
+// expectations. The zero value is not usable; build one with newEvalBlockParser.
+type evalBlockParser struct {
+	expected  *expectationsParser
+	limits    evalLimits
+	hasLimits bool
 }
 
-// set holds limits for the next eval. It returns an error when a directive is already waiting.
-func (p *pendingLimits) set(limits evalLimits) error {
-	if p.limits != nil {
-		return fmt.Errorf("a second `limits` directive before an eval: put all the limits of one eval on one line")
-	}
-	p.limits = &limits
-	return nil
+// newEvalBlockParser returns an evalBlockParser with no limits and no expectations.
+func newEvalBlockParser() *evalBlockParser {
+	return &evalBlockParser{expected: newExpectationsParser()}
 }
 
-// take returns the held limits, or the zero evalLimits when there are none, and stops holding them.
-func (p *pendingLimits) take() evalLimits {
-	if p.limits == nil {
-		return evalLimits{}
+// parse reads one trimmed line of an eval block. It returns an error for a second `limits` line, a
+// malformed `limits` line, or an invalid expectation.
+func (b *evalBlockParser) parse(content string) error {
+	if content != "limits" && !strings.HasPrefix(content, "limits ") {
+		return b.expected.parse(content)
 	}
-	limits := *p.limits
-	p.limits = nil
-	return limits
-}
-
-// checkNoneBefore returns an error if limits are pending. The error identifies next as the following
-// command or script boundary.
-func (p *pendingLimits) checkNoneBefore(next string) error {
-	if p.limits != nil {
-		return fmt.Errorf("a `limits` directive must come right before an eval, not before %s", next)
+	if b.hasLimits {
+		return fmt.Errorf("a second `limits` line in one eval: put all the limits of one eval on one line")
 	}
+	limits, err := parseLimits(content)
+	if err != nil {
+		return err
+	}
+	b.limits, b.hasLimits = limits, true
 	return nil
 }
 
