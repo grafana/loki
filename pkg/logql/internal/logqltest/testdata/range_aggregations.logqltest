@@ -864,7 +864,7 @@ eval range from 60s to 240s step 60s sum by (level) (count_over_time({app="volum
 # - Metadata merges into the result label set.
 # - Distinct values split into separate series.
 # - Matching values aggregate into one series.
-# - An empty value is present, not omitted.
+# - An empty value is treated same as a missing label.
 # - A stream/metadata clash spills to `_extracted`.
 clear
 load
@@ -874,24 +874,24 @@ load
   {app="noise"} "code=200" @ 10s
 
 eval instant at 60s count_over_time({app="a"}[1m])
-  {app="a", env="prod", env_extracted="staging", detected_level="info", lvl=""} 2
-  {app="a", env="prod", env_extracted="staging", detected_level="error", lvl=""} 1
+  {app="a", env="prod", env_extracted="staging", detected_level="info"} 2
+  {app="a", env="prod", env_extracted="staging", detected_level="error"} 1
 eval range from 40s to 60s step 20s count_over_time({app="a"}[1m])   # overlapping
-  {app="a", env="prod", env_extracted="staging", detected_level="info", lvl=""} 2 2
-  {app="a", env="prod", env_extracted="staging", detected_level="error", lvl=""} 1 1
+  {app="a", env="prod", env_extracted="staging", detected_level="info"} 2 2
+  {app="a", env="prod", env_extracted="staging", detected_level="error"} 1 1
 eval range from 60s to 180s step 120s count_over_time({app="a"}[1m]) # non-overlapping
-  {app="a", env="prod", env_extracted="staging", detected_level="info", lvl=""} 2 _
-  {app="a", env="prod", env_extracted="staging", detected_level="error", lvl=""} 1 _
+  {app="a", env="prod", env_extracted="staging", detected_level="info"} 2 _
+  {app="a", env="prod", env_extracted="staging", detected_level="error"} 1 _
 # A parsed field merges in too, alongside metadata, with no clash.
 eval instant at 60s count_over_time({app="a"} | logfmt [1m])
-  {app="a", env="prod", env_extracted="staging", detected_level="info", lvl="", code="200"} 2
-  {app="a", env="prod", env_extracted="staging", detected_level="error", lvl="", code="200"} 1
+  {app="a", env="prod", env_extracted="staging", detected_level="info", code="200"} 2
+  {app="a", env="prod", env_extracted="staging", detected_level="error", code="200"} 1
 eval range from 40s to 60s step 20s count_over_time({app="a"} | logfmt [1m])   # overlapping
-  {app="a", env="prod", env_extracted="staging", detected_level="info", lvl="", code="200"} 2 2
-  {app="a", env="prod", env_extracted="staging", detected_level="error", lvl="", code="200"} 1 1
+  {app="a", env="prod", env_extracted="staging", detected_level="info", code="200"} 2 2
+  {app="a", env="prod", env_extracted="staging", detected_level="error", code="200"} 1 1
 eval range from 60s to 180s step 120s count_over_time({app="a"} | logfmt [1m]) # non-overlapping
-  {app="a", env="prod", env_extracted="staging", detected_level="info", lvl="", code="200"} 2 _
-  {app="a", env="prod", env_extracted="staging", detected_level="error", lvl="", code="200"} 1 _
+  {app="a", env="prod", env_extracted="staging", detected_level="info", code="200"} 2 _
+  {app="a", env="prod", env_extracted="staging", detected_level="error", code="200"} 1 _
 
 # sum() of count_over_time() over a long time span:
 # - The samples span 10s to 180s, so a stack that splits its sources by time reads both sides.
@@ -1678,7 +1678,7 @@ eval range from 20s to 60s step 20s sum_over_time({app="p"} | logfmt | unwrap v_
 # - The unwrapped field leaves the label set.
 # - Distinct label values split into separate series.
 # - A stream/metadata clash still spills to `_extracted`.
-# - An empty metadata value survives.
+# - An empty metadata value leaves the label set.
 clear
 load
   {app="a", env="prod"} "code=200" @ 10s [metadata v="2" env="staging" region="eu" lvl=""]
@@ -1687,24 +1687,24 @@ load
   {app="noise"} "code=200" @ 10s [metadata v="9" env="other" region="other" lvl="x"]
 
 eval instant at 60s sum_over_time({app="a"} | unwrap v [1m])
-  {app="a", env="prod", env_extracted="staging", region="eu", lvl=""} 5
-  {app="a", env="prod", env_extracted="staging", region="us", lvl=""} 7
+  {app="a", env="prod", env_extracted="staging", region="eu"} 5
+  {app="a", env="prod", env_extracted="staging", region="us"} 7
 eval range from 40s to 60s step 20s sum_over_time({app="a"} | unwrap v [1m])   # overlapping
-  {app="a", env="prod", env_extracted="staging", region="eu", lvl=""} 5 5
-  {app="a", env="prod", env_extracted="staging", region="us", lvl=""} 7 7
+  {app="a", env="prod", env_extracted="staging", region="eu"} 5 5
+  {app="a", env="prod", env_extracted="staging", region="us"} 7 7
 eval range from 60s to 180s step 120s sum_over_time({app="a"} | unwrap v [1m]) # non-overlapping
-  {app="a", env="prod", env_extracted="staging", region="eu", lvl=""} 5 _
-  {app="a", env="prod", env_extracted="staging", region="us", lvl=""} 7 _
+  {app="a", env="prod", env_extracted="staging", region="eu"} 5 _
+  {app="a", env="prod", env_extracted="staging", region="us"} 7 _
 # A parsed field merges in too, alongside metadata, with no clash.
 eval instant at 60s sum_over_time({app="a"} | logfmt | unwrap v [1m])
-  {app="a", env="prod", env_extracted="staging", region="eu", lvl="", code="200"} 5
-  {app="a", env="prod", env_extracted="staging", region="us", lvl="", code="200"} 7
+  {app="a", env="prod", env_extracted="staging", region="eu", code="200"} 5
+  {app="a", env="prod", env_extracted="staging", region="us", code="200"} 7
 eval range from 40s to 60s step 20s sum_over_time({app="a"} | logfmt | unwrap v [1m])   # overlapping
-  {app="a", env="prod", env_extracted="staging", region="eu", lvl="", code="200"} 5 5
-  {app="a", env="prod", env_extracted="staging", region="us", lvl="", code="200"} 7 7
+  {app="a", env="prod", env_extracted="staging", region="eu", code="200"} 5 5
+  {app="a", env="prod", env_extracted="staging", region="us", code="200"} 7 7
 eval range from 60s to 180s step 120s sum_over_time({app="a"} | logfmt | unwrap v [1m]) # non-overlapping
-  {app="a", env="prod", env_extracted="staging", region="eu", lvl="", code="200"} 5 _
-  {app="a", env="prod", env_extracted="staging", region="us", lvl="", code="200"} 7 _
+  {app="a", env="prod", env_extracted="staging", region="eu", code="200"} 5 _
+  {app="a", env="prod", env_extracted="staging", region="us", code="200"} 7 _
 
 # stddev_over_time() / stdvar_over_time()
 clear
