@@ -25,6 +25,7 @@ import (
 	"github.com/grafana/loki/v3/pkg/kafka/partitionring"
 	"github.com/grafana/loki/v3/pkg/kafkav2"
 	"github.com/grafana/loki/v3/pkg/scratch"
+	"github.com/grafana/loki/v3/pkg/util/rangeio"
 )
 
 // A partitionConsumer allows mocking of [kafkav2.SinglePartitionConsumer] in tests.
@@ -106,7 +107,10 @@ type TenantOverrides interface {
 // retentionEnabled is the retention_enabled setting of the compactor. The
 // builder drops lines past the retention period of their tenant only if it is
 // true, because the retention_period limit applies only then.
-func New(kafkaCfg kafka.Config, cfg Config, uploaderCfg dataobj_uploader.Config, bucket objstore.Bucket, scratchStore scratch.Store, reg prometheus.Registerer, logger log.Logger, overrides TenantOverrides, retentionEnabled bool) (*Service, error) {
+//
+// Each log object and each index object that the service flushes reads with a
+// new config from newRangeIOConfig. newRangeIOConfig must not be nil.
+func New(kafkaCfg kafka.Config, cfg Config, uploaderCfg dataobj_uploader.Config, bucket objstore.Bucket, scratchStore scratch.Store, reg prometheus.Registerer, logger log.Logger, overrides TenantOverrides, retentionEnabled bool, newRangeIOConfig func() (rangeio.Config, error)) (*Service, error) {
 	const componentName = "dataobj-builder"
 	logger = log.With(logger, "component", componentName)
 
@@ -172,7 +176,7 @@ func New(kafkaCfg kafka.Config, cfg Config, uploaderCfg dataobj_uploader.Config,
 	}
 
 	cfg.LogsobjBuilder = logsobjBuilderConfig(cfg)
-	builderFactory, err := logsobj.NewBuilderFactory(cfg.LogsobjBuilder, scratchStore, builderMetrics, logger, overrides)
+	builderFactory, err := logsobj.NewBuilderFactory(cfg.LogsobjBuilder, scratchStore, builderMetrics, logger, overrides, newRangeIOConfig)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create logsobj builder factory: %w", err)
 	}
@@ -188,6 +192,7 @@ func New(kafkaCfg kafka.Config, cfg Config, uploaderCfg dataobj_uploader.Config,
 		indexobj.NewBuilderMetrics(indexReg),
 		index.NewCalculatorMetrics(indexReg),
 		overrides,
+		newRangeIOConfig,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create indexer: %w", err)

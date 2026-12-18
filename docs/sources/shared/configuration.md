@@ -4636,8 +4636,10 @@ discover_generic_fields:
 [stream_first_execution_enabled: <boolean> | default = false]
 
 # Experimental: Time, inclusive, from which stream-first metric queries read
-# data objects. The query-frontend and the querier read this setting. 0 disables
-# it.
+# data objects. When the tenant's retention period (retention_period,
+# -store.retention) is above 0, queries do not read data objects older than now
+# minus that period. The query-frontend and the querier read this setting. 0
+# disables it.
 # CLI flag: -querier.dataobj-query-start-time
 [dataobj_query_start_time: <time> | default = 0]
 

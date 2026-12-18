@@ -325,6 +325,7 @@ func TestBuilder_FlushAndSortParallelism(t *testing.T) {
 				require.Equal(t, wantRecords, canonicalTies(objectRecords(t, got)), "records with %s", name)
 				require.Equal(t, wantStreams, objectStreams(t, got), "stream stats with %s", name)
 				require.Greater(t, got.Sections().Count(logs.CheckSection), 2, "the sort with %s must cut the logs into several sections", name)
+				assertStreamStartRows(t, got, "tenant-a")
 			}
 		})
 	}

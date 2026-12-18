@@ -1,3 +1,27 @@
+# Release (2026-12-15)
+
+## General Highlights
+* **Dependency Update**: Updated to the latest SDK module versions
+
+## Module Highlights
+* `github.com/aws/smithy-go`: v1.31.0
+  * **Feature**: Add support for the smithy.protocols#rpcv2Json protocol.
+  * **Feature**: Support arbitrary-precision numbers (bigInteger and bigDecimal) under schema serde.
+  * **Bug Fix**: **BREAKING CHANGE**: Replace `ShapeSerializer.WriteBigFloat` and `ShapeDeserializer.ReadBigFloat` with `WriteBigDecimal` and `ReadBigDecimal`, which take a `*smithy.BigDecimal` (`**smithy.BigDecimal` for reads). `big.Float` has a binary mantissa and cannot represent arbitrary-precision base 10 values, so a value such as 0.1 was rounded, and it has no notion of scale. `smithy.BigDecimal` holds an arbitrary-size base 10 coefficient and a scale, so values and their scale, including trailing zeros, survive serialization exactly. `ShapeDeserializer.ReadBigInt` also now takes a `**big.Int` so the deserializer can allocate the result.
+
+# Release (2026-12-14)
+
+## General Highlights
+* **Dependency Update**: Updated to the latest SDK module versions
+
+## Module Highlights
+* `github.com/aws/smithy-go`: v1.30.1
+  * **Bug Fix**: Errors from the restXml, awsQuery and ec2Query protocols now also report the S3 host ID found in the XML error body (the <HostId> element) through a ServiceHostID() method, alongside ServiceRequestID(). The AWS SDK for Go v2 uses it when the response has no host ID header.
+  * **Bug Fix**: Fix restXml schema serialization leaving out the @xmlNamespace of the member holding a flattened map on each of the map's entry elements.
+  * **Bug Fix**: Fix restXml schema serialization naming each element of a flattened list of lists or maps "member" instead of the name of the member holding the list.
+  * **Bug Fix**: Fix restXml schema serialization sending the JSON body "{}" when an optional @httpPayload structure is unset, such as S3 CreateBucket without a CreateBucketConfiguration. No body is sent, as before schema serde.
+  * **Bug Fix**: Fix restXml schema serialization writing a float or double in exponent form in the XML body when it is 1e6 or more, or non-zero and below 1e-4 (1.2345675e+06, 9e-05). Numbers use the same text as before schema serde, with an exponent only below 1e-6 or from 1e21.
+
 # Release (2026-12-11)
 
 ## General Highlights

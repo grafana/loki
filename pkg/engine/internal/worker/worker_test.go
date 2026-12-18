@@ -93,6 +93,7 @@ func TestWorkerGracefulShutdown(t *testing.T) {
 			Listener:         workerListener,
 			SchedulerAddress: wire.LocalScheduler,
 			NumThreads:       1,
+			NewRangeIOConfig: defaultRangeIOConfig,
 		})
 		require.NoError(t, err)
 		require.NoError(t, services.StartAndAwaitRunning(runCtx, w.Service()))
@@ -159,6 +160,22 @@ func TestWorkerGracefulShutdown(t *testing.T) {
 }
 
 func TestWorkerRangeIOConfig(t *testing.T) {
+	t.Run("returns an error when the range I/O config function is nil", func(t *testing.T) {
+		schedulerListener := &wire.Local{Address: wire.LocalScheduler}
+		workerListener := &wire.Local{Address: wire.LocalWorker}
+
+		_, err := worker.New(worker.Config{
+			TenantOverrides:  fakeTenantOverrides{},
+			Logger:           log.NewNopLogger(),
+			IndexBucket:      objstore.NewInMemBucket(),
+			Dialer:           wire.NewLocalDialer(schedulerListener, workerListener),
+			Listener:         workerListener,
+			SchedulerAddress: wire.LocalScheduler,
+			NumThreads:       1,
+		})
+		require.EqualError(t, err, "range I/O config function is required")
+	})
+
 	t.Run("fails a task with the cause when the range I/O config of the worker cannot be built", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			schedulerListener := &wire.Local{Address: wire.LocalScheduler}
@@ -238,3 +255,5 @@ func (discardRecordWriter) Write(context.Context, arrow.RecordBatch) error { ret
 type fakeTenantOverrides map[string][]string
 
 func (o fakeTenantOverrides) DataObjBloomDenyList(tenant string) []string { return o[tenant] }
+
+func defaultRangeIOConfig() (rangeio.Config, error) { return rangeio.DefaultConfig(), nil }

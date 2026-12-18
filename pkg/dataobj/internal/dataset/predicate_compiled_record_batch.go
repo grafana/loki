@@ -104,6 +104,28 @@ func (p *compiledInPredicate) evalRecordBatch(ctx context.Context, rb *recordBat
 	return out, nil
 }
 
+func (p *compiledInInt64RangesPredicate) evalRecordBatch(ctx context.Context, rb *recordBatch, sel selection) (selection, error) {
+	arr, err := rb.columnArray(ctx, p.columnIndex, sel)
+	if err != nil {
+		return sel, err
+	}
+	numbers, ok := arr.(*columnar.Number[int64])
+	if !ok {
+		return sel, fmt.Errorf("column %d returned %T, want int64 numbers", p.columnIndex, arr)
+	}
+
+	var (
+		values = numbers.Values()
+		out    = newSelection(rb.scratch, rb.n, false)
+	)
+	sel.forEach(func(i int) {
+		if !numbers.IsNull(i) && p.ranges.Contains(values[i]) {
+			out.set(i)
+		}
+	})
+	return out, nil
+}
+
 // evalRecordBatch calls KeepBatch when the predicate sets it and the column is
 // binary, wherever the predicate sits in the predicate tree. Otherwise it calls
 // Keep on each selected row.

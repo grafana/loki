@@ -273,6 +273,21 @@ func TestRecordRangeAndInstantQueryMetrics(t *testing.T) {
 		require.Contains(t, out, " dataobj_index_downloaded_bytes=2048 ")
 	})
 
+	t.Run("prints the bloom section counts as integers in the log line", func(t *testing.T) {
+		buf := bytes.NewBuffer(nil)
+		ctx := user.InjectOrgID(t.Context(), "foo")
+		result := stats.Result{Querier: stats.Querier{Store: stats.Store{
+			Dataobj: stats.Dataobj{BloomCheckedSectionsCount: 120, BloomPrunedSectionsCount: 45, BloomAmbiguousSectionsCount: 30},
+		}}}
+
+		RecordRangeAndInstantQueryMetrics(ctx, log.NewLogfmtLogger(buf), params, "200", result, nil, nil)
+
+		out := buf.String()
+		require.Contains(t, out, " dataobj_bloom_checked_sections_count=120 ")
+		require.Contains(t, out, " dataobj_bloom_pruned_sections_count=45 ")
+		require.Contains(t, out, " dataobj_bloom_ambiguous_sections_count=30 ")
+	})
+
 	t.Run("adds zero counts and bytes when the query read no data object", func(t *testing.T) {
 		out := record(t, nil)
 
@@ -283,6 +298,9 @@ func TestRecordRangeAndInstantQueryMetrics(t *testing.T) {
 		require.Contains(t, out, "dataobj_index_objects_resolved_from_cache_count=0")
 		require.Contains(t, out, "dataobj_logs_downloaded_bytes=0")
 		require.Contains(t, out, "dataobj_index_downloaded_bytes=0")
+		require.Contains(t, out, "dataobj_bloom_checked_sections_count=0")
+		require.Contains(t, out, "dataobj_bloom_pruned_sections_count=0")
+		require.Contains(t, out, "dataobj_bloom_ambiguous_sections_count=0")
 	})
 }
 

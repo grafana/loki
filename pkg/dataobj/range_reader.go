@@ -54,8 +54,8 @@ func validateAbsoluteByteRange(r absoluteByteRange) error {
 	return nil
 }
 
-// readRanges reads each range from rr into a new buffer.
-func readRanges(ctx context.Context, rr rangeReader, ranges []absoluteByteRange) ([][]byte, error) {
+// readRanges reads each range from rr into a new buffer, with rangesReader.
+func readRanges(ctx context.Context, rr rangeReader, rangesReader *rangeio.RangesReader, ranges []absoluteByteRange) ([][]byte, error) {
 	var (
 		results = make([][]byte, len(ranges))
 		toRead  = make([]rangeio.Range, 0, len(ranges))
@@ -74,22 +74,22 @@ func readRanges(ctx context.Context, rr rangeReader, ranges []absoluteByteRange)
 		}
 	}
 
-	if err := readIORanges(ctx, rr, toRead); err != nil {
+	if err := readIORanges(ctx, rr, rangesReader, toRead); err != nil {
 		return nil, err
 	}
 	return results, nil
 }
 
-// readIORanges reads each range from rr into the Data of the range, with one rangeio call. It is
-// readRanges for rangeio ranges: the caller owns the buffers. rangeio can merge close ranges, so a
+// readIORanges reads each range from rr into the Data of the range, with one rangesReader call. It
+// is readRanges for rangeio ranges: the caller owns the buffers. rangeio can merge close ranges, so a
 // read can cover bytes that no range holds.
-func readIORanges(ctx context.Context, rr rangeReader, ranges []rangeio.Range) error {
+func readIORanges(ctx context.Context, rr rangeReader, rangesReader *rangeio.RangesReader, ranges []rangeio.Range) error {
 	// Skip rangeio for an empty slice. It would start an empty trace span.
 	if len(ranges) == 0 {
 		return nil
 	}
 
-	return rangeio.ReadRanges(ctx, rangeIOReader{rr: rr}, ranges)
+	return rangesReader.ReadRanges(ctx, rangeIOReader{rr: rr}, ranges)
 }
 
 // rangeIOReader adapts a rangeReader to a [rangeio.Reader].
@@ -116,6 +116,9 @@ func (r rangeIOReader) ReadRange(ctx context.Context, rg rangeio.Range) (n int, 
 type bucketRangeReader struct {
 	bucket objstore.BucketReader
 	path   string
+
+	// rangesReader reads the ranges of ReadRanges. It is never nil.
+	rangesReader *rangeio.RangesReader
 }
 
 func (rr *bucketRangeReader) Size(ctx context.Context) (int64, error) {
@@ -135,12 +138,15 @@ func (rr *bucketRangeReader) ReadRange(ctx context.Context, offset int64, length
 }
 
 func (rr *bucketRangeReader) ReadRanges(ctx context.Context, ranges []absoluteByteRange) ([][]byte, error) {
-	return readRanges(ctx, rr, ranges)
+	return readRanges(ctx, rr, rr.rangesReader, ranges)
 }
 
 type readerAtRangeReader struct {
 	size int64
 	r    io.ReaderAt
+
+	// rangesReader reads the ranges of ReadRanges. It is never nil.
+	rangesReader *rangeio.RangesReader
 }
 
 func (rr *readerAtRangeReader) Size(ctx context.Context) (int64, error) {
@@ -167,7 +173,7 @@ func (rr *readerAtRangeReader) ReadRange(ctx context.Context, offset int64, leng
 }
 
 func (rr *readerAtRangeReader) ReadRanges(ctx context.Context, ranges []absoluteByteRange) ([][]byte, error) {
-	return readRanges(ctx, rr, ranges)
+	return readRanges(ctx, rr, rr.rangesReader, ranges)
 }
 
 // nopCloserWithObjectSize reads a section of an object and reports the size

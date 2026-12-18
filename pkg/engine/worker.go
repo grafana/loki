@@ -81,8 +81,8 @@ type WorkerParams struct {
 	// NewRangeIOConfig returns the range I/O config of one task. The worker calls it
 	// once for each task, and the task reads data objects with the result. When
 	// NewRangeIOConfig creates a [rangeio.BufferPool] on each call, every task has
-	// a pool of its own. Optional. Without it, a task reads with the result of
-	// [rangeio.DefaultConfig].
+	// a pool of its own. It is required. A function that returns
+	// [rangeio.DefaultConfig] gives every task a read with no buffer pool.
 	NewRangeIOConfig func() (rangeio.Config, error)
 }
 
@@ -119,6 +119,10 @@ func NewWorker(params WorkerParams, reg prometheus.Registerer) (*Worker, error) 
 
 	if params.TenantOverrides == nil {
 		return nil, errors.New("tenant overrides must be provided")
+	}
+
+	if params.NewRangeIOConfig == nil {
+		return nil, errors.New("a range I/O config function must be provided")
 	}
 
 	listener := wire.NewHTTP2Listener(

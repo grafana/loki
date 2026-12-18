@@ -143,6 +143,7 @@ func (provider *URLCredentialsProvider) GetCredentials() (cc *Credentials, err e
 		AccessKeySecret: provider.sessionCredentials.AccessKeySecret,
 		SecurityToken:   provider.sessionCredentials.SecurityToken,
 		ProviderName:    provider.GetProviderName(),
+		CredentialPath:  credentialPathSourceURI + "," + credentialPathTypeSTS,
 	}
 	return
 }

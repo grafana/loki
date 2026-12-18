@@ -6,7 +6,9 @@ import (
 	"context"
 	"github.com/aws/aws-sdk-go-v2/aws/signer/v4"
 	s3cust "github.com/aws/aws-sdk-go-v2/service/s3/internal/customizations"
+	"github.com/aws/aws-sdk-go-v2/service/s3/schemas"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+	smithy "github.com/aws/smithy-go"
 	"github.com/aws/smithy-go/middleware"
 	smithysync "github.com/aws/smithy-go/sync"
 	"sync"
@@ -210,6 +212,55 @@ type SelectObjectContentInput struct {
 	noSmithyDocumentSerde
 }
 
+func (v *SelectObjectContentInput) Serialize(s smithy.ShapeSerializer) {
+	s.WriteStruct(schemas.SelectObjectContentRequest)
+	v.SerializeMembers(s)
+	s.CloseStruct()
+}
+
+func (v *SelectObjectContentInput) SerializeMembers(s smithy.ShapeSerializer) {
+	if v.ExpectedBucketOwner != nil {
+		s.WriteString(schemas.SelectObjectContentRequest_ExpectedBucketOwner, *v.ExpectedBucketOwner)
+	}
+	if v.Expression != nil {
+		s.WriteString(schemas.SelectObjectContentRequest_Expression, *v.Expression)
+	}
+	if v.ExpressionType != "" {
+		s.WriteString(schemas.SelectObjectContentRequest_ExpressionType, string(v.ExpressionType))
+	}
+	if v.InputSerialization != nil {
+		s.WriteStruct(schemas.SelectObjectContentRequest_InputSerialization)
+		v.InputSerialization.SerializeMembers(s)
+		s.CloseStruct()
+	}
+	if v.Key != nil {
+		s.WriteString(schemas.SelectObjectContentRequest_Key, *v.Key)
+	}
+	if v.OutputSerialization != nil {
+		s.WriteStruct(schemas.SelectObjectContentRequest_OutputSerialization)
+		v.OutputSerialization.SerializeMembers(s)
+		s.CloseStruct()
+	}
+	if v.RequestProgress != nil {
+		s.WriteStruct(schemas.SelectObjectContentRequest_RequestProgress)
+		v.RequestProgress.SerializeMembers(s)
+		s.CloseStruct()
+	}
+	if v.SSECustomerAlgorithm != nil {
+		s.WriteString(schemas.SelectObjectContentRequest_SSECustomerAlgorithm, *v.SSECustomerAlgorithm)
+	}
+	if v.SSECustomerKey != nil {
+		s.WriteString(schemas.SelectObjectContentRequest_SSECustomerKey, *v.SSECustomerKey)
+	}
+	if v.SSECustomerKeyMD5 != nil {
+		s.WriteString(schemas.SelectObjectContentRequest_SSECustomerKeyMD5, *v.SSECustomerKeyMD5)
+	}
+	if v.ScanRange != nil {
+		s.WriteStruct(schemas.SelectObjectContentRequest_ScanRange)
+		v.ScanRange.SerializeMembers(s)
+		s.CloseStruct()
+	}
+}
 func (in *SelectObjectContentInput) bindEndpointParams(p *EndpointParameters) {
 
 	p.Bucket = in.Bucket
@@ -225,24 +276,38 @@ type SelectObjectContentOutput struct {
 	noSmithyDocumentSerde
 }
 
+func (v *SelectObjectContentOutput) Serialize(s smithy.ShapeSerializer) {
+	s.WriteStruct(schemas.SelectObjectContentOutput)
+	v.SerializeMembers(s)
+	s.CloseStruct()
+}
+
+func (v *SelectObjectContentOutput) SerializeMembers(s smithy.ShapeSerializer) {
+}
+func (v *SelectObjectContentOutput) Deserialize(d smithy.ShapeDeserializer) error {
+	return smithy.ReadStruct(d, schemas.SelectObjectContentOutput, func(s *smithy.Schema) error {
+		switch s {
+		}
+		return nil
+	})
+}
+
 // GetStream returns the type to interact with the event stream.
 func (o *SelectObjectContentOutput) GetStream() *SelectObjectContentEventStream {
 	return o.eventStream
 }
 
 func (c *Client) addOperationSelectObjectContentMiddlewares(stack *middleware.Stack, options Options) (err error) {
-	err = stack.Serialize.Add(&awsRestxml_serializeOpSelectObjectContent{}, middleware.After)
-	if err != nil {
+	if err := stack.Serialize.Add(&serializeRequestMiddleware{options: &options, operationSchema: smithy.NewOperationSchema(schemas.SelectObjectContent, schemas.SelectObjectContentRequest, schemas.SelectObjectContentOutput)}, middleware.After); err != nil {
 		return err
 	}
-	err = stack.Deserialize.Add(&awsRestxml_deserializeOpSelectObjectContent{}, middleware.After)
-	if err != nil {
+	if err := stack.Deserialize.Add(&deserializeResponseMiddleware{options: &options, operationSchema: smithy.NewOperationSchema(schemas.SelectObjectContent, schemas.SelectObjectContentRequest, schemas.SelectObjectContentOutput), output: &SelectObjectContentOutput{}}, middleware.After); err != nil {
+		return err
+	}
+	if err := stack.Deserialize.Insert(&deserializeOpEventStreamSelectObjectContent{options: &options}, "OperationDeserializer", middleware.Before); err != nil {
 		return err
 	}
 
-	if err = addEventStreamSelectObjectContentMiddleware(stack, options); err != nil {
-		return err
-	}
 	if err = addResolveEndpointMiddleware(stack, options); err != nil {
 		return err
 	}
@@ -277,6 +342,9 @@ func (c *Client) addOperationSelectObjectContentMiddlewares(stack *middleware.St
 		return err
 	}
 	if err = disableAcceptEncodingGzip(stack); err != nil {
+		return err
+	}
+	if err = s3cust.HandleErrorResponseWithoutCode(stack); err != nil {
 		return err
 	}
 	if err = addRequestResponseLogging(stack, options); err != nil {

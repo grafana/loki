@@ -22,6 +22,7 @@ import (
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/streams"
 	"github.com/grafana/loki/v3/pkg/engine/internal/planner/physical"
 	"github.com/grafana/loki/v3/pkg/engine/internal/workflow"
+	"github.com/grafana/loki/v3/pkg/util/rangeio"
 )
 
 // coordinator drives the per-tenant compaction workers. Each iteration
@@ -56,6 +57,9 @@ type coordinator struct {
 	// retention dispatches the retention tasks. It is nil if the retention
 	// task is disabled.
 	retention *retentionScheduler
+	// newRangeIOConfig returns the range I/O config of one planning pass or
+	// one read of a job. It must not be nil.
+	newRangeIOConfig func() (rangeio.Config, error)
 }
 
 // newCoordinator constructs a coordinator wired to a real
@@ -67,6 +71,9 @@ type coordinator struct {
 // baseLogger must not carry a component key. newCoordinator sets a different
 // component for the coordinator, the coupled planner, the sweep scheduler,
 // and the retention scheduler.
+//
+// newRangeIOConfig returns the range I/O config of one planning pass of a
+// window, and of one read of a job. It must not be nil.
 func newCoordinator(
 	cfg Config,
 	baseLogger log.Logger,
@@ -76,6 +83,7 @@ func newCoordinator(
 	metastoreWriter *metastore.TableOfContentsWriter,
 	reg prometheus.Registerer,
 	limits Limits,
+	newRangeIOConfig func() (rangeio.Config, error),
 ) (*coordinator, error) {
 	logMergePlanningStrategy, err := v2.NewSizeLeveledStrategy(v2.DefaultSizeLevelBase, v2.DefaultSizeLevelRatio, cfg.MaxRunsPerTask)
 	if err != nil {
@@ -107,6 +115,7 @@ func newCoordinator(
 		metrics:                  metrics,
 		limits:                   limits,
 		logMergePlanningStrategy: logMergePlanningStrategy,
+		newRangeIOConfig:         newRangeIOConfig,
 	}
 	if cfg.DeletionSweep.Enabled {
 		sweepLogger := log.With(baseLogger, "component", "deletion-sweep-scheduler")

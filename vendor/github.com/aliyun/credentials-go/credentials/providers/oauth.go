@@ -281,6 +281,7 @@ func (provider *OAuthCredentialsProvider) GetCredentials() (cc *Credentials, err
 		AccessKeySecret: provider.sessionCredentials.AccessKeySecret,
 		SecurityToken:   provider.sessionCredentials.SecurityToken,
 		ProviderName:    provider.GetProviderName(),
+		CredentialPath:  credentialPathSourceParams + "," + credentialPathActionOAuth + "," + credentialPathTypeSTS,
 	}
 	return
 }

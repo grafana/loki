@@ -46,60 +46,76 @@ func GetProtocolErrorInfo(payload []byte) (code, message string, errorBody []byt
 	return
 }
 
-// WithRequestID wraps err with the service request ID found in an XML error
-// response payload, if there is one.
+// WithRequestID wraps err with the service request ID, and the S3 host ID,
+// found in an XML error response payload, if there are any.
 //
 // Legacy (pre schema serde) clients for the XML-error protocols (restXml,
 // awsQuery, ec2Query) used the <RequestId> element of the error body as the
-// request ID of the error when the response had no request ID header. Request
-// IDs are an AWS SDK concept that smithy-go has no place to record, so the
-// protocols hand the value over on the error instead: the returned error
-// reports it through ServiceRequestID(), the same method the SDK's error
-// wrapper (aws/transport/http ResponseErrorWrapper) exposes, and the wrapper
-// uses it when it has no request ID from a response header.
+// request ID of the error when the response had no request ID header, and S3
+// did the same for <HostId>. These IDs are AWS SDK concepts that smithy-go has
+// no place to record, so the protocols hand the values over on the error
+// instead: the returned error reports them through ServiceRequestID() and
+// ServiceHostID(), the same methods the SDK's error wrappers
+// (aws/transport/http ResponseErrorWrapper, and S3's) expose, and the wrappers
+// use them when they have no value from a response header.
 func WithRequestID(err error, payload []byte) error {
-	id := requestID(payload)
-	if id == "" {
+	requestID, hostID := errorIDs(payload)
+	if requestID == "" && hostID == "" {
 		return err
 	}
 
-	return &requestIDError{err: err, id: id}
+	return &requestIDError{err: err, requestID: requestID, hostID: hostID}
 }
 
 type requestIDError struct {
-	err error
-	id  string
+	err       error
+	requestID string
+	hostID    string
 }
 
 func (e *requestIDError) Error() string { return e.err.Error() }
 
 func (e *requestIDError) Unwrap() error { return e.err }
 
-func (e *requestIDError) ServiceRequestID() string { return e.id }
+func (e *requestIDError) ServiceRequestID() string { return e.requestID }
 
-// requestID returns the text of the <RequestId> child of the root element
-// (<RequestID> for ec2Query), which is where the services put it.
-func requestID(payload []byte) string {
+func (e *requestIDError) ServiceHostID() string { return e.hostID }
+
+// errorIDs returns the text of the <RequestId> (<RequestID> for ec2Query) and
+// <HostId> children of the root element, which is where the services put
+// them.
+func errorIDs(payload []byte) (requestID, hostID string) {
 	d := xml.NewDecoder(bytes.NewReader(payload))
 	depth := 0
 	for {
 		tok, err := d.Token()
 		if err != nil {
-			return ""
+			return requestID, hostID
 		}
 
 		switch t := tok.(type) {
 		case xml.StartElement:
 			depth++
-			if depth != 2 || !strings.EqualFold(t.Name.Local, "RequestId") {
+			if depth != 2 {
 				continue
 			}
 
-			var id string
-			if err := d.DecodeElement(&id, &t); err != nil {
-				return ""
+			var dst *string
+			switch {
+			case strings.EqualFold(t.Name.Local, "RequestId"):
+				dst = &requestID
+			case strings.EqualFold(t.Name.Local, "HostId"):
+				dst = &hostID
+			default:
+				continue
 			}
-			return strings.TrimSpace(id)
+
+			var v string
+			if err := d.DecodeElement(&v, &t); err != nil {
+				return requestID, hostID
+			}
+			*dst = strings.TrimSpace(v)
+			depth--
 		case xml.EndElement:
 			depth--
 		}

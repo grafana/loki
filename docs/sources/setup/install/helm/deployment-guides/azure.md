@@ -285,13 +285,18 @@ loki:
           prefix: loki_index_
           period: 24h
   storage:
-    type: azure
+    use_thanos_objstore: true
     bucketNames:
       chunks: "<CHUNK-CONTAINER-NAME>" # Your actual Azure Blob Storage container name (loki-azure-dev-chunks)
       ruler: "<RULER-CONTAINER-NAME>" # Your actual Azure Blob Storage container name (loki-azure-dev-ruler)
-    azure:
-      accountName: <INSERT-STORAGE-ACCOUNT-NAME>
-      useFederatedToken: true # Use federated token for authentication
+    object_store:
+      type: azure
+      azure:
+        account_name: <INSERT-STORAGE-ACCOUNT-NAME>
+        # account_key is intentionally omitted: the client falls back to
+        # Azure's default credential chain, which picks up the workload
+        # identity federation configured below via podLabels and the
+        # serviceAccount annotation.
   ingester:
     chunk_encoding: snappy
   pattern_ingester:
@@ -404,16 +409,17 @@ It is critical to define a valid `values.yaml` file for the Loki deployment. To 
 - **Loki Config vs. Values Config:**
   - The `values.yaml` file contains a section called `loki`, which contains a direct representation of the Loki configuration file.
   - This section defines the Loki configuration, including the schema, storage, and querier configuration.
-  - The key configuration for chunks is `loki.storage` (type, `bucketNames`, and provider settings such as the Azure account name), which the chart maps into Loki's `common.storage` section. This tells Loki where to store the chunks.
+  - The key configuration for chunks is `loki.storage` (`use_thanos_objstore`, `bucketNames`, and provider settings under `loki.storage.object_store.azure`, such as the Azure account name), which the chart maps into Loki's `common.storage` section using the Thanos-based object storage client. This tells Loki where to store the chunks.
+  - This example sets `loki.storage.use_thanos_objstore: true` to use the Thanos-based object storage client, which is Loki's default client as of 4.0; the Helm chart defaults this setting to `false` for backward compatibility, so it must be set explicitly.
   - The `rulerConfig` section defines ruler-specific settings such as `enable_api` and `alertmanager_url`. Ruler object storage is derived automatically from `loki.storage` and `loki.storage.bucketNames.ruler`.
-  - Unlike the AWS and GCP guides, this example configures object storage entirely through `loki.storage`, so there's no separate `storage_config` passthrough section to duplicate it. The chart derives Loki's `storage_config` for you.
+  - This example configures object storage entirely through `loki.storage`, so there's no separate `storage_config` passthrough section to duplicate it. The chart derives Loki's `storage_config` for you.
   - For the full Loki configuration, refer to the [Loki Configuration](https://grafana.com/docs/loki/<LOKI_VERSION>/configure/) documentation.
 
 - **Storage:**
   - Defines where the Helm chart stores data.
-  - Set the type to `azure` since we are using Azure Blob Storage.
+  - Set `object_store.type` to `azure` since we are using Azure Blob Storage.
   - Configure the container names for the chunks and ruler to match the containers created earlier.
-  - The `azure` section specifies the storage account name and also sets `useFederatedToken` to `true`. This tells Loki to use federated credentials for authentication.
+  - The `object_store.azure` section specifies the storage account name and intentionally omits `account_key`. The Thanos-based Azure client has no explicit "use federated token" flag; instead, leaving `account_key` unset makes the client fall back to Azure's default credential chain, which authenticates using the workload identity federation configured through `podLabels` and the `serviceAccount` annotation below. For details, refer to the [Azure Identity Client Module for Go](https://pkg.go.dev/github.com/Azure/azure-sdk-for-go/sdk/azidentity).
 
 - **Service Account:**
   - The `serviceAccount` section is used to define the federated workload identity Loki will use to authenticate with Azure AD.

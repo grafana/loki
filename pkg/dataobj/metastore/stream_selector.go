@@ -240,7 +240,9 @@ func (s *streamSelector) selectStreams(ctx context.Context, start, end time.Time
 	}
 
 	result := newSelectorResult(rs.selectorMatches(), admissions)
-	return result.sectionStreamsInTimeWindow(newRequestTimeWindow(start, end)), nil
+
+	// The local read does not report the bloom lookup stats, so it passes stats that nobody reads.
+	return result.sectionStreamsInTimeWindow(newRequestTimeWindow(start, end), &bloomLookupStats{}), nil
 }
 
 // scanUnbucketedRows reads the label rows of the matchers and the filters of the stream selector. It

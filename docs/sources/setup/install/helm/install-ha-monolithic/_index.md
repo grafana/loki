@@ -2,6 +2,9 @@
 title: Install the HA monolithic Helm chart
 menuTitle: Install HA monolithic Loki
 description: Installing Loki in highly available (HA) monolithic mode using the Helm chart.
+aliases:
+  - ../../../installation/helm/scalable/
+  - ../../../installation/helm/install-scalable/
 weight: 200
 keywords:
   - helm

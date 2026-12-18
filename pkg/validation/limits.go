@@ -492,7 +492,7 @@ func (l *Limits) RegisterFlags(f *flag.FlagSet) {
 	_ = l.QueryTimeout.Set(DefaultPerTenantQueryTimeout)
 	f.Var(&l.QueryTimeout, "querier.query-timeout", "Timeout when querying backends (ingesters or storage) during the execution of a query request. When a specific per-tenant timeout is used, the global timeout is ignored.")
 	f.BoolVar(&l.StreamFirstExecutionEnabled, "querier.stream-first-execution-enabled", false, "When enabled, Loki evaluates eligible metric queries in stream-first order, which reads samples one stream at a time instead of in timestamp order. The query-frontend and the querier read this setting.")
-	f.Var(&l.DataObjQueryStartTime, "querier.dataobj-query-start-time", "Experimental: Time, inclusive, from which stream-first metric queries read data objects. The query-frontend and the querier read this setting. 0 disables it.")
+	f.Var(&l.DataObjQueryStartTime, "querier.dataobj-query-start-time", "Experimental: Time, inclusive, from which stream-first metric queries read data objects. When the tenant's retention period (retention_period, -store.retention) is above 0, queries do not read data objects older than now minus that period. The query-frontend and the querier read this setting. 0 disables it.")
 	_ = l.DataObjMaxBytesPerShard.Set(strconv.FormatInt(DefaultDataObjMaxBytesPerShard, 10))
 	f.Var(&l.DataObjMaxBytesPerShard, "querier.dataobj-max-bytes-per-shard", "Experimental: Target maximum number of bytes assigned to a single sharded query that reads data objects. Also expressible in human readable forms (1GB, etc). Note: This is a _target_ and not an absolute limit. The query-frontend reads this setting. The query-frontend uses it only with the power-of-two sharding strategy. The bounded strategy uses -querier.tsdb-max-bytes-per-shard.")
 
@@ -1472,10 +1472,29 @@ func (o *Overrides) DataObjMaxBytesPerShard(userID string) uint64 {
 	return uint64(o.getOverridesForUser(userID).DataObjMaxBytesPerShard)
 }
 
-// DataObjQueryStartTime returns the time from which the tenant reads stream-first metric queries
-// from data objects. The zero time turns data-object reads off for the tenant.
-func (o *Overrides) DataObjQueryStartTime(userID string) time.Time {
-	return time.Time(o.getOverridesForUser(userID).DataObjQueryStartTime)
+// DataObjReadStart returns the time, inclusive, from which the tenant reads stream-first metric
+// queries from data objects. now is the current time.
+//
+// The result is the later of the data-object query start time and now minus the retention
+// period. A retention period of 0 or less adds no bound.
+//
+// Retention can delete data objects older than the retention period. A read of them could then
+// miss samples, so the querier reads that range from chunks.
+//
+// The zero time turns data-object reads off for the tenant. DataObjReadStart returns it when the
+// data-object query start time is not set.
+func (o *Overrides) DataObjReadStart(userID string, now time.Time) time.Time {
+	limits := o.getOverridesForUser(userID)
+	start := time.Time(limits.DataObjQueryStartTime)
+	if start.IsZero() {
+		return time.Time{}
+	}
+	if retention := time.Duration(limits.RetentionPeriod); retention > 0 {
+		if retentionStart := now.Add(-retention); retentionStart.After(start) {
+			return retentionStart
+		}
+	}
+	return start
 }
 
 // StreamFirstExecutionEnabled reports whether eligible metric queries of the tenant run in

@@ -50,6 +50,9 @@ var sectionsFromIndexRunsStatBindings = []sectionsFromIndexRunsStatBinding{
 	{dataobjmetadata.StatMetadataRequestsToCache, func(s *gatewaypb.SectionsFromIndexRunsStats) *int64 { return &s.MetadataRequestsToCache }},
 	{dataobjmetadata.StatMetadataBytesFromStorage, func(s *gatewaypb.SectionsFromIndexRunsStats) *int64 { return &s.MetadataBytesFromStorage }},
 	{dataobjmetadata.StatMetadataRequestsToStorage, func(s *gatewaypb.SectionsFromIndexRunsStats) *int64 { return &s.MetadataRequestsToStorage }},
+	{metastore.StatMetastoreBloomSectionsChecked, func(s *gatewaypb.SectionsFromIndexRunsStats) *int64 { return &s.BloomSectionsChecked }},
+	{metastore.StatMetastoreBloomSectionsPruned, func(s *gatewaypb.SectionsFromIndexRunsStats) *int64 { return &s.BloomSectionsPruned }},
+	{metastore.StatMetastoreBloomSectionsAmbiguous, func(s *gatewaypb.SectionsFromIndexRunsStats) *int64 { return &s.BloomSectionsAmbiguous }},
 }
 
 // SectionsFromIndexRunsXcapStatistics returns the xcap statistics that the gateway reports to the

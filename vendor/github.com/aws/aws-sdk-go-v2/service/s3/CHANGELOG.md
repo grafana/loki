@@ -1,3 +1,13 @@
+# v1.119.0 (2026-12-14)
+
+* **Feature**: Add new cred caching refresh/invalidate behavior for in scope credential providers
+* **Feature**: Enable schema-based (de)serialization for this service.
+* **Bug Fix**: Apply `PresignPostOptions.ClientOptions` in `PresignPostObject`. Per-call client options, such as credentials, region or endpoint, were ignored and the POST policy was signed with the presign client's own configuration.
+* **Documentation**: Update the GetPart API reference, that objects in Archive Access tier or Deep Archive Access tier of the Intelligent Tiering storage class specifically are not supported.
+* **Dependency Update**: Update to smithy-go v1.30.0.
+* **Dependency Update**: Update to smithy-go v1.30.1.
+* **Dependency Update**: Updated to the latest SDK module versions
+
 # v1.118.1 (2026-12-10)
 
 * No change notes available for this release.

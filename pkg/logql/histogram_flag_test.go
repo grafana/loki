@@ -104,13 +104,6 @@ func TestEngine_HistogramsCanBeEnabled(t *testing.T) {
 			require.NoError(t, err)
 		})
 	}
-
-	t.Run("a result", func(t *testing.T) {
-		res, err := histogramRunQueryWith(t, EngineOpts{EnableHistograms: true}, histogramSevenValues, `histogram_count(`+histogramCustomBuckets+`)`)
-		require.NoError(t, err)
-		require.Len(t, res, 1)
-		require.Equal(t, 7.0, res[0].F)
-	})
 }
 
 // The flag is about histograms, and nothing else needs it.

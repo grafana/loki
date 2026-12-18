@@ -7,7 +7,9 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws/signer/v4"
 	internalChecksum "github.com/aws/aws-sdk-go-v2/service/internal/checksum"
 	s3cust "github.com/aws/aws-sdk-go-v2/service/s3/internal/customizations"
+	"github.com/aws/aws-sdk-go-v2/service/s3/schemas"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+	smithy "github.com/aws/smithy-go"
 	"github.com/aws/smithy-go/middleware"
 	"github.com/aws/smithy-go/ptr"
 )
@@ -78,6 +80,28 @@ type UpdateBucketMetadataAnnotationTableConfigurationInput struct {
 	noSmithyDocumentSerde
 }
 
+func (v *UpdateBucketMetadataAnnotationTableConfigurationInput) Serialize(s smithy.ShapeSerializer) {
+	s.WriteStruct(schemas.UpdateBucketMetadataAnnotationTableConfigurationRequest)
+	v.SerializeMembers(s)
+	s.CloseStruct()
+}
+
+func (v *UpdateBucketMetadataAnnotationTableConfigurationInput) SerializeMembers(s smithy.ShapeSerializer) {
+	if v.AnnotationTableConfiguration != nil {
+		s.WriteStruct(schemas.UpdateBucketMetadataAnnotationTableConfigurationRequest_AnnotationTableConfiguration)
+		v.AnnotationTableConfiguration.SerializeMembers(s)
+		s.CloseStruct()
+	}
+	if v.ChecksumAlgorithm != "" {
+		s.WriteString(schemas.UpdateBucketMetadataAnnotationTableConfigurationRequest_ChecksumAlgorithm, string(v.ChecksumAlgorithm))
+	}
+	if v.ContentMD5 != nil {
+		s.WriteString(schemas.UpdateBucketMetadataAnnotationTableConfigurationRequest_ContentMD5, *v.ContentMD5)
+	}
+	if v.ExpectedBucketOwner != nil {
+		s.WriteString(schemas.UpdateBucketMetadataAnnotationTableConfigurationRequest_ExpectedBucketOwner, *v.ExpectedBucketOwner)
+	}
+}
 func (in *UpdateBucketMetadataAnnotationTableConfigurationInput) bindEndpointParams(p *EndpointParameters) {
 
 	p.Bucket = in.Bucket
@@ -91,13 +115,26 @@ type UpdateBucketMetadataAnnotationTableConfigurationOutput struct {
 	noSmithyDocumentSerde
 }
 
+func (v *UpdateBucketMetadataAnnotationTableConfigurationOutput) Serialize(s smithy.ShapeSerializer) {
+	s.WriteStruct(nil)
+	v.SerializeMembers(s)
+	s.CloseStruct()
+}
+
+func (v *UpdateBucketMetadataAnnotationTableConfigurationOutput) SerializeMembers(s smithy.ShapeSerializer) {
+}
+func (v *UpdateBucketMetadataAnnotationTableConfigurationOutput) Deserialize(d smithy.ShapeDeserializer) error {
+	return smithy.ReadStruct(d, nil, func(s *smithy.Schema) error {
+		switch s {
+		}
+		return nil
+	})
+}
 func (c *Client) addOperationUpdateBucketMetadataAnnotationTableConfigurationMiddlewares(stack *middleware.Stack, options Options) (err error) {
-	err = stack.Serialize.Add(&awsRestxml_serializeOpUpdateBucketMetadataAnnotationTableConfiguration{}, middleware.After)
-	if err != nil {
+	if err := stack.Serialize.Add(&serializeRequestMiddleware{options: &options, operationSchema: smithy.NewOperationSchema(schemas.UpdateBucketMetadataAnnotationTableConfiguration, schemas.UpdateBucketMetadataAnnotationTableConfigurationRequest, nil)}, middleware.After); err != nil {
 		return err
 	}
-	err = stack.Deserialize.Add(&awsRestxml_deserializeOpUpdateBucketMetadataAnnotationTableConfiguration{}, middleware.After)
-	if err != nil {
+	if err := stack.Deserialize.Add(&deserializeResponseMiddleware{options: &options, operationSchema: smithy.NewOperationSchema(schemas.UpdateBucketMetadataAnnotationTableConfiguration, schemas.UpdateBucketMetadataAnnotationTableConfigurationRequest, nil), output: &UpdateBucketMetadataAnnotationTableConfigurationOutput{}}, middleware.After); err != nil {
 		return err
 	}
 
@@ -144,6 +181,9 @@ func (c *Client) addOperationUpdateBucketMetadataAnnotationTableConfigurationMid
 		return err
 	}
 	if err = s3cust.HandleResponseErrorWith200Status(stack); err != nil {
+		return err
+	}
+	if err = s3cust.HandleErrorResponseWithoutCode(stack); err != nil {
 		return err
 	}
 	if err = addRequestResponseLogging(stack, options); err != nil {

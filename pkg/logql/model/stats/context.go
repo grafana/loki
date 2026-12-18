@@ -320,6 +320,9 @@ func (s *Store) Merge(m Store) {
 	s.Dataobj.IndexObjectsResolvedFromCacheCount += m.Dataobj.IndexObjectsResolvedFromCacheCount
 	s.Dataobj.LogsDownloadedBytes += m.Dataobj.LogsDownloadedBytes
 	s.Dataobj.IndexDownloadedBytes += m.Dataobj.IndexDownloadedBytes
+	s.Dataobj.BloomCheckedSectionsCount += m.Dataobj.BloomCheckedSectionsCount
+	s.Dataobj.BloomPrunedSectionsCount += m.Dataobj.BloomPrunedSectionsCount
+	s.Dataobj.BloomAmbiguousSectionsCount += m.Dataobj.BloomAmbiguousSectionsCount
 	s.ChunkFetchFailures += m.ChunkFetchFailures
 	s.TotalChunksScanned += m.TotalChunksScanned
 	if m.QueryReferencedStructured {
@@ -803,6 +806,24 @@ func (c *Context) AddDataobjLogsDownloadedBytes(i int64) {
 // AddDataobjIndexDownloadedBytes adds i to the bytes the query downloaded from index data objects.
 func (c *Context) AddDataobjIndexDownloadedBytes(i int64) {
 	atomic.AddInt64(&c.store.Dataobj.IndexDownloadedBytes, i)
+}
+
+// AddDataobjBloomCheckedSectionsCount adds i to the number of sections that the equality predicates
+// checked.
+func (c *Context) AddDataobjBloomCheckedSectionsCount(i int64) {
+	atomic.AddInt64(&c.store.Dataobj.BloomCheckedSectionsCount, i)
+}
+
+// AddDataobjBloomPrunedSectionsCount adds i to the number of checked sections that the equality
+// predicates removed.
+func (c *Context) AddDataobjBloomPrunedSectionsCount(i int64) {
+	atomic.AddInt64(&c.store.Dataobj.BloomPrunedSectionsCount, i)
+}
+
+// AddDataobjBloomAmbiguousSectionsCount adds i to the number of returned checked sections that
+// had an ambiguous predicate.
+func (c *Context) AddDataobjBloomAmbiguousSectionsCount(i int64) {
+	atomic.AddInt64(&c.store.Dataobj.BloomAmbiguousSectionsCount, i)
 }
 
 func (c *Context) AddPrePredicateDecompressedRows(i int64) {

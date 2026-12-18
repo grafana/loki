@@ -117,7 +117,7 @@ func (p streamPipelineAnalyzer) AnalyzeLine(line string) []StageAnalysisRecord {
 		})
 	}
 	stream := log.NewStreamPipeline(stageRecorders, p.origin.LabelsBuilder().ForLabels(p.streamLabels, labels.StableHash(p.streamLabels)))
-	_, _, _ = stream.ProcessString(time.Now().UnixMilli(), line, labels.EmptyLabels())
+	_, _, _ = stream.ProcessString(time.Now().UnixMilli(), line, log.UnsafeLabels{})
 	return records
 }
 

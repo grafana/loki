@@ -89,6 +89,18 @@ func Test_RowReader_ReadAll(t *testing.T) {
 	require.Equal(t, basicReaderTestData, convertToTestPersons(actualRows))
 }
 
+func TestRowReader_Read(t *testing.T) {
+	t.Run("returns an error when the options hold a valued row range column", func(t *testing.T) {
+		dset, columns := buildTestDataset(t)
+		r := NewRowReader(RowReaderOptions{Dataset: dset, ProjectedColumns: []Column{columns[0]}, ValuedRowRangeColumn: &ValuedRowRangeColumn{Index: 1}})
+		t.Cleanup(func() { require.NoError(t, r.Close()) })
+		require.NoError(t, r.Open(t.Context()))
+
+		_, err := r.Read(t.Context(), make([]Row, 1))
+		require.EqualError(t, err, "Read does not support a valued row range column, use ReadRecordBatch")
+	})
+}
+
 func Test_RowReader_ReadBeforeOpen(t *testing.T) {
 	dset, columns := buildTestDataset(t)
 	r := NewRowReader(RowReaderOptions{Dataset: dset, ProjectedColumns: columns})
@@ -314,6 +326,32 @@ func Test_RowReader_ReadWithPredicate(t *testing.T) {
 			}
 		}
 		require.NotEmpty(t, expected)
+		require.Equal(t, expected, convertToTestPersons(actualRows))
+	})
+
+	t.Run("in int64 ranges keeps a row whose value lies in a range", func(t *testing.T) {
+		dset, columns := buildTestDataset(t)
+
+		r := NewRowReader(RowReaderOptions{
+			Dataset:          dset,
+			ProjectedColumns: columns,
+			Predicates: []Predicate{
+				InInt64RangesPredicate{Column: columns[3], Ranges: NewInt64RangeSet([]Int64Range{{Start: 1975, End: 1981}, {Start: 1990, End: 1991}})},
+			},
+		})
+		t.Cleanup(func() { require.NoError(t, r.Close()) })
+
+		actualRows, err := readDataset(t.Context(), r, 3)
+		require.NoError(t, err)
+
+		var expected []testPerson
+		for _, p := range basicReaderTestData {
+			if (p.birthYear >= 1975 && p.birthYear < 1981) || p.birthYear == 1990 {
+				expected = append(expected, p)
+			}
+		}
+		require.NotEmpty(t, expected)
+		require.Less(t, len(expected), len(basicReaderTestData))
 		require.Equal(t, expected, convertToTestPersons(actualRows))
 	})
 
@@ -1423,6 +1461,61 @@ func Test_BuildPredicateRanges(t *testing.T) {
 			want: rangeset.Set{}, // No pages should be included
 		},
 		{
+			name: "in int64 ranges predicate keeps the pages that overlap a range",
+			predicate: InInt64RangesPredicate{
+				Column: cols[1],
+				Ranges: NewInt64RangeSet([]Int64Range{{Start: 50, End: 60}, {Start: 900, End: 950}}),
+			},
+			want: rangeset.From(rangeset.Range{Start: 0, End: 250}, rangeset.Range{Start: 750, End: 1000}), // Pages 1 and 3 of Timestamp column
+		},
+		{
+			name:      "in int64 ranges predicate keeps a page whose maximum equals a range start",
+			predicate: InInt64RangesPredicate{Column: cols[1], Ranges: NewInt64RangeSet([]Int64Range{{Start: 100, End: 150}})},
+			want:      rangeset.From(rangeset.Range{Start: 0, End: 250}), // Page 1 of Timestamp column
+		},
+		{
+			name:      "in int64 ranges predicate prunes a page whose minimum equals a range end",
+			predicate: InInt64RangesPredicate{Column: cols[1], Ranges: NewInt64RangeSet([]Int64Range{{Start: 150, End: 200}})},
+			want:      rangeset.Set{},
+		},
+		{
+			name: "in int64 ranges predicate prunes the pages that lie between two ranges",
+			predicate: InInt64RangesPredicate{
+				Column: cols[1],
+				Ranges: NewInt64RangeSet([]Int64Range{{Start: 0, End: 10}, {Start: 990, End: 1010}}),
+			},
+			want: rangeset.From(rangeset.Range{Start: 0, End: 250}, rangeset.Range{Start: 750, End: 1000}),
+		},
+		{
+			name:      "in int64 ranges predicate keeps a page that holds several ranges",
+			predicate: InInt64RangesPredicate{Column: cols[1], Ranges: NewInt64RangeSet([]Int64Range{{Start: 210, End: 220}, {Start: 300, End: 310}})},
+			want:      rangeset.From(rangeset.Range{Start: 250, End: 750}), // Page 2 of Timestamp column
+		},
+		{
+			name:      "in int64 ranges predicate with no range matches no page",
+			predicate: InInt64RangesPredicate{Column: cols[1]},
+			want:      rangeset.Set{},
+		},
+		{
+			name:      "not of an in int64 ranges predicate keeps every page",
+			predicate: NotPredicate{Inner: InInt64RangesPredicate{Column: cols[1], Ranges: NewInt64RangeSet([]Int64Range{{Start: 0, End: 10}})}},
+			want:      rangeset.From(rangeset.Range{Start: 0, End: 1000}),
+		},
+		{
+			name: "in int64 ranges predicate selects the same pages as the or of its ranges",
+			predicate: OrPredicate{
+				Left: AndPredicate{
+					Left:  GreaterThanOrEqualPredicate{Column: cols[1], Value: Int64Value(210)},
+					Right: LessThanPredicate{Column: cols[1], Value: Int64Value(220)},
+				},
+				Right: AndPredicate{
+					Left:  GreaterThanOrEqualPredicate{Column: cols[1], Value: Int64Value(850)},
+					Right: LessThanPredicate{Column: cols[1], Value: Int64Value(860)},
+				},
+			},
+			want: rangeset.From(rangeset.Range{Start: 250, End: 1000}),
+		},
+		{
 			// A constant inner predicate reaches here whenever a translation layer reduces a
 			// negated leaf whose column the data does not hold.
 			name:      "not of a true predicate matches no row",
@@ -2415,6 +2508,36 @@ func Test_RowReader_StatStreamRelevantRows(t *testing.T) {
 	}
 }
 
+func TestValuedRowRangeColumn_validate(t *testing.T) {
+	t.Run("accepts an index at either end of the projected columns and ranges that touch", func(t *testing.T) {
+		ranges := []ValuedRowRange{{Start: 0, End: 2}, {Start: 2, End: 4}, {Start: 6, End: 7}}
+
+		require.NoError(t, (&ValuedRowRangeColumn{Index: 0, Ranges: ranges}).validate(2))
+		require.NoError(t, (&ValuedRowRangeColumn{Index: 2, Ranges: ranges}).validate(2))
+	})
+
+	t.Run("accepts a column with no range", func(t *testing.T) {
+		require.NoError(t, (&ValuedRowRangeColumn{}).validate(1))
+	})
+
+	for _, tc := range []struct {
+		name    string
+		column  ValuedRowRangeColumn
+		wantErr string
+	}{
+		{"rejects an index below zero", ValuedRowRangeColumn{Index: -1}, "valued row range column index -1 is outside [0, 1]"},
+		{"rejects an index past the projected columns", ValuedRowRangeColumn{Index: 2}, "valued row range column index 2 is outside [0, 1]"},
+		{"rejects an empty range", ValuedRowRangeColumn{Ranges: []ValuedRowRange{{Start: 2, End: 2}}}, "invalid range [2, 2) in the valued row range column"},
+		{"rejects a range that starts below zero", ValuedRowRangeColumn{Ranges: []ValuedRowRange{{Start: -1, End: 2}}}, "invalid range [-1, 2) in the valued row range column"},
+		{"rejects ranges out of order", ValuedRowRangeColumn{Ranges: []ValuedRowRange{{Start: 4, End: 6}, {Start: 2, End: 3}}}, "range [2, 3) in the valued row range column is not after the range before it"},
+		{"rejects overlapping ranges", ValuedRowRangeColumn{Ranges: []ValuedRowRange{{Start: 0, End: 4}, {Start: 3, End: 6}}}, "range [3, 6) in the valued row range column is not after the range before it"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require.EqualError(t, tc.column.validate(1), tc.wantErr)
+		})
+	}
+}
+
 func Test_RowReader_Open(t *testing.T) {
 	t.Run("returns only the projected columns when Open runs again after it failed", func(t *testing.T) {
 		dset, columns := buildTestDataset(t)
@@ -2438,6 +2561,58 @@ func Test_RowReader_Open(t *testing.T) {
 		require.NotEmpty(t, want)
 		values, _ := readValuesAndIndexes(t.Context(), t, r, 2)
 		require.Equal(t, want, values)
+	})
+
+	t.Run("returns an error when the valued row range column does not fit the projected columns", func(t *testing.T) {
+		dset, columns := buildTestDataset(t)
+		r := NewRowReader(RowReaderOptions{Dataset: dset, ProjectedColumns: []Column{columns[0]}, ValuedRowRangeColumn: &ValuedRowRangeColumn{Index: 2}})
+		t.Cleanup(func() { require.NoError(t, r.Close()) })
+
+		require.EqualError(t, r.Open(t.Context()), "initializing reader: valued row range column index 2 is outside [0, 1]")
+	})
+
+	t.Run("downloads only the pages that overlap RowRanges", func(t *testing.T) {
+		dset, columns := buildTestDataset(t)
+		rows := rangeset.From(rangeset.Range{Start: 2, End: 4})
+		r := NewRowReader(RowReaderOptions{Dataset: dset, ProjectedColumns: columns, RowRanges: &rows, PrefetchAllOnOpen: true})
+		t.Cleanup(func() { require.NoError(t, r.Close()) })
+
+		require.NoError(t, r.Open(t.Context()))
+
+		var skipped int
+		for _, col := range r.dl.allColumns {
+			for _, page := range col.(*readerColumn).pages {
+				overlaps := page.rows.Start < 4 && page.rows.End > 2
+				require.Equal(t, overlaps, page.data != nil, "page of rows [%d, %d)", page.rows.Start, page.rows.End)
+				if !overlaps {
+					skipped++
+				}
+			}
+		}
+		require.NotZero(t, skipped, "the dataset must hold pages outside the ranges")
+	})
+
+	t.Run("downloads only the pages of the rows that an equality predicate keeps when RowRanges cover every row", func(t *testing.T) {
+		dset, columns := buildTestDataset(t)
+		rows := rangeset.From(rangeset.Range{Start: 0, End: uint64(len(basicReaderTestData))})
+		predicate := EqualPredicate{Column: columns[0], Value: BinaryValue([]byte("Alice"))}
+		r := NewRowReader(RowReaderOptions{Dataset: dset, ProjectedColumns: columns, Predicates: []Predicate{predicate}, RowRanges: &rows, PrefetchAllOnOpen: true})
+		t.Cleanup(func() { require.NoError(t, r.Close()) })
+
+		require.NoError(t, r.Open(t.Context()))
+
+		var skipped int
+		for _, col := range r.dl.allColumns {
+			for _, page := range col.(*readerColumn).pages {
+				if page.rows.Start <= 2 && page.rows.End > 2 {
+					require.NotNil(t, page.data, "page of rows [%d, %d)", page.rows.Start, page.rows.End)
+				}
+				if page.data == nil {
+					skipped++
+				}
+			}
+		}
+		require.NotZero(t, skipped, "the predicate must prune pages that RowRanges keep")
 	})
 
 	t.Run("returns an error when a predicate reads a nil column", func(t *testing.T) {

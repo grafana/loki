@@ -1,3 +1,5 @@
+//go:build amd64 && !purego && !tinygo
+
 package xxh3
 
 import (

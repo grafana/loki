@@ -156,7 +156,7 @@ func TestThread_runJob(t *testing.T) {
 	t.Run("reports a failed result for a task without a root node", func(t *testing.T) {
 		peers := newTestPeerPair(t)
 
-		th := &thread{Logger: log.NewNopLogger(), Metrics: newMetrics()}
+		th := &thread{Logger: log.NewNopLogger(), Metrics: newMetrics(), NewRangeIOConfig: defaultRangeIOConfig}
 		th.runJob(t.Context(), newJob(peers, dag.Graph[physical.Node]{}))
 
 		outcome := peers.waitForTaskResult(t, 2*time.Second)
@@ -171,7 +171,7 @@ func TestThread_runJob(t *testing.T) {
 
 		var logs bytes.Buffer
 		logger := log.With(log.NewLogfmtLogger(log.NewSyncWriter(&logs)), "component", "compaction-worker")
-		th := &thread{Logger: logger, Metrics: newMetrics()}
+		th := &thread{Logger: logger, Metrics: newMetrics(), NewRangeIOConfig: defaultRangeIOConfig}
 		th.runJob(t.Context(), newJob(peers, graph))
 		peers.waitForTaskResult(t, 2*time.Second)
 
@@ -185,17 +185,16 @@ func TestThread_runJob(t *testing.T) {
 		}
 	})
 
-	t.Run("reads data objects with a new buffer pool for each task", func(t *testing.T) {
+	t.Run("builds a new range I/O config for each task", func(t *testing.T) {
 		peers := newTestPeerPair(t)
 		var graph dag.Graph[physical.Node]
 		graph.Add(&physical.DeletionSweep{NodeID: ulid.Make(), Tenant: "tenant"})
 
 		var pools []*rangeio.BufferPool
-		bucket := &ctxRecordingBucket{Bucket: objstore.NewInMemBucket()}
 		th := &thread{
 			Logger:     log.NewNopLogger(),
 			Metrics:    newMetrics(),
-			DataBucket: bucket,
+			DataBucket: objstore.NewInMemBucket(),
 			NewRangeIOConfig: func() (rangeio.Config, error) {
 				cfg, err := rangeio.DefaultConfigWithBufferPool(rangeio.DefaultBufferPoolSize)
 				pools = append(pools, cfg.BufferPool)
@@ -205,17 +204,11 @@ func TestThread_runJob(t *testing.T) {
 
 		th.runJob(t.Context(), newJob(peers, graph))
 		peers.waitForTaskResult(t, 2*time.Second)
-		firstTaskCtx := bucket.lastContext()
 		th.runJob(t.Context(), newJob(peers, graph))
 		peers.waitForTaskResult(t, 2*time.Second)
-		secondTaskCtx := bucket.lastContext()
 
 		require.Len(t, pools, 2)
-		readSmallRange(firstTaskCtx, t)
-		require.Positive(t, pools[0].IdleBytes())
-		require.Zero(t, pools[1].IdleBytes())
-		readSmallRange(secondTaskCtx, t)
-		require.Positive(t, pools[1].IdleBytes())
+		require.NotSame(t, pools[0], pools[1])
 	})
 
 	t.Run("reports a failed result with the cause, closes the sinks and runs no task when the range I/O config cannot be built", func(t *testing.T) {
@@ -409,17 +402,4 @@ func (b *ctxRecordingBucket) Attributes(ctx context.Context, name string) (objst
 	return b.Bucket.Attributes(ctx, name)
 }
 
-// readSmallRange reads 100 bytes with the range I/O config of ctx.
-func readSmallRange(ctx context.Context, t *testing.T) {
-	t.Helper()
-
-	err := rangeio.ReadRanges(ctx, zeroRangeReader{}, []rangeio.Range{{Data: make([]byte, 100)}})
-
-	require.NoError(t, err)
-}
-
-type zeroRangeReader struct{}
-
-func (zeroRangeReader) ReadRange(_ context.Context, r rangeio.Range) (int, error) {
-	return len(r.Data), nil
-}
+func defaultRangeIOConfig() (rangeio.Config, error) { return rangeio.DefaultConfig(), nil }

@@ -19,6 +19,8 @@ import (
 	pkgerrors "github.com/pkg/errors"
 	"github.com/stretchr/testify/require"
 	"github.com/thanos-io/objstore"
+
+	lokibucket "github.com/grafana/loki/v3/pkg/storage/bucket"
 )
 
 func TestFileList_Path(t *testing.T) {
@@ -329,6 +331,17 @@ func TestFileListWriter_Write(t *testing.T) {
 		require.Equal(t, string(stored), readRaw(t, inner, list.Path()))
 	})
 
+	t.Run("returns ErrConditionalWriteUnsupported without a retry when the bucket has no conditional writes", func(t *testing.T) {
+		bucket := &unconditionalBucket{Bucket: objstore.NewInMemBucket()}
+
+		err := newTestWriter(bucket).Write(t.Context(), list)
+		require.ErrorIs(t, err, lokibucket.ErrConditionalWriteUnsupported)
+		require.Equal(t, 1, bucket.calls)
+		exists, err := bucket.Exists(t.Context(), list.Path())
+		require.NoError(t, err)
+		require.False(t, exists)
+	})
+
 	t.Run("writes a list that encodes to more than 16 MiB", func(t *testing.T) {
 		bucket := objstore.NewInMemBucket()
 		large := FileList{Tenant: "a", CreatedAt: createdAt, Paths: incompressiblePaths(17 << 20)}
@@ -462,13 +475,13 @@ func gzipText(t *testing.T, text string) []byte {
 // conditional write loses to another writer.
 var errConditionalWriteConflict = pkgerrors.Wrap(minio.ErrorResponse{Code: "PreconditionFailed", StatusCode: http.StatusPreconditionFailed}, "upload s3 object")
 
-// conflictBucket simulates conditional writes that lose to another writer,
-// because the in-memory bucket does not check the write condition.
+// conflictBucket simulates conditional writes that lose to another writer.
 //
-// The first conflicts calls to GetAndReplace read the stored object and call
-// fn, as a real bucket does. They then run concurrentWrite, if set, and
-// return errConditionalWriteConflict instead of the result of fn. Later calls
-// pass through.
+// The first conflicts calls to bucket.GetAndReplace read the stored object and
+// call fn, as with a real bucket. Their upload then runs concurrentWrite, if
+// set, and returns errConditionalWriteConflict without a write. Later calls
+// pass through. bucket.GetAndReplace calls Attributes once per call, so calls
+// counts these calls.
 //
 // conflictBucket is not safe for concurrent use.
 type conflictBucket struct {
@@ -478,30 +491,38 @@ type conflictBucket struct {
 	calls           int
 }
 
-func (b *conflictBucket) GetAndReplace(ctx context.Context, name string, fn func(io.ReadCloser) (io.ReadCloser, error)) error {
+func (b *conflictBucket) Attributes(ctx context.Context, name string) (objstore.ObjectAttributes, error) {
 	b.calls++
+	return b.Bucket.Attributes(ctx, name)
+}
+
+func (b *conflictBucket) Upload(ctx context.Context, name string, r io.Reader, opts ...objstore.ObjectUploadOption) error {
 	if b.calls > b.conflicts {
-		return b.Bucket.GetAndReplace(ctx, name, fn)
+		return b.Bucket.Upload(ctx, name, r, opts...)
 	}
-
-	existing, err := b.Get(ctx, name)
-	if err != nil && !b.IsObjNotFoundErr(err) {
-		return err
-	}
-	replacement, err := fn(existing)
-	if err != nil {
-		return err
-	}
-	replacement.Close()
-
 	if b.concurrentWrite != nil {
 		b.concurrentWrite()
 	}
 	return errConditionalWriteConflict
 }
 
+// unconditionalBucket supports no conditional upload option.
+// bucket.GetAndReplace checks the supported options once per call, so calls
+// counts these calls.
+//
+// unconditionalBucket is not safe for concurrent use.
+type unconditionalBucket struct {
+	objstore.Bucket
+	calls int
+}
+
+func (b *unconditionalBucket) SupportedObjectUploadOptions() []objstore.ObjectUploadOptionType {
+	b.calls++
+	return []objstore.ObjectUploadOptionType{objstore.ContentType}
+}
+
 // sizeCheckingBucket records the size that objstore.TryToGetSize reads from
-// the body of the last write. The S3 bucket sends a conditional write as a
+// the body of the last upload. The S3 bucket sends a conditional write as a
 // single PutObject, and that call needs the size.
 type sizeCheckingBucket struct {
 	objstore.Bucket
@@ -509,25 +530,21 @@ type sizeCheckingBucket struct {
 	sizeErr error
 }
 
-func (b *sizeCheckingBucket) GetAndReplace(ctx context.Context, name string, fn func(io.ReadCloser) (io.ReadCloser, error)) error {
-	return b.Bucket.GetAndReplace(ctx, name, func(existing io.ReadCloser) (io.ReadCloser, error) {
-		body, err := fn(existing)
-		if err != nil {
-			return nil, err
-		}
-		b.size, b.sizeErr = objstore.TryToGetSize(body)
-		return body, nil
-	})
+func (b *sizeCheckingBucket) Upload(ctx context.Context, name string, r io.Reader, opts ...objstore.ObjectUploadOption) error {
+	b.size, b.sizeErr = objstore.TryToGetSize(r)
+	return b.Bucket.Upload(ctx, name, r, opts...)
 }
 
-// flakyBucket fails GetAndReplace calls in three ways, in this order:
+// flakyBucket fails bucket.GetAndReplace calls in three ways, in this order:
 //
-//   - The first failures calls return an error and do not call fn.
+//   - The first failures calls fail to read the object version and do not
+//     call fn.
 //   - The next failedReads calls give fn the first half of the stored object,
 //     followed by a read error.
 //   - The next lostResponses calls write the object and then return an error.
 //
-// Later calls pass through. calls counts all GetAndReplace calls.
+// Later calls pass through. bucket.GetAndReplace calls Attributes once per
+// call, so calls counts these calls.
 //
 // flakyBucket is not safe for concurrent use.
 type flakyBucket struct {
@@ -540,31 +557,36 @@ type flakyBucket struct {
 
 var errFlaky = errors.New("flaky bucket error")
 
-func (b *flakyBucket) GetAndReplace(ctx context.Context, name string, fn func(io.ReadCloser) (io.ReadCloser, error)) error {
+func (b *flakyBucket) Attributes(ctx context.Context, name string) (objstore.ObjectAttributes, error) {
 	b.calls++
-	switch {
-	case b.calls <= b.failures:
-		return errFlaky
-	case b.calls <= b.failures+b.failedReads:
-		r, err := b.Get(ctx, name)
-		if err != nil {
-			return err
-		}
-		data, err := io.ReadAll(r)
-		r.Close()
-		if err != nil {
-			return err
-		}
-		_, err = fn(io.NopCloser(io.MultiReader(bytes.NewReader(data[:len(data)/2]), failingReader{})))
-		return err
-	case b.calls <= b.failures+b.failedReads+b.lostResponses:
-		if err := b.Bucket.GetAndReplace(ctx, name, fn); err != nil {
-			return err
-		}
-		return errFlaky
-	default:
-		return b.Bucket.GetAndReplace(ctx, name, fn)
+	if b.calls <= b.failures {
+		return objstore.ObjectAttributes{}, errFlaky
 	}
+	return b.Bucket.Attributes(ctx, name)
+}
+
+func (b *flakyBucket) Get(ctx context.Context, name string) (io.ReadCloser, error) {
+	r, err := b.Bucket.Get(ctx, name)
+	if err != nil || b.calls <= b.failures || b.calls > b.failures+b.failedReads {
+		return r, err
+	}
+	data, err := io.ReadAll(r)
+	r.Close()
+	if err != nil {
+		return nil, err
+	}
+	return io.NopCloser(io.MultiReader(bytes.NewReader(data[:len(data)/2]), failingReader{})), nil
+}
+
+func (b *flakyBucket) Upload(ctx context.Context, name string, r io.Reader, opts ...objstore.ObjectUploadOption) error {
+	if err := b.Bucket.Upload(ctx, name, r, opts...); err != nil {
+		return err
+	}
+	lostFrom := b.failures + b.failedReads
+	if b.calls > lostFrom && b.calls <= lostFrom+b.lostResponses {
+		return errFlaky
+	}
+	return nil
 }
 
 type failingReader struct{}

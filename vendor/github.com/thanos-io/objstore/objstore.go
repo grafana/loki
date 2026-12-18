@@ -67,12 +67,6 @@ type Bucket interface {
 	// SupportedObjectUploadOptions returns a list of ObjectUploadOptions supported by the underlying provider.
 	SupportedObjectUploadOptions() []ObjectUploadOptionType
 
-	// GetAndReplace an existing object with a new object
-	// If the previous object is created or updated before the new object is uploaded, then the call will fail with an error.
-	// The existing reader will be nil in the case it did not previously exist.
-	// The callback function is responsible for closing the existing reader if it is non-nil.
-	GetAndReplace(ctx context.Context, name string, f func(existing io.ReadCloser) (io.ReadCloser, error)) error
-
 	// Delete removes the object with the given name.
 	// If object does not exist in the moment of deletion, Delete should throw error.
 	Delete(ctx context.Context, name string) error
@@ -152,6 +146,8 @@ type IterOptionType int
 const (
 	Recursive IterOptionType = iota
 	UpdatedAt
+	Size
+	Version
 )
 
 // IterOption configures the provided params.
@@ -174,7 +170,7 @@ func WithRecursiveIter() IterOption {
 // WithUpdatedAt is an option that can be applied to Iter() to
 // include the last modified time in the attributes.
 // NB: Prefixes may not report last modified time.
-// This option is currently supported for the azure, s3, bos, gcs and filesystem providers.
+// May not be supported in all providers. Check against SupportedIterOptions().
 func WithUpdatedAt() IterOption {
 	return IterOption{
 		Type: UpdatedAt,
@@ -184,10 +180,38 @@ func WithUpdatedAt() IterOption {
 	}
 }
 
+// WithSize is an option that can be applied to Iter() to
+// include the object size in the attributes.
+// NB: Prefixes do not report a size.
+// May not be supported in all providers. Check against SupportedIterOptions().
+func WithSize() IterOption {
+	return IterOption{
+		Type: Size,
+		Apply: func(params *IterParams) {
+			params.Size = true
+		},
+	}
+}
+
+// WithVersion is an option that can be applied to Iter() to
+// include the object version just like the one Attributes() reports.
+// NB: Prefixes do not report a version.
+// May not be supported in all providers. Check against SupportedIterOptions().
+func WithVersion() IterOption {
+	return IterOption{
+		Type: Version,
+		Apply: func(params *IterParams) {
+			params.Version = true
+		},
+	}
+}
+
 // IterParams holds the Iter() parameters and is used by objstore clients implementations.
 type IterParams struct {
 	Recursive    bool
 	LastModified bool
+	Size         bool
+	Version      bool
 }
 
 func ValidateIterOptions(supportedOptions []IterOptionType, options ...IterOption) error {
@@ -403,6 +427,9 @@ type ObjectVersion struct {
 type IterObjectAttributes struct {
 	Name         string
 	lastModified time.Time
+	size         int64
+	hasSize      bool
+	version      *ObjectVersion
 }
 
 func (i *IterObjectAttributes) SetLastModified(t time.Time) {
@@ -412,6 +439,24 @@ func (i *IterObjectAttributes) SetLastModified(t time.Time) {
 // LastModified returns the timestamp the object was last modified. Returns false if the timestamp is not available.
 func (i *IterObjectAttributes) LastModified() (time.Time, bool) {
 	return i.lastModified, !i.lastModified.IsZero()
+}
+
+func (i *IterObjectAttributes) SetSize(size int64) {
+	i.size, i.hasSize = size, true
+}
+
+// Size returns the object size in bytes. Returns false if the size is not available.
+func (i *IterObjectAttributes) Size() (int64, bool) {
+	return i.size, i.hasSize
+}
+
+func (i *IterObjectAttributes) SetVersion(v *ObjectVersion) {
+	i.version = v
+}
+
+// Version returns the object version Attributes() reports. Returns nil if the version is not available.
+func (i *IterObjectAttributes) Version() *ObjectVersion {
+	return i.version
 }
 
 // TryToGetSize tries to get upfront size from reader.
@@ -873,10 +918,6 @@ func (b *metricBucket) GetRange(ctx context.Context, name string, off, length in
 	), nil
 }
 
-func (b *metricBucket) GetAndReplace(ctx context.Context, name string, f func(io.ReadCloser) (io.ReadCloser, error)) error {
-	return b.bkt.GetAndReplace(ctx, name, f)
-}
-
 func (b *metricBucket) Exists(ctx context.Context, name string) (bool, error) {
 	const op = OpExists
 	b.metrics.ops.WithLabelValues(op).Inc()
@@ -899,24 +940,36 @@ func (b *metricBucket) Upload(ctx context.Context, name string, r io.Reader, opt
 
 	start := time.Now()
 
-	trc := newTimingReader(
-		start,
-		r,
-		false,
-		op,
-		b.metrics.opsDuration,
-		b.metrics.opsFailures,
-		b.metrics.isOpFailureExpected,
-		nil,
-		b.metrics.opsTransferredBytes,
-	)
-	defer trc.Close()
-	err := b.bkt.Upload(ctx, name, trc, opts...)
+	objSize, objSizeErr := TryToGetSize(r)
+	var metricsReader io.ReadCloser
+	if objSizeErr != nil {
+		metricsReader = newTimingReader(
+			start,
+			r,
+			false,
+			op,
+			b.metrics.opsDuration,
+			b.metrics.opsFailures,
+			b.metrics.isOpFailureExpected,
+			nil,
+			b.metrics.opsTransferredBytes,
+		)
+		r = metricsReader
+	}
+
+	err := b.bkt.Upload(ctx, name, r, opts...)
 	if err != nil {
-		if !b.metrics.isOpFailureExpected(err) && ctx.Err() != context.Canceled {
+		if !b.metrics.isOpFailureExpected(err) && !errors.Is(ctx.Err(), context.Canceled) {
 			b.metrics.opsFailures.WithLabelValues(op).Inc()
 		}
 		return err
+	}
+	if metricsReader != nil {
+		// closeReader is false, so Close only records metrics for the successful operation.
+		_ = metricsReader.Close()
+	} else {
+		b.metrics.opsDuration.WithLabelValues(op).Observe(time.Since(start).Seconds())
+		b.metrics.opsTransferredBytes.WithLabelValues(op).Observe(float64(objSize))
 	}
 	b.metrics.lastSuccessfulUploadTime.SetToCurrentTime()
 
@@ -1016,7 +1069,6 @@ func newTimingReader(start time.Time, r io.Reader, closeReader bool, op string, 
 
 	return &trc
 }
-
 func (r *timingReader) ObjectSize() (int64, error) {
 	return r.objSize, r.objSizeErr
 }
@@ -1060,7 +1112,8 @@ func (r *timingReader) updateMetrics(n int, err error) {
 
 	// Report metric just once.
 	if !r.alreadyGotErr && err != nil && err != io.EOF {
-		if !r.isFailureExpected(err) && !errors.Is(err, context.Canceled) {
+		// Upload failures are recorded at the operation boundary by metricBucket.Upload.
+		if r.op != OpUpload && !r.isFailureExpected(err) && !errors.Is(err, context.Canceled) {
 			r.failed.WithLabelValues(r.op).Inc()
 		}
 		r.alreadyGotErr = true

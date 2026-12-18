@@ -2,6 +2,7 @@ package metastore
 
 import (
 	"errors"
+	"hash/maphash"
 	"sort"
 	"unsafe"
 
@@ -44,11 +45,35 @@ type selectorSectionMatch struct {
 	// section is the logs section of the match.
 	section postings.SectionRef
 
+	// sectionHash is [hashSection] of section. The same section has the same hash in every shard
+	// bucket. [newSelectorSectionMatch] sets it.
+	sectionHash uint64
+
 	// streams has bit i set for stream i when the stream matches the stream selector.
 	streams memory.Bitmap
 
 	// timeTerms has one term for each time range of each matcher or filter in this logs section.
 	timeTerms []matcherTimeTerm
+}
+
+// newSelectorSectionMatch returns the match of a stream selector in section, with the streams that
+// match. The caller adds the time terms.
+func newSelectorSectionMatch(section postings.SectionRef, streams memory.Bitmap) selectorSectionMatch {
+	return selectorSectionMatch{
+		section:     section,
+		sectionHash: hashSection(section),
+		streams:     streams,
+	}
+}
+
+// sectionHashSeed seeds [hashSection]. It changes with each process, so a hash is only valid in the
+// process that computed it.
+var sectionHashSeed = maphash.MakeSeed()
+
+// hashSection returns a fast non-cryptographic hash of a section. Two sections can share a hash.
+// That is rare, and it makes a call count them as one.
+func hashSection(section postings.SectionRef) uint64 {
+	return maphash.Comparable(sectionHashSeed, section)
 }
 
 // sizeBytes estimates the memory that the match holds, including the match itself. It does not
@@ -80,6 +105,14 @@ type matcherTimeTerm struct {
 	keptStreams memory.Bitmap
 }
 
+// overlaps reports whether the time range of the term overlaps the window. Both ends are inclusive.
+//
+// The window must be bounded. An unbounded window prunes nothing, but overlaps reports false for
+// it, because its bounds are not real times.
+func (t *matcherTimeTerm) overlaps(window requestTimeWindow) bool {
+	return t.maxNS >= window.startNS && t.minNS <= window.endNS
+}
+
 // sizeBytes estimates the memory that the term holds, including the term itself.
 func (t *matcherTimeTerm) sizeBytes() int64 {
 	return int64(unsafe.Sizeof(*t)) + int64(t.keptStreams.BytesSize())
@@ -108,7 +141,7 @@ func (m *selectorSectionMatch) streamsInTimeWindow(window requestTimeWindow) (st
 		keptUnion  memory.Bitmap
 	)
 	for _, term := range m.timeTerms {
-		if term.maxNS < window.startNS || term.minNS > window.endNS {
+		if !term.overlaps(window) {
 			continue
 		}
 
@@ -133,6 +166,26 @@ func (m *selectorSectionMatch) streamsInTimeWindow(window requestTimeWindow) (st
 		return *m.streams.Clone(nil), startNS, endNS, m.streams.SetCount() > 0
 	}
 	return keptUnion, startNS, endNS, keptUnion.SetCount() > 0
+}
+
+// hasStreamsInTimeWindow reports whether the time window keeps at least one stream of the section.
+// For a match that holds at least one stream, it returns the same answer as the ok result of
+// [selectorSectionMatch.streamsInTimeWindow]. The scans drop the sections that have no stream. It
+// allocates nothing.
+func (m *selectorSectionMatch) hasStreamsInTimeWindow(window requestTimeWindow) bool {
+	if window.isUnbounded() {
+		return true
+	}
+	for i := range m.timeTerms {
+		term := &m.timeTerms[i]
+		if !term.overlaps(window) {
+			continue
+		}
+		if term.keepsAllStreams || term.keptStreams.SetCount() > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // bucketedSelectorSectionMatches holds what a stream selector matches in the index objects that it
@@ -204,24 +257,33 @@ func (m *bucketedSelectorSectionMatches) sizeBytes() int64 {
 // The result is a subset of what [streamSelector.selectStreams] returns when its shard bucket range
 // covers the same shard buckets.
 //
+// It also returns what the admissions did to the sections of the call. The stats are zero when
+// admissions is empty.
+//
 // It returns an error when the first hash of hashRange is after its last hash.
-func (m *bucketedSelectorSectionMatches) sectionStreams(admissions predicateAdmissions, hashRange *streams.HashRange, window requestTimeWindow) ([]SectionStreams, error) {
+func (m *bucketedSelectorSectionMatches) sectionStreams(admissions predicateAdmissions, hashRange *streams.HashRange, window requestTimeWindow) ([]SectionStreams, bloomLookupSectionStats, error) {
 	from, to := uint32(0), m.layout.Buckets()-1
 	if hashRange != nil {
 		if err := hashRange.Validate(); err != nil {
-			return nil, err
+			return nil, bloomLookupSectionStats{}, err
 		}
 		from, to = m.layout.BucketRange(*hashRange)
 	}
 
-	var perBucket [][]SectionStreams
+	var (
+		perBucket [][]SectionStreams
+
+		// Several shard buckets can list the same section, so the stats deduplicate them.
+		bloomStats = newBloomLookupStats(admissions, from != to)
+	)
 	for bucket := from; bucket <= to; bucket++ {
 		result := newSelectorResult(m.byBucket[bucket], admissions)
-		if sections := result.sectionStreamsInTimeWindow(window); len(sections) > 0 {
+		if sections := result.sectionStreamsInTimeWindow(window, &bloomStats); len(sections) > 0 {
 			perBucket = append(perBucket, sections)
 		}
 	}
-	return unionSectionStreams(perBucket), nil
+	union := unionSectionStreams(perBucket)
+	return union, bloomStats.sectionStats(len(union)), nil
 }
 
 // unionSectionStreams merges the sections of several shard buckets. A section that several buckets

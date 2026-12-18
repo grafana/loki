@@ -24,6 +24,12 @@ type CredentialModel struct {
 	//
 	// cli_profile/static_ak
 	ProviderName *string `json:"providerName,omitempty" xml:"providerName,omitempty"`
+	// credential path
+	//
+	// example:
+	//
+	// e,a,r,t
+	CredentialPath *string `json:"credentialPath,omitempty" xml:"credentialPath,omitempty"`
 }
 
 func (s CredentialModel) String() string {
@@ -62,4 +68,18 @@ func (s *CredentialModel) SetType(v string) *CredentialModel {
 func (s *CredentialModel) SetProviderName(v string) *CredentialModel {
 	s.ProviderName = &v
 	return s
+}
+
+func (s *CredentialModel) SetCredentialPath(v string) *CredentialModel {
+	s.CredentialPath = &v
+	return s
+}
+
+// GetCredentialPath returns the acquisition path recorded with this snapshot.
+// It is optional metadata: callers that know the field can read it directly.
+func (s *CredentialModel) GetCredentialPath() *string {
+	if s == nil {
+		return nil
+	}
+	return s.CredentialPath
 }

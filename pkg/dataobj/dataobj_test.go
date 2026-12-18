@@ -18,6 +18,7 @@ import (
 	"github.com/grafana/loki/v3/pkg/dataobj"
 	"github.com/grafana/loki/v3/pkg/dataobj/metadata"
 	"github.com/grafana/loki/v3/pkg/storage/chunk/cache"
+	"github.com/grafana/loki/v3/pkg/util/rangeio"
 	"github.com/grafana/loki/v3/pkg/util/test"
 	"github.com/grafana/loki/v3/pkg/xcap"
 	"github.com/grafana/loki/v3/pkg/xcap/xcaptest"
@@ -71,6 +72,48 @@ func TestFromBucket(t *testing.T) {
 			require.Equal(t, tc.wantUncompact, recorded(dataobj.StatObjectsOpenedUncompacted))
 		})
 	}
+}
+
+func TestFromBucket_RangesReader(t *testing.T) {
+	raw := buildObject(t, sectionSpec{typ: logsSectionType, meta: []byte("meta"), data: []byte("data")})
+	bucket := objstore.NewInMemBucket()
+	require.NoError(t, bucket.Upload(t.Context(), "obj", bytes.NewReader(raw)))
+
+	t.Run("the sections of the object read with the ranges reader of the option", func(t *testing.T) {
+		rangesReader := rangeio.NewRangesReader(rangeio.DefaultConfig())
+
+		obj, err := dataobj.FromBucket(t.Context(), bucket, "obj", 0, dataobj.WithRangesReader(rangesReader))
+
+		require.NoError(t, err)
+		require.Same(t, rangesReader, obj.Sections()[0].Reader.RangesReader())
+	})
+
+	t.Run("the sections of the object read with no buffer pool when the option is missing", func(t *testing.T) {
+		obj, err := dataobj.FromBucket(t.Context(), bucket, "obj", 0)
+
+		require.NoError(t, err)
+		require.Nil(t, obj.Sections()[0].Reader.RangesReader().Config().BufferPool)
+	})
+}
+
+func TestFromReaderAt_RangesReader(t *testing.T) {
+	raw := buildObject(t, sectionSpec{typ: logsSectionType, meta: []byte("meta"), data: []byte("data")})
+
+	t.Run("the sections of the object read with the ranges reader of the option", func(t *testing.T) {
+		rangesReader := rangeio.NewRangesReader(rangeio.DefaultConfig())
+
+		obj, err := dataobj.FromReaderAt(bytes.NewReader(raw), int64(len(raw)), dataobj.WithRangesReader(rangesReader))
+
+		require.NoError(t, err)
+		require.Same(t, rangesReader, obj.Sections()[0].Reader.RangesReader())
+	})
+
+	t.Run("the sections of the object read with no buffer pool when the option is missing", func(t *testing.T) {
+		obj, err := dataobj.FromReaderAt(bytes.NewReader(raw), int64(len(raw)))
+
+		require.NoError(t, err)
+		require.Nil(t, obj.Sections()[0].Reader.RangesReader().Config().BufferPool)
+	})
 }
 
 func TestFromBucket_MetadataCache(t *testing.T) {

@@ -203,6 +203,63 @@ func TestServer_SectionsFromIndexRuns(t *testing.T) {
 		}
 	})
 
+	t.Run("reports the checked, pruned and ambiguous sections in the trailer, the counters and the histogram", func(t *testing.T) {
+		for _, test := range []struct {
+			name           string
+			predicates     []*labels.Matcher
+			wantStats      [3]int64
+			wantOutcomes   map[string]float64
+			wantObserved   uint64
+			wantRatioTotal float64
+		}{
+			{
+				name:           "counts the sections that a bloom filter removes as pruned",
+				predicates:     []*labels.Matcher{labels.MustNewMatcher(labels.MatchEqual, "trace_id", "trace-0")},
+				wantStats:      [3]int64{3, 2, 0},
+				wantOutcomes:   map[string]float64{"pruned": 2, "passed_by_ambiguity": 0, "passed_by_bloom": 1},
+				wantObserved:   1,
+				wantRatioTotal: 2.0 / 3.0,
+			},
+			{
+				name:         "counts the sections that have an ambiguous predicate",
+				predicates:   []*labels.Matcher{labels.MustNewMatcher(labels.MatchEqual, "env", "prod")},
+				wantStats:    [3]int64{3, 0, 3},
+				wantOutcomes: map[string]float64{"pruned": 0, "passed_by_ambiguity": 3, "passed_by_bloom": 0},
+				wantObserved: 1,
+			},
+			{
+				name:         "reports no section for a request without an equality predicate",
+				wantOutcomes: map[string]float64{"pruned": 0, "passed_by_ambiguity": 0, "passed_by_bloom": 0},
+			},
+		} {
+			t.Run(test.name, func(t *testing.T) {
+				store, runs := generateFixtures(t, 3, nil)
+				reg := prometheus.NewRegistry()
+				client := startServer(t, gateway.NewServer(store, reg))
+				req := request
+				req.Predicates = test.predicates
+
+				_, stats, err := callSectionsFromIndexRuns(t, client, runs, req)
+
+				require.NoError(t, err)
+				require.Equal(t, test.wantStats, [3]int64{stats.BloomSectionsChecked, stats.BloomSectionsPruned, stats.BloomSectionsAmbiguous})
+				outcomes := bloomOutcomesOf(t, reg)
+				require.Equal(t, test.wantOutcomes, outcomes)
+				var outcomesTotal float64
+				for _, count := range outcomes {
+					outcomesTotal += count
+				}
+				require.Equal(t, float64(stats.BloomSectionsChecked), outcomesTotal, "the outcomes add up to the checked sections")
+				families, err := metrics.NewMetricFamilyMapFromGatherer(reg)
+				require.NoError(t, err)
+				ratio, err := metrics.FindHistogramWithNameAndLabels(families, "loki_dataobj_metastore_gateway_bloom_pruning_ratio")
+				require.NoError(t, err)
+				require.Equal(t, test.wantObserved, ratio.GetSampleCount())
+				require.InDelta(t, test.wantRatioTotal, ratio.GetSampleSum(), 1e-9)
+			})
+		}
+	})
+
 	t.Run("serves a repeated request from the sections resolver cache, and reports its index objects as resolved from the cache", func(t *testing.T) {
 		metastoreReg := prometheus.NewRegistry()
 		store, indexRuns := generateFixtures(t, 3, metastoreReg)
@@ -419,6 +476,29 @@ func callSectionsFromIndexRuns(t *testing.T, client gatewaypb.DataObjMetastoreGa
 		require.NoError(t, err)
 		a.sections = append(a.sections, sections...)
 	}
+}
+
+// bloomOutcomesOf returns the value of each outcome of the bloom sections counter in reg. It returns
+// nil when reg lacks the counter.
+func bloomOutcomesOf(t *testing.T, reg prometheus.Gatherer) map[string]float64 {
+	t.Helper()
+	families, err := reg.Gather()
+	require.NoError(t, err)
+	var outcomes map[string]float64
+	for _, family := range families {
+		if family.GetName() != "loki_dataobj_metastore_gateway_bloom_sections_total" {
+			continue
+		}
+		outcomes = map[string]float64{}
+		for _, metric := range family.GetMetric() {
+			for _, label := range metric.GetLabel() {
+				if label.GetName() == "outcome" {
+					outcomes[label.GetValue()] = metric.GetCounter().GetValue()
+				}
+			}
+		}
+	}
+	return outcomes
 }
 
 // twoObjectRun returns a and b as one run, with the same table of contents path and run ID.

@@ -92,6 +92,16 @@ func testSampleQueryStreamDataObjEquivalence(t *testing.T, viaMetastoreGateway b
 		labels.FromMap(streamLabels("b")).String(): 3.0 / 3600,
 	}
 
+	// Only stream b carries structured metadata, so the section holds a bloom filter for trace_id and
+	// the line-filter query below never reads the metadata column.
+	const (
+		traceID          = "trace-b"
+		metadataQuery    = `sum by (job, app) (count_over_time({job="dataobjit"} | trace_id="` + traceID + `" [1h]))`
+		missingQuery     = `sum by (job, app) (count_over_time({job="dataobjit"} | trace_id="trace-none" [1h]))`
+		streamLabelQuery = `sum by (job, app) (count_over_time({job="dataobjit"} | app="a" [1h]))`
+	)
+	traceMetadata := map[string]string{"trace_id": traceID}
+
 	// runCountQuery and valuesOf return plain errors, not require, so the Eventually loops below can
 	// call them from their own goroutine.
 	runCountQuery := func() (*client.Response, error) {
@@ -120,8 +130,8 @@ func testSampleQueryStreamDataObjEquivalence(t *testing.T, viaMetastoreGateway b
 	require.NoError(t, cliDistributor.PushLogLine("msg=a1 n=10", tsA1, nil, streamLabels("a")))
 	require.NoError(t, cliDistributor.PushLogLine("msg=a2 n=20", tsA2, nil, streamLabels("a")))
 	require.NoError(t, cliDistributor.PushLogLine("msg=a3 n=30", tsA3, nil, streamLabels("a")))
-	require.NoError(t, cliDistributor.PushLogLine("msg=b1 n=1", tsB1, nil, streamLabels("b")))
-	require.NoError(t, cliDistributor.PushLogLine("msg=b2 n=2", tsB2, nil, streamLabels("b")))
+	require.NoError(t, cliDistributor.PushLogLine("msg=b1 n=1", tsB1, traceMetadata, streamLabels("b")))
+	require.NoError(t, cliDistributor.PushLogLine("msg=b2 n=2", tsB2, traceMetadata, streamLabels("b")))
 
 	// Flush to chunks, sync the index, and query, retrying until the result matches. The
 	// querier is store-only, so there's no direct way to check Kafka-consumption completeness;
@@ -233,6 +243,7 @@ func testSampleQueryStreamDataObjEquivalence(t *testing.T, viaMetastoreGateway b
 		}
 		require.Zero(t, store.Dataobj.IndexCompactedObjectsCount, "only the builder writes objects in this cluster")
 		require.Zero(t, store.Dataobj.PostFilterRows)
+		require.Zero(t, store.Dataobj.BloomCheckedSectionsCount, "the query has no equality filter on a name")
 		require.Zero(t, store.Chunk.DecompressedLines)
 	})
 
@@ -295,7 +306,7 @@ func testSampleQueryStreamDataObjEquivalence(t *testing.T, viaMetastoreGateway b
 		require.Zero(t, store.Chunk.DecompressedLines)
 	})
 
-	t.Run("a line-filter query served by data objects returns the matching stream and reports no second-stage bytes because the line column is read first and the fixture holds no other column", func(t *testing.T) {
+	t.Run("a line-filter query served by data objects returns the matching stream and reports no second-stage bytes because the line column is read first and the matching stream holds no structured metadata", func(t *testing.T) {
 		resp, err := cliFrontend.RunQuery(ctx, `sum by (job, app) (count_over_time({job="dataobjit"} |= "a" [1h]))`)
 		require.NoError(t, err)
 
@@ -308,6 +319,60 @@ func testSampleQueryStreamDataObjEquivalence(t *testing.T, viaMetastoreGateway b
 		require.Positive(t, dataobjStats.PrePredicateDecompressedBytes)
 		require.Zero(t, dataobjStats.PostPredicateDecompressedBytes)
 		require.Positive(t, dataobjStats.SectionsResolutionMaxTime)
+	})
+
+	t.Run("a structured metadata filter on a value that the objects hold returns its stream and reports checked sections that the bloom filters kept", func(t *testing.T) {
+		if !viaMetastoreGateway {
+			t.Skip("only the metastore gateway reports the bloom stats")
+		}
+
+		resp, err := cliFrontend.RunQuery(ctx, metadataQuery)
+		require.NoError(t, err)
+
+		counts, err := valuesOf(resp)
+		require.NoError(t, err)
+		require.Equal(t, map[string]float64{labels.FromMap(streamLabels("b")).String(): 2}, counts)
+
+		dataobjStats := resp.Data.Statistics.Querier.Store.Dataobj
+		require.Positive(t, dataobjStats.BloomCheckedSectionsCount)
+		require.Less(t, dataobjStats.BloomPrunedSectionsCount, dataobjStats.BloomCheckedSectionsCount)
+		require.Zero(t, dataobjStats.BloomAmbiguousSectionsCount)
+	})
+
+	t.Run("a structured metadata filter on a value that no object holds returns nothing and reports every checked section as pruned", func(t *testing.T) {
+		if !viaMetastoreGateway {
+			t.Skip("only the metastore gateway reports the bloom stats")
+		}
+
+		resp, err := cliFrontend.RunQuery(ctx, missingQuery)
+		require.NoError(t, err)
+
+		counts, err := valuesOf(resp)
+		require.NoError(t, err)
+		require.Empty(t, counts)
+
+		dataobjStats := resp.Data.Statistics.Querier.Store.Dataobj
+		require.Positive(t, dataobjStats.BloomCheckedSectionsCount)
+		require.Equal(t, dataobjStats.BloomCheckedSectionsCount, dataobjStats.BloomPrunedSectionsCount)
+		require.Zero(t, dataobjStats.BloomAmbiguousSectionsCount)
+	})
+
+	t.Run("a filter on a stream label returns its stream and reports its checked sections as ambiguous because the bloom filters hold no stream labels", func(t *testing.T) {
+		if !viaMetastoreGateway {
+			t.Skip("only the metastore gateway reports the bloom stats")
+		}
+
+		resp, err := cliFrontend.RunQuery(ctx, streamLabelQuery)
+		require.NoError(t, err)
+
+		counts, err := valuesOf(resp)
+		require.NoError(t, err)
+		require.Equal(t, map[string]float64{labels.FromMap(streamLabels("a")).String(): 3}, counts)
+
+		dataobjStats := resp.Data.Statistics.Querier.Store.Dataobj
+		require.Positive(t, dataobjStats.BloomCheckedSectionsCount)
+		require.Positive(t, dataobjStats.BloomAmbiguousSectionsCount)
+		require.Zero(t, dataobjStats.BloomPrunedSectionsCount)
 	})
 
 	t.Run("after the queries the querier counts object-store requests and bytes for the metastore and the streams reader, and none under the other component label", func(t *testing.T) {
@@ -335,7 +400,7 @@ func testSampleQueryStreamDataObjEquivalence(t *testing.T, viaMetastoreGateway b
 		require.Zero(t, seriesValue(bytes, "component", "other"))
 	})
 
-	t.Run("the querier calls the metastore gateway for the queries, and no call fails", func(t *testing.T) {
+	t.Run("the querier calls the metastore gateway for the queries, no call fails, and the gateway counts the bloom outcomes of the sections", func(t *testing.T) {
 		if !viaMetastoreGateway {
 			t.Skip("the querier reads the index objects itself")
 		}
@@ -363,5 +428,15 @@ func testSampleQueryStreamDataObjEquivalence(t *testing.T, viaMetastoreGateway b
 		served := series("loki_dataobj_metastore_gateway_requests_total", "code", "OK")
 		require.Len(t, served, 1)
 		require.Positive(t, served[0])
+
+		for _, outcome := range []string{"pruned", "passed_by_ambiguity", "passed_by_bloom"} {
+			sections := series("loki_dataobj_metastore_gateway_bloom_sections_total", "outcome", outcome)
+			require.Len(t, sections, 1, "series of the %s outcome", outcome)
+			require.Positive(t, sections[0], "sections with the %s outcome", outcome)
+		}
+
+		ratios := dskit_metrics.FindMetricsInFamilyMatchingLabels(families["loki_dataobj_metastore_gateway_bloom_pruning_ratio"])
+		require.Len(t, ratios, 1)
+		require.Positive(t, ratios[0].GetHistogram().GetSampleCount())
 	})
 }
