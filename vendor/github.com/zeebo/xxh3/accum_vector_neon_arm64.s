@@ -1,3 +1,5 @@
+//go:build !purego && !tinygo
+
 #include "textflag.h"
 
 DATA prime_neon<>+0(SB)/4, $0x9e3779b1
