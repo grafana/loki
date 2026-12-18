@@ -13,13 +13,20 @@ import (
 	util_log "github.com/grafana/loki/v3/pkg/util/log"
 )
 
+// splittableVectorOp lists the vector aggregations that a split range aggregation can sit under.
+// Only one whose operator matches the merge operator is pushed down into the split parts (see
+// rangeMergeOps). The others run once, after the parts are merged, so they see the same values as
+// without splitting.
 var splittableVectorOp = map[string]struct{}{
 	syntax.OpTypeSum:      {},
 	syntax.OpTypeCount:    {},
 	syntax.OpTypeMax:      {},
 	syntax.OpTypeMin:      {},
 	syntax.OpTypeAvg:      {},
+	syntax.OpTypeStddev:   {},
+	syntax.OpTypeStdvar:   {},
 	syntax.OpTypeTopK:     {},
+	syntax.OpTypeBottomK:  {},
 	syntax.OpTypeSort:     {},
 	syntax.OpTypeSortDesc: {},
 }

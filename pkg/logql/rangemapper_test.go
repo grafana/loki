@@ -728,6 +728,57 @@ func Test_SplitRangeVectorMapping(t *testing.T) {
 			)`,
 			3,
 		},
+		// stddev, stdvar and bottomk never match a merge operator, so they are not pushed down.
+		// They run once, after the merge.
+		{
+			`stddev(count_over_time({app="foo"}[3m]))`,
+			`stddev(
+				sum without () (
+					   downstream<count_over_time({app="foo"}[1m] offset 2m0s), shard=<nil>>
+					++ downstream<count_over_time({app="foo"}[1m] offset 1m0s), shard=<nil>>
+					++ downstream<count_over_time({app="foo"}[1m]), shard=<nil>>
+				)
+			)`,
+			3,
+		},
+		{
+			`stdvar by (app) (max_over_time({app="foo"} | unwrap bar [3m]))`,
+			`stdvar by (app) (
+				max without () (
+					   downstream<max_over_time({app="foo"} | unwrap bar [1m] offset 2m0s), shard=<nil>>
+					++ downstream<max_over_time({app="foo"} | unwrap bar [1m] offset 1m0s), shard=<nil>>
+					++ downstream<max_over_time({app="foo"} | unwrap bar [1m]), shard=<nil>>
+				)
+			)`,
+			3,
+		},
+		{
+			`bottomk(2, count_over_time({app="foo"}[3m])) * 2`,
+			`(
+				bottomk(2,
+					sum without () (
+						   downstream<count_over_time({app="foo"}[1m] offset 2m0s), shard=<nil>>
+						++ downstream<count_over_time({app="foo"}[1m] offset 1m0s), shard=<nil>>
+						++ downstream<count_over_time({app="foo"}[1m]), shard=<nil>>
+					)
+				) * 2
+			)`,
+			3,
+		},
+		// The inner sum still pushes down.
+		{
+			`stddev(sum by (app) (count_over_time({app="foo"}[3m])))`,
+			`stddev(
+				sum by (app) (
+					sum without () (
+						   downstream<sum by (app) (count_over_time({app="foo"}[1m] offset 2m0s)), shard=<nil>>
+						++ downstream<sum by (app) (count_over_time({app="foo"}[1m] offset 1m0s)), shard=<nil>>
+						++ downstream<sum by (app) (count_over_time({app="foo"}[1m])), shard=<nil>>
+					)
+				)
+			)`,
+			3,
+		},
 		{
 			`max(sum_over_time({app="foo"} | unwrap bar [3m]))`,
 			`max(
@@ -1943,12 +1994,8 @@ func Test_SplitRangeVectorMapping_Noop(t *testing.T) {
 		},
 		// unsplittable vector aggregation in binary expression with literal RHS
 		{
-			`stddev(count_over_time({app="foo"}[3m])) * 2`,
-			`(stddev(count_over_time({app="foo"}[3m])) * 2)`,
-		},
-		{
-			`bottomk(2, count_over_time({app="foo"}[3m])) * 2`,
-			`(bottomk(2, count_over_time({app="foo"}[3m])) * 2)`,
+			`approx_topk(2, count_over_time({app="foo"}[3m])) * 2`,
+			`(approx_topk(2, count_over_time({app="foo"}[3m])) * 2)`,
 		},
 
 		// should be noop if literal expression

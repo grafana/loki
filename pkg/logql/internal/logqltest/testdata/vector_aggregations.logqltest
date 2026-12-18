@@ -1209,6 +1209,50 @@ eval instant at 60s bottomk(1, count_over_time({app=~"foo|bar"} |~".+bar" [1m]))
   {app="bar", pod="a"} 15
   {app="bar", pod="b"} 30
 
+# stddev(), stdvar() and bottomk() over data that is uneven across the 20s split parts of
+# (0s, 60s]. a logs 3, 1 and 0 lines in the parts, and b logs 1, 5 and 1. They must run on the
+# merged counts (a=4, b=7), not on each part.
+clear
+load
+  {app="a"} "line" @ 2s  [repeat every 2s for 3]
+  {app="a"} "line" @ 30s
+  {app="b"} "line" @ 10s
+  {app="b"} "line" @ 22s [repeat every 2s for 5]
+  {app="b"} "line" @ 50s
+  {app="noise"} "line" @ 30s
+
+# At 40s, the window (-20s, 40s] holds a=4 and b=6.
+eval instant at 60s stddev(count_over_time({app=~"a|b"}[1m]))
+  {} 1.5
+eval range from 40s to 60s step 20s stddev(count_over_time({app=~"a|b"}[1m]))   # overlapping
+  {} 1 1.5
+eval range from 60s to 120s step 60s stddev(count_over_time({app=~"a|b"}[1m]))  # non-overlapping
+  {} 1.5 _
+eval instant at 60s stddev(count_over_time({app=~"a|b"}[1m])) * 2
+  {} 3
+eval range from 40s to 60s step 20s stddev(count_over_time({app=~"a|b"}[1m])) * 2  # overlapping
+  {} 2 3
+eval instant at 60s stddev(sum by (app) (count_over_time({app=~"a|b"}[1m])))
+  {} 1.5
+eval range from 40s to 60s step 20s stddev(sum by (app) (count_over_time({app=~"a|b"}[1m])))  # overlapping
+  {} 1 1.5
+eval instant at 60s stdvar(count_over_time({app=~"a|b"}[1m]))
+  {} 2.25
+eval range from 40s to 60s step 20s stdvar(count_over_time({app=~"a|b"}[1m]))   # overlapping
+  {} 1 2.25
+eval range from 60s to 120s step 60s stdvar(count_over_time({app=~"a|b"}[1m]))  # non-overlapping
+  {} 2.25 _
+eval instant at 60s bottomk(1, count_over_time({app=~"a|b"}[1m]))
+  {app="a"} 4
+eval range from 40s to 60s step 20s bottomk(1, count_over_time({app=~"a|b"}[1m]))   # overlapping
+  {app="a"} 4 4
+eval range from 60s to 120s step 60s bottomk(1, count_over_time({app=~"a|b"}[1m]))  # non-overlapping
+  {app="a"} 4 _
+eval instant at 60s bottomk(1, count_over_time({app=~"a|b"}[1m])) * 2
+  {app="a"} 8
+eval range from 40s to 60s step 20s bottomk(1, count_over_time({app=~"a|b"}[1m])) * 2  # overlapping
+  {app="a"} 8 8
+
 # bottomk() grouping on structured metadata. bottomk() selects rather than aggregates, so the
 # winning series keeps its full label set either way; grouping decides only which series
 # compete against which.
