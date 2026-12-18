@@ -287,6 +287,13 @@ func (b *Builder) TimeRange() dataobj.TimeRange {
 	}
 }
 
+// SetRevision sets the revision that the next flushed object stores. Reset
+// and Flush clear it. A Flush that returns ErrBuilderEmpty does not clear it.
+// See [dataobj.Builder.SetRevision].
+func (b *Builder) SetRevision(revision uint64) {
+	b.builder.SetRevision(revision)
+}
+
 // Flush flushes all buffered data to the buffer provided. Calling Flush can result
 // in a no-op if there is no buffered data to flush.
 //

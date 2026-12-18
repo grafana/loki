@@ -111,6 +111,65 @@ func TestBuilder_SizeLeveledCompaction(t *testing.T) {
 	})
 }
 
+func TestBuilder_SetRevision(t *testing.T) {
+	flush := func(t *testing.T, builder *dataobj.Builder) *dataobj.Object {
+		t.Helper()
+		require.NoError(t, builder.Append(fakeSectionBuilder{
+			SectionType: dataobj.SectionType{Namespace: "github.com/grafana/loki", Kind: "logs"},
+		}))
+		obj, closer, err := builder.Flush()
+		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, closer.Close()) })
+		return obj
+	}
+	objectBytes := func(t *testing.T, obj *dataobj.Object) []byte {
+		t.Helper()
+		r, err := obj.Reader(t.Context())
+		require.NoError(t, err)
+		defer r.Close()
+		data, err := io.ReadAll(r)
+		require.NoError(t, err)
+		return data
+	}
+
+	t.Run("object reports revision 0 when the builder sets none", func(t *testing.T) {
+		require.Zero(t, flush(t, dataobj.NewBuilder(nil)).Revision())
+	})
+
+	t.Run("object reports the revision that the builder set", func(t *testing.T) {
+		builder := dataobj.NewBuilder(nil)
+		builder.SetRevision(7)
+
+		require.Equal(t, uint64(7), flush(t, builder).Revision())
+	})
+
+	t.Run("the next object reports revision 0 after a flush", func(t *testing.T) {
+		builder := dataobj.NewBuilder(nil)
+		builder.SetRevision(7)
+		flush(t, builder)
+
+		require.Zero(t, flush(t, builder).Revision())
+	})
+
+	t.Run("the next object reports revision 0 after a reset", func(t *testing.T) {
+		builder := dataobj.NewBuilder(nil)
+		builder.SetRevision(7)
+		builder.Reset()
+
+		require.Zero(t, flush(t, builder).Revision())
+	})
+
+	t.Run("objects with the same sections and different revisions have different bytes", func(t *testing.T) {
+		builder := dataobj.NewBuilder(nil)
+		builder.SetRevision(1)
+		first := objectBytes(t, flush(t, builder))
+		builder.SetRevision(2)
+		second := objectBytes(t, flush(t, builder))
+
+		require.NotEqual(t, first, second)
+	})
+}
+
 // Buffered sections are released by whoever owns them when the builder is done
 // with them: the returned closer after a successful flush, the builder itself
 // on every other path.

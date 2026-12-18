@@ -102,7 +102,7 @@ require (
 	github.com/sony/gobreaker/v2 v2.4.0
 	github.com/spf13/afero v1.16.1
 	github.com/stretchr/testify v1.12.1
-	github.com/thanos-io/objstore v0.0.0-20261030234810-710b1835d118
+	github.com/thanos-io/objstore v0.0.0-20261217161244-1bfee7d095b3
 	github.com/tjhop/slog-gokit v0.2.0
 	github.com/twmb/franz-go v1.22.2
 	github.com/twmb/franz-go/pkg/kadm v1.18.0
@@ -414,8 +414,6 @@ replace github.com/grafana/loki/pkg/push => ./pkg/push
 
 // leodido fork his project to continue support
 replace github.com/influxdata/go-syslog/v3 => github.com/leodido/go-syslog/v4 v4.6.0
-
-replace github.com/thanos-io/objstore => github.com/grafana/objstore v0.0.0-20261110104038-705ddbfb2bf3
 
 // Pinned so franz-go only changes on purpose. ApiVersions is capped at v4 for
 // WarpStream, see pkg/kafka/versions.go.

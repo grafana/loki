@@ -145,7 +145,7 @@ func TestSweeper_Sweep(t *testing.T) {
 		storeAnyReachableIndex(t, files)
 		files.put(t, "objects/tenants/a/00/orphan", notADataObject, old)
 		storeFileList(t, files, FileList{Tenant: "a", CreatedAt: stale, Paths: []string{"objects/tenants/a/00/orphan"}})
-		bucket := &malformedOnReplaceBucket{fileBucket: files}
+		bucket := &malformedOnReplaceBucket{fileBucket: files, listPath: FileList{Tenant: "a"}.Path()}
 		sweeper, logs := newLoggedSweeper(t, bucket)
 
 		result, err := sweeper.Sweep(t.Context(), "a", now)
@@ -472,15 +472,31 @@ func storeReachableIndex(t *testing.T, bucket fileBucket, tenant, indexPath stri
 	}))
 }
 
-// malformedOnReplaceBucket gives the GetAndReplace callback a stored object
-// that is not a file list, so that every write of a file list fails.
+// malformedOnReplaceBucket gives bucket.GetAndReplace a stored object at
+// listPath that is not a file list, so that every write of a file list fails.
+//
+// bucket.GetAndReplace reads the object version before the object. The
+// bucket returns the malformed object only from a Get of listPath that follows
+// an Attributes call of listPath. Other reads of the list get the stored list.
+//
+// malformedOnReplaceBucket is not safe for concurrent use.
 type malformedOnReplaceBucket struct {
 	fileBucket
+	listPath  string
+	replacing bool
 }
 
-func (*malformedOnReplaceBucket) GetAndReplace(_ context.Context, _ string, fn func(io.ReadCloser) (io.ReadCloser, error)) error {
-	_, err := fn(io.NopCloser(strings.NewReader("not gzip")))
-	return err
+func (b *malformedOnReplaceBucket) Attributes(ctx context.Context, name string) (objstore.ObjectAttributes, error) {
+	b.replacing = name == b.listPath
+	return b.fileBucket.Attributes(ctx, name)
+}
+
+func (b *malformedOnReplaceBucket) Get(ctx context.Context, name string) (io.ReadCloser, error) {
+	if name == b.listPath && b.replacing {
+		b.replacing = false
+		return io.NopCloser(strings.NewReader("not gzip")), nil
+	}
+	return b.fileBucket.Get(ctx, name)
 }
 
 // failingIterBucket fails every Iter call, which the ToC walk uses to list

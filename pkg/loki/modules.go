@@ -2450,7 +2450,7 @@ func (t *Loki) getDataObjBucket(clientName string, readHedging hedging.Config) (
 	}
 
 	if t.Cfg.DataObj.StorageBucketPrefix != "" {
-		objstoreBucket = objstore.NewPrefixedBucket(objstoreBucket, t.Cfg.DataObj.StorageBucketPrefix)
+		objstoreBucket = bucket.NewPrefixedBucket(objstoreBucket, t.Cfg.DataObj.StorageBucketPrefix)
 	}
 
 	return objstoreBucket, nil

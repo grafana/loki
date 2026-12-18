@@ -104,6 +104,16 @@ func WithSizeLeveledCompaction(c SizeLeveledCompaction) BuilderOption {
 	return func(cfg *builderConfig) { cfg.sizeLeveled = &c }
 }
 
+// SetRevision sets the revision that the next flushed object stores in its
+// file metadata. [Builder.Flush] and [Builder.Reset] clear it, so each object
+// of a reused builder needs its own call.
+//
+// A writer that replaces an object in place stores a larger revision than the
+// object that it replaces, so the bytes of the object never repeat.
+func (b *Builder) SetRevision(revision uint64) {
+	b.encoder.revision = revision
+}
+
 // Append flushes a [SectionBuilder], buffering its data and metadata into b.
 // The object lists sections in the order of Append calls, except that
 // [WithPrioritySections] moves sections of the given types first.

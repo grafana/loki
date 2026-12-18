@@ -321,6 +321,13 @@ func (o *Object) Tenant() (string, error) {
 	return tenants[0], nil
 }
 
+// Revision returns the revision that the writer of o set with
+// [Builder.SetRevision]. It returns 0 for an object without a revision,
+// including every object that an older version wrote.
+func (o *Object) Revision() uint64 {
+	return o.metadata.GetRevision()
+}
+
 // SizeLeveledCompaction returns where the size-leveled compaction strategy
 // placed the object. Level 0 means that no compaction placed the object.
 //
