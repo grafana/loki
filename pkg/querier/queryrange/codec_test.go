@@ -2367,7 +2367,7 @@ func (badResponse) Reset()                                                 {}
 func (badResponse) String() string                                         { return "noop" }
 func (badResponse) ProtoMessage()                                          {}
 func (badResponse) GetHeaders() []*queryrangebase.PrometheusResponseHeader { return nil }
-func (b badResponse) WithHeaders([]queryrangebase.PrometheusResponseHeader) queryrangebase.Response {
+func (b badResponse) WithHeaders([]*queryrangebase.PrometheusResponseHeader) queryrangebase.Response {
 	return b
 }
 func (badResponse) SetHeader(string, string) {}

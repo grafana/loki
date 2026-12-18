@@ -1241,7 +1241,7 @@ func decodeResponseJSONFrom(buf []byte, req queryrangebase.Request, headers http
 						ResultType: loghttp.ResultTypeMatrix,
 						Result:     toProtoMatrix(resp.Data.Result.(loghttp.Matrix)),
 					},
-					Headers:  convertPrometheusResponseHeadersToPointers(httpResponseHeadersToPromResponseHeaders(headers)),
+					Headers:  httpResponseHeadersToPromResponseHeaders(headers),
 					Warnings: resp.Warnings,
 				},
 				Statistics: resp.Data.Statistics,
@@ -1283,7 +1283,7 @@ func decodeResponseJSONFrom(buf []byte, req queryrangebase.Request, headers http
 						ResultType: loghttp.ResultTypeVector,
 						Result:     toProtoVector(resp.Data.Result.(loghttp.Vector)),
 					},
-					Headers:  convertPrometheusResponseHeadersToPointers(httpResponseHeadersToPromResponseHeaders(headers)),
+					Headers:  httpResponseHeadersToPromResponseHeaders(headers),
 					Warnings: resp.Warnings,
 				},
 				Statistics: resp.Data.Statistics,
@@ -1296,7 +1296,7 @@ func decodeResponseJSONFrom(buf []byte, req queryrangebase.Request, headers http
 						ResultType: loghttp.ResultTypeScalar,
 						Result:     toProtoScalar(resp.Data.Result.(loghttp.Scalar)),
 					},
-					Headers:  convertPrometheusResponseHeadersToPointers(httpResponseHeadersToPromResponseHeaders(headers)),
+					Headers:  httpResponseHeadersToPromResponseHeaders(headers),
 					Warnings: resp.Warnings,
 				},
 				Statistics: resp.Data.Statistics,
@@ -2302,10 +2302,10 @@ func (p paramsDetectedFieldsWrapper) CachingOptions() resultscache.CachingOption
 	return resultscache.CachingOptions{}
 }
 
-func httpResponseHeadersToPromResponseHeaders(httpHeaders http.Header) []queryrangebase.PrometheusResponseHeader {
-	var promHeaders []queryrangebase.PrometheusResponseHeader
+func httpResponseHeadersToPromResponseHeaders(httpHeaders http.Header) []*queryrangebase.PrometheusResponseHeader {
+	var promHeaders []*queryrangebase.PrometheusResponseHeader
 	for h, hv := range httpHeaders {
-		promHeaders = append(promHeaders, queryrangebase.PrometheusResponseHeader{Name: h, Values: hv})
+		promHeaders = append(promHeaders, &queryrangebase.PrometheusResponseHeader{Name: h, Values: hv})
 	}
 
 	return promHeaders
