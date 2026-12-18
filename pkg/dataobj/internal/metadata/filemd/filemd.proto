@@ -33,8 +33,8 @@ message Metadata {
   // gives each replacement a new version, also where the version is a hash of
   // the content.
   //
-  // Zero, and absent, on objects that are never replaced and on objects that
-  // an older version wrote.
+  // Zero, and absent, on the first version of an object, on objects that are
+  // never replaced, and on objects that an older version wrote.
   uint64 revision = 6;
 }
 

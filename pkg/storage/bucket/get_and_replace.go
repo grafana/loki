@@ -14,9 +14,8 @@ import (
 )
 
 // ErrConditionalWriteUnsupported means that GetAndReplace cannot detect a
-// concurrent writer for the object. Either the bucket does not support the
-// IfMatch and IfNotExists upload options, or it keeps no version for the
-// object.
+// concurrent writer for the object. Either the bucket lacks the IfMatch or the
+// IfNotExists upload option, or it keeps no version for the object.
 var ErrConditionalWriteUnsupported = errors.New("bucket does not support conditional writes")
 
 // errObjectChanged marks an error of GetAndReplace that means another writer
@@ -37,6 +36,10 @@ var errObjectChanged = errors.New("object changed after it was read")
 // GetAndReplace returns an error that wraps ErrConditionalWriteUnsupported and
 // does not call replace.
 //
+// On the filesystem bucket, a write that overlaps another upload of the same
+// object fails with an error that is not a conflict. The caller can retry it
+// like any other error.
+//
 // GetAndReplace reads the version of the object before the object itself. A
 // write between the two reads then makes the conditional write fail, so the
 // write never drops a change that replace did not see.
@@ -48,9 +51,7 @@ var errObjectChanged = errors.New("object changed after it was read")
 //
 // To prevent this, a caller must make the content of the object differ after
 // every write. For example, it can store a value that increases on every
-// write, such as a counter or a creation time that must always grow. The file
-// lists of the deletion sweep do this with their creation time, and the ToC
-// writer with the revision in the file metadata of the ToC.
+// write, such as a counter or a creation time that must always grow.
 //
 // The filesystem bucket stores the version of an object as a checksum in an
 // extended attribute. Some objects lack that attribute. The first write to
@@ -106,7 +107,7 @@ func GetAndReplace(ctx context.Context, bkt objstore.Bucket, name string, replac
 
 // isConditionNotMet reports whether err is an upload that bkt rejected
 // because its condition did not hold. It also accepts the conflict errors of
-// the S3 and GCS clients that the IsConditionNotMetErr method of bkt misses.
+// the S3 client that the IsConditionNotMetErr method of bkt misses.
 //
 // The filesystem bucket also reports fs.ErrExist as a failed condition. It
 // returns that error when the swap file of another upload exists. A crashed

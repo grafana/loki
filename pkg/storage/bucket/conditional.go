@@ -22,8 +22,8 @@ func IsConditionalWriteConflict(err error) bool {
 // isStoreConflict reports whether err is an error of the S3 or GCS client that
 // rejects a conditional write.
 //
-// It accepts more errors than the IsConditionNotMetErr method of these
-// buckets. S3 also rejects a conditional write with a 409
+// For S3, it accepts more errors than the IsConditionNotMetErr method of the
+// bucket. S3 also rejects a conditional write with a 409
 // ConditionalRequestConflict while another conditional write to the same key
 // runs. Some S3-compatible stores send a 412 with another error code.
 func isStoreConflict(err error) bool {

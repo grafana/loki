@@ -42,8 +42,8 @@ type Metadata struct {
 	// gives each replacement a new version, also where the version is a hash of
 	// the content.
 	//
-	// Zero, and absent, on objects that are never replaced and on objects that
-	// an older version wrote.
+	// Zero, and absent, on the first version of an object, on objects that are
+	// never replaced, and on objects that an older version wrote.
 	Revision uint64 `protobuf:"varint,6,opt,name=revision,proto3" json:"revision,omitempty"`
 }
 
