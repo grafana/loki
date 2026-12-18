@@ -87,7 +87,7 @@ func (s *Service) createKafkaClient() (*kgo.Client, error) {
 	opts = append(opts, kgo.Balancers(balancer))
 
 	// Static membership is what keeps pod restarts from triggering rebalances.
-	// kfake rejects InstanceID, so unit tests opt out via the unexported flag.
+	// Unit tests opt out via the unexported flag.
 	if !s.cfg.disableStaticMembership {
 		opts = append(opts, kgo.InstanceID(s.cfg.Kafka.InstanceID))
 	}

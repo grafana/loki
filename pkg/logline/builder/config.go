@@ -298,9 +298,7 @@ type Config struct {
 	WaitRingPopulatedTimeout time.Duration `yaml:"wait_ring_populated_timeout"`
 
 	// disableStaticMembership skips kgo.InstanceID when creating the Kafka
-	// client. It exists solely because kfake (the in-memory Kafka used by
-	// unit tests) rejects every JoinGroup that carries an InstanceID with
-	// INVALID_GROUP_ID. Tests set this to true; production code must not.
+	// client. Tests set this to true; production code must not.
 	disableStaticMembership bool `yaml:"-"`
 }
 
