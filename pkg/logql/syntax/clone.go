@@ -282,6 +282,8 @@ func cloneLabelFilterer(filter log.LabelFilterer) log.LabelFilterer {
 		return copied
 	case *log.IPLabelFilter:
 		return log.NewIPLabelFilter(concrete.Pattern, concrete.Label, concrete.Ty)
+	case *log.MACLabelFilter:
+		return log.NewMACLabelFilter(concrete.Pattern, concrete.Label, concrete.Ty)
 	}
 	return nil
 }

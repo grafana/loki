@@ -533,6 +533,25 @@ var ParseTestCases = []struct {
 		),
 	},
 	{
+		in: `{foo="bar", mac="x"} |= mac("d0:94:62:f8:eb:33") != mac("00:11:22:33:44:55") | logfmt | mac="d0:94:62:f8:eb:33" | hwaddr=mac("D0-94-62-F8-EB-33") | peer!=mac("d094.62f8.eb33")`,
+		exp: newPipelineExpr(
+			newMatcherExpr([]*labels.Matcher{
+				mustNewMatcher(labels.MatchEqual, "foo", "bar"),
+				mustNewMatcher(labels.MatchEqual, "mac", "x"),
+			}),
+			MultiStageExpr{
+				newNestedLineFilterExpr(
+					newLineFilterExpr(log.LineMatchEqual, OpFilterMAC, "d0:94:62:f8:eb:33"),
+					newLineFilterExpr(log.LineMatchNotEqual, OpFilterMAC, "00:11:22:33:44:55"),
+				),
+				newLogfmtParserExpr(nil),
+				newLabelFilterExpr(log.NewStringLabelFilter(mustNewMatcher(labels.MatchEqual, "mac", "d0:94:62:f8:eb:33"))),
+				newLabelFilterExpr(log.NewMACLabelFilter("D0-94-62-F8-EB-33", "hwaddr", log.LabelFilterEqual)),
+				newLabelFilterExpr(log.NewMACLabelFilter("d094.62f8.eb33", "peer", log.LabelFilterNotEqual)),
+			},
+		),
+	},
+	{
 		in: `{foo="bar"} |= ip("123.123.123.123")|= "baz"`,
 		exp: newPipelineExpr(
 			newMatcherExpr([]*labels.Matcher{mustNewMatcher(labels.MatchEqual, "foo", "bar")}),
@@ -1136,7 +1155,7 @@ var ParseTestCases = []struct {
 
 	{
 		in:  `{foo="bar"} |~`,
-		err: logqlerr.NewParseError("syntax error: unexpected $end, expecting STRING or ip", 1, 15),
+		err: logqlerr.NewParseError("syntax error: unexpected $end, expecting STRING or ip or MAC", 1, 15),
 	},
 
 	{

@@ -857,6 +857,8 @@ func newLineFilterer(f LineFilter) (log.Filterer, error) {
 		return log.NewFilter(f.Match, f.Ty)
 	case OpFilterIP:
 		return log.NewIPLineFilter(f.Match, f.Ty)
+	case OpFilterMAC:
+		return log.NewMACLineFilter(f.Match, f.Ty)
 	default:
 		return nil, fmt.Errorf("unknown line filter op %q", f.Op)
 	}
@@ -1015,6 +1017,8 @@ func (e *LabelFilterExpr) Accept(v RootVisitor) { v.VisitLabelFilter(e) }
 func (e *LabelFilterExpr) Stage() (log.Stage, error) {
 	switch f := e.LabelFilterer.(type) {
 	case *log.IPLabelFilter:
+		return f, f.PatternError()
+	case *log.MACLabelFilter:
 		return f, f.PatternError()
 	case *log.NoopLabelFilter:
 		return log.NoopStage, nil
@@ -1345,6 +1349,12 @@ func mustNewIPLabelFilter(pattern, name string, t log.LabelFilterType) log.Label
 	return f
 }
 
+func mustNewMACLabelFilter(pattern, name string, t log.LabelFilterType) log.LabelFilterer {
+	f := log.NewMACLabelFilter(pattern, name, t)
+	mustNotCompareReservedErrorLabel(name, f)
+	return f
+}
+
 // mustNotCompareReservedErrorLabel panics if name is __error__ or
 // __error_details__.
 func mustNotCompareReservedErrorLabel(name string, filter fmt.Stringer) {
@@ -1567,7 +1577,8 @@ const (
 	OpLabelReplace = "label_replace"
 
 	// function filters
-	OpFilterIP = "ip"
+	OpFilterIP  = "ip"
+	OpFilterMAC = "mac"
 
 	// drop labels
 	OpDrop = "drop"
