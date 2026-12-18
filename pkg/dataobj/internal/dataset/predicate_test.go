@@ -58,6 +58,7 @@ func TestWalkPredicateColumn(t *testing.T) {
 		{"visits the column of an equal predicate", onA, []dataset.Column{a}},
 		{"visits the column of a func predicate", onB, []dataset.Column{b}},
 		{"visits the column of an in predicate", dataset.InPredicate{Column: a}, []dataset.Column{a}},
+		{"visits the column of an in int64 ranges predicate", dataset.InInt64RangesPredicate{Column: a}, []dataset.Column{a}},
 		{"visits the column of a greater than predicate", dataset.GreaterThanPredicate{Column: a}, []dataset.Column{a}},
 		{"visits the column of a less than predicate", dataset.LessThanPredicate{Column: a}, []dataset.Column{a}},
 		{"visits the column of a greater than or equal predicate", dataset.GreaterThanOrEqualPredicate{Column: a}, []dataset.Column{a}},
@@ -81,6 +82,176 @@ func TestWalkPredicateColumn(t *testing.T) {
 		type unsupportedPredicate struct{ dataset.TruePredicate }
 
 		require.Panics(t, func() { collect(unsupportedPredicate{}) })
+	})
+}
+
+func TestNewInt64RangeSet(t *testing.T) {
+	r := func(start, end int64) dataset.Int64Range { return dataset.Int64Range{Start: start, End: end} }
+
+	for _, tc := range []struct {
+		name string
+		in   []dataset.Int64Range
+		want []dataset.Int64Range
+	}{
+		{"returns no range for no range", nil, nil},
+		{"sorts the ranges by start", []dataset.Int64Range{r(30, 40), r(10, 20)}, []dataset.Int64Range{r(10, 20), r(30, 40)}},
+		{"merges overlapping ranges", []dataset.Int64Range{r(10, 25), r(20, 30)}, []dataset.Int64Range{r(10, 30)}},
+		{"merges touching ranges", []dataset.Int64Range{r(10, 20), r(20, 30)}, []dataset.Int64Range{r(10, 30)}},
+		{"merges a range that contains another", []dataset.Int64Range{r(10, 50), r(20, 30)}, []dataset.Int64Range{r(10, 50)}},
+		{"keeps ranges that leave a gap", []dataset.Int64Range{r(10, 20), r(21, 30)}, []dataset.Int64Range{r(10, 20), r(21, 30)}},
+		{"drops empty and inverted ranges", []dataset.Int64Range{r(10, 10), r(30, 20), r(40, 50)}, []dataset.Int64Range{r(40, 50)}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require.Equal(t, tc.want, slices.Collect(dataset.NewInt64RangeSet(tc.in).Iter()))
+		})
+	}
+
+	t.Run("leaves the caller's slice unchanged", func(t *testing.T) {
+		in := []dataset.Int64Range{r(30, 40), r(10, 35)}
+		dataset.NewInt64RangeSet(in)
+		require.Equal(t, []dataset.Int64Range{r(30, 40), r(10, 35)}, in)
+	})
+
+	t.Run("holds no range in the zero value", func(t *testing.T) {
+		require.Zero(t, dataset.Int64RangeSet{}.Len())
+	})
+}
+
+func TestInt64RangeSetOverlaps(t *testing.T) {
+	set := dataset.NewInt64RangeSet([]dataset.Int64Range{{Start: 10, End: 20}, {Start: 30, End: 40}})
+
+	tests := []struct {
+		name   string
+		lo, hi int64
+		want   bool
+	}{
+		{"an interval inside a range overlaps", 12, 15, true},
+		{"an interval that starts below a range and ends inside it overlaps", 5, 12, true},
+		{"an interval that starts inside a range and ends above it overlaps", 15, 25, true},
+		{"an interval that holds two ranges overlaps", 0, 100, true},
+		{"an interval that spans a gap between two ranges overlaps", 15, 35, true},
+		{"an interval whose upper bound is the start of a range overlaps", 0, 10, true},
+		{"an interval whose lower bound is the last value of a range overlaps", 19, 25, true},
+		{"an interval whose upper bound is the start of the next range overlaps", 25, 30, true},
+		{"a single value at the last value of a range overlaps", 39, 39, true},
+		{"an interval whose lower bound is the end of a range does not overlap", 20, 25, false},
+		{"an interval whose upper bound is just below a range does not overlap", 25, 29, false},
+		{"an interval inside a gap does not overlap", 21, 29, false},
+		{"an interval below every range does not overlap", 0, 9, false},
+		{"an interval above every range does not overlap", 40, 50, false},
+		{"a single value at the end of a range does not overlap", 40, 40, false},
+		{"an interval that spans every int64 overlaps", math.MinInt64, math.MaxInt64, true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			require.Equal(t, tc.want, set.Overlaps(tc.lo, tc.hi))
+		})
+	}
+
+	t.Run("an empty set overlaps no interval", func(t *testing.T) {
+		require.False(t, dataset.Int64RangeSet{}.Overlaps(math.MinInt64, math.MaxInt64))
+	})
+
+	t.Run("agrees with a linear scan for seeded random ranges and intervals", func(t *testing.T) {
+		const low, high = int64(-5), int64(65)
+
+		for seed := uint64(1); seed <= 20; seed++ {
+			rng := rand.New(rand.NewPCG(seed, seed))
+
+			raw := make([]dataset.Int64Range, rng.IntN(8))
+			for i := range raw {
+				start := rng.Int64N(60)
+				raw[i] = dataset.Int64Range{Start: start, End: start + rng.Int64N(12)}
+			}
+			set := dataset.NewInt64RangeSet(raw)
+
+			for lo := low; lo < high; lo++ {
+				for hi := lo; hi < high; hi++ {
+					want := false
+					for v := lo; v <= hi && !want; v++ {
+						for _, r := range raw {
+							want = want || (r.Start <= v && v < r.End)
+						}
+					}
+					require.Equal(t, want, set.Overlaps(lo, hi), "seed %d, interval [%d, %d]", seed, lo, hi)
+				}
+			}
+		}
+	})
+}
+
+func TestMemoizedInt64RangeSet(t *testing.T) {
+	orders := []struct {
+		name    string
+		reorder func(rng *rand.Rand, values []int64)
+	}{
+		{"agrees with a linear scan for ascending values", func(*rand.Rand, []int64) {}},
+		{"agrees with a linear scan for descending values", func(_ *rand.Rand, values []int64) { slices.Reverse(values) }},
+		{"agrees with a linear scan for shuffled values", func(rng *rand.Rand, values []int64) {
+			rng.Shuffle(len(values), func(i, j int) { values[i], values[j] = values[j], values[i] })
+		}},
+	}
+	for _, tc := range orders {
+		t.Run(tc.name, func(t *testing.T) {
+			for seed := uint64(1); seed <= 50; seed++ {
+				rng := rand.New(rand.NewPCG(seed, seed))
+
+				raw := make([]dataset.Int64Range, rng.IntN(40))
+				for i := range raw {
+					start := rng.Int64N(1000)
+					raw[i] = dataset.Int64Range{Start: start, End: start + rng.Int64N(30)}
+				}
+				ranges := dataset.NewMemoizedInt64RangeSet(dataset.NewInt64RangeSet(raw))
+
+				values := make([]int64, 0, 1045)
+				for v := int64(-5); v < 1040; v++ {
+					values = append(values, v)
+				}
+				tc.reorder(rng, values)
+
+				for _, v := range values {
+					want := false
+					for _, r := range raw {
+						want = want || (r.Start <= v && v < r.End)
+					}
+					require.Equal(t, want, ranges.Contains(v), "seed %d, value %d", seed, v)
+				}
+			}
+		})
+	}
+
+	t.Run("gives the right answer at the lowest and highest int64 values", func(t *testing.T) {
+		ranges := dataset.NewMemoizedInt64RangeSet(dataset.NewInt64RangeSet([]dataset.Int64Range{
+			{Start: math.MinInt64, End: -10},
+			{Start: 0, End: 10},
+			{Start: math.MaxInt64 - 10, End: math.MaxInt64},
+		}))
+
+		tests := []struct {
+			name  string
+			value int64
+			want  bool
+		}{
+			{"the lowest int64 lies in the first range", math.MinInt64, true},
+			{"the last value of the first range lies in it", -11, true},
+			{"the end of the first range lies outside it", -10, false},
+			{"a value in the first gap lies outside every range", -1, false},
+			{"the start of the second range lies in it", 0, true},
+			{"the end of the second range lies outside it", 10, false},
+			{"a value below the last range lies outside every range", math.MaxInt64 - 11, false},
+			{"the start of the last range lies in it", math.MaxInt64 - 10, true},
+			{"the last value of the last range lies in it", math.MaxInt64 - 1, true},
+			{"the highest int64 lies outside every range", math.MaxInt64, false},
+		}
+
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				// The second lookup of the same value hits the memo.
+				for range 2 {
+					require.Equal(t, tc.want, ranges.Contains(tc.value))
+				}
+			})
+		}
 	})
 }
 

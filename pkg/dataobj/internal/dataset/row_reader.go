@@ -461,9 +461,7 @@ func (r *RowReader) alignRow() (uint64, error) {
 }
 
 // compilePredicates compiles each of r.opts.Predicates into a [compiledPredicate] with column
-// references resolved to Row value indexes. It returns an error if a predicate column is missing
-// from r.columnsLookup, or if a func predicate has no Keep function. initColumns adds every
-// predicate column, so a missing column means a bug in the reader.
+// references resolved to Row value indexes. It returns an error if any of the predicates is invalid.
 func (r *RowReader) compilePredicates() error {
 	for _, p := range r.opts.Predicates {
 		cp, err := compilePredicate(p, r.columnsLookup)
@@ -822,6 +820,9 @@ func (r *RowReader) buildPredicateRanges(ctx context.Context, p Predicate) (rang
 	case InPredicate:
 		return r.buildColumnPredicateRanges(ctx, p.Column, p)
 
+	case InInt64RangesPredicate:
+		return r.buildColumnPredicateRanges(ctx, p.Column, p)
+
 	case GreaterThanPredicate:
 		return r.buildColumnPredicateRanges(ctx, p.Column, p)
 
@@ -919,6 +920,9 @@ func simplifyNotPredicate(p NotPredicate) (Predicate, error) {
 	case InPredicate:
 		// TODO: can be supported when we introduce NotInPredicate.
 		return nil, fmt.Errorf("can't simplify InPredicate")
+
+	case InInt64RangesPredicate:
+		return nil, fmt.Errorf("can't simplify InInt64RangesPredicate")
 
 	case FuncPredicate:
 		return nil, fmt.Errorf("can't simplify FuncPredicate")
@@ -1027,6 +1031,8 @@ func (r *RowReader) buildColumnPredicateRanges(ctx context.Context, c Column, p 
 					break
 				}
 			}
+		case InInt64RangesPredicate:
+			include = p.Ranges.Overlaps(minValue.Int64(), maxValue.Int64())
 		default:
 			panic(fmt.Sprintf("unsupported predicate type %T", p))
 		}
