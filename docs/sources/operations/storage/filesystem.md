@@ -39,7 +39,17 @@ common:
       chunks_directory: /tmp/loki/chunks
 ```
 
-If you also set `storage_config.object_store.filesystem.dir` or `common.storage.object_store.filesystem.dir`, that value takes precedence over `chunks_directory` for the Thanos-based client.
+If you also set `storage_config.object_store.filesystem.dir`, that value takes precedence over `chunks_directory` for the Thanos-based client.
+
+You can also set the directory in `common.storage.object_store.filesystem.dir`. The `common.storage` block accepts only one storage backend, so don't combine `common.storage.object_store` with `common.storage.filesystem` or any other backend in the `common.storage` block. Loki returns an error if you do.
+
+```yaml
+common:
+  storage:
+    object_store:
+      filesystem:
+        dir: /tmp/loki/chunks
+```
 
 {{< admonition type="warning" >}}
 If you don't set any of these directories, Loki stores chunks in its current working directory.

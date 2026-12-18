@@ -560,21 +560,13 @@ func applyStorageConfig(cfg, defaults *ConfigWrapper) error {
 	// only one config is allowed
 	configsFound := 0
 
-	if !reflect.DeepEqual(cfg.Common.Storage.Azure, defaults.StorageConfig.AzureStorageConfig) {
-		configsFound++
-
-		applyConfig = func(r *ConfigWrapper) {
-			r.Ruler.StoreConfig.Type = "azure"
-			r.Ruler.StoreConfig.Azure = r.Common.Storage.Azure
-			r.StorageConfig.AzureStorageConfig = r.Common.Storage.Azure
-			r.StorageConfig.Hedging = r.Common.Storage.Hedging
-		}
-	}
-
 	filesystemDefaults := common.FilesystemConfig{}
 	throwaway := flag.NewFlagSet("throwaway", flag.PanicOnError)
 	filesystemDefaults.RegisterFlagsWithPrefix("", throwaway)
 
+	// common.storage.filesystem requires special handling, because its structure differs from
+	// storage_config.filesystem in the sense that it holds chunks and rules directories, rather
+	// than a single directory.
 	if !reflect.DeepEqual(cfg.Common.Storage.FSConfig, filesystemDefaults) {
 		configsFound++
 
@@ -599,9 +591,18 @@ func applyStorageConfig(cfg, defaults *ConfigWrapper) error {
 		}
 	}
 
+	if !reflect.DeepEqual(cfg.Common.Storage.Azure, defaults.StorageConfig.AzureStorageConfig) {
+		configsFound++
+		applyConfig = func(r *ConfigWrapper) {
+			r.Ruler.StoreConfig.Type = "azure"
+			r.Ruler.StoreConfig.Azure = r.Common.Storage.Azure
+			r.StorageConfig.AzureStorageConfig = r.Common.Storage.Azure
+			r.StorageConfig.Hedging = r.Common.Storage.Hedging
+		}
+	}
+
 	if !reflect.DeepEqual(cfg.Common.Storage.GCS, defaults.StorageConfig.GCSConfig) {
 		configsFound++
-
 		applyConfig = func(r *ConfigWrapper) {
 			r.Ruler.StoreConfig.Type = "gcs"
 			r.Ruler.StoreConfig.GCS = r.Common.Storage.GCS
@@ -612,7 +613,6 @@ func applyStorageConfig(cfg, defaults *ConfigWrapper) error {
 
 	if !reflect.DeepEqual(cfg.Common.Storage.S3, defaults.StorageConfig.S3Config) {
 		configsFound++
-
 		applyConfig = func(r *ConfigWrapper) {
 			r.Ruler.StoreConfig.Type = "s3"
 			r.Ruler.StoreConfig.S3 = r.Common.Storage.S3
@@ -632,7 +632,6 @@ func applyStorageConfig(cfg, defaults *ConfigWrapper) error {
 
 	if !reflect.DeepEqual(cfg.Common.Storage.Swift, defaults.StorageConfig.Swift) {
 		configsFound++
-
 		applyConfig = func(r *ConfigWrapper) {
 			r.Ruler.StoreConfig.Type = "swift"
 			r.Ruler.StoreConfig.Swift = r.Common.Storage.Swift
@@ -643,7 +642,6 @@ func applyStorageConfig(cfg, defaults *ConfigWrapper) error {
 
 	if !reflect.DeepEqual(cfg.Common.Storage.AlibabaCloud, defaults.StorageConfig.AlibabaStorageConfig) {
 		configsFound++
-
 		applyConfig = func(r *ConfigWrapper) {
 			r.Ruler.StoreConfig.Type = "alibaba"
 			r.Ruler.StoreConfig.AlibabaCloud = r.Common.Storage.AlibabaCloud
@@ -653,7 +651,6 @@ func applyStorageConfig(cfg, defaults *ConfigWrapper) error {
 
 	if !reflect.DeepEqual(cfg.Common.Storage.COS, defaults.StorageConfig.COSConfig) {
 		configsFound++
-
 		applyConfig = func(r *ConfigWrapper) {
 			r.Ruler.StoreConfig.Type = "cos"
 			r.Ruler.StoreConfig.COS = r.Common.Storage.COS
@@ -661,15 +658,70 @@ func applyStorageConfig(cfg, defaults *ConfigWrapper) error {
 		}
 	}
 
-	if !reflect.DeepEqual(cfg.Common.Storage.CongestionControl, defaults.StorageConfig.CongestionControl) {
-		applyConfig = func(r *ConfigWrapper) {
-			r.StorageConfig.CongestionControl = r.Common.Storage.CongestionControl
-		}
-	}
-
 	if !reflect.DeepEqual(cfg.Common.Storage.ObjectStore, defaults.StorageConfig.ObjectStore.Config) {
-		applyConfig = func(r *ConfigWrapper) {
-			r.StorageConfig.ObjectStore.Config = r.Common.Storage.ObjectStore
+
+		if !reflect.DeepEqual(cfg.Common.Storage.ObjectStore.S3, defaults.StorageConfig.ObjectStore.Config.S3) {
+			configsFound++
+			applyConfig = func(cw *ConfigWrapper) {
+				cw.RulerStorage.Backend = "s3"
+				cw.RulerStorage.StoragePrefix = cw.Common.Storage.ObjectStore.StoragePrefix
+				cw.RulerStorage.S3 = cw.Common.Storage.ObjectStore.S3
+				cw.StorageConfig.ObjectStore.Config.S3 = cw.Common.Storage.ObjectStore.S3
+			}
+		}
+		if !reflect.DeepEqual(cfg.Common.Storage.ObjectStore.GCS, defaults.StorageConfig.ObjectStore.Config.GCS) {
+			configsFound++
+			applyConfig = func(cw *ConfigWrapper) {
+				cw.RulerStorage.Backend = "gcs"
+				cw.RulerStorage.StoragePrefix = cw.Common.Storage.ObjectStore.StoragePrefix
+				cw.RulerStorage.GCS = cw.Common.Storage.ObjectStore.GCS
+				cw.StorageConfig.ObjectStore.Config.GCS = cw.Common.Storage.ObjectStore.GCS
+			}
+		}
+		if !reflect.DeepEqual(cfg.Common.Storage.ObjectStore.Azure, defaults.StorageConfig.ObjectStore.Config.Azure) {
+			configsFound++
+			applyConfig = func(cw *ConfigWrapper) {
+				cw.RulerStorage.Backend = "azure"
+				cw.RulerStorage.StoragePrefix = cw.Common.Storage.ObjectStore.StoragePrefix
+				cw.RulerStorage.Azure = cw.Common.Storage.ObjectStore.Azure
+				cw.StorageConfig.ObjectStore.Config.Azure = cw.Common.Storage.ObjectStore.Azure
+			}
+		}
+		if !reflect.DeepEqual(cfg.Common.Storage.ObjectStore.Swift, defaults.StorageConfig.ObjectStore.Config.Swift) {
+			configsFound++
+			applyConfig = func(cw *ConfigWrapper) {
+				cw.RulerStorage.Backend = "swift"
+				cw.RulerStorage.StoragePrefix = cw.Common.Storage.ObjectStore.StoragePrefix
+				cw.RulerStorage.Swift = cw.Common.Storage.ObjectStore.Swift
+				cw.StorageConfig.ObjectStore.Config.Swift = cw.Common.Storage.ObjectStore.Swift
+			}
+		}
+		if !reflect.DeepEqual(cfg.Common.Storage.ObjectStore.Filesystem, defaults.StorageConfig.ObjectStore.Config.Filesystem) {
+			configsFound++
+			applyConfig = func(cw *ConfigWrapper) {
+				cw.RulerStorage.Backend = "filesystem"
+				cw.RulerStorage.StoragePrefix = cw.Common.Storage.ObjectStore.StoragePrefix
+				cw.RulerStorage.Filesystem = cw.Common.Storage.ObjectStore.Filesystem
+				cw.StorageConfig.ObjectStore.Config.Filesystem = cw.Common.Storage.ObjectStore.Filesystem
+			}
+		}
+		if !reflect.DeepEqual(cfg.Common.Storage.ObjectStore.Alibaba, defaults.StorageConfig.ObjectStore.Config.Alibaba) {
+			configsFound++
+			applyConfig = func(cw *ConfigWrapper) {
+				cw.RulerStorage.Backend = "alibabacloud"
+				cw.RulerStorage.StoragePrefix = cw.Common.Storage.ObjectStore.StoragePrefix
+				cw.RulerStorage.Alibaba = cw.Common.Storage.ObjectStore.Alibaba
+				cw.StorageConfig.ObjectStore.Config.Alibaba = cw.Common.Storage.ObjectStore.Alibaba
+			}
+		}
+		if !reflect.DeepEqual(cfg.Common.Storage.ObjectStore.BOS, defaults.StorageConfig.ObjectStore.Config.BOS) {
+			configsFound++
+			applyConfig = func(cw *ConfigWrapper) {
+				cw.RulerStorage.Backend = "bos"
+				cw.RulerStorage.StoragePrefix = cw.Common.Storage.ObjectStore.StoragePrefix
+				cw.RulerStorage.BOS = cw.Common.Storage.ObjectStore.BOS
+				cw.StorageConfig.ObjectStore.Config.BOS = cw.Common.Storage.ObjectStore.BOS
+			}
 		}
 	}
 
@@ -679,6 +731,16 @@ func applyStorageConfig(cfg, defaults *ConfigWrapper) error {
 
 	if applyConfig != nil {
 		applyConfig(cfg)
+	}
+
+	// Always apply common.storage.object_store.storage_prefix when it differs from defaults
+	if cfg.Common.Storage.ObjectStore.StoragePrefix != defaults.StorageConfig.ObjectStore.StoragePrefix {
+		cfg.StorageConfig.ObjectStore.StoragePrefix = cfg.Common.Storage.ObjectStore.StoragePrefix
+	}
+
+	// Always apply common.storage.congestion_control when it differs from defaults
+	if !reflect.DeepEqual(cfg.Common.Storage.CongestionControl, defaults.StorageConfig.CongestionControl) {
+		cfg.StorageConfig.CongestionControl = cfg.Common.Storage.CongestionControl
 	}
 
 	return nil
