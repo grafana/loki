@@ -1030,8 +1030,6 @@ func (m *CountMinSketchResponse) GetStatistics() stats.Result {
 	return stats.Result{}
 }
 
-// HistogramResponse is the result of a query that returns histograms. That is the result of a shard of a
-// histogram query, and never the response to a user.
 type HistogramResponse struct {
 	Response   *github_com_grafana_loki_v3_pkg_logproto.HistogramMatrix                                                `protobuf:"bytes,1,opt,name=response,proto3,customtype=github.com/grafana/loki/v3/pkg/logproto.HistogramMatrix" json:"response,omitempty"`
 	Headers    []github_com_grafana_loki_v3_pkg_querier_queryrange_queryrangebase_definitions.PrometheusResponseHeader `protobuf:"bytes,2,rep,name=Headers,proto3,customtype=github.com/grafana/loki/v3/pkg/querier/queryrange/queryrangebase/definitions.PrometheusResponseHeader" json:"-"`
