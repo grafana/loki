@@ -199,7 +199,14 @@ func (hb *headBlock) Serialise(pool compression.WriterPool) ([]byte, error) {
 		inBuf.Reset()
 		serializeBytesBufferPool.Put(inBuf)
 	}()
-	outBuf := &bytes.Buffer{}
+	// Compress into a pooled buffer and return an exact-size copy. Compressing
+	// into a fresh bytes.Buffer leaves up to ~2x spare capacity from slice growth,
+	// which would stay resident for the lifetime of the block.
+	outBuf := serializeBytesBufferPool.Get().(*bytes.Buffer)
+	defer func() {
+		outBuf.Reset()
+		serializeBytesBufferPool.Put(outBuf)
+	}()
 
 	encBuf := make([]byte, binary.MaxVarintLen64)
 	compressedWriter := pool.GetWriter(outBuf)
@@ -221,7 +228,7 @@ func (hb *headBlock) Serialise(pool compression.WriterPool) ([]byte, error) {
 		return nil, errors.Wrap(err, "flushing pending compress buffer")
 	}
 
-	return outBuf.Bytes(), nil
+	return bytes.Clone(outBuf.Bytes()), nil
 }
 
 // CheckpointBytes serializes a headblock to []byte. This is used by the WAL checkpointing,
