@@ -197,6 +197,9 @@ type blockStore struct {
 	// form on the heap.
 	reserve   func(f *os.File, off, n int64) error
 	noReserve bool
+	// copyOnWrite names the filesystem of dir if it writes a page again to
+	// a new place (see probeReserve).
+	copyOnWrite func(dir string) (string, bool)
 	// syncFile syncs a chunk file, and syncFS the store's whole filesystem,
 	// through dir, its directory, open from start to close. Each reports a
 	// write that failed since, only once.
@@ -258,6 +261,7 @@ func newBlockStore(dir string, sizes chunkFileSizes, maxFiles int, m *metrics, l
 		symbolsSize: sizes.symbols,
 		maxFiles:    maxFiles,
 		reserve:     reserve,
+		copyOnWrite: copyOnWriteFS,
 		syncFile:    (*os.File).Sync,
 		syncFS:      syncFS,
 		metrics:     m,
@@ -567,7 +571,20 @@ func (s *blockStore) reserveArea(f *os.File, off, n int64, what string) string {
 // space, as NFS and some others cannot, so chunks keep on the heap what they
 // would write through the mapping. Other failures, such as a full disk, are
 // left to each reservation.
+//
+// A copy-on-write filesystem, such as btrfs, writes a page that was written
+// back before to a new place, whose space it allocates when the page is
+// written again: a reservation does not cover it, so on a full disk, a write
+// through the mapping faults (SIGBUS), which crashes the process. So the store
+// treats such a filesystem as one without reservations.
 func (s *blockStore) probeReserve() error {
+	if fs, ok := s.copyOnWrite(s.dir); ok {
+		s.mtx.Lock()
+		s.noReserve = true
+		s.mtx.Unlock()
+		level.Warn(s.logger).Log("msg", "the block store is on a copy-on-write filesystem, where reserving disk space does not cover a page written again, so chunks keep their heads, symbols and encoded form in memory, and only their blocks go to disk", "dir", s.dir, "filesystem", fs)
+		return nil
+	}
 	f, err := os.CreateTemp(s.dir, ".probe-")
 	if err != nil {
 		return fmt.Errorf("failed to create the block store's probe file: %w", err)

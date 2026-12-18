@@ -466,6 +466,28 @@ func TestBlockStore_WithoutReservationsKeepsBlocksOnDisk(t *testing.T) {
 	require.Zero(t, testutil.ToFloat64(m.blockStoreFallbacks.WithLabelValues(blockFallbackBlock, blockFallbackError)))
 }
 
+// On a copy-on-write filesystem, such as btrfs, a reservation does not cover a
+// page written again, so the store keeps on the heap what it would write
+// through the mapping, as without reservations, and probes nothing.
+func TestBlockStore_OnACopyOnWriteFilesystemKeepsBlocksOnDisk(t *testing.T) {
+	m := newMetrics(prometheus.NewRegistry())
+	s := newBlockStore(filepath.Join(t.TempDir(), blockStoreDir), chunkFileSizes{blocks: 8192, head: 4 * headStep, symbols: 4 * headStep}, 100, m, log.NewNopLogger())
+	s.copyOnWrite = func(string) (string, bool) { return "btrfs", true }
+	s.reserve = func(*os.File, int64, int64) error {
+		t.Error("the store reserves nothing")
+		return nil
+	}
+	require.NoError(t, s.start())
+	t.Cleanup(s.close)
+	require.True(t, s.noReserve)
+	f := s.forChunk(1)
+	_, isHeadStore := f.(chunkenc.HeadStore)
+	require.False(t, isHeadStore)
+	ref, _ := f.Store(testBlock(rand.New(rand.NewPCG(14, 15)), 100))
+	require.NotZero(t, ref, "the blocks still go to the file")
+	require.Nil(t, f.encodeArea(100))
+}
+
 // A reservation that fails, as on a full disk, keeps that head on the heap
 // and waits before the store reserves again, but leaves the creation of
 // files alone, so other chunks still store their blocks.

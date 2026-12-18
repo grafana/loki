@@ -15,5 +15,8 @@ func reserve(*os.File, int64, int64) error { return nil }
 // own sync still reports its failed writes.
 func syncFS(*os.File) error { return nil }
 
+// copyOnWriteFS finds no filesystem outside Linux, which reserves nothing.
+func copyOnWriteFS(string) (string, bool) { return "", false }
+
 // punch frees nothing outside Linux.
 func punch(*os.File, int64, int64) error { return nil }
