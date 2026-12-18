@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"os"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -173,6 +174,28 @@ func TestCheckpointer_KeepsTheNewest(t *testing.T) {
 	seqs, err = checkpointFiles(dir)
 	require.NoError(t, err)
 	require.Empty(t, seqs)
+
+	t.Run("keeps the restored checkpoint until the run produced a record", func(t *testing.T) {
+		dir := t.TempDir()
+		writeTestCheckpoint(t, dir, 1)
+		// A newer checkpoint that the start ignored.
+		require.NoError(t, os.WriteFile(filepath.Join(dir, checkpointName(2)), []byte("corrupt"), 0o600))
+		c, err := newCheckpointer(dir, checkpointHeader{topic: testTopic}, b.builder, next, b.shipped, m, log.NewNopLogger())
+		require.NoError(t, err)
+		recorded := atomic.NewBool(false)
+		c.keepRestored(1, recorded.Load)
+		for _, want := range [][]uint64{{3, 2, 1}, {4, 3, 1}} {
+			require.NoError(t, c.checkpoint(testNow))
+			seqs, err := checkpointFiles(dir)
+			require.NoError(t, err)
+			require.Equal(t, want, seqs, "no checkpoint of this run can be restored yet")
+		}
+		recorded.Store(true)
+		require.NoError(t, c.checkpoint(testNow))
+		seqs, err := checkpointFiles(dir)
+		require.NoError(t, err)
+		require.Equal(t, []uint64{5, 4}, seqs)
+	})
 
 	t.Run("nothing to checkpoint before the start resolved", func(t *testing.T) {
 		c, err := newCheckpointer(t.TempDir(), checkpointHeader{}, b.builder, atomic.NewInt64(-1), b.shipped, m, log.NewNopLogger())

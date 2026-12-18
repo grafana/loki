@@ -244,13 +244,19 @@ func TestCheckpointFiles_NewestFirstAndRemoval(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, []uint64{10, 3, 1}, seqs)
 
-	require.NoError(t, removeCheckpoints(dir, 2))
+	require.NoError(t, removeCheckpoints(dir, 1, 1))
+	seqs, err = checkpointFiles(dir)
+	require.NoError(t, err)
+	require.Equal(t, []uint64{10, 1}, seqs, "the newest and the one kept besides")
+	writeTestCheckpoint(t, dir, 3)
+
+	require.NoError(t, removeCheckpoints(dir, 2, 0))
 	seqs, err = checkpointFiles(dir)
 	require.NoError(t, err)
 	require.Equal(t, []uint64{10, 3}, seqs)
 	require.FileExists(t, filepath.Join(dir, "unrelated"))
 
-	require.NoError(t, removeCheckpoints(dir, 0))
+	require.NoError(t, removeCheckpoints(dir, 0, 0))
 	seqs, err = checkpointFiles(dir)
 	require.NoError(t, err)
 	require.Empty(t, seqs)

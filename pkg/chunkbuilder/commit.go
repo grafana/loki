@@ -486,8 +486,15 @@ type committer struct {
 	// committed is the last offset that the committer committed, or that the
 	// start found committed, so a commit never moves back.
 	committed int64
-	metrics   *metrics
-	logger    log.Logger
+	// produced is set once a positions record of this run is acknowledged.
+	produced atomic.Bool
+	metrics  *metrics
+	logger   log.Logger
+}
+
+// recorded reports whether a positions record of this run was acknowledged.
+func (c *committer) recorded() bool {
+	return c.produced.Load()
 }
 
 // commit walks the streams at now, produces the positions record and commits
@@ -524,6 +531,7 @@ func (c *committer) commit(ctx context.Context, now time.Time) error {
 		}
 		return fmt.Errorf("failed to produce the positions record: %w", err)
 	}
+	c.produced.Store(true)
 	c.metrics.positionsRecords.Inc()
 	c.metrics.positionsBytes.Set(float64(len(data)))
 

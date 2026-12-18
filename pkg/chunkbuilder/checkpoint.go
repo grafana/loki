@@ -34,6 +34,11 @@ type checkpointer struct {
 	// each one that succeeded, or are nil.
 	beforeCheckpoint func()
 	afterCheckpoint  func()
+	// restored is the checkpoint that the start restored, or 0, which the
+	// checkpointer keeps until recorded reports that this run produced a
+	// positions record (see keepRestored).
+	restored uint64
+	recorded func() bool
 }
 
 // newCheckpointer returns a checkpointer that writes to dir, which it creates,
@@ -88,10 +93,23 @@ func (c *checkpointer) checkpoint(now time.Time) error {
 	if c.afterCheckpoint != nil {
 		c.afterCheckpoint()
 	}
-	if err := removeCheckpoints(c.dir, checkpointsKept); err != nil {
+	if c.restored != 0 && c.recorded != nil && c.recorded() {
+		c.restored = 0
+	}
+	if err := removeCheckpoints(c.dir, checkpointsKept, c.restored); err != nil {
 		level.Warn(c.logger).Log("msg", "failed to remove old checkpoints", "err", err)
 	}
 	return nil
+}
+
+// keepRestored keeps seq, the checkpoint that the start restored, besides the
+// newest ones, until recorded reports that this run produced a positions
+// record. A start uses a checkpoint only with a record of its run, so until
+// then no checkpoint of this run can be restored, and seq may be the only
+// one that a start could use: the newest ones may be this run's and others
+// that the start ignored, such as a corrupt one.
+func (c *checkpointer) keepRestored(seq uint64, recorded func() bool) {
+	c.restored, c.recorded = seq, recorded
 }
 
 func (c *checkpointer) write(h checkpointHeader, shipped uint64) (size int64, chunks int, stats checkpointStats, err error) {
@@ -115,7 +133,7 @@ func (c *checkpointer) write(h checkpointHeader, shipped uint64) (size int64, ch
 // so no later start of this directory resumes from a checkpoint that another
 // owner of the partition may have overtaken.
 func (c *checkpointer) remove() {
-	if err := removeCheckpoints(c.dir, 0); err != nil {
+	if err := removeCheckpoints(c.dir, 0, 0); err != nil {
 		level.Warn(c.logger).Log("msg", "failed to remove the checkpoints", "err", err)
 	}
 }

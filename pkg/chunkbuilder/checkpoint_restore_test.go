@@ -148,7 +148,7 @@ func TestCheckpoint_RestoreAfterRetentionCommitsOnlyBeforeW(t *testing.T) {
 
 	// A crash before the restored chunks are durable, which loses the
 	// checkpoints.
-	require.NoError(t, removeCheckpoints(h.dir, 0))
+	require.NoError(t, removeCheckpoints(h.dir, 0, 0))
 	h.skipped = rec.low + 5 // The entries that retention deleted are lost.
 	h.start()
 	require.Nil(t, h.restored)

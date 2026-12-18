@@ -331,6 +331,9 @@ func (h *crashHarness) start() {
 		require.NoError(t, err)
 		h.checkpointer.beforeCheckpoint = h.blocks.checkWriteback
 		h.checkpointer.afterCheckpoint = h.blocks.cool
+		if restored != nil {
+			h.checkpointer.keepRestored(restored.seq, committer.recorded)
+		}
 		if restored != nil && (!h.flaky || h.rng.IntN(4) != 0) {
 			// As the service, so the newest checkpoint is of this run.
 			require.NoError(t, h.checkpointer.checkpoint(h.now))
@@ -383,7 +386,7 @@ func (h *crashHarness) checkpoint() {
 	case 0:
 		corruptNewestCheckpoint(h.t, h.dir)
 	case 1:
-		require.NoError(h.t, removeCheckpoints(h.dir, 0))
+		require.NoError(h.t, removeCheckpoints(h.dir, 0, 0))
 	}
 }
 

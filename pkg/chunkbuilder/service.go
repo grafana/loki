@@ -113,8 +113,10 @@ type Service struct {
 	// blockStore keeps the cut blocks of the chunks off the heap, or is nil.
 	blockStore      *blockStore
 	stopCheckpoints func()
-	// restoredCheckpoint is true once starting restored a checkpoint.
+	// restoredCheckpoint is true once starting restored a checkpoint, the
+	// checkpoint restoredSeq.
 	restoredCheckpoint bool
+	restoredSeq        uint64
 	// closers stop the chunk and index clients, once nothing uploads.
 	closers []func()
 
@@ -771,6 +773,9 @@ func (s *Service) restore(ctx context.Context) error {
 	var restored *restoredCheckpoint
 	s.committer, restored, err = resolveRestore(ctx, s.offsets, store, header, s.builder, s.indexer, s.next, maxBytes, s.startFromEnd, checkpoints, s.logger)
 	s.restoredCheckpoint = restored != nil
+	if restored != nil {
+		s.restoredSeq = restored.seq
+	}
 	return err
 }
 
@@ -783,6 +788,9 @@ func (s *Service) newCheckpointer() error {
 	c, err := newCheckpointer(s.checkpointDir, header, s.builder, s.next, s.indexer.shipped.Load, s.builder.metrics, s.logger)
 	if err != nil {
 		return err
+	}
+	if s.restoredCheckpoint && s.committer != nil {
+		c.keepRestored(s.restoredSeq, s.committer.recorded)
 	}
 	if s.blockStore != nil {
 		// A checkpoint never copies what a chunk file lost, and it reads the

@@ -812,14 +812,18 @@ func checkpointFiles(dir string) ([]uint64, error) {
 	return seqs, nil
 }
 
-// removeCheckpoints removes the checkpoints in dir but the newest keep.
-func removeCheckpoints(dir string, keep int) error {
+// removeCheckpoints removes the checkpoints in dir but the newest keep, and
+// the checkpoint also, unless it is 0.
+func removeCheckpoints(dir string, keep int, also uint64) error {
 	seqs, err := checkpointFiles(dir)
 	if err != nil {
 		return err
 	}
 	var errs []error
 	for _, seq := range seqs[min(keep, len(seqs)):] {
+		if seq == also {
+			continue
+		}
 		if err := os.Remove(filepath.Join(dir, checkpointName(seq))); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			errs = append(errs, err)
 		}
