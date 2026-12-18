@@ -643,7 +643,7 @@ func isSplittableByRange(expr syntax.SampleExpr) bool {
 		_, literalRHS := e.RHS.(*syntax.LiteralExpr)
 		// Note: if both left-hand side and right-hand side are literal expressions,
 		// the syntax.ParseSampleExpr returns a literal expression
-		return isSplittableByRange(e.SampleExpr) || literalLHS && isSplittableByRange(e.RHS) || literalRHS
+		return (isSplittableByRange(e.SampleExpr) || literalLHS) && (isSplittableByRange(e.RHS) || literalRHS) && !(literalLHS && literalRHS)
 	case *syntax.LabelReplaceExpr:
 		return isSplittableByRange(e.Left)
 	case *syntax.VectorExpr:

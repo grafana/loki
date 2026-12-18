@@ -2000,6 +2000,15 @@ func Test_SplitRangeVectorMapping_Noop(t *testing.T) {
 			`sum(last_over_time({app="foo"} | logfmt | unwrap total_count [1d]) by (foo)) or vector(0)`,
 			`(sum(last_over_time({app="foo"} | logfmt | unwrap total_count [1d]) by (foo)) or vector(0.000000))`,
 		},
+		// unsplittable vector aggregation in binary expression with literal RHS
+		{
+			`stddev(count_over_time({app="foo"}[3m])) * 2`,
+			`(stddev(count_over_time({app="foo"}[3m])) * 2)`,
+		},
+		{
+			`bottomk(2, count_over_time({app="foo"}[3m])) * 2`,
+			`(bottomk(2, count_over_time({app="foo"}[3m])) * 2)`,
+		},
 
 		// should be noop if literal expression
 		{

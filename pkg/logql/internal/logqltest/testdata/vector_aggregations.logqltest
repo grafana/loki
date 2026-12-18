@@ -807,6 +807,10 @@ eval instant at 60s stddev(count_over_time({app=~"foo|bar"} |~".+bar" [1m]))
   {} 9
 eval range from 20s to 60s step 20s stddev(count_over_time({app=~"foo|bar"} |~".+bar" [1m]))
   {} 3 6 9
+eval instant at 60s stddev(count_over_time({app=~"foo|bar"} |~".+bar" [1m])) * 2
+  {} 18
+eval range from 20s to 60s step 20s stddev(count_over_time({app=~"foo|bar"} |~".+bar" [1m])) * 2
+  {} 6 12 18
 # stddev() by()
 eval instant at 60s stddev by (app) (count_over_time({app=~"foo|bar"} |~".+bar" [1m]))
   {app="foo"} 3
