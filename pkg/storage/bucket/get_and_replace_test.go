@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/go-kit/log"
 	"github.com/minio/minio-go/v7"
 	pkgerrors "github.com/pkg/errors"
 	"github.com/prometheus/client_golang/prometheus"
@@ -207,6 +208,35 @@ func TestGetAndReplace(t *testing.T) {
 		})
 		require.True(t, IsConditionalWriteConflict(err), "got error %v", err)
 		require.Equal(t, "other", readObject(t, bkt, "dir/obj"))
+	})
+
+	t.Run("replaces the object and returns a conflict through the prefixed client stack that production builds", func(t *testing.T) {
+		root := t.TempDir()
+		var cfg Config
+		cfg.StoragePrefix = "p"
+		cfg.Filesystem.Directory = root
+		client, err := NewClient(t.Context(), Filesystem, cfg, "test", log.NewNopLogger(), nil)
+		require.NoError(t, err)
+		if len(client.SupportedObjectUploadOptions()) == 0 {
+			t.Skip("the filesystem has no extended attributes, so the filesystem bucket has no conditional writes")
+		}
+		bkt := NewPrefixedBucket(NewPrefixedBucket(client, "data"), "index/v0")
+		direct, err := thanosfs.NewBucket(root)
+		require.NoError(t, err)
+		const fullName = "p/data/index/v0/obj"
+
+		require.NoError(t, GetAndReplace(t.Context(), bkt, "obj", func(io.ReadCloser) (io.ReadCloser, error) {
+			return objstore.NopCloserWithSize(strings.NewReader("old")), nil
+		}))
+		require.NoError(t, GetAndReplace(t.Context(), bkt, "obj", appendSuffix("+new")))
+		require.Equal(t, "old+new", readObject(t, direct, fullName))
+
+		err = GetAndReplace(t.Context(), bkt, "obj", func(existing io.ReadCloser) (io.ReadCloser, error) {
+			require.NoError(t, direct.Upload(t.Context(), fullName, strings.NewReader("other")))
+			return appendSuffix("+lost")(existing)
+		})
+		require.True(t, IsConditionalWriteConflict(err), "got error %v", err)
+		require.Equal(t, "other", readObject(t, direct, fullName))
 	})
 
 	t.Run("returns an error that is not a conflict when a crashed filesystem upload left its swap file", func(t *testing.T) {
