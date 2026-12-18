@@ -263,6 +263,31 @@ func TestBuilder_RetiresRemovedStreamsUntilWPassesThem(t *testing.T) {
 	require.Zero(t, testutil.ToFloat64(b.metrics.retiredStreams))
 }
 
+// A stream that a start restored holds the entries before held, so the sweep
+// keeps it, even once it is all durable, until the consumers passed the
+// records that the reader reads again: back without held, it would append
+// them again.
+func TestBuilder_KeepsARestoredStreamUntilTheConsumersPassWhatItHolds(t *testing.T) {
+	cfg := testBuilderConfig(t)
+	b, _, shipped := newPositionsTestBuilder(t, cfg)
+	consumed := int64(1)
+	b.consumed = func() int64 { return consumed }
+	a := labels.FromStrings("app", "a")
+	pushEntriesAt(t, b, testNow, "tenant", a, base, entry(base, "a1"))
+	b.tenants["tenant"].streamList()[0].held = position{offset: 5, index: 2}
+	b.sweep(testNow.Add(cfg.ChunkIdlePeriod + time.Second))
+	b.takeFinalized(t)
+	*shipped = 1
+
+	for _, consumed = range []int64{3, 5} {
+		b.sweep(testNow.Add(cfg.ChunkIdlePeriod + 2*time.Second))
+		require.Len(t, b.tenants["tenant"].streams, 1, "the reader has not read record 5 again yet")
+	}
+	consumed = 6
+	b.sweep(testNow.Add(cfg.ChunkIdlePeriod + 3*time.Second))
+	require.Empty(t, b.tenants["tenant"].streams)
+}
+
 func TestService_SetsTheLowWatermarkMetrics(t *testing.T) {
 	s, _ := newTestService(t, newFakeReader(), nil)
 	ctx := testContext(t)

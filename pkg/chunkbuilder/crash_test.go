@@ -287,6 +287,7 @@ func (h *crashHarness) start() {
 	b.shipped, f.index = ix.shipped.Load, ix.head.append
 	ix.head.reset(h.now)
 	next := atomic.NewInt64(-1)
+	b.consumed = next.Load
 	c, err := newConsumerFactory(b, 2, next, m, logger)(nil, logger)
 	require.NoError(t, err)
 	run := fmt.Sprint(h.runs)

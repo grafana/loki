@@ -57,6 +57,10 @@ type builder struct {
 	// The service sets it to the indexer's. Until then every head counts as
 	// shipped, as when nothing indexes.
 	shipped func() uint64
+	// consumed returns the next offset that the consumers push, so the sweep
+	// keeps a restored stream until they passed the records it holds. The
+	// service sets it. Until then, or if it is nil, nothing holds a stream.
+	consumed func() int64
 
 	// retired holds the position after the last entry of every stream that
 	// was removed once all of its chunks were durable, by stream key, until
@@ -526,12 +530,21 @@ func (t *tenant) streamList() []*stream {
 // shipped, and retires it, so a restart skips its records. A push that found s
 // holds its lock, so s is checked again under both locks, which also keep an
 // ownership check from flagging s while it goes.
+//
+// A stream that a start restored skips its entries before held, which it
+// holds, while the reader reads their records again. It stays until the
+// consumers passed them, even once it is all durable: a stream that comes back
+// after its removal has no held, so it would append them again, into chunks
+// that duplicate the restored ones.
 func (b *builder) removeIfDurable(t *tenant, s *stream, shipped uint64) {
 	t.consistencyMtx.Lock()
 	defer t.consistencyMtx.Unlock()
 	s.chunkMtx.Lock()
 	defer s.chunkMtx.Unlock()
 	if _, _, pin := s.durable(shipped); pin != "" || t.streams[s.fp] != s {
+		return
+	}
+	if s.held != (position{}) && b.consumed != nil && b.consumed() <= s.held.offset {
 		return
 	}
 	delete(t.streams, s.fp)

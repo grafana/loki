@@ -216,6 +216,7 @@ func New(kafkaCfg kafka.Config, cfg Config, schemaCfg config.SchemaConfig, chunk
 	f.index = ix.head.append
 
 	next := atomic.NewInt64(-1)
+	b.consumed = next.Load
 	consumerFactory := newConsumerFactory(b, consumerWorkers(readerCfg.MaxConsumerWorkers), next, metrics, partitionLogger)
 	newReader := func(start int64) (services.Service, error) {
 		r, err := partition.NewReaderService(
