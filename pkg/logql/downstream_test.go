@@ -670,6 +670,17 @@ func TestRangeMappingEquivalence(t *testing.T) {
 		{`min by (a) (rate({a=~".+"} | unwrap b [2s]))`, time.Second},
 		{`min by (a) (bytes_rate({a=~".+"}[2s]))`, time.Second},
 
+		// stddev, stdvar and bottomk run after the merge
+		{`stddev(count_over_time({a=~".+"}[2s]))`, time.Second},
+		{`stddev by (a) (rate({a=~".+"}[2s]))`, time.Second},
+		// This test compares exact values, and stdvar over the float values of b can differ in the
+		// last bit when its input series come in a different order.
+		{`stdvar(count_over_time({a=~".+"}[2s]))`, time.Second},
+		{`stdvar by (a) (bytes_over_time({a=~".+"}[2s]))`, time.Second},
+		// bottomk is checked in TestRangeMappingEquivalenceRangeQueries: it picks any of the series
+		// whose values tie, and this test compares series.
+		{`stddev(sum by (a) (count_over_time({a=~".+"}[2s]))) * 2`, time.Second},
+
 		// Label extraction stage
 		{`max_over_time({a=~".+"} | logfmt | unwrap line [2s]) by (a)`, time.Second},
 		{`min_over_time({a=~".+"} | logfmt | unwrap line [2s]) by (a)`, time.Second},
@@ -856,7 +867,10 @@ func TestRangeMappingEquivalenceRangeQueries(t *testing.T) {
 		`avg by (app) (%s)`,
 		`topk(2, %s)`,
 		`sort_desc(%s)`,
+		`stddev(%s)`,
 		`stddev(%s) * 1`,
+		`stdvar by (app) (%s)`,
+		`bottomk(2, %s)`,
 		`bottomk(2, %s) * 1`,
 		`max(sum by (app) (%s))`,
 		`sum(max by (app) (%s))`,
@@ -901,9 +915,9 @@ func TestRangeMappingEquivalenceRangeQueries(t *testing.T) {
 						require.NoError(t, err)
 
 						want, got := res.Data.(promql.Matrix), rangeRes.Data.(promql.Matrix)
-						if strings.HasPrefix(query, "topk") {
-							// topk picks any of the series whose values tie, so only its values are
-							// deterministic.
+						if strings.HasPrefix(query, "topk") || strings.HasPrefix(query, "bottomk") {
+							// topk and bottomk pick any of the series whose values tie, so only their
+							// values are deterministic.
 							require.Equal(t, valuesByTimestamp(want), valuesByTimestamp(got))
 							return
 						}
