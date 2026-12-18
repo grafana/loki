@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -168,6 +169,49 @@ func TestLogReader(t *testing.T) {
 				require.ElementsMatch(t, want, lines)
 			})
 		}
+	})
+
+	t.Run("concurrent scans that share one time ranges predicate yield the lines inside its ranges", func(t *testing.T) {
+		var hints []logproto.HintTimeRange
+		for from := 5; from < 50; from += 10 {
+			hints = append(hints, hintRange(from, from+5))
+		}
+		insideHints := func(second int) bool {
+			return slices.ContainsFunc(hints, func(r logproto.HintTimeRange) bool {
+				return !at(second).Before(r.Start) && at(second).Before(r.End)
+			})
+		}
+
+		var (
+			streams []logproto.Stream
+			want    []string
+		)
+		for s := range 8 {
+			stream := logproto.Stream{Labels: fmt.Sprintf(`{app="app-%d"}`, s)}
+			for i := range 50 {
+				line := fmt.Sprintf("stream-%d-line-%d", s, i)
+				stream.Entries = append(stream.Entries, entry(t, i+1, line))
+				if insideHints(i + 1) {
+					want = append(want, line)
+				}
+			}
+			streams = append(streams, stream)
+		}
+		smallSections := []objtest.Option{objtest.WithTargetSectionSize(1 << 10)}
+		fixture := planReaderFixture(t, queryReturningLine, newObjectsFixtureWithOptions(t, smallSections, streams...))
+		require.Greater(t, len(fixture.tasks), 1)
+
+		shared := newTestTimeRange(hints...).predicate
+		tasks := slices.Clone(fixture.tasks)
+		for i := range tasks {
+			tasks[i].timePredicate = shared
+		}
+
+		reader := NewLogReader(t.Context(), queuedTasks(tasks...), DefaultMaxConcurrency, DefaultReadBatchSize, metrics)
+		lines := drainReader(reader)
+		require.NoError(t, reader.Err())
+		require.NoError(t, reader.Close())
+		require.ElementsMatch(t, want, lines)
 	})
 
 	t.Run("a long read reuses batches", func(t *testing.T) {
@@ -768,8 +812,7 @@ func planReaderFixture(t testing.TB, query string, fixture objectsFixture) reade
 
 	readPlanner := NewPlanner(&fixedMetastore{descriptors: fixture.descriptors}, opener, nil)
 	tasks, err := drainTasks(readPlanner.Plan(t.Context(), QueryParams{
-		Start:      at(0),
-		End:        at(100),
+		TimeRange:  NewQueryTimeRange(at(0), at(100), nil),
 		Matchers:   syntax.MustParseLogSelector(`{app=~".+"}`, true).Matchers(),
 		Projection: projection,
 	}))

@@ -323,6 +323,8 @@ func (s *Store) Merge(m Store) {
 	s.Dataobj.BloomCheckedSectionsCount += m.Dataobj.BloomCheckedSectionsCount
 	s.Dataobj.BloomPrunedSectionsCount += m.Dataobj.BloomPrunedSectionsCount
 	s.Dataobj.BloomAmbiguousSectionsCount += m.Dataobj.BloomAmbiguousSectionsCount
+	s.Dataobj.TimeRangeHintCheckedSectionsCount += m.Dataobj.TimeRangeHintCheckedSectionsCount
+	s.Dataobj.TimeRangeHintPrunedSectionsCount += m.Dataobj.TimeRangeHintPrunedSectionsCount
 	s.ChunkFetchFailures += m.ChunkFetchFailures
 	s.TotalChunksScanned += m.TotalChunksScanned
 	if m.QueryReferencedStructured {
@@ -824,6 +826,18 @@ func (c *Context) AddDataobjBloomPrunedSectionsCount(i int64) {
 // had an ambiguous predicate.
 func (c *Context) AddDataobjBloomAmbiguousSectionsCount(i int64) {
 	atomic.AddInt64(&c.store.Dataobj.BloomAmbiguousSectionsCount, i)
+}
+
+// AddDataobjTimeRangeHintCheckedSectionsCount adds i to the number of logs sections that the planner
+// checked against the time range hints.
+func (c *Context) AddDataobjTimeRangeHintCheckedSectionsCount(i int64) {
+	atomic.AddInt64(&c.store.Dataobj.TimeRangeHintCheckedSectionsCount, i)
+}
+
+// AddDataobjTimeRangeHintPrunedSectionsCount adds i to the number of checked sections that the
+// planner pruned because no time range hint overlapped them.
+func (c *Context) AddDataobjTimeRangeHintPrunedSectionsCount(i int64) {
+	atomic.AddInt64(&c.store.Dataobj.TimeRangeHintPrunedSectionsCount, i)
 }
 
 func (c *Context) AddPrePredicateDecompressedRows(i int64) {

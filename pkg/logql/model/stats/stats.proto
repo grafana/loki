@@ -393,6 +393,17 @@ message Dataobj {
   // it and kept it, or the gateway skipped them. A high share means that the predicates were mostly
   // ambiguous. Then a low pruning ratio does not show weak bloom filters.
   int64 bloomAmbiguousSectionsCount = 25 [(gogoproto.jsontag) = "bloomAmbiguousSectionsCount,omitempty"];
+
+  // Number of logs sections that the planner checked against the time range hints of the query.
+  // They are the sections that the metastore returned for the time window that the hints narrowed.
+  //
+  // The field is 0 when the query had no time range hints, or when no hint range lay inside the
+  // query window.
+  int64 timeRangeHintCheckedSectionsCount = 26 [(gogoproto.jsontag) = "timeRangeHintCheckedSectionsCount,omitempty"];
+
+  // Number of checked sections that the planner pruned because no time range hint overlapped their
+  // time range. The query did not read the logs of a pruned section.
+  int64 timeRangeHintPrunedSectionsCount = 27 [(gogoproto.jsontag) = "timeRangeHintPrunedSectionsCount,omitempty"];
 }
 
 message Chunk {
