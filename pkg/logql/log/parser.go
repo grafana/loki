@@ -170,6 +170,9 @@ func (j *JSONParser) parseLabelValue(key, value []byte, dataType jsonparser.Valu
 
 		if j.lbs.BaseHas(sanitizedKey) || j.lbs.HasInCategory(sanitizedKey, StructuredMetadataLabel) {
 			sanitizedKey = sanitizedKey + DuplicateSuffix
+			if j.lbs.BaseHas(sanitizedKey) || j.lbs.HasInCategory(sanitizedKey, StructuredMetadataLabel) {
+				return nil
+			}
 		}
 
 		if !j.lbs.ParserLabelHints().ShouldExtract(sanitizedKey) || j.lbs.ParserLabelHints().Extracted(sanitizedKey) {
@@ -211,6 +214,12 @@ func (j *JSONParser) parseLabelValue(key, value []byte, dataType jsonparser.Valu
 		j.prefixBuffer[prefixLen] = append(j.prefixBuffer[prefixLen], DuplicateSuffix...)
 
 		keyString = string(j.buildSanitizedPrefixFromBuffer())
+
+		if j.lbs.BaseHas(keyString) || j.lbs.HasInCategory(keyString, StructuredMetadataLabel) {
+			// reset the prefix position
+			j.prefixBuffer = j.prefixBuffer[:prefixLen]
+			return nil
+		}
 	}
 
 	if !j.parserHints.ShouldExtract(keyString) || j.parserHints.Extracted(keyString) {
@@ -385,6 +394,9 @@ func (r *RegexpParser) Process(_ int64, line UnsafeBytes, lbs *LabelsBuilder) (U
 
 			if lbs.BaseHas(key) || lbs.HasInCategory(key, StructuredMetadataLabel) {
 				key = fmt.Sprintf("%s%s", key, DuplicateSuffix)
+				if lbs.BaseHas(key) || lbs.HasInCategory(key, StructuredMetadataLabel) {
+					continue
+				}
 			}
 
 			if !parserHints.ShouldExtract(key) || parserHints.Extracted(key) {
@@ -465,6 +477,9 @@ func (l *LogfmtParser) Process(_ int64, line UnsafeBytes, lbs *LabelsBuilder) (U
 
 		if lbs.BaseHas(key) || lbs.HasInCategory(key, StructuredMetadataLabel) {
 			key = key + DuplicateSuffix
+			if lbs.BaseHas(key) || lbs.HasInCategory(key, StructuredMetadataLabel) {
+				continue
+			}
 		}
 
 		if !parserHints.ShouldExtract(key) || parserHints.Extracted(key) {
@@ -554,6 +569,9 @@ func (l *PatternParser) Process(_ int64, line UnsafeBytes, lbs *LabelsBuilder) (
 		name := names[i]
 		if lbs.BaseHas(name) || lbs.HasInCategory(name, StructuredMetadataLabel) {
 			name = name + DuplicateSuffix
+			if lbs.BaseHas(name) || lbs.HasInCategory(name, StructuredMetadataLabel) {
+				continue
+			}
 		}
 
 		if parserHints.Extracted(name) || !parserHints.ShouldExtract(name) {
@@ -626,9 +644,10 @@ func NewLogfmtExpressionParser(expressions []LabelExtractionExpr, strict bool) (
 
 // wantsOtherName reports whether a name of an expression other than current may still be wanted: the
 // name, or its renamed form when a stream label or structured metadata holds it, passes the hints. A
-// renamed name that something extracted is done, because a renamed key never overwrites a value. Any
-// other name stays wanted, because a key of this line overwrites its value. The parser stops reading
-// a line when this is false.
+// renamed name that something extracted, or that a label holds, is done, because a renamed key never
+// overwrites a value. Any other name stays wanted, because a key of this line overwrites its value.
+// The parser stops reading a line when this is false, except a strict parser, which reads the whole
+// line to report a syntax error.
 func (l *LogfmtExpressionParser) wantsOtherName(lbs *LabelsBuilder, current string) bool {
 	// The common query has one expression, so there is no other name.
 	if len(l.expressions) == 1 {
@@ -644,7 +663,7 @@ func (l *LogfmtExpressionParser) wantsOtherName(lbs *LabelsBuilder, current stri
 		if renamed {
 			name = id + DuplicateSuffix
 		}
-		if renamed && hints.Extracted(name) {
+		if renamed && (hints.Extracted(name) || lbs.BaseHas(name) || lbs.HasInCategory(name, StructuredMetadataLabel)) {
 			continue
 		}
 		if hints.ShouldExtract(name) {
@@ -732,10 +751,12 @@ func (l *LogfmtExpressionParser) Process(_ int64, line UnsafeBytes, lbs *LabelsB
 			if lbs.BaseHas(key) || lbs.HasInCategory(key, StructuredMetadataLabel) {
 				id := key
 				key = key + DuplicateSuffix
-				if lbs.ParserLabelHints().Extracted(key) || !lbs.ParserLabelHints().ShouldExtract(key) {
-					// Don't extract duplicates if we don't have to. The next key of the line may
-					// still be needed, so stop only when no other name is left to read.
-					if !l.wantsOtherName(lbs, id) {
+				if lbs.BaseHas(key) || lbs.HasInCategory(key, StructuredMetadataLabel) || lbs.ParserLabelHints().Extracted(key) || !lbs.ParserLabelHints().ShouldExtract(key) {
+					// A label has the final name, or another key of this line or an earlier stage
+					// wrote it, or the query does not need it. The next key of the line may still be
+					// needed, so stop only when no other name is left to read. A strict parser reads
+					// on, because it reports a syntax error anywhere in the line.
+					if !l.strict && !l.wantsOtherName(lbs, id) {
 						break
 					}
 					continue
@@ -858,11 +879,11 @@ func (j *JSONExpressionParser) Process(_ int64, line UnsafeBytes, lbs *LabelsBui
 
 		if lbs.BaseHas(key) || lbs.HasInCategory(key, StructuredMetadataLabel) {
 			key = key + DuplicateSuffix
-			// A renamed key never overwrites a value that something already wrote under the final
-			// name, be it an earlier key of this expression or an earlier stage. Only a name that the
-			// expression lists overwrites, so a listed literal key wins over a renamed key in any
-			// order (mirrors LogfmtExpressionParser).
-			if lbs.ParserLabelHints().Extracted(key) || !lbs.ParserLabelHints().ShouldExtract(key) {
+			// A renamed key never overwrites a label that has the final name, or a value that
+			// something already wrote under it, be it an earlier key of this expression or an
+			// earlier stage. Only a name that the expression lists overwrites, so a listed literal
+			// key wins over a renamed key in any order (mirrors LogfmtExpressionParser).
+			if lbs.BaseHas(key) || lbs.HasInCategory(key, StructuredMetadataLabel) || lbs.ParserLabelHints().Extracted(key) || !lbs.ParserLabelHints().ShouldExtract(key) {
 				return
 			}
 		}
@@ -997,6 +1018,9 @@ func (u *UnpackParser) unpack(entry []byte, lbs *LabelsBuilder) ([]byte, error) 
 
 			if lbs.BaseHas(key) || lbs.HasInCategory(key, StructuredMetadataLabel) {
 				key = key + DuplicateSuffix
+				if lbs.BaseHas(key) || lbs.HasInCategory(key, StructuredMetadataLabel) {
+					return nil
+				}
 			}
 
 			if !lbs.ParserLabelHints().ShouldExtract(key) || lbs.ParserLabelHints().Extracted(key) {
