@@ -644,6 +644,11 @@ func (m *TableOfContentsWriter) rebuildToc(ctx context.Context, builder *indexob
 		if err := checkTenant(tocObject, builder.Tenant()); err != nil {
 			return nil, err
 		}
+		// A larger revision makes the bytes of the new ToC differ from every
+		// earlier ToC, even if the change restores earlier entries. Object
+		// storage then gives the new ToC a new version, so a writer that read an
+		// earlier ToC cannot overwrite this one.
+		builder.SetRevision(tocObject.Revision() + 1)
 
 		err = forEachTocPointer(ctx, tocObject, func(pointer indexpointers.IndexPointer) error {
 			_, remove := change.remove[pointer.Path]

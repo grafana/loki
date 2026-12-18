@@ -49,7 +49,8 @@ var errObjectChanged = errors.New("object changed after it was read")
 // To prevent this, a caller must make the content of the object differ after
 // every write. For example, it can store a value that increases on every
 // write, such as a counter or a creation time that must always grow. The file
-// lists of the deletion sweep do this with their creation time.
+// lists of the deletion sweep do this with their creation time, and the ToC
+// writer with the revision in the file metadata of the ToC.
 //
 // The filesystem bucket stores the version of an object as a checksum in an
 // extended attribute. Some objects lack that attribute. The first write to

@@ -26,6 +26,16 @@ message Metadata {
 
   // Absent on objects that an older version wrote.
   CompactionInfo compaction = 5;
+
+  // Revision of an object that a writer replaces in place, such as a table of
+  // contents. Each replacement stores a larger revision than the object that
+  // it replaces, so the bytes of the object never repeat. Object storage then
+  // gives each replacement a new version, also where the version is a hash of
+  // the content.
+  //
+  // Zero, and absent, on objects that are never replaced and on objects that
+  // an older version wrote.
+  uint64 revision = 6;
 }
 
 // Each compaction strategy has its own message field. Readers check for the

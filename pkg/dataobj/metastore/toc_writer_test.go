@@ -476,6 +476,55 @@ func TestRebuildToc(t *testing.T) {
 		require.Equal(t, int64(len(data)), size)
 	})
 
+	rebuild := func(t *testing.T, existing []byte, change tocChange) []byte {
+		t.Helper()
+		builder, err := indexobj.NewBuilder("test", DefaultTocBuilderConfig, nil, indexobj.NewBuilderMetrics(nil), nil, dataobj.Uncompacted)
+		require.NoError(t, err)
+		writer := newTableOfContentsWriter(t, objstore.NewInMemBucket())
+		var existingReader io.Reader
+		if existing != nil {
+			existingReader = bytes.NewReader(existing)
+		}
+		rebuilt, err := writer.rebuildToc(context.Background(), builder, existingReader, change)
+		require.NoError(t, err)
+		data, err := io.ReadAll(rebuilt)
+		require.NoError(t, err)
+		require.NoError(t, rebuilt.Close())
+		return data
+	}
+	revision := func(t *testing.T, toc []byte) uint64 {
+		t.Helper()
+		obj, err := decodeTableOfContents(toc)
+		require.NoError(t, err)
+		return obj.Revision()
+	}
+	entryA := runsOfOne([]TableOfContentsEntry{{Path: "testdata/a.obj", StartTime: unixTime(10), EndTime: unixTime(20)}})
+	entryB := runsOfOne([]TableOfContentsEntry{{Path: "testdata/b.obj", StartTime: unixTime(30), EndTime: unixTime(40)}})
+
+	t.Run("stores revision 0 in a new ToC", func(t *testing.T) {
+		require.Zero(t, revision(t, rebuild(t, nil, tocChange{add: entryA})))
+	})
+
+	t.Run("stores the revision of the existing ToC plus one", func(t *testing.T) {
+		first := rebuild(t, nil, tocChange{add: entryA})
+		second := rebuild(t, first, tocChange{add: entryB})
+
+		require.Equal(t, uint64(1), revision(t, second))
+		require.Equal(t, uint64(2), revision(t, rebuild(t, second, tocChange{remove: map[string]struct{}{"testdata/b.obj": {}}})))
+	})
+
+	t.Run("writes different bytes when a change restores the entries of an earlier ToC", func(t *testing.T) {
+		first := rebuild(t, nil, tocChange{add: entryA})
+		added := rebuild(t, first, tocChange{add: entryB})
+		restored := rebuild(t, added, tocChange{remove: map[string]struct{}{"testdata/b.obj": {}}})
+
+		bkt := objstore.NewInMemBucket()
+		require.NoError(t, bkt.Upload(t.Context(), "first", bytes.NewReader(first)))
+		require.NoError(t, bkt.Upload(t.Context(), "restored", bytes.NewReader(restored)))
+		require.Equal(t, readToC(t.Context(), t, bkt, "first"), readToC(t.Context(), t, bkt, "restored"))
+		require.NotEqual(t, first, restored)
+	})
+
 	t.Run("keeps every pointer of the existing ToC and adds the new entry", func(t *testing.T) {
 		tenantID := "test"
 		builder, err := indexobj.NewBuilder(tenantID, DefaultTocBuilderConfig, nil, indexobj.NewBuilderMetrics(nil), nil, dataobj.Uncompacted)
