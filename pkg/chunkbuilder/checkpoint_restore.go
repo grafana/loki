@@ -130,10 +130,13 @@ func (l *checkpointLoader) read(seq uint64, b *builder, rec *positionsRecord, co
 	})
 	switch {
 	case reason != "":
+		k.release()
 		return nil, reason, nil
 	case errors.Is(err, errBadBlock):
+		k.release()
 		return nil, checkpointIgnoredBlocks, err
 	case err != nil:
+		k.release()
 		return nil, checkpointIgnoredCorrupt, err
 	}
 	// Both are of one run, whose durable positions only move forward, so the
@@ -185,13 +188,30 @@ func (l *checkpointLoader) unusable(h checkpointHeader, rec *positionsRecord, co
 	return ""
 }
 
+// release releases the chunks of the restored streams, for a checkpoint that
+// the start does not install: it closes their files.
+func (k *restoredCheckpoint) release() {
+	for _, rs := range k.streams {
+		for _, c := range rs.s.chunks {
+			c.release()
+		}
+	}
+	k.streams = nil
+}
+
 // restoreStream rebuilds cs, a stream of the checkpoint, without what rec, the
 // newest record of the checkpoint's run, says is durable: every entry before
 // the record's W, and before the stream's position in it. The checkpoint and
 // the record are of one run, so a chunk or a pending ref that starts before
 // that is durable as a whole. A stream whose every entry is durable is dropped,
 // and the start skips its entries before its position in the record.
-func (k *restoredCheckpoint) restoreStream(b *builder, cs checkpointStream, rec *positionsRecord, now time.Time, buf *[]byte) error {
+//
+// Each chunk moves to a file of its own as soon as it is rebuilt, with its
+// blocks, head and symbols, so nothing references the checkpoint records it
+// was read from once the stream is restored. So the heap holds one stream's
+// records at a time, not the whole checkpoint, which may be larger than the
+// heap of a running chunk-builder. A failure releases the stream's chunks.
+func (k *restoredCheckpoint) restoreStream(b *builder, cs checkpointStream, rec *positionsRecord, now time.Time, buf *[]byte) (err error) {
 	ls, err := syntax.ParseLabels(cs.labels)
 	if err != nil {
 		return fmt.Errorf("%w: the labels %s: %v", errCorruptCheckpoint, cs.labels, err)
@@ -218,6 +238,13 @@ func (k *restoredCheckpoint) restoreStream(b *builder, cs checkpointStream, rec 
 		p.gen = math.MaxUint64
 		s.pending = append(s.pending, p)
 	}
+	defer func() {
+		if err != nil {
+			for _, c := range s.chunks {
+				c.release()
+			}
+		}
+	}()
 	for i, cc := range cs.chunks {
 		if !cc.closed && i != len(cs.chunks)-1 {
 			return fmt.Errorf("%w: an open chunk before the last chunk of the stream %s", errCorruptCheckpoint, cs.labels)
@@ -229,6 +256,7 @@ func (k *restoredCheckpoint) restoreStream(b *builder, cs checkpointStream, rec 
 		if err != nil {
 			return fmt.Errorf("the stream %s: %w", cs.labels, err)
 		}
+		c.setStore(b.blockStores, s.key)
 		s.chunks = append(s.chunks, c)
 		if c.through.After(s.highest) {
 			s.highest = c.through
@@ -334,9 +362,6 @@ func (k *restoredCheckpoint) install(b *builder, h *head) {
 			s.pending[i].gen = h.append(t.id, s.labels, s.fp, s.pending[i].meta)
 		}
 		for _, c := range s.chunks {
-			// Each chunk's blocks move to a file of its own, which also frees
-			// the checkpoint record that they were read from.
-			c.setStore(b.blockStores, s.key)
 			if c.closed {
 				m.unflushedChunks.Inc()
 				m.unflushedBytes.Add(float64(c.bytes))

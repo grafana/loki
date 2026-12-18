@@ -599,6 +599,9 @@ func resolveRestore(ctx context.Context, offsets partitionOffsets, store positio
 	// the old topic's to the next start, so the start commits nothing.
 	if start := commitStart - 1; start > committed && !foreign {
 		if err := offsets.commit(ctx, start); err != nil {
+			if restored != nil {
+				restored.release()
+			}
 			return nil, nil, fmt.Errorf("failed to commit the start: %w", err)
 		}
 		committed = start

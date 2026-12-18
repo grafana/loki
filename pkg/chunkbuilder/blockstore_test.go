@@ -1067,6 +1067,69 @@ func TestBlockStore_RestoredChunksMoveToFiles(t *testing.T) {
 	require.Len(t, chunkFiles(t, store), len(cs.chunks), "every restored chunk with blocks has a file")
 }
 
+// A restore moves each chunk to its file as it reads the checkpoint, rather
+// than once the start installs it, so the heap never holds the whole
+// checkpoint. A checkpoint that turns out corrupt after some of its streams
+// were restored closes their files.
+func TestBlockStore_RestoreMovesChunksToFilesAsItReads(t *testing.T) {
+	cfg := testBuilderConfig(t)
+	cfg.BlockSize, cfg.TargetChunkSize = 1<<10, 4<<10
+	period := testSchemaConfig("2020-10-24:v13")
+	b, _ := newTestBuilder(t, cfg, period)
+	rng := rand.New(rand.NewPCG(28, 29))
+	for st := range 3 {
+		ls := labels.FromStrings("app", fmt.Sprint(st))
+		for i := range 120 {
+			pushEntries(t, b, "tenant", ls, base, entry(base.Add(time.Duration(i)*time.Millisecond), fmt.Sprintf("line %d %x", i, testBlock(rng, 60))))
+		}
+	}
+	header := testCheckpointHeader()
+	dir := t.TempDir()
+	w, err := createCheckpoint(dir, 1, header)
+	require.NoError(t, err)
+	chunks := 0
+	for _, s := range b.tenantList()[0].streamList() {
+		require.NoError(t, s.writeCheckpoint(w, 0))
+		chunks += len(s.chunks)
+	}
+	_, err = w.finish()
+	require.NoError(t, err)
+	require.Greater(t, chunks, 3, "streams with finalized chunks")
+
+	restored, m := newTestBuilder(t, cfg, period)
+	store, _ := newTestBlockStore(t, blockFileSize(cfg.TargetChunkSize), 100)
+	store.metrics = m
+	restored.blockStores = store
+	loader := &checkpointLoader{dir: dir, want: header, now: func() time.Time { return testNow }}
+	rec := &positionsRecord{run: header.run}
+
+	k, reason, err := loader.read(1, restored.builder, rec, -1, header.next)
+	require.NoError(t, err)
+	require.Empty(t, reason)
+	require.Len(t, chunkFiles(t, store), chunks, "every chunk is in its file before the start installs it")
+	for _, rs := range k.streams {
+		for _, c := range rs.s.chunks {
+			require.NotNil(t, c.store)
+		}
+	}
+	k.release()
+	require.Empty(t, chunkFiles(t, store))
+
+	// Without its trailer, the checkpoint is corrupt only once every stream
+	// was restored.
+	path := filepath.Join(dir, checkpointName(1))
+	info, err := os.Stat(path)
+	require.NoError(t, err)
+	require.NoError(t, os.Truncate(path, info.Size()-1))
+	k, reason, err = loader.read(1, restored.builder, rec, -1, header.next)
+	require.ErrorIs(t, err, errCorruptCheckpoint)
+	require.Equal(t, checkpointIgnoredCorrupt, reason)
+	require.Nil(t, k)
+	require.Empty(t, chunkFiles(t, store), "the corrupt checkpoint's chunks closed their files")
+	require.Zero(t, testutil.ToFloat64(m.blockStoreFiles))
+	require.Zero(t, testutil.ToFloat64(m.blockStoreLiveBytes))
+}
+
 // A discard, as at a stop, releases the blocks of every open and unflushed
 // chunk, and every stream's store.
 func TestBuilder_DiscardReleasesEveryBlock(t *testing.T) {
