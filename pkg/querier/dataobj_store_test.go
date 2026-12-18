@@ -503,6 +503,33 @@ func TestDataObjStore_SelectSamples(t *testing.T) {
 		}
 	})
 
+	t.Run("it reports the checked, pruned and ambiguous sections through a metastore gateway, and none without a gateway", func(t *testing.T) {
+		traceStreams := []logproto.Stream{
+			{Labels: `{app="a", env="prod"}`, Entries: []push.Entry{entry(t, 1, "one", "trace_id", "t1")}},
+			{Labels: `{app="b", env="prod"}`, Entries: []push.Entry{entry(t, 1, "two", "trace_id", "t2")}},
+		}
+		cacheConfig := metastore.Config{SectionsResolverCache: metastore.SectionsResolverCacheConfig{Enabled: true, MaxMemoryBytes: 1 << 30, ResolveTimeout: time.Minute}}
+		store := newTestDataObjStore(t, traceStreams, withObjectPerStream())
+		viaGateway, _ := newTestDataObjStoreViaMetastoreGateway(t, store, cacheConfig, prometheus.NewRegistry())
+		const (
+			traceQuery          = `sum by (app) (count_over_time({env="prod"} | trace_id="t1" [1m]))`
+			ambiguousAndTraceID = `sum by (app) (count_over_time({env="prod"} | app="a" | trace_id="t1" [1m]))`
+		)
+
+		local := dataObjStatsOf(t, store, traceQuery)
+		pruned := dataObjStatsOf(t, viaGateway, traceQuery)
+		passedByAmbiguity := dataObjStatsOf(t, viaGateway, ambiguousAndTraceID)
+
+		require.Zero(t, local.BloomCheckedSectionsCount)
+		require.Zero(t, local.BloomPrunedSectionsCount)
+		require.Equal(t, int64(2), pruned.BloomCheckedSectionsCount, "one section for each stream")
+		require.Equal(t, int64(1), pruned.BloomPrunedSectionsCount, "the bloom of the other stream does not hold t1")
+		require.Zero(t, pruned.BloomAmbiguousSectionsCount)
+		require.Equal(t, int64(2), passedByAmbiguity.BloomCheckedSectionsCount)
+		require.Equal(t, int64(1), passedByAmbiguity.BloomPrunedSectionsCount)
+		require.Equal(t, int64(1), passedByAmbiguity.BloomAmbiguousSectionsCount, "app is a stream label of the stream that the bloom filters keep")
+	})
+
 	t.Run("the window includes a line at the start bound and excludes one at the end bound", func(t *testing.T) {
 		store := newTestDataObjStore(t, []logproto.Stream{appStream})
 		got := store.selectSamples(testCtx(t), `sum by (app) (count_over_time({app="a"}[1m]))`, at(1), at(3))

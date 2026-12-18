@@ -47,6 +47,32 @@ var (
 	// StatMetastoreSectionsResolved is the number of logs section resolved by the metastore query.
 	StatMetastoreSectionsResolved = xcap.NewStatisticInt64("metastore.logs.sections.resolved", xcap.AggregationTypeSum)
 
+	// StatMetastoreBloomSectionsChecked is the number of distinct logs sections that a
+	// SectionsFromIndexRun call checked against its equality predicates. They are the sections that
+	// match the stream selector in the shard buckets of the hash range, and that the time window
+	// keeps. The call returns the checked sections that no predicate removes. So they include the
+	// sections that have an ambiguous predicate.
+	//
+	// A call without an equality predicate that has a non-empty value records nothing. The call
+	// counts from the cached answers each time, so the sections resolver cache does not change the
+	// value. The local read never records it.
+	StatMetastoreBloomSectionsChecked = xcap.NewStatisticInt64("metastore.bloom.sections.checked", xcap.AggregationTypeSum)
+
+	// StatMetastoreBloomSectionsPruned is the number of checked sections that the equality predicates
+	// remove. A predicate removes a section that has no label row for its name and no bloom hit for
+	// its value. A bloom false positive keeps its section, so it does not count.
+	StatMetastoreBloomSectionsPruned = xcap.NewStatisticInt64("metastore.bloom.sections.pruned", xcap.AggregationTypeSum)
+
+	// StatMetastoreBloomSectionsAmbiguous is the number of returned checked sections where at least
+	// one predicate is ambiguous. A predicate is ambiguous for a section when the section has a label
+	// row for its name. The predicate can then mean a stream label or structured metadata. A bloom
+	// holds structured metadata only, so the call skips it for an ambiguous predicate.
+	//
+	// It separates two reasons why a checked section stays in the result. The bloom filters judged
+	// it and kept it, or the call skipped them. A high share means that the predicates are mostly
+	// ambiguous. Then a low pruning ratio does not show weak bloom filters.
+	StatMetastoreBloomSectionsAmbiguous = xcap.NewStatisticInt64("metastore.bloom.sections.ambiguous", xcap.AggregationTypeSum)
+
 	// StatPostingsLabelColumnNameTotalPages – the total number of "column_name" column pages for label-based postings,
 	// sum across all the sections.
 	StatPostingsLabelColumnNameTotalPages = xcap.NewStatisticInt64(

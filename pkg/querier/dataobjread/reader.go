@@ -360,6 +360,7 @@ func (r *LogReader) Close() error {
 //   - the counts of logs objects and of index objects opened
 //   - the count of index objects that the sections resolver cache covered
 //   - the downloaded bytes of logs objects and of index objects
+//   - the counts of sections that the equality predicates checked, pruned and found ambiguous
 //
 // The metrics get the object-store requests, the downloaded bytes and the metadata reads. Only the metrics count the
 // table-of-contents read.
@@ -380,34 +381,54 @@ func (r *LogReader) recordStats() {
 
 	r.metrics.Record(r.capture)
 
-	// statsFrom sums the downloaded bytes, the opened objects and the index objects resolved from
-	// the cache of the regions whose root region belongs to one of the wanted components.
-	statsFrom := func(wanted ...string) (downloadedBytes, compactedObjects, uncompactedObjects, indexResolvedFromCache int64) {
+	// componentStats holds the sums of the figures that the regions of some components recorded.
+	// downloadedBytes leaves out the [metastore.RegionGetIndexes] regions.
+	type componentStats struct {
+		downloadedBytes        int64
+		compactedObjects       int64
+		uncompactedObjects     int64
+		indexResolvedFromCache int64
+
+		// Only a read through the metastore gateway reports the bloom counts.
+		bloomChecked   int64
+		bloomPruned    int64
+		bloomAmbiguous int64
+	}
+
+	// statsFrom sums the figures of the regions whose root region belongs to one of the wanted
+	// components.
+	statsFrom := func(wanted ...string) (stats componentStats) {
 		for root, tree := range r.capture.RootRegions() {
 			if !slices.Contains(wanted, componentForRootRegion(root.Name())) {
 				continue
 			}
 			for _, region := range tree {
 				if region.Name() != metastore.RegionGetIndexes {
-					downloadedBytes += region.Int64Value(bucketstat.StatObjectBytesDownloaded)
+					stats.downloadedBytes += region.Int64Value(bucketstat.StatObjectBytesDownloaded)
 				}
-				compactedObjects += region.Int64Value(dataobj.StatObjectsOpenedCompacted)
-				uncompactedObjects += region.Int64Value(dataobj.StatObjectsOpenedUncompacted)
-				indexResolvedFromCache += region.Int64Value(metastore.StatMetastoreIndexObjectsResolvedFromCache)
+				stats.compactedObjects += region.Int64Value(dataobj.StatObjectsOpenedCompacted)
+				stats.uncompactedObjects += region.Int64Value(dataobj.StatObjectsOpenedUncompacted)
+				stats.indexResolvedFromCache += region.Int64Value(metastore.StatMetastoreIndexObjectsResolvedFromCache)
+				stats.bloomChecked += region.Int64Value(metastore.StatMetastoreBloomSectionsChecked)
+				stats.bloomPruned += region.Int64Value(metastore.StatMetastoreBloomSectionsPruned)
+				stats.bloomAmbiguous += region.Int64Value(metastore.StatMetastoreBloomSectionsAmbiguous)
 			}
 		}
-		return downloadedBytes, compactedObjects, uncompactedObjects, indexResolvedFromCache
+		return stats
 	}
 
-	logsBytes, logsCompacted, logsUncompacted, _ := statsFrom(componentStreamsReader, componentLogsReader)
-	indexBytes, indexCompacted, indexUncompacted, indexResolvedFromCache := statsFrom(componentMetastore)
-	r.statsCtx.AddDataobjLogsCompactedObjectsCount(logsCompacted)
-	r.statsCtx.AddDataobjLogsUncompactedObjectsCount(logsUncompacted)
-	r.statsCtx.AddDataobjIndexCompactedObjectsCount(indexCompacted)
-	r.statsCtx.AddDataobjIndexUncompactedObjectsCount(indexUncompacted)
-	r.statsCtx.AddDataobjIndexObjectsResolvedFromCacheCount(indexResolvedFromCache)
-	r.statsCtx.AddDataobjLogsDownloadedBytes(logsBytes)
-	r.statsCtx.AddDataobjIndexDownloadedBytes(indexBytes)
+	logsStats := statsFrom(componentStreamsReader, componentLogsReader)
+	indexStats := statsFrom(componentMetastore)
+	r.statsCtx.AddDataobjLogsCompactedObjectsCount(logsStats.compactedObjects)
+	r.statsCtx.AddDataobjLogsUncompactedObjectsCount(logsStats.uncompactedObjects)
+	r.statsCtx.AddDataobjIndexCompactedObjectsCount(indexStats.compactedObjects)
+	r.statsCtx.AddDataobjIndexUncompactedObjectsCount(indexStats.uncompactedObjects)
+	r.statsCtx.AddDataobjIndexObjectsResolvedFromCacheCount(indexStats.indexResolvedFromCache)
+	r.statsCtx.AddDataobjLogsDownloadedBytes(logsStats.downloadedBytes)
+	r.statsCtx.AddDataobjIndexDownloadedBytes(indexStats.downloadedBytes)
+	r.statsCtx.AddDataobjBloomCheckedSectionsCount(indexStats.bloomChecked)
+	r.statsCtx.AddDataobjBloomPrunedSectionsCount(indexStats.bloomPruned)
+	r.statsCtx.AddDataobjBloomAmbiguousSectionsCount(indexStats.bloomAmbiguous)
 
 	// Clear the capture so a repeated Close does not count the same figures twice.
 	r.capture = nil

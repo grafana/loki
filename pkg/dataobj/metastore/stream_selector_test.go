@@ -1849,8 +1849,8 @@ func TestStreamSelector_ScanPredicateAdmissions(t *testing.T) {
 
 		require.NoError(t, err)
 		require.Len(t, admissions, 1)
-		require.True(t, admissions.admitSection(postings.SectionRef{ObjectPath: "obj-a", SectionIndex: 0}))
-		require.False(t, admissions.admitSection(postings.SectionRef{ObjectPath: "obj-a", SectionIndex: 1}))
+		require.NotEqual(t, sectionNotAdmitted, admissions.checkAdmission(postings.SectionRef{ObjectPath: "obj-a", SectionIndex: 0}))
+		require.Equal(t, sectionNotAdmitted, admissions.checkAdmission(postings.SectionRef{ObjectPath: "obj-a", SectionIndex: 1}))
 	})
 
 	t.Run("returns an error when the selector scanned the predicate admissions already", func(t *testing.T) {
@@ -1918,7 +1918,7 @@ func TestStreamSelector_ScanPredicateAdmissions(t *testing.T) {
 		again, err := selector.scanPredicateAdmissions(t.Context())
 
 		require.NoError(t, err)
-		require.True(t, again.admitSection(postings.SectionRef{ObjectPath: "obj-a", SectionIndex: 0}))
+		require.NotEqual(t, sectionNotAdmitted, again.checkAdmission(postings.SectionRef{ObjectPath: "obj-a", SectionIndex: 0}))
 	})
 }
 
@@ -2542,7 +2542,7 @@ func benchmarkBucketedAnswer(b *testing.B, matches *bucketedSelectorSectionMatch
 	if bucketRange != nil {
 		hashRange = hashRangeOfBuckets(layout, bucketRange)
 	}
-	_, err := matches.sectionStreams(nil, hashRange, window)
+	_, _, err := matches.sectionStreams(nil, hashRange, window)
 	require.NoError(b, err)
 }
 

@@ -868,6 +868,9 @@ func (m *ObjectMetastore) readIndexSections(ctx context.Context, req SectionsReq
 // It also returns an error when a postings section with label rows lacks a valid shard bucket
 // span column. It returns an error when a read fails.
 //
+// It records, in the xcap region of ctx, how many sections the equality predicates checked and
+// removed. It also records how many returned sections have an ambiguous predicate.
+//
 // SectionsFromIndexRun is safe for concurrent use.
 func (m *ObjectMetastore) SectionsFromIndexRun(ctx context.Context, req SectionsRequest, run IndexRun) (sections []SectionStreams, err error) {
 	if err := validateSectionsFromIndexRunRequest(req, run); err != nil {
@@ -892,7 +895,12 @@ func (m *ObjectMetastore) SectionsFromIndexRun(ctx context.Context, req Sections
 	if err != nil {
 		return nil, err
 	}
-	return matches.sectionStreams(admissions, req.StreamHashRange, newRequestTimeWindow(req.Start, req.End))
+	sections, bloomStats, err := matches.sectionStreams(admissions, req.StreamHashRange, newRequestTimeWindow(req.Start, req.End))
+	if err != nil {
+		return nil, err
+	}
+	bloomStats.recordTo(xcap.RegionFromContext(ctx))
+	return sections, nil
 }
 
 // scanFromIndexRun returns what the index objects of run hold for req. That is the matches of its
