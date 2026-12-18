@@ -489,27 +489,31 @@ Congratulations! You have successfully deployed Loki on AWS using the Helm chart
 
 k6 is one of the fastest ways to test your Loki deployment. This will allow you to both write and query logs to Loki. To get started with k6, follow the steps below:
 
-1. Install k6 with the Loki extension on your local machine. Refer to [Installing k6 and the xk6-loki extension](https://grafana.com/docs/loki/<LOKI_VERSION>/send-data/k6/).
+1. Install k6 on your local machine. Refer to [Using k6 for load testing](https://grafana.com/docs/loki/<LOKI_VERSION>/send-data/k6/).
 
 2. Create a `aws-test.js` file with the following content:
 
    ```javascript
     import {sleep, check} from 'k6';
-    import loki from 'k6/x/loki';
-
-    /**
-    * URL used for push and query requests
-    * Path is automatically appended by the client
-    * @constant {string}
-    */
+    import http from 'k6/http';
+    import encoding from 'k6/encoding';
 
     const username = '<USERNAME>';
     const password = '<PASSWORD>';
     const external_ip = '<EXTERNAL-IP>';
 
-    const credentials = `${username}:${password}`;
+    const credentials = encoding.b64encode(`${username}:${password}`);
 
-    const BASE_URL = `http://${credentials}@${external_ip}`;
+    /**
+    * URL used for push and query requests
+    * @constant {string}
+    */
+    const BASE_URL = `http://${external_ip}`;
+
+    const HEADERS = {
+      'Content-Type': 'application/json',
+      'Authorization': `Basic ${credentials}`,
+    };
 
     /**
     * Helper constant for byte values
@@ -524,11 +528,10 @@ k6 is one of the fastest ways to test your Loki deployment. This will allow you 
     const MB = KB * KB;
 
     /**
-    * Instantiate config and Loki client
+    * Pool of log formats to randomly label pushed streams with
+    * @constant {string[]}
     */
-
-    const conf = new loki.Config(BASE_URL);
-    const client = new loki.Client(conf);
+    const LOG_FORMATS = ["apache_common", "json", "logfmt"];
 
     /**
     * Define test scenario
@@ -539,21 +542,37 @@ k6 is one of the fastest ways to test your Loki deployment. This will allow you 
     };
 
     export default () => {
-      // Push request with 10 streams and uncompressed logs between 800KB and 2MB
-      var res = client.pushParameterized(10, 800 * KB, 2 * MB);
+      // Push 10 streams of uncompressed logs, with a combined size between 800KB and 2MB
+      const format = randomChoice(LOG_FORMATS);
+      const totalSize = randomInt(800 * KB, 2 * MB);
+      const streams = [];
+      for (let i = 0; i < 10; i++) {
+        const timestamp = `${Date.now()}000000`; // ns
+        const line = 'x'.repeat(Math.max(1, Math.floor(totalSize / 10)));
+        streams.push({
+          stream: { format: format },
+          values: [[timestamp, line]],
+        });
+      }
+      var res = http.post(`${BASE_URL}/loki/api/v1/push`, JSON.stringify({ streams: streams }), { headers: HEADERS });
       // Check for successful write
       check(res, { 'successful write': (res) => res.status == 204 });
 
-      // Pick a random log format from label pool
-      let format = randomChoice(conf.labels["format"]);
-
       // Execute instant query with limit 1
-      res = client.instantQuery(`count_over_time({format="${format}"}[1m])`, 1)
+      const instantQuery = encodeURIComponent(`count_over_time({format="${format}"}[1m])`);
+      res = http.get(`${BASE_URL}/loki/api/v1/query?query=${instantQuery}&limit=1`, {
+        headers: HEADERS,
+      });
       // Check for successful read
       check(res, { 'successful instant query': (res) => res.status == 200 });
 
       // Execute range query over last 5m and limit 1000
-      res = client.rangeQuery(`{format="${format}"}`, "5m", 1000)
+      const end = Math.floor(Date.now() / 1000); // seconds
+      const start = end - 5 * 60;
+      const rangeQuery = encodeURIComponent(`{format="${format}"}`);
+      res = http.get(`${BASE_URL}/loki/api/v1/query_range?query=${rangeQuery}&start=${start}&end=${end}&limit=1000`, {
+        headers: HEADERS,
+      });
       // Check for successful read
       check(res, { 'successful range query': (res) => res.status == 200 });
 
@@ -567,6 +586,13 @@ k6 is one of the fastest ways to test your Loki deployment. This will allow you 
     function randomChoice(items) {
       return items[Math.floor(Math.random() * items.length)];
     }
+
+    /**
+    * Helper function to get random integer between min and max including min and max
+    */
+    function randomInt(min, max) {
+      return Math.floor(Math.random() * (max - min + 1) + min);
+    }
    ```
 
    **Replace `<EXTERNAL-IP>` with the external IP address of the Loki Gateway service.**
@@ -576,7 +602,7 @@ k6 is one of the fastest ways to test your Loki deployment. This will allow you 
 3. Run the test:
 
     ```bash
-    ./k6 run aws-test.js
+    k6 run aws-test.js
     ```
 
     This will run the test and output the results. You should see the test writing logs to Loki and querying logs from Loki.
