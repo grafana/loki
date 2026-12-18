@@ -3,6 +3,7 @@ package chunkbuilder
 import (
 	"context"
 	"errors"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -17,6 +18,7 @@ import (
 	"github.com/twmb/franz-go/pkg/kerr"
 	"github.com/twmb/franz-go/pkg/kfake"
 	"github.com/twmb/franz-go/pkg/kgo"
+	"github.com/twmb/franz-go/pkg/kmsg"
 	"go.uber.org/atomic"
 
 	"github.com/grafana/loki/v3/pkg/kafka"
@@ -444,6 +446,114 @@ func inMemoryClientsOn(objects *testutils.InMemoryObjectClient, schemaCfg config
 		indexClients[p.From] = objects
 	}
 	return clients, indexClients
+}
+
+// A chunk-builder that creates the positions topic while another one does, as
+// after the topic was deleted, may find it created with the partitions that
+// the other one saw, fewer than its own needs, so it grows it.
+func TestKafkaPositions_GrowsATopicThatAnotherChunkBuilderCreated(t *testing.T) {
+	ctx := testContext(t)
+	cluster, kafkaCfg := testkafka.CreateCluster(t, 1, testTopic)
+	kafkaCfg.Topic = testTopic + ".positions"
+	p, err := newKafkaPositions(kafkaCfg, 3, defaultPositionsMaxBytes, time.Hour, true, prometheus.NewRegistry(), log.NewNopLogger())
+	require.NoError(t, err)
+	t.Cleanup(p.close)
+	// The other chunk-builder's create wins, with one partition.
+	cluster.ControlKey(kmsg.CreateTopics.Int16(), func(kreq kmsg.Request) (kmsg.Response, error, bool) {
+		req := kreq.(*kmsg.CreateTopicsRequest)
+		for i := range req.Topics {
+			req.Topics[i].NumPartitions = 1
+		}
+		return nil, nil, false
+	})
+
+	require.NoError(t, p.ensure(ctx, 4))
+	topics, err := kadm.NewClient(newTestProducer(t, kafkaCfg)).ListTopics(ctx, kafkaCfg.Topic)
+	require.NoError(t, err)
+	require.Len(t, topics[kafkaCfg.Topic].Partitions, 4)
+	require.NoError(t, p.put(ctx, []byte("first")))
+	data, err := p.latest(ctx)
+	require.NoError(t, err)
+	require.Equal(t, []byte("first"), data)
+}
+
+// A produce to a partition that the topic lacks fails without the client
+// looking the topic up again, so put grows the topic after any failure, and
+// the next produce succeeds.
+func TestKafkaPositions_RecoversFromATopicWithoutItsPartition(t *testing.T) {
+	ctx := testContext(t)
+	_, kafkaCfg := testkafka.CreateCluster(t, 1, testTopic)
+	kafkaCfg.Topic = testTopic + ".positions"
+	resp, err := kadm.NewClient(newTestProducer(t, kafkaCfg)).CreateTopic(ctx, 1, -1, nil, kafkaCfg.Topic)
+	require.NoError(t, err)
+	require.NoError(t, resp.Err)
+	p, err := newKafkaPositions(kafkaCfg, 3, defaultPositionsMaxBytes, time.Hour, true, prometheus.NewRegistry(), log.NewNopLogger())
+	require.NoError(t, err)
+	t.Cleanup(p.close)
+	// What the start's ensure asked, as if another chunk-builder created
+	// the topic again since.
+	p.partitions = 4
+
+	require.Error(t, p.put(ctx, []byte("first")))
+	require.Eventually(t, func() bool { return p.put(ctx, []byte("second")) == nil }, 20*time.Second, 50*time.Millisecond)
+	data, err := p.latest(ctx)
+	require.NoError(t, err)
+	require.Equal(t, []byte("second"), data)
+
+	// Without creation, a topic without the partition fails the start.
+	other, err := newKafkaPositions(kafkaCfg, 9, defaultPositionsMaxBytes, time.Hour, false, prometheus.NewRegistry(), log.NewNopLogger())
+	require.NoError(t, err)
+	t.Cleanup(other.close)
+	require.EqualError(t, other.ensure(ctx, 10), "the positions topic "+kafkaCfg.Topic+" has no partition 9, and -chunk-builder.positions-topic-create is off, so no positions record could be written: create it with at least 10 partitions")
+	require.NoError(t, p.ensure(ctx, 4), "partition 3 exists")
+}
+
+// A cluster whose policy caps max.message.bytes below the max record, as some
+// managed clusters do, gets a compacted topic with its own max message size,
+// to which a start caps the records.
+func TestKafkaPositions_CreatesItsTopicUnderACappedMaxMessageSize(t *testing.T) {
+	ctx := testContext(t)
+	cluster, kafkaCfg := testkafka.CreateCluster(t, 1, testTopic)
+	kafkaCfg.Topic = testTopic + ".positions"
+	refused := 0
+	cluster.KeepControl()
+	cluster.ControlKey(kmsg.CreateTopics.Int16(), func(kreq kmsg.Request) (kmsg.Response, error, bool) {
+		req := kreq.(*kmsg.CreateTopicsRequest)
+		for _, topic := range req.Topics {
+			for _, c := range topic.Configs {
+				if c.Name == "max.message.bytes" && c.Value != nil && *c.Value != "8388608" {
+					refused++
+					resp := req.ResponseKind().(*kmsg.CreateTopicsResponse)
+					rt := kmsg.NewCreateTopicsResponseTopic()
+					rt.Topic = topic.Topic
+					rt.ErrorCode = kerr.PolicyViolation.Code
+					rt.ErrorMessage = kadm.StringPtr("max.message.bytes is capped at 8388608")
+					resp.Topics = append(resp.Topics, rt)
+					return resp, nil, true
+				}
+			}
+		}
+		return nil, nil, false
+	})
+	p, err := newKafkaPositions(kafkaCfg, 0, defaultPositionsMaxBytes, time.Hour, true, prometheus.NewRegistry(), log.NewNopLogger())
+	require.NoError(t, err)
+	t.Cleanup(p.close)
+
+	require.NoError(t, p.ensure(ctx, 1))
+	require.Equal(t, 1, refused)
+	configs, err := kadm.NewClient(newTestProducer(t, kafkaCfg)).DescribeTopicConfigs(ctx, kafkaCfg.Topic)
+	require.NoError(t, err)
+	rc, err := configs.On(kafkaCfg.Topic, nil)
+	require.NoError(t, err)
+	got := map[string]string{}
+	for _, c := range rc.Configs {
+		if c.Value != nil {
+			got[c.Key] = *c.Value
+		}
+	}
+	require.Equal(t, "compact", got["cleanup.policy"])
+	require.NotEqual(t, strconv.Itoa(defaultPositionsMaxBytes+1<<20), got["max.message.bytes"], "the cluster's own size")
+	require.NoError(t, p.put(ctx, []byte("first")))
 }
 
 // TestKafkaPositions_CreatesItsTopicCompactedWithAutoCreation checks that the

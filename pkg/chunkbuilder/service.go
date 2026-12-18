@@ -93,14 +93,13 @@ type Service struct {
 	positions    positionsStore
 	// committer commits the low watermark once starting restored, or is nil.
 	committer *committer
-	// topic, run, positionsMaxBytes and createPositionsTopic are what the
-	// start and the committer need.
-	topic                string
-	run                  string
-	consumerGroup        string
-	positionsMaxBytes    int
-	createPositionsTopic bool
-	startFromEnd         bool
+	// topic, run and positionsMaxBytes are what the start and the committer
+	// need.
+	topic             string
+	run               string
+	consumerGroup     string
+	positionsMaxBytes int
+	startFromEnd      bool
 	// topicID is the ID of the topic, once starting restored.
 	topicID [16]byte
 	// checkpointDir is the checkpoint directory, or empty, checkpointInterval
@@ -267,7 +266,7 @@ func New(kafkaCfg kafka.Config, cfg Config, schemaCfg config.SchemaConfig, chunk
 		return newKafkaPositions(positionsCfg, partitionID, int(cfg.PositionsMaxBytes), cfg.PositionsTopicRetention, cfg.PositionsTopicCreate, kafkaReg, partitionLogger)
 	}
 	s.topic, s.run, s.consumerGroup = cfg.Topic, run, cfg.ConsumerGroup
-	s.positionsMaxBytes, s.createPositionsTopic = int(cfg.PositionsMaxBytes), cfg.PositionsTopicCreate
+	s.positionsMaxBytes = int(cfg.PositionsMaxBytes)
 	s.startFromEnd = cfg.StartFromEnd
 	s.checkpointDir, s.checkpointInterval = cfg.CheckpointDirectory, cfg.CheckpointInterval
 	if cfg.BlockStoreEnabled {
@@ -747,10 +746,8 @@ func (s *Service) restore(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if s.createPositionsTopic {
-		if err := store.ensure(ctx, partitions); err != nil {
-			return err
-		}
+	if err := store.ensure(ctx, partitions); err != nil {
+		return err
 	}
 	// A topic that the chunk-builder did not create may accept smaller
 	// messages than the max record, which would fail every commit.

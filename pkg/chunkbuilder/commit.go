@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"strconv"
 	"time"
 
@@ -164,8 +165,9 @@ func usableRecord(rec *positionsRecord, header positionsRecord, partitionEnd int
 // A positionsStore holds the positions records of the chunk-builder's
 // partition. A start reads only the newest one.
 type positionsStore interface {
-	// ensure creates the positions topic if it is missing, with at least
-	// partitions partitions.
+	// ensure creates the positions topic if it is missing, and grows it to
+	// at least partitions partitions, or, without creation, fails unless it
+	// has the chunk-builder's partition.
 	ensure(ctx context.Context, partitions int32) error
 	// put produces data and returns once every in-sync replica has it.
 	put(ctx context.Context, data []byte) error
@@ -224,65 +226,129 @@ func newKafkaPositions(cfg kafka.Config, partition int32, maxBytes int, retentio
 	return &kafkaPositions{cfg: cfg, partition: partition, maxBytes: maxBytes, retention: retention, createTopic: create, writer: writer, latestTimeout: positionsLatestTimeout, logger: logger}, nil
 }
 
-// ensure implements positionsStore. It creates the topic compacted, with room
-// for a record of the max size, or, if the cluster refuses compaction, with
-// the retention instead. A lost record costs duplicates, never data.
+// ensure implements positionsStore. It creates the topic if it is missing,
+// then grows it to the partitions, since another chunk-builder may have
+// created it meanwhile with the partitions that it saw, fewer than this one
+// needs, and a produce to a partition that the topic lacks always fails.
+// Without creation, it only checks that the topic has the chunk-builder's
+// partition, so a start fails rather than run without commits.
 func (p *kafkaPositions) ensure(ctx context.Context, partitions int32) error {
 	partitions = max(partitions, p.partition+1)
 	p.partitions = partitions
 	adm := kadm.NewClient(p.writer)
-	topics, err := adm.ListTopics(ctx, p.cfg.Topic)
+	have, err := p.topicPartitions(ctx, adm)
 	if err != nil {
-		return fmt.Errorf("failed to list the positions topic through -kafka.writer.address %s: %w", p.cfg.WriterConfig.Address, err)
+		return err
 	}
-	if t, ok := topics[p.cfg.Topic]; ok && t.Err == nil {
-		if int32(len(t.Partitions)) >= partitions {
-			return nil
-		}
-		resp, err := adm.UpdatePartitions(ctx, int(partitions), p.cfg.Topic)
-		if err == nil {
-			err = resp.Error()
-		}
-		if err != nil && !errors.Is(err, kerr.InvalidPartitions) {
-			return fmt.Errorf("failed to add partitions to the positions topic: %w", err)
+	if !p.createTopic {
+		if have <= p.partition {
+			return fmt.Errorf("the positions topic %s has no partition %d, and -chunk-builder.positions-topic-create is off, so no positions record could be written: create it with at least %d partitions", p.cfg.Topic, p.partition, p.partition+1)
 		}
 		return nil
 	}
-
-	maxMessageBytes := strconv.Itoa(p.maxBytes + 1<<20)
-	compacted := map[string]*string{
-		"cleanup.policy":    kadm.StringPtr("compact"),
-		"segment.ms":        kadm.StringPtr(strconv.FormatInt(positionsTopicSegment.Milliseconds(), 10)),
-		"max.message.bytes": kadm.StringPtr(maxMessageBytes),
+	if have < 0 {
+		if err := p.create(ctx, adm, partitions); err != nil {
+			return err
+		}
+		// The client answers a list from what it cached for a few seconds,
+		// which says the topic is missing. A topic that is just created may
+		// not show yet either, and the next produce that fails on it ensures
+		// it again.
+		p.writer.PurgeTopicsFromClient(p.cfg.Topic)
+		if have, err = p.topicPartitions(ctx, adm); err != nil || have < 0 {
+			return nil
+		}
 	}
-	err = p.create(ctx, adm, partitions, compacted)
-	if errors.Is(err, kerr.InvalidConfig) || errors.Is(err, kerr.PolicyViolation) {
-		level.Warn(p.logger).Log("msg", "the cluster refused a compacted positions topic, so it keeps records for the retention instead", "topic", p.cfg.Topic, "retention", p.retention, "err", err)
-		err = p.create(ctx, adm, partitions, map[string]*string{
-			"cleanup.policy":    kadm.StringPtr("delete"),
-			"retention.ms":      kadm.StringPtr(strconv.FormatInt(p.retention.Milliseconds(), 10)),
-			"max.message.bytes": kadm.StringPtr(maxMessageBytes),
-		})
+	if have >= partitions {
+		return nil
 	}
-	return err
-}
-
-func (p *kafkaPositions) create(ctx context.Context, adm *kadm.Client, partitions int32, configs map[string]*string) error {
-	resp, err := adm.CreateTopic(ctx, partitions, -1, configs, p.cfg.Topic)
+	resp, err := adm.UpdatePartitions(ctx, int(partitions), p.cfg.Topic)
 	if err == nil {
-		err = resp.Err
+		err = resp.Error()
 	}
-	if err != nil && !errors.Is(err, kerr.TopicAlreadyExists) {
-		return fmt.Errorf("failed to create the positions topic: %w", err)
+	// Another chunk-builder may have grown it meanwhile.
+	if err != nil && !errors.Is(err, kerr.InvalidPartitions) {
+		return fmt.Errorf("failed to add partitions to the positions topic: %w", err)
 	}
 	return nil
 }
 
+// topicPartitions returns the partitions of the positions topic, or -1 if it
+// is missing or its metadata has an error, as a topic that is being created
+// may have.
+func (p *kafkaPositions) topicPartitions(ctx context.Context, adm *kadm.Client) (int32, error) {
+	topics, err := adm.ListTopics(ctx, p.cfg.Topic)
+	if err != nil {
+		return 0, fmt.Errorf("failed to list the positions topic through -kafka.writer.address %s: %w", p.cfg.WriterConfig.Address, err)
+	}
+	t, ok := topics[p.cfg.Topic]
+	if !ok || t.Err != nil {
+		return -1, nil
+	}
+	return int32(len(t.Partitions)), nil
+}
+
+// create creates the topic compacted, with room for a record of the max size.
+// A cluster may refuse compaction, or a max.message.bytes that large, as
+// clusters whose policies cap it below the max record do, so create tries
+// again without what it refused: with the cluster's max.message.bytes, to
+// which a start caps records, and with the retention instead of compaction.
+// A lost record costs duplicates, never data.
+func (p *kafkaPositions) create(ctx context.Context, adm *kadm.Client, partitions int32) error {
+	maxMessageBytes := kadm.StringPtr(strconv.Itoa(p.maxBytes + 1<<20))
+	compacted := map[string]*string{
+		"cleanup.policy": kadm.StringPtr("compact"),
+		"segment.ms":     kadm.StringPtr(strconv.FormatInt(positionsTopicSegment.Milliseconds(), 10)),
+	}
+	retained := map[string]*string{
+		"cleanup.policy": kadm.StringPtr("delete"),
+		"retention.ms":   kadm.StringPtr(strconv.FormatInt(p.retention.Milliseconds(), 10)),
+	}
+	attempts := []struct {
+		desc    string
+		configs map[string]*string
+	}{
+		{"compacted, with room for the max record", withConfig(compacted, "max.message.bytes", maxMessageBytes)},
+		{"compacted, with the cluster's max message size", compacted},
+		{"with the retention, with room for the max record", withConfig(retained, "max.message.bytes", maxMessageBytes)},
+		{"with the retention, with the cluster's max message size", retained},
+	}
+	var err error
+	for i, a := range attempts {
+		resp, cerr := adm.CreateTopic(ctx, partitions, -1, a.configs, p.cfg.Topic)
+		if cerr == nil && resp.Err != nil {
+			cerr = fmt.Errorf("%w: %s", resp.Err, resp.ErrMessage)
+		}
+		switch {
+		case cerr == nil || errors.Is(cerr, kerr.TopicAlreadyExists):
+			return nil
+		case errors.Is(cerr, kerr.InvalidConfig) || errors.Is(cerr, kerr.PolicyViolation):
+			err = cerr
+			if i < len(attempts)-1 {
+				level.Warn(p.logger).Log("msg", "the cluster refused the positions topic, so it tries another config", "topic", p.cfg.Topic, "refused", a.desc, "next", attempts[i+1].desc, "retention", p.retention, "err", cerr)
+			}
+		default:
+			return fmt.Errorf("failed to create the positions topic: %w", cerr)
+		}
+	}
+	return fmt.Errorf("failed to create the positions topic: %w", err)
+}
+
+// withConfig returns configs with key set to value.
+func withConfig(configs map[string]*string, key string, value *string) map[string]*string {
+	out := maps.Clone(configs)
+	out[key] = value
+	return out
+}
+
 // put implements positionsStore. A topic that was deleted, or deleted and
-// created again, fails the produce, and the client keeps what it knew of the
-// old topic, such as its ID, so it would fail every later one. So put forgets
-// the topic, so the next attempt looks it up again, and creates it if it is
-// missing and creation is on.
+// created again, or that has fewer partitions than the chunk-builder's, fails
+// the produce, and the client keeps what it knew of the topic, such as its ID
+// or its partitions, so it would fail every later one: it fails a produce to
+// a partition that it does not know without looking the topic up again. So
+// after any failure, put forgets the topic, so the next attempt looks it up
+// again, and ensures it: it creates or grows it with creation on, and
+// otherwise reports a missing partition.
 func (p *kafkaPositions) put(ctx context.Context, data []byte) error {
 	rec := &kgo.Record{
 		Topic:     p.cfg.Topic,
@@ -291,14 +357,12 @@ func (p *kafkaPositions) put(ctx context.Context, data []byte) error {
 		Value:     data,
 	}
 	err := p.writer.ProduceSync(ctx, rec).FirstErr()
-	if errors.Is(err, kerr.UnknownTopicID) || errors.Is(err, kerr.UnknownTopicOrPartition) {
-		level.Warn(p.logger).Log("msg", "the positions topic is gone or was created again, so the next positions record looks it up again", "topic", p.cfg.Topic, "err", err)
-		p.writer.PurgeTopicsFromClient(p.cfg.Topic)
-		if p.createTopic {
-			if ensureErr := p.ensure(ctx, p.partitions); ensureErr != nil {
-				err = errors.Join(err, ensureErr)
-			}
-		}
+	if err == nil {
+		return nil
+	}
+	p.writer.PurgeTopicsFromClient(p.cfg.Topic)
+	if ensureErr := p.ensure(ctx, p.partitions); ensureErr != nil {
+		err = errors.Join(err, ensureErr)
 	}
 	return err
 }
