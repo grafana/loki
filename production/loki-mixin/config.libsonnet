@@ -71,8 +71,32 @@
       enabled: false,
     },
 
-    // Enable panels that depend on autoscaler metrics
-    // (loki_autoscaler_min_replicas / loki_autoscaler_max_replicas).
+    // Enable panels that depend on the HPAs of auto-scaled components (kube-state-metrics
+    // kube_horizontalpodautoscaler_*).
     autoscaling_metrics: false,
+
+    // 'keda' adds trigger and failure panels; 'hpa' shows only HPA replica metrics.
+    autoscaling_mode: 'keda',
+
+    // Native HPA name regexes keyed by component. Match the complete rendered
+    // HPA name, including the Helm fullname. Omitted components match no HPA.
+    autoscaling_native_hpa_names: {},
+
+    // KEDA names the HPA behind a ScaledObject "keda-hpa-<ScaledObject name>".
+    autoscaling_hpa_prefix: 'keda-hpa-',
+
+    // HPA name (without the prefix) of each component, as a regex. Components
+    // without an HPA show "Not auto-scaled".
+    autoscaling_hpa_names: {
+      gateway: 'cortex-gw(-internal)?',
+      distributor: 'distributor',
+      query_frontend: 'query-frontend',
+      query_scheduler: 'query-scheduler',
+      querier: 'querier.*',
+      index_gateway: 'index-gateway',
+      bloom_gateway: 'bloom-gateway',
+      ingester: '(partition-)?ingester.*',
+      ruler: 'ruler',
+    },
   },
 }
