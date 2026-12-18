@@ -75,6 +75,11 @@ var errBadBlock = errors.New("the checkpoint references a block of a block store
 // here, and only consuming its records again, after a restart, rebuilds it.
 var errCorruptChunkFile = errors.New("a chunk file does not hold what was written to it; restart the chunk-builder to build the chunk again from Kafka")
 
+// errCorruptEncoded means an encoded chunk does not match its checksum, as
+// after its bytes in its chunk file were lost. Encoding it again from its
+// blocks, which verify checks, may succeed.
+var errCorruptEncoded = errors.New("an encoded chunk does not match its checksum")
+
 // errNoHeadRoom means a chunk file cannot hold more of its chunk's head, which
 // then moves to the heap until its next cut.
 var errNoHeadRoom = errors.New("the chunk file cannot hold more of the head")
@@ -192,6 +197,12 @@ type blockStore struct {
 	// form on the heap.
 	reserve   func(f *os.File, off, n int64) error
 	noReserve bool
+	// syncFile syncs a chunk file, and syncFS the store's whole filesystem,
+	// through dir, its directory, open from start to close. Each reports a
+	// write that failed since, only once.
+	syncFile func(f *os.File) error
+	syncFS   func(dir *os.File) error
+	dirFile  *os.File
 }
 
 // A chunkFile holds the cut blocks of one chunk. Its own lock guards it; the
@@ -214,6 +225,11 @@ type chunkFile struct {
 	// sums holds the CRC32C of every live block when it was stored, by the
 	// offset of its header, so verify can tell a block that the file lost.
 	sums map[int]blockSum
+	// lost is set once a sync of the file failed or a block failed its
+	// checksum, for good: the kernel reports a failed write only once, and
+	// what the file lost may be in its head or symbols, which hold no
+	// checksums.
+	lost bool
 }
 
 // blockSum is the size and CRC32C of a stored block.
@@ -242,6 +258,8 @@ func newBlockStore(dir string, sizes chunkFileSizes, maxFiles int, m *metrics, l
 		symbolsSize: sizes.symbols,
 		maxFiles:    maxFiles,
 		reserve:     reserve,
+		syncFile:    (*os.File).Sync,
+		syncFS:      syncFS,
 		metrics:     m,
 		logger:      logger,
 		chunks:      map[*chunkFile]struct{}{},
@@ -281,6 +299,11 @@ func (s *blockStore) start() error {
 	if err := s.probeReserve(); err != nil {
 		return err
 	}
+	dir, err := os.Open(s.dir)
+	if err != nil {
+		return fmt.Errorf("failed to open the block store directory: %w", err)
+	}
+	s.dirFile = dir
 	s.mtx.Lock()
 	defer s.mtx.Unlock()
 	s.open = true
@@ -641,25 +664,57 @@ func (f *chunkFile) Release(ref chunkenc.BlockRef, n int) {
 func (f *chunkFile) verify(sync bool) error {
 	f.mtx.Lock()
 	defer f.mtx.Unlock()
+	if f.lost {
+		return errCorruptChunkFile
+	}
 	if f.data == nil {
 		return nil
 	}
 	if sync {
-		if err := f.f.Sync(); err != nil {
-			f.store.metrics.blockStoreCorruptChunks.Inc()
-			level.Error(f.store.logger).Log("msg", "a chunk file failed to sync, so its chunk is not uploaded", "stream", f.key, "err", err)
+		if err := f.store.syncFile(f.f); err != nil {
+			f.markLost("a chunk file failed to sync", err)
 			return fmt.Errorf("%w: %v", errCorruptChunkFile, err)
 		}
 	}
 	for off, b := range f.sums {
 		start := off + blockHeaderSize
 		if crc32.Checksum(f.data[start:start+b.n], blockCRCTable) != b.crc {
-			f.store.metrics.blockStoreCorruptChunks.Inc()
-			level.Error(f.store.logger).Log("msg", "a block of a chunk file does not match its checksum, so its chunk is not uploaded", "stream", f.key, "offset", off)
+			f.markLost("a block of a chunk file does not match its checksum", nil)
 			return errCorruptChunkFile
 		}
 	}
 	return nil
+}
+
+// markLost marks f as having lost what was written to it, for good. It must
+// be called with f's lock held.
+func (f *chunkFile) markLost(msg string, err error) {
+	f.lost = true
+	f.store.metrics.blockStoreCorruptChunks.Inc()
+	level.Error(f.store.logger).Log("msg", msg+", so its chunk is neither uploaded nor checkpointed", "stream", f.key, "err", err)
+}
+
+// checkWriteback finds the chunk files that lost a write, before a checkpoint
+// reads them: the kernel reports a failed write back only to the first sync
+// of the file after it, and a file that lost its pages reads zeros. It syncs
+// the whole filesystem, which reports a failed write of any file once, and
+// only then syncs each file to tell which.
+func (s *blockStore) checkWriteback() {
+	if s.dirFile == nil {
+		return
+	}
+	if err := s.syncFS(s.dirFile); err == nil {
+		return
+	}
+	for _, f := range s.chunkFiles() {
+		f.mtx.Lock()
+		if f.f != nil && !f.lost {
+			if err := s.syncFile(f.f); err != nil {
+				f.markLost("a chunk file failed to sync", err)
+			}
+		}
+		f.mtx.Unlock()
+	}
 }
 
 // close implements chunkBlockStore: it unmaps and removes the file. Nothing
@@ -760,9 +815,14 @@ func (s *blockStore) close() {
 		level.Warn(s.logger).Log("msg", "closing the block store with live blocks", "bytes", s.live)
 	}
 	s.open = false
+	dir := s.dirFile
+	s.dirFile = nil
 	s.mtx.Unlock()
 	for _, f := range s.chunkFiles() {
 		f.close()
+	}
+	if dir != nil {
+		_ = dir.Close()
 	}
 }
 

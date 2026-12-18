@@ -2,6 +2,7 @@ package chunkbuilder
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"hash/crc32"
 	"math/rand" //#nosec G404 -- The sweep's jitter is not security-sensitive. -- nosemgrep: math-random-used
@@ -68,6 +69,10 @@ type flusher struct {
 	queues []*util.PriorityQueue
 	// queued is the number of flushes in the queues.
 	queued *atomic.Int64
+	// onLost, if set, learns of a chunk whose file lost what was written to
+	// it, which no retry recovers: the service then stops, so a restart
+	// builds the chunk again from Kafka.
+	onLost func(error)
 	// limiter spreads the flushes over the flush check period, as the
 	// ingester's flushRateLimiter. setFlushRate sets its rate after each
 	// sweep, and enqueue raises it when the queues outgrow it.
@@ -209,6 +214,17 @@ func (f *flusher) flushLoop(i int) {
 				// The flusher is stopping.
 				continue
 			}
+			if errors.Is(err, errCorruptChunkFile) {
+				// No retry recovers it, so even a flush on shutdown is
+				// dropped, and the stream's chunks hold back the low
+				// watermark, so a restart builds them again.
+				f.metrics.flushOpsDropped.Inc()
+				level.Error(logger).Log("msg", "a chunk's file lost what was written to it, so its stream is not flushed", "tenant", op.tenant, "fp", op.fp, "err", err)
+				if f.onLost != nil {
+					f.onLost(err)
+				}
+				continue
+			}
 			if op.immediate {
 				// A flush on shutdown goes back to its queue, so the store has
 				// time to recover, as in ingesters.
@@ -244,6 +260,9 @@ func (f *flusher) doFlushOp(op *flushOp) error {
 			return err
 		}
 		f.metrics.flushFailures.Inc()
+		if errors.Is(err, errCorruptChunkFile) {
+			return err
+		}
 		level.Warn(f.logger).Log("msg", "failed to flush", "tenant", op.tenant, "fp", op.fp, "retries", b.NumRetries(), "err", err)
 		b.Wait()
 	}
@@ -308,7 +327,7 @@ func verifyEncoded(ch *chunk.Chunk) error {
 		return err
 	}
 	if crc32.Checksum(b, blockCRCTable) != ch.Checksum {
-		return errCorruptChunkFile
+		return errCorruptEncoded
 	}
 	return nil
 }

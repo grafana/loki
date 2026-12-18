@@ -493,7 +493,8 @@ func TestBlockStore_AFailedReservationLeavesFileCreationAlone(t *testing.T) {
 }
 
 // A chunk file that lost a block, as after a write that failed in the
-// kernel's writeback, fails verify, until the block is released.
+// kernel's writeback, fails verify, for good: what else it lost may be in its
+// head or symbols, which hold no checksums.
 func TestBlockStore_VerifyFindsALostBlock(t *testing.T) {
 	s, m := newTestBlockStore(t, 8192, 10)
 	f := s.forChunk(1).(*chunkFile)
@@ -505,7 +506,90 @@ func TestBlockStore_VerifyFindsALostBlock(t *testing.T) {
 	require.ErrorIs(t, f.verify(false), errCorruptChunkFile)
 	require.Equal(t, 1.0, testutil.ToFloat64(m.blockStoreCorruptChunks))
 	f.Release(ref, len(b))
-	require.NoError(t, f.verify(true), "nothing reads a released block")
+	require.ErrorIs(t, f.verify(true), errCorruptChunkFile, "a file that lost a write stays lost")
+}
+
+// The kernel reports a failed write back only to the first sync of the file
+// after it, so a failed sync marks the file lost for good, and a later
+// verify, whose sync succeeds, still fails.
+func TestBlockStore_AFailedSyncIsForGood(t *testing.T) {
+	s, m := newTestBlockStore(t, 8192, 10)
+	fails := 1
+	s.syncFile = func(f *os.File) error {
+		if fails > 0 {
+			fails--
+			return errors.New("input/output error")
+		}
+		return f.Sync()
+	}
+	f := s.forChunk(1).(*chunkFile)
+	ref, _ := f.Store(testBlock(rand.New(rand.NewPCG(36, 37)), 100))
+	require.NotZero(t, ref)
+	require.ErrorIs(t, f.verify(true), errCorruptChunkFile)
+	require.ErrorIs(t, f.verify(true), errCorruptChunkFile)
+	require.ErrorIs(t, f.verify(false), errCorruptChunkFile, "nor does a checkpoint copy it")
+	require.Equal(t, 1.0, testutil.ToFloat64(m.blockStoreCorruptChunks))
+}
+
+// Before a checkpoint, the store syncs its filesystem, which reports a failed
+// write of any file once, and then each file, to find the ones that lost
+// writes, which the checkpoint never copies.
+func TestBlockStore_CheckpointsFindLostWrites(t *testing.T) {
+	_, _, s, f := newLosingBuilder(t)
+	store := f.store
+	store.syncFS = func(*os.File) error { return errors.New("input/output error") }
+	store.syncFile = func(file *os.File) error {
+		if file == f.f {
+			return errors.New("input/output error")
+		}
+		return file.Sync()
+	}
+	store.checkWriteback()
+	require.True(t, f.lost)
+	w, err := createCheckpoint(t.TempDir(), 1, testCheckpointHeader())
+	require.NoError(t, err)
+	defer w.abort()
+	require.ErrorIs(t, s.writeCheckpoint(w, 0), errCorruptChunkFile)
+
+	// A filesystem sync that reports nothing leaves the files alone.
+	_, _, _, other := newLosingBuilder(t)
+	other.store.syncFile = func(*os.File) error { return errors.New("never called") }
+	other.store.checkWriteback()
+	require.False(t, other.lost)
+}
+
+// A flush of a chunk whose file lost what was written to it is not retried
+// and, even on shutdown, not queued again, since nothing recovers it: drain
+// returns, and the flusher reports it.
+func TestFlusher_DropsTheFlushOfALostChunk(t *testing.T) {
+	b, m, s, f := newLosingBuilder(t)
+	loseByte(f, chunkenc.BlockRef(firstOffset(f)+1))
+	var lost []error
+	b.flusher.onLost = func(err error) { lost = append(lost, err) }
+	b.flusher.start()
+	b.flusher.enqueueImmediate("tenant", s.fp, s.oldestFrom())
+	done := make(chan struct{})
+	go func() {
+		b.flusher.drain()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("drain keeps retrying a chunk that its file lost")
+	}
+	require.Len(t, lost, 1)
+	require.ErrorIs(t, lost[0], errCorruptChunkFile)
+	require.Zero(t, testutil.ToFloat64(m.flushRetries), "no retry recovers it")
+	require.False(t, s.chunks[0].flushed)
+}
+
+// firstOffset returns the offset of a block in f.
+func firstOffset(f *chunkFile) int {
+	for off := range f.sums {
+		return off
+	}
+	return -1
 }
 
 // loseByte changes a byte of the block at ref in f, as a page that the kernel
@@ -576,7 +660,7 @@ func TestBlockStore_ALostEncodedChunkIsEncodedAgain(t *testing.T) {
 	b.mtx.Lock()
 	op := b.ops[0]
 	b.mtx.Unlock()
-	require.ErrorIs(t, b.flusher.flushStream(context.Background(), op), errCorruptChunkFile)
+	require.ErrorIs(t, b.flusher.flushStream(context.Background(), op), errCorruptEncoded)
 	require.Nil(t, c.encoded, "the next attempt encodes it again")
 	require.Equal(t, 1.0, testutil.ToFloat64(m.blockStoreCorruptChunks))
 

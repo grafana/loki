@@ -27,6 +27,12 @@ func reserve(f *os.File, off, n int64) error {
 	return unix.Fallocate(int(f.Fd()), 0, off, n)
 }
 
+// syncFS syncs the filesystem of dir, which reports a write of any of its
+// files that failed since dir was opened or since the last syncFS, once.
+func syncFS(dir *os.File) error {
+	return unix.Syncfs(int(dir.Fd()))
+}
+
 // punch frees the n bytes of f at off on disk, which drops their pages from
 // the page cache, and keeps the file's size. They read as zeros afterwards.
 func punch(f *os.File, off, n int64) error {

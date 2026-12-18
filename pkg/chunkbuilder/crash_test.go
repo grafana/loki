@@ -329,6 +329,7 @@ func (h *crashHarness) start() {
 	if h.dir != "" {
 		h.checkpointer, err = newCheckpointer(h.dir, checkpointHeader{topic: testTopic, partition: 0, run: run, settings: settings}, b, next, ix.shipped.Load, m, logger)
 		require.NoError(t, err)
+		h.checkpointer.beforeCheckpoint = h.blocks.checkWriteback
 		h.checkpointer.afterCheckpoint = h.blocks.cool
 		if restored != nil && (!h.flaky || h.rng.IntN(4) != 0) {
 			// As the service, so the newest checkpoint is of this run.

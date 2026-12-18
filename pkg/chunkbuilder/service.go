@@ -10,6 +10,7 @@ package chunkbuilder
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"regexp"
@@ -130,6 +131,11 @@ type Service struct {
 	// later cannot change what the stop does; stoppingStarted is set then.
 	shutdownMtx     sync.Mutex
 	stoppingStarted bool
+	// lost receives the first chunk whose file lost what was written to it,
+	// which fails running, and lostChunks is set once any did, so a prepared
+	// stop does not look clean.
+	lost       chan error
+	lostChunks atomic.Bool
 	// ringKV is the KV store of the partition ring, where a prepared stop
 	// checks that the lifecycler removed instanceID, the owner of
 	// partitionID.
@@ -331,14 +337,27 @@ func newService(
 		lagPollInterval:  offsetLagPollInterval,
 		logger:           logger,
 		watcher:          services.NewFailureWatcher(),
+		lost:             make(chan error, 1),
 		stopSweep:        func() {},
 		stopPositions:    func() {},
 		stopCheckpoints:  func() {},
 		stopLag:          func() {},
 		stopRotation:     func() {},
 	}
+	f.onLost = s.chunkLost
 	s.Service = services.NewBasicService(s.starting, s.running, s.stopping).WithName(componentName)
 	return s
+}
+
+// chunkLost learns of a chunk whose file lost what was written to it. Only
+// consuming its records again builds it, so the service stops, and a restart
+// resumes before it.
+func (s *Service) chunkLost(err error) {
+	s.lostChunks.Store(true)
+	select {
+	case s.lost <- err:
+	default:
+	}
 }
 
 // starting implements [services.StartingFn]. It starts the offset lag polls,
@@ -486,6 +505,8 @@ func (s *Service) running(ctx context.Context) error {
 		return nil
 	case err := <-s.watcher.Chan():
 		return err
+	case err := <-s.lost:
+		return fmt.Errorf("the block store lost a chunk, so the chunk-builder stops for a restart to build it again from Kafka: %w", err)
 	}
 }
 
@@ -577,6 +598,12 @@ func (s *Service) stopping(failureCase error) error {
 	// A prepared chunk-builder released its resources, so it stops Loki, as
 	// the ingester does. The module manager logs modules.ErrStopProcess as a
 	// stop, not a failure.
+	if prepared && s.lostChunks.Load() && failureCase == nil {
+		// Chunks that the block store lost did not flush, so the stop is not
+		// clean, and the marker stays: the next start builds them again
+		// from Kafka, and flushes them.
+		failureCase = errors.New("the block store lost chunks, which did not flush: the next start builds them again")
+	}
 	if prepared && failureCase == nil && lifecyclerErr == nil {
 		s.removeShutdownMarker()
 		return modules.ErrStopProcess
@@ -717,8 +744,10 @@ func (s *Service) newCheckpointer() error {
 		return err
 	}
 	if s.blockStore != nil {
-		// A checkpoint reads the blocks of the open chunks, which makes
-		// their pages recently used again.
+		// A checkpoint never copies what a chunk file lost, and it reads the
+		// blocks of the open chunks, which makes their pages recently used
+		// again.
+		c.beforeCheckpoint = s.blockStore.checkWriteback
 		c.afterCheckpoint = s.blockStore.cool
 	}
 	s.checkpointer = c

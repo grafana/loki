@@ -30,8 +30,10 @@ type checkpointer struct {
 	seq     uint64
 	metrics *metrics
 	logger  log.Logger
-	// afterCheckpoint runs after each checkpoint that succeeded, or is nil.
-	afterCheckpoint func()
+	// beforeCheckpoint runs before each checkpoint, and afterCheckpoint after
+	// each one that succeeded, or are nil.
+	beforeCheckpoint func()
+	afterCheckpoint  func()
 }
 
 // newCheckpointer returns a checkpointer that writes to dir, which it creates,
@@ -63,6 +65,9 @@ func (c *checkpointer) checkpoint(now time.Time) error {
 	if next < 0 {
 		// Nothing was restored or consumed yet.
 		return nil
+	}
+	if c.beforeCheckpoint != nil {
+		c.beforeCheckpoint()
 	}
 	shipped := c.shipped()
 	h := c.header

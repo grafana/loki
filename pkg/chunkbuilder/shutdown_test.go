@@ -71,6 +71,33 @@ func TestService_AStopDuringTheCatchUpStopsAsARunningOne(t *testing.T) {
 	}
 }
 
+// A chunk whose file lost what was written to it stops a running
+// chunk-builder, so a restart builds it again from Kafka, and a prepared stop
+// that could not flush it fails and keeps the marker.
+func TestService_StopsOnALostChunk(t *testing.T) {
+	t.Run("running", func(t *testing.T) {
+		s, _ := newTestService(t, newFakeReader(), nil)
+		require.NoError(t, services.StartAndAwaitRunning(testContext(t), s))
+		s.chunkLost(errCorruptChunkFile)
+		err := s.AwaitTerminated(context.Background())
+		require.ErrorIs(t, err, errCorruptChunkFile)
+	})
+	t.Run("prepared", func(t *testing.T) {
+		cfg := testConfig(t, 0)
+		cfg.ShutdownMarkerPath = t.TempDir()
+		s, _ := newTestServiceWithConfig(t, cfg, newFakeReader(), nil)
+		marker := shutdownMarkerFile(cfg.ShutdownMarkerPath)
+		require.NoError(t, services.StartAndAwaitRunning(testContext(t), s))
+		code, _ := request(s.PrepareShutdownHandler, http.MethodPost)
+		require.Equal(t, http.StatusNoContent, code)
+		s.lostChunks.Store(true)
+		err := services.StopAndAwaitTerminated(context.Background(), s)
+		require.ErrorContains(t, err, "the block store lost chunks")
+		require.NotErrorIs(t, err, modules.ErrStopProcess)
+		requireMarker(t, marker, true)
+	})
+}
+
 func TestService_PrepareShutdownHandler(t *testing.T) {
 	t.Run("fails without a shutdown marker path", func(t *testing.T) {
 		s, _ := newTestService(t, newFakeReader(), nil)
