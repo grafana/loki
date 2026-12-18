@@ -14,6 +14,8 @@ import (
 	"github.com/aws/smithy-go"
 	"github.com/aws/smithy-go/document"
 	httpbinding "github.com/aws/smithy-go/encoding/httpbinding"
+	"github.com/aws/smithy-go/internal/bignum"
+	"github.com/aws/smithy-go/internal/serde"
 	"github.com/aws/smithy-go/traits"
 	smithyhttp "github.com/aws/smithy-go/transport/http"
 	awsjson "github.com/aws/smithy-go/transport/http/protocol/internal/json"
@@ -45,6 +47,10 @@ type ShapeSerializer struct {
 	mapMode    mapBindingMode
 	mapPrefix  string
 	currentKey string
+
+	// err is the first error hit while writing a bound value. It does not
+	// stop further writes.
+	err error
 
 	listMode     listBindingMode
 	listName     string
@@ -643,12 +649,79 @@ func (s *ShapeSerializer) WriteNil(schema *smithy.Schema) {
 
 // WriteBigInt implements [smithy.ShapeSerializer].
 func (s *ShapeSerializer) WriteBigInt(schema *smithy.Schema, v *big.Int) {
-	s.input.WriteBigInt(schema, v)
+	if v == nil {
+		s.writeNilBig(schema, func() { s.input.WriteBigInt(schema, v) })
+		return
+	}
+
+	text, err := bignum.FormatInteger(v)
+	if err != nil {
+		s.setErr(fmt.Errorf("serialize bigInteger: %w", err))
+		return
+	}
+
+	s.writeBigText(schema, string(text), func() { s.input.WriteBigInt(schema, v) })
 }
 
-// WriteBigFloat implements [smithy.ShapeSerializer].
-func (s *ShapeSerializer) WriteBigFloat(schema *smithy.Schema, v *big.Float) {
-	s.input.WriteBigFloat(schema, v)
+// WriteBigDecimal implements [smithy.ShapeSerializer].
+func (s *ShapeSerializer) WriteBigDecimal(schema *smithy.Schema, v *smithy.BigDecimal) {
+	if v == nil {
+		s.writeNilBig(schema, func() { s.input.WriteBigDecimal(schema, v) })
+		return
+	}
+
+	text, err := bignum.FormatDecimal(*v)
+	if err != nil {
+		s.setErr(fmt.Errorf("serialize bigDecimal: %w", err))
+		return
+	}
+
+	s.writeBigText(schema, string(text), func() { s.input.WriteBigDecimal(schema, v) })
+}
+
+// SerializationError returns the first error hit while writing a value, either
+// by this serializer or by the one writing the body.
+func (s *ShapeSerializer) SerializationError() error {
+	if s.err != nil {
+		return s.err
+	}
+	return serde.SerializationError(s.input)
+}
+
+func (s *ShapeSerializer) setErr(err error) {
+	if s.err == nil {
+		s.err = err
+	}
+}
+
+// writeNilBig writes a nil bigInteger or bigDecimal. Only a member in the body
+// can hold it, as null. A bound member has no text to write, so a nil is
+// dropped rather than leaked into the body.
+func (s *ShapeSerializer) writeNilBig(schema *smithy.Schema, body func()) {
+	if bt, _ := s.resolveBinding(schema); bt == bindBody {
+		body()
+	}
+}
+
+// writeBigText writes the decimal text of a bigInteger or bigDecimal to
+// its HTTP binding. Members with no binding go to the body through body.
+func (s *ShapeSerializer) writeBigText(schema *smithy.Schema, text string, body func()) {
+	bt, bn := s.resolveBinding(schema)
+	switch bt {
+	case bindHeaderList:
+		s.encoder.AddHeader(bn).String(text)
+		s.listHasItems = true
+	case bindQueryList:
+		s.encoder.AddQuery(bn).String(text)
+	case bindHeader:
+		s.encoder.SetHeader(bn).String(text)
+	case bindLabel:
+		s.encoder.SetURI(bn).String(text)
+	case bindQuery:
+		s.encoder.SetQuery(bn).String(text)
+	default:
+		body()
+	}
 }
 
 // WriteDocument implements [smithy.ShapeSerializer].
