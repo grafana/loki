@@ -9,6 +9,7 @@ import (
 	"hash/crc32"
 	"io"
 	"math"
+	"strings"
 	"time"
 	"unsafe"
 
@@ -878,6 +879,14 @@ func MemchunkFromCheckpoint(chk, head []byte, desiredIfNotUnordered HeadBlockFmt
 	return mc, nil
 }
 
+// HeadInStore reports whether c keeps the entries of its head in its store, a
+// HeadStore (see SetBlockStore). Such a head copies each line it appends, so
+// its caller may reuse the line, while a head on the heap keeps it.
+func (c *MemChunk) HeadInStore() bool {
+	_, ok := c.head.(*diskHeadBlock)
+	return ok
+}
+
 // SetBlockStore makes c keep the bytes of its cut blocks in s: the blocks it
 // has, such as those of a checkpoint it was restored from, and those it cuts
 // from now on. The caller must call Release once nothing reads c any more.
@@ -1033,11 +1042,13 @@ func (c *MemChunk) Append(entry *logproto.Entry) (bool, error) {
 	if errors.Is(err, errHeadFull) {
 		// The head store cannot hold the entry, which changed nothing, so the
 		// head moves to the heap until the next cut, and the store frees what
-		// it held for it.
+		// it held for it. The head on the heap keeps the line, so it keeps a
+		// copy: a caller that appends to a head in a store may pass a line
+		// that it reuses, as one that points into the record it decoded.
 		d := c.head.(*diskHeadBlock)
 		c.head = d.toHeap()
 		d.store.ResetHead()
-		dup, err = c.head.Append(entryTimestamp, entry.Line, logproto.FromLabelAdaptersToLabels(entry.StructuredMetadata))
+		dup, err = c.head.Append(entryTimestamp, strings.Clone(entry.Line), logproto.FromLabelAdaptersToLabels(entry.StructuredMetadata))
 	}
 	if err != nil {
 		return dup, err

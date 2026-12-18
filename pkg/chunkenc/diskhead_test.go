@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unsafe"
 
 	"github.com/prometheus/prometheus/model/labels"
 	"github.com/stretchr/testify/require"
@@ -358,6 +359,41 @@ func TestDiskHead_AHeadOnTheHeapGoesBackAtTheNextCut(t *testing.T) {
 		require.NoError(t, err)
 	}
 	require.True(t, onDisk(), "the cut put the head back in the store")
+}
+
+// A head in a store copies each line it appends, so a caller may append lines
+// that it reuses, as views of a record it decoded. So does the append that
+// moves the head to the heap, whose head keeps the line, while a head on the
+// heap from the start keeps the caller's line, as for ingesters.
+func TestDiskHead_KeepsNoLineItWasGiven(t *testing.T) {
+	c := NewMemChunk(ChunkFormatV4, compression.Snappy, UnorderedWithStructuredMetadataHeadBlockFmt, 4<<10, 0)
+	store := newTestHeadStore(t, 2<<10)
+	c.SetBlockStore(store)
+	require.True(t, c.HeadInStore())
+	var want []string
+	buf := make([]byte, 0, 256)
+	for i := 0; store.full == 0; i++ {
+		buf = fmt.Appendf(buf[:0], "line %d of the head %0100d", i, i)
+		want = append(want, string(buf))
+		_, err := c.Append(&logproto.Entry{Timestamp: time.Unix(0, int64(i)), Line: unsafe.String(&buf[0], len(buf))})
+		require.NoError(t, err)
+		// What the caller reuses next.
+		for j := range buf {
+			buf[j] = 'x'
+		}
+	}
+	require.False(t, c.HeadInStore(), "the last append moved the head to the heap")
+
+	var got []string
+	it, err := c.Iterator(context.Background(), time.Unix(0, 0), time.Unix(0, math.MaxInt64), logproto.FORWARD, log.NewNoopPipeline().ForStream(labels.EmptyLabels()))
+	require.NoError(t, err)
+	for it.Next() {
+		got = append(got, it.At().Line)
+	}
+	require.NoError(t, it.Close())
+	require.Equal(t, want, got)
+
+	require.False(t, NewMemChunk(ChunkFormatV4, compression.Snappy, UnorderedWithStructuredMetadataHeadBlockFmt, 4<<10, 0).HeadInStore())
 }
 
 // A restored head that its store cannot hold stays on the heap, and the store
