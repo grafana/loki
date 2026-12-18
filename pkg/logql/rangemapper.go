@@ -156,24 +156,14 @@ func (m RangeMapper) Map(expr syntax.SampleExpr, vectorAggrPushdown *syntax.Vect
 	expr = syntax.MustClone(expr)
 	switch e := expr.(type) {
 	case *syntax.VectorAggregationExpr:
-		return m.mapVectorAggregationExpr(e, recorder)
+		return m.mapVectorAggregationExpr(e, vectorAggrPushdown, recorder)
 	case *syntax.RangeAggregationExpr:
 		return m.mapRangeAggregationExpr(e, vectorAggrPushdown, recorder), nil
 	case *syntax.BinOpExpr:
-		// Never push a vector aggregation down through a binary operation. Running it in each split
-		// part, before the merge, changes the result:
-		// - `+ c` or `- c` adds or subtracts c once per part instead of once.
-		// - A filter such as `> c` keeps or drops each part on its own value, not on the total.
-		// - Matching two vectors, as in `a / b`, depends on the exact label sets, which pushdown
-		//   removes.
-		//
-		// TODO: Some operations with a literal keep the result, and could be pushed down through
-		// to reduce the series that each part returns. This case would pass the pushdown, or a
-		// rewritten one, to the non-literal side instead of nil:
-		// - sum over `x * c` or `x / c`, with c finite and not zero.
-		// - max or min over `x + c`, `x - c`, or `x * c` and `x / c` with c > 0.
-		// - With c < 0, or for `c - x`, max and min swap.
-		lhsMapped, err := m.Map(e.SampleExpr, nil, recorder)
+		// The binary operation stays above the merge, and runs once. Only some operations with a
+		// literal let a vector aggregation be pushed down through them; see pushdownThroughBinOp.
+		lhsPushdown, rhsPushdown := pushdownThroughBinOp(e, vectorAggrPushdown)
+		lhsMapped, err := m.Map(e.SampleExpr, lhsPushdown, recorder)
 		if err != nil {
 			return nil, err
 		}
@@ -185,7 +175,7 @@ func (m RangeMapper) Map(expr syntax.SampleExpr, vectorAggrPushdown *syntax.Vect
 		if _, ok := e.SampleExpr.(*syntax.LiteralExpr); e.SampleExpr.String() == lhsMapped.String() && !ok {
 			return e, nil
 		}
-		rhsMapped, err := m.Map(e.RHS, nil, recorder)
+		rhsMapped, err := m.Map(e.RHS, rhsPushdown, recorder)
 		if err != nil {
 			return nil, err
 		}
@@ -496,7 +486,7 @@ func (m RangeMapper) rangeSplit(expr syntax.SampleExpr, rangeInterval time.Durat
 	return downstreams
 }
 
-func (m RangeMapper) mapVectorAggregationExpr(expr *syntax.VectorAggregationExpr, recorder *downstreamRecorder) (syntax.SampleExpr, error) {
+func (m RangeMapper) mapVectorAggregationExpr(expr *syntax.VectorAggregationExpr, vectorAggrPushdown *syntax.VectorAggregationExpr, recorder *downstreamRecorder) (syntax.SampleExpr, error) {
 	rangeInterval := getRangeInterval(expr)
 
 	// in case the interval is smaller than the configured split interval,
@@ -505,8 +495,16 @@ func (m RangeMapper) mapVectorAggregationExpr(expr *syntax.VectorAggregationExpr
 		return expr, nil
 	}
 
+	// expr is the nearest vector aggregation to the inner expression, so it is the one to push
+	// down. sort and sort_desc are the exception: they only change the order of the series, so a
+	// vector aggregation above them is pushed through instead.
+	pushdown := expr
+	if vectorAggrPushdown != nil && (expr.Operation == syntax.OpTypeSort || expr.Operation == syntax.OpTypeSortDesc) {
+		pushdown = vectorAggrPushdown
+	}
+
 	// Split the vector aggregation's inner expression
-	lhsMapped, err := m.Map(expr.Left, expr, recorder)
+	lhsMapped, err := m.Map(expr.Left, pushdown, recorder)
 	if err != nil {
 		return nil, err
 	}
@@ -517,6 +515,79 @@ func (m RangeMapper) mapVectorAggregationExpr(expr *syntax.VectorAggregationExpr
 		Params:    expr.Params,
 		Operation: expr.Operation,
 	}, nil
+}
+
+// pushdownThroughBinOp returns the vector aggregations to push down into the left and right sides
+// of e, given the vector aggregation vectorAggrPushdown above it. Either can be nil.
+//
+// The binary operation runs once, after the merge, so a vector aggregation is pushed down through
+// it only when running the aggregation before the operation gives the same result. That holds
+// only for a literal c on one side, and only for these operations:
+//   - sum over `x * c`, `c * x` or `x / c`: the sum scales by c.
+//   - max or min over `x + c`, `c + x` or `x - c`: the order of the values stays the same.
+//   - max or min over `x * c`, `c * x` or `x / c` with c > 0: the order stays the same.
+//   - max or min over `c - x`, or over `x * c`, `c * x` or `x / c` with c < 0: the order is
+//     reversed, so max becomes min and min becomes max.
+//
+// Everything else stops the pushdown:
+//   - `+ c` or `- c` under sum would add or subtract c once per series, not once per group.
+//   - A filter such as `> c` keeps or drops each series on its own value, not on the total.
+//   - `c / x` is not monotonic, and matching two vectors depends on the exact label sets, which
+//     pushdown removes.
+//   - c that is zero, infinite or NaN, to avoid NaN and infinities that differ.
+func pushdownThroughBinOp(e *syntax.BinOpExpr, vectorAggrPushdown *syntax.VectorAggregationExpr) (lhs, rhs *syntax.VectorAggregationExpr) {
+	if vectorAggrPushdown == nil || (e.Opts != nil && e.Opts.ReturnBool) {
+		return nil, nil
+	}
+	lhsLiteral, literalOnLeft := e.SampleExpr.(*syntax.LiteralExpr)
+	rhsLiteral, literalOnRight := e.RHS.(*syntax.LiteralExpr)
+	if literalOnLeft == literalOnRight {
+		return nil, nil
+	}
+	c := 0.0
+	if literalOnLeft {
+		c = lhsLiteral.Val
+	} else {
+		c = rhsLiteral.Val
+	}
+	if c == 0 || math.IsNaN(c) || math.IsInf(c, 0) {
+		return nil, nil
+	}
+
+	swap := map[string]string{syntax.OpTypeMax: syntax.OpTypeMin, syntax.OpTypeMin: syntax.OpTypeMax}
+	op := ""
+	switch vectorAggrPushdown.Operation {
+	case syntax.OpTypeSum:
+		if e.Op == syntax.OpTypeMul || (e.Op == syntax.OpTypeDiv && !literalOnLeft) {
+			op = syntax.OpTypeSum
+		}
+	case syntax.OpTypeMax, syntax.OpTypeMin:
+		switch {
+		case e.Op == syntax.OpTypeAdd, e.Op == syntax.OpTypeSub && !literalOnLeft:
+			op = vectorAggrPushdown.Operation
+		case e.Op == syntax.OpTypeSub && literalOnLeft:
+			op = swap[vectorAggrPushdown.Operation]
+		case e.Op == syntax.OpTypeMul, e.Op == syntax.OpTypeDiv && !literalOnLeft:
+			op = vectorAggrPushdown.Operation
+			if c < 0 {
+				op = swap[op]
+			}
+		}
+	}
+	if op == "" {
+		return nil, nil
+	}
+
+	pushdown := &syntax.VectorAggregationExpr{
+		Left:      vectorAggrPushdown.Left,
+		Grouping:  vectorAggrPushdown.Grouping,
+		Params:    vectorAggrPushdown.Params,
+		Operation: op,
+	}
+	if literalOnLeft {
+		return nil, pushdown
+	}
+	return pushdown, nil
 }
 
 // mapRangeAggregationExpr maps expr into a new SampleExpr with multiple downstream subqueries split by range interval
@@ -549,6 +620,16 @@ func (m RangeMapper) mapRangeAggregationExpr(expr *syntax.RangeAggregationExpr, 
 	// so it is only valid when its operator matches the merge operator.
 	if vectorAggrPushdown != nil && vectorAggrPushdown.Operation != mergeOp {
 		vectorAggrPushdown = nil
+	}
+	if vectorAggrPushdown != nil {
+		// The pushdown can come through nodes such as a binary operation, which stay above the
+		// merge. Each split part runs only the vector aggregation over this range aggregation.
+		vectorAggrPushdown = &syntax.VectorAggregationExpr{
+			Left:      expr,
+			Grouping:  vectorAggrPushdown.Grouping,
+			Params:    vectorAggrPushdown.Params,
+			Operation: vectorAggrPushdown.Operation,
+		}
 	}
 
 	labelExtractor := hasLabelExtractionStage(expr)

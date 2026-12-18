@@ -765,6 +765,182 @@ func Test_SplitRangeVectorMapping(t *testing.T) {
 			)`,
 			3,
 		},
+		// A vector aggregation is pushed down through a binary operation with a literal when
+		// the result stays the same. The binary operation still runs once, after the merge.
+		{
+			`sum(count_over_time({app="foo"}[3m]) * 2)`,
+			`sum(
+				(
+					sum without () (
+						   downstream<sum(count_over_time({app="foo"}[1m] offset 2m0s)), shard=<nil>>
+						++ downstream<sum(count_over_time({app="foo"}[1m] offset 1m0s)), shard=<nil>>
+						++ downstream<sum(count_over_time({app="foo"}[1m])), shard=<nil>>
+					) * 2
+				)
+			)`,
+			3,
+		},
+		{
+			`sum by (bar) (2 * rate({app="foo"}[3m]))`,
+			`sum by (bar) (
+				(2 * (
+					sum without () (
+						   downstream<sum by (bar) (count_over_time({app="foo"}[1m] offset 2m0s)), shard=<nil>>
+						++ downstream<sum by (bar) (count_over_time({app="foo"}[1m] offset 1m0s)), shard=<nil>>
+						++ downstream<sum by (bar) (count_over_time({app="foo"}[1m])), shard=<nil>>
+					) / 180
+				))
+			)`,
+			3,
+		},
+		{
+			`sum((count_over_time({app="foo"}[3m]) * 2) / 4)`,
+			`sum(
+				((
+					sum without () (
+						   downstream<sum(count_over_time({app="foo"}[1m] offset 2m0s)), shard=<nil>>
+						++ downstream<sum(count_over_time({app="foo"}[1m] offset 1m0s)), shard=<nil>>
+						++ downstream<sum(count_over_time({app="foo"}[1m])), shard=<nil>>
+					) * 2
+				) / 4)
+			)`,
+			3,
+		},
+		{
+			`max(max_over_time({app="foo"} | unwrap bar [3m]) - 1)`,
+			`max(
+				(
+					max without () (
+						   downstream<max(max_over_time({app="foo"} | unwrap bar [1m] offset 2m0s)), shard=<nil>>
+						++ downstream<max(max_over_time({app="foo"} | unwrap bar [1m] offset 1m0s)), shard=<nil>>
+						++ downstream<max(max_over_time({app="foo"} | unwrap bar [1m])), shard=<nil>>
+					) - 1
+				)
+			)`,
+			3,
+		},
+		// A negative factor, or a literal on the left of `-`, reverses the order: max becomes min.
+		{
+			`max(-1 * min_over_time({app="foo"} | unwrap bar [3m]))`,
+			`max(
+				(-1 *
+					min without () (
+						   downstream<min(min_over_time({app="foo"} | unwrap bar [1m] offset 2m0s)), shard=<nil>>
+						++ downstream<min(min_over_time({app="foo"} | unwrap bar [1m] offset 1m0s)), shard=<nil>>
+						++ downstream<min(min_over_time({app="foo"} | unwrap bar [1m])), shard=<nil>>
+					)
+				)
+			)`,
+			3,
+		},
+		{
+			`min by (baz) (10 - max_over_time({app="foo"} | unwrap bar [3m]))`,
+			`min by (baz) (
+				(10 -
+					max without () (
+						   downstream<max by (baz) (max_over_time({app="foo"} | unwrap bar [1m] offset 2m0s)), shard=<nil>>
+						++ downstream<max by (baz) (max_over_time({app="foo"} | unwrap bar [1m] offset 1m0s)), shard=<nil>>
+						++ downstream<max by (baz) (max_over_time({app="foo"} | unwrap bar [1m])), shard=<nil>>
+					)
+				)
+			)`,
+			3,
+		},
+		// The reversed max is min, which does not match the merge operator of max_over_time.
+		{
+			`max(max_over_time({app="foo"} | unwrap bar [3m]) * -2)`,
+			`max(
+				(
+					max without () (
+						   downstream<max_over_time({app="foo"} | unwrap bar [1m] offset 2m0s), shard=<nil>>
+						++ downstream<max_over_time({app="foo"} | unwrap bar [1m] offset 1m0s), shard=<nil>>
+						++ downstream<max_over_time({app="foo"} | unwrap bar [1m]), shard=<nil>>
+					) * -2
+				)
+			)`,
+			3,
+		},
+		// With the pushdown, a label extractor no longer stops the split.
+		{
+			`sum(count_over_time({app="foo"} | json [3m]) / 2)`,
+			`sum(
+				(
+					   downstream<sum(count_over_time({app="foo"} | json [1m] offset 2m0s)), shard=<nil>>
+					++ downstream<sum(count_over_time({app="foo"} | json [1m] offset 1m0s)), shard=<nil>>
+					++ downstream<sum(count_over_time({app="foo"} | json [1m])), shard=<nil>>
+					/ 2
+				)
+			)`,
+			3,
+		},
+		// Other binary operations stop the pushdown.
+		{
+			`sum(count_over_time({app="foo"}[3m]) + 1)`,
+			`sum(
+				(
+					sum without () (
+						   downstream<count_over_time({app="foo"}[1m] offset 2m0s), shard=<nil>>
+						++ downstream<count_over_time({app="foo"}[1m] offset 1m0s), shard=<nil>>
+						++ downstream<count_over_time({app="foo"}[1m]), shard=<nil>>
+					) + 1
+				)
+			)`,
+			3,
+		},
+		{
+			`sum(count_over_time({app="foo"}[3m]) > 1)`,
+			`sum(
+				(
+					sum without () (
+						   downstream<count_over_time({app="foo"}[1m] offset 2m0s), shard=<nil>>
+						++ downstream<count_over_time({app="foo"}[1m] offset 1m0s), shard=<nil>>
+						++ downstream<count_over_time({app="foo"}[1m]), shard=<nil>>
+					) > 1
+				)
+			)`,
+			3,
+		},
+		{
+			`sum(2 / count_over_time({app="foo"}[3m]))`,
+			`sum(
+				(2 /
+					sum without () (
+						   downstream<count_over_time({app="foo"}[1m] offset 2m0s), shard=<nil>>
+						++ downstream<count_over_time({app="foo"}[1m] offset 1m0s), shard=<nil>>
+						++ downstream<count_over_time({app="foo"}[1m]), shard=<nil>>
+					)
+				)
+			)`,
+			3,
+		},
+		{
+			`sum(count_over_time({app="foo"}[3m]) * 0)`,
+			`sum(
+				(
+					sum without () (
+						   downstream<count_over_time({app="foo"}[1m] offset 2m0s), shard=<nil>>
+						++ downstream<count_over_time({app="foo"}[1m] offset 1m0s), shard=<nil>>
+						++ downstream<count_over_time({app="foo"}[1m]), shard=<nil>>
+					) * 0
+				)
+			)`,
+			3,
+		},
+		// sort() and sort_desc() only change the order of the series, so the vector aggregation
+		// above them is pushed through.
+		{
+			`sum(sort(count_over_time({app="foo"}[3m])))`,
+			`sum(
+				sort(
+					sum without () (
+						   downstream<sum(count_over_time({app="foo"}[1m] offset 2m0s)), shard=<nil>>
+						++ downstream<sum(count_over_time({app="foo"}[1m] offset 1m0s)), shard=<nil>>
+						++ downstream<sum(count_over_time({app="foo"}[1m])), shard=<nil>>
+					)
+				)
+			)`,
+			3,
+		},
 		// The inner sum still pushes down.
 		{
 			`stddev(sum by (app) (count_over_time({app="foo"}[3m])))`,
@@ -1996,6 +2172,11 @@ func Test_SplitRangeVectorMapping_Noop(t *testing.T) {
 		{
 			`approx_topk(2, count_over_time({app="foo"}[3m])) * 2`,
 			`(approx_topk(2, count_over_time({app="foo"}[3m])) * 2)`,
+		},
+		// `+ 1` stops the pushdown, so the label extractor stops the split.
+		{
+			`sum(count_over_time({app="foo"} | json [3m]) + 1)`,
+			`sum((count_over_time({app="foo"} | json [3m]) + 1))`,
 		},
 
 		// should be noop if literal expression
