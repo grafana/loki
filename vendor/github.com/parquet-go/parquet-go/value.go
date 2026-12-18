@@ -268,12 +268,15 @@ func makeValue(k Kind, lt *format.LogicalType, v reflect.Value) Value {
 
 	switch v.Type() {
 	case reflect.TypeFor[time.Time]():
+		t := v.Interface().(time.Time)
 		unit := Nanosecond.TimeUnit()
-		if ts, ok := logicalTypeOf[*format.TimestampType](lt); ok {
-			unit = ts.Unit
+		switch typ := logicalTypeValueOf(lt).(type) {
+		case *format.DateType:
+			return makeValueInt32(int32(daysSinceUnixEpoch(t)))
+		case *format.TimestampType:
+			unit = typ.Unit
 		}
 
-		t := v.Interface().(time.Time)
 		var val int64
 		switch unit.Value.(type) {
 		case *format.MilliSeconds:

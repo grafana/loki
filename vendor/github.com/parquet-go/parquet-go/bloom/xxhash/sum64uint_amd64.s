@@ -668,7 +668,7 @@ loop16x64:
     // two consecutive groups of 8 values per loop iteration in order to
     // maximize utilization of CPU resources.
     CMPQ SI, DI
-    JE loop
+    JE avx512done
     VMOVDQA64 Z6, Z0
     VMOVDQA64 Z6, Z20
     VMOVDQU64 (BX), Z1
@@ -723,6 +723,7 @@ loop16x64:
     ADDQ $256, BX
     ADDQ $16, SI
     JMP loop16x64
+avx512done:
     VZEROUPPER
 loop:
     CMPQ SI, CX

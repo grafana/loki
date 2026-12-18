@@ -548,7 +548,9 @@ func writeValueFuncOfMap(columnIndex uint16, node Node) (uint16, writeValueFunc)
 	}
 	keyValueType := keyValue.GoType()
 	keyValueElem := keyValueType.Elem()
-	nextColumnIndex, writeValue := writeValueFuncOf(columnIndex, schemaOf(keyValueElem))
+	// Same node as deconstruct. schemaOf drops DATE and TIMESTAMP, so a
+	// time.Time map value is written as Unix nanoseconds.
+	nextColumnIndex, writeValue := writeValueFuncOf(columnIndex, mapEntryNode(keyValue))
 	zeroKeyValue := reflect.Zero(keyValueElem)
 
 	return nextColumnIndex, func(columns []ColumnBuffer, levels columnLevels, mapValue reflect.Value) {
@@ -589,7 +591,7 @@ func writeValueFuncOfMap(columnIndex uint16, node Node) (uint16, writeValueFunc)
 			// element to discover the actual key/value Go types.
 			var kvType reflect.Type
 			for mapKey, mapVal := range m.Range {
-				kvType = makeKeyValueType(keyValueElem, reflect.TypeOf(mapKey.Interface()), reflect.TypeOf(mapVal.Interface()))
+				kvType = makeKeyValueType(keyValueElem, reflect.TypeOf(mapKey.Interface()), reflect.TypeOf(mapVal.Interface()), false)
 				break
 			}
 			if kvType == nil {
@@ -624,7 +626,7 @@ func writeValueFuncOfMap(columnIndex uint16, node Node) (uint16, writeValueFunc)
 		mapKey := reflect.New(mapType.Key()).Elem()
 		mapElem := reflect.New(mapType.Elem()).Elem()
 
-		elem := reflect.New(makeKeyValueType(keyValueElem, mapType.Key(), mapType.Elem())).Elem()
+		elem := reflect.New(makeKeyValueType(keyValueElem, mapType.Key(), mapType.Elem(), false)).Elem()
 		k := elem.Field(0)
 		v := elem.Field(1)
 
@@ -835,6 +837,9 @@ func writeValueFuncOfLeaf(columnIndex uint16, node Node) (uint16, writeValueFunc
 	if columnIndex > MaxColumnIndex {
 		panic("row cannot be written because it has too many columns")
 	}
+	// Fixed-length byte arrays keep the four-byte representation: widening
+	// the write itself would reject columns shorter than eight bytes.
+	isFixedLenByteArray := node.Type().Kind() == FixedLenByteArray
 	return columnIndex + 1, func(columns []ColumnBuffer, levels columnLevels, value reflect.Value) {
 		col := columns[columnIndex]
 	writeValue:
@@ -868,7 +873,11 @@ func writeValueFuncOfLeaf(columnIndex uint16, node Node) (uint16, writeValueFunc
 			case *wrapperspb.Int64Value:
 				col.writeInt64(levels, msg.GetValue())
 			case *wrapperspb.UInt32Value:
-				col.writeInt32(levels, int32(msg.GetValue()))
+				if isFixedLenByteArray {
+					col.writeInt32(levels, int32(msg.GetValue()))
+				} else {
+					col.writeInt64(levels, int64(msg.GetValue()))
+				}
 			case *wrapperspb.UInt64Value:
 				col.writeInt64(levels, int64(msg.GetValue()))
 			case *wrapperspb.FloatValue:
@@ -915,8 +924,16 @@ func writeValueFuncOfLeaf(columnIndex uint16, node Node) (uint16, writeValueFunc
 			}
 			return
 
-		case reflect.Uint8, reflect.Uint16, reflect.Uint32:
+		case reflect.Uint8, reflect.Uint16:
 			col.writeInt32(levels, int32(value.Uint()))
+			return
+
+		case reflect.Uint32:
+			if isFixedLenByteArray {
+				col.writeInt32(levels, int32(value.Uint()))
+			} else {
+				col.writeInt64(levels, int64(value.Uint()))
+			}
 			return
 
 		case reflect.Uint, reflect.Uint64:
@@ -1172,8 +1189,32 @@ func encodeBigFloat(col ColumnBuffer, levels columnLevels, f *big.Float, typ Typ
 	s.pow.Exp(&s.ten, &s.exp, nil)
 	s.scale.SetPrec(prec)
 	s.scale.SetInt(&s.pow)
-	s.scaled.SetPrec(prec)
+	s.scaled.SetPrec(prec).SetMode(big.ToNearestEven)
+	kind := typ.Kind()
+	if kind == Int32 || kind == Int64 {
+		// Scaling must not move a magnitude below a half-integer up to the tie.
+		s.scaled.SetMode(big.ToZero)
+	}
 	s.scaled.Mul(f, &s.scale)
+	switch kind {
+	case Int32, Int64:
+		if s.scaled.IsInf() {
+			panic("writeBigFloat: non-finite decimal value")
+		}
+		value := int64(0)
+		if exp := s.scaled.MantExp(nil); exp > 0 {
+			// Round to an integer without increasing the working precision.
+			s.scaled.SetMode(big.ToNearestAway).SetPrec(min(prec, uint(exp)))
+			value, _ = s.scaled.Int64()
+		} else if exp == 0 {
+			value = int64(s.scaled.Sign())
+		}
+		if !decimal64FitsPrecision(value, decimal.Precision) {
+			panic("writeBigFloat: decimal value exceeds precision")
+		}
+		col.writeInt64(levels, value)
+		return
+	}
 	// Round to nearest integer (add 0.5 and truncate for positive, subtract 0.5 for negative)
 	s.half.SetPrec(prec)
 	s.half.SetFloat64(0.5)

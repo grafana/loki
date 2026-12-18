@@ -128,6 +128,7 @@ func (col *optionalColumnBuffer) Page() Page {
 }
 
 func (col *optionalColumnBuffer) Reset() {
+	col.reordered = false
 	col.base.Reset()
 	col.rows.Resize(0)
 	col.definitionLevels.Resize(0)
@@ -339,6 +340,19 @@ func (col *optionalColumnBuffer) ReadValuesAt(values []Value, offset int64) (int
 		return 0, io.EOF
 	}
 	length = min(length-offset, int64(len(values)))
+
+	if col.reordered {
+		rows := col.rows.Slice()[offset : offset+length]
+		columnIndex := ^uint16(col.Column())
+		for i, row := range rows {
+			if row < 0 {
+				values[i] = Value{definitionLevel: definitionLevels[offset+int64(i)], columnIndex: columnIndex}
+			} else if n, err := col.readBaseValues(values[i:i+1], int64(row)); err != nil {
+				return i + n, err
+			}
+		}
+		return int(length), nil
+	}
 
 	numNulls1 := int64(countLevelsNotEqual(definitionLevels[:offset], col.maxDefinitionLevel))
 	numNulls2 := int64(countLevelsNotEqual(definitionLevels[offset:offset+length], col.maxDefinitionLevel))

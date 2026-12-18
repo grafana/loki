@@ -167,7 +167,7 @@ func (enc *unionEncoder) encode(w Writer, v reflect.Value, flags Flags) error {
 		// A union writes a single field, so the previous field id is always
 		// zero and the delta is the id itself. This mirrors structEncoder so
 		// that unions and structs produce identical bytes for the same field.
-		if flags.Have(useDeltaEncoding) && field.ID <= 15 {
+		if field.ID <= 15 && (flags.Have(useDeltaEncoding) || isCompactWriter(w)) {
 			field.Delta = true
 		}
 		if err := w.WriteField(field); err != nil {

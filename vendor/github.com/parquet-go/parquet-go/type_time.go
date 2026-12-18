@@ -327,5 +327,9 @@ func (t *timeType) ConvertValue(val Value, typ Type) (Value, error) {
 			return convertTimestampToTimeMillis(val, src.Unit, src.tz(), tz)
 		}
 	}
+	// Keep physical widening for TIME rather than interpreting an integer annotation.
+	if !t.useInt32() && typ.Kind() == Int32 {
+		return convertInt32ToInt64(val)
+	}
 	return t.baseType().ConvertValue(val, typ)
 }
