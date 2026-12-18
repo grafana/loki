@@ -23,134 +23,156 @@ Loki has 5 types of queries:
 
 In a real-world use-case, such as querying Loki using it as a Grafana
 data source, all of these queries are used. Each of them has a different
-[API](https://grafana.com/docs/loki/<LOKI_VERSION>/reference/loki-http-api/) endpoint. The xk6-loki extension
-provides a [JavaScript API](https://github.com/grafana/xk6-loki#javascript-api)
-for all these query types.
+[API](https://grafana.com/docs/loki/<LOKI_VERSION>/reference/loki-http-api/) endpoint, which
+you can call directly with k6's built-in [`http` module](https://grafana.com/docs/k6/latest/javascript-api/k6-http/).
 
+{{< admonition type="note" >}}
+Query endpoints take Unix epoch timestamps in **seconds** for the `start`,
+`end`, and `time` parameters. This differs from the push endpoint, which
+requires **nanoseconds**. Refer to [Use k6 to load test the write path](../write-scenario/)
+for a push example.
+{{< /admonition >}}
+
+Because k6 does not have built-in support for query string parameter objects,
+all examples on this page build the URL string directly using
+`encodeURIComponent()` for values that may contain special characters
+(for example, LogQL expressions with braces and pipes).
 
 ### Instant query
 
-Instant queries can be executed using the function `instantQuery(query, limit)`
-on the `loki.Client` instance. `limit` is the maximum number of entries to
-return; pass `0` for no limit.
+Instant queries can be executed with a `GET` request to
+[`/loki/api/v1/query`](https://grafana.com/docs/loki/<LOKI_VERSION>/reference/loki-http-api/#query-logs-at-a-single-point-in-time).
+`limit` is the maximum number of entries to return; pass `0` for no limit.
 
 **JavaScript example code fragment:**
 
 ```javascript
 export default () => {
-  client.instantQuery(`rate({app="my-app-name"} | logfmt | level="error" [5m])`, 100);
+  const query = encodeURIComponent(`rate({app="my-app-name"} | logfmt | level="error" [5m])`);
+  http.get(`${BASE_URL}/loki/api/v1/query?query=${query}&limit=100`, {
+    headers: HEADERS,
+  });
 }
 ```
 
 ### Range query
 
-Range queries can be executed using the function `rangeQuery(query, duration, limit)`
-on the `loki.Client` instance. `limit` is the maximum number of entries to
-return; pass `0` for no limit.
+Range queries can be executed with a `GET` request to
+[`/loki/api/v1/query_range`](https://grafana.com/docs/loki/<LOKI_VERSION>/reference/loki-http-api/#query-logs-within-a-range-of-time).
+`limit` is the maximum number of entries to return; pass `0` for no limit.
 
 **JavaScript example code fragment:**
 
 ```javascript
 export default () => {
-  client.rangeQuery(`{app="my-app-name"} | logfmt | level="error"`, "15m", 100);
+  const end = Math.floor(Date.now() / 1000); // seconds
+  const start = end - 15 * 60; // 15m ago
+  const query = encodeURIComponent(`{app="my-app-name"} | logfmt | level="error"`);
+  http.get(`${BASE_URL}/loki/api/v1/query_range?query=${query}&start=${start}&end=${end}&limit=100`, {
+    headers: HEADERS,
+  });
 }
 ```
 
 ### Labels query
 
-Labels queries can be executed using the function `labelsQuery(duration)`
-on the `loki.Client` instance:
+Labels queries can be executed with a `GET` request to
+[`/loki/api/v1/labels`](https://grafana.com/docs/loki/<LOKI_VERSION>/reference/loki-http-api/#query-labels).
 
 **JavaScript example code fragment:**
 
 ```javascript
 export default () => {
-  client.labelsQuery("10m");
+  const end = Math.floor(Date.now() / 1000);
+  const start = end - 10 * 60; // 10m ago
+  http.get(`${BASE_URL}/loki/api/v1/labels?start=${start}&end=${end}`, {
+    headers: HEADERS,
+  });
 }
 ```
 
 ### Label values query
 
-Label values queries can be executed using the function `labelValuesQuery(label, duration)`
-on the `loki.Client` instance:
+Label values queries can be executed with a `GET` request to
+[`/loki/api/v1/label/<name>/values`](https://grafana.com/docs/loki/<LOKI_VERSION>/reference/loki-http-api/#query-label-values).
 
 **JavaScript example code fragment:**
 
 ```javascript
 export default () => {
-  client.labelValuesQuery("app", "10m");
+  const end = Math.floor(Date.now() / 1000);
+  const start = end - 10 * 60; // 10m ago
+  http.get(`${BASE_URL}/loki/api/v1/label/app/values?start=${start}&end=${end}`, {
+    headers: HEADERS,
+  });
 }
 ```
 
 ### Series query
 
-Series queries can be executed using the function `seriesQuery(matchers, duration)`
-on the `loki.Client` instance. Pass the label matchers as a plain LogQL
-selector; the client adds the `match[]` query parameter automatically.
+Series queries can be executed with a `GET` request to
+[`/loki/api/v1/series`](https://grafana.com/docs/loki/<LOKI_VERSION>/reference/loki-http-api/#query-streams).
+Pass the label matchers as the `match[]` query parameter, using plain LogQL
+selector syntax.
 
 **JavaScript example code fragment:**
 
 ```javascript
 export default () => {
-  client.seriesQuery(`{app=~"loki-.*"}`, "10m");
+  const end = Math.floor(Date.now() / 1000);
+  const start = end - 10 * 60; // 10m ago
+  const matcher = encodeURIComponent(`{app=~"loki-.*"}`);
+  http.get(`${BASE_URL}/loki/api/v1/series?match[]=${matcher}&start=${start}&end=${end}`, {
+    headers: HEADERS,
+  });
 }
 ```
 
 ## Metrics
 
-The extension collects metrics that are printed in the
-[end-of-test summary](https://grafana.com/docs/k6/latest/results-output/end-of-test/) in addition to the built-in metrics.
-These metrics are collected only for instant and range queries.
-
-| name                              | description                                  |
-|-----------------------------------|----------------------------------------------|
-| `loki_bytes_processed_per_second` | amount of bytes processed by Loki per second |
-| `loki_bytes_processed_total`      | total amount of bytes processed by Loki      |
-| `loki_lines_processed_per_second` | amount of lines processed by Loki per second |
-| `loki_lines_processed_total`      | total amount of lines processed by Loki      |
+k6's `http` module reports standard built-in metrics, such as `http_req_duration`
+and `http_req_failed`, in the
+[end-of-test summary](https://grafana.com/docs/k6/latest/results-output/end-of-test/).
+If you need Loki-specific metrics, such as the quantity of bytes or log lines
+processed by a query, define [custom metrics](https://grafana.com/docs/k6/latest/using-k6/metrics/create-custom-metrics/)
+(for example, a `Trend`) and populate them from fields in the response body,
+such as `data.stats.summary.bytesProcessedPerSecond` and
+`data.stats.summary.linesProcessedPerSecond`
+(see [Loki HTTP API: statistics](https://grafana.com/docs/loki/<LOKI_VERSION>/reference/loki-http-api/)).
 
 ## Labels pool
 
-With the xk6-loki extension, you can use the field `labels` on the `Config`
-object. It contains label names and values that are generated in a reproducible
-manner. Use the same labels cardinality configuration for both `write` and
-`read` testing.
+Keep a consistent pool of label names and values that both your write and
+read test scenarios use, so read queries are more likely to find matching
+data. Define the pool as a plain JavaScript array or object in your script,
+and randomly select labels from it when building push payloads and queries.
 
 **JavaScript example code fragment:**
 
 ```javascript
-const labelCardinality = {
-  "app": 5,
-  "namespace": 2,
-};
-const conf = new loki.Config(BASE_URL, 10000, 1.0, labelCardinality);
-const client = new loki.Client(conf);
+const APP_VALUES = ["app-1", "app-2", "app-3", "app-4", "app-5"];
+const NAMESPACE_VALUES = ["dev", "staging"];
 
 function randomChoice(items) {
   return items[Math.floor(Math.random() * items.length)];
 }
 
-export default function() {
-  let app = randomChoice(conf.labels.app);
-  let namespace = randomChoice(conf.labels.namespace);
-  client.rangeQuery(`{app="${app}", namespace="${namespace}"} | logfmt | level="error"`, "15m", 0);
+export default function () {
+  let app = randomChoice(APP_VALUES);
+  let namespace = randomChoice(NAMESPACE_VALUES);
+  const end = Math.floor(Date.now() / 1000);
+  const start = end - 15 * 60;
+  const query = encodeURIComponent(`{app="${app}", namespace="${namespace}"} | logfmt | level="error"`);
+  http.get(`${BASE_URL}/loki/api/v1/query_range?query=${query}&start=${start}&end=${end}&limit=0`, {
+    headers: HEADERS,
+  });
 }
 ```
 
-Alternatively, you can define your own pool of label names and values,
-and then randomly select labels from your pool instead of a generated pool. 
-
 ## JavaScript example
 
-A more complex example of a read scenario can be found in xk6-loki repository.
-The test file
-[read-scenario.js](https://github.com/grafana/xk6-loki/blob/main/examples/read-scenario.js)
-can be reused and extended for your needs.
-
-It allows you to configure ratios for each type of query and the ratios of time
-ranges.
-
-**JavaScript example:**
+A more complex read scenario mixes multiple query types at configurable
+ratios, for example:
 
 ```javascript
 const queryTypeRatioConfig = [
@@ -185,4 +207,8 @@ This configuration would execute approximately
 - 50% range queries
 - 20% instant queries
 
-during a test run.
+during a test run. Implement `readLabels`, `readLabelValues`, `readSeries`,
+`readRange`, and `readInstant` as functions that call the corresponding
+endpoint using the `http` module, as shown in the examples on this page, and
+pick a function for each iteration using a weighted random choice based on
+`ratio`.
