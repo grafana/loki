@@ -360,6 +360,36 @@ message Dataobj {
   // answered downloads nothing. When the metastore gateway reads the index, the figure includes the
   // reads of the gateway.
   int64 indexDownloadedBytes = 21 [(gogoproto.jsontag) = "indexDownloadedBytes,omitempty"];
+
+  // Number of distinct logs sections that the lookups of the query checked against their equality
+  // predicates. They were the sections that matched the stream selector in the shard buckets of the
+  // hash range, and that the time window kept. The lookups returned the checked sections that no
+  // predicate removed. So they include the sections that had an ambiguous predicate.
+  //
+  // A lookup counted each section once. A section that two lookups read counted twice. A lookup
+  // that the client sent again after a failed request can count twice. The metastore gateway counted
+  // the sections from the answers of the predicates, so the sections resolver cache did not change
+  // the field.
+  //
+  // The field is 0 in these cases: the query had no equality predicate with a non-empty value, no
+  // section matched in the hash range and the time window, or the query used a local read. It is
+  // also 0 when the client lost the stats of a request that failed before a lookup ended.
+  int64 bloomCheckedSectionsCount = 23 [(gogoproto.jsontag) = "bloomCheckedSectionsCount,omitempty"];
+
+  // Number of checked sections that the equality predicates removed. A predicate removed a section
+  // that had no label row for its name and no bloom hit for its value. The query did not read the
+  // logs of a pruned section.
+  int64 bloomPrunedSectionsCount = 24 [(gogoproto.jsontag) = "bloomPrunedSectionsCount,omitempty"];
+
+  // Number of returned checked sections where at least one predicate was ambiguous. A predicate is
+  // ambiguous for a section when the section has a label row for its name. The predicate can then
+  // mean a stream label or structured metadata. The bloom filters hold structured metadata only, so
+  // the gateway skipped them for an ambiguous predicate.
+  //
+  // It separates two reasons why a checked section stayed in the result. The bloom filters judged
+  // it and kept it, or the gateway skipped them. A high share means that the predicates were mostly
+  // ambiguous. Then a low pruning ratio does not show weak bloom filters.
+  int64 bloomAmbiguousSectionsCount = 25 [(gogoproto.jsontag) = "bloomAmbiguousSectionsCount,omitempty"];
 }
 
 message Chunk {

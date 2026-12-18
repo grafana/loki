@@ -157,6 +157,46 @@ func TestServer_SectionsFromIndexRunsWithFakeResolver(t *testing.T) {
 		}
 	})
 
+	t.Run("reports the bloom counts of a run that ended before another run failed, in the trailer and the counters", func(t *testing.T) {
+		answered := make(chan struct{})
+		resolver := resolverFunc(func(ctx context.Context, _ metastore.SectionsRequest, run metastore.IndexRun) ([]metastore.SectionStreams, error) {
+			if run[0].Path == "index-0" {
+				select {
+				case <-answered:
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				}
+				return nil, fmt.Errorf("resolving run: %w", metastore.ErrCorruptIndex)
+			}
+			region := xcap.RegionFromContext(ctx)
+			region.Record(metastore.StatMetastoreBloomSectionsChecked.Observe(4))
+			region.Record(metastore.StatMetastoreBloomSectionsPruned.Observe(1))
+			close(answered)
+			return nil, nil
+		})
+		server := NewServer(resolver, prometheus.NewRegistry())
+		client := startServer(t, server)
+		req, err := EncodeSectionsFromIndexRunsRequest(
+			metastore.SectionsRequest{Matchers: []*labels.Matcher{labels.MustNewMatcher(labels.MatchEqual, "app", "foo")}},
+			[]metastore.IndexRun{{{Path: "index-0"}}, {{Path: "index-1"}}},
+		)
+		require.NoError(t, err)
+		ctx, cancel := context.WithTimeout(user.InjectOrgID(t.Context(), objtest.Tenant), callTimeout)
+		defer cancel()
+		stream, err := client.SectionsFromIndexRuns(ctx, req)
+		require.NoError(t, err)
+
+		err = utiltest.RecvAndDiscardAll(stream, nil)
+
+		require.Equal(t, codes.DataLoss, status.Code(err), "error: %v", err)
+		callerCtx, recorded := xcaptest.NewRegion(t)
+		require.NoError(t, recordSectionsFromIndexRunsStats(callerCtx, stream.Trailer()))
+		require.Equal(t, int64(4), recorded(metastore.StatMetastoreBloomSectionsChecked))
+		require.Equal(t, int64(1), recorded(metastore.StatMetastoreBloomSectionsPruned))
+		require.Equal(t, 1.0, testutil.ToFloat64(server.bloomSections.WithLabelValues("pruned")))
+		require.Equal(t, 3.0, testutil.ToFloat64(server.bloomSections.WithLabelValues("passed_by_bloom")))
+	})
+
 	t.Run("ends with the code Canceled when the caller cancels the request", func(t *testing.T) {
 		reading := make(chan struct{})
 		resolver := resolverFunc(func(ctx context.Context, _ metastore.SectionsRequest, _ metastore.IndexRun) ([]metastore.SectionStreams, error) {

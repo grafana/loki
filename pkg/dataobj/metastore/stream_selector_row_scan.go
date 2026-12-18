@@ -251,10 +251,7 @@ func (rs *selectorRowScan) selectorMatchesWithPresence(crossBucketPresence filte
 	}
 
 	for section, acc := range accumulators {
-		match := selectorSectionMatch{
-			section: section,
-			streams: acc.matchingStreams,
-		}
+		match := newSelectorSectionMatch(section, acc.matchingStreams)
 
 		// A term keeps the streams that it shares with the section. A term that keeps every
 		// stream of the section stores no streams.
