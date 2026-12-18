@@ -28,9 +28,10 @@ type dataObjCluster struct {
 }
 
 type dataObjClusterSettings struct {
-	extraFlags        []string
-	chunksOnlyQuerier bool
-	metastoreGateway  bool
+	extraFlags          []string
+	chunksOnlyQuerier   bool
+	metastoreGateway    bool
+	loglineIndexBuilder bool
 }
 
 // dataObjClusterOption changes how startDataObjCluster starts the cluster.
@@ -60,6 +61,28 @@ func withMetastoreGateway() dataObjClusterOption {
 	}
 }
 
+// withLoglineIndex starts a logline-index-builder that indexes the Kafka records. It also turns on
+// hint lookups in the query-frontend. A request with the header X-Logline-Index: live then reaches
+// the querier with hint ranges. A request with X-Logline-Index: off does not.
+func withLoglineIndex() dataObjClusterOption {
+	return func(settings *dataObjClusterSettings) {
+		settings.loglineIndexBuilder = true
+
+		// The index builder flushes a logline index one second after its first record, and checks
+		// every 500 ms. The lookup ignores an index whose first Kafka record is newer than
+		// -querier.query-ingesters-within, so the flag is one second here. A longer window delays
+		// the hints. With the default of three hours, the query-frontend would pass every query of
+		// a test through without hints.
+		settings.extraFlags = append(settings.extraFlags,
+			"-logline-query.enabled=true",
+			"-logline-query.hint-cache-ttl=1s",
+			"-logline-store.min-date="+time.Now().UTC().AddDate(0, 0, -2).Format("2006-01-02"),
+			"-logline-store.poll-interval=1s",
+			"-querier.query-ingesters-within=1s",
+		)
+	}
+}
+
 // startDataObjCluster starts a dataObjCluster and returns once every component runs.
 //
 // The querier and the query-frontend run with store-only and stream-first execution on. Both read
@@ -76,6 +99,13 @@ func startDataObjCluster(t *testing.T, options ...dataObjClusterOption) *dataObj
 	// the same order.
 	kafkaCluster, _ := testkafka.CreateCluster(t, 1, "loki")
 	kafkaAddr := kafkaCluster.ListenAddrs()[0]
+
+	// Create the directory before the cleanup that stops the cluster. Cleanups run in reverse order,
+	// and the directory must outlive the components that write to it.
+	var loglineScratchDir string
+	if settings.loglineIndexBuilder {
+		loglineScratchDir = t.TempDir()
+	}
 
 	clu := cluster.New(nil, cluster.SchemaWithTSDB, func(c *cluster.Cluster) {
 		c.SetSchemaVer(fmt.Sprintf("v%d", config.LatestSchemaVersion))
@@ -146,6 +176,22 @@ func startDataObjCluster(t *testing.T, options ...dataObjClusterOption) *dataObj
 			)...,
 		)
 	)
+	if settings.loglineIndexBuilder {
+		_ = clu.AddComponent(
+			"logline-index-builder",
+			flags(
+				"-target=logline-index-builder",
+				"-kafka.reader.address="+kafkaAddr,
+				"-kafka.topic=loki",
+				"-ingester.partition-ring.store=inmemory",
+				"-logline-builder.scratch-dir="+loglineScratchDir,
+				"-logline-builder.postings-buffer-pairs=65536",
+				"-logline-builder.flush-on-idle=1s",
+				"-logline-builder.flush-on-max-age=1s",
+				"-logline-builder.flush-check-interval=500ms",
+			)...,
+		)
+	}
 	require.NoError(t, clu.Run())
 
 	// Start query-scheduler.
