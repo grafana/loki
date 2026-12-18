@@ -211,9 +211,7 @@ message CountMinSketchResponse {
   stats.Result statistics = 4 [(gogoproto.nullable) = false];
 }
 
-// HistogramResponse is the result of a query that returns histograms. That is the result of a shard of a
-// histogram query, and never the response to a user.
-message HistogramResponse {
+  message HistogramResponse {
   logproto.HistogramMatrix response = 1 [(gogoproto.customtype) = "github.com/grafana/loki/v3/pkg/logproto.HistogramMatrix"];
   repeated definitions.PrometheusResponseHeader Headers = 2 [
     (gogoproto.jsontag) = "-",

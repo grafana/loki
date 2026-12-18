@@ -302,8 +302,6 @@ func TestResultToResponse_histogramMatrix(t *testing.T) {
 	require.Equal(t, &HistogramResponse{Response: want, Warnings: []string{"w"}}, actual)
 }
 
-// The result of a shard goes from the querier to the query frontend as protobuf, on the same path as the
-// sketches of the other sharded queries, and arrives as the matrix that it was.
 func TestHistogramResponse_fromTheQuerierToTheFrontend(t *testing.T) {
 	ctx := user.InjectOrgID(context.Background(), "1")
 	m := testHistogramMatrix()
@@ -366,7 +364,6 @@ func TestHistogramResponse_fromTheQuerierToTheFrontend(t *testing.T) {
 	})
 }
 
-// A histogram is a part of a query, and it is not an answer that the API knows how to give.
 func TestHistogramResponse_isNotAResponseToAUser(t *testing.T) {
 	ctx := user.InjectOrgID(context.Background(), "1")
 	response, err := ResultToResponse(logqlmodel.Result{Data: testHistogramMatrix()}, nil)
@@ -394,7 +391,6 @@ func TestHistogramResponse_headers(t *testing.T) {
 	require.Nil(t, nilResponse.GetHeaders())
 }
 
-// A matrix that does not decode is an error of the response, and it must not reach the evaluator.
 func TestHistogramResponse_refusesWhatIsNotAHistogram(t *testing.T) {
 	_, err := ResponseToResult(&HistogramResponse{Response: &logproto.HistogramMatrix{
 		Values: []*logproto.HistogramVector{{Samples: []*logproto.HistogramSample{{H: &logproto.NativeHistogram{Schema: 3, Count: 5}}}}},

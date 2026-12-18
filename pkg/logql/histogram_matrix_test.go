@@ -22,8 +22,8 @@ import (
 	"github.com/grafana/loki/v3/pkg/logql/syntax"
 )
 
-func histogramSample(t int64, lbs string, h *histogram.FloatHistogram) promql.Sample {
-	return promql.Sample{T: t, Metric: labels.FromStrings("app", lbs), H: h}
+func histogramSample(t int64, app string, h *histogram.FloatHistogram) promql.Sample {
+	return promql.Sample{T: t, Metric: labels.FromStrings("app", app), H: h}
 }
 
 // requireSameHistogram fails unless got is want, including the hint that FloatHistogram.Equals does not look at.
@@ -120,7 +120,6 @@ func TestHistogramMatrix_type(t *testing.T) {
 	require.NotEmpty(t, m.String())
 }
 
-// The counts are sent as integers, so a histogram that has one that is not is an error and not a rounding.
 func TestHistogramMatrix_toProtoRefusesWhatItCannotHold(t *testing.T) {
 	for name, h := range map[string]func(h *histogram.FloatHistogram){
 		"a fraction in the count":      func(h *histogram.FloatHistogram) { h.Count = 3.5 },
@@ -146,7 +145,6 @@ func TestHistogramMatrix_toProtoRefusesWhatItCannotHold(t *testing.T) {
 	})
 }
 
-// A response is not trusted: whatever it holds is summed by the frontend.
 func TestHistogramMatrix_fromProtoRefusesWhatIsNotAHistogramOfAQuery(t *testing.T) {
 	valid := func() *logproto.NativeHistogram {
 		p, err := histogramToProto(histogramObserved(t, nil, 1, 2, 2, -3))
@@ -290,11 +288,6 @@ func TestHistogramMatrix_fromProtoRefusesWhatIsNotAHistogramOfAQuery(t *testing.
 	}
 }
 
-// The bounds of custom buckets are finite, and there is at least one, as buckets(...) has. checkHistogramValues says so
-// for itself: Validate is not what keeps a NaN out, as it is for a bound that is -Inf, which it lets through, and it
-// lets a histogram have no bounds. A NaN is not equal to itself, so the histograms that have one are not those of the
-// same bounds, and cannot be added up. A histogram that has none is added to another as the one bucket of everything,
-// which is what the sum becomes, so the buckets of the other are lost.
 func TestCheckHistogramValues_customBounds(t *testing.T) {
 	for name, tc := range map[string]struct {
 		bounds  []float64
@@ -321,9 +314,6 @@ func TestCheckHistogramValues_customBounds(t *testing.T) {
 	}
 }
 
-// A response is not trusted to send the labels of a series in order, and the frontend groups the histograms of the
-// shards by a hash of them, which is that of the labels in order: the same series that is sent in another order would
-// be a group of its own, and its histogram would not be added to the others.
 func TestHistogramMatrix_fromProtoLabels(t *testing.T) {
 	h, err := histogramToProto(histogramObserved(t, nil, 1, 2))
 	require.NoError(t, err)
@@ -379,9 +369,6 @@ func TestHistogramMatrix_fromProtoLabels(t *testing.T) {
 	})
 }
 
-// The buckets that a response holds are in memory when they are read, so what the reader may do is not to make
-// more of them: ToFloat makes a copy of the same size, and the sum of the frontend walks through them. A histogram
-// that is too large is refused before that.
 func TestHistogramMatrix_fromProtoDoesNotCopyWhatItRefuses(t *testing.T) {
 	const n = 1 << 22 // 32 MiB as floats
 	p := &logproto.NativeHistogram{
@@ -465,8 +452,6 @@ func TestHistogramMatrixStepEvaluator(t *testing.T) {
 	})
 }
 
-// histogramShardEngine returns an engine over a querier with two series that have values in the window of each
-// of the two steps of the queries of the tests.
 func histogramShardEngine(maxSeries int) *QueryEngine {
 	return NewEngine(EngineOpts{EnableHistograms: true}, NewMockQuerier(0, histogramShardStreams()), &fakeLimits{maxSeries: maxSeries, timeout: time.Minute}, log.NewNopLogger())
 }
@@ -499,8 +484,6 @@ func histogramPlanQuery(t *testing.T, eng *QueryEngine, query string, shards []s
 	return eng.Query(ParamsWithExpressionOverride{Params: params, ExpressionOverride: expr}).Exec(user.InjectOrgID(context.Background(), "fake"))
 }
 
-// A plan is not parsed, so the parser is not what keeps a histogram result from a user. The engine runs a query
-// that returns one only when it has shards, which is what a shard of a query has and a query of a user does not.
 func TestEngine_AHistogramAtTheRootNeedsShards(t *testing.T) {
 	const rng = `{app=~".+"} | logfmt | unwrap duration`
 

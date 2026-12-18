@@ -520,9 +520,6 @@ func TestHistogramOverTime_onlySumAddsHistograms(t *testing.T) {
 	}
 }
 
-// A histogram is not a result. The parser does not allow a query that returns one, and the engine
-// checks it again, so that one that gets through is an error and not a series of zeros. The part of a
-// query that a shard runs is the exception, and only when its root is the histogram, see HistogramMatrix.
 func TestEngine_HistogramIsNotAResult(t *testing.T) {
 	streams := []logproto.Stream{histogramStream(`{app="a"}`, timedValue{time.Unix(10, 0), "0.1"})}
 	eng := NewEngine(EngineOpts{EnableHistograms: true}, NewMockQuerier(0, streams), NoLimits, log.NewNopLogger())

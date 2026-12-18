@@ -210,11 +210,6 @@ const observationTerms = 2 * (2*maxHistogramBuckets + 1)
 
 // sameObservations returns whether want and got are the same number of observations, when one is summed in another
 // order than the other.
-//
-// Observations are whole numbers, and a sum of them is exact up to maxHistogramCount whatever the order is, so up to
-// it not a single one may be lost or made up: a sum of 0 and one of 1 are not the same, and neither are two that are
-// a count apart. Above it the floats round, each addition by at most half a unit in the last place of its result, so
-// the two sums can differ by that for each of the terms.
 func sameObservations(want, got float64) bool {
 	if want < maxHistogramCount {
 		return want == got
@@ -460,8 +455,6 @@ func histogramFuzzSeeds() []histogramFuzzSeed {
 	}
 }
 
-// A test that skips what it is given checks nothing, and a fuzz test cannot tell. Every seed is read as it should
-// be here, the responses that must be refused are, and the pairs that are added up are checked by the sum.
 func TestHistogramProtoFuzzSeedsAreChecked(t *testing.T) {
 	var summed, refused int
 	for _, seed := range histogramFuzzSeeds() {

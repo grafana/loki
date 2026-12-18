@@ -25,13 +25,7 @@ const (
 	maxHistogramCount = 1 << 53
 )
 
-// HistogramMatrix is the result of a query that returns histograms: the vector of each step, in order. It is
-// what the shard of a histogram query returns to the query frontend, and the response to a user is never one.
-//
-// A promql.Matrix, which has the histograms of a series in Histograms, would be read by the codec of the API,
-// which writes floats only and so would drop them. A type of its own makes it clear what is a response to a
-// user and what is a part of a query. It keeps the steps, as the sketch matrices do, so that the matrices of
-// the shards are put together one step at a time.
+// HistogramMatrix is the result of a query that returns histograms: the vector of each step, in order.
 type HistogramMatrix []SampleVector
 
 func (HistogramMatrix) String() string {
@@ -92,8 +86,7 @@ func HistogramMatrixFromProto(proto *logproto.HistogramMatrix) (HistogramMatrix,
 
 // labelsFromProto returns the labels of a series that was sent in a response. A response is not trusted to send them
 // in order, and a hash of labels and the lookup of one assume that they are, so the frontend would put the same series
-// in a different group when it is sent in another order. It fails for a name that is repeated, as it does not say
-// which of the values is the one of the series.
+// in a different group when it is sent in another order. It fails for a label name that is repeated.
 func labelsFromProto(pairs []*logproto.LabelPair) (labels.Labels, error) {
 	b := labels.NewScratchBuilder(len(pairs))
 	for _, p := range pairs {
@@ -198,12 +191,6 @@ func histogramFromProto(p *logproto.NativeHistogram) (*histogram.FloatHistogram,
 }
 
 // checkEncodedBuckets fails when a side of p has more than maxHistogramBuckets buckets or spans.
-//
-// The buckets of a histogram of a query are its non-empty ones: the builder only makes those, and the sum of
-// histograms compacts the empty ones away. So a side has no more of them than the limit of non-empty buckets,
-// and each span holds at least one. Prometheus accepts any number of empty buckets, and of spans that hold none,
-// as long as they match each other, and the limit of non-empty buckets does not count them. A response could
-// otherwise make a histogram as large as the response itself, which ToFloat copies and the frontend adds up.
 func checkEncodedBuckets(p *logproto.NativeHistogram) error {
 	for _, side := range [...]struct {
 		name           string
@@ -220,32 +207,25 @@ func checkEncodedBuckets(p *logproto.NativeHistogram) error {
 	return nil
 }
 
-// checkHistogramValues fails for a histogram that Prometheus accepts, that a query does not build, and that adding
-// it to another can hang on, panic on, or silently get wrong. Validate has checked its shape: that the spans match
-// the buckets, and that no count is negative.
+// checkHistogramValues fails for a histogram that passes Validate but that a query never builds, and that adding it
+// to another can hang on, panic on, or get wrong. Validate has checked the shape: the spans match the buckets and no
+// count is negative. This function checks that:
 //
-//   - A span holds a bucket. Validate lets a span have none, and the addition of histograms indexes the first bucket
-//     of a span that has the index of one that it adds, which panics. The builder does not make one, and the sum
-//     of histograms compacts them away.
-//   - The schema and the zero threshold are the ones that the builder uses. The frontend adds up the histograms of
-//     the shards of one query, which have the same schema and the same threshold, so it never has to bring two
-//     apart, and Prometheus does not do it well. A NaN threshold never equals another, so merging the zero buckets
-//     loops for ever. A negative one, or an infinite one, gives a sum that is not the histogram of the observations.
-//     So does a threshold that is inside a bucket, when the schemas of the two differ: observations are counted
-//     in the zero bucket and in the bucket, and the sum has more of them than the two.
-//   - The buckets of an exponential schema have an index that a float can have, see bucketIndexRange. The indexes
-//     are added in 32 bits when histograms are added up, and one near the limit of them wraps around and panics.
-//   - The custom bounds are finite, as the bounds of buckets(...) are, and there is at least one, as it has. Validate
-//     lets the first one be -Inf, and lets a histogram have none. It refuses a NaN, but this does not rely on it: a NaN
-//     is not equal to itself, so histograms that have one are never the histograms of the same bounds. The sum of
-//     histograms keeps the bounds that all of them have, so one that has none makes the sum a histogram of one
-//     bucket, and the buckets of the others are lost.
-//   - The count is the number of observations in the buckets, with one exception. The builder puts a NaN in no
-//     exponential bucket, so the count of a histogram of those is more than its buckets hold, by the NaNs, and its
-//     sum is NaN. Validate lets any histogram with a NaN sum have more than its buckets hold, and a NaN is in the
-//     last custom bucket, so for custom buckets the count is always what the buckets hold. A sum that is NaN
-//     without a NaN observation, which the infinities of the two signs make, has the count of its buckets.
-//     The count is at most maxHistogramCount, as histogramToProto has it.
+//   - Every span holds a bucket. Validate allows an empty span, and adding histograms indexes the first bucket of
+//     each span, which panics on it.
+//   - An exponential histogram has the schema and the zero threshold that the builder uses. The shards of one query
+//     share them, so the frontend never merges different ones, which Prometheus does badly. A NaN threshold never
+//     equals another, so merging the zero buckets loops for ever. A negative or infinite threshold, or one inside a
+//     bucket of another schema, gives a sum that is not the histogram of the observations.
+//   - The bucket indexes of an exponential histogram can be the index of a float, see bucketIndexRange. Adding
+//     histograms adds the indexes in 32 bits, so one near the limit wraps around and panics.
+//   - A histogram of custom buckets has at least one bound, and every bound is finite, as with buckets(...). Validate
+//     allows no bound and a first bound of -Inf. The sum keeps the bounds that all the histograms have, so one with
+//     none collapses the sum into one bucket. Validate refuses a NaN bound, but this does not rely on it: a NaN never
+//     equals itself, so histograms with one never have the same bounds.
+//   - The count is what the buckets hold, and at most maxHistogramCount. The exception is an exponential histogram
+//     with a NaN sum, which may count NaN observations that no bucket holds, because the builder puts a NaN in no
+//     exponential bucket. A NaN is in the last custom bucket, so custom buckets have no exception.
 func checkHistogramValues(h *histogram.Histogram) error {
 	for _, side := range [...]struct {
 		name  string
@@ -331,8 +311,7 @@ func checkZeroBucket(h *histogram.FloatHistogram) error {
 }
 
 // bucketObservations returns the number of observations in the buckets of h, the zero bucket included. It is false
-// when they are more than maxHistogramCount. h has passed Validate, which has checked that the count of a bucket is
-// not negative as it adds up the deltas, and that the sum of them does not wrap around, so neither does this.
+// when they are more than maxHistogramCount.
 func bucketObservations(h *histogram.Histogram) (uint64, bool) {
 	total := h.ZeroCount
 	if total > maxHistogramCount {
@@ -351,9 +330,11 @@ func bucketObservations(h *histogram.Histogram) (uint64, bool) {
 	return total, true
 }
 
-// checkBucketIndexes fails when a span of a side holds a bucket that has an index that no float has. The first
-// span starts at an index and each of the others at an offset after the end of the one before. Every span holds a
-// bucket, see checkHistogramValues.
+// checkBucketIndexes fails when a span of one side (positive or negative) has a bucket with an index that no float
+// can have, that is, one outside the range that bucketIndexRange returns. The offset of the first span is the index
+// of its first bucket. The offset of each later span is the number of indexes it skips after the end of the span
+// before it. checkHistogramValues refuses a span of length 0, so the first and last index of every span are buckets,
+// and checking those two covers the whole span.
 func checkBucketIndexes(side string, schema int32, spans []histogram.Span) error {
 	lo, hi := bucketIndexRange(schema)
 	var next int64 // the index after the last bucket of the span before
