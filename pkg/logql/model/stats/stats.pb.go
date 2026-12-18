@@ -1066,7 +1066,10 @@ type Dataobj struct {
 	//
 	// The field is 0 in these cases: the query had no equality predicate with a non-empty value, no
 	// section matched in the hash range and the time window, or the query used a local read. It is
-	// also 0 when the client lost the stats of a request that failed before a lookup ended.
+	// also 0, or lower than the real count, when the client got no stats for a call to a gateway. The
+	// gateway sends the stats when a call ends. The client got none when the call ended without them:
+	// the gateway process failed, the connection broke, or the query ended first, for example because
+	// a limit stopped it. Such a call lost the stats of the lookups that it finished.
 	BloomCheckedSectionsCount int64 `protobuf:"varint,23,opt,name=bloomCheckedSectionsCount,proto3" json:"bloomCheckedSectionsCount,omitempty"`
 	// Number of checked sections that the equality predicates removed. A predicate removed a section
 	// that had no label row for its name and no bloom hit for its value. The query did not read the
