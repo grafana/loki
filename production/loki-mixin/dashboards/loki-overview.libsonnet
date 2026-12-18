@@ -16,7 +16,7 @@ local link(title, uid) = { title: title, uid: uid };
     overview+: {
       // A Loki namespace identifies a cell even when its cluster is unknown.
       variables: [
-        lib.variables.datasource(),
+        lib.variables.datasource() { spec+: { label: 'Data source' } },
         lib.variables.labels(
           name='cluster',
           metric='loki_build_info',

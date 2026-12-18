@@ -18,6 +18,9 @@ local custom = dashboard(mixin {
 }).spec;
 local expr(spec, panel) = spec.elements[panel].spec.data.spec.queries[0].spec.query.spec.expr;
 local links = custom.elements['read-links'].spec.vizConfig.spec.options.content;
+local datasource = oss.variables[0].spec;
+assert datasource.label == 'Data source';
+assert oss.elements['read-requests'].spec.data.spec.queries[0].spec.query.datasource.name == '$' + datasource.name;
 local cluster = oss.variables[1].spec;
 local regional = dashboard(mixin {
   _config+: { per_cluster_label: 'region', per_namespace_label: 'ns', per_job_label: 'service' },
