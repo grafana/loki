@@ -26,9 +26,18 @@ const (
 	maxParallelObjectResolves = 128
 )
 
+// statTimeRangeHintSectionsChecked counts the logs sections that the planner checks against the time
+// range hints. A query without hints checks no section.
+var statTimeRangeHintSectionsChecked = xcap.NewStatisticInt64("dataobj.hints.time_range.sections.checked", xcap.AggregationTypeSum)
+
+// statTimeRangeHintSectionsPruned counts the logs sections that the planner prunes because no time
+// range hint overlaps their time range.
+var statTimeRangeHintSectionsPruned = xcap.NewStatisticInt64("dataobj.hints.time_range.sections.pruned", xcap.AggregationTypeSum)
+
 // Planner turns a metric query into the section-read tasks the reader runs. It takes the sections
 // from the metastore, reads their streams to compute stream hashes, and applies the per-stream
-// filters.
+// filters. It also narrows the metastore window to the hint ranges of the query. It skips the
+// sections that no hint range overlaps.
 type Planner struct {
 	metastore metastore.Metastore
 	opener    *ObjectOpener
@@ -96,6 +105,16 @@ func (p *Planner) Plan(ctx context.Context, query QueryParams) *TaskIterator {
 // ctx reaches the metastore and planCtx reaches the planning goroutines, so their requests count
 // in different regions.
 func (p *Planner) planSections(ctx, planCtx context.Context, query QueryParams, out chan<- ReadTask) error {
+	// The hint ranges can cover a small part of the query window. A narrow window makes the
+	// metastore open fewer index objects and return fewer sections.
+	//
+	// Hints that match nothing in the query window leave nothing to read. Return before any
+	// request to the metastore or to object storage.
+	start, end, ok := query.TimeRange.window()
+	if !ok {
+		return nil
+	}
+
 	planCtx, cancelPlans := context.WithCancel(planCtx)
 	group, planCtx := errgroup.WithContext(planCtx)
 	group.SetLimit(maxParallelObjectResolves)
@@ -113,8 +132,8 @@ func (p *Planner) planSections(ctx, planCtx context.Context, query QueryParams, 
 	planned := make(map[metastore.SectionKey]struct{})
 
 	for batch, streamErr := range p.metastore.SectionsStream(ctx, metastore.SectionsRequest{
-		Start:           query.Start,
-		End:             query.End,
+		Start:           start,
+		End:             end,
 		Matchers:        query.Matchers,
 		Predicates:      query.Projection.sectionPredicates(),
 		StreamHashRange: query.Shard.hashRange(),
@@ -138,6 +157,17 @@ func (p *Planner) planSections(ctx, planCtx context.Context, query QueryParams, 
 			}
 			planned[descriptor.SectionKey] = struct{}{}
 		}
+
+		// Skip the sections that no hint range overlaps, before the planner opens their objects.
+		// The repeat check above covers the whole batch. A metastore bug therefore fails the query,
+		// even for a section that the hints skip.
+		admitted := query.TimeRange.admittedSections(batch)
+		if query.TimeRange.hasHints() {
+			region := xcap.RegionFromContext(planCtx)
+			region.Record(statTimeRangeHintSectionsChecked.Observe(int64(len(batch))))
+			region.Record(statTimeRangeHintSectionsPruned.Observe(int64(len(batch) - len(admitted))))
+		}
+		batch = admitted
 
 		for path, descriptors := range batch.ByObject() {
 			group.Go(func() (err error) {
@@ -338,8 +368,7 @@ func (p *Planner) planSection(object *openObject, descriptor *metastore.DataobjS
 		metadataNames:     metadataNames,
 		predicates:        predicates,
 		needReturningLine: query.Projection.needReturningLine,
-		start:             query.Start,
-		end:               query.End,
+		timePredicate:     query.TimeRange.predicate,
 	}, true, nil
 }
 

@@ -207,8 +207,7 @@ func (s *DataObjStore) SelectSamples(ctx context.Context, req logql.SelectSample
 	}
 
 	query := dataobjread.QueryParams{
-		Start:      req.Start,
-		End:        req.End,
+		TimeRange:  dataobjread.NewQueryTimeRange(req.Start, req.End, req.GetHintRanges()),
 		Matchers:   dataObjStreamMatchers(selector.Matchers(), filterer),
 		Shard:      dataobjread.NewQueryShard(assignment),
 		Projection: projection,

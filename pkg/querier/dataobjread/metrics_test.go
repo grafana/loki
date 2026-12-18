@@ -114,6 +114,20 @@ func TestMetrics_Record(t *testing.T) {
 		require.Zero(t, fetched(m, "other"))
 	})
 
+	t.Run("it counts the sections that the hints check and prune", func(t *testing.T) {
+		ctx, capture := xcap.NewCapture(t.Context(), nil)
+
+		_, region := xcap.StartRegion(ctx, regionStreamsReader)
+		region.Record(statTimeRangeHintSectionsChecked.Observe(5))
+		region.Record(statTimeRangeHintSectionsPruned.Observe(3))
+
+		m := NewMetrics(nil)
+		m.Record(capture)
+
+		require.Equal(t, 5.0, testutil.ToFloat64(m.timeRangeHintSectionsChecked))
+		require.Equal(t, 3.0, testutil.ToFloat64(m.timeRangeHintSectionsPruned))
+	})
+
 	t.Run("it counts a failed request in the request total and in the failed counter", func(t *testing.T) {
 		ctx, capture := xcap.NewCapture(context.Background(), nil)
 

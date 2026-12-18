@@ -115,23 +115,17 @@ type ReadTask struct {
 	// needReturningLine is true when the returned rows should carry the line.
 	needReturningLine bool
 
-	start, end time.Time
+	// timePredicate keeps the rows in the time range of the query. It is the half-open window of the
+	// query, or the hint ranges when the query has hints.
+	timePredicate logs.RowPredicate
 }
 
-// rowPredicates returns the predicates the reader applies: the half-open window [start, end)
-// first, then the pushed-down metadata predicates and the message predicate.
-//
-// The window is half-open to match the chunk path, which drops a record whose timestamp is
-// below start or at or above end. The engine compensates for that by adding a nanosecond to
-// its own end, because its range-vector iterator treats the end as inclusive.
+// rowPredicates returns the predicates the row reader applies: the time predicate first, then the
+// pushed-down metadata predicates and the message predicate. The row reader evaluates them in order,
+// so the later predicates read only the rows that the time predicate keeps.
 func (t ReadTask) rowPredicates() []logs.RowPredicate {
 	predicates := make([]logs.RowPredicate, 0, 1+len(t.predicates))
-	predicates = append(predicates, logs.TimeRangeRowPredicate{
-		StartTime:    t.start,
-		EndTime:      t.end,
-		IncludeStart: true,
-		IncludeEnd:   false,
-	})
+	predicates = append(predicates, t.timePredicate)
 	return append(predicates, t.predicates...)
 }
 
