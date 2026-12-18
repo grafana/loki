@@ -143,13 +143,14 @@ func runScriptWith(t *testing.T, name, script string, stacks []executionStack, r
 				t.Fatalf("%s: %v", name, err)
 			}
 			i++
-			expected := newExpectationsParser()
+			block := newEvalBlockParser()
 			i = consumeBlock(lines, i, func(content string) {
-				if err := expected.parse(content); err != nil {
-					t.Fatalf("%s: invalid expectation %q: %v", name, content, err)
+				if err := block.parse(content); err != nil {
+					t.Fatalf("%s: invalid eval line %q: %v", name, content, err)
 				}
 			})
-			exp := expected.get()
+			cmd.limits = block.limits
+			exp := block.expected.get()
 			if err := exp.validate(); err != nil {
 				t.Fatalf("%s: eval %q: %v", name, cmd.query, err)
 			}
@@ -159,6 +160,36 @@ func runScriptWith(t *testing.T, name, script string, stacks []executionStack, r
 			t.Fatalf("%s: unexpected command %q", name, fields[0])
 		}
 	}
+}
+
+// evalBlockParser parses the indented lines under an `eval`: at most one `limits` line and the
+// expectations. The zero value is not usable; build one with newEvalBlockParser.
+type evalBlockParser struct {
+	expected  *expectationsParser
+	limits    evalLimits
+	hasLimits bool
+}
+
+// newEvalBlockParser returns an evalBlockParser with no limits and no expectations.
+func newEvalBlockParser() *evalBlockParser {
+	return &evalBlockParser{expected: newExpectationsParser()}
+}
+
+// parse reads one trimmed line of an eval block. It returns an error for a second `limits` line, a
+// malformed `limits` line, or an invalid expectation.
+func (b *evalBlockParser) parse(content string) error {
+	if content != "limits" && !strings.HasPrefix(content, "limits ") {
+		return b.expected.parse(content)
+	}
+	if b.hasLimits {
+		return fmt.Errorf("a second `limits` line in one eval: put all the limits of one eval on one line")
+	}
+	limits, err := parseLimits(content)
+	if err != nil {
+		return err
+	}
+	b.limits, b.hasLimits = limits, true
+	return nil
 }
 
 // newExecutionStacks builds the execution stacks a script runs on. Each stack owns its querier.

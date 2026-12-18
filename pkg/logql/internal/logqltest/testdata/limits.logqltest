@@ -1,0 +1,50 @@
+# count_over_time() with a `limits` line.
+clear
+load
+  {app="a"} "x" @ 20s
+  {app="b"} "x" @ 20s
+  {app="c"} "x" @ 20s
+
+# The query returns three series. A limit of two fails it, on every stack.
+eval instant at 60s count_over_time({app=~"a|b|c"}[1m])
+  limits max_query_series=2
+  expect fail msg: maximum number of series (2) reached
+eval range from 40s to 60s step 20s count_over_time({app=~"a|b|c"}[1m])
+  limits max_query_series=2
+  expect fail msg: maximum number of series (2) reached
+
+# A limit equal to the series count lets the query pass.
+eval instant at 60s count_over_time({app=~"a|b|c"}[1m])
+  limits max_query_series=3
+  {app="a"} 1
+  {app="b"} 1
+  {app="c"} 1
+eval range from 40s to 60s step 20s count_over_time({app=~"a|b|c"}[1m])
+  limits max_query_series=3
+  {app="a"} 1 1
+  {app="b"} 1 1
+  {app="c"} 1 1
+
+# The intermediate series limit counts the series the range iterators hold, not the series returned.
+# count() returns one series from three, so it passes the series limit and fails the intermediate one.
+# The intermediate limit is never below the series limit, so the line sets both.
+eval instant at 60s count(count_over_time({app=~"a|b|c"}[1m]))
+  limits max_query_series=1 max_query_intermediate_series=2
+  expect fail msg: maximum number of intermediate series (2) reached
+eval range from 40s to 60s step 20s count(count_over_time({app=~"a|b|c"}[1m]))
+  limits max_query_series=1 max_query_intermediate_series=2
+  expect fail msg: maximum number of intermediate series (2) reached
+
+# An intermediate limit equal to the series held lets the query pass.
+eval instant at 60s count(count_over_time({app=~"a|b|c"}[1m]))
+  limits max_query_series=1 max_query_intermediate_series=3
+  {} 3
+eval range from 40s to 60s step 20s count(count_over_time({app=~"a|b|c"}[1m]))
+  limits max_query_series=1 max_query_intermediate_series=3
+  {} 3 3
+
+# Without a limits line, this eval uses the stack's limits.
+eval instant at 60s count_over_time({app=~"a|b|c"}[1m])
+  {app="a"} 1
+  {app="b"} 1
+  {app="c"} 1
