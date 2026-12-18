@@ -1666,7 +1666,7 @@ github.com/yuin/gopher-lua/pm
 # github.com/yusufpapurcu/wmi v1.2.4
 ## explicit; go 1.16
 github.com/yusufpapurcu/wmi
-# github.com/zeebo/xxh3 v1.2.0
+# github.com/zeebo/xxh3 v1.2.1
 ## explicit; go 1.22
 github.com/zeebo/xxh3
 # go.etcd.io/bbolt v1.5.1
