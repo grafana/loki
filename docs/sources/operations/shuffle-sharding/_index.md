@@ -77,7 +77,7 @@ The value of the per-tenant configuration
 This option is only available when using the query-frontend, with or without a scheduler.
 
 As an alternative to setting a fixed number of queriers, you can use `-frontend.max-query-capacity` (per-tenant configuration `max_query_capacity`) to give a tenant a fraction, from `0.0` to `1.0`, of the available query capacity.
-For example, setting `max_query_capacity` to `0.5` allows a tenant to use half of the available queriers (or `read` components, in single scalable deployment mode).
+For example, setting `max_query_capacity` to `0.5` allows a tenant to use half of the available queriers.
 If you set both `max_queriers_per_tenant` and `max_query_capacity` for a tenant, Loki uses whichever setting results in the smaller number of queriers.
 If you set neither, all queriers handle requests for the tenant.
 

@@ -6,8 +6,6 @@ aliases:
   - ../../../installation/helm/monitor-and-alert/
 keywords:
   - helm 
-  - scalable
-  - simple-scalable
   - monitor
 ---
 
