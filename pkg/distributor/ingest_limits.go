@@ -125,51 +125,19 @@ func (c *ingestLimitsFrontendRingClient) walkInstances(ctx context.Context, inst
 // exceedsLimitsBatch collects the streams of the callers for a tenant so they
 // can be sent to the limits service in one request.
 //
-// The first caller creates the batch and starts a timer that calls doBatch,
-// in its own goroutine, once the batch interval has elapsed. Until the batch
-// is closed, every other caller for the tenant adds its streams
-// to the batch and increments callers. Each caller then waits for done to be
-// closed, or for its own context to be canceled, in which case it decrements
-// callers.
-//
-// Then one of two things happens:
-//
-//  1. All callers left before the interval elapsed. The last caller to leave
-//     set closed to true, removed the batch from the map and stopped the
-//     timer, so doBatch does not run and done is never closed, as no one is
-//     waiting for it. If the timer has fired, doBatch still runs, finds
-//     the batch closed, sets err and closes done without sending.
-//  2. Otherwise doBatch sets closed to true and removes the batch from the map,
-//     so no more callers can join it, and sends the request. It sets results
-//     and err from the response and then closes done, which wakes the callers
-//     still waiting. A caller that leaves after this point has no effect on
-//     the request, which runs to completion.
-//
-// All fields are protected by batchesMtx, except for results and err. These are
-// written by doBatch before it closes done and must not be read until done is
-// closed, so closing done is what makes them safe to read without the mutex.
+// The first caller creates the batch and schedules doBatch to run when the batch
+// interval elapses. Callers join the batch until then. doBatch removes the batch
+// from batches so no more callers can join it, and sends the streams to the
+// limits service unless all callers have left. It sets results and err and then
+// closes done, which wakes the callers still waiting.
 type exceedsLimitsBatch struct {
 	tenant string
-	// streams contains the metadata of the streams of all callers. Nothing is
-	// deduplicated, this happens later when the batch is sent. It holds
-	// copies, not the streams of the callers, so the batch never reads the
-	// entries of a caller that has left.
+	// streams contains the streams of all callers, including those that have
+	// left. Nothing is deduplicated, this happens when the batch is sent.
 	streams []proto.StreamMetadata
-	// callers is the total number of callers still waiting for the batch.
-	// It is incremented when a caller is added to the batch and decremented
-	// when a caller aborts (i.e. its context was canceled). If callers
-	// reaches 0 then the entire batch is abandoned.
+	// callers is the number of callers still waiting for the batch. It is
+	// incremented when a caller joins and decremented when a caller leaves.
 	callers int
-	// closed is true once the batch has been removed from the map of batches,
-	// after which no more callers can join it. A batch is closed for one of two
-	// reasons: doBatch closed it to send it, or the last caller aborted and
-	// closed it to abandon it, in which case callers is zero. As doBatch runs
-	// once per batch, if it finds the batch closed when the timer elapses then
-	// it was abandoned.
-	closed bool
-	// timer calls doBatch when the batch interval elapses. It is set when the
-	// batch is created and stopped by the last caller to leave.
-	timer *time.Timer
 	// results and err must not be read until done is closed.
 	results []*proto.ExceedsLimitsResult
 	err     error
@@ -182,15 +150,11 @@ type ingestLimits struct {
 	requestsFailed *prometheus.CounterVec
 	// batchingEnabled is true if concurrent calls for the same tenant are sent
 	// as one request. If false, each call sends its own request.
-	batchingEnabled bool
-	// batchInterval is how long a batch waits for more callers.
-	batchInterval time.Duration
-	// batchRequestTimeout bounds the ExceedsLimits request sent for a batch,
-	// in addition to the batch interval. The request is not tied to the
-	// context of any one caller, as the results are shared between callers.
+	batchingEnabled     bool
+	batchInterval       time.Duration
 	batchRequestTimeout time.Duration
-	batchesMtx          sync.Mutex
 	batches             map[string]*exceedsLimitsBatch
+	batchesMtx          sync.Mutex
 }
 
 // If batchingEnabled is true, calls to EnforceLimits for the same tenant within
@@ -315,8 +279,8 @@ func (l *ingestLimits) exceedsLimitsBatched(ctx context.Context, tenant string, 
 }
 
 // nextBatch adds the streams to the next batch for the tenant and registers
-// itself as a caller. If no batch exists, it creates one and spawns the
-// goroutine that sends it.
+// itself as a caller. If no batch exists, it creates one and schedules it to be
+// sent when the batch interval elapses.
 func (l *ingestLimits) nextBatch(tenant string, streams []proto.StreamMetadata) *exceedsLimitsBatch {
 	l.batchesMtx.Lock()
 	defer l.batchesMtx.Unlock()
@@ -327,37 +291,18 @@ func (l *ingestLimits) nextBatch(tenant string, streams []proto.StreamMetadata) 
 			done:   make(chan struct{}),
 		}
 		l.batches[tenant] = b
-		// doBatch takes batchesMtx before it reads anything, so it cannot
-		// observe the batch until we release the lock, by which time timer is
-		// set.
-		b.timer = time.AfterFunc(l.batchInterval, func() { l.doBatch(b) })
+		time.AfterFunc(l.batchInterval, func() { l.doBatch(b) })
 	}
 	b.streams = append(b.streams, streams...)
 	b.callers++
 	return b
 }
 
-// batchCallerCanceled removes a caller whose context was canceled from the
-// batch. If it was the last caller, the batch is abandoned.
+// batchCallerCanceled removes a caller whose context was canceled.
 func (l *ingestLimits) batchCallerCanceled(b *exceedsLimitsBatch) {
 	l.batchesMtx.Lock()
 	defer l.batchesMtx.Unlock()
 	b.callers--
-	if b.callers == 0 && !b.closed {
-		// This is the last caller and the batch is still open, so no one is
-		// waiting for it and doBatch has not sent it. Close it and remove it
-		// from the map so no one else can join it, and stop the timer so
-		// doBatch does not run. If the timer already fired, Stop returns false
-		// and doBatch runs, but it finds the batch closed and exits without
-		// sending.
-		//
-		// If the batch is already closed we must not remove anything from
-		// the map. doBatch closed it to send it, and by now the map can hold
-		// a newer batch for the same tenant, which is not ours to delete.
-		b.closed = true
-		delete(l.batches, b.tenant)
-		b.timer.Stop()
-	}
 }
 
 // resultsForStreams returns the results for the streams, dropping the results
@@ -380,27 +325,21 @@ func resultsForStreams(results []*proto.ExceedsLimitsResult, streams []proto.Str
 }
 
 // doBatch is called when the batch interval elapses. It closes the batch,
-// sends the request, and publishes the results to all callers. The batch is
-// not sent if its last caller left before the interval elapsed. Once the request has been
-// sent, it runs to completion or until the request timeout, even if all
-// callers leave.
+// sends the request, and sends the results to all callers. It does not send a
+// request if all callers left before the interval elapsed. Once the request
+// has been sent, it runs to completion or until the request timeout, even if
+// all callers leave.
 func (l *ingestLimits) doBatch(b *exceedsLimitsBatch) {
 	defer close(b.done)
-	// Close the batch. Once removed, no more callers can join it.
 	l.batchesMtx.Lock()
-	if b.closed {
-		// The last caller left, and removed the batch when it did.
-		l.batchesMtx.Unlock()
-		b.err = context.Canceled
+	delete(l.batches, b.tenant)
+	streams, callers := b.streams, b.callers
+	l.batchesMtx.Unlock()
+	if callers == 0 {
 		return
 	}
-	b.closed = true
-	delete(l.batches, b.tenant)
-	streams := b.streams
-	l.batchesMtx.Unlock()
-	// The batch is closed, so its streams are no longer modified. The context
-	// is not derived from the context of any caller, so it does not carry the
-	// org ID that the client sends to the limits service.
+	// The context is not derived from the context of any caller, so it does not
+	// carry the org ID that the client sends to the limits service.
 	ctx, cancel := context.WithTimeout(
 		user.InjectOrgID(context.Background(), b.tenant),
 		l.batchRequestTimeout,

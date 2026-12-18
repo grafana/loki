@@ -461,43 +461,53 @@ func TestIngestLimits_ExceedsLimits_BatchingOnlyReturnsOwnResults(t *testing.T) 
 
 func TestIngestLimits_EnforceLimits_BatchingCanceled(t *testing.T) {
 	client := &mockIngestLimitsFrontendClient{t: t, requireOrgID: true, exceedsLimitsResponse: &proto.ExceedsLimitsResponse{}}
-	l := newIngestLimits(client, true, time.Hour, time.Second, prometheus.NewRegistry())
+	l := newIngestLimits(client, true, 10*time.Millisecond, time.Second, prometheus.NewRegistry())
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	_, _, err := l.EnforceLimits(ctx, "test", []KeyedStream{{HashKeyNoShard: 1}})
 	require.ErrorIs(t, err, context.Canceled)
+	// The batch is removed when the interval elapses, without being sent.
+	require.Eventually(t, func() bool {
+		l.batchesMtx.Lock()
+		defer l.batchesMtx.Unlock()
+		return len(l.batches) == 0
+	}, time.Second, time.Millisecond)
 	require.Zero(t, client.calls.Load())
-	require.Empty(t, l.batches)
 }
 
-func TestIngestLimits_BatchTimerStoppedWhenAbandoned(t *testing.T) {
+func TestIngestLimits_BatchNotSentWhenAllCallersLeft(t *testing.T) {
 	client := &mockIngestLimitsFrontendClient{t: t, requireOrgID: true, exceedsLimitsResponse: &proto.ExceedsLimitsResponse{}}
-	l := newIngestLimits(client, true, time.Hour, time.Second, prometheus.NewRegistry())
+	l := newIngestLimits(client, true, 10*time.Millisecond, time.Second, prometheus.NewRegistry())
 	b := l.nextBatch("test", []proto.StreamMetadata{{StreamHash: 1}})
+	l.nextBatch("test", []proto.StreamMetadata{{StreamHash: 2}})
 	l.batchCallerCanceled(b)
-	require.Empty(t, l.batches)
-	// The timer was stopped by the last caller, so stopping it again reports
-	// that there was nothing to stop, and doBatch never runs.
-	require.False(t, b.timer.Stop())
-	select {
-	case <-b.done:
-		require.Fail(t, "done should not be closed, doBatch did not run")
-	default:
-	}
-}
-
-func TestIngestLimits_DoBatchAbandonedAfterTimerFired(t *testing.T) {
-	client := &mockIngestLimitsFrontendClient{t: t, requireOrgID: true, exceedsLimitsResponse: &proto.ExceedsLimitsResponse{}}
-	l := newIngestLimits(client, true, time.Hour, time.Second, prometheus.NewRegistry())
-	b := l.nextBatch("test", []proto.StreamMetadata{{StreamHash: 1}})
 	l.batchCallerCanceled(b)
-	// If the timer fired just before Stop, doBatch runs anyway. It must find
-	// the batch closed and exit without sending a request.
-	l.doBatch(b)
 	<-b.done
-	require.ErrorIs(t, b.err, context.Canceled)
+	require.NoError(t, b.err)
 	require.Zero(t, client.calls.Load())
 	require.Empty(t, l.batches)
+}
+
+func TestIngestLimits_BatchSentWhenSomeCallersLeft(t *testing.T) {
+	client := &mockIngestLimitsFrontendClient{t: t, requireOrgID: true, exceedsLimitsResponse: &proto.ExceedsLimitsResponse{}}
+	l := newIngestLimits(client, true, 50*time.Millisecond, time.Second, prometheus.NewRegistry())
+	b := l.nextBatch("test", []proto.StreamMetadata{{StreamHash: 1}})
+	l.nextBatch("test", []proto.StreamMetadata{{StreamHash: 2}})
+	l.batchCallerCanceled(b)
+	<-b.done
+	require.NoError(t, b.err)
+	require.Equal(t, uint64(1), client.calls.Load())
+}
+
+func TestIngestLimits_NewBatchAfterSent(t *testing.T) {
+	client := &mockIngestLimitsFrontendClient{t: t, requireOrgID: true, exceedsLimitsResponse: &proto.ExceedsLimitsResponse{}}
+	l := newIngestLimits(client, true, 10*time.Millisecond, time.Second, prometheus.NewRegistry())
+	b1 := l.nextBatch("test", []proto.StreamMetadata{{StreamHash: 1}})
+	<-b1.done
+	b2 := l.nextBatch("test", []proto.StreamMetadata{{StreamHash: 2}})
+	require.NotSame(t, b1, b2)
+	<-b2.done
+	require.Equal(t, uint64(2), client.calls.Load())
 }
 
 func TestIngestLimits_EnforceLimits_BatchingFirstCallerCanceled(t *testing.T) {
