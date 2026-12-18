@@ -677,9 +677,7 @@ func TestRangeMappingEquivalence(t *testing.T) {
 		{`sum(bytes_over_time({a=~".+"} | logfmt | line > 5 [2s]))`, time.Second},
 		{`sum(count_over_time({a=~".+"} | logfmt [2s]))`, time.Second},
 		{`sum(sum_over_time({a=~".+"} | logfmt | unwrap line [2s]))`, time.Second},
-		{`sum(max_over_time({a=~".+"} | logfmt | unwrap line [2s]))`, time.Second},
 		{`sum(max_over_time({a=~".+"} | logfmt | unwrap line [2s]) by (a))`, time.Second},
-		{`sum(min_over_time({a=~".+"} | logfmt | unwrap line [2s]))`, time.Second},
 		{`sum(min_over_time({a=~".+"} | logfmt | unwrap line [2s]) by (a))`, time.Second},
 		{`sum(rate({a=~".+"} | logfmt[2s]))`, time.Second},
 		{`sum(rate({a=~".+"} | logfmt | unwrap line [2s]))`, time.Second},
@@ -687,9 +685,7 @@ func TestRangeMappingEquivalence(t *testing.T) {
 		{`sum by (a) (bytes_over_time({a=~".+"} | logfmt [2s]))`, time.Second},
 		{`sum by (a) (count_over_time({a=~".+"} | logfmt [2s]))`, time.Second},
 		{`sum by (a) (sum_over_time({a=~".+"} | logfmt | unwrap line [2s]))`, time.Second},
-		{`sum by (a) (max_over_time({a=~".+"} | logfmt | unwrap line [2s]))`, time.Second},
 		{`sum by (a) (max_over_time({a=~".+"} | logfmt | unwrap line [2s]) by (a))`, time.Second},
-		{`sum by (a) (min_over_time({a=~".+"} | logfmt | unwrap line [2s]))`, time.Second},
 		{`sum by (a) (min_over_time({a=~".+"} | logfmt | unwrap line [2s]) by (a))`, time.Second},
 		{`sum by (a) (rate({a=~".+"} | logfmt[2s]))`, time.Second},
 		{`sum by (a) (rate({a=~".+"} | logfmt | unwrap line [2s]))`, time.Second},
@@ -700,32 +696,16 @@ func TestRangeMappingEquivalence(t *testing.T) {
 		{`count by (a) (max_over_time({a=~".+"} | logfmt | unwrap line [2s]) by (a))`, time.Second},
 		{`count by (a) (min_over_time({a=~".+"} | logfmt | unwrap line [2s]) by (a))`, time.Second},
 
-		{`max(bytes_over_time({a=~".+"} | logfmt [2s]))`, time.Second},
-		{`max(count_over_time({a=~".+"} | logfmt [2s]))`, time.Second},
-		{`max(sum_over_time({a=~".+"} | logfmt | unwrap line [2s]))`, time.Second},
 		{`max(max_over_time({a=~".+"} | logfmt | unwrap line [2s]))`, time.Second},
 		{`max(max_over_time({a=~".+"} | logfmt | unwrap line [2s]) by (a))`, time.Second},
-		{`max(min_over_time({a=~".+"} | logfmt | unwrap line [2s]))`, time.Second},
 		{`max(min_over_time({a=~".+"} | logfmt | unwrap line [2s]) by (a))`, time.Second},
-		{`max by (a) (bytes_over_time({a=~".+"} | logfmt [2s]))`, time.Second},
-		{`max by (a) (count_over_time({a=~".+"} | logfmt [2s]))`, time.Second},
-		{`max by (a) (sum_over_time({a=~".+"} | logfmt | unwrap line [2s]))`, time.Second},
 		{`max by (a) (max_over_time({a=~".+"} | logfmt | unwrap line [2s]))`, time.Second},
 		{`max by (a) (max_over_time({a=~".+"} | logfmt | unwrap line [2s]) by (a))`, time.Second},
-		{`max by (a) (min_over_time({a=~".+"} | logfmt | unwrap line [2s]))`, time.Second},
 		{`max by (a) (min_over_time({a=~".+"} | logfmt | unwrap line [2s]) by (a))`, time.Second},
 
-		{`min(bytes_over_time({a=~".+"} | logfmt [2s]))`, time.Second},
-		{`min(count_over_time({a=~".+"} | logfmt [2s]))`, time.Second},
-		{`min(sum_over_time({a=~".+"} | logfmt | unwrap line [2s]))`, time.Second},
-		{`min(max_over_time({a=~".+"} | logfmt | unwrap line [2s]))`, time.Second},
 		{`min(max_over_time({a=~".+"} | logfmt | unwrap line [2s]) by (a))`, time.Second},
 		{`min(min_over_time({a=~".+"} | logfmt | unwrap line [2s]))`, time.Second},
 		{`min(min_over_time({a=~".+"} | logfmt | unwrap line [2s]) by (a))`, time.Second},
-		{`min by (a) (bytes_over_time({a=~".+"} | logfmt [2s]))`, time.Second},
-		{`min by (a) (count_over_time({a=~".+"} | logfmt [2s]))`, time.Second},
-		{`min by (a) (sum_over_time({a=~".+"} | logfmt | unwrap line [2s]))`, time.Second},
-		{`min by (a) (max_over_time({a=~".+"} | logfmt | unwrap line [2s]))`, time.Second},
 		{`min by (a) (max_over_time({a=~".+"} | logfmt | unwrap line [2s]) by (a))`, time.Second},
 		{`min by (a) (min_over_time({a=~".+"} | logfmt | unwrap line [2s]))`, time.Second},
 		{`min by (a) (min_over_time({a=~".+"} | logfmt | unwrap line [2s]) by (a))`, time.Second},
@@ -908,7 +888,7 @@ func TestRangeMappingEquivalenceRangeQueries(t *testing.T) {
 
 						rangeMapper, err := NewRangeMapper(p.interval, nilRangeMetrics, NewMapperStats())
 						require.NoError(t, err)
-						noop, rangeExpr, err := rangeMapper.ParseExact(syntax.MustParseExpr(query))
+						noop, rangeExpr, err := rangeMapper.Parse(syntax.MustParseExpr(query))
 						require.NoError(t, err)
 						if noop {
 							return

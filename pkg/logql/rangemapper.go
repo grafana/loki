@@ -24,20 +24,22 @@ var splittableVectorOp = map[string]struct{}{
 	syntax.OpTypeSortDesc: {},
 }
 
-// splittableRangeVectorOp has the range aggregations that can be split by range.
+// rangeMergeOps maps each range aggregation that can be split by range to the vector aggregation
+// that merges its split parts over time. A range aggregation without a merge operator cannot be
+// split.
 //
 // histogram_over_time is not one of them, on purpose: its histograms could be added up, but the parts of a split
 // are built in two ways. rangeSplit copies the expression, and sumOverFullRange makes a new one from the
 // operation and the log range alone, which would drop the buckets of a histogram. See
 // Test_SplitRangeVectorMapping_Noop before adding it.
-var splittableRangeVectorOp = map[string]struct{}{
-	syntax.OpRangeTypeRate:      {},
-	syntax.OpRangeTypeBytesRate: {},
-	syntax.OpRangeTypeBytes:     {},
-	syntax.OpRangeTypeCount:     {},
-	syntax.OpRangeTypeSum:       {},
-	syntax.OpRangeTypeMax:       {},
-	syntax.OpRangeTypeMin:       {},
+var rangeMergeOps = map[string]string{
+	syntax.OpRangeTypeRate:      syntax.OpTypeSum,
+	syntax.OpRangeTypeBytesRate: syntax.OpTypeSum,
+	syntax.OpRangeTypeBytes:     syntax.OpTypeSum,
+	syntax.OpRangeTypeCount:     syntax.OpTypeSum,
+	syntax.OpRangeTypeSum:       syntax.OpTypeSum,
+	syntax.OpRangeTypeMax:       syntax.OpTypeMax,
+	syntax.OpRangeTypeMin:       syntax.OpTypeMin,
 }
 
 // RangeMapper is used to rewrite LogQL sample expressions into multiple
@@ -134,62 +136,14 @@ func (m RangeMapper) Parse(expr syntax.Expr) (bool, syntax.Expr, error) {
 	return noop, modExpr, err
 }
 
-// ParseExact is like Parse, but it does not rewrite expr when the rewritten expression can
-// have a different result than expr.
-func (m RangeMapper) ParseExact(expr syntax.Expr) (bool, syntax.Expr, error) {
-	if sampleExpr, ok := expr.(syntax.SampleExpr); ok && !m.mapsExactly(sampleExpr, nil) {
-		m.metrics.ParsedQueries.WithLabelValues(NoopKey).Inc()
-		return true, sampleExpr, nil
-	}
-	return m.Parse(expr)
-}
-
-// mapsExactly returns whether Map(expr, vectorAggrPushdown) has the same result as expr. It
-// follows the rewrite rules of Map.
-//
-// The downstream queries of a split range aggregation are merged with the vector aggregation
-// that combines the range aggregation over time, such as sum for count_over_time. A vector
-// aggregation that is pushed down to the downstream queries runs before that merge, so the
-// result is the same only when both are the same aggregation.
-func (m RangeMapper) mapsExactly(expr syntax.SampleExpr, vectorAggrPushdown *syntax.VectorAggregationExpr) bool {
-	switch e := expr.(type) {
-	case *syntax.VectorAggregationExpr:
-		if getRangeInterval(e) <= m.splitByInterval {
-			return true
-		}
-		return m.mapsExactly(e.Left, pushdownVectorAggr(e))
-	case *syntax.RangeAggregationExpr:
-		if e.Left.Interval <= m.splitByInterval {
-			return true
-		}
-		var merge string
-		switch e.Operation {
-		case syntax.OpRangeTypeSum, syntax.OpRangeTypeBytes, syntax.OpRangeTypeCount, syntax.OpRangeTypeRate, syntax.OpRangeTypeBytesRate:
-			merge = syntax.OpTypeSum
-		case syntax.OpRangeTypeMax:
-			merge = syntax.OpTypeMax
-		case syntax.OpRangeTypeMin:
-			merge = syntax.OpTypeMin
-		default:
-			// A range aggregation is not mapped until it is listed here, even if Map can split it.
-			return false
-		}
-		return vectorAggrPushdown == nil || vectorAggrPushdown.Operation == merge
-	case *syntax.BinOpExpr:
-		return m.mapsExactly(e.SampleExpr, vectorAggrPushdown) && m.mapsExactly(e.RHS, vectorAggrPushdown)
-	case *syntax.LabelReplaceExpr:
-		// The pushed down vector aggregation runs before label_replace, which can change the
-		// labels that it groups by.
-		return vectorAggrPushdown == nil && m.mapsExactly(e.Left, nil)
-	default:
-		return true
-	}
-}
-
 // Map rewrites sample expression expr and returns the resultant sample expression to be executed by the downstream engine
 // It is called recursively on the expression tree.
-// The function takes an optional vector aggregation as second argument, that
-// is pushed down to the downstream expression.
+//
+// vectorAggrPushdown is the nearest vector aggregation above expr, or nil. Each case that maps a
+// child decides what to pass down: the same aggregation, a rewritten one, or nil. Pass it on
+// unchanged only when running the aggregation in each split part, before the merge, gives the
+// same result. mapRangeAggregationExpr then uses it only if its operator matches the merge
+// operator.
 func (m RangeMapper) Map(expr syntax.SampleExpr, vectorAggrPushdown *syntax.VectorAggregationExpr, recorder *downstreamRecorder) (syntax.SampleExpr, error) {
 	// immediately clone the passed expr to avoid mutating the original
 	expr = syntax.MustClone(expr)
@@ -199,7 +153,20 @@ func (m RangeMapper) Map(expr syntax.SampleExpr, vectorAggrPushdown *syntax.Vect
 	case *syntax.RangeAggregationExpr:
 		return m.mapRangeAggregationExpr(e, vectorAggrPushdown, recorder), nil
 	case *syntax.BinOpExpr:
-		lhsMapped, err := m.Map(e.SampleExpr, vectorAggrPushdown, recorder)
+		// Never push a vector aggregation down through a binary operation. Running it in each split
+		// part, before the merge, changes the result:
+		// - `+ c` or `- c` adds or subtracts c once per part instead of once.
+		// - A filter such as `> c` keeps or drops each part on its own value, not on the total.
+		// - Matching two vectors, as in `a / b`, depends on the exact label sets, which pushdown
+		//   removes.
+		//
+		// TODO: Some operations with a literal keep the result, and could be pushed down through
+		// to reduce the series that each part returns. This case would pass the pushdown, or a
+		// rewritten one, to the non-literal side instead of nil:
+		// - sum over `x * c` or `x / c`, with c finite and not zero.
+		// - max or min over `x + c`, `x - c`, or `x * c` and `x / c` with c > 0.
+		// - With c < 0, or for `c - x`, max and min swap.
+		lhsMapped, err := m.Map(e.SampleExpr, nil, recorder)
 		if err != nil {
 			return nil, err
 		}
@@ -211,7 +178,7 @@ func (m RangeMapper) Map(expr syntax.SampleExpr, vectorAggrPushdown *syntax.Vect
 		if _, ok := e.SampleExpr.(*syntax.LiteralExpr); e.SampleExpr.String() == lhsMapped.String() && !ok {
 			return e, nil
 		}
-		rhsMapped, err := m.Map(e.RHS, vectorAggrPushdown, recorder)
+		rhsMapped, err := m.Map(e.RHS, nil, recorder)
 		if err != nil {
 			return nil, err
 		}
@@ -227,7 +194,21 @@ func (m RangeMapper) Map(expr syntax.SampleExpr, vectorAggrPushdown *syntax.Vect
 		e.RHS = rhsMapped
 		return e, nil
 	case *syntax.LabelReplaceExpr:
-		lhsMapped, err := m.Map(e.Left, vectorAggrPushdown, recorder)
+		// Never push a vector aggregation down through label_replace:
+		// - It can create, overwrite or remove the label that the vector aggregation groups by. Pushed
+		//   down, sum by (dst) would group before dst exists.
+		// - It reads its source label: when the regex does not match, dst keeps its old value. So a
+		//   pushed-down grouping would also have to keep src.
+		// Splitting below it is safe: it works on one series at a time, so it runs once after the merge.
+		//
+		// TODO: A wider grouping could be pushed down to reduce the series that each part returns.
+		// This case would pass down a copy of the vector aggregation with the wider grouping instead
+		// of nil:
+		// - For by (G): if dst is not in G, push by (G). If dst is in G, push by (G, src), leaving out
+		//   src when it is "".
+		// - For without (G): if dst is in G, push without (G). Otherwise push without (G minus src).
+		// - With unwrap, the unwrapped label must be handled too.
+		lhsMapped, err := m.Map(e.Left, nil, recorder)
 		if err != nil {
 			return nil, err
 		}
@@ -520,7 +501,7 @@ func (m RangeMapper) mapVectorAggregationExpr(expr *syntax.VectorAggregationExpr
 	}
 
 	// Split the vector aggregation's inner expression
-	lhsMapped, err := m.Map(expr.Left, pushdownVectorAggr(expr), recorder)
+	lhsMapped, err := m.Map(expr.Left, expr, recorder)
 	if err != nil {
 		return nil, err
 	}
@@ -533,28 +514,10 @@ func (m RangeMapper) mapVectorAggregationExpr(expr *syntax.VectorAggregationExpr
 	}, nil
 }
 
-// pushdownVectorAggr returns the vector aggregation that Map pushes down to the downstream
-// queries of the inner expression of expr, or nil.
-func pushdownVectorAggr(expr *syntax.VectorAggregationExpr) *syntax.VectorAggregationExpr {
-	// In order to minimize the amount of streams on the downstream query,
-	// we can push down the outer vector aggregation to the downstream query.
-	// This does not work for `count()` and `topk()`, though.
-	// We also do not want to push down, if the inner expression is a binary operation.
-	if _, ok := expr.Left.(*syntax.BinOpExpr); ok {
-		return nil
-	}
-	switch expr.Operation {
-	case syntax.OpTypeCount, syntax.OpTypeTopK, syntax.OpTypeSort, syntax.OpTypeSortDesc:
-		return nil
-	}
-	return expr
-}
-
 // mapRangeAggregationExpr maps expr into a new SampleExpr with multiple downstream subqueries split by range interval
 // Optimization: in order to reduce the returned stream from the inner downstream functions, in case a range aggregation
-// expression is aggregated by a vector aggregation expression with a label grouping, the downstream expression can be
-// exactly the same as the initial query concatenated by a `sum` operation. If this is the case, overrideDownstream
-// contains the initial query which will be the downstream expression with a split range interval.
+// expression is aggregated by a vector aggregation expression whose operator matches the range merge operator,
+// the downstream expression can be wrapped in that vector aggregation.
 // Example: `sum by (a) (bytes_over_time)`
 // Is mapped to `sum by (a) (sum without downstream<sum by (a) (bytes_over_time)>++downstream<sum by (a) (bytes_over_time)>++...)`
 func (m RangeMapper) mapRangeAggregationExpr(expr *syntax.RangeAggregationExpr, vectorAggrPushdown *syntax.VectorAggregationExpr, recorder *downstreamRecorder) syntax.SampleExpr {
@@ -566,37 +529,47 @@ func (m RangeMapper) mapRangeAggregationExpr(expr *syntax.RangeAggregationExpr, 
 		return expr
 	}
 
+	mergeOp, ok := rangeMergeOps[expr.Operation]
+	if !ok {
+		// Parse does not reach this, because isSplittableByRange uses the same list. A direct
+		// caller of Map can.
+		level.Warn(util_log.Logger).Log(
+			"msg", "unexpected range aggregation expression",
+			"operation", expr.Operation,
+		)
+		return expr
+	}
+
+	// A pushed-down vector aggregation runs before merging the split legs over time,
+	// so it is only valid when its operator matches the merge operator.
+	if vectorAggrPushdown != nil && vectorAggrPushdown.Operation != mergeOp {
+		vectorAggrPushdown = nil
+	}
+
 	labelExtractor := hasLabelExtractionStage(expr)
 
-	// Downstream queries with label extractors can potentially produce a huge amount of series
-	// which can impact the queries and consequently fail.
-	// Note: vector aggregation expressions aggregate the result in a single empty label set,
-	// so these expressions can be pushed downstream
+	// Don't split a range aggregation with a label extractor: each split part can return one series
+	// per extracted label set, which can be too many. Split it only when each part reduces its
+	// output first, with its own grouping or with a pushed-down vector aggregation.
 	if expr.Grouping == nil && vectorAggrPushdown == nil && labelExtractor {
 		return expr
 	}
 	switch expr.Operation {
 	case syntax.OpRangeTypeSum:
-		return m.vectorAggrWithRangeDownstreams(expr, vectorAggrPushdown, syntax.OpTypeSum, rangeInterval, recorder)
+		return m.vectorAggrWithRangeDownstreams(expr, vectorAggrPushdown, mergeOp, rangeInterval, recorder)
 	case syntax.OpRangeTypeBytes, syntax.OpRangeTypeCount:
-		// Downstream queries with label extractors use concat as aggregation operator instead of sum
-		// in order to merge the resultant label sets
-		if labelExtractor {
-			var downstream syntax.SampleExpr = expr
-			if vectorAggrPushdown != nil {
-				downstream = vectorAggrPushdown
-			}
-			return m.mapConcatSampleExpr(downstream, rangeInterval, recorder)
+		// With a label extractor, we only get here with a sum pushdown. Each split part already
+		// returns that sum, so the outer sum merges the parts, and the inner sum without () merge
+		// is left out.
+		if labelExtractor && vectorAggrPushdown != nil {
+			return m.mapConcatSampleExpr(vectorAggrPushdown, rangeInterval, recorder)
 		}
-		return m.vectorAggrWithRangeDownstreams(expr, vectorAggrPushdown, syntax.OpTypeSum, rangeInterval, recorder)
+		return m.vectorAggrWithRangeDownstreams(expr, vectorAggrPushdown, mergeOp, rangeInterval, recorder)
 	case syntax.OpRangeTypeMax:
-		return m.vectorAggrWithRangeDownstreams(expr, vectorAggrPushdown, syntax.OpTypeMax, rangeInterval, recorder)
+		return m.vectorAggrWithRangeDownstreams(expr, vectorAggrPushdown, mergeOp, rangeInterval, recorder)
 	case syntax.OpRangeTypeMin:
-		return m.vectorAggrWithRangeDownstreams(expr, vectorAggrPushdown, syntax.OpTypeMin, rangeInterval, recorder)
+		return m.vectorAggrWithRangeDownstreams(expr, vectorAggrPushdown, mergeOp, rangeInterval, recorder)
 	case syntax.OpRangeTypeRate:
-		if labelExtractor && vectorAggrPushdown.Operation != syntax.OpTypeSum {
-			return expr
-		}
 		// rate({app="foo"}[2m]) =>
 		// => (sum without (count_over_time({app="foo"}[1m]) ++ count_over_time({app="foo"}[1m]) offset 1m) / 120)
 		op := syntax.OpRangeTypeCount
@@ -607,9 +580,6 @@ func (m RangeMapper) mapRangeAggregationExpr(expr *syntax.RangeAggregationExpr, 
 		}
 		return m.sumOverFullRange(expr, vectorAggrPushdown, op, rangeInterval, recorder)
 	case syntax.OpRangeTypeBytesRate:
-		if labelExtractor && vectorAggrPushdown.Operation != syntax.OpTypeSum {
-			return expr
-		}
 		return m.sumOverFullRange(expr, vectorAggrPushdown, syntax.OpRangeTypeBytes, rangeInterval, recorder)
 	default:
 		// this should not be reachable.
@@ -636,7 +606,7 @@ func isSplittableByRange(expr syntax.SampleExpr) bool {
 		_, ok := splittableVectorOp[e.Operation]
 		return ok && isSplittableByRange(e.Left)
 	case *syntax.RangeAggregationExpr:
-		_, ok := splittableRangeVectorOp[e.Operation]
+		_, ok := rangeMergeOps[e.Operation]
 		return ok
 	case *syntax.BinOpExpr:
 		_, literalLHS := e.SampleExpr.(*syntax.LiteralExpr)

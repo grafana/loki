@@ -315,9 +315,9 @@ func Test_SplitRangeVectorMapping(t *testing.T) {
 			`sum(max_over_time({app="foo"} | unwrap bar [3m]))`,
 			`sum(
 				max without () (
-					   downstream<sum(max_over_time({app="foo"} | unwrap bar [1m] offset 2m0s)), shard=<nil>>
-					++ downstream<sum(max_over_time({app="foo"} | unwrap bar [1m] offset 1m0s)), shard=<nil>>
-					++ downstream<sum(max_over_time({app="foo"} | unwrap bar [1m])), shard=<nil>>
+					   downstream<max_over_time({app="foo"} | unwrap bar [1m] offset 2m0s), shard=<nil>>
+					++ downstream<max_over_time({app="foo"} | unwrap bar [1m] offset 1m0s), shard=<nil>>
+					++ downstream<max_over_time({app="foo"} | unwrap bar [1m]), shard=<nil>>
 				)
 			)`,
 			3,
@@ -326,9 +326,9 @@ func Test_SplitRangeVectorMapping(t *testing.T) {
 			`sum(max_over_time({app="foo"} | unwrap bar [3m]) by (baz))`,
 			`sum(
 				max by (baz) (
-					   downstream<sum(max_over_time({app="foo"} | unwrap bar [1m] offset 2m0s) by (baz)), shard=<nil>>
-					++ downstream<sum(max_over_time({app="foo"} | unwrap bar [1m] offset 1m0s) by (baz)), shard=<nil>>
-					++ downstream<sum(max_over_time({app="foo"} | unwrap bar [1m]) by (baz)), shard=<nil>>
+					   downstream<max_over_time({app="foo"} | unwrap bar [1m] offset 2m0s) by (baz), shard=<nil>>
+					++ downstream<max_over_time({app="foo"} | unwrap bar [1m] offset 1m0s) by (baz), shard=<nil>>
+					++ downstream<max_over_time({app="foo"} | unwrap bar [1m]) by (baz), shard=<nil>>
 				)
 			)`,
 			3,
@@ -337,9 +337,9 @@ func Test_SplitRangeVectorMapping(t *testing.T) {
 			`sum(min_over_time({app="foo"}  | unwrap bar [3m]))`,
 			`sum(
 				min without () (
-					   downstream<sum(min_over_time({app="foo"} | unwrap bar [1m] offset 2m0s)), shard=<nil>>
-					++ downstream<sum(min_over_time({app="foo"} | unwrap bar [1m] offset 1m0s)), shard=<nil>>
-					++ downstream<sum(min_over_time({app="foo"} | unwrap bar [1m])), shard=<nil>>
+					   downstream<min_over_time({app="foo"} | unwrap bar [1m] offset 2m0s), shard=<nil>>
+					++ downstream<min_over_time({app="foo"} | unwrap bar [1m] offset 1m0s), shard=<nil>>
+					++ downstream<min_over_time({app="foo"} | unwrap bar [1m]), shard=<nil>>
 				)
 			)`,
 			3,
@@ -348,9 +348,9 @@ func Test_SplitRangeVectorMapping(t *testing.T) {
 			`sum(min_over_time({app="foo"} | unwrap bar [3m]) by (baz))`,
 			`sum(
 				min by (baz) (
-					   downstream<sum(min_over_time({app="foo"} | unwrap bar [1m] offset 2m0s) by (baz)), shard=<nil>>
-					++ downstream<sum(min_over_time({app="foo"} | unwrap bar [1m] offset 1m0s) by (baz)), shard=<nil>>
-					++ downstream<sum(min_over_time({app="foo"} | unwrap bar [1m]) by (baz)), shard=<nil>>
+					   downstream<min_over_time({app="foo"} | unwrap bar [1m] offset 2m0s) by (baz), shard=<nil>>
+					++ downstream<min_over_time({app="foo"} | unwrap bar [1m] offset 1m0s) by (baz), shard=<nil>>
+					++ downstream<min_over_time({app="foo"} | unwrap bar [1m]) by (baz), shard=<nil>>
 				)
 			)`,
 			3,
@@ -416,9 +416,9 @@ func Test_SplitRangeVectorMapping(t *testing.T) {
 			`sum by (baz) (max_over_time({app="foo"} | unwrap bar [3m]))`,
 			`sum by (baz) (
 				max without () (
-					downstream<sum by (baz) (max_over_time({app="foo"} | unwrap bar [1m] offset 2m0s)), shard=<nil>>
-					++ downstream<sum by (baz) (max_over_time({app="foo"} | unwrap bar [1m] offset 1m0s)), shard=<nil>>
-					++ downstream<sum by (baz) (max_over_time({app="foo"} | unwrap bar [1m])), shard=<nil>>
+					downstream<max_over_time({app="foo"} | unwrap bar [1m] offset 2m0s), shard=<nil>>
+					++ downstream<max_over_time({app="foo"} | unwrap bar [1m] offset 1m0s), shard=<nil>>
+					++ downstream<max_over_time({app="foo"} | unwrap bar [1m]), shard=<nil>>
 				)
 			)`,
 			3,
@@ -427,9 +427,9 @@ func Test_SplitRangeVectorMapping(t *testing.T) {
 			`sum by (baz) (max_over_time({app="foo"} | unwrap bar [3m]) by (baz))`,
 			`sum by (baz) (
 				max by (baz) (
-					downstream<sum by (baz) (max_over_time({app="foo"} | unwrap bar [1m] offset 2m0s) by (baz)), shard=<nil>>
-					++ downstream<sum by (baz) (max_over_time({app="foo"} | unwrap bar [1m] offset 1m0s) by (baz)), shard=<nil>>
-					++ downstream<sum by (baz) (max_over_time({app="foo"} | unwrap bar [1m]) by (baz)), shard=<nil>>
+					downstream<max_over_time({app="foo"} | unwrap bar [1m] offset 2m0s) by (baz), shard=<nil>>
+					++ downstream<max_over_time({app="foo"} | unwrap bar [1m] offset 1m0s) by (baz), shard=<nil>>
+					++ downstream<max_over_time({app="foo"} | unwrap bar [1m]) by (baz), shard=<nil>>
 				)
 			)`,
 			3,
@@ -438,9 +438,9 @@ func Test_SplitRangeVectorMapping(t *testing.T) {
 			`sum by (baz) (min_over_time({app="foo"} | unwrap bar [3m]))`,
 			`sum by (baz) (
 				min without () (
-					downstream<sum by (baz) (min_over_time({app="foo"} | unwrap bar [1m] offset 2m0s)), shard=<nil>>
-					++ downstream<sum by (baz) (min_over_time({app="foo"} | unwrap bar [1m] offset 1m0s)), shard=<nil>>
-					++ downstream<sum by (baz) (min_over_time({app="foo"} | unwrap bar [1m])), shard=<nil>>
+					downstream<min_over_time({app="foo"} | unwrap bar [1m] offset 2m0s), shard=<nil>>
+					++ downstream<min_over_time({app="foo"} | unwrap bar [1m] offset 1m0s), shard=<nil>>
+					++ downstream<min_over_time({app="foo"} | unwrap bar [1m]), shard=<nil>>
 				)
 			)`,
 			3,
@@ -449,9 +449,9 @@ func Test_SplitRangeVectorMapping(t *testing.T) {
 			`sum by (baz) (min_over_time({app="foo"} | unwrap bar [3m]) by (baz))`,
 			`sum by (baz) (
 				min by (baz) (
-					downstream<sum by (baz) (min_over_time({app="foo"} | unwrap bar [1m] offset 2m0s) by (baz)), shard=<nil>>
-					++ downstream<sum by (baz) (min_over_time({app="foo"} | unwrap bar [1m] offset 1m0s) by (baz)), shard=<nil>>
-					++ downstream<sum by (baz) (min_over_time({app="foo"} | unwrap bar [1m]) by (baz)), shard=<nil>>
+					downstream<min_over_time({app="foo"} | unwrap bar [1m] offset 2m0s) by (baz), shard=<nil>>
+					++ downstream<min_over_time({app="foo"} | unwrap bar [1m] offset 1m0s) by (baz), shard=<nil>>
+					++ downstream<min_over_time({app="foo"} | unwrap bar [1m]) by (baz), shard=<nil>>
 				)
 			)`,
 			3,
@@ -686,9 +686,9 @@ func Test_SplitRangeVectorMapping(t *testing.T) {
 			`max(bytes_over_time({app="foo"}[3m]))`,
 			`max(
 				sum without () (
-					   downstream<max(bytes_over_time({app="foo"}[1m] offset 2m0s)), shard=<nil>>
-					++ downstream<max(bytes_over_time({app="foo"}[1m] offset 1m0s)), shard=<nil>>
-					++ downstream<max(bytes_over_time({app="foo"}[1m])), shard=<nil>>
+					   downstream<bytes_over_time({app="foo"}[1m] offset 2m0s), shard=<nil>>
+					++ downstream<bytes_over_time({app="foo"}[1m] offset 1m0s), shard=<nil>>
+					++ downstream<bytes_over_time({app="foo"}[1m]), shard=<nil>>
 				)
 			)`,
 			3,
@@ -697,10 +697,25 @@ func Test_SplitRangeVectorMapping(t *testing.T) {
 			`max(count_over_time({app="foo"}[3m]))`,
 			`max(
 				sum without () (
-					   downstream<max(count_over_time({app="foo"}[1m] offset 2m0s)), shard=<nil>>
-					++ downstream<max(count_over_time({app="foo"}[1m] offset 1m0s)), shard=<nil>>
-					++ downstream<max(count_over_time({app="foo"}[1m])), shard=<nil>>
+					   downstream<count_over_time({app="foo"}[1m] offset 2m0s), shard=<nil>>
+					++ downstream<count_over_time({app="foo"}[1m] offset 1m0s), shard=<nil>>
+					++ downstream<count_over_time({app="foo"}[1m]), shard=<nil>>
 				)
+			)`,
+			3,
+		},
+		// No vector aggregation is pushed down through a binary operation, so / 2 runs once
+		// after the merge.
+		{
+			`max(count_over_time({app="foo"}[3m]) / 2)`,
+			`max(
+				(
+					sum without () (
+						   downstream<count_over_time({app="foo"}[1m] offset 2m0s), shard=<nil>>
+						++ downstream<count_over_time({app="foo"}[1m] offset 1m0s), shard=<nil>>
+						++ downstream<count_over_time({app="foo"}[1m]), shard=<nil>>
+					)
+				/ 2)
 			)`,
 			3,
 		},
@@ -708,9 +723,9 @@ func Test_SplitRangeVectorMapping(t *testing.T) {
 			`max(sum_over_time({app="foo"} | unwrap bar [3m]))`,
 			`max(
 				sum without () (
-					   downstream<max(sum_over_time({app="foo"} | unwrap bar [1m] offset 2m0s)), shard=<nil>>
-					++ downstream<max(sum_over_time({app="foo"} | unwrap bar [1m] offset 1m0s)), shard=<nil>>
-					++ downstream<max(sum_over_time({app="foo"} | unwrap bar [1m])), shard=<nil>>
+					   downstream<sum_over_time({app="foo"} | unwrap bar [1m] offset 2m0s), shard=<nil>>
+					++ downstream<sum_over_time({app="foo"} | unwrap bar [1m] offset 1m0s), shard=<nil>>
+					++ downstream<sum_over_time({app="foo"} | unwrap bar [1m]), shard=<nil>>
 				)
 			)`,
 			3,
@@ -741,9 +756,9 @@ func Test_SplitRangeVectorMapping(t *testing.T) {
 			`max(min_over_time({app="foo"} | unwrap bar [3m]))`,
 			`max(
 				min without () (
-					   downstream<max(min_over_time({app="foo"} | unwrap bar [1m] offset 2m0s)), shard=<nil>>
-					++ downstream<max(min_over_time({app="foo"} | unwrap bar [1m] offset 1m0s)), shard=<nil>>
-					++ downstream<max(min_over_time({app="foo"} | unwrap bar [1m])), shard=<nil>>
+					   downstream<min_over_time({app="foo"} | unwrap bar [1m] offset 2m0s), shard=<nil>>
+					++ downstream<min_over_time({app="foo"} | unwrap bar [1m] offset 1m0s), shard=<nil>>
+					++ downstream<min_over_time({app="foo"} | unwrap bar [1m]), shard=<nil>>
 				)
 			)`,
 			3,
@@ -752,9 +767,9 @@ func Test_SplitRangeVectorMapping(t *testing.T) {
 			`max(min_over_time({app="foo"} | unwrap bar [3m]) by (baz))`,
 			`max(
 				min by (baz) (
-					   downstream<max(min_over_time({app="foo"} | unwrap bar [1m] offset 2m0s) by (baz)), shard=<nil>>
-					++ downstream<max(min_over_time({app="foo"} | unwrap bar [1m] offset 1m0s) by (baz)), shard=<nil>>
-					++ downstream<max(min_over_time({app="foo"} | unwrap bar [1m]) by (baz)), shard=<nil>>
+					   downstream<min_over_time({app="foo"} | unwrap bar [1m] offset 2m0s) by (baz), shard=<nil>>
+					++ downstream<min_over_time({app="foo"} | unwrap bar [1m] offset 1m0s) by (baz), shard=<nil>>
+					++ downstream<min_over_time({app="foo"} | unwrap bar [1m]) by (baz), shard=<nil>>
 				)
 			)`,
 			3,
@@ -763,9 +778,9 @@ func Test_SplitRangeVectorMapping(t *testing.T) {
 			`max(rate({app="foo"}[3m]))`,
 			`max(
 				(sum without () (
-					   downstream<max(count_over_time({app="foo"}[1m] offset 2m0s)), shard=<nil>>
-					++ downstream<max(count_over_time({app="foo"}[1m] offset 1m0s)), shard=<nil>>
-					++ downstream<max(count_over_time({app="foo"}[1m])), shard=<nil>>
+					   downstream<count_over_time({app="foo"}[1m] offset 2m0s), shard=<nil>>
+					++ downstream<count_over_time({app="foo"}[1m] offset 1m0s), shard=<nil>>
+					++ downstream<count_over_time({app="foo"}[1m]), shard=<nil>>
 				) / 180)
 			)`,
 			3,
@@ -774,9 +789,9 @@ func Test_SplitRangeVectorMapping(t *testing.T) {
 			`max(bytes_rate({app="foo"}[3m]))`,
 			`max(
 				(sum without () (
-					   downstream<max(bytes_over_time({app="foo"}[1m] offset 2m0s)), shard=<nil>>
-					++ downstream<max(bytes_over_time({app="foo"}[1m] offset 1m0s)), shard=<nil>>
-					++ downstream<max(bytes_over_time({app="foo"}[1m])), shard=<nil>>
+					   downstream<bytes_over_time({app="foo"}[1m] offset 2m0s), shard=<nil>>
+					++ downstream<bytes_over_time({app="foo"}[1m] offset 1m0s), shard=<nil>>
+					++ downstream<bytes_over_time({app="foo"}[1m]), shard=<nil>>
 				) / 180)
 			)`,
 			3,
@@ -787,9 +802,9 @@ func Test_SplitRangeVectorMapping(t *testing.T) {
 			`max by (baz) (bytes_over_time({app="foo"}[3m]))`,
 			`max by (baz) (
 				sum without () (
-					   downstream<max by (baz) (bytes_over_time({app="foo"}[1m] offset 2m0s)), shard=<nil>>
-					++ downstream<max by (baz) (bytes_over_time({app="foo"}[1m] offset 1m0s)), shard=<nil>>
-					++ downstream<max by (baz) (bytes_over_time({app="foo"}[1m])), shard=<nil>>
+					   downstream<bytes_over_time({app="foo"}[1m] offset 2m0s), shard=<nil>>
+					++ downstream<bytes_over_time({app="foo"}[1m] offset 1m0s), shard=<nil>>
+					++ downstream<bytes_over_time({app="foo"}[1m]), shard=<nil>>
 				)
 			)`,
 			3,
@@ -798,9 +813,9 @@ func Test_SplitRangeVectorMapping(t *testing.T) {
 			`max by (baz) (count_over_time({app="foo"}[3m]))`,
 			`max by (baz) (
 				sum without () (
-                       downstream<max by (baz) (count_over_time({app="foo"}[1m] offset 2m0s)), shard=<nil>>
-					++ downstream<max by (baz) (count_over_time({app="foo"}[1m] offset 1m0s)), shard=<nil>>
-					++ downstream<max by (baz) (count_over_time({app="foo"}[1m])), shard=<nil>>
+                       downstream<count_over_time({app="foo"}[1m] offset 2m0s), shard=<nil>>
+					++ downstream<count_over_time({app="foo"}[1m] offset 1m0s), shard=<nil>>
+					++ downstream<count_over_time({app="foo"}[1m]), shard=<nil>>
 				)
 			)`,
 			3,
@@ -809,9 +824,9 @@ func Test_SplitRangeVectorMapping(t *testing.T) {
 			`max by (baz) (sum_over_time({app="foo"} | unwrap bar [3m]))`,
 			`max by (baz) (
 				sum without () (
-					   downstream<max by (baz) (sum_over_time({app="foo"} | unwrap bar [1m] offset 2m0s)), shard=<nil>>
-					++ downstream<max by (baz) (sum_over_time({app="foo"} | unwrap bar [1m] offset 1m0s)), shard=<nil>>
-					++ downstream<max by (baz) (sum_over_time({app="foo"} | unwrap bar [1m])), shard=<nil>>
+					   downstream<sum_over_time({app="foo"} | unwrap bar [1m] offset 2m0s), shard=<nil>>
+					++ downstream<sum_over_time({app="foo"} | unwrap bar [1m] offset 1m0s), shard=<nil>>
+					++ downstream<sum_over_time({app="foo"} | unwrap bar [1m]), shard=<nil>>
 				)
 			)`,
 			3,
@@ -842,9 +857,9 @@ func Test_SplitRangeVectorMapping(t *testing.T) {
 			`max by (baz) (min_over_time({app="foo"} | unwrap bar [3m]))`,
 			`max by (baz) (
 				min without () (
-					   downstream<max by (baz) (min_over_time({app="foo"} | unwrap bar [1m] offset 2m0s)), shard=<nil>>
-					++ downstream<max by (baz) (min_over_time({app="foo"} | unwrap bar [1m] offset 1m0s)), shard=<nil>>
-					++ downstream<max by (baz) (min_over_time({app="foo"} | unwrap bar [1m])), shard=<nil>>
+					   downstream<min_over_time({app="foo"} | unwrap bar [1m] offset 2m0s), shard=<nil>>
+					++ downstream<min_over_time({app="foo"} | unwrap bar [1m] offset 1m0s), shard=<nil>>
+					++ downstream<min_over_time({app="foo"} | unwrap bar [1m]), shard=<nil>>
 				)
 			)`,
 			3,
@@ -853,9 +868,9 @@ func Test_SplitRangeVectorMapping(t *testing.T) {
 			`max by (baz) (min_over_time({app="foo"} | unwrap bar [3m]) by (baz))`,
 			`max by (baz) (
 				min by (baz) (
-					   downstream<max by (baz) (min_over_time({app="foo"} | unwrap bar [1m] offset 2m0s) by (baz)), shard=<nil>>
-					++ downstream<max by (baz) (min_over_time({app="foo"} | unwrap bar [1m] offset 1m0s) by (baz)), shard=<nil>>
-					++ downstream<max by (baz) (min_over_time({app="foo"} | unwrap bar [1m]) by (baz)), shard=<nil>>
+					   downstream<min_over_time({app="foo"} | unwrap bar [1m] offset 2m0s) by (baz), shard=<nil>>
+					++ downstream<min_over_time({app="foo"} | unwrap bar [1m] offset 1m0s) by (baz), shard=<nil>>
+					++ downstream<min_over_time({app="foo"} | unwrap bar [1m]) by (baz), shard=<nil>>
 				)
 			)`,
 			3,
@@ -864,9 +879,9 @@ func Test_SplitRangeVectorMapping(t *testing.T) {
 			`max by (baz) (rate({app="foo"}[3m]))`,
 			`max by (baz) (
 					(sum without () (
-						   downstream<max by (baz) (count_over_time({app="foo"}[1m] offset 2m0s)), shard=<nil>>
-						++ downstream<max by (baz) (count_over_time({app="foo"}[1m] offset 1m0s)), shard=<nil>>
-						++ downstream<max by (baz) (count_over_time({app="foo"}[1m])), shard=<nil>>
+						   downstream<count_over_time({app="foo"}[1m] offset 2m0s), shard=<nil>>
+						++ downstream<count_over_time({app="foo"}[1m] offset 1m0s), shard=<nil>>
+						++ downstream<count_over_time({app="foo"}[1m]), shard=<nil>>
 					) / 180)
 				)`,
 			3,
@@ -875,9 +890,9 @@ func Test_SplitRangeVectorMapping(t *testing.T) {
 			`max by (baz) (bytes_rate({app="foo"}[3m]))`,
 			`max by (baz) (
 					(sum without () (
-						   downstream<max by (baz) (bytes_over_time({app="foo"}[1m] offset 2m0s)), shard=<nil>>
-						++ downstream<max by (baz) (bytes_over_time({app="foo"}[1m] offset 1m0s)), shard=<nil>>
-						++ downstream<max by (baz) (bytes_over_time({app="foo"}[1m])), shard=<nil>>
+						   downstream<bytes_over_time({app="foo"}[1m] offset 2m0s), shard=<nil>>
+						++ downstream<bytes_over_time({app="foo"}[1m] offset 1m0s), shard=<nil>>
+						++ downstream<bytes_over_time({app="foo"}[1m]), shard=<nil>>
 					) / 180)
 				)`,
 			3,
@@ -888,9 +903,9 @@ func Test_SplitRangeVectorMapping(t *testing.T) {
 			`min(bytes_over_time({app="foo"}[3m]))`,
 			`min(
 				sum without () (
-					   downstream<min(bytes_over_time({app="foo"}[1m] offset 2m0s)), shard=<nil>>
-					++ downstream<min(bytes_over_time({app="foo"}[1m] offset 1m0s)), shard=<nil>>
-					++ downstream<min(bytes_over_time({app="foo"}[1m])), shard=<nil>>
+					   downstream<bytes_over_time({app="foo"}[1m] offset 2m0s), shard=<nil>>
+					++ downstream<bytes_over_time({app="foo"}[1m] offset 1m0s), shard=<nil>>
+					++ downstream<bytes_over_time({app="foo"}[1m]), shard=<nil>>
 				)
 			)`,
 			3,
@@ -899,9 +914,9 @@ func Test_SplitRangeVectorMapping(t *testing.T) {
 			`min(count_over_time({app="foo"}[3m]))`,
 			`min(
 				sum without () (
-					   downstream<min(count_over_time({app="foo"}[1m] offset 2m0s)), shard=<nil>>
-					++ downstream<min(count_over_time({app="foo"}[1m] offset 1m0s)), shard=<nil>>
-					++ downstream<min(count_over_time({app="foo"}[1m])), shard=<nil>>
+					   downstream<count_over_time({app="foo"}[1m] offset 2m0s), shard=<nil>>
+					++ downstream<count_over_time({app="foo"}[1m] offset 1m0s), shard=<nil>>
+					++ downstream<count_over_time({app="foo"}[1m]), shard=<nil>>
 				)
 			)`,
 			3,
@@ -910,9 +925,9 @@ func Test_SplitRangeVectorMapping(t *testing.T) {
 			`min(sum_over_time({app="foo"} | unwrap bar [3m]))`,
 			`min(
 				sum without () (
-					   downstream<min(sum_over_time({app="foo"} | unwrap bar [1m] offset 2m0s)), shard=<nil>>
-					++ downstream<min(sum_over_time({app="foo"} | unwrap bar [1m] offset 1m0s)), shard=<nil>>
-					++ downstream<min(sum_over_time({app="foo"} | unwrap bar [1m])), shard=<nil>>
+					   downstream<sum_over_time({app="foo"} | unwrap bar [1m] offset 2m0s), shard=<nil>>
+					++ downstream<sum_over_time({app="foo"} | unwrap bar [1m] offset 1m0s), shard=<nil>>
+					++ downstream<sum_over_time({app="foo"} | unwrap bar [1m]), shard=<nil>>
 				)
 			)`,
 			3,
@@ -921,9 +936,9 @@ func Test_SplitRangeVectorMapping(t *testing.T) {
 			`min(max_over_time({app="foo"} | unwrap bar [3m]))`,
 			`min(
 				max without () (
-					   downstream<min(max_over_time({app="foo"} | unwrap bar [1m] offset 2m0s)), shard=<nil>>
-					++ downstream<min(max_over_time({app="foo"} | unwrap bar [1m] offset 1m0s)), shard=<nil>>
-					++ downstream<min(max_over_time({app="foo"} | unwrap bar [1m])), shard=<nil>>
+					   downstream<max_over_time({app="foo"} | unwrap bar [1m] offset 2m0s), shard=<nil>>
+					++ downstream<max_over_time({app="foo"} | unwrap bar [1m] offset 1m0s), shard=<nil>>
+					++ downstream<max_over_time({app="foo"} | unwrap bar [1m]), shard=<nil>>
 				)
 			)`,
 			3,
@@ -932,9 +947,9 @@ func Test_SplitRangeVectorMapping(t *testing.T) {
 			`min(max_over_time({app="foo"} | unwrap bar [3m]) by (baz))`,
 			`min(
 				max by (baz) (
-					   downstream<min(max_over_time({app="foo"} | unwrap bar [1m] offset 2m0s) by (baz)), shard=<nil>>
-					++ downstream<min(max_over_time({app="foo"} | unwrap bar [1m] offset 1m0s) by (baz)), shard=<nil>>
-					++ downstream<min(max_over_time({app="foo"} | unwrap bar [1m]) by (baz)), shard=<nil>>
+					   downstream<max_over_time({app="foo"} | unwrap bar [1m] offset 2m0s) by (baz), shard=<nil>>
+					++ downstream<max_over_time({app="foo"} | unwrap bar [1m] offset 1m0s) by (baz), shard=<nil>>
+					++ downstream<max_over_time({app="foo"} | unwrap bar [1m]) by (baz), shard=<nil>>
 				)
 			)`,
 			3,
@@ -965,9 +980,9 @@ func Test_SplitRangeVectorMapping(t *testing.T) {
 			`min(rate({app="foo"}[3m]))`,
 			`min(
 				(sum without () (
-					   downstream<min(count_over_time({app="foo"}[1m] offset 2m0s)), shard=<nil>>
-					++ downstream<min(count_over_time({app="foo"}[1m] offset 1m0s)), shard=<nil>>
-					++ downstream<min(count_over_time({app="foo"}[1m])), shard=<nil>>
+					   downstream<count_over_time({app="foo"}[1m] offset 2m0s), shard=<nil>>
+					++ downstream<count_over_time({app="foo"}[1m] offset 1m0s), shard=<nil>>
+					++ downstream<count_over_time({app="foo"}[1m]), shard=<nil>>
 				) / 180)
 			)`,
 			3,
@@ -976,9 +991,9 @@ func Test_SplitRangeVectorMapping(t *testing.T) {
 			`min(bytes_rate({app="foo"}[3m]))`,
 			`min(
 				(sum without () (
-					   downstream<min(bytes_over_time({app="foo"}[1m] offset 2m0s)), shard=<nil>>
-					++ downstream<min(bytes_over_time({app="foo"}[1m] offset 1m0s)), shard=<nil>>
-					++ downstream<min(bytes_over_time({app="foo"}[1m])), shard=<nil>>
+					   downstream<bytes_over_time({app="foo"}[1m] offset 2m0s), shard=<nil>>
+					++ downstream<bytes_over_time({app="foo"}[1m] offset 1m0s), shard=<nil>>
+					++ downstream<bytes_over_time({app="foo"}[1m]), shard=<nil>>
 				) / 180)
 			)`,
 			3,
@@ -989,9 +1004,9 @@ func Test_SplitRangeVectorMapping(t *testing.T) {
 			`min by (baz) (bytes_over_time({app="foo"}[3m]))`,
 			`min by (baz) (
 				sum without () (
-					   downstream<min by (baz) (bytes_over_time({app="foo"}[1m] offset 2m0s)), shard=<nil>>
-					++ downstream<min by (baz) (bytes_over_time({app="foo"}[1m] offset 1m0s)), shard=<nil>>
-					++ downstream<min by (baz) (bytes_over_time({app="foo"}[1m])), shard=<nil>>
+					   downstream<bytes_over_time({app="foo"}[1m] offset 2m0s), shard=<nil>>
+					++ downstream<bytes_over_time({app="foo"}[1m] offset 1m0s), shard=<nil>>
+					++ downstream<bytes_over_time({app="foo"}[1m]), shard=<nil>>
 				)
 			)`,
 			3,
@@ -1000,9 +1015,9 @@ func Test_SplitRangeVectorMapping(t *testing.T) {
 			`min by (baz) (count_over_time({app="foo"}[3m]))`,
 			`min by (baz) (
 				sum without () (
-					   downstream<min by (baz) (count_over_time({app="foo"}[1m] offset 2m0s)), shard=<nil>>
-					++ downstream<min by (baz) (count_over_time({app="foo"}[1m] offset 1m0s)), shard=<nil>>
-					++ downstream<min by (baz) (count_over_time({app="foo"}[1m])), shard=<nil>>
+					   downstream<count_over_time({app="foo"}[1m] offset 2m0s), shard=<nil>>
+					++ downstream<count_over_time({app="foo"}[1m] offset 1m0s), shard=<nil>>
+					++ downstream<count_over_time({app="foo"}[1m]), shard=<nil>>
 				)
 			)`,
 			3,
@@ -1011,9 +1026,9 @@ func Test_SplitRangeVectorMapping(t *testing.T) {
 			`min by (baz) (sum_over_time({app="foo"} | unwrap bar [3m]))`,
 			`min by (baz) (
 				sum without () (
-					   downstream<min by (baz) (sum_over_time({app="foo"} | unwrap bar [1m] offset 2m0s)), shard=<nil>>
-					++ downstream<min by (baz) (sum_over_time({app="foo"} | unwrap bar [1m] offset 1m0s)), shard=<nil>>
-					++ downstream<min by (baz) (sum_over_time({app="foo"} | unwrap bar [1m])), shard=<nil>>
+					   downstream<sum_over_time({app="foo"} | unwrap bar [1m] offset 2m0s), shard=<nil>>
+					++ downstream<sum_over_time({app="foo"} | unwrap bar [1m] offset 1m0s), shard=<nil>>
+					++ downstream<sum_over_time({app="foo"} | unwrap bar [1m]), shard=<nil>>
 				)
 			)`,
 			3,
@@ -1022,9 +1037,9 @@ func Test_SplitRangeVectorMapping(t *testing.T) {
 			`min by (baz) (max_over_time({app="foo"} | unwrap bar [3m]))`,
 			`min by (baz) (
 				max without () (
-					   downstream<min by (baz) (max_over_time({app="foo"} | unwrap bar [1m] offset 2m0s)), shard=<nil>>
-					++ downstream<min by (baz) (max_over_time({app="foo"} | unwrap bar [1m] offset 1m0s)), shard=<nil>>
-					++ downstream<min by (baz) (max_over_time({app="foo"} | unwrap bar [1m])), shard=<nil>>
+					   downstream<max_over_time({app="foo"} | unwrap bar [1m] offset 2m0s), shard=<nil>>
+					++ downstream<max_over_time({app="foo"} | unwrap bar [1m] offset 1m0s), shard=<nil>>
+					++ downstream<max_over_time({app="foo"} | unwrap bar [1m]), shard=<nil>>
 				)
 			)`,
 			3,
@@ -1033,9 +1048,9 @@ func Test_SplitRangeVectorMapping(t *testing.T) {
 			`min by (baz) (max_over_time({app="foo"} | unwrap bar [3m]) by (baz))`,
 			`min by (baz) (
 				max by (baz) (
-					   downstream<min by (baz) (max_over_time({app="foo"} | unwrap bar [1m] offset 2m0s) by (baz)), shard=<nil>>
-					++ downstream<min by (baz) (max_over_time({app="foo"} | unwrap bar [1m] offset 1m0s) by (baz)), shard=<nil>>
-					++ downstream<min by (baz) (max_over_time({app="foo"} | unwrap bar [1m]) by (baz)), shard=<nil>>
+					   downstream<max_over_time({app="foo"} | unwrap bar [1m] offset 2m0s) by (baz), shard=<nil>>
+					++ downstream<max_over_time({app="foo"} | unwrap bar [1m] offset 1m0s) by (baz), shard=<nil>>
+					++ downstream<max_over_time({app="foo"} | unwrap bar [1m]) by (baz), shard=<nil>>
 				)
 			)`,
 			3,
@@ -1066,9 +1081,9 @@ func Test_SplitRangeVectorMapping(t *testing.T) {
 			`min by (baz) (rate({app="foo"}[3m]))`,
 			`min by (baz) (
 					(sum without () (
-						   downstream<min by (baz) (count_over_time({app="foo"}[1m] offset 2m0s)), shard=<nil>>
-						++ downstream<min by (baz) (count_over_time({app="foo"}[1m] offset 1m0s)), shard=<nil>>
-						++ downstream<min by (baz) (count_over_time({app="foo"}[1m])), shard=<nil>>
+						   downstream<count_over_time({app="foo"}[1m] offset 2m0s), shard=<nil>>
+						++ downstream<count_over_time({app="foo"}[1m] offset 1m0s), shard=<nil>>
+						++ downstream<count_over_time({app="foo"}[1m]), shard=<nil>>
 					) / 180)
 				)`,
 			3,
@@ -1077,9 +1092,9 @@ func Test_SplitRangeVectorMapping(t *testing.T) {
 			`min by (baz) (bytes_rate({app="foo"}[3m]))`,
 			`min by (baz) (
 					(sum without () (
-						   downstream<min by (baz) (bytes_over_time({app="foo"}[1m] offset 2m0s)), shard=<nil>>
-						++ downstream<min by (baz) (bytes_over_time({app="foo"}[1m] offset 1m0s)), shard=<nil>>
-						++ downstream<min by (baz) (bytes_over_time({app="foo"}[1m])), shard=<nil>>
+						   downstream<bytes_over_time({app="foo"}[1m] offset 2m0s), shard=<nil>>
+						++ downstream<bytes_over_time({app="foo"}[1m] offset 1m0s), shard=<nil>>
+						++ downstream<bytes_over_time({app="foo"}[1m]), shard=<nil>>
 					) / 180)
 				)`,
 			3,
@@ -1134,34 +1149,12 @@ func Test_SplitRangeVectorMapping(t *testing.T) {
 			3,
 		},
 		{
-			`sum(max_over_time({app="foo"} | json | unwrap bar [3m]))`,
-			`sum(
-				max without () (
-					   downstream<sum(max_over_time({app="foo"} | json | unwrap bar [1m] offset 2m0s)), shard=<nil>>
-					++ downstream<sum(max_over_time({app="foo"} | json | unwrap bar [1m] offset 1m0s)), shard=<nil>>
-					++ downstream<sum(max_over_time({app="foo"} | json | unwrap bar [1m])), shard=<nil>>
-				)
-			)`,
-			3,
-		},
-		{
 			`sum(max_over_time({app="foo"} | logfmt | unwrap bar [3m]) by (baz))`,
 			`sum(
 				max by (baz) (
-					   downstream<sum(max_over_time({app="foo"} | logfmt | unwrap bar [1m] offset 2m0s) by (baz)), shard=<nil>>
-					++ downstream<sum(max_over_time({app="foo"} | logfmt | unwrap bar [1m] offset 1m0s) by (baz)), shard=<nil>>
-					++ downstream<sum(max_over_time({app="foo"} | logfmt | unwrap bar [1m]) by (baz)), shard=<nil>>
-				)
-			)`,
-			3,
-		},
-		{
-			`sum(min_over_time({app="foo"} | json | unwrap bar [3m]))`,
-			`sum(
-				min without () (
-					   downstream<sum(min_over_time({app="foo"} | json | unwrap bar [1m] offset 2m0s)), shard=<nil>>
-					++ downstream<sum(min_over_time({app="foo"} | json | unwrap bar [1m] offset 1m0s)), shard=<nil>>
-					++ downstream<sum(min_over_time({app="foo"} | json | unwrap bar [1m])), shard=<nil>>
+					   downstream<max_over_time({app="foo"} | logfmt | unwrap bar [1m] offset 2m0s) by (baz), shard=<nil>>
+					++ downstream<max_over_time({app="foo"} | logfmt | unwrap bar [1m] offset 1m0s) by (baz), shard=<nil>>
+					++ downstream<max_over_time({app="foo"} | logfmt | unwrap bar [1m]) by (baz), shard=<nil>>
 				)
 			)`,
 			3,
@@ -1170,9 +1163,9 @@ func Test_SplitRangeVectorMapping(t *testing.T) {
 			`sum(min_over_time({app="foo"} | logfmt | unwrap bar [3m]) by (baz))`,
 			`sum(
 				min by (baz) (
-					   downstream<sum(min_over_time({app="foo"} | logfmt | unwrap bar [1m] offset 2m0s) by (baz)), shard=<nil>>
-					++ downstream<sum(min_over_time({app="foo"} | logfmt | unwrap bar [1m] offset 1m0s) by (baz)), shard=<nil>>
-					++ downstream<sum(min_over_time({app="foo"} | logfmt | unwrap bar [1m]) by (baz)), shard=<nil>>
+					   downstream<min_over_time({app="foo"} | logfmt | unwrap bar [1m] offset 2m0s) by (baz), shard=<nil>>
+					++ downstream<min_over_time({app="foo"} | logfmt | unwrap bar [1m] offset 1m0s) by (baz), shard=<nil>>
+					++ downstream<min_over_time({app="foo"} | logfmt | unwrap bar [1m]) by (baz), shard=<nil>>
 				)
 			)`,
 			3,
@@ -1229,34 +1222,12 @@ func Test_SplitRangeVectorMapping(t *testing.T) {
 			3,
 		},
 		{
-			`sum by (baz) (max_over_time({app="foo"} | logfmt | unwrap bar [3m]))`,
-			`sum by (baz) (
-				max without () (
-					downstream<sum by (baz) (max_over_time({app="foo"} | logfmt | unwrap bar [1m] offset 2m0s)), shard=<nil>>
-					++ downstream<sum by (baz) (max_over_time({app="foo"} | logfmt | unwrap bar [1m] offset 1m0s)), shard=<nil>>
-					++ downstream<sum by (baz) (max_over_time({app="foo"} | logfmt | unwrap bar [1m])), shard=<nil>>
-				)
-			)`,
-			3,
-		},
-		{
 			`sum by (baz) (max_over_time({app="foo"} | json | unwrap bar [3m]) by (baz))`,
 			`sum by (baz) (
 				max by (baz) (
-					downstream<sum by (baz) (max_over_time({app="foo"} | json | unwrap bar [1m] offset 2m0s) by (baz)), shard=<nil>>
-					++ downstream<sum by (baz) (max_over_time({app="foo"} | json | unwrap bar [1m] offset 1m0s) by (baz)), shard=<nil>>
-					++ downstream<sum by (baz) (max_over_time({app="foo"} | json | unwrap bar [1m]) by (baz)), shard=<nil>>
-				)
-			)`,
-			3,
-		},
-		{
-			`sum by (baz) (min_over_time({app="foo"} | logfmt | unwrap bar [3m]))`,
-			`sum by (baz) (
-				min without () (
-					downstream<sum by (baz) (min_over_time({app="foo"} | logfmt | unwrap bar [1m] offset 2m0s)), shard=<nil>>
-					++ downstream<sum by (baz) (min_over_time({app="foo"} | logfmt | unwrap bar [1m] offset 1m0s)), shard=<nil>>
-					++ downstream<sum by (baz) (min_over_time({app="foo"} | logfmt | unwrap bar [1m])), shard=<nil>>
+					downstream<max_over_time({app="foo"} | json | unwrap bar [1m] offset 2m0s) by (baz), shard=<nil>>
+					++ downstream<max_over_time({app="foo"} | json | unwrap bar [1m] offset 1m0s) by (baz), shard=<nil>>
+					++ downstream<max_over_time({app="foo"} | json | unwrap bar [1m]) by (baz), shard=<nil>>
 				)
 			)`,
 			3,
@@ -1265,9 +1236,9 @@ func Test_SplitRangeVectorMapping(t *testing.T) {
 			`sum by (baz) (min_over_time({app="foo"} | json | unwrap bar [3m]) by (baz))`,
 			`sum by (baz) (
 				min by (baz) (
-					downstream<sum by (baz) (min_over_time({app="foo"} | json | unwrap bar [1m] offset 2m0s) by (baz)), shard=<nil>>
-					++ downstream<sum by (baz) (min_over_time({app="foo"} | json | unwrap bar [1m] offset 1m0s) by (baz)), shard=<nil>>
-					++ downstream<sum by (baz) (min_over_time({app="foo"} | json | unwrap bar [1m]) by (baz)), shard=<nil>>
+					downstream<min_over_time({app="foo"} | json | unwrap bar [1m] offset 2m0s) by (baz), shard=<nil>>
+					++ downstream<min_over_time({app="foo"} | json | unwrap bar [1m] offset 1m0s) by (baz), shard=<nil>>
+					++ downstream<min_over_time({app="foo"} | json | unwrap bar [1m]) by (baz), shard=<nil>>
 				)
 			)`,
 			3,
@@ -1339,35 +1310,6 @@ func Test_SplitRangeVectorMapping(t *testing.T) {
 			3,
 		},
 		{
-			`max(bytes_over_time({app="foo"} | logfmt [3m]))`,
-			`max(
-				downstream<max(bytes_over_time({app="foo"} | logfmt [1m] offset 2m0s)), shard=<nil>>
-				++ downstream<max(bytes_over_time({app="foo"} | logfmt [1m] offset 1m0s)), shard=<nil>>
-				++ downstream<max(bytes_over_time({app="foo"} | logfmt [1m])), shard=<nil>>
-			)`,
-			3,
-		},
-		{
-			`max(count_over_time({app="foo"} | json [3m]))`,
-			`max(
-				downstream<max(count_over_time({app="foo"} | json [1m] offset 2m0s)), shard=<nil>>
-				++ downstream<max(count_over_time({app="foo"} | json [1m] offset 1m0s)), shard=<nil>>
-				++ downstream<max(count_over_time({app="foo"} | json [1m])), shard=<nil>>
-			)`,
-			3,
-		},
-		{
-			`max(sum_over_time({app="foo"} | logfmt | unwrap bar [3m]))`,
-			`max(
-				sum without () (
-					   downstream<max(sum_over_time({app="foo"} | logfmt | unwrap bar [1m] offset 2m0s)), shard=<nil>>
-					++ downstream<max(sum_over_time({app="foo"} | logfmt | unwrap bar [1m] offset 1m0s)), shard=<nil>>
-					++ downstream<max(sum_over_time({app="foo"} | logfmt | unwrap bar [1m])), shard=<nil>>
-				)
-			)`,
-			3,
-		},
-		{
 			`max(max_over_time({app="foo"} | json | unwrap bar [3m]))`,
 			`max(
 				max without () (
@@ -1390,52 +1332,12 @@ func Test_SplitRangeVectorMapping(t *testing.T) {
 			3,
 		},
 		{
-			`max(min_over_time({app="foo"} | json | unwrap bar [3m]))`,
-			`max(
-				min without () (
-					   downstream<max(min_over_time({app="foo"} | json | unwrap bar [1m] offset 2m0s)), shard=<nil>>
-					++ downstream<max(min_over_time({app="foo"} | json | unwrap bar [1m] offset 1m0s)), shard=<nil>>
-					++ downstream<max(min_over_time({app="foo"} | json | unwrap bar [1m])), shard=<nil>>
-				)
-			)`,
-			3,
-		},
-		{
 			`max(min_over_time({app="foo"} | logfmt | unwrap bar [3m]) by (baz))`,
 			`max(
 				min by (baz) (
-					   downstream<max(min_over_time({app="foo"} | logfmt | unwrap bar [1m] offset 2m0s) by (baz)), shard=<nil>>
-					++ downstream<max(min_over_time({app="foo"} | logfmt | unwrap bar [1m] offset 1m0s) by (baz)), shard=<nil>>
-					++ downstream<max(min_over_time({app="foo"} | logfmt | unwrap bar [1m]) by (baz)), shard=<nil>>
-				)
-			)`,
-			3,
-		},
-		{
-			`max by (baz) (bytes_over_time({app="foo"} | json [3m]))`,
-			`max by (baz) (
-				downstream<max by (baz) (bytes_over_time({app="foo"} | json [1m] offset 2m0s)), shard=<nil>>
-				++ downstream<max by (baz) (bytes_over_time({app="foo"} | json [1m] offset 1m0s)), shard=<nil>>
-				++ downstream<max by (baz) (bytes_over_time({app="foo"} | json [1m])), shard=<nil>>
-			)`,
-			3,
-		},
-		{
-			`max by (baz) (count_over_time({app="foo"} | logfmt [3m]))`,
-			`max by (baz) (
-				downstream<max by (baz) (count_over_time({app="foo"} | logfmt [1m] offset 2m0s)), shard=<nil>>
-				++ downstream<max by (baz) (count_over_time({app="foo"} | logfmt [1m] offset 1m0s)), shard=<nil>>
-				++ downstream<max by (baz) (count_over_time({app="foo"} | logfmt [1m])), shard=<nil>>
-			)`,
-			3,
-		},
-		{
-			`max by (baz) (sum_over_time({app="foo"} | json | unwrap bar [3m]))`,
-			`max by (baz) (
-				sum without () (
-					downstream<max by (baz) (sum_over_time({app="foo"} | json | unwrap bar [1m] offset 2m0s)), shard=<nil>>
-					++ downstream<max by (baz) (sum_over_time({app="foo"} | json | unwrap bar [1m] offset 1m0s)), shard=<nil>>
-					++ downstream<max by (baz) (sum_over_time({app="foo"} | json | unwrap bar [1m])), shard=<nil>>
+					   downstream<min_over_time({app="foo"} | logfmt | unwrap bar [1m] offset 2m0s) by (baz), shard=<nil>>
+					++ downstream<min_over_time({app="foo"} | logfmt | unwrap bar [1m] offset 1m0s) by (baz), shard=<nil>>
+					++ downstream<min_over_time({app="foo"} | logfmt | unwrap bar [1m]) by (baz), shard=<nil>>
 				)
 			)`,
 			3,
@@ -1463,63 +1365,12 @@ func Test_SplitRangeVectorMapping(t *testing.T) {
 			3,
 		},
 		{
-			`max by (baz) (min_over_time({app="foo"} | logfmt | unwrap bar [3m]))`,
-			`max by (baz) (
-				min without () (
-					downstream<max by (baz) (min_over_time({app="foo"} | logfmt | unwrap bar [1m] offset 2m0s)), shard=<nil>>
-					++ downstream<max by (baz) (min_over_time({app="foo"} | logfmt | unwrap bar [1m] offset 1m0s)), shard=<nil>>
-					++ downstream<max by (baz) (min_over_time({app="foo"} | logfmt | unwrap bar [1m])), shard=<nil>>
-				)
-			)`,
-			3,
-		},
-		{
 			`max by (baz) (min_over_time({app="foo"} | json | unwrap bar [3m]) by (baz))`,
 			`max by (baz) (
 				min by (baz) (
-					downstream<max by (baz) (min_over_time({app="foo"} | json | unwrap bar [1m] offset 2m0s) by (baz)), shard=<nil>>
-					++ downstream<max by (baz) (min_over_time({app="foo"} | json | unwrap bar [1m] offset 1m0s) by (baz)), shard=<nil>>
-					++ downstream<max by (baz) (min_over_time({app="foo"} | json | unwrap bar [1m]) by (baz)), shard=<nil>>
-				)
-			)`,
-			3,
-		},
-		{
-			`min(bytes_over_time({app="foo"} | logfmt [3m]))`,
-			`min(
-				downstream<min(bytes_over_time({app="foo"} | logfmt [1m] offset 2m0s)), shard=<nil>>
-				++ downstream<min(bytes_over_time({app="foo"} | logfmt [1m] offset 1m0s)), shard=<nil>>
-				++ downstream<min(bytes_over_time({app="foo"} | logfmt [1m])), shard=<nil>>
-			)`,
-			3,
-		},
-		{
-			`min(count_over_time({app="foo"} | json [3m]))`,
-			`min(
-				downstream<min(count_over_time({app="foo"} | json [1m] offset 2m0s)), shard=<nil>>
-				++ downstream<min(count_over_time({app="foo"} | json [1m] offset 1m0s)), shard=<nil>>
-				++ downstream<min(count_over_time({app="foo"} | json [1m])), shard=<nil>>
-			)`,
-			3,
-		},
-		{
-			`min(sum_over_time({app="foo"} | logfmt | unwrap bar [3m]))`,
-			`min(
-				sum without () (
-					   downstream<min(sum_over_time({app="foo"} | logfmt | unwrap bar [1m] offset 2m0s)), shard=<nil>>
-					++ downstream<min(sum_over_time({app="foo"} | logfmt | unwrap bar [1m] offset 1m0s)), shard=<nil>>
-					++ downstream<min(sum_over_time({app="foo"} | logfmt | unwrap bar [1m])), shard=<nil>>
-				)
-			)`,
-			3,
-		},
-		{
-			`min(max_over_time({app="foo"} | json | unwrap bar [3m]))`,
-			`min(
-				max without () (
-					   downstream<min(max_over_time({app="foo"} | json | unwrap bar [1m] offset 2m0s)), shard=<nil>>
-					++ downstream<min(max_over_time({app="foo"} | json | unwrap bar [1m] offset 1m0s)), shard=<nil>>
-					++ downstream<min(max_over_time({app="foo"} | json | unwrap bar [1m])), shard=<nil>>
+					downstream<min_over_time({app="foo"} | json | unwrap bar [1m] offset 2m0s) by (baz), shard=<nil>>
+					++ downstream<min_over_time({app="foo"} | json | unwrap bar [1m] offset 1m0s) by (baz), shard=<nil>>
+					++ downstream<min_over_time({app="foo"} | json | unwrap bar [1m]) by (baz), shard=<nil>>
 				)
 			)`,
 			3,
@@ -1528,9 +1379,9 @@ func Test_SplitRangeVectorMapping(t *testing.T) {
 			`min(max_over_time({app="foo"} | logfmt | unwrap bar [3m]) by (baz))`,
 			`min(
 				max by (baz) (
-					   downstream<min(max_over_time({app="foo"} | logfmt | unwrap bar [1m] offset 2m0s) by (baz)), shard=<nil>>
-					++ downstream<min(max_over_time({app="foo"} | logfmt | unwrap bar [1m] offset 1m0s) by (baz)), shard=<nil>>
-					++ downstream<min(max_over_time({app="foo"} | logfmt | unwrap bar [1m]) by (baz)), shard=<nil>>
+					   downstream<max_over_time({app="foo"} | logfmt | unwrap bar [1m] offset 2m0s) by (baz), shard=<nil>>
+					++ downstream<max_over_time({app="foo"} | logfmt | unwrap bar [1m] offset 1m0s) by (baz), shard=<nil>>
+					++ downstream<max_over_time({app="foo"} | logfmt | unwrap bar [1m]) by (baz), shard=<nil>>
 				)
 			)`,
 			3,
@@ -1558,52 +1409,12 @@ func Test_SplitRangeVectorMapping(t *testing.T) {
 			3,
 		},
 		{
-			`min by (baz) (bytes_over_time({app="foo"} | json [3m]))`,
-			`min by (baz) (
-				downstream<min by (baz) (bytes_over_time({app="foo"} | json [1m] offset 2m0s)), shard=<nil>>
-				++ downstream<min by (baz) (bytes_over_time({app="foo"} | json [1m] offset 1m0s)), shard=<nil>>
-				++ downstream<min by (baz) (bytes_over_time({app="foo"} | json [1m])), shard=<nil>>
-			)`,
-			3,
-		},
-		{
-			`min by (baz) (count_over_time({app="foo"} | logfmt [3m]))`,
-			`min by (baz) (
-				downstream<min by (baz) (count_over_time({app="foo"} | logfmt [1m] offset 2m0s)), shard=<nil>>
-				++ downstream<min by (baz) (count_over_time({app="foo"} | logfmt [1m] offset 1m0s)), shard=<nil>>
-				++ downstream<min by (baz) (count_over_time({app="foo"} | logfmt [1m])), shard=<nil>>
-			)`,
-			3,
-		},
-		{
-			`min by (baz) (sum_over_time({app="foo"} | json | unwrap bar [3m]))`,
-			`min by (baz) (
-				sum without () (
-					downstream<min by (baz) (sum_over_time({app="foo"} | json | unwrap bar [1m] offset 2m0s)), shard=<nil>>
-					++ downstream<min by (baz) (sum_over_time({app="foo"} | json | unwrap bar [1m] offset 1m0s)), shard=<nil>>
-					++ downstream<min by (baz) (sum_over_time({app="foo"} | json | unwrap bar [1m])), shard=<nil>>
-				)
-			)`,
-			3,
-		},
-		{
-			`min by (baz) (max_over_time({app="foo"} | logfmt | unwrap bar [3m]))`,
-			`min by (baz) (
-				max without () (
-					downstream<min by (baz) (max_over_time({app="foo"} | logfmt | unwrap bar [1m] offset 2m0s)), shard=<nil>>
-					++ downstream<min by (baz) (max_over_time({app="foo"} | logfmt | unwrap bar [1m] offset 1m0s)), shard=<nil>>
-					++ downstream<min by (baz) (max_over_time({app="foo"} | logfmt | unwrap bar [1m])), shard=<nil>>
-				)
-			)`,
-			3,
-		},
-		{
 			`min by (baz) (max_over_time({app="foo"} | json | unwrap bar [3m]) by (baz))`,
 			`min by (baz) (
 				max by (baz) (
-					downstream<min by (baz) (max_over_time({app="foo"} | json | unwrap bar [1m] offset 2m0s) by (baz)), shard=<nil>>
-					++ downstream<min by (baz) (max_over_time({app="foo"} | json | unwrap bar [1m] offset 1m0s) by (baz)), shard=<nil>>
-					++ downstream<min by (baz) (max_over_time({app="foo"} | json | unwrap bar [1m]) by (baz)), shard=<nil>>
+					downstream<max_over_time({app="foo"} | json | unwrap bar [1m] offset 2m0s) by (baz), shard=<nil>>
+					++ downstream<max_over_time({app="foo"} | json | unwrap bar [1m] offset 1m0s) by (baz), shard=<nil>>
+					++ downstream<max_over_time({app="foo"} | json | unwrap bar [1m]) by (baz), shard=<nil>>
 				)
 			)`,
 			3,
@@ -1739,9 +1550,9 @@ func Test_SplitRangeVectorMapping(t *testing.T) {
 			`sum(
 				max(
 					sum without () (
-						   downstream<max(bytes_over_time({app="foo"}[1m] offset 2m0s)), shard=<nil>>
-						++ downstream<max(bytes_over_time({app="foo"}[1m] offset 1m0s)), shard=<nil>>
-						++ downstream<max(bytes_over_time({app="foo"}[1m])), shard=<nil>>
+						   downstream<bytes_over_time({app="foo"}[1m] offset 2m0s), shard=<nil>>
+						++ downstream<bytes_over_time({app="foo"}[1m] offset 1m0s), shard=<nil>>
+						++ downstream<bytes_over_time({app="foo"}[1m]), shard=<nil>>
 					)
 				)
 			)
@@ -1806,6 +1617,47 @@ func Test_SplitRangeVectorMapping(t *testing.T) {
 					)
 				/ 180),
 				"foo", "$1", "service", "(.*):.*"
+			)`,
+			3,
+		},
+		{
+			`sum by (dst) (label_replace(count_over_time({app="foo"}[3m]), "dst", "$1", "app", "(.*)"))`,
+			`sum by (dst) (
+				label_replace(
+					sum without () (
+						downstream<count_over_time({app="foo"}[1m] offset 2m0s), shard=<nil>>
+						++ downstream<count_over_time({app="foo"}[1m] offset 1m0s), shard=<nil>>
+						++ downstream<count_over_time({app="foo"}[1m]), shard=<nil>>
+					),
+					"dst", "$1", "app", "(.*)"
+				)
+			)`,
+			3,
+		},
+		{
+			`sum(label_replace(count_over_time({app="foo"}[3m]) / 2, "dst", "$1", "app", "(.*)"))`,
+			`sum(
+				label_replace(
+					(
+						sum without () (
+							downstream<count_over_time({app="foo"}[1m] offset 2m0s), shard=<nil>>
+							++ downstream<count_over_time({app="foo"}[1m] offset 1m0s), shard=<nil>>
+							++ downstream<count_over_time({app="foo"}[1m]), shard=<nil>>
+						)
+					/ 2),
+					"dst", "$1", "app", "(.*)"
+				)
+			)`,
+			3,
+		},
+		{
+			`avg(count_over_time({app="foo"}[3m]))`,
+			`avg(
+				sum without () (
+					downstream<count_over_time({app="foo"}[1m] offset 2m0s), shard=<nil>>
+					++ downstream<count_over_time({app="foo"}[1m] offset 1m0s), shard=<nil>>
+					++ downstream<count_over_time({app="foo"}[1m]), shard=<nil>>
+				)
 			)`,
 			3,
 		},
@@ -1983,6 +1835,86 @@ func Test_SplitRangeVectorMapping_Noop(t *testing.T) {
 			`min(bytes_rate({app="foo"} | logfmt [3m]))`,
 		},
 		{
+			`sum(max_over_time({app="foo"} | json | unwrap bar [3m]))`,
+			`sum(max_over_time({app="foo"} | json | unwrap bar [3m]))`,
+		},
+		{
+			`sum(min_over_time({app="foo"} | json | unwrap bar [3m]))`,
+			`sum(min_over_time({app="foo"} | json | unwrap bar [3m]))`,
+		},
+		{
+			`max(bytes_over_time({app="foo"} | logfmt [3m]))`,
+			`max(bytes_over_time({app="foo"} | logfmt [3m]))`,
+		},
+		{
+			`max(count_over_time({app="foo"} | json [3m]))`,
+			`max(count_over_time({app="foo"} | json [3m]))`,
+		},
+		{
+			`max(sum_over_time({app="foo"} | logfmt | unwrap bar [3m]))`,
+			`max(sum_over_time({app="foo"} | logfmt | unwrap bar [3m]))`,
+		},
+		{
+			`max(min_over_time({app="foo"} | json | unwrap bar [3m]))`,
+			`max(min_over_time({app="foo"} | json | unwrap bar [3m]))`,
+		},
+		{
+			`min(bytes_over_time({app="foo"} | logfmt [3m]))`,
+			`min(bytes_over_time({app="foo"} | logfmt [3m]))`,
+		},
+		{
+			`min(count_over_time({app="foo"} | json [3m]))`,
+			`min(count_over_time({app="foo"} | json [3m]))`,
+		},
+		{
+			`min(sum_over_time({app="foo"} | logfmt | unwrap bar [3m]))`,
+			`min(sum_over_time({app="foo"} | logfmt | unwrap bar [3m]))`,
+		},
+		{
+			`min(max_over_time({app="foo"} | json | unwrap bar [3m]))`,
+			`min(max_over_time({app="foo"} | json | unwrap bar [3m]))`,
+		},
+		{
+			`sum by (baz) (max_over_time({app="foo"} | logfmt | unwrap bar [3m]))`,
+			`sum by (baz) (max_over_time({app="foo"} | logfmt | unwrap bar [3m]))`,
+		},
+		{
+			`sum by (baz) (min_over_time({app="foo"} | logfmt | unwrap bar [3m]))`,
+			`sum by (baz) (min_over_time({app="foo"} | logfmt | unwrap bar [3m]))`,
+		},
+		{
+			`max by (baz) (bytes_over_time({app="foo"} | json [3m]))`,
+			`max by (baz) (bytes_over_time({app="foo"} | json [3m]))`,
+		},
+		{
+			`max by (baz) (count_over_time({app="foo"} | logfmt [3m]))`,
+			`max by (baz) (count_over_time({app="foo"} | logfmt [3m]))`,
+		},
+		{
+			`max by (baz) (sum_over_time({app="foo"} | json | unwrap bar [3m]))`,
+			`max by (baz) (sum_over_time({app="foo"} | json | unwrap bar [3m]))`,
+		},
+		{
+			`max by (baz) (min_over_time({app="foo"} | logfmt | unwrap bar [3m]))`,
+			`max by (baz) (min_over_time({app="foo"} | logfmt | unwrap bar [3m]))`,
+		},
+		{
+			`min by (baz) (bytes_over_time({app="foo"} | json [3m]))`,
+			`min by (baz) (bytes_over_time({app="foo"} | json [3m]))`,
+		},
+		{
+			`min by (baz) (count_over_time({app="foo"} | logfmt [3m]))`,
+			`min by (baz) (count_over_time({app="foo"} | logfmt [3m]))`,
+		},
+		{
+			`min by (baz) (sum_over_time({app="foo"} | json | unwrap bar [3m]))`,
+			`min by (baz) (sum_over_time({app="foo"} | json | unwrap bar [3m]))`,
+		},
+		{
+			`min by (baz) (max_over_time({app="foo"} | logfmt | unwrap bar [3m]))`,
+			`min by (baz) (max_over_time({app="foo"} | logfmt | unwrap bar [3m]))`,
+		},
+		{
 			`min by (foo) (bytes_rate({app="foo"} | json [3m]))`,
 			`min by (foo) (bytes_rate({app="foo"} | json [3m]))`,
 		},
@@ -2039,90 +1971,6 @@ func Test_SplitRangeVectorMapping_Noop(t *testing.T) {
 			require.Equal(t, 0, mapperStats.GetSplitQueries())
 			require.True(t, noop)
 		})
-	}
-}
-
-func Test_ParseExact(t *testing.T) {
-	for _, tc := range []struct {
-		expr   string
-		mapped bool
-	}{
-		// The pushed down vector aggregation is the one that merges the downstream queries.
-		{`sum(count_over_time({app="foo"}[3m]))`, true},
-		{`sum by (app) (bytes_over_time({app="foo"}[3m]))`, true},
-		{`sum without (app) (rate({app="foo"}[3m]))`, true},
-		{`sum(bytes_rate({app="foo"}[3m]))`, true},
-		{`sum(sum_over_time({app="foo"} | unwrap bar [3m]))`, true},
-		{`sum(rate({app="foo"} | unwrap bar [3m]))`, true},
-		{`max by (app) (max_over_time({app="foo"} | unwrap bar [3m]))`, true},
-		{`min(min_over_time({app="foo"} | unwrap bar [3m]) by (app))`, true},
-		{`sum(count_over_time({app="foo"} | logfmt [3m]))`, true},
-		{`sum by (app) (rate({app="foo"} | json [3m]))`, true},
-
-		// No vector aggregation is pushed down.
-		{`count_over_time({app="foo"}[3m])`, true},
-		{`max_over_time({app="foo"} | unwrap bar [3m])`, true},
-		{`count(max_over_time({app="foo"} | unwrap bar [3m]))`, true},
-		{`topk(2, count_over_time({app="foo"}[3m]))`, true},
-		{`sort_desc(min_over_time({app="foo"} | unwrap bar [3m]))`, true},
-		{`max(count_over_time({app="foo"}[3m]) / 2)`, true},
-		{`label_replace(count_over_time({app="foo"}[3m]), "dst", "$1", "app", "(.*)")`, true},
-
-		// The inner vector aggregation is pushed down, and the outer one runs on its result.
-		{`max(sum by (app) (count_over_time({app="foo"}[3m])))`, true},
-		{`topk(2, sum by (app) (rate({app="foo"}[3m])))`, true},
-
-		{`sum(count_over_time({app="foo"}[3m])) / sum(count_over_time({app="foo"}[3m] offset 1h))`, true},
-		{`2 * sum by (app) (count_over_time({app="foo"}[3m]))`, true},
-
-		// The pushed down vector aggregation is not the one that merges the downstream queries.
-		{`max(count_over_time({app="foo"}[3m]))`, false},
-		{`min by (app) (bytes_over_time({app="foo"}[3m]))`, false},
-		{`avg(rate({app="foo"}[3m]))`, false},
-		{`avg by (app) (sum_over_time({app="foo"} | unwrap bar [3m]))`, false},
-		{`sum(max_over_time({app="foo"} | unwrap bar [3m]))`, false},
-		{`sum by (app) (min_over_time({app="foo"} | unwrap bar [3m]))`, false},
-		{`max(min_over_time({app="foo"} | unwrap bar [3m]))`, false},
-		{`avg(max_over_time({app="foo"} | unwrap bar [3m]))`, false},
-		{`max(count_over_time({app="foo"} | logfmt [3m]))`, false},
-		{`stddev(count_over_time({app="foo"}[3m])) * 2`, false},
-		{`bottomk(2, count_over_time({app="foo"}[3m])) * 2`, false},
-		{`sum(max by (app) (count_over_time({app="foo"}[3m])))`, false},
-		{`sum(count_over_time({app="foo"}[3m])) / max(count_over_time({app="foo"}[3m]))`, false},
-
-		// label_replace can change the labels that the pushed down vector aggregation groups by.
-		{`sum by (dst) (label_replace(count_over_time({app="foo"}[3m]), "dst", "$1", "app", "(.*)"))`, false},
-
-		// The mapper does not split ranges that fit in the split interval.
-		{`max(count_over_time({app="foo"}[1m]))`, false},
-	} {
-		t.Run(tc.expr, func(t *testing.T) {
-			rvm, err := NewRangeMapper(time.Minute, nilRangeMetrics, NewMapperStats())
-			require.NoError(t, err)
-
-			noop, mappedExpr, err := rvm.ParseExact(syntax.MustParseExpr(tc.expr))
-			require.NoError(t, err)
-			require.Equal(t, !tc.mapped, noop)
-			if !tc.mapped {
-				require.Equal(t, syntax.MustParseExpr(tc.expr).String(), mappedExpr.String())
-			}
-		})
-	}
-}
-
-func Test_ParseExact_SplittableRangeVectorOp(t *testing.T) {
-	rvm, err := NewRangeMapper(time.Minute, nilRangeMetrics, NewMapperStats())
-	require.NoError(t, err)
-
-	for op := range splittableRangeVectorOp {
-		expr := &syntax.RangeAggregationExpr{
-			Left: &syntax.LogRangeExpr{
-				Left:     syntax.MustParseExpr(`{app="foo"}`).(syntax.LogSelectorExpr),
-				Interval: 3 * time.Minute,
-			},
-			Operation: op,
-		}
-		require.True(t, rvm.mapsExactly(expr, nil), "list %s in mapsExactly", op)
 	}
 }
 

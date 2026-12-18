@@ -181,3 +181,28 @@ eval instant at 60s approx_topk(1.5, sum by (app, pod) (count_over_time({app=~"f
   expect fail msg: invalid parameter
 eval instant at 60s approx_topk(sum by (app, pod) (count_over_time({app=~"foo|bar"} |~".+bar" [1m])))
   expect fail msg: parameter required
+
+# label_replace() inside a vector aggregation.
+clear
+load
+  {app="a"}     "x" @ 10s
+  {app="a"}     "x" @ 12s
+  {app="a"}     "x" @ 14s
+  {app="a"}     "x" @ 30s
+  {app="b"}     "x" @ 30s
+  {app="b"}     "x" @ 32s
+  {app="b"}     "x" @ 34s
+  {app="b"}     "x" @ 50s
+  {app="b"}     "x" @ 52s
+  {app="noise"} "x" @ 30s
+
+eval instant at 60s sum by (dst) (label_replace(count_over_time({app=~"a|b"}[1m]), "dst", "$1", "app", "(.*)"))
+  {dst="a"} 4
+  {dst="b"} 5
+eval range from 60s to 120s step 60s sum by (dst) (label_replace(count_over_time({app=~"a|b"}[1m]), "dst", "$1", "app", "(.*)")) # non-overlapping
+  {dst="a"} 4 _
+  {dst="b"} 5 _
+eval instant at 60s sum(label_replace(count_over_time({app=~"a|b"}[1m]) / 2, "dst", "$1", "app", "(.*)"))
+  {} 4.5
+eval range from 60s to 120s step 60s sum(label_replace(count_over_time({app=~"a|b"}[1m]) / 2, "dst", "$1", "app", "(.*)"))      # non-overlapping
+  {} 4.5 _

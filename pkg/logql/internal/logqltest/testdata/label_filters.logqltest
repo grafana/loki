@@ -1163,9 +1163,6 @@ eval instant at 60s sum by (__error__) (count_over_time({app="a"} | logfmt | too
   {__error__="LabelFilterErr"} 3
   {} 2
 eval instant at 60s max by (__error__) (count_over_time({app="a"} | logfmt | took > 1s | __error__=~".*" [1m]))
-  # RangeMapper pushes max down into each split part, which gives the wrong value.
-  skip values-comparison on "query-frontend + query-scheduler (no sharding, split, timestamp-first)"
-  skip values-comparison on "query-frontend + query-scheduler (sharding, split, timestamp-first)"
   {__error__="LabelFilterErr"} 3
   {} 2
 # A converting filter cannot read __error__ or __error_details__ and is rejected at
