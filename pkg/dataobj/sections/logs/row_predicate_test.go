@@ -1,6 +1,7 @@
 package logs
 
 import (
+	"math"
 	"slices"
 	"testing"
 	"time"
@@ -212,6 +213,18 @@ func TestNewTimeRangesRowPredicate(t *testing.T) {
 		})
 
 		require.Equal(t, []dataset.Int64Range{{Start: nanos(40), End: nanos(50)}}, slices.Collect(predicate.ranges.Iter()))
+	})
+
+	t.Run("clamps times outside the int64 nanosecond range to the nearest bound", func(t *testing.T) {
+		predicate := NewTimeRangesRowPredicate([]TimeRange{
+			{Start: time.Time{}, End: at(10)},
+			{Start: at(20), End: time.Date(3000, 1, 1, 0, 0, 0, 0, time.UTC)},
+		})
+
+		require.Equal(t, []dataset.Int64Range{
+			{Start: math.MinInt64, End: nanos(10)},
+			{Start: nanos(20), End: math.MaxInt64},
+		}, slices.Collect(predicate.ranges.Iter()))
 	})
 
 	t.Run("leaves the caller's slice unchanged", func(t *testing.T) {

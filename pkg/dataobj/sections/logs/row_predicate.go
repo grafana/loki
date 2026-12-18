@@ -1,6 +1,7 @@
 package logs
 
 import (
+	"math"
 	"time"
 
 	"github.com/grafana/loki/v3/pkg/dataobj/internal/dataset"
@@ -105,10 +106,27 @@ func (LogMessageFilterRowPredicate) isRowPredicate() {}
 type TimeRange struct{ Start, End time.Time }
 
 // NewTimeRangesRowPredicate returns a [TimeRangesRowPredicate] for ranges.
+//
+// A time that int64 nanoseconds cannot represent (before the year 1678 or
+// after the year 2262) clamps to the nearest representable time.
 func NewTimeRangesRowPredicate(ranges []TimeRange) TimeRangesRowPredicate {
 	nanos := make([]dataset.Int64Range, len(ranges))
 	for i, r := range ranges {
-		nanos[i] = dataset.Int64Range{Start: r.Start.UnixNano(), End: r.End.UnixNano()}
+		nanos[i] = dataset.Int64Range{Start: clampedUnixNano(r.Start), End: clampedUnixNano(r.End)}
 	}
 	return TimeRangesRowPredicate{ranges: dataset.NewInt64RangeSet(nanos)}
+}
+
+// clampedUnixNano is like [time.Time.UnixNano], but returns the nearest int64
+// bound for a time outside the int64 nanosecond range, where UnixNano is
+// undefined.
+func clampedUnixNano(t time.Time) int64 {
+	switch {
+	case t.Before(time.Unix(0, math.MinInt64)):
+		return math.MinInt64
+	case t.After(time.Unix(0, math.MaxInt64)):
+		return math.MaxInt64
+	default:
+		return t.UnixNano()
+	}
 }
