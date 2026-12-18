@@ -527,7 +527,7 @@ func TestEngine_HistogramIsNotAResult(t *testing.T) {
 
 	for name, rangeQuery := range map[string]bool{"range": true, "instant": false} {
 		t.Run(name, func(t *testing.T) {
-			expr, err := syntax.ParseExprWithoutValidation(`sum by (app) (histogram_over_time({app="a"} | logfmt | unwrap duration [1m]))`)
+			expr, err := syntax.ParseExprWithoutValidation(`label_replace(histogram_over_time({app="a"} | logfmt | unwrap duration [1m]), "x", "$1", "app", "(.*)")`)
 			require.NoError(t, err)
 
 			var params Params
