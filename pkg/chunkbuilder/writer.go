@@ -18,9 +18,11 @@ type chunkWriter interface {
 	PutChunks(ctx context.Context, chunks []chunk.Chunk) error
 }
 
-// A periodWriter uploads each chunk with the chunk client of its schema
-// period. A chunk never spans two periods, since the builder finalizes a chunk
-// before an entry of another period.
+// A periodWriter uploads each chunk with the chunk client of every schema
+// period that it overlaps, as the ingesters' store puts a chunk in each. The
+// builder finalizes a chunk before an entry of another period, but encoding
+// rounds its through up to the millisecond, which can be the start of the
+// next period, whose index tables then hold the chunk too.
 type periodWriter struct {
 	// starts holds the start of each period in ascending order, and clients
 	// the client of each.
@@ -59,27 +61,22 @@ func (w *periodWriter) clientFor(from model.Time) (int, error) {
 	return i, nil
 }
 
-// PutChunks implements chunkWriter. It keeps the order of the chunks.
+// PutChunks implements chunkWriter. It uploads the chunks in order, each with
+// the client of every period from the one that holds its from to the last
+// that starts at or before its through, as the ingesters' store does.
 func (w *periodWriter) PutChunks(ctx context.Context, chunks []chunk.Chunk) error {
-	for start := 0; start < len(chunks); {
-		i, err := w.clientFor(chunks[start].From)
+	for i := range chunks {
+		first, err := w.clientFor(chunks[i].From)
 		if err != nil {
 			return err
 		}
-		end := start + 1
-		for ; end < len(chunks); end++ {
-			j, err := w.clientFor(chunks[end].From)
-			if err != nil {
+		through := max(chunks[i].Through, chunks[i].From)
+		last := sort.Search(len(w.starts), func(j int) bool { return w.starts[j] > through }) - 1
+		for k := first; k <= last; k++ {
+			if err := w.clients[k].PutChunks(ctx, chunks[i:i+1]); err != nil {
 				return err
 			}
-			if j != i {
-				break
-			}
 		}
-		if err := w.clients[i].PutChunks(ctx, chunks[start:end]); err != nil {
-			return err
-		}
-		start = end
 	}
 	return nil
 }

@@ -23,6 +23,7 @@ func TestPeriodWriter(t *testing.T) {
 	}
 
 	t.Run("uploads each chunk with the client of its period, in order", func(t *testing.T) {
+		v13.puts, v14.puts = nil, nil
 		w, err := newPeriodWriter(schemaCfg, clients)
 		require.NoError(t, err)
 
@@ -33,12 +34,26 @@ func TestPeriodWriter(t *testing.T) {
 			chunkFrom(time.Date(2023, 12, 30, 0, 0, 0, 0, time.UTC)),
 		}
 		require.NoError(t, w.PutChunks(context.Background(), chunks))
-		require.Equal(t, [][]chunk.Chunk{chunks[0:2], chunks[3:4]}, v13.puts)
+		require.Equal(t, [][]chunk.Chunk{chunks[0:1], chunks[1:2], chunks[3:4]}, v13.puts)
 		require.Equal(t, [][]chunk.Chunk{chunks[2:3]}, v14.puts)
 
 		w.stop()
 		require.True(t, v13.stopped)
 		require.True(t, v14.stopped)
+	})
+
+	t.Run("uploads a chunk whose through is the start of the next period with both clients", func(t *testing.T) {
+		v13.puts, v14.puts = nil, nil
+		w, err := newPeriodWriter(schemaCfg, clients)
+		require.NoError(t, err)
+		boundary := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
+		across := chunkFrom(boundary.Add(-time.Hour))
+		across.Through = model.TimeFromUnixNano(boundary.UnixNano())
+		before := chunkFrom(boundary.Add(-time.Hour))
+		before.Through = model.TimeFromUnixNano(boundary.Add(-time.Millisecond).UnixNano())
+		require.NoError(t, w.PutChunks(context.Background(), []chunk.Chunk{across, before}))
+		require.Equal(t, [][]chunk.Chunk{{across}, {before}}, v13.puts)
+		require.Equal(t, [][]chunk.Chunk{{across}}, v14.puts, "the next period's index tables hold it, so its store must too")
 	})
 
 	t.Run("fails for a chunk before the first period", func(t *testing.T) {
