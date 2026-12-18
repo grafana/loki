@@ -23,9 +23,12 @@ type Limits interface {
 	MaxQuerySeries(userID string) int
 	MaxEntriesLimitPerQuery(context.Context, string) int
 	MinShardingLookback(string) time.Duration
-	// DataObjQueryStartTime returns the time from which the tenant reads stream-first metric queries
-	// from data objects. The zero time turns data-object reads off for the tenant.
-	DataObjQueryStartTime(userID string) time.Time
+	// DataObjReadStart returns the time, inclusive, from which the tenant reads stream-first
+	// metric queries from data objects. now is the current time.
+	//
+	// The result is never before now minus the tenant's retention period, when that period is
+	// above 0. The zero time turns data-object reads off for the tenant.
+	DataObjReadStart(userID string, now time.Time) time.Time
 	// TSDBMaxQueryParallelism returns the limit to the number of split queries the
 	// frontend will process in parallel for TSDB queries.
 	TSDBMaxQueryParallelism(context.Context, string) int
