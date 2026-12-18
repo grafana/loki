@@ -7,8 +7,6 @@ aliases:
 weight: 200
 keywords:
   - helm 
-  - scalable
-  - simple-scalable
   - installation
 ---
 

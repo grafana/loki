@@ -19,7 +19,7 @@ Keep these items in mind when setting up your load test for the target cluster.
 microservices mode. For more information, refer to [Deployment modes](https://grafana.com/docs/loki/<LOKI_VERSION>/get-started/deployment-modes/).
 
   {{< admonition type="note" >}}
-  Simple Scalable Deployment (SSD) mode is deprecated and will be removed in Loki 4.0. HA monolithic mode is the recommended replacement for most SSD use cases.
+  Simple Scalable Deployment (SSD) mode was removed in Loki 4.0. HA monolithic mode is the recommended replacement for most SSD use cases.
   {{< /admonition >}}
 
 - Quantity of component instances. This aids in predicting the need
