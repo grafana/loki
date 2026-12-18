@@ -308,13 +308,21 @@ func (c *IndexClient) GetShards(ctx context.Context, userID string, from, throug
 	// TODO(owen-d): perf, this is expensive :(
 	var mtx sync.Mutex
 
+	matchers, shard, err := cleanMatchers(predicate.Matchers...)
+	if err != nil {
+		return nil, err
+	}
+	if shard == nil {
+		shard = v1.FullBounds
+	}
+
 	m := make(map[model.Fingerprint]index.ChunkMetas, 1024)
-	if err := c.idx.ForSeries(ctx, userID, v1.FullBounds, from, through, func(_ labels.Labels, fp model.Fingerprint, chks []index.ChunkMeta) (stop bool) {
+	if err := c.idx.ForSeries(ctx, userID, shard, from, through, func(_ labels.Labels, fp model.Fingerprint, chks []index.ChunkMeta) (stop bool) {
 		mtx.Lock()
 		m[fp] = append(m[fp], chks...)
 		mtx.Unlock()
 		return false
-	}, predicate.Matchers...); err != nil {
+	}, matchers...); err != nil {
 		return nil, err
 	}
 

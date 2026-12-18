@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"slices"
+	"sort"
 	"time"
 
 	"github.com/go-kit/log/level"
@@ -21,6 +22,7 @@ import (
 	"github.com/grafana/loki/v3/pkg/storage/config"
 	"github.com/grafana/loki/v3/pkg/storage/stores/index/seriesvolume"
 	"github.com/grafana/loki/v3/pkg/storage/stores/shipper/indexshipper/tsdb/index"
+	"github.com/grafana/loki/v3/pkg/storage/stores/shipper/indexshipper/tsdb/sharding"
 )
 
 // tablePart is the part of a request that reads one index table.
@@ -125,6 +127,16 @@ func (s *GatewayClient) doOnIndexOwners(
 	return s.tryAddrs(tenantID, addrs, maxRetries, callback)
 }
 
+// maxRetries is the number of retries of a request of operation op. the
+// GetShards limit of 2 is to preserve the legacy behavior when not configured.
+func (s *GatewayClient) maxRetries(op string) int {
+	if op == "GetShards" && s.cfg.MaxRetries < 0 {
+		return 2
+	}
+	return s.cfg.MaxRetries
+}
+
+// fanOutRequest is the range and fingerprint filter of a request to fan out.
 type fanOutRequest struct {
 	op               string
 	from, through    model.Time
@@ -206,7 +218,7 @@ func fanOut[T any](
 			if err := gctx.Err(); err != nil {
 				return err
 			}
-			return s.doOnIndexOwners(tenantID, p.Table, p.Shard, s.cfg.MaxRetries, func(client logproto.IndexGatewayClient) error {
+			return s.doOnIndexOwners(tenantID, p.Table, p.Shard, s.maxRetries(op), func(client logproto.IndexGatewayClient) error {
 				r, err := call(gctx, client, p)
 				if err != nil {
 					return err
@@ -259,6 +271,137 @@ func narrowMatchers(matchers []*labels.Matcher, filter *logql.Shard, shard index
 	return syntax.MatchersString(kept)
 }
 
+func (s *GatewayClient) getShardsFromSizing(ctx context.Context, in *logproto.ShardsRequest, shardFactor int) (res *logproto.ShardsResponse, ok bool, err error) {
+	var queries []string
+	if shardFactor > 1 {
+		for _, shard := range IndexShards(shardFactor) {
+			query, err := withShardMatcher(in.Query, shard)
+			if err != nil {
+				return nil, false, err
+			}
+			queries = append(queries, query)
+		}
+	}
+
+	// Sizing starts with the full fingerprint range. Each query
+	// carries its own shard matcher.
+	req := fanOutRequest{op: "GetShards", from: in.From, through: in.Through, rawMatchers: syntax.EmptyMatchers}
+	resps, _, err := fanOut(ctx, s, req, func(ctx context.Context, client logproto.IndexGatewayClient, p requestPart) (*logproto.ShardsResponse, error) {
+		part := *in
+		part.From, part.Through, part.StreamSizing = p.From, p.Through, true
+		if queries != nil {
+			part.Query = queries[p.Shard.Shard]
+		}
+		return receiveShards(ctx, client, &part)
+	})
+	if err != nil {
+		return nil, false, err
+	}
+	if res, ok := planShards(in, resps); ok {
+		return res, true, nil
+	}
+
+	s.fanoutMetrics.getShardsFallbacks.Inc()
+	if shardFactor > 1 {
+		return nil, false, errors.New("index gateway returned no shard sizing")
+	}
+	return nil, false, nil
+}
+
+// withShardMatcher returns query with the shard label (astmapper.ShardLabel)
+// set to shard on its stream selector. GetShards queries have a single
+// selector.
+func withShardMatcher(query string, shard index.ShardAnnotation) (string, error) {
+	expr, err := syntax.ParseExpr(query)
+	if err != nil {
+		return "", err
+	}
+	matcher := labels.MustNewMatcher(labels.MatchEqual, astmapper.ShardLabel, shard.String())
+	var selectors int
+	expr.Walk(func(e syntax.Expr) bool {
+		if m, ok := e.(*syntax.MatchersExpr); ok {
+			selectors++
+			m.AppendMatchers([]*labels.Matcher{matcher})
+		}
+		return true
+	})
+	if selectors != 1 {
+		return "", fmt.Errorf("GetShards per shard needs a query with exactly one stream selector, got %d: %s", selectors, query)
+	}
+	return expr.String(), nil
+}
+
+// planShards combines sizing from tables and fingerprint shards into one query
+// shard plan. It counts each chunk ref once, even when a chunk spans midnight,
+// and builds chunk groups only when every part returns all its refs.
+// It returns ok=false if any part omits sizing.
+func planShards(in *logproto.ShardsRequest, resps []*logproto.ShardsResponse) (*logproto.ShardsResponse, bool) {
+	var (
+		duration         int64
+		haveAllChunkRefs = len(resps) > 0
+		chunks           int
+	)
+	for _, r := range resps {
+		if r.Sizing == nil {
+			return nil, false
+		}
+		duration += r.Statistics.Index.ShardsDuration
+		haveAllChunkRefs = haveAllChunkRefs && r.Sizing.HasAllChunkRefs
+		chunks += len(r.Sizing.Chunks)
+	}
+
+	seen := make(map[logproto.ChunkRef]struct{}, chunks)
+	refs := make([]logproto.ChunkRefWithSizingInfo, 0, chunks)
+	for _, r := range resps {
+		for _, c := range r.Sizing.Chunks {
+			if _, ok := seen[c.Ref]; ok {
+				continue
+			}
+			seen[c.Ref] = struct{}{}
+			refs = append(refs, logproto.ChunkRefWithSizingInfo{ChunkRef: c.Ref, KB: c.Kb, Entries: c.Entries})
+		}
+	}
+
+	totals := make(map[model.Fingerprint]sharding.SizedFP, min(len(refs), 1024))
+	addChunkTotals(totals, refs)
+	// The stream totals exclude chunks sent as refs.
+	for _, r := range resps {
+		for _, st := range r.Sizing.Streams {
+			x := totals[st.Fingerprint]
+			x.Fp = st.Fingerprint
+			x.Stats.Chunks += st.Chunks
+			x.Stats.Entries += st.Entries
+			x.Stats.Bytes += st.Bytes
+			totals[st.Fingerprint] = x
+		}
+	}
+	out := &logproto.ShardsResponse{Shards: shardsForTotals(totals, in.TargetBytesPerShard)}
+	if haveAllChunkRefs && len(refs) > 0 {
+		sort.Slice(refs, func(i, j int) bool { return refs[i].Less(refs[j].ChunkRef) })
+		out.ChunkGroups = chunkGroupsForShards(out.Shards, refs)
+	}
+	for _, x := range totals {
+		out.Statistics.Index.TotalChunks += int64(x.Stats.Chunks)
+	}
+	out.Statistics.Index.PostFilterChunks = out.Statistics.Index.TotalChunks
+	out.Statistics.Index.TotalStreams = int64(len(totals))
+	out.Statistics.Index.ShardsDuration = duration
+	return out, true
+}
+
+// spansIndexTables reports whether the inclusive interval touches multiple daily tables.
+func spansIndexTables(from, through model.Time) bool {
+	const period = model.Time(config.ObjectStorageIndexRequiredPeriod / time.Millisecond)
+	tableNumber := func(t model.Time) model.Time {
+		n := t / period
+		if t%period < 0 {
+			n-- // Round down for timestamps before the Unix epoch.
+		}
+		return n
+	}
+	return tableNumber(from) != tableNumber(through)
+}
+
 // mergeChunkRefResponses concatenates the chunk refs of resps, dropping
 // duplicates: a chunk that spans midnight is indexed in both tables. Stats are
 // summed, with TotalChunks and PostFilterChunks corrected for the dropped
@@ -275,15 +418,6 @@ func mergeChunkRefResponses(resps []*logproto.GetChunkRefResponse) *logproto.Get
 	}
 
 	out := &logproto.GetChunkRefResponse{Refs: make([]*logproto.ChunkRef, 0, total)}
-	const tablePeriod = model.Time(config.ObjectStorageIndexRequiredPeriod / time.Millisecond)
-	tableNumber := func(t model.Time) model.Time {
-		n := t / tablePeriod
-		if t%tablePeriod < 0 {
-			n-- // Round down for timestamps before the Unix epoch.
-		}
-		return n
-	}
-
 	seen := make(map[logproto.ChunkRef]struct{})
 	var duplicates int64
 	for _, r := range resps {
@@ -291,7 +425,7 @@ func mergeChunkRefResponses(resps []*logproto.GetChunkRefResponse) *logproto.Get
 		for _, ref := range r.Refs {
 			// TSDB deduplicates within each table. Only refs that cross an
 			// inclusive table boundary can also appear in another response.
-			if tableNumber(ref.From) != tableNumber(ref.Through) {
+			if spansIndexTables(ref.From, ref.Through) {
 				if _, ok := seen[*ref]; ok {
 					duplicates++
 					continue
