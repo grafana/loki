@@ -5,11 +5,14 @@ import (
 	"errors"
 	"io"
 	"io/fs"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/minio/minio-go/v7"
+	pkgerrors "github.com/pkg/errors"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/stretchr/testify/require"
 	"github.com/thanos-io/objstore"
@@ -122,6 +125,20 @@ func TestGetAndReplace(t *testing.T) {
 		require.True(t, IsConditionalWriteConflict(err), "got error %v", err)
 		require.Zero(t, sumMetric(t, reg, "objstore_bucket_operation_failures_total"))
 		require.Positive(t, sumMetric(t, reg, "objstore_bucket_operations_total"))
+	})
+
+	t.Run("returns a conflict and does not count it as a bucket failure when S3 rejects the write with ConditionalRequestConflict", func(t *testing.T) {
+		reg := prometheus.NewRegistry()
+		inner := objstore.NewInMemBucket()
+		require.NoError(t, inner.Upload(t.Context(), "obj", strings.NewReader("old")))
+		s3Conflict := pkgerrors.Wrap(minio.ErrorResponse{Code: "ConditionalRequestConflict", StatusCode: http.StatusConflict}, "upload s3 object")
+		bkt := objstore.WrapWithMetrics(&failingUploadBucket{Bucket: inner, err: s3Conflict}, reg, "test")
+
+		err := GetAndReplace(t.Context(), bkt, "obj", appendSuffix("+new"))
+		require.ErrorIs(t, err, errObjectChanged)
+		require.True(t, IsConditionalWriteConflict(err), "got error %v", err)
+		require.Zero(t, sumMetric(t, reg, "objstore_bucket_operation_failures_total"))
+		require.Equal(t, "old", readObject(t, inner, "obj"))
 	})
 
 	t.Run("counts a read error as a bucket failure", func(t *testing.T) {
@@ -305,6 +322,16 @@ type failingGetBucket struct {
 
 func (b *failingGetBucket) Get(context.Context, string) (io.ReadCloser, error) {
 	return nil, b.err
+}
+
+// failingUploadBucket returns err from every Upload call without a write.
+type failingUploadBucket struct {
+	objstore.Bucket
+	err error
+}
+
+func (b *failingUploadBucket) Upload(context.Context, string, io.Reader, ...objstore.ObjectUploadOption) error {
+	return b.err
 }
 
 // unversionedBucket returns object attributes without a version.

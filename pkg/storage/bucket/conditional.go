@@ -16,12 +16,19 @@ import (
 // It recognizes the conflicts that GetAndReplace reports for any bucket, and
 // the conflict errors of the S3 and GCS clients.
 func IsConditionalWriteConflict(err error) bool {
+	return errors.Is(err, errObjectChanged) || isStoreConflict(err)
+}
+
+// isStoreConflict reports whether err is an error of the S3 or GCS client that
+// rejects a conditional write.
+//
+// It accepts more errors than the IsConditionNotMetErr method of these
+// buckets. S3 also rejects a conditional write with a 409
+// ConditionalRequestConflict while another conditional write to the same key
+// runs. Some S3-compatible stores send a 412 with another error code.
+func isStoreConflict(err error) bool {
 	if err == nil {
 		return false
-	}
-
-	if errors.Is(err, errObjectChanged) {
-		return true
 	}
 
 	if s3Err, ok := errors.AsType[minio.ErrorResponse](err); ok {

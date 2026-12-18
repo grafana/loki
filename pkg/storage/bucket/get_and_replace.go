@@ -105,7 +105,8 @@ func GetAndReplace(ctx context.Context, bkt objstore.Bucket, name string, replac
 }
 
 // isConditionNotMet reports whether err is an upload that bkt rejected
-// because its condition did not hold.
+// because its condition did not hold. It also accepts the conflict errors of
+// the S3 and GCS clients that the IsConditionNotMetErr method of bkt misses.
 //
 // The filesystem bucket also reports fs.ErrExist as a failed condition. It
 // returns that error when the swap file of another upload exists. A crashed
@@ -113,7 +114,7 @@ func GetAndReplace(ctx context.Context, bkt objstore.Bucket, name string, replac
 // operator removes it. That error must not look like a conflict, so that
 // callers log its cause.
 func isConditionNotMet(bkt objstore.Bucket, err error) bool {
-	return err != nil && bkt.IsConditionNotMetErr(err) && !errors.Is(err, fs.ErrExist)
+	return err != nil && !errors.Is(err, fs.ErrExist) && (bkt.IsConditionNotMetErr(err) || isStoreConflict(err))
 }
 
 // readForReplace returns the stored object at name, or nil if no object is
