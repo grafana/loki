@@ -3,6 +3,7 @@ package worker
 import (
 	"context"
 	"fmt"
+	"io"
 	"net/http"
 	"reflect"
 	"strings"
@@ -179,7 +180,8 @@ func (sp *schedulerProcessor) querierLoop(c schedulerpb.SchedulerForQuerier_Quer
 			sp.metrics.inflightRequests.Dec()
 			// Report back to scheduler that processing of the query has finished.
 			if err := c.Send(&schedulerpb.QuerierToScheduler{}); err != nil {
-				if util.IsConnCanceled(err) {
+				// io.EOF means the scheduler already ended the stream, Recv reports the real status.
+				if util.IsConnCanceled(err) || errors.Is(err, io.EOF) {
 					level.Debug(logger).Log("msg", "error notifying scheduler about finished query", "err", err, "addr", address)
 				} else {
 					level.Error(logger).Log("msg", "error notifying scheduler about finished query", "err", err, "addr", address)
@@ -303,6 +305,11 @@ func runPoolWithBackoff(
 
 		if err = f(c); err != nil {
 			errs.Add(err)
+
+			// the query was cancelled, a health check now would fail and evict a good client.
+			if ctx.Err() != nil {
+				return
+			}
 
 			// copied from dskit. I'm assuming we need an org_id here.
 			hCtx := user.InjectOrgID(ctx, "0")
