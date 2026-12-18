@@ -341,6 +341,62 @@ func TestDataObjResolve(t *testing.T) {
 	})
 }
 
+func TestOutsideDataObjRange(t *testing.T) {
+	insideStart, insideEnd := dataObjRoutingNow.Add(-24*time.Hour), dataObjRoutingNow.Add(-12*time.Hour)
+	lagStart, lagEnd := dataObjRoutingNow.Add(-2*time.Hour), dataObjRoutingNow.Add(-time.Hour)
+
+	outside := func(limits fakeLimits, tenants []string, query string, start, end time.Time) bool {
+		return OutsideDataObjRange(true, dataObjRoutingLag, limits, tenants, syntax.MustParseExpr(query), start, end, func() time.Time { return dataObjRoutingNow })
+	}
+
+	t.Run("reports false when the read window overlaps the data-object range", func(t *testing.T) {
+		require.False(t, outside(dataObjTenantLimits("1"), []string{"1"}, `count_over_time({app="a"}[1m])`, insideStart, insideEnd))
+	})
+
+	t.Run("reports true when the read window is inside the storage lag", func(t *testing.T) {
+		require.True(t, outside(dataObjTenantLimits("1"), []string{"1"}, `count_over_time({app="a"}[1m])`, lagStart, lagEnd))
+	})
+
+	t.Run("reports true when none of the range vectors overlaps the data-object range", func(t *testing.T) {
+		query := `count_over_time({app="a"}[1m] offset 100h) + count_over_time({app="a"}[1m] offset 200h)`
+
+		require.True(t, outside(dataObjTenantLimits("1"), []string{"1"}, query, insideStart, insideEnd))
+	})
+
+	t.Run("reports false when one of the range vectors overlaps the data-object range", func(t *testing.T) {
+		const outsideVector = `count_over_time({app="a"}[1m] offset 1w)`
+		const insideVector = `count_over_time({app="a"}[1m])`
+
+		for _, query := range []string{outsideVector + " / " + insideVector, insideVector + " / " + outsideVector} {
+			t.Run(query, func(t *testing.T) {
+				require.False(t, outside(dataObjTenantLimits("1"), []string{"1"}, query, insideStart, insideEnd))
+			})
+		}
+	})
+
+	t.Run("reports false for a tenant that turns stream-first off, even when the read window is outside the range", func(t *testing.T) {
+		limits := dataObjTenantLimits("1")
+		limits.streamFirstEnabled["1"] = false
+
+		require.False(t, outside(limits, []string{"1"}, `count_over_time({app="a"}[1m])`, lagStart, lagEnd))
+	})
+
+	t.Run("reports false for a tenant without a data-object read start, even when the read window is outside the range", func(t *testing.T) {
+		limits := dataObjTenantLimits("1")
+		delete(limits.dataObjReadStart, "1")
+
+		require.False(t, outside(limits, []string{"1"}, `count_over_time({app="a"}[1m])`, lagStart, lagEnd))
+	})
+
+	t.Run("reports false for an expression with no range vector, even when the request is outside the range", func(t *testing.T) {
+		for _, query := range []string{`vector(1)`, `{app="a"} |= "x"`} {
+			t.Run(query, func(t *testing.T) {
+				require.False(t, outside(dataObjTenantLimits("1"), []string{"1"}, query, lagStart, lagEnd))
+			})
+		}
+	})
+}
+
 func TestDataObjAnyPrefers(t *testing.T) {
 	cfg := Config{DataObjEnabled: true, DataObjStorageLag: dataObjRoutingLag, now: func() time.Time { return dataObjRoutingNow }}
 	limits := dataObjTenantLimits("1")
