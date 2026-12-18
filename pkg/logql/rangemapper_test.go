@@ -1856,29 +1856,104 @@ func Test_SplitRangeVectorMapping(t *testing.T) {
 			)`,
 			3,
 		},
+		// label_replace() keeps its labels: by (dst) pushes down by (dst, app), so it still reads app.
 		{
 			`sum by (dst) (label_replace(count_over_time({app="foo"}[3m]), "dst", "$1", "app", "(.*)"))`,
 			`sum by (dst) (
 				label_replace(
 					sum without () (
-						downstream<count_over_time({app="foo"}[1m] offset 2m0s), shard=<nil>>
-						++ downstream<count_over_time({app="foo"}[1m] offset 1m0s), shard=<nil>>
-						++ downstream<count_over_time({app="foo"}[1m]), shard=<nil>>
+						downstream<sum by (dst, app) (count_over_time({app="foo"}[1m] offset 2m0s)), shard=<nil>>
+						++ downstream<sum by (dst, app) (count_over_time({app="foo"}[1m] offset 1m0s)), shard=<nil>>
+						++ downstream<sum by (dst, app) (count_over_time({app="foo"}[1m])), shard=<nil>>
 					),
 					"dst", "$1", "app", "(.*)"
 				)
 			)`,
 			3,
 		},
+		// dst is not in the grouping, so the grouping is pushed down as it is.
+		{
+			`sum by (bar) (label_replace(count_over_time({app="foo"}[3m]), "dst", "$1", "app", "(.*)"))`,
+			`sum by (bar) (
+				label_replace(
+					sum without () (
+						downstream<sum by (bar) (count_over_time({app="foo"}[1m] offset 2m0s)), shard=<nil>>
+						++ downstream<sum by (bar) (count_over_time({app="foo"}[1m] offset 1m0s)), shard=<nil>>
+						++ downstream<sum by (bar) (count_over_time({app="foo"}[1m])), shard=<nil>>
+					),
+					"dst", "$1", "app", "(.*)"
+				)
+			)`,
+			3,
+		},
+		// An empty src is not a label, so it is not added.
+		{
+			`sum by (dst) (label_replace(count_over_time({app="foo"}[3m]), "dst", "x", "", ""))`,
+			`sum by (dst) (
+				label_replace(
+					sum without () (
+						downstream<sum by (dst) (count_over_time({app="foo"}[1m] offset 2m0s)), shard=<nil>>
+						++ downstream<sum by (dst) (count_over_time({app="foo"}[1m] offset 1m0s)), shard=<nil>>
+						++ downstream<sum by (dst) (count_over_time({app="foo"}[1m])), shard=<nil>>
+					),
+					"dst", "x", "", ""
+				)
+			)`,
+			3,
+		},
+		// without (app, bar) keeps dst, so it must keep src too: it pushes down without (bar).
+		{
+			`max without (app, bar) (label_replace(max_over_time({app="foo"} | unwrap baz [3m]), "dst", "$1", "app", "(.*)"))`,
+			`max without (app, bar) (
+				label_replace(
+					max without () (
+						downstream<max without (bar) (max_over_time({app="foo"} | unwrap baz [1m] offset 2m0s)), shard=<nil>>
+						++ downstream<max without (bar) (max_over_time({app="foo"} | unwrap baz [1m] offset 1m0s)), shard=<nil>>
+						++ downstream<max without (bar) (max_over_time({app="foo"} | unwrap baz [1m])), shard=<nil>>
+					),
+					"dst", "$1", "app", "(.*)"
+				)
+			)`,
+			3,
+		},
+		// without (dst) drops dst, so it is pushed down as it is.
+		{
+			`min without (dst) (label_replace(min_over_time({app="foo"} | unwrap baz [3m]), "dst", "$1", "app", "(.*)"))`,
+			`min without (dst) (
+				label_replace(
+					min without () (
+						downstream<min without (dst) (min_over_time({app="foo"} | unwrap baz [1m] offset 2m0s)), shard=<nil>>
+						++ downstream<min without (dst) (min_over_time({app="foo"} | unwrap baz [1m] offset 1m0s)), shard=<nil>>
+						++ downstream<min without (dst) (min_over_time({app="foo"} | unwrap baz [1m])), shard=<nil>>
+					),
+					"dst", "$1", "app", "(.*)"
+				)
+			)`,
+			3,
+		},
+		// With the pushdown, a label extractor no longer stops the split.
+		{
+			`sum(label_replace(count_over_time({app="foo"} | json [3m]), "dst", "$1", "app", "(.*)"))`,
+			`sum(
+				label_replace(
+					downstream<sum(count_over_time({app="foo"} | json [1m] offset 2m0s)), shard=<nil>>
+					++ downstream<sum(count_over_time({app="foo"} | json [1m] offset 1m0s)), shard=<nil>>
+					++ downstream<sum(count_over_time({app="foo"} | json [1m])), shard=<nil>>,
+					"dst", "$1", "app", "(.*)"
+				)
+			)`,
+			3,
+		},
+		// The pushdown goes through label_replace() and then through / 2.
 		{
 			`sum(label_replace(count_over_time({app="foo"}[3m]) / 2, "dst", "$1", "app", "(.*)"))`,
 			`sum(
 				label_replace(
 					(
 						sum without () (
-							downstream<count_over_time({app="foo"}[1m] offset 2m0s), shard=<nil>>
-							++ downstream<count_over_time({app="foo"}[1m] offset 1m0s), shard=<nil>>
-							++ downstream<count_over_time({app="foo"}[1m]), shard=<nil>>
+							downstream<sum(count_over_time({app="foo"}[1m] offset 2m0s)), shard=<nil>>
+							++ downstream<sum(count_over_time({app="foo"}[1m] offset 1m0s)), shard=<nil>>
+							++ downstream<sum(count_over_time({app="foo"}[1m])), shard=<nil>>
 						)
 					/ 2),
 					"dst", "$1", "app", "(.*)"
