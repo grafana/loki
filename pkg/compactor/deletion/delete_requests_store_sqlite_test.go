@@ -154,6 +154,24 @@ func TestDeleteRequestsStoreSQLite(t *testing.T) {
 	require.NotEqual(t, updateGenNumber2, deleteGenNumber2)
 }
 
+func TestDeleteRequestsStoreSQLite_GetDeleteRequestQueryError(t *testing.T) {
+	pool, err := sqlitex.NewPool("file::memory:?mode=memory", sqlitex.PoolOptions{PoolSize: 1})
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, pool.Close()) })
+	store := &deleteRequestsStoreSQLite{sqliteStore: &sqliteDB{connPool: pool}}
+
+	// Hold the only connection so cancellation deterministically fails the lookup.
+	conn, err := pool.Take(t.Context())
+	require.NoError(t, err)
+	defer pool.Put(conn)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	req, err := store.GetDeleteRequest(ctx, user1, "abcd1234")
+	require.ErrorIs(t, err, context.Canceled)
+	require.Empty(t, req)
+}
+
 func TestDeleteRequestsStoreSQLite_TimeRangeFiltering(t *testing.T) {
 	tc := setupStoreType(t, DeleteRequestsStoreDBTypeSQLite)
 	defer tc.store.Stop()
