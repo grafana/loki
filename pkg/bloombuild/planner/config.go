@@ -34,6 +34,10 @@ func (cfg *Config) RegisterFlagsWithPrefix(prefix string, f *flag.FlagSet) {
 }
 
 func (cfg *Config) Validate() error {
+	if cfg.PlanningInterval <= 0 {
+		return fmt.Errorf("interval must be greater than zero, got %s", cfg.PlanningInterval)
+	}
+
 	if cfg.MinTableOffset > cfg.MaxTableOffset {
 		return fmt.Errorf("min-table-offset (%d) must be less than or equal to max-table-offset (%d)", cfg.MinTableOffset, cfg.MaxTableOffset)
 	}
