@@ -1033,3 +1033,55 @@ eval range from 60s to 120s step 30s sum(count_over_time({app="foo"}[1m])) > 3  
   {} 5 _ _
 eval range from 60s to 120s step 30s sum(count_over_time({app="foo"}[1m])) > bool 3  # overlapping
   {} 1 0 0
+
+# Vector / scalar arithmetic under a vector aggregation, with data that is uneven across 20s parts.
+# a logs in (0s, 20s] and (20s, 40s]. b logs in all three 20s parts of (0s, 60s].
+clear
+load
+  {app="a"}     "v=3"   @ 5s
+  {app="a"}     "v=9"   @ 30s
+  {app="b"}     "v=1"   @ 10s
+  {app="b"}     "v=7"   @ 25s
+  {app="b"}     "v=2"   @ 50s
+  {app="noise"} "v=100" @ 30s
+
+eval instant at 60s sum(count_over_time({app=~"a|b"}[1m]) * 2)
+  {} 10                                                                                    # (2 + 3) x 2
+eval range from 40s to 60s step 20s sum(count_over_time({app=~"a|b"}[1m]) * 2)               # overlapping
+  {} 8 10
+eval range from 60s to 130s step 70s sum(count_over_time({app=~"a|b"}[1m]) * 2)              # non-overlapping
+  {} 10 _
+eval instant at 60s sum by (app) (count_over_time({app=~"a|b"}[1m]) / 2)
+  {app="a"} 1
+  {app="b"} 1.5
+eval range from 40s to 60s step 20s sum by (app) (count_over_time({app=~"a|b"}[1m]) / 2)     # overlapping
+  {app="a"} 1 1
+  {app="b"} 1 1.5
+# `+ 1` adds 1 to each series before the sum: (2 + 1) + (3 + 1) = 7, not (2 + 3) + 1 = 6.
+eval instant at 60s sum(count_over_time({app=~"a|b"}[1m]) + 1)
+  {} 7
+eval range from 40s to 60s step 20s sum(count_over_time({app=~"a|b"}[1m]) + 1)               # overlapping
+  {} 6 7
+eval instant at 60s sum(count_over_time({app=~"a|b"} | logfmt [1m]) / 2)
+  {} 2.5                                                                                   # 5 lines / 2
+eval range from 40s to 60s step 20s sum(count_over_time({app=~"a|b"} | logfmt [1m]) / 2)     # overlapping
+  {} 2 2.5
+eval instant at 60s max(max_over_time({app=~"a|b"} | regexp "v=(?P<v>[0-9]+)" | unwrap v [1m]) - 1)
+  {} 8                                                                                     # 9 - 1
+eval range from 40s to 60s step 20s max(max_over_time({app=~"a|b"} | regexp "v=(?P<v>[0-9]+)" | unwrap v [1m]) - 1)  # overlapping
+  {} 8 8
+# 10 - x reverses the order of the values: max(10 - x) is 10 - min(x).
+eval instant at 60s max(10 - min_over_time({app=~"a|b"} | regexp "v=(?P<v>[0-9]+)" | unwrap v [1m]))
+  {} 9                                                                                     # 10 - 1
+eval range from 40s to 60s step 20s max(10 - min_over_time({app=~"a|b"} | regexp "v=(?P<v>[0-9]+)" | unwrap v [1m]))  # overlapping
+  {} 9 9
+eval instant at 60s max(10 - max_over_time({app=~"a|b"} | regexp "v=(?P<v>[0-9]+)" | unwrap v [1m]))
+  {} 3                                                                                     # max(10 - 9, 10 - 7)
+eval range from 40s to 60s step 20s max(10 - max_over_time({app=~"a|b"} | regexp "v=(?P<v>[0-9]+)" | unwrap v [1m]))  # overlapping
+  {} 3 3
+eval instant at 60s min(max_over_time({app=~"a|b"} | regexp "v=(?P<v>[0-9]+)" | unwrap v [1m]) * -1)
+  {} -9
+eval range from 40s to 60s step 20s min(max_over_time({app=~"a|b"} | regexp "v=(?P<v>[0-9]+)" | unwrap v [1m]) * -1)  # overlapping
+  {} -9 -9
+eval instant at 60s sum(sort(count_over_time({app=~"a|b"}[1m])))
+  {} 5

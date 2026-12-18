@@ -681,6 +681,16 @@ func TestRangeMappingEquivalence(t *testing.T) {
 		// whose values tie, and this test compares series.
 		{`stddev(sum by (a) (count_over_time({a=~".+"}[2s]))) * 2`, time.Second},
 
+		// Pushdown through a binary operation with a literal. The factors are powers of two, so
+		// the exact comparison does not depend on rounding.
+		{`sum(count_over_time({a=~".+"}[2s]) * 2)`, time.Second},
+		{`sum by (a) (bytes_over_time({a=~".+"}[2s]) / 4)`, time.Second},
+		{`sum(count_over_time({a=~".+"} | logfmt [2s]) / 2)`, time.Second},
+		{`max(max_over_time({a=~".+"} | unwrap b [2s]) - 1)`, time.Second},
+		{`max by (a) (10 - min_over_time({a=~".+"} | unwrap b [2s]))`, time.Second},
+		{`min(-2 * max_over_time({a=~".+"} | unwrap b [2s]))`, time.Second},
+		{`sum(sort(count_over_time({a=~".+"}[2s])))`, time.Second},
+
 		// Label extraction stage
 		{`max_over_time({a=~".+"} | logfmt | unwrap line [2s]) by (a)`, time.Second},
 		{`min_over_time({a=~".+"} | logfmt | unwrap line [2s]) by (a)`, time.Second},
@@ -872,6 +882,15 @@ func TestRangeMappingEquivalenceRangeQueries(t *testing.T) {
 		`stdvar by (app) (%s)`,
 		`bottomk(2, %s)`,
 		`bottomk(2, %s) * 1`,
+		`sum(%s * 2)`,
+		`sum by (app) (%s / 4)`,
+		`sum(%s + 1)`,
+		`max(%s - 1)`,
+		`max by (app) (10 - %s)`,
+		`min(-2 * %s)`,
+		`min(%s > 3)`,
+		`sum(sort(%s))`,
+		`max by (app) (sort_desc(%s))`,
 		`max(sum by (app) (%s))`,
 		`sum(max by (app) (%s))`,
 		`label_replace(%s, "dst", "$1", "app", "(.*)")`,
