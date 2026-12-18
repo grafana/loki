@@ -138,6 +138,31 @@ func ResolveDataObj(enabled bool, storageLag time.Duration, limits DataObjLimits
 	return DataObjResolution{Outcome: DataObjOutcomeEligible, Coverage: covered / total}
 }
 
+// OutsideDataObjRange reports whether the read window of every range vector of the expression
+// misses the time range that data objects hold.
+//
+// It reports false when the expression has no range vector, because it has no read window. It also
+// reports false when a check other than the range check fails first: data objects are off, or a
+// tenant has stream-first off or no data-object read start. Those failures have their own outcome,
+// and the held range of such a tenant is not defined.
+func OutsideDataObjRange(enabled bool, storageLag time.Duration, limits DataObjLimits, tenantIDs []string, expr syntax.Expr, start, end time.Time, now func() time.Time) bool {
+	var (
+		hasRangeVector bool
+		allOutside     = true
+	)
+	expr.Walk(func(e syntax.Expr) bool {
+		left, ok := e.(*syntax.LogRangeExpr)
+		if !ok {
+			return true
+		}
+		res := dataObjResolveWindow(enabled, storageLag, limits, tenantIDs, left.Interval, left.Offset, start, end, now)
+		hasRangeVector = true
+		allOutside = allOutside && res.Outcome == DataObjOutcomeOutsideDataObjRange
+		return true
+	})
+	return hasRangeVector && allOutside
+}
+
 // dataObjAnyPrefers predicts whether a piece of a query will prefer data objects. The caller has
 // not rewritten the query yet.
 //
