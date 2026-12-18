@@ -142,7 +142,8 @@ func readLengthBytes(r io.Reader, n int) ([]byte, error) {
 	return b, nil
 }
 
-// takeBytes returns data[offset:offset+n] when those bytes are in data.
+// takeBytes returns data[offset:offset+n] with capacity n when those bytes
+// are in data, so appending cannot overwrite the following values.
 // n is not added to offset until the caller applies the returned end, and
 // the comparison does not overflow.
 func takeBytes(data []byte, offset, n int) ([]byte, int, error) {
@@ -150,5 +151,5 @@ func takeBytes(data []byte, offset, n int) ([]byte, int, error) {
 		return nil, offset, io.ErrUnexpectedEOF
 	}
 	end := offset + n
-	return data[offset:end], end, nil
+	return data[offset:end:end], end, nil
 }

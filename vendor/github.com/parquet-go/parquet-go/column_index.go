@@ -100,18 +100,34 @@ func (f *formatColumnIndex) IsDescending() bool {
 func (f *formatColumnIndex) hasNaNBounds() bool { return f.nanBounds }
 
 type FileColumnIndex struct {
-	index     *format.ColumnIndex
-	kind      Kind
-	nanBounds bool
+	index               *format.ColumnIndex
+	kind                Kind
+	nanBounds           bool
+	int96TimestampOrder bool
 }
 
-func makeFileColumnIndex(index *format.ColumnIndex, typ Type) FileColumnIndex {
+func makeFileColumnIndex(index *format.ColumnIndex, col *Column) (FileColumnIndex, bool) {
+	typ := col.Type()
 	kind := typ.Kind()
-	return FileColumnIndex{
-		index:     index,
-		kind:      kind,
-		nanBounds: floatingPageBoundsAreNaN(kind, index) || float16FormatIndexHasNaN(typ, index),
+	timestampOrder := col.usesInt96TimestampOrder()
+	if timestampOrder {
+		n := len(index.NullPages)
+		if len(index.MinValues) != n || len(index.MaxValues) != n ||
+			(len(index.NullCounts) != 0 && len(index.NullCounts) != n) {
+			return FileColumnIndex{}, false
+		}
+		for i, isNull := range index.NullPages {
+			if !isNull && !validInt96TimestampBounds(index.MinValues[i], index.MaxValues[i]) {
+				return FileColumnIndex{}, false
+			}
+		}
 	}
+	return FileColumnIndex{
+		index:               index,
+		kind:                kind,
+		nanBounds:           floatingPageBoundsAreNaN(kind, index) || float16FormatIndexHasNaN(typ, index),
+		int96TimestampOrder: timestampOrder,
+	}, true
 }
 
 func (i *FileColumnIndex) NumPages() int {
@@ -153,6 +169,13 @@ func (i *FileColumnIndex) IsAscending() bool {
 
 func (i *FileColumnIndex) IsDescending() bool {
 	return i.index.BoundaryOrder == format.Descending
+}
+
+// columnIndexUsesInt96TimestampOrder reports whether this index cannot be
+// used with the type-defined comparison used by row sorting.
+func columnIndexUsesInt96TimestampOrder(index ColumnIndex) bool {
+	idx, ok := index.(*FileColumnIndex)
+	return ok && idx.int96TimestampOrder
 }
 
 func (i *FileColumnIndex) hasNaNBounds() bool { return i.nanBounds }
@@ -449,6 +472,21 @@ func (i *baseColumnIndexer) columnIndex(minValues, maxValues [][]byte, minOrder,
 	copy(nullPages, i.nullPages)
 	nullCounts := make([]int64, len(i.nullCounts))
 	copy(nullCounts, i.nullCounts)
+	// Most indexers keep only non-null bounds so their typed order checks
+	// ignore null pages. Reinsert those pages as byte[0] for serialization.
+	if len(minValues) != len(nullPages) {
+		mins := make([][]byte, len(nullPages))
+		maxs := make([][]byte, len(nullPages))
+		for page, bound := 0, 0; page < len(nullPages); page++ {
+			if nullPages[page] {
+				mins[page], maxs[page] = []byte{}, []byte{}
+			} else {
+				mins[page], maxs[page] = minValues[bound], maxValues[bound]
+				bound++
+			}
+		}
+		minValues, maxValues = mins, maxs
+	}
 	// Truncation reslices a buffer that still holds the untruncated page
 	// bounds. The column index is retained until the file is closed, so
 	// each committed row group would otherwise pin every page's full min
@@ -518,8 +556,7 @@ func (i *booleanColumnIndexer) IndexPage(numValues, numNulls int64, min, max Val
 	if i.missingBounds {
 		return
 	}
-	i.observeBounds(numValues, numNulls, min, max)
-	if i.missingBounds {
+	if !i.observeBounds(numValues, numNulls, min, max) {
 		return
 	}
 	i.minValues = append(i.minValues, min.boolean())
@@ -558,8 +595,7 @@ func (i *int32ColumnIndexer) IndexPage(numValues, numNulls int64, min, max Value
 	if i.missingBounds {
 		return
 	}
-	i.observeBounds(numValues, numNulls, min, max)
-	if i.missingBounds {
+	if !i.observeBounds(numValues, numNulls, min, max) {
 		return
 	}
 	i.minValues = append(i.minValues, min.int32())
@@ -598,8 +634,7 @@ func (i *int64ColumnIndexer) IndexPage(numValues, numNulls int64, min, max Value
 	if i.missingBounds {
 		return
 	}
-	i.observeBounds(numValues, numNulls, min, max)
-	if i.missingBounds {
+	if !i.observeBounds(numValues, numNulls, min, max) {
 		return
 	}
 	i.minValues = append(i.minValues, min.int64())
@@ -638,8 +673,7 @@ func (i *int96ColumnIndexer) IndexPage(numValues, numNulls int64, min, max Value
 	if i.missingBounds {
 		return
 	}
-	i.observeBounds(numValues, numNulls, min, max)
-	if i.missingBounds {
+	if !i.observeBounds(numValues, numNulls, min, max) {
 		return
 	}
 	i.minValues = append(i.minValues, min.Int96())
@@ -678,8 +712,7 @@ func (i *floatColumnIndexer) IndexPage(numValues, numNulls int64, min, max Value
 	if i.missingBounds {
 		return
 	}
-	i.observeBounds(numValues, numNulls, min, max)
-	if i.missingBounds {
+	if !i.observeBounds(numValues, numNulls, min, max) {
 		return
 	}
 	i.minValues = append(i.minValues, min.float())
@@ -718,8 +751,7 @@ func (i *doubleColumnIndexer) IndexPage(numValues, numNulls int64, min, max Valu
 	if i.missingBounds {
 		return
 	}
-	i.observeBounds(numValues, numNulls, min, max)
-	if i.missingBounds {
+	if !i.observeBounds(numValues, numNulls, min, max) {
 		return
 	}
 	i.minValues = append(i.minValues, min.double())
@@ -759,8 +791,7 @@ func (i *byteArrayColumnIndexer) IndexPage(numValues, numNulls int64, min, max V
 	if i.missingBounds {
 		return
 	}
-	i.observeBounds(numValues, numNulls, min, max)
-	if i.missingBounds {
+	if !i.observeBounds(numValues, numNulls, min, max) {
 		return
 	}
 	i.minValues = plain.AppendByteArray(i.minValues, min.byteArray())
@@ -860,8 +891,7 @@ func (i *uint32ColumnIndexer) IndexPage(numValues, numNulls int64, min, max Valu
 	if i.missingBounds {
 		return
 	}
-	i.observeBounds(numValues, numNulls, min, max)
-	if i.missingBounds {
+	if !i.observeBounds(numValues, numNulls, min, max) {
 		return
 	}
 	i.minValues = append(i.minValues, min.uint32())
@@ -900,8 +930,7 @@ func (i *uint64ColumnIndexer) IndexPage(numValues, numNulls int64, min, max Valu
 	if i.missingBounds {
 		return
 	}
-	i.observeBounds(numValues, numNulls, min, max)
-	if i.missingBounds {
+	if !i.observeBounds(numValues, numNulls, min, max) {
 		return
 	}
 	i.minValues = append(i.minValues, min.uint64())

@@ -540,6 +540,13 @@ func PrefetchBloomFilters(prefetch bool) FileOption {
 // This is an option instead of enabled by default because dependents of this
 // package have historically relied on the read patterns to provide external
 // caches and achieve similar results (e.g., Tempo).
+//
+// When enabled, optional section hooks on the underlying io.ReaderAt
+// (SetMagicFooterSection, SetFooterSection, SetColumnIndexSection,
+// SetOffsetIndexSection, SetBloomFilterSection) still report each section's
+// full logical (offset, length) in the file, even though a section may be
+// served entirely from the optimistic buffer (no underlying ReadAt) or by
+// reading only the unbuffered prefix before the buffer starts.
 func OptimisticRead(enabled bool) FileOption {
 	return fileOption(func(config *FileConfig) { config.OptimisticRead = enabled })
 }

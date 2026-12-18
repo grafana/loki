@@ -2092,6 +2092,42 @@ func convertInt32ToBoolean(v Value) (Value, error) {
 	return v.convertToBoolean(v.int32() != 0), nil
 }
 
+// Only values with the physical sign bit set need this check. Avoid
+// building logical annotations in the per-value loop for built-in types.
+func isUnsignedInteger(typ Type, kind Kind) bool {
+	// Dictionary and page types wrap the storage type. Unsigned storage
+	// embeds its signed counterpart and inherits its LogicalType method.
+	switch t := typ.(type) {
+	case *indexedType:
+		typ = t.Type
+	case indexedPageType:
+		typ = t.Type
+	}
+	switch t := typ.(type) {
+	case uint32Type, uint64Type:
+		return true
+	case *intType:
+		return !t.IsSigned
+	case int32Type, int64Type, *decimalType, *dateType, *timeType, *timestampType:
+		return false
+	}
+	// Follow the file reader's annotation precedence for other Types.
+	switch t := logicalTypeValueOf(typ.LogicalType()).(type) {
+	case *format.IntType:
+		return t != nil && !t.IsSigned && (t.BitWidth == 64) == (kind == Int64)
+	case nil:
+		if ct := typ.ConvertedType(); ct != nil {
+			switch *ct {
+			case deprecated.Uint8, deprecated.Uint16, deprecated.Uint32:
+				return kind == Int32
+			case deprecated.Uint64:
+				return kind == Int64
+			}
+		}
+	}
+	return false
+}
+
 func convertInt32ToInt64(v Value) (Value, error) {
 	return v.convertToInt64(int64(v.int32())), nil
 }
@@ -2541,13 +2577,17 @@ const secondsPerDay = 24 * 60 * 60
 
 // epochDay reports days from the Unix epoch to t.
 //
-// Instants within a time.Duration of the epoch keep the historical count,
+// Instants before the epoch within a time.Duration keep the historical count,
 // int(duration.Hours())/24. That count truncates toward zero, so some
 // instants before the epoch do not land on their calendar day; those results
-// already ship and stay as they are. Instants past the Duration limits use
-// the calendar day when it fits in an int32. ok is false otherwise.
+// already ship and stay as they are. Other instants use the calendar day when
+// it fits in an int32. ok is false otherwise.
 func epochDay(t time.Time) (day int64, ok bool) {
 	sec := t.Unix()
+	if sec >= 0 {
+		day = sec / secondsPerDay
+		return day, day <= math.MaxInt32
+	}
 	// One second inside the largest Duration, so the subtraction below cannot
 	// saturate and the historical count is the one callers already observe.
 	const limit = int64(math.MaxInt64/int64(time.Second)) - 1

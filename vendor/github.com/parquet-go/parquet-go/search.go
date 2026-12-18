@@ -1,9 +1,12 @@
 package parquet
 
-// Search is like Find, but uses the default ordering of the given type. Search
-// and Find are scoped to a given ColumnChunk and find the pages within a
-// ColumnChunk which might contain the result.  See Find for more details.
+// Search is like Find, but uses the default ordering of the given type, or
+// the recorded timestamp order for an INT96 file index. Search and Find
+// find pages in a single column chunk that might contain the value.
 func Search(index ColumnIndex, value Value, typ Type) int {
+	if typ.Kind() == Int96 && columnIndexUsesInt96TimestampOrder(index) {
+		return Find(index, value, CompareNullsLast(compareInt96Timestamps))
+	}
 	// NewColumnIndex only sees the physical kind. FLOAT16 shares that kind
 	// with every other fixed-length byte array, so the NaN flag is applied
 	// here, where the logical type is known.

@@ -262,5 +262,9 @@ func (t *timestampType) ConvertValue(val Value, typ Type) (Value, error) {
 	case *dateType:
 		return convertDateToTimestamp(val, t.Unit, t.tz())
 	}
+	// Keep physical widening for TIMESTAMP, as for TIME.
+	if typ.Kind() == Int32 {
+		return convertInt32ToInt64(val)
+	}
 	return int64Type{}.ConvertValue(val, typ)
 }
