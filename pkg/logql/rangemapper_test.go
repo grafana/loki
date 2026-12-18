@@ -67,6 +67,15 @@ func Test_SplitRangeInterval(t *testing.T) {
 			2,
 		},
 		{
+			`count_over_time({app="foo"}[6s] offset -2s)`,
+			`sum without () (
+				downstream<count_over_time({app="foo"}[2s] offset 2s), shard=<nil>>
+				++ downstream<count_over_time({app="foo"}[2s]), shard=<nil>>
+				++ downstream<count_over_time({app="foo"}[2s] offset -2s), shard=<nil>>
+			)`,
+			3,
+		},
+		{
 			`rate({app="foo"}[4s] offset 1m)`,
 			`(sum without () (
 				downstream<count_over_time({app="foo"}[2s] offset 1m2s), shard=<nil>>

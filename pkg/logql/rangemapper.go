@@ -343,9 +343,7 @@ func appendDownstream(downstreams *ConcatSampleExpr, expr syntax.SampleExpr, int
 		switch concrete := e.(type) {
 		case *syntax.RangeAggregationExpr:
 			concrete.Left.Interval = interval
-			if offset != 0 {
-				concrete.Left.Offset = offset
-			}
+			concrete.Left.Offset = offset
 		}
 		return true
 	})

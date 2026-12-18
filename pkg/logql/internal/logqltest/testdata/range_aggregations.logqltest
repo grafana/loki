@@ -821,6 +821,12 @@ eval instant at 90s count_over_time({app="a"} |= "keep" [1m] offset 90s)
   {app="a"} 1
 eval range from 60s to 150s step 30s count_over_time({app="a"} |= "keep" [1m] offset 90s)
   {app="a"} _ 1 4 6
+# A negative offset shifts the window forward. At 600s the window is (560s, 620s], and the data
+# ends at 600s, so its 20s split parts hold 2, 2 and 0 lines.
+eval instant at 600s count_over_time({app="a"} |= "keep" [1m] offset -20s)
+  {app="a"} 4
+eval range from 600s to 660s step 60s count_over_time({app="a"} |= "keep" [1m] offset -20s)  # non-overlapping
+  {app="a"} 4 _
 # Longer range vector duration.
 eval instant at 300s count_over_time({app="a"} |= "keep" [5m])
   {app="a"} 30
