@@ -275,6 +275,16 @@ eval range from 40s to 80s step 20s first_over_time({app="a"} | json | drop __er
   {code="500"} 5 5 7
 eval range from 60s to 180s step 120s first_over_time({app="a"} | json | drop __error__ | unwrap v [1m]) by (code) # non-overlapping
   {code="500"} 5 _
+# Without grouping, a cleared __error__ also clears __error_details__: the line counts as a success.
+eval instant at 60s count_over_time({app="a"} | json | drop __error__ [1m])
+  {app="a", code="500", ok="1", v="5"} 1
+  {app="a", code="500", v="7"} 1
+eval range from 40s to 80s step 20s count_over_time({app="a"} | json | drop __error__ [1m])   # overlapping
+  {app="a", code="500", ok="1", v="5"} 1 1 _
+  {app="a", code="500", v="7"} 1 1 1
+eval range from 60s to 180s step 120s count_over_time({app="a"} | json | drop __error__ [1m]) # non-overlapping
+  {app="a", code="500", ok="1", v="5"} 1 _
+  {app="a", code="500", v="7"} 1 _
 # A cleared __error_details__ leaves __error__, so the query still fails.
 eval instant at 60s first_over_time({app="a"} | json | drop __error_details__ | unwrap v [1m]) by (code)
   expect fail msg: JSONParserErr
