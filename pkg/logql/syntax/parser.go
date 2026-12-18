@@ -134,7 +134,7 @@ func validateExpr(expr Expr) error {
 		// frontend and the queriers cannot carry the answer of a shard, which is
 		// a HistogramResponse and has no JSON form, so sharding histograms needs
 		// the protobuf encoding.
-		// TODO: allow it for every query once results can carry native histograms.
+		// TODO: allow it for every query once the query API can return native histograms.
 		if IsHistogramValued(e) {
 			return logqlerr.NewParseError("a histogram_over_time expression returns a histogram, which a query cannot return, read it with a histogram_* function", 0, 0)
 		}
