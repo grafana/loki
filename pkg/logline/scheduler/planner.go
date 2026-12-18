@@ -1,7 +1,9 @@
 package scheduler
 
 import (
+	"cmp"
 	"fmt"
+	"slices"
 	"sort"
 	"time"
 
@@ -10,7 +12,7 @@ import (
 )
 
 // compactionKey identifies a set of indexes that may be compacted together.
-// All seven fields must match for indexes to be grouped into a single job.
+// Every field must match for indexes to be grouped into a single job.
 // Unsharded indexes use ShardCount=0, ShardAlgorithm="", ShardValue=0.
 type compactionKey struct {
 	date              string
@@ -20,6 +22,7 @@ type compactionKey struct {
 	version           string        // resolved format version (e.g. "v1")
 	documentInterval  time.Duration // time range per document ID; zero for legacy indexes
 	documentShardBits int           // v5 document shard bits; zero is one shard
+	ngramLength       int
 }
 
 // compactionKeyFor returns the grouping key, or an error when the meta cannot
@@ -44,13 +47,17 @@ func compactionKeyFor(m store.Meta) (compactionKey, error) {
 	} else if err := logline.ValidateIndexHeader(m.Version, *m.IndexHeader); err != nil {
 		return compactionKey{}, err
 	}
-	// The key groups on the meta's layout, but the merge compares the inputs'
-	// footers. A v5 meta that records no document interval would key as 0 and
-	// group with any other such meta whatever its footer says, and the job
-	// would then fail in commonDocumentLayout on every pass — the same forever
-	// loop as an unreadable footer, so report it the same way.
+	// A v5 meta missing document_interval or ngram_length would key as 0 and
+	// fail in commonDocumentLayout on every pass, so report it as unreadable.
 	if !logline.VersionHasDocumentTable(m.Version) && m.DocumentInterval <= 0 {
 		return compactionKey{}, fmt.Errorf("meta.json records no document_interval, so its document layout cannot be grouped")
+	}
+	if err := logline.ValidateNgramLength(m.Version, m.NgramLength); err != nil {
+		return compactionKey{}, fmt.Errorf("meta.json has invalid ngram_length: %w", err)
+	}
+	var ngramLength int
+	if logline.VersionHasNgramLength(m.Version) {
+		ngramLength = m.NgramLength
 	}
 	return compactionKey{
 		date:              m.Date,
@@ -60,6 +67,7 @@ func compactionKeyFor(m store.Meta) (compactionKey, error) {
 		version:           m.Version,
 		documentInterval:  m.DocumentInterval,
 		documentShardBits: m.DocumentShardBits,
+		ngramLength:       ngramLength,
 	}, nil
 }
 
@@ -107,6 +115,19 @@ type dateGroupPlanner struct {
 	skipped int // indexes skipped because they could not be grouped under size limit
 }
 
+func compareCompactionKeys(a, b compactionKey) int {
+	return cmp.Or(
+		cmp.Compare(a.date, b.date),
+		cmp.Compare(a.version, b.version),
+		cmp.Compare(a.documentInterval, b.documentInterval),
+		cmp.Compare(a.documentShardBits, b.documentShardBits),
+		cmp.Compare(a.ngramLength, b.ngramLength),
+		cmp.Compare(a.shardCount, b.shardCount),
+		cmp.Compare(a.shardAlgorithm, b.shardAlgorithm),
+		cmp.Compare(a.shardValue, b.shardValue),
+	)
+}
+
 func newDateGroupPlanner(metas []store.Meta, maxJobSizeBytes int64) CompactionPlanner {
 	byKey, _, _ := groupByCompactionKey(metas)
 
@@ -115,25 +136,7 @@ func newDateGroupPlanner(metas []store.Meta, maxJobSizeBytes int64) CompactionPl
 	for k := range byKey {
 		keys = append(keys, k)
 	}
-	sort.Slice(keys, func(i, j int) bool {
-		ki, kj := keys[i], keys[j]
-		if ki.date != kj.date {
-			return ki.date < kj.date
-		}
-		if ki.version != kj.version {
-			return ki.version < kj.version
-		}
-		if ki.documentInterval != kj.documentInterval {
-			return ki.documentInterval < kj.documentInterval
-		}
-		if ki.shardCount != kj.shardCount {
-			return ki.shardCount < kj.shardCount
-		}
-		if ki.shardAlgorithm != kj.shardAlgorithm {
-			return ki.shardAlgorithm < kj.shardAlgorithm
-		}
-		return ki.shardValue < kj.shardValue
-	})
+	slices.SortFunc(keys, compareCompactionKeys)
 
 	var groups [][]string
 	var skipped int

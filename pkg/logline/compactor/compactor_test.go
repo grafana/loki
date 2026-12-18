@@ -967,6 +967,23 @@ func TestVerifyCompactionJob_MismatchDocumentShardBits(t *testing.T) {
 	require.ErrorContains(t, err, "document_shard_bits")
 }
 
+func TestVerifyCompactionJob_MismatchNgramLength(t *testing.T) {
+	metas := []store.Meta{
+		{Version: "v5", DocumentInterval: 16 * time.Second, NgramLength: 6},
+		{Version: "v5", DocumentInterval: 16 * time.Second, NgramLength: 4},
+	}
+	err := verifyCompactionJob(metas)
+	require.ErrorContains(t, err, "source 1 ngram_length=4 differs from source 0 ngram_length=6")
+
+	for _, bad := range []int{0, 7} {
+		err = verifyCompactionJob([]store.Meta{
+			{Version: "v5", DocumentInterval: 16 * time.Second, NgramLength: bad},
+			{Version: "v5", DocumentInterval: 16 * time.Second, NgramLength: bad},
+		})
+		require.ErrorContains(t, err, "must be between 1 and 6")
+	}
+}
+
 func TestVerifyCompactionJob_MismatchDate(t *testing.T) {
 	metas := []store.Meta{
 		{Version: "v5", Date: "2026-03-20", DocumentInterval: 16 * time.Second},
@@ -978,13 +995,14 @@ func TestVerifyCompactionJob_MismatchDate(t *testing.T) {
 
 func TestBuildMergedMetaSkeleton_CopiesDocumentLayout(t *testing.T) {
 	metas := []store.Meta{
-		{Version: "v5", Date: "2026-03-20", DocumentInterval: 16 * time.Second, DocumentShardBits: 5},
-		{Version: "v5", Date: "2026-03-20", DocumentInterval: 16 * time.Second, DocumentShardBits: 5},
+		{Version: "v5", Date: "2026-03-20", DocumentInterval: 16 * time.Second, DocumentShardBits: 5, NgramLength: 4},
+		{Version: "v5", Date: "2026-03-20", DocumentInterval: 16 * time.Second, DocumentShardBits: 5, NgramLength: 4},
 	}
 	m, err := (&Service{}).buildMergedMetaSkeleton("id", []string{"2026-03-20/a", "2026-03-20/b"}, metas)
 	require.NoError(t, err)
 	require.Equal(t, 16*time.Second, m.DocumentInterval)
 	require.Equal(t, 5, m.DocumentShardBits)
+	require.Equal(t, 4, m.NgramLength)
 	require.Equal(t, "2026-03-20", m.Date)
 }
 

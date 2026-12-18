@@ -28,6 +28,7 @@ func writeLayoutIndex(t *testing.T, name string, interval time.Duration, shardBi
 		DocumentInterval:  interval,
 		DocumentShardBits: shardBits,
 		DayStart:          dayStart,
+		NgramLength:       NgramLength,
 	})
 	require.NoError(t, err)
 	require.NoError(t, w.WriteTermDocIDs(sharedTerm, cells, len(cells)))
@@ -38,13 +39,14 @@ func writeLayoutIndex(t *testing.T, name string, interval time.Duration, shardBi
 func TestFooter_DocumentLayoutRoundTrip(t *testing.T) {
 	h, err := ReadIndexHeader(writeLayoutIndex(t, "sharded.lidx", 16*time.Second, 5, testDayStart))
 	require.NoError(t, err)
-	require.Equal(t, documentLayout{interval: 16 * time.Second, shardBits: 5, dayStartUnixNano: testDayStart.UnixNano()}, h.documentLayout())
+	require.Equal(t, documentLayout{interval: 16 * time.Second, shardBits: 5, ngramLength: NgramLength, dayStartUnixNano: testDayStart.UnixNano()}, h.documentLayout())
 	require.Equal(t, uint8(5), h.ReservedMid[8])
+	require.Equal(t, []byte{NgramLength, 0, 0, 0}, h.ReservedMid[12:16])
 	require.Equal(t, IndexVersion, h.Version)
 
 	h, err = ReadIndexHeader(writeLayoutIndex(t, "time-only.lidx", 16*time.Second, 0, testDayStart))
 	require.NoError(t, err)
-	require.Equal(t, documentLayout{interval: 16 * time.Second, dayStartUnixNano: testDayStart.UnixNano()}, h.documentLayout())
+	require.Equal(t, documentLayout{interval: 16 * time.Second, ngramLength: NgramLength, dayStartUnixNano: testDayStart.UnixNano()}, h.documentLayout())
 
 	r, err := OpenIndexFile(writeLayoutIndex(t, "public.lidx", 16*time.Second, 5, testDayStart))
 	require.NoError(t, err)
@@ -53,6 +55,7 @@ func TestFooter_DocumentLayoutRoundTrip(t *testing.T) {
 	layout := r.DocumentLayout()
 	require.Equal(t, format.DocumentLayout{Interval: 16 * time.Second, ShardBits: 5, DayStart: testDayStart}, layout)
 	require.Equal(t, uint64(172_800), layout.CellsPerDay())
+	require.Equal(t, NgramLength, r.NgramLength())
 }
 
 func TestNewWriter_RequiresValidDocumentLayout(t *testing.T) {
@@ -66,6 +69,10 @@ func TestNewWriter_RequiresValidDocumentLayout(t *testing.T) {
 		{name: "no day start", cfg: format.WriterConfig{DocumentInterval: 16 * time.Second}, want: "needs a day start"},
 		{name: "day start is not midnight", cfg: format.WriterConfig{DocumentInterval: 16 * time.Second, DayStart: testDayStart.Add(time.Hour)}, want: "is not a UTC midnight"},
 		{name: "too many cells", cfg: format.WriterConfig{DocumentInterval: time.Millisecond, DocumentShardBits: 7, DayStart: testDayStart}, want: "more than uint32 document IDs hold"},
+		{name: "no n-gram length", cfg: format.WriterConfig{DocumentInterval: 16 * time.Second, DayStart: testDayStart}, want: "n-gram length 0 must be between 1 and 6"},
+		{name: "negative n-gram length", cfg: format.WriterConfig{DocumentInterval: 16 * time.Second, DayStart: testDayStart, NgramLength: -1}, want: "n-gram length -1 must be between 1 and 6"},
+		{name: "n-gram length longer than a term key", cfg: format.WriterConfig{DocumentInterval: 16 * time.Second, DayStart: testDayStart, NgramLength: 7}, want: "n-gram length 7 must be between 1 and 6"},
+		{name: "n-gram length above uint32", cfg: format.WriterConfig{DocumentInterval: 16 * time.Second, DayStart: testDayStart, NgramLength: (1 << 32) + 4}, want: "must be between 1 and 6"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			_, err := NewWriter(filepath.Join(t.TempDir(), "bad.lidx"), nil, &tt.cfg)
@@ -80,7 +87,7 @@ func TestNewWriter_RequiresValidDocumentLayout(t *testing.T) {
 	})
 
 	t.Run("cells outside the day are refused", func(t *testing.T) {
-		cfg := format.WriterConfig{DensityThreshold: -1, DocumentInterval: 12 * time.Hour, DocumentShardBits: 1, DayStart: testDayStart}
+		cfg := format.WriterConfig{DensityThreshold: -1, DocumentInterval: 12 * time.Hour, DocumentShardBits: 1, DayStart: testDayStart, NgramLength: NgramLength}
 		w, err := NewWriter(filepath.Join(t.TempDir(), "cells.lidx"), nil, &cfg)
 		require.NoError(t, err)
 		require.ErrorContains(t, w.WriteTermDocIDs(sharedTerm, []uint32{3, 4}, 2), "not a cell of the day")
@@ -133,6 +140,7 @@ func TestDensityFilter_DocumentShardBits(t *testing.T) {
 			DocumentInterval:  5 * time.Second,
 			DocumentShardBits: tt.shardBits,
 			DayStart:          testDayStart,
+			NgramLength:       NgramLength,
 		})
 		require.NoError(t, err)
 		require.NoError(t, w.WriteTermDocIDs(term, ids, n))
@@ -178,7 +186,7 @@ func TestMerge_DocumentLayoutMustMatch(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, uint32(5), info.DocumentCount, "DocumentCount counts the distinct cells")
 		layout, ids := mergedPostings(t, &out)
-		require.Equal(t, documentLayout{interval: 16 * time.Second, shardBits: 5, dayStartUnixNano: testDayStart.UnixNano()}, layout)
+		require.Equal(t, documentLayout{interval: 16 * time.Second, shardBits: 5, ngramLength: NgramLength, dayStartUnixNano: testDayStart.UnixNano()}, layout)
 		require.Equal(t, []uint32{0, 1, 33, 64, 172_799}, ids)
 	})
 
@@ -187,6 +195,7 @@ func TestMerge_DocumentLayoutMustMatch(t *testing.T) {
 		cfg.DocumentInterval = 16 * time.Second
 		cfg.DocumentShardBits = 5
 		cfg.DayStart = testDayStart
+		cfg.NgramLength = NgramLength
 		var out bytes.Buffer
 		_, err := mergeFilesTo(ctx, t, []string{sharded, writeLayoutIndex(t, "b.lidx", 16*time.Second, 5, testDayStart)}, &out, cfg)
 		require.NoError(t, err)
@@ -209,6 +218,13 @@ func TestMerge_DocumentLayoutMustMatch(t *testing.T) {
 		nextDay := testDayStart.AddDate(0, 0, 1)
 		_, err := mergeFilesTo(ctx, t, []string{sharded, writeLayoutIndex(t, "b.lidx", 16*time.Second, 5, nextDay)}, &out, DefaultFastIndexWriteConfig())
 		require.ErrorContains(t, err, "day start "+nextDay.Format(time.RFC3339))
+	})
+
+	t.Run("different n-gram lengths are rejected", func(t *testing.T) {
+		var out bytes.Buffer
+		short, _ := rewriteFooter(t, writeLayoutIndex(t, "b.lidx", 16*time.Second, 5, testDayStart), func(h *IndexFooter) { h.ReservedMid[12] = 4 })
+		_, err := mergeFilesTo(ctx, t, []string{sharded, short}, &out, DefaultFastIndexWriteConfig())
+		require.ErrorContains(t, err, "n-gram length 4; input 0")
 	})
 
 	t.Run("a configured interval that disagrees with the inputs is rejected", func(t *testing.T) {
@@ -259,6 +275,14 @@ func TestMerge_DocumentLayoutMustMatch(t *testing.T) {
 		var out bytes.Buffer
 		_, err := mergeFilesTo(ctx, t, []string{sharded, writeLayoutIndex(t, "b.lidx", 16*time.Second, 5, testDayStart)}, &out, cfg)
 		require.ErrorContains(t, err, "configured day start")
+	})
+
+	t.Run("a configured n-gram length that disagrees with the inputs is rejected", func(t *testing.T) {
+		cfg := DefaultFastIndexWriteConfig()
+		cfg.NgramLength = 4
+		var out bytes.Buffer
+		_, err := mergeFilesTo(ctx, t, []string{sharded, writeLayoutIndex(t, "b.lidx", 16*time.Second, 5, testDayStart)}, &out, cfg)
+		require.ErrorContains(t, err, "configured n-gram length 4 differs from the inputs' 6")
 	})
 }
 
@@ -314,6 +338,16 @@ func TestCorruptDocumentLayoutIsRefused(t *testing.T) {
 			name:    "day start is not a UTC midnight",
 			layout:  documentLayout{interval: 16 * time.Second, shardBits: 5, dayStartUnixNano: testDayStart.Add(time.Hour).UnixNano()},
 			wantErr: "is not a UTC midnight",
+		},
+		{
+			name:    "no n-gram length",
+			layout:  documentLayout{interval: 16 * time.Second, shardBits: 5, dayStartUnixNano: testDayStart.UnixNano()},
+			wantErr: "n-gram length 0 must be between 1 and 6",
+		},
+		{
+			name:    "n-gram length longer than a term key",
+			layout:  documentLayout{interval: 16 * time.Second, shardBits: 5, ngramLength: 7, dayStartUnixNano: testDayStart.UnixNano()},
+			wantErr: "n-gram length 7 must be between 1 and 6",
 		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

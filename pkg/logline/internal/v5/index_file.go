@@ -77,6 +77,7 @@ type IndexWriteConfig struct {
 	DocumentInterval  time.Duration // time per document; used with DensityThreshold to compute day-based sentinel cutoff
 	DocumentShardBits int           // log2 of stream shards per interval; 0 is one shard
 	DayStart          time.Time     // UTC midnight of the day the index covers; postings hold cells of this day
+	NgramLength       int
 }
 
 // sentinelCutoff returns the cardinality above which a term is stored as
@@ -91,14 +92,13 @@ func (c IndexWriteConfig) sentinelCutoff() (cutoff uint64, ok bool) {
 	return uint64(float32(docsPerDay) * c.DensityThreshold), true
 }
 
-// documentLayout is how a v5 index numbers its documents, recorded in the
-// footer's ReservedMid: bytes 0-8 hold the interval in nanoseconds, byte 8
-// the shard bits, and bytes 16-24 the day start in Unix nanoseconds. Bytes
-// 12-16 are reserved for the n-gram length. Document IDs are cells of the
-// day; see format.DocumentLayout.
+// documentLayout is recorded in the footer's ReservedMid: bytes 0-8 hold the
+// interval in nanoseconds, byte 8 the shard bits, bytes 12-16 the n-gram
+// length, and bytes 16-24 the day start in Unix nanoseconds.
 type documentLayout struct {
 	interval         time.Duration
 	shardBits        uint8
+	ngramLength      int
 	dayStartUnixNano int64
 }
 
@@ -106,6 +106,7 @@ func (h IndexFooter) documentLayout() documentLayout {
 	return documentLayout{
 		interval:         time.Duration(binary.LittleEndian.Uint64(h.ReservedMid[0:8])),
 		shardBits:        h.ReservedMid[8],
+		ngramLength:      int(binary.LittleEndian.Uint32(h.ReservedMid[12:16])),
 		dayStartUnixNano: int64(binary.LittleEndian.Uint64(h.ReservedMid[16:24])),
 	}
 }
@@ -113,6 +114,7 @@ func (h IndexFooter) documentLayout() documentLayout {
 func (h *IndexFooter) setDocumentLayout(l documentLayout) {
 	binary.LittleEndian.PutUint64(h.ReservedMid[0:8], uint64(l.interval))
 	h.ReservedMid[8] = l.shardBits
+	binary.LittleEndian.PutUint32(h.ReservedMid[12:16], uint32(l.ngramLength))
 	binary.LittleEndian.PutUint64(h.ReservedMid[16:24], uint64(l.dayStartUnixNano))
 }
 
@@ -124,8 +126,7 @@ func (l documentLayout) public() format.DocumentLayout {
 	return format.DocumentLayout{Interval: l.interval, ShardBits: l.shardBits, DayStart: l.dayStart()}
 }
 
-// validate checks that the interval divides a day, that every cell of the day
-// fits a uint32 document ID, and that the day starts at a UTC midnight.
+// validate checks the layout invariants.
 func (l documentLayout) validate() error {
 	if l.interval <= 0 || (24*time.Hour)%l.interval != 0 {
 		return fmt.Errorf("document interval %v must be positive and divide 24h", l.interval)
@@ -138,6 +139,9 @@ func (l documentLayout) validate() error {
 	}
 	if l.dayStartUnixNano%int64(24*time.Hour) != 0 {
 		return fmt.Errorf("day start %s is not a UTC midnight", l.dayStart().Format(time.RFC3339Nano))
+	}
+	if l.ngramLength < 1 || l.ngramLength > NgramLength {
+		return fmt.Errorf("n-gram length %d must be between 1 and %d", l.ngramLength, NgramLength)
 	}
 	return nil
 }
@@ -154,6 +158,7 @@ func (c IndexWriteConfig) documentLayout() (documentLayout, error) {
 	l := documentLayout{
 		interval:         c.DocumentInterval,
 		shardBits:        uint8(c.DocumentShardBits),
+		ngramLength:      c.NgramLength,
 		dayStartUnixNano: c.DayStart.UnixNano(),
 	}
 	if err := l.validate(); err != nil {
@@ -162,13 +167,9 @@ func (c IndexWriteConfig) documentLayout() (documentLayout, error) {
 	return l, nil
 }
 
-// withLayout returns c with the document layout of merge inputs. Merged
-// postings keep the inputs' cells, so a configured interval, shard bits, or
-// day start that disagree with them are an error. A zero interval or day start
-// leaves that field to the inputs. Zero shard bits are a real layout (one
-// shard), so they are compared whenever the interval is set: a caller that
-// sets the interval states the whole layout, as the compactor does from
-// meta.json.
+// withLayout returns c with l applied, failing if any non-zero configured
+// field disagrees with l. Zero shard bits are compared whenever DocumentInterval
+// is set.
 func (c IndexWriteConfig) withLayout(l documentLayout) (IndexWriteConfig, error) {
 	if c.DocumentInterval != 0 && c.DocumentInterval != l.interval {
 		return c, fmt.Errorf("merge: configured document interval %v differs from the inputs' %v", c.DocumentInterval, l.interval)
@@ -179,15 +180,19 @@ func (c IndexWriteConfig) withLayout(l documentLayout) (IndexWriteConfig, error)
 	if !c.DayStart.IsZero() && c.DayStart.UnixNano() != l.dayStartUnixNano {
 		return c, fmt.Errorf("merge: configured day start %s differs from the inputs' %s", c.DayStart.UTC().Format(time.RFC3339), l.dayStart().Format(time.RFC3339))
 	}
+	if c.NgramLength != 0 && c.NgramLength != l.ngramLength {
+		return c, fmt.Errorf("merge: configured n-gram length %d differs from the inputs' %d", c.NgramLength, l.ngramLength)
+	}
 	c.DocumentInterval = l.interval
 	c.DocumentShardBits = int(l.shardBits)
 	c.DayStart = l.dayStart()
+	c.NgramLength = l.ngramLength
 	return c, nil
 }
 
 // NewWriter creates a file-backed streaming writer, applying overrides from
 // cfg on top of the defaults. v5 indexes have no document table, so docs must
-// be empty, and cfg must set DocumentInterval and DayStart.
+// be empty, and cfg must set DocumentInterval, DayStart, and NgramLength.
 func NewWriter(path string, docs []format.DocumentMetadata, cfg *format.WriterConfig) (*StreamingIndexWriter, error) {
 	if len(docs) > 0 {
 		return nil, fmt.Errorf("v5 indexes have no document table: got %d documents, want none", len(docs))
@@ -223,6 +228,9 @@ func applyWriterConfig(cfg *format.WriterConfig) IndexWriteConfig {
 	}
 	if !cfg.DayStart.IsZero() {
 		icfg.DayStart = cfg.DayStart
+	}
+	if cfg.NgramLength != 0 {
+		icfg.NgramLength = cfg.NgramLength
 	}
 	return icfg
 }
@@ -653,6 +661,11 @@ func (r *IndexReader) Documents() []format.DocumentMetadata {
 // document shards.
 func (r *IndexReader) DocumentLayout() format.DocumentLayout {
 	return r.header.documentLayout().public()
+}
+
+// NgramLength returns the index's n-gram length.
+func (r *IndexReader) NgramLength() int {
+	return r.header.documentLayout().ngramLength
 }
 
 // Metadata returns parsed metadata sections that can be reused to reopen this

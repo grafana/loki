@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	schedulerapi "github.com/grafana/loki/v3/pkg/logline/scheduler/api"
+	"github.com/grafana/loki/v3/pkg/logline/store"
 )
 
 func TestRegisterHandlers_ServesCurrentAndLegacyRoutes(t *testing.T) {
@@ -191,6 +192,7 @@ func TestHandleStoreDump_CompactedOnly(t *testing.T) {
 	require.Len(t, entries, 1)
 	require.Equal(t, "2024-01-01/hash1hash1hash1h", entries[0].ID)
 	require.Equal(t, "compacted", entries[0].State)
+	require.Equal(t, 4, toStoreDumpEntry(store.Meta{NgramLength: 4}, indexStore.Snapshot(), false).NgramLength)
 }
 
 func TestHandleStoreDump_InvalidState(t *testing.T) {

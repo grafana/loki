@@ -52,3 +52,12 @@ func TestIndexConfigValidate_DefaultDocumentInterval(t *testing.T) {
 		require.Equal(t, 16*time.Second, cfg.DocumentInterval, version)
 	}
 }
+
+func TestIndexConfigValidate_NgramLength(t *testing.T) {
+	for _, version := range append([]string{""}, AllVersions()...) {
+		cfg := IndexConfig{Version: version, NgramLength: 4}
+		require.NoError(t, cfg.Validate())
+		cfg = IndexConfig{Version: version, NgramLength: MaxNgramLength + 1}
+		require.ErrorContains(t, cfg.Validate(), "ngram_length must be between 1 and 6")
+	}
+}

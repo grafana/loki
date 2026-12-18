@@ -30,6 +30,7 @@ func writeV5Index(t *testing.T, s *store.Store, date, hash string, layoutDay tim
 		DocumentInterval:  v5TestInterval,
 		DocumentShardBits: v5TestShardBits,
 		DayStart:          layoutDay,
+		NgramLength:       logline.DefaultNgramLength,
 	})
 	require.NoError(t, err)
 	var term [8]byte
@@ -49,6 +50,7 @@ func writeV5Index(t *testing.T, s *store.Store, date, hash string, layoutDay tim
 		MinRecordTs: day, MaxRecordTs: day.Add(time.Hour),
 		DocumentInterval:  v5TestInterval,
 		DocumentShardBits: v5TestShardBits,
+		NgramLength:       logline.DefaultNgramLength,
 	}
 	require.NoError(t, populateFileInfo(f, &meta))
 	require.NoError(t, s.PutIndex(context.Background(), f, meta))
@@ -82,6 +84,7 @@ func TestCompact_V5DocumentShards(t *testing.T) {
 	require.Equal(t, "2026-03-20", merged.Date)
 	require.Equal(t, v5TestInterval, merged.DocumentInterval)
 	require.Equal(t, v5TestShardBits, merged.DocumentShardBits)
+	require.Equal(t, logline.DefaultNgramLength, merged.NgramLength)
 	require.NotNil(t, merged.IndexHeader)
 	require.NoError(t, logline.ValidateIndexHeader(merged.Version, *merged.IndexHeader))
 
