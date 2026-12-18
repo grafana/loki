@@ -158,12 +158,7 @@ func (s *splitByRange) Do(ctx context.Context, request queryrangebase.Request) (
 		return nil, err
 	}
 
-	parse := mapper.Parse
-	if isRange {
-		// A range request is only mapped when the mapped expression has the same result.
-		parse = mapper.ParseExact
-	}
-	noop, parsed, err := parse(params.GetExpression())
+	noop, parsed, err := mapper.Parse(params.GetExpression())
 	if err != nil {
 		level.Warn(logger).Log("msg", "failed mapping AST", "err", err.Error(), "query", request.GetQuery())
 		return nil, err

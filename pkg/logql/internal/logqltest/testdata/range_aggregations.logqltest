@@ -315,6 +315,7 @@ load
 # by()
 eval instant at 60s quantile_over_time(0.5, {app="a"} | logfmt | unwrap v [1m]) by (pod)
   expect values-toleration 0.02 on "query-frontend + query-scheduler (sharding, timestamp-first)"
+  expect values-toleration 0.02 on "query-frontend + query-scheduler (sharding, split, timestamp-first)"
   expect values-toleration 0.02 on "query-frontend + query-scheduler (sharding, timestamp-first, logline)"
   expect values-toleration 0.02 on "query-frontend + query-scheduler (sharding, stream-first)"
   expect values-toleration 0.02 on "query-frontend + query-scheduler (sharding, dataobj)"
@@ -324,6 +325,7 @@ eval instant at 60s quantile_over_time(0.5, {app="a"} | logfmt | unwrap v [1m]) 
   {pod="2"} 15
 eval instant at 60s quantile_over_time(0.5, {app="a"} | logfmt | unwrap v [1m]) by (app)
   expect values-toleration 0.02 on "query-frontend + query-scheduler (sharding, timestamp-first)"
+  expect values-toleration 0.02 on "query-frontend + query-scheduler (sharding, split, timestamp-first)"
   expect values-toleration 0.02 on "query-frontend + query-scheduler (sharding, timestamp-first, logline)"
   expect values-toleration 0.02 on "query-frontend + query-scheduler (sharding, stream-first)"
   expect values-toleration 0.02 on "query-frontend + query-scheduler (sharding, dataobj)"
@@ -333,6 +335,7 @@ eval instant at 60s quantile_over_time(0.5, {app="a"} | logfmt | unwrap v [1m]) 
 # without()
 eval instant at 60s quantile_over_time(0.5, {app="a"} | logfmt | unwrap v [1m]) without (pod)
   expect values-toleration 0.02 on "query-frontend + query-scheduler (sharding, timestamp-first)"
+  expect values-toleration 0.02 on "query-frontend + query-scheduler (sharding, split, timestamp-first)"
   expect values-toleration 0.02 on "query-frontend + query-scheduler (sharding, timestamp-first, logline)"
   expect values-toleration 0.02 on "query-frontend + query-scheduler (sharding, stream-first)"
   expect values-toleration 0.02 on "query-frontend + query-scheduler (sharding, dataobj)"
@@ -341,6 +344,7 @@ eval instant at 60s quantile_over_time(0.5, {app="a"} | logfmt | unwrap v [1m]) 
   {app="a"} 7
 eval instant at 60s quantile_over_time(0.5, {app="a"} | logfmt | unwrap v [1m]) without (app)
   expect values-toleration 0.02 on "query-frontend + query-scheduler (sharding, timestamp-first)"
+  expect values-toleration 0.02 on "query-frontend + query-scheduler (sharding, split, timestamp-first)"
   expect values-toleration 0.02 on "query-frontend + query-scheduler (sharding, timestamp-first, logline)"
   expect values-toleration 0.02 on "query-frontend + query-scheduler (sharding, stream-first)"
   expect values-toleration 0.02 on "query-frontend + query-scheduler (sharding, dataobj)"
@@ -350,6 +354,7 @@ eval instant at 60s quantile_over_time(0.5, {app="a"} | logfmt | unwrap v [1m]) 
   {pod="2"} 15
 eval range from 60s to 70s step 10s quantile_over_time(0.5, {app="a"} | logfmt | unwrap v [1m]) by (pod)
   expect values-toleration 0.02 on "query-frontend + query-scheduler (sharding, timestamp-first)"
+  expect values-toleration 0.02 on "query-frontend + query-scheduler (sharding, split, timestamp-first)"
   expect values-toleration 0.02 on "query-frontend + query-scheduler (sharding, timestamp-first, logline)"
   expect values-toleration 0.02 on "query-frontend + query-scheduler (sharding, stream-first)"
   expect values-toleration 0.02 on "query-frontend + query-scheduler (sharding, dataobj)"
@@ -359,6 +364,7 @@ eval range from 60s to 70s step 10s quantile_over_time(0.5, {app="a"} | logfmt |
   {pod="2"} 15 15
 eval range from 60s to 70s step 10s quantile_over_time(0.5, {app="a"} | logfmt | unwrap v [1m]) without (pod)
   expect values-toleration 0.02 on "query-frontend + query-scheduler (sharding, timestamp-first)"
+  expect values-toleration 0.02 on "query-frontend + query-scheduler (sharding, split, timestamp-first)"
   expect values-toleration 0.02 on "query-frontend + query-scheduler (sharding, timestamp-first, logline)"
   expect values-toleration 0.02 on "query-frontend + query-scheduler (sharding, stream-first)"
   expect values-toleration 0.02 on "query-frontend + query-scheduler (sharding, dataobj)"
@@ -367,6 +373,7 @@ eval range from 60s to 70s step 10s quantile_over_time(0.5, {app="a"} | logfmt |
   {app="a"} 7 7
 eval instant at 60s quantile_over_time(0, {app="a"} | logfmt | unwrap v [1m]) by (pod)
   expect values-toleration 0.02 on "query-frontend + query-scheduler (sharding, timestamp-first)"
+  expect values-toleration 0.02 on "query-frontend + query-scheduler (sharding, split, timestamp-first)"
   expect values-toleration 0.02 on "query-frontend + query-scheduler (sharding, timestamp-first, logline)"
   expect values-toleration 0.02 on "query-frontend + query-scheduler (sharding, stream-first)"
   expect values-toleration 0.02 on "query-frontend + query-scheduler (sharding, dataobj)"
@@ -376,6 +383,7 @@ eval instant at 60s quantile_over_time(0, {app="a"} | logfmt | unwrap v [1m]) by
   {pod="2"} 10
 eval instant at 60s quantile_over_time(1, {app="a"} | logfmt | unwrap v [1m]) by (pod)
   expect values-toleration 0.02 on "query-frontend + query-scheduler (sharding, timestamp-first)"
+  expect values-toleration 0.02 on "query-frontend + query-scheduler (sharding, split, timestamp-first)"
   expect values-toleration 0.02 on "query-frontend + query-scheduler (sharding, timestamp-first, logline)"
   expect values-toleration 0.02 on "query-frontend + query-scheduler (sharding, stream-first)"
   expect values-toleration 0.02 on "query-frontend + query-scheduler (sharding, dataobj)"
@@ -397,6 +405,7 @@ load
 
 eval instant at 60s quantile_over_time(0.5, {app="a"} | logfmt | unwrap v [1m]) by (pod)
   expect values-toleration 0.02 on "query-frontend + query-scheduler (sharding, timestamp-first)"
+  expect values-toleration 0.02 on "query-frontend + query-scheduler (sharding, split, timestamp-first)"
   expect values-toleration 0.02 on "query-frontend + query-scheduler (sharding, timestamp-first, logline)"
   expect values-toleration 0.02 on "query-frontend + query-scheduler (sharding, stream-first)"
   expect values-toleration 0.02 on "query-frontend + query-scheduler (sharding, dataobj)"
@@ -429,6 +438,7 @@ eval instant at 60s quantile_over_time(0.5, {app="a"} | json | unwrap v [1m])
   expect fail msg: JSONParserErr
 eval instant at 60s quantile_over_time(0.5, {app="a"} | json | __error__!="" | unwrap v [1m]) by (pod)
   expect values-toleration 0.02 on "query-frontend + query-scheduler (sharding, timestamp-first)"
+  expect values-toleration 0.02 on "query-frontend + query-scheduler (sharding, split, timestamp-first)"
   expect values-toleration 0.02 on "query-frontend + query-scheduler (sharding, timestamp-first, logline)"
   expect values-toleration 0.02 on "query-frontend + query-scheduler (sharding, stream-first)"
   expect values-toleration 0.02 on "query-frontend + query-scheduler (sharding, dataobj)"
@@ -437,6 +447,7 @@ eval instant at 60s quantile_over_time(0.5, {app="a"} | json | __error__!="" | u
   {__error__="JSONParserErr", __error_details__="Malformed JSON error", pod="p1"} 8
 eval range from 20s to 60s step 40s quantile_over_time(0.5, {app="a"} | json | __error__!="" | unwrap v [1m]) by (pod) # non-overlapping
   expect values-toleration 0.02 on "query-frontend + query-scheduler (sharding, timestamp-first)"
+  expect values-toleration 0.02 on "query-frontend + query-scheduler (sharding, split, timestamp-first)"
   expect values-toleration 0.02 on "query-frontend + query-scheduler (sharding, timestamp-first, logline)"
   expect values-toleration 0.02 on "query-frontend + query-scheduler (sharding, stream-first)"
   expect values-toleration 0.02 on "query-frontend + query-scheduler (sharding, dataobj)"
@@ -460,6 +471,7 @@ load
 # reason why the query doesn't fail.
 eval instant at 60s quantile_over_time(0.5, {app="a"} | json | unwrap v [1m]) by (pod)
   expect values-toleration 0.02 on "query-frontend + query-scheduler (sharding, timestamp-first)"
+  expect values-toleration 0.02 on "query-frontend + query-scheduler (sharding, split, timestamp-first)"
   expect values-toleration 0.02 on "query-frontend + query-scheduler (sharding, timestamp-first, logline)"
   expect values-toleration 0.02 on "query-frontend + query-scheduler (sharding, stream-first)"
   expect values-toleration 0.02 on "query-frontend + query-scheduler (sharding, dataobj)"
@@ -468,6 +480,7 @@ eval instant at 60s quantile_over_time(0.5, {app="a"} | json | unwrap v [1m]) by
   {pod="p1"} 6
 eval range from 20s to 60s step 40s quantile_over_time(0.5, {app="a"} | json | unwrap v [1m]) by (pod) # overlapping
   expect values-toleration 0.02 on "query-frontend + query-scheduler (sharding, timestamp-first)"
+  expect values-toleration 0.02 on "query-frontend + query-scheduler (sharding, split, timestamp-first)"
   expect values-toleration 0.02 on "query-frontend + query-scheduler (sharding, timestamp-first, logline)"
   expect values-toleration 0.02 on "query-frontend + query-scheduler (sharding, stream-first)"
   expect values-toleration 0.02 on "query-frontend + query-scheduler (sharding, dataobj)"
@@ -476,6 +489,7 @@ eval range from 20s to 60s step 40s quantile_over_time(0.5, {app="a"} | json | u
   {pod="p1"} 5 6   # (-40s,20s]={4,6}, (0s,60s]={4,6,8}
 eval instant at 60s quantile_over_time(0.5, {app="a"} | json | __error__="" | unwrap v [1m]) by (pod)
   expect values-toleration 0.02 on "query-frontend + query-scheduler (sharding, timestamp-first)"
+  expect values-toleration 0.02 on "query-frontend + query-scheduler (sharding, split, timestamp-first)"
   expect values-toleration 0.02 on "query-frontend + query-scheduler (sharding, timestamp-first, logline)"
   expect values-toleration 0.02 on "query-frontend + query-scheduler (sharding, stream-first)"
   expect values-toleration 0.02 on "query-frontend + query-scheduler (sharding, dataobj)"
@@ -807,6 +821,12 @@ eval instant at 90s count_over_time({app="a"} |= "keep" [1m] offset 90s)
   {app="a"} 1
 eval range from 60s to 150s step 30s count_over_time({app="a"} |= "keep" [1m] offset 90s)
   {app="a"} _ 1 4 6
+# A negative offset shifts the window forward. At 600s the window is (560s, 620s], and the data
+# ends at 600s, so its 20s split parts hold 2, 2 and 0 lines.
+eval instant at 600s count_over_time({app="a"} |= "keep" [1m] offset -20s)
+  {app="a"} 4
+eval range from 600s to 660s step 60s count_over_time({app="a"} |= "keep" [1m] offset -20s)  # non-overlapping
+  {app="a"} 4 _
 # Longer range vector duration.
 eval instant at 300s count_over_time({app="a"} |= "keep" [5m])
   {app="a"} 30

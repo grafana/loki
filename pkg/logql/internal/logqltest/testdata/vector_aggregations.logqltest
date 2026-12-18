@@ -7,11 +7,22 @@ load
   {app="foo", namespace="a", cluster="c2"} "noise" @ 7s  [repeat every 5s  for 36]
   {app="bar", namespace="b", cluster="c2"} "xbar"  @ 10s [repeat every 10s for 18]
   {app="bar", namespace="b", cluster="c2"} "noise" @ 15s [repeat every 10s for 18]
+  # Uneven across the 20s split parts of (180s, 240s]: the first stream logs in the first two
+  # parts, and the second stream in the last two, with different values.
+  {app="foo", namespace="a", cluster="c1"} "v=10 xbar" @ 190s [repeat every 2s for 3]
+  {app="foo", namespace="a", cluster="c1"} "v=4 xbar"  @ 210s
+  {app="bar", namespace="b", cluster="c2"} "v=2 xbar"  @ 210s [repeat every 2s for 3]
+  {app="bar", namespace="b", cluster="c2"} "v=3 xbar"  @ 230s [repeat every 2s for 2]
 
 eval instant at 60s sum(count_over_time({app=~"foo|bar"} |~".+bar" [1m]))
   {} 24
 eval range from 20s to 60s step 20s sum(count_over_time({app=~"foo|bar"} |~".+bar" [1m]))
   {} 8 16 24
+# The data in (180s, 240s] is uneven across the split parts.
+eval instant at 240s sum(max_over_time({app=~"foo|bar"} |~".+bar" | regexp "v=(?P<v>[0-9]+)" | unwrap v [1m]))
+  {} 13
+eval range from 240s to 300s step 60s sum(max_over_time({app=~"foo|bar"} |~".+bar" | regexp "v=(?P<v>[0-9]+)" | unwrap v [1m]))  # non-overlapping
+  {} 13 _
 # sum() by()
 eval instant at 60s sum(count_over_time({app=~"foo|bar"} |~".+bar" [1m])) by (app)
   {app="foo"} 18
@@ -381,11 +392,22 @@ load
   {app="bar", pod="a", zone="us"} "noise" @ 7s  [repeat every 5s  for 36]
   {app="bar", pod="b", zone="us"} "xbar"  @ 2s  [repeat every 2s  for 90]
   {app="bar", pod="b", zone="us"} "noise" @ 1s  [repeat every 2s  for 90]
+  # Uneven across the 20s split parts of (180s, 240s]: the first stream logs in the first two
+  # parts, and the second stream in the last two, with different values.
+  {app="foo", pod="a", zone="eu"} "v=10 xbar" @ 190s [repeat every 2s for 3]
+  {app="foo", pod="a", zone="eu"} "v=4 xbar"  @ 210s
+  {app="bar", pod="b", zone="us"} "v=2 xbar"  @ 210s [repeat every 2s for 3]
+  {app="bar", pod="b", zone="us"} "v=3 xbar"  @ 230s [repeat every 2s for 2]
 
 eval instant at 60s avg(count_over_time({app=~"foo|bar"} |~".+bar" [1m]))
   {} 15
 eval range from 20s to 60s step 20s avg(count_over_time({app=~"foo|bar"} |~".+bar" [1m]))
   {} 5 10 15
+# The data in (180s, 240s] is uneven across the split parts.
+eval instant at 240s avg(count_over_time({app=~"foo|bar"} |~".+bar" [1m]))
+  {} 4.5
+eval range from 240s to 300s step 60s avg(count_over_time({app=~"foo|bar"} |~".+bar" [1m]))  # non-overlapping
+  {} 4.5 _
 # avg() by()
 eval instant at 60s avg by (app) (count_over_time({app=~"foo|bar"} |~".+bar" [1m]))
   {app="foo"} 9
@@ -485,11 +507,26 @@ load
   {app="bar", pod="a", zone="us"} "noise" @ 7s  [repeat every 5s  for 36]
   {app="bar", pod="b", zone="us"} "xbar"  @ 2s  [repeat every 2s  for 90]
   {app="bar", pod="b", zone="us"} "noise" @ 1s  [repeat every 2s  for 90]
+  # Uneven across the 20s split parts of (180s, 240s]: the first stream logs in the first two
+  # parts, and the second stream in the last two, with different values.
+  {app="foo", pod="a", zone="eu"} "v=10 xbar" @ 190s [repeat every 2s for 3]
+  {app="foo", pod="a", zone="eu"} "v=4 xbar"  @ 210s
+  {app="bar", pod="b", zone="us"} "v=2 xbar"  @ 210s [repeat every 2s for 3]
+  {app="bar", pod="b", zone="us"} "v=3 xbar"  @ 230s [repeat every 2s for 2]
 
 eval instant at 60s min(count_over_time({app=~"foo|bar"} |~".+bar" [1m]))
   {} 6
 eval range from 20s to 60s step 20s min(count_over_time({app=~"foo|bar"} |~".+bar" [1m]))
   {} 2 4 6
+# The data in (180s, 240s] is uneven across the split parts.
+eval instant at 240s min(count_over_time({app=~"foo|bar"} |~".+bar" [1m]))
+  {} 4
+eval range from 240s to 300s step 60s min(count_over_time({app=~"foo|bar"} |~".+bar" [1m]))  # non-overlapping
+  {} 4 _
+eval instant at 240s min(max_over_time({app=~"foo|bar"} |~".+bar" | regexp "v=(?P<v>[0-9]+)" | unwrap v [1m]))
+  {} 3
+eval range from 240s to 300s step 60s min(max_over_time({app=~"foo|bar"} |~".+bar" | regexp "v=(?P<v>[0-9]+)" | unwrap v [1m]))  # non-overlapping
+  {} 3 _
 # min() by()
 eval instant at 60s min by (app) (count_over_time({app=~"foo|bar"} |~".+bar" [1m]))
   {app="foo"} 6
@@ -589,11 +626,26 @@ load
   {app="bar", pod="a", zone="us"} "noise" @ 7s  [repeat every 5s  for 36]
   {app="bar", pod="b", zone="us"} "xbar"  @ 2s  [repeat every 2s  for 90]
   {app="bar", pod="b", zone="us"} "noise" @ 1s  [repeat every 2s  for 90]
+  # Uneven across the 20s split parts of (180s, 240s]: the first stream logs in the first two
+  # parts, and the second stream in the last two, with different values.
+  {app="foo", pod="a", zone="eu"} "v=10 xbar" @ 190s [repeat every 2s for 3]
+  {app="foo", pod="a", zone="eu"} "v=4 xbar"  @ 210s
+  {app="bar", pod="b", zone="us"} "v=2 xbar"  @ 210s [repeat every 2s for 3]
+  {app="bar", pod="b", zone="us"} "v=3 xbar"  @ 230s [repeat every 2s for 2]
 
 eval instant at 60s max(count_over_time({app=~"foo|bar"} |~".+bar" [1m]))
   {} 30
 eval range from 20s to 60s step 20s max(count_over_time({app=~"foo|bar"} |~".+bar" [1m]))
   {} 10 20 30
+# The data in (180s, 240s] is uneven across the split parts.
+eval instant at 240s max(count_over_time({app=~"foo|bar"} |~".+bar" [1m]))
+  {} 5
+eval range from 240s to 300s step 60s max(count_over_time({app=~"foo|bar"} |~".+bar" [1m]))  # non-overlapping
+  {} 5 _
+eval instant at 240s max(min_over_time({app=~"foo|bar"} |~".+bar" | regexp "v=(?P<v>[0-9]+)" | unwrap v [1m]))
+  {} 4
+eval range from 240s to 300s step 60s max(min_over_time({app=~"foo|bar"} |~".+bar" | regexp "v=(?P<v>[0-9]+)" | unwrap v [1m]))  # non-overlapping
+  {} 4 _
 # max() by()
 eval instant at 60s max by (app) (count_over_time({app=~"foo|bar"} |~".+bar" [1m]))
   {app="foo"} 12
@@ -807,6 +859,10 @@ eval instant at 60s stddev(count_over_time({app=~"foo|bar"} |~".+bar" [1m]))
   {} 9
 eval range from 20s to 60s step 20s stddev(count_over_time({app=~"foo|bar"} |~".+bar" [1m]))
   {} 3 6 9
+eval instant at 60s stddev(count_over_time({app=~"foo|bar"} |~".+bar" [1m])) * 2
+  {} 18
+eval range from 20s to 60s step 20s stddev(count_over_time({app=~"foo|bar"} |~".+bar" [1m])) * 2
+  {} 6 12 18
 # stddev() by()
 eval instant at 60s stddev by (app) (count_over_time({app=~"foo|bar"} |~".+bar" [1m]))
   {app="foo"} 3

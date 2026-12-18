@@ -19,7 +19,9 @@ const (
 	directTimestampFirstStackName                      = "direct (timestamp-first)"
 	directStreamFirstStackName                         = "direct (stream-first)"
 	queryFrontendNoShardTimestampFirstStackName        = "query-frontend + query-scheduler (no sharding, timestamp-first)"
+	queryFrontendNoShardSplitTimestampFirstStackName   = "query-frontend + query-scheduler (no sharding, split, timestamp-first)"
 	queryFrontendShardTimestampFirstStackName          = "query-frontend + query-scheduler (sharding, timestamp-first)"
+	queryFrontendShardSplitTimestampFirstStackName     = "query-frontend + query-scheduler (sharding, split, timestamp-first)"
 	queryFrontendShardLoglineTimestampFirstStackName   = "query-frontend + query-scheduler (sharding, timestamp-first, logline)"
 	queryFrontendShardStreamFirstStackName             = "query-frontend + query-scheduler (sharding, stream-first)"
 	directDataObjStackName                             = "direct (dataobj)"
@@ -34,7 +36,9 @@ var (
 		directTimestampFirstStackName,
 		directStreamFirstStackName,
 		queryFrontendNoShardTimestampFirstStackName,
+		queryFrontendNoShardSplitTimestampFirstStackName,
 		queryFrontendShardTimestampFirstStackName,
+		queryFrontendShardSplitTimestampFirstStackName,
 		queryFrontendShardLoglineTimestampFirstStackName,
 		queryFrontendShardStreamFirstStackName,
 		directDataObjStackName,
@@ -49,6 +53,9 @@ var (
 // chunks, as an offset from epoch. The stack reads the samples before it from chunks and the rest
 // from data objects.
 const splitDataObjStart = 90 * time.Second
+
+// splitByInterval is the split duration used by the split-by-interval query-frontend stack.
+const splitByInterval = 20 * time.Second
 
 func isKnownStackName(name string) bool {
 	for _, n := range stackNames {
@@ -117,6 +124,10 @@ type stackOptions struct {
 
 	// loglineEnabled turns on frontend hint lookups over the script's Logline index.
 	loglineEnabled bool
+
+	// splitByInterval, when positive, sets split_queries_by_interval and
+	// split_instant_metric_queries_by_interval in the query-frontend. The direct stacks ignore it.
+	splitByInterval time.Duration
 }
 
 // stackOption changes one aspect of an execution stack from its default.
@@ -141,6 +152,11 @@ func withQuerySharding() stackOption {
 // withLogline returns the stackOption that turns Logline filtering on in the query-frontend.
 func withLogline() stackOption {
 	return func(o *stackOptions) { o.loglineEnabled = true }
+}
+
+// withSplitByInterval returns the stackOption that enables split-by-interval in the query-frontend.
+func withSplitByInterval(interval time.Duration) stackOption {
+	return func(o *stackOptions) { o.splitByInterval = interval }
 }
 
 // newEngineOpts returns the default engine options, changed by o.
