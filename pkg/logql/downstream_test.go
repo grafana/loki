@@ -691,6 +691,13 @@ func TestRangeMappingEquivalence(t *testing.T) {
 		{`min(-2 * max_over_time({a=~".+"} | unwrap b [2s]))`, time.Second},
 		{`sum(sort(count_over_time({a=~".+"}[2s])))`, time.Second},
 
+		// Pushdown through label_replace with a grouping that keeps the labels it reads.
+		{`sum by (a) (label_replace(count_over_time({a=~".+"}[2s]), "a", "x$1", "b", "(1)"))`, time.Second},
+		{`sum by (c) (label_replace(count_over_time({a=~".+"}[2s]), "dst", "$1", "b", "(.*)"))`, time.Second},
+		{`sum without (b) (label_replace(count_over_time({a=~".+"}[2s]), "dst", "$1", "b", "(.*)"))`, time.Second},
+		{`max without (dst) (label_replace(max_over_time({a=~".+"} | unwrap b [2s]), "dst", "$1", "a", "(.*)"))`, time.Second},
+		{`sum(label_replace(count_over_time({a=~".+"} | logfmt [2s]), "dst", "$1", "a", "(.*)"))`, time.Second},
+
 		// Label extraction stage
 		{`max_over_time({a=~".+"} | logfmt | unwrap line [2s]) by (a)`, time.Second},
 		{`min_over_time({a=~".+"} | logfmt | unwrap line [2s]) by (a)`, time.Second},
@@ -895,6 +902,10 @@ func TestRangeMappingEquivalenceRangeQueries(t *testing.T) {
 		`sum(max by (app) (%s))`,
 		`label_replace(%s, "dst", "$1", "app", "(.*)")`,
 		`sum by (dst) (label_replace(%s, "dst", "$1", "app", "(.*)"))`,
+		`sum by (app) (label_replace(%s, "app", "x$1", "index", "(1.)"))`,
+		`sum without (index) (label_replace(%s, "dst", "$1", "index", "(.*)"))`,
+		`max without (dst) (label_replace(%s, "dst", "$1", "app", "(.*)"))`,
+		`min by (app) (label_replace(%s, "dst", "$1", "index", "(.*)"))`,
 	}
 	ranges := []string{`[6s]`, `[7s]`, `[6s] offset 3s`}
 

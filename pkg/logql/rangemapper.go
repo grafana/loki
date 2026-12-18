@@ -3,6 +3,7 @@ package logql
 import (
 	"fmt"
 	"math"
+	"slices"
 	"time"
 
 	"github.com/go-kit/log/level"
@@ -191,21 +192,10 @@ func (m RangeMapper) Map(expr syntax.SampleExpr, vectorAggrPushdown *syntax.Vect
 		e.RHS = rhsMapped
 		return e, nil
 	case *syntax.LabelReplaceExpr:
-		// Never push a vector aggregation down through label_replace:
-		// - It can create, overwrite or remove the label that the vector aggregation groups by. Pushed
-		//   down, sum by (dst) would group before dst exists.
-		// - It reads its source label: when the regex does not match, dst keeps its old value. So a
-		//   pushed-down grouping would also have to keep src.
-		// Splitting below it is safe: it works on one series at a time, so it runs once after the merge.
-		//
-		// TODO: A wider grouping could be pushed down to reduce the series that each part returns.
-		// This case would pass down a copy of the vector aggregation with the wider grouping instead
-		// of nil:
-		// - For by (G): if dst is not in G, push by (G). If dst is in G, push by (G, src), leaving out
-		//   src when it is "".
-		// - For without (G): if dst is in G, push without (G). Otherwise push without (G minus src).
-		// - With unwrap, the unwrapped label must be handled too.
-		lhsMapped, err := m.Map(e.Left, nil, recorder)
+		// label_replace works on one series at a time, so it stays above the merge and runs once.
+		// A vector aggregation above it is pushed down with a grouping that keeps every label
+		// label_replace reads; see pushdownThroughLabelReplace.
+		lhsMapped, err := m.Map(e.Left, pushdownThroughLabelReplace(e, vectorAggrPushdown), recorder)
 		if err != nil {
 			return nil, err
 		}
@@ -588,6 +578,49 @@ func pushdownThroughBinOp(e *syntax.BinOpExpr, vectorAggrPushdown *syntax.Vector
 		return nil, pushdown
 	}
 	return pushdown, nil
+}
+
+// pushdownThroughLabelReplace returns the vector aggregation to push down into the inner expression
+// of e, given the vector aggregation vectorAggrPushdown above it, or nil.
+//
+// label_replace writes dst from src, and keeps the old dst when its regex does not match. Pushed
+// down unchanged, the grouping could drop src or dst before label_replace reads them, or group by
+// a dst that does not exist yet. So the pushed-down grouping keeps every label that matters:
+//   - by (G), dst not in G: by (G). The outer aggregation drops dst, whatever label_replace writes.
+//   - by (G), dst in G: by (G, src). label_replace then reads the same src and old dst as without
+//     the pushdown. An empty src is not a label, so it is not added.
+//   - without (G), dst in G: without (G). The outer aggregation drops dst.
+//   - without (G), dst not in G: without (G minus src), so src is kept.
+//
+// An unwrapped label needs no rule: the unwrap drops it, so label_replace sees the same labels
+// either way.
+func pushdownThroughLabelReplace(e *syntax.LabelReplaceExpr, vectorAggrPushdown *syntax.VectorAggregationExpr) *syntax.VectorAggregationExpr {
+	if vectorAggrPushdown == nil {
+		return nil
+	}
+	var without bool
+	var groups []string
+	if vectorAggrPushdown.Grouping != nil {
+		without = vectorAggrPushdown.Grouping.Without
+		groups = vectorAggrPushdown.Grouping.Groups
+	}
+	dstInGroups := slices.Contains(groups, e.Dst)
+
+	// Never change groups in place: a Grouping can be shared by more than one node.
+	pushedGroups := slices.Clone(groups)
+	switch {
+	case !without && dstInGroups && e.Src != "" && !slices.Contains(groups, e.Src):
+		pushedGroups = append(pushedGroups, e.Src)
+	case without && !dstInGroups:
+		pushedGroups = slices.DeleteFunc(pushedGroups, func(l string) bool { return l == e.Src })
+	}
+
+	return &syntax.VectorAggregationExpr{
+		Left:      vectorAggrPushdown.Left,
+		Grouping:  &syntax.Grouping{Groups: pushedGroups, Without: without},
+		Params:    vectorAggrPushdown.Params,
+		Operation: vectorAggrPushdown.Operation,
+	}
 }
 
 // mapRangeAggregationExpr maps expr into a new SampleExpr with multiple downstream subqueries split by range interval

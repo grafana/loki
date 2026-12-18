@@ -206,3 +206,33 @@ eval instant at 60s sum(label_replace(count_over_time({app=~"a|b"}[1m]) / 2, "ds
   {} 4.5
 eval range from 60s to 120s step 60s sum(label_replace(count_over_time({app=~"a|b"}[1m]) / 2, "dst", "$1", "app", "(.*)"))      # non-overlapping
   {} 4.5 _
+# At 40s, the window (-20s, 40s] holds a=4 and b=3.
+eval range from 40s to 60s step 20s sum by (dst) (label_replace(count_over_time({app=~"a|b"}[1m]), "dst", "$1", "app", "(.*)"))  # overlapping
+  {dst="a"} 4 4
+  {dst="b"} 3 5
+# without (app) keeps dst, so dst must come from app before app is dropped.
+eval instant at 60s sum without (app) (label_replace(count_over_time({app=~"a|b"}[1m]), "dst", "$1", "app", "(.*)"))
+  {dst="a"} 4
+  {dst="b"} 5
+eval range from 40s to 60s step 20s sum without (app) (label_replace(count_over_time({app=~"a|b"}[1m]), "dst", "$1", "app", "(.*)"))  # overlapping
+  {dst="a"} 4 4
+  {dst="b"} 3 5
+eval instant at 60s sum without (dst) (label_replace(count_over_time({app=~"a|b"}[1m]), "dst", "$1", "app", "(.*)"))
+  {app="a"} 4
+  {app="b"} 5
+eval range from 40s to 60s step 20s sum without (dst) (label_replace(count_over_time({app=~"a|b"}[1m]), "dst", "$1", "app", "(.*)"))  # overlapping
+  {app="a"} 4 4
+  {app="b"} 3 5
+# The regex does not match app="a", so app keeps its old value.
+eval instant at 60s sum by (app) (label_replace(count_over_time({app=~"a|b"}[1m]), "app", "z", "app", "b"))
+  {app="a"} 4
+  {app="z"} 5
+eval range from 40s to 60s step 20s sum by (app) (label_replace(count_over_time({app=~"a|b"}[1m]), "app", "z", "app", "b"))  # overlapping
+  {app="a"} 4 4
+  {app="z"} 3 5
+eval instant at 60s sum by (dst) (label_replace(count_over_time({app=~"a|b"} | logfmt [1m]), "dst", "$1", "app", "(.*)"))
+  {dst="a"} 4
+  {dst="b"} 5
+eval range from 40s to 60s step 20s sum by (dst) (label_replace(count_over_time({app=~"a|b"} | logfmt [1m]), "dst", "$1", "app", "(.*)"))  # overlapping
+  {dst="a"} 4 4
+  {dst="b"} 3 5
