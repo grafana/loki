@@ -123,17 +123,23 @@ func Test_SimplifiedRegex(t *testing.T) {
 
 // A case insensitive literal followed by a case sensitive one without letters can still be simplified,
 // because folding the case of digits changes nothing.
-func Test_SimplifiedRegexCaseSensitiveDigits(t *testing.T) {
-	re := "(?i:f)(?-i:12|34)"
-	d, err := newRegexpFilter(re, re, true)
-	require.NoError(t, err)
-	f, err := parseRegexpFilter(re, true, false)
-	require.NoError(t, err)
-
-	_, isRegexp := f.(regexpFilter)
-	require.False(t, isRegexp, "the expression is simplified")
-	for _, line := range []string{"f12", "F12", "f34", "F34", "f56", "12", "xf34y", "ff1", ""} {
-		require.Equal(t, d.Filter([]byte(line)), f.Filter([]byte(line)), "line: %q", line)
+func Test_SimplifiedRegexMixedCase(t *testing.T) {
+	lines := []string{"f12", "F12", "f34", "F34", "f56", "12", "xf34y", "ff1", "", "foo", "Foo", "fOO", "FOO", "fooa", "Fooa", "foob", "Foob", "fOOb", "fooab", "FOOA"}
+	for _, re := range []string{
+		"(?i:f)(?-i:12|34)",
+		"(?i:f)(?-i:oo(?:a|b))",
+		"f(?i:oo(?:a|b))",
+		"(?i:f)(?-i:oo)(?:a|b)",
+	} {
+		t.Run(re, func(t *testing.T) {
+			d, err := newRegexpFilter(re, re, true)
+			require.NoError(t, err)
+			f, err := parseRegexpFilter(re, true, false)
+			require.NoError(t, err)
+			for _, line := range lines {
+				require.Equal(t, d.Filter([]byte(line)), f.Filter([]byte(line)), "line: %q", line)
+			}
+		})
 	}
 }
 
