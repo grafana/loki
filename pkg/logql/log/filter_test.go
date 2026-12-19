@@ -121,6 +121,22 @@ func Test_SimplifiedRegex(t *testing.T) {
 	}
 }
 
+// A case insensitive literal followed by a case sensitive one without letters can still be simplified,
+// because folding the case of digits changes nothing.
+func Test_SimplifiedRegexCaseSensitiveDigits(t *testing.T) {
+	re := "(?i:f)(?-i:12|34)"
+	d, err := newRegexpFilter(re, re, true)
+	require.NoError(t, err)
+	f, err := parseRegexpFilter(re, true, false)
+	require.NoError(t, err)
+
+	_, isRegexp := f.(regexpFilter)
+	require.False(t, isRegexp, "the expression is simplified")
+	for _, line := range []string{"f12", "F12", "f34", "F34", "f56", "12", "xf34y", "ff1", ""} {
+		require.Equal(t, d.Filter([]byte(line)), f.Filter([]byte(line)), "line: %q", line)
+	}
+}
+
 func allunicode() string {
 	var b []byte
 	for i := 0x00; i < 0x10FFFF; i++ {
