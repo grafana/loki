@@ -231,8 +231,8 @@ func TestLabelFilterHints_SameResults(t *testing.T) {
 				plain := log.NewStreamPipeline(stagesFor(t, query), log.NewBaseLabelsBuilder().ForLabels(s, s.Hash()))
 				for _, m := range metadata {
 					for _, line := range lines {
-						wantLine, wantLabels, wantOK := plain.Process(0, log.UnsafeBytes{UnsafeData: []byte(line)}, m)
-						gotLine, gotLabels, gotOK := hinted.Process(0, log.UnsafeBytes{UnsafeData: []byte(line)}, m)
+						wantLine, wantLabels, wantOK := plain.Process(0, log.UnsafeBytes{UnsafeData: []byte(line)}, log.UnsafeLabels{UnsafeData: m})
+						gotLine, gotLabels, gotOK := hinted.Process(0, log.UnsafeBytes{UnsafeData: []byte(line)}, log.UnsafeLabels{UnsafeData: m})
 						msg := fmt.Sprintf("stream=%s metadata=%s line=%q", s, m, line)
 						require.Equal(t, wantOK, gotOK, msg)
 						if !wantOK {
@@ -311,7 +311,7 @@ func BenchmarkLabelFilterHints_ShouldParseLine(b *testing.B) {
 				p := pipelineFor(b, q.query).ForStream(stream)
 				b.ReportAllocs()
 				for b.Loop() {
-					p.Process(0, log.UnsafeBytes{UnsafeData: l.line}, labels.EmptyLabels())
+					p.Process(0, log.UnsafeBytes{UnsafeData: l.line}, log.UnsafeLabels{})
 				}
 			})
 		}

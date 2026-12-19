@@ -94,6 +94,30 @@ The sections resolver cache keeps the result of a lookup, so the query whose loo
 owns the statistics of that load.
 A query that the cache served reports its index objects as resolved from the cache, not as opened.
 
+### The bloom statistics
+
+`SectionsFromIndexRunsStats` also counts what the equality predicates did to the logs sections of a run:
+
+| Field | Counts |
+|---|---|
+| `bloom_sections_checked` | The sections that match the stream selector and the time window, in a run with an equality predicate |
+| `bloom_sections_pruned` | The checked sections that the predicates remove |
+| `bloom_sections_ambiguous` | The returned checked sections with an ambiguous predicate |
+
+A predicate is ambiguous for a section when the section has a label row for its name.
+It can then mean a stream label or structured metadata.
+The bloom filters hold structured metadata only, so the gateway skips them for it.
+So a low `pruned / checked` does not show weak bloom filters when `ambiguous / checked` is high.
+
+A run counts a section once.
+Two runs that read the same section count it twice.
+The counts are 0 for a query without an equality predicate.
+
+| Metric | Meaning |
+|---|---|
+| `loki_dataobj_metastore_gateway_bloom_sections_total` | The checked sections, by `outcome`: `pruned`, `passed_by_ambiguity` or `passed_by_bloom` |
+| `loki_dataobj_metastore_gateway_bloom_pruning_ratio` | A histogram of `pruned / checked` for each request that checked a section |
+
 ## Limits
 
 The gateway has these limits:

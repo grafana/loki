@@ -49,6 +49,7 @@ func (e *URLCredentialsProvider) GetCredential() (*CredentialModel, error) {
 		AccessKeySecret: tea.String(e.sessionCredential.AccessKeySecret),
 		SecurityToken:   tea.String(e.sessionCredential.SecurityToken),
 		Type:            tea.String("credential_uri"),
+		CredentialPath:  tea.String("h,t"),
 	}
 	return credential, nil
 }
@@ -94,6 +95,11 @@ func (e *URLCredentialsProvider) GetBearerToken() *string {
 // GetType reutrns  URLCredential's type
 func (e *URLCredentialsProvider) GetType() *string {
 	return tea.String("credential_uri")
+}
+
+// GetCredentialPath returns the configured credential path.
+func (e *URLCredentialsProvider) GetCredentialPath() *string {
+	return tea.String("h,t")
 }
 
 func (e *URLCredentialsProvider) updateCredential() (err error) {

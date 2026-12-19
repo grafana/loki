@@ -16,6 +16,7 @@ import (
 	"github.com/grafana/loki/v3/pkg/dataobj/logsobj"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/indexpointers"
 	"github.com/grafana/loki/v3/pkg/scratch"
+	"github.com/grafana/loki/v3/pkg/util/rangeio"
 )
 
 var (
@@ -52,9 +53,14 @@ type SimpleIndexer struct {
 	indexObjBuilderMetrics *indexobj.BuilderMetrics
 	calculatorMetrics      *CalculatorMetrics
 	tenantOverrides        TenantOverrides
+	newRangeIOConfig       func() (rangeio.Config, error)
 }
 
 // NewSimpleIndexer returns a new [SimpleIndexer].
+//
+// Each index object that the indexer flushes reads with a new config from
+// newRangeIOConfig. NewSimpleIndexer returns an error if newRangeIOConfig is
+// nil.
 func NewSimpleIndexer(
 	cfg logsobj.BuilderBaseConfig,
 	scratchStore scratch.Store,
@@ -64,9 +70,13 @@ func NewSimpleIndexer(
 	indexObjBuilderMetrics *indexobj.BuilderMetrics,
 	calculatorMetrics *CalculatorMetrics,
 	tenantOverrides TenantOverrides,
+	newRangeIOConfig func() (rangeio.Config, error),
 ) (*SimpleIndexer, error) {
 	if err := cfg.Validate(); err != nil {
 		return nil, err
+	}
+	if newRangeIOConfig == nil {
+		return nil, errors.New("range I/O config function is required")
 	}
 
 	return &SimpleIndexer{
@@ -78,6 +88,7 @@ func NewSimpleIndexer(
 		indexObjBuilderMetrics: indexObjBuilderMetrics,
 		calculatorMetrics:      calculatorMetrics,
 		tenantOverrides:        tenantOverrides,
+		newRangeIOConfig:       newRangeIOConfig,
 	}, nil
 }
 
@@ -106,7 +117,7 @@ func (s *SimpleIndexer) index(ctx context.Context, obj *dataobj.Object, objPath 
 		return Result{}, fmt.Errorf("%w: %w", ErrUnprocessableObject, err)
 	}
 
-	builder, err := indexobj.NewBuilder(tenant, s.cfg, s.scratchStore, s.indexObjBuilderMetrics, s.tenantOverrides.DataObjBloomDenyList(tenant), dataobj.Uncompacted)
+	builder, err := indexobj.NewBuilder(tenant, s.cfg, s.scratchStore, s.indexObjBuilderMetrics, s.tenantOverrides.DataObjBloomDenyList(tenant), dataobj.Uncompacted, dataobj.WithRangeIOConfig(s.newRangeIOConfig))
 	if err != nil {
 		return Result{}, fmt.Errorf("failed to create index object builder: %w", err)
 	}

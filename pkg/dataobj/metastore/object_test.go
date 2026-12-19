@@ -896,65 +896,32 @@ func TestObjectMetastore_MetadataCache(t *testing.T) {
 	})
 }
 
-func TestWithFallbackRangeIOConfig(t *testing.T) {
+func TestWithRangesReader(t *testing.T) {
 	ctx := user.InjectOrgID(t.Context(), tenantID)
 	request := SectionsRequest{
 		Start:    now.Add(-time.Hour),
 		End:      now.Add(time.Hour),
 		Matchers: []*labels.Matcher{labels.MustNewMatcher(labels.MatchEqual, "app", "foo")},
 	}
-	cacheConfig := Config{SectionsResolverCache: SectionsResolverCacheConfig{Enabled: true, MaxMemoryBytes: 1 << 30, ResolveTimeout: time.Minute}}
-	newRangeIOConfig := func(t *testing.T) (rangeio.Config, *rangeio.BufferPool) {
-		pool, err := rangeio.NewBufferPool(rangeio.DefaultBufferPoolSize)
-		require.NoError(t, err)
-		cfg := rangeio.DefaultConfig()
-		cfg.BufferPool = pool
-		return cfg, pool
-	}
-
 	requestWithPredicate := request
 	requestWithPredicate.Predicates = []*labels.Matcher{labels.MustNewMatcher(labels.MatchEqual, "env", "prod")}
-	requireEveryReadUsesConfig := func(t *testing.T, readCtxs []context.Context) {
-		t.Helper()
-
-		require.NotEmpty(t, readCtxs)
-		probeCfg, probePool := newRangeIOConfig(t)
-		for _, readCtx := range readCtxs {
-			probeCtx := rangeio.WithFallbackConfig(context.WithoutCancel(readCtx), &probeCfg)
-			require.NoError(t, rangeio.ReadRanges(probeCtx, zeroRangeReader{}, []rangeio.Range{{Data: make([]byte, 100)}}))
-		}
-		require.Zero(t, probePool.IdleBytes(), "a read reached the bucket with a context that holds no range I/O config")
-	}
+	cacheConfig := Config{SectionsResolverCache: SectionsResolverCacheConfig{Enabled: true, MaxMemoryBytes: 1 << 30, ResolveTimeout: time.Minute}}
 
 	tests := []struct {
 		name   string
 		config Config
-		read   func(t *testing.T, m *ObjectMetastore, ctx context.Context, bucket objstore.Bucket)
+		read   func(t *testing.T, m *ObjectMetastore, bucket objstore.Bucket)
 	}{
 		{
-			name: "reads the table of contents through the buffer pool when it lists the data objects",
-			read: func(t *testing.T, m *ObjectMetastore, ctx context.Context, _ objstore.Bucket) {
-				_, err := m.DataObjects(ctx, request.Start, request.End)
-				require.NoError(t, err)
-			},
-		},
-		{
-			name: "reads the table of contents through the buffer pool when it gets the indexes",
-			read: func(t *testing.T, m *ObjectMetastore, ctx context.Context, _ objstore.Bucket) {
-				_, err := m.GetIndexes(ctx, GetIndexesRequest{Start: request.Start, End: request.End})
-				require.NoError(t, err)
-			},
-		},
-		{
 			name: "reads the index objects through the buffer pool when it resolves sections",
-			read: func(t *testing.T, m *ObjectMetastore, ctx context.Context, _ objstore.Bucket) {
+			read: func(t *testing.T, m *ObjectMetastore, _ objstore.Bucket) {
 				_, err := m.Sections(ctx, request)
 				require.NoError(t, err)
 			},
 		},
 		{
 			name: "reads the index objects through the buffer pool when it resolves the sections of an index run",
-			read: func(t *testing.T, m *ObjectMetastore, ctx context.Context, bucket objstore.Bucket) {
+			read: func(t *testing.T, m *ObjectMetastore, bucket objstore.Bucket) {
 				run := prunedRunOf(ctx, t, newTestObjectMetastore(bucket), request)
 				_, err := m.SectionsFromIndexRun(ctx, requestWithPredicate, run)
 				require.NoError(t, err)
@@ -963,7 +930,7 @@ func TestWithFallbackRangeIOConfig(t *testing.T) {
 		{
 			name:   "reads the index objects through the buffer pool when the sections resolver cache loads the sections of an index run",
 			config: cacheConfig,
-			read: func(t *testing.T, m *ObjectMetastore, ctx context.Context, bucket objstore.Bucket) {
+			read: func(t *testing.T, m *ObjectMetastore, bucket objstore.Bucket) {
 				run := prunedRunOf(ctx, t, newTestObjectMetastore(bucket), request)
 				_, err := m.SectionsFromIndexRun(ctx, requestWithPredicate, run)
 				require.NoError(t, err)
@@ -974,42 +941,17 @@ func TestWithFallbackRangeIOConfig(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			bucket := objstore.NewInMemBucket()
 			addIndexObject(t, bucket, sectionOf("object-a"))
-			cfg, pool := newRangeIOConfig(t)
-			recorder := &ctxRecordingBucket{Bucket: bucket}
-			m := newTestObjectMetastoreWithConfig(recorder, tc.config, WithFallbackRangeIOConfig(cfg))
+			pool, err := rangeio.NewBufferPool(rangeio.DefaultBufferPoolSize)
+			require.NoError(t, err)
+			cfg := rangeio.DefaultConfig()
+			cfg.BufferPool = pool
+			m := newTestObjectMetastoreWithConfig(bucket, tc.config, WithRangesReader(rangeio.NewRangesReader(cfg)))
 
-			tc.read(t, m, ctx, bucket)
+			tc.read(t, m, bucket)
 
 			require.Positive(t, pool.IdleBytes())
-			requireEveryReadUsesConfig(t, recorder.contexts())
 		})
 	}
-
-	t.Run("reads with the range I/O config of the context and not the fallback one when the context holds a config", func(t *testing.T) {
-		bucket := objstore.NewInMemBucket()
-		addIndexObject(t, bucket, sectionOf("object-a"))
-		cfg, pool := newRangeIOConfig(t)
-		ctxCfg, ctxPool := newRangeIOConfig(t)
-		m := newTestObjectMetastore(bucket, WithFallbackRangeIOConfig(cfg))
-
-		_, err := m.Sections(rangeio.WithConfig(ctx, &ctxCfg), request)
-
-		require.NoError(t, err)
-		require.Positive(t, ctxPool.IdleBytes())
-		require.Zero(t, pool.IdleBytes())
-	})
-
-	t.Run("reads with the range I/O config of the context when the option is not set", func(t *testing.T) {
-		bucket := objstore.NewInMemBucket()
-		addIndexObject(t, bucket, sectionOf("object-a"))
-		ctxCfg, ctxPool := newRangeIOConfig(t)
-		m := newTestObjectMetastore(bucket)
-
-		_, err := m.Sections(rangeio.WithConfig(ctx, &ctxCfg), request)
-
-		require.NoError(t, err)
-		require.Positive(t, ctxPool.IdleBytes())
-	})
 }
 
 func TestObjectMetastore_SectionsStream(t *testing.T) {
@@ -2830,6 +2772,73 @@ func TestObjectMetastore_SectionsFromIndexRun(t *testing.T) {
 		require.ErrorIs(t, err, context.Canceled)
 	})
 
+	t.Run("records the sections that the equality predicates checked and pruned, and the sections with an ambiguous predicate", func(t *testing.T) {
+		traceID := func(value string) *labels.Matcher { return match(labels.MatchEqual, "traceID", value) }
+		for _, test := range []struct {
+			name       string
+			predicates []*labels.Matcher
+			want       [3]int64
+		}{
+			{
+				name:       "counts the section that a bloom filter removes as pruned",
+				predicates: []*labels.Matcher{traceID("abcd")},
+				want:       [3]int64{2, 1, 0},
+			},
+			{
+				name:       "counts every section as pruned when no bloom filter holds the value",
+				predicates: []*labels.Matcher{traceID("wxyz")},
+				want:       [3]int64{2, 2, 0},
+			},
+			{
+				name:       "counts the sections that have an ambiguous predicate",
+				predicates: []*labels.Matcher{match(labels.MatchEqual, "env", "prod")},
+				want:       [3]int64{2, 0, 2},
+			},
+			{
+				name:       "counts the section that has one ambiguous predicate and one predicate that passes by bloom hit",
+				predicates: []*labels.Matcher{match(labels.MatchEqual, "env", "prod"), traceID("abcd")},
+				want:       [3]int64{2, 1, 1},
+			},
+			{
+				name:       "records nothing when no predicate is an equality with a value",
+				predicates: []*labels.Matcher{match(labels.MatchRegexp, "traceID", "ab.*"), match(labels.MatchEqual, "traceID", "")},
+				want:       [3]int64{},
+			},
+			{
+				name:       "records nothing when the request has no predicate",
+				predicates: nil,
+				want:       [3]int64{},
+			},
+		} {
+			t.Run(test.name, func(t *testing.T) {
+				request := withRequest(wide, []*labels.Matcher{appFoo}, test.predicates...)
+				run := prunedRunOf(ctx, t, labelsAndBloomsStore, request)
+				regionCtx, recorded := xcaptest.NewRegion(t)
+
+				sections, err := labelsAndBloomsStore.SectionsFromIndexRun(user.InjectOrgID(regionCtx, tenantID), request, run)
+
+				require.NoError(t, err)
+				got := [3]int64{recorded(StatMetastoreBloomSectionsChecked), recorded(StatMetastoreBloomSectionsPruned), recorded(StatMetastoreBloomSectionsAmbiguous)}
+				require.Equal(t, test.want, got, "checked, pruned and ambiguous sections")
+				if got[0] > 0 {
+					require.Len(t, sections, int(got[0]-got[1]), "the sections that the call returns are the checked sections that were not pruned")
+				}
+			})
+		}
+
+		t.Run("counts a section once when the hash range covers several shard buckets that list it", func(t *testing.T) {
+			request := withRequest(wide, []*labels.Matcher{match(labels.MatchRegexp, "app", "foo-.*")}, match(labels.MatchEqual, "traceID", "abcd"))
+			run := prunedRunOf(ctx, t, twoBucketsStore, request)
+			regionCtx, recorded := xcaptest.NewRegion(t)
+
+			_, err := twoBucketsStore.SectionsFromIndexRun(user.InjectOrgID(regionCtx, tenantID), request, run)
+
+			require.NoError(t, err)
+			require.Equal(t, int64(1), recorded(StatMetastoreBloomSectionsChecked), "the section has streams in two shard buckets")
+			require.Equal(t, int64(1), recorded(StatMetastoreBloomSectionsPruned))
+		})
+	})
+
 	t.Run("with a sections resolver cache", func(t *testing.T) {
 		cacheConfig := Config{SectionsResolverCache: SectionsResolverCacheConfig{Enabled: true, MaxMemoryBytes: 1 << 30, ResolveTimeout: time.Minute}}
 		traceID := func(value string) *labels.Matcher { return match(labels.MatchEqual, "traceID", value) }
@@ -2867,6 +2876,10 @@ func TestObjectMetastore_SectionsFromIndexRun(t *testing.T) {
 			require.Zero(t, opened(secondRecorded))
 			require.Zero(t, secondRecorded(bucketstat.StatObjectBytesDownloaded))
 			require.Equal(t, lookupsOfRequest, secondRecorded(StatMetastoreIndexObjectsResolvedFromCache), "each lookup that the cache answers counts the index objects of the run")
+			for _, stat := range []xcap.Statistic{StatMetastoreBloomSectionsChecked, StatMetastoreBloomSectionsPruned} {
+				require.Positive(t, firstRecorded(stat), stat.Name())
+				require.Equal(t, firstRecorded(stat), secondRecorded(stat), "%s does not depend on the state of the cache", stat.Name())
+			}
 		})
 
 		t.Run("reads no index object for requests with another time window or another hash range, and counts their index objects as resolved from the cache", func(t *testing.T) {
@@ -2904,6 +2917,45 @@ func TestObjectMetastore_SectionsFromIndexRun(t *testing.T) {
 				}
 			}
 			require.Equal(t, reads, recording.rangeReads.Load())
+		})
+
+		t.Run("reports the same bloom counts as without it for requests with another time window or another hash range", func(t *testing.T) {
+			cached := newTestObjectMetastoreWithConfig(twoBuckets, cacheConfig)
+			windows := []SectionsRequest{
+				wide,
+				{Start: now.Add(-45 * time.Second), End: now},
+				withHashRange(wide, hashRangeOfBuckets(layout, &postings.ShardBucketRange{From: 16, To: 31})),
+				withHashRange(SectionsRequest{Start: now.Add(-10 * time.Second), End: now.Add(time.Minute)}, hashRangeOfBuckets(layout, &postings.ShardBucketRange{From: 0, To: 7})),
+			}
+			countsOf := func(store *ObjectMetastore, request SectionsRequest, run IndexRun) [3]int64 {
+				regionCtx, recorded := xcaptest.NewRegion(t)
+				_, err := store.SectionsFromIndexRun(user.InjectOrgID(regionCtx, tenantID), request, run)
+				require.NoError(t, err)
+				return [3]int64{recorded(StatMetastoreBloomSectionsChecked), recorded(StatMetastoreBloomSectionsPruned), recorded(StatMetastoreBloomSectionsAmbiguous)}
+			}
+
+			for _, test := range []struct {
+				name      string
+				predicate *labels.Matcher
+				counted   int
+			}{
+				{name: "counts the sections that have an ambiguous predicate as without the cache", predicate: match(labels.MatchEqual, "app", "foo-1"), counted: 2},
+				{name: "counts the sections that a bloom filter removes as without the cache", predicate: traceID("abcd"), counted: 1},
+			} {
+				t.Run(test.name, func(t *testing.T) {
+					var counted int64
+					for _, window := range windows {
+						request := withRequest(window, fooApps, test.predicate)
+						run := prunedRunOf(ctx, t, cached, request)
+
+						got := countsOf(cached, request, run)
+
+						require.Equal(t, countsOf(twoBucketsStore, request, run), got)
+						counted += got[test.counted]
+					}
+					require.Positive(t, counted, "the requests count at least one section")
+				})
+			}
 		})
 
 		t.Run("reuses the matches for requests with other predicates, and the admission for requests with other matchers", func(t *testing.T) {
@@ -3691,40 +3743,4 @@ type remoteResolverFunc func(ctx context.Context, req SectionsRequest, runs []In
 
 func (f remoteResolverFunc) SectionsFromIndexRuns(ctx context.Context, req SectionsRequest, runs []IndexRun) iter.Seq2[[]DataobjSectionDescriptorWithIndex, error] {
 	return f(ctx, req, runs)
-}
-
-// ctxRecordingBucket keeps the context of every call that reads object bytes.
-type ctxRecordingBucket struct {
-	objstore.Bucket
-
-	mtx  sync.Mutex
-	ctxs []context.Context
-}
-
-func (b *ctxRecordingBucket) record(ctx context.Context) {
-	b.mtx.Lock()
-	defer b.mtx.Unlock()
-	b.ctxs = append(b.ctxs, ctx)
-}
-
-func (b *ctxRecordingBucket) contexts() []context.Context {
-	b.mtx.Lock()
-	defer b.mtx.Unlock()
-	return slices.Clone(b.ctxs)
-}
-
-func (b *ctxRecordingBucket) Get(ctx context.Context, name string) (io.ReadCloser, error) {
-	b.record(ctx)
-	return b.Bucket.Get(ctx, name)
-}
-
-func (b *ctxRecordingBucket) GetRange(ctx context.Context, name string, off, length int64) (io.ReadCloser, error) {
-	b.record(ctx)
-	return b.Bucket.GetRange(ctx, name, off, length)
-}
-
-type zeroRangeReader struct{}
-
-func (zeroRangeReader) ReadRange(_ context.Context, r rangeio.Range) (int, error) {
-	return len(r.Data), nil
 }

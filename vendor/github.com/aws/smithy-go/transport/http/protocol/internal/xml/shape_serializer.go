@@ -2,6 +2,7 @@ package xml
 
 import (
 	"encoding/base64"
+	"fmt"
 	"math"
 	"math/big"
 	"strconv"
@@ -9,6 +10,8 @@ import (
 
 	"github.com/aws/smithy-go"
 	"github.com/aws/smithy-go/document"
+	"github.com/aws/smithy-go/encoding"
+	"github.com/aws/smithy-go/internal/bignum"
 	"github.com/aws/smithy-go/internal/serde"
 	smithytime "github.com/aws/smithy-go/time"
 	"github.com/aws/smithy-go/traits"
@@ -38,6 +41,10 @@ type ShapeSerializer struct {
 	stack serde.Stack[serCtx]
 
 	opts ShapeSerializerOptions
+
+	// err is the first error hit while writing a value. It does not stop
+	// further writes.
+	err error
 }
 
 // ShapeSerializerOptions configures ShapeSerializer.
@@ -106,14 +113,49 @@ func (s *ShapeSerializer) WriteString(schema *smithy.Schema, v string) {
 	s.writeScalar(schema, v)
 }
 
-// WriteBigInt is unimplemented.
-func (s *ShapeSerializer) WriteBigInt(_ *smithy.Schema, _ *big.Int) {
-	panic("BigInteger not supported")
+// SerializationError returns the first error hit while writing a value, such
+// as a number with too many digits. The value that failed is not written.
+func (s *ShapeSerializer) SerializationError() error {
+	return s.err
 }
 
-// WriteBigFloat is unimplemented.
-func (s *ShapeSerializer) WriteBigFloat(_ *smithy.Schema, _ *big.Float) {
-	panic("BigDecimal not supported")
+func (s *ShapeSerializer) setErr(err error) {
+	if s.err == nil {
+		s.err = err
+	}
+}
+
+// WriteBigInt implements [smithy.ShapeSerializer].
+//
+// XML-based protocols carry a bigInteger as its decimal text representation
+// inside the element, the same as integer and long.
+func (s *ShapeSerializer) WriteBigInt(schema *smithy.Schema, v *big.Int) {
+	if v == nil {
+		return
+	}
+	text, err := bignum.FormatInteger(v)
+	if err != nil {
+		s.setErr(fmt.Errorf("serialize bigInteger: %w", err))
+		return
+	}
+	s.writeScalar(schema, string(text))
+}
+
+// WriteBigDecimal implements [smithy.ShapeSerializer].
+//
+// XML-based protocols carry a bigDecimal as its decimal text representation
+// inside the element, the same as float and double. The text keeps the scale of the value and uses
+// exponent notation where plain notation could not.
+func (s *ShapeSerializer) WriteBigDecimal(schema *smithy.Schema, v *smithy.BigDecimal) {
+	if v == nil {
+		return
+	}
+	text, err := bignum.FormatDecimal(*v)
+	if err != nil {
+		s.setErr(fmt.Errorf("serialize bigDecimal: %w", err))
+		return
+	}
+	s.writeScalar(schema, string(text))
 }
 
 // WriteBlob implements [smithy.ShapeSerializer].
@@ -225,7 +267,7 @@ func (s *ShapeSerializer) WriteNil(schema *smithy.Schema) {
 func (s *ShapeSerializer) WriteList(schema *smithy.Schema) {
 	_, flat := smithy.SchemaTrait[*traits.XMLFlattened](schema)
 
-	ename := s.ename(schema)
+	ename := s.ctxEname(schema)
 	iname := ename
 	if !flat {
 		ns, _ := smithy.SchemaDirectTrait[*traits.XMLNamespace](schema)
@@ -256,7 +298,7 @@ func (s *ShapeSerializer) CloseList() {
 func (s *ShapeSerializer) WriteMap(schema *smithy.Schema) {
 	_, flattened := smithy.SchemaTrait[*traits.XMLFlattened](schema)
 
-	wrapperName := s.ename(schema)
+	wrapperName := s.ctxEname(schema)
 	itemName := "entry"
 	if flattened {
 		itemName = wrapperName
@@ -287,7 +329,13 @@ func (s *ShapeSerializer) WriteKey(schema *smithy.Schema, k string) {
 		top.inMapEntry = false
 	}
 
-	s.w.writeStart(top.itemName, nil, nil)
+	// a flattened map has no wrapper, so each entry carries the namespace of
+	// the member holding the map
+	var entryNS *traits.XMLNamespace
+	if top.flat {
+		entryNS, _ = smithy.SchemaDirectTrait[*traits.XMLNamespace](top.schema)
+	}
+	s.w.writeStart(top.itemName, entryNS, nil)
 
 	keyName := s.ename(schema)
 	ns, _ := smithy.SchemaDirectTrait[*traits.XMLNamespace](top.schema.MapKey())
@@ -353,7 +401,7 @@ func formatFloat(v float64, bits int) string {
 	case math.IsInf(v, -1):
 		return "-Infinity"
 	}
-	return strconv.FormatFloat(v, 'g', -1, bits)
+	return string(encoding.EncodeFloat(nil, v, bits))
 }
 
 func isPayload(schema *smithy.Schema) bool {

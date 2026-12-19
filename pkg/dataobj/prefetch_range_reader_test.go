@@ -221,10 +221,9 @@ func TestPrefetchedRangeReader_ReadRanges(t *testing.T) {
 		rr := newTestPrefetchedRangeReader([]byte(backendSource), prefetchedRanges...)
 		var reads recordedReads
 		rr.inner = reads.hook(rr.inner)
+		rr.rangesReader = rangeio.NewRangesReader(rangeio.Config{MaxParallelism: 1, CoalesceSize: 1 << 20, MaxRangeSize: 8 << 20, MinRangeSize: 1 << 20})
 
-		ctx := rangeio.WithConfig(t.Context(), &rangeio.Config{MaxParallelism: 1, CoalesceSize: 1 << 20, MaxRangeSize: 8 << 20, MinRangeSize: 1 << 20})
-
-		got, err := rr.ReadRanges(ctx, []absoluteByteRange{{Offset: 8, Length: 4}, {Offset: 16, Length: 6}})
+		got, err := rr.ReadRanges(t.Context(), []absoluteByteRange{{Offset: 8, Length: 4}, {Offset: 16, Length: 6}})
 
 		require.NoError(t, err)
 		require.Equal(t, []string{"89UV", "ghij!?"}, toStrings(got))
@@ -491,10 +490,12 @@ func TestRangeSegmentsReader(t *testing.T) {
 func newTestPrefetchedRangeReader(backendBytes []byte, ranges ...metadata.PrefetchedRange) *prefetchedRangeReader {
 	return &prefetchedRangeReader{
 		inner: &readerAtRangeReader{
-			size: int64(len(backendBytes)),
-			r:    bytes.NewReader(backendBytes),
+			size:         int64(len(backendBytes)),
+			r:            bytes.NewReader(backendBytes),
+			rangesReader: rangeio.DefaultRangesReader(),
 		},
-		ranges: ranges,
+		ranges:       ranges,
+		rangesReader: rangeio.DefaultRangesReader(),
 	}
 }
 
@@ -542,7 +543,7 @@ type hookedRangeReader struct {
 }
 
 func (h hookedRangeReader) ReadRanges(ctx context.Context, ranges []absoluteByteRange) ([][]byte, error) {
-	return readRanges(ctx, h, ranges)
+	return readRanges(ctx, h, rangeio.DefaultRangesReader(), ranges)
 }
 
 func (h hookedRangeReader) ReadRange(ctx context.Context, offset, length int64) (io.ReadCloser, error) {

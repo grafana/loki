@@ -34,6 +34,10 @@ var (
 
 	// ErrFlushDropDuplicates is returned by [Builder.Flush] when DropDuplicates is set.
 	ErrFlushDropDuplicates = errors.New("flush does not support DropDuplicates, use FlushAndSort")
+
+	// ErrFlushOutOfOrder is returned by [Builder.Flush] when the streams were not
+	// appended in stream key order.
+	ErrFlushOutOfOrder = errors.New("flush needs the streams in stream key order, use FlushAndSort")
 )
 
 // BuilderBaseConfig configures a data object builder.
@@ -138,8 +142,8 @@ var (
 
 // A Builder constructs a logs-oriented data object of one tenant from a set of
 // incoming log data. [Builder.Append] and [Builder.AppendRecord] add log data.
-// [Builder.FlushAndSort] sorts the data object-wide. [Builder.Flush]
-// requires the caller to append records in stream key order.
+// [Builder.FlushAndSort] sorts the data object-wide. [Builder.Flush] needs
+// records in stream key order and returns [ErrFlushOutOfOrder] otherwise.
 //
 // Methods on Builder are not goroutine-safe; callers are responsible for
 // synchronization.
@@ -166,6 +170,11 @@ type Builder struct {
 	// Reset sets it to nil, because it holds values from the layout of the
 	// current object.
 	lastTarget *streamTarget
+
+	// appendedOutOfOrder is true when a stream did not sort after the stream
+	// appended before it. A stream that returns after another stream counts
+	// too. Reset clears it.
+	appendedOutOfOrder bool
 
 	// sortLogsMetrics and sortStreamsMetrics are never registered. They absorb
 	// the section metrics of the sort in FlushAndSort, which would otherwise
@@ -345,6 +354,10 @@ type streamTarget struct {
 	shard     uint32
 }
 
+func (t *streamTarget) sortKey() streams.SortKey {
+	return streams.SortKey{ShardBucket: t.shard, SchemaKey: t.schemaKey, Hash: t.hash, Labels: t.labels}
+}
+
 // targetFor returns the target of the stream with labels ls. It returns the
 // last target again when ls matches it.
 func (b *Builder) targetFor(ls labels.Labels) (*streamTarget, error) {
@@ -359,13 +372,17 @@ func (b *Builder) targetFor(ls labels.Labels) (*streamTarget, error) {
 	}
 	hash := labels.StableHash(ls)
 
-	b.lastTarget = &streamTarget{
+	target := &streamTarget{
 		labels:    ls,
 		schemaKey: schemaKey,
 		hash:      hash,
 		shard:     b.layout.ShardLayout().BucketFromHash(hash),
 	}
-	return b.lastTarget, nil
+	if last := b.lastTarget; last != nil && streams.CompareSortKey(last.sortKey(), target.sortKey()) >= 0 {
+		b.appendedOutOfOrder = true
+	}
+	b.lastTarget = target
+	return target, nil
 }
 
 // appendTo appends rec to the logs builder and records its stream. It replaces
@@ -448,12 +465,12 @@ func (b *Builder) TimeRange() dataobj.TimeRange {
 }
 
 // Flush builds a data object from all buffered data, as appended, and records
-// the layout in its streams section. Calling Flush on an empty builder returns
-// [ErrBuilderEmpty].
+// the layout and the start row column in its streams section. Calling Flush on
+// an empty builder returns [ErrBuilderEmpty].
 //
-// The caller must append records in stream key order, so stream IDs and rows
-// already follow the layout. The recorded layout states this order, and
-// readers trust it without a check. Use [Builder.FlushAndSort] otherwise.
+// Flush needs the streams in stream key order. Then the stream IDs and the rows
+// follow the layout, and readers trust the layout and the start row column
+// without a check.
 //
 // On success the caller owns the returned [io.Closer] and must close it to
 // release the object's backing scratch storage; reads of the object fail once
@@ -464,12 +481,21 @@ func (b *Builder) TimeRange() dataobj.TimeRange {
 // section counted them, so the stream stats would be wrong. Use
 // [Builder.FlushAndSort] instead.
 //
+// Flush returns [ErrFlushOutOfOrder] if the streams were appended out of stream
+// key order, because the start row column would be wrong. Use
+// [Builder.FlushAndSort] instead.
+//
 // Flush always resets Builder.
 func (b *Builder) Flush() (*dataobj.Object, io.Closer, error) {
 	if b.cfg.DropDuplicates && b.state != builderStateEmpty {
 		b.Reset()
 		b.metrics.flushFailures.Inc()
 		return nil, nil, ErrFlushDropDuplicates
+	}
+	if b.appendedOutOfOrder {
+		b.Reset()
+		b.metrics.flushFailures.Inc()
+		return nil, nil, ErrFlushOutOfOrder
 	}
 	return b.flush(true)
 }
@@ -613,6 +639,7 @@ func (b *Builder) Reset() {
 	b.streams = nil
 	b.layout = streams.Layout{}
 	b.lastTarget = nil
+	b.appendedOutOfOrder = false
 
 	b.earliestRecordTime = time.Time{}
 	b.objEstimatedCompressedSize = 0

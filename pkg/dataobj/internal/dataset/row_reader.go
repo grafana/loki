@@ -24,7 +24,8 @@ type RowReaderOptions struct {
 
 	// ProjectedColumns are the columns that a RowReader returns. Row.Values holds one Value per
 	// projected column, in this order. A record batch from ReadRecordBatch holds one array per
-	// projected column, in the same order. It is invalid to provide a Column that is not in Dataset.
+	// projected column, in the same order, plus the array of the ValuedRowRangeColumn. It is invalid
+	// to provide a Column that is not in Dataset.
 	//
 	// A predicate can read a column that is not projected. The reader reads that column to run
 	// the predicate, and leaves it out of the rows and record batches it returns.
@@ -39,6 +40,14 @@ type RowReaderOptions struct {
 	// Holds a list of predicates that can be sequentially applied to the dataset.
 	Predicates []Predicate
 
+	// RowRanges limits the rows to read, in dataset row numbers. A nil value reads every row, and
+	// an empty set reads none. The reader does not download pages that hold no row of the set.
+	RowRanges *rangeset.Set
+
+	// ValuedRowRangeColumn adds a computed int64 column to the record batches of ReadRecordBatch.
+	// A nil value adds none. [RowReader.Read] returns an error when ValuedRowRangeColumn is set.
+	ValuedRowRangeColumn *ValuedRowRangeColumn
+
 	// PrefetchAllOnOpen controls when pages are downloaded.
 	//
 	// If true, all pages are downloaded when the reader is opened.
@@ -50,6 +59,42 @@ type RowReaderOptions struct {
 
 	// StatsTracker keeps track of the various reader internal stats.
 	StatsTracker RowReaderStatsTracker
+}
+
+// ValuedRowRange is the half-open range [Start, End) of dataset rows that share one Value.
+type ValuedRowRange struct {
+	Start, End int64
+	Value      int64
+}
+
+// ValuedRowRangeColumn describes a computed int64 column. The value of a row is the Value of the
+// range that holds the row. The column is not a column of the dataset, so the reader does not read
+// it.
+type ValuedRowRangeColumn struct {
+	// Index is the position of the column among the arrays of a record batch. It runs from 0 up to
+	// and including the number of projected columns.
+	Index int
+
+	// Ranges must be sorted by Start, and must not overlap. Every row that the reader returns must
+	// lie in a range, or ReadRecordBatch returns an error.
+	Ranges []ValuedRowRange
+}
+
+// validate returns an error if the column does not fit a reader that projects projectedColumns
+// columns.
+func (c *ValuedRowRangeColumn) validate(projectedColumns int) error {
+	if c.Index < 0 || c.Index > projectedColumns {
+		return fmt.Errorf("valued row range column index %d is outside [0, %d]", c.Index, projectedColumns)
+	}
+	for i, rng := range c.Ranges {
+		if rng.Start < 0 || rng.End <= rng.Start {
+			return fmt.Errorf("invalid range [%d, %d) in the valued row range column", rng.Start, rng.End)
+		}
+		if i > 0 && rng.Start < c.Ranges[i-1].End {
+			return fmt.Errorf("range [%d, %d) in the valued row range column is not after the range before it", rng.Start, rng.End)
+		}
+	}
+	return nil
 }
 
 type RowReaderStatsTracker interface {
@@ -135,6 +180,9 @@ func (r *RowReader) Read(ctx context.Context, s []Row) (passCount int, err error
 
 	if !r.ready {
 		return 0, errRowReaderNotOpen
+	}
+	if r.opts.ValuedRowRangeColumn != nil {
+		return 0, errors.New("Read does not support a valued row range column, use ReadRecordBatch")
 	}
 
 	region := xcap.RegionFromContext(ctx)
@@ -413,9 +461,7 @@ func (r *RowReader) alignRow() (uint64, error) {
 }
 
 // compilePredicates compiles each of r.opts.Predicates into a [compiledPredicate] with column
-// references resolved to Row value indexes. It returns an error if a predicate column is missing
-// from r.columnsLookup, or if a func predicate has no Keep function. initColumns adds every
-// predicate column, so a missing column means a bug in the reader.
+// references resolved to Row value indexes. It returns an error if any of the predicates is invalid.
 func (r *RowReader) compilePredicates() error {
 	for _, p := range r.opts.Predicates {
 		cp, err := compilePredicate(p, r.columnsLookup)
@@ -516,6 +562,12 @@ func (r *RowReader) init(ctx context.Context) error {
 
 	// A failed Open leaves its state behind. Clear it, so that an Open that runs again starts clean.
 	r.clearInitState()
+
+	if column := r.opts.ValuedRowRangeColumn; column != nil {
+		if err := column.validate(len(r.opts.ProjectedColumns)); err != nil {
+			return err
+		}
+	}
 
 	// r.compilePredicates reads the lookup that r.initColumns fills, so call r.initColumns first.
 	if err := r.initColumns(); err != nil {
@@ -670,6 +722,12 @@ func (r *RowReader) initDownloader(ctx context.Context) error {
 		}
 	}
 
+	// Keep only the rows of RowRanges. The reader then reads no other row, and the downloader skips
+	// the pages that hold none of the rows.
+	if r.opts.RowRanges != nil {
+		ranges = rangeset.Intersect(ranges, *r.opts.RowRanges)
+	}
+
 	r.dl.SetDatasetRanges(ranges)
 	r.ranges = ranges
 
@@ -760,6 +818,9 @@ func (r *RowReader) buildPredicateRanges(ctx context.Context, p Predicate) (rang
 		return r.buildColumnPredicateRanges(ctx, p.Column, p)
 
 	case InPredicate:
+		return r.buildColumnPredicateRanges(ctx, p.Column, p)
+
+	case InInt64RangesPredicate:
 		return r.buildColumnPredicateRanges(ctx, p.Column, p)
 
 	case GreaterThanPredicate:
@@ -859,6 +920,9 @@ func simplifyNotPredicate(p NotPredicate) (Predicate, error) {
 	case InPredicate:
 		// TODO: can be supported when we introduce NotInPredicate.
 		return nil, fmt.Errorf("can't simplify InPredicate")
+
+	case InInt64RangesPredicate:
+		return nil, fmt.Errorf("can't simplify InInt64RangesPredicate")
 
 	case FuncPredicate:
 		return nil, fmt.Errorf("can't simplify FuncPredicate")
@@ -967,6 +1031,8 @@ func (r *RowReader) buildColumnPredicateRanges(ctx context.Context, c Column, p 
 					break
 				}
 			}
+		case InInt64RangesPredicate:
+			include = p.Ranges.Overlaps(minValue.Int64(), maxValue.Int64())
 		default:
 			panic(fmt.Sprintf("unsupported predicate type %T", p))
 		}

@@ -137,10 +137,11 @@ message SectionStreams {
 //
 // Each field is a total for the whole call. A field with the value 0 takes no bytes.
 //
-// Every field except index_objects_resolved_from_cache counts what the reads of the call did, for
-// example the index objects that they opened or the bytes that they downloaded.
-// index_objects_resolved_from_cache counts the opposite: the index objects that the reads did not
-// need, because the cache covered them.
+// Every field except index_objects_resolved_from_cache and the bloom_sections_* fields counts what
+// the reads of the call did. For example, it counts the index objects that they opened or the bytes
+// that they downloaded. index_objects_resolved_from_cache counts the opposite: the index objects
+// that the reads did not need, because the cache covered them. The bloom_sections_* fields count
+// sections, not reads. Their values do not change when the cache holds the answers.
 //
 // A field has the name of its xcap statistic without the first segment, with underscores instead of
 // dots. For example dataobj.object.request_failures.get is object_request_failures_get.
@@ -178,4 +179,31 @@ message SectionsFromIndexRunsStats {
   int64 metadata_requests_to_cache = 16;
   int64 metadata_bytes_from_storage = 17;
   int64 metadata_requests_to_storage = 18;
+
+  // bloom_sections_checked is the number of distinct logs sections that the runs checked against
+  // their equality predicates. They are the sections that match the stream selector in the shard
+  // buckets of the hash range, and that the time window keeps. A run without an equality predicate
+  // that has a non-empty value checks none.
+  //
+  // A run counts a section once, whatever the number of shard buckets that list it. A section that
+  // two runs read counts twice. A run that the client sends again after a failed request can count
+  // twice. A run returns the checked sections that no predicate removes, so they include the
+  // sections that have an ambiguous predicate.
+  int64 bloom_sections_checked = 19;
+
+  // bloom_sections_pruned is the number of checked sections that the equality predicates remove. A
+  // predicate removes a section that has no label row for its name and no bloom hit for its value.
+  int64 bloom_sections_pruned = 20;
+
+  // bloom_sections_ambiguous is the number of returned checked sections where at least one
+  // predicate is ambiguous. A predicate is ambiguous for a section when the section has a label row
+  // for its name. The predicate can then mean a stream label or structured metadata. The bloom
+  // filters hold structured metadata only, so the gateway skips them for an ambiguous predicate.
+  //
+  // It separates two reasons why a checked section stays in the result. The bloom filters judged
+  // it and kept it, or the gateway skipped them. A high share means that the predicates are mostly
+  // ambiguous. Then a low pruning ratio does not show weak bloom filters.
+  //
+  // A run removes or returns each checked section, so pruned + ambiguous never exceeds checked.
+  int64 bloom_sections_ambiguous = 21;
 }

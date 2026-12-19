@@ -21,6 +21,7 @@ import (
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/stats"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/streams"
 	"github.com/grafana/loki/v3/pkg/util"
+	"github.com/grafana/loki/v3/pkg/util/rangeio"
 	"github.com/grafana/loki/v3/pkg/util/symbolizer"
 )
 
@@ -29,6 +30,19 @@ import (
 // even when the object is smaller. The memory of a scan is about
 // prefetchBytes times its open objects.
 const prefetchBytes = 1 * 1024 * 1024
+
+// newRangesReader returns a new ranges reader that reads with the result of newConfig. newConfig
+// must not be nil.
+//
+// The reader keeps the idle buffers of its pool until it becomes unreachable. So a caller builds
+// one reader for one unit of work, and drops it when the work ends.
+func newRangesReader(newConfig func() (rangeio.Config, error)) (*rangeio.RangesReader, error) {
+	cfg, err := newConfig()
+	if err != nil {
+		return nil, fmt.Errorf("building the range I/O config: %w", err)
+	}
+	return rangeio.NewRangesReader(cfg), nil
+}
 
 // errCorruptIndex reports an index or index run that breaks an invariant of
 // its format. Examples are a wrong run length, stream layouts that differ or
@@ -129,8 +143,8 @@ type indexRunRead struct {
 //   - has a postings section without a bound column, or with bounds out of
 //     order,
 //   - has no postings rows of tenant, while the ToC records it in a run.
-func readIndexRun(ctx context.Context, bucket objstore.Bucket, tenant string, run indexRun) (indexRunRead, error) {
-	opened, err := openRunObjects(ctx, bucket, tenant, run)
+func readIndexRun(ctx context.Context, bucket objstore.Bucket, tenant string, run indexRun, rangesReader *rangeio.RangesReader) (indexRunRead, error) {
+	opened, err := openRunObjects(ctx, bucket, tenant, run, rangesReader)
 	if err != nil {
 		return indexRunRead{}, err
 	}
@@ -378,13 +392,15 @@ type openedIndex struct {
 //
 // Each returned object keeps its prefetch buffer of prefetchBytes, so
 // the memory grows with the number of index objects in run.
-func openRunObjects(ctx context.Context, bucket objstore.Bucket, tenant string, run indexRun) ([]openedIndex, error) {
+//
+// The objects read their ranges with rangesReader.
+func openRunObjects(ctx context.Context, bucket objstore.Bucket, tenant string, run indexRun, rangesReader *rangeio.RangesReader) ([]openedIndex, error) {
 	if err := run.checkLength(); err != nil {
 		return nil, err
 	}
 	opened := make([]openedIndex, 0, len(run.entries))
 	for _, entry := range run.entries {
-		obj, err := dataobj.FromBucket(ctx, bucket, entry.Path, prefetchBytes)
+		obj, err := dataobj.FromBucket(ctx, bucket, entry.Path, prefetchBytes, dataobj.WithRangesReader(rangesReader))
 		if err != nil {
 			return nil, fmt.Errorf("open source index tenant=%s index=%s: %w", tenant, entry.Path, err)
 		}
@@ -461,8 +477,8 @@ func (r logSectionsRead) withoutKeys() logSectionsRead {
 //   - has a layout that cannot be read,
 //   - records no layout while another index object of run does,
 //   - records another layout than another index object of run.
-func readLogSections(ctx context.Context, bucket objstore.Bucket, tenant string, run indexRun) (logSectionsRead, error) {
-	opened, err := openRunObjects(ctx, bucket, tenant, run)
+func readLogSections(ctx context.Context, bucket objstore.Bucket, tenant string, run indexRun, rangesReader *rangeio.RangesReader) (logSectionsRead, error) {
+	opened, err := openRunObjects(ctx, bucket, tenant, run, rangesReader)
 	if err != nil {
 		return logSectionsRead{}, err
 	}

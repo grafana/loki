@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/thanos-io/objstore"
+
+	"github.com/grafana/loki/v3/pkg/util/rangeio"
 )
 
 // Values of the result label of pairStatsCacheRequestsTotal.
@@ -114,8 +116,8 @@ func (c *logSectionsCache) retainWindows(windows []time.Time) {
 }
 
 // read returns the stats read of indexRun of window from the cache, or reads
-// it with readLogSections and caches the result. It returns the errors of
-// readLogSections, and caches nothing on an error.
+// it with readLogSections and rangesReader, and caches the result. It returns
+// the errors of readLogSections, and caches nothing on an error.
 //
 // Outside the key windows, the cache keeps a summary, whose sections hold no
 // keys. A read from the bucket still returns its keys, so a merge planned in
@@ -124,7 +126,7 @@ func (c *logSectionsCache) retainWindows(windows []time.Time) {
 // A cached read is only valid for the paths of indexRun, so read checks the
 // run length of the ToC entries on a hit too. The ToC can list the same paths
 // with another run length.
-func (c *logSectionsCache) read(ctx context.Context, bucket objstore.Bucket, window time.Time, indexRun indexRun) (logSectionsRead, error) {
+func (c *logSectionsCache) read(ctx context.Context, bucket objstore.Bucket, window time.Time, indexRun indexRun, rangesReader *rangeio.RangesReader) (logSectionsRead, error) {
 	if err := indexRun.checkLength(); err != nil {
 		return logSectionsRead{}, err
 	}
@@ -138,7 +140,7 @@ func (c *logSectionsCache) read(ctx context.Context, bucket objstore.Bucket, win
 	}
 	c.metrics.pairStatsCacheRequestsTotal.WithLabelValues(c.tenant, statsCacheMiss).Inc()
 
-	read, err := readLogSections(ctx, bucket, c.tenant, indexRun)
+	read, err := readLogSections(ctx, bucket, c.tenant, indexRun, rangesReader)
 	if err != nil {
 		return logSectionsRead{}, err
 	}

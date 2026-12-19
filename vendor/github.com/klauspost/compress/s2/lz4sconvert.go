@@ -20,6 +20,8 @@ import (
 // the same high-level formatting as LZ4 block format with the following encoding changes:
 // For Min Match of 4 bytes, Copy length value 1-15 means length 4-18 with 18 bytes adding an extra byte.
 // ONLY "Min match of 4 bytes" is supported.
+//
+// Deprecated: S2 is superseded by github.com/minio/minlz.
 type LZ4sConverter struct {
 	noAsm bool
 }

@@ -68,6 +68,9 @@ func TestMetrics_Record(t *testing.T) {
 			dataobj.StatObjectsOpenedCompacted,
 			dataobj.StatObjectsOpenedUncompacted,
 			metastore.StatMetastoreIndexObjectsResolvedFromCache,
+			metastore.StatMetastoreBloomSectionsChecked,
+			metastore.StatMetastoreBloomSectionsPruned,
+			metastore.StatMetastoreBloomSectionsAmbiguous,
 		}
 		for _, op := range objectStoreOperations {
 			counted = append(counted, op.requests, op.failures)

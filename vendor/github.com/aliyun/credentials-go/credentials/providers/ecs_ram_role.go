@@ -239,6 +239,7 @@ func (provider *ECSRAMRoleCredentialsProvider) GetCredentials() (cc *Credentials
 		AccessKeySecret: provider.session.AccessKeySecret,
 		SecurityToken:   provider.session.SecurityToken,
 		ProviderName:    provider.GetProviderName(),
+		CredentialPath:  credentialPathSourceInstance + "," + credentialPathActionInstanceRole + "," + credentialPathTypeSTS,
 	}
 	return
 }

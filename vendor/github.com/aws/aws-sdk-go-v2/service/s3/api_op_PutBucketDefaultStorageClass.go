@@ -7,7 +7,9 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws/signer/v4"
 	internalChecksum "github.com/aws/aws-sdk-go-v2/service/internal/checksum"
 	s3cust "github.com/aws/aws-sdk-go-v2/service/s3/internal/customizations"
+	"github.com/aws/aws-sdk-go-v2/service/s3/schemas"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+	smithy "github.com/aws/smithy-go"
 	"github.com/aws/smithy-go/middleware"
 	"github.com/aws/smithy-go/ptr"
 )
@@ -90,6 +92,28 @@ type PutBucketDefaultStorageClassInput struct {
 	noSmithyDocumentSerde
 }
 
+func (v *PutBucketDefaultStorageClassInput) Serialize(s smithy.ShapeSerializer) {
+	s.WriteStruct(schemas.PutBucketDefaultStorageClassRequest)
+	v.SerializeMembers(s)
+	s.CloseStruct()
+}
+
+func (v *PutBucketDefaultStorageClassInput) SerializeMembers(s smithy.ShapeSerializer) {
+	if v.ChecksumAlgorithm != "" {
+		s.WriteString(schemas.PutBucketDefaultStorageClassRequest_ChecksumAlgorithm, string(v.ChecksumAlgorithm))
+	}
+	if v.ContentMD5 != nil {
+		s.WriteString(schemas.PutBucketDefaultStorageClassRequest_ContentMD5, *v.ContentMD5)
+	}
+	if v.DefaultStorageClassConfiguration != nil {
+		s.WriteStruct(schemas.PutBucketDefaultStorageClassRequest_DefaultStorageClassConfiguration)
+		v.DefaultStorageClassConfiguration.SerializeMembers(s)
+		s.CloseStruct()
+	}
+	if v.ExpectedBucketOwner != nil {
+		s.WriteString(schemas.PutBucketDefaultStorageClassRequest_ExpectedBucketOwner, *v.ExpectedBucketOwner)
+	}
+}
 func (in *PutBucketDefaultStorageClassInput) bindEndpointParams(p *EndpointParameters) {
 
 	p.Bucket = in.Bucket
@@ -103,13 +127,26 @@ type PutBucketDefaultStorageClassOutput struct {
 	noSmithyDocumentSerde
 }
 
+func (v *PutBucketDefaultStorageClassOutput) Serialize(s smithy.ShapeSerializer) {
+	s.WriteStruct(nil)
+	v.SerializeMembers(s)
+	s.CloseStruct()
+}
+
+func (v *PutBucketDefaultStorageClassOutput) SerializeMembers(s smithy.ShapeSerializer) {
+}
+func (v *PutBucketDefaultStorageClassOutput) Deserialize(d smithy.ShapeDeserializer) error {
+	return smithy.ReadStruct(d, nil, func(s *smithy.Schema) error {
+		switch s {
+		}
+		return nil
+	})
+}
 func (c *Client) addOperationPutBucketDefaultStorageClassMiddlewares(stack *middleware.Stack, options Options) (err error) {
-	err = stack.Serialize.Add(&awsRestxml_serializeOpPutBucketDefaultStorageClass{}, middleware.After)
-	if err != nil {
+	if err := stack.Serialize.Add(&serializeRequestMiddleware{options: &options, operationSchema: smithy.NewOperationSchema(schemas.PutBucketDefaultStorageClass, schemas.PutBucketDefaultStorageClassRequest, nil)}, middleware.After); err != nil {
 		return err
 	}
-	err = stack.Deserialize.Add(&awsRestxml_deserializeOpPutBucketDefaultStorageClass{}, middleware.After)
-	if err != nil {
+	if err := stack.Deserialize.Add(&deserializeResponseMiddleware{options: &options, operationSchema: smithy.NewOperationSchema(schemas.PutBucketDefaultStorageClass, schemas.PutBucketDefaultStorageClassRequest, nil), output: &PutBucketDefaultStorageClassOutput{}}, middleware.After); err != nil {
 		return err
 	}
 
@@ -156,6 +193,9 @@ func (c *Client) addOperationPutBucketDefaultStorageClassMiddlewares(stack *midd
 		return err
 	}
 	if err = s3cust.HandleResponseErrorWith200Status(stack); err != nil {
+		return err
+	}
+	if err = s3cust.HandleErrorResponseWithoutCode(stack); err != nil {
 		return err
 	}
 	if err = addRequestResponseLogging(stack, options); err != nil {

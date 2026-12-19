@@ -11,6 +11,7 @@ import (
 	"github.com/prometheus/prometheus/model/labels"
 
 	"github.com/grafana/loki/v3/pkg/columnar"
+	logqllog "github.com/grafana/loki/v3/pkg/logql/log"
 	"github.com/grafana/loki/v3/pkg/memory"
 )
 
@@ -53,15 +54,15 @@ type MetadataColumn struct {
 // metadata.
 //
 // The labels in dst do not own their data. They stay valid until the next call with the same
-// scratch or the same dst. That call can overwrite their memory in place, so an earlier copy of
-// dst changes too.
+// scratch or the same dst. That call can overwrite their memory in place. A variable that holds
+// dst.UnsafeData without a copy can change too, because it shares that memory.
 //
 // The caller must not use scratch in another goroutine during the call. The index i must be in
 // [0, Rows). The columns of Metadata must be sorted by name, as ReadRecordBatch returns them.
 // UnsafeMetadataLabels does not check the order.
-func (b *RecordBatch) UnsafeMetadataLabels(i int, scratch *labels.ScratchBuilder, dst *labels.Labels) {
+func (b *RecordBatch) UnsafeMetadataLabels(i int, scratch *labels.ScratchBuilder, dst *logqllog.UnsafeLabels) {
 	if len(b.Metadata) == 0 {
-		*dst = labels.EmptyLabels()
+		*dst = logqllog.UnsafeLabels{}
 		return
 	}
 
@@ -71,7 +72,7 @@ func (b *RecordBatch) UnsafeMetadataLabels(i int, scratch *labels.ScratchBuilder
 			scratch.Add(column.Name, metadataValue(column.Values.Get(i)))
 		}
 	}
-	scratch.Overwrite(dst)
+	scratch.Overwrite(&dst.UnsafeData)
 }
 
 // ReadRecordBatch reads the next records of the section that pass the predicates, at most
@@ -79,8 +80,10 @@ func (b *RecordBatch) UnsafeMetadataLabels(i int, scratch *labels.ScratchBuilder
 // the end of the section.
 //
 // It returns the same records as [RowReader.Read], in the same order, and calls of the two methods
-// can follow each other. It returns the values of a column as one array, where Read returns one
-// [Record] for each row.
+// can follow each other. ReadRecordBatch returns the values of a column as one array, where Read
+// returns one [Record] for each row.
+//
+// With stream row ranges, Read returns an error, so only ReadRecordBatch works.
 //
 // ReadRecordBatch applies the predicates to one run of at most batchSize consecutive records. It
 // skips a run in which no record passes. A batch can hold fewer than batchSize records, so a short

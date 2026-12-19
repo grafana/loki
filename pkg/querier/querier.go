@@ -187,7 +187,7 @@ type SingleTenantQuerier struct {
 // New makes a new Querier.
 //
 // The querier reads a stream-first sample request from dataObjStore only when the query-frontend
-// marked the request eligible. It reads from the tenant's data-object start time to now minus the
+// marked the request eligible. It reads from the tenant's data-object read start to now minus the
 // storage lag. A nil dataObjStore makes the querier read no data objects.
 func New(cfg Config, chunkStore Store, dataObjStore Store, ingesterQuerier *IngesterQuerier, limits querier_limits.Limits, d deletion.DeleteGetter, logger log.Logger, loglineStore *loglinestore.Store, ngramLength, maxHintParallel int) (*SingleTenantQuerier, error) {
 	q := &SingleTenantQuerier{
@@ -381,7 +381,8 @@ func (q *SingleTenantQuerier) storeForSelectSamples(ctx context.Context, params 
 	//   - The request is stream-first.
 	//   - The query-frontend marked the request eligible.
 	//   - The tenant has a data-object start time.
-	//   - The request overlaps [start time, now - storage lag).
+	//   - The request overlaps [read start, now - storage lag). DataObjReadStart gives the read
+	//     start.
 	//
 	// The returned store then reads that range from data objects and the rest from chunks. Any
 	// other request uses the chunk store.
@@ -393,8 +394,9 @@ func (q *SingleTenantQuerier) storeForSelectSamples(ctx context.Context, params 
 		return nil, err
 	}
 
-	dataObjStart := q.limits.DataObjQueryStartTime(userID)
-	dataObjEnd := q.now().Add(-q.cfg.DataObjStorageLag)
+	now := q.now()
+	dataObjStart := q.limits.DataObjReadStart(userID, now)
+	dataObjEnd := now.Add(-q.cfg.DataObjStorageLag)
 	if dataObjStart.IsZero() || !dataObjStart.Before(dataObjEnd) || !params.Start.Before(dataObjEnd) || !params.End.After(dataObjStart) {
 		return q.chunkStore, nil
 	}
@@ -404,7 +406,7 @@ func (q *SingleTenantQuerier) storeForSelectSamples(ctx context.Context, params 
 	// once, because no other source holds a sample of the band. The chunk bands cover other
 	// times. Config.Validate makes the config keep ingester data newer than the band.
 	//
-	// The first chunk band starts at model.Earliest, not at 0. A data-object start at or before
+	// The first chunk band starts at model.Earliest, not at 0. A read start at or before
 	// the Unix epoch then still sorts after it. Otherwise the store combiner could give the band
 	// to the chunks.
 	return NewStoreCombiner([]StoreConfig{

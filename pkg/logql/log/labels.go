@@ -432,6 +432,10 @@ func (b *LabelsBuilder) Set(category LabelCategory, n, v string) *LabelsBuilder 
 
 // Add the labels to the builder. If a label with the same name
 // already exists in the base labels, a suffix is added to the name.
+//
+// Add does not copy the name and value strings of lbs, except a name that gets the duplicate
+// suffix. The builder keeps them until the next call of Reset. With the slicelabels build, the
+// labels that the builder returns can share them for longer.
 func (b *LabelsBuilder) Add(category LabelCategory, lbs labels.Labels) *LabelsBuilder {
 	lbs.Range(func(l labels.Label) {
 		name := l.Name

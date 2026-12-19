@@ -1,7 +1,10 @@
 package logs
 
 import (
+	"math"
 	"time"
+
+	"github.com/grafana/loki/v3/pkg/dataobj/internal/dataset"
 )
 
 // RowPredicate is an expression used to filter rows in a data object.
@@ -29,6 +32,19 @@ type (
 		StartTime, EndTime time.Time
 		IncludeStart       bool // Whether StartTime is inclusive.
 		IncludeEnd         bool // Whether EndTime is inclusive.
+	}
+
+	// A TimeRangesRowPredicate is a RowPredicate which requires the timestamp of
+	// the entry to lie in one of several half-open time ranges. Build it with
+	// [NewTimeRangesRowPredicate].
+	//
+	// A predicate with no range keeps no entry. That differs from having no
+	// predicate, which keeps every entry.
+	//
+	// Readers share the normalized ranges and never modify them, so one
+	// predicate can serve every reader of a query.
+	TimeRangesRowPredicate struct {
+		ranges dataset.Int64RangeSet // Unix nanoseconds.
 	}
 
 	// A LogMessageFilterRowPredicate is a RowPredicate that requires the log
@@ -81,6 +97,36 @@ func (AndRowPredicate) isRowPredicate()              {}
 func (OrRowPredicate) isRowPredicate()               {}
 func (NotRowPredicate) isRowPredicate()              {}
 func (TimeRangeRowPredicate) isRowPredicate()        {}
+func (TimeRangesRowPredicate) isRowPredicate()       {}
 func (MetadataMatcherRowPredicate) isRowPredicate()  {}
 func (MetadataFilterRowPredicate) isRowPredicate()   {}
 func (LogMessageFilterRowPredicate) isRowPredicate() {}
+
+// TimeRange is the half-open time range [Start, End).
+type TimeRange struct{ Start, End time.Time }
+
+// NewTimeRangesRowPredicate returns a [TimeRangesRowPredicate] for ranges.
+//
+// A time that int64 nanoseconds cannot represent (before the year 1678 or
+// after the year 2262) clamps to the nearest representable time.
+func NewTimeRangesRowPredicate(ranges []TimeRange) TimeRangesRowPredicate {
+	nanos := make([]dataset.Int64Range, len(ranges))
+	for i, r := range ranges {
+		nanos[i] = dataset.Int64Range{Start: clampedUnixNano(r.Start), End: clampedUnixNano(r.End)}
+	}
+	return TimeRangesRowPredicate{ranges: dataset.NewInt64RangeSet(nanos)}
+}
+
+// clampedUnixNano is like [time.Time.UnixNano], but returns the nearest int64
+// bound for a time outside the int64 nanosecond range, where UnixNano is
+// undefined.
+func clampedUnixNano(t time.Time) int64 {
+	switch {
+	case t.Before(time.Unix(0, math.MinInt64)):
+		return math.MinInt64
+	case t.After(time.Unix(0, math.MaxInt64)):
+		return math.MaxInt64
+	default:
+		return t.UnixNano()
+	}
+}

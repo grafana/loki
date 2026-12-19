@@ -16,6 +16,7 @@ import (
 
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/indexpointers"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/stats"
+	"github.com/grafana/loki/v3/pkg/util/rangeio"
 )
 
 // testLogObject is a log object with one section that holds the streams with
@@ -403,7 +404,7 @@ func TestPlanPairWindow(t *testing.T) {
 		orphan.indexRun = runOfPath("indexes/b")
 		orphan.logSections = nil
 
-		merges, keyReadFailures := planner.planMerges(ctx, log.NewNopLogger(), "acme", imWindow(), []pair{plan.pairs[0], orphan})
+		merges, keyReadFailures := planner.planMerges(ctx, log.NewNopLogger(), "acme", imWindow(), []pair{plan.pairs[0], orphan}, rangeio.DefaultRangesReader())
 
 		require.Empty(t, merges)
 		require.Zero(t, keyReadFailures)
@@ -424,7 +425,7 @@ func TestPlanPairWindow(t *testing.T) {
 		cancelled, cancel := context.WithCancel(ctx)
 		cancel()
 
-		merges, keyReadFailures := planner.planMerges(cancelled, log.NewNopLogger(), "acme", imWindow(), cached.pairs)
+		merges, keyReadFailures := planner.planMerges(cancelled, log.NewNopLogger(), "acme", imWindow(), cached.pairs, rangeio.DefaultRangesReader())
 
 		require.Empty(t, merges)
 		require.Equal(t, 1, keyReadFailures)
@@ -449,6 +450,40 @@ func TestPlanPairWindow(t *testing.T) {
 			inputBytes += task.InputBytes
 		}
 		require.Equal(t, int64(400), inputBytes)
+	})
+
+	t.Run("reads the index objects through a new buffer pool in each call", func(t *testing.T) {
+		bucket := objstore.NewInMemBucket()
+		seedPairIndex(ctx, t, bucket, "indexes/a", schema, testLogObject{"logs/a", "a", "z"})
+		seedPairIndex(ctx, t, bucket, "indexes/b", schema, testLogObject{"logs/b", "a", "z"})
+		c := newCoordinator(t, bucket)
+		var pools []*rangeio.BufferPool
+		c.newRangeIOConfig = func() (rangeio.Config, error) {
+			cfg, err := rangeio.DefaultConfigWithBufferPool(64 << 20)
+			pools = append(pools, cfg.BufferPool)
+			return cfg, err
+		}
+		planner := c.newPairPlanner(newLogSectionsCache("acme", c.metrics))
+
+		_, err := planner.planWindow(ctx, "acme", imWindow(), leaseSnapshot{}, splitLegacy)
+		require.NoError(t, err)
+		_, err = planner.planWindow(ctx, "acme", imWindow(), leaseSnapshot{}, splitLegacy)
+		require.NoError(t, err)
+
+		require.Len(t, pools, 2)
+		require.NotSame(t, pools[0], pools[1])
+		require.Positive(t, pools[0].IdleBytes())
+	})
+
+	t.Run("returns an error when the range I/O config fails to build", func(t *testing.T) {
+		bucket := objstore.NewInMemBucket()
+		seedPairIndex(ctx, t, bucket, "indexes/a", schema, testLogObject{"logs/a", "a", "z"})
+		c := newCoordinator(t, bucket)
+		c.newRangeIOConfig = func() (rangeio.Config, error) { return rangeio.Config{}, errors.New("no pool") }
+
+		_, err := c.newPairPlanner(newLogSectionsCache("acme", c.metrics)).planWindow(ctx, "acme", imWindow(), leaseSnapshot{}, splitLegacy)
+
+		require.EqualError(t, err, "building the range I/O config: no pool")
 	})
 
 	t.Run("has no work in a window without a ToC", func(t *testing.T) {

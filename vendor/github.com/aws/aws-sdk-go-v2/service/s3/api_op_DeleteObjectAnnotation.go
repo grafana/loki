@@ -6,7 +6,9 @@ import (
 	"context"
 	"github.com/aws/aws-sdk-go-v2/aws/signer/v4"
 	s3cust "github.com/aws/aws-sdk-go-v2/service/s3/internal/customizations"
+	"github.com/aws/aws-sdk-go-v2/service/s3/schemas"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+	smithy "github.com/aws/smithy-go"
 	"github.com/aws/smithy-go/middleware"
 )
 
@@ -96,6 +98,32 @@ type DeleteObjectAnnotationInput struct {
 	noSmithyDocumentSerde
 }
 
+func (v *DeleteObjectAnnotationInput) Serialize(s smithy.ShapeSerializer) {
+	s.WriteStruct(schemas.DeleteObjectAnnotationRequest)
+	v.SerializeMembers(s)
+	s.CloseStruct()
+}
+
+func (v *DeleteObjectAnnotationInput) SerializeMembers(s smithy.ShapeSerializer) {
+	if v.AnnotationName != nil {
+		s.WriteString(schemas.DeleteObjectAnnotationRequest_AnnotationName, *v.AnnotationName)
+	}
+	if v.ExpectedBucketOwner != nil {
+		s.WriteString(schemas.DeleteObjectAnnotationRequest_ExpectedBucketOwner, *v.ExpectedBucketOwner)
+	}
+	if v.Key != nil {
+		s.WriteString(schemas.DeleteObjectAnnotationRequest_Key, *v.Key)
+	}
+	if v.ObjectIfMatch != nil {
+		s.WriteString(schemas.DeleteObjectAnnotationRequest_ObjectIfMatch, *v.ObjectIfMatch)
+	}
+	if v.RequestPayer != "" {
+		s.WriteString(schemas.DeleteObjectAnnotationRequest_RequestPayer, string(v.RequestPayer))
+	}
+	if v.VersionId != nil {
+		s.WriteString(schemas.DeleteObjectAnnotationRequest_VersionId, *v.VersionId)
+	}
+}
 func (in *DeleteObjectAnnotationInput) bindEndpointParams(p *EndpointParameters) {
 
 	p.Bucket = in.Bucket
@@ -122,13 +150,42 @@ type DeleteObjectAnnotationOutput struct {
 	noSmithyDocumentSerde
 }
 
+func (v *DeleteObjectAnnotationOutput) Serialize(s smithy.ShapeSerializer) {
+	s.WriteStruct(schemas.DeleteObjectAnnotationOutput)
+	v.SerializeMembers(s)
+	s.CloseStruct()
+}
+
+func (v *DeleteObjectAnnotationOutput) SerializeMembers(s smithy.ShapeSerializer) {
+	if v.ObjectVersionId != nil {
+		s.WriteString(schemas.DeleteObjectAnnotationOutput_ObjectVersionId, *v.ObjectVersionId)
+	}
+	if v.RequestCharged != "" {
+		s.WriteString(schemas.DeleteObjectAnnotationOutput_RequestCharged, string(v.RequestCharged))
+	}
+}
+func (v *DeleteObjectAnnotationOutput) Deserialize(d smithy.ShapeDeserializer) error {
+	return smithy.ReadStruct(d, schemas.DeleteObjectAnnotationOutput, func(s *smithy.Schema) error {
+		switch s {
+		case schemas.DeleteObjectAnnotationOutput_ObjectVersionId:
+			v.ObjectVersionId = new(string)
+			return d.ReadString(schemas.DeleteObjectAnnotationOutput_ObjectVersionId, v.ObjectVersionId)
+		case schemas.DeleteObjectAnnotationOutput_RequestCharged:
+			var ev string
+			if err := d.ReadString(schemas.DeleteObjectAnnotationOutput_RequestCharged, &ev); err != nil {
+				return err
+			}
+			v.RequestCharged = types.RequestCharged(ev)
+			return nil
+		}
+		return nil
+	})
+}
 func (c *Client) addOperationDeleteObjectAnnotationMiddlewares(stack *middleware.Stack, options Options) (err error) {
-	err = stack.Serialize.Add(&awsRestxml_serializeOpDeleteObjectAnnotation{}, middleware.After)
-	if err != nil {
+	if err := stack.Serialize.Add(&serializeRequestMiddleware{options: &options, operationSchema: smithy.NewOperationSchema(schemas.DeleteObjectAnnotation, schemas.DeleteObjectAnnotationRequest, schemas.DeleteObjectAnnotationOutput)}, middleware.After); err != nil {
 		return err
 	}
-	err = stack.Deserialize.Add(&awsRestxml_deserializeOpDeleteObjectAnnotation{}, middleware.After)
-	if err != nil {
+	if err := stack.Deserialize.Add(&deserializeResponseMiddleware{options: &options, operationSchema: smithy.NewOperationSchema(schemas.DeleteObjectAnnotation, schemas.DeleteObjectAnnotationRequest, schemas.DeleteObjectAnnotationOutput), output: &DeleteObjectAnnotationOutput{}}, middleware.After); err != nil {
 		return err
 	}
 
@@ -169,6 +226,9 @@ func (c *Client) addOperationDeleteObjectAnnotationMiddlewares(stack *middleware
 		return err
 	}
 	if err = s3cust.HandleResponseErrorWith200Status(stack); err != nil {
+		return err
+	}
+	if err = s3cust.HandleErrorResponseWithoutCode(stack); err != nil {
 		return err
 	}
 	if err = addRequestResponseLogging(stack, options); err != nil {

@@ -9,6 +9,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"os"
 	"runtime"
@@ -100,7 +101,11 @@ const (
 
 	// maxSinglePutObjectSize is the largest body in bytes that AWS S3 accepts
 	// in a single PutObject call. Some S3-compatible stores accept less.
+	// See https://docs.aws.amazon.com/AmazonS3/latest/userguide/upload-objects.html.
 	maxSinglePutObjectSize = 5 * 1024 * 1024 * 1024
+
+	// singlePutObjectLimitDocs documents the limit of a single PutObject call.
+	singlePutObjectLimitDocs = "https://docs.aws.amazon.com/AmazonS3/latest/userguide/upload-objects.html"
 )
 
 var DefaultConfig = Config{
@@ -209,7 +214,7 @@ func (s *overrideSignerType) Retrieve() (credentials.Value, error) {
 
 // NewBucketWithConfig returns a new Bucket using the provided s3 config values.
 func NewBucketWithConfig(logger log.Logger, config Config, component string, wrapRoundtripper func(http.RoundTripper) http.RoundTripper) (*Bucket, error) {
-	var chain []credentials.Provider
+	var creds *credentials.Credentials
 
 	// TODO(bwplotka): Don't do flags as they won't scale, use actual params like v2, v4 instead
 	wrapCredentialsProvider := func(p credentials.Provider) credentials.Provider { return p }
@@ -224,20 +229,19 @@ func NewBucketWithConfig(logger log.Logger, config Config, component string, wra
 	}
 
 	if config.AWSSDKAuth {
-		chain = []credentials.Provider{
-			wrapCredentialsProvider(&AWSSDKAuth{Region: config.Region}),
-		}
+		// Not via a chain: minio's Chain discards provider errors and falls back to anonymous credentials.
+		creds = credentials.New(wrapCredentialsProvider(&AWSSDKAuth{Region: config.Region}))
 	} else if config.AccessKey != "" {
-		chain = []credentials.Provider{wrapCredentialsProvider(&credentials.Static{
+		creds = credentials.NewChainCredentials([]credentials.Provider{wrapCredentialsProvider(&credentials.Static{
 			Value: credentials.Value{
 				AccessKeyID:     config.AccessKey,
 				SecretAccessKey: config.SecretKey,
 				SessionToken:    config.SessionToken,
 				SignerType:      credentials.SignatureV4,
 			},
-		})}
+		})})
 	} else {
-		chain = []credentials.Provider{
+		creds = credentials.NewChainCredentials([]credentials.Provider{
 			wrapCredentialsProvider(&credentials.EnvAWS{}),
 			wrapCredentialsProvider(&credentials.FileAWSCredentials{}),
 			wrapCredentialsProvider(&credentials.IAM{
@@ -246,7 +250,7 @@ func NewBucketWithConfig(logger log.Logger, config Config, component string, wra
 				},
 				Endpoint: config.STSEndpoint,
 			}),
-		}
+		})
 	}
 
 	// Check if a roundtripper has been set in the config
@@ -266,7 +270,7 @@ func NewBucketWithConfig(logger log.Logger, config Config, component string, wra
 	}
 
 	client, err := minio.New(config.Endpoint, &minio.Options{
-		Creds:        credentials.NewChainCredentials(chain),
+		Creds:        creds,
 		Secure:       !config.Insecure,
 		Region:       config.Region,
 		Transport:    tpt,
@@ -399,7 +403,7 @@ func ValidateForTests(conf Config) error {
 }
 
 func (b *Bucket) SupportedIterOptions() []objstore.IterOptionType {
-	return []objstore.IterOptionType{objstore.Recursive, objstore.UpdatedAt}
+	return []objstore.IterOptionType{objstore.Recursive, objstore.UpdatedAt, objstore.Size, objstore.Version}
 }
 
 func (b *Bucket) IterWithAttributes(ctx context.Context, dir string, f func(attrs objstore.IterObjectAttributes) error, options ...objstore.IterOption) error {
@@ -421,7 +425,16 @@ func (b *Bucket) IterWithAttributes(ctx context.Context, dir string, f func(attr
 		UseV1:     b.listObjectsV1,
 	}
 
-	for object := range b.client.ListObjects(ctx, b.name, opts) {
+	listCtx, cancel := context.WithCancel(ctx)
+	objects := b.client.ListObjects(listCtx, b.name, opts)
+	// minio-go requires the channel to be drained after canceling, otherwise its listing goroutine leaks.
+	defer func() {
+		cancel()
+		for range objects {
+		}
+	}()
+
+	for object := range objects {
 		// Catch the error when failed to list objects.
 		if object.Err != nil {
 			return object.Err
@@ -440,6 +453,12 @@ func (b *Bucket) IterWithAttributes(ctx context.Context, dir string, f func(attr
 		}
 		if appliedOpts.LastModified {
 			attr.SetLastModified(object.LastModified)
+		}
+		if appliedOpts.Size && !strings.HasSuffix(object.Key, objstore.DirDelim) {
+			attr.SetSize(object.Size)
+		}
+		if appliedOpts.Version && object.ETag != "" && !strings.HasSuffix(object.Key, objstore.DirDelim) {
+			attr.SetVersion(&objstore.ObjectVersion{Type: objstore.ETag, Value: object.ETag})
 		}
 
 		if err := f(attr); err != nil {
@@ -465,7 +484,7 @@ func (b *Bucket) Iter(ctx context.Context, dir string, f func(string) error, opt
 	}, filteredOpts...)
 }
 
-func (b *Bucket) getRange(ctx context.Context, name string, off, length int64) (*minio.Object, error) {
+func (b *Bucket) getRange(ctx context.Context, name string, off, length int64) (io.ReadCloser, error) {
 	sse, err := b.getServerSideEncryption(ctx)
 	if err != nil {
 		return nil, err
@@ -495,47 +514,27 @@ func (b *Bucket) getRange(ctx context.Context, name string, off, length int64) (
 		return nil, err
 	}
 
-	return r, nil
+	return objstore.ObjectSizerReadCloser{
+		ReadCloser: r,
+		Size: func() (int64, error) {
+			stat, err := r.Stat()
+			if err != nil {
+				return 0, err
+			}
+
+			return stat.Size, nil
+		},
+	}, nil
 }
 
 // Get returns a reader for the given object name.
 func (b *Bucket) Get(ctx context.Context, name string) (io.ReadCloser, error) {
-	r, err := b.getRange(ctx, name, 0, -1)
-	if err != nil {
-		return r, err
-	}
-
-	return objstore.ObjectSizerReadCloser{
-		ReadCloser: r,
-		Size: func() (int64, error) {
-			stat, err := r.Stat()
-			if err != nil {
-				return 0, err
-			}
-
-			return stat.Size, nil
-		},
-	}, nil
+	return b.getRange(ctx, name, 0, -1)
 }
 
 // GetRange returns a new range reader for the given object name and range.
 func (b *Bucket) GetRange(ctx context.Context, name string, off, length int64) (io.ReadCloser, error) {
-	r, err := b.getRange(ctx, name, off, length)
-	if err != nil {
-		return r, err
-	}
-
-	return objstore.ObjectSizerReadCloser{
-		ReadCloser: r,
-		Size: func() (int64, error) {
-			stat, err := r.Stat()
-			if err != nil {
-				return 0, err
-			}
-
-			return stat.Size, nil
-		},
-	}, nil
+	return b.getRange(ctx, name, off, length)
 }
 
 // Exists checks if the given object exists.
@@ -573,17 +572,17 @@ func (b *Bucket) Upload(ctx context.Context, name string, r io.Reader, opts ...o
 
 	// TODO(https://github.com/thanos-io/thanos/issues/678): Remove guessing length when minio provider will support multipart upload without this.
 	size, err := objstore.TryToGetSize(r)
-	if err != nil && conditional {
-		// A conditional write must use a single PutObject call, and minio-go
-		// needs the size for that call. This buffers the whole body in memory.
-		level.Warn(b.logger).Log("msg", "could not guess file size for conditional upload; buffering the whole object in memory", "name", name, "err", err)
-		data, err := io.ReadAll(io.LimitReader(r, maxSinglePutObjectSize+1))
-		if err != nil {
-			return errors.Wrap(err, "read body of conditional upload")
+	// An ObjectSizer can report a negative size without an error, for example
+	// for a body without a Content-Length.
+	if err == nil && size < 0 {
+		err = errors.Errorf("reader reported a negative size %d", size)
+	}
+	if err != nil {
+		if conditional {
+			// A conditional write must use a single PutObject call, and
+			// minio-go needs the size for that call.
+			return fmt.Errorf("upload s3 object: a conditional upload needs a reader of known size, such as *os.File, *bytes.Reader, *bytes.Buffer, *strings.Reader or an objstore.ObjectSizer: %w", err)
 		}
-		r = bytes.NewReader(data)
-		size = int64(len(data))
-	} else if err != nil {
 		level.Warn(b.logger).Log("msg", "could not guess file size for multipart upload; upload might be not optimized", "name", name, "err", err)
 		size = -1
 	}
@@ -591,6 +590,15 @@ func (b *Bucket) Upload(ctx context.Context, name string, r io.Reader, opts ...o
 	putOpts, err := b.putObjectOptions(size, uploadOpts, sse)
 	if err != nil {
 		return err
+	}
+
+	// With SendContentMd5, minio-go copies a body that is not an io.ReaderAt
+	// and io.Seeker to hash it. A bytes.Reader over the same bytes avoids that
+	// copy.
+	buf, isBuffer := r.(*bytes.Buffer)
+	isBuffer = isBuffer && conditional
+	if isBuffer {
+		r = bytes.NewReader(buf.Bytes())
 	}
 
 	if _, err := b.client.PutObject(
@@ -601,12 +609,22 @@ func (b *Bucket) Upload(ctx context.Context, name string, r io.Reader, opts ...o
 		size,
 		putOpts,
 	); err != nil {
+		if isBuffer {
+			// net/http can still read the body after an early error response,
+			// so detach buf from the bytes that the request reads.
+			*buf = bytes.Buffer{}
+		}
 		if conditional && minio.ToErrorResponse(errors.Cause(err)).Code == "EntityTooLarge" {
-			return errors.Wrap(err, "upload s3 object: a conditional write must fit in a single PutObject call")
+			return errors.Wrapf(err, "upload s3 object: a conditional write of %d bytes must fit in a single PutObject call (at most %d bytes on AWS S3, or less on some S3-compatible stores; see %s)", size, int64(maxSinglePutObjectSize), singlePutObjectLimitDocs)
 		}
 		return errors.Wrap(err, "upload s3 object")
 	}
 
+	if isBuffer {
+		// S3 read the whole body to accept the upload, so the request no
+		// longer reads buf.
+		buf.Next(buf.Len())
+	}
 	return nil
 }
 
@@ -625,15 +643,18 @@ func isConditionalUpload(uploadOpts objstore.UploadObjectParams) bool {
 // send the condition headers with that call, so a multipart write would
 // succeed unconditionally.
 func (b *Bucket) putObjectOptions(size int64, uploadOpts objstore.UploadObjectParams, sse encrypt.ServerSide) (minio.PutObjectOptions, error) {
+	partSize := b.partSize
+	if size >= 0 && size < int64(partSize) {
+		partSize = 0
+	}
+
 	// Cloning map since minio may modify it
 	userMetadata := make(map[string]string, len(b.putUserMetadata))
-	for k, v := range b.putUserMetadata {
-		userMetadata[k] = v
-	}
+	maps.Copy(userMetadata, b.putUserMetadata)
 
 	putOpts := minio.PutObjectOptions{
 		DisableMultipart:     b.disableMultipart,
-		PartSize:             b.partSize,
+		PartSize:             partSize,
 		ServerSideEncryption: sse,
 		UserMetadata:         userMetadata,
 		StorageClass:         b.storageClass,
@@ -644,16 +665,13 @@ func (b *Bucket) putObjectOptions(size int64, uploadOpts objstore.UploadObjectPa
 		NumThreads:  4,
 		ContentType: uploadOpts.ContentType,
 	}
-	if size < int64(b.partSize) {
-		putOpts.PartSize = 0
-	}
 
 	if isConditionalUpload(uploadOpts) {
 		if size < 0 {
 			return minio.PutObjectOptions{}, errors.New("conditional upload needs a known object size")
 		}
 		if size > maxSinglePutObjectSize {
-			return minio.PutObjectOptions{}, errors.Errorf("conditional upload of %d bytes exceeds the single PutObject limit of %d bytes", size, int64(maxSinglePutObjectSize))
+			return minio.PutObjectOptions{}, errors.Errorf("conditional upload of %d bytes exceeds the single PutObject limit of %d bytes (see %s)", size, int64(maxSinglePutObjectSize), singlePutObjectLimitDocs)
 		}
 		putOpts.DisableMultipart = true
 	}
@@ -669,42 +687,6 @@ func (b *Bucket) putObjectOptions(size int64, uploadOpts objstore.UploadObjectPa
 	}
 
 	return putOpts, nil
-}
-
-// Upload the contents of the reader as an object into the bucket.
-func (b *Bucket) GetAndReplace(ctx context.Context, name string, f func(io.ReadCloser) (io.ReadCloser, error)) error {
-	// We use rc for our callback instead of passing originalContent directly,
-	// since passing a concrete type directly will always be detected as
-	// non-nil, due to the way Go converts concrete types to interfaces.
-	var rc io.ReadCloser
-
-	var etag string
-
-	originalContent, err := b.getRange(ctx, name, 0, -1)
-	if err != nil && !b.IsObjNotFoundErr(err) {
-		return err
-	} else if originalContent != nil {
-		stats, err := originalContent.Stat()
-		if err != nil {
-			return err
-		}
-		rc = originalContent
-		etag = stats.ETag
-	}
-
-	// Call work function to get a new version of the file
-	newContent, err := f(rc)
-	if err != nil {
-		return err
-	} else if newContent != nil {
-		defer newContent.Close()
-	}
-
-	if etag != "" {
-		ver := &objstore.ObjectVersion{Type: objstore.ETag, Value: etag}
-		return b.Upload(ctx, name, newContent, objstore.WithIfMatch(ver))
-	}
-	return b.Upload(ctx, name, newContent, objstore.WithIfNotExists())
 }
 
 func (b *Bucket) SupportedObjectUploadOptions() []objstore.ObjectUploadOptionType {

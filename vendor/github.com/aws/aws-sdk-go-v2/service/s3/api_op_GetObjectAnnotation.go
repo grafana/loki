@@ -7,7 +7,9 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws/signer/v4"
 	internalChecksum "github.com/aws/aws-sdk-go-v2/service/internal/checksum"
 	s3cust "github.com/aws/aws-sdk-go-v2/service/s3/internal/customizations"
+	"github.com/aws/aws-sdk-go-v2/service/s3/schemas"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+	smithy "github.com/aws/smithy-go"
 	"github.com/aws/smithy-go/middleware"
 	"io"
 	"time"
@@ -92,6 +94,32 @@ type GetObjectAnnotationInput struct {
 	noSmithyDocumentSerde
 }
 
+func (v *GetObjectAnnotationInput) Serialize(s smithy.ShapeSerializer) {
+	s.WriteStruct(schemas.GetObjectAnnotationRequest)
+	v.SerializeMembers(s)
+	s.CloseStruct()
+}
+
+func (v *GetObjectAnnotationInput) SerializeMembers(s smithy.ShapeSerializer) {
+	if v.AnnotationName != nil {
+		s.WriteString(schemas.GetObjectAnnotationRequest_AnnotationName, *v.AnnotationName)
+	}
+	if v.ChecksumMode != "" {
+		s.WriteString(schemas.GetObjectAnnotationRequest_ChecksumMode, string(v.ChecksumMode))
+	}
+	if v.ExpectedBucketOwner != nil {
+		s.WriteString(schemas.GetObjectAnnotationRequest_ExpectedBucketOwner, *v.ExpectedBucketOwner)
+	}
+	if v.Key != nil {
+		s.WriteString(schemas.GetObjectAnnotationRequest_Key, *v.Key)
+	}
+	if v.RequestPayer != "" {
+		s.WriteString(schemas.GetObjectAnnotationRequest_RequestPayer, string(v.RequestPayer))
+	}
+	if v.VersionId != nil {
+		s.WriteString(schemas.GetObjectAnnotationRequest_VersionId, *v.VersionId)
+	}
+}
 func (in *GetObjectAnnotationInput) bindEndpointParams(p *EndpointParameters) {
 
 	p.Bucket = in.Bucket
@@ -171,13 +199,158 @@ type GetObjectAnnotationOutput struct {
 	noSmithyDocumentSerde
 }
 
+func (v *GetObjectAnnotationOutput) Serialize(s smithy.ShapeSerializer) {
+	s.WriteStruct(schemas.GetObjectAnnotationOutput)
+	v.SerializeMembers(s)
+	s.CloseStruct()
+}
+
+func (v *GetObjectAnnotationOutput) SerializeMembers(s smithy.ShapeSerializer) {
+	if v.ChecksumCRC32 != nil {
+		s.WriteString(schemas.GetObjectAnnotationOutput_ChecksumCRC32, *v.ChecksumCRC32)
+	}
+	if v.ChecksumCRC32C != nil {
+		s.WriteString(schemas.GetObjectAnnotationOutput_ChecksumCRC32C, *v.ChecksumCRC32C)
+	}
+	if v.ChecksumCRC64NVME != nil {
+		s.WriteString(schemas.GetObjectAnnotationOutput_ChecksumCRC64NVME, *v.ChecksumCRC64NVME)
+	}
+	if v.ChecksumMD5 != nil {
+		s.WriteString(schemas.GetObjectAnnotationOutput_ChecksumMD5, *v.ChecksumMD5)
+	}
+	if v.ChecksumSHA1 != nil {
+		s.WriteString(schemas.GetObjectAnnotationOutput_ChecksumSHA1, *v.ChecksumSHA1)
+	}
+	if v.ChecksumSHA256 != nil {
+		s.WriteString(schemas.GetObjectAnnotationOutput_ChecksumSHA256, *v.ChecksumSHA256)
+	}
+	if v.ChecksumSHA512 != nil {
+		s.WriteString(schemas.GetObjectAnnotationOutput_ChecksumSHA512, *v.ChecksumSHA512)
+	}
+	if v.ChecksumType != "" {
+		s.WriteString(schemas.GetObjectAnnotationOutput_ChecksumType, string(v.ChecksumType))
+	}
+	if v.ChecksumXXHASH128 != nil {
+		s.WriteString(schemas.GetObjectAnnotationOutput_ChecksumXXHASH128, *v.ChecksumXXHASH128)
+	}
+	if v.ChecksumXXHASH3 != nil {
+		s.WriteString(schemas.GetObjectAnnotationOutput_ChecksumXXHASH3, *v.ChecksumXXHASH3)
+	}
+	if v.ChecksumXXHASH64 != nil {
+		s.WriteString(schemas.GetObjectAnnotationOutput_ChecksumXXHASH64, *v.ChecksumXXHASH64)
+	}
+	if v.ContentLength != nil {
+		s.WriteInt64(schemas.GetObjectAnnotationOutput_ContentLength, *v.ContentLength)
+	}
+	if v.ETag != nil {
+		s.WriteString(schemas.GetObjectAnnotationOutput_ETag, *v.ETag)
+	}
+	if v.LastModified != nil {
+		s.WriteTime(schemas.GetObjectAnnotationOutput_LastModified, *v.LastModified)
+	}
+	if v.ObjectVersionId != nil {
+		s.WriteString(schemas.GetObjectAnnotationOutput_ObjectVersionId, *v.ObjectVersionId)
+	}
+	if v.ReplicationStatus != "" {
+		s.WriteString(schemas.GetObjectAnnotationOutput_ReplicationStatus, string(v.ReplicationStatus))
+	}
+	if v.RequestCharged != "" {
+		s.WriteString(schemas.GetObjectAnnotationOutput_RequestCharged, string(v.RequestCharged))
+	}
+	if v.ServerSideEncryption != "" {
+		s.WriteString(schemas.GetObjectAnnotationOutput_ServerSideEncryption, string(v.ServerSideEncryption))
+	}
+}
+func (v *GetObjectAnnotationOutput) Deserialize(d smithy.ShapeDeserializer) error {
+	return smithy.ReadStruct(d, schemas.GetObjectAnnotationOutput, func(s *smithy.Schema) error {
+		switch s {
+		case schemas.GetObjectAnnotationOutput_ChecksumCRC32:
+			v.ChecksumCRC32 = new(string)
+			return d.ReadString(schemas.GetObjectAnnotationOutput_ChecksumCRC32, v.ChecksumCRC32)
+		case schemas.GetObjectAnnotationOutput_ChecksumCRC32C:
+			v.ChecksumCRC32C = new(string)
+			return d.ReadString(schemas.GetObjectAnnotationOutput_ChecksumCRC32C, v.ChecksumCRC32C)
+		case schemas.GetObjectAnnotationOutput_ChecksumCRC64NVME:
+			v.ChecksumCRC64NVME = new(string)
+			return d.ReadString(schemas.GetObjectAnnotationOutput_ChecksumCRC64NVME, v.ChecksumCRC64NVME)
+		case schemas.GetObjectAnnotationOutput_ChecksumMD5:
+			v.ChecksumMD5 = new(string)
+			return d.ReadString(schemas.GetObjectAnnotationOutput_ChecksumMD5, v.ChecksumMD5)
+		case schemas.GetObjectAnnotationOutput_ChecksumSHA1:
+			v.ChecksumSHA1 = new(string)
+			return d.ReadString(schemas.GetObjectAnnotationOutput_ChecksumSHA1, v.ChecksumSHA1)
+		case schemas.GetObjectAnnotationOutput_ChecksumSHA256:
+			v.ChecksumSHA256 = new(string)
+			return d.ReadString(schemas.GetObjectAnnotationOutput_ChecksumSHA256, v.ChecksumSHA256)
+		case schemas.GetObjectAnnotationOutput_ChecksumSHA512:
+			v.ChecksumSHA512 = new(string)
+			return d.ReadString(schemas.GetObjectAnnotationOutput_ChecksumSHA512, v.ChecksumSHA512)
+		case schemas.GetObjectAnnotationOutput_ChecksumType:
+			var ev string
+			if err := d.ReadString(schemas.GetObjectAnnotationOutput_ChecksumType, &ev); err != nil {
+				return err
+			}
+			v.ChecksumType = types.ChecksumType(ev)
+			return nil
+		case schemas.GetObjectAnnotationOutput_ChecksumXXHASH128:
+			v.ChecksumXXHASH128 = new(string)
+			return d.ReadString(schemas.GetObjectAnnotationOutput_ChecksumXXHASH128, v.ChecksumXXHASH128)
+		case schemas.GetObjectAnnotationOutput_ChecksumXXHASH3:
+			v.ChecksumXXHASH3 = new(string)
+			return d.ReadString(schemas.GetObjectAnnotationOutput_ChecksumXXHASH3, v.ChecksumXXHASH3)
+		case schemas.GetObjectAnnotationOutput_ChecksumXXHASH64:
+			v.ChecksumXXHASH64 = new(string)
+			return d.ReadString(schemas.GetObjectAnnotationOutput_ChecksumXXHASH64, v.ChecksumXXHASH64)
+		case schemas.GetObjectAnnotationOutput_ContentLength:
+			v.ContentLength = new(int64)
+			return d.ReadInt64(schemas.GetObjectAnnotationOutput_ContentLength, v.ContentLength)
+		case schemas.GetObjectAnnotationOutput_ETag:
+			v.ETag = new(string)
+			return d.ReadString(schemas.GetObjectAnnotationOutput_ETag, v.ETag)
+		case schemas.GetObjectAnnotationOutput_LastModified:
+			v.LastModified = new(time.Time)
+			return d.ReadTime(schemas.GetObjectAnnotationOutput_LastModified, v.LastModified)
+		case schemas.GetObjectAnnotationOutput_ObjectVersionId:
+			v.ObjectVersionId = new(string)
+			return d.ReadString(schemas.GetObjectAnnotationOutput_ObjectVersionId, v.ObjectVersionId)
+		case schemas.GetObjectAnnotationOutput_ReplicationStatus:
+			var ev string
+			if err := d.ReadString(schemas.GetObjectAnnotationOutput_ReplicationStatus, &ev); err != nil {
+				return err
+			}
+			v.ReplicationStatus = types.ReplicationStatus(ev)
+			return nil
+		case schemas.GetObjectAnnotationOutput_RequestCharged:
+			var ev string
+			if err := d.ReadString(schemas.GetObjectAnnotationOutput_RequestCharged, &ev); err != nil {
+				return err
+			}
+			v.RequestCharged = types.RequestCharged(ev)
+			return nil
+		case schemas.GetObjectAnnotationOutput_ServerSideEncryption:
+			var ev string
+			if err := d.ReadString(schemas.GetObjectAnnotationOutput_ServerSideEncryption, &ev); err != nil {
+				return err
+			}
+			v.ServerSideEncryption = types.ServerSideEncryption(ev)
+			return nil
+		}
+		return nil
+	})
+}
+func (v *GetObjectAnnotationOutput) GetPayloadStream() io.Reader { return v.AnnotationPayload }
+
+var _ smithy.StreamingInput = (*GetObjectAnnotationOutput)(nil)
+
+func (v *GetObjectAnnotationOutput) SetPayloadStream(r io.ReadCloser) { v.AnnotationPayload = r }
+
+var _ smithy.StreamingOutput = (*GetObjectAnnotationOutput)(nil)
+
 func (c *Client) addOperationGetObjectAnnotationMiddlewares(stack *middleware.Stack, options Options) (err error) {
-	err = stack.Serialize.Add(&awsRestxml_serializeOpGetObjectAnnotation{}, middleware.After)
-	if err != nil {
+	if err := stack.Serialize.Add(&serializeRequestMiddleware{options: &options, operationSchema: smithy.NewOperationSchema(schemas.GetObjectAnnotation, schemas.GetObjectAnnotationRequest, schemas.GetObjectAnnotationOutput)}, middleware.After); err != nil {
 		return err
 	}
-	err = stack.Deserialize.Add(&awsRestxml_deserializeOpGetObjectAnnotation{}, middleware.After)
-	if err != nil {
+	if err := stack.Deserialize.Add(&deserializeResponseMiddleware{options: &options, operationSchema: smithy.NewOperationSchema(schemas.GetObjectAnnotation, schemas.GetObjectAnnotationRequest, schemas.GetObjectAnnotationOutput), output: &GetObjectAnnotationOutput{}}, middleware.After); err != nil {
 		return err
 	}
 
@@ -221,6 +394,9 @@ func (c *Client) addOperationGetObjectAnnotationMiddlewares(stack *middleware.St
 		return err
 	}
 	if err = disableAcceptEncodingGzip(stack); err != nil {
+		return err
+	}
+	if err = s3cust.HandleErrorResponseWithoutCode(stack); err != nil {
 		return err
 	}
 	if err = addRequestResponseLogging(stack, options); err != nil {

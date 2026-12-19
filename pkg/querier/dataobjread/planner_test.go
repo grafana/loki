@@ -6,15 +6,21 @@ import (
 	"fmt"
 	"iter"
 	"math"
+	"runtime"
 	"testing"
 	"time"
+	"weak"
 
 	"github.com/prometheus/prometheus/model/labels"
 	"github.com/stretchr/testify/require"
+	"github.com/thanos-io/objstore"
 
+	"github.com/grafana/loki/v3/pkg/dataobj"
 	"github.com/grafana/loki/v3/pkg/dataobj/bucketstat"
+	"github.com/grafana/loki/v3/pkg/dataobj/fixtures"
 	"github.com/grafana/loki/v3/pkg/dataobj/metastore"
 	"github.com/grafana/loki/v3/pkg/dataobj/objtest"
+	"github.com/grafana/loki/v3/pkg/dataobj/sections/logs"
 	"github.com/grafana/loki/v3/pkg/dataobj/sections/streams"
 	"github.com/grafana/loki/v3/pkg/logproto"
 	"github.com/grafana/loki/v3/pkg/logql/syntax"
@@ -34,13 +40,12 @@ func TestPlanner_Plan(t *testing.T) {
 	newTestPlanner := func(t *testing.T, ms metastore.Metastore) (*Planner, metastore.DataobjSectionDescriptors) {
 		t.Helper()
 		fixture := newObjectsFixture(t, fixtureStreams...)
-		objects := NewOpenObjects(fixture.bucket, objtest.Tenant, DefaultHeadPrefetchBytes)
-		t.Cleanup(objects.release)
+		opener := NewObjectOpener(fixture.bucket, objtest.Tenant, DefaultHeadPrefetchBytes)
 
 		if ms == nil {
 			ms = &fixedMetastore{descriptors: fixture.descriptors}
 		}
-		return NewPlanner(ms, objects, nil), fixture.descriptors
+		return NewPlanner(ms, opener, nil), fixture.descriptors
 	}
 
 	plainQuery := func(t *testing.T) QueryParams {
@@ -81,13 +86,89 @@ func TestPlanner_Plan(t *testing.T) {
 		}
 	})
 
+	t.Run("it plans the stream IDs and no row ranges when the streams section has no start_row column", func(t *testing.T) {
+		rows := fixtures.NewLogsFixtureBuilder(t)
+		rows.ForStream(`{app="a"}`).Entry(1, "{}", "a1").Entry(2, "{}", "a2")
+		fixture := newObjectsFixtureWithoutStartRow(t, rows)
+		opener := NewObjectOpener(fixture.bucket, objtest.Tenant, DefaultHeadPrefetchBytes)
+
+		tasks, err := drainTasks(NewPlanner(&fixedMetastore{descriptors: fixture.descriptors}, opener, nil).Plan(t.Context(), plainQuery(t)))
+
+		require.NoError(t, err)
+		require.Len(t, tasks, 1)
+		require.Equal(t, []int64{1}, tasks[0].streamIDs)
+		require.Nil(t, tasks[0].streamRowRanges)
+	})
+
+	t.Run("it fails the query with the object path when the logs sections are not sorted by stream ID", func(t *testing.T) {
+		rows := fixtures.NewLogsFixtureBuilder(t)
+		rows.ForStream(`{app="a"}`).Entry(1, "{}", "a1").Entry(2, "{}", "a2")
+
+		bucket := objstore.NewInMemBucket()
+		t.Cleanup(func() { require.NoError(t, bucket.Close()) })
+		sortedByTimestamp := fixtures.WithBuilderOptions(&logs.BuilderOptions{PageSizeHint: 1024 * 1024, PageMaxRowCount: 10000, SortOrder: logs.SortTimestampDESC})
+		path := fixtures.StoredDataObject(t, bucket,
+			fixtures.StreamsSection(t, objtest.Tenant, rows.Streams()),
+			fixtures.LogsSection(t, objtest.Tenant, rows.Logs(), sortedByTimestamp),
+		)
+		opener := NewObjectOpener(bucket, objtest.Tenant, DefaultHeadPrefetchBytes)
+
+		descriptor := &metastore.DataobjSectionDescriptor{
+			SectionKey: metastore.SectionKey{ObjectPath: path, SectionIdx: 0},
+			StreamIDs:  []int64{1},
+		}
+		readPlanner := NewPlanner(&fixedMetastore{descriptors: metastore.DataobjSectionDescriptors{descriptor}}, opener, nil)
+
+		_, err := drainTasks(readPlanner.Plan(t.Context(), plainQuery(t)))
+
+		require.EqualError(t, err, fmt.Sprintf("data object %q: logs section 0 is not sorted by stream ID", path))
+	})
+
+	t.Run("it fails the query when the metastore lists a stream that the logs section does not hold", func(t *testing.T) {
+		fixture := newObjectsFixtureWithOptions(t, []objtest.Option{objtest.WithTargetSectionSize(1)}, fixtureStreams...)
+		require.Len(t, fixture.descriptors, 2, "each stream must land in its own logs section")
+		opener := NewObjectOpener(fixture.bucket, objtest.Tenant, DefaultHeadPrefetchBytes)
+
+		descriptor := *fixture.descriptors[0]
+		descriptor.StreamIDs = fixture.descriptors[1].StreamIDs
+		readPlanner := NewPlanner(&fixedMetastore{descriptors: metastore.DataobjSectionDescriptors{&descriptor}}, opener, nil)
+
+		_, err := drainTasks(readPlanner.Plan(t.Context(), plainQuery(t)))
+
+		require.EqualError(t, err, fmt.Sprintf("data object %q logs section %d: stream %d has no rows in the section",
+			descriptor.ObjectPath, descriptor.SectionIdx, descriptor.StreamIDs[0]))
+	})
+
+	t.Run("it plans the rows of the streams it reads and none of the others in the section", func(t *testing.T) {
+		fixture := newObjectsFixture(t,
+			logproto.Stream{Labels: `{app="a"}`, Entries: []push.Entry{entry(t, 1, "a1"), entry(t, 2, "a2")}},
+			logproto.Stream{Labels: `{app="b"}`, Entries: []push.Entry{entry(t, 1, "b1"), entry(t, 2, "b2"), entry(t, 3, "b3")}},
+			logproto.Stream{Labels: `{app="c"}`, Entries: []push.Entry{entry(t, 1, "c1")}},
+			logproto.Stream{Labels: `{app="d"}`, Entries: []push.Entry{entry(t, 1, "d1")}},
+		)
+		opener := NewObjectOpener(fixture.bucket, objtest.Tenant, DefaultHeadPrefetchBytes)
+
+		descriptor := *fixture.descriptors[0]
+		descriptor.StreamIDs = []int64{1, 3}
+		readPlanner := NewPlanner(&fixedMetastore{descriptors: metastore.DataobjSectionDescriptors{&descriptor}}, opener, nil)
+
+		tasks, err := drainTasks(readPlanner.Plan(t.Context(), plainQuery(t)))
+
+		require.NoError(t, err)
+		require.Len(t, tasks, 1)
+		require.Equal(t, logs.StreamRowRanges{
+			{StreamID: 1, SectionStartRow: 0, SectionEndRow: 1},
+			{StreamID: 3, SectionStartRow: 4, SectionEndRow: 5},
+		}, tasks[0].streamRowRanges, "the rows of stream 2 sit between the two ranges")
+		require.Equal(t, []int64{1, 3}, tasks[0].streamIDs)
+	})
+
 	t.Run("it forwards the query's metadata predicates to the metastore for bloom pruning", func(t *testing.T) {
 		fixture := newObjectsFixture(t, fixtureStreams...)
-		objects := NewOpenObjects(fixture.bucket, objtest.Tenant, DefaultHeadPrefetchBytes)
-		t.Cleanup(objects.release)
+		opener := NewObjectOpener(fixture.bucket, objtest.Tenant, DefaultHeadPrefetchBytes)
 
 		ms := &fixedMetastore{descriptors: fixture.descriptors}
-		readPlanner := NewPlanner(ms, objects, nil)
+		readPlanner := NewPlanner(ms, opener, nil)
 
 		expr, err := syntax.ParseSampleExpr(`sum by (app) (count_over_time({app=~".+"} | level="error" [1m]))`)
 		require.NoError(t, err)
@@ -159,8 +240,7 @@ func TestPlanner_Plan(t *testing.T) {
 
 	t.Run("a stream the metastore lists but the object does not hold fails the query", func(t *testing.T) {
 		fixture := newObjectsFixture(t, fixtureStreams...)
-		objects := NewOpenObjects(fixture.bucket, objtest.Tenant, DefaultHeadPrefetchBytes)
-		t.Cleanup(objects.release)
+		opener := NewObjectOpener(fixture.bucket, objtest.Tenant, DefaultHeadPrefetchBytes)
 
 		// Claim a stream ID no object holds, which is the index and the object disagreeing.
 		corrupted := *fixture.descriptors[0]
@@ -168,7 +248,7 @@ func TestPlanner_Plan(t *testing.T) {
 		corrupted.StreamIDs = append(corrupted.StreamIDs, 9999)
 
 		ms := &fixedMetastore{descriptors: metastore.DataobjSectionDescriptors{&corrupted}}
-		readPlanner := NewPlanner(ms, objects, nil)
+		readPlanner := NewPlanner(ms, opener, nil)
 
 		_, err := drainTasks(readPlanner.Plan(t.Context(), plainQuery(t)))
 		require.ErrorContains(t, err, "listed by the metastore is missing")
@@ -176,15 +256,14 @@ func TestPlanner_Plan(t *testing.T) {
 
 	t.Run("a stream missing from a shard bucket-pruned read is taken as out of shard rather than an error", func(t *testing.T) {
 		fixture := newObjectsFixture(t, fixtureStreams...)
-		objects := NewOpenObjects(fixture.bucket, objtest.Tenant, DefaultHeadPrefetchBytes)
-		t.Cleanup(objects.release)
+		opener := NewObjectOpener(fixture.bucket, objtest.Tenant, DefaultHeadPrefetchBytes)
 
 		corrupted := *fixture.descriptors[0]
 		corrupted.StreamIDs = append([]int64{}, corrupted.StreamIDs...)
 		corrupted.StreamIDs = append(corrupted.StreamIDs, 9999)
 
 		ms := &fixedMetastore{descriptors: metastore.DataobjSectionDescriptors{&corrupted}}
-		readPlanner := NewPlanner(ms, objects, nil)
+		readPlanner := NewPlanner(ms, opener, nil)
 
 		// Two shards, so the read is bucket-pruned and a listed stream the pruned read did not
 		// return is taken as out of shard.
@@ -196,21 +275,22 @@ func TestPlanner_Plan(t *testing.T) {
 		require.NoError(t, err)
 		require.NotEmpty(t, tasks)
 		for _, task := range tasks {
-			require.NotContains(t, task.streamIDs, int64(9999))
+			for _, rng := range task.streamRowRanges {
+				require.NotEqual(t, int64(9999), rng.StreamID)
+			}
 		}
 	})
 
 	t.Run("a stream the metastore lists but the object does not hold fails the query when the shard can hold every hash", func(t *testing.T) {
 		fixture := newObjectsFixture(t, fixtureStreams...)
-		objects := NewOpenObjects(fixture.bucket, objtest.Tenant, DefaultHeadPrefetchBytes)
-		t.Cleanup(objects.release)
+		opener := NewObjectOpener(fixture.bucket, objtest.Tenant, DefaultHeadPrefetchBytes)
 
 		corrupted := *fixture.descriptors[0]
 		corrupted.StreamIDs = append([]int64{}, corrupted.StreamIDs...)
 		corrupted.StreamIDs = append(corrupted.StreamIDs, 9999)
 
 		ms := &fixedMetastore{descriptors: metastore.DataobjSectionDescriptors{&corrupted}}
-		readPlanner := NewPlanner(ms, objects, nil)
+		readPlanner := NewPlanner(ms, opener, nil)
 
 		query := plainQuery(t)
 		query.Shard = NewQueryShard(boundedShard(0, math.MaxUint64))
@@ -238,14 +318,13 @@ func TestPlanner_Plan(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			layout := streams.NewLayout(streams.MustShardLayoutFromBuckets(test.buckets), []string{"label:app"})
 			bucket, path, _ := createTestStoredObject(t, objtest.Tenant, &layout, `{app="a"}`, `{app="b"}`)
-			objects := NewOpenObjects(bucket, objtest.Tenant, DefaultHeadPrefetchBytes)
-			t.Cleanup(objects.release)
+			opener := NewObjectOpener(bucket, objtest.Tenant, DefaultHeadPrefetchBytes)
 
 			descriptor := &metastore.DataobjSectionDescriptor{
 				SectionKey: metastore.SectionKey{ObjectPath: path, SectionIdx: 0},
 				StreamIDs:  []int64{1, 2, 9999},
 			}
-			readPlanner := NewPlanner(&fixedMetastore{descriptors: metastore.DataobjSectionDescriptors{descriptor}}, objects, nil)
+			readPlanner := NewPlanner(&fixedMetastore{descriptors: metastore.DataobjSectionDescriptors{descriptor}}, opener, nil)
 
 			query := plainQuery(t)
 			query.Shard = NewQueryShard(powerOfTwoShard(0, 2))
@@ -261,87 +340,128 @@ func TestPlanner_Plan(t *testing.T) {
 
 	t.Run("a section the metastore lists with no stream fails the query", func(t *testing.T) {
 		fixture := newObjectsFixture(t, fixtureStreams...)
-		objects := NewOpenObjects(fixture.bucket, objtest.Tenant, DefaultHeadPrefetchBytes)
-		t.Cleanup(objects.release)
+		opener := NewObjectOpener(fixture.bucket, objtest.Tenant, DefaultHeadPrefetchBytes)
 
 		empty := *fixture.descriptors[0]
 		empty.StreamIDs = nil
 
 		ms := &fixedMetastore{descriptors: metastore.DataobjSectionDescriptors{&empty}}
-		readPlanner := NewPlanner(ms, objects, nil)
+		readPlanner := NewPlanner(ms, opener, nil)
 
 		_, err := drainTasks(readPlanner.Plan(t.Context(), plainQuery(t)))
 		require.ErrorContains(t, err, "listed no stream")
 	})
 
+	t.Run("an object the bucket does not hold fails the query", func(t *testing.T) {
+		fixture := newObjectsFixture(t, fixtureStreams...)
+		opener := NewObjectOpener(fixture.bucket, objtest.Tenant, DefaultHeadPrefetchBytes)
+
+		missing := *fixture.descriptors[0]
+		missing.ObjectPath = "objects/does-not-exist"
+
+		ms := &fixedMetastore{descriptors: metastore.DataobjSectionDescriptors{&missing}}
+		readPlanner := NewPlanner(ms, opener, nil)
+
+		_, err := drainTasks(readPlanner.Plan(t.Context(), plainQuery(t)))
+		require.ErrorContains(t, err, `opening data object "objects/does-not-exist"`)
+	})
+
 	t.Run("a section listed twice by the metastore fails the query rather than counting it twice", func(t *testing.T) {
 		fixture := newObjectsFixture(t, fixtureStreams...)
-		objects := NewOpenObjects(fixture.bucket, objtest.Tenant, DefaultHeadPrefetchBytes)
-		t.Cleanup(objects.release)
+		opener := NewObjectOpener(fixture.bucket, objtest.Tenant, DefaultHeadPrefetchBytes)
 
 		repeated := *fixture.descriptors[0]
 		ms := &fixedMetastore{descriptors: metastore.DataobjSectionDescriptors{
 			fixture.descriptors[0],
 			&repeated,
 		}}
-		readPlanner := NewPlanner(ms, objects, nil)
+		readPlanner := NewPlanner(ms, opener, nil)
 
 		_, err := drainTasks(readPlanner.Plan(t.Context(), plainQuery(t)))
 		require.ErrorContains(t, err, "was listed twice")
 	})
 
 	t.Run("it plans the tasks of a batch before the metastore yields the next batch of the same object", func(t *testing.T) {
-		fixture := newObjectsFixture(t, fixtureStreams...)
-		objects := NewOpenObjects(fixture.bucket, objtest.Tenant, DefaultHeadPrefetchBytes)
-		t.Cleanup(objects.release)
+		fixture := newObjectsFixtureWithOptions(t, []objtest.Option{objtest.WithTargetSectionSize(1)}, fixtureStreams...)
+		require.Len(t, fixture.descriptors, 2, "each stream must land in its own logs section")
+		opener := NewObjectOpener(fixture.bucket, objtest.Tenant, DefaultHeadPrefetchBytes)
 
-		laterSection := *fixture.descriptors[0]
-		laterSection.SectionIdx += 100
 		ms := &streamingMetastore{
-			batches: []metastore.DataobjSectionDescriptors{fixture.descriptors, {&laterSection}},
+			batches: []metastore.DataobjSectionDescriptors{fixture.descriptors[:1], fixture.descriptors[1:]},
 			next:    make(chan struct{}),
 		}
 		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 		defer cancel()
 
-		it := NewPlanner(ms, objects, nil).Plan(ctx, plainQuery(t))
+		it := NewPlanner(ms, opener, nil).Plan(ctx, plainQuery(t))
 		require.True(t, it.Next(), "no task arrived before the second batch")
 		tasks := []ReadTask{it.At()}
 		close(ms.next)
 
 		rest, err := drainTasks(it)
 		require.NoError(t, err)
-		require.Len(t, append(tasks, rest...), len(fixture.descriptors)+1)
+		require.Len(t, append(tasks, rest...), 2)
+	})
+
+	t.Run("the sections of one object in one batch share one opened object", func(t *testing.T) {
+		fixture := newObjectsFixtureWithOptions(t, []objtest.Option{objtest.WithTargetSectionSize(1)}, fixtureStreams...)
+		require.Len(t, fixture.descriptors, 2, "each stream must land in its own logs section")
+		opener := NewObjectOpener(fixture.bucket, objtest.Tenant, DefaultHeadPrefetchBytes)
+
+		ms := &fixedMetastore{descriptors: fixture.descriptors}
+		ctx, capture := xcap.NewCapture(t.Context(), nil)
+
+		tasks, err := drainTasks(NewPlanner(ms, opener, nil).Plan(ctx, plainQuery(t)))
+		require.NoError(t, err)
+		require.Len(t, tasks, 2)
+
+		for _, task := range tasks {
+			require.Same(t, tasks[0].object, task.object)
+		}
+		require.Equal(t, int64(1), xcap.Value[int64](capture, dataobj.StatObjectsOpenedUncompacted))
+	})
+
+	t.Run("an object that two batches list is opened once for each batch", func(t *testing.T) {
+		fixture := newObjectsFixtureWithOptions(t, []objtest.Option{objtest.WithTargetSectionSize(1)}, fixtureStreams...)
+		require.Len(t, fixture.descriptors, 2, "each stream must land in its own logs section")
+		opener := NewObjectOpener(fixture.bucket, objtest.Tenant, DefaultHeadPrefetchBytes)
+
+		ms := &streamingMetastore{batches: []metastore.DataobjSectionDescriptors{fixture.descriptors[:1], fixture.descriptors[1:]}}
+		ctx, capture := xcap.NewCapture(t.Context(), nil)
+
+		tasks, err := drainTasks(NewPlanner(ms, opener, nil).Plan(ctx, plainQuery(t)))
+		require.NoError(t, err)
+		require.Len(t, tasks, 2)
+
+		require.NotSame(t, tasks[0].object, tasks[1].object)
+		require.Equal(t, int64(2), xcap.Value[int64](capture, dataobj.StatObjectsOpenedUncompacted))
 	})
 
 	t.Run("a section that two batches list fails the query rather than counting it twice", func(t *testing.T) {
 		fixture := newObjectsFixture(t, fixtureStreams...)
-		objects := NewOpenObjects(fixture.bucket, objtest.Tenant, DefaultHeadPrefetchBytes)
-		t.Cleanup(objects.release)
+		opener := NewObjectOpener(fixture.bucket, objtest.Tenant, DefaultHeadPrefetchBytes)
 
 		repeated := *fixture.descriptors[0]
 		ms := &streamingMetastore{batches: []metastore.DataobjSectionDescriptors{fixture.descriptors, {&repeated}}}
 
-		_, err := drainTasks(NewPlanner(ms, objects, nil).Plan(t.Context(), plainQuery(t)))
+		_, err := drainTasks(NewPlanner(ms, opener, nil).Plan(t.Context(), plainQuery(t)))
 		require.ErrorContains(t, err, "was listed twice")
 	})
 
 	t.Run("aborting the iterator stops a running resolution and reports no error", func(t *testing.T) {
-		fixture := newObjectsFixture(t, fixtureStreams...)
-		objects := NewOpenObjects(fixture.bucket, objtest.Tenant, DefaultHeadPrefetchBytes)
-		t.Cleanup(objects.release)
+		fixture := newObjectsFixtureWithOptions(t, []objtest.Option{objtest.WithTargetSectionSize(1)}, fixtureStreams...)
+		require.Len(t, fixture.descriptors, 2, "each stream must land in its own logs section")
+		opener := NewObjectOpener(fixture.bucket, objtest.Tenant, DefaultHeadPrefetchBytes)
 
-		laterSection := *fixture.descriptors[0]
-		laterSection.SectionIdx += 100
 		ms := &streamingMetastore{
-			batches: []metastore.DataobjSectionDescriptors{fixture.descriptors, {&laterSection}},
+			batches: []metastore.DataobjSectionDescriptors{fixture.descriptors[:1], fixture.descriptors[1:]},
 			next:    make(chan struct{}),
 		}
 
 		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 		defer cancel()
 
-		it := NewPlanner(ms, objects, nil).Plan(ctx, plainQuery(t))
+		it := NewPlanner(ms, opener, nil).Plan(ctx, plainQuery(t))
 		require.True(t, it.Next())
 		it.Abort(nil)
 
@@ -359,15 +479,47 @@ func TestPlanner_Plan(t *testing.T) {
 
 	t.Run("no task is planned when the access-control filter denies every stream", func(t *testing.T) {
 		fixture := newObjectsFixture(t, fixtureStreams...)
-		objects := NewOpenObjects(fixture.bucket, objtest.Tenant, DefaultHeadPrefetchBytes)
-		t.Cleanup(objects.release)
+		opener := NewObjectOpener(fixture.bucket, objtest.Tenant, DefaultHeadPrefetchBytes)
 
 		ms := &fixedMetastore{descriptors: fixture.descriptors}
-		readPlanner := NewPlanner(ms, objects, denyEverythingFilterer{})
+		readPlanner := NewPlanner(ms, opener, denyEverythingFilterer{})
 
 		tasks, err := drainTasks(readPlanner.Plan(t.Context(), plainQuery(t)))
 		require.NoError(t, err)
 		require.Empty(t, tasks)
+	})
+
+	t.Run("planning releases the streams section of an object", func(t *testing.T) {
+		readPlanner, _ := newTestPlanner(t, nil)
+
+		tasks, err := drainTasks(readPlanner.Plan(t.Context(), plainQuery(t)))
+		require.NoError(t, err)
+		require.NotEmpty(t, tasks)
+
+		for _, task := range tasks {
+			require.Nil(t, task.object.streamsSection)
+		}
+	})
+
+	t.Run("an opened object is freed once the iterator moves past its last task", func(t *testing.T) {
+		readPlanner, _ := newTestPlanner(t, nil)
+
+		it := readPlanner.Plan(t.Context(), plainQuery(t))
+		require.True(t, it.Next())
+		opened := weak.Make(it.At().object)
+		runtime.GC()
+		require.NotNil(t, opened.Value(), "the iterator holds the task, so the object is still reachable")
+
+		for it.Next() {
+		}
+		require.NoError(t, it.Err())
+
+		require.Eventually(t, func() bool {
+			runtime.GC()
+			return opened.Value() == nil
+		}, 10*time.Second, 10*time.Millisecond, "the planner, the opener or the iterator still holds the opened object")
+		runtime.KeepAlive(it)
+		runtime.KeepAlive(readPlanner)
 	})
 
 	t.Run("resolving no section plans no task and reports no error", func(t *testing.T) {
@@ -466,15 +618,14 @@ func TestPlanner_RecoversPanics(t *testing.T) {
 		Labels:  `{app="a"}`,
 		Entries: []push.Entry{entry(t, 1, "one")},
 	})
-	objects := NewOpenObjects(fixture.bucket, objtest.Tenant, DefaultHeadPrefetchBytes)
-	t.Cleanup(objects.release)
+	opener := NewObjectOpener(fixture.bucket, objtest.Tenant, DefaultHeadPrefetchBytes)
 
 	expr, err := syntax.ParseSampleExpr(`count_over_time({app=~".+"}[1m])`)
 	require.NoError(t, err)
 	projection, err := NewProjectionPlan(expr, nil)
 	require.NoError(t, err)
 
-	readPlanner := NewPlanner(panickingMetastore{message: "metastore exploded"}, objects, nil)
+	readPlanner := NewPlanner(panickingMetastore{message: "metastore exploded"}, opener, nil)
 	tasks, err := drainTasks(readPlanner.Plan(t.Context(), QueryParams{
 		Start:      at(0),
 		End:        at(100),

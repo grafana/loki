@@ -13,10 +13,20 @@ import (
 // it. The store wrote nothing in that case, so the caller can read the object
 // again and retry.
 //
-// It recognizes the errors of the S3 and GCS clients. Other backends do not
-// return such an error: the filesystem bucket locks the file instead, and the
-// in-memory bucket does not check the condition.
+// It recognizes the conflicts that GetAndReplace reports for any bucket, and
+// the conflict errors of the S3 and GCS clients.
 func IsConditionalWriteConflict(err error) bool {
+	return errors.Is(err, errObjectChanged) || isStoreConflict(err)
+}
+
+// isStoreConflict reports whether err is an error of the S3 or GCS client that
+// rejects a conditional write.
+//
+// For S3, it accepts more errors than the IsConditionNotMetErr method of the
+// bucket. S3 also rejects a conditional write with a 409
+// ConditionalRequestConflict while another conditional write to the same key
+// runs. Some S3-compatible stores send a 412 with another error code.
+func isStoreConflict(err error) bool {
 	if err == nil {
 		return false
 	}

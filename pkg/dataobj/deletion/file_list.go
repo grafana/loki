@@ -86,8 +86,9 @@ type FileListWriter struct {
 // the data object storage. The writer retries a failed write with
 // backoffCfg. A backoffCfg with MaxRetries 0 retries until the context ends.
 //
-// bucket must support conditional writes through GetAndReplace. A bucket that
-// ignores the write condition can replace a newer list with an older one.
+// bucket must support the IfMatch and IfNotExists upload options. Write fails
+// on a bucket without them. A bucket that ignores the write condition can
+// replace a newer list with an older one.
 func NewFileListWriter(bucket objstore.Bucket, backoffCfg backoff.Config, logger log.Logger) *FileListWriter {
 	return &FileListWriter{bucket: bucket, backoffCfg: backoffCfg, logger: logger}
 }
@@ -108,7 +109,8 @@ func NewFileListWriter(bucket objstore.Bucket, backoffCfg backoff.Config, logger
 // Write reads only the header of the stored list. It retries a failed write
 // with the backoff config of the writer. It does not retry if the stored
 // header is malformed, holds another tenant, or has an unknown version. The
-// error then wraps ErrMalformedFileList.
+// error then wraps ErrMalformedFileList. It does not retry either if the
+// bucket does not support conditional writes.
 //
 // Write keeps the whole encoded list in memory. The bucket limits the size of
 // one conditional write: the S3 bucket accepts at most 5 GiB.
@@ -126,7 +128,7 @@ func (w *FileListWriter) Write(ctx context.Context, list FileList) error {
 
 	b := backoff.New(ctx, w.backoffCfg)
 	for b.Ongoing() {
-		err = w.bucket.GetAndReplace(ctx, list.Path(), func(existing io.ReadCloser) (io.ReadCloser, error) {
+		err = bucket.GetAndReplace(ctx, w.bucket, list.Path(), func(existing io.ReadCloser) (io.ReadCloser, error) {
 			if existing != nil {
 				defer existing.Close()
 				dec, err := newFileListDecoder(existing, list.Tenant)
@@ -137,8 +139,7 @@ func (w *FileListWriter) Write(ctx context.Context, list FileList) error {
 					return nil, err
 				}
 			}
-			// The body reports its size, so the S3 bucket does not copy it
-			// into a second buffer before the conditional write.
+			// The body reports its size, because GetAndReplace requires it.
 			return objstore.NopCloserWithSize(bytes.NewReader(encoded)), nil
 		})
 
@@ -149,7 +150,7 @@ func (w *FileListWriter) Write(ctx context.Context, list FileList) error {
 		case errors.Is(err, ErrSuperseded):
 			level.Info(logger).Log("msg", "skipped file list write: stored file list is not older", "err", err)
 			return err
-		case errors.Is(err, ErrMalformedFileList):
+		case errors.Is(err, ErrMalformedFileList), errors.Is(err, bucket.ErrConditionalWriteUnsupported):
 			level.Error(logger).Log("msg", "file list write failed unrecoverably", "err", err)
 			return err
 		case ctx.Err() != nil:

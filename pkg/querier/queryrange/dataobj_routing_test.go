@@ -31,12 +31,12 @@ var (
 // data objects from dataObjRoutingBandStart on.
 func dataObjTenantLimits(tenants ...string) fakeLimits {
 	limits := fakeLimits{
-		streamFirstEnabled:    map[string]bool{},
-		dataObjQueryStartTime: map[string]time.Time{},
+		streamFirstEnabled: map[string]bool{},
+		dataObjReadStart:   map[string]time.Time{},
 	}
 	for _, tenant := range tenants {
 		limits.streamFirstEnabled[tenant] = true
-		limits.dataObjQueryStartTime[tenant] = dataObjRoutingBandStart
+		limits.dataObjReadStart[tenant] = dataObjRoutingBandStart
 	}
 	return limits
 }
@@ -190,9 +190,9 @@ func TestDataObjResolve(t *testing.T) {
 		require.Equal(t, DataObjOutcomeStreamFirstDisabled, res.Outcome)
 	})
 
-	t.Run("rejects a tenant without a data-object start time", func(t *testing.T) {
+	t.Run("rejects a tenant without a data-object read start", func(t *testing.T) {
 		limits := dataObjTenantLimits("1")
-		delete(limits.dataObjQueryStartTime, "1")
+		delete(limits.dataObjReadStart, "1")
 
 		res := resolve(limits, []string{"1"}, streamFirstQuery, insideStart, insideEnd)
 
@@ -205,7 +205,7 @@ func TestDataObjResolve(t *testing.T) {
 		require.Equal(t, DataObjOutcomeDataObjectsDisabled, res.Outcome)
 	})
 
-	t.Run("rejects a request that ends before the tenant start time", func(t *testing.T) {
+	t.Run("rejects a request that ends before the tenant read start", func(t *testing.T) {
 		res := resolve(dataObjTenantLimits("1"), []string{"1"}, streamFirstQuery, dataObjRoutingBandStart.Add(-10*time.Hour), dataObjRoutingBandStart.Add(-5*time.Hour))
 
 		require.Equal(t, DataObjOutcomeOutsideDataObjRange, res.Outcome)
@@ -217,9 +217,9 @@ func TestDataObjResolve(t *testing.T) {
 		require.Equal(t, DataObjOutcomeOutsideDataObjRange, res.Outcome)
 	})
 
-	t.Run("rejects a tenant whose start time is not before now minus the storage lag", func(t *testing.T) {
+	t.Run("rejects a tenant whose read start is not before now minus the storage lag", func(t *testing.T) {
 		limits := dataObjTenantLimits("1")
-		limits.dataObjQueryStartTime["1"] = dataObjRoutingBandEnd
+		limits.dataObjReadStart["1"] = dataObjRoutingBandEnd
 
 		res := resolve(limits, []string{"1"}, streamFirstQuery, insideStart, insideEnd)
 
@@ -313,9 +313,9 @@ func TestDataObjResolve(t *testing.T) {
 		require.Equal(t, DataObjOutcomeEligible, res.Outcome)
 	})
 
-	t.Run("rejects several tenants when one of them has no data-object start time", func(t *testing.T) {
+	t.Run("rejects several tenants when one of them has no data-object read start", func(t *testing.T) {
 		limits := dataObjTenantLimits("1", "2")
-		delete(limits.dataObjQueryStartTime, "2")
+		delete(limits.dataObjReadStart, "2")
 
 		res := resolve(limits, []string{"1", "2"}, streamFirstQuery, insideStart, insideEnd)
 
@@ -331,13 +331,69 @@ func TestDataObjResolve(t *testing.T) {
 		require.Equal(t, DataObjOutcomeStreamFirstDisabled, res.Outcome)
 	})
 
-	t.Run("uses the latest tenant start time as the start of the data-object range", func(t *testing.T) {
+	t.Run("uses the latest tenant read start as the start of the data-object range", func(t *testing.T) {
 		limits := dataObjTenantLimits("1", "2")
-		limits.dataObjQueryStartTime["2"] = dataObjRoutingNow.Add(-10 * time.Hour)
+		limits.dataObjReadStart["2"] = dataObjRoutingNow.Add(-10 * time.Hour)
 
 		res := resolve(limits, []string{"1", "2"}, streamFirstQuery, insideStart, insideEnd)
 
 		require.Equal(t, DataObjOutcomeOutsideDataObjRange, res.Outcome)
+	})
+}
+
+func TestOutsideDataObjRange(t *testing.T) {
+	insideStart, insideEnd := dataObjRoutingNow.Add(-24*time.Hour), dataObjRoutingNow.Add(-12*time.Hour)
+	lagStart, lagEnd := dataObjRoutingNow.Add(-2*time.Hour), dataObjRoutingNow.Add(-time.Hour)
+
+	outside := func(limits fakeLimits, tenants []string, query string, start, end time.Time) bool {
+		return OutsideDataObjRange(true, dataObjRoutingLag, limits, tenants, syntax.MustParseExpr(query), start, end, func() time.Time { return dataObjRoutingNow })
+	}
+
+	t.Run("reports false when the read window overlaps the data-object range", func(t *testing.T) {
+		require.False(t, outside(dataObjTenantLimits("1"), []string{"1"}, `count_over_time({app="a"}[1m])`, insideStart, insideEnd))
+	})
+
+	t.Run("reports true when the read window is inside the storage lag", func(t *testing.T) {
+		require.True(t, outside(dataObjTenantLimits("1"), []string{"1"}, `count_over_time({app="a"}[1m])`, lagStart, lagEnd))
+	})
+
+	t.Run("reports true when none of the range vectors overlaps the data-object range", func(t *testing.T) {
+		query := `count_over_time({app="a"}[1m] offset 100h) + count_over_time({app="a"}[1m] offset 200h)`
+
+		require.True(t, outside(dataObjTenantLimits("1"), []string{"1"}, query, insideStart, insideEnd))
+	})
+
+	t.Run("reports false when one of the range vectors overlaps the data-object range", func(t *testing.T) {
+		const outsideVector = `count_over_time({app="a"}[1m] offset 1w)`
+		const insideVector = `count_over_time({app="a"}[1m])`
+
+		for _, query := range []string{outsideVector + " / " + insideVector, insideVector + " / " + outsideVector} {
+			t.Run(query, func(t *testing.T) {
+				require.False(t, outside(dataObjTenantLimits("1"), []string{"1"}, query, insideStart, insideEnd))
+			})
+		}
+	})
+
+	t.Run("reports false for a tenant that turns stream-first off, even when the read window is outside the range", func(t *testing.T) {
+		limits := dataObjTenantLimits("1")
+		limits.streamFirstEnabled["1"] = false
+
+		require.False(t, outside(limits, []string{"1"}, `count_over_time({app="a"}[1m])`, lagStart, lagEnd))
+	})
+
+	t.Run("reports false for a tenant without a data-object read start, even when the read window is outside the range", func(t *testing.T) {
+		limits := dataObjTenantLimits("1")
+		delete(limits.dataObjReadStart, "1")
+
+		require.False(t, outside(limits, []string{"1"}, `count_over_time({app="a"}[1m])`, lagStart, lagEnd))
+	})
+
+	t.Run("reports false for an expression with no range vector, even when the request is outside the range", func(t *testing.T) {
+		for _, query := range []string{`vector(1)`, `{app="a"} |= "x"`} {
+			t.Run(query, func(t *testing.T) {
+				require.False(t, outside(dataObjTenantLimits("1"), []string{"1"}, query, lagStart, lagEnd))
+			})
+		}
 	})
 }
 

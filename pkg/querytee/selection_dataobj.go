@@ -54,6 +54,11 @@ func (s *dataObjStrategy) Select(tenants []string, req queryrangebase.Request) S
 	}
 
 	res := queryrange.ResolveDataObj(s.cfg.Enabled, s.cfg.StorageLag, s.lokiLimits.Overrides, tenants, expr, req.GetStart(), req.GetEnd(), s.now)
+	// Report outside_data_object_range before unsupported_query. Even if the query shape were
+	// supported, a read outside the data object range would not run on data objects.
+	if res.Outcome == queryrange.DataObjOutcomeUnsupportedQuery && queryrange.OutsideDataObjRange(s.cfg.Enabled, s.cfg.StorageLag, s.lokiLimits.Overrides, tenants, expr, req.GetStart(), req.GetEnd(), s.now) {
+		res.Outcome = queryrange.DataObjOutcomeOutsideDataObjRange
+	}
 	if !res.Eligible() {
 		return Selection{Selected: false, Reason: string(res.Outcome)}
 	}

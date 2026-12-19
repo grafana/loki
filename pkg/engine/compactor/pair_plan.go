@@ -11,6 +11,7 @@ import (
 
 	v2 "github.com/grafana/loki/v3/pkg/dataobj/compaction/v2"
 	"github.com/grafana/loki/v3/pkg/dataobj/metastore"
+	"github.com/grafana/loki/v3/pkg/util/rangeio"
 )
 
 // PairPlanConfig holds the settings of PlanPairs. Each field matches a flag
@@ -189,6 +190,7 @@ func PlanPairs(ctx context.Context, logger log.Logger, bucket objstore.Bucket, t
 		maxLogTaskSize:              cfg.MaxLogTaskSize,
 		maxLogKeySize:               cfg.MaxLogKeySize,
 		cache:                       newLogSectionsCache(tenant, metrics),
+		newRangeIOConfig:            func() (rangeio.Config, error) { return rangeio.DefaultConfig(), nil },
 	}
 	now := cfg.Now
 	if now.IsZero() {
